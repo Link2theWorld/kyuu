@@ -1,0 +1,350 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"kyuu/internal/core"
+
+	_ "modernc.org/sqlite"
+)
+
+var (
+	// ErrNotFound is returned when a requested entity does not exist in SQLite.
+	ErrNotFound = errors.New("store: record not found")
+	// ErrAmbiguousShortID is returned when an ID prefix matches multiple findings.
+	ErrAmbiguousShortID = errors.New("store: ambiguous short finding ID prefix")
+	// ErrExpiryRequired is returned when transitioning a finding to 'accepted' without an expiration timestamp.
+	ErrExpiryRequired = errors.New("store: accepted status requires a non-zero expires_at timestamp")
+)
+
+// Store wraps the embedded SQLite database for KYUU state persistence.
+type Store struct {
+	db   *sql.DB
+	path string
+}
+
+// Open opens (or creates) a pure-Go SQLite database at dbPath and applies all schema migrations.
+// Pass ":memory:" for an isolated in-memory database in unit tests.
+func Open(dbPath string) (*Store, error) {
+	trimmed := strings.TrimSpace(dbPath)
+	if trimmed == "" {
+		return nil, errors.New("store: database path cannot be empty")
+	}
+
+	isMemory := trimmed == ":memory:" || strings.Contains(trimmed, "mode=memory")
+	if !isMemory && !strings.HasPrefix(trimmed, "file:") {
+		if err := os.MkdirAll(filepath.Dir(trimmed), 0o700); err != nil {
+			return nil, fmt.Errorf("store: mkdir %s: %w", filepath.Dir(trimmed), err)
+		}
+	}
+
+	db, err := sql.Open("sqlite", trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("store: open sqlite: %w", err)
+	}
+	// Single connection eliminates SQLITE_BUSY contention and preserves :memory: state across goroutines.
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+
+	s := &Store{db: db, path: trimmed}
+	if err := s.configurePragmas(isMemory); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := s.migrate(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// Close cleanly closes the underlying SQLite connection pool.
+func (s *Store) Close() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+// DB exposes the underlying *sql.DB for diagnostic inspection if needed.
+func (s *Store) DB() *sql.DB {
+	return s.db
+}
+
+func (s *Store) configurePragmas(isMemory bool) error {
+	pragmas := []string{
+		"PRAGMA foreign_keys = ON;",
+		"PRAGMA busy_timeout = 5000;",
+	}
+	if !isMemory {
+		pragmas = append(pragmas,
+			"PRAGMA journal_mode = WAL;",
+			"PRAGMA synchronous = NORMAL;",
+		)
+	}
+	for _, p := range pragmas {
+		if _, err := s.db.Exec(p); err != nil {
+			return fmt.Errorf("store: pragma %q: %w", p, err)
+		}
+	}
+	return nil
+}
+
+type migration struct {
+	version int
+	sql     string
+}
+
+var migrations = []migration{
+	{
+		version: 1,
+		sql: `
+CREATE TABLE IF NOT EXISTS facts (
+	id           TEXT PRIMARY KEY,
+	collector    TEXT NOT NULL,
+	target_id    TEXT NOT NULL,
+	kind         TEXT NOT NULL,
+	fact_key     TEXT NOT NULL,
+	data_json    TEXT NOT NULL,
+	content_hash TEXT NOT NULL,
+	collected_at TEXT NOT NULL,
+	updated_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_facts_target_kind ON facts(target_id, kind);
+CREATE INDEX IF NOT EXISTS idx_facts_content_hash ON facts(content_hash);
+CREATE INDEX IF NOT EXISTS idx_facts_updated_at ON facts(updated_at);
+
+CREATE TABLE IF NOT EXISTS findings (
+	fingerprint      TEXT PRIMARY KEY,
+	id               TEXT NOT NULL,
+	rule_id          TEXT NOT NULL,
+	module           TEXT NOT NULL,
+	title            TEXT NOT NULL,
+	severity         TEXT NOT NULL,
+	impact           TEXT NOT NULL DEFAULT '',
+	asset_json       TEXT NOT NULL,
+	asset_host       TEXT NOT NULL DEFAULT '',
+	asset_scope      TEXT NOT NULL DEFAULT 'host',
+	reach_json       TEXT NOT NULL,
+	vuln_json        TEXT NOT NULL DEFAULT '',
+	evidence_json    TEXT NOT NULL DEFAULT '{}',
+	attack_path_json TEXT NOT NULL DEFAULT '[]',
+	history_days     INTEGER,
+	remediation_json TEXT NOT NULL DEFAULT '{}',
+	explanation      TEXT NOT NULL DEFAULT '',
+	ai_explanation   TEXT NOT NULL DEFAULT '',
+	status           TEXT NOT NULL,
+	ticket_url       TEXT NOT NULL DEFAULT '',
+	expires_at       TEXT,
+	first_seen_at    TEXT NOT NULL,
+	last_seen_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_findings_status ON findings(status);
+CREATE INDEX IF NOT EXISTS idx_findings_scope ON findings(asset_scope);
+CREATE INDEX IF NOT EXISTS idx_findings_host ON findings(asset_host);
+
+CREATE TABLE IF NOT EXISTS login_history (
+	target_id         TEXT NOT NULL,
+	username          TEXT NOT NULL,
+	first_observed_at TEXT NOT NULL,
+	last_observed_at  TEXT NOT NULL,
+	last_login_at     TEXT,
+	source            TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (target_id, username)
+);
+
+CREATE TABLE IF NOT EXISTS traps (
+	id              TEXT PRIMARY KEY,
+	token_id        TEXT NOT NULL UNIQUE,
+	plugin_id       TEXT NOT NULL,
+	tier            TEXT NOT NULL,
+	target_id       TEXT NOT NULL,
+	host            TEXT NOT NULL DEFAULT '',
+	location        TEXT NOT NULL,
+	callback_url    TEXT NOT NULL DEFAULT '',
+	defanged_url    TEXT NOT NULL DEFAULT '',
+	credential_hint TEXT NOT NULL DEFAULT '',
+	active          INTEGER NOT NULL DEFAULT 1,
+	metadata_json   TEXT NOT NULL DEFAULT '{}',
+	created_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_traps_tier ON traps(tier);
+
+CREATE TABLE IF NOT EXISTS trap_events (
+	id              TEXT PRIMARY KEY,
+	trap_id         TEXT NOT NULL,
+	token_id        TEXT NOT NULL,
+	tier            TEXT NOT NULL,
+	kind            TEXT NOT NULL,
+	host            TEXT NOT NULL DEFAULT '',
+	source_ip       TEXT NOT NULL,
+	asn             TEXT NOT NULL DEFAULT '',
+	country         TEXT NOT NULL DEFAULT '',
+	user_agent      TEXT NOT NULL DEFAULT '',
+	credential_used TEXT NOT NULL DEFAULT '',
+	route_path      TEXT NOT NULL DEFAULT '',
+	request_summary TEXT NOT NULL DEFAULT '',
+	self_test       INTEGER NOT NULL DEFAULT 0,
+	public_scanner  INTEGER NOT NULL DEFAULT 0,
+	headers_json    TEXT NOT NULL DEFAULT '{}',
+	triggered_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_trap_events_triggered_at ON trap_events(triggered_at);
+CREATE INDEX IF NOT EXISTS idx_trap_events_tier_kind ON trap_events(tier, kind);
+
+CREATE TABLE IF NOT EXISTS redaction_maps (
+	session_id TEXT PRIMARY KEY,
+	ciphertext BLOB NOT NULL,
+	created_at TEXT NOT NULL,
+	expires_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_redaction_maps_created_at ON redaction_maps(created_at);
+
+CREATE TABLE IF NOT EXISTS token_usage (
+	usage_date        TEXT NOT NULL,
+	provider          TEXT NOT NULL,
+	model             TEXT NOT NULL,
+	prompt_tokens     INTEGER NOT NULL DEFAULT 0,
+	completion_tokens INTEGER NOT NULL DEFAULT 0,
+	total_tokens      INTEGER NOT NULL DEFAULT 0,
+	calls             INTEGER NOT NULL DEFAULT 0,
+	updated_at        TEXT NOT NULL,
+	PRIMARY KEY (usage_date, provider, model)
+);
+`,
+	},
+}
+
+func (s *Store) migrate(ctx context.Context) error {
+	if _, err := s.db.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS schema_migrations (
+	version    INTEGER PRIMARY KEY,
+	applied_at TEXT NOT NULL
+);`); err != nil {
+		return fmt.Errorf("store: create schema_migrations: %w", err)
+	}
+
+	for _, m := range migrations {
+		var count int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM schema_migrations WHERE version = ?`, m.version).Scan(&count); err != nil {
+			return err
+		}
+		if count > 0 {
+			continue
+		}
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, m.sql); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("store: apply migration v%d: %w", m.version, err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)`,
+			m.version, formatTime(time.Now().UTC())); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// PruneStats reports the number of expired rows removed by retention rotation.
+type PruneStats struct {
+	TrapEventsDeleted    int64
+	RedactionMapsDeleted int64
+	FactsDeleted         int64
+	FixedFindingsDeleted int64
+	TokenUsageDeleted    int64
+}
+
+// PruneRetention enforces KYUU's data retention policy (default 90 days per PRD 5.3),
+// removing aged trap events, redaction maps, stale facts, old fixed findings, and aged token usage rows.
+func (s *Store) PruneRetention(ctx context.Context, retentionDays int, now time.Time) (PruneStats, error) {
+	if retentionDays <= 0 {
+		retentionDays = core.DefaultRetentionDays
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+
+	cutoff := now.Add(-time.Duration(retentionDays) * 24 * time.Hour)
+	cutoffStr := formatTime(cutoff)
+	nowStr := formatTime(now)
+	cutoffDate := cutoff.Format("2006-01-02")
+
+	var stats PruneStats
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return stats, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM trap_events WHERE triggered_at < ?`, cutoffStr)
+	if err != nil {
+		return stats, err
+	}
+	stats.TrapEventsDeleted, _ = res.RowsAffected()
+
+	res, err = tx.ExecContext(ctx, `DELETE FROM redaction_maps WHERE created_at < ? OR (expires_at IS NOT NULL AND expires_at != '' AND expires_at <= ?)`, cutoffStr, nowStr)
+	if err != nil {
+		return stats, err
+	}
+	stats.RedactionMapsDeleted, _ = res.RowsAffected()
+
+	res, err = tx.ExecContext(ctx, `DELETE FROM facts WHERE updated_at < ?`, cutoffStr)
+	if err != nil {
+		return stats, err
+	}
+	stats.FactsDeleted, _ = res.RowsAffected()
+
+	res, err = tx.ExecContext(ctx, `DELETE FROM findings WHERE status = ? AND last_seen_at < ?`, string(core.StatusFixed), cutoffStr)
+	if err != nil {
+		return stats, err
+	}
+	stats.FixedFindingsDeleted, _ = res.RowsAffected()
+
+	res, err = tx.ExecContext(ctx, `DELETE FROM token_usage WHERE usage_date < ?`, cutoffDate)
+	if err != nil {
+		return stats, err
+	}
+	stats.TokenUsageDeleted, _ = res.RowsAffected()
+
+	if err := tx.Commit(); err != nil {
+		return stats, err
+	}
+	return stats, nil
+}
+
+// formatTime formats timestamps using fixed-width 9-digit nanoseconds in UTC so lexicographical SQLite comparisons match chronological order.
+const sqliteTimeLayout = "2006-01-02T15:04:05.000000000Z"
+
+func formatTime(t time.Time) string {
+	return t.UTC().Format(sqliteTimeLayout)
+}
+
+func parseTime(raw string) (time.Time, error) {
+	if raw == "" {
+		return time.Time{}, nil
+	}
+	if t, err := time.Parse(sqliteTimeLayout, raw); err == nil {
+		return t.UTC(), nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return t.UTC(), nil
+}

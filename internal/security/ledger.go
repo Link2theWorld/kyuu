@@ -1,0 +1,251 @@
+package security
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// GenesisPrevHash is the canonical prev_hash anchor for the first entry (Seq == 1) in an Audit Ledger.
+const GenesisPrevHash = "0000000000000000000000000000000000000000000000000000000000000000"
+
+// ErrLedgerTampered is returned when any modification, deletion, reordering, or corruption is detected in the hash chain.
+var ErrLedgerTampered = errors.New("security: audit ledger integrity violation detected")
+
+// LedgerEntry represents one immutable record in the append-only SHA-256 hash-chain Audit Ledger (PRD 5.2).
+type LedgerEntry struct {
+	Seq       uint64            `json:"seq"`
+	Timestamp time.Time         `json:"timestamp"`
+	Action    string            `json:"action"`
+	Actor     string            `json:"actor"`
+	Target    string            `json:"target,omitempty"`
+	Details   map[string]string `json:"details,omitempty"`
+	PrevHash  string            `json:"prev_hash"`
+	Hash      string            `json:"hash"`
+}
+
+// ComputeEntryHash computes the deterministic SHA-256 digest over all fields of e (excluding e.Hash).
+func ComputeEntryHash(e LedgerEntry) string {
+	h := sha256.New()
+	writeField := func(s string) {
+		h.Write([]byte(strconv.Itoa(len(s))))
+		h.Write([]byte{':'})
+		h.Write([]byte(s))
+		h.Write([]byte{0})
+	}
+
+	writeField(strconv.FormatUint(e.Seq, 10))
+	writeField(e.Timestamp.UTC().Format(time.RFC3339Nano))
+	writeField(e.Action)
+	writeField(e.Actor)
+	writeField(e.Target)
+	writeField(e.PrevHash)
+
+	keys := make([]string, 0, len(e.Details))
+	for k := range e.Details {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	writeField(strconv.Itoa(len(keys)))
+	for _, k := range keys {
+		writeField(k)
+		writeField(e.Details[k])
+	}
+
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// Ledger manages an append-only JSONL SHA-256 hash-chain audit log on disk.
+type Ledger struct {
+	mu   sync.Mutex
+	path string
+}
+
+// OpenLedger opens or initializes an Audit Ledger at path and verifies any pre-existing chain.
+func OpenLedger(path string) (*Ledger, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("security: ledger path cannot be empty")
+	}
+	l := &Ledger{path: path}
+	if err := l.Verify(); err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
+// Append verifies existing chain integrity, appends a new hash-chained entry, and fsyncs it to disk.
+func (l *Ledger) Append(action, actor, target string, details map[string]string) (LedgerEntry, error) {
+	if strings.TrimSpace(action) == "" {
+		return LedgerEntry{}, errors.New("security: ledger action is required")
+	}
+	if strings.TrimSpace(actor) == "" {
+		actor = "system"
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	entries, err := l.readAndVerifyLocked()
+	if err != nil {
+		return LedgerEntry{}, err
+	}
+
+	prevHash := GenesisPrevHash
+	nextSeq := uint64(1)
+	if len(entries) > 0 {
+		last := entries[len(entries)-1]
+		prevHash = last.Hash
+		nextSeq = last.Seq + 1
+	}
+
+	var copiedDetails map[string]string
+	if len(details) > 0 {
+		copiedDetails = make(map[string]string, len(details))
+		for k, v := range details {
+			copiedDetails[k] = v
+		}
+	}
+
+	entry := LedgerEntry{
+		Seq:       nextSeq,
+		Timestamp: time.Now().UTC(),
+		Action:    strings.TrimSpace(action),
+		Actor:     strings.TrimSpace(actor),
+		Target:    strings.TrimSpace(target),
+		Details:   copiedDetails,
+		PrevHash:  prevHash,
+	}
+	entry.Hash = ComputeEntryHash(entry)
+
+	line, err := json.Marshal(entry)
+	if err != nil {
+		return LedgerEntry{}, err
+	}
+	line = append(line, '\n')
+
+	if err := os.MkdirAll(filepath.Dir(l.path), 0o700); err != nil {
+		return LedgerEntry{}, err
+	}
+	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return LedgerEntry{}, err
+	}
+	if _, err := f.Write(line); err != nil {
+		_ = f.Close()
+		return LedgerEntry{}, err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return LedgerEntry{}, err
+	}
+	if err := f.Close(); err != nil {
+		return LedgerEntry{}, err
+	}
+	return entry, nil
+}
+
+// List reads all ledger entries from disk and verifies hash-chain integrity before returning them.
+func (l *Ledger) List() ([]LedgerEntry, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.readAndVerifyLocked()
+}
+
+// Verify checks the entire on-disk Audit Ledger from genesis, detecting any field edit, deletion, insertion, or corruption.
+func (l *Ledger) Verify() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, err := l.readAndVerifyLocked()
+	return err
+}
+
+// VerifyExpectingHead verifies the chain AND checks that the latest sequence number and head hash match an external checkpoint,
+// catching even tail truncation when a checkpoint is tracked.
+func (l *Ledger) VerifyExpectingHead(expectedSeq uint64, expectedHeadHash string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	entries, err := l.readAndVerifyLocked()
+	if err != nil {
+		return err
+	}
+	if expectedSeq == 0 {
+		if len(entries) != 0 {
+			return fmt.Errorf("%w: expected empty ledger, found %d entries", ErrLedgerTampered, len(entries))
+		}
+		return nil
+	}
+	if len(entries) == 0 {
+		return fmt.Errorf("%w: ledger truncated to empty, expected seq %d", ErrLedgerTampered, expectedSeq)
+	}
+	last := entries[len(entries)-1]
+	if last.Seq != expectedSeq || last.Hash != expectedHeadHash {
+		return fmt.Errorf("%w: head mismatch (got seq=%d hash=%s, want seq=%d hash=%s)",
+			ErrLedgerTampered, last.Seq, last.Hash, expectedSeq, expectedHeadHash)
+	}
+	return nil
+}
+
+func (l *Ledger) readAndVerifyLocked() ([]LedgerEntry, error) {
+	raw, err := os.ReadFile(l.path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, nil
+	}
+
+	var entries []LedgerEntry
+	scanner := bufio.NewScanner(bytes.NewReader(raw))
+	// Allow up to 2 MiB per JSONL line.
+	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
+
+	expectedSeq := uint64(1)
+	expectedPrev := GenesisPrevHash
+	lineNum := 0
+
+	for scanner.Scan() {
+		lineNum++
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			return nil, fmt.Errorf("%w: unexpected blank line at line %d", ErrLedgerTampered, lineNum)
+		}
+		var entry LedgerEntry
+		if err := json.Unmarshal(line, &entry); err != nil {
+			return nil, fmt.Errorf("%w: malformed entry at line %d: %v", ErrLedgerTampered, lineNum, err)
+		}
+		if entry.Seq != expectedSeq {
+			return nil, fmt.Errorf("%w: sequence discontinuity at line %d (got seq=%d, expected seq=%d)",
+				ErrLedgerTampered, lineNum, entry.Seq, expectedSeq)
+		}
+		if entry.PrevHash != expectedPrev {
+			return nil, fmt.Errorf("%w: broken prev_hash link at seq %d (got %s, expected %s)",
+				ErrLedgerTampered, entry.Seq, entry.PrevHash, expectedPrev)
+		}
+		computed := ComputeEntryHash(entry)
+		if entry.Hash != computed {
+			return nil, fmt.Errorf("%w: hash mismatch at seq %d (got %s, computed %s)",
+				ErrLedgerTampered, entry.Seq, entry.Hash, computed)
+		}
+		entries = append(entries, entry)
+		expectedSeq++
+		expectedPrev = entry.Hash
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("%w: read error: %v", ErrLedgerTampered, err)
+	}
+	return entries, nil
+}

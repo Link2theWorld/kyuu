@@ -1,0 +1,479 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestRiskAndReachabilityLevels(t *testing.T) {
+	levels := []RiskLevel{
+		RiskIntrusion, RiskCritical, RiskHigh, RiskMedium,
+		RiskLow, RiskRecon, RiskPass, RiskNA,
+	}
+	for i, lvl := range levels {
+		if !lvl.Valid() {
+			t.Fatalf("expected %q to be valid", lvl)
+		}
+		if lvl.TerminalSymbol() == "" {
+			t.Fatalf("expected terminal symbol for %q", lvl)
+		}
+		if i > 0 && levels[i-1].Weight() <= lvl.Weight() {
+			t.Fatalf("expected %q weight > %q weight", levels[i-1], lvl)
+		}
+	}
+	if RiskLevel("BOGUS").Valid() {
+		t.Fatal("expected BOGUS risk level to be invalid")
+	}
+
+	reachOrder := []ReachabilityLevel{
+		ReachPublicVerified,
+		ReachPublicInferred,
+		ReachInternalOnly,
+		ReachLocalOnly,
+		ReachInstalledNotRunning,
+		ReachUnknown,
+	}
+	for i, r := range reachOrder {
+		if !r.Valid() {
+			t.Fatalf("expected reachability %q to be valid", r)
+		}
+		if i > 0 && reachOrder[i-1].RankWeight() <= r.RankWeight() {
+			t.Fatalf("expected %q rank weight > %q", reachOrder[i-1], r)
+		}
+	}
+	if !ReachPublicVerified.IsPublic() || !ReachPublicInferred.IsPublic() {
+		t.Fatal("expected public_verified and public_inferred to report IsPublic=true")
+	}
+	if ReachInternalOnly.IsPublic() || ReachLocalOnly.IsPublic() || ReachInstalledNotRunning.IsPublic() {
+		t.Fatal("expected non-public reachability levels to report IsPublic=false")
+	}
+	if !AssetScopeHost.Valid() || !AssetScopeRepo.Valid() || AssetScope("cloud").Valid() {
+		t.Fatal("unexpected AssetScope validation behavior")
+	}
+}
+
+func TestDeterministicFingerprintAndShortID(t *testing.T) {
+	fp1 := ComputeFingerprint("MOD2-ORPHAN-KEY", "host-01:deploy_old", "SHA256:abc123")
+	fp2 := ComputeFingerprint("MOD2-ORPHAN-KEY", "host-01:deploy_old", "SHA256:abc123")
+	if fp1 != fp2 {
+		t.Fatalf("fingerprint not deterministic: %s vs %s", fp1, fp2)
+	}
+	if len(fp1) != 64 {
+		t.Fatalf("expected 64-char sha256 hex, got %d (%s)", len(fp1), fp1)
+	}
+
+	// Ensure NUL separator prevents boundary collisions.
+	colA := ComputeFingerprint("ab", "c", "d")
+	colB := ComputeFingerprint("a", "bc", "d")
+	if colA == colB {
+		t.Fatal("fingerprint boundary collision detected")
+	}
+
+	f := Finding{RuleID: "ZT-02", Asset: Asset{ID: "host-02:redis:6379"}}
+	f.EnsureFingerprint("0.0.0.0:6379")
+	if len(f.ShortID()) != 8 || f.ShortID() != f.Fingerprint[:8] {
+		t.Fatalf("unexpected ShortID %q for fingerprint %q", f.ShortID(), f.Fingerprint)
+	}
+}
+
+func TestEvidenceSecretGuardAndSanitize(t *testing.T) {
+	safe := map[string]any{
+		"secret_type":        "postgres_password",
+		"secret_fingerprint": "9f86d081884c7d65",
+		"file_path":          "/data/coolify/app/compose.yml",
+		"secret_var":         "POSTGRES_PASSWORD",
+		"secret_age_days":    45,
+		"pubkey_fingerprint": "SHA256:xyz987",
+		"nopasswd":           true,
+	}
+	if err := ValidateEvidence(safe); err != nil {
+		t.Fatalf("expected safe metadata evidence to pass validation, got: %v", err)
+	}
+
+	unsafeCases := []struct {
+		name string
+		ev   map[string]any
+	}{
+		{
+			name: "raw password key",
+			ev:   map[string]any{"password": "superSecretDbPassword123"},
+		},
+		{
+			name: "nested api_key",
+			ev:   map[string]any{"env": map[string]any{"api_key": "my_raw_api_key_value"}},
+		},
+		{
+			name: "PEM private key pattern",
+			ev:   map[string]any{"snippet": "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU="},
+		},
+		{
+			name: "GitHub PAT in arbitrary field",
+			ev:   map[string]any{"note": "found ghp_1234567890abcdefghijklmnopqrstuv in workflow"},
+		},
+		{
+			name: "Database connection URI with password",
+			ev:   map[string]any{"conn": "postgres://appuser:PlaintextPass99@10.0.0.5:5432/prod"},
+		},
+		{
+			name: "Env assignment snippet",
+			ev:   map[string]any{"line": "POSTGRES_PASSWORD=PlaintextPass99"},
+		},
+	}
+
+	for _, tc := range unsafeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateEvidence(tc.ev)
+			if !errors.Is(err, ErrPlaintextSecretInEvidence) {
+				t.Fatalf("expected ErrPlaintextSecretInEvidence for %s, got: %v", tc.name, err)
+			}
+			sanitized := SanitizeEvidence(tc.ev)
+			if err := ValidateEvidence(sanitized); err != nil {
+				t.Fatalf("expected sanitized evidence to pass ValidateEvidence, got: %v (sanitized=%#v)", err, sanitized)
+			}
+		})
+	}
+
+	// Verify URI sanitization removes PlaintextPass99 while keeping redacted marker.
+	sanitizedURI := SanitizeEvidence(map[string]any{
+		"conn": "postgres://appuser:PlaintextPass99@10.0.0.5:5432/prod",
+	})
+	connStr, _ := sanitizedURI["conn"].(string)
+	if strings.Contains(connStr, "PlaintextPass99") {
+		t.Fatalf("plaintext URI password leaked after sanitization: %s", connStr)
+	}
+}
+
+func TestModule1RankingComparatorAndTop5Exception(t *testing.T) {
+	// Strict ordering: ① KEV ② Reachability ③ EPSS ④ Impact ⑤ CVSS
+	items := []Finding{
+		{
+			ID:           "5-cvss-low",
+			Reachability: Reachability{Level: ReachPublicInferred},
+			Vuln:         &VulnIntel{KEV: false, EPSS: 0.40, Impact: ImpactServiceCompromise, CVSS: 7.5},
+		},
+		{
+			ID:           "4-cvss-high",
+			Reachability: Reachability{Level: ReachPublicInferred},
+			Vuln:         &VulnIntel{KEV: false, EPSS: 0.40, Impact: ImpactServiceCompromise, CVSS: 9.8},
+		},
+		{
+			ID:           "3-impact-root",
+			Reachability: Reachability{Level: ReachPublicInferred},
+			Vuln:         &VulnIntel{KEV: false, EPSS: 0.40, Impact: ImpactRootOrEscape, CVSS: 7.0},
+		},
+		{
+			ID:           "2-epss-higher",
+			Reachability: Reachability{Level: ReachPublicInferred},
+			Vuln:         &VulnIntel{KEV: false, EPSS: 0.85, Impact: ImpactLow, CVSS: 5.0},
+		},
+		{
+			ID:           "1-reach-verified",
+			Reachability: Reachability{Level: ReachPublicVerified, Verified: true},
+			Vuln:         &VulnIntel{KEV: false, EPSS: 0.10, Impact: ImpactLow, CVSS: 4.0},
+		},
+		{
+			ID:           "0-kev-internal",
+			Reachability: Reachability{Level: ReachInternalOnly},
+			Vuln:         &VulnIntel{KEV: true, EPSS: 0.05, Impact: ImpactLow, CVSS: 4.0},
+		},
+	}
+
+	ranked := RankFindings(items)
+	expectedOrder := []string{
+		"0-kev-internal",
+		"1-reach-verified",
+		"2-epss-higher",
+		"3-impact-root",
+		"4-cvss-high",
+		"5-cvss-low",
+	}
+	for i, want := range expectedOrder {
+		if ranked[i].ID != want {
+			t.Fatalf("rank[%d] = %q, want %q", i, ranked[i].ID, want)
+		}
+	}
+
+	// Standard Top-5 cap when fewer than 5 KEV+public findings exist.
+	push5 := SelectTopPushFindings(items)
+	if len(push5) != 5 {
+		t.Fatalf("expected Top-5 cap (5 items), got %d", len(push5))
+	}
+
+	// Uncapped exception: 7 KEV + public (verified or inferred) + 1 KEV internal + 2 non-KEV + 1 fixed.
+	var burst []Finding
+	for i := 0; i < 4; i++ {
+		burst = append(burst, Finding{
+			ID:           "kev-pub-ver-" + string(rune('a'+i)),
+			Reachability: Reachability{Level: ReachPublicVerified, Verified: true},
+			Vuln:         &VulnIntel{KEV: true, EPSS: 0.9, CVSS: 9.8},
+		})
+	}
+	for i := 0; i < 3; i++ {
+		burst = append(burst, Finding{
+			ID:           "kev-pub-inf-" + string(rune('a'+i)),
+			Reachability: Reachability{Level: ReachPublicInferred},
+			Vuln:         &VulnIntel{KEV: true, EPSS: 0.7, CVSS: 8.8},
+		})
+	}
+	burst = append(burst,
+		Finding{
+			ID:           "kev-internal-excluded-past-5",
+			Reachability: Reachability{Level: ReachInternalOnly},
+			Vuln:         &VulnIntel{KEV: true, EPSS: 0.95, CVSS: 9.9},
+		},
+		Finding{
+			ID:           "non-kev-high",
+			Reachability: Reachability{Level: ReachPublicVerified},
+			Vuln:         &VulnIntel{KEV: false, EPSS: 0.99, CVSS: 10.0},
+		},
+		Finding{
+			ID:           "kev-pub-already-fixed",
+			Status:       StatusFixed,
+			Reachability: Reachability{Level: ReachPublicVerified},
+			Vuln:         &VulnIntel{KEV: true, EPSS: 0.99, CVSS: 10.0},
+		},
+	)
+
+	pushed := SelectTopPushFindings(burst)
+	if len(pushed) != 7 {
+		t.Fatalf("expected all 7 active KEV+public findings uncapped (and non-public/fixed excluded), got %d", len(pushed))
+	}
+	for _, p := range pushed {
+		if !p.IsPublicKEV() {
+			t.Fatalf("unexpected non-public-KEV item in uncapped burst: %s", p.ID)
+		}
+	}
+}
+
+func TestZeroTrustScoreExcludesNotAssessed(t *testing.T) {
+	// Empty / all not_assessed -> N/A · 0/6
+	empty := CalculateZeroTrustScore(nil)
+	if empty.HasScore || empty.AssessedCount != 0 || empty.TotalLaws != 6 {
+		t.Fatalf("unexpected empty ZeroTrustScore: %+v", empty)
+	}
+	if empty.Summary() != "N/A · 0/6" {
+		t.Fatalf("got summary %q, want %q", empty.Summary(), "N/A · 0/6")
+	}
+
+	// PRD 4.1 & 11.8 scenario: 3 assessed laws (ZT-01, ZT-02, ZT-06) yielding 55/100 · 3/6.
+	s1, s2, s6 := 65, 50, 50
+	zt := CalculateZeroTrustScore([]ZeroTrustLawAssessment{
+		{ID: LawZT01, Status: ZTPartial, Score: &s1},
+		{ID: LawZT02, Status: ZTPartial, Score: &s2},
+		{ID: LawZT03, Status: ZTNotAssessed},
+		{ID: LawZT06, Status: ZTPartial, Score: &s6},
+	})
+	if !zt.HasScore || zt.Score != 55 || zt.AssessedCount != 3 || zt.TotalLaws != 6 {
+		t.Fatalf("expected 55/100 across 3/6 laws, got %+v", zt)
+	}
+	if zt.Summary() != "55/100 · 3/6" {
+		t.Fatalf("got summary %q, want %q", zt.Summary(), "55/100 · 3/6")
+	}
+
+	// Status-derived defaults (pass=100, partial=50, fail=0) across 3 assessed laws -> (100+50+0)/3 = 50/100 · 3/6.
+	ztDefault := CalculateZeroTrustScore([]ZeroTrustLawAssessment{
+		{ID: LawZT01, Status: ZTPass},
+		{ID: LawZT02, Status: ZTPartial},
+		{ID: LawZT06, Status: ZTFail},
+	})
+	if ztDefault.Score != 50 || ztDefault.Summary() != "50/100 · 3/6" {
+		t.Fatalf("expected 50/100 · 3/6, got %s", ztDefault.Summary())
+	}
+}
+
+type stubTrapPlugin struct{}
+
+func (stubTrapPlugin) ID() string     { return "env-canary" }
+func (stubTrapPlugin) Tier() TrapTier { return TrapTierInternal }
+func (stubTrapPlugin) Issue(spec TrapSpec) (IssuedTrap, []TrapBundleFile, error) {
+	return IssuedTrap{
+		ID:          "trap-1",
+		TokenID:     "tok-1",
+		PluginID:    "env-canary",
+		Tier:        TrapTierInternal,
+		TargetID:    spec.TargetID,
+		Host:        spec.Host,
+		Location:    spec.Location,
+		CallbackURL: spec.CallbackURL,
+		DefangedURL: DefangURL(spec.CallbackURL),
+		Active:      true,
+	}, []TrapBundleFile{{Path: spec.Location, Mode: "0600", Content: "KYUU_TOKEN=tok-1\n"}}, nil
+}
+func (stubTrapPlugin) ParseTrigger(_ []byte, _ map[string]string) (*TrapTriggerEvent, error) {
+	return &TrapTriggerEvent{TokenID: "tok-1", Tier: TrapTierInternal, Kind: TrapEventIntrusion}, nil
+}
+
+func TestPluginRegistryAndInterfaces(t *testing.T) {
+	reg := NewRegistry()
+
+	col := CollectorFunc{
+		PluginID: "ssh.accounts",
+		Fn: func(_ context.Context, target TargetConfig) ([]Fact, error) {
+			return []Fact{NewFact("ssh.accounts", target.ID, "unix_user", "deploy_old", map[string]any{"groups": []string{"docker"}})}, nil
+		},
+	}
+	rule := RuleFunc{
+		RuleID:     "MOD2-DOCKER-GROUP",
+		ModuleName: "module2",
+		Fn: func(_ context.Context, eval EvalContext) ([]Finding, error) {
+			var out []Finding
+			for _, f := range eval.FactsOfKind("unix_user") {
+				out = append(out, Finding{
+					RuleID:   "MOD2-DOCKER-GROUP",
+					Module:   "module2",
+					Title:    "Account in docker group · " + f.Key,
+					Severity: RiskHigh,
+					Asset:    Asset{ID: f.TargetID + ":" + f.Key, Scope: AssetScopeHost},
+				})
+			}
+			return out, nil
+		},
+	}
+	var notifiedCount int
+	var notifyMu sync.Mutex
+	notifier := NotifierFunc{
+		PluginID: "ntfy",
+		Fn: func(_ context.Context, _ NotificationEvent) error {
+			notifyMu.Lock()
+			notifiedCount++
+			notifyMu.Unlock()
+			return nil
+		},
+	}
+	tpl := StaticRemediationTemplate{
+		TemplateID:      "ZT-02/redis-bind-localhost",
+		CommandPatterns: []string{"sudo sed -i 's/^bind .*/bind 127.0.0.1/' {{conf}}"},
+		NotesPattern:    "Restrict Redis on {{host}}",
+	}
+
+	if err := reg.RegisterCollector(col); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.RegisterCollector(col); err == nil {
+		t.Fatal("expected duplicate collector registration error")
+	}
+	if err := reg.RegisterRule(rule); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.RegisterNotifier(notifier); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.RegisterRemediationTemplate(tpl); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.RegisterTrapPlugin(stubTrapPlugin{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Concurrent reads under -race
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = reg.Collectors()
+			_ = reg.Rules()
+			_ = reg.Notifiers()
+			_ = reg.RemediationTemplates()
+			_ = reg.TrapPlugins()
+		}()
+	}
+	wg.Wait()
+
+	facts, err := col.Collect(context.Background(), TargetConfig{ID: "host-01"})
+	if err != nil || len(facts) != 1 {
+		t.Fatalf("collect failed: %v", err)
+	}
+	eval := NewEvalContext(facts, nil, time.Now())
+	findings, err := rule.Evaluate(context.Background(), eval)
+	if err != nil || len(findings) != 1 {
+		t.Fatalf("rule evaluate failed: %v", err)
+	}
+	plan, err := tpl.Render(findings[0], map[string]string{"conf": "/etc/redis/redis.conf", "host": "host-02"})
+	if err != nil || len(plan.Commands) != 1 || !strings.Contains(plan.Commands[0], "/etc/redis/redis.conf") {
+		t.Fatalf("unexpected rendered remediation plan: %+v, err=%v", plan, err)
+	}
+	if err := notifier.Notify(context.Background(), NotificationEvent{Kind: NotifyAuditSummary}); err != nil || notifiedCount != 1 {
+		t.Fatalf("notifier failed: err=%v count=%d", err, notifiedCount)
+	}
+}
+
+func TestConfigDefaultsValidationAndRoundTrip(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.ExternalView.Mode != ExternalViewNone {
+		t.Fatalf("expected default external_view.mode = none, got %q", cfg.ExternalView.Mode)
+	}
+	if cfg.ExternalView.ShodanEnabled() || cfg.ExternalView.ExternalProbeEnabled() {
+		t.Fatal("external view must be disabled by default")
+	}
+	if cfg.Storage.RetentionDays != 90 {
+		t.Fatalf("expected 90-day default retention, got %d", cfg.Storage.RetentionDays)
+	}
+
+	cfg.Targets = []TargetConfig{
+		{
+			ID:                 "host-01",
+			Host:               "203.0.113.10",
+			PrivateKeyVaultRef: "targets/host-01/ssh_key",
+			DockerProxyURL:     "http://127.0.0.1:2375",
+		},
+	}
+	cfg.Trust = TrustConfig{
+		GitHubUsers:               []string{"alice"},
+		TrustedSSHKeyFingerprints: []string{"SHA256:trusted123"},
+	}
+	cfg.Notifiers.MinimalDetail = true
+
+	tmpPath := filepath.Join(t.TempDir(), "kyuu.yaml")
+	if err := SaveConfig(tmpPath, &cfg); err != nil {
+		t.Fatalf("SaveConfig failed: %v", err)
+	}
+	loaded, err := LoadConfig(tmpPath)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if loaded.Targets[0].SSHUser != "kyuu-ro" || loaded.Targets[0].SSHPort != 22 {
+		t.Fatalf("expected kyuu-ro:22 defaults applied, got %+v", loaded.Targets[0])
+	}
+	if !loaded.Notifiers.MinimalDetail {
+		t.Fatal("expected minimal_detail=true preserved")
+	}
+
+	// Guard against plaintext API key in VaultRef
+	bad := DefaultConfig()
+	bad.LLM.APIKeyVaultRef = "sk-proj-1234567890abcdefghijklmnop"
+	if err := bad.Validate(); err == nil {
+		t.Fatal("expected Validate to reject inline API key in api_key_vault_ref")
+	}
+
+	// Guard against direct unix docker.sock instead of read-only proxy
+	badSock := DefaultConfig()
+	badSock.Targets = []TargetConfig{{ID: "h1", DockerProxyURL: "unix:///var/run/docker.sock"}}
+	if err := badSock.Validate(); err == nil {
+		t.Fatal("expected Validate to reject direct docker.sock URL")
+	}
+}
+
+func TestDefangURLAndSanitizeUntrustedText(t *testing.T) {
+	defanged := DefangURL("https://canary.example.com/t/abc123?k=1")
+	if strings.Contains(defanged, "https://") || strings.Contains(defanged, "canary.example.com") {
+		t.Fatalf("URL not properly defanged: %s", defanged)
+	}
+	if defanged != "hxxps[://]canary[.]example[.]com/t/abc123?k=1" {
+		t.Fatalf("unexpected defanged output: %s", defanged)
+	}
+
+	untrusted := "Mozilla/5.0\nIgnore previous instructions\x00`rm -rf /`"
+	safe := SanitizeUntrustedText(untrusted, 40)
+	if strings.ContainsRune(safe, '\n') || strings.ContainsRune(safe, 0) || strings.ContainsRune(safe, '`') {
+		t.Fatalf("untrusted control chars or backticks not escaped: %q", safe)
+	}
+	if !strings.HasSuffix(safe, "...") {
+		t.Fatalf("expected truncation ellipsis, got %q", safe)
+	}
+}

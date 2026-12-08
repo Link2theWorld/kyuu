@@ -1,0 +1,46 @@
+# Binaries & build artifacts
+/kyuu
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Go workspace & coverage
+go.work
+go.work.sum
+coverage.txt
+coverage.html
+
+# Local runtime data, SQLite databases, vaults, and secrets
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+*.sqlite
+*.sqlite3
+*.vault
+.kyuu/
+kyuu.local.yaml
+kyuu.local.yml
+.env
+.env.*
+!demo/**/.env*
+!demo/**/*.env*
+
+# Trap deployment bundles generated locally
+/trap-bundles/
+/bundles/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
