@@ -1,0 +1,4 @@
+app.acme.example {
+	encode gzip
+	reverse_proxy acme-web:3000
+}

@@ -1,0 +1,705 @@
+package app
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"kyuu/internal/core"
+	"kyuu/internal/identity"
+	"kyuu/internal/security"
+	"kyuu/internal/ui"
+)
+
+// InitOptions configures interactive and non-interactive `kyuu init` execution.
+type InitOptions struct {
+	NonInteractive       bool
+	Hosts                []string
+	SSHKeyPath           string
+	FixtureDirs          []string
+	LocalRoots           []string
+	GitHubUsers          []string
+	TrustedKeys          []string
+	NtfyURL              string
+	NtfyToken            string
+	DiscordWebhook       string
+	SlackWebhook         string
+	TelegramToken        string
+	TelegramChat         string
+	TelegramAPIURL       string
+	GitHubToken          string
+	LLMProvider          string
+	LLMURL               string
+	LLMModel             string
+	LLMAPIKey            string
+	ExternalView         string
+	ProbeEndpoint        string
+	WriteTargetScriptDir string
+}
+
+// InitResult reports paths written during `kyuu init`.
+type InitResult struct {
+	ConfigPath            string
+	VaultPath             string
+	LedgerPath            string
+	TargetInitScriptPath  string
+	CollectorScriptPath   string
+	TargetsConfigured     int
+	NotifiersConfigured   int
+	ExternalViewMode      core.ExternalViewMode
+}
+
+type fixtureBundleManifest struct {
+	TrustedConfig struct {
+		GitHubUsers    []string `json:"github_users"`
+		TrustedSSHKeys []struct {
+			PublicKey   string `json:"public_key"`
+			Fingerprint string `json:"fingerprint"`
+		} `json:"trusted_ssh_keys"`
+	} `json:"trusted_config"`
+	Hosts []struct {
+		ID         string `json:"id"`
+		PublicIP   string `json:"public_ip"`
+		FixtureDir string `json:"fixture_dir"`
+	} `json:"hosts"`
+}
+
+// RunInit executes the interactive onboarding wizard or non-interactive flag initialization,
+// encrypting all credentials in security.Vault, exporting target onboarding scripts, and writing kyuu.yaml.
+func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult, error) {
+	if err := ctx.Err(); err != nil {
+		return InitResult{}, err
+	}
+
+	cfgPath := g.configFile()
+	cfg := core.DefaultConfig()
+	anchorStoragePaths(&cfg, cfgPath)
+
+	out := g.stdout()
+	renderer := NewRenderer(g, false)
+
+	// Interactive TTY wizard prompts when --non-interactive is false.
+	if !opts.NonInteractive {
+		if err := runInteractiveWizardPrompts(g.stdin(), out, &opts); err != nil {
+			return InitResult{}, err
+		}
+	}
+
+	// Always display factual External View tradeoffs per PRD Module 1 & 11.9.
+	_, _ = fmt.Fprintln(out, " External view options")
+	for _, opt := range core.ExternalViewTradeoffs() {
+		_, _ = fmt.Fprintf(out, "   %-18s  %s\n", opt.Mode, ui.SanitizeCopy(opt.Tradeoffs))
+	}
+
+	// Strict default: ExternalViewNone unless explicitly chosen by operator.
+	extMode := core.ExternalViewNone
+	if rawExt := strings.ToLower(strings.TrimSpace(opts.ExternalView)); rawExt != "" {
+		extMode = core.ExternalViewMode(rawExt)
+		if !extMode.Valid() {
+			return InitResult{}, fmt.Errorf("app: unsupported --external-view %q (want none, shodan_internetdb, external_probe, or both)", opts.ExternalView)
+		}
+	}
+	cfg.ExternalView.Mode = extMode
+	if ep := strings.TrimSpace(opts.ProbeEndpoint); ep != "" {
+		cfg.ExternalView.ProbeEndpoint = ep
+	}
+
+	// Parse SSH host targets.
+	for idx, rawHost := range opts.Hosts {
+		for _, part := range splitCommaOrSingle(rawHost) {
+			t, err := parseHostTargetSpec(part, idx+1)
+			if err != nil {
+				return InitResult{}, err
+			}
+			cfg.Targets = append(cfg.Targets, t)
+		}
+	}
+
+	// Parse fixture directories (supports single host dir, parent bundle dir, or manifest.json dir).
+	for _, rawDir := range opts.FixtureDirs {
+		if strings.TrimSpace(rawDir) == "" {
+			continue
+		}
+		targets, mf, err := resolveFixtureTargets(rawDir)
+		if err != nil {
+			return InitResult{}, err
+		}
+		cfg.Targets = append(cfg.Targets, targets...)
+		if mf != nil {
+			if len(opts.GitHubUsers) == 0 && len(cfg.Trust.GitHubUsers) == 0 {
+				cfg.Trust.GitHubUsers = append(cfg.Trust.GitHubUsers, mf.TrustedConfig.GitHubUsers...)
+			}
+			if len(opts.TrustedKeys) == 0 && len(cfg.Trust.TrustedSSHPublicKeys) == 0 && len(cfg.Trust.TrustedSSHKeyFingerprints) == 0 {
+				for _, tk := range mf.TrustedConfig.TrustedSSHKeys {
+					if strings.TrimSpace(tk.PublicKey) != "" {
+						cfg.Trust.TrustedSSHPublicKeys = append(cfg.Trust.TrustedSSHPublicKeys, strings.TrimSpace(tk.PublicKey))
+					}
+					if strings.TrimSpace(tk.Fingerprint) != "" {
+						cfg.Trust.TrustedSSHKeyFingerprints = append(cfg.Trust.TrustedSSHKeyFingerprints, strings.TrimSpace(tk.Fingerprint))
+					}
+				}
+			}
+		}
+	}
+
+	// Parse local root targets if provided.
+	for idx, rawLocal := range opts.LocalRoots {
+		trimmed := strings.TrimSpace(rawLocal)
+		if trimmed == "" {
+			continue
+		}
+		absLocal, err := filepath.Abs(trimmed)
+		if err != nil {
+			absLocal = filepath.Clean(trimmed)
+		}
+		cfg.Targets = append(cfg.Targets, core.TargetConfig{
+			ID:        fmt.Sprintf("local-%02d", idx+1),
+			Type:      core.TargetTypeLocal,
+			LocalRoot: absLocal,
+		})
+	}
+
+	// Trusted identities (GitHub users & SSH public keys / fingerprints).
+	for _, rawUser := range opts.GitHubUsers {
+		for _, u := range splitCommaOrSingle(rawUser) {
+			cfg.Trust.GitHubUsers = appendUniqueString(cfg.Trust.GitHubUsers, u)
+		}
+	}
+	for _, rawKey := range opts.TrustedKeys {
+		k := strings.TrimSpace(rawKey)
+		if k == "" {
+			continue
+		}
+		if strings.HasPrefix(k, "SHA256:") || strings.HasPrefix(k, "MD5:") {
+			cfg.Trust.TrustedSSHKeyFingerprints = appendUniqueString(cfg.Trust.TrustedSSHKeyFingerprints, k)
+		} else {
+			cfg.Trust.TrustedSSHPublicKeys = appendUniqueString(cfg.Trust.TrustedSSHPublicKeys, k)
+			if fp, err := identity.ComputeSSHFingerprint(k); err == nil && fp != "" {
+				cfg.Trust.TrustedSSHKeyFingerprints = appendUniqueString(cfg.Trust.TrustedSSHKeyFingerprints, fp)
+			}
+		}
+	}
+
+	// Anchor offline vulnerability intelligence path if discoverable on disk so kyuu.yaml works from any cwd.
+	if intelDir, cleanup, err := ResolveIntelDir(&cfg); err == nil {
+		// Persist IntelDir only when it points to a permanent directory (not an ephemeral temp unpack).
+		if !strings.Contains(filepath.Base(filepath.Dir(filepath.Dir(intelDir))), "kyuu-assets-") {
+			cfg.Storage.IntelDir = intelDir
+		}
+		cleanup()
+	}
+
+	// Open and initialize encrypted Vault (.kyuu/vault.enc).
+	vault, err := OpenVaultIfNeeded(g, &cfg, true)
+	if err != nil {
+		return InitResult{}, err
+	}
+
+	// Optional SSH private key file -> encrypted in Vault.
+	if keyFile := strings.TrimSpace(opts.SSHKeyPath); keyFile != "" {
+		pemBytes, err := os.ReadFile(keyFile)
+		if err != nil {
+			return InitResult{}, fmt.Errorf("app: read ssh private key %q: %w", keyFile, err)
+		}
+		if err := vault.Set("ssh_private_key", string(pemBytes)); err != nil {
+			return InitResult{}, err
+		}
+		for i := range cfg.Targets {
+			if cfg.Targets[i].Type == core.TargetTypeSSH && cfg.Targets[i].PrivateKeyVaultRef == "" {
+				cfg.Targets[i].PrivateKeyVaultRef = "ssh_private_key"
+			}
+		}
+	}
+
+	// Notification channels -> encrypt all webhooks/tokens in Vault (zero plaintext secrets in kyuu.yaml).
+	if rawNtfy := strings.TrimSpace(opts.NtfyURL); rawNtfy != "" {
+		ntfyCh, ntfySecret, err := buildNtfyChannelConfig(rawNtfy, opts.NtfyToken)
+		if err != nil {
+			return InitResult{}, err
+		}
+		if ntfySecret != "" {
+			if err := vault.Set("notifier_ntfy_token", ntfySecret); err != nil {
+				return InitResult{}, err
+			}
+			ntfyCh.SecretVaultRef = "notifier_ntfy_token"
+		}
+		cfg.Notifiers.Channels = append(cfg.Notifiers.Channels, ntfyCh)
+	}
+	if rawDiscord := strings.TrimSpace(opts.DiscordWebhook); rawDiscord != "" {
+		if err := validateHTTPURL("discord-webhook", rawDiscord); err != nil {
+			return InitResult{}, err
+		}
+		if err := vault.Set("notifier_discord_webhook", rawDiscord); err != nil {
+			return InitResult{}, err
+		}
+		cfg.Notifiers.Channels = append(cfg.Notifiers.Channels, core.NotifierChannelConfig{
+			ID:             "discord",
+			Type:           "discord",
+			Enabled:        true,
+			SecretVaultRef: "notifier_discord_webhook",
+		})
+	}
+	if rawSlack := strings.TrimSpace(opts.SlackWebhook); rawSlack != "" {
+		if err := validateHTTPURL("slack-webhook", rawSlack); err != nil {
+			return InitResult{}, err
+		}
+		if err := vault.Set("notifier_slack_webhook", rawSlack); err != nil {
+			return InitResult{}, err
+		}
+		cfg.Notifiers.Channels = append(cfg.Notifiers.Channels, core.NotifierChannelConfig{
+			ID:             "slack",
+			Type:           "slack",
+			Enabled:        true,
+			SecretVaultRef: "notifier_slack_webhook",
+		})
+	}
+	if rawTGToken := strings.TrimSpace(opts.TelegramToken); rawTGToken != "" || strings.TrimSpace(opts.TelegramChat) != "" {
+		if rawTGToken == "" || strings.TrimSpace(opts.TelegramChat) == "" {
+			return InitResult{}, errors.New("app: both --telegram-token and --telegram-chat are required for Telegram notifications")
+		}
+		if err := vault.Set("notifier_telegram_token", rawTGToken); err != nil {
+			return InitResult{}, err
+		}
+		cfg.Notifiers.Channels = append(cfg.Notifiers.Channels, core.NotifierChannelConfig{
+			ID:             "telegram",
+			Type:           "telegram",
+			Enabled:        true,
+			Endpoint:       strings.TrimSpace(opts.TelegramAPIURL),
+			SecretVaultRef: "notifier_telegram_token",
+			Options: map[string]string{
+				"chat_id": strings.TrimSpace(opts.TelegramChat),
+			},
+		})
+	}
+	if ghTok := strings.TrimSpace(opts.GitHubToken); ghTok != "" {
+		if err := vault.Set("github_token", ghTok); err != nil {
+			return InitResult{}, err
+		}
+	}
+
+	// LLM configuration -> encrypt API key in Vault if provided.
+	provider := strings.ToLower(strings.TrimSpace(opts.LLMProvider))
+	if provider == "" || g.NoLLM {
+		provider = "none"
+	}
+	switch provider {
+	case "none":
+		cfg.LLM.Provider = "none"
+		cfg.LLM.NoLLM = true
+	case "ollama", "openai", "openai_compatible", "openai-compatible", "vllm", "deepseek", "gemini":
+		cfg.LLM.Provider = provider
+		cfg.LLM.NoLLM = false
+		cfg.LLM.BaseURL = strings.TrimSpace(opts.LLMURL)
+		cfg.LLM.Model = strings.TrimSpace(opts.LLMModel)
+		if apiKey := strings.TrimSpace(opts.LLMAPIKey); apiKey != "" {
+			if err := vault.Set("llm_api_key", apiKey); err != nil {
+				return InitResult{}, err
+			}
+			cfg.LLM.APIKeyVaultRef = "llm_api_key"
+		}
+	default:
+		return InitResult{}, fmt.Errorf("app: unsupported --llm-provider %q (want none, ollama, or openai)", opts.LLMProvider)
+	}
+
+	// Ensure authenticated HMAC secret exists in Vault for canary callback verification.
+	if !vault.Has("canary_hmac_secret") {
+		hmacHex, err := randomHexBytes(32)
+		if err != nil {
+			return InitResult{}, err
+		}
+		if err := vault.Set("canary_hmac_secret", hmacHex); err != nil {
+			return InitResult{}, err
+		}
+	}
+	cfg.Serve.CanaryHMACVaultRef = "canary_hmac_secret"
+
+	if err := vault.Save(); err != nil {
+		return InitResult{}, err
+	}
+
+	// Export target read-only onboarding scripts (kyuu-target-init.sh & kyuu-readonly-collect.sh).
+	scriptDir := strings.TrimSpace(opts.WriteTargetScriptDir)
+	if scriptDir == "" {
+		scriptDir = filepath.Join(filepath.Dir(cfg.Storage.VaultPath), "scripts")
+	}
+	initScriptPath, collectScriptPath, err := WriteTargetOnboardingScripts(scriptDir)
+	if err != nil {
+		return InitResult{}, err
+	}
+
+	// Validate and save kyuu.yaml (0600, zero inline secrets).
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil && filepath.Dir(cfgPath) != "." {
+		return InitResult{}, err
+	}
+	if err := core.SaveConfig(cfgPath, &cfg); err != nil {
+		return InitResult{}, err
+	}
+
+	// Record onboarding event in hash-chain Audit Ledger.
+	ledger, err := security.OpenLedger(cfg.Storage.LedgerPath)
+	if err != nil {
+		return InitResult{}, err
+	}
+	if _, err := ledger.Append("config.init", "operator", cfgPath, map[string]string{
+		"targets":       strconv.Itoa(len(cfg.Targets)),
+		"notifiers":     strconv.Itoa(len(cfg.Notifiers.Channels)),
+		"external_view": string(cfg.ExternalView.Mode),
+		"llm_provider":  cfg.LLM.Provider,
+	}); err != nil {
+		return InitResult{}, err
+	}
+
+	res := InitResult{
+		ConfigPath:           cfgPath,
+		VaultPath:            cfg.Storage.VaultPath,
+		LedgerPath:           cfg.Storage.LedgerPath,
+		TargetInitScriptPath: initScriptPath,
+		CollectorScriptPath:  collectScriptPath,
+		TargetsConfigured:    len(cfg.Targets),
+		NotifiersConfigured:  len(cfg.Notifiers.Channels),
+		ExternalViewMode:     cfg.ExternalView.Mode,
+	}
+
+	_, _ = fmt.Fprintln(out)
+	_, _ = fmt.Fprintf(out, " %s\n", renderer.Catalog().T("brand.name")+" initialized")
+	_, _ = fmt.Fprintf(out, "   Config          %s\n", res.ConfigPath)
+	_, _ = fmt.Fprintf(out, "   Encrypted vault %s\n", res.VaultPath)
+	_, _ = fmt.Fprintf(out, "   Target script   %s\n", res.TargetInitScriptPath)
+	_, _ = fmt.Fprintf(out, "   Targets         %d\n", res.TargetsConfigured)
+	_, _ = fmt.Fprintf(out, "   External view   %s\n", res.ExternalViewMode)
+
+	return res, nil
+}
+
+// WriteTargetOnboardingScripts writes kyuu-target-init.sh and kyuu-readonly-collect.sh to dir with 0755 permissions.
+func WriteTargetOnboardingScripts(dir string) (targetInitPath string, collectorPath string, err error) {
+	initBytes, collectBytes, err := LoadOnboardingScripts()
+	if err != nil {
+		return "", "", err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", "", fmt.Errorf("app: mkdir script dir %q: %w", dir, err)
+	}
+	targetInitPath = filepath.Join(dir, "kyuu-target-init.sh")
+	collectorPath = filepath.Join(dir, "kyuu-readonly-collect.sh")
+	if err := os.WriteFile(targetInitPath, initBytes, 0o755); err != nil {
+		return "", "", err
+	}
+	if err := os.WriteFile(collectorPath, collectBytes, 0o755); err != nil {
+		return "", "", err
+	}
+	return targetInitPath, collectorPath, nil
+}
+
+func runInteractiveWizardPrompts(in io.Reader, out io.Writer, opts *InitOptions) error {
+	scanner := bufio.NewScanner(in)
+	ask := func(prompt, def string) string {
+		if def != "" {
+			_, _ = fmt.Fprintf(out, " %s [%s]: ", prompt, def)
+		} else {
+			_, _ = fmt.Fprintf(out, " %s: ", prompt)
+		}
+		if !scanner.Scan() {
+			return def
+		}
+		ans := strings.TrimSpace(scanner.Text())
+		if ans == "" {
+			return def
+		}
+		return ans
+	}
+
+	_, _ = fmt.Fprintln(out, " KYUU onboarding wizard")
+	if len(opts.Hosts) == 0 && len(opts.FixtureDirs) == 0 && len(opts.LocalRoots) == 0 {
+		if h := ask("Target SSH host (id=kyuu-ro@host:22, blank to skip)", ""); h != "" {
+			opts.Hosts = append(opts.Hosts, h)
+		}
+	}
+	if len(opts.GitHubUsers) == 0 {
+		if gh := ask("Trusted GitHub username (blank to skip)", ""); gh != "" {
+			opts.GitHubUsers = append(opts.GitHubUsers, gh)
+		}
+	}
+	if opts.NtfyURL == "" {
+		opts.NtfyURL = ask("ntfy topic URL (blank to skip)", "")
+	}
+	if opts.DiscordWebhook == "" {
+		opts.DiscordWebhook = ask("Discord webhook URL (blank to skip)", "")
+	}
+	if opts.LLMProvider == "" {
+		opts.LLMProvider = ask("LLM provider (none, ollama, openai)", "none")
+		switch strings.ToLower(opts.LLMProvider) {
+		case "ollama":
+			if opts.LLMURL == "" {
+				opts.LLMURL = ask("Ollama base URL", "http://127.0.0.1:11434")
+			}
+			if opts.LLMModel == "" {
+				opts.LLMModel = ask("Ollama model", "llama3.2")
+			}
+		case "openai":
+			if opts.LLMURL == "" {
+				opts.LLMURL = ask("OpenAI-compatible base URL", "https://api.openai.com")
+			}
+			if opts.LLMModel == "" {
+				opts.LLMModel = ask("Model name", "gpt-4o-mini")
+			}
+			if opts.LLMAPIKey == "" {
+				opts.LLMAPIKey = ask("LLM API key (stored in encrypted vault)", "")
+			}
+		}
+	}
+	if opts.ExternalView == "" {
+		_, _ = fmt.Fprintln(out, " Select external reachability verification (default: none)")
+		for _, t := range core.ExternalViewTradeoffs() {
+			_, _ = fmt.Fprintf(out, "   - %s: %s\n", t.Mode, ui.SanitizeCopy(t.Tradeoffs))
+		}
+		opts.ExternalView = ask("External view mode (none, shodan_internetdb, external_probe, both)", "none")
+		if opts.ExternalView == string(core.ExternalViewExternalProbe) || opts.ExternalView == string(core.ExternalViewBoth) {
+			if opts.ProbeEndpoint == "" {
+				opts.ProbeEndpoint = ask("External probe endpoint URL (blank for local TCP probe)", "")
+			}
+		}
+	}
+	return scanner.Err()
+}
+
+func anchorStoragePaths(cfg *core.Config, cfgPath string) {
+	dir := filepath.Dir(cfgPath)
+	if dir == "" || dir == "." {
+		return
+	}
+	cfg.Storage.DBPath = filepath.Join(dir, ".kyuu", "kyuu.db")
+	cfg.Storage.VaultPath = filepath.Join(dir, ".kyuu", "vault.enc")
+	cfg.Storage.LedgerPath = filepath.Join(dir, ".kyuu", "audit_ledger.jsonl")
+}
+
+func parseHostTargetSpec(raw string, index int) (core.TargetConfig, error) {
+	spec := strings.TrimSpace(raw)
+	if spec == "" {
+		return core.TargetConfig{}, errors.New("app: empty --host specification")
+	}
+
+	var id string
+	addrPart := spec
+	if eq := strings.IndexByte(spec, '='); eq > 0 {
+		id = strings.TrimSpace(spec[:eq])
+		addrPart = strings.TrimSpace(spec[eq+1:])
+	}
+
+	user := "kyuu-ro"
+	if at := strings.LastIndexByte(addrPart, '@'); at > 0 {
+		user = strings.TrimSpace(addrPart[:at])
+		addrPart = strings.TrimSpace(addrPart[at+1:])
+	}
+	if user == "" {
+		user = "kyuu-ro"
+	}
+
+	host := addrPart
+	port := 22
+	if h, pStr, err := net.SplitHostPort(addrPart); err == nil {
+		host = strings.TrimSpace(h)
+		p, pErr := strconv.Atoi(strings.TrimSpace(pStr))
+		if pErr != nil || p <= 0 || p > 65535 {
+			return core.TargetConfig{}, fmt.Errorf("app: invalid SSH port in --host %q", raw)
+		}
+		port = p
+	} else {
+		host = strings.Trim(addrPart, "[]")
+	}
+
+	if host == "" {
+		return core.TargetConfig{}, fmt.Errorf("app: missing hostname or IP in --host %q", raw)
+	}
+	if id == "" {
+		id = fmt.Sprintf("host-%02d", index)
+	}
+
+	var pubIP string
+	if ip := net.ParseIP(host); ip != nil && !ip.IsLoopback() && !ip.IsPrivate() {
+		pubIP = ip.String()
+	}
+
+	return core.TargetConfig{
+		ID:       id,
+		Name:     id,
+		Type:     core.TargetTypeSSH,
+		Host:     host,
+		PublicIP: pubIP,
+		SSHUser:  user,
+		SSHPort:  port,
+	}, nil
+}
+
+func resolveFixtureTargets(rawDir string) ([]core.TargetConfig, *fixtureBundleManifest, error) {
+	absDir, err := filepath.Abs(strings.TrimSpace(rawDir))
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := os.Stat(absDir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("app: stat --fixture-dir %q: %w", rawDir, err)
+	}
+	if !info.IsDir() {
+		return nil, nil, fmt.Errorf("app: --fixture-dir %q is not a directory", rawDir)
+	}
+
+	// Case 1: Bundle root with manifest.json (e.g. demo/fixtures).
+	manifestPath := filepath.Join(absDir, "manifest.json")
+	if rawMF, err := os.ReadFile(manifestPath); err == nil && len(rawMF) > 0 {
+		var mf fixtureBundleManifest
+		if err := json.Unmarshal(rawMF, &mf); err == nil && len(mf.Hosts) > 0 {
+			targets := make([]core.TargetConfig, 0, len(mf.Hosts))
+			for _, h := range mf.Hosts {
+				sub := h.FixtureDir
+				if sub == "" {
+					sub = h.ID
+				}
+				targets = append(targets, core.TargetConfig{
+					ID:          h.ID,
+					Name:        h.ID,
+					Type:        core.TargetTypeFixture,
+					PublicIP:    h.PublicIP,
+					FixturePath: filepath.Join(absDir, sub),
+				})
+			}
+			return targets, &mf, nil
+		}
+	}
+
+	// Case 2: Single host fixture directory.
+	if isSingleHostFixtureDir(absDir) {
+		id := filepath.Base(absDir)
+		return []core.TargetConfig{
+			{
+				ID:          id,
+				Name:        id,
+				Type:        core.TargetTypeFixture,
+				FixturePath: absDir,
+			},
+		}, nil, nil
+	}
+
+	// Case 3: Parent directory containing multiple host fixture subdirectories.
+	entries, err := os.ReadDir(absDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() && isSingleHostFixtureDir(filepath.Join(absDir, e.Name())) {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	if len(names) > 0 {
+		targets := make([]core.TargetConfig, 0, len(names))
+		for _, name := range names {
+			targets = append(targets, core.TargetConfig{
+				ID:          name,
+				Name:        name,
+				Type:        core.TargetTypeFixture,
+				FixturePath: filepath.Join(absDir, name),
+			})
+		}
+		return targets, nil, nil
+	}
+
+	// Fallback: treat absDir itself as a single fixture root.
+	id := filepath.Base(absDir)
+	return []core.TargetConfig{
+		{
+			ID:          id,
+			Name:        id,
+			Type:        core.TargetTypeFixture,
+			FixturePath: absDir,
+		},
+	}, nil, nil
+}
+
+func isSingleHostFixtureDir(dir string) bool {
+	for _, marker := range []string{"host_snapshot.json", "collector_output.txt", "etc"} {
+		if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func buildNtfyChannelConfig(rawURL, explicitToken string) (core.NotifierChannelConfig, string, error) {
+	if err := validateHTTPURL("ntfy-url", rawURL); err != nil {
+		return core.NotifierChannelConfig{}, "", err
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return core.NotifierChannelConfig{}, "", fmt.Errorf("app: invalid --ntfy-url: %w", err)
+	}
+
+	secret := strings.TrimSpace(explicitToken)
+	if u.User != nil {
+		if pass, ok := u.User.Password(); ok && pass != "" && secret == "" {
+			secret = pass
+		} else if uname := u.User.Username(); uname != "" && secret == "" {
+			secret = uname
+		}
+		u.User = nil
+	}
+
+	topic := strings.Trim(u.Path, "/")
+	baseEndpoint := u.Scheme + "://" + u.Host
+	opts := make(map[string]string)
+	if topic != "" {
+		opts["topic"] = topic
+	} else {
+		opts["topic"] = "kyuu-alerts"
+	}
+
+	return core.NotifierChannelConfig{
+		ID:       "ntfy",
+		Type:     "ntfy",
+		Enabled:  true,
+		Endpoint: baseEndpoint,
+		Options:  opts,
+	}, secret, nil
+}
+
+func validateHTTPURL(flagName, raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("app: invalid --%s URL %q", flagName, raw)
+	}
+	return nil
+}
+
+func splitCommaOrSingle(raw string) []string {
+	var out []string
+	for _, p := range strings.Split(raw, ",") {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func appendUniqueString(slice []string, item string) []string {
+	trimmed := strings.TrimSpace(item)
+	if trimmed == "" {
+		return slice
+	}
+	for _, existing := range slice {
+		if existing == trimmed {
+			return slice
+		}
+	}
+	return append(slice, trimmed)
+}

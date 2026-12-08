@@ -1,0 +1,1 @@
+tailscale: active interface=tailscale0 ipv4=100.64.0.2 pid=644 binary=/usr/sbin/tailscaled

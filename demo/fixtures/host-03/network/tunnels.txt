@@ -1,0 +1,2 @@
+tailscale: active interface=tailscale0 ipv4=100.64.0.3 pid=612 binary=/usr/sbin/tailscaled
+cloudflare_tunnel: active process=cloudflared pid=1488 upstream=http://127.0.0.1:8000 hostname=coolify.acme.example

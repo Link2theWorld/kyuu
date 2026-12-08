@@ -1,0 +1,59 @@
+===KYUU_META===
+host=host-01
+collected_at=2026-12-08T12:00:00Z
+os_id=ubuntu
+os_version=24.04
+===KYUU_SECTION:passwd===
+root:x:0:0:root:/root:/bin/bash
+daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin
+sshd:x:106:65534::/run/sshd:/usr/sbin/nologin
+alice:x:1000:1000:Alice Admin:/home/alice:/bin/bash
+deploy_old:x:1001:1001:Legacy Deploy Account:/home/deploy_old:/bin/bash
+dev_temp:x:1002:1002:Temporary Dev Account:/home/dev_temp:/bin/bash
+kyuu-ro:x:1099:1099:KYUU Read-Only Collector:/home/kyuu-ro:/bin/sh
+===KYUU_SECTION:group===
+root:x:0:
+daemon:x:1:
+sudo:x:27:alice
+docker:x:999:deploy_old
+alice:x:1000:
+deploy_old:x:1001:
+dev_temp:x:1002:
+kyuu-ro:x:1099:
+===KYUU_SECTION:sudoers===
+[/etc/sudoers]
+root ALL=(ALL:ALL) ALL
+%sudo ALL=(ALL:ALL) ALL
+[/etc/sudoers.d/90-dev-temp]
+dev_temp ALL=(ALL) NOPASSWD: ALL
+===KYUU_SECTION:authorized_keys===
+[user=alice path=/home/alice/.ssh/authorized_keys]
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKyuuTrustedAdminAliceKey0000000000000000001 alice@workstation
+[user=deploy_old path=/home/deploy_old/.ssh/authorized_keys]
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKyuuOrphanDeployOldKey999999999999999999999 ex-contractor@laptop
+[user=kyuu-ro path=/home/kyuu-ro/.ssh/authorized_keys]
+command="/usr/local/bin/kyuu-readonly-collect.sh",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKyuuCollectorReadOnlyKey0000000000000000001 kyuu-collector@control
+===KYUU_SECTION:lastlog===
+history_earliest=2026-08-10T00:00:01Z
+history_days=120
+alice	pts/0	198.51.100.42	2026-12-08T08:10:00Z
+deploy_old	pts/1	198.51.100.99	2026-09-01T09:15:00Z
+dev_temp	-	-	NEVER
+kyuu-ro	pts/2	198.51.100.10	2026-12-08T11:55:00Z
+===KYUU_SECTION:packages===
+manager=dpkg ecosystem=Ubuntu:24.04
+openssh-server	1:9.6p1-3ubuntu13.5	amd64	openssh
+docker-ce	5:27.3.1-1~ubuntu.24.04~noble	amd64	docker-ce
+sudo	1.9.15p5-3ubuntu5	amd64	sudo
+===KYUU_SECTION:listening_sockets===
+tcp	LISTEN	0.0.0.0:22	sshd	pid=812
+tcp	LISTEN	[::]:22	sshd	pid=812
+tcp	LISTEN	127.0.0.1:2375	docker-proxy	pid=1140
+===KYUU_SECTION:firewall===
+backend=ufw status=active default_incoming=deny default_outgoing=allow
+22/tcp ALLOW IN Anywhere
+===KYUU_SECTION:tunnels===
+none
+===KYUU_SECTION:proxy_configs===
+none
+===KYUU_END===

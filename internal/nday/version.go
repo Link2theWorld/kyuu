@@ -1,0 +1,315 @@
+package nday
+
+import (
+	"strconv"
+	"strings"
+)
+
+// CompareEcosystemVersions compares two package versions according to the package ecosystem and OSV range type.
+// Returns -1 if a < b, 0 if a == b, and +1 if a > b.
+func CompareEcosystemVersions(ecosystem, rangeType, a, b string) int {
+	eco := strings.ToLower(strings.TrimSpace(ecosystem))
+	switch {
+	case strings.HasPrefix(eco, "debian"), strings.HasPrefix(eco, "ubuntu"):
+		return CompareDpkgVersions(a, b)
+	case strings.HasPrefix(eco, "alpine"):
+		return CompareApkVersions(a, b)
+	case strings.HasPrefix(eco, "rocky"),
+		strings.HasPrefix(eco, "red hat"),
+		strings.HasPrefix(eco, "rhel"),
+		strings.HasPrefix(eco, "centos"),
+		strings.HasPrefix(eco, "almalinux"),
+		strings.HasPrefix(eco, "fedora"):
+		return CompareRPMVersions(a, b)
+	default:
+		if strings.EqualFold(rangeType, "ECOSYSTEM") && (strings.Contains(a, "+deb") || strings.Contains(b, "+deb") || strings.Contains(a, "ubuntu") || strings.Contains(b, "ubuntu")) {
+			return CompareDpkgVersions(a, b)
+		}
+		return CompareSemver(a, b)
+	}
+}
+
+// CompareDpkgVersions implements Debian Policy Manual §5.6.12 version comparison
+// (`[epoch:]upstream_version[-debian_revision]`), supporting tilde (`~`) pre-releases and distro security backports
+// (e.g. `1:9.2p1-2+deb12u3` vs `1:9.2p1-2+deb12u2`, `1.22.1-9+deb12u1`, `5:27.3.1-1~ubuntu.24.04~noble`).
+func CompareDpkgVersions(a, b string) int {
+	epochA, upA, revA := splitDpkgEVR(strings.TrimSpace(a))
+	epochB, upB, revB := splitDpkgEVR(strings.TrimSpace(b))
+
+	if epochA != epochB {
+		if epochA < epochB {
+			return -1
+		}
+		return 1
+	}
+	if cmp := compareDpkgPart(upA, upB); cmp != 0 {
+		return cmp
+	}
+	return compareDpkgPart(revA, revB)
+}
+
+func splitDpkgEVR(v string) (epoch int, upstream, revision string) {
+	rest := v
+	if colon := strings.IndexByte(rest, ':'); colon >= 0 {
+		if ep, err := strconv.Atoi(rest[:colon]); err == nil && ep >= 0 {
+			epoch = ep
+			rest = rest[colon+1:]
+		}
+	}
+	if dash := strings.LastIndexByte(rest, '-'); dash >= 0 {
+		upstream = rest[:dash]
+		revision = rest[dash+1:]
+	} else {
+		upstream = rest
+		revision = ""
+	}
+	return epoch, upstream, revision
+}
+
+func compareDpkgPart(a, b string) int {
+	i, j := 0, 0
+	for i < len(a) || j < len(b) {
+		// 1. Compare non-digit prefix character by character using Debian lexical rules.
+		for (i < len(a) && !isASCIIDigit(a[i])) || (j < len(b) && !isASCIIDigit(b[j])) {
+			var ca, cb byte
+			if i < len(a) && !isASCIIDigit(a[i]) {
+				ca = a[i]
+				i++
+			}
+			if j < len(b) && !isASCIIDigit(b[j]) {
+				cb = b[j]
+				j++
+			}
+			oa, ob := dpkgCharWeight(ca), dpkgCharWeight(cb)
+			if oa != ob {
+				if oa < ob {
+					return -1
+				}
+				return 1
+			}
+		}
+
+		// 2. Compare contiguous digit runs numerically without integer overflow.
+		startA := i
+		for i < len(a) && isASCIIDigit(a[i]) {
+			i++
+		}
+		startB := j
+		for j < len(b) && isASCIIDigit(b[j]) {
+			j++
+		}
+		if cmp := compareDecimalDigitStrings(a[startA:i], b[startB:j]); cmp != 0 {
+			return cmp
+		}
+	}
+	return 0
+}
+
+func dpkgCharWeight(c byte) int {
+	switch {
+	case c == '~':
+		// Tilde sorts before everything, even end-of-part (0).
+		return -1
+	case c == 0:
+		return 0
+	case (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'):
+		return int(c)
+	default:
+		return int(c) + 256
+	}
+}
+
+func compareDecimalDigitStrings(a, b string) int {
+	ta := strings.TrimLeft(a, "0")
+	tb := strings.TrimLeft(b, "0")
+	if len(ta) != len(tb) {
+		if len(ta) < len(tb) {
+			return -1
+		}
+		return 1
+	}
+	if ta < tb {
+		return -1
+	}
+	if ta > tb {
+		return 1
+	}
+	return 0
+}
+
+func isASCIIDigit(c byte) bool {
+	return c >= '0' && c <= '9'
+}
+
+func isASCIILetter(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+// CompareSemver compares two Semantic Versioning 2.0 (or Go/npm/Maven/PyPI dotted) versions.
+// Optional leading "v"/"V" and "+build" metadata are normalized per SemVer 2.0.
+func CompareSemver(a, b string) int {
+	coreA, preA := splitSemver(a)
+	coreB, preB := splitSemver(b)
+
+	segsA := strings.Split(coreA, ".")
+	segsB := strings.Split(coreB, ".")
+	maxLen := len(segsA)
+	if len(segsB) > maxLen {
+		maxLen = len(segsB)
+	}
+	for i := 0; i < maxLen; i++ {
+		sa := "0"
+		if i < len(segsA) && segsA[i] != "" {
+			sa = segsA[i]
+		}
+		sb := "0"
+		if i < len(segsB) && segsB[i] != "" {
+			sb = segsB[i]
+		}
+		if cmp := compareAlnumToken(sa, sb); cmp != 0 {
+			return cmp
+		}
+	}
+
+	// Pre-release has lower precedence than normal release (e.g. 1.0.0-rc.1 < 1.0.0).
+	if preA == "" && preB == "" {
+		return 0
+	}
+	if preA == "" {
+		return 1
+	}
+	if preB == "" {
+		return -1
+	}
+
+	pSegsA := strings.Split(preA, ".")
+	pSegsB := strings.Split(preB, ".")
+	minPre := len(pSegsA)
+	if len(pSegsB) < minPre {
+		minPre = len(pSegsB)
+	}
+	for i := 0; i < minPre; i++ {
+		numA := isAllDigits(pSegsA[i])
+		numB := isAllDigits(pSegsB[i])
+		switch {
+		case numA && numB:
+			if cmp := compareDecimalDigitStrings(pSegsA[i], pSegsB[i]); cmp != 0 {
+				return cmp
+			}
+		case numA != numB:
+			// Numeric identifiers have lower precedence than non-numeric identifiers in SemVer 2.0.
+			if numA {
+				return -1
+			}
+			return 1
+		default:
+			if pSegsA[i] != pSegsB[i] {
+				if pSegsA[i] < pSegsB[i] {
+					return -1
+				}
+				return 1
+			}
+		}
+	}
+	if len(pSegsA) < len(pSegsB) {
+		return -1
+	}
+	if len(pSegsA) > len(pSegsB) {
+		return 1
+	}
+	return 0
+}
+
+func splitSemver(raw string) (coreVer, prerelease string) {
+	s := strings.TrimSpace(raw)
+	if s == "0" || s == "" {
+		return "0.0.0", ""
+	}
+	if len(s) > 1 && (s[0] == 'v' || s[0] == 'V') && (isASCIIDigit(s[1]) || s[1] == '.') {
+		s = s[1:]
+	}
+	if plus := strings.IndexByte(s, '+'); plus >= 0 {
+		s = s[:plus]
+	}
+	if dash := strings.IndexByte(s, '-'); dash >= 0 {
+		return s[:dash], s[dash+1:]
+	}
+	return s, ""
+}
+
+func compareAlnumToken(a, b string) int {
+	if isAllDigits(a) && isAllDigits(b) {
+		return compareDecimalDigitStrings(a, b)
+	}
+	return compareDpkgPart(a, b)
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !isASCIIDigit(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// CompareApkVersions compares Alpine Linux apk versions (`1.2.3_alpha1-r0`, `1.2.3-r2`, `1.2.3_p1-r0`).
+func CompareApkVersions(a, b string) int {
+	baseA, sufRankA, sufNumA, revA := splitApkVersion(strings.TrimSpace(a))
+	baseB, sufRankB, sufNumB, revB := splitApkVersion(strings.TrimSpace(b))
+
+	if cmp := CompareSemver(baseA, baseB); cmp != 0 {
+		return cmp
+	}
+	if sufRankA != sufRankB {
+		if sufRankA < sufRankB {
+			return -1
+		}
+		return 1
+	}
+	if cmp := compareDecimalDigitStrings(sufNumA, sufNumB); cmp != 0 {
+		return cmp
+	}
+	return compareDecimalDigitStrings(revA, revB)
+}
+
+func splitApkVersion(v string) (base string, suffixRank int, suffixNum, rev string) {
+	rev = "0"
+	rest := v
+	if idx := strings.LastIndex(rest, "-r"); idx >= 0 && isAllDigits(rest[idx+2:]) {
+		rev = rest[idx+2:]
+		rest = rest[:idx]
+	}
+	suffixRank = 0
+	if uIdx := strings.IndexByte(rest, '_'); uIdx >= 0 {
+		suf := rest[uIdx+1:]
+		rest = rest[:uIdx]
+		i := 0
+		for i < len(suf) && isASCIILetter(suf[i]) {
+			i++
+		}
+		tag := strings.ToLower(suf[:i])
+		suffixNum = suf[i:]
+		switch tag {
+		case "alpha":
+			suffixRank = -4
+		case "beta":
+			suffixRank = -3
+		case "pre":
+			suffixRank = -2
+		case "rc":
+			suffixRank = -1
+		case "cvs", "svn", "git", "hg", "p":
+			suffixRank = 1
+		}
+	}
+	return rest, suffixRank, suffixNum, rev
+}
+
+// CompareRPMVersions compares RPM EVR strings (`[epoch:]version[-release]`).
+func CompareRPMVersions(a, b string) int {
+	return CompareDpkgVersions(a, b)
+}

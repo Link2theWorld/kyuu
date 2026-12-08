@@ -1,0 +1,17 @@
+# KYUU Demo Reverse Proxy — Caddyfile
+app.acme.example, :80 {
+	encode gzip
+
+	handle /api/* {
+		reverse_proxy acme-web:3000
+	}
+
+	handle {
+		reverse_proxy acme-web:3000
+	}
+}
+
+# Coolify internal admin is served only via loopback + Cloudflare Tunnel
+http://127.0.0.1:8000 {
+	reverse_proxy 127.0.0.1:8000
+}

@@ -1,0 +1,686 @@
+package secrets
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"kyuu/internal/core"
+)
+
+const (
+	// CollectorIDScanner is the plugin ID for KYUU's read-only static credential scanner.
+	CollectorIDScanner = "secrets.scanner"
+	// FactKindSecretMetadata is the canonical Fact.Kind emitted for static secret metadata (zero raw values).
+	FactKindSecretMetadata = "secret.metadata"
+
+	maxScanFileBytes = 2 << 20 // 2 MiB
+)
+
+// Secret kind identifiers (metadata only — never raw values).
+const (
+	KindDatabasePassword      = "database_password"
+	KindDatabaseConnectionURI = "database_connection_uri"
+	KindLongLivedJWTSecret    = "long_lived_jwt_secret"
+	KindLongLivedAPIToken     = "long_lived_api_token"
+	KindAWSAccessKey          = "aws_access_key"
+	KindAWSSecretKey          = "aws_secret_key"
+	KindGitHubToken           = "github_token"
+	KindSlackToken            = "slack_token"
+	KindStripeAPIKey          = "stripe_api_key"
+	KindAIAPIKey              = "ai_api_key"
+	KindPEMPrivateKey         = "pem_private_key"
+	KindStaticSecret          = "static_secret"
+)
+
+// SecretHit holds strictly non-sensitive metadata for a detected static secret (PRD Red Line 4).
+// Raw secret values are hashed in-flight and never stored on this struct.
+type SecretHit struct {
+	Location             string          `json:"location"`
+	Line                 int             `json:"line"`
+	KeyName              string          `json:"key_name"`
+	SecretKind           string          `json:"secret_kind"`
+	Scope                core.AssetScope `json:"scope"`
+	ValueSHA256          string          `json:"value_sha256"`
+	EmbeddedSecretSHA256 string          `json:"embedded_secret_sha256,omitempty"`
+	EstimatedAgeDays     int             `json:"estimated_age_days"`
+}
+
+type tokenPattern struct {
+	kind    string
+	keyHint string
+	re      *regexp.Regexp
+}
+
+var (
+	pemBeginPattern = regexp.MustCompile(`-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY-----`)
+	pemEndPattern   = regexp.MustCompile(`-----END ([A-Z0-9 ]*)PRIVATE KEY-----`)
+
+	dbConnURIPattern = regexp.MustCompile(`(?i)\b((?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps)://([^/\s:@'"` + "`" + `]+):([^@\s/'"` + "`" + `]+)@[^\s'"` + "`" + `]+)`)
+
+	highConfidenceTokenPatterns = []tokenPattern{
+		{
+			kind:    KindAWSAccessKey,
+			keyHint: "AWS_ACCESS_KEY_ID",
+			re:      regexp.MustCompile(`\b((?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16})\b`),
+		},
+		{
+			kind:    KindGitHubToken,
+			keyHint: "GITHUB_TOKEN",
+			re:      regexp.MustCompile(`\b((?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b`),
+		},
+		{
+			kind:    KindSlackToken,
+			keyHint: "SLACK_TOKEN",
+			re:      regexp.MustCompile(`\b(xox[baprs]-[A-Za-z0-9-]{10,})\b`),
+		},
+		{
+			kind:    KindSlackToken,
+			keyHint: "SLACK_WEBHOOK_URL",
+			re:      regexp.MustCompile(`(https://hooks\.slack\.com/services/T[A-Z0-9]{6,}/B[A-Z0-9]{6,}/[A-Za-z0-9]{16,})`),
+		},
+		{
+			kind:    KindStripeAPIKey,
+			keyHint: "STRIPE_SECRET_KEY",
+			re:      regexp.MustCompile(`\b((?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,})\b`),
+		},
+		{
+			kind:    KindAIAPIKey,
+			keyHint: "API_KEY",
+			re:      regexp.MustCompile(`\b(sk-(?:live|proj|ant)-[A-Za-z0-9_-]{16,})\b`),
+		},
+	}
+
+	dotenvKVPattern = regexp.MustCompile(`^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$`)
+	yamlKVPattern   = regexp.MustCompile(`^\s*(?:-\s*)?['"]?([A-Za-z_][A-Za-z0-9_.-]*)['"]?\s*[:=]\s*(.+?)\s*$`)
+)
+
+// HashSecretValue computes the lowercase 64-char SHA-256 hex digest of a raw secret value.
+func HashSecretValue(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+// ClassifyPathScope determines whether a file belongs to AssetScopeRepo (SARIF-exportable)
+// or AssetScopeHost (runtime host configuration, excluded from SARIF per PRD 3.2).
+func ClassifyPathScope(virtualPath string, repoPaths []string) core.AssetScope {
+	clean := filepath.ToSlash(strings.TrimSpace(virtualPath))
+	base := strings.ToLower(filepath.Base(clean))
+
+	// Runtime .env files hold host/deployment secrets and must never export to SARIF (PRD 3.2 & golden-08).
+	if isDotEnvFilename(base) {
+		return core.AssetScopeHost
+	}
+
+	// Compose, Dockerfile, and CI pipeline files are repository artifacts (PRD 3.2 & golden-04).
+	if IsComposeFilename(base) || strings.HasPrefix(base, "dockerfile") ||
+		strings.Contains(clean, "/.github/workflows/") || strings.HasSuffix(clean, ".gitlab-ci.yml") {
+		return core.AssetScopeRepo
+	}
+
+	for _, rp := range repoPaths {
+		normRepo := strings.TrimRight(filepath.ToSlash(strings.TrimSpace(rp)), "/")
+		if normRepo != "" && (clean == normRepo || strings.HasPrefix(clean, normRepo+"/")) {
+			return core.AssetScopeRepo
+		}
+	}
+
+	ext := strings.ToLower(filepath.Ext(base))
+	switch ext {
+	case ".go", ".py", ".js", ".ts", ".tsx", ".jsx", ".rb", ".java", ".rs", ".php", ".cs":
+		return core.AssetScopeRepo
+	}
+	if strings.Contains(clean, "/apps/") || strings.Contains(clean, "/repo/") || strings.Contains(clean, "/src/") {
+		return core.AssetScopeRepo
+	}
+	return core.AssetScopeHost
+}
+
+// IsComposeFilename reports whether base or path refers to a Docker Compose configuration file.
+func IsComposeFilename(pathOrBase string) bool {
+	base := strings.ToLower(filepath.Base(filepath.ToSlash(pathOrBase)))
+	switch {
+	case base == "compose.yml", base == "compose.yaml",
+		base == "docker-compose.yml", base == "docker-compose.yaml":
+		return true
+	case strings.HasPrefix(base, "docker-compose.") && (strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml")):
+		return true
+	case strings.HasPrefix(base, "compose.") && (strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml")):
+		return true
+	default:
+		return false
+	}
+}
+
+func isDotEnvFilename(pathOrBase string) bool {
+	base := strings.ToLower(filepath.Base(filepath.ToSlash(pathOrBase)))
+	return base == ".env" || strings.HasPrefix(base, ".env.") || strings.HasSuffix(base, ".env")
+}
+
+// ScanContent scans file bytes in memory and emits only hashed SecretHit metadata (zero raw secrets retained).
+func ScanContent(location string, scope core.AssetScope, content []byte, estimatedAgeDays int) []SecretHit {
+	if len(content) == 0 || bytes.IndexByte(content, 0) >= 0 {
+		return nil
+	}
+	if !scope.Valid() {
+		scope = ClassifyPathScope(location, nil)
+	}
+	if estimatedAgeDays < 0 {
+		estimatedAgeDays = 0
+	}
+
+	lines := strings.Split(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n")
+	var hits []SecretHit
+
+	inPEM := false
+	pemStartLine := 0
+	pemKeyName := "PRIVATE_KEY"
+	var pemBuf strings.Builder
+
+	for idx, rawLine := range lines {
+		lineNo := idx + 1
+		trimmed := strings.TrimSpace(rawLine)
+
+		// 1. Multi-line PEM private key block tracking.
+		if inPEM {
+			pemBuf.WriteString(trimmed)
+			pemBuf.WriteByte('\n')
+			if pemEndPattern.MatchString(trimmed) {
+				digest := HashSecretValue(strings.TrimSpace(pemBuf.String()))
+				pemBuf.Reset()
+				inPEM = false
+				hits = append(hits, SecretHit{
+					Location:         location,
+					Line:             pemStartLine,
+					KeyName:          pemKeyName,
+					SecretKind:       KindPEMPrivateKey,
+					Scope:            scope,
+					ValueSHA256:      digest,
+					EstimatedAgeDays: estimatedAgeDays,
+				})
+			}
+			continue
+		}
+
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "//") {
+			continue
+		}
+
+		if pemBeginPattern.MatchString(trimmed) {
+			inPEM = true
+			pemStartLine = lineNo
+			pemKeyName = "PRIVATE_KEY"
+			if k, _, ok := parseKeyValueLine(rawLine); ok && k != "" {
+				pemKeyName = k
+			}
+			pemBuf.Reset()
+			pemBuf.WriteString(trimmed)
+			pemBuf.WriteByte('\n')
+			if pemEndPattern.MatchString(trimmed) {
+				digest := HashSecretValue(strings.TrimSpace(pemBuf.String()))
+				pemBuf.Reset()
+				inPEM = false
+				hits = append(hits, SecretHit{
+					Location:         location,
+					Line:             pemStartLine,
+					KeyName:          pemKeyName,
+					SecretKind:       KindPEMPrivateKey,
+					Scope:            scope,
+					ValueSHA256:      digest,
+					EstimatedAgeDays: estimatedAgeDays,
+				})
+			}
+			continue
+		}
+
+		keyName, rawVal, hasKV := parseKeyValueLine(rawLine)
+		matchedOnLine := false
+
+		// 2. Database connection URI with embedded user:password@host credentials.
+		scanTarget := rawLine
+		if hasKV {
+			scanTarget = rawVal
+		}
+		if m := dbConnURIPattern.FindStringSubmatch(scanTarget); len(m) == 4 {
+			fullURI := m[1]
+			embeddedPass := m[3]
+			if !isPlaceholderOrReference(embeddedPass) {
+				kName := keyName
+				if kName == "" {
+					kName = "DATABASE_URL"
+				}
+				hits = append(hits, SecretHit{
+					Location:             location,
+					Line:                 lineNo,
+					KeyName:              kName,
+					SecretKind:           KindDatabaseConnectionURI,
+					Scope:                scope,
+					ValueSHA256:          HashSecretValue(fullURI),
+					EmbeddedSecretSHA256: HashSecretValue(embeddedPass),
+					EstimatedAgeDays:     estimatedAgeDays,
+				})
+				matchedOnLine = true
+			}
+		}
+		if matchedOnLine {
+			continue
+		}
+
+		// 3. High-confidence vendor/cloud token patterns (AWS AKIA, GitHub ghp_, Slack xoxb-, Stripe sk_live_).
+		for _, tp := range highConfidenceTokenPatterns {
+			m := tp.re.FindStringSubmatch(scanTarget)
+			if len(m) < 2 {
+				continue
+			}
+			tok := m[1]
+			if isExampleVendorToken(tok) || isPlaceholderOrReference(tok) {
+				continue
+			}
+			kName := keyName
+			if kName == "" {
+				kName = tp.keyHint
+			}
+			hits = append(hits, SecretHit{
+				Location:         location,
+				Line:             lineNo,
+				KeyName:          kName,
+				SecretKind:       tp.kind,
+				Scope:            scope,
+				ValueSHA256:      HashSecretValue(tok),
+				EstimatedAgeDays: estimatedAgeDays,
+			})
+			matchedOnLine = true
+			break
+		}
+		if matchedOnLine {
+			continue
+		}
+
+		// 4. Key-value credential assignments in Compose, .env, CI YAML, or config files.
+		if hasKV && !isPlaceholderOrReference(rawVal) {
+			if kind, isSecret := classifySensitiveKeyName(keyName, rawVal); isSecret {
+				hits = append(hits, SecretHit{
+					Location:         location,
+					Line:             lineNo,
+					KeyName:          keyName,
+					SecretKind:       kind,
+					Scope:            scope,
+					ValueSHA256:      HashSecretValue(rawVal),
+					EstimatedAgeDays: estimatedAgeDays,
+				})
+			}
+		}
+	}
+
+	// Flush unclosed PEM header if encountered at EOF.
+	if inPEM && pemBuf.Len() > 0 {
+		digest := HashSecretValue(strings.TrimSpace(pemBuf.String()))
+		pemBuf.Reset()
+		hits = append(hits, SecretHit{
+			Location:         location,
+			Line:             pemStartLine,
+			KeyName:          pemKeyName,
+			SecretKind:       KindPEMPrivateKey,
+			Scope:            scope,
+			ValueSHA256:      digest,
+			EstimatedAgeDays: estimatedAgeDays,
+		})
+	}
+
+	return hits
+}
+
+func parseKeyValueLine(line string) (key, val string, ok bool) {
+	if m := dotenvKVPattern.FindStringSubmatch(line); len(m) == 3 {
+		v := cleanScalarValue(m[2])
+		return strings.TrimSpace(m[1]), v, true
+	}
+	if m := yamlKVPattern.FindStringSubmatch(line); len(m) == 3 {
+		k := strings.TrimSpace(m[1])
+		// Reject URL schemes like "https://..." matching yamlKVPattern.
+		if strings.EqualFold(k, "http") || strings.EqualFold(k, "https") {
+			return "", "", false
+		}
+		v := cleanScalarValue(m[2])
+		return k, v, true
+	}
+	return "", "", false
+}
+
+func cleanScalarValue(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 2 {
+		if (s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'') {
+			return s[1 : len(s)-1]
+		}
+	}
+	// Strip inline trailing YAML/dotenv comments on unquoted values ("value # comment").
+	if idx := strings.Index(s, " #"); idx > 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	return strings.Trim(s, `"'`)
+}
+
+func isPlaceholderOrReference(val string) bool {
+	s := strings.TrimSpace(val)
+	if s == "" || len(s) < 6 {
+		return true
+	}
+	lower := strings.ToLower(s)
+	switch lower {
+	case "true", "false", "null", "none", "nil", "empty", "disabled", "enabled", "localhost":
+		return true
+	}
+	if strings.HasPrefix(s, "${") || strings.HasPrefix(s, "$") ||
+		strings.HasPrefix(s, "{{") || strings.HasPrefix(s, "<") ||
+		strings.HasPrefix(s, "[REDACTED") || strings.HasPrefix(s, "/run/secrets/") {
+		return true
+	}
+	return false
+}
+
+func isExampleVendorToken(tok string) bool {
+	return strings.HasSuffix(tok, "EXAMPLE") || strings.Contains(tok, "0000000000000000")
+}
+
+func classifySensitiveKeyName(keyName, val string) (string, bool) {
+	upper := strings.ToUpper(strings.TrimSpace(keyName))
+	if upper == "" {
+		return "", false
+	}
+	// Exclude non-secret metadata fields.
+	for _, safeSuf := range []string{
+		"_USER", "_USERNAME", "_HOST", "_PORT", "_NAME", "_DB", "_DATABASE",
+		"_PATH", "_FILE", "_DIR", "_URL_PATH", "_VAULT_REF", "_REF", "_MODE",
+		"_ENABLED", "_TIMEOUT", "_INTERVAL", "_VERSION", "_SHA256", "_HASH", "_FINGERPRINT",
+	} {
+		if strings.HasSuffix(upper, safeSuf) {
+			return "", false
+		}
+	}
+	switch upper {
+	case "USER", "USERNAME", "POSTGRES_USER", "MYSQL_USER", "DB_USER", "APP_NAME", "NODE_ENV":
+		return "", false
+	}
+
+	if upper == "AWS_SECRET_ACCESS_KEY" || strings.HasSuffix(upper, "_AWS_SECRET_ACCESS_KEY") {
+		return KindAWSSecretKey, true
+	}
+
+	// Database password variables.
+	if upper == "POSTGRES_PASSWORD" || upper == "MYSQL_PASSWORD" || upper == "MYSQL_ROOT_PASSWORD" ||
+		upper == "MARIADB_PASSWORD" || upper == "MONGO_INITDB_ROOT_PASSWORD" || upper == "REDIS_PASSWORD" ||
+		upper == "DB_PASSWORD" || upper == "DB_PASS" || upper == "DATABASE_PASSWORD" {
+		return KindDatabasePassword, true
+	}
+
+	// JWT / session signing secrets.
+	if strings.Contains(upper, "JWT") && (strings.Contains(upper, "SECRET") || strings.Contains(upper, "KEY") || strings.Contains(upper, "TOKEN")) {
+		return KindLongLivedJWTSecret, true
+	}
+	if upper == "SESSION_SECRET" || upper == "NEXTAUTH_SECRET" || upper == "COOKIE_SECRET" {
+		return KindLongLivedJWTSecret, true
+	}
+
+	// Long-lived API / admin / webhook / signing tokens.
+	if strings.HasSuffix(upper, "_TOKEN") || upper == "API_TOKEN" || upper == "AUTH_TOKEN" ||
+		strings.HasSuffix(upper, "_API_KEY") || strings.HasSuffix(upper, "_APIKEY") || upper == "API_KEY" ||
+		strings.HasSuffix(upper, "_SECRET_KEY") || strings.HasSuffix(upper, "_CLIENT_SECRET") ||
+		strings.HasSuffix(upper, "_WEBHOOK_SECRET") || strings.HasSuffix(upper, "_SIGNING_SECRET") {
+		return KindLongLivedAPIToken, true
+	}
+
+	// Generic password / secret fields.
+	if strings.Contains(upper, "PASSWORD") || strings.Contains(upper, "PASSWD") {
+		if len(val) >= 6 {
+			return KindDatabasePassword, true
+		}
+	}
+	if strings.HasSuffix(upper, "_SECRET") || upper == "SECRET" || strings.Contains(upper, "PRIVATE_KEY") {
+		if len(val) >= 8 {
+			return KindStaticSecret, true
+		}
+	}
+	return "", false
+}
+
+// ScannerCollector implements a read-only core.Collector scanning target files for static credentials
+// while guaranteeing zero plaintext secret material is ever stored in emitted core.Fact items.
+type ScannerCollector struct {
+	Now func() time.Time
+}
+
+// NewScannerCollector creates a read-only static secret ScannerCollector.
+func NewScannerCollector() *ScannerCollector {
+	return &ScannerCollector{
+		Now: func() time.Time { return time.Now().UTC() },
+	}
+}
+
+func (c *ScannerCollector) ID() string { return CollectorIDScanner }
+
+// Collect scans configured target directories/files in read-only mode and emits secret.metadata facts.
+func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig) ([]core.Fact, error) {
+	now := time.Now().UTC()
+	if c != nil && c.Now != nil {
+		now = c.Now().UTC()
+	}
+	targetID := strings.TrimSpace(target.ID)
+	if targetID == "" {
+		targetID = "local"
+	}
+
+	type scanRoot struct {
+		diskPath      string
+		stripPrefix   string
+		explicitScope core.AssetScope
+	}
+
+	var roots []scanRoot
+	fixtureAges := make(map[string]int)
+
+	switch target.Type {
+	case core.TargetTypeFixture:
+		if target.FixturePath != "" {
+			fixtureAges = loadFixtureAgeHints(filepath.Join(target.FixturePath, "host_snapshot.json"))
+			for _, sub := range []string{"data", "apps"} {
+				cand := filepath.Join(target.FixturePath, sub)
+				if info, err := os.Stat(cand); err == nil && info.IsDir() {
+					roots = append(roots, scanRoot{
+						diskPath:    cand,
+						stripPrefix: filepath.Clean(target.FixturePath),
+					})
+				}
+			}
+		}
+	case core.TargetTypeLocal, "":
+		if target.LocalRoot != "" {
+			roots = append(roots, scanRoot{
+				diskPath:    target.LocalRoot,
+				stripPrefix: filepath.Clean(target.LocalRoot),
+			})
+		}
+	}
+
+	for _, cp := range target.ComposePaths {
+		if strings.TrimSpace(cp) != "" {
+			roots = append(roots, scanRoot{diskPath: cp, explicitScope: core.AssetScopeRepo})
+		}
+	}
+	for _, rp := range target.RepoPaths {
+		if strings.TrimSpace(rp) != "" {
+			roots = append(roots, scanRoot{diskPath: rp, explicitScope: core.AssetScopeRepo})
+		}
+	}
+
+	var facts []core.Fact
+	seen := make(map[string]bool)
+
+	processFile := func(diskFile string, stripPrefix string, explicitScope core.AssetScope) {
+		info, err := os.Stat(diskFile)
+		if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxScanFileBytes {
+			return
+		}
+		virtualLoc := filepath.ToSlash(diskFile)
+		if stripPrefix != "" {
+			rel, relErr := filepath.Rel(stripPrefix, diskFile)
+			if relErr == nil && !strings.HasPrefix(rel, "..") {
+				virtualLoc = "/" + filepath.ToSlash(rel)
+			}
+		}
+		if shouldSkipPath(virtualLoc) {
+			return
+		}
+
+		raw, readErr := os.ReadFile(diskFile)
+		if readErr != nil {
+			return
+		}
+
+		ageDays := 0
+		if !info.ModTime().IsZero() && now.After(info.ModTime()) {
+			ageDays = int(now.Sub(info.ModTime()).Hours() / 24)
+		}
+
+		scope := explicitScope
+		if !scope.Valid() || isDotEnvFilename(virtualLoc) {
+			scope = ClassifyPathScope(virtualLoc, target.RepoPaths)
+		}
+
+		hits := ScanContent(virtualLoc, scope, raw, ageDays)
+		for _, h := range hits {
+			if hintedAge, ok := fixtureAges[h.Location+"|"+h.KeyName]; ok {
+				h.EstimatedAgeDays = hintedAge
+			}
+			dedup := h.Location + "|" + h.KeyName + "|" + h.ValueSHA256 + "|" + string(h.Scope) + "|" + intToStr(h.Line)
+			if seen[dedup] {
+				continue
+			}
+			seen[dedup] = true
+
+			data := map[string]any{
+				"location":           h.Location,
+				"line":               h.Line,
+				"key_name":           h.KeyName,
+				"secret_kind":        h.SecretKind,
+				"scope":              string(h.Scope),
+				"value_sha256":       h.ValueSHA256,
+				"estimated_age_days": h.EstimatedAgeDays,
+			}
+			if h.EmbeddedSecretSHA256 != "" {
+				data["embedded_secret_sha256"] = h.EmbeddedSecretSHA256
+			}
+			factKey := h.Location + ":" + intToStr(h.Line) + ":" + h.KeyName
+			facts = append(facts, core.NewFact(CollectorIDScanner, targetID, FactKindSecretMetadata, factKey, data))
+		}
+	}
+
+	for _, root := range roots {
+		if ctx.Err() != nil {
+			return facts, ctx.Err()
+		}
+		info, err := os.Stat(root.diskPath)
+		if err != nil {
+			continue
+		}
+		if !info.IsDir() {
+			processFile(root.diskPath, root.stripPrefix, root.explicitScope)
+			continue
+		}
+		_ = filepath.WalkDir(root.diskPath, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return nil
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if d.IsDir() {
+				name := d.Name()
+				switch name {
+				case ".git", "node_modules", "vendor", ".kyuu", "proc", "sys", "dev":
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.Type()&fs.ModeSymlink != 0 {
+				return nil
+			}
+			processFile(path, root.stripPrefix, root.explicitScope)
+			return nil
+		})
+	}
+
+	return facts, nil
+}
+
+func shouldSkipPath(virtualLoc string) bool {
+	lower := strings.ToLower(filepath.ToSlash(virtualLoc))
+	base := filepath.Base(lower)
+	switch base {
+	case "host_snapshot.json", "collector_output.txt", "external_view.json", "manifest.json",
+		"passwd", "group", "shadow", "authorized_keys", "known_hosts", "lastlog.txt", "auth.log",
+		"go.sum", "package-lock.json", "pnpm-lock.yaml", "yarn.lock":
+		return true
+	}
+	for _, ext := range []string{".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".zip", ".tar", ".gz", ".db", ".sqlite", ".enc"} {
+		if strings.HasSuffix(lower, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+func loadFixtureAgeHints(snapshotPath string) map[string]int {
+	hints := make(map[string]int)
+	raw, err := os.ReadFile(snapshotPath)
+	if err != nil {
+		return hints
+	}
+	var snap struct {
+		StaticSecretMetadata []struct {
+			Location         string `json:"location"`
+			KeyName          string `json:"key_name"`
+			EstimatedAgeDays int    `json:"estimated_age_days"`
+		} `json:"static_secret_metadata"`
+	}
+	if json.Unmarshal(raw, &snap) != nil {
+		return hints
+	}
+	for _, item := range snap.StaticSecretMetadata {
+		if item.Location != "" && item.KeyName != "" && item.EstimatedAgeDays > 0 {
+			hints[item.Location+"|"+item.KeyName] = item.EstimatedAgeDays
+		}
+	}
+	return hints
+}
+
+func intToStr(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := false
+	if n < 0 {
+		neg = true
+		n = -n
+	}
+	var digits [20]byte
+	i := len(digits)
+	for n > 0 {
+		i--
+		digits[i] = byte('0' + n%10)
+		n /= 10
+	}
+	if neg {
+		i--
+		digits[i] = '-'
+	}
+	return string(digits[i:])
+}

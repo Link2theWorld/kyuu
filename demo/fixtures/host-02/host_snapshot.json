@@ -1,0 +1,220 @@
+{
+  "host_id": "host-02",
+  "hostname": "host-02",
+  "public_ip": "203.0.113.20",
+  "collected_at": "2026-12-08T12:00:00Z",
+  "os": {
+    "id": "debian",
+    "version_id": "12",
+    "codename": "bookworm",
+    "ecosystem": "Debian:12"
+  },
+  "login_history_window": {
+    "earliest_observed_at": "2026-11-26T00:00:00Z",
+    "history_days": 12
+  },
+  "users": [
+    {
+      "username": "root",
+      "uid": 0,
+      "gid": 0,
+      "home": "/root",
+      "shell": "/bin/bash",
+      "groups": ["root"],
+      "interactive_shell": true,
+      "last_login_at": null,
+      "inactive_days": null
+    },
+    {
+      "username": "alice",
+      "uid": 1000,
+      "gid": 1000,
+      "home": "/home/alice",
+      "shell": "/bin/bash",
+      "groups": ["alice", "sudo"],
+      "interactive_shell": true,
+      "last_login_at": "2026-12-07T19:20:00Z",
+      "inactive_days": 0
+    },
+    {
+      "username": "backup_test",
+      "uid": 1003,
+      "gid": 1003,
+      "home": "/home/backup_test",
+      "shell": "/bin/bash",
+      "groups": ["backup_test"],
+      "interactive_shell": true,
+      "last_login_at": null,
+      "inactive_days": null,
+      "history_days": 12
+    },
+    {
+      "username": "kyuu-ro",
+      "uid": 1099,
+      "gid": 1099,
+      "home": "/home/kyuu-ro",
+      "shell": "/bin/sh",
+      "groups": ["kyuu-ro"],
+      "interactive_shell": false,
+      "forced_command_only": true,
+      "last_login_at": "2026-12-08T11:56:00Z",
+      "inactive_days": 0
+    }
+  ],
+  "authorized_keys": [
+    {
+      "username": "alice",
+      "path": "/home/alice/.ssh/authorized_keys",
+      "key_type": "ssh-ed25519",
+      "public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKyuuTrustedAdminAliceKey0000000000000000001 alice@workstation",
+      "fingerprint": "SHA256:KyuuTrustedAliceEd25519KeyFingerprint000001",
+      "comment": "alice@workstation",
+      "forced_command": ""
+    }
+  ],
+  "sudoers": [],
+  "packages": [
+    {
+      "name": "jenkins",
+      "source": "jenkins",
+      "version": "2.441",
+      "ecosystem": "Debian:12",
+      "manager": "dpkg",
+      "running": true,
+      "listening_port": 8080
+    },
+    {
+      "name": "redis-server",
+      "source": "redis",
+      "version": "5:7.0.15-1~deb12u1",
+      "ecosystem": "Debian:12",
+      "manager": "dpkg",
+      "running": true,
+      "listening_port": 6379
+    },
+    {
+      "name": "grafana",
+      "source": "grafana",
+      "version": "11.3.0",
+      "ecosystem": "Debian:12",
+      "manager": "dpkg",
+      "running": true,
+      "listening_port": 3000
+    },
+    {
+      "name": "openssh-server",
+      "source": "openssh",
+      "version": "1:9.2p1-2+deb12u3",
+      "ecosystem": "Debian:12",
+      "manager": "dpkg",
+      "running": true,
+      "listening_port": 22
+    },
+    {
+      "name": "nginx",
+      "source": "nginx",
+      "version": "1.22.1-9+deb12u1",
+      "ecosystem": "Debian:12",
+      "manager": "dpkg",
+      "running": true,
+      "listening_port": 80
+    },
+    {
+      "name": "postgresql-15",
+      "source": "postgresql-15",
+      "version": "15.5-0+deb12u1",
+      "ecosystem": "Debian:12",
+      "manager": "dpkg",
+      "running": true,
+      "listening_port": 5432
+    },
+    {
+      "name": "curl",
+      "source": "curl",
+      "version": "7.88.1-10+deb12u4",
+      "ecosystem": "Debian:12",
+      "manager": "dpkg",
+      "running": false,
+      "listening_port": null
+    }
+  ],
+  "listening_sockets": [
+    {
+      "proto": "tcp",
+      "bind_address": "0.0.0.0",
+      "port": 8080,
+      "process": "java",
+      "service": "jenkins",
+      "package": "jenkins",
+      "version": "2.441",
+      "firewall_allowed": true,
+      "external_verified": true
+    },
+    {
+      "proto": "tcp",
+      "bind_address": "0.0.0.0",
+      "port": 6379,
+      "process": "redis-server",
+      "service": "redis",
+      "package": "redis-server",
+      "auth_enabled": false,
+      "protected_mode": false,
+      "firewall_allowed": true,
+      "external_verified": true
+    },
+    {
+      "proto": "tcp",
+      "bind_address": "100.64.0.2",
+      "interface": "tailscale0",
+      "port": 3000,
+      "process": "grafana-server",
+      "service": "grafana",
+      "package": "grafana",
+      "tunnel": "tailscale",
+      "firewall_allowed": false,
+      "external_verified": false
+    },
+    {
+      "proto": "tcp",
+      "bind_address": "100.64.0.2",
+      "interface": "tailscale0",
+      "port": 22,
+      "process": "sshd",
+      "service": "ssh",
+      "package": "openssh-server",
+      "tunnel": "tailscale",
+      "firewall_allowed": false,
+      "external_verified": false
+    },
+    {
+      "proto": "tcp",
+      "bind_address": "0.0.0.0",
+      "port": 80,
+      "process": "nginx",
+      "service": "nginx",
+      "package": "nginx",
+      "firewall_allowed": true,
+      "external_verified": true
+    },
+    {
+      "proto": "tcp",
+      "bind_address": "127.0.0.1",
+      "port": 5432,
+      "process": "postgres",
+      "service": "postgresql",
+      "package": "postgresql-15",
+      "firewall_allowed": false,
+      "external_verified": false
+    }
+  ],
+  "tunnels": [
+    {
+      "kind": "tailscale",
+      "interface": "tailscale0",
+      "addresses": ["100.64.0.2/32"],
+      "process": "tailscaled",
+      "active": true
+    }
+  ],
+  "containers": []
+}

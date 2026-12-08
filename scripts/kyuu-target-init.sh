@@ -1,0 +1,239 @@
+#!/bin/sh
+# KYUU v0.1 — Idempotent Target Host Read-Only Onboarding Script
+# License: GNU AGPL-3.0
+#
+# Creates the restricted `kyuu-ro` SSH account, installs the root-owned
+# read-only collector `/usr/local/bin/kyuu-readonly-collect.sh`, locks
+# `~kyuu-ro/.ssh/authorized_keys` with forced-command restrictions, writes a
+# minimal `/etc/sudoers.d/kyuu-ro` whitelist, and optionally starts a loopback-
+# bound read-only `tecnativa/docker-socket-proxy` container (`POST=0`).
+
+set -eu
+umask 077
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+
+KYUU_USER="kyuu-ro"
+COLLECTOR_DEST="/usr/local/bin/kyuu-readonly-collect.sh"
+SUDOERS_DEST="/etc/sudoers.d/kyuu-ro"
+DOCKER_PROXY_NAME="kyuu-docker-socket-proxy"
+DOCKER_PROXY_IMAGE="tecnativa/docker-socket-proxy:0.2.0"
+DOCKER_PROXY_BIND="127.0.0.1:2375:2375"
+
+PUBKEY="${KYUU_PUBKEY:-}"
+COLLECTOR_SRC=""
+WITH_DOCKER_PROXY=0
+DRY_RUN=0
+
+usage() {
+    cat <<'EOF'
+Usage: kyuu-target-init.sh --pubkey "<ssh-public-key>" [options]
+
+Options:
+  --pubkey KEY            SSH public key for the KYUU control plane (or set KYUU_PUBKEY)
+  --collector-src PATH    Path to kyuu-readonly-collect.sh (defaults to sibling script)
+  --with-docker-proxy     Deploy loopback-only read-only tecnativa/docker-socket-proxy (POST=0)
+  --proxy-bind ADDR       Bind address for docker-socket-proxy (default: 127.0.0.1:2375:2375)
+  --dry-run               Print planned actions without modifying the host
+  -h, --help              Show this help text
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --pubkey)
+            [ "$#" -ge 2 ] || { echo "error: --pubkey requires a value" >&2; exit 2; }
+            PUBKEY="$2"
+            shift 2
+            ;;
+        --collector-src)
+            [ "$#" -ge 2 ] || { echo "error: --collector-src requires a path" >&2; exit 2; }
+            COLLECTOR_SRC="$2"
+            shift 2
+            ;;
+        --with-docker-proxy)
+            WITH_DOCKER_PROXY=1
+            shift
+            ;;
+        --proxy-bind)
+            [ "$#" -ge 2 ] || { echo "error: --proxy-bind requires IP:PORT:2375" >&2; exit 2; }
+            DOCKER_PROXY_BIND="$2"
+            shift 2
+            ;;
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "error: unknown argument: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [ -z "$PUBKEY" ]; then
+    echo "error: --pubkey (or KYUU_PUBKEY) is required" >&2
+    exit 2
+fi
+
+# Reject multi-line or malformed public keys to prevent authorized_keys injection.
+line_count=$(printf '%s\n' "$PUBKEY" | wc -l | awk '{print $1}')
+if [ "$line_count" -ne 1 ]; then
+    echo "error: --pubkey must be a single-line OpenSSH public key" >&2
+    exit 2
+fi
+
+case "$PUBKEY" in
+    ssh-ed25519\ *|ssh-rsa\ *|ecdsa-sha2-nistp256\ *|ecdsa-sha2-nistp384\ *|ecdsa-sha2-nistp521\ *|sk-ssh-ed25519@openssh.com\ *|sk-ecdsa-sha2-nistp256@openssh.com\ *)
+        ;;
+    *)
+        echo "error: --pubkey must start with a valid OpenSSH key type (e.g. ssh-ed25519)" >&2
+        exit 2
+        ;;
+esac
+
+# Prevent binding docker-socket-proxy to wildcard 0.0.0.0 / :: addresses.
+case "$DOCKER_PROXY_BIND" in
+    0.0.0.0:*|\*:|::*|[::]:*)
+        echo "error: refusing to bind docker-socket-proxy to a public wildcard address: ${DOCKER_PROXY_BIND}" >&2
+        exit 2
+        ;;
+esac
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ -z "$COLLECTOR_SRC" ]; then
+    COLLECTOR_SRC="${SCRIPT_DIR}/kyuu-readonly-collect.sh"
+fi
+
+if [ ! -f "$COLLECTOR_SRC" ]; then
+    echo "error: collector script not found at ${COLLECTOR_SRC}" >&2
+    exit 1
+fi
+
+FORCED_OPTS="command=\"${COLLECTOR_DEST}\",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty"
+AUTH_LINE="${FORCED_OPTS} ${PUBKEY}"
+
+if [ "$DRY_RUN" -eq 1 ]; then
+    echo "[dry-run] Ensure restricted user '${KYUU_USER}' exists (no sudo/wheel/docker group)"
+    echo "[dry-run] Install root-owned collector to ${COLLECTOR_DEST} (0755)"
+    echo "[dry-run] Write forced-command authorized_keys entry:"
+    echo "          ${AUTH_LINE}"
+    echo "[dry-run] Validate and install minimal sudoers whitelist to ${SUDOERS_DEST} (0440)"
+    if [ "$WITH_DOCKER_PROXY" -eq 1 ]; then
+        echo "[dry-run] Deploy read-only ${DOCKER_PROXY_IMAGE} (${DOCKER_PROXY_BIND}, POST=0)"
+    fi
+    exit 0
+fi
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "error: kyuu-target-init.sh must be run as root (or pass --dry-run)" >&2
+    exit 1
+fi
+
+# 1. Create restricted kyuu-ro user idempotently (never in docker, sudo, or wheel)
+if ! id -u "$KYUU_USER" >/dev/null 2>&1; then
+    if command -v useradd >/dev/null 2>&1; then
+        useradd --system --create-home --home-dir "/home/${KYUU_USER}" --shell /bin/sh "$KYUU_USER"
+    elif command -v adduser >/dev/null 2>&1; then
+        adduser -S -D -h "/home/${KYUU_USER}" -s /bin/sh "$KYUU_USER"
+    else
+        echo "error: neither useradd nor adduser is available" >&2
+        exit 1
+    fi
+fi
+
+# Lock password authentication while permitting SSH public-key forced command on Linux
+if command -v usermod >/dev/null 2>&1; then
+    usermod -p '*' "$KYUU_USER" >/dev/null 2>&1 || true
+fi
+
+KYUU_HOME=$(awk -F: -v u="$KYUU_USER" '$1==u {print $6}' /etc/passwd)
+if [ -z "$KYUU_HOME" ]; then
+    echo "error: unable to resolve home directory for ${KYUU_USER}" >&2
+    exit 1
+fi
+KYUU_GROUP=$(id -gn "$KYUU_USER")
+
+# 2. Install collector script owned by root:root (0755) so kyuu-ro cannot modify it
+install -o root -g root -m 0755 "$COLLECTOR_SRC" "$COLLECTOR_DEST"
+
+# 3. Configure ~kyuu-ro/.ssh/authorized_keys idempotently with strict forced command
+SSH_DIR="${KYUU_HOME}/.ssh"
+AUTH_KEYS="${SSH_DIR}/authorized_keys"
+install -d -o "$KYUU_USER" -g "$KYUU_GROUP" -m 0700 "$SSH_DIR"
+
+TMP_AK=$(mktemp "${SSH_DIR}/authorized_keys.tmp.XXXXXX")
+if [ -f "$AUTH_KEYS" ]; then
+    awk -v pub="$PUBKEY" 'index($0, pub) == 0 { print }' "$AUTH_KEYS" > "$TMP_AK"
+fi
+printf '%s\n' "$AUTH_LINE" >> "$TMP_AK"
+chown "${KYUU_USER}:${KYUU_GROUP}" "$TMP_AK"
+chmod 0600 "$TMP_AK"
+mv -f "$TMP_AK" "$AUTH_KEYS"
+
+# 4. Write minimal /etc/sudoers.d/kyuu-ro whitelist and verify with visudo -cf
+install -d -o root -g root -m 0750 /etc/sudoers.d
+TMP_SUDO=$(mktemp /etc/sudoers.d/.kyuu-ro.tmp.XXXXXX)
+cat > "$TMP_SUDO" <<EOF
+# Managed by kyuu-target-init.sh — strictly read-only collector command whitelist
+Defaults:${KYUU_USER} !pam_session
+${KYUU_USER} ALL=(root) NOPASSWD: NOEXEC: /usr/bin/ss -tulnp, /usr/sbin/ufw status verbose, /usr/sbin/iptables -S, /usr/sbin/nft list ruleset, /usr/bin/lastlog
+${KYUU_USER} ALL=(root) NOPASSWD: ${COLLECTOR_DEST} --read-protected
+EOF
+chown root:root "$TMP_SUDO"
+chmod 0440 "$TMP_SUDO"
+
+if command -v visudo >/dev/null 2>&1; then
+    if ! visudo -cf "$TMP_SUDO" >/dev/null 2>&1; then
+        rm -f "$TMP_SUDO"
+        echo "error: generated sudoers file failed visudo validation" >&2
+        exit 1
+    fi
+fi
+mv -f "$TMP_SUDO" "$SUDOERS_DEST"
+
+# 5. Optionally deploy read-only tecnativa/docker-socket-proxy (POST=0)
+if [ "$WITH_DOCKER_PROXY" -eq 1 ]; then
+    if ! command -v docker >/dev/null 2>&1; then
+        echo "error: --with-docker-proxy requested, but docker CLI was not found" >&2
+        exit 1
+    fi
+    if docker ps -a --format '{{.Names}}' | grep -Fxq "$DOCKER_PROXY_NAME"; then
+        docker rm -f "$DOCKER_PROXY_NAME" >/dev/null
+    fi
+    docker run -d \
+        --name "$DOCKER_PROXY_NAME" \
+        --restart unless-stopped \
+        --read-only \
+        --tmpfs /run \
+        --security-opt no-new-privileges:true \
+        --cap-drop ALL \
+        -p "$DOCKER_PROXY_BIND" \
+        -e CONTAINERS=1 \
+        -e IMAGES=1 \
+        -e NETWORKS=1 \
+        -e VOLUMES=1 \
+        -e INFO=1 \
+        -e VERSION=1 \
+        -e POST=0 \
+        -e AUTH=0 \
+        -e SECRETS=0 \
+        -e EXEC=0 \
+        -e BUILD=0 \
+        -e COMMIT=0 \
+        -e CONFIGS=0 \
+        -e PLUGINS=0 \
+        -e SERVICES=0 \
+        -e SWARM=0 \
+        -e SYSTEM=0 \
+        -e TASKS=0 \
+        -v /var/run/docker.sock:/var/run/docker.sock:ro \
+        "$DOCKER_PROXY_IMAGE" >/dev/null
+fi
+
+echo "KYUU target onboarding complete for user '${KYUU_USER}'."

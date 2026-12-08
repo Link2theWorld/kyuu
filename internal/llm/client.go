@@ -1,0 +1,403 @@
+package llm
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"kyuu/internal/core"
+	"kyuu/internal/security"
+)
+
+const (
+	defaultHTTPTimeout    = 30 * time.Second
+	maxLLMResponseBytes   = 1 << 20 // 1 MiB cap per PRD 5.1 lightweight memory guardrail
+	defaultOllamaBaseURL  = "http://127.0.0.1:11434"
+	defaultOpenAIBaseURL  = "https://api.openai.com"
+	defaultOllamaModel    = "llama3.2"
+	defaultOpenAIModel    = "gpt-4o-mini"
+)
+
+// CompletionRequest describes a single deterministic temperature=0 structured JSON completion call.
+type CompletionRequest struct {
+	SystemPrompt string
+	UserPrompt   string
+	MaxTokens    int
+}
+
+// CompletionResponse returns raw model content and token usage metrics.
+type CompletionResponse struct {
+	Content          string
+	PromptTokens     int
+	CompletionTokens int
+	Model            string
+}
+
+// Client abstracts Ollama (/api/chat) and OpenAI-compatible (/v1/chat/completions) LLM endpoints (PRD 9.5).
+type Client interface {
+	Provider() string
+	Model() string
+	Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error)
+}
+
+// EstimateTokens provides a fast conservative token estimate (~4 UTF-8 bytes per token) for pre-call budget checks.
+func EstimateTokens(text string) int {
+	n := len(text)
+	if n == 0 {
+		return 0
+	}
+	return (n + 3) / 4
+}
+
+// NewClient constructs a Client for cfg.Provider ("ollama", "openai", "openai_compatible", "vllm", "deepseek", "gemini").
+// Returns (nil, nil) when cfg.NoLLM is true or provider is "none"/empty.
+func NewClient(cfg core.LLMConfig, vault *security.Vault, httpClient *http.Client) (Client, error) {
+	if !cfg.Enabled() {
+		return nil, nil
+	}
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
+	}
+
+	var apiKey string
+	if ref := strings.TrimSpace(cfg.APIKeyVaultRef); ref != "" {
+		if vault == nil {
+			return nil, fmt.Errorf("llm: vault required to resolve api_key_vault_ref %q", ref)
+		}
+		secret, err := vault.Get(ref)
+		if err != nil {
+			return nil, fmt.Errorf("llm: load api key %q from vault: %w", ref, err)
+		}
+		apiKey = strings.TrimSpace(secret)
+	}
+
+	provider := strings.ToLower(strings.TrimSpace(cfg.Provider))
+	switch provider {
+	case "ollama":
+		baseURL := strings.TrimSpace(cfg.BaseURL)
+		if baseURL == "" {
+			baseURL = defaultOllamaBaseURL
+		}
+		model := strings.TrimSpace(cfg.Model)
+		if model == "" {
+			model = defaultOllamaModel
+		}
+		return &OllamaClient{
+			endpoint: resolveOllamaEndpoint(baseURL),
+			model:    model,
+			apiKey:   apiKey,
+			http:     httpClient,
+		}, nil
+
+	case "openai", "openai_compatible", "openai-compatible", "vllm", "deepseek", "gemini":
+		baseURL := strings.TrimSpace(cfg.BaseURL)
+		if baseURL == "" {
+			baseURL = defaultOpenAIBaseURL
+		}
+		model := strings.TrimSpace(cfg.Model)
+		if model == "" {
+			model = defaultOpenAIModel
+		}
+		return &OpenAIClient{
+			provider: provider,
+			endpoint: resolveOpenAIEndpoint(baseURL),
+			model:    model,
+			apiKey:   apiKey,
+			http:     httpClient,
+		}, nil
+
+	default:
+		return nil, fmt.Errorf("llm: unsupported provider %q", cfg.Provider)
+	}
+}
+
+func marshalJSONNoEscape(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
+}
+
+func resolveOllamaEndpoint(baseURL string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if strings.HasSuffix(trimmed, "/api/chat") {
+		return trimmed
+	}
+	return trimmed + "/api/chat"
+}
+
+func resolveOpenAIEndpoint(baseURL string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if strings.HasSuffix(trimmed, "/chat/completions") {
+		return trimmed
+	}
+	if strings.HasSuffix(trimmed, "/v1") {
+		return trimmed + "/chat/completions"
+	}
+	return trimmed + "/v1/chat/completions"
+}
+
+// OpenAIClient calls any OpenAI-compatible /v1/chat/completions HTTP endpoint.
+type OpenAIClient struct {
+	provider string
+	endpoint string
+	model    string
+	apiKey   string
+	http     *http.Client
+}
+
+// NewOpenAIClient creates an OpenAI-compatible client directly.
+func NewOpenAIClient(baseURL, model, apiKey string, httpClient *http.Client) *OpenAIClient {
+	if strings.TrimSpace(baseURL) == "" {
+		baseURL = defaultOpenAIBaseURL
+	}
+	if strings.TrimSpace(model) == "" {
+		model = defaultOpenAIModel
+	}
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
+	}
+	return &OpenAIClient{
+		provider: "openai",
+		endpoint: resolveOpenAIEndpoint(baseURL),
+		model:    model,
+		apiKey:   strings.TrimSpace(apiKey),
+		http:     httpClient,
+	}
+}
+
+func (c *OpenAIClient) Provider() string {
+	if c.provider == "" {
+		return "openai"
+	}
+	return c.provider
+}
+
+func (c *OpenAIClient) Model() string { return c.model }
+
+type openAIChatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type openAIResponseFormat struct {
+	Type string `json:"type"`
+}
+
+type openAIChatRequest struct {
+	Model          string               `json:"model"`
+	Messages       []openAIChatMessage  `json:"messages"`
+	Temperature    float64              `json:"temperature"`
+	MaxTokens      int                  `json:"max_tokens,omitempty"`
+	ResponseFormat openAIResponseFormat `json:"response_format"`
+}
+
+type openAIChatResponse struct {
+	Model   string `json:"model"`
+	Choices []struct {
+		Message openAIChatMessage `json:"message"`
+	} `json:"choices"`
+	Usage struct {
+		PromptTokens     int `json:"prompt_tokens"`
+		CompletionTokens int `json:"completion_tokens"`
+		TotalTokens      int `json:"total_tokens"`
+	} `json:"usage"`
+}
+
+func (c *OpenAIClient) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
+	maxTok := req.MaxTokens
+	if maxTok <= 0 {
+		maxTok = 512
+	}
+	payload := openAIChatRequest{
+		Model: c.model,
+		Messages: []openAIChatMessage{
+			{Role: "system", Content: req.SystemPrompt},
+			{Role: "user", Content: req.UserPrompt},
+		},
+		Temperature:    0,
+		MaxTokens:      maxTok,
+		ResponseFormat: openAIResponseFormat{Type: "json_object"},
+	}
+	bodyBytes, err := marshalJSONNoEscape(payload)
+	if err != nil {
+		return CompletionResponse{}, err
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return CompletionResponse{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if c.apiKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+
+	resp, err := c.http.Do(httpReq)
+	if err != nil {
+		return CompletionResponse{}, err
+	}
+	defer resp.Body.Close()
+
+	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, maxLLMResponseBytes))
+	if err != nil {
+		return CompletionResponse{}, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return CompletionResponse{}, fmt.Errorf("llm: openai endpoint status %d", resp.StatusCode)
+	}
+
+	var parsed openAIChatResponse
+	if err := json.Unmarshal(rawResp, &parsed); err != nil {
+		return CompletionResponse{}, fmt.Errorf("llm: decode openai response: %w", err)
+	}
+	if len(parsed.Choices) == 0 {
+		return CompletionResponse{}, errors.New("llm: openai response contained zero choices")
+	}
+
+	content := parsed.Choices[0].Message.Content
+	promptTok := parsed.Usage.PromptTokens
+	if promptTok <= 0 {
+		promptTok = EstimateTokens(req.SystemPrompt) + EstimateTokens(req.UserPrompt)
+	}
+	compTok := parsed.Usage.CompletionTokens
+	if compTok <= 0 {
+		compTok = EstimateTokens(content)
+	}
+	model := parsed.Model
+	if model == "" {
+		model = c.model
+	}
+
+	return CompletionResponse{
+		Content:          content,
+		PromptTokens:     promptTok,
+		CompletionTokens: compTok,
+		Model:            model,
+	}, nil
+}
+
+// OllamaClient calls local or self-hosted Ollama /api/chat endpoints (PRD 9.5).
+type OllamaClient struct {
+	endpoint string
+	model    string
+	apiKey   string
+	http     *http.Client
+}
+
+// NewOllamaClient creates an Ollama /api/chat client directly.
+func NewOllamaClient(baseURL, model string, httpClient *http.Client) *OllamaClient {
+	if strings.TrimSpace(baseURL) == "" {
+		baseURL = defaultOllamaBaseURL
+	}
+	if strings.TrimSpace(model) == "" {
+		model = defaultOllamaModel
+	}
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
+	}
+	return &OllamaClient{
+		endpoint: resolveOllamaEndpoint(baseURL),
+		model:    model,
+		http:     httpClient,
+	}
+}
+
+func (c *OllamaClient) Provider() string { return "ollama" }
+func (c *OllamaClient) Model() string    { return c.model }
+
+type ollamaChatRequest struct {
+	Model    string              `json:"model"`
+	Messages []openAIChatMessage `json:"messages"`
+	Stream   bool                `json:"stream"`
+	Format   string              `json:"format"`
+	Options  map[string]any      `json:"options,omitempty"`
+}
+
+type ollamaChatResponse struct {
+	Model           string            `json:"model"`
+	Message         openAIChatMessage `json:"message"`
+	PromptEvalCount int               `json:"prompt_eval_count"`
+	EvalCount       int               `json:"eval_count"`
+}
+
+func (c *OllamaClient) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
+	opts := map[string]any{
+		"temperature": 0.0,
+	}
+	if req.MaxTokens > 0 {
+		opts["num_predict"] = req.MaxTokens
+	}
+	payload := ollamaChatRequest{
+		Model: c.model,
+		Messages: []openAIChatMessage{
+			{Role: "system", Content: req.SystemPrompt},
+			{Role: "user", Content: req.UserPrompt},
+		},
+		Stream:  false,
+		Format:  "json",
+		Options: opts,
+	}
+	bodyBytes, err := marshalJSONNoEscape(payload)
+	if err != nil {
+		return CompletionResponse{}, err
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return CompletionResponse{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if c.apiKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+
+	resp, err := c.http.Do(httpReq)
+	if err != nil {
+		return CompletionResponse{}, err
+	}
+	defer resp.Body.Close()
+
+	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, maxLLMResponseBytes))
+	if err != nil {
+		return CompletionResponse{}, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return CompletionResponse{}, fmt.Errorf("llm: ollama endpoint status %d", resp.StatusCode)
+	}
+
+	var parsed ollamaChatResponse
+	if err := json.Unmarshal(rawResp, &parsed); err != nil {
+		return CompletionResponse{}, fmt.Errorf("llm: decode ollama response: %w", err)
+	}
+
+	content := parsed.Message.Content
+	promptTok := parsed.PromptEvalCount
+	if promptTok <= 0 {
+		promptTok = EstimateTokens(req.SystemPrompt) + EstimateTokens(req.UserPrompt)
+	}
+	compTok := parsed.EvalCount
+	if compTok <= 0 {
+		compTok = EstimateTokens(content)
+	}
+	model := parsed.Model
+	if model == "" {
+		model = c.model
+	}
+
+	return CompletionResponse{
+		Content:          content,
+		PromptTokens:     promptTok,
+		CompletionTokens: compTok,
+		Model:            model,
+	}, nil
+}

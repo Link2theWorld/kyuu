@@ -1,0 +1,22 @@
+# KYUU v0.1 — Cloudflare Canary Callback Worker Configuration
+#
+# Deployment & Credential Hygiene (PRD Section 5.2):
+#   - Deploy once via `kyuu init` / `wrangler deploy`. The Cloudflare API token
+#     used during deployment is ephemeral and MUST NEVER be added to `[vars]`
+#     or stored as a Worker secret.
+#   - Set the HMAC signing secret out-of-band via:
+#       wrangler secret put KYUU_WEBHOOK_HMAC_SECRET
+#   - Configure `KYUU_WEBHOOK_URL` pointing to your `kyuu serve` ingest endpoint.
+
+name = "kyuu-canary-callback"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+workers_dev = true
+
+[observability]
+enabled = false
+
+[vars]
+# Replace with your `kyuu serve` public/tunneled canary webhook endpoint during setup.
+# Never place secrets or Cloudflare management tokens in [vars].
+KYUU_WEBHOOK_URL = "https://kyuu-ingest.example.invalid/api/v1/traps/callback"

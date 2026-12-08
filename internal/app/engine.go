@@ -1,0 +1,846 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"kyuu/internal/collectors"
+	"kyuu/internal/core"
+	"kyuu/internal/exporters"
+	"kyuu/internal/identity"
+	"kyuu/internal/llm"
+	"kyuu/internal/nday"
+	"kyuu/internal/notifiers"
+	"kyuu/internal/remediation"
+	"kyuu/internal/secrets"
+	"kyuu/internal/security"
+	"kyuu/internal/store"
+	"kyuu/internal/traps"
+	"kyuu/internal/zerotrust"
+)
+
+// AuditOptions configures `kyuu audit` execution.
+type AuditOptions struct {
+	OnlyNew             bool
+	Notify              bool
+	NoNotify            bool
+	ExportJSONLPath     string
+	ExportSARIFPath     string
+	CreateGitHubIssueID string
+	GitHubRepo          string
+	Quiet               bool
+}
+
+// ShowOptions configures `kyuu show <id>`.
+type ShowOptions struct {
+	FindingID string
+	ExpandAI  bool
+	JSON      bool
+	Accept    bool
+	Allowlist bool
+	Expires   string
+}
+
+// AskOptions configures `kyuu ask "<query>"`.
+type AskOptions struct {
+	Query string
+	Limit int
+	JSON  bool
+}
+
+// LoadEffectiveConfig loads kyuu.yaml and applies global CLI overrides (such as --no-llm).
+func LoadEffectiveConfig(g GlobalOptions) (*core.Config, error) {
+	cfg, err := core.LoadConfig(g.configFile())
+	if err != nil {
+		return nil, err
+	}
+	if g.NoLLM {
+		cfg.LLM.NoLLM = true
+	}
+	return cfg, nil
+}
+
+// BuildRegistry registers all built-in KYUU v0.1 collectors, rules, remediation templates,
+// trap plugins, and configured notifiers into a thread-safe core.Registry.
+func BuildRegistry(cfg *core.Config, vault *security.Vault, httpClient *http.Client, extra func(*core.Registry) error) (*core.Registry, func(), error) {
+	if cfg == nil {
+		return nil, func() {}, errors.New("app: nil config")
+	}
+
+	intelDir, cleanupIntel, err := ResolveIntelDir(cfg)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	intelDB, err := nday.LoadIntelDB(intelDir)
+	if err != nil {
+		cleanupIntel()
+		return nil, func() {}, err
+	}
+
+	reg := core.NewRegistry()
+	if err := collectors.RegisterAll(reg,
+		collectors.WithConfig(cfg),
+		collectors.WithVault(vault),
+		collectors.WithHTTPClient(httpClient),
+	); err != nil {
+		cleanupIntel()
+		return nil, func() {}, err
+	}
+	if err := nday.RegisterAll(reg, intelDB); err != nil {
+		cleanupIntel()
+		return nil, func() {}, err
+	}
+
+	var transport http.RoundTripper
+	if httpClient != nil {
+		transport = httpClient.Transport
+	}
+	if err := identity.RegisterAll(reg, cfg.Trust, transport); err != nil {
+		cleanupIntel()
+		return nil, func() {}, err
+	}
+	if httpClient == nil && len(cfg.Targets) > 0 && len(cfg.Trust.TrustedSSHKeyFingerprints) > 0 {
+		allFixtures := true
+		for _, t := range cfg.Targets {
+			if t.Type != core.TargetTypeFixture {
+				allFixtures = false
+				break
+			}
+		}
+		if allFixtures {
+			if col, ok := reg.Collector(identity.CollectorIDGitHubKeys); ok {
+				if ghc, ok := col.(*identity.GitHubKeysCollector); ok {
+					ghc.Offline = true
+				}
+			}
+		}
+	}
+	if err := secrets.RegisterAll(reg); err != nil {
+		cleanupIntel()
+		return nil, func() {}, err
+	}
+	if err := zerotrust.RegisterAll(reg); err != nil {
+		cleanupIntel()
+		return nil, func() {}, err
+	}
+	if err := remediation.RegisterAll(reg); err != nil {
+		cleanupIntel()
+		return nil, func() {}, err
+	}
+	if err := traps.RegisterAll(reg); err != nil {
+		cleanupIntel()
+		return nil, func() {}, err
+	}
+	if err := notifiers.RegisterConfigured(reg, cfg.Notifiers, vault, httpClient); err != nil {
+		cleanupIntel()
+		return nil, func() {}, err
+	}
+	if extra != nil {
+		if err := extra(reg); err != nil {
+			cleanupIntel()
+			return nil, func() {}, err
+		}
+	}
+
+	return reg, cleanupIntel, nil
+}
+
+// RunAudit executes the full deterministic KYUU audit pipeline using the configuration at g.ConfigPath.
+func RunAudit(ctx context.Context, g GlobalOptions, opts AuditOptions) (*core.AuditReport, error) {
+	cfg, err := LoadEffectiveConfig(g)
+	if err != nil {
+		return nil, err
+	}
+	return RunAuditWithConfig(ctx, g, cfg, opts)
+}
+
+// RunAuditWithConfig executes the full deterministic KYUU audit pipeline against an in-memory *core.Config.
+func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, opts AuditOptions) (*core.AuditReport, error) {
+	if cfg == nil {
+		return nil, errors.New("app: nil config")
+	}
+	effCfg := *cfg
+	effCfg.ApplyDefaults()
+	if g.NoLLM {
+		effCfg.LLM.NoLLM = true
+	}
+	if err := effCfg.Validate(); err != nil {
+		return nil, err
+	}
+
+	vault, err := OpenVaultIfNeeded(g, &effCfg, false)
+	if err != nil {
+		return nil, err
+	}
+
+	st, err := store.Open(effCfg.Storage.DBPath)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+
+	ledger, err := security.OpenLedger(effCfg.Storage.LedgerPath)
+	if err != nil {
+		return nil, err
+	}
+
+	reg, cleanupIntel, err := BuildRegistry(&effCfg, vault, g.HTTPClient, g.ExtraPlugins)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanupIntel()
+
+	scanNow := g.nowUTC()
+
+	// 1. Collect facts across all configured targets, trusted GitHub keys, static secret scanner, and custom plugins.
+	allFacts, err := collectAllFacts(ctx, reg, &effCfg)
+	if err != nil {
+		return nil, err
+	}
+
+	// 2. Persist facts and accumulate user login history observations in SQLite.
+	if _, err := st.UpsertFacts(ctx, allFacts); err != nil {
+		return nil, err
+	}
+	loginHistoryDays, err := accumulateLoginHistory(ctx, st, allFacts, scanNow)
+	if err != nil {
+		return nil, err
+	}
+
+	// 3. Evaluate all deterministic Rule plugins.
+	evalCtx := core.NewEvalContext(allFacts, &effCfg, scanNow)
+	for k, v := range loginHistoryDays {
+		evalCtx.LoginHistoryDays[k] = v
+	}
+
+	var rawFindings []core.Finding
+	for _, rule := range reg.Rules() {
+		evaluated, err := rule.Evaluate(ctx, evalCtx)
+		if err != nil {
+			return nil, fmt.Errorf("app: evaluate rule %s: %w", rule.ID(), err)
+		}
+		rawFindings = append(rawFindings, evaluated...)
+	}
+
+	// 4. Attach deterministic remediation plans and baseline template prose, then rank deterministically.
+	for i := range rawFindings {
+		rawFindings[i].SetEvidence(rawFindings[i].Evidence)
+		rawFindings[i].EnsureFingerprint("")
+	}
+	rawFindings = remediation.AttachRemediations(reg, rawFindings)
+	ranked := core.RankFindings(rawFindings)
+
+	// 5. Optional LLM prose enrichment (strictly after deterministic ranking; never alters order/severity/commands).
+	llmUsed := false
+	if effCfg.LLM.Enabled() {
+		llmClient, err := llm.NewClient(effCfg.LLM, vault, g.HTTPClient)
+		if err != nil {
+			return nil, err
+		}
+		explainer := llm.NewExplainer(llm.ExplainerConfig{
+			LLM:      effCfg.LLM,
+			Client:   llmClient,
+			Store:    st,
+			Vault:    vault,
+			Registry: reg,
+		})
+		ranked, llmUsed = explainPrioritizingTopPush(ctx, explainer, ranked, scanNow)
+	} else {
+		for i := range ranked {
+			ranked[i].AIExplanation = ""
+		}
+	}
+
+	// 6. Reconcile finding lifecycle states in SQLite (new / notified / ticketed / fixed / regressed / accepted / allowlisted).
+	reconciled, err := st.UpsertScanFindings(ctx, ranked, scanNow)
+	if err != nil {
+		return nil, err
+	}
+	if !effCfg.LLM.Enabled() {
+		for i := range reconciled {
+			reconciled[i].AIExplanation = ""
+		}
+	}
+
+	// 7. Optional GitHub Issue creation (--create-github-issue <id> --github-repo <owner/repo>).
+	var createdIssue *exporters.CreatedIssue
+	if issueTargetID := strings.TrimSpace(opts.CreateGitHubIssueID); issueTargetID != "" {
+		if strings.TrimSpace(opts.GitHubRepo) == "" {
+			return nil, errors.New("app: --github-repo <owner/repo> is required with --create-github-issue")
+		}
+		targetFinding, err := st.GetFinding(ctx, issueTargetID)
+		if err != nil {
+			return nil, fmt.Errorf("app: lookup finding %q for GitHub issue: %w", issueTargetID, err)
+		}
+		ghClient, err := exporters.NewGitHubIssuesClientFromSlug(
+			opts.GitHubRepo,
+			"github_token",
+			envFallbackSecretGetter{vault: vault},
+			g.HTTPClient,
+		)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(g.GitHubAPIBaseURL) != "" {
+			ghClient.BaseURL = strings.TrimSpace(g.GitHubAPIBaseURL)
+		}
+		createdIssue, err = ghClient.CreateFindingIssue(ctx, *targetFinding)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := ledger.Append("finding.ticketed", "operator", targetFinding.ShortID(), map[string]string{
+			"fingerprint": targetFinding.Fingerprint,
+			"repo":        strings.TrimSpace(opts.GitHubRepo),
+			"ticket_url":  createdIssue.HTMLURL,
+		}); err != nil {
+			return nil, err
+		}
+		if err := st.MarkFindingTicketed(ctx, targetFinding.Fingerprint, createdIssue.HTMLURL); err != nil {
+			return nil, err
+		}
+		for i := range reconciled {
+			if reconciled[i].Fingerprint == targetFinding.Fingerprint {
+				reconciled[i].Status = core.StatusTicketed
+				reconciled[i].TicketURL = createdIssue.HTMLURL
+			}
+		}
+	}
+
+	// 8. Evaluate Zero Trust score, active intrusions, Top-5 push selection, and trap recommendations.
+	ztScore := zerotrust.EvaluateZeroTrust(evalCtx, reconciled)
+	activeIntrusions, _ := loadStoredActiveIntrusions(ctx, st)
+
+	pushPool := reconciled
+	if opts.OnlyNew {
+		filtered := make([]core.Finding, 0, len(reconciled))
+		for _, f := range reconciled {
+			if f.Status == core.StatusNew || f.Status == core.StatusRegressed {
+				filtered = append(filtered, f)
+			}
+		}
+		pushPool = filtered
+	}
+	pushFindings := core.SelectTopPushFindings(pushPool)
+	actionableCount := countActionableFindings(pushPool)
+	remaining := 0
+	if actionableCount > len(pushFindings) {
+		remaining = actionableCount - len(pushFindings)
+	}
+
+	trapCandidates := traps.RecommendTraps(reconciled, allFacts)
+
+	targetIDs := make([]string, 0, len(effCfg.Targets))
+	for _, t := range effCfg.Targets {
+		targetIDs = append(targetIDs, t.ID)
+	}
+
+	reportID := "audit_" + core.ComputeFingerprint("audit.report", strings.Join(targetIDs, ","), scanNow.Format(time.RFC3339Nano))[:16]
+	report := &core.AuditReport{
+		ID:               reportID,
+		GeneratedAt:      scanNow,
+		TargetsScanned:   len(effCfg.Targets),
+		TargetIDs:        targetIDs,
+		ZeroTrust:        ztScore,
+		Findings:         reconciled,
+		PushFindings:     pushFindings,
+		RemainingCount:   remaining,
+		ActiveIntrusions: activeIntrusions,
+		TrapCandidates:   trapCandidates,
+		LLMUsed:          llmUsed,
+	}
+
+	// 9. Dispatch notifications across enabled channels unless --no-notify is set.
+	registeredNotifiers := reg.Notifiers()
+	shouldNotify := !opts.NoNotify && len(registeredNotifiers) > 0
+	if shouldNotify && opts.OnlyNew && !opts.Notify && len(pushFindings) == 0 && len(activeIntrusions) == 0 {
+		shouldNotify = false
+	}
+	if shouldNotify {
+		disp := &notifiers.Dispatcher{
+			MinimalDetail: effCfg.Notifiers.MinimalDetail,
+			Notifiers:     registeredNotifiers,
+		}
+		if err := disp.Dispatch(ctx, core.NotificationEvent{
+			Kind:          core.NotifyAuditSummary,
+			MinimalDetail: effCfg.Notifiers.MinimalDetail,
+			Report:        report,
+		}); err != nil {
+			return nil, err
+		}
+		notifiedFPs := make(map[string]bool, len(report.PushFindings))
+		for i := range report.PushFindings {
+			fp := report.PushFindings[i].Fingerprint
+			if err := st.MarkFindingNotified(ctx, fp); err != nil {
+				return nil, err
+			}
+			notifiedFPs[fp] = true
+			if report.PushFindings[i].Status != core.StatusTicketed {
+				report.PushFindings[i].Status = core.StatusNotified
+			}
+		}
+		for i := range report.Findings {
+			if notifiedFPs[report.Findings[i].Fingerprint] && report.Findings[i].Status != core.StatusTicketed {
+				report.Findings[i].Status = core.StatusNotified
+			}
+		}
+	}
+
+	// 10. Optional JSONL and repo-only SARIF exports.
+	if jsonlPath := strings.TrimSpace(opts.ExportJSONLPath); jsonlPath != "" {
+		if err := exporters.ExportFindingsJSONLFile(jsonlPath, report.Findings); err != nil {
+			return nil, err
+		}
+	}
+	if sarifPath := strings.TrimSpace(opts.ExportSARIFPath); sarifPath != "" {
+		if err := exporters.ExportSARIFFile(sarifPath, report.Findings, exporters.WithSARIFToolVersion(g.versionString())); err != nil {
+			return nil, err
+		}
+	}
+
+	// 11. Render Myntra Audit Summary to terminal.
+	if !opts.Quiet {
+		renderer := NewRenderer(g, false)
+		_, _ = fmt.Fprintln(g.stdout(), renderer.RenderAuditSummary(*report))
+		if strings.TrimSpace(opts.ExportJSONLPath) != "" {
+			_, _ = fmt.Fprintf(g.stdout(), "\n JSONL exported · %s\n", strings.TrimSpace(opts.ExportJSONLPath))
+		}
+		if strings.TrimSpace(opts.ExportSARIFPath) != "" {
+			_, _ = fmt.Fprintf(g.stdout(), "\n SARIF exported · %s\n", strings.TrimSpace(opts.ExportSARIFPath))
+		}
+		if createdIssue != nil {
+			_, _ = fmt.Fprintf(g.stdout(), "\n GitHub issue · %s\n", createdIssue.HTMLURL)
+		}
+	}
+
+	return report, nil
+}
+
+// RunShow looks up a finding by 8-char ShortID or full fingerprint, applies optional --accept / --allowlist
+// lifecycle mutations (with mandatory Audit Ledger entries), and renders the Myntra Finding Card or JSON.
+func RunShow(ctx context.Context, g GlobalOptions, opts ShowOptions) (*core.Finding, error) {
+	if strings.TrimSpace(opts.FindingID) == "" {
+		return nil, errors.New("app: finding ID or short ID is required (usage: kyuu show <id>)")
+	}
+	if opts.Accept && opts.Allowlist {
+		return nil, errors.New("app: cannot combine --accept and --allowlist")
+	}
+
+	cfg, err := LoadEffectiveConfig(g)
+	if err != nil {
+		return nil, err
+	}
+
+	st, err := store.Open(cfg.Storage.DBPath)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+
+	finding, err := st.GetFinding(ctx, opts.FindingID)
+	if err != nil {
+		return nil, err
+	}
+
+	now := g.nowUTC()
+	if opts.Accept {
+		if strings.TrimSpace(opts.Expires) == "" {
+			return nil, errors.New("app: --accept requires --expires <duration|RFC3339>")
+		}
+		expAt, err := ParseExpiry(opts.Expires, now)
+		if err != nil {
+			return nil, err
+		}
+		ledger, err := security.OpenLedger(cfg.Storage.LedgerPath)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := ledger.Append("finding.accept", "operator", finding.ShortID(), map[string]string{
+			"fingerprint": finding.Fingerprint,
+			"rule_id":     finding.RuleID,
+			"expires_at":  expAt.UTC().Format(time.RFC3339),
+		}); err != nil {
+			return nil, err
+		}
+		if err := st.AcceptFinding(ctx, finding.Fingerprint, expAt); err != nil {
+			return nil, err
+		}
+		finding, err = st.GetFinding(ctx, finding.Fingerprint)
+		if err != nil {
+			return nil, err
+		}
+	} else if opts.Allowlist {
+		var expPtr *time.Time
+		details := map[string]string{
+			"fingerprint": finding.Fingerprint,
+			"rule_id":     finding.RuleID,
+		}
+		if strings.TrimSpace(opts.Expires) != "" {
+			expAt, err := ParseExpiry(opts.Expires, now)
+			if err != nil {
+				return nil, err
+			}
+			expPtr = &expAt
+			details["expires_at"] = expAt.UTC().Format(time.RFC3339)
+		}
+		ledger, err := security.OpenLedger(cfg.Storage.LedgerPath)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := ledger.Append("finding.allowlist", "operator", finding.ShortID(), details); err != nil {
+			return nil, err
+		}
+		if err := st.AllowlistFinding(ctx, finding.Fingerprint, expPtr); err != nil {
+			return nil, err
+		}
+		finding, err = st.GetFinding(ctx, finding.Fingerprint)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	displayFinding := *finding
+	displayFinding.Evidence = core.SanitizeEvidence(displayFinding.Evidence)
+	if g.NoLLM {
+		displayFinding.AIExplanation = ""
+	}
+
+	if opts.JSON {
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(displayFinding); err != nil {
+			return nil, err
+		}
+		_, _ = g.stdout().Write(buf.Bytes())
+		return &displayFinding, nil
+	}
+
+	renderer := NewRenderer(g, opts.ExpandAI)
+	_, _ = fmt.Fprintln(g.stdout(), renderer.RenderFindingCard(displayFinding))
+	if opts.Accept && displayFinding.ExpiresAt != nil {
+		_, _ = fmt.Fprintf(g.stdout(), "\n Status · Accepted until %s\n", displayFinding.ExpiresAt.UTC().Format(time.RFC3339))
+	} else if opts.Allowlist {
+		if displayFinding.ExpiresAt != nil {
+			_, _ = fmt.Fprintf(g.stdout(), "\n Status · Allowlisted until %s\n", displayFinding.ExpiresAt.UTC().Format(time.RFC3339))
+		} else {
+			_, _ = fmt.Fprintln(g.stdout(), "\n Status · Allowlisted")
+		}
+	}
+	return &displayFinding, nil
+}
+
+// RunAsk executes a strictly read-only natural language query via llm.AskEngine.
+func RunAsk(ctx context.Context, g GlobalOptions, opts AskOptions) (llm.AskResult, error) {
+	if strings.TrimSpace(opts.Query) == "" {
+		return llm.AskResult{ReadOnly: true}, llm.ErrEmptyQuery
+	}
+
+	cfg, err := LoadEffectiveConfig(g)
+	if err != nil {
+		return llm.AskResult{ReadOnly: true}, err
+	}
+
+	st, err := store.Open(cfg.Storage.DBPath)
+	if err != nil {
+		return llm.AskResult{ReadOnly: true}, err
+	}
+	defer st.Close()
+
+	var vault *security.Vault
+	var llmClient llm.Client
+	if cfg.LLM.Enabled() {
+		vault, err = OpenVaultIfNeeded(g, cfg, false)
+		if err != nil {
+			return llm.AskResult{ReadOnly: true}, err
+		}
+		llmClient, err = llm.NewClient(cfg.LLM, vault, g.HTTPClient)
+		if err != nil {
+			return llm.AskResult{ReadOnly: true}, err
+		}
+	}
+
+	engine := llm.NewAskEngine(llm.AskConfig{
+		LLM:    cfg.LLM,
+		Client: llmClient,
+		Store:  st,
+		ReadDB: st,
+		Vault:  vault,
+	})
+	res, err := engine.Ask(ctx, opts.Query, g.nowUTC())
+	if err != nil {
+		return res, err
+	}
+
+	if opts.Limit > 0 && len(res.Findings) > opts.Limit {
+		res.Findings = res.Findings[:opts.Limit]
+	}
+	for i := range res.Findings {
+		res.Findings[i].Evidence = core.SanitizeEvidence(res.Findings[i].Evidence)
+		if g.NoLLM {
+			res.Findings[i].AIExplanation = ""
+		}
+	}
+
+	if opts.JSON {
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(res); err != nil {
+			return res, err
+		}
+		_, _ = g.stdout().Write(buf.Bytes())
+		return res, nil
+	}
+
+	renderer := NewRenderer(g, false)
+	_, _ = fmt.Fprintf(g.stdout(), " %s\n", res.Summary)
+	for _, f := range res.Findings {
+		_, _ = fmt.Fprintln(g.stdout())
+		_, _ = fmt.Fprintln(g.stdout(), renderer.RenderFindingCard(f))
+	}
+	return res, nil
+}
+
+var builtinDispatchedCollectors = map[string]bool{
+	"fixture":                       true,
+	"local":                         true,
+	"ssh":                           true,
+	"docker_proxy":                  true,
+	"external_view":                 true,
+	identity.CollectorIDGitHubKeys:  true,
+	secrets.CollectorIDScanner:      true,
+}
+
+func collectAllFacts(ctx context.Context, reg *core.Registry, cfg *core.Config) ([]core.Fact, error) {
+	var allFacts []core.Fact
+
+	if ghCol, ok := reg.Collector(identity.CollectorIDGitHubKeys); ok {
+		ghFacts, err := ghCol.Collect(ctx, core.TargetConfig{ID: "global"})
+		if err != nil {
+			return nil, err
+		}
+		allFacts = append(allFacts, ghFacts...)
+	}
+
+	secCol, hasSecCol := reg.Collector(secrets.CollectorIDScanner)
+	var customCollectors []core.Collector
+	for _, c := range reg.Collectors() {
+		if !builtinDispatchedCollectors[c.ID()] {
+			customCollectors = append(customCollectors, c)
+		}
+	}
+
+	for _, target := range cfg.Targets {
+		tFacts, err := collectors.CollectTarget(ctx, reg, target)
+		if err != nil {
+			return nil, err
+		}
+		allFacts = append(allFacts, tFacts...)
+
+		if hasSecCol {
+			sFacts, err := secCol.Collect(ctx, target)
+			if err != nil {
+				return nil, err
+			}
+			allFacts = append(allFacts, sFacts...)
+		}
+
+		for _, custom := range customCollectors {
+			cFacts, err := custom.Collect(ctx, target)
+			if err != nil {
+				return nil, err
+			}
+			allFacts = append(allFacts, cFacts...)
+		}
+	}
+	return allFacts, nil
+}
+
+func accumulateLoginHistory(ctx context.Context, st *store.Store, facts []core.Fact, scanNow time.Time) (map[string]int, error) {
+	historyMap := make(map[string]int)
+	hostEarliest := make(map[string]time.Time)
+	hostDays := make(map[string]int)
+
+	for _, f := range facts {
+		if f.Kind != collectors.FactHostMeta || f.TargetID == "" {
+			continue
+		}
+		refTime := f.CollectedAt
+		if refTime.IsZero() {
+			refTime = scanNow
+		}
+		if rawEarliest, ok := f.Data["earliest_observed_at"].(string); ok && strings.TrimSpace(rawEarliest) != "" {
+			if ts, err := time.Parse(time.RFC3339, strings.TrimSpace(rawEarliest)); err == nil {
+				hostEarliest[f.TargetID] = ts.UTC()
+			}
+		}
+		if hd, ok := anyToInt(f.Data["login_history_days"]); ok && hd > 0 {
+			hostDays[f.TargetID] = hd
+			if _, hasEarliest := hostEarliest[f.TargetID]; !hasEarliest {
+				hostEarliest[f.TargetID] = refTime.Add(-time.Duration(hd) * 24 * time.Hour)
+			}
+		}
+	}
+
+	for _, f := range facts {
+		if f.Kind != collectors.FactHostUser || f.TargetID == "" {
+			continue
+		}
+		username, _ := f.Data["username"].(string)
+		username = strings.TrimSpace(username)
+		if username == "" {
+			continue
+		}
+		obsAt := f.CollectedAt
+		if obsAt.IsZero() {
+			obsAt = scanNow
+		}
+		winStart := obsAt
+		if earliest, ok := hostEarliest[f.TargetID]; ok && earliest.Before(winStart) {
+			winStart = earliest
+		}
+		if userHD, ok := anyToInt(f.Data["history_days"]); ok && userHD > 0 {
+			candStart := obsAt.Add(-time.Duration(userHD) * 24 * time.Hour)
+			if candStart.Before(winStart) {
+				winStart = candStart
+			}
+		}
+
+		var lastLoginPtr *time.Time
+		if rawLogin, ok := f.Data["last_login_at"].(string); ok && strings.TrimSpace(rawLogin) != "" && !strings.EqualFold(rawLogin, "never") {
+			if ts, err := time.Parse(time.RFC3339, strings.TrimSpace(rawLogin)); err == nil {
+				utc := ts.UTC()
+				lastLoginPtr = &utc
+			}
+		}
+
+		summary, err := st.RecordLoginObservation(ctx, f.TargetID, username, lastLoginPtr, winStart, obsAt, f.Collector)
+		if err != nil {
+			return nil, err
+		}
+		if summary.HistoryDays > 0 {
+			historyMap[f.TargetID+":"+username] = summary.HistoryDays
+			if summary.HistoryDays > historyMap[f.TargetID] {
+				historyMap[f.TargetID] = summary.HistoryDays
+			}
+		}
+	}
+
+	for targetID, hd := range hostDays {
+		if hd > historyMap[targetID] {
+			historyMap[targetID] = hd
+		}
+	}
+	return historyMap, nil
+}
+
+func explainPrioritizingTopPush(ctx context.Context, explainer *llm.Explainer, ranked []core.Finding, now time.Time) ([]core.Finding, bool) {
+	if len(ranked) == 0 || !explainer.Enabled() {
+		return ranked, false
+	}
+	out := make([]core.Finding, len(ranked))
+	copy(out, ranked)
+
+	topSet := make(map[string]bool)
+	for _, tf := range core.SelectTopPushFindings(out) {
+		topSet[tf.Fingerprint] = true
+	}
+
+	anyUsed := false
+	for i := range out {
+		if !topSet[out[i].Fingerprint] {
+			continue
+		}
+		enriched, used := explainer.ExplainFinding(ctx, out[i], now)
+		out[i] = enriched
+		if used {
+			anyUsed = true
+		}
+	}
+	for i := range out {
+		if topSet[out[i].Fingerprint] {
+			continue
+		}
+		enriched, used := explainer.ExplainFinding(ctx, out[i], now)
+		out[i] = enriched
+		if used {
+			anyUsed = true
+		}
+	}
+	return out, anyUsed
+}
+
+func loadStoredActiveIntrusions(ctx context.Context, st *store.Store) ([]core.IntrusionAlert, error) {
+	events, err := st.ListTrapEvents(ctx, store.TrapEventFilter{
+		Tier:            core.TrapTierInternal,
+		Kind:            core.TrapEventIntrusion,
+		ExcludeSelfTest: true,
+	})
+	if err != nil || len(events) == 0 {
+		return nil, err
+	}
+	var alerts []core.IntrusionAlert
+	for _, ev := range events {
+		var trap core.IssuedTrap
+		if ev.TrapID != "" {
+			if t, err := st.GetTrap(ctx, ev.TrapID); err == nil && t != nil {
+				trap = *t
+			}
+		}
+		if trap.ID == "" && ev.TokenID != "" {
+			if t, err := st.GetTrapByToken(ctx, ev.TokenID); err == nil && t != nil {
+				trap = *t
+			}
+		}
+		if trap.ID == "" {
+			trap = core.IssuedTrap{
+				ID:       "trap:" + ev.TokenID,
+				TokenID:  ev.TokenID,
+				PluginID: traps.PluginIDFakeEnv,
+				Tier:     core.TrapTierInternal,
+				Host:     ev.Host,
+				Active:   true,
+			}
+		}
+		alerts = append(alerts, traps.BuildIntrusionAlert(trap, ev))
+	}
+	return alerts, nil
+}
+
+func countActionableFindings(findings []core.Finding) int {
+	n := 0
+	for _, f := range findings {
+		if f.Status.IsSuppressed() || f.Status == core.StatusFixed {
+			continue
+		}
+		if f.Severity == core.RiskPass || f.Severity == core.RiskNA || f.Severity == core.RiskRecon {
+			continue
+		}
+		n++
+	}
+	return n
+}
+
+func anyToInt(v any) (int, bool) {
+	switch tv := v.(type) {
+	case int:
+		return tv, true
+	case int64:
+		return int(tv), true
+	case float64:
+		return int(tv), true
+	case *int:
+		if tv != nil {
+			return *tv, true
+		}
+	}
+	return 0, false
+}

@@ -1,0 +1,32 @@
+{
+  "title": "CISA Catalog of Known Exploited Vulnerabilities (KYUU Offline Seed)",
+  "catalogVersion": "2026.12.08",
+  "dateReleased": "2026-12-08T00:00:00Z",
+  "count": 2,
+  "vulnerabilities": [
+    {
+      "cveID": "CVE-2024-23897",
+      "vendorProject": "Jenkins",
+      "product": "Jenkins",
+      "vulnerabilityName": "Jenkins Command Line Interface (CLI) Path Traversal Vulnerability",
+      "dateAdded": "2024-01-29",
+      "shortDescription": "Jenkins contains a path traversal vulnerability in the CLI command parser that allows unauthenticated attackers to read arbitrary controller files and achieve remote code execution.",
+      "requiredAction": "Upgrade Jenkins to version 2.442 / LTS 2.426.3 or disable CLI access per vendor instructions.",
+      "dueDate": "2024-02-19",
+      "knownRansomwareCampaignUse": "Known",
+      "notes": "https://www.jenkins.io/security/advisory/2024-01-24/"
+    },
+    {
+      "cveID": "CVE-2023-44487",
+      "vendorProject": "IETF",
+      "product": "HTTP/2",
+      "vulnerabilityName": "HTTP/2 Rapid Reset Vulnerability",
+      "dateAdded": "2023-10-10",
+      "shortDescription": "The HTTP/2 protocol allows denial of service via rapid stream multiplexing and RST_STREAM cancellation. Included in seed to verify Debian 12 backport suppression on nginx 1.22.1-9+deb12u1.",
+      "requiredAction": "Apply vendor or Linux distribution security backports.",
+      "dueDate": "2023-10-31",
+      "knownRansomwareCampaignUse": "Unknown",
+      "notes": "https://security-tracker.debian.org/tracker/CVE-2023-44487"
+    }
+  ]
+}

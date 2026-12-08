@@ -1,0 +1,27 @@
+Package: openssh-server
+Status: install ok installed
+Priority: optional
+Section: net
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Source: openssh
+Version: 1:9.6p1-3ubuntu13.5
+Description: secure shell (SSH) server, for secure access from remote machines
+
+Package: docker-ce
+Status: install ok installed
+Priority: optional
+Section: admin
+Maintainer: Docker <support@docker.com>
+Architecture: amd64
+Version: 5:27.3.1-1~ubuntu.24.04~noble
+Description: Docker: the open-source application container engine
+
+Package: sudo
+Status: install ok installed
+Priority: important
+Section: admin
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 1.9.15p5-3ubuntu5
+Description: Provide limited super user privileges to specific users

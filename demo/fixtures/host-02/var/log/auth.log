@@ -1,0 +1,3 @@
+2026-11-26T00:00:00Z host-02 systemd-journald[219]: Runtime journal (/run/log/journal) initialized (12-day retention window)
+2026-12-07T19:20:00Z host-02 sshd[6112]: Accepted publickey for alice from 100.64.0.1 port 53210 ssh2: ED25519 SHA256:KyuuTrustedAliceEd25519KeyFingerprint000001
+2026-12-08T11:56:00Z host-02 sshd[6420]: Accepted publickey for kyuu-ro from 100.64.0.10 port 54990 ssh2: ED25519 SHA256:KyuuCollectorReadOnlyKeyFingerprint00000001

@@ -1,0 +1,52 @@
+# syntax=docker/dockerfile:1
+# KYUU v0.1 — Single-Container Static Non-Root Build
+# License: GNU AGPL-3.0
+
+ARG GO_IMAGE=golang:1.27-alpine
+
+FROM ${GO_IMAGE} AS builder
+
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
+ARG KYUU_VERSION=v0.1.0-dev
+
+WORKDIR /src
+
+# Cache Go module dependencies first
+COPY go.mod go.sum ./
+RUN go mod download
+
+# Copy repository source
+COPY . .
+
+# Build static single binary (pure-Go SQLite, CGO_ENABLED=0) and prepare
+# writable data directory for nonroot user (UID/GID 65532).
+RUN mkdir -p /out/data && chmod 0750 /out/data && \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath \
+      -ldflags="-s -w -X main.version=${KYUU_VERSION}" \
+      -o /out/kyuu ./cmd/kyuu
+
+FROM gcr.io/distroless/static-debian12:nonroot
+
+LABEL org.opencontainers.image.title="kyuu" \
+      org.opencontainers.image.description="KYUU — Asymmetric-cost open-source blue team framework" \
+      org.opencontainers.image.licenses="AGPL-3.0-only"
+
+COPY --from=builder --chown=65532:65532 /out/kyuu /usr/local/bin/kyuu
+COPY --from=builder --chown=65532:65532 /out/data /var/lib/kyuu
+COPY --from=builder --chown=65532:65532 /src/demo/intel /usr/share/kyuu/intel
+COPY --from=builder --chown=65532:65532 /src/demo/fixtures /usr/share/kyuu/demo/fixtures
+COPY --from=builder --chown=65532:65532 /src/scripts /usr/share/kyuu/scripts
+
+USER 65532:65532
+WORKDIR /var/lib/kyuu
+
+ENV KYUU_DATA_DIR=/var/lib/kyuu \
+    KYUU_INTEL_DIR=/usr/share/kyuu/intel \
+    KYUU_DEMO_FIXTURES_DIR=/usr/share/kyuu/demo/fixtures
+
+EXPOSE 8787
+
+ENTRYPOINT ["/usr/local/bin/kyuu"]
+CMD ["serve"]

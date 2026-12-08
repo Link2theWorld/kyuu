@@ -1,0 +1,7 @@
+Netid State  Recv-Q Send-Q Local Address:Port  Peer Address:Port Process
+tcp   LISTEN 0      4096   0.0.0.0:80          0.0.0.0:*         users:(("nginx",pid=910,fd=6))
+tcp   LISTEN 0      4096   0.0.0.0:8080        0.0.0.0:*         users:(("java",pid=1420,fd=142,cmd="/usr/bin/java -jar /usr/share/java/jenkins.war --httpPort=8080"))
+tcp   LISTEN 0      511    0.0.0.0:6379        0.0.0.0:*         users:(("redis-server",pid=1288,fd=6))
+tcp   LISTEN 0      128    100.64.0.2:22       0.0.0.0:*         users:(("sshd",pid=780,fd=3))
+tcp   LISTEN 0      4096   100.64.0.2:3000     0.0.0.0:*         users:(("grafana-server",pid=1610,fd=9))
+tcp   LISTEN 0      244    127.0.0.1:5432      0.0.0.0:*         users:(("postgres",pid=1350,fd=5))

@@ -1,0 +1,309 @@
+# KYUU v0.1 Target Lab — Intentionally Misconfigured Docker Compose Environment
+# WARNING: For isolated local testing / regression validation only.
+# Do NOT deploy on an untrusted or public network without host firewall isolation.
+# Notice: All credentials in this file and demo/lab/ are 100% synthetic decoys.
+# For zero-daemon deterministic runs, use `kyuu demo` (reads demo/fixtures/).
+
+name: kyuu-demo-lab
+
+services:
+  # ---------------------------------------------------------------------------
+  # Host-01 Simulation: Stale `deploy_old` in `docker` group + orphan SSH key
+  # + `dev_temp` NOPASSWD sudo + public SSH config
+  # ---------------------------------------------------------------------------
+  host01-bastion:
+    image: alpine:3.20
+    container_name: kyuu-demo-host01-bastion
+    hostname: host-01
+    command:
+      - /bin/sh
+      - -c
+      - |
+        echo "KYUU demo host-01 bastion fixture active"
+        tail -f /dev/null
+    ports:
+      - "0.0.0.0:2222:22"
+    volumes:
+      - ./fixtures/host-01/etc/passwd:/host-etc/passwd:ro
+      - ./fixtures/host-01/etc/group:/host-etc/group:ro
+      - ./fixtures/host-01/etc/ssh/sshd_config:/host-etc/ssh/sshd_config:ro
+      - ./fixtures/host-01/etc/sudoers.d/90-dev-temp:/host-etc/sudoers.d/90-dev-temp:ro
+      - ./fixtures/host-01/home/deploy_old/.ssh/authorized_keys:/host-home/deploy_old/.ssh/authorized_keys:ro
+      - ./fixtures/host-01/home/alice/.ssh/authorized_keys:/host-home/alice/.ssh/authorized_keys:ro
+    labels:
+      kyuu.demo.host: "host-01"
+      kyuu.demo.role: "ssh-bastion"
+    networks:
+      - public_edge
+
+  # ---------------------------------------------------------------------------
+  # Host-02 Simulation (1/3): Publicly exposed KEV-vulnerable service on 0.0.0.0:8080
+  # Simulates Jenkins 2.441 (CVE-2024-23897, CISA KEV) safely via static HTTP mock
+  # so developers never run a live RCE payload on their workstation.
+  # ---------------------------------------------------------------------------
+  kev-web-8080:
+    image: python:3.12-alpine
+    container_name: kyuu-demo-kev-web-8080
+    hostname: host-02-kev-web
+    command:
+      - python3
+      - -c
+      - |
+        import http.server, socketserver
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("X-Jenkins", "2.441")
+                self.send_header("Server", "Jetty(10.0.18)")
+                self.end_headers()
+                self.wfile.write(b'{"service":"jenkins-mock","version":"2.441","synthetic_demo":true}\n')
+            def log_message(self, fmt, *args):
+                return
+        with socketserver.TCPServer(("0.0.0.0", 8080), Handler) as httpd:
+            httpd.serve_forever()
+    ports:
+      - "0.0.0.0:8080:8080"
+    labels:
+      kyuu.demo.host: "host-02"
+      org.opencontainers.image.title: "jenkins"
+      org.opencontainers.image.version: "2.441"
+      kyuu.demo.simulated_cve: "CVE-2024-23897"
+      kyuu.demo.kev: "true"
+    networks:
+      - public_edge
+
+  # ---------------------------------------------------------------------------
+  # Host-02 Simulation (2/3): Unauthenticated Redis bound to 0.0.0.0:6379
+  # Intentional Zero Trust Law 2 (ZT-02) violation: public database without auth
+  # ---------------------------------------------------------------------------
+  redis-open:
+    image: redis:7.2-alpine
+    container_name: kyuu-demo-redis-open
+    hostname: host-02-redis
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
+    ports:
+      - "0.0.0.0:6379:6379"
+    volumes:
+      - ./lab/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+    labels:
+      kyuu.demo.host: "host-02"
+      kyuu.demo.misconfig: "zt02-public-unauth-redis"
+    networks:
+      - public_edge
+
+  # ---------------------------------------------------------------------------
+  # Host-02 Simulation (3/3): Grafana restricted to simulated Tailscale tailnet
+  # Bound ONLY to internal tailnet IP (100.64.0.2:3000), NO host 0.0.0.0 port!
+  # Negative control: MUST NOT trigger public management exposure false positive.
+  # ---------------------------------------------------------------------------
+  grafana-tailscale:
+    image: python:3.12-alpine
+    container_name: kyuu-demo-grafana-tailscale
+    hostname: host-02-grafana-ts
+    command:
+      - python3
+      - -c
+      - |
+        import http.server, socketserver
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"service":"grafana","bind":"tailscale0","ip":"100.64.0.2","port":3000}\n')
+            def log_message(self, fmt, *args):
+                return
+        with socketserver.TCPServer(("0.0.0.0", 3000), Handler) as httpd:
+            httpd.serve_forever()
+    expose:
+      - "3000"
+    labels:
+      kyuu.demo.host: "host-02"
+      kyuu.demo.bind_interface: "tailscale0"
+      kyuu.demo.bind_address: "100.64.0.2:3000"
+      kyuu.demo.expected_reachability: "internal_only"
+    networks:
+      tailnet_sim:
+        ipv4_address: 100.64.0.2
+
+  # ---------------------------------------------------------------------------
+  # Host-03 Simulation (1/4): Privileged Container #1 + Synthetic Plaintext Secrets
+  # Intentional Zero Trust Law 1 (ZT-01) & Law 6 (ZT-06) violations
+  # ---------------------------------------------------------------------------
+  coolify-worker-priv:
+    image: alpine:3.20
+    container_name: kyuu-demo-coolify-worker-priv
+    hostname: host-03-worker
+    user: "0:0"
+    privileged: true
+    env_file:
+      - ./lab/coolify/.env
+    environment:
+      APP_ENV: "production"
+      POSTGRES_HOST: "acme-postgres"
+      POSTGRES_USER: "acme_admin"
+      POSTGRES_PASSWORD: "kyuu_synth_pg_pw_DO_NOT_USE_9f8a7b6c5d4e"
+      DATABASE_URL: "postgres://acme_admin:kyuu_synth_pg_pw_DO_NOT_USE_9f8a7b6c5d4e@acme-postgres:5432/acmedb"
+    command: ["/bin/sh", "-c", "sleep infinity"]
+    labels:
+      coolify.managed: "true"
+      coolify.applicationId: "acme-saas"
+      kyuu.demo.host: "host-03"
+      kyuu.demo.misconfig: "zt06-privileged,zt01-plaintext-secret"
+    networks:
+      - coolify_internal
+
+  # ---------------------------------------------------------------------------
+  # Host-03 Simulation (2/4): Privileged Container #2 + root + raw docker.sock
+  # + sensitive host /etc mount (Zero Trust Law 6 container escape hazard)
+  # ---------------------------------------------------------------------------
+  coolify-ops-priv:
+    image: alpine:3.20
+    container_name: kyuu-demo-coolify-ops-priv
+    hostname: host-03-ops-agent
+    user: "0:0"
+    privileged: true
+    cap_add:
+      - SYS_ADMIN
+      - NET_ADMIN
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./fixtures/host-03/etc:/host/etc:ro
+    command: ["/bin/sh", "-c", "sleep infinity"]
+    labels:
+      coolify.managed: "true"
+      coolify.applicationId: "acme-ops"
+      kyuu.demo.host: "host-03"
+      kyuu.demo.misconfig: "zt06-privileged,zt06-docker-sock,zt06-root,zt06-host-etc"
+    networks:
+      - coolify_internal
+
+  # ---------------------------------------------------------------------------
+  # Host-03 Simulation (3/4): Reverse Proxies (Caddy, Nginx, Traefik)
+  # ---------------------------------------------------------------------------
+  edge-caddy:
+    image: caddy:2.8-alpine
+    container_name: kyuu-demo-caddy
+    ports:
+      - "127.0.0.1:18080:80"
+    volumes:
+      - ./lab/proxies/Caddyfile:/etc/caddy/Caddyfile:ro
+    labels:
+      kyuu.demo.host: "host-03"
+      kyuu.demo.proxy: "caddy"
+    networks:
+      - public_edge
+      - coolify_internal
+
+  edge-nginx:
+    image: nginx:1.26-alpine
+    container_name: kyuu-demo-nginx
+    ports:
+      - "127.0.0.1:18081:80"
+    volumes:
+      - ./lab/proxies/nginx.conf:/etc/nginx/nginx.conf:ro
+    labels:
+      kyuu.demo.host: "host-03"
+      kyuu.demo.proxy: "nginx"
+    networks:
+      - public_edge
+      - coolify_internal
+
+  edge-traefik:
+    image: traefik:v3.1
+    container_name: kyuu-demo-traefik
+    command:
+      - "--configFile=/etc/traefik/traefik.yml"
+    ports:
+      - "127.0.0.1:18082:80"
+    volumes:
+      - ./lab/proxies/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./lab/proxies/traefik-dynamic.yml:/etc/traefik/dynamic/routes.yml:ro
+    labels:
+      coolify.proxy: "true"
+      kyuu.demo.host: "host-03"
+      kyuu.demo.proxy: "traefik"
+    networks:
+      - public_edge
+      - coolify_internal
+
+  # ---------------------------------------------------------------------------
+  # Host-03 Simulation (4/4): Simulated Cloudflare Tunnel for Coolify Admin UI
+  # Coolify listens only on loopback/internal network behind cloudflared tunnel.
+  # Negative control: MUST NOT trigger public management panel exposure!
+  # ---------------------------------------------------------------------------
+  coolify-panel-tunnel:
+    image: python:3.12-alpine
+    container_name: kyuu-demo-coolify-tunnel
+    hostname: host-03-coolify-tunnel
+    command:
+      - python3
+      - -c
+      - |
+        import http.server, socketserver
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"panel":"coolify","exposure":"cloudflare-tunnel-only"}\n')
+            def log_message(self, fmt, *args):
+                return
+        with socketserver.TCPServer(("127.0.0.1", 8000), Handler) as httpd:
+            httpd.serve_forever()
+    labels:
+      kyuu.demo.host: "host-03"
+      kyuu.demo.tunnel: "cloudflared"
+      kyuu.demo.bind_address: "127.0.0.1:8000"
+      kyuu.demo.expected_reachability: "local_only"
+    networks:
+      - coolify_internal
+
+  # ---------------------------------------------------------------------------
+  # KYUU Recommended Read-Only Docker Socket Proxy (Section 5.2 reference)
+  # Only GET/HEAD query endpoints allowed; POST=0 blocks exec/create/start/stop.
+  # ---------------------------------------------------------------------------
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:0.2.0
+    container_name: kyuu-demo-docker-socket-proxy
+    read_only: true
+    tmpfs:
+      - /run
+    environment:
+      CONTAINERS: 1
+      IMAGES: 1
+      NETWORKS: 1
+      VOLUMES: 1
+      INFO: 1
+      VERSION: 1
+      POST: 0
+      AUTH: 0
+      SECRETS: 0
+      EXEC: 0
+      BUILD: 0
+      COMMIT: 0
+      CONFIGS: 0
+      PLUGINS: 0
+      SERVICES: 0
+      SWARM: 0
+      SYSTEM: 0
+      TASKS: 0
+    ports:
+      - "127.0.0.1:2375:2375"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - coolify_internal
+
+networks:
+  public_edge:
+    driver: bridge
+  coolify_internal:
+    driver: bridge
+    internal: true
+  tailnet_sim:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 100.64.0.0/24

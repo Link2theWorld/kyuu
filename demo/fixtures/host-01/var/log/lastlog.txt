@@ -1,0 +1,8 @@
+Username         Port     From                                       Latest
+root                                                                 **Never logged in**
+daemon                                                               **Never logged in**
+sshd                                                                 **Never logged in**
+alice            pts/0    198.51.100.42                              Tue Dec  8 08:10:00 +0000 2026
+deploy_old       pts/1    198.51.100.99                              Tue Sep  1 09:15:00 +0000 2026
+dev_temp                                                             **Never logged in**
+kyuu-ro          pts/2    198.51.100.10                              Tue Dec  8 11:55:00 +0000 2026

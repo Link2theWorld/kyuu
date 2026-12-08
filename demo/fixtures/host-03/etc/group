@@ -1,0 +1,5 @@
+root:x:0:
+sudo:x:27:alice
+docker:x:999:
+alice:x:1000:
+kyuu-ro:x:1099:

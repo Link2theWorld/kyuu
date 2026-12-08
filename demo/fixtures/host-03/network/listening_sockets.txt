@@ -1,0 +1,6 @@
+Netid State  Recv-Q Send-Q Local Address:Port  Peer Address:Port Process
+tcp   LISTEN 0      4096   0.0.0.0:80          0.0.0.0:*         users:(("traefik",pid=1102,fd=7))
+tcp   LISTEN 0      4096   0.0.0.0:443         0.0.0.0:*         users:(("traefik",pid=1102,fd=8))
+tcp   LISTEN 0      128    100.64.0.3:22       0.0.0.0:*         users:(("sshd",pid=790,fd=3))
+tcp   LISTEN 0      4096   127.0.0.1:8000      0.0.0.0:*         users:(("coolify",pid=1520,fd=9))
+tcp   LISTEN 0      4096   127.0.0.1:2375      0.0.0.0:*         users:(("docker-proxy",pid=1050,fd=4))

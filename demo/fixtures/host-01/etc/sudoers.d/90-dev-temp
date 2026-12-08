@@ -1,0 +1,2 @@
+# Legacy temporary developer override — intentional misconfiguration
+dev_temp ALL=(ALL) NOPASSWD: ALL

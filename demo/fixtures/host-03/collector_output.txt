@@ -1,0 +1,63 @@
+===KYUU_META===
+host=host-03
+collected_at=2026-12-08T12:00:00Z
+os_id=ubuntu
+os_version=24.04
+===KYUU_SECTION:passwd===
+root:x:0:0:root:/root:/bin/bash
+sshd:x:106:65534::/run/sshd:/usr/sbin/nologin
+alice:x:1000:1000:Alice Admin:/home/alice:/bin/bash
+kyuu-ro:x:1099:1099:KYUU Read-Only Collector:/home/kyuu-ro:/bin/sh
+===KYUU_SECTION:group===
+root:x:0:
+sudo:x:27:alice
+docker:x:999:
+alice:x:1000:
+kyuu-ro:x:1099:
+===KYUU_SECTION:sudoers===
+[/etc/sudoers]
+root ALL=(ALL:ALL) ALL
+%sudo ALL=(ALL:ALL) ALL
+===KYUU_SECTION:authorized_keys===
+[user=alice path=/home/alice/.ssh/authorized_keys]
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKyuuTrustedAdminAliceKey0000000000000000001 alice@workstation
+===KYUU_SECTION:lastlog===
+history_earliest=2026-09-10T00:00:00Z
+history_days=89
+alice	pts/0	100.64.0.1	2026-12-08T07:45:00Z
+kyuu-ro	pts/1	100.64.0.10	2026-12-08T11:57:00Z
+===KYUU_SECTION:packages===
+manager=dpkg ecosystem=Ubuntu:24.04
+===KYUU_SECTION:listening_sockets===
+tcp	LISTEN	0.0.0.0:80	traefik	pid=1102
+tcp	LISTEN	0.0.0.0:443	traefik	pid=1102
+tcp	LISTEN	100.64.0.3:22	sshd	pid=790	iface=tailscale0
+tcp	LISTEN	127.0.0.1:8000	coolify	pid=1520	tunnel=cloudflared
+tcp	LISTEN	127.0.0.1:2375	docker-proxy	pid=1050
+===KYUU_SECTION:firewall===
+backend=ufw status=active default_incoming=deny default_outgoing=allow
+80/tcp ALLOW IN Anywhere
+443/tcp ALLOW IN Anywhere
+Anywhere on tailscale0 ALLOW IN Anywhere
+===KYUU_SECTION:tunnels===
+tailscale	interface=tailscale0	ipv4=100.64.0.3/32	process=tailscaled	status=active
+cloudflare_tunnel	process=cloudflared	upstream=http://127.0.0.1:8000	hostname=coolify.acme.example	status=active
+===KYUU_SECTION:proxy_configs===
+[/etc/caddy/Caddyfile]
+app.acme.example {
+	encode gzip
+	reverse_proxy acme-web:3000
+}
+[/etc/nginx/nginx.conf]
+server { listen 127.0.0.1:8088; server_name internal-assets.acme.example; location / { proxy_pass http://127.0.0.1:3000; } }
+[/data/coolify/proxy/traefik.yml]
+entryPoints: web=:80 websecure=:443 dashboard=false
+[/data/coolify/proxy/dynamic/routes.yml]
+router=acme-web rule=Host(`app.acme.example`) entryPoints=websecure upstream=http://acme-web:3000
+===KYUU_SECTION:env_metadata===
+# Secret values intentionally redacted by kyuu-readonly-collect.sh (keys + SHA-256 digests only)
+/data/coolify/applications/acme-saas/.env:4:POSTGRES_PASSWORD:sha256=8d2818d172c29415172f8238affc5b7f2f1b32891e7410445fab9464503cf54d
+/data/coolify/applications/acme-saas/.env:5:DATABASE_URL:sha256=b97f0c5ea2591e6537788d29cf777f3ec2946755b2c9c8889fa779af9878dd8c
+/data/coolify/applications/acme-saas/.env:6:JWT_SIGNING_SECRET:sha256=b451c671aec240ccc09ba532cc61450bf60b6f4c4be051956ffa84fe9f13f733
+/data/coolify/applications/acme-saas/.env:7:INTERNAL_ADMIN_API_TOKEN:sha256=5fcd86aa358d68942c79bd04c612c9a6d5d165c4a4db13804d3e30942280c126
+===KYUU_END===

@@ -1,0 +1,4 @@
+2026-08-10T00:00:01Z host-01 systemd-logind[512]: Watching system buttons
+2026-09-01T09:15:00Z host-01 sshd[4102]: Accepted publickey for deploy_old from 198.51.100.99 port 51822 ssh2: ED25519 SHA256:KyuuOrphanDeployOldKeyFingerprint9999999999
+2026-12-08T08:10:00Z host-01 sshd[9814]: Accepted publickey for alice from 198.51.100.42 port 54320 ssh2: ED25519 SHA256:KyuuTrustedAliceEd25519KeyFingerprint000001
+2026-12-08T11:55:00Z host-01 sshd[9980]: Accepted publickey for kyuu-ro from 198.51.100.10 port 55100 ssh2: ED25519 SHA256:KyuuCollectorReadOnlyKeyFingerprint00000001

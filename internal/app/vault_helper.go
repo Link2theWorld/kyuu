@@ -1,0 +1,316 @@
+package app
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"kyuu/internal/core"
+	"kyuu/internal/notifiers"
+	"kyuu/internal/security"
+	"kyuu/internal/ui"
+)
+
+// DefaultConfigPath is the default configuration file path for the KYUU CLI.
+const DefaultConfigPath = "kyuu.yaml"
+
+// DefaultVersion is the baseline release identifier when not overridden via ldflags.
+const DefaultVersion = "v0.1.0"
+
+// GlobalOptions holds cross-command CLI flags and injectable runtime dependencies.
+type GlobalOptions struct {
+	ConfigPath       string
+	NoLLM            bool
+	NoColor          bool
+	Passphrase       string
+	Version          string
+	Stdin            io.Reader
+	Stdout           io.Writer
+	Stderr           io.Writer
+	HTTPClient       *http.Client
+	GitHubAPIBaseURL string
+	Now              func() time.Time
+	ExtraPlugins     func(reg *core.Registry) error
+}
+
+func (g GlobalOptions) configFile() string {
+	if strings.TrimSpace(g.ConfigPath) != "" {
+		return strings.TrimSpace(g.ConfigPath)
+	}
+	return DefaultConfigPath
+}
+
+func (g GlobalOptions) stdin() io.Reader {
+	if g.Stdin != nil {
+		return g.Stdin
+	}
+	return os.Stdin
+}
+
+func (g GlobalOptions) stdout() io.Writer {
+	if g.Stdout != nil {
+		return g.Stdout
+	}
+	return os.Stdout
+}
+
+func (g GlobalOptions) stderr() io.Writer {
+	if g.Stderr != nil {
+		return g.Stderr
+	}
+	return os.Stderr
+}
+
+func (g GlobalOptions) nowUTC() time.Time {
+	if g.Now != nil {
+		return g.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (g GlobalOptions) versionString() string {
+	if strings.TrimSpace(g.Version) != "" {
+		return strings.TrimSpace(g.Version)
+	}
+	return DefaultVersion
+}
+
+// NewRenderer builds a Myntra UI Renderer honoring --no-color, NO_COLOR, and TTY detection.
+func NewRenderer(g GlobalOptions, expandAI bool) *ui.Renderer {
+	mode := ui.ColorModeAuto
+	if g.NoColor {
+		mode = ui.ColorModePlain
+	} else if val, ok := os.LookupEnv("NO_COLOR"); ok && val != "" {
+		mode = ui.ColorModePlain
+	}
+	return ui.NewRenderer(ui.Options{
+		ColorMode: mode,
+		Writer:    g.stdout(),
+		ExpandAI:  expandAI,
+	})
+}
+
+func isReaderTTY(r io.Reader) bool {
+	if r == nil {
+		return false
+	}
+	if tc, ok := r.(ui.TTYChecker); ok {
+		return tc.IsTTY()
+	}
+	f, ok := r.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return (info.Mode() & os.ModeCharDevice) != 0
+}
+
+func masterKeyFallbackPath(vaultPath string) string {
+	return filepath.Join(filepath.Dir(vaultPath), "master.key")
+}
+
+// ResolvePassphrase obtains the Vault master passphrase from:
+// 1. --passphrase global flag
+// 2. KYUU_PASSPHRASE environment variable
+// 3. Existing local 0600 headless master.key (when created in non-interactive/non-TTY mode)
+// 4. Interactive TTY prompt on stderr
+// 5. Generated 0600 headless master.key when running non-interactively without TTY
+func ResolvePassphrase(g GlobalOptions, vaultPath string, allowHeadlessCreate bool) (string, error) {
+	if p := strings.TrimSpace(g.Passphrase); p != "" {
+		return p, nil
+	}
+	if p := strings.TrimSpace(os.Getenv("KYUU_PASSPHRASE")); p != "" {
+		return p, nil
+	}
+
+	keyPath := masterKeyFallbackPath(vaultPath)
+	if raw, err := os.ReadFile(keyPath); err == nil {
+		if k := strings.TrimSpace(string(raw)); k != "" {
+			return k, nil
+		}
+	}
+
+	if isReaderTTY(g.stdin()) {
+		_, _ = fmt.Fprint(g.stderr(), "Vault passphrase: ")
+		reader := bufio.NewReader(g.stdin())
+		line, err := reader.ReadString('\n')
+		_, _ = fmt.Fprintln(g.stderr())
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", fmt.Errorf("app: read vault passphrase: %w", err)
+		}
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			return trimmed, nil
+		}
+		return "", security.ErrEmptyPassphrase
+	}
+
+	if allowHeadlessCreate {
+		keyHex, err := randomHexBytes(32)
+		if err != nil {
+			return "", err
+		}
+		if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(keyPath, []byte(keyHex+"\n"), 0o600); err != nil {
+			return "", err
+		}
+		return keyHex, nil
+	}
+
+	return "", errors.New("app: vault passphrase required (pass --passphrase or set KYUU_PASSPHRASE)")
+}
+
+// OpenVaultIfNeeded unlocks the encrypted Vault when it exists on disk, when secrets must be read,
+// or when LLM redaction map encryption requires Vault AES-256-GCM keys.
+func OpenVaultIfNeeded(g GlobalOptions, cfg *core.Config, forceCreate bool) (*security.Vault, error) {
+	if cfg == nil {
+		return nil, errors.New("app: nil config")
+	}
+	vaultPath := strings.TrimSpace(cfg.Storage.VaultPath)
+	if vaultPath == "" {
+		vaultPath = ".kyuu/vault.enc"
+	}
+
+	_, statErr := os.Stat(vaultPath)
+	vaultExists := statErr == nil
+
+	needsSecrets := forceCreate || vaultExists || cfg.LLM.Enabled() ||
+		strings.TrimSpace(cfg.LLM.APIKeyVaultRef) != "" ||
+		strings.TrimSpace(cfg.Serve.CanaryHMACVaultRef) != "" ||
+		strings.TrimSpace(cfg.ExternalView.ProbeAuthVaultRef) != ""
+	if !needsSecrets {
+		for _, t := range cfg.Targets {
+			if strings.TrimSpace(t.PrivateKeyVaultRef) != "" {
+				needsSecrets = true
+				break
+			}
+		}
+	}
+	if !needsSecrets {
+		for _, ch := range cfg.Notifiers.Channels {
+			if ch.Enabled && strings.TrimSpace(ch.SecretVaultRef) != "" {
+				needsSecrets = true
+				break
+			}
+		}
+	}
+	if !needsSecrets {
+		return nil, nil
+	}
+
+	pass, err := ResolvePassphrase(g, vaultPath, !vaultExists)
+	if err != nil {
+		return nil, err
+	}
+	v, err := security.OpenVault(vaultPath, pass)
+	if err != nil {
+		return nil, err
+	}
+	if !vaultExists && forceCreate {
+		if err := v.Save(); err != nil {
+			return nil, err
+		}
+	}
+	return v, nil
+}
+
+func randomHexBytes(n int) (string, error) {
+	buf := make([]byte, n)
+	if _, err := io.ReadFull(rand.Reader, buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+type envFallbackSecretGetter struct {
+	vault *security.Vault
+}
+
+func (e envFallbackSecretGetter) Get(key string) (string, error) {
+	trimmed := strings.TrimSpace(key)
+	if e.vault != nil {
+		if val, err := e.vault.Get(trimmed); err == nil && strings.TrimSpace(val) != "" {
+			return val, nil
+		}
+	}
+	if trimmed == "github_token" {
+		for _, envName := range []string{"KYUU_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"} {
+			if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
+				return v, nil
+			}
+		}
+	}
+	if e.vault != nil {
+		return e.vault.Get(trimmed)
+	}
+	return "", fmt.Errorf("%w: %q", security.ErrSecretNotFound, trimmed)
+}
+
+var _ notifiers.SecretGetter = envFallbackSecretGetter{}
+
+// ParseExpiry parses a positive duration (e.g. "24h", "7d", "30d", "2w") or an explicit future RFC3339 / YYYY-MM-DD timestamp.
+func ParseExpiry(raw string, now time.Time) (time.Time, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, errors.New("app: expiration duration or RFC3339 timestamp is required")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+
+	// Support <N>d (days) and <N>w (weeks) convenience units.
+	lower := strings.ToLower(s)
+	if strings.HasSuffix(lower, "d") && len(lower) > 1 {
+		if days, err := strconv.Atoi(lower[:len(lower)-1]); err == nil {
+			if days <= 0 {
+				return time.Time{}, errors.New("app: expiration duration must be positive")
+			}
+			return now.Add(time.Duration(days) * 24 * time.Hour), nil
+		}
+	}
+	if strings.HasSuffix(lower, "w") && len(lower) > 1 {
+		if weeks, err := strconv.Atoi(lower[:len(lower)-1]); err == nil {
+			if weeks <= 0 {
+				return time.Time{}, errors.New("app: expiration duration must be positive")
+			}
+			return now.Add(time.Duration(weeks) * 7 * 24 * time.Hour), nil
+		}
+	}
+
+	if dur, err := time.ParseDuration(s); err == nil {
+		if dur <= 0 {
+			return time.Time{}, errors.New("app: expiration duration must be positive")
+		}
+		return now.Add(dur), nil
+	}
+
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02"} {
+		if ts, err := time.Parse(layout, s); err == nil {
+			utc := ts.UTC()
+			if layout == "2006-01-02" {
+				utc = utc.Add(23*time.Hour + 59*time.Minute + 59*time.Second)
+			}
+			if !utc.After(now) {
+				return time.Time{}, errors.New("app: expiration timestamp must be in the future")
+			}
+			return utc, nil
+		}
+	}
+
+	return time.Time{}, fmt.Errorf("app: invalid --expires value %q (use duration like 24h, 30d or RFC3339 timestamp)", s)
+}

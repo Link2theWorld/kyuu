@@ -957,15 +957,21 @@ type AuditReport struct {
 }
 
 // DefangURL neutralizes HTTP(S) URLs so chat link previewers never accidentally trigger decoys (PRD 5.2).
+// DefangURL is strictly idempotent: passing an already-defanged URL returns it unchanged without double-bracketing.
 func DefangURL(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return ""
 	}
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(trimmed, "[://]") && !strings.Contains(lower, "http://") && !strings.Contains(lower, "https://") {
+		return strings.ReplaceAll(trimmed, "[[.]]", "[.]")
+	}
 	u, err := url.Parse(trimmed)
 	if err == nil && u.Host != "" {
 		scheme := strings.Replace(strings.ToLower(u.Scheme), "http", "hxxp", 1)
-		host := strings.ReplaceAll(u.Host, ".", "[.]")
+		host := strings.ReplaceAll(u.Host, "[.]", ".")
+		host = strings.ReplaceAll(host, ".", "[.]")
 		rest := u.EscapedPath()
 		if u.RawQuery != "" {
 			rest += "?" + u.RawQuery
@@ -973,7 +979,10 @@ func DefangURL(raw string) string {
 		return scheme + "[://]" + host + rest
 	}
 	out := strings.ReplaceAll(trimmed, "https://", "hxxps[://]")
+	out = strings.ReplaceAll(out, "HTTPS://", "hxxps[://]")
 	out = strings.ReplaceAll(out, "http://", "hxxp[://]")
+	out = strings.ReplaceAll(out, "HTTP://", "hxxp[://]")
+	out = strings.ReplaceAll(out, "[.]", ".")
 	out = strings.ReplaceAll(out, ".", "[.]")
 	return out
 }

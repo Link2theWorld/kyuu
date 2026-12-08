@@ -1,0 +1,8 @@
+{
+  "host": "host-01",
+  "public_ip": "203.0.113.10",
+  "source": "external_probe",
+  "checked_at": "2026-12-08T11:58:00Z",
+  "open_tcp_ports": [22],
+  "closed_or_filtered_tcp_ports": [80, 443, 2375, 3306, 5432, 6379, 8080]
+}

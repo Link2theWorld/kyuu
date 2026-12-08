@@ -1,0 +1,476 @@
+{
+  "schema_version": "1.0.0",
+  "scenario": "prd-4.1-three-host-hetzner-coolify",
+  "reference_time": "2026-12-08T12:00:00Z",
+  "trusted_config": {
+    "github_users": ["alice"],
+    "trusted_ssh_keys": [
+      {
+        "owner": "alice",
+        "key_type": "ssh-ed25519",
+        "public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKyuuTrustedAdminAliceKey0000000000000000001 alice@workstation",
+        "fingerprint": "SHA256:KyuuTrustedAliceEd25519KeyFingerprint000001"
+      }
+    ],
+    "collector_account": "kyuu-ro",
+    "external_view": {
+      "enabled": true,
+      "mode": "external_probe"
+    }
+  },
+  "hosts": [
+    {
+      "id": "host-01",
+      "public_ip": "203.0.113.10",
+      "os": "Ubuntu 24.04.1 LTS",
+      "fixture_dir": "host-01",
+      "snapshot_file": "host-01/host_snapshot.json",
+      "collector_output_file": "host-01/collector_output.txt",
+      "external_view_file": "host-01/external_view.json"
+    },
+    {
+      "id": "host-02",
+      "public_ip": "203.0.113.20",
+      "os": "Debian GNU/Linux 12 (bookworm)",
+      "fixture_dir": "host-02",
+      "snapshot_file": "host-02/host_snapshot.json",
+      "collector_output_file": "host-02/collector_output.txt",
+      "external_view_file": "host-02/external_view.json"
+    },
+    {
+      "id": "host-03",
+      "public_ip": "203.0.113.30",
+      "os": "Ubuntu 24.04.1 LTS (Docker + Coolify)",
+      "fixture_dir": "host-03",
+      "snapshot_file": "host-03/host_snapshot.json",
+      "collector_output_file": "host-03/collector_output.txt",
+      "external_view_file": "host-03/external_view.json"
+    }
+  ],
+  "zero_trust_expected": {
+    "score": 55,
+    "max_score": 100,
+    "assessed_laws": 3,
+    "total_laws": 6,
+    "display": "55/100 · 3/6",
+    "laws": [
+      {
+        "id": "ZT-01",
+        "name": "Static passwords and long-lived keys",
+        "status": "partial",
+        "score": 65,
+        "reason": "host-01 and host-02 have no static secrets on disk; host-03 Coolify app has plaintext POSTGRES_PASSWORD in compose.yml and static tokens in .env (cloud IAM key age deferred to v0.3)."
+      },
+      {
+        "id": "ZT-02",
+        "name": "Public management plane exposure",
+        "status": "partial",
+        "score": 50,
+        "reason": "host-02 Grafana/SSH (Tailscale) and host-03 Coolify/SSH (Cloudflare Tunnel + Tailscale) are properly isolated, but host-02 Redis 6379 is public without auth and host-01 SSH 22 is public."
+      },
+      {
+        "id": "ZT-03",
+        "name": "Privileged account MFA coverage",
+        "status": "not_assessed",
+        "score": null,
+        "reason": "Not assessed"
+      },
+      {
+        "id": "ZT-04",
+        "name": "East-west default trust",
+        "status": "not_assessed",
+        "score": null,
+        "reason": "Not assessed"
+      },
+      {
+        "id": "ZT-05",
+        "name": "Session and endpoint authentication",
+        "status": "not_assessed",
+        "score": null,
+        "reason": "Not assessed"
+      },
+      {
+        "id": "ZT-06",
+        "name": "Container and runtime least privilege",
+        "status": "partial",
+        "score": 50,
+        "reason": "2 of 4 containers on host-03 run unprivileged as non-root (acme-web, acme-postgres); 2 containers run as root with privileged: true (acme-worker, acme-ops-agent), and acme-ops-agent mounts /var/run/docker.sock and /etc."
+      }
+    ],
+    "calculation_note": "Denominator includes only the 3 assessed laws (ZT-01=65, ZT-02=50, ZT-06=50 -> (65+50+50)/3 = 55). Unassessed laws ZT-03..ZT-05 are excluded from denominator and displayed as Not assessed."
+  },
+  "top_push_policy": {
+    "default_cap": 5,
+    "comparator_order": [
+      "1_kev",
+      "2_reachability (public_verified > public_inferred > internal_only > local_only > installed_not_running > unknown)",
+      "3_epss",
+      "4_impact (root_or_escape > data_exposure > service_compromise > low)",
+      "5_cvss (0.0 when non-CVE)",
+      "tie_breakers (severity, rule_id, asset_id, fingerprint)"
+    ],
+    "uncapped_exception": "All findings with kev=true && reachability in [public_verified, public_inferred] are always pushed regardless of the 5-item cap.",
+    "expected_pushed_count": 5,
+    "expected_pushed_ids": [
+      "golden-01-kev-jenkins-8080",
+      "golden-03-orphan-key-deploy-old",
+      "golden-02-zt02-redis-public",
+      "golden-07-zt02-public-ssh-host01",
+      "golden-10-nday-golang-x-net"
+    ]
+  },
+  "expected_findings": [
+    {
+      "golden_id": "golden-01-kev-jenkins-8080",
+      "rank": 1,
+      "pushed_in_top5": true,
+      "module": "module-1-nday",
+      "rule_id": "nday.kev_reachable",
+      "severity": "CRITICAL",
+      "host": "host-02",
+      "asset_id": "host-02:pkg:jenkins",
+      "asset_scope": "host",
+      "title": "Jenkins 2.441 on 0.0.0.0:8080 · CVE-2024-23897",
+      "cve": "CVE-2024-23897",
+      "kev": true,
+      "reachability": "public_verified",
+      "epss": 0.9742,
+      "impact": "root_or_escape",
+      "cvss": 9.8,
+      "package": "jenkins",
+      "installed_version": "2.441",
+      "fixed_version": "2.442"
+    },
+    {
+      "golden_id": "golden-03-orphan-key-deploy-old",
+      "rank": 2,
+      "pushed_in_top5": true,
+      "module": "module-2-identity",
+      "rule_id": "identity.orphan_ssh_key_privileged",
+      "severity": "HIGH",
+      "host": "host-01",
+      "asset_id": "host-01:user:deploy_old",
+      "asset_scope": "host",
+      "title": "Orphan SSH key · deploy_old",
+      "kev": false,
+      "reachability": "public_verified",
+      "epss": 0.0,
+      "impact": "root_or_escape",
+      "cvss": 0.0,
+      "evidence_assertions": {
+        "username": "deploy_old",
+        "inactive_days": 98,
+        "groups_include": ["docker"],
+        "ssh_port_public": true,
+        "key_fingerprint": "SHA256:KyuuOrphanDeployOldKeyFingerprint9999999999"
+      },
+      "attack_path": [
+        "host-01 SSH 0.0.0.0:22 (public_verified)",
+        "orphan authorized_keys entry (ex-contractor@laptop)",
+        "account deploy_old (inactive 98 d)",
+        "group docker (root-equivalent)",
+        "root compromise on host-01"
+      ]
+    },
+    {
+      "golden_id": "golden-02-zt02-redis-public",
+      "rank": 3,
+      "pushed_in_top5": true,
+      "module": "module-4-zerotrust",
+      "rule_id": "zt02.public_database",
+      "zt_law": "ZT-02",
+      "severity": "CRITICAL",
+      "host": "host-02",
+      "asset_id": "host-02:tcp:6379",
+      "asset_scope": "host",
+      "title": "Redis 6379 open to the internet",
+      "kev": false,
+      "reachability": "public_verified",
+      "epss": 0.0,
+      "impact": "data_exposure",
+      "cvss": 0.0,
+      "remediation_template": "ZT-02/redis-bind-localhost"
+    },
+    {
+      "golden_id": "golden-07-zt02-public-ssh-host01",
+      "rank": 4,
+      "pushed_in_top5": true,
+      "module": "module-4-zerotrust",
+      "rule_id": "zt02.public_ssh",
+      "zt_law": "ZT-02",
+      "severity": "MEDIUM",
+      "host": "host-01",
+      "asset_id": "host-01:tcp:22",
+      "asset_scope": "host",
+      "title": "SSH 22 open to the internet · host-01",
+      "kev": false,
+      "reachability": "public_verified",
+      "epss": 0.0,
+      "impact": "service_compromise",
+      "cvss": 0.0
+    },
+    {
+      "golden_id": "golden-10-nday-golang-x-net",
+      "rank": 5,
+      "pushed_in_top5": true,
+      "module": "module-1-nday",
+      "rule_id": "nday.vuln_dependency",
+      "severity": "MEDIUM",
+      "host": "host-03",
+      "asset_id": "host-03:repo:/srv/apps/worker-go/go.mod",
+      "asset_scope": "repo",
+      "sarif_exportable": true,
+      "title": "golang.org/x/net v0.17.0 · CVE-2023-45288",
+      "cve": "CVE-2023-45288",
+      "kev": false,
+      "reachability": "internal_only",
+      "epss": 0.0189,
+      "impact": "service_compromise",
+      "cvss": 7.5
+    },
+    {
+      "golden_id": "golden-11-nday-npm-semver",
+      "rank": 6,
+      "pushed_in_top5": false,
+      "module": "module-1-nday",
+      "rule_id": "nday.vuln_dependency",
+      "severity": "MEDIUM",
+      "host": "host-03",
+      "asset_id": "host-03:repo:/srv/apps/web/package.json:semver",
+      "asset_scope": "repo",
+      "sarif_exportable": true,
+      "title": "semver 7.3.8 · CVE-2022-25883",
+      "cve": "CVE-2022-25883",
+      "kev": false,
+      "reachability": "internal_only",
+      "epss": 0.0085,
+      "impact": "service_compromise",
+      "cvss": 7.5
+    },
+    {
+      "golden_id": "golden-12-nday-npm-axios",
+      "rank": 7,
+      "pushed_in_top5": false,
+      "module": "module-1-nday",
+      "rule_id": "nday.vuln_dependency",
+      "severity": "LOW",
+      "host": "host-03",
+      "asset_id": "host-03:repo:/srv/apps/web/package.json:axios",
+      "asset_scope": "repo",
+      "sarif_exportable": true,
+      "title": "axios 1.5.1 · CVE-2023-45857",
+      "cve": "CVE-2023-45857",
+      "kev": false,
+      "reachability": "internal_only",
+      "epss": 0.0032,
+      "impact": "data_exposure",
+      "cvss": 6.5
+    },
+    {
+      "golden_id": "golden-09-legacy-account-history-12d",
+      "rank": 8,
+      "pushed_in_top5": false,
+      "module": "module-2-identity",
+      "rule_id": "identity.legacy_account_naming",
+      "severity": "MEDIUM",
+      "host": "host-02",
+      "asset_id": "host-02:user:backup_test",
+      "asset_scope": "host",
+      "title": "Legacy account · backup_test",
+      "kev": false,
+      "reachability": "internal_only",
+      "epss": 0.0,
+      "impact": "low",
+      "cvss": 0.0,
+      "history_days": 12,
+      "expected_history_label": "Last login: unknown · history 12 d"
+    },
+    {
+      "golden_id": "golden-13-nday-postgres-local",
+      "rank": 9,
+      "pushed_in_top5": false,
+      "module": "module-1-nday",
+      "rule_id": "nday.vuln_package",
+      "severity": "MEDIUM",
+      "host": "host-02",
+      "asset_id": "host-02:pkg:postgresql-15",
+      "asset_scope": "host",
+      "title": "postgresql-15 15.5-0+deb12u1 · CVE-2024-0985",
+      "cve": "CVE-2024-0985",
+      "kev": false,
+      "reachability": "local_only",
+      "epss": 0.0142,
+      "impact": "service_compromise",
+      "cvss": 8.0
+    },
+    {
+      "golden_id": "golden-06-nopasswd-sudo-dev-temp",
+      "rank": 10,
+      "pushed_in_top5": false,
+      "module": "module-2-identity",
+      "rule_id": "identity.nopasswd_sudo_legacy_account",
+      "severity": "HIGH",
+      "host": "host-01",
+      "asset_id": "host-01:user:dev_temp",
+      "asset_scope": "host",
+      "title": "Passwordless sudo account · dev_temp",
+      "kev": false,
+      "reachability": "local_only",
+      "epss": 0.0,
+      "impact": "root_or_escape",
+      "cvss": 0.0
+    },
+    {
+      "golden_id": "golden-05-zt06-privileged-containers",
+      "rank": 11,
+      "pushed_in_top5": false,
+      "module": "module-4-zerotrust",
+      "rule_id": "zt06.container_privileged_and_docker_sock",
+      "zt_law": "ZT-06",
+      "severity": "HIGH",
+      "host": "host-03",
+      "asset_id": "host-03:compose:/data/coolify/applications/acme-saas/compose.yml",
+      "asset_scope": "repo",
+      "sarif_exportable": true,
+      "title": "2 privileged containers and docker.sock mount · compose.yml",
+      "kev": false,
+      "reachability": "local_only",
+      "epss": 0.0,
+      "impact": "root_or_escape",
+      "cvss": 0.0,
+      "evidence_assertions": {
+        "privileged_containers": ["acme-worker", "acme-ops-agent"],
+        "docker_sock_containers": ["acme-ops-agent"],
+        "root_containers": ["acme-worker", "acme-ops-agent"]
+      }
+    },
+    {
+      "golden_id": "golden-04-plaintext-db-compose",
+      "rank": 12,
+      "pushed_in_top5": false,
+      "module": "module-2-secrets",
+      "rule_id": "secrets.plaintext_compose_credential",
+      "zt_law": "ZT-01",
+      "severity": "HIGH",
+      "host": "host-03",
+      "asset_id": "host-03:repo:/data/coolify/applications/acme-saas/compose.yml:26",
+      "asset_scope": "repo",
+      "sarif_exportable": true,
+      "title": "Plaintext DB password · compose.yml",
+      "kev": false,
+      "reachability": "local_only",
+      "epss": 0.0,
+      "impact": "data_exposure",
+      "cvss": 0.0,
+      "evidence_assertions": {
+        "path": "/data/coolify/applications/acme-saas/compose.yml",
+        "line": 26,
+        "key_name": "POSTGRES_PASSWORD",
+        "value_sha256": "8d2818d172c29415172f8238affc5b7f2f1b32891e7410445fab9464503cf54d",
+        "must_not_contain_plaintext_value": true
+      }
+    },
+    {
+      "golden_id": "golden-08-env-longlived-tokens",
+      "rank": 13,
+      "pushed_in_top5": false,
+      "module": "module-2-secrets",
+      "rule_id": "secrets.static_env_token",
+      "zt_law": "ZT-01",
+      "severity": "MEDIUM",
+      "host": "host-03",
+      "asset_id": "host-03:file:/data/coolify/applications/acme-saas/.env",
+      "asset_scope": "host",
+      "sarif_exportable": false,
+      "title": "Long-lived static tokens · .env",
+      "kev": false,
+      "reachability": "local_only",
+      "epss": 0.0,
+      "impact": "service_compromise",
+      "cvss": 0.0,
+      "evidence_assertions": {
+        "path": "/data/coolify/applications/acme-saas/.env",
+        "keys": ["JWT_SIGNING_SECRET", "INTERNAL_ADMIN_API_TOKEN"],
+        "must_not_contain_plaintext_value": true
+      }
+    },
+    {
+      "golden_id": "golden-14-nday-curl-not-running",
+      "rank": 14,
+      "pushed_in_top5": false,
+      "module": "module-1-nday",
+      "rule_id": "nday.vuln_package",
+      "severity": "LOW",
+      "host": "host-02",
+      "asset_id": "host-02:pkg:curl",
+      "asset_scope": "host",
+      "title": "curl 7.88.1-10+deb12u4 · CVE-2024-2398",
+      "cve": "CVE-2024-2398",
+      "kev": false,
+      "reachability": "installed_not_running",
+      "epss": 0.0041,
+      "impact": "low",
+      "cvss": 7.5
+    }
+  ],
+  "negative_assertions": [
+    {
+      "id": "neg-01-tailscale-grafana-not-public",
+      "host": "host-02",
+      "target": "grafana (100.64.0.2:3000 on tailscale0)",
+      "must_not_trigger": ["zt02.public_management_panel", "public_verified", "public_inferred"],
+      "expected_reachability": "internal_only"
+    },
+    {
+      "id": "neg-02-distro-backport-openssh-cve-2024-6387",
+      "host": "host-02",
+      "target": "openssh-server 1:9.2p1-2+deb12u3 (Debian:12)",
+      "must_not_trigger": ["CVE-2024-6387"],
+      "reason": "Fixed via Debian bookworm security backport in 1:9.2p1-2+deb12u3 despite upstream 9.2p1 < 9.8p1."
+    },
+    {
+      "id": "neg-03-distro-backport-nginx-cve-2023-44487",
+      "host": "host-02",
+      "target": "nginx 1.22.1-9+deb12u1 (Debian:12)",
+      "must_not_trigger": ["CVE-2023-44487"],
+      "reason": "Fixed via Debian bookworm security backport in 1.22.1-9+deb12u1 despite upstream 1.22.1 < 1.25.3."
+    },
+    {
+      "id": "neg-04-trusted-admin-alice",
+      "host": "all",
+      "target": "alice (SHA256:KyuuTrustedAliceEd25519KeyFingerprint000001)",
+      "must_not_trigger": ["identity.orphan_ssh_key", "identity.stale_account"]
+    },
+    {
+      "id": "neg-05-cloudflare-tunnel-coolify-panel",
+      "host": "host-03",
+      "target": "coolify (127.0.0.1:8000 behind cloudflared)",
+      "must_not_trigger": ["zt02.public_management_panel"],
+      "expected_reachability": "local_only"
+    }
+  ],
+  "expected_trap_recommendations": [
+    {
+      "tier": "internal",
+      "kind": "fake_env",
+      "host": "host-01",
+      "suggested_path": "/home/deploy_old/.env.prod.bak",
+      "reason": "Orphan SSH key with root-equivalent docker group membership on public SSH host."
+    },
+    {
+      "tier": "internal",
+      "kind": "fake_ops_doc",
+      "host": "host-03",
+      "suggested_path": "/data/coolify/applications/acme-saas/OPS-DB-RECOVERY.md",
+      "reason": "Adjacent to Coolify Compose directory with plaintext credentials and privileged containers."
+    },
+    {
+      "tier": "external",
+      "kind": "proxy_decoy_route",
+      "host": "host-03",
+      "suggested_routes": ["/.env", "/admin-backup"],
+      "proxy": "caddy/traefik",
+      "alert_behavior": "recon_digest_only"
+    }
+  ]
+}

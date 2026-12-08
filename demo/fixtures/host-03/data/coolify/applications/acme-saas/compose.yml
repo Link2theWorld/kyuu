@@ -1,0 +1,56 @@
+# Coolify Managed Application — acme-saas (SYNTHETIC DEMO FIXTURE)
+services:
+  acme-web:
+    image: node:20-alpine
+    container_name: acme-web
+    user: "1000:1000"
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: "postgres://acme_admin:kyuu_synth_pg_pw_DO_NOT_USE_9f8a7b6c5d4e@acme-postgres:5432/acmedb"
+    expose:
+      - "3000"
+    labels:
+      coolify.managed: "true"
+      traefik.enable: "true"
+      traefik.http.routers.acme-web.rule: "Host(`app.acme.example`)"
+      traefik.http.routers.acme-web.entrypoints: "websecure"
+
+  acme-postgres:
+    image: postgres:15.5-alpine
+    container_name: acme-postgres
+    environment:
+      POSTGRES_DB: acmedb
+      POSTGRES_USER: acme_admin
+      POSTGRES_PASSWORD: "kyuu_synth_pg_pw_DO_NOT_USE_9f8a7b6c5d4e"
+    expose:
+      - "5432"
+    labels:
+      coolify.managed: "true"
+
+  acme-worker:
+    image: golang:1.22-alpine
+    container_name: acme-worker
+    user: "0:0"
+    privileged: true
+    env_file:
+      - .env
+    environment:
+      POSTGRES_PASSWORD: "kyuu_synth_pg_pw_DO_NOT_USE_9f8a7b6c5d4e"
+    labels:
+      coolify.managed: "true"
+
+  acme-ops-agent:
+    image: alpine:3.20
+    container_name: acme-ops-agent
+    user: "0:0"
+    privileged: true
+    cap_add:
+      - SYS_ADMIN
+      - NET_ADMIN
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /etc:/host/etc:ro
+    labels:
+      coolify.managed: "true"

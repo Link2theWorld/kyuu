@@ -1,0 +1,65 @@
+===KYUU_META===
+host=host-02
+collected_at=2026-12-08T12:00:00Z
+os_id=debian
+os_version=12
+===KYUU_SECTION:passwd===
+root:x:0:0:root:/root:/bin/bash
+sshd:x:106:65534::/run/sshd:/usr/sbin/nologin
+redis:x:112:118::/var/lib/redis:/usr/sbin/nologin
+jenkins:x:113:119:Jenkins CI:/var/lib/jenkins:/usr/sbin/nologin
+grafana:x:114:120:Grafana:/usr/share/grafana:/usr/sbin/nologin
+postgres:x:115:121:PostgreSQL:/var/lib/postgresql:/usr/sbin/nologin
+alice:x:1000:1000:Alice Admin:/home/alice:/bin/bash
+backup_test:x:1003:1003:Legacy Backup Test:/home/backup_test:/bin/bash
+kyuu-ro:x:1099:1099:KYUU Read-Only Collector:/home/kyuu-ro:/bin/sh
+===KYUU_SECTION:group===
+root:x:0:
+sudo:x:27:alice
+redis:x:118:
+jenkins:x:119:
+grafana:x:120:
+postgres:x:121:
+alice:x:1000:
+backup_test:x:1003:
+kyuu-ro:x:1099:
+===KYUU_SECTION:sudoers===
+[/etc/sudoers]
+root ALL=(ALL:ALL) ALL
+%sudo ALL=(ALL:ALL) ALL
+===KYUU_SECTION:authorized_keys===
+[user=alice path=/home/alice/.ssh/authorized_keys]
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKyuuTrustedAdminAliceKey0000000000000000001 alice@workstation
+===KYUU_SECTION:lastlog===
+history_earliest=2026-11-26T00:00:00Z
+history_days=12
+alice	pts/0	100.64.0.1	2026-12-07T19:20:00Z
+backup_test	-	-	NEVER
+kyuu-ro	pts/1	100.64.0.10	2026-12-08T11:56:00Z
+===KYUU_SECTION:packages===
+manager=dpkg ecosystem=Debian:12
+jenkins	2.441	all	jenkins
+redis-server	5:7.0.15-1~deb12u1	amd64	redis
+grafana	11.3.0	amd64	grafana
+openssh-server	1:9.2p1-2+deb12u3	amd64	openssh
+nginx	1.22.1-9+deb12u1	amd64	nginx
+postgresql-15	15.5-0+deb12u1	amd64	postgresql-15
+curl	7.88.1-10+deb12u4	amd64	curl
+===KYUU_SECTION:listening_sockets===
+tcp	LISTEN	0.0.0.0:80	nginx	pid=910
+tcp	LISTEN	0.0.0.0:8080	java	pid=1420	service=jenkins	version=2.441
+tcp	LISTEN	0.0.0.0:6379	redis-server	pid=1288	auth=none	protected_mode=no
+tcp	LISTEN	100.64.0.2:22	sshd	pid=780	iface=tailscale0
+tcp	LISTEN	100.64.0.2:3000	grafana-server	pid=1610	iface=tailscale0
+tcp	LISTEN	127.0.0.1:5432	postgres	pid=1350
+===KYUU_SECTION:firewall===
+backend=ufw status=active default_incoming=deny default_outgoing=allow
+80/tcp ALLOW IN Anywhere
+8080/tcp ALLOW IN Anywhere
+6379/tcp ALLOW IN Anywhere
+Anywhere on tailscale0 ALLOW IN Anywhere
+===KYUU_SECTION:tunnels===
+tailscale	interface=tailscale0	ipv4=100.64.0.2/32	process=tailscaled	status=active
+===KYUU_SECTION:proxy_configs===
+none
+===KYUU_END===

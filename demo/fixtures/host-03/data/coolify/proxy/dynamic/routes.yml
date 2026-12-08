@@ -1,0 +1,12 @@
+http:
+  routers:
+    acme-web:
+      rule: "Host(`app.acme.example`)"
+      entryPoints:
+        - websecure
+      service: acme-web
+  services:
+    acme-web:
+      loadBalancer:
+        servers:
+          - url: "http://acme-web:3000"

@@ -1,0 +1,60 @@
+{
+  "status": "OK",
+  "status-code": 200,
+  "version": "v1",
+  "access": "public",
+  "total": 8,
+  "offset": 0,
+  "limit": 100,
+  "score_date": "2026-12-08",
+  "data": [
+    {
+      "cve": "CVE-2024-23897",
+      "epss": 0.9742,
+      "percentile": 0.9994,
+      "date": "2026-12-08"
+    },
+    {
+      "cve": "CVE-2023-44487",
+      "epss": 0.9438,
+      "percentile": 0.9941,
+      "date": "2026-12-08"
+    },
+    {
+      "cve": "CVE-2024-6387",
+      "epss": 0.8915,
+      "percentile": 0.9882,
+      "date": "2026-12-08"
+    },
+    {
+      "cve": "CVE-2023-45288",
+      "epss": 0.0189,
+      "percentile": 0.8712,
+      "date": "2026-12-08"
+    },
+    {
+      "cve": "CVE-2024-0985",
+      "epss": 0.0142,
+      "percentile": 0.8495,
+      "date": "2026-12-08"
+    },
+    {
+      "cve": "CVE-2022-25883",
+      "epss": 0.0085,
+      "percentile": 0.8011,
+      "date": "2026-12-08"
+    },
+    {
+      "cve": "CVE-2024-2398",
+      "epss": 0.0041,
+      "percentile": 0.7204,
+      "date": "2026-12-08"
+    },
+    {
+      "cve": "CVE-2023-45857",
+      "epss": 0.0032,
+      "percentile": 0.6845,
+      "date": "2026-12-08"
+    }
+  ]
+}

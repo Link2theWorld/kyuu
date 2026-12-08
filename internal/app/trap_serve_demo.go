@@ -1,0 +1,1084 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"kyuu/internal/core"
+	"kyuu/internal/identity"
+	"kyuu/internal/llm"
+	"kyuu/internal/notifiers"
+	"kyuu/internal/secrets"
+	"kyuu/internal/security"
+	"kyuu/internal/store"
+	"kyuu/internal/traps"
+	"kyuu/internal/ui"
+)
+
+// TrapPlanOptions configures `kyuu trap plan`.
+type TrapPlanOptions struct {
+	OutputDir    string
+	CallbackMode string
+	CallbackURL  string
+}
+
+// TrapPlanResult reports the generated decoy deployment bundle and output directory.
+type TrapPlanResult struct {
+	Bundle       *core.TrapBundle
+	OutputDir    string
+	CallbackPlan traps.CallbackEndpointPlan
+	Candidates   []core.TrapCandidate
+}
+
+// TrapTestOptions configures `kyuu trap test`.
+type TrapTestOptions struct {
+	TrapID      string
+	CallbackURL string
+}
+
+// ServeOptions configures `kyuu serve`.
+type ServeOptions struct {
+	ListenAddr string
+	Interval   string
+	Once       bool
+	FlushRecon bool
+	ReadyCh    chan<- string
+}
+
+// DemoOptions configures `kyuu demo`.
+type DemoOptions struct {
+	WorkDir           string
+	SimulateIntrusion bool
+	Docker            bool
+}
+
+// DemoResult summarizes an offline `kyuu demo` execution for programmatic verification.
+type DemoResult struct {
+	WorkDir        string
+	Report         *core.AuditReport
+	Bundle         *core.TrapBundle
+	SelfTest       *traps.SelfTestResult
+	ReconDigest    *core.ReconDigest
+	IntrusionAlert *core.IntrusionAlert
+}
+
+// RunTrapPlan recommends decoy placements from stored findings/facts, writes the deployment bundle
+// (deploy.sh, rollback.sh, diff.patch, manifest.json, and decoy files), renders the Myntra DiffPreview,
+// prints zero-stored-token Cloudflare Worker deploy commands, saves traps in SQLite, and logs to Ledger.
+func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*TrapPlanResult, error) {
+	cfg, err := LoadEffectiveConfig(g)
+	if err != nil {
+		return nil, err
+	}
+
+	st, err := store.Open(cfg.Storage.DBPath)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+
+	findings, err := st.ListFindings(ctx, store.FindingFilter{ActiveOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	facts, err := st.ListFacts(ctx, "", "")
+	if err != nil {
+		return nil, err
+	}
+
+	if len(findings) == 0 && len(facts) == 0 && len(cfg.Targets) > 0 {
+		_ = st.Close()
+		if _, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{NoNotify: true, Quiet: true}); err != nil {
+			return nil, err
+		}
+		st, err = store.Open(cfg.Storage.DBPath)
+		if err != nil {
+			return nil, err
+		}
+		defer st.Close()
+		findings, err = st.ListFindings(ctx, store.FindingFilter{ActiveOnly: true})
+		if err != nil {
+			return nil, err
+		}
+		facts, err = st.ListFacts(ctx, "", "")
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	candidates := traps.RecommendTraps(findings, facts)
+	if len(candidates) == 0 {
+		return nil, errors.New("app: no active findings available for trap placement; run kyuu audit first")
+	}
+
+	mode := traps.CallbackMode(strings.ToLower(strings.TrimSpace(opts.CallbackMode)))
+	if mode == "" {
+		mode = traps.CallbackModeCloudflareWorker
+	}
+	if !mode.Valid() {
+		return nil, fmt.Errorf("app: unsupported --callback-mode %q (want cloudflare_worker, thinkst_canarytokens, or direct_serve)", opts.CallbackMode)
+	}
+
+	cbURL := strings.TrimSpace(opts.CallbackURL)
+	if cbURL == "" {
+		cbURL = strings.TrimSpace(cfg.Serve.CanaryCallbackURL)
+	}
+	if cbURL == "" {
+		switch mode {
+		case traps.CallbackModeDirectServe:
+			addr := strings.TrimSpace(cfg.Serve.ListenAddr)
+			if addr == "" {
+				addr = "127.0.0.1:8787"
+			}
+			cbURL = "http://" + addr
+		case traps.CallbackModeThinkstCanarytokens:
+			cbURL = "https://canarytokens.example.internal"
+		default:
+			cbURL = "https://kyuu-canary.workers.dev"
+		}
+	}
+
+	kyuuWebhookURL := strings.TrimSpace(cfg.Serve.CanaryCallbackURL)
+	if kyuuWebhookURL == "" {
+		kyuuWebhookURL = "https://kyuu.example.internal/_kyuu/webhook"
+	}
+
+	cbPlan, err := traps.BuildCallbackEndpoint(traps.CallbackEndpointConfig{
+		Mode:              mode,
+		PublicCallbackURL: cbURL,
+		KyuuWebhookURL:    kyuuWebhookURL,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	ledger, err := security.OpenLedger(cfg.Storage.LedgerPath)
+	if err != nil {
+		return nil, err
+	}
+
+	reg := core.NewRegistry()
+	if err := traps.RegisterAll(reg); err != nil {
+		return nil, err
+	}
+
+	planner, err := traps.NewPlanner(reg, st, ledger)
+	if err != nil {
+		return nil, err
+	}
+
+	bundle, err := planner.Plan(ctx, traps.PlanOptions{
+		Actor:         "operator",
+		Candidates:    candidates,
+		CallbackURL:   cbPlan.CallbackURL,
+		HMACSecretRef: cfg.Serve.CanaryHMACVaultRef,
+		Now:           g.nowUTC(),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	outDir := strings.TrimSpace(opts.OutputDir)
+	if outDir == "" {
+		outDir = filepath.Join("trap-bundles", bundle.ID)
+	}
+	if err := writeFullTrapBundle(outDir, bundle); err != nil {
+		return nil, err
+	}
+
+	renderer := NewRenderer(g, false)
+	out := g.stdout()
+	_, _ = fmt.Fprintf(out, " Trap plan · %s · %d placements\n\n", bundle.ID, len(bundle.Traps))
+	for i, t := range bundle.Traps {
+		_, _ = fmt.Fprintf(out, " %d. %-8s  %-18s  %-8s  %s\n",
+			i+1, t.Tier, t.PluginID, t.Host, ui.SanitizeCopy(t.Location))
+		_, _ = fmt.Fprintf(out, "    Endpoint  %s\n", t.DefangedURL)
+	}
+
+	_, _ = fmt.Fprintf(out, "\n Bundle · %s\n", outDir)
+	_, _ = fmt.Fprintf(out, "   Deploy script    %s\n", filepath.Join(outDir, "deploy.sh"))
+	_, _ = fmt.Fprintf(out, "   Rollback script  %s\n", filepath.Join(outDir, "rollback.sh"))
+	_, _ = fmt.Fprintf(out, "   Decoy files      %s\n", filepath.Join(outDir, "files"))
+	_, _ = fmt.Fprintf(out, "\n Callback · %s\n", ui.SanitizeCopy(cbPlan.Tradeoffs))
+	if len(cbPlan.DeployCommands) > 0 {
+		_, _ = fmt.Fprintln(out, " One-time Cloudflare Worker deploy (uses transient shell CLOUDFLARE_API_TOKEN; token is never stored on disk):")
+		for _, cmd := range cbPlan.DeployCommands {
+			_, _ = fmt.Fprintf(out, "   %s\n", cmd)
+		}
+	}
+
+	_, _ = fmt.Fprintln(out, "\n Diff preview")
+	_, _ = fmt.Fprintln(out, renderer.RenderDiffPreview(bundle.DiffPreview))
+
+	return &TrapPlanResult{
+		Bundle:       bundle,
+		OutputDir:    outDir,
+		CallbackPlan: cbPlan,
+		Candidates:   candidates,
+	}, nil
+}
+
+func writeFullTrapBundle(outDir string, bundle *core.TrapBundle) error {
+	if err := os.MkdirAll(outDir, 0o700); err != nil {
+		return fmt.Errorf("app: mkdir trap bundle dir %q: %w", outDir, err)
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "deploy.sh"), []byte(bundle.DeployScript), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "rollback.sh"), []byte(bundle.RollbackScript), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "diff.patch"), []byte(bundle.DiffPreview), 0o600); err != nil {
+		return err
+	}
+
+	filesRoot := filepath.Join(outDir, "files")
+	for _, bf := range bundle.Files {
+		rel := filepath.Clean(strings.TrimPrefix(filepath.FromSlash(bf.Path), string(filepath.Separator)))
+		if strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+			return fmt.Errorf("app: unsafe decoy bundle path %q", bf.Path)
+		}
+		dest := filepath.Join(filesRoot, rel)
+		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(dest, []byte(bf.Content), 0o600); err != nil {
+			return err
+		}
+	}
+
+	displayTraps := make([]core.IssuedTrap, len(bundle.Traps))
+	for i, t := range bundle.Traps {
+		cp := t
+		cp.DefangedURL = core.DefangURL(t.CallbackURL)
+		cp.CallbackURL = cp.DefangedURL
+		displayTraps[i] = cp
+	}
+	manifestBytes, err := json.MarshalIndent(map[string]any{
+		"bundle_id":  bundle.ID,
+		"created_at": bundle.CreatedAt,
+		"traps":      displayTraps,
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(outDir, "manifest.json"), manifestBytes, 0o600)
+}
+
+// RunTrapTest executes an authenticated self-test probe via traps.RunSelfTest against the configured
+// callback endpoint or an ephemeral local traps.Receiver handler, confirming recording as self_test.
+func RunTrapTest(ctx context.Context, g GlobalOptions, opts TrapTestOptions) ([]traps.SelfTestResult, error) {
+	cfg, err := LoadEffectiveConfig(g)
+	if err != nil {
+		return nil, err
+	}
+
+	vault, err := OpenVaultIfNeeded(g, cfg, false)
+	if err != nil {
+		return nil, err
+	}
+	hmacSecret := resolveCanaryHMACSecret(cfg, vault)
+
+	st, err := store.Open(cfg.Storage.DBPath)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+
+	var targetTraps []core.IssuedTrap
+	if idArg := strings.TrimSpace(opts.TrapID); idArg != "" {
+		found, err := lookupTrapFlexible(ctx, st, idArg)
+		if err != nil {
+			return nil, err
+		}
+		targetTraps = []core.IssuedTrap{*found}
+	} else {
+		active, err := st.ListTraps(ctx, "", true)
+		if err != nil {
+			return nil, err
+		}
+		if len(active) == 0 {
+			return nil, errors.New("app: no active traps found; run kyuu trap plan first")
+		}
+		targetTraps = active
+	}
+
+	explicitURL := strings.TrimSpace(opts.CallbackURL)
+	var localSrv *httptest.Server
+	ensureLocalReceiver := func() (string, error) {
+		if localSrv != nil {
+			return localSrv.URL, nil
+		}
+		reg := core.NewRegistry()
+		if err := traps.RegisterAll(reg); err != nil {
+			return "", err
+		}
+		rec, err := traps.NewReceiver(traps.ReceiverConfig{
+			Store:         st,
+			Registry:      reg,
+			MinimalDetail: cfg.Notifiers.MinimalDetail,
+			HMACSecret:    hmacSecret,
+			Now:           g.Now,
+		})
+		if err != nil {
+			return "", err
+		}
+		localSrv = httptest.NewServer(rec)
+		return localSrv.URL, nil
+	}
+	defer func() {
+		if localSrv != nil {
+			localSrv.Close()
+		}
+	}()
+
+	results := make([]traps.SelfTestResult, 0, len(targetTraps))
+	for _, trap := range targetTraps {
+		probeTrap := trap
+		if explicitURL != "" {
+			rewritten, err := rewriteTrapCallbackBase(trap.CallbackURL, explicitURL, trap)
+			if err != nil {
+				return nil, err
+			}
+			probeTrap.CallbackURL = rewritten
+		} else if shouldUseLocalReceiverFallback(trap.CallbackURL) {
+			localBase, err := ensureLocalReceiver()
+			if err != nil {
+				return nil, err
+			}
+			rewritten, err := rewriteTrapCallbackBase(trap.CallbackURL, localBase, trap)
+			if err != nil {
+				return nil, err
+			}
+			probeTrap.CallbackURL = rewritten
+		}
+
+		res, err := traps.RunSelfTest(ctx, g.HTTPClient, st, probeTrap, hmacSecret)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, res)
+		_, _ = fmt.Fprintf(g.stdout(), " Self-test passed · %s · HTTP %d · recorded as self_test (%s)\n",
+			res.TrapID, res.StatusCode, res.DefangedURL)
+	}
+	return results, nil
+}
+
+func lookupTrapFlexible(ctx context.Context, st *store.Store, query string) (*core.IssuedTrap, error) {
+	q := strings.TrimSpace(query)
+	if t, err := st.GetTrap(ctx, q); err == nil && t != nil {
+		return t, nil
+	}
+	if t, err := st.GetTrapByToken(ctx, q); err == nil && t != nil {
+		return t, nil
+	}
+	all, err := st.ListTraps(ctx, "", false)
+	if err != nil {
+		return nil, err
+	}
+	var matches []core.IssuedTrap
+	for _, item := range all {
+		if strings.HasPrefix(item.ID, q) || strings.HasPrefix(item.TokenID, q) {
+			matches = append(matches, item)
+		}
+	}
+	if len(matches) == 1 {
+		return &matches[0], nil
+	}
+	if len(matches) > 1 {
+		return nil, fmt.Errorf("app: ambiguous trap ID prefix %q", q)
+	}
+	return nil, fmt.Errorf("app: trap %q not found", q)
+}
+
+func rewriteTrapCallbackBase(existingURL, newBase string, trap core.IssuedTrap) (string, error) {
+	nb, err := url.Parse(strings.TrimSpace(newBase))
+	if err != nil || (nb.Scheme != "http" && nb.Scheme != "https") || nb.Host == "" {
+		return "", fmt.Errorf("app: invalid --callback-url %q", newBase)
+	}
+	if strings.Contains(nb.Path, "/canary/") {
+		return nb.String(), nil
+	}
+	if ex, err := url.Parse(strings.TrimSpace(existingURL)); err == nil && ex.Path != "" && ex.Path != "/" {
+		nb.Path = strings.TrimRight(nb.Path, "/") + "/" + strings.TrimLeft(ex.Path, "/")
+		return nb.String(), nil
+	}
+	sub := "internal"
+	if trap.Tier == core.TrapTierExternal {
+		sub = "external"
+	}
+	nb.Path = strings.TrimRight(nb.Path, "/") + "/canary/" + sub + "/" + trap.TokenID
+	return nb.String(), nil
+}
+
+func shouldUseLocalReceiverFallback(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return true
+	}
+	hostLower := strings.ToLower(u.Hostname())
+	if strings.HasSuffix(hostLower, ".workers.dev") ||
+		strings.HasSuffix(hostLower, ".example") ||
+		strings.HasSuffix(hostLower, ".internal") ||
+		strings.Contains(hostLower, ".example.") {
+		return true
+	}
+	// Check if a local TCP listener is currently accepting connections; if not, use in-process Receiver.
+	if hostLower == "127.0.0.1" || hostLower == "localhost" || hostLower == "::1" {
+		conn, err := net.DialTimeout("tcp", u.Host, 150*time.Millisecond)
+		if err != nil {
+			return true
+		}
+		_ = conn.Close()
+	}
+	return false
+}
+
+func resolveCanaryHMACSecret(cfg *core.Config, vault *security.Vault) []byte {
+	if cfg == nil || vault == nil {
+		return nil
+	}
+	ref := strings.TrimSpace(cfg.Serve.CanaryHMACVaultRef)
+	if ref == "" {
+		return nil
+	}
+	if val, err := vault.Get(ref); err == nil && strings.TrimSpace(val) != "" {
+		return []byte(strings.TrimSpace(val))
+	}
+	return nil
+}
+
+type intrusionEnrichingNotifier struct {
+	mu        sync.Mutex
+	explainer *llm.Explainer
+	renderer  *ui.Renderer
+	out       func(string)
+	inner     []core.Notifier
+	nowFn     func() time.Time
+}
+
+func (n *intrusionEnrichingNotifier) ID() string { return "app.intrusion_pipeline" }
+
+func (n *intrusionEnrichingNotifier) Notify(ctx context.Context, ev core.NotificationEvent) error {
+	if ev.Kind == core.NotifyIntrusionAlert && ev.Intrusion != nil {
+		now := time.Now().UTC()
+		if n.nowFn != nil {
+			now = n.nowFn().UTC()
+		}
+		alert := *ev.Intrusion
+		if n.explainer != nil && n.explainer.Enabled() {
+			enriched, _ := n.explainer.ExplainIntrusion(ctx, alert, now)
+			alert = enriched
+		}
+		ev.Intrusion = &alert
+		if n.renderer != nil && n.out != nil {
+			rendered := n.renderer.RenderIntrusionAlert(alert)
+			n.mu.Lock()
+			n.out(rendered)
+			n.mu.Unlock()
+		}
+	}
+	var errs []error
+	for _, target := range n.inner {
+		if target != nil {
+			if err := target.Notify(ctx, ev); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// RunServe starts the scheduled audit loop, canary callback HTTP server (traps.Receiver),
+// daily external ReconDigest push, and 90-day retention pruning with graceful shutdown.
+func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
+	cfg, err := LoadEffectiveConfig(g)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(opts.ListenAddr) != "" {
+		cfg.Serve.ListenAddr = strings.TrimSpace(opts.ListenAddr)
+	}
+	if strings.TrimSpace(opts.Interval) != "" {
+		cfg.Serve.AuditInterval = strings.TrimSpace(opts.Interval)
+	}
+
+	intervalDur, err := time.ParseDuration(cfg.Serve.AuditInterval)
+	if err != nil || intervalDur <= 0 {
+		return fmt.Errorf("app: invalid --interval duration %q", cfg.Serve.AuditInterval)
+	}
+
+	vault, err := OpenVaultIfNeeded(g, cfg, false)
+	if err != nil {
+		return err
+	}
+	hmacSecret := resolveCanaryHMACSecret(cfg, vault)
+
+	st, err := store.Open(cfg.Storage.DBPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	reg, cleanupIntel, err := BuildRegistry(cfg, vault, g.HTTPClient, g.ExtraPlugins)
+	if err != nil {
+		return err
+	}
+	defer cleanupIntel()
+
+	var explainer *llm.Explainer
+	if cfg.LLM.Enabled() {
+		llmClient, err := llm.NewClient(cfg.LLM, vault, g.HTTPClient)
+		if err != nil {
+			return err
+		}
+		explainer = llm.NewExplainer(llm.ExplainerConfig{
+			LLM:      cfg.LLM,
+			Client:   llmClient,
+			Store:    st,
+			Vault:    vault,
+			Registry: reg,
+		})
+	}
+
+	renderer := NewRenderer(g, false)
+	var outMu sync.Mutex
+	writeOut := func(line string) {
+		outMu.Lock()
+		defer outMu.Unlock()
+		_, _ = fmt.Fprintln(g.stdout(), line)
+	}
+
+	pipelineNotifier := &intrusionEnrichingNotifier{
+		explainer: explainer,
+		renderer:  renderer,
+		out:       writeOut,
+		inner:     reg.Notifiers(),
+		nowFn:     g.Now,
+	}
+
+	receiver, err := traps.NewReceiver(traps.ReceiverConfig{
+		Store:         st,
+		Registry:      reg,
+		Notifiers:     []core.Notifier{pipelineNotifier},
+		MinimalDetail: cfg.Notifiers.MinimalDetail,
+		HMACSecret:    hmacSecret,
+		Now:           g.Now,
+	})
+	if err != nil {
+		return err
+	}
+
+	flushRecon := func(alwaysPrint bool) error {
+		digest, err := traps.BuildReconDigest(ctx, st, g.nowUTC())
+		if err != nil {
+			return err
+		}
+		if alwaysPrint || digest.TotalHits > 0 {
+			writeOut(renderer.RenderReconDigest(*digest))
+		}
+		if digest.TotalHits > 0 && len(reg.Notifiers()) > 0 {
+			disp := &notifiers.Dispatcher{
+				MinimalDetail: cfg.Notifiers.MinimalDetail,
+				Notifiers:     reg.Notifiers(),
+			}
+			return disp.Dispatch(ctx, core.NotificationEvent{
+				Kind:          core.NotifyReconDigest,
+				MinimalDetail: cfg.Notifiers.MinimalDetail,
+				Recon:         digest,
+			})
+		}
+		return nil
+	}
+
+	if _, err := st.PruneRetention(ctx, cfg.Storage.RetentionDays, g.nowUTC()); err != nil {
+		return err
+	}
+
+	if opts.Once {
+		if strings.TrimSpace(cfg.Serve.ListenAddr) != "" {
+			ln, err := net.Listen("tcp", cfg.Serve.ListenAddr)
+			if err != nil {
+				return fmt.Errorf("app: bind %s: %w", cfg.Serve.ListenAddr, err)
+			}
+			boundAddr := ln.Addr().String()
+			_ = ln.Close()
+			if opts.ReadyCh != nil {
+				select {
+				case opts.ReadyCh <- boundAddr:
+				default:
+				}
+			}
+		}
+		if len(cfg.Targets) > 0 {
+			_ = st.Close()
+			if _, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{OnlyNew: true}); err != nil {
+				return err
+			}
+			st, err = store.Open(cfg.Storage.DBPath)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+		}
+		if opts.FlushRecon {
+			if err := flushRecon(true); err != nil {
+				return err
+			}
+		}
+		writeOut(fmt.Sprintf(" KYUU serve cycle complete · retention %d d", cfg.Storage.RetentionDays))
+		return nil
+	}
+
+	ln, err := net.Listen("tcp", cfg.Serve.ListenAddr)
+	if err != nil {
+		return fmt.Errorf("app: listen on %s: %w", cfg.Serve.ListenAddr, err)
+	}
+	boundAddr := ln.Addr().String()
+	if opts.ReadyCh != nil {
+		select {
+		case opts.ReadyCh <- boundAddr:
+		default:
+		}
+	}
+	writeOut(fmt.Sprintf(" KYUU serve · listening on %s · interval %s", boundAddr, cfg.Serve.AuditInterval))
+
+	if opts.FlushRecon {
+		if err := flushRecon(true); err != nil {
+			_ = ln.Close()
+			return err
+		}
+	}
+
+	httpSrv := &http.Server{
+		Handler:           receiver,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		if sErr := httpSrv.Serve(ln); sErr != nil && !errors.Is(sErr, http.ErrServerClosed) {
+			errCh <- sErr
+		}
+		close(errCh)
+	}()
+
+	auditTicker := time.NewTicker(intervalDur)
+	defer auditTicker.Stop()
+	dailyTicker := time.NewTicker(24 * time.Hour)
+	defer dailyTicker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = httpSrv.Shutdown(shutCtx)
+			return nil
+		case sErr := <-errCh:
+			return sErr
+		case <-auditTicker.C:
+			if len(cfg.Targets) > 0 {
+				_, _ = RunAuditWithConfig(ctx, g, cfg, AuditOptions{OnlyNew: true, Quiet: true})
+			}
+		case <-dailyTicker.C:
+			_, _ = st.PruneRetention(ctx, cfg.Storage.RetentionDays, g.nowUTC())
+			_ = flushRecon(false)
+		}
+	}
+}
+
+var fakeEnvKeyPattern = regexp.MustCompile(`INTERNAL_VAULT_API_KEY=(\S+)`)
+
+// RunDemo launches the out-of-the-box 3-host PRD 4.1 target lab walkthrough using golden fixtures
+// (or prints/launches demo/docker-compose.yml when --docker is selected).
+func RunDemo(ctx context.Context, g GlobalOptions, opts DemoOptions) (*DemoResult, error) {
+	out := g.stdout()
+	renderer := NewRenderer(g, false)
+
+	if opts.Docker {
+		composePath := ResolveDemoComposePath()
+		_, _ = fmt.Fprintln(out, " KYUU demo target lab · Docker Compose")
+		_, _ = fmt.Fprintf(out, "   Compose file  %s\n", composePath)
+		_, _ = fmt.Fprintf(out, "   Start         docker compose -f %s up -d\n", composePath)
+		_, _ = fmt.Fprintf(out, "   Stop          docker compose -f %s down -v\n", composePath)
+
+		if os.Getenv("KYUU_DEMO_LAUNCH_DOCKER") == "1" {
+			if dockerBin, err := exec.LookPath("docker"); err == nil {
+				cmd := exec.CommandContext(ctx, dockerBin, "compose", "-f", composePath, "up", "-d")
+				cmd.Stdout = out
+				cmd.Stderr = g.stderr()
+				if err := cmd.Run(); err != nil {
+					return nil, fmt.Errorf("app: docker compose up failed: %w", err)
+				}
+			}
+		}
+		return &DemoResult{}, nil
+	}
+
+	workDir := strings.TrimSpace(opts.WorkDir)
+	cleanupWork := func() {}
+	if workDir == "" {
+		tmp, err := os.MkdirTemp("", "kyuu-demo-work-*")
+		if err != nil {
+			return nil, err
+		}
+		workDir = tmp
+		cleanupWork = func() { _ = os.RemoveAll(tmp) }
+	} else {
+		if err := os.MkdirAll(workDir, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	defer cleanupWork()
+
+	fixturesDir, cleanupFixtures, err := ResolveDemoFixturesDir()
+	if err != nil {
+		return nil, err
+	}
+	defer cleanupFixtures()
+
+	intelDir, cleanupIntel, err := ResolveIntelDir(nil)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanupIntel()
+
+	rawMF, err := os.ReadFile(filepath.Join(fixturesDir, "manifest.json"))
+	if err != nil {
+		return nil, fmt.Errorf("app: read demo manifest.json: %w", err)
+	}
+	var mf struct {
+		ReferenceTime string `json:"reference_time"`
+		TrustedConfig struct {
+			GitHubUsers    []string `json:"github_users"`
+			TrustedSSHKeys []struct {
+				PublicKey   string `json:"public_key"`
+				Fingerprint string `json:"fingerprint"`
+			} `json:"trusted_ssh_keys"`
+		} `json:"trusted_config"`
+		Hosts []struct {
+			ID         string `json:"id"`
+			PublicIP   string `json:"public_ip"`
+			FixtureDir string `json:"fixture_dir"`
+		} `json:"hosts"`
+	}
+	if err := json.Unmarshal(rawMF, &mf); err != nil {
+		return nil, fmt.Errorf("app: parse demo manifest.json: %w", err)
+	}
+
+	refNow := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	if ts, err := time.Parse(time.RFC3339, mf.ReferenceTime); err == nil {
+		refNow = ts.UTC()
+	}
+
+	demoGlobal := g
+	demoGlobal.ConfigPath = filepath.Join(workDir, "kyuu.yaml")
+	demoGlobal.Passphrase = "kyuu-demo-ephemeral-passphrase"
+	demoGlobal.Now = func() time.Time { return refNow }
+
+	cfg := core.DefaultConfig()
+	anchorStoragePaths(&cfg, demoGlobal.ConfigPath)
+	cfg.Storage.IntelDir = intelDir
+	cfg.ExternalView.Mode = core.ExternalViewExternalProbe
+	cfg.Trust.GitHubUsers = mf.TrustedConfig.GitHubUsers
+	for _, tk := range mf.TrustedConfig.TrustedSSHKeys {
+		cfg.Trust.TrustedSSHPublicKeys = append(cfg.Trust.TrustedSSHPublicKeys, tk.PublicKey)
+		cfg.Trust.TrustedSSHKeyFingerprints = append(cfg.Trust.TrustedSSHKeyFingerprints, tk.Fingerprint)
+	}
+	for _, h := range mf.Hosts {
+		cfg.Targets = append(cfg.Targets, core.TargetConfig{
+			ID:          h.ID,
+			Name:        h.ID,
+			Type:        core.TargetTypeFixture,
+			PublicIP:    h.PublicIP,
+			FixturePath: filepath.Join(fixturesDir, h.FixtureDir),
+		})
+	}
+
+	vault, err := OpenVaultIfNeeded(demoGlobal, &cfg, true)
+	if err != nil {
+		return nil, err
+	}
+	hmacHex, err := randomHexBytes(32)
+	if err != nil {
+		return nil, err
+	}
+	if err := vault.Set("canary_hmac_secret", hmacHex); err != nil {
+		return nil, err
+	}
+	cfg.Serve.CanaryHMACVaultRef = "canary_hmac_secret"
+	if err := core.SaveConfig(demoGlobal.ConfigPath, &cfg); err != nil {
+		return nil, err
+	}
+
+	// Force offline GitHubKeysCollector during demo so synthetic fixture runs never depend on internet access.
+	origExtra := demoGlobal.ExtraPlugins
+	demoGlobal.ExtraPlugins = func(reg *core.Registry) error {
+		if col, ok := reg.Collector(identity.CollectorIDGitHubKeys); ok {
+			if ghc, ok := col.(*identity.GitHubKeysCollector); ok {
+				ghc.Offline = true
+			}
+		}
+		if origExtra != nil {
+			return origExtra(reg)
+		}
+		return nil
+	}
+
+	report, err := RunAuditWithConfig(ctx, demoGlobal, &cfg, AuditOptions{
+		NoNotify: true,
+		Quiet:    true,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// Render Audit Summary (3 hosts, Zero trust 55/100 · 3/6, Top 5 push slice + +9).
+	_, _ = fmt.Fprintln(out, renderer.RenderAuditSummary(*report))
+
+	// Render full 14-finding ranked inventory.
+	_, _ = fmt.Fprintf(out, "\n Findings · %d detected\n", len(report.Findings))
+	for i, f := range report.Findings {
+		_, _ = fmt.Fprintf(out, " %2d. %s  %-8s  %-56s  %-7s  %s\n",
+			i+1, f.ShortID(), f.Severity, ui.TruncateTitle(f.Title, 56), f.Asset.Host, f.Asset.Scope)
+	}
+
+	// Render 3 recommended trap placements.
+	_, _ = fmt.Fprintf(out, "\n Recommended traps · %d placements\n", len(report.TrapCandidates))
+	for i, tc := range report.TrapCandidates {
+		_, _ = fmt.Fprintf(out, " %d. %-8s  %-18s  %-7s  %s\n",
+			i+1, tc.Tier, tc.PluginID, tc.Host, ui.SanitizeCopy(tc.Location))
+	}
+
+	result := &DemoResult{
+		WorkDir: workDir,
+		Report:  report,
+	}
+
+	if !opts.SimulateIntrusion {
+		return result, nil
+	}
+
+	// Full intrusion & two-tier canary simulation walkthrough.
+	st, err := store.Open(cfg.Storage.DBPath)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+
+	ledger, err := security.OpenLedger(cfg.Storage.LedgerPath)
+	if err != nil {
+		return nil, err
+	}
+
+	trapReg := core.NewRegistry()
+	if err := traps.RegisterAll(trapReg); err != nil {
+		return nil, err
+	}
+
+	hmacBytes := []byte(hmacHex)
+	simNow := time.Now().UTC()
+	var capturedIntrusions []core.IntrusionAlert
+	var intrMu sync.Mutex
+	rec, err := traps.NewReceiver(traps.ReceiverConfig{
+		Store:         st,
+		Registry:      trapReg,
+		MinimalDetail: false,
+		HMACSecret:    hmacBytes,
+		Now:           func() time.Time { return time.Now().UTC() },
+		OnIntrusion: func(a core.IntrusionAlert) {
+			intrMu.Lock()
+			capturedIntrusions = append(capturedIntrusions, a)
+			intrMu.Unlock()
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	srv := httptest.NewServer(rec)
+	defer srv.Close()
+
+	planner, err := traps.NewPlanner(trapReg, st, ledger)
+	if err != nil {
+		return nil, err
+	}
+	bundle, err := planner.Plan(ctx, traps.PlanOptions{
+		Actor:         "demo-operator",
+		Candidates:    report.TrapCandidates,
+		CallbackURL:   srv.URL,
+		HMACSecretRef: cfg.Serve.CanaryHMACVaultRef,
+		Now:           simNow,
+	})
+	if err != nil {
+		return nil, err
+	}
+	bundleDir := filepath.Join(workDir, "trap-bundles", bundle.ID)
+	if err := writeFullTrapBundle(bundleDir, bundle); err != nil {
+		return nil, err
+	}
+	result.Bundle = bundle
+	_, _ = fmt.Fprintf(out, "\n Trap bundle planned · %s · %d files\n", bundle.ID, len(bundle.Files))
+
+	// Locate internal fake_env trap and external proxy_route trap from issued bundle.
+	var internalTrap core.IssuedTrap
+	var externalTrap core.IssuedTrap
+	for _, t := range bundle.Traps {
+		if t.PluginID == traps.PluginIDFakeEnv && internalTrap.ID == "" {
+			internalTrap = t
+		}
+		if t.PluginID == traps.PluginIDProxyRoute && externalTrap.ID == "" {
+			externalTrap = t
+		}
+	}
+	if internalTrap.ID == "" && len(bundle.Traps) > 0 {
+		internalTrap = bundle.Traps[0]
+	}
+
+	// 1. Authenticated self-test -> verified as self_test, zero false red alert, zero recon pollution.
+	stRes, err := traps.RunSelfTest(ctx, srv.Client(), st, internalTrap, hmacBytes)
+	if err != nil {
+		return nil, err
+	}
+	result.SelfTest = &stRes
+	_, _ = fmt.Fprintf(out, "\n Self-test · %s · HTTP %d · self_test excluded from alerts and recon\n",
+		stRes.TrapID, stRes.StatusCode)
+
+	// 2. External decoy route hits -> aggregated silently into daily ReconDigest (zero INTRUSION alerts).
+	if externalTrap.ID != "" {
+		extProbes := []struct {
+			ip      string
+			asn     int
+			org     string
+			country string
+			route   string
+		}{
+			{"198.51.100.81", 14061, "DigitalOcean", "US", "/.env"},
+			{"198.51.100.82", 14061, "DigitalOcean", "US", "/.env"},
+			{"203.0.113.199", 24940, "Hetzner Online", "DE", "/admin-backup"},
+		}
+		for idx, p := range extProbes {
+			payload, _ := json.Marshal(map[string]any{
+				"schema_version": "1.0",
+				"event_id":       fmt.Sprintf("demo_recon_%d", idx+1),
+				"timestamp":      simNow.Add(-time.Duration(10-idx) * time.Minute).Format(time.RFC3339),
+				"tier":           "external",
+				"decoy_kind":     "proxy_decoy_route",
+				"decoy_id":       externalTrap.TokenID,
+				"self_test":      false,
+				"source": map[string]any{
+					"ip":              p.ip,
+					"asn":             p.asn,
+					"as_organization": p.org,
+					"country":         p.country,
+				},
+				"user_agent": "Mozilla/5.0 (compatible; Masscan/1.3)",
+				"request_summary": map[string]any{
+					"method": "GET",
+					"path":   p.route,
+					"host":   "app.acme.example",
+				},
+			})
+			tsSec := strconv.FormatInt(simNow.Unix(), 10)
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/_kyuu/webhook", bytes.NewReader(payload))
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Kyuu-Timestamp", tsSec)
+			req.Header.Set("X-Kyuu-Signature", traps.SignWorkerPayload(hmacBytes, tsSec, payload))
+			resp, err := srv.Client().Do(req)
+			if err != nil {
+				return nil, err
+			}
+			_ = resp.Body.Close()
+		}
+	}
+
+	digest, err := traps.BuildReconDigest(ctx, st, simNow.Add(1*time.Minute))
+	if err != nil {
+		return nil, err
+	}
+	result.ReconDigest = digest
+	_, _ = fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out, renderer.RenderReconDigest(*digest))
+
+	// 3. Internal decoy credential actively used by intruder -> immediate INTRUSION alert card.
+	fakeKey := "svc_live_" + internalTrap.TokenID + "_demo"
+	for _, bf := range bundle.Files {
+		if m := fakeEnvKeyPattern.FindStringSubmatch(bf.Content); len(m) == 2 {
+			fakeKey = m[1]
+			break
+		}
+	}
+	intrPayload, _ := json.Marshal(map[string]any{
+		"schema_version": "1.0",
+		"event_id":       "demo_intrusion_01",
+		"timestamp":      simNow.Format(time.RFC3339),
+		"tier":           "internal",
+		"decoy_kind":     "fake_env",
+		"decoy_id":       internalTrap.TokenID,
+		"self_test":      false,
+		"source": map[string]any{
+			"ip":              "198.51.100.44",
+			"asn":             64512,
+			"as_organization": "Transit-Edge-Net",
+			"country":         "NL",
+		},
+		"user_agent": "python-requests/2.31.0",
+		"credential_used": map[string]any{
+			"prefix": fakeKey[:min(16, len(fakeKey))],
+			"sha256": secrets.HashSecretValue(fakeKey),
+			"source": "authorization_bearer",
+		},
+		"request_summary": map[string]any{
+			"method": "POST",
+			"path":   "/canary/internal/" + internalTrap.TokenID + "/sync",
+			"host":   "vault.acme.internal",
+		},
+	})
+	tsSec := strconv.FormatInt(simNow.Unix(), 10)
+	intrReq, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/_kyuu/webhook", bytes.NewReader(intrPayload))
+	if err != nil {
+		return nil, err
+	}
+	intrReq.Header.Set("Content-Type", "application/json")
+	intrReq.Header.Set("X-Kyuu-Timestamp", tsSec)
+	intrReq.Header.Set("X-Kyuu-Signature", traps.SignWorkerPayload(hmacBytes, tsSec, intrPayload))
+	intrResp, err := srv.Client().Do(intrReq)
+	if err != nil {
+		return nil, err
+	}
+	_ = intrResp.Body.Close()
+
+	intrMu.Lock()
+	var finalAlert *core.IntrusionAlert
+	if len(capturedIntrusions) > 0 {
+		cp := capturedIntrusions[len(capturedIntrusions)-1]
+		finalAlert = &cp
+	}
+	intrMu.Unlock()
+	if finalAlert == nil {
+		return nil, errors.New("app: expected internal decoy trigger to produce IntrusionAlert")
+	}
+	result.IntrusionAlert = finalAlert
+
+	_, _ = fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out, renderer.RenderIntrusionAlert(*finalAlert))
+
+	return result, nil
+}

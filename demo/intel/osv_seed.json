@@ -1,0 +1,394 @@
+{
+  "schema_version": "1.6.0",
+  "generated_at": "2026-12-08T00:00:00Z",
+  "description": "KYUU v0.1 offline OSV + distro backport vulnerability seed bundle",
+  "vulnerabilities": [
+    {
+      "schema_version": "1.6.0",
+      "id": "GHSA-6652-jv6g-977p",
+      "aliases": ["CVE-2024-23897"],
+      "modified": "2024-08-01T00:00:00Z",
+      "published": "2024-01-24T17:00:00Z",
+      "summary": "Jenkins arbitrary file read vulnerability via CLI command parser leads to RCE",
+      "details": "Jenkins 2.441 and earlier, LTS 2.426.2 and earlier does not disable a feature of its CLI command parser that replaces an '@' character followed by a file path in an argument with the file's contents, allowing unauthenticated attackers to read arbitrary files on the Jenkins controller file system and escalate to remote code execution.",
+      "severity": [
+        {
+          "type": "CVSS_V3",
+          "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+        }
+      ],
+      "affected": [
+        {
+          "package": {
+            "ecosystem": "Debian:12",
+            "name": "jenkins",
+            "purl": "pkg:deb/debian/jenkins"
+          },
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                { "introduced": "0" },
+                { "fixed": "2.442" }
+              ]
+            }
+          ]
+        },
+        {
+          "package": {
+            "ecosystem": "Maven",
+            "name": "org.jenkins-ci.main:jenkins-core",
+            "purl": "pkg:maven/org.jenkins-ci.main/jenkins-core"
+          },
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                { "introduced": "0" },
+                { "fixed": "2.442" }
+              ]
+            }
+          ]
+        },
+        {
+          "package": {
+            "ecosystem": "generic",
+            "name": "jenkins"
+          },
+          "ranges": [
+            {
+              "type": "SEMVER",
+              "events": [
+                { "introduced": "0" },
+                { "fixed": "2.442" }
+              ]
+            }
+          ]
+        }
+      ],
+      "database_specific": {
+        "cve": "CVE-2024-23897",
+        "cvss_score": 9.8,
+        "impact": "root_or_escape"
+      }
+    },
+    {
+      "schema_version": "1.6.0",
+      "id": "DEBIAN-CVE-2024-6387",
+      "aliases": ["CVE-2024-6387", "UBUNTU-CVE-2024-6387"],
+      "modified": "2024-07-05T00:00:00Z",
+      "published": "2024-07-01T12:00:00Z",
+      "summary": "OpenSSH sshd signal handler race condition (regreSSHion)",
+      "details": "A signal handler race condition in OpenSSH's server (sshd) on glibc-based Linux systems allows unauthenticated remote code execution. Distro security updates backported the fix into Debian 12 (1:9.2p1-2+deb12u3) and Ubuntu 24.04 (1:9.6p1-3ubuntu13.3) without bumping the upstream base version to 9.8p1.",
+      "severity": [
+        {
+          "type": "CVSS_V3",
+          "score": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H"
+        }
+      ],
+      "affected": [
+        {
+          "package": {
+            "ecosystem": "Debian:12",
+            "name": "openssh-server",
+            "purl": "pkg:deb/debian/openssh-server?distro=debian-12"
+          },
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                { "introduced": "0" },
+                { "fixed": "1:9.2p1-2+deb12u3" }
+              ]
+            }
+          ],
+          "ecosystem_specific": {
+            "distro_backport": true,
+            "upstream_unpatched_base": "9.2p1",
+            "upstream_fixed": "9.8p1"
+          }
+        },
+        {
+          "package": {
+            "ecosystem": "Debian:12",
+            "name": "openssh",
+            "purl": "pkg:deb/debian/openssh?distro=debian-12"
+          },
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                { "introduced": "0" },
+                { "fixed": "1:9.2p1-2+deb12u3" }
+              ]
+            }
+          ],
+          "ecosystem_specific": {
+            "distro_backport": true
+          }
+        },
+        {
+          "package": {
+            "ecosystem": "Ubuntu:24.04",
+            "name": "openssh-server",
+            "purl": "pkg:deb/ubuntu/openssh-server?distro=ubuntu-24.04"
+          },
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                { "introduced": "0" },
+                { "fixed": "1:9.6p1-3ubuntu13.3" }
+              ]
+            }
+          ],
+          "ecosystem_specific": {
+            "distro_backport": true,
+            "upstream_unpatched_base": "9.6p1",
+            "upstream_fixed": "9.8p1"
+          }
+        }
+      ],
+      "database_specific": {
+        "cve": "CVE-2024-6387",
+        "cvss_score": 8.1,
+        "impact": "root_or_escape",
+        "backport_control": true
+      }
+    },
+    {
+      "schema_version": "1.6.0",
+      "id": "DEBIAN-CVE-2023-44487",
+      "aliases": ["CVE-2023-44487"],
+      "modified": "2023-10-20T00:00:00Z",
+      "published": "2023-10-10T14:00:00Z",
+      "summary": "HTTP/2 Rapid Reset denial-of-service in nginx (patched via Debian bookworm backport)",
+      "details": "The HTTP/2 protocol allows a denial of service (server resource consumption) via rapid stream cancellation. Upstream nginx fixed this in 1.25.3; Debian 12 backported the mitigation in 1.22.1-9+deb12u1.",
+      "severity": [
+        {
+          "type": "CVSS_V3",
+          "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+        }
+      ],
+      "affected": [
+        {
+          "package": {
+            "ecosystem": "Debian:12",
+            "name": "nginx",
+            "purl": "pkg:deb/debian/nginx?distro=debian-12"
+          },
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                { "introduced": "0" },
+                { "fixed": "1.22.1-9+deb12u1" }
+              ]
+            }
+          ],
+          "ecosystem_specific": {
+            "distro_backport": true,
+            "upstream_unpatched_base": "1.22.1",
+            "upstream_fixed": "1.25.3"
+          }
+        }
+      ],
+      "database_specific": {
+        "cve": "CVE-2023-44487",
+        "cvss_score": 7.5,
+        "impact": "service_compromise",
+        "backport_control": true
+      }
+    },
+    {
+      "schema_version": "1.6.0",
+      "id": "GO-2024-2687",
+      "aliases": ["CVE-2023-45288", "GHSA-4v7x-pqxf-cx7m"],
+      "modified": "2024-05-20T00:00:00Z",
+      "published": "2024-04-04T20:00:00Z",
+      "summary": "HTTP/2 CONTINUATION flood in golang.org/x/net",
+      "details": "An attacker may cause an HTTP/2 endpoint to read arbitrary amounts of header data by sending an excessive number of CONTINUATION frames.",
+      "severity": [
+        {
+          "type": "CVSS_V3",
+          "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+        }
+      ],
+      "affected": [
+        {
+          "package": {
+            "ecosystem": "Go",
+            "name": "golang.org/x/net",
+            "purl": "pkg:golang/golang.org/x/net"
+          },
+          "ranges": [
+            {
+              "type": "SEMVER",
+              "events": [
+                { "introduced": "0" },
+                { "fixed": "0.23.0" }
+              ]
+            }
+          ]
+        }
+      ],
+      "database_specific": {
+        "cve": "CVE-2023-45288",
+        "cvss_score": 7.5,
+        "impact": "service_compromise"
+      }
+    },
+    {
+      "schema_version": "1.6.0",
+      "id": "DEBIAN-CVE-2024-0985",
+      "aliases": ["CVE-2024-0985"],
+      "modified": "2024-02-15T00:00:00Z",
+      "published": "2024-02-08T16:00:00Z",
+      "summary": "PostgreSQL non-owner REFRESH MATERIALIZED VIEW CONCURRENTLY privilege escalation",
+      "details": "Late privilege drop in REFRESH MATERIALIZED VIEW CONCURRENTLY in PostgreSQL 15.x prior to 15.6 allows an authenticated object creator to execute arbitrary SQL functions as the command issuer.",
+      "severity": [
+        {
+          "type": "CVSS_V3",
+          "score": "CVSS:3.1/AV:N/AC:L/PR:L/UI:R/S:U/C:H/I:H/A:H"
+        }
+      ],
+      "affected": [
+        {
+          "package": {
+            "ecosystem": "Debian:12",
+            "name": "postgresql-15",
+            "purl": "pkg:deb/debian/postgresql-15?distro=debian-12"
+          },
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                { "introduced": "0" },
+                { "fixed": "15.6-0+deb12u1" }
+              ]
+            }
+          ]
+        }
+      ],
+      "database_specific": {
+        "cve": "CVE-2024-0985",
+        "cvss_score": 8.0,
+        "impact": "service_compromise"
+      }
+    },
+    {
+      "schema_version": "1.6.0",
+      "id": "GHSA-c2qf-rxjj-qqgw",
+      "aliases": ["CVE-2022-25883"],
+      "modified": "2023-07-12T00:00:00Z",
+      "published": "2023-06-21T06:30:00Z",
+      "summary": "semver vulnerable to Regular Expression Denial of Service (ReDoS)",
+      "details": "Versions of the package semver before 7.5.2 on the 7.x branch are vulnerable to Regular Expression Denial of Service (ReDoS) via untrusted version range strings.",
+      "severity": [
+        {
+          "type": "CVSS_V3",
+          "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+        }
+      ],
+      "affected": [
+        {
+          "package": {
+            "ecosystem": "npm",
+            "name": "semver",
+            "purl": "pkg:npm/semver"
+          },
+          "ranges": [
+            {
+              "type": "SEMVER",
+              "events": [
+                { "introduced": "7.0.0" },
+                { "fixed": "7.5.2" }
+              ]
+            }
+          ]
+        }
+      ],
+      "database_specific": {
+        "cve": "CVE-2022-25883",
+        "cvss_score": 7.5,
+        "impact": "service_compromise"
+      }
+    },
+    {
+      "schema_version": "1.6.0",
+      "id": "DEBIAN-CVE-2024-2398",
+      "aliases": ["CVE-2024-2398"],
+      "modified": "2024-04-02T00:00:00Z",
+      "published": "2024-03-27T08:00:00Z",
+      "summary": "curl HTTP/2 push headers memory leak",
+      "details": "When an application tells libcurl to use HTTP/2 server push and push headers exceed threshold limits, memory allocation is leaked.",
+      "severity": [
+        {
+          "type": "CVSS_V3",
+          "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+        }
+      ],
+      "affected": [
+        {
+          "package": {
+            "ecosystem": "Debian:12",
+            "name": "curl",
+            "purl": "pkg:deb/debian/curl?distro=debian-12"
+          },
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                { "introduced": "0" },
+                { "fixed": "7.88.1-10+deb12u6" }
+              ]
+            }
+          ]
+        }
+      ],
+      "database_specific": {
+        "cve": "CVE-2024-2398",
+        "cvss_score": 7.5,
+        "impact": "low"
+      }
+    },
+    {
+      "schema_version": "1.6.0",
+      "id": "GHSA-wf5p-g6vw-rhxx",
+      "aliases": ["CVE-2023-45857"],
+      "modified": "2023-11-15T00:00:00Z",
+      "published": "2023-11-08T18:00:00Z",
+      "summary": "Axios Cross-Site Request Forgery token leakage via XSRF-TOKEN header",
+      "details": "Axios prior to 1.6.0 inadvertently exposes the confidential XSRF-TOKEN stored in cookies by including it in the X-XSRF-TOKEN HTTP header on cross-origin requests when withCredentials is true.",
+      "severity": [
+        {
+          "type": "CVSS_V3",
+          "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:N/A:N"
+        }
+      ],
+      "affected": [
+        {
+          "package": {
+            "ecosystem": "npm",
+            "name": "axios",
+            "purl": "pkg:npm/axios"
+          },
+          "ranges": [
+            {
+              "type": "SEMVER",
+              "events": [
+                { "introduced": "0.8.1" },
+                { "fixed": "1.6.0" }
+              ]
+            }
+          ]
+        }
+      ],
+      "database_specific": {
+        "cve": "CVE-2023-45857",
+        "cvss_score": 6.5,
+        "impact": "data_exposure"
+      }
+    }
+  ]
+}

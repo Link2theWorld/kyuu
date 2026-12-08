@@ -1,0 +1,116 @@
+[
+  {
+    "Id": "c301acmeweb00000000000000000000000000000000000000000000000000001",
+    "Name": "/acme-web",
+    "Image": "node:20-alpine",
+    "State": { "Status": "running", "Running": true },
+    "Config": {
+      "User": "1000:1000",
+      "Labels": {
+        "coolify.managed": "true",
+        "coolify.applicationId": "acme-saas",
+        "traefik.enable": "true",
+        "traefik.http.routers.acme-web.rule": "Host(`app.acme.example`)"
+      },
+      "EnvKeys": ["NODE_ENV", "DATABASE_URL"]
+    },
+    "HostConfig": {
+      "Privileged": false,
+      "NetworkMode": "coolify",
+      "CapAdd": [],
+      "Binds": []
+    },
+    "NetworkSettings": {
+      "Ports": {
+        "3000/tcp": null
+      }
+    }
+  },
+  {
+    "Id": "c302acmepg000000000000000000000000000000000000000000000000000002",
+    "Name": "/acme-postgres",
+    "Image": "postgres:15.5-alpine",
+    "State": { "Status": "running", "Running": true },
+    "Config": {
+      "User": "70:70",
+      "Labels": {
+        "coolify.managed": "true"
+      },
+      "EnvKeys": ["POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD"]
+    },
+    "HostConfig": {
+      "Privileged": false,
+      "NetworkMode": "coolify",
+      "CapAdd": [],
+      "Binds": []
+    },
+    "NetworkSettings": {
+      "Ports": {
+        "5432/tcp": null
+      }
+    }
+  },
+  {
+    "Id": "c303acmeworker00000000000000000000000000000000000000000000000003",
+    "Name": "/acme-worker",
+    "Image": "golang:1.22-alpine",
+    "State": { "Status": "running", "Running": true },
+    "Config": {
+      "User": "0:0",
+      "Labels": {
+        "coolify.managed": "true",
+        "coolify.applicationId": "acme-saas"
+      },
+      "EnvKeys": ["POSTGRES_PASSWORD", "JWT_SIGNING_SECRET", "INTERNAL_ADMIN_API_TOKEN"]
+    },
+    "HostConfig": {
+      "Privileged": true,
+      "NetworkMode": "coolify",
+      "CapAdd": [],
+      "Binds": []
+    },
+    "NetworkSettings": {
+      "Ports": {}
+    }
+  },
+  {
+    "Id": "c304acmeopsagent000000000000000000000000000000000000000000000004",
+    "Name": "/acme-ops-agent",
+    "Image": "alpine:3.20",
+    "State": { "Status": "running", "Running": true },
+    "Config": {
+      "User": "0:0",
+      "Labels": {
+        "coolify.managed": "true",
+        "coolify.applicationId": "acme-ops"
+      },
+      "EnvKeys": []
+    },
+    "HostConfig": {
+      "Privileged": true,
+      "NetworkMode": "coolify",
+      "CapAdd": ["SYS_ADMIN", "NET_ADMIN"],
+      "Binds": [
+        "/var/run/docker.sock:/var/run/docker.sock",
+        "/etc:/host/etc:ro"
+      ]
+    },
+    "Mounts": [
+      {
+        "Type": "bind",
+        "Source": "/var/run/docker.sock",
+        "Destination": "/var/run/docker.sock",
+        "RW": true
+      },
+      {
+        "Type": "bind",
+        "Source": "/etc",
+        "Destination": "/host/etc",
+        "RW": false
+      }
+    ],
+    "NetworkSettings": {
+      "Ports": {}
+    }
+  }
+]

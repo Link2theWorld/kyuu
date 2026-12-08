@@ -1,0 +1,67 @@
+Package: jenkins
+Status: install ok installed
+Priority: optional
+Section: devel
+Maintainer: Jenkins Project <jenkinsci-dev@googlegroups.com>
+Architecture: all
+Version: 2.441
+Description: Jenkins continuous integration and automation server
+
+Package: redis-server
+Status: install ok installed
+Priority: optional
+Section: database
+Maintainer: Chris Lamb <lamby@debian.org>
+Architecture: amd64
+Source: redis
+Version: 5:7.0.15-1~deb12u1
+Description: Persistent key-value database with network interface
+
+Package: grafana
+Status: install ok installed
+Priority: optional
+Section: web
+Maintainer: Grafana Labs <hello@grafana.com>
+Architecture: amd64
+Version: 11.3.0
+Description: Grafana observability dashboard
+
+Package: openssh-server
+Status: install ok installed
+Priority: optional
+Section: net
+Maintainer: Debian OpenSSH Maintainers <debian-ssh@lists.debian.org>
+Architecture: amd64
+Source: openssh
+Version: 1:9.2p1-2+deb12u3
+Description: secure shell (SSH) server, Debian bookworm security backport (fixes CVE-2024-6387)
+
+Package: nginx
+Status: install ok installed
+Priority: optional
+Section: httpd
+Maintainer: Debian Nginx Maintainers <pkg-nginx-maintainers@alioth-lists.debian.net>
+Architecture: amd64
+Source: nginx
+Version: 1.22.1-9+deb12u1
+Description: small, powerful, scalable web/proxy server, Debian bookworm backport (fixes CVE-2023-44487)
+
+Package: postgresql-15
+Status: install ok installed
+Priority: optional
+Section: database
+Maintainer: Debian PostgreSQL Maintainers <team+postgresql@tracker.debian.org>
+Architecture: amd64
+Source: postgresql-15
+Version: 15.5-0+deb12u1
+Description: The World's Most Advanced Open Source Relational Database
+
+Package: curl
+Status: install ok installed
+Priority: optional
+Section: web
+Maintainer: Alessandro Ghedini <ghedo@debian.org>
+Architecture: amd64
+Source: curl
+Version: 7.88.1-10+deb12u4
+Description: command line tool for transferring data with URL syntax

@@ -1,0 +1,9 @@
+root:x:0:
+sudo:x:27:alice
+redis:x:118:
+jenkins:x:119:
+grafana:x:120:
+postgres:x:121:
+alice:x:1000:
+backup_test:x:1003:
+kyuu-ro:x:1099:
