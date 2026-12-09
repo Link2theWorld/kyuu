@@ -866,6 +866,65 @@ func TestTriggerEligibilityAndCloudflareEdgeAdapter(t *testing.T) {
 	}
 }
 
+func TestCloudflareEdgeQueuedApprovalIsNotReportedAsApplied(t *testing.T) {
+	ctx := context.Background()
+	ledger, _ := openTestLedger(t)
+	mem := NewMemoryDrivers(nil)
+
+	vault, err := security.OpenVault(filepath.Join(t.TempDir(), "vault.enc"), "test-vault-passphrase-12345")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.Set("cf_waf_write_tok", "cf_minimal_waf_secret_token"); err != nil {
+		t.Fatal(err)
+	}
+	gateCfg := cloudflare.DefaultWAFApprovalConfig()
+	gateCfg.Enabled = true
+	gateCfg.ZoneID = "zone_test_queued"
+	gateCfg.WAFTokenVaultRef = "cf_waf_write_tok"
+	gateCfg.AllowedApprovers = []string{"secops-lead"}
+	gate, err := cloudflare.NewWAFApprovalGate(gateCfg, vault, ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p := DefaultPolicy()
+	p.Mode = ModeAutoContain
+	p.HostIPs = nil
+	drivers := mem.Drivers()
+	drivers.Edge = &CloudflareEdgeAdapter{Policy: p, Gate: gate}
+	eng, err := NewEngine(EngineConfig{
+		Policy:  p,
+		Drivers: drivers,
+		Ledger:  ledger,
+		Freezer: ForensicFreezerFunc(func(_ context.Context, _ FreezeRequest) (FreezeReceipt, error) {
+			return FreezeReceipt{BundleID: "evb_edge_queued", MerkleRoot: "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := eng.ExecuteActions(ctx, "node-edge", "active C2", []ActionSpec{
+		BlockIPSpec{IP: "198.51.100.123", TTL: 2 * time.Hour, UseCloudflareEdge: true},
+	})
+	if err != nil {
+		t.Fatalf("ExecuteActions: %v", err)
+	}
+	if len(out.Actions) != 1 || out.Actions[0].Status != StatusExecuted {
+		t.Fatalf("unexpected action outcome: %+v", out.Actions)
+	}
+	if !mem.IsIPBlocked("198.51.100.123") {
+		t.Fatal("host firewall block was not applied")
+	}
+	if out.Actions[0].EdgeDriver != "" {
+		t.Fatalf("queued Cloudflare approval must not be reported as an applied edge driver: %+v", out.Actions[0])
+	}
+	if mem.IsEdgeMitigated("198.51.100.123") {
+		t.Fatal("memory edge driver unexpectedly used instead of Cloudflare adapter")
+	}
+}
+
 func TestDeterministicBundleRenderingAndMixedGuardFiltering(t *testing.T) {
 	ctx := context.Background()
 	ledger, _ := openTestLedger(t)
