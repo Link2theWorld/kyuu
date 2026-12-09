@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KYUU — Self-Hosted Blue Team, Canary Traps &amp; DFIR Framework (Single Go Binary)</title>
+  <meta name="description" content="Open-source self-hosted blue team and DFIR framework in a single Go binary with embedded SQLite. Agentless read-only SSH audits for Linux, VPS, Docker &amp; K3s: reachable N-day CVEs, orphan SSH keys, Zero Trust scoring, canary traps, isolated AI tarpit, and read-only MCP server.">
+  <meta name="keywords" content="blue team, self-hosted security, linux security audit, docker security, DFIR, incident response, canarytokens, honeypot, AI tarpit, zero trust, lightweight wazuh alternative, agentless vulnerability scanner, mcp server, golang security">
+  <link rel="canonical" href="https://link2theworld.github.io/kyuu/">
+  <link rel="icon" type="image/png" href="assets/kyuu-mark.png">
+
+  <!-- OpenGraph -->
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="KYUU — Self-Hosted Blue Team &amp; DFIR Framework">
+  <meta property="og:description" content="Single Go binary + embedded SQLite. Agentless SSH audits, reachable KEV/EPSS CVEs, orphan SSH keys, two-tier canary traps, isolated AI tarpit, and Ed25519 cryptographic DFIR.">
+  <meta property="og:url" content="https://link2theworld.github.io/kyuu/">
+  <meta property="og:image" content="https://link2theworld.github.io/kyuu/assets/kyuu-social.png">
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="KYUU — Self-Hosted Blue Team &amp; DFIR Framework">
+  <meta name="twitter:description" content="Low-cost defense for Linux, VPS, Docker, and homelabs. Single Go binary, zero cluster dependencies, read-only by default.">
+  <meta name="twitter:image" content="https://link2theworld.github.io/kyuu/assets/kyuu-social.png">
+
+  <!-- Structured Data: SoftwareApplication + FAQPage -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "KYUU",
+        "applicationCategory": "SecurityApplication",
+        "operatingSystem": "Linux, macOS, Docker",
+        "softwareVersion": "0.4.0",
+        "license": "https://www.gnu.org/licenses/agpl-3.0.en.html",
+        "url": "https://link2theworld.github.io/kyuu/",
+        "codeRepository": "https://github.com/Link2theWorld/kyuu",
+        "downloadUrl": "https://github.com/Link2theWorld/kyuu/releases/latest",
+        "programmingLanguage": "Go",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "description": "Open-source self-hosted blue team and DFIR framework in a single Go binary with embedded SQLite for Linux, VPS, Docker, and homelab servers."
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "How does KYUU compare to Wazuh or ELK SIEM?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "KYUU ships as a single static Go binary with embedded SQLite using under 150 MB RAM and requires no Elasticsearch, Kafka, or persistent host agents. It focuses on high-asymmetry defense for solo operators, homelabs, and small teams."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Does KYUU require installing a root agent on target Linux servers?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. KYUU audits Linux and Docker hosts over restricted read-only SSH using forced commands or ephemeral stdin streaming (sh -s) with zero files written to remote disks."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Does KYUU require an LLM API key?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. All vulnerability matching, reachability grading, Zero Trust scoring, DFIR rules, and Top-5 ranking are 100% deterministic. Passing --no-llm produces identical findings and remediation commands."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+
+  <style>
+    :root {
+      --bg: #161213;
+      --surface: #211b1d;
+      --surface-2: #2b2326;
+      --border: #3a2f33;
+      --text: #f5eced;
+      --muted: #b8a8ae;
+      --accent: #b83a73;
+      --accent-hover: #d14b88;
+      --code-bg: #110d0e;
+      --ok: #3fb950;
+      --radius: 12px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+    }
+    [data-theme="light"] {
+      --bg: #f5eced;
+      --surface: #ffffff;
+      --surface-2: #faf4f5;
+      --border: #e4d4d9;
+      --text: #1c1618;
+      --muted: #5c4b51;
+      --accent: #a62f65;
+      --accent-hover: #8e2455;
+      --code-bg: #1b1517;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+    header {
+      position: sticky; top: 0; z-index: 20;
+      backdrop-filter: blur(10px);
+      background: color-mix(in srgb, var(--bg) 88%, transparent);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      display: flex; align-items: center; justify-content: space-between;
+      height: 64px; gap: 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .12em; color: var(--text); }
+    .brand img { width: 28px; height: 28px; }
+    .nav-links { display: flex; align-items: center; gap: 18px; font-size: 14px; }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 10px 18px; border-radius: 999px; font-weight: 600; font-size: 14px;
+      border: 1px solid var(--border); background: var(--surface); color: var(--text);
+      cursor: pointer; transition: background .15s, border-color .15s;
+    }
+    .btn:hover { border-color: var(--accent); text-decoration: none; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .hero { padding: 72px 0 48px; text-align: center; }
+    .pill {
+      display: inline-block; font-size: 12px; font-family: var(--mono);
+      padding: 4px 12px; border-radius: 999px;
+      background: color-mix(in srgb, var(--accent) 18%, transparent);
+      color: var(--text); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+      margin-bottom: 18px;
+    }
+    h1 {
+      font-size: clamp(32px, 5vw, 52px); line-height: 1.12;
+      margin: 0 auto 18px; max-width: 820px; letter-spacing: -.02em;
+    }
+    .lead {
+      font-size: clamp(16px, 2vw, 19px); color: var(--muted);
+      max-width: 720px; margin: 0 auto 28px;
+    }
+    .cta-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-bottom: 40px; }
+    .shot {
+      border-radius: var(--radius); overflow: hidden;
+      border: 1px solid var(--border);
+      box-shadow: 0 24px 64px rgba(0,0,0,.35);
+      background: var(--surface);
+    }
+    .shot img { display: block; width: 100%; height: auto; }
+    .shot-light { display: none; }
+    [data-theme="light"] .shot-dark { display: none; }
+    [data-theme="light"] .shot-light { display: block; }
+    section { padding: 56px 0; border-top: 1px solid var(--border); }
+    h2 { font-size: 28px; margin: 0 0 12px; letter-spacing: -.01em; }
+    .sub { color: var(--muted); margin: 0 0 28px; max-width: 720px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 20px;
+    }
+    .card h3 { margin: 0 0 8px; font-size: 16px; }
+    .card p { margin: 0; font-size: 14px; color: var(--muted); }
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    .tab {
+      padding: 6px 14px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--muted); font-size: 13px;
+      font-family: var(--mono); cursor: pointer;
+    }
+    .tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .codebox {
+      position: relative; background: var(--code-bg); color: #f5eced;
+      border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 18px 20px; font-family: var(--mono); font-size: 13px;
+      overflow-x: auto; white-space: pre; line-height: 1.55;
+    }
+    .copy-btn {
+      position: absolute; top: 10px; right: 10px;
+      font-size: 12px; font-family: var(--mono);
+      padding: 5px 10px; border-radius: 6px;
+      background: #2b2326; color: #f5eced; border: 1px solid #4a3d42; cursor: pointer;
+    }
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; background: var(--surface); }
+    th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+    th { background: var(--surface-2); font-weight: 600; }
+    tr:last-child td { border-bottom: none; }
+    .k-col { font-weight: 600; color: var(--text); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+    footer {
+      border-top: 1px solid var(--border); padding: 36px 0;
+      font-size: 13px; color: var(--muted);
+      display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px;
+    }
+    @media (max-width: 700px) { .nav-links .hide-sm { display: none; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap nav">
+      <a class="brand" href="#top"><img src="assets/kyuu-mark.png" alt="KYUU mark">KYUU</a>
+      <nav class="nav-links">
+        <a class="hide-sm" href="#quickstart">Quick Start</a>
+        <a class="hide-sm" href="#capabilities">Capabilities</a>
+        <a class="hide-sm" href="#compare">Compare</a>
+        <a class="hide-sm" href="https://github.com/Link2theWorld/kyuu/blob/main/docs/MULTI_AGENT_DFIR.md">v0.4 DFIR</a>
+        <button class="btn" id="themeBtn" type="button" aria-label="Toggle color theme">Theme</button>
+        <a class="btn btn-primary" href="https://github.com/Link2theWorld/kyuu">Star on GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top" class="wrap">
+    <div class="hero">
+      <div class="pill">v0.4.0 · Single Go Binary · Embedded SQLite · AGPL-3.0</div>
+      <h1>Self-hosted blue team &amp; DFIR framework that fits in one binary.</h1>
+      <p class="lead">
+        Agentless read-only SSH audits for Linux, VPS, Docker, and homelabs. Rank reachable N-day CVEs,
+        find orphan SSH keys, score 6-law Zero Trust, plant canary traps, trap bots in an AI tarpit,
+        and seal Ed25519 DFIR evidence bags — under 150 MB RAM.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/Link2theWorld/kyuu">View on GitHub</a>
+        <a class="btn" href="https://github.com/Link2theWorld/kyuu/releases/latest">Download v0.4.0 Binary</a>
+        <a class="btn" href="https://github.com/Link2theWorld/kyuu/blob/main/README.zh-CN.md">简体中文文档</a>
+      </div>
+      <div class="shot">
+        <img class="shot-dark" src="assets/dashboard-dark.png" alt="KYUU embedded Web Dashboard in dark mode showing intrusion alert, Zero Trust score, and priority findings">
+        <img class="shot-light" src="assets/dashboard-light.png" alt="KYUU embedded Web Dashboard in light mode showing intrusion alert, Zero Trust score, and priority findings">
+      </div>
+    </div>
+
+    <section id="quickstart">
+      <h2>Try KYUU in 30 seconds</h2>
+      <p class="sub">Run the offline 3-host golden lab with a simulated canary intrusion, launch zero-config multi-agent defense, or wire KYUU into Claude Code / Cursor via MCP.</p>
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="binary" type="button">Signed Binary</button>
+        <button class="tab" data-tab="defend" type="button">v0.4 Zero-Config Defend</button>
+        <button class="tab" data-tab="mcp" type="button">MCP Server</button>
+        <button class="tab" data-tab="docker" type="button">Docker</button>
+      </div>
+      <div class="codebox"><button class="copy-btn" id="copyBtn" type="button">Copy</button><code id="codeContent">curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.4.0/kyuu_v0.4.0_linux_amd64" -o kyuu
+chmod +x kyuu
+./kyuu demo --simulate-intrusion --no-llm</code></div>
+    </section>
+
+    <section id="capabilities">
+      <h2>Built for cost asymmetry</h2>
+      <p class="sub">Zero Elasticsearch, Kafka, Neo4j, or host agents. Deterministic rules first, optional redacted LLM prose second (`--no-llm` parity).</p>
+      <div class="grid">
+        <div class="card">
+          <h3>Reachable N-Day Ranking</h3>
+          <p>Offline OSV distro-backport matching + CISA KEV + FIRST EPSS correlated with live socket binds, firewalls, reverse proxies, and cloud SGs.</p>
+        </div>
+        <div class="card">
+          <h3>Orphan Keys &amp; IdP Cross-Audit</h3>
+          <p>Finds unmanaged SSH keys, shadow accounts, NOPASSWD sudoers, docker-group escalation, and offboarded Workspace/Entra/Okta users.</p>
+        </div>
+        <div class="card">
+          <h3>Pragmatic Zero Trust (6 Laws)</h3>
+          <p>Scores only assessed laws across secrets, public management planes, privileged MFA, east-west trust, route auth, and container privilege.</p>
+        </div>
+        <div class="card">
+          <h3>Two-Tier Canaries &amp; AI Tarpit</h3>
+          <p>Internal fake .env and runbook decoys fire immediate INTRUSION cards; isolated DMZ AI tarpit traps bots in fake admin panels under a hard token cap.</p>
+        </div>
+        <div class="card">
+          <h3>v0.4 Multi-Agent DFIR</h3>
+          <p>Six-role shared blackboard (`kyuu defend`) with Forensic-Freeze-Before-Contain and Ed25519 + SHA-256 Merkle + STIX 2.1 evidence bags.</p>
+        </div>
+        <div class="card">
+          <h3>Parasitic Workflow &amp; MCP</h3>
+          <p>Delivers to Telegram, Slack, Discord, ntfy, Teams, PagerDuty, Linear, GitHub/GitLab/Jira, CI SARIF, embedded Web UI, and read-only MCP.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="compare">
+      <h2>How KYUU compares</h2>
+      <p class="sub">Designed for solo developers, homelabs, and lean teams that want broad defense without operating a SIEM cluster.</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Capability</th>
+              <th class="k-col">KYUU</th>
+              <th>Wazuh / ELK</th>
+              <th>Trivy / Vuls</th>
+              <th>Lynis</th>
+              <th>CrowdSec</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Footprint</td>
+              <td class="k-col">1 Go binary + SQLite (&lt;150 MB)</td>
+              <td>Cluster + host agents</td>
+              <td>CLI / CI scanner</td>
+              <td>Host shell script</td>
+              <td>Agent + LAPI</td>
+            </tr>
+            <tr>
+              <td>Agentless read-only SSH</td>
+              <td class="k-col">Yes (forced-cmd &amp; sh -s)</td>
+              <td>Agent required</td>
+              <td>Vuls: Yes</td>
+              <td>Local only</td>
+              <td>Agent required</td>
+            </tr>
+            <tr>
+              <td>Reachable KEV/EPSS ranking</td>
+              <td class="k-col">Yes</td>
+              <td>CVE inventory</td>
+              <td>Yes</td>
+              <td>Partial</td>
+              <td>No</td>
+            </tr>
+            <tr>
+              <td>Orphan SSH + IdP cross-audit</td>
+              <td class="k-col">Yes</td>
+              <td>Custom rules</td>
+              <td>No</td>
+              <td>Local only</td>
+              <td>No</td>
+            </tr>
+            <tr>
+              <td>Canary traps + AI tarpit</td>
+              <td class="k-col">Built-in</td>
+              <td>No</td>
+              <td>No</td>
+              <td>No</td>
+              <td>No</td>
+            </tr>
+            <tr>
+              <td>Ed25519 + STIX 2.1 DFIR bags</td>
+              <td class="k-col">Built-in</td>
+              <td>Log store</td>
+              <td>No</td>
+              <td>No</td>
+              <td>No</td>
+            </tr>
+            <tr>
+              <td>Read-only MCP server</td>
+              <td class="k-col">Built-in (redacted)</td>
+              <td>No</td>
+              <td>No</td>
+              <td>No</td>
+              <td>No</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer>
+      <div>KYUU · Open-source under AGPL-3.0 · Strictly read-only by default &amp; no hack-back.</div>
+      <div>
+        <a href="https://github.com/Link2theWorld/kyuu">GitHub</a> ·
+        <a href="https://github.com/Link2theWorld/kyuu/blob/main/docs/ARCHITECTURE.md">Architecture</a> ·
+        <a href="https://github.com/Link2theWorld/kyuu/blob/main/docs/MULTI_AGENT_DFIR.md">v0.4 DFIR</a> ·
+        <a href="https://github.com/Link2theWorld/kyuu/blob/main/docs/PLUGIN_GUIDE.md">Plugins</a> ·
+        <a href="https://github.com/Link2theWorld/kyuu/discussions">Discussions</a>
+      </div>
+    </footer>
+  </main>
+
+  <script>
+    const snippets = {
+      binary: 'curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.4.0/kyuu_v0.4.0_linux_amd64" -o kyuu\nchmod +x kyuu\n./kyuu demo --simulate-intrusion --no-llm',
+      defend: 'export KYUU_PASSPHRASE="replace-with-strong-passphrase"\n./kyuu defend ./demo/fixtures/host-01 --no-llm --trace',
+      mcp: 'claude mcp add kyuu -- kyuu mcp --config /home/ops/kyuu/kyuu.yaml --no-llm',
+      docker: 'git clone https://github.com/Link2theWorld/kyuu.git && cd kyuu\ndocker build -t kyuu:v0.4.0 .\ndocker run --rm kyuu:v0.4.0 demo --simulate-intrusion --no-llm'
+    };
+    const codeEl = document.getElementById('codeContent');
+    document.querySelectorAll('.tab').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        codeEl.textContent = snippets[btn.dataset.tab];
+      });
+    });
+    document.getElementById('copyBtn').addEventListener('click', () => {
+      navigator.clipboard.writeText(codeEl.textContent).then(() => {
+        const b = document.getElementById('copyBtn');
+        b.textContent = 'Copied';
+        setTimeout(() => b.textContent = 'Copy', 1400);
+      });
+    });
+    document.getElementById('themeBtn').addEventListener('click', () => {
+      const root = document.documentElement;
+      root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    });
+  </script>
+</body>
+</html>
