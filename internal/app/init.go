@@ -17,6 +17,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/identity"
+	"github.com/Link2theWorld/kyuu/internal/llm"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/ui"
 )
@@ -288,27 +289,37 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 	}
 
 	// LLM configuration -> encrypt API key in Vault if provided.
-	provider := strings.ToLower(strings.TrimSpace(opts.LLMProvider))
+	provider := llm.NormalizeProvider(opts.LLMProvider)
+	llmAPIKey := strings.TrimSpace(opts.LLMAPIKey)
+	if provider == "" && llmAPIKey != "" {
+		provider = llm.ProviderAuto
+	}
 	if provider == "" || g.NoLLM {
 		provider = "none"
 	}
-	switch provider {
-	case "none":
+	switch {
+	case provider == "none":
 		cfg.LLM.Provider = "none"
 		cfg.LLM.NoLLM = true
-	case "ollama", "openai", "openai_compatible", "openai-compatible", "vllm", "deepseek", "gemini":
+	case llm.IsSupportedProvider(provider):
+		if provider == llm.ProviderAuto {
+			if _, err := llm.DetectProvider(llmAPIKey); err != nil {
+				return InitResult{}, fmt.Errorf("app: %w", err)
+			}
+		}
 		cfg.LLM.Provider = provider
 		cfg.LLM.NoLLM = false
 		cfg.LLM.BaseURL = strings.TrimSpace(opts.LLMURL)
 		cfg.LLM.Model = strings.TrimSpace(opts.LLMModel)
-		if apiKey := strings.TrimSpace(opts.LLMAPIKey); apiKey != "" {
-			if err := vault.Set("llm_api_key", apiKey); err != nil {
+		if llmAPIKey != "" {
+			if err := vault.Set("llm_api_key", llmAPIKey); err != nil {
 				return InitResult{}, err
 			}
 			cfg.LLM.APIKeyVaultRef = "llm_api_key"
 		}
 	default:
-		return InitResult{}, fmt.Errorf("app: unsupported --llm-provider %q (want none, ollama, or openai)", opts.LLMProvider)
+		return InitResult{}, fmt.Errorf("app: unsupported --llm-provider %q (want none, %s)",
+			opts.LLMProvider, strings.Join(llm.SupportedProviders(), ", "))
 	}
 
 	// Ensure authenticated HMAC secret exists in Vault for canary callback verification.
@@ -436,25 +447,20 @@ func runInteractiveWizardPrompts(in io.Reader, out io.Writer, opts *InitOptions)
 	if opts.DiscordWebhook == "" {
 		opts.DiscordWebhook = ask("Discord webhook URL (blank to skip)", "")
 	}
-	if opts.LLMProvider == "" {
-		opts.LLMProvider = ask("LLM provider (none, ollama, openai)", "none")
-		switch strings.ToLower(opts.LLMProvider) {
-		case "ollama":
-			if opts.LLMURL == "" {
-				opts.LLMURL = ask("Ollama base URL", "http://127.0.0.1:11434")
-			}
-			if opts.LLMModel == "" {
-				opts.LLMModel = ask("Ollama model", "llama3.2")
-			}
-		case "openai":
-			if opts.LLMURL == "" {
-				opts.LLMURL = ask("OpenAI-compatible base URL", "https://api.openai.com")
-			}
-			if opts.LLMModel == "" {
-				opts.LLMModel = ask("Model name", "gpt-4o-mini")
-			}
-			if opts.LLMAPIKey == "" {
-				opts.LLMAPIKey = ask("LLM API key (stored in encrypted vault)", "")
+	if opts.LLMProvider == "" && opts.LLMAPIKey == "" {
+		key := ask("LLM API key for Claude, OpenAI, Gemini, or DeepSeek, detected automatically and stored in the encrypted vault (blank for local Ollama or none)", "")
+		switch {
+		case strings.EqualFold(key, "none"):
+		case key != "":
+			opts.LLMAPIKey = key
+			opts.LLMProvider = llm.ProviderAuto
+		default:
+			if ollamaURL := ask("Local Ollama base URL (blank for no LLM)", ""); ollamaURL != "" {
+				opts.LLMProvider = llm.ProviderOllama
+				opts.LLMURL = ollamaURL
+				if opts.LLMModel == "" {
+					opts.LLMModel = ask("Ollama model", "llama3.2")
+				}
 			}
 		}
 	}

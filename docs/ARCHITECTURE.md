@@ -35,7 +35,7 @@ v0.2 adds egress audit, Cloudflare, ChatOps, Linear, CI gates, and a read-only W
 | `internal/ztv2` | Full 6-law engine (`EvaluateAllLaws`), opt-in `ZT-04` TCP-handshake east-west collector, and static-only `ZT-05` route and token policy collector |
 | `internal/remediation` | Deterministic `RemediationTemplate` library and `--no-llm` factual explanation formatter |
 | `internal/traps` | Module 5 trap recommender, 4 two-tier `TrapPlugin` implementations, human-executed bundle planner (`deploy.sh`, `rollback.sh`, defanged diff), and HMAC-verified HTTP callback receiver |
-| `internal/llm` | Module 6 two-layer semantic placeholder `Redactor`, untrusted delimiter and strict JSON schema guard, Ollama / OpenAI-compatible clients, token budget enforcement, and read-only `AskEngine` |
+| `internal/llm` | Module 6 two-layer semantic placeholder `Redactor`, untrusted delimiter and strict JSON schema guard, Claude (official Anthropic Go SDK), OpenAI-compatible (OpenAI, Gemini, DeepSeek, vLLM), and Ollama clients with offline API-key provider detection, token budget enforcement, and read-only `AskEngine` |
 | `internal/ui` / `internal/i18n` | Myntra four-tier surface tokens, risk color mapping, TrueColor / 16-color / `NO_COLOR` terminal renderer, English-first catalog, and copy validator |
 | `internal/notifiers` | Outbound cards for Telegram, ntfy, Email (SMTP and Resend), Discord, Slack, generic webhook, Microsoft Teams Workflows, and PagerDuty (intrusion only), with `MinimalDetail` and `DefangURL` enforcement |
 | `internal/exporters` | GitHub Issues exporter, repository-scoped SARIF v2.1.0 exporter, and `0600` sanitized JSONL exporter |
