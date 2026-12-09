@@ -136,6 +136,7 @@ func TestZT04EastWestDisabledByDefaultAndZeroByteTCPHandshake(t *testing.T) {
 	defer ln.Close()
 
 	doneCh := make(chan struct{})
+	acceptedCh := make(chan struct{}, 8)
 	go func() {
 		defer close(doneCh)
 		for {
@@ -144,6 +145,7 @@ func TestZT04EastWestDisabledByDefaultAndZeroByteTCPHandshake(t *testing.T) {
 				return
 			}
 			totalConnections.Add(1)
+			acceptedCh <- struct{}{}
 			_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
 			data, _ := io.ReadAll(conn)
 			totalBytesReceived.Add(int64(len(data)))
@@ -193,6 +195,12 @@ func TestZT04EastWestDisabledByDefaultAndZeroByteTCPHandshake(t *testing.T) {
 	facts, err := optInCol.Collect(context.Background(), core.TargetConfig{ID: "edge-runner-01"})
 	if err != nil {
 		t.Fatalf("opt-in EastWestProbeCollector.Collect: %v", err)
+	}
+	// The probe closes right after the handshake, so the connection can still sit in the accept
+	// queue when Collect returns. Closing the listener then would drop it; wait for Accept first.
+	select {
+	case <-acceptedCh:
+	case <-time.After(5 * time.Second):
 	}
 	_ = ln.Close()
 	<-doneCh
