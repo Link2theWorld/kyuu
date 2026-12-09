@@ -12,6 +12,10 @@ KYUU ships as a single static Go binary or a single non-root container, with emb
 
 ---
 
+## Built from incident data and AI agent attack patterns
+
+KYUU is built on an analysis of public security incidents since 2024 and of AI agent attack patterns collected in the author's own experiments. Automated scanners and AI penetration agents now complete reconnaissance, N-day probing, and multi-step privilege escalation within minutes. Each KYUU capability targets one step of that chain and makes it more expensive for the attacker. The experimental tarpit targets AI agents directly: it feeds them fake admin panels, endless pagination, and MFA loops, with a hard daily cap on LLM tokens.
+
 ## Why cost asymmetry
 
 Automated scanners and AI penetration agents probe public infrastructure at near-zero marginal cost. Solo operators and small engineering teams rarely have the budget for commercial vulnerability platforms or the time to maintain multi-node ELK, Wazuh, and SIEM stacks.
