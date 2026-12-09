@@ -118,6 +118,12 @@ func Execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	case "ask":
 		return runAskCmd(ctx, &g, cmdArgs, stdout, stderr)
 
+	case "defend":
+		return runDefendCmd(ctx, &g, cmdArgs, stdout, stderr)
+
+	case "forensics":
+		return runForensicsCmd(ctx, &g, cmdArgs, stdout, stderr)
+
 	default:
 		printOperationalError(g, stderr, fmt.Errorf("unknown command %q (run 'kyuu help' for usage)", cmd))
 		return 2
@@ -280,10 +286,10 @@ func runInitCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 	fs.StringVar(&opts.TelegramChat, "telegram-chat", "", "Telegram destination chat ID")
 	fs.StringVar(&opts.TelegramAPIURL, "telegram-api-url", "", "Optional Telegram Bot API base URL override")
 	fs.StringVar(&opts.GitHubToken, "github-token", "", "Optional GitHub token for issue creation (stored in encrypted vault)")
-	fs.StringVar(&opts.LLMProvider, "llm-provider", "", "Optional LLM provider: none, ollama, or openai")
+	fs.StringVar(&opts.LLMProvider, "llm-provider", "", "Optional LLM provider: auto (detect from --llm-api-key), anthropic, openai, gemini, deepseek, openai_compatible, vllm, ollama, or none")
 	fs.StringVar(&opts.LLMURL, "llm-url", "", "LLM API base URL")
 	fs.StringVar(&opts.LLMModel, "llm-model", "", "LLM model identifier")
-	fs.StringVar(&opts.LLMAPIKey, "llm-api-key", "", "LLM API key (stored in encrypted vault)")
+	fs.StringVar(&opts.LLMAPIKey, "llm-api-key", "", "LLM API key for Claude, OpenAI, Gemini, or DeepSeek; the provider is detected from the key (stored in encrypted vault)")
 	fs.StringVar(&opts.ExternalView, "external-view", "", "External reachability mode: none, shodan_internetdb, external_probe, or both")
 	fs.StringVar(&opts.ProbeEndpoint, "probe-endpoint", "", "External TCP probe endpoint URL")
 	fs.StringVar(&opts.WriteTargetScriptDir, "write-target-script", "", "Directory to write kyuu-target-init.sh and kyuu-readonly-collect.sh")
@@ -478,6 +484,7 @@ func runServeCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 	fs.BoolVar(&opts.Dashboard, "dashboard", false, "Mount offline read-only Myntra Web Dashboard")
 	fs.StringVar(&opts.DashboardAddr, "dashboard-addr", "", "Dedicated listen address for Web Dashboard (defaults to --listen)")
 	fs.BoolVar(&opts.ChatOps, "chatops", false, "Start configured Slack Socket Mode and Discord Gateway bots")
+	bindV4ServeFlags(fs, &opts)
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
 	if err != nil {
@@ -793,6 +800,8 @@ Commands:
   serve                 Run scheduled delta audits, canary receiver, Web Dashboard, and pruning
   mcp                   Run strictly read-only, placeholder-redacted MCP JSON-RPC 2.0 server
   tarpit                Run isolated passive deception honeypot with daily LLM token cap
+  defend <target>       Run zero-config single-target multi-agent blue-team defense and DFIR
+  forensics             Capture Ed25519-signed DFIR evidence bundles or verify chain of custody
   ask "<query>"         Execute strictly read-only natural-language search over findings
   version               Print KYUU version
   help [command]        Show command usage reference
@@ -818,8 +827,8 @@ Flags:
             [--github-user <user>] [--trusted-key <pubkey-or-fp>]
             [--ntfy-url <url>] [--ntfy-token <tok>] [--discord-webhook <url>] [--slack-webhook <url>]
             [--telegram-token <tok>] [--telegram-chat <id>] [--github-token <tok>]
-            [--llm-provider <none|ollama|openai>] [--llm-url <url>]
-            [--llm-model <model>] [--llm-api-key <key>]
+            [--llm-api-key <key>] [--llm-provider <auto|anthropic|openai|gemini|deepseek|openai_compatible|vllm|ollama|none>]
+            [--llm-url <url>] [--llm-model <model>]
             [--external-view <none|shodan_internetdb|external_probe|both>]
             [--probe-endpoint <url>] [--write-target-script <dir>]
 `)
@@ -910,15 +919,18 @@ Flags:
 	case "serve":
 		_, _ = fmt.Fprint(w, `Usage:
   kyuu serve [--listen <addr>] [--interval <dur>] [--once] [--flush-recon] [--dashboard] [--dashboard-addr <addr>] [--chatops]
+             [--auto-contain <observe|dry-run|auto>] [--forensics-dir <dir>]
 
 Flags:
-  --listen <addr>          HTTP listen address for canary callbacks (default 127.0.0.1:8787)
-  --interval <dur>         Periodic delta audit interval (default 168h)
-  --once                   Run one maintenance, WAF expiry revocation, and delta audit cycle then exit
-  --flush-recon            Build and dispatch the daily external recon digest immediately
-  --dashboard              Mount offline read-only Myntra Web Dashboard
-  --dashboard-addr <addr>  Dedicated listen address for Web Dashboard (defaults to --listen)
-  --chatops                Start configured Slack Socket Mode and Discord Gateway bots
+  --listen <addr>                        HTTP listen address for canary callbacks (default 127.0.0.1:8787)
+  --interval <dur>                       Periodic delta audit interval (default 168h)
+  --once                                 Run one maintenance, WAF expiry revocation, and delta audit cycle then exit
+  --flush-recon                          Build and dispatch the daily external recon digest immediately
+  --dashboard                            Mount offline read-only Myntra Web Dashboard
+  --dashboard-addr <addr>                Dedicated listen address for Web Dashboard (defaults to --listen)
+  --chatops                              Start configured Slack Socket Mode and Discord Gateway bots
+  --auto-contain <observe|dry-run|auto>  Freeze forensic bundle and evaluate containment on canary INTRUSION
+  --forensics-dir <dir>                  Directory to store pre-containment DFIR evidence bundles
 `)
 	case "mcp":
 		_, _ = fmt.Fprint(w, `Usage:
@@ -945,6 +957,8 @@ Flags:
   --limit <n>           Maximum number of matching findings to return (0 = all)
   --json                Emit query result as JSON
 `)
+	case "defend", "forensics":
+		printV4TopicHelp(w, topic)
 	default:
 		printRootHelp(w)
 	}

@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
 	"github.com/Link2theWorld/kyuu/internal/identity"
@@ -55,15 +56,19 @@ type TrapTestOptions struct {
 
 // ServeOptions configures `kyuu serve`.
 type ServeOptions struct {
-	ListenAddr       string
-	Interval         string
-	Once             bool
-	FlushRecon       bool
-	Dashboard        bool
-	DashboardAddr    string
-	ChatOps          bool
-	ReadyCh          chan<- string
-	DashboardReadyCh chan<- string
+	ListenAddr         string
+	Interval           string
+	Once               bool
+	FlushRecon         bool
+	Dashboard          bool
+	DashboardAddr      string
+	ChatOps            bool
+	AutoContain        string
+	ForensicsDir       string
+	ContainmentDrivers *containment.Drivers
+	OnAutoResponse     func(IntrusionResponseSummary)
+	ReadyCh            chan<- string
+	DashboardReadyCh   chan<- string
 }
 
 // DemoOptions configures `kyuu demo`.
@@ -580,6 +585,45 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		nowFn:     g.Now,
 	}
 
+	if _, err := st.PruneRetention(ctx, cfg.Storage.RetentionDays, g.nowUTC()); err != nil {
+		return err
+	}
+
+	ledger, err := security.OpenLedger(cfg.Storage.LedgerPath)
+	if err != nil {
+		return err
+	}
+
+	var autoResponder *IntrusionAutoResponder
+	if strings.TrimSpace(opts.AutoContain) != "" || strings.TrimSpace(opts.ForensicsDir) != "" || opts.OnAutoResponse != nil {
+		respVault := vault
+		if respVault == nil {
+			respVault, _ = OpenVaultIfNeeded(g, cfg, true)
+		}
+		autoResponder, err = NewIntrusionAutoResponder(IntrusionAutoResponderConfig{
+			AutoContainMode:    opts.AutoContain,
+			ForensicsDir:       opts.ForensicsDir,
+			AppConfig:          cfg,
+			Vault:              respVault,
+			Ledger:             ledger,
+			HTTPClient:         g.HTTPClient,
+			ContainmentDrivers: opts.ContainmentDrivers,
+			Clock:              g.nowUTC,
+			Out:                writeOut,
+			OnCompleted:        opts.OnAutoResponse,
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	var onIntrusionHook func(core.IntrusionAlert)
+	if autoResponder != nil {
+		onIntrusionHook = func(alert core.IntrusionAlert) {
+			_, _ = autoResponder.HandleIntrusion(ctx, alert)
+		}
+	}
+
 	receiver, err := traps.NewReceiver(traps.ReceiverConfig{
 		Store:         st,
 		Registry:      reg,
@@ -587,6 +631,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		MinimalDetail: cfg.Notifiers.MinimalDetail,
 		HMACSecret:    hmacSecret,
 		Now:           g.Now,
+		OnIntrusion:   onIntrusionHook,
 	})
 	if err != nil {
 		return err
@@ -614,14 +659,6 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		return nil
 	}
 
-	if _, err := st.PruneRetention(ctx, cfg.Storage.RetentionDays, g.nowUTC()); err != nil {
-		return err
-	}
-
-	ledger, err := security.OpenLedger(cfg.Storage.LedgerPath)
-	if err != nil {
-		return err
-	}
 	wafGate, err := newWAFGate(g, cfg, vault, ledger)
 	if err != nil {
 		return err
@@ -831,6 +868,9 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		case <-dailyTicker.C:
 			_, _ = st.PruneRetention(ctx, cfg.Storage.RetentionDays, g.nowUTC())
 			_, _ = revokeExpiredWAFRules(ctx, cfg, wafGate, g.nowUTC())
+			if autoResponder != nil {
+				_, _ = autoResponder.Engine().RevokeExpired(ctx, g.nowUTC())
+			}
 			_ = flushRecon(false)
 		}
 	}
