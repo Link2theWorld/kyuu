@@ -1,0 +1,45 @@
+name: Bug Report
+description: Report a deterministic rule bug, false positive/negative, CLI error, or collector issue
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue. For security vulnerabilities in KYUU itself, please follow [SECURITY.md](https://github.com/Link2theWorld/kyuu/blob/main/SECURITY.md) instead of opening a public issue.
+  - type: input
+    id: version
+    attributes:
+      label: KYUU version
+      description: Output of `kyuu version`
+      placeholder: "v0.4.0"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, architecture, target distro/runtime (e.g., Debian 12, Docker 27, K3s)
+      placeholder: "Linux amd64 / Ubuntu 24.04 / Docker"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened
+      description: Concise factual description of the unexpected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Exact command flags and minimal redacted inputs (never paste real secrets, tokens, or production IPs)
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What deterministic output or exit code you expected
