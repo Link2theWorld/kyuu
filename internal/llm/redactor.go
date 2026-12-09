@@ -84,7 +84,6 @@ var (
 	reCVE                 = regexp.MustCompile(`(?i)\bCVE-\d{4}-\d{4,}\b`)
 	reBracketIPv6         = regexp.MustCompile(`\[([0-9a-fA-F:]+)\]`)
 	reIPv4Candidate       = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
-	reIPv6Candidate       = regexp.MustCompile(`(?i)(?:^|[^0-9a-z:])((?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,7}:|:(?::[0-9a-f]{1,4}){1,7}|::1|::)(?:$|[^0-9a-z:])`)
 	reUnixPath            = regexp.MustCompile(`(?:^|[\s'"(=])((?:~|/(?:etc|home|root|var|srv|data|opt|usr|tmp|run|mnt|app|workspace|Users|private|volumes))(?:/[A-Za-z0-9._@-]+)+/?)`)
 	reUserAtHost          = regexp.MustCompile(`\b([a-z_][a-z0-9_-]{1,31})@([a-zA-Z0-9][a-zA-Z0-9.-]{1,63})\b`)
 	reDomainCandidate     = regexp.MustCompile(`\b([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+)\b`)
@@ -421,25 +420,12 @@ func (r *Redactor) RedactText(text string) string {
 		return match
 	})
 
-	// Step 5: Replace IPv4 addresses (skipping v1.2.3.4 software versions).
-	working = replaceIPv4InText(working, r)
+	// Step 5: Replace bare IPv6 addresses before IPv4 so IPv4-mapped forms such as
+	// ::ffff:203.0.113.20 are redacted as one address rather than split at the dotted quad.
+	working = replaceIPv6InText(working, r)
 
-	// Step 6: Replace bare IPv6 addresses.
-	working = reIPv6Candidate.ReplaceAllStringFunc(working, func(match string) string {
-		sub := reIPv6Candidate.FindStringSubmatchIndex(match)
-		if len(sub) < 4 {
-			return match
-		}
-		ipStr := match[sub[2]:sub[3]]
-		addr, err := netip.ParseAddr(ipStr)
-		if err != nil {
-			return match
-		}
-		r.mu.Lock()
-		ph := r.redactParsedAddrLocked(ipStr, addr)
-		r.mu.Unlock()
-		return match[:sub[2]] + ph + match[sub[3]:]
-	})
+	// Step 6: Replace IPv4 addresses (skipping v1.2.3.4 software versions).
+	working = replaceIPv4InText(working, r)
 
 	// Step 7: Replace domain names (skipping filenames like compose.yml and numeric versions like 2.441).
 	working = reDomainCandidate.ReplaceAllStringFunc(working, func(candidate string) string {
@@ -473,15 +459,22 @@ func replaceIPv4InText(s string, r *Redactor) string {
 		b.WriteString(s[last:start])
 		candidate := s[start:end]
 
-		// Preserve software version strings prefixed by 'v' or 'V' (e.g., v1.2.3.4) or followed by '-rc1' / '+deb'.
+		// Preserve software version strings prefixed by 'v' or 'V' (e.g., v1.2.3.4), followed by
+		// a distribution build suffix such as '+deb', or followed by a lettered prerelease suffix such as '-rc1'.
+		// A hyphen followed by digits is not enough: IPv4 ranges commonly use that form.
 		isVersion := false
 		if start > 0 && (s[start-1] == 'v' || s[start-1] == 'V') {
 			if start == 1 || !isIdentChar(s[start-2]) {
 				isVersion = true
 			}
 		}
-		if end < len(s) && (s[end] == '+' || s[end] == '-') {
-			isVersion = true
+		if end < len(s) {
+			switch {
+			case s[end] == '+':
+				isVersion = true
+			case s[end] == '-' && end+1 < len(s) && isASCIILetter(s[end+1]):
+				isVersion = true
+			}
 		}
 
 		if !isVersion {
@@ -499,6 +492,73 @@ func replaceIPv4InText(s string, r *Redactor) string {
 	}
 	b.WriteString(s[last:])
 	return b.String()
+}
+
+func isASCIILetter(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func isIPv6TokenByte(c byte) bool {
+	return c == ':' || c == '.' ||
+		(c >= '0' && c <= '9') ||
+		(c >= 'a' && c <= 'f') ||
+		(c >= 'A' && c <= 'F')
+}
+
+func replaceIPv6InText(s string, r *Redactor) string {
+	if !strings.Contains(s, ":") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if !isIPv6TokenByte(s[i]) {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		start := i
+		for i < len(s) && isIPv6TokenByte(s[i]) {
+			i++
+		}
+		b.WriteString(redactIPv6Token(s[start:i], r))
+	}
+	return b.String()
+}
+
+func redactIPv6Token(run string, r *Redactor) string {
+	if !strings.Contains(run, ":") {
+		return run
+	}
+
+	start := 0
+	for start < len(run) && run[start] == '.' {
+		start++
+	}
+	if start < len(run) && run[start] == ':' && !strings.HasPrefix(run[start:], "::") {
+		// A single leading colon is usually punctuation separating a label from the address.
+		start++
+	}
+
+	end := len(run)
+	for end > start {
+		candidate := run[start:end]
+		if !strings.Contains(candidate, ":") {
+			break
+		}
+		if addr, err := netip.ParseAddr(candidate); err == nil {
+			r.mu.Lock()
+			ph := r.redactParsedAddrLocked(candidate, addr)
+			r.mu.Unlock()
+			return run[:start] + ph + run[end:]
+		}
+		last := run[end-1]
+		if last != '.' && last != ':' {
+			break
+		}
+		end--
+	}
+	return run
 }
 
 func (r *Redactor) replaceKnownOriginals(s string) string {
@@ -574,18 +634,30 @@ func looksLikeDomain(s string) bool {
 		return false
 	}
 	allDigits := true
-	for _, p := range parts {
+	allLeadingLabelsDigits := true
+	for idx, p := range parts {
 		if p == "" {
 			return false
 		}
+		labelDigits := true
 		for i := 0; i < len(p); i++ {
 			if p[i] < '0' || p[i] > '9' {
 				allDigits = false
+				labelDigits = false
 				break
 			}
 		}
+		if idx < len(parts)-1 && !labelDigits {
+			allLeadingLabelsDigits = false
+		}
 	}
 	if allDigits {
+		return false
+	}
+	last := parts[len(parts)-1]
+	if allLeadingLabelsDigits && last[0] >= '0' && last[0] <= '9' {
+		// Dotted numeric versions with prerelease/build suffixes (for example 1.2.3.4-rc1)
+		// are software versions, not hostnames.
 		return false
 	}
 	tld := parts[len(parts)-1]
@@ -598,8 +670,17 @@ func looksLikeDomain(s string) bool {
 	if recognizedDomainTLDs[tld] {
 		return true
 	}
-	// Multi-label internal hostnames like "db.prod.acme" (>= 3 non-numeric labels without file extension).
-	return len(parts) >= 3 && len(tld) >= 2
+	// Public and internal DNS namespaces are far larger than the common-TLD fast path above.
+	// Treat any multi-label dotted name ending in an alphabetic/punycode-style suffix as a domain,
+	// while the extension denylist above keeps filenames such as compose.yml and docker.sock verbatim.
+	hasLetter := false
+	for i := 0; i < len(tld); i++ {
+		if isASCIILetter(tld[i]) {
+			hasLetter = true
+			break
+		}
+	}
+	return len(tld) >= 2 && hasLetter
 }
 
 // Restore replaces semantic placeholders (IP_PUB_01, HOST_01, USER_01, PATH_01, etc.) in verified LLM output
