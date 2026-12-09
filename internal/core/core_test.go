@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -145,6 +146,33 @@ func TestEvidenceSecretGuardAndSanitize(t *testing.T) {
 	connStr, _ := sanitizedURI["conn"].(string)
 	if strings.Contains(connStr, "PlaintextPass99") {
 		t.Fatalf("plaintext URI password leaked after sanitization: %s", connStr)
+	}
+}
+
+func TestEvidenceSecretGuardTypedMapSlices(t *testing.T) {
+	evidence := map[string]any{
+		"events": []map[string]any{
+			{"password": "typedSliceDbPassword123"},
+			{"note": "POSTGRES_PASSWORD=typedSliceEnvPassword123"},
+		},
+		"vars": []map[string]string{
+			{"api_key": "typed_slice_api_key_value"},
+		},
+	}
+
+	if err := ValidateEvidence(evidence); !errors.Is(err, ErrPlaintextSecretInEvidence) {
+		t.Fatalf("expected typed map slices to be rejected by ValidateEvidence, got: %v", err)
+	}
+
+	sanitized := SanitizeEvidence(evidence)
+	if err := ValidateEvidence(sanitized); err != nil {
+		t.Fatalf("expected sanitized typed map slices to pass validation, got: %v (sanitized=%#v)", err, sanitized)
+	}
+	rendered := fmt.Sprintf("%#v", sanitized)
+	for _, secret := range []string{"typedSliceDbPassword123", "typedSliceEnvPassword123", "typed_slice_api_key_value"} {
+		if strings.Contains(rendered, secret) {
+			t.Fatalf("plaintext secret %q survived sanitization: %#v", secret, sanitized)
+		}
 	}
 }
 
