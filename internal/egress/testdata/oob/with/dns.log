@@ -1,0 +1,6 @@
+2026-12-08T09:00:00Z dnsmasq[99]: query[A] api.example.com from 172.18.0.6
+2026-12-08T09:00:00Z dnsmasq[99]: reply api.example.com is 203.0.113.20
+2026-12-08T09:10:00Z dnsmasq[99]: query[A] c0ffee11.oast.fun from 172.18.0.5
+2026-12-08T09:10:00Z dnsmasq[99]: reply c0ffee11.oast.fun is 203.0.113.50
+2026-12-08T09:11:00Z dnsmasq[99]: query[A] mzxw6ytb.ojsxg.c0ffee11.oast.fun from 172.18.0.5
+2026-12-08T09:12:00Z dnsmasq[99]: query[A] abcd1234.dnslog.cn from 172.18.0.5

@@ -208,39 +208,26 @@ func IsPublicSecretScanner(userAgent, asn string, headers map[string]string) boo
 
 // BuildDeterministicIntelBrief formats a sanitized, defanged 5-line Attacker Intel Brief.
 func BuildDeterministicIntelBrief(trap core.IssuedTrap, ev core.TrapTriggerEvent) string {
-	host := firstNonEmpty(trap.Host, ev.Host, trap.TargetID, "Unknown")
-	pluginID := firstNonEmpty(trap.PluginID, "unknown_decoy")
-	location := firstNonEmpty(trap.Location, ev.RoutePath, "Unknown")
-	defangedURL := core.DefangURL(firstNonEmpty(trap.CallbackURL, trap.DefangedURL))
-	if defangedURL == "" {
-		defangedURL = "Unknown"
+	network := SourceNetwork(ev.SourceIP)
+	networks := 0
+	if network != "" {
+		networks = 1
 	}
-
-	ts := ev.TriggeredAt.UTC()
-	if ts.IsZero() {
-		ts = time.Now().UTC()
-	}
-
-	srcIP := nonEmptyOrUnknown(core.SanitizeUntrustedText(ev.SourceIP, 64))
-	asn := nonEmptyOrUnknown(core.SanitizeUntrustedText(ev.ASN, 96))
-	country := nonEmptyOrUnknown(core.SanitizeUntrustedText(ev.Country, 32))
-	cred := nonEmptyOrUnknown(core.SanitizeUntrustedText(firstNonEmpty(ev.CredentialUsed, trap.CredentialHint), 96))
-	ua := nonEmptyOrUnknown(core.SanitizeUntrustedText(ev.UserAgent, 160))
-	reqSummary := nonEmptyOrUnknown(core.SanitizeUntrustedText(defangAnyEmbeddedURLs(ev.RequestSummary), 180))
-
-	lines := []string{
-		fmt.Sprintf("Time: %s · Host: %s", ts.Format(time.RFC3339), sanitizeCopyText(host)),
-		fmt.Sprintf("Decoy: %s · %s · %s", sanitizeCopyText(pluginID), sanitizeCopyText(location), sanitizeCopyText(defangedURL)),
-		fmt.Sprintf("Source: %s · ASN: %s · Country: %s", sanitizeCopyText(srcIP), sanitizeCopyText(asn), sanitizeCopyText(country)),
-		fmt.Sprintf("Credential: %s · User-Agent: %s", sanitizeCopyText(cred), sanitizeCopyText(ua)),
-		fmt.Sprintf("Request: %s", sanitizeCopyText(reqSummary)),
-	}
-	return strings.Join(lines, "\n")
+	return buildIntelBrief(trap, ev, useIntel{UseNetwork: network, Networks: networks})
 }
 
 // BuildIntrusionAlert constructs an immediate high-confidence internal intrusion alert with all decoy URLs defanged
 // and restrained factual copy containing zero exclamation marks.
 func BuildIntrusionAlert(trap core.IssuedTrap, ev core.TrapTriggerEvent) core.IntrusionAlert {
+	network := SourceNetwork(ev.SourceIP)
+	networks := 0
+	if network != "" {
+		networks = 1
+	}
+	return buildIntrusionAlert(trap, ev, useIntel{UseNetwork: network, Networks: networks})
+}
+
+func buildIntrusionAlert(trap core.IssuedTrap, ev core.TrapTriggerEvent, intel useIntel) core.IntrusionAlert {
 	now := ev.TriggeredAt.UTC()
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -278,7 +265,7 @@ func BuildIntrusionAlert(trap core.IssuedTrap, ev core.TrapTriggerEvent) core.In
 		Title:             title,
 		Trap:              safeTrap,
 		Event:             safeEv,
-		IntelBrief:        BuildDeterministicIntelBrief(safeTrap, safeEv),
+		IntelBrief:        buildIntelBrief(safeTrap, safeEv, intel),
 		ResponseChecklist: DefaultResponseChecklist(),
 		CreatedAt:         now,
 	}
@@ -312,6 +299,9 @@ type Receiver struct {
 
 	mu               sync.RWMutex
 	activeIntrusions []core.IntrusionAlert
+
+	readersMu sync.Mutex
+	readers   map[string]readerCacheEntry // per-source reader networks by trap ID
 }
 
 // NewReceiver creates a passive canary callback Receiver with all two-tier guardrails active.
@@ -393,19 +383,31 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 				http.Error(w, "Bad Request", http.StatusBadRequest)
 				return
 			}
-			var rawCredSHA string
+			ev.SourceVerified = true
+			var rawCredSHA, rawCredPrefix string
 			var raw wpCredProbe
 			if json.Unmarshal(rawBody, &raw) == nil && raw.CredentialUsed != nil {
 				rawCredSHA = raw.CredentialUsed.SHA256
+				rawCredPrefix = raw.CredentialUsed.Prefix
 			}
-			matchedTrap, active := r.resolveIssuedTrap(req.Context(), ev.TokenID, rawCredSHA)
+			if tok, _, found := strings.Cut(ev.TokenID, "/"); found && tok != "" && !strings.HasPrefix(ev.TokenID, "route:") {
+				ev.TokenID = tok // /canary/<tier>/<token>/v1/... API paths
+			}
+			matchedTrap, active, credKind := r.resolveIssuedTrapKind(req.Context(), ev.TokenID, rawCredSHA)
+			ec := eventContext{valueKind: credKind}
+			if credKind == "" && rawCredSHA != "" && (matchedTrap == nil || perSourceEnabled(matchedTrap)) {
+				if extTrap, use := r.matchExternalValue(req.Context(), rawCredPrefix, rawCredSHA, now); use != nil {
+					matchedTrap, active = extTrap, extTrap.Active
+					ec = eventContext{valueKind: use.Kind, external: use}
+				}
+			}
 			if !active {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusAccepted)
 				_, _ = w.Write([]byte(`{"status":"ignored_inactive"}`))
 				return
 			}
-			r.finalizeAndRouteEvent(req.Context(), matchedTrap, ev, now)
+			r.routeEvent(req.Context(), matchedTrap, ev, now, ec)
 
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusAccepted)
@@ -458,7 +460,7 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 
 	// Direct HTTP / Bearer / Basic / X-API-Key canary request (`kyuu serve` public endpoint mode).
-	ev, rawCredSHA, selfTestAuthed := r.parseDirectCanaryHTTPRequest(req, rawBody, headers, now)
+	ev, rawCred, rawCredSHA, selfTestAuthed := r.parseDirectCanaryHTTPRequest(req, rawBody, headers, now)
 	if workerHMACFailed && (isWorkerPayload || req.URL.Path == "/api/v1/traps/callback" || req.URL.Path == "/_kyuu/webhook") &&
 		ev.TokenID == "" && rawCredSHA == "" &&
 		strings.TrimSpace(req.Header.Get("X-Kyuu-Decoy-Route")) == "" &&
@@ -467,13 +469,35 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
-	matchedTrap, active := r.resolveIssuedTrap(req.Context(), ev.TokenID, rawCredSHA)
+	matchedTrap, active, credKind := r.resolveIssuedTrapKind(req.Context(), ev.TokenID, rawCredSHA)
+	ec := eventContext{valueKind: credKind}
+	if credKind == "" && rawCred != "" && (matchedTrap == nil || perSourceEnabled(matchedTrap)) {
+		if extTrap, use := r.matchExternalValue(req.Context(), rawCred, "", now); use != nil {
+			matchedTrap, active = extTrap, extTrap.Active
+			ec = eventContext{valueKind: use.Kind, external: use}
+		}
+	}
 	if !active {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte("Not Found\n"))
 		return
 	}
-	r.finalizeAndRouteEvent(req.Context(), matchedTrap, ev, now)
+
+	// Per-source values: a route read through the decoy proxy is answered with values derived from the reader's network.
+	var served *servedDecoy
+	if ec.external == nil && !selfTestAuthed && credKind == "" {
+		if readerIP, ok := r.perSourceReaderIP(req, matchedTrap); ok {
+			if served = r.renderPerSourceRead(matchedTrap, ev.RoutePath, readerIP); served != nil {
+				ev.SourceIP = core.SanitizeUntrustedText(readerIP, 64)
+				ev.SourceVerified = true
+				ec.served = true
+			}
+		}
+	}
+	r.routeEvent(req.Context(), matchedTrap, ev, now, ec)
+	if served != nil {
+		r.forgetReaders(matchedTrap.ID)
+	}
 
 	if selfTestAuthed && ev.Kind == core.TrapEventSelfTest {
 		w.Header().Set("Content-Type", "application/json")
@@ -488,8 +512,21 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	if served != nil {
+		w.Header().Set("Content-Type", served.ContentType)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(served.Body)
+		return
+	}
+	if ec.external != nil && ec.external.Kind == valueKindBackup {
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>` + "\n" + `<Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>`))
+		return
+	}
+
 	// Return inert, realistic decoy responses without revealing canary status (matching worker.js).
-	if ev.Tier == core.TrapTierInternal {
+	if ev.Tier == core.TrapTierInternal || ec.external != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"error":"invalid_token","message":"Authentication token expired or revoked."}`))
@@ -503,6 +540,7 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 type wpCredProbe struct {
 	CredentialUsed *struct {
+		Prefix string `json:"prefix"`
 		SHA256 string `json:"sha256"`
 	} `json:"credential_used"`
 }
@@ -528,11 +566,13 @@ func (r *Receiver) tryParseExternalAdapterWebhook(req *http.Request, rawBody []b
 		if !hmac.Equal([]byte(gotTok), []byte(expectedTok)) {
 			return nil, true, ErrInvalidSignature
 		}
+	} else {
+		ev.SourceVerified = false
 	}
 	return ev, true, nil
 }
 
-func (r *Receiver) parseDirectCanaryHTTPRequest(req *http.Request, rawBody []byte, headers map[string]string, now time.Time) (*core.TrapTriggerEvent, string, bool) {
+func (r *Receiver) parseDirectCanaryHTTPRequest(req *http.Request, rawBody []byte, headers map[string]string, now time.Time) (*core.TrapTriggerEvent, string, string, bool) {
 	tier := core.TrapTierExternal
 	var tokenID string
 	routePath := req.URL.Path
@@ -574,6 +614,9 @@ func (r *Receiver) parseDirectCanaryHTTPRequest(req *http.Request, rawBody []byt
 		routePath = explicitRoute
 	} else if qRoute := strings.TrimSpace(req.URL.Query().Get("route")); qRoute != "" {
 		routePath = qRoute
+	} else if replaced := strings.TrimSpace(req.Header.Get("X-Replaced-Path")); replaced != "" && len(segments) >= 2 && segments[0] == "canary" && segments[1] == "external" {
+		// Traefik replacePathRegex keeps the original decoy route in X-Replaced-Path.
+		routePath = replaced
 	}
 
 	// Self-test flag MUST be HMAC-authenticated whenever HMACSecret is configured so external
@@ -606,6 +649,7 @@ func (r *Receiver) parseDirectCanaryHTTPRequest(req *http.Request, rawBody []byt
 		TokenID:        core.SanitizeUntrustedText(tokenID, 96),
 		Tier:           tier,
 		SourceIP:       nonEmptyOrUnknown(core.SanitizeUntrustedText(srcIP, 64)),
+		SourceVerified: !r.cfg.TrustForwardedHeaders,
 		ASN:            "Unknown",
 		Country:        "Unknown",
 		UserAgent:      nonEmptyOrUnknown(core.SanitizeUntrustedText(ua, 256)),
@@ -619,24 +663,31 @@ func (r *Receiver) parseDirectCanaryHTTPRequest(req *http.Request, rawBody []byt
 	}
 	ev.Kind = classifyEventKind(ev.Tier, ev.SelfTest, ev.PublicScanner)
 	ev.ID = newEventID(ev.TokenID, ev.SourceIP, now)
-	return ev, rawCredSHA, selfTestVerified
+	return ev, rawCred, rawCredSHA, selfTestVerified
 }
 
 func (r *Receiver) resolveIssuedTrap(ctx context.Context, tokenID, credSHA string) (*core.IssuedTrap, bool) {
+	t, active, _ := r.resolveIssuedTrapKind(ctx, tokenID, credSHA)
+	return t, active
+}
+
+// resolveIssuedTrapKind resolves the trap by token, stored credential hash, or decoy route, and reports
+// which value kind a matching credential hash belongs to.
+func (r *Receiver) resolveIssuedTrapKind(ctx context.Context, tokenID, credSHA string) (*core.IssuedTrap, bool, string) {
 	if r.cfg.Store == nil {
-		return nil, true
+		return nil, true, ""
 	}
 	trimmedTok := strings.TrimSpace(tokenID)
 	if trimmedTok != "" {
 		if t, err := r.cfg.Store.GetTrapByToken(ctx, trimmedTok); err == nil && t != nil {
-			return t, t.Active
+			return t, t.Active, metadataCredentialKind(t.Metadata, credSHA)
 		}
 	}
 	if strings.TrimSpace(credSHA) != "" {
 		if traps, err := r.cfg.Store.ListTraps(ctx, "", false); err == nil {
 			for i := range traps {
-				if strings.EqualFold(traps[i].Metadata["credential_sha256"], credSHA) {
-					return &traps[i], traps[i].Active
+				if kind := metadataCredentialKind(traps[i].Metadata, credSHA); kind != "" {
+					return &traps[i], traps[i].Active, kind
 				}
 			}
 		}
@@ -647,16 +698,22 @@ func (r *Receiver) resolveIssuedTrap(ctx context.Context, tokenID, credSHA strin
 			for i := range traps {
 				for _, candidate := range strings.Split(traps[i].Metadata["routes"], ",") {
 					if strings.TrimSpace(candidate) == route {
-						return &traps[i], traps[i].Active
+						return &traps[i], traps[i].Active, ""
 					}
 				}
 			}
 		}
 	}
-	return nil, true
+	return nil, true, ""
 }
 
 func (r *Receiver) finalizeAndRouteEvent(ctx context.Context, matchedTrap *core.IssuedTrap, ev *core.TrapTriggerEvent, now time.Time) {
+	r.routeEvent(ctx, matchedTrap, ev, now, eventContext{})
+}
+
+// routeEvent records ev and applies strict two-tier routing. A matched per-source external value use
+// is recorded as TrapEventExternalValueUsed (RECON digest intel), never as an intrusion.
+func (r *Receiver) routeEvent(ctx context.Context, matchedTrap *core.IssuedTrap, ev *core.TrapTriggerEvent, now time.Time, ec eventContext) {
 	if ev.TriggeredAt.IsZero() {
 		ev.TriggeredAt = now
 	}
@@ -675,6 +732,22 @@ func (r *Receiver) finalizeAndRouteEvent(ctx context.Context, matchedTrap *core.
 		}
 	}
 	ev.Kind = classifyEventKind(ev.Tier, ev.SelfTest, ev.PublicScanner)
+	ev.Headers = stripIntelHeaders(ev.Headers)
+	if ec.served && ev.Tier == core.TrapTierExternal {
+		if ev.Headers == nil {
+			ev.Headers = make(map[string]string, 1)
+		}
+		ev.Headers[intelServed] = "per_source"
+	}
+	if ec.external != nil && ev.Tier == core.TrapTierExternal {
+		if ev.Kind == core.TrapEventRecon {
+			ev.Kind = core.TrapEventExternalValueUsed
+		}
+		if route := strings.TrimSpace(ec.external.Route); route != "" {
+			ev.RoutePath = core.SanitizeUntrustedText(route, 256)
+		}
+		ev.Headers = withExternalUseHeaders(ev.Headers, ec.external, ev.SourceIP)
+	}
 
 	if r.cfg.Store != nil {
 		_ = r.cfg.Store.RecordTrapEvent(ctx, *ev)
@@ -705,7 +778,7 @@ func (r *Receiver) finalizeAndRouteEvent(ctx context.Context, matchedTrap *core.
 		}
 	}
 
-	alert := BuildIntrusionAlert(trapForAlert, *ev)
+	alert := buildIntrusionAlert(trapForAlert, *ev, r.collectUseIntel(ctx, trapForAlert, *ev, ec))
 	r.mu.Lock()
 	r.activeIntrusions = append(r.activeIntrusions, alert)
 	r.mu.Unlock()
@@ -742,11 +815,13 @@ func extractPresentedCredential(req *http.Request) string {
 			return strings.TrimSpace(user)
 		}
 	}
-	if apiKey := strings.TrimSpace(req.Header.Get("X-API-Key")); apiKey != "" {
-		return apiKey
+	for _, h := range []string{"X-API-Key", "X-Litellm-Api-Key", "Api-Key"} {
+		if apiKey := strings.TrimSpace(req.Header.Get(h)); apiKey != "" {
+			return apiKey
+		}
 	}
 	q := req.URL.Query()
-	for _, key := range []string{"token", "api_key", "key"} {
+	for _, key := range []string{"token", "api_key", "key", "X-Amz-Signature"} {
 		if v := strings.TrimSpace(q.Get(key)); v != "" {
 			return v
 		}
@@ -795,6 +870,7 @@ func flattenHTTPHeaders(h http.Header) map[string]string {
 type SelfTestResult struct {
 	TrapID        string        `json:"trap_id"`
 	TokenID       string        `json:"token_id"`
+	Kind          string        `json:"kind,omitempty"` // value kind probed: empty for HTTP, postgres, or smtp
 	DefangedURL   string        `json:"defanged_url"`
 	StatusCode    int           `json:"status_code"`
 	EventRecorded bool          `json:"event_recorded"`

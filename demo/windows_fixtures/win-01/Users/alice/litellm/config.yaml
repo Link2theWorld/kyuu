@@ -1,0 +1,7 @@
+model_list:
+  - model_name: local-llama
+    litellm_params:
+      model: ollama/llama3
+      api_base: http://127.0.0.1:11434
+general_settings:
+  master_key: fixture-placeholder-master-0001

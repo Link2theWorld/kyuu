@@ -510,6 +510,12 @@ type CloudflareEdgeAdapter struct {
 	Gate             *cloudflare.WAFApprovalGate
 	ApprovalResolver func(req cloudflare.WAFMitigationRequest) (cloudflare.HumanApproval, bool)
 	RevokeHook       func(ctx context.Context, ip string, ruleID string) error
+	// PolicyApprover, when set and ApprovalResolver is nil, approves every request under this approver ID
+	// (which must be in the gate's AllowedApprovers). Enforcement sets it after its classifier or a human
+	// approved the action, so the gate ledger records the policy approval before the API call.
+	PolicyApprover string
+	// OnApplied receives each applied rule, e.g. to persist it for expiry by `kyuu serve`.
+	OnApplied func(rule cloudflare.WAFAppliedRule)
 }
 
 func (a *CloudflareEdgeAdapter) Name() string { return "cloudflare_waf_edge" }
@@ -540,15 +546,29 @@ func (a *CloudflareEdgeAdapter) MitigateIP(ctx context.Context, spec BlockIPSpec
 		"status":     "queued_for_approval",
 	}
 
+	approval, approved := cloudflare.HumanApproval{}, false
 	if a.ApprovalResolver != nil {
-		if approval, ok := a.ApprovalResolver(req); ok {
-			applied, err := a.Gate.ApproveAndExecute(ctx, req, approval)
-			if err != nil {
-				return DriverReceipt{}, err
-			}
-			meta["status"] = "applied"
-			meta["ruleset_id"] = applied.RulesetID
-			meta["rule_id"] = applied.RuleID
+		approval, approved = a.ApprovalResolver(req)
+	} else if id := strings.TrimSpace(a.PolicyApprover); id != "" {
+		approval, approved = cloudflare.HumanApproval{
+			RequestID:  req.RequestID,
+			ApproverID: id,
+			ApprovedAt: now,
+			Channel:    "policy",
+			Note:       spec.Reason,
+		}, true
+	}
+	if approved {
+		applied, err := a.Gate.ApproveAndExecute(ctx, req, approval)
+		if err != nil {
+			return DriverReceipt{}, err
+		}
+		meta["status"] = "applied"
+		meta["zone_id"] = applied.ZoneID
+		meta["ruleset_id"] = applied.RulesetID
+		meta["rule_id"] = applied.RuleID
+		if a.OnApplied != nil {
+			a.OnApplied(applied)
 		}
 	}
 
@@ -562,6 +582,15 @@ func (a *CloudflareEdgeAdapter) MitigateIP(ctx context.Context, spec BlockIPSpec
 func (a *CloudflareEdgeAdapter) RevokeIP(ctx context.Context, spec BlockIPSpec, receipt DriverReceipt) error {
 	if a.RevokeHook != nil {
 		return a.RevokeHook(ctx, spec.CanonicalIP(), receipt.Metadata["rule_id"])
+	}
+	if a.Gate != nil && a.Gate.Enabled() && receipt.Metadata["rule_id"] != "" && receipt.Metadata["ruleset_id"] != "" {
+		return a.Gate.Revoke(ctx, cloudflare.WAFAppliedRule{
+			RequestID: receipt.Metadata["request_id"],
+			ZoneID:    receipt.Metadata["zone_id"],
+			RulesetID: receipt.Metadata["ruleset_id"],
+			RuleID:    receipt.Metadata["rule_id"],
+			SourceIP:  spec.CanonicalIP(),
+		}, firstNonEmpty(a.PolicyApprover, "kyuu-containment"))
 	}
 	if a.Gate != nil && a.Gate.Enabled() {
 		// Force expiry check at current time if rule has expired; custom revocation hook handles immediate manual delete.

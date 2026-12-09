@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // DependencyEntry represents a parsed package dependency from a repository manifest.
@@ -273,6 +275,11 @@ type ContainerRuntimeEntry struct {
 	Ports               []string
 	Platform            string
 	NetworkMode         string
+	// AIConfig holds whitelisted settings of a self-hosted AI service image (core.AIConfigFromEnv), never raw values.
+	AIConfig map[string]string
+	// AIEnvComplete is true when AIConfig was read from the full container environment, false when part of it
+	// may come from files KYUU did not read (compose env_file).
+	AIEnvComplete bool
 }
 
 type composeDoc struct {
@@ -289,6 +296,8 @@ type composeService struct {
 	Volumes       []any    `yaml:"volumes"`
 	Ports         []any    `yaml:"ports"`
 	Labels        any      `yaml:"labels"`
+	Environment   any      `yaml:"environment"`
+	EnvFile       any      `yaml:"env_file"`
 }
 
 var dangerousCapabilities = map[string]bool{
@@ -372,6 +381,11 @@ func ParseComposeFile(composePath, content string) []ContainerRuntimeEntry {
 		labels := normalizeComposeLabels(svc.Labels)
 		platform := DetectPaaSPlatform(labels, svc.NetworkMode, composePath)
 
+		var aiConfig map[string]string
+		if ai, ok := core.AIServiceForImage(svc.Image); ok {
+			aiConfig = core.AIConfigFromEnv(ai.Slug, composeEnvPairs(svc.Environment))
+		}
+
 		out = append(out, ContainerRuntimeEntry{
 			Name:                name,
 			Image:               strings.TrimSpace(svc.Image),
@@ -385,7 +399,30 @@ func ParseComposeFile(composePath, content string) []ContainerRuntimeEntry {
 			Ports:               ports,
 			Platform:            platform,
 			NetworkMode:         svc.NetworkMode,
+			AIConfig:            aiConfig,
+			AIEnvComplete:       aiConfig != nil && svc.EnvFile == nil,
 		})
+	}
+	return out
+}
+
+// composeEnvPairs flattens a Compose environment block (list or map form) into KEY=VALUE pairs.
+// Entries without a value are passed through from the shell and are skipped.
+func composeEnvPairs(raw any) []string {
+	var out []string
+	switch env := raw.(type) {
+	case []any:
+		for _, item := range env {
+			if s, ok := item.(string); ok && strings.Contains(s, "=") {
+				out = append(out, s)
+			}
+		}
+	case map[string]any:
+		for k, v := range env {
+			if v != nil {
+				out = append(out, k+"="+toString(v))
+			}
+		}
 	}
 	return out
 }

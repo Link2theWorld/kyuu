@@ -67,6 +67,9 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 	if host == "" {
 		return nil, fmt.Errorf("collectors: ssh target %q missing host", target.ID)
 	}
+	if _, err := core.NormalizePlatform(target.Platform); err != nil {
+		return nil, err
+	}
 	if c.Vault == nil {
 		return nil, ErrVaultRequired
 	}
@@ -131,6 +134,18 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 	}
 	defer sess.Close()
 
+	// Windows OpenSSH: stream the PowerShell collector over stdin (or run the forced command,
+	// which ignores stdin). Other servers run the fixed forced-command collector path.
+	windows, _ := core.UseWindowsCollector(target.Platform, string(clientConn.ServerVersion()))
+	command := DefaultSSHCollectorCommand
+	var stdinPipe io.WriteCloser
+	if windows {
+		command = WindowsCollectorCommand
+		if stdinPipe, err = sess.StdinPipe(); err != nil {
+			return nil, err
+		}
+	}
+
 	stdoutPipe, err := sess.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -138,8 +153,14 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 	var stderrBuf bytes.Buffer
 	sess.Stderr = &stderrBuf
 
-	if err := sess.Start(DefaultSSHCollectorCommand); err != nil {
+	if err := sess.Start(command); err != nil {
 		return nil, fmt.Errorf("collectors: start readonly collector on %s: %w", addr, err)
+	}
+	if stdinPipe != nil {
+		go func() {
+			_, _ = io.WriteString(stdinPipe, WindowsBootstrap())
+			_ = stdinPipe.Close()
+		}()
 	}
 	outBytes, readErr := io.ReadAll(io.LimitReader(stdoutPipe, maxSSHOutputBytes))
 	waitErr := sess.Wait()

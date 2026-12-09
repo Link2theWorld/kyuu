@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Link2theWorld/kyuu/internal/ad"
 	"github.com/Link2theWorld/kyuu/internal/cloud"
 	"github.com/Link2theWorld/kyuu/internal/cloudflare"
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -27,6 +28,8 @@ import (
 type scopedCollector struct {
 	collector core.Collector
 	target    core.TargetConfig
+	kind      string // core.SourceKind*
+	name      string // identifier shown when the source fails; defaults to target.ID
 }
 
 // v3Sources holds the v0.2 / v0.3 fact sources resolved from configuration for one audit run.
@@ -48,6 +51,9 @@ func registerV3Rules(reg *core.Registry, cfg *core.Config, httpClient *http.Clie
 		return err
 	}
 	if err := ztv2.RegisterAll(reg); err != nil {
+		return err
+	}
+	if err := ad.RegisterAll(reg); err != nil {
 		return err
 	}
 	if _, exists := reg.RemediationTemplate(cloudflare.TemplateVirtualPatchID); !exists {
@@ -101,6 +107,8 @@ func buildV3Sources(cfg *core.Config, vault *security.Vault, httpClient *http.Cl
 		src.global = append(src.global, scopedCollector{
 			collector: &offlineFactsCollector{path: strings.TrimSpace(p), now: now},
 			target:    core.TargetConfig{ID: "offline"},
+			kind:      core.SourceKindOffline,
+			name:      strings.TrimSpace(p),
 		})
 	}
 
@@ -114,7 +122,7 @@ func buildV3Sources(cfg *core.Config, vault *security.Vault, httpClient *http.Cl
 		if err != nil {
 			return nil, err
 		}
-		src.global = append(src.global, scopedCollector{collector: col, target: core.TargetConfig{ID: "cloudflare"}})
+		src.global = append(src.global, scopedCollector{collector: col, target: core.TargetConfig{ID: "cloudflare"}, kind: core.SourceKindCloudflare})
 	}
 
 	for _, a := range cfg.Cloud.Accounts {
@@ -159,7 +167,7 @@ func buildV3Sources(cfg *core.Config, vault *security.Vault, httpClient *http.Cl
 		default:
 			return nil, fmt.Errorf("app: unsupported cloud provider %q", a.Provider)
 		}
-		src.global = append(src.global, scopedCollector{collector: col, target: core.TargetConfig{ID: id}})
+		src.global = append(src.global, scopedCollector{collector: col, target: core.TargetConfig{ID: id}, kind: core.SourceKindCloud})
 	}
 
 	for _, o := range cfg.Cloud.Orgs {
@@ -179,7 +187,7 @@ func buildV3Sources(cfg *core.Config, vault *security.Vault, httpClient *http.Cl
 		default:
 			return nil, fmt.Errorf("app: unsupported org provider %q", o.Provider)
 		}
-		src.global = append(src.global, scopedCollector{collector: col, target: core.TargetConfig{ID: provider + ":" + strings.TrimSpace(o.Name)}})
+		src.global = append(src.global, scopedCollector{collector: col, target: core.TargetConfig{ID: provider + ":" + strings.TrimSpace(o.Name)}, kind: core.SourceKindOrg})
 	}
 
 	for _, idp := range cfg.Cloud.IdPs {
@@ -207,7 +215,7 @@ func buildV3Sources(cfg *core.Config, vault *security.Vault, httpClient *http.Cl
 		default:
 			return nil, fmt.Errorf("app: unsupported idp provider %q", idp.Provider)
 		}
-		src.global = append(src.global, scopedCollector{collector: col, target: core.TargetConfig{ID: provider + ":" + tenant}})
+		src.global = append(src.global, scopedCollector{collector: col, target: core.TargetConfig{ID: provider + ":" + tenant}, kind: core.SourceKindIdP})
 	}
 
 	for _, kc := range cfg.K8s.Clusters {
@@ -223,7 +231,7 @@ func buildV3Sources(cfg *core.Config, vault *security.Vault, httpClient *http.Cl
 			HTTPClient:              httpClient,
 			Now:                     now,
 		})
-		src.global = append(src.global, scopedCollector{collector: col, target: core.TargetConfig{ID: id}})
+		src.global = append(src.global, scopedCollector{collector: col, target: core.TargetConfig{ID: id}, kind: core.SourceKindK8s})
 	}
 
 	if ew := cfg.ZeroTrust.EastWest; ew.Enabled {
@@ -238,13 +246,37 @@ func buildV3Sources(cfg *core.Config, vault *security.Vault, httpClient *http.Cl
 			Targets:    targets,
 			Timeout:    timeout,
 		})
-		src.global = append(src.global, scopedCollector{collector: col, target: core.TargetConfig{ID: firstNonEmpty(ew.SourceNode, "eastwest")}})
+		src.global = append(src.global, scopedCollector{collector: col, target: core.TargetConfig{ID: firstNonEmpty(ew.SourceNode, "eastwest")}, kind: core.SourceKindEastWest})
 	}
 	return src, nil
 }
 
-// collect runs each global collector exactly once.
+// hasAuditSources reports whether cfg configures any fact source an audit collects: a target, a
+// global source that buildV3Sources resolves, or an AD domain.
+func hasAuditSources(cfg *core.Config) bool {
+	if cfg == nil {
+		return false
+	}
+	if len(cfg.Targets) > 0 || cfg.AD.Enabled() {
+		return true
+	}
+	for _, p := range cfg.OfflineFacts.Paths {
+		if strings.TrimSpace(p) != "" {
+			return true
+		}
+	}
+	return cfg.Cloudflare.Enabled || len(cfg.Cloud.Accounts) > 0 || len(cfg.Cloud.Orgs) > 0 ||
+		len(cfg.Cloud.IdPs) > 0 || len(cfg.K8s.Clusters) > 0 || cfg.ZeroTrust.EastWest.Enabled
+}
+
+// collect runs each global collector exactly once; the first error aborts.
 func (s *v3Sources) collect(ctx context.Context) ([]core.Fact, error) {
+	return s.collectRound(ctx, nil)
+}
+
+// collectRound is collect for an audit round: with a non-nil round a failing source is recorded
+// and skipped.
+func (s *v3Sources) collectRound(ctx context.Context, round *auditRound) ([]core.Fact, error) {
 	if s == nil {
 		return nil, nil
 	}
@@ -252,8 +284,16 @@ func (s *v3Sources) collect(ctx context.Context) ([]core.Fact, error) {
 	for _, sc := range s.global {
 		facts, err := sc.collector.Collect(ctx, sc.target)
 		if err != nil {
-			return nil, fmt.Errorf("app: collector %s (%s): %w", sc.collector.ID(), sc.target.ID, err)
+			if round == nil {
+				return nil, fmt.Errorf("app: collector %s (%s): %w", sc.collector.ID(), sc.target.ID, err)
+			}
+			src := sourceRef{kind: sc.kind, id: firstNonEmpty(sc.name, sc.target.ID), collector: sc.collector.ID(), key: sc.target.ID}
+			if err := round.fail(ctx, src, err); err != nil {
+				return nil, err
+			}
+			continue
 		}
+		round.ok(sc.target.ID)
 		out = append(out, facts...)
 	}
 	return out, nil
@@ -296,6 +336,10 @@ func egressRuleOptions(cfg *core.Config, httpClient *http.Client) egress.RuleOpt
 			opts.NewlyRegisteredDomain.RDAPBaseURL = u
 		}
 	}
+	for _, svc := range e.OOBServices.Extra {
+		opts.OOBServices = append(opts.OOBServices, egress.OOBService{Name: svc.Name, Kind: svc.Kind, Domains: svc.Domains})
+	}
+	opts.OOBExempt = append(opts.OOBExempt, e.OOBServices.Exempt...)
 	return opts
 }
 

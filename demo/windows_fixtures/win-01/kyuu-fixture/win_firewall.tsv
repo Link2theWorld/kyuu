@@ -1,0 +1,12 @@
+# Synthetic Windows host (fixture). Names, addresses and SIDs are fictional.
+profile	Domain	False	Block	Allow	True	True
+profile	Private	True	Block	Allow	True	True
+profile	Public	True	Block	Allow	True	True
+rule	RemoteDesktop-UserMode-In-TCP	Remote Desktop - User Mode (TCP-In)	Allow	Any	TCP	3389	Any	%SystemRoot%\system32\svchost.exe	termservice	Block
+rule	RemoteDesktop-UserMode-In-UDP	Remote Desktop - User Mode (UDP-In)	Allow	Any	UDP	3389	Any	%SystemRoot%\system32\svchost.exe	termservice	Block
+rule	OpenSSH-Server-In-TCP	OpenSSH SSH Server (sshd)	Allow	Any	TCP	22	Any	%SystemRoot%\system32\OpenSSH\sshd.exe	Any	Block
+rule	FPS-SMB-In-TCP	File and Printer Sharing (SMB-In)	Allow	Private, Public	TCP	445	LocalSubnet	System	Any	Block
+rule	WINRM-HTTP-In-TCP	Windows Remote Management (HTTP-In)	Allow	Domain, Private	TCP	5985	Any	System	Any	Block
+rule	WINRM-HTTP-In-TCP-PUBLIC	Windows Remote Management (HTTP-In)	Allow	Public	TCP	5985	LocalSubnet	System	Any	Block
+rule	{00000000-0000-4000-8000-0000000000B1}	ollama.exe	Allow	Private, Public	TCP	Any	Any	C:\Users\alice\AppData\Local\Programs\Ollama\ollama.exe	Any	Block
+rule	{00000000-0000-4000-8000-0000000000B2}	ollama.exe	Allow	Private, Public	UDP	Any	Any	C:\Users\alice\AppData\Local\Programs\Ollama\ollama.exe	Any	Block

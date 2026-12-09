@@ -1,8 +1,8 @@
 # KYUU Architecture Specification (v0.1–v0.3)
 
-KYUU is a single-binary, read-only blue-team control plane written in Go with embedded pure-Go SQLite (`modernc.org/sqlite`, `CGO_ENABLED=0`). Every detection, reachability classification, Zero Trust score, egress allowlist, canary placement recommendation, and remediation command is produced deterministically; optional LLM providers operate behind a two-layer redaction and prompt-injection boundary solely to write plain-language explanations and translate read-only queries.
+KYUU is a single-binary blue-team control plane with read-only collection, written in Go with embedded pure-Go SQLite (`modernc.org/sqlite`, `CGO_ENABLED=0`). Every detection, reachability classification, Zero Trust score, egress allowlist, canary placement recommendation, and remediation command is produced deterministically; optional LLM providers operate behind a two-layer redaction and prompt-injection boundary solely to write plain-language explanations and translate read-only queries.
 
-v0.2 adds egress audit, Cloudflare, ChatOps, Linear, CI gates, and a read-only Web Dashboard. v0.3 adds read-only multi-cloud, Kubernetes, and identity-provider collection, the full 6-law Zero Trust engine, a read-only MCP server, and an isolated experimental tarpit.
+v0.2 adds egress audit, Cloudflare, ChatOps, Linear, CI gates, and a read-only Web Dashboard. v0.3 adds read-only multi-cloud, Kubernetes, and identity-provider collection, the full 6-law Zero Trust engine, a read-only MCP server, and an isolated experimental tarpit. v0.5 adds read-only Windows host and Active Directory audits and direct blocking through a separate write identity on each target.
 
 ---
 
@@ -23,9 +23,10 @@ v0.2 adds egress audit, Cloudflare, ChatOps, Linear, CI gates, and a read-only W
 | `internal/core` | Domain types (`Fact`, `Finding`, `ZeroTrustScore`, `TrapBundle`), 5 plugin interfaces, thread-safe `Registry`, deterministic ranking (`CompareFindings`, `SelectTopPushFindings`), config validation, and `SanitizeEvidence` secret guard |
 | `internal/store` | Pure-Go SQLite migrations, `content_hash` fact deduplication, finding lifecycle state machine (`UpsertScanFindings`), `login_history` accumulation, trap storage, encrypted `redaction_maps`, `token_usage` accounting, and 90-day `PruneRetention` |
 | `internal/security` | Argon2id + AES-256-GCM `Vault` (`.kyuu/vault.enc`) and append-only SHA-256 hash-chain `Ledger` (`.kyuu/audit_ledger.jsonl`) |
-| `internal/collectors` | Read-only SSH forced-command collector, HTTP `docker-socket-proxy` collector, local/fixture parsers, optional external reachability collectors (`shodan_internetdb`, `external_probe`), and canonical host `Fact.Kind` builders |
+| `internal/collectors` | Read-only SSH forced-command collector, Windows PowerShell collector (`kyuu-windows/1`, streamed over stdin or run as a forced command), HTTP `docker-socket-proxy` collector, local/fixture parsers, optional external reachability collectors (`shodan_internetdb`, `external_probe`), and canonical host `Fact.Kind` builders |
 | `internal/nday` | Module 1 offline OSV / CISA KEV / FIRST EPSS matcher, distro-aware version comparators (`dpkg`, `apk`, `rpm`, SemVer 2.0), deterministic reachability classifier, and N-day rules |
 | `internal/identity` | Module 2 host account inventory, login history evaluation, GitHub `.keys` / trusted fingerprint cross-check, orphan SSH key detection, and privilege pivot path synthesis |
+| `internal/ad` | Read-only Active Directory LDAP collection (`ad.domain`, `ad.group`, `ad.user`, `ad.computer` facts, collector `ad.ldap`) and 16 `ad.*` rules under module `module-2-identity-ad` |
 | `internal/secrets` | Module 2 read-only static credential scanner emitting SHA-256 fingerprints and metadata without retaining plaintext secret values |
 | `internal/egress` | Module 3 outbound policy parsers (`iptables`, `nftables`, `ufw`, Docker networks, cloud security groups), connection and DNS aggregation, anomaly rules, optional RDAP check, and `ufw` / `nftables` allowlist and rollback generator |
 | `internal/cloudflare` | Read-only DNS / zone exposure collector, `WAFApprovalGate` (opt-in Managed Challenge), `CrowdSecClient`, and Caddy / Nginx / Cloudflare WAF virtual-patch drafts (`NDAY-03/temporary-virtual-patch`) |
@@ -35,6 +36,8 @@ v0.2 adds egress audit, Cloudflare, ChatOps, Linear, CI gates, and a read-only W
 | `internal/ztv2` | Full 6-law engine (`EvaluateAllLaws`), opt-in `ZT-04` TCP-handshake east-west collector, and static-only `ZT-05` route and token policy collector |
 | `internal/remediation` | Deterministic `RemediationTemplate` library and `--no-llm` factual explanation formatter |
 | `internal/traps` | Module 5 trap recommender, 4 two-tier `TrapPlugin` implementations, human-executed bundle planner (`deploy.sh`, `rollback.sh`, defanged diff), and HMAC-verified HTTP callback receiver |
+| `internal/containment` | Direct blocking: candidates from findings and decoy events, the deterministic execute / ask / refuse classifier with the anti-lockout guard, the enforcer (ledger before action, TTL renewal and expiry, approval queue, multi-step rollback), and the typed `KYUU-ENFORCE/1` request and receipt |
+| `internal/aiapps` | Open WebUI and LiteLLM admin API clients used by direct blocking: disable and restore tools and functions, block and unblock virtual keys by stored hash or fingerprint |
 | `internal/llm` | Module 6 two-layer semantic placeholder `Redactor`, untrusted delimiter and strict JSON schema guard, Claude (official Anthropic Go SDK), OpenAI-compatible (OpenAI, Gemini, DeepSeek, vLLM), and Ollama clients with offline API-key provider detection, token budget enforcement, and read-only `AskEngine` |
 | `internal/ui` / `internal/i18n` | Myntra four-tier surface tokens, risk color mapping, TrueColor / 16-color / `NO_COLOR` terminal renderer, English-first catalog, and copy validator |
 | `internal/notifiers` | Outbound cards for Telegram, ntfy, Email (SMTP and Resend), Discord, Slack, generic webhook, Microsoft Teams Workflows, and PagerDuty (intrusion only), with `MinimalDetail` and `DefangURL` enforcement |
@@ -132,6 +135,19 @@ Because a blue-team tool aggregates credentials across every monitored host and 
 - **SSH forced command:** OpenSSH has no native read-only key flag. `kyuu-target-init.sh` creates an unprivileged `kyuu-ro` user (excluded from `sudo`, `wheel`, and `docker`), installs `/usr/local/bin/kyuu-readonly-collect.sh` owned by `root:root` (`0755`), and writes `~kyuu-ro/.ssh/authorized_keys` (`0600`) with `command="/usr/local/bin/kyuu-readonly-collect.sh",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty`. Any SSH session authenticated with that key executes only the fixed root-owned snapshot script.
 - **Minimal sudoers allowlist:** `/etc/sudoers.d/kyuu-ro` (`0440`, checked with `visudo -cf`) permits `NOPASSWD: NOEXEC:` execution of specific read-only inspection binaries (`ss -tulnp`, `ufw status verbose`, `iptables -S`, `nft list ruleset`, `lastlog`, and `kyuu-readonly-collect.sh --read-protected`).
 - **Read-only Docker Socket Proxy:** Mounting `/var/run/docker.sock:ro` inside a container does not block `POST` requests to the Unix socket and remains equivalent to full host `root`. KYUU deploys `tecnativa/docker-socket-proxy` bound strictly to loopback (`127.0.0.1:2375:2375`) with `POST=0`, `EXEC=0`, `SECRETS=0`, `AUTH=0`, `--read-only`, `--cap-drop ALL`, and `no-new-privileges:true`. Both `Config.Validate()` and `DockerProxyCollector` reject direct `unix:///var/run/docker.sock` endpoints.
+
+### Windows hosts (v0.5)
+
+- `kyuu-target-init.ps1` creates the local user `kyuu-ro` with a random password that is never shown. `-Access` and `-Transport` have no defaults: Standard keeps `kyuu-ro` out of Administrators, Administrator adds it; Stream lets the key run commands as `kyuu-ro`, ForceCommand runs only the collector installed in `%ProgramData%\KYUU`. It runs only in Windows PowerShell 5.1 and refuses domain controllers.
+- The key goes to `%ProgramData%\KYUU\authorized_keys` with the `restrict` option, owned by Administrators with access for SYSTEM, Administrators, and `kyuu-ro` (read). A `Match User kyuu-ro` block placed before the first `Match` allows only public key authentication, no forwarding, and no TTY. The new `sshd_config` is checked with `sshd -t` before it replaces the old one. When the script itself runs over SSH, `sshd` restarts 10 seconds later from a one-time task that runs as SYSTEM.
+- The collector reads only: no file, registry, service, or process changes. In Stream mode it runs from memory, and `PSModuleAnalysisCachePath` is set to `nul`.
+- Every section reports `ok`, `partial`, `unavailable`, `denied`, or `error`. A law leaves out a Windows host where a section it reads is not `ok` or was truncated, and notes the number of such hosts in its summary.
+
+### Write channel (v0.5)
+
+- `kyuu-target-init.sh --enforce` creates a separate `kyuu-enforce` user with its own key. Its `authorized_keys` is owned by `root` and forces `/usr/bin/sudo -n /usr/local/sbin/kyuu-enforce` with `no-pty`, `no-port-forwarding`, `no-agent-forwarding`, `no-X11-forwarding`, and `no-user-rc`. `/etc/sudoers.d/kyuu-enforce` (`0440`, checked with `visudo -cf`) allows only that script, as `root`, without arguments, and keeps `SSH_CLIENT`.
+- `kyuu-enforce` reads one `KYUU-ENFORCE/1` request on stdin: a fixed set of keys, each validated, no duplicates, no shell evaluation. It changes only the `KYUU-IN`, `KYUU-OUT`, and `KYUU-FWD` chains (jumped to from `INPUT`, `OUTPUT`, and `DOCKER-USER`); every rule carries the action ID as a comment and an `xt_time` `--datestop`. It refuses SSH ports, protected ranges, the address in `SSH_CLIENT`, networks wider than IPv4 /8 or IPv6 /32, and expiries more than 7 days ahead, and removes its own rules when a request fails halfway.
+- The write channel verifies host keys exactly like collection and never uses the read-only key or an SSH agent.
 
 ### Read-only API collection (v0.2, v0.3)
 

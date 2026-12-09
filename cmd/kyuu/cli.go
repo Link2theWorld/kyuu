@@ -124,6 +124,18 @@ func Execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	case "forensics":
 		return runForensicsCmd(ctx, &g, cmdArgs, stdout, stderr)
 
+	case "intel":
+		return runIntelCmd(ctx, &g, cmdArgs, stdout, stderr)
+
+	case "ad":
+		return runADCmd(ctx, &g, cmdArgs, stdout, stderr)
+
+	case "vault":
+		return runVaultCmd(ctx, &g, cmdArgs, stdin, stdout, stderr)
+
+	case "enforce":
+		return runEnforceCmd(ctx, &g, cmdArgs, stdout, stderr)
+
 	default:
 		printOperationalError(g, stderr, fmt.Errorf("unknown command %q (run 'kyuu help' for usage)", cmd))
 		return 2
@@ -292,7 +304,7 @@ func runInitCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 	fs.StringVar(&opts.LLMAPIKey, "llm-api-key", "", "LLM API key for Claude, OpenAI, Gemini, or DeepSeek; the provider is detected from the key (stored in encrypted vault)")
 	fs.StringVar(&opts.ExternalView, "external-view", "", "External reachability mode: none, shodan_internetdb, external_probe, or both")
 	fs.StringVar(&opts.ProbeEndpoint, "probe-endpoint", "", "External TCP probe endpoint URL")
-	fs.StringVar(&opts.WriteTargetScriptDir, "write-target-script", "", "Directory to write kyuu-target-init.sh and kyuu-readonly-collect.sh")
+	fs.StringVar(&opts.WriteTargetScriptDir, "write-target-script", "", "Directory to write the Linux and Windows target onboarding scripts")
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
 	if err != nil {
@@ -415,7 +427,7 @@ func runTrapCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 		bindGlobalFlags(fs, g)
 		var opts app.TrapPlanOptions
 		fs.StringVar(&opts.OutputDir, "output-dir", "", "Output directory for deployment bundle (default ./trap-bundles/<bundle-id>)")
-		fs.StringVar(&opts.CallbackMode, "callback-mode", "cloudflare_worker", "Callback mode: cloudflare_worker, thinkst_canarytokens, or direct_serve")
+		fs.StringVar(&opts.CallbackMode, "callback-mode", "cloudflare_worker", "Callback mode: cloudflare_worker, thinkst_canarytokens, direct_serve, or protocol_listener")
 		fs.StringVar(&opts.CallbackURL, "callback-url", "", "Public HTTP/HTTPS canary callback endpoint URL")
 
 		pos, helpReq, err := parseInterspersedFlags(fs, rest)
@@ -462,12 +474,40 @@ func runTrapCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 		}
 		return 0
 
+	case "listen":
+		fs := flag.NewFlagSet("trap listen", flag.ContinueOnError)
+		bindGlobalFlags(fs, g)
+		var opts app.TrapListenOptions
+		fs.StringVar(&opts.PostgresAddr, "postgres", "", "Postgres decoy listen address, or off (default "+app.DefaultTrapListenPostgres+")")
+		fs.StringVar(&opts.SMTPAddr, "smtp", "", "SMTP decoy listen address, or off (default "+app.DefaultTrapListenSMTP+")")
+		fs.IntVar(&opts.MaxConns, "max-conns", 0, "Concurrent connection cap (default 32)")
+		fs.Int64Var(&opts.DailyBytes, "daily-bytes", 0, "Bytes read per UTC day across all connections (default 8388608)")
+
+		pos, helpReq, err := parseInterspersedFlags(fs, rest)
+		if err != nil {
+			printOperationalError(*g, stderr, err)
+			return 2
+		}
+		if helpReq {
+			printTopicHelp(stdout, "trap")
+			return 0
+		}
+		if len(pos) > 0 {
+			printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu trap listen", pos[0]))
+			return 2
+		}
+		if err := app.RunTrapListen(ctx, *g, opts); err != nil {
+			printOperationalError(*g, stderr, err)
+			return 1
+		}
+		return 0
+
 	case "help":
 		printTopicHelp(stdout, "trap")
 		return 0
 
 	default:
-		printOperationalError(*g, stderr, fmt.Errorf("unknown trap subcommand %q (want 'plan' or 'test')", sub))
+		printOperationalError(*g, stderr, fmt.Errorf("unknown trap subcommand %q (want 'plan', 'test', or 'listen')", sub))
 		return 2
 	}
 }
@@ -478,7 +518,7 @@ func runServeCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 
 	var opts app.ServeOptions
 	fs.StringVar(&opts.ListenAddr, "listen", "", "HTTP listen address for canary callbacks (default 127.0.0.1:8787)")
-	fs.StringVar(&opts.Interval, "interval", "", "Periodic delta audit interval (default 168h)")
+	fs.StringVar(&opts.Interval, "interval", "", "Periodic delta audit interval (default 15m)")
 	fs.BoolVar(&opts.Once, "once", false, "Run one maintenance and delta audit cycle then exit")
 	fs.BoolVar(&opts.FlushRecon, "flush-recon", false, "Build and dispatch the daily external recon digest immediately")
 	fs.BoolVar(&opts.Dashboard, "dashboard", false, "Mount offline read-only Myntra Web Dashboard")
@@ -793,8 +833,10 @@ Commands:
   show <id>             Inspect finding card, expand AI explanation, accept, or allowlist
   trap plan             Recommend two-tier canary placements and write deployment bundle
   trap test             Run authenticated end-to-end canary callback self-test
+  trap listen           Answer Postgres and SMTP decoy logins (inbound only)
   egress                Audit outbound firewall policy, active connections, and allowlist drafts
   approve               Execute human-approved time-bounded Cloudflare WAF mitigation
+  enforce               Review, approve, roll back, or stop direct blocking
   chatops               Run interactive Slack App and Discord Bot with approver allowlists
   ci                    Run pre-merge repository security gate or generate CycloneDX 1.5 SBOM
   serve                 Run scheduled delta audits, canary receiver, Web Dashboard, and pruning
@@ -803,6 +845,9 @@ Commands:
   defend <target>       Run zero-config single-target multi-agent blue-team defense and DFIR
   forensics             Capture Ed25519-signed DFIR evidence bundles or verify chain of custody
   ask "<query>"         Execute strictly read-only natural-language search over findings
+  intel sync|status     Refresh OSV, CISA KEV, and FIRST EPSS intelligence or show its age
+  ad check              Test connection and bind to configured Active Directory domains
+  vault set|list|delete Store, list, or remove secrets referenced by *_vault_ref
   version               Print KYUU version
   help [command]        Show command usage reference
 `)
@@ -810,6 +855,21 @@ Commands:
 
 func printTopicHelp(w io.Writer, topic string) {
 	switch strings.ToLower(strings.TrimSpace(topic)) {
+	case "intel":
+		_, _ = fmt.Fprint(w, `Usage:
+  kyuu intel sync [--inventory] [--osv-api <url>] [--kev-url <url>] [--epss-api <url>]
+  kyuu intel status
+
+Flags:
+  --inventory         Also query OSV for package names and versions from local scan results.
+                      Sends that package inventory to the OSV API.
+  --osv-api <url>     OSV API base (default https://api.osv.dev)
+  --kev-url <url>     CISA KEV catalog JSON (default CISA feed)
+  --epss-api <url>    FIRST EPSS API (default https://api.first.org/data/v1/epss)
+
+Without --inventory, sync queries only a fixed list of AI infrastructure packages
+and EPSS scores for CVE IDs already in local intelligence.
+`)
 	case "demo":
 		_, _ = fmt.Fprint(w, `Usage:
   kyuu demo [--work-dir <dir>] [--simulate-intrusion] [--team] [--docker]
@@ -872,9 +932,11 @@ Flags:
 	case "trap":
 		_, _ = fmt.Fprint(w, `Usage:
   kyuu trap plan [--output-dir <dir>]
-                 [--callback-mode <cloudflare_worker|thinkst_canarytokens|direct_serve>]
+                 [--callback-mode <cloudflare_worker|thinkst_canarytokens|direct_serve|protocol_listener>]
                  [--callback-url <url>]
   kyuu trap test [--trap-id <id>] [--callback-url <url>]
+  kyuu trap listen [--postgres <addr|off>] [--smtp <addr|off>]
+                   [--max-conns <n>] [--daily-bytes <n>]
 `)
 	case "egress":
 		_, _ = fmt.Fprint(w, `Usage:
@@ -923,7 +985,7 @@ Flags:
 
 Flags:
   --listen <addr>                        HTTP listen address for canary callbacks (default 127.0.0.1:8787)
-  --interval <dur>                       Periodic delta audit interval (default 168h)
+  --interval <dur>                       Periodic delta audit interval (default 15m)
   --once                                 Run one maintenance, WAF expiry revocation, and delta audit cycle then exit
   --flush-recon                          Build and dispatch the daily external recon digest immediately
   --dashboard                            Mount offline read-only Myntra Web Dashboard
@@ -959,7 +1021,81 @@ Flags:
 `)
 	case "defend", "forensics":
 		printV4TopicHelp(w, topic)
+	case "ad":
+		printADTopicHelp(w)
+	case "vault":
+		printVaultTopicHelp(w)
+	case "enforce":
+		_, _ = fmt.Fprint(w, enforceHelp)
 	default:
 		printRootHelp(w)
+	}
+}
+
+func runIntelCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
+	subArgs, showHelp, _, err := consumeLeadingGlobals(args, g)
+	if err != nil {
+		printOperationalError(*g, stderr, err)
+		return 2
+	}
+	if showHelp || len(subArgs) == 0 {
+		printTopicHelp(stdout, "intel")
+		return 0
+	}
+	sub, rest := subArgs[0], subArgs[1:]
+	switch sub {
+	case "sync":
+		fs := flag.NewFlagSet("intel sync", flag.ContinueOnError)
+		bindGlobalFlags(fs, g)
+		var opts app.IntelSyncOptions
+		fs.BoolVar(&opts.Inventory, "inventory", false, "Also query OSV for packages from local scan results (sends that inventory to the OSV API)")
+		fs.StringVar(&opts.OSVAPI, "osv-api", "", "OSV API base URL")
+		fs.StringVar(&opts.KEVURL, "kev-url", "", "CISA KEV catalog JSON URL")
+		fs.StringVar(&opts.EPSSAPI, "epss-api", "", "FIRST EPSS API URL")
+		pos, helpReq, err := parseInterspersedFlags(fs, rest)
+		if err != nil {
+			printOperationalError(*g, stderr, err)
+			return 2
+		}
+		if helpReq {
+			printTopicHelp(stdout, "intel")
+			return 0
+		}
+		if len(pos) > 0 {
+			printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu intel sync", pos[0]))
+			return 2
+		}
+		if _, err := app.RunIntelSync(ctx, *g, opts); err != nil {
+			printOperationalError(*g, stderr, err)
+			return 1
+		}
+		return 0
+	case "status":
+		fs := flag.NewFlagSet("intel status", flag.ContinueOnError)
+		bindGlobalFlags(fs, g)
+		pos, helpReq, err := parseInterspersedFlags(fs, rest)
+		if err != nil {
+			printOperationalError(*g, stderr, err)
+			return 2
+		}
+		if helpReq {
+			printTopicHelp(stdout, "intel")
+			return 0
+		}
+		if len(pos) > 0 {
+			printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu intel status", pos[0]))
+			return 2
+		}
+		if _, err := app.RunIntelStatus(ctx, *g); err != nil {
+			printOperationalError(*g, stderr, err)
+			return 1
+		}
+		return 0
+	case "help":
+		printTopicHelp(stdout, "intel")
+		return 0
+	default:
+		printOperationalError(*g, stderr, fmt.Errorf("unknown intel subcommand %q (want 'sync' or 'status')", sub))
+		return 2
 	}
 }

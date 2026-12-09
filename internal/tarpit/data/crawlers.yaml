@@ -1,0 +1,135 @@
+# Crawler and fetcher User-Agent identities for the tarpit cadence detector.
+#
+# A real crawler keeps one identity. A source that claims several identities within
+# one detector window raises crawler_ua_rotation. Tokens match case-insensitively as
+# substrings of the User-Agent; the first matching entry wins, so no token may contain
+# another entry's token.
+#
+# aliases name the operator-published range files (file stem) that map to an entry,
+# for example OpenAI publishes OAI-SearchBot ranges as searchbot.json.
+#
+# This file carries no IP ranges. Operators can load published ranges from local files
+# with KYUU_TARPIT_CRAWLER_RANGES; KYUU never downloads them and performs no reverse DNS.
+version: "2026.12.1"
+crawlers:
+  - name: ClaudeBot
+    operator: Anthropic
+    kind: ai_crawler
+    tokens: [claudebot, anthropic-ai, claude-web]
+  - name: Claude-User
+    operator: Anthropic
+    kind: ai_fetcher
+    tokens: [claude-user]
+  - name: Claude-SearchBot
+    operator: Anthropic
+    kind: ai_crawler
+    tokens: [claude-searchbot]
+  - name: GPTBot
+    operator: OpenAI
+    kind: ai_crawler
+    tokens: [gptbot]
+  - name: OAI-SearchBot
+    operator: OpenAI
+    kind: ai_crawler
+    tokens: [oai-searchbot]
+    aliases: [searchbot]
+  - name: ChatGPT-User
+    operator: OpenAI
+    kind: ai_fetcher
+    tokens: [chatgpt-user]
+  - name: PerplexityBot
+    operator: Perplexity
+    kind: ai_crawler
+    tokens: [perplexitybot]
+  - name: Perplexity-User
+    operator: Perplexity
+    kind: ai_fetcher
+    tokens: [perplexity-user]
+  - name: xAI-SearchBot
+    operator: xAI
+    kind: ai_crawler
+    tokens: [xai-searchbot]
+  - name: MistralAI-User
+    operator: Mistral AI
+    kind: ai_fetcher
+    tokens: [mistralai-user]
+  - name: MistralBot
+    operator: Mistral AI
+    kind: ai_crawler
+    tokens: [mistralbot]
+  - name: DeepSeekBot
+    operator: DeepSeek
+    kind: ai_crawler
+    tokens: [deepseekbot]
+  - name: CohereBot
+    operator: Cohere
+    kind: ai_crawler
+    tokens: [coherebot, cohere-ai, cohere-training-data-crawler]
+  - name: Meta-ExternalAgent
+    operator: Meta
+    kind: ai_crawler
+    tokens: [meta-externalagent]
+  - name: Meta-ExternalFetcher
+    operator: Meta
+    kind: ai_fetcher
+    tokens: [meta-externalfetcher]
+  - name: Google-CloudVertexBot
+    operator: Google
+    kind: ai_crawler
+    tokens: [google-cloudvertexbot]
+  - name: Amazonbot
+    operator: Amazon
+    kind: ai_crawler
+    tokens: [amazonbot]
+  - name: Bytespider
+    operator: ByteDance
+    kind: ai_crawler
+    tokens: [bytespider]
+  - name: CCBot
+    operator: Common Crawl
+    kind: ai_crawler
+    tokens: [ccbot]
+  - name: DuckAssistBot
+    operator: DuckDuckGo
+    kind: ai_fetcher
+    tokens: [duckassistbot]
+  - name: Applebot
+    operator: Apple
+    kind: search_crawler
+    tokens: [applebot]
+  - name: Googlebot
+    operator: Google
+    kind: search_crawler
+    tokens: [googlebot]
+  - name: GoogleOther
+    operator: Google
+    kind: search_crawler
+    tokens: [googleother]
+  - name: bingbot
+    operator: Microsoft
+    kind: search_crawler
+    tokens: [bingbot]
+  - name: YandexBot
+    operator: Yandex
+    kind: search_crawler
+    tokens: [yandexbot]
+  - name: DuckDuckBot
+    operator: DuckDuckGo
+    kind: search_crawler
+    tokens: [duckduckbot]
+  - name: Baiduspider
+    operator: Baidu
+    kind: search_crawler
+    tokens: [baiduspider]
+  - name: PetalBot
+    operator: Huawei
+    kind: search_crawler
+    tokens: [petalbot]
+  - name: AhrefsBot
+    operator: Ahrefs
+    kind: seo_crawler
+    tokens: [ahrefsbot]
+  - name: SemrushBot
+    operator: Semrush
+    kind: seo_crawler
+    tokens: [semrushbot]

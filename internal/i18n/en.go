@@ -45,6 +45,9 @@ const (
 	KeyHistoryLastLoginUnknown = "history.last_login_unknown"
 	KeyHistoryLastLoginDays    = "history.last_login_days"
 
+	// Vulnerability intelligence age
+	KeyIntelStale = "intel.stale"
+
 	// Zero Trust statuses & law titles
 	KeyZTHeader      = "zt.header"
 	KeyZTPass        = "zt.status.pass"
@@ -59,10 +62,11 @@ const (
 	KeyZTLaw06       = "zt.law.06"
 
 	// Audit summary component
-	KeyAuditHeaderMany = "audit.header_many"
-	KeyAuditHeaderOne  = "audit.header_one"
-	KeyAuditRemaining  = "audit.remaining"
-	KeyAuditNoFindings = "audit.no_findings"
+	KeyAuditHeaderMany   = "audit.header_many"
+	KeyAuditHeaderOne    = "audit.header_one"
+	KeyAuditRemaining    = "audit.remaining"
+	KeyAuditNoFindings   = "audit.no_findings"
+	KeyAuditSourceFailed = "audit.source_failed"
 
 	// Finding card component
 	KeyFindingFixWithID = "finding.fix_with_id"
@@ -90,6 +94,13 @@ const (
 	KeyReconColTopPath    = "recon.col.top_path"
 	KeyReconColVsLastWeek = "recon.col.vs_last_week"
 	KeyReconEmpty         = "recon.empty"
+	KeyReconUsesTitle     = "recon.uses.title"
+	KeyReconColRoute      = "recon.col.route"
+	KeyReconColValue      = "recon.col.value"
+	KeyReconColReadBy     = "recon.col.read_by"
+	KeyReconColUsedBy     = "recon.col.used_by"
+	KeyReconColDelay      = "recon.col.delay"
+	KeyReconColNetworks   = "recon.col.networks"
 
 	// Diff preview component
 	KeyDiffEmpty = "diff.empty"
@@ -140,6 +151,8 @@ var englishMessages = map[string]string{
 	KeyHistoryLastLoginUnknown: "Last login: unknown · history %d d",
 	KeyHistoryLastLoginDays:    "Last login: %d d ago · history %d d",
 
+	KeyIntelStale: "Intel %d d old · kyuu intel sync",
+
 	KeyZTHeader:      "Zero trust %s",
 	KeyZTPass:        "Pass",
 	KeyZTPartial:     "Partial",
@@ -152,10 +165,11 @@ var englishMessages = map[string]string{
 	KeyZTLaw05:       "Session and endpoint authentication",
 	KeyZTLaw06:       "Container and runtime least privilege",
 
-	KeyAuditHeaderMany: "KYUU · %d hosts · %s",
-	KeyAuditHeaderOne:  "KYUU · 1 host · %s",
-	KeyAuditRemaining:  "+%d",
-	KeyAuditNoFindings: "No active findings",
+	KeyAuditHeaderMany:   "KYUU · %d hosts · %s",
+	KeyAuditHeaderOne:    "KYUU · 1 host · %s",
+	KeyAuditRemaining:    "+%d",
+	KeyAuditNoFindings:   "No active findings",
+	KeyAuditSourceFailed: "Source failed · %s · %s",
 
 	KeyFindingFixWithID: "Fix · %s",
 	KeyFindingFix:       "Fix",
@@ -180,6 +194,13 @@ var englishMessages = map[string]string{
 	KeyReconColTopPath:    "Top path",
 	KeyReconColVsLastWeek: "vs last week",
 	KeyReconEmpty:         "No external decoy hits",
+	KeyReconUsesTitle:     "Served values used later",
+	KeyReconColRoute:      "Route",
+	KeyReconColValue:      "Value",
+	KeyReconColReadBy:     "Read by",
+	KeyReconColUsedBy:     "Used by",
+	KeyReconColDelay:      "Delay",
+	KeyReconColNetworks:   "Networks",
 
 	KeyDiffEmpty: "No changes",
 

@@ -519,13 +519,14 @@ func (p *fixtureProviders) PlanDeception(_ context.Context, req DeceptionPlanReq
 		cb = "https://canary-rx.kyuu.example/t/checkout01"
 	}
 	return DeceptionPlanResult{
+		Proposals: req.Proposals,
 		Bundle: &core.TrapBundle{
 			ID: "trap-bundle-checkout-01",
 			Traps: []core.IssuedTrap{
 				{
 					ID:          "trap-01",
 					TokenID:     "tok-01",
-					PluginID:    "env_canary",
+					PluginID:    "trap.fake_env",
 					Tier:        core.TrapTierInternal,
 					TargetID:    req.Target.TargetID,
 					Host:        req.Target.Host,

@@ -16,6 +16,11 @@ const MaxRecommendedTraps = 3
 
 // RecommendTraps deterministically selects 2-3 high-hit, non-disruptive canary placements
 // from Module 1, 2, and 4 findings and read-only host/proxy facts.
+//
+// Every placement writes files on a host, so only findings on host targets count: targets with host.*
+// facts collected from inside (SSH, local, fixture, and Windows collection). Cloud accounts, GitHub
+// orgs, identity providers, clusters, DNS zones, AD domains, and hosts seen only from outside (L0) get
+// none. Windows hosts (host.meta platform windows) get Windows paths and no proxy routes.
 func RecommendTraps(findings []core.Finding, facts []core.Fact) []core.TrapCandidate {
 	activeFindings := make([]core.Finding, 0, len(findings))
 	for _, f := range findings {
@@ -25,6 +30,14 @@ func RecommendTraps(findings []core.Finding, facts []core.Fact) []core.TrapCandi
 	}
 
 	idx := indexFacts(facts, activeFindings)
+	hostFindings := make([]core.Finding, 0, len(activeFindings))
+	for _, f := range activeFindings {
+		if idx.hosts[resolveFindingHost(f)] {
+			hostFindings = append(hostFindings, f)
+		}
+	}
+	activeFindings = hostFindings
+
 	var selected []core.TrapCandidate
 	usedLocations := make(map[string]bool)
 
@@ -34,6 +47,15 @@ func RecommendTraps(findings []core.Finding, facts []core.Fact) []core.TrapCandi
 		}
 		if c.TargetID == "" && c.Host != "" {
 			c.TargetID = c.Host
+		}
+		if !idx.hosts[c.TargetID] {
+			return
+		}
+		if idx.windowsHosts[c.TargetID] {
+			c.Platform = core.PlatformWindows
+			if c.OwnerSID == "" {
+				c.OwnerSID = idx.windowsOwnerSID(c.TargetID, c.Location)
+			}
 		}
 		key := c.PluginID + "|" + c.Host + "|" + c.Location
 		if usedLocations[key] {
@@ -80,6 +102,9 @@ func RecommendTraps(findings []core.Finding, facts []core.Fact) []core.TrapCandi
 type factIndex struct {
 	userHomes     map[string]string   // "host|username" -> home path
 	userGroups    map[string][]string // "host|username" -> groups
+	userSIDs      map[string]string   // "host|username" -> Windows account SID
+	hosts         map[string]bool     // targets with host.* facts collected from inside the host
+	windowsHosts  map[string]bool     // hosts whose host.meta comes from the Windows collector
 	publicSSH     map[string]bool     // host -> public SSH 22 detected
 	publicProxies map[string][]string // host -> sorted unique public proxy kinds (caddy, nginx, traefik)
 	explicitProxy map[string]bool     // host -> has explicit host.proxy_route with public=true
@@ -90,6 +115,9 @@ func indexFacts(facts []core.Fact, findings []core.Finding) factIndex {
 	idx := factIndex{
 		userHomes:     make(map[string]string),
 		userGroups:    make(map[string][]string),
+		userSIDs:      make(map[string]string),
+		hosts:         make(map[string]bool),
+		windowsHosts:  make(map[string]bool),
 		publicSSH:     make(map[string]bool),
 		publicProxies: make(map[string][]string),
 		explicitProxy: make(map[string]bool),
@@ -117,7 +145,15 @@ func indexFacts(facts []core.Fact, findings []core.Finding) factIndex {
 		if h := stringVal(fact.Data["host_id"]); h != "" && host == "" {
 			host = h
 		}
+		inside := host != "" && strings.HasPrefix(fact.Kind, "host.") && !core.IsExternalVantage(fact)
+		if inside {
+			idx.hosts[host] = true
+		}
 		switch fact.Kind {
+		case "host.meta":
+			if inside && stringVal(fact.Data["platform"]) == core.PlatformWindows {
+				idx.windowsHosts[host] = true
+			}
 		case "host.user":
 			user := stringVal(fact.Data["username"])
 			if user == "" {
@@ -130,6 +166,9 @@ func indexFacts(facts []core.Fact, findings []core.Finding) factIndex {
 				}
 				if groups := stringSliceVal(fact.Data["groups"]); len(groups) > 0 {
 					idx.userGroups[key] = groups
+				}
+				if sid := stringVal(fact.Data["sid"]); windowsSIDRe.MatchString(sid) {
+					idx.userSIDs[key] = sid
 				}
 			}
 		case "host.socket":
@@ -195,6 +234,7 @@ type scoredFakeEnv struct {
 	host            string
 	username        string
 	location        string
+	ownerSID        string
 	reason          string
 	relatedFindings []string
 }
@@ -225,8 +265,16 @@ func selectFakeEnvCandidate(findings []core.Finding, idx factIndex) (core.TrapCa
 			continue
 		}
 		username := extractUsername(f)
-		homeDir := resolveUserHome(host, username, idx)
-		loc := path.Join(homeDir, ".env.prod.bak")
+		var loc, ownerSID string
+		if idx.windowsHosts[host] {
+			loc = joinWindowsPath(resolveWindowsUserHome(host, username, idx), ".env.prod.bak")
+			if validateWindowsTargetPath(loc) != nil {
+				continue
+			}
+			ownerSID = idx.userSIDs[host+"|"+username]
+		} else {
+			loc = path.Join(resolveUserHome(host, username, idx), ".env.prod.bak")
+		}
 
 		hasDocker := hasGroup(f, host, username, "docker", idx)
 		hasSudo := hasGroup(f, host, username, "sudo", idx) || hasGroup(f, host, username, "wheel", idx) || isNopasswd
@@ -274,6 +322,7 @@ func selectFakeEnvCandidate(findings []core.Finding, idx factIndex) (core.TrapCa
 			host:            host,
 			username:        username,
 			location:        loc,
+			ownerSID:        ownerSID,
 			reason:          reason,
 			relatedFindings: related,
 		}
@@ -294,43 +343,73 @@ func selectFakeEnvCandidate(findings []core.Finding, idx factIndex) (core.TrapCa
 		Location:        best.location,
 		Reason:          best.reason,
 		RelatedFindings: best.relatedFindings,
+		OwnerSID:        best.ownerSID,
 	}, true
 }
 
 type dirBucket struct {
 	host          string
 	dir           string
+	windows       bool
 	hasSecrets    bool
 	hasPrivileged bool
+	hasAutostart  bool
 	isCoolify     bool
 	isCompose     bool
 	findingIDs    []string
 }
 
-func selectFakeOpsDocCandidate(findings []core.Finding, _ factIndex) (core.TrapCandidate, bool) {
+// windowsWritableAutostartRule is zerotrust.RuleZT06WindowsWritableAutorun: a service or scheduled task
+// that starts code other users can change.
+const windowsWritableAutostartRule = "zt06.windows_user_writable_autostart"
+
+func selectFakeOpsDocCandidate(findings []core.Finding, idx factIndex) (core.TrapCandidate, bool) {
 	buckets := make(map[string]*dirBucket)
 
 	for _, f := range findings {
-		isSecret := f.Module == "module-2-secrets" || strings.HasPrefix(f.RuleID, "secrets.")
-		isPrivContainer := strings.HasPrefix(f.RuleID, "zt06.") || strings.Contains(f.RuleID, "container_privileged") || strings.Contains(f.RuleID, "docker_sock")
-		if !isSecret && !isPrivContainer {
-			continue
-		}
-
 		host := resolveFindingHost(f)
-		filePath := extractFindingFilePath(f)
-		if host == "" || filePath == "" {
+		windows := idx.windowsHosts[host]
+		isSecret := f.Module == "module-2-secrets" || strings.HasPrefix(f.RuleID, "secrets.")
+		// ZT-06 on a Windows host covers autostart programs and Defender, not containers.
+		var isPrivContainer, isAutostart bool
+		if windows {
+			isAutostart = f.RuleID == windowsWritableAutostartRule
+		} else {
+			isPrivContainer = strings.HasPrefix(f.RuleID, "zt06.") || strings.Contains(f.RuleID, "container_privileged") || strings.Contains(f.RuleID, "docker_sock")
+		}
+		if !isSecret && !isPrivContainer && !isAutostart {
 			continue
 		}
-		dir := path.Dir(filePath)
-		if dir == "." || dir == "" || dir == "/" {
-			dir = "/srv/ops"
+
+		var filePath, dir, key string
+		if windows {
+			filePath = extractWindowsFindingFilePath(f)
+			if host == "" || filePath == "" {
+				continue
+			}
+			dir = targetDir(core.PlatformWindows, filePath)
+			if len(dir) <= len(`C:\`) {
+				dir = windowsDefaultOpsDir
+			}
+			if validateWindowsTargetPath(joinWindowsPath(dir, "OPS-DB-RECOVERY.md")) != nil {
+				continue
+			}
+			key = host + "|" + strings.ToLower(dir)
+		} else {
+			filePath = extractFindingFilePath(f)
+			if host == "" || filePath == "" {
+				continue
+			}
+			dir = path.Dir(filePath)
+			if dir == "." || dir == "" || dir == "/" {
+				dir = "/srv/ops"
+			}
+			key = host + "|" + dir
 		}
 
-		key := host + "|" + dir
 		b := buckets[key]
 		if b == nil {
-			b = &dirBucket{host: host, dir: dir}
+			b = &dirBucket{host: host, dir: dir, windows: windows}
 			buckets[key] = b
 		}
 		if isSecret {
@@ -338,6 +417,9 @@ func selectFakeOpsDocCandidate(findings []core.Finding, _ factIndex) (core.TrapC
 		}
 		if isPrivContainer {
 			b.hasPrivileged = true
+		}
+		if isAutostart {
+			b.hasAutostart = true
 		}
 		lowerPath := strings.ToLower(filePath)
 		if strings.Contains(lowerPath, "coolify") {
@@ -358,7 +440,7 @@ func selectFakeOpsDocCandidate(findings []core.Finding, _ factIndex) (core.TrapC
 		if b.hasSecrets {
 			score += 40
 		}
-		if b.hasPrivileged {
+		if b.hasPrivileged || b.hasAutostart {
 			score += 40
 		}
 		if b.isCoolify {
@@ -381,6 +463,10 @@ func selectFakeOpsDocCandidate(findings []core.Finding, _ factIndex) (core.TrapC
 
 	var reason string
 	switch {
+	case best.hasAutostart && best.hasSecrets:
+		reason = "Adjacent to plaintext credentials and a user-writable program that Windows starts automatically."
+	case best.hasAutostart:
+		reason = "Adjacent to a user-writable program that Windows starts automatically."
 	case best.isCoolify && best.hasSecrets && best.hasPrivileged:
 		reason = "Adjacent to Coolify Compose directory with plaintext credentials and privileged containers."
 	case best.hasSecrets && best.hasPrivileged:
@@ -393,12 +479,16 @@ func selectFakeOpsDocCandidate(findings []core.Finding, _ factIndex) (core.TrapC
 		reason = "Adjacent to Compose directory running privileged containers."
 	}
 
+	location := path.Join(best.dir, "OPS-DB-RECOVERY.md")
+	if best.windows {
+		location = joinWindowsPath(best.dir, "OPS-DB-RECOVERY.md")
+	}
 	return core.TrapCandidate{
 		PluginID:        PluginIDFakeOpsDoc,
 		Tier:            core.TrapTierInternal,
 		TargetID:        best.host,
 		Host:            best.host,
-		Location:        path.Join(best.dir, "OPS-DB-RECOVERY.md"),
+		Location:        location,
 		Reason:          reason,
 		RelatedFindings: best.findingIDs,
 	}, true
@@ -412,6 +502,10 @@ func selectProxyRouteCandidate(findings []core.Finding, idx factIndex) (core.Tra
 	var bestHost string
 	bestScore := -1
 	for host, kinds := range idx.publicProxies {
+		// The route snippets are Caddy, nginx, and Traefik configs for Linux hosts.
+		if !idx.hosts[host] || idx.windowsHosts[host] {
+			continue
+		}
 		score := len(kinds) * 10
 		if idx.explicitProxy[host] {
 			score += 50
@@ -446,7 +540,7 @@ func selectProxyRouteCandidate(findings []core.Finding, idx factIndex) (core.Tra
 	}, true
 }
 
-func selectFallbackCandidates(findings []core.Finding, _ factIndex) []core.TrapCandidate {
+func selectFallbackCandidates(findings []core.Finding, idx factIndex) []core.TrapCandidate {
 	ranked := core.RankFindings(findings)
 	var out []core.TrapCandidate
 	seenHosts := make(map[string]bool)
@@ -462,13 +556,18 @@ func selectFallbackCandidates(findings []core.Finding, _ factIndex) []core.TrapC
 		if f.ID != "" {
 			related = []string{f.ID}
 		}
+		envPath, docPath := "/srv/app/.env.prod.bak", "/srv/app/OPS-DB-RECOVERY.md"
+		if idx.windowsHosts[host] {
+			envPath = joinWindowsPath(windowsDefaultAppDir, ".env.prod.bak")
+			docPath = joinWindowsPath(windowsDefaultAppDir, "OPS-DB-RECOVERY.md")
+		}
 		if f.Reachability.IsPublic() {
 			out = append(out, core.TrapCandidate{
 				PluginID:        PluginIDFakeEnv,
 				Tier:            core.TrapTierInternal,
 				TargetID:        host,
 				Host:            host,
-				Location:        "/srv/app/.env.prod.bak",
+				Location:        envPath,
 				Reason:          "Publicly reachable service exposure on host.",
 				RelatedFindings: related,
 			})
@@ -478,7 +577,7 @@ func selectFallbackCandidates(findings []core.Finding, _ factIndex) []core.TrapC
 				Tier:            core.TrapTierInternal,
 				TargetID:        host,
 				Host:            host,
-				Location:        "/srv/app/OPS-DB-RECOVERY.md",
+				Location:        docPath,
 				Reason:          "Internal application recovery runbook placement near exposed asset.",
 				RelatedFindings: related,
 			})
@@ -490,9 +589,18 @@ func selectFallbackCandidates(findings []core.Finding, _ factIndex) []core.TrapC
 	return out
 }
 
-// DefaultProxyDecoyRoutes returns the canonical external reverse-proxy decoy paths.
+// DefaultProxyDecoyRoutes returns the default external reverse-proxy decoy paths: process environment,
+// .env variants, an LLM gateway config, a cloud credential file, and a backup index.
+// Override with traps.proxy_routes or the "routes" spec param.
 func DefaultProxyDecoyRoutes() []string {
-	return []string{"/.env", "/admin-backup", "/.git/config"}
+	return []string{
+		"/.env",
+		"/.env.production",
+		"/proc/self/environ",
+		"/config.yaml",
+		"/.aws/credentials",
+		"/backup/",
+	}
 }
 
 func resolveFindingHost(f core.Finding) string {
@@ -538,6 +646,46 @@ func resolveUserHome(host, username string, idx factIndex) string {
 	return "/opt/app"
 }
 
+// resolveWindowsUserHome returns the collected profile directory of a Windows account, C:\Users\<username>
+// when none was collected, or C:\ProgramData\App without an account or for a DOMAIN\user name.
+func resolveWindowsUserHome(host, username string, idx factIndex) string {
+	if username == "" {
+		return windowsDefaultAppDir
+	}
+	if home := windowsFilePath(idx.userHomes[host+"|"+username]); home != "" {
+		return home
+	}
+	if strings.ContainsAny(username, `\/`) {
+		return windowsDefaultAppDir
+	}
+	return joinWindowsPath(windowsUsersDir, username)
+}
+
+// windowsOwnerSID returns the SID of the Windows account whose profile directory holds location,
+// preferring the longest profile path, or "" when no collected profile holds it.
+func (idx factIndex) windowsOwnerSID(host, location string) string {
+	lower := strings.ToLower(location)
+	prefix := host + "|"
+	keys := make([]string, 0, len(idx.userSIDs))
+	for k := range idx.userSIDs {
+		if strings.HasPrefix(k, prefix) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	best, bestLen := "", 0
+	for _, k := range keys {
+		home := strings.ToLower(strings.TrimRight(windowsFilePath(idx.userHomes[k]), `\`))
+		if len(home) <= len(`c:\`) || len(home) <= bestLen {
+			continue
+		}
+		if strings.HasPrefix(lower, home+`\`) {
+			best, bestLen = idx.userSIDs[k], len(home)
+		}
+	}
+	return best
+}
+
 func hasGroup(f core.Finding, host, username, targetGroup string, idx factIndex) bool {
 	for _, g := range idx.userGroups[host+"|"+username] {
 		if strings.EqualFold(g, targetGroup) {
@@ -571,6 +719,27 @@ func extractFindingFilePath(f core.Finding) string {
 	// Pattern: "host-03:repo:/data/coolify/applications/acme-saas/compose.yml:26"
 	if slashIdx := strings.IndexByte(f.Asset.ID, '/'); slashIdx >= 0 {
 		return stripTrailingLineNumber(f.Asset.ID[slashIdx:])
+	}
+	return ""
+}
+
+// extractWindowsFindingFilePath returns the Windows file path a finding on a Windows host names, with
+// backslash separators, or "".
+func extractWindowsFindingFilePath(f core.Finding) string {
+	for _, k := range []string{"path", "location", "compose_path", "file"} {
+		if p := windowsFilePath(stringVal(f.Evidence[k])); p != "" {
+			return p
+		}
+	}
+	if p := windowsFilePath(f.Asset.Location); p != "" {
+		return p
+	}
+	// Pattern: "win-01:file:C:/Users/alice/.aws/credentials"
+	id := f.Asset.ID
+	for i := 0; i+2 < len(id); i++ {
+		if (i == 0 || id[i-1] == ':') && isASCIILetter(id[i]) && id[i+1] == ':' && (id[i+2] == '\\' || id[i+2] == '/') {
+			return windowsFilePath(id[i:])
+		}
 	}
 	return ""
 }

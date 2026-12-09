@@ -202,10 +202,14 @@ func (r *Renderer) RenderZeroTrustBar(zt core.ZeroTrustScore) string {
 	return strings.Join(segments, " ")
 }
 
+// intelStaleAfter matches app.IntelStaleAfter: older vulnerability intelligence is flagged in the summary.
+const intelStaleAfter = 7 * 24 * time.Hour
+
 // RenderAuditSummary renders Component 2 (Audit Summary):
 // - Pinned active INTRUSION alerts at top when present
 // - KYUU · N hosts · YYYY-MM-DD
 // - Zero trust 55/100 · 3/6 + 6-segment Zero Trust bar
+// - One "Source failed" line per source the audit could not collect
 // - Top-5 rows with ●/○ glyphs + aligned host + "+N" remaining count
 func (r *Renderer) RenderAuditSummary(report core.AuditReport) string {
 	var b strings.Builder
@@ -245,6 +249,16 @@ func (r *Renderer) RenderAuditSummary(report core.AuditReport) string {
 	b.WriteString("  ")
 	b.WriteString(r.RenderZeroTrustBar(report.ZeroTrust))
 	b.WriteString("\n")
+
+	if !report.IntelUpdatedAt.IsZero() && !report.GeneratedAt.IsZero() {
+		if age := report.GeneratedAt.Sub(report.IntelUpdatedAt); age > intelStaleAfter {
+			b.WriteString(" ")
+			b.WriteString(r.styler.Warning(r.cat.T(i18n.KeyIntelStale, int(age.Hours()/24))))
+			b.WriteString("\n")
+		}
+	}
+
+	b.WriteString(r.RenderSourceFailures(report.FailedSources))
 
 	push := report.PushFindings
 	if len(push) == 0 && len(report.Findings) > 0 {
@@ -305,6 +319,17 @@ func (r *Renderer) RenderAuditSummary(report core.AuditReport) string {
 		b.WriteString(r.styler.Secondary(r.cat.T(i18n.KeyAuditRemaining, remaining)))
 	}
 
+	return b.String()
+}
+
+// RenderSourceFailures renders one "Source failed" line per source an audit could not collect.
+func (r *Renderer) RenderSourceFailures(failed []core.SourceFailure) string {
+	var b strings.Builder
+	for _, f := range failed {
+		b.WriteString(" ")
+		b.WriteString(r.styler.Warning(r.cat.T(i18n.KeyAuditSourceFailed, SanitizeCopy(f.Label()), SanitizeCopy(core.SourceErrorText(f.Error)))))
+		b.WriteString("\n")
+	}
 	return b.String()
 }
 
@@ -427,6 +452,10 @@ func (r *Renderer) RenderReconDigest(digest core.ReconDigest) string {
 	b.WriteString("\n\n")
 
 	if len(digest.ByASN) == 0 {
+		if len(digest.ValueUses) > 0 {
+			b.WriteString(r.renderReconValueUses(digest.ValueUses))
+			return b.String()
+		}
 		b.WriteString(" ")
 		b.WriteString(r.styler.Secondary(r.cat.T(i18n.KeyReconEmpty)))
 		return b.String()
@@ -487,7 +516,89 @@ func (r *Renderer) RenderReconDigest(digest core.ReconDigest) string {
 		b.WriteString(r.styler.Primary(line))
 	}
 
+	if len(digest.ValueUses) > 0 {
+		b.WriteString("\n\n")
+		b.WriteString(r.renderReconValueUses(digest.ValueUses))
+	}
 	return b.String()
+}
+
+// renderReconValueUses lists values served on external decoy routes that were used later:
+// the reading network, the using network, the delay, and how many networks used the same value.
+func (r *Renderer) renderReconValueUses(uses []core.ValueUseStat) string {
+	rows := [][]string{{
+		r.cat.T(i18n.KeyReconColRoute),
+		r.cat.T(i18n.KeyReconColValue),
+		r.cat.T(i18n.KeyReconColReadBy),
+		r.cat.T(i18n.KeyReconColUsedBy),
+		r.cat.T(i18n.KeyReconColDelay),
+		r.cat.T(i18n.KeyReconColNetworks),
+	}}
+	for _, u := range uses {
+		usedBy := SanitizeCopy(u.UseNetwork)
+		if u.SameNetwork {
+			usedBy += " (same)"
+		}
+		rows = append(rows, []string{
+			escapeUntrustedMonospace(u.Route, 32),
+			SanitizeCopy(u.ValueKind),
+			SanitizeCopy(u.ReadNetwork),
+			usedBy,
+			formatUseDelay(u.ReadAt, u.UsedAt),
+			strconv.Itoa(u.UseNetworks),
+		})
+	}
+	widths := make([]int, len(rows[0]))
+	for _, row := range rows {
+		for i, cell := range row {
+			if n := utf8.RuneCountInString(cell); n > widths[i] {
+				widths[i] = n
+			}
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString(" ")
+	b.WriteString(r.styler.Secondary(r.cat.T(i18n.KeyReconUsesTitle)))
+	for i, row := range rows {
+		cells := make([]string, len(row))
+		for j, cell := range row {
+			cells[j] = cell + strings.Repeat(" ", widths[j]-utf8.RuneCountInString(cell))
+		}
+		line := " " + strings.TrimRight(strings.Join(cells, "  "), " ")
+		b.WriteString("\n")
+		if i == 0 {
+			b.WriteString(r.styler.Secondary(line))
+		} else {
+			b.WriteString(r.styler.Primary(line))
+		}
+	}
+	return b.String()
+}
+
+func formatUseDelay(readAt, usedAt time.Time) string {
+	if readAt.IsZero() || usedAt.IsZero() {
+		return "–"
+	}
+	return FormatDelay(usedAt.Sub(readAt))
+}
+
+// FormatDelay renders a duration compactly for alerts and digests: 1s, 1m22s, 14h05m, 3d02h.
+func FormatDelay(d time.Duration) string {
+	if d < 0 {
+		d = -d
+	}
+	secs := int64(d.Round(time.Second) / time.Second)
+	switch {
+	case secs < 60:
+		return fmt.Sprintf("%ds", secs)
+	case secs < 3600:
+		return fmt.Sprintf("%dm%02ds", secs/60, secs%60)
+	case secs < 48*3600:
+		return fmt.Sprintf("%dh%02dm", secs/3600, (secs%3600)/60)
+	default:
+		return fmt.Sprintf("%dd%02dh", secs/86400, (secs%86400)/3600)
+	}
 }
 
 // RenderDiffPreview renders Component 5 (Diff Preview):

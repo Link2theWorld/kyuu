@@ -1,0 +1,10 @@
+# Synthetic Windows host (fixture). Names, addresses and SIDs are fictional.
+kv	cfg_state	ok
+kv	smb1_server_cfg	True
+kv	smb2_server_cfg	True
+kv	signing_required_cfg	False
+kv	encrypt_cfg	False
+kv	smb1_registry	1
+kv	smb1_driver_present	True
+kv	smb1_driver_start	3
+kv	smb1_client_driver_start	3

@@ -25,8 +25,8 @@ const (
 	// ServerName identifies KYUU's read-only MCP server in InitializeResult.
 	ServerName = "kyuu-mcp-readonly"
 
-	// ServerVersion reports the KYUU v0.4 MCP capability version.
-	ServerVersion = "0.4.0"
+	// ServerVersion reports the KYUU v0.5 MCP capability version.
+	ServerVersion = "0.5.0"
 
 	// maxMCPMessageBytes caps a single JSON-RPC frame (1 MiB) memory guardrails.
 	maxMCPMessageBytes = 1 << 20

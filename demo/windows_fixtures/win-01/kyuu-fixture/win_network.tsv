@@ -1,0 +1,6 @@
+# Synthetic Windows host (fixture). Names, addresses and SIDs are fictional.
+iface	6	Ethernet0	Public	Internet	NoTraffic
+addr	6	203.0.113.40	24
+addr	6	2001:db8:40::10	64
+addr	1	127.0.0.1	8
+addr	1	::1	128

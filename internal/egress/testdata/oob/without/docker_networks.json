@@ -1,0 +1,1 @@
+[{"Id":"net1","Name":"app_net","Driver":"bridge","Internal":false,"Containers":{"c1":{"Name":"/llm-gateway","IPv4Address":"172.18.0.5/16"},"c2":{"Name":"/web","IPv4Address":"172.18.0.6/16"}}}]

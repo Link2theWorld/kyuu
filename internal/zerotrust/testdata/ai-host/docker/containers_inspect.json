@@ -1,0 +1,35 @@
+[
+  {
+    "Id": "a1000000000000000000000000000000000000000000000000000000000000a1",
+    "Name": "/open-webui",
+    "Image": "ghcr.io/open-webui/open-webui:v0.6.30",
+    "Config": {
+      "User": "",
+      "Env": ["ENABLE_SIGNUP=true", "DEFAULT_USER_ROLE=user", "WEBUI_SECRET_KEY=kyuu_synth_webui_secret_0001", "OLLAMA_BASE_URL=http://host.docker.internal:11434"]
+    },
+    "HostConfig": {"Privileged": false, "NetworkMode": "bridge", "CapAdd": [], "Binds": []},
+    "NetworkSettings": {"Ports": {"8080/tcp": [{"HostIp": "0.0.0.0", "HostPort": "3000"}]}}
+  },
+  {
+    "Id": "a2000000000000000000000000000000000000000000000000000000000000a2",
+    "Name": "/litellm",
+    "Image": "ghcr.io/berriai/litellm:main-v1.55.3",
+    "Config": {
+      "User": "",
+      "Env": ["STORE_MODEL_IN_DB=True", "LITELLM_MASTER_KEY=kyuu_synth_litellm_master_0002"]
+    },
+    "HostConfig": {"Privileged": false, "NetworkMode": "bridge", "CapAdd": [], "Binds": []},
+    "NetworkSettings": {"Ports": {"4000/tcp": [{"HostIp": "0.0.0.0", "HostPort": "4000"}]}}
+  },
+  {
+    "Id": "a3000000000000000000000000000000000000000000000000000000000000a3",
+    "Name": "/mcp-inspector",
+    "Image": "ghcr.io/modelcontextprotocol/inspector:0.17.0",
+    "Config": {
+      "User": "",
+      "Env": ["DANGEROUSLY_OMIT_AUTH=true", "HOST=0.0.0.0"]
+    },
+    "HostConfig": {"Privileged": false, "NetworkMode": "bridge", "CapAdd": [], "Binds": []},
+    "NetworkSettings": {"Ports": {"6274/tcp": [{"HostIp": "127.0.0.1", "HostPort": "6274"}]}}
+  }
+]

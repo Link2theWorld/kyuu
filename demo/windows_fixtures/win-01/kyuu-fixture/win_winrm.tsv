@@ -1,0 +1,4 @@
+# Synthetic Windows host (fixture). Names, addresses and SIDs are fictional.
+listener	*	HTTP	5985	1		registry
+kv	service_allow_unencrypted	false
+kv	service_auth_basic	false

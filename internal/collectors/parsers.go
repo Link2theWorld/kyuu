@@ -15,6 +15,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
 )
 
 // IsExternalViewEnabled reports whether any optional external reachability verification mode
@@ -1055,6 +1056,10 @@ func inferSocketServiceAndTunnel(s *SocketEntry) {
 			s.Service = "traefik"
 		case "coolify":
 			s.Service = "coolify-panel"
+		default:
+			if svc, ok := core.AIServiceForProcess(s.Process, s.Port); ok {
+				s.Service = svc.Slug
+			}
 		}
 	}
 	if s.Tunnel == "" {
@@ -1433,6 +1438,9 @@ func ParseEnvMetadataSection(content string) []EnvSecretMeta {
 
 func classifyEnvKeySecretKind(keyName string) (string, bool) {
 	upper := strings.ToUpper(strings.TrimSpace(keyName))
+	if credfile.IsKnownLLMKeyName(upper) {
+		return "ai_api_key", true
+	}
 	switch {
 	case strings.Contains(upper, "JWT") && (strings.Contains(upper, "SECRET") || strings.Contains(upper, "KEY") || strings.Contains(upper, "TOKEN")):
 		return "long_lived_jwt_secret", true

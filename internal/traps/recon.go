@@ -52,6 +52,23 @@ func BuildReconDigestForWindow(
 	if err != nil {
 		return nil, err
 	}
+	// Uses of values served on external routes: listed for this window, counted over the read lookback.
+	valueUseHistory, err := st.ListTrapEvents(ctx, store.TrapEventFilter{
+		Tier:            core.TrapTierExternal,
+		Kind:            core.TrapEventExternalValueUsed,
+		ExcludeSelfTest: true,
+		Since:           windowEnd.Add(-readLookbackWindow),
+		Until:           windowEnd,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var valueUses []core.TrapTriggerEvent
+	for _, ev := range valueUseHistory {
+		if !ev.TriggeredAt.Before(windowStart) {
+			valueUses = append(valueUses, ev)
+		}
+	}
 
 	var prevEvents []core.TrapTriggerEvent
 	if !prevStart.IsZero() && !prevEnd.IsZero() {
@@ -68,6 +85,7 @@ func BuildReconDigestForWindow(
 	}
 
 	digest := AggregateReconDigest(currentEvents, prevEvents, windowStart, windowEnd)
+	digest.ValueUses = buildValueUses(valueUses, valueUseHistory)
 	return &digest, nil
 }
 
@@ -80,6 +98,7 @@ type asnAccumulator struct {
 
 // AggregateReconDigest deterministically aggregates external recon events into a ReconDigest,
 // strictly excluding self-tests, public secret-scanner verifications, and internal canary events.
+// external_value_used events among currentEvents are listed in ValueUses and never counted as hits.
 func AggregateReconDigest(
 	currentEvents []core.TrapTriggerEvent,
 	prevWeekEvents []core.TrapTriggerEvent,
@@ -167,7 +186,77 @@ func AggregateReconDigest(
 		TotalHits:   totalHits,
 		TopPaths:    topPathsOut,
 		ByASN:       stats,
+		ValueUses:   buildValueUses(currentEvents, currentEvents),
 	}
+}
+
+// maxDigestValueUses caps the value-use rows in one digest.
+const maxDigestValueUses = 20
+
+// buildValueUses lists external_value_used events from window, newest first. UseNetworks counts the
+// distinct networks that used the same served value (same trap, kind, and reading network) in history.
+func buildValueUses(window, history []core.TrapTriggerEvent) []core.ValueUseStat {
+	type valueKey struct{ trap, kind, read string }
+	keyOf := func(ev core.TrapTriggerEvent) (valueKey, string, bool) {
+		if ev.Kind != core.TrapEventExternalValueUsed || ev.SelfTest || ev.Tier != core.TrapTierExternal {
+			return valueKey{}, "", false
+		}
+		key := valueKey{
+			trap: firstNonEmpty(ev.TrapID, ev.TokenID),
+			kind: strings.TrimSpace(ev.Headers[intelValueKind]),
+			read: strings.TrimSpace(ev.Headers[intelReadNetwork]),
+		}
+		return key, firstNonEmpty(ev.Headers[intelUseNetwork], SourceNetwork(ev.SourceIP)), true
+	}
+
+	networks := make(map[valueKey]map[string]bool)
+	for _, set := range [][]core.TrapTriggerEvent{history, window} {
+		for _, ev := range set {
+			key, use, ok := keyOf(ev)
+			if !ok || use == "" {
+				continue
+			}
+			if networks[key] == nil {
+				networks[key] = make(map[string]bool)
+			}
+			networks[key][use] = true
+		}
+	}
+
+	var out []core.ValueUseStat
+	for _, ev := range window {
+		key, use, ok := keyOf(ev)
+		if !ok {
+			continue
+		}
+		stat := core.ValueUseStat{
+			Host:        core.SanitizeUntrustedText(ev.Host, 64),
+			Route:       normalizeReconPath(ev.RoutePath),
+			ValueKind:   firstNonEmpty(core.SanitizeUntrustedText(key.kind, 32), "unknown"),
+			ReadNetwork: firstNonEmpty(key.read, "unknown"),
+			UseNetwork:  firstNonEmpty(use, "unknown"),
+			SameNetwork: key.read != "" && key.read == use,
+			UseNetworks: len(networks[key]),
+			UsedAt:      ev.TriggeredAt.UTC(),
+		}
+		if stat.UseNetworks == 0 {
+			stat.UseNetworks = 1
+		}
+		if readAt, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(ev.Headers[intelReadAt])); err == nil {
+			stat.ReadAt = readAt.UTC()
+		}
+		out = append(out, stat)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].UsedAt.Equal(out[j].UsedAt) {
+			return out[i].UsedAt.After(out[j].UsedAt)
+		}
+		return out[i].Route < out[j].Route
+	})
+	if len(out) > maxDigestValueUses {
+		out = out[:maxDigestValueUses]
+	}
+	return out
 }
 
 func isEligibleReconEvent(ev core.TrapTriggerEvent) bool {

@@ -20,7 +20,7 @@ import (
 const maxExternalViewResponseBytes = 2 << 20 // 2 MiB bound
 
 // DefaultExternalProbePorts are standard candidate ports checked when user-operated direct TCP probing is enabled without an explicit list.
-var DefaultExternalProbePorts = []int{22, 80, 443, 2375, 3000, 3306, 5432, 6379, 8000, 8080, 9000, 27017}
+var DefaultExternalProbePorts = []int{22, 80, 443, 1234, 2375, 3000, 3306, 4000, 5432, 6274, 6277, 6379, 8000, 8080, 9000, 11434, 27017}
 
 // ExternalViewCollector performs optional external reachability verification via Shodan InternetDB
 // and/or a user-operated External Probe. It is STRICTLY skipped when ExternalView is disabled (ExternalViewNone).

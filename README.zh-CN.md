@@ -19,7 +19,7 @@
 
 [English](README.md) | **简体中文**
 
-[30 秒上手](#30-秒体验-kyuu) · [v0.4 多智能体取证](#v04-零配置多智能体防御与加密取证) · [工具对比](#与常见开源安全工具对比) · [MCP 服务](#只读-mcp-服务器) · [英文完整文档](README.md)
+[30 秒上手](#30-秒体验-kyuu) · [v0.5 直接抵挡](#v05-自建-ai-基础设施防御与直接抵挡) · [v0.4 多智能体取证](#v04-零配置多智能体防御与加密取证) · [工具对比](#与常见开源安全工具对比) · [MCP 服务](#只读-mcp-服务器) · [英文完整文档](README.md)
 
 </div>
 
@@ -27,7 +27,7 @@
 
 **面向独立开发者、站长、Homelab 玩家与没有专职安全工程师的小团队：用极低运维成本，把攻击者的入侵成本抬高数个数量级。**
 
-KYUU 通过**只读 SSH 与只读 API** 审计自建 Linux 服务器、VPS、Docker 宿主机、Coolify / Dokploy / Portainer 面板、K3s / Kubernetes 集群、多云账号与身份提供商（IdP）。它能筛选真正公网可达的高危 N-day 漏洞、找出孤立 SSH 公钥与离职员工残留凭证、按 6 条零信任基线量化评分、生成 `ufw`/`nftables` 出站白名单草案、在薄弱路径旁布设两层金丝雀陷阱、用隔离式 AI Tarpit 消耗扫描器与自动化攻击代理的算力，并一键封装 **Ed25519 签名 + STIX 2.1 取证包**。
+KYUU 通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器、VPS、Docker 宿主机、Coolify / Dokploy / Portainer 面板、自建 AI 服务、K3s / Kubernetes 集群、多云账号、身份提供商（IdP）与 Active Directory。它能筛选真正公网可达的高危 N-day 漏洞、找出孤立 SSH 公钥与离职员工残留凭证、按 6 条零信任基线量化评分、生成 `ufw`/`nftables` 出站白名单草案、在薄弱路径旁布设两层金丝雀陷阱、用隔离式 AI Tarpit 消耗扫描器与自动化攻击代理的算力，并一键封装 **Ed25519 签名 + STIX 2.1 取证包**。通过单独的写入身份，它还能封锁暴露的 AI 服务端口、带外出站连接和使用内部诱饵的地址，并停用被植入后门的 Open WebUI 工具与 LiteLLM 密钥；每个动作都可以回滚。
 
 无需 Elasticsearch、无需 Kafka、无需 Neo4j、无需在目标机常驻 Agent。单二进制 + 内置 SQLite，常驻内存低于 150 MB。
 
@@ -53,7 +53,7 @@ KYUU 通过**只读 SSH 与只读 API** 审计自建 Linux 服务器、VPS、Doc
 
 ```sh
 # Linux (amd64) — 可按需替换为 linux_arm64、darwin_arm64 或 darwin_amd64
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.4.0/kyuu_v0.4.0_linux_amd64" -o kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.5.0/kyuu_v0.5.0_linux_amd64" -o kyuu
 chmod +x kyuu
 
 # 离线运行内置 3 节点靶场 + 模拟金丝雀入侵（无需连接真实服务器或 Docker）
@@ -81,6 +81,10 @@ export KYUU_PASSPHRASE="replace-with-strong-passphrase"
 
 ---
 
+## 基于安全事件数据与针对自建 AI 基础设施的攻击
+
+KYUU 的设计基于对 2024 年以来公开安全事件的分析，以及作者自有传感器收集到的、针对自建 AI 基础设施（LLM 网关、聊天界面、模型服务、MCP 工具链）的攻击，其中包括仍在研究中的类智能体来源。自动化扫描器几分钟内就能发现这些服务，泄露的凭据几秒内就会被尝试使用，而且尝试者往往和发现者不在同一个网络。KYUU 的每项能力针对这条链路中的一步，抬高攻击者的成本。实验性 Tarpit 面向自动化与类智能体客户端：用假后台、无限分页与 MFA 循环消耗它们，并对 LLM Token 设置每日硬上限。
+
 ## 为什么强调「成本不对称」
 
 自动化漏洞扫描器与 AI 渗透代理探测公网资产的边际成本已接近于零，而独立开发者与小团队既买不起商业漏洞管理平台，也没有精力维护多节点 ELK / Wazuh / SIEM 集群。
@@ -97,6 +101,7 @@ KYUU 借鉴密码学的核心思想（加密极廉价、暴力破解极昂贵）
 | **两层金丝雀诱饵** | 在薄弱路径旁放置假 `.env`、假运维文档与反代诱饵路由 | 攻击者进入后的每一次试探都可能瞬间触发高置信 `INTRUSION` 告警 |
 | **隔离式 AI Tarpit 蜜罐** | 单个 DMZ 隔离容器 + 硬性每日 LLM Token 上限 | 让自动化扫描器与 AI 代理困在假后台、无限分页与 MFA 死循环中 |
 | **多智能体加密取证（v0.4）** | 通过临时只读 SSH 运行 `kyuu defend` / `kyuu forensics` | 遏制前先将易失性证据封印为 Ed25519 + Merkle + STIX 2.1 取证包 |
+| **直接抵挡（v0.5）** | 在每台目标机上安装单独的 `kyuu-enforce` 写入身份 | 暴露的 AI 服务端口被收紧，带外出站被丢弃，使用内部诱饵的已验证地址被封锁 |
 
 ---
 
@@ -126,11 +131,41 @@ KYUU 并非要取代 CI 镜像扫描器或边缘拦截器，它可以与 **Crowd
 - **`commander`**：制定执行 DAG，并在发现活跃入侵指标时自动单调升级任务模式（`posture_defense` → `intrusion_hunt` → `emergency_ir`）。
 - **`surface`**：评估暴露面、公网可达 N-day（KEV/EPSS）、出站连接与 L2 拓扑。
 - **`identity`**：审计 SSH 密钥、影子账号、`NOPASSWD` sudo、`docker` 组提权与凭证横向影响面。
-- **`deception`**：按目标技术栈生成定制的一级内部金丝雀与二级 Tarpit 诱饵方案。
+- **`deception`**：按 `kyuu trap plan` 的规则放置一级内部金丝雀，并按目标技术栈生成二级 Tarpit 诱饵方案。
 - **`forensics`**：采集易失性取证快照（已删除/`memfd` 进程、Web 进程派生 Shell、`/etc/ld.so.preload` 劫持、异常持久化、容器层篡改），生成 UTC MITRE ATT&CK 时间线与 OASIS STIX 2.1 情报包，并封装 **Ed25519 + SHA-256 Merkle `.kyuu-evidence.tar.gz`** 证据袋。
 - **`response`**：严格遵守**「先封存证据、再执行遏制（Forensic-Freeze-Before-Contain）」**红线，所有动作写入防篡改 SHA-256 哈希链审计账本。
 
 详细设计文档见 [docs/MULTI_AGENT_DFIR.md](docs/MULTI_AGENT_DFIR.md)。
+
+---
+
+## v0.5 自建 AI 基础设施防御与直接抵挡
+
+- **直接抵挡**：`kyuu serve` 把发现与诱饵事件转成可回滚的封锁动作：收紧公网可达的自建 AI 服务端口、阻断连往带外回连服务的出站流量、封锁使用内部诱饵的已验证地址，并停用被植入后门的 Open WebUI 工具与 LiteLLM 密钥。主机防火墙动作经由运维在每台目标机上安装的 `kyuu-enforce` 写入身份执行；启用 Cloudflare WAF 后，诱饵来源地址也会在边缘被封锁；Open WebUI 与 LiteLLM 动作使用 `enforcement.ai_apps` 中的管理员密钥。确定性分类器逐条决定执行、等待审批或拒绝；防锁死保护不封锁 SSH 端口、KYUU 主机、目标地址与 `allow_cidrs`；防火墙规则默认 24 小时后过期；每个动作执行前先写入审计账本，某一步失败时回滚已执行的步骤。直接抵挡不会先封存证据，`--auto-contain` 会。
+- **自建 AI 服务**：`ZT-02` 覆盖暴露的 LLM 网关、聊天界面、模型服务与 MCP Inspector，并从容器环境读取 Open WebUI、LiteLLM 与 MCP Inspector 的部分设置（如 `ENABLE_SIGNUP`、`WEBUI_AUTH`、`DANGEROUSLY_OMIT_AUTH`）。
+- **凭证文件**：检查 Claude Code、Codex、MCP 客户端与云 CLI 的凭证文件，以及 LiteLLM 网关 `config.yaml` 中的明文或默认主密钥；键名、文件权限、属主、存在时长与指纹在主机上计算。较早上线的主机需要重新运行 `kyuu-target-init.sh` 安装新版采集脚本。
+- **漏洞情报**：`kyuu intel sync` 更新 CISA KEV、自建 AI 组件（LiteLLM、Open WebUI、vLLM、Ollama、MCP Inspector）的 OSV 公告与 EPSS 分数。自建 AI 服务的版本取自容器镜像标签；L0 侦察时取自 LiteLLM 的版本响应头，或在启用 `--enable-version-probe` 后请求其版本接口。
+- **带外出站**：在连接、DNS 与代理日志中识别 `webhook.site`、`*.trycloudflare.com`、`oast.fun` 等带外回连服务；除非显式豁免，生成的出站白名单不放行这些服务。
+- **诱饵与 Tarpit**：诱饵值可以是 LLM 网关主密钥、Postgres `DATABASE_URL` 或 SMTP 凭据；`kyuu trap listen` 应答 Postgres 与 SMTP 诱饵登录，不返回数据，也不转发邮件。Tarpit 能识别同一来源轮换爬虫 User-Agent、同一路径或诱饵令牌在 5 分钟内被 10 个以上网络重放，以及对 LLM 网关与模型服务 API 的探测。
+- **Windows 与 Active Directory**：只读审计 Windows Server 2019+ 与 Windows 10/11（OpenSSH + Windows PowerShell 5.1）；用普通域用户以只读 LDAP 审计 Active Directory，包括已禁用但仍在主机上持有 SSH 密钥的 AD 账号。
+- **运维**：`kyuu vault set|list|delete` 管理 `*_vault_ref` 引用的密钥；某个数据源采集失败时，`kyuu audit` 仍保存并推送其他来源的发现，最后以退出码 `1` 结束，`kyuu serve` 记录失败后继续运行；诱饵分布在多台主机时，诱饵包按主机分目录生成。
+
+在 KYUU 主机上生成写入密钥并存入 vault：
+
+```sh
+ssh-keygen -t ed25519 -f ~/.ssh/kyuu_enforce_ed25519 -N "" -C "kyuu-enforce"
+./kyuu vault set web_01_enforce_key < ~/.ssh/kyuu_enforce_ed25519
+```
+
+在每台目标机上带 `--enforce` 运行上线脚本，并在 `kyuu.yaml` 中为该目标设置 `enforce_key_vault_ref: web_01_enforce_key`：
+
+```sh
+sudo sh ./scripts/kyuu-target-init.sh \
+  --pubkey "$(cat ~/.ssh/kyuu_ro_ed25519.pub)" \
+  --enforce --enforce-pubkey "$(cat ~/.ssh/kyuu_enforce_ed25519.pub)"
+```
+
+动作的执行条件、`enforcement` 配置与 `kyuu enforce` 命令见英文 README 的 [Direct blocking (v0.5)](README.md#direct-blocking-v05)；Windows 上线步骤、配置项与完整命令见 [Production quick start & reference](README.md#production-quick-start--reference)。
 
 ---
 
@@ -163,7 +198,7 @@ claude mcp add kyuu -- kyuu mcp --config /home/ops/kyuu/kyuu.yaml --no-llm
 
 1. **零重型依赖（纯 SQLite）**：内嵌纯 Go SQLite（WAL 模式），拒绝 ELK / Kafka / Neo4j 运维负担。
 2. **确定性优先，LLM 可选（`--no-llm` 完全等价）**：漏洞匹配、可达性分级、零信任评分、取证规则与 Top 5 排序均由确定性代码完成。
-3. **默认只读，零写入凭证**：所有修复命令、防火墙规则与诱饵部署包均以人工可审计脚本形式输出并记录到 SHA-256 审计账本。
+3. **采集只读，写入走独立身份**：采集只用受限的只读凭据；写操作只经过运维在每台目标机上安装的 `kyuu-enforce` 身份、可选的 Cloudflare WAF token、`enforcement.ai_apps` 中的管理员密钥，以及在 KYUU 所在主机上可选启用的 `--auto-contain`。每次写入都可回滚，防火墙规则会过期，动作执行前先写入 SHA-256 哈希链审计账本；修复命令、出站白名单、账号锁定与诱饵部署包仍以人工审核的命令、diff 或脚本形式输出。
 4. **原始数据永不出本地**：外部 LLM 与 MCP 仅接收双层脱敏后的结构化事实；明文密钥永不入库、永不外传。
 5. **采集数据一律视为不可信输入**：对攻击者可控的 UA、日志与 HTTP 负载做截断、转义、防提示词注入隔离与严格 JSON Schema 校验。
 6. **寄生式工作流集成**：直接接入团队现有的聊天、值班、工单与 CI 工具，不强迫每天盯新控制台。

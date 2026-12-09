@@ -227,6 +227,14 @@ func buildContainerRuntimeFact(collector, targetID string, c ContainerRuntimeEnt
 	if c.NetworkMode != "" {
 		data["network_mode"] = c.NetworkMode
 	}
+	if c.AIConfig != nil {
+		cfg := make(map[string]any, len(c.AIConfig))
+		for k, v := range c.AIConfig {
+			cfg[k] = v
+		}
+		data["ai_config"] = cfg
+		data["ai_env_complete"] = c.AIEnvComplete
+	}
 	return stampFact(core.NewFact(collector, targetID, FactContainerRuntime, c.Name, data), collectedAt)
 }
 

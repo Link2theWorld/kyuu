@@ -298,7 +298,16 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !hasCursor && strings.TrimSpace(queryMap["cursor"]) != "" {
 		hasCursor = strings.HasPrefix(strings.TrimSpace(queryMap["cursor"]), CursorPrefix)
 	}
-	_, hasMFAChallenge := ParseMFAStep(extractChallengeID(queryMap, rawBody))
+	challengeID := extractChallengeID(queryMap, rawBody)
+	_, hasMFAChallenge := ParseMFAStep(challengeID)
+
+	// Minted cursors and MFA challenges are decoy tokens; the detector keys cross-source replay on their digest.
+	decoyToken := ""
+	if hasCursor {
+		decoyToken = strings.TrimSpace(queryMap["cursor"])
+	} else if hasMFAChallenge {
+		decoyToken = strings.TrimSpace(challengeID)
+	}
 
 	obs := ProbeObservation{
 		SourceIP:         sourceIP,
@@ -316,6 +325,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		FollowedCursor:   hasCursor,
 		FollowedMFAToken: hasMFAChallenge,
 		HasFuzzPayload:   containsFuzzMarkers(r.URL.RawQuery) || containsFuzzMarkers(rawBody),
+		DecoyToken:       decoyToken,
 	}
 
 	assessment := e.detector.Observe(obs)

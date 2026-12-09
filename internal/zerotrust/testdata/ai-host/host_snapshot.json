@@ -1,0 +1,69 @@
+{
+  "host_id": "gpu-01",
+  "hostname": "gpu-01",
+  "public_ip": "203.0.113.60",
+  "collected_at": "2026-12-09T08:00:00Z",
+  "os": {
+    "id": "ubuntu",
+    "version_id": "24.04",
+    "codename": "noble",
+    "ecosystem": "Ubuntu:24.04"
+  },
+  "users": [
+    {
+      "username": "root",
+      "uid": 0,
+      "gid": 0,
+      "home": "/root",
+      "shell": "/bin/bash",
+      "groups": [
+        "root"
+      ],
+      "interactive_shell": true
+    }
+  ],
+  "listening_sockets": [
+    {
+      "proto": "tcp",
+      "bind_address": "0.0.0.0",
+      "port": 3000,
+      "process": "docker-proxy",
+      "firewall_allowed": true
+    },
+    {
+      "proto": "tcp",
+      "bind_address": "0.0.0.0",
+      "port": 4000,
+      "process": "docker-proxy",
+      "firewall_allowed": true
+    },
+    {
+      "proto": "tcp",
+      "bind_address": "127.0.0.1",
+      "port": 6274,
+      "process": "docker-proxy",
+      "firewall_allowed": false
+    },
+    {
+      "proto": "tcp",
+      "bind_address": "10.0.0.5",
+      "port": 6277,
+      "process": "node",
+      "firewall_allowed": true
+    },
+    {
+      "proto": "tcp",
+      "bind_address": "0.0.0.0",
+      "port": 11434,
+      "process": "ollama",
+      "firewall_allowed": true
+    },
+    {
+      "proto": "tcp",
+      "bind_address": "127.0.0.1",
+      "port": 8000,
+      "process": "python3",
+      "firewall_allowed": false
+    }
+  ]
+}
