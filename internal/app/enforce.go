@@ -1,0 +1,484 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/cloudflare"
+	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/containment"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/egress"
+	"github.com/Link2theWorld/kyuu/internal/notifiers"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/target"
+	"github.com/Link2theWorld/kyuu/internal/tarpit"
+)
+
+// EnforcementAIAppDriverFactory builds the Open WebUI / LiteLLM driver for enforcement.ai_apps. backupDir
+// receives sealed Open WebUI backups. While it is nil, AI application actions are written as drafts.
+var EnforcementAIAppDriverFactory func(apps []core.EnforcementAIApp, vault *security.Vault, client *http.Client, backupDir string) (containment.AIAppDriver, error) = newAIAppsEnforcementDriver
+
+// EnforcementApproverID is the Cloudflare WAF approver under which enforcement applies edge rules.
+const EnforcementApproverID = "kyuu:enforcement"
+
+const (
+	enforcementActor        = "kyuu-enforcement"
+	maxEnforcementSweep     = time.Hour
+	minEnforcementSweep     = time.Minute
+	enforcementDraftDirName = "enforcement"
+)
+
+// enforcementOptions wires an enforcement runtime. Zero values build the production channels from config.
+type enforcementOptions struct {
+	Vault *security.Vault
+	// Ledger is reused when set, so one process appends through a single ledger handle.
+	Ledger *security.Ledger
+	// Notifiers receive pending and executed notices; nil builds them from notifiers.channels.
+	Notifiers []core.Notifier
+	NoNotify  bool
+	// ReadOnly skips channels that need secrets at construction (Cloudflare edge, AI apps).
+	ReadOnly bool
+	Host     containment.HostChannel
+	Edge     containment.EdgeMitigationDriver
+	AIApps   containment.AIAppDriver
+}
+
+// enforcementRuntime is the Enforcer plus the configuration used to derive candidates.
+type enforcementRuntime struct {
+	cfg        *core.Config
+	enforcer   *containment.Enforcer
+	store      *store.Store
+	oob        *oobDirectory
+	defaultTTL time.Duration
+	edge       bool
+	aiApps     bool
+}
+
+func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOptions) (*enforcementRuntime, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("app: nil config")
+	}
+	mode, err := containment.ParseEnforcementMode(cfg.Enforcement.Mode)
+	if err != nil {
+		return nil, err
+	}
+	defTTL, maxTTL, approvalTTL, err := cfg.Enforcement.EffectiveTTLs()
+	if err != nil {
+		return nil, err
+	}
+	rules, err := containment.CompileEnforcementRules(cfg.Enforcement.Rules)
+	if err != nil {
+		return nil, err
+	}
+	allow, err := cfg.Enforcement.ParsedAllowCIDRs()
+	if err != nil {
+		return nil, err
+	}
+	guard := containment.DefaultPolicy()
+	guard.MaxBlockTTL = maxTTL
+	guard.ProtectedCIDRs = append(guard.ProtectedCIDRs, allow...)
+
+	matcherOpts := egressRuleOptions(cfg, nil)
+	matcher, err := egress.NewOOBMatcher(matcherOpts.OOBServices, matcherOpts.OOBExempt)
+	if err != nil {
+		return nil, err
+	}
+
+	ledger := opts.Ledger
+	if ledger == nil {
+		if ledger, err = security.OpenLedger(cfg.Storage.LedgerPath); err != nil {
+			return nil, err
+		}
+	}
+	st, err := store.Open(cfg.Storage.DBPath)
+	if err != nil {
+		return nil, err
+	}
+	rt := &enforcementRuntime{
+		cfg:        cfg,
+		store:      st,
+		oob:        &oobDirectory{m: matcher},
+		defaultTTL: defTTL,
+		edge:       cfg.Cloudflare.WAF.Enabled,
+	}
+	fail := func(err error) (*enforcementRuntime, error) {
+		_ = st.Close()
+		return nil, err
+	}
+
+	host := opts.Host
+	if host == nil {
+		host = target.NewEnforceSSHChannel(cfg.Targets, opts.Vault)
+	}
+	edge := opts.Edge
+	if edge == nil && cfg.Cloudflare.WAF.Enabled && !opts.ReadOnly {
+		if edge, err = newEnforcementEdge(g, cfg, opts.Vault, ledger, guard); err != nil {
+			return fail(err)
+		}
+	}
+	aiApps := opts.AIApps
+	if aiApps == nil && len(cfg.Enforcement.AIApps) > 0 && EnforcementAIAppDriverFactory != nil && !opts.ReadOnly {
+		backupDir := filepath.Join(filepath.Dir(cfg.Storage.DBPath), enforcementDraftDirName, aiAppsBackupDirName)
+		if aiApps, err = EnforcementAIAppDriverFactory(cfg.Enforcement.AIApps, opts.Vault, g.HTTPClient, backupDir); err != nil {
+			return fail(err)
+		}
+	}
+	rt.aiApps = aiApps != nil || (len(cfg.Enforcement.AIApps) > 0 && EnforcementAIAppDriverFactory != nil)
+
+	var notify func(context.Context, core.EnforcementNotice)
+	if !opts.NoNotify {
+		disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: opts.Notifiers}
+		if opts.Notifiers == nil {
+			if built, derr := notifiers.NewDispatcher(cfg.Notifiers, envFallbackSecretGetter{vault: opts.Vault}, g.HTTPClient); derr == nil {
+				disp = built
+			}
+		}
+		if len(disp.Notifiers) > 0 {
+			notify = func(ctx context.Context, n core.EnforcementNotice) {
+				_ = disp.Dispatch(ctx, core.NotificationEvent{
+					Kind:          core.NotifyEnforcement,
+					MinimalDetail: cfg.Notifiers.MinimalDetail,
+					Enforcement:   &n,
+				})
+			}
+		}
+	}
+
+	targetIDs := make([]string, 0, len(cfg.Targets))
+	for _, t := range cfg.Targets {
+		targetIDs = append(targetIDs, t.ID)
+	}
+	crawlers := loadEnforcementCrawlerRanges()
+	enf, err := containment.NewEnforcer(containment.EnforcerConfig{
+		Mode: mode,
+		Classifier: containment.ClassifierConfig{
+			Rules:       rules,
+			Guard:       guard,
+			TargetAddrs: enforcementTargetAddrs(cfg.Targets),
+			SSHPorts:    enforcementSSHPorts(cfg.Targets),
+			Shared: func(p netip.Prefix) (string, bool) {
+				if name, ok := crawlers.Overlapping(p); ok {
+					return "crawler " + name, true
+				}
+				return "", false
+			},
+		},
+		AllowCIDRs:  append([]string(nil), cfg.Enforcement.AllowCIDRs...),
+		DefaultTTL:  defTTL,
+		MaxTTL:      maxTTL,
+		ApprovalTTL: approvalTTL,
+		Store:       st,
+		Ledger:      ledger,
+		Host:        host,
+		Edge:        edge,
+		AIApps:      aiApps,
+		OffTargets:  targetIDs,
+		DraftDir:    filepath.Join(filepath.Dir(cfg.Storage.DBPath), enforcementDraftDirName),
+		Actor:       enforcementActor,
+		Clock:       g.nowUTC,
+		Notify:      notify,
+	})
+	if err != nil {
+		return fail(err)
+	}
+	rt.enforcer = enf
+	return rt, nil
+}
+
+// enforcementNeedsVault reports whether enforcement reads secrets: write identity keys or AI app admin keys.
+func enforcementNeedsVault(cfg *core.Config) bool {
+	for _, t := range cfg.Targets {
+		if strings.TrimSpace(t.EnforceKeyVaultRef) != "" {
+			return true
+		}
+	}
+	for _, a := range cfg.Enforcement.AIApps {
+		if strings.TrimSpace(a.APIKeyVaultRef) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// Close releases the runtime's store connection.
+func (r *enforcementRuntime) Close() error {
+	if r == nil || r.store == nil {
+		return nil
+	}
+	return r.store.Close()
+}
+
+// candidateContext reads the configuration and active decoy callbacks used to derive candidates.
+func (r *enforcementRuntime) candidateContext(ctx context.Context) containment.CandidateContext {
+	opts := egressRuleOptions(r.cfg, nil)
+	approved := append([]string(nil), opts.ApprovedEndpoints...)
+	// Decoys report to these hosts; blocking them on a target would silence its decoys.
+	approved = append(approved, r.cfg.Serve.CanaryCallbackURL, r.cfg.Traps.ProtocolListener.PublicHost)
+	if traps, err := r.store.ListTraps(ctx, "", true); err == nil {
+		for _, t := range traps {
+			approved = append(approved, t.CallbackURL)
+		}
+	}
+	return containment.CandidateContext{
+		OOB:               r.oob,
+		OOBExempt:         append([]string(nil), opts.OOBExempt...),
+		ApprovedEndpoints: approved,
+		AIApps:            append([]core.EnforcementAIApp(nil), r.cfg.Enforcement.AIApps...),
+		EdgeEnabled:       r.edge,
+		NoHostFirewall:    r.windowsTargets(ctx),
+	}
+}
+
+// windowsTargets lists the targets configured as Windows or collected as Windows. kyuu-enforce changes
+// iptables only, so these targets get no host-level actions.
+func (r *enforcementRuntime) windowsTargets(ctx context.Context) map[string]bool {
+	out := make(map[string]bool)
+	for _, t := range r.cfg.Targets {
+		if p, err := core.NormalizePlatform(t.Platform); err == nil && p == core.PlatformWindows {
+			out[t.ID] = true
+		}
+	}
+	if facts, err := r.store.ListFacts(ctx, "", collectors.FactHostMeta); err == nil {
+		for _, f := range facts {
+			if p, _ := f.Data["platform"].(string); p == core.PlatformWindows {
+				out[f.TargetID] = true
+			}
+		}
+	}
+	return out
+}
+
+// processFindings classifies the candidates derived from findings and executes, queues or drafts them.
+func (r *enforcementRuntime) processFindings(ctx context.Context, findings []core.Finding) (containment.EnforcementReport, error) {
+	return r.enforcer.Process(ctx, containment.CandidatesFromFindings(findings, r.candidateContext(ctx)))
+}
+
+// processIntrusion handles one decoy event.
+func (r *enforcementRuntime) processIntrusion(ctx context.Context, alert core.IntrusionAlert) (containment.EnforcementReport, error) {
+	c, ok := containment.CandidateFromIntrusion(alert, r.candidateContext(ctx))
+	if !ok {
+		return containment.EnforcementReport{}, nil
+	}
+	return r.enforcer.Process(ctx, []containment.Candidate{c})
+}
+
+// sweep expires due actions, then processes the active findings of the latest audit. Port and egress
+// actions whose finding is still active are renewed; the others lapse at their expiry.
+func (r *enforcementRuntime) sweep(ctx context.Context) (containment.EnforcementReport, error) {
+	expired, err := r.enforcer.ExpireDue(ctx)
+	if err != nil {
+		return expired, err
+	}
+	findings, err := r.store.ListFindings(ctx, store.FindingFilter{ActiveOnly: true})
+	if err != nil {
+		return expired, err
+	}
+	rep, err := r.processFindings(ctx, findings)
+	rep.Outcomes = append(expired.Outcomes, rep.Outcomes...)
+	rep.Errors = append(expired.Errors, rep.Errors...)
+	return rep, err
+}
+
+// sweepInterval is how often serve renews and expires actions: a quarter of default_ttl, 1m to 1h.
+func (r *enforcementRuntime) sweepInterval() time.Duration {
+	d := r.defaultTTL / 4
+	if d > maxEnforcementSweep {
+		d = maxEnforcementSweep
+	}
+	if d < minEnforcementSweep {
+		d = minEnforcementSweep
+	}
+	return d
+}
+
+// oobDirectory adapts egress.OOBMatcher to containment.OOBDirectory.
+type oobDirectory struct {
+	m *egress.OOBMatcher
+}
+
+func (d *oobDirectory) LookupHost(host string) (containment.OOBServiceInfo, bool) {
+	svc, ok := d.m.Lookup(host)
+	if !ok {
+		return containment.OOBServiceInfo{}, false
+	}
+	return d.Service(svc.Name)
+}
+
+func (d *oobDirectory) Service(name string) (containment.OOBServiceInfo, bool) {
+	name = strings.TrimSpace(name)
+	for _, svc := range d.m.Services() {
+		if strings.EqualFold(svc.Name, name) {
+			return containment.OOBServiceInfo{Name: svc.Name, Domains: append([]string(nil), svc.Domains...)}, true
+		}
+	}
+	return containment.OOBServiceInfo{}, false
+}
+
+func enforcementTargetAddrs(targets []core.TargetConfig) []netip.Addr {
+	var out []netip.Addr
+	for _, t := range targets {
+		for _, raw := range []string{t.Host, t.PublicIP} {
+			if a, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(raw), "[]")); err == nil {
+				out = append(out, a.Unmap())
+			}
+		}
+	}
+	return out
+}
+
+func enforcementSSHPorts(targets []core.TargetConfig) map[string]int {
+	out := make(map[string]int, len(targets))
+	for _, t := range targets {
+		port := t.SSHPort
+		if port <= 0 {
+			port = 22
+		}
+		out[t.ID] = port
+	}
+	return out
+}
+
+func loadEnforcementCrawlerRanges() *tarpit.CrawlerRanges {
+	path := strings.TrimSpace(os.Getenv(tarpit.EnvTarpitCrawlerRanges))
+	if path == "" {
+		return nil
+	}
+	r, err := tarpit.LoadCrawlerRanges(path)
+	if err != nil {
+		return nil
+	}
+	return r
+}
+
+// newEnforcementEdge builds the Cloudflare edge leg. Its gate accepts the enforcement approver in addition to
+// cloudflare.waf.allowed_approvers, and applied rules are persisted so `kyuu serve` also expires them.
+func newEnforcementEdge(g GlobalOptions, cfg *core.Config, vault *security.Vault, ledger *security.Ledger, guard containment.Policy) (containment.EdgeMitigationDriver, error) {
+	gcfg := *cfg
+	gcfg.Cloudflare.WAF.AllowedApprovers = append(append([]string(nil), cfg.Cloudflare.WAF.AllowedApprovers...), EnforcementApproverID)
+	gate, err := newWAFGate(g, &gcfg, vault, ledger)
+	if err != nil {
+		return nil, err
+	}
+	return &enforcementEdge{
+		CloudflareEdgeAdapter: &containment.CloudflareEdgeAdapter{
+			Policy:         guard,
+			Gate:           gate,
+			PolicyApprover: EnforcementApproverID,
+			OnApplied: func(rule cloudflare.WAFAppliedRule) {
+				_ = appendWAFRuleRecord(cfg, rule)
+			},
+		},
+		cfg: cfg,
+	}, nil
+}
+
+// enforcementEdge removes a revoked rule from the persisted WAF rule records.
+type enforcementEdge struct {
+	*containment.CloudflareEdgeAdapter
+	cfg *core.Config
+}
+
+func (e *enforcementEdge) RevokeIP(ctx context.Context, spec containment.BlockIPSpec, receipt containment.DriverReceipt) error {
+	if err := e.CloudflareEdgeAdapter.RevokeIP(ctx, spec, receipt); err != nil {
+		return err
+	}
+	if id := receipt.Metadata["rule_id"]; id != "" {
+		_ = removeWAFRuleRecord(e.cfg, id)
+	}
+	return nil
+}
+
+func removeWAFRuleRecord(cfg *core.Config, ruleID string) error {
+	rules, err := loadWAFRuleRecords(cfg)
+	if err != nil || len(rules) == 0 {
+		return err
+	}
+	kept := rules[:0]
+	for _, r := range rules {
+		if r.RuleID != ruleID {
+			kept = append(kept, r)
+		}
+	}
+	if len(kept) == len(rules) {
+		return nil
+	}
+	return saveWAFRuleRecords(cfg, kept)
+}
+
+// renderEnforcementOutcome is the one-line serve log for an outcome.
+func renderEnforcementOutcome(o containment.EnforcementOutcome) string {
+	r := o.Record
+	where := firstNonEmpty(r.TargetID, "edge")
+	switch o.Event {
+	case containment.EventQueued:
+		return fmt.Sprintf(" KYUU enforce · approval needed · %s %s · %s · %s · kyuu enforce approve %s", r.Kind, r.Subject, where, r.Reason, r.ID)
+	case containment.EventFailed:
+		return fmt.Sprintf(" KYUU enforce · failed · %s %s · %s · %s", r.Kind, r.Subject, where, r.ID)
+	default:
+		return fmt.Sprintf(" KYUU enforce · %s · %s %s · %s · %s", strings.ReplaceAll(o.Event, "_", " "), r.Kind, r.Subject, where, r.ID)
+	}
+}
+
+// enforceForensicFindings runs enforcement on the findings of one capture when enforcement is configured.
+// A capture whose target matches one configured target by ID or address is attributed to that target.
+func enforceForensicFindings(ctx context.Context, g GlobalOptions, cfg *core.Config, vault *security.Vault, ledger *security.Ledger, snapTarget, host string, findings []core.Finding) *containment.EnforcementReport {
+	if cfg == nil || !cfg.EnforcementEnabled() || len(findings) == 0 {
+		return nil
+	}
+	rt, err := newEnforcementRuntime(g, cfg, enforcementOptions{Vault: vault, Ledger: ledger})
+	if err != nil {
+		return &containment.EnforcementReport{Errors: []string{err.Error()}}
+	}
+	defer rt.Close()
+	rep, err := rt.processFindings(ctx, attributeForensicFindings(cfg.Targets, snapTarget, host, findings))
+	if err != nil {
+		rep.Errors = append(rep.Errors, err.Error())
+	}
+	return &rep
+}
+
+func attributeForensicFindings(targets []core.TargetConfig, snapTarget, host string, findings []core.Finding) []core.Finding {
+	id := configuredTargetFor(targets, snapTarget, host)
+	if id == "" || id == snapTarget {
+		return findings
+	}
+	out := append([]core.Finding(nil), findings...)
+	prefix := snapTarget + ":ai:"
+	for i := range out {
+		if strings.HasPrefix(out[i].Asset.ID, prefix) {
+			out[i].Asset.ID = id + ":ai:" + strings.TrimPrefix(out[i].Asset.ID, prefix)
+		}
+	}
+	return out
+}
+
+// configuredTargetFor returns the configured target with this ID, or the only one whose host or public_ip is host.
+func configuredTargetFor(targets []core.TargetConfig, id, host string) string {
+	for _, t := range targets {
+		if t.ID == id {
+			return t.ID
+		}
+	}
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return ""
+	}
+	match := ""
+	for _, t := range targets {
+		if strings.EqualFold(strings.TrimSpace(t.Host), host) || strings.EqualFold(strings.TrimSpace(t.PublicIP), host) {
+			if match != "" && match != t.ID {
+				return ""
+			}
+			match = t.ID
+		}
+	}
+	return match
+}

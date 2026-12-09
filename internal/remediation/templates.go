@@ -3,6 +3,7 @@ package remediation
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -43,6 +44,20 @@ func (t dynamicTemplate) Render(finding core.Finding, params map[string]string) 
 		sanitized[k] = sanitizeParam(v)
 	}
 	return t.render(finding, sanitized)
+}
+
+// Windows parameters must be safe inside single-quoted PowerShell strings; a command whose parameter
+// does not match is left out and the notes still apply.
+var (
+	winPathParam = regexp.MustCompile(`^[A-Za-z]:\\[A-Za-z0-9 _.()\\-]{1,240}$`)
+	winNameParam = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$`)
+)
+
+// windowsTokenCommand prints a random 32-byte hex token in Windows PowerShell 5.1.
+const windowsTokenCommand = `$b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); -join ($b | ForEach-Object { $_.ToString('x2') })`
+
+func isWindowsParams(params map[string]string) bool {
+	return strings.EqualFold(strings.TrimSpace(params["platform"]), core.PlatformWindows)
 }
 
 func sanitizeParam(val string) string {
@@ -192,6 +207,25 @@ func BuiltinTemplates() []core.RemediationTemplate {
 					"path": path,
 					"keys": keys,
 				}
+				if isWindowsParams(params) {
+					copied["platform"] = core.PlatformWindows
+					winPath := strings.ReplaceAll(path, "/", `\`)
+					var cmds []string
+					if winPathParam.MatchString(winPath) {
+						grants := "'*S-1-5-18:(F)' '*S-1-5-32-544:(F)'"
+						if user := strings.TrimSpace(params["home_user"]); winNameParam.MatchString(user) {
+							grants = "'" + user + ":(R,W)' " + grants
+						}
+						cmds = append(cmds, fmt.Sprintf("icacls '%s' /inheritance:r /grant:r %s", winPath, grants))
+					}
+					cmds = append(cmds, windowsTokenCommand)
+					return core.RemediationPlan{
+						TemplateID: TemplateZT01EnvTokenRotate,
+						Params:     copied,
+						Commands:   cmds,
+						Notes:      fmt.Sprintf("Rotate static tokens (%s) in %s, enforce finite token lifetime, and limit the file to its owner, SYSTEM, and Administrators.", keys, winPath),
+					}, nil
+				}
 				return core.RemediationPlan{
 					TemplateID: TemplateZT01EnvTokenRotate,
 					Params:     copied,
@@ -208,15 +242,28 @@ func BuiltinTemplates() []core.RemediationTemplate {
 			render: func(finding core.Finding, params map[string]string) (core.RemediationPlan, error) {
 				username := paramOrDefault(params, "username", "user")
 				authKeysPath := paramOrDefault(params, "authorized_keys_path", fmt.Sprintf("/home/%s/.ssh/authorized_keys", username))
-				matchToken := paramOrDefault(params, "match_token", paramOrDefault(params, "comment", "orphan-key"))
+				fps := sshFingerprintList(params["key_fingerprints"])
 				copied := map[string]string{
 					"username":             username,
 					"authorized_keys_path": authKeysPath,
-					"match_token":          matchToken,
+					"key_fingerprints":     strings.Join(fps, ","),
 				}
-				cmds := []string{
-					fmt.Sprintf("sudo cp %s %s.bak", authKeysPath, authKeysPath),
-					fmt.Sprintf("sudo sed -i '/%s/d' %s", escapeSedPattern(matchToken), authKeysPath),
+				// Keys are removed by fingerprint only: comments are free text an attacker controls.
+				notes := fmt.Sprintf("Remove unregistered SSH key from %s and review %s account privilege.", authKeysPath, username)
+				var cmds []string
+				if len(fps) == 0 {
+					cmds = []string{"sudo ssh-keygen -lf " + shellQuote(authKeysPath)}
+					notes = fmt.Sprintf("Key fingerprint unknown: compare the keys listed for %s and remove the unregistered entry by hand.", authKeysPath)
+				} else {
+					quotedFPs := make([]string, 0, len(fps))
+					for _, fp := range fps {
+						quotedFPs = append(quotedFPs, shellQuote(fp))
+					}
+					cmds = []string{
+						fmt.Sprintf("sudo cp -p %s %s", shellQuote(authKeysPath), shellQuote(authKeysPath+".bak")),
+						removeKeysByFingerprintScript + " _ " + shellQuote(authKeysPath) + " " + strings.Join(quotedFPs, " "),
+						"sudo ssh-keygen -lf " + shellQuote(authKeysPath),
+					}
 				}
 				if finding.RuleID == "identity.orphan_ssh_key_privileged" || params["remove_docker_group"] == "true" {
 					if hasGroupInEvidence(finding.Evidence, "docker") || params["remove_docker_group"] == "true" {
@@ -227,7 +274,7 @@ func BuiltinTemplates() []core.RemediationTemplate {
 					TemplateID: TemplateID01RemoveOrphanSSHKey,
 					Params:     copied,
 					Commands:   cmds,
-					Notes:      fmt.Sprintf("Remove unregistered SSH key from %s and review %s account privilege.", authKeysPath, username),
+					Notes:      notes,
 				}, nil
 			},
 		},
@@ -268,6 +315,19 @@ func BuiltinTemplates() []core.RemediationTemplate {
 				username := paramOrDefault(params, "username", "user")
 				copied := map[string]string{
 					"username": username,
+				}
+				if isWindowsParams(params) {
+					copied["platform"] = core.PlatformWindows
+					var cmds []string
+					if winNameParam.MatchString(username) {
+						cmds = append(cmds, fmt.Sprintf("Disable-LocalUser -Name '%s'", username))
+					}
+					return core.RemediationPlan{
+						TemplateID: TemplateID03DisableLegacyAccount,
+						Params:     copied,
+						Commands:   cmds,
+						Notes:      fmt.Sprintf("Disable the local account %s.", username),
+					}, nil
 				}
 				return core.RemediationPlan{
 					TemplateID: TemplateID03DisableLegacyAccount,
@@ -383,6 +443,36 @@ func BuiltinTemplates() []core.RemediationTemplate {
 			},
 		},
 	}
+}
+
+// removeKeysByFingerprintScript rewrites an authorized_keys file in place (keeping owner and mode),
+// dropping only lines whose ssh-keygen SHA-256 fingerprint equals one of the trailing arguments.
+const removeKeysByFingerprintScript = `sudo sh -c 'f=$1; shift; t=$(mktemp) || exit 1; ` +
+	`while IFS= read -r l || [ -n "$l" ]; do ` +
+	`k=$(printf "%s\n" "$l" | ssh-keygen -lf /dev/stdin 2>/dev/null | cut -d" " -f2); ` +
+	`for x in "$@"; do [ -n "$k" ] && [ "$k" = "$x" ] && continue 2; done; ` +
+	`printf "%s\n" "$l"; done < "$f" > "$t" && cat "$t" > "$f"; rm -f "$t"'`
+
+var sshSHA256Fingerprint = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}=?$`)
+
+// sshFingerprintList keeps well-formed, de-duplicated OpenSSH SHA-256 fingerprints from a comma-separated list.
+func sshFingerprintList(raw string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		fp := strings.TrimSpace(part)
+		if !sshSHA256Fingerprint.MatchString(fp) || seen[fp] {
+			continue
+		}
+		seen[fp] = true
+		out = append(out, fp)
+	}
+	return out
+}
+
+// shellQuote wraps s in single quotes for POSIX shells.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func escapeSedPattern(s string) string {
@@ -501,12 +591,8 @@ func DefaultParamsForFinding(f core.Finding) map[string]string {
 	if params["authorized_keys_path"] == "" && strings.Contains(f.Asset.Location, "authorized_keys") {
 		setIfEmpty("authorized_keys_path", f.Asset.Location)
 	}
-	comment := stringFromEvidence(f.Evidence, "comment")
-	setIfEmpty("comment", comment)
-	setIfEmpty("match_token", comment)
-	if params["match_token"] == "" {
-		setIfEmpty("match_token", stringFromEvidence(f.Evidence, "key_fingerprint"))
-	}
+	setIfEmpty("comment", stringFromEvidence(f.Evidence, "comment"))
+	setIfEmpty("key_fingerprints", strings.Join(keyFingerprintsFromEvidence(f.Evidence), ","))
 
 	setIfEmpty("sudoers_file", stringFromEvidence(f.Evidence, "sudoers_file"))
 	if params["sudoers_file"] == "" && strings.HasPrefix(f.Asset.Location, "/etc/sudoers") {
@@ -539,6 +625,9 @@ func DefaultParamsForFinding(f core.Finding) map[string]string {
 		}
 		setIfEmpty("path", loc)
 	}
+
+	setIfEmpty("platform", stringFromEvidence(f.Evidence, "platform"))
+	setIfEmpty("home_user", stringFromEvidence(f.Evidence, "home_user"))
 
 	setIfEmpty("manifest_path", stringFromEvidence(f.Evidence, "manifest_path"))
 	if params["manifest_path"] == "" {
@@ -782,4 +871,25 @@ func AttachRemediations(reg *core.Registry, findings []core.Finding) []core.Find
 		}
 	}
 	return findings
+}
+
+// keyFingerprintsFromEvidence returns every orphan key fingerprint recorded on a finding.
+func keyFingerprintsFromEvidence(ev map[string]any) []string {
+	var out []string
+	switch v := ev["all_key_fingerprints"].(type) {
+	case []string:
+		out = append(out, v...)
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+	}
+	if len(out) == 0 {
+		if fp := stringFromEvidence(ev, "key_fingerprint"); fp != "" {
+			out = append(out, fp)
+		}
+	}
+	return out
 }

@@ -150,10 +150,11 @@ type Blackboard struct {
 	forensicBundle    *ForensicBundleSummary
 	forensicNarrative string
 
-	decoyProposals []DecoyProposal
-	decoyIndex     map[string]int
-	trapBundle     *core.TrapBundle
-	tarpitLures    []TarpitLureRecommendation
+	decoyProposals  []DecoyProposal
+	decoyIndex      map[string]int
+	trapBundle      *core.TrapBundle
+	trapBundleError string
+	tarpitLures     []TarpitLureRecommendation
 
 	hardening   HardeningPlan
 	containment *ContainmentSummary
@@ -1022,11 +1023,31 @@ func (b *Blackboard) SetDeceptionPlan(bundle *core.TrapBundle, lures []TarpitLur
 		if len(bundle.Files) > 0 {
 			cp.Files = append([]core.TrapBundleFile(nil), bundle.Files...)
 		}
+		if len(bundle.Hosts) > 0 {
+			cp.Hosts = cloneTrapBundleHosts(bundle.Hosts)
+		}
 		b.trapBundle = &cp
+		b.trapBundleError = ""
 	}
 	if len(lures) > 0 {
 		b.tarpitLures = append([]TarpitLureRecommendation(nil), lures...)
 	}
+}
+
+// SetTrapBundleError records why no TrapBundle was planned. It is kept only while no TrapBundle is recorded.
+func (b *Blackboard) SetTrapBundleError(msg string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.trapBundle == nil {
+		b.trapBundleError = msg
+	}
+}
+
+// TrapBundleError returns why no TrapBundle was planned, or "".
+func (b *Blackboard) TrapBundleError() string {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.trapBundleError
 }
 
 // TrapBundle returns a copy of the planned core.TrapBundle if generated.
@@ -1043,7 +1064,20 @@ func (b *Blackboard) TrapBundle() *core.TrapBundle {
 	if len(b.trapBundle.Files) > 0 {
 		cp.Files = append([]core.TrapBundleFile(nil), b.trapBundle.Files...)
 	}
+	if len(b.trapBundle.Hosts) > 0 {
+		cp.Hosts = cloneTrapBundleHosts(b.trapBundle.Hosts)
+	}
 	return &cp
+}
+
+func cloneTrapBundleHosts(hosts []core.TrapBundleHost) []core.TrapBundleHost {
+	out := make([]core.TrapBundleHost, len(hosts))
+	for i, h := range hosts {
+		h.TrapIDs = append([]string(nil), h.TrapIDs...)
+		h.Files = append([]core.TrapBundleFile(nil), h.Files...)
+		out[i] = h
+	}
+	return out
 }
 
 // TarpitLures returns a copy of recommended passive tarpit lures.

@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -202,8 +204,9 @@ func parseCommandOptionString(opts string) string {
 	return sub
 }
 
-// GitHubKeysCollector fetches https://github.com/<user>.keys for configured GitHub users
-// with injectable http.RoundTripper and graceful offline fallback to local TrustConfig keys/fingerprints.
+// GitHubKeysCollector fetches https://github.com/<user>.keys for configured GitHub users with an
+// injectable http.RoundTripper, and adds the local TrustConfig keys and fingerprints. Offline skips
+// the fetch.
 type GitHubKeysCollector struct {
 	BaseURL   string
 	Transport http.RoundTripper
@@ -224,8 +227,9 @@ func NewGitHubKeysCollector(trust core.TrustConfig, transport http.RoundTripper)
 
 func (c *GitHubKeysCollector) ID() string { return CollectorIDGitHubKeys }
 
-// Collect fetches registered GitHub user public keys (falling back gracefully when offline)
-// and merges explicit TrustedSSHPublicKeys and TrustedSSHKeyFingerprints into trust.github_key facts.
+// Collect fetches registered GitHub user public keys and merges explicit TrustedSSHPublicKeys and
+// TrustedSSHKeyFingerprints into trust.github_key facts. Unless Offline is set, a fetch that fails
+// for any user returns an error naming each such user and the reason.
 func (c *GitHubKeysCollector) Collect(ctx context.Context, target core.TargetConfig) ([]core.Fact, error) {
 	targetID := strings.TrimSpace(target.ID)
 	if targetID == "" {
@@ -277,27 +281,15 @@ func (c *GitHubKeysCollector) Collect(ctx context.Context, target core.TargetCon
 			Transport: c.Transport,
 			Timeout:   timeout,
 		}
+		var failed []string
 		for _, rawUser := range c.Trust.GitHubUsers {
 			user := sanitizeGitHubUsername(rawUser)
 			if user == "" {
 				continue
 			}
-			reqURL := fmt.Sprintf("%s/%s.keys", baseURL, user)
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+			body, err := fetchGitHubKeys(ctx, client, baseURL+"/"+user+".keys")
 			if err != nil {
-				continue
-			}
-			req.Header.Set("Accept", "text/plain")
-			req.Header.Set("User-Agent", "kyuu-readonly-collector/0.1")
-
-			resp, err := client.Do(req)
-			if err != nil {
-				// Graceful offline fallback.
-				continue
-			}
-			body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-			_ = resp.Body.Close()
-			if readErr != nil || resp.StatusCode != http.StatusOK {
+				failed = append(failed, user+": "+err.Error())
 				continue
 			}
 
@@ -313,6 +305,9 @@ func (c *GitHubKeysCollector) Collect(ctx context.Context, target core.TargetCon
 				}
 				addFact(user, parsed.KeyType, line, parsed.Fingerprint)
 			}
+		}
+		if len(failed) > 0 {
+			return nil, fmt.Errorf("identity: github keys: %s", strings.Join(failed, "; "))
 		}
 	}
 
@@ -367,6 +362,34 @@ func (c *GitHubKeysCollector) Collect(ctx context.Context, target core.TargetCon
 	}
 
 	return facts, nil
+}
+
+// fetchGitHubKeys returns the body of one <user>.keys response. Errors leave out the request URL.
+func fetchGitHubKeys(ctx context.Context, client *http.Client, reqURL string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return nil, errors.New("invalid request URL")
+	}
+	req.Header.Set("Accept", "text/plain")
+	req.Header.Set("User-Agent", "kyuu-readonly-collector/0.1")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return nil, errors.New(core.SourceErrorText(err.Error()))
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, errors.New("read body: " + core.SourceErrorText(err.Error()))
+	}
+	return body, nil
 }
 
 func sanitizeGitHubUsername(raw string) string {

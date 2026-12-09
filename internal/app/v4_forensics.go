@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/forensics"
 	"github.com/Link2theWorld/kyuu/internal/remediation"
@@ -30,6 +31,7 @@ type ForensicsCaptureOptions struct {
 	KnownHostsPath     string
 	DockerProxyURL     string
 	StateDir           string
+	AIExportPath       string // optional operator-provided read-only export of DB-backed AI service state
 	JSON               bool
 	Quiet              bool
 	ExplicitConfig     bool
@@ -41,24 +43,25 @@ type ForensicsCaptureOptions struct {
 
 // ForensicsCaptureResult reports the sealed cryptographic evidence bundle, DFIR findings, timeline, and STIX 2.1 export.
 type ForensicsCaptureResult struct {
-	BundleID          string                    `json:"bundle_id"`
-	TargetID          string                    `json:"target_id"`
-	BundlePath        string                    `json:"bundle_path"`
-	Encrypted         bool                      `json:"encrypted"`
-	MerkleRoot        string                    `json:"merkle_root"`
-	ManifestSHA256    string                    `json:"manifest_sha256"`
-	SignatureHex      string                    `json:"signature_hex"`
-	Ed25519PubKeyFP   string                    `json:"ed25519_pubkey_fp"`
-	Ed25519PubKeyHex  string                    `json:"ed25519_pubkey_hex"`
-	STIXOutPath       string                    `json:"stix_out_path,omitempty"`
-	StateDir          string                    `json:"state_dir"`
-	LedgerPath        string                    `json:"ledger_path"`
-	LedgerAnchored    bool                      `json:"ledger_anchored"`
-	LedgerSeq         uint64                    `json:"ledger_seq,omitempty"`
-	LedgerEntryHash   string                    `json:"ledger_entry_hash,omitempty"`
-	MITRETechniques   []string                  `json:"mitre_techniques,omitempty"`
-	Findings          []core.Finding            `json:"findings,omitempty"`
-	Timeline          []forensics.TimelineEvent `json:"timeline,omitempty"`
+	BundleID         string                         `json:"bundle_id"`
+	TargetID         string                         `json:"target_id"`
+	BundlePath       string                         `json:"bundle_path"`
+	Encrypted        bool                           `json:"encrypted"`
+	MerkleRoot       string                         `json:"merkle_root"`
+	ManifestSHA256   string                         `json:"manifest_sha256"`
+	SignatureHex     string                         `json:"signature_hex"`
+	Ed25519PubKeyFP  string                         `json:"ed25519_pubkey_fp"`
+	Ed25519PubKeyHex string                         `json:"ed25519_pubkey_hex"`
+	STIXOutPath      string                         `json:"stix_out_path,omitempty"`
+	StateDir         string                         `json:"state_dir"`
+	LedgerPath       string                         `json:"ledger_path"`
+	LedgerAnchored   bool                           `json:"ledger_anchored"`
+	LedgerSeq        uint64                         `json:"ledger_seq,omitempty"`
+	LedgerEntryHash  string                         `json:"ledger_entry_hash,omitempty"`
+	MITRETechniques  []string                       `json:"mitre_techniques,omitempty"`
+	Findings         []core.Finding                 `json:"findings,omitempty"`
+	Timeline         []forensics.TimelineEvent      `json:"timeline,omitempty"`
+	Enforcement      *containment.EnforcementReport `json:"enforcement,omitempty"`
 }
 
 // ForensicsVerifyOptions configures `kyuu forensics verify <bundle-path>`.
@@ -72,7 +75,7 @@ type ForensicsVerifyOptions struct {
 	ExplicitConfig bool
 }
 
-// RunForensicsCapture acquires a read-only DFIR snapshot, evaluates all 6 DFIR rules, builds a UTC MITRE ATT&CK
+// RunForensicsCapture acquires a read-only DFIR snapshot, evaluates the DFIR rules, builds a UTC MITRE ATT&CK
 // timeline + STIX 2.1 export, seals an Ed25519-signed `.kyuu-evidence.tar.gz` (`.enc`), and anchors to security.Ledger.
 func RunForensicsCapture(ctx context.Context, g GlobalOptions, opts ForensicsCaptureOptions) (*ForensicsCaptureResult, error) {
 	rawTarget := strings.TrimSpace(opts.Target)
@@ -137,6 +140,7 @@ func RunForensicsCapture(ctx context.Context, g GlobalOptions, opts ForensicsCap
 		DockerProxyURL: strings.TrimSpace(opts.DockerProxyURL),
 		SigningKey:     opts.SigningKey,
 		Clock:          g.nowUTC,
+		Config:         effCfg,
 		snapshots:      make(map[string]forensics.Snapshot),
 		byTargetID:     make(map[string]string),
 	}
@@ -146,8 +150,13 @@ func RunForensicsCapture(ctx context.Context, g GlobalOptions, opts ForensicsCap
 	if err != nil {
 		return nil, err
 	}
+	if exportPath := strings.TrimSpace(opts.AIExportPath); exportPath != "" {
+		if err := forensics.AttachAIServiceExportWithPolicy(&snap, exportPath, forensics.AIServicePolicyFromConfig(effCfg)); err != nil {
+			return nil, err
+		}
+	}
 
-	analysis := forensics.AnalyzeSnapshotWithTraps(snap, nil, nil)
+	analysis := forensics.AnalyzeSnapshotWithConfig(snap, nil, nil, effCfg)
 	for i := range analysis.Findings {
 		analysis.Findings[i].SetEvidence(analysis.Findings[i].Evidence)
 		analysis.Findings[i].EnsureFingerprint("")
@@ -210,6 +219,7 @@ func RunForensicsCapture(ctx context.Context, g GlobalOptions, opts ForensicsCap
 		res.LedgerSeq = sealed.LedgerEntry.Seq
 		res.LedgerEntryHash = sealed.LedgerEntry.Hash
 	}
+	res.Enforcement = enforceForensicFindings(ctx, g, effCfg, vault, ledger, snap.TargetID, agentTarget.Host, res.Findings)
 
 	if !opts.Quiet {
 		if opts.JSON {
@@ -218,6 +228,14 @@ func RunForensicsCapture(ctx context.Context, g GlobalOptions, opts ForensicsCap
 			}
 		} else {
 			_, _ = fmt.Fprint(g.stdout(), renderForensicsCaptureSummary(res))
+			if res.Enforcement != nil {
+				for _, o := range res.Enforcement.Outcomes {
+					_, _ = fmt.Fprintln(g.stdout(), renderEnforcementOutcome(o))
+				}
+				for _, e := range res.Enforcement.Errors {
+					_, _ = fmt.Fprintln(g.stdout(), " KYUU enforce · error · "+core.SanitizeUntrustedText(e, 240))
+				}
+			}
 		}
 	}
 	return res, nil

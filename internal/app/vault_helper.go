@@ -273,7 +273,7 @@ func hasV2VaultRefs(cfg *core.Config) bool {
 			return true
 		}
 	}
-	return false
+	return cfg.AD.HasVaultRefs() || enforcementNeedsVault(cfg)
 }
 
 func randomHexBytes(n int) (string, error) {

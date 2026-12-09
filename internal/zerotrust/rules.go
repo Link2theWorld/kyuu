@@ -28,12 +28,19 @@ const (
 
 // DefaultRules returns all deterministic Module 4 Zero Trust rules (ZT-02 and ZT-06).
 func DefaultRules() []core.Rule {
-	return []core.Rule{
+	rules := []core.Rule{
 		core.RuleFunc{
 			RuleID:     RuleZT02PublicDatabase,
 			ModuleName: ModuleID,
 			Fn: func(_ context.Context, eval core.EvalContext) ([]core.Finding, error) {
 				return evaluatePublicDatabases(eval)
+			},
+		},
+		core.RuleFunc{
+			RuleID:     RuleZT02AIServiceConfig,
+			ModuleName: ModuleID,
+			Fn: func(_ context.Context, eval core.EvalContext) ([]core.Finding, error) {
+				return evaluateAIServiceConfig(eval)
 			},
 		},
 		core.RuleFunc{
@@ -58,12 +65,21 @@ func DefaultRules() []core.Rule {
 			},
 		},
 	}
+	return append(rules, windowsRules()...)
 }
 
 // RegisterAll registers all Module 4 Zero Trust rules into reg.
 func RegisterAll(reg *core.Registry) error {
 	if reg == nil {
 		return fmt.Errorf("zerotrust: nil registry")
+	}
+	for _, tpl := range WindowsTemplates() {
+		if _, exists := reg.RemediationTemplate(tpl.ID()); exists {
+			continue
+		}
+		if err := reg.RegisterRemediationTemplate(tpl); err != nil {
+			return err
+		}
 	}
 	for _, r := range DefaultRules() {
 		if _, exists := reg.Rule(r.ID()); exists {
@@ -88,6 +104,8 @@ type socketCandidate struct {
 	tunnel       string
 	authEnabled  bool
 	hasAuthInfo  bool
+	signupOpen   bool
+	hasSignup    bool
 	reachability core.Reachability
 }
 
@@ -133,6 +151,13 @@ func collectClassifiedSockets(eval core.EvalContext) []socketCandidate {
 			extVer = true
 		}
 
+		service := strings.TrimSpace(strVal(f.Data, "service"))
+		if service == "" || isGenericServiceLabel(service) {
+			if ai, ok := aiServiceFromContainers(eval, f.TargetID, port); ok {
+				service = ai.Slug
+			}
+		}
+
 		tunnels := eval.TargetFacts(f.TargetID, "host.tunnel")
 		reach := classifySocketReachability(bindAddr, iface, tunnel, port, hasFW, fwAllowed, extEnabled && extVer, tunnels)
 
@@ -141,14 +166,18 @@ func collectClassifiedSockets(eval core.EvalContext) []socketCandidate {
 			hasAuth = explicitHasAuth
 		}
 
+		signupOpen, hasSignup := boolVal(f.Data, "signup_open")
+
 		cand := socketCandidate{
+			signupOpen:   signupOpen,
+			hasSignup:    hasSignup,
 			targetID:     f.TargetID,
 			proto:        proto,
 			bindAddress:  bindAddr,
 			iface:        iface,
 			port:         port,
 			process:      strings.TrimSpace(strVal(f.Data, "process")),
-			service:      strings.TrimSpace(strVal(f.Data, "service")),
+			service:      service,
 			pkg:          strings.TrimSpace(strVal(f.Data, "package")),
 			tunnel:       tunnel,
 			authEnabled:  authEnabled,
@@ -293,6 +322,9 @@ func evaluatePublicSSH(eval core.EvalContext) ([]core.Finding, error) {
 		}
 		f.SetEvidence(ev)
 		f.EnsureFingerprint(fmt.Sprintf("ssh:%d", s.port))
+		if isWindowsTarget(eval, s.targetID) {
+			f.Remediation = winExposureRemediation(winSocketFirewall(eval, s), s)
+		}
 		attachSingleRemediation(&f)
 		findings = append(findings, f)
 	}
@@ -332,11 +364,32 @@ func evaluatePublicManagementPanels(eval core.EvalContext) ([]core.Finding, erro
 			"proto":        s.proto,
 		}
 
+		severity := core.RiskHigh
+		title := fmt.Sprintf("%s %d open to the internet", display, s.port)
+		if ai, ok := core.AIServiceBySlug(slug); ok {
+			if ai.Critical {
+				severity = core.RiskCritical
+			}
+			if s.hasAuthInfo {
+				ev["auth_enabled"] = s.authEnabled
+				if !s.authEnabled {
+					title += " · no auth"
+					severity = core.RiskCritical
+				}
+			}
+			if s.hasSignup {
+				ev["signup_open"] = s.signupOpen
+				if s.signupOpen {
+					title += " · signup open"
+				}
+			}
+		}
+
 		f := core.Finding{
 			RuleID:   RuleZT02PublicManagementPanel,
 			Module:   ModuleID,
-			Title:    fmt.Sprintf("%s %d open to the internet", display, s.port),
-			Severity: core.RiskHigh,
+			Title:    title,
+			Severity: severity,
 			Impact:   impact,
 			Asset: core.Asset{
 				Type:     "socket",
@@ -356,6 +409,9 @@ func evaluatePublicManagementPanels(eval core.EvalContext) ([]core.Finding, erro
 		}
 		f.SetEvidence(ev)
 		f.EnsureFingerprint(fmt.Sprintf("%s:%d", slug, s.port))
+		if isWindowsTarget(eval, s.targetID) {
+			f.Remediation = winExposureRemediation(winSocketFirewall(eval, s), s)
+		}
 		attachSingleRemediation(&f)
 		findings = append(findings, f)
 	}
@@ -750,6 +806,10 @@ func identifyManagementPanelSocket(s socketCandidate) (displayName, slug string,
 		return "", "", "", false
 	}
 
+	if ai, ok := aiServiceForSocket(s); ok {
+		return ai.Display, ai.Slug, ai.Impact, true
+	}
+
 	switch {
 	case proc == "portainer" || svc == "portainer" || pkg == "portainer":
 		return "Portainer", "portainer", core.ImpactRootOrEscape, true
@@ -765,6 +825,9 @@ func identifyManagementPanelSocket(s socketCandidate) (displayName, slug string,
 }
 
 func identifyPanelFromProxy(upstream, hostHeader string, sockets []socketCandidate, targetID string) (string, string, core.ImpactLevel, bool) {
+	if ai, ok := core.AIServiceForHostname(hostHeader); ok {
+		return ai.Display, ai.Slug, ai.Impact, true
+	}
 	combined := upstream + " " + hostHeader
 	switch {
 	case strings.Contains(combined, "portainer"):
@@ -811,7 +874,7 @@ func isProxyRouteBehindTunnel(upstream, hostHeader string, tunnels []core.Fact) 
 }
 
 func isMgmtPlaneSocket(s socketCandidate) bool {
-	if isSSHSocket(s) {
+	if isSSHSocket(s) || isWindowsRemoteSocket(s) {
 		return true
 	}
 	if _, _, ok := identifyDatabaseSocket(s); ok {
@@ -1144,4 +1207,36 @@ func strSliceVal(m map[string]any, key string) []string {
 	default:
 		return nil
 	}
+}
+
+// aiServiceForSocket identifies a self-hosted AI service by its service label, process, or unique default port.
+func aiServiceForSocket(s socketCandidate) (core.AIService, bool) {
+	if ai, ok := core.AIServiceBySlug(s.service); ok {
+		return ai, true
+	}
+	return core.AIServiceForProcess(s.process, s.port)
+}
+
+// aiServiceFromContainers maps a published host port to the AI service image of the container publishing it.
+func aiServiceFromContainers(eval core.EvalContext, targetID string, port int) (core.AIService, bool) {
+	for _, cf := range eval.TargetFacts(targetID, "container.runtime") {
+		ai, ok := core.AIServiceForImage(strVal(cf.Data, "image"))
+		if !ok {
+			continue
+		}
+		for _, hp := range core.PublishedHostPorts(strSliceVal(cf.Data, "ports")) {
+			if hp == port {
+				return ai, true
+			}
+		}
+	}
+	return core.AIService{}, false
+}
+
+func isGenericServiceLabel(service string) bool {
+	switch strings.ToLower(strings.TrimSpace(service)) {
+	case "", "http", "https", "http-alt", "https-alt", "tcp-unknown", "unknown":
+		return true
+	}
+	return false
 }

@@ -136,6 +136,8 @@ func RegisterAll(reg *core.Registry, db *IntelDB) error {
 
 func evaluateHostPackages(ruleID string, db *IntelDB, eval core.EvalContext, wantReachableKEV bool) []core.Finding {
 	pkgFacts := eval.FactsOfKind(collectors.FactHostPackage)
+	pkgFacts = append(pkgFacts, aiImagePackageFacts(eval, pkgFacts)...)
+	pkgFacts = append(pkgFacts, aiServiceVersionPackageFacts(eval, pkgFacts)...)
 	if len(pkgFacts) == 0 {
 		return nil
 	}
@@ -535,4 +537,76 @@ func nonEmptyOr(val, fallback string) string {
 		return val
 	}
 	return fallback
+}
+
+// aiImagePackageFacts derives package facts from versioned AI service container images
+// (e.g. ghcr.io/berriai/litellm:main-v1.55.3), so N-day matching covers services shipped as images.
+func aiImagePackageFacts(eval core.EvalContext, existing []core.Fact) []core.Fact {
+	seen := make(map[string]bool, len(existing))
+	for _, pf := range existing {
+		seen[pf.TargetID+"|"+strings.ToLower(strVal(pf.Data["name"]))+"|"+strVal(pf.Data["version"])] = true
+	}
+	var out []core.Fact
+	for _, cf := range eval.FactsOfKind(collectors.FactContainerRuntime) {
+		svc, ver, ok := core.AIPackageFromImage(strVal(cf.Data["image"]))
+		if !ok || ver == "" {
+			continue
+		}
+		key := cf.TargetID + "|" + strings.ToLower(svc.Package) + "|" + ver
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		port := 0
+		if hp := core.PublishedHostPorts(strSliceVal(cf.Data["ports"])); len(hp) > 0 {
+			port = hp[0]
+		}
+		f := core.NewFact("nday.container_image", cf.TargetID, collectors.FactHostPackage, "image:"+svc.Package+"@"+ver, map[string]any{
+			"name":           svc.Package,
+			"source":         "",
+			"version":        ver,
+			"ecosystem":      svc.Ecosystem,
+			"manager":        "container_image",
+			"running":        true,
+			"listening_port": port,
+			"container":      strVal(cf.Data["name"]),
+		})
+		f.CollectedAt = cf.CollectedAt
+		out = append(out, f)
+	}
+	return out
+}
+
+// aiServiceVersionPackageFacts derives package facts for self-hosted AI services whose socket carries the version
+// the service reported itself (L0 response header or opt-in version endpoint), so OSV matching applies to them.
+func aiServiceVersionPackageFacts(eval core.EvalContext, existing []core.Fact) []core.Fact {
+	seen := make(map[string]bool, len(existing))
+	for _, pf := range existing {
+		seen[pf.TargetID+"|"+strings.ToLower(strVal(pf.Data["name"]))+"|"+strVal(pf.Data["version"])] = true
+	}
+	var out []core.Fact
+	for _, sf := range eval.FactsOfKind(collectors.FactHostSocket) {
+		ver := strings.TrimSpace(strVal(sf.Data["version"]))
+		svc, ok := core.AIServiceBySlug(strVal(sf.Data["service"]))
+		if !ok || ver == "" || svc.Package == "" {
+			continue
+		}
+		key := sf.TargetID + "|" + strings.ToLower(svc.Package) + "|" + ver
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		f := core.NewFact("nday.service_version", sf.TargetID, collectors.FactHostPackage, "service:"+svc.Package+"@"+ver, map[string]any{
+			"name":           svc.Package,
+			"source":         "",
+			"version":        ver,
+			"ecosystem":      svc.Ecosystem,
+			"manager":        "service_version",
+			"running":        true,
+			"listening_port": intVal(sf.Data["port"]),
+		})
+		f.CollectedAt = sf.CollectedAt
+		out = append(out, f)
+	}
+	return out
 }

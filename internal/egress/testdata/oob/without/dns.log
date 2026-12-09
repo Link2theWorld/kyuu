@@ -1,0 +1,6 @@
+2026-12-08T09:00:00Z dnsmasq[99]: query[A] api.example.com from 172.18.0.6
+2026-12-08T09:00:00Z dnsmasq[99]: reply api.example.com is 203.0.113.20
+2026-12-08T09:10:00Z dnsmasq[99]: query[A] evil-webhook.site.example.com from 172.18.0.5
+2026-12-08T09:10:00Z dnsmasq[99]: reply evil-webhook.site.example.com is 203.0.113.30
+2026-12-08T09:11:00Z dnsmasq[99]: query[A] oast.fun.example.test from 172.18.0.5
+2026-12-08T09:12:00Z dnsmasq[99]: query[A] tunnel.trycloudflare.com.example.test from 172.18.0.5

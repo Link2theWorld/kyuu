@@ -23,6 +23,7 @@ const (
 	RuleNopasswdSudoLegacyAccount = "identity.nopasswd_sudo_legacy_account"
 	RuleLegacyAccountNaming       = "identity.legacy_account_naming"
 	RuleStaleAccount              = "identity.stale_account"
+	RuleNoTrustBaseline           = "identity.no_trust_baseline"
 
 	StaleAccountWarningDays = 60
 	StaleAccountHighDays    = 90
@@ -43,6 +44,13 @@ func DefaultRules() []core.Rule {
 			ModuleName: ModuleID,
 			Fn: func(_ context.Context, eval core.EvalContext) ([]core.Finding, error) {
 				return evaluateOrphanSSHKeys(eval, false)
+			},
+		},
+		core.RuleFunc{
+			RuleID:     RuleNoTrustBaseline,
+			ModuleName: ModuleID,
+			Fn: func(_ context.Context, eval core.EvalContext) ([]core.Finding, error) {
+				return evaluateNoTrustBaseline(eval)
 			},
 		},
 		core.RuleFunc{
@@ -179,6 +187,10 @@ func buildTrustedKeySet(eval core.EvalContext) trustedKeySet {
 	return ts
 }
 
+func (ts trustedKeySet) empty() bool {
+	return len(ts.fingerprints) == 0 && len(ts.normPubKeys) == 0
+}
+
 func (ts trustedKeySet) isTrusted(k authKeyRecord) bool {
 	if fp := strings.TrimSpace(k.fingerprint); fp != "" && ts.fingerprints[fp] {
 		return true
@@ -205,13 +217,16 @@ type hostIdentityIndex struct {
 	users     map[string]map[string]*userRecord // targetID -> username -> *userRecord
 	authKeys  map[string][]authKeyRecord        // targetID -> keys
 	orphanMap map[string]map[string][]authKeyRecord
+	// unverified holds keys that could not be judged because no trust baseline exists (targetID -> keys).
+	unverified map[string][]authKeyRecord
 }
 
 func buildHostIdentityIndex(eval core.EvalContext) hostIdentityIndex {
 	idx := hostIdentityIndex{
-		users:     make(map[string]map[string]*userRecord),
-		authKeys:  make(map[string][]authKeyRecord),
-		orphanMap: make(map[string]map[string][]authKeyRecord),
+		users:      make(map[string]map[string]*userRecord),
+		authKeys:   make(map[string][]authKeyRecord),
+		orphanMap:  make(map[string]map[string][]authKeyRecord),
+		unverified: make(map[string][]authKeyRecord),
 	}
 	targetSet := make(map[string]bool)
 	hostHistoryDays := make(map[string]int)
@@ -353,7 +368,9 @@ func buildHostIdentityIndex(eval core.EvalContext) hostIdentityIndex {
 	}
 
 	// Collect authorized_keys and compute orphan status against trustedKeySet.
+	// Without any trusted key there is no baseline: every key would look orphaned, so none is judged.
 	trusted := buildTrustedKeySet(eval)
+	hasBaseline := !trusted.empty()
 	seenKeys := make(map[string]bool)
 	for _, f := range eval.FactsOfKind("host.authorized_key") {
 		username := strings.TrimSpace(strVal(f.Data, "username"))
@@ -406,6 +423,10 @@ func buildHostIdentityIndex(eval core.EvalContext) hostIdentityIndex {
 		idx.authKeys[f.TargetID] = append(idx.authKeys[f.TargetID], rec)
 
 		if isRestrictedCollectorKey(rec, *u, eval.Config) {
+			continue
+		}
+		if !hasBaseline {
+			idx.unverified[f.TargetID] = append(idx.unverified[f.TargetID], rec)
 			continue
 		}
 		if trusted.isTrusted(rec) {
@@ -555,6 +576,64 @@ func evaluateOrphanSSHKeys(eval core.EvalContext, wantPrivileged bool) ([]core.F
 	return findings, nil
 }
 
+// evaluateNoTrustBaseline reports, once per host, SSH keys that cannot be judged because no trusted key is configured.
+func evaluateNoTrustBaseline(eval core.EvalContext) ([]core.Finding, error) {
+	idx := buildHostIdentityIndex(eval)
+	now := evalNow(eval)
+	var findings []core.Finding
+	for _, targetID := range idx.targetIDs {
+		keys := idx.unverified[targetID]
+		if len(keys) == 0 {
+			continue
+		}
+		users := map[string]bool{}
+		fps := make([]string, 0, len(keys))
+		for _, k := range keys {
+			users[k.username] = true
+			if k.fingerprint != "" {
+				fps = append(fps, k.fingerprint)
+			}
+		}
+		usernames := make([]string, 0, len(users))
+		for u := range users {
+			usernames = append(usernames, u)
+		}
+		sort.Strings(usernames)
+		sort.Strings(fps)
+
+		f := core.Finding{
+			RuleID:   RuleNoTrustBaseline,
+			Module:   ModuleID,
+			Title:    fmt.Sprintf("No SSH trust baseline · %d keys unverified", len(keys)),
+			Severity: core.RiskLow,
+			Impact:   core.ImpactLow,
+			Asset: core.Asset{
+				Type:  "host",
+				ID:    targetID,
+				Name:  targetID,
+				Host:  targetID,
+				Scope: core.AssetScopeHost,
+			},
+			Reachability: core.Reachability{Level: core.ReachLocalOnly, Sources: []string{"authorized_keys"}},
+			Status:       core.StatusNew,
+			FirstSeenAt:  now,
+			LastSeenAt:   now,
+			Remediation: core.RemediationPlan{
+				Notes: "kyuu init --github-user <user> or --trusted-key <fingerprint>",
+			},
+		}
+		f.SetEvidence(map[string]any{
+			"unverified_key_count":    len(keys),
+			"users":                   usernames,
+			"unverified_fingerprints": fps,
+			"trust_baseline":          false,
+		})
+		f.EnsureFingerprint(targetID)
+		findings = append(findings, f)
+	}
+	return findings, nil
+}
+
 func evaluateNopasswdSudo(eval core.EvalContext) ([]core.Finding, error) {
 	idx := buildHostIdentityIndex(eval)
 	now := evalNow(eval)
@@ -696,6 +775,9 @@ func evaluateLegacyAccounts(eval core.EvalContext) ([]core.Finding, error) {
 			if location == "" {
 				location = "/etc/passwd"
 			}
+			if eval.TargetPlatform(targetID) == core.PlatformWindows {
+				ev["platform"] = core.PlatformWindows
+			}
 			assetID := fmt.Sprintf("%s:user:%s", targetID, username)
 			f := core.Finding{
 				RuleID:   RuleLegacyAccountNaming,
@@ -790,6 +872,9 @@ func evaluateStaleAccounts(eval core.EvalContext) ([]core.Finding, error) {
 			location := u.home
 			if location == "" {
 				location = "/etc/passwd"
+			}
+			if eval.TargetPlatform(targetID) == core.PlatformWindows {
+				ev["platform"] = core.PlatformWindows
 			}
 			assetID := fmt.Sprintf("%s:user:%s", targetID, username)
 			f := core.Finding{
@@ -1053,14 +1138,14 @@ func isPrivilegedAccount(u userRecord) bool {
 	if u.uid == 0 || u.username == "root" || u.nopasswd {
 		return true
 	}
-	return containsAnyGroup(u.groups, "docker", "sudo", "wheel", "admin")
+	return containsAnyGroup(u.groups, "docker", "sudo", "wheel", "admin", "administrators")
 }
 
 func privilegedGroupsOf(groups []string) []string {
 	var out []string
 	for _, g := range groups {
 		switch strings.ToLower(strings.TrimSpace(g)) {
-		case "docker", "sudo", "wheel", "admin", "root":
+		case "docker", "sudo", "wheel", "admin", "root", "administrators":
 			out = append(out, strings.TrimSpace(g))
 		}
 	}

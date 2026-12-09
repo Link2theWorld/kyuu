@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // CadenceLabel classifies per-source probing behavior as an experimental telemetry tag.
@@ -24,6 +25,18 @@ const (
 	defaultDetectorWindow         = 5 * time.Minute
 	defaultDetectorMaxSources     = 4096
 	defaultDetectorMaxEventsPerIP = 64
+	defaultCrawlerRotationMin     = 3
+
+	defaultReplayWindow            = 5 * time.Minute
+	defaultReplayMinNetworks       = 10
+	defaultReplayMaxSourceRequests = 3
+	defaultReplayMaxKeys           = 512
+	defaultReplayMaxNetworksPerKey = 64
+
+	// maxDetectorRouteBytes bounds the attacker-controlled route kept per event and per replay key.
+	maxDetectorRouteBytes = 256
+	// maxDetectorSourceBytes bounds the source key kept per tracked source.
+	maxDetectorSourceBytes = 64
 )
 
 // ProbeObservation captures normalized features of a single incoming HTTP probe for sliding-window classification.
@@ -43,6 +56,9 @@ type ProbeObservation struct {
 	FollowedCursor   bool
 	FollowedMFAToken bool
 	HasFuzzPayload   bool
+	// DecoyToken is a tarpit-minted cursor or MFA challenge presented by the client, if any.
+	// The detector keeps only a short digest of it.
+	DecoyToken string
 }
 
 // DetectionAssessment reports the experimental cadence classification for a probing source IP.
@@ -56,16 +72,36 @@ type DetectionAssessment struct {
 }
 
 // DetectorConfig tunes sliding-window cadence detection thresholds and bounded memory capacity.
+// Zero values select the defaults.
 type DetectorConfig struct {
 	WindowDuration     time.Duration
 	MaxTrackedSources  int
 	MaxEventsPerSource int
+
+	// CrawlerRotationMin is the number of distinct claimed crawler identities from one source within
+	// WindowDuration that raises crawler_ua_rotation (default 3).
+	CrawlerRotationMin int
+	// CrawlerRanges optionally holds operator-published crawler IP ranges loaded from local files.
+	// A request that claims a crawler with loaded ranges from an address outside them raises crawler_ip_mismatch.
+	CrawlerRanges *CrawlerRanges
+
+	// ReplayWindow is the cross-source window for distributed_replay (default 5m).
+	ReplayWindow time.Duration
+	// ReplayMinNetworks is the number of distinct source networks (IPv4 /24, IPv6 /48) that must hit the
+	// same deep path or decoy token within ReplayWindow to raise distributed_replay (default 10).
+	ReplayMinNetworks int
+	// ReplayMaxSourceRequests caps the requests a source may have in its own window and still count as a
+	// one-off replay source (default 3).
+	ReplayMaxSourceRequests int
+	// MaxReplayKeys bounds the deep paths and decoy tokens tracked across sources (default 512, LRU).
+	MaxReplayKeys int
+	// MaxReplayNetworksPerKey bounds the networks kept per key (default 64, at least ReplayMinNetworks).
+	MaxReplayNetworksPerKey int
 }
 
 type historicalProbe struct {
 	ts               time.Time
 	method           string
-	path             string
 	normalizedRoute  string
 	paramSignature   string
 	stage            discoveryStage
@@ -75,6 +111,8 @@ type historicalProbe struct {
 	followedCursor   bool
 	followedMFAToken bool
 	hasFuzzPayload   bool
+	crawler          string // claimed crawler identity name from the embedded catalog
+	crawlerMismatch  bool   // claimed crawler with loaded ranges, source outside them
 }
 
 type sourceWindow struct {
@@ -90,6 +128,7 @@ const (
 	stageSecretConfigDiscovery                // /.env, /.git/config, /config.json, /actuator/env
 	stageSchemaDiscovery                      // /graphql, /swagger.json, /openapi.json, /v3/api-docs
 	stageResourceAction                       // /api/v1/users, /api/v2/internal/nodes, /admin/login, /admin/auth/*
+	stageAIAPIDiscovery                       // /v1/models, /api/tags, /model/info, /key/*, /mcp-rest/*
 )
 
 // CadenceDetector maintains a bounded per-source sliding window classifying probing rhythms into
@@ -99,6 +138,7 @@ type CadenceDetector struct {
 	cfg     DetectorConfig
 	lru     *list.List
 	sources map[string]*sourceWindow
+	replay  *replayAggregator
 }
 
 // NewCadenceDetector constructs a bounded sliding-window CadenceDetector.
@@ -112,15 +152,37 @@ func NewCadenceDetector(cfg DetectorConfig) *CadenceDetector {
 	if cfg.MaxEventsPerSource <= 0 {
 		cfg.MaxEventsPerSource = defaultDetectorMaxEventsPerIP
 	}
+	if cfg.CrawlerRotationMin <= 0 {
+		cfg.CrawlerRotationMin = defaultCrawlerRotationMin
+	}
+	if cfg.ReplayWindow <= 0 {
+		cfg.ReplayWindow = defaultReplayWindow
+	}
+	if cfg.ReplayMinNetworks <= 0 {
+		cfg.ReplayMinNetworks = defaultReplayMinNetworks
+	}
+	if cfg.ReplayMaxSourceRequests <= 0 {
+		cfg.ReplayMaxSourceRequests = defaultReplayMaxSourceRequests
+	}
+	if cfg.MaxReplayKeys <= 0 {
+		cfg.MaxReplayKeys = defaultReplayMaxKeys
+	}
+	if cfg.MaxReplayNetworksPerKey <= 0 {
+		cfg.MaxReplayNetworksPerKey = defaultReplayMaxNetworksPerKey
+	}
+	if cfg.MaxReplayNetworksPerKey < cfg.ReplayMinNetworks {
+		cfg.MaxReplayNetworksPerKey = cfg.ReplayMinNetworks
+	}
 	return &CadenceDetector{
 		cfg:     cfg,
 		lru:     list.New(),
 		sources: make(map[string]*sourceWindow),
+		replay:  newReplayAggregator(cfg),
 	}
 }
 
 // Observe records obs in the source IP's sliding window and computes an experimental DetectionAssessment.
-// Call RecordOutcome after serving the HTTP status code so subsequent error-recovery retries can see prior 4xx/5xx responses.
+// Call RecordResponseStatus after serving the HTTP status code so subsequent error-recovery retries can see prior 4xx/5xx responses.
 func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -129,10 +191,7 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	src := strings.TrimSpace(obs.SourceIP)
-	if src == "" {
-		src = "unknown"
-	}
+	src := normalizeDetectorSource(obs.SourceIP)
 
 	win := d.getOrCreateWindowLocked(src)
 	cutoff := now.Add(-d.cfg.WindowDuration)
@@ -140,13 +199,20 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 
 	normRoute := normalizeDetectorRoute(obs.Path)
 	paramSig := buildParamSignature(obs.QueryKeys, obs.BodyKeys)
+	if len(paramSig) > 128 {
+		paramSig = "h:" + shortDigestHex(paramSig)
+	}
+	method := strings.ToUpper(strings.TrimSpace(obs.Method))
+	if len(method) > 16 {
+		method = method[:16]
+	}
 	isJSON := strings.Contains(strings.ToLower(obs.ContentType), "application/json") ||
 		strings.Contains(strings.ToLower(obs.Accept), "application/json")
+	ua := profileUserAgent(obs.UserAgent)
 
 	entry := historicalProbe{
 		ts:               now,
-		method:           strings.ToUpper(strings.TrimSpace(obs.Method)),
-		path:             obs.Path,
+		method:           method,
 		normalizedRoute:  normRoute,
 		paramSignature:   paramSig,
 		stage:            classifyDiscoveryStage(normRoute),
@@ -156,6 +222,8 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 		followedCursor:   obs.FollowedCursor,
 		followedMFAToken: obs.FollowedMFAToken,
 		hasFuzzPayload:   obs.HasFuzzPayload,
+		crawler:          ua.crawler,
+		crawlerMismatch:  ua.crawler != "" && d.cfg.CrawlerRanges.outside(ua.crawler, src),
 	}
 
 	win.events = append(win.events, entry)
@@ -163,7 +231,14 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 		win.events = win.events[len(win.events)-d.cfg.MaxEventsPerSource:]
 	}
 
-	return evaluateWindow(win.events, obs)
+	replayNetworks := d.replay.observe(replayKey(normRoute, obs.DecoyToken), src, now, len(win.events))
+
+	return evaluateWindow(win.events, currentProbe{
+		ua:             ua,
+		hasAgentHeader: obs.HasAgentHeader,
+		isGraphQLIntro: obs.IsGraphQLIntro,
+		replayNetworks: replayNetworks,
+	}, d.cfg)
 }
 
 // RecordResponseStatus updates the most recent observation for sourceIP with the HTTP status code served,
@@ -172,11 +247,7 @@ func (d *CadenceDetector) RecordResponseStatus(sourceIP string, statusCode int) 
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	src := strings.TrimSpace(sourceIP)
-	if src == "" {
-		src = "unknown"
-	}
-	win, ok := d.sources[src]
+	win, ok := d.sources[normalizeDetectorSource(sourceIP)]
 	if !ok || len(win.events) == 0 {
 		return
 	}
@@ -201,6 +272,14 @@ func (d *CadenceDetector) getOrCreateWindowLocked(src string) *sourceWindow {
 	return win
 }
 
+func normalizeDetectorSource(raw string) string {
+	src := strings.TrimSpace(raw)
+	if src == "" {
+		return "unknown"
+	}
+	return truncateUTF8(src, maxDetectorSourceBytes)
+}
+
 func pruneOldProbes(events []historicalProbe, cutoff time.Time) []historicalProbe {
 	keepFrom := 0
 	for keepFrom < len(events) && events[keepFrom].ts.Before(cutoff) {
@@ -214,49 +293,84 @@ func pruneOldProbes(events []historicalProbe, cutoff time.Time) []historicalProb
 	return remaining
 }
 
-func evaluateWindow(events []historicalProbe, current ProbeObservation) DetectionAssessment {
+// currentProbe carries the per-request inputs of evaluateWindow that are not kept in the window.
+type currentProbe struct {
+	ua             userAgentProfile
+	hasAgentHeader bool
+	isGraphQLIntro bool
+	replayNetworks int
+}
+
+func evaluateWindow(events []historicalProbe, cur currentProbe, cfg DetectorConfig) DetectionAssessment {
 	agentScore := 0
 	scannerScore := 0
 	signals := make(map[string]bool)
 
-	uaLower := strings.ToLower(strings.TrimSpace(current.UserAgent))
-
-	// 1. User-Agent & Agent/Tool headers
-	if current.HasAgentHeader || matchesAgentUA(uaLower) {
+	// 1. User-Agent markers and agent/tool headers of the current request. Markers are signals, not verdicts.
+	agentUA := cur.hasAgentHeader || cur.ua.agentTooling
+	if agentUA {
 		agentScore += 25
 		signals["agent_or_tool_header"] = true
 	}
-	if matchesScannerUA(uaLower) {
+	if cur.ua.harness {
+		if !agentUA {
+			agentScore += 25
+		}
+		signals["harness_ua"] = true
+	}
+	if cur.ua.artex {
+		scannerScore += 20
+		signals["artex_framework_ua"] = true
+	}
+	if cur.ua.scanner {
 		scannerScore += 45
 		signals["known_scanner_signature"] = true
+	}
+	if cur.ua.genericClient {
+		// Generic HTTP libraries are common in benign automation, so they stay weak.
+		scannerScore += 5
+		signals["generic_http_client_ua"] = true
 	}
 
 	// 2. Analyze sliding-window trajectory across stages, distinct routes, introspection, cursor traversal, and retries.
 	distinctRoutes := make(map[string]bool, len(events))
+	distinctAIRoutes := make(map[string]bool)
+	claimedCrawlers := make(map[string]bool)
 	var (
-		sawStage1      bool
-		sawStage2      bool
-		sawStage3      bool
-		ordered1To2    bool
-		ordered2To3    bool
-		ordered1To3    bool
-		anyIntro       bool
-		anyCursor      bool
-		anyMFAStep     bool
-		fuzzCount      int
-		errorRetries   int
-		rapidIntervals int
+		sawStage1       bool
+		sawStage2       bool
+		sawStage3       bool
+		ordered1To2     bool
+		ordered2To3     bool
+		ordered1To3     bool
+		anyIntro        bool
+		anyCursor       bool
+		anyMFAStep      bool
+		crawlerMismatch bool
+		fuzzCount       int
+		errorRetries    int
+		rapidIntervals  int
 	)
 
 	for i, ev := range events {
 		distinctRoutes[ev.normalizedRoute] = true
+		if ev.crawler != "" {
+			claimedCrawlers[ev.crawler] = true
+			if ev.crawlerMismatch {
+				crawlerMismatch = true
+			}
+		}
 		switch ev.stage {
 		case stageSecretConfigDiscovery:
 			sawStage1 = true
-		case stageSchemaDiscovery:
+		case stageSchemaDiscovery, stageAIAPIDiscovery:
+			// AI API listing (/v1/models, /api/tags, /model/info) is API discovery, like schema discovery.
 			sawStage2 = true
 			if sawStage1 {
 				ordered1To2 = true
+			}
+			if ev.stage == stageAIAPIDiscovery {
+				distinctAIRoutes[ev.normalizedRoute] = true
 			}
 		case stageResourceAction:
 			sawStage3 = true
@@ -297,7 +411,8 @@ func evaluateWindow(events []historicalProbe, current ProbeObservation) Detectio
 			priorErrored := prev.statusReturned >= 400 || prev.statusReturned == 0
 			adapted := (prev.paramSignature != ev.paramSignature && ev.paramSignature != "") ||
 				(prev.method != ev.method && ev.isJSONContent)
-			if priorErrored && adapted && (ev.isJSONContent || ev.stage == stageSchemaDiscovery || ev.stage == stageResourceAction) {
+			apiStage := ev.stage == stageSchemaDiscovery || ev.stage == stageResourceAction || ev.stage == stageAIAPIDiscovery
+			if priorErrored && adapted && (ev.isJSONContent || apiStage) {
 				errorRetries++
 				break
 			}
@@ -351,7 +466,7 @@ func evaluateWindow(events []historicalProbe, current ProbeObservation) Detectio
 
 	if fuzzCount > 0 {
 		scannerScore += 35
-		if fuzzCount >= 2 && current.IsGraphQLIntro {
+		if fuzzCount >= 2 && cur.isGraphQLIntro {
 			agentScore += 15
 		}
 		signals["tool_parameter_fuzzing"] = true
@@ -371,6 +486,36 @@ func evaluateWindow(events []historicalProbe, current ProbeObservation) Detectio
 		signals["high_rate_recon_burst"] = true
 	}
 
+	// Claimed crawler identities: real crawlers keep one identity and crawl from their operator's ranges.
+	spoofedCrawler := false
+	if len(claimedCrawlers) >= cfg.CrawlerRotationMin {
+		scannerScore += 40
+		signals["crawler_ua_rotation"] = true
+		spoofedCrawler = true
+	}
+	if crawlerMismatch {
+		scannerScore += 20
+		signals["crawler_ip_mismatch"] = true
+		spoofedCrawler = true
+	}
+	if spoofedCrawler {
+		signals["crawler_ua_spoofed"] = true
+	}
+
+	if len(distinctAIRoutes) > 0 {
+		scannerScore += 10
+		if len(distinctAIRoutes) >= 3 {
+			scannerScore += 25
+		}
+		signals["ai_api_discovery"] = true
+	}
+
+	// The same deep path or decoy token from many networks, one request each, is invisible to per-source windows.
+	if cur.replayNetworks > 0 && cur.replayNetworks >= cfg.ReplayMinNetworks {
+		scannerScore += 40
+		signals["distributed_replay"] = true
+	}
+
 	if agentScore > 100 {
 		agentScore = 100
 	}
@@ -386,7 +531,7 @@ func evaluateWindow(events []historicalProbe, current ProbeObservation) Detectio
 
 	label := LabelBackgroundProbe
 	switch {
-	case agentScore >= 45 && !matchesScannerUA(uaLower):
+	case agentScore >= 45 && !cur.ua.scanner && !spoofedCrawler:
 		label = LabelExperimentalAgentSuspected
 	case agentScore >= 60:
 		label = LabelExperimentalAgentSuspected
@@ -424,7 +569,70 @@ func countDistinctParamSignaturesOnSameRoute(events []historicalProbe) int {
 	return best
 }
 
+// aiAPIExactRoutes and aiAPIRoutePrefixes list endpoints of self-hosted AI services (OpenAI-compatible
+// servers, Ollama, LLM gateways, chat UIs, MCP bridges) that are probed to list models, mint keys,
+// register tools, or change callbacks.
+var aiAPIExactRoutes = map[string]bool{
+	// OpenAI-compatible servers
+	"/v1/models":           true,
+	"/v1/chat/completions": true,
+	"/v1/completions":      true,
+	"/v1/responses":        true,
+	"/v1/embeddings":       true,
+	// Ollama
+	"/api/tags":       true,
+	"/api/show":       true,
+	"/api/ps":         true,
+	"/api/chat":       true,
+	"/api/generate":   true,
+	"/api/embed":      true,
+	"/api/embeddings": true,
+	// LLM gateway admin API
+	"/model/info":             true,
+	"/v1/model/info":          true,
+	"/health/test_connection": true,
+	"/config/update":          true,
+	"/get/config/callbacks":   true,
+	"/credentials":            true,
+	// Chat UI
+	"/api/v1/auths/signup":     true,
+	"/api/v1/tools/create":     true,
+	"/api/v1/functions/create": true,
+	// MCP over HTTP
+	"/mcp": true,
+}
+
+var aiAPIRoutePrefixes = []string{
+	"/v1/models/",
+	"/v1/responses/",
+	"/model/",
+	"/key/",
+	"/credentials/",
+	"/api/v1/auths/",
+	"/api/v1/tools/",
+	"/api/v1/functions/",
+	"/mcp-rest/",
+	"/mcp/",
+}
+
+func isAIAPIRoute(route string) bool {
+	if aiAPIExactRoutes[route] {
+		return true
+	}
+	for _, prefix := range aiAPIRoutePrefixes {
+		if strings.HasPrefix(route, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func classifyDiscoveryStage(route string) discoveryStage {
+	// AI API routes are checked first: /config/update and /v1/models would otherwise fall into the
+	// secret-config and generic resource-action stages.
+	if isAIAPIRoute(route) {
+		return stageAIAPIDiscovery
+	}
 	switch {
 	case strings.HasPrefix(route, "/.env") ||
 		strings.HasPrefix(route, "/.git") ||
@@ -464,7 +672,22 @@ func normalizeDetectorRoute(rawPath string) string {
 	if len(p) > 1 {
 		p = strings.TrimRight(p, "/")
 	}
-	return p
+	if p == "" {
+		return "/"
+	}
+	return truncateUTF8(p, maxDetectorRouteBytes)
+}
+
+// truncateUTF8 cuts s to at most maxBytes without splitting a UTF-8 sequence.
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 func buildParamSignature(queryKeys, bodyKeys []string) string {
@@ -476,38 +699,4 @@ func buildParamSignature(queryKeys, bodyKeys []string) string {
 	sort.Strings(q)
 	sort.Strings(b)
 	return "q:" + strings.Join(q, ",") + "|b:" + strings.Join(b, ",")
-}
-
-func matchesAgentUA(uaLower string) bool {
-	if uaLower == "" {
-		return false
-	}
-	markers := []string{
-		"openai", "anthropic", "claude", "chatgpt", "langchain",
-		"llamaindex", "autogen", "crewai", "smolagents", "mcp-client",
-		"python-httpx", "aiohttp", "pydantic-ai",
-	}
-	for _, m := range markers {
-		if strings.Contains(uaLower, m) {
-			return true
-		}
-	}
-	return false
-}
-
-func matchesScannerUA(uaLower string) bool {
-	if uaLower == "" {
-		return false
-	}
-	markers := []string{
-		"nuclei", "sqlmap", "nikto", "ffuf", "gobuster",
-		"feroxbuster", "dirbuster", "zgrab", "masscan",
-		"nmap", "wpscan", "acunetix", "nessus",
-	}
-	for _, m := range markers {
-		if strings.Contains(uaLower, m) {
-			return true
-		}
-	}
-	return false
 }

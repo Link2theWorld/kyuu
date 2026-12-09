@@ -97,6 +97,7 @@ func (c *DockerProxyCollector) Collect(ctx context.Context, target core.TargetCo
 	for _, entry := range entries {
 		facts = append(facts, buildContainerRuntimeFact(c.ID(), target.ID, entry, now))
 	}
+	facts = append(facts, buildContainerInventoryFact(c.ID(), target.ID, "docker_proxy", len(entries), now))
 
 	// Also emit Traefik label-based proxy routes if Coolify/Dokploy/Traefik container labels expose a router rule.
 	var labelRoutes []ProxyRouteEntry
@@ -153,6 +154,7 @@ type dockerContainerDoc struct {
 		User   string            `json:"User"`
 		Image  string            `json:"Image"`
 		Labels map[string]string `json:"Labels"`
+		Env    []string          `json:"Env"`
 	} `json:"Config"`
 	HostConfig *struct {
 		Privileged  bool     `json:"Privileged"`
@@ -298,6 +300,11 @@ func convertDockerDocToRuntime(d dockerContainerDoc) ContainerRuntimeEntry {
 	}
 	platform := DetectPaaSPlatform(labels, netMode, composePath)
 
+	var aiConfig map[string]string
+	if ai, ok := core.AIServiceForImage(img); ok && d.Config != nil {
+		aiConfig = core.AIConfigFromEnv(ai.Slug, d.Config.Env)
+	}
+
 	return ContainerRuntimeEntry{
 		Name:                name,
 		Image:               img,
@@ -311,6 +318,8 @@ func convertDockerDocToRuntime(d dockerContainerDoc) ContainerRuntimeEntry {
 		Ports:               ports,
 		Platform:            platform,
 		NetworkMode:         netMode,
+		AIConfig:            aiConfig,
+		AIEnvComplete:       aiConfig != nil,
 	}
 }
 
@@ -372,4 +381,13 @@ func extractTraefikRoutesFromLabels(labels map[string]string, containerName stri
 		})
 	}
 	return out
+}
+
+// buildContainerInventoryFact records that a container inventory was read, including an empty one,
+// so ZT-06 can tell "no containers" apart from "containers not inspected".
+func buildContainerInventoryFact(collector, targetID, source string, count int, collectedAt time.Time) core.Fact {
+	return stampFact(core.NewFact(collector, targetID, core.FactKindContainerInventory, source, map[string]any{
+		"source": source,
+		"count":  count,
+	}), collectedAt)
 }

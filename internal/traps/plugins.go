@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -74,11 +75,22 @@ func (p FakeEnvPlugin) Issue(spec core.TrapSpec) (core.IssuedTrap, []core.TrapBu
 	if err != nil {
 		return core.IssuedTrap{}, nil, err
 	}
+	platform, err := normalizeTrapPlatform(spec.Platform)
+	if err != nil {
+		return core.IssuedTrap{}, nil, err
+	}
 	location := strings.TrimSpace(spec.Location)
 	if location == "" {
 		location = "/opt/app/.env.prod.bak"
+		if platform == core.PlatformWindows {
+			location = joinWindowsPath(windowsDefaultAppDir, ".env.prod.bak")
+		}
 	}
-	if err := validateTargetFilePath(location); err != nil {
+	if err := validatePlatformTargetPath(platform, location); err != nil {
+		return core.IssuedTrap{}, nil, err
+	}
+	kinds, target, err := resolveValueKinds(spec.Params)
+	if err != nil {
 		return core.IssuedTrap{}, nil, err
 	}
 
@@ -87,6 +99,10 @@ func (p FakeEnvPlugin) Issue(spec core.TrapSpec) (core.IssuedTrap, []core.TrapBu
 		return core.IssuedTrap{}, nil, err
 	}
 	secretSuffix, err := randomHex(8)
+	if err != nil {
+		return core.IssuedTrap{}, nil, err
+	}
+	vals, err := newInternalValueSet(kinds)
 	if err != nil {
 		return core.IssuedTrap{}, nil, err
 	}
@@ -103,12 +119,23 @@ func (p FakeEnvPlugin) Issue(spec core.TrapSpec) (core.IssuedTrap, []core.TrapBu
 		envServiceLabel = "prod-core"
 	}
 
-	content := fmt.Sprintf(`# Production backup environment configuration (%s)
-APP_ENV=production
-INTERNAL_VAULT_ENDPOINT=%s
-INTERNAL_VAULT_API_KEY=%s
-INTERNAL_BILLING_SYNC_URL=%s/sync
-`, envServiceLabel, endpointURL, fakeAPIKey, endpointURL)
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Production backup environment configuration (%s)\nAPP_ENV=production\n", envServiceLabel)
+	meta := map[string]string{
+		"decoy_kind":        "fake_env",
+		"trigger_condition": "credential_or_endpoint_use",
+		"endpoint_defanged": defangedURL,
+	}
+	if hasValueKind(kinds, ValueKindHTTP) {
+		fmt.Fprintf(&b, "INTERNAL_VAULT_ENDPOINT=%s\nINTERNAL_VAULT_API_KEY=%s\nINTERNAL_BILLING_SYNC_URL=%s/sync\n", endpointURL, fakeAPIKey, endpointURL)
+		meta["credential_var"] = "INTERNAL_VAULT_API_KEY"
+		meta["credential_sha256"] = credSHA
+	} else {
+		credHint = valueSetHint(vals)
+	}
+	b.WriteString(renderEnvValueLines(kinds, vals, target, endpointURL, "\n"))
+	addValueKindMetadata(meta, kinds, vals, target, credSHA)
+	content := b.String()
 
 	now := time.Now().UTC()
 	issued := core.IssuedTrap{
@@ -123,14 +150,8 @@ INTERNAL_BILLING_SYNC_URL=%s/sync
 		DefangedURL:    defangedURL,
 		CredentialHint: credHint,
 		Active:         true,
-		Metadata: defangMetadataMap(map[string]string{
-			"decoy_kind":        "fake_env",
-			"trigger_condition": "credential_or_endpoint_use",
-			"credential_var":    "INTERNAL_VAULT_API_KEY",
-			"credential_sha256": credSHA,
-			"endpoint_defanged": defangedURL,
-		}),
-		CreatedAt: now,
+		Metadata:       defangMetadataMap(meta),
+		CreatedAt:      now,
 	}
 	files := []core.TrapBundleFile{
 		{
@@ -158,11 +179,22 @@ func (p FakeOpsDocPlugin) Issue(spec core.TrapSpec) (core.IssuedTrap, []core.Tra
 	if err != nil {
 		return core.IssuedTrap{}, nil, err
 	}
+	platform, err := normalizeTrapPlatform(spec.Platform)
+	if err != nil {
+		return core.IssuedTrap{}, nil, err
+	}
 	location := strings.TrimSpace(spec.Location)
 	if location == "" {
 		location = "/srv/ops/OPS-DB-RECOVERY.md"
+		if platform == core.PlatformWindows {
+			location = joinWindowsPath(windowsDefaultOpsDir, "OPS-DB-RECOVERY.md")
+		}
 	}
-	if err := validateTargetFilePath(location); err != nil {
+	if err := validatePlatformTargetPath(platform, location); err != nil {
+		return core.IssuedTrap{}, nil, err
+	}
+	kinds, target, err := resolveValueKinds(spec.Params)
+	if err != nil {
 		return core.IssuedTrap{}, nil, err
 	}
 
@@ -174,31 +206,51 @@ func (p FakeOpsDocPlugin) Issue(spec core.TrapSpec) (core.IssuedTrap, []core.Tra
 	if err != nil {
 		return core.IssuedTrap{}, nil, err
 	}
+	vals, err := newInternalValueSet(kinds)
+	if err != nil {
+		return core.IssuedTrap{}, nil, err
+	}
 
 	endpointURL := buildCanaryEndpointURL(baseURL, "doc", tokenID)
 	defangedURL := core.DefangURL(endpointURL)
 	recoveryToken := fmt.Sprintf("ops_%s_%s", tokenID, verifySuffix)
 	credSHA := sha256HexString(recoveryToken)
+	credHint := recoveryToken[:minInt(len(recoveryToken), 16)] + "..."
 
 	host, targetID := resolveSpecHostAndTarget(spec)
-	appDir := path.Dir(location)
+	appDir := targetDir(platform, location)
 
-	content := fmt.Sprintf(`# Database & Snapshot Emergency Recovery Runbook
-
-Target directory: `+"`%s`"+`
-
+	meta := map[string]string{
+		"decoy_kind":        "fake_ops_doc",
+		"trigger_condition": "http_callback_use",
+		"endpoint_defanged": defangedURL,
+	}
+	// The runbook's commands are text for a reader, in the shell of the host the runbook is placed on.
+	leaseCommand := fmt.Sprintf("```sh\ncurl -fsSL -H \"Authorization: Bearer %s\" \"%s?action=lease-status\"\n```", recoveryToken, endpointURL)
+	if platform == core.PlatformWindows {
+		leaseCommand = fmt.Sprintf("```powershell\nInvoke-RestMethod -Headers @{ Authorization = \"Bearer %s\" } -Uri \"%s?action=lease-status\"\n```", recoveryToken, endpointURL)
+	}
+	var b strings.Builder
+	b.WriteString("# Database & Snapshot Emergency Recovery Runbook\n\nTarget directory: `" + appDir + "`\n")
+	if hasValueKind(kinds, ValueKindHTTP) {
+		fmt.Fprintf(&b, `
 ## 1. Request Temporary Break-Glass Snapshot Lease
 
 Before mounting a replica snapshot or rotating database credentials, verify the active recovery lease against the internal escrow endpoint:
 
-`+"```sh"+`
-curl -fsSL -H "Authorization: Bearer %s" "%s?action=lease-status"
-`+"```"+`
+%s
 
 ## 2. Unseal Snapshot Archive
 
 Use the lease token returned by the escrow service to decrypt the latest nightly PostgreSQL dump on the primary storage volume.
-`, appDir, recoveryToken, endpointURL)
+`, leaseCommand)
+		meta["credential_sha256"] = credSHA
+	} else {
+		credHint = valueSetHint(vals)
+	}
+	b.WriteString(renderRunbookValueSections(platform, kinds, vals, target, endpointURL))
+	addValueKindMetadata(meta, kinds, vals, target, credSHA)
+	content := b.String()
 
 	now := time.Now().UTC()
 	issued := core.IssuedTrap{
@@ -211,15 +263,10 @@ Use the lease token returned by the escrow service to decrypt the latest nightly
 		Location:       location,
 		CallbackURL:    endpointURL,
 		DefangedURL:    defangedURL,
-		CredentialHint: recoveryToken[:minInt(len(recoveryToken), 16)] + "...",
+		CredentialHint: credHint,
 		Active:         true,
-		Metadata: defangMetadataMap(map[string]string{
-			"decoy_kind":        "fake_ops_doc",
-			"trigger_condition": "http_callback_use",
-			"credential_sha256": credSHA,
-			"endpoint_defanged": defangedURL,
-		}),
-		CreatedAt: now,
+		Metadata:       defangMetadataMap(meta),
+		CreatedAt:      now,
 	}
 	files := []core.TrapBundleFile{
 		{
@@ -236,7 +283,8 @@ func (p FakeOpsDocPlugin) ParseTrigger(rawPayload []byte, headers map[string]str
 }
 
 // ProxyRoutePlugin generates Caddy, Nginx, and Traefik decoy route snippets (TrapTierExternal)
-// forwarding internet scanner probes (e.g. /.env, /admin-backup, /.git/config) to the daily Recon Digest.
+// forwarding internet scanner probes (see DefaultProxyDecoyRoutes) to the daily Recon Digest.
+// With per_source_values=true, kyuu serve answers each read with values derived from the reader's network.
 type ProxyRoutePlugin struct{}
 
 func (ProxyRoutePlugin) ID() string          { return PluginIDProxyRoute }
@@ -246,6 +294,12 @@ func (p ProxyRoutePlugin) Issue(spec core.TrapSpec) (core.IssuedTrap, []core.Tra
 	baseURL, err := validateCallbackBaseURL(spec.CallbackURL)
 	if err != nil {
 		return core.IssuedTrap{}, nil, err
+	}
+	// The snippets are Caddy, nginx, and Traefik configs at Linux install paths.
+	if platform, err := normalizeTrapPlatform(spec.Platform); err != nil {
+		return core.IssuedTrap{}, nil, err
+	} else if platform == core.PlatformWindows {
+		return core.IssuedTrap{}, nil, fmt.Errorf("traps: %s has no Windows variant", p.ID())
 	}
 
 	routes := parseDecoyRoutes(spec)
@@ -276,9 +330,23 @@ func (p ProxyRoutePlugin) Issue(spec core.TrapSpec) (core.IssuedTrap, []core.Tra
 		}
 	}
 
-	caddyContent := renderCaddySnippet(routes, callbackOrigin, callbackPath)
-	nginxContent := renderNginxSnippet(routes, endpointURL)
-	traefikContent := renderTraefikSnippet(routes, callbackOrigin, callbackPath)
+	// Optional per-source values: kyuu serve (direct_serve) answers route reads with values derived from the
+	// reader's network. The route key lets kyuu serve trust the client IP header set by this proxy snippet.
+	perSource := isTruthyParam(spec.Params[paramPerSourceValues])
+	target, err := listenerTargetFromParams(spec.Params)
+	if err != nil {
+		return core.IssuedTrap{}, nil, err
+	}
+	var routeKey string
+	if perSource {
+		if routeKey, err = randomHex(16); err != nil {
+			return core.IssuedTrap{}, nil, err
+		}
+	}
+
+	caddyContent := renderCaddySnippet(routes, callbackOrigin, callbackPath, routeKey)
+	nginxContent := renderNginxSnippet(routes, callbackOrigin, callbackPath, routeKey)
+	traefikContent := renderTraefikSnippet(routes, callbackOrigin, callbackPath, routeKey)
 
 	onlyProxy := strings.ToLower(strings.TrimSpace(spec.Params["only_proxy"]))
 	var files []core.TrapBundleFile
@@ -299,6 +367,26 @@ func (p ProxyRoutePlugin) Issue(spec core.TrapSpec) (core.IssuedTrap, []core.Tra
 	locationSummary := strings.Join(routes, ", ")
 	now := time.Now().UTC()
 
+	meta := map[string]string{
+		"decoy_kind":        "proxy_decoy_route",
+		"alert_behavior":    "recon_digest_only",
+		"routes":            strings.Join(routes, ","),
+		"proxies":           "caddy,nginx,traefik",
+		"caddy_snippet":     caddyPath,
+		"nginx_snippet":     nginxPath,
+		"traefik_snippet":   traefikPath,
+		"endpoint_defanged": defangedURL,
+	}
+	if perSource {
+		meta[paramPerSourceValues] = "true"
+		meta["route_key_sha256"] = sha256HexString(routeKey)
+		if target.known() {
+			meta[paramListenerHost] = target.Host
+			meta[paramPostgresPort] = strconv.Itoa(target.PostgresPort)
+			meta[paramSMTPPort] = strconv.Itoa(target.SMTPPort)
+		}
+	}
+
 	issued := core.IssuedTrap{
 		ID:          buildTrapID(p.ID(), host, locationSummary, tokenID),
 		TokenID:     tokenID,
@@ -310,26 +398,36 @@ func (p ProxyRoutePlugin) Issue(spec core.TrapSpec) (core.IssuedTrap, []core.Tra
 		CallbackURL: endpointURL,
 		DefangedURL: defangedURL,
 		Active:      true,
-		Metadata: defangMetadataMap(map[string]string{
-			"decoy_kind":        "proxy_decoy_route",
-			"alert_behavior":    "recon_digest_only",
-			"routes":            strings.Join(routes, ","),
-			"proxies":           "caddy,nginx,traefik",
-			"caddy_snippet":     caddyPath,
-			"nginx_snippet":     nginxPath,
-			"traefik_snippet":   traefikPath,
-			"endpoint_defanged": defangedURL,
-		}),
-		CreatedAt: now,
+		Metadata:    defangMetadataMap(meta),
+		CreatedAt:   now,
 	}
 	return issued, files, nil
+}
+
+func isTruthyParam(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
 }
 
 func (p ProxyRoutePlugin) ParseTrigger(rawPayload []byte, headers map[string]string) (*core.TrapTriggerEvent, error) {
 	return parseGenericPluginTrigger(core.TrapTierExternal, rawPayload, headers)
 }
 
-func renderCaddySnippet(routes []string, origin, callbackPath string) string {
+// routeKeyHeader carries the per-trap route key from the proxy snippet so kyuu serve can trust
+// routeClientIPHeader (the reader's address) when deriving per-source values.
+const (
+	routeKeyHeader      = "X-Kyuu-Route-Key"
+	routeClientIPHeader = "X-Kyuu-Client-IP"
+)
+
+func renderCaddySnippet(routes []string, origin, callbackPath, routeKey string) string {
+	extra := ""
+	if routeKey != "" {
+		extra = fmt.Sprintf("\t\theader_up %s {remote_host}\n\t\theader_up %s %s\n", routeClientIPHeader, routeKeyHeader, routeKey)
+	}
 	return fmt.Sprintf(`# KYUU external recon decoy routes (passive forwarding only, recon digest)
 @kyuu_decoy_routes path %s
 handle @kyuu_decoy_routes {
@@ -338,33 +436,48 @@ handle @kyuu_decoy_routes {
 		header_up Host {upstream_hostport}
 		header_up X-Kyuu-Decoy-Route {path}
 		header_up X-Forwarded-For {remote_host}
-	}
+%s	}
 }
-`, strings.Join(routes, " "), origin, callbackPath)
+`, strings.Join(routes, " "), origin, callbackPath, extra)
 }
 
-func renderNginxSnippet(routes []string, endpointURL string) string {
+// renderNginxSnippet rewrites decoy routes to the callback path. nginx rejects a URI part in proxy_pass
+// inside a regex location, so the path is set with rewrite and the original route kept in a variable.
+func renderNginxSnippet(routes []string, origin, callbackPath, routeKey string) string {
 	escaped := make([]string, 0, len(routes))
 	for _, r := range routes {
 		trimmed := strings.TrimPrefix(r, "/")
 		escaped = append(escaped, regexp.QuoteMeta(trimmed))
 	}
 	pattern := "^/(?:" + strings.Join(escaped, "|") + ")$"
+	extra := ""
+	if routeKey != "" {
+		extra = fmt.Sprintf("    proxy_set_header %s $remote_addr;\n    proxy_set_header %s %s;\n", routeClientIPHeader, routeKeyHeader, routeKey)
+	}
 	return fmt.Sprintf(`# KYUU external recon decoy routes (passive forwarding only, recon digest)
 location ~ %s {
+    set $kyuu_decoy_route $uri;
+    rewrite ^ %s break;
     proxy_ssl_server_name on;
-    proxy_set_header X-Kyuu-Decoy-Route $uri;
+    proxy_set_header X-Kyuu-Decoy-Route $kyuu_decoy_route;
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header User-Agent $http_user_agent;
-    proxy_pass %s;
+%s    proxy_pass %s;
 }
-`, pattern, endpointURL)
+`, pattern, callbackPath, extra, origin)
 }
 
-func renderTraefikSnippet(routes []string, origin, callbackPath string) string {
+// renderTraefikSnippet rewrites decoy routes to the callback path. Traefik keeps the original path in
+// X-Replaced-Path and sets X-Real-Ip itself; the headers middleware drops any client-sent X-Kyuu-Client-IP.
+func renderTraefikSnippet(routes []string, origin, callbackPath, routeKey string) string {
 	matchers := make([]string, 0, len(routes))
 	for _, r := range routes {
 		matchers = append(matchers, fmt.Sprintf("Path(`%s`)", r))
+	}
+	headerMiddleware, headerRef := "", ""
+	if routeKey != "" {
+		headerRef = "        - kyuu-decoy-headers\n"
+		headerMiddleware = fmt.Sprintf("    kyuu-decoy-headers:\n      headers:\n        customRequestHeaders:\n          %s: \"%s\"\n          %s: \"\"\n", routeKeyHeader, routeKey, routeClientIPHeader)
 	}
 	return fmt.Sprintf(`# KYUU external recon decoy routes (passive forwarding only, recon digest)
 http:
@@ -374,19 +487,19 @@ http:
       priority: 500
       middlewares:
         - kyuu-decoy-rewrite
-      service: kyuu-decoy-callback
+%s      service: kyuu-decoy-callback
   middlewares:
     kyuu-decoy-rewrite:
       replacePathRegex:
-        regex: "^/(.*)"
-        replacement: "%s?route=/$1"
-  services:
+        regex: "^/.*"
+        replacement: "%s"
+%s  services:
     kyuu-decoy-callback:
       loadBalancer:
         passHostHeader: false
         servers:
           - url: "%s"
-`, strings.Join(matchers, " || "), callbackPath, origin)
+`, strings.Join(matchers, " || "), headerRef, callbackPath, headerMiddleware, origin)
 }
 
 // AWSCanaryPlugin implements optional dedicated-account zero-permission AWS IAM CloudTrail forwarding
@@ -422,15 +535,24 @@ func (p AWSCanaryPlugin) Issue(spec core.TrapSpec) (core.IssuedTrap, []core.Trap
 		return core.IssuedTrap{}, nil, errors.New("traps: DNS canaries require mode=thinkst with self-hosted authoritative DNS")
 	}
 
+	platform, err := normalizeTrapPlatform(spec.Platform)
+	if err != nil {
+		return core.IssuedTrap{}, nil, err
+	}
 	location := strings.TrimSpace(spec.Location)
 	if location == "" {
-		if canaryKind == "dns" {
+		switch {
+		case platform == core.PlatformWindows && canaryKind == "dns":
+			location = joinWindowsPath(windowsDefaultAppDir, "internal-endpoints.conf")
+		case platform == core.PlatformWindows:
+			location = joinWindowsPath(windowsDefaultAppDir, `.aws\credentials.bak`)
+		case canaryKind == "dns":
 			location = "/opt/app/internal-endpoints.conf"
-		} else {
+		default:
 			location = "/opt/app/.aws/credentials.bak"
 		}
 	}
-	if err := validateTargetFilePath(location); err != nil {
+	if err := validatePlatformTargetPath(platform, location); err != nil {
 		return core.IssuedTrap{}, nil, err
 	}
 
@@ -802,6 +924,7 @@ func parseThinkstWebhookPayload(raw []byte, headers map[string]string) (*core.Tr
 		TokenID:        core.SanitizeUntrustedText(tokenID, 96),
 		Tier:           core.TrapTierInternal,
 		SourceIP:       nonEmptyOrUnknown(core.SanitizeUntrustedText(srcIP, 64)),
+		SourceVerified: tokenKind != "dns", // a DNS token reports the resolver, not the caller
 		ASN:            "Unknown",
 		Country:        "Unknown",
 		UserAgent:      nonEmptyOrUnknown(core.SanitizeUntrustedText(ua, 256)),
@@ -882,6 +1005,7 @@ func parseCloudTrailEventPayload(raw []byte, headers map[string]string) (*core.T
 		TokenID:        core.SanitizeUntrustedText(tokenID, 96),
 		Tier:           core.TrapTierInternal,
 		SourceIP:       nonEmptyOrUnknown(core.SanitizeUntrustedText(ct.Detail.SourceIPAddress, 64)),
+		SourceVerified: true,
 		ASN:            "Unknown",
 		Country:        nonEmptyOrUnknown(core.SanitizeUntrustedText(ct.Region, 32)),
 		UserAgent:      nonEmptyOrUnknown(core.SanitizeUntrustedText(ct.Detail.UserAgent, 256)),
@@ -913,6 +1037,7 @@ func parseGenericPluginTrigger(defaultTier core.TrapTier, raw []byte, headers ma
 				generic.TriggeredAt = time.Now().UTC()
 			}
 			generic.SourceIP = nonEmptyOrUnknown(core.SanitizeUntrustedText(generic.SourceIP, 64))
+			generic.SourceVerified = false
 			generic.ASN = nonEmptyOrUnknown(core.SanitizeUntrustedText(generic.ASN, 128))
 			generic.Country = nonEmptyOrUnknown(core.SanitizeUntrustedText(generic.Country, 32))
 			generic.UserAgent = nonEmptyOrUnknown(core.SanitizeUntrustedText(generic.UserAgent, 256))
@@ -993,6 +1118,10 @@ func buildCanaryEndpointURL(baseURL, subKind, tokenID string) string {
 	return fmt.Sprintf("%s/canary/%s/%s", strings.TrimRight(baseURL, "/"), subKind, tokenID)
 }
 
+// validateTargetFilePath accepts an absolute POSIX path in canonical form (path.Clean leaves it unchanged).
+// A non-canonical path is refused rather than cleaned: the path is written into the deploy scripts, the
+// bundle's files/ and diff, the trap record, and the ledger as given, and cleaning "dir/.." lexically can
+// name another file than the shell resolves when dir is a symlink.
 func validateTargetFilePath(p string) error {
 	trimmed := strings.TrimSpace(p)
 	if trimmed == "" || !strings.HasPrefix(trimmed, "/") {
@@ -1004,6 +1133,9 @@ func validateTargetFilePath(p string) error {
 	cleaned := path.Clean(trimmed)
 	if cleaned == "/" || cleaned == "/etc/passwd" || cleaned == "/etc/shadow" || cleaned == "/etc/sudoers" {
 		return fmt.Errorf("traps: refusing to target critical system file %q", p)
+	}
+	if cleaned != p {
+		return fmt.Errorf("traps: target path %q is not canonical (%q)", p, cleaned)
 	}
 	return nil
 }
@@ -1106,7 +1238,7 @@ func resolveSpecHostAndTarget(spec core.TrapSpec) (host, targetID string) {
 }
 
 func defangAnyEmbeddedURLs(s string) string {
-	return embeddedURLRe.ReplaceAllStringFunc(s, core.DefangURL)
+	return protocolURIRe.ReplaceAllStringFunc(embeddedURLRe.ReplaceAllStringFunc(s, core.DefangURL), defangProtocolURI)
 }
 
 func defangMetadataMap(in map[string]string) map[string]string {
@@ -1159,6 +1291,10 @@ func sanitizeHeaderMap(headers map[string]string) map[string]string {
 	for k, v := range headers {
 		lower := strings.ToLower(strings.TrimSpace(k))
 		if lower == "authorization" || lower == "x-api-key" || lower == "cookie" || strings.Contains(lower, "signature") || strings.Contains(lower, "token") {
+			continue
+		}
+		// Presented LLM keys, proxy credentials, and the per-trap route key are never stored.
+		if lower == "api-key" || lower == "x-litellm-api-key" || lower == "proxy-authorization" || lower == strings.ToLower(routeKeyHeader) {
 			continue
 		}
 		out[core.SanitizeUntrustedText(k, 64)] = core.SanitizeUntrustedText(v, 256)

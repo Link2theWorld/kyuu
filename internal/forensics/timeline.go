@@ -21,7 +21,7 @@ const stixTimestampLayout = "2006-01-02T15:04:05.000Z"
 type TimelineEvent struct {
 	ID              string         `json:"id"`
 	Timestamp       time.Time      `json:"timestamp"`
-	Source          string         `json:"source"` // "auth", "filesystem", "persistence", "process", "network", "container", "finding", "canary_trap"
+	Source          string         `json:"source"` // "auth", "filesystem", "persistence", "process", "network", "container", "finding", "ai_service", "canary_trap"
 	Kind            string         `json:"kind"`
 	Severity        core.RiskLevel `json:"severity"`
 	TargetID        string         `json:"target_id,omitempty"`
@@ -64,6 +64,13 @@ var mitreCatalog = map[string]mitreTechniqueMeta{
 	"T1552.001": {Name: "Unsecured Credentials: Credentials In Files", Tactic: "credential-access", URL: "https://attack.mitre.org/techniques/T1552/001/"},
 	"T1595.002": {Name: "Active Scanning: Vulnerability Scanning", Tactic: "reconnaissance", URL: "https://attack.mitre.org/techniques/T1595/002/"},
 	"T1070.002": {Name: "Indicator Removal: Clear Linux or Mac System Logs", Tactic: "defense-evasion", URL: "https://attack.mitre.org/techniques/T1070/002/"},
+	"T1059":     {Name: "Command and Scripting Interpreter", Tactic: "execution", URL: "https://attack.mitre.org/techniques/T1059/"},
+	"T1059.006": {Name: "Command and Scripting Interpreter: Python", Tactic: "execution", URL: "https://attack.mitre.org/techniques/T1059/006/"},
+	"T1105":     {Name: "Ingress Tool Transfer", Tactic: "command-and-control", URL: "https://attack.mitre.org/techniques/T1105/"},
+	"T1136":     {Name: "Create Account", Tactic: "persistence", URL: "https://attack.mitre.org/techniques/T1136/"},
+	"T1505":     {Name: "Server Software Component", Tactic: "persistence", URL: "https://attack.mitre.org/techniques/T1505/"},
+	"T1552.005": {Name: "Unsecured Credentials: Cloud Instance Metadata API", Tactic: "credential-access", URL: "https://attack.mitre.org/techniques/T1552/005/"},
+	"T1567":     {Name: "Exfiltration Over Web Service", Tactic: "exfiltration", URL: "https://attack.mitre.org/techniques/T1567/"},
 }
 
 func lookupMITREMeta(techID string) mitreTechniqueMeta {
@@ -310,6 +317,12 @@ func BuildIncidentTimeline(snap Snapshot, findings []core.Finding, traps []core.
 				parentID = procEventIDByPID[cpid]
 			}
 		}
+		if aiEv, ok := aiServiceTimelineEvent(i, f, tid, host, mitre); ok {
+			events = append(events, aiEv)
+			if parentID == "" {
+				parentID = aiEv.ID
+			}
+		}
 
 		events = append(events, TimelineEvent{
 			ID:              evID,
@@ -488,9 +501,49 @@ func timelineSourcePriority(source string) int {
 		return 7
 	case "finding":
 		return 8
-	default:
+	case "ai_service":
 		return 9
+	default:
+		return 10
 	}
+}
+
+// aiServiceTimelineEvent places the creation of a flagged chat UI or gateway item on the timeline
+// at its recorded creation time, so the finding event can point back to it.
+func aiServiceTimelineEvent(i int, f core.Finding, tid, host string, mitre []string) (TimelineEvent, bool) {
+	if f.Evidence == nil || !(strings.HasPrefix(f.RuleID, "forensics.chat_ui_") || strings.HasPrefix(f.RuleID, "forensics.llm_gateway_")) {
+		return TimelineEvent{}, false
+	}
+	created, ok := parseUTCOrFlexibleTime(mapStr(f.Evidence, "artifact_created_at"), 0)
+	if !ok {
+		return TimelineEvent{}, false
+	}
+	kind := defaultStr(mapStr(f.Evidence, "artifact_kind"), "artifact")
+	subject := defaultStr(f.Asset.Name, f.Asset.ID)
+	return TimelineEvent{
+		ID:              timelineHashID("ai", fmt.Sprintf("%d:%s:%s", i, f.RuleID, f.ID)),
+		Timestamp:       created.UTC(),
+		Source:          "ai_service",
+		Kind:            "ai_service." + kind + "_created",
+		Severity:        f.Severity,
+		TargetID:        defaultStr(tid, f.Asset.Host),
+		Host:            defaultStr(f.Asset.Host, host),
+		Actor:           core.SanitizeUntrustedText(mapStr(f.Evidence, "creator_id"), 128),
+		Subject:         subject,
+		Summary:         core.SanitizeUntrustedText(fmt.Sprintf("%s created (%s)", subject, f.RuleID), 300),
+		MITRETechniques: append([]string(nil), mitre...),
+		CausalChain:     []string{defaultStr(mapStr(f.Evidence, "location_path"), "ai service"), subject},
+		Evidence: core.SanitizeEvidence(map[string]any{
+			"service":        mapStr(f.Evidence, "service"),
+			"artifact_kind":  kind,
+			"item_id":        mapStr(f.Evidence, "item_id"),
+			"item_type":      mapStr(f.Evidence, "item_type"),
+			"creator_id":     mapStr(f.Evidence, "creator_id"),
+			"creator_status": mapStr(f.Evidence, "creator_status"),
+			"content_sha256": mapStr(f.Evidence, "content_sha256"),
+			"location_path":  mapStr(f.Evidence, "location_path"),
+		}),
+	}, true
 }
 
 func timelineHashID(prefix, seed string) string {
@@ -594,6 +647,13 @@ type stixSCOFile struct {
 	ID          string            `json:"id"`
 	Name        string            `json:"name"`
 	Hashes      map[string]string `json:"hashes,omitempty"`
+}
+
+type stixSCODomainName struct {
+	Type        string `json:"type"` // "domain-name"
+	SpecVersion string `json:"spec_version"`
+	ID          string `json:"id"`
+	Value       string `json:"value"`
 }
 
 type stixSCOProcess struct {
@@ -741,6 +801,25 @@ func ExportSTIX21(bundleID string, result AnalysisResult) ([]byte, error) {
 			ID:          fID,
 			Name:        path.Base(diff.Path),
 		})
+	}
+
+	for _, f := range result.Findings {
+		ioc := strings.TrimSpace(mapStr(f.Evidence, "ioc_host"))
+		if ioc == "" {
+			continue
+		}
+		if addr, err := netip.ParseAddr(ioc); err == nil {
+			scoType := "ipv4-addr"
+			if addr.Is6() {
+				scoType = "ipv6-addr"
+			}
+			ipID := deterministicSTIXID(scoType, addr.String())
+			addSCO(ipID, stixSCOIPAddr{Type: scoType, SpecVersion: "2.1", ID: ipID, Value: addr.String()})
+			continue
+		}
+		dom := strings.ToLower(ioc)
+		dID := deterministicSTIXID("domain-name", dom)
+		addSCO(dID, stixSCODomainName{Type: "domain-name", SpecVersion: "2.1", ID: dID, Value: dom})
 	}
 
 	if len(scoRefs) == 0 {
@@ -947,6 +1026,37 @@ func ExportSTIX21(bundleID string, result AnalysisResult) ([]byte, error) {
 
 func buildSTIXPatternForFinding(f core.Finding) (string, string) {
 	ev := f.Evidence
+	if ioc := strings.TrimSpace(mapStr(ev, "ioc_host")); ioc != "" {
+		if addr, err := netip.ParseAddr(ioc); err == nil {
+			scoType := "ipv4-addr"
+			if addr.Is6() {
+				scoType = "ipv6-addr"
+			}
+			return fmt.Sprintf("[%s:value = '%s']", scoType, escapeSTIXPatternLiteral(addr.String())),
+				fmt.Sprintf("AI service endpoint %s (%s)", addr.String(), f.RuleID)
+		}
+		dom := strings.ToLower(ioc)
+		return fmt.Sprintf("[domain-name:value = '%s']", escapeSTIXPatternLiteral(dom)),
+			fmt.Sprintf("AI service endpoint host %s (%s)", strings.ReplaceAll(dom, ".", "[.]"), f.RuleID)
+	}
+	if sha := strings.ToLower(strings.TrimSpace(mapStr(ev, "content_sha256"))); isHexSHA256(sha) {
+		return fmt.Sprintf("[artifact:hashes.'SHA-256' = '%s']", sha),
+			fmt.Sprintf("AI service code SHA-256 (%s)", f.RuleID)
+	}
+	if strings.HasPrefix(f.RuleID, "forensics.llm_gateway_") || strings.HasPrefix(f.RuleID, "forensics.chat_ui_") {
+		if cmd := strings.TrimSpace(mapStr(ev, "command")); cmd != "" {
+			return fmt.Sprintf("[process:command_line = '%s']", escapeSTIXPatternLiteral(cmd)),
+				fmt.Sprintf("AI service stdio command (%s)", f.RuleID)
+		}
+		if creator := strings.TrimSpace(mapStr(ev, "creator_id")); creator != "" && f.RuleID == RuleLLMGatewayMintedKeyID {
+			return fmt.Sprintf("[user-account:user_id = '%s']", escapeSTIXPatternLiteral(creator)),
+				fmt.Sprintf("Gateway key creator %s (%s)", core.SanitizeUntrustedText(creator, 64), f.RuleID)
+		}
+		if loc := strings.TrimPrefix(strings.TrimSpace(f.Asset.Location), "export:"); loc != "" {
+			return fmt.Sprintf("[file:name = '%s']", escapeSTIXPatternLiteral(path.Base(loc))),
+				fmt.Sprintf("AI service config %s (%s)", core.SanitizeUntrustedText(loc, 200), f.RuleID)
+		}
+	}
 	if sha := strings.ToLower(strings.TrimSpace(mapStr(ev, "exe_sha256"))); isHexSHA256(sha) {
 		return fmt.Sprintf("[file:hashes.'SHA-256' = '%s']", sha),
 			fmt.Sprintf("Suspicious executable SHA-256 (%s)", f.RuleID)

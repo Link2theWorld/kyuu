@@ -71,6 +71,13 @@ WHERE status IN (?, ?)
 //     re-appearing 'fixed' findings transition to 'regressed'; 'notified' and 'ticketed' are preserved;
 //     unexpired 'accepted' and 'allowlisted' suppressions remain intact.
 func (s *Store) UpsertScanFindings(ctx context.Context, observed []core.Finding, scanTime time.Time) ([]core.Finding, error) {
+	return s.UpsertPartialScanFindings(ctx, observed, scanTime, nil)
+}
+
+// UpsertPartialScanFindings is UpsertScanFindings for a scan that did not reach every source: an
+// unseen active finding for which keep returns true keeps its status instead of becoming 'fixed'.
+// A nil keep behaves like UpsertScanFindings.
+func (s *Store) UpsertPartialScanFindings(ctx context.Context, observed []core.Finding, scanTime time.Time, keep func(core.Finding) bool) ([]core.Finding, error) {
 	if scanTime.IsZero() {
 		scanTime = time.Now().UTC()
 	} else {
@@ -159,12 +166,12 @@ func (s *Store) UpsertScanFindings(ctx context.Context, observed []core.Finding,
 		result = append(result, f)
 	}
 
-	// Step 3: Mark unseen active findings as 'fixed'.
+	// Step 3: Mark unseen active findings as 'fixed', except those keep holds back.
 	for fp, prev := range existingByFP {
 		if seenFPs[fp] {
 			continue
 		}
-		if prev.Status.IsActive() {
+		if prev.Status.IsActive() && (keep == nil || !keep(prev)) {
 			if _, err := tx.ExecContext(ctx, `UPDATE findings SET status = ? WHERE fingerprint = ?`,
 				string(core.StatusFixed), fp); err != nil {
 				return nil, err

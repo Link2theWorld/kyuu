@@ -356,10 +356,14 @@ type DeceptionPlanRequest struct {
 }
 
 // DeceptionPlanResult holds the generated two-tier canary TrapBundle and tarpit lure recommendations.
+// Proposals are the decoys the provider placed; the mission reports them instead of the request's proposals.
+// PlanError is why no TrapBundle was planned; the mission goes on without one.
 type DeceptionPlanResult struct {
 	Candidates  []core.TrapCandidate       `json:"candidates,omitempty"`
+	Proposals   []DecoyProposal            `json:"proposals,omitempty"`
 	Bundle      *core.TrapBundle           `json:"bundle,omitempty"`
 	TarpitLures []TarpitLureRecommendation `json:"tarpit_lures,omitempty"`
+	PlanError   string                     `json:"plan_error,omitempty"`
 }
 
 // DeceptionProvider decouples two-tier canary TrapBundle generation and tarpit lure planning.
@@ -505,6 +509,7 @@ type MissionReport struct {
 	ForensicNarrative string                     `json:"forensic_narrative,omitempty"`
 	DecoyProposals    []DecoyProposal            `json:"decoy_proposals,omitempty"`
 	TrapBundle        *core.TrapBundle           `json:"trap_bundle,omitempty"`
+	TrapBundleError   string                     `json:"trap_bundle_error,omitempty"`
 	TarpitLures       []TarpitLureRecommendation `json:"tarpit_lures,omitempty"`
 	Hardening         HardeningPlan              `json:"hardening"`
 	Containment       *ContainmentSummary        `json:"containment,omitempty"`

@@ -140,10 +140,11 @@ func TestForensicFreezeStrictlyBeforeContainment(t *testing.T) {
 		Severity: core.RiskIntrusion,
 		Title:    "Internal canary token used",
 		Event: core.TrapTriggerEvent{
-			ID:       "ev-1",
-			Tier:     core.TrapTierInternal,
-			Kind:     core.TrapEventIntrusion,
-			SourceIP: "203.0.113.55",
+			ID:             "ev-1",
+			Tier:           core.TrapTierInternal,
+			Kind:           core.TrapEventIntrusion,
+			SourceIP:       "203.0.113.55",
+			SourceVerified: true,
 		},
 	}
 	_, err = failEng.RespondToIntrusion(ctx, alert)
@@ -317,9 +318,10 @@ func TestAntiLockoutSafetyGuards(t *testing.T) {
 		ID:       "al-spoof",
 		Severity: core.RiskIntrusion,
 		Event: core.TrapTriggerEvent{
-			Tier:     core.TrapTierInternal,
-			Kind:     core.TrapEventIntrusion,
-			SourceIP: "198.51.100.222",
+			Tier:           core.TrapTierInternal,
+			Kind:           core.TrapEventIntrusion,
+			SourceIP:       "198.51.100.222",
+			SourceVerified: true,
 			Headers: map[string]string{
 				"X-Forwarded-For": "10.88.14.9, 127.0.0.1",
 				"X-Real-IP":       "203.0.113.1",
@@ -338,9 +340,10 @@ func TestAntiLockoutSafetyGuards(t *testing.T) {
 		ID:       "al-loopback",
 		Severity: core.RiskIntrusion,
 		Event: core.TrapTriggerEvent{
-			Tier:     core.TrapTierInternal,
-			Kind:     core.TrapEventIntrusion,
-			SourceIP: "127.0.0.1",
+			Tier:           core.TrapTierInternal,
+			Kind:           core.TrapEventIntrusion,
+			SourceIP:       "127.0.0.1",
+			SourceVerified: true,
 		},
 	}
 	outLoop, err := eng.RespondToIntrusion(context.Background(), loopbackAlert)
@@ -461,10 +464,11 @@ func TestModesObserveDryRunAutoContainAndBundle0700(t *testing.T) {
 		Severity: core.RiskIntrusion,
 		Title:    "Canary DB credential used",
 		Event: core.TrapTriggerEvent{
-			ID:       "tev-modes",
-			Tier:     core.TrapTierInternal,
-			Kind:     core.TrapEventIntrusion,
-			SourceIP: "198.51.100.88",
+			ID:             "tev-modes",
+			Tier:           core.TrapTierInternal,
+			Kind:           core.TrapEventIntrusion,
+			SourceIP:       "198.51.100.88",
+			SourceVerified: true,
 		},
 	}
 

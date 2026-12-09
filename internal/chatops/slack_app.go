@@ -84,6 +84,8 @@ type SlackActionCallbacks struct {
 	CreateIssue            func(ctx context.Context, req IssueActionRequest) (IssueActionResult, error)
 	ApproveCloudflareBlock func(ctx context.Context, req CloudflareBlockRequest) (CloudflareBlockResult, error)
 	AllowlistFinding       func(ctx context.Context, req AllowlistActionRequest) (AllowlistActionResult, error)
+	ApproveEnforcement     func(ctx context.Context, req EnforcementDecisionRequest) (EnforcementDecisionResult, error)
+	RejectEnforcement      func(ctx context.Context, req EnforcementDecisionRequest) (EnforcementDecisionResult, error)
 }
 
 // SlackApp implements Slack Socket Mode (outbound WebSocket via apps.connections.open, zero public callback URL)
@@ -501,6 +503,9 @@ func (s *SlackApp) HandleInteractionPayload(ctx context.Context, payloadJSON []b
 			exp = expiresAt
 		}
 		return fmt.Sprintf("Allowlisted · %s · expires %s", findingID, exp.UTC().Format("2006-01-02")), nil
+
+	case SlackActionEnforceApprove, SlackActionEnforceDeny:
+		return s.handleEnforcementAction(ctx, act.ActionID, act.Value, userID, p.Channel.ID)
 
 	default:
 		return "Unsupported action", fmt.Errorf("chatops(slack): unsupported action_id %q", act.ActionID)

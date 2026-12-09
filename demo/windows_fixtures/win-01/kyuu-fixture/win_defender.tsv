@@ -1,0 +1,17 @@
+# Synthetic Windows host (fixture). Names, addresses and SIDs are fictional.
+kv	installed	True
+kv	available	True
+kv	am_service_enabled	True
+kv	antivirus_enabled	True
+kv	realtime_enabled	False
+kv	behavior_monitor_enabled	False
+kv	ioav_enabled	True
+kv	on_access_enabled	False
+kv	am_running_mode	Normal
+kv	tamper_protected	False
+kv	signature_age_days	2
+kv	product_version	4.18.24090.11
+kv	pref_realtime_disabled	True
+excl	path	C:\ProgramData\Acme
+kv	exclusions_visible	True
+kv	av_state	ok

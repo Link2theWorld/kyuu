@@ -51,7 +51,7 @@ func EvaluateZeroTrust(eval core.EvalContext, findings []core.Finding) core.Zero
 	}
 
 	assessments := []core.ZeroTrustLawAssessment{
-		assessZT01(zt01Findings),
+		assessZT01(eval, zt01Findings),
 		assessZT02(eval, zt02Findings),
 		{
 			ID:      core.LawZT03,
@@ -80,17 +80,21 @@ func EvaluateZeroTrust(eval core.EvalContext, findings []core.Finding) core.Zero
 	return core.CalculateZeroTrustScore(assessments)
 }
 
-func assessZT01(zt01Findings []core.Finding) core.ZeroTrustLawAssessment {
+func assessZT01(eval core.EvalContext, zt01Findings []core.Finding) core.ZeroTrustLawAssessment {
 	const name = "Static passwords and long-lived keys"
+	cov, partial := CoverageFor(eval, core.LawZT01)
+	if len(zt01Findings) == 0 && !core.HasHostInspection(cov) {
+		return notAssessed(core.LawZT01, name)
+	}
 	if len(zt01Findings) == 0 {
 		score := 100
-		return core.ZeroTrustLawAssessment{
+		return WithPartialHosts(core.ZeroTrustLawAssessment{
 			ID:      core.LawZT01,
 			Name:    name,
 			Status:  core.ZTPass,
 			Score:   &score,
 			Summary: "No static credentials detected on hosts or repositories",
-		}
+		}, partial)
 	}
 
 	score := 100
@@ -120,38 +124,44 @@ func assessZT01(zt01Findings []core.Finding) core.ZeroTrustLawAssessment {
 		summary = "1 static credential finding"
 	}
 
-	return core.ZeroTrustLawAssessment{
+	return WithPartialHosts(core.ZeroTrustLawAssessment{
 		ID:         core.LawZT01,
 		Name:       name,
 		Status:     status,
 		Score:      &score,
 		FindingIDs: ids,
 		Summary:    summary,
-	}
+	}, partial)
 }
 
 func assessZT02(eval core.EvalContext, zt02Findings []core.Finding) core.ZeroTrustLawAssessment {
 	const name = "Public management plane exposure"
+	cov, partial := CoverageFor(eval, core.LawZT02)
+	if len(zt02Findings) == 0 && !hasExposureEvidence(cov) {
+		return notAssessed(core.LawZT02, name)
+	}
 	if len(zt02Findings) == 0 {
 		score := 100
-		return core.ZeroTrustLawAssessment{
+		return WithPartialHosts(core.ZeroTrustLawAssessment{
 			ID:      core.LawZT02,
 			Name:    name,
 			Status:  core.ZTPass,
 			Score:   &score,
-			Summary: "All management plane endpoints isolated",
-		}
+			Summary: zt02PassSummary(cov),
+		}, partial)
 	}
 
-	sockets := collectClassifiedSockets(eval)
+	// Exposed endpoints count on every host; isolated ones only where the collection covers ZT-02.
 	totalMgmt := 0
 	isolatedMgmt := 0
-	for _, s := range sockets {
-		if !isMgmtPlaneSocket(s) {
-			continue
+	for _, s := range collectClassifiedSockets(eval) {
+		if isMgmtPlaneSocket(s) && s.reachability.IsPublic() {
+			totalMgmt++
 		}
-		totalMgmt++
-		if !s.reachability.IsPublic() {
+	}
+	for _, s := range collectClassifiedSockets(cov) {
+		if isMgmtPlaneSocket(s) && !s.reachability.IsPublic() {
+			totalMgmt++
 			isolatedMgmt++
 		}
 	}
@@ -188,17 +198,26 @@ func assessZT02(eval core.EvalContext, zt02Findings []core.Finding) core.ZeroTru
 		summary = "1 public management endpoint exposed"
 	}
 
-	return core.ZeroTrustLawAssessment{
+	return WithPartialHosts(core.ZeroTrustLawAssessment{
 		ID:         core.LawZT02,
 		Name:       name,
 		Status:     status,
 		Score:      &score,
 		FindingIDs: ids,
 		Summary:    summary,
-	}
+	}, partial)
 }
 
 func assessZT06(eval core.EvalContext, zt06Findings []core.Finding) core.ZeroTrustLawAssessment {
+	const name = "Container and runtime least privilege"
+	cov, partial := CoverageFor(eval, core.LawZT06)
+	if len(zt06Findings) == 0 && len(collectContainers(cov)) == 0 && !core.HasContainerInventory(cov) {
+		return notAssessed(core.LawZT06, name)
+	}
+	return WithPartialHosts(assessZT06Evidence(eval, zt06Findings), partial)
+}
+
+func assessZT06Evidence(eval core.EvalContext, zt06Findings []core.Finding) core.ZeroTrustLawAssessment {
 	const name = "Container and runtime least privilege"
 	containers := collectContainers(eval)
 
@@ -251,13 +270,16 @@ func assessZT06(eval core.EvalContext, zt06Findings []core.Finding) core.ZeroTru
 	}
 
 	if len(zt06Findings) == 0 {
+		if !core.HasContainerInventory(eval) {
+			return notAssessed(core.LawZT06, name)
+		}
 		score := 100
 		return core.ZeroTrustLawAssessment{
 			ID:      core.LawZT06,
 			Name:    name,
 			Status:  core.ZTPass,
 			Score:   &score,
-			Summary: "No privileged containers detected",
+			Summary: "No running containers",
 		}
 	}
 
@@ -275,7 +297,7 @@ func assessZT06(eval core.EvalContext, zt06Findings []core.Finding) core.ZeroTru
 		Status:     status,
 		Score:      &score,
 		FindingIDs: ids,
-		Summary:    fmt.Sprintf("%d container least-privilege findings", len(zt06Findings)),
+		Summary:    fmt.Sprintf("%d least-privilege findings", len(zt06Findings)),
 	}
 }
 
@@ -308,4 +330,38 @@ func findingRefID(f core.Finding) string {
 		return f.Fingerprint
 	}
 	return f.ShortID()
+}
+
+// notAssessed returns the strict "Not assessed" assessment used when no evidence exists for a law.
+func notAssessed(id core.ZeroTrustLawID, name string) core.ZeroTrustLawAssessment {
+	return core.ZeroTrustLawAssessment{
+		ID:      id,
+		Name:    name,
+		Status:  core.ZTNotAssessed,
+		Score:   nil,
+		Summary: NotAssessedLabel,
+	}
+}
+
+// hasExposureEvidence reports whether listening sockets, proxy routes, or an external port check were observed,
+// or an inside host inspection ran (which always reads listening sockets).
+func hasExposureEvidence(eval core.EvalContext) bool {
+	if core.HasAnyFacts(eval, "host.socket", "host.proxy_route", "external.exposure") {
+		return true
+	}
+	return core.HasInternalFacts(eval, "host.meta", "host.user")
+}
+
+// ZT02PassSummary words a clean ZT-02 result by vantage: a network probe alone cannot vouch for every endpoint.
+// Partially collected Windows hosts do not count as inspected.
+func ZT02PassSummary(eval core.EvalContext) string {
+	cov, _ := CoverageFor(eval, core.LawZT02)
+	return zt02PassSummary(cov)
+}
+
+func zt02PassSummary(cov core.EvalContext) string {
+	if core.HasInternalFacts(cov, "host.socket", "host.proxy_route", "host.meta", "host.user") {
+		return "All management plane endpoints isolated"
+	}
+	return "No reachable management ports found"
 }

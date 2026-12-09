@@ -42,6 +42,7 @@ type DefendOptions struct {
 	LLMModel              string
 	CallbackURL           string
 	EnableCT              bool
+	EnableVersionProbe    bool
 	EncryptForensicBundle bool
 	Trace                 bool
 	JSON                  bool
@@ -205,6 +206,7 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 		Clock:              g.nowUTC,
 		ExtraPlugins:       g.ExtraPlugins,
 		EnableCT:           opts.EnableCT,
+		EnableVersionProbe: opts.EnableVersionProbe,
 		SSHKeyPath:         opts.SSHKeyPath,
 		SSHKeyVaultRef:     sshKeyVaultRef,
 		HostKeyFingerprint: opts.HostKeyFingerprint,
@@ -247,8 +249,13 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 		return nil, err
 	}
 
+	// A mission covers one target: merge its findings and leave every other stored finding as is.
+	var storeErr error
 	if len(report.Findings) > 0 {
-		_, _ = st.UpsertScanFindings(ctx, report.Findings, g.nowUTC())
+		keepUnseen := func(core.Finding) bool { return true }
+		if _, err := st.UpsertPartialScanFindings(ctx, report.Findings, g.nowUTC(), keepUnseen); err != nil {
+			storeErr = fmt.Errorf("app: store mission findings: %w", err)
+		}
 	}
 
 	result := &DefendResult{
@@ -264,14 +271,14 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 	if !opts.Quiet {
 		if opts.JSON {
 			if err := writeIndentedJSON(g.stdout(), report); err != nil {
-				return result, err
+				return result, errors.Join(storeErr, err)
 			}
 		} else {
 			_, _ = fmt.Fprint(g.stdout(), RenderDefendSummary(g, report, opts.Trace))
 		}
 	}
 
-	return result, nil
+	return result, storeErr
 }
 
 func bootstrapOrLoadV4StateConfig(
@@ -433,6 +440,12 @@ func RenderDefendSummary(g GlobalOptions, r *agents.MissionReport, showTrace boo
 		for _, lure := range r.TarpitLures {
 			fmt.Fprintf(&b, "   * tarpit    %-18s  %s (%s)\n", lure.TemplateID, ui.SanitizeCopy(lure.RoutePrefix), lure.StackMatch)
 		}
+	}
+	if r.TrapBundle != nil {
+		fmt.Fprintf(&b, "\n Trap plan · %s · %s\n", ui.SanitizeCopy(r.TrapBundle.ID), placementCount(len(r.TrapBundle.Traps)))
+	}
+	if r.TrapBundleError != "" {
+		fmt.Fprintf(&b, "\n Trap plan failed · %s\n", ui.SanitizeCopy(r.TrapBundleError))
 	}
 
 	if len(r.Hardening.Steps) > 0 {

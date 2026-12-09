@@ -1,0 +1,12 @@
+# Synthetic Windows host (fixture). Names, addresses and SIDs are fictional.
+sock	tcp	0.0.0.0	22	2440	sshd	C:\Windows\System32\OpenSSH\sshd.exe	NT AUTHORITY\SYSTEM	S-1-5-18	sshd
+sock	tcp	0.0.0.0	135	1012	svchost	C:\Windows\system32\svchost.exe	NT AUTHORITY\NETWORK SERVICE	S-1-5-20	RpcEptMapper;RpcSs
+sock	tcp	0.0.0.0	445	4	System		NT AUTHORITY\SYSTEM	S-1-5-18
+sock	tcp	::	445	4	System		NT AUTHORITY\SYSTEM	S-1-5-18
+sock	tcp	0.0.0.0	3389	1288	svchost	C:\Windows\System32\svchost.exe	NT AUTHORITY\NETWORK SERVICE	S-1-5-20	TermService
+sock	udp	0.0.0.0	3389	1288	svchost	C:\Windows\System32\svchost.exe	NT AUTHORITY\NETWORK SERVICE	S-1-5-20	TermService
+sock	tcp	0.0.0.0	5985	4	System		NT AUTHORITY\SYSTEM	S-1-5-18
+sock	tcp	0.0.0.0	8530	2900	acme-sync	C:\Program Files\Acme Sync\agent\acme-sync.exe	NT AUTHORITY\SYSTEM	S-1-5-18	AcmeSyncAgent
+sock	tcp	0.0.0.0	11434	5120	ollama	C:\Users\alice\AppData\Local\Programs\Ollama\ollama.exe	KESTREL-01\alice	S-1-5-21-3623811015-3361044348-30300820-1001
+sock	tcp	127.0.0.1	1234	6100	LM Studio	C:\Users\alice\AppData\Local\Programs\LM Studio\LM Studio.exe	KESTREL-01\alice	S-1-5-21-3623811015-3361044348-30300820-1001
+sock	tcp	0.0.0.0	49664	700	lsass	C:\Windows\system32\lsass.exe	NT AUTHORITY\SYSTEM	S-1-5-18

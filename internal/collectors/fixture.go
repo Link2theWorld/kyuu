@@ -453,12 +453,15 @@ func (c *FixtureCollector) collectFromSnapshot(
 			platform := ""
 			netMode := ""
 			ports := cnt.Ports
+			var aiConfig map[string]string
+			aiEnvComplete := false
 			if lc, ok := localByName[cnt.Name]; ok {
 				if compPath == "" {
 					compPath = lc.ComposePath
 				}
 				platform = lc.Platform
 				netMode = lc.NetworkMode
+				aiConfig, aiEnvComplete = lc.AIConfig, lc.AIEnvComplete
 				if len(ports) == 0 {
 					ports = lc.Ports
 				}
@@ -476,11 +479,18 @@ func (c *FixtureCollector) collectFromSnapshot(
 				Ports:               ports,
 				Platform:            platform,
 				NetworkMode:         netMode,
+				AIConfig:            aiConfig,
+				AIEnvComplete:       aiEnvComplete,
 			}, collectedAt))
 		}
 	} else {
 		for _, lc := range localContainers {
 			facts = append(facts, buildContainerRuntimeFact(c.ID(), targetID, lc, collectedAt))
+		}
+	}
+	if len(snap.Containers) == 0 && len(localContainers) == 0 {
+		if _, statErr := os.Stat(filepath.Join(dir, "docker", "containers_inspect.json")); statErr == nil {
+			facts = append(facts, buildContainerInventoryFact(c.ID(), targetID, "containers_inspect", 0, collectedAt))
 		}
 	}
 

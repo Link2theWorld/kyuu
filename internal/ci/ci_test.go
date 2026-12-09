@@ -228,6 +228,81 @@ func TestCIGatePassesAcrossFullKyuuRepository(t *testing.T) {
 	}
 }
 
+func TestCIGateSkipsNestedRepositoriesAndWorktrees(t *testing.T) {
+	root := t.TempDir()
+	// The scan root's own .git does not stop the root from being scanned.
+	writeRepoFile(t, root, ".git/HEAD", "ref: refs/heads/main\n")
+	// Linked worktree, as under .claude/worktrees/agent-*: .git is a file.
+	writeRepoFile(t, root, ".claude/worktrees/agent-x/.git", "gitdir: /x/.git/worktrees/y\n")
+	// Nested repository: .git is a directory.
+	writeRepoFile(t, root, "third_party/lib/.git/HEAD", "ref: refs/heads/main\n")
+
+	collected := []string{
+		".claude/settings.json",
+		"main.go",
+		"sub/keep.txt",
+		"third_party/README.md",
+	}
+	skipped := []string{
+		".claude/worktrees/agent-x/demo/lab/.env",
+		".claude/worktrees/agent-x/main.go",
+		"third_party/lib/lib.go",
+	}
+	for _, rel := range append(append([]string{}, collected...), skipped...) {
+		writeRepoFile(t, root, rel, "x\n")
+	}
+
+	got, err := collectCandidateFiles(context.Background(), root, nil, nil)
+	if err != nil {
+		t.Fatalf("collectCandidateFiles: %v", err)
+	}
+	if strings.Join(got, "\n") != strings.Join(collected, "\n") {
+		t.Fatalf("collected files:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(collected, "\n"))
+	}
+}
+
+func TestCIGateScansRootWhateverItsName(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "build")
+	writeRepoFile(t, root, "main.go", "x\n")
+	writeRepoFile(t, root, "dist/out.js", "x\n")
+
+	got, err := collectCandidateFiles(context.Background(), root, nil, nil)
+	if err != nil {
+		t.Fatalf("collectCandidateFiles: %v", err)
+	}
+	if strings.Join(got, ",") != "main.go" {
+		t.Fatalf("collected files = %v, want [main.go]", got)
+	}
+}
+
+func TestCIGateExcludesArePathPrefixes(t *testing.T) {
+	root := t.TempDir()
+	collected := []string{"apps/demo/.env", "main.go", "pkg/testdata/case.env"}
+	skipped := []string{"demo/run.sh", "testdata/top.txt"}
+	for _, rel := range append(append([]string{}, collected...), skipped...) {
+		writeRepoFile(t, root, rel, "x\n")
+	}
+
+	got, err := collectCandidateFiles(context.Background(), root, nil, []string{"demo", "testdata/"})
+	if err != nil {
+		t.Fatalf("collectCandidateFiles: %v", err)
+	}
+	if strings.Join(got, "\n") != strings.Join(collected, "\n") {
+		t.Fatalf("collected files:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(collected, "\n"))
+	}
+}
+
+func writeRepoFile(t *testing.T, root, rel, content string) {
+	t.Helper()
+	full := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDeterministicCycloneDX15SBOMChecksumsAndCosignBuilders(t *testing.T) {
 	goModPath := filepath.Join("..", "..", "go.mod")
 	bom1, raw1, err := GenerateCycloneDXSBOM(SBOMOptions{

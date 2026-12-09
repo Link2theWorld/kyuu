@@ -470,6 +470,8 @@ type TrapPlugin interface {
 
 Built-in collectors and detection modules share the canonical `Fact.Kind` schemas below. Reusing these schemas ensures custom collectors automatically feed KYUU's N-day, Identity, Secrets, Egress, Cloud, Kubernetes, Cross-Audit, Zero Trust, and Trap Recommendation rules. Integer fields are Go `int` when produced in memory and decode as `float64` after a SQLite round trip, so rules should accept both.
 
+A collector that observes a target from outside (a network probe, an internet scan database) sets `Data["vantage"] = "external"`. Such facts count as exposure evidence for ZT-02 but never as a host inspection, so they cannot make ZT-01 or ZT-06 pass. Facts from the built-in L0 collector (`target.l0`) are treated this way automatically.
+
 ### Host, container, and repository facts (v0.1, `internal/collectors/facts_builder.go`)
 
 | `Fact.Kind` | `Fact.Key` format | `Fact.Data` fields |
@@ -479,12 +481,14 @@ Built-in collectors and detection modules share the canonical `Fact.Kind` schema
 | `host.authorized_key` | `<user>:<path>:<fingerprint>` | `username` (string), `path` (string), `key_type` (string), `public_key` (string), `fingerprint` (string), `comment` (string), `forced_command` (string) |
 | `host.sudoer` | `<file>:<principal>:<idx>` | `file` (string), `principal` (string), `nopasswd` (bool), `commands` (`[]string`) |
 | `host.package` | `<manager>:<name>:<version>` | `name` (string), `source` (string), `version` (string), `ecosystem` (string), `manager` (string), `running` (bool), `listening_port` (int or nil) |
-| `host.socket` | `<proto>:<bind>:<port>:<proc>` | `proto` (string), `bind_address` (string), `interface` (string), `port` (int), `process` (string), `service` (string), `package` (string), `version` (string), `auth_enabled` (bool), `has_auth_info` (bool), `tunnel` (string), `firewall_allowed` (bool), `external_verified` (bool) |
+| `host.socket` | `<proto>:<bind>:<port>:<proc>` | `proto` (string), `bind_address` (string), `interface` (string), `port` (int), `process` (string), `service` (string), `package` (string), `version` (string), `auth_enabled` (bool), `has_auth_info` (bool), `tunnel` (string), `firewall_allowed` (bool), `external_verified` (bool), optional `signup_open` (bool, self-hosted AI chat UIs) |
 | `host.tunnel` | `<kind>:<iface>:<upstream>` | `kind` (`tailscale` / `wireguard` / `cloudflare_tunnel`), `interface` (string), `addresses` (`[]string`), `process` (string), `upstream` (string), `hostname` (string), `active` (bool) |
 | `host.proxy_route` | `<proxy>:<cfg>:<host>:<path>:<up>:<idx>` | `proxy_kind` (`caddy` / `nginx` / `traefik` / `npm`), `config_path` (string), `host` (string), `listen` (string), `path` (string), `entrypoints` (`[]string`), `upstream` (string), `public` (bool) |
-| `container.runtime` | `<container_name>` | `name` (string), `image` (string), `compose_path` (string), `user` (string), `running_as_root` (bool), `privileged` (bool), `docker_sock_mounted` (bool), `sensitive_host_mounts` (`[]string`), `dangerous_caps` (`[]string`), `ports` (`[]string`), optional `paas_platform` (`coolify` / `dokploy` / `portainer`), `network_mode` (string) |
+| `container.runtime` | `<container_name>` | `name` (string), `image` (string), `compose_path` (string), `user` (string), `running_as_root` (bool), `privileged` (bool), `docker_sock_mounted` (bool), `sensitive_host_mounts` (`[]string`), `dangerous_caps` (`[]string`), `ports` (`[]string`), optional `paas_platform` (`coolify` / `dokploy` / `portainer`), `network_mode` (string), optional `ai_config` (map of whitelisted self-hosted AI service settings with normalized values only, from `core.AIConfigFromEnv`), `ai_env_complete` (bool, false when a Compose `env_file` was not read) |
+| `container.inventory` | `<source>` | `source` (`docker_proxy` / `containers_inspect`), `count` (int). Records that a container inventory was read, including an empty one; ZT-06 is `Not assessed` without it or a `container.runtime` fact |
 | `repo.dependency` | `<manifest>:<package>@<version>` | `manifest_path` (string), `ecosystem` (string), `scope` (`repo`), `package` (string), `version` (string) |
 | `secret.metadata` | `<location>:<line>:<key_name>` | `location` (string), `line` (int), `key_name` (string), `secret_kind` (string), `scope` (`host` or `repo`), `value_sha256` (64-char hex digest), `estimated_age_days` (int) |
+| `secret.credential_file` | `<path>` | `path`, `file_class`, `home_user`, `mode`, `uid`, `gid`, `size_bytes`, `mtime_unix`, `estimated_age_days`, `world_readable`, `group_readable`, `world_accessible`, `parent_dirs[]` (`path`, `mode`, `uid`, `gid`), `entries[]` (`key_name`, `line`, `status` [`inline` / `ref` / `encrypted`], `value_kind`, `secret_kind`, `fingerprint` [`sha256:` + 16 hex]), `entry_count`, `inline_count`, `ref_count`, `encrypted_count`, `truncated`, `scan_mode` |
 | `external.exposure` | `<source>:<public_ip>` | `public_ip` (string), `source` (`shodan_internetdb` or `external_probe`), `open_ports` (`[]int`), `verified_at` (RFC3339 string) |
 | `trust.github_key` | `<github_user>:<fingerprint>` | `github_user` (string), `org` (string, v0.2), `key_type` (string), `public_key` (string), `fingerprint` (string) |
 
@@ -514,6 +518,23 @@ Built-in collectors and detection modules share the canonical `Fact.Kind` schema
 | `cloud.iam_access_key` | `<provider>:<account_id>:<username>:<fp16>` | `provider`, `account_id`, `username`, `email` (string), `key_id` (masked string), `key_fingerprint` (SHA-256 hex), `active` (bool), `created_at` (string), `age_days` (int), `last_used_days` (int, `-1` when unknown), `mfa_enabled`, `privileged`, `sts_oidc_enabled` (bool); GCP adds `project_id` |
 | `cloud.iam_federation` | `<provider>:<account_id>` | `provider`, `account_id` (string), `sts_oidc_enabled` (bool), `oidc_providers` (`[]string`), `federated_roles_count`, `long_lived_keys_count` (int) |
 
+### Windows host facts (v0.5, `internal/collectors`)
+
+The Windows collector (`scripts/kyuu-windows-collect.ps1`, output format `kyuu-windows/1`) also emits `host.meta` (`platform: windows`), `host.user`, `host.socket`, `host.package` (`manager: windows`), and `secret.credential_file`.
+
+| `Fact.Kind` | `Fact.Key` format | `Fact.Data` fields |
+|---|---|---|
+| `windows.firewall_profile` | `<profile>` | `profile`, `enabled`, `profile_enabled`, `active`, `service_running`, `default_inbound`, `default_outbound`, `allow_inbound_rules` |
+| `windows.firewall_rule` | `<rule_id>` | `rule_id`, `display_name`, `action`, `profiles` (`[]string`), `protocol`, `local_ports` (`[]string`), `remote_addresses` (`[]string`), `remote_any`, `program`, `service`, `edge_traversal` |
+| `windows.rdp` | `rdp` | `enabled`, `listening`, `port`, `listen_ports`, `service_state`, `nla_required`, `security_layer`, `min_encryption`, optional `enabled_by_policy`, `nla_by_policy` |
+| `windows.smb` | `smb` | `listening`, `listen_ports`, `server_state`, `config_status`, `smb1_enabled`, `smb1_basis`, `smb1_driver_present`, `smb1_driver_start`, `smb1_client_driver_start`, `smb2_enabled`, `signing_required`, `encrypt_data` |
+| `windows.winrm` | `winrm` | `listening`, `listen_ports`, `listeners` (`[]object`: `address`, `transport`, `port`, `enabled`), `listener_count`, `service_state`, `allow_unencrypted`, `basic_auth`, optional `policy_managed` |
+| `windows.defender` | `defender` | `installed`, `available`, `service_enabled`, `antivirus_enabled`, `realtime_enabled`, `realtime_disabled_by_preference`, `on_access_enabled`, `ioav_enabled`, `behavior_monitor_enabled`, `tamper_protected`, `running_mode`, `status_state`, `version`, `signature_age_days`, `exclusions_visible`, `exclusions` (`[]string`), `exclusion_path_count`, `exclusion_process_count`, `exclusion_extension_count`, `third_party_av` (`[]string`), `third_party_av_known` |
+| `windows.service` | `<name>` (lowercase) | `name`, `display_name`, `start_mode`, `state`, `delayed_start`, `run_as`, `run_as_sid`, `run_as_privileged`, `binary_path`, `quoted`, `binary_exists`, `command_line`, `payload_path`, `acl_checked`, `user_writable`, `writable_by`, `writable_basis`, `writable_paths` (`[]string`) |
+| `windows.scheduled_task` | `<task_path><task_name>` (lowercase) | `task_path`, `task_name`, `state`, `author`, `run_as`, `run_as_sid`, `run_as_group`, `run_as_privileged`, `run_level`, `logon_type`, `triggers` (`[]string`), `actions` (`[]object`: `type`, `execute`, `arguments`, `working_directory`, `binary_path`, `binary_exists`, `payload_path`), `acl_checked`, `user_writable`, `writable_by`, `writable_basis`, `writable_paths` (`[]string`) |
+| `windows.local_group` | `<sid>` | `sid`, `name`, `members` (`[]object`: `name`, `sid`, `object_class`, `source`, `local`), `member_count` |
+| `windows.collection` | `collection` | `format`, `mode`, `elevated`, `collector_user`, `ps_version`, `complete`, `sections` (`[]object`: `name`, `state` [`ok` / `partial` / `denied` / `unavailable`], `detail`, `records`, `truncated`), `missing_sections`, `unknown_sections`, `duplicate_sections`, `dropped_lines` |
+
 ### Org and identity-provider facts (v0.2–v0.3, `internal/cloud`)
 
 | `Fact.Kind` | `Fact.Key` format | `Fact.Data` fields |
@@ -523,6 +544,10 @@ Built-in collectors and detection modules share the canonical `Fact.Kind` schema
 | `org.deploy_key` | `<provider>:<repo>:<key_id>` | `provider`, `org`, `repo`, `key_id`, `title`, `key_type`, `fingerprint`, `created_at` (string), `read_only`, `read_write` (bool) |
 | `org.member_ssh_key` | `<provider>:<org>:<username>:<fingerprint>` | `provider`, `org`, `username`, `email`, `key_type`, `public_key`, `fingerprint` (string), `active`, `offboarded` (bool) |
 | `idp.user` | `<provider>:<email>` | `provider` (`google_workspace` / `entra_id` / `okta`), `user_id`, `username`, `email`, `status` (string), `aliases` (`[]string`), `offboarded`, `privileged`, `mfa_enabled` (bool); Workspace adds `mfa_enforced` (bool) and `ssh_fingerprints` (`[]string`); Entra ID adds `tenant_id` |
+| `ad.domain` | `domain` | `domain_id`, `domain`, `domain_sid`, `users_total`, `users_enabled`, `computers_total`, `policy_known`, `policy_min_length`, `policy_lockout_threshold`, `policy_complexity`, `policy_reversible`, `maq_known`, `machine_account_quota`, `protected_users_found`, `krbtgt_found`, `krbtgt_sid`, `krbtgt_age_days`, `laps_eligible_count`, `laps_missing_count`, `laps_missing_host` (`[]string`), `unresolved_groups` (`[]string`), `degraded_checks` (`[]string`). Target `ad:<id>` |
+| `ad.group` | `<group_key>` | `group_key`, `group_label`, `group_name`, `group_sid`, `default_empty`, `member_count`, `enabled_member_count`, `non_default_member_count`, `member_user` (`[]string`), `member_truncated`, `nested_group_count`, `nested_group_name` (`[]string`), `foreign_member_count`, `broad_principal`, `unresolved_member_count` |
+| `ad.user` | `<sid>` | `username`, `sid`, `rid`, `enabled`, `uac`, `uac_flags` (`[]string`), `privileged`, `privileged_groups` (`[]string`), `protected_group_member`, `protected_users_member`, `admin_count`, `spn_count`, `last_logon_age_days`, `password_age_days`, `created_age_days`, `critical_system_object`, `kerberos_enc_types`, `spn_service` (`[]string`), `upn_user`. Only accounts a rule can use are kept; disabled accounts keep `username`, `sid`, `rid`, `enabled`, `uac`, `critical_system_object`, and `upn_user` |
+| `ad.computer` | `<sid>` | `hostname`, `account_name`, `sid`, `rid`, `enabled`, `uac`, `uac_flags` (`[]string`), `domain_controller`, `unconstrained_delegation`, `os`. Emitted for enabled non-DC computers with unconstrained delegation |
 
 ### Kubernetes facts (v0.3, `internal/k8s`)
 

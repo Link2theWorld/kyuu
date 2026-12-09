@@ -46,9 +46,10 @@ type AnalysisResult struct {
 	AnalyzedAt time.Time       `json:"analyzed_at"`
 }
 
-// AllRules returns all 6 deterministic DFIR core.Rule implementations.
+// AllRules returns all deterministic DFIR core.Rule implementations: the six host rules and the
+// eight self-hosted AI service rules.
 func AllRules() []core.Rule {
-	return []core.Rule{
+	rules := []core.Rule{
 		NewDeletedOrMemfdBinaryRule(),
 		NewSuspiciousShellLineageRule(),
 		NewLDPreloadHookRule(),
@@ -56,9 +57,10 @@ func AllRules() []core.Rule {
 		NewContainerLayerTamperRule(),
 		NewOutboundC2ProcessRule(),
 	}
+	return append(rules, aiServiceRules()...)
 }
 
-// RegisterRules registers all 6 DFIR rules into reg.
+// RegisterRules registers all DFIR rules into reg.
 func RegisterRules(reg *core.Registry) error {
 	if reg == nil {
 		return errors.New("forensics: nil registry")
@@ -71,7 +73,7 @@ func RegisterRules(reg *core.Registry) error {
 	return nil
 }
 
-// RegisterAll registers the ForensicCollector and all 6 DFIR rules into reg.
+// RegisterAll registers the ForensicCollector and all DFIR rules into reg.
 func RegisterAll(reg *core.Registry, runner StreamRunner, httpClient *http.Client) error {
 	if reg == nil {
 		return errors.New("forensics: nil registry")
@@ -82,14 +84,22 @@ func RegisterAll(reg *core.Registry, runner StreamRunner, httpClient *http.Clien
 	return RegisterRules(reg)
 }
 
-// AnalyzeSnapshot runs all 6 deterministic DFIR rules against snap and builds the UTC incident timeline.
+// AnalyzeSnapshot runs all deterministic DFIR rules against snap and builds the UTC incident timeline.
 func AnalyzeSnapshot(snap Snapshot) AnalysisResult {
 	return AnalyzeSnapshotWithTraps(snap, nil, nil)
 }
 
-// AnalyzeSnapshotWithTraps runs all 6 deterministic DFIR rules against snap, merges any extra Findings
-// and canary TrapTriggerEvents, and produces a unified UTC MITRE ATT&CK timeline.
+// AnalyzeSnapshotWithTraps runs all deterministic DFIR rules against snap, merges any extra Findings
+// and canary TrapTriggerEvents, and produces a unified UTC MITRE ATT&CK timeline. AI service rules
+// use DefaultAIServicePolicy.
 func AnalyzeSnapshotWithTraps(snap Snapshot, extraFindings []core.Finding, trapEvents []core.TrapTriggerEvent) AnalysisResult {
+	return AnalyzeSnapshotWithConfig(snap, extraFindings, trapEvents, nil)
+}
+
+// AnalyzeSnapshotWithConfig is AnalyzeSnapshotWithTraps with cfg exposed to rules, so AI service
+// rules include egress.approved_endpoints in their model and callback host allowlist and
+// egress.oob_services in their out-of-band capture list.
+func AnalyzeSnapshotWithConfig(snap Snapshot, extraFindings []core.Finding, trapEvents []core.TrapTriggerEvent, cfg *core.Config) AnalysisResult {
 	tid := strings.TrimSpace(snap.TargetID)
 	if tid == "" {
 		tid = snap.Meta.Hostname
@@ -105,7 +115,7 @@ func AnalyzeSnapshotWithTraps(snap Snapshot, extraFindings []core.Finding, trapE
 	}
 
 	facts := SnapshotToFacts(ModuleName, tid, snap)
-	eval := core.NewEvalContext(facts, nil, now)
+	eval := core.NewEvalContext(facts, cfg, now)
 	ctx := context.Background()
 
 	var findings []core.Finding
@@ -181,6 +191,18 @@ func defaultMITREForRule(ruleID string) []string {
 		return []string{"T1505.003"}
 	case RuleOutboundC2ProcessID:
 		return []string{"T1071"}
+	case RuleChatUIMaliciousCodeID, RuleLLMGatewayCustomCodeID:
+		return []string{"T1059.006", "T1505"}
+	case RuleChatUIPipeCommandExecID:
+		return []string{"T1505.003", "T1059.004", "T1059.006"}
+	case RuleLLMGatewayMintedKeyID:
+		return []string{"T1136", "T1078"}
+	case RuleLLMGatewayUnapprovedRouteID:
+		return []string{"T1567"}
+	case RuleLLMGatewayCallbackExfilID:
+		return []string{"T1552.001", "T1567"}
+	case RuleLLMGatewayMCPStdioID:
+		return []string{"T1059"}
 	default:
 		return nil
 	}

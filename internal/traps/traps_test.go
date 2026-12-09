@@ -194,7 +194,7 @@ func TestRecommendTraps_MatchesGoldenManifestAndIsDeterministic(t *testing.T) {
 		t.Fatalf("candidate[1] reason mismatch:\ngot:  %q\nwant: %q", candidates[1].Reason, exp1.Reason)
 	}
 
-	// Recommendation 3: External proxy_route on host-03 (/.env, /admin-backup, /.git/config)
+	// Recommendation 3: External proxy_route on host-03 (DefaultProxyDecoyRoutes)
 	exp2 := gm.ExpectedTrapRecommendations[2]
 	if candidates[2].PluginID != PluginIDProxyRoute || string(candidates[2].Tier) != exp2.Tier {
 		t.Fatalf("candidate[2] plugin/tier mismatch: got %s/%s", candidates[2].PluginID, candidates[2].Tier)
@@ -202,7 +202,7 @@ func TestRecommendTraps_MatchesGoldenManifestAndIsDeterministic(t *testing.T) {
 	if candidates[2].Host != exp2.Host {
 		t.Fatalf("candidate[2] host mismatch: got %s, want %s", candidates[2].Host, exp2.Host)
 	}
-	for _, route := range append(exp2.SuggestedRoutes, "/.git/config") {
+	for _, route := range append(exp2.SuggestedRoutes, DefaultProxyDecoyRoutes()...) {
 		if !strings.Contains(candidates[2].Location, route) {
 			t.Fatalf("candidate[2] location %q missing expected route %q", candidates[2].Location, route)
 		}
@@ -505,11 +505,19 @@ func TestPlanBundle_ShellValidDeployAndRollback_DiffDefanged_StoreAndLedgerVerif
 	if len(bundle.Traps) != 3 || len(bundle.Files) != 5 {
 		t.Fatalf("expected 3 traps and 5 files, got traps=%d files=%d", len(bundle.Traps), len(bundle.Files))
 	}
+	// The decoys span host-01 and host-03, so each host gets its own subdirectory and scripts.
+	if len(bundle.Hosts) != 2 || bundle.Hosts[0].ID != "host-01" || bundle.Hosts[1].ID != "host-03" ||
+		len(bundle.Hosts[0].Files) != 1 || len(bundle.Hosts[1].Files) != 4 {
+		t.Fatalf("unexpected host parts: %+v", bundle.Hosts)
+	}
 
-	// 1. Validate both deploy.sh and rollback.sh with `sh -n` and ensure zero active/hack-back commands.
-	deployFile := filepath.Join(bundleOutDir, "deploy.sh")
-	rollbackFile := filepath.Join(bundleOutDir, "rollback.sh")
-	for _, scriptPath := range []string{deployFile, rollbackFile} {
+	// 1. Validate every host's deploy.sh and rollback.sh with `sh -n` and ensure zero active/hack-back commands.
+	var deployFiles, rollbackFiles []string
+	for _, h := range bundle.Hosts {
+		deployFiles = append(deployFiles, filepath.Join(bundleOutDir, h.ID, "deploy.sh"))
+		rollbackFiles = append(rollbackFiles, filepath.Join(bundleOutDir, h.ID, "rollback.sh"))
+	}
+	for _, scriptPath := range append(append([]string(nil), deployFiles...), rollbackFiles...) {
 		cmd := exec.Command("sh", "-n", scriptPath)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("sh -n failed on %s: %v\n%s", scriptPath, err, string(out))
@@ -518,14 +526,18 @@ func TestPlanBundle_ShellValidDeployAndRollback_DiffDefanged_StoreAndLedgerVerif
 	for _, forbidden := range []string{"nmap", "nc ", "curl ", "wget ", "iptables", "ufw "} {
 		// Note: OPS-DB-RECOVERY.md content inside heredoc contains a passive doc example `curl -fsSL`,
 		// whereas rollback.sh and non-heredoc shell lines perform strictly local mkdir/cp/cat/chmod/mv/rm.
-		if strings.Contains(bundle.RollbackScript, forbidden) {
-			t.Fatalf("rollback.sh contains unexpected network/firewall command %q", forbidden)
+		for _, h := range bundle.Hosts {
+			if strings.Contains(h.RollbackScript, forbidden) {
+				t.Fatalf("%s rollback.sh contains unexpected network/firewall command %q", h.ID, forbidden)
+			}
 		}
 	}
 
 	// 2. Execute deploy.sh and rollback.sh in sandboxRoot to prove end-to-end idempotent deploy + rollback!
-	if out, err := exec.Command("sh", deployFile).CombinedOutput(); err != nil {
-		t.Fatalf("executing deploy.sh failed: %v\n%s", err, string(out))
+	for _, deployFile := range deployFiles {
+		if out, err := exec.Command("sh", deployFile).CombinedOutput(); err != nil {
+			t.Fatalf("executing %s failed: %v\n%s", deployFile, err, string(out))
+		}
 	}
 	deployedEnv, err := os.ReadFile(existingEnvPath)
 	if err != nil || !strings.Contains(string(deployedEnv), "INTERNAL_VAULT_API_KEY=") {
@@ -538,8 +550,10 @@ func TestPlanBundle_ShellValidDeployAndRollback_DiffDefanged_StoreAndLedgerVerif
 		t.Fatalf("expected deployed Traefik snippet: %v", err)
 	}
 
-	if out, err := exec.Command("sh", rollbackFile).CombinedOutput(); err != nil {
-		t.Fatalf("executing rollback.sh failed: %v\n%s", err, string(out))
+	for _, rollbackFile := range rollbackFiles {
+		if out, err := exec.Command("sh", rollbackFile).CombinedOutput(); err != nil {
+			t.Fatalf("executing %s failed: %v\n%s", rollbackFile, err, string(out))
+		}
 	}
 	restoredEnv, err := os.ReadFile(existingEnvPath)
 	if err != nil || string(restoredEnv) != originalContent {
@@ -550,12 +564,15 @@ func TestPlanBundle_ShellValidDeployAndRollback_DiffDefanged_StoreAndLedgerVerif
 	}
 
 	// 3. Verify unified DiffPreview has both `+` and `-` lines and defangs all embedded URLs.
-	if !strings.Contains(bundle.DiffPreview, "-LEGACY_MARKER=keep_for_rollback") ||
-		!strings.Contains(bundle.DiffPreview, "+INTERNAL_VAULT_API_KEY=") {
-		t.Fatalf("DiffPreview missing expected unified +/- lines:\n%s", bundle.DiffPreview)
+	hostDiff := bundle.Hosts[0].DiffPreview
+	if !strings.Contains(hostDiff, "-LEGACY_MARKER=keep_for_rollback") ||
+		!strings.Contains(hostDiff, "+INTERNAL_VAULT_API_KEY=") {
+		t.Fatalf("DiffPreview missing expected unified +/- lines:\n%s", hostDiff)
 	}
-	if strings.Contains(bundle.DiffPreview, "https://") || strings.Contains(bundle.DiffPreview, "http://") {
-		t.Fatalf("DiffPreview leaked unfanged live URL:\n%s", bundle.DiffPreview)
+	for _, h := range bundle.Hosts {
+		if strings.Contains(h.DiffPreview, "https://") || strings.Contains(h.DiffPreview, "http://") {
+			t.Fatalf("%s DiffPreview leaked unfanged live URL:\n%s", h.ID, h.DiffPreview)
+		}
 	}
 	manifestOnDisk, err := os.ReadFile(filepath.Join(bundleOutDir, "manifest.json"))
 	if err != nil {
@@ -800,6 +817,9 @@ func TestReceiver_WorkerHMAC_FalsePositiveControls_TwoTierRouting_AndReconDigest
 	alert := alerts[0]
 	if alert.Severity != core.RiskIntrusion {
 		t.Fatalf("expected RiskIntrusion, got %s", alert.Severity)
+	}
+	if !alert.Event.SourceVerified {
+		t.Fatal("a signed Worker source must be verified")
 	}
 	if alert.Title != "Decoy used · host-01" || strings.Contains(alert.Title, "!") {
 		t.Fatalf("unexpected alert title: %q", alert.Title)
@@ -1053,6 +1073,9 @@ func TestReceiver_ThinkstDNSAndCloudTrailWebhooks_InactiveTrap_AndPathValidation
 	if rec.ActiveIntrusions()[0].Title != "Decoy used · host-03" {
 		t.Fatalf("unexpected Thinkst DNS alert title: %q", rec.ActiveIntrusions()[0].Title)
 	}
+	if rec.ActiveIntrusions()[0].Event.SourceVerified {
+		t.Fatal("a DNS token reports the resolver address, which must not be verified")
+	}
 
 	// 3. Authorized CloudTrail EventBridge webhook -> 202 + IntrusionAlert on host-01
 	ctBody := []byte(`{
@@ -1080,6 +1103,9 @@ func TestReceiver_ThinkstDNSAndCloudTrailWebhooks_InactiveTrap_AndPathValidation
 	}
 	if rec.ActiveIntrusions()[1].Title != "Decoy used · host-01" {
 		t.Fatalf("unexpected CloudTrail alert title: %q", rec.ActiveIntrusions()[1].Title)
+	}
+	if !rec.ActiveIntrusions()[1].Event.SourceVerified {
+		t.Fatal("an authenticated CloudTrail webhook reports the caller address")
 	}
 
 	// 4. Deactivated trap is ignored and does not emit new IntrusionAlerts.

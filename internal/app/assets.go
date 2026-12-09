@@ -68,6 +68,8 @@ func candidateRepoRoots() []string {
 	return roots
 }
 
+//go:generate go run gen_embedded_seed.go
+
 func unpackEmbeddedSeedToTemp() (string, func(), error) {
 	raw, err := base64.StdEncoding.DecodeString(embeddedSeedTarGzBase64)
 	if err != nil {

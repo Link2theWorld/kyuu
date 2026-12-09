@@ -22,11 +22,15 @@ const maxIntelSyncBytes = 64 << 20 // 64 MiB cap per feed
 // IntelDB provides an offline-capable vulnerability intelligence store combining OSV (including Debian/Ubuntu/Alpine
 // distro security advisories), CISA KEV, and FIRST EPSS, with optional incremental HTTP sync.
 type IntelDB struct {
-	mu    sync.RWMutex
-	dir   string
-	vulns []osvVulnerability
-	kev   map[string]kevRecord
-	epss  map[string]float64
+	mu      sync.RWMutex
+	dir     string
+	syncDir string
+	vulns   []osvVulnerability
+	kev     map[string]kevRecord
+	epss    map[string]float64
+
+	seedGeneratedAt string
+	kevReleased     string
 }
 
 type osvBundle struct {
@@ -46,6 +50,8 @@ type osvVulnerability struct {
 	} `json:"severity"`
 	Affected         []osvAffected   `json:"affected"`
 	DatabaseSpecific osvDatabaseSpec `json:"database_specific"`
+	Modified         string          `json:"modified,omitempty"`
+	Withdrawn        string          `json:"withdrawn,omitempty"`
 }
 
 type osvAffected struct {
@@ -154,46 +160,90 @@ func (db *IntelDB) reloadFromDiskLocked() error {
 	var vulnOrder []string
 
 	osvPath := filepath.Join(db.dir, "osv_seed.json")
-	if err := loadOSVFile(osvPath, true, vulnByID, &vulnOrder); err != nil {
+	seedGenerated, err := loadOSVFile(osvPath, true, vulnByID, &vulnOrder)
+	if err != nil {
 		return err
 	}
-	// Optional incremental sync overlay
-	_ = loadOSVFile(filepath.Join(db.dir, "osv_sync.json"), false, vulnByID, &vulnOrder)
 
 	kevMap := make(map[string]kevRecord)
-	if err := loadKEVFile(filepath.Join(db.dir, "kev_seed.json"), true, kevMap); err != nil {
+	kevReleased, err := loadKEVFile(filepath.Join(db.dir, "kev_seed.json"), true, kevMap)
+	if err != nil {
 		return err
 	}
-	_ = loadKEVFile(filepath.Join(db.dir, "kev_sync.json"), false, kevMap)
 
 	epssMap := make(map[string]float64)
 	if err := loadEPSSFile(filepath.Join(db.dir, "epss_seed.json"), true, epssMap); err != nil {
 		return err
 	}
-	_ = loadEPSSFile(filepath.Join(db.dir, "epss_sync.json"), false, epssMap)
+
+	// Optional incremental sync overlays: the seed directory itself, then the writable sync directory.
+	for _, overlay := range db.overlayDirsLocked() {
+		_, _ = loadOSVFile(filepath.Join(overlay, "osv_sync.json"), false, vulnByID, &vulnOrder)
+		if released, _ := loadKEVFile(filepath.Join(overlay, "kev_sync.json"), false, kevMap); released > kevReleased {
+			kevReleased = released
+		}
+		_ = loadEPSSFile(filepath.Join(overlay, "epss_sync.json"), false, epssMap)
+	}
 
 	vulns := make([]osvVulnerability, 0, len(vulnOrder))
 	for _, id := range vulnOrder {
-		vulns = append(vulns, vulnByID[id])
+		if v := vulnByID[id]; v.Withdrawn == "" {
+			vulns = append(vulns, v)
+		}
 	}
 
 	db.vulns = vulns
 	db.kev = kevMap
 	db.epss = epssMap
+	db.seedGeneratedAt = seedGenerated
+	db.kevReleased = kevReleased
 	return nil
 }
 
-func loadOSVFile(path string, required bool, byID map[string]osvVulnerability, order *[]string) error {
+func (db *IntelDB) overlayDirsLocked() []string {
+	dirs := []string{db.dir}
+	if db.syncDir != "" && filepath.Clean(db.syncDir) != filepath.Clean(db.dir) {
+		dirs = append(dirs, db.syncDir)
+	}
+	return dirs
+}
+
+// UseSyncDir layers *_sync.json overlays from a writable state directory over the loaded seed and directs
+// later syncs there. The directory may not exist yet; it stays empty until the first sync.
+func (db *IntelDB) UseSyncDir(dir string) error {
+	if db == nil {
+		return errors.New("nday: nil IntelDB")
+	}
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	db.syncDir = strings.TrimSpace(dir)
+	return db.reloadFromDiskLocked()
+}
+
+// SyncDir returns the directory that receives synced feeds.
+func (db *IntelDB) SyncDir() string {
+	if db == nil {
+		return ""
+	}
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	if db.syncDir != "" {
+		return db.syncDir
+	}
+	return db.dir
+}
+
+func loadOSVFile(path string, required bool, byID map[string]osvVulnerability, order *[]string) (string, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if !required && errors.Is(err, os.ErrNotExist) {
-			return nil
+			return "", nil
 		}
-		return fmt.Errorf("nday: read %s: %w", path, err)
+		return "", fmt.Errorf("nday: read %s: %w", path, err)
 	}
 	var bundle osvBundle
 	if err := json.Unmarshal(raw, &bundle); err != nil {
-		return fmt.Errorf("nday: decode %s: %w", path, err)
+		return "", fmt.Errorf("nday: decode %s: %w", path, err)
 	}
 	for _, v := range bundle.Vulnerabilities {
 		if v.ID == "" {
@@ -204,20 +254,20 @@ func loadOSVFile(path string, required bool, byID map[string]osvVulnerability, o
 		}
 		byID[v.ID] = v
 	}
-	return nil
+	return bundle.GeneratedAt, nil
 }
 
-func loadKEVFile(path string, required bool, out map[string]kevRecord) error {
+func loadKEVFile(path string, required bool, out map[string]kevRecord) (string, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if !required && errors.Is(err, os.ErrNotExist) {
-			return nil
+			return "", nil
 		}
-		return fmt.Errorf("nday: read %s: %w", path, err)
+		return "", fmt.Errorf("nday: read %s: %w", path, err)
 	}
 	var cat kevCatalog
 	if err := json.Unmarshal(raw, &cat); err != nil {
-		return fmt.Errorf("nday: decode %s: %w", path, err)
+		return "", fmt.Errorf("nday: decode %s: %w", path, err)
 	}
 	for _, rec := range cat.Vulnerabilities {
 		cve := strings.ToUpper(strings.TrimSpace(rec.CVEID))
@@ -225,7 +275,7 @@ func loadKEVFile(path string, required bool, out map[string]kevRecord) error {
 			out[cve] = rec
 		}
 	}
-	return nil
+	return strings.TrimSpace(cat.DateReleased), nil
 }
 
 func loadEPSSFile(path string, required bool, out map[string]float64) error {
@@ -427,6 +477,10 @@ func evaluateAffectedVersion(aff osvAffected, targetEco, installedVer string) (v
 	}
 
 	for _, rng := range aff.Ranges {
+		// GIT ranges hold commit hashes, which cannot be compared with installed package versions.
+		if strings.EqualFold(strings.TrimSpace(rng.Type), "GIT") {
+			continue
+		}
 		inRange := false
 		var curFixed string
 		reachedFixed := false
@@ -597,6 +651,19 @@ type syncFeedMeta struct {
 	ETag         string `json:"etag,omitempty"`
 	LastModified string `json:"last_modified,omitempty"`
 	SyncedAt     string `json:"synced_at"`
+	Source       string `json:"source,omitempty"`
+	Count        int    `json:"count,omitempty"`
+}
+
+func readSyncMeta(path string) syncMetaFile {
+	meta := syncMetaFile{Entries: make(map[string]syncFeedMeta)}
+	if raw, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(raw, &meta)
+		if meta.Entries == nil {
+			meta.Entries = make(map[string]syncFeedMeta)
+		}
+	}
+	return meta
 }
 
 // SyncHTTP performs optional incremental HTTP synchronization (using ETag / If-Modified-Since) into the IntelDB directory.
@@ -609,14 +676,9 @@ func (db *IntelDB) SyncHTTP(ctx context.Context, opts SyncOptions) error {
 		client = &http.Client{Timeout: 20 * time.Second}
 	}
 
-	metaPath := filepath.Join(db.dir, "sync_meta.json")
-	meta := syncMetaFile{Entries: make(map[string]syncFeedMeta)}
-	if raw, err := os.ReadFile(metaPath); err == nil {
-		_ = json.Unmarshal(raw, &meta)
-		if meta.Entries == nil {
-			meta.Entries = make(map[string]syncFeedMeta)
-		}
-	}
+	outDir := db.SyncDir()
+	metaPath := filepath.Join(outDir, "sync_meta.json")
+	meta := readSyncMeta(metaPath)
 
 	feeds := []struct {
 		name     string
@@ -681,7 +743,7 @@ func (db *IntelDB) SyncHTTP(ctx context.Context, opts SyncOptions) error {
 		if err := f.validate(body); err != nil {
 			return fmt.Errorf("nday: invalid %s payload: %w", f.name, err)
 		}
-		if err := atomicWriteFile(filepath.Join(db.dir, f.filename), body, 0o600); err != nil {
+		if err := atomicWriteFile(filepath.Join(outDir, f.filename), body, 0o600); err != nil {
 			return err
 		}
 		meta.Entries[f.name] = syncFeedMeta{
