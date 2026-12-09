@@ -1,0 +1,36 @@
+name: Feature or Integration Request
+description: Propose a new collector, detection rule, notifier, canary plugin, or CLI capability
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        KYUU enforces six design red lines: SQLite-only (zero cluster dependencies), deterministic-first (`--no-llm` parity), read-only by default, raw data stays local, untrusted-input isolation, and strictly no hack-back.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Component area
+      options:
+        - Collector (Host / Cloud / K8s / IdP)
+        - Deterministic Rule (N-day / Identity / Egress / Zero Trust / DFIR)
+        - Notifier or Ticketing Integration
+        - Canary Trap or AI Tarpit
+        - Multi-Agent Defend / Containment
+        - CLI / Web Dashboard / MCP Server
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Defender problem & attacker cost asymmetry
+      description: What real attack path or operational gap does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed read-only design
+      description: How should facts be collected and evaluated deterministically without storing plaintext secrets?
+    validations:
+      required: true
