@@ -927,7 +927,7 @@ func (e *Engine) extractFindingCandidates(f core.Finding) []ActionSpec {
 		useEdge = true
 	}
 
-	for _, key := range []string{"source_ip", "attacker_ip", "c2_ip", "remote_ip", "peer_ip"} {
+	for _, key := range []string{"source_ip", "attacker_ip", "c2_ip", "remote_ip", "remote_addr", "peer_ip"} {
 		if raw := evString(f.Evidence, key); raw != "" {
 			out = append(out, BlockIPSpec{
 				IP:                normalizeSocketHostOrRaw(raw),
