@@ -1026,6 +1026,97 @@ func TestEphemeralSSHCollector_ForcedCommandStdinStreamForensicsAndLiveSSH(t *te
 	})
 }
 
+func TestEphemeralSSHOversizedOutputFailsClosedWithoutDeadlineHang(t *testing.T) {
+	hostSigner, _ := generateEd25519KeyPEM(t)
+	clientSigner, clientPEM := generateEd25519KeyPEM(t)
+
+	srvCfg := &ssh.ServerConfig{
+		PublicKeyCallback: func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			if conn.User() == "triage" && bytes.Equal(key.Marshal(), clientSigner.PublicKey().Marshal()) {
+				return &ssh.Permissions{}, nil
+			}
+			return nil, errors.New("unauthorized")
+		},
+	}
+	srvCfg.AddHostKey(hostSigner)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	go func() {
+		for {
+			rawConn, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_, chans, reqs, hErr := ssh.NewServerConn(c, srvCfg)
+				if hErr != nil {
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				for newCh := range chans {
+					if newCh.ChannelType() != "session" {
+						_ = newCh.Reject(ssh.UnknownChannelType, "unsupported")
+						continue
+					}
+					ch, chReqs, cErr := newCh.Accept()
+					if cErr != nil {
+						return
+					}
+					go func() {
+						defer ch.Close()
+						for r := range chReqs {
+							if r.Type != "exec" {
+								if r.WantReply {
+									_ = r.Reply(false, nil)
+								}
+								continue
+							}
+							_ = r.Reply(true, nil)
+							go io.Copy(io.Discard, ch)
+
+							// Emit well beyond maxL1SSHOutputBytes (32 MiB). A bounded collector must
+							// drain or terminate the channel deterministically instead of stopping
+							// reads and deadlocking the remote process.
+							chunk := bytes.Repeat([]byte("A"), 1<<20)
+							for i := 0; i < 34; i++ {
+								if _, wErr := ch.Write(chunk); wErr != nil {
+									return
+								}
+							}
+							_, _ = io.WriteString(ch, "\n===KYUU_END===\n")
+							_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{Status: 0}))
+							return
+						}
+					}()
+				}
+			}(rawConn)
+		}
+	}()
+
+	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	sshSpec, err := target.Resolve("triage@127.0.0.1:" + portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	col := target.NewEphemeralSSHCollector(nil)
+	col.PrivateKeyPEM = clientPEM
+	col.TrustedHostKeyFingerprint = ssh.FingerprintSHA256(hostSigner.PublicKey())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err = col.CollectSpec(ctx, sshSpec)
+	if !errors.Is(err, target.ErrSSHOutputLimitExceeded) {
+		t.Fatalf("expected ErrSSHOutputLimitExceeded, got %v", err)
+	}
+}
+
 func TestDiscoverTopology_ProxiesSocketsContainersAndSANs(t *testing.T) {
 	root, err := target.Resolve("app.example.com")
 	if err != nil {

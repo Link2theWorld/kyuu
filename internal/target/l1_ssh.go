@@ -14,6 +14,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -43,6 +44,8 @@ var (
 	ErrSSHHostKeyVerificationRequired = errors.New("target: SSH host key verification required (set KnownHostsPath, TrustedHostKeyFingerprint, or HostKeyCallback)")
 	// ErrSSHHostKeyMismatch is returned when the remote SSH host key does not match TrustedHostKeyFingerprint.
 	ErrSSHHostKeyMismatch = errors.New("target: remote SSH host key fingerprint mismatch")
+	// ErrSSHOutputLimitExceeded is returned when stdout or stderr exceeds the bounded collection safety budget.
+	ErrSSHOutputLimitExceeded = errors.New("target: ssh output exceeded bounded safety budget")
 )
 
 // SSHExecRequest describes a single read-only command or stdin-streamed script execution over SSH.
@@ -189,6 +192,9 @@ func (c *EphemeralSSHCollector) collectSnapshotOutput(ctx context.Context, targe
 			Command:  collectors.DefaultSSHCollectorCommand,
 			Stdin:    nil,
 		})
+		if errors.Is(err, ErrSSHOutputLimitExceeded) {
+			return "", err
+		}
 		if err == nil && strings.Contains(res.Stdout, "===KYUU_META===") {
 			return res.Stdout, nil
 		}
@@ -209,6 +215,9 @@ func (c *EphemeralSSHCollector) collectSnapshotOutput(ctx context.Context, targe
 		Command:  AgentlessShellStreamCommand,
 		Stdin:    strings.NewReader(script),
 	})
+	if errors.Is(err, ErrSSHOutputLimitExceeded) {
+		return "", err
+	}
 	if err != nil && !strings.Contains(res.Stdout, "===KYUU_END===") {
 		return "", fmt.Errorf("target: ephemeral ssh collection on %s:%d failed: %w (%s)",
 			host, port, err, core.SanitizeUntrustedText(res.Stderr, 160))
@@ -264,6 +273,9 @@ func (c *EphemeralSSHCollector) StreamForensicTarget(ctx context.Context, target
 		Stdin:    strings.NewReader(script + "\n"),
 	})
 	sections := ParseForensicSections(res.Stdout)
+	if errors.Is(err, ErrSSHOutputLimitExceeded) {
+		return nil, err
+	}
 	if err != nil && len(sections) == 0 {
 		return nil, fmt.Errorf("target: forensic ssh stream on %s:%d failed: %w (%s)",
 			host, port, err, core.SanitizeUntrustedText(res.Stderr, 160))
@@ -421,8 +433,8 @@ func (c *EphemeralSSHCollector) execSSH(ctx context.Context, target core.TargetC
 	if err != nil {
 		return SSHExecResult{}, err
 	}
-	var stderrBuf bytes.Buffer
-	sess.Stderr = &stderrBuf
+	stderrBuf := newBoundedDiscardWriter(maxL1SSHOutputBytes)
+	sess.Stderr = stderrBuf
 
 	if err := sess.Start(req.Command); err != nil {
 		return SSHExecResult{}, fmt.Errorf("target: start ssh command on %s: %w", addr, err)
@@ -437,7 +449,11 @@ func (c *EphemeralSSHCollector) execSSH(ctx context.Context, target core.TargetC
 		}()
 	}
 
-	outBytes, readErr := io.ReadAll(io.LimitReader(stdoutPipe, maxL1SSHOutputBytes))
+	outBytes, stdoutTruncated, readErr := readBoundedDiscard(stdoutPipe, maxL1SSHOutputBytes, func() {
+		// Fail fast once the safety budget is exceeded so a hostile peer cannot keep
+		// a finite local read loop alive indefinitely or deadlock on a full SSH window.
+		_ = sess.Close()
+	})
 	waitErr := sess.Wait()
 	exitCode := 0
 	if waitErr != nil {
@@ -454,10 +470,98 @@ func (c *EphemeralSSHCollector) execSSH(ctx context.Context, target core.TargetC
 		Stderr:   stderrBuf.String(),
 		ExitCode: exitCode,
 	}
+	if stdoutTruncated || stderrBuf.Truncated() {
+		return res, fmt.Errorf("%w: limit=%d bytes stdout_truncated=%t stderr_truncated=%t",
+			ErrSSHOutputLimitExceeded, maxL1SSHOutputBytes, stdoutTruncated, stderrBuf.Truncated())
+	}
 	if readErr != nil {
 		return res, fmt.Errorf("target: read ssh stdout from %s: %w", addr, readErr)
 	}
 	return res, waitErr
+}
+
+// boundedDiscardWriter stores at most limit bytes while acknowledging every write.
+// It prevents unbounded stderr memory growth without blocking the SSH channel writer.
+type boundedDiscardWriter struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func newBoundedDiscardWriter(limit int) *boundedDiscardWriter {
+	return &boundedDiscardWriter{limit: limit}
+}
+
+func (w *boundedDiscardWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	remaining := w.limit - w.buf.Len()
+	if remaining > 0 {
+		keep := len(p)
+		if keep > remaining {
+			keep = remaining
+		}
+		_, _ = w.buf.Write(p[:keep])
+		if len(p) > keep {
+			w.truncated = true
+		}
+	} else if len(p) > 0 {
+		w.truncated = true
+	}
+	return len(p), nil
+}
+
+func (w *boundedDiscardWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
+func (w *boundedDiscardWriter) Truncated() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.truncated
+}
+
+// readBoundedDiscard drains r to EOF while retaining at most limit bytes. Once the
+// limit is exceeded it invokes abort exactly once, allowing the caller to close the
+// SSH channel instead of deadlocking on a full channel window.
+func readBoundedDiscard(r io.Reader, limit int, abort func()) ([]byte, bool, error) {
+	var out bytes.Buffer
+	buf := make([]byte, 32*1024)
+	truncated := false
+	aborted := false
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			remaining := limit - out.Len()
+			if remaining > 0 {
+				keep := n
+				if keep > remaining {
+					keep = remaining
+				}
+				_, _ = out.Write(buf[:keep])
+				if n > keep {
+					truncated = true
+				}
+			} else {
+				truncated = true
+			}
+			if truncated && !aborted {
+				aborted = true
+				if abort != nil {
+					abort()
+				}
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return out.Bytes(), truncated, nil
+			}
+			return out.Bytes(), truncated, err
+		}
+	}
 }
 
 func (c *EphemeralSSHCollector) dial(ctx context.Context, addr string, timeout time.Duration) (net.Conn, error) {
