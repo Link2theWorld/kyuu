@@ -511,6 +511,8 @@ func validateEvidenceMap(m map[string]any) error {
 
 func validateEvidenceValue(key string, v any) error {
 	switch tv := v.(type) {
+	case nil, bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return nil
 	case string:
 		if containsRawSecretPattern(tv) {
 			return fmt.Errorf("%w: secret pattern detected in field %q", ErrPlaintextSecretInEvidence, key)
@@ -551,8 +553,30 @@ func validateEvidenceValue(key string, v any) error {
 				return err
 			}
 		}
+	default:
+		normalized, err := normalizeEvidenceJSONValue(tv)
+		if err != nil {
+			return fmt.Errorf("core: evidence field %q is not JSON-serializable: %w", key, err)
+		}
+		return validateEvidenceValue(key, normalized)
 	}
 	return nil
+}
+
+// normalizeEvidenceJSONValue converts arbitrary typed evidence containers (for example
+// http.Header, map[string][]string, or struct values) into the same generic JSON shape
+// that persistence and exporters will emit. This prevents typed Go containers from
+// bypassing recursive secret validation and redaction.
+func normalizeEvidenceJSONValue(v any) (any, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var normalized any
+	if err := json.Unmarshal(raw, &normalized); err != nil {
+		return nil, err
+	}
+	return normalized, nil
 }
 
 // SanitizeEvidence returns a deep-sanitized copy of evidence where any raw secret key or
@@ -586,6 +610,8 @@ func SanitizeEvidence(evidence map[string]any) map[string]any {
 
 func sanitizeEvidenceValue(v any) any {
 	switch tv := v.(type) {
+	case nil, bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return v
 	case string:
 		return redactSecretPatternsInString(tv)
 	case map[string]any:
@@ -625,7 +651,11 @@ func sanitizeEvidenceValue(v any) any {
 		}
 		return res
 	default:
-		return v
+		normalized, err := normalizeEvidenceJSONValue(tv)
+		if err != nil {
+			return "[REDACTED:unserializable_evidence]"
+		}
+		return sanitizeEvidenceValue(normalized)
 	}
 }
 
