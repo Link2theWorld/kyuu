@@ -1,8 +1,14 @@
+<div align="center">
+
+<img src="docs/brand/kyuu-mark.png" width="128" alt="KYUU logo">
+
 # KYUU — open-source blue team framework for self-hosted servers
 
 [![CI](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml/badge.svg)](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 [![Go version](https://img.shields.io/github/go-mod/go-version/Link2theWorld/kyuu)](go.mod)
+
+</div>
 
 **Open-source blue team framework for solo developers, site owners, homelab operators, and small teams without a dedicated security engineer.** Low-cost defense that forces attackers to pay far more.
 
