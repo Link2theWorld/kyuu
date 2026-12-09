@@ -1,0 +1,28 @@
+# KYUU Pre-Merge Security Gate — Reusable GitLab CI Template (PRD 3.2 P1)
+# Include in .gitlab-ci.yml:
+#   include:
+#     - local: 'ci/gitlab-ci.kyuu.yml'
+
+variables:
+  KYUU_SARIF_OUTPUT: "kyuu-ci.sarif"
+  KYUU_EXCLUDE_PREFIXES: "demo,testdata"
+  KYUU_FAIL_ON_ROOT: "true"
+
+kyuu_security_gate:
+  stage: test
+  image: golang:1.27-alpine
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  script:
+    - go run ./internal/ci/cmd/kyuu-ci gate
+        --repo "${CI_PROJECT_DIR:-.}"
+        --sarif "${KYUU_SARIF_OUTPUT}"
+        --exclude "${KYUU_EXCLUDE_PREFIXES}"
+        --fail-on-root="${KYUU_FAIL_ON_ROOT}"
+        --no-color
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths:
+      - "${KYUU_SARIF_OUTPUT}"

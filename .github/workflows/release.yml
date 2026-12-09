@@ -1,0 +1,86 @@
+name: KYUU Release (Static Cross-Build, CycloneDX SBOM & Cosign)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version tag (e.g. v0.2.0)"
+        required: true
+        default: "v0.2.0"
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    name: Cross-Compile, Generate SBOM & Cosign Sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install Sigstore Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Verify tests before release
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Build static cross-platform binaries
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          if [ -n "${INPUT_VERSION}" ]; then
+            VERSION="${INPUT_VERSION}"
+          fi
+          mkdir -p dist
+          for target in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64"; do
+            set -- $target
+            GOOS_VAL="$1"
+            GOARCH_VAL="$2"
+            BIN_NAME="kyuu_${VERSION}_${GOOS_VAL}_${GOARCH_VAL}"
+            CGO_ENABLED=0 GOOS="${GOOS_VAL}" GOARCH="${GOARCH_VAL}" \
+              go build -trimpath \
+                -ldflags="-s -w -X main.version=${VERSION}" \
+                -o "dist/${BIN_NAME}" ./cmd/kyuu
+          done
+
+      - name: Generate CycloneDX 1.5 SBOM, SHA256SUMS, and Cosign signatures
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          COSIGN_KEY: ${{ secrets.COSIGN_PRIVATE_KEY != '' && 'env://COSIGN_PRIVATE_KEY' || '' }}
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          if [ -n "${INPUT_VERSION}" ]; then
+            VERSION="${INPUT_VERSION}"
+          fi
+          ./scripts/release-sign-sbom.sh \
+            --version "${VERSION}" \
+            --dist-dir dist \
+            --gomod go.mod
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --title "KYUU ${GITHUB_REF_NAME}" \
+            --generate-notes

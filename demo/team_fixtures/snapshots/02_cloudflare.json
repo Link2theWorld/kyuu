@@ -1,0 +1,62 @@
+{
+  "schema_version": "1.0.0",
+  "collector": "cloudflare.exposure",
+  "target_id": "cloudflare:acme-saas",
+  "facts": [
+    {
+      "collector": "cloudflare.exposure",
+      "target_id": "cloudflare:acme-saas",
+      "kind": "cloudflare.zone_security",
+      "key": "zone:acme-saas.example",
+      "data": {
+        "zone_id": "cfzone_acme_saas_01",
+        "zone_name": "acme-saas.example",
+        "ssl_mode": "strict",
+        "waf_enabled": true
+      }
+    },
+    {
+      "collector": "cloudflare.exposure",
+      "target_id": "cloudflare:acme-saas",
+      "kind": "cloudflare.dns_record",
+      "key": "rec:app.acme-saas.example",
+      "data": {
+        "zone_id": "cfzone_acme_saas_01",
+        "zone_name": "acme-saas.example",
+        "name": "app.acme-saas.example",
+        "type": "A",
+        "content": "203.0.113.50",
+        "proxied": true
+      }
+    },
+    {
+      "collector": "cloudflare.exposure",
+      "target_id": "cloudflare:acme-saas",
+      "kind": "cloudflare.dns_record",
+      "key": "rec:coolify.acme-saas.example",
+      "data": {
+        "zone_id": "cfzone_acme_saas_01",
+        "zone_name": "acme-saas.example",
+        "name": "coolify.acme-saas.example",
+        "type": "CNAME",
+        "content": "7b2e0a19.cfargotunnel.com",
+        "proxied": true,
+        "tunnel": true
+      }
+    },
+    {
+      "collector": "cloudflare.exposure",
+      "target_id": "cloudflare:acme-saas",
+      "kind": "cloudflare.dns_record",
+      "key": "rec:ssh.acme-saas.example",
+      "data": {
+        "zone_id": "cfzone_acme_saas_01",
+        "zone_name": "acme-saas.example",
+        "name": "ssh.acme-saas.example",
+        "type": "A",
+        "content": "203.0.113.50",
+        "proxied": false
+      }
+    }
+  ]
+}

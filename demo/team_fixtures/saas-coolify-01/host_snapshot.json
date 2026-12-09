@@ -1,0 +1,182 @@
+{
+  "host_id": "saas-coolify-01",
+  "hostname": "saas-coolify-01",
+  "public_ip": "203.0.113.50",
+  "collected_at": "2026-12-08T12:00:00Z",
+  "os": {
+    "id": "ubuntu",
+    "version_id": "24.04",
+    "codename": "noble",
+    "ecosystem": "Ubuntu:24.04"
+  },
+  "login_history_window": {
+    "earliest_observed_at": "2026-09-10T00:00:00Z",
+    "history_days": 89
+  },
+  "users": [
+    {
+      "username": "root",
+      "uid": 0,
+      "gid": 0,
+      "home": "/root",
+      "shell": "/bin/bash",
+      "groups": ["root"],
+      "interactive_shell": true,
+      "last_login_at": null,
+      "inactive_days": null
+    },
+    {
+      "username": "alice",
+      "uid": 1000,
+      "gid": 1000,
+      "home": "/home/alice",
+      "shell": "/bin/bash",
+      "groups": ["alice", "sudo"],
+      "interactive_shell": true,
+      "last_login_at": "2026-12-08T08:15:00Z",
+      "inactive_days": 0
+    },
+    {
+      "username": "dave",
+      "uid": 1004,
+      "gid": 1004,
+      "home": "/home/dave",
+      "shell": "/bin/bash",
+      "groups": ["dave", "sudo"],
+      "interactive_shell": true,
+      "last_login_at": "2026-10-12T17:20:00Z",
+      "inactive_days": 57
+    },
+    {
+      "username": "kyuu-ro",
+      "uid": 1099,
+      "gid": 1099,
+      "home": "/home/kyuu-ro",
+      "shell": "/bin/sh",
+      "groups": ["kyuu-ro"],
+      "interactive_shell": false,
+      "forced_command_only": true,
+      "last_login_at": "2026-12-08T11:59:00Z",
+      "inactive_days": 0
+    }
+  ],
+  "authorized_keys": [
+    {
+      "username": "alice",
+      "path": "/home/alice/.ssh/authorized_keys",
+      "key_type": "ssh-ed25519",
+      "public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKyuuTrustedAdminAliceKey0000000000000000001 alice@acme-saas.example",
+      "fingerprint": "SHA256:KyuuTrustedAliceEd25519KeyFingerprint000001",
+      "comment": "alice@acme-saas.example",
+      "forced_command": ""
+    },
+    {
+      "username": "dave",
+      "path": "/home/dave/.ssh/authorized_keys",
+      "key_type": "ssh-ed25519",
+      "public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKyuuOffboardedDaveKey0000000000000000000099 dave@acme-saas.example",
+      "fingerprint": "SHA256:KyuuOffboardedDaveEd25519KeyFingerprint00099",
+      "comment": "dave@acme-saas.example",
+      "forced_command": ""
+    }
+  ],
+  "sudoers": [],
+  "packages": [],
+  "dependency_manifests": [],
+  "static_secret_metadata": [],
+  "listening_sockets": [
+    {
+      "proto": "tcp",
+      "bind_address": "0.0.0.0",
+      "port": 80,
+      "process": "traefik",
+      "service": "coolify-proxy",
+      "firewall_allowed": true,
+      "external_verified": true
+    },
+    {
+      "proto": "tcp",
+      "bind_address": "0.0.0.0",
+      "port": 443,
+      "process": "traefik",
+      "service": "coolify-proxy",
+      "firewall_allowed": true,
+      "external_verified": true
+    },
+    {
+      "proto": "tcp",
+      "bind_address": "100.64.0.50",
+      "interface": "tailscale0",
+      "port": 22,
+      "process": "sshd",
+      "service": "ssh",
+      "tunnel": "tailscale",
+      "firewall_allowed": false,
+      "external_verified": false
+    },
+    {
+      "proto": "tcp",
+      "bind_address": "127.0.0.1",
+      "port": 8000,
+      "process": "coolify",
+      "service": "coolify-panel",
+      "tunnel": "cloudflare_tunnel",
+      "firewall_allowed": false,
+      "external_verified": false
+    }
+  ],
+  "tunnels": [
+    {
+      "kind": "tailscale",
+      "interface": "tailscale0",
+      "addresses": ["100.64.0.50/32"],
+      "process": "tailscaled",
+      "active": true
+    },
+    {
+      "kind": "cloudflare_tunnel",
+      "process": "cloudflared",
+      "upstream": "http://127.0.0.1:8000",
+      "hostname": "coolify.acme-saas.example",
+      "active": true
+    }
+  ],
+  "reverse_proxies": [
+    {
+      "kind": "traefik",
+      "config_path": "/data/coolify/proxy/traefik.yml",
+      "routes": [
+        { "host": "app.acme-saas.example", "entrypoints": ["websecure"], "upstream": "http://saas-web:3000", "public": true }
+      ]
+    }
+  ],
+  "containers": [
+    {
+      "name": "saas-web",
+      "image": "node:20-alpine",
+      "user": "1000:1000",
+      "privileged": false,
+      "docker_sock_mounted": false,
+      "sensitive_host_mounts": [],
+      "dangerous_caps": []
+    },
+    {
+      "name": "saas-billing",
+      "image": "node:20-alpine",
+      "user": "1000:1000",
+      "privileged": false,
+      "docker_sock_mounted": false,
+      "sensitive_host_mounts": [],
+      "dangerous_caps": []
+    },
+    {
+      "name": "saas-postgres",
+      "image": "postgres:16-alpine",
+      "user": "70:70",
+      "privileged": false,
+      "docker_sock_mounted": false,
+      "sensitive_host_mounts": [],
+      "dangerous_caps": []
+    }
+  ]
+}

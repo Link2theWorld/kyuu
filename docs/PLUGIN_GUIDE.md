@@ -2,7 +2,7 @@
 
 KYUU is structured around five open Go extension interfaces in `internal/core/plugins.go`, coordinated by a thread-safe `core.Registry`. Community contributors can add new telemetry sources, deterministic detection rules, notification channels, remediation command templates, and passive canary decoys without modifying the core orchestration loop.
 
-Adding a new `core.Collector` or `core.Notifier` is designed to take **under 100 lines of Go code** (excluding tests). For example, all five built-in P0 notifiers (`internal/notifiers/{telegram,ntfy,discord,slack,email}.go`) are between 69 and 95 lines each.
+Adding a new `core.Collector`, `core.Notifier`, or single-purpose `core.Rule` is designed to take **under 100 lines of Go code** (excluding tests). For example, all eight built-in notifiers (`internal/notifiers/{telegram,ntfy,discord,slack,email,webhook,teams,pagerduty}.go`) are between 69 and 98 lines each.
 
 ---
 
@@ -144,6 +144,8 @@ type Notifier interface {
 ```
 
 See `internal/notifiers/ntfy.go` (`76 LoC`) for a production notifier resolving bearer credentials from `security.Vault` and mapping `INTRUSION`/`CRITICAL`/`HIGH`/`RECON` events to priority headers.
+
+On-call channels must not page for audits. `internal/notifiers/pagerduty.go` (`89 LoC`) returns `nil` without sending for every `ev.Kind` other than `core.NotifyIntrusionAlert`; follow the same pattern for Opsgenie-style or SMS channels. `internal/notifiers/teams.go` (`98 LoC`) shows a Workflows Adaptive Card payload, and `internal/notifiers/webhook.go` (`90 LoC`) shows `X-Kyuu-Signature: sha256=<hex>` HMAC signing.
 
 ### Complete working example (`88 LoC`)
 
@@ -315,6 +317,96 @@ aslrRule := core.RuleFunc{
 }
 ```
 
+### Complete working example: egress rule over `egress.connection` (`81 LoC`)
+
+The rule below flags containers that open direct outbound SMTP connections (ports `25`, `465`, `587`) to public IPs, a common spam and exfiltration pattern. It reads only the canonical `egress.connection` schema (Section 7), so it works with any collector that emits that kind. Numeric fields are read through a helper because facts loaded back from SQLite decode JSON numbers as `float64`:
+
+```go
+package egressplus
+
+import (
+	"context"
+	"fmt"
+
+	"kyuu/internal/core"
+)
+
+const ruleID = "egress.direct_smtp"
+
+var smtpPorts = map[int]bool{25: true, 465: true, 587: true}
+
+func numField(v any) int {
+	switch n := v.(type) {
+	case int:
+		return n
+	case int64:
+		return int(n)
+	case float64:
+		return int(n)
+	}
+	return 0
+}
+
+func strField(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
+}
+
+// DirectSMTPRule returns a deterministic core.Rule.
+func DirectSMTPRule() core.Rule {
+	return core.RuleFunc{RuleID: ruleID, ModuleName: "module-3-egress", Fn: evaluate}
+}
+
+func evaluate(ctx context.Context, eval core.EvalContext) ([]core.Finding, error) {
+	var out []core.Finding
+	for _, f := range eval.FactsOfKind("egress.connection") {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		default:
+		}
+		port := numField(f.Data["port"])
+		container := strField(f.Data["container"])
+		public, _ := f.Data["is_public_ip"].(bool)
+		if smtpPorts[port] == false || public == false || container == "" {
+			continue
+		}
+		ip := strField(f.Data["ip"])
+		finding := core.Finding{
+			RuleID:   ruleID,
+			Module:   "module-3-egress",
+			Title:    fmt.Sprintf("Direct SMTP egress · %s → %s:%d", container, ip, port),
+			Severity: core.RiskMedium,
+			Impact:   core.ImpactDataExposure,
+			Asset: core.Asset{
+				Type:  "container",
+				ID:    f.TargetID + ":container:" + container,
+				Name:  container,
+				Host:  f.TargetID,
+				Scope: core.AssetScopeHost,
+			},
+			Reachability: core.Reachability{Level: core.ReachUnknown, Sources: []string{"egress.connection"}},
+			Remediation:  core.RemediationPlan{TemplateID: "EGRESS-02/block-anomalous-egress"},
+			Status:       core.StatusNew,
+			FirstSeenAt:  eval.Now,
+			LastSeenAt:   eval.Now,
+		}
+		finding.SetEvidence(map[string]any{
+			"container_name":   container,
+			"dest_port":        port,
+			"connection_count": numField(f.Data["connection_count"]),
+		})
+		finding.EnsureFingerprint(fmt.Sprintf("%s:%d", ip, port))
+		out = append(out, finding)
+	}
+	return out, nil
+}
+```
+
+Register it with `reg.RegisterRule(egressplus.DirectSMTPRule())`. The finding reuses the built-in `EGRESS-02/block-anomalous-egress` template, so no new remediation commands are introduced.
+
 ---
 
 ## 5. Reference contract: `core.RemediationTemplate`
@@ -376,7 +468,9 @@ type TrapPlugin interface {
 
 ## 7. Canonical `Fact.Kind` schema reference
 
-Built-in collectors (`internal/collectors/facts_builder.go`) and detection modules share 12 canonical `Fact.Kind` schemas. Reusing these schemas ensures custom collectors automatically feed KYUU's N-day, Identity, Secrets, Zero Trust, and Trap Recommendation rules.
+Built-in collectors and detection modules share the canonical `Fact.Kind` schemas below. Reusing these schemas ensures custom collectors automatically feed KYUU's N-day, Identity, Secrets, Egress, Cloud, Kubernetes, Cross-Audit, Zero Trust, and Trap Recommendation rules. Integer fields are Go `int` when produced in memory and decode as `float64` after a SQLite round trip, so rules should accept both.
+
+### Host, container, and repository facts (v0.1, `internal/collectors/facts_builder.go`)
 
 | `Fact.Kind` | `Fact.Key` format | `Fact.Data` fields |
 |---|---|---|
@@ -392,6 +486,64 @@ Built-in collectors (`internal/collectors/facts_builder.go`) and detection modul
 | `repo.dependency` | `<manifest>:<package>@<version>` | `manifest_path` (string), `ecosystem` (string), `scope` (`repo`), `package` (string), `version` (string) |
 | `secret.metadata` | `<location>:<line>:<key_name>` | `location` (string), `line` (int), `key_name` (string), `secret_kind` (string), `scope` (`host` or `repo`), `value_sha256` (64-char hex digest), `estimated_age_days` (int) |
 | `external.exposure` | `<source>:<public_ip>` | `public_ip` (string), `source` (`shodan_internetdb` or `external_probe`), `open_ports` (`[]int`), `verified_at` (RFC3339 string) |
+| `trust.github_key` | `<github_user>:<fingerprint>` | `github_user` (string), `org` (string, v0.2), `key_type` (string), `public_key` (string), `fingerprint` (string) |
+
+### Egress facts (v0.2, `internal/egress`)
+
+| `Fact.Kind` | `Fact.Key` format | `Fact.Data` fields |
+|---|---|---|
+| `egress.policy` | `<backend>` or `docker_network:<name>` | `source` (`iptables` / `nftables` / `ufw` / `docker_network`), `active` (bool), `default_policy` (string), `unrestricted_outbound` (bool), `unrestricted_cidrs` (`[]string`), `rule_count` (int), `rules` (`[]string`, normalized summaries), `is_core_host` (bool); Docker networks add `network_id`, `network_name`, `driver` (string), `internal`, `ip_masquerade` (bool), `subnets`, `containers` (`[]string`) |
+| `egress.connection` | `<proto>:<ip>:<domain>:<port>:<container>:<process>` | `ip`, `domain`, `proto`, `container`, `process` (string), `port` (int), `connection_count` (int), `max_duration_seconds` (int), `had_prior_dns` (bool), `is_public_ip` (bool), `observed_endpoints` (`[]string`), `first_seen`, `last_seen` (RFC3339 string), `sources` (`[]string`) |
+| `egress.dns` | `<domain>` | `domain` (string), `containers` (`[]string`), `resolved_ips` (`[]string`), `first_seen`, `last_seen` (RFC3339 string) |
+| `cloud.security_group` | `<provider>:<group_id>` | `group_id`, `group_name` (string), `attached_host` (target ID string), `is_core_host` (bool), and either `unrestricted_outbound` / `unrestricted_egress` / `allow_all_outbound` (bool) with `unrestricted_cidrs` (`[]string`), or `egress_rules` / `outbound_rules` (list of `direction`, `action`, `cidr`, `protocol`, `port`) |
+
+### Cloudflare facts (v0.2, `internal/cloudflare`)
+
+| `Fact.Kind` | `Fact.Key` format | `Fact.Data` fields |
+|---|---|---|
+| `cloudflare.dns_record` | `<zone_id>:<type>:<name>:<record_id>` | `zone_id`, `zone_name`, `record_id`, `name`, `record_type`, `target` (string; `[TXT_OMITTED]` for TXT), `proxied`, `proxiable` (bool), `ttl` (int), `origin_ip_exposed` (bool, unproxied `A` / `AAAA`) |
+| `cloudflare.zone_security` | `<zone_id>` | `zone_id`, `zone_name`, `ssl_mode`, `security_level` (string), `always_use_https`, `waf_enabled`, `managed_ruleset_enabled` (bool), `custom_waf_rule_count` (int) |
+
+### Cloud facts (v0.3, `internal/cloud`)
+
+| `Fact.Kind` | `Fact.Key` format | `Fact.Data` fields |
+|---|---|---|
+| `cloud.firewall_rule` | `<provider>:<firewall_id>:<direction>:<idx>:<cidr_idx>:<cidr>` | `provider` (`aws` / `hetzner` / `digitalocean` / `vultr` / `gcp`), `account_id`, `region`, `firewall_id`, `firewall_name`, `direction`, `protocol`, `cidr`, `action` (string), `from_port`, `to_port` (int), `open_to_world` (bool), `attached_targets` (`[]string`) |
+| `cloud.public_ip` | `<provider>:<ip>` | `provider`, `account_id`, `region`, `resource_id`, `resource_name`, `public_ip`, `ip_version` (string), `attached_to` (string) |
+| `cloud.iam_user` | `<provider>:<account_id>:<username>` | `provider`, `account_id`, `username`, `email` (string), `active`, `console_access`, `privileged`, `mfa_enabled` (bool) |
+| `cloud.iam_access_key` | `<provider>:<account_id>:<username>:<fp16>` | `provider`, `account_id`, `username`, `email` (string), `key_id` (masked string), `key_fingerprint` (SHA-256 hex), `active` (bool), `created_at` (string), `age_days` (int), `last_used_days` (int, `-1` when unknown), `mfa_enabled`, `privileged`, `sts_oidc_enabled` (bool); GCP adds `project_id` |
+| `cloud.iam_federation` | `<provider>:<account_id>` | `provider`, `account_id` (string), `sts_oidc_enabled` (bool), `oidc_providers` (`[]string`), `federated_roles_count`, `long_lived_keys_count` (int) |
+
+### Org and identity-provider facts (v0.2–v0.3, `internal/cloud`)
+
+| `Fact.Kind` | `Fact.Key` format | `Fact.Data` fields |
+|---|---|---|
+| `org.member` | `<provider>:<org>:<username>` | `provider` (`github` / `gitlab`), `org`, `username`, `email`, `role` (string), `privileged`, `two_factor_disabled`, `mfa_enabled`, `active`, `suspended`, `offboarded` (bool) |
+| `org.outside_collaborator` | `<provider>:<org>:<username>` | `provider`, `org`, `username` (string), `two_factor_disabled`, `mfa_enabled` (bool) |
+| `org.deploy_key` | `<provider>:<repo>:<key_id>` | `provider`, `org`, `repo`, `key_id`, `title`, `key_type`, `fingerprint`, `created_at` (string), `read_only`, `read_write` (bool) |
+| `org.member_ssh_key` | `<provider>:<org>:<username>:<fingerprint>` | `provider`, `org`, `username`, `email`, `key_type`, `public_key`, `fingerprint` (string), `active`, `offboarded` (bool) |
+| `idp.user` | `<provider>:<email>` | `provider` (`google_workspace` / `entra_id` / `okta`), `user_id`, `username`, `email`, `status` (string), `aliases` (`[]string`), `offboarded`, `privileged`, `mfa_enabled` (bool); Workspace adds `mfa_enforced` (bool) and `ssh_fingerprints` (`[]string`); Entra ID adds `tenant_id` |
+
+### Kubernetes facts (v0.3, `internal/k8s`)
+
+| `Fact.Kind` | `Fact.Key` format | `Fact.Data` fields |
+|---|---|---|
+| `k8s.pod` | `<cluster>:<namespace>/<name>` | `cluster`, `namespace`, `name`, `workload_kind`, `workload_name`, `service_account` (string), `is_system_namespace`, `host_network`, `host_pid`, `host_ipc` (bool), `containers`, `privileged_containers`, `root_containers`, `host_paths`, `sensitive_host_paths`, `dangerous_caps` (`[]string`) |
+| `k8s.workload` | `<cluster>:<namespace>/<kind>/<name>` | `cluster`, `namespace`, `kind` (`Deployment` / `DaemonSet` / `StatefulSet`), `name` (string), `replicas` (int), plus the same host namespace and container privilege fields as `k8s.pod` |
+| `k8s.service` | `<cluster>:<namespace>/<name>` | `cluster`, `namespace`, `name`, `service_type` (string), `ports`, `node_ports` (`[]int`), `external_ips`, `load_balancer_addrs` (`[]string`), `tunnel_isolated`, `is_system_namespace` (bool) |
+| `k8s.ingress` | `<cluster>:<namespace>/<name>:<rule_idx>:<path_idx>` | `cluster`, `namespace`, `name`, `ingress_class`, `host`, `path`, `backend_service`, `auth_mechanism` (string), `backend_port` (int), `tls_enabled`, `auth_configured`, `rate_limit_configured`, `tunnel_isolated`, `is_system_namespace` (bool) |
+| `k8s.cluster_role_binding` | `<cluster>:<name>` | `cluster`, `name`, `role_kind`, `role_name` (string), `is_cluster_admin`, `has_wildcard_permissions` (bool), `subjects` (`[]string`) |
+| `k8s.secret_meta` | `<cluster>:<namespace>/<name>` | `cluster`, `namespace`, `secret_name`, `secret_type`, `created_at` (string), `secret_age_days`, `mount_count` (int), `mounted_by_pods`, `env_used_by_pods` (`[]string`), `is_system_namespace` (bool). Never contains Secret values |
+
+### Zero Trust probe and static facts (v0.2–v0.3, `internal/ztv2`)
+
+| `Fact.Kind` | `Fact.Key` format | `Fact.Data` fields |
+|---|---|---|
+| `zt04.eastwest_probe` | `<source_node>-><host>:<port>` | `source_node`, `target_host`, `target_kind` (`database` / `internal_api`), `service` (string), `target_port`, `latency_ms` (int), `reachable` (bool). Emitted only when the opt-in TCP-handshake collector is enabled |
+| `zt05.route_auth` | `<proxy>:<path>:<idx>:<host><route>` | `proxy_kind`, `config_path`, `host`, `path`, `upstream`, `auth_mechanism` (string), `public`, `requires_auth`, `auth_configured`, `requires_rate_limit`, `rate_limit_configured` (bool) |
+| `zt05.auth_policy` | `<path>:<line>:<idx>:<policy_kind>` | `config_path`, `policy_kind`, `subject_name`, `finding_reason` (string), `line` (int), `expiry_enabled`, `rate_limit_enabled` (bool) |
+
+Collectors that perform any active check (such as `zt04.eastwest_probe`) must default to disabled and return no facts until the operator enables them. Collectors for `zt05.*` must stay static and must not open network sockets.
 
 ### Safe vs prohibited evidence keys (`core.ValidateEvidence`)
 
@@ -411,6 +563,7 @@ Built-in collectors (`internal/collectors/facts_builder.go`) and detection modul
 go test -race -count=1 ./...
 CGO_ENABLED=0 go build -trimpath -o ./bin/kyuu ./cmd/kyuu
 ./bin/kyuu demo --no-llm
+./bin/kyuu demo --team --no-llm
 ```
 
 3. Sign off every commit under the Developer Certificate of Origin (DCO) for GNU AGPL-3.0 using `-s` (see [CONTRIBUTING.md](../CONTRIBUTING.md)):

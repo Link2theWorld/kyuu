@@ -1,0 +1,654 @@
+package cloudflare
+
+import (
+	"bytes"
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"kyuu/internal/core"
+	"kyuu/internal/security"
+)
+
+// WAFAction enumerates permitted Cloudflare custom WAF rule actions for approved mitigations.
+type WAFAction string
+
+const (
+	// WAFActionManagedChallenge is the mandatory default action per PRD Module 5.2 P1.
+	WAFActionManagedChallenge WAFAction = "managed_challenge"
+	// WAFActionBlock is permitted only when explicitly chosen by an authorized human approver.
+	WAFActionBlock WAFAction = "block"
+
+	// DefaultWAFAction defaults to Managed Challenge rather than hard block (PRD 5.2 P1).
+	DefaultWAFAction = WAFActionManagedChallenge
+	// DefaultWAFTTL enforces a 7-day automatic expiration on IP mitigations (PRD 5.2 P1).
+	DefaultWAFTTL = 7 * 24 * time.Hour
+)
+
+var (
+	// ErrWAFActionDisabled is returned when Cloudflare WAF write mitigation is not explicitly enabled.
+	ErrWAFActionDisabled = errors.New("cloudflare: approved WAF action is disabled by default")
+	// ErrSeparateWAFTokenRequired enforces Red Line 3: WAF write token must be separate from read-only collector token.
+	ErrSeparateWAFTokenRequired = errors.New("cloudflare: separate minimal-privilege WAF token vault ref is required")
+	// ErrLedgerRequired enforces tamper-evident Audit Ledger logging before any Cloudflare WAF write call.
+	ErrLedgerRequired = errors.New("cloudflare: audit ledger is required before executing approved WAF action")
+	// ErrApprovalRequired indicates a missing or mismatched human approval record.
+	ErrApprovalRequired = errors.New("cloudflare: explicit human approval record is required")
+	// ErrUnauthorizedApprover indicates an approver ID outside the configured AllowedApprovers allowlist.
+	ErrUnauthorizedApprover = errors.New("cloudflare: approver ID is not in configured approver allowlist")
+	// ErrInvalidAttackerIP rejects non-public, private, loopback, or malformed source IPs.
+	ErrInvalidAttackerIP = errors.New("cloudflare: target IP must be a valid globally routable public IP")
+)
+
+// WAFApprovalConfig configures the opt-in human-approved Cloudflare WAF mitigation gate (Red Line 3 sole exception).
+type WAFApprovalConfig struct {
+	Enabled               bool // Strictly false by default
+	BaseURL               string
+	ZoneID                string
+	WAFTokenVaultRef      string
+	ReadOnlyTokenVaultRef string // Optional cross-check to guarantee token separation
+	AllowedApprovers      []string
+	DefaultAction         WAFAction
+	DefaultTTL            time.Duration
+	HTTPClient            *http.Client
+}
+
+// DefaultWAFApprovalConfig returns the safe PRD baseline: strictly disabled, managed_challenge, 7-day expiry.
+func DefaultWAFApprovalConfig() WAFApprovalConfig {
+	return WAFApprovalConfig{
+		Enabled:       false,
+		BaseURL:       DefaultAPIBaseURL,
+		DefaultAction: DefaultWAFAction,
+		DefaultTTL:    DefaultWAFTTL,
+	}
+}
+
+// WAFMitigationRequest represents a proposed Cloudflare WAF IP challenge/mitigation awaiting human approval.
+type WAFMitigationRequest struct {
+	RequestID   string    `json:"request_id"`
+	ZoneID      string    `json:"zone_id"`
+	SourceIP    string    `json:"source_ip"`
+	Action      WAFAction `json:"action"`
+	Reason      string    `json:"reason"`
+	TrapEventID string    `json:"trap_event_id,omitempty"`
+	RequestedBy string    `json:"requested_by"`
+	RequestedAt time.Time `json:"requested_at"`
+	ExpiresAt   time.Time `json:"expires_at"`
+}
+
+// HumanApproval captures explicit human authorization from an allowlisted operator.
+type HumanApproval struct {
+	RequestID  string    `json:"request_id"`
+	ApproverID string    `json:"approver_id"`
+	ApprovedAt time.Time `json:"approved_at"`
+	Channel    string    `json:"channel,omitempty"` // e.g. "slack", "cli", "dashboard"
+	Note       string    `json:"note,omitempty"`
+}
+
+// WAFAppliedRule records an active time-bounded rule applied to Cloudflare's custom firewall ruleset.
+type WAFAppliedRule struct {
+	RequestID  string    `json:"request_id"`
+	ZoneID     string    `json:"zone_id"`
+	RulesetID  string    `json:"ruleset_id"`
+	RuleID     string    `json:"rule_id"`
+	SourceIP   string    `json:"source_ip"`
+	Action     WAFAction `json:"action"`
+	Expression string    `json:"expression"`
+	ApproverID string    `json:"approver_id"`
+	AppliedAt  time.Time `json:"applied_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+}
+
+// WAFApprovalGate enforces default-off opt-in, separate minimal-privilege Vault token resolution,
+// managed_challenge + 7d expiration defaults, approver allowlist verification, and pre-execution Audit Ledger writes.
+type WAFApprovalGate struct {
+	mu               sync.Mutex
+	cfg              WAFApprovalConfig
+	vault            *security.Vault
+	ledger           *security.Ledger
+	loggedRequestIDs map[string]bool
+	appliedRules     []WAFAppliedRule
+}
+
+// NewWAFApprovalGate constructs a WAFApprovalGate.
+// When cfg.Enabled is false (the default), construction succeeds so callers can hold a disabled gate safely,
+// and every operation returns ErrWAFActionDisabled without touching Vault or network.
+func NewWAFApprovalGate(cfg WAFApprovalConfig, vault *security.Vault, ledger *security.Ledger) (*WAFApprovalGate, error) {
+	if strings.TrimSpace(cfg.BaseURL) == "" {
+		cfg.BaseURL = DefaultAPIBaseURL
+	}
+	if cfg.DefaultAction == "" {
+		cfg.DefaultAction = DefaultWAFAction
+	}
+	if cfg.DefaultTTL <= 0 {
+		cfg.DefaultTTL = DefaultWAFTTL
+	}
+
+	g := &WAFApprovalGate{
+		cfg:              cfg,
+		vault:            vault,
+		ledger:           ledger,
+		loggedRequestIDs: make(map[string]bool),
+	}
+	if !cfg.Enabled {
+		return g, nil
+	}
+	if err := g.validateEnabledInvariants(); err != nil {
+		return nil, err
+	}
+	return g, nil
+}
+
+// Enabled reports whether human-approved Cloudflare WAF actions are explicitly enabled.
+func (g *WAFApprovalGate) Enabled() bool {
+	return g != nil && g.cfg.Enabled
+}
+
+func (g *WAFApprovalGate) validateEnabledInvariants() error {
+	if g == nil || !g.cfg.Enabled {
+		return ErrWAFActionDisabled
+	}
+	if g.vault == nil {
+		return ErrVaultRequired
+	}
+	if g.ledger == nil {
+		return ErrLedgerRequired
+	}
+	if strings.TrimSpace(g.cfg.ZoneID) == "" {
+		return errors.New("cloudflare: zone_id is required when WAF action is enabled")
+	}
+	wafRef, err := validateVaultRef(g.cfg.WAFTokenVaultRef)
+	if err != nil {
+		if errors.Is(err, ErrTokenRefRequired) {
+			return ErrSeparateWAFTokenRequired
+		}
+		return err
+	}
+	roRef := strings.TrimSpace(g.cfg.ReadOnlyTokenVaultRef)
+	if roRef != "" && wafRef == roRef {
+		return ErrSeparateWAFTokenRequired
+	}
+	if len(g.cfg.AllowedApprovers) == 0 {
+		return errors.New("cloudflare: at least one allowed approver ID must be configured")
+	}
+	return nil
+}
+
+func (g *WAFApprovalGate) resolveMinimalPrivilegeToken() (string, error) {
+	wafToken, err := g.vault.Get(g.cfg.WAFTokenVaultRef)
+	if err != nil {
+		return "", fmt.Errorf("cloudflare: resolve minimal-privilege WAF token %q: %w", g.cfg.WAFTokenVaultRef, err)
+	}
+	wafToken = strings.TrimSpace(wafToken)
+	if wafToken == "" {
+		return "", ErrSeparateWAFTokenRequired
+	}
+	if roRef := strings.TrimSpace(g.cfg.ReadOnlyTokenVaultRef); roRef != "" && g.vault.Has(roRef) {
+		if roToken, err := g.vault.Get(roRef); err == nil {
+			if subtle.ConstantTimeCompare([]byte(wafToken), []byte(strings.TrimSpace(roToken))) == 1 {
+				return "", ErrSeparateWAFTokenRequired
+			}
+		}
+	}
+	return wafToken, nil
+}
+
+func normalizeAndValidateRequest(cfg WAFApprovalConfig, req WAFMitigationRequest, now time.Time) (WAFMitigationRequest, error) {
+	if now.IsZero() {
+		if !req.RequestedAt.IsZero() {
+			now = req.RequestedAt.UTC()
+		} else {
+			now = time.Now().UTC()
+		}
+	} else {
+		now = now.UTC()
+	}
+
+	ip, err := validatePublicAttackerIP(req.SourceIP)
+	if err != nil {
+		return WAFMitigationRequest{}, err
+	}
+	req.SourceIP = ip
+
+	if strings.TrimSpace(req.ZoneID) == "" {
+		req.ZoneID = strings.TrimSpace(cfg.ZoneID)
+	}
+	if req.Action == "" {
+		if cfg.DefaultAction != "" {
+			req.Action = cfg.DefaultAction
+		} else {
+			req.Action = DefaultWAFAction
+		}
+	}
+	if req.Action != WAFActionManagedChallenge && req.Action != WAFActionBlock {
+		return WAFMitigationRequest{}, fmt.Errorf("cloudflare: unsupported WAF action %q", req.Action)
+	}
+
+	if req.RequestedAt.IsZero() {
+		req.RequestedAt = now
+	} else {
+		req.RequestedAt = req.RequestedAt.UTC()
+	}
+
+	ttl := cfg.DefaultTTL
+	if ttl <= 0 {
+		ttl = DefaultWAFTTL
+	}
+	if req.ExpiresAt.IsZero() {
+		req.ExpiresAt = req.RequestedAt.Add(ttl)
+	} else {
+		req.ExpiresAt = req.ExpiresAt.UTC()
+		if !req.ExpiresAt.After(req.RequestedAt) {
+			return WAFMitigationRequest{}, errors.New("cloudflare: expires_at must be after requested_at")
+		}
+	}
+
+	if strings.TrimSpace(req.RequestedBy) == "" {
+		req.RequestedBy = "kyuu"
+	}
+	req.Reason = core.SanitizeUntrustedText(strings.TrimSpace(req.Reason), 120)
+
+	if strings.TrimSpace(req.RequestID) == "" {
+		seed := fmt.Sprintf("%s:%s:%s:%s", req.ZoneID, req.SourceIP, req.Action, req.RequestedAt.Format(time.RFC3339Nano))
+		req.RequestID = "wafreq_" + core.ComputeFingerprint("cloudflare.waf.request", req.ZoneID, seed)[:16]
+	}
+	return req, nil
+}
+
+// CreateRequest validates a proposed WAF action, applies `managed_challenge` and 7-day expiry defaults,
+// and logs a tamper-evident `cloudflare.waf.request` entry to `security.Ledger`.
+func (g *WAFApprovalGate) CreateRequest(req WAFMitigationRequest) (WAFMitigationRequest, error) {
+	if err := g.validateEnabledInvariants(); err != nil {
+		return WAFMitigationRequest{}, err
+	}
+	if _, err := g.resolveMinimalPrivilegeToken(); err != nil {
+		return WAFMitigationRequest{}, err
+	}
+
+	norm, err := normalizeAndValidateRequest(g.cfg, req, req.RequestedAt)
+	if err != nil {
+		return WAFMitigationRequest{}, err
+	}
+
+	details := map[string]string{
+		"request_id":    norm.RequestID,
+		"zone_id":       norm.ZoneID,
+		"source_ip":     norm.SourceIP,
+		"action":        string(norm.Action),
+		"expires_at":    norm.ExpiresAt.Format(time.RFC3339),
+		"trap_event_id": sanitizeCleanLabel(norm.TrapEventID, ""),
+		"reason":        norm.Reason,
+	}
+	if _, err := g.ledger.Append("cloudflare.waf.request", norm.RequestedBy, norm.SourceIP, details); err != nil {
+		return WAFMitigationRequest{}, fmt.Errorf("cloudflare: append WAF request to ledger: %w", err)
+	}
+
+	g.mu.Lock()
+	g.loggedRequestIDs[norm.RequestID] = true
+	g.mu.Unlock()
+	return norm, nil
+}
+
+// ApproveAndExecute verifies the human approval record against AllowedApprovers, records request (if not yet logged),
+// approval, and execution entries in `security.Ledger` BEFORE calling the Cloudflare Rulesets API,
+// and applies the time-bounded rule.
+func (g *WAFApprovalGate) ApproveAndExecute(ctx context.Context, req WAFMitigationRequest, approval HumanApproval) (WAFAppliedRule, error) {
+	if err := ctx.Err(); err != nil {
+		return WAFAppliedRule{}, err
+	}
+	if err := g.validateEnabledInvariants(); err != nil {
+		return WAFAppliedRule{}, err
+	}
+	token, err := g.resolveMinimalPrivilegeToken()
+	if err != nil {
+		return WAFAppliedRule{}, err
+	}
+
+	now := approval.ApprovedAt.UTC()
+	if approval.ApprovedAt.IsZero() {
+		now = time.Now().UTC()
+	}
+
+	normReq, err := normalizeAndValidateRequest(g.cfg, req, req.RequestedAt)
+	if err != nil {
+		return WAFAppliedRule{}, err
+	}
+
+	approverID := strings.TrimSpace(approval.ApproverID)
+	if approverID == "" {
+		return WAFAppliedRule{}, ErrApprovalRequired
+	}
+	if strings.TrimSpace(approval.RequestID) == "" || strings.TrimSpace(approval.RequestID) != normReq.RequestID {
+		return WAFAppliedRule{}, ErrApprovalRequired
+	}
+
+	if !g.isApproverAllowed(approverID) {
+		_, _ = g.ledger.Append("cloudflare.waf.approval_rejected", approverID, normReq.SourceIP, map[string]string{
+			"request_id": normReq.RequestID,
+			"zone_id":    normReq.ZoneID,
+			"source_ip":  normReq.SourceIP,
+			"reason":     "approver_not_in_allowlist",
+		})
+		return WAFAppliedRule{}, ErrUnauthorizedApprover
+	}
+
+	// Ensure `cloudflare.waf.request` exists in the Audit Ledger before `approval` and `execution`.
+	g.mu.Lock()
+	alreadyLogged := g.loggedRequestIDs[normReq.RequestID]
+	g.mu.Unlock()
+
+	if !alreadyLogged {
+		reqDetails := map[string]string{
+			"request_id":    normReq.RequestID,
+			"zone_id":       normReq.ZoneID,
+			"source_ip":     normReq.SourceIP,
+			"action":        string(normReq.Action),
+			"expires_at":    normReq.ExpiresAt.Format(time.RFC3339),
+			"trap_event_id": sanitizeCleanLabel(normReq.TrapEventID, ""),
+			"reason":        normReq.Reason,
+		}
+		if _, err := g.ledger.Append("cloudflare.waf.request", normReq.RequestedBy, normReq.SourceIP, reqDetails); err != nil {
+			return WAFAppliedRule{}, fmt.Errorf("cloudflare: append WAF request to ledger: %w", err)
+		}
+		g.mu.Lock()
+		g.loggedRequestIDs[normReq.RequestID] = true
+		g.mu.Unlock()
+	}
+
+	// Write explicit human approval entry to Audit Ledger BEFORE calling Cloudflare.
+	approvalDetails := map[string]string{
+		"request_id":  normReq.RequestID,
+		"approver_id": approverID,
+		"approved_at": now.Format(time.RFC3339),
+		"channel":     sanitizeCleanLabel(approval.Channel, "direct"),
+		"action":      string(normReq.Action),
+		"expires_at":  normReq.ExpiresAt.Format(time.RFC3339),
+		"note":        core.SanitizeUntrustedText(strings.TrimSpace(approval.Note), 120),
+	}
+	if _, err := g.ledger.Append("cloudflare.waf.approval", approverID, normReq.SourceIP, approvalDetails); err != nil {
+		return WAFAppliedRule{}, fmt.Errorf("cloudflare: append WAF approval to ledger: %w", err)
+	}
+
+	expr := fmt.Sprintf("(ip.src eq %s)", normReq.SourceIP)
+
+	// Write execution entry to Audit Ledger BEFORE calling Cloudflare Rulesets API.
+	execDetails := map[string]string{
+		"request_id":  normReq.RequestID,
+		"approver_id": approverID,
+		"zone_id":     normReq.ZoneID,
+		"source_ip":   normReq.SourceIP,
+		"action":      string(normReq.Action),
+		"expression":  expr,
+		"expires_at":  normReq.ExpiresAt.Format(time.RFC3339),
+	}
+	if _, err := g.ledger.Append("cloudflare.waf.execution", approverID, normReq.SourceIP, execDetails); err != nil {
+		return WAFAppliedRule{}, fmt.Errorf("cloudflare: append WAF execution to ledger: %w", err)
+	}
+
+	rulesetID, ruleID, err := g.pushCustomFirewallRule(ctx, token, normReq, expr)
+	if err != nil {
+		return WAFAppliedRule{}, err
+	}
+
+	applied := WAFAppliedRule{
+		RequestID:  normReq.RequestID,
+		ZoneID:     normReq.ZoneID,
+		RulesetID:  rulesetID,
+		RuleID:     ruleID,
+		SourceIP:   normReq.SourceIP,
+		Action:     normReq.Action,
+		Expression: expr,
+		ApproverID: approverID,
+		AppliedAt:  now,
+		ExpiresAt:  normReq.ExpiresAt,
+	}
+
+	g.mu.Lock()
+	g.appliedRules = append(g.appliedRules, applied)
+	g.mu.Unlock()
+
+	return applied, nil
+}
+
+// TrackAppliedRules imports previously persisted WAFAppliedRule entries (deduplicated by RuleID)
+// so a long-running `kyuu serve` process can enforce 7-day automatic expiry on rules applied
+// earlier by one-shot `kyuu approve` or ChatOps invocations.
+func (g *WAFApprovalGate) TrackAppliedRules(rules []WAFAppliedRule) {
+	if g == nil || len(rules) == 0 {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	seen := make(map[string]bool, len(g.appliedRules))
+	for _, existing := range g.appliedRules {
+		if id := strings.TrimSpace(existing.RuleID); id != "" {
+			seen[id] = true
+		}
+	}
+	for _, r := range rules {
+		id := strings.TrimSpace(r.RuleID)
+		if id != "" && seen[id] {
+			continue
+		}
+		if id != "" {
+			seen[id] = true
+		}
+		g.appliedRules = append(g.appliedRules, r)
+	}
+}
+
+// AppliedRules returns a defensive copy of currently tracked active WAF rules.
+func (g *WAFApprovalGate) AppliedRules() []WAFAppliedRule {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]WAFAppliedRule(nil), g.appliedRules...)
+}
+
+// RevokeExpired deletes any tracked rules whose 7-day (or configured) ExpiresAt has passed,
+// recording each revocation in `security.Ledger` before calling Cloudflare.
+func (g *WAFApprovalGate) RevokeExpired(ctx context.Context, now time.Time) ([]string, error) {
+	if err := g.validateEnabledInvariants(); err != nil {
+		return nil, err
+	}
+	token, err := g.resolveMinimalPrivilegeToken()
+	if err != nil {
+		return nil, err
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+
+	g.mu.Lock()
+	snapshot := append([]WAFAppliedRule(nil), g.appliedRules...)
+	g.mu.Unlock()
+
+	var revokedIDs []string
+	var remaining []WAFAppliedRule
+
+	for _, r := range snapshot {
+		if now.Before(r.ExpiresAt) {
+			remaining = append(remaining, r)
+			continue
+		}
+		if _, err := g.ledger.Append("cloudflare.waf.expire_revoke", "system", r.SourceIP, map[string]string{
+			"request_id": r.RequestID,
+			"zone_id":    r.ZoneID,
+			"ruleset_id": r.RulesetID,
+			"rule_id":    r.RuleID,
+			"expired_at": r.ExpiresAt.Format(time.RFC3339),
+		}); err != nil {
+			return revokedIDs, err
+		}
+		if err := g.deleteCustomFirewallRule(ctx, token, r.ZoneID, r.RulesetID, r.RuleID); err != nil {
+			return revokedIDs, err
+		}
+		revokedIDs = append(revokedIDs, r.RuleID)
+	}
+
+	g.mu.Lock()
+	g.appliedRules = remaining
+	g.mu.Unlock()
+	return revokedIDs, nil
+}
+
+func (g *WAFApprovalGate) isApproverAllowed(approverID string) bool {
+	for _, allowed := range g.cfg.AllowedApprovers {
+		a := strings.TrimSpace(allowed)
+		if a != "" && subtle.ConstantTimeCompare([]byte(approverID), []byte(a)) == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *WAFApprovalGate) httpClient() *http.Client {
+	if g.cfg.HTTPClient != nil {
+		return g.cfg.HTTPClient
+	}
+	return &http.Client{Timeout: 10 * time.Second}
+}
+
+type cfCustomRulePayload struct {
+	Action      string `json:"action"`
+	Expression  string `json:"expression"`
+	Description string `json:"description"`
+	Enabled     bool   `json:"enabled"`
+}
+
+type cfEntrypointCreatePayload struct {
+	Rules []cfCustomRulePayload `json:"rules"`
+}
+
+func (g *WAFApprovalGate) pushCustomFirewallRule(ctx context.Context, token string, req WAFMitigationRequest, expr string) (rulesetID, ruleID string, err error) {
+	base := strings.TrimRight(strings.TrimSpace(g.cfg.BaseURL), "/")
+	desc := fmt.Sprintf("KYUU approved mitigation req=%s expires=%s", req.RequestID, req.ExpiresAt.Format(time.RFC3339))
+	ruleBody := cfCustomRulePayload{
+		Action:      string(req.Action),
+		Expression:  expr,
+		Description: desc,
+		Enabled:     true,
+	}
+
+	rawRule, err := json.Marshal(ruleBody)
+	if err != nil {
+		return "", "", err
+	}
+
+	postURL := fmt.Sprintf("%s/zones/%s/rulesets/phases/http_request_firewall_custom/entrypoint/rules",
+		base, url.PathEscape(req.ZoneID))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, postURL, bytes.NewReader(rawRule))
+	if err != nil {
+		return "", "", err
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+token)
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := g.httpClient().Do(httpReq)
+	if err != nil {
+		return "", "", fmt.Errorf("cloudflare: POST custom firewall rule failed: %w", err)
+	}
+	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	_ = resp.Body.Close()
+
+	// If zone has no custom firewall entrypoint ruleset yet, initialize entrypoint via PUT.
+	if resp.StatusCode == http.StatusNotFound {
+		putBody, _ := json.Marshal(cfEntrypointCreatePayload{Rules: []cfCustomRulePayload{ruleBody}})
+		putURL := fmt.Sprintf("%s/zones/%s/rulesets/phases/http_request_firewall_custom/entrypoint",
+			base, url.PathEscape(req.ZoneID))
+		putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, putURL, bytes.NewReader(putBody))
+		if err != nil {
+			return "", "", err
+		}
+		putReq.Header.Set("Authorization", "Bearer "+token)
+		putReq.Header.Set("Content-Type", "application/json")
+
+		putResp, err := g.httpClient().Do(putReq)
+		if err != nil {
+			return "", "", fmt.Errorf("cloudflare: PUT custom firewall entrypoint failed: %w", err)
+		}
+		respBytes, _ = io.ReadAll(io.LimitReader(putResp.Body, 2*1024*1024))
+		_ = putResp.Body.Close()
+		resp = putResp
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", "", fmt.Errorf("cloudflare: rulesets API rejected rule with HTTP %d", resp.StatusCode)
+	}
+
+	var env cfEnvelope[cfRuleset]
+	if err := json.Unmarshal(respBytes, &env); err != nil {
+		return "", "", fmt.Errorf("cloudflare: decode ruleset response: %w", err)
+	}
+	if !env.Success {
+		return "", "", errors.New("cloudflare: rulesets API returned success=false")
+	}
+
+	rulesetID = env.Result.ID
+	if len(env.Result.Rules) > 0 {
+		ruleID = env.Result.Rules[len(env.Result.Rules)-1].ID
+	}
+	if ruleID == "" {
+		ruleID = req.RequestID
+	}
+	return rulesetID, ruleID, nil
+}
+
+func (g *WAFApprovalGate) deleteCustomFirewallRule(ctx context.Context, token, zoneID, rulesetID, ruleID string) error {
+	base := strings.TrimRight(strings.TrimSpace(g.cfg.BaseURL), "/")
+	delURL := fmt.Sprintf("%s/zones/%s/rulesets/%s/rules/%s",
+		base, url.PathEscape(zoneID), url.PathEscape(rulesetID), url.PathEscape(ruleID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, delURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := g.httpClient().Do(req)
+	if err != nil {
+		return fmt.Errorf("cloudflare: DELETE expired WAF rule failed: %w", err)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024*1024))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
+		return fmt.Errorf("cloudflare: DELETE expired WAF rule returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func validatePublicAttackerIP(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", ErrInvalidAttackerIP
+	}
+	addr, err := netip.ParseAddr(trimmed)
+	if err != nil {
+		return "", ErrInvalidAttackerIP
+	}
+	addr = addr.Unmap()
+	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+		return "", ErrInvalidAttackerIP
+	}
+	if addr.Is4() {
+		b := addr.As4()
+		if b[0] == 100 && (b[1]&0xc0) == 64 {
+			return "", ErrInvalidAttackerIP
+		}
+		if b[0] == 0 || b[0] >= 224 {
+			return "", ErrInvalidAttackerIP
+		}
+	}
+	return addr.String(), nil
+}

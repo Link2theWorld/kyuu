@@ -157,9 +157,19 @@ func splitRecipients(raw string) []string {
 	return out
 }
 
-// BuildChannelNotifier constructs one of the 5 P0 Notifier plugins from a NotifierChannelConfig.
+// SupportedChannelTypes lists every notifier channel type accepted by BuildChannelNotifier:
+// the 5 P0 channels plus the v0.2 webhook, Microsoft Teams, and PagerDuty (intrusion-only) channels.
+var SupportedChannelTypes = []string{"telegram", "ntfy", "email", "discord", "slack", "webhook", "teams", "pagerduty"}
+
+// BuildChannelNotifier constructs one of the 8 Notifier plugins from a NotifierChannelConfig.
 func BuildChannelNotifier(ch core.NotifierChannelConfig, globalMinimal bool, vault SecretGetter, client *http.Client) (core.Notifier, error) {
 	switch strings.ToLower(strings.TrimSpace(ch.Type)) {
+	case "webhook":
+		return NewWebhookNotifier(ch, globalMinimal, vault, client), nil
+	case "teams", "msteams", "microsoft_teams":
+		return NewTeamsNotifier(ch, globalMinimal, vault, client), nil
+	case "pagerduty":
+		return NewPagerDutyNotifier(ch, globalMinimal, vault, client), nil
 	case "telegram":
 		return NewTelegramNotifier(ch, globalMinimal, vault, client), nil
 	case "ntfy":

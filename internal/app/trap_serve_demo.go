@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"kyuu/internal/core"
+	"kyuu/internal/dashboard"
 	"kyuu/internal/identity"
 	"kyuu/internal/llm"
 	"kyuu/internal/notifiers"
@@ -28,6 +29,7 @@ import (
 	"kyuu/internal/store"
 	"kyuu/internal/traps"
 	"kyuu/internal/ui"
+	"kyuu/internal/ztv2"
 )
 
 // TrapPlanOptions configures `kyuu trap plan`.
@@ -53,17 +55,22 @@ type TrapTestOptions struct {
 
 // ServeOptions configures `kyuu serve`.
 type ServeOptions struct {
-	ListenAddr string
-	Interval   string
-	Once       bool
-	FlushRecon bool
-	ReadyCh    chan<- string
+	ListenAddr       string
+	Interval         string
+	Once             bool
+	FlushRecon       bool
+	Dashboard        bool
+	DashboardAddr    string
+	ChatOps          bool
+	ReadyCh          chan<- string
+	DashboardReadyCh chan<- string
 }
 
 // DemoOptions configures `kyuu demo`.
 type DemoOptions struct {
 	WorkDir           string
 	SimulateIntrusion bool
+	Team              bool
 	Docker            bool
 }
 
@@ -75,6 +82,7 @@ type DemoResult struct {
 	SelfTest       *traps.SelfTestResult
 	ReconDigest    *core.ReconDigest
 	IntrusionAlert *core.IntrusionAlert
+	Egress         *EgressResult
 }
 
 // RunTrapPlan recommends decoy placements from stored findings/facts, writes the deployment bundle
@@ -610,6 +618,49 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		return err
 	}
 
+	ledger, err := security.OpenLedger(cfg.Storage.LedgerPath)
+	if err != nil {
+		return err
+	}
+	wafGate, err := newWAFGate(g, cfg, vault, ledger)
+	if err != nil {
+		return err
+	}
+	if _, err := revokeExpiredWAFRules(ctx, cfg, wafGate, g.nowUTC()); err != nil {
+		return err
+	}
+
+	dashboardAddr := firstNonEmpty(opts.DashboardAddr, cfg.Dashboard.ListenAddr)
+	enableDashboard := opts.Dashboard || dashboardAddr != ""
+	var dashSrv *dashboard.Server
+	if enableDashboard {
+		dashSrv, err = dashboard.NewServer(dashboard.Config{
+			Store:             st,
+			Vault:             vault,
+			AuthTokenVaultRef: cfg.Dashboard.AuthTokenVaultRef,
+			AppConfig:         cfg,
+			Locale:            cfg.Dashboard.Locale,
+			Theme:             cfg.Dashboard.Theme,
+			Accent:            ui.AccentName(cfg.Dashboard.Accent),
+			AccentStyle:       ui.AccentStyle(cfg.Dashboard.AccentStyle),
+			Now:               g.Now,
+			ZeroTrustEvaluator: func(eval core.EvalContext, fs []core.Finding) core.ZeroTrustScore {
+				return ztv2.EvaluateAllLaws(ctx, eval, fs)
+			},
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	var chatRuntime *chatopsRuntime
+	if opts.ChatOps {
+		chatRuntime, err = buildChatOpsRuntime(g, cfg, st, vault, ledger)
+		if err != nil {
+			return err
+		}
+	}
+
 	if opts.Once {
 		if strings.TrimSpace(cfg.Serve.ListenAddr) != "" {
 			ln, err := net.Listen("tcp", cfg.Serve.ListenAddr)
@@ -621,6 +672,26 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			if opts.ReadyCh != nil {
 				select {
 				case opts.ReadyCh <- boundAddr:
+				default:
+				}
+			}
+			if enableDashboard && (dashboardAddr == "" || dashboardAddr == cfg.Serve.ListenAddr) && opts.DashboardReadyCh != nil {
+				select {
+				case opts.DashboardReadyCh <- boundAddr:
+				default:
+				}
+			}
+		}
+		if enableDashboard && dashboardAddr != "" && dashboardAddr != cfg.Serve.ListenAddr {
+			dLn, err := net.Listen("tcp", dashboardAddr)
+			if err != nil {
+				return fmt.Errorf("app: bind dashboard %s: %w", dashboardAddr, err)
+			}
+			dBound := dLn.Addr().String()
+			_ = dLn.Close()
+			if opts.DashboardReadyCh != nil {
+				select {
+				case opts.DashboardReadyCh <- dBound:
 				default:
 				}
 			}
@@ -665,31 +736,93 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		}
 	}
 
+	separateDashboard := enableDashboard && dashboardAddr != "" && dashboardAddr != cfg.Serve.ListenAddr
+	primaryHandler := buildServeHTTPHandler(receiver, dashSrv, !separateDashboard, chatRuntime)
+
 	httpSrv := &http.Server{
-		Handler:           receiver,
+		Handler:           primaryHandler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 4)
 	go func() {
 		if sErr := httpSrv.Serve(ln); sErr != nil && !errors.Is(sErr, http.ErrServerClosed) {
 			errCh <- sErr
 		}
-		close(errCh)
 	}()
+
+	var dashHTTPSrv *http.Server
+	if enableDashboard {
+		activeDashAddr := boundAddr
+		if separateDashboard {
+			dLn, dErr := net.Listen("tcp", dashboardAddr)
+			if dErr != nil {
+				_ = ln.Close()
+				return fmt.Errorf("app: listen dashboard on %s: %w", dashboardAddr, dErr)
+			}
+			activeDashAddr = dLn.Addr().String()
+			dashHTTPSrv = &http.Server{
+				Handler:           dashSrv.Handler(),
+				ReadHeaderTimeout: 10 * time.Second,
+			}
+			go func() {
+				if dServeErr := dashHTTPSrv.Serve(dLn); dServeErr != nil && !errors.Is(dServeErr, http.ErrServerClosed) {
+					errCh <- dServeErr
+				}
+			}()
+		}
+		if opts.DashboardReadyCh != nil {
+			select {
+			case opts.DashboardReadyCh <- activeDashAddr:
+			default:
+			}
+		}
+		if cfg.Notifiers.MinimalDetail {
+			writeOut(fmt.Sprintf(" KYUU dashboard · http://%s · minimal detail references kyuu show <id> and /findings/<id>", activeDashAddr))
+		} else {
+			writeOut(fmt.Sprintf(" KYUU dashboard · http://%s", activeDashAddr))
+		}
+	}
+
+	if chatRuntime != nil {
+		if cfg.ChatOps.Slack.Enabled {
+			writeOut(" KYUU chatops · Slack Socket Mode outbound session active")
+			go func() {
+				if sErr := chatRuntime.slack.RunSocketMode(ctx); sErr != nil && !errors.Is(sErr, context.Canceled) {
+					errCh <- sErr
+				}
+			}()
+		}
+		if cfg.ChatOps.Discord.Enabled {
+			writeOut(" KYUU chatops · Discord Gateway outbound session active")
+			go func() {
+				if dErr := chatRuntime.discord.RunGateway(ctx); dErr != nil && !errors.Is(dErr, context.Canceled) {
+					errCh <- dErr
+				}
+			}()
+		}
+	}
 
 	auditTicker := time.NewTicker(intervalDur)
 	defer auditTicker.Stop()
 	dailyTicker := time.NewTicker(24 * time.Hour)
 	defer dailyTicker.Stop()
 
+	shutdownAll := func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shutCtx)
+		if dashHTTPSrv != nil {
+			_ = dashHTTPSrv.Shutdown(shutCtx)
+		}
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
-			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = httpSrv.Shutdown(shutCtx)
+			shutdownAll()
 			return nil
 		case sErr := <-errCh:
+			shutdownAll()
 			return sErr
 		case <-auditTicker.C:
 			if len(cfg.Targets) > 0 {
@@ -697,9 +830,36 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			}
 		case <-dailyTicker.C:
 			_, _ = st.PruneRetention(ctx, cfg.Storage.RetentionDays, g.nowUTC())
+			_, _ = revokeExpiredWAFRules(ctx, cfg, wafGate, g.nowUTC())
 			_ = flushRecon(false)
 		}
 	}
+}
+
+func buildServeHTTPHandler(receiver http.Handler, dashSrv *dashboard.Server, mountDashboard bool, chatRuntime *chatopsRuntime) http.Handler {
+	if (!mountDashboard || dashSrv == nil) && chatRuntime == nil {
+		return receiver
+	}
+	dashHandler := http.Handler(nil)
+	if mountDashboard && dashSrv != nil {
+		dashHandler = dashSrv.Handler()
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if chatRuntime != nil && (p == "/slack/interactions" || p == "/slack" || p == "/discord/interactions" || p == "/discord") {
+			chatRuntime.handler.ServeHTTP(w, r)
+			return
+		}
+		if strings.HasPrefix(p, "/_kyuu/") || strings.HasPrefix(p, "/canary/") || p == "/api/v1/traps/callback" {
+			receiver.ServeHTTP(w, r)
+			return
+		}
+		if dashHandler != nil {
+			dashHandler.ServeHTTP(w, r)
+			return
+		}
+		receiver.ServeHTTP(w, r)
+	})
 }
 
 var fakeEnvKeyPattern = regexp.MustCompile(`INTERNAL_VAULT_API_KEY=(\S+)`)
@@ -707,6 +867,9 @@ var fakeEnvKeyPattern = regexp.MustCompile(`INTERNAL_VAULT_API_KEY=(\S+)`)
 // RunDemo launches the out-of-the-box 3-host PRD 4.1 target lab walkthrough using golden fixtures
 // (or prints/launches demo/docker-compose.yml when --docker is selected).
 func RunDemo(ctx context.Context, g GlobalOptions, opts DemoOptions) (*DemoResult, error) {
+	if opts.Team {
+		return runTeamDemo(ctx, g, opts)
+	}
 	out := g.stdout()
 	renderer := NewRenderer(g, false)
 

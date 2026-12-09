@@ -30,7 +30,7 @@ func TestCLI_HelpTopics_Version_AndInterspersedGlobalFlags(t *testing.T) {
 	for _, argv := range [][]string{{"version"}, {"--version"}, {"-v"}} {
 		var out, errBuf bytes.Buffer
 		code := Execute(context.Background(), argv, strings.NewReader(""), &out, &errBuf)
-		if code != 0 || !strings.HasPrefix(strings.TrimSpace(out.String()), "kyuu ") {
+		if code != 0 || strings.TrimSpace(out.String()) != "kyuu 0.3.0" {
 			t.Fatalf("Execute(%v) code=%d out=%q err=%q", argv, code, out.String(), errBuf.String())
 		}
 		assertCleanCopy(t, "version", out.String())
@@ -38,14 +38,20 @@ func TestCLI_HelpTopics_Version_AndInterspersedGlobalFlags(t *testing.T) {
 
 	// 2. Help topics and 1:1 flag alignment with README.md.
 	helpExpectations := map[string][]string{
-		"":      {"--config", "--no-llm", "--no-color", "--passphrase", "demo", "init", "audit", "show", "trap plan", "trap test", "serve", "ask", "version", "help"},
-		"demo":  {"--work-dir", "--simulate-intrusion", "--docker"},
-		"init":  {"--non-interactive", "--host", "--fixture-dir", "--github-user", "--trusted-key", "--ntfy-url", "--discord-webhook", "--slack-webhook", "--telegram-token", "--telegram-chat", "--llm-provider", "--llm-url", "--llm-model", "--llm-api-key", "--external-view", "--probe-endpoint", "--write-target-script"},
-		"audit": {"--only-new", "--notify", "--no-notify", "--export-jsonl", "--export-sarif", "--create-github-issue", "--github-repo"},
-		"show":  {"--ai", "--json", "--accept", "--allowlist", "--expires"},
-		"trap":  {"trap plan", "trap test", "--output-dir", "--callback-mode", "--callback-url", "--trap-id"},
-		"serve": {"--listen", "--interval", "--once", "--flush-recon"},
-		"ask":   {"--limit", "--json"},
+		"":        {"--config", "--no-llm", "--no-color", "--passphrase", "demo", "init", "audit", "show", "trap plan", "trap test", "egress", "approve", "chatops", "ci", "serve", "mcp", "tarpit", "ask", "version", "help"},
+		"demo":    {"--work-dir", "--simulate-intrusion", "--team", "--docker"},
+		"init":    {"--non-interactive", "--host", "--fixture-dir", "--github-user", "--trusted-key", "--ntfy-url", "--discord-webhook", "--slack-webhook", "--telegram-token", "--telegram-chat", "--llm-provider", "--llm-url", "--llm-model", "--llm-api-key", "--external-view", "--probe-endpoint", "--write-target-script"},
+		"audit":   {"--only-new", "--notify", "--no-notify", "--export-jsonl", "--export-sarif", "--create-github-issue", "--github-repo", "--sync-linear", "--create-gitlab-issue", "--gitlab-project", "--create-jira-issue", "--jira-project", "--mitigation-draft"},
+		"show":    {"--ai", "--json", "--accept", "--allowlist", "--expires"},
+		"trap":    {"trap plan", "trap test", "--output-dir", "--callback-mode", "--callback-url", "--trap-id"},
+		"egress":  {"--output-dir", "--window", "--enable-rdap"},
+		"approve": {"--ip", "--approver", "--action", "--ttl", "--submit-crowdsec"},
+		"chatops": {"--listen", "--slack-socket", "--discord-gateway"},
+		"ci":      {"--repo", "--exclude", "--fail-on", "--export-sarif", "--sbom"},
+		"serve":   {"--listen", "--interval", "--once", "--flush-recon", "--dashboard", "--dashboard-addr", "--chatops"},
+		"mcp":     {"--listen"},
+		"tarpit":  {"--listen", "--db", "--daily-token-budget", "--per-ip-rpm"},
+		"ask":     {"--limit", "--json"},
 	}
 
 	for topic, expectedFlags := range helpExpectations {
@@ -64,6 +70,9 @@ func TestCLI_HelpTopics_Version_AndInterspersedGlobalFlags(t *testing.T) {
 			if !strings.Contains(text, tok) {
 				t.Errorf("kyuu help %q missing expected token %q:\n%s", topic, tok, text)
 			}
+		}
+		if topic == "tarpit" && strings.Contains(text, "allow-unisolated-dev-test") {
+			t.Errorf("hidden test-only tarpit flag must not appear in public help:\n%s", text)
 		}
 	}
 
@@ -286,4 +295,98 @@ func TestCLI_CompiledStaticBinary_StandaloneTempDirAcceptance(t *testing.T) {
 	if err != nil || len(entries) < 3 {
 		t.Fatalf("expected >= 3 ledger entries (init, accept, trap plan), got %d (err=%v)", len(entries), err)
 	}
+
+	// 4. Standalone `kyuu demo --team --no-llm` outside the repository (exercises embedded team fixtures + 6/6 ZT + egress allowlists).
+	teamWorkDir := filepath.Join(workDir, "team-run")
+	teamOut := runBin([]string{"NO_COLOR=1"}, "demo", "--team", "--no-llm", "--work-dir", teamWorkDir)
+	if strings.Contains(teamOut, "\x1b[") {
+		t.Fatalf("NO_COLOR=1 emitted ANSI escape sequence in team demo output")
+	}
+	assertCleanCopy(t, "binary demo --team", teamOut)
+	for _, want := range []string{
+		"Zero trust 76/100 · 6/6",
+		"Unrotated AWS IAM key (214 d)",
+		"Offboarded user SSH key active · dave@acme-saas.example",
+		"Privileged pod · prod/metrics-collector",
+		"ufw_allowlist.sh · nftables_allowlist.sh · rollback.sh",
+	} {
+		if !strings.Contains(teamOut, want) {
+			t.Errorf("team demo output missing %q:\n%s", want, teamOut)
+		}
+	}
+
+	// 5. Standalone `kyuu egress --output-dir ...` against the team config + `sh -n` verification.
+	egressDir := filepath.Join(workDir, "egress-cli-out")
+	egressOut := runBin([]string{"NO_COLOR=1"}, "egress", "--config", filepath.Join(teamWorkDir, "kyuu.yaml"), "--output-dir", egressDir)
+	assertCleanCopy(t, "binary egress", egressOut)
+	if !strings.Contains(egressOut, "RDAP off") {
+		t.Fatalf("expected RDAP off by default in egress output:\n%s", egressOut)
+	}
+	for _, s := range []string{"ufw_allowlist.sh", "nftables_allowlist.sh", "rollback.sh"} {
+		scriptPath := filepath.Join(egressDir, "saas-coolify-01", s)
+		if _, err := os.Stat(scriptPath); err != nil {
+			t.Fatalf("missing egress script %s: %v", scriptPath, err)
+		}
+		if shBin, lookErr := exec.LookPath("sh"); lookErr == nil {
+			if outBytes, shErr := exec.Command(shBin, "-n", scriptPath).CombinedOutput(); shErr != nil {
+				t.Fatalf("sh -n %s failed: %v\n%s", s, shErr, string(outBytes))
+			}
+		}
+	}
+
+	// 6. Standalone `kyuu ci` gate + CycloneDX 1.5 `--sbom`.
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ciOut := runBin([]string{"NO_COLOR=1"}, "ci", "--repo", repoRoot, "--exclude", "demo,testdata")
+	assertCleanCopy(t, "binary ci gate", ciOut)
+	if !strings.Contains(ciOut, "PASS") {
+		t.Fatalf("expected CI gate PASS, got:\n%s", ciOut)
+	}
+	sbomPath := filepath.Join(workDir, "kyuu.cdx.json")
+	sbomOut := runBin([]string{"NO_COLOR=1"}, "ci", "--repo", repoRoot, "--sbom", sbomPath)
+	assertCleanCopy(t, "binary ci --sbom", sbomOut)
+	rawSBOM, err := os.ReadFile(sbomPath)
+	if err != nil {
+		t.Fatalf("read SBOM: %v", err)
+	}
+	var cdx map[string]any
+	if err := json.Unmarshal(rawSBOM, &cdx); err != nil || cdx["bomFormat"] != "CycloneDX" || cdx["specVersion"] != "1.5" {
+		t.Fatalf("invalid CycloneDX 1.5 SBOM: err=%v doc=%v", err, cdx)
+	}
+
+	// 7. Standalone `kyuu mcp` over stdio subprocess: read-only tools + semantic placeholder redaction.
+	mcpCmd := exec.Command(binPath, "mcp", "--config", filepath.Join(teamWorkDir, "kyuu.yaml"), "--no-llm")
+	mcpCmd.Dir = workDir
+	mcpCmd.Env = append(os.Environ(), "KYUU_PASSPHRASE=binary-acceptance-pass", "NO_COLOR=1")
+	mcpCmd.Stdin = strings.NewReader(strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kyuu_list_findings","arguments":{}}}`,
+	}, "\n") + "\n")
+	var mcpStdout, mcpStderr bytes.Buffer
+	mcpCmd.Stdout = &mcpStdout
+	mcpCmd.Stderr = &mcpStderr
+	if err := mcpCmd.Run(); err != nil {
+		t.Fatalf("kyuu mcp stdio failed (%v): stderr=%s", err, mcpStderr.String())
+	}
+	if strings.Contains(mcpStdout.String(), "198.51.100.214") || strings.Contains(mcpStdout.String(), "dave@acme-saas.example") {
+		t.Fatalf("MCP stdio leaked unredacted IP/email:\n%s", mcpStdout.String())
+	}
+	if !strings.Contains(mcpStdout.String(), "kyuu_list_findings") || !strings.Contains(mcpStdout.String(), "HOST_") {
+		t.Fatalf("unexpected MCP stdio output:\n%s", mcpStdout.String())
+	}
+
+	// 8. Standalone `kyuu tarpit` without isolation MUST exit non-zero with restrained operational error.
+	tpCmd := exec.Command(binPath, "tarpit", "--listen", "127.0.0.1:0")
+	tpCmd.Dir = workDir
+	tpCmd.Env = append(os.Environ(), "NO_COLOR=1", "KYUU_TARPIT_ISOLATED=")
+	var tpOut, tpErr bytes.Buffer
+	tpCmd.Stdout = &tpOut
+	tpCmd.Stderr = &tpErr
+	if err := tpCmd.Run(); err == nil {
+		t.Fatalf("expected unisolated kyuu tarpit to exit non-zero")
+	}
+	assertCleanCopy(t, "binary tarpit unisolated stderr", tpErr.String())
 }

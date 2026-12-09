@@ -1,0 +1,31 @@
+[
+  {
+    "Id": "net_coolify_app_01",
+    "Name": "coolify-saas",
+    "Driver": "bridge",
+    "Internal": false,
+    "EnableIPv6": false,
+    "Options": {
+      "com.docker.network.bridge.enable_ip_masquerade": "true"
+    },
+    "IPAM": {
+      "Config": [
+        { "Subnet": "172.18.0.0/16", "Gateway": "172.18.0.1" }
+      ]
+    },
+    "Containers": {
+      "c1": {
+        "Name": "saas-web",
+        "IPv4Address": "172.18.0.12/16"
+      },
+      "c2": {
+        "Name": "saas-billing",
+        "IPv4Address": "172.18.0.14/16"
+      },
+      "c3": {
+        "Name": "saas-postgres",
+        "IPv4Address": "172.18.0.15/16"
+      }
+    }
+  }
+]

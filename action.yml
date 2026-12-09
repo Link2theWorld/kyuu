@@ -1,0 +1,100 @@
+name: "KYUU Pre-Merge Security Gate"
+description: "Deterministic pre-merge CI gate blocking newly introduced plaintext secrets, KEV/high dependency CVEs, and privileged/docker.sock containers with SARIF 2.1.0 output."
+author: "KYUU"
+
+branding:
+  icon: "terminal"
+  color: "gray-dark"
+
+inputs:
+  target-path:
+    description: "Repository directory to inspect"
+    required: false
+    default: "."
+  sarif-output:
+    description: "Path for generated SARIF v2.1.0 output"
+    required: false
+    default: "kyuu-ci.sarif"
+  intel-dir:
+    description: "Optional offline OSV/KEV/EPSS vulnerability intelligence directory"
+    required: false
+    default: ""
+  exclude-prefixes:
+    description: "Comma-separated repo-relative path prefixes to skip"
+    required: false
+    default: "demo,testdata"
+  changed-files:
+    description: "Optional comma-separated list of PR changed files to scope evaluation"
+    required: false
+    default: ""
+  fail-on-root:
+    description: "Fail gate when Dockerfile, Compose, or Kubernetes manifests run containers as root"
+    required: false
+    default: "true"
+  upload-sarif:
+    description: "Upload SARIF report to GitHub Code Scanning"
+    required: false
+    default: "false"
+
+outputs:
+  sarif-path:
+    description: "Path to the emitted SARIF v2.1.0 report"
+    value: ${{ steps.run-gate.outputs.sarif_path }}
+  passed:
+    description: "true when zero blocking findings were detected, false otherwise"
+    value: ${{ steps.run-gate.outputs.passed }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Go toolchain
+      uses: actions/setup-go@v5
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+
+    - name: Run KYUU CI pre-merge gate
+      id: run-gate
+      shell: bash
+      env:
+        KYUU_ACTION_DIR: ${{ github.action_path }}
+        INPUT_TARGET: ${{ inputs.target-path }}
+        INPUT_SARIF: ${{ inputs.sarif-output }}
+        INPUT_INTEL: ${{ inputs.intel-dir }}
+        INPUT_EXCLUDE: ${{ inputs.exclude-prefixes }}
+        INPUT_FILES: ${{ inputs.changed-files }}
+        INPUT_FAIL_ROOT: ${{ inputs.fail-on-root }}
+      run: |
+        set -uo pipefail
+        TARGET_ABS="$(cd "${INPUT_TARGET}" && pwd)"
+        SARIF_ABS="${GITHUB_WORKSPACE}/${INPUT_SARIF}"
+        INTEL_ARG="${INPUT_INTEL}"
+        if [ -z "${INTEL_ARG}" ] && [ -d "${KYUU_ACTION_DIR}/demo/intel" ]; then
+          INTEL_ARG="${KYUU_ACTION_DIR}/demo/intel"
+        fi
+
+        echo "sarif_path=${SARIF_ABS}" >> "${GITHUB_OUTPUT}"
+        (
+          cd "${KYUU_ACTION_DIR}"
+          go run ./internal/ci/cmd/kyuu-ci gate \
+            --repo "${TARGET_ABS}" \
+            --sarif "${SARIF_ABS}" \
+            --intel-dir "${INTEL_ARG}" \
+            --exclude "${INPUT_EXCLUDE}" \
+            --files "${INPUT_FILES}" \
+            --fail-on-root="${INPUT_FAIL_ROOT}"
+        )
+        RC=$?
+        if [ "${RC}" -eq 0 ]; then
+          echo "passed=true" >> "${GITHUB_OUTPUT}"
+        else
+          echo "passed=false" >> "${GITHUB_OUTPUT}"
+          exit "${RC}"
+        fi
+
+    - name: Upload SARIF to GitHub Code Scanning
+      if: always() && inputs.upload-sarif == 'true'
+      continue-on-error: true
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ steps.run-gate.outputs.sarif_path }}
+        category: kyuu-ci-gate

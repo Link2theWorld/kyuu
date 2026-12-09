@@ -1,0 +1,46 @@
+{
+  "schema_version": "1.0.0",
+  "collector": "k8s.cluster",
+  "target_id": "k3s-eu-01",
+  "facts": [
+    {
+      "collector": "k8s.cluster",
+      "target_id": "k3s-eu-01",
+      "kind": "k8s.pod",
+      "key": "k3s-eu-01:prod:saas-api-0",
+      "data": {
+        "cluster": "k3s-eu-01",
+        "namespace": "prod",
+        "name": "saas-api-0",
+        "is_system_namespace": false
+      }
+    },
+    {
+      "collector": "k8s.cluster",
+      "target_id": "k3s-eu-01",
+      "kind": "k8s.pod",
+      "key": "k3s-eu-01:prod:saas-api-1",
+      "data": {
+        "cluster": "k3s-eu-01",
+        "namespace": "prod",
+        "name": "saas-api-1",
+        "is_system_namespace": false
+      }
+    },
+    {
+      "collector": "k8s.cluster",
+      "target_id": "k3s-eu-01",
+      "kind": "k8s.pod",
+      "key": "k3s-eu-01:prod:metrics-collector",
+      "data": {
+        "cluster": "k3s-eu-01",
+        "namespace": "prod",
+        "name": "metrics-collector",
+        "is_system_namespace": false,
+        "privileged_containers": ["collector"],
+        "host_paths": ["/var/run/docker.sock"],
+        "sensitive_host_paths": ["/var/run/docker.sock"]
+      }
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "schema_version": "1.0.0",
+  "collector": "ztv2.eastwest_probe",
+  "target_id": "edge-01",
+  "facts": [
+    {
+      "collector": "ztv2.eastwest_probe",
+      "target_id": "edge-01",
+      "kind": "zt04.eastwest_probe",
+      "key": "edge-01->10.10.1.10:5432",
+      "data": {
+        "source_node": "edge-01",
+        "target_host": "10.10.1.10",
+        "target_port": 5432,
+        "target_kind": "database",
+        "service": "postgres",
+        "reachable": false
+      }
+    },
+    {
+      "collector": "ztv2.eastwest_probe",
+      "target_id": "edge-01",
+      "kind": "zt04.eastwest_probe",
+      "key": "edge-01->10.10.1.11:6379",
+      "data": {
+        "source_node": "edge-01",
+        "target_host": "10.10.1.11",
+        "target_port": 6379,
+        "target_kind": "database",
+        "service": "redis",
+        "reachable": false
+      }
+    },
+    {
+      "collector": "ztv2.eastwest_probe",
+      "target_id": "edge-01",
+      "kind": "zt04.eastwest_probe",
+      "key": "edge-01->10.10.1.20:8081",
+      "data": {
+        "source_node": "edge-01",
+        "target_host": "10.10.1.20",
+        "target_port": 8081,
+        "target_kind": "internal_api",
+        "service": "billing-internal",
+        "reachable": true
+      }
+    }
+  ]
+}

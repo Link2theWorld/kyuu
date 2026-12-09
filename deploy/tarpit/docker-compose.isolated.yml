@@ -1,0 +1,62 @@
+# KYUU v0.3 — Hardened Isolated AI Tarpit Honeypot Deployment (PRD Module 5.2 & Section 5.3)
+# License: GNU AGPL-3.0
+#
+# Security posture:
+# - Non-root distroless execution (65532:65532)
+# - Immutable root filesystem (read_only: true) + noexec tmpfs
+# - All Linux capabilities dropped (cap_drop: [ALL]) + no-new-privileges
+# - Zero docker.sock, zero host filesystem mounts, zero KYUU control-plane vault access
+# - Dedicated isolated DMZ bridge (198.19.254.0/29) with inter-container communication disabled
+# - Pair with the DOCKER-USER host firewall rules in deploy/tarpit/README.md to drop all NEW egress
+
+services:
+  kyuu-tarpit:
+    image: ghcr.io/kyuu-security/kyuu:v0.3.0
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    container_name: kyuu-tarpit-isolated
+    command: ["tarpit", "--listen", "0.0.0.0:8080", "--db", "/var/lib/kyuu-tarpit/tarpit.db"]
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 128m
+    mswap_limit: 128m
+    cpus: 0.50
+    restart: unless-stopped
+    environment:
+      KYUU_TARPIT_ISOLATED: "1"
+      KYUU_TARPIT_DMZ_SUBNET: "198.19.254.0/29"
+      KYUU_TARPIT_EGRESS_BLOCKED: "1"
+      KYUU_TARPIT_NO_LLM: "1"
+      KYUU_TARPIT_DAILY_TOKEN_CAP: "20000"
+      KYUU_TARPIT_RETENTION_DAYS: "90"
+    ports:
+      - "127.0.0.1:18080:8080"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    volumes:
+      - tarpit_data:/var/lib/kyuu-tarpit:rw
+    networks:
+      tarpit_dmz:
+        ipv4_address: 198.19.254.2
+
+volumes:
+  tarpit_data:
+    driver: local
+
+networks:
+  tarpit_dmz:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: br-kyuu-dmz
+      com.docker.network.bridge.enable_icc: "false"
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+    ipam:
+      config:
+        - subnet: 198.19.254.0/29
+          gateway: 198.19.254.1

@@ -1,0 +1,781 @@
+package egress
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"kyuu/internal/core"
+	"kyuu/internal/security"
+)
+
+// DependencyCategory classifies legitimate outbound destinations for readable allowlist scripts.
+type DependencyCategory string
+
+const (
+	CategoryBaselineDNSNTP    DependencyCategory = "baseline_dns_ntp"
+	CategoryDistroMirror      DependencyCategory = "distro_package_mirror"
+	CategoryContainerRegistry DependencyCategory = "container_registry"
+	CategoryCloudflare        DependencyCategory = "cloudflare"
+	CategorySaaSAPI           DependencyCategory = "saas_api"
+	CategoryApprovedStorage   DependencyCategory = "approved_object_storage"
+	CategoryConfiguredWebhook DependencyCategory = "configured_webhook"
+)
+
+// AllowedEndpoint represents a single deduplicated, human-readable outbound allowlist entry.
+type AllowedEndpoint struct {
+	Category DependencyCategory `json:"category"`
+	Domain   string             `json:"domain,omitempty"`
+	Target   string             `json:"target,omitempty"` // IPv4, IPv6, or CIDR
+	Port     int                `json:"port"`
+	Proto    string             `json:"proto"` // tcp or udp
+	Note     string             `json:"note,omitempty"`
+}
+
+// AllowlistOptions configures minimal outbound allowlist script generation.
+type AllowlistOptions struct {
+	TargetID           string
+	Records            []DestinationRecord
+	Facts              []core.Fact
+	RuleOpts           RuleOptions
+	DNSResolvers       []string
+	ConfiguredWebhooks []string
+	ExtraAllowed       []AllowedEndpoint
+	Ledger             *security.Ledger
+	Actor              string
+	OutputDir          string // optional local directory to write scripts for human review (never executed)
+	Now                time.Time
+}
+
+// AllowlistBundle contains human-reviewable ufw and nftables outbound allowlist scripts and paired rollback scripts.
+type AllowlistBundle struct {
+	BundleID               string            `json:"bundle_id"`
+	TargetID               string            `json:"target_id"`
+	Entries                []AllowedEndpoint `json:"entries"`
+	ExcludedAnomalousCount int               `json:"excluded_anomalous_count"`
+	UFWScript              string            `json:"ufw_script"`
+	UFWRollbackScript      string            `json:"ufw_rollback_script"`
+	NFTablesScript         string            `json:"nftables_script"`
+	NFTablesRollbackScript string            `json:"nftables_rollback_script"`
+	RollbackScript         string            `json:"rollback_script"`
+	CreatedAt              time.Time         `json:"created_at"`
+}
+
+var cloudflareIPv4Prefixes = mustParsePrefixes([]string{
+	"173.245.48.0/20",
+	"103.21.244.0/22",
+	"103.22.200.0/22",
+	"103.31.4.0/22",
+	"141.101.64.0/18",
+	"108.162.192.0/18",
+	"190.93.240.0/20",
+	"188.114.96.0/20",
+	"197.234.240.0/22",
+	"198.41.128.0/17",
+	"162.158.0.0/15",
+	"104.16.0.0/13",
+	"104.24.0.0/14",
+	"172.64.0.0/13",
+	"131.0.72.0/22",
+})
+
+var cloudflareIPv6Prefixes = mustParsePrefixes([]string{
+	"2400:cb00::/32",
+	"2606:4700::/32",
+	"2803:f800::/32",
+	"2405:b500::/32",
+	"2405:8100::/32",
+	"2a06:98c0::/29",
+	"2c0f:f248::/32",
+})
+
+func mustParsePrefixes(raw []string) []netip.Prefix {
+	out := make([]netip.Prefix, 0, len(raw))
+	for _, s := range raw {
+		if p, err := netip.ParsePrefix(s); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// IsCloudflareEdgeIP reports whether ipStr falls within published Cloudflare Anycast edge ranges.
+func IsCloudflareEdgeIP(ipStr string) bool {
+	addr, err := netip.ParseAddr(normalizeIP(ipStr))
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	if addr.Is4() {
+		for _, p := range cloudflareIPv4Prefixes {
+			if p.Contains(addr) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, p := range cloudflareIPv6Prefixes {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// ClassifyLegitimateDependency deterministically classifies known package mirrors, container registries,
+// Cloudflare endpoints, SaaS APIs, approved buckets, and configured webhooks.
+func ClassifyLegitimateDependency(domain, ip string, port int, ruleOpts RuleOptions, webhookHosts map[string]bool) (DependencyCategory, bool) {
+	dom := normalizeDomain(domain)
+	norm := normalizeRuleOptions(ruleOpts)
+
+	// Reject known malicious domains/IPs and non-standard C2/mining ports immediately.
+	for _, sp := range norm.SuspiciousPorts {
+		if port == sp {
+			return "", false
+		}
+	}
+	unauthRule := NewUnauthorizedExternalEndpointRule(norm)
+	if unauthRule.isMaliciousIP(ip) {
+		return "", false
+	}
+	if dom != "" && matchesDomainList(dom, norm.MaliciousDomains) {
+		return "", false
+	}
+
+	if dom != "" && webhookHosts[dom] {
+		return CategoryConfiguredWebhook, true
+	}
+	if ip != "" && webhookHosts[ip] {
+		return CategoryConfiguredWebhook, true
+	}
+
+	if dom != "" {
+		if bucket, _, isBucket := detectObjectStorageBucket(dom, nil); isBucket {
+			if unauthRule.isApprovedBucket(bucket, dom) {
+				return CategoryApprovedStorage, true
+			}
+			return "", false
+		}
+
+		distroDomains := []string{
+			"debian.org", "ubuntu.com", "canonical.com", "alpinelinux.org",
+			"rockylinux.org", "fedoraproject.org", "centos.org",
+			"npmjs.org", "pypi.org", "pythonhosted.org", "golang.org", "crates.io",
+		}
+		if matchesDomainList(dom, distroDomains) && (port == 80 || port == 443) {
+			return CategoryDistroMirror, true
+		}
+
+		registryDomains := []string{
+			"docker.io", "docker.com", "ghcr.io", "githubusercontent.com",
+			"quay.io", "gcr.io", "pkg.dev", "ecr.aws",
+		}
+		if matchesDomainList(dom, registryDomains) && port == 443 {
+			return CategoryContainerRegistry, true
+		}
+
+		cfDomains := []string{
+			"cloudflare.com", "cloudflareclient.com", "argotunnel.com", "one.one.one.one",
+		}
+		if matchesDomainList(dom, cfDomains) && (port == 443 || port == 7844 || port == 53) {
+			return CategoryCloudflare, true
+		}
+
+		saasDomains := []string{
+			"stripe.com", "twilio.com", "github.com", "githubassets.com",
+			"linear.app", "slack.com", "discord.com", "discordapp.com",
+			"telegram.org", "resend.com", "ntfy.sh", "letsencrypt.org",
+		}
+		if matchesDomainList(dom, saasDomains) && port == 443 {
+			return CategorySaaSAPI, true
+		}
+
+		if isApprovedIPOrEndpoint(ip, dom, port, norm.ApprovedEndpoints) {
+			return CategoryConfiguredWebhook, true
+		}
+	}
+
+	if dom == "" && ip != "" && (port == 443 || port == 7844) && IsCloudflareEdgeIP(ip) {
+		// Only classify bare Cloudflare edge IP as legitimate when explicitly approved;
+		// otherwise bare public IP connections remain excluded unless backed by DNS.
+		if isApprovedIPOrEndpoint(ip, "", port, norm.ApprovedEndpoints) {
+			return CategoryCloudflare, true
+		}
+	}
+
+	return "", false
+}
+
+// GenerateAllowlist builds readable `ufw` and `nftables` outbound allowlist scripts plus paired rollback scripts
+// from observed legitimate dependencies and configured webhooks without executing any host changes,
+// and records the generation event in `security.Ledger`.
+func GenerateAllowlist(opts AllowlistOptions) (*AllowlistBundle, error) {
+	targetID := strings.TrimSpace(opts.TargetID)
+	if targetID == "" {
+		targetID = "host"
+	}
+	now := opts.Now.UTC()
+	if opts.Now.IsZero() {
+		now = time.Now().UTC()
+	}
+	ruleOpts := normalizeRuleOptions(opts.RuleOpts)
+
+	records := append([]DestinationRecord(nil), opts.Records...)
+	if len(opts.Facts) > 0 {
+		records = append(records, RecordsFromFacts(opts.Facts)...)
+	}
+
+	// Build domain -> observed resolved IPs map from records and DNS facts.
+	domainIPs := make(map[string][]string)
+	for _, r := range records {
+		if r.Domain != "" && r.IP != "" && IsPublicRoutableIP(r.IP) {
+			domainIPs[r.Domain] = appendUnique(domainIPs[r.Domain], r.IP)
+		}
+	}
+	for _, f := range opts.Facts {
+		if f.Kind == FactEgressDNS {
+			dom := normalizeDomain(strVal(f.Data["domain"]))
+			for _, ip := range strSlice(f.Data["resolved_ips"]) {
+				if nip := normalizeIP(ip); dom != "" && nip != "" && IsPublicRoutableIP(nip) {
+					domainIPs[dom] = appendUnique(domainIPs[dom], nip)
+				}
+			}
+		}
+	}
+
+	webhookHosts, webhookEndpoints := parseConfiguredWebhooks(opts.ConfiguredWebhooks)
+
+	type entryKey struct {
+		target string
+		domain string
+		port   int
+		proto  string
+	}
+	seen := make(map[entryKey]bool)
+	var entries []AllowedEndpoint
+
+	addEntry := func(e AllowedEndpoint) {
+		e.Domain = sanitizeShellCommentToken(normalizeDomain(e.Domain))
+		e.Target = sanitizeTargetAddrOrCIDR(e.Target)
+		e.Proto = strings.ToLower(strings.TrimSpace(e.Proto))
+		if e.Proto != "udp" {
+			e.Proto = "tcp"
+		}
+		if e.Port <= 0 || e.Port > 65535 {
+			return
+		}
+		if e.Target == "" && e.Domain == "" {
+			return
+		}
+		// When an IP target is present, deduplicate by (target, port, proto) so scripts stay minimal.
+		dedupDom := e.Domain
+		if e.Target != "" {
+			dedupDom = ""
+		}
+		k := entryKey{target: e.Target, domain: dedupDom, port: e.Port, proto: e.Proto}
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		e.Note = sanitizeShellCommentToken(e.Note)
+		entries = append(entries, e)
+	}
+
+	// 1. Baseline DNS & NTP
+	resolvers := opts.DNSResolvers
+	if len(resolvers) == 0 {
+		resolvers = []string{"1.1.1.1", "1.0.0.1"}
+	}
+	for _, res := range resolvers {
+		if nip := normalizeIP(res); nip != "" {
+			addEntry(AllowedEndpoint{
+				Category: CategoryBaselineDNSNTP,
+				Target:   nip,
+				Port:     53,
+				Proto:    "udp",
+				Note:     "DNS resolver",
+			})
+			addEntry(AllowedEndpoint{
+				Category: CategoryBaselineDNSNTP,
+				Target:   nip,
+				Port:     53,
+				Proto:    "tcp",
+				Note:     "DNS resolver",
+			})
+		}
+	}
+
+	// 2. Observed legitimate dependencies from traffic/DNS window
+	excludedCount := 0
+	for _, rec := range records {
+		if rec.Port == 53 || (rec.Proto == "udp" && rec.Port == 123) {
+			continue
+		}
+		// Never bake bare public IP traffic without prior DNS into automatic allowlist unless explicitly configured.
+		if rec.Domain == "" && !rec.HadPriorDNS && !webhookHosts[rec.IP] && !isApprovedIPOrEndpoint(rec.IP, "", rec.Port, ruleOpts.ApprovedEndpoints) {
+			if rec.IsPublicIP {
+				excludedCount++
+			}
+			continue
+		}
+
+		cat, ok := ClassifyLegitimateDependency(rec.Domain, rec.IP, rec.Port, ruleOpts, webhookHosts)
+		if !ok {
+			excludedCount++
+			continue
+		}
+
+		if rec.IP != "" && IsPublicRoutableIP(rec.IP) {
+			addEntry(AllowedEndpoint{
+				Category: cat,
+				Domain:   rec.Domain,
+				Target:   rec.IP,
+				Port:     rec.Port,
+				Proto:    rec.Proto,
+				Note:     firstNonEmptyString(rec.Domain, string(cat)),
+			})
+		} else if rec.Domain != "" {
+			if ips := domainIPs[rec.Domain]; len(ips) > 0 {
+				for _, ip := range ips {
+					addEntry(AllowedEndpoint{
+						Category: cat,
+						Domain:   rec.Domain,
+						Target:   ip,
+						Port:     rec.Port,
+						Proto:    rec.Proto,
+						Note:     rec.Domain,
+					})
+				}
+			} else {
+				addEntry(AllowedEndpoint{
+					Category: cat,
+					Domain:   rec.Domain,
+					Port:     rec.Port,
+					Proto:    rec.Proto,
+					Note:     rec.Domain,
+				})
+			}
+		}
+	}
+
+	// 3. Configured webhooks (with any observed DNS IPs expanded)
+	for _, we := range webhookEndpoints {
+		if we.Target != "" {
+			addEntry(we)
+			continue
+		}
+		if ips := domainIPs[we.Domain]; len(ips) > 0 {
+			for _, ip := range ips {
+				cp := we
+				cp.Target = ip
+				addEntry(cp)
+			}
+		} else {
+			addEntry(we)
+		}
+	}
+
+	// 4. Extra explicit operator endpoints
+	for _, ex := range opts.ExtraAllowed {
+		if ex.Category == "" {
+			ex.Category = CategoryConfiguredWebhook
+		}
+		addEntry(ex)
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Category != entries[j].Category {
+			return entries[i].Category < entries[j].Category
+		}
+		if entries[i].Domain != entries[j].Domain {
+			return entries[i].Domain < entries[j].Domain
+		}
+		if entries[i].Target != entries[j].Target {
+			return entries[i].Target < entries[j].Target
+		}
+		if entries[i].Port != entries[j].Port {
+			return entries[i].Port < entries[j].Port
+		}
+		return entries[i].Proto < entries[j].Proto
+	})
+
+	seedParts := make([]string, 0, len(entries))
+	for _, e := range entries {
+		seedParts = append(seedParts, fmt.Sprintf("%s:%s:%s:%d/%s", e.Category, e.Domain, e.Target, e.Port, e.Proto))
+	}
+	bundleID := "egress_" + core.ComputeFingerprint("egress.allowlist", targetID, strings.Join(seedParts, ","))[:16]
+
+	ufwScript := renderUFWAllowlistScript(bundleID, targetID, entries)
+	ufwRollback := renderUFWRollbackScript(bundleID, targetID, entries)
+	nftScript := renderNFTablesAllowlistScript(bundleID, targetID, entries)
+	nftRollback := renderNFTablesRollbackScript(bundleID, targetID)
+	combinedRollback := renderCombinedRollbackScript(bundleID, targetID, entries)
+
+	bundle := &AllowlistBundle{
+		BundleID:               bundleID,
+		TargetID:               targetID,
+		Entries:                entries,
+		ExcludedAnomalousCount: excludedCount,
+		UFWScript:              ufwScript,
+		UFWRollbackScript:      ufwRollback,
+		NFTablesScript:         nftScript,
+		NFTablesRollbackScript: nftRollback,
+		RollbackScript:         combinedRollback,
+		CreatedAt:              now,
+	}
+
+	if opts.Ledger != nil {
+		actor := strings.TrimSpace(opts.Actor)
+		if actor == "" {
+			actor = "operator"
+		}
+		catsSet := make(map[string]bool)
+		var cats []string
+		for _, e := range entries {
+			c := string(e.Category)
+			if !catsSet[c] {
+				catsSet[c] = true
+				cats = append(cats, c)
+			}
+		}
+		sort.Strings(cats)
+		details := map[string]string{
+			"bundle_id":      bundleID,
+			"target_id":      targetID,
+			"allowed_count":  strconv.Itoa(len(entries)),
+			"excluded_count": strconv.Itoa(excludedCount),
+			"categories":     strings.Join(cats, ","),
+			"backends":       "ufw,nftables",
+		}
+		if _, err := opts.Ledger.Append("egress.allowlist.generate", actor, targetID, details); err != nil {
+			return nil, fmt.Errorf("egress: append audit ledger: %w", err)
+		}
+	}
+
+	if strings.TrimSpace(opts.OutputDir) != "" {
+		if err := writeAllowlistBundleToDir(opts.OutputDir, bundle); err != nil {
+			return nil, err
+		}
+	}
+
+	return bundle, nil
+}
+
+func parseConfiguredWebhooks(rawList []string) (map[string]bool, []AllowedEndpoint) {
+	hosts := make(map[string]bool)
+	var endpoints []AllowedEndpoint
+
+	for _, raw := range rawList {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		candidate := trimmed
+		if !strings.Contains(candidate, "://") {
+			candidate = "https://" + candidate
+		}
+		u, err := url.Parse(candidate)
+		if err != nil || u.Hostname() == "" {
+			continue
+		}
+		// Never keep path or query components from webhook URLs (which often carry secret tokens).
+		h := strings.ToLower(strings.TrimSpace(u.Hostname()))
+		port := 443
+		if pStr := u.Port(); pStr != "" {
+			if p, err := strconv.Atoi(pStr); err == nil && p > 0 && p <= 65535 {
+				port = p
+			}
+		} else if strings.EqualFold(u.Scheme, "http") {
+			port = 80
+		}
+
+		if nip := normalizeIP(h); nip != "" {
+			hosts[nip] = true
+			endpoints = append(endpoints, AllowedEndpoint{
+				Category: CategoryConfiguredWebhook,
+				Target:   nip,
+				Port:     port,
+				Proto:    "tcp",
+				Note:     "configured webhook",
+			})
+		} else if dom := normalizeDomain(h); dom != "" {
+			hosts[dom] = true
+			endpoints = append(endpoints, AllowedEndpoint{
+				Category: CategoryConfiguredWebhook,
+				Domain:   dom,
+				Port:     port,
+				Proto:    "tcp",
+				Note:     dom,
+			})
+		}
+	}
+	return hosts, endpoints
+}
+
+func renderUFWAllowlistScript(bundleID, targetID string, entries []AllowedEndpoint) string {
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\n")
+	fmt.Fprintf(&b, "# KYUU minimal outbound allowlist for ufw (%s · target: %s)\n", bundleID, sanitizeShellCommentToken(targetID))
+	b.WriteString("# Review rules before running on target host. Paired rollback: ufw_rollback.sh\n")
+	b.WriteString("set -eu\n\n")
+
+	b.WriteString("BACKUP_DIR='/etc/ufw/kyuu-backup'\n")
+	b.WriteString("mkdir -p \"$BACKUP_DIR\"\n")
+	b.WriteString("if [ -f /etc/ufw/user.rules ]; then\n")
+	b.WriteString("  cp -p /etc/ufw/user.rules \"$BACKUP_DIR/user.rules.bak\"\n")
+	b.WriteString("fi\n")
+	b.WriteString("if [ -f /etc/ufw/user6.rules ]; then\n")
+	b.WriteString("  cp -p /etc/ufw/user6.rules \"$BACKUP_DIR/user6.rules.bak\"\n")
+	b.WriteString("fi\n\n")
+
+	b.WriteString("allow_domain_out() {\n")
+	b.WriteString("  dom=\"$1\"\n")
+	b.WriteString("  port=\"$2\"\n")
+	b.WriteString("  proto=\"$3\"\n")
+	b.WriteString("  label=\"$4\"\n")
+	b.WriteString("  if command -v getent >/dev/null 2>&1; then\n")
+	b.WriteString("    for ip in $(getent ahostsv4 \"$dom\" 2>/dev/null | awk '{print $1}' | sort -u); do\n")
+	b.WriteString("      ufw allow out to \"$ip\" port \"$port\" proto \"$proto\" comment \"$label\"\n")
+	b.WriteString("    done\n")
+	b.WriteString("  fi\n")
+	b.WriteString("}\n\n")
+
+	b.WriteString("# Baseline loopback and NTP\n")
+	b.WriteString("ufw allow out on lo\n")
+	b.WriteString("ufw allow out 123/udp comment 'kyuu: ntp'\n\n")
+
+	var lastCat DependencyCategory
+	for _, e := range entries {
+		if e.Category != lastCat {
+			fmt.Fprintf(&b, "# Category: %s\n", e.Category)
+			lastCat = e.Category
+		}
+		comment := fmt.Sprintf("kyuu:%s", e.Category)
+		if e.Domain != "" {
+			comment = fmt.Sprintf("kyuu:%s %s", e.Category, e.Domain)
+		}
+		if len(comment) > 64 {
+			comment = comment[:64]
+		}
+		if e.Target != "" {
+			fmt.Fprintf(&b, "ufw allow out to %s port %d proto %s comment %s\n",
+				shellSingleQuote(e.Target), e.Port, e.Proto, shellSingleQuote(comment))
+		} else if e.Domain != "" {
+			fmt.Fprintf(&b, "allow_domain_out %s %d %s %s\n",
+				shellSingleQuote(e.Domain), e.Port, shellSingleQuote(e.Proto), shellSingleQuote(comment))
+		}
+	}
+
+	b.WriteString("\n# Enforce default deny for unlisted outbound destinations\n")
+	b.WriteString("ufw default deny outgoing\n")
+	b.WriteString("ufw reload\n")
+	return b.String()
+}
+
+func renderUFWRollbackScript(bundleID, targetID string, entries []AllowedEndpoint) string {
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\n")
+	fmt.Fprintf(&b, "# KYUU outbound allowlist rollback for ufw (%s · target: %s)\n", bundleID, sanitizeShellCommentToken(targetID))
+	b.WriteString("set -eu\n\n")
+
+	b.WriteString("BACKUP_DIR='/etc/ufw/kyuu-backup'\n")
+	b.WriteString("ufw default allow outgoing\n")
+	b.WriteString("if [ -f \"$BACKUP_DIR/user.rules.bak\" ]; then\n")
+	b.WriteString("  cp -p \"$BACKUP_DIR/user.rules.bak\" /etc/ufw/user.rules\n")
+	b.WriteString("fi\n")
+	b.WriteString("if [ -f \"$BACKUP_DIR/user6.rules.bak\" ]; then\n")
+	b.WriteString("  cp -p \"$BACKUP_DIR/user6.rules.bak\" /etc/ufw/user6.rules\n")
+	b.WriteString("fi\n")
+
+	for _, e := range entries {
+		if e.Target != "" {
+			fmt.Fprintf(&b, "ufw delete allow out to %s port %d proto %s >/dev/null 2>&1 || true\n",
+				shellSingleQuote(e.Target), e.Port, e.Proto)
+		}
+	}
+	b.WriteString("ufw delete allow out 123/udp >/dev/null 2>&1 || true\n")
+	b.WriteString("ufw reload\n")
+	return b.String()
+}
+
+func renderNFTablesAllowlistScript(bundleID, targetID string, entries []AllowedEndpoint) string {
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\n")
+	fmt.Fprintf(&b, "# KYUU minimal outbound allowlist for nftables (%s · target: %s)\n", bundleID, sanitizeShellCommentToken(targetID))
+	b.WriteString("# Review ruleset before running on target host. Paired rollback: nftables_rollback.sh\n")
+	b.WriteString("set -eu\n\n")
+
+	b.WriteString("BACKUP_FILE='/etc/nftables.kyuu.bak'\n")
+	b.WriteString("nft list ruleset > \"$BACKUP_FILE\"\n\n")
+
+	// Resolve any domain-only entries into temporary IPv4 elements before loading atomic table.
+	var domainOnly []AllowedEndpoint
+	for _, e := range entries {
+		if e.Target == "" && e.Domain != "" {
+			domainOnly = append(domainOnly, e)
+		}
+	}
+
+	b.WriteString("if nft list table inet kyuu_egress >/dev/null 2>&1; then\n")
+	b.WriteString("  nft delete table inet kyuu_egress\n")
+	b.WriteString("fi\n\n")
+
+	b.WriteString("nft -f - <<'KYUU_NFT_EOF'\n")
+	b.WriteString("table inet kyuu_egress {\n")
+	b.WriteString("  chain output {\n")
+	b.WriteString("    type filter hook output priority 0; policy drop;\n")
+	b.WriteString("    oif \"lo\" accept\n")
+	b.WriteString("    ct state established,related accept\n")
+	b.WriteString("    ip protocol icmp accept\n")
+	b.WriteString("    ip6 nexthdr icmpv6 accept\n")
+	b.WriteString("    udp dport 123 accept\n")
+
+	var lastCat DependencyCategory
+	for _, e := range entries {
+		if e.Target == "" {
+			continue
+		}
+		if e.Category != lastCat {
+			fmt.Fprintf(&b, "    # Category: %s\n", e.Category)
+			lastCat = e.Category
+		}
+		family := "ip"
+		if strings.Contains(e.Target, ":") {
+			family = "ip6"
+		}
+		comment := string(e.Category)
+		if e.Domain != "" {
+			comment = string(e.Category) + ":" + e.Domain
+		}
+		if len(comment) > 64 {
+			comment = comment[:64]
+		}
+		fmt.Fprintf(&b, "    %s daddr %s %s dport %d accept comment \"%s\"\n",
+			family, e.Target, e.Proto, e.Port, comment)
+	}
+
+	b.WriteString("  }\n")
+	b.WriteString("}\n")
+	b.WriteString("KYUU_NFT_EOF\n")
+
+	if len(domainOnly) > 0 {
+		b.WriteString("\n# Add resolved IPv4 endpoints for domain-configured dependencies\n")
+		b.WriteString("if command -v getent >/dev/null 2>&1; then\n")
+		for _, e := range domainOnly {
+			fmt.Fprintf(&b, "  for ip in $(getent ahostsv4 %s 2>/dev/null | awk '{print $1}' | sort -u); do\n", shellSingleQuote(e.Domain))
+			fmt.Fprintf(&b, "    nft insert rule inet kyuu_egress output ip daddr \"$ip\" %s dport %d accept\n", e.Proto, e.Port)
+			b.WriteString("  done\n")
+		}
+		b.WriteString("fi\n")
+	}
+
+	return b.String()
+}
+
+func renderNFTablesRollbackScript(bundleID, targetID string) string {
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\n")
+	fmt.Fprintf(&b, "# KYUU outbound allowlist rollback for nftables (%s · target: %s)\n", bundleID, sanitizeShellCommentToken(targetID))
+	b.WriteString("set -eu\n\n")
+
+	b.WriteString("if command -v nft >/dev/null 2>&1; then\n")
+	b.WriteString("  if nft list table inet kyuu_egress >/dev/null 2>&1; then\n")
+	b.WriteString("    nft delete table inet kyuu_egress\n")
+	b.WriteString("  fi\n")
+	b.WriteString("fi\n")
+	return b.String()
+}
+
+func renderCombinedRollbackScript(bundleID, targetID string, entries []AllowedEndpoint) string {
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\n")
+	fmt.Fprintf(&b, "# KYUU paired outbound allowlist rollback script (%s · target: %s)\n", bundleID, sanitizeShellCommentToken(targetID))
+	b.WriteString("set -eu\n\n")
+
+	b.WriteString("if command -v nft >/dev/null 2>&1; then\n")
+	b.WriteString("  if nft list table inet kyuu_egress >/dev/null 2>&1; then\n")
+	b.WriteString("    nft delete table inet kyuu_egress\n")
+	b.WriteString("  fi\n")
+	b.WriteString("fi\n\n")
+
+	b.WriteString("if command -v ufw >/dev/null 2>&1; then\n")
+	b.WriteString("  ufw default allow outgoing >/dev/null 2>&1 || true\n")
+	b.WriteString("  if [ -f /etc/ufw/kyuu-backup/user.rules.bak ]; then\n")
+	b.WriteString("    cp -p /etc/ufw/kyuu-backup/user.rules.bak /etc/ufw/user.rules\n")
+	b.WriteString("  fi\n")
+	b.WriteString("  if [ -f /etc/ufw/kyuu-backup/user6.rules.bak ]; then\n")
+	b.WriteString("    cp -p /etc/ufw/kyuu-backup/user6.rules.bak /etc/ufw/user6.rules\n")
+	b.WriteString("  fi\n")
+	for _, e := range entries {
+		if e.Target != "" {
+			fmt.Fprintf(&b, "  ufw delete allow out to %s port %d proto %s >/dev/null 2>&1 || true\n",
+				shellSingleQuote(e.Target), e.Port, e.Proto)
+		}
+	}
+	b.WriteString("  ufw reload >/dev/null 2>&1 || true\n")
+	b.WriteString("fi\n")
+	return b.String()
+}
+
+func writeAllowlistBundleToDir(outDir string, bundle *AllowlistBundle) error {
+	if strings.TrimSpace(outDir) == "" {
+		return errors.New("egress: empty output directory")
+	}
+	if err := os.MkdirAll(outDir, 0o700); err != nil {
+		return fmt.Errorf("egress: mkdir allowlist dir: %w", err)
+	}
+	files := map[string]string{
+		"ufw_allowlist.sh":      bundle.UFWScript,
+		"ufw_rollback.sh":       bundle.UFWRollbackScript,
+		"nftables_allowlist.sh": bundle.NFTablesScript,
+		"nftables_rollback.sh":  bundle.NFTablesRollbackScript,
+		"rollback.sh":           bundle.RollbackScript,
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(outDir, name), []byte(content), 0o700); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sanitizeTargetAddrOrCIDR(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "/") {
+		if pfx, err := netip.ParsePrefix(s); err == nil {
+			return pfx.String()
+		}
+		return ""
+	}
+	if ip := net.ParseIP(s); ip != nil {
+		if addr, err := netip.ParseAddr(s); err == nil {
+			return addr.Unmap().String()
+		}
+	}
+	return ""
+}
+
+func sanitizeShellCommentToken(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-' || r == '_' || r == ':' || r == ' ' {
+			b.WriteRune(r)
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}

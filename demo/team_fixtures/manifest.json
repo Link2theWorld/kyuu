@@ -1,0 +1,30 @@
+{
+  "schema_version": "1.0.0",
+  "scenario": "prd-4.2-fifteen-person-saas-team",
+  "reference_time": "2026-12-08T12:00:00Z",
+  "trusted_config": {
+    "github_users": ["alice", "bob", "carol"],
+    "trusted_ssh_keys": [
+      {
+        "owner": "alice",
+        "key_type": "ssh-ed25519",
+        "public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKyuuTrustedAdminAliceKey0000000000000000001 alice@acme-saas.example",
+        "fingerprint": "SHA256:KyuuTrustedAliceEd25519KeyFingerprint000001"
+      }
+    ],
+    "collector_account": "kyuu-ro",
+    "external_view": {
+      "enabled": true,
+      "mode": "external_probe"
+    }
+  },
+  "hosts": [
+    {
+      "id": "saas-coolify-01",
+      "public_ip": "203.0.113.50",
+      "os": "Ubuntu 24.04.1 LTS (Hetzner + Docker + Coolify)",
+      "fixture_dir": "saas-coolify-01"
+    }
+  ],
+  "snapshots_dir": "snapshots"
+}

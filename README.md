@@ -2,7 +2,7 @@
 
 Open-source blue-team framework for solo operators and low-budget defenders, built on cost asymmetry.
 
-KYUU compiles to a single static Go binary (or runs as a single non-root container) for self-managed Linux servers, VPS instances, and Docker hosts, including self-hosted PaaS setups such as Coolify, Dokploy, and Portainer. Pure managed PaaS environments without host access (such as Vercel or Render) are outside v0.1 scope.
+KYUU compiles to a single static Go binary (or runs as a single non-root container) for self-managed Linux servers, VPS instances, and Docker hosts, including self-hosted PaaS setups such as Coolify, Dokploy, and Portainer. From v0.2 it adds lean-team workflows (egress audit, Cloudflare, ChatOps, Linear, CI gates, Web Dashboard); from v0.3 it adds read-only multi-cloud, Kubernetes, and identity-provider cross-audits, a read-only MCP server, and an isolated experimental tarpit. Pure managed PaaS environments without host access (such as Vercel or Render) have no host to inspect and stay out of scope.
 
 ---
 
@@ -16,9 +16,11 @@ Borrowing from cryptography, where encryption is cheap and brute-force recovery 
 |---|---|---|
 | Exposure reduction | Run one audit and close or move exposed ports behind Tailscale or Cloudflare Tunnel | Automated sweeps lose direct entry points and must shift to higher-cost methods |
 | Reachable N-day patching | Fix only the Top 5 reachable vulnerabilities | Public one-click exploit scripts fail against exposed services |
-| Shadow account and key audit | Weekly automated diff against registered identities | Forgotten SSH keys, `NOPASSWD` sudoers, `docker`-group accounts, and static tokens are removed |
+| Shadow account and key audit | Weekly automated diff against registered identities, Org members, and IdP status | Forgotten SSH keys, offboarded users, `NOPASSWD` sudoers, `docker`-group accounts, and stale cloud keys are removed |
 | Pragmatic Zero Trust (6 laws) | Incremental hardening across six concrete laws | Compromising one container or host no longer grants lateral movement across everything |
+| Egress allowlist | One reviewed `ufw` or `nftables` outbound allowlist | Reverse shells, miners, and data exfiltration must first bypass the outbound allowlist |
 | Two-tier canary traps | Deploy fake `.env` files, runbooks, and reverse-proxy decoy routes | Every post-exploitation action risks immediate high-confidence detection |
+| Tarpit honeypot (experimental) | One isolated container with a hard daily token budget | Automated agents spend time and tokens on fake endpoints |
 
 ### Explicit non-goals
 
@@ -31,15 +33,15 @@ Borrowing from cryptography, where encryption is cheap and brute-force recovery 
 
 ## Instant tryout (`kyuu demo`)
 
-Evaluate KYUU immediately against the built-in 3-host golden target lab (`host-01`, `host-02`, `host-03`) without connecting production servers or running a Docker daemon.
-
-1. Build the static single binary (requires Go 1.27.4 or later, pure-Go SQLite with `CGO_ENABLED=0`):
+Build the static single binary (requires Go 1.27.4 or later, pure-Go SQLite with `CGO_ENABLED=0`):
 
 ```sh
 CGO_ENABLED=0 go build -trimpath -o ./bin/kyuu ./cmd/kyuu
 ```
 
-2. Run the offline audit and full intrusion simulation:
+### Personal blue team (`kyuu demo`)
+
+Evaluate KYUU against the built-in 3-host golden target lab (`host-01`, `host-02`, `host-03`) without connecting production servers or running a Docker daemon:
 
 ```sh
 ./bin/kyuu demo --no-llm
@@ -59,6 +61,23 @@ CGO_ENABLED=0 go build -trimpath -o ./bin/kyuu ./cmd/kyuu
  ○ MEDIUM    golang.org/x/net v0.17.0 · CVE-2023-45288         host-03
  +9
 ```
+
+### Small SaaS team (`kyuu demo --team`)
+
+`kyuu demo --team` runs the 15-person SaaS team scenario from `demo/team_fixtures/` (Hetzner + AWS + Cloudflare + Docker / Coolify + K3s + GitHub Org + Google Workspace). The same deterministic pipeline evaluates every v0.2 and v0.3 source offline:
+
+```sh
+./bin/kyuu demo --team --no-llm
+```
+
+The team scenario surfaces:
+
+- An AWS IAM access key older than 180 days on a privileged user (`cloud.iam_stale_access_key`, `ZT-01`).
+- A Google Workspace user marked offboarded whose SSH public key is still present in a host `authorized_keys` file (`identity.offboarded_user_active_credential`).
+- A GitHub Org admin with 2FA disabled (`org.admin_2fa_disabled`, `ZT-03`).
+- A privileged pod in the K3s cluster (`k8s.privileged_pod`, `ZT-06`).
+- A business container with 14 long-lived connections to a bare public IP within 24 hours (`egress.bare_public_ip_connection`), plus a generated `ufw` and `nftables` outbound allowlist draft with rollback scripts.
+- A Zero Trust summary with all six laws assessed (`<score>/100 · 6/6`).
 
 To launch the live intentionally misconfigured Docker Compose target lab inside an isolated VM or firewalled workstation:
 
@@ -85,7 +104,7 @@ CGO_ENABLED=0 go build -trimpath -o ./bin/kyuu ./cmd/kyuu
 Or build the single non-root distroless container image:
 
 ```sh
-docker build -t kyuu:v0.1 .
+docker build -t kyuu:v0.3.0 .
 ```
 
 ### Step 2: Initialize configuration and encrypted vault (1–3 min)
@@ -114,7 +133,7 @@ You can also initialize non-interactively in scripts:
   --write-target-script ./onboarding
 ```
 
-All credentials (SSH private keys, webhook URLs, bot tokens, and LLM API keys) are encrypted with Argon2id + AES-256-GCM inside `.kyuu/vault.enc` (`0600`). `kyuu.yaml` stores only vault key references, never plaintext secrets.
+All credentials (SSH private keys, webhook URLs, bot tokens, cloud and IdP API tokens, and LLM API keys) are encrypted with Argon2id + AES-256-GCM inside `.kyuu/vault.enc` (`0600`). `kyuu.yaml` stores only vault key references, never plaintext secrets.
 
 ### Step 3: Onboard target Linux and Docker hosts in read-only mode (3–5 min)
 
@@ -169,15 +188,221 @@ KYUU holds zero write credentials on your hosts. Review the generated decoy file
 ./bin/kyuu trap test --callback-url "https://kyuu-canary.example.workers.dev"
 ```
 
-Self-test events are cryptographically signed and recorded as `self_test`, producing zero false intrusion alerts and zero recon digest noise.
+Self-test events are signed with HMAC-SHA256 and recorded as `self_test`, so they never produce intrusion alerts or recon digest entries.
 
 ### Step 6: Run continuous monitoring (`kyuu serve`)
 
-Start the background service to run scheduled delta audits (`--only-new`), ingest canary callbacks in real time, publish daily external recon digests, and prune aged records past the retention window:
+Start the background service to run scheduled delta audits (`--only-new`), ingest canary callbacks in real time, publish daily external recon digests, revoke expired Cloudflare challenges, and prune aged records past the retention window:
 
 ```sh
 ./bin/kyuu serve --listen 127.0.0.1:8787 --interval 168h
 ```
+
+Add `--dashboard` to mount the Web Dashboard and `--chatops` to start configured Slack and Discord bots in the same process (see [Team workflows](#team-workflows-v02)).
+
+---
+
+## Capabilities by module
+
+Every module produces findings through deterministic rules. Optional LLM prose is added after ranking and never changes which findings exist or their order.
+
+### Module 1: Reachable N-day exposure
+
+- Offline OSV (including Debian, Ubuntu, and Alpine security data for backported fixes), CISA KEV, and FIRST EPSS matching with `dpkg`, `apk`, `rpm`, and SemVer comparators.
+- Deterministic reachability ladder from socket binds, Docker port maps, host firewall rules, reverse-proxy routes, Tailscale / WireGuard / Cloudflare Tunnel interfaces, optional external view, Cloudflare proxy status (v0.2), and cloud security groups (v0.3).
+- Top 5 push cap, with every KEV and publicly reachable finding always pushed.
+- Temporary virtual-patch drafts (v0.2): `kyuu audit --mitigation-draft <id>` renders a Caddy, Nginx, or Cloudflare WAF rule draft from template `NDAY-03/temporary-virtual-patch` for services that cannot be upgraded yet. Drafts are reviewed and applied by a human.
+
+### Module 2: Shadow accounts, static credentials, and identity cross-audit
+
+- Host accounts, `sudoers`, `docker` group, accumulated login history, orphan SSH keys, and static credential metadata (type, location, SHA-256 fingerprint, age; never the value).
+- GitHub Org and GitLab Group audit (v0.2): members, admin 2FA, outside collaborators, read-write deploy keys, and automatic trusted-key import from active Org members.
+- Identity providers (v0.3): Google Workspace, Microsoft Entra ID, and Okta suspended or offboarded users and privileged MFA status.
+- Cross-source correlation (v0.3): an offboarded IdP or Org identity that still owns a host SSH key, an active cloud IAM user, or an active access key becomes one finding with the full path (`identity.offboarded_user_active_credential`).
+
+### Module 3: Egress audit (v0.2)
+
+`kyuu egress` reads outbound policy and connection state without changing it:
+
+- Outbound policy from `iptables`, `nftables`, `ufw`, Docker networks, and cloud security groups (v0.3), flagging core hosts with `0.0.0.0/0 Any` egress (`egress.allow_all_outbound`).
+- Active connections and DNS from `ss` / `conntrack` snapshots or existing DNS / proxy logs over a configurable window (default `24h`).
+- Anomalies: business containers connecting to bare public IPs (`egress.bare_public_ip_connection`), long-lived connections (`egress.suspicious_long_connection`), and unauthorized external endpoints (`egress.unauthorized_external_endpoint`).
+- Newly registered domain checks (`egress.newly_registered_domain`) query an external RDAP registry and stay off unless `--enable-rdap` is set: `RDAP domain age · disabled by default · queries external registry · sends domain`.
+- Minimal outbound allowlist drafts: readable `ufw` and `nftables` scripts derived from observed legitimate dependencies (package mirrors, Docker Hub, payment and messaging callbacks), each paired with a rollback script and logged to the Audit Ledger.
+
+```sh
+./bin/kyuu egress --output-dir ./egress-allowlist --window 72h
+```
+
+### Module 4: Pragmatic Zero Trust (6 laws)
+
+The score is computed only over assessed laws and always shown with coverage. Laws without data display `Not assessed` and are excluded from the denominator.
+
+| Law | Name | What is checked | Assessed from |
+|---|---|---|---|
+| `ZT-01` | Static passwords and long-lived keys | Host and repo plaintext secrets; cloud IAM access key age over 90 days; STS / OIDC short-lived federation | v0.1 partial, v0.3 full |
+| `ZT-02` | Public management plane | SSH, databases, and admin panels exposed on hosts, Cloudflare DNS records, cloud security groups, and Kubernetes services | v0.1 |
+| `ZT-03` | Privileged account MFA | GitHub / GitLab Org admins (v0.2); cloud console and Workspace / Entra ID / Okta privileged users (v0.3) | v0.2 partial, v0.3 full |
+| `ZT-04` | East-west default trust | Opt-in TCP handshake from an edge or test node to internal databases and APIs. Zero bytes sent, zero authentication attempted. Off unless enabled | v0.2 |
+| `ZT-05` | Session and endpoint authentication | Static inspection of proxy and Ingress routes for auth and rate-limit middleware, and JWT / API key expiry settings. Sends zero requests to endpoints | v0.3 |
+| `ZT-06` | Container and runtime least privilege | Docker containers and Kubernetes pods running as root, privileged, with `docker.sock` or sensitive host mounts, or dangerous capabilities | v0.1 |
+
+The 3-host personal demo reports `55/100 · 3/6`. The team demo assesses all six laws (`<score>/100 · 6/6`).
+
+### Module 5: Canaries, approved blocks, and tarpit
+
+- Two-tier canaries (v0.1): see [Two-tier canaries](#two-tier-canaries-legal-boundaries-and-data-retention).
+- Approved Cloudflare challenge (v0.2): see [Cloudflare](#cloudflare-v02).
+- CrowdSec signal (v0.2, optional): `kyuu approve --submit-crowdsec` shares the source IP of a confirmed internal decoy trigger with CrowdSec under scenario `kyuu/internal-canary-trigger`. Off by default; non-intrusion events are rejected.
+- Experimental AI tarpit (v0.3): see [Experimental AI tarpit](#experimental-ai-tarpit-v03).
+
+### Module 6: LLM boundary and local redaction
+
+- Structured facts only, category-preserving placeholders (`IP_PUB_01`, `HOST_01`, `USER_01`, `PATH_01`), and encrypted local restore.
+- Strict JSON schema output, template allowlist, untrusted-data delimiters, and `--no-llm` parity.
+- `kyuu ask` translates natural-language queries into read-only filters.
+
+---
+
+## Infrastructure and identity sources (v0.2, v0.3)
+
+All sources use read-only API tokens stored in the vault. KYUU never calls write endpoints on these platforms, with the single opt-in Cloudflare exception described below.
+
+| Source | Collector ID | Collected facts | Version |
+|---|---|---|---|
+| Cloudflare | `cloudflare.exposure` | DNS records, proxy status, origin IP exposure, SSL mode, WAF state | v0.2 |
+| GitHub Org | `cloud.github_org` | Members, roles, 2FA, outside collaborators, deploy keys, member SSH keys | v0.2 |
+| GitLab Group | `cloud.gitlab_group` | Members, roles, 2FA, deploy keys, member SSH keys | v0.2 |
+| AWS | `cloud.aws` | Security group rules, public IPs, IAM users, access key age, MFA, OIDC federation | v0.3 |
+| Hetzner, DigitalOcean, Vultr | `cloud.hetzner`, `cloud.digitalocean`, `cloud.vultr` | Firewall rules and public IPs | v0.3 |
+| GCP | `cloud.gcp` | Firewall rules, public IPs, service account key age, workload identity federation | v0.3 |
+| Google Workspace | `idp.google_workspace` | User status, offboarding, admin role, 2-Step Verification, SSH fingerprints | v0.3 |
+| Microsoft Entra ID | `idp.entra_id` | User status, privileged roles, MFA registration | v0.3 |
+| Okta | `idp.okta` | User status, admin roles, MFA factors | v0.3 |
+| K3s / Kubernetes | `k8s.cluster` | Pods, workloads, services, Ingress auth annotations, ClusterRoleBindings, Secret metadata only | v0.3 |
+
+The Kubernetes collector uses a read-only ServiceAccount and requests Secrets as `PartialObjectMetadataList`, so Secret values never reach KYUU.
+
+### Cloudflare (v0.2)
+
+- **Read-only exposure:** a read-only token lists DNS records and zone security settings. Unproxied `A` / `AAAA` records expose the origin IP; TXT record values are omitted before storage.
+- **Approved Managed Challenge:** the only write path in KYUU, off by default. It requires a separate minimal-privilege WAF token (distinct from the read-only token), an approver allowlist, and a valid public source IP. The default action is `managed_challenge` with a 7-day expiry. Request, approval, and execution entries are appended to the Audit Ledger before the Cloudflare API is called, and `kyuu serve` revokes expired rules.
+
+```sh
+./bin/kyuu approve --ip 198.51.100.23 --approver U024BE7LH
+./bin/kyuu approve --ip 198.51.100.23 --approver U024BE7LH --action block --ttl 24h --submit-crowdsec
+```
+
+---
+
+## Team workflows (v0.2)
+
+### ChatOps
+
+`kyuu chatops` (or `kyuu serve --chatops`) runs interactive bots that connect outbound, so no public callback URL is required:
+
+- **Slack App (Socket Mode):** finding cards with `Create GitHub issue`, `Sync to Linear`, and `Allowlist` buttons; intrusion cards add `Approve Cloudflare block`.
+- **Discord Bot (Gateway):** `/kyuu status` and `/kyuu trap`.
+- **Request verification:** Slack HTTP payloads are verified with HMAC-SHA256 (`X-Slack-Signature`) and a 5-minute replay window; Discord interactions are verified with Ed25519 (`X-Signature-Ed25519`).
+- **Approver allowlist and ledger:** every interactive mutation is checked against the approver allowlist and recorded in the Audit Ledger (approved or rejected) before it executes.
+
+```sh
+./bin/kyuu chatops --slack-socket --discord-gateway
+```
+
+### Issue tracking
+
+- **Linear:** `kyuu audit --sync-linear` creates issues for active pushed findings with priority Urgent (`INTRUSION`, `CRITICAL`, KEV) or High (`HIGH`) and labels `security` and `zero-trust`. When a later audit marks a finding `fixed`, the matching issue (by fingerprint) moves to Done.
+- **GitHub Issues:** `kyuu audit --create-github-issue <id> --github-repo <owner/repo>`.
+- **GitLab Issues (v0.3):** `kyuu audit --create-gitlab-issue <id> --gitlab-project <id>`.
+- **Jira Cloud (v0.3):** `kyuu audit --create-jira-issue <id> --jira-project <key>`.
+
+All ticket bodies contain sanitized evidence and deterministic remediation commands only.
+
+### CI gate, SBOM, and release signing
+
+`kyuu ci` runs the same deterministic rules before merge and exits non-zero when a finding at or above `--fail-on` (default `HIGH`) is newly introduced:
+
+- Plaintext long-lived secrets (`ci.plaintext_secret`)
+- KEV and high-severity dependency vulnerabilities (`ci.vulnerable_dependency`)
+- Privileged, root, `docker.sock`, sensitive-mount, and dangerous-capability containers in Dockerfile, Compose, and Kubernetes manifests (`ci.container_*`, `ci.k8s_host_namespace`)
+
+```sh
+./bin/kyuu ci --repo . --exclude demo,testdata --fail-on HIGH --export-sarif kyuu-ci.sarif
+./bin/kyuu ci --sbom kyuu.cdx.json
+```
+
+Ready-made integrations: [.github/workflows/kyuu-ci.yml](.github/workflows/kyuu-ci.yml), the composite [action.yml](action.yml), and [ci/gitlab-ci.kyuu.yml](ci/gitlab-ci.kyuu.yml). Release binaries ship with a CycloneDX 1.5 SBOM, `SHA256SUMS`, and cosign signatures ([.github/workflows/release.yml](.github/workflows/release.yml)).
+
+### Web Dashboard
+
+`kyuu serve --dashboard` mounts a read-only Web Dashboard with the Myntra design tokens (light `#F5ECED`, dark `#161213`, accent `#B83A73`):
+
+- Overview with the 6-segment Zero Trust bar, pinned `INTRUSION` cards, ranked findings, traps, and the recon digest.
+- Finding detail at `/findings/<id>` with the deterministic fix block and folded `AI` prose shown as plain text without a copy button.
+- All assets embedded in the binary; no external fonts, scripts, or CDNs.
+- `GET` and `HEAD` only. Strict CSP (`default-src 'none'; script-src 'self'`), `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`.
+- Without a configured token, only direct loopback connections are served. With a token (from the vault), requests need `Authorization: Bearer <token>` or the `HttpOnly`, `SameSite=Strict` session cookie.
+
+```sh
+./bin/kyuu serve --dashboard --dashboard-addr 127.0.0.1:8788
+```
+
+When `minimal_detail` is on, chat cards link to `kyuu show <id>` or the dashboard `/findings/<id>` instead of carrying host details.
+
+---
+
+## Read-only MCP server (v0.3)
+
+`kyuu mcp` exposes KYUU's read-only queries as Model Context Protocol tools over `stdio` JSON-RPC 2.0 (or a loopback HTTP listener with `--listen`). It has no write, approval, trap-deployment, or scan tools.
+
+| Tool | Returns |
+|---|---|
+| `kyuu_list_findings` | Ranked findings with filters |
+| `kyuu_get_finding` | One finding by ID |
+| `kyuu_zero_trust_score` | 6-law breakdown with coverage |
+| `kyuu_trap_status` | Issued decoys and recent triggers (defanged) |
+| `kyuu_recon_digest` | Daily recon statistics by ASN |
+| `kyuu_egress_summary` | Outbound posture per host |
+| `kyuu_ask` | Read-only natural-language query |
+
+Every response passes the same redaction as LLM prompts: hosts, users, IPs, domains, and paths become `HOST_XX`, `USER_XX`, `IP_*`, `DOMAIN_XX`, and `PATH_XX`; secret values never appear.
+
+Claude Code:
+
+```sh
+claude mcp add kyuu -- kyuu mcp --config /home/ops/kyuu/kyuu.yaml --no-llm
+```
+
+Cursor (`.cursor/mcp.json`) and Gemini CLI (`~/.gemini/settings.json`) use the same `mcpServers` shape:
+
+```json
+{
+  "mcpServers": {
+    "kyuu": {
+      "command": "kyuu",
+      "args": ["mcp", "--config", "/home/ops/kyuu/kyuu.yaml", "--no-llm"]
+    }
+  }
+}
+```
+
+---
+
+## Experimental AI tarpit (v0.3)
+
+`kyuu tarpit` is a standalone passive HTTP honeypot that serves fake errors, fake admin panels, endless paginated APIs, and MFA loops to automated scanners and AI agents. Agent detection is experimental.
+
+- **Isolation:** runs only in its own container from [deploy/tarpit/docker-compose.isolated.yml](deploy/tarpit/docker-compose.isolated.yml) (UID `65532`, read-only root filesystem, all capabilities dropped, dedicated `/29` DMZ bridge, no `docker.sock`, no host mounts, no vault). A startup preflight refuses to run as root, with a container runtime socket, without `KYUU_TARPIT_ISOLATED=1`, or with lateral routes or mesh interfaces visible.
+- **Cost cap:** templates and a 512-entry response cache answer first at zero token cost. Optional LLM synthesis is limited per source IP and by a hard daily token budget (default `20000`); when either limit is reached the tarpit falls back to static templates.
+- **Strictly no hack-back:** the tarpit only answers inbound requests. It makes zero outbound probes, callbacks, or scans.
+- **Retention:** sanitized telemetry (credential headers hashed, payloads truncated and escaped) is kept 90 days by default and pruned automatically.
+
+```sh
+docker compose -f deploy/tarpit/docker-compose.isolated.yml up -d
+```
+
+Apply the host firewall rules in [deploy/tarpit/README.md](deploy/tarpit/README.md) before starting the container.
 
 ---
 
@@ -185,10 +410,10 @@ Start the background service to run scheduled delta audits (`--only-new`), inges
 
 1. **Zero heavy dependencies (SQLite-only):** State lives in embedded pure-Go SQLite (`modernc.org/sqlite`) with WAL mode enabled. No Elasticsearch, Kafka, or Neo4j clusters are required. Control-plane daemon memory stays under 150 MB and scan peak memory stays under 512 MB (excluding optional local LLM processes such as Ollama).
 2. **Deterministic-first, optional LLM (`--no-llm` parity):** Discovery, distro-backport vulnerability matching, reachability grading, Zero Trust scoring, and Top-5 ranking are executed purely by deterministic rules. Passing `--no-llm` yields the exact same findings, fingerprints, remediation commands, and push order, substituting template prose for LLM explanations.
-3. **Read-only by default, zero write credentials:** KYUU holds only restricted read-only collection credentials. Every state-changing action (remediation commands, firewall changes, account lockdowns, canary deployment bundles) is emitted as a human-reviewed command block, diff, or script and logged to an append-only SHA-256 hash-chain Audit Ledger (`.kyuu/audit_ledger.jsonl`).
-4. **Raw data stays local:** External LLMs never receive raw files, full configuration bodies, or raw logs, and plaintext secret values are never stored in SQLite, emitted in reports, or sent to an LLM. Outbound LLM prompts pass through two-layer minimization using category-preserving semantic placeholders (`IP_PUB_01`, `IP_PRIV_01`, `IP_CF_01`, `IP_LOOPBACK`, `HOST_01`, `DOMAIN_01`, `USER_01`, `PATH_01`), with encrypted mappings restored locally. Optional `minimal_detail` notification mode omits hostnames, IPs, and file paths from third-party chat platforms.
-5. **Collected data treated as untrusted:** Log entries, `User-Agent` strings, canary HTTP payloads, container labels, and repository contents may be controlled by an attacker. Untrusted inputs are truncated, escaped, wrapped inside explicit non-instruction delimiters, validated against strict JSON schemas, and prevented from altering severity, ranking, or deterministic remediation commands.
-6. **Parasitic workflow integration:** Findings and alerts flow directly into Telegram, ntfy, Email, Discord, Slack, GitHub Issues, SARIF, and JSONL pipelines rather than requiring operators to check a separate console every day.
+3. **Read-only by default, zero write credentials:** KYUU holds only restricted read-only collection credentials. Every state-changing action (remediation commands, firewall and egress allowlists, account lockdowns, canary deployment bundles) is emitted as a human-reviewed command block, diff, or script and logged to an append-only SHA-256 hash-chain Audit Ledger (`.kyuu/audit_ledger.jsonl`). The single exception is the opt-in Cloudflare Managed Challenge, which requires a separate minimal-privilege token and an allowlisted human approver.
+4. **Raw data stays local:** External LLMs and MCP clients never receive raw files, full configuration bodies, or raw logs, and plaintext secret values are never stored in SQLite, emitted in reports, or sent out. Outbound content passes through two-layer minimization using category-preserving semantic placeholders (`IP_PUB_01`, `IP_PRIV_01`, `IP_CF_01`, `IP_LOOPBACK`, `HOST_01`, `DOMAIN_01`, `USER_01`, `PATH_01`), with encrypted mappings restored locally. Optional `minimal_detail` notification mode omits hostnames, IPs, and file paths from third-party chat platforms.
+5. **Collected data treated as untrusted:** Log entries, `User-Agent` strings, canary and tarpit HTTP payloads, container labels, Kubernetes annotations, and repository contents may be controlled by an attacker. Untrusted inputs are truncated, escaped, wrapped inside explicit non-instruction delimiters, validated against strict JSON schemas, and prevented from altering severity, ranking, or deterministic remediation commands.
+6. **Parasitic workflow integration:** Findings and alerts flow directly into the chat, on-call, ticketing, and export tools a team already uses rather than requiring operators to check a separate console every day.
 
 ---
 
@@ -206,7 +431,7 @@ Global flags can be passed before or after any subcommand:
 Subcommands:
 
 ```text
-kyuu demo [--work-dir <dir>] [--simulate-intrusion] [--docker]
+kyuu demo [--work-dir <dir>] [--simulate-intrusion] [--team] [--docker]
 
 kyuu init [--non-interactive]
           [--host <id=user@host:port>] [--ssh-key <path>] [--fixture-dir <dir>] [--local-root <dir>]
@@ -221,9 +446,13 @@ kyuu init [--non-interactive]
 kyuu audit [--only-new] [--notify] [--no-notify]
            [--export-jsonl <path>] [--export-sarif <path>]
            [--create-github-issue <id> --github-repo <owner/repo>]
+           [--sync-linear]
+           [--create-gitlab-issue <id> --gitlab-project <id>]
+           [--create-jira-issue <id> --jira-project <key>]
+           [--mitigation-draft <id>]
 
 kyuu show <id> [--ai] [--json]
-               [--accept --expires <dur>] [--allowlist [--expires <dur>]]
+               [--accept --expires <dur|RFC3339>] [--allowlist [--expires <dur|RFC3339>]]
 
 kyuu trap plan [--output-dir <dir>]
                [--callback-mode <cloudflare_worker|thinkst_canarytokens|direct_serve>]
@@ -231,15 +460,61 @@ kyuu trap plan [--output-dir <dir>]
 
 kyuu trap test [--trap-id <id>] [--callback-url <url>]
 
+kyuu egress [--output-dir <dir>] [--window <dur>] [--enable-rdap]
+
+kyuu approve --ip <ip> --approver <id> [--action <managed_challenge|block>] [--ttl <dur>] [--submit-crowdsec]
+
+kyuu chatops [--listen <addr>] [--slack-socket] [--discord-gateway]
+
+kyuu ci [--repo <dir>] [--exclude <csv>] [--fail-on <CRITICAL|HIGH|MEDIUM>] [--export-sarif <path>] [--sbom <path>]
+
 kyuu serve [--listen <addr>] [--interval <dur>] [--once] [--flush-recon]
+           [--dashboard] [--dashboard-addr <addr>] [--chatops]
+
+kyuu mcp [--listen <loopback-addr>]
+
+kyuu tarpit [--listen <addr>] [--db <path>] [--daily-token-budget <int>] [--per-ip-rpm <int>]
 
 kyuu ask "<query>" [--limit <n>] [--json]
 
 kyuu version
-kyuu help
+kyuu help [topic]
 ```
 
+| Subcommand | Defaults |
+|---|---|
+| `kyuu egress` | `--window 24h`, RDAP off |
+| `kyuu approve` | `--action managed_challenge`, `--ttl 168h` (7 days); disabled until a separate WAF token and approver allowlist are configured |
+| `kyuu ci` | `--repo .`, `--exclude demo,testdata`, `--fail-on HIGH` |
+| `kyuu mcp` | `stdio` transport; `--listen` accepts loopback addresses only |
+| `kyuu tarpit` | `--listen 0.0.0.0:8090`, `--daily-token-budget 20000`, `--per-ip-rpm 30`; refuses to start outside the isolated container |
+
 `kyuu ask` translates natural-language search queries (for example `kyuu ask "Find stale SSH keys and any public databases"`) into read-only structured filters over stored findings and never executes write operations.
+
+### Configuration sections (`kyuu.yaml`)
+
+All v0.2 and v0.3 sections are optional (`omitempty`) and preserve full backward compatibility with v0.1 configuration files. Secrets and tokens always use `*_vault_ref` names resolved from `.kyuu/vault.enc`.
+
+| Section | Version | Key fields |
+|---|---|---|
+| `targets` | v0.1 | `id`, `type` (`ssh` / `local` / `fixture`), `host`, `public_ip`, `ssh_user`, `ssh_port`, `private_key_vault_ref`, `docker_proxy_url`, `repo_paths`, `compose_paths`, `proxy_config_paths` |
+| `trust` | v0.1 | `github_users`, `trusted_ssh_key_fingerprints`, `trusted_ssh_public_keys` |
+| `external_view` | v0.1 | `mode` (`none` / `shodan_internetdb` / `external_probe` / `both`), `probe_endpoint`, `probe_auth_vault_ref` |
+| `llm` | v0.1 | `provider` (`none` / `ollama` / `openai`), `base_url`, `model`, `api_key_vault_ref`, `no_llm`, `daily_token_budget`, `monthly_token_budget` |
+| `notifiers` | v0.1–v0.3 | `minimal_detail`, `channels[]` (`id`, `type`, `enabled`, `minimal_detail`, `endpoint`, `secret_vault_ref`, `options`) |
+| `serve` | v0.1 | `listen_addr`, `audit_interval`, `canary_callback_url`, `canary_hmac_vault_ref` |
+| `storage` | v0.1 | `db_path`, `vault_path`, `ledger_path`, `intel_dir`, `retention_days` (default `90`) |
+| `egress` | v0.2 | `enabled`, `window`, `long_connection_threshold`, `suspicious_ports`, `infra_containers`, `approved_persistent_domains`, `approved_persistent_processes`, `approved_buckets`, `approved_endpoints`, `malicious_ips`, `malicious_domains`, `dns_resolvers`, `newly_registered_domain` (`enabled` [default `false`], `max_age_days`, `rdap_base_url`) |
+| `cloudflare` | v0.2 | `enabled`, `api_base_url`, `read_only_token_vault_ref`, `zone_ids`, `waf` (`enabled` [default `false`], `zone_id`, `waf_token_vault_ref`, `allowed_approvers`, `default_action`, `default_ttl`), `crowdsec` (`enabled` [default `false`], `lapi_url`, `machine_id`, `password_vault_ref`, `token_vault_ref`, `scenario`) |
+| `cloud` | v0.2–v0.3 | `accounts[]` (`id`, `provider` [`aws` / `hetzner` / `digitalocean` / `vultr` / `gcp`], `account_id`, `region`, `token_vault_ref`, `access_key_id_vault_ref`, `secret_key_vault_ref`, `session_token_vault_ref`), `orgs[]` (`provider` [`github` / `gitlab`], `name`, `token_vault_ref`, `pull_member_ssh_keys`), `idps[]` (`provider` [`google_workspace` / `entra_id` / `okta`], `customer`, `domain`, `tenant_id`, `org_name`, `token_vault_ref`) |
+| `k8s` | v0.3 | `clusters[]` (`id`, `server_url`, `token_vault_ref`, `service_account_token_path`, `ca_cert_path`, `kubeconfig_path`) |
+| `zero_trust` | v0.2–v0.3 | `east_west` (`enabled` [default `false`], `source_node`, `timeout_seconds`, `targets[]` [`host`, `port`, `service`, `kind`]), `static_auth` (`enabled` [default `false`], `paths[]`) |
+| `ticketing` | v0.2–v0.3 | `linear` (`team_id`, `api_key_vault_ref`, `endpoint`, `done_state_id`, `minimum_severity`), `gitlab` (`base_url`, `project_id`, `token_vault_ref`, `confidential`), `jira` (`base_url`, `project_key`, `issue_type`, `email`, `token_vault_ref`) |
+| `chatops` | v0.2 | `allowed_approvers[]`, `listen_addr`, `github_repo`, `slack` (`enabled`, `app_token_vault_ref`, `signing_secret_vault_ref`), `discord` (`enabled`, `bot_token_vault_ref`, `public_key_hex`, `public_key_vault_ref`) |
+| `dashboard` | v0.2 | `listen_addr`, `auth_token_vault_ref`, `locale`, `theme`, `accent`, `accent_style` |
+| `mcp` | v0.3 | `listen_addr`, `bearer_token_vault_ref` |
+| `tarpit` | v0.3 | `listen_addr`, `db_path`, `daily_token_budget`, `per_ip_rpm`, `retention_days` (the isolated container normally uses CLI flags and `KYUU_TARPIT_*` environment variables without `kyuu.yaml`) |
+| `offline_facts` | v0.2 | `paths[]` (pre-collected JSON fact snapshots for air-gapped environments or fixtures) |
 
 ---
 
@@ -253,6 +528,8 @@ By default, KYUU infers exposure locally from socket bind addresses (`0.0.0.0` v
 | `shodan_internetdb` | No | `Shodan InternetDB · non-commercial · weekly · sends IP` | Zero infrastructure setup and no API key; free for non-commercial use only (commercial use requires a Shodan enterprise license), data refreshes weekly so recently closed ports may still appear open for up to 7 days, and target public IPs are sent to Shodan |
 | `external_probe` | No | `External probe · real-time · private · requires second host` | Real-time passive TCP connect check (no authentication or application payload) from a user-operated second VPS or external probe endpoint; sends zero data to third parties, requires maintaining a second host |
 | `both` | No | Combines `shodan_internetdb` and `external_probe` | Carries both sets of tradeoffs above |
+
+The same rule applies to other active or third-party checks: `ZT-04` east-west probes and RDAP domain lookups stay off until enabled.
 
 ---
 
@@ -275,13 +552,15 @@ Callback ingestion supports three modes:
 
 False-positive safeguards defang all decoy URLs (`hxxps[://]...`) in outbound cards so chat link-preview crawlers cannot trigger decoys, classify known public secret-validation services (GitHub Secret Scanning, GitGuardian, TruffleHog) as `public_scanner_leak` rather than host intrusions, and exclude authenticated `kyuu trap test` probes.
 
+After an internal decoy fires, an on-call approver can apply a 7-day Cloudflare Managed Challenge from Slack or with `kyuu approve`. Isolating the host and rotating real credentials remain the first actions; blocking an IP is secondary.
+
 ### Strictly no hack-back
 
-KYUU decoys and honeypots perform passive deception and telemetry recording only. The codebase contains zero counter-scanning, zero offensive payloads, and zero automated retaliation against source IP addresses.
+KYUU decoys, the approval gate, and the tarpit perform passive deception, telemetry recording, and edge challenges only. The codebase contains zero counter-scanning, zero offensive payloads, and zero automated retaliation against source IP addresses.
 
 ### Data retention and GDPR / local regulations
 
-Attacker source IP addresses, HTTP headers, and request summaries constitute personal data under regulations such as the EU General Data Protection Regulation (GDPR). KYUU enforces a **90-day default retention period** (`storage.retention_days: 90` in `kyuu.yaml`), automatically pruning aged `trap_events`, `redaction_maps`, stale `facts`, old `fixed` findings, and historical `token_usage` rows. Adjust `storage.retention_days` in `kyuu.yaml` to comply with applicable local data-protection laws.
+Attacker source IP addresses, HTTP headers, and request summaries constitute personal data under regulations such as the EU General Data Protection Regulation (GDPR). KYUU enforces a **90-day default retention period** (`storage.retention_days: 90` in `kyuu.yaml`), automatically pruning aged `trap_events`, `redaction_maps`, stale `facts`, old `fixed` findings, and historical `token_usage` rows. The tarpit applies the same 90-day default to its own telemetry (`KYUU_TARPIT_RETENTION_DAYS`). Adjust both to comply with applicable local data-protection laws.
 
 ---
 
@@ -289,36 +568,41 @@ Attacker source IP addresses, HTTP headers, and request summaries constitute per
 
 ### Notification channels
 
-| Channel (`type`) | Setup via `kyuu init` / `kyuu.yaml` | Delivery format and severity signaling |
-|---|---|---|
-| **ntfy** (`ntfy`) | `--ntfy-url` or `endpoint` + `options.topic` (optional bearer `secret_vault_ref`) | Plain-text cards to self-hosted ntfy or `ntfy.sh` with `Priority` headers (`5` `INTRUSION`, `4` `CRITICAL`, `3` `HIGH` / audit, `2` recon) |
-| **Telegram** (`telegram`) | `--telegram-token` (stored in Vault) + `--telegram-chat` (`options.chat_id`) | Bot API push cards (`INTRUSION` 🟥, `CRITICAL` 🟧, `HIGH` 🟨, `PASS` ✅, text labels for remaining severities) |
-| **Email** (`email`) | SMTP (`endpoint` + `options.from` / `options.to`) or Resend API (`secret_vault_ref`) | Plain-text RFC 5322 email with `[INTRUSION]`, `[CRITICAL]`, `[HIGH]`, `[AUDIT]`, and `[RECON]` subject prefixes |
-| **Discord** (`discord`) | `--discord-webhook` (stored in Vault via `secret_vault_ref`) | Webhook Embed cards with status color bars (`0xBA1A1A` `INTRUSION`, `0x8B5000` `CRITICAL` / `HIGH`, neutral otherwise) |
-| **Slack** (`slack`) | `--slack-webhook` (stored in Vault via `secret_vault_ref`) | Incoming Webhook Block Kit cards (`#BA1A1A` `INTRUSION`, `#8B5000` `CRITICAL` / `HIGH`, neutral otherwise, plus linked issue URLs) |
+| Channel (`type`) | Version | Setup via `kyuu init` / `kyuu.yaml` | Delivery format and severity signaling |
+|---|---|---|---|
+| **ntfy** (`ntfy`) | v0.1 | `--ntfy-url` or `endpoint` + `options.topic` (optional bearer `secret_vault_ref`) | Plain-text cards to self-hosted ntfy or `ntfy.sh` with `Priority` headers (`5` `INTRUSION`, `4` `CRITICAL`, `3` `HIGH` / audit, `2` recon) |
+| **Telegram** (`telegram`) | v0.1 | `--telegram-token` (stored in Vault) + `--telegram-chat` (`options.chat_id`) | Bot API push cards (`INTRUSION` 🟥, `CRITICAL` 🟧, `HIGH` 🟨, `PASS` ✅, text labels for remaining severities) |
+| **Email** (`email`) | v0.1 | SMTP (`endpoint` + `options.from` / `options.to`) or Resend API (`secret_vault_ref`) | Plain-text RFC 5322 email with `[INTRUSION]`, `[CRITICAL]`, `[HIGH]`, `[AUDIT]`, and `[RECON]` subject prefixes |
+| **Discord** (`discord`) | v0.1 | `--discord-webhook` (stored in Vault via `secret_vault_ref`) | Webhook Embed cards with status color bars (`0xBA1A1A` `INTRUSION`, `0x8B5000` `CRITICAL` / `HIGH`, neutral otherwise) |
+| **Slack** (`slack`) | v0.1 | `--slack-webhook` (stored in Vault via `secret_vault_ref`) | Incoming Webhook Block Kit cards (`#BA1A1A` `INTRUSION`, `#8B5000` `CRITICAL` / `HIGH`, neutral otherwise, plus linked issue URLs) |
+| **Generic webhook** (`webhook`) | v0.2 | `endpoint` or `secret_vault_ref` + optional `options.hmac_vault_ref` | Sanitized JSON payloads signed with `X-Kyuu-Signature: sha256=<hex>` |
+| **Microsoft Teams** (`teams`) | v0.3 | Teams Workflows (Power Automate) webhook URL in `secret_vault_ref` | Adaptive Cards v1.4 through Workflows. Microsoft has announced retirement of Office 365 Connector incoming webhooks, so KYUU does not use them |
+| **PagerDuty** (`pagerduty`) | v0.3 | Events API v2 routing key in `secret_vault_ref` | Triggers only on internal decoy `INTRUSION` alerts. Audit summaries and recon digests never page the on-call engineer |
 
-- **Minimal detail mode:** Set `notifiers.minimal_detail: true` globally or per channel to send only risk severities, counts, Zero Trust summary, and short finding IDs to third-party chat servers while keeping hostnames, IPs, and file paths local (`kyuu show <id>`).
+- **Minimal detail mode:** Set `notifiers.minimal_detail: true` globally or per channel to send only risk severities, counts, Zero Trust summary, and short finding IDs to third-party chat servers while keeping hostnames, IPs, and file paths local (`kyuu show <id>` or the dashboard `/findings/<id>`).
 
 ### Issue tracking, SARIF v2.1.0, and JSONL exports
 
 - **GitHub Issues:** `kyuu audit --create-github-issue <id> --github-repo <owner/repo>` opens a structured issue with deterministic remediation commands, severity labels (`kyuu:intrusion`, `kyuu:critical`, `kyuu:high`, `kyuu:medium`, `kyuu:low`), and sanitized evidence, updating the finding status to `ticketed`. The GitHub token comes from `kyuu init --github-token <tok>` (stored in the encrypted vault) or the `KYUU_GITHUB_TOKEN`, `GITHUB_TOKEN`, or `GH_TOKEN` environment variables.
-- **SARIF v2.1.0 (repository scope only):** `kyuu audit --export-sarif kyuu.sarif` exports findings where `asset.scope == "repo"` (repository and Compose plaintext credential metadata, Dockerfile/Compose privilege misconfigurations, and `package.json` / `go.mod` / `requirements.txt` dependency vulnerabilities). Host-layer findings (`asset.scope == "host"`, such as `/etc/passwd`, `sshd`, or host sockets) are excluded from SARIF output. **GitHub Code Scanning availability:** Uploading SARIF to GitHub `Security -> Code scanning` is free on public repositories; private repositories require a paid **GitHub Code Security** license.
+- **Linear, GitLab Issues, Jira Cloud:** see [Issue tracking](#issue-tracking).
+- **SARIF v2.1.0 (repository scope only):** `kyuu audit --export-sarif kyuu.sarif` and `kyuu ci --export-sarif kyuu-ci.sarif` export findings where `asset.scope == "repo"` (repository and Compose plaintext credential metadata, Dockerfile/Compose/Kubernetes manifest privilege misconfigurations, and `package.json` / `go.mod` / `requirements.txt` dependency vulnerabilities). Host-layer, cloud, and identity findings are excluded from SARIF output. **GitHub Code Scanning availability:** Uploading SARIF to GitHub `Security -> Code scanning` is free on public repositories; private repositories require a paid **GitHub Code Security** license.
 - **JSONL:** `kyuu audit --export-jsonl findings.jsonl` writes all findings as newline-delimited JSON (`0600` permissions) with secret-value sanitization enforced, ready for `n8n`, `Zapier`, `Make`, or `Grafana` ingestion.
 
 ---
 
 ## Documentation and roadmap
 
-- [Architecture Specification](docs/ARCHITECTURE.md) — Pipeline diagram, Finding lifecycle state machine, two-layer semantic placeholder redaction, prompt-injection boundary, and Zero Trust 6-law scoring model (`55/100 · 3/6`).
-- [Plugin Developer Guide](docs/PLUGIN_GUIDE.md) — Practical `<100 LoC` Go tutorials for `core.Collector` and `core.Notifier`, plus contracts for `core.Rule`, `core.RemediationTemplate`, `core.TrapPlugin`, and canonical `Fact.Kind` schemas.
+- [Architecture Specification](docs/ARCHITECTURE.md) — Pipeline diagram, Finding lifecycle, redaction and prompt-injection boundary, 6-law Zero Trust engine, egress analyzer, cloud and identity correlation, ChatOps approval pipeline, Web Dashboard, MCP boundary, and tarpit isolation.
+- [Plugin Developer Guide](docs/PLUGIN_GUIDE.md) — Practical `<100 LoC` Go tutorials for `core.Collector`, `core.Notifier`, and `core.Rule`, plus contracts for `core.RemediationTemplate`, `core.TrapPlugin`, and every canonical `Fact.Kind` schema.
 - [Contributing Guide](CONTRIBUTING.md) — English-first copy style rules, DCO sign-off workflow, and test verification commands.
 - [Demo Lab Guide](demo/README.md) — Offline 3-host golden set (`host-01`, `host-02`, `host-03`) and isolated Docker Compose lab.
+- [Tarpit Deployment](deploy/tarpit/README.md) — Isolated container, host firewall rules, cost controls, and retention.
 
 | Release | Focus | Scope summary |
 |---|---|---|
 | **v0.1** | Solo defender baseline | Single binary/container + SQLite + encrypted Vault + SHA-256 Audit Ledger; Module 1 reachable N-days (OSV/distro + KEV + EPSS + Top-5 push); Module 2 shadow accounts, orphan SSH keys, and static credential metadata; Module 4 Zero Trust laws `ZT-01` (partial), `ZT-02`, `ZT-06`; Module 5 two-tier canaries; Module 6 redacted optional LLM + `--no-llm`; Telegram / ntfy / Email / Discord / Slack + GitHub Issues / SARIF / JSONL + `kyuu demo` |
-| **v0.2** | Egress audit and lean teams | Module 3 egress firewall baseline and outbound allowlist drafts; Cloudflare read-only exposure and human-approved expiring Managed Challenge; interactive Slack Socket Mode and Discord Gateway bots; Linear issue sync; GitHub Org 2FA audit (`ZT-03` partial, `ZT-04`); CI gates; minimal Web Dashboard; cosign release signatures and SBOM |
-| **v0.3** | Multi-cloud identity and tarpit | Isolated experimental AI tarpit honeypot plugin with hard token budgets; read-only AWS / Hetzner / DigitalOcean / Vultr / GCP firewall and IAM key-age checks (`ZT-01` full); Google Workspace / Entra ID / Okta offboarding and MFA cross-checks (`ZT-03` full); `ZT-05` static auth checks; read-only MCP Server; K3s / Kubernetes collection |
+| **v0.2** | Egress audit and lean teams | Module 3 egress policy, connection and DNS analysis, and `ufw` / `nftables` allowlist drafts; Cloudflare read-only exposure and approved expiring Managed Challenge; Caddy / Nginx / Cloudflare WAF virtual-patch drafts; Slack Socket Mode and Discord Gateway bots with signature checks and approver allowlist; Linear sync and auto-close; GitHub / GitLab Org audit (`ZT-03` partial, `ZT-04`); CI gate; Web Dashboard; generic webhook; CrowdSec signal; cosign signatures and CycloneDX SBOM |
+| **v0.3** | Multi-cloud identity and tarpit | Isolated experimental AI tarpit with hard token budget; read-only AWS / Hetzner / DigitalOcean / Vultr / GCP firewall and IAM checks (`ZT-01` full); Google Workspace / Entra ID / Okta offboarding and MFA cross-checks (`ZT-03` full); `ZT-05` static auth checks; read-only MCP server; Teams Workflows, PagerDuty, GitLab Issues, Jira Cloud; K3s / Kubernetes collection |
 
 ---
 

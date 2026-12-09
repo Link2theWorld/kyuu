@@ -23,6 +23,7 @@ import (
 	"kyuu/internal/store"
 	"kyuu/internal/traps"
 	"kyuu/internal/zerotrust"
+	"kyuu/internal/ztv2"
 )
 
 // AuditOptions configures `kyuu audit` execution.
@@ -35,6 +36,14 @@ type AuditOptions struct {
 	CreateGitHubIssueID string
 	GitHubRepo          string
 	Quiet               bool
+
+	// v0.2 / v0.3 optional actions.
+	SyncLinear          bool
+	CreateGitLabIssueID string
+	GitLabProject       string
+	CreateJiraIssueID   string
+	JiraProject         string
+	MitigationDraftID   string
 }
 
 // ShowOptions configures `kyuu show <id>`.
@@ -69,6 +78,11 @@ func LoadEffectiveConfig(g GlobalOptions) (*core.Config, error) {
 // BuildRegistry registers all built-in KYUU v0.1 collectors, rules, remediation templates,
 // trap plugins, and configured notifiers into a thread-safe core.Registry.
 func BuildRegistry(cfg *core.Config, vault *security.Vault, httpClient *http.Client, extra func(*core.Registry) error) (*core.Registry, func(), error) {
+	return buildRegistryWithClock(cfg, vault, httpClient, extra, nil)
+}
+
+// buildRegistryWithClock is BuildRegistry with an injectable clock for time-windowed v0.2 collectors.
+func buildRegistryWithClock(cfg *core.Config, vault *security.Vault, httpClient *http.Client, extra func(*core.Registry) error, now func() time.Time) (*core.Registry, func(), error) {
 	if cfg == nil {
 		return nil, func() {}, errors.New("app: nil config")
 	}
@@ -137,6 +151,14 @@ func BuildRegistry(cfg *core.Config, vault *security.Vault, httpClient *http.Cli
 		cleanupIntel()
 		return nil, func() {}, err
 	}
+	if err := registerV3Rules(reg, cfg, httpClient); err != nil {
+		cleanupIntel()
+		return nil, func() {}, err
+	}
+	if err := registerV3HostCollectors(reg, cfg, now); err != nil {
+		cleanupIntel()
+		return nil, func() {}, err
+	}
 	if err := notifiers.RegisterConfigured(reg, cfg.Notifiers, vault, httpClient); err != nil {
 		cleanupIntel()
 		return nil, func() {}, err
@@ -173,6 +195,9 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	if err := effCfg.Validate(); err != nil {
 		return nil, err
 	}
+	if err := validateAuditV3Options(&effCfg, opts); err != nil {
+		return nil, err
+	}
 
 	vault, err := OpenVaultIfNeeded(g, &effCfg, false)
 	if err != nil {
@@ -190,19 +215,30 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		return nil, err
 	}
 
-	reg, cleanupIntel, err := BuildRegistry(&effCfg, vault, g.HTTPClient, g.ExtraPlugins)
+	reg, cleanupIntel, err := buildRegistryWithClock(&effCfg, vault, g.HTTPClient, g.ExtraPlugins, g.nowUTC)
 	if err != nil {
 		return nil, err
 	}
 	defer cleanupIntel()
 
+	sources, err := buildV3Sources(&effCfg, vault, g.HTTPClient, g.nowUTC)
+	if err != nil {
+		return nil, err
+	}
+
 	scanNow := g.nowUTC()
 
-	// 1. Collect facts across all configured targets, trusted GitHub keys, static secret scanner, and custom plugins.
+	// 1. Collect facts across all configured targets, trusted GitHub keys, static secret scanner, and custom plugins,
+	// then the configured v0.2 / v0.3 global sources (cloud, Git org, IdP, K3s, Cloudflare, offline snapshots).
 	allFacts, err := collectAllFacts(ctx, reg, &effCfg)
 	if err != nil {
 		return nil, err
 	}
+	globalFacts, err := sources.collect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	allFacts = append(allFacts, globalFacts...)
 
 	// 2. Persist facts and accumulate user login history observations in SQLite.
 	if _, err := st.UpsertFacts(ctx, allFacts); err != nil {
@@ -313,7 +349,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	}
 
 	// 8. Evaluate Zero Trust score, active intrusions, Top-5 push selection, and trap recommendations.
-	ztScore := zerotrust.EvaluateZeroTrust(evalCtx, reconciled)
+	ztScore := ztv2.EvaluateAllLaws(ctx, evalCtx, reconciled)
 	activeIntrusions, _ := loadStoredActiveIntrusions(ctx, st)
 
 	pushPool := reconciled
@@ -403,6 +439,15 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		}
 	}
 
+	// 10b. Optional v0.2 / v0.3 actions: Linear sync, GitLab / Jira issues, temporary mitigation drafts.
+	var v3Res *auditV3Result
+	if opts.hasAuditV3Actions() {
+		v3Res, err = runAuditV3Actions(ctx, g, &effCfg, opts, st, ledger, vault, report)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	// 11. Render Myntra Audit Summary to terminal.
 	if !opts.Quiet {
 		renderer := NewRenderer(g, false)
@@ -415,6 +460,12 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		}
 		if createdIssue != nil {
 			_, _ = fmt.Fprintf(g.stdout(), "\n GitHub issue · %s\n", createdIssue.HTMLURL)
+		}
+		if v3Res != nil && len(v3Res.Lines) > 0 {
+			_, _ = fmt.Fprintln(g.stdout())
+			for _, line := range v3Res.Lines {
+				_, _ = fmt.Fprintln(g.stdout(), line)
+			}
 		}
 	}
 

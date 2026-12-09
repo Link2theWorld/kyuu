@@ -1,0 +1,53 @@
+name: KYUU Pre-Merge Security & Quality Gate
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  kyuu-gate:
+    name: Vet, Test & Pre-Merge Security Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Validate POSIX shell scripts
+        run: |
+          for s in scripts/*.sh; do
+            sh -n "$s"
+          done
+
+      - name: Run Go vet
+        run: go vet ./...
+
+      - name: Run race-enabled unit tests
+        run: go test -race -count=1 ./...
+
+      - name: Run KYUU pre-merge CI gate (secrets, KEV/high deps, container least-privilege)
+        run: |
+          go run ./internal/ci/cmd/kyuu-ci gate \
+            --repo . \
+            --exclude demo,testdata \
+            --sarif kyuu-ci.sarif
+
+      - name: Upload SARIF v2.1.0 to GitHub Code Scanning
+        if: always() && hashFiles('kyuu-ci.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: kyuu-ci.sarif
+          category: kyuu-ci-gate

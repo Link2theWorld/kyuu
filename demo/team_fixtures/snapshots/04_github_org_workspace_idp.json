@@ -1,0 +1,86 @@
+{
+  "schema_version": "1.0.0",
+  "collector": "cloud.org_idp",
+  "target_id": "org:acme-saas",
+  "facts": [
+    {
+      "collector": "cloud.github_org",
+      "target_id": "github:acme-saas",
+      "kind": "org.member",
+      "key": "github:acme-saas:alice",
+      "data": {
+        "provider": "github",
+        "org": "acme-saas",
+        "username": "alice",
+        "role": "admin",
+        "privileged": true,
+        "two_factor_disabled": false,
+        "mfa_enabled": true,
+        "active": true
+      }
+    },
+    {
+      "collector": "cloud.github_org",
+      "target_id": "github:acme-saas",
+      "kind": "org.member",
+      "key": "github:acme-saas:bob",
+      "data": {
+        "provider": "github",
+        "org": "acme-saas",
+        "username": "bob",
+        "role": "admin",
+        "privileged": true,
+        "two_factor_disabled": true,
+        "mfa_enabled": false,
+        "active": true
+      }
+    },
+    {
+      "collector": "cloud.github_org",
+      "target_id": "github:acme-saas",
+      "kind": "org.member",
+      "key": "github:acme-saas:carol",
+      "data": {
+        "provider": "github",
+        "org": "acme-saas",
+        "username": "carol",
+        "role": "member",
+        "privileged": false,
+        "two_factor_disabled": false,
+        "mfa_enabled": true,
+        "active": true
+      }
+    },
+    {
+      "collector": "idp.google_workspace",
+      "target_id": "google_workspace:acme-saas.example",
+      "kind": "idp.user",
+      "key": "gws:alice@acme-saas.example",
+      "data": {
+        "provider": "google_workspace",
+        "email": "alice@acme-saas.example",
+        "username": "alice",
+        "status": "active",
+        "offboarded": false,
+        "privileged": true,
+        "mfa_enabled": true
+      }
+    },
+    {
+      "collector": "idp.google_workspace",
+      "target_id": "google_workspace:acme-saas.example",
+      "kind": "idp.user",
+      "key": "gws:dave@acme-saas.example",
+      "data": {
+        "provider": "google_workspace",
+        "email": "dave@acme-saas.example",
+        "username": "dave",
+        "status": "suspended",
+        "offboarded": true,
+        "privileged": false,
+        "mfa_enabled": true,
+        "ssh_fingerprints": ["SHA256:KyuuOffboardedDaveEd25519KeyFingerprint00099"]
+      }
+    }
+  ]
+}

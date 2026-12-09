@@ -1,0 +1,1046 @@
+package egress
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+
+	"kyuu/internal/core"
+)
+
+// Canonical Module 3 anomalous egress Rule IDs.
+const (
+	RuleBarePublicIPID          = "egress.bare_public_ip_connection"
+	RuleSuspiciousLongConnID    = "egress.suspicious_long_connection"
+	RuleUnauthorizedEndpointID  = "egress.unauthorized_external_endpoint"
+	RuleNewlyRegisteredDomainID = "egress.newly_registered_domain"
+
+	TemplateBlockEgressEndpointID = "EGRESS-02/block-anomalous-egress"
+)
+
+// NewlyRegisteredDomainTradeoffs documents the factual external query tradeoff per PRD 11.9.
+const NewlyRegisteredDomainTradeoffs = "RDAP domain age · disabled by default · queries external registry · sends domain"
+
+// NewlyRegisteredDomainOptions configures the optional newly-registered-domain (< 30d) detector.
+// Per PRD Module 3, Enabled MUST default to false and zero external queries may occur unless explicitly enabled.
+type NewlyRegisteredDomainOptions struct {
+	Enabled      bool
+	MaxAgeDays   int
+	RDAPBaseURL  string
+	HTTPClient   *http.Client
+	WHOISFetcher func(ctx context.Context, domain string) (string, error)
+	SkipDomains  []string
+}
+
+// RuleOptions configures deterministic thresholds, allowlists, offline indicators, and optional RDAP checks.
+type RuleOptions struct {
+	LongConnectionThreshold     time.Duration
+	SuspiciousPorts             []int
+	InfraContainers             []string
+	ApprovedPersistentDomains   []string
+	ApprovedPersistentProcesses []string
+	ApprovedBuckets             []string
+	ApprovedEndpoints           []string
+	MaliciousIPs                []string
+	MaliciousDomains            []string
+	NewlyRegisteredDomain       NewlyRegisteredDomainOptions
+}
+
+// DefaultRuleOptions returns safe deterministic defaults with NewlyRegisteredDomain strictly disabled.
+func DefaultRuleOptions() RuleOptions {
+	return RuleOptions{
+		LongConnectionThreshold: 30 * time.Minute,
+		SuspiciousPorts: []int{
+			3333, 4444, 5555, 6666, 6667, 6697, 7777, 8333, 9001, 9050, 14433, 14444, 45560,
+		},
+		InfraContainers: []string{
+			"coredns", "unbound", "dnsmasq", "pihole", "adguard", "cloudflared", "tailscale", "docker-socket-proxy",
+		},
+		ApprovedPersistentProcesses: []string{
+			"cloudflared", "tailscaled", "wireguard", "chronyd", "ntpd",
+		},
+		MaliciousDomains: []string{
+			"pool.minexmr.com",
+			"xmrpool.eu",
+			"pool.supportxmr.com",
+			"xmr-eu1.nanopool.org",
+			"xmr-us-east1.nanopool.org",
+			"c2-drop.invalid",
+		},
+		NewlyRegisteredDomain: NewlyRegisteredDomainOptions{
+			Enabled:     false, // Strictly disabled by default per PRD Module 3.
+			MaxAgeDays:  30,
+			RDAPBaseURL: "https://rdap.org",
+		},
+	}
+}
+
+func normalizeRuleOptions(opts RuleOptions) RuleOptions {
+	def := DefaultRuleOptions()
+	if opts.LongConnectionThreshold <= 0 {
+		opts.LongConnectionThreshold = def.LongConnectionThreshold
+	}
+	if len(opts.SuspiciousPorts) == 0 {
+		opts.SuspiciousPorts = def.SuspiciousPorts
+	}
+	if len(opts.InfraContainers) == 0 {
+		opts.InfraContainers = def.InfraContainers
+	}
+	if len(opts.ApprovedPersistentProcesses) == 0 {
+		opts.ApprovedPersistentProcesses = def.ApprovedPersistentProcesses
+	}
+	if len(opts.MaliciousDomains) == 0 {
+		opts.MaliciousDomains = def.MaliciousDomains
+	}
+	if opts.NewlyRegisteredDomain.MaxAgeDays <= 0 {
+		opts.NewlyRegisteredDomain.MaxAgeDays = def.NewlyRegisteredDomain.MaxAgeDays
+	}
+	if strings.TrimSpace(opts.NewlyRegisteredDomain.RDAPBaseURL) == "" {
+		opts.NewlyRegisteredDomain.RDAPBaseURL = def.NewlyRegisteredDomain.RDAPBaseURL
+	}
+	return opts
+}
+
+// RegisterAll registers all Module 3 collectors and rules into reg.
+func RegisterAll(reg *core.Registry, opts RuleOptions) error {
+	if err := ensureNonNilRegistry(reg); err != nil {
+		return err
+	}
+	for _, c := range []core.Collector{
+		NewPolicyCollector(nil),
+		NewConnectionsCollector(nil, DefaultAnalysisWindow),
+	} {
+		if err := reg.RegisterCollector(c); err != nil {
+			return err
+		}
+	}
+	return RegisterRules(reg, opts)
+}
+
+// RegisterRules registers all Module 3 detection rules into reg.
+func RegisterRules(reg *core.Registry, opts RuleOptions) error {
+	if err := ensureNonNilRegistry(reg); err != nil {
+		return err
+	}
+	norm := normalizeRuleOptions(opts)
+	rules := []core.Rule{
+		NewAllowAllOutboundRule(),
+		NewBarePublicIPRule(norm),
+		NewSuspiciousLongConnectionRule(norm),
+		NewUnauthorizedExternalEndpointRule(norm),
+		NewNewlyRegisteredDomainRule(norm.NewlyRegisteredDomain),
+	}
+	for _, rule := range rules {
+		if err := reg.RegisterRule(rule); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RecordsFromFacts reconstructs aggregated DestinationRecords from `egress.connection` facts.
+func RecordsFromFacts(facts []core.Fact) []DestinationRecord {
+	var out []DestinationRecord
+	for _, f := range facts {
+		if f.Kind != FactEgressConnection {
+			continue
+		}
+		d := f.Data
+		ip := normalizeIP(strVal(d["ip"]))
+		dom := normalizeDomain(strVal(d["domain"]))
+		port := intVal(d["port"])
+		proto := strings.ToLower(strings.TrimSpace(strVal(d["proto"])))
+		if proto == "" {
+			proto = "tcp"
+		}
+		cnt := intVal(d["connection_count"])
+		if cnt <= 0 {
+			cnt = 1
+		}
+		maxSec := int64(intVal(d["max_duration_seconds"]))
+		hadDNS, _ := boolVal(d["had_prior_dns"])
+		isPub, hasPub := boolVal(d["is_public_ip"])
+		if !hasPub {
+			isPub = IsPublicRoutableIP(ip)
+		}
+		firstSeen, _ := time.Parse(time.RFC3339, strVal(d["first_seen"]))
+		lastSeen, _ := time.Parse(time.RFC3339, strVal(d["last_seen"]))
+
+		out = append(out, DestinationRecord{
+			TargetID:           f.TargetID,
+			IP:                 ip,
+			Domain:             dom,
+			Port:               port,
+			Proto:              proto,
+			Container:          strings.TrimSpace(strVal(d["container"])),
+			Process:            strings.TrimSpace(strVal(d["process"])),
+			ConnectionCount:    cnt,
+			MaxDuration:        time.Duration(maxSec) * time.Second,
+			MaxDurationSeconds: maxSec,
+			HadPriorDNS:        hadDNS,
+			IsPublicIP:         isPub,
+			ObservedEndpoints:  strSlice(d["observed_endpoints"]),
+			FirstSeen:          firstSeen,
+			LastSeen:           lastSeen,
+			Sources:            strSlice(d["sources"]),
+		})
+	}
+	return out
+}
+
+// BarePublicIPRule (`egress.bare_public_ip_connection`) flags business containers initiating
+// direct connections to bare public IPs without prior DNS resolution (PRD Module 3 & Section 4.2).
+type BarePublicIPRule struct {
+	opts RuleOptions
+}
+
+// NewBarePublicIPRule creates the `egress.bare_public_ip_connection` Rule plugin.
+func NewBarePublicIPRule(opts RuleOptions) *BarePublicIPRule {
+	return &BarePublicIPRule{opts: normalizeRuleOptions(opts)}
+}
+
+func (r *BarePublicIPRule) ID() string     { return RuleBarePublicIPID }
+func (r *BarePublicIPRule) Module() string { return ModuleName }
+
+func (r *BarePublicIPRule) Evaluate(ctx context.Context, eval core.EvalContext) ([]core.Finding, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	connFacts := eval.FactsOfKind(FactEgressConnection)
+	if len(connFacts) == 0 {
+		return nil, nil
+	}
+
+	var findings []core.Finding
+	for _, f := range connFacts {
+		if nonBiz, ok := boolVal(f.Data["is_business_container"]); ok && !nonBiz {
+			continue
+		}
+		recs := RecordsFromFacts([]core.Fact{f})
+		if len(recs) == 0 {
+			continue
+		}
+		rec := recs[0]
+
+		if rec.Container == "" || isInfraContainer(rec.Container, r.opts.InfraContainers) {
+			continue
+		}
+		if rec.IP == "" || !rec.IsPublicIP {
+			continue
+		}
+		if rec.HadPriorDNS || rec.Domain != "" {
+			continue
+		}
+		// Skip NTP UDP/123 and standard public DNS UDP/TCP 53 queries.
+		if rec.Port == 53 || (rec.Proto == "udp" && rec.Port == 123) {
+			continue
+		}
+		if isApprovedIPOrEndpoint(rec.IP, "", rec.Port, r.opts.ApprovedEndpoints) {
+			continue
+		}
+
+		title := fmt.Sprintf("Direct bare-IP egress from %s to %s:%d", rec.Container, rec.IP, rec.Port)
+		if len(title) > 72 {
+			title = fmt.Sprintf("Direct bare-IP egress to %s:%d", rec.IP, rec.Port)
+		}
+		if len(title) > 72 {
+			title = title[:72]
+		}
+
+		ev := map[string]any{
+			"host":                 rec.TargetID,
+			"container":            rec.Container,
+			"destination_ip":       rec.IP,
+			"port":                 rec.Port,
+			"proto":                rec.Proto,
+			"connection_count":     rec.ConnectionCount,
+			"max_duration_seconds": rec.MaxDurationSeconds,
+			"had_prior_dns":        false,
+		}
+		if rec.Process != "" {
+			ev["process"] = rec.Process
+		}
+
+		finding := core.Finding{
+			RuleID:   RuleBarePublicIPID,
+			Module:   ModuleName,
+			Title:    title,
+			Severity: core.RiskHigh,
+			Impact:   core.ImpactServiceCompromise,
+			Asset: core.Asset{
+				Type:  "container",
+				ID:    fmt.Sprintf("%s:container:%s", rec.TargetID, rec.Container),
+				Name:  rec.Container,
+				Host:  rec.TargetID,
+				Scope: core.AssetScopeHost,
+			},
+			Reachability: core.Reachability{
+				Level:   core.ReachInternalOnly,
+				Sources: []string{"egress_connections"},
+				Detail:  fmt.Sprintf("%s -> %s:%d/%s", rec.Container, rec.IP, rec.Port, rec.Proto),
+			},
+			AttackPath: []string{
+				fmt.Sprintf("Container %s connected directly to public IP %s:%d without DNS resolution", rec.Container, rec.IP, rec.Port),
+				fmt.Sprintf("Observed %d connection(s) with max duration %ds", rec.ConnectionCount, rec.MaxDurationSeconds),
+			},
+			Remediation: buildBlockEndpointRemediation(rec.TargetID, rec.IP, rec.Port, rec.Proto),
+			Explanation: fmt.Sprintf("Container %s opened %d connection(s) to bare public IP %s:%d/%s without prior DNS resolution (max duration %ds).",
+				rec.Container, rec.ConnectionCount, rec.IP, rec.Port, rec.Proto, rec.MaxDurationSeconds),
+			Status:      core.StatusNew,
+			FirstSeenAt: eval.Now,
+			LastSeenAt:  eval.Now,
+		}
+		finding.SetEvidence(ev)
+		finding.EnsureFingerprint(fmt.Sprintf("%s:%s:%d:%s", rec.Container, rec.IP, rec.Port, rec.Proto))
+		findings = append(findings, finding)
+	}
+
+	return core.RankFindings(findings), nil
+}
+
+// SuspiciousLongConnectionRule (`egress.suspicious_long_connection`) detects unexpected persistent
+// outbound sessions and connections to non-standard C2 or mining ports.
+type SuspiciousLongConnectionRule struct {
+	opts      RuleOptions
+	portLookup map[int]bool
+}
+
+// NewSuspiciousLongConnectionRule creates the `egress.suspicious_long_connection` Rule plugin.
+func NewSuspiciousLongConnectionRule(opts RuleOptions) *SuspiciousLongConnectionRule {
+	norm := normalizeRuleOptions(opts)
+	pm := make(map[int]bool, len(norm.SuspiciousPorts))
+	for _, p := range norm.SuspiciousPorts {
+		pm[p] = true
+	}
+	return &SuspiciousLongConnectionRule{opts: norm, portLookup: pm}
+}
+
+func (r *SuspiciousLongConnectionRule) ID() string     { return RuleSuspiciousLongConnID }
+func (r *SuspiciousLongConnectionRule) Module() string { return ModuleName }
+
+func (r *SuspiciousLongConnectionRule) Evaluate(ctx context.Context, eval core.EvalContext) ([]core.Finding, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	recs := RecordsFromFacts(eval.FactsOfKind(FactEgressConnection))
+	if len(recs) == 0 {
+		return nil, nil
+	}
+
+	threshSec := int64(r.opts.LongConnectionThreshold / time.Second)
+	var findings []core.Finding
+
+	for _, rec := range recs {
+		if rec.IP != "" && !rec.IsPublicIP {
+			continue
+		}
+		if isMatchedCI(rec.Process, r.opts.ApprovedPersistentProcesses) {
+			continue
+		}
+		if rec.Domain != "" && matchesDomainList(rec.Domain, r.opts.ApprovedPersistentDomains) {
+			continue
+		}
+		if isApprovedIPOrEndpoint(rec.IP, rec.Domain, rec.Port, r.opts.ApprovedEndpoints) {
+			continue
+		}
+
+		suspiciousPort := r.portLookup[rec.Port]
+		longSession := threshSec > 0 && rec.MaxDurationSeconds >= threshSec
+		if !suspiciousPort && !longSession {
+			continue
+		}
+
+		reason := "long_lived_session"
+		if suspiciousPort && longSession {
+			reason = "long_lived_suspicious_port"
+		} else if suspiciousPort {
+			reason = "non_standard_c2_or_mining_port"
+		}
+
+		destLabel := rec.Domain
+		if destLabel == "" {
+			destLabel = rec.IP
+		}
+		workload := rec.Container
+		assetType := "container"
+		if workload == "" {
+			workload = rec.Process
+			assetType = "process"
+		}
+		if workload == "" {
+			workload = rec.TargetID
+			assetType = "host"
+		}
+
+		var title string
+		if suspiciousPort {
+			title = fmt.Sprintf("Outbound session to suspicious port %s:%d", destLabel, rec.Port)
+		} else {
+			title = fmt.Sprintf("Persistent outbound session to %s:%d (%ds)", destLabel, rec.Port, rec.MaxDurationSeconds)
+		}
+		if len(title) > 72 {
+			title = title[:72]
+		}
+
+		ev := map[string]any{
+			"host":                 rec.TargetID,
+			"workload":             workload,
+			"destination_ip":       rec.IP,
+			"domain":               rec.Domain,
+			"port":                 rec.Port,
+			"proto":                rec.Proto,
+			"connection_count":     rec.ConnectionCount,
+			"max_duration_seconds": rec.MaxDurationSeconds,
+			"reason":               reason,
+		}
+
+		f := core.Finding{
+			RuleID:   RuleSuspiciousLongConnID,
+			Module:   ModuleName,
+			Title:    title,
+			Severity: core.RiskHigh,
+			Impact:   core.ImpactServiceCompromise,
+			Asset: core.Asset{
+				Type:  assetType,
+				ID:    fmt.Sprintf("%s:%s:%s", rec.TargetID, assetType, workload),
+				Name:  workload,
+				Host:  rec.TargetID,
+				Scope: core.AssetScopeHost,
+			},
+			Reachability: core.Reachability{
+				Level:   core.ReachInternalOnly,
+				Sources: []string{"egress_connections"},
+				Detail:  fmt.Sprintf("%s -> %s:%d/%s", workload, destLabel, rec.Port, rec.Proto),
+			},
+			Remediation: buildBlockEndpointRemediation(rec.TargetID, firstNonEmptyString(rec.IP, rec.Domain), rec.Port, rec.Proto),
+			Explanation: fmt.Sprintf("Workload %s maintained %d outbound session(s) to %s:%d/%s (max duration %ds, reason: %s).",
+				workload, rec.ConnectionCount, destLabel, rec.Port, rec.Proto, rec.MaxDurationSeconds, reason),
+			Status:      core.StatusNew,
+			FirstSeenAt: eval.Now,
+			LastSeenAt:  eval.Now,
+		}
+		f.SetEvidence(ev)
+		f.EnsureFingerprint(fmt.Sprintf("%s:%s:%s:%d:%s", workload, rec.IP, rec.Domain, rec.Port, reason))
+		findings = append(findings, f)
+	}
+
+	return core.RankFindings(findings), nil
+}
+
+// UnauthorizedExternalEndpointRule (`egress.unauthorized_external_endpoint`) detects outbound traffic
+// to known malicious indicators or unapproved external object storage buckets.
+type UnauthorizedExternalEndpointRule struct {
+	opts          RuleOptions
+	maliciousIPs  map[string]bool
+	maliciousNets []netip.Prefix
+}
+
+// NewUnauthorizedExternalEndpointRule creates the `egress.unauthorized_external_endpoint` Rule plugin.
+func NewUnauthorizedExternalEndpointRule(opts RuleOptions) *UnauthorizedExternalEndpointRule {
+	norm := normalizeRuleOptions(opts)
+	ips := make(map[string]bool)
+	var nets []netip.Prefix
+	for _, raw := range norm.MaliciousIPs {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if strings.Contains(trimmed, "/") {
+			if pfx, err := netip.ParsePrefix(trimmed); err == nil {
+				nets = append(nets, pfx)
+			}
+		} else if nip := normalizeIP(trimmed); nip != "" {
+			ips[nip] = true
+		}
+	}
+	return &UnauthorizedExternalEndpointRule{
+		opts:          norm,
+		maliciousIPs:  ips,
+		maliciousNets: nets,
+	}
+}
+
+func (r *UnauthorizedExternalEndpointRule) ID() string     { return RuleUnauthorizedEndpointID }
+func (r *UnauthorizedExternalEndpointRule) Module() string { return ModuleName }
+
+func (r *UnauthorizedExternalEndpointRule) Evaluate(ctx context.Context, eval core.EvalContext) ([]core.Finding, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	recs := RecordsFromFacts(eval.FactsOfKind(FactEgressConnection))
+	if len(recs) == 0 {
+		return nil, nil
+	}
+
+	var findings []core.Finding
+	for _, rec := range recs {
+		indicatorKind := ""
+		matchedIndicator := ""
+		bucketName := ""
+		sev := core.RiskHigh
+
+		if r.isMaliciousIP(rec.IP) {
+			indicatorKind = "malicious_ip"
+			matchedIndicator = rec.IP
+			sev = core.RiskCritical
+		} else if rec.Domain != "" && matchesDomainList(rec.Domain, r.opts.MaliciousDomains) {
+			indicatorKind = "malicious_domain"
+			matchedIndicator = rec.Domain
+			sev = core.RiskCritical
+		} else if bucket, provider, ok := detectObjectStorageBucket(rec.Domain, rec.ObservedEndpoints); ok {
+			if !r.isApprovedBucket(bucket, rec.Domain) {
+				indicatorKind = "unapproved_object_storage"
+				matchedIndicator = firstNonEmptyString(rec.Domain, bucket)
+				bucketName = bucket
+				_ = provider
+				sev = core.RiskHigh
+			}
+		}
+
+		if indicatorKind == "" {
+			continue
+		}
+
+		workload := firstNonEmptyString(rec.Container, rec.Process, rec.TargetID)
+		assetType := "host"
+		if rec.Container != "" {
+			assetType = "container"
+		} else if rec.Process != "" {
+			assetType = "process"
+		}
+
+		var title string
+		if indicatorKind == "unapproved_object_storage" {
+			title = fmt.Sprintf("Outbound transfer to unapproved bucket %s", bucketName)
+		} else {
+			title = fmt.Sprintf("Outbound connection to malicious indicator %s", matchedIndicator)
+		}
+		if len(title) > 72 {
+			title = title[:72]
+		}
+
+		ev := map[string]any{
+			"host":             rec.TargetID,
+			"workload":         workload,
+			"destination_ip":   rec.IP,
+			"domain":           rec.Domain,
+			"port":             rec.Port,
+			"proto":            rec.Proto,
+			"connection_count": rec.ConnectionCount,
+			"indicator_kind":   indicatorKind,
+			"indicator":        matchedIndicator,
+		}
+		if bucketName != "" {
+			ev["bucket"] = bucketName
+		}
+
+		f := core.Finding{
+			RuleID:   RuleUnauthorizedEndpointID,
+			Module:   ModuleName,
+			Title:    title,
+			Severity: sev,
+			Impact:   core.ImpactDataExposure,
+			Asset: core.Asset{
+				Type:  assetType,
+				ID:    fmt.Sprintf("%s:%s:%s", rec.TargetID, assetType, workload),
+				Name:  workload,
+				Host:  rec.TargetID,
+				Scope: core.AssetScopeHost,
+			},
+			Reachability: core.Reachability{
+				Level:   core.ReachInternalOnly,
+				Sources: []string{"egress_connections"},
+				Detail:  fmt.Sprintf("%s -> %s:%d", workload, matchedIndicator, rec.Port),
+			},
+			Remediation: buildBlockEndpointRemediation(rec.TargetID, firstNonEmptyString(rec.IP, matchedIndicator), rec.Port, rec.Proto),
+			Explanation: fmt.Sprintf("Workload %s initiated %d outbound connection(s) to %s (%s).",
+				workload, rec.ConnectionCount, matchedIndicator, indicatorKind),
+			Status:      core.StatusNew,
+			FirstSeenAt: eval.Now,
+			LastSeenAt:  eval.Now,
+		}
+		f.SetEvidence(ev)
+		f.EnsureFingerprint(fmt.Sprintf("%s:%s:%s", workload, indicatorKind, matchedIndicator))
+		findings = append(findings, f)
+	}
+
+	return core.RankFindings(findings), nil
+}
+
+func (r *UnauthorizedExternalEndpointRule) isMaliciousIP(ipStr string) bool {
+	if ipStr == "" {
+		return false
+	}
+	if r.maliciousIPs[ipStr] {
+		return true
+	}
+	addr, err := netip.ParseAddr(ipStr)
+	if err != nil {
+		return false
+	}
+	for _, pfx := range r.maliciousNets {
+		if pfx.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *UnauthorizedExternalEndpointRule) isApprovedBucket(bucket, domain string) bool {
+	bLower := strings.ToLower(strings.TrimSpace(bucket))
+	dLower := strings.ToLower(strings.TrimSpace(domain))
+	for _, approved := range r.opts.ApprovedBuckets {
+		a := strings.ToLower(strings.TrimSpace(approved))
+		if a == "" {
+			continue
+		}
+		if a == bLower || a == dLower || strings.HasPrefix(dLower, a+".") {
+			return true
+		}
+	}
+	for _, ep := range r.opts.ApprovedEndpoints {
+		a := strings.ToLower(strings.TrimSpace(ep))
+		if a != "" && (a == dLower || a == bLower) {
+			return true
+		}
+	}
+	return false
+}
+
+// detectObjectStorageBucket identifies external S3, R2, GCS, Azure Blob, DO Spaces, and B2 buckets.
+func detectObjectStorageBucket(domain string, observedEndpoints []string) (bucket, provider string, ok bool) {
+	candidates := make([]string, 0, 1+len(observedEndpoints))
+	if domain != "" {
+		candidates = append(candidates, domain)
+	}
+	candidates = append(candidates, observedEndpoints...)
+
+	for _, cand := range candidates {
+		c := strings.ToLower(strings.TrimSpace(cand))
+		if c == "" {
+			continue
+		}
+		hostPart := c
+		pathBucket := ""
+		if slash := strings.IndexByte(c, '/'); slash > 0 {
+			hostPart = c[:slash]
+			pathBucket = strings.Trim(c[slash+1:], "/")
+			if nextSlash := strings.IndexByte(pathBucket, '/'); nextSlash > 0 {
+				pathBucket = pathBucket[:nextSlash]
+			}
+		}
+
+		// AWS S3 virtual-hosted: <bucket>.s3.amazonaws.com or <bucket>.s3.<region>.amazonaws.com or <bucket>.s3-<region>.amazonaws.com
+		if idx := strings.Index(hostPart, ".s3."); idx > 0 && strings.HasSuffix(hostPart, ".amazonaws.com") {
+			return hostPart[:idx], "aws_s3", true
+		}
+		if idx := strings.Index(hostPart, ".s3-"); idx > 0 && strings.HasSuffix(hostPart, ".amazonaws.com") {
+			return hostPart[:idx], "aws_s3", true
+		}
+		// AWS S3 path-style: s3.amazonaws.com/<bucket> or s3.<region>.amazonaws.com/<bucket>
+		if (hostPart == "s3.amazonaws.com" || (strings.HasPrefix(hostPart, "s3.") && strings.HasSuffix(hostPart, ".amazonaws.com"))) && pathBucket != "" {
+			return pathBucket, "aws_s3", true
+		}
+		// Cloudflare R2: <id>.r2.cloudflarestorage.com[/<bucket>]
+		if strings.HasSuffix(hostPart, ".r2.cloudflarestorage.com") {
+			if pathBucket != "" {
+				return pathBucket, "cloudflare_r2", true
+			}
+			return strings.TrimSuffix(hostPart, ".r2.cloudflarestorage.com"), "cloudflare_r2", true
+		}
+		// Google Cloud Storage: <bucket>.storage.googleapis.com or storage.googleapis.com/<bucket>
+		if strings.HasSuffix(hostPart, ".storage.googleapis.com") {
+			return strings.TrimSuffix(hostPart, ".storage.googleapis.com"), "gcs", true
+		}
+		if hostPart == "storage.googleapis.com" && pathBucket != "" {
+			return pathBucket, "gcs", true
+		}
+		// Azure Blob Storage: <account>.blob.core.windows.net
+		if strings.HasSuffix(hostPart, ".blob.core.windows.net") {
+			return strings.TrimSuffix(hostPart, ".blob.core.windows.net"), "azure_blob", true
+		}
+		// DigitalOcean Spaces: <bucket>.<region>.digitaloceanspaces.com
+		if strings.HasSuffix(hostPart, ".digitaloceanspaces.com") {
+			parts := strings.Split(hostPart, ".")
+			if len(parts) >= 4 {
+				return parts[0], "do_spaces", true
+			}
+		}
+		// Backblaze B2 S3-compatible: <bucket>.s3.<region>.backblazeb2.com
+		if idx := strings.Index(hostPart, ".s3."); idx > 0 && strings.HasSuffix(hostPart, ".backblazeb2.com") {
+			return hostPart[:idx], "backblaze_b2", true
+		}
+	}
+	return "", "", false
+}
+
+// NewlyRegisteredDomainRule (`egress.newly_registered_domain`) queries RDAP/WHOIS for observed domains
+// registered less than MaxAgeDays (default 30d) ago.
+// Per PRD Module 3, this detector is STRICTLY DISABLED BY DEFAULT.
+type NewlyRegisteredDomainRule struct {
+	opts NewlyRegisteredDomainOptions
+}
+
+// NewNewlyRegisteredDomainRule creates the opt-in `egress.newly_registered_domain` Rule plugin.
+func NewNewlyRegisteredDomainRule(opts NewlyRegisteredDomainOptions) *NewlyRegisteredDomainRule {
+	if opts.MaxAgeDays <= 0 {
+		opts.MaxAgeDays = 30
+	}
+	if strings.TrimSpace(opts.RDAPBaseURL) == "" {
+		opts.RDAPBaseURL = "https://rdap.org"
+	}
+	return &NewlyRegisteredDomainRule{opts: opts}
+}
+
+func (r *NewlyRegisteredDomainRule) ID() string     { return RuleNewlyRegisteredDomainID }
+func (r *NewlyRegisteredDomainRule) Module() string { return ModuleName }
+
+// Enabled reports whether the operator explicitly enabled external RDAP/WHOIS domain-age queries.
+func (r *NewlyRegisteredDomainRule) Enabled() bool {
+	return r != nil && r.opts.Enabled
+}
+
+func (r *NewlyRegisteredDomainRule) Evaluate(ctx context.Context, eval core.EvalContext) ([]core.Finding, error) {
+	// Strictly disabled by default: perform zero network or WHOIS calls unless explicitly enabled.
+	if r == nil || !r.opts.Enabled {
+		return nil, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	type domainTarget struct {
+		targetID string
+		domain   string
+		regDom   string
+	}
+	seen := make(map[string]bool)
+	var candidates []domainTarget
+
+	collectDomain := func(targetID, rawDom string) {
+		dom := normalizeDomain(rawDom)
+		if dom == "" || isInternalOrLocalDomain(dom) {
+			return
+		}
+		regDom := registrableDomain(dom)
+		if regDom == "" || matchesDomainList(regDom, r.opts.SkipDomains) || isWellKnownEstablishedDomain(regDom) {
+			return
+		}
+		key := targetID + ":" + regDom
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		candidates = append(candidates, domainTarget{targetID: targetID, domain: dom, regDom: regDom})
+	}
+
+	for _, cf := range eval.FactsOfKind(FactEgressConnection) {
+		collectDomain(cf.TargetID, strVal(cf.Data["domain"]))
+	}
+	for _, df := range eval.FactsOfKind(FactEgressDNS) {
+		collectDomain(df.TargetID, strVal(df.Data["domain"]))
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].targetID != candidates[j].targetID {
+			return candidates[i].targetID < candidates[j].targetID
+		}
+		return candidates[i].regDom < candidates[j].regDom
+	})
+
+	ageCache := make(map[string]*time.Time)
+	var findings []core.Finding
+
+	for _, cand := range candidates {
+		regTime, cached := ageCache[cand.regDom]
+		if !cached {
+			ts, err := r.lookupRegistrationDate(ctx, cand.regDom)
+			if err == nil && !ts.IsZero() {
+				tCopy := ts.UTC()
+				regTime = &tCopy
+			}
+			ageCache[cand.regDom] = regTime
+		}
+		if regTime == nil {
+			continue
+		}
+
+		age := eval.Now.Sub(*regTime)
+		if age < 0 {
+			age = 0
+		}
+		ageDays := int(age / (24 * time.Hour))
+		if age >= time.Duration(r.opts.MaxAgeDays)*24*time.Hour {
+			continue
+		}
+
+		title := fmt.Sprintf("Outbound traffic to newly registered domain %s (%dd)", cand.domain, ageDays)
+		if len(title) > 72 {
+			title = fmt.Sprintf("Newly registered domain %s (%dd)", cand.regDom, ageDays)
+		}
+		if len(title) > 72 {
+			title = title[:72]
+		}
+
+		ev := map[string]any{
+			"host":               cand.targetID,
+			"domain":             cand.domain,
+			"registrable_domain": cand.regDom,
+			"registered_at":      regTime.Format(time.RFC3339),
+			"domain_age_days":    ageDays,
+			"threshold_days":     r.opts.MaxAgeDays,
+		}
+
+		f := core.Finding{
+			RuleID:   RuleNewlyRegisteredDomainID,
+			Module:   ModuleName,
+			Title:    title,
+			Severity: core.RiskHigh,
+			Impact:   core.ImpactServiceCompromise,
+			Asset: core.Asset{
+				Type:  "host",
+				ID:    fmt.Sprintf("%s:dns:%s", cand.targetID, cand.regDom),
+				Name:  cand.targetID,
+				Host:  cand.targetID,
+				Scope: core.AssetScopeHost,
+			},
+			Reachability: core.Reachability{
+				Level:   core.ReachInternalOnly,
+				Sources: []string{"egress_dns", "rdap"},
+				Detail:  fmt.Sprintf("%s registered %dd ago", cand.regDom, ageDays),
+			},
+			Remediation: buildBlockEndpointRemediation(cand.targetID, cand.regDom, 443, "tcp"),
+			Explanation: fmt.Sprintf("Host %s resolved or connected to %s, registered %d day(s) ago (%s).",
+				cand.targetID, cand.domain, ageDays, regTime.Format("2006-01-02")),
+			Status:      core.StatusNew,
+			FirstSeenAt: eval.Now,
+			LastSeenAt:  eval.Now,
+		}
+		f.SetEvidence(ev)
+		f.EnsureFingerprint(cand.regDom)
+		findings = append(findings, f)
+	}
+
+	return core.RankFindings(findings), nil
+}
+
+type rdapDomainResponse struct {
+	Events []struct {
+		EventAction string `json:"eventAction"`
+		EventDate   string `json:"eventDate"`
+	} `json:"events"`
+}
+
+func (r *NewlyRegisteredDomainRule) lookupRegistrationDate(ctx context.Context, regDomain string) (time.Time, error) {
+	client := r.opts.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Second}
+	}
+	base := strings.TrimRight(strings.TrimSpace(r.opts.RDAPBaseURL), "/")
+	if base != "" {
+		endpoint := base + "/domain/" + url.PathEscape(regDomain)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err == nil {
+			req.Header.Set("Accept", "application/rdap+json, application/json")
+			resp, err := client.Do(req)
+			if err == nil {
+				body, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					var parsed rdapDomainResponse
+					if err := json.Unmarshal(body, &parsed); err == nil {
+						for _, ev := range parsed.Events {
+							act := strings.ToLower(strings.TrimSpace(ev.EventAction))
+							if act == "registration" {
+								if ts, ok := parseLogTimestamp(ev.EventDate, time.Time{}); ok && !ts.IsZero() {
+									return ts, nil
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if r.opts.WHOISFetcher != nil {
+		rawWHOIS, err := r.opts.WHOISFetcher(ctx, regDomain)
+		if err == nil {
+			if ts, ok := ParseWHOISRegistrationDate(rawWHOIS); ok {
+				return ts, nil
+			}
+		}
+	}
+	return time.Time{}, fmt.Errorf("egress: registration date unavailable for %s", regDomain)
+}
+
+// ParseWHOISRegistrationDate extracts a domain creation timestamp from raw WHOIS text.
+func ParseWHOISRegistrationDate(raw string) (time.Time, bool) {
+	prefixes := []string{
+		"creation date:",
+		"created:",
+		"created on:",
+		"registered on:",
+		"registration time:",
+		"domain create date:",
+	}
+	for _, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		lower := strings.ToLower(trimmed)
+		for _, pfx := range prefixes {
+			if strings.HasPrefix(lower, pfx) {
+				val := strings.TrimSpace(trimmed[len(pfx):])
+				if ts, ok := parseLogTimestamp(val, time.Time{}); ok && !ts.IsZero() {
+					return ts, true
+				}
+				for _, layout := range []string{"2006-01-02 15:04:05", "02-Jan-2006"} {
+					if t, err := time.Parse(layout, val); err == nil {
+						return t.UTC(), true
+					}
+				}
+			}
+		}
+	}
+	return time.Time{}, false
+}
+
+func buildBlockEndpointRemediation(targetID, dest string, port int, proto string) core.RemediationPlan {
+	safeDest := sanitizeCLIArg(dest)
+	if proto == "" {
+		proto = "tcp"
+	}
+	var cmd string
+	if normalizeIP(dest) != "" && port > 0 {
+		cmd = fmt.Sprintf("sudo ufw deny out to %s port %d proto %s", normalizeIP(dest), port, sanitizeCLIArg(proto))
+	} else {
+		cmd = fmt.Sprintf("kyuu egress allowlist --target %s", sanitizeCLIArg(targetID))
+	}
+	return core.RemediationPlan{
+		TemplateID: TemplateBlockEgressEndpointID,
+		Params: map[string]string{
+			"target":      targetID,
+			"destination": safeDest,
+			"port":        fmt.Sprintf("%d", port),
+			"proto":       proto,
+		},
+		Commands: []string{cmd},
+		Notes:    "Verify workload legitimacy and restrict outbound policy to approved destinations.",
+	}
+}
+
+func isInfraContainer(name string, infraList []string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, inf := range infraList {
+		cand := strings.ToLower(strings.TrimSpace(inf))
+		if cand != "" && (lower == cand || strings.HasPrefix(lower, cand+"-") || strings.HasPrefix(lower, cand+"_")) {
+			return true
+		}
+	}
+	return false
+}
+
+func isMatchedCI(val string, list []string) bool {
+	v := strings.ToLower(strings.TrimSpace(val))
+	if v == "" {
+		return false
+	}
+	for _, item := range list {
+		if v == strings.ToLower(strings.TrimSpace(item)) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesDomainList(domain string, patterns []string) bool {
+	d := normalizeDomain(domain)
+	if d == "" {
+		return false
+	}
+	for _, pat := range patterns {
+		p := strings.TrimPrefix(normalizeDomain(pat), "*.")
+		if p == "" {
+			continue
+		}
+		if d == p || strings.HasSuffix(d, "."+p) {
+			return true
+		}
+	}
+	return false
+}
+
+func isApprovedIPOrEndpoint(ip, domain string, port int, approved []string) bool {
+	for _, raw := range approved {
+		item := strings.TrimSpace(raw)
+		if item == "" {
+			continue
+		}
+		if h, p, ok := splitHostPortSpec(item); ok {
+			if p == port && (h == ip || (domain != "" && matchesDomainList(domain, []string{h}))) {
+				return true
+			}
+			continue
+		}
+		if item == ip || (domain != "" && matchesDomainList(domain, []string{item})) {
+			return true
+		}
+	}
+	return false
+}
+
+func isInternalOrLocalDomain(dom string) bool {
+	for _, suf := range []string{".local", ".internal", ".lan", ".corp", ".home.arpa", ".docker", ".svc.cluster.local"} {
+		if strings.HasSuffix(dom, suf) {
+			return true
+		}
+	}
+	return !strings.Contains(dom, ".")
+}
+
+func registrableDomain(dom string) string {
+	parts := strings.Split(normalizeDomain(dom), ".")
+	if len(parts) < 2 {
+		return ""
+	}
+	// Handle common 2-level public suffixes like co.uk, com.au, org.uk.
+	twoLevel := map[string]bool{
+		"co.uk": true, "org.uk": true, "gov.uk": true,
+		"com.au": true, "net.au": true, "co.jp": true, "com.br": true,
+	}
+	tail2 := parts[len(parts)-2] + "." + parts[len(parts)-1]
+	if twoLevel[tail2] && len(parts) >= 3 {
+		return parts[len(parts)-3] + "." + tail2
+	}
+	return tail2
+}
+
+func isWellKnownEstablishedDomain(regDom string) bool {
+	established := map[string]bool{
+		"debian.org": true, "ubuntu.com": true, "alpinelinux.org": true, "rockylinux.org": true,
+		"docker.io": true, "docker.com": true, "github.com": true, "githubusercontent.com": true,
+		"cloudflare.com": true, "cloudflarestorage.com": true, "amazonaws.com": true, "googleapis.com": true,
+		"windows.net": true, "digitaloceanspaces.com": true, "backblazeb2.com": true,
+		"stripe.com": true, "twilio.com": true, "linear.app": true,
+		"slack.com": true, "discord.com": true, "golang.org": true, "npmjs.org": true, "pypi.org": true,
+	}
+	return established[regDom]
+}
+
+func firstNonEmptyString(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}

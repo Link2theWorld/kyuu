@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -189,6 +190,10 @@ type StorageConfig struct {
 }
 
 // Config is the root KYUU configuration model.
+//
+// The v0.1 sections (targets, trust, external_view, llm, notifiers, serve, storage) are unchanged.
+// Every v0.2 / v0.3 section below is optional, zero-valued by default, and omitted from saved YAML
+// when unset, so existing v0.1 configuration files load and round-trip byte-for-byte.
 type Config struct {
 	Targets      []TargetConfig     `json:"targets,omitempty" yaml:"targets,omitempty"`
 	Trust        TrustConfig        `json:"trust" yaml:"trust"`
@@ -197,6 +202,328 @@ type Config struct {
 	Notifiers    NotifiersConfig    `json:"notifiers" yaml:"notifiers"`
 	Serve        ServeConfig        `json:"serve" yaml:"serve"`
 	Storage      StorageConfig      `json:"storage" yaml:"storage"`
+
+	// v0.2 / v0.3 optional sections.
+	Egress       EgressConfig       `json:"egress,omitempty" yaml:"egress,omitempty"`
+	Cloudflare   CloudflareConfig   `json:"cloudflare,omitempty" yaml:"cloudflare,omitempty"`
+	Cloud        CloudConfig        `json:"cloud,omitempty" yaml:"cloud,omitempty"`
+	K8s          K8sConfig          `json:"k8s,omitempty" yaml:"k8s,omitempty"`
+	ZeroTrust    ZeroTrustConfig    `json:"zero_trust,omitempty" yaml:"zero_trust,omitempty"`
+	Ticketing    TicketingConfig    `json:"ticketing,omitempty" yaml:"ticketing,omitempty"`
+	ChatOps      ChatOpsConfig      `json:"chatops,omitempty" yaml:"chatops,omitempty"`
+	Dashboard    DashboardConfig    `json:"dashboard,omitempty" yaml:"dashboard,omitempty"`
+	MCP          MCPConfig          `json:"mcp,omitempty" yaml:"mcp,omitempty"`
+	Tarpit       TarpitConfig       `json:"tarpit,omitempty" yaml:"tarpit,omitempty"`
+	OfflineFacts OfflineFactsConfig `json:"offline_facts,omitempty" yaml:"offline_facts,omitempty"`
+}
+
+// EgressConfig configures Module 3 outbound policy and connection auditing (v0.2).
+// Collectors run during `kyuu audit` only when Enabled is true; `kyuu egress` always runs them.
+type EgressConfig struct {
+	Enabled                     bool                        `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	Window                      string                      `json:"window,omitempty" yaml:"window,omitempty"`
+	LongConnectionThreshold     string                      `json:"long_connection_threshold,omitempty" yaml:"long_connection_threshold,omitempty"`
+	SuspiciousPorts             []int                       `json:"suspicious_ports,omitempty" yaml:"suspicious_ports,omitempty"`
+	InfraContainers             []string                    `json:"infra_containers,omitempty" yaml:"infra_containers,omitempty"`
+	ApprovedPersistentDomains   []string                    `json:"approved_persistent_domains,omitempty" yaml:"approved_persistent_domains,omitempty"`
+	ApprovedPersistentProcesses []string                    `json:"approved_persistent_processes,omitempty" yaml:"approved_persistent_processes,omitempty"`
+	ApprovedBuckets             []string                    `json:"approved_buckets,omitempty" yaml:"approved_buckets,omitempty"`
+	ApprovedEndpoints           []string                    `json:"approved_endpoints,omitempty" yaml:"approved_endpoints,omitempty"`
+	MaliciousIPs                []string                    `json:"malicious_ips,omitempty" yaml:"malicious_ips,omitempty"`
+	MaliciousDomains            []string                    `json:"malicious_domains,omitempty" yaml:"malicious_domains,omitempty"`
+	DNSResolvers                []string                    `json:"dns_resolvers,omitempty" yaml:"dns_resolvers,omitempty"`
+	NewlyRegisteredDomain       NewlyRegisteredDomainConfig `json:"newly_registered_domain,omitempty" yaml:"newly_registered_domain,omitempty"`
+}
+
+// NewlyRegisteredDomainConfig configures the optional RDAP domain-age detector (strictly disabled by default).
+type NewlyRegisteredDomainConfig struct {
+	Enabled     bool   `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	MaxAgeDays  int    `json:"max_age_days,omitempty" yaml:"max_age_days,omitempty"`
+	RDAPBaseURL string `json:"rdap_base_url,omitempty" yaml:"rdap_base_url,omitempty"`
+}
+
+// CloudflareConfig configures the read-only Cloudflare exposure collector, the opt-in human-approved
+// WAF gate (separate minimal-privilege token), and the opt-in passive CrowdSec signal client.
+type CloudflareConfig struct {
+	Enabled               bool             `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	APIBaseURL            string           `json:"api_base_url,omitempty" yaml:"api_base_url,omitempty"`
+	ReadOnlyTokenVaultRef string           `json:"read_only_token_vault_ref,omitempty" yaml:"read_only_token_vault_ref,omitempty"`
+	ZoneIDs               []string         `json:"zone_ids,omitempty" yaml:"zone_ids,omitempty"`
+	WAF                   CloudflareWAF    `json:"waf,omitempty" yaml:"waf,omitempty"`
+	CrowdSec              CrowdSecSettings `json:"crowdsec,omitempty" yaml:"crowdsec,omitempty"`
+}
+
+// CloudflareWAF configures the opt-in human-approved WAF mitigation gate (disabled by default).
+type CloudflareWAF struct {
+	Enabled          bool     `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	ZoneID           string   `json:"zone_id,omitempty" yaml:"zone_id,omitempty"`
+	WAFTokenVaultRef string   `json:"waf_token_vault_ref,omitempty" yaml:"waf_token_vault_ref,omitempty"`
+	AllowedApprovers []string `json:"allowed_approvers,omitempty" yaml:"allowed_approvers,omitempty"`
+	DefaultAction    string   `json:"default_action,omitempty" yaml:"default_action,omitempty"`
+	DefaultTTL       string   `json:"default_ttl,omitempty" yaml:"default_ttl,omitempty"`
+}
+
+// CrowdSecSettings configures the opt-in passive CrowdSec LAPI signal client (disabled by default).
+type CrowdSecSettings struct {
+	Enabled          bool   `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	LAPIURL          string `json:"lapi_url,omitempty" yaml:"lapi_url,omitempty"`
+	MachineID        string `json:"machine_id,omitempty" yaml:"machine_id,omitempty"`
+	PasswordVaultRef string `json:"password_vault_ref,omitempty" yaml:"password_vault_ref,omitempty"`
+	TokenVaultRef    string `json:"token_vault_ref,omitempty" yaml:"token_vault_ref,omitempty"`
+	Scenario         string `json:"scenario,omitempty" yaml:"scenario,omitempty"`
+}
+
+// CloudConfig configures read-only multi-cloud, Git organization, and enterprise IdP collectors (v0.2 / v0.3).
+type CloudConfig struct {
+	Accounts []CloudAccountConfig `json:"accounts,omitempty" yaml:"accounts,omitempty"`
+	Orgs     []GitOrgConfig       `json:"orgs,omitempty" yaml:"orgs,omitempty"`
+	IdPs     []IdPConfig          `json:"idps,omitempty" yaml:"idps,omitempty"`
+}
+
+// CloudAccountConfig configures one read-only cloud account collector.
+// Provider is one of aws, hetzner, digitalocean, vultr, or gcp.
+type CloudAccountConfig struct {
+	ID                   string `json:"id" yaml:"id"`
+	Provider             string `json:"provider" yaml:"provider"`
+	AccountID            string `json:"account_id,omitempty" yaml:"account_id,omitempty"`
+	Region               string `json:"region,omitempty" yaml:"region,omitempty"`
+	BaseURL              string `json:"base_url,omitempty" yaml:"base_url,omitempty"`
+	IAMBaseURL           string `json:"iam_base_url,omitempty" yaml:"iam_base_url,omitempty"`
+	TokenVaultRef        string `json:"token_vault_ref,omitempty" yaml:"token_vault_ref,omitempty"`
+	AccessKeyIDVaultRef  string `json:"access_key_id_vault_ref,omitempty" yaml:"access_key_id_vault_ref,omitempty"`
+	SecretKeyVaultRef    string `json:"secret_key_vault_ref,omitempty" yaml:"secret_key_vault_ref,omitempty"`
+	SessionTokenVaultRef string `json:"session_token_vault_ref,omitempty" yaml:"session_token_vault_ref,omitempty"`
+}
+
+// GitOrgConfig configures one read-only GitHub Organization or GitLab Group collector.
+type GitOrgConfig struct {
+	Provider          string `json:"provider" yaml:"provider"`
+	Name              string `json:"name" yaml:"name"`
+	APIBaseURL        string `json:"api_base_url,omitempty" yaml:"api_base_url,omitempty"`
+	TokenVaultRef     string `json:"token_vault_ref,omitempty" yaml:"token_vault_ref,omitempty"`
+	PullMemberSSHKeys *bool  `json:"pull_member_ssh_keys,omitempty" yaml:"pull_member_ssh_keys,omitempty"`
+}
+
+// IdPConfig configures one read-only enterprise IdP collector.
+// Provider is one of google_workspace, entra_id, or okta.
+type IdPConfig struct {
+	Provider      string `json:"provider" yaml:"provider"`
+	Customer      string `json:"customer,omitempty" yaml:"customer,omitempty"`
+	Domain        string `json:"domain,omitempty" yaml:"domain,omitempty"`
+	TenantID      string `json:"tenant_id,omitempty" yaml:"tenant_id,omitempty"`
+	OrgName       string `json:"org_name,omitempty" yaml:"org_name,omitempty"`
+	AuthScheme    string `json:"auth_scheme,omitempty" yaml:"auth_scheme,omitempty"`
+	BaseURL       string `json:"base_url,omitempty" yaml:"base_url,omitempty"`
+	TokenVaultRef string `json:"token_vault_ref,omitempty" yaml:"token_vault_ref,omitempty"`
+}
+
+// K8sConfig configures read-only K3s / Kubernetes cluster collectors (v0.3).
+type K8sConfig struct {
+	Clusters []K8sClusterConfig `json:"clusters,omitempty" yaml:"clusters,omitempty"`
+}
+
+// K8sClusterConfig configures one read-only K3s / Kubernetes API server connection.
+type K8sClusterConfig struct {
+	ID                      string `json:"id" yaml:"id"`
+	ServerURL               string `json:"server_url,omitempty" yaml:"server_url,omitempty"`
+	TokenVaultRef           string `json:"token_vault_ref,omitempty" yaml:"token_vault_ref,omitempty"`
+	ServiceAccountTokenPath string `json:"service_account_token_path,omitempty" yaml:"service_account_token_path,omitempty"`
+	CACertPath              string `json:"ca_cert_path,omitempty" yaml:"ca_cert_path,omitempty"`
+	KubeconfigPath          string `json:"kubeconfig_path,omitempty" yaml:"kubeconfig_path,omitempty"`
+}
+
+// ZeroTrustConfig configures the opt-in v0.3 Zero Trust evidence sources (ZT-04 and ZT-05).
+type ZeroTrustConfig struct {
+	EastWest   EastWestConfig   `json:"east_west,omitempty" yaml:"east_west,omitempty"`
+	StaticAuth StaticAuthConfig `json:"static_auth,omitempty" yaml:"static_auth,omitempty"`
+}
+
+// EastWestConfig configures the ZT-04 TCP-handshake-only east-west check (disabled by default).
+type EastWestConfig struct {
+	Enabled        bool             `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	SourceNode     string           `json:"source_node,omitempty" yaml:"source_node,omitempty"`
+	TimeoutSeconds int              `json:"timeout_seconds,omitempty" yaml:"timeout_seconds,omitempty"`
+	Targets        []EastWestTarget `json:"targets,omitempty" yaml:"targets,omitempty"`
+}
+
+// EastWestTarget is one internal database or internal API port checked by ZT-04.
+type EastWestTarget struct {
+	Host    string `json:"host" yaml:"host"`
+	Port    int    `json:"port" yaml:"port"`
+	Service string `json:"service,omitempty" yaml:"service,omitempty"`
+	Kind    string `json:"kind,omitempty" yaml:"kind,omitempty"`
+}
+
+// StaticAuthConfig configures the ZT-05 static route / token / rate-limit inspection (disabled by default).
+type StaticAuthConfig struct {
+	Enabled bool     `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	Paths   []string `json:"paths,omitempty" yaml:"paths,omitempty"`
+}
+
+// TicketingConfig configures Linear, GitLab Issues, and Jira Cloud ticket destinations.
+type TicketingConfig struct {
+	Linear LinearConfig `json:"linear,omitempty" yaml:"linear,omitempty"`
+	GitLab GitLabConfig `json:"gitlab,omitempty" yaml:"gitlab,omitempty"`
+	Jira   JiraConfig   `json:"jira,omitempty" yaml:"jira,omitempty"`
+}
+
+// LinearConfig configures the Linear GraphQL issue sync.
+type LinearConfig struct {
+	TeamID          string `json:"team_id,omitempty" yaml:"team_id,omitempty"`
+	APIKeyVaultRef  string `json:"api_key_vault_ref,omitempty" yaml:"api_key_vault_ref,omitempty"`
+	Endpoint        string `json:"endpoint,omitempty" yaml:"endpoint,omitempty"`
+	DoneStateID     string `json:"done_state_id,omitempty" yaml:"done_state_id,omitempty"`
+	MinimumSeverity string `json:"minimum_severity,omitempty" yaml:"minimum_severity,omitempty"`
+}
+
+// GitLabConfig configures GitLab REST v4 issue creation.
+type GitLabConfig struct {
+	BaseURL       string `json:"base_url,omitempty" yaml:"base_url,omitempty"`
+	ProjectID     string `json:"project_id,omitempty" yaml:"project_id,omitempty"`
+	TokenVaultRef string `json:"token_vault_ref,omitempty" yaml:"token_vault_ref,omitempty"`
+	Confidential  bool   `json:"confidential,omitempty" yaml:"confidential,omitempty"`
+}
+
+// JiraConfig configures Jira Cloud REST v3 issue creation.
+type JiraConfig struct {
+	BaseURL       string `json:"base_url,omitempty" yaml:"base_url,omitempty"`
+	ProjectKey    string `json:"project_key,omitempty" yaml:"project_key,omitempty"`
+	IssueType     string `json:"issue_type,omitempty" yaml:"issue_type,omitempty"`
+	Email         string `json:"email,omitempty" yaml:"email,omitempty"`
+	TokenVaultRef string `json:"token_vault_ref,omitempty" yaml:"token_vault_ref,omitempty"`
+}
+
+// ChatOpsConfig configures the interactive Slack App and Discord Bot (outbound connections only).
+type ChatOpsConfig struct {
+	AllowedApprovers []string       `json:"allowed_approvers,omitempty" yaml:"allowed_approvers,omitempty"`
+	ListenAddr       string         `json:"listen_addr,omitempty" yaml:"listen_addr,omitempty"`
+	GitHubRepo       string         `json:"github_repo,omitempty" yaml:"github_repo,omitempty"`
+	Slack            SlackAppConfig `json:"slack,omitempty" yaml:"slack,omitempty"`
+	Discord          DiscordConfig  `json:"discord,omitempty" yaml:"discord,omitempty"`
+}
+
+// SlackAppConfig configures Slack Socket Mode and signed interaction handling.
+type SlackAppConfig struct {
+	Enabled               bool   `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	APIBaseURL            string `json:"api_base_url,omitempty" yaml:"api_base_url,omitempty"`
+	AppTokenVaultRef      string `json:"app_token_vault_ref,omitempty" yaml:"app_token_vault_ref,omitempty"`
+	SigningSecretVaultRef string `json:"signing_secret_vault_ref,omitempty" yaml:"signing_secret_vault_ref,omitempty"`
+}
+
+// DiscordConfig configures the Discord Gateway bot and Ed25519-verified interactions.
+type DiscordConfig struct {
+	Enabled           bool   `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	APIBaseURL        string `json:"api_base_url,omitempty" yaml:"api_base_url,omitempty"`
+	BotTokenVaultRef  string `json:"bot_token_vault_ref,omitempty" yaml:"bot_token_vault_ref,omitempty"`
+	PublicKeyHex      string `json:"public_key_hex,omitempty" yaml:"public_key_hex,omitempty"`
+	PublicKeyVaultRef string `json:"public_key_vault_ref,omitempty" yaml:"public_key_vault_ref,omitempty"`
+}
+
+// DashboardConfig configures the read-only Web Dashboard served by `kyuu serve --dashboard`.
+type DashboardConfig struct {
+	ListenAddr        string `json:"listen_addr,omitempty" yaml:"listen_addr,omitempty"`
+	AuthTokenVaultRef string `json:"auth_token_vault_ref,omitempty" yaml:"auth_token_vault_ref,omitempty"`
+	Locale            string `json:"locale,omitempty" yaml:"locale,omitempty"`
+	Theme             string `json:"theme,omitempty" yaml:"theme,omitempty"`
+	Accent            string `json:"accent,omitempty" yaml:"accent,omitempty"`
+	AccentStyle       string `json:"accent_style,omitempty" yaml:"accent_style,omitempty"`
+}
+
+// MCPConfig configures the read-only MCP server (`kyuu mcp`).
+type MCPConfig struct {
+	ListenAddr          string `json:"listen_addr,omitempty" yaml:"listen_addr,omitempty"`
+	BearerTokenVaultRef string `json:"bearer_token_vault_ref,omitempty" yaml:"bearer_token_vault_ref,omitempty"`
+}
+
+// TarpitConfig configures optional defaults for the standalone isolated `kyuu tarpit` honeypot.
+// Inside `deploy/tarpit/docker-compose.isolated.yml`, `kyuu tarpit` runs standalone via CLI flags and
+// `KYUU_TARPIT_*` environment variables without any control-plane `kyuu.yaml` or `.kyuu/vault.enc`.
+type TarpitConfig struct {
+	ListenAddr       string `json:"listen_addr,omitempty" yaml:"listen_addr,omitempty"`
+	DBPath           string `json:"db_path,omitempty" yaml:"db_path,omitempty"`
+	DailyTokenBudget int    `json:"daily_token_budget,omitempty" yaml:"daily_token_budget,omitempty"`
+	PerIPRPM         int    `json:"per_ip_rpm,omitempty" yaml:"per_ip_rpm,omitempty"`
+	RetentionDays    int    `json:"retention_days,omitempty" yaml:"retention_days,omitempty"`
+}
+
+// OfflineFactsConfig imports pre-collected JSON fact snapshots (air-gapped collection or demo fixtures).
+type OfflineFactsConfig struct {
+	Paths []string `json:"paths,omitempty" yaml:"paths,omitempty"`
+}
+
+// v2VaultRefFields lists every optional v0.2 / v0.3 vault reference for inline-secret validation.
+func (c *Config) v2VaultRefFields() map[string]string {
+	refs := map[string]string{
+		"cloudflare.read_only_token_vault_ref":   c.Cloudflare.ReadOnlyTokenVaultRef,
+		"cloudflare.waf.waf_token_vault_ref":     c.Cloudflare.WAF.WAFTokenVaultRef,
+		"cloudflare.crowdsec.password_vault_ref": c.Cloudflare.CrowdSec.PasswordVaultRef,
+		"cloudflare.crowdsec.token_vault_ref":    c.Cloudflare.CrowdSec.TokenVaultRef,
+		"ticketing.linear.api_key_vault_ref":     c.Ticketing.Linear.APIKeyVaultRef,
+		"ticketing.gitlab.token_vault_ref":       c.Ticketing.GitLab.TokenVaultRef,
+		"ticketing.jira.token_vault_ref":         c.Ticketing.Jira.TokenVaultRef,
+		"chatops.slack.app_token_vault_ref":      c.ChatOps.Slack.AppTokenVaultRef,
+		"chatops.slack.signing_secret_vault_ref": c.ChatOps.Slack.SigningSecretVaultRef,
+		"chatops.discord.bot_token_vault_ref":    c.ChatOps.Discord.BotTokenVaultRef,
+		"chatops.discord.public_key_vault_ref":   c.ChatOps.Discord.PublicKeyVaultRef,
+		"dashboard.auth_token_vault_ref":         c.Dashboard.AuthTokenVaultRef,
+		"mcp.bearer_token_vault_ref":             c.MCP.BearerTokenVaultRef,
+	}
+	for i, a := range c.Cloud.Accounts {
+		p := fmt.Sprintf("cloud.accounts[%d].", i)
+		refs[p+"token_vault_ref"] = a.TokenVaultRef
+		refs[p+"access_key_id_vault_ref"] = a.AccessKeyIDVaultRef
+		refs[p+"secret_key_vault_ref"] = a.SecretKeyVaultRef
+		refs[p+"session_token_vault_ref"] = a.SessionTokenVaultRef
+	}
+	for i, o := range c.Cloud.Orgs {
+		refs[fmt.Sprintf("cloud.orgs[%d].token_vault_ref", i)] = o.TokenVaultRef
+	}
+	for i, idp := range c.Cloud.IdPs {
+		refs[fmt.Sprintf("cloud.idps[%d].token_vault_ref", i)] = idp.TokenVaultRef
+	}
+	for i, k := range c.K8s.Clusters {
+		refs[fmt.Sprintf("k8s.clusters[%d].token_vault_ref", i)] = k.TokenVaultRef
+	}
+	return refs
+}
+
+func (c *Config) validateV2Sections() error {
+	refs := c.v2VaultRefFields()
+	fields := make([]string, 0, len(refs))
+	for field := range refs {
+		fields = append(fields, field)
+	}
+	sort.Strings(fields)
+	for _, field := range fields {
+		if looksLikeInlineSecret(refs[field]) {
+			return fmt.Errorf("core: %s must be a vault key name, not a plaintext secret", field)
+		}
+	}
+	for i, a := range c.Cloud.Accounts {
+		switch strings.ToLower(strings.TrimSpace(a.Provider)) {
+		case "aws", "hetzner", "digitalocean", "vultr", "gcp":
+		default:
+			return fmt.Errorf("core: cloud.accounts[%d].provider %q must be aws, hetzner, digitalocean, vultr, or gcp", i, a.Provider)
+		}
+	}
+	for i, o := range c.Cloud.Orgs {
+		switch strings.ToLower(strings.TrimSpace(o.Provider)) {
+		case "github", "gitlab":
+		default:
+			return fmt.Errorf("core: cloud.orgs[%d].provider %q must be github or gitlab", i, o.Provider)
+		}
+	}
+	for i, idp := range c.Cloud.IdPs {
+		switch strings.ToLower(strings.TrimSpace(idp.Provider)) {
+		case "google_workspace", "entra_id", "okta":
+		default:
+			return fmt.Errorf("core: cloud.idps[%d].provider %q must be google_workspace, entra_id, or okta", i, idp.Provider)
+		}
+	}
+	if act := strings.TrimSpace(c.Cloudflare.WAF.DefaultAction); act != "" && act != "managed_challenge" && act != "block" {
+		return fmt.Errorf("core: cloudflare.waf.default_action %q must be managed_challenge or block", act)
+	}
+	return nil
 }
 
 // DefaultConfig returns a safe baseline Config adhering to all PRD defaults:
@@ -347,7 +674,7 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("core: notifier %q secret_vault_ref contains plaintext secret instead of vault reference", ch.ID)
 		}
 	}
-	return nil
+	return c.validateV2Sections()
 }
 
 // LoadConfig reads a YAML (or JSON, since YAML 1.2 is a superset of JSON) configuration file,

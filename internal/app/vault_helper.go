@@ -24,7 +24,7 @@ import (
 const DefaultConfigPath = "kyuu.yaml"
 
 // DefaultVersion is the baseline release identifier when not overridden via ldflags.
-const DefaultVersion = "v0.1.0"
+const DefaultVersion = "0.3.0"
 
 // GlobalOptions holds cross-command CLI flags and injectable runtime dependencies.
 type GlobalOptions struct {
@@ -208,6 +208,9 @@ func OpenVaultIfNeeded(g GlobalOptions, cfg *core.Config, forceCreate bool) (*se
 		}
 	}
 	if !needsSecrets {
+		needsSecrets = hasV2VaultRefs(cfg)
+	}
+	if !needsSecrets {
 		return nil, nil
 	}
 
@@ -227,12 +230,67 @@ func OpenVaultIfNeeded(g GlobalOptions, cfg *core.Config, forceCreate bool) (*se
 	return v, nil
 }
 
+func hasV2VaultRefs(cfg *core.Config) bool {
+	if cfg == nil {
+		return false
+	}
+	for _, ref := range []string{
+		cfg.Cloudflare.ReadOnlyTokenVaultRef,
+		cfg.Cloudflare.WAF.WAFTokenVaultRef,
+		cfg.Cloudflare.CrowdSec.PasswordVaultRef,
+		cfg.Cloudflare.CrowdSec.TokenVaultRef,
+		cfg.Ticketing.Linear.APIKeyVaultRef,
+		cfg.Ticketing.GitLab.TokenVaultRef,
+		cfg.Ticketing.Jira.TokenVaultRef,
+		cfg.ChatOps.Slack.AppTokenVaultRef,
+		cfg.ChatOps.Slack.SigningSecretVaultRef,
+		cfg.ChatOps.Discord.BotTokenVaultRef,
+		cfg.ChatOps.Discord.PublicKeyVaultRef,
+		cfg.Dashboard.AuthTokenVaultRef,
+		cfg.MCP.BearerTokenVaultRef,
+	} {
+		if strings.TrimSpace(ref) != "" {
+			return true
+		}
+	}
+	for _, a := range cfg.Cloud.Accounts {
+		if firstNonEmpty(a.TokenVaultRef, a.AccessKeyIDVaultRef, a.SecretKeyVaultRef, a.SessionTokenVaultRef) != "" {
+			return true
+		}
+	}
+	for _, o := range cfg.Cloud.Orgs {
+		if strings.TrimSpace(o.TokenVaultRef) != "" {
+			return true
+		}
+	}
+	for _, idp := range cfg.Cloud.IdPs {
+		if strings.TrimSpace(idp.TokenVaultRef) != "" {
+			return true
+		}
+	}
+	for _, k := range cfg.K8s.Clusters {
+		if strings.TrimSpace(k.TokenVaultRef) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func randomHexBytes(n int) (string, error) {
 	buf := make([]byte, n)
 	if _, err := io.ReadFull(rand.Reader, buf); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(buf), nil
+}
+
+// secretEnvFallbacks maps default ticketing Vault key names to CI-friendly environment variables,
+// consulted only when the encrypted Vault does not hold the key.
+var secretEnvFallbacks = map[string][]string{
+	"github_token":   {"KYUU_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"},
+	"linear_api_key": {"KYUU_LINEAR_API_KEY", "LINEAR_API_KEY"},
+	"gitlab_token":   {"KYUU_GITLAB_TOKEN", "GITLAB_TOKEN"},
+	"jira_token":     {"KYUU_JIRA_TOKEN", "JIRA_API_TOKEN"},
 }
 
 type envFallbackSecretGetter struct {
@@ -246,8 +304,8 @@ func (e envFallbackSecretGetter) Get(key string) (string, error) {
 			return val, nil
 		}
 	}
-	if trimmed == "github_token" {
-		for _, envName := range []string{"KYUU_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"} {
+	if envNames, ok := secretEnvFallbacks[trimmed]; ok {
+		for _, envName := range envNames {
 			if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
 				return v, nil
 			}

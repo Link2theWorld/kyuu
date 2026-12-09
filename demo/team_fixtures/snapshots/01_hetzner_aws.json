@@ -1,0 +1,81 @@
+{
+  "schema_version": "1.0.0",
+  "collector": "cloud.multi",
+  "target_id": "cloud:acme-saas",
+  "facts": [
+    {
+      "collector": "cloud.hetzner",
+      "target_id": "hetzner:acme-prod",
+      "kind": "cloud.public_ip",
+      "key": "hetzner:203.0.113.50",
+      "data": {
+        "provider": "hetzner",
+        "account_id": "acme-prod",
+        "ip": "203.0.113.50",
+        "resource_name": "saas-coolify-01",
+        "resource_type": "server"
+      }
+    },
+    {
+      "collector": "cloud.hetzner",
+      "target_id": "hetzner:acme-prod",
+      "kind": "cloud.firewall_rule",
+      "key": "hetzner:fw-edge:in-https",
+      "data": {
+        "provider": "hetzner",
+        "account_id": "acme-prod",
+        "group_id": "fw-edge",
+        "group_name": "coolify-edge-fw",
+        "direction": "inbound",
+        "protocol": "tcp",
+        "from_port": 443,
+        "to_port": 443,
+        "cidrs": ["0.0.0.0/0"]
+      }
+    },
+    {
+      "collector": "cloud.aws",
+      "target_id": "aws:491028374650",
+      "kind": "cloud.iam_federation",
+      "key": "aws:491028374650:federation",
+      "data": {
+        "provider": "aws",
+        "account_id": "491028374650",
+        "sts_oidc_enabled": true,
+        "long_lived_keys_count": 1
+      }
+    },
+    {
+      "collector": "cloud.aws",
+      "target_id": "aws:491028374650",
+      "kind": "cloud.iam_access_key",
+      "key": "aws:491028374650:s3-backup-legacy:k1",
+      "data": {
+        "provider": "aws",
+        "account_id": "491028374650",
+        "username": "s3-backup-legacy",
+        "key_id": "AKIA...7Q9X",
+        "key_fingerprint": "9f81c2e4b0a7126d4e38c5a9012f7e83d4c6b1a928374650f1e2d3c4b5a69788",
+        "active": true,
+        "age_days": 214,
+        "privileged": true,
+        "sts_oidc_enabled": true
+      }
+    },
+    {
+      "collector": "cloud.aws",
+      "target_id": "aws:491028374650",
+      "kind": "cloud.iam_user",
+      "key": "aws:491028374650:alice-aws-admin",
+      "data": {
+        "provider": "aws",
+        "account_id": "491028374650",
+        "username": "alice-aws-admin",
+        "active": true,
+        "privileged": true,
+        "console_access": true,
+        "mfa_enabled": true
+      }
+    }
+  ]
+}

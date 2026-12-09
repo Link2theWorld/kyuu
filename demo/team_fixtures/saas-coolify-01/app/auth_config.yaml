@@ -1,0 +1,4 @@
+# Static authentication and token TTL configuration (ZT-05 static inspection)
+jwt_ttl: "15m"
+api_key_ttl: "0"
+rate_limit_rpm: 120

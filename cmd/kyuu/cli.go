@@ -97,6 +97,24 @@ func Execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	case "demo":
 		return runDemoCmd(ctx, &g, cmdArgs, stdout, stderr)
 
+	case "egress":
+		return runEgressCmd(ctx, &g, cmdArgs, stdout, stderr)
+
+	case "approve":
+		return runApproveCmd(ctx, &g, cmdArgs, stdout, stderr)
+
+	case "chatops":
+		return runChatOpsCmd(ctx, &g, cmdArgs, stdout, stderr)
+
+	case "ci":
+		return runCICmd(ctx, &g, cmdArgs, stdout, stderr)
+
+	case "mcp":
+		return runMCPCmd(ctx, &g, cmdArgs, stdout, stderr)
+
+	case "tarpit":
+		return runTarpitCmd(ctx, &g, cmdArgs, stdout, stderr)
+
 	case "ask":
 		return runAskCmd(ctx, &g, cmdArgs, stdout, stderr)
 
@@ -310,6 +328,12 @@ func runAuditCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 	fs.StringVar(&opts.CreateGitHubIssueID, "create-github-issue", "", "Create a GitHub Issue for finding short ID or fingerprint")
 	fs.StringVar(&opts.GitHubRepo, "github-repo", "", "Target GitHub repository slug (owner/repo) for --create-github-issue")
 	fs.StringVar(&g.GitHubAPIBaseURL, "github-api-url", "", "Optional GitHub REST API base URL override")
+	fs.BoolVar(&opts.SyncLinear, "sync-linear", false, "Create Linear Urgent or High issues for active push findings and close fixed issues")
+	fs.StringVar(&opts.CreateGitLabIssueID, "create-gitlab-issue", "", "Create a GitLab Issue for finding short ID or fingerprint")
+	fs.StringVar(&opts.GitLabProject, "gitlab-project", "", "Target GitLab project ID or URL-encoded path for --create-gitlab-issue")
+	fs.StringVar(&opts.CreateJiraIssueID, "create-jira-issue", "", "Create a Jira Cloud issue for finding short ID or fingerprint")
+	fs.StringVar(&opts.JiraProject, "jira-project", "", "Target Jira Cloud project key for --create-jira-issue")
+	fs.StringVar(&opts.MitigationDraftID, "mitigation-draft", "", "Render temporary Caddy, Nginx, and Cloudflare WAF virtual-patch drafts for finding ID")
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
 	if err != nil {
@@ -451,6 +475,9 @@ func runServeCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 	fs.StringVar(&opts.Interval, "interval", "", "Periodic delta audit interval (default 168h)")
 	fs.BoolVar(&opts.Once, "once", false, "Run one maintenance and delta audit cycle then exit")
 	fs.BoolVar(&opts.FlushRecon, "flush-recon", false, "Build and dispatch the daily external recon digest immediately")
+	fs.BoolVar(&opts.Dashboard, "dashboard", false, "Mount offline read-only Myntra Web Dashboard")
+	fs.StringVar(&opts.DashboardAddr, "dashboard-addr", "", "Dedicated listen address for Web Dashboard (defaults to --listen)")
+	fs.BoolVar(&opts.ChatOps, "chatops", false, "Start configured Slack Socket Mode and Discord Gateway bots")
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
 	if err != nil {
@@ -480,6 +507,7 @@ func runDemoCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 	var opts app.DemoOptions
 	fs.StringVar(&opts.WorkDir, "work-dir", "", "Optional directory to retain demo SQLite, vault, ledger, and trap bundles")
 	fs.BoolVar(&opts.SimulateIntrusion, "simulate-intrusion", false, "Run trap plan, self-test exclusion, external recon digest, and internal intrusion simulation")
+	fs.BoolVar(&opts.Team, "team", false, "Run 15-person SaaS team multi-cloud, K3s, egress, and 6/6 Zero Trust showcase")
 	fs.BoolVar(&opts.Docker, "docker", false, "Print or launch the live Docker Compose target lab (demo/docker-compose.yml)")
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
@@ -534,6 +562,195 @@ func runAskCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout,
 	return 0
 }
 
+func runEgressCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("egress", flag.ContinueOnError)
+	bindGlobalFlags(fs, g)
+
+	var opts app.EgressOptions
+	fs.StringVar(&opts.OutputDir, "output-dir", "", "Directory to write reviewable ufw, nftables, and rollback scripts")
+	fs.StringVar(&opts.Window, "window", "24h", "Outbound connection and DNS analysis window (24h to 168h)")
+	fs.BoolVar(&opts.EnableRDAP, "enable-rdap", false, "Query external RDAP registries for newly registered domains")
+
+	pos, helpReq, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		printOperationalError(*g, stderr, err)
+		return 2
+	}
+	if helpReq {
+		printTopicHelp(stdout, "egress")
+		return 0
+	}
+	if len(pos) > 0 {
+		printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu egress", pos[0]))
+		return 2
+	}
+
+	if _, err := app.RunEgress(ctx, *g, opts); err != nil {
+		printOperationalError(*g, stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func runApproveCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("approve", flag.ContinueOnError)
+	bindGlobalFlags(fs, g)
+
+	var opts app.ApproveOptions
+	fs.StringVar(&opts.IP, "ip", "", "Public attacker IP address to mitigate in Cloudflare WAF")
+	fs.StringVar(&opts.Approver, "approver", "", "Approver identifier matching cloudflare.waf.allowed_approvers")
+	fs.StringVar(&opts.Action, "action", "managed_challenge", "Cloudflare WAF action: managed_challenge or block")
+	fs.StringVar(&opts.TTL, "ttl", "168h", "Automatic expiration TTL (default 168h, maximum 168h)")
+	fs.StringVar(&opts.Reason, "reason", "", "Optional factual audit note recorded in Audit Ledger")
+	fs.BoolVar(&opts.SubmitCrowdSec, "submit-crowdsec", false, "Submit passive CrowdSec signal when IP triggered an internal canary")
+
+	pos, helpReq, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		printOperationalError(*g, stderr, err)
+		return 2
+	}
+	if helpReq {
+		printTopicHelp(stdout, "approve")
+		return 0
+	}
+	if len(pos) > 0 {
+		printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu approve", pos[0]))
+		return 2
+	}
+
+	if _, err := app.RunApprove(ctx, *g, opts); err != nil {
+		printOperationalError(*g, stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func runChatOpsCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("chatops", flag.ContinueOnError)
+	bindGlobalFlags(fs, g)
+
+	var opts app.ChatOpsOptions
+	fs.StringVar(&opts.ListenAddr, "listen", "", "Optional HTTP listen address for signed Slack and Discord interaction webhooks")
+	fs.BoolVar(&opts.SlackSocket, "slack-socket", false, "Connect outbound to Slack Socket Mode without public callback URLs")
+	fs.BoolVar(&opts.DiscordGateway, "discord-gateway", false, "Connect outbound to Discord Gateway without public callback URLs")
+
+	pos, helpReq, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		printOperationalError(*g, stderr, err)
+		return 2
+	}
+	if helpReq {
+		printTopicHelp(stdout, "chatops")
+		return 0
+	}
+	if len(pos) > 0 {
+		printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu chatops", pos[0]))
+		return 2
+	}
+
+	if err := app.RunChatOps(ctx, *g, opts); err != nil {
+		printOperationalError(*g, stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func runCICmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("ci", flag.ContinueOnError)
+	bindGlobalFlags(fs, g)
+
+	var opts app.CIOptions
+	fs.StringVar(&opts.RepoRoot, "repo", ".", "Repository root directory to inspect")
+	fs.StringVar(&opts.ExcludeCSV, "exclude", "demo,testdata", "Comma-separated repo-relative prefixes to exclude")
+	fs.StringVar(&opts.FailOn, "fail-on", "HIGH", "Minimum blocking severity: CRITICAL, HIGH, or MEDIUM")
+	fs.StringVar(&opts.ExportSARIFPath, "export-sarif", "", "Write SARIF v2.1.0 report to path")
+	fs.StringVar(&opts.SBOMPath, "sbom", "", "Write CycloneDX 1.5 JSON SBOM to path instead of running gate")
+
+	pos, helpReq, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		printOperationalError(*g, stderr, err)
+		return 2
+	}
+	if helpReq {
+		printTopicHelp(stdout, "ci")
+		return 0
+	}
+	if len(pos) > 0 {
+		printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu ci", pos[0]))
+		return 2
+	}
+
+	res, err := app.RunCI(ctx, *g, opts)
+	if err != nil {
+		printOperationalError(*g, stderr, err)
+		return 1
+	}
+	if res != nil && res.Gate != nil {
+		return res.Gate.ExitCode
+	}
+	return 0
+}
+
+func runMCPCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	bindGlobalFlags(fs, g)
+
+	var opts app.MCPOptions
+	fs.StringVar(&opts.ListenAddr, "listen", "", "Optional loopback HTTP address for POST /mcp (defaults to stdio JSON-RPC 2.0)")
+
+	pos, helpReq, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		printOperationalError(*g, stderr, err)
+		return 2
+	}
+	if helpReq {
+		printTopicHelp(stdout, "mcp")
+		return 0
+	}
+	if len(pos) > 0 {
+		printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu mcp", pos[0]))
+		return 2
+	}
+
+	if err := app.RunMCP(ctx, *g, opts); err != nil {
+		printOperationalError(*g, stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func runTarpitCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("tarpit", flag.ContinueOnError)
+	bindGlobalFlags(fs, g)
+
+	var opts app.TarpitOptions
+	fs.StringVar(&opts.ListenAddr, "listen", "0.0.0.0:8090", "HTTP listen address inside isolated honeypot container")
+	fs.StringVar(&opts.DBPath, "db", "", "Optional isolated SQLite path for 90-day sanitized telemetry")
+	fs.IntVar(&opts.DailyTokenBudget, "daily-token-budget", 20000, "Hard daily LLM token ceiling before static template fallback")
+	fs.IntVar(&opts.PerIPRPM, "per-ip-rpm", 30, "Per-source-IP dynamic synthesis calls per minute")
+	fs.BoolVar(&opts.AllowUnisolatedDevTest, "allow-unisolated-dev-test", false, "Test-only bypass for container isolation preflight")
+
+	pos, helpReq, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		printOperationalError(*g, stderr, err)
+		return 2
+	}
+	if helpReq {
+		printTopicHelp(stdout, "tarpit")
+		return 0
+	}
+	if len(pos) > 0 {
+		printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu tarpit", pos[0]))
+		return 2
+	}
+
+	if err := app.RunTarpit(ctx, *g, opts); err != nil {
+		printOperationalError(*g, stderr, err)
+		return 1
+	}
+	return 0
+}
+
 // printOperationalError formats operational errors using warning color (never red error, which is
 // strictly reserved for INTRUSION per PRD 11.3) and sanitizes copy per PRD 11.9.
 func printOperationalError(g app.GlobalOptions, stderr io.Writer, err error) {
@@ -551,7 +768,7 @@ func printOperationalError(g app.GlobalOptions, stderr io.Writer, err error) {
 }
 
 func printRootHelp(w io.Writer) {
-	_, _ = fmt.Fprint(w, `KYUU — Asymmetric-cost blue-team framework for solo operators
+	_, _ = fmt.Fprint(w, `KYUU — Asymmetric-cost blue-team framework for solo operators and small teams
 
 Usage:
   kyuu [global flags] <command> [command flags]
@@ -563,13 +780,19 @@ Global flags (accepted before or after subcommands):
   --passphrase <str>    Master passphrase unlocking .kyuu/vault.enc (or set KYUU_PASSPHRASE)
 
 Commands:
-  demo                  Run 3-host golden target lab walkthrough (or Docker Compose lab)
+  demo                  Run 3-host golden walkthrough, 15-person SaaS team showcase, or Docker lab
   init                  Initialize configuration, encrypted vault, and read-only target scripts
-  audit                 Collect facts, evaluate deterministic rules, push Top 5, and export reports
+  audit                 Collect facts, evaluate deterministic rules, push Top 5, and sync tickets
   show <id>             Inspect finding card, expand AI explanation, accept, or allowlist
   trap plan             Recommend two-tier canary placements and write deployment bundle
   trap test             Run authenticated end-to-end canary callback self-test
-  serve                 Run scheduled delta audits, canary callback HTTP receiver, and retention pruning
+  egress                Audit outbound firewall policy, active connections, and allowlist drafts
+  approve               Execute human-approved time-bounded Cloudflare WAF mitigation
+  chatops               Run interactive Slack App and Discord Bot with approver allowlists
+  ci                    Run pre-merge repository security gate or generate CycloneDX 1.5 SBOM
+  serve                 Run scheduled delta audits, canary receiver, Web Dashboard, and pruning
+  mcp                   Run strictly read-only, placeholder-redacted MCP JSON-RPC 2.0 server
+  tarpit                Run isolated passive deception honeypot with daily LLM token cap
   ask "<query>"         Execute strictly read-only natural-language search over findings
   version               Print KYUU version
   help [command]        Show command usage reference
@@ -580,11 +803,12 @@ func printTopicHelp(w io.Writer, topic string) {
 	switch strings.ToLower(strings.TrimSpace(topic)) {
 	case "demo":
 		_, _ = fmt.Fprint(w, `Usage:
-  kyuu demo [--work-dir <dir>] [--simulate-intrusion] [--docker]
+  kyuu demo [--work-dir <dir>] [--simulate-intrusion] [--team] [--docker]
 
 Flags:
-  --work-dir <dir>        Directory to retain demo SQLite database, vault, ledger, and trap bundles
+  --work-dir <dir>        Directory to retain demo SQLite database, vault, ledger, and bundles
   --simulate-intrusion    Plan traps, verify self-test exclusion, build recon digest, and simulate internal decoy intrusion
+  --team                  Run 15-person SaaS team multi-cloud, K3s, egress allowlist, and 6/6 Zero Trust showcase
   --docker                Print or launch demo/docker-compose.yml target lab
 `)
 	case "init":
@@ -604,6 +828,10 @@ Flags:
   kyuu audit [--only-new] [--notify] [--no-notify]
              [--export-jsonl <path>] [--export-sarif <path>]
              [--create-github-issue <id> --github-repo <owner/repo>]
+             [--sync-linear]
+             [--create-gitlab-issue <id> --gitlab-project <id>]
+             [--create-jira-issue <id> --jira-project <key>]
+             [--mitigation-draft <id>]
 
 Flags:
   --only-new                     Push only new or regressed findings
@@ -613,18 +841,24 @@ Flags:
   --export-sarif <path>          Export repository-scoped findings as SARIF v2.1.0
   --create-github-issue <id>     Create a GitHub Issue for finding short ID or fingerprint
   --github-repo <owner/repo>     Target GitHub repository slug for --create-github-issue
+  --sync-linear                  Create Urgent or High Linear issues for push findings and close fixed issues
+  --create-gitlab-issue <id>     Create a GitLab Issue for finding short ID or fingerprint
+  --gitlab-project <id>          Target GitLab project ID or path for --create-gitlab-issue
+  --create-jira-issue <id>       Create a Jira Cloud issue for finding short ID or fingerprint
+  --jira-project <key>           Target Jira Cloud project key for --create-jira-issue
+  --mitigation-draft <id>        Render review-only Caddy, Nginx, and Cloudflare WAF drafts for finding ID
 `)
 	case "show":
 		_, _ = fmt.Fprint(w, `Usage:
   kyuu show <id> [--ai] [--json]
-                 [--accept --expires <dur>] [--allowlist [--expires <dur>]]
+                 [--accept --expires <dur|RFC3339>] [--allowlist [--expires <dur|RFC3339>]]
 
 Flags:
-  --ai                  Expand optional AI explanation block (folded by default)
-  --json                Emit sanitized finding as JSON
-  --accept              Mark finding as accepted (requires --expires)
-  --allowlist           Mark finding as allowlisted
-  --expires <dur>       Expiration duration (e.g. 24h, 30d) or RFC3339 timestamp
+  --ai                      Expand optional AI explanation block (folded by default)
+  --json                    Emit sanitized finding as JSON
+  --accept                  Mark finding as accepted (requires --expires)
+  --allowlist               Mark finding as allowlisted
+  --expires <dur|RFC3339>   Expiration duration (e.g. 24h, 30d) or RFC3339 timestamp
 `)
 	case "trap":
 		_, _ = fmt.Fprint(w, `Usage:
@@ -633,15 +867,75 @@ Flags:
                  [--callback-url <url>]
   kyuu trap test [--trap-id <id>] [--callback-url <url>]
 `)
-	case "serve":
+	case "egress":
 		_, _ = fmt.Fprint(w, `Usage:
-  kyuu serve [--listen <addr>] [--interval <dur>] [--once] [--flush-recon]
+  kyuu egress [--output-dir <dir>] [--window <dur>] [--enable-rdap]
 
 Flags:
-  --listen <addr>       HTTP listen address for canary callbacks (default 127.0.0.1:8787)
-  --interval <dur>      Periodic delta audit interval (default 168h)
-  --once                Run one maintenance and delta audit cycle then exit
-  --flush-recon         Build and dispatch the daily external recon digest immediately
+  --output-dir <dir>    Directory to write reviewable ufw, nftables, and rollback scripts
+  --window <dur>        Outbound connection and DNS analysis window (default 24h, max 168h)
+  --enable-rdap         Query external RDAP registries for newly registered domains (default false)
+`)
+	case "approve":
+		_, _ = fmt.Fprint(w, `Usage:
+  kyuu approve --ip <ip> --approver <id> [--action <managed_challenge|block>] [--ttl <dur>] [--submit-crowdsec]
+
+Flags:
+  --ip <ip>                              Public attacker IP address to challenge or block
+  --approver <id>                        Approver identifier listed in cloudflare.waf.allowed_approvers
+  --action <managed_challenge|block>     Cloudflare WAF rule action (default managed_challenge)
+  --ttl <dur>                            Automatic rule expiration duration (default 168h, max 168h)
+  --submit-crowdsec                      Submit passive CrowdSec signal when IP triggered an internal canary
+`)
+	case "chatops":
+		_, _ = fmt.Fprint(w, `Usage:
+  kyuu chatops [--listen <addr>] [--slack-socket] [--discord-gateway]
+
+Flags:
+  --listen <addr>      HTTP listen address for signed Slack and Discord interaction webhooks
+  --slack-socket       Run outbound Slack Socket Mode connection without public callback URLs
+  --discord-gateway    Run outbound Discord Gateway connection without public callback URLs
+`)
+	case "ci":
+		_, _ = fmt.Fprint(w, `Usage:
+  kyuu ci [--repo <dir>] [--exclude <csv>] [--fail-on <CRITICAL|HIGH|MEDIUM>] [--export-sarif <path>] [--sbom <path>]
+
+Flags:
+  --repo <dir>                       Repository root directory to inspect (default .)
+  --exclude <csv>                    Comma-separated repo-relative prefixes to exclude (default demo,testdata)
+  --fail-on <CRITICAL|HIGH|MEDIUM>   Minimum blocking severity threshold (default HIGH)
+  --export-sarif <path>              Write SARIF v2.1.0 report to path
+  --sbom <path>                      Write CycloneDX 1.5 JSON SBOM to path instead of running gate
+`)
+	case "serve":
+		_, _ = fmt.Fprint(w, `Usage:
+  kyuu serve [--listen <addr>] [--interval <dur>] [--once] [--flush-recon] [--dashboard] [--dashboard-addr <addr>] [--chatops]
+
+Flags:
+  --listen <addr>          HTTP listen address for canary callbacks (default 127.0.0.1:8787)
+  --interval <dur>         Periodic delta audit interval (default 168h)
+  --once                   Run one maintenance, WAF expiry revocation, and delta audit cycle then exit
+  --flush-recon            Build and dispatch the daily external recon digest immediately
+  --dashboard              Mount offline read-only Myntra Web Dashboard
+  --dashboard-addr <addr>  Dedicated listen address for Web Dashboard (defaults to --listen)
+  --chatops                Start configured Slack Socket Mode and Discord Gateway bots
+`)
+	case "mcp":
+		_, _ = fmt.Fprint(w, `Usage:
+  kyuu mcp [--listen <loopback-addr>]
+
+Flags:
+  --listen <loopback-addr>   Optional loopback HTTP address for POST /mcp (defaults to stdio JSON-RPC 2.0)
+`)
+	case "tarpit":
+		_, _ = fmt.Fprint(w, `Usage:
+  kyuu tarpit [--listen <addr>] [--db <path>] [--daily-token-budget <int>] [--per-ip-rpm <int>]
+
+Flags:
+  --listen <addr>              HTTP listen address inside isolated container (default 0.0.0.0:8090)
+  --db <path>                  Isolated SQLite database path for 90-day sanitized telemetry
+  --daily-token-budget <int>   Hard daily LLM token ceiling before static fallback (default 20000)
+  --per-ip-rpm <int>           Per-source-IP dynamic synthesis calls per minute (default 30)
 `)
 	case "ask":
 		_, _ = fmt.Fprint(w, `Usage:
