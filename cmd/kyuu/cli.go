@@ -286,10 +286,10 @@ func runInitCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 	fs.StringVar(&opts.TelegramChat, "telegram-chat", "", "Telegram destination chat ID")
 	fs.StringVar(&opts.TelegramAPIURL, "telegram-api-url", "", "Optional Telegram Bot API base URL override")
 	fs.StringVar(&opts.GitHubToken, "github-token", "", "Optional GitHub token for issue creation (stored in encrypted vault)")
-	fs.StringVar(&opts.LLMProvider, "llm-provider", "", "Optional LLM provider: none, ollama, or openai")
+	fs.StringVar(&opts.LLMProvider, "llm-provider", "", "Optional LLM provider: auto (detect from --llm-api-key), anthropic, openai, gemini, deepseek, openai_compatible, vllm, ollama, or none")
 	fs.StringVar(&opts.LLMURL, "llm-url", "", "LLM API base URL")
 	fs.StringVar(&opts.LLMModel, "llm-model", "", "LLM model identifier")
-	fs.StringVar(&opts.LLMAPIKey, "llm-api-key", "", "LLM API key (stored in encrypted vault)")
+	fs.StringVar(&opts.LLMAPIKey, "llm-api-key", "", "LLM API key for Claude, OpenAI, Gemini, or DeepSeek; the provider is detected from the key (stored in encrypted vault)")
 	fs.StringVar(&opts.ExternalView, "external-view", "", "External reachability mode: none, shodan_internetdb, external_probe, or both")
 	fs.StringVar(&opts.ProbeEndpoint, "probe-endpoint", "", "External TCP probe endpoint URL")
 	fs.StringVar(&opts.WriteTargetScriptDir, "write-target-script", "", "Directory to write kyuu-target-init.sh and kyuu-readonly-collect.sh")
@@ -827,8 +827,8 @@ Flags:
             [--github-user <user>] [--trusted-key <pubkey-or-fp>]
             [--ntfy-url <url>] [--ntfy-token <tok>] [--discord-webhook <url>] [--slack-webhook <url>]
             [--telegram-token <tok>] [--telegram-chat <id>] [--github-token <tok>]
-            [--llm-provider <none|ollama|openai>] [--llm-url <url>]
-            [--llm-model <model>] [--llm-api-key <key>]
+            [--llm-api-key <key>] [--llm-provider <auto|anthropic|openai|gemini|deepseek|openai_compatible|vllm|ollama|none>]
+            [--llm-url <url>] [--llm-model <model>]
             [--external-view <none|shodan_internetdb|external_probe|both>]
             [--probe-endpoint <url>] [--write-target-script <dir>]
 `)

@@ -1,0 +1,126 @@
+package llm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
+)
+
+const (
+	defaultAnthropicBaseURL = "https://api.anthropic.com"
+	defaultAnthropicModel   = "claude-opus-5-5"
+	// Current Claude models think before they answer, and thinking counts toward max_tokens.
+	// Short structured answers get this floor so thinking cannot use up the whole budget.
+	anthropicMinMaxTokens = 4096
+)
+
+// anthropicFallbackModels accept server-side refusal fallbacks ("fallbacks": "default").
+var anthropicFallbackModels = map[string]bool{
+	"claude-fable-5-2":  true,
+	"claude-fable-5-1":  true,
+	"claude-opus-5-5":   true,
+	"claude-opus-5":     true,
+	"claude-sonnet-5-5": true,
+}
+
+// AnthropicClient calls the Claude Messages API through the official Anthropic Go SDK.
+type AnthropicClient struct {
+	client anthropic.Client
+	model  string
+}
+
+// NewAnthropicClient creates a Claude client. An empty baseURL means https://api.anthropic.com.
+// An empty apiKey falls back to the SDK's own credential lookup (ANTHROPIC_API_KEY, then an `ant auth login` profile).
+func NewAnthropicClient(baseURL, model, apiKey string, httpClient *http.Client) *AnthropicClient {
+	if strings.TrimSpace(model) == "" {
+		model = defaultAnthropicModel
+	}
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
+	}
+	opts := []option.RequestOption{option.WithHTTPClient(httpClient)}
+	if key := strings.TrimSpace(apiKey); key != "" {
+		opts = append(opts, option.WithAPIKey(key))
+	}
+	// Always pass the base URL so llm.base_url alone decides where prompts go, not ANTHROPIC_BASE_URL.
+	base := strings.TrimSpace(baseURL)
+	if base == "" {
+		base = defaultAnthropicBaseURL
+	}
+	opts = append(opts, option.WithBaseURL(base))
+	return &AnthropicClient{client: anthropic.NewClient(opts...), model: strings.TrimSpace(model)}
+}
+
+func (c *AnthropicClient) Provider() string { return ProviderAnthropic }
+func (c *AnthropicClient) Model() string    { return c.model }
+
+func (c *AnthropicClient) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
+	maxTok := req.MaxTokens
+	if maxTok < anthropicMinMaxTokens {
+		maxTok = anthropicMinMaxTokens
+	}
+	params := anthropic.BetaMessageNewParams{
+		Model:     c.model,
+		MaxTokens: int64(maxTok),
+		Messages: []anthropic.BetaMessageParam{
+			anthropic.NewBetaUserMessage(anthropic.NewBetaTextBlock(req.UserPrompt)),
+		},
+	}
+	if strings.TrimSpace(req.SystemPrompt) != "" {
+		params.System = []anthropic.BetaTextBlockParam{{Text: req.SystemPrompt}}
+	}
+	if anthropicFallbackModels[c.model] {
+		params.Betas = []anthropic.AnthropicBeta{anthropic.AnthropicBetaServerSideFallback2026_07_01}
+		params.Fallbacks = anthropic.BetaFallbacksParamOfDefault()
+	}
+
+	msg, err := c.client.Beta.Messages.New(ctx, params)
+	if err != nil {
+		var apiErr *anthropic.Error
+		if errors.As(err, &apiErr) {
+			return CompletionResponse{}, fmt.Errorf("llm: anthropic endpoint status %d", apiErr.StatusCode)
+		}
+		return CompletionResponse{}, fmt.Errorf("llm: anthropic request: %w", err)
+	}
+	if msg.StopReason == anthropic.BetaStopReasonRefusal {
+		return CompletionResponse{}, fmt.Errorf("llm: anthropic declined the request (category %q)", msg.StopDetails.Category)
+	}
+
+	var text strings.Builder
+	for _, block := range msg.Content {
+		if t, ok := block.AsAny().(anthropic.BetaTextBlock); ok {
+			text.WriteString(t.Text)
+		}
+	}
+	content := strings.TrimSpace(text.String())
+	if content == "" {
+		if msg.StopReason == anthropic.BetaStopReasonMaxTokens {
+			return CompletionResponse{}, errors.New("llm: anthropic response reached max_tokens before any text")
+		}
+		return CompletionResponse{}, errors.New("llm: anthropic response contained no text")
+	}
+
+	promptTok := int(msg.Usage.InputTokens + msg.Usage.CacheCreationInputTokens + msg.Usage.CacheReadInputTokens)
+	if promptTok <= 0 {
+		promptTok = EstimateTokens(req.SystemPrompt) + EstimateTokens(req.UserPrompt)
+	}
+	compTok := int(msg.Usage.OutputTokens)
+	if compTok <= 0 {
+		compTok = EstimateTokens(content)
+	}
+	model := string(msg.Model)
+	if model == "" {
+		model = c.model
+	}
+	return CompletionResponse{
+		Content:          content,
+		PromptTokens:     promptTok,
+		CompletionTokens: compTok,
+		Model:            model,
+	}, nil
+}
