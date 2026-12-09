@@ -184,18 +184,25 @@ func (s *Store) MarkFindingNotified(ctx context.Context, idOrShortID string) err
 	if err != nil {
 		return err
 	}
-	if f.Status == core.StatusTicketed {
-		// Preserve ticketed if already escalated to an issue tracker.
+	switch f.Status {
+	case core.StatusNew, core.StatusRegressed:
+		return s.TransitionFindingStatus(ctx, f.Fingerprint, core.StatusNotified, nil)
+	case core.StatusNotified, core.StatusTicketed:
+		// Idempotent retry: preserve ticketed if already escalated to an issue tracker.
 		return nil
+	default:
+		return fmt.Errorf("%w: cannot mark %s finding as notified", ErrInvalidLifecycleTransition, f.Status)
 	}
-	return s.TransitionFindingStatus(ctx, f.Fingerprint, core.StatusNotified, nil)
 }
 
-// MarkFindingTicketed transitions a finding to 'ticketed' and records its external issue URL.
+// MarkFindingTicketed transitions an active finding to 'ticketed' and records its external issue URL.
 func (s *Store) MarkFindingTicketed(ctx context.Context, idOrShortID, ticketURL string) error {
 	f, err := s.GetFinding(ctx, idOrShortID)
 	if err != nil {
 		return err
+	}
+	if !f.Status.IsActive() {
+		return fmt.Errorf("%w: cannot mark %s finding as ticketed", ErrInvalidLifecycleTransition, f.Status)
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE findings SET status = ?, ticket_url = ? WHERE fingerprint = ?`,
 		string(core.StatusTicketed), strings.TrimSpace(ticketURL), f.Fingerprint)

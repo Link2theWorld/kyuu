@@ -22,6 +22,8 @@ var (
 	ErrAmbiguousShortID = errors.New("store: ambiguous short finding ID prefix")
 	// ErrExpiryRequired is returned when transitioning a finding to 'accepted' without an expiration timestamp.
 	ErrExpiryRequired = errors.New("store: accepted status requires a non-zero expires_at timestamp")
+	// ErrInvalidLifecycleTransition is returned when a terminal or suppressed finding is moved back into an active workflow state.
+	ErrInvalidLifecycleTransition = errors.New("store: invalid finding lifecycle transition")
 )
 
 // Store wraps the embedded SQLite database for KYUU state persistence.
