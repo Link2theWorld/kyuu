@@ -126,7 +126,7 @@ CGO_ENABLED=0 go install github.com/Link2theWorld/kyuu/cmd/kyuu@latest
 Or build the single non-root distroless container image:
 
 ```sh
-docker build -t kyuu:v0.3.0 .
+docker build -t kyuu:v0.4.0 .
 ```
 
 ### Step 2: Initialize configuration and encrypted vault (1–3 min)
