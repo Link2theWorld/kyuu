@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // Template IDs for KYUU v0.1 deterministic remediation library (PRD 6.3, 9.4, 11.8).

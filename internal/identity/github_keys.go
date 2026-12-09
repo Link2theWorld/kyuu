@@ -13,7 +13,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 const (

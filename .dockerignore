@@ -1,0 +1,19 @@
+# Build context allowlist: only the paths the Dockerfile copies.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+!demo/intel/
+!demo/fixtures/
+!scripts/
+
+# Local runtime data never enters the build context.
+**/.kyuu
+**/*.db
+**/*.db-*
+**/*.sqlite
+**/*.sqlite3
+**/*.vault
+**/kyuu.local.yaml
+**/kyuu.local.yml

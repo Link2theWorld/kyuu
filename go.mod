@@ -1,4 +1,4 @@
-module kyuu
+module github.com/Link2theWorld/kyuu
 
 go 1.27.4
 

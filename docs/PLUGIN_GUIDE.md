@@ -68,7 +68,7 @@ import (
 	"strconv"
 	"strings"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 type KernelASLRCollector struct{}
@@ -163,7 +163,7 @@ import (
 	"net/http"
 	"strings"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 type MatrixNotifier struct {
@@ -328,7 +328,7 @@ import (
 	"context"
 	"fmt"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 const ruleID = "egress.direct_smtp"

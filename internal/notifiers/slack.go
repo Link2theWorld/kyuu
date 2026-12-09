@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // SlackNotifier delivers KYUU Block Kit cards with PRD 11.10 color bars and GitHub Issue links (PRD 3.1).

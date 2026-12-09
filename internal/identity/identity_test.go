@@ -13,8 +13,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"kyuu/internal/core"
-	"kyuu/internal/identity"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/identity"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

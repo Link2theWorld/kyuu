@@ -19,9 +19,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"kyuu/internal/core"
-	"kyuu/internal/llm"
-	"kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/llm"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 func isolatedMockInspector() SystemInspector {
@@ -510,12 +510,12 @@ func TestStrictlyPassiveZeroOutboundSecretHashingAnd90DayRetention(t *testing.T)
 	t.Cleanup(func() { _ = sqlStore.Close() })
 
 	eng, err := NewEngine(EngineConfig{
-		Isolation:      IsolationOptions{AllowUnisolatedDevTest: true},
+		Isolation:        IsolationOptions{AllowUnisolatedDevTest: true},
 		EnableDynamicLLM: false,
-		MinJitterDelay: 1 * time.Millisecond,
-		MaxJitterDelay: 3 * time.Millisecond,
-		TelemetrySink:  sqlStore,
-		Clock:          getNow,
+		MinJitterDelay:   1 * time.Millisecond,
+		MaxJitterDelay:   3 * time.Millisecond,
+		TelemetrySink:    sqlStore,
+		Clock:            getNow,
 	})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)

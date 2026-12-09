@@ -9,8 +9,8 @@ import (
 	"os"
 	"strings"
 
-	"kyuu/internal/app"
-	"kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/app"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 type multiStringFlag []string

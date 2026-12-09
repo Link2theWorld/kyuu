@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // Analysis window bounds per PRD Module 3 (24 hours to 7 days).

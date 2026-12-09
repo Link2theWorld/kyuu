@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/notifiers"
-	"kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/notifiers"
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 func newExporterTestVault(t *testing.T, entries map[string]string) *security.Vault {

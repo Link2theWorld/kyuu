@@ -3,8 +3,8 @@ package i18n_test
 import (
 	"testing"
 
-	"kyuu/internal/i18n"
-	"kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/i18n"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 func TestDefaultEnglishCatalogAndCopyRules(t *testing.T) {

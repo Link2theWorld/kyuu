@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"strings"
 
-	"kyuu/internal/cloudflare"
-	"kyuu/internal/core"
-	"kyuu/internal/security"
-	"kyuu/internal/store"
-	"kyuu/internal/ticketing"
-	"kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/cloudflare"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/ticketing"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 // Default Vault key names for v0.2 ticketing credentials (environment fallbacks apply in CI).

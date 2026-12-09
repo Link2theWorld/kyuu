@@ -10,12 +10,12 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/i18n"
-	"kyuu/internal/store"
-	"kyuu/internal/traps"
-	"kyuu/internal/ui"
-	"kyuu/internal/zerotrust"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/i18n"
+	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/traps"
+	"github.com/Link2theWorld/kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
 // ZeroTrustLawView represents one of the 6 Zero Trust laws for API and UI score-bar rendering (PRD Module 4 & 11.8).

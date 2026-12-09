@@ -16,12 +16,12 @@ import (
 	"testing"
 	"time"
 
-	"kyuu/internal/app"
-	"kyuu/internal/core"
-	"kyuu/internal/exporters"
-	"kyuu/internal/security"
-	"kyuu/internal/traps"
-	"kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/app"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/exporters"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/traps"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 func repoFixturesDir(t *testing.T) string {
@@ -673,14 +673,14 @@ func TestShow_TrapPlan_TrapTest_LiveServe_Ask_AndLedgerTamperCheck(t *testing.T)
 
 	// External hit -> silent recording, zero red alert.
 	extBody, _ := json.Marshal(map[string]any{
-		"schema_version": "1.0",
-		"event_id":       "live_ext_01",
-		"timestamp":      time.Now().UTC().Format(time.RFC3339),
-		"tier":           "external",
-		"decoy_kind":     "proxy_decoy_route",
-		"decoy_id":       extTrap.TokenID,
-		"source":         map[string]any{"ip": "198.51.100.200", "asn": 14061, "as_organization": "DigitalOcean", "country": "US"},
-		"user_agent":     "Nuclei/3.0",
+		"schema_version":  "1.0",
+		"event_id":        "live_ext_01",
+		"timestamp":       time.Now().UTC().Format(time.RFC3339),
+		"tier":            "external",
+		"decoy_kind":      "proxy_decoy_route",
+		"decoy_id":        extTrap.TokenID,
+		"source":          map[string]any{"ip": "198.51.100.200", "asn": 14061, "as_organization": "DigitalOcean", "country": "US"},
+		"user_agent":      "Nuclei/3.0",
 		"request_summary": map[string]any{"method": "GET", "path": "/.env"},
 	})
 	tsSec := strconv.FormatInt(time.Now().UTC().Unix(), 10)

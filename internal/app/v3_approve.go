@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/cloudflare"
-	"kyuu/internal/core"
-	"kyuu/internal/security"
-	"kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/cloudflare"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
 )
 
 // ApproveOptions configures `kyuu approve`.

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/store"
 )
 
 // BuildReconDigest queries external decoy hits from SQLite for the 24-hour window ending at windowEnd

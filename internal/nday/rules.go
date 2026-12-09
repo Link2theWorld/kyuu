@@ -7,8 +7,8 @@ import (
 	"strings"
 	"sync"
 
-	"kyuu/internal/collectors"
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // Canonical Module 1 and Rule identifiers matching demo/fixtures/manifest.json.
@@ -205,11 +205,11 @@ func evaluateHostPackages(ruleID string, db *IntelDB, eval core.EvalContext, wan
 			}
 
 			f := core.Finding{
-				RuleID:       ruleID,
-				Module:       ModuleName,
-				Title:        title,
-				Severity:     sev,
-				Impact:       vulnCopy.Impact,
+				RuleID:   ruleID,
+				Module:   ModuleName,
+				Title:    title,
+				Severity: sev,
+				Impact:   vulnCopy.Impact,
 				Asset: core.Asset{
 					Type:  "package",
 					ID:    assetID,

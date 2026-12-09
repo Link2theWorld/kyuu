@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 // DependencyCategory classifies legitimate outbound destinations for readable allowlist scripts.

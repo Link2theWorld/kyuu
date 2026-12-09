@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // FindingFilter specifies optional query filters for ListFindings.
@@ -65,11 +65,11 @@ WHERE status IN (?, ?)
 }
 
 // UpsertScanFindings reconciles the findings observed during an audit scan against stored state (PRD Section 9.3):
-// 1. Auto-reopens expired 'accepted' / 'allowlisted' findings as of scanTime.
-// 2. Sanitizes all Evidence maps so plaintext secrets never enter SQLite.
-// 3. New findings start as 'new'; unseen active findings ('new', 'notified', 'ticketed', 'regressed') become 'fixed';
-//    re-appearing 'fixed' findings transition to 'regressed'; 'notified' and 'ticketed' are preserved;
-//    unexpired 'accepted' and 'allowlisted' suppressions remain intact.
+//  1. Auto-reopens expired 'accepted' / 'allowlisted' findings as of scanTime.
+//  2. Sanitizes all Evidence maps so plaintext secrets never enter SQLite.
+//  3. New findings start as 'new'; unseen active findings ('new', 'notified', 'ticketed', 'regressed') become 'fixed';
+//     re-appearing 'fixed' findings transition to 'regressed'; 'notified' and 'ticketed' are preserved;
+//     unexpired 'accepted' and 'allowlisted' suppressions remain intact.
 func (s *Store) UpsertScanFindings(ctx context.Context, observed []core.Finding, scanTime time.Time) ([]core.Finding, error) {
 	if scanTime.IsZero() {
 		scanTime = time.Now().UTC()
@@ -468,13 +468,13 @@ ON CONFLICT(fingerprint) DO UPDATE SET
 
 func decodeFinding(sc rowScanner) (*core.Finding, error) {
 	var (
-		f                                                  core.Finding
-		sev, imp, statusStr                                string
-		assetJSON, reachJSON, vulnJSON, evJSON, apJSON     string
-		remJSON                                            string
-		historyDays                                        sql.NullInt64
-		expiresRaw                                         sql.NullString
-		firstSeenRaw, lastSeenRaw                          string
+		f                                              core.Finding
+		sev, imp, statusStr                            string
+		assetJSON, reachJSON, vulnJSON, evJSON, apJSON string
+		remJSON                                        string
+		historyDays                                    sql.NullInt64
+		expiresRaw                                     sql.NullString
+		firstSeenRaw, lastSeenRaw                      string
 	)
 	err := sc.Scan(
 		&f.Fingerprint, &f.ID, &f.RuleID, &f.Module, &f.Title, &sev, &imp,

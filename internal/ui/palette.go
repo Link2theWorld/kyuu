@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // ThemeMode selects between Myntra light and dark surface hierarchies (PRD 11.2 & 11.3).
@@ -265,15 +265,15 @@ const (
 
 // RiskPresentation describes the semantic visual mapping for a core.RiskLevel (PRD 11.3 & 11.6).
 type RiskPresentation struct {
-	Level            core.RiskLevel
-	Label            string
-	TerminalSymbol   string
-	Role             ColorRole
-	FullCardError    bool // True strictly ONLY for INTRUSION
-	WarningTag       bool // True for CRITICAL (warningContainer small tag)
-	ForegroundHex    string
-	ContainerHex     string
-	OnContainerHex   string
+	Level          core.RiskLevel
+	Label          string
+	TerminalSymbol string
+	Role           ColorRole
+	FullCardError  bool // True strictly ONLY for INTRUSION
+	WarningTag     bool // True for CRITICAL (warningContainer small tag)
+	ForegroundHex  string
+	ContainerHex   string
+	OnContainerHex string
 }
 
 // RiskPresentationFor maps a RiskLevel to its exact PRD 11.3 color role, hex values, and glyph.

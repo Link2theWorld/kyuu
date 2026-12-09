@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 const (
@@ -27,12 +27,12 @@ const (
 	RuleK8sExposedMgmtService    = "k8s.exposed_management_service"
 
 	// Deterministic Remediation Template IDs for K3s / Kubernetes findings.
-	TemplateK8sPodLeastPrivilege   = "K8S-01/pod-least-privilege"
-	TemplateK8sRemoveHostPath      = "K8S-02/remove-sensitive-hostpath"
-	TemplateK8sIsolateHostNS       = "K8S-03/disable-host-namespace"
-	TemplateK8sDropCapabilities    = "K8S-04/drop-dangerous-capabilities"
-	TemplateK8sRestrictRBAC        = "K8S-05/restrict-cluster-admin-binding"
-	TemplateK8sIsolateMgmtService  = "K8S-06/isolate-management-service"
+	TemplateK8sPodLeastPrivilege  = "K8S-01/pod-least-privilege"
+	TemplateK8sRemoveHostPath     = "K8S-02/remove-sensitive-hostpath"
+	TemplateK8sIsolateHostNS      = "K8S-03/disable-host-namespace"
+	TemplateK8sDropCapabilities   = "K8S-04/drop-dangerous-capabilities"
+	TemplateK8sRestrictRBAC       = "K8S-05/restrict-cluster-admin-binding"
+	TemplateK8sIsolateMgmtService = "K8S-06/isolate-management-service"
 )
 
 // DefaultRules returns all deterministic K3s / Kubernetes security audit rules.

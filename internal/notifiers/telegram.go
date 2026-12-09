@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 const defaultTelegramAPIBase = "https://api.telegram.org"

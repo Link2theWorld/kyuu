@@ -22,14 +22,14 @@ import (
 	"testing"
 	"time"
 
-	"kyuu/internal/chatops"
-	"kyuu/internal/cloudflare"
-	"kyuu/internal/core"
-	"kyuu/internal/llm"
-	"kyuu/internal/security"
-	"kyuu/internal/store"
-	"kyuu/internal/tarpit"
-	"kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/chatops"
+	"github.com/Link2theWorld/kyuu/internal/cloudflare"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/llm"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/tarpit"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 type mockBudgetLLMClient struct {

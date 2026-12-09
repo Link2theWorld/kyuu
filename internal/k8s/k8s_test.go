@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/k8s"
-	"kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/k8s"
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 func writeTestFile(p, content string) error {
@@ -319,4 +319,3 @@ func TestK8sServiceAccountTokenFileAndRootEtcHostPathRules(t *testing.T) {
 		t.Fatalf("expected 1 CRITICAL sensitive_hostpath finding for / and /etc, got %+v", findings)
 	}
 }
-

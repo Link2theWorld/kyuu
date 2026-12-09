@@ -3,8 +3,8 @@ package dashboard
 import (
 	"sort"
 
-	"kyuu/internal/i18n"
-	"kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/i18n"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 // Dashboard-specific localization message keys supplementing internal/i18n (PRD 11.9 & 11.12).
@@ -91,14 +91,14 @@ const (
 	KeyAppearanceStyleSoft   = "dashboard.appearance.style.soft"
 	KeyAppearanceStyleMono   = "dashboard.appearance.style.monochrome"
 
-	KeyLoadingLabel     = "dashboard.state.loading"
-	KeyErrorLoadFailed  = "dashboard.state.load_failed"
-	KeyErrorNotFound    = "dashboard.state.not_found"
-	KeyErrorAuthNeeded  = "dashboard.state.auth_required"
-	KeySearchFindings   = "dashboard.search.findings"
-	KeyValueYes         = "dashboard.value.yes"
-	KeyValueNo          = "dashboard.value.no"
-	KeyLocalCLIHint     = "dashboard.cli.show"
+	KeyLoadingLabel    = "dashboard.state.loading"
+	KeyErrorLoadFailed = "dashboard.state.load_failed"
+	KeyErrorNotFound   = "dashboard.state.not_found"
+	KeyErrorAuthNeeded = "dashboard.state.auth_required"
+	KeySearchFindings  = "dashboard.search.findings"
+	KeyValueYes        = "dashboard.value.yes"
+	KeyValueNo         = "dashboard.value.no"
+	KeyLocalCLIHint    = "dashboard.cli.show"
 )
 
 var dashboardEnglishMessages = map[string]string{
@@ -182,14 +182,14 @@ var dashboardEnglishMessages = map[string]string{
 	KeyAppearanceStyleSoft:   "Soft",
 	KeyAppearanceStyleMono:   "Monochrome",
 
-	KeyLoadingLabel:     "Loading telemetry",
-	KeyErrorLoadFailed:  "Telemetry load failed",
-	KeyErrorNotFound:    "Finding not found",
-	KeyErrorAuthNeeded:  "Authentication required",
-	KeySearchFindings:   "Filter by host, rule, CVE, or ID",
-	KeyValueYes:         "Yes",
-	KeyValueNo:          "No",
-	KeyLocalCLIHint:     "kyuu show %s",
+	KeyLoadingLabel:    "Loading telemetry",
+	KeyErrorLoadFailed: "Telemetry load failed",
+	KeyErrorNotFound:   "Finding not found",
+	KeyErrorAuthNeeded: "Authentication required",
+	KeySearchFindings:  "Filter by host, rule, CVE, or ID",
+	KeyValueYes:        "Yes",
+	KeyValueNo:         "No",
+	KeyLocalCLIHint:    "kyuu show %s",
 }
 
 // LocaleBundle represents the JSON localization bundle served by /api/v1/i18n/{locale}.

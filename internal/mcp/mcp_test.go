@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/llm"
-	"kyuu/internal/security"
-	"kyuu/internal/store"
-	"kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/llm"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 func newTestVault(t *testing.T) *security.Vault {
@@ -825,4 +825,3 @@ func TestMCPFiltersBatchAndMinimalReadOnlyProvider(t *testing.T) {
 		t.Fatalf("expected -32700 parse error, got %s", string(badJSONResp))
 	}
 }
-

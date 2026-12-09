@@ -9,8 +9,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"kyuu/internal/core"
-	"kyuu/internal/i18n"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/i18n"
 )
 
 // Options configures a terminal UI Renderer.

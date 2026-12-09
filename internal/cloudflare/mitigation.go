@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"kyuu/internal/core"
-	"kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 // TemplateVirtualPatchID is the deterministic remediation template identifier for Module 1 P1 temporary mitigations.
@@ -28,14 +28,14 @@ const (
 
 // MitigationOptions configures temporary virtual-patch draft generation for a Finding.
 type MitigationOptions struct {
-	Profile            MitigationProfile
-	Hostname           string
+	Profile             MitigationProfile
+	Hostname            string
 	BlockedPathPrefixes []string
-	BlockedMethods     []string
-	AllowedSourceCIDRs []string
-	CloudflareAction   string // defaults to "managed_challenge"
-	Ledger             *security.Ledger
-	Actor              string
+	BlockedMethods      []string
+	AllowedSourceCIDRs  []string
+	CloudflareAction    string // defaults to "managed_challenge"
+	Ledger              *security.Ledger
+	Actor               string
 }
 
 // MitigationSpec provides explicit deterministic inputs for virtual-patch template generation.

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/remediation"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
 const (

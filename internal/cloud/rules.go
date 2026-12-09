@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 const (

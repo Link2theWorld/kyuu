@@ -19,17 +19,17 @@ import (
 	"sync"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/dashboard"
-	"kyuu/internal/identity"
-	"kyuu/internal/llm"
-	"kyuu/internal/notifiers"
-	"kyuu/internal/secrets"
-	"kyuu/internal/security"
-	"kyuu/internal/store"
-	"kyuu/internal/traps"
-	"kyuu/internal/ui"
-	"kyuu/internal/ztv2"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/dashboard"
+	"github.com/Link2theWorld/kyuu/internal/identity"
+	"github.com/Link2theWorld/kyuu/internal/llm"
+	"github.com/Link2theWorld/kyuu/internal/notifiers"
+	"github.com/Link2theWorld/kyuu/internal/secrets"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/traps"
+	"github.com/Link2theWorld/kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/ztv2"
 )
 
 // TrapPlanOptions configures `kyuu trap plan`.

@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"kyuu/internal/cloud"
-	"kyuu/internal/core"
-	"kyuu/internal/identity"
-	"kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/cloud"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/identity"
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 func newTestVault(t *testing.T, entries map[string]string) *security.Vault {

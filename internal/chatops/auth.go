@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 // SlackMaxTimestampSkew enforces the 5-minute replay window on X-Slack-Request-Timestamp (PRD 5.2).

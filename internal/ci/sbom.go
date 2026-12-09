@@ -25,12 +25,12 @@ const (
 
 // SBOMOptions configures deterministic CycloneDX 1.5 JSON SBOM generation from go.mod.
 type SBOMOptions struct {
-	GoModPath     string
-	GoModContent  string
-	ModuleName    string
-	Version       string
-	LicenseSPDX   string
-	GeneratedAt   time.Time // When zero, omitted from metadata so output bytes are 100% reproducible across runs
+	GoModPath    string
+	GoModContent string
+	ModuleName   string
+	Version      string
+	LicenseSPDX  string
+	GeneratedAt  time.Time // When zero, omitted from metadata so output bytes are 100% reproducible across runs
 }
 
 // CycloneDXBOM models a CycloneDX 1.5 JSON Software Bill of Materials.
@@ -46,9 +46,9 @@ type CycloneDXBOM struct {
 
 // CycloneDXMetadata holds root application and tool metadata.
 type CycloneDXMetadata struct {
-	Timestamp string               `json:"timestamp,omitempty"`
-	Tools     *CycloneDXTools      `json:"tools,omitempty"`
-	Component CycloneDXComponent   `json:"component"`
+	Timestamp string             `json:"timestamp,omitempty"`
+	Tools     *CycloneDXTools    `json:"tools,omitempty"`
+	Component CycloneDXComponent `json:"component"`
 }
 
 // CycloneDXTools records KYUU as the SBOM generator in CycloneDX 1.5 format.
@@ -140,11 +140,11 @@ func GenerateCycloneDXSBOM(opts SBOMOptions) (*CycloneDXBOM, []byte, error) {
 		rootProps = append(rootProps, CycloneDXProperty{Name: "kyuu:go:toolchain", Value: goVersion})
 	}
 	rootComp := CycloneDXComponent{
-		BOMRef: rootPURL,
-		Type:   "application",
-		Name:   modName,
+		BOMRef:  rootPURL,
+		Type:    "application",
+		Name:    modName,
 		Version: relVer,
-		PURL:   rootPURL,
+		PURL:    rootPURL,
 		Licenses: []CycloneDXLicenseEntry{
 			{License: CycloneDXLicenseID{ID: spdx}},
 		},
@@ -296,12 +296,12 @@ func GenerateChecksumsManifest(artifactPaths []string) (string, error) {
 
 // CosignSignOptions configures cosign sign-blob invocation (keyless OIDC or private key).
 type CosignSignOptions struct {
-	CosignBinary       string // Defaults to "cosign"
-	BlobPath           string
-	KeyRef             string // Empty uses Sigstore keyless OIDC; non-empty passes --key <KeyRef>
-	OutputSignature    string // Defaults to BlobPath + ".sig"
-	OutputCertificate  string // Defaults to BlobPath + ".pem" (keyless mode only)
-	OutputBundle       string // Defaults to BlobPath + ".sigstore.json"
+	CosignBinary      string // Defaults to "cosign"
+	BlobPath          string
+	KeyRef            string // Empty uses Sigstore keyless OIDC; non-empty passes --key <KeyRef>
+	OutputSignature   string // Defaults to BlobPath + ".sig"
+	OutputCertificate string // Defaults to BlobPath + ".pem" (keyless mode only)
+	OutputBundle      string // Defaults to BlobPath + ".sigstore.json"
 }
 
 // BuildCosignSignBlobCommand returns deterministic, shell-free argv tokens for `cosign sign-blob`.

@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	"kyuu/internal/core"
-	"kyuu/internal/notifiers"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/notifiers"
 )
 
 const (

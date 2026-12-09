@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/security"
-	"kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
 )
 
 // DefaultRedactionMapTTL is the default lifetime for encrypted placeholder maps in SQLite.
@@ -794,16 +794,16 @@ func (r *Redactor) RedactFinding(f core.Finding) RedactedFindingFacts {
 	}
 
 	return RedactedFindingFacts{
-		FindingID:   f.ShortID(),
-		RuleID:      f.RuleID,
-		Module:      f.Module,
-		Title:       r.RedactText(SanitizeAttackerPayload(f.Title, 160)),
-		Severity:    string(f.Severity),
-		Impact:      string(f.EffectiveImpact()),
-		AssetType:   f.Asset.Type,
-		AssetScope:  scope,
-		Host:        hostPH,
-		Location:    locPH,
+		FindingID:  f.ShortID(),
+		RuleID:     f.RuleID,
+		Module:     f.Module,
+		Title:      r.RedactText(SanitizeAttackerPayload(f.Title, 160)),
+		Severity:   string(f.Severity),
+		Impact:     string(f.EffectiveImpact()),
+		AssetType:  f.Asset.Type,
+		AssetScope: scope,
+		Host:       hostPH,
+		Location:   locPH,
 		Reachability: RedactedReachability{
 			Level:    string(f.Reachability.Level),
 			Verified: f.Reachability.Verified,

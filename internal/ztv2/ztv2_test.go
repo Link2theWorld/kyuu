@@ -13,14 +13,14 @@ import (
 	"testing"
 	"time"
 
-	"kyuu/internal/cloud"
-	"kyuu/internal/collectors"
-	"kyuu/internal/core"
-	"kyuu/internal/identity"
-	"kyuu/internal/k8s"
-	"kyuu/internal/remediation"
-	"kyuu/internal/secrets"
-	"kyuu/internal/ztv2"
+	"github.com/Link2theWorld/kyuu/internal/cloud"
+	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/identity"
+	"github.com/Link2theWorld/kyuu/internal/k8s"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
+	"github.com/Link2theWorld/kyuu/internal/secrets"
+	"github.com/Link2theWorld/kyuu/internal/ztv2"
 )
 
 func TestBackwardCompatibilityV01GoldenSetExact55And3Of6(t *testing.T) {

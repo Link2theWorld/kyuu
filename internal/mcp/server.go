@@ -14,13 +14,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/llm"
-	"kyuu/internal/security"
-	"kyuu/internal/store"
-	"kyuu/internal/traps"
-	"kyuu/internal/ui"
-	"kyuu/internal/zerotrust"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/llm"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/traps"
+	"github.com/Link2theWorld/kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
 // Tool names exposed by KYUU's read-only MCP server (PRD Section 3.4).
@@ -925,12 +925,12 @@ func (s *Server) callEgressSummary(ctx context.Context, rawArgs json.RawMessage)
 	}
 
 	type hostAcc struct {
-		rawHost        string
-		policy         string
-		unrestricted   bool
-		backend        string
-		destSet        map[string]bool
-		destOrdered    []string
+		rawHost      string
+		policy       string
+		unrestricted bool
+		backend      string
+		destSet      map[string]bool
+		destOrdered  []string
 	}
 	hostsByID := make(map[string]*hostAcc)
 	getAcc := func(h string) *hostAcc {

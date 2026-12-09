@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 const maxIntelSyncBytes = 64 << 20 // 64 MiB cap per feed
@@ -44,8 +44,8 @@ type osvVulnerability struct {
 		Type  string `json:"type"`
 		Score string `json:"score"`
 	} `json:"severity"`
-	Affected         []osvAffected      `json:"affected"`
-	DatabaseSpecific osvDatabaseSpec    `json:"database_specific"`
+	Affected         []osvAffected   `json:"affected"`
+	DatabaseSpecific osvDatabaseSpec `json:"database_specific"`
 }
 
 type osvAffected struct {
@@ -279,9 +279,9 @@ func (db *IntelDB) MatchPackage(ecosystem, name, source, installedVersion string
 }
 
 // InspectPackage evaluates a package against the vulnerability DB and returns both:
-// 1. active: vulnerabilities affecting installedVersion
-// 2. backportSuppressed: vulnerabilities whose upstream base version appears older than upstream_fixed,
-//    but which are already fixed in installedVersion via a distro security backport.
+//  1. active: vulnerabilities affecting installedVersion
+//  2. backportSuppressed: vulnerabilities whose upstream base version appears older than upstream_fixed,
+//     but which are already fixed in installedVersion via a distro security backport.
 func (db *IntelDB) InspectPackage(ecosystem, name, source, installedVersion string) (active []core.VulnIntel, backportSuppressed []core.VulnIntel) {
 	if db == nil || strings.TrimSpace(name) == "" || strings.TrimSpace(installedVersion) == "" {
 		return nil, nil

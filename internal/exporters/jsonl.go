@@ -9,7 +9,7 @@ import (
 	"io"
 	"strings"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // WriteFindingsJSONL writes sanitized core.Finding records as newline-delimited JSON (JSONL) to w (PRD 3.2).

@@ -12,8 +12,8 @@ import (
 	"net/url"
 	"strings"
 
-	"kyuu/internal/core"
-	"kyuu/internal/notifiers"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/notifiers"
 )
 
 // JiraIssue represents a Jira Cloud issue created or updated via REST API v3.

@@ -14,7 +14,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // IsExternalViewEnabled reports whether any optional external reachability verification mode
@@ -1107,10 +1107,10 @@ type FirewallRule struct {
 
 // FirewallPolicy represents the parsed inbound host firewall policy.
 type FirewallPolicy struct {
-	Known           bool
-	Active          bool
-	DefaultAllowIn  bool
-	InboundRules    []FirewallRule
+	Known          bool
+	Active         bool
+	DefaultAllowIn bool
+	InboundRules   []FirewallRule
 }
 
 // ParseFirewall parses UFW status output, compact collector firewall lines, or iptables -S output.

@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/notifiers"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/notifiers"
 )
 
 const (
@@ -36,10 +36,10 @@ const (
 
 // IssueActionRequest describes an approved request to create a GitHub or Linear issue from Slack.
 type IssueActionRequest struct {
-	Provider    string // "github" or "linear"
-	FindingID   string
-	ApproverID  string
-	ChannelID   string
+	Provider   string // "github" or "linear"
+	FindingID  string
+	ApproverID string
+	ChannelID  string
 }
 
 // IssueActionResult holds the created issue metadata returned to Slack.

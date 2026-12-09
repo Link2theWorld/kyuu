@@ -6,8 +6,8 @@ import (
 	"net/url"
 	"strings"
 
-	"kyuu/internal/core"
-	"kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 //go:embed assets/styles.css assets/app.js

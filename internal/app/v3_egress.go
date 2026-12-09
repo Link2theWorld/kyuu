@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/egress"
-	"kyuu/internal/remediation"
-	"kyuu/internal/security"
-	"kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/egress"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
 )
 
 // EgressOptions configures `kyuu egress`.

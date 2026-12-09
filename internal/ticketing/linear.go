@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/notifiers"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/notifiers"
 )
 
 const (
@@ -54,9 +54,9 @@ type LinearClient struct {
 	DoneStateID    string
 	HTTPClient     *http.Client
 
-	mu          sync.Mutex
-	labelCache  map[string]string
-	cachedDone  string
+	mu         sync.Mutex
+	labelCache map[string]string
+	cachedDone string
 }
 
 // NewLinearClient creates a LinearClient resolving its GraphQL API key from Vault.

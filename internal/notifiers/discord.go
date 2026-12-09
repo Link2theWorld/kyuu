@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // DiscordNotifier delivers KYUU alerts via Discord Webhook Embeds with PRD 11.10 sidebar colors.

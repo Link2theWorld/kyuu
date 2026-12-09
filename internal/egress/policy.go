@@ -12,21 +12,21 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/collectors"
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // Canonical Module 3 identifiers, fact kinds, rule IDs, and remediation template IDs.
 const (
-	ModuleName                  = "module-3-egress"
-	CollectorPolicyID           = "egress.policy"
-	CollectorConnectionsID      = "egress.connections"
-	FactEgressPolicy            = "egress.policy"
-	FactEgressConnection        = "egress.connection"
-	FactEgressDNS               = "egress.dns"
-	FactCloudSecurityGroup      = "cloud.security_group"
-	RuleAllowAllOutboundID      = "egress.allow_all_outbound"
-	TemplateRestrictOutboundID  = "EGRESS-01/restrict-outbound-allowlist"
+	ModuleName                 = "module-3-egress"
+	CollectorPolicyID          = "egress.policy"
+	CollectorConnectionsID     = "egress.connections"
+	FactEgressPolicy           = "egress.policy"
+	FactEgressConnection       = "egress.connection"
+	FactEgressDNS              = "egress.dns"
+	FactCloudSecurityGroup     = "cloud.security_group"
+	RuleAllowAllOutboundID     = "egress.allow_all_outbound"
+	TemplateRestrictOutboundID = "EGRESS-01/restrict-outbound-allowlist"
 )
 
 // EgressRuleEntry represents a normalized outbound firewall or security group rule.

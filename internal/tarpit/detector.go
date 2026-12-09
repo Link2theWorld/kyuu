@@ -21,9 +21,9 @@ const (
 )
 
 const (
-	defaultDetectorWindow            = 5 * time.Minute
-	defaultDetectorMaxSources        = 4096
-	defaultDetectorMaxEventsPerIP    = 64
+	defaultDetectorWindow         = 5 * time.Minute
+	defaultDetectorMaxSources     = 4096
+	defaultDetectorMaxEventsPerIP = 64
 )
 
 // ProbeObservation captures normalized features of a single incoming HTTP probe for sliding-window classification.
@@ -86,10 +86,10 @@ type sourceWindow struct {
 type discoveryStage int
 
 const (
-	stageOther discoveryStage = iota
-	stageSecretConfigDiscovery // /.env, /.git/config, /config.json, /actuator/env
-	stageSchemaDiscovery       // /graphql, /swagger.json, /openapi.json, /v3/api-docs
-	stageResourceAction        // /api/v1/users, /api/v2/internal/nodes, /admin/login, /admin/auth/*
+	stageOther                 discoveryStage = iota
+	stageSecretConfigDiscovery                // /.env, /.git/config, /config.json, /actuator/env
+	stageSchemaDiscovery                      // /graphql, /swagger.json, /openapi.json, /v3/api-docs
+	stageResourceAction                       // /api/v1/users, /api/v2/internal/nodes, /admin/login, /admin/auth/*
 )
 
 // CadenceDetector maintains a bounded per-source sliding window classifying probing rhythms into

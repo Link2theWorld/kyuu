@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/security"
-	"kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
 )
 
 type goldenManifest struct {
@@ -1109,4 +1109,3 @@ func TestReceiver_ThinkstDNSAndCloudTrailWebhooks_InactiveTrap_AndPathValidation
 		}
 	}
 }
-

@@ -12,13 +12,13 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/cloud"
-	"kyuu/internal/cloudflare"
-	"kyuu/internal/core"
-	"kyuu/internal/egress"
-	"kyuu/internal/k8s"
-	"kyuu/internal/security"
-	"kyuu/internal/ztv2"
+	"github.com/Link2theWorld/kyuu/internal/cloud"
+	"github.com/Link2theWorld/kyuu/internal/cloudflare"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/egress"
+	"github.com/Link2theWorld/kyuu/internal/k8s"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/ztv2"
 )
 
 // scopedCollector binds a global (non per-host) collector such as a cloud account, Git organization,

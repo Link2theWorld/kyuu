@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 func TestFactsContentHashDeduplicationAndSecretScrubbing(t *testing.T) {

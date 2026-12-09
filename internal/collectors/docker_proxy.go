@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // ErrDirectDockerSocketForbidden is returned when a target tries to use unix:///var/run/docker.sock directly (PRD 5.2).

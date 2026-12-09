@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 const (
@@ -351,12 +351,12 @@ type awsSecurityGroupsEnvelope struct {
 }
 
 type awsSecurityGroupJSON struct {
-	GroupID             string            `json:"GroupId"`
-	GroupName           string            `json:"GroupName"`
-	VpcID               string            `json:"VpcId"`
-	IpPermissions       []awsIPPermJSON   `json:"IpPermissions"`
-	IpPermissionsEgress []awsIPPermJSON   `json:"IpPermissionsEgress"`
-	AttachedTargets     []string          `json:"AttachedTargets,omitempty"`
+	GroupID             string          `json:"GroupId"`
+	GroupName           string          `json:"GroupName"`
+	VpcID               string          `json:"VpcId"`
+	IpPermissions       []awsIPPermJSON `json:"IpPermissions"`
+	IpPermissionsEgress []awsIPPermJSON `json:"IpPermissionsEgress"`
+	AttachedTargets     []string        `json:"AttachedTargets,omitempty"`
 }
 
 type awsIPPermJSON struct {
@@ -376,7 +376,7 @@ type awsIPv6JSON struct {
 }
 
 type awsDescribeSecurityGroupsXML struct {
-	XMLName          xml.Name             `xml:"DescribeSecurityGroupsResponse"`
+	XMLName          xml.Name              `xml:"DescribeSecurityGroupsResponse"`
 	SecurityGroupSet []awsSecurityGroupXML `xml:"securityGroupInfo>item"`
 }
 
@@ -529,9 +529,9 @@ type awsAddressesEnvelope struct {
 	} `json:"Addresses"`
 	Reservations []struct {
 		Instances []struct {
-			InstanceID       string `json:"InstanceId"`
-			PublicIPAddress  string `json:"PublicIpAddress"`
-			Ipv6Address      string `json:"Ipv6Address"`
+			InstanceID       string   `json:"InstanceId"`
+			PublicIPAddress  string   `json:"PublicIpAddress"`
+			Ipv6Address      string   `json:"Ipv6Address"`
 			SecurityGroupIDs []string `json:"SecurityGroupIds"`
 			SecurityGroups   []struct {
 				GroupID string `json:"GroupId"`
@@ -671,12 +671,12 @@ type awsIAMJSONEnvelope struct {
 		Privileged       *bool  `json:"Privileged,omitempty"`
 	} `json:"Users"`
 	AccessKeyMetadata []struct {
-		UserName        string `json:"UserName"`
-		AccessKeyID     string `json:"AccessKeyId"`
-		Status          string `json:"Status"`
-		CreateDate      string `json:"CreateDate"`
-		LastUsedDate    string `json:"LastUsedDate,omitempty"`
-		AgeDays         *int   `json:"AgeDays,omitempty"`
+		UserName     string `json:"UserName"`
+		AccessKeyID  string `json:"AccessKeyId"`
+		Status       string `json:"Status"`
+		CreateDate   string `json:"CreateDate"`
+		LastUsedDate string `json:"LastUsedDate,omitempty"`
+		AgeDays      *int   `json:"AgeDays,omitempty"`
 	} `json:"AccessKeyMetadata"`
 	MFADevices []struct {
 		UserName     string `json:"UserName"`

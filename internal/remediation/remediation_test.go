@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"kyuu/internal/core"
-	"kyuu/internal/remediation"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
 func TestRegisterAllAndRedisPRD118Parity(t *testing.T) {

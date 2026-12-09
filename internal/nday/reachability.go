@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"strings"
 
-	"kyuu/internal/collectors"
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // SocketMatch captures the winning listening socket correlated with an installed package.

@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"kyuu/internal/collectors"
-	"kyuu/internal/core"
-	"kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 func assertRestrainedCopy(t *testing.T, label, text string) {

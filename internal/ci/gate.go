@@ -16,27 +16,27 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"kyuu/internal/collectors"
-	"kyuu/internal/core"
-	"kyuu/internal/exporters"
-	"kyuu/internal/nday"
-	"kyuu/internal/remediation"
-	"kyuu/internal/secrets"
-	"kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/exporters"
+	"github.com/Link2theWorld/kyuu/internal/nday"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
+	"github.com/Link2theWorld/kyuu/internal/secrets"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 const (
 	// ModuleID identifies findings emitted by the KYUU pre-merge CI gate (PRD 3.2 P1).
 	ModuleID = "module-ci-gate"
 
-	RuleCIPlaintextSecret          = "ci.plaintext_secret"
-	RuleCIVulnerableDependency     = "ci.vulnerable_dependency"
-	RuleCIContainerPrivileged      = "ci.container_privileged"
-	RuleCIContainerDockerSock      = "ci.container_docker_sock"
-	RuleCIContainerRunsAsRoot      = "ci.container_runs_as_root"
-	RuleCIContainerSensitiveMount  = "ci.container_sensitive_mount"
-	RuleCIContainerDangerousCap    = "ci.container_dangerous_cap"
-	RuleCIK8sHostNamespace         = "ci.k8s_host_namespace"
+	RuleCIPlaintextSecret         = "ci.plaintext_secret"
+	RuleCIVulnerableDependency    = "ci.vulnerable_dependency"
+	RuleCIContainerPrivileged     = "ci.container_privileged"
+	RuleCIContainerDockerSock     = "ci.container_docker_sock"
+	RuleCIContainerRunsAsRoot     = "ci.container_runs_as_root"
+	RuleCIContainerSensitiveMount = "ci.container_sensitive_mount"
+	RuleCIContainerDangerousCap   = "ci.container_dangerous_cap"
+	RuleCIK8sHostNamespace        = "ci.k8s_host_namespace"
 
 	maxCIScanFileBytes = 2 << 20 // 2 MiB per file cap
 )
@@ -46,13 +46,13 @@ type GateOptions struct {
 	RepoRoot             string
 	IntelDir             string
 	IntelDB              *nday.IntelDB
-	IncludePaths         []string          // Optional repo-relative PR changed files filter; empty scans entire repo
-	ExcludePrefixes      []string          // Optional repo-relative path prefixes to skip (e.g. "demo/", "testdata/")
-	IncludeTestFiles     bool              // When false (default), skips *_test.go files during secret scanning
-	BaselineFingerprints map[string]bool   // Optional baseline fingerprints; only newly introduced findings block merge
-	FailOnRootContainer  bool              // Fail build when Dockerfile/Compose/K8s container runs as root (UID 0)
-	SARIFOutputPath      string            // Optional output path for SARIF v2.1.0 report
-	ToolVersion          string            // Tool version recorded in SARIF driver (defaults to "0.2.0")
+	IncludePaths         []string        // Optional repo-relative PR changed files filter; empty scans entire repo
+	ExcludePrefixes      []string        // Optional repo-relative path prefixes to skip (e.g. "demo/", "testdata/")
+	IncludeTestFiles     bool            // When false (default), skips *_test.go files during secret scanning
+	BaselineFingerprints map[string]bool // Optional baseline fingerprints; only newly introduced findings block merge
+	FailOnRootContainer  bool            // Fail build when Dockerfile/Compose/K8s container runs as root (UID 0)
+	SARIFOutputPath      string          // Optional output path for SARIF v2.1.0 report
+	ToolVersion          string          // Tool version recorded in SARIF driver (defaults to "0.2.0")
 	Now                  time.Time
 }
 
@@ -811,17 +811,17 @@ type k8sManifestDoc struct {
 
 type k8sWorkloadSpec struct {
 	// Direct Pod fields
-	HostNetwork        bool             `yaml:"hostNetwork"`
-	HostPID            bool             `yaml:"hostPID"`
-	HostIPC            bool             `yaml:"hostIPC"`
-	SecurityContext    *k8sPodSecCtx    `yaml:"securityContext"`
-	Containers         []k8sContainer   `yaml:"containers"`
-	InitContainers     []k8sContainer   `yaml:"initContainers"`
-	Volumes            []k8sVolume      `yaml:"volumes"`
+	HostNetwork     bool           `yaml:"hostNetwork"`
+	HostPID         bool           `yaml:"hostPID"`
+	HostIPC         bool           `yaml:"hostIPC"`
+	SecurityContext *k8sPodSecCtx  `yaml:"securityContext"`
+	Containers      []k8sContainer `yaml:"containers"`
+	InitContainers  []k8sContainer `yaml:"initContainers"`
+	Volumes         []k8sVolume    `yaml:"volumes"`
 	// Deployment / DaemonSet / StatefulSet / Job template
-	Template           *k8sPodTemplate  `yaml:"template"`
+	Template *k8sPodTemplate `yaml:"template"`
 	// CronJob template
-	JobTemplate        *struct {
+	JobTemplate *struct {
 		Spec struct {
 			Template *k8sPodTemplate `yaml:"template"`
 		} `yaml:"spec"`

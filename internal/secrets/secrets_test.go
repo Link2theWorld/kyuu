@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/secrets"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/secrets"
 )
 
 func TestGoldenHost03SecretsAndZeroPlaintextGuarantee(t *testing.T) {

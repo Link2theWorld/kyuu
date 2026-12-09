@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"strings"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 const defaultNtfyEndpoint = "https://ntfy.sh"

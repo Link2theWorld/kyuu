@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/i18n"
-	"kyuu/internal/security"
-	"kyuu/internal/store"
-	"kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/i18n"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 const defaultAskMaxCompletionTokens = 256

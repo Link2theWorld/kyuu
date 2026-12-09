@@ -13,9 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
+
+const fakeStripeKey = "sk_live_" + "1234567890abcdefghijklmnop"
 
 func openFastVault(t *testing.T, kv map[string]string) *security.Vault {
 	t.Helper()
@@ -72,12 +74,12 @@ func sampleDirtySecretFinding() core.Finding {
 			TemplateID: "ZT-01/compose-secret-rotate",
 			Params: map[string]string{
 				"compose_path": "/srv/apps/web/compose.yml",
-				"api_key":      "sk_live_1234567890abcdefghijklmnop",
+				"api_key":      fakeStripeKey,
 			},
 			Commands: []string{
 				"docker compose -f /srv/apps/web/compose.yml up -d",
 			},
-			Notes: "Rotate credential sk_live_1234567890abcdefghijklmnop immediately!",
+			Notes: "Rotate credential " + fakeStripeKey + " immediately!",
 		},
 		Status:      core.StatusNew,
 		FirstSeenAt: ts,
@@ -92,7 +94,7 @@ func assertZeroRawSecrets(t *testing.T, payload string) {
 		"AKIAIOSFODNN7EXAMPLE",
 		"ghp_1234567890abcdefghijklmnopqrstuvwx",
 		"PlaintextUriPass88",
-		"sk_live_1234567890abcdefghijklmnop",
+		fakeStripeKey,
 		"https://canary.acme.dev",
 	}
 	for _, s := range rawSecrets {

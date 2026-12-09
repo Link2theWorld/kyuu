@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 func doBearerJSONGet(ctx context.Context, client *http.Client, token, endpoint string, dst any) error {
@@ -324,8 +324,8 @@ type doDropletsResponse struct {
 
 type doReservedIPsResponse struct {
 	ReservedIPs []struct {
-		IP      string `json:"ip"`
-		Region  struct {
+		IP     string `json:"ip"`
+		Region struct {
 			Slug string `json:"slug"`
 		} `json:"region"`
 		Droplet *struct {

@@ -13,9 +13,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"kyuu/internal/exporters"
-	"kyuu/internal/security"
-	"kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/exporters"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 func assertCleanCopy(t *testing.T, label, out string) {
@@ -132,7 +132,7 @@ func TestCLI_HelpTopics_Version_AndInterspersedGlobalFlags(t *testing.T) {
 		t.Fatalf("ask with interspersed flags failed (%d): %s", code, errBuf.String())
 	}
 	var askParsed struct {
-		ReadOnly bool            `json:"read_only"`
+		ReadOnly bool             `json:"read_only"`
 		Findings []map[string]any `json:"findings"`
 	}
 	if err := json.Unmarshal(out.Bytes(), &askParsed); err != nil {

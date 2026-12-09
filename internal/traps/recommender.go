@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // MaxRecommendedTraps caps smart trap recommendations to 2-3 high-hit, non-disruptive placements (PRD 5.2).

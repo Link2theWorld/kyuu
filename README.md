@@ -101,6 +101,12 @@ Build a static binary locally:
 CGO_ENABLED=0 go build -trimpath -o ./bin/kyuu ./cmd/kyuu
 ```
 
+Or install with Go:
+
+```sh
+CGO_ENABLED=0 go install github.com/Link2theWorld/kyuu/cmd/kyuu@latest
+```
+
 Or build the single non-root distroless container image:
 
 ```sh

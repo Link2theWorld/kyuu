@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // CommandRunner executes fixed read-only local diagnostic commands when inspecting live "/" without snapshot files.

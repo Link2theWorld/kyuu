@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 func TestV2NotifierPluginsStrictlyUnder100Lines(t *testing.T) {

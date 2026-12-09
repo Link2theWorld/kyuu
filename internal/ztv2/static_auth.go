@@ -17,7 +17,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 const (
@@ -35,9 +35,9 @@ const (
 	RuleZT05MissingRateLimit   = "zt05.missing_rate_limit"
 
 	// ZT-05 Deterministic Remediation Template IDs.
-	TemplateZT05AddRouteAuth     = "ZT-05/add-route-auth-middleware"
-	TemplateZT05EnforceTokenTTL  = "ZT-05/enforce-jwt-apikey-ttl"
-	TemplateZT05EnableRateLimit  = "ZT-05/enable-endpoint-rate-limit"
+	TemplateZT05AddRouteAuth    = "ZT-05/add-route-auth-middleware"
+	TemplateZT05EnforceTokenTTL = "ZT-05/enforce-jwt-apikey-ttl"
+	TemplateZT05EnableRateLimit = "ZT-05/enable-endpoint-rate-limit"
 
 	maxStaticInspectBytes = 2 << 20 // 2 MiB per static config/code file
 )

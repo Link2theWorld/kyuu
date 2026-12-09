@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 // WAFAction enumerates permitted Cloudflare custom WAF rule actions for approved mitigations.

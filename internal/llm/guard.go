@@ -10,8 +10,8 @@ import (
 	"sort"
 	"strings"
 
-	"kyuu/internal/core"
-	"kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 const (

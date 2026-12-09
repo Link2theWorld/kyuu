@@ -14,13 +14,13 @@ import (
 	"testing"
 	"time"
 
-	"kyuu/internal/collectors"
-	"kyuu/internal/core"
-	"kyuu/internal/identity"
-	"kyuu/internal/nday"
-	"kyuu/internal/remediation"
-	"kyuu/internal/secrets"
-	"kyuu/internal/zerotrust"
+	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/identity"
+	"github.com/Link2theWorld/kyuu/internal/nday"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
+	"github.com/Link2theWorld/kyuu/internal/secrets"
+	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
 func repoRoot(t *testing.T) string {
@@ -621,4 +621,3 @@ func TestCrossModule_All14GoldenFindingsParity(t *testing.T) {
 		t.Errorf("ZeroTrustScore.Summary() = %q, want %q", zt.Summary(), "55/100 · 3/6")
 	}
 }
-

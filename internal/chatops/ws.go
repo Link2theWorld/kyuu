@@ -36,11 +36,11 @@ const (
 // WSConn provides a minimal RFC 6455 outbound WebSocket client connection using pure Go stdlib
 // so Slack Socket Mode and Discord Gateway require zero third-party dependencies or public callback URLs.
 type WSConn struct {
-	conn        net.Conn
-	br          *bufio.Reader
-	writeMu     sync.Mutex
-	maskFrames  bool
-	closeOnce   sync.Once
+	conn       net.Conn
+	br         *bufio.Reader
+	writeMu    sync.Mutex
+	maskFrames bool
+	closeOnce  sync.Once
 }
 
 // DialWebSocket connects to a ws:// or wss:// endpoint and completes the RFC 6455 opening handshake.

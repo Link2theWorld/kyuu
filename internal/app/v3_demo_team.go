@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/identity"
-	"kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/identity"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 // ResolveTeamFixturesDir locates the v0.2 / v0.3 15-person SaaS team fixture bundle (demo/team_fixtures),

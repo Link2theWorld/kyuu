@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // Canonical Fact.Kind constants shared across KYUU collectors and detection modules.

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // Canonical Module 3 anomalous egress Rule IDs.
@@ -308,7 +308,7 @@ func (r *BarePublicIPRule) Evaluate(ctx context.Context, eval core.EvalContext) 
 // SuspiciousLongConnectionRule (`egress.suspicious_long_connection`) detects unexpected persistent
 // outbound sessions and connections to non-standard C2 or mining ports.
 type SuspiciousLongConnectionRule struct {
-	opts      RuleOptions
+	opts       RuleOptions
 	portLookup map[int]bool
 }
 

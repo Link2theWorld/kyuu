@@ -10,20 +10,20 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/collectors"
-	"kyuu/internal/core"
-	"kyuu/internal/exporters"
-	"kyuu/internal/identity"
-	"kyuu/internal/llm"
-	"kyuu/internal/nday"
-	"kyuu/internal/notifiers"
-	"kyuu/internal/remediation"
-	"kyuu/internal/secrets"
-	"kyuu/internal/security"
-	"kyuu/internal/store"
-	"kyuu/internal/traps"
-	"kyuu/internal/zerotrust"
-	"kyuu/internal/ztv2"
+	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/exporters"
+	"github.com/Link2theWorld/kyuu/internal/identity"
+	"github.com/Link2theWorld/kyuu/internal/llm"
+	"github.com/Link2theWorld/kyuu/internal/nday"
+	"github.com/Link2theWorld/kyuu/internal/notifiers"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
+	"github.com/Link2theWorld/kyuu/internal/secrets"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/traps"
+	"github.com/Link2theWorld/kyuu/internal/zerotrust"
+	"github.com/Link2theWorld/kyuu/internal/ztv2"
 )
 
 // AuditOptions configures `kyuu audit` execution.
@@ -661,13 +661,13 @@ func RunAsk(ctx context.Context, g GlobalOptions, opts AskOptions) (llm.AskResul
 }
 
 var builtinDispatchedCollectors = map[string]bool{
-	"fixture":                       true,
-	"local":                         true,
-	"ssh":                           true,
-	"docker_proxy":                  true,
-	"external_view":                 true,
-	identity.CollectorIDGitHubKeys:  true,
-	secrets.CollectorIDScanner:      true,
+	"fixture":                      true,
+	"local":                        true,
+	"ssh":                          true,
+	"docker_proxy":                 true,
+	"external_view":                true,
+	identity.CollectorIDGitHubKeys: true,
+	secrets.CollectorIDScanner:     true,
 }
 
 func collectAllFacts(ctx context.Context, reg *core.Registry, cfg *core.Config) ([]core.Fact, error) {

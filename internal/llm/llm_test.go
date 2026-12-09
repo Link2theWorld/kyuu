@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/llm"
-	"kyuu/internal/security"
-	"kyuu/internal/store"
-	"kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/llm"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 func newFastTestVault(t *testing.T, passphrase string) *security.Vault {
@@ -199,15 +199,15 @@ func TestLayer1DataMinimizationExcludesSecretsAndRawLogs(t *testing.T) {
 		},
 		Reachability: core.Reachability{Level: core.ReachLocalOnly},
 		Evidence: map[string]any{
-			"path":             "/data/coolify/applications/acme-saas/compose.yml",
-			"line":             26,
-			"key_name":         "POSTGRES_PASSWORD",
-			"password":         rawSecret,
-			"api_key":          "sk-live-1234567890abcdefghijklmnop",
-			"value_sha256":     "8d2818d172c29415172f8238affc5b7f2f1b32891e7410445fab9464503cf54d",
-			"secret_age_days":  45,
-			"raw_file":         "version: '3'\nservices:\n  db:\n    environment:\n      POSTGRES_PASSWORD: " + rawSecret,
-			"raw_log":          "Dec 08 12:00:00 host-03 auth.log: session opened",
+			"path":            "/data/coolify/applications/acme-saas/compose.yml",
+			"line":            26,
+			"key_name":        "POSTGRES_PASSWORD",
+			"password":        rawSecret,
+			"api_key":         "sk-live-1234567890abcdefghijklmnop",
+			"value_sha256":    "8d2818d172c29415172f8238affc5b7f2f1b32891e7410445fab9464503cf54d",
+			"secret_age_days": 45,
+			"raw_file":        "version: '3'\nservices:\n  db:\n    environment:\n      POSTGRES_PASSWORD: " + rawSecret,
+			"raw_log":         "Dec 08 12:00:00 host-03 auth.log: session opened",
 		},
 	}
 
@@ -855,4 +855,3 @@ func TestRedactFinding_PreRegistersUserBeforeSortedGroupSlice(t *testing.T) {
 		t.Fatalf("expected groups to redact deploy_old -> USER_01 while preserving docker:\n%s", string(wire))
 	}
 }
-

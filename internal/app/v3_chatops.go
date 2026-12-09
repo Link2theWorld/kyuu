@@ -10,14 +10,14 @@ import (
 	"sync"
 	"time"
 
-	"kyuu/internal/chatops"
-	"kyuu/internal/cloudflare"
-	"kyuu/internal/core"
-	"kyuu/internal/exporters"
-	"kyuu/internal/security"
-	"kyuu/internal/store"
-	"kyuu/internal/ticketing"
-	"kyuu/internal/ztv2"
+	"github.com/Link2theWorld/kyuu/internal/chatops"
+	"github.com/Link2theWorld/kyuu/internal/cloudflare"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/exporters"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/ticketing"
+	"github.com/Link2theWorld/kyuu/internal/ztv2"
 )
 
 // ChatOpsOptions configures `kyuu chatops`.

@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/dashboard"
-	"kyuu/internal/security"
-	"kyuu/internal/store"
-	"kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/dashboard"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 var fixedNow = time.Date(2026, 12, 8, 14, 0, 0, 0, time.UTC)
@@ -1102,4 +1102,3 @@ func TestSSRViewsZeroTrustSegmentsDiffPreviewReconChartAndThemeModes(t *testing.
 		t.Errorf("Recon SSR must use strictly neutral colors without intrusion/warning classes")
 	}
 }
-

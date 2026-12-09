@@ -19,9 +19,9 @@ import (
 	"sync"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/llm"
-	"kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/llm"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 const (
@@ -95,16 +95,16 @@ type TelemetrySink interface {
 
 // EngineStats exposes read-only operational counters for cost-control verification.
 type EngineStats struct {
-	Date                      string `json:"date"`
-	DailyTokenCap             int    `json:"daily_token_cap"`
-	DailyTokensUsed           int    `json:"daily_tokens_used"`
-	DailyTokensRemaining      int    `json:"daily_tokens_remaining"`
-	LLMCallsSucceeded         int64  `json:"llm_calls_succeeded"`
-	CacheHits                 int64  `json:"cache_hits"`
-	TemplateHits              int64  `json:"template_hits"`
-	BudgetFallbacks           int64  `json:"budget_fallbacks"`
-	RateLimitFallbacks        int64  `json:"rate_limit_fallbacks"`
-	TelemetryRecordsInMemory  int    `json:"telemetry_records_in_memory"`
+	Date                     string `json:"date"`
+	DailyTokenCap            int    `json:"daily_token_cap"`
+	DailyTokensUsed          int    `json:"daily_tokens_used"`
+	DailyTokensRemaining     int    `json:"daily_tokens_remaining"`
+	LLMCallsSucceeded        int64  `json:"llm_calls_succeeded"`
+	CacheHits                int64  `json:"cache_hits"`
+	TemplateHits             int64  `json:"template_hits"`
+	BudgetFallbacks          int64  `json:"budget_fallbacks"`
+	RateLimitFallbacks       int64  `json:"rate_limit_fallbacks"`
+	TelemetryRecordsInMemory int    `json:"telemetry_records_in_memory"`
 }
 
 // EngineConfig configures the Experimental AI Tarpit Honeypot Engine (PRD Module 5.2 & Section 5.3).

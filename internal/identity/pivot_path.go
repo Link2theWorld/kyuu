@@ -4,25 +4,25 @@ import (
 	"fmt"
 	"strings"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // PivotPathInput holds deterministic facts linking host SSH exposure, an orphan key,
 // user inactivity/login history, and group/sudo privileges into an AttackPath (PRD Module 2).
 type PivotPathInput struct {
-	HostID           string
-	SSHBindAddress   string
-	SSHPort          int
-	SSHReachability  core.ReachabilityLevel
-	KeyComment       string
-	KeyFingerprint   string
-	Username         string
-	UID              int
-	InactiveDays     *int
-	HistoryDays      *int
-	LastLoginAt      string
-	Groups           []string
-	NopasswdSudo     bool
+	HostID          string
+	SSHBindAddress  string
+	SSHPort         int
+	SSHReachability core.ReachabilityLevel
+	KeyComment      string
+	KeyFingerprint  string
+	Username        string
+	UID             int
+	InactiveDays    *int
+	HistoryDays     *int
+	LastLoginAt     string
+	Groups          []string
+	NopasswdSudo    bool
 }
 
 // BuildPivotAttackPath deterministically links "host SSH exposure -> orphan key -> account -> privilege -> blast radius"

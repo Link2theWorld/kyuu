@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 const defaultPagerDutyEndpoint = "https://events.pagerduty.com/v2/enqueue"

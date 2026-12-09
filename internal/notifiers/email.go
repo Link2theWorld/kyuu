@@ -8,7 +8,7 @@ import (
 	"net/smtp"
 	"strings"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 const defaultResendEndpoint = "https://api.resend.com/emails"

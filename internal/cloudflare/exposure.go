@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 // Canonical Cloudflare collector and Fact.Kind identifiers (PRD Module 1 P1 & Section 3.3).
@@ -170,8 +170,8 @@ func (c *ExposureCollector) Collect(ctx context.Context, target core.TargetConfi
 }
 
 type cfEnvelope[T any] struct {
-	Success    bool        `json:"success"`
-	Result     T           `json:"result"`
+	Success    bool         `json:"success"`
+	Result     T            `json:"result"`
 	Errors     []cfAPIError `json:"errors"`
 	ResultInfo *struct {
 		Page       int `json:"page"`

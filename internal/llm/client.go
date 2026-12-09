@@ -11,17 +11,17 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 const (
-	defaultHTTPTimeout    = 30 * time.Second
-	maxLLMResponseBytes   = 1 << 20 // 1 MiB cap per PRD 5.1 lightweight memory guardrail
-	defaultOllamaBaseURL  = "http://127.0.0.1:11434"
-	defaultOpenAIBaseURL  = "https://api.openai.com"
-	defaultOllamaModel    = "llama3.2"
-	defaultOpenAIModel    = "gpt-4o-mini"
+	defaultHTTPTimeout   = 30 * time.Second
+	maxLLMResponseBytes  = 1 << 20 // 1 MiB cap per PRD 5.1 lightweight memory guardrail
+	defaultOllamaBaseURL = "http://127.0.0.1:11434"
+	defaultOpenAIBaseURL = "https://api.openai.com"
+	defaultOllamaModel   = "llama3.2"
+	defaultOpenAIModel   = "gpt-4o-mini"
 )
 
 // CompletionRequest describes a single deterministic temperature=0 structured JSON completion call.

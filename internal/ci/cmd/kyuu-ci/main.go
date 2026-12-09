@@ -7,8 +7,8 @@ import (
 	"os"
 	"strings"
 
-	"kyuu/internal/ci"
-	"kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/ci"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 func main() {
@@ -38,14 +38,14 @@ func run(args []string) int {
 func runGate(args []string) int {
 	fs := flag.NewFlagSet("gate", flag.ContinueOnError)
 	var (
-		repoRoot     string
-		sarifPath    string
-		intelDir     string
-		excludeCSV   string
-		changedCSV   string
-		toolVersion  string
-		failOnRoot   bool
-		noColor      bool
+		repoRoot    string
+		sarifPath   string
+		intelDir    string
+		excludeCSV  string
+		changedCSV  string
+		toolVersion string
+		failOnRoot  bool
+		noColor     bool
 	)
 	fs.StringVar(&repoRoot, "repo", ".", "Repository root directory to evaluate")
 	fs.StringVar(&sarifPath, "sarif", "", "Write SARIF v2.1.0 output to file path")

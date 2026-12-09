@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/llm"
-	"kyuu/internal/security"
-	"kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/llm"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 // RedactionMapSaver persists ONLY encrypted semantic placeholder maps via security.Vault (PRD 6.4).
@@ -23,24 +23,24 @@ type RedactionMapSaver interface {
 
 // rawBlobForbiddenKeys mirrors PRD 6.4 Layer 1 exclusions so raw logs, files, and full configs never leave KYUU via MCP.
 var mcpForbiddenRawBlobKeys = map[string]bool{
-	"raw":            true,
-	"raw_log":        true,
-	"raw_logs":       true,
-	"log_lines":      true,
-	"raw_file":       true,
-	"file_content":   true,
-	"file_body":      true,
-	"config_body":    true,
-	"config_content": true,
-	"full_config":    true,
-	"raw_config":     true,
-	"raw_output":     true,
-	"stdout":         true,
-	"stderr":         true,
-	"snippet":        true,
-	"source_line":    true,
-	"raw_line":       true,
-	"callback_url":   true,
+	"raw":             true,
+	"raw_log":         true,
+	"raw_logs":        true,
+	"log_lines":       true,
+	"raw_file":        true,
+	"file_content":    true,
+	"file_body":       true,
+	"config_body":     true,
+	"config_content":  true,
+	"full_config":     true,
+	"raw_config":      true,
+	"raw_output":      true,
+	"stdout":          true,
+	"stderr":          true,
+	"snippet":         true,
+	"source_line":     true,
+	"raw_line":        true,
+	"callback_url":    true,
 	"credential_used": true,
 }
 

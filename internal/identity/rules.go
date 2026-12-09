@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/remediation"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
 const (
@@ -525,11 +525,11 @@ func evaluateOrphanSSHKeys(eval core.EvalContext, wantPrivileged bool) ([]core.F
 
 			assetID := fmt.Sprintf("%s:user:%s", targetID, username)
 			f := core.Finding{
-				RuleID:       ruleID,
-				Module:       ModuleID,
-				Title:        fmt.Sprintf("Orphan SSH key · %s", username),
-				Severity:     severity,
-				Impact:       impact,
+				RuleID:   ruleID,
+				Module:   ModuleID,
+				Title:    fmt.Sprintf("Orphan SSH key · %s", username),
+				Severity: severity,
+				Impact:   impact,
 				Asset: core.Asset{
 					Type:     "user",
 					ID:       assetID,

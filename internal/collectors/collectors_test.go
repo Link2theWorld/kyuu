@@ -24,9 +24,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"kyuu/internal/collectors"
-	"kyuu/internal/core"
-	"kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 func repoRoot(t *testing.T) string {

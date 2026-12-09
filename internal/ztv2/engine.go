@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/cloud"
-	"kyuu/internal/core"
-	"kyuu/internal/k8s"
-	"kyuu/internal/remediation"
-	"kyuu/internal/zerotrust"
+	"github.com/Link2theWorld/kyuu/internal/cloud"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/k8s"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
+	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
 const (
@@ -142,14 +142,14 @@ func RegisterAll(reg *core.Registry) error {
 
 // EvaluateAllLaws deterministically evaluates all 6 Zero Trust laws (ZT-01..ZT-06) per PRD Module 4:
 //   - ZT-01: Host/repo static secrets + v0.3 cloud IAM key age (>90d) + STS/OIDC short-lived federation
-//            (Partial when only host/repo data is present; Full when cloud IAM data is present).
+//     (Partial when only host/repo data is present; Full when cloud IAM data is present).
 //   - ZT-02: Public management plane across host sockets, Cloudflare DNS/proxy facts, cloud security groups,
-//            and K3s LoadBalancer/NodePort services (suppressing Tailscale, WireGuard, Cloudflare Tunnel).
+//     and K3s LoadBalancer/NodePort services (suppressing Tailscale, WireGuard, Cloudflare Tunnel).
 //   - ZT-03: GitHub/GitLab Org admin 2FA (v0.2 Partial) + cloud console & Workspace/Entra/Okta privileged MFA (v0.3 Full);
-//            not_assessed when no org/cloud/IdP facts exist.
+//     not_assessed when no org/cloud/IdP facts exist.
 //   - ZT-04: Opt-in passive TCP-handshake-only east-west segmentation; not_assessed when disabled/absent.
 //   - ZT-05: Strictly static proxy/K8s-Ingress route auth + JWT/API-key TTL & rate-limit config/code inspection;
-//            not_assessed when no static ZT-05 or K8s Ingress facts exist.
+//     not_assessed when no static ZT-05 or K8s Ingress facts exist.
 //   - ZT-06: Host Docker containers + K3s/Kubernetes runtime least privilege.
 //
 // Backward Compatibility: Given ONLY the v0.1 3-host golden set facts & findings, EvaluateAllLaws yields
@@ -545,12 +545,12 @@ func evaluateCloudflareMgmtExposure(eval core.EvalContext) ([]core.Finding, erro
 			LastSeenAt:  now,
 		}
 		finding.SetEvidence(map[string]any{
-			"zt_law":    string(core.LawZT02),
-			"hostname":  hostname,
-			"type":      recordType,
-			"target":    targetAddr,
-			"proxied":   proxied,
-			"service":   svcLabel,
+			"zt_law":   string(core.LawZT02),
+			"hostname": hostname,
+			"type":     recordType,
+			"target":   targetAddr,
+			"proxied":  proxied,
+			"service":  svcLabel,
 		})
 		finding.EnsureFingerprint(dedup)
 		findings = append(findings, finding)

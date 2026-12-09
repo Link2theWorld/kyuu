@@ -7,8 +7,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"kyuu/internal/core"
-	"kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 type fakeTTYBuffer struct {

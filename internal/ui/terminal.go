@@ -6,7 +6,7 @@ import (
 	"os"
 	"strings"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // ColorMode controls terminal ANSI escape generation (PRD Section 11.10).

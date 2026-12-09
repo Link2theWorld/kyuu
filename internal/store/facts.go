@@ -7,7 +7,7 @@ import (
 	"errors"
 	"time"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 func normalizeFact(f core.Fact) core.Fact {
@@ -184,5 +184,5 @@ func decodeFact(sc rowScanner) (*core.Fact, error) {
 	return &f, nil
 }
 
-func scanFactRow(row *sql.Row) (*core.Fact, error)  { return decodeFact(row) }
+func scanFactRow(row *sql.Row) (*core.Fact, error)    { return decodeFact(row) }
 func scanFactRows(rows *sql.Rows) (*core.Fact, error) { return decodeFact(rows) }

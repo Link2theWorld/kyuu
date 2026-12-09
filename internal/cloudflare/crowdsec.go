@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 // DefaultCrowdSecScenario is the canonical CrowdSec scenario identifier for internal canary triggers.
@@ -50,14 +50,14 @@ func DefaultCrowdSecConfig() CrowdSecConfig {
 
 // CrowdSecSignal represents one passive attacker IP signal submitted to CrowdSec LAPI `/v1/signals`.
 type CrowdSecSignal struct {
-	MachineID    string                `json:"machine_id"`
-	Scenario     string                `json:"scenario"`
-	ScenarioHash string                `json:"scenario_hash"`
-	Message      string                `json:"message"`
-	StartAt      string                `json:"start_at"`
-	StopAt       string                `json:"stop_at"`
-	Source       CrowdSecSignalSource  `json:"source"`
-	Context      []CrowdSecContextKV   `json:"context,omitempty"`
+	MachineID    string               `json:"machine_id"`
+	Scenario     string               `json:"scenario"`
+	ScenarioHash string               `json:"scenario_hash"`
+	Message      string               `json:"message"`
+	StartAt      string               `json:"start_at"`
+	StopAt       string               `json:"stop_at"`
+	Source       CrowdSecSignalSource `json:"source"`
+	Context      []CrowdSecContextKV  `json:"context,omitempty"`
 }
 
 // CrowdSecSignalSource identifies the attacker IP observed using an internal canary.

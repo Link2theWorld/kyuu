@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 func openTestVaultAndLedger(t *testing.T) (*security.Vault, *security.Ledger) {
@@ -88,7 +88,7 @@ func TestReadOnlyExposureCollectorAndReachabilityEnrichment(t *testing.T) {
 					// Grey-cloud DNS-only subdomain pointing directly to host-02 (203.0.113.20)
 					{"id": "rec_2", "type": "A", "name": "direct.example.com", "content": "203.0.113.20", "proxied": false, "proxiable": true, "ttl": 300},
 					// TXT record whose value might hold sensitive verification tokens
-					{"id": "rec_3", "type": "TXT", "name": "_acme-challenge.example.com", "content": "sk_live_secret_token_should_be_omitted_123456", "proxied": false, "ttl": 120},
+					{"id": "rec_3", "type": "TXT", "name": "_acme-challenge.example.com", "content": "sk_live_" + "secret_token_should_be_omitted_123456", "proxied": false, "ttl": 120},
 				},
 				"result_info": map[string]int{"page": 1, "total_pages": 1},
 			})

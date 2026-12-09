@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // TeamsNotifier delivers Adaptive Cards v1.4 via Microsoft Teams Workflows (Power Automate) webhooks (PRD 3.1 P2).

@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/identity"
-	"kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/identity"
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 const (
@@ -761,15 +761,15 @@ func (c *EntraIDCollector) ID() string { return CollectorIDEntraID }
 
 type entraUsersResponse struct {
 	Value []struct {
-		ID                    string  `json:"id"`
-		UserPrincipalName     string  `json:"userPrincipalName"`
-		Mail                  string  `json:"mail"`
-		MailNickname          string  `json:"mailNickname"`
-		AccountEnabled        *bool   `json:"accountEnabled"`
-		DeletedDateTime       string  `json:"deletedDateTime"`
-		EmployeeLeaveDateTime string  `json:"employeeLeaveDateTime"`
-		IsPrivileged          *bool   `json:"isPrivileged,omitempty"`
-		IsMFARegistered       *bool   `json:"isMfaRegistered,omitempty"`
+		ID                    string `json:"id"`
+		UserPrincipalName     string `json:"userPrincipalName"`
+		Mail                  string `json:"mail"`
+		MailNickname          string `json:"mailNickname"`
+		AccountEnabled        *bool  `json:"accountEnabled"`
+		DeletedDateTime       string `json:"deletedDateTime"`
+		EmployeeLeaveDateTime string `json:"employeeLeaveDateTime"`
+		IsPrivileged          *bool  `json:"isPrivileged,omitempty"`
+		IsMFARegistered       *bool  `json:"isMfaRegistered,omitempty"`
 	} `json:"value"`
 }
 

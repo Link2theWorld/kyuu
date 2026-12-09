@@ -13,9 +13,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"kyuu/internal/core"
-	"kyuu/internal/exporters"
-	"kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/exporters"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 func TestCIGateBlocksSecretsKEVDepsAndPrivilegedComposeDockerfileK8s(t *testing.T) {
@@ -251,7 +251,7 @@ func TestDeterministicCycloneDX15SBOMChecksumsAndCosignBuilders(t *testing.T) {
 	if bom1.BOMFormat != "CycloneDX" || bom1.SpecVersion != "1.5" || !strings.HasPrefix(bom1.SerialNumber, "urn:uuid:") {
 		t.Fatalf("unexpected CycloneDX header: %+v", bom1)
 	}
-	if bom1.Metadata.Component.Name != "kyuu" || bom1.Metadata.Component.PURL != "pkg:golang/kyuu@v0.2.0" {
+	if bom1.Metadata.Component.Name != "github.com/Link2theWorld/kyuu" || bom1.Metadata.Component.PURL != "pkg:golang/github.com/Link2theWorld/kyuu@v0.2.0" {
 		t.Fatalf("unexpected root metadata component: %+v", bom1.Metadata.Component)
 	}
 	foundCrypto, foundSQLite := false, false

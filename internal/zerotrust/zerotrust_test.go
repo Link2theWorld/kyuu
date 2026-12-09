@@ -8,13 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"kyuu/internal/collectors"
-	"kyuu/internal/core"
-	"kyuu/internal/identity"
-	"kyuu/internal/remediation"
-	"kyuu/internal/secrets"
-	"kyuu/internal/traps"
-	"kyuu/internal/zerotrust"
+	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/identity"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
+	"github.com/Link2theWorld/kyuu/internal/secrets"
+	"github.com/Link2theWorld/kyuu/internal/traps"
+	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
 type fixtureManifest struct {
@@ -672,4 +672,3 @@ func TestIntegrationWithLiveFixtureCollectorAndTrapRecommender(t *testing.T) {
 		t.Errorf("candidate[2] = %+v", candidates[2])
 	}
 }
-

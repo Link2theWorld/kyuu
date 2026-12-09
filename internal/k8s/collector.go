@@ -19,8 +19,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"kyuu/internal/core"
-	"kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 const (
@@ -361,10 +361,10 @@ type k8sServiceListWire struct {
 			Type        string   `json:"type"`
 			ExternalIPs []string `json:"externalIPs"`
 			Ports       []struct {
-				Name       string `json:"name"`
-				Protocol   string `json:"protocol"`
-				Port       int    `json:"port"`
-				NodePort   int    `json:"nodePort"`
+				Name     string `json:"name"`
+				Protocol string `json:"protocol"`
+				Port     int    `json:"port"`
+				NodePort int    `json:"nodePort"`
 			} `json:"ports"`
 		} `json:"spec"`
 		Status struct {

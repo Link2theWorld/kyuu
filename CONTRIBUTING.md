@@ -54,7 +54,7 @@ import (
 	"os"
 	"strings"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 type HostnameCollector struct{}
@@ -100,7 +100,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 type WebhookNotifier struct {

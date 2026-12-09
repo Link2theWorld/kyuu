@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/core"
-	"kyuu/internal/security"
-	"kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
 )
 
 // CallbackMode enumerates the 3 canary callback endpoint modes from PRD Section 5.2.

@@ -5,7 +5,7 @@ import (
 	"math"
 	"strings"
 
-	"kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // NotAssessedLabel is the strict PRD 11.9 copy for unassessed Zero Trust laws (zero explanatory excuse).

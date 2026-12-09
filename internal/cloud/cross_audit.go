@@ -7,8 +7,8 @@ import (
 	"sort"
 	"strings"
 
-	"kyuu/internal/core"
-	"kyuu/internal/identity"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/identity"
 )
 
 const (
@@ -21,11 +21,11 @@ const (
 	RuleOffboardedUserActiveCred = "identity.offboarded_user_active_credential"
 
 	// Deterministic Remediation Template IDs for Org, IdP, and Cross-Source Correlation findings.
-	TemplateOrgEnforce2FA          = "ORG-01/enforce-org-2fa"
-	TemplateOrgReviewCollaborator  = "ORG-02/review-outside-collaborator"
-	TemplateOrgRestrictDeployKey   = "ORG-03/replace-rw-deploy-key"
-	TemplateIdPEnforceMFA          = "IDP-01/enforce-privileged-mfa"
-	TemplateCrossRevokeOffboarded  = "IDP-02/revoke-offboarded-credentials"
+	TemplateOrgEnforce2FA         = "ORG-01/enforce-org-2fa"
+	TemplateOrgReviewCollaborator = "ORG-02/review-outside-collaborator"
+	TemplateOrgRestrictDeployKey  = "ORG-03/replace-rw-deploy-key"
+	TemplateIdPEnforceMFA         = "IDP-01/enforce-privileged-mfa"
+	TemplateCrossRevokeOffboarded = "IDP-02/revoke-offboarded-credentials"
 )
 
 // CrossAuditRules returns all v0.2/v0.3 GitHub/GitLab Org, Enterprise IdP, and Cross-Source Correlation rules.

@@ -12,15 +12,15 @@ import (
 	"strings"
 	"time"
 
-	"kyuu/internal/ci"
-	"kyuu/internal/core"
-	"kyuu/internal/llm"
-	"kyuu/internal/mcp"
-	"kyuu/internal/nday"
-	"kyuu/internal/store"
-	"kyuu/internal/tarpit"
-	"kyuu/internal/ui"
-	"kyuu/internal/ztv2"
+	"github.com/Link2theWorld/kyuu/internal/ci"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/llm"
+	"github.com/Link2theWorld/kyuu/internal/mcp"
+	"github.com/Link2theWorld/kyuu/internal/nday"
+	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/tarpit"
+	"github.com/Link2theWorld/kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/ztv2"
 )
 
 // CIOptions configures `kyuu ci`.

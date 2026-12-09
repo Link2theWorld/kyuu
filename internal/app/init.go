@@ -15,10 +15,10 @@ import (
 	"strconv"
 	"strings"
 
-	"kyuu/internal/core"
-	"kyuu/internal/identity"
-	"kyuu/internal/security"
-	"kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/identity"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 // InitOptions configures interactive and non-interactive `kyuu init` execution.
@@ -49,14 +49,14 @@ type InitOptions struct {
 
 // InitResult reports paths written during `kyuu init`.
 type InitResult struct {
-	ConfigPath            string
-	VaultPath             string
-	LedgerPath            string
-	TargetInitScriptPath  string
-	CollectorScriptPath   string
-	TargetsConfigured     int
-	NotifiersConfigured   int
-	ExternalViewMode      core.ExternalViewMode
+	ConfigPath           string
+	VaultPath            string
+	LedgerPath           string
+	TargetInitScriptPath string
+	CollectorScriptPath  string
+	TargetsConfigured    int
+	NotifiersConfigured  int
+	ExternalViewMode     core.ExternalViewMode
 }
 
 type fixtureBundleManifest struct {
