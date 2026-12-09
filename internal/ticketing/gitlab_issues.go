@@ -29,7 +29,7 @@ type GitLabIssue struct {
 	Fingerprint string   `json:"fingerprint"`
 }
 
-// GitLabIssuesClient creates and closes sanitized GitLab REST v4 issues with kyuu:* labels (PRD 3.2 P2).
+// GitLabIssuesClient creates and closes sanitized GitLab REST v4 issues with kyuu:* labels.
 type GitLabIssuesClient struct {
 	BaseURL        string
 	ProjectID      string

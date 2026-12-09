@@ -36,7 +36,7 @@ type EastWestTarget struct {
 }
 
 // EastWestProbeConfig configures the ZT-04 TCP-handshake-only east-west segmentation check.
-// Per PRD Module 4 & Section 5.3, Enabled defaults strictly to false and performs zero probes unless opted in.
+// Enabled defaults strictly to false and performs zero probes unless opted in.
 type EastWestProbeConfig struct {
 	Enabled     bool
 	SourceNode  string

@@ -15,7 +15,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
-// WebhookNotifier signs and delivers sanitized JSON payloads with X-Kyuu-Signature (PRD 3.2 P1).
+// WebhookNotifier signs and delivers sanitized JSON payloads with X-Kyuu-Signature.
 type WebhookNotifier struct {
 	PluginID, Endpoint, SecretVaultRef, HMACVaultRef string
 	Vault                                            SecretGetter

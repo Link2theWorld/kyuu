@@ -8,7 +8,7 @@ import (
 )
 
 // PivotPathInput holds deterministic facts linking host SSH exposure, an orphan key,
-// user inactivity/login history, and group/sudo privileges into an AttackPath (PRD Module 2).
+// user inactivity/login history, and group/sudo privileges into an AttackPath.
 type PivotPathInput struct {
 	HostID          string
 	SSHBindAddress  string
@@ -26,7 +26,7 @@ type PivotPathInput struct {
 }
 
 // BuildPivotAttackPath deterministically links "host SSH exposure -> orphan key -> account -> privilege -> blast radius"
-// matching PRD Module 2 and demo/fixtures/manifest.json golden-03-orphan-key-deploy-old.
+// matching and demo/fixtures/manifest.json golden-03-orphan-key-deploy-old.
 func BuildPivotAttackPath(in PivotPathInput) []string {
 	var hops []string
 
@@ -91,7 +91,7 @@ func BuildPivotAttackPath(in PivotPathInput) []string {
 	return hops
 }
 
-// FormatLoginHistoryLabel formats factual login-history data gaps per PRD 11.9
+// FormatLoginHistoryLabel formats factual login-history data gaps
 // (e.g. "Last login: unknown · history 12 d").
 func FormatLoginHistoryLabel(lastLoginAt string, inactiveDays *int, historyDays *int) string {
 	trimmedLogin := strings.TrimSpace(lastLoginAt)

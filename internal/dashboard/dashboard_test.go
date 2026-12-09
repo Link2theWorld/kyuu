@@ -268,7 +268,7 @@ func TestMyntraDesignTokensAndCSSProhibitions(t *testing.T) {
 		t.Fatal("embedded styles.css is empty")
 	}
 
-	// PRD 11.2–11.5 required design tokens
+	// required design tokens
 	requiredTokens := []string{
 		// Light 4-tier surfaces + divider
 		"--surface-page: #F5ECED;",
@@ -356,11 +356,11 @@ func TestMyntraDesignTokensAndCSSProhibitions(t *testing.T) {
 
 	for _, tok := range requiredTokens {
 		if !strings.Contains(css, tok) {
-			t.Errorf("styles.css missing required PRD Section 11 token %q", tok)
+			t.Errorf("styles.css missing required token %q", tok)
 		}
 	}
 
-	// Strictly prohibited CSS constructs per PRD 11.3, 11.4, 11.7, 11.11
+	// Strictly prohibited CSS constructs
 	// Remove Apple system font token "blinkmacsystemfont" before checking for prohibited "blink" animations.
 	lowerCSS := strings.ReplaceAll(strings.ToLower(css), "blinkmacsystemfont", "")
 	prohibitedCSS := []string{
@@ -635,7 +635,7 @@ func TestAPIEndpointsDeepLinkAndCopyRestraint(t *testing.T) {
 		t.Fatalf("NewServer: %v", err)
 	}
 
-	// 1. /api/v1/i18n/en — every string must pass PRD 11.9 ui.ValidateCopy
+	// 1. /api/v1/i18n/en — every string must pass ui.ValidateCopy
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, newLoopbackRequest(http.MethodGet, "/api/v1/i18n/en"))
 	if rec.Code != http.StatusOK {
@@ -650,7 +650,7 @@ func TestAPIEndpointsDeepLinkAndCopyRestraint(t *testing.T) {
 	}
 	for k, v := range bundle.Messages {
 		if err := ui.ValidateCopy(v); err != nil {
-			t.Errorf("i18n key %q=%q violated PRD 11.9 copy rules: %v", k, v, err)
+			t.Errorf("i18n key %q=%q violated copy rules: %v", k, v, err)
 		}
 	}
 
@@ -678,7 +678,7 @@ func TestAPIEndpointsDeepLinkAndCopyRestraint(t *testing.T) {
 			t.Errorf("unassessed law %s must use exact 'Not assessed', got %q", law.ID, law.StatusLabel)
 		}
 		if err := ui.ValidateCopy(law.Summary); err != nil {
-			t.Errorf("law %s summary violated PRD 11.9: %v", law.ID, err)
+			t.Errorf("law %s summary violated copy rules: %v", law.ID, err)
 		}
 	}
 	if len(overview.PushFindings) != 5 || overview.RemainingCount != 2 || overview.RemainingLabel != "+2" {
@@ -697,7 +697,7 @@ func TestAPIEndpointsDeepLinkAndCopyRestraint(t *testing.T) {
 		t.Fatalf("expected orphan SSH finding for severity=HIGH, got %+v", highResp)
 	}
 	if highResp.Findings[0].HistoryLine != "Last login: unknown · history 12 d" {
-		t.Errorf("expected PRD 11.9 history line 'Last login: unknown · history 12 d', got %q", highResp.Findings[0].HistoryLine)
+		t.Errorf("expected history line 'Last login: unknown · history 12 d', got %q", highResp.Findings[0].HistoryLine)
 	}
 
 	for _, idLookup := range []string{crit.ShortID(), crit.Fingerprint} {
@@ -778,7 +778,7 @@ func TestAPIEndpointsDeepLinkAndCopyRestraint(t *testing.T) {
 	}
 }
 
-func TestPRD6_3Rule3FoldedPlainTextAIWithoutCopyButton(t *testing.T) {
+func TestFoldedPlainTextAIWithoutCopyButton(t *testing.T) {
 	st, crit, _ := seedTestStore(t)
 	srv, err := dashboard.NewServer(dashboard.Config{
 		Store: st,
@@ -981,14 +981,14 @@ func TestXSSPromptInjectionRawSecretPreventionAndHTMLStructure(t *testing.T) {
 			}
 		}
 
-		// 2b. PRD 11.2: inset is the lowest surface tier — never nest HTML elements inside inset elements.
+		// 2b. Inset is the lowest surface tier — never nest HTML elements inside inset elements.
 		for _, m := range insetElemRe.FindAllStringSubmatch(body, -1) {
 			if len(m) >= 3 && strings.Contains(m[2], "<") {
 				t.Errorf("GET %s nested HTML element inside lowest-tier inset element: %s", ep, m[0])
 			}
 		}
 
-		// 3. Zero prohibited brand clichés (PRD 11.11).
+		// 3. Zero prohibited brand clichés.
 		lowerBody := strings.ToLower(body)
 		for _, cliche := range []string{"padlock", "skull", "hooded", "matrix-rain", "neon"} {
 			if strings.Contains(lowerBody, cliche) {
@@ -996,7 +996,7 @@ func TestXSSPromptInjectionRawSecretPreventionAndHTMLStructure(t *testing.T) {
 			}
 		}
 
-		// 4. Visible text (stripping <!DOCTYPE html> and HTML tags) passes PRD 11.9 ui.ValidateCopy!
+		// 4. Visible text (stripping <!DOCTYPE html> and HTML tags) passes ui.ValidateCopy!
 		withoutDoctype := strings.Replace(body, "<!DOCTYPE html>", "", 1)
 		visibleText := tagStripper.ReplaceAllString(withoutDoctype, " ")
 		visibleText = strings.ReplaceAll(visibleText, "&#34;", `"`)
@@ -1005,7 +1005,7 @@ func TestXSSPromptInjectionRawSecretPreventionAndHTMLStructure(t *testing.T) {
 		visibleText = strings.ReplaceAll(visibleText, "&gt;", ">")
 		visibleText = strings.ReplaceAll(visibleText, "&amp;", "&")
 		if err := ui.ValidateCopy(visibleText); err != nil {
-			t.Errorf("GET %s visible copy violated PRD 11.9: %v", ep, err)
+			t.Errorf("GET %s visible copy violated copy rules: %v", ep, err)
 		}
 	}
 

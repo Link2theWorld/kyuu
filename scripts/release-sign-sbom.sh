@@ -1,5 +1,5 @@
 #!/bin/sh
-# KYUU Release SBOM, Checksums & Sigstore Cosign Signing Script (PRD 5.2 v0.2)
+# KYUU Release SBOM, Checksums & Sigstore Cosign Signing Script
 # License: GNU AGPL-3.0
 #
 # Generates a deterministic CycloneDX 1.5 JSON SBOM from go.mod, writes SHA256SUMS,

@@ -39,11 +39,11 @@ func TestDefaultEnglishCatalogAndCopyRules(t *testing.T) {
 		t.Errorf("unexpected audit header: %q", got)
 	}
 
-	// Every raw message template in the English catalog must obey PRD 11.9 copy rules.
+	// Every raw message template in the English catalog must obey copy rules.
 	for _, key := range cat.Keys() {
 		raw := cat.T(key)
 		if err := ui.ValidateCopy(raw); err != nil {
-			t.Errorf("catalog key %q (%q) violates PRD 11.9: %v", key, raw, err)
+			t.Errorf("catalog key %q (%q) violates copy rules: %v", key, raw, err)
 		}
 	}
 }

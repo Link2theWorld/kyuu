@@ -8,7 +8,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
-// Template IDs for KYUU v0.1 deterministic remediation library (PRD 6.3, 9.4, 11.8).
+// Template IDs for KYUU v0.1 deterministic remediation library.
 const (
 	TemplateZT02RedisBindLocalhost      = "ZT-02/redis-bind-localhost"
 	TemplateZT02DatabaseBindLocalhost   = "ZT-02/database-bind-localhost"
@@ -62,7 +62,7 @@ func paramOrDefault(params map[string]string, key, fallback string) string {
 // BuiltinTemplates returns all built-in deterministic RemediationTemplate plugins.
 func BuiltinTemplates() []core.RemediationTemplate {
 	return []core.RemediationTemplate{
-		// PRD 11.8 lines 581-583 exact Redis bind-localhost remediation.
+		// lines 581-583 exact Redis bind-localhost remediation.
 		dynamicTemplate{
 			id: TemplateZT02RedisBindLocalhost,
 			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
@@ -639,7 +639,7 @@ func sliceFromEvidence(ev map[string]any, key string) []string {
 }
 
 // FormatExplanation produces factual, restrained deterministic explanation prose for --no-llm mode
-// adhering strictly to PRD 1.4 Red Line 2 and PRD 11.9 copywriting rules (zero "!", zero "100%"/"guaranteed").
+// adhering strictly to deterministic-first and copy rules (zero "!", zero "100%"/"guaranteed").
 func FormatExplanation(f core.Finding) string {
 	var parts []string
 

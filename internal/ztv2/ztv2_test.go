@@ -117,7 +117,7 @@ func TestBackwardCompatibilityV01GoldenSetExact55And3Of6(t *testing.T) {
 				t.Errorf("%s score = %v, want nil", law.ID, *law.Score)
 			}
 			if law.Summary != "Not assessed" {
-				t.Errorf("PRD 11.9 violation on %s: summary = %q, want exact \"Not assessed\"", law.ID, law.Summary)
+				t.Errorf("violation on %s: summary = %q, want exact \"Not assessed\"", law.ID, law.Summary)
 			}
 		} else if law.ResolvedScore() != want.score {
 			t.Errorf("%s resolved score = %d, want %d", law.ID, law.ResolvedScore(), want.score)
@@ -201,7 +201,7 @@ func TestZT04EastWestDisabledByDefaultAndZeroByteTCPHandshake(t *testing.T) {
 		t.Fatalf("expected 1 TCP handshake to open port, got %d", totalConnections.Load())
 	}
 	if totalBytesReceived.Load() != 0 {
-		t.Fatalf("PRD 5.3 violation: EastWestProbeCollector sent %d payload bytes, want strictly 0", totalBytesReceived.Load())
+		t.Fatalf("violation: EastWestProbeCollector sent %d payload bytes, want strictly 0", totalBytesReceived.Load())
 	}
 	if len(facts) != 2 {
 		t.Fatalf("expected 2 zt04.eastwest_probe facts, got %d", len(facts))
@@ -232,7 +232,7 @@ func TestZT05StrictlyStaticZeroNetImportsAndConfigCodeParsers(t *testing.T) {
 	for _, imp := range parsedFile.Imports {
 		pkgPath := strings.Trim(imp.Path.Value, `"`)
 		if pkgPath == "net" || strings.HasPrefix(pkgPath, "net/") {
-			t.Fatalf("PRD Module 4 ZT-05 violation: static_auth.go imports network package %q", pkgPath)
+			t.Fatalf("ZT-05 violation: static_auth.go imports network package %q", pkgPath)
 		}
 	}
 

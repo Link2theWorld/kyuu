@@ -8,7 +8,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
-// DiscordNotifier delivers KYUU alerts via Discord Webhook Embeds with PRD 11.10 sidebar colors.
+// DiscordNotifier delivers KYUU alerts via Discord Webhook Embeds with sidebar colors.
 type DiscordNotifier struct {
 	PluginID       string
 	Endpoint       string

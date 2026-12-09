@@ -28,7 +28,7 @@ type DeceptionResponse struct {
 	TemplateID  string            `json:"template_id"`
 }
 
-// TemplateCatalog generates deterministic static and seeded procedural lures at $0 LLM token cost (PRD Module 5.2).
+// TemplateCatalog generates deterministic static and seeded procedural lures at $0 LLM token cost.
 type TemplateCatalog struct {
 	seed string
 }

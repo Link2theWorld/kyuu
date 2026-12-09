@@ -21,7 +21,7 @@ const (
 	// ModuleID is the canonical Module 4 Zero Trust identifier.
 	ModuleID = zerotrust.ModuleID
 
-	// NotAssessedLabel is the strict PRD 11.9 copy for unassessed laws (zero explanatory excuse).
+	// NotAssessedLabel is the strict copy for unassessed laws (zero explanatory excuse).
 	NotAssessedLabel = zerotrust.NotAssessedLabel
 
 	// RuleZT02CloudflareMgmtOrigin flags Cloudflare DNS records exposing management/DB origins without Tunnel/Access isolation.
@@ -140,7 +140,7 @@ func RegisterAll(reg *core.Registry) error {
 	return nil
 }
 
-// EvaluateAllLaws deterministically evaluates all 6 Zero Trust laws (ZT-01..ZT-06) per PRD Module 4:
+// EvaluateAllLaws deterministically evaluates all 6 Zero Trust laws (ZT-01..ZT-06):
 //   - ZT-01: Host/repo static secrets + v0.3 cloud IAM key age (>90d) + STS/OIDC short-lived federation
 //     (Partial when only host/repo data is present; Full when cloud IAM data is present).
 //   - ZT-02: Public management plane across host sockets, Cloudflare DNS/proxy facts, cloud security groups,
@@ -322,7 +322,7 @@ func assessLawZT01(eval core.EvalContext, zt01Findings []core.Finding) core.Zero
 				Summary: "No static secrets detected; cloud IAM keys <= 90 d with STS/OIDC enabled",
 			}
 		}
-		// Only host/repo data present (partial scope per PRD Module 4).
+		// Only host/repo data present (partial scope).
 		return core.ZeroTrustLawAssessment{
 			ID:      core.LawZT01,
 			Name:    name,

@@ -109,7 +109,7 @@ func assertZeroRawSecretsOrBadCopy(t *testing.T, payload string) {
 	assertZeroRawSecrets(t, payload)
 	lower := strings.ToLower(payload)
 	if strings.Contains(payload, "!") || strings.Contains(lower, "100%") || strings.Contains(lower, "guaranteed") {
-		t.Fatalf("PRD 11.9 copy violation in payload:\n%s", payload)
+		t.Fatalf("copy violation in payload:\n%s", payload)
 	}
 }
 

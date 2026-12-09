@@ -740,7 +740,7 @@ func identifyManagementPanelSocket(s socketCandidate) (displayName, slug string,
 	svc := strings.ToLower(strings.TrimSpace(s.service))
 	pkg := strings.ToLower(strings.TrimSpace(s.pkg))
 
-	// Exclude reverse-proxy ingress daemons (e.g. Coolify's Traefik "coolify-proxy" on 80/443 per PRD 3.3);
+	// Exclude reverse-proxy ingress daemons (e.g. Coolify's Traefik "coolify-proxy" on 80/443);
 	// public proxy routes forwarding to an actual panel are evaluated separately via host.proxy_route facts.
 	switch proc {
 	case "traefik", "caddy", "nginx", "haproxy", "envoy":

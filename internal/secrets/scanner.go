@@ -41,7 +41,7 @@ const (
 	KindStaticSecret          = "static_secret"
 )
 
-// SecretHit holds strictly non-sensitive metadata for a detected static secret (PRD Red Line 4).
+// SecretHit holds strictly non-sensitive metadata for a detected static secret.
 // Raw secret values are hashed in-flight and never stored on this struct.
 type SecretHit struct {
 	Location             string          `json:"location"`
@@ -110,17 +110,17 @@ func HashSecretValue(raw string) string {
 }
 
 // ClassifyPathScope determines whether a file belongs to AssetScopeRepo (SARIF-exportable)
-// or AssetScopeHost (runtime host configuration, excluded from SARIF per PRD 3.2).
+// or AssetScopeHost (runtime host configuration, excluded from SARIF).
 func ClassifyPathScope(virtualPath string, repoPaths []string) core.AssetScope {
 	clean := filepath.ToSlash(strings.TrimSpace(virtualPath))
 	base := strings.ToLower(filepath.Base(clean))
 
-	// Runtime .env files hold host/deployment secrets and must never export to SARIF (PRD 3.2 & golden-08).
+	// Runtime .env files hold host/deployment secrets and must never export to SARIF (golden-08).
 	if isDotEnvFilename(base) {
 		return core.AssetScopeHost
 	}
 
-	// Compose, Dockerfile, and CI pipeline files are repository artifacts (PRD 3.2 & golden-04).
+	// Compose, Dockerfile, and CI pipeline files are repository artifacts (golden-04).
 	if IsComposeFilename(base) || strings.HasPrefix(base, "dockerfile") ||
 		strings.Contains(clean, "/.github/workflows/") || strings.HasSuffix(clean, ".gitlab-ci.yml") {
 		return core.AssetScopeRepo

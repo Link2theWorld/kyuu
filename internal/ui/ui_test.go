@@ -22,7 +22,7 @@ func TestMyntraPaletteTokensAndErrorExclusivity(t *testing.T) {
 	light := ui.LightPalette()
 	dark := ui.DarkPalette()
 
-	// PRD 11.3 Accent tokens
+	// Accent tokens
 	if light.Accent != "#B83A73" {
 		t.Fatalf("light accent: got %q, want #B83A73", light.Accent)
 	}
@@ -30,7 +30,7 @@ func TestMyntraPaletteTokensAndErrorExclusivity(t *testing.T) {
 		t.Fatalf("dark accent: got %q, want #C84780", dark.Accent)
 	}
 
-	// PRD 11.2 Surface hierarchy
+	// Surface hierarchy
 	if light.Surfaces.Page != "#F5ECED" || light.Surfaces.Card != "#FFF8F8" || light.Surfaces.Block != "#F5ECED" || light.Surfaces.Inset != "#EAE0E1" || light.Surfaces.Overlay != "#FFF8F8" {
 		t.Fatalf("unexpected light surfaces: %+v", light.Surfaces)
 	}
@@ -38,7 +38,7 @@ func TestMyntraPaletteTokensAndErrorExclusivity(t *testing.T) {
 		t.Fatalf("unexpected dark surfaces: %+v", dark.Surfaces)
 	}
 
-	// PRD 11.3 Text tokens
+	// Text tokens
 	if light.Text.OnSurface != "#24191C" || light.Text.OnSurfaceVariant != "#564148" {
 		t.Fatalf("unexpected light text tokens: %+v", light.Text)
 	}
@@ -46,7 +46,7 @@ func TestMyntraPaletteTokensAndErrorExclusivity(t *testing.T) {
 		t.Fatalf("unexpected dark text tokens: %+v", dark.Text)
 	}
 
-	// PRD 11.3 Status tokens
+	// Status tokens
 	if light.Status.Success != "#006E1C" || light.Status.Warning != "#8B5000" || light.Status.Error != "#BA1A1A" ||
 		light.Status.ErrorContainer != "#FFDAD6" || light.Status.OnErrorContainer != "#93000A" {
 		t.Fatalf("unexpected light status tokens: %+v", light.Status)
@@ -56,7 +56,7 @@ func TestMyntraPaletteTokensAndErrorExclusivity(t *testing.T) {
 		t.Fatalf("unexpected dark status tokens: %+v", dark.Status)
 	}
 
-	// PRD 11.3: Optional accents allowed vs prohibited (red, pink, orange prohibited).
+	// Optional accents allowed vs prohibited (red, pink, orange prohibited).
 	for _, bad := range []ui.AccentName{"red", "pink", "orange"} {
 		if ui.IsAllowedAccent(string(bad)) {
 			t.Errorf("accent %q must be disallowed", bad)
@@ -76,7 +76,7 @@ func TestMyntraPaletteTokensAndErrorExclusivity(t *testing.T) {
 		}
 	}
 
-	// PRD 11.3: error (#BA1A1A) strictly reserved ONLY for INTRUSION.
+	// Error (#BA1A1A) strictly reserved ONLY for INTRUSION.
 	allLevels := []core.RiskLevel{
 		core.RiskIntrusion, core.RiskCritical, core.RiskHigh,
 		core.RiskMedium, core.RiskLow, core.RiskRecon, core.RiskPass, core.RiskNA,
@@ -152,7 +152,7 @@ func TestTerminalColorModeDetection(t *testing.T) {
 	}
 }
 
-func TestCopyValidatorAndSanitizerPRD11_9(t *testing.T) {
+func TestCopyValidatorAndSanitizer(t *testing.T) {
 	badInputs := []string{
 		"CRITICAL!!! Your database is EXPOSED!",
 		"Hacker caught! 100% confirmed attack!",
@@ -250,7 +250,7 @@ func TestAllFiveComponentsPlainAndANSI(t *testing.T) {
 		}
 	}
 	if err := ui.ValidateCopy(cardFolded); err != nil {
-		t.Errorf("folded FindingCard violated PRD 11.9 copy rules: %v", err)
+		t.Errorf("folded FindingCard violated copy rules: %v", err)
 	}
 
 	cardExpanded := plainRenderer.WithExpandAI(true).RenderFindingCard(redisFinding)
@@ -331,7 +331,7 @@ func TestAllFiveComponentsPlainAndANSI(t *testing.T) {
 		}
 	}
 	if err := ui.ValidateCopy(summaryPlain); err != nil {
-		t.Errorf("AuditSummary violated PRD 11.9 copy rules: %v", err)
+		t.Errorf("AuditSummary violated copy rules: %v", err)
 	}
 
 	// 3. Intrusion Alert (Plain, 16-color, TrueColor)
@@ -351,7 +351,7 @@ func TestAllFiveComponentsPlainAndANSI(t *testing.T) {
 		}
 	}
 	if err := ui.ValidateCopy(alertPlain); err != nil {
-		t.Errorf("IntrusionAlert violated PRD 11.9 copy rules (must have zero '!'): %v\n%s", err, alertPlain)
+		t.Errorf("IntrusionAlert violated copy rules (must have zero '!'): %v\n%s", err, alertPlain)
 	}
 
 	// Verify 16-color vs TrueColor ANSI codes & strict absence of blink (\x1b[5m) and error color leak

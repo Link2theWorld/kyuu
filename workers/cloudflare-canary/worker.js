@@ -2,7 +2,7 @@
  * KYUU v0.1 — Passive Canary Callback Cloudflare Worker
  * License: GNU AGPL-3.0
  *
- * Security & Privacy Boundaries (PRD Sections 5.2, 5.3, 6.3):
+ * Security & Privacy Boundaries:
  *   1. Passive trap receiver only: records incoming decoy requests and forwards
  *      signed telemetry to `kyuu serve`. Performs ZERO active probing, scanning,
  *      or hack-back against the caller.

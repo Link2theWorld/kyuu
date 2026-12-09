@@ -12,7 +12,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
-// WriteFindingsJSONL writes sanitized core.Finding records as newline-delimited JSON (JSONL) to w (PRD 3.2).
+// WriteFindingsJSONL writes sanitized core.Finding records as newline-delimited JSON (JSONL) to w.
 // Every record is guaranteed to have a deterministic Fingerprint/ID and secret-free Evidence.
 func WriteFindingsJSONL(w io.Writer, findings []core.Finding) error {
 	if w == nil {

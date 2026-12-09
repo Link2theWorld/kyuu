@@ -13,7 +13,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
-// LoginHistorySummary summarizes accumulated user login observations across KYUU runs (PRD Module 2 & 11.9).
+// LoginHistorySummary summarizes accumulated user login observations across KYUU runs.
 type LoginHistorySummary struct {
 	TargetID        string     `json:"target_id"`
 	Username        string     `json:"username"`
@@ -25,7 +25,7 @@ type LoginHistorySummary struct {
 	InactiveDays    *int       `json:"inactive_days,omitempty"`
 }
 
-// HistoryLabel returns the concise PRD 11.9 data-gap notation (e.g. "history 12 d").
+// HistoryLabel returns the concise data-gap notation (e.g. "history 12 d").
 func (l LoginHistorySummary) HistoryLabel() string {
 	return fmt.Sprintf("history %d d", l.HistoryDays)
 }
@@ -384,7 +384,7 @@ type TrapEventFilter struct {
 }
 
 // RecordTrapEvent sanitizes untrusted attacker strings (User-Agent, request summary, route path)
-// per PRD Red Line 5 & Section 6.3 and persists the canary trigger event.
+// and persists the canary trigger event.
 func (s *Store) RecordTrapEvent(ctx context.Context, ev core.TrapTriggerEvent) error {
 	if strings.TrimSpace(ev.ID) == "" {
 		ev.ID = core.ComputeFingerprint(ev.TokenID, ev.SourceIP, ev.TriggeredAt.UTC().Format(time.RFC3339Nano))[:16]
@@ -518,7 +518,7 @@ func redactionMapAAD(sessionID string) []byte {
 }
 
 // SaveRedactionMap encrypts an LLM semantic placeholder mapping (e.g. IP_PUB_01 -> real IP)
-// using the unlocked Vault's AES-256-GCM key before persisting to SQLite (PRD Section 6.4).
+// using the unlocked Vault's AES-256-GCM key before persisting to SQLite.
 func (s *Store) SaveRedactionMap(ctx context.Context, sessionID string, mapping map[string]string, vault *security.Vault, ttl time.Duration) error {
 	if vault == nil {
 		return errors.New("store: vault is required to encrypt redaction map")
@@ -637,7 +637,7 @@ func (s *Store) loadEncryptedRedactionBlob(ctx context.Context, sessionID string
 	return blob, nil
 }
 
-// TokenUsageSummary aggregates daily and monthly LLM token consumption for cost guardrails (PRD 5.1).
+// TokenUsageSummary aggregates daily and monthly LLM token consumption for cost guardrails.
 type TokenUsageSummary struct {
 	Date                    string `json:"date"`
 	Month                   string `json:"month"`

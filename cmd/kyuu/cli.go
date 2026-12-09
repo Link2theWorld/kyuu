@@ -752,7 +752,7 @@ func runTarpitCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdo
 }
 
 // printOperationalError formats operational errors using warning color (never red error, which is
-// strictly reserved for INTRUSION per PRD 11.3) and sanitizes copy per PRD 11.9.
+// strictly reserved for INTRUSION) and sanitizes copy.
 func printOperationalError(g app.GlobalOptions, stderr io.Writer, err error) {
 	mode := ui.ColorModeAuto
 	if g.NoColor {

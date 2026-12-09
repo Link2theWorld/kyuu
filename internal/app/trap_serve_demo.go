@@ -864,7 +864,7 @@ func buildServeHTTPHandler(receiver http.Handler, dashSrv *dashboard.Server, mou
 
 var fakeEnvKeyPattern = regexp.MustCompile(`INTERNAL_VAULT_API_KEY=(\S+)`)
 
-// RunDemo launches the out-of-the-box 3-host PRD 4.1 target lab walkthrough using golden fixtures
+// RunDemo launches the out-of-the-box 3-host target lab walkthrough using golden fixtures
 // (or prints/launches demo/docker-compose.yml when --docker is selected).
 func RunDemo(ctx context.Context, g GlobalOptions, opts DemoOptions) (*DemoResult, error) {
 	if opts.Team {

@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	// DefaultDailyTokenCap is the hard daily LLM token ceiling for optional dynamic lure synthesis (PRD Module 5.2).
+	// DefaultDailyTokenCap is the hard daily LLM token ceiling for optional dynamic lure synthesis.
 	DefaultDailyTokenCap = 20_000
 
 	// DefaultPerIPDailyTokenCap caps daily LLM tokens attributable to any single probing source IP.
@@ -65,7 +65,7 @@ const (
 	LureSourceTemplateErrorFallback     LureSource = "template_error_fallback"
 )
 
-// TelemetryRecord captures passive, sanitized, secret-hashed probe metadata with a 90-day default retention window (PRD 5.3).
+// TelemetryRecord captures passive, sanitized, secret-hashed probe metadata with a 90-day default retention window.
 type TelemetryRecord struct {
 	ID              string            `json:"id"`
 	RecordedAt      time.Time         `json:"recorded_at"`
@@ -107,7 +107,7 @@ type EngineStats struct {
 	TelemetryRecordsInMemory int    `json:"telemetry_records_in_memory"`
 }
 
-// EngineConfig configures the Experimental AI Tarpit Honeypot Engine (PRD Module 5.2 & Section 5.3).
+// EngineConfig configures the Experimental AI Tarpit Honeypot Engine.
 type EngineConfig struct {
 	// Isolation governs mandatory preflight container/non-root/network isolation checks.
 	Isolation IsolationOptions
@@ -141,7 +141,7 @@ type EngineConfig struct {
 	MinJitterDelay time.Duration
 	MaxJitterDelay time.Duration
 
-	// RetentionDays sets attacker IP/payload retention (defaults to core.DefaultRetentionDays = 90 per PRD 5.3).
+	// RetentionDays sets attacker IP/payload retention (defaults to core.DefaultRetentionDays = 90).
 	RetentionDays int
 
 	// MaxCapturedBodyBytes caps inbound request body inspection (defaults to 4096 bytes).
@@ -179,7 +179,7 @@ type ipBudgetState struct {
 
 // Engine serves passive, cost-controlled HTTP deception lures with mandatory isolation preflight,
 // experimental AI-agent cadence classification, bounded LRU caching, hard daily + per-IP LLM token caps,
-// instant static-template fallback, and 90-day secret-hashed telemetry (PRD Module 5.2 & Section 5.3).
+// instant static-template fallback, and 90-day secret-hashed telemetry.
 type Engine struct {
 	cfg       EngineConfig
 	isolation IsolationReport
@@ -614,7 +614,7 @@ func (e *Engine) buildSanitizedTelemetryRecord(
 
 func (e *Engine) storeTelemetry(ctx context.Context, rec TelemetryRecord) {
 	e.telemetryMu.Lock()
-	// Prune any expired in-memory telemetry rows on write (enforcing 90-day retention per PRD 5.3).
+	// Prune any expired in-memory telemetry rows on write (enforcing 90-day retention).
 	e.telemetry = pruneExpiredSlice(e.telemetry, rec.RecordedAt)
 	e.telemetry = append(e.telemetry, rec)
 	if len(e.telemetry) > e.cfg.MaxMemoryTelemetry {
@@ -627,7 +627,7 @@ func (e *Engine) storeTelemetry(ctx context.Context, rec TelemetryRecord) {
 	}
 }
 
-// PruneExpiredTelemetry deletes telemetry records older than RetentionDays (default 90 days per PRD 5.3)
+// PruneExpiredTelemetry deletes telemetry records older than RetentionDays (default 90 days)
 // from both memory and any attached TelemetrySink.
 func (e *Engine) PruneExpiredTelemetry(ctx context.Context, asOf time.Time) (int64, error) {
 	if asOf.IsZero() {

@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Collector reads structured facts from a target source without holding write credentials (PRD 9.4).
+// Collector reads structured facts from a target source without holding write credentials.
 type Collector interface {
 	ID() string
 	Collect(ctx context.Context, target TargetConfig) ([]Fact, error)
@@ -95,7 +95,7 @@ func (e EvalContext) TargetFacts(targetID, kind string) []Fact {
 	return res
 }
 
-// Rule deterministically evaluates facts into Findings (PRD 9.4).
+// Rule deterministically evaluates facts into Findings.
 type Rule interface {
 	ID() string
 	Module() string
@@ -133,7 +133,7 @@ type NotificationEvent struct {
 	Recon         *ReconDigest     `json:"recon,omitempty"`
 }
 
-// Notifier delivers findings or alerts to external notification/ticketing systems (PRD 9.4).
+// Notifier delivers findings or alerts to external notification/ticketing systems.
 type Notifier interface {
 	ID() string
 	Notify(ctx context.Context, event NotificationEvent) error
@@ -150,7 +150,7 @@ func (n NotifierFunc) Notify(ctx context.Context, event NotificationEvent) error
 	return n.Fn(ctx, event)
 }
 
-// RemediationTemplate deterministically renders remediation commands/scripts from finding facts (PRD 6.3 & 9.4).
+// RemediationTemplate deterministically renders remediation commands/scripts from finding facts.
 type RemediationTemplate interface {
 	ID() string
 	Render(finding Finding, params map[string]string) (RemediationPlan, error)
@@ -186,7 +186,7 @@ func (t StaticRemediationTemplate) Render(_ Finding, params map[string]string) (
 	}, nil
 }
 
-// TrapPlugin issues decoy artifacts and parses incoming canary trigger callbacks (PRD 9.4).
+// TrapPlugin issues decoy artifacts and parses incoming canary trigger callbacks.
 type TrapPlugin interface {
 	ID() string
 	Tier() TrapTier

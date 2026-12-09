@@ -8,7 +8,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
-// ThemeMode selects between Myntra light and dark surface hierarchies (PRD 11.2 & 11.3).
+// ThemeMode selects between Myntra light and dark surface hierarchies.
 type ThemeMode string
 
 const (
@@ -16,7 +16,7 @@ const (
 	ThemeDark  ThemeMode = "dark"
 )
 
-// AccentStyle models Myntra accent presentation styles (PRD 11.3).
+// AccentStyle models Myntra accent presentation styles.
 type AccentStyle string
 
 const (
@@ -26,7 +26,7 @@ const (
 	AccentStyleMonochrome AccentStyle = "monochrome"
 )
 
-// AccentName enumerates permitted accent choices per PRD 11.3.
+// AccentName enumerates permitted accent choices.
 // Note: red, pink, and orange are explicitly prohibited so status colors stay unambiguous.
 type AccentName string
 
@@ -39,7 +39,7 @@ const (
 	AccentMonochrome AccentName = "monochrome"
 )
 
-// IsAllowedAccent validates accent names, rejecting red, pink, and orange per PRD 11.3.
+// IsAllowedAccent validates accent names, rejecting red, pink, and orange.
 func IsAllowedAccent(name string) bool {
 	switch AccentName(strings.ToLower(strings.TrimSpace(name))) {
 	case "", AccentRose, AccentBlue, AccentPurple, AccentGreen, AccentYellow, AccentMonochrome:
@@ -49,10 +49,10 @@ func IsAllowedAccent(name string) bool {
 	}
 }
 
-// DividerOpacity is the fixed 14% alpha over onSurface for dividers (PRD 11.2).
+// DividerOpacity is the fixed 14% alpha over onSurface for dividers.
 const DividerOpacity = 0.14
 
-// TypographyScale holds Apple iOS Dynamic Type default point sizes matching Myntra AppTextStyle (PRD 11.4).
+// TypographyScale holds Apple iOS Dynamic Type default point sizes matching Myntra AppTextStyle.
 var TypographyScale = struct {
 	LargeTitle  int
 	Title1      int
@@ -79,7 +79,7 @@ var TypographyScale = struct {
 	Caption2:    11,
 }
 
-// SuperellipseRadii holds Myntra continuous-curvature corner radius tokens (PRD 11.5).
+// SuperellipseRadii holds Myntra continuous-curvature corner radius tokens.
 var SuperellipseRadii = struct {
 	XS        int
 	SM        int
@@ -100,7 +100,7 @@ var SuperellipseRadii = struct {
 	Alert:     34,
 }
 
-// SurfaceTokens defines the 4-tier Myntra surface hierarchy plus floating overlay surface (PRD 11.2).
+// SurfaceTokens defines the 4-tier Myntra surface hierarchy plus floating overlay surface.
 type SurfaceTokens struct {
 	Page    string
 	Card    string
@@ -109,13 +109,13 @@ type SurfaceTokens struct {
 	Overlay string
 }
 
-// TextTokens defines primary and secondary text colors (PRD 11.3).
+// TextTokens defines primary and secondary text colors.
 type TextTokens struct {
 	OnSurface        string
 	OnSurfaceVariant string
 }
 
-// StatusTokens defines fixed semantic status colors that never vary with accent (PRD 11.3).
+// StatusTokens defines fixed semantic status colors that never vary with accent.
 // Error (#BA1A1A / #FFB4AB) is strictly reserved ONLY for INTRUSION.
 type StatusTokens struct {
 	Success            string
@@ -137,7 +137,7 @@ type Palette struct {
 	Status     StatusTokens
 }
 
-// LightPalette returns the canonical PRD 11.2–11.3 light theme palette with Myntra rose accent #B83A73.
+// LightPalette returns the canonical light theme palette with Myntra rose accent #B83A73.
 func LightPalette() Palette {
 	return Palette{
 		Mode:       ThemeLight,
@@ -166,7 +166,7 @@ func LightPalette() Palette {
 	}
 }
 
-// DarkPalette returns the canonical PRD 11.2–11.3 dark theme palette with Myntra rose accent #C84780.
+// DarkPalette returns the canonical dark theme palette with Myntra rose accent #C84780.
 func DarkPalette() Palette {
 	return Palette{
 		Mode:       ThemeDark,
@@ -206,7 +206,7 @@ func PaletteForMode(mode ThemeMode) Palette {
 // WithAccent returns a copy of Palette with an allowed optional accent without altering status tokens.
 func (p Palette) WithAccent(name AccentName) (Palette, error) {
 	if !IsAllowedAccent(string(name)) {
-		return p, fmt.Errorf("ui: accent %q is prohibited by PRD 11.3 (red, pink, orange disallowed)", name)
+		return p, fmt.Errorf("ui: accent %q is prohibited (red, pink, orange disallowed)", name)
 	}
 	out := p
 	if name == "" {
@@ -251,7 +251,7 @@ func (p Palette) WithAccent(name AccentName) (Palette, error) {
 	return out, nil
 }
 
-// ColorRole identifies semantic color roles used to style risk levels and UI elements (PRD 11.3).
+// ColorRole identifies semantic color roles used to style risk levels and UI elements.
 type ColorRole string
 
 const (
@@ -263,7 +263,7 @@ const (
 	RoleInset            ColorRole = "inset"
 )
 
-// RiskPresentation describes the semantic visual mapping for a core.RiskLevel (PRD 11.3 & 11.6).
+// RiskPresentation describes the semantic visual mapping for a core.RiskLevel.
 type RiskPresentation struct {
 	Level          core.RiskLevel
 	Label          string
@@ -276,7 +276,7 @@ type RiskPresentation struct {
 	OnContainerHex string
 }
 
-// RiskPresentationFor maps a RiskLevel to its exact PRD 11.3 color role, hex values, and glyph.
+// RiskPresentationFor maps a RiskLevel to its exact color role, hex values, and glyph.
 // Error color (#BA1A1A / #FFB4AB) is mapped strictly and exclusively to RiskIntrusion.
 func (p Palette) RiskPresentationFor(level core.RiskLevel) RiskPresentation {
 	spec := RiskPresentation{
@@ -315,7 +315,7 @@ func (p Palette) RiskPresentationFor(level core.RiskLevel) RiskPresentation {
 }
 
 // OperationalErrorColor returns the color role and hex for operational/collection errors,
-// which MUST use warning rather than error per PRD 11.3 ("采集失败等操作错误用 warning").
+// which MUST use warning rather than error ("采集失败等操作错误用 warning").
 func (p Palette) OperationalErrorColor() (ColorRole, string) {
 	return RoleWarning, p.Status.Warning
 }

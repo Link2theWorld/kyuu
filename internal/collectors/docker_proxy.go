@@ -15,13 +15,13 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
-// ErrDirectDockerSocketForbidden is returned when a target tries to use unix:///var/run/docker.sock directly (PRD 5.2).
+// ErrDirectDockerSocketForbidden is returned when a target tries to use unix:///var/run/docker.sock directly.
 var ErrDirectDockerSocketForbidden = errors.New("collectors: direct docker.sock access prohibited; use read-only HTTP docker-socket-proxy")
 
 const maxDockerProxyResponseBytes = 16 << 20 // 16 MiB bound
 
 // DockerProxyCollector queries a read-only docker-socket-proxy HTTP endpoint (/containers/json, /images/json).
-// It never issues mutating HTTP requests or /exec calls (Red Line 3 & PRD 5.2).
+// It never issues mutating HTTP requests or /exec calls (read-only by default).
 type DockerProxyCollector struct {
 	HTTPClient *http.Client
 }

@@ -224,7 +224,7 @@ func TestDeployComposeAndReadmeHardening(t *testing.T) {
 		t.Fatalf("read %s: %v", readmePath, err)
 	}
 	if err := ui.ValidateCopy(string(rawReadme)); err != nil {
-		t.Fatalf("deploy/tarpit/README.md violated PRD 11.9 copy rules: %v", err)
+		t.Fatalf("deploy/tarpit/README.md violated copy rules: %v", err)
 	}
 }
 
@@ -542,7 +542,7 @@ func TestStrictlyPassiveZeroOutboundSecretHashingAnd90DayRetention(t *testing.T)
 	eng.ServeHTTP(rec, req)
 
 	if outboundDials.Load() != 0 {
-		t.Fatalf("PRD 5.3 violation: tarpit attempted %d outbound network dials", outboundDials.Load())
+		t.Fatalf("violation: tarpit attempted %d outbound network dials", outboundDials.Load())
 	}
 	if loc := rec.Header().Get("Location"); loc != "" {
 		t.Fatalf("tarpit must never emit external Location redirects, got %q", loc)
@@ -559,7 +559,7 @@ func TestStrictlyPassiveZeroOutboundSecretHashingAnd90DayRetention(t *testing.T)
 		t.Fatalf("expected actual RemoteAddr 203.0.113.55, got %q", tr.SourceIP)
 	}
 
-	// Verify 90-day default retention window (PRD 5.3).
+	// Verify 90-day default retention window.
 	wantExpiry := getNow().Add(time.Duration(core.DefaultRetentionDays) * 24 * time.Hour)
 	if !tr.ExpiresAt.Equal(wantExpiry) {
 		t.Fatalf("expected 90-day expiry %v, got %v", wantExpiry, tr.ExpiresAt)

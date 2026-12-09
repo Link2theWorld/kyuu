@@ -33,7 +33,7 @@ const (
 	TemplateCloudRestrictSGEgress  = "CLOUD-04/restrict-security-group-egress"
 	TemplateCloudEnforceConsoleMFA = "CLOUD-05/enforce-cloud-console-mfa"
 
-	// Thresholds per PRD Module 4 & Section 4.2.
+	// Thresholds.
 	StaleIAMKeyHighDays     = 90
 	StaleIAMKeyCriticalDays = 180
 )

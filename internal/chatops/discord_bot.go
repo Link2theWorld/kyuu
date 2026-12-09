@@ -65,7 +65,7 @@ func (f TrapProviderFunc) ActiveTraps(ctx context.Context) ([]core.IssuedTrap, e
 	return f(ctx)
 }
 
-// DiscordEmbed represents a restrained PRD 11.10 Discord message embed.
+// DiscordEmbed represents a restrained Discord message embed.
 type DiscordEmbed struct {
 	Title       string              `json:"title"`
 	Description string              `json:"description,omitempty"`
@@ -100,7 +100,7 @@ type DiscordInteractionData struct {
 }
 
 // DiscordBot implements outbound Discord Gateway connection (zero public callback URL required)
-// and Ed25519-verified HTTP slash command routing for `/kyuu status` and `/kyuu trap` (PRD 3.1 & 5.2).
+// and Ed25519-verified HTTP slash command routing for `/kyuu status` and `/kyuu trap`.
 type DiscordBot struct {
 	APIBaseURL        string
 	BotTokenVaultRef  string

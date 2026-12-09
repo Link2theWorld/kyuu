@@ -23,7 +23,7 @@ const GenesisPrevHash = "0000000000000000000000000000000000000000000000000000000
 // ErrLedgerTampered is returned when any modification, deletion, reordering, or corruption is detected in the hash chain.
 var ErrLedgerTampered = errors.New("security: audit ledger integrity violation detected")
 
-// LedgerEntry represents one immutable record in the append-only SHA-256 hash-chain Audit Ledger (PRD 5.2).
+// LedgerEntry represents one immutable record in the append-only SHA-256 hash-chain Audit Ledger.
 type LedgerEntry struct {
 	Seq       uint64            `json:"seq"`
 	Timestamp time.Time         `json:"timestamp"`

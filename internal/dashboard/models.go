@@ -18,7 +18,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
-// ZeroTrustLawView represents one of the 6 Zero Trust laws for API and UI score-bar rendering (PRD Module 4 & 11.8).
+// ZeroTrustLawView represents one of the 6 Zero Trust laws for API and UI score-bar rendering.
 type ZeroTrustLawView struct {
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
@@ -63,7 +63,7 @@ type VulnView struct {
 	CVSSRaw          float64 `json:"cvss_raw"`
 }
 
-// FindingView is the sanitized, read-only representation of a Finding for API and SSR templates (PRD 6.3, 11.3, 11.8).
+// FindingView is the sanitized, read-only representation of a Finding for API and SSR templates.
 type FindingView struct {
 	ID                  string          `json:"id"`
 	Fingerprint         string          `json:"fingerprint"`
@@ -108,7 +108,7 @@ type FindingView struct {
 	CLICommand          string          `json:"cli_command"`
 }
 
-// IntrusionAlertView is the sanitized read-only representation of an internal canary intrusion alert (PRD 5.2 & 11.8).
+// IntrusionAlertView is the sanitized read-only representation of an internal canary intrusion alert.
 type IntrusionAlertView struct {
 	ID              string   `json:"id"`
 	Severity        string   `json:"severity"`
@@ -157,7 +157,7 @@ type ChartPoint struct {
 	PriorPct    int    `json:"prior_pct"`
 }
 
-// ReconRowView represents one neutral-colored row in the Recon Digest table (PRD 11.8).
+// ReconRowView represents one neutral-colored row in the Recon Digest table.
 type ReconRowView struct {
 	ASN           string `json:"asn"`
 	Hits          int    `json:"hits"`
@@ -223,7 +223,7 @@ func scrubSecretString(raw string) string {
 	return raw
 }
 
-// cleanSafeProse redacts accidental secret patterns, defangs embedded HTTP(S) URLs, and enforces PRD 11.9 copy restraint.
+// cleanSafeProse redacts accidental secret patterns, defangs embedded HTTP(S) URLs, and enforces copy restraint.
 func cleanSafeProse(raw string) string {
 	if strings.TrimSpace(raw) == "" {
 		return ""
@@ -344,7 +344,7 @@ func (s *Server) buildFindingView(f core.Finding) FindingView {
 	sanitizedEvidence := core.SanitizeEvidence(f.Evidence)
 	historyLine := s.formatHistoryLine(f, sanitizedEvidence)
 
-	// Deterministic RemediationPlan ONLY (PRD 6.3 Rule 3).
+	// Deterministic RemediationPlan ONLY.
 	tplID := cleanSafeProse(f.Remediation.TemplateID)
 	var commands []string
 	for _, cmd := range f.Remediation.Commands {
@@ -367,7 +367,7 @@ func (s *Server) buildFindingView(f core.Finding) FindingView {
 	}
 
 	// AIExplanation is strictly plain text: flatten markdown code fences/backticks into ordinary prose
-	// and remove any AI disclaimers so it is never rendered as a command block (PRD 6.3 Rule 3 & 11.9).
+	// and remove any AI disclaimers so it is never rendered as a command block.
 	aiPlain := flattenPlainAIProse(f.AIExplanation)
 	tplPlain := ""
 	if aiPlain == "" && strings.TrimSpace(f.Explanation) != "" {
@@ -453,7 +453,7 @@ func (s *Server) buildFindingView(f core.Finding) FindingView {
 	}
 }
 
-// flattenPlainAIProse strips markdown code fences and backticks, scrubs secrets, and runs PRD 11.9 SanitizeCopy
+// flattenPlainAIProse strips markdown code fences and backticks, scrubs secrets, and runs SanitizeCopy
 // so LLM explanations always render as plain prose and never as command blocks.
 func flattenPlainAIProse(raw string) string {
 	if strings.TrimSpace(raw) == "" {
@@ -623,7 +623,7 @@ func (s *Server) statusLabel(st core.FindingStatus) string {
 	}
 }
 
-// buildZeroTrustView computes the 6-law Zero Trust score and coverage view (PRD Module 4 & 11.8).
+// buildZeroTrustView computes the 6-law Zero Trust score and coverage view.
 func (s *Server) buildZeroTrustView(facts []core.Fact, findings []core.Finding, now time.Time) ZeroTrustView {
 	evalFn := s.cfg.ZeroTrustEvaluator
 	if evalFn == nil {
@@ -664,7 +664,7 @@ func (s *Server) buildZeroTrustView(facts []core.Fact, findings []core.Finding, 
 				summary = statusLabel
 			}
 		default:
-			// PRD 11.9: Unassessed laws strictly display "Not assessed" without explanatory excuses.
+			// Unassessed laws strictly display "Not assessed" without explanatory excuses.
 			statusLabel = s.bundle.msg(i18n.KeyStatusNotAssessed)
 			segmentKind = "na"
 			summary = s.bundle.msg(i18n.KeyStatusNotAssessed)
@@ -695,7 +695,7 @@ func (s *Server) buildZeroTrustView(facts []core.Fact, findings []core.Finding, 
 }
 
 // loadActiveIntrusions queries internal canary intrusion alerts from SQLite and merges any configured alerts,
-// truncating and escaping all untrusted attacker fields per PRD 6.3 & 11.8.
+// truncating and escaping all untrusted attacker fields.
 func (s *Server) loadActiveIntrusions(ctx context.Context) ([]IntrusionAlertView, error) {
 	trapsList, err := s.cfg.Store.ListTraps(ctx, "", false)
 	if err != nil {

@@ -1,7 +1,7 @@
 package ztv2
 
 // NOTE: This file intentionally does NOT import "net" or "net/http".
-// Per PRD Module 4 (Law 5), ZT-05 performs 100% static configuration and code inspection
+// ZT-05 performs 100% static configuration and code inspection
 // and sends ZERO network probe requests to target endpoints.
 
 import (

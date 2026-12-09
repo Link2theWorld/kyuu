@@ -1,7 +1,7 @@
 package i18n
 
 // Message key constants for all KYUU v0.1 UI headers, labels, statuses, actions, and tradeoffs.
-// All English strings adhere strictly to PRD Section 11.9:
+// All English strings adhere strictly to the copy rules:
 // - Facts and actions only; zero exclamation marks, zero "100%", zero "guaranteed".
 // - Zero defensive disclaimers; AI output uses only the "AI" badge.
 // - Unknown values use "Unknown"; unassessed laws use "Not assessed" without explanation.
@@ -10,7 +10,7 @@ const (
 	KeyBrandName = "brand.name"
 	KeyBrandCLI  = "brand.cli"
 
-	// Badges and generic values (PRD 11.9)
+	// Badges and generic values
 	KeyBadgeAI           = "badge.ai"
 	KeyStatusNotAssessed = "status.not_assessed"
 	KeyStatusUnknown     = "status.unknown"
@@ -22,7 +22,7 @@ const (
 	KeyStatusAccepted    = "status.accepted"
 	KeyStatusAllowlisted = "status.allowlisted"
 
-	// Risk levels (PRD 11.3 & 11.4: ALL CAPS)
+	// Risk levels (ALL CAPS)
 	KeyRiskIntrusion = "risk.intrusion"
 	KeyRiskCritical  = "risk.critical"
 	KeyRiskHigh      = "risk.high"
@@ -32,7 +32,7 @@ const (
 	KeyRiskPass      = "risk.pass"
 	KeyRiskNA        = "risk.na"
 
-	// Reachability labels (PRD Module 1 & 11.8)
+	// Reachability labels
 	KeyReachPublicVerified      = "reach.public_verified"
 	KeyReachPublicInferred      = "reach.public_inferred"
 	KeyReachInternalOnly        = "reach.internal_only"
@@ -40,12 +40,12 @@ const (
 	KeyReachInstalledNotRunning = "reach.installed_not_running"
 	KeyReachUnknown             = "reach.unknown"
 
-	// Login history & data gaps (PRD Module 2 & 11.9)
+	// Login history & data gaps
 	KeyHistorySpan             = "history.span"
 	KeyHistoryLastLoginUnknown = "history.last_login_unknown"
 	KeyHistoryLastLoginDays    = "history.last_login_days"
 
-	// Zero Trust statuses & law titles (PRD Module 4 & 11.8)
+	// Zero Trust statuses & law titles
 	KeyZTHeader      = "zt.header"
 	KeyZTPass        = "zt.status.pass"
 	KeyZTPartial     = "zt.status.partial"
@@ -58,17 +58,17 @@ const (
 	KeyZTLaw05       = "zt.law.05"
 	KeyZTLaw06       = "zt.law.06"
 
-	// Audit summary component (PRD 11.8)
+	// Audit summary component
 	KeyAuditHeaderMany = "audit.header_many"
 	KeyAuditHeaderOne  = "audit.header_one"
 	KeyAuditRemaining  = "audit.remaining"
 	KeyAuditNoFindings = "audit.no_findings"
 
-	// Finding card component (PRD 11.8)
+	// Finding card component
 	KeyFindingFixWithID = "finding.fix_with_id"
 	KeyFindingFix       = "finding.fix"
 
-	// Intrusion alert component (PRD 11.8)
+	// Intrusion alert component
 	KeyIntrusionTitleWithHost = "intrusion.title_with_host"
 	KeyIntrusionTitle         = "intrusion.title"
 	KeyIntrusionFieldTime     = "intrusion.field.time"
@@ -83,7 +83,7 @@ const (
 	KeyIntrusionActionReview  = "intrusion.action.review"
 	KeyIntrusionActionBlock   = "intrusion.action.block"
 
-	// Recon digest component (PRD 11.8)
+	// Recon digest component
 	KeyReconTitle         = "recon.title"
 	KeyReconColASN        = "recon.col.asn"
 	KeyReconColHits       = "recon.col.hits"
@@ -91,15 +91,15 @@ const (
 	KeyReconColVsLastWeek = "recon.col.vs_last_week"
 	KeyReconEmpty         = "recon.empty"
 
-	// Diff preview component (PRD 11.8)
+	// Diff preview component
 	KeyDiffEmpty = "diff.empty"
 
-	// External view tradeoffs (PRD 11.9)
+	// External view tradeoffs
 	KeyTradeoffNone   = "tradeoff.none"
 	KeyTradeoffShodan = "tradeoff.shodan"
 	KeyTradeoffProbe  = "tradeoff.probe"
 
-	// Read-only ask results (PRD 6.1)
+	// Read-only ask results
 	KeyAskHeaderMany = "ask.header_many"
 	KeyAskHeaderOne  = "ask.header_one"
 	KeyAskNoMatches  = "ask.no_matches"

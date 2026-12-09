@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	// DefaultSSHCollectorUser is the restricted forced-command SSH account (PRD 5.2).
+	// DefaultSSHCollectorUser is the restricted forced-command SSH account.
 	DefaultSSHCollectorUser = "kyuu-ro"
 	// DefaultSSHCollectorCommand is the fixed read-only collection script path.
 	DefaultSSHCollectorCommand = "/usr/local/bin/kyuu-readonly-collect.sh"

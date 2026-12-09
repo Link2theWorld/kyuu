@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	// EnvTarpitIsolated must be set to "1" inside the hardened isolated honeypot container (PRD Section 5.3).
+	// EnvTarpitIsolated must be set to "1" inside the hardened isolated honeypot container.
 	EnvTarpitIsolated = "KYUU_TARPIT_ISOLATED"
 
 	// EnvTarpitDMZSubnet optionally declares the dedicated narrow isolated DMZ bridge CIDR (e.g. "198.19.254.0/29").
@@ -165,7 +165,7 @@ func DefaultSystemInspector() SystemInspector {
 	}
 }
 
-// IsolationOptions configures the tarpit container isolation preflight verifier (PRD Section 5.3).
+// IsolationOptions configures the tarpit container isolation preflight verifier.
 type IsolationOptions struct {
 	// AllowUnisolatedDevTest bypasses container isolation enforcement ONLY when --allow-unisolated-dev-test is passed in tests.
 	AllowUnisolatedDevTest bool
@@ -196,7 +196,7 @@ func ParseIsolationFlags(args []string) (IsolationOptions, error) {
 	}, nil
 }
 
-// VerifyIsolation enforces PRD Section 5.3 strong honeypot isolation preflight rules.
+// VerifyIsolation enforces strong honeypot isolation preflight rules.
 // Startup is refused unless running as a non-root user inside an explicitly marked isolated container
 // free of docker.sock, sensitive host mounts, KYUU control-plane secrets, and RFC1918/intranet lateral routes.
 func VerifyIsolation(opts IsolationOptions) (IsolationReport, error) {

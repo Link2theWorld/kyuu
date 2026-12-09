@@ -2,10 +2,10 @@ package core
 
 import "sort"
 
-// DefaultTopPushLimit is the maximum number of findings pushed per scan unless uncapped by KEV+Public (PRD Module 1 & Section 7).
+// DefaultTopPushLimit is the maximum number of findings pushed per scan unless uncapped by KEV+Public.
 const DefaultTopPushLimit = 5
 
-// CompareFindings deterministically orders two findings according to PRD Module 1:
+// CompareFindings deterministically orders two findings:
 // ① KEV (true before false)
 // ② Reachability (public_verified > public_inferred > internal_only > local_only > installed_not_running > unknown)
 // ③ EPSS (higher probability first)
@@ -123,7 +123,7 @@ func isActionableForPush(f Finding) bool {
 
 // SelectTopPushFindings ranks actionable findings and selects at most Top 5,
 // EXCEPT all items that are KEV && (public_verified || public_inferred) are ALWAYS included
-// regardless of the 5-item cap (PRD Module 1 & Section 7).
+// regardless of the 5-item cap.
 func SelectTopPushFindings(findings []Finding) []Finding {
 	return SelectTopPushFindingsWithLimit(findings, DefaultTopPushLimit)
 }

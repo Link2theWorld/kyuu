@@ -391,7 +391,7 @@ func TestMCPInitializeToolsListAndReadOnlyBoundary(t *testing.T) {
 		t.Fatalf("unexpected initialize result: %+v", initResp.Result)
 	}
 	if err := ui.ValidateCopy(initResp.Result.Instructions); err != nil {
-		t.Fatalf("instructions violated PRD 11.9 copy rules: %v", err)
+		t.Fatalf("instructions violated copy rules: %v", err)
 	}
 
 	// 2. notifications/initialized (omitted id -> zero response bytes)
@@ -450,7 +450,7 @@ func TestMCPInitializeToolsListAndReadOnlyBoundary(t *testing.T) {
 			t.Fatalf("tool %q must declare readOnlyHint=true and destructiveHint=false: %+v", tool.Name, tool.Annotations)
 		}
 		if err := ui.ValidateCopy(tool.Description); err != nil {
-			t.Fatalf("tool %q description violated PRD 11.9 copy rules: %v", tool.Name, err)
+			t.Fatalf("tool %q description violated copy rules: %v", tool.Name, err)
 		}
 		lowerName := strings.ToLower(tool.Name)
 		for _, verb := range forbiddenVerbs {
@@ -535,7 +535,7 @@ func TestMCPAllSevenToolsSemanticRedactionAndVaultPersistence(t *testing.T) {
 		return text
 	}
 
-	// 1. kyuu_list_findings (verify PRD 6.4 placeholders + preserved 0.0.0.0:8080, CVE-2024-3094, version 5.6.0)
+	// 1. kyuu_list_findings (verify placeholders + preserved 0.0.0.0:8080, CVE-2024-3094, version 5.6.0)
 	listText := callTool(ToolListFindings, map[string]any{"top_push_only": true})
 	for _, mustContain := range []string{
 		"IP_PUB_",
@@ -557,7 +557,7 @@ func TestMCPAllSevenToolsSemanticRedactionAndVaultPersistence(t *testing.T) {
 		}
 	}
 	if strings.Contains(listText, "```") {
-		t.Fatalf("AIExplanation code fence was not flattened per PRD 6.3 Rule 3:\n%s", listText)
+		t.Fatalf("AIExplanation code fence was not flattened:\n%s", listText)
 	}
 
 	var listParsed struct {
@@ -594,7 +594,7 @@ func TestMCPAllSevenToolsSemanticRedactionAndVaultPersistence(t *testing.T) {
 	}
 	for _, law := range ztParsed.ZeroTrust.Laws {
 		if law.Status == string(core.ZTNotAssessed) && law.Summary != "Not assessed" {
-			t.Fatalf("unassessed law %s violated PRD 11.9 ('Not assessed' only): got %q", law.LawID, law.Summary)
+			t.Fatalf("unassessed law %s violated copy rules ('Not assessed' only): got %q", law.LawID, law.Summary)
 		}
 	}
 

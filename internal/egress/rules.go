@@ -25,11 +25,11 @@ const (
 	TemplateBlockEgressEndpointID = "EGRESS-02/block-anomalous-egress"
 )
 
-// NewlyRegisteredDomainTradeoffs documents the factual external query tradeoff per PRD 11.9.
+// NewlyRegisteredDomainTradeoffs documents the factual external query tradeoff.
 const NewlyRegisteredDomainTradeoffs = "RDAP domain age · disabled by default · queries external registry · sends domain"
 
 // NewlyRegisteredDomainOptions configures the optional newly-registered-domain (< 30d) detector.
-// Per PRD Module 3, Enabled MUST default to false and zero external queries may occur unless explicitly enabled.
+// Enabled MUST default to false and zero external queries may occur unless explicitly enabled.
 type NewlyRegisteredDomainOptions struct {
 	Enabled      bool
 	MaxAgeDays   int
@@ -75,7 +75,7 @@ func DefaultRuleOptions() RuleOptions {
 			"c2-drop.invalid",
 		},
 		NewlyRegisteredDomain: NewlyRegisteredDomainOptions{
-			Enabled:     false, // Strictly disabled by default per PRD Module 3.
+			Enabled:     false, // Strictly disabled by default.
 			MaxAgeDays:  30,
 			RDAPBaseURL: "https://rdap.org",
 		},
@@ -196,7 +196,7 @@ func RecordsFromFacts(facts []core.Fact) []DestinationRecord {
 }
 
 // BarePublicIPRule (`egress.bare_public_ip_connection`) flags business containers initiating
-// direct connections to bare public IPs without prior DNS resolution (PRD Module 3 & Section 4.2).
+// direct connections to bare public IPs without prior DNS resolution.
 type BarePublicIPRule struct {
 	opts RuleOptions
 }
@@ -683,7 +683,7 @@ func detectObjectStorageBucket(domain string, observedEndpoints []string) (bucke
 
 // NewlyRegisteredDomainRule (`egress.newly_registered_domain`) queries RDAP/WHOIS for observed domains
 // registered less than MaxAgeDays (default 30d) ago.
-// Per PRD Module 3, this detector is STRICTLY DISABLED BY DEFAULT.
+// This detector is STRICTLY DISABLED BY DEFAULT.
 type NewlyRegisteredDomainRule struct {
 	opts NewlyRegisteredDomainOptions
 }

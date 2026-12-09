@@ -1,6 +1,6 @@
 # KYUU Isolated AI Tarpit Honeypot Deployment
 
-Experimental passive HTTP deception plugin (v0.3 / PRD Module 5.2 and Section 5.3). The tarpit delays automated scanners and AI pentest agents using deterministic fake schemas, endless cursor pagination, and MFA challenge loops while recording sanitized request telemetry.
+Experimental passive HTTP deception plugin (v0.3). The tarpit delays automated scanners and AI pentest agents using deterministic fake schemas, endless cursor pagination, and MFA challenge loops while recording sanitized request telemetry.
 
 ## Isolation architecture
 

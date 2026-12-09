@@ -20,7 +20,7 @@ import (
 const DefaultRedactionMapTTL = 24 * time.Hour
 
 var (
-	// Private & CGNAT/Tailscale CIDR blocks (PRD 6.4): IP_PRIV_01, IP_PRIV_02, ...
+	// Private & CGNAT/Tailscale CIDR blocks: IP_PRIV_01, IP_PRIV_02, ...
 	privateAndTailscaleCIDRs = mustParsePrefixes([]string{
 		"10.0.0.0/8",
 		"172.16.0.0/12",
@@ -31,7 +31,7 @@ var (
 		"fe80::/10", // IPv6 link-local
 	})
 
-	// Cloudflare IPv4 & IPv6 CIDR blocks (PRD 6.4): IP_CF_01, IP_CF_02, ...
+	// Cloudflare IPv4 & IPv6 CIDR blocks: IP_CF_01, IP_CF_02, ...
 	cloudflareCIDRs = mustParsePrefixes([]string{
 		"173.245.48.0/20",
 		"103.21.244.0/22",
@@ -138,7 +138,7 @@ var rawBlobForbiddenKeys = map[string]bool{
 	"raw_line":       true,
 }
 
-// Redactor performs deterministic semantic placeholder substitution (PRD Section 6.4 Layer 2)
+// Redactor performs deterministic semantic placeholder substitution (Layer 2)
 // and restores placeholders locally after verifying LLM outputs.
 type Redactor struct {
 	mu                sync.Mutex
@@ -219,7 +219,7 @@ func (r *Redactor) assignLocked(category, orig string) string {
 }
 
 // RedactIP classifies an IPv4/IPv6 address (or ip:port / [ipv6]:port) and replaces the IP portion
-// with its semantic placeholder while preserving "0.0.0.0", "::", and any ":port" verbatim (PRD 6.4).
+// with its semantic placeholder while preserving "0.0.0.0", "::", and any ":port" verbatim.
 func (r *Redactor) RedactIP(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || reExistingPlaceholder.MatchString(trimmed) {
@@ -635,7 +635,7 @@ func (r *Redactor) Restore(text string) string {
 	return out
 }
 
-// SaveRedactionMap encrypts and persists this Redactor's placeholder mapping in store.Store via security.Vault (PRD 6.4).
+// SaveRedactionMap encrypts and persists this Redactor's placeholder mapping in store.Store via security.Vault.
 func (r *Redactor) SaveRedactionMap(ctx context.Context, st *store.Store, vault *security.Vault, sessionID string, ttl time.Duration) error {
 	if st == nil {
 		return errors.New("llm: store is required to persist redaction map")
@@ -672,7 +672,7 @@ type RedactedReachability struct {
 	Detail   string   `json:"detail,omitempty"`
 }
 
-// RedactedVulnFacts holds vulnerability intelligence with versions and CVE IDs preserved verbatim (PRD 6.4).
+// RedactedVulnFacts holds vulnerability intelligence with versions and CVE IDs preserved verbatim.
 type RedactedVulnFacts struct {
 	ID               string   `json:"id,omitempty"`
 	CVE              string   `json:"cve,omitempty"`
@@ -686,7 +686,7 @@ type RedactedVulnFacts struct {
 	FixedVersion     string   `json:"fixed_version,omitempty"`
 }
 
-// RedactedFindingFacts is the Layer 1 + Layer 2 minimized structured payload sent to external LLMs (PRD 6.4).
+// RedactedFindingFacts is the Layer 1 + Layer 2 minimized structured payload sent to external LLMs.
 // Raw files, logs, configs, and secret values are strictly excluded.
 type RedactedFindingFacts struct {
 	FindingID         string               `json:"finding_id"`
@@ -707,7 +707,7 @@ type RedactedFindingFacts struct {
 	Facts             map[string]any       `json:"facts,omitempty"`
 }
 
-// RedactedIntrusionFacts is the Layer 1 + Layer 2 minimized structured payload for an Attacker Intel Brief (PRD 5.2, 6.3, 6.4).
+// RedactedIntrusionFacts is the Layer 1 + Layer 2 minimized structured payload for an Attacker Intel Brief.
 type RedactedIntrusionFacts struct {
 	TriggeredAt    string `json:"triggered_at"`
 	TrapPluginID   string `json:"trap_plugin_id"`
@@ -883,7 +883,7 @@ func (r *Redactor) extractAndRedactEvidence(f core.Finding) map[string]any {
 		}
 
 		// Never forward secret values, hashes of secret values, or raw redacted secret value markers to external LLMs!
-		// PRD 6.4: "密钥值永不发送，只发'类型 + 位置占位符 + 存在时长'".
+		// Secret values are never sent; only type, location placeholder, and age.
 		if strVal, ok := val.(string); ok && strings.HasPrefix(strings.TrimSpace(strVal), "[REDACTED") {
 			continue
 		}
@@ -1035,7 +1035,7 @@ func (r *Redactor) redactEvidenceValue(lowerKey string, val any) (any, bool) {
 }
 
 // RedactIntrusion executes Layer 1 + Layer 2 minimization and semantic redaction on an IntrusionAlert,
-// truncating and escaping all attacker-controlled strings (User-Agent, route path, request summary) per PRD 6.3 & 6.4.
+// truncating and escaping all attacker-controlled strings (User-Agent, route path, request summary).
 func (r *Redactor) RedactIntrusion(alert core.IntrusionAlert) RedactedIntrusionFacts {
 	ts := alert.Event.TriggeredAt
 	if ts.IsZero() {

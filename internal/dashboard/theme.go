@@ -31,7 +31,7 @@ func EmbeddedAppJS() string {
 	return string(b)
 }
 
-// AllowedAccents returns the exact list of selectable accent names permitted by PRD Section 11.3.
+// AllowedAccents returns the exact list of selectable accent names permitted.
 // Red, pink, and orange are strictly excluded so status colors remain unambiguous.
 func AllowedAccents() []ui.AccentName {
 	return []ui.AccentName{
@@ -44,7 +44,7 @@ func AllowedAccents() []ui.AccentName {
 	}
 }
 
-// AllowedAccentStyles returns the four Myntra accent presentation styles from PRD Section 11.3.
+// AllowedAccentStyles returns the four Myntra accent presentation styles.
 func AllowedAccentStyles() []ui.AccentStyle {
 	return []ui.AccentStyle{
 		ui.AccentStyleVivid,
@@ -61,7 +61,7 @@ func NormalizeAccent(raw string) (ui.AccentName, error) {
 		return ui.AccentRose, nil
 	}
 	if !ui.IsAllowedAccent(cleaned) {
-		return "", fmt.Errorf("dashboard: accent %q is prohibited by PRD 11.3", raw)
+		return "", fmt.Errorf("dashboard: accent %q is prohibited", raw)
 	}
 	return ui.AccentName(cleaned), nil
 }
@@ -101,7 +101,7 @@ func FindingDetailPath(id string) string {
 	return "/findings/" + url.PathEscape(cleaned)
 }
 
-// FindingDetailURL constructs a full Web Dashboard deep-link URL (/findings/<shortID>) for MinimalDetail chat cards (PRD 6.4).
+// FindingDetailURL constructs a full Web Dashboard deep-link URL (/findings/<shortID>) for MinimalDetail chat cards.
 func FindingDetailURL(baseURL string, f core.Finding) string {
 	shortID := f.ShortID()
 	path := FindingDetailPath(shortID)

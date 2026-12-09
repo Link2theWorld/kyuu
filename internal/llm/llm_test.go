@@ -411,7 +411,7 @@ func TestPromptInjectionGuardAndCommandFlattening(t *testing.T) {
 		t.Errorf("command formatting was not flattened to plain text: %q", enriched.AIExplanation)
 	}
 	if err := ui.ValidateCopy(enriched.AIExplanation); err != nil {
-		t.Errorf("flattened AIExplanation violated PRD 11.9 copy rules: %v (%q)", err, enriched.AIExplanation)
+		t.Errorf("flattened AIExplanation violated copy rules: %v (%q)", err, enriched.AIExplanation)
 	}
 	// Deterministic commands remain strictly from the template, never replaced by LLM's 'userdel'!
 	if enriched.Remediation.Commands[0] != "sudo sed -i '/OrphanKey/d' /home/deploy_old/.ssh/authorized_keys" {
@@ -669,7 +669,7 @@ func TestKyuuAskReadOnlyDeterministicAndLLM(t *testing.T) {
 		t.Fatalf("UpsertFact: %v", err)
 	}
 
-	// 1. Deterministic --no-llm query matching exact PRD 6.1 example:
+	// 1. Deterministic --no-llm query matching exact example:
 	//    `kyuu ask "Find stale SSH keys and any public databases"`
 	askDet := llm.NewAskEngine(llm.AskConfig{
 		LLM:   core.LLMConfig{Provider: "none", NoLLM: true},
@@ -695,7 +695,7 @@ func TestKyuuAskReadOnlyDeterministicAndLLM(t *testing.T) {
 		t.Errorf("expected 1 matched ssh_authorized_key fact, got %d", len(res.MatchedFacts))
 	}
 	if err := ui.ValidateCopy(res.Summary); err != nil {
-		t.Errorf("Ask summary violated PRD 11.9 copy rules: %v", err)
+		t.Errorf("Ask summary violated copy rules: %v", err)
 	}
 
 	// 2. Adversarial write-attempt query must be 100% read-only (zero rows deleted or modified)

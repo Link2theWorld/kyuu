@@ -17,7 +17,7 @@ import (
 const (
 	// CycloneDXFormat is the canonical CycloneDX BOM format string.
 	CycloneDXFormat = "CycloneDX"
-	// CycloneDXSpecVersion15 is the CycloneDX 1.5 specification version (PRD 5.2 v0.2).
+	// CycloneDXSpecVersion15 is the CycloneDX 1.5 specification version.
 	CycloneDXSpecVersion15 = "1.5"
 	// DefaultGitHubOIDCIssuer is Sigstore's OIDC issuer URI for GitHub Actions keyless signing.
 	DefaultGitHubOIDCIssuer = "https://token.actions.githubusercontent.com"

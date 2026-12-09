@@ -165,7 +165,7 @@ type MCPOptions struct {
 	ReadyCh    chan<- string
 }
 
-// RunMCP starts KYUU's strictly read-only, PRD 6.4 placeholder-redacted MCP server over stdio
+// RunMCP starts KYUU's strictly read-only, placeholder-redacted MCP server over stdio
 // (default) or a loopback-only HTTP POST /mcp listener.
 func RunMCP(ctx context.Context, g GlobalOptions, opts MCPOptions) error {
 	cfg, err := LoadEffectiveConfig(g)

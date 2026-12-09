@@ -19,7 +19,7 @@ const (
 	SARIFSchemaURI = "https://json.schemastore.org/sarif-2.1.0.json"
 	// SARIFVersion is the fixed SARIF specification version.
 	SARIFVersion = "2.1.0"
-	// SARIFToolName is the canonical driver name required by PRD Section 3.2.
+	// SARIFToolName is the canonical driver name.
 	SARIFToolName = "KYUU"
 	// DefaultSARIFToolVersion is the default KYUU version recorded in SARIF output.
 	DefaultSARIFToolVersion = "0.1.0"
@@ -131,7 +131,7 @@ type SARIFRegion struct {
 	StartLine int `json:"startLine"`
 }
 
-// IsSARIFExportable enforces PRD Section 3.2: ONLY repository-scoped findings
+// IsSARIFExportable enforces that ONLY repository-scoped findings
 // (finding.Asset.Scope == core.AssetScopeRepo) may be exported to SARIF; all host-layer
 // findings (core.AssetScopeHost or unset/unknown scopes) are strictly excluded.
 func IsSARIFExportable(f core.Finding) bool {

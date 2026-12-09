@@ -1,8 +1,14 @@
-# KYUU
+# KYUU — open-source blue team framework for self-hosted servers
 
-Open-source blue-team framework for solo operators and low-budget defenders, built on cost asymmetry.
+[![CI](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml/badge.svg)](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
+[![Go version](https://img.shields.io/github/go-mod/go-version/Link2theWorld/kyuu)](go.mod)
 
-KYUU compiles to a single static Go binary (or runs as a single non-root container) for self-managed Linux servers, VPS instances, and Docker hosts, including self-hosted PaaS setups such as Coolify, Dokploy, and Portainer. From v0.2 it adds lean-team workflows (egress audit, Cloudflare, ChatOps, Linear, CI gates, Web Dashboard); from v0.3 it adds read-only multi-cloud, Kubernetes, and identity-provider cross-audits, a read-only MCP server, and an isolated experimental tarpit. Pure managed PaaS environments without host access (such as Vercel or Render) have no host to inspect and stay out of scope.
+**Open-source blue team framework for solo developers, site owners, homelab operators, and small teams without a dedicated security engineer.** Low-cost defense that forces attackers to pay far more.
+
+KYUU audits self-managed Linux servers, VPS instances, and Docker hosts over read-only SSH. It ranks the N-day vulnerabilities that are actually reachable, finds orphan SSH keys and shadow accounts, scores pragmatic zero trust, drafts egress allowlists, and places canary traps next to weak paths. Findings go to the tools you already use: Telegram, ntfy, Email, Discord, Slack, and GitHub Issues.
+
+KYUU ships as a single static Go binary or a single non-root container, with embedded SQLite and no cluster dependencies. It covers self-hosted PaaS setups such as Coolify, Dokploy, and Portainer. From v0.2 it adds lean-team workflows (egress audit, Cloudflare, ChatOps, Linear, CI gates, Web Dashboard); from v0.3 it adds read-only multi-cloud, Kubernetes, and identity-provider cross-audits, a read-only MCP server, and an isolated experimental tarpit. Pure managed PaaS environments without host access (such as Vercel or Render) have no host to inspect and stay out of scope.
 
 ---
 

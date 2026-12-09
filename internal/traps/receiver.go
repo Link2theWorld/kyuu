@@ -36,7 +36,7 @@ var (
 	ErrExpiredTimestamp = errors.New("traps: callback timestamp outside allowed clock skew")
 )
 
-// DefaultResponseChecklist returns the canonical 4-step PRD 11.8 response action list for internal intrusions.
+// DefaultResponseChecklist returns the canonical 4-step response action list for internal intrusions.
 func DefaultResponseChecklist() []string {
 	return []string{
 		"Isolate host",
@@ -155,7 +155,7 @@ func VerifySelfTestSignature(secret []byte, timestampSec, tokenID, sigHeader str
 
 // IsPublicSecretScanner identifies public secret-scanning and token-validation services
 // (such as GitHub Secret Scanning, GitGuardian, TruffleHog) so leaked decoys classify as
-// TrapEventPublicLeak rather than false host intrusions (PRD Section 5.2 ②).
+// TrapEventPublicLeak rather than false host intrusions.
 func IsPublicSecretScanner(userAgent, asn string, headers map[string]string) bool {
 	lowerUA := strings.ToLower(strings.TrimSpace(userAgent))
 	scannerTokens := []string{
@@ -206,7 +206,7 @@ func IsPublicSecretScanner(userAgent, asn string, headers map[string]string) boo
 	return false
 }
 
-// BuildDeterministicIntelBrief formats a sanitized, defanged 5-line Attacker Intel Brief (PRD 5.2, 6.3, 11.8, 11.9).
+// BuildDeterministicIntelBrief formats a sanitized, defanged 5-line Attacker Intel Brief.
 func BuildDeterministicIntelBrief(trap core.IssuedTrap, ev core.TrapTriggerEvent) string {
 	host := firstNonEmpty(trap.Host, ev.Host, trap.TargetID, "Unknown")
 	pluginID := firstNonEmpty(trap.PluginID, "unknown_decoy")
@@ -239,7 +239,7 @@ func BuildDeterministicIntelBrief(trap core.IssuedTrap, ev core.TrapTriggerEvent
 }
 
 // BuildIntrusionAlert constructs an immediate high-confidence internal intrusion alert with all decoy URLs defanged
-// and restrained factual copy containing zero exclamation marks (PRD 5.1, 5.2, 11.8, 11.9).
+// and restrained factual copy containing zero exclamation marks.
 func BuildIntrusionAlert(trap core.IssuedTrap, ev core.TrapTriggerEvent) core.IntrusionAlert {
 	now := ev.TriggeredAt.UTC()
 	if now.IsZero() {
@@ -683,7 +683,7 @@ func (r *Receiver) finalizeAndRouteEvent(ctx context.Context, matchedTrap *core.
 		r.cfg.OnEvent(*ev)
 	}
 
-	// STRICT TWO-TIER ROUTING (PRD 5.1 & 5.2):
+	// STRICT TWO-TIER ROUTING:
 	// Only internal traps that are NOT self-tests and NOT public secret-scanner verifications fire IntrusionAlerts.
 	// External traps (TrapTierExternal -> TrapEventRecon) NEVER fire IntrusionAlerts.
 	if ev.Tier != core.TrapTierInternal || ev.Kind != core.TrapEventIntrusion {
@@ -789,7 +789,7 @@ func flattenHTTPHeaders(h http.Header) map[string]string {
 	return out
 }
 
-// --- End-to-End Self-Test (`kyuu trap test`, PRD Section 5.2 ③) ---
+// --- End-to-End Self-Test (`kyuu trap test`) ---
 
 // SelfTestResult reports end-to-end callback verification status for `kyuu trap test`.
 type SelfTestResult struct {

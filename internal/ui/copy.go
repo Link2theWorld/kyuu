@@ -8,18 +8,18 @@ import (
 	"unicode/utf8"
 )
 
-// MaxFindingTitleRunes enforces the <= 72 character factual title limit from PRD Section 11.8.
+// MaxFindingTitleRunes enforces the <= 72 character factual title limit.
 const MaxFindingTitleRunes = 72
 
 var (
 	// ErrExclamationProhibited is returned when copy contains '!'.
-	ErrExclamationProhibited = errors.New("ui: exclamation marks are prohibited by PRD 11.9")
+	ErrExclamationProhibited = errors.New("ui: exclamation marks are prohibited")
 	// ErrMarketingClaimProhibited is returned when copy contains "100%" or "guaranteed".
-	ErrMarketingClaimProhibited = errors.New("ui: absolute claims ('100%', 'guaranteed') are prohibited by PRD 11.9")
+	ErrMarketingClaimProhibited = errors.New("ui: absolute claims ('100%', 'guaranteed') are prohibited")
 	// ErrDisclaimerProhibited is returned when copy contains defensive AI disclaimer fluff.
-	ErrDisclaimerProhibited = errors.New("ui: defensive AI disclaimers are prohibited by PRD 11.9 (use 'AI' badge only)")
+	ErrDisclaimerProhibited = errors.New("ui: defensive AI disclaimers are prohibited (use 'AI' badge only)")
 	// ErrVerboseNotAssessed is returned when "Not assessed" attaches an explanation or excuse.
-	ErrVerboseNotAssessed = errors.New("ui: 'Not assessed' must not attach reasons per PRD 11.9")
+	ErrVerboseNotAssessed = errors.New("ui: 'Not assessed' must not attach reasons")
 )
 
 var (
@@ -31,7 +31,7 @@ var (
 	reMultiSpaces     = regexp.MustCompile(`[ \t]{2,}`)
 )
 
-// ValidateCopy verifies that UI text strictly obeys PRD Section 11.9 wording rules:
+// ValidateCopy verifies that UI text strictly obeys wording rules:
 // zero '!', zero '100%', zero 'guaranteed', zero AI disclaimer fluff, and zero verbose 'Not assessed — ...'.
 func ValidateCopy(text string) error {
 	if strings.ContainsRune(text, '!') {
@@ -52,7 +52,7 @@ func ValidateCopy(text string) error {
 	return nil
 }
 
-// SanitizeCopy enforces PRD Section 11.9 rules on dynamic prose, titles, and LLM explanations:
+// SanitizeCopy enforces rules on dynamic prose, titles, and LLM explanations:
 // removes AI disclaimer sentences, collapses verbose 'Not assessed — ...' to 'Not assessed',
 // removes '100%' and 'guaranteed', and strips exclamation marks cleanly.
 func SanitizeCopy(text string) string {
@@ -80,7 +80,7 @@ func SanitizeCopy(text string) string {
 	return res
 }
 
-// TruncateTitle sanitizes copy and ensures a single-line factual title of at most maxRunes characters (<= 72 per PRD 11.8).
+// TruncateTitle sanitizes copy and ensures a single-line factual title of at most maxRunes characters (<= 72).
 func TruncateTitle(title string, maxRunes int) string {
 	if maxRunes <= 0 {
 		maxRunes = MaxFindingTitleRunes

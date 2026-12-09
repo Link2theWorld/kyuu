@@ -1,6 +1,6 @@
 # KYUU v0.1 — Cloudflare Canary Callback Worker Configuration
 #
-# Deployment & Credential Hygiene (PRD Section 5.2):
+# Deployment & Credential Hygiene:
 #   - Deploy once via `kyuu init` / `wrangler deploy`. The Cloudflare API token
 #     used during deployment is ephemeral and MUST NEVER be added to `[vars]`
 #     or stored as a Worker secret.

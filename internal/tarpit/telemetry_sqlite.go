@@ -17,7 +17,7 @@ import (
 const tarpitTimeLayout = "2006-01-02T15:04:05.000000000Z"
 
 // SQLiteTelemetryStore persists passive, secret-hashed tarpit telemetry inside the isolated container's own SQLite DB
-// (never touching KYUU's main control-plane database or Vault) with 90-day automatic retention pruning (PRD Section 5.3).
+// (never touching KYUU's main control-plane database or Vault) with 90-day automatic retention pruning.
 type SQLiteTelemetryStore struct {
 	db *sql.DB
 }
@@ -123,7 +123,7 @@ ON CONFLICT(id) DO NOTHING`,
 	return err
 }
 
-// PruneExpiredTelemetry deletes all telemetry rows whose expires_at <= now (default 90-day retention per PRD 5.3).
+// PruneExpiredTelemetry deletes all telemetry rows whose expires_at <= now (default 90-day retention).
 func (s *SQLiteTelemetryStore) PruneExpiredTelemetry(ctx context.Context, now time.Time) (int64, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()

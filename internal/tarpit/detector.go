@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// CadenceLabel classifies per-source probing behavior as an experimental telemetry tag (PRD Module 5.2).
+// CadenceLabel classifies per-source probing behavior as an experimental telemetry tag.
 type CadenceLabel string
 
 const (
@@ -93,7 +93,7 @@ const (
 )
 
 // CadenceDetector maintains a bounded per-source sliding window classifying probing rhythms into
-// experimental_agent_suspected, automated_scanner, or background_probe (PRD Module 5.2).
+// experimental_agent_suspected, automated_scanner, or background_probe.
 type CadenceDetector struct {
 	mu      sync.Mutex
 	cfg     DetectorConfig

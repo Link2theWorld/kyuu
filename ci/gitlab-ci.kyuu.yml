@@ -1,4 +1,4 @@
-# KYUU Pre-Merge Security Gate — Reusable GitLab CI Template (PRD 3.2 P1)
+# KYUU Pre-Merge Security Gate — Reusable GitLab CI Template
 # Include in .gitlab-ci.yml:
 #   include:
 #     - local: 'ci/gitlab-ci.kyuu.yml'

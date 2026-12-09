@@ -9,7 +9,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
-// SlackNotifier delivers KYUU Block Kit cards with PRD 11.10 color bars and GitHub Issue links (PRD 3.1).
+// SlackNotifier delivers KYUU Block Kit cards with color bars and GitHub Issue links.
 type SlackNotifier struct {
 	PluginID       string
 	Endpoint       string

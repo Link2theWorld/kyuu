@@ -24,7 +24,7 @@ type Options struct {
 	ExpandAI  bool
 }
 
-// Renderer renders PRD Section 11.8 components with localized English-first strings and terminal-aware styling.
+// Renderer renders components with localized English-first strings and terminal-aware styling.
 type Renderer struct {
 	cat      *i18n.Catalog
 	styler   Styler
@@ -87,7 +87,7 @@ func (r *Renderer) WithExpandAI(expand bool) *Renderer {
 	return &cp
 }
 
-// RenderFindingCard renders Component 1 (Finding Card) per PRD Section 11.8 & 11.9:
+// RenderFindingCard renders Component 1 (Finding Card):
 //  1. Severity label + Title (<= 72 chars)
 //  2. asset · reachability (plus login history data-gap line when applicable)
 //  3. Fix · <template_id> + indented deterministic commands
@@ -112,7 +112,7 @@ func (r *Renderer) RenderFindingCard(f core.Finding) string {
 	b.WriteString(r.styler.Secondary(SanitizeCopy(metaLine)))
 	b.WriteString("\n")
 
-	// Optional data-gap line (PRD 11.9: "Last login: unknown · history 12 d")
+	// Optional data-gap line (e.g. "Last login: unknown · history 12 d")
 	if histLine := r.formatLoginHistoryLine(f); histLine != "" {
 		b.WriteString(" ")
 		b.WriteString(r.styler.Secondary(SanitizeCopy(histLine)))
@@ -144,7 +144,7 @@ func (r *Renderer) RenderFindingCard(f core.Finding) string {
 		}
 	}
 
-	// Section 4: AI explanation (folded by default, with "AI" badge only — zero disclaimers per PRD 11.8 & 11.9)
+	// Section 4: AI explanation (folded by default, with "AI" badge only — zero disclaimers)
 	aiProse := SanitizeCopy(f.AIExplanation)
 	if aiProse != "" {
 		b.WriteString("\n ")
@@ -173,7 +173,7 @@ func (r *Renderer) RenderFindingCard(f core.Finding) string {
 	return b.String()
 }
 
-// RenderZeroTrustBar renders the 6-segment Zero Trust score bar per PRD Section 11.8:
+// RenderZeroTrustBar renders the 6-segment Zero Trust score bar:
 // PASS -> success (███), partial/fail -> warning (▓▓▓ / ▒▒▒), N/A -> inset slash segment (///).
 func (r *Renderer) RenderZeroTrustBar(zt core.ZeroTrustScore) string {
 	canonical := core.DefaultZeroTrustLaws()
@@ -195,14 +195,14 @@ func (r *Renderer) RenderZeroTrustBar(zt core.ZeroTrustScore) string {
 			segments = append(segments, r.styler.Warning("▓▓▓"))
 		case core.ZTFail:
 			segments = append(segments, r.styler.Warning("▒▒▒"))
-		default: // ZTNotAssessed -> inset slash segment per PRD 11.8
+		default: // ZTNotAssessed -> inset slash segment
 			segments = append(segments, r.styler.Inset("///"))
 		}
 	}
 	return strings.Join(segments, " ")
 }
 
-// RenderAuditSummary renders Component 2 (Audit Summary) per PRD Section 11.8:
+// RenderAuditSummary renders Component 2 (Audit Summary):
 // - Pinned active INTRUSION alerts at top when present
 // - KYUU · N hosts · YYYY-MM-DD
 // - Zero trust 55/100 · 3/6 + 6-segment Zero Trust bar
@@ -210,7 +210,7 @@ func (r *Renderer) RenderZeroTrustBar(zt core.ZeroTrustScore) string {
 func (r *Renderer) RenderAuditSummary(report core.AuditReport) string {
 	var b strings.Builder
 
-	// Pin active INTRUSION alerts at the very top (PRD 11.8: "有未处理的入侵告警时置顶")
+	// Pin active INTRUSION alerts at the very top
 	for _, intr := range report.ActiveIntrusions {
 		host := resolveIntrusionHost(intr)
 		title := r.cat.T(i18n.KeyIntrusionTitle)
@@ -258,7 +258,7 @@ func (r *Renderer) RenderAuditSummary(report core.AuditReport) string {
 	}
 
 	b.WriteString("\n")
-	// Pre-compute title column width for neat tabular alignment matching PRD 11.8.
+	// Pre-compute title column width for neat tabular alignment.
 	titles := make([]string, len(push))
 	maxTitleWidth := 0
 	for i, f := range push {
@@ -308,7 +308,7 @@ func (r *Renderer) RenderAuditSummary(report core.AuditReport) string {
 	return b.String()
 }
 
-// RenderIntrusionAlert renders Component 3 (Intrusion Alert) per PRD Section 11.8:
+// RenderIntrusionAlert renders Component 3 (Intrusion Alert):
 // - Reverse-video " INTRUSION " badge (error / errorContainer; zero blinking; zero '!')
 // - Title: "Decoy used · <host>"
 // - Deterministic fields: Time, Decoy (defanged), Source IP, ASN, Credential
@@ -365,7 +365,7 @@ func (r *Renderer) RenderIntrusionAlert(alert core.IntrusionAlert) string {
 		b.WriteString("\n")
 	}
 
-	// Attacker-controlled payload isolated in truncated, escaped monospace block (PRD 6.3 & 11.8).
+	// Attacker-controlled payload isolated in truncated, escaped monospace block.
 	ua := escapeUntrustedMonospace(nonEmptyOrUnknown(r.cat, alert.Event.UserAgent), 160)
 	b.WriteString("\n")
 	b.WriteString(r.styler.IntrusionSurface(fmt.Sprintf("   %s: %s", r.cat.T(i18n.KeyIntrusionFieldUA), ua)))
@@ -415,7 +415,7 @@ func (r *Renderer) RenderIntrusionAlert(alert core.IntrusionAlert) string {
 	return b.String()
 }
 
-// RenderReconDigest renders Component 4 (Recon Digest) as a neutral-colored table per PRD Section 11.8:
+// RenderReconDigest renders Component 4 (Recon Digest) as a neutral-colored table:
 // Columns: ASN, Hits, Top path, vs last week. Never uses error or warning colors.
 func (r *Renderer) RenderReconDigest(digest core.ReconDigest) string {
 	var b strings.Builder
@@ -490,7 +490,7 @@ func (r *Renderer) RenderReconDigest(digest core.ReconDigest) string {
 	return b.String()
 }
 
-// RenderDiffPreview renders Component 5 (Diff Preview) per PRD Section 11.8:
+// RenderDiffPreview renders Component 5 (Diff Preview):
 // Added lines (+) in success, removed lines (-) in onSurfaceVariant.
 func (r *Renderer) RenderDiffPreview(diff string) string {
 	trimmed := strings.TrimRight(diff, "\r\n")
@@ -512,7 +512,7 @@ func (r *Renderer) RenderDiffPreview(diff string) string {
 	return strings.Join(out, "\n")
 }
 
-// RenderZeroTrustLawStatus formats a Zero Trust law status per PRD 11.9 ("Not assessed" with zero excuses).
+// RenderZeroTrustLawStatus formats a Zero Trust law status ("Not assessed" with zero excuses).
 func (r *Renderer) RenderZeroTrustLawStatus(status core.ZeroTrustStatus) string {
 	switch status {
 	case core.ZTPass:

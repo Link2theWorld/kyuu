@@ -11,14 +11,14 @@ import (
 )
 
 const (
-	// DiscordColorIntrusion is PRD 11.3 error (#BA1A1A), reserved strictly for INTRUSION.
+	// DiscordColorIntrusion is error (#BA1A1A), reserved strictly for INTRUSION.
 	DiscordColorIntrusion = 0xBA1A1A
-	// DiscordColorWarning is PRD 11.3 warning (#8B5000), used for CRITICAL and HIGH.
+	// DiscordColorWarning is warning (#8B5000), used for CRITICAL and HIGH.
 	DiscordColorWarning = 0x8B5000
 
-	// SlackColorIntrusion is PRD 11.3 error (#BA1A1A), reserved strictly for INTRUSION.
+	// SlackColorIntrusion is error (#BA1A1A), reserved strictly for INTRUSION.
 	SlackColorIntrusion = "#BA1A1A"
-	// SlackColorWarning is PRD 11.3 warning (#8B5000), used for CRITICAL and HIGH.
+	// SlackColorWarning is warning (#8B5000), used for CRITICAL and HIGH.
 	SlackColorWarning = "#8B5000"
 
 	maxFindingTitleRunes = 72
@@ -32,7 +32,7 @@ var (
 	ipLikePattern     = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}\b`)
 )
 
-// DefaultResponseActions lists the canonical PRD 11.8 intrusion response actions.
+// DefaultResponseActions lists the canonical intrusion response actions.
 var DefaultResponseActions = []string{
 	"Isolate host",
 	"Rotate credentials",
@@ -51,7 +51,7 @@ func PlainRiskLabel(level core.RiskLevel) string {
 	return string(level)
 }
 
-// TelegramLabel formats a risk level according to PRD 11.10:
+// TelegramLabel formats a risk level:
 // INTRUSION 🟥 · CRITICAL 🟧 · HIGH 🟨 · PASS ✅; all others use text label only.
 func TelegramLabel(level core.RiskLevel) string {
 	switch level {
@@ -134,7 +134,7 @@ func DominantRisk(ev core.NotificationEvent) core.RiskLevel {
 	}
 }
 
-// NtfyPriority returns the PRD 11.10 ntfy Priority header value:
+// NtfyPriority returns the ntfy Priority header value:
 // INTRUSION: 5, CRITICAL: 4, HIGH & audit summary: 3, recon digest: 2.
 func NtfyPriority(ev core.NotificationEvent) string {
 	if EffectiveKind(ev) == core.NotifyReconDigest {
@@ -150,7 +150,7 @@ func NtfyPriority(ev core.NotificationEvent) string {
 	}
 }
 
-// EmailSubjectPrefix returns the PRD 11.10 bracketed email subject tag:
+// EmailSubjectPrefix returns the bracketed email subject tag:
 // [INTRUSION], [CRITICAL], [HIGH], [AUDIT], or [RECON].
 func EmailSubjectPrefix(ev core.NotificationEvent) string {
 	if EffectiveKind(ev) == core.NotifyReconDigest {
@@ -168,7 +168,7 @@ func EmailSubjectPrefix(ev core.NotificationEvent) string {
 	}
 }
 
-// DiscordColor returns the PRD 11.10 Discord embed sidebar color, or nil when no color bar applies.
+// DiscordColor returns the Discord embed sidebar color, or nil when no color bar applies.
 func DiscordColor(ev core.NotificationEvent) *int {
 	switch DominantRisk(ev) {
 	case core.RiskIntrusion:
@@ -182,7 +182,7 @@ func DiscordColor(ev core.NotificationEvent) *int {
 	}
 }
 
-// SlackColor returns the PRD 11.10 Slack attachment hex color bar, or "" when neutral (no color bar).
+// SlackColor returns the Slack attachment hex color bar, or "" when neutral (no color bar).
 func SlackColor(ev core.NotificationEvent) string {
 	switch DominantRisk(ev) {
 	case core.RiskIntrusion:
@@ -194,7 +194,7 @@ func SlackColor(ev core.NotificationEvent) string {
 	}
 }
 
-// CleanCopy enforces PRD 11.9 copy restraint: factual short phrases, zero '!', zero "100%" or "guaranteed".
+// CleanCopy enforces copy restraint: factual short phrases, zero '!', zero "100%" or "guaranteed".
 func CleanCopy(s string) string {
 	if s == "" {
 		return ""
@@ -221,7 +221,7 @@ func TruncateRunes(s string, maxRunes int) string {
 	return string(runes[:maxRunes-3]) + "..."
 }
 
-// EnsureDefangedURL idempotently neutralizes HTTP(S) decoy/callback URLs via core.DefangURL (PRD 5.2).
+// EnsureDefangedURL idempotently neutralizes HTTP(S) decoy/callback URLs via core.DefangURL.
 func EnsureDefangedURL(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -281,7 +281,7 @@ type RenderedNotification struct {
 	Footer        string
 }
 
-// FormatNotification renders a NotificationEvent applying MinimalDetail redaction, URL defanging, and PRD 11.8-11.10 rules.
+// FormatNotification renders a NotificationEvent applying MinimalDetail redaction, URL defanging, and per-channel formatting rules.
 func FormatNotification(ev core.NotificationEvent, channelMinimal bool, labelFn RiskLabelFunc) RenderedNotification {
 	if labelFn == nil {
 		labelFn = PlainRiskLabel
@@ -376,7 +376,7 @@ func formatAuditSummary(out *RenderedNotification, report *core.AuditReport, min
 	out.Title = fmt.Sprintf("KYUU · %d %s · %s", hostCount, hostWord, dateStr)
 
 	var lines []string
-	// Pin active intrusions first per PRD 11.8.
+	// Pin active intrusions first.
 	for _, intr := range report.ActiveIntrusions {
 		intrHost := CleanCopy(firstNonEmpty(intr.Trap.Host, intr.Event.Host, "Unknown"))
 		intrTitle := CleanCopy(DefangURLsInText(intr.Title))

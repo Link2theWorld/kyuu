@@ -17,7 +17,7 @@ import (
 
 const (
 	defaultHTTPTimeout   = 30 * time.Second
-	maxLLMResponseBytes  = 1 << 20 // 1 MiB cap per PRD 5.1 lightweight memory guardrail
+	maxLLMResponseBytes  = 1 << 20 // 1 MiB cap lightweight memory guardrail
 	defaultOllamaBaseURL = "http://127.0.0.1:11434"
 	defaultOpenAIBaseURL = "https://api.openai.com"
 	defaultOllamaModel   = "llama3.2"
@@ -39,7 +39,7 @@ type CompletionResponse struct {
 	Model            string
 }
 
-// Client abstracts Ollama (/api/chat) and OpenAI-compatible (/v1/chat/completions) LLM endpoints (PRD 9.5).
+// Client abstracts Ollama (/api/chat) and OpenAI-compatible (/v1/chat/completions) LLM endpoints.
 type Client interface {
 	Provider() string
 	Model() string
@@ -286,7 +286,7 @@ func (c *OpenAIClient) Complete(ctx context.Context, req CompletionRequest) (Com
 	}, nil
 }
 
-// OllamaClient calls local or self-hosted Ollama /api/chat endpoints (PRD 9.5).
+// OllamaClient calls local or self-hosted Ollama /api/chat endpoints.
 type OllamaClient struct {
 	endpoint string
 	model    string

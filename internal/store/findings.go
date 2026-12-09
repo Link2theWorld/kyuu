@@ -64,7 +64,7 @@ WHERE status IN (?, ?)
 	return affected, nil
 }
 
-// UpsertScanFindings reconciles the findings observed during an audit scan against stored state (PRD Section 9.3):
+// UpsertScanFindings reconciles the findings observed during an audit scan against stored state:
 //  1. Auto-reopens expired 'accepted' / 'allowlisted' findings as of scanTime.
 //  2. Sanitizes all Evidence maps so plaintext secrets never enter SQLite.
 //  3. New findings start as 'new'; unseen active findings ('new', 'notified', 'ticketed', 'regressed') become 'fixed';
@@ -209,7 +209,7 @@ func (s *Store) MarkFindingTicketed(ctx context.Context, idOrShortID, ticketURL 
 	return nil
 }
 
-// AcceptFinding marks a finding as 'accepted' with a MANDATORY non-zero expiration timestamp (PRD 9.3).
+// AcceptFinding marks a finding as 'accepted' with a MANDATORY non-zero expiration timestamp.
 func (s *Store) AcceptFinding(ctx context.Context, idOrShortID string, expiresAt time.Time) error {
 	if expiresAt.IsZero() {
 		return ErrExpiryRequired

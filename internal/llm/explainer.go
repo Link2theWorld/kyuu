@@ -41,7 +41,7 @@ type ExplainerConfig struct {
 }
 
 // Explainer enriches already-ranked deterministic findings and intrusion alerts with human-readable prose
-// while enforcing all PRD Section 5.1 & 6.1–6.4 red lines:
+// while enforcing all red lines:
 // - Never alters finding existence, severity, reachability, ranking, visibility, or deterministic commands.
 // - Enforces Layer 1 + Layer 2 semantic placeholder redaction and Vault-encrypted redaction map round-trip.
 // - Enforces daily/monthly token budgets and content-hash deduplication for unchanged findings.
@@ -89,7 +89,7 @@ func (e *Explainer) Enabled() bool {
 }
 
 // ComputeFindingFactHash computes a deterministic SHA-256 digest over a finding's structured facts
-// so unchanged findings skip redundant LLM calls across scans (PRD Section 5.1).
+// so unchanged findings skip redundant LLM calls across scans.
 func ComputeFindingFactHash(f core.Finding) string {
 	payload := struct {
 		Fingerprint string            `json:"fp"`
@@ -125,7 +125,7 @@ func ComputeFindingFactHash(f core.Finding) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// DeterministicFindingExplanation generates factual PRD 11.9-compliant fallback prose without calling any LLM.
+// DeterministicFindingExplanation generates factual copy-compliant fallback prose without calling any LLM.
 func DeterministicFindingExplanation(f core.Finding) string {
 	var parts []string
 
@@ -189,7 +189,7 @@ func DeterministicFindingExplanation(f core.Finding) string {
 	return out
 }
 
-// DeterministicIntrusionBrief produces a <= 5 line factual Attacker Intel Brief from deterministic fields (PRD 5.2 & 11.9).
+// DeterministicIntrusionBrief produces a <= 5 line factual Attacker Intel Brief from deterministic fields.
 func DeterministicIntrusionBrief(alert core.IntrusionAlert) string {
 	host := strings.TrimSpace(alert.Event.Host)
 	if host == "" {
@@ -321,13 +321,13 @@ func (e *Explainer) ExplainFinding(ctx context.Context, finding core.Finding, no
 		return f, false
 	}
 
-	// Step 4: Check daily and monthly token budgets BEFORE calling external LLM (PRD Section 5.1).
+	// Step 4: Check daily and monthly token budgets BEFORE calling external LLM.
 	estimatedTokens := EstimateTokens(sysPrompt) + EstimateTokens(userBlock) + defaultFindingMaxCompletionTokens
 	if !e.withinBudget(ctx, now, estimatedTokens) {
 		return f, false
 	}
 
-	// Step 5: Persist semantic placeholder mapping encrypted in SQLite via security.Vault (PRD Section 6.4).
+	// Step 5: Persist semantic placeholder mapping encrypted in SQLite via security.Vault.
 	sessionID := nextRedactionSessionID("finding", f.ShortID())
 	persistedInVault := false
 	if e.store != nil && e.vault != nil {
@@ -348,7 +348,7 @@ func (e *Explainer) ExplainFinding(ctx context.Context, finding core.Finding, no
 	}
 	e.recordUsage(ctx, now, resp)
 
-	// Step 7: Validate strict JSON schema, allowed template_id, and flatten command-like formatting (PRD 6.3).
+	// Step 7: Validate strict JSON schema, allowed template_id, and flatten command-like formatting.
 	validated, err := ValidateFindingResponse(resp.Content, allowed)
 	if err != nil {
 		return f, false
@@ -381,7 +381,7 @@ func (e *Explainer) ExplainFinding(ctx context.Context, finding core.Finding, no
 	return f, true
 }
 
-// ExplainIntrusion generates an Attacker Intel Brief (<= 5 lines) for an internal canary alert (PRD 5.2 & 6.3).
+// ExplainIntrusion generates an Attacker Intel Brief (<= 5 lines) for an internal canary alert.
 // Falls back cleanly to DeterministicIntrusionBrief on --no-llm, budget exhaustion, or validation failure.
 func (e *Explainer) ExplainIntrusion(ctx context.Context, alert core.IntrusionAlert, now time.Time) (core.IntrusionAlert, bool) {
 	out := alert

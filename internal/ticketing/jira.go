@@ -27,7 +27,7 @@ type JiraIssue struct {
 	Fingerprint string   `json:"fingerprint"`
 }
 
-// JiraClient creates ADF-formatted Jira Cloud v3 issues and executes workflow status transitions (PRD 3.2 P2).
+// JiraClient creates ADF-formatted Jira Cloud v3 issues and executes workflow status transitions.
 type JiraClient struct {
 	BaseURL        string
 	ProjectKey     string

@@ -1,4 +1,4 @@
-/* KYUU Web Dashboard — Minimalist Myntra Design System (PRD Section 11) */
+/* KYUU Web Dashboard — Minimalist Myntra Design System */
 
 :root,
 [data-theme="light"] {
@@ -658,7 +658,7 @@ time {
   color: var(--status-success);
 }
 
-/* Operational errors (e.g. failed fetch) use warning, NEVER error (PRD 11.3) */
+/* Operational errors (e.g. failed fetch) use warning, NEVER error */
 .operational-notice {
   display: flex;
   align-items: center;
@@ -878,7 +878,7 @@ time {
   color: var(--on-surface-variant);
 }
 
-/* PRD 6.3 Rule 3: Deterministic Remediation block (monospace + copy button) */
+/* Deterministic Remediation block (monospace + copy button) */
 .remediation-block {
   margin-top: 14px;
 }
@@ -914,7 +914,7 @@ time {
   color: var(--on-surface-variant);
 }
 
-/* PRD 6.3 Rule 3 & 11.8: AI explanation folded by default, AI badge only, strictly plain text, NO copy button */
+/* AI explanation folded by default, AI badge only, strictly plain text, NO copy button */
 .ai-fold {
   margin-top: 12px;
   background-color: var(--surface-block);
@@ -1058,7 +1058,7 @@ time {
   opacity: 0.65;
 }
 
-/* Filter bar — <input> is one of the 3 permitted border locations per PRD 11.1 */
+/* Filter bar — <input> is one of the 3 permitted border locations */
 .filter-bar {
   display: flex;
   align-items: center;

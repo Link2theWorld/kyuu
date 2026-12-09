@@ -11,11 +11,11 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
-// MaxRecommendedTraps caps smart trap recommendations to 2-3 high-hit, non-disruptive placements (PRD 5.2).
+// MaxRecommendedTraps caps smart trap recommendations to 2-3 high-hit, non-disruptive placements.
 const MaxRecommendedTraps = 3
 
 // RecommendTraps deterministically selects 2-3 high-hit, non-disruptive canary placements
-// from Module 1, 2, and 4 findings and read-only host/proxy facts (PRD Section 5.2 & 4.1).
+// from Module 1, 2, and 4 findings and read-only host/proxy facts.
 func RecommendTraps(findings []core.Finding, facts []core.Fact) []core.TrapCandidate {
 	activeFindings := make([]core.Finding, 0, len(findings))
 	for _, f := range findings {
@@ -490,7 +490,7 @@ func selectFallbackCandidates(findings []core.Finding, _ factIndex) []core.TrapC
 	return out
 }
 
-// DefaultProxyDecoyRoutes returns the canonical external reverse-proxy decoy paths (PRD 5.1 & Brief).
+// DefaultProxyDecoyRoutes returns the canonical external reverse-proxy decoy paths.
 func DefaultProxyDecoyRoutes() []string {
 	return []string{"/.env", "/admin-backup", "/.git/config"}
 }

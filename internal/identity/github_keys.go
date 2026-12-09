@@ -292,7 +292,7 @@ func (c *GitHubKeysCollector) Collect(ctx context.Context, target core.TargetCon
 
 			resp, err := client.Do(req)
 			if err != nil {
-				// Graceful offline fallback per PRD Module 1 & Section 8.
+				// Graceful offline fallback.
 				continue
 			}
 			body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))

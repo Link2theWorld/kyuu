@@ -38,11 +38,11 @@ func openTestVaultAndLedger(t *testing.T) (*security.Vault, *security.Ledger) {
 func assertCFRestrainedCopy(t *testing.T, label, text string) {
 	t.Helper()
 	if strings.Contains(text, "!") {
-		t.Errorf("%s contains exclamation mark prohibited by PRD 11.9: %q", label, text)
+		t.Errorf("%s contains exclamation mark prohibited: %q", label, text)
 	}
 	lower := strings.ToLower(text)
 	if strings.Contains(lower, "100%") || strings.Contains(lower, "guaranteed") {
-		t.Errorf("%s contains prohibited marketing phrase (PRD 11.9): %q", label, text)
+		t.Errorf("%s contains prohibited marketing phrase: %q", label, text)
 	}
 }
 

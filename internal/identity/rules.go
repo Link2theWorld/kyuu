@@ -1112,7 +1112,7 @@ func isInteractiveShell(shell string) bool {
 	}
 }
 
-// isLegacyAccountName checks whether username contains PRD Module 2 legacy tokens:
+// isLegacyAccountName checks whether username contains legacy tokens:
 // test, dev, temp, backup, staging (without false-positiving on system names like udev).
 func isLegacyAccountName(username string) bool {
 	lower := strings.ToLower(strings.TrimSpace(username))

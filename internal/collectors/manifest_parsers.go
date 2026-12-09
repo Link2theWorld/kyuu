@@ -498,7 +498,7 @@ func normalizeComposeLabels(raw any) map[string]string {
 	return out
 }
 
-// DetectPaaSPlatform identifies Coolify, Dokploy, or Portainer managed containers to prevent false positives (PRD 3.3).
+// DetectPaaSPlatform identifies Coolify, Dokploy, or Portainer managed containers to prevent false positives.
 func DetectPaaSPlatform(labels map[string]string, networkMode, composePath string) string {
 	lowerNet := strings.ToLower(networkMode)
 	lowerPath := strings.ToLower(composePath)

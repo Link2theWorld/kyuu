@@ -23,14 +23,14 @@ const (
 	defaultExportTimeout = 15 * time.Second
 )
 
-// GitHubLabel represents a repository label definition synced via GitHub REST API (PRD 11.10).
+// GitHubLabel represents a repository label definition synced via GitHub REST API.
 type GitHubLabel struct {
 	Name        string `json:"name"`
 	Color       string `json:"color"`
 	Description string `json:"description,omitempty"`
 }
 
-// AllKyuuLabels returns the canonical PRD 11.10 GitHub Issue labels using PRD 11.3 light-theme hex values.
+// AllKyuuLabels returns the canonical GitHub Issue labels using light-theme hex values.
 func AllKyuuLabels() []GitHubLabel {
 	return []GitHubLabel{
 		{Name: "kyuu:intrusion", Color: "BA1A1A", Description: "KYUU active canary intrusion alert"},
@@ -41,7 +41,7 @@ func AllKyuuLabels() []GitHubLabel {
 	}
 }
 
-// LabelForRisk maps a core.RiskLevel to its PRD 11.10 GitHub Issue label and hex color.
+// LabelForRisk maps a core.RiskLevel to its GitHub Issue label and hex color.
 func LabelForRisk(level core.RiskLevel) GitHubLabel {
 	switch level {
 	case core.RiskIntrusion:
@@ -69,7 +69,7 @@ type CreatedIssue struct {
 	Fingerprint string   `json:"fingerprint"`
 }
 
-// GitHubIssuesClient creates sanitized GitHub Issues and syncs PRD 11.10 kyuu:* labels (PRD 3.2).
+// GitHubIssuesClient creates sanitized GitHub Issues and syncs kyuu:* labels.
 type GitHubIssuesClient struct {
 	BaseURL        string
 	Owner          string
@@ -105,7 +105,7 @@ func NewGitHubIssuesClientFromSlug(slug, secretVaultRef string, vault notifiers.
 	return NewGitHubIssuesClient(parts[0], parts[1], secretVaultRef, vault, httpClient), nil
 }
 
-// SyncLabels creates or updates all 5 canonical PRD 11.10 kyuu:* labels in the target repository.
+// SyncLabels creates or updates all 5 canonical kyuu:* labels in the target repository.
 func (c *GitHubIssuesClient) SyncLabels(ctx context.Context) error {
 	for _, lbl := range AllKyuuLabels() {
 		if err := c.EnsureLabel(ctx, lbl); err != nil {
@@ -301,7 +301,7 @@ func (c *GitHubIssuesClient) postIssue(ctx context.Context, token, title, body s
 	}, nil
 }
 
-// FormatFindingIssueTitle builds a restrained factual GitHub Issue title (PRD 11.9).
+// FormatFindingIssueTitle builds a restrained factual GitHub Issue title.
 func FormatFindingIssueTitle(f core.Finding) string {
 	sev := notifiers.PlainRiskLabel(f.Severity)
 	cleanTitle := notifiers.CleanCopy(redactSecretText(f.Title))

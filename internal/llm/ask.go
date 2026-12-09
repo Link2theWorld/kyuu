@@ -22,7 +22,7 @@ const defaultAskMaxCompletionTokens = 256
 var ErrEmptyQuery = errors.New("llm: ask query cannot be empty")
 
 // ReadOnlyStore restricts `kyuu ask` at compile time to pure read-only queries over findings, facts, and trap events.
-// Zero write methods exist on this interface, guaranteeing PRD 6.1 & 6.2 ("只做查询，不会触发任何写操作").
+// Zero write methods exist on this interface, guaranteeing that queries never trigger writes.
 type ReadOnlyStore interface {
 	ListFindings(ctx context.Context, filter store.FindingFilter) ([]core.Finding, error)
 	ListFacts(ctx context.Context, targetID, kind string) ([]core.Fact, error)

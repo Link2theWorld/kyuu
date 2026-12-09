@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	// ModuleID identifies findings emitted by the KYUU pre-merge CI gate (PRD 3.2 P1).
+	// ModuleID identifies findings emitted by the KYUU pre-merge CI gate.
 	ModuleID = "module-ci-gate"
 
 	RuleCIPlaintextSecret         = "ci.plaintext_secret"
@@ -41,7 +41,7 @@ const (
 	maxCIScanFileBytes = 2 << 20 // 2 MiB per file cap
 )
 
-// GateOptions configures deterministic pre-merge repository inspection (PRD 3.2 P1).
+// GateOptions configures deterministic pre-merge repository inspection.
 type GateOptions struct {
 	RepoRoot             string
 	IntelDir             string
@@ -212,7 +212,7 @@ func isBlockingCIFinding(f core.Finding) bool {
 	}
 }
 
-// RenderTerminalReport writes a restrained PRD Section 11 terminal summary of the CI gate run.
+// RenderTerminalReport writes a restrained terminal summary of the CI gate run.
 // Respects NO_COLOR and non-TTY streams automatically when mode == ui.ColorModeAuto.
 func RenderTerminalReport(w io.Writer, res *GateResult, mode ui.ColorMode) string {
 	if mode == ui.ColorModeAuto {

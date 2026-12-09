@@ -21,7 +21,7 @@ import (
 func assertCleanCopy(t *testing.T, label, out string) {
 	t.Helper()
 	if err := ui.ValidateCopy(out); err != nil {
-		t.Errorf("%s violated PRD 11.9 copy rules: %v\nOutput:\n%s", label, err, out)
+		t.Errorf("%s violated copy rules: %v\nOutput:\n%s", label, err, out)
 	}
 }
 

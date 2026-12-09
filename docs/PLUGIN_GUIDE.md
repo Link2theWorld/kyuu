@@ -21,7 +21,7 @@ Adding a new `core.Collector`, `core.Notifier`, or single-purpose `core.Rule` is
 1. **Read-only collection:** Collectors read target state only and respect `ctx.Done()`. Never execute state-changing commands on a target host.
 2. **Zero raw secret values:** Never store plaintext passwords, API keys, tokens, or private keys in `Fact.Data` or `Finding.Evidence`. Record only metadata (`secret_kind`, `key_name`, `location`, `line`, `value_sha256`, `estimated_age_days`). Always construct facts with `core.NewFact` and populate finding evidence with `finding.SetEvidence(...)`.
 3. **Deterministic evaluation:** Rules, scoring, and remediation command rendering must be pure deterministic functions of `EvalContext` and `Finding` fields.
-4. **Restrained English-first copy (PRD 11.9):** Write concise facts and actions only (`<= 72` rune titles). Avoid exclamation marks, absolute marketing claims, defensive disclaimers, or verbose excuses on `Not assessed`.
+4. **Restrained English-first copy:** Write concise facts and actions only (`<= 72` rune titles). Avoid exclamation marks, absolute marketing claims, defensive disclaimers, or verbose excuses on `Not assessed`.
 5. **Privacy and defanging:** Notifiers must honor `MinimalDetail` mode and pass decoy URLs through `core.DefangURL` so chat link-preview crawlers cannot accidentally fire internal traps.
 6. **Strictly no hack-back:** Trap plugins perform passive deception and event parsing only.
 

@@ -11,7 +11,7 @@ import (
 
 const defaultTelegramAPIBase = "https://api.telegram.org"
 
-// TelegramNotifier delivers KYUU alerts via Telegram Bot API sendMessage (PRD 3.1 & 11.10).
+// TelegramNotifier delivers KYUU alerts via Telegram Bot API sendMessage.
 type TelegramNotifier struct {
 	PluginID       string
 	Endpoint       string

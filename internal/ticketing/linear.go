@@ -30,7 +30,7 @@ const (
 	LinearPriorityLow    = 4
 )
 
-// LinearIssue represents a Linear remediation ticket managed by KYUU (PRD 3.2 & 4.2).
+// LinearIssue represents a Linear remediation ticket managed by KYUU.
 type LinearIssue struct {
 	ID          string   `json:"id"`
 	Identifier  string   `json:"identifier"`
@@ -44,7 +44,7 @@ type LinearIssue struct {
 	Fingerprint string   `json:"fingerprint,omitempty"`
 }
 
-// LinearClient synchronizes KYUU findings with Linear GraphQL issues and auto-closes fixed items (PRD 3.2 P1).
+// LinearClient synchronizes KYUU findings with Linear GraphQL issues and auto-closes fixed items.
 type LinearClient struct {
 	Endpoint       string
 	TeamID         string
@@ -294,7 +294,7 @@ func (c *LinearClient) FindIssueByFingerprint(ctx context.Context, fingerprint s
 }
 
 // SyncFixedToDone automatically transitions open Linear issues matching fixed findings
-// to the team's completed / Done workflow state (PRD 3.2 & 4.2).
+// to the team's completed / Done workflow state.
 func (c *LinearClient) SyncFixedToDone(ctx context.Context, fixedFindings []core.Finding) ([]LinearIssue, error) {
 	if err := c.validate(); err != nil {
 		return nil, err

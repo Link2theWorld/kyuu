@@ -33,10 +33,10 @@ func repoFixturesDir(t *testing.T) string {
 	return abs
 }
 
-func assertPRD119Copy(t *testing.T, label, text string) {
+func assertCopyRules(t *testing.T, label, text string) {
 	t.Helper()
 	if err := ui.ValidateCopy(text); err != nil {
-		t.Errorf("%s violated PRD 11.9 copy rules: %v\nOutput:\n%s", label, err, text)
+		t.Errorf("%s violated copy rules: %v\nOutput:\n%s", label, err, text)
 	}
 }
 
@@ -82,7 +82,7 @@ func TestInit_VaultEncryption_TargetScripts_AndStrictDefaults(t *testing.T) {
 		t.Fatalf("RunInit failed: %v", err)
 	}
 
-	assertPRD119Copy(t, "kyuu init stdout", stdout.String())
+	assertCopyRules(t, "kyuu init stdout", stdout.String())
 
 	// External view MUST default strictly to 'none' unless explicitly chosen.
 	if res.ExternalViewMode != core.ExternalViewNone {
@@ -202,7 +202,7 @@ func TestInit_InteractiveWizardPrompts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("interactive RunInit failed: %v", err)
 	}
-	assertPRD119Copy(t, "interactive wizard stdout", stdout.String())
+	assertCopyRules(t, "interactive wizard stdout", stdout.String())
 	if res.ExternalViewMode != core.ExternalViewNone {
 		t.Fatalf("wizard default ExternalViewMode = %q, want none", res.ExternalViewMode)
 	}
@@ -349,7 +349,7 @@ func TestAudit_NoLLMvsMockOpenAIAndOllamaParity_Webhooks_Exports_AndGitHubIssue(
 		if err != nil {
 			t.Fatalf("[%s] RunAudit: %v", name, err)
 		}
-		assertPRD119Copy(t, name+" audit stdout", auditOut.String())
+		assertCopyRules(t, name+" audit stdout", auditOut.String())
 		return rep, jsonlPath, sarifPath
 	}
 
@@ -533,7 +533,7 @@ func TestShow_TrapPlan_TrapTest_LiveServe_Ask_AndLedgerTamperCheck(t *testing.T)
 	if _, err := app.RunShow(context.Background(), g, app.ShowOptions{FindingID: shortID, ExpandAI: false}); err != nil {
 		t.Fatalf("RunShow folded: %v", err)
 	}
-	assertPRD119Copy(t, "show folded", showFoldedBuf.String())
+	assertCopyRules(t, "show folded", showFoldedBuf.String())
 	if !strings.Contains(showFoldedBuf.String(), "▸ AI") || strings.Contains(showFoldedBuf.String(), "Expanded AI risk explanation") {
 		t.Fatalf("expected folded AI marker without prose, got:\n%s", showFoldedBuf.String())
 	}
@@ -542,7 +542,7 @@ func TestShow_TrapPlan_TrapTest_LiveServe_Ask_AndLedgerTamperCheck(t *testing.T)
 	if _, err := app.RunShow(context.Background(), g, app.ShowOptions{FindingID: shortID, ExpandAI: true}); err != nil {
 		t.Fatalf("RunShow --ai: %v", err)
 	}
-	assertPRD119Copy(t, "show expanded", showExpandedBuf.String())
+	assertCopyRules(t, "show expanded", showExpandedBuf.String())
 	if !strings.Contains(showExpandedBuf.String(), "Expanded AI risk explanation") {
 		t.Fatalf("expected expanded AI explanation with --ai, got:\n%s", showExpandedBuf.String())
 	}
@@ -583,7 +583,7 @@ func TestShow_TrapPlan_TrapTest_LiveServe_Ask_AndLedgerTamperCheck(t *testing.T)
 	if err != nil {
 		t.Fatalf("RunAsk: %v", err)
 	}
-	assertPRD119Copy(t, "kyuu ask stdout", askBuf.String())
+	assertCopyRules(t, "kyuu ask stdout", askBuf.String())
 	if !askRes.ReadOnly || len(askRes.Findings) < 2 {
 		t.Fatalf("expected >= 2 findings (orphan SSH key + public Redis), got %d", len(askRes.Findings))
 	}
@@ -627,7 +627,7 @@ func TestShow_TrapPlan_TrapTest_LiveServe_Ask_AndLedgerTamperCheck(t *testing.T)
 	if err != nil {
 		t.Fatalf("RunTrapPlan: %v", err)
 	}
-	assertPRD119Copy(t, "kyuu trap plan stdout", planBuf.String())
+	assertCopyRules(t, "kyuu trap plan stdout", planBuf.String())
 	if len(planRes.Bundle.Traps) != 3 {
 		t.Fatalf("expected 3 planned traps, got %d", len(planRes.Bundle.Traps))
 	}
@@ -646,7 +646,7 @@ func TestShow_TrapPlan_TrapTest_LiveServe_Ask_AndLedgerTamperCheck(t *testing.T)
 	if err != nil || len(selfResults) != 3 {
 		t.Fatalf("RunTrapTest failed: results=%+v err=%v", selfResults, err)
 	}
-	assertPRD119Copy(t, "kyuu trap test stdout", testBuf.String())
+	assertCopyRules(t, "kyuu trap test stdout", testBuf.String())
 	alertMu.Lock()
 	if len(intrusionEvents) != 0 {
 		t.Fatalf("self-test must never trigger intrusion alerts, got %d", len(intrusionEvents))

@@ -7,7 +7,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
-// Dashboard-specific localization message keys supplementing internal/i18n (PRD 11.9 & 11.12).
+// Dashboard-specific localization message keys supplementing internal/i18n.
 // Every English string contains facts and verbs only: zero '!', zero '100%', zero 'guaranteed',
 // zero defensive AI disclaimers, and zero explanatory excuses on 'Not assessed'.
 const (
@@ -199,7 +199,7 @@ type LocaleBundle struct {
 }
 
 // BuildLocaleBundle constructs the merged English-first resource map combining internal/i18n
-// and dashboard UI strings, falling back cleanly to "en" per PRD Section 11.12.
+// and dashboard UI strings, falling back cleanly to "en".
 func BuildLocaleBundle(locale string) LocaleBundle {
 	cat := i18n.Get(locale)
 	base := i18n.Default()

@@ -211,10 +211,10 @@ func TestRecommendTraps_MatchesGoldenManifestAndIsDeterministic(t *testing.T) {
 		t.Fatalf("candidate[2] reason %q should mention proxy %q and recon digest", candidates[2].Reason, exp2.Proxy)
 	}
 
-	// Verify PRD 11.9 copy rule: zero exclamation marks across all recommendations.
+	// Verify copy rule: zero exclamation marks across all recommendations.
 	for i, c := range candidates {
 		if strings.Contains(c.Reason, "!") {
-			t.Fatalf("candidate[%d] reason violates PRD 11.9 no-exclamation rule: %q", i, c.Reason)
+			t.Fatalf("candidate[%d] reason violates no-exclamation rule: %q", i, c.Reason)
 		}
 	}
 
@@ -321,7 +321,7 @@ func TestPlugins_RegisterAllAndFourTrapTypes(t *testing.T) {
 		t.Fatalf("expected 2 files for cloudtrail aws_canary, got %d", len(filesAWS))
 	}
 
-	// DNS canary must require Thinkst mode (PRD 5.2).
+	// DNS canary must require Thinkst mode.
 	if _, _, err := pAWS.Issue(core.TrapSpec{
 		PluginID:    PluginIDAWSCanary,
 		CallbackURL: "https://canary.acme.workers.dev",
@@ -778,7 +778,7 @@ func TestReceiver_WorkerHMAC_FalsePositiveControls_TwoTierRouting_AndReconDigest
 		t.Fatalf("public secret-scanner hits must never fire IntrusionAlerts, got %d", len(rec.ActiveIntrusions()))
 	}
 
-	// --- 4. Valid Signed Worker Internal Hit -> Immediate INTRUSION Alert (PRD 5.1, 11.8, 11.9) ---
+	// --- 4. Valid Signed Worker Internal Hit -> Immediate INTRUSION Alert ---
 	reqValid, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/traps/callback", bytes.NewReader(workerInternalBody))
 	reqValid.Header.Set("Content-Type", "application/json")
 	reqValid.Header.Set("User-Agent", "kyuu-cloudflare-canary/0.1")

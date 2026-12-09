@@ -127,7 +127,7 @@ func TestFindingLifecycleTransitionsAndMandatoryAcceptExpiry(t *testing.T) {
 		t.Fatalf("GetFinding by ShortID failed: %+v err=%v", gotShort, err)
 	}
 
-	// Filter repo-only findings for SARIF export (PRD 3.2).
+	// Filter repo-only findings for SARIF export.
 	repoFindings, err := st.ListFindings(ctx, FindingFilter{Scope: core.AssetScopeRepo})
 	if err != nil || len(repoFindings) != 1 || repoFindings[0].Fingerprint != fCompose.Fingerprint {
 		t.Fatalf("expected 1 repo finding for SARIF, got %+v err=%v", repoFindings, err)
@@ -364,7 +364,7 @@ func TestTrapsEncryptedRedactionMapsTokenBudgetsAnd90DayRetention(t *testing.T) 
 		t.Fatalf("expected untrusted newline escaped in stored UserAgent: %q", nonTestEvents[0].UserAgent)
 	}
 
-	// 2. Encrypted Redaction Maps (PRD 6.4)
+	// 2. Encrypted Redaction Maps
 	mapping := map[string]string{
 		"IP_PUB_01": "203.0.113.199",
 		"HOST_01":   "prod-billing-vps",

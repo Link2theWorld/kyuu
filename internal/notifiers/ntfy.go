@@ -12,7 +12,7 @@ import (
 
 const defaultNtfyEndpoint = "https://ntfy.sh"
 
-// NtfyNotifier delivers KYUU alerts to self-hosted ntfy or ntfy.sh with PRD 11.10 Priority headers.
+// NtfyNotifier delivers KYUU alerts to self-hosted ntfy or ntfy.sh with Priority headers.
 type NtfyNotifier struct {
 	PluginID       string
 	Endpoint       string

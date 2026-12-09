@@ -95,7 +95,7 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 		}
 	}
 
-	// Always display factual External View tradeoffs per PRD Module 1 & 11.9.
+	// Always display factual External View tradeoffs.
 	_, _ = fmt.Fprintln(out, " External view options")
 	for _, opt := range core.ExternalViewTradeoffs() {
 		_, _ = fmt.Fprintf(out, "   %-18s  %s\n", opt.Mode, ui.SanitizeCopy(opt.Tradeoffs))

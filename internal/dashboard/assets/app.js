@@ -278,7 +278,7 @@
       card.appendChild(el("p", "finding-history-line tabular-nums", f.history_line));
     }
 
-    /* PRD 6.3 Rule 3: Deterministic RemediationPlan.Commands ONLY */
+    /* Deterministic RemediationPlan.Commands ONLY */
     if (f.has_remediation) {
       var rem = el("div", "surface-block remediation-block");
       var remHdr = el("div", "remediation-header");
@@ -308,7 +308,7 @@
       card.appendChild(rem);
     }
 
-    /* PRD 6.3 Rule 3: AIExplanation folded by default, AI badge only, plain text, ZERO copy button */
+    /* AIExplanation folded by default, AI badge only, plain text, ZERO copy button */
     if (f.ai_explanation) {
       var details = document.createElement("details");
       details.className = "ai-fold";
@@ -419,7 +419,7 @@
   function renderOverviewView(container, data) {
     container.textContent = "";
 
-    /* Pinned active INTRUSION alerts at top (PRD 11.8) */
+    /* Pinned active INTRUSION alerts at top */
     if (data.active_intrusions && data.active_intrusions.length > 0) {
       for (var k = 0; k < data.active_intrusions.length; k += 1) {
         container.appendChild(renderIntrusionCard(data.active_intrusions[k]));

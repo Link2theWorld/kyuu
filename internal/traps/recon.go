@@ -13,7 +13,7 @@ import (
 
 // BuildReconDigest queries external decoy hits from SQLite for the 24-hour window ending at windowEnd
 // alongside the 7-day-prior 24-hour baseline window to compute daily ASN stats, hit counts, top paths,
-// and 7-day delta without ever firing an IntrusionAlert (PRD Sections 5.1, 5.2, 11.8).
+// and 7-day delta without ever firing an IntrusionAlert.
 func BuildReconDigest(ctx context.Context, st *store.Store, windowEnd time.Time) (*core.ReconDigest, error) {
 	if st == nil {
 		return nil, errors.New("traps: store is required to build recon digest")
@@ -78,7 +78,7 @@ type asnAccumulator struct {
 	pathHits  map[string]int
 }
 
-// AggregateReconDigest deterministically aggregates external recon events into a PRD 11.8 ReconDigest,
+// AggregateReconDigest deterministically aggregates external recon events into a ReconDigest,
 // strictly excluding self-tests, public secret-scanner verifications, and internal canary events.
 func AggregateReconDigest(
 	currentEvents []core.TrapTriggerEvent,

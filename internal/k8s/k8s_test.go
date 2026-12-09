@@ -246,7 +246,7 @@ users:
 		}
 		for _, txt := range []string{f.Title, f.Explanation, f.Remediation.Notes} {
 			if strings.Contains(txt, "!") || strings.Contains(strings.ToLower(txt), "100%") || strings.Contains(strings.ToLower(txt), "guaranteed") {
-				t.Errorf("PRD 11.9 copy violation on %s: %q", f.RuleID, txt)
+				t.Errorf("copy violation on %s: %q", f.RuleID, txt)
 			}
 		}
 		byRule[f.RuleID] = append(byRule[f.RuleID], f)

@@ -16,7 +16,7 @@ import (
 // ErrPlaintextSecretInEvidence is returned when raw secret values are detected in Finding.Evidence.
 var ErrPlaintextSecretInEvidence = errors.New("core: plaintext secret value prohibited in evidence")
 
-// RiskLevel defines visual and semantic severity labels per PRD Section 11.3.
+// RiskLevel defines visual and semantic severity labels.
 type RiskLevel string
 
 const (
@@ -30,7 +30,7 @@ const (
 	RiskNA        RiskLevel = "N/A"
 )
 
-// Valid reports whether r is a recognized PRD 11.3 risk level.
+// Valid reports whether r is a recognized risk level.
 func (r RiskLevel) Valid() bool {
 	switch r {
 	case RiskIntrusion, RiskCritical, RiskHigh, RiskMedium, RiskLow, RiskRecon, RiskPass, RiskNA:
@@ -64,7 +64,7 @@ func (r RiskLevel) Weight() int {
 	}
 }
 
-// TerminalSymbol returns the terminal glyph defined in PRD Section 11.6.
+// TerminalSymbol returns the terminal glyph.
 func (r RiskLevel) TerminalSymbol() string {
 	switch r {
 	case RiskIntrusion:
@@ -82,7 +82,7 @@ func (r RiskLevel) TerminalSymbol() string {
 	}
 }
 
-// ReachabilityLevel classifies deterministic network exposure per PRD Module 1.
+// ReachabilityLevel classifies deterministic network exposure.
 type ReachabilityLevel string
 
 const (
@@ -142,7 +142,7 @@ func (r Reachability) IsPublic() bool {
 	return r.Level.IsPublic()
 }
 
-// AssetScope distinguishes host-layer findings from repository findings (PRD Section 3.2 SARIF rule).
+// AssetScope distinguishes host-layer findings from repository findings (only repository findings export to SARIF).
 type AssetScope string
 
 const (
@@ -165,7 +165,7 @@ type Asset struct {
 	Scope    AssetScope `json:"scope" yaml:"scope"`
 }
 
-// FindingStatus models the finding lifecycle defined in PRD Section 9.3.
+// FindingStatus models the finding lifecycle.
 type FindingStatus string
 
 const (
@@ -304,7 +304,7 @@ func (f *Finding) EnsureFingerprint(keyEvidence string) string {
 	return f.Fingerprint
 }
 
-// ShortID returns the 8-character hex prefix (e.g. "7f3e2a91") per PRD Section 11.8.
+// ShortID returns the 8-character hex prefix (e.g. "7f3e2a91").
 func (f Finding) ShortID() string {
 	fp := f.Fingerprint
 	if fp == "" {
@@ -638,7 +638,7 @@ func NewFact(collector, targetID, kind, key string, data map[string]any) Fact {
 	}
 }
 
-// ZeroTrustLawID enumerates the 6 Zero Trust laws from PRD Module 4.
+// ZeroTrustLawID enumerates the 6 Zero Trust laws.
 type ZeroTrustLawID string
 
 const (
@@ -652,7 +652,7 @@ const (
 	TotalZeroTrustLaws = 6
 )
 
-// ZeroTrustStatus models per-law assessment outcomes per PRD Module 4.
+// ZeroTrustStatus models per-law assessment outcomes.
 type ZeroTrustStatus string
 
 const (
@@ -718,7 +718,7 @@ type ZeroTrustScore struct {
 	Laws          []ZeroTrustLawAssessment `json:"laws" yaml:"laws"`
 }
 
-// Summary formats the score paired with assessed coverage per PRD Section 11.8 (e.g. "55/100 · 3/6").
+// Summary formats the score paired with assessed coverage (e.g. "55/100 · 3/6").
 func (z ZeroTrustScore) Summary() string {
 	total := z.TotalLaws
 	if total <= 0 {
@@ -803,7 +803,7 @@ func CalculateZeroTrustScore(assessments []ZeroTrustLawAssessment) ZeroTrustScor
 	}
 }
 
-// TrapTier differentiates high-confidence internal intrusion canaries from external recon decoys (PRD 5.1).
+// TrapTier differentiates high-confidence internal intrusion canaries from external recon decoys.
 type TrapTier string
 
 const (
@@ -816,7 +816,7 @@ func (t TrapTier) Valid() bool {
 	return t == TrapTierInternal || t == TrapTierExternal
 }
 
-// TrapCandidate represents a smart placement recommendation generated from audit findings (PRD 5.2).
+// TrapCandidate represents a smart placement recommendation generated from audit findings.
 type TrapCandidate struct {
 	ID              string   `json:"id" yaml:"id"`
 	PluginID        string   `json:"plugin_id" yaml:"plugin_id"`
@@ -866,7 +866,7 @@ type TrapBundleFile struct {
 	Content string `json:"content" yaml:"content"`
 }
 
-// TrapBundle packages decoy files, human-executed deploy/rollback scripts, and diff preview (PRD 5.2).
+// TrapBundle packages decoy files, human-executed deploy/rollback scripts, and diff preview.
 type TrapBundle struct {
 	ID             string           `json:"id" yaml:"id"`
 	Traps          []IssuedTrap     `json:"traps" yaml:"traps"`
@@ -877,7 +877,7 @@ type TrapBundle struct {
 	CreatedAt      time.Time        `json:"created_at" yaml:"created_at"`
 }
 
-// TrapEventKind classifies a canary trigger for false-positive suppression and routing (PRD 5.2).
+// TrapEventKind classifies a canary trigger for false-positive suppression and routing.
 type TrapEventKind string
 
 const (
@@ -908,7 +908,7 @@ type TrapTriggerEvent struct {
 	TriggeredAt    time.Time         `json:"triggered_at" yaml:"triggered_at"`
 }
 
-// IntrusionAlert represents an immediate high-confidence internal canary alert (PRD 5.2 & 11.8).
+// IntrusionAlert represents an immediate high-confidence internal canary alert.
 type IntrusionAlert struct {
 	ID                string           `json:"id" yaml:"id"`
 	Severity          RiskLevel        `json:"severity" yaml:"severity"`
@@ -921,7 +921,7 @@ type IntrusionAlert struct {
 	CreatedAt         time.Time        `json:"created_at" yaml:"created_at"`
 }
 
-// ReconASNStat aggregates external decoy hits by source ASN for daily recon digests (PRD 11.8).
+// ReconASNStat aggregates external decoy hits by source ASN for daily recon digests.
 type ReconASNStat struct {
 	ASN           string `json:"asn" yaml:"asn"`
 	Hits          int    `json:"hits" yaml:"hits"`
@@ -956,7 +956,7 @@ type AuditReport struct {
 	LLMUsed          bool             `json:"llm_used" yaml:"llm_used"`
 }
 
-// DefangURL neutralizes HTTP(S) URLs so chat link previewers never accidentally trigger decoys (PRD 5.2).
+// DefangURL neutralizes HTTP(S) URLs so chat link previewers never accidentally trigger decoys.
 // DefangURL is strictly idempotent: passing an already-defanged URL returns it unchanged without double-bracketing.
 func DefangURL(raw string) string {
 	trimmed := strings.TrimSpace(raw)
@@ -987,7 +987,7 @@ func DefangURL(raw string) string {
 	return out
 }
 
-// SanitizeUntrustedText truncates and escapes control/formatting characters in attacker-controlled strings (PRD 6.3).
+// SanitizeUntrustedText truncates and escapes control/formatting characters in attacker-controlled strings.
 func SanitizeUntrustedText(s string, maxLen int) string {
 	if maxLen <= 0 {
 		maxLen = 200

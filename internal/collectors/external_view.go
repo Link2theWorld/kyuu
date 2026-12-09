@@ -173,7 +173,7 @@ func (c *ExternalViewCollector) queryExternalProbe(ctx context.Context, cfg core
 		return ports, checkedAt, nil
 	}
 
-	// Harmless passive TCP handshake check (connect and close immediately — zero bytes sent, PRD 5.3).
+	// Harmless passive TCP handshake check (connect and close immediately — zero bytes sent).
 	portsToCheck := c.ProbePorts
 	if len(portsToCheck) == 0 {
 		portsToCheck = DefaultExternalProbePorts

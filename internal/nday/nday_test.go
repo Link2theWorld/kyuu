@@ -257,12 +257,12 @@ func TestNday_GoldenManifestParityAndNegativeAssertions(t *testing.T) {
 			t.Errorf("[%s] fixed_version = %q, want %q", want.GoldenID, got.Vuln.FixedVersion, want.FixedVersion)
 		}
 
-		// PRD 11.8 & 11.9 & Evidence validation checks
+		// Component, copy, and evidence validation checks
 		if len([]rune(got.Title)) > 72 {
 			t.Errorf("[%s] title exceeds 72 chars: %q", want.GoldenID, got.Title)
 		}
 		if strings.Contains(got.Title, "!") || strings.Contains(got.Explanation, "!") || strings.Contains(got.Remediation.Notes, "!") {
-			t.Errorf("[%s] PRD 11.9 violation: exclamation mark found in finding text", want.GoldenID)
+			t.Errorf("[%s] violation: exclamation mark found in finding text", want.GoldenID)
 		}
 		if err := core.ValidateEvidence(got.Evidence); err != nil {
 			t.Errorf("[%s] ValidateEvidence failed: %v", want.GoldenID, err)

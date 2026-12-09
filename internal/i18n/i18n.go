@@ -6,7 +6,7 @@ import (
 	"sync"
 )
 
-// Locale identifies a UI language tag (BCP 47), defaulting to English ("en") per PRD Section 11.12.
+// Locale identifies a UI language tag (BCP 47), defaulting to English ("en").
 type Locale string
 
 const (

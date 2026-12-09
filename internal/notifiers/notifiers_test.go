@@ -215,7 +215,7 @@ func TestNotifierPluginsUnder100LoC(t *testing.T) {
 			codeLines++
 		}
 		if len(lines) >= 100 {
-			t.Errorf("%s has %d total lines; must be < 100 lines per PRD 7 & 9.4", name, len(lines))
+			t.Errorf("%s has %d total lines; must be < 100 lines", name, len(lines))
 		}
 		if codeLines >= 100 {
 			t.Errorf("%s has %d non-comment code lines; must be < 100 LoC", name, codeLines)
@@ -239,7 +239,7 @@ func TestTelegramIndicatorsAndPayload(t *testing.T) {
 	for _, plainOnly := range []core.RiskLevel{core.RiskMedium, core.RiskLow, core.RiskRecon, core.RiskNA} {
 		got := TelegramLabel(plainOnly)
 		if got != string(plainOnly) {
-			t.Fatalf("TelegramLabel(%q) = %q; PRD 11.10 requires text label only", plainOnly, got)
+			t.Fatalf("TelegramLabel(%q) = %q; requires text label only", plainOnly, got)
 		}
 	}
 
@@ -456,7 +456,7 @@ func TestEmailResendAndRealMockSMTP(t *testing.T) {
 		t.Fatalf("expected defanged URL in Resend email:\n%s", textBody)
 	}
 
-	// 2. Verify all 5 PRD 11.10 subject prefixes via injectable SendMail
+	// 2. Verify all 5 subject prefixes via injectable SendMail
 	prefixCases := []struct {
 		ev         core.NotificationEvent
 		wantPrefix string
@@ -623,7 +623,7 @@ func TestDiscordSidebarColorsAndEmbeds(t *testing.T) {
 	}
 	embed0 = rawBody["embeds"].([]any)[0].(map[string]any)
 	if _, hasColor := embed0["color"]; hasColor {
-		t.Fatalf("RECON embed should omit color bar per PRD 11.10, got %v", embed0["color"])
+		t.Fatalf("RECON embed should omit color bar, got %v", embed0["color"])
 	}
 }
 
@@ -833,13 +833,13 @@ func TestVaultMissingCredentialFailsCleanly(t *testing.T) {
 func assertRestrainedCopy(t *testing.T, s string) {
 	t.Helper()
 	if strings.Contains(s, "!") {
-		t.Fatalf("PRD 11.9 violation: exclamation mark found in:\n%s", s)
+		t.Fatalf("violation: exclamation mark found in:\n%s", s)
 	}
 	lower := strings.ToLower(s)
 	if strings.Contains(lower, "100%") {
-		t.Fatalf("PRD 11.9 violation: '100%%' found in:\n%s", s)
+		t.Fatalf("violation: '100%%' found in:\n%s", s)
 	}
 	if strings.Contains(lower, "guaranteed") {
-		t.Fatalf("PRD 11.9 violation: 'guaranteed' found in:\n%s", s)
+		t.Fatalf("violation: 'guaranteed' found in:\n%s", s)
 	}
 }

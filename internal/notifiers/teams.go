@@ -9,7 +9,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
-// TeamsNotifier delivers Adaptive Cards v1.4 via Microsoft Teams Workflows (Power Automate) webhooks (PRD 3.1 P2).
+// TeamsNotifier delivers Adaptive Cards v1.4 via Microsoft Teams Workflows (Power Automate) webhooks.
 type TeamsNotifier struct {
 	PluginID       string
 	Endpoint       string

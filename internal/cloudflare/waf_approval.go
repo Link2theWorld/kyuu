@@ -23,14 +23,14 @@ import (
 type WAFAction string
 
 const (
-	// WAFActionManagedChallenge is the mandatory default action per PRD Module 5.2 P1.
+	// WAFActionManagedChallenge is the mandatory default action.
 	WAFActionManagedChallenge WAFAction = "managed_challenge"
 	// WAFActionBlock is permitted only when explicitly chosen by an authorized human approver.
 	WAFActionBlock WAFAction = "block"
 
-	// DefaultWAFAction defaults to Managed Challenge rather than hard block (PRD 5.2 P1).
+	// DefaultWAFAction defaults to Managed Challenge rather than hard block.
 	DefaultWAFAction = WAFActionManagedChallenge
-	// DefaultWAFTTL enforces a 7-day automatic expiration on IP mitigations (PRD 5.2 P1).
+	// DefaultWAFTTL enforces a 7-day automatic expiration on IP mitigations.
 	DefaultWAFTTL = 7 * 24 * time.Hour
 )
 
@@ -62,7 +62,7 @@ type WAFApprovalConfig struct {
 	HTTPClient            *http.Client
 }
 
-// DefaultWAFApprovalConfig returns the safe PRD baseline: strictly disabled, managed_challenge, 7-day expiry.
+// DefaultWAFApprovalConfig returns the safe baseline: strictly disabled, managed_challenge, 7-day expiry.
 func DefaultWAFApprovalConfig() WAFApprovalConfig {
 	return WAFApprovalConfig{
 		Enabled:       false,

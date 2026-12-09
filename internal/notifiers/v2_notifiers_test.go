@@ -30,7 +30,7 @@ func TestV2NotifierPluginsStrictlyUnder100Lines(t *testing.T) {
 		}
 		totalLines := len(strings.Split(strings.TrimRight(string(raw), "\n"), "\n"))
 		if totalLines >= 100 {
-			t.Fatalf("%s has %d total lines; PRD Section 7 & brief require < 100 lines", name, totalLines)
+			t.Fatalf("%s has %d total lines; want < 100", name, totalLines)
 		}
 	}
 }
@@ -65,7 +65,7 @@ func TestWebhookNotifierHMACDefangAndMinimalDetail(t *testing.T) {
 		t.Fatalf("ID() = %q, want siem-webhook", wh.ID())
 	}
 
-	// 1. Full intrusion event: verify X-Kyuu-Signature HMAC-SHA256, URL defanging, and PRD 11.9 copy.
+	// 1. Full intrusion event: verify X-Kyuu-Signature HMAC-SHA256, URL defanging, and copy.
 	if err := wh.Notify(context.Background(), core.NotificationEvent{
 		Kind:      core.NotifyIntrusionAlert,
 		Intrusion: sampleIntrusionAlert(),
@@ -228,7 +228,7 @@ func TestPagerDutyNotifierIntrusionOnlySilenceOnAuditAndRecon(t *testing.T) {
 		SecretVaultRef: "pd_routing_key",
 	}, false, vault, srv.Client())
 
-	// 1. CRITICAL PRD 3.1 RULE: Audit summary (even with CRITICAL findings & active intrusions attached) MUST send 0 HTTP requests!
+	// 1. CRITICAL RULE: Audit summary (even with CRITICAL findings & active intrusions attached) MUST send 0 HTTP requests!
 	rep := sampleAuditReport()
 	rep.ActiveIntrusions = []core.IntrusionAlert{*sampleIntrusionAlert()}
 	if err := pd.Notify(context.Background(), core.NotificationEvent{

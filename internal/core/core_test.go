@@ -260,7 +260,7 @@ func TestZeroTrustScoreExcludesNotAssessed(t *testing.T) {
 		t.Fatalf("got summary %q, want %q", empty.Summary(), "N/A · 0/6")
 	}
 
-	// PRD 4.1 & 11.8 scenario: 3 assessed laws (ZT-01, ZT-02, ZT-06) yielding 55/100 · 3/6.
+	// scenario: 3 assessed laws (ZT-01, ZT-02, ZT-06) yielding 55/100 · 3/6.
 	s1, s2, s6 := 65, 50, 50
 	zt := CalculateZeroTrustScore([]ZeroTrustLawAssessment{
 		{ID: LawZT01, Status: ZTPartial, Score: &s1},

@@ -8,7 +8,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
-func TestRegisterAllAndRedisPRD118Parity(t *testing.T) {
+func TestRegisterAllAndRedisComponentParity(t *testing.T) {
 	reg := core.NewRegistry()
 	if err := remediation.RegisterAll(reg); err != nil {
 		t.Fatalf("RegisterAll failed: %v", err)
@@ -37,7 +37,7 @@ func TestRegisterAllAndRedisPRD118Parity(t *testing.T) {
 		}
 	}
 
-	// Verify PRD 11.8 lines 581-583 exact Redis remediation commands.
+	// Verify lines 581-583 exact Redis remediation commands.
 	redisFinding := core.Finding{
 		RuleID:   "zt02.public_database",
 		Module:   "module-4-zerotrust",
@@ -198,13 +198,13 @@ func TestAllTemplatesAndUntrustedParamSanitization(t *testing.T) {
 			if !strings.Contains(joined, tc.wantSubstr) {
 				t.Errorf("commands %q missing %q", joined, tc.wantSubstr)
 			}
-			// PRD 11.9 copywriting checks: zero "!", zero "100%", zero "guaranteed".
+			// copywriting checks: zero "!", zero "100%", zero "guaranteed".
 			if strings.Contains(out.Explanation, "!") || strings.Contains(out.Remediation.Notes, "!") {
-				t.Errorf("PRD 11.9 violation: exclamation mark found in %q / %q", out.Explanation, out.Remediation.Notes)
+				t.Errorf("violation: exclamation mark found in %q / %q", out.Explanation, out.Remediation.Notes)
 			}
 			lowerExp := strings.ToLower(out.Explanation + " " + out.Remediation.Notes)
 			if strings.Contains(lowerExp, "100%") || strings.Contains(lowerExp, "guaranteed") {
-				t.Errorf("PRD 11.9 violation: forbidden marketing word in %q", lowerExp)
+				t.Errorf("violation: forbidden marketing word in %q", lowerExp)
 			}
 		})
 	}

@@ -433,7 +433,7 @@ func TestGoldenSetParityScore55AndFull14Ranking(t *testing.T) {
 				t.Errorf("%s score = %v, want nil", law.ID, *law.Score)
 			}
 			if law.Summary != "Not assessed" {
-				t.Errorf("PRD 11.9 violation: %s summary = %q, want exact 'Not assessed'", law.ID, law.Summary)
+				t.Errorf("violation: %s summary = %q, want exact 'Not assessed'", law.ID, law.Summary)
 			}
 		} else if law.ResolvedScore() != exp.score {
 			t.Errorf("%s score = %d, want %d", law.ID, law.ResolvedScore(), exp.score)

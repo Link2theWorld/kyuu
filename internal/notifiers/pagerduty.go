@@ -11,7 +11,7 @@ import (
 
 const defaultPagerDutyEndpoint = "https://events.pagerduty.com/v2/enqueue"
 
-// PagerDutyNotifier triggers PagerDuty Events API v2 strictly on NotifyIntrusionAlert only (PRD 3.1 P2).
+// PagerDutyNotifier triggers PagerDuty Events API v2 strictly on NotifyIntrusionAlert only.
 type PagerDutyNotifier struct {
 	PluginID       string
 	Endpoint       string
@@ -41,7 +41,7 @@ func (n *PagerDutyNotifier) ID() string {
 }
 
 func (n *PagerDutyNotifier) Notify(ctx context.Context, ev core.NotificationEvent) error {
-	// CRITICAL PRD 3.1 RULE: Only internal canary intrusion alerts wake on-call engineers.
+	// CRITICAL RULE: Only internal canary intrusion alerts wake on-call engineers.
 	if EffectiveKind(ev) != core.NotifyIntrusionAlert || ev.Intrusion == nil {
 		return nil
 	}

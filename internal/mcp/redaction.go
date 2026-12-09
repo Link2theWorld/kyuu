@@ -15,13 +15,13 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
-// RedactionMapSaver persists ONLY encrypted semantic placeholder maps via security.Vault (PRD 6.4).
+// RedactionMapSaver persists ONLY encrypted semantic placeholder maps via security.Vault.
 // Zero domain write methods exist on this interface.
 type RedactionMapSaver interface {
 	SaveRedactionMap(ctx context.Context, sessionID string, mapping map[string]string, vault *security.Vault, ttl time.Duration) error
 }
 
-// rawBlobForbiddenKeys mirrors PRD 6.4 Layer 1 exclusions so raw logs, files, and full configs never leave KYUU via MCP.
+// rawBlobForbiddenKeys mirrors Layer 1 exclusions so raw logs, files, and full configs never leave KYUU via MCP.
 var mcpForbiddenRawBlobKeys = map[string]bool{
 	"raw":             true,
 	"raw_log":         true,
@@ -85,7 +85,7 @@ var structuralVerbatimKeys = map[string]bool{
 	"window_end":           true,
 }
 
-// MCPFindingView represents a single finding after PRD 3.4 & 6.4 Layer 1 + Layer 2 semantic redaction.
+// MCPFindingView represents a single finding after Layer 1 + Layer 2 semantic redaction.
 type MCPFindingView struct {
 	llm.RedactedFindingFacts
 	Fingerprint   string `json:"fingerprint"`
@@ -434,7 +434,7 @@ func redactFactForMCP(r *llm.Redactor, fact core.Fact) MCPFactSummaryView {
 	}
 }
 
-// sanitizeAndRedactMap enforces PRD 6.4 Layer 1 + Layer 2 and core.ValidateEvidence across arbitrary structured maps.
+// sanitizeAndRedactMap enforces Layer 1 + Layer 2 and core.ValidateEvidence across arbitrary structured maps.
 func sanitizeAndRedactMap(r *llm.Redactor, in map[string]any) map[string]any {
 	if len(in) == 0 {
 		return nil
@@ -478,11 +478,11 @@ func sanitizeAndRedactValue(r *llm.Redactor, lowerKey string, val any) (any, boo
 		if trimmed == "" {
 			return "", true
 		}
-		// Never leak secret values or redacted-secret value markers (PRD 6.4).
+		// Never leak secret values or redacted-secret value markers.
 		if strings.HasPrefix(trimmed, "[REDACTED") {
 			return nil, false
 		}
-		// Drop multi-line raw file/config/log blobs (PRD 6.4 Layer 1).
+		// Drop multi-line raw file/config/log blobs (Layer 1).
 		if strings.Count(trimmed, "\n") >= 3 || len(trimmed) > 1024 {
 			return nil, false
 		}
@@ -541,7 +541,7 @@ func sanitizeAndRedactValue(r *llm.Redactor, lowerKey string, val any) (any, boo
 }
 
 // finalizeToolPayload runs the universal post-redaction secret gate (core.SanitizeEvidence + core.ValidateEvidence +
-// semantic placeholder pass) and persists the encrypted placeholder map via Vault when configured (PRD 3.4 & 6.4).
+// semantic placeholder pass) and persists the encrypted placeholder map via Vault when configured.
 func (s *Server) finalizeToolPayload(ctx context.Context, payload map[string]any) (string, error) {
 	rawBytes, err := marshalCompactJSON(payload)
 	if err != nil {
@@ -560,7 +560,7 @@ func (s *Server) finalizeToolPayload(ctx context.Context, payload map[string]any
 	}
 	cleaned["read_only"] = true
 
-	// Persist encrypted placeholder map via Vault when configured (PRD 6.4).
+	// Persist encrypted placeholder map via Vault when configured.
 	mapping := s.redactor.Mapping()
 	if len(mapping) > 0 && s.cfg.Vault != nil && s.cfg.MapSaver != nil {
 		ttl := s.cfg.RedactionMapTTL

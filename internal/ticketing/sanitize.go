@@ -38,7 +38,7 @@ func SanitizeCommand(cmd string) string {
 }
 
 // SanitizeFindingForTicket returns a deep-sanitized copy of f with zero raw secrets, defanged URLs,
-// deterministic fingerprint, and PRD 11.9 restrained copy.
+// deterministic fingerprint, and restrained copy.
 func SanitizeFindingForTicket(f core.Finding) core.Finding {
 	out := f
 	out.EnsureFingerprint("")
@@ -86,7 +86,7 @@ func SanitizeFindingForTicket(f core.Finding) core.Finding {
 	return out
 }
 
-// FormatTicketTitle renders a restrained factual ticket title per PRD Section 11.9.
+// FormatTicketTitle renders a restrained factual ticket title.
 func FormatTicketTitle(f core.Finding) string {
 	clean := SanitizeFindingForTicket(f)
 	sev := notifiers.PlainRiskLabel(clean.Severity)
@@ -211,7 +211,7 @@ func FormatTicketMarkdown(f core.Finding) string {
 	return b.String()
 }
 
-// KyuuSeverityLabel returns the canonical PRD 11.10 kyuu:<severity> label name.
+// KyuuSeverityLabel returns the canonical kyuu:<severity> label name.
 func KyuuSeverityLabel(level core.RiskLevel) string {
 	switch level {
 	case core.RiskIntrusion:

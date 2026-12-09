@@ -268,7 +268,7 @@ type PruneStats struct {
 	TokenUsageDeleted    int64
 }
 
-// PruneRetention enforces KYUU's data retention policy (default 90 days per PRD 5.3),
+// PruneRetention enforces KYUU's data retention policy (default 90 days),
 // removing aged trap events, redaction maps, stale facts, old fixed findings, and aged token usage rows.
 func (s *Store) PruneRetention(ctx context.Context, retentionDays int, now time.Time) (PruneStats, error) {
 	if retentionDays <= 0 {

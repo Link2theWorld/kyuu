@@ -13,7 +13,7 @@ import (
 
 const defaultResendEndpoint = "https://api.resend.com/emails"
 
-// EmailNotifier delivers alerts over standard net/smtp or Resend HTTP API with PRD 11.10 subject tags.
+// EmailNotifier delivers alerts over standard net/smtp or Resend HTTP API with subject tags.
 type EmailNotifier struct {
 	PluginID       string
 	Provider       string // "smtp" or "resend"

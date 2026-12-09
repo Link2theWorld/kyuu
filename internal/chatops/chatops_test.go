@@ -313,7 +313,7 @@ func TestSlackInteractiveCardsMinimalDetailRedactsTopLevelFallbackText(t *testin
 		t.Fatalf("MinimalDetail top-level text = %q, want local kyuu show fallback", topText)
 	}
 	if strings.Contains(cardStr, "!") {
-		t.Fatalf("PRD 11.9 exclamation mark in card:\n%s", cardStr)
+		t.Fatalf("exclamation mark in card:\n%s", cardStr)
 	}
 
 	intrAlert := core.IntrusionAlert{
@@ -408,7 +408,7 @@ func TestDiscordBotEd25519HTTPAndOutboundGatewayCommands(t *testing.T) {
 		t.Fatalf("Discord Ping failed: status=%d body=%s", res.StatusCode, body)
 	}
 
-	// 2. `/kyuu trap` defangs canary URLs and passes PRD 11.9 copy check.
+	// 2. `/kyuu trap` defangs canary URLs and passes copy check.
 	res, body = postSignedDiscord(map[string]any{
 		"type": DiscordInteractionApplicationCommand,
 		"data": map[string]any{
@@ -423,7 +423,7 @@ func TestDiscordBotEd25519HTTPAndOutboundGatewayCommands(t *testing.T) {
 		t.Fatalf("expected defanged URL in /kyuu trap response:\n%s", body)
 	}
 	if strings.Contains(body, "!") {
-		t.Fatalf("PRD 11.9 violation ('!') in /kyuu trap response:\n%s", body)
+		t.Fatalf("violation ('!') in /kyuu trap response:\n%s", body)
 	}
 
 	// 3. MinimalDetail mode on `/kyuu status` & `/kyuu trap` hides host-02, .env.bak, and canary domain.

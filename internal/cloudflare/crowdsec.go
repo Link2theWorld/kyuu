@@ -29,7 +29,7 @@ var (
 	ErrNonIntrusionSignalRejected = errors.New("cloudflare: only confirmed internal canary intrusion events may be shared with CrowdSec")
 )
 
-// CrowdSecConfig configures the optional passive CrowdSec Local API (LAPI) signal client (PRD 3.3 & 5.2 P1).
+// CrowdSecConfig configures the optional passive CrowdSec Local API (LAPI) signal client.
 type CrowdSecConfig struct {
 	Enabled          bool // Strictly false by default
 	LAPIURL          string
@@ -76,7 +76,7 @@ type CrowdSecContextKV struct {
 }
 
 // CrowdSecClient submits internal-canary-captured attacker source IPs to a CrowdSec LAPI endpoint.
-// It performs strictly passive telemetry sharing with zero outbound connections or probes toward attacker IPs (PRD 5.3).
+// It performs strictly passive telemetry sharing with zero outbound connections or probes toward attacker IPs.
 type CrowdSecClient struct {
 	mu          sync.Mutex
 	cfg         CrowdSecConfig
@@ -162,7 +162,7 @@ func (c *CrowdSecClient) SubmitCanarySignal(ctx context.Context, event core.Trap
 	if err != nil {
 		return CrowdSecSignal{}, err
 	}
-	// Extra defensive invariant (PRD 5.3 Strictly No Hack-Back): never dial or post toward the attacker IP itself.
+	// Extra defensive invariant (no hack-back): never dial or post toward the attacker IP itself.
 	if strings.EqualFold(c.lapiHost, attackerIP) {
 		return CrowdSecSignal{}, errors.New("cloudflare: lapi_url host matches attacker source IP; refusing outbound connection")
 	}

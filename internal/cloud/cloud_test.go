@@ -32,7 +32,7 @@ func newTestVault(t *testing.T, entries map[string]string) *security.Vault {
 	return v
 }
 
-func assertPRD119AndNoSecrets(t *testing.T, findings []core.Finding, forbiddenSubstrings ...string) {
+func assertCopyRulesAndNoSecrets(t *testing.T, findings []core.Finding, forbiddenSubstrings ...string) {
 	t.Helper()
 	for _, f := range findings {
 		if err := core.ValidateEvidence(f.Evidence); err != nil {
@@ -50,15 +50,15 @@ func assertPRD119AndNoSecrets(t *testing.T, findings []core.Finding, forbiddenSu
 		}
 		for _, text := range []string{f.Title, f.Explanation, f.Remediation.Notes} {
 			if strings.Contains(text, "!") {
-				t.Errorf("PRD 11.9 violation ('!' prohibited) in %s: %q", f.RuleID, text)
+				t.Errorf("violation ('!' prohibited) in %s: %q", f.RuleID, text)
 			}
 			lower := strings.ToLower(text)
 			if strings.Contains(lower, "100%") || strings.Contains(lower, "guaranteed") {
-				t.Errorf("PRD 11.9 violation (100%%/guaranteed prohibited) in %s: %q", f.RuleID, text)
+				t.Errorf("violation (100%%/guaranteed prohibited) in %s: %q", f.RuleID, text)
 			}
 		}
 		if len(f.Title) > 72 {
-			t.Errorf("PRD 11.8 title length > 72 (%d) on %s: %q", len(f.Title), f.RuleID, f.Title)
+			t.Errorf("title length > 72 (%d) on %s: %q", len(f.Title), f.RuleID, f.Title)
 		}
 		if f.Remediation.TemplateID == "" || len(f.Remediation.Commands) == 0 {
 			t.Errorf("missing deterministic RemediationPlan on %s (%s)", f.RuleID, f.Asset.ID)
@@ -175,7 +175,7 @@ func TestAWSCollectorSigV4ZeroSecretAndStaleIAMRules(t *testing.T) {
 		findings = append(findings, fs...)
 	}
 
-	assertPRD119AndNoSecrets(t, findings, poisonSecret, rawAWSKey95d, rawAWSKey195d, rawAWSKeyFresh)
+	assertCopyRulesAndNoSecrets(t, findings, poisonSecret, rawAWSKey95d, rawAWSKey195d, rawAWSKeyFresh)
 
 	byRule := make(map[string][]core.Finding)
 	for _, f := range findings {
@@ -325,7 +325,7 @@ func TestMultiCloudProvidersHetznerDOVultrAndGCP(t *testing.T) {
 		}
 		findings = append(findings, fs...)
 	}
-	assertPRD119AndNoSecrets(t, findings, poisonGCPPrivateKey)
+	assertCopyRulesAndNoSecrets(t, findings, poisonGCPPrivateKey)
 
 	sgMgmtCount := 0
 	gcpStaleKeyFound := false
@@ -535,7 +535,7 @@ func TestOrgAndIdPCrossSourceCorrelationAndOrphanSSHIntegration(t *testing.T) {
 		findings = append(findings, fs...)
 	}
 
-	assertPRD119AndNoSecrets(t, findings, "readonly-idp-token")
+	assertCopyRulesAndNoSecrets(t, findings, "readonly-idp-token")
 
 	var offboardedFindings []core.Finding
 	admin2FACount := 0

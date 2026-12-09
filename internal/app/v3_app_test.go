@@ -68,7 +68,7 @@ func TestV3_TeamDemo_SixOfSixZeroTrust_EgressAllowlist_AndRestrainedCopy(t *test
 	}
 	rendered := out.String()
 	if err := ui.ValidateCopy(rendered); err != nil {
-		t.Fatalf("PRD 11.9 copy violation in team demo: %v\n%s", err, rendered)
+		t.Fatalf("copy violation in team demo: %v\n%s", err, rendered)
 	}
 	if strings.Contains(rendered, "\x1b[") {
 		t.Fatalf("NoColor emitted ANSI sequence in team demo output")
@@ -372,7 +372,7 @@ func TestV3_Audit_AllNotifiers_LinearAutoClose_GitLab_Jira_AndMitigationDraft(t 
 		t.Fatalf("missing mitigation draft output:\n%s", out.String())
 	}
 	if err := ui.ValidateCopy(out.String()); err != nil {
-		t.Fatalf("PRD 11.9 copy violation: %v\n%s", err, out.String())
+		t.Fatalf("copy violation: %v\n%s", err, out.String())
 	}
 
 	// Second audit with offline snapshots cleared -> previously active cloud findings transition to fixed -> SyncFixedToDone closes Linear ticket!
@@ -703,7 +703,7 @@ func TestV3_ServeDashboard_ReadOnlyMCP_CI_AndTarpitIsolationAndBudget(t *testing
 	}
 	visibleHTML := strings.ReplaceAll(string(rootHTMLBytes), "<!DOCTYPE html>", "")
 	if err := ui.ValidateCopy(visibleHTML); err != nil {
-		t.Fatalf("dashboard / HTML violated PRD 11.9 copy: %v", err)
+		t.Fatalf("dashboard / HTML violated copy: %v", err)
 	}
 
 	respCSS, err := http.Get("http://" + dashAddr + "/assets/styles.css")

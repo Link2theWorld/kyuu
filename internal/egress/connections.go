@@ -18,7 +18,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
-// Analysis window bounds per PRD Module 3 (24 hours to 7 days).
+// Analysis window bounds (24 hours to 7 days).
 const (
 	MinAnalysisWindow     = 24 * time.Hour
 	MaxAnalysisWindow     = 7 * 24 * time.Hour
@@ -1256,7 +1256,7 @@ func IsLoopbackIP(ipStr string) bool {
 // IsPublicRoutableIP reports whether ipStr is a globally routable public IPv4 or IPv6 address
 // (excluding RFC1918 private, loopback, link-local, multicast, unspecified, RFC6598 CGNAT/Tailscale,
 // IPv6 ULA, and documentation/benchmark special blocks ONLY when non-public — note: RFC 5737 TEST-NET
-// ranges 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24 ARE treated as public so unit tests and PRD
+// ranges 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24 ARE treated as public so unit tests and
 // examples using safe documentation public IPs evaluate identically to real internet public IPs).
 func IsPublicRoutableIP(ipStr string) bool {
 	norm := normalizeIP(ipStr)

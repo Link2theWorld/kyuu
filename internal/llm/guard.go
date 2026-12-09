@@ -15,9 +15,9 @@ import (
 )
 
 const (
-	// UntrustedDataBegin explicitly opens an isolated untrusted data block (PRD Section 6.3 Rule 1).
+	// UntrustedDataBegin explicitly opens an isolated untrusted data block.
 	UntrustedDataBegin = "<<<KYUU_UNTRUSTED_DATA_BEGIN>>>"
-	// UntrustedDataEnd explicitly closes an isolated untrusted data block (PRD Section 6.3 Rule 1).
+	// UntrustedDataEnd explicitly closes an isolated untrusted data block.
 	UntrustedDataEnd = "<<<KYUU_UNTRUSTED_DATA_END>>>"
 
 	maxExplanationChars = 1200
@@ -45,7 +45,7 @@ var (
 )
 
 // SanitizeAttackerPayload truncates and escapes attacker-controlled text (User-Agent, usernames, request summaries)
-// while neutralizing delimiter-breakout sequences ("<<<" / ">>>") per PRD Section 6.3 Rules 1 & 4.
+// while neutralizing delimiter-breakout sequences ("<<<" / ">>>").
 func SanitizeAttackerPayload(raw string, maxLen int) string {
 	if raw == "" {
 		return ""
@@ -73,7 +73,7 @@ func WrapUntrustedText(raw string, maxLen int) string {
 	return UntrustedDataBegin + "\n" + safe + "\n" + UntrustedDataEnd
 }
 
-// FindingSystemPrompt builds the hardened system prompt for finding explanation & template selection (PRD 6.2 & 6.3).
+// FindingSystemPrompt builds the hardened system prompt for finding explanation & template selection.
 func FindingSystemPrompt(allowedTemplateIDs []string) string {
 	sortedIDs := uniqueNonEmptySorted(allowedTemplateIDs)
 	allowedJSON, _ := json.Marshal(sortedIDs)
@@ -93,7 +93,7 @@ func FindingSystemPrompt(allowedTemplateIDs []string) string {
 	)
 }
 
-// IntrusionSystemPrompt builds the hardened system prompt for the <=5-line Attacker Intel Brief (PRD 5.2 & 6.3).
+// IntrusionSystemPrompt builds the hardened system prompt for the <=5-line Attacker Intel Brief.
 func IntrusionSystemPrompt() string {
 	return fmt.Sprintf(
 		"You are KYUU's read-only intrusion briefing assistant.\n"+
@@ -108,7 +108,7 @@ func IntrusionSystemPrompt() string {
 	)
 }
 
-// AskSystemPrompt builds the hardened system prompt for read-only natural language filter translation (PRD 6.1 & 6.2).
+// AskSystemPrompt builds the hardened system prompt for read-only natural language filter translation.
 func AskSystemPrompt() string {
 	return fmt.Sprintf(
 		"You translate a read-only security search question into KYUU structured query filter clauses.\n"+
@@ -127,7 +127,7 @@ func AskSystemPrompt() string {
 	)
 }
 
-// FlattenCommandFormatting enforces PRD Section 6.3 Rule 3 & Section 11.9:
+// FlattenCommandFormatting enforces plain-text AI prose and copy rules:
 // flattens any fenced code blocks, inline backticks, and shell prompt lines in LLM prose into plain unformatted text,
 // ensuring LLM text is never rendered as an executable command block, and sanitizes copy violations.
 func FlattenCommandFormatting(prose string) string {
@@ -155,18 +155,18 @@ func FlattenCommandFormatting(prose string) string {
 	out = reMultiWhitespace.ReplaceAllString(out, " ")
 	out = strings.TrimSpace(out)
 
-	// Enforce PRD 11.9 copy rules (zero '!', zero '100%', zero 'guaranteed', zero AI disclaimers).
+	// Enforce copy rules (zero '!', zero '100%', zero 'guaranteed', zero AI disclaimers).
 	out = ui.SanitizeCopy(out)
 	return strings.TrimSpace(reMultiWhitespace.ReplaceAllString(out, " "))
 }
 
-// FindingLLMResponse is the strict JSON schema expected from LLM finding explanation calls (PRD 6.3 Rule 2).
+// FindingLLMResponse is the strict JSON schema expected from LLM finding explanation calls.
 type FindingLLMResponse struct {
 	TemplateID  string `json:"template_id"`
 	Explanation string `json:"explanation"`
 }
 
-// IntrusionLLMResponse is the strict JSON schema expected from LLM Attacker Intel Brief calls (PRD 5.2 & 6.3).
+// IntrusionLLMResponse is the strict JSON schema expected from LLM Attacker Intel Brief calls.
 type IntrusionLLMResponse struct {
 	Lines []string `json:"lines"`
 }
@@ -175,7 +175,7 @@ type IntrusionLLMResponse struct {
 // 1. Rejects unknown JSON keys or trailing non-JSON tokens.
 // 2. Validates template_id against allowedTemplateIDs (preventing invented commands/templates).
 // 3. Rejects prompt-injection takeover phrases.
-// 4. Flattens any command-like formatting into plain text (PRD 6.3 Rule 3) and applies PRD 11.9 copy sanitization.
+// 4. Flattens any command-like formatting into plain text and applies copy sanitization.
 func ValidateFindingResponse(raw string, allowedTemplateIDs []string) (FindingLLMResponse, error) {
 	cleanedJSON := unwrapOptionalJSONFence(raw)
 	var parsed FindingLLMResponse

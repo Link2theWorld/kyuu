@@ -17,13 +17,13 @@ import (
 )
 
 const (
-	// PluginIDFakeEnv issues internal decoy .env files with tracking API keys and callback URLs (PRD 5.2 ①).
+	// PluginIDFakeEnv issues internal decoy .env files with tracking API keys and callback URLs.
 	PluginIDFakeEnv = "trap.fake_env"
-	// PluginIDFakeOpsDoc issues internal decoy operations recovery runbooks with HTTP callback URLs (PRD 5.2 ②).
+	// PluginIDFakeOpsDoc issues internal decoy operations recovery runbooks with HTTP callback URLs.
 	PluginIDFakeOpsDoc = "trap.fake_ops_doc"
-	// PluginIDProxyRoute issues external Caddy/Nginx/Traefik decoy route snippets (PRD 5.2 ③).
+	// PluginIDProxyRoute issues external Caddy/Nginx/Traefik decoy route snippets.
 	PluginIDProxyRoute = "trap.proxy_route"
-	// PluginIDAWSCanary issues optional dedicated-account AWS IAM CloudTrail or Thinkst Canarytokens traps (PRD 5.2 ④).
+	// PluginIDAWSCanary issues optional dedicated-account AWS IAM CloudTrail or Thinkst Canarytokens traps.
 	PluginIDAWSCanary = "trap.aws_canary"
 )
 
@@ -63,7 +63,7 @@ func ResolvePluginID(id string) string {
 }
 
 // FakeEnvPlugin generates realistic internal .env files that trigger strictly when the decoy credential
-// or internal API endpoint is actively called (never on file read by backup/AV tools, PRD 5.1).
+// or internal API endpoint is actively called (never on file read by backup/AV tools).
 type FakeEnvPlugin struct{}
 
 func (FakeEnvPlugin) ID() string          { return PluginIDFakeEnv }
@@ -390,7 +390,7 @@ http:
 }
 
 // AWSCanaryPlugin implements optional dedicated-account zero-permission AWS IAM CloudTrail forwarding
-// and self-hosted Thinkst Canarytokens (supporting both AWS IAM Key and DNS canarytoken webhooks, PRD 5.2 ④).
+// and self-hosted Thinkst Canarytokens (supporting both AWS IAM Key and DNS canarytoken webhooks).
 type AWSCanaryPlugin struct{}
 
 func (AWSCanaryPlugin) ID() string          { return PluginIDAWSCanary }
@@ -419,7 +419,7 @@ func (p AWSCanaryPlugin) Issue(spec core.TrapSpec) (core.IssuedTrap, []core.Trap
 		canaryKind = "aws_keys"
 	}
 	if canaryKind == "dns" && mode != "thinkst" {
-		return core.IssuedTrap{}, nil, errors.New("traps: DNS canaries require mode=thinkst with self-hosted authoritative DNS (PRD 5.2)")
+		return core.IssuedTrap{}, nil, errors.New("traps: DNS canaries require mode=thinkst with self-hosted authoritative DNS")
 	}
 
 	location := strings.TrimSpace(spec.Location)

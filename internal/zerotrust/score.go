@@ -8,13 +8,13 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
-// NotAssessedLabel is the strict PRD 11.9 copy for unassessed Zero Trust laws (zero explanatory excuse).
+// NotAssessedLabel is the strict copy for unassessed Zero Trust laws (zero explanatory excuse).
 const NotAssessedLabel = "Not assessed"
 
 // EvaluateZeroTrust assesses KYUU v0.1 Zero Trust laws:
 // - ZT-01 (host/repo static passwords and long-lived tokens — partial scope in v0.1)
 // - ZT-02 (public management plane exposure — full assessment)
-// - ZT-03, ZT-04, ZT-05 -> strictly ZTNotAssessed ("Not assessed", zero excuses per PRD 11.9)
+// - ZT-03, ZT-04, ZT-05 -> strictly ZTNotAssessed ("Not assessed", zero excuses)
 // - ZT-06 (container and runtime least privilege — full assessment)
 //
 // Score is computed via core.CalculateZeroTrustScore across ONLY assessed laws, paired with AssessedCount/6.

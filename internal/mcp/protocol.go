@@ -28,7 +28,7 @@ const (
 	// ServerVersion reports the KYUU v0.3 MCP capability version.
 	ServerVersion = "0.3.0"
 
-	// maxMCPMessageBytes caps a single JSON-RPC frame (1 MiB) per PRD 5.1 memory guardrails.
+	// maxMCPMessageBytes caps a single JSON-RPC frame (1 MiB) memory guardrails.
 	maxMCPMessageBytes = 1 << 20
 )
 

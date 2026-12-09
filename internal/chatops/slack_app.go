@@ -19,18 +19,18 @@ import (
 const (
 	defaultSlackAPIBase = "https://slack.com/api"
 
-	// Canonical Slack Block Kit action IDs (PRD 3.1 & 4.2).
+	// Canonical Slack Block Kit action IDs.
 	SlackActionCreateGitHubIssue = "kyuu_create_github_issue"
 	SlackActionCreateLinearIssue = "kyuu_create_linear_issue"
 	SlackActionCreateIssue       = "kyuu_create_issue"
 	SlackActionApproveCFBlock    = "kyuu_approve_cf_block"
 	SlackActionAllowlist         = "kyuu_allowlist"
 
-	// DefaultCloudflareBlockMode is PRD 5.2's default non-destructive WAF action ("managed_challenge").
+	// DefaultCloudflareBlockMode is the default non-destructive WAF action ("managed_challenge").
 	DefaultCloudflareBlockMode = "managed_challenge"
-	// DefaultCloudflareBlockTTL is PRD 5.2's mandatory 7-day automatic expiration.
+	// DefaultCloudflareBlockTTL is the mandatory 7-day automatic expiration.
 	DefaultCloudflareBlockTTL = 7 * 24 * time.Hour
-	// DefaultAllowlistTTL is the default finite allowlist expiration duration (PRD 9.3).
+	// DefaultAllowlistTTL is the default finite allowlist expiration duration.
 	DefaultAllowlistTTL = 30 * 24 * time.Hour
 )
 
@@ -48,7 +48,7 @@ type IssueActionResult struct {
 	URL        string
 }
 
-// CloudflareBlockRequest describes a human-approved 7-day Cloudflare Managed Challenge request (PRD 5.2).
+// CloudflareBlockRequest describes a human-approved 7-day Cloudflare Managed Challenge request.
 type CloudflareBlockRequest struct {
 	SourceIP   string
 	AlertID    string
@@ -65,7 +65,7 @@ type CloudflareBlockResult struct {
 	ExpiresAt time.Time
 }
 
-// AllowlistActionRequest describes a human-approved temporary finding allowlist with mandatory expiry (PRD 9.3).
+// AllowlistActionRequest describes a human-approved temporary finding allowlist with mandatory expiry.
 type AllowlistActionRequest struct {
 	FindingID  string
 	ExpiresAt  time.Time
@@ -87,7 +87,7 @@ type SlackActionCallbacks struct {
 }
 
 // SlackApp implements Slack Socket Mode (outbound WebSocket via apps.connections.open, zero public callback URL)
-// and verified HTTP Block Kit interaction routing with AllowedApprovers + security.Ledger enforcement (PRD 3.1 & 5.2).
+// and verified HTTP Block Kit interaction routing with AllowedApprovers + security.Ledger enforcement.
 type SlackApp struct {
 	APIBaseURL            string
 	AppTokenVaultRef      string // App-level token (xapp-...) for Socket Mode apps.connections.open
@@ -102,7 +102,7 @@ type SlackApp struct {
 }
 
 // BuildInteractiveFindingCard renders a Slack Block Kit payload for a finding with interactive buttons:
-// "Create GitHub issue", "Sync to Linear", and "Allowlist" (PRD 3.1, 4.2, 6.4, 11.9, 11.10).
+// "Create GitHub issue", "Sync to Linear", and "Allowlist".
 func BuildInteractiveFindingCard(f core.Finding, minimal bool) map[string]any {
 	fid := f.ShortID()
 	if minimal {
@@ -164,7 +164,7 @@ func BuildInteractiveFindingCard(f core.Finding, minimal bool) map[string]any {
 }
 
 // BuildInteractiveIntrusionCard renders a Slack Block Kit intrusion alert card with buttons:
-// "Approve Cloudflare block" (7-day managed_challenge) and "Create GitHub issue" (PRD 3.1, 5.2, 6.4, 11.8).
+// "Approve Cloudflare block" (7-day managed_challenge) and "Create GitHub issue".
 func BuildInteractiveIntrusionCard(alert core.IntrusionAlert, minimal bool) map[string]any {
 	ev := core.NotificationEvent{
 		Kind:          core.NotifyIntrusionAlert,

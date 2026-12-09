@@ -40,7 +40,7 @@ type Server struct {
 	mux         *http.ServeMux
 }
 
-// NewServer validates configuration (including strict PRD 11.3 accent constraints) and constructs a Dashboard Server.
+// NewServer validates configuration (including strict accent constraints) and constructs a Dashboard Server.
 func NewServer(cfg Config) (*Server, error) {
 	if cfg.Store == nil {
 		return nil, errors.New("dashboard: store is required")
@@ -91,7 +91,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	isAsset := strings.HasPrefix(r.URL.Path, "/assets/")
 	applySecurityHeaders(w, isAsset)
 
-	// Strictly read-only dashboard & API per PRD Red Line 3.
+	// Strictly read-only dashboard & API.
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		s.writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
@@ -395,7 +395,7 @@ func (s *Server) handleIndexPage(w http.ResponseWriter, r *http.Request) {
 	s.writeHTML(w, r, http.StatusOK, page)
 }
 
-// handleFindingDetailPage serves SSR + SPA deep links (/findings/{id}) for MinimalDetail chat cards (PRD 6.4).
+// handleFindingDetailPage serves SSR + SPA deep links (/findings/{id}) for MinimalDetail chat cards.
 func (s *Server) handleFindingDetailPage(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/findings/")
 	id = strings.Trim(id, "/")

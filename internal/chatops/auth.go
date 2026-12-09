@@ -16,7 +16,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
-// SlackMaxTimestampSkew enforces the 5-minute replay window on X-Slack-Request-Timestamp (PRD 5.2).
+// SlackMaxTimestampSkew enforces the 5-minute replay window on X-Slack-Request-Timestamp.
 const SlackMaxTimestampSkew = 5 * time.Minute
 
 // Canonical ChatOps interactive mutation names recorded in security.Ledger.
@@ -92,7 +92,7 @@ func VerifySlackRequest(r *http.Request, rawBody []byte, signingSecret string, n
 }
 
 // VerifyDiscordSignature verifies Discord's Ed25519 request signature (X-Signature-Ed25519 + X-Signature-Timestamp)
-// using Go stdlib crypto/ed25519 (PRD 3.1 & 5.2).
+// using Go stdlib crypto/ed25519.
 func VerifyDiscordSignature(publicKeyHex, signatureHex, timestampHeader string, rawBody []byte) error {
 	pubHex := strings.TrimSpace(publicKeyHex)
 	sigHex := strings.TrimSpace(signatureHex)

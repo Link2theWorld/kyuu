@@ -36,7 +36,7 @@ v0.2 adds egress audit, Cloudflare, ChatOps, Linear, CI gates, and a read-only W
 | `internal/remediation` | Deterministic `RemediationTemplate` library and `--no-llm` factual explanation formatter |
 | `internal/traps` | Module 5 trap recommender, 4 two-tier `TrapPlugin` implementations, human-executed bundle planner (`deploy.sh`, `rollback.sh`, defanged diff), and HMAC-verified HTTP callback receiver |
 | `internal/llm` | Module 6 two-layer semantic placeholder `Redactor`, untrusted delimiter and strict JSON schema guard, Ollama / OpenAI-compatible clients, token budget enforcement, and read-only `AskEngine` |
-| `internal/ui` / `internal/i18n` | Myntra four-tier surface tokens, risk color mapping, TrueColor / 16-color / `NO_COLOR` terminal renderer, English-first catalog, and PRD 11.9 copy validator |
+| `internal/ui` / `internal/i18n` | Myntra four-tier surface tokens, risk color mapping, TrueColor / 16-color / `NO_COLOR` terminal renderer, English-first catalog, and copy validator |
 | `internal/notifiers` | Outbound cards for Telegram, ntfy, Email (SMTP and Resend), Discord, Slack, generic webhook, Microsoft Teams Workflows, and PagerDuty (intrusion only), with `MinimalDetail` and `DefangURL` enforcement |
 | `internal/exporters` | GitHub Issues exporter, repository-scoped SARIF v2.1.0 exporter, and `0600` sanitized JSONL exporter |
 | `internal/ticketing` | Linear (create, fingerprint lookup, `SyncFixedToDone`), GitLab Issues, and Jira Cloud clients with sanitized issue bodies |
@@ -325,7 +325,7 @@ Module 4 tracks six concrete Zero Trust laws (`ZT-01` through `ZT-06`). Each law
 
 ### Coverage-paired denominator rule (`core.CalculateZeroTrustScore`)
 
-Unassessed laws (`status == "not_assessed"`) display the exact label `Not assessed` (with zero attached excuses per PRD 11.9) and are **excluded from the score denominator** — neither awarded default passing points nor penalized as zero:
+Unassessed laws (`status == "not_assessed"`) display the exact label `Not assessed` (with zero attached excuses) and are **excluded from the score denominator** — neither awarded default passing points nor penalized as zero:
 
 ```text
 Score   = round( sum(ResolvedScore(law) for law in {pass, partial, fail}) / AssessedCount )

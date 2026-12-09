@@ -10,10 +10,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// DefaultRetentionDays is the default 90-day retention period for attacker data, facts, and events (PRD 5.3).
+// DefaultRetentionDays is the default 90-day retention period for attacker data, facts, and events.
 const DefaultRetentionDays = 90
 
-// ExternalViewMode controls optional external reachability verification (PRD Module 1 & 5.3).
+// ExternalViewMode controls optional external reachability verification.
 type ExternalViewMode string
 
 const (
@@ -33,13 +33,13 @@ func (m ExternalViewMode) Valid() bool {
 	}
 }
 
-// ExternalViewOption describes each external verification option and its factual tradeoffs (PRD 11.9).
+// ExternalViewOption describes each external verification option and its factual tradeoffs.
 type ExternalViewOption struct {
 	Mode      ExternalViewMode `json:"mode" yaml:"mode"`
 	Tradeoffs string           `json:"tradeoffs" yaml:"tradeoffs"`
 }
 
-// ExternalViewTradeoffs returns factual cost summaries for wizard selection per PRD 11.9.
+// ExternalViewTradeoffs returns factual cost summaries for wizard selection.
 func ExternalViewTradeoffs() []ExternalViewOption {
 	return []ExternalViewOption{
 		{
@@ -86,7 +86,7 @@ type TargetConfig struct {
 	ProxyConfigPaths   []string   `json:"proxy_config_paths,omitempty" yaml:"proxy_config_paths,omitempty"`
 }
 
-// TrustConfig lists registered human identities for orphan SSH public key detection (PRD Module 2).
+// TrustConfig lists registered human identities for orphan SSH public key detection.
 type TrustConfig struct {
 	GitHubUsers               []string `json:"github_users,omitempty" yaml:"github_users,omitempty"`
 	TrustedSSHKeyFingerprints []string `json:"trusted_ssh_key_fingerprints,omitempty" yaml:"trusted_ssh_key_fingerprints,omitempty"`
@@ -130,7 +130,7 @@ func (e ExternalViewConfig) ExternalProbeEnabled() bool {
 	return false
 }
 
-// LLMConfig governs optional LLM explanation generation and token budget limits (PRD 5.1 & Module 6).
+// LLMConfig governs optional LLM explanation generation and token budget limits.
 type LLMConfig struct {
 	Provider           string `json:"provider" yaml:"provider"`
 	BaseURL            string `json:"base_url,omitempty" yaml:"base_url,omitempty"`
@@ -166,7 +166,7 @@ func (c NotifierChannelConfig) EffectiveMinimalDetail(global bool) bool {
 	return global
 }
 
-// NotifiersConfig holds global notification privacy controls and configured channels (PRD 3.1 & 6.4).
+// NotifiersConfig holds global notification privacy controls and configured channels.
 type NotifiersConfig struct {
 	MinimalDetail bool                    `json:"minimal_detail" yaml:"minimal_detail"`
 	Channels      []NotifierChannelConfig `json:"channels,omitempty" yaml:"channels,omitempty"`
@@ -526,7 +526,7 @@ func (c *Config) validateV2Sections() error {
 	return nil
 }
 
-// DefaultConfig returns a safe baseline Config adhering to all PRD defaults:
+// DefaultConfig returns a safe baseline Config:
 // ExternalView = none, RetentionDays = 90, restricted SSH user "kyuu-ro".
 func DefaultConfig() Config {
 	return Config{

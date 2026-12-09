@@ -9,7 +9,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
-// ColorMode controls terminal ANSI escape generation (PRD Section 11.10).
+// ColorMode controls terminal ANSI escape generation.
 type ColorMode int
 
 const (
@@ -19,7 +19,7 @@ const (
 	ColorModePlain
 	// ColorMode16 emits standard 16-color ANSI codes (INTRUSION red-bg reverse, CRITICAL/HIGH yellow, PASS green).
 	ColorMode16
-	// ColorModeTrueColor emits 24-bit RGB ANSI codes using exact PRD 11.3 hex values.
+	// ColorModeTrueColor emits 24-bit RGB ANSI codes using exact hex values.
 	ColorModeTrueColor
 )
 
@@ -66,7 +66,7 @@ func DetectColorMode(w io.Writer) ColorMode {
 	return DetectColorModeWithEnv(IsWriterTTY(w), os.LookupEnv)
 }
 
-// DetectColorModeWithEnv determines terminal color support per PRD Section 11.10:
+// DetectColorModeWithEnv determines terminal color support:
 // 1. Strict NO_COLOR support: if NO_COLOR is set and non-empty, always return ColorModePlain.
 // 2. Non-TTY writers (pipes, files, buffers) or TERM=dumb always return ColorModePlain.
 // 3. COLORTERM containing "truecolor" or "24bit" returns ColorModeTrueColor.
@@ -96,8 +96,8 @@ func DetectColorModeWithEnv(isTTY bool, lookupEnv func(string) (string, bool)) C
 
 const ansiReset = "\x1b[0m"
 
-// Styler applies PRD 11.3 & 11.10 color rules to terminal strings.
-// Blinking sequences (\x1b[5m) are strictly never emitted (PRD 11.7 & 11.8).
+// Styler applies color rules to terminal strings.
+// Blinking sequences (\x1b[5m) are strictly never emitted.
 type Styler struct {
 	Mode    ColorMode
 	Palette Palette
@@ -156,7 +156,7 @@ func (s Styler) Secondary(text string) string {
 	return text
 }
 
-// Accent styles the single primary interactive marker or badge (never used for risk levels or numbers per PRD 11.3).
+// Accent styles the single primary interactive marker or badge (never used for risk levels or numbers).
 func (s Styler) Accent(text string) string {
 	if s.Mode == ColorModeTrueColor {
 		return wrapANSI(fgTrueColor(s.Palette.Accent), text)
@@ -164,7 +164,7 @@ func (s Styler) Accent(text string) string {
 	return text
 }
 
-// Success styles PASS items and added diff lines (+) per PRD 11.3 & 11.10.
+// Success styles PASS items and added diff lines (+).
 func (s Styler) Success(text string) string {
 	switch s.Mode {
 	case ColorModeTrueColor:
@@ -188,7 +188,7 @@ func (s Styler) Warning(text string) string {
 	}
 }
 
-// Inset styles unassessed (N/A) Zero Trust track segments (PRD 11.2 & 11.8).
+// Inset styles unassessed (N/A) Zero Trust track segments.
 func (s Styler) Inset(text string) string {
 	if s.Mode == ColorModeTrueColor {
 		return wrapANSI(fgTrueColor(s.Palette.Text.OnSurfaceVariant)+bgTrueColor(s.Palette.Surfaces.Inset), text)
@@ -196,24 +196,24 @@ func (s Styler) Inset(text string) string {
 	return text
 }
 
-// IntrusionBadge styles the reverse-video " INTRUSION " label exclusively with error / errorContainer (PRD 11.3, 11.6, 11.10).
+// IntrusionBadge styles the reverse-video " INTRUSION " label exclusively with error / errorContainer.
 func (s Styler) IntrusionBadge(label string) string {
 	if label == "" {
 		label = " INTRUSION "
 	}
 	switch s.Mode {
 	case ColorModeTrueColor:
-		// PRD 11.3: error (#BA1A1A / #FFB4AB) + errorContainer (#FFDAD6 / #93000A) reverse badge.
+		// Error (#BA1A1A / #FFB4AB) + errorContainer (#FFDAD6 / #93000A) reverse badge.
 		return wrapANSI("\x1b[1m"+fgTrueColor(s.Palette.Status.Error)+bgTrueColor(s.Palette.Status.ErrorContainer), label)
 	case ColorMode16:
-		// PRD 11.10: 16-color INTRUSION uses red-background reverse video (红底反色).
+		// 16-color INTRUSION uses red-background reverse video.
 		return wrapANSI("\x1b[1;31;7m", label)
 	default:
 		return label
 	}
 }
 
-// IntrusionSurface styles lines inside an Intrusion Alert card (PRD 11.3: whole card filled with errorContainer).
+// IntrusionSurface styles lines inside an Intrusion Alert card (whole card filled with errorContainer).
 func (s Styler) IntrusionSurface(text string) string {
 	switch s.Mode {
 	case ColorModeTrueColor:
@@ -223,7 +223,7 @@ func (s Styler) IntrusionSurface(text string) string {
 	}
 }
 
-// RiskLabel styles a risk level text tag (and optional glyph) strictly per PRD 11.3 & 11.10:
+// RiskLabel styles a risk level text tag (and optional glyph) strictly:
 // - INTRUSION: error / errorContainer reverse badge
 // - CRITICAL: warning + warningContainer small tag (truecolor), yellow (16-color)
 // - HIGH: warning (truecolor), yellow (16-color)

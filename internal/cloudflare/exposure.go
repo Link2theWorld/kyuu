@@ -17,7 +17,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
-// Canonical Cloudflare collector and Fact.Kind identifiers (PRD Module 1 P1 & Section 3.3).
+// Canonical Cloudflare collector and Fact.Kind identifiers.
 const (
 	CollectorID                = "cloudflare.exposure"
 	FactCloudflareDNSRecord    = "cloudflare.dns_record"

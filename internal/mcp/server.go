@@ -23,7 +23,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
-// Tool names exposed by KYUU's read-only MCP server (PRD Section 3.4).
+// Tool names exposed by KYUU's read-only MCP server.
 // Zero write, mutation, approval, trap-deployment, or active-scan tools exist.
 const (
 	ToolListFindings   = "kyuu_list_findings"
@@ -35,7 +35,7 @@ const (
 	ToolAsk            = "kyuu_ask"
 )
 
-// ReadOnlyStore defines the narrow compile-time read-only storage boundary for KYUU's MCP server (PRD Section 3.4).
+// ReadOnlyStore defines the narrow compile-time read-only storage boundary for KYUU's MCP server.
 // It exposes ZERO write, upsert, lifecycle-transition, approval, trap-issue, or active-scan methods.
 type ReadOnlyStore interface {
 	GetFinding(ctx context.Context, idOrShortID string) (*core.Finding, error)
@@ -59,10 +59,10 @@ type Config struct {
 	// ReadDB is the required narrow read-only data provider.
 	ReadDB ReadOnlyStore
 
-	// MapSaver optionally persists encrypted placeholder mappings when Vault is also provided (PRD 6.4).
+	// MapSaver optionally persists encrypted placeholder mappings when Vault is also provided.
 	MapSaver RedactionMapSaver
 
-	// Vault optionally encrypts semantic placeholder mappings stored via MapSaver (PRD 6.4).
+	// Vault optionally encrypts semantic placeholder mappings stored via MapSaver.
 	Vault *security.Vault
 
 	// RedactionMapTTL controls how long encrypted placeholder maps remain valid (defaults to 24h).
@@ -84,7 +84,7 @@ type Config struct {
 	SessionID string
 }
 
-// Server implements KYUU's strictly read-only Model Context Protocol (MCP) JSON-RPC 2.0 server (PRD Section 3.4).
+// Server implements KYUU's strictly read-only Model Context Protocol (MCP) JSON-RPC 2.0 server.
 type Server struct {
 	cfg         Config
 	askEngine   *llm.AskEngine

@@ -34,7 +34,7 @@ type ApproveResult struct {
 	CrowdSecSignal *cloudflare.CrowdSecSignal
 }
 
-// maxWAFTTL is the PRD 5.2 ceiling: approved IP mitigations expire automatically within 7 days.
+// maxWAFTTL is the ceiling: approved IP mitigations expire automatically within 7 days.
 const maxWAFTTL = cloudflare.DefaultWAFTTL
 
 // wafRuleTracker is satisfied by WAFApprovalGate versions that can restore persisted applied rules,

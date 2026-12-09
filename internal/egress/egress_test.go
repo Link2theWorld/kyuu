@@ -21,11 +21,11 @@ import (
 func assertRestrainedCopy(t *testing.T, label, text string) {
 	t.Helper()
 	if strings.Contains(text, "!") {
-		t.Errorf("%s contains exclamation mark prohibited by PRD 11.9: %q", label, text)
+		t.Errorf("%s contains exclamation mark prohibited: %q", label, text)
 	}
 	lower := strings.ToLower(text)
 	if strings.Contains(lower, "100%") || strings.Contains(lower, "guaranteed") {
-		t.Errorf("%s contains prohibited marketing phrase (PRD 11.9): %q", label, text)
+		t.Errorf("%s contains prohibited marketing phrase: %q", label, text)
 	}
 }
 
@@ -280,7 +280,7 @@ func TestAllowAllOutboundRuleAndCloudSecurityGroups(t *testing.T) {
 	}
 }
 
-func TestConnectionsWindowAggregationAndPRD42Anomalies(t *testing.T) {
+func TestConnectionsWindowAggregationAndAnomalies(t *testing.T) {
 	now := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
 
 	dockerJSON := []byte(`[{
@@ -294,7 +294,7 @@ func TestConnectionsWindowAggregationAndPRD42Anomalies(t *testing.T) {
 		}
 	}]`)
 
-	// PRD 4.2 exact scenario: business container `saas-api` (172.18.0.5) initiates 14 long-lived connections
+	// exact scenario: business container `saas-api` (172.18.0.5) initiates 14 long-lived connections
 	// in the past 24 hours to an unknown bare public IP `198.51.100.77:443` without prior DNS resolution.
 	var conntrackLines []string
 	for i := 1; i <= 14; i++ {
@@ -430,7 +430,7 @@ tcp   ESTAB  0      0      172.18.0.5:53210     34.234.50.1:443    users:(("node
 		byRule[f.RuleID] = append(byRule[f.RuleID], f)
 	}
 
-	// Check PRD 4.2 bare public IP finding: 14 connections to 198.51.100.77, while 34.234.50.1 (Stripe with DNS) is NOT flagged.
+	// Check bare public IP finding: 14 connections to 198.51.100.77, while 34.234.50.1 (Stripe with DNS) is NOT flagged.
 	bareFindings := byRule[RuleBarePublicIPID]
 	if len(bareFindings) != 1 {
 		t.Fatalf("expected exactly 1 bare public IP finding (198.51.100.77), got %d: %+v", len(bareFindings), bareFindings)

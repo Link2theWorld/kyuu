@@ -17,15 +17,15 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/store"
 )
 
-// CallbackMode enumerates the 3 canary callback endpoint modes from PRD Section 5.2.
+// CallbackMode enumerates the 3 canary callback endpoint modes.
 type CallbackMode string
 
 const (
-	// CallbackModeCloudflareWorker deploys a passive relay Worker in the user's Cloudflare account (recommended, PRD 5.2a).
+	// CallbackModeCloudflareWorker deploys a passive relay Worker in the user's Cloudflare account (recommended).
 	CallbackModeCloudflareWorker CallbackMode = "cloudflare_worker"
-	// CallbackModeThinkstCanarytokens connects to a self-hosted Thinkst Canarytokens instance (required for DNS canaries, PRD 5.2b).
+	// CallbackModeThinkstCanarytokens connects to a self-hosted Thinkst Canarytokens instance (required for DNS canaries, b).
 	CallbackModeThinkstCanarytokens CallbackMode = "thinkst_canarytokens"
-	// CallbackModeDirectServe receives canary callbacks directly on a publicly reachable `kyuu serve` endpoint (PRD 5.2c).
+	// CallbackModeDirectServe receives canary callbacks directly on a publicly reachable `kyuu serve` endpoint (c).
 	CallbackModeDirectServe CallbackMode = "direct_serve"
 )
 
@@ -41,7 +41,7 @@ func (m CallbackMode) Valid() bool {
 
 // CallbackEndpointConfig configures one of the 3 callback endpoint modes during `kyuu init` or `kyuu trap plan`.
 // Note: No Cloudflare API token field is persisted; wrangler authentication uses an ephemeral interactive session
-// or process environment variable in the operator's shell without writing the token to disk (PRD 5.2).
+// or process environment variable in the operator's shell without writing the token to disk.
 type CallbackEndpointConfig struct {
 	Mode              CallbackMode `json:"mode" yaml:"mode"`
 	PublicCallbackURL string       `json:"public_callback_url" yaml:"public_callback_url"`
@@ -62,7 +62,7 @@ type CallbackEndpointPlan struct {
 	DeployCommands      []string     `json:"deploy_commands,omitempty" yaml:"deploy_commands,omitempty"`
 }
 
-// CallbackModeOptions returns factual PRD 11.9 cost/capability summaries for the 3 callback endpoint modes.
+// CallbackModeOptions returns factual cost/capability summaries for the 3 callback endpoint modes.
 func CallbackModeOptions() []CallbackEndpointPlan {
 	return []CallbackEndpointPlan{
 		{
@@ -89,7 +89,7 @@ func BuildCallbackEndpoint(cfg CallbackEndpointConfig) (CallbackEndpointPlan, er
 		return CallbackEndpointPlan{}, fmt.Errorf("traps: unsupported callback mode %q", cfg.Mode)
 	}
 	if cfg.RequiresDNS && cfg.Mode != CallbackModeThinkstCanarytokens {
-		return CallbackEndpointPlan{}, errors.New("traps: DNS canaries require thinkst_canarytokens mode with authoritative DNS (PRD 5.2)")
+		return CallbackEndpointPlan{}, errors.New("traps: DNS canaries require thinkst_canarytokens mode with authoritative DNS")
 	}
 
 	callbackURL, err := validateCallbackBaseURL(cfg.PublicCallbackURL)

@@ -177,11 +177,11 @@ spec:
 			parsedSARIF.Version, len(parsedSARIF.Runs[0].Results), len(res.Findings))
 	}
 
-	// Verify restrained terminal report obeys PRD 11.9 copy rules and zero raw secrets.
+	// Verify restrained terminal report obeys copy rules and zero raw secrets.
 	var termBuf bytes.Buffer
 	termOut := RenderTerminalReport(&termBuf, res, ui.ColorModePlain)
 	if err := ui.ValidateCopy(termOut); err != nil {
-		t.Fatalf("terminal report violated PRD 11.9 copy rules: %v\n%s", err, termOut)
+		t.Fatalf("terminal report violated copy rules: %v\n%s", err, termOut)
 	}
 	for _, secret := range []string{"AKIAIOSFODNN7EXAMPLE", "ghp_1234567890abcdefghijklmnopqrstuvwx"} {
 		if strings.Contains(termOut, secret) {
@@ -224,7 +224,7 @@ func TestCIGatePassesAcrossFullKyuuRepository(t *testing.T) {
 		t.Fatalf("expected PASS terminal summary:\n%s", report)
 	}
 	if err := ui.ValidateCopy(report); err != nil {
-		t.Fatalf("PASS report violated PRD 11.9: %v", err)
+		t.Fatalf("PASS report violated copy rules: %v", err)
 	}
 }
 

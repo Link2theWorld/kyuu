@@ -114,7 +114,7 @@ func collectSecretRecords(eval core.EvalContext) []secretFactRecord {
 		if !rawScope.Valid() {
 			rawScope = ClassifyPathScope(loc, nil)
 		}
-		// Enforce PRD 3.2 scope invariants: Compose is repo, runtime .env is host.
+		// Enforce scope invariants: Compose is repo, runtime .env is host.
 		if IsComposeFilename(loc) {
 			rawScope = core.AssetScopeRepo
 		} else if isDotEnvFilename(loc) && strVal(f.Data, "scope") == "" {
