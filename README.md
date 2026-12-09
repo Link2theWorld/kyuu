@@ -139,7 +139,7 @@ export KYUU_PASSPHRASE="replace-with-strong-master-passphrase"
 ./bin/kyuu init
 ```
 
-The interactive wizard prompts for target hosts, trusted GitHub usernames or SSH public key fingerprints, notification channels (ntfy, Telegram, Email, Discord, Slack), optional LLM settings (local Ollama, OpenAI-compatible API, or `--no-llm`), and optional external reachability verification.
+The interactive wizard prompts for target hosts, trusted GitHub usernames or SSH public key fingerprints, notification channels (ntfy, Telegram, Email, Discord, Slack), optional LLM settings (one API key for Claude, OpenAI, Gemini, or DeepSeek, local Ollama, or `--no-llm`), and optional external reachability verification.
 
 You can also initialize non-interactively in scripts:
 
@@ -283,6 +283,7 @@ The 3-host personal demo reports `55/100 · 3/6`. The team demo assesses all six
 - Structured facts only, category-preserving placeholders (`IP_PUB_01`, `HOST_01`, `USER_01`, `PATH_01`), and encrypted local restore.
 - Strict JSON schema output, template allowlist, untrusted-data delimiters, and `--no-llm` parity.
 - `kyuu ask` translates natural-language queries into read-only filters.
+- Providers: Claude through the Anthropic API, OpenAI, Gemini, DeepSeek, any OpenAI-compatible endpoint such as vLLM, and local Ollama. With `provider: auto`, KYUU reads the provider from the API key format and sends the key only to that provider. `base_url` and `model` override the defaults (`claude-opus-5-5`, `gpt-4o-mini`, `gemini-flash-latest`, `deepseek-chat`).
 
 ---
 
@@ -460,8 +461,8 @@ kyuu init [--non-interactive]
           [--github-user <user>] [--trusted-key <pubkey-or-fp>]
           [--ntfy-url <url>] [--ntfy-token <tok>] [--discord-webhook <url>] [--slack-webhook <url>]
           [--telegram-token <tok>] [--telegram-chat <id>] [--github-token <tok>]
-          [--llm-provider <none|ollama|openai>] [--llm-url <url>]
-          [--llm-model <model>] [--llm-api-key <key>]
+          [--llm-api-key <key>] [--llm-provider <auto|anthropic|openai|gemini|deepseek|openai_compatible|vllm|ollama|none>]
+          [--llm-url <url>] [--llm-model <model>]
           [--external-view <none|shodan_internetdb|external_probe|both>]
           [--probe-endpoint <url>] [--write-target-script <dir>]
 
@@ -522,7 +523,7 @@ All v0.2 and v0.3 sections are optional (`omitempty`) and preserve full backward
 | `targets` | v0.1 | `id`, `type` (`ssh` / `local` / `fixture`), `host`, `public_ip`, `ssh_user`, `ssh_port`, `private_key_vault_ref`, `docker_proxy_url`, `repo_paths`, `compose_paths`, `proxy_config_paths` |
 | `trust` | v0.1 | `github_users`, `trusted_ssh_key_fingerprints`, `trusted_ssh_public_keys` |
 | `external_view` | v0.1 | `mode` (`none` / `shodan_internetdb` / `external_probe` / `both`), `probe_endpoint`, `probe_auth_vault_ref` |
-| `llm` | v0.1 | `provider` (`none` / `ollama` / `openai`), `base_url`, `model`, `api_key_vault_ref`, `no_llm`, `daily_token_budget`, `monthly_token_budget` |
+| `llm` | v0.1 | `provider` (`none` / `auto` / `anthropic` / `openai` / `gemini` / `deepseek` / `openai_compatible` / `vllm` / `ollama`), `base_url`, `model`, `api_key_vault_ref`, `no_llm`, `daily_token_budget`, `monthly_token_budget` |
 | `notifiers` | v0.1–v0.3 | `minimal_detail`, `channels[]` (`id`, `type`, `enabled`, `minimal_detail`, `endpoint`, `secret_vault_ref`, `options`) |
 | `serve` | v0.1 | `listen_addr`, `audit_interval`, `canary_callback_url`, `canary_hmac_vault_ref` |
 | `storage` | v0.1 | `db_path`, `vault_path`, `ledger_path`, `intel_dir`, `retention_days` (default `90`) |

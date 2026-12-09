@@ -182,7 +182,7 @@ func TestInit_InteractiveWizardPrompts(t *testing.T) {
 		"alice",                            // GitHub user
 		"https://ntfy.sh/kyuu-wizard-test", // ntfy URL
 		"",                                 // Discord webhook (skip)
-		"none",                             // LLM provider
+		"none",                             // LLM API key: none = no LLM
 		"",                                 // External view -> default none
 	}, "\n") + "\n"
 

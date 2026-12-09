@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -55,8 +56,8 @@ func EstimateTokens(text string) int {
 	return (n + 3) / 4
 }
 
-// NewClient constructs a Client for cfg.Provider ("ollama", "openai", "openai_compatible", "vllm", "deepseek", "gemini").
-// Returns (nil, nil) when cfg.NoLLM is true or provider is "none"/empty.
+// NewClient constructs a Client for cfg.Provider (see SupportedProviders). "auto" detects the provider
+// from the API key format. Returns (nil, nil) when cfg.NoLLM is true or provider is "none"/empty.
 func NewClient(cfg core.LLMConfig, vault *security.Vault, httpClient *http.Client) (Client, error) {
 	if !cfg.Enabled() {
 		return nil, nil
@@ -77,9 +78,16 @@ func NewClient(cfg core.LLMConfig, vault *security.Vault, httpClient *http.Clien
 		apiKey = strings.TrimSpace(secret)
 	}
 
-	provider := strings.ToLower(strings.TrimSpace(cfg.Provider))
+	provider := NormalizeProvider(cfg.Provider)
+	if provider == ProviderAuto {
+		detected, err := DetectProvider(apiKey)
+		if err != nil {
+			return nil, err
+		}
+		provider = detected
+	}
 	switch provider {
-	case "ollama":
+	case ProviderOllama:
 		baseURL := strings.TrimSpace(cfg.BaseURL)
 		if baseURL == "" {
 			baseURL = defaultOllamaBaseURL
@@ -95,14 +103,24 @@ func NewClient(cfg core.LLMConfig, vault *security.Vault, httpClient *http.Clien
 			http:     httpClient,
 		}, nil
 
-	case "openai", "openai_compatible", "openai-compatible", "vllm", "deepseek", "gemini":
+	case ProviderAnthropic:
+		return NewAnthropicClient(cfg.BaseURL, cfg.Model, apiKey, httpClient), nil
+
+	case ProviderOpenAI, ProviderGemini, ProviderDeepSeek, ProviderOpenAICompatible, ProviderVLLM:
+		defaults := openAICompatibleDefaults[provider]
 		baseURL := strings.TrimSpace(cfg.BaseURL)
 		if baseURL == "" {
-			baseURL = defaultOpenAIBaseURL
+			baseURL = defaults.baseURL
+		}
+		if baseURL == "" {
+			return nil, fmt.Errorf("llm: provider %q requires llm.base_url", provider)
 		}
 		model := strings.TrimSpace(cfg.Model)
 		if model == "" {
-			model = defaultOpenAIModel
+			model = defaults.model
+		}
+		if model == "" {
+			return nil, fmt.Errorf("llm: provider %q requires llm.model", provider)
 		}
 		return &OpenAIClient{
 			provider: provider,
@@ -140,11 +158,14 @@ func resolveOpenAIEndpoint(baseURL string) string {
 	if strings.HasSuffix(trimmed, "/chat/completions") {
 		return trimmed
 	}
-	if strings.HasSuffix(trimmed, "/v1") {
+	// A base URL that already names an API version (/v1, /v1beta) or Gemini's /openai root takes the path as is.
+	if versionedAPIPath.MatchString(trimmed) || strings.HasSuffix(trimmed, "/openai") {
 		return trimmed + "/chat/completions"
 	}
 	return trimmed + "/v1/chat/completions"
 }
+
+var versionedAPIPath = regexp.MustCompile(`/v[0-9]+(alpha[0-9]*|beta[0-9]*)?$`)
 
 // OpenAIClient calls any OpenAI-compatible /v1/chat/completions HTTP endpoint.
 type OpenAIClient struct {
