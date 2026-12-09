@@ -535,6 +535,22 @@ func validateEvidenceValue(key string, v any) error {
 				return fmt.Errorf("%w: secret pattern detected in slice %q", ErrPlaintextSecretInEvidence, key)
 			}
 		}
+	case []map[string]any:
+		for _, item := range tv {
+			if err := validateEvidenceMap(item); err != nil {
+				return err
+			}
+		}
+	case []map[string]string:
+		for _, item := range tv {
+			converted := make(map[string]any, len(item))
+			for mk, mv := range item {
+				converted[mk] = mv
+			}
+			if err := validateEvidenceMap(converted); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -590,6 +606,22 @@ func sanitizeEvidenceValue(v any) any {
 		res := make([]string, len(tv))
 		for i, item := range tv {
 			res[i] = redactSecretPatternsInString(item)
+		}
+		return res
+	case []map[string]any:
+		res := make([]any, len(tv))
+		for i, item := range tv {
+			res[i] = SanitizeEvidence(item)
+		}
+		return res
+	case []map[string]string:
+		res := make([]any, len(tv))
+		for i, item := range tv {
+			converted := make(map[string]any, len(item))
+			for mk, mv := range item {
+				converted[mk] = mv
+			}
+			res[i] = SanitizeEvidence(converted)
 		}
 		return res
 	default:
