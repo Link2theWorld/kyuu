@@ -536,7 +536,7 @@ func (e *Engine) dispatchDriver(
 				_ = e.drivers.Firewall.UnblockIP(ctx, s, receipt)
 				return DriverReceipt{}, false, DriverReceipt{}, nil, err
 			}
-			edgeApplied = true
+			edgeApplied = edgeReceiptApplied(edgeReceipt)
 		}
 		return receipt, edgeApplied, edgeReceipt, expiresAt, nil
 
@@ -557,6 +557,14 @@ func (e *Engine) dispatchDriver(
 	default:
 		return DriverReceipt{}, false, DriverReceipt{}, nil, fmt.Errorf("%w: unsupported ActionSpec type %T", ErrInvalidSpec, spec)
 	}
+}
+
+// edgeReceiptApplied distinguishes an actually applied edge rule from a receipt that
+// only queued a human-approval request. Missing status preserves compatibility with
+// simple EdgeMitigationDriver implementations whose successful return means applied.
+func edgeReceiptApplied(receipt DriverReceipt) bool {
+	status := strings.ToLower(strings.TrimSpace(receipt.Metadata["status"]))
+	return status == "" || status == "applied" || status == "executed"
 }
 
 func (e *Engine) undoDriver(ctx context.Context, item *trackedAction) error {
