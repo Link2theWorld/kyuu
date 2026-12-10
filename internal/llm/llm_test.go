@@ -183,6 +183,79 @@ func TestSemanticRedactorAndVaultRoundTrip(t *testing.T) {
 	}
 }
 
+func TestRedactTextNetworkIdentifierEdgeCases(t *testing.T) {
+	t.Run("compressed IPv6", func(t *testing.T) {
+		r := llm.NewRedactor()
+		input := "external address 2001:db8::1 reachable"
+		redacted := r.RedactText(input)
+		if strings.Contains(redacted, "2001:db8::1") {
+			t.Fatalf("compressed IPv6 leaked in free text: %q", redacted)
+		}
+		if !strings.Contains(redacted, "IP_PUB_01") {
+			t.Fatalf("compressed IPv6 was not replaced with public placeholder: %q", redacted)
+		}
+	})
+
+	t.Run("compressed ULA IPv6", func(t *testing.T) {
+		r := llm.NewRedactor()
+		input := "mesh address fd7a:115c:a1e0::2 reachable"
+		redacted := r.RedactText(input)
+		if strings.Contains(redacted, "fd7a:115c:a1e0::2") {
+			t.Fatalf("compressed ULA IPv6 leaked in free text: %q", redacted)
+		}
+		if !strings.Contains(redacted, "IP_PRIV_01") {
+			t.Fatalf("compressed ULA IPv6 was not replaced with private placeholder: %q", redacted)
+		}
+	})
+
+	t.Run("IPv4-mapped IPv6", func(t *testing.T) {
+		r := llm.NewRedactor()
+		input := "external address ::ffff:203.0.113.20 reachable"
+		redacted := r.RedactText(input)
+		if strings.Contains(redacted, "203.0.113.20") || strings.Contains(redacted, "::ffff:") {
+			t.Fatalf("IPv4-mapped IPv6 leaked or was only partially redacted: %q", redacted)
+		}
+		if redacted != "external address IP_PUB_01 reachable" {
+			t.Fatalf("IPv4-mapped IPv6 was not replaced as one public placeholder: %q", redacted)
+		}
+	})
+
+	t.Run("hyphenated IPv4 range", func(t *testing.T) {
+		r := llm.NewRedactor()
+		input := "range 203.0.113.10-203.0.113.20 open"
+		redacted := r.RedactText(input)
+		for _, ip := range []string{"203.0.113.10", "203.0.113.20"} {
+			if strings.Contains(redacted, ip) {
+				t.Fatalf("IPv4 range endpoint %s leaked in free text: %q", ip, redacted)
+			}
+		}
+		if !strings.Contains(redacted, "IP_PUB_01-IP_PUB_02") {
+			t.Fatalf("IPv4 range endpoints were not both redacted: %q", redacted)
+		}
+	})
+
+	t.Run("unlisted public domain TLD", func(t *testing.T) {
+		r := llm.NewRedactor()
+		input := "domain acme.security open"
+		redacted := r.RedactText(input)
+		if strings.Contains(redacted, "acme.security") {
+			t.Fatalf("public domain with unlisted TLD leaked in free text: %q", redacted)
+		}
+		if !strings.Contains(redacted, "DOMAIN_01") {
+			t.Fatalf("public domain with unlisted TLD was not redacted: %q", redacted)
+		}
+	})
+
+	t.Run("dotted numeric prerelease version stays verbatim", func(t *testing.T) {
+		r := llm.NewRedactor()
+		input := "package version 1.2.3.4-rc1 installed"
+		redacted := r.RedactText(input)
+		if !strings.Contains(redacted, "1.2.3.4-rc1") {
+			t.Fatalf("dotted numeric prerelease version should stay verbatim: %q", redacted)
+		}
+	})
+}
+
 func TestLayer1DataMinimizationExcludesSecretsAndRawLogs(t *testing.T) {
 	rawSecret := "SuperSecretPostgresPass_998877"
 	f := core.Finding{
