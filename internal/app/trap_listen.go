@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -40,6 +42,8 @@ type TrapListenAddrs struct {
 // RunTrapListen answers Postgres and SMTP decoy logins until ctx is done. A decoy login goes through the
 // trap pipeline (INTRUSION alert for internal decoys); other logins are recorded as recon only.
 // The listener itself opens no connections; alerts use the configured notifiers, as in kyuu serve.
+// It runs no enforcement: direct blocking is owned by kyuu serve, which answers the same logins with
+// --postgres and --smtp.
 func RunTrapListen(ctx context.Context, g GlobalOptions, opts TrapListenOptions) error {
 	cfg, err := LoadEffectiveConfig(g)
 	if err != nil {
@@ -119,34 +123,19 @@ func RunTrapListen(ctx context.Context, g GlobalOptions, opts TrapListenOptions)
 		return err
 	}
 
+	decoys, err := bindDecoyListeners(nil, pgAddr, smtpAddr)
+	if err != nil {
+		return err
+	}
+	defer decoys.close()
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	errCh := make(chan error, 2)
-	start := func(addr string, serve func(context.Context, net.Listener) error) (string, error) {
-		if addr == "" {
-			return "", nil
-		}
-		ln, err := net.Listen("tcp", addr)
-		if err != nil {
-			return "", fmt.Errorf("app: listen on %s: %w", addr, err)
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			errCh <- serve(ctx, ln)
-		}()
-		return ln.Addr().String(), nil
-	}
-	var addrs TrapListenAddrs
-	if addrs.Postgres, err = start(pgAddr, listener.ServePostgres); err != nil {
-		return err
-	}
-	if addrs.SMTP, err = start(smtpAddr, listener.ServeSMTP); err != nil {
-		return err
-	}
+	decoys.serve(ctx, &wg, listener, errCh)
+	addrs := decoys.addrs()
 	if opts.ReadyCh != nil {
 		select {
 		case opts.ReadyCh <- addrs:
@@ -154,17 +143,11 @@ func RunTrapListen(ctx context.Context, g GlobalOptions, opts TrapListenOptions)
 		}
 	}
 
-	parts := []string{" KYUU trap listen"}
-	if addrs.Postgres != "" {
-		parts = append(parts, "postgres "+addrs.Postgres)
+	for _, line := range decoyListenLines(ctx, " KYUU trap listen", addrs, st, hmacSecret) {
+		writeOut(line)
 	}
-	if addrs.SMTP != "" {
-		parts = append(parts, "smtp "+addrs.SMTP)
-	}
-	writeOut(strings.Join(parts, " · "))
-	writeOut(decoyEndpointsLine(ctx, st))
-	if len(hmacSecret) == 0 {
-		writeOut(" No canary HMAC secret · per-source values do not match")
+	if cfg.EnforcementEnabled() {
+		writeOut(trapListenNoEnforcementLine)
 	}
 
 	select {
@@ -173,6 +156,115 @@ func RunTrapListen(ctx context.Context, g GlobalOptions, opts TrapListenOptions)
 	case err := <-errCh:
 		return err
 	}
+}
+
+// trapListenNoEnforcementLine is printed by kyuu trap listen when enforcement is configured: only the
+// process that owns enforcement may act on decoy logins.
+const trapListenNoEnforcementLine = " Direct blocking · not applied to these logins · run the listeners in kyuu serve (--postgres, --smtp)"
+
+// decoyListeners are the bound Postgres and SMTP decoy listeners (nil when off).
+type decoyListeners struct {
+	postgres, smtp net.Listener
+}
+
+// bindDecoyListeners binds the Postgres and SMTP decoy addresses ("" skips one) with listen (default
+// net.Listen). On error nothing stays bound.
+func bindDecoyListeners(listen func(network, address string) (net.Listener, error), pgAddr, smtpAddr string) (decoyListeners, error) {
+	if listen == nil {
+		listen = net.Listen
+	}
+	var d decoyListeners
+	for _, l := range []struct {
+		kind, addr, flag string
+		ln               *net.Listener
+	}{
+		{traps.ValueKindPostgres, pgAddr, "--postgres", &d.postgres},
+		{traps.ValueKindSMTP, smtpAddr, "--smtp", &d.smtp},
+	} {
+		if l.addr == "" {
+			continue
+		}
+		ln, err := listen("tcp", l.addr)
+		if err != nil {
+			d.close()
+			return decoyListeners{}, decoyListenError(l.kind, l.addr, l.flag, err)
+		}
+		*l.ln = ln
+	}
+	return d, nil
+}
+
+// decoyListenError wraps a decoy listener bind error. A permission error on a port below 1024 says how to
+// allow it, since KYUU runs as a non-root user.
+func decoyListenError(kind, addr, flag string, err error) error {
+	if errors.Is(err, os.ErrPermission) {
+		if _, p, splitErr := net.SplitHostPort(addr); splitErr == nil {
+			if port, convErr := strconv.Atoi(p); convErr == nil && port > 0 && port < 1024 {
+				return fmt.Errorf("app: %s decoy listener on %s: %w · ports below 1024 need CAP_NET_BIND_SERVICE (systemd AmbientCapabilities=CAP_NET_BIND_SERVICE), or choose another port with %s", kind, addr, err, flag)
+			}
+		}
+	}
+	return fmt.Errorf("app: %s decoy listener on %s: %w", kind, addr, err)
+}
+
+func (d decoyListeners) close() {
+	for _, ln := range []net.Listener{d.postgres, d.smtp} {
+		if ln != nil {
+			_ = ln.Close()
+		}
+	}
+}
+
+func (d decoyListeners) addrs() TrapListenAddrs {
+	var a TrapListenAddrs
+	if d.postgres != nil {
+		a.Postgres = d.postgres.Addr().String()
+	}
+	if d.smtp != nil {
+		a.SMTP = d.smtp.Addr().String()
+	}
+	return a
+}
+
+// serve answers decoy logins on the bound listeners until ctx is done. A listener error is sent to errCh
+// without blocking.
+func (d decoyListeners) serve(ctx context.Context, wg *sync.WaitGroup, l *traps.ProtocolListener, errCh chan<- error) {
+	if l == nil {
+		return
+	}
+	run := func(ln net.Listener, serve func(context.Context, net.Listener) error) {
+		if ln == nil {
+			return
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := serve(ctx, ln); err != nil {
+				select {
+				case errCh <- err:
+				default:
+				}
+			}
+		}()
+	}
+	run(d.postgres, l.ServePostgres)
+	run(d.smtp, l.ServeSMTP)
+}
+
+// decoyListenLines reports the bound decoy listeners, the decoy endpoints, and a missing HMAC secret.
+func decoyListenLines(ctx context.Context, prefix string, addrs TrapListenAddrs, st *store.Store, hmacSecret []byte) []string {
+	parts := []string{prefix}
+	if addrs.Postgres != "" {
+		parts = append(parts, "postgres "+addrs.Postgres)
+	}
+	if addrs.SMTP != "" {
+		parts = append(parts, "smtp "+addrs.SMTP)
+	}
+	lines := []string{strings.Join(parts, " · "), decoyEndpointsLine(ctx, st)}
+	if len(hmacSecret) == 0 {
+		lines = append(lines, " No canary HMAC secret · per-source values do not match")
+	}
+	return lines
 }
 
 func trapListenAddr(flagValue, configValue, fallback string) string {
@@ -256,7 +348,7 @@ func printTrapValueLines(out io.Writer, t core.IssuedTrap) {
 	labels := map[string]string{traps.ValueKindPostgres: "Postgres", traps.ValueKindSMTP: "SMTP"}
 	for _, kind := range traps.ProtocolSelfTestKinds(t) {
 		if endpoint := strings.TrimSpace(t.Metadata[kind+"_endpoint"]); endpoint != "" {
-			_, _ = fmt.Fprintf(out, "    %-9s %s · kyuu trap listen\n", labels[kind], strings.ReplaceAll(endpoint, ".", "[.]"))
+			_, _ = fmt.Fprintf(out, "    %-9s %s · kyuu serve --%s\n", labels[kind], strings.ReplaceAll(endpoint, ".", "[.]"), kind)
 		}
 	}
 	if t.Metadata["per_source_values"] == "true" {

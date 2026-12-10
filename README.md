@@ -281,7 +281,7 @@ A network probe alone (`kyuu defend <ip>` without host access) assesses ZT-02 on
 - **Internal decoys (`trap.fake_env`, `trap.fake_ops_doc`, `trap.aws_canary`):** Trigger strictly on active use (never on backup/AV file reads) to emit an immediate `INTRUSION` alert with a 5-line Attacker Intel Brief and response checklist. Values can be HTTP callbacks, an OpenAI-style key, an LLM gateway master key, a Postgres `DATABASE_URL`, or SMTP credentials. Defanged URLs (`hxxps[://]...`) prevent chat link-preview bots from false triggering.
 - **External decoys (`trap.proxy_route`):** Public Caddy/Nginx/Traefik decoy paths (default `/.env`, `/.env.production`, `/proc/self/environ`, `/config.yaml`, `/.aws/credentials`, `/backup/`; set with `traps.proxy_routes`) never page on-call; they aggregate into a daily `RECON` digest by ASN and 7-day delta.
 - **Callback ingestion:** Cloudflare Worker (`workers/cloudflare-canary/worker.js` with HMAC-SHA256 signing), self-hosted Thinkst Canarytokens, direct `kyuu serve` listener, or Postgres / SMTP protocol listener.
-- **Protocol listener (`protocol_listener`):** `kyuu trap listen` answers Postgres and SMTP logins for decoy `DATABASE_URL` and `SMTP_*` values. Postgres logins get errors and never data; SMTP accepts only decoy logins and discards every message without relaying. The listener makes no outbound connections and caps connections, bytes per day, and session length. It listens on loopback by default; exposing the decoy ports is up to you. A decoy login raises `INTRUSION`; other logins are recon.
+- **Protocol listener (`protocol_listener`):** `kyuu serve --postgres <addr> --smtp <addr>` answers Postgres and SMTP logins for decoy `DATABASE_URL` and `SMTP_*` values. Postgres logins get errors and never data; SMTP accepts only decoy logins and discards every message without relaying. The listener makes no outbound connections and caps connections, bytes per day, and session length. Exposing the decoy ports is up to you. Decoys point at ports 5432 and 587 (`traps.protocol_listener.postgres_port`, `smtp_port`); to listen on 587 as a non-root user, grant `CAP_NET_BIND_SERVICE` (systemd `AmbientCapabilities=CAP_NET_BIND_SERVICE`) or forward 587 to a higher port. A decoy login raises `INTRUSION` and reaches direct blocking; other logins are recon. `kyuu trap listen` answers the same logins in a separate process and only alerts.
 - **Per-source values:** With `traps.per_source_values: true` (`direct_serve` or `protocol_listener`), each value served on an external route is derived from the requesting network (IPv4 /24, IPv6 /48). A later use of that value appears in the `RECON` digest as `external_value_used` with the reading network, the using network, and the delay. It is not an intrusion: the value was public.
 - **After a decoy fires:** When an internal decoy is used from a verified address, [direct blocking](#direct-blocking-v05) drops that address on enforced targets and, with the Cloudflare WAF path enabled, blocks it at the edge. A verified address is the TCP peer KYUU saw, one signed by the decoy Worker or route proxy, or the caller of an authenticated CloudTrail or Thinkst AWS-key webhook; other addresses wait for approval. An on-call approver can also apply a 7-day Cloudflare Managed Challenge from Slack or with `kyuu approve`. Isolating the host and rotating real credentials remain the first actions.
 - **Isolated AI tarpit (`kyuu tarpit`):** Standalone passive HTTP honeypot in a read-only, non-root DMZ container (`deploy/tarpit/docker-compose.isolated.yml`) serving fake admin panels, endless pagination, and MFA loops with a hard daily LLM token cap (`20000` default) and zero outbound traffic.
@@ -306,7 +306,7 @@ A network probe alone (`kyuu defend <ip>` without host access) assesses ZT-02 on
 | `block_source` | An internal decoy was used | One verified address outside private, CGNAT, Cloudflare, and crawler ranges |
 | `disable_chat_ui_item`, `block_gateway_key` | Backdoored Open WebUI tool or function, LiteLLM key minted by an unlisted creator | CRITICAL and reversible |
 
-Other actions wait 24 hours for approval. External decoy hits, self-tests, and public secret scanners never produce an action.
+Other actions wait 24 hours for approval. External decoy hits, self-tests, and public secret scanners never produce an action. Postgres and SMTP decoy logins are blocked only when `kyuu serve` answers them (`--postgres`, `--smtp`), not `kyuu trap listen`.
 
 The anti-lockout guard never blocks SSH ports, the KYUU host, target addresses, `allow_cidrs`, loopback, link-local, or multicast ranges, refuses networks wider than IPv4 /8 or IPv6 /32, and never cuts off `cloudflare.com` or `cfargotunnel.com`. The host script checks SSH ports, protected ranges, network width, and the address of its own SSH session again.
 
@@ -514,7 +514,7 @@ kyuu approve --ip <ip> --approver <id> [--action <managed_challenge|block>] [--t
 kyuu chatops [--listen <addr>] [--slack-socket] [--discord-gateway]
 kyuu enforce status | list [--pending|--active] [--limit <n>] | approve <id> | deny <id> | rollback <id> | off | on [--json]
 kyuu ci [--repo <dir>] [--exclude <csv>] [--fail-on <CRITICAL|HIGH|MEDIUM>] [--export-sarif <path>] [--sbom <path>]
-kyuu serve [--listen <addr>] [--interval <dur>] [--once] [--flush-recon] [--dashboard] [--dashboard-addr <addr>] [--chatops] [--auto-contain <observe|dry-run|auto>]
+kyuu serve [--listen <addr>] [--interval <dur>] [--once] [--flush-recon] [--dashboard] [--dashboard-addr <addr>] [--chatops] [--postgres <addr|off>] [--smtp <addr|off>] [--auto-contain <observe|dry-run|auto>]
 kyuu mcp [--listen <loopback-addr>]
 kyuu ad check [--domain <id>]
 kyuu vault set <key> | list | delete <key>
@@ -532,6 +532,7 @@ kyuu version | kyuu help [topic]
 | `kyuu ci` | `--repo .`, `--exclude demo,testdata`, `--fail-on HIGH` |
 | `kyuu mcp` | `stdio` transport; `--listen` accepts loopback addresses only |
 | `kyuu tarpit` | `--listen 0.0.0.0:8090`, `--daily-token-budget 20000`, `--per-ip-rpm 30`; refuses to start outside the isolated container |
+| `kyuu serve` | `--postgres` and `--smtp` default to `traps.protocol_listener.postgres_addr` and `smtp_addr`; off when unset |
 | `kyuu trap listen` | `--postgres 127.0.0.1:5432`, `--smtp 127.0.0.1:2525`, `--max-conns 32`, `--daily-bytes 8388608` |
 
 `kyuu audit` exits `0` on success, `1` on an operational error, and `2` on a usage error. When an SSH target, an AD domain, or another configured source cannot be collected, the audit still stores and notifies the findings from the other sources, prints `Source failed · <source> · <error>`, leaves the status of findings that depend on the failed source unchanged, and exits `1`. Configuration, Vault, store, and ledger errors stop the audit.

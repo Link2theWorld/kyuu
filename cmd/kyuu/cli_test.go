@@ -48,7 +48,7 @@ func TestCLI_HelpTopics_Version_AndInterspersedGlobalFlags(t *testing.T) {
 		"approve": {"--ip", "--approver", "--action", "--ttl", "--submit-crowdsec"},
 		"chatops": {"--listen", "--slack-socket", "--discord-gateway"},
 		"ci":      {"--repo", "--exclude", "--fail-on", "--export-sarif", "--sbom"},
-		"serve":   {"--listen", "--interval", "--once", "--flush-recon", "--dashboard", "--dashboard-addr", "--chatops"},
+		"serve":   {"--listen", "--interval", "--once", "--flush-recon", "--dashboard", "--dashboard-addr", "--chatops", "--postgres", "--smtp"},
 		"mcp":     {"--listen"},
 		"tarpit":  {"--listen", "--db", "--daily-token-budget", "--per-ip-rpm"},
 		"ask":     {"--limit", "--json"},

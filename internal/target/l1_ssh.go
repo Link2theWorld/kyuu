@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -452,7 +453,7 @@ func (c *EphemeralSSHCollector) execSSH(ctx context.Context, target core.TargetC
 		defer agentCleanup()
 	}
 
-	hkCallback, err := c.resolveHostKeyCallback(target)
+	hkCallback, knownHosts, err := c.resolveHostKeyCallback(target)
 	if err != nil {
 		return SSHExecResult{}, err
 	}
@@ -470,23 +471,14 @@ func (c *EphemeralSSHCollector) execSSH(ctx context.Context, target core.TargetC
 		Timeout:         timeout,
 	}
 
-	rawConn, err := c.dial(ctx, addr, timeout)
+	pinned := strings.TrimSpace(c.TrustedHostKeyFingerprint) != ""
+	client, err := c.connectSSH(ctx, addr, timeout, sshCfg, knownHosts, pinned)
 	if err != nil {
-		return SSHExecResult{}, fmt.Errorf("target: dial ssh %s: %w", addr, err)
+		return SSHExecResult{}, err
 	}
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = rawConn.SetDeadline(deadline)
-	}
-
-	clientConn, chans, reqs, err := ssh.NewClientConn(rawConn, addr, sshCfg)
-	if err != nil {
-		_ = rawConn.Close()
-		return SSHExecResult{}, fmt.Errorf("target: ssh handshake %s: %w", addr, err)
-	}
-	client := ssh.NewClient(clientConn, chans, reqs)
 	defer client.Close()
 
-	serverVersion := string(clientConn.ServerVersion())
+	serverVersion := string(client.ServerVersion())
 	req, windows := req.ForServer(serverVersion)
 
 	sess, err := client.NewSession()
@@ -547,6 +539,75 @@ func (c *EphemeralSSHCollector) execSSH(ctx context.Context, target core.TargetC
 		return res, fmt.Errorf("target: read ssh stdout from %s: %w", addr, readErr)
 	}
 	return res, waitErr
+}
+
+// pinnedHostKeyFamilies are the host key algorithms offered, one family per handshake, when the key a
+// server presents first does not match a pinned fingerprint: a SHA256 fingerprint does not say its key
+// type, and servers usually hold several host keys. keyTypes are the ssh.PublicKey.Type values covered.
+var pinnedHostKeyFamilies = []struct{ keyTypes, algos []string }{
+	{[]string{ssh.KeyAlgoED25519}, []string{ssh.KeyAlgoED25519}},
+	{
+		[]string{ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521},
+		[]string{ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521},
+	},
+	{[]string{ssh.KeyAlgoRSA}, []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}},
+}
+
+// connectSSH dials addr and completes the SSH handshake, offering the host key algorithms knownHosts
+// lists when set. With a pinned fingerprint, a host key mismatch is retried once per other key family
+// (at most four handshakes in all); any other error is returned at once.
+func (c *EphemeralSSHCollector) connectSSH(ctx context.Context, addr string, timeout time.Duration, cfg *ssh.ClientConfig, knownHosts *collectors.KnownHosts, pinned bool) (*ssh.Client, error) {
+	handshake := func(algos []string) (*ssh.Client, ssh.PublicKey, error) {
+		rawConn, err := c.dial(ctx, addr, timeout)
+		if err != nil {
+			return nil, nil, fmt.Errorf("target: dial ssh %s: %w", addr, err)
+		}
+		if deadline, ok := ctx.Deadline(); ok {
+			_ = rawConn.SetDeadline(deadline)
+		}
+		attempt := *cfg
+		if knownHosts != nil {
+			attempt.HostKeyAlgorithms = knownHosts.HostKeyAlgorithms(addr, rawConn.RemoteAddr())
+		}
+		if algos != nil {
+			attempt.HostKeyAlgorithms = algos
+		}
+		var presented ssh.PublicKey
+		attempt.HostKeyCallback = func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+			presented = key
+			return cfg.HostKeyCallback(hostname, remote, key)
+		}
+		clientConn, chans, reqs, err := ssh.NewClientConn(rawConn, addr, &attempt)
+		if err != nil {
+			_ = rawConn.Close()
+			return nil, presented, fmt.Errorf("target: ssh handshake %s: %w", addr, err)
+		}
+		return ssh.NewClient(clientConn, chans, reqs), nil, nil
+	}
+
+	client, first, err := handshake(nil)
+	if err == nil || !pinned || first == nil || !errors.Is(err, ErrSSHHostKeyMismatch) {
+		return client, err
+	}
+	presented := []string{ssh.FingerprintSHA256(first) + " (" + first.Type() + ")"}
+	for _, family := range pinnedHostKeyFamilies {
+		if slices.Contains(family.keyTypes, first.Type()) {
+			continue
+		}
+		client, key, err := handshake(family.algos)
+		var negotiation *ssh.AlgorithmNegotiationError
+		switch {
+		case err == nil:
+			return client, nil
+		case errors.Is(err, ErrSSHHostKeyMismatch) && key != nil:
+			presented = append(presented, ssh.FingerprintSHA256(key)+" ("+key.Type()+")")
+		case errors.As(err, &negotiation):
+			// Only HostKeyAlgorithms changed since the first handshake: the server holds no key of this family.
+		default:
+			return nil, err
+		}
+	}
+	return nil, fmt.Errorf("target: ssh handshake %s: %w: host presented %s", addr, ErrSSHHostKeyMismatch, strings.Join(presented, ", "))
 }
 
 func (c *EphemeralSSHCollector) dial(ctx context.Context, addr string, timeout time.Duration) (net.Conn, error) {
@@ -643,21 +704,28 @@ func parseSSHPrivateKey(pemBytes, passphrase []byte) (ssh.Signer, error) {
 	return ssh.ParsePrivateKey(pemBytes)
 }
 
-func (c *EphemeralSSHCollector) resolveHostKeyCallback(target core.TargetConfig) (ssh.HostKeyCallback, error) {
+// resolveHostKeyCallback returns the host key callback for target. When verification comes from a
+// known_hosts file, the parsed file is returned too so the caller can restrict HostKeyAlgorithms.
+func (c *EphemeralSSHCollector) resolveHostKeyCallback(target core.TargetConfig) (ssh.HostKeyCallback, *collectors.KnownHosts, error) {
 	if fp := strings.TrimSpace(c.TrustedHostKeyFingerprint); fp != "" {
-		return FingerprintHostKeyCallback(fp)
+		cb, err := FingerprintHostKeyCallback(fp)
+		return cb, nil, err
 	}
 	khPath := strings.TrimSpace(target.KnownHostsPath)
 	if khPath == "" {
 		khPath = strings.TrimSpace(c.KnownHostsPath)
 	}
 	if khPath != "" {
-		return collectors.KnownHostsCallback(khPath)
+		kh, err := collectors.LoadKnownHosts(khPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		return kh.HostKeyCallback(), kh, nil
 	}
 	if c.HostKeyCallback != nil {
-		return c.HostKeyCallback, nil
+		return c.HostKeyCallback, nil, nil
 	}
-	return nil, ErrSSHHostKeyVerificationRequired
+	return nil, nil, ErrSSHHostKeyVerificationRequired
 }
 
 // FingerprintHostKeyCallback builds a strict ssh.HostKeyCallback verifying the server host key against

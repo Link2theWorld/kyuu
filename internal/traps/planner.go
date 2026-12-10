@@ -31,7 +31,7 @@ const (
 	// CallbackModeDirectServe receives canary callbacks directly on a publicly reachable `kyuu serve` endpoint (c).
 	CallbackModeDirectServe CallbackMode = "direct_serve"
 	// CallbackModeProtocolListener is direct_serve plus Postgres and SMTP decoy logins answered by
-	// `kyuu trap listen` on the callback host (or traps.protocol_listener.public_host).
+	// `kyuu serve --postgres --smtp` on the callback host (or traps.protocol_listener.public_host).
 	CallbackModeProtocolListener CallbackMode = "protocol_listener"
 )
 
@@ -94,7 +94,7 @@ func CallbackModeOptions() []CallbackEndpointPlan {
 	}
 }
 
-const protocolListenerTradeoffs = "Direct kyuu serve plus kyuu trap listen · Postgres and SMTP decoy logins · no outbound connections · requires public TCP ports"
+const protocolListenerTradeoffs = "Direct kyuu serve with --postgres and --smtp · Postgres and SMTP decoy logins · no outbound connections · requires public TCP ports"
 
 // BuildCallbackEndpoint validates callback mode selection and produces a zero-stored-token setup plan.
 func BuildCallbackEndpoint(cfg CallbackEndpointConfig) (CallbackEndpointPlan, error) {

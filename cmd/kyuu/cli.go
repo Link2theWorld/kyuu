@@ -524,6 +524,8 @@ func runServeCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 	fs.BoolVar(&opts.Dashboard, "dashboard", false, "Mount offline read-only Myntra Web Dashboard")
 	fs.StringVar(&opts.DashboardAddr, "dashboard-addr", "", "Dedicated listen address for Web Dashboard (defaults to --listen)")
 	fs.BoolVar(&opts.ChatOps, "chatops", false, "Start configured Slack Socket Mode and Discord Gateway bots")
+	fs.StringVar(&opts.PostgresAddr, "postgres", "", "Answer Postgres decoy logins on this address, or off (default traps.protocol_listener.postgres_addr)")
+	fs.StringVar(&opts.SMTPAddr, "smtp", "", "Answer SMTP decoy logins on this address, or off (default traps.protocol_listener.smtp_addr)")
 	bindV4ServeFlags(fs, &opts)
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
@@ -833,7 +835,7 @@ Commands:
   show <id>             Inspect finding card, expand AI explanation, accept, or allowlist
   trap plan             Recommend two-tier canary placements and write deployment bundle
   trap test             Run authenticated end-to-end canary callback self-test
-  trap listen           Answer Postgres and SMTP decoy logins (inbound only)
+  trap listen           Answer Postgres and SMTP decoy logins, alerts only
   egress                Audit outbound firewall policy, active connections, and allowlist drafts
   approve               Execute human-approved time-bounded Cloudflare WAF mitigation
   enforce               Review, approve, roll back, or stop direct blocking
@@ -981,6 +983,7 @@ Flags:
 	case "serve":
 		_, _ = fmt.Fprint(w, `Usage:
   kyuu serve [--listen <addr>] [--interval <dur>] [--once] [--flush-recon] [--dashboard] [--dashboard-addr <addr>] [--chatops]
+             [--postgres <addr|off>] [--smtp <addr|off>]
              [--auto-contain <observe|dry-run|auto>] [--forensics-dir <dir>]
 
 Flags:
@@ -991,6 +994,8 @@ Flags:
   --dashboard                            Mount offline read-only Myntra Web Dashboard
   --dashboard-addr <addr>                Dedicated listen address for Web Dashboard (defaults to --listen)
   --chatops                              Start configured Slack Socket Mode and Discord Gateway bots
+  --postgres <addr|off>                  Answer Postgres decoy logins on this address
+  --smtp <addr|off>                      Answer SMTP decoy logins on this address
   --auto-contain <observe|dry-run|auto>  Freeze forensic bundle and evaluate containment on canary INTRUSION
   --forensics-dir <dir>                  Directory to store pre-containment DFIR evidence bundles
 `)
