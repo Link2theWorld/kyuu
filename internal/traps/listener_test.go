@@ -607,6 +607,71 @@ func TestProtocolListener_SMTPNonDecoyAndRelayProbe_ReconOnly(t *testing.T) {
 	}
 }
 
+// --- False-positive classes ---
+
+// A public secret-scanning service that validates a leaked decoy login is a public leak, as it is for
+// HTTP values: recorded against the placement, never an intrusion alert, and not counted as a network
+// that used the token.
+func TestProtocolListener_SecretScannerLoginIsPublicLeakNotIntrusion(t *testing.T) {
+	f := newListenerFixture(t)
+	pgUser, pgPass := f.pgLogin()
+	smtpUser, smtpPass := f.smtpLogin()
+	pgAddr, stopPG := startListener(t, f.rec, ListenerConfig{}, ValueKindPostgres)
+	smtpAddr, stopSMTP := startListener(t, f.rec, ListenerConfig{}, ValueKindSMTP)
+
+	c := dialPG(t, pgAddr)
+	c.startup("user", pgUser, "database", "app_prod", "application_name", "trufflehog-verify")
+	if typ, _, err := c.read(); err != nil || typ != 'R' {
+		t.Fatalf("no password request: %q %v", typ, err)
+	}
+	c.send('p', cstr(pgPass))
+	if codes := c.readUntilReady(); len(codes) != 0 {
+		t.Fatalf("decoy login rejected: %v", codes)
+	}
+	c.send('X', nil)
+	c.expectClosed()
+
+	s := dialSMTP(t, smtpAddr)
+	s.cmd("EHLO gitguardian-validity.example.com", "250")
+	s.cmd("AUTH PLAIN "+b64("\x00"+smtpUser+"\x00"+smtpPass), "235")
+	s.cmd("QUIT", "221")
+	stopPG()
+	stopSMTP()
+
+	evs := f.events(store.TrapEventFilter{TrapID: f.trap.ID})
+	if len(evs) != 2 {
+		t.Fatalf("events = %d, want 2", len(evs))
+	}
+	routes := map[string]bool{}
+	for _, ev := range evs {
+		routes[ev.RoutePath] = true
+		if ev.Kind != core.TrapEventPublicLeak || !ev.PublicScanner || ev.Tier != core.TrapTierInternal {
+			t.Errorf("scanner login event = kind %s scanner %v tier %s, want public_leak on the internal placement", ev.Kind, ev.PublicScanner, ev.Tier)
+		}
+		raw := eventJSON(t, ev)
+		for _, secret := range []string{pgPass, smtpPass} {
+			if strings.Contains(raw, secret) {
+				t.Error("scanner event stores a decoy password")
+			}
+		}
+	}
+	if !routes["postgres:login"] || !routes["smtp:auth"] {
+		t.Errorf("routes = %v", routes)
+	}
+	if n := len(f.notif.list()); n != 0 {
+		t.Fatalf("scanner logins sent %d notifications", n)
+	}
+	if n := len(f.rec.ActiveIntrusions()); n != 0 {
+		t.Fatalf("scanner logins raised %d intrusions", n)
+	}
+
+	// A later real use from a documentation network counts only itself.
+	ev := core.TrapTriggerEvent{ID: "evt_after_scanner", TrapID: f.trap.ID, SourceIP: "203.0.113.40", Kind: core.TrapEventIntrusion, TriggeredAt: f.clock.Now()}
+	if intel := f.rec.collectUseIntel(context.Background(), f.trap, ev, eventContext{valueKind: ValueKindPostgres}); intel.Networks != 1 || !intel.FirstUseAt.IsZero() {
+		t.Fatalf("use intel after scanner logins = %+v, want 1 network and no earlier use", intel)
+	}
+}
+
 // --- Bounds ---
 
 func TestProtocolListener_ConnectionCapTimeoutsAndOversizeInput(t *testing.T) {
