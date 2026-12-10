@@ -1,0 +1,89 @@
+# Out-of-band capture services (category oob_capture_service): request bins, OAST callback
+# domains, quick tunnels and DNS logging services. They receive stolen data and confirm blind
+# injection; production servers rarely need them.
+#
+# Matching: "example.com" matches the domain and every subdomain on a label boundary;
+# "*.example.com" matches subdomains only. Only capture, free-tier and quick-tunnel hostnames are
+# listed. Vendor roots that paying customers use in production are listed under production_roots
+# and must not be covered by any entry; the loader rejects the file if one is.
+#
+# Users add entries with egress.oob_services.extra and remove domains with egress.oob_services.exempt.
+version: "2026.12.2"
+category: oob_capture_service
+
+services:
+  # Request bins
+  - name: webhook.site
+    kind: request_bin
+    domains: [webhook.site]
+  - name: RequestCatcher
+    kind: request_bin
+    domains: [requestcatcher.com]
+  - name: Pipedream RequestBin
+    kind: request_bin
+    domains: ["*.x.pipedream.net"]
+  - name: RequestBin.net
+    kind: request_bin
+    domains: [requestbin.net]
+  - name: Beeceptor free endpoints
+    kind: request_bin
+    domains: [free.beeceptor.com]
+  - name: requestrepo
+    kind: request_bin
+    domains: [requestrepo.com]
+
+  # OAST callback domains
+  - name: Interactsh
+    kind: oast
+    domains: [oast.site, oast.me, oast.fun, oast.pro, oast.live, oast.online, interact.sh, interactsh.com]
+  - name: Burp Collaborator
+    kind: oast
+    domains: [oastify.com, burpcollaborator.net]
+  - name: Acunetix AcuMonitor
+    kind: oast
+    domains: [bxss.me]
+
+  # Quick tunnels
+  - name: Cloudflare Quick Tunnels
+    kind: quick_tunnel
+    domains: ["*.trycloudflare.com"]
+  - name: ngrok free domains
+    kind: quick_tunnel
+    domains: ["*.ngrok-free.app", "*.ngrok-free.dev"]
+  - name: localtunnel
+    kind: quick_tunnel
+    domains: [loca.lt, localtunnel.me]
+  - name: Serveo
+    kind: quick_tunnel
+    domains: [serveo.net, serveousercontent.com]
+  - name: localhost.run
+    kind: quick_tunnel
+    domains: [localhost.run, lhr.life]
+  - name: bore
+    kind: quick_tunnel
+    domains: [bore.pub]
+
+  # DNS logging services
+  - name: DNSLog.cn
+    kind: dnslog
+    domains: [dnslog.cn]
+  - name: CEYE
+    kind: dnslog
+    domains: [ceye.io]
+  - name: Webhook.site DNSHook
+    kind: dnslog
+    domains: [dnshook.site]
+
+# Not listed on purpose: production roots of the same vendors.
+production_roots:
+  - cloudflare.com        # Cloudflare API and dashboard
+  - cfargotunnel.com      # named Cloudflare Tunnels
+  - argotunnel.com        # cloudflared edge connections
+  - ngrok.com             # ngrok agent and API
+  - ngrok.io              # legacy and reserved ngrok domains
+  - ngrok.app             # paid ngrok domains
+  - ngrok.dev             # paid ngrok domains
+  - m.pipedream.net       # Pipedream workflow HTTP triggers
+  - pipedream.com
+  - beeceptor.com
+  - canarytokens.com      # defender canary tokens

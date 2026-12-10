@@ -62,7 +62,7 @@ All v0.4 capabilities uphold KYUU's core security invariants:
 | Package | Responsibility |
 | --- | --- |
 | `internal/target` | Zero-config target resolution (`domain`, `url`, `ip`, `cidr` capped at 64 hosts, `ssh`, `local`, `fixture`), L0 passive external recon, L1 ephemeral SSH stdin streaming (`sh -s`), and L2 topology graph extraction. |
-| `internal/forensics` | Embedded POSIX read-only DFIR script (`scripts/kyuu-forensic-collect.sh`), secret-scrubbing stream parser, read-only `docker-socket-proxy` upperdir diff analyzer, 6 deterministic DFIR rules, UTC MITRE ATT&CK timeline builder, OASIS STIX 2.1 exporter, and Ed25519 + SHA-256 Merkle `.kyuu-evidence.tar.gz` (`.enc`) bundler/verifier. |
+| `internal/forensics` | Embedded POSIX read-only DFIR script (`scripts/kyuu-forensic-collect.sh`), secret-scrubbing stream parser, read-only `docker-socket-proxy` upperdir diff analyzer, deterministic DFIR rules, UTC MITRE ATT&CK timeline builder, OASIS STIX 2.1 exporter, and Ed25519 + SHA-256 Merkle `.kyuu-evidence.tar.gz` (`.enc`) bundler/verifier. |
 | `internal/containment` | Anti-lockout safety policy (`observe`, `dry_run`, `auto_contain`), mandatory `ForensicFreezer` gate, deterministic `0700` `contain.sh`/`rollback.sh` generator, argv-only binary allowlist drivers (`iptables`/`ip6tables`, `docker`, `usermod`/`pkill`, pure-Go `authorized_keys` quarantine, `CloudflareEdgeAdapter`), TTL expiry revocation, and token-based rollback. |
 | `internal/agents` | Six-agent ReAct runtime (`commander`, `surface`, `identity`, `deception`, `forensics`, `response`), thread-safe `Blackboard`, monotonic mode auto-escalation, least-privilege `ToolRegistry`, prompt-injection guard, two-layer `llm.Redactor` bridge, and `--no-llm` deterministic playbooks. |
 | `internal/app` (`v4_*.go`) | End-to-end `agents.Providers` bridges, `RunDefend`, `RunForensicsCapture`, `RunForensicsVerify`, and `IntrusionAutoResponder` hook for `kyuu serve`. |
@@ -77,7 +77,8 @@ All v0.4 capabilities uphold KYUU's core security invariants:
    - Passive DNS posture (`A`, `AAAA`, `CNAME`, `NS`, `MX`, boolean SPF/DMARC flags without storing raw TXT secrets).
    - TLS certificate inspection (SANs, issuer, expiry, self-signed flags, TLS version) and opt-in `--enable-ct` Certificate Transparency subdomain discovery.
    - Cloudflare / CDN edge vs direct origin IP exposure classification.
-   - Bounded passive TCP reachability and server-first banner / HTTP `HEAD` inspection across 15 high-risk ports (`22, 80, 443, 2375, 2379, 3000, 3306, 5432, 6379, 8080, 8443, 9000, 9200, 27017`) with per-op timeouts clamped to `<= 3s`.
+   - Bounded passive TCP reachability and server-first banner / HTTP `HEAD` inspection across 20 high-risk ports (`22, 80, 443, 1234, 2375, 2379, 3000, 3306, 4000, 5432, 6274, 6277, 6379, 8000, 8080, 8443, 9000, 9200, 11434, 27017`) with per-op timeouts clamped to `<= 3s`.
+   - Self-hosted AI services are named from unique ports and response headers. Opt-in `--enable-version-probe` asks their version endpoints (Ollama `/api/version`, Open WebUI `/api/config`) so N-day matching covers them.
 2. **L1 Read-Only Host / Repo Inspection (`KindSSH`, `KindLocal`, `KindFixture`)**:
    - **Agentless Ephemeral SSH**: Connects via `golang.org/x/crypto/ssh` with mandatory host-key verification (`--known-hosts` or `--host-key-fp`) and streams POSIX read-only collection scripts over `sh -s` stdin in RAM — writing **zero files** on the remote disk and requiring no pre-installed agent. Supports `/usr/local/bin/kyuu-readonly-collect.sh` forced-command accounts automatically.
    - **Local & Fixture**: Inspects local repositories, Compose manifests, reverse-proxy configs, and simulated host rootfs fixtures in read-only mode.
@@ -95,7 +96,7 @@ The `Orchestrator` coordinates six specialized blue-team agents over a shared th
 | `commander` | 6 | Inspects target capabilities and L0 baseline to commit Phase 1 `ExecutionDAG`; dynamically re-plans Phase 2 when active compromise or new L2 topology nodes emerge. |
 | `surface` | 4 | Drives L0 recon, expands L2 topology, and evaluates reachable N-day KEV/EPSS, egress, cloud/K8s, and Zero Trust public surface exposure with multi-hop paths. |
 | `identity` | 4 | Drives L1 host collection, audits SSH keys, shadow/stale accounts, `NOPASSWD` sudoers, `docker`-group root equivalence, and static secret lateral blast radius. |
-| `deception` | 4 | Fingerprints frameworks, reverse proxies, route prefixes, Compose directories, and databases to issue stack-matched Tier-1 internal canaries and Tier-2 tarpit lures. |
+| `deception` | 4 | Places Tier-1 internal canaries with the same rules as `kyuu trap plan`, and fingerprints frameworks, reverse proxies, route prefixes, Compose directories, and databases for Tier-2 tarpit lures. |
 | `forensics` | 4 | Captures volatile DFIR snapshots, correlates `socket -> PID -> binary -> persistence -> auth` into a UTC MITRE ATT&CK timeline + STIX 2.1 bundle, and seals `.kyuu-evidence.tar.gz` (`.enc`). |
 | `response` | 4 | Synthesizes conflict-checked Top-5 + KEV+Public hardening steps (exempting canary callback egress), enforces forensic-freeze-before-contain, executes policy-gated containment, and anchors the Audit Ledger. |
 
@@ -109,7 +110,7 @@ Missions start in `--mode posture` (`posture_defense`) by default and auto-escal
 
 ## 4. Cryptographic DFIR Triage & Evidence Bags (`internal/forensics`)
 
-### Six Deterministic DFIR Rules
+### Deterministic DFIR Rules
 
 | Rule ID | Severity | MITRE ATT&CK | Detection Scope |
 | --- | --- | --- | --- |
@@ -119,11 +120,27 @@ Missions start in `--mode posture` (`posture_defense`) by default and auto-escal
 | `forensics.suspicious_persistence` | `HIGH` / `CRITICAL` | `T1053.003`, `T1543.002` | Malicious cron jobs, rogue systemd units executing from `/tmp`/`/dev/shm` or fetching remote payloads, and anomalous SUID binaries. |
 | `forensics.container_layer_tamper` | `HIGH` / `CRITICAL` | `T1505.003` | Container upperdir webshells (`.php`, `.jsp`, `.aspx`), dropped binaries in `/tmp`/`/dev/shm`, or modified container `/etc/passwd`/`/etc/shadow` via read-only `docker-socket-proxy`. |
 | `forensics.outbound_c2_process` | `CRITICAL` | `T1071` | Established external connections owned by deleted/memfd/temp-path executables or reverse-shell utilities. |
+| `forensics.chat_ui_malicious_code` | `LOW`–`CRITICAL` | `T1059.006`, `T1505` | Open WebUI tools and functions whose code reads credentials, runs processes, downloads and executes, or sends data to out-of-band capture hosts. |
+| `forensics.chat_ui_pipe_command_exec` | `CRITICAL` | `T1505.003`, `T1059.004`, `T1059.006` | Open WebUI pipes, filters, and actions that execute chat message content. |
+| `forensics.llm_gateway_minted_key` | `HIGH` | `T1136`, `T1078` | LiteLLM keys created in the last 30 days by a creator missing from the user table (`--ai-export` only). |
+| `forensics.llm_gateway_store_model_in_db` | `MEDIUM` | — | `STORE_MODEL_IN_DB` enabled: models and routes can be changed through the API. |
+| `forensics.llm_gateway_unapproved_model_route` | `HIGH` / `CRITICAL` | `T1567`, `T1552.005` | Model routes to hosts outside the provider defaults, private ranges, and `egress.approved_endpoints`; out-of-band capture and cloud metadata hosts are `CRITICAL`. |
+| `forensics.llm_gateway_callback_credential_exfil` | `HIGH` / `CRITICAL` | `T1552.001`, `T1567` | Callback settings pointing at out-of-band capture hosts and external-account credentials with an outside token URL or credential source (`CRITICAL`); token endpoints on unapproved hosts (`HIGH`). |
+| `forensics.llm_gateway_mcp_stdio_command` | `MEDIUM`–`CRITICAL` | `T1059`, `T1105`, `T1567` | MCP servers registered as stdio commands; shell use is `HIGH`, download-and-execute or out-of-band hosts `CRITICAL`. |
+| `forensics.llm_gateway_custom_code` | `MEDIUM`–`CRITICAL` | `T1059.006`, `T1505` | Custom auth, callback, and guardrail modules (`MEDIUM`); inline Python in gateway settings (`HIGH` / `CRITICAL`). |
+
+### Self-hosted AI services
+
+- Open WebUI `webui.db` is located through process environment, Docker and Podman volumes, and known paths, shipped with its `-wal` within a 64 MiB cap (collector option `--ai-db-cap`), and opened read-only on the KYUU host. When it is not shipped, rows are read on the target with `sqlite3 -readonly` if available.
+- LiteLLM `config.yaml` and credential files are redacted on the target.
+- Tool and function code is kept as a SHA-256, size, indicator names, and short redacted excerpts.
+- Database-backed gateway state (keys, models, MCP servers, guardrails) is read from an operator export: `--ai-export <path>` (JSON, JSONL, CSV, YAML, or SQLite).
+- `egress.approved_endpoints` extends the model route allowlist. Out-of-band capture hosts come from the egress list behind `egress.oob_service_endpoint`.
 
 ### Evidence Bag Format (`.kyuu-evidence.tar.gz` / `.enc`)
 
 `SealEvidenceBundle` writes an immutable `0400` archive containing:
-- `artifacts/<section>.raw` — dual-layer secret-scrubbed raw collection streams (`meta`, `processes`, `network_sockets`, `kernel_ebpf`, `persistence`, `container_diffs`, `auth_timeline`)
+- `artifacts/<section>.raw` — dual-layer secret-scrubbed raw collection streams (`meta`, `processes`, `network_sockets`, `kernel_ebpf`, `persistence`, `container_diffs`, `auth_timeline`, `ai_services`)
 - `snapshot.json` — structured sanitized host telemetry
 - `timeline.json` — chronologically sorted UTC incident timeline with MITRE ATT&CK tags and causal chains
 - `stix21.json` — RFC 4122-compliant OASIS STIX 2.1 JSON bundle (`indicator`, `observed-data`, `attack-pattern`, `incident`, `relationship`)
@@ -177,7 +194,7 @@ kyuu defend ./host-fixture --no-llm --json
 ### Standalone Cryptographic DFIR (`kyuu forensics`)
 
 ```bash
-# Capture DFIR snapshot, run 6 DFIR rules, export STIX 2.1, seal encrypted Ed25519 bundle, and anchor to Audit Ledger
+# Capture DFIR snapshot, run the DFIR rules, export STIX 2.1, seal encrypted Ed25519 bundle, and anchor to Audit Ledger
 kyuu forensics capture root@203.0.113.10:22 \
   --ssh-key ~/.ssh/id_ed25519 \
   --known-hosts ~/.ssh/known_hosts \

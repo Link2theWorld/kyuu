@@ -13,6 +13,9 @@ import (
 // DefaultRetentionDays is the default 90-day retention period for attacker data, facts, and events.
 const DefaultRetentionDays = 90
 
+// DefaultAuditInterval is the default kyuu serve delta audit interval.
+const DefaultAuditInterval = "15m"
+
 // ExternalViewMode controls optional external reachability verification.
 type ExternalViewMode string
 
@@ -84,6 +87,9 @@ type TargetConfig struct {
 	RepoPaths          []string   `json:"repo_paths,omitempty" yaml:"repo_paths,omitempty"`
 	ComposePaths       []string   `json:"compose_paths,omitempty" yaml:"compose_paths,omitempty"`
 	ProxyConfigPaths   []string   `json:"proxy_config_paths,omitempty" yaml:"proxy_config_paths,omitempty"`
+	EnforceSSHUser     string     `json:"enforce_ssh_user,omitempty" yaml:"enforce_ssh_user,omitempty"`
+	EnforceKeyVaultRef string     `json:"enforce_key_vault_ref,omitempty" yaml:"enforce_key_vault_ref,omitempty"`
+	Platform           string     `json:"platform,omitempty" yaml:"platform,omitempty"`
 }
 
 // TrustConfig lists registered human identities for orphan SSH public key detection.
@@ -215,6 +221,29 @@ type Config struct {
 	MCP          MCPConfig          `json:"mcp,omitempty" yaml:"mcp,omitempty"`
 	Tarpit       TarpitConfig       `json:"tarpit,omitempty" yaml:"tarpit,omitempty"`
 	OfflineFacts OfflineFactsConfig `json:"offline_facts,omitempty" yaml:"offline_facts,omitempty"`
+	Traps        TrapsConfig        `json:"traps,omitempty" yaml:"traps,omitempty"`
+	AD           ADConfig           `json:"ad,omitempty" yaml:"ad,omitempty"`
+	Enforcement  EnforcementConfig  `json:"enforcement,omitempty" yaml:"enforcement,omitempty"`
+}
+
+// TrapsConfig configures optional Module 5 decoy value kinds, external decoy routes, and the protocol listener.
+type TrapsConfig struct {
+	ValueKinds       []string               `json:"value_kinds,omitempty" yaml:"value_kinds,omitempty"`
+	ProxyRoutes      []string               `json:"proxy_routes,omitempty" yaml:"proxy_routes,omitempty"`
+	PerSourceValues  bool                   `json:"per_source_values,omitempty" yaml:"per_source_values,omitempty"`
+	ProtocolListener ProtocolListenerConfig `json:"protocol_listener,omitempty" yaml:"protocol_listener,omitempty"`
+}
+
+// ProtocolListenerConfig configures the Postgres/SMTP decoy listeners (`kyuu serve`, `kyuu trap listen`) and
+// the decoy values that point to them. kyuu serve starts a listener only when its address is set.
+type ProtocolListenerConfig struct {
+	PublicHost   string `json:"public_host,omitempty" yaml:"public_host,omitempty"`
+	PostgresAddr string `json:"postgres_addr,omitempty" yaml:"postgres_addr,omitempty"`
+	SMTPAddr     string `json:"smtp_addr,omitempty" yaml:"smtp_addr,omitempty"`
+	PostgresPort int    `json:"postgres_port,omitempty" yaml:"postgres_port,omitempty"`
+	SMTPPort     int    `json:"smtp_port,omitempty" yaml:"smtp_port,omitempty"`
+	MaxConns     int    `json:"max_conns,omitempty" yaml:"max_conns,omitempty"`
+	DailyBytes   int64  `json:"daily_bytes,omitempty" yaml:"daily_bytes,omitempty"`
 }
 
 // EgressConfig configures Module 3 outbound policy and connection auditing (v0.2).
@@ -233,6 +262,23 @@ type EgressConfig struct {
 	MaliciousDomains            []string                    `json:"malicious_domains,omitempty" yaml:"malicious_domains,omitempty"`
 	DNSResolvers                []string                    `json:"dns_resolvers,omitempty" yaml:"dns_resolvers,omitempty"`
 	NewlyRegisteredDomain       NewlyRegisteredDomainConfig `json:"newly_registered_domain,omitempty" yaml:"newly_registered_domain,omitempty"`
+	OOBServices                 EgressOOBServicesConfig     `json:"oob_services,omitempty" yaml:"oob_services,omitempty"`
+}
+
+// EgressOOBServicesConfig adds services to and exempts domains from the embedded oob_capture_service list
+// (request bins, OAST domains, quick tunnels, DNS logs). A domain matches itself and its subdomains;
+// "*.example.com" matches subdomains only.
+type EgressOOBServicesConfig struct {
+	Extra  []EgressOOBServiceEntry `json:"extra,omitempty" yaml:"extra,omitempty"`
+	Exempt []string                `json:"exempt,omitempty" yaml:"exempt,omitempty"`
+}
+
+// EgressOOBServiceEntry is one user-defined out-of-band capture service.
+// Kind is request_bin, oast, quick_tunnel or dnslog.
+type EgressOOBServiceEntry struct {
+	Name    string   `json:"name,omitempty" yaml:"name,omitempty"`
+	Kind    string   `json:"kind" yaml:"kind"`
+	Domains []string `json:"domains" yaml:"domains"`
 }
 
 // NewlyRegisteredDomainConfig configures the optional RDAP domain-age detector (strictly disabled by default).
@@ -523,6 +569,12 @@ func (c *Config) validateV2Sections() error {
 	if act := strings.TrimSpace(c.Cloudflare.WAF.DefaultAction); act != "" && act != "managed_challenge" && act != "block" {
 		return fmt.Errorf("core: cloudflare.waf.default_action %q must be managed_challenge or block", act)
 	}
+	if err := c.Egress.OOBServices.Validate(); err != nil {
+		return err
+	}
+	if err := c.AD.Validate(); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -546,7 +598,7 @@ func DefaultConfig() Config {
 		},
 		Serve: ServeConfig{
 			ListenAddr:    "127.0.0.1:8787",
-			AuditInterval: "168h",
+			AuditInterval: DefaultAuditInterval,
 		},
 		Storage: StorageConfig{
 			DBPath:        ".kyuu/kyuu.db",
@@ -581,7 +633,7 @@ func (c *Config) ApplyDefaults() {
 		c.Serve.ListenAddr = "127.0.0.1:8787"
 	}
 	if c.Serve.AuditInterval == "" {
-		c.Serve.AuditInterval = "168h"
+		c.Serve.AuditInterval = DefaultAuditInterval
 	}
 	if c.Storage.DBPath == "" {
 		c.Storage.DBPath = ".kyuu/kyuu.db"
@@ -665,6 +717,9 @@ func (c *Config) Validate() error {
 		if looksLikeInlineSecret(t.PrivateKeyVaultRef) {
 			return fmt.Errorf("core: target %q private_key_vault_ref contains inline key material instead of vault reference", t.ID)
 		}
+		if err := t.validateEnforceIdentity(); err != nil {
+			return err
+		}
 		if strings.HasPrefix(t.DockerProxyURL, "unix://") && strings.Contains(t.DockerProxyURL, "docker.sock") {
 			return fmt.Errorf("core: target %q must use read-only docker-socket-proxy HTTP endpoint, not direct docker.sock", t.ID)
 		}
@@ -673,6 +728,9 @@ func (c *Config) Validate() error {
 		if looksLikeInlineSecret(ch.SecretVaultRef) {
 			return fmt.Errorf("core: notifier %q secret_vault_ref contains plaintext secret instead of vault reference", ch.ID)
 		}
+	}
+	if err := c.validateEnforcement(seenTargets); err != nil {
+		return err
 	}
 	return c.validateV2Sections()
 }

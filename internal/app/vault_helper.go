@@ -24,7 +24,7 @@ import (
 const DefaultConfigPath = "kyuu.yaml"
 
 // DefaultVersion is the baseline release identifier when not overridden via ldflags.
-const DefaultVersion = "0.3.0"
+const DefaultVersion = "0.5.1"
 
 // GlobalOptions holds cross-command CLI flags and injectable runtime dependencies.
 type GlobalOptions struct {
@@ -273,7 +273,7 @@ func hasV2VaultRefs(cfg *core.Config) bool {
 			return true
 		}
 	}
-	return false
+	return cfg.AD.HasVaultRefs() || enforcementNeedsVault(cfg)
 }
 
 func randomHexBytes(n int) (string, error) {

@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 const (
@@ -86,6 +87,8 @@ func EffectiveKind(ev core.NotificationEvent) core.NotificationKind {
 		return core.NotifyIntrusionAlert
 	case ev.Recon != nil:
 		return core.NotifyReconDigest
+	case ev.Enforcement != nil:
+		return core.NotifyEnforcement
 	default:
 		return core.NotifyAuditSummary
 	}
@@ -98,6 +101,8 @@ func DominantRisk(ev core.NotificationEvent) core.RiskLevel {
 		return core.RiskIntrusion
 	case core.NotifyReconDigest:
 		return core.RiskRecon
+	case core.NotifyEnforcement:
+		return enforcementRisk(ev.Enforcement)
 	case core.NotifyAuditSummary:
 		if ev.Report == nil {
 			return core.RiskPass
@@ -155,6 +160,9 @@ func NtfyPriority(ev core.NotificationEvent) string {
 func EmailSubjectPrefix(ev core.NotificationEvent) string {
 	if EffectiveKind(ev) == core.NotifyReconDigest {
 		return "[RECON]"
+	}
+	if EffectiveKind(ev) == core.NotifyEnforcement {
+		return "[ENFORCE]"
 	}
 	switch DominantRisk(ev) {
 	case core.RiskIntrusion:
@@ -305,6 +313,8 @@ func FormatNotification(ev core.NotificationEvent, channelMinimal bool, labelFn 
 		formatIntrusion(&out, ev.Intrusion, minimal, labelFn)
 	case core.NotifyReconDigest:
 		formatRecon(&out, ev.Recon, minimal, labelFn)
+	case core.NotifyEnforcement:
+		formatEnforcement(&out, ev.Enforcement, minimal, labelFn)
 	default:
 		formatAuditSummary(&out, ev.Report, minimal, labelFn)
 	}
@@ -619,6 +629,9 @@ func formatRecon(out *RenderedNotification, recon *core.ReconDigest, minimal boo
 	if minimal || recon == nil {
 		out.Title = "KYUU recon digest"
 		countLine := fmt.Sprintf("%s %d", labelFn(core.RiskRecon), hits)
+		if recon != nil && len(recon.ValueUses) > 0 {
+			countLine += fmt.Sprintf(" · %d served values used", len(recon.ValueUses))
+		}
 		showCmd := "View details locally: kyuu show " + safeOpaqueID(rawID, "recon")
 		out.SummaryLines = []string{countLine}
 		out.ShowCommands = []string{showCmd}
@@ -652,6 +665,25 @@ func formatRecon(out *RenderedNotification, recon *core.ReconDigest, minimal boo
 			val := fmt.Sprintf("%d hits · %s · %s", row.Hits, topPath, delta)
 			out.Fields = append(out.Fields, RenderedField{Name: asn, Value: val, Inline: true})
 			lines = append(lines, fmt.Sprintf("%s · %d · %s · %s", asn, row.Hits, topPath, delta))
+		}
+	}
+	if len(recon.ValueUses) > 0 {
+		lines = append(lines, "Served values used later · Route · Value · Read by · Used by · Delay · Networks")
+		for _, u := range recon.ValueUses {
+			route := CleanCopy(core.SanitizeUntrustedText(DefangURLsInText(firstNonEmpty(u.Route, "/")), 80))
+			usedBy := CleanCopy(firstNonEmpty(u.UseNetwork, "unknown"))
+			if u.SameNetwork {
+				usedBy += " (same)"
+			}
+			delay := "–"
+			if !u.ReadAt.IsZero() && !u.UsedAt.IsZero() {
+				delay = ui.FormatDelay(u.UsedAt.Sub(u.ReadAt))
+			}
+			val := fmt.Sprintf("%s · read by %s · used by %s · %s · %d networks",
+				CleanCopy(firstNonEmpty(u.ValueKind, "unknown")), CleanCopy(firstNonEmpty(u.ReadNetwork, "unknown")), usedBy, delay, u.UseNetworks)
+			out.Fields = append(out.Fields, RenderedField{Name: "Value used · " + route, Value: val})
+			lines = append(lines, fmt.Sprintf("%s · %s · %s · %s · %s · %d", route,
+				CleanCopy(firstNonEmpty(u.ValueKind, "unknown")), CleanCopy(firstNonEmpty(u.ReadNetwork, "unknown")), usedBy, delay, u.UseNetworks))
 		}
 	}
 	out.PlainText = strings.Join(lines, "\n")

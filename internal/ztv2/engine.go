@@ -257,6 +257,7 @@ func isV01HostRule(ruleID string) bool {
 	case zerotrust.RuleZT02PublicDatabase,
 		zerotrust.RuleZT02PublicSSH,
 		zerotrust.RuleZT02PublicManagementPanel,
+		zerotrust.RuleZT02AIServiceConfig,
 		zerotrust.RuleZT06ContainerPrivilege:
 		return true
 	default:
@@ -304,7 +305,8 @@ func classifyFindingLaw(f core.Finding) core.ZeroTrustLawID {
 func assessLawZT01(eval core.EvalContext, zt01Findings []core.Finding) core.ZeroTrustLawAssessment {
 	const name = "Static passwords and long-lived keys"
 
-	hasHostOrRepoFacts := hasHostFacts(eval) || len(eval.FactsOfKind("secret.metadata")) > 0
+	cov, partial := zerotrust.CoverageFor(eval, core.LawZT01)
+	hasHostOrRepoFacts := core.HasHostInspection(cov)
 	hasCloudIAMFacts := hasAnyFactKind(eval, cloud.FactKindCloudIAMAccessKey, cloud.FactKindCloudIAMFederation)
 
 	if !hasHostOrRepoFacts && !hasCloudIAMFacts && len(zt01Findings) == 0 {
@@ -314,22 +316,22 @@ func assessLawZT01(eval core.EvalContext, zt01Findings []core.Finding) core.Zero
 	if len(zt01Findings) == 0 {
 		score := 100
 		if hasCloudIAMFacts {
-			return core.ZeroTrustLawAssessment{
+			return zerotrust.WithPartialHosts(core.ZeroTrustLawAssessment{
 				ID:      core.LawZT01,
 				Name:    name,
 				Status:  core.ZTPass,
 				Score:   &score,
 				Summary: "No static secrets detected; cloud IAM keys <= 90 d with STS/OIDC enabled",
-			}
+			}, partial)
 		}
 		// Only host/repo data present (partial scope).
-		return core.ZeroTrustLawAssessment{
+		return zerotrust.WithPartialHosts(core.ZeroTrustLawAssessment{
 			ID:      core.LawZT01,
 			Name:    name,
 			Status:  core.ZTPartial,
 			Score:   &score,
 			Summary: "No static credentials detected on hosts or repositories (partial scope)",
-		}
+		}, partial)
 	}
 
 	score := 100
@@ -364,14 +366,14 @@ func assessLawZT01(eval core.EvalContext, zt01Findings []core.Finding) core.Zero
 		}
 	}
 
-	return core.ZeroTrustLawAssessment{
+	return zerotrust.WithPartialHosts(core.ZeroTrustLawAssessment{
 		ID:         core.LawZT01,
 		Name:       name,
 		Status:     status,
 		Score:      &score,
 		FindingIDs: ids,
 		Summary:    summary,
-	}
+	}, partial)
 }
 
 // ============================================================================
@@ -381,9 +383,10 @@ func assessLawZT01(eval core.EvalContext, zt01Findings []core.Finding) core.Zero
 func assessLawZT02(eval core.EvalContext, zt02Findings []core.Finding) core.ZeroTrustLawAssessment {
 	const name = "Public management plane exposure"
 
-	hasExposureFacts := hasHostFacts(eval) ||
-		hasAnyFactKind(eval, "host.socket", "host.proxy_route", cloud.FactKindCloudFirewallRule, k8s.FactKindK8sService) ||
-		len(collectCloudflareDNSFacts(eval)) > 0
+	cov, partial := zerotrust.CoverageFor(eval, core.LawZT02)
+	hasExposureFacts := hasHostFacts(cov) ||
+		hasAnyFactKind(cov, "host.socket", "host.proxy_route", "external.exposure", cloud.FactKindCloudFirewallRule, k8s.FactKindK8sService) ||
+		len(collectCloudflareDNSFacts(cov)) > 0
 
 	if !hasExposureFacts && len(zt02Findings) == 0 {
 		return unassessedLaw(core.LawZT02, name)
@@ -391,16 +394,17 @@ func assessLawZT02(eval core.EvalContext, zt02Findings []core.Finding) core.Zero
 
 	if len(zt02Findings) == 0 {
 		score := 100
-		return core.ZeroTrustLawAssessment{
+		return zerotrust.WithPartialHosts(core.ZeroTrustLawAssessment{
 			ID:      core.LawZT02,
 			Name:    name,
 			Status:  core.ZTPass,
 			Score:   &score,
-			Summary: "All management plane endpoints isolated",
-		}
+			Summary: zerotrust.ZT02PassSummary(eval),
+		}, partial)
 	}
 
-	// Preserve exact v0.1 scoring parity via zerotrust.EvaluateZeroTrust when only host facts/findings exist.
+	// Preserve exact v0.1 scoring parity via zerotrust.EvaluateZeroTrust when only host facts/findings exist
+	// (the v0.1 assessment already notes partially collected hosts).
 	onlyHostZT02 := !hasAnyFactKind(eval, cloud.FactKindCloudFirewallRule, k8s.FactKindK8sService) &&
 		len(collectCloudflareDNSFacts(eval)) == 0
 	if onlyHostZT02 {
@@ -440,14 +444,14 @@ func assessLawZT02(eval core.EvalContext, zt02Findings []core.Finding) core.Zero
 		summary = "1 public management endpoint exposed"
 	}
 
-	return core.ZeroTrustLawAssessment{
+	return zerotrust.WithPartialHosts(core.ZeroTrustLawAssessment{
 		ID:         core.LawZT02,
 		Name:       name,
 		Status:     status,
 		Score:      &score,
 		FindingIDs: ids,
 		Summary:    summary,
-	}
+	}, partial)
 }
 
 func collectCloudflareDNSFacts(eval core.EvalContext) []core.Fact {
@@ -588,6 +592,12 @@ func classifyCloudflareMgmtHost(hostname, explicitSvc string, port int) (label s
 		if strings.HasPrefix(hostname, sub) {
 			return strings.TrimSuffix(sub, "."), true, true
 		}
+	}
+	if ai, ok := core.AIServiceForHostname(hostname); ok {
+		return ai.Display, ai.Critical, true
+	}
+	if ai, ok := core.AIServiceForProcess("", port); ok {
+		return ai.Display, ai.Critical, true
 	}
 	for _, sub := range []string{"ssh.", "bastion.", "portainer.", "coolify.", "dokploy.", "grafana."} {
 		if strings.HasPrefix(hostname, sub) || strings.Contains(comb, strings.TrimSuffix(sub, ".")) {
@@ -784,20 +794,21 @@ func assessLawZT04(eval core.EvalContext, zt04Findings []core.Finding) core.Zero
 func assessLawZT05(eval core.EvalContext, zt05Findings []core.Finding) core.ZeroTrustLawAssessment {
 	const name = "Session and endpoint authentication"
 
-	hasStaticZT05Facts := hasAnyFactKind(eval, FactKindZT05RouteAuth, FactKindZT05AuthPolicy, k8s.FactKindK8sIngress)
+	cov, partial := zerotrust.CoverageFor(eval, core.LawZT05)
+	hasStaticZT05Facts := hasAnyFactKind(cov, FactKindZT05RouteAuth, FactKindZT05AuthPolicy, k8s.FactKindK8sIngress)
 	if !hasStaticZT05Facts && len(zt05Findings) == 0 {
 		return unassessedLaw(core.LawZT05, name)
 	}
 
 	if len(zt05Findings) == 0 {
 		score := 100
-		return core.ZeroTrustLawAssessment{
+		return zerotrust.WithPartialHosts(core.ZeroTrustLawAssessment{
 			ID:      core.LawZT05,
 			Name:    name,
 			Status:  core.ZTPass,
 			Score:   &score,
 			Summary: "All inspected routes enforce auth, token expiration, and rate limiting",
-		}
+		}, partial)
 	}
 
 	score := 100
@@ -828,14 +839,14 @@ func assessLawZT05(eval core.EvalContext, zt05Findings []core.Finding) core.Zero
 		status = core.ZTFail
 	}
 
-	return core.ZeroTrustLawAssessment{
+	return zerotrust.WithPartialHosts(core.ZeroTrustLawAssessment{
 		ID:         core.LawZT05,
 		Name:       name,
 		Status:     status,
 		Score:      &score,
 		FindingIDs: ids,
-		Summary:    fmt.Sprintf("%d static endpoint auth, token TTL, or rate-limit findings", len(zt05Findings)),
-	}
+		Summary:    fmt.Sprintf("%d session and endpoint authentication findings", len(zt05Findings)),
+	}, partial)
 }
 
 // ============================================================================
@@ -847,10 +858,11 @@ func assessLawZT06(eval core.EvalContext, zt06Findings []core.Finding) core.Zero
 
 	hasK8sRuntime := hasAnyFactKind(eval, k8s.FactKindK8sPod, k8s.FactKindK8sWorkload)
 	if !hasK8sRuntime {
-		if !hasHostFacts(eval) && len(eval.FactsOfKind("container.runtime")) == 0 && len(zt06Findings) == 0 {
+		if !core.HasContainerInventory(eval) && len(zt06Findings) == 0 {
 			return unassessedLaw(core.LawZT06, name)
 		}
-		// Exact parity with v0.1 container least-privilege scoring when no K8s facts exist.
+		// Exact parity with v0.1 container least-privilege scoring when no K8s facts exist (the v0.1
+		// assessment already leaves out and notes partially collected hosts).
 		v1 := zerotrust.EvaluateZeroTrust(eval, zt06Findings)
 		for _, l := range v1.Laws {
 			if l.ID == core.LawZT06 {
@@ -858,6 +870,13 @@ func assessLawZT06(eval core.EvalContext, zt06Findings []core.Finding) core.Zero
 			}
 		}
 	}
+	_, partial := zerotrust.CoverageFor(eval, core.LawZT06)
+	return zerotrust.WithPartialHosts(assessRuntimeUnitsZT06(eval, zt06Findings), partial)
+}
+
+// assessRuntimeUnitsZT06 scores Docker containers and non-system K3s / Kubernetes pods and workloads.
+func assessRuntimeUnitsZT06(eval core.EvalContext, zt06Findings []core.Finding) core.ZeroTrustLawAssessment {
+	const name = "Container and runtime least privilege"
 
 	totalUnits := 0
 	compliantUnits := 0
@@ -985,7 +1004,7 @@ func assessLawZT06(eval core.EvalContext, zt06Findings []core.Finding) core.Zero
 		Status:     status,
 		Score:      &score,
 		FindingIDs: ids,
-		Summary:    fmt.Sprintf("%d container or pod least-privilege findings", len(zt06Findings)),
+		Summary:    fmt.Sprintf("%d least-privilege findings", len(zt06Findings)),
 	}
 }
 
@@ -1026,8 +1045,10 @@ func unassessedLaw(id core.ZeroTrustLawID, name string) core.ZeroTrustLawAssessm
 	}
 }
 
+// hasHostFacts reports whether an inside host inspection ran. L0 external recon also emits host.meta and
+// host.socket, so facts observed from outside the target are excluded.
 func hasHostFacts(eval core.EvalContext) bool {
-	return hasAnyFactKind(eval, "host.meta", "host.user", "host.socket", "container.runtime")
+	return core.HasInternalFacts(eval, "host.meta", "host.user", "host.socket", "container.runtime")
 }
 
 func hasAnyFactKind(eval core.EvalContext, kinds ...string) bool {

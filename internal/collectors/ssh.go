@@ -3,6 +3,9 @@ package collectors
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha1"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -67,6 +70,9 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 	if host == "" {
 		return nil, fmt.Errorf("collectors: ssh target %q missing host", target.ID)
 	}
+	if _, err := core.NormalizePlatform(target.Platform); err != nil {
+		return nil, err
+	}
 	if c.Vault == nil {
 		return nil, ErrVaultRequired
 	}
@@ -83,7 +89,7 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 		return nil, fmt.Errorf("collectors: parse ssh private key for %q: %w", target.ID, err)
 	}
 
-	hkCallback, err := c.resolveHostKeyCallback(target)
+	hkCallback, knownHosts, err := c.resolveHostKeyCallback(target)
 	if err != nil {
 		return nil, err
 	}
@@ -116,6 +122,9 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = rawConn.SetDeadline(deadline)
 	}
+	if knownHosts != nil {
+		sshCfg.HostKeyAlgorithms = knownHosts.HostKeyAlgorithms(addr, rawConn.RemoteAddr())
+	}
 
 	clientConn, chans, reqs, err := ssh.NewClientConn(rawConn, addr, sshCfg)
 	if err != nil {
@@ -131,6 +140,18 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 	}
 	defer sess.Close()
 
+	// Windows OpenSSH: stream the PowerShell collector over stdin (or run the forced command,
+	// which ignores stdin). Other servers run the fixed forced-command collector path.
+	windows, _ := core.UseWindowsCollector(target.Platform, string(clientConn.ServerVersion()))
+	command := DefaultSSHCollectorCommand
+	var stdinPipe io.WriteCloser
+	if windows {
+		command = WindowsCollectorCommand
+		if stdinPipe, err = sess.StdinPipe(); err != nil {
+			return nil, err
+		}
+	}
+
 	stdoutPipe, err := sess.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -138,8 +159,14 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 	var stderrBuf bytes.Buffer
 	sess.Stderr = &stderrBuf
 
-	if err := sess.Start(DefaultSSHCollectorCommand); err != nil {
+	if err := sess.Start(command); err != nil {
 		return nil, fmt.Errorf("collectors: start readonly collector on %s: %w", addr, err)
+	}
+	if stdinPipe != nil {
+		go func() {
+			_, _ = io.WriteString(stdinPipe, WindowsBootstrap())
+			_ = stdinPipe.Close()
+		}()
 	}
 	outBytes, readErr := io.ReadAll(io.LimitReader(stdoutPipe, maxSSHOutputBytes))
 	waitErr := sess.Wait()
@@ -179,28 +206,52 @@ func (c *SSHCollector) dial(ctx context.Context, addr string, timeout time.Durat
 	return d.DialContext(ctx, "tcp", addr)
 }
 
-func (c *SSHCollector) resolveHostKeyCallback(target core.TargetConfig) (ssh.HostKeyCallback, error) {
+// resolveHostKeyCallback returns the host key callback for target. When verification comes from a
+// known_hosts file, the parsed file is returned too so the caller can restrict HostKeyAlgorithms.
+func (c *SSHCollector) resolveHostKeyCallback(target core.TargetConfig) (ssh.HostKeyCallback, *KnownHosts, error) {
 	if strings.TrimSpace(target.KnownHostsPath) != "" {
-		return KnownHostsCallback(target.KnownHostsPath)
+		kh, err := LoadKnownHosts(target.KnownHostsPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		return kh.HostKeyCallback(), kh, nil
 	}
 	if c.HostKeyCallback != nil {
-		return c.HostKeyCallback, nil
+		return c.HostKeyCallback, nil, nil
 	}
-	return nil, ErrHostKeyVerificationRequired
+	return nil, nil, ErrHostKeyVerificationRequired
 }
 
-// KnownHostsCallback builds a strict ssh.HostKeyCallback from an OpenSSH known_hosts file using stdlib + x/crypto/ssh.
-func KnownHostsCallback(path string) (ssh.HostKeyCallback, error) {
+// KnownHosts is a parsed OpenSSH known_hosts file used for strict host key verification.
+// Host fields may be hashed (HashKnownHosts) or use OpenSSH patterns (*, ?, !negation).
+// @cert-authority lines are ignored; @revoked keys are always rejected.
+type KnownHosts struct {
+	path    string
+	entries []knownHostEntry
+}
+
+type knownHostEntry struct {
+	patterns []knownHostPattern
+	pubKey   ssh.PublicKey
+	revoked  bool
+}
+
+// knownHostPattern is one comma-separated element of a known_hosts host field: a hashed
+// |1|salt|hash entry or an OpenSSH pattern with * and ? wildcards, optionally negated with !.
+type knownHostPattern struct {
+	negate bool
+	glob   string
+	salt   []byte
+	hash   []byte
+}
+
+// LoadKnownHosts reads and parses an OpenSSH known_hosts file.
+func LoadKnownHosts(path string) (*KnownHosts, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("collectors: read known_hosts %q: %w", path, err)
 	}
-	type hostKeyEntry struct {
-		hosts   []string
-		pubKey  ssh.PublicKey
-		revoked bool
-	}
-	var entries []hostKeyEntry
+	kh := &KnownHosts{path: path}
 	rest := raw
 	for len(rest) > 0 {
 		marker, hosts, pubKey, _, next, pErr := ssh.ParseKnownHosts(rest)
@@ -214,20 +265,37 @@ func KnownHostsCallback(path string) (ssh.HostKeyCallback, error) {
 		if marker == "cert-authority" {
 			continue
 		}
-		entries = append(entries, hostKeyEntry{
-			hosts:   hosts,
-			pubKey:  pubKey,
-			revoked: marker == "revoked",
+		kh.entries = append(kh.entries, knownHostEntry{
+			patterns: parseKnownHostPatterns(hosts),
+			pubKey:   pubKey,
+			revoked:  marker == "revoked",
 		})
 	}
+	return kh, nil
+}
 
+// KnownHostsCallback builds a strict ssh.HostKeyCallback from an OpenSSH known_hosts file using stdlib + x/crypto/ssh.
+// Callers that build an ssh.ClientConfig should prefer LoadKnownHosts and also set
+// ClientConfig.HostKeyAlgorithms from KnownHosts.HostKeyAlgorithms, otherwise the server may present a
+// key type that is not listed (for example ECDSA when only ssh-ed25519 is pinned) and fail as a mismatch.
+func KnownHostsCallback(path string) (ssh.HostKeyCallback, error) {
+	kh, err := LoadKnownHosts(path)
+	if err != nil {
+		return nil, err
+	}
+	return kh.HostKeyCallback(), nil
+}
+
+// HostKeyCallback returns a strict callback: the presented key must equal a non-revoked entry for the host.
+func (k *KnownHosts) HostKeyCallback() ssh.HostKeyCallback {
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
-		candidates := normalizeKnownHostTokens(hostname, remote)
+		candidates := knownHostCandidates(hostname, remote)
 		keyBytes := key.Marshal()
 		matchedHost := false
+		accepted := false
 
-		for _, e := range entries {
-			if !knownHostsEntryMatches(e.hosts, candidates) {
+		for _, e := range k.entries {
+			if !e.matches(candidates) {
 				continue
 			}
 			matchedHost = true
@@ -235,48 +303,163 @@ func KnownHostsCallback(path string) (ssh.HostKeyCallback, error) {
 				if e.revoked {
 					return fmt.Errorf("collectors: ssh host key for %s is revoked in known_hosts", hostname)
 				}
-				return nil
+				accepted = true
 			}
+		}
+		if accepted {
+			return nil
 		}
 		if matchedHost {
 			return fmt.Errorf("collectors: ssh host key mismatch for %s", hostname)
 		}
-		return fmt.Errorf("collectors: unknown ssh host %s (not present in %s)", hostname, path)
-	}, nil
+		return fmt.Errorf("collectors: unknown ssh host %s (not present in %s)", hostname, k.path)
+	}
 }
 
-func normalizeKnownHostTokens(hostname string, remote net.Addr) []string {
+// HostKeyAlgorithms returns the host key algorithms to offer when connecting to hostname (the address
+// passed to ssh.NewClientConn) from remote: those of the non-revoked entries that match the host, in
+// file order, with SHA-1 ssh-rsa variants last. It returns nil when no entry matches, so the default
+// negotiation runs and the callback reports the host as unknown.
+func (k *KnownHosts) HostKeyAlgorithms(hostname string, remote net.Addr) []string {
+	candidates := knownHostCandidates(hostname, remote)
+	var preferred, legacy []string
+	for _, e := range k.entries {
+		if e.revoked || !e.matches(candidates) {
+			continue
+		}
+		for _, algo := range hostKeyAlgorithmsForKeyType(e.pubKey.Type()) {
+			if algo == ssh.KeyAlgoRSA || algo == ssh.CertAlgoRSAv01 {
+				legacy = appendUniqueString(legacy, algo)
+			} else {
+				preferred = appendUniqueString(preferred, algo)
+			}
+		}
+	}
+	return append(preferred, legacy...)
+}
+
+// hostKeyAlgorithmsForKeyType maps a public key format (ssh.PublicKey.Type) to the host key signature
+// algorithms that can verify it, in preference order (RFC 8332 for RSA).
+func hostKeyAlgorithmsForKeyType(keyType string) []string {
+	switch keyType {
+	case ssh.KeyAlgoRSA:
+		return []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA}
+	case ssh.CertAlgoRSAv01:
+		return []string{ssh.CertAlgoRSASHA512v01, ssh.CertAlgoRSASHA256v01, ssh.CertAlgoRSAv01}
+	default:
+		return []string{keyType}
+	}
+}
+
+// knownHostCandidates returns the lowercase tokens known_hosts host patterns are matched against, for
+// the dialed hostname and the remote address: "host" for port 22 and "[host]:port" otherwise, as
+// OpenSSH writes them (plus "[host]:22", which some tools write for port 22).
+func knownHostCandidates(hostname string, remote net.Addr) []string {
 	var out []string
-	addHostPort := func(hp string) {
+	add := func(hp string) {
 		if hp == "" {
 			return
 		}
-		out = appendUniqueString(out, hp)
 		h, p, err := net.SplitHostPort(hp)
-		if err == nil {
-			if p == "22" {
-				out = appendUniqueString(out, h)
-			}
-			out = appendUniqueString(out, fmt.Sprintf("[%s]:%s", h, p))
+		if err != nil {
+			h, p = strings.TrimSuffix(strings.TrimPrefix(hp, "["), "]"), "22"
 		}
+		h = strings.ToLower(h)
+		if p == "22" {
+			out = appendUniqueString(out, h)
+		}
+		out = appendUniqueString(out, "["+h+"]:"+p)
 	}
-	addHostPort(hostname)
+	add(hostname)
 	if remote != nil {
-		addHostPort(remote.String())
+		add(remote.String())
 	}
 	return out
 }
 
-func knownHostsEntryMatches(entryHosts, candidates []string) bool {
-	for _, eh := range entryHosts {
-		if eh == "*" {
-			return true
+// parseKnownHostPatterns parses the comma-separated host field of a known_hosts line. Malformed
+// hashed entries and a bare "!" match nothing, as in OpenSSH.
+func parseKnownHostPatterns(hosts []string) []knownHostPattern {
+	var out []knownHostPattern
+	for _, h := range hosts {
+		var p knownHostPattern
+		if strings.HasPrefix(h, "!") {
+			p.negate = true
+			h = h[1:]
 		}
-		for _, c := range candidates {
-			if strings.EqualFold(eh, c) {
-				return true
+		if h == "" {
+			continue
+		}
+		if strings.HasPrefix(h, "|") {
+			// |1|base64(salt)|base64(HMAC-SHA1(salt, host))
+			parts := strings.Split(h, "|")
+			if len(parts) != 4 || parts[1] != "1" {
+				continue
 			}
+			salt, sErr := base64.StdEncoding.DecodeString(parts[2])
+			hash, hErr := base64.StdEncoding.DecodeString(parts[3])
+			if sErr != nil || hErr != nil || len(hash) != sha1.Size {
+				continue
+			}
+			p.salt, p.hash = salt, hash
+		} else {
+			p.glob = strings.ToLower(h)
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func (p knownHostPattern) matches(token string) bool {
+	if p.hash != nil {
+		mac := hmac.New(sha1.New, p.salt)
+		mac.Write([]byte(token))
+		return hmac.Equal(mac.Sum(nil), p.hash)
+	}
+	return wildcardMatch(p.glob, token)
+}
+
+// matches reports whether the entry applies to the host: one of its patterns matches a candidate
+// token and none of its negated patterns does (a negated match excludes the whole line).
+func (e knownHostEntry) matches(candidates []string) bool {
+	matched := false
+	for _, p := range e.patterns {
+		for _, c := range candidates {
+			if !p.matches(c) {
+				continue
+			}
+			if p.negate {
+				return false
+			}
+			matched = true
+			break
 		}
 	}
-	return false
+	return matched
+}
+
+// wildcardMatch reports whether s matches the OpenSSH pattern, where * matches any run of characters
+// (including none) and ? matches exactly one.
+func wildcardMatch(pattern, s string) bool {
+	pi, si := 0, 0
+	star, starS := -1, 0
+	for si < len(s) {
+		switch {
+		case pi < len(pattern) && (pattern[pi] == '?' || pattern[pi] == s[si]):
+			pi++
+			si++
+		case pi < len(pattern) && pattern[pi] == '*':
+			star, starS = pi, si
+			pi++
+		case star >= 0:
+			starS++
+			pi, si = star+1, starS
+		default:
+			return false
+		}
+	}
+	for pi < len(pattern) && pattern[pi] == '*' {
+		pi++
+	}
+	return pi == len(pattern)
 }

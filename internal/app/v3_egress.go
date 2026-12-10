@@ -13,6 +13,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/egress"
+	"github.com/Link2theWorld/kyuu/internal/identity"
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
@@ -98,6 +99,12 @@ func RunEgressWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config,
 		return nil, err
 	}
 	defer cleanup()
+	// Outbound planning reads no trusted keys: skip the GitHub fetch.
+	if col, ok := reg.Collector(identity.CollectorIDGitHubKeys); ok {
+		if ghc, ok := col.(*identity.GitHubKeysCollector); ok {
+			ghc.Offline = true
+		}
+	}
 	sources, err := buildV3Sources(&effCfg, vault, g.HTTPClient, g.nowUTC)
 	if err != nil {
 		return nil, err

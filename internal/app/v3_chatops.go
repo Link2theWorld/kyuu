@@ -319,6 +319,7 @@ func RunChatOps(ctx context.Context, g GlobalOptions, opts ChatOpsOptions) error
 	if err != nil {
 		return err
 	}
+	attachEnforcementCallbacks(rt, g, cfg, vault, ledger, nil)
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()

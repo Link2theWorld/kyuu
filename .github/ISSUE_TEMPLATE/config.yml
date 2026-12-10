@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Disclosure
+    url: https://github.com/Link2theWorld/kyuu/blob/main/SECURITY.md
+    about: Report security vulnerabilities privately per SECURITY.md
+  - name: Questions & Self-Hosted Setups (Discussions)
+    url: https://github.com/Link2theWorld/kyuu/discussions
+    about: Ask questions, share homelab/VPS setups, or discuss architecture ideas

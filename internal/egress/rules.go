@@ -51,6 +51,10 @@ type RuleOptions struct {
 	MaliciousIPs                []string
 	MaliciousDomains            []string
 	NewlyRegisteredDomain       NewlyRegisteredDomainOptions
+	// OOBServices adds entries to the embedded oob_capture_service list.
+	OOBServices []OOBService
+	// OOBExempt removes domains from the oob_capture_service list ("example.com" or "*.example.com").
+	OOBExempt []string
 }
 
 // DefaultRuleOptions returns safe deterministic defaults with NewlyRegisteredDomain strictly disabled.
@@ -130,11 +134,16 @@ func RegisterRules(reg *core.Registry, opts RuleOptions) error {
 		return err
 	}
 	norm := normalizeRuleOptions(opts)
+	oobRule, err := NewOOBServiceEndpointRule(norm)
+	if err != nil {
+		return err
+	}
 	rules := []core.Rule{
 		NewAllowAllOutboundRule(),
 		NewBarePublicIPRule(norm),
 		NewSuspiciousLongConnectionRule(norm),
 		NewUnauthorizedExternalEndpointRule(norm),
+		oobRule,
 		NewNewlyRegisteredDomainRule(norm.NewlyRegisteredDomain),
 	}
 	for _, rule := range rules {
@@ -229,7 +238,7 @@ func (r *BarePublicIPRule) Evaluate(ctx context.Context, eval core.EvalContext) 
 		}
 		rec := recs[0]
 
-		if rec.Container == "" || isInfraContainer(rec.Container, r.opts.InfraContainers) {
+		if rec.Container != "" && isInfraContainer(rec.Container, r.opts.InfraContainers) {
 			continue
 		}
 		if rec.IP == "" || !rec.IsPublicIP {
@@ -245,10 +254,38 @@ func (r *BarePublicIPRule) Evaluate(ctx context.Context, eval core.EvalContext) 
 		if isApprovedIPOrEndpoint(rec.IP, "", rec.Port, r.opts.ApprovedEndpoints) {
 			continue
 		}
+		// Proxy logs keep the first path segment of each request. A script or binary fetched from a bare IP
+		// on a non-standard port is the dropper pattern; it is reported for host processes too.
+		paths := bareIPDownloadPaths(rec)
+		nonStandardPort := rec.Port != 80 && rec.Port != 443
+		download := nonStandardPort && len(paths) > 0
+		if rec.Container == "" && !download {
+			continue
+		}
 
-		title := fmt.Sprintf("Direct bare-IP egress from %s to %s:%d", rec.Container, rec.IP, rec.Port)
+		who := rec.Container
+		assetType, assetID := "container", fmt.Sprintf("%s:container:%s", rec.TargetID, rec.Container)
+		subject := "Container " + rec.Container
+		if who == "" {
+			assetType = "host"
+			if proc := core.SanitizeUntrustedText(rec.Process, 64); proc != "" {
+				who, subject, assetID = proc, "Process "+proc, fmt.Sprintf("%s:process:%s", rec.TargetID, proc)
+			} else {
+				who, subject, assetID = rec.TargetID, "Host "+rec.TargetID, rec.TargetID
+			}
+		}
+
+		title := fmt.Sprintf("Direct bare-IP egress from %s to %s:%d", who, rec.IP, rec.Port)
 		if len(title) > 72 {
 			title = fmt.Sprintf("Direct bare-IP egress to %s:%d", rec.IP, rec.Port)
+		}
+		severity := core.RiskHigh
+		if download {
+			title = fmt.Sprintf("Bare-IP script download by %s from %s:%d", who, rec.IP, rec.Port)
+			if len(title) > 72 {
+				title = fmt.Sprintf("Bare-IP script download from %s:%d", rec.IP, rec.Port)
+			}
+			severity = core.RiskCritical
 		}
 		if len(title) > 72 {
 			title = title[:72]
@@ -263,42 +300,56 @@ func (r *BarePublicIPRule) Evaluate(ctx context.Context, eval core.EvalContext) 
 			"connection_count":     rec.ConnectionCount,
 			"max_duration_seconds": rec.MaxDurationSeconds,
 			"had_prior_dns":        false,
+			"non_standard_port":    nonStandardPort,
 		}
 		if rec.Process != "" {
 			ev["process"] = rec.Process
+		}
+		if len(paths) > 0 {
+			ev["request_paths"] = paths
+		}
+		if download {
+			ev["script_download"] = true
+		}
+
+		attackPath := []string{
+			fmt.Sprintf("%s connected directly to public IP %s:%d without DNS resolution", subject, rec.IP, rec.Port),
+			fmt.Sprintf("Observed %d connection(s) with max duration %ds", rec.ConnectionCount, rec.MaxDurationSeconds),
+		}
+		explanation := fmt.Sprintf("%s opened %d connection(s) to bare public IP %s:%d/%s without prior DNS resolution (max duration %ds).",
+			subject, rec.ConnectionCount, rec.IP, rec.Port, rec.Proto, rec.MaxDurationSeconds)
+		if download {
+			attackPath = append(attackPath, fmt.Sprintf("Requested %s on non-standard port %d", strings.Join(paths, ", "), rec.Port))
+			explanation += fmt.Sprintf(" Requested paths: %s.", strings.Join(paths, ", "))
 		}
 
 		finding := core.Finding{
 			RuleID:   RuleBarePublicIPID,
 			Module:   ModuleName,
 			Title:    title,
-			Severity: core.RiskHigh,
+			Severity: severity,
 			Impact:   core.ImpactServiceCompromise,
 			Asset: core.Asset{
-				Type:  "container",
-				ID:    fmt.Sprintf("%s:container:%s", rec.TargetID, rec.Container),
-				Name:  rec.Container,
+				Type:  assetType,
+				ID:    assetID,
+				Name:  who,
 				Host:  rec.TargetID,
 				Scope: core.AssetScopeHost,
 			},
 			Reachability: core.Reachability{
 				Level:   core.ReachInternalOnly,
 				Sources: []string{"egress_connections"},
-				Detail:  fmt.Sprintf("%s -> %s:%d/%s", rec.Container, rec.IP, rec.Port, rec.Proto),
+				Detail:  fmt.Sprintf("%s -> %s:%d/%s", who, rec.IP, rec.Port, rec.Proto),
 			},
-			AttackPath: []string{
-				fmt.Sprintf("Container %s connected directly to public IP %s:%d without DNS resolution", rec.Container, rec.IP, rec.Port),
-				fmt.Sprintf("Observed %d connection(s) with max duration %ds", rec.ConnectionCount, rec.MaxDurationSeconds),
-			},
+			AttackPath:  attackPath,
 			Remediation: buildBlockEndpointRemediation(rec.TargetID, rec.IP, rec.Port, rec.Proto),
-			Explanation: fmt.Sprintf("Container %s opened %d connection(s) to bare public IP %s:%d/%s without prior DNS resolution (max duration %ds).",
-				rec.Container, rec.ConnectionCount, rec.IP, rec.Port, rec.Proto, rec.MaxDurationSeconds),
+			Explanation: explanation,
 			Status:      core.StatusNew,
 			FirstSeenAt: eval.Now,
 			LastSeenAt:  eval.Now,
 		}
 		finding.SetEvidence(ev)
-		finding.EnsureFingerprint(fmt.Sprintf("%s:%s:%d:%s", rec.Container, rec.IP, rec.Port, rec.Proto))
+		finding.EnsureFingerprint(fmt.Sprintf("%s:%s:%d:%s", who, rec.IP, rec.Port, rec.Proto))
 		findings = append(findings, finding)
 	}
 
@@ -947,6 +998,40 @@ func isInfraContainer(name string, infraList []string) bool {
 		}
 	}
 	return false
+}
+
+const maxBareIPRequestPaths = 10
+
+// bareIPDownloadPaths returns the script and binary file names that proxy logs recorded as the first
+// path segment of requests to the record's IP. Other segments are not returned: they can hold tokens.
+func bareIPDownloadPaths(rec DestinationRecord) []string {
+	var out []string
+	for _, ep := range rec.ObservedEndpoints {
+		host, seg, ok := strings.Cut(ep, "/")
+		if !ok || seg == "" || normalizeIP(host) != rec.IP || !isDownloadPath(seg) {
+			continue
+		}
+		out = appendUnique(out, core.SanitizeUntrustedText(seg, 64))
+		if len(out) >= maxBareIPRequestPaths {
+			break
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// downloadExtensions are file types fetched by droppers: scripts, executables and per-architecture bot builds.
+var downloadExtensions = map[string]bool{
+	"sh": true, "bash": true, "py": true, "pl": true, "ps1": true,
+	"elf": true, "bin": true, "exe": true, "so": true, "jar": true,
+	"x86": true, "x86_64": true, "i686": true, "arm": true, "arm5": true, "arm6": true, "arm7": true,
+	"aarch64": true, "mips": true, "mipsel": true,
+}
+
+func isDownloadPath(seg string) bool {
+	seg = strings.ToLower(seg)
+	dot := strings.LastIndexByte(seg, '.')
+	return dot > 0 && downloadExtensions[seg[dot+1:]]
 }
 
 func isMatchedCI(val string, list []string) bool {

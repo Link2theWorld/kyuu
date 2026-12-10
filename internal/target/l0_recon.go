@@ -28,7 +28,7 @@ import (
 
 // Canonical Fact.Kind constants emitted by L0Collector (compatible with collectors, nday, and zerotrust ZT-02).
 const (
-	L0CollectorID = "target.l0"
+	L0CollectorID = core.CollectorTargetL0
 
 	FactHostMeta         = collectors.FactHostMeta         // "host.meta"
 	FactListeningSocket  = collectors.FactHostSocket       // "host.socket"
@@ -53,10 +53,9 @@ const (
 	defaultCTBaseURL      = "https://crt.sh"
 )
 
-// DefaultHighRiskPorts lists the 15 high-risk blue-team TCP ports passively checked at L0.
-var DefaultHighRiskPorts = []int{
-	22, 80, 443, 2375, 2379, 3000, 3306, 5432, 6379, 8080, 8443, 9000, 9200, 27017,
-}
+// DefaultHighRiskPorts lists the high-risk blue-team TCP ports passively checked at L0, including the default
+// ports of self-hosted AI infrastructure (LM Studio 1234, LiteLLM 4000, MCP Inspector 6274/6277, vLLM 8000, Ollama 11434).
+var DefaultHighRiskPorts = []int{22, 80, 443, 1234, 2375, 2379, 3000, 3306, 4000, 5432, 6274, 6277, 6379, 8000, 8080, 8443, 9000, 9200, 11434, 27017}
 
 // DNSResolver abstracts read-only DNS lookups (*net.Resolver satisfies DNSResolver natively).
 type DNSResolver interface {
@@ -120,6 +119,7 @@ type L0Collector struct {
 	OpTimeout         time.Duration
 	Concurrency       int
 	EnableCTDiscovery bool
+	VersionProbe      bool // GET the version endpoints of recognized self-hosted AI services
 	CTBaseURL         string
 	CTSubdomainFunc   func(ctx context.Context, domain string) ([]string, error)
 	Now               func() time.Time
@@ -338,6 +338,8 @@ type portObservation struct {
 	httpPowered string
 	httpStatus  int
 	cdnHeaders  map[string]string
+	ai          *core.AIService
+	aiVersion   string
 }
 
 func (c *L0Collector) collectHostPortsAndTLS(
@@ -403,12 +405,12 @@ func (c *L0Collector) collectHostPortsAndTLS(
 				if serverName != "" {
 					hdrHost = serverName
 				}
-				u := fmt.Sprintf("%s://%s/", scheme, net.JoinHostPort(hdrHost, strconv.Itoa(p)))
+				origin := fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(hdrHost, strconv.Itoa(p)))
 				if (scheme == "http" && p == 80) || (scheme == "https" && p == 443) {
-					u = fmt.Sprintf("%s://%s/", scheme, formatHostForURL(hdrHost))
+					origin = fmt.Sprintf("%s://%s", scheme, formatHostForURL(hdrHost))
 				}
 				hCtx, hCancel := context.WithTimeout(ctx, opTimeout)
-				req, reqErr := http.NewRequestWithContext(hCtx, http.MethodHead, u, nil)
+				req, reqErr := http.NewRequestWithContext(hCtx, http.MethodHead, origin+"/", nil)
 				if reqErr == nil {
 					req.Header.Set("User-Agent", "KYUU-BlueTeam-Defender/1.0 (Passive-Audit)")
 					resp, doErr := httpDoer.Do(req)
@@ -419,9 +421,29 @@ func (c *L0Collector) collectHostPortsAndTLS(
 						obs.httpServer = core.SanitizeUntrustedText(strings.TrimSpace(resp.Header.Get("Server")), 160)
 						obs.httpPowered = core.SanitizeUntrustedText(strings.TrimSpace(resp.Header.Get("X-Powered-By")), 120)
 						obs.cdnHeaders = extractPassiveCDNHeaders(resp.Header)
+						if svc, ok := classifyAIServicePort(p, resp.Header); ok {
+							obs.ai = &svc
+							obs.aiVersion = aiVersionFromHeader(svc, resp.Header)
+						}
 					}
 				}
 				hCancel()
+				if c.VersionProbe && obs.httpStatus > 0 && obs.aiVersion == "" {
+					known := obs.ai
+					if known == nil {
+						if svc, ok := classifyAIServicePort(p, nil); ok {
+							known = &svc
+						}
+					}
+					if svc, ver := probeAIVersion(ctx, httpDoer, origin, p, known, opTimeout); svc != nil {
+						obs.ai, obs.aiVersion = svc, ver
+					}
+				}
+			}
+			if obs.ai == nil {
+				if svc, ok := classifyAIServicePort(p, nil); ok {
+					obs.ai = &svc
+				}
 			}
 
 			results[i] = obs
@@ -458,6 +480,9 @@ func (c *L0Collector) collectHostPortsAndTLS(
 		}
 
 		serviceSlug, processHint, product, version := classifyServiceAndBanner(obs.port, obs.banner, obs.httpServer, obs.httpPowered)
+		if obs.ai != nil {
+			serviceSlug, processHint, product, version = obs.ai.Slug, obs.ai.Slug, obs.ai.Package, obs.aiVersion
+		}
 
 		// Emit canonical host.socket fact compatible with zerotrust (ZT-02) and nday reachability rules.
 		sockKey := fmt.Sprintf("tcp:%s:%d:%s", bindAddr, obs.port, processHint)
@@ -1223,7 +1248,7 @@ func httpServiceForPort(port int) string {
 
 func isHTTPInspectablePort(port int) bool {
 	switch port {
-	case 80, 443, 2375, 2379, 3000, 8080, 8443, 9000, 9200:
+	case 80, 443, 1234, 2375, 2379, 3000, 4000, 6274, 6277, 8000, 8080, 8443, 9000, 9200, 11434:
 		return true
 	default:
 		return false

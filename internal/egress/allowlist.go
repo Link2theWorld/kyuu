@@ -61,12 +61,23 @@ type AllowlistBundle struct {
 	TargetID               string            `json:"target_id"`
 	Entries                []AllowedEndpoint `json:"entries"`
 	ExcludedAnomalousCount int               `json:"excluded_anomalous_count"`
-	UFWScript              string            `json:"ufw_script"`
-	UFWRollbackScript      string            `json:"ufw_rollback_script"`
-	NFTablesScript         string            `json:"nftables_script"`
-	NFTablesRollbackScript string            `json:"nftables_rollback_script"`
-	RollbackScript         string            `json:"rollback_script"`
-	CreatedAt              time.Time         `json:"created_at"`
+	// NeverAllowed lists observed or configured destinations in a never-allow category. No allow rule is
+	// generated for them; the scripts list them in a "Never allow" comment section.
+	NeverAllowed           []NeverAllowedEndpoint `json:"never_allowed,omitempty"`
+	UFWScript              string                 `json:"ufw_script"`
+	UFWRollbackScript      string                 `json:"ufw_rollback_script"`
+	NFTablesScript         string                 `json:"nftables_script"`
+	NFTablesRollbackScript string                 `json:"nftables_rollback_script"`
+	RollbackScript         string                 `json:"rollback_script"`
+	CreatedAt              time.Time              `json:"created_at"`
+}
+
+// NeverAllowedEndpoint is a list domain of a never-allow category, such as oob_capture_service.
+type NeverAllowedEndpoint struct {
+	Category string `json:"category"`
+	Service  string `json:"service"`
+	Kind     string `json:"kind"`
+	Domain   string `json:"domain"` // list domain, e.g. "oast.fun" or "*.trycloudflare.com"
 }
 
 var cloudflareIPv4Prefixes = mustParsePrefixes([]string{
@@ -105,6 +116,11 @@ func mustParsePrefixes(raw []string) []netip.Prefix {
 		}
 	}
 	return out
+}
+
+// CloudflareEdgePrefixes returns the published Cloudflare Anycast edge ranges.
+func CloudflareEdgePrefixes() []netip.Prefix {
+	return append(append([]netip.Prefix(nil), cloudflareIPv4Prefixes...), cloudflareIPv6Prefixes...)
 }
 
 // IsCloudflareEdgeIP reports whether ipStr falls within published Cloudflare Anycast edge ranges.
@@ -253,6 +269,34 @@ func GenerateAllowlist(opts AllowlistOptions) (*AllowlistBundle, error) {
 
 	webhookHosts, webhookEndpoints := parseConfiguredWebhooks(opts.ConfiguredWebhooks)
 
+	// Out-of-band capture services are never allowed, including configured webhooks, unless exempted.
+	oob, err := oobMatcherFor(ruleOpts)
+	if err != nil {
+		return nil, err
+	}
+	neverAllowed := make(map[string]NeverAllowedEndpoint)
+	isNeverAllowed := func(host string) bool {
+		if host == "" {
+			return false
+		}
+		svc, ok := oob.Lookup(host)
+		if !ok {
+			return false
+		}
+		neverAllowed[svc.Matched] = NeverAllowedEndpoint{Category: OOBCategory, Service: svc.Name, Kind: svc.Kind, Domain: svc.Matched}
+		return true
+	}
+	for host := range webhookHosts {
+		if isNeverAllowed(host) {
+			delete(webhookHosts, host)
+		}
+	}
+	for _, f := range opts.Facts {
+		if f.Kind == FactEgressDNS {
+			isNeverAllowed(strVal(f.Data["domain"]))
+		}
+	}
+
 	type entryKey struct {
 		target string
 		domain string
@@ -273,6 +317,9 @@ func GenerateAllowlist(opts AllowlistOptions) (*AllowlistBundle, error) {
 			return
 		}
 		if e.Target == "" && e.Domain == "" {
+			return
+		}
+		if isNeverAllowed(e.Domain) {
 			return
 		}
 		// When an IP target is present, deduplicate by (target, port, proto) so scripts stay minimal.
@@ -327,6 +374,10 @@ func GenerateAllowlist(opts AllowlistOptions) (*AllowlistBundle, error) {
 			continue
 		}
 
+		if isNeverAllowed(rec.Domain) {
+			excludedCount++
+			continue
+		}
 		cat, ok := ClassifyLegitimateDependency(rec.Domain, rec.IP, rec.Port, ruleOpts, webhookHosts)
 		if !ok {
 			excludedCount++
@@ -413,9 +464,16 @@ func GenerateAllowlist(opts AllowlistOptions) (*AllowlistBundle, error) {
 	}
 	bundleID := "egress_" + core.ComputeFingerprint("egress.allowlist", targetID, strings.Join(seedParts, ","))[:16]
 
-	ufwScript := renderUFWAllowlistScript(bundleID, targetID, entries)
+	never := make([]NeverAllowedEndpoint, 0, len(neverAllowed))
+	for _, n := range neverAllowed {
+		never = append(never, n)
+	}
+	sort.Slice(never, func(i, j int) bool { return never[i].Domain < never[j].Domain })
+	neverSection := renderNeverAllowSection(oob, never)
+
+	ufwScript := renderUFWAllowlistScript(bundleID, targetID, entries, neverSection)
 	ufwRollback := renderUFWRollbackScript(bundleID, targetID, entries)
-	nftScript := renderNFTablesAllowlistScript(bundleID, targetID, entries)
+	nftScript := renderNFTablesAllowlistScript(bundleID, targetID, entries, neverSection)
 	nftRollback := renderNFTablesRollbackScript(bundleID, targetID)
 	combinedRollback := renderCombinedRollbackScript(bundleID, targetID, entries)
 
@@ -430,6 +488,9 @@ func GenerateAllowlist(opts AllowlistOptions) (*AllowlistBundle, error) {
 		NFTablesRollbackScript: nftRollback,
 		RollbackScript:         combinedRollback,
 		CreatedAt:              now,
+	}
+	if len(never) > 0 {
+		bundle.NeverAllowed = never
 	}
 
 	if opts.Ledger != nil {
@@ -454,6 +515,9 @@ func GenerateAllowlist(opts AllowlistOptions) (*AllowlistBundle, error) {
 			"excluded_count": strconv.Itoa(excludedCount),
 			"categories":     strings.Join(cats, ","),
 			"backends":       "ufw,nftables",
+		}
+		if len(never) > 0 {
+			details["never_allowed_count"] = strconv.Itoa(len(never))
 		}
 		if _, err := opts.Ledger.Append("egress.allowlist.generate", actor, targetID, details); err != nil {
 			return nil, fmt.Errorf("egress: append audit ledger: %w", err)
@@ -520,7 +584,7 @@ func parseConfiguredWebhooks(rawList []string) (map[string]bool, []AllowedEndpoi
 	return hosts, endpoints
 }
 
-func renderUFWAllowlistScript(bundleID, targetID string, entries []AllowedEndpoint) string {
+func renderUFWAllowlistScript(bundleID, targetID string, entries []AllowedEndpoint, neverSection string) string {
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
 	fmt.Fprintf(&b, "# KYUU minimal outbound allowlist for ufw (%s · target: %s)\n", bundleID, sanitizeShellCommentToken(targetID))
@@ -574,6 +638,11 @@ func renderUFWAllowlistScript(bundleID, targetID string, entries []AllowedEndpoi
 		}
 	}
 
+	if neverSection != "" {
+		b.WriteString("\n")
+		b.WriteString(neverSection)
+	}
+
 	b.WriteString("\n# Enforce default deny for unlisted outbound destinations\n")
 	b.WriteString("ufw default deny outgoing\n")
 	b.WriteString("ufw reload\n")
@@ -606,7 +675,7 @@ func renderUFWRollbackScript(bundleID, targetID string, entries []AllowedEndpoin
 	return b.String()
 }
 
-func renderNFTablesAllowlistScript(bundleID, targetID string, entries []AllowedEndpoint) string {
+func renderNFTablesAllowlistScript(bundleID, targetID string, entries []AllowedEndpoint, neverSection string) string {
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
 	fmt.Fprintf(&b, "# KYUU minimal outbound allowlist for nftables (%s · target: %s)\n", bundleID, sanitizeShellCommentToken(targetID))
@@ -677,6 +746,11 @@ func renderNFTablesAllowlistScript(bundleID, targetID string, entries []AllowedE
 		b.WriteString("fi\n")
 	}
 
+	if neverSection != "" {
+		b.WriteString("\n")
+		b.WriteString(neverSection)
+	}
+
 	return b.String()
 }
 
@@ -723,6 +797,58 @@ func renderCombinedRollbackScript(bundleID, targetID string, entries []AllowedEn
 	b.WriteString("  ufw reload >/dev/null 2>&1 || true\n")
 	b.WriteString("fi\n")
 	return b.String()
+}
+
+// renderNeverAllowSection lists the oob_capture_service category as shell comments. Quick tunnels and
+// request bins share anycast and hosting IPs with unrelated sites, so no IP deny rule is generated:
+// the default deny policy blocks them.
+func renderNeverAllowSection(oob *OOBMatcher, observed []NeverAllowedEndpoint) string {
+	if oob == nil {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Never allow: %s (list %s)\n", OOBCategory, sanitizeShellCommentToken(oob.Version()))
+	b.WriteString("# Request bins, OAST domains, quick tunnels and DNS logs. No allow rule is generated for them;\n")
+	b.WriteString("# the default deny policy blocks them.\n")
+	if len(observed) > 0 {
+		parts := make([]string, 0, len(observed))
+		for _, n := range observed {
+			parts = append(parts, fmt.Sprintf("%s (%s)", oobCommentPattern(n.Domain), sanitizeShellCommentToken(n.Service)))
+		}
+		writeWrappedComment(&b, "# Observed: ", ", ", parts)
+	}
+	var domains []string
+	for _, svc := range oob.Services() {
+		for _, d := range svc.Domains {
+			domains = append(domains, oobCommentPattern(d))
+		}
+	}
+	writeWrappedComment(&b, "# Domains: ", " ", domains)
+	return b.String()
+}
+
+// oobCommentPattern keeps a validated list pattern ("*.example.com") safe for a shell comment.
+func oobCommentPattern(p string) string {
+	if strings.HasPrefix(p, "*.") {
+		return "*." + sanitizeShellCommentToken(p[2:])
+	}
+	return sanitizeShellCommentToken(p)
+}
+
+func writeWrappedComment(b *strings.Builder, prefix, sep string, items []string) {
+	line := prefix
+	for i, item := range items {
+		if i > 0 && len(line)+len(sep)+len(item) > 100 {
+			b.WriteString(strings.TrimRight(line+sep, " ") + "\n")
+			line = "#   " + item
+			continue
+		}
+		if i > 0 {
+			line += sep
+		}
+		line += item
+	}
+	b.WriteString(line + "\n")
 }
 
 func writeAllowlistBundleToDir(outDir string, bundle *AllowlistBundle) error {

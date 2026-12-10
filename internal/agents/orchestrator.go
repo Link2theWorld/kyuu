@@ -326,6 +326,7 @@ func (o *Orchestrator) RunMission(ctx context.Context, req MissionRequest) (*Mis
 		ForensicNarrative: bb.ForensicNarrative(),
 		DecoyProposals:    bb.DecoyProposals(),
 		TrapBundle:        bb.TrapBundle(),
+		TrapBundleError:   bb.TrapBundleError(),
 		TarpitLures:       bb.TarpitLures(),
 		Hardening:         hardening,
 		Containment:       csPtr,

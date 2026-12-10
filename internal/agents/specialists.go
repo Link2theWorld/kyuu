@@ -439,7 +439,6 @@ func NewDeceptionAgentSpec(providers Providers) AgentSpec {
 				callbackURL := bb.CallbackURL()
 
 				proposals, lures := buildStackMatchedDecoys(target, stack, findings, callbackURL)
-				added := bb.AddDecoyProposals(proposals)
 
 				var bundle *core.TrapBundle
 				if providers.Deception != nil {
@@ -454,11 +453,17 @@ func NewDeceptionAgentSpec(providers Providers) AgentSpec {
 					if err != nil {
 						return nil, err
 					}
+					// The provider decides where decoys go on the target host.
+					proposals = planRes.Proposals
 					bundle = planRes.Bundle
 					if len(planRes.TarpitLures) > 0 {
 						lures = append(lures, planRes.TarpitLures...)
 					}
+					if planRes.PlanError != "" {
+						bb.SetTrapBundleError(planRes.PlanError)
+					}
 				}
+				added := bb.AddDecoyProposals(proposals)
 				bb.SetDeceptionPlan(bundle, lures)
 
 				stateMu.Lock()
@@ -492,7 +497,7 @@ func NewDeceptionAgentSpec(providers Providers) AgentSpec {
 				return "", err
 			}
 		}
-		return fmt.Sprintf("Prepared %d stack-matched canary decoy proposals and %d tarpit lure recommendations.", len(bb.DecoyProposals()), len(bb.TarpitLures())), nil
+		return fmt.Sprintf("Prepared %d canary decoy proposals and %d tarpit lure recommendations.", len(bb.DecoyProposals()), len(bb.TarpitLures())), nil
 	}
 
 	return AgentSpec{
@@ -1478,13 +1483,12 @@ func buildStackMatchedDecoys(
 	host := firstNonEmpty(target.Host, target.TargetID)
 	cbHost := extractCallbackHost(callbackURL)
 
+	// Paths come from the target's facts; target.LocalPath is where KYUU read them, not a path on the target.
 	composeDir := "/srv/app"
 	if len(stack.ComposeDirs) > 0 {
 		composeDir = stack.ComposeDirs[0]
 	} else if len(stack.AppPaths) > 0 {
 		composeDir = stack.AppPaths[0]
-	} else if target.LocalPath != "" {
-		composeDir = strings.TrimRight(target.LocalPath, "/")
 	}
 
 	framework := "service"
@@ -1524,7 +1528,7 @@ func buildStackMatchedDecoys(
 
 	proposals := []DecoyProposal{
 		{
-			PluginID:        "env_canary",
+			PluginID:        "trap.fake_env",
 			Tier:            core.TrapTierInternal,
 			TargetID:        targetID,
 			Host:            host,
@@ -1537,7 +1541,7 @@ func buildStackMatchedDecoys(
 			Priority:        1,
 		},
 		{
-			PluginID:        "ops_runbook_canary",
+			PluginID:        "trap.fake_ops_doc",
 			Tier:            core.TrapTierInternal,
 			TargetID:        targetID,
 			Host:            host,
@@ -1550,7 +1554,7 @@ func buildStackMatchedDecoys(
 			Priority:        2,
 		},
 		{
-			PluginID:        "http_route_canary",
+			PluginID:        "trap.proxy_route",
 			Tier:            core.TrapTierExternal,
 			TargetID:        targetID,
 			Host:            host,

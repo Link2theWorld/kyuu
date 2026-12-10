@@ -1,0 +1,6 @@
+# Synthetic Windows host (fixture). Names, addresses and SIDs are fictional.
+kv	deny_connections	0
+kv	nla	0
+kv	security_layer	1
+kv	port	3389
+kv	min_encryption	2

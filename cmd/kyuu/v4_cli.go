@@ -54,6 +54,7 @@ func runDefendCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdo
 	fs.StringVar(&opts.LLMURL, "llm-url", "", "Optional LLM API base URL override")
 	fs.StringVar(&opts.LLMModel, "llm-model", "", "Optional LLM model override")
 	fs.BoolVar(&opts.EnableCT, "enable-ct", false, "Enable opt-in Certificate Transparency subdomain discovery")
+	fs.BoolVar(&opts.EnableVersionProbe, "enable-version-probe", false, "Enable opt-in version requests to recognized self-hosted AI services")
 	fs.BoolVar(&opts.EncryptForensicBundle, "encrypt-forensics", false, "Encrypt sealed DFIR evidence bundle at rest with Vault AES-256-GCM")
 	fs.BoolVar(&opts.Trace, "trace", false, "Render chronological multi-agent blackboard trace events")
 	fs.BoolVar(&opts.JSON, "json", false, "Emit sanitized multi-agent MissionReport as JSON")
@@ -112,6 +113,7 @@ func runForensicsCmd(ctx context.Context, g *app.GlobalOptions, args []string, s
 		fs.StringVar(&opts.KnownHostsPath, "known-hosts", "", "Path to OpenSSH known_hosts file")
 		fs.StringVar(&opts.DockerProxyURL, "docker-proxy", "", "Read-only HTTP docker-socket-proxy URL for container upperdir diffs")
 		fs.StringVar(&opts.StateDir, "state-dir", "", "State directory for Vault signing key and Audit Ledger anchor")
+		fs.StringVar(&opts.AIExportPath, "ai-export", "", "Read-only export file or directory of LLM gateway database tables")
 		fs.BoolVar(&opts.JSON, "json", false, "Emit forensic capture summary as JSON")
 
 		pos, helpReq, err := parseInterspersedFlags(fs, rest)
@@ -186,7 +188,7 @@ func printV4TopicHelp(w io.Writer, topic string) {
                        [--state-dir <dir>] [--forensics-dir <dir>]
                        [--ssh-key <path>] [--host-key-fp <fp>] [--known-hosts <path>]
                        [--docker-proxy <url>] [--llm-api-key <key>] [--enable-ct]
-                       [--encrypt-forensics] [--trace] [--json]
+                       [--enable-version-probe] [--encrypt-forensics] [--trace] [--json]
 
 Flags:
   --mode <posture|hunt|ir>                 Initial mission mode (default posture; auto-escalates on compromise)
@@ -199,6 +201,7 @@ Flags:
   --docker-proxy <url>                     Read-only HTTP docker-socket-proxy URL
   --llm-api-key <key>                      Optional single-key LLM reasoning setup (redacted via two-layer guard)
   --enable-ct                              Enable opt-in Certificate Transparency subdomain discovery
+  --enable-version-probe                   Enable opt-in version requests to recognized self-hosted AI services
   --encrypt-forensics                      Encrypt sealed DFIR evidence bag via Vault AES-256-GCM
   --trace                                  Print chronological multi-agent blackboard trace events
   --json                                   Emit sanitized multi-agent MissionReport as JSON
@@ -207,7 +210,7 @@ Flags:
 		_, _ = fmt.Fprint(w, `Usage:
   kyuu forensics capture <target> [--output-dir <dir>] [--encrypt] [--stix-out <path>]
                                   [--ssh-key <path>] [--host-key-fp <fp>] [--known-hosts <path>]
-                                  [--docker-proxy <url>] [--state-dir <dir>] [--json]
+                                  [--docker-proxy <url>] [--state-dir <dir>] [--ai-export <path>] [--json]
   kyuu forensics verify <bundle-path> [--pubkey <hex|base64|path>] [--state-dir <dir>]
                                       [--check-ledger] [--json]
 
@@ -220,6 +223,7 @@ Capture flags:
   --known-hosts <path>      OpenSSH known_hosts file path
   --docker-proxy <url>      Read-only HTTP docker-socket-proxy URL for container upperdir diffs
   --state-dir <dir>         State directory for Vault signing key and Audit Ledger
+  --ai-export <path>        Read-only export of LLM gateway tables (JSON, JSONL, CSV, YAML, SQLite)
   --json                    Emit capture result as JSON
 
 Verify flags:

@@ -449,8 +449,8 @@ func TestAllSixDFIRRulesAndMITRETags(t *testing.T) {
 	if err := RegisterAll(reg, nil, nil); err != nil {
 		t.Fatalf("RegisterAll: %v", err)
 	}
-	if len(reg.Rules()) != 6 {
-		t.Fatalf("expected 6 registered DFIR rules, got %d", len(reg.Rules()))
+	if len(reg.Rules()) != 14 {
+		t.Fatalf("expected 14 registered DFIR rules, got %d", len(reg.Rules()))
 	}
 }
 
@@ -756,6 +756,7 @@ func TestSealAndVerifyEvidenceBundle_PlainEncryptedTamperAndLedger(t *testing.T)
 		"artifacts/persistence.raw",
 		"artifacts/container_diffs.raw",
 		"artifacts/auth_timeline.raw",
+		"artifacts/ai_services.raw",
 		"snapshot.json",
 		"timeline.json",
 		"stix21.json",

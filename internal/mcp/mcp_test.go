@@ -589,8 +589,14 @@ func TestMCPAllSevenToolsSemanticRedactionAndVaultPersistence(t *testing.T) {
 	if len(ztParsed.ZeroTrust.Laws) != 6 || ztParsed.ZeroTrust.TotalLaws != 6 {
 		t.Fatalf("expected 6 Zero Trust laws, got %+v", ztParsed.ZeroTrust)
 	}
-	if !strings.Contains(ztParsed.ZeroTrust.ScoreSummary, "/100 · 3/6") {
-		t.Fatalf("expected Score/100 · 3/6 summary format, got %q", ztParsed.ZeroTrust.ScoreSummary)
+	// The seed holds ZT-01 and ZT-02 evidence only; with no container inventory ZT-06 must stay unassessed.
+	if !strings.Contains(ztParsed.ZeroTrust.ScoreSummary, "/100 · 2/6") {
+		t.Fatalf("expected Score/100 · 2/6 summary format, got %q", ztParsed.ZeroTrust.ScoreSummary)
+	}
+	for _, law := range ztParsed.ZeroTrust.Laws {
+		if law.LawID == string(core.LawZT06) && law.Status != string(core.ZTNotAssessed) {
+			t.Fatalf("ZT-06 without container data must be not assessed, got %s %q", law.Status, law.Summary)
+		}
 	}
 	for _, law := range ztParsed.ZeroTrust.Laws {
 		if law.Status == string(core.ZTNotAssessed) && law.Summary != "Not assessed" {

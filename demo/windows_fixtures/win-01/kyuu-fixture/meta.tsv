@@ -1,0 +1,22 @@
+# Synthetic Windows host (fixture). Names, addresses and SIDs are fictional.
+host	KESTREL-01
+collected_at	2026-12-09T08:00:00Z
+os_id	windows
+os_name	Microsoft Windows Server 2022 Standard
+os_version	10.0.20348
+os_build	20348.2849
+os_edition	ServerStandard
+os_display_version	21H2
+product_type	3
+domain_joined	False
+domain	WORKGROUP
+machine_sid	S-1-5-21-3623811015-3361044348-30300820
+collector_user	KESTREL-01\kyuu-ro
+collector_sid	S-1-5-21-3623811015-3361044348-30300820-1004
+elevated	True
+ps_version	5.1.20348.2849
+system_root	C:\Windows
+system_drive	C:
+program_files	C:\Program Files
+program_files_x86	C:\Program Files (x86)
+program_data	C:\ProgramData

@@ -87,13 +87,8 @@ func buildRegistryWithClock(cfg *core.Config, vault *security.Vault, httpClient 
 		return nil, func() {}, errors.New("app: nil config")
 	}
 
-	intelDir, cleanupIntel, err := ResolveIntelDir(cfg)
+	intelDB, cleanupIntel, err := loadIntelDB(cfg)
 	if err != nil {
-		return nil, func() {}, err
-	}
-	intelDB, err := nday.LoadIntelDB(intelDir)
-	if err != nil {
-		cleanupIntel()
 		return nil, func() {}, err
 	}
 
@@ -183,6 +178,7 @@ func RunAudit(ctx context.Context, g GlobalOptions, opts AuditOptions) (*core.Au
 }
 
 // RunAuditWithConfig executes the full deterministic KYUU audit pipeline against an in-memory *core.Config.
+// When some sources fail and the others are stored, it returns the report with a *PartialAuditError.
 func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, opts AuditOptions) (*core.AuditReport, error) {
 	if cfg == nil {
 		return nil, errors.New("app: nil config")
@@ -229,16 +225,24 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	scanNow := g.nowUTC()
 
 	// 1. Collect facts across all configured targets, trusted GitHub keys, static secret scanner, and custom plugins,
-	// then the configured v0.2 / v0.3 global sources (cloud, Git org, IdP, K3s, Cloudflare, offline snapshots).
-	allFacts, err := collectAllFacts(ctx, reg, &effCfg)
+	// then the configured v0.2 / v0.3 global sources (cloud, Git org, IdP, K3s, Cloudflare, offline snapshots) and
+	// AD domains. A failing source is recorded and skipped; the round continues with the others.
+	round := newAuditRound()
+	allFacts, targetIDs, err := collectFacts(ctx, reg, &effCfg, round)
 	if err != nil {
 		return nil, err
 	}
-	globalFacts, err := sources.collect(ctx)
+	globalFacts, err := sources.collectRound(ctx, round)
 	if err != nil {
 		return nil, err
 	}
 	allFacts = append(allFacts, globalFacts...)
+	adFacts, err := collectADFactsRound(ctx, &effCfg, vault, g.nowUTC, round)
+	if err != nil {
+		return nil, err
+	}
+	allFacts = append(allFacts, adFacts...)
+	round.finish(allFacts)
 
 	// 2. Persist facts and accumulate user login history observations in SQLite.
 	if _, err := st.UpsertFacts(ctx, allFacts); err != nil {
@@ -263,6 +267,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		}
 		rawFindings = append(rawFindings, evaluated...)
 	}
+	rawFindings = round.dropUncertain(rawFindings)
 
 	// 4. Attach deterministic remediation plans and baseline template prose, then rank deterministically.
 	for i := range rawFindings {
@@ -294,7 +299,8 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	}
 
 	// 6. Reconcile finding lifecycle states in SQLite (new / notified / ticketed / fixed / regressed / accepted / allowlisted).
-	reconciled, err := st.UpsertScanFindings(ctx, ranked, scanNow)
+	// Findings that depend on a failed source keep their status (see auditRound.keepUnseen).
+	reconciled, err := st.UpsertPartialScanFindings(ctx, ranked, scanNow, round.keepFunc())
 	if err != nil {
 		return nil, err
 	}
@@ -371,16 +377,12 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 
 	trapCandidates := traps.RecommendTraps(reconciled, allFacts)
 
-	targetIDs := make([]string, 0, len(effCfg.Targets))
-	for _, t := range effCfg.Targets {
-		targetIDs = append(targetIDs, t.ID)
-	}
-
+	// The report covers the targets collected this round; failed ones are listed in FailedSources.
 	reportID := "audit_" + core.ComputeFingerprint("audit.report", strings.Join(targetIDs, ","), scanNow.Format(time.RFC3339Nano))[:16]
 	report := &core.AuditReport{
 		ID:               reportID,
 		GeneratedAt:      scanNow,
-		TargetsScanned:   len(effCfg.Targets),
+		TargetsScanned:   len(targetIDs),
 		TargetIDs:        targetIDs,
 		ZeroTrust:        ztScore,
 		Findings:         reconciled,
@@ -389,6 +391,8 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		ActiveIntrusions: activeIntrusions,
 		TrapCandidates:   trapCandidates,
 		LLMUsed:          llmUsed,
+		IntelUpdatedAt:   intelUpdatedAt(&effCfg),
+		FailedSources:    round.failures(),
 	}
 
 	// 9. Dispatch notifications across enabled channels unless --no-notify is set.
@@ -469,6 +473,10 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		}
 	}
 
+	// 12. Results are stored; a round that missed a source still reports an error.
+	if len(report.FailedSources) > 0 {
+		return report, &PartialAuditError{Failed: report.FailedSources}
+	}
 	return report, nil
 }
 
@@ -671,17 +679,31 @@ var builtinDispatchedCollectors = map[string]bool{
 }
 
 func collectAllFacts(ctx context.Context, reg *core.Registry, cfg *core.Config) ([]core.Fact, error) {
+	facts, _, err := collectFacts(ctx, reg, cfg, nil)
+	return facts, err
+}
+
+// collectFacts collects trusted GitHub keys, then every target with its secret scanner and custom
+// collectors, and returns the facts with the IDs of the targets collected. With a non-nil round a
+// failing source is recorded and skipped; a target that fails at any collector contributes no facts.
+func collectFacts(ctx context.Context, reg *core.Registry, cfg *core.Config, round *auditRound) ([]core.Fact, []string, error) {
 	var allFacts []core.Fact
+	var targetIDs []string
 
 	if ghCol, ok := reg.Collector(identity.CollectorIDGitHubKeys); ok {
 		ghFacts, err := ghCol.Collect(ctx, core.TargetConfig{ID: "global"})
 		if err != nil {
-			return nil, err
+			src := sourceRef{kind: core.SourceKindTrust, id: "global", collector: ghCol.ID(), key: "global"}
+			if err := round.fail(ctx, src, err); err != nil {
+				return nil, nil, err
+			}
+		} else {
+			allFacts = append(allFacts, ghFacts...)
+			round.ok("global")
 		}
-		allFacts = append(allFacts, ghFacts...)
 	}
 
-	secCol, hasSecCol := reg.Collector(secrets.CollectorIDScanner)
+	secCol, _ := reg.Collector(secrets.CollectorIDScanner)
 	var customCollectors []core.Collector
 	for _, c := range reg.Collectors() {
 		if !builtinDispatchedCollectors[c.ID()] {
@@ -690,29 +712,43 @@ func collectAllFacts(ctx context.Context, reg *core.Registry, cfg *core.Config) 
 	}
 
 	for _, target := range cfg.Targets {
-		tFacts, err := collectors.CollectTarget(ctx, reg, target)
+		tFacts, collectorID, err := collectTarget(ctx, reg, target, secCol, customCollectors)
 		if err != nil {
-			return nil, err
+			src := sourceRef{kind: core.SourceKindTarget, id: target.ID, collector: collectorID, key: target.ID}
+			if err := round.fail(ctx, src, err); err != nil {
+				return nil, nil, err
+			}
+			continue
 		}
 		allFacts = append(allFacts, tFacts...)
-
-		if hasSecCol {
-			sFacts, err := secCol.Collect(ctx, target)
-			if err != nil {
-				return nil, err
-			}
-			allFacts = append(allFacts, sFacts...)
-		}
-
-		for _, custom := range customCollectors {
-			cFacts, err := custom.Collect(ctx, target)
-			if err != nil {
-				return nil, err
-			}
-			allFacts = append(allFacts, cFacts...)
-		}
+		targetIDs = append(targetIDs, target.ID)
+		round.ok(target.ID)
 	}
-	return allFacts, nil
+	return allFacts, targetIDs, nil
+}
+
+// collectTarget runs the built-in, secret scanner, and custom collectors for one target. On error it
+// returns the ID of the failing collector and no facts.
+func collectTarget(ctx context.Context, reg *core.Registry, target core.TargetConfig, secCol core.Collector, custom []core.Collector) ([]core.Fact, string, error) {
+	facts, err := collectors.CollectTarget(ctx, reg, target)
+	if err != nil {
+		return nil, string(target.Type), err
+	}
+	if secCol != nil {
+		sFacts, err := secCol.Collect(ctx, target)
+		if err != nil {
+			return nil, secCol.ID(), err
+		}
+		facts = append(facts, sFacts...)
+	}
+	for _, c := range custom {
+		cFacts, err := c.Collect(ctx, target)
+		if err != nil {
+			return nil, c.ID(), err
+		}
+		facts = append(facts, cFacts...)
+	}
+	return facts, "", nil
 }
 
 func accumulateLoginHistory(ctx context.Context, st *store.Store, facts []core.Fact, scanNow time.Time) (map[string]int, error) {

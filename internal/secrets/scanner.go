@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
 )
 
 const (
@@ -381,7 +382,8 @@ func isPlaceholderOrReference(val string) bool {
 	}
 	if strings.HasPrefix(s, "${") || strings.HasPrefix(s, "$") ||
 		strings.HasPrefix(s, "{{") || strings.HasPrefix(s, "<") ||
-		strings.HasPrefix(s, "[REDACTED") || strings.HasPrefix(s, "/run/secrets/") {
+		strings.HasPrefix(s, "[REDACTED") || strings.HasPrefix(s, "/run/secrets/") ||
+		strings.HasPrefix(s, "os.environ/") {
 		return true
 	}
 	return false
@@ -413,6 +415,15 @@ func classifySensitiveKeyName(keyName, val string) (string, bool) {
 
 	if upper == "AWS_SECRET_ACCESS_KEY" || strings.HasSuffix(upper, "_AWS_SECRET_ACCESS_KEY") {
 		return KindAWSSecretKey, true
+	}
+
+	// LLM provider and gateway keys (OPENAI_API_KEY, LITELLM_MASTER_KEY, ...): matched by
+	// name; classified as AI keys only when the value has a provider key prefix.
+	if credfile.IsKnownLLMKeyName(upper) {
+		if hasAIKeyPrefix(val) {
+			return KindAIAPIKey, true
+		}
+		return KindLongLivedAPIToken, true
 	}
 
 	// Database password variables.
@@ -452,6 +463,19 @@ func classifySensitiveKeyName(keyName, val string) (string, bool) {
 	return "", false
 }
 
+// aiKeyPrefixes are value prefixes of LLM provider and gateway keys.
+var aiKeyPrefixes = []string{"sk-", "AIza", "gsk_", "xai-", "hf_", "r8_", "pplx-", "nvapi-", "fw_", "csk-"}
+
+func hasAIKeyPrefix(val string) bool {
+	v := strings.TrimSpace(val)
+	for _, p := range aiKeyPrefixes {
+		if len(v) > len(p) && strings.HasPrefix(v, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // ScannerCollector implements a read-only core.Collector scanning target files for static credentials
 // while guaranteeing zero plaintext secret material is ever stored in emitted core.Fact items.
 type ScannerCollector struct {
@@ -486,10 +510,12 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 
 	var roots []scanRoot
 	fixtureAges := make(map[string]int)
+	credRoot, credMode := "", ""
 
 	switch target.Type {
 	case core.TargetTypeFixture:
 		if target.FixturePath != "" {
+			credRoot, credMode = target.FixturePath, "fixture"
 			fixtureAges = loadFixtureAgeHints(filepath.Join(target.FixturePath, "host_snapshot.json"))
 			for _, sub := range []string{"data", "apps"} {
 				cand := filepath.Join(target.FixturePath, sub)
@@ -503,6 +529,7 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 		}
 	case core.TargetTypeLocal, "":
 		if target.LocalRoot != "" {
+			credRoot, credMode = target.LocalRoot, "local"
 			roots = append(roots, scanRoot{
 				diskPath:    target.LocalRoot,
 				stripPrefix: filepath.Clean(target.LocalRoot),
@@ -524,7 +551,19 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 	var facts []core.Fact
 	seen := make(map[string]bool)
 
+	// Well-known credential files (AI tools, cloud CLIs, kubeconfig, git, SSH keys, LLM
+	// gateway configs) are described by credfile as metadata-only facts; the generic
+	// scan below skips them.
+	var cred credfile.Result
+	if credRoot != "" {
+		cred = credfile.Discover(ctx, credRoot)
+		facts = append(facts, credfile.BuildFacts(CollectorIDScanner, targetID, credMode, cred.Files, now)...)
+	}
+
 	processFile := func(diskFile string, stripPrefix string, explicitScope core.AssetScope) {
+		if cred.IsHandled(diskFile) {
+			return
+		}
 		info, err := os.Stat(diskFile)
 		if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxScanFileBytes {
 			return

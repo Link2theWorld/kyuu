@@ -46,6 +46,20 @@ func DefaultRules() []core.Rule {
 				return evaluateHardcodedRepoSecrets(eval)
 			},
 		},
+		core.RuleFunc{
+			RuleID:     RuleCredentialFile,
+			ModuleName: ModuleID,
+			Fn: func(_ context.Context, eval core.EvalContext) ([]core.Finding, error) {
+				return evaluateCredentialFiles(eval)
+			},
+		},
+		core.RuleFunc{
+			RuleID:     RuleLLMGatewayKey,
+			ModuleName: ModuleID,
+			Fn: func(_ context.Context, eval core.EvalContext) ([]core.Finding, error) {
+				return evaluateLLMGatewayConfigs(eval)
+			},
+		},
 	}
 }
 

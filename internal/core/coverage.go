@@ -1,0 +1,72 @@
+package core
+
+import "strings"
+
+// CollectorTargetL0 is the collector ID of zero-credential L0 external recon (internal/target).
+const CollectorTargetL0 = "target.l0"
+
+// FactKindContainerInventory records that a container runtime inventory was read, including an empty one.
+// Data: `source` (string), `count` (int).
+const FactKindContainerInventory = "container.inventory"
+
+// VantageExternal marks a fact observed from outside the target without host access (`Data["vantage"]`).
+const VantageExternal = "external"
+
+// IsExternalVantage reports whether a fact was observed from outside the target (L0 recon, external probes),
+// so it cannot prove anything about host internals such as files, accounts, or containers.
+func IsExternalVantage(f Fact) bool {
+	if strings.TrimSpace(f.Collector) == CollectorTargetL0 {
+		return true
+	}
+	if v, ok := f.Data["vantage"].(string); ok && strings.EqualFold(strings.TrimSpace(v), VantageExternal) {
+		return true
+	}
+	return false
+}
+
+// HasInternalFacts reports whether any fact of the given kinds was collected from inside a target.
+func HasInternalFacts(eval EvalContext, kinds ...string) bool {
+	for _, k := range kinds {
+		for _, f := range eval.FactsOfKind(k) {
+			if !IsExternalVantage(f) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// HasAnyFacts reports whether any fact of the given kinds exists, regardless of vantage.
+func HasAnyFacts(eval EvalContext, kinds ...string) bool {
+	for _, k := range kinds {
+		if len(eval.FactsOfKind(k)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// HostInspectionFactKinds are fact kinds that only an inside (L1) host or repository inspection produces.
+var HostInspectionFactKinds = []string{
+	"host.meta",
+	"host.user",
+	"host.authorized_key",
+	"host.sudoer",
+	"host.package",
+	"host.socket",
+	"host.proxy_route",
+	"container.runtime",
+	FactKindContainerInventory,
+	"secret.metadata",
+	"repo.dependency",
+}
+
+// HasHostInspection reports whether the evaluation contains evidence of an inside host or repository inspection.
+func HasHostInspection(eval EvalContext) bool {
+	return HasInternalFacts(eval, HostInspectionFactKinds...)
+}
+
+// HasContainerInventory reports whether container runtime state was read (including an empty inventory).
+func HasContainerInventory(eval EvalContext) bool {
+	return HasInternalFacts(eval, "container.runtime", FactKindContainerInventory)
+}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,6 +44,7 @@ type V4ProviderOptions struct {
 	Clock              func() time.Time
 	ExtraPlugins       func(*core.Registry) error
 	EnableCT           bool
+	EnableVersionProbe bool
 	SSHKeyPath         string
 	SSHKeyPEM          []byte
 	SSHKeyVaultRef     string
@@ -138,6 +140,9 @@ func NewV4Providers(opts V4ProviderOptions) (*V4ProviderSuite, error) {
 	if opts.EnableCT {
 		l0Col.EnableCTDiscovery = true
 	}
+	if opts.EnableVersionProbe {
+		l0Col.VersionProbe = true
+	}
 
 	forensicsDir := strings.TrimSpace(opts.ForensicsDir)
 	if forensicsDir == "" {
@@ -166,6 +171,7 @@ func NewV4Providers(opts V4ProviderOptions) (*V4ProviderSuite, error) {
 		DockerProxyURL: strings.TrimSpace(opts.DockerProxyURL),
 		SigningKey:     opts.SigningKey,
 		Clock:          clock,
+		Config:         opts.BaseConfig,
 		snapshots:      make(map[string]forensics.Snapshot),
 		byTargetID:     make(map[string]string),
 	}
@@ -901,6 +907,7 @@ type V4ForensicsProvider struct {
 	DockerProxyURL string
 	SigningKey     ed25519.PrivateKey
 	Clock          func() time.Time
+	Config         *core.Config // optional; egress.approved_endpoints and egress.oob_services apply to AI service hosts
 
 	mu         sync.RWMutex
 	snapshots  map[string]forensics.Snapshot
@@ -943,14 +950,16 @@ func (p *V4ForensicsProvider) collectRawSnapshot(ctx context.Context, tSpec agen
 		tc.DockerProxyURL = strings.TrimSpace(p.DockerProxyURL)
 	}
 
+	aiPolicy := forensics.AIServicePolicyFromConfig(p.Config)
 	switch tSpec.Kind {
 	case agents.TargetKindSSH:
 		col := forensics.NewForensicCollector(sshForensicStreamAdapter{ssh: p.SSHCollector}, p.HTTPClient)
+		col.AIPolicy = aiPolicy
 		return col.CollectSnapshot(ctx, tc)
 
 	case agents.TargetKindFixture:
 		fixtureDir := firstNonEmpty(tc.FixturePath, tSpec.LocalPath)
-		snap, facts, err := forensics.CollectFromFixture(ctx, firstNonEmpty(tSpec.TargetID, tc.ID), fixtureDir)
+		snap, facts, err := forensics.CollectFromFixtureWithPolicy(ctx, firstNonEmpty(tSpec.TargetID, tc.ID), fixtureDir, aiPolicy)
 		if err != nil {
 			return forensics.Snapshot{}, nil, err
 		}
@@ -964,6 +973,7 @@ func (p *V4ForensicsProvider) collectRawSnapshot(ctx context.Context, tSpec agen
 
 	case agents.TargetKindLocal:
 		col := forensics.NewForensicCollector(nil, p.HTTPClient)
+		col.AIPolicy = aiPolicy
 		return col.CollectSnapshot(ctx, tc)
 
 	default:
@@ -1078,7 +1088,7 @@ func (p *V4ForensicsProvider) CaptureSnapshot(ctx context.Context, tSpec agents.
 	return convertSnapshotToAgentSummary(snapID, snap, facts), nil
 }
 
-// AnalyzeSnapshot runs all 6 deterministic DFIR rules, builds the MITRE ATT&CK UTC timeline, and exports OASIS STIX 2.1 JSON.
+// AnalyzeSnapshot runs all deterministic DFIR rules, builds the MITRE ATT&CK UTC timeline, and exports OASIS STIX 2.1 JSON.
 func (p *V4ForensicsProvider) AnalyzeSnapshot(
 	_ context.Context,
 	snapSummary agents.ForensicSnapshotSummary,
@@ -1095,7 +1105,7 @@ func (p *V4ForensicsProvider) AnalyzeSnapshot(
 		}
 	}
 
-	res := forensics.AnalyzeSnapshotWithTraps(rawSnap, nonForensicFindings, trapEvents)
+	res := forensics.AnalyzeSnapshotWithConfig(rawSnap, nonForensicFindings, trapEvents, p.Config)
 	res.Findings = remediation.AttachRemediations(nil, res.Findings)
 
 	// Return only DFIR findings in ForensicAnalysis.Findings while keeping full correlated timeline + STIX 2.1.
@@ -1170,6 +1180,7 @@ func (p *V4ForensicsProvider) SealEvidenceBundle(_ context.Context, req agents.S
 		Ledger:         p.Ledger,
 		CollectorActor: "kyuu-v4-forensics",
 		ChainOfCustody: custody,
+		Config:         p.Config,
 	})
 	if err != nil {
 		return agents.ForensicBundleSummary{}, err
@@ -1362,10 +1373,10 @@ func targetConfigFromAgentSpec(tSpec agents.TargetSpec, dockerProxyOverride stri
 }
 
 // ---------------------------------------------------------------------------
-// 4. DeceptionProvider (traps.RecommendTraps + stack-aware proposals -> traps.Planner)
+// 4. DeceptionProvider (traps.RecommendTraps -> traps.Planner)
 // ---------------------------------------------------------------------------
 
-// V4DeceptionProvider bridges stack-matched DeceptionAgent decoy proposals with traps.RecommendTraps and traps.Planner.
+// V4DeceptionProvider places decoys with traps.RecommendTraps, as kyuu trap plan does, and plans them with traps.Planner.
 type V4DeceptionProvider struct {
 	Store  *store.Store
 	Ledger *security.Ledger
@@ -1374,49 +1385,23 @@ type V4DeceptionProvider struct {
 	Clock  func() time.Time
 }
 
-// PlanDeception merges deterministic trap recommendations with stack-aware agent proposals and plans a two-tier TrapBundle.
+// PlanDeception places decoys as kyuu trap plan does: only on hosts KYUU read from inside, with their platform's
+// paths and owners. It plans a two-tier TrapBundle for them. The agent's stack-matched drafts are not planned.
 func (p *V4DeceptionProvider) PlanDeception(ctx context.Context, req agents.DeceptionPlanRequest) (agents.DeceptionPlanResult, error) {
 	if err := ctx.Err(); err != nil {
 		return agents.DeceptionPlanResult{}, err
 	}
 
 	candidates := traps.RecommendTraps(req.Findings, req.Facts)
-	seenKey := make(map[string]bool, len(candidates))
-	for _, c := range candidates {
-		seenKey[c.PluginID+"|"+c.Host+"|"+c.Location] = true
-	}
-
-	// Incorporate stack-aware DecoyProposals from DeceptionAgent up to concise placement bounds.
-	for _, prop := range req.Proposals {
-		if len(candidates) >= 4 {
-			break
-		}
-		pluginID := traps.ResolvePluginID(prop.PluginID)
-		host := firstNonEmpty(prop.Host, req.Target.Host, req.Target.TargetID, "target")
-		loc := strings.TrimSpace(prop.Location)
-		if pluginID == "" || loc == "" {
-			continue
-		}
-		k := pluginID + "|" + host + "|" + loc
-		if seenKey[k] {
-			continue
-		}
-		seenKey[k] = true
-		candidates = append(candidates, core.TrapCandidate{
-			ID:              firstNonEmpty(prop.ID, core.ComputeFingerprint(pluginID, host, loc)[:16]),
-			PluginID:        pluginID,
-			Tier:            prop.Tier,
-			TargetID:        firstNonEmpty(prop.TargetID, req.Target.TargetID, host),
-			Host:            host,
-			Location:        loc,
-			Reason:          prop.Reason,
-			RelatedFindings: append([]string(nil), prop.RelatedFindings...),
-			Priority:        len(candidates) + 1,
-		})
-	}
-
 	if len(candidates) == 0 {
-		return agents.DeceptionPlanResult{}, nil
+		reason := "no active findings available for trap placement"
+		for _, f := range req.Findings {
+			if f.Status == "" || f.Status.IsActive() {
+				reason = "no active findings on host targets available for trap placement"
+				break
+			}
+		}
+		return agents.DeceptionPlanResult{PlanError: reason}, nil
 	}
 
 	cbURL := strings.TrimSpace(req.CallbackURL)
@@ -1429,6 +1414,10 @@ func (p *V4DeceptionProvider) PlanDeception(ctx context.Context, req agents.Dece
 	}
 	if cbURL == "" {
 		cbURL = "https://kyuu-canary.workers.dev"
+	}
+	res := agents.DeceptionPlanResult{
+		Candidates: candidates,
+		Proposals:  decoyProposalsFromCandidates(candidates, cbURL),
 	}
 
 	reg := core.NewRegistry()
@@ -1445,47 +1434,51 @@ func (p *V4DeceptionProvider) PlanDeception(ctx context.Context, req agents.Dece
 		now = p.Clock().UTC()
 	}
 
-	specs := make([]core.TrapSpec, 0, len(candidates))
-	for _, c := range candidates {
-		params := map[string]string{}
-		for _, prop := range req.Proposals {
-			if traps.ResolvePluginID(prop.PluginID) == traps.ResolvePluginID(c.PluginID) && prop.Location == c.Location {
-				if prop.EnvVarName != "" {
-					params["var_name"] = prop.EnvVarName
-				}
-				if prop.DecoyRoute != "" {
-					params["route"] = prop.DecoyRoute
-				}
-				break
-			}
-		}
-		specs = append(specs, core.TrapSpec{
-			PluginID:      traps.ResolvePluginID(c.PluginID),
-			Tier:          c.Tier,
-			TargetID:      c.TargetID,
-			Host:          c.Host,
-			Location:      c.Location,
-			CallbackURL:   cbURL,
-			HMACSecretRef: hmacRef,
-			Params:        params,
-		})
-	}
-
 	bundle, err := planner.Plan(ctx, traps.PlanOptions{
 		Actor:         "agents.deception",
-		Specs:         specs,
+		Candidates:    candidates,
 		CallbackURL:   cbURL,
 		HMACSecretRef: hmacRef,
 		Now:           now,
 	})
 	if err != nil {
-		return agents.DeceptionPlanResult{Candidates: candidates}, nil
+		// Defend goes on without a bundle; the mission report carries the reason.
+		res.PlanError = core.SourceErrorText(err.Error())
+		return res, nil
 	}
+	res.Bundle = bundle
+	return res, nil
+}
 
-	return agents.DeceptionPlanResult{
-		Candidates: candidates,
-		Bundle:     bundle,
-	}, nil
+// decoyProposalsFromCandidates lists recommended placements as the mission's decoy proposals.
+func decoyProposalsFromCandidates(candidates []core.TrapCandidate, callbackURL string) []agents.DecoyProposal {
+	cbHost := ""
+	if u, err := url.Parse(callbackURL); err == nil {
+		cbHost = u.Host
+	}
+	out := make([]agents.DecoyProposal, 0, len(candidates))
+	for _, c := range candidates {
+		dp := agents.DecoyProposal{
+			ID:              c.ID,
+			PluginID:        c.PluginID,
+			Tier:            c.Tier,
+			TargetID:        c.TargetID,
+			Host:            c.Host,
+			Location:        c.Location,
+			Reason:          c.Reason,
+			RelatedFindings: append([]string(nil), c.RelatedFindings...),
+			CallbackHost:    cbHost,
+			Priority:        c.Priority,
+		}
+		switch c.PluginID {
+		case traps.PluginIDFakeOpsDoc:
+			dp.RunbookPath = c.Location
+		case traps.PluginIDProxyRoute:
+			dp.DecoyRoute = c.Location
+		}
+		out = append(out, dp)
+	}
+	return out
 }
 
 // ---------------------------------------------------------------------------

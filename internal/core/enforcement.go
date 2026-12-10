@@ -1,0 +1,403 @@
+package core
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Enforcement modes. Auto is the default: the deterministic classifier executes, queues, or refuses each action.
+const (
+	EnforcementModeAuto    = "auto"
+	EnforcementModeDryRun  = "dry_run"
+	EnforcementModeObserve = "observe"
+)
+
+// Enforcement TTL defaults and ceiling.
+const (
+	DefaultEnforcementTTL         = 24 * time.Hour
+	MaxEnforcementTTL             = 168 * time.Hour
+	DefaultEnforcementApprovalTTL = 24 * time.Hour
+)
+
+// AI application types accepted in enforcement.ai_apps.
+const (
+	EnforcementAppOpenWebUI = "open_webui"
+	EnforcementAppLiteLLM   = "litellm"
+)
+
+// EnforcementKindNames lists the action kinds accepted in enforcement.rules.
+var EnforcementKindNames = []string{
+	"restrict_service_port",
+	"block_oob_egress",
+	"block_source",
+	"disable_chat_ui_item",
+	"block_gateway_key",
+}
+
+// EnforcementConfig configures direct blocking. Defaults live in the accessors so configs without this
+// section keep their exact bytes when saved again.
+type EnforcementConfig struct {
+	Mode        string             `json:"mode,omitempty" yaml:"mode,omitempty"`
+	Rules       EnforcementRules   `json:"rules,omitempty" yaml:"rules,omitempty"`
+	AllowCIDRs  []string           `json:"allow_cidrs,omitempty" yaml:"allow_cidrs,omitempty"`
+	DefaultTTL  string             `json:"default_ttl,omitempty" yaml:"default_ttl,omitempty"`
+	MaxTTL      string             `json:"max_ttl,omitempty" yaml:"max_ttl,omitempty"`
+	ApprovalTTL string             `json:"approval_ttl,omitempty" yaml:"approval_ttl,omitempty"`
+	AIApps      []EnforcementAIApp `json:"ai_apps,omitempty" yaml:"ai_apps,omitempty"`
+}
+
+// EnforcementRules are operator overrides of the default judgement. Deny always wins, then ask, then allow.
+// Syntax: kind, kind(arg) or kind(arg@target), with * and ? wildcards.
+type EnforcementRules struct {
+	Allow []string `json:"allow,omitempty" yaml:"allow,omitempty"`
+	Ask   []string `json:"ask,omitempty" yaml:"ask,omitempty"`
+	Deny  []string `json:"deny,omitempty" yaml:"deny,omitempty"`
+}
+
+// EnforcementAIApp is one Open WebUI or LiteLLM instance KYUU may act on through its admin API.
+type EnforcementAIApp struct {
+	ID             string `json:"id" yaml:"id"`
+	Type           string `json:"type" yaml:"type"`
+	TargetID       string `json:"target_id" yaml:"target_id"`
+	BaseURL        string `json:"base_url" yaml:"base_url"`
+	APIKeyVaultRef string `json:"api_key_vault_ref" yaml:"api_key_vault_ref"`
+	CACertPath     string `json:"ca_cert_path,omitempty" yaml:"ca_cert_path,omitempty"`
+}
+
+// Configured reports whether the enforcement section carries any setting.
+func (e EnforcementConfig) Configured() bool {
+	return strings.TrimSpace(e.Mode) != "" || len(e.Rules.Allow)+len(e.Rules.Ask)+len(e.Rules.Deny) > 0 ||
+		len(e.AllowCIDRs) > 0 || strings.TrimSpace(e.DefaultTTL) != "" || strings.TrimSpace(e.MaxTTL) != "" ||
+		strings.TrimSpace(e.ApprovalTTL) != "" || len(e.AIApps) > 0
+}
+
+// EffectiveMode returns the normalized mode, defaulting to auto.
+func (e EnforcementConfig) EffectiveMode() (string, error) {
+	return NormalizeEnforcementMode(e.Mode)
+}
+
+// NormalizeEnforcementMode maps accepted spellings to auto, dry_run, or observe.
+func NormalizeEnforcementMode(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "auto":
+		return EnforcementModeAuto, nil
+	case "dry_run", "dry-run", "dryrun":
+		return EnforcementModeDryRun, nil
+	case "observe", "off":
+		return EnforcementModeObserve, nil
+	default:
+		return "", fmt.Errorf("core: enforcement.mode %q must be auto, dry_run, or observe", raw)
+	}
+}
+
+// EffectiveTTLs returns default_ttl, max_ttl and approval_ttl with defaults applied.
+func (e EnforcementConfig) EffectiveTTLs() (defTTL, maxTTL, approvalTTL time.Duration, err error) {
+	maxTTL = MaxEnforcementTTL
+	if raw := strings.TrimSpace(e.MaxTTL); raw != "" {
+		d, perr := ParseEnforcementDuration(raw)
+		if perr != nil || d <= 0 || d > MaxEnforcementTTL {
+			return 0, 0, 0, fmt.Errorf("core: enforcement.max_ttl %q must be a positive duration of at most 168h", raw)
+		}
+		maxTTL = d
+	}
+	defTTL = DefaultEnforcementTTL
+	if raw := strings.TrimSpace(e.DefaultTTL); raw != "" {
+		d, perr := ParseEnforcementDuration(raw)
+		if perr != nil || d <= 0 {
+			return 0, 0, 0, fmt.Errorf("core: enforcement.default_ttl %q must be a positive duration", raw)
+		}
+		defTTL = d
+	}
+	if defTTL > maxTTL {
+		return 0, 0, 0, fmt.Errorf("core: enforcement.default_ttl %s exceeds max_ttl %s", defTTL, maxTTL)
+	}
+	approvalTTL = DefaultEnforcementApprovalTTL
+	if raw := strings.TrimSpace(e.ApprovalTTL); raw != "" {
+		d, perr := ParseEnforcementDuration(raw)
+		if perr != nil || d <= 0 || d > MaxEnforcementTTL {
+			return 0, 0, 0, fmt.Errorf("core: enforcement.approval_ttl %q must be a positive duration of at most 168h", raw)
+		}
+		approvalTTL = d
+	}
+	return defTTL, maxTTL, approvalTTL, nil
+}
+
+// ParseEnforcementDuration accepts Go durations ("24h", "90m") and whole days ("7d").
+func ParseEnforcementDuration(raw string) (time.Duration, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if strings.HasSuffix(s, "d") {
+		n, err := strconv.Atoi(strings.TrimSuffix(s, "d"))
+		if err != nil || n < 0 || n > 3650 {
+			return 0, fmt.Errorf("core: invalid duration %q", raw)
+		}
+		return time.Duration(n) * 24 * time.Hour, nil
+	}
+	return time.ParseDuration(s)
+}
+
+// ParsedAllowCIDRs returns enforcement.allow_cidrs as canonical prefixes (single addresses become /32 or /128).
+func (e EnforcementConfig) ParsedAllowCIDRs() ([]netip.Prefix, error) {
+	out := make([]netip.Prefix, 0, len(e.AllowCIDRs))
+	for i, raw := range e.AllowCIDRs {
+		p, err := ParseAddrOrPrefix(raw)
+		if err != nil {
+			return nil, fmt.Errorf("core: enforcement.allow_cidrs[%d] %q: %w", i, raw, err)
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// ParseAddrOrPrefix parses an IP address or CIDR into a masked prefix without zone.
+func ParseAddrOrPrefix(raw string) (netip.Prefix, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return netip.Prefix{}, errors.New("empty address")
+	}
+	if strings.Contains(s, "/") {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return netip.Prefix{}, err
+		}
+		addr := p.Addr()
+		if addr.Zone() != "" {
+			return netip.Prefix{}, errors.New("zoned address")
+		}
+		if addr.Is4In6() {
+			if p.Bits() < 96 {
+				return netip.Prefix{}, errors.New("mapped prefix shorter than /96")
+			}
+			p = netip.PrefixFrom(addr.Unmap(), p.Bits()-96)
+		}
+		return p.Masked(), nil
+	}
+	addr, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	if addr.Zone() != "" {
+		return netip.Prefix{}, errors.New("zoned address")
+	}
+	addr = addr.Unmap()
+	return netip.PrefixFrom(addr, addr.BitLen()), nil
+}
+
+var enforcementRulePattern = regexp.MustCompile(`^([a-z_*?]+)(\(([^()\s]*)\))?$`)
+
+// ValidateEnforcementRule checks rule syntax and that the kind names a known action (wildcards allowed).
+func ValidateEnforcementRule(raw string) error {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	m := enforcementRulePattern.FindStringSubmatch(s)
+	if m == nil {
+		return fmt.Errorf("core: enforcement rule %q must look like kind, kind(arg) or kind(arg@target)", raw)
+	}
+	kind := m[1]
+	if !strings.ContainsAny(kind, "*?") {
+		known := false
+		for _, k := range EnforcementKindNames {
+			if k == kind {
+				known = true
+				break
+			}
+		}
+		if !known {
+			return fmt.Errorf("core: enforcement rule %q names unknown action %q", raw, kind)
+		}
+	}
+	if m[2] != "" && (strings.Count(m[3], "@") > 1 || m[3] == "") {
+		return fmt.Errorf("core: enforcement rule %q has an empty or malformed argument", raw)
+	}
+	return nil
+}
+
+var enforcementAppIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+
+// Validate checks enforcement settings.
+func (e EnforcementConfig) Validate() error {
+	if _, err := e.EffectiveMode(); err != nil {
+		return err
+	}
+	if _, _, _, err := e.EffectiveTTLs(); err != nil {
+		return err
+	}
+	if _, err := e.ParsedAllowCIDRs(); err != nil {
+		return err
+	}
+	for group, rules := range map[string][]string{"allow": e.Rules.Allow, "ask": e.Rules.Ask, "deny": e.Rules.Deny} {
+		for i, r := range rules {
+			if err := ValidateEnforcementRule(r); err != nil {
+				return fmt.Errorf("core: enforcement.rules.%s[%d]: %w", group, i, err)
+			}
+		}
+	}
+	seen := make(map[string]bool, len(e.AIApps))
+	for i, a := range e.AIApps {
+		id := strings.TrimSpace(a.ID)
+		if !enforcementAppIDPattern.MatchString(id) {
+			return fmt.Errorf("core: enforcement.ai_apps[%d].id %q must be 1-64 letters, digits, '.', '_' or '-'", i, a.ID)
+		}
+		if seen[id] {
+			return fmt.Errorf("core: duplicate enforcement.ai_apps id %q", id)
+		}
+		seen[id] = true
+		switch strings.TrimSpace(a.Type) {
+		case EnforcementAppOpenWebUI, EnforcementAppLiteLLM:
+		default:
+			return fmt.Errorf("core: enforcement.ai_apps[%d].type %q must be open_webui or litellm", i, a.Type)
+		}
+		if strings.TrimSpace(a.TargetID) == "" {
+			return fmt.Errorf("core: enforcement.ai_apps[%d].target_id is required", i)
+		}
+		base := strings.ToLower(strings.TrimSpace(a.BaseURL))
+		if !strings.HasPrefix(base, "https://") && !strings.HasPrefix(base, "http://") {
+			return fmt.Errorf("core: enforcement.ai_apps[%d].base_url must be an http(s) URL", i)
+		}
+		if looksLikeInlineSecret(a.APIKeyVaultRef) {
+			return fmt.Errorf("core: enforcement.ai_apps[%d].api_key_vault_ref must be a vault key name, not a plaintext secret", i)
+		}
+	}
+	return nil
+}
+
+// EnforcementStatus is the lifecycle state of one enforcement action.
+type EnforcementStatus string
+
+const (
+	EnforcementPending         EnforcementStatus = "pending"
+	EnforcementActive          EnforcementStatus = "active"
+	EnforcementDrafted         EnforcementStatus = "drafted"
+	EnforcementSimulated       EnforcementStatus = "simulated"
+	EnforcementRefused         EnforcementStatus = "refused"
+	EnforcementRejected        EnforcementStatus = "rejected"
+	EnforcementApprovalExpired EnforcementStatus = "approval_expired"
+	EnforcementExpired         EnforcementStatus = "expired"
+	EnforcementRolledBack      EnforcementStatus = "rolled_back"
+	EnforcementFailed          EnforcementStatus = "failed"
+)
+
+// EnforcementRecord is the persisted state of one enforcement action.
+type EnforcementRecord struct {
+	ID        string            `json:"id"`
+	Key       string            `json:"key"`
+	Kind      string            `json:"kind"`
+	TargetID  string            `json:"target_id,omitempty"`
+	Subject   string            `json:"subject"`
+	Summary   string            `json:"summary"`
+	Status    EnforcementStatus `json:"status"`
+	Verdict   string            `json:"verdict"`
+	Reason    string            `json:"reason"`
+	Rule      string            `json:"rule,omitempty"`
+	Severity  RiskLevel         `json:"severity,omitempty"`
+	Source    string            `json:"source"`
+	SourceRef string            `json:"source_ref,omitempty"`
+	// Candidate holds the typed action as JSON so it can be classified again and executed after approval.
+	Candidate string            `json:"candidate"`
+	Channels  []string          `json:"channels,omitempty"`
+	Receipts  map[string]string `json:"receipts,omitempty"`
+	DraftDir  string            `json:"draft_dir,omitempty"`
+	Actor     string            `json:"actor,omitempty"`
+	Error     string            `json:"error,omitempty"`
+	CreatedAt time.Time         `json:"created_at"`
+	UpdatedAt time.Time         `json:"updated_at"`
+	// ExpiresAt is the rule expiry for active actions, the approval deadline for pending ones,
+	// and the quiet period for refused, drafted, rejected and rolled back ones.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	RenewedAt *time.Time `json:"renewed_at,omitempty"`
+}
+
+// EnforcementFilter selects enforcement records.
+type EnforcementFilter struct {
+	Statuses []EnforcementStatus
+	Key      string
+	Limit    int
+}
+
+// EnforcementNotice is pushed through notifiers when an action waits for approval or was executed.
+type EnforcementNotice struct {
+	ActionID  string     `json:"action_id"`
+	Event     string     `json:"event"` // "pending" or "executed"
+	Kind      string     `json:"kind"`
+	TargetID  string     `json:"target_id,omitempty"`
+	Subject   string     `json:"subject"`
+	Summary   string     `json:"summary"`
+	Reason    string     `json:"reason"`
+	Severity  RiskLevel  `json:"severity,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+}
+
+// DefaultEnforceSSHUser is the write identity created by kyuu-target-init.sh --enforce.
+const DefaultEnforceSSHUser = "kyuu-enforce"
+
+var enforceUserPattern = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+
+// EffectiveEnforceSSHUser returns the write identity user, defaulting to kyuu-enforce.
+func (t TargetConfig) EffectiveEnforceSSHUser() string {
+	if u := strings.TrimSpace(t.EnforceSSHUser); u != "" {
+		return u
+	}
+	return DefaultEnforceSSHUser
+}
+
+// EnforceChannelConfigured reports whether the target has the separate write identity configured.
+func (t TargetConfig) EnforceChannelConfigured() bool {
+	return t.Type == TargetTypeSSH && strings.TrimSpace(t.EnforceKeyVaultRef) != ""
+}
+
+func (t TargetConfig) validateEnforceIdentity() error {
+	ref := strings.TrimSpace(t.EnforceKeyVaultRef)
+	if looksLikeInlineSecret(ref) {
+		return fmt.Errorf("core: target %q enforce_key_vault_ref contains inline key material instead of vault reference", t.ID)
+	}
+	if u := strings.TrimSpace(t.EnforceSSHUser); u != "" {
+		if !enforceUserPattern.MatchString(u) {
+			return fmt.Errorf("core: target %q enforce_ssh_user %q is not a valid user name", t.ID, u)
+		}
+		if u == "root" || u == "kyuu-ro" || u == strings.TrimSpace(t.SSHUser) {
+			return fmt.Errorf("core: target %q enforce_ssh_user must differ from root and the read-only user", t.ID)
+		}
+	}
+	if ref == "" {
+		return nil
+	}
+	if t.Type != TargetTypeSSH {
+		return fmt.Errorf("core: target %q enforce_key_vault_ref requires type ssh", t.ID)
+	}
+	if ref == strings.TrimSpace(t.PrivateKeyVaultRef) {
+		return fmt.Errorf("core: target %q enforce_key_vault_ref must differ from the read-only private_key_vault_ref", t.ID)
+	}
+	return nil
+}
+
+// EnforcementEnabled reports whether direct blocking is on: the enforcement section is set or a target
+// has the kyuu-enforce write channel configured.
+func (c *Config) EnforcementEnabled() bool {
+	if c == nil {
+		return false
+	}
+	if c.Enforcement.Configured() {
+		return true
+	}
+	for _, t := range c.Targets {
+		if t.EnforceChannelConfigured() {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Config) validateEnforcement(targets map[string]bool) error {
+	if err := c.Enforcement.Validate(); err != nil {
+		return err
+	}
+	for i, a := range c.Enforcement.AIApps {
+		if !targets[strings.TrimSpace(a.TargetID)] {
+			return fmt.Errorf("core: enforcement.ai_apps[%d].target_id %q is not a configured target", i, a.TargetID)
+		}
+	}
+	return nil
+}

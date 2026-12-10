@@ -1084,8 +1084,17 @@ func collectCandidateFiles(ctx context.Context, absRoot string, includeSet map[s
 		}
 		name := d.Name()
 		if d.IsDir() {
+			// The scan root is always scanned, whatever its name.
+			if path == absRoot {
+				return nil
+			}
 			switch name {
 			case ".git", ".kyuu", "node_modules", "vendor", ".venv", "dist", "build":
+				return filepath.SkipDir
+			}
+			// A directory with its own .git (file or directory) is a nested repository or
+			// linked worktree; skip it as git does.
+			if hasGitEntry(path) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -1114,6 +1123,12 @@ func collectCandidateFiles(ctx context.Context, absRoot string, includeSet map[s
 	}
 	sort.Strings(relFiles)
 	return relFiles, nil
+}
+
+// hasGitEntry reports whether dir directly contains a .git entry (file or directory).
+func hasGitEntry(dir string) bool {
+	_, err := os.Lstat(filepath.Join(dir, ".git"))
+	return err == nil
 }
 
 func normalizeRelPathSet(paths []string, absRoot string) map[string]bool {

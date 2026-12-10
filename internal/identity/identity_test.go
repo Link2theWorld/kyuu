@@ -76,8 +76,9 @@ func TestGitHubKeysCollectorHTTPAndOfflineFallback(t *testing.T) {
 		t.Errorf("fingerprint = %v, want %q", gotFP, aliceFP)
 	}
 
-	// 2. Offline / network failure graceful fallback to TrustedSSHPublicKeys + explicit fixture fingerprints.
+	// 2. Offline skips the fetch and keeps TrustedSSHPublicKeys + explicit fixture fingerprints.
 	failingRT := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("offline collector fetched GitHub keys")
 		return nil, errors.New("network unreachable")
 	})
 	offlineCollector := identity.NewGitHubKeysCollector(core.TrustConfig{
@@ -85,10 +86,11 @@ func TestGitHubKeysCollectorHTTPAndOfflineFallback(t *testing.T) {
 		TrustedSSHPublicKeys:      []string{bobFallbackLine},
 		TrustedSSHKeyFingerprints: []string{"SHA256:ExplicitFixtureFingerprint001"},
 	}, failingRT)
+	offlineCollector.Offline = true
 
 	fallbackFacts, err := offlineCollector.Collect(context.Background(), core.TargetConfig{ID: "global"})
 	if err != nil {
-		t.Fatalf("offline fallback should not error, got: %v", err)
+		t.Fatalf("offline collect: %v", err)
 	}
 	foundExplicit := false
 	foundComputed := false
@@ -343,7 +345,9 @@ func TestStaleAndUnprivilegedOrphanKeyRules(t *testing.T) {
 		}),
 	}
 
+	_, operatorFP := generateTestEd25519PubKey(t, "operator@laptop")
 	cfg := core.DefaultConfig()
+	cfg.Trust.TrustedSSHKeyFingerprints = []string{operatorFP}
 	eval := core.NewEvalContext(facts, &cfg, refNow)
 
 	var gotIDs []string
@@ -363,5 +367,61 @@ func TestStaleAndUnprivilegedOrphanKeyRules(t *testing.T) {
 	}
 	if !strings.Contains(joined, "identity.stale_account:contractor_bob") {
 		t.Errorf("expected stale_account for 75-day inactive contractor_bob, got %s", joined)
+	}
+}
+
+func TestNoTrustBaselineDoesNotJudgeKeys(t *testing.T) {
+	refNow := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	opLine, opFP := generateTestEd25519PubKey(t, "operator@laptop")
+	facts := []core.Fact{
+		core.NewFact("test", "vps-01", "host.user", "deploy", map[string]any{
+			"username": "deploy", "uid": 1000, "home": "/home/deploy", "shell": "/bin/bash",
+			"groups": []string{"deploy", "sudo", "docker"}, "interactive_shell": true,
+		}),
+		core.NewFact("test", "vps-01", "host.authorized_key", "op-key", map[string]any{
+			"username": "deploy", "public_key": opLine,
+		}),
+	}
+	cfg := core.DefaultConfig()
+	eval := core.NewEvalContext(facts, &cfg, refNow)
+
+	var got []core.Finding
+	for _, r := range identity.DefaultRules() {
+		fs, err := r.Evaluate(context.Background(), eval)
+		if err != nil {
+			t.Fatalf("Evaluate(%s): %v", r.ID(), err)
+		}
+		got = append(got, fs...)
+	}
+	var baseline *core.Finding
+	for i := range got {
+		switch got[i].RuleID {
+		case identity.RuleOrphanSSHKey, identity.RuleOrphanSSHKeyPrivileged:
+			t.Fatalf("judged a key as orphaned without a trust baseline: %+v", got[i])
+		case identity.RuleNoTrustBaseline:
+			baseline = &got[i]
+		}
+	}
+	if baseline == nil {
+		t.Fatalf("missing %s finding, got %d findings", identity.RuleNoTrustBaseline, len(got))
+	}
+	if baseline.Severity != core.RiskLow || len(baseline.Remediation.Commands) != 0 || !strings.Contains(baseline.Title, "1 keys unverified") {
+		t.Fatalf("unexpected baseline marker: %+v", *baseline)
+	}
+	fps, _ := baseline.Evidence["unverified_fingerprints"].([]string)
+	if len(fps) != 1 || fps[0] != opFP {
+		t.Fatalf("unverified fingerprints = %v, want [%s]", baseline.Evidence["unverified_fingerprints"], opFP)
+	}
+
+	// Once the operator key is trusted, the marker disappears and nothing is orphaned.
+	cfg.Trust.TrustedSSHKeyFingerprints = []string{opFP}
+	eval = core.NewEvalContext(facts, &cfg, refNow)
+	for _, r := range identity.DefaultRules() {
+		fs, _ := r.Evaluate(context.Background(), eval)
+		for _, f := range fs {
+			if f.RuleID == identity.RuleNoTrustBaseline || f.RuleID == identity.RuleOrphanSSHKey || f.RuleID == identity.RuleOrphanSSHKeyPrivileged {
+				t.Fatalf("unexpected %s with a trust baseline", f.RuleID)
+			}
+		}
 	}
 }

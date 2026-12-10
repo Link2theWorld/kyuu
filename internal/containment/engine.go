@@ -873,8 +873,9 @@ func (e *Engine) extractIntrusionCandidates(alert core.IntrusionAlert) []ActionS
 	ttl := e.policy.ResolvedBlockTTL()
 
 	// IMPORTANT: Never read attacker-spoofable HTTP headers (alert.Event.Headers) for block targets;
-	// strictly inspect alert.Event.SourceIP and operator-controlled alert.Trap.Metadata.
-	if rawIP := strings.TrimSpace(alert.Event.SourceIP); rawIP != "" {
+	// strictly inspect alert.Event.SourceIP and operator-controlled alert.Trap.Metadata. A source address
+	// reported by a third party (an unauthenticated webhook, a DNS resolver) is not blocked.
+	if rawIP := strings.TrimSpace(alert.Event.SourceIP); rawIP != "" && alert.Event.SourceVerified {
 		out = append(out, BlockIPSpec{
 			IP:                normalizeSocketHostOrRaw(rawIP),
 			TTL:               ttl,

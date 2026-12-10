@@ -468,7 +468,7 @@
       "tier": "external",
       "kind": "proxy_decoy_route",
       "host": "host-03",
-      "suggested_routes": ["/.env", "/admin-backup"],
+      "suggested_routes": ["/.env", "/backup/"],
       "proxy": "caddy/traefik",
       "alert_behavior": "recon_digest_only"
     }

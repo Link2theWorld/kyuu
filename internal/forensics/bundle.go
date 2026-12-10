@@ -105,6 +105,8 @@ type BundleOptions struct {
 	Ledger         *security.Ledger
 	CollectorActor string
 	ChainOfCustody map[string]string
+	// Config is passed to the analysis that runs when Analysis is nil.
+	Config *core.Config
 }
 
 // SealedBundle summarizes a newly written, signed, and optionally encrypted & ledger-anchored evidence bag.
@@ -332,7 +334,7 @@ func SealEvidenceBundle(opts BundleOptions) (*SealedBundle, error) {
 		if strings.TrimSpace(opts.TargetID) != "" && strings.TrimSpace(snap.TargetID) == "" {
 			snap.TargetID = strings.TrimSpace(opts.TargetID)
 		}
-		analysis = AnalyzeSnapshotWithTraps(snap, opts.ExtraFindings, opts.TrapEvents)
+		analysis = AnalyzeSnapshotWithConfig(snap, opts.ExtraFindings, opts.TrapEvents, opts.Config)
 	}
 
 	targetID := strings.TrimSpace(opts.TargetID)

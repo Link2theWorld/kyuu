@@ -860,6 +860,10 @@ type TrapCandidate struct {
 	AIReason        string   `json:"ai_reason,omitempty" yaml:"ai_reason,omitempty"`
 	RelatedFindings []string `json:"related_findings,omitempty" yaml:"related_findings,omitempty"`
 	Priority        int      `json:"priority" yaml:"priority"`
+	// Platform is PlatformWindows for a Windows host and empty for a POSIX host.
+	Platform string `json:"platform,omitempty" yaml:"platform,omitempty"`
+	// OwnerSID is the Windows account granted access to the decoy besides SYSTEM and Administrators.
+	OwnerSID string `json:"owner_sid,omitempty" yaml:"owner_sid,omitempty"`
 }
 
 // TrapSpec provides parameters to issue a decoy artifact.
@@ -872,6 +876,10 @@ type TrapSpec struct {
 	CallbackURL   string            `json:"callback_url" yaml:"callback_url"`
 	HMACSecretRef string            `json:"hmac_secret_ref,omitempty" yaml:"hmac_secret_ref,omitempty"`
 	Params        map[string]string `json:"params,omitempty" yaml:"params,omitempty"`
+	// Platform is PlatformWindows for a Windows host and empty for a POSIX host.
+	Platform string `json:"platform,omitempty" yaml:"platform,omitempty"`
+	// OwnerSID is the Windows account granted access to the decoy besides SYSTEM and Administrators.
+	OwnerSID string `json:"owner_sid,omitempty" yaml:"owner_sid,omitempty"`
 }
 
 // IssuedTrap records metadata for a generated decoy (persisted in SQLite).
@@ -896,9 +904,14 @@ type TrapBundleFile struct {
 	Path    string `json:"path" yaml:"path"`
 	Mode    string `json:"mode" yaml:"mode"`
 	Content string `json:"content" yaml:"content"`
+	// OwnerSID is the Windows account granted access to the file besides SYSTEM and Administrators.
+	OwnerSID string `json:"owner_sid,omitempty" yaml:"owner_sid,omitempty"`
 }
 
 // TrapBundle packages decoy files, human-executed deploy/rollback scripts, and diff preview.
+// When its traps span more than one host, Hosts holds each host's files, scripts, and preview;
+// DeployScript, RollbackScript, and DiffPreview are then empty, and Files lists the files of every host.
+// Platform is PlatformWindows when the scripts are PowerShell (deploy.ps1, rollback.ps1) and empty for sh.
 type TrapBundle struct {
 	ID             string           `json:"id" yaml:"id"`
 	Traps          []IssuedTrap     `json:"traps" yaml:"traps"`
@@ -907,6 +920,21 @@ type TrapBundle struct {
 	RollbackScript string           `json:"rollback_script" yaml:"rollback_script"`
 	DiffPreview    string           `json:"diff_preview" yaml:"diff_preview"`
 	CreatedAt      time.Time        `json:"created_at" yaml:"created_at"`
+	Hosts          []TrapBundleHost `json:"hosts,omitempty" yaml:"hosts,omitempty"`
+	Platform       string           `json:"platform,omitempty" yaml:"platform,omitempty"`
+}
+
+// TrapBundleHost is one host's part of a TrapBundle whose traps span more than one host.
+type TrapBundleHost struct {
+	// ID is the traps' TargetID, or their Host when TargetID is empty. It also names the host's bundle subdirectory.
+	ID             string           `json:"id" yaml:"id"`
+	TrapIDs        []string         `json:"trap_ids" yaml:"trap_ids"`
+	Files          []TrapBundleFile `json:"files" yaml:"files"`
+	DeployScript   string           `json:"deploy_script" yaml:"deploy_script"`
+	RollbackScript string           `json:"rollback_script" yaml:"rollback_script"`
+	DiffPreview    string           `json:"diff_preview" yaml:"diff_preview"`
+	// Platform is PlatformWindows when the host's scripts are PowerShell and empty for sh.
+	Platform string `json:"platform,omitempty" yaml:"platform,omitempty"`
 }
 
 // TrapEventKind classifies a canary trigger for false-positive suppression and routing.
@@ -919,6 +947,10 @@ const (
 	TrapEventSelfTest   TrapEventKind = "self_test"
 )
 
+// TrapEventExternalValueUsed records a later use of a value served on an external decoy route.
+// It is actor intel for the RECON digest and never an intrusion: the value was public.
+const TrapEventExternalValueUsed TrapEventKind = "external_value_used"
+
 // TrapTriggerEvent captures a canary callback event with attacker fields sanitized as untrusted data.
 type TrapTriggerEvent struct {
 	ID             string            `json:"id" yaml:"id"`
@@ -928,6 +960,7 @@ type TrapTriggerEvent struct {
 	Kind           TrapEventKind     `json:"kind" yaml:"kind"`
 	Host           string            `json:"host,omitempty" yaml:"host,omitempty"`
 	SourceIP       string            `json:"source_ip" yaml:"source_ip"`
+	SourceVerified bool              `json:"source_verified,omitempty" yaml:"source_verified,omitempty"` // SourceIP is the TCP peer, or signed by the Worker or route proxy, or the caller address from an authenticated webhook
 	ASN            string            `json:"asn,omitempty" yaml:"asn,omitempty"`
 	Country        string            `json:"country,omitempty" yaml:"country,omitempty"`
 	UserAgent      string            `json:"user_agent,omitempty" yaml:"user_agent,omitempty"`
@@ -971,6 +1004,21 @@ type ReconDigest struct {
 	TotalHits   int            `json:"total_hits" yaml:"total_hits"`
 	TopPaths    map[string]int `json:"top_paths,omitempty" yaml:"top_paths,omitempty"`
 	ByASN       []ReconASNStat `json:"by_asn,omitempty" yaml:"by_asn,omitempty"`
+	ValueUses   []ValueUseStat `json:"value_uses,omitempty" yaml:"value_uses,omitempty"`
+}
+
+// ValueUseStat records a later use of a value served on an external decoy route: which network read it,
+// which network used it, and when. Networks are /24 for IPv4 and /48 for IPv6.
+type ValueUseStat struct {
+	Host        string    `json:"host,omitempty" yaml:"host,omitempty"`
+	Route       string    `json:"route" yaml:"route"`
+	ValueKind   string    `json:"value_kind" yaml:"value_kind"`
+	ReadNetwork string    `json:"read_network" yaml:"read_network"`
+	UseNetwork  string    `json:"use_network" yaml:"use_network"`
+	SameNetwork bool      `json:"same_network" yaml:"same_network"`
+	UseNetworks int       `json:"use_networks" yaml:"use_networks"`
+	ReadAt      time.Time `json:"read_at,omitempty" yaml:"read_at,omitempty"`
+	UsedAt      time.Time `json:"used_at" yaml:"used_at"`
 }
 
 // AuditReport bundles the deterministic findings, Top-5 push selection, Zero Trust score, and trap candidates.
@@ -986,6 +1034,10 @@ type AuditReport struct {
 	ActiveIntrusions []IntrusionAlert `json:"active_intrusions,omitempty" yaml:"active_intrusions,omitempty"`
 	TrapCandidates   []TrapCandidate  `json:"trap_candidates,omitempty" yaml:"trap_candidates,omitempty"`
 	LLMUsed          bool             `json:"llm_used" yaml:"llm_used"`
+	// IntelUpdatedAt is when vulnerability intelligence was last refreshed (seed build or sync).
+	IntelUpdatedAt time.Time `json:"intel_updated_at,omitempty" yaml:"intel_updated_at,omitempty"`
+	// FailedSources lists the sources that could not be collected; the report covers the rest.
+	FailedSources []SourceFailure `json:"failed_sources,omitempty" yaml:"failed_sources,omitempty"`
 }
 
 // DefangURL neutralizes HTTP(S) URLs so chat link previewers never accidentally trigger decoys.

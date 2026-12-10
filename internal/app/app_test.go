@@ -631,9 +631,18 @@ func TestShow_TrapPlan_TrapTest_LiveServe_Ask_AndLedgerTamperCheck(t *testing.T)
 	if len(planRes.Bundle.Traps) != 3 {
 		t.Fatalf("expected 3 planned traps, got %d", len(planRes.Bundle.Traps))
 	}
-	for _, requiredFile := range []string{"deploy.sh", "rollback.sh", "diff.patch", "manifest.json"} {
-		if _, err := os.Stat(filepath.Join(bundleOutDir, requiredFile)); err != nil {
-			t.Errorf("missing bundle artifact %s: %v", requiredFile, err)
+	// The demo decoys span host-01 and host-03: one subdirectory per host, manifest.json at the top.
+	if len(planRes.Bundle.Hosts) != 2 {
+		t.Fatalf("expected decoys on 2 hosts, got %+v", planRes.Bundle.Hosts)
+	}
+	if _, err := os.Stat(filepath.Join(bundleOutDir, "manifest.json")); err != nil {
+		t.Errorf("missing bundle artifact manifest.json: %v", err)
+	}
+	for _, h := range planRes.Bundle.Hosts {
+		for _, requiredFile := range []string{"deploy.sh", "rollback.sh", "diff.patch", "files"} {
+			if _, err := os.Stat(filepath.Join(bundleOutDir, h.ID, requiredFile)); err != nil {
+				t.Errorf("missing bundle artifact %s/%s: %v", h.ID, requiredFile, err)
+			}
 		}
 	}
 

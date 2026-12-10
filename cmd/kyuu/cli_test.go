@@ -30,7 +30,7 @@ func TestCLI_HelpTopics_Version_AndInterspersedGlobalFlags(t *testing.T) {
 	for _, argv := range [][]string{{"version"}, {"--version"}, {"-v"}} {
 		var out, errBuf bytes.Buffer
 		code := Execute(context.Background(), argv, strings.NewReader(""), &out, &errBuf)
-		if code != 0 || strings.TrimSpace(out.String()) != "kyuu 0.3.0" {
+		if code != 0 || strings.TrimSpace(out.String()) != "kyuu 0.5.1" {
 			t.Fatalf("Execute(%v) code=%d out=%q err=%q", argv, code, out.String(), errBuf.String())
 		}
 		assertCleanCopy(t, "version", out.String())
@@ -38,17 +38,17 @@ func TestCLI_HelpTopics_Version_AndInterspersedGlobalFlags(t *testing.T) {
 
 	// 2. Help topics and 1:1 flag alignment with README.md.
 	helpExpectations := map[string][]string{
-		"":        {"--config", "--no-llm", "--no-color", "--passphrase", "demo", "init", "audit", "show", "trap plan", "trap test", "egress", "approve", "chatops", "ci", "serve", "mcp", "tarpit", "ask", "version", "help"},
+		"":        {"--config", "--no-llm", "--no-color", "--passphrase", "demo", "init", "audit", "show", "trap plan", "trap test", "trap listen", "egress", "approve", "chatops", "ci", "serve", "mcp", "tarpit", "ask", "version", "help"},
 		"demo":    {"--work-dir", "--simulate-intrusion", "--team", "--docker"},
 		"init":    {"--non-interactive", "--host", "--fixture-dir", "--github-user", "--trusted-key", "--ntfy-url", "--discord-webhook", "--slack-webhook", "--telegram-token", "--telegram-chat", "--llm-provider", "--llm-url", "--llm-model", "--llm-api-key", "--external-view", "--probe-endpoint", "--write-target-script"},
 		"audit":   {"--only-new", "--notify", "--no-notify", "--export-jsonl", "--export-sarif", "--create-github-issue", "--github-repo", "--sync-linear", "--create-gitlab-issue", "--gitlab-project", "--create-jira-issue", "--jira-project", "--mitigation-draft"},
 		"show":    {"--ai", "--json", "--accept", "--allowlist", "--expires"},
-		"trap":    {"trap plan", "trap test", "--output-dir", "--callback-mode", "--callback-url", "--trap-id"},
+		"trap":    {"trap plan", "trap test", "trap listen", "--output-dir", "--callback-mode", "--callback-url", "--trap-id", "--postgres", "--smtp", "--max-conns", "--daily-bytes"},
 		"egress":  {"--output-dir", "--window", "--enable-rdap"},
 		"approve": {"--ip", "--approver", "--action", "--ttl", "--submit-crowdsec"},
 		"chatops": {"--listen", "--slack-socket", "--discord-gateway"},
 		"ci":      {"--repo", "--exclude", "--fail-on", "--export-sarif", "--sbom"},
-		"serve":   {"--listen", "--interval", "--once", "--flush-recon", "--dashboard", "--dashboard-addr", "--chatops"},
+		"serve":   {"--listen", "--interval", "--once", "--flush-recon", "--dashboard", "--dashboard-addr", "--chatops", "--postgres", "--smtp"},
 		"mcp":     {"--listen"},
 		"tarpit":  {"--listen", "--db", "--daily-token-budget", "--per-ip-rpm"},
 		"ask":     {"--limit", "--json"},

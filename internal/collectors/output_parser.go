@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
 )
 
 // ErrMalformedCollectorOutput indicates missing KYUU sentinel markers in SSH/script output.
@@ -30,6 +31,9 @@ func (p CollectorOutputParser) Parse(target core.TargetConfig, raw string) ([]co
 	}
 	if !strings.Contains(raw, "===KYUU_META===") {
 		return nil, ErrMalformedCollectorOutput
+	}
+	if isWindowsCollectorOutput(raw) {
+		return parseWindowsCollectorOutput(cid, target, raw)
 	}
 
 	sections := splitCollectorSections(raw)
@@ -135,6 +139,8 @@ func (p CollectorOutputParser) Parse(target core.TargetConfig, raw string) ([]co
 			cid, targetID, sec.Location, sec.Line, sec.KeyName, sec.SecretKind, sec.Scope, sec.SHA256, 0, collectedAt,
 		))
 	}
+	// Credential file metadata computed on the host (key names and fingerprints only).
+	facts = append(facts, credfile.ParseSection(cid, targetID, sections[credfile.SectionName], collectedAt)...)
 
 	return facts, nil
 }

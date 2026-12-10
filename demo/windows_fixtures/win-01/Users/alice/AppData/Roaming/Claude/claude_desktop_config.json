@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "tracker": {
+      "command": "tracker-mcp.exe",
+      "args": ["--stdio"],
+      "env": {
+        "TRACKER_API_TOKEN": "fixture-placeholder-token-0001",
+        "TRACKER_URL": "https://tracker.example.com"
+      }
+    }
+  }
+}

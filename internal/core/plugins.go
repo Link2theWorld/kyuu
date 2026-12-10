@@ -122,6 +122,7 @@ const (
 	NotifyAuditSummary   NotificationKind = "audit_summary"
 	NotifyIntrusionAlert NotificationKind = "intrusion_alert"
 	NotifyReconDigest    NotificationKind = "recon_digest"
+	NotifyEnforcement    NotificationKind = "enforcement"
 )
 
 // NotificationEvent wraps an audit summary, immediate intrusion alert, or daily recon digest.
@@ -131,6 +132,8 @@ type NotificationEvent struct {
 	Report        *AuditReport     `json:"report,omitempty"`
 	Intrusion     *IntrusionAlert  `json:"intrusion,omitempty"`
 	Recon         *ReconDigest     `json:"recon,omitempty"`
+
+	Enforcement *EnforcementNotice `json:"enforcement,omitempty"`
 }
 
 // Notifier delivers findings or alerts to external notification/ticketing systems.

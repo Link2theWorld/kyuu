@@ -1,0 +1,10 @@
+# Synthetic Windows host (fixture). Names, addresses and SIDs are fictional.
+svc	AcmeSyncAgent	Acme Sync Agent	Auto	Running	False	LocalSystem	S-1-5-18	2900	C:\Program Files\Acme Sync\agent\acme-sync.exe --daemon --api-key placeholder-not-a-key	C:\Program Files\Acme Sync\agent\acme-sync.exe	False	True		C:\;C:\Program Files
+svc	BackupAgentLegacy	Legacy Backup Agent	Disabled	Stopped	False	.\svc-backup	S-1-5-21-3623811015-3361044348-30300820-1003	0	C:\Tools\backup\agent.exe	C:\Tools\backup\agent.exe	False	False
+svc	LanmanServer	Server	Auto	Running	False	LocalSystem	S-1-5-18	1100	C:\Windows\system32\svchost.exe -k netsvcs -p	C:\Windows\system32\svchost.exe	False	True
+svc	mpssvc	Windows Defender Firewall	Auto	Running	False	NT Authority\LocalService	S-1-5-19	1500	C:\Windows\system32\svchost.exe -k LocalServiceNoNetworkFirewall -p	C:\Windows\system32\svchost.exe	False	True
+svc	sshd	OpenSSH SSH Server	Auto	Running	False	LocalSystem	S-1-5-18	2440	C:\Windows\System32\OpenSSH\sshd.exe	C:\Windows\System32\OpenSSH\sshd.exe	False	True
+svc	TermService	Remote Desktop Services	Manual	Running	False	NT Authority\NetworkService	S-1-5-20	1288	C:\Windows\System32\svchost.exe -k NetworkService	C:\Windows\System32\svchost.exe	False	True
+svc	VendorUpdater	Vendor Updater	Auto	Stopped	True	LocalSystem	S-1-5-18	0	"C:\Users\Public\VendorUpdater\updater.exe" /service	C:\Users\Public\VendorUpdater\updater.exe	True	True
+svc	WinDefend	Microsoft Defender Antivirus Service	Auto	Running	False	LocalSystem	S-1-5-18	3100	"C:\ProgramData\Microsoft\Windows Defender\platform\4.18.24090.11-0\MsMpEng.exe"	C:\ProgramData\Microsoft\Windows Defender\platform\4.18.24090.11-0\MsMpEng.exe	True	True
+svc	WinRM	Windows Remote Management (WS-Management)	Auto	Running	True	NT AUTHORITY\NetworkService	S-1-5-20	1680	C:\Windows\System32\svchost.exe -k NetworkService -p	C:\Windows\System32\svchost.exe	False	True

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -69,6 +70,15 @@ type ServeOptions struct {
 	OnAutoResponse     func(IntrusionResponseSummary)
 	ReadyCh            chan<- string
 	DashboardReadyCh   chan<- string
+	// EnforcementChannel overrides the kyuu-enforce SSH channel (tests).
+	EnforcementChannel containment.HostChannel
+	// PostgresAddr and SMTPAddr answer Postgres and SMTP decoy logins in this process, so their INTRUSIONs
+	// reach direct blocking and auto-containment. "off" disables one; the defaults are
+	// traps.protocol_listener.postgres_addr and smtp_addr, and neither listener runs when both are empty.
+	PostgresAddr string
+	SMTPAddr     string
+	// DecoyListen overrides net.Listen for the Postgres and SMTP decoy listeners (tests).
+	DecoyListen func(network, address string) (net.Listener, error)
 }
 
 // DemoOptions configures `kyuu demo`.
@@ -91,7 +101,7 @@ type DemoResult struct {
 }
 
 // RunTrapPlan recommends decoy placements from stored findings/facts, writes the deployment bundle
-// (deploy.sh, rollback.sh, diff.patch, manifest.json, and decoy files), renders the Myntra DiffPreview,
+// (deploy and rollback scripts, diff.patch, manifest.json, and decoy files), renders the Myntra DiffPreview,
 // prints zero-stored-token Cloudflare Worker deploy commands, saves traps in SQLite, and logs to Ledger.
 func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*TrapPlanResult, error) {
 	cfg, err := LoadEffectiveConfig(g)
@@ -114,10 +124,15 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 		return nil, err
 	}
 
-	if len(findings) == 0 && len(facts) == 0 && len(cfg.Targets) > 0 {
+	if len(findings) == 0 && len(facts) == 0 && hasAuditSources(cfg) {
 		_ = st.Close()
+		// A round that missed some sources stored the rest: list the failed ones and plan from the rest.
+		var partial *PartialAuditError
 		if _, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{NoNotify: true, Quiet: true}); err != nil {
-			return nil, err
+			if !errors.As(err, &partial) {
+				return nil, err
+			}
+			_, _ = fmt.Fprintln(g.stdout(), NewRenderer(g, false).RenderSourceFailures(partial.Failed))
 		}
 		st, err = store.Open(cfg.Storage.DBPath)
 		if err != nil {
@@ -136,7 +151,15 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 
 	candidates := traps.RecommendTraps(findings, facts)
 	if len(candidates) == 0 {
+		if len(findings) > 0 {
+			return nil, errors.New("app: no active findings on host targets available for trap placement")
+		}
 		return nil, errors.New("app: no active findings available for trap placement; run kyuu audit first")
+	}
+	if dir := strings.TrimSpace(opts.OutputDir); dir != "" {
+		if err := traps.CheckBundleDir(dir, trapPlanHostDirs(candidates)); err != nil {
+			return nil, err
+		}
 	}
 
 	mode := traps.CallbackMode(strings.ToLower(strings.TrimSpace(opts.CallbackMode)))
@@ -144,7 +167,7 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 		mode = traps.CallbackModeCloudflareWorker
 	}
 	if !mode.Valid() {
-		return nil, fmt.Errorf("app: unsupported --callback-mode %q (want cloudflare_worker, thinkst_canarytokens, or direct_serve)", opts.CallbackMode)
+		return nil, fmt.Errorf("app: unsupported --callback-mode %q (want cloudflare_worker, thinkst_canarytokens, direct_serve, or protocol_listener)", opts.CallbackMode)
 	}
 
 	cbURL := strings.TrimSpace(opts.CallbackURL)
@@ -153,7 +176,7 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 	}
 	if cbURL == "" {
 		switch mode {
-		case traps.CallbackModeDirectServe:
+		case traps.CallbackModeDirectServe, traps.CallbackModeProtocolListener:
 			addr := strings.TrimSpace(cfg.Serve.ListenAddr)
 			if addr == "" {
 				addr = "127.0.0.1:8787"
@@ -179,6 +202,10 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 	if err != nil {
 		return nil, err
 	}
+	decoyParams, err := trapDecoyParams(cfg, mode, cbPlan.CallbackURL)
+	if err != nil {
+		return nil, err
+	}
 
 	ledger, err := security.OpenLedger(cfg.Storage.LedgerPath)
 	if err != nil {
@@ -201,6 +228,7 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 		CallbackURL:   cbPlan.CallbackURL,
 		HMACSecretRef: cfg.Serve.CanaryHMACVaultRef,
 		Now:           g.nowUTC(),
+		DefaultParams: decoyParams,
 	})
 	if err != nil {
 		return nil, err
@@ -216,17 +244,16 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 
 	renderer := NewRenderer(g, false)
 	out := g.stdout()
-	_, _ = fmt.Fprintf(out, " Trap plan · %s · %d placements\n\n", bundle.ID, len(bundle.Traps))
-	for i, t := range bundle.Traps {
-		_, _ = fmt.Fprintf(out, " %d. %-8s  %-18s  %-8s  %s\n",
-			i+1, t.Tier, t.PluginID, t.Host, ui.SanitizeCopy(t.Location))
-		_, _ = fmt.Fprintf(out, "    Endpoint  %s\n", t.DefangedURL)
+	if len(bundle.Hosts) == 0 {
+		_, _ = fmt.Fprintf(out, " Trap plan · %s · %s\n\n", bundle.ID, placementCount(len(bundle.Traps)))
+		for i, t := range bundle.Traps {
+			printTrapPlacement(out, i+1, t)
+		}
+		_, _ = fmt.Fprintf(out, "\n Bundle · %s\n", outDir)
+		printTrapBundleScripts(out, outDir, bundle.Platform)
+	} else {
+		printHostTrapPlan(out, bundle, outDir)
 	}
-
-	_, _ = fmt.Fprintf(out, "\n Bundle · %s\n", outDir)
-	_, _ = fmt.Fprintf(out, "   Deploy script    %s\n", filepath.Join(outDir, "deploy.sh"))
-	_, _ = fmt.Fprintf(out, "   Rollback script  %s\n", filepath.Join(outDir, "rollback.sh"))
-	_, _ = fmt.Fprintf(out, "   Decoy files      %s\n", filepath.Join(outDir, "files"))
 	_, _ = fmt.Fprintf(out, "\n Callback · %s\n", ui.SanitizeCopy(cbPlan.Tradeoffs))
 	if len(cbPlan.DeployCommands) > 0 {
 		_, _ = fmt.Fprintln(out, " One-time Cloudflare Worker deploy (uses transient shell CLOUDFLARE_API_TOKEN; token is never stored on disk):")
@@ -235,8 +262,14 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 		}
 	}
 
-	_, _ = fmt.Fprintln(out, "\n Diff preview")
-	_, _ = fmt.Fprintln(out, renderer.RenderDiffPreview(bundle.DiffPreview))
+	if len(bundle.Hosts) == 0 {
+		_, _ = fmt.Fprintln(out, "\n Diff preview")
+		_, _ = fmt.Fprintln(out, renderer.RenderDiffPreview(bundle.DiffPreview))
+	}
+	for _, h := range bundle.Hosts {
+		_, _ = fmt.Fprintf(out, "\n Diff preview · %s\n", h.ID)
+		_, _ = fmt.Fprintln(out, renderer.RenderDiffPreview(h.DiffPreview))
+	}
 
 	return &TrapPlanResult{
 		Bundle:       bundle,
@@ -246,33 +279,89 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 	}, nil
 }
 
-func writeFullTrapBundle(outDir string, bundle *core.TrapBundle) error {
-	if err := os.MkdirAll(outDir, 0o700); err != nil {
-		return fmt.Errorf("app: mkdir trap bundle dir %q: %w", outDir, err)
+func printTrapPlacement(out io.Writer, n int, t core.IssuedTrap) {
+	_, _ = fmt.Fprintf(out, " %d. %-8s  %-18s  %-8s  %s\n",
+		n, t.Tier, t.PluginID, ui.SanitizeCopy(t.Host), ui.SanitizeCopy(t.Location))
+	_, _ = fmt.Fprintf(out, "    Endpoint  %s\n", t.DefangedURL)
+	printTrapValueLines(out, t)
+}
+
+func printTrapBundleScripts(out io.Writer, dir, platform string) {
+	deployName, rollbackName := traps.BundleScriptNames(platform)
+	_, _ = fmt.Fprintf(out, "   Deploy script    %s\n", filepath.Join(dir, deployName))
+	_, _ = fmt.Fprintf(out, "   Rollback script  %s\n", filepath.Join(dir, rollbackName))
+	_, _ = fmt.Fprintf(out, "   Decoy files      %s\n", filepath.Join(dir, "files"))
+}
+
+// placementCount renders "1 placement" or "<n> placements".
+func placementCount(n int) string {
+	if n == 1 {
+		return "1 placement"
 	}
-	if err := os.WriteFile(filepath.Join(outDir, "deploy.sh"), []byte(bundle.DeployScript), 0o700); err != nil {
+	return fmt.Sprintf("%d placements", n)
+}
+
+// trapPlanHostDirs lists the host subdirectories a bundle planned from candidates is written to,
+// or nil when the candidates are on one host.
+func trapPlanHostDirs(candidates []core.TrapCandidate) []string {
+	var dirs []string
+	seen := make(map[string]bool)
+	for _, c := range candidates {
+		id := traps.BundleHostID(core.IssuedTrap{TargetID: c.TargetID, Host: c.Host})
+		if !seen[id] {
+			seen[id] = true
+			dirs = append(dirs, id)
+		}
+	}
+	if len(dirs) < 2 {
+		return nil
+	}
+	return dirs
+}
+
+// printHostTrapPlan prints a bundle that spans several hosts as one block per host:
+// the host's placements and the scripts in its subdirectory.
+func printHostTrapPlan(out io.Writer, bundle *core.TrapBundle, outDir string) {
+	_, _ = fmt.Fprintf(out, " Trap plan · %s · %s · %d hosts\n", bundle.ID, placementCount(len(bundle.Traps)), len(bundle.Hosts))
+	byID := make(map[string]core.IssuedTrap, len(bundle.Traps))
+	for _, t := range bundle.Traps {
+		byID[t.ID] = t
+	}
+	n := 0
+	for _, h := range bundle.Hosts {
+		hostDir := filepath.Join(outDir, h.ID)
+		_, _ = fmt.Fprintf(out, "\n Host · %s · %s\n", h.ID, hostDir)
+		for _, id := range h.TrapIDs {
+			n++
+			printTrapPlacement(out, n, byID[id])
+		}
+		printTrapBundleScripts(out, hostDir, h.Platform)
+	}
+	_, _ = fmt.Fprintf(out, "\n Bundle · %s\n", outDir)
+	_, _ = fmt.Fprintf(out, "   Manifest         %s\n", filepath.Join(outDir, "manifest.json"))
+}
+
+// writeFullTrapBundle writes bundle to outDir after removing what the previous KYUU bundle wrote there
+// (traps.PrepareBundleDir).
+func writeFullTrapBundle(outDir string, bundle *core.TrapBundle) error {
+	if len(bundle.Hosts) > 0 {
+		return traps.WriteHostBundles(outDir, bundle)
+	}
+	if err := traps.PrepareBundleDir(outDir, nil); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(outDir, "rollback.sh"), []byte(bundle.RollbackScript), 0o700); err != nil {
+	deployName, rollbackName := traps.BundleScriptNames(bundle.Platform)
+	if err := os.WriteFile(filepath.Join(outDir, deployName), []byte(bundle.DeployScript), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(outDir, rollbackName), []byte(bundle.RollbackScript), 0o700); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(outDir, "diff.patch"), []byte(bundle.DiffPreview), 0o600); err != nil {
 		return err
 	}
-
-	filesRoot := filepath.Join(outDir, "files")
-	for _, bf := range bundle.Files {
-		rel := filepath.Clean(strings.TrimPrefix(filepath.FromSlash(bf.Path), string(filepath.Separator)))
-		if strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
-			return fmt.Errorf("app: unsafe decoy bundle path %q", bf.Path)
-		}
-		dest := filepath.Join(filesRoot, rel)
-		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
-			return err
-		}
-		if err := os.WriteFile(dest, []byte(bf.Content), 0o600); err != nil {
-			return err
-		}
+	if err := traps.WriteBundleFiles(filepath.Join(outDir, "files"), bundle.Files); err != nil {
+		return err
 	}
 
 	displayTraps := make([]core.IssuedTrap, len(bundle.Traps))
@@ -388,6 +477,16 @@ func RunTrapTest(ctx context.Context, g GlobalOptions, opts TrapTestOptions) ([]
 		results = append(results, res)
 		_, _ = fmt.Fprintf(g.stdout(), " Self-test passed · %s · HTTP %d · recorded as self_test (%s)\n",
 			res.TrapID, res.StatusCode, res.DefangedURL)
+
+		protoResults, err := traps.RunProtocolSelfTest(ctx, st, trap, hmacSecret)
+		if err != nil {
+			return nil, err
+		}
+		for _, pr := range protoResults {
+			results = append(results, pr)
+			_, _ = fmt.Fprintf(g.stdout(), " Self-test passed · %s · %s login · local listener · recorded as self_test (%s)\n",
+				pr.TrapID, pr.Kind, pr.DefangedURL)
+		}
 	}
 	return results, nil
 }
@@ -617,10 +716,51 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		}
 	}
 
+	var enforceRT *enforcementRuntime
+	if cfg.EnforcementEnabled() {
+		enforceRT, err = newEnforcementRuntime(g, cfg, enforcementOptions{
+			Vault:     vault,
+			Ledger:    ledger,
+			Notifiers: reg.Notifiers(),
+			Host:      opts.EnforcementChannel,
+		})
+		if err != nil {
+			return err
+		}
+		defer enforceRT.Close()
+	}
+	var enforceWG sync.WaitGroup
+	defer enforceWG.Wait()
+	logEnforcement := func(rep containment.EnforcementReport, err error) {
+		for _, o := range rep.Outcomes {
+			writeOut(renderEnforcementOutcome(o))
+		}
+		for _, e := range rep.Errors {
+			writeOut(" KYUU enforce · error · " + core.SanitizeUntrustedText(e, 240))
+		}
+		if err != nil {
+			writeOut(" KYUU enforce · error · " + core.SanitizeUntrustedText(err.Error(), 240))
+		}
+	}
+	sweepEnforcement := func() {
+		if enforceRT != nil {
+			logEnforcement(enforceRT.sweep(ctx))
+		}
+	}
+
 	var onIntrusionHook func(core.IntrusionAlert)
-	if autoResponder != nil {
+	if autoResponder != nil || enforceRT != nil {
 		onIntrusionHook = func(alert core.IntrusionAlert) {
-			_, _ = autoResponder.HandleIntrusion(ctx, alert)
+			if enforceRT != nil {
+				enforceWG.Add(1)
+				go func() {
+					defer enforceWG.Done()
+					logEnforcement(enforceRT.processIntrusion(ctx, alert))
+				}()
+			}
+			if autoResponder != nil {
+				_, _ = autoResponder.HandleIntrusion(ctx, alert)
+			}
 		}
 	}
 
@@ -637,15 +777,32 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		return err
 	}
 
+	// Postgres and SMTP decoy logins share the receiver, so they reach enforcement like HTTP decoys.
+	pl := cfg.Traps.ProtocolListener
+	decoyPGAddr := trapListenAddr(opts.PostgresAddr, pl.PostgresAddr, "")
+	decoySMTPAddr := trapListenAddr(opts.SMTPAddr, pl.SMTPAddr, "")
+	var decoyListener *traps.ProtocolListener
+	if !opts.Once && (decoyPGAddr != "" || decoySMTPAddr != "") {
+		decoyListener, err = traps.NewProtocolListener(traps.ListenerConfig{
+			Receiver:   receiver,
+			MaxConns:   pl.MaxConns,
+			DailyBytes: pl.DailyBytes,
+		})
+		if err != nil {
+			return err
+		}
+	}
+
 	flushRecon := func(alwaysPrint bool) error {
 		digest, err := traps.BuildReconDigest(ctx, st, g.nowUTC())
 		if err != nil {
 			return err
 		}
-		if alwaysPrint || digest.TotalHits > 0 {
+		hasIntel := digest.TotalHits > 0 || len(digest.ValueUses) > 0
+		if alwaysPrint || hasIntel {
 			writeOut(renderer.RenderReconDigest(*digest))
 		}
-		if digest.TotalHits > 0 && len(reg.Notifiers()) > 0 {
+		if hasIntel && len(reg.Notifiers()) > 0 {
 			disp := &notifiers.Dispatcher{
 				MinimalDetail: cfg.Notifiers.MinimalDetail,
 				Notifiers:     reg.Notifiers(),
@@ -696,6 +853,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		if err != nil {
 			return err
 		}
+		attachEnforcementCallbacks(chatRuntime, g, cfg, vault, ledger, enforceRT)
 	}
 
 	if opts.Once {
@@ -733,9 +891,11 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 				}
 			}
 		}
-		if len(cfg.Targets) > 0 {
+		// A round that missed some sources still stored the rest: finish the cycle, then report it.
+		var partialErr *PartialAuditError
+		if hasAuditSources(cfg) {
 			_ = st.Close()
-			if _, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{OnlyNew: true}); err != nil {
+			if _, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{OnlyNew: true}); err != nil && !errors.As(err, &partialErr) {
 				return err
 			}
 			st, err = store.Open(cfg.Storage.DBPath)
@@ -744,10 +904,14 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			}
 			defer st.Close()
 		}
+		sweepEnforcement()
 		if opts.FlushRecon {
 			if err := flushRecon(true); err != nil {
 				return err
 			}
+		}
+		if partialErr != nil {
+			return partialErr
 		}
 		writeOut(fmt.Sprintf(" KYUU serve cycle complete · retention %d d", cfg.Storage.RetentionDays))
 		return nil
@@ -757,6 +921,14 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 	if err != nil {
 		return fmt.Errorf("app: listen on %s: %w", cfg.Serve.ListenAddr, err)
 	}
+	var decoys decoyListeners
+	if decoyListener != nil {
+		if decoys, err = bindDecoyListeners(opts.DecoyListen, decoyPGAddr, decoySMTPAddr); err != nil {
+			_ = ln.Close()
+			return err
+		}
+		defer decoys.close()
+	}
 	boundAddr := ln.Addr().String()
 	if opts.ReadyCh != nil {
 		select {
@@ -765,6 +937,11 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		}
 	}
 	writeOut(fmt.Sprintf(" KYUU serve · listening on %s · interval %s", boundAddr, cfg.Serve.AuditInterval))
+	if decoyListener != nil {
+		for _, line := range decoyListenLines(ctx, " KYUU serve · decoy logins", decoys.addrs(), st, hmacSecret) {
+			writeOut(line)
+		}
+	}
 
 	if opts.FlushRecon {
 		if err := flushRecon(true); err != nil {
@@ -786,6 +963,13 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			errCh <- sErr
 		}
 	}()
+
+	// Decoy login handlers finish before serve returns: they may still start enforcement.
+	decoyCtx, stopDecoys := context.WithCancel(ctx)
+	var decoyWG sync.WaitGroup
+	defer decoyWG.Wait()
+	defer stopDecoys()
+	decoys.serve(decoyCtx, &decoyWG, decoyListener, errCh)
 
 	var dashHTTPSrv *http.Server
 	if enableDashboard {
@@ -843,6 +1027,13 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 	defer auditTicker.Stop()
 	dailyTicker := time.NewTicker(24 * time.Hour)
 	defer dailyTicker.Stop()
+	var enforceTick <-chan time.Time
+	if enforceRT != nil {
+		enforceTicker := time.NewTicker(enforceRT.sweepInterval())
+		defer enforceTicker.Stop()
+		enforceTick = enforceTicker.C
+		sweepEnforcement()
+	}
 
 	shutdownAll := func() {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -862,9 +1053,16 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			shutdownAll()
 			return sErr
 		case <-auditTicker.C:
-			if len(cfg.Targets) > 0 {
-				_, _ = RunAuditWithConfig(ctx, g, cfg, AuditOptions{OnlyNew: true, Quiet: true})
+			if hasAuditSources(cfg) {
+				if _, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{OnlyNew: true, Quiet: true}); err != nil && ctx.Err() == nil {
+					for _, line := range serveAuditErrorLines(err) {
+						writeOut(line)
+					}
+				}
 			}
+			sweepEnforcement()
+		case <-enforceTick:
+			sweepEnforcement()
 		case <-dailyTicker.C:
 			_, _ = st.PruneRetention(ctx, cfg.Storage.RetentionDays, g.nowUTC())
 			_, _ = revokeExpiredWAFRules(ctx, cfg, wafGate, g.nowUTC())
@@ -874,6 +1072,20 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			_ = flushRecon(false)
 		}
 	}
+}
+
+// serveAuditErrorLines renders a periodic audit error for the serve log: one line per failed
+// source, or one line when the round did not complete.
+func serveAuditErrorLines(err error) []string {
+	var partial *PartialAuditError
+	if errors.As(err, &partial) {
+		lines := make([]string, 0, len(partial.Failed))
+		for _, f := range partial.Failed {
+			lines = append(lines, " KYUU serve · source failed · "+ui.SanitizeCopy(f.Label())+" · "+ui.SanitizeCopy(core.SourceErrorText(f.Error)))
+		}
+		return lines
+	}
+	return []string{" KYUU serve · audit failed · " + ui.SanitizeCopy(core.SourceErrorText(err.Error()))}
 }
 
 func buildServeHTTPHandler(receiver http.Handler, dashSrv *dashboard.Server, mountDashboard bool, chatRuntime *chatopsRuntime) http.Handler {
@@ -1062,7 +1274,7 @@ func RunDemo(ctx context.Context, g GlobalOptions, opts DemoOptions) (*DemoResul
 	}
 
 	// Render 3 recommended trap placements.
-	_, _ = fmt.Fprintf(out, "\n Recommended traps · %d placements\n", len(report.TrapCandidates))
+	_, _ = fmt.Fprintf(out, "\n Recommended traps · %s\n", placementCount(len(report.TrapCandidates)))
 	for i, tc := range report.TrapCandidates {
 		_, _ = fmt.Fprintf(out, " %d. %-8s  %-18s  %-7s  %s\n",
 			i+1, tc.Tier, tc.PluginID, tc.Host, ui.SanitizeCopy(tc.Location))
@@ -1172,7 +1384,7 @@ func RunDemo(ctx context.Context, g GlobalOptions, opts DemoOptions) (*DemoResul
 		}{
 			{"198.51.100.81", 14061, "DigitalOcean", "US", "/.env"},
 			{"198.51.100.82", 14061, "DigitalOcean", "US", "/.env"},
-			{"203.0.113.199", 24940, "Hetzner Online", "DE", "/admin-backup"},
+			{"203.0.113.199", 24940, "Hetzner Online", "DE", "/backup/"},
 		}
 		for idx, p := range extProbes {
 			payload, _ := json.Marshal(map[string]any{

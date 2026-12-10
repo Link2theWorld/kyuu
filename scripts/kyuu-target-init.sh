@@ -7,6 +7,11 @@
 # `~kyuu-ro/.ssh/authorized_keys` with forced-command restrictions, writes a
 # minimal `/etc/sudoers.d/kyuu-ro` whitelist, and optionally starts a loopback-
 # bound read-only `tecnativa/docker-socket-proxy` container (`POST=0`).
+#
+# With --enforce it also installs the separate write channel: the `kyuu-enforce`
+# SSH account (its own key, forced command), the root-owned typed firewall
+# script `/usr/local/sbin/kyuu-enforce`, and `/etc/sudoers.d/kyuu-enforce`
+# allowing only that script, as root, without arguments.
 
 set -eu
 umask 077
@@ -19,11 +24,17 @@ SUDOERS_DEST="/etc/sudoers.d/kyuu-ro"
 DOCKER_PROXY_NAME="kyuu-docker-socket-proxy"
 DOCKER_PROXY_IMAGE="tecnativa/docker-socket-proxy:0.2.0"
 DOCKER_PROXY_BIND="127.0.0.1:2375:2375"
+ENFORCE_USER="kyuu-enforce"
+ENFORCE_DEST="/usr/local/sbin/kyuu-enforce"
+ENFORCE_SUDOERS_DEST="/etc/sudoers.d/kyuu-enforce"
 
 PUBKEY="${KYUU_PUBKEY:-}"
 COLLECTOR_SRC=""
 WITH_DOCKER_PROXY=0
 DRY_RUN=0
+ENFORCE=0
+ENFORCE_PUBKEY="${KYUU_ENFORCE_PUBKEY:-}"
+ENFORCE_SRC=""
 
 usage() {
     cat <<'EOF'
@@ -34,6 +45,9 @@ Options:
   --collector-src PATH    Path to kyuu-readonly-collect.sh (defaults to sibling script)
   --with-docker-proxy     Deploy loopback-only read-only tecnativa/docker-socket-proxy (POST=0)
   --proxy-bind ADDR       Bind address for docker-socket-proxy (default: 127.0.0.1:2375:2375)
+  --enforce               Install the kyuu-enforce write channel (separate user, key and sudoers entry)
+  --enforce-pubkey KEY    SSH public key of the write identity (or set KYUU_ENFORCE_PUBKEY)
+  --enforce-src PATH      Path to kyuu-enforce.sh (defaults to sibling script)
   --dry-run               Print planned actions without modifying the host
   -h, --help              Show this help text
 EOF
@@ -60,6 +74,20 @@ while [ "$#" -gt 0 ]; do
             DOCKER_PROXY_BIND="$2"
             shift 2
             ;;
+        --enforce)
+            ENFORCE=1
+            shift
+            ;;
+        --enforce-pubkey)
+            [ "$#" -ge 2 ] || { echo "error: --enforce-pubkey requires a value" >&2; exit 2; }
+            ENFORCE_PUBKEY="$2"
+            shift 2
+            ;;
+        --enforce-src)
+            [ "$#" -ge 2 ] || { echo "error: --enforce-src requires a path" >&2; exit 2; }
+            ENFORCE_SRC="$2"
+            shift 2
+            ;;
         --dry-run)
             DRY_RUN=1
             shift
@@ -82,20 +110,37 @@ if [ -z "$PUBKEY" ]; then
 fi
 
 # Reject multi-line or malformed public keys to prevent authorized_keys injection.
-line_count=$(printf '%s\n' "$PUBKEY" | wc -l | awk '{print $1}')
-if [ "$line_count" -ne 1 ]; then
-    echo "error: --pubkey must be a single-line OpenSSH public key" >&2
+check_pubkey() {
+    line_count=$(printf '%s\n' "$2" | wc -l | awk '{print $1}')
+    if [ "$line_count" -ne 1 ]; then
+        echo "error: $1 must be a single-line OpenSSH public key" >&2
+        exit 2
+    fi
+    case "$2" in
+        ssh-ed25519\ *|ssh-rsa\ *|ecdsa-sha2-nistp256\ *|ecdsa-sha2-nistp384\ *|ecdsa-sha2-nistp521\ *|sk-ssh-ed25519@openssh.com\ *|sk-ecdsa-sha2-nistp256@openssh.com\ *)
+            ;;
+        *)
+            echo "error: $1 must start with a valid OpenSSH key type (e.g. ssh-ed25519)" >&2
+            exit 2
+            ;;
+    esac
+}
+check_pubkey --pubkey "$PUBKEY"
+
+if [ "$ENFORCE" -eq 1 ]; then
+    if [ -z "$ENFORCE_PUBKEY" ]; then
+        echo "error: --enforce requires --enforce-pubkey (or KYUU_ENFORCE_PUBKEY)" >&2
+        exit 2
+    fi
+    check_pubkey --enforce-pubkey "$ENFORCE_PUBKEY"
+    if [ "$(printf '%s' "$ENFORCE_PUBKEY" | awk '{print $2}')" = "$(printf '%s' "$PUBKEY" | awk '{print $2}')" ]; then
+        echo "error: --enforce-pubkey must differ from the read-only --pubkey" >&2
+        exit 2
+    fi
+elif [ -n "$ENFORCE_PUBKEY" ]; then
+    echo "error: --enforce-pubkey requires --enforce" >&2
     exit 2
 fi
-
-case "$PUBKEY" in
-    ssh-ed25519\ *|ssh-rsa\ *|ecdsa-sha2-nistp256\ *|ecdsa-sha2-nistp384\ *|ecdsa-sha2-nistp521\ *|sk-ssh-ed25519@openssh.com\ *|sk-ecdsa-sha2-nistp256@openssh.com\ *)
-        ;;
-    *)
-        echo "error: --pubkey must start with a valid OpenSSH key type (e.g. ssh-ed25519)" >&2
-        exit 2
-        ;;
-esac
 
 # Prevent binding docker-socket-proxy to wildcard 0.0.0.0 / :: addresses.
 case "$DOCKER_PROXY_BIND" in
@@ -114,9 +159,19 @@ if [ ! -f "$COLLECTOR_SRC" ]; then
     echo "error: collector script not found at ${COLLECTOR_SRC}" >&2
     exit 1
 fi
+if [ "$ENFORCE" -eq 1 ]; then
+    if [ -z "$ENFORCE_SRC" ]; then
+        ENFORCE_SRC="${SCRIPT_DIR}/kyuu-enforce.sh"
+    fi
+    if [ ! -f "$ENFORCE_SRC" ]; then
+        echo "error: kyuu-enforce script not found at ${ENFORCE_SRC}" >&2
+        exit 1
+    fi
+fi
 
 FORCED_OPTS="command=\"${COLLECTOR_DEST}\",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty"
 AUTH_LINE="${FORCED_OPTS} ${PUBKEY}"
+ENFORCE_AUTH_LINE="command=\"/usr/bin/sudo -n ${ENFORCE_DEST}\",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-user-rc ${ENFORCE_PUBKEY}"
 
 if [ "$DRY_RUN" -eq 1 ]; then
     echo "[dry-run] Ensure restricted user '${KYUU_USER}' exists (no sudo/wheel/docker group)"
@@ -126,6 +181,13 @@ if [ "$DRY_RUN" -eq 1 ]; then
     echo "[dry-run] Validate and install minimal sudoers whitelist to ${SUDOERS_DEST} (0440)"
     if [ "$WITH_DOCKER_PROXY" -eq 1 ]; then
         echo "[dry-run] Deploy read-only ${DOCKER_PROXY_IMAGE} (${DOCKER_PROXY_BIND}, POST=0)"
+    fi
+    if [ "$ENFORCE" -eq 1 ]; then
+        echo "[dry-run] Ensure write-channel user '${ENFORCE_USER}' exists (no sudo/wheel/docker group)"
+        echo "[dry-run] Install root-owned ${ENFORCE_SRC} to ${ENFORCE_DEST} (0755)"
+        echo "[dry-run] Write root-owned forced-command authorized_keys entry:"
+        echo "          ${ENFORCE_AUTH_LINE}"
+        echo "[dry-run] Validate and install ${ENFORCE_SUDOERS_DEST} (0440): ${ENFORCE_DEST} as root, no arguments"
     fi
     exit 0
 fi
@@ -234,6 +296,63 @@ if [ "$WITH_DOCKER_PROXY" -eq 1 ]; then
         -e TASKS=0 \
         -v /var/run/docker.sock:/var/run/docker.sock:ro \
         "$DOCKER_PROXY_IMAGE" >/dev/null
+fi
+
+# 6. Optionally install the kyuu-enforce write channel
+if [ "$ENFORCE" -eq 1 ]; then
+    if [ ! -x /usr/bin/sudo ]; then
+        echo "error: --enforce requires /usr/bin/sudo" >&2
+        exit 1
+    fi
+    if ! id -u "$ENFORCE_USER" >/dev/null 2>&1; then
+        if command -v useradd >/dev/null 2>&1; then
+            useradd --system --create-home --home-dir "/home/${ENFORCE_USER}" --shell /bin/sh "$ENFORCE_USER"
+        elif command -v adduser >/dev/null 2>&1; then
+            adduser -S -D -h "/home/${ENFORCE_USER}" -s /bin/sh "$ENFORCE_USER"
+        else
+            echo "error: neither useradd nor adduser is available" >&2
+            exit 1
+        fi
+    fi
+    if command -v usermod >/dev/null 2>&1; then
+        usermod -p '*' "$ENFORCE_USER" >/dev/null 2>&1 || true
+    fi
+    ENFORCE_HOME=$(awk -F: -v u="$ENFORCE_USER" '$1==u {print $6}' /etc/passwd)
+    if [ -z "$ENFORCE_HOME" ]; then
+        echo "error: unable to resolve home directory for ${ENFORCE_USER}" >&2
+        exit 1
+    fi
+
+    install -o root -g root -m 0755 "$ENFORCE_SRC" "$ENFORCE_DEST"
+
+    # Root-owned so the write identity cannot change its own forced command.
+    ENFORCE_SSH_DIR="${ENFORCE_HOME}/.ssh"
+    install -d -o root -g root -m 0755 "$ENFORCE_SSH_DIR"
+    TMP_EAK=$(mktemp "${ENFORCE_SSH_DIR}/authorized_keys.tmp.XXXXXX")
+    printf '%s\n' "$ENFORCE_AUTH_LINE" > "$TMP_EAK"
+    chown root:root "$TMP_EAK"
+    chmod 0644 "$TMP_EAK"
+    mv -f "$TMP_EAK" "${ENFORCE_SSH_DIR}/authorized_keys"
+
+    TMP_ESUDO=$(mktemp /etc/sudoers.d/.kyuu-enforce.tmp.XXXXXX)
+    cat > "$TMP_ESUDO" <<EOF
+# Managed by kyuu-target-init.sh — kyuu-enforce write channel
+Defaults:${ENFORCE_USER} !pam_session
+Defaults:${ENFORCE_USER} !requiretty
+Defaults:${ENFORCE_USER} env_keep += "SSH_CLIENT"
+${ENFORCE_USER} ALL=(root) NOPASSWD: ${ENFORCE_DEST} ""
+EOF
+    chown root:root "$TMP_ESUDO"
+    chmod 0440 "$TMP_ESUDO"
+    if command -v visudo >/dev/null 2>&1; then
+        if ! visudo -cf "$TMP_ESUDO" >/dev/null 2>&1; then
+            rm -f "$TMP_ESUDO"
+            echo "error: generated kyuu-enforce sudoers file failed visudo validation" >&2
+            exit 1
+        fi
+    fi
+    mv -f "$TMP_ESUDO" "$ENFORCE_SUDOERS_DEST"
+    echo "KYUU write channel installed for user '${ENFORCE_USER}'."
 fi
 
 echo "KYUU target onboarding complete for user '${KYUU_USER}'."

@@ -86,7 +86,11 @@ func RunCI(ctx context.Context, g GlobalOptions, opts CIOptions) (*CIResult, err
 	intelDir, cleanupIntel, intelErr := ResolveIntelDir(nil)
 	if intelErr == nil {
 		defer cleanupIntel()
-		intelDB, _ = nday.LoadIntelDB(intelDir)
+		if loaded, loadErr := nday.LoadIntelDB(intelDir); loadErr == nil {
+			if loaded.UseSyncDir(StateIntelDir(nil)) == nil {
+				intelDB = loaded
+			}
+		}
 	}
 
 	gateOpts := ci.DefaultGateOptions(repo)
@@ -313,6 +317,12 @@ func RunTarpit(ctx context.Context, g GlobalOptions, opts TarpitOptions) error {
 		return err
 	}
 
+	// Optional detector settings: local crawler range files and distributed-replay thresholds.
+	detectorCfg, err := tarpit.DetectorConfigFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
+
 	var sink tarpit.TelemetrySink
 	var sqliteStore *tarpit.SQLiteTelemetryStore
 	dbPath := firstNonEmpty(opts.DBPath, os.Getenv("KYUU_TARPIT_DB_PATH"))
@@ -363,6 +373,7 @@ func RunTarpit(ctx context.Context, g GlobalOptions, opts TarpitOptions) error {
 		MinJitterDelay:   minJitter,
 		MaxJitterDelay:   maxJitter,
 		TelemetrySink:    sink,
+		Detector:         detectorCfg,
 		Clock:            g.Now,
 	})
 	if err != nil {

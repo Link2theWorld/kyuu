@@ -505,6 +505,47 @@ func (g *WAFApprovalGate) RevokeExpired(ctx context.Context, now time.Time) ([]s
 	return revokedIDs, nil
 }
 
+// Revoke deletes one applied rule now, recording `cloudflare.waf.revoke` in security.Ledger before the API call.
+func (g *WAFApprovalGate) Revoke(ctx context.Context, rule WAFAppliedRule, actor string) error {
+	if err := g.validateEnabledInvariants(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(rule.RuleID) == "" || strings.TrimSpace(rule.RulesetID) == "" {
+		return errors.New("cloudflare: rule_id and ruleset_id are required to revoke a rule")
+	}
+	if strings.TrimSpace(rule.ZoneID) == "" {
+		rule.ZoneID = g.cfg.ZoneID
+	}
+	token, err := g.resolveMinimalPrivilegeToken()
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(actor) == "" {
+		actor = "system"
+	}
+	if _, err := g.ledger.Append("cloudflare.waf.revoke", core.SanitizeUntrustedText(actor, 80), rule.SourceIP, map[string]string{
+		"request_id": rule.RequestID,
+		"zone_id":    rule.ZoneID,
+		"ruleset_id": rule.RulesetID,
+		"rule_id":    rule.RuleID,
+	}); err != nil {
+		return err
+	}
+	if err := g.deleteCustomFirewallRule(ctx, token, rule.ZoneID, rule.RulesetID, rule.RuleID); err != nil {
+		return err
+	}
+	g.mu.Lock()
+	kept := g.appliedRules[:0]
+	for _, r := range g.appliedRules {
+		if r.RuleID != rule.RuleID {
+			kept = append(kept, r)
+		}
+	}
+	g.appliedRules = kept
+	g.mu.Unlock()
+	return nil
+}
+
 func (g *WAFApprovalGate) isApproverAllowed(approverID string) bool {
 	for _, allowed := range g.cfg.AllowedApprovers {
 		a := strings.TrimSpace(allowed)

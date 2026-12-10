@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/identity"
 	"github.com/Link2theWorld/kyuu/internal/llm"
@@ -392,7 +393,8 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 	return res, nil
 }
 
-// WriteTargetOnboardingScripts writes kyuu-target-init.sh and kyuu-readonly-collect.sh to dir with 0755 permissions.
+// WriteTargetOnboardingScripts writes kyuu-target-init.sh, kyuu-readonly-collect.sh and kyuu-enforce.sh (0755),
+// and kyuu-target-init.ps1 and kyuu-windows-collect.ps1 for Windows hosts (0644), to dir.
 func WriteTargetOnboardingScripts(dir string) (targetInitPath string, collectorPath string, err error) {
 	initBytes, collectBytes, err := LoadOnboardingScripts()
 	if err != nil {
@@ -408,6 +410,19 @@ func WriteTargetOnboardingScripts(dir string) (targetInitPath string, collectorP
 	}
 	if err := os.WriteFile(collectorPath, collectBytes, 0o755); err != nil {
 		return "", "", err
+	}
+	if enforceBytes, ok := loadEnforceScript(); ok {
+		if err := os.WriteFile(filepath.Join(dir, "kyuu-enforce.sh"), enforceBytes, 0o755); err != nil {
+			return "", "", err
+		}
+	}
+	if winInit, ok := loadScriptAsset(windowsInitScriptName); ok {
+		if err := os.WriteFile(filepath.Join(dir, windowsInitScriptName), winInit, 0o644); err != nil {
+			return "", "", err
+		}
+		if err := os.WriteFile(filepath.Join(dir, windowsCollectScriptName), []byte(collectors.WindowsCollectScript()), 0o644); err != nil {
+			return "", "", err
+		}
 	}
 	return targetInitPath, collectorPath, nil
 }

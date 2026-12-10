@@ -65,7 +65,7 @@ func TestV4CLI_HelpTopics_Defend_And_ForensicsCaptureVerifyTamper(t *testing.T) 
 	for topic, tokens := range map[string][]string{
 		"":          {"defend <target>", "forensics"},
 		"defend":    {"--mode", "--auto-contain", "--state-dir", "--forensics-dir", "--ssh-key", "--host-key-fp", "--known-hosts", "--llm-api-key", "--enable-ct", "--trace", "--json"},
-		"forensics": {"forensics capture", "forensics verify", "--output-dir", "--encrypt", "--stix-out", "--docker-proxy", "--pubkey", "--check-ledger", "--json"},
+		"forensics": {"forensics capture", "forensics verify", "--output-dir", "--encrypt", "--stix-out", "--docker-proxy", "--ai-export", "--pubkey", "--check-ledger", "--json"},
 		"serve":     {"--auto-contain", "--forensics-dir"},
 	} {
 		var out, errBuf bytes.Buffer

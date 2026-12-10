@@ -97,6 +97,7 @@ func NewIntrusionAutoResponder(opts IntrusionAutoResponderConfig) (*IntrusionAut
 		HTTPClient:   opts.HTTPClient,
 		SSHCollector: sshCol,
 		Clock:        clock,
+		Config:       opts.AppConfig,
 		snapshots:    make(map[string]forensics.Snapshot),
 		byTargetID:   make(map[string]string),
 	}
@@ -233,7 +234,7 @@ func (r *IntrusionAutoResponder) freezeTargetBundle(
 	if err != nil {
 		return agents.ForensicBundleSummary{}, err
 	}
-	analysis := forensics.AnalyzeSnapshotWithTraps(snap, nil, trapEvents)
+	analysis := forensics.AnalyzeSnapshotWithConfig(snap, nil, trapEvents, r.cfg)
 	analysis.Findings = remediation.AttachRemediations(nil, analysis.Findings)
 
 	sealed, err := forensics.SealEvidenceBundle(forensics.BundleOptions{

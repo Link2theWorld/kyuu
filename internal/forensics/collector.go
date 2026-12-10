@@ -37,6 +37,7 @@ const (
 	FactForensicContainerDiff = "forensics.container_diff"
 	FactForensicAuthEvent     = "forensics.auth_event"
 	FactForensicFileTimestamp = "forensics.file_timestamp"
+	FactForensicAIService     = "forensics.ai_service_artifact"
 )
 
 // Canonical forensic section names emitted by scripts/kyuu-forensic-collect.sh.
@@ -48,6 +49,7 @@ var CanonicalSectionNames = []string{
 	"persistence",
 	"container_diffs",
 	"auth_timeline",
+	"ai_services",
 }
 
 // ErrMalformedForensicStream indicates missing KYUU forensic sentinel markers in collector output.
@@ -187,6 +189,7 @@ type Snapshot struct {
 	ContainerDiffs []ContainerDiffItem  `json:"container_diffs,omitempty"`
 	AuthEvents     []AuthEvent          `json:"auth_events,omitempty"`
 	FileTimestamps []FileTimestamp      `json:"file_timestamps,omitempty"`
+	AIServices     []AIServiceArtifact  `json:"ai_services,omitempty"`
 	RawSections    map[string]string    `json:"raw_sections,omitempty"`
 }
 
@@ -220,6 +223,12 @@ func (s Snapshot) SanitizedCopy() Snapshot {
 	cp.EBPFPrograms = append([]EBPFProgramRecord(nil), s.EBPFPrograms...)
 	cp.ContainerDiffs = append([]ContainerDiffItem(nil), s.ContainerDiffs...)
 	cp.FileTimestamps = append([]FileTimestamp(nil), s.FileTimestamps...)
+	if len(s.AIServices) > 0 {
+		cp.AIServices = make([]AIServiceArtifact, len(s.AIServices))
+		for i, a := range s.AIServices {
+			cp.AIServices[i] = a.sanitized()
+		}
+	}
 	return cp
 }
 
@@ -233,6 +242,8 @@ type ForensicCollector struct {
 	CollectorID string
 	Runner      StreamRunner
 	HTTPClient  *http.Client
+	// AIPolicy supplies the out-of-band capture hosts used while parsing the ai_services section.
+	AIPolicy AIServicePolicy
 }
 
 // NewForensicCollector returns a read-only ForensicCollector.
@@ -241,6 +252,7 @@ func NewForensicCollector(runner StreamRunner, httpClient *http.Client) *Forensi
 		CollectorID: ModuleName,
 		Runner:      runner,
 		HTTPClient:  httpClient,
+		AIPolicy:    DefaultAIServicePolicy(),
 	}
 }
 
@@ -283,7 +295,7 @@ func (c *ForensicCollector) CollectSnapshot(ctx context.Context, target core.Tar
 		return Snapshot{}, nil, err
 	}
 
-	snap, _, err := ParseForensicStream(target.ID, rawOut)
+	snap, _, err := ParseForensicStreamWithPolicy(target.ID, rawOut, c.AIPolicy)
 	if err != nil {
 		return Snapshot{}, nil, err
 	}
@@ -326,6 +338,11 @@ func (c *ForensicCollector) CollectSnapshot(ctx context.Context, target core.Tar
 // CollectFromFixture executes the embedded kyuu-forensic-collect.sh script against fixtureRoot
 // via `/bin/sh -s -- --fixture-root <dir>` (zero temporary script files written) and parses the result.
 func CollectFromFixture(ctx context.Context, targetID, fixtureRoot string) (Snapshot, []core.Fact, error) {
+	return CollectFromFixtureWithPolicy(ctx, targetID, fixtureRoot, DefaultAIServicePolicy())
+}
+
+// CollectFromFixtureWithPolicy is CollectFromFixture with the out-of-band capture hosts of policy.
+func CollectFromFixtureWithPolicy(ctx context.Context, targetID, fixtureRoot string, policy AIServicePolicy) (Snapshot, []core.Fact, error) {
 	if strings.TrimSpace(fixtureRoot) == "" {
 		return Snapshot{}, nil, errors.New("forensics: fixtureRoot cannot be empty")
 	}
@@ -333,11 +350,12 @@ func CollectFromFixture(ctx context.Context, targetID, fixtureRoot string) (Snap
 	if err != nil {
 		return Snapshot{}, nil, err
 	}
-	return ParseForensicStream(targetID, raw)
+	return ParseForensicStreamWithPolicy(targetID, raw, policy)
 }
 
-func runEmbeddedScriptOnFixture(ctx context.Context, fixtureRoot string) (string, error) {
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-s", "--", "--fixture-root", fixtureRoot)
+func runEmbeddedScriptOnFixture(ctx context.Context, fixtureRoot string, extraArgs ...string) (string, error) {
+	args := append([]string{"-s", "--", "--fixture-root", fixtureRoot}, extraArgs...)
+	cmd := exec.CommandContext(ctx, "/bin/sh", args...)
 	cmd.Stdin = CollectorScriptReader()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -464,11 +482,24 @@ func SplitForensicSections(raw string) map[string]string {
 
 // ParseForensicStream parses a `===KYUU_FORENSIC:<section>===` stream into a typed Snapshot and canonical []core.Fact.
 func ParseForensicStream(targetID string, raw string) (Snapshot, []core.Fact, error) {
+	return ParseForensicStreamWithPolicy(targetID, raw, DefaultAIServicePolicy())
+}
+
+// ParseForensicStreamWithPolicy is ParseForensicStream with the out-of-band capture hosts of policy
+// applied to the ai_services section.
+func ParseForensicStreamWithPolicy(targetID string, raw string, policy AIServicePolicy) (Snapshot, []core.Fact, error) {
 	if !strings.Contains(raw, "===KYUU_FORENSIC:meta===") {
 		return Snapshot{}, nil, ErrMalformedForensicStream
 	}
 
-	sections := SplitForensicSections(raw)
+	// The ai_services section can carry encoded database copies; cut it out before generic
+	// section handling so the copies are decoded only for read-only analysis and never stored.
+	aiBlock, rest, aiFound := cutRawForensicSection(raw, "ai_services")
+	sections := SplitForensicSections(rest)
+	var aiArtifacts []AIServiceArtifact
+	if aiFound {
+		aiArtifacts, sections["ai_services"] = parseAIServicesSection(aiBlock, policy)
+	}
 	meta := parseMetaSection(sections["meta"], sections["meta_end"])
 
 	resolvedTargetID := strings.TrimSpace(targetID)
@@ -516,6 +547,7 @@ func ParseForensicStream(targetID string, raw string) (Snapshot, []core.Fact, er
 		ContainerDiffs: containerDiffs,
 		AuthEvents:     authEvents,
 		FileTimestamps: fileTimestamps,
+		AIServices:     aiArtifacts,
 		RawSections:    rawSections,
 	}
 
@@ -1546,6 +1578,10 @@ func SnapshotToFacts(collectorID, targetID string, snap Snapshot) []core.Fact {
 		})
 	}
 
+	for i, a := range snap.AIServices {
+		addFact(FactForensicAIService, aiArtifactFactKey(i, a), aiArtifactFactData(a))
+	}
+
 	return facts
 }
 
@@ -1665,6 +1701,8 @@ func SnapshotFromFacts(targetID string, facts []core.Fact) Snapshot {
 				GID:   mapInt(d, "gid"),
 				Size:  int64(mapInt(d, "size_bytes")),
 			})
+		case FactForensicAIService:
+			snap.AIServices = append(snap.AIServices, aiArtifactFromFactData(d))
 		}
 	}
 	return snap
