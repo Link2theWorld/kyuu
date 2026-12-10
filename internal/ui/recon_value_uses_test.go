@@ -14,14 +14,14 @@ func TestRenderReconDigest_ValueUses(t *testing.T) {
 	readAt := end.Add(-2 * time.Hour)
 	uses := []core.ValueUseStat{
 		{Route: "/.env", ValueKind: "openai", ReadNetwork: "203.0.113.0/24", UseNetwork: "192.0.2.0/24", UseNetworks: 2, ReadAt: readAt, UsedAt: readAt.Add(82 * time.Second)},
-		{Route: "/backup/", ValueKind: "backup", ReadNetwork: "2001:db8:5::/48", UseNetwork: "2001:db8:5::/48", SameNetwork: true, UseNetworks: 1, UsedAt: end},
+		{Route: "/backup/", ValueKind: "backup", Depth: 1, ReadNetwork: "2001:db8:5::/48", UseNetwork: "2001:db8:5::/48", SameNetwork: true, UseNetworks: 1, UsedAt: end},
 	}
 	plain := ui.NewRenderer(ui.Options{ColorMode: ui.ColorModePlain})
 
 	onlyUses := plain.RenderReconDigest(core.ReconDigest{ID: "recon-uses", Severity: core.RiskRecon, WindowStart: end.Add(-24 * time.Hour), WindowEnd: end, ValueUses: uses})
 	for _, want := range []string{
 		"Served values used later",
-		"Route", "Value", "Read by", "Used by", "Delay", "Networks",
+		"Route", "Value", "Depth", "Read by", "Used by", "Delay", "Networks",
 		"/.env", "openai", "203.0.113.0/24", "192.0.2.0/24", "1m22s",
 		"2001:db8:5::/48 (same)",
 	} {

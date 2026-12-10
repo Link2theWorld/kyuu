@@ -233,6 +233,7 @@ func buildValueUses(window, history []core.TrapTriggerEvent) []core.ValueUseStat
 			Host:        core.SanitizeUntrustedText(ev.Host, 64),
 			Route:       normalizeReconPath(ev.RoutePath),
 			ValueKind:   firstNonEmpty(core.SanitizeUntrustedText(key.kind, 32), "unknown"),
+			Depth:       valueDepth(key.kind),
 			ReadNetwork: firstNonEmpty(key.read, "unknown"),
 			UseNetwork:  firstNonEmpty(use, "unknown"),
 			SameNetwork: key.read != "" && key.read == use,

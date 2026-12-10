@@ -325,6 +325,7 @@ func trapDecoyParams(cfg *core.Config, mode traps.CallbackMode, callbackURL stri
 		ValueKinds:      tc.ValueKinds,
 		ProxyRoutes:     tc.ProxyRoutes,
 		PerSourceValues: tc.PerSourceValues,
+		DecoyDepth:      tc.DecoyDepth,
 		ListenerHost:    strings.TrimSpace(tc.ProtocolListener.PublicHost),
 		PostgresPort:    tc.ProtocolListener.PostgresPort,
 		SMTPPort:        tc.ProtocolListener.SMTPPort,
@@ -353,5 +354,8 @@ func printTrapValueLines(out io.Writer, t core.IssuedTrap) {
 	}
 	if t.Metadata["per_source_values"] == "true" {
 		_, _ = fmt.Fprintln(out, "    Values    per source network")
+	}
+	if t.Metadata["decoy_depth"] == "true" {
+		_, _ = fmt.Fprintln(out, "    Depth     backup link serves an archive with a second key")
 	}
 }

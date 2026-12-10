@@ -519,6 +519,13 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if ec.external != nil && ec.external.Kind == valueKindBackup {
+		// Decoy depth: the backup link answers with an archive holding a second per-source value.
+		if archive := r.renderArchiveDownload(matchedTrap, ec.external); archive != nil {
+			w.Header().Set("Content-Type", archive.ContentType)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(archive.Body)
+			return
+		}
 		w.Header().Set("Content-Type", "application/xml")
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>` + "\n" + `<Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>`))
