@@ -1,0 +1,235 @@
+package collectors_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/core"
+)
+
+func testECDSAHostSigner(t *testing.T) ssh.Signer {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate ecdsa key: %v", err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatalf("ecdsa signer: %v", err)
+	}
+	return signer
+}
+
+func testRSAHostSigner(t *testing.T) ssh.Signer {
+	t.Helper()
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate rsa key: %v", err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatalf("rsa signer: %v", err)
+	}
+	return signer
+}
+
+func knownHostsKey(pub ssh.PublicKey) string {
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))
+}
+
+func writeKnownHostsFile(t *testing.T, lines ...string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "known_hosts")
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatalf("write known_hosts: %v", err)
+	}
+	return p
+}
+
+func TestKnownHostsHostKeyAlgorithms(t *testing.T) {
+	edSigner, _ := generateTestEd25519SSHKey(t)
+	ed := knownHostsKey(edSigner.PublicKey())
+	ec := knownHostsKey(testECDSAHostSigner(t).PublicKey())
+	rs := knownHostsKey(testRSAHostSigner(t).PublicKey())
+	rsaAlgos := []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA}
+	remote := &net.TCPAddr{IP: net.ParseIP("10.10.0.10"), Port: 22}
+
+	cases := []struct {
+		name     string
+		lines    []string
+		hostname string
+		remote   net.Addr
+		want     []string
+	}{
+		{"ed25519 only", []string{"10.10.0.10 " + ed}, "10.10.0.10:22", remote, []string{ssh.KeyAlgoED25519}},
+		{"ecdsa only", []string{"10.10.0.10 " + ec}, "10.10.0.10:22", remote, []string{ssh.KeyAlgoECDSA256}},
+		{"rsa maps to sha2 then ssh-rsa", []string{"10.10.0.10 " + rs}, "10.10.0.10:22", remote, rsaAlgos},
+		{"ssh-rsa sorted last", []string{"10.10.0.10 " + rs, "10.10.0.10 " + ed},
+			"10.10.0.10:22", remote, []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoED25519, ssh.KeyAlgoRSA}},
+		{"host not present", []string{"10.10.0.99 " + ed}, "10.10.0.10:22", remote, nil},
+		{"revoked excluded", []string{"@revoked 10.10.0.10 " + ec, "10.10.0.10 " + ed}, "10.10.0.10:22", remote, []string{ssh.KeyAlgoED25519}},
+		{"only revoked", []string{"@revoked 10.10.0.10 " + ed}, "10.10.0.10:22", remote, nil},
+		{"cert-authority excluded", []string{"@cert-authority 10.10.0.10 " + ec, "10.10.0.10 " + ed}, "10.10.0.10:22", remote, []string{ssh.KeyAlgoED25519}},
+		{"bracketed port", []string{"[10.10.0.10]:2222 " + ed}, "10.10.0.10:2222", nil, []string{ssh.KeyAlgoED25519}},
+		{"bracketed port other port", []string{"[10.10.0.10]:2222 " + ed}, "10.10.0.10:22", nil, nil},
+		{"wildcard", []string{"* " + ed}, "10.10.0.10:22", remote, []string{ssh.KeyAlgoED25519}},
+		{"host list", []string{"web.internal,10.10.0.10 " + ed}, "web.internal:22", nil, []string{ssh.KeyAlgoED25519}},
+		{"match by remote address", []string{"10.10.0.10 " + ed}, "web.internal:22", remote, []string{ssh.KeyAlgoED25519}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			kh, err := collectors.LoadKnownHosts(writeKnownHostsFile(t, tc.lines...))
+			if err != nil {
+				t.Fatalf("LoadKnownHosts: %v", err)
+			}
+			got := kh.HostKeyAlgorithms(tc.hostname, tc.remote)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("HostKeyAlgorithms(%q) = %v, want %v", tc.hostname, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestKnownHostsCallbackRevokedTakesPrecedence(t *testing.T) {
+	edSigner, _ := generateTestEd25519SSHKey(t)
+	ed := knownHostsKey(edSigner.PublicKey())
+	cb, err := collectors.KnownHostsCallback(writeKnownHostsFile(t, "10.10.0.10 "+ed, "@revoked * "+ed))
+	if err != nil {
+		t.Fatalf("KnownHostsCallback: %v", err)
+	}
+	err = cb("10.10.0.10:22", &net.TCPAddr{IP: net.ParseIP("10.10.0.10"), Port: 22}, edSigner.PublicKey())
+	if err == nil || !strings.Contains(err.Error(), "revoked") {
+		t.Fatalf("expected revoked error, got %v", err)
+	}
+}
+
+// startMultiKeySSHServer runs an SSH server that, like a stock OpenSSH install, has both ECDSA and
+// Ed25519 host keys. Exec requests are answered with output.
+func startMultiKeySSHServer(t *testing.T, edHost, ecHost ssh.Signer, clientPub ssh.PublicKey, output []byte) (string, int) {
+	t.Helper()
+	cfg := &ssh.ServerConfig{
+		PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			if bytes.Equal(key.Marshal(), clientPub.Marshal()) {
+				return &ssh.Permissions{}, nil
+			}
+			return nil, errors.New("unauthorized")
+		},
+	}
+	cfg.AddHostKey(ecHost)
+	cfg.AddHostKey(edHost)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen ssh: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				sConn, chans, reqs, err := ssh.NewServerConn(c, cfg)
+				if err != nil {
+					return
+				}
+				defer sConn.Close()
+				go ssh.DiscardRequests(reqs)
+				for newChan := range chans {
+					if newChan.ChannelType() != "session" {
+						_ = newChan.Reject(ssh.UnknownChannelType, "unsupported")
+						continue
+					}
+					ch, in, err := newChan.Accept()
+					if err != nil {
+						continue
+					}
+					go func() {
+						defer ch.Close()
+						for req := range in {
+							if req.Type == "exec" {
+								_ = req.Reply(true, nil)
+								_, _ = ch.Write(output)
+								_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{Status: 0}))
+								return
+							}
+							if req.WantReply {
+								_ = req.Reply(false, nil)
+							}
+						}
+					}()
+				}
+			}(c)
+		}
+	}()
+	host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	var port int
+	_, _ = fmt.Sscanf(portStr, "%d", &port)
+	return host, port
+}
+
+// Regression: known_hosts holding only the host's ssh-ed25519 key (ssh-keyscan -t ed25519, or an
+// OpenSSH-written ~/.ssh/known_hosts) must not fail as a host key mismatch when the server also has ECDSA.
+func TestSSHCollector_Ed25519OnlyKnownHostsAgainstMultiKeyServer(t *testing.T) {
+	fixtureOut, err := os.ReadFile(filepath.Join(repoRoot(t), "demo", "fixtures", "host-01", "collector_output.txt"))
+	if err != nil {
+		t.Fatalf("read collector_output.txt: %v", err)
+	}
+	edHost, _ := generateTestEd25519SSHKey(t)
+	ecHost := testECDSAHostSigner(t)
+	clientSigner, clientPEM := generateTestEd25519SSHKey(t)
+	host, port := startMultiKeySSHServer(t, edHost, ecHost, clientSigner.PublicKey(), fixtureOut)
+
+	vault := fastTestVault(t)
+	if err := vault.Set("ssh-key", clientPEM); err != nil {
+		t.Fatalf("vault set: %v", err)
+	}
+	col := collectors.NewSSHCollector(vault)
+	collect := func(knownHosts string) ([]core.Fact, error) {
+		return col.Collect(context.Background(), core.TargetConfig{
+			ID:                 "host-01",
+			Type:               core.TargetTypeSSH,
+			Host:               host,
+			SSHPort:            port,
+			PrivateKeyVaultRef: "ssh-key",
+			KnownHostsPath:     knownHosts,
+		})
+	}
+	hostToken := fmt.Sprintf("[%s]:%d", host, port)
+
+	facts, err := collect(writeKnownHostsFile(t, hostToken+" "+knownHostsKey(edHost.PublicKey())))
+	if err != nil {
+		t.Fatalf("ed25519-only known_hosts: Collect failed: %v", err)
+	}
+	if len(facts) == 0 {
+		t.Fatalf("expected facts from ed25519-only known_hosts collection")
+	}
+
+	// A different key of the same type is still a hard mismatch.
+	otherEd, _ := generateTestEd25519SSHKey(t)
+	if _, err := collect(writeKnownHostsFile(t, hostToken+" "+knownHostsKey(otherEd.PublicKey()))); err == nil || !strings.Contains(err.Error(), "host key mismatch") {
+		t.Fatalf("expected host key mismatch, got %v", err)
+	}
+
+	// No entry for the host keeps the unknown-host error.
+	if _, err := collect(writeKnownHostsFile(t, "[192.0.2.1]:22 "+knownHostsKey(edHost.PublicKey()))); err == nil || !strings.Contains(err.Error(), "unknown ssh host") {
+		t.Fatalf("expected unknown ssh host, got %v", err)
+	}
+}

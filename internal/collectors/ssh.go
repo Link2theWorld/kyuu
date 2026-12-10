@@ -86,7 +86,7 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 		return nil, fmt.Errorf("collectors: parse ssh private key for %q: %w", target.ID, err)
 	}
 
-	hkCallback, err := c.resolveHostKeyCallback(target)
+	hkCallback, knownHosts, err := c.resolveHostKeyCallback(target)
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +118,9 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = rawConn.SetDeadline(deadline)
+	}
+	if knownHosts != nil {
+		sshCfg.HostKeyAlgorithms = knownHosts.HostKeyAlgorithms(addr, rawConn.RemoteAddr())
 	}
 
 	clientConn, chans, reqs, err := ssh.NewClientConn(rawConn, addr, sshCfg)
@@ -200,28 +203,42 @@ func (c *SSHCollector) dial(ctx context.Context, addr string, timeout time.Durat
 	return d.DialContext(ctx, "tcp", addr)
 }
 
-func (c *SSHCollector) resolveHostKeyCallback(target core.TargetConfig) (ssh.HostKeyCallback, error) {
+// resolveHostKeyCallback returns the host key callback for target. When verification comes from a
+// known_hosts file, the parsed file is returned too so the caller can restrict HostKeyAlgorithms.
+func (c *SSHCollector) resolveHostKeyCallback(target core.TargetConfig) (ssh.HostKeyCallback, *KnownHosts, error) {
 	if strings.TrimSpace(target.KnownHostsPath) != "" {
-		return KnownHostsCallback(target.KnownHostsPath)
+		kh, err := LoadKnownHosts(target.KnownHostsPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		return kh.HostKeyCallback(), kh, nil
 	}
 	if c.HostKeyCallback != nil {
-		return c.HostKeyCallback, nil
+		return c.HostKeyCallback, nil, nil
 	}
-	return nil, ErrHostKeyVerificationRequired
+	return nil, nil, ErrHostKeyVerificationRequired
 }
 
-// KnownHostsCallback builds a strict ssh.HostKeyCallback from an OpenSSH known_hosts file using stdlib + x/crypto/ssh.
-func KnownHostsCallback(path string) (ssh.HostKeyCallback, error) {
+// KnownHosts is a parsed OpenSSH known_hosts file used for strict host key verification.
+// @cert-authority lines are ignored; @revoked keys are always rejected.
+type KnownHosts struct {
+	path    string
+	entries []knownHostEntry
+}
+
+type knownHostEntry struct {
+	hosts   []string
+	pubKey  ssh.PublicKey
+	revoked bool
+}
+
+// LoadKnownHosts reads and parses an OpenSSH known_hosts file.
+func LoadKnownHosts(path string) (*KnownHosts, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("collectors: read known_hosts %q: %w", path, err)
 	}
-	type hostKeyEntry struct {
-		hosts   []string
-		pubKey  ssh.PublicKey
-		revoked bool
-	}
-	var entries []hostKeyEntry
+	kh := &KnownHosts{path: path}
 	rest := raw
 	for len(rest) > 0 {
 		marker, hosts, pubKey, _, next, pErr := ssh.ParseKnownHosts(rest)
@@ -235,19 +252,36 @@ func KnownHostsCallback(path string) (ssh.HostKeyCallback, error) {
 		if marker == "cert-authority" {
 			continue
 		}
-		entries = append(entries, hostKeyEntry{
+		kh.entries = append(kh.entries, knownHostEntry{
 			hosts:   hosts,
 			pubKey:  pubKey,
 			revoked: marker == "revoked",
 		})
 	}
+	return kh, nil
+}
 
+// KnownHostsCallback builds a strict ssh.HostKeyCallback from an OpenSSH known_hosts file using stdlib + x/crypto/ssh.
+// Callers that build an ssh.ClientConfig should prefer LoadKnownHosts and also set
+// ClientConfig.HostKeyAlgorithms from KnownHosts.HostKeyAlgorithms, otherwise the server may present a
+// key type that is not listed (for example ECDSA when only ssh-ed25519 is pinned) and fail as a mismatch.
+func KnownHostsCallback(path string) (ssh.HostKeyCallback, error) {
+	kh, err := LoadKnownHosts(path)
+	if err != nil {
+		return nil, err
+	}
+	return kh.HostKeyCallback(), nil
+}
+
+// HostKeyCallback returns a strict callback: the presented key must equal a non-revoked entry for the host.
+func (k *KnownHosts) HostKeyCallback() ssh.HostKeyCallback {
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		candidates := normalizeKnownHostTokens(hostname, remote)
 		keyBytes := key.Marshal()
 		matchedHost := false
+		accepted := false
 
-		for _, e := range entries {
+		for _, e := range k.entries {
 			if !knownHostsEntryMatches(e.hosts, candidates) {
 				continue
 			}
@@ -256,14 +290,52 @@ func KnownHostsCallback(path string) (ssh.HostKeyCallback, error) {
 				if e.revoked {
 					return fmt.Errorf("collectors: ssh host key for %s is revoked in known_hosts", hostname)
 				}
-				return nil
+				accepted = true
 			}
+		}
+		if accepted {
+			return nil
 		}
 		if matchedHost {
 			return fmt.Errorf("collectors: ssh host key mismatch for %s", hostname)
 		}
-		return fmt.Errorf("collectors: unknown ssh host %s (not present in %s)", hostname, path)
-	}, nil
+		return fmt.Errorf("collectors: unknown ssh host %s (not present in %s)", hostname, k.path)
+	}
+}
+
+// HostKeyAlgorithms returns the host key algorithms to offer when connecting to hostname (the address
+// passed to ssh.NewClientConn) from remote: those of the non-revoked entries that match the host, in
+// file order, with SHA-1 ssh-rsa variants last. It returns nil when no entry matches, so the default
+// negotiation runs and the callback reports the host as unknown.
+func (k *KnownHosts) HostKeyAlgorithms(hostname string, remote net.Addr) []string {
+	candidates := normalizeKnownHostTokens(hostname, remote)
+	var preferred, legacy []string
+	for _, e := range k.entries {
+		if e.revoked || !knownHostsEntryMatches(e.hosts, candidates) {
+			continue
+		}
+		for _, algo := range hostKeyAlgorithmsForKeyType(e.pubKey.Type()) {
+			if algo == ssh.KeyAlgoRSA || algo == ssh.CertAlgoRSAv01 {
+				legacy = appendUniqueString(legacy, algo)
+			} else {
+				preferred = appendUniqueString(preferred, algo)
+			}
+		}
+	}
+	return append(preferred, legacy...)
+}
+
+// hostKeyAlgorithmsForKeyType maps a public key format (ssh.PublicKey.Type) to the host key signature
+// algorithms that can verify it, in preference order (RFC 8332 for RSA).
+func hostKeyAlgorithmsForKeyType(keyType string) []string {
+	switch keyType {
+	case ssh.KeyAlgoRSA:
+		return []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA}
+	case ssh.CertAlgoRSAv01:
+		return []string{ssh.CertAlgoRSASHA512v01, ssh.CertAlgoRSASHA256v01, ssh.CertAlgoRSAv01}
+	default:
+		return []string{keyType}
+	}
 }
 
 func normalizeKnownHostTokens(hostname string, remote net.Addr) []string {

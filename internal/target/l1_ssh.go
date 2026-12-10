@@ -452,7 +452,7 @@ func (c *EphemeralSSHCollector) execSSH(ctx context.Context, target core.TargetC
 		defer agentCleanup()
 	}
 
-	hkCallback, err := c.resolveHostKeyCallback(target)
+	hkCallback, knownHosts, err := c.resolveHostKeyCallback(target)
 	if err != nil {
 		return SSHExecResult{}, err
 	}
@@ -476,6 +476,9 @@ func (c *EphemeralSSHCollector) execSSH(ctx context.Context, target core.TargetC
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = rawConn.SetDeadline(deadline)
+	}
+	if knownHosts != nil {
+		sshCfg.HostKeyAlgorithms = knownHosts.HostKeyAlgorithms(addr, rawConn.RemoteAddr())
 	}
 
 	clientConn, chans, reqs, err := ssh.NewClientConn(rawConn, addr, sshCfg)
@@ -643,21 +646,28 @@ func parseSSHPrivateKey(pemBytes, passphrase []byte) (ssh.Signer, error) {
 	return ssh.ParsePrivateKey(pemBytes)
 }
 
-func (c *EphemeralSSHCollector) resolveHostKeyCallback(target core.TargetConfig) (ssh.HostKeyCallback, error) {
+// resolveHostKeyCallback returns the host key callback for target. When verification comes from a
+// known_hosts file, the parsed file is returned too so the caller can restrict HostKeyAlgorithms.
+func (c *EphemeralSSHCollector) resolveHostKeyCallback(target core.TargetConfig) (ssh.HostKeyCallback, *collectors.KnownHosts, error) {
 	if fp := strings.TrimSpace(c.TrustedHostKeyFingerprint); fp != "" {
-		return FingerprintHostKeyCallback(fp)
+		cb, err := FingerprintHostKeyCallback(fp)
+		return cb, nil, err
 	}
 	khPath := strings.TrimSpace(target.KnownHostsPath)
 	if khPath == "" {
 		khPath = strings.TrimSpace(c.KnownHostsPath)
 	}
 	if khPath != "" {
-		return collectors.KnownHostsCallback(khPath)
+		kh, err := collectors.LoadKnownHosts(khPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		return kh.HostKeyCallback(), kh, nil
 	}
 	if c.HostKeyCallback != nil {
-		return c.HostKeyCallback, nil
+		return c.HostKeyCallback, nil, nil
 	}
-	return nil, ErrSSHHostKeyVerificationRequired
+	return nil, nil, ErrSSHHostKeyVerificationRequired
 }
 
 // FingerprintHostKeyCallback builds a strict ssh.HostKeyCallback verifying the server host key against
