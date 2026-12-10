@@ -23,15 +23,22 @@ type DependencyEntry struct {
 type packageJSONDoc struct {
 	Dependencies         map[string]string `json:"dependencies"`
 	OptionalDependencies map[string]string `json:"optionalDependencies"`
+	DevDependencies      map[string]string `json:"devDependencies"`
 }
 
-// ParsePackageJSON parses npm dependencies from package.json.
+// ParsePackageJSON parses npm dependencies from package.json. Development dependencies are skipped, except
+// self-hosted AI services from core.AIServices (MCP Inspector is usually a dev dependency started with npx).
 func ParsePackageJSON(manifestPath, content string) []DependencyEntry {
 	var doc packageJSONDoc
 	if err := json.Unmarshal([]byte(content), &doc); err != nil {
 		return nil
 	}
 	merged := make(map[string]string, len(doc.Dependencies)+len(doc.OptionalDependencies))
+	for k, v := range doc.DevDependencies {
+		if core.IsAIServicePackage("npm", k) {
+			merged[k] = v
+		}
+	}
 	for k, v := range doc.OptionalDependencies {
 		merged[k] = v
 	}

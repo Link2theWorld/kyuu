@@ -74,3 +74,23 @@ func TestAIConfigFromEnvKeepsOnlyNormalizedSettings(t *testing.T) {
 		t.Fatalf("known service without checked settings should give an empty map, got %v", got)
 	}
 }
+
+func TestIsAIServicePackage(t *testing.T) {
+	for _, tc := range []struct {
+		eco, name string
+		want      bool
+	}{
+		{"PyPI", "litellm", true},
+		{"PyPI", "Open_WebUI", true},
+		{"pypi", "open-webui", true},
+		{"npm", "@modelcontextprotocol/inspector", true},
+		{"npm", "@modelcontextprotocol/Inspector", false},
+		{"npm", "litellm", false},
+		{"PyPI", "requests", false},
+		{"Go", "github.com/ollama/ollama", true},
+	} {
+		if got := IsAIServicePackage(tc.eco, tc.name); got != tc.want {
+			t.Errorf("IsAIServicePackage(%q, %q) = %v, want %v", tc.eco, tc.name, got, tc.want)
+		}
+	}
+}

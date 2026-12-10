@@ -77,6 +77,12 @@ func TestAIHostFixtureYieldsExposureAndConfigFindings(t *testing.T) {
 		t.Fatalf("settings evidence = %v", ev["settings"])
 	}
 
+	signup := got["Open WebUI sign-up open · default role user"].Remediation
+	if signup.TemplateID != "ZT-02/ai-service-settings" || len(signup.Commands) != 1 ||
+		signup.Commands[0] != "docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' open-webui | grep -E '^(ENABLE_SIGNUP|DEFAULT_USER_ROLE)='" {
+		t.Fatalf("sign-up remediation = %+v", signup)
+	}
+
 	again := run()
 	for title, f := range got {
 		if again[title].Fingerprint != f.Fingerprint || again[title].Severity != f.Severity {

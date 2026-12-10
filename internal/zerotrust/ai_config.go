@@ -15,10 +15,12 @@ import (
 const RuleZT02AIServiceConfig = "zt02.ai_service_config"
 
 type aiConfigIssue struct {
-	key      string
-	label    string
-	setting  string
-	fix      string
+	key     string
+	label   string
+	setting string
+	fix     string
+	// envKeys are the container environment variables the fix changes.
+	envKeys  []string
 	severity core.RiskLevel
 	impact   core.ImpactLevel
 	// raise marks issues that become one level worse when the service is reachable from the internet.
@@ -57,6 +59,7 @@ func evaluateAIServiceConfig(eval core.EvalContext) ([]core.Finding, error) {
 		keys := make([]string, 0, len(issues))
 		settings := make([]string, 0, len(issues))
 		fixes := make([]string, 0, len(issues))
+		var envKeys []string
 		for _, is := range issues {
 			sev := is.severity
 			if is.raise && public {
@@ -73,7 +76,12 @@ func evaluateAIServiceConfig(eval core.EvalContext) ([]core.Finding, error) {
 			if is.setting != "" {
 				settings = append(settings, is.setting)
 			}
-			fixes = append(fixes, is.fix)
+			fixes = append(fixes, upperFirst(is.fix)+".")
+			for _, k := range is.envKeys {
+				if !containsString(envKeys, k) {
+					envKeys = append(envKeys, k)
+				}
+			}
 		}
 		location := strVal(cf.Data, "compose_path")
 		if location == "" {
@@ -95,7 +103,13 @@ func evaluateAIServiceConfig(eval core.EvalContext) ([]core.Finding, error) {
 			},
 			Reachability: aiServiceReachability(sockets, cf.TargetID, ai.Slug),
 			Remediation: core.RemediationPlan{
-				Notes: upperFirst(strings.Join(fixes, "; ")) + ", then recreate the container.",
+				TemplateID: remediation.TemplateZT02AIServiceSettings,
+				Params: map[string]string{
+					"fix":          strings.Join(fixes, " "),
+					"container":    name,
+					"compose_path": strVal(cf.Data, "compose_path"),
+					"keys":         strings.Join(envKeys, ","),
+				},
 			},
 			Status:      core.StatusNew,
 			FirstSeenAt: now,
@@ -111,6 +125,7 @@ func evaluateAIServiceConfig(eval core.EvalContext) ([]core.Finding, error) {
 			"internet_reachable": public,
 		})
 		f.EnsureFingerprint(ai.Slug + ":" + name)
+		attachSingleRemediation(&f)
 		findings = append(findings, f)
 	}
 
@@ -188,31 +203,32 @@ func aiConfigIssues(slug string, cfg map[string]string, envComplete, public bool
 		switch {
 		case cfg["WEBUI_AUTH"] == "false":
 			add(aiConfigIssue{key: "login_off", label: "login off", setting: "WEBUI_AUTH=false",
-				fix: "set WEBUI_AUTH=true", severity: core.RiskHigh, impact: core.ImpactRootOrEscape, raise: true})
+				fix: "set WEBUI_AUTH=true", envKeys: []string{"WEBUI_AUTH"}, severity: core.RiskHigh, impact: core.ImpactRootOrEscape, raise: true})
 		case cfg["ENABLE_SIGNUP"] == "true" && elevatedRole:
 			add(aiConfigIssue{key: "signup_open", label: "sign-up open · default role " + role,
 				setting: "ENABLE_SIGNUP=true, DEFAULT_USER_ROLE=" + role, fix: "set ENABLE_SIGNUP=false or DEFAULT_USER_ROLE=pending",
+				envKeys:  []string{"ENABLE_SIGNUP", "DEFAULT_USER_ROLE"},
 				severity: core.RiskHigh, impact: roleImpact(role), raise: true})
 		case cfg["ENABLE_SIGNUP"] == "true":
 			add(aiConfigIssue{key: "signup_open", label: "sign-up open", setting: "ENABLE_SIGNUP=true",
-				fix: "set ENABLE_SIGNUP=false", severity: core.RiskMedium, impact: core.ImpactServiceCompromise, raise: true})
+				fix: "set ENABLE_SIGNUP=false", envKeys: []string{"ENABLE_SIGNUP"}, severity: core.RiskMedium, impact: core.ImpactServiceCompromise, raise: true})
 		case cfg["ENABLE_SIGNUP"] != "false" && elevatedRole:
 			add(aiConfigIssue{key: "default_role", label: "new accounts skip approval", setting: "DEFAULT_USER_ROLE=" + role,
-				fix: "set DEFAULT_USER_ROLE=pending", severity: core.RiskMedium, impact: roleImpact(role), raise: true})
+				fix: "set DEFAULT_USER_ROLE=pending", envKeys: []string{"DEFAULT_USER_ROLE"}, severity: core.RiskMedium, impact: roleImpact(role), raise: true})
 		}
 	case "litellm":
 		if cfg["STORE_MODEL_IN_DB"] == "true" {
 			add(aiConfigIssue{key: "store_model_in_db", label: "models editable through the API", setting: "STORE_MODEL_IN_DB=true",
-				fix: "set STORE_MODEL_IN_DB=false", severity: core.RiskLow, impact: core.ImpactServiceCompromise, raise: true})
+				fix: "set STORE_MODEL_IN_DB=false", envKeys: []string{"STORE_MODEL_IN_DB"}, severity: core.RiskLow, impact: core.ImpactServiceCompromise, raise: true})
 		}
 		if envComplete && public && cfg["DISABLE_ADMIN_UI"] != "true" && cfg["SSO"] == "" {
 			add(aiConfigIssue{key: "admin_ui_no_sso", label: "admin UI without SSO",
-				fix: "set DISABLE_ADMIN_UI=true or put the admin UI behind SSO", severity: core.RiskMedium, impact: core.ImpactServiceCompromise})
+				fix: "set DISABLE_ADMIN_UI=true or put the admin UI behind SSO", envKeys: []string{"DISABLE_ADMIN_UI"}, severity: core.RiskMedium, impact: core.ImpactServiceCompromise})
 		}
 	case "mcp-inspector":
 		if cfg["DANGEROUSLY_OMIT_AUTH"] == "true" {
 			add(aiConfigIssue{key: "proxy_auth_off", label: "proxy auth off", setting: "DANGEROUSLY_OMIT_AUTH",
-				fix: "remove DANGEROUSLY_OMIT_AUTH", severity: core.RiskHigh, impact: core.ImpactRootOrEscape, raise: true})
+				fix: "remove DANGEROUSLY_OMIT_AUTH", envKeys: []string{"DANGEROUSLY_OMIT_AUTH"}, severity: core.RiskHigh, impact: core.ImpactRootOrEscape, raise: true})
 		}
 	}
 	return out
@@ -298,4 +314,13 @@ func stringMapVal(v any) map[string]string {
 	default:
 		return nil
 	}
+}
+
+func containsString(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
