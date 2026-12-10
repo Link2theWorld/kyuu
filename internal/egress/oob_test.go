@@ -396,14 +396,14 @@ func TestOOBServiceEndpointFromSquidProxyLog(t *testing.T) {
 	if got := strSlice(bin.Evidence["observed_hosts"]); !reflect.DeepEqual(got, []string{"bin7.requestcatcher.com"}) {
 		t.Errorf("request bin observed_hosts = %v", got)
 	}
-	if got := bin.Evidence["ports"]; !reflect.DeepEqual(got, []int{443}) {
+	if got := evidencePorts(bin.Evidence["ports"]); !reflect.DeepEqual(got, []int{443}) {
 		t.Errorf("request bin ports = %v", got)
 	}
 	collab := oob["Burp Collaborator"]
 	if collab.Title != "Outbound traffic to OAST domain oastify.com" {
 		t.Errorf("title %q", collab.Title)
 	}
-	if got := collab.Evidence["ports"]; !reflect.DeepEqual(got, []int{80}) {
+	if got := evidencePorts(collab.Evidence["ports"]); !reflect.DeepEqual(got, []int{80}) {
 		t.Errorf("OAST ports = %v", got)
 	}
 	if _, shown := collab.Evidence["observed_hosts"]; shown {
@@ -657,4 +657,25 @@ func TestAllowlistNeverAllowsOOBServices(t *testing.T) {
 	if len(plain.NeverAllowed) != 0 || !strings.Contains(plain.UFWScript, "# Never allow: "+OOBCategory) || strings.Contains(plain.UFWScript, "# Observed:") {
 		t.Fatalf("unexpected never-allow output without OOB traffic: %+v\n%s", plain.NeverAllowed, plain.UFWScript)
 	}
+}
+
+// evidencePorts reads a ports evidence value as []int. Evidence is normalized to its
+// JSON shape when a finding is built, so a []int can arrive as []any of float64.
+func evidencePorts(v any) []int {
+	switch tv := v.(type) {
+	case []int:
+		return tv
+	case []any:
+		out := make([]int, 0, len(tv))
+		for _, item := range tv {
+			switch n := item.(type) {
+			case float64:
+				out = append(out, int(n))
+			case int:
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+	return nil
 }
