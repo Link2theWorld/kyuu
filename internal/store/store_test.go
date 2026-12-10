@@ -14,6 +14,70 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
+func TestInactiveFindingsCannotBeResurrectedByDelayedNotificationOrTicketing(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "lifecycle-guard.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	mkFinding := func(ruleID, seed string) core.Finding {
+		f := core.Finding{
+			RuleID:   ruleID,
+			Module:   "module-test",
+			Title:    "lifecycle guard test finding",
+			Severity: core.RiskHigh,
+			Asset:    core.Asset{ID: seed, Host: "host-01", Scope: core.AssetScopeHost},
+		}
+		f.EnsureFingerprint(seed)
+		return f
+	}
+
+	fixedFinding := mkFinding("TEST-FIXED", "fixed-seed")
+	suppressedFinding := mkFinding("TEST-SUPPRESSED", "suppressed-seed")
+	if _, err := st.UpsertScanFindings(ctx, []core.Finding{fixedFinding, suppressedFinding}, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	// fixedFinding disappears in the next scan and becomes terminal 'fixed'.
+	if _, err := st.UpsertScanFindings(ctx, []core.Finding{suppressedFinding}, t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	fixedBefore, err := st.GetFinding(ctx, fixedFinding.Fingerprint)
+	if err != nil || fixedBefore.Status != core.StatusFixed {
+		t.Fatalf("precondition failed: expected fixed finding, got %+v err=%v", fixedBefore, err)
+	}
+
+	// The other finding is explicitly accepted by the operator and must stay suppressed.
+	acceptUntil := t0.Add(24 * time.Hour)
+	if err := st.AcceptFinding(ctx, suppressedFinding.Fingerprint, acceptUntil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Delayed async notification/ticket workers must not resurrect fixed findings or overwrite suppressions.
+	for _, target := range []core.Finding{fixedFinding, suppressedFinding} {
+		before, err := st.GetFinding(ctx, target.Fingerprint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.MarkFindingNotified(ctx, target.Fingerprint); err == nil {
+			t.Fatalf("expected MarkFindingNotified to reject %s finding", before.Status)
+		}
+		if err := st.MarkFindingTicketed(ctx, target.Fingerprint, "https://example.invalid/issues/1"); err == nil {
+			t.Fatalf("expected MarkFindingTicketed to reject %s finding", before.Status)
+		}
+		after, err := st.GetFinding(ctx, target.Fingerprint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after.Status != before.Status || after.TicketURL != before.TicketURL {
+			t.Fatalf("inactive finding mutated: before status=%s ticket=%q, after status=%s ticket=%q", before.Status, before.TicketURL, after.Status, after.TicketURL)
+		}
+	}
+}
+
 func TestFactsContentHashDeduplicationAndSecretScrubbing(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "kyuu.db")

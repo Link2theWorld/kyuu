@@ -191,29 +191,50 @@ func (s *Store) MarkFindingNotified(ctx context.Context, idOrShortID string) err
 	if err != nil {
 		return err
 	}
-	if f.Status == core.StatusTicketed {
-		// Preserve ticketed if already escalated to an issue tracker.
+
+	// Use one conditional UPDATE so a concurrent scan cannot mark the finding fixed
+	// (or an operator suppress it) between the state check and the write.
+	res, err := s.db.ExecContext(ctx, `UPDATE findings SET status = ? WHERE fingerprint = ? AND status IN (?, ?)`,
+		string(core.StatusNotified), f.Fingerprint, string(core.StatusNew), string(core.StatusRegressed))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
 		return nil
 	}
-	return s.TransitionFindingStatus(ctx, f.Fingerprint, core.StatusNotified, nil)
+
+	cur, err := s.GetFinding(ctx, f.Fingerprint)
+	if err != nil {
+		return err
+	}
+	if cur.Status == core.StatusNotified || cur.Status == core.StatusTicketed {
+		// Idempotent retry: preserve ticketed if already escalated to an issue tracker.
+		return nil
+	}
+	return fmt.Errorf("%w: cannot mark %s finding as notified", ErrInvalidLifecycleTransition, cur.Status)
 }
 
-// MarkFindingTicketed transitions a finding to 'ticketed' and records its external issue URL.
+// MarkFindingTicketed transitions an active finding to 'ticketed' and records its external issue URL.
 func (s *Store) MarkFindingTicketed(ctx context.Context, idOrShortID, ticketURL string) error {
 	f, err := s.GetFinding(ctx, idOrShortID)
 	if err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE findings SET status = ?, ticket_url = ? WHERE fingerprint = ?`,
-		string(core.StatusTicketed), strings.TrimSpace(ticketURL), f.Fingerprint)
+	res, err := s.db.ExecContext(ctx, `UPDATE findings SET status = ?, ticket_url = ? WHERE fingerprint = ? AND status IN (?, ?, ?, ?)`,
+		string(core.StatusTicketed), strings.TrimSpace(ticketURL), f.Fingerprint,
+		string(core.StatusNew), string(core.StatusNotified), string(core.StatusTicketed), string(core.StatusRegressed))
 	if err != nil {
 		return err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrNotFound
+	if n, _ := res.RowsAffected(); n > 0 {
+		return nil
 	}
-	return nil
+
+	cur, err := s.GetFinding(ctx, f.Fingerprint)
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: cannot mark %s finding as ticketed", ErrInvalidLifecycleTransition, cur.Status)
 }
 
 // AcceptFinding marks a finding as 'accepted' with a MANDATORY non-zero expiration timestamp.
