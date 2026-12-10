@@ -30,7 +30,7 @@ func TestCLI_HelpTopics_Version_AndInterspersedGlobalFlags(t *testing.T) {
 	for _, argv := range [][]string{{"version"}, {"--version"}, {"-v"}} {
 		var out, errBuf bytes.Buffer
 		code := Execute(context.Background(), argv, strings.NewReader(""), &out, &errBuf)
-		if code != 0 || strings.TrimSpace(out.String()) != "kyuu 0.5.0" {
+		if code != 0 || strings.TrimSpace(out.String()) != "kyuu 0.5.1" {
 			t.Fatalf("Execute(%v) code=%d out=%q err=%q", argv, code, out.String(), errBuf.String())
 		}
 		assertCleanCopy(t, "version", out.String())

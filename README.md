@@ -53,7 +53,7 @@ No Go toolchain required. Release binaries include CycloneDX 1.5 SBOMs, `SHA256S
 
 ```sh
 # Linux (amd64) — swap linux_amd64 for linux_arm64, darwin_arm64, or darwin_amd64
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.5.0/kyuu_v0.5.0_linux_amd64" -o kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.5.1/kyuu_v0.5.1_linux_amd64" -o kyuu
 chmod +x kyuu
 
 # Run the offline 3-host golden lab with a simulated canary intrusion (no servers or Docker needed)
@@ -88,7 +88,7 @@ CGO_ENABLED=0 go build -trimpath -o ./bin/kyuu ./cmd/kyuu
 CGO_ENABLED=0 go install github.com/Link2theWorld/kyuu/cmd/kyuu@latest
 
 # Or build the non-root distroless container image
-docker build -t kyuu:v0.5.0 .
+docker build -t kyuu:v0.5.1 .
 
 # Or launch the intentionally misconfigured Docker Compose target lab inside an isolated VM
 ./kyuu demo --docker
