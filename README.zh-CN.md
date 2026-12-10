@@ -211,7 +211,7 @@ claude mcp add kyuu -- kyuu mcp --config /home/ops/kyuu/kyuu.yaml --no-llm
 - v0.4 多智能体防御与加密取证规范：[docs/MULTI_AGENT_DFIR.md](docs/MULTI_AGENT_DFIR.md)
 - 系统架构文档：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - `<100 行 Go` 插件开发指南：[docs/PLUGIN_GUIDE.md](docs/PLUGIN_GUIDE.md)
-- 贡献指南（DCO 署名，无 CLA）：[CONTRIBUTING.md](CONTRIBUTING.md)
+- 贡献指南（无 CLA）：[CONTRIBUTING.md](CONTRIBUTING.md)
 
 如果 KYUU 帮你守护了服务器或 Homelab，欢迎点一颗 **Star** 支持项目，或在 [GitHub Discussions](https://github.com/Link2theWorld/kyuu/discussions) 分享你的自托管防线架构。
 
