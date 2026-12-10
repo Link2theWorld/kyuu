@@ -9,24 +9,12 @@ KYUU is an open blue-team framework built for solo defenders and lean engineerin
 - **Deterministic core:** Detection, reachability classification, Zero Trust scoring, and Top-5 ranking must remain completely deterministic. Optional LLM integrations explain findings in plain language and select remediation templates, never altering severity or hiding findings.
 - **Read-only by default & strictly no hack-back:** Collectors only read state; remediation and trap deployment produce auditable scripts/bundles for human execution. Active counter-attacks or hack-back logic are strictly prohibited.
 
-## License & Developer Certificate of Origin (DCO)
+## License
 
 KYUU is licensed exclusively under the **GNU Affero General Public License v3.0 (AGPL-3.0)** (see [LICENSE](LICENSE)).
 
 - **No CLA & no dual-licensing:** Contributors retain copyright to their work. We do not require a Contributor License Agreement, and KYUU will remain solely under AGPL-3.0 without proprietary dual-licensing.
-- **DCO sign-off required:** Every commit must include a `Signed-off-by` trailer certifying under the [Developer Certificate of Origin v1.1](https://developercertificate.org/) that you have the right to submit the contribution under AGPL-3.0.
-
-Sign off commits automatically with `-s`:
-
-```bash
-git commit -s -m "feat(notifier): add Matrix webhook notifier"
-```
-
-This appends a trailer matching your Git author identity:
-
-```text
-Signed-off-by: Jane Doe <jane@example.com>
-```
+- **Contributions are licensed under AGPL-3.0:** By submitting a pull request, you agree that your contribution is licensed under AGPL-3.0. No `Signed-off-by` trailer is required.
 
 ## Plugin Architecture Overview
 

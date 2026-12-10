@@ -595,7 +595,7 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 | [Plugin Developer Guide](docs/PLUGIN_GUIDE.md) | `<100 LoC` Go tutorials for `Collector`, `Notifier`, `Rule`, `RemediationTemplate`, and `TrapPlugin` |
 | [Demo Lab Guide](demo/README.md) | Offline 3-host golden set, 15-person SaaS team fixture, and isolated Docker Compose lab |
 | [Tarpit Deployment Guide](deploy/tarpit/README.md) | Isolated DMZ container, host firewall rules, daily LLM token caps, and retention |
-| [Contributing Guide](CONTRIBUTING.md) | Style principles, `<100 LoC` plugin examples, DCO sign-off, and test commands |
+| [Contributing Guide](CONTRIBUTING.md) | Style principles, `<100 LoC` plugin examples, and test commands |
 | [Security Policy](SECURITY.md) | Vulnerability disclosure and reporting instructions |
 
 | Release | Focus | Highlights |
@@ -614,7 +614,7 @@ KYUU exposes five clean Go plugin interfaces (`Collector`, `Rule`, `Notifier`, `
 
 - Have a question or self-hosted setup to share? Open a thread in [GitHub Discussions](https://github.com/Link2theWorld/kyuu/discussions).
 - Found a bug or want to request a collector/integration? File an [Issue](https://github.com/Link2theWorld/kyuu/issues).
-- Want to contribute code? See [CONTRIBUTING.md](CONTRIBUTING.md) (`git commit -s` DCO sign-off; no CLA).
+- Want to contribute code? See [CONTRIBUTING.md](CONTRIBUTING.md) (no CLA).
 
 If KYUU helps harden your servers or homelab, consider starring the repository so other self-hosters and solo operators can discover it.
 
@@ -623,4 +623,4 @@ If KYUU helps harden your servers or homelab, consider starring the repository s
 KYUU is licensed exclusively under the **GNU Affero General Public License v3.0 (AGPL-3.0)**. See [LICENSE](LICENSE) for the full text.
 
 - Self-hosting and internal operational use are free without feature restrictions and do not require open-sourcing your own application code. Modifying KYUU and offering it to others over a network requires sharing your modified KYUU source under AGPL-3.0.
-- Contributions use the **Developer Certificate of Origin (DCO)** (`git commit -s`). Contributors retain copyright; there is no CLA and no proprietary dual-licensing.
+- Contributions are licensed under AGPL-3.0. Contributors retain copyright; there is no CLA and no proprietary dual-licensing.

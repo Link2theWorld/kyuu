@@ -579,7 +579,7 @@ Collectors that perform any active check (such as `zt04.eastwest_probe`) must de
 
 ---
 
-## 8. Testing and DCO contribution workflow
+## 8. Testing and contribution workflow
 
 1. Add unit tests alongside your plugin verifying deterministic output, context cancellation, `MinimalDetail` compliance, and `core.ValidateEvidence(data) == nil`.
 2. Run the full race-enabled test suite, static build check, and offline 3-host golden-set demo:
@@ -591,8 +591,8 @@ CGO_ENABLED=0 go build -trimpath -o ./bin/kyuu ./cmd/kyuu
 ./bin/kyuu demo --team --no-llm
 ```
 
-3. Sign off every commit under the Developer Certificate of Origin (DCO) for GNU AGPL-3.0 using `-s` (see [CONTRIBUTING.md](../CONTRIBUTING.md)):
+3. Commit with a conventional-commit message and open a pull request (see [CONTRIBUTING.md](../CONTRIBUTING.md)):
 
 ```sh
-git commit -s -m "feat(collectors): add kernel ASLR sysctl collector"
+git commit -m "feat(collectors): add kernel ASLR sysctl collector"
 ```
