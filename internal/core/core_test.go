@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -173,6 +174,30 @@ func TestEvidenceSecretGuardTypedMapSlices(t *testing.T) {
 		if strings.Contains(rendered, secret) {
 			t.Fatalf("plaintext secret %q survived sanitization: %#v", secret, sanitized)
 		}
+	}
+}
+
+func TestEvidenceSecretGuardTypedNestedContainers(t *testing.T) {
+	evidence := map[string]any{
+		"headers": map[string][]string{
+			"Authorization": {"Bearer ghp_1234567890abcdefghijklmnopqrstuv"},
+		},
+		"http_headers": http.Header{
+			"X-Token": {"ghp_1234567890abcdefghijklmnopqrstuv"},
+		},
+	}
+
+	if err := ValidateEvidence(evidence); !errors.Is(err, ErrPlaintextSecretInEvidence) {
+		t.Fatalf("expected typed nested containers to be rejected by ValidateEvidence, got: %v", err)
+	}
+
+	sanitized := SanitizeEvidence(evidence)
+	if err := ValidateEvidence(sanitized); err != nil {
+		t.Fatalf("expected sanitized typed nested containers to pass validation, got: %v (sanitized=%#v)", err, sanitized)
+	}
+	rendered := fmt.Sprintf("%#v", sanitized)
+	if strings.Contains(rendered, "ghp_1234567890abcdefghijklmnopqrstuv") {
+		t.Fatalf("plaintext token survived sanitization in typed nested containers: %#v", sanitized)
 	}
 }
 
