@@ -358,6 +358,12 @@ func parseKeyValueLine(line string) (key, val string, ok bool) {
 
 func cleanScalarValue(raw string) string {
 	s := strings.TrimSpace(raw)
+	// A JSON member ("KEY": "value",) ends with a comma after the closing quote; drop it
+	// so the fingerprint covers the value alone and matches the same value in a .env file.
+	if t := strings.TrimSpace(strings.TrimSuffix(s, ",")); t != s && len(t) >= 2 &&
+		(t[0] == '"' && t[len(t)-1] == '"' || t[0] == '\'' && t[len(t)-1] == '\'') {
+		s = t
+	}
 	if len(s) >= 2 {
 		if (s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'') {
 			return s[1 : len(s)-1]
