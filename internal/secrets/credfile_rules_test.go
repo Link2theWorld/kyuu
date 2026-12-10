@@ -436,3 +436,62 @@ func TestLLMKeyNamesInScanContent(t *testing.T) {
 		}
 	}
 }
+
+// TestRepoMCPConfigEnvBlock covers an MCP config committed to a repository: tokens in an
+// env block are matched by key name, and each fingerprint covers the value alone, so the
+// same key in a JSON member and in a .env file yields the same SHA-256.
+func TestRepoMCPConfigEnvBlock(t *testing.T) {
+	deepseek := "sk-" + "kyuuunitfakemcpdeepseek00"
+	pat := "kyuu-unit-fake-mcp-pat-000000"
+	content := strings.Join([]string{
+		`{`,
+		`  "mcpServers": {`,
+		`    "search": {`,
+		`      "command": "npx",`,
+		`      "args": ["-y", "kyuu-unit-fake-server"],`,
+		`      "env": {`,
+		`        "DEEPSEEK_API_KEY": "` + deepseek + `",`,
+		`        "GITHUB_PERSONAL_ACCESS_TOKEN": "` + pat + `",`,
+		`        "OPENAI_API_KEY": "${OPENAI_API_KEY}"`,
+		`      }`,
+		`    }`,
+		`  }`,
+		`}`,
+	}, "\n")
+	hits := secrets.ScanContent("/srv/repo/.cursor/mcp.json", core.AssetScopeRepo, []byte(content), 0)
+	type hit struct {
+		kind string
+		line int
+		sha  string
+	}
+	got := make(map[string]hit)
+	for _, h := range hits {
+		got[h.KeyName] = hit{h.SecretKind, h.Line, h.ValueSHA256}
+	}
+	want := map[string]hit{
+		"DEEPSEEK_API_KEY":             {secrets.KindAIAPIKey, 7, secrets.HashSecretValue(deepseek)},
+		"GITHUB_PERSONAL_ACCESS_TOKEN": {secrets.KindLongLivedAPIToken, 8, secrets.HashSecretValue(pat)},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("hits = %v, want %v", got, want)
+	}
+	for k, w := range want {
+		if got[k] != w {
+			t.Errorf("%s = %+v, want %+v", k, got[k], w)
+		}
+	}
+
+	env := secrets.ScanContent("/srv/repo/.env", core.AssetScopeRepo, []byte("DEEPSEEK_API_KEY="+deepseek+"\n"), 0)
+	if len(env) != 1 || env[0].ValueSHA256 != got["DEEPSEEK_API_KEY"].sha {
+		t.Errorf(".env fingerprint does not match the JSON member: %+v", env)
+	}
+	raw, err := json.Marshal(hits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{deepseek, pat} {
+		if strings.Contains(string(raw), v) {
+			t.Errorf("hit carries a secret value")
+		}
+	}
+}
