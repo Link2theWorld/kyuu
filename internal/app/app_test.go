@@ -802,3 +802,22 @@ func TestShow_TrapPlan_TrapTest_LiveServe_Ask_AndLedgerTamperCheck(t *testing.T)
 		t.Fatalf("tampered ledger allowed unlogged SQLite status mutation: got %s, want %s", afterFailedMutation.Status, origStatus)
 	}
 }
+
+func TestParseExpiryRejectsOverflowingDayAndWeekDurations(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, raw := range []string{"106752d", "15251w", "1000000000d", "1000000000w"} {
+		got, err := app.ParseExpiry(raw, now)
+		if err == nil {
+			t.Fatalf("expected overflowing duration %q to be rejected, got expiry %s", raw, got)
+		}
+	}
+
+	maxDay, err := app.ParseExpiry("106751d", now)
+	if err != nil || !maxDay.After(now) {
+		t.Fatalf("expected maximum representable day duration to remain valid, got %s err=%v", maxDay, err)
+	}
+	maxWeek, err := app.ParseExpiry("15250w", now)
+	if err != nil || !maxWeek.After(now) {
+		t.Fatalf("expected maximum representable week duration to remain valid, got %s err=%v", maxWeek, err)
+	}
+}

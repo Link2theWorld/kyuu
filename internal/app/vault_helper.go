@@ -319,6 +319,8 @@ func (e envFallbackSecretGetter) Get(key string) (string, error) {
 
 var _ notifiers.SecretGetter = envFallbackSecretGetter{}
 
+const maxExpiryDuration = time.Duration(1<<63 - 1)
+
 // ParseExpiry parses a positive duration (e.g. "24h", "7d", "30d", "2w") or an explicit future RFC3339 / YYYY-MM-DD timestamp.
 func ParseExpiry(raw string, now time.Time) (time.Time, error) {
 	s := strings.TrimSpace(raw)
@@ -338,7 +340,14 @@ func ParseExpiry(raw string, now time.Time) (time.Time, error) {
 			if days <= 0 {
 				return time.Time{}, errors.New("app: expiration duration must be positive")
 			}
-			return now.Add(time.Duration(days) * 24 * time.Hour), nil
+			if time.Duration(days) > maxExpiryDuration/(24*time.Hour) {
+				return time.Time{}, fmt.Errorf("app: expiration duration %q exceeds maximum representable duration", s)
+			}
+			expires := now.Add(time.Duration(days) * 24 * time.Hour)
+			if !expires.After(now) {
+				return time.Time{}, fmt.Errorf("app: expiration duration %q must produce a future timestamp", s)
+			}
+			return expires, nil
 		}
 	}
 	if strings.HasSuffix(lower, "w") && len(lower) > 1 {
@@ -346,7 +355,14 @@ func ParseExpiry(raw string, now time.Time) (time.Time, error) {
 			if weeks <= 0 {
 				return time.Time{}, errors.New("app: expiration duration must be positive")
 			}
-			return now.Add(time.Duration(weeks) * 7 * 24 * time.Hour), nil
+			if time.Duration(weeks) > maxExpiryDuration/(7*24*time.Hour) {
+				return time.Time{}, fmt.Errorf("app: expiration duration %q exceeds maximum representable duration", s)
+			}
+			expires := now.Add(time.Duration(weeks) * 7 * 24 * time.Hour)
+			if !expires.After(now) {
+				return time.Time{}, fmt.Errorf("app: expiration duration %q must produce a future timestamp", s)
+			}
+			return expires, nil
 		}
 	}
 
