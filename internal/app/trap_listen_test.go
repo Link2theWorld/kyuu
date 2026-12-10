@@ -135,8 +135,8 @@ func TestTrapProtocolListener_PlanSelfTestAndListen(t *testing.T) {
 	assertCopyRules(t, "kyuu trap plan stdout", planBuf.String())
 	for _, want := range []string{
 		"    Values    http, postgres, smtp\n",
-		"    Postgres  decoys[.]example[.]com:5432 · kyuu trap listen\n",
-		"    SMTP      decoys[.]example[.]com:587 · kyuu trap listen\n",
+		"    Postgres  decoys[.]example[.]com:5432 · kyuu serve --postgres\n",
+		"    SMTP      decoys[.]example[.]com:587 · kyuu serve --smtp\n",
 	} {
 		if !strings.Contains(planBuf.String(), want) {
 			t.Errorf("plan output missing %q:\n%s", want, planBuf.String())

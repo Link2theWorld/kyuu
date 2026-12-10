@@ -72,6 +72,13 @@ type ServeOptions struct {
 	DashboardReadyCh   chan<- string
 	// EnforcementChannel overrides the kyuu-enforce SSH channel (tests).
 	EnforcementChannel containment.HostChannel
+	// PostgresAddr and SMTPAddr answer Postgres and SMTP decoy logins in this process, so their INTRUSIONs
+	// reach direct blocking and auto-containment. "off" disables one; the defaults are
+	// traps.protocol_listener.postgres_addr and smtp_addr, and neither listener runs when both are empty.
+	PostgresAddr string
+	SMTPAddr     string
+	// DecoyListen overrides net.Listen for the Postgres and SMTP decoy listeners (tests).
+	DecoyListen func(network, address string) (net.Listener, error)
 }
 
 // DemoOptions configures `kyuu demo`.
@@ -770,6 +777,22 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		return err
 	}
 
+	// Postgres and SMTP decoy logins share the receiver, so they reach enforcement like HTTP decoys.
+	pl := cfg.Traps.ProtocolListener
+	decoyPGAddr := trapListenAddr(opts.PostgresAddr, pl.PostgresAddr, "")
+	decoySMTPAddr := trapListenAddr(opts.SMTPAddr, pl.SMTPAddr, "")
+	var decoyListener *traps.ProtocolListener
+	if !opts.Once && (decoyPGAddr != "" || decoySMTPAddr != "") {
+		decoyListener, err = traps.NewProtocolListener(traps.ListenerConfig{
+			Receiver:   receiver,
+			MaxConns:   pl.MaxConns,
+			DailyBytes: pl.DailyBytes,
+		})
+		if err != nil {
+			return err
+		}
+	}
+
 	flushRecon := func(alwaysPrint bool) error {
 		digest, err := traps.BuildReconDigest(ctx, st, g.nowUTC())
 		if err != nil {
@@ -898,6 +921,14 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 	if err != nil {
 		return fmt.Errorf("app: listen on %s: %w", cfg.Serve.ListenAddr, err)
 	}
+	var decoys decoyListeners
+	if decoyListener != nil {
+		if decoys, err = bindDecoyListeners(opts.DecoyListen, decoyPGAddr, decoySMTPAddr); err != nil {
+			_ = ln.Close()
+			return err
+		}
+		defer decoys.close()
+	}
 	boundAddr := ln.Addr().String()
 	if opts.ReadyCh != nil {
 		select {
@@ -906,6 +937,11 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		}
 	}
 	writeOut(fmt.Sprintf(" KYUU serve · listening on %s · interval %s", boundAddr, cfg.Serve.AuditInterval))
+	if decoyListener != nil {
+		for _, line := range decoyListenLines(ctx, " KYUU serve · decoy logins", decoys.addrs(), st, hmacSecret) {
+			writeOut(line)
+		}
+	}
 
 	if opts.FlushRecon {
 		if err := flushRecon(true); err != nil {
@@ -927,6 +963,13 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			errCh <- sErr
 		}
 	}()
+
+	// Decoy login handlers finish before serve returns: they may still start enforcement.
+	decoyCtx, stopDecoys := context.WithCancel(ctx)
+	var decoyWG sync.WaitGroup
+	defer decoyWG.Wait()
+	defer stopDecoys()
+	decoys.serve(decoyCtx, &decoyWG, decoyListener, errCh)
 
 	var dashHTTPSrv *http.Server
 	if enableDashboard {

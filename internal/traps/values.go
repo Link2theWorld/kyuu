@@ -24,9 +24,9 @@ const (
 	ValueKindOpenAI = "openai"
 	// ValueKindLLMGateway writes an LLM gateway master key whose gateway URL points at the HTTP callback.
 	ValueKindLLMGateway = "llm_gateway"
-	// ValueKindPostgres writes a DATABASE_URL whose login is answered by `kyuu trap listen`.
+	// ValueKindPostgres writes a DATABASE_URL whose login is answered by `kyuu serve --postgres`.
 	ValueKindPostgres = "postgres"
-	// ValueKindSMTP writes SMTP_HOST/SMTP_PORT/SMTP_USER/SMTP_PASS answered by `kyuu trap listen`.
+	// ValueKindSMTP writes SMTP_HOST/SMTP_PORT/SMTP_USER/SMTP_PASS answered by `kyuu serve --smtp`.
 	ValueKindSMTP = "smtp"
 
 	// valueKindBackup is served on external routes only: the signature of a backup download URL.
@@ -106,7 +106,7 @@ type DecoyDefaults struct {
 	ValueKinds      []string // value kinds for trap.fake_env and trap.fake_ops_doc (default: http)
 	ProxyRoutes     []string // external decoy routes (default: DefaultProxyDecoyRoutes)
 	PerSourceValues bool     // serve per-source values on external routes (direct_serve only)
-	ListenerHost    string   // host running `kyuu trap listen`; enables postgres and smtp values
+	ListenerHost    string   // host answering decoy logins (kyuu serve --postgres --smtp); enables postgres and smtp values
 	PostgresPort    int      // public Postgres port written into decoys (default 5432)
 	SMTPPort        int      // public SMTP port written into decoys (default 587)
 }
@@ -174,7 +174,7 @@ func (d DecoyDefaults) SpecParams() (map[string]map[string]string, error) {
 	return out, nil
 }
 
-// listenerTarget is where Postgres and SMTP decoy values point (the host running `kyuu trap listen`).
+// listenerTarget is where Postgres and SMTP decoy values point (the host answering decoy logins).
 type listenerTarget struct {
 	Host         string
 	PostgresPort int

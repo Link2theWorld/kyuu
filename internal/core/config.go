@@ -234,7 +234,8 @@ type TrapsConfig struct {
 	ProtocolListener ProtocolListenerConfig `json:"protocol_listener,omitempty" yaml:"protocol_listener,omitempty"`
 }
 
-// ProtocolListenerConfig configures `kyuu trap listen` and the Postgres/SMTP decoy values that point to it.
+// ProtocolListenerConfig configures the Postgres/SMTP decoy listeners (`kyuu serve`, `kyuu trap listen`) and
+// the decoy values that point to them. kyuu serve starts a listener only when its address is set.
 type ProtocolListenerConfig struct {
 	PublicHost   string `json:"public_host,omitempty" yaml:"public_host,omitempty"`
 	PostgresAddr string `json:"postgres_addr,omitempty" yaml:"postgres_addr,omitempty"`

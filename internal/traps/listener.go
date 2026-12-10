@@ -1,6 +1,6 @@
 package traps
 
-// Protocol listener for Postgres and SMTP decoy values (`kyuu trap listen`).
+// Protocol listener for Postgres and SMTP decoy values (`kyuu serve --postgres --smtp`, `kyuu trap listen`).
 //
 // The listener only answers inbound connections. It never opens a connection, never relays or
 // delivers mail, never returns data rows, and never contacts the source. Everything a client sends

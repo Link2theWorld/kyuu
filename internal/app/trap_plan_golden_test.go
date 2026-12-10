@@ -42,7 +42,7 @@ func TestTrapPlanSingleHostGolden(t *testing.T) {
 			name:   "host-01-protocol-listener",
 			target: demoFixtureTarget(t, "host-01"),
 			opts:   TrapPlanOptions{CallbackMode: "protocol_listener", CallbackURL: "https://decoys.example.com"},
-			sha256: "3e755ef29363a5709a50a79f9227b89bc2b8268ee98a1dbf882c45ed84af42c9",
+			sha256: "c2b7687dac44a86331a28b058ca63b42a652deb01c87225a506e93c4183385cd",
 		},
 	}
 	for _, tc := range cases {
