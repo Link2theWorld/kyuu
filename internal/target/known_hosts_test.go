@@ -12,30 +12,23 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/Link2theWorld/kyuu/internal/target"
 )
 
-// Regression: the agentless/enforce/forensics SSH path must negotiate the key type pinned in
-// known_hosts, so an ed25519-only file works against a server that also has an ECDSA host key.
-func TestEphemeralSSHCollector_Ed25519OnlyKnownHostsAgainstMultiKeyServer(t *testing.T) {
-	edHost, _ := generateEd25519KeyPEM(t)
-	ecPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ecHost, err := ssh.NewSignerFromKey(ecPriv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	clientSigner, clientPEM := generateEd25519KeyPEM(t)
-
+// startMultiKeyTargetSSHServer runs an SSH server that, like a stock OpenSSH install, holds both ECDSA
+// and Ed25519 host keys and answers exec requests with sampleSnapshotOutput. It returns the port and a
+// counter of accepted TCP connections (one per client handshake).
+func startMultiKeyTargetSSHServer(t *testing.T, edHost, ecHost ssh.Signer, clientPub ssh.PublicKey) (string, *atomic.Int32) {
+	t.Helper()
 	srvCfg := &ssh.ServerConfig{
 		PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			if bytes.Equal(key.Marshal(), clientSigner.PublicKey().Marshal()) {
+			if bytes.Equal(key.Marshal(), clientPub.Marshal()) {
 				return &ssh.Permissions{}, nil
 			}
 			return nil, errors.New("unauthorized")
@@ -48,13 +41,15 @@ func TestEphemeralSSHCollector_Ed25519OnlyKnownHostsAgainstMultiKeyServer(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	t.Cleanup(func() { _ = ln.Close() })
+	conns := &atomic.Int32{}
 	go func() {
 		for {
 			c, aErr := ln.Accept()
 			if aErr != nil {
 				return
 			}
+			conns.Add(1)
 			go func(c net.Conn) {
 				defer c.Close()
 				_, chans, reqs, hErr := ssh.NewServerConn(c, srvCfg)
@@ -86,15 +81,39 @@ func TestEphemeralSSHCollector_Ed25519OnlyKnownHostsAgainstMultiKeyServer(t *tes
 			}(c)
 		}
 	}()
-
 	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	return portStr, conns
+}
+
+func testECDSAHostKey(t *testing.T) ssh.Signer {
+	t.Helper()
+	ecPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecHost, err := ssh.NewSignerFromKey(ecPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ecHost
+}
+
+// Regression: the agentless/enforce/forensics SSH path must negotiate the key type pinned in
+// known_hosts, so an ed25519-only file works against a server that also has an ECDSA host key.
+func TestEphemeralSSHCollector_Ed25519OnlyKnownHostsAgainstMultiKeyServer(t *testing.T) {
+	edHost, _ := generateEd25519KeyPEM(t)
+	ecHost := testECDSAHostKey(t)
+	clientSigner, clientPEM := generateEd25519KeyPEM(t)
+	portStr, _ := startMultiKeyTargetSSHServer(t, edHost, ecHost, clientSigner.PublicKey())
+
 	spec, err := target.Resolve("triage@127.0.0.1:" + portStr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	collect := func(hostKey ssh.PublicKey) error {
+	hostToken := "[127.0.0.1]:" + portStr
+	collect := func(hostField string, hostKey ssh.PublicKey) error {
 		khPath := filepath.Join(t.TempDir(), "known_hosts")
-		line := "[127.0.0.1]:" + portStr + " " + string(ssh.MarshalAuthorizedKey(hostKey))
+		line := hostField + " " + string(ssh.MarshalAuthorizedKey(hostKey))
 		if err := os.WriteFile(khPath, []byte(line), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -109,11 +128,76 @@ func TestEphemeralSSHCollector_Ed25519OnlyKnownHostsAgainstMultiKeyServer(t *tes
 		return err
 	}
 
-	if err := collect(edHost.PublicKey()); err != nil {
+	if err := collect(hostToken, edHost.PublicKey()); err != nil {
 		t.Fatalf("ed25519-only known_hosts: CollectSpec failed: %v", err)
 	}
+	// HashKnownHosts yes (the Ubuntu/Debian default) writes |1|salt|hash host fields.
+	if err := collect(knownhosts.HashHostname(hostToken), edHost.PublicKey()); err != nil {
+		t.Fatalf("hashed ed25519-only known_hosts: CollectSpec failed: %v", err)
+	}
 	otherEd, _ := generateEd25519KeyPEM(t)
-	if err := collect(otherEd.PublicKey()); err == nil || !strings.Contains(err.Error(), "host key mismatch") {
+	if err := collect(hostToken, otherEd.PublicKey()); err == nil || !strings.Contains(err.Error(), "host key mismatch") {
 		t.Fatalf("expected host key mismatch, got %v", err)
+	}
+}
+
+// Regression: --host-key-fp pins one SHA256 fingerprint without a key type. A server holding ECDSA and
+// Ed25519 keys presents ECDSA by default, so an ed25519 pin must be retried per key family.
+func TestEphemeralSSHCollector_FingerprintPinAgainstMultiKeyServer(t *testing.T) {
+	edHost, _ := generateEd25519KeyPEM(t)
+	ecHost := testECDSAHostKey(t)
+	clientSigner, clientPEM := generateEd25519KeyPEM(t)
+	portStr, conns := startMultiKeyTargetSSHServer(t, edHost, ecHost, clientSigner.PublicKey())
+
+	spec, err := target.Resolve("triage@127.0.0.1:" + portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collect := func(fp string, keyPEM []byte) (int32, error) {
+		conns.Store(0)
+		col := target.NewEphemeralSSHCollector(nil)
+		col.UseSSHAgent = false
+		col.PrivateKeyPEM = keyPEM
+		col.TrustedHostKeyFingerprint = fp
+		facts, err := col.CollectSpec(context.Background(), spec)
+		if err == nil && len(facts) == 0 {
+			t.Fatalf("expected facts from live SSH session")
+		}
+		return conns.Load(), err
+	}
+
+	edFP := ssh.FingerprintSHA256(edHost.PublicKey())
+	if n, err := collect(edFP, clientPEM); err != nil {
+		t.Fatalf("ed25519 fingerprint pin: CollectSpec failed: %v", err)
+	} else if n != 2 {
+		t.Fatalf("ed25519 fingerprint pin: %d handshakes, want 2 (ecdsa, then ed25519)", n)
+	}
+	if n, err := collect(ssh.FingerprintSHA256(ecHost.PublicKey()), clientPEM); err != nil {
+		t.Fatalf("ecdsa fingerprint pin: CollectSpec failed: %v", err)
+	} else if n != 1 {
+		t.Fatalf("ecdsa fingerprint pin: %d handshakes, want 1", n)
+	}
+
+	otherEd, _ := generateEd25519KeyPEM(t)
+	n, err := collect(ssh.FingerprintSHA256(otherEd.PublicKey()), clientPEM)
+	if !errors.Is(err, target.ErrSSHHostKeyMismatch) || !strings.Contains(err.Error(), "fingerprint mismatch") {
+		t.Fatalf("expected fingerprint mismatch, got %v", err)
+	}
+	if !strings.Contains(err.Error(), edFP) || !strings.Contains(err.Error(), ssh.FingerprintSHA256(ecHost.PublicKey())) {
+		t.Fatalf("mismatch error should list the presented keys, got %v", err)
+	}
+	if n > 4 {
+		t.Fatalf("unrelated fingerprint: %d handshakes, want at most 4", n)
+	}
+
+	// Errors other than a mismatch are not retried: the ed25519 key matches on the second handshake,
+	// then authentication fails and no further family is tried.
+	_, wrongClientPEM := generateEd25519KeyPEM(t)
+	n, err = collect(edFP, wrongClientPEM)
+	if err == nil || errors.Is(err, target.ErrSSHHostKeyMismatch) || !strings.Contains(err.Error(), "unable to authenticate") {
+		t.Fatalf("expected authentication failure, got %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("auth failure: %d handshakes, want 2", n)
 	}
 }

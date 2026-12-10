@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -100,6 +101,67 @@ func TestKnownHostsHostKeyAlgorithms(t *testing.T) {
 			got := kh.HostKeyAlgorithms(tc.hostname, tc.remote)
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("HostKeyAlgorithms(%q) = %v, want %v", tc.hostname, got, tc.want)
+			}
+		})
+	}
+}
+
+// Hashed host fields (HashKnownHosts yes, the Ubuntu/Debian default) and OpenSSH host patterns must
+// match the same way in the callback and in HostKeyAlgorithms.
+func TestKnownHostsHashedAndPatternEntries(t *testing.T) {
+	edSigner, _ := generateTestEd25519SSHKey(t)
+	ed := knownHostsKey(edSigner.PublicKey())
+	remote := &net.TCPAddr{IP: net.ParseIP("10.10.0.10"), Port: 22}
+
+	cases := []struct {
+		name     string
+		hosts    string
+		hostname string
+		remote   net.Addr
+		match    bool
+	}{
+		{"hashed host", knownhosts.HashHostname("10.10.0.10"), "10.10.0.10:22", nil, true},
+		{"hashed host with port", knownhosts.HashHostname("[10.10.0.10]:2222"), "10.10.0.10:2222", nil, true},
+		{"hashed wrong host", knownhosts.HashHostname("10.10.0.10"), "10.10.0.11:22", nil, false},
+		{"hashed wrong port", knownhosts.HashHostname("10.10.0.10"), "10.10.0.10:2222", nil, false},
+		{"hashed matched by remote address", knownhosts.HashHostname("10.10.0.10"), "web.internal:22", remote, true},
+		{"hashed name is case-insensitive", knownhosts.HashHostname("web.internal"), "WEB.Internal:22", nil, true},
+		{"malformed hashed entry", "|1|bm90LWJhc2U2NA|!!", "10.10.0.10:22", nil, false},
+		{"domain wildcard", "*.example.com", "web.example.com:22", nil, true},
+		{"domain wildcard needs a label", "*.example.com", "example.com:22", nil, false},
+		{"domain wildcard other port", "*.example.com", "web.example.com:2222", nil, false},
+		{"bracketed wildcard with port", "[*.example.com]:2222", "web.example.com:2222", nil, true},
+		{"single-character wildcard", "10.10.0.?", "10.10.0.7:22", nil, true},
+		{"single-character wildcard is one character", "10.10.0.?", "10.10.0.10:22", nil, false},
+		{"negation excludes the line", "!10.10.0.10,10.10.0.*", "10.10.0.10:22", nil, false},
+		{"negation after a match", "10.10.0.*,!10.10.0.10", "10.10.0.10:22", nil, false},
+		{"negation spares other hosts", "!10.10.0.10,10.10.0.*", "10.10.0.11:22", nil, true},
+		{"negation alone matches nothing", "!10.10.0.10", "10.10.0.11:22", nil, false},
+		{"negated remote address", "!10.10.0.10,*", "web.internal:22", remote, false},
+		{"hashed entry in a list with negation", "!10.10.0.11," + knownhosts.HashHostname("10.10.0.10"), "10.10.0.10:22", nil, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			kh, err := collectors.LoadKnownHosts(writeKnownHostsFile(t, tc.hosts+" "+ed))
+			if err != nil {
+				t.Fatalf("LoadKnownHosts: %v", err)
+			}
+			algos := kh.HostKeyAlgorithms(tc.hostname, tc.remote)
+			cbErr := kh.HostKeyCallback()(tc.hostname, tc.remote, edSigner.PublicKey())
+			if tc.match {
+				if !slices.Equal(algos, []string{ssh.KeyAlgoED25519}) {
+					t.Fatalf("HostKeyAlgorithms(%q) = %v, want [%s]", tc.hostname, algos, ssh.KeyAlgoED25519)
+				}
+				if cbErr != nil {
+					t.Fatalf("callback(%q): %v", tc.hostname, cbErr)
+				}
+				return
+			}
+			if algos != nil {
+				t.Fatalf("HostKeyAlgorithms(%q) = %v, want nil", tc.hostname, algos)
+			}
+			if cbErr == nil || !strings.Contains(cbErr.Error(), "unknown ssh host") {
+				t.Fatalf("callback(%q): expected unknown ssh host, got %v", tc.hostname, cbErr)
 			}
 		})
 	}
@@ -220,6 +282,11 @@ func TestSSHCollector_Ed25519OnlyKnownHostsAgainstMultiKeyServer(t *testing.T) {
 	}
 	if len(facts) == 0 {
 		t.Fatalf("expected facts from ed25519-only known_hosts collection")
+	}
+
+	// HashKnownHosts yes (the Ubuntu/Debian default) writes |1|salt|hash host fields.
+	if _, err := collect(writeKnownHostsFile(t, knownhosts.HashHostname(hostToken)+" "+knownHostsKey(edHost.PublicKey()))); err != nil {
+		t.Fatalf("hashed ed25519-only known_hosts: Collect failed: %v", err)
 	}
 
 	// A different key of the same type is still a hard mismatch.
