@@ -365,6 +365,79 @@ func TestOOBServiceEndpointFixtureWithoutServices(t *testing.T) {
 	}
 }
 
+// Squid access logs: CONNECT tunnels and plain HTTP requests through the egress proxy.
+func TestOOBServiceEndpointFromSquidProxyLog(t *testing.T) {
+	facts := oobFixtureFacts(t, filepath.Join("proxy", "with"))
+	byRule := evaluateEgressRules(t, facts, DefaultRuleOptions())
+
+	oob := map[string]core.Finding{}
+	for _, f := range byRule[RuleOOBServiceEndpointID] {
+		oob[strVal(f.Evidence["service"])] = f
+	}
+	var names []string
+	for n := range oob {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	want := []string{"Burp Collaborator", "RequestCatcher", "localtunnel"}
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("oob services = %v, want %v", names, want)
+	}
+	for _, f := range oob {
+		if f.Severity != core.RiskHigh {
+			t.Errorf("%s: severity %s, want HIGH", f.Title, f.Severity)
+		}
+		if got := strSlice(f.Evidence["sources"]); !reflect.DeepEqual(got, []string{"proxy_log"}) {
+			t.Errorf("%s: sources = %v", f.Title, got)
+		}
+	}
+
+	bin := oob["RequestCatcher"]
+	if got := strSlice(bin.Evidence["observed_hosts"]); !reflect.DeepEqual(got, []string{"bin7.requestcatcher.com"}) {
+		t.Errorf("request bin observed_hosts = %v", got)
+	}
+	if got := bin.Evidence["ports"]; !reflect.DeepEqual(got, []int{443}) {
+		t.Errorf("request bin ports = %v", got)
+	}
+	collab := oob["Burp Collaborator"]
+	if collab.Title != "Outbound traffic to OAST domain oastify.com" {
+		t.Errorf("title %q", collab.Title)
+	}
+	if got := collab.Evidence["ports"]; !reflect.DeepEqual(got, []int{80}) {
+		t.Errorf("OAST ports = %v", got)
+	}
+	if _, shown := collab.Evidence["observed_hosts"]; shown {
+		t.Errorf("OAST labels must not be shown: %+v", collab.Evidence)
+	}
+
+	raw, err := json.Marshal(byRule[RuleOOBServiceEndpointID])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leak := range []string{"q1w2e3", "9f8e7d", "example.com"} {
+		if strings.Contains(string(raw), leak) {
+			t.Errorf("finding JSON contains %q", leak)
+		}
+	}
+
+	bundle, err := GenerateAllowlist(AllowlistOptions{TargetID: "host-01", Facts: facts, RuleOpts: DefaultRuleOptions(), Now: oobFixtureNow})
+	if err != nil {
+		t.Fatalf("GenerateAllowlist: %v", err)
+	}
+	var never []string
+	for _, n := range bundle.NeverAllowed {
+		never = append(never, n.Domain)
+	}
+	if wantNever := []string{"loca.lt", "oastify.com", "requestcatcher.com"}; !reflect.DeepEqual(never, wantNever) {
+		t.Errorf("never allowed = %v, want %v", never, wantNever)
+	}
+
+	byRule = evaluateEgressRules(t, oobFixtureFacts(t, filepath.Join("proxy", "without")), DefaultRuleOptions())
+	if got := byRule[RuleOOBServiceEndpointID]; len(got) != 0 {
+		t.Fatalf("expected no OOB findings for look-alike proxy hosts, got %+v", got)
+	}
+}
+
 func TestOOBServiceEndpointSeverityAndExemptions(t *testing.T) {
 	facts := oobFixtureFacts(t, "with")
 	nonCore := core.NewFact("fixture", "host-01", collectors.FactHostMeta, "host-01", map[string]any{
