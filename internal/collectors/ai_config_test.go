@@ -46,3 +46,35 @@ services:
 		t.Fatalf("non-AI image got settings: %+v", a.AIConfig)
 	}
 }
+
+func TestManifestParsersCoverAIServicePackages(t *testing.T) {
+	py := collectors.ParseRequirementsTxt("/srv/ai/requirements.txt",
+		"litellm[proxy]==1.55.3\nOpen_WebUI==0.5.20 ; python_version >= '3.11'\nrequests==2.32.3\n")
+	want := map[string]string{"litellm": "1.55.3", "open-webui": "0.5.20", "requests": "2.32.3"}
+	if len(py) != len(want) {
+		t.Fatalf("requirements entries = %+v", py)
+	}
+	for _, d := range py {
+		if d.Ecosystem != "PyPI" || want[d.Package] != d.Version {
+			t.Fatalf("unexpected requirements entry %+v", d)
+		}
+	}
+
+	npm := collectors.ParsePackageJSON("/srv/mcp/package.json", `{
+	  "dependencies": {"express": "^4.21.2"},
+	  "devDependencies": {"@modelcontextprotocol/inspector": "^0.14.0", "typescript": "^5.6.0"}
+	}`)
+	got := map[string]string{}
+	for _, d := range npm {
+		if d.Ecosystem != "npm" || d.Scope != "repo" {
+			t.Fatalf("unexpected package.json entry %+v", d)
+		}
+		got[d.Package] = d.Version
+	}
+	if got["@modelcontextprotocol/inspector"] != "0.14.0" || got["express"] != "4.21.2" {
+		t.Fatalf("package.json entries = %v", got)
+	}
+	if _, ok := got["typescript"]; ok {
+		t.Fatalf("development dependency outside the AI service catalog was kept: %v", got)
+	}
+}

@@ -88,6 +88,21 @@ func AIServiceBySlug(slug string) (AIService, bool) {
 	return AIService{}, false
 }
 
+// IsAIServicePackage reports whether ecosystem/name is the upstream package of a cataloged AI service. PyPI names
+// compare in normalized form (case-insensitive, "_" and "." equal to "-").
+func IsAIServicePackage(ecosystem, name string) bool {
+	n := strings.TrimSpace(name)
+	if strings.EqualFold(ecosystem, "PyPI") {
+		n = strings.NewReplacer("_", "-", ".", "-").Replace(strings.ToLower(n))
+	}
+	for _, svc := range AIServices {
+		if svc.Package != "" && strings.EqualFold(svc.Ecosystem, ecosystem) && svc.Package == n {
+			return true
+		}
+	}
+	return false
+}
+
 // AIServiceForProcess identifies an AI service from a process name, falling back to a unique default port
 // when the process is a generic runtime (python, node, docker-proxy, ...).
 func AIServiceForProcess(process string, port int) (AIService, bool) {

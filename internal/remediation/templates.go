@@ -15,6 +15,7 @@ const (
 	TemplateZT02DatabaseBindLocalhost   = "ZT-02/database-bind-localhost"
 	TemplateZT02SSHRestrictTailscale    = "ZT-02/ssh-restrict-tailscale"
 	TemplateZT02PanelTunnelIsolate      = "ZT-02/panel-tunnel-isolate"
+	TemplateZT02AIServiceSettings       = "ZT-02/ai-service-settings"
 	TemplateZT06ContainerLeastPrivilege = "ZT-06/container-least-privilege"
 	TemplateZT01ComposeSecretRotate     = "ZT-01/compose-secret-rotate"
 	TemplateZT01EnvTokenRotate          = "ZT-01/env-token-rotate"
@@ -51,6 +52,13 @@ func (t dynamicTemplate) Render(finding core.Finding, params map[string]string) 
 var (
 	winPathParam = regexp.MustCompile(`^[A-Za-z]:\\[A-Za-z0-9 _.()\\-]{1,240}$`)
 	winNameParam = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$`)
+)
+
+// AI service settings parameters: a container name, environment variable names and an absolute compose path.
+var (
+	containerNameParam = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	envKeyParam        = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+	composePathParam   = regexp.MustCompile(`^/[A-Za-z0-9_./-]{1,240}$`)
 )
 
 // windowsTokenCommand prints a random 32-byte hex token in Windows PowerShell 5.1.
@@ -157,6 +165,40 @@ func BuiltinTemplates() []core.RemediationTemplate {
 						fmt.Sprintf("sudo tailscale serve --bg http://127.0.0.1:%s", port),
 					},
 					Notes: fmt.Sprintf("Bind %s to 127.0.0.1:%s and publish access only over Tailscale or Cloudflare Tunnel.", panel, port),
+				}, nil
+			},
+		},
+		dynamicTemplate{
+			id: TemplateZT02AIServiceSettings,
+			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
+				fix := paramOrDefault(params, "fix", "Change the reported settings in the container environment.")
+				copied := map[string]string{"fix": fix}
+				var commands []string
+				notes := fix
+				if p := strings.TrimSpace(params["compose_path"]); composePathParam.MatchString(p) && !strings.Contains(p, "..") {
+					copied["compose_path"] = p
+					commands = append(commands, fmt.Sprintf("docker compose -f %s up -d", p))
+					notes += fmt.Sprintf(" Edit the service in %s and recreate it.", filepath.Base(p))
+				} else {
+					notes += " Recreate the container with the new settings."
+				}
+				var keys []string
+				for _, k := range strings.Split(params["keys"], ",") {
+					if k = strings.TrimSpace(k); envKeyParam.MatchString(k) {
+						keys = append(keys, k)
+					}
+				}
+				if c := strings.TrimSpace(params["container"]); containerNameParam.MatchString(c) && len(keys) > 0 {
+					copied["container"] = c
+					copied["keys"] = strings.Join(keys, ",")
+					// Prints only the listed settings, which hold no secret values.
+					commands = append(commands, fmt.Sprintf("docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' %s | grep -E '^(%s)='", c, strings.Join(keys, "|")))
+				}
+				return core.RemediationPlan{
+					TemplateID: TemplateZT02AIServiceSettings,
+					Params:     copied,
+					Commands:   commands,
+					Notes:      notes,
 				}, nil
 			},
 		},
