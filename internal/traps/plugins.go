@@ -285,6 +285,7 @@ func (p FakeOpsDocPlugin) ParseTrigger(rawPayload []byte, headers map[string]str
 // ProxyRoutePlugin generates Caddy, Nginx, and Traefik decoy route snippets (TrapTierExternal)
 // forwarding internet scanner probes (see DefaultProxyDecoyRoutes) to the daily Recon Digest.
 // With per_source_values=true, kyuu serve answers each read with values derived from the reader's network.
+// With decoy_depth=true as well, the backup link answers with an archive holding a second per-source value.
 type ProxyRoutePlugin struct{}
 
 func (ProxyRoutePlugin) ID() string          { return PluginIDProxyRoute }
@@ -333,6 +334,11 @@ func (p ProxyRoutePlugin) Issue(spec core.TrapSpec) (core.IssuedTrap, []core.Tra
 	// Optional per-source values: kyuu serve (direct_serve) answers route reads with values derived from the
 	// reader's network. The route key lets kyuu serve trust the client IP header set by this proxy snippet.
 	perSource := isTruthyParam(spec.Params[paramPerSourceValues])
+	// Optional decoy depth: the backup link answers with an archive that holds a second per-source value.
+	depth := isTruthyParam(spec.Params[paramDecoyDepth])
+	if depth && !perSource {
+		return core.IssuedTrap{}, nil, fmt.Errorf("traps: %s needs %s", paramDecoyDepth, paramPerSourceValues)
+	}
 	target, err := listenerTargetFromParams(spec.Params)
 	if err != nil {
 		return core.IssuedTrap{}, nil, err
@@ -380,6 +386,9 @@ func (p ProxyRoutePlugin) Issue(spec core.TrapSpec) (core.IssuedTrap, []core.Tra
 	if perSource {
 		meta[paramPerSourceValues] = "true"
 		meta["route_key_sha256"] = sha256HexString(routeKey)
+		if depth {
+			meta[paramDecoyDepth] = "true"
+		}
 		if target.known() {
 			meta[paramListenerHost] = target.Host
 			meta[paramPostgresPort] = strconv.Itoa(target.PostgresPort)

@@ -1,6 +1,8 @@
 package traps
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"fmt"
@@ -72,6 +74,23 @@ func perSourceEnabled(trap *core.IssuedTrap) bool {
 	return trap != nil && trap.Tier == core.TrapTierExternal && trap.Metadata[paramPerSourceValues] == "true"
 }
 
+// decoyDepthEnabled reports whether the backup link of a per-source trap answers with a decoy archive.
+func decoyDepthEnabled(trap *core.IssuedTrap) bool {
+	return perSourceEnabled(trap) && trap.Metadata[paramDecoyDepth] == "true"
+}
+
+// valueDepth returns the decoy hops between a route read and a value of kind: 0 for values in a route
+// body, 1 for the backup link listed in the backup index, 2 for the key inside the backup archive.
+func valueDepth(kind string) int {
+	switch kind {
+	case valueKindBackup:
+		return 1
+	case valueKindArchiveKey:
+		return 2
+	}
+	return 0
+}
+
 // perSourceReaderIP returns the reader address for a per-source route read. The client IP header is
 // trusted only when the request carries the trap's route key (set by the generated proxy snippet).
 func (r *Receiver) perSourceReaderIP(req *http.Request, trap *core.IssuedTrap) (string, bool) {
@@ -133,8 +152,72 @@ func (r *Receiver) renderPerSourceRead(trap *core.IssuedTrap, route, readerIP st
 	salt := perSourceSalt(r.cfg.HMACSecret, trap.TokenID)
 	vals := externalValueSet(salt, network, target.known())
 	apiBase := strings.TrimRight(strings.TrimSpace(trap.CallbackURL), "/")
-	served := renderExternalRouteBody(route, vals, target, apiBase, trap.CreatedAt)
+	// With decoy depth, the backup index lists the size of the archive the backup link answers with.
+	var archiveSize int
+	if decoyDepthEnabled(trap) && externalRouteProfile(route) == "backup_index" {
+		archiveKey, _ := externalValue(salt, valueKindArchiveKey, network)
+		archiveSize = len(renderDecoyArchive(archiveKey, apiBase, backupDay(trap.CreatedAt)))
+	}
+	served := renderExternalRouteBody(route, vals, target, apiBase, trap.CreatedAt, archiveSize)
 	return &served
+}
+
+// renderArchiveDownload answers a backup link use with the decoy archive when the trap has decoy depth.
+// The archive key is derived from the network that read the backup index, so its later use names that
+// network even when the archive was fetched from another one.
+func (r *Receiver) renderArchiveDownload(trap *core.IssuedTrap, use *externalUse) *servedDecoy {
+	if !decoyDepthEnabled(trap) || use == nil || use.Kind != valueKindBackup || len(r.cfg.HMACSecret) == 0 {
+		return nil
+	}
+	salt := perSourceSalt(r.cfg.HMACSecret, trap.TokenID)
+	archiveKey, _ := externalValue(salt, valueKindArchiveKey, use.ReadNetwork)
+	apiBase := strings.TrimRight(strings.TrimSpace(trap.CallbackURL), "/")
+	body := renderDecoyArchive(archiveKey, apiBase, backupDay(trap.CreatedAt))
+	if len(body) == 0 {
+		return nil
+	}
+	return &servedDecoy{ContentType: "application/gzip", Body: body}
+}
+
+// backupDay is the modification time shown for the decoy backup: one day before the trap was issued.
+func backupDay(createdAt time.Time) time.Time {
+	day := createdAt.UTC()
+	if day.IsZero() {
+		day = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	}
+	return day.Add(-24 * time.Hour).Truncate(time.Second)
+}
+
+// renderDecoyDump returns the SQL text inside the decoy archive: a pg_dump of one service token table
+// whose row holds the archive key and an admin API base URL that is served nowhere else.
+func renderDecoyDump(archiveKey, apiBase string, day time.Time) string {
+	created := day.Add(-30*24*time.Hour).Format("2006-01-02 15:04:05") + "+00"
+	return "--\n-- PostgreSQL database dump\n--\n\n" +
+		"-- Dumped from database version 15.6\n-- Dumped by pg_dump version 15.6\n\n" +
+		"SET statement_timeout = 0;\nSET client_encoding = 'UTF8';\nSET standard_conforming_strings = on;\n\n" +
+		"CREATE TABLE public.service_tokens (\n    id integer NOT NULL,\n    name text NOT NULL,\n    token text NOT NULL,\n" +
+		"    base_url text NOT NULL,\n    scope text NOT NULL,\n    created_at timestamp with time zone NOT NULL\n);\n\n" +
+		"COPY public.service_tokens (id, name, token, base_url, scope, created_at) FROM stdin;\n" +
+		"1\tops-admin\t" + archiveKey + "\t" + apiBase + "/admin/api\tadmin\t" + created + "\n" +
+		"\\.\n\n--\n-- PostgreSQL database dump complete\n--\n"
+}
+
+// renderDecoyArchive gzips the decoy dump with a fixed header, so the same key yields the same bytes.
+func renderDecoyArchive(archiveKey, apiBase string, day time.Time) []byte {
+	var buf bytes.Buffer
+	zw, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	if err != nil {
+		return nil
+	}
+	zw.Name = "db-full.sql"
+	zw.ModTime = day
+	if _, err := zw.Write([]byte(renderDecoyDump(archiveKey, apiBase, day))); err != nil {
+		return nil
+	}
+	if err := zw.Close(); err != nil {
+		return nil
+	}
+	return buf.Bytes()
 }
 
 // externalRouteProfile maps a route to the decoy body it serves.
@@ -156,7 +239,9 @@ func externalRouteProfile(route string) string {
 	}
 }
 
-func renderExternalRouteBody(route string, vals decoyValueSet, target listenerTarget, apiBase string, createdAt time.Time) servedDecoy {
+// renderExternalRouteBody renders the body of one route. archiveSize, when positive, is the backup size
+// listed in the backup index.
+func renderExternalRouteBody(route string, vals decoyValueSet, target listenerTarget, apiBase string, createdAt time.Time, archiveSize int) servedDecoy {
 	kinds := []string{ValueKindOpenAI, ValueKindLLMGateway}
 	if target.known() {
 		kinds = append(kinds, ValueKindPostgres, ValueKindSMTP)
@@ -177,15 +262,15 @@ func renderExternalRouteBody(route string, vals decoyValueSet, target listenerTa
 		}
 		return servedDecoy{ContentType: "text/plain; charset=utf-8", Body: []byte(b.String())}
 	case "backup_index":
-		day := createdAt.UTC()
-		if day.IsZero() {
-			day = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		day := backupDay(createdAt)
+		size := 48213377
+		if archiveSize > 0 {
+			size = archiveSize
 		}
-		day = day.Add(-24 * time.Hour)
 		link := fmt.Sprintf("%s/backup/db-full.sql.gz?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=86400&X-Amz-Signature=%s", apiBase, vals.BackupSignature)
 		title := html.EscapeString(route)
-		body := fmt.Sprintf("<!DOCTYPE html>\n<html>\n<head><title>Index of %s</title></head>\n<body>\n<h1>Index of %s</h1><hr><pre><a href=\"../\">../</a>\n<a href=\"%s\">db-full.sql.gz</a>%s%s   48213377\n</pre><hr></body>\n</html>\n",
-			title, title, html.EscapeString(link), strings.Repeat(" ", 36), day.Format("02-Jan-2006 15:04"))
+		body := fmt.Sprintf("<!DOCTYPE html>\n<html>\n<head><title>Index of %s</title></head>\n<body>\n<h1>Index of %s</h1><hr><pre><a href=\"../\">../</a>\n<a href=\"%s\">db-full.sql.gz</a>%s%s %10d\n</pre><hr></body>\n</html>\n",
+			title, title, html.EscapeString(link), strings.Repeat(" ", 36), day.Format("02-Jan-2006 15:04"), size)
 		return servedDecoy{ContentType: "text/html; charset=utf-8", Body: []byte(body)}
 	default:
 		body := "APP_ENV=production\nAPP_DEBUG=false\n" + renderEnvValueLines(kinds, vals, target, apiBase, "\n")
@@ -215,11 +300,12 @@ func (r *Receiver) perSourceTraps(ctx context.Context) []core.IssuedTrap {
 func routeServesKind(route, kind string) bool {
 	switch externalRouteProfile(route) {
 	case "env", "environ":
-		return kind != valueKindBackup
+		return kind != valueKindBackup && kind != valueKindArchiveKey
 	case "gateway_config":
 		return kind == ValueKindOpenAI || kind == ValueKindLLMGateway || kind == ValueKindPostgres
 	case "backup_index":
-		return kind == valueKindBackup
+		// The archive key is reached through the backup link listed in the index.
+		return kind == valueKindBackup || kind == valueKindArchiveKey
 	}
 	return false
 }

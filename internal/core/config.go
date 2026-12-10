@@ -231,6 +231,7 @@ type TrapsConfig struct {
 	ValueKinds       []string               `json:"value_kinds,omitempty" yaml:"value_kinds,omitempty"`
 	ProxyRoutes      []string               `json:"proxy_routes,omitempty" yaml:"proxy_routes,omitempty"`
 	PerSourceValues  bool                   `json:"per_source_values,omitempty" yaml:"per_source_values,omitempty"`
+	DecoyDepth       bool                   `json:"decoy_depth,omitempty" yaml:"decoy_depth,omitempty"`
 	ProtocolListener ProtocolListenerConfig `json:"protocol_listener,omitempty" yaml:"protocol_listener,omitempty"`
 }
 

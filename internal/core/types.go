@@ -1038,11 +1038,14 @@ type ReconDigest struct {
 }
 
 // ValueUseStat records a later use of a value served on an external decoy route: which network read it,
-// which network used it, and when. Networks are /24 for IPv4 and /48 for IPv6.
+// which network used it, and when. Networks are /24 for IPv4 and /48 for IPv6. Depth counts the decoy
+// hops between the route read and the value: 0 for a value in the route body, 1 for the backup link
+// listed in a backup index, 2 for the key inside the backup archive.
 type ValueUseStat struct {
 	Host        string    `json:"host,omitempty" yaml:"host,omitempty"`
 	Route       string    `json:"route" yaml:"route"`
 	ValueKind   string    `json:"value_kind" yaml:"value_kind"`
+	Depth       int       `json:"depth" yaml:"depth"`
 	ReadNetwork string    `json:"read_network" yaml:"read_network"`
 	UseNetwork  string    `json:"use_network" yaml:"use_network"`
 	SameNetwork bool      `json:"same_network" yaml:"same_network"`

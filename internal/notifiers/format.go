@@ -668,7 +668,7 @@ func formatRecon(out *RenderedNotification, recon *core.ReconDigest, minimal boo
 		}
 	}
 	if len(recon.ValueUses) > 0 {
-		lines = append(lines, "Served values used later · Route · Value · Read by · Used by · Delay · Networks")
+		lines = append(lines, "Served values used later · Route · Value · Depth · Read by · Used by · Delay · Networks")
 		for _, u := range recon.ValueUses {
 			route := CleanCopy(core.SanitizeUntrustedText(DefangURLsInText(firstNonEmpty(u.Route, "/")), 80))
 			usedBy := CleanCopy(firstNonEmpty(u.UseNetwork, "unknown"))
@@ -679,11 +679,11 @@ func formatRecon(out *RenderedNotification, recon *core.ReconDigest, minimal boo
 			if !u.ReadAt.IsZero() && !u.UsedAt.IsZero() {
 				delay = ui.FormatDelay(u.UsedAt.Sub(u.ReadAt))
 			}
-			val := fmt.Sprintf("%s · read by %s · used by %s · %s · %d networks",
-				CleanCopy(firstNonEmpty(u.ValueKind, "unknown")), CleanCopy(firstNonEmpty(u.ReadNetwork, "unknown")), usedBy, delay, u.UseNetworks)
+			val := fmt.Sprintf("%s · depth %d · read by %s · used by %s · %s · %d networks",
+				CleanCopy(firstNonEmpty(u.ValueKind, "unknown")), u.Depth, CleanCopy(firstNonEmpty(u.ReadNetwork, "unknown")), usedBy, delay, u.UseNetworks)
 			out.Fields = append(out.Fields, RenderedField{Name: "Value used · " + route, Value: val})
-			lines = append(lines, fmt.Sprintf("%s · %s · %s · %s · %s · %d", route,
-				CleanCopy(firstNonEmpty(u.ValueKind, "unknown")), CleanCopy(firstNonEmpty(u.ReadNetwork, "unknown")), usedBy, delay, u.UseNetworks))
+			lines = append(lines, fmt.Sprintf("%s · %s · %d · %s · %s · %s · %d", route,
+				CleanCopy(firstNonEmpty(u.ValueKind, "unknown")), u.Depth, CleanCopy(firstNonEmpty(u.ReadNetwork, "unknown")), usedBy, delay, u.UseNetworks))
 		}
 	}
 	out.PlainText = strings.Join(lines, "\n")

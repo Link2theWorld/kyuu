@@ -97,6 +97,7 @@ const (
 	KeyReconUsesTitle     = "recon.uses.title"
 	KeyReconColRoute      = "recon.col.route"
 	KeyReconColValue      = "recon.col.value"
+	KeyReconColDepth      = "recon.col.depth"
 	KeyReconColReadBy     = "recon.col.read_by"
 	KeyReconColUsedBy     = "recon.col.used_by"
 	KeyReconColDelay      = "recon.col.delay"
@@ -197,6 +198,7 @@ var englishMessages = map[string]string{
 	KeyReconUsesTitle:     "Served values used later",
 	KeyReconColRoute:      "Route",
 	KeyReconColValue:      "Value",
+	KeyReconColDepth:      "Depth",
 	KeyReconColReadBy:     "Read by",
 	KeyReconColUsedBy:     "Used by",
 	KeyReconColDelay:      "Delay",

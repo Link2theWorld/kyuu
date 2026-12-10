@@ -65,7 +65,7 @@ func TestPerSourceValues_DeterministicPerSaltAndNetwork(t *testing.T) {
 	}
 
 	networks := []string{"203.0.113.0/24", "198.51.100.0/24", "2001:db8:1::/48"}
-	for _, kind := range []string{ValueKindOpenAI, ValueKindLLMGateway, ValueKindPostgres, ValueKindSMTP, valueKindBackup} {
+	for _, kind := range []string{ValueKindOpenAI, ValueKindLLMGateway, ValueKindPostgres, ValueKindSMTP, valueKindBackup, valueKindArchiveKey} {
 		seen := make(map[string]string)
 		for _, network := range networks {
 			value, password := externalValue(salt, kind, network)
@@ -158,6 +158,15 @@ type perSourceFixture struct {
 
 func newPerSourceFixture(t *testing.T, withListener bool) *perSourceFixture {
 	t.Helper()
+	d := DecoyDefaults{PerSourceValues: true}
+	if withListener {
+		d.ListenerHost = testListenerHost
+	}
+	return newPerSourceFixtureWith(t, d)
+}
+
+func newPerSourceFixtureWith(t *testing.T, d DecoyDefaults) *perSourceFixture {
+	t.Helper()
 	f := &perSourceFixture{
 		t:     t,
 		st:    openTestStore(t),
@@ -178,10 +187,6 @@ func newPerSourceFixture(t *testing.T, withListener bool) *perSourceFixture {
 	f.srv = httptest.NewServer(rec)
 	t.Cleanup(f.srv.Close)
 
-	d := DecoyDefaults{PerSourceValues: true}
-	if withListener {
-		d.ListenerHost = testListenerHost
-	}
 	defaults, err := d.SpecParams()
 	if err != nil {
 		t.Fatalf("SpecParams: %v", err)
@@ -428,7 +433,7 @@ func TestPerSourceRoutes_LaterUseIsExternalValueUsedNotIntrusion(t *testing.T) {
 	if first.Route != "/.env" || first.ReadNetwork != "203.0.113.0/24" || first.UseNetwork != "192.0.2.0/24" || !first.ReadAt.Equal(readAt) || first.UsedAt.Sub(first.ReadAt) != 82*time.Second {
 		t.Errorf("first use = %+v", first)
 	}
-	if backup.ValueKind != valueKindBackup || backup.Route != "/backup/" || backup.ReadNetwork != "2001:db8:5::/48" || backup.UseNetwork != "203.0.113.0/24" || backup.UseNetworks != 1 {
+	if backup.ValueKind != valueKindBackup || backup.Depth != 1 || first.Depth != 0 || backup.Route != "/backup/" || backup.ReadNetwork != "2001:db8:5::/48" || backup.UseNetwork != "203.0.113.0/24" || backup.UseNetworks != 1 {
 		t.Errorf("backup use = %+v", backup)
 	}
 	// Uses are intel rows, never counted as recon hits: 3 route reads plus the unmatched request.

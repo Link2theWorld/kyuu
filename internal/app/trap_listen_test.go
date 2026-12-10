@@ -120,6 +120,14 @@ func TestTrapProtocolListener_PlanSelfTestAndListen(t *testing.T) {
 	}
 	updateTrapsConfig(t, g.ConfigPath, func(tc *core.TrapsConfig) { tc.PerSourceValues = false })
 
+	// Decoy depth serves its archive from per-source values only.
+	updateTrapsConfig(t, g.ConfigPath, func(tc *core.TrapsConfig) { tc.DecoyDepth = true })
+	_, err = app.RunTrapPlan(ctx, g, app.TrapPlanOptions{OutputDir: filepath.Join(tmpDir, "depth"), CallbackMode: "direct_serve", CallbackURL: "https://canary.example.com"})
+	if err == nil || !strings.Contains(err.Error(), "decoy_depth") {
+		t.Fatalf("decoy_depth without per_source_values: %v", err)
+	}
+	updateTrapsConfig(t, g.ConfigPath, func(tc *core.TrapsConfig) { tc.DecoyDepth = false })
+
 	// protocol_listener mode points Postgres and SMTP values at the callback host.
 	var planBuf bytes.Buffer
 	gPlan := g

@@ -31,6 +31,8 @@ const (
 
 	// valueKindBackup is served on external routes only: the signature of a backup download URL.
 	valueKindBackup = "backup"
+	// valueKindArchiveKey is served only inside the decoy backup archive (decoy_depth): a service token.
+	valueKindArchiveKey = "archive_key"
 )
 
 // Spec params understood by the value-kind aware plugins.
@@ -40,6 +42,7 @@ const (
 	paramPostgresPort    = "postgres_port"
 	paramSMTPPort        = "smtp_port"
 	paramPerSourceValues = "per_source_values"
+	paramDecoyDepth      = "decoy_depth"
 )
 
 const (
@@ -53,6 +56,7 @@ const (
 	gatewayKeyPrefix   = "sk-"
 	postgresUserPrefix = "app_ro_"
 	smtpUserPrefix     = "notify-"
+	archiveKeyPrefix   = "adm_"
 	decoyDatabaseName  = "app_prod"
 	backupSignatureLen = 64
 	base62Alphabet     = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
@@ -106,6 +110,7 @@ type DecoyDefaults struct {
 	ValueKinds      []string // value kinds for trap.fake_env and trap.fake_ops_doc (default: http)
 	ProxyRoutes     []string // external decoy routes (default: DefaultProxyDecoyRoutes)
 	PerSourceValues bool     // serve per-source values on external routes (direct_serve only)
+	DecoyDepth      bool     // serve a backup archive holding a second value behind the backup link (needs PerSourceValues)
 	ListenerHost    string   // host answering decoy logins (kyuu serve --postgres --smtp); enables postgres and smtp values
 	PostgresPort    int      // public Postgres port written into decoys (default 5432)
 	SMTPPort        int      // public SMTP port written into decoys (default 587)
@@ -157,6 +162,12 @@ func (d DecoyDefaults) SpecParams() (map[string]map[string]string, error) {
 	}
 	if d.PerSourceValues {
 		external[paramPerSourceValues] = "true"
+	}
+	if d.DecoyDepth {
+		if !d.PerSourceValues {
+			return nil, fmt.Errorf("traps: %s needs %s", paramDecoyDepth, paramPerSourceValues)
+		}
+		external[paramDecoyDepth] = "true"
 	}
 
 	out := make(map[string]map[string]string)
@@ -553,6 +564,8 @@ func externalValue(salt []byte, kind, network string) (presented, password strin
 	case valueKindBackup:
 		rest := hex.EncodeToString(expandHMAC(salt, "body|"+kind+"|"+network, (backupSignatureLen-valueTagHexLen)/2))
 		return tag + rest, ""
+	case valueKindArchiveKey:
+		return archiveKeyPrefix + tag + externalBody(salt, kind, network, 32), ""
 	}
 	return "", ""
 }
@@ -587,6 +600,8 @@ func splitDecoyValue(v string) (kind, tag string, ok bool) {
 		kind, rest = ValueKindSMTP, v[len(smtpUserPrefix):]
 	case strings.HasPrefix(v, gatewayKeyPrefix):
 		kind, rest = ValueKindLLMGateway, v[len(gatewayKeyPrefix):]
+	case strings.HasPrefix(v, archiveKeyPrefix):
+		kind, rest = valueKindArchiveKey, v[len(archiveKeyPrefix):]
 	case len(v) == backupSignatureLen && lowerHexDigitRe.MatchString(v):
 		kind, rest = valueKindBackup, v
 	default:

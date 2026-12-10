@@ -524,11 +524,12 @@ func (r *Renderer) RenderReconDigest(digest core.ReconDigest) string {
 }
 
 // renderReconValueUses lists values served on external decoy routes that were used later:
-// the reading network, the using network, the delay, and how many networks used the same value.
+// the value depth, the reading network, the using network, the delay, and how many networks used the same value.
 func (r *Renderer) renderReconValueUses(uses []core.ValueUseStat) string {
 	rows := [][]string{{
 		r.cat.T(i18n.KeyReconColRoute),
 		r.cat.T(i18n.KeyReconColValue),
+		r.cat.T(i18n.KeyReconColDepth),
 		r.cat.T(i18n.KeyReconColReadBy),
 		r.cat.T(i18n.KeyReconColUsedBy),
 		r.cat.T(i18n.KeyReconColDelay),
@@ -542,6 +543,7 @@ func (r *Renderer) renderReconValueUses(uses []core.ValueUseStat) string {
 		rows = append(rows, []string{
 			escapeUntrustedMonospace(u.Route, 32),
 			SanitizeCopy(u.ValueKind),
+			strconv.Itoa(u.Depth),
 			SanitizeCopy(u.ReadNetwork),
 			usedBy,
 			formatUseDelay(u.ReadAt, u.UsedAt),
