@@ -160,6 +160,18 @@ func TestCandidatesFromFindings(t *testing.T) {
 	}
 }
 
+func TestOOBCandidateApprovedApexEndpointIsExcepted(t *testing.T) {
+	c, ok := oobCandidate("gpu-01", "Interactsh", []string{"oast.fun"}, CandidateContext{
+		ApprovedEndpoints: []string{"https://oast.fun/callback"},
+	})
+	if !ok {
+		t.Fatal("expected OOB candidate")
+	}
+	if !reflect.DeepEqual(c.Egress.Except, []string{"oast.fun"}) {
+		t.Fatalf("approved apex endpoint must be preserved as an exception, got %+v", c.Egress.Except)
+	}
+}
+
 func TestCandidateFromIntrusion(t *testing.T) {
 	alert := func(target, src string, mod func(*core.IntrusionAlert)) core.IntrusionAlert {
 		a := core.IntrusionAlert{
