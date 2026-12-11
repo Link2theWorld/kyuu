@@ -12,7 +12,7 @@ body:
     attributes:
       label: KYUU version
       description: Output of `kyuu version`
-      placeholder: "v0.5.1"
+      placeholder: "v0.5.2"
     validations:
       required: true
   - type: input

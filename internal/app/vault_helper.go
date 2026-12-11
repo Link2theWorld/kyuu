@@ -24,7 +24,7 @@ import (
 const DefaultConfigPath = "kyuu.yaml"
 
 // DefaultVersion is the baseline release identifier when not overridden via ldflags.
-const DefaultVersion = "0.5.1"
+const DefaultVersion = "0.5.2"
 
 // GlobalOptions holds cross-command CLI flags and injectable runtime dependencies.
 type GlobalOptions struct {
