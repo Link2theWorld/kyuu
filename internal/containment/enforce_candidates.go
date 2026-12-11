@@ -251,7 +251,7 @@ func oobCandidate(target, service string, patterns []string, cc CandidateContext
 			continue
 		}
 		for _, d := range append(append([]string(nil), domains...), suffixes...) {
-			if strings.HasSuffix(h, "."+d) {
+			if h == d || strings.HasSuffix(h, "."+d) {
 				except = append(except, h)
 				break
 			}
