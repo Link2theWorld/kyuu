@@ -32,6 +32,10 @@ type fixtureProviders struct {
 	barrierOnce       sync.Once
 	surfaceEntered    chan struct{}
 	identityEntered   chan struct{}
+	// rendezvousWait bounds how long DiscoverTopology and CollectL1 wait for each other.
+	// Tests that assert the two ran in parallel raise it, so a slow runner cannot make
+	// one finish before the other starts.
+	rendezvousWait time.Duration
 
 	orderSeq   atomic.Int64
 	sealOrder  atomic.Int64
@@ -47,6 +51,7 @@ func newFixtureProviders(includeCompromise bool) *fixtureProviders {
 		includeCompromise: includeCompromise,
 		surfaceEntered:    make(chan struct{}),
 		identityEntered:   make(chan struct{}),
+		rendezvousWait:    80 * time.Millisecond,
 	}
 }
 
@@ -120,7 +125,7 @@ func (p *fixtureProviders) DiscoverTopology(_ context.Context, spec TargetSpec, 
 	}
 	select {
 	case <-p.identityEntered:
-	case <-time.After(80 * time.Millisecond):
+	case <-time.After(p.rendezvousWait):
 	}
 
 	return AssetGraph{
@@ -179,7 +184,7 @@ func (p *fixtureProviders) CollectL1(_ context.Context, spec TargetSpec) ([]core
 	}
 	select {
 	case <-p.surfaceEntered:
-	case <-time.After(80 * time.Millisecond):
+	case <-time.After(p.rendezvousWait):
 	}
 
 	facts := []core.Fact{
@@ -834,6 +839,7 @@ func TestOrchestratorEndToEndMultiTurnParallelEscalationAndRedaction(t *testing.
 	}
 
 	fp := newFixtureProviders(true)
+	fp.rendezvousWait = 10 * time.Second
 	mockLLM := newScriptedMultiTurnLLM()
 
 	orch := NewOrchestrator(OrchestratorConfig{

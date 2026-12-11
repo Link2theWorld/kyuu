@@ -150,7 +150,15 @@ func (l *ProtocolListener) serve(ctx context.Context, ln net.Listener, handle fu
 	stopListener := context.AfterFunc(ctx, func() { _ = ln.Close() })
 	defer stopListener()
 	stopConns := context.AfterFunc(ctx, l.closeConns)
-	defer stopConns()
+	defer func() {
+		// Cancelling ctx starts both AfterFuncs on their own goroutines. If ln.Close runs
+		// first, Accept fails and serve returns before closeConns has started; stopping it
+		// then would leave open sessions alive until their idle timeout, and wg.Wait would
+		// block that long. Close them here instead.
+		if stopConns() && ctx.Err() != nil {
+			l.closeConns()
+		}
+	}()
 
 	for {
 		conn, err := ln.Accept()
