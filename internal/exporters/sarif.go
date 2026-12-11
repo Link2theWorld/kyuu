@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -451,7 +452,8 @@ func normalizeSARIFURI(rawPath, repoRoot string) string {
 	if clean == "" {
 		return "repository"
 	}
-	return clean
+	// Encode the path as a URI reference without escaping directory separators.
+	return (&url.URL{Path: clean}).String()
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
