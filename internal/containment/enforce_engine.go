@@ -317,7 +317,9 @@ func (e *Enforcer) processOne(ctx context.Context, mode Mode, c Candidate, now t
 				}
 				return nil, nil
 			}
-			e.expireLocked(ctx, &prev, now)
+			if err := e.expireLocked(ctx, &prev, now); err != nil {
+				return nil, err
+			}
 		case core.EnforcementPending:
 			if before(prev.ExpiresAt, now) {
 				return nil, nil
@@ -638,7 +640,7 @@ func (e *Enforcer) renewLocked(ctx context.Context, rec core.EnforcementRecord, 
 	return &EnforcementOutcome{Event: EventRenewed, Record: rec, Decision: d}, nil
 }
 
-func (e *Enforcer) expireLocked(ctx context.Context, rec *core.EnforcementRecord, now time.Time) {
+func (e *Enforcer) expireLocked(ctx context.Context, rec *core.EnforcementRecord, now time.Time) error {
 	c, err := DecodeCandidate(*rec)
 	var errs []string
 	if err == nil {
@@ -653,7 +655,10 @@ func (e *Enforcer) expireLocked(ctx context.Context, rec *core.EnforcementRecord
 	rec.Status = core.EnforcementExpired
 	rec.Error = core.SanitizeUntrustedText(strings.Join(errs, "; "), 240)
 	rec.UpdatedAt = now
-	_ = e.save(ctx, rec, LedgerEnforcementExpired, e.cfg.Actor, nil)
+	if err := e.save(ctx, rec, LedgerEnforcementExpired, e.cfg.Actor, nil); err != nil {
+		return fmt.Errorf("containment: persist expiry %s: %w", rec.ID, err)
+	}
+	return nil
 }
 
 func (e *Enforcer) finishPending(ctx context.Context, rec *core.EnforcementRecord, status core.EnforcementStatus, action, actor, channel string, now time.Time) error {
@@ -887,7 +892,10 @@ func (e *Enforcer) ExpireDue(ctx context.Context) (EnforcementReport, error) {
 			rep.Outcomes = append(rep.Outcomes, EnforcementOutcome{Event: string(core.EnforcementApprovalExpired), Record: rec})
 			continue
 		}
-		e.expireLocked(ctx, &rec, now)
+		if err := e.expireLocked(ctx, &rec, now); err != nil {
+			rep.Errors = append(rep.Errors, err.Error())
+			continue
+		}
 		rep.Outcomes = append(rep.Outcomes, EnforcementOutcome{Event: string(core.EnforcementExpired), Record: rec})
 	}
 	return rep, nil

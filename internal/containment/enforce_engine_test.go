@@ -18,10 +18,11 @@ import (
 
 // memEnforcementStore is an in-memory EnforcementStore with the ordering of internal/store.
 type memEnforcementStore struct {
-	mu    sync.Mutex
-	recs  map[string]core.EnforcementRecord
-	order []string
-	state map[string]string
+	mu      sync.Mutex
+	recs    map[string]core.EnforcementRecord
+	order   []string
+	state   map[string]string
+	failPut bool
 }
 
 func newMemEnforcementStore() *memEnforcementStore {
@@ -31,6 +32,9 @@ func newMemEnforcementStore() *memEnforcementStore {
 func (s *memEnforcementStore) PutEnforcementRecord(_ context.Context, rec core.EnforcementRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.failPut {
+		return errors.New("injected enforcement store failure")
+	}
 	if _, ok := s.recs[rec.ID]; !ok {
 		s.order = append(s.order, rec.ID)
 	}
@@ -523,6 +527,29 @@ func TestEnforcerRenewsWhileFindingPersistsAndExpiresAfter(t *testing.T) {
 	// A new detection after expiry starts a new action.
 	if rep := h.process(port); len(rep.Outcomes) != 1 || rep.Outcomes[0].Event != EventExecuted || rep.Outcomes[0].Record.ID == portID {
 		t.Fatalf("new action after expiry: %+v", rep.Outcomes)
+	}
+}
+
+func TestEnforcerExpiryPersistenceFailureIsNotReportedAsExpired(t *testing.T) {
+	ctx := context.Background()
+	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+	rep := h.process(portCand("web-1", "ollama", 11434, core.RiskHigh, true))
+	id := rep.Outcomes[0].Record.ID
+
+	h.now = h.now.Add(25 * time.Hour)
+	h.store.failPut = true
+	exp, err := h.e.ExpireDue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(exp.Errors) == 0 {
+		t.Fatal("expiry persistence failure must be reported")
+	}
+	if len(exp.Outcomes) != 0 {
+		t.Fatalf("a record whose expired state was not persisted must not be reported as expired: %+v", exp.Outcomes)
+	}
+	if rec := h.get(id); rec.Status != core.EnforcementActive {
+		t.Fatalf("store must keep the pre-expiry state when persistence fails: %+v", rec)
 	}
 }
 
