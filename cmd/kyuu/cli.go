@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/app"
@@ -165,18 +166,18 @@ func consumeLeadingGlobals(args []string, g *app.GlobalOptions) (remaining []str
 			return args[i+1:], true, false, nil
 		case "v", "version":
 			return args[i+1:], false, true, nil
-		case "no-llm":
+		case "no-llm", "no-color":
+			enabled := true
 			if hasEq {
-				g.NoLLM = val != "false" && val != "0"
-			} else {
-				g.NoLLM = true
+				enabled, err = strconv.ParseBool(val)
+				if err != nil {
+					return nil, false, false, fmt.Errorf("invalid boolean value %q for --%s: %w", val, name, err)
+				}
 			}
-			i++
-		case "no-color":
-			if hasEq {
-				g.NoColor = val != "false" && val != "0"
+			if name == "no-llm" {
+				g.NoLLM = enabled
 			} else {
-				g.NoColor = true
+				g.NoColor = enabled
 			}
 			i++
 		case "config":
