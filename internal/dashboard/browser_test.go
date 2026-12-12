@@ -44,7 +44,7 @@ func TestDashboardBrowser(t *testing.T) {
 		if r.URL.Path == "/assets/app.js" {
 			w.Header().Set("Content-Type", "text/javascript")
 			fmt.Fprintln(w, dashboard.EmbeddedAppJS())
-			fmt.Fprintln(w, browserChecks)
+			fmt.Fprint(w, browserChecks)
 			return
 		}
 		handler.ServeHTTP(w, r)
@@ -70,6 +70,9 @@ func TestDashboardBrowser(t *testing.T) {
 				t.Skip("no browser sandbox available")
 			}
 			if err != nil || !strings.Contains(string(out), `data-review="passed"`) {
+				if start := strings.Index(string(out), "<html"); start >= 0 {
+					out = out[start:]
+				}
 				t.Fatalf("Chrome check %v: %s", err, out[:min(len(out), 2500)])
 			}
 		})
