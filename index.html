@@ -3,24 +3,25 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>KYUU — Self-Hosted Blue Team, Canary Traps &amp; DFIR Framework (Single Go Binary)</title>
-  <meta name="description" content="Open-source self-hosted blue team and DFIR framework in a single Go binary with embedded SQLite. Agentless read-only SSH audits for Linux, VPS, Docker &amp; K3s: reachable N-day CVEs, orphan SSH keys, Zero Trust scoring, canary traps, isolated AI tarpit, and read-only MCP server.">
-  <meta name="keywords" content="blue team, self-hosted security, linux security audit, docker security, DFIR, incident response, canarytokens, honeypot, AI tarpit, zero trust, lightweight wazuh alternative, agentless vulnerability scanner, mcp server, golang security">
+  <title>KYUU — Self-Hosted CTEM (Continuous Threat Exposure Management)</title>
+  <meta name="description" content="Open-source, self-hosted CTEM in one Go binary. Read-only audits of servers, VPS, Docker, Kubernetes and cloud accounts rank the exposures attackers can actually reach.">
+  <meta name="keywords" content="CTEM, continuous threat exposure management, exposure management, attack surface management, vulnerability prioritization, reachable CVE, CISA KEV, EPSS, self-hosted security, linux security audit, docker security, kubernetes security, agentless vulnerability scanner, canary traps, DFIR, zero trust, mcp server, golang security, blue team, lightweight wazuh alternative">
   <link rel="canonical" href="https://link2theworld.github.io/kyuu/">
   <link rel="icon" type="image/png" href="assets/kyuu-mark.png">
 
   <!-- OpenGraph -->
   <meta property="og:type" content="website">
-  <meta property="og:title" content="KYUU — Self-Hosted Blue Team &amp; DFIR Framework">
-  <meta property="og:description" content="Single Go binary + embedded SQLite. Agentless SSH audits, reachable KEV/EPSS CVEs, orphan SSH keys, two-tier canary traps, isolated AI tarpit, and Ed25519 cryptographic DFIR.">
+  <meta property="og:title" content="KYUU — Self-Hosted Continuous Threat Exposure Management">
+  <meta property="og:description" content="Find, rank and close the exposures attackers can actually reach. One Go binary with embedded SQLite: agentless read-only audits, KEV/EPSS reachability ranking, canary traps and Ed25519 DFIR evidence.">
   <meta property="og:url" content="https://link2theworld.github.io/kyuu/">
-  <meta property="og:image" content="https://link2theworld.github.io/kyuu/assets/kyuu-social.png">
+  <meta property="og:image" content="https://link2theworld.github.io/kyuu/assets/kyuu-social.png?v=2">
+  <meta property="og:image:alt" content="KYUU — Self-hosted continuous threat exposure management">
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="KYUU — Self-Hosted Blue Team &amp; DFIR Framework">
-  <meta name="twitter:description" content="Low-cost defense for Linux, VPS, Docker, and homelabs. Single Go binary, zero cluster dependencies, read-only by default.">
-  <meta name="twitter:image" content="https://link2theworld.github.io/kyuu/assets/kyuu-social.png">
+  <meta name="twitter:title" content="KYUU — Self-Hosted Continuous Threat Exposure Management">
+  <meta name="twitter:description" content="Self-hosted CTEM for Linux, Windows, VPS, Docker, Kubernetes and cloud accounts. Single Go binary, zero cluster dependencies, read-only by default.">
+  <meta name="twitter:image" content="https://link2theworld.github.io/kyuu/assets/kyuu-social.png?v=2">
 
   <!-- Structured Data: SoftwareApplication + FAQPage -->
   <script type="application/ld+json">
@@ -31,9 +32,10 @@
         "@type": "SoftwareApplication",
         "name": "KYUU",
         "applicationCategory": "SecurityApplication",
+        "applicationSubCategory": "Continuous Threat Exposure Management",
         "operatingSystem": "Linux, macOS, Docker",
-        "softwareVersion": "0.4.0",
-        "license": "https://www.gnu.org/licenses/agpl-3.0.en.html",
+        "softwareVersion": "0.5.2",
+        "license": "https://www.apache.org/licenses/LICENSE-2.0",
         "url": "https://link2theworld.github.io/kyuu/",
         "codeRepository": "https://github.com/Link2theWorld/kyuu",
         "downloadUrl": "https://github.com/Link2theWorld/kyuu/releases/latest",
@@ -43,11 +45,19 @@
           "price": "0",
           "priceCurrency": "USD"
         },
-        "description": "Open-source self-hosted blue team and DFIR framework in a single Go binary with embedded SQLite for Linux, VPS, Docker, and homelab servers."
+        "description": "Open-source, self-hosted continuous threat exposure management (CTEM) in a single Go binary with embedded SQLite. Agentless read-only audits of Linux and Windows servers, VPS, Docker, Kubernetes, and cloud accounts."
       },
       {
         "@type": "FAQPage",
         "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "What is CTEM, and how does KYUU do it?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Continuous threat exposure management (CTEM) is a repeating cycle of scoping, discovery, prioritization, validation, and mobilization. KYUU scopes targets from kyuu.yaml or a single kyuu defend target, discovers exposures over read-only SSH and APIs, ranks reachable N-day CVEs with OSV, CISA KEV, and EPSS, checks reachability through sockets, firewalls, reverse proxies, and cloud security groups, and turns findings into remediation commands, tickets, a CI gate, and approved, expiring blocks."
+            }
+          },
           {
             "@type": "Question",
             "name": "How does KYUU compare to Wazuh or ELK SIEM?",
@@ -151,7 +161,7 @@
     }
     h1 {
       font-size: clamp(32px, 5vw, 52px); line-height: 1.12;
-      margin: 0 auto 18px; max-width: 820px; letter-spacing: -.02em;
+      margin: 0 auto 18px; max-width: 820px; letter-spacing: -.02em; text-wrap: balance;
     }
     .lead {
       font-size: clamp(16px, 2vw, 19px); color: var(--muted);
@@ -208,6 +218,7 @@
       font-size: 13px; color: var(--muted);
       display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px;
     }
+    .sub code, .card code { font-family: var(--mono); font-size: .9em; }
     @media (max-width: 700px) { .nav-links .hide-sm { display: none; } }
   </style>
 </head>
@@ -216,6 +227,7 @@
     <div class="wrap nav">
       <a class="brand" href="#top"><img src="assets/kyuu-mark.png" alt="KYUU mark">KYUU</a>
       <nav class="nav-links">
+        <a class="hide-sm" href="#ctem">CTEM</a>
         <a class="hide-sm" href="#quickstart">Quick Start</a>
         <a class="hide-sm" href="#capabilities">Capabilities</a>
         <a class="hide-sm" href="#compare">Compare</a>
@@ -228,16 +240,16 @@
 
   <main id="top" class="wrap">
     <div class="hero">
-      <div class="pill">v0.4.0 · Single Go Binary · Embedded SQLite · AGPL-3.0</div>
-      <h1>Self-hosted blue team &amp; DFIR framework that fits in one binary.</h1>
+      <div class="pill">v0.5.2 · Single Go Binary · Embedded SQLite · Apache-2.0</div>
+      <h1>Self-hosted continuous threat exposure management in one binary.</h1>
       <p class="lead">
-        Agentless read-only SSH audits for Linux, VPS, Docker, and homelabs. Rank reachable N-day CVEs,
-        find orphan SSH keys, score 6-law Zero Trust, plant canary traps, trap bots in an AI tarpit,
-        and seal Ed25519 DFIR evidence bags — under 150 MB RAM.
+        Find, rank, and close the exposures attackers can actually reach on Linux and Windows servers,
+        VPS, Docker, Kubernetes, and cloud accounts. Agentless read-only audits, KEV/EPSS reachability
+        ranking, canary traps, and Ed25519 DFIR evidence bags, under 150 MB RAM.
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="https://github.com/Link2theWorld/kyuu">View on GitHub</a>
-        <a class="btn" href="https://github.com/Link2theWorld/kyuu/releases/latest">Download v0.4.0 Binary</a>
+        <a class="btn" href="https://github.com/Link2theWorld/kyuu/releases/latest">Download v0.5.2 Binary</a>
         <a class="btn" href="https://github.com/Link2theWorld/kyuu/blob/main/README.zh-CN.md">简体中文文档</a>
       </div>
       <div class="shot">
@@ -245,6 +257,33 @@
         <img class="shot-light" src="assets/dashboard-light.png" alt="KYUU embedded Web Dashboard in light mode showing intrusion alert, Zero Trust score, and priority findings">
       </div>
     </div>
+
+    <section id="ctem">
+      <h2>The CTEM cycle in KYUU</h2>
+      <p class="sub">KYUU runs the five stages of continuous threat exposure management. <code>kyuu serve</code> repeats them with delta audits, so new exposures show up as they appear.</p>
+      <div class="grid">
+        <div class="card">
+          <h3>1 · Scoping</h3>
+          <p>List hosts, clusters, cloud accounts, and identity providers in <code>kyuu.yaml</code>, or point <code>kyuu defend</code> at one domain, IP, SSH host, or directory.</p>
+        </div>
+        <div class="card">
+          <h3>2 · Discovery</h3>
+          <p>Read-only SSH and API collection: listening services, packages, SSH keys and sudoers, org and IdP members, self-hosted AI services, and outbound connections.</p>
+        </div>
+        <div class="card">
+          <h3>3 · Prioritization</h3>
+          <p>N-day CVEs matched with OSV distro backports, CISA KEV, and EPSS, ranked by reachability. The Top 5 are pushed first.</p>
+        </div>
+        <div class="card">
+          <h3>4 · Validation</h3>
+          <p>Each finding is checked against the listening socket, firewall, reverse proxy, and cloud security group. Canary traps and the AI tarpit show which exposures attackers actually touch.</p>
+        </div>
+        <div class="card">
+          <h3>5 · Mobilization</h3>
+          <p>Remediation commands, egress allowlists with rollback, issues in GitHub, GitLab, Jira, and Linear, a pre-merge CI gate, and approved, expiring blocks through <code>kyuu-enforce</code>.</p>
+        </div>
+      </div>
+    </section>
 
     <section id="quickstart">
       <h2>Try KYUU in 30 seconds</h2>
@@ -255,14 +294,14 @@
         <button class="tab" data-tab="mcp" type="button">MCP Server</button>
         <button class="tab" data-tab="docker" type="button">Docker</button>
       </div>
-      <div class="codebox"><button class="copy-btn" id="copyBtn" type="button">Copy</button><code id="codeContent">curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.4.0/kyuu_v0.4.0_linux_amd64" -o kyuu
+      <div class="codebox"><button class="copy-btn" id="copyBtn" type="button">Copy</button><code id="codeContent">curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.5.2/kyuu_v0.5.2_linux_amd64" -o kyuu
 chmod +x kyuu
 ./kyuu demo --simulate-intrusion --no-llm</code></div>
     </section>
 
     <section id="capabilities">
       <h2>Built for cost asymmetry</h2>
-      <p class="sub">Zero Elasticsearch, Kafka, Neo4j, or host agents. Deterministic rules first, optional redacted LLM prose second (`--no-llm` parity).</p>
+      <p class="sub">Zero Elasticsearch, Kafka, Neo4j, or host agents. Deterministic rules first, optional redacted LLM prose second (<code>--no-llm</code> parity).</p>
       <div class="grid">
         <div class="card">
           <h3>Reachable N-Day Ranking</h3>
@@ -282,7 +321,7 @@ chmod +x kyuu
         </div>
         <div class="card">
           <h3>v0.4 Multi-Agent DFIR</h3>
-          <p>Six-role shared blackboard (`kyuu defend`) with Forensic-Freeze-Before-Contain and Ed25519 + SHA-256 Merkle + STIX 2.1 evidence bags.</p>
+          <p>Six-role shared blackboard (<code>kyuu defend</code>) with Forensic-Freeze-Before-Contain and Ed25519 + SHA-256 Merkle + STIX 2.1 evidence bags.</p>
         </div>
         <div class="card">
           <h3>Parasitic Workflow &amp; MCP</h3>
@@ -369,7 +408,7 @@ chmod +x kyuu
     </section>
 
     <footer>
-      <div>KYUU · Open-source under AGPL-3.0 · Strictly read-only by default &amp; no hack-back.</div>
+      <div>KYUU · Self-hosted CTEM · Open source under <a href="https://github.com/Link2theWorld/kyuu/blob/main/LICENSE">Apache-2.0</a> · Read-only by default, no hack-back.</div>
       <div>
         <a href="https://github.com/Link2theWorld/kyuu">GitHub</a> ·
         <a href="https://github.com/Link2theWorld/kyuu/blob/main/docs/ARCHITECTURE.md">Architecture</a> ·
@@ -382,10 +421,10 @@ chmod +x kyuu
 
   <script>
     const snippets = {
-      binary: 'curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.4.0/kyuu_v0.4.0_linux_amd64" -o kyuu\nchmod +x kyuu\n./kyuu demo --simulate-intrusion --no-llm',
+      binary: 'curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.5.2/kyuu_v0.5.2_linux_amd64" -o kyuu\nchmod +x kyuu\n./kyuu demo --simulate-intrusion --no-llm',
       defend: 'export KYUU_PASSPHRASE="replace-with-strong-passphrase"\n./kyuu defend ./demo/fixtures/host-01 --no-llm --trace',
       mcp: 'claude mcp add kyuu -- kyuu mcp --config /home/ops/kyuu/kyuu.yaml --no-llm',
-      docker: 'git clone https://github.com/Link2theWorld/kyuu.git && cd kyuu\ndocker build -t kyuu:v0.4.0 .\ndocker run --rm kyuu:v0.4.0 demo --simulate-intrusion --no-llm'
+      docker: 'git clone https://github.com/Link2theWorld/kyuu.git && cd kyuu\ndocker build -t kyuu:v0.5.2 .\ndocker run --rm kyuu:v0.5.2 demo --simulate-intrusion --no-llm'
     };
     const codeEl = document.getElementById('codeContent');
     document.querySelectorAll('.tab').forEach(btn => {
