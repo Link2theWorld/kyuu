@@ -1,6 +1,6 @@
 #!/bin/sh
 # KYUU Release SBOM, Checksums & Sigstore Cosign Signing Script
-# License: GNU AGPL-3.0
+# SPDX-License-Identifier: Apache-2.0
 #
 # Generates a deterministic CycloneDX 1.5 JSON SBOM from go.mod, writes SHA256SUMS,
 # and signs release blobs using `cosign sign-blob` (keyless OIDC by default, or
@@ -8,7 +8,7 @@
 
 set -eu
 
-VERSION="v0.2.0"
+VERSION="v0.5.2"
 DIST_DIR="dist"
 GOMOD_PATH="go.mod"
 COSIGN_BIN="${COSIGN_BIN:-cosign}"
@@ -20,7 +20,7 @@ usage() {
 Usage: release-sign-sbom.sh [options]
 
 Options:
-  --version <ver>     Release version tag (default: v0.2.0)
+  --version <ver>     Release version tag (default: v0.5.2)
   --dist-dir <dir>    Directory containing compiled release artifacts (default: dist)
   --gomod <path>      Path to go.mod for CycloneDX 1.5 SBOM generation (default: go.mod)
   --key <ref>         Optional cosign key reference (e.g. cosign.key or env://COSIGN_PRIVATE_KEY)
@@ -77,10 +77,11 @@ go run ./internal/ci/cmd/kyuu-ci sbom \
   --gomod "${GOMOD_PATH}" \
   --version "${VERSION}" \
   --tool-version "${VERSION}" \
-  --license AGPL-3.0-only \
+  --license Apache-2.0 \
   --out "${SBOM_FILE}"
 
-# 2. Compute deterministic SHA-256 checksums over binaries and SBOM.
+# 2. Include the license and attribution in the signed checksum manifest.
+cp LICENSE NOTICE "${DIST_DIR}/"
 sha256_file() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$1" | awk '{print $1}'

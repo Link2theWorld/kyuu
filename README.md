@@ -12,7 +12,7 @@
 
 [![Latest Release](https://img.shields.io/github/v/release/Link2theWorld/kyuu?style=flat&color=B83A73)](https://github.com/Link2theWorld/kyuu/releases/latest)
 [![CI](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml/badge.svg)](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml)
-[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Go Version](https://img.shields.io/github/go-mod/go-version/Link2theWorld/kyuu)](go.mod)
 [![SQLite Only](https://img.shields.io/badge/dependencies-zero%20(SQLite%20embedded)-2ea44f)](docs/ARCHITECTURE.md)
 [![GitHub Stars](https://img.shields.io/github/stars/Link2theWorld/kyuu?style=flat&color=B83A73)](https://github.com/Link2theWorld/kyuu/stargazers)
@@ -641,7 +641,6 @@ If KYUU helps harden your servers or homelab, consider starring the repository s
 
 ## License and governance
 
-KYUU is licensed exclusively under the **GNU Affero General Public License v3.0 (AGPL-3.0)**. See [LICENSE](LICENSE) for the full text.
+Starting with [v0.5.2](docs/releases/v0.5.2.md), KYUU is licensed under the [Apache License, Version 2.0](LICENSE) (Apache-2.0). See [NOTICE](NOTICE) for attribution. Releases v0.3.0 through v0.5.1 remain available under [AGPL-3.0-only](https://github.com/Link2theWorld/kyuu/blob/v0.5.1/LICENSE).
 
-- Self-hosting and internal operational use are free without feature restrictions and do not require open-sourcing your own application code. Modifying KYUU and offering it to others over a network requires sharing your modified KYUU source under AGPL-3.0.
-- Contributions are licensed under AGPL-3.0. Contributors retain copyright; there is no CLA and no proprietary dual-licensing.
+Contributors retain copyright and license their contributions under Apache-2.0. No contributor license agreement is required.

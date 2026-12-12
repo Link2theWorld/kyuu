@@ -2,6 +2,8 @@
 *
 !go.mod
 !go.sum
+!LICENSE
+!NOTICE
 !cmd/
 !internal/
 !demo/intel/

@@ -69,7 +69,7 @@ type CycloneDXLicenseEntry struct {
 	License CycloneDXLicenseID `json:"license"`
 }
 
-// CycloneDXLicenseID holds an SPDX license ID (e.g. "AGPL-3.0-only").
+// CycloneDXLicenseID holds an SPDX license ID (e.g. "Apache-2.0").
 type CycloneDXLicenseID struct {
 	ID string `json:"id"`
 }

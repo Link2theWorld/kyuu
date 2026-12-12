@@ -421,12 +421,12 @@ func TestCIWorkflowsAndReleaseScriptSyntax(t *testing.T) {
 	}
 
 	tmpDist := t.TempDir()
-	fakeBin := filepath.Join(tmpDist, "kyuu_v0.2.0_linux_amd64")
+	fakeBin := filepath.Join(tmpDist, "kyuu_v0.5.2_linux_amd64")
 	if err := os.WriteFile(fakeBin, []byte("static-kyuu-elf"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	runCmd := exec.Command("sh", scriptPath,
-		"--version", "v0.2.0",
+		"--version", "v0.5.2",
 		"--dist-dir", tmpDist,
 		"--gomod", filepath.Join(repoRoot, "go.mod"),
 		"--skip-sign",
@@ -436,7 +436,7 @@ func TestCIWorkflowsAndReleaseScriptSyntax(t *testing.T) {
 		t.Fatalf("release-sign-sbom.sh --skip-sign failed: %v\n%s", err, string(out))
 	}
 
-	sbomOut := filepath.Join(tmpDist, "kyuu_v0.2.0_sbom.cdx.json")
+	sbomOut := filepath.Join(tmpDist, "kyuu_v0.5.2_sbom.cdx.json")
 	rawBOM, err := os.ReadFile(sbomOut)
 	if err != nil {
 		t.Fatal(err)
@@ -446,10 +446,10 @@ func TestCIWorkflowsAndReleaseScriptSyntax(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := release.Metadata.Component
-	if root.Version != "v0.2.0" || len(root.Licenses) != 1 || root.Licenses[0].License.ID != "AGPL-3.0-only" {
+	if root.Version != "v0.5.2" || len(root.Licenses) != 1 || root.Licenses[0].License.ID != "Apache-2.0" {
 		t.Fatalf("unexpected release metadata: %+v", root)
 	}
-	if tool := release.Metadata.Tools.Components[0]; tool.Version != "v0.2.0" {
+	if tool := release.Metadata.Tools.Components[0]; tool.Version != "v0.5.2" {
 		t.Fatalf("unexpected generator metadata: %+v", tool)
 	}
 	sumsRaw, err := os.ReadFile(filepath.Join(tmpDist, "SHA256SUMS"))
@@ -457,7 +457,9 @@ func TestCIWorkflowsAndReleaseScriptSyntax(t *testing.T) {
 		t.Fatalf("expected generated SHA256SUMS: %v", err)
 	}
 	sumsStr := string(sumsRaw)
-	if !strings.Contains(sumsStr, "kyuu_v0.2.0_linux_amd64") || !strings.Contains(sumsStr, "kyuu_v0.2.0_sbom.cdx.json") {
-		t.Fatalf("SHA256SUMS missing binary or SBOM entry:\n%s", sumsStr)
+	for _, name := range []string{"kyuu_v0.5.2_linux_amd64", "kyuu_v0.5.2_sbom.cdx.json", "LICENSE", "NOTICE"} {
+		if !strings.Contains(sumsStr, "  "+name+"\n") {
+			t.Errorf("SHA256SUMS missing %s", name)
+		}
 	}
 }

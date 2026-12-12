@@ -1,6 +1,6 @@
 #!/bin/sh
 # KYUU kyuu-enforce — host firewall write channel
-# License: GNU AGPL-3.0
+# SPDX-License-Identifier: Apache-2.0
 #
 # Installed as /usr/local/sbin/kyuu-enforce by `kyuu-target-init.sh --enforce` and run through
 # `sudo -n` from the forced command of the kyuu-enforce SSH user. Reads one KYUU-ENFORCE/1 request
