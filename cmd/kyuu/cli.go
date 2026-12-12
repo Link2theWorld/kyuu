@@ -110,6 +110,9 @@ func Execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	case "ci":
 		return runCICmd(ctx, &g, cmdArgs, stdout, stderr)
 
+	case "connect":
+		return runConnectCmd(ctx, &g, cmdArgs, stdout, stderr)
+
 	case "mcp":
 		return runMCPCmd(ctx, &g, cmdArgs, stdout, stderr)
 
@@ -299,7 +302,7 @@ func runInitCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 	fs.StringVar(&opts.TelegramChat, "telegram-chat", "", "Telegram destination chat ID")
 	fs.StringVar(&opts.TelegramAPIURL, "telegram-api-url", "", "Optional Telegram Bot API base URL override")
 	fs.StringVar(&opts.GitHubToken, "github-token", "", "Optional GitHub token for issue creation (stored in encrypted vault)")
-	fs.StringVar(&opts.LLMProvider, "llm-provider", "", "Optional LLM provider: auto (detect from --llm-api-key), anthropic, openai, gemini, deepseek, openai_compatible, vllm, ollama, or none")
+	fs.StringVar(&opts.LLMProvider, "llm-provider", "", "Optional LLM provider: auto (detect from --llm-api-key), anthropic, openai, gemini, deepseek, openai_compatible, vllm, ollama, claude-code, codex, antigravity, or none")
 	fs.StringVar(&opts.LLMURL, "llm-url", "", "LLM API base URL")
 	fs.StringVar(&opts.LLMModel, "llm-model", "", "LLM model identifier")
 	fs.StringVar(&opts.LLMAPIKey, "llm-api-key", "", "LLM API key for Claude, OpenAI, Gemini, or DeepSeek; the provider is detected from the key (stored in encrypted vault)")
@@ -586,6 +589,8 @@ func runAskCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout,
 	bindGlobalFlags(fs, g)
 
 	var opts app.AskOptions
+	fs.StringVar(&opts.Provider, "provider", "", "Use a local CLI for this query")
+	fs.StringVar(&opts.Model, "llm-model", "", "Optional model override")
 	fs.IntVar(&opts.Limit, "limit", 0, "Maximum number of matching findings to return (0 = all)")
 	fs.BoolVar(&opts.JSON, "json", false, "Emit query result as JSON")
 
@@ -746,6 +751,8 @@ func runMCPCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout,
 	bindGlobalFlags(fs, g)
 
 	var opts app.MCPOptions
+	fs.BoolVar(&opts.Stdio, "stdio", false, "Force stdio even if a listener is configured")
+	fs.StringVar(&opts.StorageRoot, "storage-root", "", "Resolve relative database and vault paths from this directory")
 	fs.StringVar(&opts.ListenAddr, "listen", "", "Optional loopback HTTP address for POST /mcp (defaults to stdio JSON-RPC 2.0)")
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
@@ -843,6 +850,7 @@ Commands:
   chatops               Run interactive Slack App and Discord Bot with approver allowlists
   ci                    Run pre-merge repository security gate or generate CycloneDX 1.5 SBOM
   serve                 Run scheduled delta audits, canary receiver, Web Dashboard, and pruning
+  connect [client]      Register KYUU with Claude Code, Codex or Antigravity CLI
   mcp                   Run strictly read-only, placeholder-redacted MCP JSON-RPC 2.0 server
   tarpit                Run isolated passive deception honeypot with daily LLM token cap
   defend <target>       Run zero-config single-target multi-agent blue-team defense and DFIR
@@ -890,7 +898,7 @@ Flags:
             [--github-user <user>] [--trusted-key <pubkey-or-fp>]
             [--ntfy-url <url>] [--ntfy-token <tok>] [--discord-webhook <url>] [--slack-webhook <url>]
             [--telegram-token <tok>] [--telegram-chat <id>] [--github-token <tok>]
-            [--llm-api-key <key>] [--llm-provider <auto|anthropic|openai|gemini|deepseek|openai_compatible|vllm|ollama|none>]
+            [--llm-api-key <key>] [--llm-provider <auto|anthropic|openai|gemini|deepseek|openai_compatible|vllm|ollama|claude-code|codex|antigravity|none>]
             [--llm-url <url>] [--llm-model <model>]
             [--external-view <none|shodan_internetdb|external_probe|both>]
             [--probe-endpoint <url>] [--write-target-script <dir>]
@@ -1000,9 +1008,11 @@ Flags:
   --auto-contain <observe|dry-run|auto>  Freeze forensic bundle and evaluate containment on canary INTRUSION
   --forensics-dir <dir>                  Directory to store pre-containment DFIR evidence bundles
 `)
+	case "connect":
+		_, _ = fmt.Fprint(w, connectHelp)
 	case "mcp":
 		_, _ = fmt.Fprint(w, `Usage:
-  kyuu mcp [--listen <loopback-addr>]
+  kyuu mcp [--stdio | --listen <loopback-addr>] [--storage-root <dir>]
 
 Flags:
   --listen <loopback-addr>   Optional loopback HTTP address for POST /mcp (defaults to stdio JSON-RPC 2.0)
@@ -1019,7 +1029,7 @@ Flags:
 `)
 	case "ask":
 		_, _ = fmt.Fprint(w, `Usage:
-  kyuu ask "<query>" [--limit <n>] [--json]
+  kyuu ask "<query>" [--limit <n>] [--json] [--provider claude-code|codex|antigravity] [--llm-model <model>]
 
 Flags:
   --limit <n>           Maximum number of matching findings to return (0 = all)

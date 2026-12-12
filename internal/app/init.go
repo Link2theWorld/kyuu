@@ -303,6 +303,9 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 		cfg.LLM.Provider = "none"
 		cfg.LLM.NoLLM = true
 	case llm.IsSupportedProvider(provider):
+		if llm.CLIExecutable(provider) != "" && (llmAPIKey != "" || strings.TrimSpace(opts.LLMURL) != "") {
+			return InitResult{}, errors.New("app: CLI providers use the local client login, omit --llm-api-key and --llm-url")
+		}
 		if provider == llm.ProviderAuto {
 			if _, err := llm.DetectProvider(llmAPIKey); err != nil {
 				return InitResult{}, fmt.Errorf("app: %w", err)

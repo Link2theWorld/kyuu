@@ -366,13 +366,31 @@ The approved Managed Challenge (`kyuu approve`, v0.2) is off by default. It requ
 
 `kyuu mcp` exposes seven strictly read-only Model Context Protocol tools over `stdio` JSON-RPC 2.0 (or loopback `--listen`): `kyuu_list_findings`, `kyuu_get_finding`, `kyuu_zero_trust_score`, `kyuu_trap_status`, `kyuu_recon_digest`, `kyuu_egress_summary`, and `kyuu_ask`. Every response passes two-layer placeholder redaction (`HOST_XX`, `USER_XX`, `IP_*`, `DOMAIN_XX`, `PATH_XX`).
 
-**Claude Code:**
+### Connect a coding CLI
+
+Run from your normal audit directory after `kyuu init`. Pick one installed client, or specify `all`. Preview registrations with `kyuu connect all --dry-run`.
 
 ```sh
-claude mcp add kyuu -- kyuu mcp --config /home/ops/kyuu/kyuu.yaml --no-llm
+kyuu connect claude-code
+kyuu connect codex
+kyuu connect antigravity
 ```
 
-**Cursor (`.cursor/mcp.json`) & Gemini CLI (`~/.gemini/settings.json`):**
+The native MCP manager registers the current binary with absolute config and storage paths, forced stdio and `--no-llm`. Claude Code uses local project scope. Codex and Antigravity use their client defaults. With multiple installed clients, bare `kyuu connect` lists choices. Restart the client after registration. A passphrase-protected vault still needs its existing unlock mechanism in the MCP process. For Codex, add `env_vars = ["KYUU_PASSPHRASE"]` under `[mcp_servers.kyuu]` if using the environment. Keep secret values out of client configuration.
+
+### Use a local CLI for inference
+
+Sign in to the selected CLI first. Choose `claude-code` (claude), `codex` (codex), or `antigravity` (agy). The existing `claude` alias still selects the Anthropic API. No API key or endpoint is needed for a CLI provider.
+
+```sh
+kyuu init --llm-provider antigravity
+kyuu ask "Show critical findings" --provider codex
+kyuu defend ./demo/fixtures/host-01 --provider claude-code
+```
+
+Set `llm.provider` and `llm.no_llm: false` in an existing configuration, removing API-only fields. Use `--llm-model` to override the client's model. Each call sends the redacted request via stdin to a fresh process. Client sign-in, network access, logging and usage charges follow that client's settings. Token budgets use reported usage or estimates. `--no-llm` disables inference. Registration and inference are independent.
+
+**Cursor (`.cursor/mcp.json`)**
 
 ```json
 {
@@ -497,7 +515,7 @@ kyuu init [--non-interactive] [--host <id=user@host:port>] [--ssh-key <path>] [-
           [--github-user <user>] [--trusted-key <pubkey-or-fp>]
           [--ntfy-url <url>] [--discord-webhook <url>] [--slack-webhook <url>]
           [--telegram-token <tok> --telegram-chat <id>] [--github-token <tok>]
-          [--llm-api-key <key>] [--llm-provider <auto|anthropic|openai|gemini|deepseek|openai_compatible|vllm|ollama|none>]
+          [--llm-api-key <key>] [--llm-provider <auto|anthropic|openai|gemini|deepseek|openai_compatible|vllm|ollama|claude-code|codex|antigravity|none>]
           [--external-view <none|shodan_internetdb|external_probe|both>] [--write-target-script <dir>]
 
 kyuu audit [--only-new] [--notify] [--no-notify]
@@ -516,11 +534,12 @@ kyuu chatops [--listen <addr>] [--slack-socket] [--discord-gateway]
 kyuu enforce status | list [--pending|--active] [--limit <n>] | approve <id> | deny <id> | rollback <id> | off | on [--json]
 kyuu ci [--repo <dir>] [--exclude <csv>] [--fail-on <CRITICAL|HIGH|MEDIUM>] [--export-sarif <path>] [--sbom <path>]
 kyuu serve [--listen <addr>] [--interval <dur>] [--once] [--flush-recon] [--dashboard] [--dashboard-addr <addr>] [--chatops] [--postgres <addr|off>] [--smtp <addr|off>] [--auto-contain <observe|dry-run|auto>]
-kyuu mcp [--listen <loopback-addr>]
+kyuu connect [claude-code|codex|antigravity|all] [--dry-run]
+kyuu mcp [--stdio | --listen <loopback-addr>] [--storage-root <dir>]
 kyuu ad check [--domain <id>]
 kyuu vault set <key> | list | delete <key>
 kyuu tarpit [--listen <addr>] [--db <path>] [--daily-token-budget <int>] [--per-ip-rpm <int>]
-kyuu ask "<query>" [--limit <n>] [--json]
+kyuu ask "<query>" [--limit <n>] [--json] [--provider <cli>] [--llm-model <model>]
 kyuu intel sync [--inventory] [--osv-api <url>] [--kev-url <url>] [--epss-api <url>]
 kyuu intel status
 kyuu version | kyuu help [topic]
@@ -550,7 +569,7 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 | `targets` | v0.1 | `id`, `type` (`ssh` / `local` / `fixture`), `host`, `public_ip`, `ssh_user`, `ssh_port`, `private_key_vault_ref`, `platform` (`linux` / `windows`; empty: detected from the SSH server banner), `enforce_ssh_user` (default `kyuu-enforce`), `enforce_key_vault_ref`, `docker_proxy_url`, `repo_paths`, `compose_paths`, `proxy_config_paths` |
 | `trust` | v0.1 | `github_users`, `trusted_ssh_key_fingerprints`, `trusted_ssh_public_keys` |
 | `external_view` | v0.1 | `mode` (`none` / `shodan_internetdb` / `external_probe` / `both`), `probe_endpoint`, `probe_auth_vault_ref` |
-| `llm` | v0.1 | `provider` (`none` / `auto` / `anthropic` / `openai` / `gemini` / `deepseek` / `openai_compatible` / `vllm` / `ollama`), `base_url`, `model`, `api_key_vault_ref`, `no_llm`, `daily_token_budget`, `monthly_token_budget` |
+| `llm` | v0.1 | `provider` (`none` / `auto` / `anthropic` / `openai` / `gemini` / `deepseek` / `openai_compatible` / `vllm` / `ollama` / `claude-code` / `codex` / `antigravity`), `base_url`, `model`, `api_key_vault_ref`, `no_llm`, `daily_token_budget`, `monthly_token_budget` |
 | `notifiers` | v0.1–v0.3 | `minimal_detail`, `channels[]` (`id`, `type`, `enabled`, `minimal_detail`, `endpoint`, `secret_vault_ref`, `options`) |
 | `serve` | v0.1 | `listen_addr`, `audit_interval`, `canary_callback_url`, `canary_hmac_vault_ref` |
 | `storage` | v0.1 | `db_path`, `vault_path`, `ledger_path`, `intel_dir`, `retention_days` (default `90`) |

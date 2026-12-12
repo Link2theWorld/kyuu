@@ -165,8 +165,10 @@ func meetsCIThreshold(sev, threshold core.RiskLevel) bool {
 
 // MCPOptions configures `kyuu mcp`.
 type MCPOptions struct {
-	ListenAddr string
-	ReadyCh    chan<- string
+	ListenAddr  string
+	ReadyCh     chan<- string
+	Stdio       bool
+	StorageRoot string
 }
 
 // RunMCP starts KYUU's strictly read-only, placeholder-redacted MCP server over stdio
@@ -182,6 +184,20 @@ func RunMCP(ctx context.Context, g GlobalOptions, opts MCPOptions) error {
 			cfg = &def
 		} else {
 			return err
+		}
+	}
+
+	if opts.Stdio && opts.ListenAddr != "" {
+		return errors.New("app: --stdio conflicts with --listen")
+	}
+	if opts.StorageRoot != "" {
+		if !filepath.IsAbs(opts.StorageRoot) {
+			return errors.New("app: --storage-root must be absolute")
+		}
+		for _, path := range []*string{&cfg.Storage.DBPath, &cfg.Storage.VaultPath} {
+			if !filepath.IsAbs(*path) {
+				*path = filepath.Join(opts.StorageRoot, *path)
+			}
 		}
 	}
 
@@ -239,7 +255,7 @@ func RunMCP(ctx context.Context, g GlobalOptions, opts MCPOptions) error {
 	}
 
 	listenAddr := firstNonEmpty(opts.ListenAddr, cfg.MCP.ListenAddr)
-	if listenAddr == "" {
+	if opts.Stdio || listenAddr == "" {
 		return srv.ServeStdio(ctx, g.stdin(), g.stdout())
 	}
 

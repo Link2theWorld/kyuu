@@ -40,7 +40,7 @@ type CompletionResponse struct {
 	Model            string
 }
 
-// Client abstracts Ollama (/api/chat) and OpenAI-compatible (/v1/chat/completions) LLM endpoints.
+// Client abstracts the configured model API or local coding CLI.
 type Client interface {
 	Provider() string
 	Model() string
@@ -61,6 +61,12 @@ func EstimateTokens(text string) int {
 func NewClient(cfg core.LLMConfig, vault *security.Vault, httpClient *http.Client) (Client, error) {
 	if !cfg.Enabled() {
 		return nil, nil
+	}
+	if binary := CLIExecutable(cfg.Provider); binary != "" {
+		if cfg.APIKeyVaultRef != "" || cfg.BaseURL != "" {
+			return nil, errors.New("llm: CLI providers use the local client login, remove llm.api_key_vault_ref and llm.base_url")
+		}
+		return newCLIClient(NormalizeProvider(cfg.Provider), binary, strings.TrimSpace(cfg.Model))
 	}
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
