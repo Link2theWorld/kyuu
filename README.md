@@ -8,7 +8,7 @@
 
 # KYUU — Self-Hosted Continuous Threat Exposure Management (CTEM)
 
-**Find, rank, and close the exposures attackers can actually reach on Linux and Windows servers, VPS, Docker, Kubernetes, and cloud accounts. One Go binary, read-only by default.**
+**Find, rank, and close the exposures attackers can actually reach on Linux and Windows servers, VPS, Docker, Kubernetes, cloud accounts, and self-hosted AI stacks (Ollama, Open WebUI, LiteLLM, MCP Inspector). One Go binary, read-only by default, built to raise attacker cost against automated scanners and agentic offensive frameworks (ARTEX & derivatives) without hack-back.**
 
 [![Latest Release](https://img.shields.io/github/v/release/Link2theWorld/kyuu?style=flat&color=B83A73)](https://github.com/Link2theWorld/kyuu/releases/latest)
 [![CI](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml/badge.svg)](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml)
@@ -19,7 +19,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-[Try in 30s](#try-kyuu-in-30-seconds) · [CTEM cycle](#the-ctem-cycle-in-kyuu) · [v0.5 Direct Blocking](#direct-blocking-v05) · [v0.4 Multi-Agent DFIR](#zero-config-multi-agent-defense--dfir-v04) · [Compare](#how-kyuu-compares) · [Architecture](#architecture) · [MCP Server](#read-only-mcp-server) · [Docs](#documentation-and-roadmap)
+[Try in 30s](#try-kyuu-in-30-seconds) · [CTEM cycle](#the-ctem-cycle-in-kyuu) · [Agentic & ARTEX defense](#defending-against-agentic-offensive-frameworks-artex--derivatives) · [v0.5 Direct Blocking](#direct-blocking-v05) · [v0.4 Multi-Agent DFIR](#zero-config-multi-agent-defense--dfir-v04) · [Compare](#how-kyuu-compares) · [MCP Server](#read-only-mcp-server) · [Docs](#documentation-and-roadmap) · [Website](https://link2theworld.github.io/kyuu/)
 
 </div>
 
@@ -161,9 +161,26 @@ KYUU runs the five stages of continuous threat exposure management (CTEM). `kyuu
 | **Validation** | Each finding is checked against the listening socket, firewall, reverse proxy, and cloud security group. Canary traps and the AI tarpit show which exposures attackers actually touch. |
 | **Mobilization** | Remediation commands, egress allowlists with rollback, issues in GitHub, GitLab, Jira, and Linear, a pre-merge CI gate, and approved, expiring blocks through `kyuu-enforce`. |
 
+## Defending against agentic offensive frameworks (ARTEX & derivatives)
+
+Autonomous LLM-driven penetration frameworks such as **ARTEX** (and its community forks and peers such as PentAGI, HexStrike, and Cairn) compress reconnaissance, vulnerability exploitation, credential harvesting, and lateral movement from days into minutes. Traditional alert queues are too slow, while offensive "hack-back" honeypots carry legal and blast-radius risks that production teams cannot accept.
+
+KYUU counters automated and agentic intrusions across the full exposure lifecycle with **strictly no hack-back**:
+
+| Agentic attack stage | How KYUU raises cost and breaks the chain |
+|---|---|
+| **Machine-speed recon & AI stack probing** | Ranks genuinely internet-reachable N-days (OSV + CISA KEV + EPSS) and audits exposed **Ollama, Open WebUI, LiteLLM, vLLM, and MCP Inspector** instances (`ZT-02`), plus auth misconfigurations (`ENABLE_SIGNUP`, `WEBUI_AUTH`, `DANGEROUSLY_OMIT_AUTH`). |
+| **Exposed AI ports & weak entry points** | `kyuu serve` automatically restricts unauthenticated internet-facing AI ports via the separate `kyuu-enforce` write identity, with anti-lockout guards, expiring TTLs, and one-command rollback (`kyuu enforce rollback`). |
+| **Automated credential harvesting & replay** | Plants two-tier internal canaries (`.env`, runbooks, LLM gateway master keys, Postgres `DATABASE_URL`, SMTP logins). When a verified external address touches an internal decoy, KYUU blocks it at the host and Cloudflare WAF edge automatically. |
+| **Autonomous agent probing loops** | `kyuu tarpit` runs in an isolated DMZ container with zero outbound access and a hard daily LLM token cap, feeding fake admin panels, endless pagination, and MFA loops while flagging crawler User-Agent rotation (`crawler_ua_rotation`), multi-network token replay (`distributed_replay`), and AI API discovery (`ai_api_discovery`). |
+| **Out-of-band exfiltration & persistence** | Flags and blocks out-of-band capture services (`webhook.site`, `*.trycloudflare.com`, `oast.fun`), disables backdoored Open WebUI tools and unlisted LiteLLM keys, audits AI/cloud CLI credential files, and cross-checks Active Directory / IdP offboarding. |
+| **Post-compromise forensics** | Seals volatile host and container telemetry into Ed25519 + SHA-256 Merkle + OASIS STIX 2.1 evidence bags (`kyuu forensics`) before containment, anchoring every enforcement action to a SHA-256 hash-chain Audit Ledger. |
+
+Read the full threat mapping and deployment guide in [docs/AGENTIC_DEFENSE.md](docs/AGENTIC_DEFENSE.md) or on the [KYUU Agentic Defense page](https://link2theworld.github.io/kyuu/agentic-defense/).
+
 ## Built from incident data and attacks on self-hosted AI infrastructure
 
-KYUU is built on an analysis of public security incidents since 2024 and of attacks against self-hosted AI infrastructure (LLM gateways, chat UIs, model servers, MCP tooling) collected by the author's own sensors, including agent-like sources that are still being studied. Automated scanners find these services within minutes, and leaked credentials are tried within seconds, often from a different network than the one that found them. Each KYUU capability targets one step of that chain and makes it more expensive for the attacker. The experimental tarpit is aimed at automated and agent-like clients: it feeds them fake admin panels, endless pagination, and MFA loops, with a hard daily cap on LLM tokens.
+KYUU is built on an analysis of public security incidents since 2024 and of attacks against self-hosted AI infrastructure (LLM gateways, chat UIs, model servers, MCP tooling) collected by the author's own sensors, including automated and agent-like sources. Automated scanners and autonomous agents find these services within minutes, and leaked credentials are tried within seconds, often from a different network than the one that found them. Each KYUU capability targets one step of that chain and makes it more expensive for the attacker. The experimental tarpit is aimed at automated and agentic clients: it feeds them fake admin panels, endless pagination, and MFA loops, with a hard daily cap on LLM tokens.
 
 ## Why cost asymmetry
 
@@ -645,6 +662,7 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 
 | Document | Contents |
 |---|---|
+| [Defending Against ARTEX & Agentic Frameworks](docs/AGENTIC_DEFENSE.md) | How KYUU's CTEM audits, direct blocking, AI tarpit, OOB egress drops, and Ed25519 DFIR counter autonomous offensive agents without hack-back |
 | [v0.4 Multi-Agent Defense & Cryptographic DFIR](docs/MULTI_AGENT_DFIR.md) | `kyuu defend`, L0→L1→L2 resolution, 6-agent blackboard, Ed25519 + STIX 2.1 evidence bags, self-hosted AI service forensics, and Forensic-Freeze-Before-Contain |
 | [Architecture Specification](docs/ARCHITECTURE.md) | Pipeline diagram, Finding lifecycle, Windows collection and write channel, redaction & prompt-injection boundary, 6-law Zero Trust engine, egress, ChatOps, Dashboard, MCP, and tarpit isolation |
 | [Plugin Developer Guide](docs/PLUGIN_GUIDE.md) | `<100 LoC` Go tutorials for `Collector`, `Notifier`, `Rule`, `RemediationTemplate`, and `TrapPlugin` |

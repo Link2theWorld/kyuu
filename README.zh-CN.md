@@ -8,7 +8,7 @@
 
 # KYUU — 自托管 CTEM 平台（持续威胁暴露管理）
 
-**发现、排序并修复 Linux 与 Windows 服务器、VPS、Docker、Kubernetes 和云账号上攻击者真正够得着的暴露面。单个 Go 二进制，默认只读。**
+**发现、排序并修复 Linux 与 Windows 服务器、VPS、Docker、Kubernetes、云账号与自建 AI 基础设施（Ollama、Open WebUI、LiteLLM、MCP Inspector）上攻击者真正够得着的暴露面。单个 Go 二进制，默认只读，零反攻（No Hack-Back），针对自动化扫描器与 ARTEX 等自主渗透代理抬高攻击成本。**
 
 [![Latest Release](https://img.shields.io/github/v/release/Link2theWorld/kyuu?style=flat&color=B83A73)](https://github.com/Link2theWorld/kyuu/releases/latest)
 [![CI](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml/badge.svg)](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml)
@@ -19,7 +19,7 @@
 
 [English](README.md) | **简体中文**
 
-[30 秒上手](#30-秒体验-kyuu) · [CTEM 五个阶段](#kyuu-里的-ctem-五个阶段) · [v0.5 直接抵挡](#v05-自建-ai-基础设施防御与直接抵挡) · [v0.4 多智能体取证](#v04-零配置多智能体防御与加密取证) · [工具对比](#与常见开源安全工具对比) · [MCP 服务](#只读-mcp-服务器) · [英文完整文档](README.md)
+[30 秒上手](#30-秒体验-kyuu) · [CTEM 五个阶段](#kyuu-里的-ctem-五个阶段) · [对抗 ARTEX 等自主攻击](#对抗-artex-等自主渗透代理agentic-攻击) · [v0.5 直接抵挡](#v05-自建-ai-基础设施防御与直接抵挡) · [v0.4 多智能体取证](#v04-零配置多智能体防御与加密取证) · [工具对比](#与常见开源安全工具对比) · [MCP 服务](#只读-mcp-服务器) · [官网](https://link2theworld.github.io/kyuu/)
 
 </div>
 
@@ -115,9 +115,26 @@ KYUU 按持续威胁暴露管理（CTEM）的五个阶段工作。`kyuu serve` �
 | **验证** | 逐条核对监听端口、防火墙、反向代理和云安全组，确认是否真的可达；金丝雀诱饵和 AI 蜜罐能看出攻击者实际碰了哪些暴露面。 |
 | **推动修复** | 生成修复命令和带回滚脚本的出站白名单，在 GitHub、GitLab、Jira、Linear 建工单，提供合并前 CI 门禁，经审批后通过 `kyuu-enforce` 下发会自动过期的封禁。 |
 
+## 对抗 ARTEX 等自主渗透代理（Agentic 攻击）
+
+以 **ARTEX**（及其衍生分支、以及 PentAGI、HexStrike、Cairn 等同类自主渗透框架）为代表的 Agentic 攻击工具，把侦察、漏洞利用、凭据收割与横向移动从“按天算”压缩到“按分钟算”。纯人工告警队列来不及响应，而生产环境又无法承担反杀式蜜罐（Hack-back）带来的法律与误伤风险。
+
+KYUU 坚持**零反攻（Strictly No Hack-Back）**红线，在暴露面管理全链路上拆解自主代理的攻击循环：
+
+| Agentic 攻击阶段 | KYUU 如何抬高攻击成本并阻断链路 |
+|---|---|
+| **机器速度侦察与 AI 服务探测** | 按公网真实可达性排序 N-day 漏洞（OSV + CISA KEV + EPSS），重点审计暴露的 **Ollama、Open WebUI、LiteLLM、vLLM 与 MCP Inspector**（`ZT-02`）及其认证配置（`ENABLE_SIGNUP`、`WEBUI_AUTH`、`DANGEROUSLY_OMIT_AUTH`）。 |
+| **抢占无鉴权端口** | `kyuu serve` 通过独立的 `kyuu-enforce` 写入身份自动收口公网可达的无鉴权 AI 端口，内置防锁死保护、规则到期自动失效与一键回滚（`kyuu enforce rollback`）。 |
+| **自动化凭据窃取与秒级重放** | 布设两层内部金丝雀（假 `.env`、运维文档、LLM 网关密钥、Postgres `DATABASE_URL`、SMTP 账号）；已验证的外部来源一旦使用内部诱饵，立即在主机与 Cloudflare WAF 边缘双层封锁。 |
+| **自主代理持续试探循环** | 隔离式 DMZ `kyuu tarpit` 无任何出站权限并带每日 LLM Token 硬上限，用假后台、无限分页和 MFA 死循环消耗代理算力，同时识别爬虫 UA 轮换（`crawler_ua_rotation`）、跨网段重放（`distributed_replay`）与 AI API 探测（`ai_api_discovery`）。 |
+| **带外回传与后门持久化** | 识别并阻断 `webhook.site`、`*.trycloudflare.com`、`oast.fun` 等带外回连服务；停用被植入后门的 Open WebUI 工具与异常 LiteLLM 密钥；审计 AI / 云 CLI 凭据文件与 Active Directory / IdP 离职残留。 |
+| **事件取证与可审计闭环** | 遏制前通过 `kyuu forensics` 封存易失性证据为 Ed25519 + SHA-256 Merkle + OASIS STIX 2.1 取证包，每次封锁动作写入 SHA-256 哈希链审计账本。 |
+
+完整英文对抗映射与部署指南见 [docs/AGENTIC_DEFENSE.md](docs/AGENTIC_DEFENSE.md) 与官网专题页 [Agentic Defense](https://link2theworld.github.io/kyuu/agentic-defense/)。
+
 ## 基于安全事件数据与针对自建 AI 基础设施的攻击
 
-KYUU 的设计基于对 2024 年以来公开安全事件的分析，以及作者自有传感器收集到的、针对自建 AI 基础设施（LLM 网关、聊天界面、模型服务、MCP 工具链）的攻击，其中包括仍在研究中的类智能体来源。自动化扫描器几分钟内就能发现这些服务，泄露的凭据几秒内就会被尝试使用，而且尝试者往往和发现者不在同一个网络。KYUU 的每项能力针对这条链路中的一步，抬高攻击者的成本。实验性 Tarpit 面向自动化与类智能体客户端：用假后台、无限分页与 MFA 循环消耗它们，并对 LLM Token 设置每日硬上限。
+KYUU 的设计基于对 2024 年以来公开安全事件的分析，以及作者自有传感器收集到的、针对自建 AI 基础设施（LLM 网关、聊天界面、模型服务、MCP 工具链）的攻击，其中包括自动化与类智能体来源。自动化扫描器与自主渗透代理几分钟内就能发现这些服务，泄露的凭据几秒内就会被尝试使用，而且尝试者往往和发现者不在同一个网络。KYUU 的每项能力针对这条链路中的一步，抬高攻击者的成本。实验性 Tarpit 面向自动化与 Agentic 客户端：用假后台、无限分页与 MFA 循环消耗它们，并对 LLM Token 设置每日硬上限。
 
 ## 为什么强调「成本不对称」
 
@@ -264,6 +281,7 @@ kyuu ask "列出高危问题" --provider antigravity
 ## 文档与开源协议
 
 - 完整英文 README、CLI 参数与 `kyuu.yaml` 配置字典：[README.md](README.md)
+- 对抗 ARTEX 等自主渗透代理防御指南：[docs/AGENTIC_DEFENSE.md](docs/AGENTIC_DEFENSE.md)
 - v0.4 多智能体防御与加密取证规范：[docs/MULTI_AGENT_DFIR.md](docs/MULTI_AGENT_DFIR.md)
 - 系统架构文档：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - `<100 行 Go` 插件开发指南：[docs/PLUGIN_GUIDE.md](docs/PLUGIN_GUIDE.md)
