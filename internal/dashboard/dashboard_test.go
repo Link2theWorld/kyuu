@@ -130,14 +130,20 @@ func seedTestStore(t *testing.T) (*store.Store, core.Finding, core.Finding) {
 	}
 
 	extraFindings := []core.Finding{criticalFinding, orphanFinding}
-	for i := 0; i < 5; i++ {
+	for i, title := range []string{
+		"Mail service password visible in Compose",
+		"Queue access token stored in plain text",
+		"Database password exposed in Compose",
+		"Backup job contains a storage key",
+		"Webhook secret in the worker configuration",
+	} {
 		fp := core.ComputeFingerprint("secrets.compose_env", "host-03", string(rune('a'+i)))
 		extraFindings = append(extraFindings, core.Finding{
 			ID:          fp,
 			Fingerprint: fp,
 			RuleID:      "secrets.compose_env",
 			Module:      "module-2-secrets",
-			Title:       "Plaintext credential in compose file",
+			Title:       title,
 			Severity:    core.RiskMedium,
 			Asset:       core.Asset{ID: "host-03:compose", Host: "host-03", Scope: core.AssetScopeRepo},
 			Reachability: core.Reachability{
@@ -262,96 +268,26 @@ func seedTestStore(t *testing.T) (*store.Store, core.Finding, core.Finding) {
 	return st, criticalFinding, orphanFinding
 }
 
-func TestMyntraDesignTokensAndCSSProhibitions(t *testing.T) {
+func TestEditorialLayoutAndCSSProhibitions(t *testing.T) {
 	css := dashboard.EmbeddedStylesCSS()
 	if strings.TrimSpace(css) == "" {
 		t.Fatal("embedded styles.css is empty")
 	}
 
-	// required design tokens
+	// Test the report structure, palette controls and accessible fallbacks.
 	requiredTokens := []string{
-		// Light 4-tier surfaces + divider
-		"--surface-page: #F5ECED;",
-		"--surface-card: #FFF8F8;",
-		"--surface-block: #F5ECED;",
-		"--surface-inset: #EAE0E1;",
-		"--surface-overlay: #FFF8F8;",
-		"--divider: rgba(36, 25, 28, 0.14);",
-
-		// Dark 4-tier surfaces + divider
-		"--surface-page: #161213;",
-		"--surface-card: #292526;",
-		"--surface-block: #363132;",
-		"--surface-inset: #443F40;",
-		"--surface-overlay: #363132;",
-		"--divider: rgba(255, 244, 245, 0.14);",
-
-		// Default Myntra rose accent
-		"#B83A73",
-		"#C84780",
-
-		// Text tokens
-		"--on-surface: #24191C;",
-		"--on-surface-variant: #564148;",
-		"--on-surface: #FFF4F5;",
-		"--on-surface-variant: #DCBFC7;",
-
-		// Fixed status tokens
-		"--status-success: #006E1C;",
-		"--status-warning: #8B5000;",
-		"--status-error: #BA1A1A;",
-		"--status-error-container: #FFDAD6;",
-		"--status-on-error-container: #93000A;",
-		"--status-success: #78DC77;",
-		"--status-warning: #FFB870;",
-		"--status-error: #FFB4AB;",
-
-		// Permitted selectable accents & styles
-		`[data-accent="rose"]`,
-		`[data-accent="blue"]`,
-		`[data-accent="purple"]`,
-		`[data-accent="green"]`,
-		`[data-accent="yellow"]`,
-		`[data-accent="monochrome"]`,
-		`[data-accent-style="vivid"]`,
-		`[data-accent-style="tinted"]`,
-		`[data-accent-style="soft"]`,
-		`[data-accent-style="monochrome"]`,
-
-		// Dynamic Type scale + JetBrains Mono + tabular-nums
-		"--type-large-title: 34px;",
-		"--type-title1: 28px;",
-		"--type-title2: 22px;",
-		"--type-title3: 20px;",
-		"--type-headline: 17px;",
-		"--type-body: 17px;",
-		"--type-callout: 16px;",
-		"--type-subheadline: 15px;",
-		"--type-footnote: 13px;",
-		"--type-caption1: 12px;",
-		"--type-caption2: 11px;",
-		"JetBrains Mono",
-		"tabular-nums",
-
-		// Superellipse corner radii
-		"--radius-xs: 4px;",
-		"--radius-sm: 8px;",
-		"--radius-md: 16px;",
-		"--radius-lg: 20px;",
-		"--radius-xl: 24px;",
-		"--radius-list-group: 26px;",
-		"--radius-xxl: 28px;",
-		"--radius-alert: 34px;",
-		"--radius-full: 9999px;",
-
-		// Keyboard focus-visible 2px accent ring, 4% hover, 10% 200ms press, 45% chart series 2, reduced motion
-		":focus-visible",
-		"2px solid var(--accent)",
-		"rgba(36, 25, 28, 0.04)",
-		"rgba(36, 25, 28, 0.10)",
-		"200ms",
-		"45%",
-		"prefers-reduced-motion: reduce",
+		"--paper: #faf9f6;", "--paper: #181b1e;", "--masthead: #de180c;",
+		"--serif: Georgia", "--mono:", "--plot:", "--secondary:",
+		"--critical:", "--warning:", "--pass:", "tabular-nums",
+		".report-columns", ".score-panel", ".section-head::before", ".finding-row-title",
+		".intrusion-header", ".incident[open]", ".zt-segment-na", "meter::-webkit-meter-bar",
+		".chart-rules", "grid-template-columns: minmax(0, 1fr);",
+		`[data-accent="rose"]`, `[data-accent="blue"]`, `[data-accent="purple"]`,
+		`[data-accent="green"]`, `[data-accent="yellow"]`, `[data-accent="monochrome"]`,
+		`[data-accent-style="vivid"]`, `[data-accent-style="tinted"]`,
+		`[data-accent-style="soft"]`, `[data-accent-style="monochrome"]`,
+		":focus-visible", "2px solid var(--accent)", "prefers-reduced-motion: reduce",
+		"prefers-color-scheme: dark", "@media (max-width: 760px)", "@media print",
 	}
 
 	for _, tok := range requiredTokens {
@@ -1052,6 +988,12 @@ func TestSSRViewsZeroTrustSegmentsDiffPreviewReconChartAndThemeModes(t *testing.
 		`data-accent="purple"`,
 		`data-accent-style="tinted"`,
 		`zt-segment-na`,
+		`class="report-columns"`,
+		`class="priorities"`,
+		`class="score-panel"`,
+		`class="zt-score-number"`,
+		`class="edition"`,
+		`<time class="page-meta tabular-nums"`,
 	} {
 		if !strings.Contains(darkHTML, attr) {
 			t.Errorf("SSR overview missing expected attribute/class %q", attr)
@@ -1088,6 +1030,7 @@ func TestSSRViewsZeroTrustSegmentsDiffPreviewReconChartAndThemeModes(t *testing.
 	reconHTML := rec.Body.String()
 	for _, expected := range []string{
 		`class="recon-chart-svg"`,
+		`class="chart-rules"`,
 		`class="svg-bar-s1"`,
 		`class="svg-bar-s2"`,
 		`class="recon-table"`,

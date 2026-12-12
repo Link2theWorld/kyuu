@@ -14,7 +14,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
-// Config configures the read-only KYUU Minimalist Myntra Web Dashboard server.
+// Config configures the read-only KYUU Web Dashboard server.
 type Config struct {
 	Store                     *store.Store
 	Vault                     *security.Vault
@@ -30,7 +30,7 @@ type Config struct {
 	ZeroTrustEvaluator        func(core.EvalContext, []core.Finding) core.ZeroTrustScore
 }
 
-// Server serves the offline embedded Myntra Web Dashboard UI and read-only JSON telemetry API.
+// Server serves the offline embedded Web Dashboard UI and read-only JSON telemetry API.
 type Server struct {
 	cfg         Config
 	bundle      LocaleBundle

@@ -116,7 +116,7 @@ KYUU 借鉴密码学的核心思想（加密极廉价、暴力破解极昂贵）
 | **出站白名单生成（ufw/nftables）** | 原生支持（含回滚脚本） | 不支持 | 不支持 | 不支持 | 不支持 | 不支持 |
 | **两层金丝雀 + 隔离式 AI Tarpit** | 内置（并支持 Thinkst 联动） | 不支持 | 不支持 | 不支持 | 不支持 | 专注诱饵/蜜罐 |
 | **Ed25519 + STIX 2.1 加密取证包** | 原生支持（`kyuu forensics`） | 日志存储 | 不支持 | 不支持 | 不支持 | 不支持 |
-| **只读脱敏 MCP 服务器** | 内置（支持 Claude Code / Cursor / Gemini） | 不支持 | 不支持 | 不支持 | 不支持 | 不支持 |
+| **只读脱敏 MCP 服务器** | 内置（支持 Claude Code / Codex / Antigravity CLI / Cursor） | 不支持 | 不支持 | 不支持 | 不支持 | 不支持 |
 
 KYUU 并非要取代 CI 镜像扫描器或边缘拦截器，它可以与 **CrowdSec**、**Thinkst Canarytokens** 以及 CI 中的 **Trivy** 协同工作。
 
@@ -173,13 +173,35 @@ sudo sh ./scripts/kyuu-target-init.sh \
 
 `kyuu mcp` 通过 `stdio` JSON-RPC 2.0 提供 7 个严格只读工具（`kyuu_list_findings`、`kyuu_get_finding`、`kyuu_zero_trust_score`、`kyuu_trap_status`、`kyuu_recon_digest`、`kyuu_egress_summary`、`kyuu_ask`）。所有输出均经过双层语义脱敏（`HOST_XX`、`USER_XX`、`IP_*`、`DOMAIN_XX`、`PATH_XX`），绝不向模型泄露明文密钥或原始敏感配置。
 
-**Claude Code 一键接入：**
+### 将 KYUU 接入编程工具
+
+在平时执行审计的目录运行。首次使用先执行 `kyuu init`，以下三条按需选择。
 
 ```sh
-claude mcp add kyuu -- kyuu mcp --config /home/ops/kyuu/kyuu.yaml --no-llm
+kyuu connect claude-code
+kyuu connect codex
+kyuu connect antigravity
 ```
 
-**Cursor (`.cursor/mcp.json`) / Gemini CLI (`~/.gemini/settings.json`)：**
+`kyuu connect` 自动检测本机的 `claude`、`codex`、`agy`。检测到多个客户端时列出选择，可用 `kyuu connect all --dry-run` 预览，也可用 `kyuu connect all` 一起注册。Claude Code 按当前项目注册，另外两者沿用客户端默认范围。注册完成后重启客户端。
+
+MCP 使用绝对路径、标准输入输出和 `--no-llm`。加密 Vault 仍需由 MCP 进程解锁。若使用环境变量，可在 Codex 的 `[mcp_servers.kyuu]` 下设置 `env_vars = ["KYUU_PASSPHRASE"]`，避免把口令值写进客户端配置。
+
+### 让 KYUU 调用已登录的 CLI 做分析
+
+```sh
+kyuu ask "列出高危问题" --provider codex
+kyuu defend ./demo/fixtures/host-01 --provider claude-code
+kyuu ask "列出高危问题" --provider antigravity
+```
+
+可用 `kyuu init --llm-provider antigravity` 初始化，或在现有配置中设置 `llm.provider` 和 `llm.no_llm: false`，移除 API 地址和密钥引用。CLI 默认使用客户端的模型，也可用 `--llm-model` 指定。原有 `claude` 仍代表 Anthropic API。
+
+每次推理都从标准输入传递脱敏内容。客户端的登录、网络、记录和计费规则照常生效，未返回用量时按文本估算。传入 `--no-llm` 可禁用推理。此功能无需先注册 MCP。
+
+在 `kyuu ask` 后加 `--json`，查看 `llm_used`。值为 `true` 表示查询使用了模型返回的筛选条件。值为 `false` 表示查询使用了本地规则，例如模型不可用、超出预算或输出格式无效时。
+
+**Cursor (`.cursor/mcp.json`)**
 
 ```json
 {

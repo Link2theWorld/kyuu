@@ -11,6 +11,8 @@ import (
 // Every English string contains facts and verbs only: zero '!', zero '100%', zero 'guaranteed',
 // zero defensive AI disclaimers, and zero explanatory excuses on 'Not assessed'.
 const (
+	KeyEdition       = "dashboard.edition"
+	KeyAssessed      = "dashboard.assessed"
 	KeyNavOverview   = "dashboard.nav.overview"
 	KeyNavFindings   = "dashboard.nav.findings"
 	KeyNavTraps      = "dashboard.nav.traps"
@@ -39,6 +41,7 @@ const (
 	KeyMetricActiveTraps    = "dashboard.metric.active_traps"
 	KeyMetricRecon24h       = "dashboard.metric.recon_24h"
 
+	KeyActionMoreFindings = "dashboard.action.more_findings"
 	KeyActionViewFindings = "dashboard.action.view_findings"
 	KeyActionCopyCommands = "dashboard.action.copy_commands"
 	KeyActionCopied       = "dashboard.action.copied"
@@ -102,6 +105,8 @@ const (
 )
 
 var dashboardEnglishMessages = map[string]string{
+	KeyEdition:       "Security review",
+	KeyAssessed:      "assessed",
 	KeyNavOverview:   "Overview",
 	KeyNavFindings:   "Findings",
 	KeyNavTraps:      "Traps",
@@ -130,6 +135,7 @@ var dashboardEnglishMessages = map[string]string{
 	KeyMetricActiveTraps:    "Active decoys",
 	KeyMetricRecon24h:       "External hits · 24 h",
 
+	KeyActionMoreFindings: "more to review",
 	KeyActionViewFindings: "View all findings",
 	KeyActionCopyCommands: "Copy commands",
 	KeyActionCopied:       "Copied",
@@ -170,7 +176,7 @@ var dashboardEnglishMessages = map[string]string{
 	KeyAppearanceThemeLight:  "Light",
 	KeyAppearanceThemeDark:   "Dark",
 	KeyAppearanceAccent:      "Accent",
-	KeyAppearanceAccentRose:  "Rose",
+	KeyAppearanceAccentRose:  "Print",
 	KeyAppearanceAccentBlue:  "Blue",
 	KeyAppearanceAccentPurp:  "Purple",
 	KeyAppearanceAccentGreen: "Green",

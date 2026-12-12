@@ -48,20 +48,8 @@ var pageTemplate = template.Must(template.New("dashboard").Funcs(template.FuncMa
 	"chartLabelX": func(i int) int {
 		return 24 + i*76 + 16
 	},
-	"chartBarH": func(pct int) int {
-		h := (pct * 88) / 100
-		if h < 4 {
-			return 4
-		}
-		return h
-	},
-	"chartBarY": func(pct int) int {
-		h := (pct * 88) / 100
-		if h < 4 {
-			h = 4
-		}
-		return 98 - h
-	},
+	"chartBarH": func(pct int) int { return (pct * 88) / 100 },
+	"chartBarY": func(pct int) int { return 98 - (pct*88)/100 },
 }).Parse(dashboardHTMLTemplate))
 
 func renderPageHTML(data PageData) ([]byte, error) {
@@ -87,38 +75,18 @@ const dashboardHTMLTemplate = `<!DOCTYPE html>
       <a href="/" class="brand-lockup" data-view-link="overview">
         <span class="brand-wordmark">{{index .Msg "brand.name"}}</span>
       </a>
-
+      <span class="edition">{{index .Msg "dashboard.edition"}}</span>
       <nav class="nav-bar" aria-label="Primary">
         <a href="/" class="nav-tab{{if eq .ActiveNav "overview"}} is-active{{end}}" data-view="overview"{{if eq .ActiveNav "overview"}} aria-current="page"{{end}}>
-          <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true">
-            <rect class="icon-fillable" x="3" y="3" width="5.5" height="5.5" rx="1.5"></rect>
-            <rect class="icon-fillable" x="11.5" y="3" width="5.5" height="5.5" rx="1.5"></rect>
-            <rect class="icon-fillable" x="3" y="11.5" width="5.5" height="5.5" rx="1.5"></rect>
-            <rect class="icon-fillable" x="11.5" y="11.5" width="5.5" height="5.5" rx="1.5"></rect>
-          </svg>
           <span>{{index .Msg "dashboard.nav.overview"}}</span>
         </a>
         <a href="/?view=findings" class="nav-tab{{if eq .ActiveNav "findings"}} is-active{{end}}" data-view="findings"{{if eq .ActiveNav "findings"}} aria-current="page"{{end}}>
-          <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true">
-            <rect class="icon-fillable" x="3" y="4" width="14" height="3.2" rx="1.2"></rect>
-            <rect class="icon-fillable" x="3" y="9.4" width="14" height="3.2" rx="1.2"></rect>
-            <path d="M3 15.8h9"></path>
-          </svg>
           <span>{{index .Msg "dashboard.nav.findings"}}</span>
         </a>
         <a href="/?view=traps" class="nav-tab{{if eq .ActiveNav "traps"}} is-active{{end}}" data-view="traps"{{if eq .ActiveNav "traps"}} aria-current="page"{{end}}>
-          <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true">
-            <circle class="icon-fillable" cx="10" cy="10" r="6.5"></circle>
-            <circle cx="10" cy="10" r="2.5"></circle>
-          </svg>
           <span>{{index .Msg "dashboard.nav.traps"}}</span>
         </a>
         <a href="/?view=recon" class="nav-tab{{if eq .ActiveNav "recon"}} is-active{{end}}" data-view="recon"{{if eq .ActiveNav "recon"}} aria-current="page"{{end}}>
-          <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true">
-            <rect class="icon-fillable" x="3.5" y="10" width="3" height="6.5" rx="1"></rect>
-            <rect class="icon-fillable" x="8.5" y="5.5" width="3" height="11" rx="1"></rect>
-            <rect class="icon-fillable" x="13.5" y="8" width="3" height="8.5" rx="1"></rect>
-          </svg>
           <span>{{index .Msg "dashboard.nav.recon"}}</span>
         </a>
       </nav>
@@ -246,57 +214,61 @@ const dashboardHTMLTemplate = `<!DOCTYPE html>
 
 {{define "intrusionCard"}}
   <article class="card-intrusion">
-    <div class="intrusion-header">
-      <span class="risk-intrusion-badge">{{.Alert.SeverityLabel}}</span>
-      <h2 class="intrusion-title">{{.Alert.Title}}</h2>
-    </div>
-    <div class="intrusion-grid">
-      <div>
-        <span class="intrusion-kv-label">{{index .Msg "intrusion.field.time"}}</span>
-        <span class="intrusion-kv-value mono">{{.Alert.Time}}</span>
+    <details class="incident">
+      <summary class="intrusion-header">
+        <span class="risk-intrusion-badge">{{.Alert.SeverityLabel}}</span>
+        <span class="intrusion-title">{{.Alert.Title}}</span>
+        <span class="incident-source mono">{{.Alert.SourceIP}}</span>
+        <span class="incident-time tabular-nums">{{.Alert.Time}}</span>
+      </summary>
+      <div class="intrusion-grid">
+        <div>
+          <span class="intrusion-kv-label">{{index .Msg "intrusion.field.time"}}</span>
+          <span class="intrusion-kv-value mono">{{.Alert.Time}}</span>
+        </div>
+        <div>
+          <span class="intrusion-kv-label">{{index .Msg "intrusion.field.decoy"}}</span>
+          <span class="intrusion-kv-value mono">{{.Alert.Decoy}}</span>
+        </div>
+        <div>
+          <span class="intrusion-kv-label">{{index .Msg "intrusion.field.source_ip"}}</span>
+          <span class="intrusion-kv-value mono">{{.Alert.SourceIP}}</span>
+        </div>
+        <div>
+          <span class="intrusion-kv-label">{{index .Msg "intrusion.field.asn"}}</span>
+          <span class="intrusion-kv-value">{{.Alert.ASN}}</span>
+        </div>
+        <div>
+          <span class="intrusion-kv-label">{{index .Msg "intrusion.field.credential"}}</span>
+          <span class="intrusion-kv-value mono">{{.Alert.Credential}}</span>
+        </div>
       </div>
-      <div>
-        <span class="intrusion-kv-label">{{index .Msg "intrusion.field.decoy"}}</span>
-        <span class="intrusion-kv-value mono">{{.Alert.Decoy}}</span>
+      <div class="intrusion-payload-box">
+        <div>{{index .Msg "intrusion.field.user_agent"}}: {{.Alert.UserAgent}}</div>
+        {{if .Alert.RequestSummary}}
+          <div>{{index .Msg "intrusion.field.request"}}: {{.Alert.RequestSummary}}</div>
+        {{end}}
       </div>
-      <div>
-        <span class="intrusion-kv-label">{{index .Msg "intrusion.field.source_ip"}}</span>
-        <span class="intrusion-kv-value mono">{{.Alert.SourceIP}}</span>
-      </div>
-      <div>
-        <span class="intrusion-kv-label">{{index .Msg "intrusion.field.asn"}}</span>
-        <span class="intrusion-kv-value">{{.Alert.ASN}}</span>
-      </div>
-      <div>
-        <span class="intrusion-kv-label">{{index .Msg "intrusion.field.credential"}}</span>
-        <span class="intrusion-kv-value mono">{{.Alert.Credential}}</span>
-      </div>
-    </div>
-    <div class="intrusion-payload-box">
-      <div>{{index .Msg "intrusion.field.user_agent"}}: {{.Alert.UserAgent}}</div>
-      {{if .Alert.RequestSummary}}
-        <div>{{index .Msg "intrusion.field.request"}}: {{.Alert.RequestSummary}}</div>
+      {{if .Alert.AIIntelLines}}
+        <details class="ai-fold">
+          <summary class="ai-fold-summary">
+            <svg class="icon-svg ai-fold-chevron" viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M7.5 5L12.5 10L7.5 15"></path>
+            </svg>
+            <span class="ai-badge">{{index .Msg "badge.ai"}}</span>
+          </summary>
+          <p class="ai-plain-text">{{range $i, $line := .Alert.AIIntelLines}}{{if $i}} {{end}}{{$line}}{{end}}</p>
+        </details>
+      {{else if .Alert.IntelBriefLines}}
+        <p class="ai-plain-text">{{range $i, $line := .Alert.IntelBriefLines}}{{if $i}} {{end}}{{$line}}{{end}}</p>
       {{end}}
-    </div>
-    {{if .Alert.AIIntelLines}}
-      <details class="ai-fold">
-        <summary class="ai-fold-summary">
-          <svg class="icon-svg ai-fold-chevron" viewBox="0 0 20 20" aria-hidden="true">
-            <path d="M7.5 5L12.5 10L7.5 15"></path>
-          </svg>
-          <span class="ai-badge">{{index .Msg "badge.ai"}}</span>
-        </summary>
-        <p class="ai-plain-text">{{range $i, $line := .Alert.AIIntelLines}}{{if $i}} {{end}}{{$line}}{{end}}</p>
-      </details>
-    {{else if .Alert.IntelBriefLines}}
-      <p class="ai-plain-text">{{range $i, $line := .Alert.IntelBriefLines}}{{if $i}} {{end}}{{$line}}{{end}}</p>
-    {{end}}
-    <div class="intrusion-actions">
-      {{range $i, $act := .Alert.Actions}}
-        {{if $i}}<span class="intrusion-action-dot">·</span>{{end}}
-        <span>{{$act}}</span>
-      {{end}}
-    </div>
+      <div class="intrusion-actions">
+        {{range $i, $act := .Alert.Actions}}
+          {{if $i}}<span class="intrusion-action-dot">·</span>{{end}}
+          <span>{{$act}}</span>
+        {{end}}
+      </div>
+    </details>
   </article>
 {{end}}
 
@@ -421,86 +393,91 @@ const dashboardHTMLTemplate = `<!DOCTYPE html>
 
 {{define "viewOverview"}}
   {{$msg := .Msg}}
-  {{if .Overview}}
-    {{range .Overview.ActiveIntrusions}}
+  {{with .Overview}}
+    {{range .ActiveIntrusions}}
       {{template "intrusionCard" (dictIntrusion . $msg)}}
     {{end}}
-
     <div class="page-header">
-      <h1 class="page-title">{{index .Msg "dashboard.page.overview"}}</h1>
-      <span class="page-meta tabular-nums">{{.Overview.Header}}</span>
+      <h1 class="page-title">{{index $msg "dashboard.page.overview"}}</h1>
+      <time class="page-meta tabular-nums" datetime="{{.GeneratedDate}}">{{.GeneratedDate}} UTC</time>
     </div>
 
     <div class="metrics-grid">
       <div class="surface-card-md">
-        <span class="metric-label">{{index .Msg "dashboard.metric.active_findings"}}</span>
-        <span class="metric-value tabular-nums">{{.Overview.ActiveFindings}}</span>
+        <span class="metric-label">{{index $msg "dashboard.metric.active_findings"}}</span>
+        <span class="metric-value tabular-nums">{{.ActiveFindings}}</span>
       </div>
       <div class="surface-card-md">
-        <span class="metric-label">{{index .Msg "dashboard.metric.hosts_scanned"}}</span>
-        <span class="metric-value tabular-nums">{{.Overview.HostsScanned}}</span>
+        <span class="metric-label">{{index $msg "dashboard.metric.hosts_scanned"}}</span>
+        <span class="metric-value tabular-nums">{{.HostsScanned}}</span>
       </div>
       <div class="surface-card-md">
-        <span class="metric-label">{{index .Msg "dashboard.metric.active_traps"}}</span>
-        <span class="metric-value tabular-nums">{{.Overview.ActiveTraps}}</span>
+        <span class="metric-label">{{index $msg "dashboard.metric.active_traps"}}</span>
+        <span class="metric-value tabular-nums">{{.ActiveTraps}}</span>
       </div>
       <div class="surface-card-md">
-        <span class="metric-label">{{index .Msg "dashboard.metric.recon_24h"}}</span>
-        <span class="metric-value tabular-nums">{{.Overview.ReconHits24h}}</span>
+        <span class="metric-label">{{index $msg "dashboard.metric.recon_24h"}}</span>
+        <span class="metric-value tabular-nums">{{.ReconHits24h}}</span>
       </div>
     </div>
 
-    <section class="surface-card">
-      <div class="zt-header-row">
-        <h2 class="finding-card-title">{{index .Msg "dashboard.section.zero_trust"}}</h2>
-        <span class="zt-score-number tabular-nums">{{.Overview.ZeroTrust.Summary}}</span>
-      </div>
-      <div class="zt-bar-track" role="img" aria-label="{{.Overview.ZeroTrust.HeaderText}}">
-        {{range .Overview.ZeroTrust.Laws}}
-          <div class="zt-segment zt-segment-{{.SegmentKind}}"></div>
-        {{end}}
-      </div>
-      <div class="zt-laws-list">
-        {{range .Overview.ZeroTrust.Laws}}
-          <div class="zt-law-item">
-            <div>
-              <span class="zt-law-id mono">{{.ID}}</span>
-              <span class="zt-law-title">{{.Name}}</span>
-            </div>
-            <span class="zt-law-status zt-status-{{.SegmentKind}}">{{.StatusLabel}}</span>
+    <div class="report-columns">
+      <section class="priorities">
+        <div class="section-head">
+          <h2 class="section-heading">{{index $msg "dashboard.section.top_findings"}}</h2>
+          <a href="/?view=findings" class="btn btn-primary" data-view-link="findings">{{index $msg "dashboard.action.view_findings"}} <span aria-hidden="true">→</span></a>
+        </div>
+        {{if .PushFindings}}
+          <div class="list-group">
+            {{range .PushFindings}}
+              <a href="{{.DetailPath}}" class="finding-row" data-nav-finding="{{.ShortID}}">
+                <div class="finding-row-meta">
+                  {{template "riskBadge" .}}
+                  <span class="mono">{{.AssetLabel}}</span>
+                  <span class="mono tabular-nums">{{.ShortID}}</span>
+                </div>
+                <span class="finding-row-title">{{.Title}}</span>
+              </a>
+            {{end}}
+            {{if .RemainingLabel}}
+              <a href="/?view=findings" class="more-findings" data-view-link="findings">{{.RemainingLabel}} {{index $msg "dashboard.action.more_findings"}} <span aria-hidden="true">→</span></a>
+            {{end}}
           </div>
+        {{else}}
+          <div class="empty-state">{{index $msg "audit.no_findings"}}</div>
         {{end}}
-      </div>
-    </section>
-
-    <div class="page-header">
-      <h2 class="section-heading">{{index .Msg "dashboard.section.top_findings"}}</h2>
-      <a href="/?view=findings" class="btn btn-primary" data-view-link="findings">{{index .Msg "dashboard.action.view_findings"}}</a>
+      </section>
+      {{with .ZeroTrust}}
+        <section class="score-panel">
+          <div class="section-head">
+            <h2 class="section-heading">{{index $msg "dashboard.section.zero_trust"}}</h2>
+          </div>
+          <div class="score-line tabular-nums">
+            <strong class="zt-score-number">{{if .HasScore}}{{.Score}}{{else}}—{{end}}<small>/100</small></strong>
+            <span>{{.AssessedCount}}/{{.TotalLaws}} {{index $msg "dashboard.assessed"}}</span>
+          </div>
+          <div class="zt-laws-list">
+            {{range .Laws}}
+              <div class="zt-law-item">
+                <div class="zt-label">
+                  <span class="zt-law-id mono">{{.ID}}</span>
+                  <span class="zt-law-title">{{.Name}}</span>
+                  <span class="zt-law-status zt-status-{{.SegmentKind}}">{{.StatusLabel}}</span>
+                </div>
+                {{if and .Score (ne .SegmentKind "na")}}
+                  <div class="law-measure">
+                    <meter min="0" max="100" value="{{.Score}}" aria-label="{{.Name}}"></meter>
+                    <span class="tabular-nums">{{.Score}}</span>
+                  </div>
+                {{else}}
+                  <div class="zt-segment-na" aria-hidden="true"></div>
+                {{end}}
+              </div>
+            {{end}}
+          </div>
+        </section>
+      {{end}}
     </div>
-
-    {{if .Overview.PushFindings}}
-      <div class="list-group">
-        {{range .Overview.PushFindings}}
-          <a href="{{.DetailPath}}" class="finding-row" data-nav-finding="{{.ShortID}}">
-            <div class="finding-row-main">
-              {{template "riskBadge" .}}
-              <span class="finding-row-title">{{.Title}}</span>
-            </div>
-            <div class="finding-row-meta">
-              <span class="mono">{{.AssetLabel}}</span>
-              <span class="mono tabular-nums">{{.ShortID}}</span>
-            </div>
-          </a>
-        {{end}}
-        {{if .Overview.RemainingLabel}}
-          <a href="/?view=findings" class="finding-row" data-view-link="findings">
-            <span class="page-meta tabular-nums">{{.Overview.RemainingLabel}}</span>
-          </a>
-        {{end}}
-      </div>
-    {{else}}
-      <div class="surface-card empty-state">{{index .Msg "audit.no_findings"}}</div>
-    {{end}}
   {{end}}
 {{end}}
 
@@ -596,9 +573,10 @@ const dashboardHTMLTemplate = `<!DOCTYPE html>
           <span><span class="legend-swatch legend-series-2"></span>{{index .Msg "dashboard.chart.prior_week"}}</span>
         </div>
         <svg class="recon-chart-svg" viewBox="0 0 560 132" role="img" aria-label="{{index .Msg "dashboard.section.recon_trend"}}">
+          <path class="chart-rules" d="M6 10H554 M6 54H554 M6 98H554"></path>
           {{range $i, $pt := .Recon.Series}}
-            <rect x="{{chartBarX $i}}" y="{{chartBarY $pt.PriorPct}}" width="14" height="{{chartBarH $pt.PriorPct}}" rx="4" class="svg-bar-s2"></rect>
-            <rect x="{{chartBarS1X $i}}" y="{{chartBarY $pt.CurrentPct}}" width="14" height="{{chartBarH $pt.CurrentPct}}" rx="4" class="svg-bar-s1"></rect>
+            <rect x="{{chartBarX $i}}" y="{{chartBarY $pt.PriorPct}}" width="14" height="{{chartBarH $pt.PriorPct}}" class="svg-bar-s2"><title>{{$pt.Label}} · {{$pt.PriorHits}}</title></rect>
+            <rect x="{{chartBarS1X $i}}" y="{{chartBarY $pt.CurrentPct}}" width="14" height="{{chartBarH $pt.CurrentPct}}" class="svg-bar-s1"><title>{{$pt.Label}} · {{$pt.CurrentHits}}</title></rect>
             <text x="{{chartLabelX $i}}" y="118" text-anchor="middle" class="svg-chart-label">{{$pt.Label}}</text>
           {{end}}
         </svg>

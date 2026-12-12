@@ -72,6 +72,17 @@ type DefendResult struct {
 	VaultPath         string
 }
 
+// A one-off CLI override must not inherit an API provider's key, endpoint or model.
+func useProvider(cfg *core.LLMConfig, name string, disabled bool) {
+	provider := llm.NormalizeProvider(name)
+	previous := llm.NormalizeProvider(cfg.Provider)
+	if previous != provider && (llm.CLIExecutable(provider) != "" || llm.CLIExecutable(previous) != "") {
+		cfg.BaseURL, cfg.APIKeyVaultRef, cfg.Model = "", "", ""
+	}
+	cfg.Provider = provider
+	cfg.NoLLM = disabled || provider == "none"
+}
+
 // RunDefend executes a zero-configuration single-target multi-agent defense & DFIR mission without requiring kyuu.yaml.
 func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*DefendResult, error) {
 	rawTarget := strings.TrimSpace(opts.Target)
@@ -102,7 +113,11 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 		effCfg.LLM.NoLLM = true
 	}
 	if strings.TrimSpace(opts.LLMProvider) != "" {
-		effCfg.LLM.Provider = strings.TrimSpace(opts.LLMProvider)
+		useProvider(&effCfg.LLM, opts.LLMProvider, g.NoLLM)
+	}
+	if !g.NoLLM && llm.CLIExecutable(effCfg.LLM.Provider) != "" &&
+		(strings.TrimSpace(opts.LLMAPIKey) != "" || strings.TrimSpace(opts.LLMURL) != "") {
+		return nil, errors.New("app: CLI providers use the local client login, omit --llm-api-key and --llm-url")
 	}
 	if strings.TrimSpace(opts.LLMURL) != "" {
 		effCfg.LLM.BaseURL = strings.TrimSpace(opts.LLMURL)

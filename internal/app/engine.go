@@ -58,9 +58,11 @@ type ShowOptions struct {
 
 // AskOptions configures `kyuu ask "<query>"`.
 type AskOptions struct {
-	Query string
-	Limit int
-	JSON  bool
+	Query    string
+	Limit    int
+	JSON     bool
+	Provider string
+	Model    string
 }
 
 // LoadEffectiveConfig loads kyuu.yaml and applies global CLI overrides (such as --no-llm).
@@ -604,6 +606,15 @@ func RunAsk(ctx context.Context, g GlobalOptions, opts AskOptions) (llm.AskResul
 	cfg, err := LoadEffectiveConfig(g)
 	if err != nil {
 		return llm.AskResult{ReadOnly: true}, err
+	}
+	if opts.Provider != "" {
+		if llm.CLIExecutable(opts.Provider) == "" {
+			return llm.AskResult{ReadOnly: true}, errors.New("app: ask --provider expects claude-code, codex or antigravity")
+		}
+		useProvider(&cfg.LLM, opts.Provider, g.NoLLM)
+	}
+	if opts.Model != "" {
+		cfg.LLM.Model = opts.Model
 	}
 
 	st, err := store.Open(cfg.Storage.DBPath)

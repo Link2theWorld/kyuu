@@ -51,6 +51,7 @@ func runDefendCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdo
 	fs.StringVar(&opts.DockerProxyURL, "docker-proxy", "", "Read-only HTTP docker-socket-proxy URL for container inspection")
 	fs.StringVar(&opts.LLMAPIKey, "llm-api-key", "", "Optional ephemeral LLM API key (encrypted in Vault; use --llm-provider to override default)")
 	fs.StringVar(&opts.LLMProvider, "llm-provider", "", "Optional LLM provider override")
+	fs.StringVar(&opts.LLMProvider, "provider", "", "Alias for --llm-provider (including claude-code, codex or antigravity)")
 	fs.StringVar(&opts.LLMURL, "llm-url", "", "Optional LLM API base URL override")
 	fs.StringVar(&opts.LLMModel, "llm-model", "", "Optional LLM model override")
 	fs.BoolVar(&opts.EnableCT, "enable-ct", false, "Enable opt-in Certificate Transparency subdomain discovery")
@@ -199,6 +200,8 @@ Flags:
   --host-key-fp <fp>                       Trusted SHA256 SSH host-key fingerprint
   --known-hosts <path>                     OpenSSH known_hosts file path
   --docker-proxy <url>                     Read-only HTTP docker-socket-proxy URL
+  --provider <name>                       CLI or API provider (alias for --llm-provider)
+  --llm-model <model>                     Optional model override
   --llm-api-key <key>                      Optional single-key LLM reasoning setup (redacted via two-layer guard)
   --enable-ct                              Enable opt-in Certificate Transparency subdomain discovery
   --enable-version-probe                   Enable opt-in version requests to recognized self-hosted AI services

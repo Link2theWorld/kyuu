@@ -16,6 +16,9 @@ const (
 	ProviderOpenAICompatible = "openai_compatible"
 	ProviderVLLM             = "vllm"
 	ProviderOllama           = "ollama"
+	ProviderClaudeCode       = "claude-code"
+	ProviderCodex            = "codex"
+	ProviderAntigravity      = "antigravity"
 )
 
 const (
@@ -37,6 +40,9 @@ var openAICompatibleDefaults = map[string]struct{ baseURL, model string }{
 
 var providerAliases = map[string]string{
 	"claude":            ProviderAnthropic,
+	"agy":               ProviderAntigravity,
+	"antigravity-cli":   ProviderAntigravity,
+	"codex-cli":         ProviderCodex,
 	"openai-compatible": ProviderOpenAICompatible,
 }
 
@@ -45,6 +51,7 @@ func SupportedProviders() []string {
 	return []string{
 		ProviderAuto, ProviderAnthropic, ProviderOpenAI, ProviderGemini, ProviderDeepSeek,
 		ProviderOpenAICompatible, ProviderVLLM, ProviderOllama,
+		ProviderClaudeCode, ProviderCodex, ProviderAntigravity,
 	}
 }
 

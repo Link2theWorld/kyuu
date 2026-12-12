@@ -673,7 +673,7 @@ func TestV3_ServeDashboard_ReadOnlyMCP_CI_AndTarpitIsolationAndBudget(t *testing
 	}
 	sampleFinding := demoRes.Report.Findings[0]
 
-	// 1. Live `kyuu serve --dashboard` verification (Myntra tokens, strict CSP, folded plain-text AI without copy button).
+	// 1. Live `kyuu serve --dashboard` verification (editorial palette, strict CSP, folded plain-text AI without copy button).
 	serveCtx, cancelServe := context.WithCancel(context.Background())
 	defer cancelServe()
 	dashReady := make(chan string, 1)
@@ -712,9 +712,9 @@ func TestV3_ServeDashboard_ReadOnlyMCP_CI_AndTarpitIsolationAndBudget(t *testing
 	}
 	cssBytes, _ := io.ReadAll(respCSS.Body)
 	_ = respCSS.Body.Close()
-	for _, token := range []string{"#B83A73", "#F5ECED", "#161213"} {
+	for _, token := range []string{"#DE180C", "#FAF9F6", "#181B1E"} {
 		if !strings.Contains(strings.ToUpper(string(cssBytes)), token) {
-			t.Errorf("styles.css missing Myntra color token %s", token)
+			t.Errorf("styles.css missing dashboard color token %s", token)
 		}
 	}
 
@@ -850,5 +850,20 @@ func TestV3_ServeDashboard_ReadOnlyMCP_CI_AndTarpitIsolationAndBudget(t *testing
 	cnt, err := tpStore.Count(context.Background())
 	if err != nil || cnt < 4 {
 		t.Fatalf("expected >= 4 persisted tarpit telemetry rows, got %d (err=%v)", cnt, err)
+	}
+}
+
+func TestTarpitRejectsCodingCLIs(t *testing.T) {
+	t.Setenv("KYUU_TARPIT_NO_LLM", "0")
+	t.Setenv("KYUU_TARPIT_LLM_PROVIDER", "agy")
+	t.Setenv("KYUU_TARPIT_DB_PATH", "")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err := RunTarpit(ctx, GlobalOptions{}, TarpitOptions{
+		ListenAddr:             "127.0.0.1:0",
+		AllowUnisolatedDevTest: true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "does not run local coding CLIs") {
+		t.Fatalf("unexpected CLI provider result: %v", err)
 	}
 }
