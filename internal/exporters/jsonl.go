@@ -12,8 +12,12 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
+// The scanner must fit the entire encoded record, including the line delimiter.
+const maxJSONLRecordBytes = 4 << 20
+
 // WriteFindingsJSONL writes sanitized core.Finding records as newline-delimited JSON (JSONL) to w.
 // Every record is guaranteed to have a deterministic Fingerprint/ID and secret-free Evidence.
+// Records exceeding 4 MiB including the newline are rejected before writing that record.
 func WriteFindingsJSONL(w io.Writer, findings []core.Finding) error {
 	if w == nil {
 		return errors.New("exporters(jsonl): nil writer")
@@ -29,6 +33,9 @@ func WriteFindingsJSONL(w io.Writer, findings []core.Finding) error {
 		enc.SetEscapeHTML(false)
 		if err := enc.Encode(clean); err != nil {
 			return fmt.Errorf("exporters(jsonl): encode record %d: %w", i, err)
+		}
+		if n := lineBuf.Len(); n > maxJSONLRecordBytes {
+			return fmt.Errorf("exporters(jsonl): record %d is %d bytes including newline, exceeds %d-byte limit", i, n, maxJSONLRecordBytes)
 		}
 		if _, err := w.Write(lineBuf.Bytes()); err != nil {
 			return fmt.Errorf("exporters(jsonl): write record %d: %w", i, err)
@@ -55,7 +62,7 @@ func ReadFindingsJSONL(r io.Reader) ([]core.Finding, error) {
 		return nil, errors.New("exporters(jsonl): nil reader")
 	}
 	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	scanner.Buffer(make([]byte, 64*1024), maxJSONLRecordBytes)
 
 	var out []core.Finding
 	lineNum := 0
@@ -74,6 +81,9 @@ func ReadFindingsJSONL(r io.Reader) ([]core.Finding, error) {
 		out = append(out, f)
 	}
 	if err := scanner.Err(); err != nil {
+		if errors.Is(err, bufio.ErrTooLong) {
+			return nil, fmt.Errorf("exporters(jsonl): line %d exceeds %d-byte limit including newline: %w", lineNum+1, maxJSONLRecordBytes, err)
+		}
 		return nil, fmt.Errorf("exporters(jsonl): scan: %w", err)
 	}
 	return out, nil
