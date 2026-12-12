@@ -276,6 +276,7 @@ type ContainerRuntimeEntry struct {
 	User                string
 	RunningAsRoot       bool
 	Privileged          bool
+	PrivilegedLine      int `json:"-" yaml:"-"`
 	DockerSockMounted   bool
 	SensitiveHostMounts []string
 	DangerousCaps       []string
@@ -289,6 +290,18 @@ type ContainerRuntimeEntry struct {
 	AIEnvComplete bool
 }
 
+// YAMLBool preserves the source line of a boolean value for CI annotations.
+// Decode into a bool so YAML's existing type checks still apply.
+type YAMLBool struct {
+	Value bool
+	Line  int
+}
+
+func (b *YAMLBool) UnmarshalYAML(node *yaml.Node) error {
+	b.Line = node.Line
+	return node.Decode(&b.Value)
+}
+
 type composeDoc struct {
 	Services map[string]composeService `yaml:"services"`
 }
@@ -297,7 +310,7 @@ type composeService struct {
 	Image         string   `yaml:"image"`
 	ContainerName string   `yaml:"container_name"`
 	User          string   `yaml:"user"`
-	Privileged    bool     `yaml:"privileged"`
+	Privileged    YAMLBool `yaml:"privileged"`
 	NetworkMode   string   `yaml:"network_mode"`
 	CapAdd        []string `yaml:"cap_add"`
 	Volumes       []any    `yaml:"volumes"`
@@ -349,7 +362,7 @@ func ParseComposeFile(composePath, content string) []ContainerRuntimeEntry {
 			name = svcKey
 		}
 		user := strings.TrimSpace(svc.User)
-		asRoot := IsContainerRunningAsRoot(user, svc.Image, svc.Privileged)
+		asRoot := IsContainerRunningAsRoot(user, svc.Image, svc.Privileged.Value)
 
 		var hostSources []string
 		for _, v := range svc.Volumes {
@@ -399,7 +412,8 @@ func ParseComposeFile(composePath, content string) []ContainerRuntimeEntry {
 			ComposePath:         composePath,
 			User:                user,
 			RunningAsRoot:       asRoot,
-			Privileged:          svc.Privileged,
+			Privileged:          svc.Privileged.Value,
+			PrivilegedLine:      svc.Privileged.Line,
 			DockerSockMounted:   dockerSock,
 			SensitiveHostMounts: sensitive,
 			DangerousCaps:       caps,
