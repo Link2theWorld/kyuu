@@ -60,6 +60,28 @@ chmod +x kyuu
 ./kyuu demo --simulate-intrusion --no-llm
 ```
 
+<details>
+<summary>Verify the download with <a href="https://docs.sigstore.dev/cosign/system_config/installation/">cosign</a></summary>
+
+`SHA256SUMS` is signed by KYUU's release workflow. Check the signature, then check the binary against it:
+
+```sh
+base="https://github.com/Link2theWorld/kyuu/releases/download/v0.5.2"
+curl -fL -O "$base/SHA256SUMS" -O "$base/SHA256SUMS.sigstore.json"
+
+cosign verify-blob SHA256SUMS \
+  --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v0.5.2" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
+
+# Use the same platform name as the download; on macOS use `shasum -a 256 -c -`
+grep ' kyuu_v0.5.2_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
+```
+
+Both commands must print `Verified OK` and `kyuu: OK`.
+
+</details>
+
 ### Option 2: Run the 15-person SaaS team scenario offline
 
 Evaluates Hetzner + AWS + Cloudflare + Docker/Coolify + K3s + GitHub Org + Google Workspace across all 6 Zero Trust laws:
