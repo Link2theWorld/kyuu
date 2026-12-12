@@ -12,7 +12,7 @@
 
 [![Latest Release](https://img.shields.io/github/v/release/Link2theWorld/kyuu?style=flat&color=B83A73)](https://github.com/Link2theWorld/kyuu/releases/latest)
 [![CI](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml/badge.svg)](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml)
-[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Go Version](https://img.shields.io/github/go-mod/go-version/Link2theWorld/kyuu)](go.mod)
 [![SQLite Only](https://img.shields.io/badge/dependencies-zero%20(SQLite%20embedded)-2ea44f)](docs/ARCHITECTURE.md)
 [![GitHub Stars](https://img.shields.io/github/stars/Link2theWorld/kyuu?style=flat&color=B83A73)](https://github.com/Link2theWorld/kyuu/stargazers)
@@ -237,4 +237,6 @@ kyuu ask "列出高危问题" --provider antigravity
 
 如果 KYUU 帮你守护了服务器或 Homelab，欢迎点一颗 **Star** 支持项目，或在 [GitHub Discussions](https://github.com/Link2theWorld/kyuu/discussions) 分享你的自托管防线架构。
 
-KYUU 采用 **GNU Affero General Public License v3.0 (AGPL-3.0)** 协议开源，自托管与内部使用完全免费、无功能限制。
+自 [v0.5.2](docs/releases/v0.5.2.md) 起，KYUU 采用 [Apache License 2.0](LICENSE)（Apache-2.0），版权声明见 [NOTICE](NOTICE)。v0.3.0 至 v0.5.1 仍按 [AGPL-3.0-only](https://github.com/Link2theWorld/kyuu/blob/v0.5.1/LICENSE) 发布。
+
+贡献者保留著作权，提交的贡献按 Apache-2.0 授权，无需签署贡献者许可协议（CLA）。

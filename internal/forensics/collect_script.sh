@@ -1,6 +1,6 @@
 #!/bin/sh
 # KYUU — Read-Only Host DFIR & Forensic Evidence Collector
-# License: GNU AGPL-3.0
+# SPDX-License-Identifier: Apache-2.0
 #
 # Security contract:
 #   - Strictly read-only: performs ZERO filesystem writes, ZERO service/process

@@ -1,5 +1,5 @@
 # KYUU v0.3 — Hardened Isolated AI Tarpit Honeypot Deployment
-# License: GNU AGPL-3.0
+# SPDX-License-Identifier: Apache-2.0
 #
 # Security posture:
 # - Non-root distroless execution (65532:65532)

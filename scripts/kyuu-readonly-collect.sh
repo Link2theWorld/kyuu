@@ -1,6 +1,6 @@
 #!/bin/sh
 # KYUU v0.1 — Read-Only Host Fact Collector
-# License: GNU AGPL-3.0
+# SPDX-License-Identifier: Apache-2.0
 #
 # Security contract:
 #   - Strictly read-only: performs zero filesystem writes, zero service mutations,

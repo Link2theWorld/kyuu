@@ -1,6 +1,6 @@
 #!/bin/sh
 # KYUU v0.1 — Idempotent Target Host Read-Only Onboarding Script
-# License: GNU AGPL-3.0
+# SPDX-License-Identifier: Apache-2.0
 #
 # Creates the restricted `kyuu-ro` SSH account, installs the root-owned
 # read-only collector `/usr/local/bin/kyuu-readonly-collect.sh`, locks

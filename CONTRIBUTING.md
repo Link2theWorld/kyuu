@@ -11,10 +11,9 @@ KYUU is an open blue-team framework built for solo defenders and lean engineerin
 
 ## License
 
-KYUU is licensed exclusively under the **GNU Affero General Public License v3.0 (AGPL-3.0)** (see [LICENSE](LICENSE)).
+KYUU is licensed under the [Apache License, Version 2.0](LICENSE) (Apache-2.0).
 
-- **No CLA & no dual-licensing:** Contributors retain copyright to their work. We do not require a Contributor License Agreement, and KYUU will remain solely under AGPL-3.0 without proprietary dual-licensing.
-- **Contributions are licensed under AGPL-3.0:** By submitting a pull request, you agree that your contribution is licensed under AGPL-3.0. No `Signed-off-by` trailer is required.
+By submitting a pull request, you agree to license your contribution under Apache-2.0. You retain copyright to your work. No Contributor License Agreement (CLA) or `Signed-off-by` trailer is required.
 
 ## Plugin Architecture Overview
 

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # KYUU v0.1 — Single-Container Static Non-Root Build
-# License: GNU AGPL-3.0
+# SPDX-License-Identifier: Apache-2.0
 
 ARG GO_IMAGE=golang:1.27-alpine
 
@@ -31,8 +31,9 @@ FROM gcr.io/distroless/static-debian12:nonroot
 
 LABEL org.opencontainers.image.title="kyuu" \
       org.opencontainers.image.description="KYUU — Asymmetric-cost open-source blue team framework" \
-      org.opencontainers.image.licenses="AGPL-3.0-only"
+      org.opencontainers.image.licenses="Apache-2.0"
 
+COPY --from=builder /src/LICENSE /src/NOTICE /usr/share/doc/kyuu/
 COPY --from=builder --chown=65532:65532 /out/kyuu /usr/local/bin/kyuu
 COPY --from=builder --chown=65532:65532 /out/data /var/lib/kyuu
 COPY --from=builder --chown=65532:65532 /src/demo/intel /usr/share/kyuu/intel

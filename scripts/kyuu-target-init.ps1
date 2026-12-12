@@ -36,7 +36,7 @@ kyuu-windows-collect.ps1 to install for ForceCommand. Default: next to this scri
 powershell.exe -ExecutionPolicy Bypass -File .\kyuu-target-init.ps1 -Access Standard -Transport ForceCommand -PublicKey "ssh-ed25519 AAAA... kyuu"
 
 .NOTES
-License: GNU AGPL-3.0
+SPDX-License-Identifier: Apache-2.0
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
