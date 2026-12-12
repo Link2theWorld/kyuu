@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lightweight Wazuh Alternative Without Elasticsearch — KYUU Self-Hosted CTEM</title>
+  <meta name="description" content="Compare KYUU against Wazuh/ELK SIEM, CrowdSec, Trivy, Vuls, and Lynis. One static Go binary + embedded SQLite (<150 MB RAM), agentless read-only SSH audits, reachable KEV/EPSS ranking, canary traps, AI tarpit, and Ed25519 DFIR.">
+  <meta name="keywords" content="lightweight Wazuh alternative, Wazuh alternative without Elasticsearch, open source CTEM, self-hosted CTEM, agentless Linux security audit, KYUU vs Wazuh, KYUU vs CrowdSec, KYUU vs Trivy, homelab security tool, VPS security audit">
+  <link rel="canonical" href="https://link2theworld.github.io/kyuu/wazuh-alternative/">
+  <link rel="icon" type="image/png" href="../assets/kyuu-mark.png">
+
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Lightweight Wazuh Alternative Without Elasticsearch — KYUU Self-Hosted CTEM">
+  <meta property="og:description" content="Skip multi-node indexers and host agent fleets. Compare KYUU (<150 MB RAM, single Go binary + SQLite) with Wazuh, CrowdSec, Trivy, and Lynis.">
+  <meta property="og:url" content="https://link2theworld.github.io/kyuu/wazuh-alternative/">
+  <meta property="og:image" content="https://link2theworld.github.io/kyuu/assets/kyuu-social.png?v=2">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="KYUU vs Wazuh, CrowdSec &amp; Trivy — Lightweight Self-Hosted CTEM">
+  <meta name="twitter:description" content="One Go binary + SQLite (<150 MB RAM), zero Elasticsearch, zero host agents. See when to pick KYUU and how it complements CrowdSec and Trivy.">
+  <meta name="twitter:image" content="https://link2theworld.github.io/kyuu/assets/kyuu-social.png?v=2">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+          { "@type": "ListItem", "position": 1, "name": "KYUU", "item": "https://link2theworld.github.io/kyuu/" },
+          { "@type": "ListItem", "position": 2, "name": "KYUU vs Wazuh & SIEMs", "item": "https://link2theworld.github.io/kyuu/wazuh-alternative/" }
+        ]
+      },
+      {
+        "@type": "TechArticle",
+        "headline": "KYUU vs Wazuh, CrowdSec, Trivy, and Lynis: Lightweight Self-Hosted CTEM Without Elasticsearch",
+        "description": "Architecture, memory footprint, agent model, and capability comparison between KYUU v0.5.2 and common open-source security stacks.",
+        "url": "https://link2theworld.github.io/kyuu/wazuh-alternative/",
+        "dateModified": "2026-12-12",
+        "author": { "@type": "Organization", "name": "KYUU Project", "url": "https://github.com/Link2theWorld/kyuu" }
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Can KYUU replace Wazuh for a solo developer, homelab, or small engineering team?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "If you do not need enterprise compliance log retention or a dedicated SOC indexer cluster, KYUU gives you continuous exposure management, reachable N-day ranking, orphan SSH and IdP/AD audits, egress allowlists, canary traps, AI tarpit, direct blocking, and Ed25519 DFIR in a single Go binary using under 150 MB RAM."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Does KYUU work alongside CrowdSec and Trivy?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. KYUU is designed to complement—not replace—CI image scanners like Trivy and edge IP blockers like CrowdSec. KYUU even integrates with CrowdSec LAPI for signal sharing and emits SARIF v2.1.0 + CycloneDX 1.5 SBOMs in CI."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+
+  <style>
+    :root {
+      --bg: #161213; --surface: #211b1d; --surface-2: #2b2326; --border: #3a2f33;
+      --text: #f5eced; --muted: #b8a8ae; --accent: #b83a73; --accent-hover: #d14b88;
+      --code-bg: #110d0e; --radius: 12px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+    }
+    [data-theme="light"] {
+      --bg: #f5eced; --surface: #ffffff; --surface-2: #faf4f5; --border: #e4d4d9;
+      --text: #1c1618; --muted: #5c4b51; --accent: #a62f65; --accent-hover: #8e2455; --code-bg: #1b1517;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: var(--sans); background: var(--bg); color: var(--text); line-height: 1.65; -webkit-font-smoothing: antialiased; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 1000px; margin: 0 auto; padding: 0 24px; }
+    header { position: sticky; top: 0; z-index: 20; backdrop-filter: blur(10px); background: color-mix(in srgb, var(--bg) 88%, transparent); border-bottom: 1px solid var(--border); }
+    .nav { display: flex; align-items: center; justify-content: space-between; height: 64px; gap: 16px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .12em; color: var(--text); }
+    .brand img { width: 28px; height: 28px; }
+    .nav-links { display: flex; align-items: center; gap: 16px; font-size: 14px; }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover, .nav-links a.current { color: var(--text); text-decoration: none; }
+    .btn { display: inline-flex; align-items: center; gap: 8px; padding: 9px 16px; border-radius: 999px; font-weight: 600; font-size: 14px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+    .btn:hover { border-color: var(--accent); text-decoration: none; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .hero { padding: 56px 0 36px; }
+    .crumb { font-size: 13px; color: var(--muted); margin-bottom: 14px; }
+    .pill { display: inline-block; font-size: 12px; font-family: var(--mono); padding: 4px 12px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--text); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); margin-bottom: 16px; }
+    h1 { font-size: clamp(28px, 4.5vw, 44px); line-height: 1.15; margin: 0 0 16px; letter-spacing: -.02em; }
+    .lead { font-size: 18px; color: var(--muted); max-width: 760px; margin: 0 0 24px; }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 12px; }
+    section { padding: 44px 0; border-top: 1px solid var(--border); }
+    h2 { font-size: 24px; margin: 0 0 12px; }
+    h3 { font-size: 16px; margin: 0 0 8px; }
+    .sub { color: var(--muted); margin: 0 0 22px; max-width: 760px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; }
+    .card p { margin: 0; font-size: 14px; color: var(--muted); }
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; background: var(--surface); }
+    th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { background: var(--surface-2); font-weight: 600; }
+    tr:last-child td { border-bottom: none; }
+    .k-col { font-weight: 600; color: var(--text); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+    code { font-family: var(--mono); font-size: .9em; }
+    footer { border-top: 1px solid var(--border); padding: 36px 0; font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; }
+    @media (max-width: 760px) { .nav-links .hide-sm { display: none; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap nav">
+      <a class="brand" href="../"><img src="../assets/kyuu-mark.png" alt="KYUU mark">KYUU</a>
+      <nav class="nav-links">
+        <a class="hide-sm" href="../">Overview</a>
+        <a class="hide-sm" href="../self-hosted-ai-security/">AI Security</a>
+        <a class="hide-sm" href="../agentic-defense/">Agentic / ARTEX</a>
+        <a class="hide-sm current" href="./">vs Wazuh</a>
+        <button class="btn" id="themeBtn" type="button" aria-label="Toggle color theme">Theme</button>
+        <a class="btn btn-primary" href="https://github.com/Link2theWorld/kyuu">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="hero">
+      <div class="crumb"><a href="../">KYUU</a> / KYUU vs Wazuh &amp; Open-Source Security Tools</div>
+      <div class="pill">1 Go Binary · Embedded SQLite · &lt;150 MB RAM · Zero Elasticsearch</div>
+      <h1>A lightweight Wazuh alternative for teams that don't want to babysit a SIEM cluster.</h1>
+      <p class="lead">
+        Wazuh and ELK shine in enterprise SOCs with dedicated staff and multi-gigabyte indexers. For solo developers, VPS owners, homelabs, and lean engineering teams, KYUU delivers continuous threat exposure management (CTEM), self-hosted AI defense, canary traps, direct blocking, and Ed25519 DFIR in a single static Go binary.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/Link2theWorld/kyuu/releases/latest">Try KYUU in 30 Seconds</a>
+        <a class="btn" href="https://github.com/Link2theWorld/kyuu">View on GitHub</a>
+      </div>
+    </div>
+
+    <section>
+      <h2>Side-by-side comparison</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Dimension</th>
+              <th class="k-col">KYUU v0.5.2</th>
+              <th>Wazuh / ELK SIEM</th>
+              <th>CrowdSec</th>
+              <th>Trivy / Vuls</th>
+              <th>Lynis</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Footprint</strong></td>
+              <td class="k-col">1 Go binary + SQLite (&lt;150 MB RAM)</td>
+              <td>Indexer + manager + dashboard + host agents (multi-GB)</td>
+              <td>Host agent + LAPI</td>
+              <td>CLI / CI scanner</td>
+              <td>Local shell script</td>
+            </tr>
+            <tr>
+              <td><strong>Host access model</strong></td>
+              <td class="k-col">Agentless read-only SSH (forced-cmd &amp; ephemeral <code>sh -s</code>); optional separate <code>kyuu-enforce</code> write key</td>
+              <td>Persistent root host agents</td>
+              <td>Host log agent + bouncers</td>
+              <td>Vuls: SSH · Trivy: images/repos</td>
+              <td>Local execution</td>
+            </tr>
+            <tr>
+              <td><strong>Reachable CVE ranking</strong></td>
+              <td class="k-col">OSV distro backports + CISA KEV + EPSS + socket/firewall/proxy/cloud SG reachability</td>
+              <td>Package CVE inventory</td>
+              <td>No</td>
+              <td>Yes (images/OS/deps)</td>
+              <td>Partial</td>
+            </tr>
+            <tr>
+              <td><strong>Self-hosted AI stack defense</strong></td>
+              <td class="k-col">Ollama, Open WebUI, LiteLLM, vLLM, MCP Inspector audits + auto port restriction</td>
+              <td>Custom rules</td>
+              <td>HTTP edge scenarios</td>
+              <td>Package CVEs only</td>
+              <td>No</td>
+            </tr>
+            <tr>
+              <td><strong>Identity &amp; AD cross-audit</strong></td>
+              <td class="k-col">Host SSH keys + GitHub/GitLab + Workspace/Entra/Okta + Active Directory LDAP</td>
+              <td>Custom rules</td>
+              <td>No</td>
+              <td>No</td>
+              <td>Local host only</td>
+            </tr>
+            <tr>
+              <td><strong>Egress allowlist generation</strong></td>
+              <td class="k-col">Generates minimal <code>ufw</code> / <code>nftables</code> scripts with rollback + OOB blocking</td>
+              <td>No</td>
+              <td>No</td>
+              <td>No</td>
+              <td>No</td>
+            </tr>
+            <tr>
+              <td><strong>Deception &amp; tarpit</strong></td>
+              <td class="k-col">Two-tier canaries (HTTP/Postgres/SMTP) + isolated AI tarpit + Thinkst integration</td>
+              <td>No</td>
+              <td>No</td>
+              <td>No</td>
+              <td>No</td>
+            </tr>
+            <tr>
+              <td><strong>DFIR &amp; MCP server</strong></td>
+              <td class="k-col">Ed25519 + Merkle + STIX 2.1 bags + redacted read-only MCP server</td>
+              <td>Centralized log archive</td>
+              <td>No</td>
+              <td>No</td>
+              <td>No</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section>
+      <h2>When to choose KYUU vs Wazuh—and how to combine tools</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>Choose KYUU when</h3>
+          <p>You run 1 to 100+ Linux/Windows/Docker/K3s hosts or self-hosted AI stacks, want zero Elasticsearch overhead, and prefer Top-5 reachable exposure fixes, canary traps, and reversible direct blocking delivered straight to Slack, Telegram, Linear, or MCP.</p>
+        </div>
+        <div class="card">
+          <h3>Choose Wazuh / ELK when</h3>
+          <p>You have compliance mandates requiring centralized long-term log indexing, File Integrity Monitoring (FIM) across large fleets, and dedicated SOC analysts managing SIEM rules.</p>
+        </div>
+        <div class="card">
+          <h3>Pair KYUU with CrowdSec &amp; Trivy</h3>
+          <p>KYUU complements edge IPS and CI scanners: run <strong>Trivy</strong> on container builds, <strong>CrowdSec</strong> at the edge (KYUU shares signals with CrowdSec LAPI), and <strong>KYUU</strong> for continuous CTEM, identity cross-audits, decoys, AI stack defense, and DFIR.</p>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <div>KYUU · Self-hosted CTEM · Apache-2.0 · Read-only by default.</div>
+      <div>
+        <a href="../">Home</a> ·
+        <a href="../self-hosted-ai-security/">AI Security</a> ·
+        <a href="../agentic-defense/">Agentic / ARTEX</a> ·
+        <a href="https://github.com/Link2theWorld/kyuu">GitHub</a> ·
+        <a href="../llms.txt">llms.txt</a>
+      </div>
+    </footer>
+  </main>
+
+  <script>
+    document.getElementById('themeBtn').addEventListener('click', () => {
+      const root = document.documentElement;
+      root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    });
+  </script>
+</body>
+</html>

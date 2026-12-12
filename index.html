@@ -3,24 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>KYUU — Self-Hosted CTEM (Continuous Threat Exposure Management)</title>
-  <meta name="description" content="Open-source, self-hosted CTEM in one Go binary. Read-only audits of servers, VPS, Docker, Kubernetes and cloud accounts rank the exposures attackers can actually reach.">
-  <meta name="keywords" content="CTEM, continuous threat exposure management, exposure management, attack surface management, vulnerability prioritization, reachable CVE, CISA KEV, EPSS, self-hosted security, linux security audit, docker security, kubernetes security, agentless vulnerability scanner, canary traps, DFIR, zero trust, mcp server, golang security, blue team, lightweight wazuh alternative">
+  <title>KYUU — Self-Hosted CTEM, Self-Hosted AI Security &amp; Agentic Defense</title>
+  <meta name="description" content="Open-source, self-hosted CTEM in one Go binary (<150 MB RAM). Agentless audits for Linux, Windows, Docker, K8s &amp; self-hosted AI (Ollama, Open WebUI, LiteLLM), canary traps, AI tarpit, and reversible direct blocking against scanners and agentic attacks (ARTEX) with no hack-back.">
+  <meta name="keywords" content="CTEM, continuous threat exposure management, self-hosted CTEM, self-hosted AI security, Ollama security, Open WebUI security, LiteLLM security, MCP Inspector security, defend against ARTEX, agentic offensive framework defense, AI tarpit, canary traps, lightweight Wazuh alternative, agentless Linux security audit, Windows Active Directory audit, reachable CVE, CISA KEV, EPSS, DFIR, zero trust, mcp server, golang security">
   <link rel="canonical" href="https://link2theworld.github.io/kyuu/">
   <link rel="icon" type="image/png" href="assets/kyuu-mark.png">
 
   <!-- OpenGraph -->
   <meta property="og:type" content="website">
-  <meta property="og:title" content="KYUU — Self-Hosted Continuous Threat Exposure Management">
-  <meta property="og:description" content="Find, rank and close the exposures attackers can actually reach. One Go binary with embedded SQLite: agentless read-only audits, KEV/EPSS reachability ranking, canary traps and Ed25519 DFIR evidence.">
+  <meta property="og:title" content="KYUU — Self-Hosted CTEM, AI Infrastructure Security &amp; Agentic Defense">
+  <meta property="og:description" content="One Go binary with embedded SQLite: agentless audits for Linux, Windows, Docker, K8s &amp; self-hosted AI (Ollama, Open WebUI, LiteLLM), canary traps, AI tarpit, direct blocking &amp; Ed25519 DFIR against scanners and ARTEX-class agentic attacks.">
   <meta property="og:url" content="https://link2theworld.github.io/kyuu/">
   <meta property="og:image" content="https://link2theworld.github.io/kyuu/assets/kyuu-social.png?v=2">
-  <meta property="og:image:alt" content="KYUU — Self-hosted continuous threat exposure management">
+  <meta property="og:image:alt" content="KYUU — Self-hosted continuous threat exposure management and AI infrastructure defense">
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="KYUU — Self-Hosted Continuous Threat Exposure Management">
-  <meta name="twitter:description" content="Self-hosted CTEM for Linux, Windows, VPS, Docker, Kubernetes and cloud accounts. Single Go binary, zero cluster dependencies, read-only by default.">
+  <meta name="twitter:title" content="KYUU — Self-Hosted CTEM &amp; Defense Against Agentic Attacks (ARTEX)">
+  <meta name="twitter:description" content="Single Go binary (<150 MB RAM): audit Linux, Windows, Docker, K8s &amp; Ollama/Open WebUI/LiteLLM, block decoys &amp; exposed AI ports, trap agentic scanners in an AI tarpit. Apache-2.0, zero hack-back.">
   <meta name="twitter:image" content="https://link2theworld.github.io/kyuu/assets/kyuu-social.png?v=2">
 
   <!-- Structured Data: SoftwareApplication + FAQPage -->
@@ -31,9 +31,10 @@
       {
         "@type": "SoftwareApplication",
         "name": "KYUU",
+        "alternateName": "KYUU Security",
         "applicationCategory": "SecurityApplication",
-        "applicationSubCategory": "Continuous Threat Exposure Management",
-        "operatingSystem": "Linux, macOS, Docker",
+        "applicationSubCategory": "Continuous Threat Exposure Management (CTEM)",
+        "operatingSystem": "Linux, macOS, Windows (audit target), Docker",
         "softwareVersion": "0.5.2",
         "license": "https://www.apache.org/licenses/LICENSE-2.0",
         "url": "https://link2theworld.github.io/kyuu/",
@@ -45,7 +46,7 @@
           "price": "0",
           "priceCurrency": "USD"
         },
-        "description": "Open-source, self-hosted continuous threat exposure management (CTEM) in a single Go binary with embedded SQLite. Agentless read-only audits of Linux and Windows servers, VPS, Docker, Kubernetes, and cloud accounts."
+        "description": "Open-source, self-hosted continuous threat exposure management (CTEM) in a single Go binary with embedded SQLite (<150 MB RAM). Agentless read-only audits of Linux, Windows, VPS, Docker, Kubernetes, cloud accounts, and self-hosted AI stacks (Ollama, Open WebUI, LiteLLM, vLLM, MCP Inspector), with canary traps, an isolated AI tarpit, reversible direct blocking, and Ed25519 DFIR evidence bags."
       },
       {
         "@type": "FAQPage",
@@ -60,10 +61,26 @@
           },
           {
             "@type": "Question",
+            "name": "How does KYUU defend against ARTEX and other agentic offensive frameworks?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "KYUU counters automated scanners and autonomous penetration frameworks such as ARTEX, PentAGI, and HexStrike without hack-back: it closes internet-reachable N-days and exposed AI ports, automatically blocks verified external sources that touch internal .env, Postgres, or SMTP decoys on hosts and Cloudflare WAF, blocks out-of-band exfiltration endpoints, traps automated clients in an isolated DMZ AI tarpit with UA-rotation and multi-network replay detection, and seals Ed25519 + STIX 2.1 DFIR evidence bags."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How does KYUU secure self-hosted AI services like Ollama, Open WebUI, and LiteLLM?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "KYUU v0.5 audits exposed Ollama, Open WebUI, LiteLLM, vLLM, and MCP Inspector services under ZT-02, checks unsafe auth settings (ENABLE_SIGNUP, WEBUI_AUTH, DANGEROUSLY_OMIT_AUTH), syncs OSV advisories for AI components, inspects AI CLI and LiteLLM config credential files, and—with an opt-in write identity—restricts unauthenticated public AI ports and disables backdoored Open WebUI tools and unlisted LiteLLM keys."
+            }
+          },
+          {
+            "@type": "Question",
             "name": "How does KYUU compare to Wazuh or ELK SIEM?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "KYUU ships as a single static Go binary with embedded SQLite using under 150 MB RAM and requires no Elasticsearch, Kafka, or persistent host agents. It focuses on high-asymmetry defense for solo operators, homelabs, and small teams."
+              "text": "KYUU ships as a single static Go binary with embedded SQLite using under 150 MB RAM and requires no Elasticsearch, Kafka, or persistent host agents. It focuses on high-asymmetry CTEM and active defense for solo operators, homelabs, and lean engineering teams."
             }
           },
           {
@@ -71,7 +88,7 @@
             "name": "Does KYUU require installing a root agent on target Linux servers?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "No. KYUU audits Linux and Docker hosts over restricted read-only SSH using forced commands or ephemeral stdin streaming (sh -s) with zero files written to remote disks."
+              "text": "No. KYUU audits Linux and Docker hosts over restricted read-only SSH using forced commands or ephemeral stdin streaming (sh -s) with zero files written to remote disks. Direct blocking uses a separate opt-in kyuu-enforce identity with anti-lockout guards and expiring rules."
             }
           },
           {
@@ -79,7 +96,7 @@
             "name": "Does KYUU require an LLM API key?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "No. All vulnerability matching, reachability grading, Zero Trust scoring, DFIR rules, and Top-5 ranking are 100% deterministic. Passing --no-llm produces identical findings and remediation commands."
+              "text": "No. All vulnerability matching, reachability grading, Zero Trust scoring, DFIR rules, direct-blocking classification, and Top-5 ranking are 100% deterministic. Passing --no-llm produces identical findings and remediation commands."
             }
           }
         ]
@@ -139,7 +156,7 @@
     }
     .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .12em; color: var(--text); }
     .brand img { width: 28px; height: 28px; }
-    .nav-links { display: flex; align-items: center; gap: 18px; font-size: 14px; }
+    .nav-links { display: flex; align-items: center; gap: 16px; font-size: 14px; }
     .nav-links a { color: var(--muted); }
     .nav-links a:hover { color: var(--text); text-decoration: none; }
     .btn {
@@ -161,11 +178,11 @@
     }
     h1 {
       font-size: clamp(32px, 5vw, 52px); line-height: 1.12;
-      margin: 0 auto 18px; max-width: 820px; letter-spacing: -.02em; text-wrap: balance;
+      margin: 0 auto 18px; max-width: 860px; letter-spacing: -.02em; text-wrap: balance;
     }
     .lead {
       font-size: clamp(16px, 2vw, 19px); color: var(--muted);
-      max-width: 720px; margin: 0 auto 28px;
+      max-width: 760px; margin: 0 auto 28px;
     }
     .cta-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-bottom: 40px; }
     .shot {
@@ -180,14 +197,22 @@
     [data-theme="light"] .shot-light { display: block; }
     section { padding: 56px 0; border-top: 1px solid var(--border); }
     h2 { font-size: 28px; margin: 0 0 12px; letter-spacing: -.01em; }
-    .sub { color: var(--muted); margin: 0 0 28px; max-width: 720px; }
+    .sub { color: var(--muted); margin: 0 0 28px; max-width: 740px; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
     .card {
       background: var(--surface); border: 1px solid var(--border);
       border-radius: var(--radius); padding: 20px;
+      display: flex; flex-direction: column; gap: 8px;
     }
-    .card h3 { margin: 0 0 8px; font-size: 16px; }
+    .card h3 { margin: 0; font-size: 16px; }
     .card p { margin: 0; font-size: 14px; color: var(--muted); }
+    .card .more { margin-top: auto; padding-top: 8px; font-size: 13px; font-weight: 600; }
+    .tag {
+      display: inline-block; width: fit-content;
+      font-size: 11px; font-family: var(--mono); text-transform: uppercase; letter-spacing: .06em;
+      padding: 2px 8px; border-radius: 6px;
+      background: var(--surface-2); color: var(--muted); border: 1px solid var(--border);
+    }
     .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
     .tab {
       padding: 6px 14px; border-radius: 8px; border: 1px solid var(--border);
@@ -219,7 +244,7 @@
       display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px;
     }
     .sub code, .card code { font-family: var(--mono); font-size: .9em; }
-    @media (max-width: 700px) { .nav-links .hide-sm { display: none; } }
+    @media (max-width: 780px) { .nav-links .hide-sm { display: none; } }
   </style>
 </head>
 <body>
@@ -228,10 +253,10 @@
       <a class="brand" href="#top"><img src="assets/kyuu-mark.png" alt="KYUU mark">KYUU</a>
       <nav class="nav-links">
         <a class="hide-sm" href="#ctem">CTEM</a>
+        <a class="hide-sm" href="self-hosted-ai-security/">AI Security</a>
+        <a class="hide-sm" href="agentic-defense/">Agentic / ARTEX</a>
+        <a class="hide-sm" href="wazuh-alternative/">vs Wazuh</a>
         <a class="hide-sm" href="#quickstart">Quick Start</a>
-        <a class="hide-sm" href="#capabilities">Capabilities</a>
-        <a class="hide-sm" href="#compare">Compare</a>
-        <a class="hide-sm" href="https://github.com/Link2theWorld/kyuu/blob/main/docs/MULTI_AGENT_DFIR.md">v0.4 DFIR</a>
         <button class="btn" id="themeBtn" type="button" aria-label="Toggle color theme">Theme</button>
         <a class="btn btn-primary" href="https://github.com/Link2theWorld/kyuu">Star on GitHub</a>
       </nav>
@@ -240,16 +265,17 @@
 
   <main id="top" class="wrap">
     <div class="hero">
-      <div class="pill">v0.5.2 · Single Go Binary · Embedded SQLite · Apache-2.0</div>
-      <h1>Self-hosted continuous threat exposure management in one binary.</h1>
+      <div class="pill">v0.5.2 · Single Go Binary · Embedded SQLite · Apache-2.0 · No Hack-Back</div>
+      <h1>Self-hosted CTEM &amp; active defense in one binary.</h1>
       <p class="lead">
         Find, rank, and close the exposures attackers can actually reach on Linux and Windows servers,
-        VPS, Docker, Kubernetes, and cloud accounts. Agentless read-only audits, KEV/EPSS reachability
-        ranking, canary traps, and Ed25519 DFIR evidence bags, under 150 MB RAM.
+        VPS, Docker, Kubernetes, cloud accounts, and self-hosted AI stacks (<strong>Ollama, Open WebUI, LiteLLM, MCP Inspector</strong>).
+        Built to raise attacker cost against automated scanners and agentic offensive frameworks (<strong>ARTEX &amp; derivatives</strong>), under 150 MB RAM.
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="https://github.com/Link2theWorld/kyuu">View on GitHub</a>
         <a class="btn" href="https://github.com/Link2theWorld/kyuu/releases/latest">Download v0.5.2 Binary</a>
+        <a class="btn" href="agentic-defense/">Defend Against ARTEX</a>
         <a class="btn" href="https://github.com/Link2theWorld/kyuu/blob/main/README.zh-CN.md">简体中文文档</a>
       </div>
       <div class="shot">
@@ -258,21 +284,46 @@
       </div>
     </div>
 
+    <section id="guides">
+      <h2>Focused deployment guides</h2>
+      <p class="sub">Pick the threat model or stack you are securing right now. Every guide maps directly to deterministic, verifiable KYUU v0.5.2 capabilities.</p>
+      <div class="grid">
+        <div class="card">
+          <span class="tag">Self-Hosted AI · v0.5</span>
+          <h3>Secure Ollama, Open WebUI, LiteLLM &amp; MCP Inspector</h3>
+          <p>Audit exposed ports (like <code>11434</code>), unsafe auth flags (<code>ENABLE_SIGNUP</code>, <code>WEBUI_AUTH</code>, <code>DANGEROUSLY_OMIT_AUTH</code>), AI CLI credentials, OSV advisories, and auto-restrict exposed ports with rollback.</p>
+          <a class="more" href="self-hosted-ai-security/">Read Self-Hosted AI Security Guide →</a>
+        </div>
+        <div class="card">
+          <span class="tag">Agentic Threats · No Hack-Back</span>
+          <h3>Defend Against ARTEX &amp; Agentic Offensive Frameworks</h3>
+          <p>Break machine-speed attack chains (ARTEX, PentAGI, HexStrike &amp; forks) with reachability-ranked CTEM, automatic internal-decoy blocking, OOB egress drops, and an isolated AI tarpit—with zero hack-back.</p>
+          <a class="more" href="agentic-defense/">Read Agentic &amp; ARTEX Defense Guide →</a>
+        </div>
+        <div class="card">
+          <span class="tag">Architecture Comparison</span>
+          <h3>Lightweight Wazuh Alternative Without Elasticsearch</h3>
+          <p>Compare KYUU's single Go binary + SQLite (<code>&lt;150 MB</code> RAM, agentless SSH) against Wazuh/ELK, CrowdSec, Trivy, and Lynis—and see how they pair cleanly.</p>
+          <a class="more" href="wazuh-alternative/">Compare KYUU vs Wazuh &amp; SIEMs →</a>
+        </div>
+      </div>
+    </section>
+
     <section id="ctem">
       <h2>The CTEM cycle in KYUU</h2>
-      <p class="sub">KYUU runs the five stages of continuous threat exposure management. <code>kyuu serve</code> repeats them with delta audits, so new exposures show up as they appear.</p>
+      <p class="sub">KYUU runs the five stages of continuous threat exposure management (CTEM). <code>kyuu serve</code> repeats them with delta audits, so new exposures show up as they appear.</p>
       <div class="grid">
         <div class="card">
           <h3>1 · Scoping</h3>
-          <p>List hosts, clusters, cloud accounts, and identity providers in <code>kyuu.yaml</code>, or point <code>kyuu defend</code> at one domain, IP, SSH host, or directory.</p>
+          <p>List hosts, clusters, cloud accounts, Active Directory domains, and identity providers in <code>kyuu.yaml</code>, or point <code>kyuu defend</code> at one domain, IP, SSH host, or directory.</p>
         </div>
         <div class="card">
           <h3>2 · Discovery</h3>
-          <p>Read-only SSH and API collection: listening services, packages, SSH keys and sudoers, org and IdP members, self-hosted AI services, and outbound connections.</p>
+          <p>Read-only SSH and API collection: listening services, packages, SSH keys and sudoers, Windows/AD posture, org and IdP members, self-hosted AI services, and outbound connections.</p>
         </div>
         <div class="card">
           <h3>3 · Prioritization</h3>
-          <p>N-day CVEs matched with OSV distro backports, CISA KEV, and EPSS, ranked by reachability. The Top 5 are pushed first.</p>
+          <p>N-day CVEs matched with OSV distro backports, self-hosted AI advisories, CISA KEV, and EPSS, ranked by reachability. The Top 5 are pushed first.</p>
         </div>
         <div class="card">
           <h3>4 · Validation</h3>
@@ -287,7 +338,7 @@
 
     <section id="quickstart">
       <h2>Try KYUU in 30 seconds</h2>
-      <p class="sub">Run the offline 3-host golden lab with a simulated canary intrusion, launch zero-config multi-agent defense, or wire KYUU into Claude Code / Cursor via MCP.</p>
+      <p class="sub">Run the offline 3-host golden lab with a simulated canary intrusion, launch zero-config multi-agent defense, or wire KYUU into Claude Code / Codex / Antigravity / Cursor via MCP.</p>
       <div class="tabs" role="tablist">
         <button class="tab active" data-tab="binary" type="button">Signed Binary</button>
         <button class="tab" data-tab="defend" type="button">v0.4 Zero-Config Defend</button>
@@ -304,20 +355,20 @@ chmod +x kyuu
       <p class="sub">Zero Elasticsearch, Kafka, Neo4j, or host agents. Deterministic rules first, optional redacted LLM prose second (<code>--no-llm</code> parity).</p>
       <div class="grid">
         <div class="card">
+          <h3>Self-Hosted AI &amp; Direct Blocking (v0.5)</h3>
+          <p>Audits Ollama, Open WebUI, LiteLLM, vLLM, and MCP Inspector. Restricts exposed AI ports, drops OOB egress, blocks decoy triggers, and disables backdoored tools/keys via a separate <code>kyuu-enforce</code> identity with TTL expiry and rollback.</p>
+        </div>
+        <div class="card">
           <h3>Reachable N-Day Ranking</h3>
-          <p>Offline OSV distro-backport matching + CISA KEV + FIRST EPSS correlated with live socket binds, firewalls, reverse proxies, and cloud SGs.</p>
+          <p>Offline OSV distro-backport matching + AI component advisories (<code>kyuu intel sync</code>) + CISA KEV + FIRST EPSS correlated with live socket binds, firewalls, reverse proxies, and cloud SGs.</p>
         </div>
         <div class="card">
-          <h3>Orphan Keys &amp; IdP Cross-Audit</h3>
-          <p>Finds unmanaged SSH keys, shadow accounts, NOPASSWD sudoers, docker-group escalation, and offboarded Workspace/Entra/Okta users.</p>
-        </div>
-        <div class="card">
-          <h3>Pragmatic Zero Trust (6 Laws)</h3>
-          <p>Scores only assessed laws across secrets, public management planes, privileged MFA, east-west trust, route auth, and container privilege.</p>
+          <h3>Orphan Keys, Windows &amp; AD Audit</h3>
+          <p>Finds unmanaged SSH keys, shadow accounts, <code>NOPASSWD</code> sudoers, AI/cloud CLI credential files, Windows Server/10/11 risks over read-only SSH, and offboarded Workspace/Entra/Okta/Active Directory accounts.</p>
         </div>
         <div class="card">
           <h3>Two-Tier Canaries &amp; AI Tarpit</h3>
-          <p>Internal fake .env and runbook decoys fire immediate INTRUSION cards; isolated DMZ AI tarpit traps bots in fake admin panels under a hard token cap.</p>
+          <p>Internal fake <code>.env</code>, Postgres, and SMTP decoys fire immediate <code>INTRUSION</code> alerts and auto-block verified external sources; isolated DMZ AI tarpit traps bots and agentic scanners under a hard token cap.</p>
         </div>
         <div class="card">
           <h3>v0.4 Multi-Agent DFIR</h3>
@@ -325,14 +376,14 @@ chmod +x kyuu
         </div>
         <div class="card">
           <h3>Parasitic Workflow &amp; MCP</h3>
-          <p>Delivers to Telegram, Slack, Discord, ntfy, Teams, PagerDuty, Linear, GitHub/GitLab/Jira, CI SARIF, embedded Web UI, and read-only MCP.</p>
+          <p>Delivers to Telegram, Slack, Discord, ntfy, Teams, PagerDuty, Linear, GitHub/GitLab/Jira, CI SARIF, embedded Web UI, and read-only MCP (<code>kyuu connect</code>).</p>
         </div>
       </div>
     </section>
 
     <section id="compare">
       <h2>How KYUU compares</h2>
-      <p class="sub">Designed for solo developers, homelabs, and lean teams that want broad defense without operating a SIEM cluster.</p>
+      <p class="sub">Designed for solo developers, homelabs, and lean teams that want broad CTEM and active defense without operating a SIEM cluster. <a href="wazuh-alternative/">See full comparison →</a></p>
       <div class="table-wrap">
         <table>
           <thead>
@@ -371,7 +422,15 @@ chmod +x kyuu
               <td>No</td>
             </tr>
             <tr>
-              <td>Orphan SSH + IdP cross-audit</td>
+              <td>Self-hosted AI audit &amp; blocking</td>
+              <td class="k-col">Built-in (v0.5)</td>
+              <td>No</td>
+              <td>Packages only</td>
+              <td>No</td>
+              <td>No</td>
+            </tr>
+            <tr>
+              <td>Orphan SSH + IdP/AD cross-audit</td>
               <td class="k-col">Yes</td>
               <td>Custom rules</td>
               <td>No</td>
@@ -380,7 +439,7 @@ chmod +x kyuu
             </tr>
             <tr>
               <td>Canary traps + AI tarpit</td>
-              <td class="k-col">Built-in</td>
+              <td class="k-col">Built-in (HTTP/Postgres/SMTP)</td>
               <td>No</td>
               <td>No</td>
               <td>No</td>
@@ -408,12 +467,13 @@ chmod +x kyuu
     </section>
 
     <footer>
-      <div>KYUU · Self-hosted CTEM · Open source under <a href="https://github.com/Link2theWorld/kyuu/blob/main/LICENSE">Apache-2.0</a> · Read-only by default, no hack-back.</div>
+      <div>KYUU · Self-hosted CTEM · Open source under <a href="https://github.com/Link2theWorld/kyuu/blob/main/LICENSE">Apache-2.0</a> · Read-only by default, strictly no hack-back.</div>
       <div>
         <a href="https://github.com/Link2theWorld/kyuu">GitHub</a> ·
-        <a href="https://github.com/Link2theWorld/kyuu/blob/main/docs/ARCHITECTURE.md">Architecture</a> ·
-        <a href="https://github.com/Link2theWorld/kyuu/blob/main/docs/MULTI_AGENT_DFIR.md">v0.4 DFIR</a> ·
-        <a href="https://github.com/Link2theWorld/kyuu/blob/main/docs/PLUGIN_GUIDE.md">Plugins</a> ·
+        <a href="self-hosted-ai-security/">AI Security</a> ·
+        <a href="agentic-defense/">Agentic / ARTEX</a> ·
+        <a href="wazuh-alternative/">vs Wazuh</a> ·
+        <a href="llms.txt">llms.txt</a> ·
         <a href="https://github.com/Link2theWorld/kyuu/discussions">Discussions</a>
       </div>
     </footer>
@@ -423,7 +483,7 @@ chmod +x kyuu
     const snippets = {
       binary: 'curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.5.2/kyuu_v0.5.2_linux_amd64" -o kyuu\nchmod +x kyuu\n./kyuu demo --simulate-intrusion --no-llm',
       defend: 'export KYUU_PASSPHRASE="replace-with-strong-passphrase"\n./kyuu defend ./demo/fixtures/host-01 --no-llm --trace',
-      mcp: 'claude mcp add kyuu -- kyuu mcp --config /home/ops/kyuu/kyuu.yaml --no-llm',
+      mcp: 'kyuu connect claude-code\n# or: kyuu connect codex / kyuu connect antigravity',
       docker: 'git clone https://github.com/Link2theWorld/kyuu.git && cd kyuu\ndocker build -t kyuu:v0.5.2 .\ndocker run --rm kyuu:v0.5.2 demo --simulate-intrusion --no-llm'
     };
     const codeEl = document.getElementById('codeContent');
