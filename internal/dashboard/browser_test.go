@@ -66,8 +66,11 @@ func TestDashboardBrowser(t *testing.T) {
 				fmt.Sprintf("--window-size=%d,1024", tc.width),
 				"--virtual-time-budget=12000", "--dump-dom", srv.URL+"/?theme="+tc.theme)
 			out, err := cmd.CombinedOutput()
-			if err != nil && strings.Contains(strings.ToLower(string(out)), "no usable sandbox") {
-				t.Skip("no browser sandbox available")
+			if err != nil && os.Getenv("KYUU_DASHBOARD_SCREENSHOTS") == "" {
+				msg := strings.ToLower(string(out))
+				if strings.Contains(msg, "no usable sandbox") || strings.Contains(msg, "running as root without --no-sandbox") {
+					t.Skip("no browser sandbox available")
+				}
 			}
 			if err != nil || !strings.Contains(string(out), `data-review="passed"`) {
 				if start := strings.Index(string(out), "<html"); start >= 0 {

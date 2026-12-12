@@ -852,3 +852,18 @@ func TestV3_ServeDashboard_ReadOnlyMCP_CI_AndTarpitIsolationAndBudget(t *testing
 		t.Fatalf("expected >= 4 persisted tarpit telemetry rows, got %d (err=%v)", cnt, err)
 	}
 }
+
+func TestTarpitRejectsCodingCLIs(t *testing.T) {
+	t.Setenv("KYUU_TARPIT_NO_LLM", "0")
+	t.Setenv("KYUU_TARPIT_LLM_PROVIDER", "agy")
+	t.Setenv("KYUU_TARPIT_DB_PATH", "")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err := RunTarpit(ctx, GlobalOptions{}, TarpitOptions{
+		ListenAddr:             "127.0.0.1:0",
+		AllowUnisolatedDevTest: true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "does not run local coding CLIs") {
+		t.Fatalf("unexpected CLI provider result: %v", err)
+	}
+}

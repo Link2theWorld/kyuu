@@ -390,6 +390,8 @@ kyuu defend ./demo/fixtures/host-01 --provider claude-code
 
 Set `llm.provider` and `llm.no_llm: false` in an existing configuration, removing API-only fields. Use `--llm-model` to override the client's model. Each call sends the redacted request via stdin to a fresh process. Client sign-in, network access, logging and usage charges follow that client's settings. Token budgets use reported usage or estimates. `--no-llm` disables inference. Registration and inference are independent.
 
+Run `kyuu ask` with `--json` to check `llm_used`. A true value means KYUU used the model’s filter plan. A false value means KYUU used the local parser, which also handles budget limits, client errors and invalid replies.
+
 **Cursor (`.cursor/mcp.json`)**
 
 ```json

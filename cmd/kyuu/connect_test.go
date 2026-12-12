@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -55,5 +56,51 @@ printf '%s\n' "$@" > "$0.log"
 	}
 	if run("unsupported") != 2 {
 		t.Fatal("unexpected client accepted")
+	}
+}
+
+func TestAskCLIOverrideAndNoLLM(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX fixture executables")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("KYUU_PASSPHRASE", "fixture-only")
+	config := filepath.Join(dir, "kyuu.yaml")
+	settings := "storage:\n  db_path: " + filepath.Join(dir, "db") + "\n  vault_path: " + filepath.Join(dir, "vault") +
+		"\nllm:\n  provider: openai\n  model: api-only\n  api_key_vault_ref: fixture-key\n"
+	if err := os.WriteFile(config, []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const script = `#!/bin/sh
+set -eu
+case "$*" in *api-only*) exit 1 ;; esac
+IFS= read -r frame
+case "$frame" in *'"event":"user"'*'"content":'*) ;; *) exit 2 ;; esac
+printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"{\"clauses\":[{\"public_only\":true}]}"}}'
+`
+	exe := filepath.Join(dir, "agy")
+	if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, disabled := range []bool{false, true} {
+		args := []string{"ask", "fixture-query", "--config", config, "--provider", "antigravity", "--json"}
+		if disabled {
+			if err := os.Remove(exe); err != nil {
+				t.Fatal(err)
+			}
+			args = append(args, "--no-llm")
+		}
+		var stdout, stderr bytes.Buffer
+		if Execute(context.Background(), args, strings.NewReader(""), &stdout, &stderr) != 0 {
+			t.Fatal(stderr.String())
+		}
+		var result struct {
+			Used     bool `json:"llm_used"`
+			ReadOnly bool `json:"read_only"`
+		}
+		if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || result.Used == disabled || !result.ReadOnly {
+			t.Fatalf("disabled=%v result=%s err=%v", disabled, stdout.String(), err)
+		}
 	}
 }

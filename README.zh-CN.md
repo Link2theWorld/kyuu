@@ -199,6 +199,8 @@ kyuu ask "列出高危问题" --provider antigravity
 
 每次推理都从标准输入传递脱敏内容。客户端的登录、网络、记录和计费规则照常生效，未返回用量时按文本估算。传入 `--no-llm` 可禁用推理。此功能无需先注册 MCP。
 
+在 `kyuu ask` 后加 `--json`，查看 `llm_used`。值为 `true` 表示查询使用了模型返回的筛选条件。值为 `false` 表示查询使用了本地规则，例如模型不可用、超出预算或输出格式无效时。
+
 **Cursor (`.cursor/mcp.json`)**
 
 ```json
