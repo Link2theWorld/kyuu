@@ -3,12 +3,12 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/brand/kyuu-logo-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/brand/kyuu-logo.png">
-  <img src="docs/brand/kyuu-logo.png" width="160" alt="KYUU — 自托管蓝队防御与取证框架">
+  <img src="docs/brand/kyuu-logo.png" width="160" alt="KYUU — 自托管 CTEM 平台">
 </picture>
 
-# KYUU — 自托管蓝队安全与数字取证（DFIR）框架
+# KYUU — 自托管 CTEM 平台（持续威胁暴露管理）
 
-**单个 Go 静态二进制即可运行：面向 Linux、VPS、Docker 与 Homelab 服务器的只读安全审计、金丝雀诱饵陷阱、隔离式 AI 蜜罐（Tarpit）与加密取证工具链。**
+**发现、排序并修复 Linux 与 Windows 服务器、VPS、Docker、Kubernetes 和云账号上攻击者真正够得着的暴露面。单个 Go 二进制，默认只读。**
 
 [![Latest Release](https://img.shields.io/github/v/release/Link2theWorld/kyuu?style=flat&color=B83A73)](https://github.com/Link2theWorld/kyuu/releases/latest)
 [![CI](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml/badge.svg)](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml)
@@ -19,7 +19,7 @@
 
 [English](README.md) | **简体中文**
 
-[30 秒上手](#30-秒体验-kyuu) · [v0.5 直接抵挡](#v05-自建-ai-基础设施防御与直接抵挡) · [v0.4 多智能体取证](#v04-零配置多智能体防御与加密取证) · [工具对比](#与常见开源安全工具对比) · [MCP 服务](#只读-mcp-服务器) · [英文完整文档](README.md)
+[30 秒上手](#30-秒体验-kyuu) · [CTEM 五个阶段](#kyuu-里的-ctem-五个阶段) · [v0.5 直接抵挡](#v05-自建-ai-基础设施防御与直接抵挡) · [v0.4 多智能体取证](#v04-零配置多智能体防御与加密取证) · [工具对比](#与常见开源安全工具对比) · [MCP 服务](#只读-mcp-服务器) · [英文完整文档](README.md)
 
 </div>
 
@@ -102,6 +102,18 @@ export KYUU_PASSPHRASE="replace-with-strong-passphrase"
 所有告警与工单可直接推送至你日常使用的工具：**Telegram、ntfy、Email、Discord、Slack、Microsoft Teams、PagerDuty、Linear、GitHub Issues、GitLab Issues、Jira Cloud、SARIF v2.1.0 与 JSONL**。
 
 ---
+
+## KYUU 里的 CTEM 五个阶段
+
+KYUU 按持续威胁暴露管理（CTEM）的五个阶段工作。`kyuu serve` 会用增量审计不断重复这五步，新出现的暴露面会及时报出来。
+
+| 阶段 | KYUU 怎么做 |
+|---|---|
+| **划定范围** | 在 `kyuu.yaml` 里列出主机、集群、云账号和身份提供商，或用 `kyuu defend` 直接指定一个域名、IP、SSH 主机或目录。 |
+| **发现** | 通过只读 SSH 和只读 API 收集监听服务、软件包、SSH 公钥和 sudoers、组织与身份提供商成员、自建 AI 服务和出站连接。 |
+| **排序** | 用 OSV 发行版补丁数据、CISA KEV 和 EPSS 匹配 N-day 漏洞，按可达性排序，优先推送前 5 个。 |
+| **验证** | 逐条核对监听端口、防火墙、反向代理和云安全组，确认是否真的可达；金丝雀诱饵和 AI 蜜罐能看出攻击者实际碰了哪些暴露面。 |
+| **推动修复** | 生成修复命令和带回滚脚本的出站白名单，在 GitHub、GitLab、Jira、Linear 建工单，提供合并前 CI 门禁，经审批后通过 `kyuu-enforce` 下发会自动过期的封禁。 |
 
 ## 基于安全事件数据与针对自建 AI 基础设施的攻击
 

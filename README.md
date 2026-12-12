@@ -3,12 +3,12 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/brand/kyuu-logo-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/brand/kyuu-logo.png">
-  <img src="docs/brand/kyuu-logo.png" width="160" alt="KYUU — Self-Hosted Blue Team and DFIR Framework">
+  <img src="docs/brand/kyuu-logo.png" width="160" alt="KYUU — Self-hosted continuous threat exposure management (CTEM)">
 </picture>
 
-# KYUU — Self-Hosted Blue Team & DFIR Framework
+# KYUU — Self-Hosted Continuous Threat Exposure Management (CTEM)
 
-**Single-binary Go security auditor, canary trap engine, isolated AI tarpit, and cryptographic DFIR toolkit for Linux, VPS, Docker, and homelab servers.**
+**Find, rank, and close the exposures attackers can actually reach on Linux and Windows servers, VPS, Docker, Kubernetes, and cloud accounts. One Go binary, read-only by default.**
 
 [![Latest Release](https://img.shields.io/github/v/release/Link2theWorld/kyuu?style=flat&color=B83A73)](https://github.com/Link2theWorld/kyuu/releases/latest)
 [![CI](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml/badge.svg)](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml)
@@ -19,7 +19,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-[Try in 30s](#try-kyuu-in-30-seconds) · [v0.5 Direct Blocking](#direct-blocking-v05) · [v0.4 Multi-Agent DFIR](#zero-config-multi-agent-defense--dfir-v04) · [Compare](#how-kyuu-compares) · [Architecture](#architecture) · [MCP Server](#read-only-mcp-server) · [Docs](#documentation-and-roadmap)
+[Try in 30s](#try-kyuu-in-30-seconds) · [CTEM cycle](#the-ctem-cycle-in-kyuu) · [v0.5 Direct Blocking](#direct-blocking-v05) · [v0.4 Multi-Agent DFIR](#zero-config-multi-agent-defense--dfir-v04) · [Compare](#how-kyuu-compares) · [Architecture](#architecture) · [MCP Server](#read-only-mcp-server) · [Docs](#documentation-and-roadmap)
 
 </div>
 
@@ -148,6 +148,18 @@ docker build -t kyuu:v0.5.2 .
 Findings route straight to the tools you already check: **Telegram, ntfy, Email, Discord, Slack, Microsoft Teams, PagerDuty, Linear, GitHub Issues, GitLab Issues, Jira Cloud, SARIF v2.1.0, and JSONL**.
 
 ---
+
+## The CTEM cycle in KYUU
+
+KYUU runs the five stages of continuous threat exposure management (CTEM). `kyuu serve` repeats them with delta audits, so new exposures show up as they appear.
+
+| Stage | In KYUU |
+|---|---|
+| **Scoping** | List hosts, clusters, cloud accounts, and identity providers in `kyuu.yaml`, or point `kyuu defend` at one domain, IP, SSH host, or directory. |
+| **Discovery** | Read-only SSH and API collection: listening services, packages, SSH keys and sudoers, org and IdP members, self-hosted AI services, and outbound connections. |
+| **Prioritization** | N-day CVEs matched with OSV distro backports, CISA KEV, and EPSS, ranked by reachability; the Top 5 are pushed first. |
+| **Validation** | Each finding is checked against the listening socket, firewall, reverse proxy, and cloud security group. Canary traps and the AI tarpit show which exposures attackers actually touch. |
+| **Mobilization** | Remediation commands, egress allowlists with rollback, issues in GitHub, GitLab, Jira, and Linear, a pre-merge CI gate, and approved, expiring blocks through `kyuu-enforce`. |
 
 ## Built from incident data and attacks on self-hosted AI infrastructure
 

@@ -825,7 +825,7 @@ func printOperationalError(g app.GlobalOptions, stderr io.Writer, err error) {
 }
 
 func printRootHelp(w io.Writer) {
-	_, _ = fmt.Fprint(w, `KYUU — Asymmetric-cost blue-team framework for solo operators and small teams
+	_, _ = fmt.Fprint(w, `KYUU — Self-hosted continuous threat exposure management (CTEM) for solo operators and small teams
 
 Usage:
   kyuu [global flags] <command> [command flags]

@@ -1,6 +1,6 @@
 # Contributing to KYUU
 
-KYUU is an open blue-team framework built for solo defenders and lean engineering teams. We welcome community contributions across collectors, deterministic detection rules, notification channels, remediation templates, and canary trap plugins.
+KYUU is an open-source, self-hosted CTEM (continuous threat exposure management) platform built for solo defenders and lean engineering teams. We welcome community contributions across collectors, deterministic detection rules, notification channels, remediation templates, and canary trap plugins.
 
 ## Language & Style Principles
 

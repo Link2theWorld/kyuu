@@ -30,7 +30,7 @@ RUN mkdir -p /out/data && chmod 0750 /out/data && \
 FROM gcr.io/distroless/static-debian12:nonroot
 
 LABEL org.opencontainers.image.title="kyuu" \
-      org.opencontainers.image.description="KYUU — Asymmetric-cost open-source blue team framework" \
+      org.opencontainers.image.description="KYUU — Self-hosted continuous threat exposure management (CTEM)" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 COPY --from=builder /src/LICENSE /src/NOTICE /usr/share/doc/kyuu/
