@@ -39,24 +39,7 @@ jobs:
         if: github.head_ref == 'feat/cli-providers-editorial-dashboard'
         run: |
           export KYUU_DASHBOARD_SCREENSHOTS="$(mktemp -d)"
-          go test -run '^TestDashboardBrowser
-        run: go test -race -count=1 ./...
-
-      - name: Run KYUU pre-merge CI gate (secrets, KEV/high deps, container least-privilege)
-        run: |
-          go run ./internal/ci/cmd/kyuu-ci gate \
-            --repo . \
-            --exclude demo,testdata \
-            --sarif kyuu-ci.sarif
-
-      - name: Upload SARIF v2.1.0 to GitHub Code Scanning
-        if: always() && hashFiles('kyuu-ci.sarif') != ''
-        continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v3
-        with:
-          sarif_file: kyuu-ci.sarif
-          category: kyuu-ci-gate
- -v -count=1 ./internal/dashboard
+          go test -run '^TestDashboardBrowser$' -v -count=1 ./internal/dashboard
           for theme in light dark; do
             preview="$KYUU_DASHBOARD_SCREENSHOTS/dashboard-$theme.png"
             if test -f "$preview" && ! test -L "$preview"; then
