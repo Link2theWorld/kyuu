@@ -1,6 +1,6 @@
 # KYUU Architecture Specification (v0.1–v0.3)
 
-KYUU is a single-binary blue-team control plane with read-only collection, written in Go with embedded pure-Go SQLite (`modernc.org/sqlite`, `CGO_ENABLED=0`). Every detection, reachability classification, Zero Trust score, egress allowlist, canary placement recommendation, and remediation command is produced deterministically; optional LLM providers operate behind a two-layer redaction and prompt-injection boundary solely to write plain-language explanations and translate read-only queries.
+KYUU is a single-binary CTEM (continuous threat exposure management) control plane with read-only collection, written in Go with embedded pure-Go SQLite (`modernc.org/sqlite`, `CGO_ENABLED=0`). Every detection, reachability classification, Zero Trust score, egress allowlist, canary placement recommendation, and remediation command is produced deterministically; optional LLM providers operate behind a two-layer redaction and prompt-injection boundary solely to write plain-language explanations and translate read-only queries.
 
 v0.2 adds egress audit, Cloudflare, ChatOps, Linear, CI gates, and a read-only Web Dashboard. v0.3 adds read-only multi-cloud, Kubernetes, and identity-provider collection, the full 6-law Zero Trust engine, a read-only MCP server, and an isolated experimental tarpit. v0.5 adds read-only Windows host and Active Directory audits and direct blocking through a separate write identity on each target.
 
