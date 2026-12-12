@@ -73,8 +73,10 @@ runs:
         fi
 
         echo "sarif_path=${SARIF_ABS}" >> "${GITHUB_OUTPUT}"
+        # Capture a blocked gate before Bash errexit can skip the step outputs.
+        RC=0
         (
-          cd "${KYUU_ACTION_DIR}"
+          cd "${KYUU_ACTION_DIR}" || exit 1
           go run ./internal/ci/cmd/kyuu-ci gate \
             --repo "${TARGET_ABS}" \
             --sarif "${SARIF_ABS}" \
@@ -82,8 +84,7 @@ runs:
             --exclude "${INPUT_EXCLUDE}" \
             --files "${INPUT_FILES}" \
             --fail-on-root="${INPUT_FAIL_ROOT}"
-        )
-        RC=$?
+        ) || RC=$?
         if [ "${RC}" -eq 0 ]; then
           echo "passed=true" >> "${GITHUB_OUTPUT}"
         else
