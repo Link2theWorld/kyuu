@@ -60,6 +60,28 @@ chmod +x kyuu
 ./kyuu demo --simulate-intrusion --no-llm
 ```
 
+<details>
+<summary>用 <a href="https://docs.sigstore.dev/cosign/system_config/installation/">cosign</a> 校验下载的文件</summary>
+
+`SHA256SUMS` 由 KYUU 的发布流程签名。先验证签名，再用它核对二进制：
+
+```sh
+base="https://github.com/Link2theWorld/kyuu/releases/download/v0.5.2"
+curl -fL -O "$base/SHA256SUMS" -O "$base/SHA256SUMS.sigstore.json"
+
+cosign verify-blob SHA256SUMS \
+  --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v0.5.2" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
+
+# 平台名要和下载的一致；macOS 上改用 `shasum -a 256 -c -`
+grep ' kyuu_v0.5.2_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
+```
+
+两条命令应分别输出 `Verified OK` 和 `kyuu: OK`。
+
+</details>
+
 ### 方式二：离线体验 15 人 SaaS 团队多云场景
 
 一次性演示 Hetzner + AWS + Cloudflare + Docker/Coolify + K3s + GitHub Org + Google Workspace 全链路审计与 6/6 零信任评分：
