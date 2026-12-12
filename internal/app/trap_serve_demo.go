@@ -1185,13 +1185,13 @@ func RunDemo(ctx context.Context, g GlobalOptions, opts DemoOptions) (*DemoResul
 	}
 	defer cleanupWork()
 
-	fixturesDir, cleanupFixtures, err := ResolveDemoFixturesDir()
+	fixturesDir, cleanupFixtures, err := resolveDemoFixturesDir(strings.TrimSpace(opts.WorkDir))
 	if err != nil {
 		return nil, err
 	}
 	defer cleanupFixtures()
 
-	intelDir, cleanupIntel, err := ResolveIntelDir(nil)
+	intelDir, cleanupIntel, err := resolveIntelDir(nil, strings.TrimSpace(opts.WorkDir))
 	if err != nil {
 		return nil, err
 	}
