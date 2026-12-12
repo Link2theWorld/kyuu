@@ -486,6 +486,26 @@ func TestMCPInitializeToolsListAndReadOnlyBoundary(t *testing.T) {
 	}
 }
 
+func TestMCPCallMetadataDoesNotRelaxArgumentValidation(t *testing.T) {
+	now := time.Now().UTC()
+	srv, err := NewServer(Config{ReadDB: seedRichTestStore(t, now)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, params := range []string{
+		`{"name":"kyuu_list_findings","arguments":{},"_meta":123}`,
+		`{"name":"kyuu_list_findings","arguments":{"_meta":{}}}`,
+		`{"name":"kyuu_list_findings","arguments":{},"unknown":true}`,
+	} {
+		req := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":%s}`, params)
+		data, err := srv.HandleJSONRPC(context.Background(), []byte(req))
+		var resp RPCResponse
+		if err != nil || json.Unmarshal(data, &resp) != nil || resp.Error == nil || resp.Error.Code != CodeInvalidParams {
+			t.Fatalf("expected invalid params for %s, got %s (%v)", params, data, err)
+		}
+	}
+}
+
 func TestMCPAllSevenToolsSemanticRedactionAndVaultPersistence(t *testing.T) {
 	now := time.Date(2026, 12, 8, 15, 0, 0, 0, time.UTC)
 	st := seedRichTestStore(t, now)
@@ -509,10 +529,13 @@ func TestMCPAllSevenToolsSemanticRedactionAndVaultPersistence(t *testing.T) {
 		if err != nil {
 			t.Fatalf("marshal args: %v", err)
 		}
-		req := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, name, string(argBytes))
+		req := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{"threadId":"client-private","progressToken":42},"name":%q,"arguments":%s}}`, name, string(argBytes))
 		respBytes, err := srv.HandleJSONRPC(ctx, []byte(req))
 		if err != nil {
 			t.Fatalf("HandleJSONRPC(%s): %v", name, err)
+		}
+		if strings.Contains(string(respBytes), "client-private") {
+			t.Fatal("transport metadata leaked into the tool response")
 		}
 		var resp struct {
 			Result CallToolResult `json:"result"`

@@ -131,8 +131,10 @@ type ListToolsResult struct {
 
 // CallToolParams models the parameters to MCP "tools/call".
 type CallToolParams struct {
-	Name      string          `json:"name"`
-	Arguments json.RawMessage `json:"arguments,omitempty"`
+	// Transport metadata belongs to the client and is never passed to tool arguments.
+	Meta      map[string]json.RawMessage `json:"_meta,omitempty"`
+	Name      string                    `json:"name"`
+	Arguments json.RawMessage           `json:"arguments,omitempty"`
 }
 
 // ToolContent represents a single content block inside CallToolResult.
