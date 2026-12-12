@@ -1116,6 +1116,30 @@ func buildServeHTTPHandler(receiver http.Handler, dashSrv *dashboard.Server, mou
 
 var fakeEnvKeyPattern = regexp.MustCompile(`INTERNAL_VAULT_API_KEY=(\S+)`)
 
+// demoTransport routes the simulated callbacks through the real receiver without
+// opening a listener or resolving the reserved demo hostname.
+type demoTransport struct{ receiver http.Handler }
+
+func (d demoTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		defer req.Body.Close()
+	}
+	if err := req.Context().Err(); err != nil {
+		return nil, err
+	}
+	in := req.Clone(req.Context())
+	if in.Body == nil {
+		in.Body = http.NoBody
+	}
+	in.RemoteAddr = "127.0.0.1:0"
+	in.RequestURI = in.URL.RequestURI()
+	recorder := httptest.NewRecorder()
+	d.receiver.ServeHTTP(recorder, in)
+	resp := recorder.Result()
+	resp.Request = req
+	return resp, nil
+}
+
 // RunDemo launches the out-of-the-box 3-host target lab walkthrough using golden fixtures
 // (or prints/launches demo/docker-compose.yml when --docker is selected).
 func RunDemo(ctx context.Context, g GlobalOptions, opts DemoOptions) (*DemoResult, error) {
@@ -1325,8 +1349,8 @@ func RunDemo(ctx context.Context, g GlobalOptions, opts DemoOptions) (*DemoResul
 	if err != nil {
 		return nil, err
 	}
-	srv := httptest.NewServer(rec)
-	defer srv.Close()
+	const callbackURL = "https://demo.invalid"
+	client := &http.Client{Transport: demoTransport{receiver: rec}}
 
 	planner, err := traps.NewPlanner(trapReg, st, ledger)
 	if err != nil {
@@ -1335,7 +1359,7 @@ func RunDemo(ctx context.Context, g GlobalOptions, opts DemoOptions) (*DemoResul
 	bundle, err := planner.Plan(ctx, traps.PlanOptions{
 		Actor:         "demo-operator",
 		Candidates:    report.TrapCandidates,
-		CallbackURL:   srv.URL,
+		CallbackURL:   callbackURL,
 		HMACSecretRef: cfg.Serve.CanaryHMACVaultRef,
 		Now:           simNow,
 	})
@@ -1365,7 +1389,7 @@ func RunDemo(ctx context.Context, g GlobalOptions, opts DemoOptions) (*DemoResul
 	}
 
 	// 1. Authenticated self-test -> verified as self_test, zero false red alert, zero recon pollution.
-	stRes, err := traps.RunSelfTest(ctx, srv.Client(), st, internalTrap, hmacBytes)
+	stRes, err := traps.RunSelfTest(ctx, client, st, internalTrap, hmacBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -1409,14 +1433,14 @@ func RunDemo(ctx context.Context, g GlobalOptions, opts DemoOptions) (*DemoResul
 				},
 			})
 			tsSec := strconv.FormatInt(simNow.Unix(), 10)
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/_kyuu/webhook", bytes.NewReader(payload))
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, callbackURL+"/_kyuu/webhook", bytes.NewReader(payload))
 			if err != nil {
 				return nil, err
 			}
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-Kyuu-Timestamp", tsSec)
 			req.Header.Set("X-Kyuu-Signature", traps.SignWorkerPayload(hmacBytes, tsSec, payload))
-			resp, err := srv.Client().Do(req)
+			resp, err := client.Do(req)
 			if err != nil {
 				return nil, err
 			}
@@ -1467,14 +1491,14 @@ func RunDemo(ctx context.Context, g GlobalOptions, opts DemoOptions) (*DemoResul
 		},
 	})
 	tsSec := strconv.FormatInt(simNow.Unix(), 10)
-	intrReq, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/_kyuu/webhook", bytes.NewReader(intrPayload))
+	intrReq, err := http.NewRequestWithContext(ctx, http.MethodPost, callbackURL+"/_kyuu/webhook", bytes.NewReader(intrPayload))
 	if err != nil {
 		return nil, err
 	}
 	intrReq.Header.Set("Content-Type", "application/json")
 	intrReq.Header.Set("X-Kyuu-Timestamp", tsSec)
 	intrReq.Header.Set("X-Kyuu-Signature", traps.SignWorkerPayload(hmacBytes, tsSec, intrPayload))
-	intrResp, err := srv.Client().Do(intrReq)
+	intrResp, err := client.Do(intrReq)
 	if err != nil {
 		return nil, err
 	}
