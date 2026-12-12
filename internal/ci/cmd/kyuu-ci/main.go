@@ -85,14 +85,18 @@ func runGate(args []string) int {
 func runSBOM(args []string) int {
 	fs := flag.NewFlagSet("sbom", flag.ContinueOnError)
 	var (
-		goModPath  string
-		outputPath string
-		version    string
-		moduleName string
+		goModPath   string
+		outputPath  string
+		version     string
+		toolVersion string
+		licenseSPDX string
+		moduleName  string
 	)
 	fs.StringVar(&goModPath, "gomod", "go.mod", "Path to go.mod")
 	fs.StringVar(&outputPath, "out", "", "Output file path for CycloneDX 1.5 JSON (writes to stdout if empty)")
-	fs.StringVar(&version, "version", "v0.2.0", "Release version")
+	fs.StringVar(&version, "version", "", "Project release version")
+	fs.StringVar(&toolVersion, "tool-version", "", "KYUU generator version")
+	fs.StringVar(&licenseSPDX, "license", "", "Project SPDX license identifier")
 	fs.StringVar(&moduleName, "module", "", "Optional module name override")
 
 	if err := fs.Parse(args); err != nil {
@@ -100,9 +104,11 @@ func runSBOM(args []string) int {
 	}
 
 	opts := ci.SBOMOptions{
-		GoModPath:  goModPath,
-		ModuleName: moduleName,
-		Version:    version,
+		GoModPath:   goModPath,
+		ModuleName:  moduleName,
+		Version:     version,
+		ToolVersion: toolVersion,
+		LicenseSPDX: licenseSPDX,
 	}
 	if strings.TrimSpace(outputPath) != "" {
 		if _, err := ci.WriteCycloneDXSBOMFile(outputPath, opts); err != nil {
