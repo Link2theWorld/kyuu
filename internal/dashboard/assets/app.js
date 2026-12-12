@@ -196,10 +196,14 @@
 
   function renderIntrusionCard(alert) {
     var card = el("article", "card-intrusion");
-    var hdr = el("div", "intrusion-header");
+    var incident = el("details", "incident");
+    var hdr = el("summary", "intrusion-header");
     hdr.appendChild(el("span", "risk-intrusion-badge", alert.severity_label || "INTRUSION"));
-    hdr.appendChild(el("h2", "intrusion-title", alert.title || ""));
-    card.appendChild(hdr);
+    hdr.appendChild(el("span", "intrusion-title", alert.title || ""));
+    hdr.appendChild(el("span", "incident-source mono", alert.source_ip || ""));
+    hdr.appendChild(el("span", "incident-time tabular-nums", alert.time || ""));
+    incident.appendChild(hdr);
+    card.appendChild(incident);
 
     var grid = el("div", "intrusion-grid");
     var pairs = [
@@ -215,14 +219,14 @@
       cell.appendChild(el("span", pairs[i][2] ? "intrusion-kv-value mono" : "intrusion-kv-value", pairs[i][1] || "Unknown"));
       grid.appendChild(cell);
     }
-    card.appendChild(grid);
+    incident.appendChild(grid);
 
     var payload = el("div", "intrusion-payload-box");
     payload.appendChild(el("div", "", msg("intrusion.field.user_agent", "User-Agent") + ": " + (alert.user_agent || "Unknown")));
     if (alert.request_summary) {
       payload.appendChild(el("div", "", msg("intrusion.field.request", "Request") + ": " + alert.request_summary));
     }
-    card.appendChild(payload);
+    incident.appendChild(payload);
 
     if (alert.ai_intel_lines && alert.ai_intel_lines.length > 0) {
       var details = document.createElement("details");
@@ -233,9 +237,9 @@
       summary.appendChild(el("span", "ai-badge", msg("badge.ai", "AI")));
       details.appendChild(summary);
       details.appendChild(el("p", "ai-plain-text", alert.ai_intel_lines.join(" ")));
-      card.appendChild(details);
+      incident.appendChild(details);
     } else if (alert.intel_brief_lines && alert.intel_brief_lines.length > 0) {
-      card.appendChild(el("p", "ai-plain-text", alert.intel_brief_lines.join(" ")));
+      incident.appendChild(el("p", "ai-plain-text", alert.intel_brief_lines.join(" ")));
     }
 
     if (alert.actions && alert.actions.length > 0) {
@@ -246,7 +250,7 @@
         }
         actionsRow.appendChild(el("span", "", alert.actions[a]));
       }
-      card.appendChild(actionsRow);
+      incident.appendChild(actionsRow);
     }
     return card;
   }
@@ -428,7 +432,9 @@
 
     var pageHdr = el("div", "page-header");
     pageHdr.appendChild(el("h1", "page-title", msg("dashboard.page.overview", "Audit overview")));
-    pageHdr.appendChild(el("span", "page-meta tabular-nums", data.header || ""));
+    var date = el("time", "page-meta tabular-nums", data.generated_date + " UTC");
+    date.dateTime = data.generated_date;
+    pageHdr.appendChild(date);
     container.appendChild(pageHdr);
 
     var metrics = el("div", "metrics-grid");
@@ -446,90 +452,88 @@
     }
     container.appendChild(metrics);
 
-    /* Zero Trust 6-segment score card */
-    if (data.zero_trust) {
-      var ztCard = el("section", "surface-card");
-      var ztHdr = el("div", "zt-header-row");
-      ztHdr.appendChild(el("h2", "finding-card-title", msg("dashboard.section.zero_trust", "Zero trust laws")));
-      ztHdr.appendChild(el("span", "zt-score-number tabular-nums", data.zero_trust.summary));
-      ztCard.appendChild(ztHdr);
-
-      var track = el("div", "zt-bar-track");
-      track.setAttribute("role", "img");
-      track.setAttribute("aria-label", data.zero_trust.header_text || data.zero_trust.summary);
-      var laws = data.zero_trust.laws || [];
-      for (var li = 0; li < laws.length; li += 1) {
-        var segClass = "zt-segment zt-segment-na";
-        if (laws[li].segment_kind === "pass") {
-          segClass = "zt-segment zt-segment-pass";
-        } else if (laws[li].segment_kind === "warning") {
-          segClass = "zt-segment zt-segment-warning";
-        }
-        track.appendChild(el("div", segClass));
-      }
-      ztCard.appendChild(track);
-
-      var lawsGrid = el("div", "zt-laws-list");
-      for (var lj = 0; lj < laws.length; lj += 1) {
-        var law = laws[lj];
-        var item = el("div", "zt-law-item");
-        var left = el("div", "");
-        left.appendChild(el("span", "zt-law-id mono", law.id));
-        left.appendChild(el("span", "zt-law-title", law.name));
-        item.appendChild(left);
-        var stClass = "zt-law-status zt-status-na";
-        if (law.segment_kind === "pass") {
-          stClass = "zt-law-status zt-status-pass";
-        } else if (law.segment_kind === "warning") {
-          stClass = "zt-law-status zt-status-warning";
-        }
-        item.appendChild(el("span", stClass, law.status_label));
-        lawsGrid.appendChild(item);
-      }
-      ztCard.appendChild(lawsGrid);
-      container.appendChild(ztCard);
-    }
-
-    /* Priority Push Findings */
-    var topHdr = el("div", "page-header");
+    var columns = el("div", "report-columns");
+    var priorities = el("section", "priorities");
+    var topHdr = el("div", "section-head");
     topHdr.appendChild(el("h2", "section-heading", msg("dashboard.section.top_findings", "Priority findings")));
-    /* Single primary action on Overview screen */
     var allBtn = el("a", "btn btn-primary", msg("dashboard.action.view_findings", "View all findings"));
-    allBtn.setAttribute("href", "/?view=findings");
+    allBtn.href = "/?view=findings";
     allBtn.setAttribute("data-view-link", "findings");
+    var arrow = el("span", "", "→");
+    arrow.setAttribute("aria-hidden", "true");
+    allBtn.appendChild(arrow);
     topHdr.appendChild(allBtn);
-    container.appendChild(topHdr);
+    priorities.appendChild(topHdr);
+    columns.appendChild(priorities);
+    container.appendChild(columns);
 
     var push = data.push_findings || [];
-    if (push.length === 0) {
-      var emptyCard = el("div", "surface-card empty-state", msg("audit.no_findings", "No active findings"));
-      container.appendChild(emptyCard);
+    if (!push.length) {
+      priorities.appendChild(el("div", "empty-state", msg("audit.no_findings", "No active findings")));
     } else {
       var group = el("div", "list-group");
-      for (var pi = 0; pi < push.length; pi += 1) {
-        var pf = push[pi];
+      push.forEach(function (pf) {
         var row = el("a", "finding-row");
         row.setAttribute("href", pf.detail_path || ("/findings/" + pf.short_id));
         row.setAttribute("data-nav-finding", pf.short_id);
-        var main = el("div", "finding-row-main");
-        main.appendChild(renderRiskBadge(pf));
-        main.appendChild(el("span", "finding-row-title", pf.title));
-        row.appendChild(main);
         var meta = el("div", "finding-row-meta");
+        meta.appendChild(renderRiskBadge(pf));
         meta.appendChild(el("span", "mono", pf.asset_label));
         meta.appendChild(el("span", "mono tabular-nums", pf.short_id));
         row.appendChild(meta);
+        row.appendChild(el("span", "finding-row-title", pf.title));
         group.appendChild(row);
-      }
+      });
       if (data.remaining_label) {
-        var remRow = el("a", "finding-row");
-        remRow.setAttribute("href", "/?view=findings");
-        remRow.setAttribute("data-view-link", "findings");
-        remRow.appendChild(el("span", "page-meta tabular-nums", data.remaining_label));
-        group.appendChild(remRow);
+        var more = el("a", "more-findings", data.remaining_label + " ");
+        more.href = "/?view=findings";
+        more.setAttribute("data-view-link", "findings");
+        more.appendChild(arrow.cloneNode(true));
+        group.appendChild(more);
       }
-      container.appendChild(group);
+      priorities.appendChild(group);
     }
+
+    var zt = data.zero_trust;
+    if (!zt) return;
+    var panel = el("section", "score-panel");
+    var heading = el("div", "section-head");
+    heading.appendChild(el("h2", "section-heading", msg("dashboard.section.zero_trust", "Zero trust laws")));
+    panel.appendChild(heading);
+    var line = el("div", "score-line tabular-nums");
+    var number = el("strong", "zt-score-number", zt.has_score ? String(zt.score) : "—");
+    number.appendChild(el("small", "", "/100"));
+    line.appendChild(number);
+    line.appendChild(el("span", "", zt.assessed_count + "/" + zt.total_laws + " " + msg("dashboard.assessed", "assessed")));
+    panel.appendChild(line);
+    var laws = el("div", "zt-laws-list");
+    (zt.laws || []).forEach(function (law) {
+      var kind = sanitizeChoice(law.segment_kind, ["pass", "warning"], "na");
+      var item = el("div", "zt-law-item");
+      var label = el("div", "zt-label");
+      label.appendChild(el("span", "zt-law-id mono", law.id));
+      label.appendChild(el("span", "zt-law-title", law.name));
+      label.appendChild(el("span", "zt-law-status zt-status-" + kind, law.status_label));
+      item.appendChild(label);
+      if (kind !== "na" && typeof law.score === "number") {
+        var measure = el("div", "law-measure");
+        var bar = el("meter");
+        bar.min = 0;
+        bar.max = 100;
+        bar.value = law.score;
+        bar.setAttribute("aria-label", law.name);
+        measure.appendChild(bar);
+        measure.appendChild(el("span", "tabular-nums", String(law.score)));
+        item.appendChild(measure);
+      } else {
+        var na = el("div", "zt-segment-na");
+        na.setAttribute("aria-hidden", "true");
+        item.appendChild(na);
+      }
+      laws.appendChild(item);
+    });
+    panel.appendChild(laws);
+    columns.appendChild(panel);
   }
 
   function renderFindingsList(listWrap) {
@@ -696,18 +700,24 @@
     svg.setAttribute("role", "img");
     svg.setAttribute("aria-label", msg("dashboard.section.recon_trend", "Seven-day activity"));
 
+    var rules = document.createElementNS(SVG_NS, "path");
+    rules.setAttribute("class", "chart-rules");
+    rules.setAttribute("d", "M6 10H554 M6 54H554 M6 98H554");
+    svg.appendChild(rules);
     for (var i = 0; i < series.length; i += 1) {
       var pt = series[i];
       var baseX = 24 + i * 76;
-      var h1 = Math.max(4, Math.round((pt.current_pct / 100) * 88));
-      var h2 = Math.max(4, Math.round((pt.prior_pct / 100) * 88));
+      var h1 = Math.floor((pt.current_pct * 88) / 100);
+      var h2 = Math.floor((pt.prior_pct * 88) / 100);
 
       var r2 = document.createElementNS(SVG_NS, "rect");
       r2.setAttribute("x", String(baseX));
       r2.setAttribute("y", String(98 - h2));
       r2.setAttribute("width", "14");
       r2.setAttribute("height", String(h2));
-      r2.setAttribute("rx", "4");
+      var title2 = document.createElementNS(SVG_NS, "title");
+      title2.textContent = pt.label + " · " + pt.prior_hits;
+      r2.appendChild(title2);
       r2.setAttribute("class", "svg-bar-s2");
       svg.appendChild(r2);
 
@@ -716,7 +726,9 @@
       r1.setAttribute("y", String(98 - h1));
       r1.setAttribute("width", "14");
       r1.setAttribute("height", String(h1));
-      r1.setAttribute("rx", "4");
+      var title1 = document.createElementNS(SVG_NS, "title");
+      title1.textContent = pt.label + " · " + pt.current_hits;
+      r1.appendChild(title1);
       r1.setAttribute("class", "svg-bar-s1");
       svg.appendChild(r1);
 
@@ -803,7 +815,9 @@
     return { kind: "overview", nav: "overview" };
   }
 
+  var navigation = 0;
   function navigateTo(url, pushHistory) {
+    var request = ++navigation;
     var parsed = new URL(url, window.location.origin);
     if (pushHistory) {
       window.history.pushState({}, "", parsed.pathname + parsed.search);
@@ -830,6 +844,7 @@
 
     Promise.all([loadI18n(), fetchJSON(endpoint)])
       .then(function (results) {
+        if (request !== navigation) return;
         var payload = results[1];
         if (route.kind === "findings") {
           renderFindingsView(container, payload);
@@ -843,8 +858,10 @@
           renderOverviewView(container, payload);
         }
         setLoading(false);
+        if (pushHistory) window.scrollTo(0, 0);
       })
       .catch(function (err) {
+        if (request !== navigation) return;
         setLoading(false);
         if (err && err.status === 404) {
           showOperationalError(container, msg("dashboard.state.not_found", "Finding not found"));
@@ -859,7 +876,12 @@
     if (!backdrop) {
       return;
     }
+    if (backdrop.hidden === !open) return;
     backdrop.hidden = !open;
+    var shell = document.querySelector(".app-shell");
+    if (shell) shell.inert = open;
+    var focusTarget = document.getElementById(open ? "btn-close-sheet" : "btn-appearance");
+    if (focusTarget) focusTarget.focus();
   }
 
   function bindGlobalEvents() {
@@ -965,6 +987,11 @@
   document.addEventListener("DOMContentLoaded", function () {
     initAppearance();
     bindGlobalEvents();
+    // Direct links to the server-rendered list also need the filter handlers.
+    if (document.getElementById("findings-search")) {
+      navigateTo(window.location.pathname + window.location.search, false);
+      return;
+    }
     loadI18n().catch(function () {
       return;
     });

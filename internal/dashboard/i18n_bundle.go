@@ -11,6 +11,8 @@ import (
 // Every English string contains facts and verbs only: zero '!', zero '100%', zero 'guaranteed',
 // zero defensive AI disclaimers, and zero explanatory excuses on 'Not assessed'.
 const (
+	KeyEdition       = "dashboard.edition"
+	KeyAssessed      = "dashboard.assessed"
 	KeyNavOverview   = "dashboard.nav.overview"
 	KeyNavFindings   = "dashboard.nav.findings"
 	KeyNavTraps      = "dashboard.nav.traps"
@@ -102,6 +104,8 @@ const (
 )
 
 var dashboardEnglishMessages = map[string]string{
+	KeyEdition:       "Security review",
+	KeyAssessed:      "assessed",
 	KeyNavOverview:   "Overview",
 	KeyNavFindings:   "Findings",
 	KeyNavTraps:      "Traps",
@@ -170,7 +174,7 @@ var dashboardEnglishMessages = map[string]string{
 	KeyAppearanceThemeLight:  "Light",
 	KeyAppearanceThemeDark:   "Dark",
 	KeyAppearanceAccent:      "Accent",
-	KeyAppearanceAccentRose:  "Rose",
+	KeyAppearanceAccentRose:  "Print",
 	KeyAppearanceAccentBlue:  "Blue",
 	KeyAppearanceAccentPurp:  "Purple",
 	KeyAppearanceAccentGreen: "Green",
