@@ -357,6 +357,9 @@ func RunTarpit(ctx context.Context, g GlobalOptions, opts TarpitOptions) error {
 	if llmClient == nil && !noLLM {
 		envProvider := strings.TrimSpace(os.Getenv("KYUU_TARPIT_LLM_PROVIDER"))
 		envURL := strings.TrimSpace(os.Getenv("KYUU_TARPIT_LLM_URL"))
+		if llm.CLIExecutable(envProvider) != "" {
+			return errors.New("app: the isolated tarpit does not run local coding CLIs")
+		}
 		if envProvider == "" && envURL != "" {
 			envProvider = "ollama"
 		}

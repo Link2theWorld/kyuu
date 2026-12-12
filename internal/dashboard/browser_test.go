@@ -93,7 +93,7 @@ func TestDashboardBrowser(t *testing.T) {
 			path := filepath.Join(dir, "dashboard-"+theme+".png")
 			cmd := exec.CommandContext(ctx, chrome, "--headless", "--disable-background-networking",
 				"--disable-extensions", "--no-first-run", "--user-data-dir="+t.TempDir(),
-				"--window-size=1360,1090", "--hide-scrollbars", "--screenshot="+path, preview.URL+"/?theme="+theme)
+				"--window-size=1360,1010", "--hide-scrollbars", "--screenshot="+path, preview.URL+"/?theme="+theme)
 			out, err := cmd.CombinedOutput()
 			cancel()
 			if err != nil {
@@ -111,7 +111,8 @@ window.addEventListener("load", async function () {
   const checkWidth = () => check(root.scrollWidth <= root.clientWidth + 1, "overflow " + location.search);
   const visit = async (name, selector) => {
     const before = get("#view-content").firstElementChild;
-    get('.nav-tab[data-view="' + name + '"]').click();
+    const link = name === "detail" ? ".finding-card-title a" : '.nav-tab[data-view="' + name + '"]';
+    get(link).click();
     for (let n = 0; n < 200; n++) {
       if (!get("#view-content").hidden && get("#view-content").firstElementChild !== before) break;
       await new Promise(resolve => setTimeout(resolve, 20));
@@ -138,6 +139,8 @@ window.addEventListener("load", async function () {
     field.value = "redis";
     field.dispatchEvent(new Event("input"));
     check(document.querySelectorAll(".finding-card").length === 1, "filter");
+    await visit("detail", ".page-header [data-view-link]");
+    check(get(".remediation-block .copy-cmd-btn"), "detail");
     await visit("traps", ".diff-box");
     await visit("recon", ".recon-chart-svg");
     await visit("overview", ".score-panel");

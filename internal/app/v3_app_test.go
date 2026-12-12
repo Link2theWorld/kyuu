@@ -673,7 +673,7 @@ func TestV3_ServeDashboard_ReadOnlyMCP_CI_AndTarpitIsolationAndBudget(t *testing
 	}
 	sampleFinding := demoRes.Report.Findings[0]
 
-	// 1. Live `kyuu serve --dashboard` verification (Myntra tokens, strict CSP, folded plain-text AI without copy button).
+	// 1. Live `kyuu serve --dashboard` verification (editorial palette, strict CSP, folded plain-text AI without copy button).
 	serveCtx, cancelServe := context.WithCancel(context.Background())
 	defer cancelServe()
 	dashReady := make(chan string, 1)
@@ -712,9 +712,9 @@ func TestV3_ServeDashboard_ReadOnlyMCP_CI_AndTarpitIsolationAndBudget(t *testing
 	}
 	cssBytes, _ := io.ReadAll(respCSS.Body)
 	_ = respCSS.Body.Close()
-	for _, token := range []string{"#B83A73", "#F5ECED", "#161213"} {
+	for _, token := range []string{"#DE180C", "#FAF9F6", "#181B1E"} {
 		if !strings.Contains(strings.ToUpper(string(cssBytes)), token) {
-			t.Errorf("styles.css missing Myntra color token %s", token)
+			t.Errorf("styles.css missing dashboard color token %s", token)
 		}
 	}
 

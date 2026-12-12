@@ -485,7 +485,7 @@
         group.appendChild(row);
       });
       if (data.remaining_label) {
-        var more = el("a", "more-findings", data.remaining_label + " ");
+        var more = el("a", "more-findings", data.remaining_label + " " + msg("dashboard.action.more_findings", "more to review") + " ");
         more.href = "/?view=findings";
         more.setAttribute("data-view-link", "findings");
         more.appendChild(arrow.cloneNode(true));

@@ -440,7 +440,7 @@ const dashboardHTMLTemplate = `<!DOCTYPE html>
               </a>
             {{end}}
             {{if .RemainingLabel}}
-              <a href="/?view=findings" class="more-findings" data-view-link="findings">{{.RemainingLabel}} <span aria-hidden="true">→</span></a>
+              <a href="/?view=findings" class="more-findings" data-view-link="findings">{{.RemainingLabel}} {{index $msg "dashboard.action.more_findings"}} <span aria-hidden="true">→</span></a>
             {{end}}
           </div>
         {{else}}

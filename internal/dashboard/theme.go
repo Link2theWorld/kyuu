@@ -32,7 +32,7 @@ func EmbeddedAppJS() string {
 }
 
 // AllowedAccents returns the exact list of selectable accent names permitted.
-// Red, pink, and orange are strictly excluded so status colors remain unambiguous.
+// Keep the original query values for saved links. The rose key selects Print.
 func AllowedAccents() []ui.AccentName {
 	return []ui.AccentName{
 		ui.AccentRose,
@@ -66,7 +66,7 @@ func NormalizeAccent(raw string) (ui.AccentName, error) {
 	return ui.AccentName(cleaned), nil
 }
 
-// NormalizeAccentStyle validates and normalizes a editorial accent style (vivid, tinted, soft, monochrome).
+// NormalizeAccentStyle validates and normalizes an editorial accent style (vivid, tinted, soft, monochrome).
 func NormalizeAccentStyle(raw string) (ui.AccentStyle, error) {
 	cleaned := strings.ToLower(strings.TrimSpace(raw))
 	if cleaned == "" {

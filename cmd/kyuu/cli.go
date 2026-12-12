@@ -525,7 +525,7 @@ func runServeCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 	fs.StringVar(&opts.Interval, "interval", "", "Periodic delta audit interval (default 15m)")
 	fs.BoolVar(&opts.Once, "once", false, "Run one maintenance and delta audit cycle then exit")
 	fs.BoolVar(&opts.FlushRecon, "flush-recon", false, "Build and dispatch the daily external recon digest immediately")
-	fs.BoolVar(&opts.Dashboard, "dashboard", false, "Mount offline read-only Myntra Web Dashboard")
+	fs.BoolVar(&opts.Dashboard, "dashboard", false, "Mount offline read-only Web Dashboard")
 	fs.StringVar(&opts.DashboardAddr, "dashboard-addr", "", "Dedicated listen address for Web Dashboard (defaults to --listen)")
 	fs.BoolVar(&opts.ChatOps, "chatops", false, "Start configured Slack Socket Mode and Discord Gateway bots")
 	fs.StringVar(&opts.PostgresAddr, "postgres", "", "Answer Postgres decoy logins on this address, or off (default traps.protocol_listener.postgres_addr)")
@@ -1000,7 +1000,7 @@ Flags:
   --interval <dur>                       Periodic delta audit interval (default 15m)
   --once                                 Run one maintenance, WAF expiry revocation, and delta audit cycle then exit
   --flush-recon                          Build and dispatch the daily external recon digest immediately
-  --dashboard                            Mount offline read-only Myntra Web Dashboard
+  --dashboard                            Mount offline read-only Web Dashboard
   --dashboard-addr <addr>                Dedicated listen address for Web Dashboard (defaults to --listen)
   --chatops                              Start configured Slack Socket Mode and Discord Gateway bots
   --postgres <addr|off>                  Answer Postgres decoy logins on this address

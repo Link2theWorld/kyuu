@@ -38,14 +38,14 @@ v0.2 adds egress audit, Cloudflare, ChatOps, Linear, CI gates, and a read-only W
 | `internal/traps` | Module 5 trap recommender, 4 two-tier `TrapPlugin` implementations, human-executed bundle planner (`deploy.sh`, `rollback.sh`, defanged diff), and HMAC-verified HTTP callback receiver |
 | `internal/containment` | Direct blocking: candidates from findings and decoy events, the deterministic execute / ask / refuse classifier with the anti-lockout guard, the enforcer (ledger before action, TTL renewal and expiry, approval queue, multi-step rollback), and the typed `KYUU-ENFORCE/1` request and receipt |
 | `internal/aiapps` | Open WebUI and LiteLLM admin API clients used by direct blocking: disable and restore tools and functions, block and unblock virtual keys by stored hash or fingerprint |
-| `internal/llm` | Module 6 two-layer semantic placeholder `Redactor`, untrusted delimiter and strict JSON schema guard, Claude (official Anthropic Go SDK), OpenAI-compatible (OpenAI, Gemini, DeepSeek, vLLM), and Ollama clients with offline API-key provider detection, token budget enforcement, and read-only `AskEngine` |
+| `internal/llm` | Module 6 two-layer semantic placeholder `Redactor`, untrusted delimiter and strict JSON schema guard, Claude (official Anthropic Go SDK), OpenAI-compatible (OpenAI, Gemini, DeepSeek, vLLM), Ollama and opt-in CLI clients (Claude Code, Codex, Antigravity), offline API-key provider detection, token budget enforcement and read-only `AskEngine` |
 | `internal/ui` / `internal/i18n` | Myntra four-tier surface tokens, risk color mapping, TrueColor / 16-color / `NO_COLOR` terminal renderer, English-first catalog, and copy validator |
 | `internal/notifiers` | Outbound cards for Telegram, ntfy, Email (SMTP and Resend), Discord, Slack, generic webhook, Microsoft Teams Workflows, and PagerDuty (intrusion only), with `MinimalDetail` and `DefangURL` enforcement |
 | `internal/exporters` | GitHub Issues exporter, repository-scoped SARIF v2.1.0 exporter, and `0600` sanitized JSONL exporter |
 | `internal/ticketing` | Linear (create, fingerprint lookup, `SyncFixedToDone`), GitLab Issues, and Jira Cloud clients with sanitized issue bodies |
 | `internal/chatops` | Slack App (Socket Mode and HTTP interactivity), Discord Bot (Gateway and HTTP interactions), HMAC-SHA256 / Ed25519 verification, and ledger-backed `Authorizer` |
 | `internal/ci` | Pre-merge gate (secrets, vulnerable dependencies, container and Kubernetes manifest privileges) with SARIF output, and CycloneDX 1.5 SBOM generator |
-| `internal/dashboard` | Read-only Web Dashboard server, embedded templates and assets, Myntra theme tokens, CSP and auth middleware |
+| `internal/dashboard` | Read-only Web Dashboard server, embedded templates and assets, editorial theme tokens, CSP and auth middleware |
 | `internal/mcp` | Read-only MCP server (JSON-RPC 2.0 over `stdio` or loopback HTTP), `ReadOnlyStore` boundary, and output redaction gate |
 | `internal/tarpit` | Isolation preflight, probe cadence detector, template catalog, budgeted LLM lure engine, and sanitized SQLite telemetry |
 | `scripts/` | Idempotent host onboarding (`kyuu-target-init.sh`), root-owned forced-command collector (`kyuu-readonly-collect.sh`), and release SBOM / cosign signing |
@@ -523,10 +523,10 @@ flowchart LR
   API --> RO
 ```
 
-- **Surfaces:** overview (Zero Trust bar, pinned `INTRUSION` cards, ranked findings), findings list, finding detail, traps, and recon digest. Templates and assets are embedded in the binary; there are no external fonts, scripts, or CDNs.
+- **Surfaces:** overview (six Zero Trust score bars, pinned expandable `INTRUSION` reports, ranked findings), findings list, finding detail, traps, and recon digest. Templates and assets are embedded in the binary; there are no external fonts, scripts, or CDNs.
 - **CSP:** `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
 - **Auth:** with no token configured, only direct unproxied loopback requests are served. With a token from the vault, the server accepts `Authorization: Bearer <token>` or an `HttpOnly`, `SameSite=Strict` session cookie holding an HMAC-SHA256 digest of the token, compared in constant time.
-- **Theme:** Myntra tokens (page `#F5ECED` / `#161213`, accent `#B83A73` / `#C84780`), light and dark modes, accent styles `vivid` / `tinted` / `soft` / `monochrome`. Optional accents are limited to blue, purple, green, yellow, and monochrome; red, pink, and orange are rejected.
+- The dashboard uses a KYUU red masthead, system serif headings and a responsive two-column report. Light (`#faf9f6`) and dark (`#181b1e`) themes retain the four existing accent styles. The original `rose` setting selects the print accent so existing links and saved preferences still work.
 - **Read-only:** the dashboard has no form actions and no mutation routes. Approvals happen in Slack or the CLI where the approver allowlist and ledger apply.
 
 ---
@@ -535,7 +535,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-  CL["MCP client (Claude Code, Cursor, Gemini CLI)"] --> TR{"Transport"}
+  CL["MCP client (Claude Code, Codex, Antigravity CLI, Cursor)"] --> TR{"Transport"}
   TR -- "stdio" --> RPC["JSON-RPC 2.0 handler"]
   TR -- "loopback HTTP POST /mcp" --> BT["Optional bearer token"] --> RPC
   RPC --> TOOLS["7 read-only tools"]

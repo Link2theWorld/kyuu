@@ -130,14 +130,20 @@ func seedTestStore(t *testing.T) (*store.Store, core.Finding, core.Finding) {
 	}
 
 	extraFindings := []core.Finding{criticalFinding, orphanFinding}
-	for i := 0; i < 5; i++ {
+	for i, title := range []string{
+		"Mail service password visible in Compose",
+		"Queue access token stored in plain text",
+		"Database password exposed in Compose",
+		"Backup job contains a storage key",
+		"Webhook secret in the worker configuration",
+	} {
 		fp := core.ComputeFingerprint("secrets.compose_env", "host-03", string(rune('a'+i)))
 		extraFindings = append(extraFindings, core.Finding{
 			ID:          fp,
 			Fingerprint: fp,
 			RuleID:      "secrets.compose_env",
 			Module:      "module-2-secrets",
-			Title:       "Plaintext credential in compose file",
+			Title:       title,
 			Severity:    core.RiskMedium,
 			Asset:       core.Asset{ID: "host-03:compose", Host: "host-03", Scope: core.AssetScopeRepo},
 			Reachability: core.Reachability{

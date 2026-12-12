@@ -171,7 +171,7 @@ KYUU is designed for operators who want broad defensive coverage from a single b
 | **Egress allowlist generator (`ufw`/`nftables`)** | Yes (with rollback scripts) | No | No | No | No | No |
 | **Two-tier canary traps + AI tarpit** | Built-in (+ Thinkst integration) | No | No | No | No | Canarytokens / honeypot |
 | **Cryptographic DFIR evidence bags (Ed25519 + STIX 2.1)** | Built-in (`kyuu forensics`) | Log storage | No | No | No | No |
-| **Read-only MCP server (Claude / Cursor / Gemini)** | Built-in (redacted) | No | No | No | No | No |
+| **Read-only MCP server (Claude Code / Codex / Antigravity CLI / Cursor)** | Built-in (redacted) | No | No | No | No | No |
 | **Works well alongside** | CrowdSec, Thinkst Canarytokens, Trivy in CI | Enterprise SOCs | CI image scanning | CIS benchmarks | Edge IP blocking | Dedicated deception grids |
 
 ---
@@ -597,7 +597,7 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 - **Identity & Orgs (read-only):** GitHub Org, GitLab Group, Google Workspace, Microsoft Entra ID, Okta, Active Directory (LDAP).
 - **Write paths (opt-in):** Cloudflare WAF (expiring Managed Challenge through `kyuu approve`, `block` rules from direct blocking), `iptables` on Linux targets through the `kyuu-enforce` identity, and the Open WebUI and LiteLLM admin APIs (`enforcement.ai_apps`).
 - **Notifications & Ticketing:** ntfy, Telegram, Email (SMTP / Resend), Discord, Slack (Webhook + Socket Mode), Generic HMAC Webhook, Microsoft Teams Workflows (Adaptive Cards v1.4), PagerDuty (intrusion-only paging), Linear (auto-sync & auto-close), GitHub Issues, GitLab Issues, Jira Cloud, CrowdSec signal sharing.
-- **Optional LLM Providers (`--no-llm` full parity):** Anthropic Claude, OpenAI, Google Gemini, DeepSeek, local Ollama, or any OpenAI-compatible/vLLM endpoint (`provider: auto` detects the provider from key format).
+- **Optional LLM Providers (`--no-llm` full parity):** Signed-in Claude Code, Codex or Antigravity CLI, Anthropic Claude, OpenAI, Google Gemini API, DeepSeek, local Ollama, or any OpenAI-compatible/vLLM endpoint (`provider: auto` detects the provider from key format).
 - **External View Modes (opt-in, default `none`):** Local socket/firewall inference by default; opt-in `shodan_internetdb`, self-hosted `external_probe`, or `both`. The same rule applies to other active or third-party checks: `ZT-04` east-west probes, RDAP domain lookups, and version requests to self-hosted AI services (`kyuu defend --enable-version-probe`) stay off until enabled.
 - **Data Retention & Privacy:** 90-day automatic default retention (`storage.retention_days: 90`) for `trap_events`, `redaction_maps`, stale `facts`, and tarpit telemetry to support GDPR and local privacy compliance.
 

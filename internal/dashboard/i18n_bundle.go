@@ -41,6 +41,7 @@ const (
 	KeyMetricActiveTraps    = "dashboard.metric.active_traps"
 	KeyMetricRecon24h       = "dashboard.metric.recon_24h"
 
+	KeyActionMoreFindings = "dashboard.action.more_findings"
 	KeyActionViewFindings = "dashboard.action.view_findings"
 	KeyActionCopyCommands = "dashboard.action.copy_commands"
 	KeyActionCopied       = "dashboard.action.copied"
@@ -134,6 +135,7 @@ var dashboardEnglishMessages = map[string]string{
 	KeyMetricActiveTraps:    "Active decoys",
 	KeyMetricRecon24h:       "External hits · 24 h",
 
+	KeyActionMoreFindings: "more to review",
 	KeyActionViewFindings: "View all findings",
 	KeyActionCopyCommands: "Copy commands",
 	KeyActionCopied:       "Copied",
