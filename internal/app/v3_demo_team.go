@@ -139,7 +139,7 @@ func runTeamDemo(ctx context.Context, g GlobalOptions, opts DemoOptions) (*DemoR
 	}
 	defer cleanupFixtures()
 
-	intelDir, cleanupIntel, err := ResolveIntelDir(nil)
+	intelDir, cleanupIntel, err := resolveIntelDir(nil, strings.TrimSpace(opts.WorkDir))
 	if err != nil {
 		return nil, err
 	}

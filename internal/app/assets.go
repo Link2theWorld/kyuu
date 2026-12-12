@@ -70,57 +70,60 @@ func candidateRepoRoots() []string {
 
 //go:generate go run gen_embedded_seed.go
 
-func unpackEmbeddedSeedToTemp() (string, func(), error) {
-	raw, err := base64.StdEncoding.DecodeString(embeddedSeedTarGzBase64)
+// embeddedDemoDir extracts only the requested data. A retained demo must keep
+// its inputs after RunDemo returns. Other callers own a temporary directory.
+func embeddedDemoDir(kind, workDir string) (string, func(), error) {
+	files, err := readEmbeddedFiles()
 	if err != nil {
-		return "", nil, fmt.Errorf("app: decode embedded seed archive: %w", err)
+		return "", nil, err
 	}
-	gz, err := gzip.NewReader(bytes.NewReader(raw))
-	if err != nil {
-		return "", nil, fmt.Errorf("app: gunzip embedded seed archive: %w", err)
-	}
-	defer gz.Close()
 
-	tmpDir, err := os.MkdirTemp("", "kyuu-assets-*")
-	if err != nil {
-		return "", nil, fmt.Errorf("app: create temp assets dir: %w", err)
-	}
-	cleanup := func() { _ = os.RemoveAll(tmpDir) }
-
-	tr := tar.NewReader(gz)
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
+	cleanup := func() {}
+	var base string
+	if workDir == "" {
+		base, err = os.MkdirTemp("", "kyuu-assets-*")
 		if err != nil {
-			cleanup()
-			return "", nil, fmt.Errorf("app: read embedded seed tar: %w", err)
+			return "", nil, err
 		}
-		cleanRel := filepath.Clean(filepath.FromSlash(hdr.Name))
-		if strings.HasPrefix(cleanRel, "..") || filepath.IsAbs(cleanRel) {
+		cleanup = func() { _ = os.RemoveAll(base) }
+	} else {
+		base, err = filepath.Abs(workDir)
+		if err != nil {
+			return "", nil, err
+		}
+	}
+
+	dir := filepath.Join("demo", kind)
+	if workDir != "" {
+		dir = filepath.Join(".kyuu", dir)
+	}
+	if err := writeDemoFiles(base, dir, "demo/"+kind+"/", files); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return filepath.Join(base, dir), cleanup, nil
+}
+
+func writeDemoFiles(base, dir, prefix string, files map[string][]byte) error {
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	for name, data := range files {
+		rel, ok := strings.CutPrefix(name, prefix)
+		if !ok || !filepath.IsLocal(filepath.FromSlash(rel)) {
 			continue
 		}
-		dest := filepath.Join(tmpDir, cleanRel)
-		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
-			cleanup()
-			return "", nil, err
+		path := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := root.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
 		}
-		content, err := io.ReadAll(io.LimitReader(tr, 8<<20))
-		if err != nil {
-			cleanup()
-			return "", nil, err
-		}
-		mode := os.FileMode(0o600)
-		if strings.HasSuffix(dest, ".sh") {
-			mode = 0o755
-		}
-		if err := os.WriteFile(dest, content, mode); err != nil {
-			cleanup()
-			return "", nil, err
+		if err := root.WriteFile(path, data, 0o600); err != nil {
+			return err
 		}
 	}
-	return tmpDir, cleanup, nil
+	return nil
 }
 
 func readEmbeddedFiles() (map[string][]byte, error) {
@@ -156,6 +159,10 @@ func readEmbeddedFiles() (map[string][]byte, error) {
 // ResolveIntelDir locates the offline OSV/KEV/EPSS intelligence directory,
 // falling back to embedded seed data when run outside the repository.
 func ResolveIntelDir(cfg *core.Config) (string, func(), error) {
+	return resolveIntelDir(cfg, "")
+}
+
+func resolveIntelDir(cfg *core.Config, workDir string) (string, func(), error) {
 	noop := func() {}
 	check := func(dir string) bool {
 		if strings.TrimSpace(dir) == "" {
@@ -184,16 +191,16 @@ func ResolveIntelDir(cfg *core.Config) (string, func(), error) {
 		}
 	}
 
-	tmpDir, cleanup, err := unpackEmbeddedSeedToTemp()
-	if err != nil {
-		return "", noop, err
-	}
-	return filepath.Join(tmpDir, "demo", "intel"), cleanup, nil
+	return embeddedDemoDir("intel", workDir)
 }
 
 // ResolveDemoFixturesDir locates the 3-host golden fixture bundle,
 // falling back to embedded seed data when run as a standalone binary.
 func ResolveDemoFixturesDir() (string, func(), error) {
+	return resolveDemoFixturesDir("")
+}
+
+func resolveDemoFixturesDir(workDir string) (string, func(), error) {
 	noop := func() {}
 	check := func(dir string) bool {
 		if strings.TrimSpace(dir) == "" {
@@ -217,11 +224,7 @@ func ResolveDemoFixturesDir() (string, func(), error) {
 		}
 	}
 
-	tmpDir, cleanup, err := unpackEmbeddedSeedToTemp()
-	if err != nil {
-		return "", noop, err
-	}
-	return filepath.Join(tmpDir, "demo", "fixtures"), cleanup, nil
+	return embeddedDemoDir("fixtures", workDir)
 }
 
 // LoadOnboardingScripts loads kyuu-target-init.sh and kyuu-readonly-collect.sh from disk or embedded fallback.
