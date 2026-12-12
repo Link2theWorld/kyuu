@@ -47,8 +47,8 @@ func RunCI(ctx context.Context, g GlobalOptions, opts CIOptions) (*CIResult, err
 
 	if sbomPath := strings.TrimSpace(opts.SBOMPath); sbomPath != "" {
 		sbomOpts := ci.SBOMOptions{
-			GoModPath: filepath.Join(repo, "go.mod"),
-			Version:   g.versionString(),
+			GoModPath:   filepath.Join(repo, "go.mod"),
+			ToolVersion: g.versionString(),
 		}
 		if sbomPath == "-" {
 			bom, raw, err := ci.GenerateCycloneDXSBOM(sbomOpts)

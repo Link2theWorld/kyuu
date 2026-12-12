@@ -437,8 +437,20 @@ func TestCIWorkflowsAndReleaseScriptSyntax(t *testing.T) {
 	}
 
 	sbomOut := filepath.Join(tmpDist, "kyuu_v0.2.0_sbom.cdx.json")
-	if _, err := os.Stat(sbomOut); err != nil {
-		t.Fatalf("expected generated SBOM %s: %v", sbomOut, err)
+	rawBOM, err := os.ReadFile(sbomOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var release CycloneDXBOM
+	if err := json.Unmarshal(rawBOM, &release); err != nil {
+		t.Fatal(err)
+	}
+	root := release.Metadata.Component
+	if root.Version != "v0.2.0" || len(root.Licenses) != 1 || root.Licenses[0].License.ID != "AGPL-3.0-only" {
+		t.Fatalf("unexpected release metadata: %+v", root)
+	}
+	if tool := release.Metadata.Tools.Components[0]; tool.Version != "v0.2.0" {
+		t.Fatalf("unexpected generator metadata: %+v", tool)
 	}
 	sumsRaw, err := os.ReadFile(filepath.Join(tmpDist, "SHA256SUMS"))
 	if err != nil {

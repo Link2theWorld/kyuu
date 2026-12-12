@@ -76,6 +76,8 @@ CHECKSUMS_FILE="${DIST_DIR}/SHA256SUMS"
 go run ./internal/ci/cmd/kyuu-ci sbom \
   --gomod "${GOMOD_PATH}" \
   --version "${VERSION}" \
+  --tool-version "${VERSION}" \
+  --license AGPL-3.0-only \
   --out "${SBOM_FILE}"
 
 # 2. Compute deterministic SHA-256 checksums over binaries and SBOM.

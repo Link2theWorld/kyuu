@@ -28,7 +28,8 @@ type SBOMOptions struct {
 	GoModPath    string
 	GoModContent string
 	ModuleName   string
-	Version      string
+	Version      string // Project release, when known.
+	ToolVersion  string // KYUU generator version, independent of the project.
 	LicenseSPDX  string
 	GeneratedAt  time.Time // When zero, omitted from metadata so output bytes are 100% reproducible across runs
 }
@@ -60,7 +61,7 @@ type CycloneDXTools struct {
 type CycloneDXToolComponent struct {
 	Type    string `json:"type"`
 	Name    string `json:"name"`
-	Version string `json:"version"`
+	Version string `json:"version,omitempty"`
 }
 
 // CycloneDXLicenseEntry wraps an SPDX license identifier.
@@ -84,7 +85,7 @@ type CycloneDXComponent struct {
 	BOMRef     string                  `json:"bom-ref"`
 	Type       string                  `json:"type"`
 	Name       string                  `json:"name"`
-	Version    string                  `json:"version"`
+	Version    string                  `json:"version,omitempty"`
 	Scope      string                  `json:"scope,omitempty"`
 	PURL       string                  `json:"purl"`
 	Licenses   []CycloneDXLicenseEntry `json:"licenses,omitempty"`
@@ -123,32 +124,24 @@ func GenerateCycloneDXSBOM(opts SBOMOptions) (*CycloneDXBOM, []byte, error) {
 		modName = strings.TrimSpace(opts.ModuleName)
 	}
 	if modName == "" {
-		modName = "kyuu"
+		return nil, nil, errors.New("ci(sbom): missing module name in go.mod")
 	}
 	relVer := strings.TrimSpace(opts.Version)
-	if relVer == "" {
-		relVer = "v0.2.0"
-	}
-	spdx := strings.TrimSpace(opts.LicenseSPDX)
-	if spdx == "" {
-		spdx = "AGPL-3.0-only"
-	}
-
 	rootPURL := formatGolangPURL(modName, relVer)
 	var rootProps []CycloneDXProperty
 	if goVersion != "" {
 		rootProps = append(rootProps, CycloneDXProperty{Name: "kyuu:go:toolchain", Value: goVersion})
 	}
 	rootComp := CycloneDXComponent{
-		BOMRef:  rootPURL,
-		Type:    "application",
-		Name:    modName,
-		Version: relVer,
-		PURL:    rootPURL,
-		Licenses: []CycloneDXLicenseEntry{
-			{License: CycloneDXLicenseID{ID: spdx}},
-		},
+		BOMRef:     rootPURL,
+		Type:       "application",
+		Name:       modName,
+		Version:    relVer,
+		PURL:       rootPURL,
 		Properties: rootProps,
+	}
+	if spdx := strings.TrimSpace(opts.LicenseSPDX); spdx != "" {
+		rootComp.Licenses = []CycloneDXLicenseEntry{{License: CycloneDXLicenseID{ID: spdx}}}
 	}
 
 	components := make([]CycloneDXComponent, 0, len(modules))
@@ -182,7 +175,7 @@ func GenerateCycloneDXSBOM(opts SBOMOptions) (*CycloneDXBOM, []byte, error) {
 	meta := CycloneDXMetadata{
 		Tools: &CycloneDXTools{
 			Components: []CycloneDXToolComponent{
-				{Type: "application", Name: "kyuu", Version: relVer},
+				{Type: "application", Name: "kyuu", Version: strings.TrimSpace(opts.ToolVersion)},
 			},
 		},
 		Component: rootComp,
@@ -462,6 +455,9 @@ func cleanCLIArg(field, raw string) (string, error) {
 func formatGolangPURL(modPath, ver string) string {
 	cleanMod := strings.TrimSpace(modPath)
 	cleanVer := strings.TrimSpace(ver)
+	if cleanVer == "" {
+		return "pkg:golang/" + cleanMod
+	}
 	return fmt.Sprintf("pkg:golang/%s@%s", cleanMod, cleanVer)
 }
 
