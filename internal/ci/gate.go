@@ -630,10 +630,7 @@ func evaluateComposeContainerRules(relPath, content string, failOnRoot bool, now
 	for _, e := range entries {
 		svcLine := findLineContaining(lines, e.Name)
 		if e.Privileged {
-			line := findLineContaining(lines, "privileged")
-			if line <= 1 {
-				line = svcLine
-			}
+			line := e.PrivilegedLine
 			out = append(out, newContainerFinding(
 				RuleCIContainerPrivileged,
 				fmt.Sprintf("Privileged container %s · %s", e.Name, filepath.Base(relPath)),
@@ -844,10 +841,10 @@ type k8sContainer struct {
 }
 
 type k8sContainerSecCtx struct {
-	Privileged               *bool  `yaml:"privileged"`
-	RunAsNonRoot             *bool  `yaml:"runAsNonRoot"`
-	RunAsUser                *int64 `yaml:"runAsUser"`
-	AllowPrivilegeEscalation *bool  `yaml:"allowPrivilegeEscalation"`
+	Privileged               collectors.YAMLBool `yaml:"privileged"`
+	RunAsNonRoot             *bool               `yaml:"runAsNonRoot"`
+	RunAsUser                *int64              `yaml:"runAsUser"`
+	AllowPrivilegeEscalation *bool               `yaml:"allowPrivilegeEscalation"`
 	Capabilities             *struct {
 		Add []string `yaml:"add"`
 	} `yaml:"capabilities"`
@@ -956,12 +953,9 @@ func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, n
 			cLine := findLineContaining(lines, cName)
 			sc := ctr.SecurityContext
 
-			isPriv := sc != nil && sc.Privileged != nil && *sc.Privileged
+			isPriv := sc != nil && sc.Privileged.Value
 			if isPriv {
-				pLine := findLineContaining(lines, "privileged")
-				if pLine <= 1 {
-					pLine = cLine
-				}
+				pLine := sc.Privileged.Line
 				out = append(out, newContainerFinding(
 					RuleCIContainerPrivileged,
 					fmt.Sprintf("Privileged K8s container %s · %s", cName, filepath.Base(relPath)),
