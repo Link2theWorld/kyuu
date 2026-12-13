@@ -19,6 +19,9 @@ import (
 // SlackMaxTimestampSkew enforces the 5-minute replay window on X-Slack-Request-Timestamp.
 const SlackMaxTimestampSkew = 5 * time.Minute
 
+// DiscordMaxTimestampSkew enforces the same 5-minute replay window on X-Signature-Timestamp.
+const DiscordMaxTimestampSkew = 5 * time.Minute
+
 // Canonical ChatOps interactive mutation names recorded in security.Ledger.
 const (
 	MutationCreateIssue            = "create_issue"
@@ -92,13 +95,29 @@ func VerifySlackRequest(r *http.Request, rawBody []byte, signingSecret string, n
 }
 
 // VerifyDiscordSignature verifies Discord's Ed25519 request signature (X-Signature-Ed25519 + X-Signature-Timestamp)
-// using Go stdlib crypto/ed25519.
+// using Go stdlib crypto/ed25519, including a 5-minute replay window.
 func VerifyDiscordSignature(publicKeyHex, signatureHex, timestampHeader string, rawBody []byte) error {
+	return VerifyDiscordSignatureAt(publicKeyHex, signatureHex, timestampHeader, rawBody, time.Now().UTC())
+}
+
+// VerifyDiscordSignatureAt verifies Discord's Ed25519 signature and timestamp freshness relative to now.
+func VerifyDiscordSignatureAt(publicKeyHex, signatureHex, timestampHeader string, rawBody []byte, now time.Time) error {
 	pubHex := strings.TrimSpace(publicKeyHex)
 	sigHex := strings.TrimSpace(signatureHex)
 	ts := strings.TrimSpace(timestampHeader)
 	if pubHex == "" || sigHex == "" || ts == "" {
 		return ErrInvalidSignature
+	}
+	tsSec, err := strconv.ParseInt(ts, 10, 64)
+	if err != nil {
+		return ErrInvalidSignature
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	skew := now.UTC().Sub(time.Unix(tsSec, 0).UTC())
+	if skew < -DiscordMaxTimestampSkew || skew > DiscordMaxTimestampSkew {
+		return ErrTimestampExpired
 	}
 	pubBytes, err := hex.DecodeString(pubHex)
 	if err != nil || len(pubBytes) != ed25519.PublicKeySize {

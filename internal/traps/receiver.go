@@ -682,7 +682,7 @@ func (r *Receiver) resolveIssuedTrap(ctx context.Context, tokenID, credSHA strin
 // which value kind a matching credential hash belongs to.
 func (r *Receiver) resolveIssuedTrapKind(ctx context.Context, tokenID, credSHA string) (*core.IssuedTrap, bool, string) {
 	if r.cfg.Store == nil {
-		return nil, true, ""
+		return nil, false, ""
 	}
 	trimmedTok := strings.TrimSpace(tokenID)
 	if trimmedTok != "" {
@@ -711,7 +711,7 @@ func (r *Receiver) resolveIssuedTrapKind(ctx context.Context, tokenID, credSHA s
 			}
 		}
 	}
-	return nil, true, ""
+	return nil, false, ""
 }
 
 func (r *Receiver) finalizeAndRouteEvent(ctx context.Context, matchedTrap *core.IssuedTrap, ev *core.TrapTriggerEvent, now time.Time) {

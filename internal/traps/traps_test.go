@@ -990,6 +990,44 @@ func TestReceiver_WorkerHMAC_FalsePositiveControls_TwoTierRouting_AndReconDigest
 	}
 }
 
+func TestReceiver_IgnoresUnregisteredDirectDecoyCredential(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	rec, err := NewReceiver(ReceiverConfig{Store: st})
+	if err != nil {
+		t.Fatalf("NewReceiver: %v", err)
+	}
+	srv := httptest.NewServer(rec)
+	defer srv.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/vault/secrets", nil)
+	req.Header.Set("Authorization", "Bearer kyuu_decoy_not_issued_by_kyuu")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected unregistered credential to receive inert 404, got %d", resp.StatusCode)
+	}
+	if got := len(rec.ActiveIntrusions()); got != 0 {
+		t.Fatalf("unregistered credential must not synthesize intrusion alerts, got %d", got)
+	}
+	events, err := st.ListTrapEvents(ctx, store.TrapEventFilter{})
+	if err != nil {
+		t.Fatalf("ListTrapEvents: %v", err)
+	}
+	if len(events) != 0 {
+		t.Fatalf("unregistered credential must not be stored as a trap event, got %d", len(events))
+	}
+}
+
 func TestReceiver_ThinkstDNSAndCloudTrailWebhooks_InactiveTrap_AndPathValidation(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(":memory:")
