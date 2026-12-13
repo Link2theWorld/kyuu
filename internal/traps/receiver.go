@@ -439,12 +439,14 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 				http.Error(w, http.StatusText(status), status)
 				return
 			}
-			// Prefer a KYUU token embedded in the adapter payload: CloudTrail destinations can be
-			// shared across canaries. Fall back to the provisioned endpoint's path token when the
-			// payload carries only Thinkst's distinct external canary ID or no usable token.
-			if pathTok := extractTokenFromPath(req.URL.Path); pathTok != "" &&
-				extractEmbeddedTokenID(ev.TokenID) == "" {
-				ev.TokenID = pathTok
+			// Prefer a payload token only when it names a trap KYUU actually issued: CloudTrail
+			// destinations can be shared across canaries. Otherwise fall back to the provisioned
+			// endpoint's path token, since Thinkst may report a distinct external canary ID or an
+			// unregistered stale token embedded in operator-managed memo text.
+			if pathTok := extractTokenFromPath(req.URL.Path); pathTok != "" {
+				if payloadTrap, _ := r.resolveIssuedTrap(req.Context(), ev.TokenID, ""); payloadTrap == nil {
+					ev.TokenID = pathTok
+				}
 			}
 			matchedTrap, active := r.resolveIssuedTrap(req.Context(), ev.TokenID, "")
 			if !active {
