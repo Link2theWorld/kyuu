@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1005,16 +1006,44 @@ func TestReceiver_IgnoresUnregisteredDirectDecoyCredential(t *testing.T) {
 	srv := httptest.NewServer(rec)
 	defer srv.Close()
 
-	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/vault/secrets", nil)
-	req.Header.Set("Authorization", "Bearer kyuu_decoy_not_issued_by_kyuu")
-	resp, err := srv.Client().Do(req)
+	bundle, err := PlanBundle(ctx, PlanOptions{
+		Store: st,
+		Specs: []core.TrapSpec{{
+			PluginID:    PluginIDFakeEnv,
+			Host:        "host-01",
+			Location:    "/home/deploy_old/.env.prod.bak",
+			CallbackURL: srv.URL,
+		}},
+	})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("PlanBundle: %v", err)
 	}
-	resp.Body.Close()
+	var issuedFakeKey string
+	for _, line := range strings.Split(bundle.Files[0].Content, "\n") {
+		if strings.HasPrefix(line, "INTERNAL_VAULT_API_KEY=") {
+			issuedFakeKey = strings.TrimPrefix(line, "INTERNAL_VAULT_API_KEY=")
+			break
+		}
+	}
+	if issuedFakeKey == "" {
+		t.Fatal("failed to extract INTERNAL_VAULT_API_KEY from fake_env file")
+	}
 
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("expected unregistered credential to receive inert 404, got %d", resp.StatusCode)
+	doCredRequest := func(cred string) (int, string, string) {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/vault/secrets", nil)
+		req.Header.Set("Authorization", "Bearer "+cred)
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp.StatusCode, resp.Header.Get("Content-Type"), string(body)
+	}
+
+	unknownStatus, unknownType, unknownBody := doCredRequest("kyuu_decoy_not_issued_by_kyuu")
+	if unknownStatus != http.StatusUnauthorized {
+		t.Fatalf("expected unregistered internal-looking credential to receive the same inert 401, got %d", unknownStatus)
 	}
 	if got := len(rec.ActiveIntrusions()); got != 0 {
 		t.Fatalf("unregistered credential must not synthesize intrusion alerts, got %d", got)
@@ -1025,6 +1054,15 @@ func TestReceiver_IgnoresUnregisteredDirectDecoyCredential(t *testing.T) {
 	}
 	if len(events) != 0 {
 		t.Fatalf("unregistered credential must not be stored as a trap event, got %d", len(events))
+	}
+
+	validStatus, validType, validBody := doCredRequest(issuedFakeKey)
+	if validStatus != unknownStatus || validType != unknownType || validBody != unknownBody {
+		t.Fatalf("registered and unregistered internal decoy responses differ: registered=(%d,%q,%q) unregistered=(%d,%q,%q)",
+			validStatus, validType, validBody, unknownStatus, unknownType, unknownBody)
+	}
+	if got := len(rec.ActiveIntrusions()); got != 1 {
+		t.Fatalf("registered credential must still alert, got %d", got)
 	}
 }
 
