@@ -132,8 +132,20 @@ func TestWriteAuditHTMLDeterministicAndEmptyReport(t *testing.T) {
 
 func TestValidateAuditHTMLPath(t *testing.T) {
 	dir := t.TempDir()
-	if err := ValidateAuditHTMLPath(dir); err == nil {
-		t.Fatal("ValidateAuditHTMLPath accepted a directory target")
+	missing := filepath.Join(dir, "missing")
+	sep := string(os.PathSeparator)
+	for name, target := range map[string]string{
+		"existing directory":          dir,
+		"missing trailing-slash path": missing + sep,
+		"dot path":                    missing + sep + ".",
+		"parent path":                 missing + sep + "..",
+	} {
+		if err := ValidateAuditHTMLPath(target); err == nil {
+			t.Errorf("ValidateAuditHTMLPath accepted %s target %q", name, target)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "missing")); !os.IsNotExist(err) {
+		t.Fatalf("ValidateAuditHTMLPath created a directory-valued target, stat err=%v", err)
 	}
 
 	nested := filepath.Join(dir, "nested", "audit.html")

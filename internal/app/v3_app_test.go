@@ -373,6 +373,23 @@ func TestV3_Audit_AllNotifiers_LinearAutoClose_GitLab_Jira_AndMitigationDraft(t 
 		t.Fatalf("HTML export preflight failure happened after ticket creation: gitlab=%d jira=%d", gitlabHits.Load(), jiraHits.Load())
 	}
 
+	missingDirectoryTarget := filepath.Join(tmpDir, "html-export-new-directory") + string(os.PathSeparator)
+	out.Reset()
+	_, err = RunAudit(context.Background(), g, AuditOptions{
+		NoNotify:            true,
+		CreateGitLabIssueID: targetShortID,
+		GitLabProject:       "acme/sec",
+		CreateJiraIssueID:   targetShortID,
+		JiraProject:         "SEC",
+		ExportHTMLPath:      missingDirectoryTarget,
+	})
+	if err == nil {
+		t.Fatal("RunAudit with a missing trailing-slash --export-html target unexpectedly succeeded")
+	}
+	if gitlabHits.Load() != 0 || jiraHits.Load() != 0 {
+		t.Fatalf("trailing-slash HTML preflight failure happened after ticket creation: gitlab=%d jira=%d", gitlabHits.Load(), jiraHits.Load())
+	}
+
 	htmlPath := filepath.Join(tmpDir, "audit-ticketed.html")
 	out.Reset()
 	_, err = RunAudit(context.Background(), g, AuditOptions{

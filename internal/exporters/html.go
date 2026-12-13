@@ -139,6 +139,9 @@ func ValidateAuditHTMLPath(path string) error {
 	if clean == "" {
 		return errors.New("exporters(html): output path cannot be empty")
 	}
+	if htmlPathImpliesDirectory(clean) {
+		return fmt.Errorf("exporters(html): output path %q denotes a directory", clean)
+	}
 	if info, err := os.Stat(clean); err == nil {
 		if info.IsDir() {
 			return fmt.Errorf("exporters(html): output path %q is a directory", clean)
@@ -287,6 +290,21 @@ func buildHTMLReportView(report *core.AuditReport, cfg htmlConfig) (htmlReportVi
 		}
 	}
 	return view, nil
+}
+
+func htmlPathImpliesDirectory(path string) bool {
+	end := len(path)
+	for end > 0 && os.IsPathSeparator(path[end-1]) {
+		end--
+	}
+	if end != len(path) {
+		return true
+	}
+	if end == 0 {
+		return false
+	}
+	base := filepath.Base(path[:end])
+	return base == "." || base == ".."
 }
 
 func cleanHTMLText(s string) string {
