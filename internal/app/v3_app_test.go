@@ -353,6 +353,26 @@ func TestV3_Audit_AllNotifiers_LinearAutoClose_GitLab_Jira_AndMitigationDraft(t 
 	}
 
 	targetShortID := rep.Findings[0].ShortID()
+	badHTMLDir := filepath.Join(tmpDir, "html-export-target-is-directory")
+	if err := os.Mkdir(badHTMLDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	_, err = RunAudit(context.Background(), g, AuditOptions{
+		NoNotify:            true,
+		CreateGitLabIssueID: targetShortID,
+		GitLabProject:       "acme/sec",
+		CreateJiraIssueID:   targetShortID,
+		JiraProject:         "SEC",
+		ExportHTMLPath:      badHTMLDir,
+	})
+	if err == nil {
+		t.Fatal("RunAudit with a directory as --export-html target unexpectedly succeeded")
+	}
+	if gitlabHits.Load() != 0 || jiraHits.Load() != 0 {
+		t.Fatalf("HTML export preflight failure happened after ticket creation: gitlab=%d jira=%d", gitlabHits.Load(), jiraHits.Load())
+	}
+
 	htmlPath := filepath.Join(tmpDir, "audit-ticketed.html")
 	out.Reset()
 	_, err = RunAudit(context.Background(), g, AuditOptions{

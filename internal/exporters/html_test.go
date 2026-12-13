@@ -129,6 +129,24 @@ func TestWriteAuditHTMLDeterministicAndEmptyReport(t *testing.T) {
 	}
 }
 
+func TestValidateAuditHTMLPath(t *testing.T) {
+	dir := t.TempDir()
+	if err := ValidateAuditHTMLPath(dir); err == nil {
+		t.Fatal("ValidateAuditHTMLPath accepted a directory target")
+	}
+
+	nested := filepath.Join(dir, "nested", "audit.html")
+	if err := ValidateAuditHTMLPath(nested); err != nil {
+		t.Fatalf("ValidateAuditHTMLPath: %v", err)
+	}
+	if _, err := os.Stat(nested); !os.IsNotExist(err) {
+		t.Fatalf("ValidateAuditHTMLPath should not create the target file, stat err=%v", err)
+	}
+	if entries, err := os.ReadDir(filepath.Dir(nested)); err != nil || len(entries) != 0 {
+		t.Fatalf("ValidateAuditHTMLPath left probe artifacts: entries=%v err=%v", entries, err)
+	}
+}
+
 func TestExportAuditHTMLFileAtomicPermissions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "reports", "audit.html")
 	if err := ExportAuditHTMLFile(path, testHTMLReport(), WithHTMLToolVersion("0.5.2-test")); err != nil {

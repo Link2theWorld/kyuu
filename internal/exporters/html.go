@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -126,6 +128,43 @@ func WriteAuditHTML(w io.Writer, report *core.AuditReport, opts ...HTMLOption) e
 		return err
 	}
 	return htmlReportTemplate.Execute(w, view)
+}
+
+// ValidateAuditHTMLPath checks that path can be replaced by an atomic HTML export without writing the report.
+// It creates missing parent directories and a temporary probe beside the target, then removes that probe.
+func ValidateAuditHTMLPath(path string) error {
+	clean := strings.TrimSpace(path)
+	if clean == "" {
+		return errors.New("exporters(html): output path cannot be empty")
+	}
+	if info, err := os.Stat(clean); err == nil {
+		if info.IsDir() {
+			return fmt.Errorf("exporters(html): output path %q is a directory", clean)
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("exporters(html): inspect output path: %w", err)
+	}
+	dir := filepath.Dir(clean)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("exporters(html): create output directory: %w", err)
+	}
+	probe, err := os.CreateTemp(dir, ".kyuu-html-preflight-*")
+	if err != nil {
+		return fmt.Errorf("exporters(html): probe output directory: %w", err)
+	}
+	probePath := probe.Name()
+	closeErr := probe.Close()
+	removeErr := os.Remove(probePath)
+	if closeErr != nil {
+		if removeErr != nil {
+			_ = os.Remove(probePath)
+		}
+		return fmt.Errorf("exporters(html): close output probe: %w", closeErr)
+	}
+	if removeErr != nil {
+		return fmt.Errorf("exporters(html): remove output probe: %w", removeErr)
+	}
+	return nil
 }
 
 // ExportAuditHTMLFile atomically writes a self-contained HTML audit report to path with 0600 permissions.
