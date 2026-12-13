@@ -347,6 +347,7 @@ func runAuditCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 	fs.BoolVar(&opts.NoNotify, "no-notify", false, "Suppress outbound notifications during this audit")
 	fs.StringVar(&opts.ExportJSONLPath, "export-jsonl", "", "Export all sanitized findings to JSONL path")
 	fs.StringVar(&opts.ExportSARIFPath, "export-sarif", "", "Export repository-scoped findings to SARIF v2.1.0 path")
+	fs.StringVar(&opts.ExportHTMLPath, "export-html", "", "Export sanitized audit report to self-contained HTML path")
 	fs.StringVar(&opts.CreateGitHubIssueID, "create-github-issue", "", "Create a GitHub Issue for finding short ID or fingerprint")
 	fs.StringVar(&opts.GitHubRepo, "github-repo", "", "Target GitHub repository slug (owner/repo) for --create-github-issue")
 	fs.StringVar(&g.GitHubAPIBaseURL, "github-api-url", "", "Optional GitHub REST API base URL override")
@@ -906,7 +907,7 @@ Flags:
 	case "audit":
 		_, _ = fmt.Fprint(w, `Usage:
   kyuu audit [--only-new] [--notify] [--no-notify]
-             [--export-jsonl <path>] [--export-sarif <path>]
+             [--export-jsonl <path>] [--export-sarif <path>] [--export-html <path>]
              [--create-github-issue <id> --github-repo <owner/repo>]
              [--sync-linear]
              [--create-gitlab-issue <id> --gitlab-project <id>]
@@ -919,6 +920,7 @@ Flags:
   --no-notify                    Suppress outbound notifications during this audit
   --export-jsonl <path>          Export all sanitized findings as JSONL
   --export-sarif <path>          Export repository-scoped findings as SARIF v2.1.0
+  --export-html <path>           Export a self-contained, sanitized HTML audit report
   --create-github-issue <id>     Create a GitHub Issue for finding short ID or fingerprint
   --github-repo <owner/repo>     Target GitHub repository slug for --create-github-issue
   --sync-linear                  Create Urgent or High Linear issues for push findings and close fixed issues

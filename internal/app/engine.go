@@ -33,6 +33,7 @@ type AuditOptions struct {
 	NoNotify            bool
 	ExportJSONLPath     string
 	ExportSARIFPath     string
+	ExportHTMLPath      string
 	CreateGitHubIssueID string
 	GitHubRepo          string
 	Quiet               bool
@@ -433,7 +434,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		}
 	}
 
-	// 10. Optional JSONL and repo-only SARIF exports.
+	// 10. Optional JSONL, repo-only SARIF, and self-contained HTML exports.
 	if jsonlPath := strings.TrimSpace(opts.ExportJSONLPath); jsonlPath != "" {
 		if err := exporters.ExportFindingsJSONLFile(jsonlPath, report.Findings); err != nil {
 			return nil, err
@@ -441,6 +442,11 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	}
 	if sarifPath := strings.TrimSpace(opts.ExportSARIFPath); sarifPath != "" {
 		if err := exporters.ExportSARIFFile(sarifPath, report.Findings, exporters.WithSARIFToolVersion(g.versionString())); err != nil {
+			return nil, err
+		}
+	}
+	if htmlPath := strings.TrimSpace(opts.ExportHTMLPath); htmlPath != "" {
+		if err := exporters.ExportAuditHTMLFile(htmlPath, report, exporters.WithHTMLToolVersion(g.versionString())); err != nil {
 			return nil, err
 		}
 	}
@@ -463,6 +469,9 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		}
 		if strings.TrimSpace(opts.ExportSARIFPath) != "" {
 			_, _ = fmt.Fprintf(g.stdout(), "\n SARIF exported · %s\n", strings.TrimSpace(opts.ExportSARIFPath))
+		}
+		if strings.TrimSpace(opts.ExportHTMLPath) != "" {
+			_, _ = fmt.Fprintf(g.stdout(), "\n HTML report exported · %s\n", strings.TrimSpace(opts.ExportHTMLPath))
 		}
 		if createdIssue != nil {
 			_, _ = fmt.Fprintf(g.stdout(), "\n GitHub issue · %s\n", createdIssue.HTMLURL)

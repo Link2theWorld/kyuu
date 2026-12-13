@@ -99,7 +99,7 @@ export KYUU_PASSPHRASE="replace-with-strong-passphrase"
 ./kyuu defend ./demo/fixtures/host-01 --no-llm --trace
 ```
 
-所有告警与工单可直接推送至你日常使用的工具：**Telegram、ntfy、Email、Discord、Slack、Microsoft Teams、PagerDuty、Linear、GitHub Issues、GitLab Issues、Jira Cloud、SARIF v2.1.0 与 JSONL**。
+所有告警与工单可直接推送至你日常使用的工具：**Telegram、ntfy、Email、Discord、Slack、Microsoft Teams、PagerDuty、Linear、GitHub Issues、GitLab Issues、Jira Cloud、SARIF v2.1.0、JSONL 与自包含 HTML 审计报告**。
 
 ---
 
