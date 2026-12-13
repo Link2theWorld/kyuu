@@ -439,7 +439,9 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 				http.Error(w, http.StatusText(status), status)
 				return
 			}
-			if pathTok := extractTokenFromPath(req.URL.Path); pathTok != "" && (ev.TokenID == "" || strings.HasPrefix(ev.TokenID, "thinkst_") || ev.TokenID == "aws_cloudtrail") {
+			// The adapter webhook endpoint is provisioned per KYUU trap, so its path token is the
+			// correlation key even when Thinkst reports its own distinct canary ID in the payload.
+			if pathTok := extractTokenFromPath(req.URL.Path); pathTok != "" {
 				ev.TokenID = pathTok
 			}
 			matchedTrap, active := r.resolveIssuedTrap(req.Context(), ev.TokenID, "")

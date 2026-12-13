@@ -1028,6 +1028,59 @@ func TestReceiver_IgnoresUnregisteredDirectDecoyCredential(t *testing.T) {
 	}
 }
 
+func TestReceiver_ThinkstAWSKeyWebhookUsesKYUUPathToken(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	rec, err := NewReceiver(ReceiverConfig{Store: st, WebhookAuthToken: "thinkst-shared-token-123"})
+	if err != nil {
+		t.Fatalf("NewReceiver: %v", err)
+	}
+	srv := httptest.NewServer(rec)
+	defer srv.Close()
+
+	const tokenID = "aws_aaaabbbbccccddddeeeeffff"
+	if _, err := PlanBundle(ctx, PlanOptions{
+		Store: st,
+		Specs: []core.TrapSpec{{
+			PluginID:    PluginIDAWSCanary,
+			Host:        "host-03",
+			Location:    "/opt/app/.aws/credentials.bak",
+			CallbackURL: srv.URL,
+			Params: map[string]string{
+				"mode":     "thinkst",
+				"token_id": tokenID,
+			},
+		}},
+	}); err != nil {
+		t.Fatalf("PlanBundle: %v", err)
+	}
+
+	body := []byte(`{
+		"token_type":"aws_keys",
+		"token":"thinkst-generated-canary-id",
+		"memo":"operator-managed canary",
+		"src_ip":"198.51.100.88",
+		"useragent":"aws-cli/2.15.0",
+		"additional_data":{"aws_key_log_data":{"eventName":"GetCallerIdentity"}}
+	}`)
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/canary/thinkst/"+tokenID, bytes.NewReader(body))
+	req.Header.Set("X-Kyuu-Webhook-Token", "thinkst-shared-token-123")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted || len(rec.ActiveIntrusions()) != 1 {
+		t.Fatalf("Thinkst AWS key webhook with distinct payload canary ID must alert through KYUU path token, got status=%d alerts=%d",
+			resp.StatusCode, len(rec.ActiveIntrusions()))
+	}
+}
+
 func TestReceiver_ThinkstDNSAndCloudTrailWebhooks_InactiveTrap_AndPathValidation(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(":memory:")
