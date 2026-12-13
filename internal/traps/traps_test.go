@@ -1119,6 +1119,67 @@ func TestReceiver_ThinkstAWSKeyWebhookUsesKYUUPathToken(t *testing.T) {
 	}
 }
 
+func TestReceiver_CloudTrailSharedDestinationUsesEmbeddedTrapToken(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	rec, err := NewReceiver(ReceiverConfig{Store: st, WebhookAuthToken: "thinkst-shared-token-123"})
+	if err != nil {
+		t.Fatalf("NewReceiver: %v", err)
+	}
+	srv := httptest.NewServer(rec)
+	defer srv.Close()
+
+	const tokenA = "aws_111122223333444455556666"
+	const tokenB = "aws_aaaabbbbccccddddeeeeffff"
+	specs := make([]core.TrapSpec, 0, 2)
+	for _, tc := range []struct{ token, host string }{{tokenA, "host-a"}, {tokenB, "host-b"}} {
+		specs = append(specs, core.TrapSpec{
+			PluginID:    PluginIDAWSCanary,
+			Host:        tc.host,
+			Location:    "/opt/app/.aws/credentials.bak",
+			CallbackURL: srv.URL,
+			Params: map[string]string{
+				"mode":     "cloudtrail",
+				"token_id": tc.token,
+			},
+		})
+	}
+	if _, err := PlanBundle(ctx, PlanOptions{Store: st, Specs: specs}); err != nil {
+		t.Fatalf("PlanBundle: %v", err)
+	}
+
+	body := []byte(`{
+		"id":"ct-ev-shared",
+		"detail-type":"AWS API Call via CloudTrail",
+		"region":"us-east-1",
+		"detail":{
+			"eventTime":"2026-12-08T17:12:00Z",
+			"eventSource":"sts.amazonaws.com",
+			"eventName":"GetCallerIdentity",
+			"sourceIPAddress":"198.51.100.200",
+			"userAgent":"aws-cli/2.15.0",
+			"userIdentity":{"userName":"backup-sync-` + tokenB + `"}
+		}
+	}`)
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/canary/aws/"+tokenA+"?webhook_token=thinkst-shared-token-123", bytes.NewReader(body))
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted || len(rec.ActiveIntrusions()) != 1 {
+		t.Fatalf("expected shared-destination CloudTrail webhook to alert once, got status=%d alerts=%d", resp.StatusCode, len(rec.ActiveIntrusions()))
+	}
+	if got := rec.ActiveIntrusions()[0].Event.TokenID; got != tokenB {
+		t.Fatalf("shared CloudTrail destination misrouted event token: got %q, want payload token %q", got, tokenB)
+	}
+}
+
 func TestReceiver_ThinkstDNSAndCloudTrailWebhooks_InactiveTrap_AndPathValidation(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(":memory:")

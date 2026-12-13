@@ -439,9 +439,11 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 				http.Error(w, http.StatusText(status), status)
 				return
 			}
-			// The adapter webhook endpoint is provisioned per KYUU trap, so its path token is the
-			// correlation key even when Thinkst reports its own distinct canary ID in the payload.
-			if pathTok := extractTokenFromPath(req.URL.Path); pathTok != "" {
+			// Prefer a KYUU token embedded in the adapter payload: CloudTrail destinations can be
+			// shared across canaries. Fall back to the provisioned endpoint's path token when the
+			// payload carries only Thinkst's distinct external canary ID or no usable token.
+			if pathTok := extractTokenFromPath(req.URL.Path); pathTok != "" &&
+				extractEmbeddedTokenID(ev.TokenID) == "" {
 				ev.TokenID = pathTok
 			}
 			matchedTrap, active := r.resolveIssuedTrap(req.Context(), ev.TokenID, "")
