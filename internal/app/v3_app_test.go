@@ -353,6 +353,7 @@ func TestV3_Audit_AllNotifiers_LinearAutoClose_GitLab_Jira_AndMitigationDraft(t 
 	}
 
 	targetShortID := rep.Findings[0].ShortID()
+	htmlPath := filepath.Join(tmpDir, "audit-ticketed.html")
 	out.Reset()
 	_, err = RunAudit(context.Background(), g, AuditOptions{
 		NoNotify:            true,
@@ -361,6 +362,7 @@ func TestV3_Audit_AllNotifiers_LinearAutoClose_GitLab_Jira_AndMitigationDraft(t 
 		CreateJiraIssueID:   targetShortID,
 		JiraProject:         "SEC",
 		MitigationDraftID:   targetShortID,
+		ExportHTMLPath:      htmlPath,
 	})
 	if err != nil {
 		t.Fatalf("RunAudit(gitlab+jira+mitigation-draft): %v", err)
@@ -373,6 +375,14 @@ func TestV3_Audit_AllNotifiers_LinearAutoClose_GitLab_Jira_AndMitigationDraft(t 
 	}
 	if err := ui.ValidateCopy(out.String()); err != nil {
 		t.Fatalf("copy violation: %v\n%s", err, out.String())
+	}
+	rawHTML, err := os.ReadFile(htmlPath)
+	if err != nil {
+		t.Fatalf("read ticketed HTML report: %v", err)
+	}
+	htmlText := string(rawHTML)
+	if !strings.Contains(htmlText, "ticketed") || !strings.Contains(htmlText, mockSrv.URL+"/browse/SEC-42") {
+		t.Fatalf("HTML report does not reflect ticketed status and Jira URL after ticketing actions")
 	}
 
 	// Second audit with offline snapshots cleared -> previously active cloud findings transition to fixed -> SyncFixedToDone closes Linear ticket!

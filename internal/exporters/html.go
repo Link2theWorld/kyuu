@@ -90,6 +90,7 @@ type htmlFindingView struct {
 	Severity            string
 	SeverityClass       string
 	Status              string
+	TicketURL           string
 	Asset               string
 	Reachability        string
 	Vuln                string
@@ -201,6 +202,7 @@ func buildHTMLReportView(report *core.AuditReport, cfg htmlConfig) (htmlReportVi
 			Severity:            string(clean.Severity),
 			SeverityClass:       htmlSeverityClass(clean.Severity),
 			Status:              string(clean.Status),
+			TicketURL:           redactSecretText(strings.TrimSpace(clean.TicketURL)),
 			Asset:               htmlAssetLabel(clean.Asset),
 			Reachability:        htmlReachabilityLabel(clean.Reachability),
 			Vuln:                htmlVulnLabel(clean),
@@ -501,6 +503,7 @@ footer { color: var(--muted); font-size: 0.82rem; margin: 26px 4px 0; }
         <span>{{ .Asset }}</span>
         <span>{{ .Reachability }}</span>
         {{ if .RuleID }}<span>{{ .RuleID }}</span>{{ end }}
+        {{ if .TicketURL }}<span>ticket {{ .TicketURL }}</span>{{ end }}
         {{ if .Vuln }}<span>{{ .Vuln }}</span>{{ end }}
       </div>
       {{ if .Explanation }}<div class="finding-section"><strong>Why it matters</strong><p>{{ .Explanation }}</p></div>{{ end }}

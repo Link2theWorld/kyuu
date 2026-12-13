@@ -434,7 +434,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		}
 	}
 
-	// 10. Optional JSONL, repo-only SARIF, and self-contained HTML exports.
+	// 10. Optional JSONL and repo-only SARIF exports.
 	if jsonlPath := strings.TrimSpace(opts.ExportJSONLPath); jsonlPath != "" {
 		if err := exporters.ExportFindingsJSONLFile(jsonlPath, report.Findings); err != nil {
 			return nil, err
@@ -445,17 +445,19 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 			return nil, err
 		}
 	}
-	if htmlPath := strings.TrimSpace(opts.ExportHTMLPath); htmlPath != "" {
-		if err := exporters.ExportAuditHTMLFile(htmlPath, report, exporters.WithHTMLToolVersion(g.versionString())); err != nil {
-			return nil, err
-		}
-	}
 
 	// 10b. Optional v0.2 / v0.3 actions: Linear sync, GitLab / Jira issues, temporary mitigation drafts.
 	var v3Res *auditV3Result
 	if opts.hasAuditV3Actions() {
 		v3Res, err = runAuditV3Actions(ctx, g, &effCfg, opts, st, ledger, vault, report)
 		if err != nil {
+			return nil, err
+		}
+	}
+
+	// 10c. Export the self-contained HTML report after ticket actions so status and ticket URLs are current.
+	if htmlPath := strings.TrimSpace(opts.ExportHTMLPath); htmlPath != "" {
+		if err := exporters.ExportAuditHTMLFile(htmlPath, report, exporters.WithHTMLToolVersion(g.versionString())); err != nil {
 			return nil, err
 		}
 	}
