@@ -81,6 +81,7 @@ func TestWriteAuditHTMLSanitizesEscapesAndSummarizes(t *testing.T) {
 		"0.5.2-test",
 		"Redis 6379 open to the internet",
 		"25/100 · 2/6",
+		"2/6 assessed",
 		"Decoy credential used",
 		"Incomplete collection",
 		"sudo ufw deny 6379/tcp",

@@ -45,22 +45,24 @@ type htmlSeverityCounts struct {
 }
 
 type htmlReportView struct {
-	GeneratedAt       string
-	ToolVersion       string
-	TargetsScanned    int
-	TotalFindings     int
-	ActiveFindings    int
-	RemainingCount    int
-	LLMUsed           bool
-	IntelUpdatedAt    string
-	ZeroTrustSummary  string
-	ZeroTrustAssessed bool
-	Laws              []htmlLawView
-	Intrusions        []htmlIntrusionView
-	FailedSources     []htmlSourceFailureView
-	Findings          []htmlFindingView
-	Counts            htmlSeverityCounts
-	IntrusionCount    int
+	GeneratedAt            string
+	ToolVersion            string
+	TargetsScanned         int
+	TotalFindings          int
+	ActiveFindings         int
+	RemainingCount         int
+	LLMUsed                bool
+	IntelUpdatedAt         string
+	ZeroTrustSummary       string
+	ZeroTrustScoreValue    string
+	ZeroTrustCoverageValue string
+	ZeroTrustAssessed      bool
+	Laws                   []htmlLawView
+	Intrusions             []htmlIntrusionView
+	FailedSources          []htmlSourceFailureView
+	Findings               []htmlFindingView
+	Counts                 htmlSeverityCounts
+	IntrusionCount         int
 }
 
 type htmlLawView struct {
@@ -180,16 +182,19 @@ func ExportAuditHTMLFile(path string, report *core.AuditReport, opts ...HTMLOpti
 }
 
 func buildHTMLReportView(report *core.AuditReport, cfg htmlConfig) (htmlReportView, error) {
+	scoreValue, coverageValue := htmlZeroTrustSummaryParts(report.ZeroTrust)
 	view := htmlReportView{
-		GeneratedAt:       formatHTMLTime(report.GeneratedAt),
-		ToolVersion:       cfg.toolVersion,
-		TargetsScanned:    report.TargetsScanned,
-		TotalFindings:     len(report.Findings),
-		RemainingCount:    report.RemainingCount,
-		LLMUsed:           report.LLMUsed,
-		IntelUpdatedAt:    formatHTMLTime(report.IntelUpdatedAt),
-		ZeroTrustSummary:  report.ZeroTrust.Summary(),
-		ZeroTrustAssessed: report.ZeroTrust.HasScore,
+		GeneratedAt:            formatHTMLTime(report.GeneratedAt),
+		ToolVersion:            cfg.toolVersion,
+		TargetsScanned:         report.TargetsScanned,
+		TotalFindings:          len(report.Findings),
+		RemainingCount:         report.RemainingCount,
+		LLMUsed:                report.LLMUsed,
+		IntelUpdatedAt:         formatHTMLTime(report.IntelUpdatedAt),
+		ZeroTrustSummary:       report.ZeroTrust.Summary(),
+		ZeroTrustScoreValue:    scoreValue,
+		ZeroTrustCoverageValue: coverageValue,
+		ZeroTrustAssessed:      report.ZeroTrust.HasScore,
 	}
 
 	for _, law := range report.ZeroTrust.Laws {
@@ -293,6 +298,17 @@ func formatHTMLTime(t time.Time) string {
 		return "not recorded"
 	}
 	return t.UTC().Format(time.RFC3339)
+}
+
+func htmlZeroTrustSummaryParts(score core.ZeroTrustScore) (string, string) {
+	total := score.TotalLaws
+	if total <= 0 {
+		total = core.TotalZeroTrustLaws
+	}
+	if !score.HasScore || score.AssessedCount == 0 {
+		return "N/A", fmt.Sprintf("0/%d assessed", total)
+	}
+	return fmt.Sprintf("%d/100", score.Score), fmt.Sprintf("%d/%d assessed", score.AssessedCount, total)
 }
 
 func htmlSeverityClass(severity core.RiskLevel) string {
@@ -408,6 +424,8 @@ p { margin: 0; }
 .card, .panel, .finding { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 10px 24px rgba(37, 29, 42, 0.05); }
 .card { padding: 18px; }
 .card .value { font-size: 2rem; font-weight: 750; letter-spacing: -0.03em; }
+.card .zt-card-value { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.card .zt-coverage { color: var(--muted); font-size: 1rem; font-weight: 650; letter-spacing: 0; white-space: nowrap; }
 .card .label { color: var(--muted); font-size: 0.86rem; margin-top: 4px; }
 .panel { padding: 22px; margin-top: 18px; }
 .meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; color: var(--muted); }
@@ -464,7 +482,7 @@ footer { color: var(--muted); font-size: 0.82rem; margin: 26px 4px 0; }
     <div class="card"><div class="value">{{ .IntrusionCount }}</div><div class="label">intrusion signals</div></div>
     <div class="card"><div class="value">{{ .Counts.Critical }}</div><div class="label">critical findings</div></div>
     <div class="card"><div class="value">{{ .Counts.High }}</div><div class="label">high findings</div></div>
-    <div class="card"><div class="value">{{ .ZeroTrustSummary }}</div><div class="label">Zero Trust score · assessed laws</div></div>
+    <div class="card"><div class="value zt-card-value"><span>{{ .ZeroTrustScoreValue }}</span><span class="zt-coverage">{{ .ZeroTrustCoverageValue }}</span></div><div class="label">Zero Trust score</div></div>
   </section>
 
   <section class="panel">
