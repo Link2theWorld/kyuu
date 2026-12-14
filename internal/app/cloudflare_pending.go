@@ -44,14 +44,29 @@ func writePendingWAFRule(cfg *core.Config, rule cloudflare.WAFAppliedRule, creat
 	}
 	path := pendingWAFPath(cfg, rule)
 	if !create {
-		return os.Rename(f.Name(), path)
-	}
-	if err := os.Link(f.Name(), path); errors.Is(err, os.ErrExist) {
+		if err := os.Rename(f.Name(), path); err != nil {
+			return err
+		}
+	} else if err := os.Link(f.Name(), path); errors.Is(err, os.ErrExist) {
 		return errors.New("app: Cloudflare mitigation already tracked; revoke it before applying another")
 	} else if err != nil {
 		return err
 	}
+	if err := syncPendingWAFDirectory(dir); err != nil {
+		return err
+	}
+	if create {
+		return syncPendingWAFDirectory(filepath.Dir(dir))
+	}
 	return nil
+}
+
+func syncPendingWAFDirectory(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
 }
 
 func readPendingWAFRule(path string) (cloudflare.WAFAppliedRule, error) {
