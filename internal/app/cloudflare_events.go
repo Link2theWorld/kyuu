@@ -16,25 +16,58 @@ import (
 const (
 	cloudflareCorrelationWindow = 5 * time.Minute
 	cloudflareCorrelationKind   = "cloudflare.security_event_correlation"
-	cloudflareObservationLimit  = 10000
+	cloudflareCorrelationBudget = 10000
 	cloudflareMatchesPerSource  = 8
 )
 
-type edgeObservation struct {
-	id, kind string
-	at       time.Time
+type timedEdgeFact struct {
+	fact core.Fact
+	at   time.Time
+}
+
+type edgeMatches struct {
+	events []timedEdgeFact
+	counts []int
+	next   []int
+}
+
+// available skips events that have already received their quota.
+func (m *edgeMatches) available(i int) int {
+	for m.next[i] != i {
+		m.next[i] = m.next[m.next[i]]
+		i = m.next[i]
+	}
+	return i
+}
+
+func (m *edgeMatches) reset() {
+	clear(m.counts)
+	for i := range m.next {
+		m.next[i] = i
+	}
 }
 
 func correlateCloudflareEvents(ctx context.Context, st *store.Store, cfg core.CloudflareSecurityEvents, round *auditRound, facts []core.Fact) ([]core.Fact, error) {
+	byIP := make(map[netip.Addr]*edgeMatches)
 	var earliest, latest time.Time
+	numEvents := 0
 	for _, f := range facts {
 		if f.Kind != cloudflare.FactSecurityEvent || f.Collector != cloudflare.SecurityEventsCollectorID {
 			continue
 		}
 		at := edgeFactTime(f)
-		if at.IsZero() {
+		ip, err := netip.ParseAddr(edgeFactString(f, "source_ip"))
+		if at.IsZero() || err != nil || ip.Zone() != "" {
 			continue
 		}
+		ip = ip.Unmap()
+		m := byIP[ip]
+		if m == nil {
+			m = &edgeMatches{}
+			byIP[ip] = m
+		}
+		m.events = append(m.events, timedEdgeFact{f, at})
+		numEvents++
 		if earliest.IsZero() || at.Before(earliest) {
 			earliest = at
 		}
@@ -42,81 +75,65 @@ func correlateCloudflareEvents(ctx context.Context, st *store.Store, cfg core.Cl
 			latest = at
 		}
 	}
-	if earliest.IsZero() {
+	if numEvents == 0 {
 		return nil, nil
 	}
-	since, until := earliest.Add(-cloudflareCorrelationWindow), latest.Add(cloudflareCorrelationWindow)
-	canaries, err := st.ListTrapEvents(ctx, store.TrapEventFilter{
-		Since: since, Until: until, ExcludeSelfTest: true, Limit: cloudflareObservationLimit,
-	})
-	if err != nil {
-		return nil, err
+	for _, m := range byIP {
+		sort.SliceStable(m.events, func(i, j int) bool {
+			return m.events[i].at.Before(m.events[j].at)
+		})
+		m.counts = make([]int, len(m.events))
+		m.next = make([]int, len(m.events)+1)
+		m.reset()
 	}
-	observations := make(map[netip.Addr][]edgeObservation)
-	add := func(source string, observation edgeObservation) {
-		if ip, err := netip.ParseAddr(source); err == nil && ip.Zone() == "" && observation.id != "" {
+	// Lower the quota evenly for busy rounds, but keep one slot per event
+	// and source so a busy zone cannot crowd out another zone.
+	limit := max(1, min(cloudflareMatchesPerSource, cloudflareCorrelationBudget/2/numEvents))
+	var out []core.Fact
+	visitor := func(kind string) func(string, string, time.Time) {
+		return func(id, source string, at time.Time) {
+			ip, err := netip.ParseAddr(source)
+			if err != nil || ip.Zone() != "" || id == "" {
+				return
+			}
 			ip = ip.Unmap()
-			observations[ip] = append(observations[ip], observation)
+			m := byIP[ip]
+			if m == nil {
+				return
+			}
+			start, end := at.Add(-cloudflareCorrelationWindow), at.Add(cloudflareCorrelationWindow)
+			first := sort.Search(len(m.events), func(i int) bool { return !m.events[i].at.Before(start) })
+			for i := m.available(first); i < len(m.events) && !m.events[i].at.After(end); i = m.available(i + 1) {
+				event := m.events[i]
+				f := event.fact
+				fact := core.NewFact(cloudflare.SecurityEventsCollectorID, f.TargetID, cloudflareCorrelationKind,
+					f.ID+":"+kind+":"+id, map[string]any{
+						"edge_event_id": f.ID, "zone_id": edgeFactString(f, "zone_id"),
+						"source_ip": ip.String(), "event_at": event.at.UTC().Format(time.RFC3339Nano),
+						"matched_event_id": id, "matched_kind": kind, "matched_at": at.UTC().Format(time.RFC3339Nano),
+					})
+				fact.CollectedAt = f.CollectedAt
+				out = append(out, fact)
+				m.counts[i]++
+				if m.counts[i] == limit {
+					m.next[i] = m.available(i + 1)
+				}
+			}
 		}
 	}
-	for _, event := range canaries {
-		add(event.SourceIP, edgeObservation{event.ID, "canary", event.TriggeredAt})
+	since, until := earliest.Add(-cloudflareCorrelationWindow), latest.Add(cloudflareCorrelationWindow)
+	if err := st.VisitTrapEventSources(ctx, since, until, visitor("canary")); err != nil {
+		return nil, err
 	}
 	if path := strings.TrimSpace(cfg.TarpitSnapshotPath); path != "" {
-		rows, err := tarpit.ReadTelemetrySnapshot(ctx, path, since, until, cloudflareObservationLimit)
-		if err != nil {
+		for _, m := range byIP {
+			m.reset()
+		}
+		if err := tarpit.VisitTelemetrySnapshot(ctx, path, since, until, visitor("tarpit")); err != nil {
 			if err := round.fail(ctx, sourceRef{
 				kind: core.SourceKindCloudflare, id: "tarpit-snapshot", collector: "tarpit.telemetry",
 			}, err); err != nil {
 				return nil, err
-			}
-		} else {
-			for _, row := range rows {
-				add(row.SourceIP, edgeObservation{row.ID, "tarpit", row.RecordedAt})
-			}
-		}
-	}
-	for _, events := range observations {
-		sort.Slice(events, func(i, j int) bool {
-			if !events[i].at.Equal(events[j].at) {
-				return events[i].at.Before(events[j].at)
-			}
-			return events[i].id < events[j].id
-		})
-	}
-	var out []core.Fact
-	for _, f := range facts {
-		if f.Kind != cloudflare.FactSecurityEvent || f.Collector != cloudflare.SecurityEventsCollectorID {
-			continue
-		}
-		at := edgeFactTime(f)
-		ip, err := netip.ParseAddr(edgeFactString(f, "source_ip"))
-		if at.IsZero() || err != nil {
-			continue
-		}
-		events := observations[ip.Unmap()]
-		start, end := at.Add(-cloudflareCorrelationWindow), at.Add(cloudflareCorrelationWindow)
-		first := sort.Search(len(events), func(i int) bool { return !events[i].at.Before(start) })
-		last := sort.Search(len(events), func(i int) bool { return events[i].at.After(end) })
-		matches := map[string]int{}
-		for i := last - 1; i >= first && len(out) < cloudflareObservationLimit; i-- {
-			observation := events[i]
-			if matches[observation.kind] == cloudflareMatchesPerSource {
-				continue
-			}
-			matches[observation.kind]++
-			fact := core.NewFact(cloudflare.SecurityEventsCollectorID, f.TargetID, cloudflareCorrelationKind,
-				f.ID+":"+observation.kind+":"+observation.id, map[string]any{
-					"edge_event_id": f.ID, "zone_id": edgeFactString(f, "zone_id"),
-					"source_ip":        ip.Unmap().String(),
-					"event_at":         at.UTC().Format(time.RFC3339Nano),
-					"matched_event_id": observation.id, "matched_kind": observation.kind,
-					"matched_at": observation.at.UTC().Format(time.RFC3339Nano),
-				})
-			fact.CollectedAt = f.CollectedAt
-			out = append(out, fact)
-			if matches["canary"] == cloudflareMatchesPerSource && matches["tarpit"] == cloudflareMatchesPerSource {
-				break
 			}
 		}
 	}

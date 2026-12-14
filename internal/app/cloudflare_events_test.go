@@ -145,3 +145,51 @@ func TestCloudflareSecurityEventsCorrelateTarpitSequenceAndCanary(t *testing.T) 
 		t.Fatal("missing tarpit snapshot masked a finding from another source")
 	}
 }
+
+func TestCloudflareCorrelationReservesMatchesForQuietZones(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "kyuu.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	now := time.Now().UTC()
+	record := func(id, ip string, at time.Time) {
+		t.Helper()
+		if err := st.RecordTrapEvent(ctx, core.TrapTriggerEvent{
+			ID: id, SourceIP: ip, TriggeredAt: at, Tier: core.TrapTierInternal,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("quiet-hit", "198.51.100.7", now.Add(-time.Minute))
+	for i := range cloudflareMatchesPerSource {
+		record(fmt.Sprintf("busy-%d", i), "203.0.113.7", now)
+	}
+	for i := range cloudflareCorrelationBudget {
+		record(fmt.Sprintf("unrelated-%d", i), "192.0.2.7", now.Add(time.Duration(i)*time.Millisecond))
+	}
+	event := func(zone, ip, id string) core.Fact {
+		return core.NewFact(cloudflare.SecurityEventsCollectorID, "edge", cloudflare.FactSecurityEvent, id,
+			map[string]any{"zone_id": zone, "source_ip": ip, "event_at": now.Format(time.RFC3339Nano)})
+	}
+	var facts []core.Fact
+	for i := range cloudflareCorrelationBudget / cloudflareMatchesPerSource {
+		facts = append(facts, event(fmt.Sprintf("busy-zone-%d", i/1000), "203.0.113.7", fmt.Sprint(i)))
+	}
+	quiet := event("quiet-zone", "198.51.100.7", "quiet")
+	facts = append(facts, quiet)
+	matches, err := correlateCloudflareEvents(ctx, st, core.CloudflareSecurityEvents{}, newAuditRound(), facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) > cloudflareCorrelationBudget {
+		t.Fatalf("produced %d correlations above the budget", len(matches))
+	}
+	for _, match := range matches {
+		if edgeFactString(match, "edge_event_id") == quiet.ID && edgeFactString(match, "matched_event_id") == "quiet-hit" {
+			return
+		}
+	}
+	t.Fatal("busy zones and newer unrelated traffic hid the quiet zone's match")
+}

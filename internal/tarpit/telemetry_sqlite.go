@@ -144,42 +144,35 @@ func (s *SQLiteTelemetryStore) Count(ctx context.Context) (int, error) {
 	return n, err
 }
 
-type TelemetryObservation struct {
-	ID, SourceIP string
-	RecordedAt   time.Time
-}
-
-// ReadTelemetrySnapshot reads only correlation metadata from an operator-exported SQLite snapshot.
-func ReadTelemetrySnapshot(ctx context.Context, path string, since, until time.Time, limit int) ([]TelemetryObservation, error) {
+// VisitTelemetrySnapshot streams correlation metadata from a read-only snapshot newest-first.
+func VisitTelemetrySnapshot(ctx context.Context, path string, since, until time.Time, visit func(id, source string, at time.Time)) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: "mode=ro"}
 	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer db.Close()
 	rows, err := db.QueryContext(ctx, `SELECT id, source_ip, recorded_at
-FROM tarpit_telemetry WHERE recorded_at >= ? AND recorded_at <= ? ORDER BY recorded_at DESC, id DESC LIMIT ?`,
-		since.UTC().Format(tarpitTimeLayout), until.UTC().Format(tarpitTimeLayout), limit)
+FROM tarpit_telemetry WHERE recorded_at >= ? AND recorded_at <= ? ORDER BY recorded_at DESC, id DESC`,
+		since.UTC().Format(tarpitTimeLayout), until.UTC().Format(tarpitTimeLayout))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
-	var out []TelemetryObservation
 	for rows.Next() {
-		var event TelemetryObservation
-		var at string
-		if err := rows.Scan(&event.ID, &event.SourceIP, &at); err != nil {
-			return nil, err
+		var id, source, ts string
+		if err := rows.Scan(&id, &source, &ts); err != nil {
+			return err
 		}
-		event.RecordedAt, err = time.Parse(tarpitTimeLayout, at)
+		at, err := time.Parse(tarpitTimeLayout, ts)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		out = append(out, event)
+		visit(id, source, at)
 	}
-	return out, rows.Err()
+	return rows.Err()
 }
