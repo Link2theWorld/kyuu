@@ -40,6 +40,10 @@
     }
   }
 
+  function readAppearancePreference(key, attr) {
+    return safeStorageGet(key) || document.documentElement.getAttribute(attr);
+  }
+
   function applyAppearance(theme, accent, style) {
     var root = document.documentElement;
     var t = sanitizeChoice(theme, ALLOWED_THEMES, "auto");
@@ -72,10 +76,11 @@
   }
 
   function initAppearance() {
-    var savedTheme = safeStorageGet("kyuu.theme") || document.documentElement.getAttribute("data-theme") || "auto";
-    var savedAccent = safeStorageGet("kyuu.accent") || document.documentElement.getAttribute("data-accent") || "rose";
-    var savedStyle = safeStorageGet("kyuu.accentStyle") || document.documentElement.getAttribute("data-accent-style") || "vivid";
-    applyAppearance(savedTheme, savedAccent, savedStyle);
+    applyAppearance(
+      readAppearancePreference("kyuu.theme", "data-theme"),
+      readAppearancePreference("kyuu.accent", "data-accent"),
+      readAppearancePreference("kyuu.accentStyle", "data-accent-style")
+    );
   }
 
   function msg(key, fallback) {
@@ -917,8 +922,8 @@
       if (themeBtn) {
         applyAppearance(
           themeBtn.getAttribute("data-set-theme"),
-          safeStorageGet("kyuu.accent") || "rose",
-          safeStorageGet("kyuu.accentStyle") || "vivid"
+          readAppearancePreference("kyuu.accent", "data-accent"),
+          readAppearancePreference("kyuu.accentStyle", "data-accent-style")
         );
         return;
       }
@@ -926,9 +931,9 @@
       var accentBtn = ev.target.closest ? ev.target.closest("[data-set-accent]") : null;
       if (accentBtn) {
         applyAppearance(
-          safeStorageGet("kyuu.theme") || "auto",
+          readAppearancePreference("kyuu.theme", "data-theme"),
           accentBtn.getAttribute("data-set-accent"),
-          safeStorageGet("kyuu.accentStyle") || "vivid"
+          readAppearancePreference("kyuu.accentStyle", "data-accent-style")
         );
         return;
       }
@@ -936,8 +941,8 @@
       var styleBtn = ev.target.closest ? ev.target.closest("[data-set-style]") : null;
       if (styleBtn) {
         applyAppearance(
-          safeStorageGet("kyuu.theme") || "auto",
-          safeStorageGet("kyuu.accent") || "rose",
+          readAppearancePreference("kyuu.theme", "data-theme"),
+          readAppearancePreference("kyuu.accent", "data-accent"),
           styleBtn.getAttribute("data-set-style")
         );
       }
