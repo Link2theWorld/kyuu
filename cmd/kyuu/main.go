@@ -8,7 +8,7 @@ import (
 )
 
 // version is set at build time via -ldflags="-X main.version=..." (see Dockerfile).
-var version = "0.5.2"
+var version = "0.6.0"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
