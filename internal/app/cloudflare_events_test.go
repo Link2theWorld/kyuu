@@ -173,13 +173,21 @@ func TestCloudflareCorrelationReservesMatchesForQuietZones(t *testing.T) {
 		return core.NewFact(cloudflare.SecurityEventsCollectorID, "edge", cloudflare.FactSecurityEvent, id,
 			map[string]any{"zone_id": zone, "source_ip": ip, "event_at": now.Format(time.RFC3339Nano)})
 	}
+	sparseFacts := []core.Fact{event("busy-zone", "203.0.113.7", "only-match")}
+	for i := range cloudflareCorrelationBudget {
+		sparseFacts = append(sparseFacts, event("busy-zone", "198.51.100.10", fmt.Sprint(i)))
+	}
+	matches, err := correlateCloudflareEvents(ctx, st, core.CloudflareSecurityEvents{}, newAuditRound(), sparseFacts)
+	if err != nil || len(matches) != cloudflareMatchesPerSource {
+		t.Fatalf("unmatched events and the disabled source must not use any budget: %d matches, %v", len(matches), err)
+	}
 	var facts []core.Fact
 	for i := range cloudflareCorrelationBudget / cloudflareMatchesPerSource {
 		facts = append(facts, event(fmt.Sprintf("busy-zone-%d", i/1000), "203.0.113.7", fmt.Sprint(i)))
 	}
 	quiet := event("quiet-zone", "198.51.100.7", "quiet")
 	facts = append(facts, quiet)
-	matches, err := correlateCloudflareEvents(ctx, st, core.CloudflareSecurityEvents{}, newAuditRound(), facts)
+	matches, err = correlateCloudflareEvents(ctx, st, core.CloudflareSecurityEvents{}, newAuditRound(), facts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,4 +200,58 @@ func TestCloudflareCorrelationReservesMatchesForQuietZones(t *testing.T) {
 		}
 	}
 	t.Fatal("busy zones and newer unrelated traffic hid the quiet zone's match")
+}
+
+func TestCloudflareCorrelationCapsMatchesAcrossSources(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "kyuu.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	snapshot := filepath.Join(dir, "tarpit.db")
+	telemetry, err := tarpit.OpenSQLiteTelemetryStore(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	const source = "203.0.113.7"
+	if err := st.RecordTrapEvent(ctx, core.TrapTriggerEvent{
+		ID: "canary", SourceIP: source, TriggeredAt: now, Tier: core.TrapTierInternal,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := telemetry.RecordTelemetry(ctx, tarpit.TelemetryRecord{
+		ID: "tarpit", SourceIP: source, RecordedAt: now, ExpiresAt: now.Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := telemetry.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var facts []core.Fact
+	for zone := range 6 {
+		for event := range 1000 {
+			facts = append(facts, core.NewFact(cloudflare.SecurityEventsCollectorID, "edge", cloudflare.FactSecurityEvent,
+				fmt.Sprintf("%d-%d", zone, event),
+				map[string]any{"zone_id": fmt.Sprint(zone), "source_ip": source, "event_at": now.Format(time.RFC3339Nano)}))
+		}
+	}
+	matches, err := correlateCloudflareEvents(ctx, st, core.CloudflareSecurityEvents{TarpitSnapshotPath: snapshot}, newAuditRound(), facts)
+	if err != nil || len(matches) != cloudflareCorrelationBudget {
+		t.Fatalf("expected exactly %d matches, got %d, %v", cloudflareCorrelationBudget, len(matches), err)
+	}
+	canaries := make(map[string]bool)
+	tarpitsByZone := make(map[string]int)
+	for _, match := range matches {
+		if edgeFactString(match, "matched_kind") == "canary" {
+			canaries[edgeFactString(match, "edge_event_id")] = true
+		} else {
+			tarpitsByZone[edgeFactString(match, "zone_id")]++
+		}
+	}
+	if len(canaries) != len(facts) || len(tarpitsByZone) != 6 {
+		t.Fatalf("expected every event to have a canary match and every zone to have tarpit matches, got %d events and %v", len(canaries), tarpitsByZone)
+	}
 }
