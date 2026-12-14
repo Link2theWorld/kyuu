@@ -108,4 +108,16 @@ func TestCloudflareSecurityEventsCorrelateTarpitSequenceAndCanary(t *testing.T) 
 	if got, err := st.ListFacts(ctx, "", cloudflareCorrelationKind); err != nil || len(got) != 3 {
 		t.Fatalf("persisted correlations: %d, %v", len(got), err)
 	}
+	for i := range cloudflareMatchesPerSource * 2 {
+		if err := st.RecordTrapEvent(ctx, core.TrapTriggerEvent{
+			ID: fmt.Sprintf("burst-%02d", i), SourceIP: "203.0.113.7",
+			TriggeredAt: now.Add(-time.Duration(i) * time.Second), Tier: core.TrapTierInternal,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	correlations, err = correlateCloudflareEvents(ctx, st, core.CloudflareSecurityEvents{TarpitSnapshotPath: snapshot}, newAuditRound(), facts)
+	if err != nil || len(correlations) != cloudflareMatchesPerSource+2 {
+		t.Fatalf("correlate burst: %d facts, %v", len(correlations), err)
+	}
 }

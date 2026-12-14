@@ -16,6 +16,8 @@ import (
 const (
 	cloudflareCorrelationWindow = 5 * time.Minute
 	cloudflareCorrelationKind   = "cloudflare.security_event_correlation"
+	cloudflareObservationLimit  = 10000
+	cloudflareMatchesPerSource  = 8
 )
 
 type edgeObservation struct {
@@ -44,7 +46,9 @@ func correlateCloudflareEvents(ctx context.Context, st *store.Store, cfg core.Cl
 		return nil, nil
 	}
 	since, until := earliest.Add(-cloudflareCorrelationWindow), latest.Add(cloudflareCorrelationWindow)
-	canaries, err := st.ListTrapEvents(ctx, store.TrapEventFilter{Since: since, Until: until, ExcludeSelfTest: true})
+	canaries, err := st.ListTrapEvents(ctx, store.TrapEventFilter{
+		Since: since, Until: until, ExcludeSelfTest: true, Limit: cloudflareObservationLimit,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +63,7 @@ func correlateCloudflareEvents(ctx context.Context, st *store.Store, cfg core.Cl
 		add(event.SourceIP, edgeObservation{event.ID, "canary", event.TriggeredAt})
 	}
 	if path := strings.TrimSpace(cfg.TarpitSnapshotPath); path != "" {
-		rows, err := tarpit.ReadTelemetrySnapshot(ctx, path, since, until)
+		rows, err := tarpit.ReadTelemetrySnapshot(ctx, path, since, until, cloudflareObservationLimit)
 		if err != nil {
 			if err := round.fail(ctx, sourceRef{kind: core.SourceKindOffline, id: "tarpit-snapshot", collector: "tarpit.telemetry"}, err); err != nil {
 				return nil, err
@@ -71,7 +75,12 @@ func correlateCloudflareEvents(ctx context.Context, st *store.Store, cfg core.Cl
 		}
 	}
 	for _, events := range observations {
-		sort.SliceStable(events, func(i, j int) bool { return events[i].at.Before(events[j].at) })
+		sort.Slice(events, func(i, j int) bool {
+			if !events[i].at.Equal(events[j].at) {
+				return events[i].at.Before(events[j].at)
+			}
+			return events[i].id < events[j].id
+		})
 	}
 	var out []core.Fact
 	for _, f := range facts {
@@ -86,8 +95,14 @@ func correlateCloudflareEvents(ctx context.Context, st *store.Store, cfg core.Cl
 		events := observations[ip.Unmap()]
 		start, end := at.Add(-cloudflareCorrelationWindow), at.Add(cloudflareCorrelationWindow)
 		first := sort.Search(len(events), func(i int) bool { return !events[i].at.Before(start) })
-		for i := first; i < len(events) && !events[i].at.After(end); i++ {
+		last := sort.Search(len(events), func(i int) bool { return events[i].at.After(end) })
+		matches := map[string]int{}
+		for i := last - 1; i >= first && len(out) < cloudflareObservationLimit; i-- {
 			observation := events[i]
+			if matches[observation.kind] == cloudflareMatchesPerSource {
+				continue
+			}
+			matches[observation.kind]++
 			fact := core.NewFact(cloudflare.SecurityEventsCollectorID, f.TargetID, cloudflareCorrelationKind,
 				f.ID+":"+observation.kind+":"+observation.id, map[string]any{
 					"edge_event_id": f.ID, "zone_id": edgeFactString(f, "zone_id"),
@@ -98,6 +113,9 @@ func correlateCloudflareEvents(ctx context.Context, st *store.Store, cfg core.Cl
 				})
 			fact.CollectedAt = f.CollectedAt
 			out = append(out, fact)
+			if matches["canary"] == cloudflareMatchesPerSource && matches["tarpit"] == cloudflareMatchesPerSource {
+				break
+			}
 		}
 	}
 	return out, nil

@@ -381,6 +381,7 @@ type TrapEventFilter struct {
 	ExcludeSelfTest bool
 	Since           time.Time
 	Until           time.Time
+	Limit           int
 }
 
 // RecordTrapEvent sanitizes untrusted attacker strings (User-Agent, request summary, route path)
@@ -474,7 +475,11 @@ FROM trap_events WHERE 1=1`
 		query += ` AND triggered_at <= ?`
 		args = append(args, formatTime(filter.Until))
 	}
-	query += ` ORDER BY triggered_at DESC`
+	query += ` ORDER BY triggered_at DESC, id DESC`
+	if filter.Limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, filter.Limit)
+	}
 
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {

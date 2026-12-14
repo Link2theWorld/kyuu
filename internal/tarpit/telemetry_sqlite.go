@@ -150,7 +150,7 @@ type TelemetryObservation struct {
 }
 
 // ReadTelemetrySnapshot reads only correlation metadata from an operator-exported SQLite snapshot.
-func ReadTelemetrySnapshot(ctx context.Context, path string, since, until time.Time) ([]TelemetryObservation, error) {
+func ReadTelemetrySnapshot(ctx context.Context, path string, since, until time.Time, limit int) ([]TelemetryObservation, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -162,8 +162,8 @@ func ReadTelemetrySnapshot(ctx context.Context, path string, since, until time.T
 	}
 	defer db.Close()
 	rows, err := db.QueryContext(ctx, `SELECT id, source_ip, recorded_at
-FROM tarpit_telemetry WHERE recorded_at >= ? AND recorded_at <= ? ORDER BY recorded_at, id`,
-		since.UTC().Format(tarpitTimeLayout), until.UTC().Format(tarpitTimeLayout))
+FROM tarpit_telemetry WHERE recorded_at >= ? AND recorded_at <= ? ORDER BY recorded_at DESC, id DESC LIMIT ?`,
+		since.UTC().Format(tarpitTimeLayout), until.UTC().Format(tarpitTimeLayout), limit)
 	if err != nil {
 		return nil, err
 	}
