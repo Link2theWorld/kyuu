@@ -621,12 +621,14 @@ func TestV3_Approve_SeparateToken_CrossProcessRevoke_CrowdSec_AndChatOps(t *test
 		t.Fatalf("expected Slack issue creation 200 & 1 GH hit, got status=%d hits=%d", slackResp.StatusCode, ghIssueHits.Load())
 	}
 
-	// Signed Discord `/kyuu status` slash command.
+	// Signed Discord `/kyuu status` slash command. Discord verification uses wall-clock
+	// replay protection, so this timestamp intentionally differs from the fixed Slack test clock.
+	discordTS := strconv.FormatInt(time.Now().Unix(), 10)
 	discordBody := []byte(`{"id":"1","type":2,"data":{"name":"kyuu","options":[{"name":"status","type":1}]}}`)
-	sig := ed25519.Sign(privKey, append([]byte(tsStr), discordBody...))
+	sig := ed25519.Sign(privKey, append([]byte(discordTS), discordBody...))
 	discReq, _ := http.NewRequest(http.MethodPost, "http://"+chatAddr+"/discord/interactions", bytes.NewReader(discordBody))
 	discReq.Header.Set("Content-Type", "application/json")
-	discReq.Header.Set("X-Signature-Timestamp", tsStr)
+	discReq.Header.Set("X-Signature-Timestamp", discordTS)
 	discReq.Header.Set("X-Signature-Ed25519", hex.EncodeToString(sig))
 	discResp, err := http.DefaultClient.Do(discReq)
 	if err != nil {

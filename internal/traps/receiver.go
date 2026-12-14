@@ -439,8 +439,14 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 				http.Error(w, http.StatusText(status), status)
 				return
 			}
-			if pathTok := extractTokenFromPath(req.URL.Path); pathTok != "" && (ev.TokenID == "" || strings.HasPrefix(ev.TokenID, "thinkst_") || ev.TokenID == "aws_cloudtrail") {
-				ev.TokenID = pathTok
+			// Prefer a payload token only when it names a trap KYUU actually issued: CloudTrail
+			// destinations can be shared across canaries. Otherwise fall back to the provisioned
+			// endpoint's path token, since Thinkst may report a distinct external canary ID or an
+			// unregistered stale token embedded in operator-managed memo text.
+			if pathTok := extractTokenFromPath(req.URL.Path); pathTok != "" {
+				if payloadTrap, _ := r.resolveIssuedTrap(req.Context(), ev.TokenID, ""); payloadTrap == nil {
+					ev.TokenID = pathTok
+				}
 			}
 			matchedTrap, active := r.resolveIssuedTrap(req.Context(), ev.TokenID, "")
 			if !active {
@@ -478,8 +484,7 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 	if !active {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte("Not Found\n"))
+		writeInertDirectDecoyResponse(w, ev.Tier == core.TrapTierInternal || ec.external != nil)
 		return
 	}
 
@@ -533,13 +538,16 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 
 	// Return inert, realistic decoy responses without revealing canary status (matching worker.js).
-	if ev.Tier == core.TrapTierInternal || ec.external != nil {
+	writeInertDirectDecoyResponse(w, ev.Tier == core.TrapTierInternal || ec.external != nil)
+}
+
+func writeInertDirectDecoyResponse(w http.ResponseWriter, internal bool) {
+	if internal {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"error":"invalid_token","message":"Authentication token expired or revoked."}`))
 		return
 	}
-
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusNotFound)
 	_, _ = w.Write([]byte("Not Found\n"))
@@ -682,7 +690,7 @@ func (r *Receiver) resolveIssuedTrap(ctx context.Context, tokenID, credSHA strin
 // which value kind a matching credential hash belongs to.
 func (r *Receiver) resolveIssuedTrapKind(ctx context.Context, tokenID, credSHA string) (*core.IssuedTrap, bool, string) {
 	if r.cfg.Store == nil {
-		return nil, true, ""
+		return nil, false, ""
 	}
 	trimmedTok := strings.TrimSpace(tokenID)
 	if trimmedTok != "" {
@@ -711,7 +719,7 @@ func (r *Receiver) resolveIssuedTrapKind(ctx context.Context, tokenID, credSHA s
 			}
 		}
 	}
-	return nil, true, ""
+	return nil, false, ""
 }
 
 func (r *Receiver) finalizeAndRouteEvent(ctx context.Context, matchedTrap *core.IssuedTrap, ev *core.TrapTriggerEvent, now time.Time) {

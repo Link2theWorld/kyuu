@@ -82,7 +82,7 @@ func TestDiscordEd25519SignatureVerification(t *testing.T) {
 		t.Fatalf("ed25519.GenerateKey: %v", err)
 	}
 	pubHex := hex.EncodeToString(pub)
-	ts := "1765216800"
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	body := []byte(`{"type":1}`)
 	sig := ed25519.Sign(priv, append([]byte(ts), body...))
 	sigHex := hex.EncodeToString(sig)
@@ -96,6 +96,12 @@ func TestDiscordEd25519SignatureVerification(t *testing.T) {
 	otherPub, _, _ := ed25519.GenerateKey(rand.Reader)
 	if err := VerifyDiscordSignature(hex.EncodeToString(otherPub), sigHex, ts, body); err != ErrInvalidSignature {
 		t.Fatalf("wrong Discord pubkey err = %v, want ErrInvalidSignature", err)
+	}
+
+	staleTS := strconv.FormatInt(time.Now().Add(-6*time.Minute).Unix(), 10)
+	staleSig := ed25519.Sign(priv, append([]byte(staleTS), body...))
+	if err := VerifyDiscordSignature(pubHex, hex.EncodeToString(staleSig), staleTS, body); err != ErrTimestampExpired {
+		t.Fatalf("stale Discord timestamp err = %v, want ErrTimestampExpired", err)
 	}
 }
 
@@ -391,7 +397,7 @@ func TestDiscordBotEd25519HTTPAndOutboundGatewayCommands(t *testing.T) {
 
 	postSignedDiscord := func(payload any) (*http.Response, string) {
 		raw, _ := json.Marshal(payload)
-		ts := "1765224000"
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
 		sig := ed25519.Sign(priv, append([]byte(ts), raw...))
 
 		req := httptest.NewRequest(http.MethodPost, "/discord/interactions", bytes.NewReader(raw))

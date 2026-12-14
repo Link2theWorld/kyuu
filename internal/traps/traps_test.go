@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -987,6 +988,247 @@ func TestReceiver_WorkerHMAC_FalsePositiveControls_TwoTierRouting_AndReconDigest
 	topASN := digest.ByASN[0]
 	if topASN.ASN != "AS14061 DigitalOcean, LLC" || topASN.Hits != 3 || topASN.UniqueIPs != 2 || topASN.TopPath != "/.env" || topASN.PrevWeekDelta != 1 {
 		t.Fatalf("unexpected top ReconASNStat: %+v", topASN)
+	}
+}
+
+func TestReceiver_IgnoresUnregisteredDirectDecoyCredential(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	rec, err := NewReceiver(ReceiverConfig{Store: st})
+	if err != nil {
+		t.Fatalf("NewReceiver: %v", err)
+	}
+	srv := httptest.NewServer(rec)
+	defer srv.Close()
+
+	bundle, err := PlanBundle(ctx, PlanOptions{
+		Store: st,
+		Specs: []core.TrapSpec{{
+			PluginID:    PluginIDFakeEnv,
+			Host:        "host-01",
+			Location:    "/home/deploy_old/.env.prod.bak",
+			CallbackURL: srv.URL,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("PlanBundle: %v", err)
+	}
+	var issuedFakeKey string
+	for _, line := range strings.Split(bundle.Files[0].Content, "\n") {
+		if strings.HasPrefix(line, "INTERNAL_VAULT_API_KEY=") {
+			issuedFakeKey = strings.TrimPrefix(line, "INTERNAL_VAULT_API_KEY=")
+			break
+		}
+	}
+	if issuedFakeKey == "" {
+		t.Fatal("failed to extract INTERNAL_VAULT_API_KEY from fake_env file")
+	}
+
+	doCredRequest := func(cred string) (int, string, string) {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/vault/secrets", nil)
+		req.Header.Set("Authorization", "Bearer "+cred)
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp.StatusCode, resp.Header.Get("Content-Type"), string(body)
+	}
+
+	unknownStatus, unknownType, unknownBody := doCredRequest("kyuu_decoy_not_issued_by_kyuu")
+	if unknownStatus != http.StatusUnauthorized {
+		t.Fatalf("expected unregistered internal-looking credential to receive the same inert 401, got %d", unknownStatus)
+	}
+	if got := len(rec.ActiveIntrusions()); got != 0 {
+		t.Fatalf("unregistered credential must not synthesize intrusion alerts, got %d", got)
+	}
+	events, err := st.ListTrapEvents(ctx, store.TrapEventFilter{})
+	if err != nil {
+		t.Fatalf("ListTrapEvents: %v", err)
+	}
+	if len(events) != 0 {
+		t.Fatalf("unregistered credential must not be stored as a trap event, got %d", len(events))
+	}
+
+	validStatus, validType, validBody := doCredRequest(issuedFakeKey)
+	if validStatus != unknownStatus || validType != unknownType || validBody != unknownBody {
+		t.Fatalf("registered and unregistered internal decoy responses differ: registered=(%d,%q,%q) unregistered=(%d,%q,%q)",
+			validStatus, validType, validBody, unknownStatus, unknownType, unknownBody)
+	}
+	if got := len(rec.ActiveIntrusions()); got != 1 {
+		t.Fatalf("registered credential must still alert, got %d", got)
+	}
+}
+
+func TestReceiver_ThinkstAWSKeyWebhookUsesKYUUPathToken(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	rec, err := NewReceiver(ReceiverConfig{Store: st, WebhookAuthToken: "thinkst-shared-token-123"})
+	if err != nil {
+		t.Fatalf("NewReceiver: %v", err)
+	}
+	srv := httptest.NewServer(rec)
+	defer srv.Close()
+
+	const tokenID = "aws_aaaabbbbccccddddeeeeffff"
+	if _, err := PlanBundle(ctx, PlanOptions{
+		Store: st,
+		Specs: []core.TrapSpec{{
+			PluginID:    PluginIDAWSCanary,
+			Host:        "host-03",
+			Location:    "/opt/app/.aws/credentials.bak",
+			CallbackURL: srv.URL,
+			Params: map[string]string{
+				"mode":     "thinkst",
+				"token_id": tokenID,
+			},
+		}},
+	}); err != nil {
+		t.Fatalf("PlanBundle: %v", err)
+	}
+
+	body := []byte(`{
+		"token_type":"aws_keys",
+		"token":"thinkst-generated-canary-id",
+		"memo":"operator-managed canary",
+		"src_ip":"198.51.100.88",
+		"useragent":"aws-cli/2.15.0",
+		"additional_data":{"aws_key_log_data":{"eventName":"GetCallerIdentity"}}
+	}`)
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/canary/thinkst/"+tokenID, bytes.NewReader(body))
+	req.Header.Set("X-Kyuu-Webhook-Token", "thinkst-shared-token-123")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted || len(rec.ActiveIntrusions()) != 1 {
+		t.Fatalf("Thinkst AWS key webhook with distinct payload canary ID must alert through KYUU path token, got status=%d alerts=%d",
+			resp.StatusCode, len(rec.ActiveIntrusions()))
+	}
+}
+
+func TestReceiver_ThinkstStaleEmbeddedTokenFallsBackToPathToken(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	rec, err := NewReceiver(ReceiverConfig{Store: st, WebhookAuthToken: "thinkst-shared-token-123"})
+	if err != nil {
+		t.Fatalf("NewReceiver: %v", err)
+	}
+	srv := httptest.NewServer(rec)
+	defer srv.Close()
+
+	const tokenID = "aws_111122223333444455556666"
+	if _, err := PlanBundle(ctx, PlanOptions{Store: st, Specs: []core.TrapSpec{{
+		PluginID:    PluginIDAWSCanary,
+		Host:        "db-01",
+		Location:    "/opt/app/.aws/credentials.bak",
+		CallbackURL: srv.URL,
+		Params: map[string]string{
+			"mode":     "thinkst",
+			"token_id": tokenID,
+		},
+	}}}); err != nil {
+		t.Fatalf("PlanBundle: %v", err)
+	}
+
+	body := []byte(`{
+		"token_type":"aws_keys",
+		"token":"thinkst-generated-canary-id",
+		"memo":"old backup credential aws_aaaabbbbccccddddeeeeffff",
+		"src_ip":"198.51.100.88",
+		"useragent":"aws-cli/2.15.0"
+	}`)
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/canary/thinkst/"+tokenID, bytes.NewReader(body))
+	req.Header.Set("X-Kyuu-Webhook-Token", "thinkst-shared-token-123")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted || len(rec.ActiveIntrusions()) != 1 {
+		t.Fatalf("stale unregistered Thinkst memo token must not suppress the provisioned path token, got status=%d alerts=%d",
+			resp.StatusCode, len(rec.ActiveIntrusions()))
+	}
+	if got := rec.ActiveIntrusions()[0].Event.TokenID; got != tokenID {
+		t.Fatalf("Thinkst event token = %q, want provisioned path token %q", got, tokenID)
+	}
+}
+
+func TestReceiver_CloudTrailSharedDestinationUsesEmbeddedTrapToken(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	rec, err := NewReceiver(ReceiverConfig{Store: st, WebhookAuthToken: "thinkst-shared-token-123"})
+	if err != nil {
+		t.Fatalf("NewReceiver: %v", err)
+	}
+	srv := httptest.NewServer(rec)
+	defer srv.Close()
+
+	const tokenA = "aws_111122223333444455556666"
+	const tokenB = "aws_aaaabbbbccccddddeeeeffff"
+	specs := make([]core.TrapSpec, 0, 2)
+	for _, tc := range []struct{ token, host string }{{tokenA, "host-a"}, {tokenB, "host-b"}} {
+		specs = append(specs, core.TrapSpec{
+			PluginID:    PluginIDAWSCanary,
+			Host:        tc.host,
+			Location:    "/opt/app/.aws/credentials.bak",
+			CallbackURL: srv.URL,
+			Params: map[string]string{
+				"mode":     "cloudtrail",
+				"token_id": tc.token,
+			},
+		})
+	}
+	if _, err := PlanBundle(ctx, PlanOptions{Store: st, Specs: specs}); err != nil {
+		t.Fatalf("PlanBundle: %v", err)
+	}
+
+	body := []byte(`{
+		"id":"ct-ev-shared",
+		"detail-type":"AWS API Call via CloudTrail",
+		"region":"us-east-1",
+		"detail":{
+			"eventTime":"2026-12-08T17:12:00Z",
+			"eventSource":"sts.amazonaws.com",
+			"eventName":"GetCallerIdentity",
+			"sourceIPAddress":"198.51.100.200",
+			"userAgent":"aws-cli/2.15.0",
+			"userIdentity":{"userName":"backup-sync-` + tokenB + `"}
+		}
+	}`)
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/canary/aws/"+tokenA+"?webhook_token=thinkst-shared-token-123", bytes.NewReader(body))
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted || len(rec.ActiveIntrusions()) != 1 {
+		t.Fatalf("expected shared-destination CloudTrail webhook to alert once, got status=%d alerts=%d", resp.StatusCode, len(rec.ActiveIntrusions()))
+	}
+	if got := rec.ActiveIntrusions()[0].Event.TokenID; got != tokenB {
+		t.Fatalf("shared CloudTrail destination misrouted event token: got %q, want payload token %q", got, tokenB)
 	}
 }
 
