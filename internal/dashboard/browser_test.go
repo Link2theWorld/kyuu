@@ -43,6 +43,7 @@ func TestDashboardBrowser(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/assets/app.js" {
 			w.Header().Set("Content-Type", "text/javascript")
+			fmt.Fprint(w, browserStorageSetup)
 			fmt.Fprintln(w, dashboard.EmbeddedAppJS())
 			fmt.Fprint(w, browserChecks)
 			return
@@ -52,19 +53,24 @@ func TestDashboardBrowser(t *testing.T) {
 	defer srv.Close()
 
 	for _, tc := range []struct {
-		theme string
-		width int
+		name    string
+		theme   string
+		storage string
+		width   int
 	}{
-		{"light", 1360},
-		{"dark", 390},
+		{"light", "light", "normal", 1360},
+		{"dark", "dark", "normal", 390},
+		{"empty-storage", "dark", "empty", 1360},
+		{"blocked-storage", "dark", "blocked", 1360},
 	} {
-		t.Run(tc.theme, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, chrome, "--headless", "--disable-background-networking",
 				"--disable-extensions", "--no-first-run", "--user-data-dir="+t.TempDir(),
 				fmt.Sprintf("--window-size=%d,1024", tc.width),
-				"--virtual-time-budget=12000", "--dump-dom", srv.URL+"/?theme="+tc.theme)
+				"--virtual-time-budget=12000", "--dump-dom",
+				srv.URL+"/?theme="+tc.theme+"&accent=blue&style=soft&storage="+tc.storage)
 			out, err := cmd.CombinedOutput()
 			if err != nil && os.Getenv("KYUU_DASHBOARD_SCREENSHOTS") == "" {
 				msg := strings.ToLower(string(out))
@@ -106,6 +112,14 @@ func TestDashboardBrowser(t *testing.T) {
 	}
 }
 
+const browserStorageSetup = `
+if (new URLSearchParams(location.search).get("storage") === "blocked") {
+  Storage.prototype.getItem = Storage.prototype.setItem = function () {
+    throw new DOMException("Storage access denied", "SecurityError");
+  };
+}
+`
+
 const browserChecks = `
 window.addEventListener("load", async function () {
   const root = document.documentElement;
@@ -126,7 +140,8 @@ window.addEventListener("load", async function () {
   try {
     check(get(".report-columns") && get(".finding-row") && get(".zt-law-item"), "initial report");
     checkWidth();
-    const expected = new URLSearchParams(location.search).get("theme");
+    const params = new URLSearchParams(location.search);
+    const expected = params.get("theme");
     check(root.dataset.theme === expected, "theme");
     const left = get(".priorities").getBoundingClientRect();
     const right = get(".score-panel").getBoundingClientRect();
@@ -136,6 +151,25 @@ window.addEventListener("load", async function () {
     checkWidth();
     get("#btn-appearance").click();
     check(!get("#appearance-backdrop").hidden, "appearance");
+    const storage = params.get("storage");
+    const checkAppearance = (theme, accent, style) => {
+      check(root.dataset.theme === theme && root.dataset.accent === accent && root.dataset.accentStyle === style,
+        "appearance expected " + [theme, accent, style] + ", got " + [root.dataset.theme, root.dataset.accent, root.dataset.accentStyle]);
+      if (storage === "normal") {
+        check(localStorage.getItem("kyuu.theme") === theme && localStorage.getItem("kyuu.accent") === accent &&
+          localStorage.getItem("kyuu.accentStyle") === style, "saved appearance");
+      } else if (storage === "empty") {
+        localStorage.clear();
+      }
+    };
+    const nextTheme = expected === "dark" ? "light" : "dark";
+    checkAppearance(expected, "blue", "soft");
+    get('[data-set-theme="' + nextTheme + '"]').click();
+    checkAppearance(nextTheme, "blue", "soft");
+    get('[data-set-accent="green"]').click();
+    checkAppearance(nextTheme, "green", "soft");
+    get('[data-set-style="tinted"]').click();
+    checkAppearance(nextTheme, "green", "tinted");
     get("#btn-close-sheet").click();
     await visit("findings", "#findings-search");
     const field = get("#findings-search");
