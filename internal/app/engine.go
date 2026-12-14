@@ -33,6 +33,7 @@ type AuditOptions struct {
 	NoNotify            bool
 	ExportJSONLPath     string
 	ExportSARIFPath     string
+	ExportHTMLPath      string
 	CreateGitHubIssueID string
 	GitHubRepo          string
 	Quiet               bool
@@ -452,11 +453,26 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		}
 	}
 
-	// 10b. Optional v0.2 / v0.3 actions: Linear sync, GitLab / Jira issues, temporary mitigation drafts.
+	// 10b. Preflight the HTML export before ticket-creating actions; the final export below refreshes ticket state.
+	htmlPath := strings.TrimSpace(opts.ExportHTMLPath)
+	if htmlPath != "" && opts.hasAuditV3Actions() {
+		if err := exporters.ValidateAuditHTMLPath(htmlPath); err != nil {
+			return nil, err
+		}
+	}
+
+	// 10c. Optional v0.2 / v0.3 actions: Linear sync, GitLab / Jira issues, temporary mitigation drafts.
 	var v3Res *auditV3Result
 	if opts.hasAuditV3Actions() {
 		v3Res, err = runAuditV3Actions(ctx, g, &effCfg, opts, st, ledger, vault, report)
 		if err != nil {
+			return nil, err
+		}
+	}
+
+	// 10d. Export the self-contained HTML report after ticket actions so status and ticket URLs are current.
+	if htmlPath != "" {
+		if err := exporters.ExportAuditHTMLFile(htmlPath, report, exporters.WithHTMLToolVersion(g.versionString())); err != nil {
 			return nil, err
 		}
 	}
@@ -470,6 +486,9 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		}
 		if strings.TrimSpace(opts.ExportSARIFPath) != "" {
 			_, _ = fmt.Fprintf(g.stdout(), "\n SARIF exported · %s\n", strings.TrimSpace(opts.ExportSARIFPath))
+		}
+		if strings.TrimSpace(opts.ExportHTMLPath) != "" {
+			_, _ = fmt.Fprintf(g.stdout(), "\n HTML report exported · %s\n", strings.TrimSpace(opts.ExportHTMLPath))
 		}
 		if createdIssue != nil {
 			_, _ = fmt.Fprintf(g.stdout(), "\n GitHub issue · %s\n", createdIssue.HTMLURL)

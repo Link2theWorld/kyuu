@@ -435,8 +435,40 @@ func TestAudit_NoLLMvsMockOpenAIAndOllamaParity_Webhooks_Exports_AndGitHubIssue(
 		t.Fatalf("JSONL findings = %d (err=%v), want 14", len(parsedJSONL), err)
 	}
 
-	// Verify GitHub Issue creation transitions finding to StatusTicketed.
+	// Verify the self-contained HTML export is written during a normal audit and stays sanitized.
 	issueDir := filepath.Dir(jsonlPath)
+	htmlPath := filepath.Join(issueDir, "audit-report.html")
+	gHTML := app.GlobalOptions{
+		ConfigPath: filepath.Join(issueDir, "kyuu.yaml"),
+		NoLLM:      true,
+		NoColor:    true,
+		Passphrase: "parity-passphrase",
+		Stdout:     io.Discard,
+		Stderr:     io.Discard,
+		Now:        func() time.Time { return refNow },
+	}
+	if _, err := app.RunAudit(context.Background(), gHTML, app.AuditOptions{
+		NoNotify:       true,
+		Quiet:          true,
+		ExportHTMLPath: htmlPath,
+	}); err != nil {
+		t.Fatalf("RunAudit --export-html: %v", err)
+	}
+	rawHTML, err := os.ReadFile(htmlPath)
+	if err != nil {
+		t.Fatalf("read HTML export: %v", err)
+	}
+	htmlText := string(rawHTML)
+	for _, want := range []string{"Audit report", "Zero Trust posture", "Jenkins 2.441", "Sanitized evidence"} {
+		if !strings.Contains(htmlText, want) {
+			t.Errorf("HTML export missing %q", want)
+		}
+	}
+	if strings.Contains(htmlText, "kyuu_synth_") {
+		t.Fatal("raw secret value leaked into HTML export")
+	}
+
+	// Verify GitHub Issue creation transitions finding to StatusTicketed.
 	gIssue := app.GlobalOptions{
 		ConfigPath:       filepath.Join(issueDir, "kyuu.yaml"),
 		NoLLM:            true,

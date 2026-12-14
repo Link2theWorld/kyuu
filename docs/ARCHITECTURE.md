@@ -41,7 +41,7 @@ v0.2 adds egress audit, Cloudflare, ChatOps, Linear, CI gates, and a read-only W
 | `internal/llm` | Module 6 two-layer semantic placeholder `Redactor`, untrusted delimiter and strict JSON schema guard, Claude (official Anthropic Go SDK), OpenAI-compatible (OpenAI, Gemini, DeepSeek, vLLM), Ollama and opt-in CLI clients (Claude Code, Codex, Antigravity), offline API-key provider detection, token budget enforcement and read-only `AskEngine` |
 | `internal/ui` / `internal/i18n` | Myntra four-tier surface tokens, risk color mapping, TrueColor / 16-color / `NO_COLOR` terminal renderer, English-first catalog, and copy validator |
 | `internal/notifiers` | Outbound cards for Telegram, ntfy, Email (SMTP and Resend), Discord, Slack, generic webhook, Microsoft Teams Workflows, and PagerDuty (intrusion only), with `MinimalDetail` and `DefangURL` enforcement |
-| `internal/exporters` | GitHub Issues exporter, repository-scoped SARIF v2.1.0 exporter, and `0600` sanitized JSONL exporter |
+| `internal/exporters` | GitHub Issues exporter, repository-scoped SARIF v2.1.0 exporter, `0600` sanitized JSONL exporter, and self-contained script-free HTML audit report exporter |
 | `internal/ticketing` | Linear (create, fingerprint lookup, `SyncFixedToDone`), GitLab Issues, and Jira Cloud clients with sanitized issue bodies |
 | `internal/chatops` | Slack App (Socket Mode and HTTP interactivity), Discord Bot (Gateway and HTTP interactions), HMAC-SHA256 / Ed25519 verification, and ledger-backed `Authorizer` |
 | `internal/ci` | Pre-merge gate (secrets, vulnerable dependencies, container and Kubernetes manifest privileges) with SARIF output, and CycloneDX 1.5 SBOM generator |
@@ -96,7 +96,7 @@ flowchart LR
   TPL --> OUT
 
   OUT --> NOTIF["Telegram / ntfy / Email / Discord / Slack / Webhook / Teams"]
-  OUT --> EXP["GitHub Issues / Linear / GitLab / Jira / Repo-Only SARIF / JSONL"]
+  OUT --> EXP["GitHub Issues / Linear / GitLab / Jira / Repo-Only SARIF / JSONL / HTML Report"]
 
   DBS --> TRAP["Trap Recommender and Bundle Planner"]
   DBS --> EGA["Egress Allowlist Generator"]

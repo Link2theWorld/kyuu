@@ -145,7 +145,7 @@ docker build -t kyuu:v0.5.2 .
  Isolate host · Rotate credentials · Review logins · Block source
 ```
 
-Findings route straight to the tools you already check: **Telegram, ntfy, Email, Discord, Slack, Microsoft Teams, PagerDuty, Linear, GitHub Issues, GitLab Issues, Jira Cloud, SARIF v2.1.0, and JSONL**.
+Findings route straight to the tools you already check: **Telegram, ntfy, Email, Discord, Slack, Microsoft Teams, PagerDuty, Linear, GitHub Issues, GitLab Issues, Jira Cloud, SARIF v2.1.0, JSONL, and self-contained HTML reports**.
 
 ---
 
@@ -578,7 +578,7 @@ kyuu init [--non-interactive] [--host <id=user@host:port>] [--ssh-key <path>] [-
           [--external-view <none|shodan_internetdb|external_probe|both>] [--write-target-script <dir>]
 
 kyuu audit [--only-new] [--notify] [--no-notify]
-           [--export-jsonl <path>] [--export-sarif <path>]
+           [--export-jsonl <path>] [--export-sarif <path>] [--export-html <path>]
            [--create-github-issue <id> --github-repo <owner/repo>]
            [--sync-linear] [--create-gitlab-issue <id> --gitlab-project <id>]
            [--create-jira-issue <id> --jira-project <key>] [--mitigation-draft <id>]

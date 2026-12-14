@@ -353,6 +353,44 @@ func TestV3_Audit_AllNotifiers_LinearAutoClose_GitLab_Jira_AndMitigationDraft(t 
 	}
 
 	targetShortID := rep.Findings[0].ShortID()
+	badHTMLDir := filepath.Join(tmpDir, "html-export-target-is-directory")
+	if err := os.Mkdir(badHTMLDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	_, err = RunAudit(context.Background(), g, AuditOptions{
+		NoNotify:            true,
+		CreateGitLabIssueID: targetShortID,
+		GitLabProject:       "acme/sec",
+		CreateJiraIssueID:   targetShortID,
+		JiraProject:         "SEC",
+		ExportHTMLPath:      badHTMLDir,
+	})
+	if err == nil {
+		t.Fatal("RunAudit with a directory as --export-html target unexpectedly succeeded")
+	}
+	if gitlabHits.Load() != 0 || jiraHits.Load() != 0 {
+		t.Fatalf("HTML export preflight failure happened after ticket creation: gitlab=%d jira=%d", gitlabHits.Load(), jiraHits.Load())
+	}
+
+	missingDirectoryTarget := filepath.Join(tmpDir, "html-export-new-directory") + string(os.PathSeparator)
+	out.Reset()
+	_, err = RunAudit(context.Background(), g, AuditOptions{
+		NoNotify:            true,
+		CreateGitLabIssueID: targetShortID,
+		GitLabProject:       "acme/sec",
+		CreateJiraIssueID:   targetShortID,
+		JiraProject:         "SEC",
+		ExportHTMLPath:      missingDirectoryTarget,
+	})
+	if err == nil {
+		t.Fatal("RunAudit with a missing trailing-slash --export-html target unexpectedly succeeded")
+	}
+	if gitlabHits.Load() != 0 || jiraHits.Load() != 0 {
+		t.Fatalf("trailing-slash HTML preflight failure happened after ticket creation: gitlab=%d jira=%d", gitlabHits.Load(), jiraHits.Load())
+	}
+
+	htmlPath := filepath.Join(tmpDir, "audit-ticketed.html")
 	out.Reset()
 	_, err = RunAudit(context.Background(), g, AuditOptions{
 		NoNotify:            true,
@@ -361,6 +399,7 @@ func TestV3_Audit_AllNotifiers_LinearAutoClose_GitLab_Jira_AndMitigationDraft(t 
 		CreateJiraIssueID:   targetShortID,
 		JiraProject:         "SEC",
 		MitigationDraftID:   targetShortID,
+		ExportHTMLPath:      htmlPath,
 	})
 	if err != nil {
 		t.Fatalf("RunAudit(gitlab+jira+mitigation-draft): %v", err)
@@ -373,6 +412,14 @@ func TestV3_Audit_AllNotifiers_LinearAutoClose_GitLab_Jira_AndMitigationDraft(t 
 	}
 	if err := ui.ValidateCopy(out.String()); err != nil {
 		t.Fatalf("copy violation: %v\n%s", err, out.String())
+	}
+	rawHTML, err := os.ReadFile(htmlPath)
+	if err != nil {
+		t.Fatalf("read ticketed HTML report: %v", err)
+	}
+	htmlText := string(rawHTML)
+	if !strings.Contains(htmlText, "ticketed") || !strings.Contains(htmlText, mockSrv.URL+"/browse/SEC-42") {
+		t.Fatalf("HTML report does not reflect ticketed status and Jira URL after ticketing actions")
 	}
 
 	// Second audit with offline snapshots cleared -> previously active cloud findings transition to fixed -> SyncFixedToDone closes Linear ticket!
