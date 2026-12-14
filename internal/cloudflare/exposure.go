@@ -209,9 +209,10 @@ type cfRuleset struct {
 	ID    string `json:"id"`
 	Phase string `json:"phase"`
 	Rules []struct {
-		ID      string `json:"id"`
-		Action  string `json:"action"`
-		Enabled *bool  `json:"enabled"`
+		ID         string `json:"id"`
+		Action     string `json:"action"`
+		Expression string `json:"expression"`
+		Enabled    *bool  `json:"enabled"`
 	} `json:"rules"`
 }
 

@@ -654,8 +654,9 @@ func runApproveCmd(ctx context.Context, g *app.GlobalOptions, args []string, std
 	var opts app.ApproveOptions
 	fs.StringVar(&opts.IP, "ip", "", "Public attacker IP address to mitigate in Cloudflare WAF")
 	fs.StringVar(&opts.Approver, "approver", "", "Approver identifier matching cloudflare.waf.allowed_approvers")
-	fs.StringVar(&opts.Action, "action", "managed_challenge", "Cloudflare WAF action: managed_challenge or block")
-	fs.StringVar(&opts.TTL, "ttl", "168h", "Automatic expiration TTL (default 168h, maximum 168h)")
+	fs.StringVar(&opts.Action, "action", "", "Cloudflare action: managed_challenge (default), block or under_attack")
+	fs.StringVar(&opts.TTL, "ttl", "", "Automatic expiration TTL (maximum 168h; required for under_attack)")
+	fs.StringVar(&opts.Rollback, "rollback", "", "Roll back an IP List or Under Attack mitigation by request ID")
 	fs.StringVar(&opts.Reason, "reason", "", "Optional factual audit note recorded in Audit Ledger")
 	fs.BoolVar(&opts.SubmitCrowdSec, "submit-crowdsec", false, "Submit passive CrowdSec signal when IP triggered an internal canary")
 
@@ -961,11 +962,14 @@ Flags:
 	case "approve":
 		_, _ = fmt.Fprint(w, `Usage:
   kyuu approve --ip <ip> --approver <id> [--action <managed_challenge|block>] [--ttl <dur>] [--submit-crowdsec]
+  kyuu approve --action under_attack --ttl <dur> --approver <id>
+  kyuu approve --rollback <request-id> --approver <id>
 
 Flags:
   --ip <ip>                              Public attacker IP address to challenge or block
   --approver <id>                        Approver identifier listed in cloudflare.waf.allowed_approvers
-  --action <managed_challenge|block>     Cloudflare WAF rule action (default managed_challenge)
+  --action <managed_challenge|block|under_attack>  Cloudflare action (default managed_challenge)
+  --rollback <request-id>                Roll back an IP List or Under Attack mitigation
   --ttl <dur>                            Automatic rule expiration duration (default 168h, max 168h)
   --submit-crowdsec                      Submit passive CrowdSec signal when IP triggered an internal canary
 `)

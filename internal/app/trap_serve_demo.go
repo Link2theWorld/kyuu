@@ -1027,6 +1027,8 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 	defer auditTicker.Stop()
 	dailyTicker := time.NewTicker(24 * time.Hour)
 	defer dailyTicker.Stop()
+	wafExpiryTicker := time.NewTicker(time.Minute)
+	defer wafExpiryTicker.Stop()
 	var enforceTick <-chan time.Time
 	if enforceRT != nil {
 		enforceTicker := time.NewTicker(enforceRT.sweepInterval())
@@ -1063,9 +1065,12 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			sweepEnforcement()
 		case <-enforceTick:
 			sweepEnforcement()
+		case <-wafExpiryTicker.C:
+			if _, err := revokeExpiredWAFRules(ctx, cfg, wafGate, g.nowUTC()); err != nil {
+				_, _ = fmt.Fprintf(g.stderr(), "Cloudflare expiry: %v\n", err)
+			}
 		case <-dailyTicker.C:
 			_, _ = st.PruneRetention(ctx, cfg.Storage.RetentionDays, g.nowUTC())
-			_, _ = revokeExpiredWAFRules(ctx, cfg, wafGate, g.nowUTC())
 			if autoResponder != nil {
 				_, _ = autoResponder.Engine().RevokeExpired(ctx, g.nowUTC())
 			}

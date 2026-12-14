@@ -244,6 +244,13 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		return nil, err
 	}
 	allFacts = append(allFacts, adFacts...)
+	if effCfg.Cloudflare.Enabled && effCfg.Cloudflare.SecurityEvents.Enabled {
+		correlations, err := correlateCloudflareEvents(ctx, st, effCfg.Cloudflare.SecurityEvents, round, globalFacts)
+		if err != nil {
+			return nil, err
+		}
+		allFacts = append(allFacts, correlations...)
+	}
 	round.finish(allFacts)
 
 	// 2. Persist facts and accumulate user login history observations in SQLite.

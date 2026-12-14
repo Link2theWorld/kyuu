@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -141,4 +142,44 @@ func (s *SQLiteTelemetryStore) Count(ctx context.Context) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM tarpit_telemetry`).Scan(&n)
 	return n, err
+}
+
+type TelemetryObservation struct {
+	ID, SourceIP string
+	RecordedAt   time.Time
+}
+
+// ReadTelemetrySnapshot reads only correlation metadata from an operator-exported SQLite snapshot.
+func ReadTelemetrySnapshot(ctx context.Context, path string, since, until time.Time) ([]TelemetryObservation, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: "mode=ro"}
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	rows, err := db.QueryContext(ctx, `SELECT id, source_ip, recorded_at
+FROM tarpit_telemetry WHERE recorded_at >= ? AND recorded_at <= ? ORDER BY recorded_at, id`,
+		since.UTC().Format(tarpitTimeLayout), until.UTC().Format(tarpitTimeLayout))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TelemetryObservation
+	for rows.Next() {
+		var event TelemetryObservation
+		var at string
+		if err := rows.Scan(&event.ID, &event.SourceIP, &at); err != nil {
+			return nil, err
+		}
+		event.RecordedAt, err = time.Parse(tarpitTimeLayout, at)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, event)
+	}
+	return out, rows.Err()
 }

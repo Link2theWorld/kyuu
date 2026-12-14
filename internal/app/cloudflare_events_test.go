@@ -1,0 +1,111 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/cloudflare"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/tarpit"
+)
+
+func TestCloudflareSecurityEventsCorrelateTarpitSequenceAndCanary(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/graphql" || r.Header.Get("Authorization") != "Bearer readonly-fixture" {
+			t.Error("unexpected GraphQL method, path or token")
+		}
+		var req struct {
+			Variables struct {
+				ZoneTag string
+				Filter  map[string]string
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		if req.Variables.ZoneTag != "zone-id" || req.Variables.Filter["datetime_geq"] != "2026-01-02T02:04:05Z" ||
+			req.Variables.Filter["datetime_leq"] != "2026-01-02T03:04:05Z" {
+			t.Errorf("unexpected GraphQL variables: %+v", req.Variables)
+		}
+		fmt.Fprint(w, `{"data":{"viewer":{"zones":[{"firewallEventsAdaptive":[
+			{"clientIP":"203.0.113.7","datetime":"2026-01-02T03:00:00Z","action":"block","source":"waf","rayName":"fixture-a"},
+			{"clientIP":"198.51.100.3","datetime":"2026-01-02T03:01:00Z","action":"challenge","source":"waf","rayName":"fixture-b"}
+		]}]}}}`)
+	}))
+	defer server.Close()
+	vault, err := security.OpenVault(filepath.Join(dir, "vault"), "test vault passphrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.Set("cf-read", "readonly-fixture"); err != nil {
+		t.Fatal(err)
+	}
+	collector, err := cloudflare.NewSecurityEventsCollector(cloudflare.ExposureConfig{
+		BaseURL: server.URL, HTTPClient: server.Client(), ReadOnlyTokenVaultRef: "cf-read", ZoneIDs: []string{"zone-id"},
+	}, vault, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts, err := collector.Collect(ctx, core.TargetConfig{ID: "cloudflare-security-events"})
+	if err != nil || len(facts) != 2 {
+		t.Fatalf("collect: %d facts, %v", len(facts), err)
+	}
+	st, err := store.Open(filepath.Join(dir, "kyuu.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.RecordTrapEvent(ctx, core.TrapTriggerEvent{
+		ID: "canary-hit", SourceIP: "203.0.113.7", TriggeredAt: now.Add(-time.Minute), Tier: core.TrapTierInternal,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := filepath.Join(dir, "tarpit snapshot.db")
+	telemetry, err := tarpit.OpenSQLiteTelemetryStore(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []tarpit.TelemetryRecord{
+		{ID: "too-early", SourceIP: "203.0.113.7", RecordedAt: now.Add(-20 * time.Minute)},
+		{ID: "tarpit-first", SourceIP: "203.0.113.7", RecordedAt: now.Add(-5 * time.Minute)},
+		{ID: "tarpit-second", SourceIP: "::ffff:203.0.113.7", RecordedAt: now.Add(-4 * time.Minute)},
+		{ID: "different-address", SourceIP: "192.0.2.5", RecordedAt: now.Add(-3 * time.Minute)},
+	} {
+		row.ExpiresAt = now.Add(time.Hour)
+		if err := telemetry.RecordTelemetry(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := telemetry.Close(); err != nil {
+		t.Fatal(err)
+	}
+	correlations, err := correlateCloudflareEvents(ctx, st, core.CloudflareSecurityEvents{TarpitSnapshotPath: snapshot}, newAuditRound(), facts)
+	if err != nil || len(correlations) != 3 {
+		t.Fatalf("correlate: %d facts, %v", len(correlations), err)
+	}
+	want := map[string]string{"tarpit-first": "tarpit", "tarpit-second": "tarpit", "canary-hit": "canary"}
+	for _, match := range correlations {
+		id := edgeFactString(match, "matched_event_id")
+		if want[id] == "" || want[id] != edgeFactString(match, "matched_kind") || edgeFactString(match, "edge_event_id") != facts[0].ID {
+			t.Fatalf("unexpected correlation: %+v", match.Data)
+		}
+		delete(want, id)
+	}
+	if _, err := st.UpsertFacts(ctx, append(facts, correlations...)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.ListFacts(ctx, "", cloudflareCorrelationKind); err != nil || len(got) != 3 {
+		t.Fatalf("persisted correlations: %d, %v", len(got), err)
+	}
+}
