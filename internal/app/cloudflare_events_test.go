@@ -22,6 +22,10 @@ func TestCloudflareSecurityEventsCorrelateTarpitSequenceAndCanary(t *testing.T) 
 	dir := t.TempDir()
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/zones" {
+			fmt.Fprint(w, `{"success":true,"result":[{"id":"bad-zone"},{"id":"zone-id"}]}`)
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/graphql" || r.Header.Get("Authorization") != "Bearer readonly-fixture" {
 			t.Error("unexpected GraphQL method, path or token")
 		}
@@ -33,6 +37,10 @@ func TestCloudflareSecurityEventsCorrelateTarpitSequenceAndCanary(t *testing.T) 
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Error(err)
+		}
+		if req.Variables.ZoneTag == "bad-zone" {
+			http.Error(w, "analytics unavailable", http.StatusServiceUnavailable)
+			return
 		}
 		if req.Variables.ZoneTag != "zone-id" || req.Variables.Filter["datetime_geq"] != "2026-01-02T02:04:05Z" ||
 			req.Variables.Filter["datetime_leq"] != "2026-01-02T03:04:05Z" {
@@ -52,14 +60,18 @@ func TestCloudflareSecurityEventsCorrelateTarpitSequenceAndCanary(t *testing.T) 
 		t.Fatal(err)
 	}
 	collector, err := cloudflare.NewSecurityEventsCollector(cloudflare.ExposureConfig{
-		BaseURL: server.URL, HTTPClient: server.Client(), ReadOnlyTokenVaultRef: "cf-read", ZoneIDs: []string{"zone-id"},
+		BaseURL: server.URL, HTTPClient: server.Client(), ReadOnlyTokenVaultRef: "cf-read",
 	}, vault, func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
 	}
-	facts, err := collector.Collect(ctx, core.TargetConfig{ID: "cloudflare-security-events"})
-	if err != nil || len(facts) != 2 {
-		t.Fatalf("collect: %d facts, %v", len(facts), err)
+	sources := &v3Sources{global: []scopedCollector{{
+		collector: collector, target: core.TargetConfig{ID: "cloudflare-security-events"}, kind: core.SourceKindCloudflare,
+	}}}
+	collectionRound := newAuditRound()
+	facts, err := sources.collectRound(ctx, collectionRound)
+	if err != nil || len(facts) != 2 || len(collectionRound.failures()) != 1 {
+		t.Fatalf("collect: %d facts, failures %v, error %v", len(facts), collectionRound.failures(), err)
 	}
 	st, err := store.Open(filepath.Join(dir, "kyuu.db"))
 	if err != nil {

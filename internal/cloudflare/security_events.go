@@ -71,6 +71,7 @@ func (c *SecurityEventsCollector) Collect(ctx context.Context, target core.Targe
 	}
 	now := c.now().UTC().Truncate(time.Second)
 	var facts []core.Fact
+	var zoneFailures []error
 	for _, zone := range zoneIDs {
 		zone = strings.TrimSpace(zone)
 		if zone == "" {
@@ -78,11 +79,15 @@ func (c *SecurityEventsCollector) Collect(ctx context.Context, target core.Targe
 		}
 		events, err := c.collectZone(ctx, token, target.ID, zone, now)
 		if err != nil {
-			return nil, fmt.Errorf("cloudflare: security events for zone %s: %w", zone, err)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			zoneFailures = append(zoneFailures, fmt.Errorf("cloudflare: security events for zone %s: %w", zone, err))
+			continue
 		}
 		facts = append(facts, events...)
 	}
-	return facts, nil
+	return facts, errors.Join(zoneFailures...)
 }
 
 func (c *SecurityEventsCollector) collectZone(ctx context.Context, token, target, zone string, now time.Time) ([]core.Fact, error) {

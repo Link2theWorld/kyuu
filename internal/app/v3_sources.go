@@ -314,6 +314,9 @@ func (s *v3Sources) collectRound(ctx context.Context, round *auditRound) ([]core
 			if err := round.fail(ctx, src, err); err != nil {
 				return nil, err
 			}
+			if sc.collector.ID() == cloudflare.SecurityEventsCollectorID {
+				out = append(out, facts...)
+			}
 			continue
 		}
 		round.ok(sc.target.ID)
