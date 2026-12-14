@@ -156,10 +156,20 @@ func TestIPListAddRemoveExpiryAndCapacity(t *testing.T) {
 	if _, err := applyEdgeFixture(t, gate, WAFActionBlock, "203.0.113.10", now); !errors.Is(err, ErrIPListFull) {
 		t.Fatalf("full list error = %v", err)
 	}
+	gate.cfg.SavePending = func(rule WAFAppliedRule) error {
+		restarted.TrackAppliedRules([]WAFAppliedRule{rule})
+		return nil
+	}
+	gate.cfg.UpdatePending = func(rule WAFAppliedRule) error {
+		if !rule.ExpiresAt.After(now) {
+			restarted.TrackAppliedRules([]WAFAppliedRule{rule})
+		}
+		return nil
+	}
 	if _, err := applyEdgeFixture(t, gate, WAFActionBlock, "203.0.113.11", now); err == nil {
 		t.Fatal("expected uncertain list operation to fail approval")
 	}
-	if ids, err := gate.RevokeExpired(context.Background(), now.Add(time.Minute)); err != nil || len(ids) != 1 {
+	if ids, err := restarted.RevokeExpired(context.Background(), now.Add(time.Minute)); err != nil || len(ids) != 1 {
 		t.Fatalf("cleanup after uncertain list operation: %v, %v", ids, err)
 	}
 	mu.Lock()

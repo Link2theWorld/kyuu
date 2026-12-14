@@ -466,19 +466,22 @@ func (g *WAFApprovalGate) TrackAppliedRules(rules []WAFAppliedRule) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	seen := make(map[string]bool, len(g.appliedRules))
-	for _, existing := range g.appliedRules {
+	seen := make(map[string]int, len(g.appliedRules))
+	for i, existing := range g.appliedRules {
 		if id := strings.TrimSpace(existing.RuleID); id != "" {
-			seen[id] = true
+			seen[id] = i
 		}
 	}
 	for _, r := range rules {
 		id := strings.TrimSpace(r.RuleID)
-		if id != "" && seen[id] {
+		if i, ok := seen[id]; ok {
+			if r.SeparatelyPersisted() {
+				g.appliedRules[i] = r
+			}
 			continue
 		}
 		if id != "" {
-			seen[id] = true
+			seen[id] = len(g.appliedRules)
 		}
 		g.appliedRules = append(g.appliedRules, r)
 	}
