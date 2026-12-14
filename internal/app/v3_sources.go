@@ -93,7 +93,7 @@ func registerV3HostCollectors(reg *core.Registry, cfg *core.Config, now func() t
 }
 
 // buildV3Sources resolves configured global collectors. Every remote collector is strictly read-only
-// (HTTP GET with Vault-resolved tokens); none is constructed unless explicitly configured.
+// (read-only API calls with Vault-resolved tokens); none is constructed unless explicitly configured.
 func buildV3Sources(cfg *core.Config, vault *security.Vault, httpClient *http.Client, now func() time.Time) (*v3Sources, error) {
 	src := &v3Sources{}
 	if cfg == nil {
@@ -123,6 +123,29 @@ func buildV3Sources(cfg *core.Config, vault *security.Vault, httpClient *http.Cl
 			return nil, err
 		}
 		src.global = append(src.global, scopedCollector{collector: col, target: core.TargetConfig{ID: "cloudflare"}, kind: core.SourceKindCloudflare})
+		if cfg.Cloudflare.SecurityEvents.Enabled {
+			zones := cfg.Cloudflare.ZoneIDs
+			if len(zones) == 0 {
+				zones = []string{""}
+			}
+			for _, zone := range zones {
+				zone = strings.TrimSpace(zone)
+				id := "cloudflare-security-events"
+				var zoneIDs []string
+				if zone != "" {
+					zoneIDs = []string{zone}
+					id += ":" + zone
+				}
+				events, err := cloudflare.NewSecurityEventsCollector(cloudflare.ExposureConfig{
+					BaseURL: cfg.Cloudflare.APIBaseURL, ReadOnlyTokenVaultRef: cfg.Cloudflare.ReadOnlyTokenVaultRef,
+					ZoneIDs: zoneIDs, HTTPClient: httpClient,
+				}, vault, now)
+				if err != nil {
+					return nil, err
+				}
+				src.global = append(src.global, scopedCollector{collector: events, target: core.TargetConfig{ID: id}, kind: core.SourceKindCloudflare})
+			}
+		}
 	}
 
 	for _, a := range cfg.Cloud.Accounts {
@@ -290,6 +313,9 @@ func (s *v3Sources) collectRound(ctx context.Context, round *auditRound) ([]core
 			src := sourceRef{kind: sc.kind, id: firstNonEmpty(sc.name, sc.target.ID), collector: sc.collector.ID(), key: sc.target.ID}
 			if err := round.fail(ctx, src, err); err != nil {
 				return nil, err
+			}
+			if sc.collector.ID() == cloudflare.SecurityEventsCollectorID {
+				out = append(out, facts...)
 			}
 			continue
 		}

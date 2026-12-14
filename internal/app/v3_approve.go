@@ -25,6 +25,7 @@ type ApproveOptions struct {
 	TTL            string
 	Reason         string
 	SubmitCrowdSec bool
+	Rollback       string
 }
 
 // ApproveResult summarizes an approved and executed Cloudflare WAF mitigation.
@@ -64,6 +65,24 @@ func newWAFGate(g GlobalOptions, cfg *core.Config, vault *security.Vault, ledger
 		DefaultAction:         cloudflare.WAFAction(strings.TrimSpace(cfg.Cloudflare.WAF.DefaultAction)),
 		DefaultTTL:            ttl,
 		HTTPClient:            g.HTTPClient,
+		IPList: cloudflare.IPListConfig{
+			Enabled:       cfg.Cloudflare.WAF.IPList.Enabled,
+			AccountID:     strings.TrimSpace(cfg.Cloudflare.WAF.IPList.AccountID),
+			ID:            strings.TrimSpace(cfg.Cloudflare.WAF.IPList.ListID),
+			Name:          strings.TrimSpace(cfg.Cloudflare.WAF.IPList.ListName),
+			TokenVaultRef: cfg.Cloudflare.WAF.IPList.TokenVaultRef,
+		},
+		UnderAttack: cloudflare.UnderAttackConfig{
+			Enabled:       cfg.Cloudflare.WAF.UnderAttack.Enabled,
+			TokenVaultRef: cfg.Cloudflare.WAF.UnderAttack.TokenVaultRef,
+		},
+		SavePending:   func(rule cloudflare.WAFAppliedRule) error { return writePendingWAFRule(cfg, rule, true) },
+		UpdatePending: func(rule cloudflare.WAFAppliedRule) error { return writePendingWAFRule(cfg, rule, false) },
+		CurrentPending: func(rule cloudflare.WAFAppliedRule) (cloudflare.WAFAppliedRule, error) {
+			return currentPendingWAFRule(cfg, rule)
+		},
+		DeletePending:       func(rule cloudflare.WAFAppliedRule) error { return deletePendingWAFRule(cfg, rule) },
+		WithPendingMutation: func(ctx context.Context, fn func() error) error { return withPendingWAFMutation(ctx, cfg, fn) },
 	}, vault, ledger)
 }
 
@@ -71,9 +90,6 @@ func newWAFGate(g GlobalOptions, cfg *core.Config, vault *security.Vault, ledger
 // default-off opt-in, separate minimal-privilege token, approver allowlist, managed_challenge default,
 // at most 7-day expiry, and request / approval / execution Ledger entries written before the API call.
 func RunApprove(ctx context.Context, g GlobalOptions, opts ApproveOptions) (*ApproveResult, error) {
-	if strings.TrimSpace(opts.IP) == "" {
-		return nil, errors.New("app: --ip <ip> is required")
-	}
 	if strings.TrimSpace(opts.Approver) == "" {
 		return nil, errors.New("app: --approver <id> is required")
 	}
@@ -81,8 +97,19 @@ func RunApprove(ctx context.Context, g GlobalOptions, opts ApproveOptions) (*App
 	if action == "" {
 		action = cloudflare.WAFActionManagedChallenge
 	}
-	if action != cloudflare.WAFActionManagedChallenge && action != cloudflare.WAFActionBlock {
-		return nil, fmt.Errorf("app: --action %q must be managed_challenge or block", opts.Action)
+	switch {
+	case opts.Rollback != "":
+		if opts.IP != "" || opts.Action != "" || opts.TTL != "" || opts.SubmitCrowdSec {
+			return nil, errors.New("app: --rollback cannot be combined with --ip, --action, --ttl or --submit-crowdsec")
+		}
+	case action == cloudflare.WAFActionUnderAttack:
+		if opts.IP != "" || opts.SubmitCrowdSec || strings.TrimSpace(opts.TTL) == "" {
+			return nil, errors.New("app: under_attack requires explicit --ttl and disallows --ip and --submit-crowdsec")
+		}
+	case action != cloudflare.WAFActionManagedChallenge && action != cloudflare.WAFActionBlock:
+		return nil, fmt.Errorf("app: --action %q must be managed_challenge, block or under_attack", opts.Action)
+	case strings.TrimSpace(opts.IP) == "":
+		return nil, errors.New("app: --ip <ip> is required")
 	}
 	ttl := maxWAFTTL
 	if raw := strings.TrimSpace(opts.TTL); raw != "" {
@@ -114,6 +141,22 @@ func RunApprove(ctx context.Context, g GlobalOptions, opts ApproveOptions) (*App
 	gate, err := newWAFGate(g, cfg, vault, ledger)
 	if err != nil {
 		return nil, err
+	}
+	if opts.Rollback != "" {
+		rules, err := loadPendingWAFRules(cfg)
+		if err != nil {
+			return nil, err
+		}
+		for _, rule := range rules {
+			if rule.RequestID == opts.Rollback {
+				if err := gate.Rollback(ctx, rule, strings.TrimSpace(opts.Approver)); err != nil {
+					return nil, err
+				}
+				_, _ = fmt.Fprintf(g.stdout(), " Cloudflare mitigation rolled back · %s\n", rule.RequestID)
+				return &ApproveResult{Applied: rule}, nil
+			}
+		}
+		return nil, errors.New("app: no tracked IP List or Under Attack mitigation with that request ID")
 	}
 
 	now := g.nowUTC()
@@ -153,7 +196,11 @@ func RunApprove(ctx context.Context, g GlobalOptions, opts ApproveOptions) (*App
 	}
 
 	out := g.stdout()
-	_, _ = fmt.Fprintf(out, " Cloudflare WAF rule applied · %s · %s\n", applied.SourceIP, applied.Action)
+	if applied.SeparatelyPersisted() {
+		_, _ = fmt.Fprintf(out, " Cloudflare mitigation applied · %s · %s\n", firstNonEmpty(applied.SourceIP, applied.ZoneID), applied.Action)
+	} else {
+		_, _ = fmt.Fprintf(out, " Cloudflare WAF rule applied · %s · %s\n", applied.SourceIP, applied.Action)
+	}
 	_, _ = fmt.Fprintf(out, "   Request       %s\n", applied.RequestID)
 	_, _ = fmt.Fprintf(out, "   Rule          %s · zone %s\n", applied.RuleID, applied.ZoneID)
 	_, _ = fmt.Fprintf(out, "   Approver      %s\n", applied.ApproverID)
@@ -242,6 +289,9 @@ func saveWAFRuleRecords(cfg *core.Config, rules []cloudflare.WAFAppliedRule) err
 }
 
 func appendWAFRuleRecord(cfg *core.Config, rule cloudflare.WAFAppliedRule) error {
+	if rule.SeparatelyPersisted() {
+		return nil
+	}
 	rules, err := loadWAFRuleRecords(cfg)
 	if err != nil {
 		return err
@@ -261,15 +311,24 @@ func revokeExpiredWAFRules(ctx context.Context, cfg *core.Config, gate *cloudfla
 		return nil, err
 	}
 	tracker, canTrack := any(gate).(wafRuleTracker)
-	if canTrack && len(persisted) > 0 {
-		tracker.TrackAppliedRules(persisted)
-	}
-	revoked, err := gate.RevokeExpired(ctx, now)
+	pending, err := loadPendingWAFRules(cfg)
 	if err != nil {
-		return revoked, err
+		return nil, err
 	}
 	if canTrack {
-		return revoked, saveWAFRuleRecords(cfg, tracker.AppliedRules())
+		tracker.TrackAppliedRules(append(persisted, pending...))
 	}
-	return revoked, nil
+	revoked, revokeErr := gate.RevokeExpired(ctx, now)
+	if canTrack {
+		var legacy []cloudflare.WAFAppliedRule
+		for _, rule := range tracker.AppliedRules() {
+			if !rule.SeparatelyPersisted() {
+				legacy = append(legacy, rule)
+			}
+		}
+		if len(legacy) != len(persisted) {
+			return revoked, errors.Join(revokeErr, saveWAFRuleRecords(cfg, legacy))
+		}
+	}
+	return revoked, revokeErr
 }

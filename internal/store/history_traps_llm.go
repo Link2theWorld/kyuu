@@ -513,6 +513,29 @@ FROM trap_events WHERE 1=1`
 	return out, rows.Err()
 }
 
+// VisitTrapEventSources streams non-test canary event metadata newest-first.
+func (s *Store) VisitTrapEventSources(ctx context.Context, since, until time.Time, visit func(id, source string, at time.Time)) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, source_ip, triggered_at FROM trap_events
+WHERE self_test = 0 AND triggered_at >= ? AND triggered_at <= ? ORDER BY triggered_at DESC, id DESC`,
+		formatTime(since), formatTime(until))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, source, ts string
+		if err := rows.Scan(&id, &source, &ts); err != nil {
+			return err
+		}
+		at, err := parseTime(ts)
+		if err != nil {
+			return err
+		}
+		visit(id, source, at)
+	}
+	return rows.Err()
+}
+
 func redactionMapAAD(sessionID string) []byte {
 	return []byte("kyuu-redaction-map:" + sessionID)
 }

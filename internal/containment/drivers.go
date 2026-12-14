@@ -567,6 +567,10 @@ func (a *CloudflareEdgeAdapter) MitigateIP(ctx context.Context, spec BlockIPSpec
 		meta["zone_id"] = applied.ZoneID
 		meta["ruleset_id"] = applied.RulesetID
 		meta["rule_id"] = applied.RuleID
+		if applied.ListID != "" {
+			meta["list_id"] = applied.ListID
+			meta["list_account_id"] = applied.ListAccountID
+		}
 		if a.OnApplied != nil {
 			a.OnApplied(applied)
 		}
@@ -583,13 +587,16 @@ func (a *CloudflareEdgeAdapter) RevokeIP(ctx context.Context, spec BlockIPSpec, 
 	if a.RevokeHook != nil {
 		return a.RevokeHook(ctx, spec.CanonicalIP(), receipt.Metadata["rule_id"])
 	}
-	if a.Gate != nil && a.Gate.Enabled() && receipt.Metadata["rule_id"] != "" && receipt.Metadata["ruleset_id"] != "" {
+	if a.Gate != nil && a.Gate.Enabled() && receipt.Metadata["rule_id"] != "" && (receipt.Metadata["ruleset_id"] != "" || receipt.Metadata["list_id"] != "") {
 		return a.Gate.Revoke(ctx, cloudflare.WAFAppliedRule{
-			RequestID: receipt.Metadata["request_id"],
-			ZoneID:    receipt.Metadata["zone_id"],
-			RulesetID: receipt.Metadata["ruleset_id"],
-			RuleID:    receipt.Metadata["rule_id"],
-			SourceIP:  spec.CanonicalIP(),
+			RequestID:     receipt.Metadata["request_id"],
+			ZoneID:        receipt.Metadata["zone_id"],
+			RulesetID:     receipt.Metadata["ruleset_id"],
+			RuleID:        receipt.Metadata["rule_id"],
+			SourceIP:      spec.CanonicalIP(),
+			Action:        cloudflare.WAFAction(receipt.Metadata["action"]),
+			ListID:        receipt.Metadata["list_id"],
+			ListAccountID: receipt.Metadata["list_account_id"],
 		}, firstNonEmpty(a.PolicyApprover, "kyuu-containment"))
 	}
 	if a.Gate != nil && a.Gate.Enabled() {

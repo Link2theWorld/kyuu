@@ -292,22 +292,43 @@ type NewlyRegisteredDomainConfig struct {
 // CloudflareConfig configures the read-only Cloudflare exposure collector, the opt-in human-approved
 // WAF gate (separate minimal-privilege token), and the opt-in passive CrowdSec signal client.
 type CloudflareConfig struct {
-	Enabled               bool             `json:"enabled,omitempty" yaml:"enabled,omitempty"`
-	APIBaseURL            string           `json:"api_base_url,omitempty" yaml:"api_base_url,omitempty"`
-	ReadOnlyTokenVaultRef string           `json:"read_only_token_vault_ref,omitempty" yaml:"read_only_token_vault_ref,omitempty"`
-	ZoneIDs               []string         `json:"zone_ids,omitempty" yaml:"zone_ids,omitempty"`
-	WAF                   CloudflareWAF    `json:"waf,omitempty" yaml:"waf,omitempty"`
-	CrowdSec              CrowdSecSettings `json:"crowdsec,omitempty" yaml:"crowdsec,omitempty"`
+	Enabled               bool                     `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	APIBaseURL            string                   `json:"api_base_url,omitempty" yaml:"api_base_url,omitempty"`
+	ReadOnlyTokenVaultRef string                   `json:"read_only_token_vault_ref,omitempty" yaml:"read_only_token_vault_ref,omitempty"`
+	ZoneIDs               []string                 `json:"zone_ids,omitempty" yaml:"zone_ids,omitempty"`
+	SecurityEvents        CloudflareSecurityEvents `json:"security_events,omitempty" yaml:"security_events,omitempty"`
+	WAF                   CloudflareWAF            `json:"waf,omitempty" yaml:"waf,omitempty"`
+	CrowdSec              CrowdSecSettings         `json:"crowdsec,omitempty" yaml:"crowdsec,omitempty"`
+}
+
+type CloudflareSecurityEvents struct {
+	Enabled            bool   `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	TarpitSnapshotPath string `json:"tarpit_snapshot_path,omitempty" yaml:"tarpit_snapshot_path,omitempty"`
 }
 
 // CloudflareWAF configures the opt-in human-approved WAF mitigation gate (disabled by default).
 type CloudflareWAF struct {
-	Enabled          bool     `json:"enabled,omitempty" yaml:"enabled,omitempty"`
-	ZoneID           string   `json:"zone_id,omitempty" yaml:"zone_id,omitempty"`
-	WAFTokenVaultRef string   `json:"waf_token_vault_ref,omitempty" yaml:"waf_token_vault_ref,omitempty"`
-	AllowedApprovers []string `json:"allowed_approvers,omitempty" yaml:"allowed_approvers,omitempty"`
-	DefaultAction    string   `json:"default_action,omitempty" yaml:"default_action,omitempty"`
-	DefaultTTL       string   `json:"default_ttl,omitempty" yaml:"default_ttl,omitempty"`
+	Enabled          bool                  `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	ZoneID           string                `json:"zone_id,omitempty" yaml:"zone_id,omitempty"`
+	WAFTokenVaultRef string                `json:"waf_token_vault_ref,omitempty" yaml:"waf_token_vault_ref,omitempty"`
+	AllowedApprovers []string              `json:"allowed_approvers,omitempty" yaml:"allowed_approvers,omitempty"`
+	DefaultAction    string                `json:"default_action,omitempty" yaml:"default_action,omitempty"`
+	DefaultTTL       string                `json:"default_ttl,omitempty" yaml:"default_ttl,omitempty"`
+	IPList           CloudflareIPList      `json:"ip_list,omitempty" yaml:"ip_list,omitempty"`
+	UnderAttack      CloudflareUnderAttack `json:"under_attack,omitempty" yaml:"under_attack,omitempty"`
+}
+
+type CloudflareIPList struct {
+	Enabled       bool   `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	AccountID     string `json:"account_id,omitempty" yaml:"account_id,omitempty"`
+	ListID        string `json:"list_id,omitempty" yaml:"list_id,omitempty"`
+	ListName      string `json:"list_name,omitempty" yaml:"list_name,omitempty"`
+	TokenVaultRef string `json:"token_vault_ref,omitempty" yaml:"token_vault_ref,omitempty"`
+}
+
+type CloudflareUnderAttack struct {
+	Enabled       bool   `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	TokenVaultRef string `json:"token_vault_ref,omitempty" yaml:"token_vault_ref,omitempty"`
 }
 
 // CrowdSecSettings configures the opt-in passive CrowdSec LAPI signal client (disabled by default).
@@ -501,19 +522,21 @@ type OfflineFactsConfig struct {
 // v2VaultRefFields lists every optional v0.2 / v0.3 vault reference for inline-secret validation.
 func (c *Config) v2VaultRefFields() map[string]string {
 	refs := map[string]string{
-		"cloudflare.read_only_token_vault_ref":   c.Cloudflare.ReadOnlyTokenVaultRef,
-		"cloudflare.waf.waf_token_vault_ref":     c.Cloudflare.WAF.WAFTokenVaultRef,
-		"cloudflare.crowdsec.password_vault_ref": c.Cloudflare.CrowdSec.PasswordVaultRef,
-		"cloudflare.crowdsec.token_vault_ref":    c.Cloudflare.CrowdSec.TokenVaultRef,
-		"ticketing.linear.api_key_vault_ref":     c.Ticketing.Linear.APIKeyVaultRef,
-		"ticketing.gitlab.token_vault_ref":       c.Ticketing.GitLab.TokenVaultRef,
-		"ticketing.jira.token_vault_ref":         c.Ticketing.Jira.TokenVaultRef,
-		"chatops.slack.app_token_vault_ref":      c.ChatOps.Slack.AppTokenVaultRef,
-		"chatops.slack.signing_secret_vault_ref": c.ChatOps.Slack.SigningSecretVaultRef,
-		"chatops.discord.bot_token_vault_ref":    c.ChatOps.Discord.BotTokenVaultRef,
-		"chatops.discord.public_key_vault_ref":   c.ChatOps.Discord.PublicKeyVaultRef,
-		"dashboard.auth_token_vault_ref":         c.Dashboard.AuthTokenVaultRef,
-		"mcp.bearer_token_vault_ref":             c.MCP.BearerTokenVaultRef,
+		"cloudflare.read_only_token_vault_ref":        c.Cloudflare.ReadOnlyTokenVaultRef,
+		"cloudflare.waf.waf_token_vault_ref":          c.Cloudflare.WAF.WAFTokenVaultRef,
+		"cloudflare.waf.ip_list.token_vault_ref":      c.Cloudflare.WAF.IPList.TokenVaultRef,
+		"cloudflare.waf.under_attack.token_vault_ref": c.Cloudflare.WAF.UnderAttack.TokenVaultRef,
+		"cloudflare.crowdsec.password_vault_ref":      c.Cloudflare.CrowdSec.PasswordVaultRef,
+		"cloudflare.crowdsec.token_vault_ref":         c.Cloudflare.CrowdSec.TokenVaultRef,
+		"ticketing.linear.api_key_vault_ref":          c.Ticketing.Linear.APIKeyVaultRef,
+		"ticketing.gitlab.token_vault_ref":            c.Ticketing.GitLab.TokenVaultRef,
+		"ticketing.jira.token_vault_ref":              c.Ticketing.Jira.TokenVaultRef,
+		"chatops.slack.app_token_vault_ref":           c.ChatOps.Slack.AppTokenVaultRef,
+		"chatops.slack.signing_secret_vault_ref":      c.ChatOps.Slack.SigningSecretVaultRef,
+		"chatops.discord.bot_token_vault_ref":         c.ChatOps.Discord.BotTokenVaultRef,
+		"chatops.discord.public_key_vault_ref":        c.ChatOps.Discord.PublicKeyVaultRef,
+		"dashboard.auth_token_vault_ref":              c.Dashboard.AuthTokenVaultRef,
+		"mcp.bearer_token_vault_ref":                  c.MCP.BearerTokenVaultRef,
 	}
 	for i, a := range c.Cloud.Accounts {
 		p := fmt.Sprintf("cloud.accounts[%d].", i)

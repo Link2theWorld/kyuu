@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -141,4 +142,37 @@ func (s *SQLiteTelemetryStore) Count(ctx context.Context) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM tarpit_telemetry`).Scan(&n)
 	return n, err
+}
+
+// VisitTelemetrySnapshot streams correlation metadata from a read-only snapshot newest-first.
+func VisitTelemetrySnapshot(ctx context.Context, path string, since, until time.Time, visit func(id, source string, at time.Time)) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: "mode=ro"}
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	rows, err := db.QueryContext(ctx, `SELECT id, source_ip, recorded_at
+FROM tarpit_telemetry WHERE recorded_at >= ? AND recorded_at <= ? ORDER BY recorded_at DESC, id DESC`,
+		since.UTC().Format(tarpitTimeLayout), until.UTC().Format(tarpitTimeLayout))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, source, ts string
+		if err := rows.Scan(&id, &source, &ts); err != nil {
+			return err
+		}
+		at, err := time.Parse(tarpitTimeLayout, ts)
+		if err != nil {
+			return err
+		}
+		visit(id, source, at)
+	}
+	return rows.Err()
 }

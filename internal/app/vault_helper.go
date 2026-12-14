@@ -237,6 +237,8 @@ func hasV2VaultRefs(cfg *core.Config) bool {
 	for _, ref := range []string{
 		cfg.Cloudflare.ReadOnlyTokenVaultRef,
 		cfg.Cloudflare.WAF.WAFTokenVaultRef,
+		cfg.Cloudflare.WAF.IPList.TokenVaultRef,
+		cfg.Cloudflare.WAF.UnderAttack.TokenVaultRef,
 		cfg.Cloudflare.CrowdSec.PasswordVaultRef,
 		cfg.Cloudflare.CrowdSec.TokenVaultRef,
 		cfg.Ticketing.Linear.APIKeyVaultRef,
