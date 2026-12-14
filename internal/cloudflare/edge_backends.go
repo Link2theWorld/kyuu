@@ -313,20 +313,34 @@ func (g *WAFApprovalGate) addListIP(ctx context.Context, token string, rule *WAF
 		return g.forgetRejected(*rule, listWriteError(err))
 	}
 	rule.ListOperationID = op.ID
+	if err := g.updateListPending(*rule); err != nil {
+		return err
+	}
+	if err := g.waitListOperation(ctx, token, rule.ListAccountID, op); err != nil {
+		if op.ID != "" {
+			// Reconcile the accepted operation on the next cleanup pass, even if
+			// this approval context has expired.
+			rule.ExpiresAt = rule.AppliedAt
+			return errors.Join(err, g.updateListPending(*rule))
+		}
+		return err
+	}
+	return nil
+}
+
+func (g *WAFApprovalGate) updateListPending(rule WAFAppliedRule) error {
 	if g.cfg.UpdatePending != nil {
-		if err := g.cfg.UpdatePending(*rule); err != nil {
+		if err := g.cfg.UpdatePending(rule); err != nil {
 			return err
 		}
 	}
 	g.mu.Lock()
+	defer g.mu.Unlock()
 	for i := range g.appliedRules {
 		if g.appliedRules[i].RuleID == rule.RuleID {
-			g.appliedRules[i] = *rule
+			g.appliedRules[i] = rule
+			break
 		}
-	}
-	g.mu.Unlock()
-	if err := g.waitListOperation(ctx, token, rule.ListAccountID, op); err != nil {
-		return err
 	}
 	return nil
 }

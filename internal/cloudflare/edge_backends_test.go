@@ -56,6 +56,7 @@ func TestIPListAddRemoveExpiryAndCapacity(t *testing.T) {
 	var mu sync.Mutex
 	var item edgeListItem
 	var deletes int
+	var failConfirmation bool
 	const listPath = "/accounts/acct/rules/lists/list"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -104,6 +105,7 @@ func TestIPListAddRemoveExpiryAndCapacity(t *testing.T) {
 			}
 			item = items[0]
 			item.ID = "item-id"
+			failConfirmation = item.IP == "203.0.113.11"
 			send(listOperation{ID: "op"})
 		case "DELETE " + listPath + "/items":
 			var body struct{ Items []struct{ ID string } }
@@ -114,6 +116,11 @@ func TestIPListAddRemoveExpiryAndCapacity(t *testing.T) {
 			item = edgeListItem{}
 			send(listOperation{ID: "op"})
 		case "GET /accounts/acct/rules/lists/bulk_operations/op":
+			if failConfirmation {
+				failConfirmation = false
+				http.Error(w, "operation status timed out", http.StatusGatewayTimeout)
+				return
+			}
 			send(map[string]string{"status": "completed"})
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
@@ -149,9 +156,15 @@ func TestIPListAddRemoveExpiryAndCapacity(t *testing.T) {
 	if _, err := applyEdgeFixture(t, gate, WAFActionBlock, "203.0.113.10", now); !errors.Is(err, ErrIPListFull) {
 		t.Fatalf("full list error = %v", err)
 	}
+	if _, err := applyEdgeFixture(t, gate, WAFActionBlock, "203.0.113.11", now); err == nil {
+		t.Fatal("expected uncertain list operation to fail approval")
+	}
+	if ids, err := gate.RevokeExpired(context.Background(), now.Add(time.Minute)); err != nil || len(ids) != 1 {
+		t.Fatalf("cleanup after uncertain list operation: %v, %v", ids, err)
+	}
 	mu.Lock()
 	defer mu.Unlock()
-	if item.IP != "" || deletes != 2 {
+	if item.IP != "" || deletes != 3 {
 		t.Fatalf("unexpected final state: %#v, deletes=%d", item, deletes)
 	}
 }
