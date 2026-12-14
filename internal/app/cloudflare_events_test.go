@@ -120,4 +120,16 @@ func TestCloudflareSecurityEventsCorrelateTarpitSequenceAndCanary(t *testing.T) 
 	if err != nil || len(correlations) != cloudflareMatchesPerSource+2 {
 		t.Fatalf("correlate burst: %d facts, %v", len(correlations), err)
 	}
+	round := newAuditRound()
+	correlations, err = correlateCloudflareEvents(ctx, st, core.CloudflareSecurityEvents{
+		TarpitSnapshotPath: filepath.Join(dir, "missing.sqlite"),
+	}, round, facts)
+	if err != nil || len(correlations) != cloudflareMatchesPerSource || len(round.failures()) != 1 {
+		t.Fatalf("correlate without tarpit: %d facts, failures %v, error %v", len(correlations), round.failures(), err)
+	}
+	round.ok("other-source")
+	round.finish(facts)
+	if round.keepUnseen(core.Finding{Asset: core.AssetRef{Host: "other-source"}}) {
+		t.Fatal("missing tarpit snapshot masked a finding from another source")
+	}
 }

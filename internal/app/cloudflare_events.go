@@ -65,7 +65,9 @@ func correlateCloudflareEvents(ctx context.Context, st *store.Store, cfg core.Cl
 	if path := strings.TrimSpace(cfg.TarpitSnapshotPath); path != "" {
 		rows, err := tarpit.ReadTelemetrySnapshot(ctx, path, since, until, cloudflareObservationLimit)
 		if err != nil {
-			if err := round.fail(ctx, sourceRef{kind: core.SourceKindOffline, id: "tarpit-snapshot", collector: "tarpit.telemetry"}, err); err != nil {
+			if err := round.fail(ctx, sourceRef{
+				kind: core.SourceKindCloudflare, id: "tarpit-snapshot", collector: "tarpit.telemetry",
+			}, err); err != nil {
 				return nil, err
 			}
 		} else {
