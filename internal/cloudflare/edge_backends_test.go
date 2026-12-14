@@ -70,6 +70,21 @@ func TestIPListAddRemoveExpiryAndCapacity(t *testing.T) {
 		case "GET /zones/zone/rulesets/phases/http_request_firewall_custom/entrypoint":
 			fmt.Fprint(w, `{"success":true,"result":{"rules":[{"action":"block","enabled":true,"expression":"ip.src in $kyuu_blocked"}]}}`)
 		case "GET " + listPath + "/items":
+			if r.URL.Query().Get("search") == "203.0.113.1" && r.URL.Query().Get("cursor") == "" {
+				items := make([]edgeListItem, 100)
+				for i := range items {
+					items[i].IP = fmt.Sprintf("203.0.113.%d", i+100)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"success": true, "result": items, "result_info": map[string]any{
+						"cursors": map[string]string{"after": "next+page"},
+					},
+				})
+				return
+			}
+			if r.URL.Query().Get("search") == "203.0.113.1" && r.URL.Query().Get("cursor") != "next+page" {
+				t.Error("list lookup lost its pagination cursor")
+			}
 			var items []edgeListItem
 			if item.IP != "" && r.URL.Query().Get("search") == item.IP {
 				items = append(items, item)
@@ -109,7 +124,7 @@ func TestIPListAddRemoveExpiryAndCapacity(t *testing.T) {
 
 	gate, cfg := edgeBackendGate(t, srv)
 	now := time.Now().UTC()
-	rule, err := applyEdgeFixture(t, gate, WAFActionBlock, "203.0.113.8", now)
+	rule, err := applyEdgeFixture(t, gate, WAFActionBlock, "203.0.113.1", now)
 	if err != nil {
 		t.Fatal(err)
 	}

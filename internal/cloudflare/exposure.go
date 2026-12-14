@@ -170,13 +170,18 @@ func (c *ExposureCollector) Collect(ctx context.Context, target core.TargetConfi
 }
 
 type cfEnvelope[T any] struct {
-	Success    bool         `json:"success"`
-	Result     T            `json:"result"`
-	Errors     []cfAPIError `json:"errors"`
-	ResultInfo *struct {
-		Page       int `json:"page"`
-		TotalPages int `json:"total_pages"`
-	} `json:"result_info,omitempty"`
+	Success    bool          `json:"success"`
+	Result     T             `json:"result"`
+	Errors     []cfAPIError  `json:"errors"`
+	ResultInfo *cfResultInfo `json:"result_info,omitempty"`
+}
+
+type cfResultInfo struct {
+	Page       int `json:"page"`
+	TotalPages int `json:"total_pages"`
+	Cursors    struct {
+		After string `json:"after"`
+	} `json:"cursors"`
 }
 
 type cfAPIError struct {

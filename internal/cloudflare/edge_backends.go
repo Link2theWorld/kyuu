@@ -134,6 +134,10 @@ func (e *edgeAPIError) Error() string {
 }
 
 func (g *WAFApprovalGate) edgeAPI(ctx context.Context, token, verb, path string, body, result any) error {
+	return g.edgeAPIWithResultInfo(ctx, token, verb, path, body, result, nil)
+}
+
+func (g *WAFApprovalGate) edgeAPIWithResultInfo(ctx context.Context, token, verb, path string, body, result any, resultInfo **cfResultInfo) error {
 	var raw []byte
 	if body != nil {
 		var err error
@@ -167,6 +171,9 @@ func (g *WAFApprovalGate) edgeAPI(ctx context.Context, token, verb, path string,
 	if decodeErr != nil {
 		return decodeErr
 	}
+	if resultInfo != nil {
+		*resultInfo = env.ResultInfo
+	}
 	if result != nil {
 		return json.Unmarshal(env.Result, result)
 	}
@@ -184,12 +191,30 @@ type edgeListItem struct {
 }
 
 func (g *WAFApprovalGate) listItems(ctx context.Context, token, path, ip string) ([]edgeListItem, error) {
-	var items []edgeListItem
-	err := g.edgeAPI(ctx, token, http.MethodGet, path+"?per_page=100&search="+url.QueryEscape(ip), nil, &items)
-	if err == nil && len(items) >= 100 {
-		err = errors.New("cloudflare: IP List search returned too many matches to verify item ownership")
+	query := url.Values{"per_page": {"100"}, "search": {ip}}
+	seen := map[string]bool{}
+	var exact []edgeListItem
+	for {
+		var items []edgeListItem
+		var info *cfResultInfo
+		if err := g.edgeAPIWithResultInfo(ctx, token, http.MethodGet, path+"?"+query.Encode(), nil, &items, &info); err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			if item.IP == ip {
+				exact = append(exact, item)
+			}
+		}
+		if info == nil || info.Cursors.After == "" {
+			return exact, nil
+		}
+		cursor := info.Cursors.After
+		if seen[cursor] {
+			return nil, errors.New("cloudflare: IP List search repeated its pagination cursor")
+		}
+		seen[cursor] = true
+		query.Set("cursor", cursor)
 	}
-	return items, err
 }
 
 type listOperation struct {
