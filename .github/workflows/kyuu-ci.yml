@@ -35,6 +35,9 @@ jobs:
       - name: Run Go vet
         run: go vet ./...
 
+      - name: Test automatic release tagging
+        run: sh ci/test-auto-release.sh
+
       - name: Run race-enabled unit tests
         run: go test -race -count=1 ./...
 
@@ -52,3 +55,20 @@ jobs:
         with:
           sarif_file: kyuu-ci.sarif
           category: kyuu-ci-gate
+
+  auto-release:
+    needs: kyuu-gate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Tag the tested commit and dispatch the signed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/auto-release.sh
