@@ -14,6 +14,10 @@ for attempt in 1 2 3 4 5; do
     fi
 
     latest=$(git tag --sort=-v:refname | grep -E "$stable" | head -1)
+    if [ -n "$latest" ] && git merge-base --is-ancestor "$GITHUB_SHA" "refs/tags/$latest"; then
+        echo "Commit already included in $latest"
+        exit 0
+    fi
     latest=${latest:-v0.0.0}
     version="${latest%.*}.$((${latest##*.} + 1))"
     if git push origin "$GITHUB_SHA:refs/tags/$version"; then

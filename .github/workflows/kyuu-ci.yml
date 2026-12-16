@@ -7,6 +7,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Queue main pushes before testing so faster builds cannot take earlier tags.
+concurrency:
+  group: kyuu-ci-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  queue: max
+
 permissions:
   contents: read
   security-events: write
