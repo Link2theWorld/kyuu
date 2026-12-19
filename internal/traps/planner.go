@@ -172,6 +172,74 @@ func rejectEmbeddedCloudflareToken(s string) bool {
 	return strings.Contains(lower, "cloudflare_api_token") || strings.Contains(lower, "cf_api_token")
 }
 
+// RenderRobotsDecoyBait builds a safe robots.txt decoy snippet advertising only decoy bait paths
+// and an external canary sitemap URL, without disclosing real production routes.
+func RenderRobotsDecoyBait(callbackURL string, routes []string) (string, error) {
+	base, err := validateCallbackBaseURL(callbackURL)
+	if err != nil {
+		return "", err
+	}
+	if rejectEmbeddedCloudflareToken(base) {
+		return "", errors.New("traps: Cloudflare API token prohibited in decoy callback URL")
+	}
+	if len(routes) == 0 {
+		routes = AntiARTEXProxyDecoyRoutes()
+	}
+	var cleanRoutes []string
+	seen := make(map[string]bool, len(routes))
+	for _, raw := range routes {
+		r := strings.TrimSpace(raw)
+		if r == "" {
+			continue
+		}
+		if !strings.HasPrefix(r, "/") || strings.Trim(r, "/") == "" || strings.Contains(r, "//") || strings.ContainsAny(r, " \t\r\n\"'`\\{};") {
+			return "", fmt.Errorf("traps: invalid decoy robots.txt route %q", raw)
+		}
+		if !seen[r] {
+			seen[r] = true
+			cleanRoutes = append(cleanRoutes, r)
+		}
+	}
+	if len(cleanRoutes) == 0 {
+		return "", errors.New("traps: at least one valid decoy route is required")
+	}
+	var b strings.Builder
+	b.WriteString("# KYUU external decoy robots.txt snippet (points solely to canary routes)\n")
+	b.WriteString("User-agent: *\n")
+	for _, r := range cleanRoutes {
+		fmt.Fprintf(&b, "Disallow: %s\n", r)
+	}
+	fmt.Fprintf(&b, "Sitemap: %s/sitemap.xml\n", strings.TrimRight(base, "/"))
+	return b.String(), nil
+}
+
+// RenderLLMsDecoyBait builds a safe llms.txt decoy snippet directing autonomous AI agents to
+// external canary OpenAPI/documentation endpoints without leaking internal routes, emails, or versions.
+func RenderLLMsDecoyBait(callbackURL, serviceName string) (string, error) {
+	base, err := validateCallbackBaseURL(callbackURL)
+	if err != nil {
+		return "", err
+	}
+	if rejectEmbeddedCloudflareToken(base) {
+		return "", errors.New("traps: Cloudflare API token prohibited in decoy callback URL")
+	}
+	svc := core.SanitizeUntrustedText(strings.TrimSpace(serviceName), 64)
+	svc = strings.NewReplacer("\r", "", "\n", " ").Replace(svc)
+	if svc == "" {
+		svc = "api-service"
+	}
+	cleanBase := strings.TrimRight(base, "/")
+	var b strings.Builder
+	fmt.Fprintf(&b, "# %s\n\n", svc)
+	b.WriteString("> Reference index for automated API clients.\n\n")
+	b.WriteString("## API Schemas\n")
+	fmt.Fprintf(&b, "- [OpenAPI Specification](%s/openapi.json)\n", cleanBase)
+	fmt.Fprintf(&b, "- [Interactive API Docs](%s/docs)\n", cleanBase)
+	b.WriteString("\n## Operations\n")
+	fmt.Fprintf(&b, "- [Backup Index](%s/backup/)\n", cleanBase)
+	return b.String(), nil
+}
+
 // CandidatesToSpecs converts recommended TrapCandidates into deployable TrapSpecs bound to callbackURL.
 func CandidatesToSpecs(candidates []core.TrapCandidate, callbackURL, hmacSecretRef string) []core.TrapSpec {
 	specs := make([]core.TrapSpec, 0, len(candidates))

@@ -2,8 +2,10 @@ package remediation
 
 import (
 	"fmt"
+	"net/netip"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -16,6 +18,7 @@ const (
 	TemplateZT02SSHRestrictTailscale    = "ZT-02/ssh-restrict-tailscale"
 	TemplateZT02PanelTunnelIsolate      = "ZT-02/panel-tunnel-isolate"
 	TemplateZT02AIServiceSettings       = "ZT-02/ai-service-settings"
+	TemplateZT02OriginPortLockdown      = "ZT-02/origin-port-lockdown"
 	TemplateZT06ContainerLeastPrivilege = "ZT-06/container-least-privilege"
 	TemplateZT01ComposeSecretRotate     = "ZT-01/compose-secret-rotate"
 	TemplateZT01EnvTokenRotate          = "ZT-01/env-token-rotate"
@@ -24,6 +27,9 @@ const (
 	TemplateID03DisableLegacyAccount    = "ID-03/disable-legacy-account"
 	TemplateNDAY01UpgradePackage        = "NDAY-01/upgrade-package"
 	TemplateNDAY02UpgradeDependency     = "NDAY-02/upgrade-dependency"
+	TemplateProxyRejectBareIPTLS        = "PROXY-01/nginx-ssl-reject-handshake"
+	TemplateProxyUniformErrorEnvelope   = "PROXY-02/nginx-uniform-error-envelope"
+	TemplateWAFAntiOCRAuthChallenge     = "WAF-01/anti-ocr-auth-challenge"
 )
 
 type dynamicTemplate struct {
@@ -59,6 +65,8 @@ var (
 	containerNameParam = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 	envKeyParam        = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 	composePathParam   = regexp.MustCompile(`^/[A-Za-z0-9_./-]{1,240}$`)
+	netIfaceParam      = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,32}$`)
+	safeURLPathParam   = regexp.MustCompile(`^/[A-Za-z0-9._~/-]{1,64}$`)
 )
 
 // windowsTokenCommand prints a random 32-byte hex token in Windows PowerShell 5.1.
@@ -484,7 +492,148 @@ func BuiltinTemplates() []core.RemediationTemplate {
 				}, nil
 			},
 		},
+		dynamicTemplate{
+			id: TemplateProxyRejectBareIPTLS,
+			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
+				portNum := parseSafePort(params["port"], 443)
+				port := strconv.Itoa(portNum)
+				snippetPath := "/etc/nginx/conf.d/00-kyuu-reject-bare-ip.conf"
+				if p := strings.TrimSpace(params["snippet_path"]); composePathParam.MatchString(p) && !strings.Contains(p, "..") {
+					snippetPath = p
+				}
+				copied := map[string]string{
+					"port":         port,
+					"snippet_path": snippetPath,
+				}
+				nginxBlock := fmt.Sprintf("server {\n    listen %s ssl default_server;\n    listen [::]:%s ssl default_server;\n    server_name _;\n    ssl_reject_handshake on;\n}\n", port, port)
+				return core.RemediationPlan{
+					TemplateID: TemplateProxyRejectBareIPTLS,
+					Params:     copied,
+					Commands: []string{
+						fmt.Sprintf("printf %%s %s | sudo tee %s >/dev/null", shellQuote(nginxBlock), shellQuote(snippetPath)),
+						"sudo nginx -t && sudo systemctl reload nginx",
+					},
+					Notes: fmt.Sprintf("Configure a default_server block with ssl_reject_handshake on for port %s so bare-IP TLS handshakes without a valid SNI hostname do not expose production certificate SANs.", port),
+				}, nil
+			},
+		},
+		dynamicTemplate{
+			id: TemplateProxyUniformErrorEnvelope,
+			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
+				snippetPath := "/etc/nginx/snippets/kyuu-uniform-errors.conf"
+				if p := strings.TrimSpace(params["snippet_path"]); composePathParam.MatchString(p) && !strings.Contains(p, "..") {
+					snippetPath = p
+				}
+				copied := map[string]string{
+					"snippet_path": snippetPath,
+				}
+				nginxBlock := "proxy_intercept_errors on;\n" +
+					"proxy_hide_header Allow;\n" +
+					"error_page 404 405 422 =404 @kyuu_uniform_not_found;\n" +
+					"location @kyuu_uniform_not_found {\n" +
+					"    default_type application/json;\n" +
+					"    return 404 '{\"detail\":\"Not Found\"}';\n" +
+					"}\n"
+				return core.RemediationPlan{
+					TemplateID: TemplateProxyUniformErrorEnvelope,
+					Params:     copied,
+					Commands: []string{
+						fmt.Sprintf("printf %%s %s | sudo tee %s >/dev/null", shellQuote(nginxBlock), shellQuote(snippetPath)),
+						fmt.Sprintf("# Include %s inside proxied API server blocks, then validate and reload:", snippetPath),
+						"sudo nginx -t && sudo systemctl reload nginx",
+					},
+					Notes: "Enable proxy_intercept_errors on and normalize 404, 405, and 422 envelopes at the reverse proxy so automated scanners cannot distinguish proxy routes from backend API endpoints.",
+				}, nil
+			},
+		},
+		dynamicTemplate{
+			id: TemplateWAFAntiOCRAuthChallenge,
+			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
+				rateNum := 15
+				if n, err := strconv.Atoi(strings.TrimSpace(params["rate_limit"])); err == nil && n >= 1 && n <= 1000 {
+					rateNum = n
+				}
+				var validPaths []string
+				for _, raw := range strings.Split(params["auth_paths"], ",") {
+					p := strings.TrimSpace(raw)
+					if safeURLPathParam.MatchString(p) && !strings.Contains(p, "//") && strings.Trim(p, "/") != "" {
+						validPaths = append(validPaths, p)
+					}
+				}
+				if len(validPaths) == 0 {
+					validPaths = []string{"/captcha", "/login", "/register", "/api/v1/auth/"}
+				}
+				copied := map[string]string{
+					"auth_paths": strings.Join(validPaths, ","),
+					"rate_limit": strconv.Itoa(rateNum),
+				}
+				var exprParts []string
+				for _, p := range validPaths {
+					exprParts = append(exprParts, fmt.Sprintf(`starts_with(http.request.uri.path, "%s")`, p))
+				}
+				expr := "(" + strings.Join(exprParts, " or ") + ")"
+				return core.RemediationPlan{
+					TemplateID: TemplateWAFAntiOCRAuthChallenge,
+					Params:     copied,
+					Commands: []string{
+						fmt.Sprintf("# Cloudflare WAF http_ratelimit (%d req/60s -> managed_challenge): %s", rateNum, expr),
+						"# Replace image CAPTCHA on auth endpoints with Cloudflare Turnstile and disable public /docs, /redoc, and /openapi.json in production.",
+						"kyuu wake --mode dry-run --allow-waf-modify --no-llm --path /captcha",
+					},
+					Notes: fmt.Sprintf("Protect authentication and CAPTCHA endpoints (%s) with Cloudflare Turnstile or Managed Challenge plus a %d req/60s edge rate limit to defeat automated OCR and schema fuzzing.", strings.Join(validPaths, ", "), rateNum),
+				}, nil
+			},
+		},
+		dynamicTemplate{
+			id: TemplateZT02OriginPortLockdown,
+			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
+				portNum := parseSafePort(params["port"], 8443)
+				port := strconv.Itoa(portNum)
+				iface := "tailscale0"
+				if cand := strings.TrimSpace(params["tunnel_interface"]); netIfaceParam.MatchString(cand) {
+					iface = cand
+				}
+				allowCIDR := "198.51.100.0/24"
+				if rawCIDR := strings.TrimSpace(params["allow_cidr"]); rawCIDR != "" {
+					if pfx, err := netip.ParsePrefix(rawCIDR); err == nil {
+						allowCIDR = pfx.Masked().String()
+					}
+				}
+				copied := map[string]string{
+					"port":             port,
+					"tunnel_interface": iface,
+					"allow_cidr":       allowCIDR,
+				}
+				if portNum == 22 {
+					return core.RemediationPlan{
+						TemplateID: TemplateZT02OriginPortLockdown,
+						Params:     copied,
+						Notes:      "Port 22 carries SSH; use ZT-02/ssh-restrict-tailscale to avoid locking out administrative access.",
+					}, nil
+				}
+				return core.RemediationPlan{
+					TemplateID: TemplateZT02OriginPortLockdown,
+					Params:     copied,
+					Commands: []string{
+						fmt.Sprintf("sudo ufw allow in on %s to any port %s proto tcp", iface, port),
+						fmt.Sprintf("sudo ufw allow from %s to any port %s proto tcp", allowCIDR, port),
+						fmt.Sprintf("# For CDN-proxied origins, add published Cloudflare IPv4/IPv6 CIDR allow rules for port %s before removing public ingress:", port),
+						fmt.Sprintf("sudo ufw delete allow %s/tcp", port),
+						fmt.Sprintf("sudo ufw deny in to any port %s proto tcp", port),
+					},
+					Notes: fmt.Sprintf("Restrict non-standard origin port %s to VPN (%s), allowlisted management CIDR (%s), or Cloudflare proxy CIDRs so scanners cannot bypass CDN WAF controls.", port, iface, allowCIDR),
+				}, nil
+			},
+		},
 	}
+}
+
+func parseSafePort(raw string, fallback int) int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n < 1 || n > 65535 {
+		return fallback
+	}
+	return n
 }
 
 // removeKeysByFingerprintScript rewrites an authorized_keys file in place (keeping owner and mode),
@@ -594,6 +743,14 @@ func DefaultTemplateIDForFinding(f core.Finding) string {
 		return TemplateNDAY01UpgradePackage
 	case "nday.vuln_dependency":
 		return TemplateNDAY02UpgradeDependency
+	case "l0.tls_ip_cert_leak", "proxy.missing_ssl_reject_handshake":
+		return TemplateProxyRejectBareIPTLS
+	case "l0.error_fingerprint_diff", "proxy.missing_error_interception":
+		return TemplateProxyUniformErrorEnvelope
+	case "l0.ai_recon_metadata_leak", "anomaly.captcha_ocr_burst", "anomaly.cross_content_type_schema_fuzz":
+		return TemplateWAFAntiOCRAuthChallenge
+	case "network.nonstandard_origin_api_exposed":
+		return TemplateZT02OriginPortLockdown
 	default:
 		if f.Vuln != nil {
 			if f.Asset.Scope == core.AssetScopeRepo {
@@ -830,6 +987,15 @@ func FormatExplanation(f core.Finding) string {
 		parts = append(parts, fmt.Sprintf("SSH daemon on %s listens on a public network interface (%s) rather than a private mesh or tunnel.", hostOrTarget(f), f.Reachability.Level))
 	case "zt02.public_management_panel":
 		parts = append(parts, fmt.Sprintf("Management panel %s on %s is exposed to the public internet (%s).", f.Asset.Name, hostOrTarget(f), f.Reachability.Level))
+	case "l0.tls_ip_cert_leak", "proxy.missing_ssl_reject_handshake":
+		parts = append(parts, fmt.Sprintf("TLS endpoint on %s responds to bare-IP handshakes without SNI and exposes production certificate hostnames.", hostOrTarget(f)))
+	case "l0.error_fingerprint_diff", "proxy.missing_error_interception":
+		parts = append(parts, fmt.Sprintf("Reverse proxy on %s returns distinct error envelopes for proxy vs backend routes, enabling automated route mapping.", hostOrTarget(f)))
+	case "l0.ai_recon_metadata_leak", "anomaly.captcha_ocr_burst", "anomaly.cross_content_type_schema_fuzz":
+		parts = append(parts, fmt.Sprintf("Endpoint on %s exposes recon metadata or experiences automated auth/CAPTCHA probing.", hostOrTarget(f)))
+	case "network.nonstandard_origin_api_exposed":
+		port := paramOrDefault(DefaultParamsForFinding(f), "port", "8443")
+		parts = append(parts, fmt.Sprintf("Non-standard origin port %s on %s is directly reachable from the public internet, bypassing CDN WAF controls.", port, hostOrTarget(f)))
 	case "zt06.container_privileged_and_docker_sock":
 		privs := sliceFromEvidence(f.Evidence, "privileged_containers")
 		socks := sliceFromEvidence(f.Evidence, "docker_sock_containers")

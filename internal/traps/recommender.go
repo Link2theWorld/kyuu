@@ -603,6 +603,42 @@ func DefaultProxyDecoyRoutes() []string {
 	}
 }
 
+// AntiARTEXProxyDecoyRoutes returns high-signal credential-bridge, backup, and API schema bait routes
+// frequently probed during low-and-slow autonomous AI agent reconnaissance.
+func AntiARTEXProxyDecoyRoutes() []string {
+	return []string{
+		"/.git/HEAD",
+		"/.env",
+		"/id_rsa",
+		"/backup.zip",
+		"/openapi.json",
+		"/api/v1/openapi.json",
+		"/docs",
+		"/redoc",
+	}
+}
+
+// RecommendAntiARTEXDecoyCandidate constructs an external proxy_route TrapCandidate pre-populated
+// with AntiARTEXProxyDecoyRoutes for a public reverse-proxy host.
+func RecommendAntiARTEXDecoyCandidate(host, proxyLabel string, relatedFindings []string) core.TrapCandidate {
+	cleanHost := strings.TrimSpace(host)
+	cleanProxy := strings.TrimSpace(proxyLabel)
+	if cleanProxy == "" {
+		cleanProxy = "reverse-proxy"
+	}
+	loc := strings.Join(AntiARTEXProxyDecoyRoutes(), ", ")
+	return core.TrapCandidate{
+		ID:              core.ComputeFingerprint(PluginIDProxyRoute, cleanHost, loc)[:16],
+		PluginID:        PluginIDProxyRoute,
+		Tier:            core.TrapTierExternal,
+		TargetID:        cleanHost,
+		Host:            cleanHost,
+		Location:        loc,
+		Reason:          fmt.Sprintf("Public reverse proxy (%s) Anti-ARTEX credential-bridge and OpenAPI decoy routes routed to recon digest.", cleanProxy),
+		RelatedFindings: dedupeSortedStrings(relatedFindings),
+	}
+}
+
 func resolveFindingHost(f core.Finding) string {
 	if h := strings.TrimSpace(f.Asset.Host); h != "" {
 		return h

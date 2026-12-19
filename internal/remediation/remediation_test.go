@@ -269,3 +269,108 @@ func TestAIServiceSettingsTemplate(t *testing.T) {
 		t.Fatalf("notes = %q", plan.Notes)
 	}
 }
+
+func TestAntiARTEXRemediationTemplates(t *testing.T) {
+	reg := core.NewRegistry()
+	if err := remediation.RegisterAll(reg); err != nil {
+		t.Fatalf("RegisterAll: %v", err)
+	}
+
+	cases := []struct {
+		name         string
+		finding      core.Finding
+		wantTemplate string
+		wantSubstrs  []string
+	}{
+		{
+			name: "bare_ip_tls_reject_handshake",
+			finding: core.Finding{
+				RuleID: "l0.tls_ip_cert_leak",
+				Asset:  core.Asset{ID: "edge-01:tcp:443", Host: "edge-01"},
+				Evidence: map[string]any{
+					"port": 443,
+				},
+			},
+			wantTemplate: remediation.TemplateProxyRejectBareIPTLS,
+			wantSubstrs:  []string{"ssl_reject_handshake on;", "default_server", "nginx -t"},
+		},
+		{
+			name: "uniform_error_envelope",
+			finding: core.Finding{
+				RuleID: "l0.error_fingerprint_diff",
+				Asset:  core.Asset{ID: "edge-01:proxy:nginx", Host: "edge-01"},
+			},
+			wantTemplate: remediation.TemplateProxyUniformErrorEnvelope,
+			wantSubstrs:  []string{"proxy_intercept_errors on;", "error_page 404 405 422 =404", "nginx -t"},
+		},
+		{
+			name: "anti_ocr_auth_challenge",
+			finding: core.Finding{
+				RuleID: "anomaly.captcha_ocr_burst",
+				Asset:  core.Asset{ID: "api.example.test:path:/captcha", Host: "edge-01"},
+			},
+			wantTemplate: remediation.TemplateWAFAntiOCRAuthChallenge,
+			wantSubstrs:  []string{"http_ratelimit", "Turnstile", "/captcha", "/api/v1/auth/"},
+		},
+		{
+			name: "nonstandard_origin_port_lockdown",
+			finding: core.Finding{
+				RuleID:   "network.nonstandard_origin_api_exposed",
+				Asset:    core.Asset{ID: "edge-01:tcp:8443", Host: "edge-01"},
+				Evidence: map[string]any{"port": 8443},
+			},
+			wantTemplate: remediation.TemplateZT02OriginPortLockdown,
+			wantSubstrs:  []string{"tailscale0", "198.51.100.0/24", "8443", "ufw delete allow 8443/tcp"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := remediation.AttachRemediations(reg, []core.Finding{tc.finding})[0]
+			if out.Remediation.TemplateID != tc.wantTemplate {
+				t.Fatalf("TemplateID = %q, want %q", out.Remediation.TemplateID, tc.wantTemplate)
+			}
+			joined := strings.Join(out.Remediation.Commands, "\n")
+			for _, sub := range tc.wantSubstrs {
+				if !strings.Contains(joined, sub) {
+					t.Errorf("commands missing %q:\n%s", sub, joined)
+				}
+			}
+			if strings.Contains(out.Explanation, "!") || strings.Contains(out.Remediation.Notes, "!") {
+				t.Errorf("exclamation mark found in %q / %q", out.Explanation, out.Remediation.Notes)
+			}
+			lower := strings.ToLower(out.Explanation + " " + out.Remediation.Notes)
+			if strings.Contains(lower, "100%") || strings.Contains(lower, "guaranteed") {
+				t.Errorf("forbidden marketing term in %q", lower)
+			}
+		})
+	}
+
+	// Origin port lockdown MUST refuse destructive commands for SSH port 22.
+	tpl, ok := reg.RemediationTemplate(remediation.TemplateZT02OriginPortLockdown)
+	if !ok {
+		t.Fatalf("missing %s", remediation.TemplateZT02OriginPortLockdown)
+	}
+	sshPlan, err := tpl.Render(core.Finding{RuleID: "network.nonstandard_origin_api_exposed"}, map[string]string{"port": "22"})
+	if err != nil {
+		t.Fatalf("render port 22: %v", err)
+	}
+	if len(sshPlan.Commands) != 0 {
+		t.Fatalf("origin port lockdown must not emit deny commands for SSH port 22: %v", sshPlan.Commands)
+	}
+
+	// Untrusted parameters must not inject shell metacharacters.
+	injPlan, err := tpl.Render(core.Finding{RuleID: "network.nonstandard_origin_api_exposed"}, map[string]string{
+		"port":             "8443; rm -rf /",
+		"tunnel_interface": "eth0 $(id)",
+		"allow_cidr":       "198.51.100.0/24; reboot",
+	})
+	if err != nil {
+		t.Fatalf("render injected params: %v", err)
+	}
+	for _, cmd := range injPlan.Commands {
+		if strings.ContainsAny(cmd, ";|`") || strings.Contains(cmd, "$(") {
+			t.Fatalf("shell metacharacter escaped in command: %q", cmd)
+		}
+	}
+}

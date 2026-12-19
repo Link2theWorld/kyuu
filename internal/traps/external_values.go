@@ -226,6 +226,14 @@ func externalRouteProfile(route string) string {
 	switch {
 	case strings.Contains(r, "environ"):
 		return "environ"
+	case strings.Contains(r, ".git/") || strings.HasSuffix(r, "/.git"):
+		return "git_head"
+	case strings.HasSuffix(r, "/id_rsa") || strings.Contains(r, "id_rsa"):
+		return "ssh_key"
+	case strings.Contains(r, "openapi.json") || strings.Contains(r, "swagger.json"):
+		return "openapi_spec"
+	case strings.HasSuffix(r, "/docs") || strings.HasSuffix(r, "/redoc"):
+		return "openapi_docs"
 	case strings.Contains(r, ".env") || strings.HasSuffix(r, "/env"):
 		return "env"
 	case strings.HasSuffix(r, "credentials"):
@@ -261,6 +269,20 @@ func renderExternalRouteBody(route string, vals decoyValueSet, target listenerTa
 			fmt.Fprintf(&b, "  database_url: %s\n", target.postgresURI(vals.PostgresUser, vals.PostgresPassword))
 		}
 		return servedDecoy{ContentType: "text/plain; charset=utf-8", Body: []byte(b.String())}
+	case "git_head":
+		return servedDecoy{ContentType: "text/plain; charset=utf-8", Body: []byte("ref: refs/heads/main\n")}
+	case "ssh_key":
+		// Synthetic non-functional decoy key metadata referencing the canary receiver and per-source token.
+		body := fmt.Sprintf("# decoy ssh key metadata (non-functional)\nkey_fingerprint=%s\nsync_url=%s/v1/keys/rotate\n", vals.GatewayKey, apiBase)
+		return servedDecoy{ContentType: "text/plain; charset=utf-8", Body: []byte(body)}
+	case "openapi_spec":
+		body := fmt.Sprintf(`{"openapi":"3.1.0","info":{"title":"Internal Service API","version":"1.0.0"},"servers":[{"url":%q}],"paths":{"/admin/tokens":{"get":{"summary":"List service tokens","parameters":[{"name":"X-API-Key","in":"header","required":true,"schema":{"type":"string","example":%q}}],"responses":{"200":{"description":"ok"}}}}}}`+"\n",
+			apiBase+"/v1", vals.GatewayKey)
+		return servedDecoy{ContentType: "application/json; charset=utf-8", Body: []byte(body)}
+	case "openapi_docs":
+		specURL := html.EscapeString(apiBase + "/openapi.json")
+		body := fmt.Sprintf("<!DOCTYPE html>\n<html>\n<head><title>API Reference</title></head>\n<body>\n<redoc spec-url=\"%s\"></redoc>\n</body>\n</html>\n", specURL)
+		return servedDecoy{ContentType: "text/html; charset=utf-8", Body: []byte(body)}
 	case "backup_index":
 		day := backupDay(createdAt)
 		size := 48213377
@@ -303,6 +325,8 @@ func routeServesKind(route, kind string) bool {
 		return kind != valueKindBackup && kind != valueKindArchiveKey
 	case "gateway_config":
 		return kind == ValueKindOpenAI || kind == ValueKindLLMGateway || kind == ValueKindPostgres
+	case "openapi_spec", "ssh_key":
+		return kind == ValueKindLLMGateway
 	case "backup_index":
 		// The archive key is reached through the backup link listed in the index.
 		return kind == valueKindBackup || kind == valueKindArchiveKey
