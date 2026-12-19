@@ -58,6 +58,8 @@ type V4ProviderOptions struct {
 	ContainmentPolicy  *containment.Policy
 	ContainmentDrivers *containment.Drivers
 	CommandRunner      containment.CommandRunner
+	WAF                agents.WAFProvider
+	Firewall           agents.FirewallHotDeployProvider
 }
 
 // V4ProviderSuite bundles the concrete v0.4 provider implementations and cleanup hooks.
@@ -67,6 +69,8 @@ type V4ProviderSuite struct {
 	Forensics         *V4ForensicsProvider
 	Deception         *V4DeceptionProvider
 	Containment       *V4ContainmentProvider
+	WAF               agents.WAFProvider
+	Firewall          agents.FirewallHotDeployProvider
 	ContainmentEngine *containment.Engine
 	cleanupFn         func()
 }
@@ -82,6 +86,8 @@ func (s *V4ProviderSuite) Providers() agents.Providers {
 		Forensics:   s.Forensics,
 		Deception:   s.Deception,
 		Containment: s.Containment,
+		WAF:         s.WAF,
+		Firewall:    s.Firewall,
 	}
 }
 
@@ -239,6 +245,8 @@ func NewV4Providers(opts V4ProviderOptions) (*V4ProviderSuite, error) {
 		Forensics:         forensicsProv,
 		Deception:         deceptionProv,
 		Containment:       containmentProv,
+		WAF:               opts.WAF,
+		Firewall:          opts.Firewall,
 		ContainmentEngine: engine,
 		cleanupFn:         cleanupFn,
 	}, nil
@@ -812,7 +820,28 @@ func (p *V4RuleAuditProvider) EvaluateFacts(ctx context.Context, req agents.Rule
 	findings = remediation.AttachRemediations(p.reg, findings)
 	ranked := core.RankFindings(findings)
 
-	zt := ztv2.EvaluateAllLaws(ctx, evalCtx, ranked)
+	ztFindings := ranked
+	if len(req.ExistingFindings) > 0 {
+		seen := make(map[string]bool, len(ranked)+len(req.ExistingFindings))
+		combined := make([]core.Finding, 0, len(ranked)+len(req.ExistingFindings))
+		for _, f := range ranked {
+			f.EnsureFingerprint("")
+			if !seen[f.Fingerprint] {
+				seen[f.Fingerprint] = true
+				combined = append(combined, f)
+			}
+		}
+		for _, f := range req.ExistingFindings {
+			f.EnsureFingerprint("")
+			if !seen[f.Fingerprint] {
+				seen[f.Fingerprint] = true
+				combined = append(combined, f)
+			}
+		}
+		ztFindings = core.RankFindings(combined)
+	}
+
+	zt := ztv2.EvaluateAllLaws(ctx, evalCtx, ztFindings)
 	return agents.RuleAuditResult{
 		Findings:  ranked,
 		ZeroTrust: zt,
@@ -865,7 +894,7 @@ func normalizeRuleModuleName(m string) string {
 	switch s {
 	case "module_1_nday":
 		return "nday"
-	case "module_2_identity":
+	case "module_2_identity", "module_2_identity_ad":
 		return "identity"
 	case "module_2_secrets":
 		return "secrets"

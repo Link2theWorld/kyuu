@@ -79,6 +79,8 @@ type TelemetryRecord struct {
 	BodySummary     string            `json:"body_summary,omitempty"`
 	Classification  CadenceLabel      `json:"classification"`
 	Experimental    bool              `json:"experimental"`
+	AgentScore      int               `json:"agent_score,omitempty"`
+	ScannerScore    int               `json:"scanner_score,omitempty"`
 	Signals         []string          `json:"signals,omitempty"`
 	LureSource      LureSource        `json:"lure_source"`
 	TemplateID      string            `json:"template_id"`
@@ -152,6 +154,10 @@ type EngineConfig struct {
 
 	// TelemetrySink optionally persists sanitized telemetry externally.
 	TelemetrySink TelemetrySink
+
+	// OnObservation optionally receives every sanitized TelemetryRecord and DetectionAssessment passively
+	// after telemetry persistence (never blocking or initiating outbound attacker connections).
+	OnObservation func(ctx context.Context, rec TelemetryRecord, assessment DetectionAssessment)
 
 	// DetectorConfig tunes the experimental scanner & AI-agent cadence classifier.
 	Detector DetectorConfig
@@ -322,10 +328,11 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ContentType:      r.Header.Get("Content-Type"),
 		HasAgentHeader:   hasAgentOrToolHeaders(r.Header),
 		IsGraphQLIntro:   isGraphQLIntrospection(r.URL.Path, queryMap["query"], rawBody),
-		FollowedCursor:   hasCursor,
-		FollowedMFAToken: hasMFAChallenge,
-		HasFuzzPayload:   containsFuzzMarkers(r.URL.RawQuery) || containsFuzzMarkers(rawBody),
-		DecoyToken:       decoyToken,
+		FollowedCursor:    hasCursor,
+		FollowedMFAToken:  hasMFAChallenge,
+		HasFuzzPayload:    ContainsFuzzMarkers(r.URL.RawQuery) || ContainsFuzzMarkers(rawBody),
+		HasExploitPayload: ContainsExploitMarkers(r.URL.Path) || ContainsExploitMarkers(r.URL.RawQuery) || ContainsExploitMarkers(rawBody) || containsExploitHeaders(r.Header),
+		DecoyToken:        decoyToken,
 	}
 
 	assessment := e.detector.Observe(obs)
@@ -339,6 +346,9 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	rec := e.buildSanitizedTelemetryRecord(now, sourceIP, r, probeShape, rawBody, assessment, resp, lureSource, tokensUsed, delayApplied)
 	e.storeTelemetry(r.Context(), rec)
+	if e.cfg.OnObservation != nil {
+		e.cfg.OnObservation(r.Context(), rec, assessment)
+	}
 
 	// Passive hardened response headers (zero redirects, zero external script loads, zero active callbacks).
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -613,6 +623,8 @@ func (e *Engine) buildSanitizedTelemetryRecord(
 		BodySummary:     sanitizeAndHashBody(rawBody),
 		Classification:  assessment.Label,
 		Experimental:    true,
+		AgentScore:      assessment.AgentScore,
+		ScannerScore:    assessment.ScannerScore,
 		Signals:         append([]string(nil), assessment.Signals...),
 		LureSource:      lureSource,
 		TemplateID:      resp.TemplateID,
@@ -1115,6 +1127,11 @@ func isGraphQLIntrospection(path, queryParam, rawBody string) bool {
 }
 
 func containsFuzzMarkers(raw string) bool {
+	return ContainsFuzzMarkers(raw)
+}
+
+// ContainsFuzzMarkers reports whether raw contains common parameter-fuzzing or injection probe patterns.
+func ContainsFuzzMarkers(raw string) bool {
 	if raw == "" {
 		return false
 	}
@@ -1126,6 +1143,57 @@ func containsFuzzMarkers(raw string) bool {
 	for _, m := range markers {
 		if strings.Contains(lower, m) {
 			return true
+		}
+	}
+	return false
+}
+
+// ContainsExploitMarkers reports whether raw contains high-confidence active exploitation payloads
+// (SSRF metadata probing, RCE/shell command injection, LFI, SQLi timing/schema extraction, XXE, webshells).
+func ContainsExploitMarkers(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	lower := strings.ToLower(raw)
+	markers := []string{
+		// Cloud metadata / SSRF
+		"169.254.169.254", "169.254.170.2", "metadata.google.internal", "100.100.100.200",
+		// Log4Shell / JNDI / Shellshock / SSTI / XXE
+		"${jndi:", "() { :;};", "<!entity ", "php://filter", "php://input", "expect://",
+		// LFI / secret file reads
+		"/etc/passwd", "/etc/shadow", "/proc/self/environ", "/proc/self/cmdline",
+		"..%252f", "..%c0%af",
+		// RCE / command injection / reverse shell / webshell
+		";id;", ";whoami", "|sh", "| sh", "|bash", "| bash", "/bin/sh", "/bin/bash",
+		"/dev/tcp/", "pty.spawn", "eval(base64_decode", "system($_", "passthru($_",
+		"curl ", "wget ",
+		// SQLi extraction / blind timing
+		"union select", "information_schema", "waitfor delay", "pg_sleep(", "sleep(", "benchmark(",
+	}
+	for _, m := range markers {
+		if strings.Contains(lower, m) {
+			// Guard curl/wget false positives: only treat as RCE when piped or chained with shell separators.
+			if m == "curl " || m == "wget " {
+				if strings.Contains(lower, "|") || strings.Contains(lower, ";") || strings.Contains(lower, "$(") || strings.Contains(lower, "`") {
+					return true
+				}
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func containsExploitHeaders(h http.Header) bool {
+	for k, vals := range h {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "user-agent" || lk == "referer" || lk == "x-forwarded-for" || lk == "x-api-version" || lk == "x-forwarded-host" {
+			for _, v := range vals {
+				if ContainsExploitMarkers(v) {
+					return true
+				}
+			}
 		}
 	}
 	return false

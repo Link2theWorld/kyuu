@@ -1,0 +1,1359 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/agents"
+	"github.com/Link2theWorld/kyuu/internal/anomaly"
+	"github.com/Link2theWorld/kyuu/internal/cloudflare"
+	"github.com/Link2theWorld/kyuu/internal/containment"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/llm"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/target"
+	"github.com/Link2theWorld/kyuu/internal/tarpit"
+	"github.com/Link2theWorld/kyuu/internal/traps"
+	"github.com/Link2theWorld/kyuu/internal/ui"
+)
+
+const (
+	maxAnomalyWebhookBytes     = 64 * 1024
+	maxAnomalyJSONFileBytes    = 256 * 1024
+	autoDefenseWebhookSkew     = 5 * time.Minute
+	maxWebhookReplayEntries    = 4096
+)
+
+// ParseAutoDefenseMode normalizes CLI/config auto-defense mode strings.
+func ParseAutoDefenseMode(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", core.AutoDefenseModeObserve:
+		return core.AutoDefenseModeObserve, nil
+	case core.AutoDefenseModeDryRun, "dry-run", "dryrun":
+		return core.AutoDefenseModeDryRun, nil
+	case core.AutoDefenseModeApproveOnly, "approve-only", "approve":
+		return core.AutoDefenseModeApproveOnly, nil
+	case core.AutoDefenseModeAuto:
+		return core.AutoDefenseModeAuto, nil
+	default:
+		return "", fmt.Errorf("app: unsupported auto-defense mode %q (want observe, dry_run, approve_only, or auto)", raw)
+	}
+}
+
+func containmentModeFromAutoDefense(mode string) containment.Mode {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case core.AutoDefenseModeDryRun:
+		return containment.ModeDryRun
+	case core.AutoDefenseModeApproveOnly:
+		return containment.ModeApproveOnly
+	case core.AutoDefenseModeAuto:
+		return containment.ModeAuto
+	default:
+		return containment.ModeObserve
+	}
+}
+
+// ---------------------------------------------------------------------------
+// HotDeployController -> agents.WAFProvider / agents.FirewallHotDeployProvider adapters
+// ---------------------------------------------------------------------------
+
+// HotDeployWAFAdapter bridges containment.HotDeployController to agents.WAFProvider.
+type HotDeployWAFAdapter struct {
+	ctrl *containment.HotDeployController
+}
+
+// NewHotDeployWAFProvider wraps ctrl as an agents.WAFProvider (returns nil if ctrl is nil).
+func NewHotDeployWAFProvider(ctrl *containment.HotDeployController) agents.WAFProvider {
+	if ctrl == nil {
+		return nil
+	}
+	return &HotDeployWAFAdapter{ctrl: ctrl}
+}
+
+func (a *HotDeployWAFAdapter) InspectWAF(ctx context.Context, tgt agents.TargetSpec, zoneID string) ([]agents.WAFLiveRule, error) {
+	snap, err := a.ctrl.InspectDefenseState(ctx, tgt.TargetID, zoneID)
+	if err != nil {
+		return nil, err
+	}
+	total := len(snap.CloudflareRules) + len(snap.LocalWAFRules)
+	out := make([]agents.WAFLiveRule, 0, total)
+	for _, r := range snap.CloudflareRules {
+		out = append(out, convertCloudflareLiveRule(r))
+	}
+	for _, r := range snap.LocalWAFRules {
+		out = append(out, convertCloudflareLiveRule(r))
+	}
+	return out, nil
+}
+
+func (a *HotDeployWAFAdapter) PreviewWAFRule(_ context.Context, spec agents.WAFRuleSpec) (agents.WAFRulePreview, error) {
+	prev, err := a.ctrl.PreviewWAFRule(toCloudflareWAFSpec(spec))
+	if err != nil {
+		return agents.WAFRulePreview{
+			Backend:     spec.Backend,
+			Action:      spec.Action,
+			Warnings:    []string{err.Error()},
+			SafeToApply: false,
+		}, err
+	}
+	summary := fmt.Sprintf("backend=%s phase=%s action=%s ttl=%s", prev.Backend, prev.Phase, prev.Action, prev.TTL)
+	warnings := append([]string(nil), prev.Warnings...)
+	warnings = append(warnings, prev.GuardNotes...)
+	return agents.WAFRulePreview{
+		Backend:            prev.Backend,
+		Action:             string(prev.Action),
+		Expression:         prev.Expression,
+		RulePreviewSummary: summary,
+		Warnings:           warnings,
+		SafeToApply:        prev.Valid,
+	}, nil
+}
+
+func (a *HotDeployWAFAdapter) UpsertWAFRule(ctx context.Context, spec agents.WAFRuleSpec) (agents.WAFRuleResult, error) {
+	cfSpec := toCloudflareWAFSpec(spec)
+	req := containment.WAFRuleDeployRequest{
+		Spec:        cfSpec,
+		ForceDryRun: spec.DryRun,
+	}
+	if spec.ApproveOnly && !spec.DryRun {
+		req.ModeOverride = containment.ModeApproveOnly
+	}
+	res, err := a.ctrl.DeployWAFRule(ctx, req)
+	out := agents.WAFRuleResult{
+		ActionID:       res.ActionID,
+		Backend:        firstNonEmpty(res.Backend, spec.Backend),
+		ZoneID:         firstNonEmpty(res.ZoneID, spec.ZoneID),
+		TargetID:       firstNonEmpty(res.TargetID, spec.TargetID),
+		RuleID:         res.RuleID,
+		Operation:      wafOperationLabel(res),
+		Action:         firstNonEmpty(string(res.Action), spec.Action),
+		Expression:     res.Expression,
+		Status:         normalizeDefenseStatus(res.Status),
+		DryRun:         spec.DryRun || res.Status == "simulated" || res.Status == "drafted",
+		Reason:         firstNonEmpty(res.RefusalReason, res.Summary, spec.Reason),
+		TTL:            spec.TTL.String(),
+		ExpiresAt:      res.ExpiresAt,
+		RollbackToken:  res.RollbackToken,
+		LedgerHash:     res.LedgerHash,
+		ReloadVerified: res.Reloaded || res.Validated,
+		Warnings:       append([]string(nil), res.GuardNotes...),
+	}
+	return out, err
+}
+
+func (a *HotDeployWAFAdapter) RollbackWAFRule(ctx context.Context, actionID, reason string) (agents.RollbackResult, error) {
+	res, err := a.ctrl.RollbackAction(ctx, actionID, cloudflare.AutoDefenseApproverID, reason)
+	return convertHotDeployRollback(res), err
+}
+
+func (a *HotDeployWAFAdapter) ListWAFActions(ctx context.Context, status string, limit int) ([]agents.DefenseActionSummary, error) {
+	recs, err := a.ctrl.ListActiveActions(ctx, status, limit)
+	if err != nil {
+		return nil, err
+	}
+	var out []agents.DefenseActionSummary
+	for _, r := range recs {
+		if r.Kind != string(containment.ActionWAFRule) {
+			continue
+		}
+		out = append(out, convertEnforcementToSummary("waf", r))
+	}
+	return out, nil
+}
+
+// HotDeployFirewallAdapter bridges containment.HotDeployController to agents.FirewallHotDeployProvider.
+type HotDeployFirewallAdapter struct {
+	ctrl *containment.HotDeployController
+}
+
+// NewHotDeployFirewallProvider wraps ctrl as an agents.FirewallHotDeployProvider (returns nil if ctrl is nil).
+func NewHotDeployFirewallProvider(ctrl *containment.HotDeployController) agents.FirewallHotDeployProvider {
+	if ctrl == nil {
+		return nil
+	}
+	return &HotDeployFirewallAdapter{ctrl: ctrl}
+}
+
+func (a *HotDeployFirewallAdapter) InspectFirewall(ctx context.Context, tgt agents.TargetSpec) (agents.FirewallLiveState, error) {
+	snap, err := a.ctrl.InspectDefenseState(ctx, tgt.TargetID, "")
+	if err != nil {
+		return agents.FirewallLiveState{}, err
+	}
+	backend := "unknown"
+	actions := make([]agents.DefenseActionSummary, 0, len(snap.FirewallRules))
+	for _, r := range snap.FirewallRules {
+		if backend == "unknown" && r.Backend != "" {
+			backend = r.Backend
+		}
+		actions = append(actions, agents.DefenseActionSummary{
+			ActionID:      r.ActionID,
+			Plane:         "firewall",
+			Backend:       r.Backend,
+			Kind:          r.Kind,
+			Target:        r.TargetID,
+			Subject:       r.Subject,
+			Status:        r.Status,
+			Reason:        r.Summary,
+			RollbackToken: r.RollbackToken,
+			ExpiresAt:     r.ExpiresAt,
+		})
+	}
+	return agents.FirewallLiveState{
+		TargetID:    tgt.TargetID,
+		Backend:     backend,
+		ActiveRules: len(snap.FirewallRules),
+		Summary:     fmt.Sprintf("mode=%s allow_firewall_hot_deploy=%t active_rules=%d", snap.Mode, snap.AllowFirewallHotDeploy, len(snap.FirewallRules)),
+		Actions:     actions,
+	}, nil
+}
+
+func (a *HotDeployFirewallAdapter) HotDeployFirewallRule(ctx context.Context, tgt agents.TargetSpec, spec agents.FirewallRuleSpec) (agents.FirewallDeployResult, error) {
+	sev := spec.Severity
+	if sev == "" {
+		sev = core.RiskHigh
+	}
+	req := containment.FirewallHotDeployRequest{
+		TargetID:   firstNonEmpty(spec.TargetID, tgt.TargetID, "local"),
+		Kind:       containment.ActionKind(spec.Kind),
+		Source:     spec.Source,
+		Port:       spec.Port,
+		Proto:      spec.Proto,
+		RatePerSec: spec.RatePerSec,
+		Burst:      spec.Burst,
+		Domains:    append([]string(nil), spec.Domains...),
+		AllowCIDRs: append([]string(nil), spec.AllowCIDRs...),
+		TTL:        spec.TTL,
+		DryRun:     spec.DryRun,
+		Confirmed:  spec.Confirmed,
+		Severity:   sev,
+		Reason:     spec.Reason,
+		AnomalyID:  spec.AnomalyID,
+		Actor:      cloudflare.AutoDefenseApproverID,
+	}
+	if spec.ApproveOnly && !spec.DryRun {
+		req.ModeOverride = containment.ModeApproveOnly
+	}
+	res, err := a.ctrl.HotDeployFirewallRule(ctx, req)
+	out := agents.FirewallDeployResult{
+		ActionID:       res.ActionID,
+		TargetID:       firstNonEmpty(res.TargetID, req.TargetID),
+		Backend:        res.Backend,
+		Kind:           firstNonEmpty(res.Kind, spec.Kind),
+		Subject:        firstNonEmpty(res.Subject, spec.Source),
+		Status:         normalizeDefenseStatus(res.Status),
+		DryRun:         spec.DryRun || res.Status == "simulated" || res.Status == "drafted",
+		Reason:         firstNonEmpty(res.RefusalReason, res.Summary, spec.Reason),
+		TTL:            spec.TTL.String(),
+		ExpiresAt:      res.ExpiresAt,
+		RollbackToken:  res.RollbackToken,
+		LedgerHash:     res.LedgerHash,
+		ReloadVerified: res.Validated || res.Atomic,
+	}
+	return out, err
+}
+
+func (a *HotDeployFirewallAdapter) RollbackFirewallRule(ctx context.Context, _ agents.TargetSpec, actionID, reason string) (agents.RollbackResult, error) {
+	res, err := a.ctrl.RollbackAction(ctx, actionID, cloudflare.AutoDefenseApproverID, reason)
+	return convertHotDeployRollback(res), err
+}
+
+func (a *HotDeployFirewallAdapter) ListFirewallActions(ctx context.Context, status string, limit int) ([]agents.DefenseActionSummary, error) {
+	recs, err := a.ctrl.ListActiveActions(ctx, status, limit)
+	if err != nil {
+		return nil, err
+	}
+	var out []agents.DefenseActionSummary
+	for _, r := range recs {
+		if r.Kind == string(containment.ActionWAFRule) {
+			continue
+		}
+		out = append(out, convertEnforcementToSummary("firewall", r))
+	}
+	return out, nil
+}
+
+func convertCloudflareLiveRule(r cloudflare.WAFLiveRule) agents.WAFLiveRule {
+	return agents.WAFLiveRule{
+		Backend:     r.Backend,
+		ZoneID:      r.ZoneID,
+		TargetID:    r.TargetID,
+		RuleID:      r.RuleID,
+		Action:      string(r.Action),
+		Expression:  r.Expression,
+		Description: r.Description,
+		Enabled:     r.Enabled,
+		KyuuManaged: r.KYUUManaged,
+	}
+}
+
+func toCloudflareWAFSpec(spec agents.WAFRuleSpec) cloudflare.WAFRuleSpec {
+	var rl *cloudflare.WAFRateLimitSpec
+	if spec.RateLimit != nil {
+		rl = &cloudflare.WAFRateLimitSpec{
+			RequestsPerPeriod:        spec.RateLimit.RequestsPerPeriod,
+			PeriodSeconds:            spec.RateLimit.PeriodSeconds,
+			MitigationTimeoutSeconds: spec.RateLimit.MitigationSeconds,
+		}
+	}
+	return cloudflare.WAFRuleSpec{
+		Backend:  spec.Backend,
+		ZoneID:   spec.ZoneID,
+		TargetID: spec.TargetID,
+		RuleID:   spec.RuleID,
+		Name:     spec.Description,
+		Action:   cloudflare.WAFAction(spec.Action),
+		Predicate: cloudflare.WAFRulePredicate{
+			SourceCIDRs:       append([]string(nil), spec.Predicate.SourceCIDRs...),
+			Hostnames:         append([]string(nil), spec.Predicate.Hostnames...),
+			PathPrefixes:      append([]string(nil), spec.Predicate.PathPrefixes...),
+			PathContains:      append([]string(nil), spec.Predicate.PathContains...),
+			Methods:           append([]string(nil), spec.Predicate.Methods...),
+			UserAgentContains: append([]string(nil), spec.Predicate.UserAgentContains...),
+			HeaderMatches:     spec.Predicate.HeaderMatches,
+		},
+		RateLimit: rl,
+		TTL:       spec.TTL,
+		DryRun:    spec.DryRun,
+		Reason:    spec.Reason,
+		AnomalyID: spec.AnomalyID,
+		Actor:     cloudflare.AutoDefenseApproverID,
+	}
+}
+
+func normalizeDefenseStatus(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "applied", "active":
+		return "applied"
+	case "simulated", "drafted", "dry_run":
+		return "dry_run"
+	case "queued_approval", "pending", "pending_approval":
+		return "pending_approval"
+	case "refused", "rejected":
+		return "rejected"
+	case "rolled_back":
+		return "rolled_back"
+	default:
+		if raw == "" {
+			return "failed"
+		}
+		return raw
+	}
+}
+
+func wafOperationLabel(res containment.WAFRuleDeployResult) string {
+	switch res.Status {
+	case "simulated", "drafted":
+		return "preview"
+	case "queued_approval":
+		return "queued"
+	}
+	if res.Updated {
+		return "update"
+	}
+	return "create"
+}
+
+func convertHotDeployRollback(res containment.RollbackResult) agents.RollbackResult {
+	status := res.Status
+	if status == "" {
+		status = "failed"
+	}
+	return agents.RollbackResult{
+		ActionID:   res.ActionID,
+		Plane:      res.Layer,
+		Backend:    res.Backend,
+		Status:     status,
+		Reason:     firstNonEmpty(res.Summary, res.Error),
+		LedgerHash: res.LedgerHash,
+	}
+}
+
+func convertEnforcementToSummary(plane string, r core.EnforcementRecord) agents.DefenseActionSummary {
+	created := r.CreatedAt
+	return agents.DefenseActionSummary{
+		ActionID:      r.ID,
+		Plane:         plane,
+		Backend:       firstNonEmpty(r.Receipts["waf.backend"], r.Receipts["host.backend"], r.Receipts["host.channel"]),
+		Kind:          r.Kind,
+		Target:        r.TargetID,
+		Subject:       r.Subject,
+		Status:        normalizeDefenseStatus(string(r.Status)),
+		Reason:        firstNonEmpty(r.Summary, r.Reason),
+		RollbackToken: firstNonEmpty(r.Receipts["waf.rule_id"], r.ID),
+		CreatedAt:     &created,
+		ExpiresAt:     r.ExpiresAt,
+	}
+}
+
+func anomalyBundleToAgentSummary(b anomaly.AnomalyEvidenceBundle) agents.AnomalySummary {
+	return agents.AnomalySummary{
+		BundleID:       b.BundleID,
+		Signature:      b.Signature,
+		Category:       string(b.Category),
+		Severity:       b.Severity,
+		Confidence:     b.Confidence,
+		TargetID:       b.TargetID,
+		ZoneID:         b.ZoneID,
+		Hostname:       b.Hostname,
+		SourceIPs:      append([]string(nil), b.SourceIPs...),
+		SourceCIDRs:    append([]string(nil), b.SourceCIDRs...),
+		SourceVerified: b.SourceVerified,
+		UserAgents:     append([]string(nil), b.UserAgents...),
+		Paths:          append([]string(nil), b.Paths...),
+		Methods:        append([]string(nil), b.Methods...),
+		Signals:        append([]string(nil), b.Signals...),
+		MITRE:          append([]string(nil), b.MITRE...),
+		SampleCount:    b.SampleCount,
+		FirstSeen:      b.FirstSeen,
+		LastSeen:       b.LastSeen,
+		Summary:        b.Summary,
+	}
+}
+
+// ---------------------------------------------------------------------------
+// AutoDefenseService: real-time anomaly detection -> WakeController -> Kyuu Agent -> WAF/FW Hot-Deploy
+// ---------------------------------------------------------------------------
+
+// AutoDefenseServiceConfig configures AutoDefenseService inside `kyuu serve` or `kyuu wake`.
+type AutoDefenseServiceConfig struct {
+	Global              GlobalOptions
+	Config              *core.Config
+	Store               *store.Store
+	Vault               *security.Vault
+	Ledger              *security.Ledger
+	Policy              anomaly.WakePolicy
+	TarpitSnapshotPath  string
+	TarpitPollInterval  time.Duration
+	TarpitStartAfter    time.Time
+	WebhookEnabled      bool
+	WebhookSecret       []byte
+	HotDeployController *containment.HotDeployController
+	HotDeployOptions    HotDeployOptions
+	LLMClient           llm.Client
+	DefaultTarget       string
+	Out                 func(string)
+	OnWakeCompleted     func(anomaly.WakeRecord)
+}
+
+// AutoDefenseService orchestrates continuous anomaly ingestion (tarpit snapshots, canary events,
+// forensics/audit findings, Cloudflare correlations, HMAC webhooks), WakeController gating,
+// autonomous Kyuu agent missions, and policy-gated WAF/firewall hot-deployment.
+type AutoDefenseService struct {
+	g             GlobalOptions
+	cfg           *core.Config
+	st            *store.Store
+	vault         *security.Vault
+	ledger        *security.Ledger
+	policy         anomaly.WakePolicy
+	webhookEnabled bool
+	webhookSecret  []byte
+	defaultTarget  string
+	out            func(string)
+
+	hotDeployRT   *HotDeployRuntime
+	hotDeployCtrl *containment.HotDeployController
+	llmClient     llm.Client
+	wakeCtrl      *anomaly.WakeController
+	tarpitWatcher *anomaly.TarpitSnapshotWatcher
+
+	replayMu       sync.Mutex
+	seenWebhooks   map[string]time.Time
+
+	mu             sync.Mutex
+	started        bool
+	stopped        bool
+	watcherCancel  context.CancelFunc
+	watcherWG      sync.WaitGroup
+	lastReports    map[string]*agents.MissionReport
+}
+
+// NewAutoDefenseService initializes an AutoDefenseService ready to ingest anomalies and wake Kyuu.
+func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, error) {
+	if opts.Config == nil {
+		return nil, errors.New("app: nil config for AutoDefenseService")
+	}
+	cfg := opts.Config
+	ledger := opts.Ledger
+	if ledger == nil {
+		var err error
+		ledger, err = security.OpenLedger(cfg.Storage.LedgerPath)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	ctrl := opts.HotDeployController
+	var ownedRT *HotDeployRuntime
+	if ctrl == nil {
+		hdOpts := opts.HotDeployOptions
+		hdOpts.Mode = containmentModeFromAutoDefense(opts.Policy.Mode)
+		hdOpts.AllowWAFModify = opts.Policy.AllowWAFModify
+		hdOpts.AllowFirewallHotDeploy = opts.Policy.AllowFirewallHotDeploy
+		hdOpts.Vault = opts.Vault
+		hdOpts.Store = opts.Store
+		hdOpts.Ledger = ledger
+		hdOpts.DefaultTTL = opts.Policy.DefaultTTL
+		hdOpts.MaxTTL = opts.Policy.MaxTTL
+		hdOpts.Actor = cloudflare.AutoDefenseApproverID
+		hdOpts.NoNotify = true
+		rt, err := NewHotDeployRuntime(opts.Global, cfg, hdOpts)
+		if err != nil {
+			return nil, err
+		}
+		ownedRT = rt
+		ctrl = rt.Controller
+	}
+
+	llmClient := opts.LLMClient
+	if llmClient == nil && !opts.Global.NoLLM && cfg.LLM.Enabled() {
+		if c, err := llm.NewClient(cfg.LLM, opts.Vault, opts.Global.HTTPClient); err == nil {
+			llmClient = c
+		}
+	}
+
+	svc := &AutoDefenseService{
+		g:              opts.Global,
+		cfg:            cfg,
+		st:             opts.Store,
+		vault:          opts.Vault,
+		ledger:         ledger,
+		policy:         opts.Policy,
+		webhookEnabled: opts.WebhookEnabled,
+		webhookSecret:  append([]byte(nil), opts.WebhookSecret...),
+		defaultTarget:  strings.TrimSpace(opts.DefaultTarget),
+		out:            opts.Out,
+		hotDeployRT:    ownedRT,
+		hotDeployCtrl:  ctrl,
+		llmClient:      llmClient,
+		seenWebhooks:   make(map[string]time.Time),
+		lastReports:    make(map[string]*agents.MissionReport),
+	}
+
+	wc, err := anomaly.NewWakeController(anomaly.WakeControllerConfig{
+		Policy:  opts.Policy,
+		Ledger:  ledger,
+		Clock:   opts.Global.nowUTC,
+		Handler: svc.handleWakeBundle,
+		OnComplete: func(rec anomaly.WakeRecord) {
+			if svc.out != nil {
+				wafN, fwN := 0, 0
+				if rec.Result != nil {
+					wafN = rec.Result.WAFActionsCount
+					fwN = rec.Result.FWActionsCount
+				}
+				svc.out(fmt.Sprintf(" KYUU auto-defense · wake %s · %s (%s) · status=%s · waf=%d · firewall=%d",
+					rec.WakeID, rec.Bundle.Category, rec.Bundle.Severity, rec.Status, wafN, fwN))
+			}
+			if opts.OnWakeCompleted != nil {
+				opts.OnWakeCompleted(rec)
+			}
+		},
+	})
+	if err != nil {
+		if ownedRT != nil {
+			_ = ownedRT.Close()
+		}
+		return nil, err
+	}
+	svc.wakeCtrl = wc
+
+	if snapPath := strings.TrimSpace(opts.TarpitSnapshotPath); snapPath != "" {
+		w, err := anomaly.NewTarpitSnapshotWatcher(anomaly.TarpitWatcherConfig{
+			DBPath:       snapPath,
+			PollInterval: opts.TarpitPollInterval,
+			StartAfter:   opts.TarpitStartAfter,
+			OnAnomaly: func(wCtx context.Context, ev anomaly.AnomalyEvent) {
+				_ = svc.SubmitAnomaly(wCtx, ev)
+			},
+		})
+		if err != nil {
+			if ownedRT != nil {
+				_ = ownedRT.Close()
+			}
+			return nil, err
+		}
+		svc.tarpitWatcher = w
+	}
+
+	return svc, nil
+}
+
+// Start launches the wake worker pool and optional tarpit snapshot watcher.
+// When auto_defense policy is disabled, the tarpit snapshot watcher is not started so it never
+// advances its watermark while silently dropping events.
+func (s *AutoDefenseService) Start(ctx context.Context) {
+	s.mu.Lock()
+	if s.started || s.stopped {
+		s.mu.Unlock()
+		return
+	}
+	s.started = true
+	s.wakeCtrl.Start(ctx)
+	if s.tarpitWatcher != nil && s.policy.Enabled {
+		wCtx, cancel := context.WithCancel(ctx)
+		s.watcherCancel = cancel
+		s.watcherWG.Add(1)
+		go func() {
+			defer s.watcherWG.Done()
+			_ = s.tarpitWatcher.Run(wCtx)
+		}()
+	}
+	s.mu.Unlock()
+}
+
+// Stop cleanly shuts down background watchers, workers, and any owned HotDeployRuntime.
+func (s *AutoDefenseService) Stop(ctx context.Context) error {
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		return nil
+	}
+	s.stopped = true
+	cancel := s.watcherCancel
+	s.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	s.watcherWG.Wait()
+
+	var firstErr error
+	if s.wakeCtrl != nil {
+		if err := s.wakeCtrl.Stop(ctx); err != nil {
+			firstErr = err
+		}
+	}
+	if s.hotDeployRT != nil {
+		if err := s.hotDeployRT.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+// SubmitAnomaly submits one normalized AnomalyEvent to the WakeController asynchronously.
+func (s *AutoDefenseService) SubmitAnomaly(ctx context.Context, ev anomaly.AnomalyEvent) anomaly.WakeDecision {
+	return s.wakeCtrl.Submit(ctx, ev)
+}
+
+// SubmitAndWait synchronously evaluates and executes an autonomous Kyuu wake for events.
+func (s *AutoDefenseService) SubmitAndWait(ctx context.Context, events ...anomaly.AnomalyEvent) (anomaly.WakeRecord, error) {
+	return s.wakeCtrl.SubmitAndWait(ctx, events...)
+}
+
+// SubmitTrapEvent evaluates a canary TrapTriggerEvent (and optional IntrusionAlert) and submits if anomalous.
+func (s *AutoDefenseService) SubmitTrapEvent(ctx context.Context, ev core.TrapTriggerEvent, alert *core.IntrusionAlert) {
+	if anom, ok := anomaly.FromTrapEvent(ev, alert); ok {
+		_ = s.wakeCtrl.Submit(ctx, anom)
+	}
+}
+
+// SubmitFindings extracts active compromise / OOB anomalies from findings and submits them.
+func (s *AutoDefenseService) SubmitFindings(ctx context.Context, findings []core.Finding) {
+	for _, ev := range anomaly.FromFindings(findings) {
+		_ = s.wakeCtrl.Submit(ctx, ev)
+	}
+}
+
+// SubmitFacts extracts Cloudflare security event correlations from facts and submits them.
+func (s *AutoDefenseService) SubmitFacts(ctx context.Context, facts []core.Fact) {
+	for _, ev := range anomaly.FromCloudflareCorrelations(facts) {
+		_ = s.wakeCtrl.Submit(ctx, ev)
+	}
+}
+
+// ExpireDue sweeps expired WAF and firewall rules via HotDeployController.
+func (s *AutoDefenseService) ExpireDue(ctx context.Context) (containment.ExpiryReport, error) {
+	if s.hotDeployCtrl == nil {
+		return containment.ExpiryReport{}, nil
+	}
+	return s.hotDeployCtrl.ExpireDue(ctx, s.g.nowUTC())
+}
+
+// Stats returns a thread-safe snapshot of WakeController telemetry.
+func (s *AutoDefenseService) Stats() anomaly.ControllerStats {
+	return s.wakeCtrl.Stats()
+}
+
+// RecentRecords returns up to limit recent WakeRecords newest-first.
+func (s *AutoDefenseService) RecentRecords(limit int) []anomaly.WakeRecord {
+	return s.wakeCtrl.RecentRecords(limit)
+}
+
+// Controller returns the underlying HotDeployController.
+func (s *AutoDefenseService) Controller() *containment.HotDeployController {
+	return s.hotDeployCtrl
+}
+
+// MissionReportForBundle returns the full agents.MissionReport recorded for bundleID, if retained.
+func (s *AutoDefenseService) MissionReportForBundle(bundleID string) (*agents.MissionReport, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.lastReports[bundleID]
+	return r, ok
+}
+
+func (s *AutoDefenseService) resolveWakeTarget(bundle anomaly.AnomalyEvidenceBundle) string {
+	if t := strings.TrimSpace(bundle.TargetID); t != "" {
+		return t
+	}
+	if h := strings.TrimSpace(bundle.Hostname); h != "" {
+		return h
+	}
+	if s.defaultTarget != "" {
+		return s.defaultTarget
+	}
+	if len(s.policy.TargetIDs) > 0 && strings.TrimSpace(s.policy.TargetIDs[0]) != "" {
+		return strings.TrimSpace(s.policy.TargetIDs[0])
+	}
+	if len(s.cfg.Targets) > 0 {
+		return firstNonEmpty(s.cfg.Targets[0].ID, s.cfg.Targets[0].Host, "local")
+	}
+	return "local"
+}
+
+func (s *AutoDefenseService) handleWakeBundle(ctx context.Context, bundle anomaly.AnomalyEvidenceBundle) (anomaly.WakeExecutionResult, error) {
+	targetRef := s.resolveWakeTarget(bundle)
+	initMode := agents.ModeIntrusionHunt
+	if bundle.Severity == core.RiskIntrusion || bundle.Category == anomaly.CategoryCanaryIntrusion || bundle.Category == anomaly.CategoryHostCompromise {
+		initMode = agents.ModeEmergencyIR
+	}
+
+	adPolicy := agents.AutoDefensePolicy{
+		Enabled:                s.policy.Enabled,
+		Mode:                   s.policy.Mode,
+		AllowWAFModify:         s.policy.AllowWAFModify,
+		AllowFirewallHotDeploy: s.policy.AllowFirewallHotDeploy,
+		DefaultWAFAction:       s.policy.DefaultWAFAction,
+		WAFBackend:             s.policy.WAFBackend,
+		DefaultTTL:             s.policy.DefaultTTL,
+		MaxTTL:                 s.policy.MaxTTL,
+	}
+
+	llmCfg := s.cfg.LLM
+	if s.g.NoLLM {
+		llmCfg.NoLLM = true
+	}
+
+	orch := agents.NewOrchestrator(agents.OrchestratorConfig{
+		LLM:    llmCfg,
+		Client: s.llmClient,
+		Providers: agents.Providers{
+			WAF:      NewHotDeployWAFProvider(s.hotDeployCtrl),
+			Firewall: NewHotDeployFirewallProvider(s.hotDeployCtrl),
+		},
+		Store:  s.st,
+		Vault:  s.vault,
+		Ledger: s.ledger,
+		Clock:  s.g.nowUTC,
+	})
+
+	report, err := orch.RunMission(ctx, agents.MissionRequest{
+		MissionID:          "wake-" + bundle.BundleID,
+		Target:             targetRef,
+		Goal:               fmt.Sprintf("Autonomous anomaly response for %s (%s): %s", bundle.Category, bundle.Severity, bundle.Summary),
+		InitialMode:        initMode,
+		Anomalies:          []agents.AnomalySummary{anomalyBundleToAgentSummary(bundle)},
+		FastTriage:         true,
+		AutoDefense:        adPolicy,
+		CallbackURL:        s.cfg.Serve.CanaryCallbackURL,
+		MissionTokenBudget: s.policy.MissionTokenBudget,
+		Now:                s.g.nowUTC(),
+	})
+	if err != nil {
+		return anomaly.WakeExecutionResult{}, err
+	}
+
+	s.mu.Lock()
+	if len(s.lastReports) > 64 {
+		// Evict map cleanly to stay bounded.
+		s.lastReports = make(map[string]*agents.MissionReport)
+	}
+	s.lastReports[bundle.BundleID] = report
+	s.mu.Unlock()
+
+	var appliedIDs, rollbackTokens []string
+	for _, wa := range report.WAFActions {
+		if wa.RuleID != "" {
+			appliedIDs = append(appliedIDs, "waf:"+wa.RuleID)
+		} else if wa.ActionID != "" {
+			appliedIDs = append(appliedIDs, "waf:"+wa.ActionID)
+		}
+		if wa.RollbackToken != "" {
+			rollbackTokens = append(rollbackTokens, wa.RollbackToken)
+		}
+	}
+	for _, fa := range report.FirewallActions {
+		if fa.ActionID != "" {
+			appliedIDs = append(appliedIDs, "fw:"+fa.ActionID)
+		}
+		if fa.RollbackToken != "" {
+			rollbackTokens = append(rollbackTokens, fa.RollbackToken)
+		}
+	}
+	fbID := ""
+	if report.ForensicBundle != nil {
+		fbID = report.ForensicBundle.BundleID
+	}
+
+	return anomaly.WakeExecutionResult{
+		MissionID:        report.MissionID,
+		FinalMode:        string(report.FinalMode),
+		LLMUsed:          report.LLMUsed,
+		WAFActionsCount:  len(report.WAFActions),
+		FWActionsCount:   len(report.FirewallActions),
+		AppliedRuleIDs:   appliedIDs,
+		RollbackTokens:   rollbackTokens,
+		Summary:          report.AgentSummaries[agents.RoleResponse],
+		ForensicBundleID: fbID,
+	}, nil
+}
+
+// HTTPHandler serves HMAC-authenticated POST /_kyuu/anomalies and authenticated GET /_kyuu/auto-defense/status.
+func (s *AutoDefenseService) HTTPHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/_kyuu/anomalies":
+			s.handleAnomalyWebhook(w, r)
+		case "/_kyuu/auto-defense/status":
+			s.handleStatus(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+}
+
+func (s *AutoDefenseService) handleAnomalyWebhook(w http.ResponseWriter, r *http.Request) {
+	if !s.webhookEnabled {
+		writeJSONError(w, http.StatusNotFound, "anomaly webhook endpoint is disabled")
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if len(s.webhookSecret) == 0 {
+		writeJSONError(w, http.StatusServiceUnavailable, "anomaly webhook secret is not configured")
+		return
+	}
+
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, maxAnomalyWebhookBytes+1))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "failed to read request body")
+		return
+	}
+	if len(rawBody) > maxAnomalyWebhookBytes {
+		writeJSONError(w, http.StatusRequestEntityTooLarge, "anomaly payload exceeds 64 KiB limit")
+		return
+	}
+
+	now := s.g.nowUTC()
+	tsHeader := r.Header.Get("X-Kyuu-Timestamp")
+	sigHeader := r.Header.Get("X-Kyuu-Signature")
+	if err := traps.VerifyWorkerSignature(s.webhookSecret, tsHeader, rawBody, sigHeader, now, autoDefenseWebhookSkew); err != nil {
+		writeJSONError(w, http.StatusUnauthorized, "invalid or expired HMAC signature")
+		return
+	}
+	if code, msg := s.recordWebhookReplay(tsHeader, sigHeader, now); code != 0 {
+		writeJSONError(w, code, msg)
+		return
+	}
+
+	var payload anomaly.WebhookAnomalyPayload
+	dec := json.NewDecoder(bytes.NewReader(rawBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&payload); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid anomaly JSON payload")
+		return
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		writeJSONError(w, http.StatusBadRequest, "unexpected trailing data in anomaly payload")
+		return
+	}
+
+	ev, err := anomaly.FromWebhookPayload(payload, true, now)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	decRes := s.SubmitAnomaly(r.Context(), ev)
+	code := http.StatusOK
+	if decRes.WakeScheduled {
+		code = http.StatusAccepted
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(decRes)
+}
+
+func (s *AutoDefenseService) recordWebhookReplay(tsHeader, sigHeader string, now time.Time) (int, string) {
+	key := strings.TrimSpace(tsHeader) + "|" + strings.ToLower(strings.TrimSpace(sigHeader))
+	s.replayMu.Lock()
+	defer s.replayMu.Unlock()
+
+	for k, exp := range s.seenWebhooks {
+		if !now.Before(exp) {
+			delete(s.seenWebhooks, k)
+		}
+	}
+	if exp, seen := s.seenWebhooks[key]; seen && now.Before(exp) {
+		return http.StatusUnauthorized, "replayed webhook signature"
+	}
+	if len(s.seenWebhooks) >= maxWebhookReplayEntries {
+		return http.StatusTooManyRequests, "webhook replay cache capacity reached"
+	}
+	s.seenWebhooks[key] = now.Add(autoDefenseWebhookSkew)
+	return 0, ""
+}
+
+func (s *AutoDefenseService) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if len(s.webhookSecret) > 0 {
+		tok := strings.TrimSpace(r.Header.Get("X-Kyuu-Token"))
+		if tok == "" {
+			if auth := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+				tok = strings.TrimSpace(auth[7:])
+			}
+		}
+		if subtle.ConstantTimeCompare([]byte(tok), s.webhookSecret) != 1 {
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+	} else if !isLoopbackRemoteAddr(r.RemoteAddr) || hasForwardingProxyHeader(r) {
+		writeJSONError(w, http.StatusForbidden, "status endpoint restricted to direct loopback when no webhook secret is configured")
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"stats":  s.Stats(),
+		"recent": s.RecentRecords(20),
+	})
+}
+
+func hasForwardingProxyHeader(r *http.Request) bool {
+	for _, hdr := range []string{"X-Forwarded-For", "Forwarded", "X-Real-IP", "CF-Connecting-IP", "True-Client-IP"} {
+		if strings.TrimSpace(r.Header.Get(hdr)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func writeJSONError(w http.ResponseWriter, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+func isLoopbackRemoteAddr(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(remoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(remoteAddr)
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// ---------------------------------------------------------------------------
+// `kyuu wake`: one-shot autonomous anomaly wakeup command
+// ---------------------------------------------------------------------------
+
+// WakeOptions configures `kyuu wake` for one-shot anomaly ingestion, triage, WAF modification, and firewall hot-deployment.
+type WakeOptions struct {
+	Target                 string
+	Mode                   string // observe | dry_run | approve_only | auto
+	AllowWAFModify         bool
+	AllowFirewallHotDeploy bool
+	WAFBackend             string
+	DefaultWAFAction       string
+	TTL                    string
+	FromTarpitDB           string
+	AnomalyJSONPath        string
+	SourceIP               string
+	SourceCIDR             string
+	UserAgent              string
+	Path                   string
+	Method                 string
+	Category               string
+	Severity               string
+	Confidence             int
+	ZoneID                 string
+	Signals                []string
+	PayloadSample          string
+	Summary                string
+	StateDir               string
+	ExplicitConfig         bool
+	LLMProvider            string
+	LLMAPIKey              string
+	LLMURL                 string
+	LLMModel               string
+	Trace                  bool
+	JSON                   bool
+	Quiet                  bool
+
+	// Injectable hooks for deterministic offline tests.
+	LLMClient           llm.Client
+	HotDeployController *containment.HotDeployController
+	HotDeployOptions    HotDeployOptions
+}
+
+// WakeCommandResult packages the WakeRecord and full MissionReport from `kyuu wake`.
+type WakeCommandResult struct {
+	Record *anomaly.WakeRecord  `json:"record"`
+	Report *agents.MissionReport `json:"report,omitempty"`
+}
+
+// RunWake evaluates incoming anomalies from a tarpit SQLite snapshot, JSON payload, or CLI flags,
+// wakes Kyuu autonomously, and executes policy-gated WAF modification & firewall hot-deployment.
+func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeCommandResult, error) {
+	mode, err := ParseAutoDefenseMode(opts.Mode)
+	if err != nil {
+		return nil, err
+	}
+
+	events, err := loadWakeEvents(ctx, g, opts)
+	if err != nil {
+		return nil, err
+	}
+	if len(events) == 0 {
+		return nil, errors.New("app: no actionable anomaly events found (provide --from-tarpit, --anomaly-json, or --source-ip/--user-agent/--path/--signal)")
+	}
+
+	rawTarget := strings.TrimSpace(opts.Target)
+	if rawTarget == "" {
+		for _, ev := range events {
+			if rawTarget = firstNonEmpty(ev.TargetID, ev.Hostname); rawTarget != "" {
+				break
+			}
+		}
+	}
+	if rawTarget == "" {
+		rawTarget = "local"
+	}
+
+	var resolvedSpec target.Spec
+	if rawTarget != "local" {
+		if sp, rErr := target.Resolve(rawTarget); rErr == nil {
+			resolvedSpec = sp
+		}
+	}
+	if resolvedSpec.TargetID == "" {
+		resolvedSpec = target.Spec{
+			Raw:      rawTarget,
+			TargetID: rawTarget,
+			Kind:     target.KindLocal,
+			Host:     rawTarget,
+		}
+	}
+
+	effCfg, stateDir, err := bootstrapOrLoadV4StateConfig(g, resolvedSpec, opts.StateDir, opts.ExplicitConfig, "wake")
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return nil, fmt.Errorf("app: create state dir %q: %w", stateDir, err)
+	}
+
+	if g.NoLLM {
+		effCfg.LLM.NoLLM = true
+	}
+	if strings.TrimSpace(opts.LLMProvider) != "" {
+		useProvider(&effCfg.LLM, opts.LLMProvider, g.NoLLM)
+	}
+	if strings.TrimSpace(opts.LLMURL) != "" {
+		effCfg.LLM.BaseURL = strings.TrimSpace(opts.LLMURL)
+	}
+	if strings.TrimSpace(opts.LLMModel) != "" {
+		effCfg.LLM.Model = strings.TrimSpace(opts.LLMModel)
+	}
+
+	forceCreateVault := strings.TrimSpace(opts.LLMAPIKey) != "" && !g.NoLLM
+	vault, _ := OpenVaultIfNeeded(g, effCfg, forceCreateVault)
+	if strings.TrimSpace(opts.LLMAPIKey) != "" && !g.NoLLM && vault != nil {
+		if err := vault.Set(ephemeralDefendLLMKeyRef, strings.TrimSpace(opts.LLMAPIKey)); err != nil {
+			return nil, err
+		}
+		effCfg.LLM.APIKeyVaultRef = ephemeralDefendLLMKeyRef
+		if effCfg.LLM.Provider == "" || effCfg.LLM.Provider == "none" {
+			provider, defaultURL, defaultModel := inferEphemeralLLMDefaults(opts.LLMAPIKey)
+			effCfg.LLM.Provider = provider
+			if effCfg.LLM.BaseURL == "" {
+				effCfg.LLM.BaseURL = defaultURL
+			}
+			if effCfg.LLM.Model == "" {
+				effCfg.LLM.Model = defaultModel
+			}
+		}
+		effCfg.LLM.NoLLM = false
+	}
+
+	st, err := store.Open(effCfg.Storage.DBPath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = st.Close() }()
+
+	ledger, err := security.OpenLedger(effCfg.Storage.LedgerPath)
+	if err != nil {
+		return nil, err
+	}
+
+	policy, err := anomaly.PolicyFromConfig(effCfg.AutoDefense)
+	if err != nil {
+		return nil, err
+	}
+	policy.Enabled = true
+	if strings.TrimSpace(opts.Mode) != "" {
+		policy.Mode = mode
+	} else if policy.Mode == "" {
+		policy.Mode = core.AutoDefenseModeObserve
+	}
+	if opts.AllowWAFModify {
+		policy.AllowWAFModify = true
+	}
+	if opts.AllowFirewallHotDeploy {
+		policy.AllowFirewallHotDeploy = true
+	}
+	if strings.TrimSpace(opts.WAFBackend) != "" {
+		policy.WAFBackend = strings.TrimSpace(opts.WAFBackend)
+	}
+	if strings.TrimSpace(opts.DefaultWAFAction) != "" {
+		policy.DefaultWAFAction = strings.TrimSpace(opts.DefaultWAFAction)
+	}
+	if strings.TrimSpace(opts.TTL) != "" {
+		parsedTTL, err := time.ParseDuration(strings.TrimSpace(opts.TTL))
+		if err != nil || parsedTTL <= 0 || parsedTTL > core.MaxAutoDefenseTTL {
+			return nil, fmt.Errorf("app: invalid --ttl %q (must be >0 and <=168h)", opts.TTL)
+		}
+		policy.DefaultTTL = parsedTTL
+	}
+	// One-shot CLI wakes skip multi-second coalesce delay and cross-run cooldown suppression.
+	policy.CoalesceWindow = 0
+	policy.Cooldown = 0
+	policy.MinSeverity = core.RiskLow
+	policy.MinConfidence = 1
+
+	svc, err := NewAutoDefenseService(AutoDefenseServiceConfig{
+		Global:              g,
+		Config:              effCfg,
+		Store:               st,
+		Vault:               vault,
+		Ledger:              ledger,
+		Policy:              policy,
+		HotDeployController: opts.HotDeployController,
+		HotDeployOptions:    opts.HotDeployOptions,
+		LLMClient:           opts.LLMClient,
+		DefaultTarget:       rawTarget,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = svc.Stop(context.Background()) }()
+
+	rec, err := svc.SubmitAndWait(ctx, events...)
+	report, _ := svc.MissionReportForBundle(rec.Bundle.BundleID)
+	res := &WakeCommandResult{
+		Record: &rec,
+		Report: report,
+	}
+
+	if !opts.Quiet {
+		if opts.JSON {
+			if jErr := writeIndentedJSON(g.stdout(), res); jErr != nil {
+				return res, errors.Join(err, jErr)
+			}
+		} else {
+			_, _ = fmt.Fprint(g.stdout(), RenderWakeSummary(g, res, opts.Trace))
+		}
+	}
+	return res, err
+}
+
+func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) ([]anomaly.AnomalyEvent, error) {
+	now := g.nowUTC()
+	var events []anomaly.AnomalyEvent
+
+	if dbPath := strings.TrimSpace(opts.FromTarpitDB); dbPath != "" {
+		recs, err := tarpit.ReadTelemetrySince(ctx, dbPath, time.Time{}, "", 256)
+		if err != nil {
+			return nil, fmt.Errorf("app: read tarpit snapshot %q: %w", dbPath, err)
+		}
+		for _, r := range recs {
+			if ev, ok := anomaly.FromTarpitObservation(r, nil); ok {
+				if opts.Target != "" && ev.TargetID == "" {
+					ev.TargetID = strings.TrimSpace(opts.Target)
+				}
+				if opts.ZoneID != "" && ev.ZoneID == "" {
+					ev.ZoneID = strings.TrimSpace(opts.ZoneID)
+				}
+				events = append(events, ev)
+			}
+		}
+	}
+
+	if jsonPath := strings.TrimSpace(opts.AnomalyJSONPath); jsonPath != "" {
+		var raw []byte
+		var err error
+		if jsonPath == "-" {
+			in := g.Stdin
+			if in == nil {
+				in = os.Stdin
+			}
+			raw, err = io.ReadAll(io.LimitReader(in, maxAnomalyJSONFileBytes+1))
+		} else {
+			f, oErr := os.Open(filepath.Clean(jsonPath))
+			if oErr != nil {
+				return nil, fmt.Errorf("app: open anomaly json %q: %w", jsonPath, oErr)
+			}
+			raw, err = io.ReadAll(io.LimitReader(f, maxAnomalyJSONFileBytes+1))
+			_ = f.Close()
+		}
+		if err != nil {
+			return nil, fmt.Errorf("app: read anomaly json %q: %w", jsonPath, err)
+		}
+		if len(raw) > maxAnomalyJSONFileBytes {
+			return nil, fmt.Errorf("app: anomaly json %q exceeds %d byte limit", jsonPath, maxAnomalyJSONFileBytes)
+		}
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) > 0 && trimmed[0] == '[' {
+			var payloads []anomaly.WebhookAnomalyPayload
+			dec := json.NewDecoder(bytes.NewReader(trimmed))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&payloads); err != nil {
+				return nil, fmt.Errorf("app: decode anomaly json array: %w", err)
+			}
+			var trailing any
+			if err := dec.Decode(&trailing); err != io.EOF {
+				return nil, errors.New("app: unexpected trailing data in anomaly json array")
+			}
+			for _, p := range payloads {
+				ev, err := anomaly.FromWebhookPayload(p, true, now)
+				if err != nil {
+					return nil, err
+				}
+				ev.Source = anomaly.SourceManual
+				events = append(events, ev)
+			}
+		} else {
+			var p anomaly.WebhookAnomalyPayload
+			dec := json.NewDecoder(bytes.NewReader(trimmed))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&p); err != nil {
+				return nil, fmt.Errorf("app: decode anomaly json: %w", err)
+			}
+			var trailing any
+			if err := dec.Decode(&trailing); err != io.EOF {
+				return nil, errors.New("app: unexpected trailing data in anomaly json")
+			}
+			ev, err := anomaly.FromWebhookPayload(p, true, now)
+			if err != nil {
+				return nil, err
+			}
+			ev.Source = anomaly.SourceManual
+			events = append(events, ev)
+		}
+	}
+
+	hasInline := strings.TrimSpace(opts.SourceIP) != "" ||
+		strings.TrimSpace(opts.SourceCIDR) != "" ||
+		strings.TrimSpace(opts.UserAgent) != "" ||
+		strings.TrimSpace(opts.Path) != "" ||
+		len(opts.Signals) > 0 ||
+		strings.TrimSpace(opts.PayloadSample) != "" ||
+		strings.TrimSpace(opts.Summary) != ""
+
+	if hasInline {
+		verifiedTrue := true
+		p := anomaly.WebhookAnomalyPayload{
+			Category:       opts.Category,
+			Severity:       opts.Severity,
+			Confidence:     opts.Confidence,
+			SourceIP:       opts.SourceIP,
+			SourceCIDR:     opts.SourceCIDR,
+			SourceVerified: &verifiedTrue,
+			TargetID:       opts.Target,
+			ZoneID:         opts.ZoneID,
+			Method:         opts.Method,
+			Path:           opts.Path,
+			UserAgent:      opts.UserAgent,
+			PayloadSample:  opts.PayloadSample,
+			Signals:        opts.Signals,
+			Summary:        opts.Summary,
+		}
+		ev, err := anomaly.FromWebhookPayload(p, true, now)
+		if err != nil {
+			return nil, err
+		}
+		ev.Source = anomaly.SourceManual
+		events = append(events, ev)
+	}
+
+	return events, nil
+}
+
+// RenderWakeSummary renders a restrained, scannable terminal report for `kyuu wake`.
+func RenderWakeSummary(g GlobalOptions, res *WakeCommandResult, showTrace bool) string {
+	if res == nil || res.Record == nil {
+		return ""
+	}
+	rec := res.Record
+	var b strings.Builder
+
+	fmt.Fprintf(&b, " KYUU wake · %s · %s (%s · confidence %d)\n",
+		rec.WakeID, rec.Bundle.Category, rec.Bundle.Severity, rec.Bundle.Confidence)
+	fmt.Fprintf(&b, "   Status        %s\n", rec.Status)
+	if len(rec.Bundle.SourceIPs) > 0 {
+		fmt.Fprintf(&b, "   Sources       %s\n", strings.Join(rec.Bundle.SourceIPs, ", "))
+	} else if len(rec.Bundle.SourceCIDRs) > 0 {
+		fmt.Fprintf(&b, "   Source CIDRs  %s\n", strings.Join(rec.Bundle.SourceCIDRs, ", "))
+	}
+	if len(rec.Bundle.Signals) > 0 {
+		fmt.Fprintf(&b, "   Signals       %s\n", strings.Join(rec.Bundle.Signals, ", "))
+	}
+	if rec.Reason != "" {
+		fmt.Fprintf(&b, "   Reason        %s\n", ui.SanitizeCopy(rec.Reason))
+	}
+	if rec.Error != "" {
+		fmt.Fprintf(&b, "   Error         %s\n", ui.SanitizeCopy(rec.Error))
+	}
+
+	if res.Report != nil {
+		b.WriteString("\n")
+		b.WriteString(RenderDefendSummary(g, res.Report, showTrace))
+	}
+	return b.String()
+}
+
+func resolveAutoDefenseWebhookSecret(cfg *core.Config, vault *security.Vault, explicit []byte) []byte {
+	if len(explicit) > 0 {
+		return append([]byte(nil), explicit...)
+	}
+	if ref := strings.TrimSpace(cfg.AutoDefense.WebhookSecretVaultRef); ref != "" && vault != nil {
+		if val, err := vault.Get(ref); err == nil && strings.TrimSpace(val) != "" {
+			return []byte(strings.TrimSpace(val))
+		}
+	}
+	if env := strings.TrimSpace(os.Getenv("KYUU_AUTO_DEFENSE_WEBHOOK_SECRET")); env != "" {
+		return []byte(env)
+	}
+	return nil
+}

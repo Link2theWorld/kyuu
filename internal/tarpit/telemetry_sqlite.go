@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS tarpit_telemetry (
 	body_summary     TEXT NOT NULL DEFAULT '',
 	classification   TEXT NOT NULL,
 	experimental     INTEGER NOT NULL DEFAULT 1,
+	agent_score      INTEGER NOT NULL DEFAULT 0,
+	scanner_score    INTEGER NOT NULL DEFAULT 0,
 	signals_json     TEXT NOT NULL DEFAULT '[]',
 	lure_source      TEXT NOT NULL,
 	template_id      TEXT NOT NULL,
@@ -78,8 +80,43 @@ CREATE INDEX IF NOT EXISTS idx_tarpit_telemetry_recorded_at ON tarpit_telemetry(
 		_ = db.Close()
 		return nil, err
 	}
+	if err := ensureTelemetryScoreColumns(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 
 	return &SQLiteTelemetryStore{db: db}, nil
+}
+
+func ensureTelemetryScoreColumns(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(tarpit_telemetry)`)
+	if err != nil {
+		return err
+	}
+	cols := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		cols[strings.ToLower(name)] = true
+	}
+	_ = rows.Close()
+	if !cols["agent_score"] {
+		if _, err := db.Exec(`ALTER TABLE tarpit_telemetry ADD COLUMN agent_score INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if !cols["scanner_score"] {
+		if _, err := db.Exec(`ALTER TABLE tarpit_telemetry ADD COLUMN scanner_score INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Close closes the underlying SQLite connection.
@@ -114,11 +151,13 @@ func (s *SQLiteTelemetryStore) RecordTelemetry(ctx context.Context, rec Telemetr
 INSERT INTO tarpit_telemetry (
 	id, recorded_at, expires_at, source_ip, method, path, normalized_shape,
 	query_summary, headers_json, body_summary, classification, experimental,
+	agent_score, scanner_score,
 	signals_json, lure_source, template_id, status_code, tokens_used, delay_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO NOTHING`,
 		rec.ID, nowStr, expStr, rec.SourceIP, rec.Method, rec.Path, rec.NormalizedShape,
 		rec.QuerySummary, string(hdrBytes), rec.BodySummary, string(rec.Classification), expInt,
+		rec.AgentScore, rec.ScannerScore,
 		string(sigBytes), string(rec.LureSource), rec.TemplateID, rec.StatusCode, rec.TokensUsed, rec.DelayMs,
 	)
 	return err
@@ -155,14 +194,14 @@ func VisitTelemetrySnapshot(ctx context.Context, path string, since, until time.
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	rows, err := db.QueryContext(ctx, `SELECT id, source_ip, recorded_at
 FROM tarpit_telemetry WHERE recorded_at >= ? AND recorded_at <= ? ORDER BY recorded_at DESC, id DESC`,
 		since.UTC().Format(tarpitTimeLayout), until.UTC().Format(tarpitTimeLayout))
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var id, source, ts string
 		if err := rows.Scan(&id, &source, &ts); err != nil {
@@ -175,4 +214,119 @@ FROM tarpit_telemetry WHERE recorded_at >= ? AND recorded_at <= ? ORDER BY recor
 		visit(id, source, at)
 	}
 	return rows.Err()
+}
+
+// ReadTelemetrySince reads sanitized telemetry rows from a read-only SQLite tarpit snapshot strictly
+// after the (afterRecordedAt, afterID) watermark, ordered oldest-first so pollers advance cleanly
+// without skipping or replaying rows. Older tarpit DBs without score columns default scores to 0.
+func ReadTelemetrySince(ctx context.Context, path string, afterRecordedAt time.Time, afterID string, limit int) ([]TelemetryRecord, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 2000 {
+		limit = 256
+	}
+	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: "mode=ro"}
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = db.Close() }()
+
+	hasScores := hasTelemetryScoreColumns(ctx, db)
+	scoreCols := "0, 0"
+	if hasScores {
+		scoreCols = "agent_score, scanner_score"
+	}
+
+	var (
+		query string
+		args  []any
+	)
+	if afterRecordedAt.IsZero() {
+		query = fmt.Sprintf(`SELECT id, recorded_at, expires_at, source_ip, method, path, normalized_shape,
+query_summary, headers_json, body_summary, classification, experimental, %s,
+signals_json, lure_source, template_id, status_code, tokens_used, delay_ms
+FROM tarpit_telemetry
+ORDER BY recorded_at ASC, id ASC
+LIMIT ?`, scoreCols)
+		args = []any{limit}
+	} else {
+		ts := afterRecordedAt.UTC().Format(tarpitTimeLayout)
+		query = fmt.Sprintf(`SELECT id, recorded_at, expires_at, source_ip, method, path, normalized_shape,
+query_summary, headers_json, body_summary, classification, experimental, %s,
+signals_json, lure_source, template_id, status_code, tokens_used, delay_ms
+FROM tarpit_telemetry
+WHERE recorded_at > ? OR (recorded_at = ? AND id > ?)
+ORDER BY recorded_at ASC, id ASC
+LIMIT ?`, scoreCols)
+		args = []any{ts, ts, afterID, limit}
+	}
+
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []TelemetryRecord
+	for rows.Next() {
+		var (
+			rec          TelemetryRecord
+			recStr       string
+			expStr       string
+			hdrJSON      string
+			classStr     string
+			expInt       int
+			sigJSON      string
+			lureStr      string
+		)
+		if err := rows.Scan(
+			&rec.ID, &recStr, &expStr, &rec.SourceIP, &rec.Method, &rec.Path, &rec.NormalizedShape,
+			&rec.QuerySummary, &hdrJSON, &rec.BodySummary, &classStr, &expInt,
+			&rec.AgentScore, &rec.ScannerScore,
+			&sigJSON, &lureStr, &rec.TemplateID, &rec.StatusCode, &rec.TokensUsed, &rec.DelayMs,
+		); err != nil {
+			return nil, err
+		}
+		if t, err := time.Parse(tarpitTimeLayout, recStr); err == nil {
+			rec.RecordedAt = t
+		}
+		if t, err := time.Parse(tarpitTimeLayout, expStr); err == nil {
+			rec.ExpiresAt = t
+		}
+		rec.Classification = CadenceLabel(classStr)
+		rec.Experimental = expInt != 0
+		rec.LureSource = LureSource(lureStr)
+		_ = json.Unmarshal([]byte(hdrJSON), &rec.Headers)
+		_ = json.Unmarshal([]byte(sigJSON), &rec.Signals)
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func hasTelemetryScoreColumns(ctx context.Context, db *sql.DB) bool {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(tarpit_telemetry)`)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = rows.Close() }()
+	hasAgent, hasScanner := false, false
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			return false
+		}
+		switch strings.ToLower(name) {
+		case "agent_score":
+			hasAgent = true
+		case "scanner_score":
+			hasScanner = true
+		}
+	}
+	return hasAgent && hasScanner
 }

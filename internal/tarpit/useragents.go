@@ -203,9 +203,24 @@ var harnessUAProducts = map[string]bool{
 	"codex_cli_rs":     true,
 }
 
+// artexUAProducts lists exact User-Agent product tokens observed in ARTEX and peer autonomous
+// AI pentesting frameworks (PentAGI, HexStrike AI, Cairn, CAI, Strix, XBOW, Burp AI, Nebula).
 var artexUAProducts = map[string]bool{
-	"artex-enrich": true,
-	"norma":        true,
+	"artex":           true,
+	"artex-enrich":    true,
+	"artex-agent":     true,
+	"norma":           true,
+	"pentagi":         true,
+	"hexstrike":       true,
+	"hexstrike-ai":    true,
+	"cairn":           true,
+	"cai-agent":       true,
+	"strix":           true,
+	"xbow":            true,
+	"burp-ai":         true,
+	"nebula-agent":    true,
+	"pentestgpt":      true,
+	"autogpt-pentest": true,
 }
 
 var genericClientUAProducts = map[string]bool{
@@ -257,6 +272,48 @@ func profileUserAgent(raw string) userAgentProfile {
 	}
 	p.genericClient = generic && p.crawler == "" && !p.scanner && !p.agentTooling && !p.harness && !p.artex
 	return p
+}
+
+// UserAgentAssessment summarizes deterministic User-Agent classification markers for external callers
+// (such as internal/anomaly evaluating Tier-2 trap events or external sensor webhooks).
+type UserAgentAssessment struct {
+	Crawler       string   `json:"crawler,omitempty"`
+	Scanner       bool     `json:"scanner"`
+	AgentTooling  bool     `json:"agent_tooling"`
+	Harness       bool     `json:"harness"`
+	Artex         bool     `json:"artex"`
+	GenericClient bool     `json:"generic_client"`
+	Signals       []string `json:"signals,omitempty"`
+}
+
+// ClassifyUserAgent inspects a raw User-Agent header using the embedded crawler catalog and
+// offensive-agent / scanner / harness marker tables.
+func ClassifyUserAgent(raw string) UserAgentAssessment {
+	p := profileUserAgent(raw)
+	out := UserAgentAssessment{
+		Crawler:       p.crawler,
+		Scanner:       p.scanner,
+		AgentTooling:  p.agentTooling,
+		Harness:       p.harness,
+		Artex:         p.artex,
+		GenericClient: p.genericClient,
+	}
+	if p.agentTooling {
+		out.Signals = append(out.Signals, "agent_or_tool_header")
+	}
+	if p.harness {
+		out.Signals = append(out.Signals, "harness_ua")
+	}
+	if p.artex {
+		out.Signals = append(out.Signals, "artex_framework_ua")
+	}
+	if p.scanner {
+		out.Signals = append(out.Signals, "known_scanner_signature")
+	}
+	if p.genericClient {
+		out.Signals = append(out.Signals, "generic_http_client_ua")
+	}
+	return out
 }
 
 func containsAnyMarker(uaLower string, markers []string) bool {

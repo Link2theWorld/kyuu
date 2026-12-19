@@ -250,6 +250,7 @@ func hasV2VaultRefs(cfg *core.Config) bool {
 		cfg.ChatOps.Discord.PublicKeyVaultRef,
 		cfg.Dashboard.AuthTokenVaultRef,
 		cfg.MCP.BearerTokenVaultRef,
+		cfg.AutoDefense.WebhookSecretVaultRef,
 	} {
 		if strings.TrimSpace(ref) != "" {
 			return true

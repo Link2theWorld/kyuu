@@ -14,6 +14,11 @@ import (
 func bindV4ServeFlags(fs *flag.FlagSet, opts *app.ServeOptions) {
 	fs.StringVar(&opts.AutoContain, "auto-contain", "", "Canary INTRUSION auto-containment policy: observe, dry-run, or auto")
 	fs.StringVar(&opts.ForensicsDir, "forensics-dir", "", "Directory to seal pre-containment DFIR evidence bundles on canary INTRUSION")
+	fs.BoolVar(&opts.AutoDefend, "auto-defend", false, "Enable autonomous anomaly detection and Kyuu wakeup loop")
+	fs.StringVar(&opts.AutoDefenseMode, "auto-defense-mode", "", "Auto-defense mode: observe, dry_run, approve_only, or auto")
+	fs.BoolVar(&opts.AllowWAFModify, "allow-waf-modify", false, "Allow auto-awakened Kyuu to create or modify WAF rules")
+	fs.BoolVar(&opts.AllowFirewallHotDeploy, "allow-firewall-hot-deploy", false, "Allow auto-awakened Kyuu to hot-deploy firewall rules")
+	fs.StringVar(&opts.TarpitDBPath, "tarpit-db", "", "Path to read-only isolated tarpit SQLite snapshot for real-time ARTEX/AI-agent monitoring")
 }
 
 func hasExplicitConfigFlag(args []string, g app.GlobalOptions) bool {
@@ -43,6 +48,9 @@ func runDefendCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdo
 	var opts app.DefendOptions
 	fs.StringVar(&opts.Mode, "mode", "posture", "Initial mission mode: posture, hunt, or ir (auto-escalates on active compromise)")
 	fs.StringVar(&opts.AutoContain, "auto-contain", "observe", "Emergency containment mode: observe, dry-run, or auto")
+	fs.StringVar(&opts.AutoDefenseMode, "auto-defense-mode", "", "Autonomous WAF/firewall defense mode: observe, dry_run, approve_only, or auto")
+	fs.BoolVar(&opts.AllowWAFModify, "allow-waf-modify", false, "Allow Kyuu ResponseAgent to create or modify WAF rules")
+	fs.BoolVar(&opts.AllowFirewallHotDeploy, "allow-firewall-hot-deploy", false, "Allow Kyuu ResponseAgent to atomically hot-deploy firewall rules")
 	fs.StringVar(&opts.StateDir, "state-dir", "", "State directory for SQLite, Vault, and Audit Ledger (default .kyuu/defend/<slug>)")
 	fs.StringVar(&opts.ForensicsDir, "forensics-dir", "", "Output directory for sealed cryptographic DFIR evidence bundles")
 	fs.StringVar(&opts.SSHKeyPath, "ssh-key", "", "Path to SSH private key for agentless L1 SSH collection")
@@ -194,6 +202,9 @@ func printV4TopicHelp(w io.Writer, topic string) {
 Flags:
   --mode <posture|hunt|ir>                 Initial mission mode (default posture; auto-escalates on compromise)
   --auto-contain <observe|dry-run|auto>    Emergency stop-bleeding containment policy (default observe)
+  --auto-defense-mode <mode>               Autonomous WAF/firewall mode: observe, dry_run, approve_only, or auto
+  --allow-waf-modify                       Allow Kyuu to create or modify WAF rules
+  --allow-firewall-hot-deploy              Allow Kyuu to atomically hot-deploy firewall rules
   --state-dir <dir>                        Ephemeral state directory for SQLite, Vault, and Audit Ledger
   --forensics-dir <dir>                    Output directory for sealed .kyuu-evidence.tar.gz bundles
   --ssh-key <path>                         SSH private key path for agentless L1 collection

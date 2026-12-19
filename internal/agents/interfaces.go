@@ -167,10 +167,11 @@ type TargetReconProvider interface {
 
 // RuleAuditRequest specifies facts and optional module filters for deterministic KYUU rule evaluation.
 type RuleAuditRequest struct {
-	Target  TargetSpec  `json:"target"`
-	Facts   []core.Fact `json:"facts"`
-	Modules []string    `json:"modules,omitempty"`
-	Now     time.Time   `json:"now"`
+	Target           TargetSpec     `json:"target"`
+	Facts            []core.Fact    `json:"facts"`
+	ExistingFindings []core.Finding `json:"existing_findings,omitempty"`
+	Modules          []string       `json:"modules,omitempty"`
+	Now              time.Time      `json:"now"`
 }
 
 // RuleAuditResult returns deterministic findings and 6-law Zero Trust assessment scores.
@@ -440,6 +441,251 @@ type ContainmentProvider interface {
 	EvaluateAndContain(ctx context.Context, req ContainmentRequest) (ContainmentSummary, error)
 }
 
+// AnomalySummary carries a coalesced anomaly evidence bundle into an auto-awakened Kyuu mission
+// without importing internal/anomaly.
+type AnomalySummary struct {
+	BundleID       string         `json:"bundle_id"`
+	Signature      string         `json:"signature"`
+	Category       string         `json:"category"`
+	Severity       core.RiskLevel `json:"severity"`
+	Confidence     int            `json:"confidence"`
+	TargetID       string         `json:"target_id,omitempty"`
+	ZoneID         string         `json:"zone_id,omitempty"`
+	Hostname       string         `json:"hostname,omitempty"`
+	SourceIPs      []string       `json:"source_ips,omitempty"`
+	SourceCIDRs    []string       `json:"source_cidrs,omitempty"`
+	SourceVerified bool           `json:"source_verified"`
+	UserAgents     []string       `json:"user_agents,omitempty"`
+	Paths          []string       `json:"paths,omitempty"`
+	Methods        []string       `json:"methods,omitempty"`
+	Signals        []string       `json:"signals,omitempty"`
+	MITRE          []string       `json:"mitre,omitempty"`
+	SampleCount    int            `json:"sample_count"`
+	FirstSeen      time.Time      `json:"first_seen,omitempty"`
+	LastSeen       time.Time      `json:"last_seen,omitempty"`
+	Summary        string         `json:"summary"`
+}
+
+// AutoDefensePolicy controls autonomous WAF rule modification and firewall hot-deployment guardrails.
+type AutoDefensePolicy struct {
+	Enabled                bool          `json:"enabled"`
+	Mode                   string        `json:"mode,omitempty"` // observe | dry_run | approve_only | auto
+	AllowWAFModify         bool          `json:"allow_waf_modify"`
+	AllowFirewallHotDeploy bool          `json:"allow_firewall_hot_deploy"`
+	DefaultWAFAction       string        `json:"default_waf_action,omitempty"`
+	WAFBackend             string        `json:"waf_backend,omitempty"`
+	DefaultTTL             time.Duration `json:"default_ttl,omitempty"`
+	MaxTTL                 time.Duration `json:"max_ttl,omitempty"`
+}
+
+// EffectiveMode returns the normalized auto-defense mode (defaulting to observe).
+func (p AutoDefensePolicy) EffectiveMode() string {
+	switch strings.ToLower(strings.TrimSpace(p.Mode)) {
+	case core.AutoDefenseModeObserve, core.AutoDefenseModeDryRun, core.AutoDefenseModeApproveOnly, core.AutoDefenseModeAuto:
+		return strings.ToLower(strings.TrimSpace(p.Mode))
+	default:
+		return core.AutoDefenseModeObserve
+	}
+}
+
+// ClampTTL enforces default and maximum TTL ceilings (never exceeding 168h).
+func (p AutoDefensePolicy) ClampTTL(requested time.Duration) time.Duration {
+	defTTL := p.DefaultTTL
+	if defTTL <= 0 {
+		defTTL = core.DefaultAutoDefenseTTL
+	}
+	maxTTL := p.MaxTTL
+	if maxTTL <= 0 || maxTTL > core.MaxAutoDefenseTTL {
+		maxTTL = core.MaxAutoDefenseTTL
+	}
+	if requested <= 0 {
+		requested = defTTL
+	}
+	if requested > maxTTL {
+		requested = maxTTL
+	}
+	return requested
+}
+
+// WAFRateLimitSpec defines structured rate-limiting parameters for WAF rules.
+type WAFRateLimitSpec struct {
+	RequestsPerPeriod int `json:"requests_per_period"`
+	PeriodSeconds     int `json:"period_seconds"`
+	MitigationSeconds int `json:"mitigation_seconds,omitempty"`
+}
+
+// WAFRulePredicate defines safe, structured WAF matching conditions (never raw arbitrary config strings).
+type WAFRulePredicate struct {
+	SourceCIDRs       []string          `json:"source_cidrs,omitempty"`
+	Hostnames         []string          `json:"hostnames,omitempty"`
+	PathPrefixes      []string          `json:"path_prefixes,omitempty"`
+	PathContains      []string          `json:"path_contains,omitempty"`
+	Methods           []string          `json:"methods,omitempty"`
+	UserAgentContains []string          `json:"user_agent_contains,omitempty"`
+	HeaderMatches     map[string]string `json:"header_matches,omitempty"`
+}
+
+// IsEmpty reports whether the predicate has no matching criteria.
+func (p WAFRulePredicate) IsEmpty() bool {
+	return len(p.SourceCIDRs) == 0 && len(p.Hostnames) == 0 && len(p.PathPrefixes) == 0 &&
+		len(p.PathContains) == 0 && len(p.Methods) == 0 && len(p.UserAgentContains) == 0 &&
+		len(p.HeaderMatches) == 0
+}
+
+// WAFRuleSpec specifies a structured WAF rule creation or in-place modification request.
+type WAFRuleSpec struct {
+	Backend     string            `json:"backend,omitempty"` // cloudflare | local_nginx | local_caddy | auto
+	ZoneID      string            `json:"zone_id,omitempty"`
+	TargetID    string            `json:"target_id,omitempty"`
+	RuleID      string            `json:"rule_id,omitempty"`
+	Description string            `json:"description,omitempty"`
+	Action      string            `json:"action"` // managed_challenge | js_challenge | block | rate_limit | log
+	Predicate   WAFRulePredicate  `json:"predicate"`
+	RateLimit   *WAFRateLimitSpec `json:"rate_limit,omitempty"`
+	TTL         time.Duration     `json:"ttl,omitempty"`
+	Reason      string            `json:"reason,omitempty"`
+	DryRun      bool              `json:"dry_run,omitempty"`
+	ApproveOnly bool              `json:"approve_only,omitempty"`
+	AnomalyID   string            `json:"anomaly_id,omitempty"`
+}
+
+// WAFLiveRule summarizes a live WAF rule inspected on Cloudflare or a local reverse proxy.
+type WAFLiveRule struct {
+	Backend     string `json:"backend"`
+	ZoneID      string `json:"zone_id,omitempty"`
+	TargetID    string `json:"target_id,omitempty"`
+	RuleID      string `json:"rule_id"`
+	Action      string `json:"action"`
+	Expression  string `json:"expression,omitempty"`
+	Description string `json:"description,omitempty"`
+	Enabled     bool   `json:"enabled"`
+	KyuuManaged bool   `json:"kyuu_managed,omitempty"`
+}
+
+// WAFRulePreview is the compiled, safety-checked preview of a structured WAF rule before deployment.
+type WAFRulePreview struct {
+	Backend            string   `json:"backend"`
+	Action             string   `json:"action"`
+	Expression         string   `json:"expression"`
+	RulePreviewSummary string   `json:"rule_preview_summary,omitempty"`
+	Warnings           []string `json:"warnings,omitempty"`
+	SafeToApply        bool     `json:"safe_to_apply"`
+}
+
+// WAFRuleResult records the outcome of creating, modifying, or previewing a WAF rule.
+type WAFRuleResult struct {
+	ActionID       string     `json:"action_id"`
+	Backend        string     `json:"backend"`
+	ZoneID         string     `json:"zone_id,omitempty"`
+	TargetID       string     `json:"target_id,omitempty"`
+	RuleID         string     `json:"rule_id,omitempty"`
+	Operation      string     `json:"operation,omitempty"` // create | update | preview | queued
+	Action         string     `json:"action"`
+	Expression     string     `json:"expression,omitempty"`
+	Status         string     `json:"status"` // applied | dry_run | pending_approval | rejected | rolled_back
+	DryRun         bool       `json:"dry_run"`
+	Reason         string     `json:"reason,omitempty"`
+	TTL            string     `json:"ttl,omitempty"`
+	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
+	RollbackToken  string     `json:"rollback_token,omitempty"`
+	LedgerHash     string     `json:"ledger_hash,omitempty"`
+	ReloadVerified bool       `json:"reload_verified,omitempty"`
+	Warnings       []string   `json:"warnings,omitempty"`
+}
+
+// FirewallRuleSpec specifies a structured host firewall hot-deployment request.
+type FirewallRuleSpec struct {
+	TargetID    string        `json:"target_id,omitempty"`
+	Kind        string        `json:"kind"` // block_source | restrict_service_port | rate_limit_port | block_oob_egress
+	Source      string        `json:"source,omitempty"`
+	Port        int           `json:"port,omitempty"`
+	Proto       string        `json:"proto,omitempty"` // tcp | udp
+	RatePerSec  int           `json:"rate_per_sec,omitempty"`
+	Burst       int           `json:"burst,omitempty"`
+	Domains     []string      `json:"domains,omitempty"`
+	AllowCIDRs  []string      `json:"allow_cidrs,omitempty"`
+	TTL         time.Duration `json:"ttl,omitempty"`
+	Reason      string        `json:"reason,omitempty"`
+	DryRun      bool           `json:"dry_run,omitempty"`
+	ApproveOnly bool           `json:"approve_only,omitempty"`
+	AnomalyID   string         `json:"anomaly_id,omitempty"`
+	Confirmed   bool           `json:"-"` // derived locally from verified blackboard anomaly evidence; never LLM-supplied
+	Severity    core.RiskLevel `json:"-"` // derived locally from matched blackboard anomaly evidence
+}
+
+// FirewallLiveState summarizes the inspected firewall backend and currently active Kyuu-managed rules.
+type FirewallLiveState struct {
+	TargetID     string                 `json:"target_id,omitempty"`
+	Backend      string                 `json:"backend"` // nftables | iptables | ufw | dry_run | unknown
+	ActiveRules  int                    `json:"active_rules"`
+	Summary      string                 `json:"summary,omitempty"`
+	Actions      []DefenseActionSummary `json:"actions,omitempty"`
+	Capabilities []string               `json:"capabilities,omitempty"`
+}
+
+// FirewallDeployResult records the outcome of a structured firewall hot-deployment action.
+type FirewallDeployResult struct {
+	ActionID       string     `json:"action_id"`
+	TargetID       string     `json:"target_id,omitempty"`
+	Backend        string     `json:"backend,omitempty"`
+	Kind           string     `json:"kind"`
+	Subject        string     `json:"subject,omitempty"`
+	Status         string     `json:"status"` // applied | dry_run | pending_approval | rejected | rolled_back
+	DryRun         bool       `json:"dry_run"`
+	Reason         string     `json:"reason,omitempty"`
+	TTL            string     `json:"ttl,omitempty"`
+	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
+	RollbackToken  string     `json:"rollback_token,omitempty"`
+	LedgerHash     string     `json:"ledger_hash,omitempty"`
+	ReloadVerified bool       `json:"reload_verified,omitempty"`
+	Warnings       []string   `json:"warnings,omitempty"`
+}
+
+// DefenseActionSummary summarizes one active, pending, or historical WAF/firewall action.
+type DefenseActionSummary struct {
+	ActionID      string     `json:"action_id"`
+	Plane         string     `json:"plane"` // waf | firewall
+	Backend       string     `json:"backend,omitempty"`
+	Kind          string     `json:"kind"`
+	Target        string     `json:"target,omitempty"`
+	Subject       string     `json:"subject,omitempty"`
+	Status        string     `json:"status"`
+	Reason        string     `json:"reason,omitempty"`
+	TTL           string     `json:"ttl,omitempty"`
+	RollbackToken string     `json:"rollback_token,omitempty"`
+	CreatedAt     *time.Time `json:"created_at,omitempty"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+}
+
+// RollbackResult records the outcome of rolling back a previously deployed WAF or firewall rule.
+type RollbackResult struct {
+	ActionID   string `json:"action_id"`
+	Plane      string `json:"plane,omitempty"`
+	Backend    string `json:"backend,omitempty"`
+	Status     string `json:"status"` // rolled_back | not_found | failed
+	Reason     string `json:"reason,omitempty"`
+	LedgerHash string `json:"ledger_hash,omitempty"`
+}
+
+// WAFProvider decouples structured WAF rule inspection, preview, create/modify, and rollback
+// across Cloudflare edge WAF and local Nginx/Caddy WAF backends.
+type WAFProvider interface {
+	InspectWAF(ctx context.Context, target TargetSpec, zoneID string) ([]WAFLiveRule, error)
+	PreviewWAFRule(ctx context.Context, spec WAFRuleSpec) (WAFRulePreview, error)
+	UpsertWAFRule(ctx context.Context, spec WAFRuleSpec) (WAFRuleResult, error)
+	RollbackWAFRule(ctx context.Context, actionID, reason string) (RollbackResult, error)
+	ListWAFActions(ctx context.Context, status string, limit int) ([]DefenseActionSummary, error)
+}
+
+// FirewallHotDeployProvider decouples host firewall inspection, atomic hot-deployment,
+// and instant rollback with anti-lockout verification.
+type FirewallHotDeployProvider interface {
+	InspectFirewall(ctx context.Context, target TargetSpec) (FirewallLiveState, error)
+	HotDeployFirewallRule(ctx context.Context, target TargetSpec, spec FirewallRuleSpec) (FirewallDeployResult, error)
+	RollbackFirewallRule(ctx context.Context, target TargetSpec, actionID, reason string) (RollbackResult, error)
+	ListFirewallActions(ctx context.Context, status string, limit int) ([]DefenseActionSummary, error)
+}
+
 // SpecialistTask represents one specialist assignment inside a DAGStage.
 type SpecialistTask struct {
 	Agent        AgentRole   `json:"agent"`
@@ -464,13 +710,15 @@ type ExecutionDAG struct {
 	PlannedAt       time.Time   `json:"planned_at"`
 }
 
-// Providers aggregates the five decoupled capability providers wired into Orchestrator.
+// Providers aggregates the decoupled capability providers wired into Orchestrator.
 type Providers struct {
 	Target      TargetReconProvider
 	Rules       RuleAuditProvider
 	Forensics   ForensicsProvider
 	Deception   DeceptionProvider
 	Containment ContainmentProvider
+	WAF         WAFProvider
+	Firewall    FirewallHotDeployProvider
 }
 
 // MissionRequest specifies a single-target multi-agent defense or emergency DFIR mission.
@@ -482,6 +730,9 @@ type MissionRequest struct {
 	InitialFacts          []core.Fact             `json:"initial_facts,omitempty"`
 	InitialAlerts         []core.IntrusionAlert   `json:"initial_alerts,omitempty"`
 	TrapEvents            []core.TrapTriggerEvent `json:"trap_events,omitempty"`
+	Anomalies             []AnomalySummary        `json:"anomalies,omitempty"`
+	FastTriage            bool                    `json:"fast_triage,omitempty"`
+	AutoDefense           AutoDefensePolicy       `json:"auto_defense,omitempty"`
 	CallbackURL           string                  `json:"callback_url,omitempty"`
 	ContainmentMode       string                  `json:"containment_mode,omitempty"`
 	EncryptForensicBundle bool                    `json:"encrypt_forensic_bundle,omitempty"`
@@ -505,6 +756,9 @@ type MissionReport struct {
 	Findings          []core.Finding             `json:"findings,omitempty"`
 	TopPushFindings   []core.Finding             `json:"top_push_findings,omitempty"`
 	ZeroTrust         core.ZeroTrustScore        `json:"zero_trust"`
+	Anomalies         []AnomalySummary           `json:"anomalies,omitempty"`
+	WAFActions        []WAFRuleResult            `json:"waf_actions,omitempty"`
+	FirewallActions   []FirewallDeployResult     `json:"firewall_actions,omitempty"`
 	ForensicBundle    *ForensicBundleSummary     `json:"forensic_bundle,omitempty"`
 	ForensicNarrative string                     `json:"forensic_narrative,omitempty"`
 	DecoyProposals    []DecoyProposal            `json:"decoy_proposals,omitempty"`
