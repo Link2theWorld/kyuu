@@ -144,3 +144,15 @@ Before submitting a pull request, ensure all tests pass with the Go race detecto
 go test -race ./...
 CGO_ENABLED=0 go build ./...
 ```
+
+## Releases
+
+Pushes to `main` queue before testing. After the gate passes, CI tags the tested commit
+with the next patch after the highest stable `vMAJOR.MINOR.PATCH` tag and
+dispatches the signed release workflow on that tag. Reruns never assign a
+new patch to a commit already included in the latest tag. PRs and manual CI runs
+do not publish. Push a version tag directly for a minor or major release.
+
+If dispatch fails, rerun the CI job to reuse the tag. If the release build
+fails, rerun that release workflow. Run `sh ci/test-auto-release.sh` locally
+to exercise tagging and retries without contacting GitHub.
