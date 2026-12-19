@@ -57,7 +57,24 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 	)
 
 	hasExploit := sigSet["exploit_payload_detected"]
-	hasArtex := sigSet["artex_autonomous_probe"] || (sigSet["artex_framework_ua"] && (label != tarpit.LabelBackgroundProbe || agentScore >= 45 || scannerScore >= 35 || hasExploit))
+	hasJWTAlgNone := sigSet["jwt_alg_none_probe"]
+	hasProxyBypass := sigSet["proxy_bypass_header_probe"]
+	hasCrossCT := sigSet["cross_content_type_schema_fuzz"]
+	hasCaptchaOCR := sigSet["captcha_ocr_burst"]
+	hasCredBridge := sigSet["credential_bridge_path_hunt"]
+	hasLowSlow := sigSet["low_and_slow_enum"]
+	hasMethodMatrix := sigSet["http_method_matrix_probe"]
+	hasVhostEnum := sigSet["vhost_header_enumeration"]
+	hasAdaptiveBackoff := sigSet["adaptive_backoff_cadence"]
+
+	lowSlowAgentSignals := 0
+	for _, flag := range []bool{hasLowSlow, hasMethodMatrix, hasVhostEnum, hasProxyBypass, hasCrossCT, hasJWTAlgNone, hasCaptchaOCR, hasCredBridge, hasAdaptiveBackoff} {
+		if flag {
+			lowSlowAgentSignals++
+		}
+	}
+
+	hasArtex := sigSet["artex_autonomous_probe"] || (sigSet["artex_framework_ua"] && (label != tarpit.LabelBackgroundProbe || agentScore >= 45 || scannerScore >= 35 || hasExploit || lowSlowAgentSignals > 0))
 	hasReplay := sigSet["distributed_replay"]
 	hasBrute := sigSet["auth_bruteforce_burst"]
 	hasSpoof := sigSet["crawler_ua_spoofed"] || sigSet["crawler_ua_rotation"] || sigSet["crawler_ip_mismatch"]
@@ -69,26 +86,38 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 		sev = core.RiskHigh
 		confidence = maxInt(80, maxInt(agentScore, scannerScore+15))
 		mitre = []string{"T1595", "T1190"}
-		if hasExploit || hasFuzz || sigSet["sequential_discovery_chain"] || sigSet["decoy_cursor_traversal"] {
+		if hasExploit || hasFuzz || hasJWTAlgNone || lowSlowAgentSignals >= 2 || sigSet["sequential_discovery_chain"] || sigSet["decoy_cursor_traversal"] {
 			sev = core.RiskCritical
 			confidence = maxInt(confidence, 92)
 		}
-	case hasExploit:
+	case hasExploit || hasJWTAlgNone:
 		cat = CategoryExploitAttempt
 		sev = core.RiskCritical
 		confidence = maxInt(88, maxInt(agentScore, scannerScore))
 		mitre = []string{"T1190", "T1059"}
-	case label == tarpit.LabelExperimentalAgentSuspected || agentScore >= 45:
+		if hasJWTAlgNone {
+			mitre = append(mitre, "T1550.001")
+		}
+	case label == tarpit.LabelExperimentalAgentSuspected || agentScore >= 45 || hasCrossCT || hasCaptchaOCR || hasAdaptiveBackoff || lowSlowAgentSignals >= 2:
 		cat = CategoryAIPentestAgent
 		sev = core.RiskHigh
-		confidence = maxInt(75, agentScore)
+		confidence = maxInt(78, agentScore)
 		mitre = []string{"T1595.002", "T1190"}
-		if hasFuzz || sigSet["json_error_recovery_retry"] || sigSet["decoy_cursor_traversal"] {
-			confidence = maxInt(confidence, 85)
+		if hasCaptchaOCR {
+			mitre = append(mitre, "T1110")
 		}
-		if agentScore >= 80 && (sigSet["sequential_discovery_chain"] || hasFuzz) {
+		if hasFuzz || hasCrossCT || hasCaptchaOCR || hasAdaptiveBackoff || sigSet["json_error_recovery_retry"] || sigSet["decoy_cursor_traversal"] {
+			confidence = maxInt(confidence, 86)
+		}
+		if (agentScore >= 80 && (sigSet["sequential_discovery_chain"] || hasFuzz || lowSlowAgentSignals >= 2)) || lowSlowAgentSignals >= 3 {
 			sev = core.RiskCritical
+			confidence = maxInt(confidence, 92)
 		}
+	case hasProxyBypass || hasCredBridge:
+		cat = CategoryAIPentestAgent
+		sev = core.RiskHigh
+		confidence = maxInt(78, maxInt(agentScore, scannerScore))
+		mitre = []string{"T1595.002", "T1552.001"}
 	case hasReplay:
 		cat = CategoryDistributedReplay
 		sev = core.RiskHigh
@@ -99,12 +128,12 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 		sev = core.RiskHigh
 		confidence = maxInt(80, scannerScore)
 		mitre = []string{"T1110"}
-	case label == tarpit.LabelAutomatedScanner || scannerScore >= 35:
+	case label == tarpit.LabelAutomatedScanner || scannerScore >= 35 || hasVhostEnum || hasMethodMatrix || hasLowSlow:
 		cat = CategoryAutomatedScanner
 		confidence = maxInt(60, scannerScore)
 		sev = core.RiskMedium
 		mitre = []string{"T1595.002"}
-		if hasSpoof || hasFuzz || scannerScore >= 65 || sigSet["known_scanner_signature"] {
+		if hasSpoof || hasFuzz || hasVhostEnum || hasMethodMatrix || hasLowSlow || scannerScore >= 65 || sigSet["known_scanner_signature"] {
 			sev = core.RiskHigh
 			confidence = maxInt(confidence, 74)
 		}
@@ -661,10 +690,11 @@ func BuildEvidenceBundle(events []AnomalyEvent, now time.Time) AnomalyEvidenceBu
 		ips     []string
 		cidrs   []string
 		uas     []string
-		paths   []string
-		methods []string
-		signals []string
-		mitre   []string
+		paths       []string
+		methods     []string
+		signals     []string
+		bypassHdrs  []string
+		mitre       []string
 	)
 
 	for _, ev := range events {
@@ -711,6 +741,7 @@ func BuildEvidenceBundle(events []AnomalyEvent, now time.Time) AnomalyEvidenceBu
 			methods = append(methods, ev.Method)
 		}
 		signals = append(signals, ev.Signals...)
+		bypassHdrs = append(bypassHdrs, ev.ProxyBypassHeaders...)
 		mitre = append(mitre, ev.MITRE...)
 	}
 
@@ -732,6 +763,7 @@ func BuildEvidenceBundle(events []AnomalyEvent, now time.Time) AnomalyEvidenceBu
 	paths = dedupeSortedStrings(paths, maxBundleItems)
 	methods = dedupeSortedStrings(methods, maxBundleItems)
 	signals = dedupeSortedStrings(signals, 24)
+	bypassHdrs = dedupeSortedStrings(bypassHdrs, 8)
 	mitre = dedupeSortedStrings(mitre, 12)
 
 	sig := CoalesceKey(events[0])
@@ -783,9 +815,10 @@ func BuildEvidenceBundle(events []AnomalyEvent, now time.Time) AnomalyEvidenceBu
 		SourceVerified: verified,
 		UserAgents:     uas,
 		Paths:          paths,
-		Methods:        methods,
-		Signals:        signals,
-		MITRE:          mitre,
+		Methods:            methods,
+		Signals:            signals,
+		ProxyBypassHeaders: bypassHdrs,
+		MITRE:              mitre,
 		SampleCount:    len(events),
 		FirstSeen:      firstSeen.UTC(),
 		LastSeen:       lastSeen.UTC(),

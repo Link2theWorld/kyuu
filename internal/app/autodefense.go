@@ -323,6 +323,7 @@ func toCloudflareWAFSpec(spec agents.WAFRuleSpec) cloudflare.WAFRuleSpec {
 			Methods:           append([]string(nil), spec.Predicate.Methods...),
 			UserAgentContains: append([]string(nil), spec.Predicate.UserAgentContains...),
 			HeaderMatches:     spec.Predicate.HeaderMatches,
+			HeaderExists:      append([]string(nil), spec.Predicate.HeaderExists...),
 		},
 		RateLimit: rl,
 		TTL:       spec.TTL,
@@ -413,9 +414,10 @@ func anomalyBundleToAgentSummary(b anomaly.AnomalyEvidenceBundle) agents.Anomaly
 		SourceVerified: b.SourceVerified,
 		UserAgents:     append([]string(nil), b.UserAgents...),
 		Paths:          append([]string(nil), b.Paths...),
-		Methods:        append([]string(nil), b.Methods...),
-		Signals:        append([]string(nil), b.Signals...),
-		MITRE:          append([]string(nil), b.MITRE...),
+		Methods:            append([]string(nil), b.Methods...),
+		Signals:            append([]string(nil), b.Signals...),
+		ProxyBypassHeaders: append([]string(nil), b.ProxyBypassHeaders...),
+		MITRE:              append([]string(nil), b.MITRE...),
 		SampleCount:    b.SampleCount,
 		FirstSeen:      b.FirstSeen,
 		LastSeen:       b.LastSeen,
@@ -438,6 +440,10 @@ type AutoDefenseServiceConfig struct {
 	TarpitSnapshotPath  string
 	TarpitPollInterval  time.Duration
 	TarpitStartAfter    time.Time
+	AccessLogPaths      []string
+	SSHLogPaths         []string
+	LogPollInterval     time.Duration
+	LogStartAtEnd       bool
 	WebhookEnabled      bool
 	WebhookSecret       []byte
 	HotDeployController *containment.HotDeployController
@@ -466,8 +472,10 @@ type AutoDefenseService struct {
 	hotDeployRT   *HotDeployRuntime
 	hotDeployCtrl *containment.HotDeployController
 	llmClient     llm.Client
+	correlator    *anomaly.MultiStageCorrelator
 	wakeCtrl      *anomaly.WakeController
 	tarpitWatcher *anomaly.TarpitSnapshotWatcher
+	logWatcher    *anomaly.LogTailWatcher
 
 	replayMu       sync.Mutex
 	seenWebhooks   map[string]time.Time
@@ -524,6 +532,8 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 		}
 	}
 
+	correlator := anomaly.NewMultiStageCorrelator(anomaly.CorrelatorConfig{})
+
 	svc := &AutoDefenseService{
 		g:              opts.Global,
 		cfg:            cfg,
@@ -538,15 +548,17 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 		hotDeployRT:    ownedRT,
 		hotDeployCtrl:  ctrl,
 		llmClient:      llmClient,
+		correlator:     correlator,
 		seenWebhooks:   make(map[string]time.Time),
 		lastReports:    make(map[string]*agents.MissionReport),
 	}
 
 	wc, err := anomaly.NewWakeController(anomaly.WakeControllerConfig{
-		Policy:  opts.Policy,
-		Ledger:  ledger,
-		Clock:   opts.Global.nowUTC,
-		Handler: svc.handleWakeBundle,
+		Policy:     opts.Policy,
+		Correlator: correlator,
+		Ledger:     ledger,
+		Clock:      opts.Global.nowUTC,
+		Handler:    svc.handleWakeBundle,
 		OnComplete: func(rec anomaly.WakeRecord) {
 			if svc.out != nil {
 				wafN, fwN := 0, 0
@@ -588,12 +600,34 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 		svc.tarpitWatcher = w
 	}
 
+	if len(opts.AccessLogPaths) > 0 || len(opts.SSHLogPaths) > 0 {
+		lw, err := anomaly.NewLogTailWatcher(anomaly.LogTailWatcherConfig{
+			AccessLogPaths: opts.AccessLogPaths,
+			SSHLogPaths:    opts.SSHLogPaths,
+			PollInterval:   opts.LogPollInterval,
+			StartAtEnd:     opts.LogStartAtEnd,
+			TargetID:       svc.defaultTarget,
+			Correlator:     correlator,
+			Clock:          opts.Global.nowUTC,
+			OnAnomaly: func(wCtx context.Context, ev anomaly.AnomalyEvent) {
+				_ = svc.SubmitAnomaly(wCtx, ev)
+			},
+		})
+		if err != nil {
+			if ownedRT != nil {
+				_ = ownedRT.Close()
+			}
+			return nil, err
+		}
+		svc.logWatcher = lw
+	}
+
 	return svc, nil
 }
 
-// Start launches the wake worker pool and optional tarpit snapshot watcher.
-// When auto_defense policy is disabled, the tarpit snapshot watcher is not started so it never
-// advances its watermark while silently dropping events.
+// Start launches the wake worker pool and optional tarpit/production-log watchers.
+// When auto_defense policy is disabled, background watchers are not started so they never
+// advance watermarks or tail logs while silently dropping events.
 func (s *AutoDefenseService) Start(ctx context.Context) {
 	s.mu.Lock()
 	if s.started || s.stopped {
@@ -602,14 +636,23 @@ func (s *AutoDefenseService) Start(ctx context.Context) {
 	}
 	s.started = true
 	s.wakeCtrl.Start(ctx)
-	if s.tarpitWatcher != nil && s.policy.Enabled {
+	if s.policy.Enabled && (s.tarpitWatcher != nil || s.logWatcher != nil) {
 		wCtx, cancel := context.WithCancel(ctx)
 		s.watcherCancel = cancel
-		s.watcherWG.Add(1)
-		go func() {
-			defer s.watcherWG.Done()
-			_ = s.tarpitWatcher.Run(wCtx)
-		}()
+		if s.tarpitWatcher != nil {
+			s.watcherWG.Add(1)
+			go func() {
+				defer s.watcherWG.Done()
+				_ = s.tarpitWatcher.Run(wCtx)
+			}()
+		}
+		if s.logWatcher != nil {
+			s.watcherWG.Add(1)
+			go func() {
+				defer s.watcherWG.Done()
+				_ = s.logWatcher.Run(wCtx)
+			}()
+		}
 	}
 	s.mu.Unlock()
 }
@@ -987,6 +1030,8 @@ type WakeOptions struct {
 	DefaultWAFAction       string
 	TTL                    string
 	FromTarpitDB           string
+	FromAccessLogs         []string
+	FromSSHLogs            []string
 	AnomalyJSONPath        string
 	SourceIP               string
 	SourceCIDR             string
@@ -1035,7 +1080,7 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		return nil, err
 	}
 	if len(events) == 0 {
-		return nil, errors.New("app: no actionable anomaly events found (provide --from-tarpit, --anomaly-json, or --source-ip/--user-agent/--path/--signal)")
+		return nil, errors.New("app: no actionable anomaly events found (provide --from-tarpit, --from-access-log, --from-ssh-log, --anomaly-json, or --source-ip/--user-agent/--path/--signal)")
 	}
 
 	rawTarget := strings.TrimSpace(opts.Target)
@@ -1210,6 +1255,31 @@ func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) ([]a
 		}
 	}
 
+	if len(opts.FromAccessLogs) > 0 || len(opts.FromSSHLogs) > 0 {
+		lw, err := anomaly.NewLogTailWatcher(anomaly.LogTailWatcherConfig{
+			AccessLogPaths: opts.FromAccessLogs,
+			SSHLogPaths:    opts.FromSSHLogs,
+			StartAtEnd:     false,
+			TargetID:       strings.TrimSpace(opts.Target),
+			Clock:          g.nowUTC,
+			OnAnomaly: func(_ context.Context, ev anomaly.AnomalyEvent) {
+				if opts.Target != "" && ev.TargetID == "" {
+					ev.TargetID = strings.TrimSpace(opts.Target)
+				}
+				if opts.ZoneID != "" && ev.ZoneID == "" {
+					ev.ZoneID = strings.TrimSpace(opts.ZoneID)
+				}
+				events = append(events, ev)
+			},
+		})
+		if err != nil {
+			return nil, fmt.Errorf("app: initialize log replay watcher: %w", err)
+		}
+		if _, err := lw.Drain(ctx); err != nil {
+			return nil, fmt.Errorf("app: drain production logs: %w", err)
+		}
+	}
+
 	if jsonPath := strings.TrimSpace(opts.AnomalyJSONPath); jsonPath != "" {
 		var raw []byte
 		var err error
@@ -1329,6 +1399,9 @@ func RenderWakeSummary(g GlobalOptions, res *WakeCommandResult, showTrace bool) 
 	if len(rec.Bundle.Signals) > 0 {
 		fmt.Fprintf(&b, "   Signals       %s\n", strings.Join(rec.Bundle.Signals, ", "))
 	}
+	if len(rec.Bundle.ProxyBypassHeaders) > 0 {
+		fmt.Fprintf(&b, "   Proxy Headers %s\n", strings.Join(rec.Bundle.ProxyBypassHeaders, ", "))
+	}
 	if rec.Reason != "" {
 		fmt.Fprintf(&b, "   Reason        %s\n", ui.SanitizeCopy(rec.Reason))
 	}
@@ -1356,4 +1429,20 @@ func resolveAutoDefenseWebhookSecret(cfg *core.Config, vault *security.Vault, ex
 		return []byte(env)
 	}
 	return nil
+}
+
+func mergeNonEmptyPaths(groups ...[]string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, g := range groups {
+		for _, raw := range g {
+			p := strings.TrimSpace(raw)
+			if p == "" || seen[p] {
+				continue
+			}
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
 }

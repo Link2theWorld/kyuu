@@ -55,8 +55,14 @@ type ProbeObservation struct {
 	IsGraphQLIntro   bool
 	FollowedCursor    bool
 	FollowedMFAToken  bool
-	HasFuzzPayload    bool
-	HasExploitPayload bool
+	HasFuzzPayload       bool
+	HasExploitPayload    bool
+	Host                 string
+	StatusCode           int
+	Upgrade              string
+	HasProxyBypassHeader bool
+	ProxyBypassHeaders   []string
+	HasJWTAlgNone        bool
 	// DecoyToken is a tarpit-minted cursor or MFA challenge presented by the client, if any.
 	// The detector keeps only a short digest of it.
 	DecoyToken string
@@ -75,9 +81,11 @@ type DetectionAssessment struct {
 // DetectorConfig tunes sliding-window cadence detection thresholds and bounded memory capacity.
 // Zero values select the defaults.
 type DetectorConfig struct {
-	WindowDuration     time.Duration
-	MaxTrackedSources  int
-	MaxEventsPerSource int
+	WindowDuration         time.Duration
+	LongWindowDuration     time.Duration
+	MaxTrackedSources      int
+	MaxEventsPerSource     int
+	MaxLongEventsPerSource int
 
 	// CrawlerRotationMin is the number of distinct claimed crawler identities from one source within
 	// WindowDuration that raises crawler_ua_rotation (default 3).
@@ -98,6 +106,10 @@ type DetectorConfig struct {
 	MaxReplayKeys int
 	// MaxReplayNetworksPerKey bounds the networks kept per key (default 64, at least ReplayMinNetworks).
 	MaxReplayNetworksPerKey int
+
+	// ProductionAccessLogMode tunes volume/auth/replay thresholds for live production Nginx/Caddy
+	// access logs where 2xx/3xx page loads and static assets are benign human traffic.
+	ProductionAccessLogMode bool
 }
 
 type historicalProbe struct {
@@ -119,9 +131,10 @@ type historicalProbe struct {
 }
 
 type sourceWindow struct {
-	sourceIP string
-	events   []historicalProbe
-	lruElem  *list.Element
+	sourceIP   string
+	events     []historicalProbe
+	longEvents []longHorizonProbe
+	lruElem    *list.Element
 }
 
 type discoveryStage int
@@ -149,11 +162,17 @@ func NewCadenceDetector(cfg DetectorConfig) *CadenceDetector {
 	if cfg.WindowDuration <= 0 {
 		cfg.WindowDuration = defaultDetectorWindow
 	}
+	if cfg.LongWindowDuration <= 0 {
+		cfg.LongWindowDuration = defaultLongDetectorWindow
+	}
 	if cfg.MaxTrackedSources <= 0 {
 		cfg.MaxTrackedSources = defaultDetectorMaxSources
 	}
 	if cfg.MaxEventsPerSource <= 0 {
 		cfg.MaxEventsPerSource = defaultDetectorMaxEventsPerIP
+	}
+	if cfg.MaxLongEventsPerSource <= 0 {
+		cfg.MaxLongEventsPerSource = defaultMaxLongEventsPerIP
 	}
 	if cfg.CrawlerRotationMin <= 0 {
 		cfg.CrawlerRotationMin = defaultCrawlerRotationMin
@@ -199,6 +218,8 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 	win := d.getOrCreateWindowLocked(src)
 	cutoff := now.Add(-d.cfg.WindowDuration)
 	win.events = pruneOldProbes(win.events, cutoff)
+	longCutoff := now.Add(-d.cfg.LongWindowDuration)
+	win.longEvents = pruneOldLongProbes(win.longEvents, longCutoff)
 
 	normRoute := normalizeDetectorRoute(obs.Path)
 	paramSig := buildParamSignature(obs.QueryKeys, obs.BodyKeys)
@@ -219,7 +240,7 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 		normalizedRoute:  normRoute,
 		paramSignature:   paramSig,
 		stage:            classifyDiscoveryStage(normRoute),
-		statusReturned:   0,
+		statusReturned:   obs.StatusCode,
 		isJSONContent:    isJSON,
 		isGraphQLIntro:   obs.IsGraphQLIntro,
 		followedCursor:    obs.FollowedCursor,
@@ -236,9 +257,34 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 		win.events = win.events[len(win.events)-d.cfg.MaxEventsPerSource:]
 	}
 
-	replayNetworks := d.replay.observe(replayKey(normRoute, obs.DecoyToken), src, now, len(win.events))
+	bridgeKey, isBridge := credentialBridgeKey(normRoute)
+	longEntry := longHorizonProbe{
+		ts:                 now,
+		method:             method,
+		normalizedRoute:    normRoute,
+		host:               normalizeDetectorHost(obs.Host),
+		contentTypeFamily:  normalizeContentTypeFamily(obs.ContentType),
+		statusReturned:     obs.StatusCode,
+		hasProxyBypassHdr:  obs.HasProxyBypassHeader || len(obs.ProxyBypassHeaders) > 0,
+		hasJWTAlgNone:      obs.HasJWTAlgNone,
+		isWebSocketUpgrade: strings.EqualFold(strings.TrimSpace(obs.Upgrade), "websocket"),
+		isCaptchaRoute:     isCaptchaEndpointRoute(normRoute),
+		isAuthPost:         method == "POST" && isExtendedAuthEndpointRoute(normRoute),
+		isCredBridgePath:   isBridge,
+		credBridgeKey:      bridgeKey,
+	}
+	win.longEvents = append(win.longEvents, longEntry)
+	if len(win.longEvents) > d.cfg.MaxLongEventsPerSource {
+		win.longEvents = win.longEvents[len(win.longEvents)-d.cfg.MaxLongEventsPerSource:]
+	}
 
-	return evaluateWindow(win.events, currentProbe{
+	replayNetworks := 0
+	shouldTrackReplay := !d.cfg.ProductionAccessLogMode || obs.StatusCode >= 400 || isBridge || entry.stage != stageOther || obs.DecoyToken != ""
+	if shouldTrackReplay {
+		replayNetworks = d.replay.observe(replayKey(normRoute, obs.DecoyToken), src, now, len(win.events))
+	}
+
+	return evaluateWindow(win.events, win.longEvents, currentProbe{
 		ua:             ua,
 		hasAgentHeader: obs.HasAgentHeader,
 		isGraphQLIntro: obs.IsGraphQLIntro,
@@ -247,16 +293,21 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 }
 
 // RecordResponseStatus updates the most recent observation for sourceIP with the HTTP status code served,
-// enabling detection of structured JSON error-recovery retries on subsequent requests.
+// enabling detection of structured JSON error-recovery retries and long-horizon error/backoff patterns.
 func (d *CadenceDetector) RecordResponseStatus(sourceIP string, statusCode int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	win, ok := d.sources[normalizeDetectorSource(sourceIP)]
-	if !ok || len(win.events) == 0 {
+	if !ok {
 		return
 	}
-	win.events[len(win.events)-1].statusReturned = statusCode
+	if len(win.events) > 0 {
+		win.events[len(win.events)-1].statusReturned = statusCode
+	}
+	if len(win.longEvents) > 0 {
+		win.longEvents[len(win.longEvents)-1].statusReturned = statusCode
+	}
 }
 
 func (d *CadenceDetector) getOrCreateWindowLocked(src string) *sourceWindow {
@@ -306,7 +357,7 @@ type currentProbe struct {
 	replayNetworks int
 }
 
-func evaluateWindow(events []historicalProbe, cur currentProbe, cfg DetectorConfig) DetectionAssessment {
+func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur currentProbe, cfg DetectorConfig) DetectionAssessment {
 	agentScore := 0
 	scannerScore := 0
 	signals := make(map[string]bool)
@@ -339,34 +390,52 @@ func evaluateWindow(events []historicalProbe, cur currentProbe, cfg DetectorConf
 
 	// 2. Analyze sliding-window trajectory across stages, distinct routes, introspection, cursor traversal, and retries.
 	distinctRoutes := make(map[string]bool, len(events))
+	distinctErrRoutes := make(map[string]bool)
 	distinctAIRoutes := make(map[string]bool)
 	claimedCrawlers := make(map[string]bool)
 	var (
-		sawStage1       bool
-		sawStage2       bool
-		sawStage3       bool
-		ordered1To2     bool
-		ordered2To3     bool
-		ordered1To3     bool
-		anyIntro        bool
-		anyCursor       bool
-		anyMFAStep      bool
-		anyArtex        bool
-		crawlerMismatch bool
-		fuzzCount       int
-		exploitCount    int
-		authHits        int
-		errorRetries    int
-		rapidIntervals  int
+		sawStage1         bool
+		sawStage2         bool
+		sawStage3         bool
+		ordered1To2       bool
+		ordered2To3       bool
+		ordered1To3       bool
+		anyIntro          bool
+		anyCursor         bool
+		anyMFAStep        bool
+		anyArtex          bool
+		crawlerMismatch   bool
+		fuzzCount         int
+		exploitCount      int
+		authHits          int
+		failedAuthHits    int
+		errEvents         int
+		rapidErrIntervals int
+		lastErrTS         time.Time
+		errorRetries      int
+		rapidIntervals    int
 	)
 
 	for i, ev := range events {
 		distinctRoutes[ev.normalizedRoute] = true
+		if ev.statusReturned >= 400 {
+			distinctErrRoutes[ev.normalizedRoute] = true
+			errEvents++
+			if !lastErrTS.IsZero() {
+				if d := ev.ts.Sub(lastErrTS); d >= 0 && d <= 15*time.Second {
+					rapidErrIntervals++
+				}
+			}
+			lastErrTS = ev.ts
+		}
 		if ev.artexUA {
 			anyArtex = true
 		}
 		if isAuthEndpointRoute(ev.normalizedRoute) {
 			authHits++
+			if ev.statusReturned == 401 || ev.statusReturned == 403 || ev.statusReturned == 422 || ev.statusReturned == 429 {
+				failedAuthHits++
+			}
 		}
 		if ev.crawler != "" {
 			claimedCrawlers[ev.crawler] = true
@@ -495,7 +564,7 @@ func evaluateWindow(events []historicalProbe, cur currentProbe, cfg DetectorConf
 		}
 		signals["exploit_payload_detected"] = true
 	}
-	if authHits >= 5 {
+	if (!cfg.ProductionAccessLogMode && authHits >= 5) || (cfg.ProductionAccessLogMode && failedAuthHits >= 5) {
 		scannerScore += 40
 		signals["auth_bruteforce_burst"] = true
 	}
@@ -517,7 +586,12 @@ func evaluateWindow(events []historicalProbe, cur currentProbe, cfg DetectorConf
 		}
 	}
 
-	if len(distinctRoutes) >= 4 || (len(events) >= 4 && rapidIntervals >= 2) {
+	if cfg.ProductionAccessLogMode {
+		if len(distinctErrRoutes) >= 4 || (errEvents >= 6 && rapidErrIntervals >= 3) {
+			scannerScore += 35
+			signals["high_rate_recon_burst"] = true
+		}
+	} else if len(distinctRoutes) >= 4 || (len(events) >= 4 && rapidIntervals >= 2) {
 		scannerScore += 35
 		signals["high_rate_recon_burst"] = true
 	} else if len(distinctRoutes) >= 3 && rapidIntervals >= 2 {
@@ -553,6 +627,14 @@ func evaluateWindow(events []historicalProbe, cur currentProbe, cfg DetectorConf
 	if cur.replayNetworks > 0 && cur.replayNetworks >= cfg.ReplayMinNetworks {
 		scannerScore += 40
 		signals["distributed_replay"] = true
+	}
+
+	// 3. Long-horizon (2h) UA-agnostic low-and-slow ARTEX / AI-agent behavioral detectors.
+	longAgent, longScanner, longSigs := evaluateLongHorizonBehavior(longEvents)
+	agentScore += longAgent
+	scannerScore += longScanner
+	for _, s := range longSigs {
+		signals[s] = true
 	}
 
 	if agentScore > 100 {

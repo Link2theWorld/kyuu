@@ -5,10 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+)
+
+var (
+	safeWAFHeaderNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]{0,63}$`)
+	safeWAFHostnameRe   = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)
+	safeWAFPathRe       = regexp.MustCompile(`^/[A-Za-z0-9._~/-]{0,120}$`)
 )
 
 // knownSpecificUAMarkers lists specific autonomous-agent or offensive-scanner UA tokens safe to match in WAF rules
@@ -83,7 +90,7 @@ func registerAutoDefenseTools(reg *ToolRegistry, bb *Blackboard, providers Provi
 	reg.MustRegister(ToolSpec{
 		Name:        "preview_waf_rule",
 		Description: "Compile and safety-validate a structured WAF rule expression (Cloudflare or local Nginx/Caddy) without applying it.",
-		ArgsSchema:  `{"backend":"cloudflare|local_nginx|local_caddy|auto","zone_id":"optional string","target_id":"optional string","rule_id":"optional existing rule id to update","action":"managed_challenge|js_challenge|block|rate_limit|log","source_cidrs":[],"hostnames":[],"path_prefixes":[],"path_contains":[],"methods":[],"user_agent_contains":[],"header_matches":{},"rate_limit":{"requests_per_period":20,"period_seconds":60,"mitigation_seconds":600},"ttl":"1h","reason":"string"}`,
+		ArgsSchema:  `{"backend":"cloudflare|local_nginx|local_caddy|auto","zone_id":"optional string","target_id":"optional string","rule_id":"optional existing rule id to update","action":"managed_challenge|js_challenge|block|rate_limit|log","source_cidrs":[],"hostnames":[],"path_prefixes":[],"path_contains":[],"methods":[],"user_agent_contains":[],"header_matches":{},"header_exists":[],"rate_limit":{"requests_per_period":20,"period_seconds":60,"mitigation_seconds":600},"ttl":"1h","reason":"string"}`,
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			if providers.WAF == nil {
 				return nil, errors.New("agents: no WAF provider configured")
@@ -99,7 +106,7 @@ func registerAutoDefenseTools(reg *ToolRegistry, bb *Blackboard, providers Provi
 	reg.MustRegister(ToolSpec{
 		Name:        "upsert_waf_rule",
 		Description: "Create or modify (PATCH when rule_id is set) a policy-gated, TTL-bounded WAF rule on Cloudflare or local Nginx/Caddy.",
-		ArgsSchema:  `{"backend":"cloudflare|local_nginx|local_caddy|auto","zone_id":"optional string","target_id":"optional string","rule_id":"optional string","description":"optional string","action":"managed_challenge|js_challenge|block|rate_limit|log","source_cidrs":[],"hostnames":[],"path_prefixes":[],"path_contains":[],"methods":[],"user_agent_contains":[],"header_matches":{},"rate_limit":{"requests_per_period":20,"period_seconds":60,"mitigation_seconds":600},"ttl":"1h","reason":"string","dry_run":false,"anomaly_id":"optional string"}`,
+		ArgsSchema:  `{"backend":"cloudflare|local_nginx|local_caddy|auto","zone_id":"optional string","target_id":"optional string","rule_id":"optional string","description":"optional string","action":"managed_challenge|js_challenge|block|rate_limit|log","source_cidrs":[],"hostnames":[],"path_prefixes":[],"path_contains":[],"methods":[],"user_agent_contains":[],"header_matches":{},"header_exists":[],"rate_limit":{"requests_per_period":20,"period_seconds":60,"mitigation_seconds":600},"ttl":"1h","reason":"string","dry_run":false,"anomaly_id":"optional string"}`,
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			if providers.WAF == nil {
 				return nil, errors.New("agents: no WAF provider configured")
@@ -280,22 +287,33 @@ func runDeterministicAnomalyMitigation(ctx context.Context, tools *ToolRegistry,
 		maxBundles = 4
 	}
 
-	// 1. Deterministic WAF rule preview + upsert (when no WAF action has been taken yet).
-	if providers.WAF != nil && len(bb.WAFActions()) == 0 {
-		for _, a := range anomalies[:maxBundles] {
-			wafArgs := buildDeterministicWAFArgs(a, policy, ttlStr)
-			if wafArgs == nil {
-				continue
-			}
-			_, _ = tools.Execute(ctx, "preview_waf_rule", wafArgs)
+	var errs []error
 
-			if policy.AllowWAFModify || mode == core.AutoDefenseModeDryRun {
-				if !policy.AllowWAFModify || mode == core.AutoDefenseModeObserve || mode == core.AutoDefenseModeDryRun {
-					wafArgs["dry_run"] = true
+	// 1. Deterministic WAF rule preview + upsert (when no WAF action has been taken yet).
+	// Never let a single WAF validation/backend failure abort remaining WAF rules or firewall hot-deploy.
+	if providers.WAF != nil && len(bb.WAFActions()) == 0 {
+		wafCount := 0
+		for _, a := range anomalies[:maxBundles] {
+			wafSpecs := buildDeterministicWAFPlan(a, policy, ttlStr)
+			for _, wafArgs := range wafSpecs {
+				if wafCount >= 4 {
+					break
 				}
-				if _, err := tools.Execute(ctx, "upsert_waf_rule", wafArgs); err != nil {
-					return err
+				_, _ = tools.Execute(ctx, "preview_waf_rule", wafArgs)
+
+				if policy.AllowWAFModify || mode == core.AutoDefenseModeDryRun {
+					if !policy.AllowWAFModify || mode == core.AutoDefenseModeObserve || mode == core.AutoDefenseModeDryRun {
+						wafArgs["dry_run"] = true
+					}
+					if _, err := tools.Execute(ctx, "upsert_waf_rule", wafArgs); err != nil {
+						errs = append(errs, err)
+						bb.AppendTrace(RoleResponse, TraceToolResult, 0, "upsert_waf_rule",
+							"deterministic WAF rule failed; continuing mitigation",
+							map[string]string{"error": core.SanitizeUntrustedText(err.Error(), 200)})
+						continue
+					}
 				}
+				wafCount++
 			}
 		}
 	}
@@ -320,14 +338,61 @@ func runDeterministicAnomalyMitigation(ctx context.Context, tools *ToolRegistry,
 						fwArgs["dry_run"] = true
 					}
 					if _, err := tools.Execute(ctx, "hot_deploy_firewall_rule", fwArgs); err != nil {
-						return err
+						errs = append(errs, err)
+						bb.AppendTrace(RoleResponse, TraceToolResult, 0, "hot_deploy_firewall_rule",
+							"deterministic firewall hot-deploy failed; continuing mitigation",
+							map[string]string{"error": core.SanitizeUntrustedText(err.Error(), 200)})
+						continue
 					}
 					deployedCount++
 				}
 			}
 		}
 	}
+
+	if len(errs) > 0 && len(bb.WAFActions()) == 0 && len(bb.FirewallActions()) == 0 {
+		return errors.Join(errs...)
+	}
 	return nil
+}
+
+func buildDeterministicWAFPlan(a AnomalySummary, policy AutoDefensePolicy, ttlStr string) []map[string]any {
+	var out []map[string]any
+
+	hasProxyBypass := sliceContainsString(a.Signals, "proxy_bypass_header_probe") || len(a.ProxyBypassHeaders) > 0
+	if hasProxyBypass {
+		hdrs := sanitizeHeaderNameSlice(a.ProxyBypassHeaders)
+		if len(hdrs) == 0 {
+			hdrs = []string{"X-Original-URL", "X-Rewrite-URL"}
+		}
+		bypassAction := "block"
+		if a.Severity.Weight() < core.RiskHigh.Weight() {
+			bypassAction = firstNonEmpty(policy.DefaultWAFAction, core.DefaultAutoDefenseWAFAction)
+		}
+		bypassArgs := map[string]any{
+			"backend":       firstNonEmpty(policy.WAFBackend, "auto"),
+			"action":        bypassAction,
+			"header_exists": hdrs,
+			"ttl":           ttlStr,
+			"reason":        fmt.Sprintf("Anti-ARTEX proxy-bypass header defense (%s, confidence=%d, bundle=%s)", a.Category, a.Confidence, a.BundleID),
+			"description":   fmt.Sprintf("kyuu anti-artex proxy-bypass: %s", a.BundleID),
+			"anomaly_id":    a.BundleID,
+		}
+		if a.ZoneID != "" {
+			bypassArgs["zone_id"] = a.ZoneID
+		}
+		if a.TargetID != "" {
+			bypassArgs["target_id"] = a.TargetID
+		}
+		// Intentionally omit `hostnames` on HeaderExists proxy-bypass rules so attacker-rotated or
+		// malformed Host headers can neither bypass protection on real vhosts nor trigger rule rejection.
+		out = append(out, bypassArgs)
+	}
+
+	if primary := buildDeterministicWAFArgs(a, policy, ttlStr); primary != nil {
+		out = append(out, primary)
+	}
+	return out
 }
 
 func buildDeterministicWAFArgs(a AnomalySummary, policy AutoDefensePolicy, ttlStr string) map[string]any {
@@ -358,17 +423,41 @@ func buildDeterministicWAFArgs(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 		}
 	}
 
+	hasExploit := sliceContainsString(a.Signals, "exploit_payload_detected")
+	hasJWTAlgNone := sliceContainsString(a.Signals, "jwt_alg_none_probe")
+	hasMultiPort := sliceContainsString(a.Signals, "multi_port_stage_progression")
+	hasCaptchaOCR := sliceContainsString(a.Signals, "captcha_ocr_burst")
+	hasCrossCT := sliceContainsString(a.Signals, "cross_content_type_schema_fuzz")
+	hasCredBridge := sliceContainsString(a.Signals, "credential_bridge_path_hunt")
+	hasVhostEnum := sliceContainsString(a.Signals, "vhost_header_enumeration")
+	hasProxyBypass := sliceContainsString(a.Signals, "proxy_bypass_header_probe") || len(a.ProxyBypassHeaders) > 0
+
+	if len(pathPrefixes) == 0 {
+		switch {
+		case hasCaptchaOCR || hasCrossCT:
+			pathPrefixes = []string{"/captcha", "/login", "/register", "/api/v1/auth/"}
+		case hasCredBridge:
+			pathPrefixes = []string{"/.env", "/.git/HEAD", "/id_rsa", "/backup.zip", "/openapi.json"}
+		}
+	}
+
 	if len(cidrs) == 0 && len(uaMatches) == 0 && len(pathPrefixes) == 0 {
 		return nil
 	}
 
 	action := firstNonEmpty(policy.DefaultWAFAction, core.DefaultAutoDefenseWAFAction)
 	var rateLimit map[string]any
-	hasExploit := sliceContainsString(a.Signals, "exploit_payload_detected")
 
 	switch {
-	case a.Severity == core.RiskIntrusion || a.Severity == core.RiskCritical || a.Category == "exploit_attempt" || a.Category == "canary_intrusion" || hasExploit:
+	case a.Severity == core.RiskIntrusion || a.Severity == core.RiskCritical || a.Category == "exploit_attempt" || a.Category == "canary_intrusion" || hasExploit || hasJWTAlgNone || hasMultiPort:
 		action = "block"
+	case hasCaptchaOCR || hasCrossCT:
+		action = "rate_limit"
+		rateLimit = map[string]any{
+			"requests_per_period": 15,
+			"period_seconds":      60,
+			"mitigation_seconds":  600,
+		}
 	case a.Category == "auth_bruteforce" || a.Category == "distributed_replay":
 		action = "rate_limit"
 		rateLimit = map[string]any{
@@ -401,8 +490,10 @@ func buildDeterministicWAFArgs(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 	if len(pathPrefixes) > 0 {
 		args["path_prefixes"] = pathPrefixes
 	}
-	if a.Hostname != "" {
-		args["hostnames"] = []string{a.Hostname}
+	if !hasVhostEnum && !hasProxyBypass {
+		if safeHost := normalizeSafeWAFHostname(a.Hostname); safeHost != "" {
+			args["hostnames"] = []string{safeHost}
+		}
 	}
 	if len(a.Methods) > 0 && len(a.Methods) <= 3 {
 		args["methods"] = a.Methods
@@ -449,7 +540,13 @@ func buildDeterministicFirewallArgs(a AnomalySummary, target TargetSpec, policy 
 	shouldBlockSource := a.Severity.Weight() >= core.RiskCritical.Weight() ||
 		a.Category == "artex_agent" || a.Category == "ai_pentest_agent" ||
 		a.Category == "exploit_attempt" || a.Category == "canary_intrusion" ||
-		a.Category == "edge_waf_correlated" || a.Category == "distributed_replay"
+		a.Category == "edge_waf_correlated" || a.Category == "distributed_replay" ||
+		sliceContainsString(a.Signals, "multi_port_stage_progression") ||
+		sliceContainsString(a.Signals, "jwt_alg_none_probe") ||
+		sliceContainsString(a.Signals, "proxy_bypass_header_probe") ||
+		sliceContainsString(a.Signals, "credential_bridge_path_hunt") ||
+		sliceContainsString(a.Signals, "captcha_ocr_burst") ||
+		sliceContainsString(a.Signals, "cross_content_type_schema_fuzz")
 
 	if shouldBlockSource && len(sources) > 0 {
 		lim := len(sources)
@@ -512,6 +609,12 @@ func parseWAFRuleSpecArgs(bb *Blackboard, args map[string]any, previewOnly bool)
 		}
 	}
 
+	rawHeaderExists := stringSliceArg(args, "header_exists")
+	for _, h := range rawHeaderExists {
+		if !safeWAFHeaderNameRe.MatchString(strings.TrimSpace(h)) {
+			return WAFRuleSpec{}, fmt.Errorf("agents: invalid header_exists entry %q", h)
+		}
+	}
 	pred := WAFRulePredicate{
 		SourceCIDRs:       mergeUniqueStrings(nil, cidrs),
 		Hostnames:         stringSliceArg(args, "hostnames"),
@@ -520,9 +623,10 @@ func parseWAFRuleSpecArgs(bb *Blackboard, args map[string]any, previewOnly bool)
 		Methods:           upperStrings(stringSliceArg(args, "methods")),
 		UserAgentContains: stringSliceArg(args, "user_agent_contains"),
 		HeaderMatches:     stringMapArg(args, "header_matches"),
+		HeaderExists:      sanitizeHeaderNameSlice(rawHeaderExists),
 	}
 	if pred.IsEmpty() {
-		return WAFRuleSpec{}, errors.New("agents: WAF rule predicate cannot be empty (provide source_cidrs, path_prefixes, path_contains, user_agent_contains, hostnames, methods, or header_matches)")
+		return WAFRuleSpec{}, errors.New("agents: WAF rule predicate cannot be empty (provide source_cidrs, path_prefixes, path_contains, user_agent_contains, hostnames, methods, header_matches, or header_exists)")
 	}
 
 	var rl *WAFRateLimitSpec
@@ -789,6 +893,9 @@ func normalizePathPrefix(raw string) string {
 	if strings.Contains(trimmed, "//") || strings.Trim(trimmed, "/") == "" {
 		return ""
 	}
+	if !safeWAFPathRe.MatchString(trimmed) {
+		return ""
+	}
 	lower := strings.ToLower(trimmed)
 	for _, protected := range []string{"/_kyuu", "/canary", "/api/v1/traps/callback", "/healthz"} {
 		if lower == protected || strings.HasPrefix(lower, protected+"/") {
@@ -901,4 +1008,44 @@ func upperStrings(in []string) []string {
 		out[i] = strings.ToUpper(strings.TrimSpace(s))
 	}
 	return out
+}
+
+func sanitizeHeaderNameSlice(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(in))
+	var out []string
+	for _, raw := range in {
+		h := strings.TrimSpace(raw)
+		if h == "" || !safeWAFHeaderNameRe.MatchString(h) {
+			continue
+		}
+		key := strings.ToLower(h)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, h)
+		if len(out) >= 8 {
+			break
+		}
+	}
+	return out
+}
+
+// normalizeSafeWAFHostname validates an observed HTTP Host value before placing it into a WAF predicate,
+// rejecting IP literals, host:port strings, underscores, or attacker-controlled non-DNS characters.
+func normalizeSafeWAFHostname(raw string) string {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+	if h == "" || len(h) > 253 || strings.ContainsAny(h, ": \t\r\n/\\") || strings.Contains(h, "..") {
+		return ""
+	}
+	if _, err := netip.ParseAddr(h); err == nil {
+		return ""
+	}
+	if !safeWAFHostnameRe.MatchString(h) {
+		return ""
+	}
+	return h
 }

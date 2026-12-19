@@ -315,24 +315,30 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		decoyToken = strings.TrimSpace(challengeID)
 	}
 
+	bypassHeaders := DetectProxyBypassHeaders(r.Header, r.Host)
 	obs := ProbeObservation{
-		SourceIP:         sourceIP,
-		Timestamp:        now,
-		Method:           r.Method,
-		Path:             r.URL.Path,
-		NormalizedShape:  probeShape,
-		QueryKeys:        queryKeys,
-		BodyKeys:         bodyKeys,
-		UserAgent:        r.Header.Get("User-Agent"),
-		Accept:           r.Header.Get("Accept"),
-		ContentType:      r.Header.Get("Content-Type"),
-		HasAgentHeader:   hasAgentOrToolHeaders(r.Header),
-		IsGraphQLIntro:   isGraphQLIntrospection(r.URL.Path, queryMap["query"], rawBody),
-		FollowedCursor:    hasCursor,
-		FollowedMFAToken:  hasMFAChallenge,
-		HasFuzzPayload:    ContainsFuzzMarkers(r.URL.RawQuery) || ContainsFuzzMarkers(rawBody),
-		HasExploitPayload: ContainsExploitMarkers(r.URL.Path) || ContainsExploitMarkers(r.URL.RawQuery) || ContainsExploitMarkers(rawBody) || containsExploitHeaders(r.Header),
-		DecoyToken:        decoyToken,
+		SourceIP:             sourceIP,
+		Timestamp:            now,
+		Method:               r.Method,
+		Path:                 r.URL.Path,
+		NormalizedShape:      probeShape,
+		QueryKeys:            queryKeys,
+		BodyKeys:             bodyKeys,
+		UserAgent:            r.Header.Get("User-Agent"),
+		Accept:               r.Header.Get("Accept"),
+		ContentType:          r.Header.Get("Content-Type"),
+		Host:                 r.Host,
+		Upgrade:              r.Header.Get("Upgrade"),
+		HasProxyBypassHeader: len(bypassHeaders) > 0,
+		ProxyBypassHeaders:   bypassHeaders,
+		HasJWTAlgNone:        IsJWTAlgNoneHeader(r.Header.Get("Authorization")),
+		HasAgentHeader:       hasAgentOrToolHeaders(r.Header),
+		IsGraphQLIntro:       isGraphQLIntrospection(r.URL.Path, queryMap["query"], rawBody),
+		FollowedCursor:       hasCursor,
+		FollowedMFAToken:     hasMFAChallenge,
+		HasFuzzPayload:       ContainsFuzzMarkers(r.URL.RawQuery) || ContainsFuzzMarkers(rawBody),
+		HasExploitPayload:    ContainsExploitMarkers(r.URL.Path) || ContainsExploitMarkers(r.URL.RawQuery) || ContainsExploitMarkers(rawBody) || containsExploitHeaders(r.Header),
+		DecoyToken:           decoyToken,
 	}
 
 	assessment := e.detector.Observe(obs)
