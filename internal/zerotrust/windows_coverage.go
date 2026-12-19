@@ -73,6 +73,18 @@ func WithPartialHosts(a core.ZeroTrustLawAssessment, hosts int) core.ZeroTrustLa
 	return a
 }
 
+// HasWindowsZT05Evidence reports whether cov contains internal Windows RDP or SMB posture facts
+// (from hosts whose ZT-05 sections were collected completely).
+func HasWindowsZT05Evidence(cov core.EvalContext) bool {
+	return core.HasInternalFacts(cov, factWinRDP, factWinSMB)
+}
+
+// HasWindowsZT06Evidence reports whether cov contains internal Windows Defender, service, or
+// scheduled-task posture facts (from hosts whose ZT-06 sections were collected completely).
+func HasWindowsZT06Evidence(cov core.EvalContext) bool {
+	return core.HasInternalFacts(cov, factWinDefender, factWinService, factWinScheduledTask)
+}
+
 // partialWindowsTargets returns the Windows targets where one of sections is missing, not "ok", or
 // truncated. A Windows host without a windows.collection record counts as partial.
 func partialWindowsTargets(eval core.EvalContext, sections []string) map[string]bool {

@@ -41,15 +41,35 @@ func (s *Store) UpsertFacts(ctx context.Context, facts []core.Fact) ([]core.Fact
 	if len(facts) == 0 {
 		return nil, nil
 	}
+	return s.ReplaceTargetsFacts(ctx, nil, facts)
+}
+
+// ReplaceTargetsFacts transactionally upserts facts and prunes obsolete stored facts for every targetID
+// listed in replacedTargets that is no longer present in this batch. Targets not in replacedTargets
+// (such as failed or uncollected sources in a partial audit) are left untouched. Manual pre-assessed
+// Zero Trust law override facts ("zerotrust_law", "zt_law_assessment") and append-only historical
+// security event/correlation facts ("cloudflare.security_event", "cloudflare.security_event_correlation")
+// are preserved until retention pruning removes them.
+func (s *Store) ReplaceTargetsFacts(ctx context.Context, replacedTargets []string, facts []core.Fact) ([]core.Fact, error) {
+	if len(facts) == 0 && len(replacedTargets) == 0 {
+		return nil, nil
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	liveByTarget := make(map[string]map[string]bool)
 	var changed []core.Fact
 	for _, rawFact := range facts {
 		f := normalizeFact(rawFact)
+		if f.TargetID != "" {
+			if liveByTarget[f.TargetID] == nil {
+				liveByTarget[f.TargetID] = make(map[string]bool)
+			}
+			liveByTarget[f.TargetID][f.ID] = true
+		}
 		nowStr := formatTime(f.CollectedAt)
 
 		var existingHash string
@@ -92,10 +112,64 @@ ON CONFLICT(id) DO UPDATE SET
 		changed = append(changed, f)
 	}
 
+	seenTargets := make(map[string]bool, len(replacedTargets))
+	for _, targetID := range replacedTargets {
+		if targetID == "" || seenTargets[targetID] {
+			continue
+		}
+		seenTargets[targetID] = true
+
+		live := liveByTarget[targetID]
+		rows, err := tx.QueryContext(ctx, `SELECT id, kind FROM facts WHERE target_id = ?`, targetID)
+		if err != nil {
+			return nil, err
+		}
+		var staleIDs []string
+		for rows.Next() {
+			var id, kind string
+			if err := rows.Scan(&id, &kind); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			if isPreservedOnTargetReplace(kind) {
+				continue
+			}
+			if !live[id] {
+				staleIDs = append(staleIDs, id)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		for _, staleID := range staleIDs {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM facts WHERE id = ?`, staleID); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return changed, nil
+}
+
+// isPreservedOnTargetReplace identifies fact kinds that are append-only historical telemetry or
+// manual law overrides and must be governed by retention pruning rather than target snapshot replacement.
+func isPreservedOnTargetReplace(kind string) bool {
+	switch kind {
+	case "zerotrust_law",
+		"zt_law_assessment",
+		"cloudflare.security_event",
+		"cloudflare.security_event_correlation":
+		return true
+	default:
+		return false
+	}
 }
 
 // HasFactContentHash checks whether a fact with the given content_hash is already stored (for unchanged-fact deduplication).

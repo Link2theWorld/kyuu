@@ -202,11 +202,11 @@ func buildHTMLReportView(report *core.AuditReport, cfg htmlConfig) (htmlReportVi
 
 	for _, law := range report.ZeroTrust.Laws {
 		status := string(law.Status)
-		if status == "" {
+		if !law.Status.Valid() {
 			status = string(core.ZTNotAssessed)
 		}
 		score := "—"
-		if law.Status != core.ZTNotAssessed {
+		if status != string(core.ZTNotAssessed) {
 			score = fmt.Sprintf("%d/100", law.ResolvedScore())
 		}
 		view.Laws = append(view.Laws, htmlLawView{

@@ -192,3 +192,17 @@ func TestWriteAuditHTMLRejectsNilInputs(t *testing.T) {
 		t.Fatal("nil report unexpectedly succeeded")
 	}
 }
+
+func TestHTMLReportEmptyLawStatusRendersDashNotZero(t *testing.T) {
+	rep := testHTMLReport()
+	rep.ZeroTrust.Laws = []core.ZeroTrustLawAssessment{
+		{ID: core.LawZT01, Name: "Static passwords and long-lived keys", Status: "", Summary: "Not assessed"},
+	}
+	view, err := buildHTMLReportView(rep, htmlConfig{})
+	if err != nil {
+		t.Fatalf("buildHTMLReportView: %v", err)
+	}
+	if len(view.Laws) != 1 || view.Laws[0].Score != "—" || view.Laws[0].StatusClass != "zt-not-assessed" {
+		t.Fatalf("empty law status rendered %+v, want score '—' and class zt-not-assessed", view.Laws)
+	}
+}

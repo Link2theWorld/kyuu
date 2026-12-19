@@ -202,7 +202,10 @@ func collectClassifiedSockets(eval core.EvalContext) []socketCandidate {
 		if keyOrder[i].targetID != keyOrder[j].targetID {
 			return keyOrder[i].targetID < keyOrder[j].targetID
 		}
-		return keyOrder[i].port < keyOrder[j].port
+		if keyOrder[i].port != keyOrder[j].port {
+			return keyOrder[i].port < keyOrder[j].port
+		}
+		return keyOrder[i].proto < keyOrder[j].proto
 	})
 
 	out := make([]socketCandidate, 0, len(keyOrder))
@@ -503,6 +506,70 @@ type containerRecord struct {
 func (c containerRecord) hasViolation() bool {
 	return c.privileged || c.dockerSockMounted || c.runningAsRoot ||
 		len(c.sensitiveHostMounts) > 0 || len(c.dangerousCaps) > 0
+}
+
+// EvaluateContainerCompliance counts total and least-privilege-compliant Docker containers in eval,
+// treating any non-compliant container whose violation matches a suppressed (accepted/allowlisted)
+// ZT-06 finding as compliant so finding suppression is reflected consistently in Zero Trust scoring.
+func EvaluateContainerCompliance(eval core.EvalContext, suppressed []core.Finding) (total, compliant int) {
+	containers := collectContainers(eval)
+	total = len(containers)
+	for _, c := range containers {
+		if !c.hasViolation() || isContainerSuppressed(c, suppressed) {
+			compliant++
+		}
+	}
+	return total, compliant
+}
+
+func isContainerSuppressed(c containerRecord, suppressed []core.Finding) bool {
+	if len(suppressed) == 0 {
+		return false
+	}
+	containerAssetID := fmt.Sprintf("%s:container:%s", c.targetID, c.name)
+	composeAssetID := ""
+	if c.composePath != "" {
+		composeAssetID = fmt.Sprintf("%s:compose:%s", c.targetID, c.composePath)
+	}
+	for _, sf := range suppressed {
+		if sf.RuleID != RuleZT06ContainerPrivilege && !isZT06Finding(sf) {
+			continue
+		}
+		if sf.Asset.ID != "" {
+			if sf.Asset.ID == containerAssetID || (composeAssetID != "" && sf.Asset.ID == composeAssetID) {
+				return true
+			}
+		}
+		if sf.Asset.Host != "" && sf.Asset.Host != c.targetID {
+			continue
+		}
+		if c.composePath != "" && sf.Asset.Type == "compose" && sf.Asset.Location == c.composePath {
+			return true
+		}
+		for _, key := range []string{"privileged_containers", "docker_sock_containers", "root_containers"} {
+			if containsStr(strSliceVal(sf.Evidence, key), c.name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// IsWindowsRule reports whether ruleID is one of the built-in Windows host rules.
+func IsWindowsRule(ruleID string) bool {
+	switch ruleID {
+	case RuleZT02PublicRDP,
+		RuleZT02PublicWinRM,
+		RuleZT02PublicSMB,
+		RuleZT02WindowsFirewallOff,
+		RuleZT05WindowsRDPWithoutNLA,
+		RuleZT05WindowsSMB1Enabled,
+		RuleZT06WindowsDefenderOff,
+		RuleZT06WindowsWritableAutorun:
+		return true
+	default:
+		return false
+	}
 }
 
 func collectContainers(eval core.EvalContext) []containerRecord {

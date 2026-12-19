@@ -1045,3 +1045,79 @@ func TestSSRViewsZeroTrustSegmentsDiffPreviewReconChartAndThemeModes(t *testing.
 		t.Errorf("Recon SSR must use strictly neutral colors without intrusion/warning classes")
 	}
 }
+
+func TestDashboardDefaultZeroTrustEvaluatorMatchesZTv2AndNormalizesNilScore(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	// Seed ZT-03 (IdP), ZT-04 (east-west), and ZT-05 (static auth) facts to verify Dashboard defaults to ztv2.
+	facts := []core.Fact{
+		core.NewFact("idp.okta", "okta", "idp.user", "okta:admin1", map[string]any{
+			"provider": "okta", "email": "admin1@acme.example", "privileged": true, "mfa_enabled": true,
+		}),
+		core.NewFact("ztv2.eastwest_probe", "edge-1", "zt04.eastwest_probe", "p1", map[string]any{
+			"source_node": "edge-1", "target_host": "10.0.1.10", "target_port": 5432, "reachable": false,
+		}),
+		core.NewFact("ztv2.static_auth", "repo-1", "zt05.auth_policy", "pol1", map[string]any{
+			"config_path": "/srv/app/config.yaml", "line": 4, "policy_kind": "jwt_lifecycle",
+			"subject_name": "jwt_ttl", "expiry_enabled": true, "rate_limit_enabled": true,
+		}),
+	}
+	if _, err := st.UpsertFacts(ctx, facts); err != nil {
+		t.Fatalf("UpsertFacts: %v", err)
+	}
+
+	srv, err := dashboard.NewServer(dashboard.Config{
+		Store: st,
+		Now:   func() time.Time { return fixedNow },
+	})
+	if err != nil {
+		t.Fatalf("dashboard.NewServer: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, newLoopbackRequest(http.MethodGet, "/api/v1/overview"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/overview status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var overview dashboard.OverviewResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &overview); err != nil {
+		t.Fatalf("decode overview: %v", err)
+	}
+	if overview.ZeroTrust.Summary != "100/100 · 3/6" {
+		t.Fatalf("Dashboard default ZeroTrust = %q, want \"100/100 · 3/6\" (laws=%+v)", overview.ZeroTrust.Summary, overview.ZeroTrust.Laws)
+	}
+
+	// Verify custom evaluator returning nil Score on an assessed law is normalized so SSR never renders N/A.
+	srvNilScore, err := dashboard.NewServer(dashboard.Config{
+		Store: st,
+		Now:   func() time.Time { return fixedNow },
+		ZeroTrustEvaluator: func(_ core.EvalContext, _ []core.Finding) core.ZeroTrustScore {
+			return core.ZeroTrustScore{
+				Score:         100,
+				HasScore:      true,
+				AssessedCount: 1,
+				TotalLaws:     6,
+				Laws: []core.ZeroTrustLawAssessment{
+					{ID: core.LawZT01, Status: core.ZTPass, Score: nil, Summary: "Clean"},
+				},
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("dashboard.NewServer(custom): %v", err)
+	}
+	rec2 := httptest.NewRecorder()
+	srvNilScore.ServeHTTP(rec2, newLoopbackRequest(http.MethodGet, "/api/v1/overview"))
+	var ov2 dashboard.OverviewResponse
+	if err := json.Unmarshal(rec2.Body.Bytes(), &ov2); err != nil {
+		t.Fatalf("decode ov2: %v", err)
+	}
+	if ov2.ZeroTrust.Laws[0].Score == nil || *ov2.ZeroTrust.Laws[0].Score != 100 {
+		t.Fatalf("Dashboard failed to normalize nil Score on assessed ZT-01: %+v", ov2.ZeroTrust.Laws[0])
+	}
+}

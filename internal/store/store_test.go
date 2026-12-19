@@ -504,3 +504,65 @@ func TestTrapsEncryptedRedactionMapsTokenBudgetsAnd90DayRetention(t *testing.T) 
 		}
 	}
 }
+
+func TestReplaceTargetsFactsPrunesStaleAndPreservesUntouchedTargets(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Round 1: host-a has 2 facts + 1 manual zerotrust_law override; host-b has 1 fact.
+	hostAMeta := core.NewFact("ssh", "host-a", "host.meta", "host-a", map[string]any{"host_id": "host-a"})
+	hostAPriv := core.NewFact("docker", "host-a", "container.runtime", "priv-worker", map[string]any{"name": "priv-worker", "privileged": true})
+	hostAManualLaw := core.NewFact("manual", "host-a", "zerotrust_law", "ZT-04", map[string]any{"law_id": "ZT-04", "status": "pass", "score": 100})
+	hostB := core.NewFact("ssh", "host-b", "host.meta", "host-b", map[string]any{"host_id": "host-b"})
+
+	if _, err := st.UpsertFacts(ctx, []core.Fact{hostAMeta, hostAPriv, hostAManualLaw, hostB}); err != nil {
+		t.Fatalf("initial UpsertFacts: %v", err)
+	}
+
+	// Round 2: host-a re-scanned after removing priv-worker; host-b failed so omitted from replacedTargets.
+	delta, err := st.ReplaceTargetsFacts(ctx, []string{"host-a"}, []core.Fact{hostAMeta})
+	if err != nil {
+		t.Fatalf("ReplaceTargetsFacts: %v", err)
+	}
+	if len(delta) != 0 {
+		t.Fatalf("unchanged hostAMeta should produce 0 changed delta, got %d", len(delta))
+	}
+
+	// Stale priv-worker container must be pruned from host-a; manual zerotrust_law and host-b must remain.
+	factsA, err := st.ListFacts(ctx, "host-a", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(factsA) != 2 {
+		t.Fatalf("expected 2 remaining facts on host-a (host.meta + manual zerotrust_law), got %d: %+v", len(factsA), factsA)
+	}
+	for _, f := range factsA {
+		if f.Kind == "container.runtime" {
+			t.Fatalf("stale container.runtime fact survived ReplaceTargetsFacts: %+v", f)
+		}
+	}
+	factsB, err := st.ListFacts(ctx, "host-b", "")
+	if err != nil || len(factsB) != 1 {
+		t.Fatalf("untouched host-b facts = %+v (err=%v), want 1 preserved fact", factsB, err)
+	}
+
+	// Historical Cloudflare security events and correlations are append-only telemetry and MUST survive
+	// subsequent ReplaceTargetsFacts passes for their rolling-window target until retention pruning.
+	cfEvtOld := core.NewFact("cloudflare.security_events", "cloudflare-security-events:zone1", "cloudflare.security_event", "evt-hour-1", map[string]any{"source_ip": "198.51.100.10", "action": "block"})
+	cfCorrOld := core.NewFact("cloudflare.security_events", "cloudflare-security-events:zone1", "cloudflare.security_event_correlation", "corr-hour-1", map[string]any{"source_ip": "198.51.100.10", "kind": "tarpit"})
+	if _, err := st.UpsertFacts(ctx, []core.Fact{cfEvtOld, cfCorrOld}); err != nil {
+		t.Fatalf("seed CF event facts: %v", err)
+	}
+	cfEvtNew := core.NewFact("cloudflare.security_events", "cloudflare-security-events:zone1", "cloudflare.security_event", "evt-hour-2", map[string]any{"source_ip": "198.51.100.11", "action": "managed_challenge"})
+	if _, err := st.ReplaceTargetsFacts(ctx, []string{"cloudflare-security-events:zone1"}, []core.Fact{cfEvtNew}); err != nil {
+		t.Fatalf("ReplaceTargetsFacts(cf): %v", err)
+	}
+	cfFacts, err := st.ListFacts(ctx, "cloudflare-security-events:zone1", "")
+	if err != nil || len(cfFacts) != 3 {
+		t.Fatalf("historical Cloudflare security event/correlation facts were pruned: got %d (%+v), want 3", len(cfFacts), cfFacts)
+	}
+}
