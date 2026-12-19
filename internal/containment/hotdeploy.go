@@ -615,6 +615,33 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 	return baseRes, nil
 }
 
+// DeployAntiARTEXReconTrapWAF deploys the Anti-ARTEX credential-bridge / OpenAPI recon trap WAF preset.
+func (c *HotDeployController) DeployAntiARTEXReconTrapWAF(ctx context.Context, opts cloudflare.AntiARTEXWAFOptions, modeOverride Mode) (WAFRuleDeployResult, error) {
+	return c.DeployWAFRule(ctx, WAFRuleDeployRequest{
+		Spec:         cloudflare.BuildAntiARTEXReconTrapWAFRule(opts),
+		ModeOverride: modeOverride,
+		ForceDryRun:  opts.DryRun,
+	})
+}
+
+// DeployAntiARTEXProxyBypassWAF deploys the Anti-ARTEX proxy-bypass header (HeaderExists) WAF preset.
+func (c *HotDeployController) DeployAntiARTEXProxyBypassWAF(ctx context.Context, opts cloudflare.AntiARTEXWAFOptions, modeOverride Mode) (WAFRuleDeployResult, error) {
+	return c.DeployWAFRule(ctx, WAFRuleDeployRequest{
+		Spec:         cloudflare.BuildAntiARTEXProxyBypassWAFRule(opts),
+		ModeOverride: modeOverride,
+		ForceDryRun:  opts.DryRun,
+	})
+}
+
+// DeployAntiOCRCaptchaWAF deploys the Anti-OCR CAPTCHA/auth challenge or rate-limit WAF preset.
+func (c *HotDeployController) DeployAntiOCRCaptchaWAF(ctx context.Context, opts cloudflare.AntiOCRWAFOptions, modeOverride Mode) (WAFRuleDeployResult, error) {
+	return c.DeployWAFRule(ctx, WAFRuleDeployRequest{
+		Spec:         cloudflare.BuildAntiOCRCaptchaChallengeWAFRule(opts),
+		ModeOverride: modeOverride,
+		ForceDryRun:  opts.DryRun,
+	})
+}
+
 // HotDeployFirewallRule validates and atomically hot-deploys a firewall rule via Enforcer + HostChannel
 // (local nftables/iptables/pf or remote SSH kyuu-enforce), with immutable anti-lockout guards and rollback.
 func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req FirewallHotDeployRequest) (FirewallHotDeployResult, error) {
@@ -1071,6 +1098,9 @@ func (c *HotDeployController) persistWAFRecord(
 	}
 	if subj == "" && len(spec.Predicate.UserAgentContains) > 0 {
 		subj = "ua:" + spec.Predicate.UserAgentContains[0]
+	}
+	if subj == "" && len(spec.Predicate.HeaderExists) > 0 {
+		subj = "hdr:" + spec.Predicate.HeaderExists[0]
 	}
 	if subj == "" {
 		subj = string(spec.Action)

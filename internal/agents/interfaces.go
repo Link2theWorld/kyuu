@@ -456,10 +456,11 @@ type AnomalySummary struct {
 	SourceCIDRs    []string       `json:"source_cidrs,omitempty"`
 	SourceVerified bool           `json:"source_verified"`
 	UserAgents     []string       `json:"user_agents,omitempty"`
-	Paths          []string       `json:"paths,omitempty"`
-	Methods        []string       `json:"methods,omitempty"`
-	Signals        []string       `json:"signals,omitempty"`
-	MITRE          []string       `json:"mitre,omitempty"`
+	Paths              []string       `json:"paths,omitempty"`
+	Methods            []string       `json:"methods,omitempty"`
+	Signals            []string       `json:"signals,omitempty"`
+	ProxyBypassHeaders []string       `json:"proxy_bypass_headers,omitempty"`
+	MITRE              []string       `json:"mitre,omitempty"`
 	SampleCount    int            `json:"sample_count"`
 	FirstSeen      time.Time      `json:"first_seen,omitempty"`
 	LastSeen       time.Time      `json:"last_seen,omitempty"`
@@ -523,13 +524,14 @@ type WAFRulePredicate struct {
 	Methods           []string          `json:"methods,omitempty"`
 	UserAgentContains []string          `json:"user_agent_contains,omitempty"`
 	HeaderMatches     map[string]string `json:"header_matches,omitempty"`
+	HeaderExists      []string          `json:"header_exists,omitempty"`
 }
 
 // IsEmpty reports whether the predicate has no matching criteria.
 func (p WAFRulePredicate) IsEmpty() bool {
 	return len(p.SourceCIDRs) == 0 && len(p.Hostnames) == 0 && len(p.PathPrefixes) == 0 &&
 		len(p.PathContains) == 0 && len(p.Methods) == 0 && len(p.UserAgentContains) == 0 &&
-		len(p.HeaderMatches) == 0
+		len(p.HeaderMatches) == 0 && len(p.HeaderExists) == 0
 }
 
 // WAFRuleSpec specifies a structured WAF rule creation or in-place modification request.

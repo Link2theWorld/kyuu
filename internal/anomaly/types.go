@@ -48,6 +48,8 @@ const (
 	SourceForensics      DetectionSource = "forensics"
 	SourceAuditFinding   DetectionSource = "audit_finding"
 	SourceCloudflareEdge DetectionSource = "cloudflare_edge"
+	SourceAccessLog      DetectionSource = "access_log"
+	SourceSSHLog         DetectionSource = "ssh_log"
 	SourceWebhook        DetectionSource = "webhook"
 	SourceManual         DetectionSource = "manual"
 )
@@ -69,9 +71,10 @@ type AnomalyEvent struct {
 	Hostname       string            `json:"hostname,omitempty"`
 	Method         string            `json:"method,omitempty"`
 	Path           string            `json:"path,omitempty"`
-	UserAgent      string            `json:"user_agent,omitempty"`
-	Signals        []string          `json:"signals,omitempty"`
-	MITRE          []string          `json:"mitre,omitempty"`
+	UserAgent          string            `json:"user_agent,omitempty"`
+	Signals            []string          `json:"signals,omitempty"`
+	ProxyBypassHeaders []string          `json:"proxy_bypass_headers,omitempty"`
+	MITRE              []string          `json:"mitre,omitempty"`
 	Summary        string            `json:"summary"`
 	Headers        map[string]string `json:"headers,omitempty"`
 	Metadata       map[string]string `json:"metadata,omitempty"`
@@ -94,9 +97,10 @@ type AnomalyEvidenceBundle struct {
 	SourceVerified bool           `json:"source_verified"`
 	UserAgents     []string       `json:"user_agents,omitempty"`
 	Paths          []string       `json:"paths,omitempty"`
-	Methods        []string       `json:"methods,omitempty"`
-	Signals        []string       `json:"signals,omitempty"`
-	MITRE          []string       `json:"mitre,omitempty"`
+	Methods            []string       `json:"methods,omitempty"`
+	Signals            []string       `json:"signals,omitempty"`
+	ProxyBypassHeaders []string       `json:"proxy_bypass_headers,omitempty"`
+	MITRE              []string       `json:"mitre,omitempty"`
 	SampleCount    int            `json:"sample_count"`
 	FirstSeen      time.Time      `json:"first_seen"`
 	LastSeen       time.Time      `json:"last_seen"`

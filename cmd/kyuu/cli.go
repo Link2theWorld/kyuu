@@ -524,7 +524,11 @@ func runServeCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	bindGlobalFlags(fs, g)
 
-	var opts app.ServeOptions
+	var (
+		opts       app.ServeOptions
+		accessLogs multiStringFlag
+		sshLogs    multiStringFlag
+	)
 	fs.StringVar(&opts.ListenAddr, "listen", "", "HTTP listen address for canary callbacks (default 127.0.0.1:8787)")
 	fs.StringVar(&opts.Interval, "interval", "", "Periodic delta audit interval (default 15m)")
 	fs.BoolVar(&opts.Once, "once", false, "Run one maintenance and delta audit cycle then exit")
@@ -534,6 +538,8 @@ func runServeCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 	fs.BoolVar(&opts.ChatOps, "chatops", false, "Start configured Slack Socket Mode and Discord Gateway bots")
 	fs.StringVar(&opts.PostgresAddr, "postgres", "", "Answer Postgres decoy logins on this address, or off (default traps.protocol_listener.postgres_addr)")
 	fs.StringVar(&opts.SMTPAddr, "smtp", "", "Answer SMTP decoy logins on this address, or off (default traps.protocol_listener.smtp_addr)")
+	fs.Var(&accessLogs, "access-log", "Read-only Nginx/Caddy access log file to tail for low-and-slow anomalies (repeatable)")
+	fs.Var(&sshLogs, "ssh-log", "Read-only OpenSSH auth log file to tail for cross-port anomaly correlation (repeatable)")
 	bindV4ServeFlags(fs, &opts)
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
@@ -549,6 +555,8 @@ func runServeCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 		printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu serve", pos[0]))
 		return 2
 	}
+	opts.AccessLogPaths = append([]string(nil), accessLogs...)
+	opts.SSHLogPaths = append([]string(nil), sshLogs...)
 
 	if err := app.RunServe(ctx, *g, opts); err != nil {
 		printOperationalError(*g, stderr, err)
@@ -1006,6 +1014,7 @@ Flags:
              [--auto-contain <observe|dry-run|auto>] [--forensics-dir <dir>]
              [--auto-defend] [--auto-defense-mode <observe|dry_run|approve_only|auto>]
              [--allow-waf-modify] [--allow-firewall-hot-deploy] [--tarpit-db <path>]
+             [--access-log <path>] [--ssh-log <path>]
 
 Flags:
   --listen <addr>                        HTTP listen address for canary callbacks (default 127.0.0.1:8787)
@@ -1024,6 +1033,8 @@ Flags:
   --allow-waf-modify                     Allow auto-awakened Kyuu to create or modify WAF rules
   --allow-firewall-hot-deploy            Allow auto-awakened Kyuu to atomically hot-deploy firewall rules
   --tarpit-db <path>                     Poll isolated tarpit SQLite snapshot for ARTEX/AI-agent anomalies
+  --access-log <path>                    Tail Nginx/Caddy access log read-only for low-and-slow anomalies (repeatable)
+  --ssh-log <path>                       Tail OpenSSH auth log read-only for cross-port anomaly correlation (repeatable)
 `)
 	case "connect":
 		_, _ = fmt.Fprint(w, connectHelp)

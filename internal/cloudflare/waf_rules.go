@@ -93,6 +93,41 @@ var (
 		600:  true,
 		3600: true,
 	}
+
+	// Essential HTTP/client/proxy headers that must never be blocked purely by presence
+	// via HeaderExists (anti-lockout guard against matching all normal web traffic).
+	forbiddenHeaderExists = map[string]bool{
+		"host":                      true,
+		"user-agent":                true,
+		"accept":                    true,
+		"accept-encoding":           true,
+		"accept-language":           true,
+		"content-type":              true,
+		"content-length":            true,
+		"authorization":             true,
+		"cookie":                    true,
+		"connection":                true,
+		"cache-control":             true,
+		"pragma":                    true,
+		"origin":                    true,
+		"referer":                   true,
+		"upgrade-insecure-requests": true,
+		"sec-fetch-site":            true,
+		"sec-fetch-mode":            true,
+		"sec-fetch-dest":            true,
+		"sec-ch-ua":                 true,
+		"sec-ch-ua-mobile":          true,
+		"sec-ch-ua-platform":        true,
+		"transfer-encoding":         true,
+		"x-forwarded-for":           true,
+		"x-forwarded-proto":         true,
+		"x-real-ip":                 true,
+		"true-client-ip":            true,
+		"cf-connecting-ip":          true,
+		"cf-ray":                    true,
+		"cf-ipcountry":              true,
+		"cf-visitor":                true,
+	}
 )
 
 // NormalizeWAFBackend maps backend aliases ("nginx" -> "local_nginx", "caddy" -> "local_caddy") to canonical names.
@@ -122,6 +157,7 @@ type WAFRulePredicate struct {
 	Methods           []string          `json:"methods,omitempty"`
 	UserAgentContains []string          `json:"user_agent_contains,omitempty"`
 	HeaderMatches     map[string]string `json:"header_matches,omitempty"`
+	HeaderExists      []string          `json:"header_exists,omitempty"`
 	ExcludeCIDRs      []string          `json:"exclude_cidrs,omitempty"`
 	ExcludePaths      []string          `json:"exclude_paths,omitempty"`
 }
@@ -422,15 +458,35 @@ func ValidateWAFRuleSpec(spec WAFRuleSpec, guard WAFRuleGuard) (WAFRuleSpec, []s
 		}
 	}
 
+	// HeaderExists (OR across listed suspicious/proxy-bypass header names; blocks essential headers).
+	if len(spec.Predicate.HeaderExists) > maxWAFListEntries {
+		return WAFRuleSpec{}, nil, fmt.Errorf("%w: too many header_exists entries", ErrInvalidWAFRuleSpec)
+	}
+	for _, rawHdr := range spec.Predicate.HeaderExists {
+		hk := strings.ToLower(strings.TrimSpace(rawHdr))
+		if hk == "" {
+			continue
+		}
+		if !safeHeaderNameRe.MatchString(hk) {
+			return WAFRuleSpec{}, nil, fmt.Errorf("%w: invalid header_exists name %q", ErrInvalidWAFRuleSpec, rawHdr)
+		}
+		if forbiddenHeaderExists[hk] {
+			return WAFRuleSpec{}, nil, fmt.Errorf("%w: header_exists cannot match essential header %q", ErrWAFAntiLockoutBlocked, hk)
+		}
+		pred.HeaderExists = appendCFUnique(pred.HeaderExists, hk)
+	}
+	sort.Strings(pred.HeaderExists)
+
 	// Anti-catch-all guard: prevent rules that challenge/block all traffic indiscriminately.
 	hasConstraint := len(pred.SourceCIDRs) > 0 ||
 		len(pred.PathPrefixes) > 0 ||
 		len(pred.PathContains) > 0 ||
 		len(pred.UserAgentContains) > 0 ||
 		len(pred.HeaderMatches) > 0 ||
+		len(pred.HeaderExists) > 0 ||
 		spec.RateLimit != nil
 	if !hasConstraint {
-		return WAFRuleSpec{}, nil, fmt.Errorf("%w: rule predicate is overly broad; specify source IP/CIDR, non-root path, user-agent, header, or rate_limit", ErrWAFAntiLockoutBlocked)
+		return WAFRuleSpec{}, nil, fmt.Errorf("%w: rule predicate is overly broad; specify source IP/CIDR, non-root path, user-agent, header, header_exists, or rate_limit", ErrWAFAntiLockoutBlocked)
 	}
 
 	// ExcludeCIDRs: merge caller exclusions + operator ProtectedCIDRs + HostIPs so non-IP rules never lock out operators.
@@ -636,6 +692,19 @@ func CompileCloudflareExpression(spec WAFRuleSpec) (string, error) {
 		}
 	}
 
+	// Header presence matches (OR across listed suspicious/proxy-bypass headers; lower() normalizes HTTP/1.1 casing).
+	if len(p.HeaderExists) > 0 {
+		exHdrs := make([]string, len(p.HeaderExists))
+		for i, h := range p.HeaderExists {
+			exHdrs[i] = fmt.Sprintf(`any(lower(http.request.headers.names[*])[*] == %s)`, cfQuote(h))
+		}
+		if len(exHdrs) == 1 {
+			andClauses = append(andClauses, exHdrs[0])
+		} else {
+			andClauses = append(andClauses, "("+strings.Join(exHdrs, " or ")+")")
+		}
+	}
+
 	// For rate-limit rules without additional path/UA/IP constraints, scope explicitly to non-excluded traffic.
 	if len(andClauses) == 0 && spec.RateLimit != nil {
 		andClauses = append(andClauses, `http.request.uri.path ne ""`)
@@ -750,6 +819,17 @@ func CompileNginxWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time) s
 		}
 	}
 
+	// Header presence matches (OR across listed headers using a server-context boolean variable).
+	if len(p.HeaderExists) > 0 {
+		hdrVar := "$kyuu_hdr_" + safeID
+		fmt.Fprintf(&b, "set %s 0;\n", hdrVar)
+		for _, k := range p.HeaderExists {
+			nginxHdr := "$http_" + strings.ReplaceAll(k, "-", "_")
+			fmt.Fprintf(&b, "if (%s != \"\") {\n    set %s 1;\n}\n", nginxHdr, hdrVar)
+		}
+		fmt.Fprintf(&b, "if (%s = 0) {\n    set %s 0;\n}\n", hdrVar, varName)
+	}
+
 	// Anti-lockout exclusions.
 	if len(p.ExcludeCIDRs) > 0 {
 		alts := make([]string, 0, len(p.ExcludeCIDRs))
@@ -839,6 +919,15 @@ func CompileCaddyWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time) s
 		for i, k := range keys {
 			fmt.Fprintf(&b, "    header_regexp kyuu_hdr_%s_%d %s %s\n", safeID, i, k, caddyQuote("(?i)"+regexp.QuoteMeta(p.HeaderMatches[k])))
 		}
+	}
+	if len(p.HeaderExists) == 1 {
+		fmt.Fprintf(&b, "    header %s *\n", canonicalWAFHeaderName(p.HeaderExists[0]))
+	} else if len(p.HeaderExists) > 1 {
+		exprs := make([]string, len(p.HeaderExists))
+		for i, k := range p.HeaderExists {
+			exprs[i] = fmt.Sprintf("header({'%s': ['*']})", canonicalWAFHeaderName(k))
+		}
+		fmt.Fprintf(&b, "    expression `%s`\n", strings.Join(exprs, " || "))
 	}
 	if len(p.ExcludeCIDRs) > 0 {
 		fmt.Fprintf(&b, "    not remote_ip %s\n", strings.Join(p.ExcludeCIDRs, " "))
@@ -1258,4 +1347,238 @@ func ParseKYUUWAFDescription(desc string) (managed bool, requestID string, expir
 		}
 	}
 	return managed, requestID, expiresAt
+}
+
+// canonicalWAFHeaderName formats a validated lowercase HTTP header name into standard title/acronym form
+// (e.g. "x-original-url" -> "X-Original-URL", "x-forwarded-host" -> "X-Forwarded-Host").
+func canonicalWAFHeaderName(lower string) string {
+	parts := strings.Split(strings.ToLower(strings.TrimSpace(lower)), "-")
+	for i, part := range parts {
+		switch part {
+		case "url", "uri", "ip", "id", "http", "https", "api":
+			parts[i] = strings.ToUpper(part)
+		case "":
+		default:
+			parts[i] = strings.ToUpper(part[:1]) + part[1:]
+		}
+	}
+	return strings.Join(parts, "-")
+}
+
+// DefaultAntiARTEXReconPaths returns high-signal credential-bridge and API schema paths targeted
+// by autonomous AI pentest agents during low-and-slow reconnaissance.
+func DefaultAntiARTEXReconPaths() []string {
+	return []string{
+		"/.env",
+		"/.git/HEAD",
+		"/id_rsa",
+		"/backup.zip",
+		"/openapi.json",
+		"/api/v1/openapi.json",
+		"/docs",
+		"/redoc",
+	}
+}
+
+// DefaultAntiARTEXProxyBypassHeaders returns reverse-proxy rewrite/override headers probed by
+// autonomous agents attempting path-restriction or virtual-host bypasses.
+func DefaultAntiARTEXProxyBypassHeaders() []string {
+	return []string{
+		"X-Original-URL",
+		"X-Rewrite-URL",
+		"X-Forwarded-Host",
+	}
+}
+
+// DefaultAntiOCRAuthPaths returns authentication and CAPTCHA paths targeted by pure-Python OCR
+// bursts and cross-Content-Type schema fuzzing.
+func DefaultAntiOCRAuthPaths() []string {
+	return []string{
+		"/captcha",
+		"/login",
+		"/register",
+		"/api/v1/auth/",
+	}
+}
+
+// AntiARTEXWAFOptions configures deterministic Anti-ARTEX reconnaissance and proxy-bypass WAF rule presets.
+type AntiARTEXWAFOptions struct {
+	Backend      string
+	ZoneID       string
+	TargetID     string
+	Action       WAFAction // defaults to WAFActionManagedChallenge
+	SourceIPs    []string
+	SourceCIDRs  []string
+	Hostnames    []string
+	PathPrefixes []string // defaults to DefaultAntiARTEXReconPaths() for recon trap
+	HeaderExists []string // defaults to DefaultAntiARTEXProxyBypassHeaders() for proxy-bypass rule
+	TTL          time.Duration
+	DryRun       bool
+	Reason       string
+	AnomalyID    string
+	Actor        string
+}
+
+// AntiOCRWAFOptions configures deterministic anti-OCR CAPTCHA and auth endpoint challenge/rate-limit WAF rules.
+type AntiOCRWAFOptions struct {
+	Backend      string
+	ZoneID       string
+	TargetID     string
+	Action       WAFAction // defaults to WAFActionManagedChallenge (or WAFActionRateLimit when UseRateLimit/RateLimit set)
+	SourceIPs    []string
+	SourceCIDRs  []string
+	Hostnames    []string
+	PathPrefixes []string // defaults to DefaultAntiOCRAuthPaths()
+	Methods      []string
+	RateLimit    *WAFRateLimitSpec
+	UseRateLimit bool
+	TTL          time.Duration
+	DryRun       bool
+	Reason       string
+	AnomalyID    string
+	Actor        string
+}
+
+// BuildAntiARTEXReconTrapWAFRule constructs a validated-ready WAFRuleSpec that challenges or blocks
+// credential-bridge and OpenAPI reconnaissance paths (or proxy-bypass headers when HeaderExists is
+// supplied without PathPrefixes). Operator CIDRs and KYUU control/callback paths are automatically
+// exempted during ValidateWAFRuleSpec.
+func BuildAntiARTEXReconTrapWAFRule(opts AntiARTEXWAFOptions) WAFRuleSpec {
+	action := opts.Action
+	if action == "" {
+		action = WAFActionManagedChallenge
+	}
+	ttl := opts.TTL
+	if ttl <= 0 {
+		ttl = DefaultAutoWAFTTL
+	}
+	pred := WAFRulePredicate{
+		SourceIPs:   append([]string(nil), opts.SourceIPs...),
+		SourceCIDRs: append([]string(nil), opts.SourceCIDRs...),
+		Hostnames:   append([]string(nil), opts.Hostnames...),
+	}
+	if len(opts.HeaderExists) > 0 && len(opts.PathPrefixes) == 0 {
+		pred.HeaderExists = append([]string(nil), opts.HeaderExists...)
+	} else {
+		if len(opts.PathPrefixes) > 0 {
+			pred.PathPrefixes = append([]string(nil), opts.PathPrefixes...)
+		} else {
+			pred.PathPrefixes = DefaultAntiARTEXReconPaths()
+		}
+		if len(opts.HeaderExists) > 0 {
+			pred.HeaderExists = append([]string(nil), opts.HeaderExists...)
+		}
+	}
+	reason := strings.TrimSpace(opts.Reason)
+	if reason == "" {
+		reason = "Anti-ARTEX reconnaissance and credential-bridge path protection"
+	}
+	return WAFRuleSpec{
+		Backend:   opts.Backend,
+		ZoneID:    opts.ZoneID,
+		TargetID:  opts.TargetID,
+		Name:      "anti-artex-recon-trap",
+		Action:    action,
+		Predicate: pred,
+		TTL:       ttl,
+		DryRun:    opts.DryRun,
+		Reason:    reason,
+		AnomalyID: opts.AnomalyID,
+		Actor:     opts.Actor,
+	}
+}
+
+// BuildAntiARTEXProxyBypassWAFRule constructs a WAFRuleSpec matching presence of reverse-proxy
+// bypass headers (X-Original-URL, X-Rewrite-URL, X-Forwarded-Host) across any path, with automatic
+// operator and KYUU control-path exemptions applied during validation.
+func BuildAntiARTEXProxyBypassWAFRule(opts AntiARTEXWAFOptions) WAFRuleSpec {
+	headers := opts.HeaderExists
+	if len(headers) == 0 {
+		headers = DefaultAntiARTEXProxyBypassHeaders()
+	}
+	action := opts.Action
+	if action == "" {
+		action = WAFActionManagedChallenge
+	}
+	ttl := opts.TTL
+	if ttl <= 0 {
+		ttl = DefaultAutoWAFTTL
+	}
+	reason := strings.TrimSpace(opts.Reason)
+	if reason == "" {
+		reason = "Anti-ARTEX proxy-bypass header protection"
+	}
+	return WAFRuleSpec{
+		Backend:  opts.Backend,
+		ZoneID:   opts.ZoneID,
+		TargetID: opts.TargetID,
+		Name:     "anti-artex-proxy-bypass",
+		Action:   action,
+		Predicate: WAFRulePredicate{
+			SourceIPs:    append([]string(nil), opts.SourceIPs...),
+			SourceCIDRs:  append([]string(nil), opts.SourceCIDRs...),
+			Hostnames:    append([]string(nil), opts.Hostnames...),
+			HeaderExists: append([]string(nil), headers...),
+		},
+		TTL:       ttl,
+		DryRun:    opts.DryRun,
+		Reason:    reason,
+		AnomalyID: opts.AnomalyID,
+		Actor:     opts.Actor,
+	}
+}
+
+// BuildAntiOCRCaptchaChallengeWAFRule constructs a WAFRuleSpec that challenges or rate-limits
+// authentication and CAPTCHA endpoints when captcha_ocr_burst or cross_content_type_schema_fuzz
+// anomalies are observed.
+func BuildAntiOCRCaptchaChallengeWAFRule(opts AntiOCRWAFOptions) WAFRuleSpec {
+	paths := opts.PathPrefixes
+	if len(paths) == 0 {
+		paths = DefaultAntiOCRAuthPaths()
+	}
+	ttl := opts.TTL
+	if ttl <= 0 {
+		ttl = DefaultAutoWAFTTL
+	}
+	rl := opts.RateLimit
+	if rl == nil && (opts.UseRateLimit || opts.Action == WAFActionRateLimit) {
+		rl = &WAFRateLimitSpec{
+			RequestsPerPeriod:        15,
+			PeriodSeconds:            60,
+			MitigationTimeoutSeconds: 600,
+			Characteristics:          []string{"ip.src"},
+		}
+	}
+	action := opts.Action
+	if action == "" {
+		if rl != nil {
+			action = WAFActionRateLimit
+		} else {
+			action = WAFActionManagedChallenge
+		}
+	}
+	reason := strings.TrimSpace(opts.Reason)
+	if reason == "" {
+		reason = "Anti-OCR auth and CAPTCHA challenge protection"
+	}
+	return WAFRuleSpec{
+		Backend:  opts.Backend,
+		ZoneID:   opts.ZoneID,
+		TargetID: opts.TargetID,
+		Name:     "anti-ocr-captcha-challenge",
+		Action:   action,
+		Predicate: WAFRulePredicate{
+			SourceIPs:    append([]string(nil), opts.SourceIPs...),
+			SourceCIDRs:  append([]string(nil), opts.SourceCIDRs...),
+			Hostnames:    append([]string(nil), opts.Hostnames...),
+			PathPrefixes: append([]string(nil), paths...),
+			Methods:      append([]string(nil), opts.Methods...),
+		},
+		RateLimit: rl,
+		TTL:       ttl,
+		DryRun:    opts.DryRun,
+		Reason:    reason,
+		AnomalyID: opts.AnomalyID,
+		Actor:     opts.Actor,
+	}
 }

@@ -100,6 +100,9 @@ func TestAutoDefenseConfigValidation(t *testing.T) {
 		{"inline webhook secret", AutoDefenseConfig{WebhookSecretVaultRef: "ghp_1234567890abcdefghijklmnopqrstuv"}},
 		{"negative token budget", AutoDefenseConfig{MissionTokenBudget: -1}},
 		{"poll too fast", AutoDefenseConfig{TarpitPollInterval: "100ms"}},
+		{"log poll too fast", AutoDefenseConfig{LogPollInterval: "100ms"}},
+		{"access log traversal", AutoDefenseConfig{AccessLogPaths: []string{"../etc/shadow"}}},
+		{"ssh log shell meta", AutoDefenseConfig{SSHLogPaths: []string{"/var/log/auth.log;id"}}},
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
@@ -107,5 +110,17 @@ func TestAutoDefenseConfigValidation(t *testing.T) {
 				t.Errorf("%s: expected validation error", tc.name)
 			}
 		})
+	}
+
+	validLogs := AutoDefenseConfig{
+		AccessLogPaths:  []string{"/var/log/nginx/access.log"},
+		SSHLogPaths:     []string{"/var/log/auth.log"},
+		LogPollInterval: "5s",
+	}
+	if err := validLogs.Validate(); err != nil {
+		t.Fatalf("expected valid log paths/interval to pass: %v", err)
+	}
+	if !validLogs.Configured() {
+		t.Fatalf("expected Configured()=true when log paths set")
 	}
 }

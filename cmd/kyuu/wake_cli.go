@@ -17,8 +17,10 @@ func runWakeCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 	bindGlobalFlags(fs, g)
 
 	var (
-		opts    app.WakeOptions
-		signals multiStringFlag
+		opts       app.WakeOptions
+		signals    multiStringFlag
+		accessLogs multiStringFlag
+		sshLogs    multiStringFlag
 	)
 	fs.StringVar(&opts.Target, "target", "", "Target ID, host, or domain to defend (defaults to anomaly target or local)")
 	fs.StringVar(&opts.Mode, "mode", "observe", "Auto-defense mode: observe, dry_run, approve_only, or auto")
@@ -28,6 +30,8 @@ func runWakeCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 	fs.StringVar(&opts.DefaultWAFAction, "waf-action", "", "Default WAF action: managed_challenge, js_challenge, block, rate_limit, or log")
 	fs.StringVar(&opts.TTL, "ttl", "", "Rule expiration TTL (e.g. 1h, 24h; maximum 168h)")
 	fs.StringVar(&opts.FromTarpitDB, "from-tarpit", "", "Read recent anomalous observations from an isolated tarpit SQLite snapshot")
+	fs.Var(&accessLogs, "from-access-log", "Ingest Nginx/Caddy access log read-only for low-and-slow anomaly replay (repeatable)")
+	fs.Var(&sshLogs, "from-ssh-log", "Ingest OpenSSH auth log read-only for cross-port anomaly correlation (repeatable)")
 	fs.StringVar(&opts.AnomalyJSONPath, "anomaly-json", "", "Path to JSON anomaly payload (or - for stdin)")
 	fs.StringVar(&opts.SourceIP, "source-ip", "", "Observed attacker source IP")
 	fs.StringVar(&opts.SourceCIDR, "source-cidr", "", "Observed attacker source CIDR")
@@ -67,6 +71,8 @@ func runWakeCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 		opts.Target = pos[0]
 	}
 	opts.Signals = append([]string(nil), signals...)
+	opts.FromAccessLogs = append([]string(nil), accessLogs...)
+	opts.FromSSHLogs = append([]string(nil), sshLogs...)
 	opts.ExplicitConfig = explicitCfg || hasExplicitConfigFlag(nil, *g)
 
 	if _, err := app.RunWake(ctx, *g, opts); err != nil {
@@ -78,7 +84,7 @@ func runWakeCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 
 func printWakeTopicHelp(w io.Writer) {
 	_, _ = fmt.Fprint(w, `Usage:
-  kyuu wake [target] [--from-tarpit <db>] [--anomaly-json <file|->]
+  kyuu wake [target] [--from-tarpit <db>] [--from-access-log <path>] [--from-ssh-log <path>] [--anomaly-json <file|->]
                      [--source-ip <ip>] [--source-cidr <cidr>] [--user-agent <ua>] [--path <path>]
                      [--signal <sig>] [--category <cat>] [--severity <sev>] [--zone-id <id>]
                      [--mode <observe|dry_run|approve_only|auto>]
@@ -95,6 +101,8 @@ Flags:
   --waf-action <action>              Default WAF action: managed_challenge, js_challenge, block, rate_limit, or log
   --ttl <dur>                        Rule expiration duration (maximum 168h)
   --from-tarpit <path>               Ingest anomalous observations from an isolated tarpit SQLite snapshot
+  --from-access-log <path>           Ingest Nginx/Caddy access log read-only for low-and-slow replay (repeatable)
+  --from-ssh-log <path>              Ingest OpenSSH auth log read-only for cross-port correlation (repeatable)
   --anomaly-json <path|->            Ingest structured anomaly payload JSON from file or stdin
   --source-ip <ip>                   Attacker source IP address
   --source-cidr <cidr>               Attacker source CIDR prefix

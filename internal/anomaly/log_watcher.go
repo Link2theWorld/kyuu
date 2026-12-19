@@ -1,0 +1,935 @@
+package anomaly
+
+import (
+	"bufio"
+	"bytes"
+	"container/list"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/tarpit"
+)
+
+const (
+	defaultLogPollInterval = 5 * time.Second
+	maxLogLineBytes        = 16 * 1024
+	maxLogBytesPerPoll     = 4 * 1024 * 1024
+	maxLogLinesPerPoll     = 4096
+	defaultSSHWindow       = 2 * time.Hour
+	defaultSSHMaxSources   = 4096
+	defaultSSHMaxEventsIP  = 64
+)
+
+var (
+	// Common / Combined log format: <ip> <ident> <user> [<time>] "<method> <uri> <proto>" <status> <size> ["<ref>" "<ua>"]
+	reCLFLine = regexp.MustCompile(`^(\S+)\s+\S+\s+\S+\s+\[([^\]]+)\]\s+"([A-Z]+)\s+(\S+)(?:\s+[^"]*)?"\s+(\d{3})\s+\S+(?:\s+"[^"]*"\s+"([^"]*)")?(.*)$`)
+	reKVHost  = regexp.MustCompile(`(?:^|\s)host=([^\s"]+)`)
+	reKVCT    = regexp.MustCompile(`(?:^|\s)(?:ct|content_type)="?([^"\s;]+)`)
+
+	// OpenSSH syslog/journald line patterns (strictly extracting source IP and failure class, zero raw credentials).
+	reSSHInvalidUser  = regexp.MustCompile(`Invalid user \S+ from (\S+)`)
+	reSSHFailedAuth   = regexp.MustCompile(`Failed (?:publickey|password|keyboard-interactive) for (?:invalid user )?\S+ from (\S+)`)
+	reSSHPreauthClose = regexp.MustCompile(`(?:Connection closed|Disconnected) (?:by|from) (?:authenticating|invalid) user \S+ (\S+) port \d+.*\[preauth\]`)
+	reSSHNoIdent      = regexp.MustCompile(`Did not receive identification string from (\S+)`)
+	reSSHBannerErr    = regexp.MustCompile(`(?:banner exchange: Connection from|Connection reset by(?: authenticating user \S+)?|kex_exchange_identification:.*from) (\S+)`)
+	reSyslogPrefix    = regexp.MustCompile(`^([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+`)
+)
+
+// LogTailWatcherConfig configures read-only production access & SSH log tailing.
+type LogTailWatcherConfig struct {
+	AccessLogPaths []string
+	SSHLogPaths    []string
+	PollInterval   time.Duration
+	StartAtEnd     bool // true for `kyuu serve` daemon tailing; false for `kyuu wake --from-access-log`
+	TargetID       string
+	Correlator     *MultiStageCorrelator
+	Clock          func() time.Time
+	OnAnomaly      func(context.Context, AnomalyEvent)
+}
+
+type tailFileState struct {
+	path              string
+	isSSH             bool
+	offset            int64
+	initialized       bool
+	skippingOversized bool
+	lastInfo          os.FileInfo
+}
+
+type sshProbeEntry struct {
+	ts   time.Time
+	kind string // invalid_user | failed_auth | preauth_close | banner_err
+}
+
+type sshSourceWindow struct {
+	ip      string
+	events  []sshProbeEntry
+	lruElem *list.Element
+}
+
+// LogTailWatcher reads Nginx/Caddy access logs (Common, Combined, JSON) and OpenSSH auth logs
+// strictly read-only, with inode/log-rotation safety, 16 KiB line bounds, per-tick read caps,
+// UA-agnostic low-and-slow behavioral detection, and cross-port multi-stage correlation.
+type LogTailWatcher struct {
+	pollInterval time.Duration
+	startAtEnd   bool
+	targetID     string
+	clock        func() time.Time
+	onAnomaly    func(context.Context, AnomalyEvent)
+	correlator   *MultiStageCorrelator
+	httpDetector *tarpit.CadenceDetector
+
+	mu         sync.Mutex
+	files      []*tailFileState
+	sshLRU     *list.List
+	sshSources map[string]*sshSourceWindow
+}
+
+// NewLogTailWatcher validates paths and creates a read-only production log tailer.
+func NewLogTailWatcher(cfg LogTailWatcherConfig) (*LogTailWatcher, error) {
+	if len(cfg.AccessLogPaths) == 0 && len(cfg.SSHLogPaths) == 0 {
+		return nil, errors.New("anomaly: at least one access_log_path or ssh_log_path is required")
+	}
+	interval := cfg.PollInterval
+	if interval <= 0 {
+		interval = defaultLogPollInterval
+	}
+	clk := cfg.Clock
+	if clk == nil {
+		clk = func() time.Time { return time.Now().UTC() }
+	}
+	corr := cfg.Correlator
+	if corr == nil {
+		corr = NewMultiStageCorrelator(CorrelatorConfig{})
+	}
+
+	var files []*tailFileState
+	// Process SSH logs before access logs so one-shot multi-log correlation primes port-22 stages
+	// ahead of web/API events when replaying an attack chain from both log sources.
+	for _, raw := range cfg.SSHLogPaths {
+		p, err := cleanRegularLogPath(raw)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, &tailFileState{path: p, isSSH: true})
+	}
+	for _, raw := range cfg.AccessLogPaths {
+		p, err := cleanRegularLogPath(raw)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, &tailFileState{path: p, isSSH: false})
+	}
+
+	return &LogTailWatcher{
+		pollInterval: interval,
+		startAtEnd:   cfg.StartAtEnd,
+		targetID:     core.SanitizeUntrustedText(strings.TrimSpace(cfg.TargetID), 128),
+		clock:        clk,
+		onAnomaly:    cfg.OnAnomaly,
+		correlator:   corr,
+		httpDetector: tarpit.NewCadenceDetector(tarpit.DetectorConfig{ProductionAccessLogMode: true}),
+		files:        files,
+		sshLRU:       list.New(),
+		sshSources:   make(map[string]*sshSourceWindow),
+	}, nil
+}
+
+// Correlator returns the shared MultiStageCorrelator used by this watcher.
+func (w *LogTailWatcher) Correlator() *MultiStageCorrelator {
+	return w.correlator
+}
+
+// PollOnce reads newly appended log lines (up to per-file byte/line caps), evaluates them
+// through low-and-slow HTTP + SSH detectors and the multi-stage correlator, and emits AnomalyEvents.
+// Missing log files return gracefully so daemons can start before services rotate or create logs.
+func (w *LogTailWatcher) PollOnce(ctx context.Context) (int, error) {
+	emitted, _, err := w.pollOnceStep(ctx)
+	return emitted, err
+}
+
+// Drain repeatedly polls configured logs until EOF (or bounded pass cap) for one-shot offline replay
+// such as `kyuu wake --from-access-log --from-ssh-log`.
+func (w *LogTailWatcher) Drain(ctx context.Context) (int, error) {
+	const maxDrainPasses = 32
+	total := 0
+	for pass := 0; pass < maxDrainPasses; pass++ {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		emitted, advanced, err := w.pollOnceStep(ctx)
+		total += emitted
+		if err != nil {
+			return total, err
+		}
+		if !advanced {
+			break
+		}
+	}
+	return total, nil
+}
+
+func (w *LogTailWatcher) pollOnceStep(ctx context.Context) (int, bool, error) {
+	emitted := 0
+	anyAdvanced := false
+	for _, st := range w.files {
+		if err := ctx.Err(); err != nil {
+			return emitted, anyAdvanced, err
+		}
+		n, adv, err := w.pollFile(ctx, st)
+		emitted += n
+		if adv {
+			anyAdvanced = true
+		}
+		if err != nil {
+			return emitted, anyAdvanced, err
+		}
+	}
+	return emitted, anyAdvanced, nil
+}
+
+// Run continuously polls configured access and SSH logs until ctx is canceled.
+func (w *LogTailWatcher) Run(ctx context.Context) error {
+	_, _ = w.PollOnce(ctx)
+	ticker := time.NewTicker(w.pollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			_, _ = w.PollOnce(ctx)
+		}
+	}
+}
+
+func (w *LogTailWatcher) pollFile(ctx context.Context, st *tailFileState) (int, bool, error) {
+	batch, advanced, err := w.readFileEvents(ctx, st)
+	if w.onAnomaly != nil {
+		for _, ev := range batch {
+			if ctx.Err() != nil {
+				break
+			}
+			w.onAnomaly(ctx, ev)
+		}
+	}
+	return len(batch), advanced, err
+}
+
+func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) ([]AnomalyEvent, bool, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	// Use Lstat to reject symlinks, FIFOs, devices, and directories without following links.
+	info, err := os.Lstat(st.path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("anomaly: log path %q is not a regular file", st.path)
+	}
+
+	// First observation: optionally jump to EOF in daemon mode so old multi-GB logs aren't replayed.
+	if !st.initialized {
+		st.initialized = true
+		st.lastInfo = info
+		if w.startAtEnd {
+			st.offset = info.Size()
+			st.skippingOversized = false
+			return nil, false, nil
+		}
+	} else {
+		// Handle logrotate (new inode) or copytruncate (file shrank below offset).
+		if st.lastInfo != nil && (!os.SameFile(st.lastInfo, info) || info.Size() < st.offset) {
+			st.offset = 0
+			st.skippingOversized = false
+		}
+		st.lastInfo = info
+	}
+
+	if info.Size() <= st.offset {
+		return nil, false, nil
+	}
+
+	f, err := os.Open(st.path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = f.Close() }()
+
+	// Verify opened fd is still a regular file and matches the Lstat'd inode (symlink/TOCTOU hardening).
+	fdInfo, fErr := f.Stat()
+	if fErr != nil {
+		return nil, false, fErr
+	}
+	if !fdInfo.Mode().IsRegular() || !os.SameFile(info, fdInfo) {
+		return nil, false, fmt.Errorf("anomaly: opened log %q failed regular-file/inode verification", st.path)
+	}
+
+	if st.offset > 0 {
+		if _, err := f.Seek(st.offset, io.SeekStart); err != nil {
+			return nil, false, err
+		}
+	}
+
+	// Hard-cap total bytes read from disk per poll at maxLogBytesPerPoll so a giant newline-less line
+	// can never bypass the per-poll budget or stall the watcher loop.
+	limited := io.LimitReader(f, maxLogBytesPerPoll)
+	reader := bufio.NewReaderSize(limited, maxLogLineBytes)
+	var (
+		bytesRead int64
+		linesRead int
+		batch     []AnomalyEvent
+	)
+
+	for bytesRead < maxLogBytesPerPoll && linesRead < maxLogLinesPerPoll {
+		if err := ctx.Err(); err != nil {
+			break
+		}
+		remainingBudget := int(maxLogBytesPerPoll - bytesRead)
+		line, consumed, complete, truncated, readErr := readBoundedLine(reader, maxLogLineBytes, remainingBudget)
+		if consumed == 0 && errors.Is(readErr, io.EOF) {
+			break
+		}
+		hitPollBudget := bytesRead+int64(consumed) >= maxLogBytesPerPoll
+
+		if !complete {
+			if st.skippingOversized || truncated || consumed > maxLogLineBytes {
+				// Oversized or continuing oversized line: advance offset past consumed bytes and stay in skip mode
+				// until a newline terminates it, preventing both infinite offset spins and unbounded memory use.
+				st.offset += int64(consumed)
+				bytesRead += int64(consumed)
+				st.skippingOversized = true
+				break
+			}
+			if hitPollBudget {
+				// Normal short line straddling the per-poll byte boundary: leave offset at line start for next poll.
+				break
+			}
+			if errors.Is(readErr, io.EOF) && w.startAtEnd {
+				// Partial trailing line in streaming daemon mode: wait for writer to finish the newline.
+				break
+			}
+		}
+
+		st.offset += int64(consumed)
+		bytesRead += int64(consumed)
+		linesRead++
+
+		if st.skippingOversized {
+			// Discard the tail of a previously truncated oversized line now that we saw its newline.
+			if complete {
+				st.skippingOversized = false
+			}
+			if errors.Is(readErr, io.EOF) || hitPollBudget {
+				break
+			}
+			continue
+		}
+		if truncated {
+			// Oversized complete line (> maxLogLineBytes) is discarded safely without parsing.
+			if errors.Is(readErr, io.EOF) || hitPollBudget {
+				break
+			}
+			continue
+		}
+
+		trimmed := strings.TrimSpace(string(line))
+		if trimmed != "" {
+			var ev AnomalyEvent
+			var ok bool
+			if st.isSSH {
+				ev, ok = w.processSSHLineLocked(trimmed)
+			} else {
+				ev, ok = w.processAccessLineLocked(trimmed)
+			}
+			if ok {
+				batch = append(batch, ev)
+			}
+		}
+		if errors.Is(readErr, io.EOF) || hitPollBudget {
+			break
+		}
+		if readErr != nil {
+			return batch, bytesRead > 0, readErr
+		}
+	}
+	return batch, bytesRead > 0, nil
+}
+
+// readBoundedLine reads one line capped at maxLineBytes memory and maxReadBytes total scan budget.
+// When a line exceeds maxLineBytes, truncated is reported as true and excess bytes are discarded up to '\n' or maxReadBytes.
+func readBoundedLine(r *bufio.Reader, maxLineBytes, maxReadBytes int) (line []byte, consumed int, complete bool, truncated bool, err error) {
+	if maxReadBytes <= 0 {
+		return nil, 0, false, false, io.EOF
+	}
+	var buf []byte
+	for {
+		frag, rErr := r.ReadSlice('\n')
+		consumed += len(frag)
+		if consumed > maxLineBytes {
+			truncated = true
+		}
+		if !truncated && len(buf) < maxLineBytes && len(frag) > 0 {
+			rem := maxLineBytes - len(buf)
+			if len(frag) <= rem {
+				buf = append(buf, frag...)
+			} else {
+				buf = append(buf, frag[:rem]...)
+				truncated = true
+			}
+		}
+		if rErr == nil {
+			if truncated {
+				return nil, consumed, true, true, nil
+			}
+			return bytes.TrimRight(buf, "\r\n"), consumed, true, false, nil
+		}
+		if errors.Is(rErr, bufio.ErrBufferFull) {
+			truncated = true
+			if consumed >= maxReadBytes {
+				return nil, consumed, false, true, nil
+			}
+			continue
+		}
+		if truncated {
+			return nil, consumed, false, true, rErr
+		}
+		return bytes.TrimRight(buf, "\r\n"), consumed, false, false, rErr
+	}
+}
+
+type parsedAccessLog struct {
+	Timestamp          time.Time
+	SourceIP           string
+	Host               string
+	Method             string
+	Path               string
+	Query              string
+	StatusCode         int
+	UserAgent          string
+	ContentType        string
+	Upgrade            string
+	ProxyBypassHeaders []string
+	HasJWTAlgNone      bool
+}
+
+func (w *LogTailWatcher) processAccessLineLocked(line string) (AnomalyEvent, bool) {
+	entry, ok := parseAccessLogLine(line, w.clock().UTC())
+	if !ok || entry.SourceIP == "" {
+		return AnomalyEvent{}, false
+	}
+
+	obs := tarpit.ProbeObservation{
+		SourceIP:             entry.SourceIP,
+		Timestamp:            entry.Timestamp,
+		Method:               entry.Method,
+		Path:                 entry.Path,
+		UserAgent:            entry.UserAgent,
+		ContentType:          entry.ContentType,
+		Host:                 entry.Host,
+		StatusCode:           entry.StatusCode,
+		Upgrade:              entry.Upgrade,
+		HasProxyBypassHeader: len(entry.ProxyBypassHeaders) > 0,
+		ProxyBypassHeaders:   entry.ProxyBypassHeaders,
+		HasJWTAlgNone:        entry.HasJWTAlgNone,
+		HasFuzzPayload:       tarpit.ContainsFuzzMarkers(entry.Query),
+		HasExploitPayload:    tarpit.ContainsExploitMarkers(entry.Path) || tarpit.ContainsExploitMarkers(entry.Query),
+	}
+	assessment := w.httpDetector.Observe(obs)
+
+	rec := tarpit.TelemetryRecord{
+		ID:             "alog_" + core.ComputeFingerprint("anomaly.access_log", entry.SourceIP, fmt.Sprintf("%d:%s:%s", entry.Timestamp.UnixNano(), entry.Method, entry.Path))[:16],
+		RecordedAt:     entry.Timestamp,
+		SourceIP:       entry.SourceIP,
+		Method:         entry.Method,
+		Path:           entry.Path,
+		QuerySummary:   core.SanitizeUntrustedText(entry.Query, 256),
+		Classification: assessment.Label,
+		AgentScore:     assessment.AgentScore,
+		ScannerScore:   assessment.ScannerScore,
+		Signals:        assessment.Signals,
+		StatusCode:     entry.StatusCode,
+		Headers: map[string]string{
+			"User-Agent":   entry.UserAgent,
+			"Host":         entry.Host,
+			"Content-Type": entry.ContentType,
+		},
+	}
+
+	ev, ok := FromTarpitObservation(rec, &assessment)
+	if !ok {
+		return AnomalyEvent{}, false
+	}
+	ev.Source = SourceAccessLog
+	ev.TargetID = firstNonEmpty(ev.TargetID, w.targetID)
+	ev.Hostname = core.SanitizeUntrustedText(entry.Host, 128)
+	if len(entry.ProxyBypassHeaders) > 0 {
+		ev.ProxyBypassHeaders = dedupeSortedStrings(entry.ProxyBypassHeaders, 4)
+	}
+	ev = w.correlator.Correlate(ev)
+	return ev, true
+}
+
+func (w *LogTailWatcher) processSSHLineLocked(line string) (AnomalyEvent, bool) {
+	ip, kind, ts, ok := parseSSHAuthLogLine(line, w.clock().UTC())
+	if !ok || ip == "" {
+		return AnomalyEvent{}, false
+	}
+
+	win := w.getOrCreateSSHWindowLocked(ip)
+	cutoff := ts.Add(-defaultSSHWindow)
+	keep := 0
+	for keep < len(win.events) && win.events[keep].ts.Before(cutoff) {
+		keep++
+	}
+	if keep > 0 {
+		rem := make([]sshProbeEntry, len(win.events)-keep)
+		copy(rem, win.events[keep:])
+		win.events = rem
+	}
+	win.events = append(win.events, sshProbeEntry{ts: ts, kind: kind})
+	if len(win.events) > defaultSSHMaxEventsIP {
+		win.events = win.events[len(win.events)-defaultSSHMaxEventsIP:]
+	}
+
+	var (
+		authFails   int
+		bannerErrs  int
+		preauthCnt  int
+		signals     = []string{"ssh_preauth_probe"}
+	)
+	for _, e := range win.events {
+		switch e.kind {
+		case "invalid_user", "failed_auth":
+			authFails++
+		case "preauth_close":
+			preauthCnt++
+		case "banner_err":
+			bannerErrs++
+		}
+	}
+	if authFails >= 5 || (authFails+preauthCnt) >= 6 {
+		signals = append(signals, "ssh_auth_bruteforce")
+	}
+	if bannerErrs >= 3 {
+		signals = append(signals, "ssh_banner_probe")
+	}
+	hasBackoff := detectSSHAdaptiveBackoff(win.events)
+	if hasBackoff {
+		signals = append(signals, "ssh_adaptive_backoff")
+	}
+
+	// Always prime the multi-stage correlator even on a single polite SSH probe!
+	w.correlator.ObserveSSHProbe(ip, ts, signals)
+
+	standaloneTrigger := authFails >= 5 || (authFails+preauthCnt) >= 6 || bannerErrs >= 3 || hasBackoff
+	correlatedWeb := w.correlator.HasWebStage(ip, ts)
+	if !standaloneTrigger && !correlatedWeb {
+		return AnomalyEvent{}, false
+	}
+
+	sev := core.RiskHigh
+	conf := 80
+	cat := CategoryAuthBruteForce
+	if hasBackoff || correlatedWeb {
+		cat = CategoryAIPentestAgent
+		conf = 86
+	}
+	if authFails >= 10 || (hasBackoff && correlatedWeb) {
+		sev = core.RiskCritical
+		conf = 92
+	}
+
+	ev := AnomalyEvent{
+		ID:             "anom_" + core.ComputeFingerprint("anomaly.ssh_log", ip, fmt.Sprintf("%d:%s", ts.UnixNano(), kind))[:16],
+		ObservedAt:     ts,
+		Source:         SourceSSHLog,
+		Category:       cat,
+		Severity:       sev,
+		Confidence:     conf,
+		SourceIP:       ip,
+		SourceVerified: true,
+		TargetID:       w.targetID,
+		Signals:        dedupeSortedStrings(signals, 16),
+		MITRE:          []string{"T1110", "T1595"},
+		Summary:        formatAnomalySummary(cat, ip, "sshd", signals),
+		Metadata: map[string]string{
+			"ssh_event_kind":   kind,
+			"ssh_window_count": strconv.Itoa(len(win.events)),
+		},
+	}
+	ev = w.correlator.Correlate(ev)
+	return ev, true
+}
+
+func (w *LogTailWatcher) getOrCreateSSHWindowLocked(ip string) *sshSourceWindow {
+	if existing, ok := w.sshSources[ip]; ok {
+		w.sshLRU.MoveToFront(existing.lruElem)
+		return existing
+	}
+	if len(w.sshSources) >= defaultSSHMaxSources {
+		if tail := w.sshLRU.Back(); tail != nil {
+			evicted := tail.Value.(*sshSourceWindow)
+			w.sshLRU.Remove(tail)
+			delete(w.sshSources, evicted.ip)
+		}
+	}
+	win := &sshSourceWindow{ip: ip}
+	win.lruElem = w.sshLRU.PushFront(win)
+	w.sshSources[ip] = win
+	return win
+}
+
+// detectSSHAdaptiveBackoff catches an AI agent backing off its SSH probe cadence after hitting
+// early preauth/banner drops (initial fast gap <= 2s followed by >= 3 slower probes >= 2.5x slower and >= 3s median).
+func detectSSHAdaptiveBackoff(events []sshProbeEntry) bool {
+	if len(events) < 6 {
+		return false
+	}
+	var deltas []time.Duration
+	for i := 1; i < len(events); i++ {
+		d := events[i].ts.Sub(events[i-1].ts)
+		if d >= 0 {
+			deltas = append(deltas, d)
+		}
+	}
+	if len(deltas) < 5 {
+		return false
+	}
+	split := len(deltas) / 2
+	pre := append([]time.Duration(nil), deltas[:split]...)
+	post := append([]time.Duration(nil), deltas[split:]...)
+	sort.Slice(pre, func(i, j int) bool { return pre[i] < pre[j] })
+	sort.Slice(post, func(i, j int) bool { return post[i] < post[j] })
+	preMed := pre[len(pre)/2]
+	postMed := post[len(post)/2]
+	if postMed < 3*time.Second || preMed > 2*time.Second {
+		return false
+	}
+	floor := preMed
+	if floor < 100*time.Millisecond {
+		floor = 100 * time.Millisecond
+	}
+	return float64(postMed) >= float64(floor)*2.5
+}
+
+func parseAccessLogLine(line string, fallbackNow time.Time) (parsedAccessLog, bool) {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return parsedAccessLog{}, false
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		return parseJSONAccessLogLine(trimmed, fallbackNow)
+	}
+	return parseCLFAccessLogLine(trimmed, fallbackNow)
+}
+
+func parseJSONAccessLogLine(line string, fallbackNow time.Time) (parsedAccessLog, bool) {
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(line), &raw); err != nil || len(raw) == 0 {
+		return parsedAccessLog{}, false
+	}
+
+	out := parsedAccessLog{
+		Timestamp: fallbackNow,
+	}
+
+	// Parse timestamp from Caddy numeric `ts` (Unix float) or RFC3339 `time` / `time_iso8601` / `timestamp`.
+	if tsNum, ok := raw["ts"].(float64); ok && tsNum > 1e8 {
+		sec := int64(tsNum)
+		nsec := int64((tsNum - float64(sec)) * 1e9)
+		out.Timestamp = time.Unix(sec, nsec).UTC()
+	} else {
+		for _, k := range []string{"time", "time_iso8601", "timestamp", "ts"} {
+			if s, ok := raw[k].(string); ok && strings.TrimSpace(s) != "" {
+				if parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(s)); err == nil {
+					out.Timestamp = parsed.UTC()
+					break
+				}
+			}
+		}
+	}
+
+	// Status code.
+	if st, ok := anyToInt(raw["status"]); ok {
+		out.StatusCode = st
+	}
+
+	// Caddy nested `request` object vs flat Nginx JSON fields.
+	reqMap, _ := raw["request"].(map[string]any)
+	hdrs := http.Header{}
+
+	if reqMap != nil {
+		out.SourceIP = extractIPField(reqMap, "client_ip", "remote_ip", "remote_addr")
+		out.Host = stringField(reqMap, "host")
+		out.Method = strings.ToUpper(stringField(reqMap, "method"))
+		rawURI := stringField(reqMap, "uri", "path")
+		out.Path, out.Query = splitPathQuery(rawURI)
+		if hMap, ok := reqMap["headers"].(map[string]any); ok {
+			for k, v := range hMap {
+				if val := firstHeaderValue(v); val != "" {
+					hdrs.Set(k, val)
+				}
+			}
+		}
+	}
+
+	if out.SourceIP == "" {
+		out.SourceIP = extractIPField(raw, "remote_addr", "client_ip", "remote_ip", "source_ip")
+	}
+	if out.Host == "" {
+		out.Host = stringField(raw, "host", "http_host", "server_name")
+	}
+	if out.Method == "" {
+		out.Method = strings.ToUpper(stringField(raw, "method", "request_method"))
+	}
+	if out.Path == "" {
+		rawURI := stringField(raw, "uri", "request_uri", "path")
+		if rawURI == "" {
+			// Nginx `$request` format: "GET /api/v1/items?a=1 HTTP/1.1"
+			if reqLine := stringField(raw, "request"); reqLine != "" {
+				parts := strings.Fields(reqLine)
+				if len(parts) >= 2 {
+					if out.Method == "" {
+						out.Method = strings.ToUpper(parts[0])
+					}
+					rawURI = parts[1]
+				}
+			}
+		}
+		out.Path, out.Query = splitPathQuery(rawURI)
+	}
+
+	if out.UserAgent == "" {
+		out.UserAgent = firstNonEmpty(hdrs.Get("User-Agent"), stringField(raw, "http_user_agent", "user_agent"))
+	}
+	if out.ContentType == "" {
+		out.ContentType = firstNonEmpty(hdrs.Get("Content-Type"), stringField(raw, "content_type", "http_content_type"))
+	}
+	out.Upgrade = firstNonEmpty(hdrs.Get("Upgrade"), stringField(raw, "http_upgrade", "upgrade"))
+
+	// Flat Nginx JSON proxy-bypass headers.
+	if v := stringField(raw, "http_x_original_url", "x_original_url"); v != "" {
+		hdrs.Set("X-Original-URL", v)
+	}
+	if v := stringField(raw, "http_x_rewrite_url", "x_rewrite_url"); v != "" {
+		hdrs.Set("X-Rewrite-URL", v)
+	}
+	if v := stringField(raw, "http_x_forwarded_host", "x_forwarded_host"); v != "" {
+		hdrs.Set("X-Forwarded-Host", v)
+	}
+	out.ProxyBypassHeaders = tarpit.DetectProxyBypassHeaders(hdrs, out.Host)
+
+	// Inspect JWT alg=none strictly in memory without ever storing or logging raw Authorization header!
+	authVal := firstNonEmpty(hdrs.Get("Authorization"), stringField(raw, "http_authorization", "authorization"))
+	if authVal != "" {
+		out.HasJWTAlgNone = tarpit.IsJWTAlgNoneHeader(authVal)
+	} else if algFlag, ok := raw["jwt_alg_none"].(bool); ok && algFlag {
+		out.HasJWTAlgNone = true
+	}
+
+	if out.SourceIP == "" || out.Path == "" {
+		return parsedAccessLog{}, false
+	}
+	return out, true
+}
+
+func parseCLFAccessLogLine(line string, fallbackNow time.Time) (parsedAccessLog, bool) {
+	m := reCLFLine.FindStringSubmatch(line)
+	if len(m) < 6 {
+		return parsedAccessLog{}, false
+	}
+	ip := normalizeSourceIP(stripHostPort(m[1]))
+	if ip == "" {
+		return parsedAccessLog{}, false
+	}
+	ts := fallbackNow
+	if parsed, err := time.Parse("02/Jan/2006:15:04:05 -0700", m[2]); err == nil {
+		ts = parsed.UTC()
+	}
+	status, _ := strconv.Atoi(m[5])
+	path, query := splitPathQuery(m[4])
+	ua := ""
+	if len(m) >= 7 {
+		ua = m[6]
+	}
+	extra := ""
+	if len(m) >= 8 {
+		extra = m[7]
+	}
+	host := ""
+	if hm := reKVHost.FindStringSubmatch(extra); len(hm) >= 2 {
+		host = hm[1]
+	}
+	ct := ""
+	if cm := reKVCT.FindStringSubmatch(extra); len(cm) >= 2 {
+		ct = cm[1]
+	}
+	return parsedAccessLog{
+		Timestamp:   ts,
+		SourceIP:    ip,
+		Host:        host,
+		Method:      m[3],
+		Path:        path,
+		Query:       query,
+		StatusCode:  status,
+		UserAgent:   ua,
+		ContentType: ct,
+	}, true
+}
+
+func parseSSHAuthLogLine(line string, fallbackNow time.Time) (ip string, kind string, ts time.Time, ok bool) {
+	if !strings.Contains(line, "sshd") {
+		return "", "", time.Time{}, false
+	}
+	ts = fallbackNow
+	// Try RFC3339 leading timestamp (rsyslog/journald ISO format) first.
+	if sp := strings.IndexByte(line, ' '); sp > 10 {
+		if parsed, err := time.Parse(time.RFC3339Nano, line[:sp]); err == nil {
+			ts = parsed.UTC()
+		}
+	}
+	if ts.Equal(fallbackNow) {
+		if sm := reSyslogPrefix.FindStringSubmatch(line); len(sm) >= 2 {
+			if parsed, err := time.Parse("Jan 2 15:04:05", sm[1]); err == nil {
+				ts = time.Date(fallbackNow.Year(), parsed.Month(), parsed.Day(), parsed.Hour(), parsed.Minute(), parsed.Second(), 0, time.UTC)
+				// Handle Dec 31 -> Jan 1 year-boundary rollover when syslog timestamps omit the year.
+				if ts.After(fallbackNow.Add(24 * time.Hour)) {
+					ts = ts.AddDate(-1, 0, 0)
+				}
+			}
+		}
+	}
+
+	switch {
+	case reSSHInvalidUser.MatchString(line):
+		m := reSSHInvalidUser.FindStringSubmatch(line)
+		ip = normalizeSourceIP(stripHostPort(m[1]))
+		kind = "invalid_user"
+	case reSSHFailedAuth.MatchString(line):
+		m := reSSHFailedAuth.FindStringSubmatch(line)
+		ip = normalizeSourceIP(stripHostPort(m[1]))
+		kind = "failed_auth"
+	case reSSHPreauthClose.MatchString(line):
+		m := reSSHPreauthClose.FindStringSubmatch(line)
+		ip = normalizeSourceIP(stripHostPort(m[1]))
+		kind = "preauth_close"
+	case reSSHNoIdent.MatchString(line):
+		m := reSSHNoIdent.FindStringSubmatch(line)
+		ip = normalizeSourceIP(stripHostPort(m[1]))
+		kind = "banner_err"
+	case reSSHBannerErr.MatchString(line):
+		m := reSSHBannerErr.FindStringSubmatch(line)
+		ip = normalizeSourceIP(stripHostPort(m[1]))
+		kind = "banner_err"
+	default:
+		return "", "", time.Time{}, false
+	}
+	if ip == "" {
+		return "", "", time.Time{}, false
+	}
+	return ip, kind, ts, true
+}
+
+func cleanRegularLogPath(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", errors.New("anomaly: log path cannot be empty")
+	}
+	if strings.Contains(p, "..") || strings.ContainsAny(p, "\x00\r\n\t;|&$`'\"\\") {
+		return "", fmt.Errorf("anomaly: log path %q contains forbidden characters", p)
+	}
+	return filepath.Clean(p), nil
+}
+
+func splitPathQuery(rawURI string) (string, string) {
+	if q := strings.IndexByte(rawURI, '?'); q >= 0 {
+		return rawURI[:q], rawURI[q+1:]
+	}
+	return rawURI, ""
+}
+
+func stripHostPort(raw string) string {
+	s := strings.TrimSpace(strings.TrimSuffix(raw, ","))
+	if strings.HasPrefix(s, "[") {
+		if end := strings.IndexByte(s, ']'); end > 0 {
+			return s[1:end]
+		}
+	}
+	if addr, err := netip.ParseAddr(s); err == nil {
+		return addr.Unmap().String()
+	}
+	if ap, err := netip.ParseAddrPort(s); err == nil {
+		return ap.Addr().Unmap().String()
+	}
+	if colon := strings.LastIndexByte(s, ':'); colon > 0 && strings.Count(s, ":") == 1 {
+		return s[:colon]
+	}
+	return s
+}
+
+func extractIPField(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if s := stringField(m, k); s != "" {
+			if ip := normalizeSourceIP(stripHostPort(s)); ip != "" {
+				return ip
+			}
+		}
+	}
+	return ""
+}
+
+func stringField(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func firstHeaderValue(v any) string {
+	switch tv := v.(type) {
+	case string:
+		return strings.TrimSpace(tv)
+	case []any:
+		for _, item := range tv {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
+	}
+	return ""
+}
+
+func anyToInt(v any) (int, bool) {
+	switch tv := v.(type) {
+	case float64:
+		return int(tv), true
+	case int:
+		return tv, true
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(tv)); err == nil {
+			return n, true
+		}
+	}
+	return 0, false
+}

@@ -49,6 +49,9 @@ type AutoDefenseConfig struct {
 	WAFBackend             string   `json:"waf_backend,omitempty" yaml:"waf_backend,omitempty"`               // auto | cloudflare | local_nginx | local_caddy
 	TarpitSnapshotPath     string   `json:"tarpit_snapshot_path,omitempty" yaml:"tarpit_snapshot_path,omitempty"`
 	TarpitPollInterval     string   `json:"tarpit_poll_interval,omitempty" yaml:"tarpit_poll_interval,omitempty"`
+	AccessLogPaths         []string `json:"access_log_paths,omitempty" yaml:"access_log_paths,omitempty"`
+	SSHLogPaths            []string `json:"ssh_log_paths,omitempty" yaml:"ssh_log_paths,omitempty"`
+	LogPollInterval        string   `json:"log_poll_interval,omitempty" yaml:"log_poll_interval,omitempty"`
 	WebhookEnabled         bool     `json:"webhook_enabled,omitempty" yaml:"webhook_enabled,omitempty"`
 	WebhookSecretVaultRef  string   `json:"webhook_secret_vault_ref,omitempty" yaml:"webhook_secret_vault_ref,omitempty"`
 	TargetIDs              []string `json:"target_ids,omitempty" yaml:"target_ids,omitempty"`
@@ -65,6 +68,7 @@ func (a AutoDefenseConfig) Configured() bool {
 		strings.TrimSpace(a.DefaultTTL) != "" || strings.TrimSpace(a.MaxTTL) != "" ||
 		strings.TrimSpace(a.WAFDefaultAction) != "" || strings.TrimSpace(a.WAFBackend) != "" ||
 		strings.TrimSpace(a.TarpitSnapshotPath) != "" || strings.TrimSpace(a.TarpitPollInterval) != "" ||
+		len(a.AccessLogPaths) > 0 || len(a.SSHLogPaths) > 0 || strings.TrimSpace(a.LogPollInterval) != "" ||
 		a.WebhookEnabled || strings.TrimSpace(a.WebhookSecretVaultRef) != "" ||
 		len(a.TargetIDs) > 0 || len(a.IgnoreCIDRs) > 0 || a.MissionTokenBudget != 0
 }
@@ -200,6 +204,30 @@ func (a AutoDefenseConfig) EffectiveTimings() (cooldown, coalesce, poll time.Dur
 	return cooldown, coalesce, poll, nil
 }
 
+// EffectiveLogPollInterval returns the polling interval for production access/SSH log tailing (default 5s, 1s..1h).
+func (a AutoDefenseConfig) EffectiveLogPollInterval() (time.Duration, error) {
+	raw := strings.TrimSpace(a.LogPollInterval)
+	if raw == "" {
+		return DefaultAutoDefenseTarpitPoll, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d < time.Second || d > time.Hour {
+		return 0, fmt.Errorf("core: auto_defense.log_poll_interval %q must be between 1s and 1h", raw)
+	}
+	return d, nil
+}
+
+func validateAutoDefenseLogPath(field string, idx int, raw string) error {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return fmt.Errorf("core: auto_defense.%s[%d] cannot be empty", field, idx)
+	}
+	if strings.Contains(p, "..") || strings.ContainsAny(p, "\x00\r\n\t;|&$`'\"\\") {
+		return fmt.Errorf("core: auto_defense.%s[%d] %q contains forbidden path characters", field, idx, p)
+	}
+	return nil
+}
+
 // EffectiveLimits returns max_wakes_per_hour and max_concurrent with safe defaults.
 func (a AutoDefenseConfig) EffectiveLimits() (maxPerHour, maxConcurrent int, err error) {
 	maxPerHour = DefaultAutoDefenseMaxWakesPerHr
@@ -254,6 +282,19 @@ func (a AutoDefenseConfig) Validate() error {
 	}
 	if _, _, _, err := a.EffectiveTimings(); err != nil {
 		return err
+	}
+	if _, err := a.EffectiveLogPollInterval(); err != nil {
+		return err
+	}
+	for i, p := range a.AccessLogPaths {
+		if err := validateAutoDefenseLogPath("access_log_paths", i, p); err != nil {
+			return err
+		}
+	}
+	for i, p := range a.SSHLogPaths {
+		if err := validateAutoDefenseLogPath("ssh_log_paths", i, p); err != nil {
+			return err
+		}
 	}
 	if _, _, err := a.EffectiveLimits(); err != nil {
 		return err

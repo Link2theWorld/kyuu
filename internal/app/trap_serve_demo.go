@@ -87,6 +87,10 @@ type ServeOptions struct {
 	AllowWAFModify           bool
 	AllowFirewallHotDeploy   bool
 	TarpitDBPath             string
+	AccessLogPaths           []string
+	SSHLogPaths              []string
+	LogPollInterval          time.Duration
+	LogStartAtEnd            *bool
 	AutoDefenseWebhookSecret []byte
 	AutoDefenseLLMClient     llm.Client
 	AutoDefenseHotDeployOpts HotDeployOptions
@@ -790,6 +794,17 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			adPolicy.AllowFirewallHotDeploy = true
 		}
 		_, _, tarpitPoll, _ := cfg.AutoDefense.EffectiveTimings()
+		logPoll := opts.LogPollInterval
+		if logPoll <= 0 {
+			logPoll, _ = cfg.AutoDefense.EffectiveLogPollInterval()
+		}
+		logStartAtEnd := true
+		if opts.LogStartAtEnd != nil {
+			logStartAtEnd = *opts.LogStartAtEnd
+		}
+		accessLogs := mergeNonEmptyPaths(opts.AccessLogPaths, cfg.AutoDefense.AccessLogPaths)
+		sshLogs := mergeNonEmptyPaths(opts.SSHLogPaths, cfg.AutoDefense.SSHLogPaths)
+
 		hdOpts := opts.AutoDefenseHotDeployOpts
 		if hdOpts.Host == nil && opts.EnforcementChannel != nil {
 			hdOpts.Host = opts.EnforcementChannel
@@ -811,6 +826,10 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			Policy:             adPolicy,
 			TarpitSnapshotPath: firstNonEmpty(opts.TarpitDBPath, cfg.AutoDefense.TarpitSnapshotPath),
 			TarpitPollInterval: tarpitPoll,
+			AccessLogPaths:     accessLogs,
+			SSHLogPaths:        sshLogs,
+			LogPollInterval:    logPoll,
+			LogStartAtEnd:      logStartAtEnd,
 			WebhookEnabled:     webhookOptIn,
 			WebhookSecret:      webhookSecret,
 			HotDeployOptions:   hdOpts,

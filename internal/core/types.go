@@ -659,6 +659,14 @@ func sanitizeEvidenceValue(v any) any {
 	}
 }
 
+// Canonical Fact.Kind constants for L0 AI recon surface probes and host reverse-proxy hardening posture.
+const (
+	FactKindL0TLSIPCertLeak        = "l0.tls_ip_cert_leak"
+	FactKindL0AIReconMetadata      = "l0.ai_recon_metadata"
+	FactKindL0ErrorFingerprintDiff = "l0.error_fingerprint_diff"
+	FactKindHostProxyHardening     = "host.proxy_hardening"
+)
+
 // Fact represents a structured read-only observation emitted by a Collector.
 type Fact struct {
 	ID          string         `json:"id" yaml:"id"`

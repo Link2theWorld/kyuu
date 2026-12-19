@@ -1837,6 +1837,9 @@ func cloneAnomalySummary(a AnomalySummary) AnomalySummary {
 	if len(a.Signals) > 0 {
 		cp.Signals = append([]string(nil), a.Signals...)
 	}
+	if len(a.ProxyBypassHeaders) > 0 {
+		cp.ProxyBypassHeaders = append([]string(nil), a.ProxyBypassHeaders...)
+	}
 	if len(a.MITRE) > 0 {
 		cp.MITRE = append([]string(nil), a.MITRE...)
 	}

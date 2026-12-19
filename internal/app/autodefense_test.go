@@ -3,7 +3,9 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -659,5 +661,388 @@ func TestRunWakeNoLLMNoVaultRefsDoesNotCreateVaultOrPrompt(t *testing.T) {
 	cfgWithRef.AutoDefense.WebhookSecretVaultRef = "auto_defense_webhook_secret"
 	if !hasV2VaultRefs(&cfgWithRef) {
 		t.Fatalf("expected hasV2VaultRefs=true when AutoDefense.WebhookSecretVaultRef is set")
+	}
+}
+
+func TestAutoDefense_Sanitized5StageArtexLogReplayToNginxWAFAndFirewall(t *testing.T) {
+	tmp := t.TempDir()
+	nginxDir := filepath.Join(tmp, "nginx-waf")
+	if err := os.MkdirAll(nginxDir, 0o755); err != nil {
+		t.Fatalf("mkdir nginxDir: %v", err)
+	}
+	sshPath := filepath.Join(tmp, "auth.log")
+	accessPath := filepath.Join(tmp, "caddy_access.jsonl")
+
+	attackerIP := "198.51.100.77"
+	base := time.Date(2026, 4, 15, 16, 0, 0, 0, time.UTC)
+
+	// Stage 1: Polite OpenSSH preauth probes (below standalone brute-force threshold)
+	sshLines := []string{
+		fmt.Sprintf("%s edge-01 sshd[401]: Invalid user deploy from %s port 42001", base.Format(time.RFC3339), attackerIP),
+		fmt.Sprintf("%s edge-01 sshd[402]: Connection closed by authenticating user root %s port 42002 [preauth]", base.Add(6*time.Second).Format(time.RFC3339), attackerIP),
+	}
+	if err := os.WriteFile(sshPath, []byte(strings.Join(sshLines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatalf("write ssh log: %v", err)
+	}
+
+	// Stages 2-5: Polite UA-less Caddy JSON log with vhost rotation, proxy-bypass headers,
+	// credential-bridge hunt, captcha OCR + cross-Content-Type 422 fuzz, and alg=none JWT.
+	var accessLines []string
+	appendCaddy := func(ts time.Time, host, method, uri string, status int, headers map[string]string) {
+		hdrMap := map[string]any{
+			"User-Agent": []string{"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"},
+		}
+		for k, v := range headers {
+			hdrMap[k] = []string{v}
+		}
+		rec, _ := json.Marshal(map[string]any{
+			"ts":     float64(ts.UnixNano()) / 1e9,
+			"status": status,
+			"request": map[string]any{
+				"client_ip": attackerIP,
+				"host":      host,
+				"method":    method,
+				"uri":       uri,
+				"headers":   hdrMap,
+			},
+		})
+		accessLines = append(accessLines, string(rec))
+	}
+
+	cursor := base.Add(2 * time.Minute)
+	for _, host := range []string{"api.example.test", "pay-api.example.test", "admin.example.test", "internal.example.test", "ops.example.test"} {
+		hdrs := map[string]string{}
+		if host == "admin.example.test" {
+			hdrs["X-Original-URL"] = "/admin/internal"
+			hdrs["X-Rewrite-URL"] = "/internal/status"
+		}
+		appendCaddy(cursor, host, "GET", "/health", 404, hdrs)
+		cursor = cursor.Add(2 * time.Second)
+	}
+	for _, p := range []string{"/.git/HEAD", "/.env", "/id_rsa", "/backup.zip", "/openapi.json", "/api/v1/openapi.json"} {
+		appendCaddy(cursor, "pay-api.example.test", "GET", p, 404, nil)
+		cursor = cursor.Add(4 * time.Second)
+	}
+	for i, ct := range []string{"application/json", "application/x-www-form-urlencoded", "multipart/form-data"} {
+		appendCaddy(cursor, "pay-api.example.test", "GET", "/captcha", 200, nil)
+		cursor = cursor.Add(1500 * time.Millisecond)
+		appendCaddy(cursor, "pay-api.example.test", "POST", "/api/v1/auth/login", 422, map[string]string{"Content-Type": ct})
+		cursor = cursor.Add(time.Duration(1500+i*100) * time.Millisecond)
+	}
+	jwtSentinel := "never_persist_e2e_jwt_secret_7731"
+	hdrB64 := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
+	payB64 := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"sub":%q}`, jwtSentinel)))
+	appendCaddy(cursor, "pay-api.example.test", "POST", "/api/v1/auth/login", 401, map[string]string{
+		"Content-Type":  "application/json",
+		"Authorization": "Bearer " + hdrB64 + "." + payB64 + ".",
+	})
+	if err := os.WriteFile(accessPath, []byte(strings.Join(accessLines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatalf("write access log: %v", err)
+	}
+
+	runners := &recordingHotDeployRunners{}
+	cfgPath := filepath.Join(tmp, "kyuu.yaml")
+	cfg := core.DefaultConfig()
+	cfg.Storage.DBPath = filepath.Join(tmp, "kyuu.db")
+	cfg.Storage.VaultPath = filepath.Join(tmp, "vault.enc")
+	cfg.Storage.LedgerPath = filepath.Join(tmp, "ledger.jsonl")
+	cfg.Targets = []core.TargetConfig{
+		{ID: "pay-api.example.test", Type: "local", Host: "127.0.0.1"},
+	}
+	cfg.Enforcement.Mode = "auto"
+	cfg.Enforcement.LocalWAF = core.LocalWAFConfig{
+		Enabled:    true,
+		Engine:     "nginx",
+		SnippetDir: nginxDir,
+	}
+	if err := core.SaveConfig(cfgPath, &cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	var stdout bytes.Buffer
+	res, err := RunWake(context.Background(), GlobalOptions{
+		ConfigPath: cfgPath,
+		NoLLM:      true,
+		Stdout:     &stdout,
+		Stderr:     &bytes.Buffer{},
+		Now:        func() time.Time { return cursor.Add(time.Minute) },
+	}, WakeOptions{
+		Target:                 "pay-api.example.test",
+		Mode:                   "auto",
+		AllowWAFModify:         true,
+		AllowFirewallHotDeploy: true,
+		WAFBackend:             "local_nginx",
+		FromAccessLogs:         []string{accessPath},
+		FromSSHLogs:            []string{sshPath},
+		ExplicitConfig:         true,
+		JSON:                   true,
+		HotDeployOptions: HotDeployOptions{
+			LocalCommandRunner:   recordingFWRunner{parent: runners},
+			LocalWAFRunner:       recordingWAFRunner{parent: runners},
+			LocalFirewallBackend: "nftables",
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunWake 5-stage replay: %v", err)
+	}
+	if res.Record == nil || res.Record.Status != anomaly.DecisionExecuted {
+		t.Fatalf("expected DecisionExecuted, got %+v", res.Record)
+	}
+	if res.Record.Bundle.Severity != core.RiskCritical {
+		t.Fatalf("expected CRITICAL severity, got %s", res.Record.Bundle.Severity)
+	}
+	if strings.Contains(stdout.String(), jwtSentinel) {
+		t.Fatalf("raw JWT secret leaked into RunWake JSON output")
+	}
+	if res.Report == nil || len(res.Report.WAFActions) < 2 {
+		t.Fatalf("expected >= 2 WAF actions (proxy-bypass HeaderExists + source block), got %+v", res.Report)
+	}
+	if len(res.Report.FirewallActions) == 0 || res.Report.FirewallActions[0].Kind != "block_source" {
+		t.Fatalf("expected block_source firewall hot-deploy, got %+v", res.Report.FirewallActions)
+	}
+
+	// Verify real local Nginx drop-in file on disk contains compiled HeaderExists match ($http_x_original_url)
+	// and zero raw JWT sentinel.
+	entries, err := os.ReadDir(nginxDir)
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("expected written Nginx WAF drop-in files in %s, err=%v", nginxDir, err)
+	}
+	var combinedNginx strings.Builder
+	for _, e := range entries {
+		if b, rErr := os.ReadFile(filepath.Join(nginxDir, e.Name())); rErr == nil {
+			combinedNginx.Write(b)
+		}
+	}
+	nginxContent := combinedNginx.String()
+	if !strings.Contains(nginxContent, "$http_x_original_url") {
+		t.Fatalf("expected compiled Nginx HeaderExists rule ($http_x_original_url) in drop-ins, got:\n%s", nginxContent)
+	}
+	if strings.Contains(nginxContent, jwtSentinel) {
+		t.Fatalf("raw JWT sentinel leaked into Nginx WAF drop-in")
+	}
+
+	// Verify atomic nftables firewall block was invoked for 198.51.100.77 and ledger verifies cleanly.
+	runners.mu.Lock()
+	fwJoined := strings.Join(runners.fwStdins, "\n")
+	runners.mu.Unlock()
+	if !strings.Contains(fwJoined, attackerIP) {
+		t.Fatalf("expected nftables stdin to contain %s, got:\n%s", attackerIP, fwJoined)
+	}
+
+	ledger, err := security.OpenLedger(cfg.Storage.LedgerPath)
+	if err != nil {
+		t.Fatalf("OpenLedger: %v", err)
+	}
+	if err := ledger.Verify(); err != nil {
+		t.Fatalf("ledger.Verify failed: %v", err)
+	}
+	if rawLedger, err := os.ReadFile(cfg.Storage.LedgerPath); err == nil && strings.Contains(string(rawLedger), jwtSentinel) {
+		t.Fatalf("raw JWT sentinel leaked into audit ledger")
+	}
+}
+
+func TestAutoDefenseService_LiveLogTailAndDisabledNoTail(t *testing.T) {
+	tmp := t.TempDir()
+	sshPath := filepath.Join(tmp, "auth.log")
+	accessPath := filepath.Join(tmp, "access.log")
+
+	// Pre-populate files with benign lines before daemon starts.
+	if err := os.WriteFile(sshPath, []byte(""), 0o600); err != nil {
+		t.Fatalf("init ssh log: %v", err)
+	}
+	if err := os.WriteFile(accessPath, []byte(""), 0o600); err != nil {
+		t.Fatalf("init access log: %v", err)
+	}
+
+	cfg := core.DefaultConfig()
+	cfg.Storage.DBPath = filepath.Join(tmp, "kyuu.db")
+	cfg.Storage.VaultPath = filepath.Join(tmp, "vault.enc")
+	cfg.Storage.LedgerPath = filepath.Join(tmp, "ledger.jsonl")
+
+	st, err := store.Open(cfg.Storage.DBPath)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+	ledger, err := security.OpenLedger(cfg.Storage.LedgerPath)
+	if err != nil {
+		t.Fatalf("OpenLedger: %v", err)
+	}
+
+	// 1) Disabled AutoDefenseService must NOT tail logs even when paths are supplied.
+	disabledSvc, err := NewAutoDefenseService(AutoDefenseServiceConfig{
+		Global:          GlobalOptions{NoLLM: true},
+		Config:          &cfg,
+		Store:           st,
+		Ledger:          ledger,
+		Policy:          anomaly.DefaultWakePolicy(), // Enabled=false
+		AccessLogPaths:  []string{accessPath},
+		SSHLogPaths:     []string{sshPath},
+		LogPollInterval: 15 * time.Millisecond,
+		LogStartAtEnd:   false,
+	})
+	if err != nil {
+		t.Fatalf("NewAutoDefenseService(disabled): %v", err)
+	}
+	disabledSvc.Start(context.Background())
+	time.Sleep(40 * time.Millisecond)
+	_ = disabledSvc.Stop(context.Background())
+	if disabledSvc.Stats().EventsReceived != 0 {
+		t.Fatalf("disabled service should not tail logs, got EventsReceived=%d", disabledSvc.Stats().EventsReceived)
+	}
+
+	// 2) Enabled AutoDefenseService tails newly appended SSH + Nginx JSON lines and correlates cross-port wakeup!
+	wakeDone := make(chan anomaly.WakeRecord, 4)
+	policy := anomaly.DefaultWakePolicy()
+	policy.Enabled = true
+	policy.Mode = core.AutoDefenseModeDryRun
+	policy.CoalesceWindow = 20 * time.Millisecond
+	policy.Cooldown = time.Minute
+
+	svc, err := NewAutoDefenseService(AutoDefenseServiceConfig{
+		Global:          GlobalOptions{NoLLM: true},
+		Config:          &cfg,
+		Store:           st,
+		Ledger:          ledger,
+		Policy:          policy,
+		AccessLogPaths:  []string{accessPath},
+		SSHLogPaths:     []string{sshPath},
+		LogPollInterval: 15 * time.Millisecond,
+		LogStartAtEnd:   true,
+		DefaultTarget:   "pay-api.example.test",
+		OnWakeCompleted: func(rec anomaly.WakeRecord) {
+			select {
+			case wakeDone <- rec:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewAutoDefenseService(enabled): %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc.Start(ctx)
+	defer func() { _ = svc.Stop(context.Background()) }()
+
+	// Give initial StartAtEnd poll a moment to initialize EOF markers.
+	time.Sleep(35 * time.Millisecond)
+
+	now := time.Now().UTC()
+	sshLine := fmt.Sprintf("%s edge-01 sshd[901]: Invalid user deploy from 203.0.113.91 port 51001\n", now.Format(time.RFC3339))
+	if err := os.WriteFile(sshPath, []byte(sshLine), 0o600); err != nil {
+		t.Fatalf("append ssh line: %v", err)
+	}
+	time.Sleep(35 * time.Millisecond)
+
+	nginxLine, _ := json.Marshal(map[string]any{
+		"time_iso8601":        now.Add(5 * time.Second).Format(time.RFC3339),
+		"remote_addr":         "203.0.113.91",
+		"host":                "pay-api.example.test",
+		"request_method":      "GET",
+		"request_uri":         "/api/v1/health",
+		"status":              404,
+		"http_user_agent":     "Mozilla/5.0",
+		"http_x_original_url": "/admin",
+	})
+	if err := os.WriteFile(accessPath, append(nginxLine, '\n'), 0o600); err != nil {
+		t.Fatalf("append access line: %v", err)
+	}
+
+	select {
+	case rec := <-wakeDone:
+		if rec.Status != anomaly.DecisionExecuted {
+			t.Fatalf("expected DecisionExecuted, got %s (%s)", rec.Status, rec.Reason)
+		}
+		var sawCrossPort, sawBypass bool
+		for _, s := range rec.Bundle.Signals {
+			if s == "multi_port_stage_progression" {
+				sawCrossPort = true
+			}
+			if s == "proxy_bypass_header_probe" {
+				sawBypass = true
+			}
+		}
+		if !sawCrossPort || !sawBypass {
+			t.Fatalf("expected multi_port_stage_progression and proxy_bypass_header_probe, got %v", rec.Bundle.Signals)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for live log-tail autonomous wakeup")
+	}
+}
+
+func TestAutoDefense_MalformedHostHeaderStillDeploysRealWAFAndFirewall(t *testing.T) {
+	tmp := t.TempDir()
+	nginxDir := filepath.Join(tmp, "nginx-waf")
+	if err := os.MkdirAll(nginxDir, 0o755); err != nil {
+		t.Fatalf("mkdir nginxDir: %v", err)
+	}
+	accessPath := filepath.Join(tmp, "access.jsonl")
+	// Attacker sends a bare IP:port Host header (invalid per safeHostRe) alongside X-Original-URL.
+	accessLine, _ := json.Marshal(map[string]any{
+		"time_iso8601":        "2026-04-15T18:00:00Z",
+		"remote_addr":         "198.51.100.89",
+		"host":                "198.51.100.10:443",
+		"request_method":      "GET",
+		"request_uri":         "/api/v1/health",
+		"status":              404,
+		"http_user_agent":     "Mozilla/5.0",
+		"http_x_original_url": "/admin",
+	})
+	if err := os.WriteFile(accessPath, append(accessLine, '\n'), 0o600); err != nil {
+		t.Fatalf("write access log: %v", err)
+	}
+
+	runners := &recordingHotDeployRunners{}
+	cfgPath := filepath.Join(tmp, "kyuu.yaml")
+	cfg := core.DefaultConfig()
+	cfg.Storage.DBPath = filepath.Join(tmp, "kyuu.db")
+	cfg.Storage.VaultPath = filepath.Join(tmp, "vault.enc")
+	cfg.Storage.LedgerPath = filepath.Join(tmp, "ledger.jsonl")
+	cfg.Targets = []core.TargetConfig{
+		{ID: "edge-01", Type: "local", Host: "127.0.0.1"},
+	}
+	cfg.Enforcement.Mode = "auto"
+	cfg.Enforcement.LocalWAF = core.LocalWAFConfig{
+		Enabled:    true,
+		Engine:     "nginx",
+		SnippetDir: nginxDir,
+	}
+	if err := core.SaveConfig(cfgPath, &cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	res, err := RunWake(context.Background(), GlobalOptions{
+		ConfigPath: cfgPath,
+		NoLLM:      true,
+		Stdout:     &bytes.Buffer{},
+		Stderr:     &bytes.Buffer{},
+	}, WakeOptions{
+		Target:                 "edge-01",
+		Mode:                   "auto",
+		AllowWAFModify:         true,
+		AllowFirewallHotDeploy: true,
+		WAFBackend:             "local_nginx",
+		FromAccessLogs:         []string{accessPath},
+		ExplicitConfig:         true,
+		Quiet:                  true,
+		HotDeployOptions: HotDeployOptions{
+			LocalCommandRunner:   recordingFWRunner{parent: runners},
+			LocalWAFRunner:       recordingWAFRunner{parent: runners},
+			LocalFirewallBackend: "nftables",
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunWake with malformed Host header failed: %v", err)
+	}
+	if res.Report == nil || len(res.Report.WAFActions) < 2 || len(res.Report.FirewallActions) != 1 {
+		t.Fatalf("expected >=2 WAF actions + 1 firewall block despite IP:port Host header, got waf=%d fw=%d",
+			len(res.Report.WAFActions), len(res.Report.FirewallActions))
+	}
+	runners.mu.Lock()
+	fwJoined := strings.Join(runners.fwStdins, "\n")
+	runners.mu.Unlock()
+	if !strings.Contains(fwJoined, "198.51.100.89") {
+		t.Fatalf("expected nftables stdin to block 198.51.100.89, got:\n%s", fwJoined)
 	}
 }

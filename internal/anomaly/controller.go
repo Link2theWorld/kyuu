@@ -28,6 +28,7 @@ type WakeHandler func(ctx context.Context, bundle AnomalyEvidenceBundle) (WakeEx
 type WakeControllerConfig struct {
 	Policy     WakePolicy
 	Handler    WakeHandler
+	Correlator *MultiStageCorrelator
 	Ledger     *security.Ledger
 	Clock      func() time.Time
 	OnComplete func(WakeRecord)
@@ -183,6 +184,9 @@ func (c *WakeController) Submit(ctx context.Context, ev AnomalyEvent) WakeDecisi
 	if ev.ObservedAt.IsZero() {
 		ev.ObservedAt = now
 	}
+	if c.cfg.Correlator != nil {
+		ev = c.cfg.Correlator.Correlate(ev)
+	}
 	if ev.ID == "" {
 		ev.ID = "anom_" + core.ComputeFingerprint("anomaly.submit", string(ev.Category), fmt.Sprintf("%s:%s:%d", ev.SourceIP, ev.Path, now.UnixNano()))[:16]
 	}
@@ -317,6 +321,9 @@ func (c *WakeController) SubmitAndWait(ctx context.Context, events ...AnomalyEve
 	for _, ev := range events {
 		if ev.ObservedAt.IsZero() {
 			ev.ObservedAt = now
+		}
+		if c.cfg.Correlator != nil {
+			ev = c.cfg.Correlator.Correlate(ev)
 		}
 		if ev.ID == "" {
 			ev.ID = "anom_" + core.ComputeFingerprint("anomaly.sync", string(ev.Category), fmt.Sprintf("%s:%s:%d", ev.SourceIP, ev.Path, now.UnixNano()))[:16]

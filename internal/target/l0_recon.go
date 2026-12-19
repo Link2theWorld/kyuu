@@ -118,9 +118,11 @@ type L0Collector struct {
 	Ports             []int
 	OpTimeout         time.Duration
 	Concurrency       int
-	EnableCTDiscovery bool
-	VersionProbe      bool // GET the version endpoints of recognized self-hosted AI services
-	CTBaseURL         string
+	EnableCTDiscovery    bool
+	VersionProbe         bool // GET the version endpoints of recognized self-hosted AI services
+	DisableAIReconProbes bool // disable bounded AI recon surface probes (bare-IP TLS leak, metadata, 404 diff)
+	ProbeBareIPTLS       bool // also probe bare primary IP without SNI when scanning a domain target
+	CTBaseURL            string
 	CTSubdomainFunc   func(ctx context.Context, domain string) ([]string, error)
 	Now               func() time.Time
 }
@@ -210,7 +212,7 @@ func (c *L0Collector) CollectSpec(ctx context.Context, spec Spec) ([]core.Fact, 
 			if addr, err := netip.ParseAddr(hostIP); err == nil {
 				isPriv = isPrivateAddr(addr)
 			}
-			hostFacts := c.collectHostPortsAndTLS(ctx, hostTargetID, hostIP, hostIP, "", ports, 0, isPriv, nil, "", tcpProber, tlsDialer, httpDoer, opTimeout, now)
+			hostFacts := c.collectHostPortsAndTLS(ctx, hostTargetID, hostIP, hostIP, "", ports, "", 0, isPriv, nil, "", tcpProber, tlsDialer, httpDoer, opTimeout, now)
 			facts = append(facts, hostFacts...)
 		}
 		return facts, nil
@@ -291,12 +293,14 @@ func (c *L0Collector) CollectSpec(ctx context.Context, spec Spec) ([]core.Fact, 
 	if isDomainHost {
 		serverName = host
 	}
-	explicitTLSPort := 0
-	if spec.Scheme == "https" && spec.Port > 0 {
-		explicitTLSPort = spec.Port
+	explicitScheme := ""
+	explicitPort := 0
+	if (spec.Scheme == "https" || spec.Scheme == "http") && spec.Port > 0 {
+		explicitScheme = spec.Scheme
+		explicitPort = spec.Port
 	}
 	portAndTLSFacts := c.collectHostPortsAndTLS(
-		ctx, targetID, host, primaryIP, serverName, ports, explicitTLSPort, isPrivateTarget,
+		ctx, targetID, host, primaryIP, serverName, ports, explicitScheme, explicitPort, isPrivateTarget,
 		allResolvedIPs, cnameTarget, tcpProber, tlsDialer, httpDoer, opTimeout, now,
 	)
 	facts = append(facts, portAndTLSFacts...)
@@ -346,7 +350,8 @@ func (c *L0Collector) collectHostPortsAndTLS(
 	ctx context.Context,
 	targetID, dialHost, primaryIP, serverName string,
 	ports []int,
-	explicitTLSPort int,
+	explicitScheme string,
+	explicitPort int,
 	isPrivateTarget bool,
 	resolvedIPs []string,
 	cnameTarget string,
@@ -356,6 +361,10 @@ func (c *L0Collector) collectHostPortsAndTLS(
 	opTimeout time.Duration,
 	now time.Time,
 ) []core.Fact {
+	explicitTLSPort := 0
+	if explicitScheme == "https" && explicitPort > 0 {
+		explicitTLSPort = explicitPort
+	}
 	concurrency := c.Concurrency
 	if concurrency <= 0 {
 		concurrency = DefaultL0Concurrency
@@ -546,12 +555,23 @@ func (c *L0Collector) collectHostPortsAndTLS(
 
 	// TLS certificate posture inspection on open TLS ports (or port 443/8443/explicit HTTPS URL port when open).
 	tlsPorts := selectTLSPortsToInspect(openPorts, ports, explicitTLSPort)
+	_, dialHostIsIP := netip.ParseAddr(dialHost)
 	for _, tp := range tlsPorts {
 		if ctx.Err() != nil {
 			break
 		}
-		if tlsFact, ok := c.inspectTLSPort(ctx, tlsDialer, targetID, dialHost, tp, serverName, opTimeout, now); ok {
+		if tlsFact, state, ok := c.inspectTLSPortWithState(ctx, tlsDialer, targetID, dialHost, tp, serverName, opTimeout, now); ok {
 			facts = append(facts, tlsFact)
+			if !c.DisableAIReconProbes && serverName == "" && dialHostIsIP == nil {
+				if leakFact, leaked := buildTLSIPCertLeakFact(c.ID(), targetID, dialHost, tp, state, now); leaked {
+					facts = append(facts, leakFact)
+				}
+			}
+		}
+		if !c.DisableAIReconProbes && c.ProbeBareIPTLS && serverName != "" && !isPrivateTarget && primaryIP != "" {
+			if leakFact, leaked := InspectBareIPTLSCertLeak(ctx, tlsDialer, c.ID(), targetID, primaryIP, tp, opTimeout, now); leaked {
+				facts = append(facts, leakFact)
+			}
 		}
 	}
 
@@ -562,6 +582,26 @@ func (c *L0Collector) collectHostPortsAndTLS(
 	}
 	cdnFact := c.buildCDNExposureFact(targetID, dialHost, ipsForCDN, cnameTarget, aggregatedCDNHeaders, openPorts, nonHTTPOpenPorts, isPrivateTarget, now)
 	facts = append(facts, cdnFact)
+
+	// Bounded AI-era web recon surface probes (robots.txt/llms.txt/OpenAPI/health/legal + 404 differential)
+	// on open standard web ports (443, 8443, 80) or explicit HTTP/HTTPS URL ports.
+	if !c.DisableAIReconProbes && httpDoer != nil && ctx.Err() == nil {
+		reconHost := dialHost
+		if serverName != "" {
+			reconHost = serverName
+		}
+		for _, wt := range selectAIReconWebTargets(dialHost, serverName, openPorts, explicitScheme, explicitPort) {
+			if ctx.Err() != nil {
+				break
+			}
+			if metaFact, ok := ProbeAIReconMetadata(ctx, httpDoer, c.ID(), targetID, wt.origin, reconHost, wt.port, opTimeout, now); ok {
+				facts = append(facts, metaFact)
+			}
+			if diffFact, ok := ProbeErrorFingerprintDiff(ctx, httpDoer, c.ID(), targetID, wt.origin, reconHost, wt.port, opTimeout, now); ok {
+				facts = append(facts, diffFact)
+			}
+		}
+	}
 
 	return facts
 }
@@ -760,20 +800,33 @@ func (c *L0Collector) inspectTLSPort(
 	opTimeout time.Duration,
 	now time.Time,
 ) (core.Fact, bool) {
+	f, _, ok := c.inspectTLSPortWithState(ctx, dialer, targetID, host, port, serverName, opTimeout, now)
+	return f, ok
+}
+
+func (c *L0Collector) inspectTLSPortWithState(
+	ctx context.Context,
+	dialer TLSDialer,
+	targetID, host string,
+	port int,
+	serverName string,
+	opTimeout time.Duration,
+	now time.Time,
+) (core.Fact, *tls.ConnectionState, bool) {
 	if dialer == nil {
-		return core.Fact{}, false
+		return core.Fact{}, nil, false
 	}
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	tCtx, cancel := context.WithTimeout(ctx, opTimeout)
 	state, err := dialer.DialTLS(tCtx, addr, serverName)
 	cancel()
 	if err != nil || state == nil || len(state.PeerCertificates) == 0 {
-		return core.Fact{}, false
+		return core.Fact{}, nil, false
 	}
 
 	leaf := state.PeerCertificates[0]
 	if leaf == nil {
-		return core.Fact{}, false
+		return core.Fact{}, nil, false
 	}
 
 	sanSet := make(map[string]bool)
@@ -831,7 +884,7 @@ func (c *L0Collector) inspectTLSPort(
 		"cipher_suite":       tls.CipherSuiteName(state.CipherSuite),
 		"sha256_fingerprint": fpHex,
 	}
-	return stampCollectedAt(core.NewFact(c.ID(), targetID, FactTLSCertificate, key, data), now), true
+	return stampCollectedAt(core.NewFact(c.ID(), targetID, FactTLSCertificate, key, data), now), state, true
 }
 
 func isSelfSignedCertificate(cert *x509.Certificate) bool {

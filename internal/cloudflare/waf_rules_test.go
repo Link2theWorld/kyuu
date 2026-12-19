@@ -623,3 +623,160 @@ func TestWAFRuleVerifierSecurityRegressions(t *testing.T) {
 		}
 	})
 }
+
+func TestHeaderExistsAndAntiARTEXWAFPresets(t *testing.T) {
+	guard := WAFRuleGuard{
+		ProtectedCIDRs: []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")},
+		HostIPs:        []netip.Addr{netip.MustParseAddr("203.0.113.10")},
+		MaxTTL:         DefaultWAFTTL,
+	}
+
+	t.Run("HeaderExists rejects essential headers and invalid names", func(t *testing.T) {
+		for _, essential := range []string{
+			"Host", "User-Agent", "Accept", "Content-Type", "Authorization",
+			"Cookie", "Connection", "Content-Length", "Transfer-Encoding",
+			"X-Forwarded-For", "True-Client-IP", "CF-Connecting-IP", "CF-Visitor",
+			"Sec-CH-UA", "Sec-CH-UA-Mobile", "Sec-CH-UA-Platform",
+		} {
+			_, _, err := ValidateWAFRuleSpec(WAFRuleSpec{
+				Backend:   WAFBackendCloudflare,
+				Action:    WAFActionManagedChallenge,
+				Predicate: WAFRulePredicate{HeaderExists: []string{essential}},
+				TTL:       time.Hour,
+			}, guard)
+			if !errors.Is(err, ErrWAFAntiLockoutBlocked) {
+				t.Fatalf("essential header %q: got err %v, want ErrWAFAntiLockoutBlocked", essential, err)
+			}
+		}
+		for _, bad := range []string{`X-Bad"Quote`, "X Space", "X\r\nInject", "123-Bad"} {
+			_, _, err := ValidateWAFRuleSpec(WAFRuleSpec{
+				Backend:   WAFBackendCloudflare,
+				Action:    WAFActionManagedChallenge,
+				Predicate: WAFRulePredicate{HeaderExists: []string{bad}},
+				TTL:       time.Hour,
+			}, guard)
+			if !errors.Is(err, ErrInvalidWAFRuleSpec) {
+				t.Fatalf("invalid header %q: got err %v, want ErrInvalidWAFRuleSpec", bad, err)
+			}
+		}
+	})
+
+	t.Run("HeaderExists compiles single and multi-header OR across Cloudflare, Nginx, and Caddy", func(t *testing.T) {
+		single := WAFRuleSpec{
+			Backend:   WAFBackendCloudflare,
+			Action:    WAFActionManagedChallenge,
+			Predicate: WAFRulePredicate{HeaderExists: []string{"X-Original-URL"}},
+			TTL:       6 * time.Hour,
+		}
+		prevSingle, err := PreviewWAFRule(single, guard)
+		if err != nil || !prevSingle.Valid {
+			t.Fatalf("PreviewWAFRule single: %+v err=%v", prevSingle, err)
+		}
+		if !strings.Contains(prevSingle.Expression, `any(lower(http.request.headers.names[*])[*] == "x-original-url")`) {
+			t.Fatalf("Cloudflare single HeaderExists expr: %s", prevSingle.Expression)
+		}
+		if !strings.Contains(prevSingle.NginxSnippet, `if ($http_x_original_url != "")`) {
+			t.Fatalf("Nginx single HeaderExists snippet:\n%s", prevSingle.NginxSnippet)
+		}
+		if !strings.Contains(prevSingle.CaddySnippet, "    header X-Original-URL *\n") {
+			t.Fatalf("Caddy single HeaderExists snippet:\n%s", prevSingle.CaddySnippet)
+		}
+
+		multi := BuildAntiARTEXProxyBypassWAFRule(AntiARTEXWAFOptions{
+			Backend:   WAFBackendCloudflare,
+			Hostnames: []string{"api.example.test"},
+			TTL:       12 * time.Hour,
+		})
+		prevMulti, err := PreviewWAFRule(multi, guard)
+		if err != nil || !prevMulti.Valid {
+			t.Fatalf("PreviewWAFRule multi proxy bypass: %+v err=%v", prevMulti, err)
+		}
+		for _, want := range []string{
+			`any(lower(http.request.headers.names[*])[*] == "x-forwarded-host")`,
+			`any(lower(http.request.headers.names[*])[*] == "x-original-url")`,
+			`any(lower(http.request.headers.names[*])[*] == "x-rewrite-url")`,
+			" or ",
+			`not ip.src in {198.51.100.0/24 203.0.113.10}`,
+			`starts_with(http.request.uri.path, "/_kyuu/")`,
+		} {
+			if !strings.Contains(prevMulti.Expression, want) {
+				t.Errorf("multi proxy bypass expr missing %q: %s", want, prevMulti.Expression)
+			}
+		}
+		if !strings.Contains(prevMulti.NginxSnippet, "$http_x_original_url != \"\"") ||
+			!strings.Contains(prevMulti.NginxSnippet, "$http_x_rewrite_url != \"\"") ||
+			!strings.Contains(prevMulti.NginxSnippet, "$http_x_forwarded_host != \"\"") {
+			t.Fatalf("Nginx multi HeaderExists missing headers:\n%s", prevMulti.NginxSnippet)
+		}
+		wantCaddyExpr := "expression `header({'X-Forwarded-Host': ['*']}) || header({'X-Original-URL': ['*']}) || header({'X-Rewrite-URL': ['*']})`"
+		if !strings.Contains(prevMulti.CaddySnippet, wantCaddyExpr) {
+			t.Fatalf("Caddy multi HeaderExists missing CEL map OR expression:\n%s", prevMulti.CaddySnippet)
+		}
+	})
+
+	t.Run("BuildAntiARTEXReconTrapWAFRule and BuildAntiOCRCaptchaChallengeWAFRule presets", func(t *testing.T) {
+		recon := BuildAntiARTEXReconTrapWAFRule(AntiARTEXWAFOptions{
+			Backend:   WAFBackendCloudflare,
+			Hostnames: []string{"api.example.test"},
+			Action:    WAFActionBlock,
+			TTL:       24 * time.Hour,
+		})
+		prevRecon, err := PreviewWAFRule(recon, guard)
+		if err != nil || !prevRecon.Valid || prevRecon.Phase != WAFPhaseCustom {
+			t.Fatalf("PreviewWAFRule recon trap: %+v err=%v", prevRecon, err)
+		}
+		for _, p := range []string{"/.env", "/.git/HEAD", "/openapi.json", "/docs", "/redoc"} {
+			if !strings.Contains(prevRecon.Expression, p) {
+				t.Errorf("recon trap expr missing %q: %s", p, prevRecon.Expression)
+			}
+		}
+
+		// When HeaderExists is provided without PathPrefixes, recon builder builds header-presence rule.
+		hdrOnly := BuildAntiARTEXReconTrapWAFRule(AntiARTEXWAFOptions{
+			Backend:      WAFBackendCloudflare,
+			HeaderExists: []string{"X-Original-URL", "X-Rewrite-URL"},
+		})
+		prevHdr, err := PreviewWAFRule(hdrOnly, guard)
+		if err != nil || !prevHdr.Valid || !strings.Contains(prevHdr.Expression, `x-original-url`) {
+			t.Fatalf("PreviewWAFRule hdr-only recon trap: %+v err=%v", prevHdr, err)
+		}
+
+		// Anti-OCR auth challenge with rate limit.
+		ocr := BuildAntiOCRCaptchaChallengeWAFRule(AntiOCRWAFOptions{
+			Backend:      WAFBackendCloudflare,
+			Hostnames:    []string{"api.example.test"},
+			UseRateLimit: true,
+			Methods:      []string{"GET", "POST"},
+		})
+		prevOCR, err := PreviewWAFRule(ocr, guard)
+		if err != nil || !prevOCR.Valid || prevOCR.Phase != WAFPhaseRateLimit {
+			t.Fatalf("PreviewWAFRule anti-OCR: %+v err=%v", prevOCR, err)
+		}
+		for _, p := range []string{"/captcha", "/login", "/register", "/api/v1/auth/"} {
+			if !strings.Contains(prevOCR.Expression, p) {
+				t.Errorf("anti-OCR expr missing %q: %s", p, prevOCR.Expression)
+			}
+		}
+		if !strings.Contains(prevOCR.NginxSnippet, "return 429;") || !strings.Contains(prevOCR.CaddySnippet, "429") {
+			t.Fatalf("expected 429 status in Nginx/Caddy anti-OCR snippets")
+		}
+	})
+
+	t.Run("ProfileAntiARTEXShield advisory mitigation draft", func(t *testing.T) {
+		draft, err := GenerateMitigationFromSpec(MitigationSpec{
+			FindingID: "artex-01",
+			Service:   "pay-api",
+			Hostname:  "api.example.test",
+			Profile:   ProfileAntiARTEXShield,
+		})
+		if err != nil {
+			t.Fatalf("GenerateMitigationFromSpec: %v", err)
+		}
+		if !strings.Contains(draft.CloudflareWAFExpression, `any(lower(http.request.headers.names[*])[*] == "x-original-url")`) ||
+			!strings.Contains(draft.NginxSnippet, "$http_x_original_url") ||
+			!strings.Contains(draft.CaddySnippet, "header({'X-Original-URL': ['*']})") {
+			t.Fatalf("anti_artex_shield draft missing proxy-bypass header checks:\ncf=%s\nnginx=%s\ncaddy=%s",
+				draft.CloudflareWAFExpression, draft.NginxSnippet, draft.CaddySnippet)
+		}
+	})
+}

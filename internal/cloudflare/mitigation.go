@@ -24,6 +24,7 @@ const (
 	ProfilePayloadInjection   MitigationProfile = "payload_injection"
 	ProfileEndpointAllowlist  MitigationProfile = "endpoint_cidr_allowlist"
 	ProfileCombinedNdayShield MitigationProfile = "combined_nday_shield"
+	ProfileAntiARTEXShield    MitigationProfile = "anti_artex_shield"
 )
 
 // MitigationOptions configures temporary virtual-patch draft generation for a Finding.
@@ -260,7 +261,9 @@ func validateBlockedPaths(raw []string, profile MitigationProfile) ([]string, er
 		}
 		out = appendCFUnique(out, trimmed)
 	}
-	if len(out) == 0 && (profile == ProfileDotfileAndDebug || profile == ProfileCombinedNdayShield) {
+	if len(out) == 0 && profile == ProfileAntiARTEXShield {
+		out = DefaultAntiARTEXReconPaths()
+	} else if len(out) == 0 && (profile == ProfileDotfileAndDebug || profile == ProfileCombinedNdayShield) {
 		out = []string{"/.env", "/.git", "/actuator", "/debug"}
 	}
 	sort.Strings(out)
@@ -358,6 +361,9 @@ func renderCaddyMitigation(matcherTag, headerLabel string, profile MitigationPro
 	if profile == ProfilePayloadInjection || profile == ProfileCombinedNdayShield {
 		emitBlock(`header_regexp exploit_hdr (?i)(\$\{jndi:|\(\)\s*\{)`)
 	}
+	if profile == ProfileAntiARTEXShield {
+		emitBlock("expression `header({'X-Forwarded-Host': ['*']}) || header({'X-Original-URL': ['*']}) || header({'X-Rewrite-URL': ['*']})`")
+	}
 	if len(methods) > 0 {
 		emitBlock("method " + strings.Join(methods, " "))
 	}
@@ -392,6 +398,11 @@ func renderNginxMitigation(headerLabel string, profile MitigationProfile, paths,
 		b.WriteString("    return 403;\n")
 		b.WriteString("}\n")
 	}
+	if profile == ProfileAntiARTEXShield {
+		for _, hdr := range []string{"$http_x_original_url", "$http_x_rewrite_url", "$http_x_forwarded_host"} {
+			fmt.Fprintf(&b, "if (%s != \"\") {\n    return 403;\n}\n", hdr)
+		}
+	}
 	if len(methods) > 0 {
 		fmt.Fprintf(&b, "if ($request_method ~ ^(%s)$) {\n", strings.Join(methods, "|"))
 		b.WriteString("    return 405;\n")
@@ -425,6 +436,13 @@ func renderCloudflareWAFExpression(hostname string, profile MitigationProfile, p
 		}
 		if profile == ProfilePayloadInjection || profile == ProfileCombinedNdayShield {
 			clauses = append(clauses, `lower(http.user_agent) contains "${jndi:"`, `lower(http.request.uri.raw) contains "${jndi:"`)
+		}
+		if profile == ProfileAntiARTEXShield {
+			clauses = append(clauses,
+				`any(lower(http.request.headers.names[*])[*] == "x-forwarded-host")`,
+				`any(lower(http.request.headers.names[*])[*] == "x-original-url")`,
+				`any(lower(http.request.headers.names[*])[*] == "x-rewrite-url")`,
+			)
 		}
 		for _, p := range paths {
 			clauses = append(clauses, fmt.Sprintf(`starts_with(http.request.uri.path, "%s")`, p))

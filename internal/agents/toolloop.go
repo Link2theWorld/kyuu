@@ -545,6 +545,11 @@ func BuildRedactedUserPrompt(
 		if len(redMethods) > 0 {
 			am["methods"] = redMethods
 		}
+		if len(a.ProxyBypassHeaders) > 0 {
+			if cleanHdrs := sanitizeHeaderNameSlice(a.ProxyBypassHeaders); len(cleanHdrs) > 0 {
+				am["proxy_bypass_headers"] = cleanHdrs
+			}
+		}
 		redactedAnomalies = append(redactedAnomalies, am)
 	}
 

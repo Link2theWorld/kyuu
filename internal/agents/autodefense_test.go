@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -757,4 +758,283 @@ func TestOrchestratorConsolidatedZeroTrustSumsMultiAgentDeductionsAndPreservesFi
 	if len(zt01.FindingIDs) != 2 {
 		t.Fatalf("expected both agents' ZT-01 FindingIDs preserved, got %v", zt01.FindingIDs)
 	}
+}
+
+func TestAutoDefenseHeaderExistsAndAntiARTEXDeterministicPlaybook(t *testing.T) {
+	t.Run("proxy_bypass_header_probe emits HeaderExists block rule plus source mitigation and firewall block", func(t *testing.T) {
+		stub := &stubDefenseProviders{}
+		orch := NewOrchestrator(OrchestratorConfig{
+			LLM: core.LLMConfig{NoLLM: true},
+			Providers: Providers{
+				Target:   stub,
+				WAF:      stub,
+				Firewall: stub,
+			},
+		})
+
+		report, err := orch.RunMission(context.Background(), MissionRequest{
+			Target:     "pay-api.example.test",
+			FastTriage: true,
+			Anomalies: []AnomalySummary{
+				{
+					BundleID:           "abnd_low_slow_01",
+					Signature:          "src|198.51.100.77|pay-api.example.test|ai_pentest_agent",
+					Category:           "ai_pentest_agent",
+					Severity:           core.RiskCritical,
+					Confidence:         95,
+					TargetID:           "pay-api.example.test",
+					Hostname:           "pay-api.example.test",
+					SourceIPs:          []string{"198.51.100.77"},
+					SourceVerified:     true,
+					UserAgents:         []string{"Mozilla/5.0"},
+					Paths:              []string{"/.git/HEAD", "/openapi.json", "/api/v1/auth/login"},
+					Methods:            []string{"GET", "POST"},
+					Signals:            []string{"multi_port_stage_progression", "proxy_bypass_header_probe", "credential_bridge_path_hunt", "jwt_alg_none_probe"},
+					ProxyBypassHeaders: []string{"X-Original-URL", "X-Rewrite-URL"},
+					SampleCount:        18,
+					Summary:            "Low-and-slow UA-less multi-stage AI pentest campaign",
+				},
+			},
+			AutoDefense: AutoDefensePolicy{
+				Enabled:                true,
+				Mode:                   core.AutoDefenseModeAuto,
+				AllowWAFModify:         true,
+				AllowFirewallHotDeploy: true,
+				DefaultWAFAction:       "managed_challenge",
+				WAFBackend:             "local_nginx",
+				DefaultTTL:             time.Hour,
+				MaxTTL:                 24 * time.Hour,
+			},
+		})
+		if err != nil {
+			t.Fatalf("RunMission: %v", err)
+		}
+		if len(report.WAFActions) != 2 {
+			t.Fatalf("expected 2 WAF actions (proxy-bypass HeaderExists rule + source block rule), got %d", len(report.WAFActions))
+		}
+		var sawHeaderExistsRule, sawSourceBlockRule bool
+		for _, spec := range stub.wafUpserts {
+			if len(spec.Predicate.HeaderExists) == 2 && spec.Action == "block" {
+				sawHeaderExistsRule = true
+			}
+			if len(spec.Predicate.SourceCIDRs) == 1 && spec.Predicate.SourceCIDRs[0] == "198.51.100.77/32" && spec.Action == "block" {
+				sawSourceBlockRule = true
+			}
+		}
+		if !sawHeaderExistsRule || !sawSourceBlockRule {
+			t.Fatalf("expected both HeaderExists block rule and source CIDR block rule, got %+v", stub.wafUpserts)
+		}
+		if len(stub.fwDeploys) != 1 || stub.fwDeploys[0].Kind != "block_source" || stub.fwDeploys[0].Source != "198.51.100.77" || !stub.fwDeploys[0].Confirmed {
+			t.Fatalf("expected confirmed block_source firewall hot-deploy for 198.51.100.77, got %+v", stub.fwDeploys)
+		}
+	})
+
+	t.Run("captcha_ocr_burst and cross_content_type_schema_fuzz select anti-OCR rate_limit WAF rule", func(t *testing.T) {
+		stub := &stubDefenseProviders{}
+		orch := NewOrchestrator(OrchestratorConfig{
+			LLM: core.LLMConfig{NoLLM: true},
+			Providers: Providers{
+				Target:   stub,
+				WAF:      stub,
+				Firewall: stub,
+			},
+		})
+
+		_, err := orch.RunMission(context.Background(), MissionRequest{
+			Target:     "pay-api.example.test",
+			FastTriage: true,
+			Anomalies: []AnomalySummary{
+				{
+					BundleID:       "abnd_ocr_02",
+					Signature:      "src|203.0.113.84|pay-api.example.test|ai_pentest_agent",
+					Category:       "ai_pentest_agent",
+					Severity:       core.RiskHigh,
+					Confidence:     88,
+					TargetID:       "pay-api.example.test",
+					Hostname:       "pay-api.example.test",
+					SourceIPs:      []string{"203.0.113.84"},
+					SourceVerified: true,
+					Paths:          []string{"/captcha", "/api/v1/auth/login"},
+					Signals:        []string{"captcha_ocr_burst", "cross_content_type_schema_fuzz"},
+					SampleCount:    9,
+					Summary:        "Pure-Python captcha OCR and cross-Content-Type fuzzing",
+				},
+			},
+			AutoDefense: AutoDefensePolicy{
+				Enabled:                true,
+				Mode:                   core.AutoDefenseModeAuto,
+				AllowWAFModify:         true,
+				AllowFirewallHotDeploy: true,
+				DefaultWAFAction:       "managed_challenge",
+				WAFBackend:             "local_caddy",
+				DefaultTTL:             time.Hour,
+				MaxTTL:                 24 * time.Hour,
+			},
+		})
+		if err != nil {
+			t.Fatalf("RunMission: %v", err)
+		}
+		if len(stub.wafUpserts) != 1 {
+			t.Fatalf("expected 1 WAF upsert, got %d", len(stub.wafUpserts))
+		}
+		u := stub.wafUpserts[0]
+		if u.Action != "rate_limit" || u.RateLimit == nil || u.RateLimit.RequestsPerPeriod != 15 {
+			t.Fatalf("expected anti-OCR rate_limit (15/60s), got action=%s rl=%+v", u.Action, u.RateLimit)
+		}
+	})
+
+	t.Run("parseWAFRuleSpecArgs accepts header_exists-only predicate and rejects malformed header names", func(t *testing.T) {
+		bb := NewBlackboard(BlackboardConfig{
+			Target: TargetSpec{TargetID: "pay-api.example.test", Kind: TargetKindDomain, Host: "pay-api.example.test"},
+			AutoDefense: AutoDefensePolicy{
+				Enabled:        true,
+				Mode:           core.AutoDefenseModeDryRun,
+				AllowWAFModify: true,
+			},
+		})
+
+		spec, err := parseWAFRuleSpecArgs(bb, map[string]any{
+			"action":        "block",
+			"header_exists": []any{"X-Original-URL", "X-Rewrite-URL"},
+			"reason":        "block proxy bypass headers",
+		}, true)
+		if err != nil {
+			t.Fatalf("expected header_exists-only predicate to succeed, got: %v", err)
+		}
+		if len(spec.Predicate.HeaderExists) != 2 || spec.Predicate.IsEmpty() {
+			t.Fatalf("unexpected HeaderExists predicate: %+v", spec.Predicate)
+		}
+
+		if _, err := parseWAFRuleSpecArgs(bb, map[string]any{
+			"action":        "block",
+			"header_exists": []any{"X-Bad;Header\nInject"},
+		}, true); err == nil {
+			t.Fatalf("expected malformed header_exists entry to fail validation")
+		}
+	})
+
+	t.Run("attacker-controlled Host header and vhost_header_enumeration cannot DoS or narrow WAF rules", func(t *testing.T) {
+		for _, badHost := range []string{"198.51.100.10:443", "bad_host!", "198.51.100.10", "localhost"} {
+			if got := normalizeSafeWAFHostname(badHost); got != "" {
+				t.Fatalf("expected %q rejected by normalizeSafeWAFHostname, got %q", badHost, got)
+			}
+		}
+		if got := normalizeSafeWAFHostname("API.Example.Test."); got != "api.example.test" {
+			t.Fatalf("expected normalized FQDN api.example.test, got %q", got)
+		}
+
+		stub := &stubDefenseProviders{}
+		orch := NewOrchestrator(OrchestratorConfig{
+			LLM: core.LLMConfig{NoLLM: true},
+			Providers: Providers{
+				Target:   stub,
+				WAF:      stub,
+				Firewall: stub,
+			},
+		})
+		report, err := orch.RunMission(context.Background(), MissionRequest{
+			Target:     "pay-api.example.test",
+			FastTriage: true,
+			Anomalies: []AnomalySummary{
+				{
+					BundleID:           "abnd_bad_host",
+					Signature:          "src|198.51.100.88|pay-api.example.test|ai_pentest_agent",
+					Category:           "ai_pentest_agent",
+					Severity:           core.RiskCritical,
+					Confidence:         92,
+					TargetID:           "pay-api.example.test",
+					Hostname:           "198.51.100.10:443",
+					SourceIPs:          []string{"198.51.100.88"},
+					SourceVerified:     true,
+					Paths:              []string{"/api/v1/auth/login", "/bad/<script>"},
+					Signals:            []string{"proxy_bypass_header_probe", "vhost_header_enumeration"},
+					ProxyBypassHeaders: []string{"X-Original-URL", "X-Rewrite-URL"},
+					SampleCount:        6,
+					Summary:            "Malformed Host + proxy-bypass probe",
+				},
+			},
+			AutoDefense: AutoDefensePolicy{
+				Enabled:                true,
+				Mode:                   core.AutoDefenseModeAuto,
+				AllowWAFModify:         true,
+				AllowFirewallHotDeploy: true,
+				WAFBackend:             "local_nginx",
+				DefaultTTL:             time.Hour,
+				MaxTTL:                 24 * time.Hour,
+			},
+		})
+		if err != nil {
+			t.Fatalf("RunMission with bogus Host failed: %v", err)
+		}
+		if len(stub.wafUpserts) != 2 {
+			t.Fatalf("expected 2 WAF rules deployed, got %d", len(stub.wafUpserts))
+		}
+		for i, u := range stub.wafUpserts {
+			if len(u.Predicate.Hostnames) != 0 {
+				t.Fatalf("WAF rule %d should omit bogus/rotated hostnames, got %v", i, u.Predicate.Hostnames)
+			}
+			for _, p := range u.Predicate.PathPrefixes {
+				if strings.Contains(p, "<script>") {
+					t.Fatalf("unsafe path %q leaked into WAF predicate", p)
+				}
+			}
+		}
+		if len(report.FirewallActions) != 1 || stub.fwDeploys[0].Source != "198.51.100.88" {
+			t.Fatalf("expected firewall block_source for 198.51.100.88, got %+v", stub.fwDeploys)
+		}
+	})
+
+	t.Run("WAF upsert failure does not abort firewall hot-deployment", func(t *testing.T) {
+		stub := &failingWAFDefenseProviders{stubDefenseProviders: &stubDefenseProviders{}}
+		orch := NewOrchestrator(OrchestratorConfig{
+			LLM: core.LLMConfig{NoLLM: true},
+			Providers: Providers{
+				Target:   stub,
+				WAF:      stub,
+				Firewall: stub,
+			},
+		})
+		report, err := orch.RunMission(context.Background(), MissionRequest{
+			Target:     "pay-api.example.test",
+			FastTriage: true,
+			Anomalies: []AnomalySummary{
+				{
+					BundleID:       "abnd_waf_fail",
+					Signature:      "src|203.0.113.92|pay-api.example.test|ai_pentest_agent",
+					Category:       "ai_pentest_agent",
+					Severity:       core.RiskCritical,
+					Confidence:     94,
+					TargetID:       "pay-api.example.test",
+					SourceIPs:      []string{"203.0.113.92"},
+					SourceVerified: true,
+					Paths:          []string{"/api/v1/login"},
+					Signals:        []string{"multi_port_stage_progression"},
+					SampleCount:    4,
+					Summary:        "Multi-port stage progression",
+				},
+			},
+			AutoDefense: AutoDefensePolicy{
+				Enabled:                true,
+				Mode:                   core.AutoDefenseModeAuto,
+				AllowWAFModify:         true,
+				AllowFirewallHotDeploy: true,
+				DefaultTTL:             time.Hour,
+				MaxTTL:                 24 * time.Hour,
+			},
+		})
+		if err != nil {
+			t.Fatalf("expected mission to succeed with firewall mitigation when WAF fails, got: %v", err)
+		}
+		if len(report.FirewallActions) != 1 || stub.fwDeploys[0].Source != "203.0.113.92" {
+			t.Fatalf("expected firewall hot-deploy to proceed despite WAF failure, got %+v", stub.fwDeploys)
+		}
+	})
+}
+
+type failingWAFDefenseProviders struct {
+	*stubDefenseProviders
+}
+
+func (f *failingWAFDefenseProviders) UpsertWAFRule(_ context.Context, _ WAFRuleSpec) (WAFRuleResult, error) {
+	return WAFRuleResult{}, errors.New("simulated WAF backend rejection")
 }

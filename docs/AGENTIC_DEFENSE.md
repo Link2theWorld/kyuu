@@ -76,6 +76,71 @@ Inspect or roll back any action at any time:
 
 See [deploy/tarpit/README.md](../deploy/tarpit/README.md) to run `kyuu tarpit` in a read-only, no-egress container with a daily LLM token cap.
 
+## Defending against low-and-slow polite autonomous AI agents
+
+Real-world autonomous pentest runs demonstrate that modern AI agents rarely look like noisy `sqlmap` or `nuclei` floods. A stealthy agentic campaign commonly exhibits five UA-agnostic behaviors:
+
+- **Generic User-Agents and polite pacing:** Uses mainstream browser or standard HTTP client User-Agents at sustained **2-4 requests per second** over 1-2+ hours, staying well below traditional 5-minute burst thresholds.
+- **Adaptive backoff on 429/503 and SSH friction:** Upon encountering HTTP `429`/`503` throttling or SSH `MaxStartups`/preauth limits, the agent methodically steps down its request rate and resumes steady low-rate probing across other ports.
+- **Passive OSINT and topology discovery:** Connects to bare IP addresses without SNI to harvest TLS certificate `CN`/`SAN` hostnames, inspects `/robots.txt` `Disallow:` entries and `/llms.txt` metadata, probes public OpenAPI specs (`/docs`, `/redoc`, `/openapi.json`), and compares proxy HTML 404s against backend JSON 404/405/422 responses to map hidden API prefixes.
+- **Header-matrix and credential-bridge sweeps:** Rotates `Host` headers to enumerate virtual hosts, sends reverse-proxy override headers (`X-Original-URL`, `X-Rewrite-URL`, `X-Forwarded-Host`), tests HTTP method matrices (`GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`OPTIONS`/`TRACE`), and probes credential/backup bridge paths (`/.git/HEAD`, `/.env`, `/id_rsa`, `/backup.zip`).
+- **Pure-Python CAPTCHA OCR and cross-Content-Type fuzzing:** Interleaves rapid `/captcha` GETs with authentication POSTs, submits `alg: "none"` JWT probes, and iterates JSON, form, multipart, XML, and malformed `Content-Type` payloads to map validation schemas via `422` responses.
+
+### 5-pillar Anti-ARTEX defense blueprint
+
+1. **SSH publickey-only authentication and rate limiting:** Disable password authentication, bind SSH to a private mesh interface (`tailscale0`) or apply atomic per-IP connection rate limits, and restrict non-standard origin ports (such as `8443`) to CDN/VPN CIDRs so direct origin scans cannot bypass edge WAFs.
+2. **Production API schema and OSINT minimization:** Disable public `/docs`, `/redoc`, `/openapi.json`, and `/openapi.yaml` in production; keep sensitive routes out of `/robots.txt` and `/llms.txt` (or point decoy entries strictly to an external KYUU canary receiver).
+3. **Uniform catch-all TLS and error envelopes:** Deploy a default Nginx `server_name _;` block with `ssl_reject_handshake on;` so bare-IP handshakes disclose zero certificate SANs, and enable `proxy_intercept_errors on;` to normalize `404`/`405`/`422` responses and hide framework `Allow` headers.
+4. **Signed/encrypted client envelopes and anti-OCR auth protection:** Protect `/captcha`, `/login`, `/register`, and `/api/v1/auth/` with Cloudflare Turnstile or Managed Challenge plus tight per-IP edge rate limiting (`http_ratelimit`), and use signed or encrypted client request envelopes on high-value APIs (such as `pay-api` on `api.example.test`).
+5. **Secret isolation and KV/object upload isolation:** Isolate runtime secrets per service, run application containers read-only with dropped capabilities, and separate untrusted user/agent upload storage (KV or object buckets) from application code and credentials.
+
+### Enabling production log tailing, autonomous wakeup, and atomic hot-deploy
+
+KYUU combines read-only log tailing (`--access-log`, `--ssh-log`) with long-horizon (2h) behavioral detection, cross-port attack-chain correlation, autonomous wakeup (`WakeController`), and policy-gated WAF/firewall hot-deployment (default-off, opt-in only, with immutable anti-lockout guards and SHA-256 Audit Ledger logging):
+
+```sh
+# 1. Start in dry-run mode first to verify detections and compiled WAF/firewall actions
+./kyuu serve --config kyuu.yaml \
+  --auto-defend \
+  --auto-defense-mode dry-run \
+  --access-log /var/log/nginx/access.log \
+  --ssh-log /var/log/auth.log \
+  --allow-waf-modify \
+  --allow-firewall-hot-deploy \
+  --no-llm
+
+# 2. Replay existing logs offline with one-shot wakeup triage (supports --no-llm and --json)
+./kyuu wake --config kyuu.yaml \
+  --from-access-log /var/log/nginx/access.log \
+  --from-ssh-log /var/log/auth.log \
+  --mode dry-run \
+  --allow-waf-modify \
+  --allow-firewall-hot-deploy \
+  --no-llm --json
+
+# 3. Promote to approve-only (queues operator approval) or auto (live atomic WAF + nftables/iptables/pf hot-deploy)
+./kyuu serve --config kyuu.yaml \
+  --auto-defend \
+  --auto-defense-mode approve-only \
+  --access-log /var/log/nginx/access.log \
+  --ssh-log /var/log/auth.log \
+  --allow-waf-modify \
+  --allow-firewall-hot-deploy
+```
+
+Example sanitized anomaly replay test (using RFC 5737 documentation IP `198.51.100.77` and RFC 2606 domain `api.example.test`):
+
+```sh
+./kyuu wake --source-ip 198.51.100.77 \
+  --path "/api/v1/auth/login" \
+  --mode dry-run \
+  --allow-waf-modify \
+  --allow-firewall-hot-deploy \
+  --no-llm --json
+```
+
+All autonomously applied WAF rules (Cloudflare Rulesets API or local Nginx/Caddy drop-in directories with syntax validation and graceful reload) and atomic host firewall rules (`table inet kyuu` nftables, `iptables` + `iptables-save` rollback, or PF `com.kyuu` anchors) expire automatically within the configured TTL ceiling (at most 168h) and can be reverted immediately via `kyuu enforce rollback <action-id>` or `kyuu enforce off`.
+
 ## Related documentation
 
 - [KYUU README](../README.md) — Full CLI reference, CTEM stages, and `kyuu.yaml` configuration

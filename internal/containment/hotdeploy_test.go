@@ -742,6 +742,39 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 	}); ferr == nil && fres.Status != "refused" {
 		t.Fatalf("HotDeployFirewallRule(::ffff:0:0/96) should be refused, got %+v", fres)
 	}
+
+	// 9. Anti-ARTEX WAF preset helpers deploy cleanly through HotDeployController.
+	pbRes, err := autoCtrl.DeployAntiARTEXProxyBypassWAF(ctx, cloudflare.AntiARTEXWAFOptions{
+		Backend:   "nginx",
+		TargetID:  "edge-01",
+		Hostnames: []string{"api.example.test"},
+		TTL:       2 * time.Hour,
+	}, ModeAuto)
+	if err != nil || pbRes.Status != "applied" || !strings.Contains(pbRes.Expression, "x-original-url") {
+		t.Fatalf("DeployAntiARTEXProxyBypassWAF: %+v err=%v", pbRes, err)
+	}
+	ocrRes, err := autoCtrl.DeployAntiOCRCaptchaWAF(ctx, cloudflare.AntiOCRWAFOptions{
+		Backend:      "nginx",
+		TargetID:     "edge-01",
+		Hostnames:    []string{"api.example.test"},
+		UseRateLimit: true,
+		TTL:          2 * time.Hour,
+	}, ModeAuto)
+	if err != nil || ocrRes.Status != "applied" || !strings.Contains(ocrRes.Expression, "/captcha") {
+		t.Fatalf("DeployAntiOCRCaptchaWAF: %+v err=%v", ocrRes, err)
+	}
+	reconRes, err := autoCtrl.DeployAntiARTEXReconTrapWAF(ctx, cloudflare.AntiARTEXWAFOptions{
+		Backend:   "nginx",
+		TargetID:  "edge-01",
+		Hostnames: []string{"api.example.test"},
+		TTL:       2 * time.Hour,
+	}, ModeDryRun)
+	if err != nil || reconRes.Status != "simulated" || !strings.Contains(reconRes.Expression, "/openapi.json") {
+		t.Fatalf("DeployAntiARTEXReconTrapWAF dry_run: %+v err=%v", reconRes, err)
+	}
+	if err := ledger.Verify(); err != nil {
+		t.Fatalf("ledger verify after Anti-ARTEX presets: %v", err)
+	}
 }
 
 type backendRecordingChannel struct {
