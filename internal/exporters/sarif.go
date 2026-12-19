@@ -349,7 +349,7 @@ func extractRepoArtifactLocation(f core.Finding, repoRoot string) (string, int) 
 	if rawPath == "" {
 		rawPath, line = parsePathAndLineFromAssetID(f.Asset.ID, line)
 	} else {
-		trimmedPath, parsedLine := splitTrailingSuffix(rawPath)
+		trimmedPath, parsedLine := splitTrailingLine(rawPath)
 		rawPath = trimmedPath
 		if line <= 0 && parsedLine > 0 {
 			line = parsedLine
@@ -416,14 +416,21 @@ func parsePathAndLineFromAssetID(assetID string, existingLine int) (string, int)
 			break
 		}
 	}
-	pathPart, parsedLine := splitTrailingSuffix(raw)
+	pathPart, parsedLine := splitTrailingLine(raw)
+	// Only asset IDs carry package/symbol disambiguators such as package.json:semver.
+	if idx := strings.LastIndexByte(raw, ':'); parsedLine == 0 && idx > 0 {
+		prefix := raw[:idx]
+		if strings.Contains(prefix, "/") || strings.Contains(filepath.Base(prefix), ".") {
+			pathPart = prefix
+		}
+	}
 	if existingLine <= 0 && parsedLine > 0 {
 		existingLine = parsedLine
 	}
 	return pathPart, existingLine
 }
 
-func splitTrailingSuffix(raw string) (string, int) {
+func splitTrailingLine(raw string) (string, int) {
 	idx := strings.LastIndex(raw, ":")
 	if idx <= 0 {
 		return raw, 0
@@ -432,10 +439,6 @@ func splitTrailingSuffix(raw string) (string, int) {
 	suffix := raw[idx+1:]
 	if n, err := strconv.Atoi(suffix); err == nil && n > 0 {
 		return prefix, n
-	}
-	// Strip trailing package/symbol disambiguators like "/srv/apps/web/package.json:semver"
-	if strings.Contains(prefix, "/") || strings.Contains(filepath.Base(prefix), ".") {
-		return prefix, 0
 	}
 	return raw, 0
 }
@@ -452,8 +455,8 @@ func normalizeSARIFURI(rawPath, repoRoot string) string {
 	if clean == "" {
 		return "repository"
 	}
-	// Encode the path as a URI reference without escaping directory separators.
-	return (&url.URL{Path: clean}).String()
+	// A colon in the first segment would make a relative URI look like a scheme.
+	return strings.ReplaceAll((&url.URL{Path: clean}).EscapedPath(), ":", "%3A")
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
