@@ -260,23 +260,24 @@ func TestWindowsCoverageKeepsExternalFacts(t *testing.T) {
 }
 
 // A management endpoint that looks isolated does not count as isolated when the firewall data of its
-// host is incomplete; exposed endpoints count either way.
+// host is incomplete; exposed endpoints are still scored monotonically and annotated as partial.
 func TestWindowsPartialHostIsolationNotCounted(t *testing.T) {
 	const tid = "win-06"
-	zt02 := func(sections map[string]map[string]any) core.ZeroTrustLawAssessment {
+	buildEval := func(sections map[string]map[string]any, includeExposed bool) (core.EvalContext, []core.Finding) {
 		facts := windowsCollectionFacts(tid, sections)
 		facts[0] = core.NewFact("ssh", tid, "host.meta", tid, map[string]any{
 			"host_id": tid, "os_id": "windows", "platform": core.PlatformWindows, "public_ip": "203.0.113.60",
 		})
+		if includeExposed {
+			facts = append(facts,
+				winSock(tid, "0.0.0.0", 5985, "system", "winrm", map[string]any{"firewall_allowed": true, "firewall_basis": "default_allow"}),
+			)
+		}
 		facts = append(facts,
-			winSock(tid, "0.0.0.0", 5985, "system", "winrm", map[string]any{"firewall_allowed": true, "firewall_basis": "default_allow"}),
 			winSock(tid, "0.0.0.0", 3389, "svchost", "rdp", map[string]any{"firewall_allowed": false, "firewall_basis": "default_block"}),
 		)
 		findings := evaluateAll(t, facts, coverageNow)
-		if got := ruleAssets(findings); len(got) != 1 || len(findingsByRule(findings, zerotrust.RuleZT02PublicWinRM)) != 1 {
-			t.Fatalf("findings = %v", got)
-		}
-		return lawByID(t, zerotrust.EvaluateZeroTrust(core.NewEvalContext(facts, nil, coverageNow), findings), core.LawZT02)
+		return core.NewEvalContext(facts, nil, coverageNow), findings
 	}
 	show := func(a core.ZeroTrustLawAssessment) string {
 		if a.Score == nil {
@@ -284,14 +285,44 @@ func TestWindowsPartialHostIsolationNotCounted(t *testing.T) {
 		}
 		return fmt.Sprintf("%s %d %q", a.Status, *a.Score, a.Summary)
 	}
-	complete := zt02(nil)
-	if complete.Status != core.ZTPartial || complete.Score == nil || *complete.Score == 0 || complete.Summary != "1 public management endpoint exposed" {
+
+	completeEval, completeFindings := buildEval(nil, true)
+	if got := ruleAssets(completeFindings); len(got) != 1 || len(findingsByRule(completeFindings, zerotrust.RuleZT02PublicWinRM)) != 1 {
+		t.Fatalf("findings = %v", got)
+	}
+	complete := lawByID(t, zerotrust.EvaluateZeroTrust(completeEval, completeFindings), core.LawZT02)
+	if complete.Status != core.ZTPartial || complete.Score == nil || *complete.Score != 75 || complete.Summary != "1 public management endpoint exposed" {
 		t.Fatalf("complete collection: ZT-02 = %s", show(complete))
 	}
-	partial := zt02(map[string]map[string]any{"win_firewall": {"state": "partial", "detail": "address_filter"}})
-	if partial.Status != core.ZTFail || partial.Score == nil || *partial.Score != 0 ||
+
+	partialSections := map[string]map[string]any{"win_firewall": {"state": "partial", "detail": "address_filter"}}
+	partialEval, partialFindings := buildEval(partialSections, true)
+	cov, partialHosts := zerotrust.CoverageFor(partialEval, core.LawZT02)
+	if partialHosts != 1 || len(cov.FactsOfKind("host.socket")) != 0 {
+		t.Fatalf("partial firewall coverage kept %d sockets (%d partial hosts), want 0 sockets and 1 partial host",
+			len(cov.FactsOfKind("host.socket")), partialHosts)
+	}
+	partial := lawByID(t, zerotrust.EvaluateZeroTrust(partialEval, partialFindings), core.LawZT02)
+	if partial.Status != core.ZTPartial || partial.Score == nil || *partial.Score != 75 ||
 		partial.Summary != "1 public management endpoint exposed · 1 host partially collected" {
 		t.Fatalf("partial firewall data: ZT-02 = %s", show(partial))
+	}
+
+	// Without an exposed endpoint, complete firewall data passes ZT-02 while partial firewall data must stay Not assessed.
+	cleanCompleteEval, cleanCompleteFindings := buildEval(nil, false)
+	if len(cleanCompleteFindings) != 0 {
+		t.Fatalf("expected 0 findings for blocked-only complete host, got %v", ruleAssets(cleanCompleteFindings))
+	}
+	cleanComplete := lawByID(t, zerotrust.EvaluateZeroTrust(cleanCompleteEval, cleanCompleteFindings), core.LawZT02)
+	if cleanComplete.Status != core.ZTPass || cleanComplete.Score == nil || *cleanComplete.Score != 100 ||
+		cleanComplete.Summary != "All management plane endpoints isolated" {
+		t.Fatalf("clean complete collection: ZT-02 = %s", show(cleanComplete))
+	}
+
+	cleanPartialEval, cleanPartialFindings := buildEval(partialSections, false)
+	cleanPartial := lawByID(t, zerotrust.EvaluateZeroTrust(cleanPartialEval, cleanPartialFindings), core.LawZT02)
+	if cleanPartial.Status != core.ZTNotAssessed || cleanPartial.Score != nil || cleanPartial.Summary != zerotrust.NotAssessedLabel {
+		t.Fatalf("clean partial firewall data must not pass ZT-02: got %s", show(cleanPartial))
 	}
 }
 

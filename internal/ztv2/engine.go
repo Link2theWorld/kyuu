@@ -3,7 +3,6 @@ package ztv2
 import (
 	"context"
 	"fmt"
-	"math"
 	"net"
 	"sort"
 	"strconv"
@@ -165,21 +164,23 @@ func EvaluateAllLaws(ctx context.Context, eval core.EvalContext, findings []core
 		return core.CalculateZeroTrustScore(laws)
 	}
 
+	suppressedFindings := zerotrust.CollectSuppressedFindings(findings)
 	mergedFindings := enrichFindingsFromFacts(ctx, eval, findings)
+	activeFindings := zerotrust.DedupeScoringFindings(mergedFindings)
 
 	var (
-		zt01Findings []core.Finding
-		zt02Findings []core.Finding
-		zt03Findings []core.Finding
-		zt04Findings []core.Finding
-		zt05Findings []core.Finding
-		zt06Findings []core.Finding
+		zt01Findings   []core.Finding
+		zt02Findings   []core.Finding
+		zt03Findings   []core.Finding
+		zt04Findings   []core.Finding
+		zt05Findings   []core.Finding
+		zt06Findings   []core.Finding
+		suppressedZT03 []core.Finding
+		suppressedZT04 []core.Finding
+		suppressedZT06 []core.Finding
 	)
 
-	for _, f := range mergedFindings {
-		if f.Status != "" && !f.Status.IsActive() {
-			continue
-		}
+	for _, f := range activeFindings {
 		switch classifyFindingLaw(f) {
 		case core.LawZT01:
 			zt01Findings = append(zt01Findings, f)
@@ -195,14 +196,24 @@ func EvaluateAllLaws(ctx context.Context, eval core.EvalContext, findings []core
 			zt06Findings = append(zt06Findings, f)
 		}
 	}
+	for _, f := range suppressedFindings {
+		switch classifyFindingLaw(f) {
+		case core.LawZT03:
+			suppressedZT03 = append(suppressedZT03, f)
+		case core.LawZT04:
+			suppressedZT04 = append(suppressedZT04, f)
+		case core.LawZT06:
+			suppressedZT06 = append(suppressedZT06, f)
+		}
+	}
 
 	assessments := []core.ZeroTrustLawAssessment{
 		assessLawZT01(eval, zt01Findings),
 		assessLawZT02(eval, zt02Findings),
-		assessLawZT03(eval, zt03Findings),
-		assessLawZT04(eval, zt04Findings),
+		assessLawZT03(eval, zt03Findings, suppressedZT03),
+		assessLawZT04(eval, zt04Findings, suppressedZT04),
 		assessLawZT05(eval, zt05Findings),
-		assessLawZT06(eval, zt06Findings),
+		assessLawZT06(eval, zt06Findings, suppressedZT06),
 	}
 
 	return core.CalculateZeroTrustScore(assessments)
@@ -210,10 +221,19 @@ func EvaluateAllLaws(ctx context.Context, eval core.EvalContext, findings []core
 
 func enrichFindingsFromFacts(ctx context.Context, eval core.EvalContext, existing []core.Finding) []core.Finding {
 	out := make([]core.Finding, 0, len(existing)+16)
+	seenExisting := make(map[string]bool, len(existing))
 	seenByRuleAsset := make(map[string]bool, len(existing))
 	for _, f := range existing {
+		if k := existingFindingKey(f); k != "" {
+			if seenExisting[k] {
+				continue
+			}
+			seenExisting[k] = true
+		}
 		out = append(out, f)
-		seenByRuleAsset[f.RuleID+"|"+f.Asset.ID] = true
+		if f.RuleID != "" && f.Asset.ID != "" && (f.Status == "" || f.Status.IsActive() || f.Status.IsSuppressed()) {
+			seenByRuleAsset[f.RuleID+"|"+f.Asset.ID] = true
+		}
 	}
 
 	// Supplementally evaluate v0.2/v0.3 rules when relevant facts are present in eval
@@ -232,7 +252,7 @@ func enrichFindingsFromFacts(ctx context.Context, eval core.EvalContext, existin
 	}
 
 	for _, r := range supplementalRules {
-		// Never re-run v0.1 host rules if host findings were already supplied, unless zero findings were passed.
+		// Never re-run v0.1/Windows host rules if host findings were already supplied, unless zero findings were passed.
 		if len(existing) > 0 && isV01HostRule(r.ID()) {
 			continue
 		}
@@ -252,7 +272,23 @@ func enrichFindingsFromFacts(ctx context.Context, eval core.EvalContext, existin
 	return out
 }
 
+func existingFindingKey(f core.Finding) string {
+	if fp := strings.TrimSpace(f.Fingerprint); fp != "" {
+		return "fp:" + fp
+	}
+	if id := strings.TrimSpace(f.ID); id != "" {
+		return "id:" + id
+	}
+	if r, a := strings.TrimSpace(f.RuleID), strings.TrimSpace(f.Asset.ID); r != "" && a != "" {
+		return "ra:" + r + "|" + a
+	}
+	return ""
+}
+
 func isV01HostRule(ruleID string) bool {
+	if zerotrust.IsWindowsRule(ruleID) {
+		return true
+	}
 	switch ruleID {
 	case zerotrust.RuleZT02PublicDatabase,
 		zerotrust.RuleZT02PublicSSH,
@@ -306,31 +342,31 @@ func assessLawZT01(eval core.EvalContext, zt01Findings []core.Finding) core.Zero
 	const name = "Static passwords and long-lived keys"
 
 	cov, partial := zerotrust.CoverageFor(eval, core.LawZT01)
-	hasHostOrRepoFacts := core.HasHostInspection(cov)
+	hasHostOrRepoFacts := core.HasHostInspection(cov) || core.HasInternalFacts(cov, "secret.credential_file")
 	hasCloudIAMFacts := hasAnyFactKind(eval, cloud.FactKindCloudIAMAccessKey, cloud.FactKindCloudIAMFederation)
+	hasADFacts := hasAnyFactKind(eval, "ad.domain", "ad.user", "ad.computer")
 
-	if !hasHostOrRepoFacts && !hasCloudIAMFacts && len(zt01Findings) == 0 {
+	if !hasHostOrRepoFacts && !hasCloudIAMFacts && !hasADFacts && len(zt01Findings) == 0 {
 		return unassessedLaw(core.LawZT01, name)
 	}
 
 	if len(zt01Findings) == 0 {
 		score := 100
-		if hasCloudIAMFacts {
-			return zerotrust.WithPartialHosts(core.ZeroTrustLawAssessment{
-				ID:      core.LawZT01,
-				Name:    name,
-				Status:  core.ZTPass,
-				Score:   &score,
-				Summary: "No static secrets detected; cloud IAM keys <= 90 d with STS/OIDC enabled",
-			}, partial)
+		summary := "No static credentials detected on hosts or repositories (partial scope)"
+		switch {
+		case hasCloudIAMFacts:
+			summary = "No static secrets detected; cloud IAM keys <= 90 d with STS/OIDC enabled"
+		case hasADFacts && !hasHostOrRepoFacts:
+			summary = "No Active Directory static credential or Kerberos weaknesses detected"
+		case hasADFacts && hasHostOrRepoFacts:
+			summary = "No static credentials detected on hosts, repositories, or Active Directory (partial scope)"
 		}
-		// Only host/repo data present (partial scope).
 		return zerotrust.WithPartialHosts(core.ZeroTrustLawAssessment{
 			ID:      core.LawZT01,
 			Name:    name,
-			Status:  core.ZTPartial,
+			Status:  core.ZTPass,
 			Score:   &score,
-			Summary: "No static credentials detected on hosts or repositories (partial scope)",
+			Summary: summary,
 		}, partial)
 	}
 
@@ -338,16 +374,7 @@ func assessLawZT01(eval core.EvalContext, zt01Findings []core.Finding) core.Zero
 	ids := make([]string, 0, len(zt01Findings))
 	for _, f := range zt01Findings {
 		ids = append(ids, findingRefID(f))
-		switch {
-		case f.RuleID == cloud.RuleCloudIAMStaleAccessKey && f.Severity == core.RiskCritical:
-			score -= 25
-		case f.Severity == core.RiskCritical || f.Severity == core.RiskHigh:
-			score -= 20
-		case f.Severity == core.RiskMedium:
-			score -= 15
-		default:
-			score -= 10
-		}
+		score -= zerotrust.ZT01SeverityDeduction(f.Severity)
 	}
 	if score < 0 {
 		score = 0
@@ -384,52 +411,36 @@ func assessLawZT02(eval core.EvalContext, zt02Findings []core.Finding) core.Zero
 	const name = "Public management plane exposure"
 
 	cov, partial := zerotrust.CoverageFor(eval, core.LawZT02)
-	hasExposureFacts := hasHostFacts(cov) ||
-		hasAnyFactKind(cov, "host.socket", "host.proxy_route", "external.exposure", cloud.FactKindCloudFirewallRule, k8s.FactKindK8sService) ||
+	hasHostExposure := core.HasInternalFacts(cov, "host.meta", "host.user", "windows.firewall_profile") ||
+		hasAnyFactKind(cov, "host.socket", "host.proxy_route", "external.exposure")
+	hasCloudOrK8sExposure := hasAnyFactKind(cov, cloud.FactKindCloudFirewallRule, k8s.FactKindK8sService) ||
 		len(collectCloudflareDNSFacts(cov)) > 0
 
-	if !hasExposureFacts && len(zt02Findings) == 0 {
+	if !hasHostExposure && !hasCloudOrK8sExposure && len(zt02Findings) == 0 {
 		return unassessedLaw(core.LawZT02, name)
 	}
 
 	if len(zt02Findings) == 0 {
 		score := 100
+		summary := zerotrust.ZT02PassSummary(cov)
+		if !core.HasInternalFacts(cov, "host.socket", "host.proxy_route", "host.meta", "host.user", "windows.firewall_profile") &&
+			hasCloudOrK8sExposure && !hasAnyFactKind(cov, "external.exposure") {
+			summary = "No public management plane exposure detected across cloud, DNS, or cluster services"
+		}
 		return zerotrust.WithPartialHosts(core.ZeroTrustLawAssessment{
 			ID:      core.LawZT02,
 			Name:    name,
 			Status:  core.ZTPass,
 			Score:   &score,
-			Summary: zerotrust.ZT02PassSummary(eval),
+			Summary: summary,
 		}, partial)
-	}
-
-	// Preserve exact v0.1 scoring parity via zerotrust.EvaluateZeroTrust when only host facts/findings exist
-	// (the v0.1 assessment already notes partially collected hosts).
-	onlyHostZT02 := !hasAnyFactKind(eval, cloud.FactKindCloudFirewallRule, k8s.FactKindK8sService) &&
-		len(collectCloudflareDNSFacts(eval)) == 0
-	if onlyHostZT02 {
-		v1 := zerotrust.EvaluateZeroTrust(eval, zt02Findings)
-		for _, l := range v1.Laws {
-			if l.ID == core.LawZT02 {
-				return l
-			}
-		}
 	}
 
 	score := 100
 	ids := make([]string, 0, len(zt02Findings))
 	for _, f := range zt02Findings {
 		ids = append(ids, findingRefID(f))
-		switch f.Severity {
-		case core.RiskCritical:
-			score -= 35
-		case core.RiskHigh:
-			score -= 25
-		case core.RiskMedium:
-			score -= 15
-		default:
-			score -= 10
-		}
+		score -= zerotrust.SeverityDeduction(f.Severity)
 	}
 	if score < 0 {
 		score = 0
@@ -439,18 +450,13 @@ func assessLawZT02(eval core.EvalContext, zt02Findings []core.Finding) core.Zero
 		status = core.ZTFail
 	}
 
-	summary := fmt.Sprintf("%d public management endpoints exposed", len(zt02Findings))
-	if len(zt02Findings) == 1 {
-		summary = "1 public management endpoint exposed"
-	}
-
 	return zerotrust.WithPartialHosts(core.ZeroTrustLawAssessment{
 		ID:         core.LawZT02,
 		Name:       name,
 		Status:     status,
 		Score:      &score,
 		FindingIDs: ids,
-		Summary:    summary,
+		Summary:    zerotrust.ZT02FindingsSummary(zt02Findings),
 	}, partial)
 }
 
@@ -611,7 +617,7 @@ func classifyCloudflareMgmtHost(hostname, explicitSvc string, port int) (label s
 // ZT-03: Privileged Account MFA Coverage (v0.2 Org Partial -> v0.3 Cloud/IdP Full)
 // ============================================================================
 
-func assessLawZT03(eval core.EvalContext, zt03Findings []core.Finding) core.ZeroTrustLawAssessment {
+func assessLawZT03(eval core.EvalContext, zt03Findings, suppressedZT03 []core.Finding) core.ZeroTrustLawAssessment {
 	const name = "Privileged account MFA coverage"
 
 	orgFacts := eval.FactsOfKind(cloud.FactKindOrgMember)
@@ -622,29 +628,90 @@ func assessLawZT03(eval core.EvalContext, zt03Findings []core.Finding) core.Zero
 		return unassessedLaw(core.LawZT03, name)
 	}
 
-	totalPriv := 0
-	mfaCovered := 0
+	suppressedAssets := make(map[string]bool, len(suppressedZT03))
+	suppressedOrgKeys := make(map[string]bool)
+	suppressedCloudKeys := make(map[string]bool)
+	suppressedIdPKeys := make(map[string]bool)
+	for _, sf := range suppressedZT03 {
+		if id := strings.ToLower(strings.TrimSpace(sf.Asset.ID)); id != "" {
+			suppressedAssets[sf.RuleID+"|"+id] = true
+			suppressedAssets["*|"+id] = true
+		}
+		prov := strings.ToLower(strings.TrimSpace(strVal(sf.Evidence, "provider")))
+		user := strings.ToLower(strings.TrimSpace(strVal(sf.Evidence, "username")))
+		if sf.RuleID == cloud.RuleOrgAdmin2FADisabled {
+			org := strings.ToLower(strings.TrimSpace(strVal(sf.Evidence, "org")))
+			if prov != "" && org != "" && user != "" {
+				suppressedOrgKeys[prov+"|"+org+"|"+user] = true
+			}
+		}
+		if sf.RuleID == cloud.RuleCloudIAMPrivilegedMissingMFA {
+			acct := strings.ToLower(strings.TrimSpace(strVal(sf.Evidence, "account_id")))
+			if prov != "" && user != "" {
+				suppressedCloudKeys[prov+"|"+acct+"|"+user] = true
+			}
+		}
+		if sf.RuleID == cloud.RuleIdPPrivilegedMFADisabled {
+			email := strings.ToLower(strings.TrimSpace(strVal(sf.Evidence, "email")))
+			principal := email
+			if principal == "" {
+				principal = user
+			}
+			if prov != "" && principal != "" {
+				suppressedIdPKeys[prov+"|"+principal] = true
+			}
+		}
+	}
 
-	for _, f := range orgFacts {
+	acctCovered := make(map[string]bool)
+	unknownOrgMFA := 0
+
+	for idx, f := range orgFacts {
 		active, hasActive := boolVal(f.Data, "active")
 		offboarded, _ := boolVal(f.Data, "offboarded")
 		if (hasActive && !active) || offboarded {
 			continue
 		}
 		priv, _ := boolVal(f.Data, "privileged")
-		role := strings.ToLower(strVal(f.Data, "role"))
+		role := strings.ToLower(strings.TrimSpace(strVal(f.Data, "role")))
 		if !priv && role != "admin" && role != "owner" && role != "maintainer" {
 			continue
 		}
-		totalPriv++
-		twoFADisabled, _ := boolVal(f.Data, "two_factor_disabled")
+		twoFADisabled, has2FA := boolVal(f.Data, "two_factor_disabled")
 		mfa, hasMFA := boolVal(f.Data, "mfa_enabled")
-		if !twoFADisabled && (!hasMFA || mfa) {
-			mfaCovered++
+		if !has2FA && !hasMFA {
+			unknownOrgMFA++
+			continue
+		}
+
+		provider := strings.ToLower(strings.TrimSpace(strVal(f.Data, "provider")))
+		org := strings.TrimSpace(strVal(f.Data, "org"))
+		username := strings.TrimSpace(strVal(f.Data, "username"))
+		dedupKey := fmt.Sprintf("org:idx:%d", idx)
+		if provider != "" && org != "" && username != "" {
+			dedupKey = "org:" + strings.ToLower(provider+"|"+org+"|"+username)
+		} else if k := strings.TrimSpace(f.Key); k != "" {
+			dedupKey = "org:key:" + strings.ToLower(k)
+		}
+
+		covered := (!has2FA || !twoFADisabled) && (!hasMFA || mfa)
+		if !covered {
+			assetID := strings.ToLower(fmt.Sprintf("%s:%s:admin:%s", provider, org, username))
+			evKey := strings.ToLower(provider + "|" + org + "|" + username)
+			if suppressedAssets[cloud.RuleOrgAdmin2FADisabled+"|"+assetID] ||
+				suppressedAssets["*|"+assetID] ||
+				suppressedOrgKeys[evKey] {
+				covered = true
+			}
+		}
+		if prev, seen := acctCovered[dedupKey]; seen {
+			acctCovered[dedupKey] = prev && covered
+		} else {
+			acctCovered[dedupKey] = covered
 		}
 	}
 
-	for _, f := range cloudUserFacts {
+	for idx, f := range cloudUserFacts {
 		active, hasActive := boolVal(f.Data, "active")
 		if hasActive && !active {
 			continue
@@ -654,39 +721,115 @@ func assessLawZT03(eval core.EvalContext, zt03Findings []core.Finding) core.Zero
 		if !priv || !console {
 			continue
 		}
-		totalPriv++
-		if mfa, _ := boolVal(f.Data, "mfa_enabled"); mfa {
-			mfaCovered++
+		provider := strings.ToLower(strings.TrimSpace(strVal(f.Data, "provider")))
+		accountID := strings.TrimSpace(strVal(f.Data, "account_id"))
+		username := strings.TrimSpace(strVal(f.Data, "username"))
+		dedupKey := fmt.Sprintf("cloud:idx:%d", idx)
+		if provider != "" && username != "" {
+			dedupKey = "cloud:" + strings.ToLower(provider+"|"+accountID+"|"+username)
+		} else if k := strings.TrimSpace(f.Key); k != "" {
+			dedupKey = "cloud:key:" + strings.ToLower(k)
+		}
+
+		covered, _ := boolVal(f.Data, "mfa_enabled")
+		if !covered {
+			assetID := strings.ToLower(fmt.Sprintf("%s:%s:iam_user:%s", provider, accountID, username))
+			evKey := strings.ToLower(provider + "|" + accountID + "|" + username)
+			if suppressedAssets[cloud.RuleCloudIAMPrivilegedMissingMFA+"|"+assetID] ||
+				suppressedAssets["*|"+assetID] ||
+				suppressedCloudKeys[evKey] {
+				covered = true
+			}
+		}
+		if prev, seen := acctCovered[dedupKey]; seen {
+			acctCovered[dedupKey] = prev && covered
+		} else {
+			acctCovered[dedupKey] = covered
 		}
 	}
 
-	for _, f := range idpFacts {
+	for idx, f := range idpFacts {
 		if off, _ := boolVal(f.Data, "offboarded"); off {
 			continue
 		}
 		if priv, _ := boolVal(f.Data, "privileged"); !priv {
 			continue
 		}
-		totalPriv++
-		if mfa, _ := boolVal(f.Data, "mfa_enabled"); mfa {
+		provider := strings.ToLower(strings.TrimSpace(strVal(f.Data, "provider")))
+		email := strings.TrimSpace(strVal(f.Data, "email"))
+		username := strings.TrimSpace(strVal(f.Data, "username"))
+		principal := email
+		if principal == "" {
+			principal = username
+		}
+		dedupKey := fmt.Sprintf("idp:idx:%d", idx)
+		if provider != "" && principal != "" {
+			dedupKey = "idp:" + strings.ToLower(provider+"|"+principal)
+		} else if k := strings.TrimSpace(f.Key); k != "" {
+			dedupKey = "idp:key:" + strings.ToLower(k)
+		}
+
+		covered, _ := boolVal(f.Data, "mfa_enabled")
+		if !covered {
+			assetID := strings.ToLower(fmt.Sprintf("%s:user:%s", provider, principal))
+			evKey := strings.ToLower(provider + "|" + principal)
+			if suppressedAssets[cloud.RuleIdPPrivilegedMFADisabled+"|"+assetID] ||
+				suppressedAssets["*|"+assetID] ||
+				suppressedIdPKeys[evKey] {
+				covered = true
+			}
+		}
+		if prev, seen := acctCovered[dedupKey]; seen {
+			acctCovered[dedupKey] = prev && covered
+		} else {
+			acctCovered[dedupKey] = covered
+		}
+	}
+
+	totalPriv := len(acctCovered)
+	mfaCovered := 0
+	for _, ok := range acctCovered {
+		if ok {
 			mfaCovered++
 		}
 	}
 
+	if totalPriv == 0 && unknownOrgMFA > 0 && len(cloudUserFacts) == 0 && len(idpFacts) == 0 && len(zt03Findings) == 0 {
+		return unassessedLaw(core.LawZT03, name)
+	}
+
 	ids := make([]string, 0, len(zt03Findings))
+	var accountFindings, extraFindings []core.Finding
 	for _, f := range zt03Findings {
 		ids = append(ids, findingRefID(f))
+		switch f.RuleID {
+		case cloud.RuleOrgAdmin2FADisabled, cloud.RuleCloudIAMPrivilegedMissingMFA, cloud.RuleIdPPrivilegedMFADisabled:
+			accountFindings = append(accountFindings, f)
+		default:
+			extraFindings = append(extraFindings, f)
+		}
 	}
 
 	hasV03CloudOrIdP := len(cloudUserFacts) > 0 || len(idpFacts) > 0
 
 	var score int
 	if totalPriv > 0 {
-		score = int(math.Round(float64(mfaCovered) / float64(totalPriv) * 100))
+		score = zerotrust.RatioScore(mfaCovered, totalPriv)
+		for _, f := range extraFindings {
+			score -= zerotrust.SeverityDeduction(f.Severity)
+		}
+		if mfaCovered == totalPriv {
+			for _, f := range accountFindings {
+				score -= zerotrust.SeverityDeduction(f.Severity)
+			}
+		}
 	} else if len(zt03Findings) == 0 {
 		score = 100
 	} else {
-		score = 100 - 35*len(zt03Findings)
+		score = 100
+		for _, f := range zt03Findings {
+			score -= zerotrust.SeverityDeduction(f.Severity)
+		}
 	}
 	if score < 0 {
 		score = 0
@@ -694,23 +837,31 @@ func assessLawZT03(eval core.EvalContext, zt03Findings []core.Finding) core.Zero
 	if score > 100 {
 		score = 100
 	}
+	if len(zt03Findings) > 0 && score >= 100 {
+		score = 99
+	}
 
 	var status core.ZeroTrustStatus
 	switch {
 	case score == 0:
 		status = core.ZTFail
-	case score == 100 && len(zt03Findings) == 0 && hasV03CloudOrIdP:
+	case score == 100 && len(zt03Findings) == 0:
 		status = core.ZTPass
 	default:
-		// Either <100% MFA coverage OR v0.2 partial scope (Org 2FA only without Cloud/IdP MFA facts).
 		status = core.ZTPartial
 	}
 
 	summary := fmt.Sprintf("%d of %d privileged accounts enforce MFA", mfaCovered, totalPriv)
 	if totalPriv == 0 && len(zt03Findings) == 0 {
 		summary = "No unguarded privileged accounts detected"
+	} else if totalPriv == 0 && len(zt03Findings) > 0 {
+		if len(zt03Findings) == 1 {
+			summary = "1 privileged account MFA finding"
+		} else {
+			summary = fmt.Sprintf("%d privileged account MFA findings", len(zt03Findings))
+		}
 	}
-	if !hasV03CloudOrIdP {
+	if !hasV03CloudOrIdP && len(orgFacts) > 0 {
 		summary += " (partial scope: org 2FA)"
 	}
 
@@ -728,7 +879,7 @@ func assessLawZT03(eval core.EvalContext, zt03Findings []core.Finding) core.Zero
 // ZT-04: East-West Default Trust (Opt-In Passive TCP Handshake Only)
 // ============================================================================
 
-func assessLawZT04(eval core.EvalContext, zt04Findings []core.Finding) core.ZeroTrustLawAssessment {
+func assessLawZT04(eval core.EvalContext, zt04Findings, suppressedZT04 []core.Finding) core.ZeroTrustLawAssessment {
 	const name = "East-west default trust"
 
 	probeFacts := eval.FactsOfKind(FactKindZT04EastWestProbe)
@@ -736,27 +887,86 @@ func assessLawZT04(eval core.EvalContext, zt04Findings []core.Finding) core.Zero
 		return unassessedLaw(core.LawZT04, name)
 	}
 
+	suppressedAssets := make(map[string]bool, len(suppressedZT04))
+	suppressedTuples := make(map[string]bool, len(suppressedZT04))
+	for _, sf := range suppressedZT04 {
+		if id := strings.ToLower(strings.TrimSpace(sf.Asset.ID)); id != "" {
+			suppressedAssets[id] = true
+		}
+		src := strings.TrimSpace(strVal(sf.Evidence, "source_node"))
+		host := strings.TrimSpace(strVal(sf.Evidence, "target_host"))
+		if port, ok := intVal(sf.Evidence, "target_port"); ok && src != "" && host != "" && port > 0 {
+			suppressedTuples[strings.ToLower(fmt.Sprintf("%s->%s:%d", src, host, port))] = true
+		}
+	}
+
 	ids := make([]string, 0, len(zt04Findings))
+	var probeFindings, extraFindings []core.Finding
 	for _, f := range zt04Findings {
 		ids = append(ids, findingRefID(f))
+		if f.RuleID == RuleZT04EastWestUnsegmented {
+			probeFindings = append(probeFindings, f)
+		} else {
+			extraFindings = append(extraFindings, f)
+		}
 	}
 
 	if len(probeFacts) > 0 {
-		total := len(probeFacts)
-		segmented := 0
-		for _, pf := range probeFacts {
+		probeReachable := make(map[string]bool, len(probeFacts))
+		for idx, pf := range probeFacts {
+			sourceNode := strings.TrimSpace(strVal(pf.Data, "source_node"))
+			if sourceNode == "" {
+				sourceNode = pf.TargetID
+			}
+			targetHost := strings.TrimSpace(strVal(pf.Data, "target_host"))
+			targetPort, hasPort := intVal(pf.Data, "target_port")
+			dedupKey := fmt.Sprintf("idx:%d", idx)
+			tupleKey := ""
+			assetID := ""
+			if sourceNode != "" && targetHost != "" && hasPort && targetPort > 0 {
+				tupleKey = strings.ToLower(fmt.Sprintf("%s->%s:%d", sourceNode, targetHost, targetPort))
+				dedupKey = tupleKey
+				assetID = strings.ToLower(fmt.Sprintf("%s:eastwest:%s:%d", sourceNode, targetHost, targetPort))
+			} else if k := strings.TrimSpace(pf.Key); k != "" {
+				dedupKey = "key:" + strings.ToLower(k)
+			}
+
 			reachable, _ := boolVal(pf.Data, "reachable")
+			if reachable && ((assetID != "" && suppressedAssets[assetID]) || (tupleKey != "" && suppressedTuples[tupleKey])) {
+				reachable = false
+			}
+			probeReachable[dedupKey] = probeReachable[dedupKey] || reachable
+		}
+
+		total := len(probeReachable)
+		segmented := 0
+		for _, reachable := range probeReachable {
 			if !reachable {
 				segmented++
 			}
 		}
-		score := int(math.Round(float64(segmented) / float64(total) * 100))
+
+		score := zerotrust.RatioScore(segmented, total)
+		for _, f := range extraFindings {
+			score -= zerotrust.SeverityDeduction(f.Severity)
+		}
+		if segmented == total {
+			for _, f := range probeFindings {
+				score -= zerotrust.SeverityDeduction(f.Severity)
+			}
+		}
+		if score < 0 {
+			score = 0
+		}
+		if len(zt04Findings) > 0 && score >= 100 {
+			score = 99
+		}
+
 		status := core.ZTPartial
 		if segmented == total && len(zt04Findings) == 0 {
 			score = 100
 			status = core.ZTPass
-		} else if segmented == 0 || score <= 0 {
-			score = 0
+		} else if score == 0 {
 			status = core.ZTFail
 		}
 		return core.ZeroTrustLawAssessment{
@@ -769,7 +979,10 @@ func assessLawZT04(eval core.EvalContext, zt04Findings []core.Finding) core.Zero
 		}
 	}
 
-	score := 100 - 35*len(zt04Findings)
+	score := 100
+	for _, f := range zt04Findings {
+		score -= zerotrust.SeverityDeduction(f.Severity)
+	}
 	if score < 0 {
 		score = 0
 	}
@@ -777,18 +990,22 @@ func assessLawZT04(eval core.EvalContext, zt04Findings []core.Finding) core.Zero
 	if score == 0 {
 		status = core.ZTFail
 	}
+	summary := fmt.Sprintf("%d unsegmented east-west endpoints reachable", len(zt04Findings))
+	if len(zt04Findings) == 1 {
+		summary = "1 unsegmented east-west endpoint reachable"
+	}
 	return core.ZeroTrustLawAssessment{
 		ID:         core.LawZT04,
 		Name:       name,
 		Status:     status,
 		Score:      &score,
 		FindingIDs: ids,
-		Summary:    fmt.Sprintf("%d unsegmented east-west endpoints reachable", len(zt04Findings)),
+		Summary:    summary,
 	}
 }
 
 // ============================================================================
-// ZT-05: Session & Endpoint Authentication (100% Static Config & Code Only)
+// ZT-05: Session & Endpoint Authentication (100% Static Config, Windows & AD)
 // ============================================================================
 
 func assessLawZT05(eval core.EvalContext, zt05Findings []core.Finding) core.ZeroTrustLawAssessment {
@@ -796,18 +1013,31 @@ func assessLawZT05(eval core.EvalContext, zt05Findings []core.Finding) core.Zero
 
 	cov, partial := zerotrust.CoverageFor(eval, core.LawZT05)
 	hasStaticZT05Facts := hasAnyFactKind(cov, FactKindZT05RouteAuth, FactKindZT05AuthPolicy, k8s.FactKindK8sIngress)
-	if !hasStaticZT05Facts && len(zt05Findings) == 0 {
+	hasWinZT05Facts := zerotrust.HasWindowsZT05Evidence(cov)
+	hasADZT05Facts := hasAnyFactKind(eval, "ad.domain", "ad.user", "ad.computer")
+	if !hasStaticZT05Facts && !hasWinZT05Facts && !hasADZT05Facts && len(zt05Findings) == 0 {
 		return unassessedLaw(core.LawZT05, name)
 	}
 
 	if len(zt05Findings) == 0 {
 		score := 100
+		summary := "All inspected routes enforce auth, token expiration, and rate limiting"
+		switch {
+		case hasStaticZT05Facts:
+			summary = "All inspected routes enforce auth, token expiration, and rate limiting"
+		case hasWinZT05Facts && hasADZT05Facts:
+			summary = "All inspected Windows and Active Directory authentication controls enforced"
+		case hasWinZT05Facts:
+			summary = "All inspected Windows remote authentication controls enforced"
+		case hasADZT05Facts:
+			summary = "No Active Directory authentication or delegation weaknesses detected"
+		}
 		return zerotrust.WithPartialHosts(core.ZeroTrustLawAssessment{
 			ID:      core.LawZT05,
 			Name:    name,
 			Status:  core.ZTPass,
 			Score:   &score,
-			Summary: "All inspected routes enforce auth, token expiration, and rate limiting",
+			Summary: summary,
 		}, partial)
 	}
 
@@ -827,7 +1057,7 @@ func assessLawZT05(eval core.EvalContext, zt05Findings []core.Finding) core.Zero
 		case RuleZT05MissingRateLimit:
 			score -= 15
 		default:
-			score -= 20
+			score -= zerotrust.SeverityDeduction(f.Severity)
 		}
 	}
 	if score < 0 {
@@ -837,6 +1067,11 @@ func assessLawZT05(eval core.EvalContext, zt05Findings []core.Finding) core.Zero
 	status := core.ZTPartial
 	if score == 0 {
 		status = core.ZTFail
+	}
+
+	summary := fmt.Sprintf("%d session and endpoint authentication findings", len(zt05Findings))
+	if len(zt05Findings) == 1 {
+		summary = "1 session and endpoint authentication finding"
 	}
 
 	return zerotrust.WithPartialHosts(core.ZeroTrustLawAssessment{
@@ -845,106 +1080,156 @@ func assessLawZT05(eval core.EvalContext, zt05Findings []core.Finding) core.Zero
 		Status:     status,
 		Score:      &score,
 		FindingIDs: ids,
-		Summary:    fmt.Sprintf("%d session and endpoint authentication findings", len(zt05Findings)),
+		Summary:    summary,
 	}, partial)
 }
 
 // ============================================================================
-// ZT-06: Container & Runtime Least Privilege (Docker + K3s / Kubernetes)
+// ZT-06: Container & Runtime Least Privilege (Docker + K3s / Kubernetes + Host)
 // ============================================================================
 
-func assessLawZT06(eval core.EvalContext, zt06Findings []core.Finding) core.ZeroTrustLawAssessment {
+func assessLawZT06(eval core.EvalContext, zt06Findings, suppressedZT06 []core.Finding) core.ZeroTrustLawAssessment {
 	const name = "Container and runtime least privilege"
 
-	hasK8sRuntime := hasAnyFactKind(eval, k8s.FactKindK8sPod, k8s.FactKindK8sWorkload)
-	if !hasK8sRuntime {
-		if !core.HasContainerInventory(eval) && len(zt06Findings) == 0 {
-			return unassessedLaw(core.LawZT06, name)
-		}
-		// Exact parity with v0.1 container least-privilege scoring when no K8s facts exist (the v0.1
-		// assessment already leaves out and notes partially collected hosts).
-		v1 := zerotrust.EvaluateZeroTrust(eval, zt06Findings)
-		for _, l := range v1.Laws {
-			if l.ID == core.LawZT06 {
-				return l
-			}
-		}
+	cov, partial := zerotrust.CoverageFor(eval, core.LawZT06)
+	hasK8sRuntime := hasAnyFactKind(cov, k8s.FactKindK8sPod, k8s.FactKindK8sWorkload)
+	hasContainerInv := core.HasContainerInventory(cov)
+	hasWinZT06 := zerotrust.HasWindowsZT06Evidence(cov)
+
+	if !hasK8sRuntime && !hasContainerInv && !hasWinZT06 && len(zt06Findings) == 0 {
+		return unassessedLaw(core.LawZT06, name)
 	}
-	_, partial := zerotrust.CoverageFor(eval, core.LawZT06)
-	return zerotrust.WithPartialHosts(assessRuntimeUnitsZT06(eval, zt06Findings), partial)
+	return zerotrust.WithPartialHosts(
+		assessRuntimeUnitsZT06(cov, zt06Findings, suppressedZT06, hasK8sRuntime, hasContainerInv, hasWinZT06),
+		partial,
+	)
 }
 
-// assessRuntimeUnitsZT06 scores Docker containers and non-system K3s / Kubernetes pods and workloads.
-func assessRuntimeUnitsZT06(eval core.EvalContext, zt06Findings []core.Finding) core.ZeroTrustLawAssessment {
+// assessRuntimeUnitsZT06 scores Docker containers, non-system K3s / Kubernetes pods and workloads,
+// and non-container host least-privilege findings (such as Windows Defender / writable autostarts).
+func assessRuntimeUnitsZT06(
+	cov core.EvalContext,
+	zt06Findings, suppressedZT06 []core.Finding,
+	hasK8sRuntime, hasContainerInv, hasWinZT06 bool,
+) core.ZeroTrustLawAssessment {
 	const name = "Container and runtime least privilege"
 
-	totalUnits := 0
-	compliantUnits := 0
+	// 1. Docker runtime containers (shared rule-aligned compliance + suppression logic)
+	dockerTotal, dockerCompliant := zerotrust.EvaluateContainerCompliance(cov, suppressedZT06)
 
-	// 1. Docker runtime containers
-	seenContainers := make(map[string]bool)
-	for _, cf := range eval.FactsOfKind("container.runtime") {
-		cName := strings.TrimPrefix(strings.TrimSpace(strVal(cf.Data, "name")), "/")
-		if cf.TargetID == "" || cName == "" || seenContainers[cf.TargetID+"|"+cName] {
-			continue
-		}
-		seenContainers[cf.TargetID+"|"+cName] = true
-		totalUnits++
-		priv, _ := boolVal(cf.Data, "privileged")
-		sock, _ := boolVal(cf.Data, "docker_sock_mounted")
-		user := strings.ToLower(strings.TrimSpace(strVal(cf.Data, "user")))
-		runRoot, hasRoot := boolVal(cf.Data, "running_as_root")
-		if !hasRoot {
-			runRoot = user == "" || user == "0" || user == "root" || strings.HasPrefix(user, "0:") || strings.HasPrefix(user, "root:")
-		}
-		mounts := strSliceVal(cf.Data, "sensitive_host_mounts")
-		caps := strSliceVal(cf.Data, "dangerous_caps")
-		if !priv && !sock && !runRoot && len(mounts) == 0 && len(caps) == 0 {
-			compliantUnits++
+	// 2. Non-system K3s / Kubernetes pods (and standalone workloads with zero pods)
+	suppressedK8s := make(map[string]bool, len(suppressedZT06))
+	for _, sf := range suppressedZT06 {
+		if id := strings.ToLower(strings.TrimSpace(sf.Asset.ID)); id != "" {
+			suppressedK8s[sf.RuleID+"|"+id] = true
 		}
 	}
 
-	// 2. Non-system K3s / Kubernetes pods (and standalone workloads with zero pods)
+	k8sTotal := 0
+	k8sCompliant := 0
+	seenPods := make(map[string]bool)
 	coveredWorkloads := make(map[string]bool)
-	for _, pf := range eval.FactsOfKind(k8s.FactKindK8sPod) {
+	for _, pf := range cov.FactsOfKind(k8s.FactKindK8sPod) {
 		ns := strings.TrimSpace(strVal(pf.Data, "namespace"))
+		if ns == "" {
+			ns = "default"
+		}
 		sysNS, _ := boolVal(pf.Data, "is_system_namespace")
 		if sysNS || k8s.IsSystemNamespace(ns) {
 			continue
 		}
 		cluster := strings.TrimSpace(strVal(pf.Data, "cluster"))
+		if cluster == "" {
+			cluster = "k3s-default"
+		}
+		pName := strings.TrimSpace(strVal(pf.Data, "name"))
+		if pName == "" {
+			continue
+		}
+		podKey := cluster + "|" + ns + "|" + pName
+		if seenPods[podKey] {
+			continue
+		}
+		seenPods[podKey] = true
 		if wl := strings.TrimSpace(strVal(pf.Data, "workload_name")); wl != "" {
 			coveredWorkloads[cluster+"|"+ns+"|"+wl] = true
 		}
-		totalUnits++
-		if isK8sUnitCompliant(pf.Data) {
-			compliantUnits++
+		k8sTotal++
+		if isK8sUnitCompliant(pf.Data, cluster, ns, pName, suppressedK8s) {
+			k8sCompliant++
 		}
 	}
-	for _, wf := range eval.FactsOfKind(k8s.FactKindK8sWorkload) {
+	seenWorkloads := make(map[string]bool)
+	for _, wf := range cov.FactsOfKind(k8s.FactKindK8sWorkload) {
 		ns := strings.TrimSpace(strVal(wf.Data, "namespace"))
+		if ns == "" {
+			ns = "default"
+		}
 		sysNS, _ := boolVal(wf.Data, "is_system_namespace")
 		if sysNS || k8s.IsSystemNamespace(ns) {
 			continue
 		}
 		cluster := strings.TrimSpace(strVal(wf.Data, "cluster"))
+		if cluster == "" {
+			cluster = "k3s-default"
+		}
 		wName := strings.TrimSpace(strVal(wf.Data, "name"))
-		if coveredWorkloads[cluster+"|"+ns+"|"+wName] {
+		if wName == "" {
 			continue
 		}
-		totalUnits++
-		if isK8sUnitCompliant(wf.Data) {
-			compliantUnits++
+		wlKey := cluster + "|" + ns + "|" + wName
+		if coveredWorkloads[wlKey] || seenWorkloads[wlKey] {
+			continue
+		}
+		seenWorkloads[wlKey] = true
+		k8sTotal++
+		if isK8sUnitCompliant(wf.Data, cluster, ns, wName, suppressedK8s) {
+			k8sCompliant++
 		}
 	}
 
+	totalUnits := dockerTotal + k8sTotal
+	compliantUnits := dockerCompliant + k8sCompliant
+
 	ids := make([]string, 0, len(zt06Findings))
+	var runtimeFindings, otherFindings []core.Finding
 	for _, f := range zt06Findings {
 		ids = append(ids, findingRefID(f))
+		if isZT06RuntimeUnitRule(f.RuleID) {
+			runtimeFindings = append(runtimeFindings, f)
+		} else {
+			otherFindings = append(otherFindings, f)
+		}
 	}
 
 	if totalUnits > 0 {
-		score := int(math.Round(float64(compliantUnits) / float64(totalUnits) * 100))
+		score := zerotrust.RatioScore(compliantUnits, totalUnits)
+		for _, f := range otherFindings {
+			score -= zerotrust.SeverityDeduction(f.Severity)
+		}
+		if compliantUnits == totalUnits {
+			for _, f := range runtimeFindings {
+				score -= zerotrust.SeverityDeduction(f.Severity)
+			}
+		}
+		if score < 0 {
+			score = 0
+		}
+		if len(zt06Findings) > 0 && score >= 100 {
+			score = 99
+		}
+
+		unitLabel := "containers"
+		if k8sTotal > 0 {
+			unitLabel = "containers and pods"
+		}
+		summary := fmt.Sprintf("%d of %d %s meet least-privilege baseline", compliantUnits, totalUnits, unitLabel)
+		if len(otherFindings) == 1 {
+			summary += "; 1 host least-privilege finding"
+		} else if len(otherFindings) > 1 {
+			summary += fmt.Sprintf("; %d host least-privilege findings", len(otherFindings))
+		}
+
 		if compliantUnits == totalUnits && len(zt06Findings) == 0 {
 			score = 100
 			return core.ZeroTrustLawAssessment{
@@ -952,45 +1237,47 @@ func assessRuntimeUnitsZT06(eval core.EvalContext, zt06Findings []core.Finding) 
 				Name:    name,
 				Status:  core.ZTPass,
 				Score:   &score,
-				Summary: fmt.Sprintf("%d of %d containers and pods meet least-privilege baseline", compliantUnits, totalUnits),
+				Summary: summary,
 			}
 		}
-		if compliantUnits == 0 || score <= 0 {
-			score = 0
-			return core.ZeroTrustLawAssessment{
-				ID:         core.LawZT06,
-				Name:       name,
-				Status:     core.ZTFail,
-				Score:      &score,
-				FindingIDs: ids,
-				Summary:    fmt.Sprintf("0 of %d containers and pods meet least-privilege baseline", totalUnits),
-			}
-		}
-		if score >= 100 {
-			score = 50
+		status := core.ZTPartial
+		if score == 0 {
+			status = core.ZTFail
 		}
 		return core.ZeroTrustLawAssessment{
 			ID:         core.LawZT06,
 			Name:       name,
-			Status:     core.ZTPartial,
+			Status:     status,
 			Score:      &score,
 			FindingIDs: ids,
-			Summary:    fmt.Sprintf("%d of %d containers and pods meet least-privilege baseline", compliantUnits, totalUnits),
+			Summary:    summary,
 		}
 	}
 
 	if len(zt06Findings) == 0 {
 		score := 100
+		summary := "No privileged containers or pods detected"
+		switch {
+		case hasContainerInv && hasWinZT06:
+			summary = "No running containers; Windows host least-privilege controls enforced"
+		case hasWinZT06:
+			summary = "Windows Defender real-time protection enabled and autostart paths hardened"
+		case hasContainerInv && !hasK8sRuntime:
+			summary = "No running containers"
+		}
 		return core.ZeroTrustLawAssessment{
 			ID:      core.LawZT06,
 			Name:    name,
 			Status:  core.ZTPass,
 			Score:   &score,
-			Summary: "No privileged containers or pods detected",
+			Summary: summary,
 		}
 	}
 
-	score := 100 - 30*len(zt06Findings)
+	score := 100
+	for _, f := range zt06Findings {
+		score -= zerotrust.SeverityDeduction(f.Severity)
+	}
 	if score < 0 {
 		score = 0
 	}
@@ -998,38 +1285,73 @@ func assessRuntimeUnitsZT06(eval core.EvalContext, zt06Findings []core.Finding) 
 	if score == 0 {
 		status = core.ZTFail
 	}
+	summary := fmt.Sprintf("%d least-privilege findings", len(zt06Findings))
+	if len(zt06Findings) == 1 {
+		summary = "1 least-privilege finding"
+	}
 	return core.ZeroTrustLawAssessment{
 		ID:         core.LawZT06,
 		Name:       name,
 		Status:     status,
 		Score:      &score,
 		FindingIDs: ids,
-		Summary:    fmt.Sprintf("%d least-privilege findings", len(zt06Findings)),
+		Summary:    summary,
 	}
 }
 
-func isK8sUnitCompliant(data map[string]any) bool {
+func isZT06RuntimeUnitRule(ruleID string) bool {
+	switch ruleID {
+	case zerotrust.RuleZT06ContainerPrivilege,
+		k8s.RuleK8sPrivilegedPod,
+		k8s.RuleK8sRootContainer,
+		k8s.RuleK8sSensitiveHostPath,
+		k8s.RuleK8sHostNamespace,
+		k8s.RuleK8sDangerousCapabilities:
+		return true
+	default:
+		return false
+	}
+}
+
+func isK8sUnitCompliant(data map[string]any, cluster, ns, name string, suppressedK8s map[string]bool) bool {
+	assetID := strings.ToLower(fmt.Sprintf("k8s:%s:%s:pod:%s", cluster, ns, name))
+	isSuppressed := func(ruleID string) bool {
+		return suppressedK8s[ruleID+"|"+assetID]
+	}
+
 	hostNet, _ := boolVal(data, "host_network")
 	hostPID, _ := boolVal(data, "host_pid")
 	hostIPC, _ := boolVal(data, "host_ipc")
-	if hostNet || hostPID || hostIPC {
+	if (hostNet || hostPID || hostIPC) && !isSuppressed(k8s.RuleK8sHostNamespace) {
 		return false
 	}
-	if len(strSliceVal(data, "privileged_containers")) > 0 {
+	if len(strSliceVal(data, "privileged_containers")) > 0 && !isSuppressed(k8s.RuleK8sPrivilegedPod) {
 		return false
 	}
-	if len(strSliceVal(data, "root_containers")) > 0 {
+	if len(strSliceVal(data, "root_containers")) > 0 && !isSuppressed(k8s.RuleK8sRootContainer) {
 		return false
 	}
-	if len(strSliceVal(data, "sensitive_host_paths")) > 0 {
-		return false
-	}
-	for _, hp := range strSliceVal(data, "host_paths") {
-		if k8s.IsSensitiveK8sHostPath(hp) {
-			return false
+	hasSensitivePath := len(strSliceVal(data, "sensitive_host_paths")) > 0
+	if !hasSensitivePath {
+		for _, hp := range strSliceVal(data, "host_paths") {
+			if k8s.IsSensitiveK8sHostPath(hp) {
+				hasSensitivePath = true
+				break
+			}
 		}
 	}
-	if len(strSliceVal(data, "dangerous_caps")) > 0 {
+	if hasSensitivePath && !isSuppressed(k8s.RuleK8sSensitiveHostPath) {
+		return false
+	}
+	hasDangerousCap := false
+	for _, c := range strSliceVal(data, "dangerous_caps") {
+		norm := strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(c)), "CAP_")
+		if k8s.IsDangerousCapability(norm) {
+			hasDangerousCap = true
+			break
+		}
+	}
+	if hasDangerousCap && !isSuppressed(k8s.RuleK8sDangerousCapabilities) {
 		return false
 	}
 	return true
@@ -1043,12 +1365,6 @@ func unassessedLaw(id core.ZeroTrustLawID, name string) core.ZeroTrustLawAssessm
 		Score:   nil,
 		Summary: NotAssessedLabel,
 	}
-}
-
-// hasHostFacts reports whether an inside host inspection ran. L0 external recon also emits host.meta and
-// host.socket, so facts observed from outside the target are excluded.
-func hasHostFacts(eval core.EvalContext) bool {
-	return core.HasInternalFacts(eval, "host.meta", "host.user", "host.socket", "container.runtime")
 }
 
 func hasAnyFactKind(eval core.EvalContext, kinds ...string) bool {

@@ -840,10 +840,20 @@ func NewResponseAgentSpec(providers Providers, ledger *security.Ledger, ledgerHo
 				return summary, nil
 			},
 		})
+
+		if shouldExposeAutoDefenseTools(bb, providers) {
+			registerAutoDefenseTools(reg, bb, providers)
+		}
 		return reg
 	}
 
 	playbook := func(ctx context.Context, tools *ToolRegistry, bb *Blackboard) (string, error) {
+		if bb.HasActiveAnomaly() && (providers.WAF != nil || providers.Firewall != nil) {
+			if err := runDeterministicAnomalyMitigation(ctx, tools, bb, providers); err != nil {
+				return "", err
+			}
+		}
+
 		stateMu.Lock()
 		needHarden := !hardened
 		stateMu.Unlock()
@@ -864,16 +874,26 @@ func NewResponseAgentSpec(providers Providers, ledger *security.Ledger, ledgerHo
 		appendLedgerOnce(bb)
 
 		hp := bb.HardeningPlan()
+		wafCount := len(bb.WAFActions())
+		fwCount := len(bb.FirewallActions())
+		if wafCount > 0 || fwCount > 0 {
+			return fmt.Sprintf("Executed autonomous defense (%d WAF action(s), %d firewall hot-deploy action(s)) and synthesized %d hardening steps.", wafCount, fwCount, len(hp.Steps)), nil
+		}
 		if cs, ok := bb.ContainmentSummary(); ok && cs != nil && cs.Triggered {
 			return fmt.Sprintf("Synthesized %d conflict-checked hardening steps and executed emergency containment (%s) linked to forensic bundle %s.", len(hp.Steps), cs.Mode, cs.ForensicBundleID), nil
 		}
 		return fmt.Sprintf("Synthesized %d conflict-checked hardening steps across %d prioritized findings.", len(hp.Steps), len(hp.TopPushFindings)), nil
 	}
 
+	instructions := "Synthesize conflict-free Top-5 + KEV+Public hardening steps (ensuring egress restrictions exempt canary callback endpoints), invoke policy-gated emergency containment when active compromise is present, and finalize response."
+	if providers.WAF != nil || providers.Firewall != nil {
+		instructions = "Synthesize conflict-free Top-5 + KEV+Public hardening steps (ensuring egress restrictions exempt canary callback endpoints), invoke policy-gated emergency containment when active compromise is present, and when active anomaly evidence and auto_defense_policy permit, inspect live WAF and firewall state, preview structured WAF predicates, update TTL-bounded WAF rules, and hot-apply anti-lockout-verified firewall rules."
+	}
+
 	return AgentSpec{
-		Role:     RoleResponse,
-		MaxSteps: DefaultSpecialistMaxSteps,
-		Instructions: "Synthesize conflict-free Top-5 + KEV+Public hardening steps (ensuring egress restrictions exempt canary callback endpoints), invoke policy-gated emergency containment when active compromise is present, and finalize response.",
+		Role:             RoleResponse,
+		MaxSteps:         DefaultSpecialistMaxSteps,
+		Instructions:     instructions,
 		BuildTools:       buildTools,
 		FallbackPlaybook: playbook,
 		EnsureInvariants: playbook,
@@ -894,6 +914,9 @@ func AppendMissionLedgerEntry(ledger *security.Ledger, bb *Blackboard) (security
 		"zero_trust":         bb.ZeroTrust().Summary(),
 		"decoy_proposals":    strconv.Itoa(len(bb.DecoyProposals())),
 		"hardening_steps":    strconv.Itoa(len(bb.HardeningPlan().Steps)),
+		"anomalies_count":    strconv.Itoa(len(bb.Anomalies())),
+		"waf_actions":        strconv.Itoa(len(bb.WAFActions())),
+		"firewall_actions":   strconv.Itoa(len(bb.FirewallActions())),
 		"llm_calls":          strconv.Itoa(bb.TokenUsage().LLMCalls),
 		"total_tokens":       strconv.Itoa(bb.TokenUsage().TotalTokens),
 		"fallback_triggered": strconv.FormatBool(bb.TokenUsage().FallbackTriggered),
@@ -938,6 +961,8 @@ func summarizeMissionStateForPlanner(bb *Blackboard, phase int) map[string]any {
 		"findings_count":      len(findings),
 		"severity_counts":     sevCounts,
 		"public_kev_findings": publicKEV,
+		"anomalies_count":     len(bb.Anomalies()),
+		"fast_triage":         bb.FastTriage(),
 		"completed_agents":    completedAgentNames(bb),
 	}
 }
@@ -997,6 +1022,40 @@ func buildDeterministicCommanderDAG(bb *Blackboard, phase int) ExecutionDAG {
 			Phase:           phase,
 			RecommendedMode: mode,
 			Reason:          reason,
+			Stages:          stages,
+		}
+	}
+
+	// Phase 1 fast-triage anomaly decomposition: skip slow full-surface recon and move directly
+	// to DFIR (only when host compromise + L1 host access) and ResponseAgent WAF/firewall defense.
+	if bb.FastTriage() && bb.HasActiveAnomaly() {
+		var stages []DAGStage
+		if (activeComp || bb.HasHostCompromiseAnomaly()) && bb.Target().SupportsL1() {
+			stages = append(stages, DAGStage{
+				StageID:  "p1-anomaly-dfir",
+				Parallel: false,
+				Tasks: []SpecialistTask{
+					{
+						Agent:     RoleForensics,
+						Objective: "Capture rapid DFIR volatile snapshot and seal Ed25519 evidence bundle for host compromise anomaly",
+					},
+				},
+			})
+		}
+		stages = append(stages, DAGStage{
+			StageID:  "p1-anomaly-response",
+			Parallel: false,
+			Tasks: []SpecialistTask{
+				{
+					Agent:     RoleResponse,
+					Objective: "Mitigate active anomaly via policy-gated WAF rule modification and firewall hot-deployment",
+				},
+			},
+		})
+		return ExecutionDAG{
+			Phase:           1,
+			RecommendedMode: mode,
+			Reason:          "Fast-triage autonomous defense decomposition for active anomaly wakeup",
 			Stages:          stages,
 		}
 	}

@@ -825,6 +825,12 @@ func CalculateZeroTrustScore(assessments []ZeroTrustLawAssessment) ZeroTrustScor
 		if !merged.Status.Valid() {
 			merged.Status = ZTNotAssessed
 		}
+		if merged.Status == ZTNotAssessed {
+			merged.Score = nil
+		} else {
+			resolved := merged.ResolvedScore()
+			merged.Score = &resolved
+		}
 		canonical[idx] = merged
 	}
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -254,8 +255,9 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	}
 	round.finish(allFacts)
 
-	// 2. Persist facts and accumulate user login history observations in SQLite.
-	if _, err := st.UpsertFacts(ctx, allFacts); err != nil {
+	// 2. Persist facts (pruning obsolete facts for targets collected cleanly this round so
+	// Dashboard, MCP, and ChatOps stay aligned with `kyuu audit`) and accumulate user login history.
+	if _, err := st.ReplaceTargetsFacts(ctx, replacedFactTargets(round, allFacts), allFacts); err != nil {
 		return nil, err
 	}
 	loginHistoryDays, err := accumulateLoginHistory(ctx, st, allFacts, scanNow)
@@ -786,6 +788,37 @@ func collectTarget(ctx context.Context, reg *core.Registry, target core.TargetCo
 		facts = append(facts, cFacts...)
 	}
 	return facts, "", nil
+}
+
+// replacedFactTargets returns target IDs whose sources succeeded without error this round so
+// stale facts from earlier scans can be pruned safely while failed sources keep last-known facts.
+func replacedFactTargets(round *auditRound, allFacts []core.Fact) []string {
+	if round != nil && round.failedKinds[core.SourceKindOffline] {
+		return nil
+	}
+	set := make(map[string]bool)
+	if round != nil {
+		for k := range round.okKeys {
+			if k != "" && !round.failedKeys[k] {
+				set[k] = true
+			}
+		}
+	}
+	for _, f := range allFacts {
+		if f.TargetID == "" {
+			continue
+		}
+		if round != nil && round.failedKeys[f.TargetID] {
+			continue
+		}
+		set[f.TargetID] = true
+	}
+	out := make([]string, 0, len(set))
+	for tid := range set {
+		out = append(out, tid)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func accumulateLoginHistory(ctx context.Context, st *store.Store, facts []core.Fact, scanNow time.Time) (map[string]int, error) {

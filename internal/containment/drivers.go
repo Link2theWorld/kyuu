@@ -1,6 +1,7 @@
 package containment
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -57,14 +58,32 @@ type CommandRunner interface {
 	Run(ctx context.Context, binary string, args ...string) ([]byte, error)
 }
 
+// StdinCommandRunner extends CommandRunner for atomic ruleset tools (nft -f -, iptables-restore, pfctl -f -).
+type StdinCommandRunner interface {
+	CommandRunner
+	RunWithStdin(ctx context.Context, stdin []byte, binary string, args ...string) ([]byte, error)
+}
+
 var defaultAllowedBinaries = map[string]bool{
-	BinIPTables:  true,
-	BinIP6Tables: true,
-	BinNFT:       true,
-	BinDocker:    true,
-	BinUsermod:   true,
-	BinPkill:     true,
-	BinSSHKeygen: true,
+	BinIPTables:               true,
+	BinIP6Tables:              true,
+	BinNFT:                    true,
+	"/sbin/nft":               true,
+	"/usr/sbin/iptables":      true,
+	"/usr/sbin/ip6tables":     true,
+	"/sbin/iptables-save":     true,
+	"/sbin/iptables-restore":  true,
+	"/usr/sbin/iptables-save": true,
+	"/usr/sbin/iptables-restore": true,
+	"/sbin/ip6tables-save":       true,
+	"/sbin/ip6tables-restore":    true,
+	"/usr/sbin/ip6tables-save":   true,
+	"/usr/sbin/ip6tables-restore": true,
+	"/sbin/pfctl":             true,
+	BinDocker:                 true,
+	BinUsermod:                true,
+	BinPkill:                  true,
+	BinSSHKeygen:              true,
 }
 
 var forbiddenShellBinaries = map[string]bool{
@@ -128,6 +147,10 @@ func ValidateArgv(allowed map[string]bool, binary string, args ...string) error 
 }
 
 func (r *ExecCommandRunner) Run(ctx context.Context, binary string, args ...string) ([]byte, error) {
+	return r.RunWithStdin(ctx, nil, binary, args...)
+}
+
+func (r *ExecCommandRunner) RunWithStdin(ctx context.Context, stdin []byte, binary string, args ...string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -139,6 +162,9 @@ func (r *ExecCommandRunner) Run(ctx context.Context, binary string, args ...stri
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, binary, args...)
+	if len(stdin) > 0 {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
 	return cmd.CombinedOutput()
 }
 
@@ -146,6 +172,7 @@ func (r *ExecCommandRunner) Run(ctx context.Context, binary string, args ...stri
 type RecordedCommand struct {
 	Binary string   `json:"binary"`
 	Args   []string `json:"args"`
+	Stdin  string   `json:"stdin,omitempty"`
 }
 
 // RecordingCommandRunner records argv executions in memory after verifying ValidateArgv, enabling deterministic unit tests.
@@ -153,6 +180,7 @@ type RecordingCommandRunner struct {
 	mu              sync.Mutex
 	AllowedBinaries map[string]bool
 	Stub            func(ctx context.Context, binary string, args ...string) ([]byte, error)
+	StdinStub       func(ctx context.Context, stdin []byte, binary string, args ...string) ([]byte, error)
 	commands        []RecordedCommand
 }
 
@@ -166,6 +194,10 @@ func NewRecordingCommandRunner() *RecordingCommandRunner {
 }
 
 func (r *RecordingCommandRunner) Run(ctx context.Context, binary string, args ...string) ([]byte, error) {
+	return r.RunWithStdin(ctx, nil, binary, args...)
+}
+
+func (r *RecordingCommandRunner) RunWithStdin(ctx context.Context, stdin []byte, binary string, args ...string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -176,9 +208,14 @@ func (r *RecordingCommandRunner) Run(ctx context.Context, binary string, args ..
 	r.commands = append(r.commands, RecordedCommand{
 		Binary: binary,
 		Args:   append([]string(nil), args...),
+		Stdin:  string(stdin),
 	})
+	stdinStub := r.StdinStub
 	stub := r.Stub
 	r.mu.Unlock()
+	if stdinStub != nil {
+		return stdinStub(ctx, stdin, binary, args...)
+	}
 	if stub != nil {
 		return stub(ctx, binary, args...)
 	}
@@ -194,6 +231,7 @@ func (r *RecordingCommandRunner) Commands() []RecordedCommand {
 		out[i] = RecordedCommand{
 			Binary: c.Binary,
 			Args:   append([]string(nil), c.Args...),
+			Stdin:  c.Stdin,
 		}
 	}
 	return out

@@ -100,6 +100,8 @@ type BlackboardConfig struct {
 	Goal                  string
 	Target                TargetSpec
 	InitialMode           MissionMode
+	FastTriage            bool
+	AutoDefense           AutoDefensePolicy
 	CallbackURL           string
 	ContainmentMode       string
 	EncryptForensicBundle bool
@@ -143,7 +145,13 @@ type Blackboard struct {
 
 	alerts     []core.IntrusionAlert
 	trapEvents []core.TrapTriggerEvent
+	anomalies  []AnomalySummary
+	fastTriage bool
+	autoDef    AutoDefensePolicy
 	stack      StackFingerprint
+
+	wafActions      []WAFRuleResult
+	firewallActions []FirewallDeployResult
 
 	forensicSnap      *ForensicSnapshotSummary
 	forensicAnalysis  *ForensicAnalysis
@@ -195,6 +203,8 @@ func NewBlackboard(cfg BlackboardConfig) *Blackboard {
 		missionID:          missionID,
 		goal:               goal,
 		target:             cloneTargetSpec(cfg.Target),
+		fastTriage:         cfg.FastTriage,
+		autoDef:            cfg.AutoDefense,
 		callbackURL:        strings.TrimSpace(cfg.CallbackURL),
 		containmentMode:    strings.TrimSpace(cfg.ContainmentMode),
 		encryptForensics:   cfg.EncryptForensicBundle,
@@ -713,6 +723,7 @@ func (b *Blackboard) Findings() []core.Finding {
 }
 
 // SetZeroTrust merges assessed Zero Trust laws into the blackboard's 6-law Zero Trust score.
+// When multiple partial module runs report on the same law, FindingIDs are unioned rather than dropped.
 func (b *Blackboard) SetZeroTrust(_ AgentRole, score core.ZeroTrustScore) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -732,8 +743,18 @@ func (b *Blackboard) SetZeroTrust(_ AgentRole, score core.ZeroTrustScore) {
 			continue
 		}
 		prev, ok := byID[incoming.ID]
-		if !ok || prev.Status == core.ZTNotAssessed || incoming.ResolvedScore() < prev.ResolvedScore() {
+		if !ok || prev.Status == core.ZTNotAssessed {
 			byID[incoming.ID] = incoming
+			continue
+		}
+		combinedIDs := mergeUniqueStrings(prev.FindingIDs, incoming.FindingIDs)
+		if incoming.ResolvedScore() < prev.ResolvedScore() {
+			next := incoming
+			next.FindingIDs = combinedIDs
+			byID[incoming.ID] = next
+		} else {
+			prev.FindingIDs = combinedIDs
+			byID[incoming.ID] = prev
 		}
 	}
 	list := make([]core.ZeroTrustLawAssessment, 0, len(byID))
@@ -741,6 +762,17 @@ func (b *Blackboard) SetZeroTrust(_ AgentRole, score core.ZeroTrustScore) {
 		list = append(list, law)
 	}
 	b.zeroTrust = core.CalculateZeroTrustScore(list)
+}
+
+// ReplaceZeroTrust atomically replaces the blackboard's Zero Trust score with a consolidated
+// evaluation over the complete set of accumulated facts and findings.
+func (b *Blackboard) ReplaceZeroTrust(score core.ZeroTrustScore) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(score.Laws) == 0 || score.AssessedCount == 0 {
+		return
+	}
+	b.zeroTrust = core.CalculateZeroTrustScore(score.Laws)
 }
 
 // ZeroTrust returns the current 6-law Zero Trust score.
@@ -812,6 +844,114 @@ func (b *Blackboard) TrapEvents() []core.TrapTriggerEvent {
 	defer b.mu.RUnlock()
 	out := make([]core.TrapTriggerEvent, len(b.trapEvents))
 	copy(out, b.trapEvents)
+	return out
+}
+
+// FastTriage reports whether the mission was awakened for low-latency anomaly triage.
+func (b *Blackboard) FastTriage() bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.fastTriage
+}
+
+// AutoDefensePolicy returns the active autonomous WAF/firewall guardrail policy.
+func (b *Blackboard) AutoDefensePolicy() AutoDefensePolicy {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.autoDef
+}
+
+// AddAnomalies records normalized anomaly bundles onto the blackboard and escalates MissionMode monotonically.
+func (b *Blackboard) AddAnomalies(actor AgentRole, incoming []AnomalySummary) {
+	if len(incoming) == 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, a := range incoming {
+		b.anomalies = append(b.anomalies, cloneAnomalySummary(a))
+		switch {
+		case a.Severity == core.RiskIntrusion || a.Category == "canary_intrusion" || a.Category == "host_compromise":
+			b.activeCompromiseFlag = true
+			b.escalateModeLocked(ModeEmergencyIR, actor, fmt.Sprintf("anomaly %s (%s/%s)", firstNonEmpty(a.BundleID, a.Signature), a.Category, a.Severity))
+		case a.Severity.Weight() >= core.RiskHigh.Weight():
+			b.escalateModeLocked(ModeIntrusionHunt, actor, fmt.Sprintf("anomaly %s (%s/%s)", firstNonEmpty(a.BundleID, a.Signature), a.Category, a.Severity))
+		}
+	}
+}
+
+// Anomalies returns a deep copy of recorded anomaly evidence summaries.
+func (b *Blackboard) Anomalies() []AnomalySummary {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if len(b.anomalies) == 0 {
+		return nil
+	}
+	out := make([]AnomalySummary, len(b.anomalies))
+	for i, a := range b.anomalies {
+		out[i] = cloneAnomalySummary(a)
+	}
+	return out
+}
+
+// HasActiveAnomaly reports whether one or more anomaly bundles triggered this mission.
+func (b *Blackboard) HasActiveAnomaly() bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return len(b.anomalies) > 0
+}
+
+// HasHostCompromiseAnomaly reports whether any anomaly indicates host-level compromise or internal canary intrusion.
+func (b *Blackboard) HasHostCompromiseAnomaly() bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	for _, a := range b.anomalies {
+		if a.Severity == core.RiskIntrusion || a.Category == "canary_intrusion" || a.Category == "host_compromise" {
+			return true
+		}
+	}
+	return false
+}
+
+// AddWAFAction appends a structured WAF rule result onto the blackboard.
+func (b *Blackboard) AddWAFAction(res WAFRuleResult) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.wafActions = append(b.wafActions, cloneWAFRuleResult(res))
+}
+
+// WAFActions returns a deep copy of all WAF actions taken during this mission.
+func (b *Blackboard) WAFActions() []WAFRuleResult {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if len(b.wafActions) == 0 {
+		return nil
+	}
+	out := make([]WAFRuleResult, len(b.wafActions))
+	for i, a := range b.wafActions {
+		out[i] = cloneWAFRuleResult(a)
+	}
+	return out
+}
+
+// AddFirewallAction appends a structured firewall hot-deployment result onto the blackboard.
+func (b *Blackboard) AddFirewallAction(res FirewallDeployResult) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.firewallActions = append(b.firewallActions, cloneFirewallDeployResult(res))
+}
+
+// FirewallActions returns a deep copy of all firewall hot-deploy actions taken during this mission.
+func (b *Blackboard) FirewallActions() []FirewallDeployResult {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if len(b.firewallActions) == 0 {
+		return nil
+	}
+	out := make([]FirewallDeployResult, len(b.firewallActions))
+	for i, a := range b.firewallActions {
+		out[i] = cloneFirewallDeployResult(a)
+	}
 	return out
 }
 
@@ -1673,6 +1813,56 @@ func cloneDAG(d ExecutionDAG) ExecutionDAG {
 			}
 			cp.Stages[i] = sc
 		}
+	}
+	return cp
+}
+
+func cloneAnomalySummary(a AnomalySummary) AnomalySummary {
+	cp := a
+	if len(a.SourceIPs) > 0 {
+		cp.SourceIPs = append([]string(nil), a.SourceIPs...)
+	}
+	if len(a.SourceCIDRs) > 0 {
+		cp.SourceCIDRs = append([]string(nil), a.SourceCIDRs...)
+	}
+	if len(a.UserAgents) > 0 {
+		cp.UserAgents = append([]string(nil), a.UserAgents...)
+	}
+	if len(a.Paths) > 0 {
+		cp.Paths = append([]string(nil), a.Paths...)
+	}
+	if len(a.Methods) > 0 {
+		cp.Methods = append([]string(nil), a.Methods...)
+	}
+	if len(a.Signals) > 0 {
+		cp.Signals = append([]string(nil), a.Signals...)
+	}
+	if len(a.MITRE) > 0 {
+		cp.MITRE = append([]string(nil), a.MITRE...)
+	}
+	return cp
+}
+
+func cloneWAFRuleResult(r WAFRuleResult) WAFRuleResult {
+	cp := r
+	if r.ExpiresAt != nil {
+		t := *r.ExpiresAt
+		cp.ExpiresAt = &t
+	}
+	if len(r.Warnings) > 0 {
+		cp.Warnings = append([]string(nil), r.Warnings...)
+	}
+	return cp
+}
+
+func cloneFirewallDeployResult(r FirewallDeployResult) FirewallDeployResult {
+	cp := r
+	if r.ExpiresAt != nil {
+		t := *r.ExpiresAt
+		cp.ExpiresAt = &t
+	}
+	if len(r.Warnings) > 0 {
+		cp.Warnings = append([]string(nil), r.Warnings...)
 	}
 	return cp
 }

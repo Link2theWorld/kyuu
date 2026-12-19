@@ -208,6 +208,15 @@ func guardCheck(c Candidate, cfg ClassifierConfig) (string, string) {
 		if port == 22 || port == sshPort {
 			return "ssh_port", fmt.Sprintf("port %d carries SSH", port)
 		}
+	case ActionRateLimitPort:
+		port := c.RateLimit.Port
+		sshPort := 22
+		if p, ok := cfg.SSHPorts[c.TargetID]; ok && p > 0 {
+			sshPort = p
+		}
+		if port == 22 || port == sshPort {
+			return "ssh_port", fmt.Sprintf("port %d carries SSH", port)
+		}
 	case ActionBlockOOBEgress:
 		for _, d := range append(append([]string(nil), c.Egress.Domains...), c.Egress.Suffixes...) {
 			for _, root := range protectedRootDomains {
@@ -220,6 +229,13 @@ func guardCheck(c Candidate, cfg ClassifierConfig) (string, string) {
 		p, _ := c.SourcePrefix()
 		if (p.Addr().Is4() && p.Bits() < 8) || (p.Addr().Is6() && p.Bits() < 32) {
 			return "too_broad", "network wider than /8 (IPv4) or /32 (IPv6)"
+		}
+		if p.Addr().Is6() {
+			for _, emb := range localIPv4EmbeddedV6CIDRs {
+				if p.Overlaps(emb) {
+					return "protected_address", "IPv6 source overlaps IPv4-embedded/mapped prefix"
+				}
+			}
 		}
 		if p.Bits() == p.Addr().BitLen() {
 			if err := cfg.Guard.CheckIPAllowed(p.Addr()); err != nil {
@@ -260,6 +276,11 @@ func defaultJudgement(c Candidate, cfg ClassifierConfig) Decision {
 			return decide(VerdictExecute, "no_auth", "service has no auth by default or auth is off")
 		}
 		return decide(VerdictAsk, "auth_unknown", "service may enforce its own login")
+	case ActionRateLimitPort:
+		if c.Confirmed || severityAtLeast(c.Severity, core.RiskHigh) {
+			return decide(VerdictExecute, "anomaly_rate_limit", "rate-limit port in response to high-severity anomaly")
+		}
+		return decide(VerdictAsk, "evidence_below_high", "rate-limit trigger below HIGH")
 	case ActionBlockOOBEgress:
 		if c.NonCoreHost {
 			return decide(VerdictAsk, "non_core_host", "host is marked non-core")

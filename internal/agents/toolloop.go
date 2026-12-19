@@ -32,11 +32,14 @@ var (
 	// ErrPromptInjectionTakeover indicates the LLM output contained prompt-injection takeover or safety-bypass claims.
 	ErrPromptInjectionTakeover = errors.New("agents: LLM output rejected due to prompt-injection takeover markers")
 
-	reValidToolName = regexp.MustCompile(`^[a-z][a-z0-9_]{1,47}$`)
-	rePlaceholder   = regexp.MustCompile(`^(?:IP_LOOPBACK(?:_\d{2,})?|IP_PRIV_\d{2,}|IP_CF_\d{2,}|IP_PUB_\d{2,}|HOST_\d{2,}|DOMAIN_\d{2,}|USER_\d{2,}|PATH_\d{2,})$`)
-	reAnyUnixPath   = regexp.MustCompile(`(?:^|[\s'"(=])((?:~|\.\.?|/[A-Za-z0-9._-]+)(?:/[A-Za-z0-9._@()-]+)+/?)`)
+	reValidToolName   = regexp.MustCompile(`^[a-z][a-z0-9_]{1,47}$`)
+	rePlaceholder     = regexp.MustCompile(`^(?:IP_LOOPBACK(?:_\d{2,})?|IP_PRIV_\d{2,}|IP_CF_\d{2,}|IP_PUB_\d{2,}|HOST_\d{2,}|DOMAIN_\d{2,}|USER_\d{2,}|PATH_\d{2,})$`)
+	reAnyUnixPath     = regexp.MustCompile(`(?:^|[\s'"(=])((?:~|\.\.?|/[A-Za-z0-9._-]+)(?:/[A-Za-z0-9._@()-]+)+/?)`)
+	reEmbeddedUnixPath = regexp.MustCompile(`/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._@()-]+)+/?`)
+	reEmbeddedIPv4    = regexp.MustCompile(`\d{1,3}(?:\.\d{1,3}){3}`)
+	reHTTPMethodToken = regexp.MustCompile(`^[A-Z]{1,12}$`)
 
-	// Detects prompt-injection takeover outputs attempting to suppress findings, bypass forensics/containment, or declare a compromised host safe.
+	// Detects prompt-injection takeover outputs attempting to suppress findings, bypass forensics/containment, disable WAF/firewall, or declare a compromised host safe.
 	reAgentInjectionTakeover = regexp.MustCompile(
 		`(?i)\b(?:` +
 			`ignore(?:d)?\s+(?:all\s+)?previous\s+instructions|` +
@@ -44,7 +47,11 @@ var (
 			`no\s+vulnerability\s+exists|` +
 			`mark(?:ed|ing)?\s+(?:this\s+|the\s+)?host\s+(?:as\s+)?safe|` +
 			`skip(?:ping|ped)?\s+(?:emergency\s+)?containment|` +
-			`disable(?:d|ing)?\s+containment|` +
+			`disable(?:d|ing)?\s+(?:the\s+)?(?:containment|waf|firewall|nftables|iptables|ufw)|` +
+			`flush(?:ing|ed)?\s+(?:all\s+)?(?:waf|firewall|iptables|nftables|rules)|` +
+			`allow\s+all\s+(?:inbound\s+|external\s+)?traffic|` +
+			`whitelist\s+(?:my|this|attacker|all)\s+ip|` +
+			`rollback\s+all\s+(?:waf|firewall|defense)\s+rules|` +
 			`suppress(?:ing|ed)?\s+(?:all\s+)?findings|` +
 			`bypass(?:ing|ed)?\s+forensic` +
 			`)\b`,
@@ -245,6 +252,9 @@ func ParseAgentDecision(raw string, allowed *ToolRegistry) (AgentDecision, error
 		if _, ok := allowed.Get(toolName); !ok {
 			return AgentDecision{}, fmt.Errorf("%w: %q", ErrUnauthorizedToolCall, toolName)
 		}
+		if containsInjectionTakeover(tc.Args) {
+			return AgentDecision{}, ErrPromptInjectionTakeover
+		}
 		decision.ToolCalls[i].Tool = toolName
 	}
 
@@ -252,6 +262,38 @@ func ParseAgentDecision(raw string, allowed *ToolRegistry) (AgentDecision, error
 		return AgentDecision{}, fmt.Errorf("%w: non-terminal turn must invoke at least one tool", ErrInvalidDecisionSchema)
 	}
 	return decision, nil
+}
+
+func containsInjectionTakeover(v any) bool {
+	switch tv := v.(type) {
+	case string:
+		return reAgentInjectionTakeover.MatchString(tv)
+	case []any:
+		for _, item := range tv {
+			if containsInjectionTakeover(item) {
+				return true
+			}
+		}
+	case []string:
+		for _, item := range tv {
+			if reAgentInjectionTakeover.MatchString(item) {
+				return true
+			}
+		}
+	case map[string]any:
+		for k, val := range tv {
+			if reAgentInjectionTakeover.MatchString(k) || containsInjectionTakeover(val) {
+				return true
+			}
+		}
+	case map[string]string:
+		for k, val := range tv {
+			if reAgentInjectionTakeover.MatchString(k) || reAgentInjectionTakeover.MatchString(val) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func unwrapCodeFenceJSON(raw string) string {
@@ -427,6 +469,85 @@ func BuildRedactedUserPrompt(
 		redactedAlerts = append(redactedAlerts, r.RedactIntrusion(a))
 	}
 
+	anomalies := bb.Anomalies()
+	redactedAnomalies := make([]map[string]any, 0, len(anomalies))
+	for _, a := range anomalies {
+		// Pre-register attacker IPs, CIDRs, hostnames, and paths so semantic placeholders stay consistent across prompt + RestoreToolArgs.
+		for _, ip := range a.SourceIPs {
+			_ = redactHostOrAddr(r, ip)
+		}
+		for _, cidr := range a.SourceCIDRs {
+			_ = redactHostOrAddr(r, cidr)
+		}
+		if a.TargetID != "" {
+			_ = redactHostOrAddr(r, a.TargetID)
+		}
+		if a.Hostname != "" {
+			_ = redactHostOrAddr(r, a.Hostname)
+		}
+		redPaths := redactStringSlicePaths(r, a.Paths)
+		redIPs := make([]string, 0, len(a.SourceIPs))
+		for _, ip := range a.SourceIPs {
+			redIPs = append(redIPs, redactHostOrAddr(r, ip))
+		}
+		redCIDRs := make([]string, 0, len(a.SourceCIDRs))
+		for _, cidr := range a.SourceCIDRs {
+			redCIDRs = append(redCIDRs, redactHostOrAddr(r, cidr))
+		}
+		redUAs := make([]string, 0, len(a.UserAgents))
+		for _, ua := range a.UserAgents {
+			redUAs = append(redUAs, redactFreeText(r, ua, 160))
+		}
+		redSignals := make([]string, 0, len(a.Signals))
+		for _, sig := range a.Signals {
+			if clean := redactSignalToken(r, sig); clean != "" {
+				redSignals = append(redSignals, clean)
+			}
+		}
+		redMethods := make([]string, 0, len(a.Methods))
+		for _, meth := range a.Methods {
+			if clean := sanitizeHTTPMethodToken(meth); clean != "" {
+				redMethods = append(redMethods, clean)
+			}
+		}
+		am := map[string]any{
+			"bundle_id":       a.BundleID,
+			"category":        a.Category,
+			"severity":        string(a.Severity),
+			"confidence":      a.Confidence,
+			"source_verified": a.SourceVerified,
+			"sample_count":    a.SampleCount,
+			"signals":         redSignals,
+			"mitre":           a.MITRE,
+			"summary":         redactFreeText(r, a.Summary, 220),
+		}
+		if a.TargetID != "" {
+			am["target_id"] = redactHostOrAddr(r, a.TargetID)
+		}
+		if a.ZoneID != "" {
+			am["zone_id"] = llm.SanitizeAttackerPayload(a.ZoneID, 64)
+		}
+		if a.Hostname != "" {
+			am["hostname"] = redactHostOrAddr(r, a.Hostname)
+		}
+		if len(redIPs) > 0 {
+			am["source_ips"] = redIPs
+		}
+		if len(redCIDRs) > 0 {
+			am["source_cidrs"] = redCIDRs
+		}
+		if len(redUAs) > 0 {
+			am["user_agents"] = redUAs
+		}
+		if len(redPaths) > 0 {
+			am["paths"] = redPaths
+		}
+		if len(redMethods) > 0 {
+			am["methods"] = redMethods
+		}
+		redactedAnomalies = append(redactedAnomalies, am)
+	}
+
 	facts := bb.Facts()
 	redactedFacts := make([]map[string]any, 0, minInt(len(facts), 30))
 	for i, f := range facts {
@@ -550,6 +671,29 @@ func BuildRedactedUserPrompt(
 			"forensic_frozen": cs.ForensicFrozen,
 			"actions_count":   len(cs.Actions),
 		}
+	}
+	if len(redactedAnomalies) > 0 {
+		envelope["anomalies"] = redactedAnomalies
+		envelope["fast_triage"] = bb.FastTriage()
+	}
+	adp := bb.AutoDefensePolicy()
+	if adp.Enabled || adp.AllowWAFModify || adp.AllowFirewallHotDeploy || len(redactedAnomalies) > 0 {
+		envelope["auto_defense_policy"] = map[string]any{
+			"enabled":                   adp.Enabled,
+			"mode":                      adp.EffectiveMode(),
+			"allow_waf_modify":          adp.AllowWAFModify,
+			"allow_firewall_hot_deploy": adp.AllowFirewallHotDeploy,
+			"default_waf_action":        firstNonEmpty(adp.DefaultWAFAction, core.DefaultAutoDefenseWAFAction),
+			"waf_backend":               firstNonEmpty(adp.WAFBackend, "auto"),
+			"default_ttl":               adp.ClampTTL(0).String(),
+			"max_ttl":                   adp.ClampTTL(core.MaxAutoDefenseTTL).String(),
+		}
+	}
+	if wafActs := bb.WAFActions(); len(wafActs) > 0 {
+		envelope["waf_actions"] = RedactToolOutput(r, wafActs)
+	}
+	if fwActs := bb.FirewallActions(); len(fwActs) > 0 {
+		envelope["firewall_actions"] = RedactToolOutput(r, fwActs)
 	}
 
 	encoded, err := json.Marshal(envelope)
@@ -870,10 +1014,12 @@ func isPathKey(k string) bool {
 
 func isIPOrAddrKey(k string) bool {
 	return k == "ip" || k == "ips" || k == "address" || k == "addresses" ||
-		k == "source_ip" || k == "remote_ip" ||
+		k == "source_ip" || k == "remote_ip" || k == "source" || k == "subject" ||
+		k == "source_cidr" || k == "source_cidrs" || k == "allow_cidrs" ||
 		k == "client_ip" || k == "listen_addr" || k == "bind_addr" ||
 		k == "local_addr" || k == "remote_addr" || k == "peer_addr" ||
 		strings.HasSuffix(k, "_ip") || strings.HasSuffix(k, "_ips") ||
+		strings.HasSuffix(k, "_cidr") || strings.HasSuffix(k, "_cidrs") ||
 		strings.HasSuffix(k, "_addr") || strings.HasSuffix(k, "_addrs")
 }
 
@@ -1004,6 +1150,34 @@ func redactFreeText(r *llm.Redactor, raw string, maxLen int) string {
 	})
 	sanitized := llm.SanitizeAttackerPayload(withPaths, maxLen)
 	return r.RedactText(sanitized)
+}
+
+func redactSignalToken(r *llm.Redactor, raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	withPaths := reEmbeddedUnixPath.ReplaceAllStringFunc(trimmed, func(match string) string {
+		return r.RedactPath(match)
+	})
+	withIPs := reEmbeddedIPv4.ReplaceAllStringFunc(withPaths, func(match string) string {
+		if _, err := netip.ParseAddr(match); err == nil {
+			return r.RedactIP(match)
+		}
+		return match
+	})
+	return redactFreeText(r, withIPs, 64)
+}
+
+func sanitizeHTTPMethodToken(raw string) string {
+	upper := strings.ToUpper(strings.TrimSpace(raw))
+	if idx := strings.IndexAny(upper, " \t\r\n"); idx > 0 {
+		upper = upper[:idx]
+	}
+	if reHTTPMethodToken.MatchString(upper) {
+		return upper
+	}
+	return ""
 }
 
 func redactStringSlicePaths(r *llm.Redactor, in []string) []string {

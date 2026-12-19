@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Link2theWorld/kyuu/internal/anomaly"
 	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
@@ -79,6 +80,17 @@ type ServeOptions struct {
 	SMTPAddr     string
 	// DecoyListen overrides net.Listen for the Postgres and SMTP decoy listeners (tests).
 	DecoyListen func(network, address string) (net.Listener, error)
+
+	// Autonomous anomaly detection & Kyuu wakeup -> WAF/firewall hot-deploy options.
+	AutoDefend               bool
+	AutoDefenseMode          string
+	AllowWAFModify           bool
+	AllowFirewallHotDeploy   bool
+	TarpitDBPath             string
+	AutoDefenseWebhookSecret []byte
+	AutoDefenseLLMClient     llm.Client
+	AutoDefenseHotDeployOpts HotDeployOptions
+	OnWakeCompleted          func(anomaly.WakeRecord)
 }
 
 // DemoOptions configures `kyuu demo`.
@@ -748,8 +760,76 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		}
 	}
 
+	var autoDefSvc *AutoDefenseService
+	webhookOptIn := cfg.AutoDefense.WebhookEnabled || len(opts.AutoDefenseWebhookSecret) > 0
+	autoDefEnabled := cfg.AutoDefense.Enabled ||
+		opts.AutoDefend ||
+		opts.AllowWAFModify ||
+		opts.AllowFirewallHotDeploy ||
+		strings.TrimSpace(opts.AutoDefenseMode) != ""
+	wantAutoDefense := autoDefEnabled || webhookOptIn
+	if wantAutoDefense {
+		adPolicy, err := anomaly.PolicyFromConfig(cfg.AutoDefense)
+		if err != nil {
+			return err
+		}
+		if autoDefEnabled {
+			adPolicy.Enabled = true
+		}
+		if strings.TrimSpace(opts.AutoDefenseMode) != "" {
+			parsedMode, err := ParseAutoDefenseMode(opts.AutoDefenseMode)
+			if err != nil {
+				return err
+			}
+			adPolicy.Mode = parsedMode
+		}
+		if opts.AllowWAFModify {
+			adPolicy.AllowWAFModify = true
+		}
+		if opts.AllowFirewallHotDeploy {
+			adPolicy.AllowFirewallHotDeploy = true
+		}
+		_, _, tarpitPoll, _ := cfg.AutoDefense.EffectiveTimings()
+		hdOpts := opts.AutoDefenseHotDeployOpts
+		if hdOpts.Host == nil && opts.EnforcementChannel != nil {
+			hdOpts.Host = opts.EnforcementChannel
+		}
+		adVault := vault
+		if adVault == nil {
+			adVault, _ = OpenVaultIfNeeded(g, cfg, false)
+		}
+		var webhookSecret []byte
+		if webhookOptIn {
+			webhookSecret = resolveAutoDefenseWebhookSecret(cfg, adVault, opts.AutoDefenseWebhookSecret)
+		}
+		autoDefSvc, err = NewAutoDefenseService(AutoDefenseServiceConfig{
+			Global:             g,
+			Config:             cfg,
+			Store:              st,
+			Vault:              adVault,
+			Ledger:             ledger,
+			Policy:             adPolicy,
+			TarpitSnapshotPath: firstNonEmpty(opts.TarpitDBPath, cfg.AutoDefense.TarpitSnapshotPath),
+			TarpitPollInterval: tarpitPoll,
+			WebhookEnabled:     webhookOptIn,
+			WebhookSecret:      webhookSecret,
+			HotDeployOptions:   hdOpts,
+			LLMClient:          opts.AutoDefenseLLMClient,
+			Out:                writeOut,
+			OnWakeCompleted:    opts.OnWakeCompleted,
+		})
+		if err != nil {
+			return err
+		}
+		defer func() {
+			stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = autoDefSvc.Stop(stopCtx)
+		}()
+	}
+
 	var onIntrusionHook func(core.IntrusionAlert)
-	if autoResponder != nil || enforceRT != nil {
+	if autoResponder != nil || enforceRT != nil || autoDefSvc != nil {
 		onIntrusionHook = func(alert core.IntrusionAlert) {
 			if enforceRT != nil {
 				enforceWG.Add(1)
@@ -760,6 +840,9 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			}
 			if autoResponder != nil {
 				_, _ = autoResponder.HandleIntrusion(ctx, alert)
+			}
+			if autoDefSvc != nil {
+				autoDefSvc.SubmitTrapEvent(ctx, alert.Event, &alert)
 			}
 		}
 	}
@@ -950,8 +1033,14 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		}
 	}
 
+	if autoDefSvc != nil {
+		autoDefSvc.Start(ctx)
+		writeOut(fmt.Sprintf(" KYUU auto-defense · enabled=%t · mode=%s · waf_modify=%t · firewall_hot_deploy=%t",
+			autoDefSvc.Stats().Enabled, autoDefSvc.Stats().Mode, autoDefSvc.Stats().AllowWAFModify, autoDefSvc.Stats().AllowFirewallDeploy))
+	}
+
 	separateDashboard := enableDashboard && dashboardAddr != "" && dashboardAddr != cfg.Serve.ListenAddr
-	primaryHandler := buildServeHTTPHandler(receiver, dashSrv, !separateDashboard, chatRuntime)
+	primaryHandler := buildServeHTTPHandler(receiver, dashSrv, !separateDashboard, chatRuntime, autoDefSvc)
 
 	httpSrv := &http.Server{
 		Handler:           primaryHandler,
@@ -1040,6 +1129,9 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 	shutdownAll := func() {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		if autoDefSvc != nil {
+			_ = autoDefSvc.Stop(shutCtx)
+		}
 		_ = httpSrv.Shutdown(shutCtx)
 		if dashHTTPSrv != nil {
 			_ = dashHTTPSrv.Shutdown(shutCtx)
@@ -1062,12 +1154,23 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 					}
 				}
 			}
+			if autoDefSvc != nil {
+				if fs, fErr := st.ListFindings(ctx, store.FindingFilter{ActiveOnly: true}); fErr == nil {
+					autoDefSvc.SubmitFindings(ctx, fs)
+				}
+				if cfFacts, cErr := st.ListFacts(ctx, "", "cloudflare.security_event_correlation"); cErr == nil {
+					autoDefSvc.SubmitFacts(ctx, cfFacts)
+				}
+			}
 			sweepEnforcement()
 		case <-enforceTick:
 			sweepEnforcement()
 		case <-wafExpiryTicker.C:
 			if _, err := revokeExpiredWAFRules(ctx, cfg, wafGate, g.nowUTC()); err != nil {
 				_, _ = fmt.Fprintf(g.stderr(), "Cloudflare expiry: %v\n", err)
+			}
+			if autoDefSvc != nil {
+				_, _ = autoDefSvc.ExpireDue(ctx)
 			}
 		case <-dailyTicker.C:
 			_, _ = st.PruneRetention(ctx, cfg.Storage.RetentionDays, g.nowUTC())
@@ -1093,16 +1196,24 @@ func serveAuditErrorLines(err error) []string {
 	return []string{" KYUU serve · audit failed · " + ui.SanitizeCopy(core.SourceErrorText(err.Error()))}
 }
 
-func buildServeHTTPHandler(receiver http.Handler, dashSrv *dashboard.Server, mountDashboard bool, chatRuntime *chatopsRuntime) http.Handler {
-	if (!mountDashboard || dashSrv == nil) && chatRuntime == nil {
+func buildServeHTTPHandler(receiver http.Handler, dashSrv *dashboard.Server, mountDashboard bool, chatRuntime *chatopsRuntime, autoDefSvc *AutoDefenseService) http.Handler {
+	if (!mountDashboard || dashSrv == nil) && chatRuntime == nil && autoDefSvc == nil {
 		return receiver
 	}
 	dashHandler := http.Handler(nil)
 	if mountDashboard && dashSrv != nil {
 		dashHandler = dashSrv.Handler()
 	}
+	autoDefHandler := http.Handler(nil)
+	if autoDefSvc != nil {
+		autoDefHandler = autoDefSvc.HTTPHandler()
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
+		if autoDefHandler != nil && (p == "/_kyuu/anomalies" || p == "/_kyuu/auto-defense/status") {
+			autoDefHandler.ServeHTTP(w, r)
+			return
+		}
 		if chatRuntime != nil && (p == "/slack/interactions" || p == "/slack" || p == "/discord/interactions" || p == "/discord") {
 			chatRuntime.handler.ServeHTTP(w, r)
 			return

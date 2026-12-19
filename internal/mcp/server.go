@@ -20,7 +20,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/traps"
 	"github.com/Link2theWorld/kyuu/internal/ui"
-	"github.com/Link2theWorld/kyuu/internal/zerotrust"
+	"github.com/Link2theWorld/kyuu/internal/ztv2"
 )
 
 // Tool names exposed by KYUU's read-only MCP server.
@@ -658,7 +658,7 @@ func (s *Server) callZeroTrustScore(ctx context.Context, rawArgs json.RawMessage
 	if s.cfg.ZeroTrustEval != nil {
 		zt = s.cfg.ZeroTrustEval(ctx, facts, findings)
 	} else {
-		zt = evaluateZeroTrustFromStore(facts, findings, s.nowUTC())
+		zt = evaluateZeroTrustFromStore(ctx, facts, findings, s.nowUTC())
 	}
 
 	view := redactZeroTrustForMCP(s.redactor, zt)
@@ -667,13 +667,13 @@ func (s *Server) callZeroTrustScore(ctx context.Context, rawArgs json.RawMessage
 	})
 }
 
-// evaluateZeroTrustFromStore computes the baseline Zero Trust score via zerotrust.EvaluateZeroTrust
-// and incorporates any explicit ZT-03/ZT-04/ZT-05 law assessments or findings stored by v0.2/v0.3 collectors.
-func evaluateZeroTrustFromStore(facts []core.Fact, findings []core.Finding, now time.Time) core.ZeroTrustScore {
+// evaluateZeroTrustFromStore computes the 6-law Zero Trust score via ztv2.EvaluateAllLaws (matching
+// `kyuu audit` and Dashboard) and applies any explicit pre-assessed law facts (kind == "zerotrust_law").
+func evaluateZeroTrustFromStore(ctx context.Context, facts []core.Fact, findings []core.Finding, now time.Time) core.ZeroTrustScore {
 	eval := core.NewEvalContext(facts, nil, now)
-	base := zerotrust.EvaluateZeroTrust(eval, findings)
+	base := ztv2.EvaluateAllLaws(ctx, eval, findings)
 
-	// Check for explicit pre-assessed law facts (kind == "zerotrust_law") or ZT-03..ZT-05 findings.
+	// Apply explicit pre-assessed law facts (kind == "zerotrust_law" or "zt_law_assessment") if present.
 	laws := make([]core.ZeroTrustLawAssessment, len(base.Laws))
 	copy(laws, base.Laws)
 	indexByID := make(map[core.ZeroTrustLawID]int, len(laws))
@@ -695,53 +695,33 @@ func evaluateZeroTrustFromStore(facts []core.Fact, findings []core.Finding, now 
 			continue
 		}
 		st := core.ZeroTrustStatus(strings.ToLower(strings.TrimSpace(strFromMap(fact.Data, "status"))))
-		if !st.Valid() || st == core.ZTNotAssessed {
+		if !st.Valid() {
 			continue
 		}
 		laws[idx].Status = st
+		if st == core.ZTNotAssessed {
+			laws[idx].Score = nil
+			laws[idx].FindingIDs = nil
+			if sum := strings.TrimSpace(strFromMap(fact.Data, "summary")); sum != "" {
+				laws[idx].Summary = sum
+			} else {
+				laws[idx].Summary = ztv2.NotAssessedLabel
+			}
+			changed = true
+			continue
+		}
+		if st == core.ZTPass {
+			laws[idx].FindingIDs = nil
+		}
 		if sc, hasScore := intFromMap(fact.Data, "score"); hasScore {
 			laws[idx].Score = &sc
+		} else {
+			laws[idx].Score = nil
 		}
 		if sum := strings.TrimSpace(strFromMap(fact.Data, "summary")); sum != "" {
 			laws[idx].Summary = sum
 		}
 		changed = true
-	}
-
-	for _, lawID := range []core.ZeroTrustLawID{core.LawZT03, core.LawZT04, core.LawZT05} {
-		idx := indexByID[lawID]
-		if laws[idx].Status != core.ZTNotAssessed {
-			continue
-		}
-		prefix := strings.ToLower(strings.ReplaceAll(string(lawID), "-", "")) + "."
-		var matched []core.Finding
-		for _, f := range findings {
-			if f.Status != "" && !f.Status.IsActive() {
-				continue
-			}
-			if strings.HasPrefix(strings.ToLower(f.RuleID), prefix) || strings.EqualFold(strFromMap(f.Evidence, "zt_law"), string(lawID)) {
-				matched = append(matched, f)
-			}
-		}
-		if len(matched) > 0 {
-			score := 100 - 25*len(matched)
-			if score < 0 {
-				score = 0
-			}
-			status := core.ZTPartial
-			if score == 0 {
-				status = core.ZTFail
-			}
-			ids := make([]string, 0, len(matched))
-			for _, f := range matched {
-				ids = append(ids, f.ShortID())
-			}
-			laws[idx].Status = status
-			laws[idx].Score = &score
-			laws[idx].FindingIDs = ids
-			laws[idx].Summary = fmt.Sprintf("%d findings", len(matched))
-			changed = true
-		}
 	}
 
 	if !changed {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/app"
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/store"
 )
 
 // TestAudit_WindowsFixture_NoLLMParity audits the synthetic Windows host. Findings must be
@@ -130,8 +131,8 @@ func TestAudit_WindowsFixture_NoLLMParity(t *testing.T) {
 	for _, law := range noLLM.ZeroTrust.Laws {
 		t.Logf("  %s %s %d findings: %s", law.ID, law.Status, len(law.FindingIDs), law.Summary)
 	}
-	if got := noLLM.ZeroTrust.Summary(); got != "18/100 · 4/6" {
-		t.Errorf("ZeroTrust = %q, want 18/100 · 4/6", got)
+	if got := noLLM.ZeroTrust.Summary(); got != "15/100 · 4/6" {
+		t.Errorf("ZeroTrust = %q, want 15/100 · 4/6", got)
 	}
 	// win-01 could not read two ACLs (win_acl partial), which ZT-06 depends on.
 	for _, law := range noLLM.ZeroTrust.Laws {
@@ -372,4 +373,72 @@ func TestAudit_WindowsPartialCollection(t *testing.T) {
 			t.Errorf("ZT-06 = %s %q, want assessed with the partially collected host noted", l.Status, l.Summary)
 		}
 	})
+}
+
+func TestAuditRescanPrunesStaleFactsForDashboardAndMCPParity(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "kyuu.db")
+	ledgerPath := filepath.Join(tmp, "ledger.jsonl")
+	fixtureDir := filepath.Join(tmp, "host-01")
+	if err := os.MkdirAll(fixtureDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFixture := func(priv bool) {
+		t.Helper()
+		containers := `[{"name":"web","image":"nginx:alpine","user":"1000:1000","privileged":false,"docker_sock_mounted":false}]`
+		if priv {
+			containers = `[{"name":"web","image":"nginx:alpine","user":"1000:1000","privileged":false,"docker_sock_mounted":false},{"name":"worker","image":"alpine:3.20","user":"0:0","privileged":true,"docker_sock_mounted":false}]`
+		}
+		snap := `{"host_id":"host-01","hostname":"host-01","public_ip":"203.0.113.55","collected_at":"2026-12-10T12:00:00Z","os":{"id":"ubuntu","version_id":"24.04"},"containers":` + containers + `}`
+		if err := os.WriteFile(filepath.Join(fixtureDir, "host_snapshot.json"), []byte(snap), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cfg := core.DefaultConfig()
+	cfg.Storage.DBPath = dbPath
+	cfg.Storage.LedgerPath = ledgerPath
+	cfg.Targets = []core.TargetConfig{{ID: "host-01", Type: core.TargetTypeFixture, FixturePath: fixtureDir}}
+
+	g := app.GlobalOptions{
+		NoLLM:  true,
+		Now:    func() time.Time { return time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC) },
+		Stdout: io.Discard,
+		Stderr: io.Discard,
+	}
+
+	// Scan 1: 1 compliant + 1 privileged container -> ZT-06 = 50.
+	writeFixture(true)
+	rep1, err := app.RunAuditWithConfig(ctx, g, &cfg, app.AuditOptions{Quiet: true})
+	if err != nil {
+		t.Fatalf("scan 1: %v", err)
+	}
+	if rep1.ZeroTrust.Summary() != "83/100 · 3/6" {
+		t.Fatalf("scan 1 ZeroTrust = %q, want \"83/100 · 3/6\"", rep1.ZeroTrust.Summary())
+	}
+
+	// Scan 2: privileged worker removed -> ZT-06 = 100 (100/100 · 3/6), AND stored facts must match!
+	writeFixture(false)
+	rep2, err := app.RunAuditWithConfig(ctx, g, &cfg, app.AuditOptions{Quiet: true})
+	if err != nil {
+		t.Fatalf("scan 2: %v", err)
+	}
+	if rep2.ZeroTrust.Summary() != "100/100 · 3/6" {
+		t.Fatalf("scan 2 ZeroTrust = %q, want \"100/100 · 3/6\"", rep2.ZeroTrust.Summary())
+	}
+
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	storedFacts, err := st.ListFacts(ctx, "host-01", "container.runtime")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(storedFacts) != 1 || storedFacts[0].Key != "web" {
+		t.Fatalf("stale container.runtime fact was not pruned on rescan: %+v", storedFacts)
+	}
 }

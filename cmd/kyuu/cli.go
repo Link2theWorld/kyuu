@@ -125,6 +125,9 @@ func Execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	case "defend":
 		return runDefendCmd(ctx, &g, cmdArgs, stdout, stderr)
 
+	case "wake":
+		return runWakeCmd(ctx, &g, cmdArgs, stdout, stderr)
+
 	case "forensics":
 		return runForensicsCmd(ctx, &g, cmdArgs, stdout, stderr)
 
@@ -856,6 +859,7 @@ Commands:
   mcp                   Run strictly read-only, placeholder-redacted MCP JSON-RPC 2.0 server
   tarpit                Run isolated passive deception honeypot with daily LLM token cap
   defend <target>       Run zero-config single-target multi-agent blue-team defense and DFIR
+  wake [target]         Wake Kyuu on ARTEX/AI-agent or hack anomalies for WAF and firewall hot-deploy
   forensics             Capture Ed25519-signed DFIR evidence bundles or verify chain of custody
   ask "<query>"         Execute strictly read-only natural-language search over findings
   intel sync|status     Refresh OSV, CISA KEV, and FIRST EPSS intelligence or show its age
@@ -1000,6 +1004,8 @@ Flags:
   kyuu serve [--listen <addr>] [--interval <dur>] [--once] [--flush-recon] [--dashboard] [--dashboard-addr <addr>] [--chatops]
              [--postgres <addr|off>] [--smtp <addr|off>]
              [--auto-contain <observe|dry-run|auto>] [--forensics-dir <dir>]
+             [--auto-defend] [--auto-defense-mode <observe|dry_run|approve_only|auto>]
+             [--allow-waf-modify] [--allow-firewall-hot-deploy] [--tarpit-db <path>]
 
 Flags:
   --listen <addr>                        HTTP listen address for canary callbacks (default 127.0.0.1:8787)
@@ -1013,6 +1019,11 @@ Flags:
   --smtp <addr|off>                      Answer SMTP decoy logins on this address
   --auto-contain <observe|dry-run|auto>  Freeze forensic bundle and evaluate containment on canary INTRUSION
   --forensics-dir <dir>                  Directory to store pre-containment DFIR evidence bundles
+  --auto-defend                          Enable autonomous anomaly detection and Kyuu wakeup loop
+  --auto-defense-mode <mode>             Auto-defense mode: observe, dry_run, approve_only, or auto
+  --allow-waf-modify                     Allow auto-awakened Kyuu to create or modify WAF rules
+  --allow-firewall-hot-deploy            Allow auto-awakened Kyuu to atomically hot-deploy firewall rules
+  --tarpit-db <path>                     Poll isolated tarpit SQLite snapshot for ARTEX/AI-agent anomalies
 `)
 	case "connect":
 		_, _ = fmt.Fprint(w, connectHelp)
@@ -1043,6 +1054,8 @@ Flags:
 `)
 	case "defend", "forensics":
 		printV4TopicHelp(w, topic)
+	case "wake":
+		printWakeTopicHelp(w)
 	case "ad":
 		printADTopicHelp(w)
 	case "vault":

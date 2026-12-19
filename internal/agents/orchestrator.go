@@ -104,6 +104,8 @@ func (o *Orchestrator) RunMission(ctx context.Context, req MissionRequest) (*Mis
 		Goal:                  req.Goal,
 		Target:                targetSpec,
 		InitialMode:           req.InitialMode,
+		FastTriage:            req.FastTriage,
+		AutoDefense:           req.AutoDefense,
 		CallbackURL:           req.CallbackURL,
 		ContainmentMode:       req.ContainmentMode,
 		EncryptForensicBundle: req.EncryptForensicBundle,
@@ -114,6 +116,7 @@ func (o *Orchestrator) RunMission(ctx context.Context, req MissionRequest) (*Mis
 	bb.AppendTrace(RoleCommander, TraceMissionStarted, 0, "", fmt.Sprintf("Mission %s started in mode %s", bb.MissionID(), bb.Mode()), map[string]string{
 		"target_kind": string(targetSpec.Kind),
 		"mode":        string(bb.Mode()),
+		"fast_triage": fmt.Sprintf("%t", req.FastTriage),
 	})
 
 	if len(req.InitialFacts) > 0 {
@@ -125,9 +128,12 @@ func (o *Orchestrator) RunMission(ctx context.Context, req MissionRequest) (*Mis
 	if len(req.TrapEvents) > 0 {
 		bb.AddTrapEvents(RoleCommander, req.TrapEvents)
 	}
+	if len(req.Anomalies) > 0 {
+		bb.AddAnomalies(RoleCommander, req.Anomalies)
+	}
 
-	// Perform initial passive L0 external recon upfront so CommanderAgent plans over concrete target observations.
-	if o.providers.Target != nil && !bb.L0Collected() {
+	// Perform initial passive L0 external recon upfront unless FastTriage anomaly response was requested.
+	if !req.FastTriage && o.providers.Target != nil && !bb.L0Collected() {
 		l0Facts, l0Err := o.providers.Target.CollectL0(ctx, targetSpec)
 		if l0Err != nil {
 			if ctx.Err() != nil {
@@ -211,7 +217,11 @@ func (o *Orchestrator) RunMission(ctx context.Context, req MissionRequest) (*Mis
 	}
 
 	// Check if Phase 1 uncovered active compromise / escalated mode requiring DFIR or discovered new L2 topology nodes.
+	// In FastTriage mode on non-L1 (external/edge-only) targets, skip Phase 2 host DFIR replanning so WAF/firewall defense runs immediately.
 	needsPhase2Forensics := (bb.HasActiveCompromise() || bb.Mode() != ModePostureDefense) && !bb.IsAgentCompleted(RoleForensics)
+	if bb.FastTriage() && !targetSpec.SupportsL1() {
+		needsPhase2Forensics = false
+	}
 	needsPhase2L2 := bb.NewL2NodeCount() > 0
 
 	if needsPhase2Forensics || needsPhase2L2 {
@@ -249,8 +259,15 @@ func (o *Orchestrator) RunMission(ctx context.Context, req MissionRequest) (*Mis
 		}
 	}
 
-	// Final Stage: Run ResponseAgent to synthesize conflict-checked hardening plan, invoke emergency containment, and anchor Ledger.
+	// Consolidated Zero Trust Evaluation: run a single pass over all accumulated facts and findings
+	// so multi-agent findings in the same Zero Trust law sum deductions and preserve all FindingIDs.
+	o.reconcileZeroTrust(ctx, bb, targetSpec, missionClock)
+
+	// Final Stage: Run ResponseAgent to synthesize conflict-checked hardening plan, execute autonomous WAF/firewall defense, invoke emergency containment, and anchor Ledger.
 	respObjective := "Synthesize conflict-checked Top-5 + KEV+Public hardening plan and evaluate emergency containment"
+	if bb.HasActiveAnomaly() {
+		respObjective = "Mitigate active anomaly evidence via policy-gated WAF rule modification and firewall hot-deployment, synthesize hardening plan, and evaluate containment"
+	}
 	if deferredResponseTask != nil && strings.TrimSpace(deferredResponseTask.Objective) != "" {
 		respObjective = deferredResponseTask.Objective
 	}
@@ -322,6 +339,9 @@ func (o *Orchestrator) RunMission(ctx context.Context, req MissionRequest) (*Mis
 		Findings:          findings,
 		TopPushFindings:   topPush,
 		ZeroTrust:         bb.ZeroTrust(),
+		Anomalies:         bb.Anomalies(),
+		WAFActions:        bb.WAFActions(),
+		FirewallActions:   bb.FirewallActions(),
 		ForensicBundle:    fbPtr,
 		ForensicNarrative: bb.ForensicNarrative(),
 		DecoyProposals:    bb.DecoyProposals(),
@@ -438,7 +458,37 @@ func (o *Orchestrator) buildSpecialistSpec(
 		return AgentSpec{}, false
 	}
 	spec.MaxSteps = o.specialistMaxSteps
+	if role == RoleResponse && (o.providers.WAF != nil || o.providers.Firewall != nil) && spec.MaxSteps < 6 {
+		spec.MaxSteps = 6
+	}
 	return spec, true
+}
+
+func (o *Orchestrator) reconcileZeroTrust(ctx context.Context, bb *Blackboard, targetSpec TargetSpec, clock func() time.Time) {
+	if o.providers.Rules == nil {
+		return
+	}
+	facts := bb.Facts()
+	findings := bb.Findings()
+	if len(facts) == 0 && len(findings) == 0 {
+		return
+	}
+	res, err := o.providers.Rules.EvaluateFacts(ctx, RuleAuditRequest{
+		Target:           targetSpec,
+		Facts:            facts,
+		ExistingFindings: findings,
+		Modules:          []string{"zerotrust"},
+		Now:              clock().UTC(),
+	})
+	if err != nil {
+		return
+	}
+	if len(res.Findings) > 0 {
+		bb.AddFindings(RoleCommander, res.Findings)
+	}
+	if res.ZeroTrust.AssessedCount > 0 {
+		bb.ReplaceZeroTrust(res.ZeroTrust)
+	}
 }
 
 func (o *Orchestrator) resolveTarget(ctx context.Context, raw string) (TargetSpec, error) {
@@ -450,6 +500,15 @@ func (o *Orchestrator) resolveTarget(ctx context.Context, raw string) (TargetSpe
 
 func fallbackResolveTarget(raw string) TargetSpec {
 	trimmed := strings.TrimSpace(raw)
+	if strings.EqualFold(trimmed, "local") {
+		return TargetSpec{
+			Raw:          trimmed,
+			TargetID:     "local",
+			Kind:         TargetKindLocal,
+			Host:         "local",
+			Capabilities: []CollectionLevel{LevelL1Host},
+		}
+	}
 	if strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "./") || strings.HasPrefix(trimmed, "../") || strings.HasPrefix(trimmed, "~/") {
 		return TargetSpec{
 			Raw:          trimmed,

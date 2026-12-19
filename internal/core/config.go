@@ -224,6 +224,7 @@ type Config struct {
 	Traps        TrapsConfig        `json:"traps,omitempty" yaml:"traps,omitempty"`
 	AD           ADConfig           `json:"ad,omitempty" yaml:"ad,omitempty"`
 	Enforcement  EnforcementConfig  `json:"enforcement,omitempty" yaml:"enforcement,omitempty"`
+	AutoDefense  AutoDefenseConfig  `json:"auto_defense,omitempty" yaml:"auto_defense,omitempty"`
 }
 
 // TrapsConfig configures optional Module 5 decoy value kinds, external decoy routes, and the protocol listener.
@@ -537,6 +538,7 @@ func (c *Config) v2VaultRefFields() map[string]string {
 		"chatops.discord.public_key_vault_ref":        c.ChatOps.Discord.PublicKeyVaultRef,
 		"dashboard.auth_token_vault_ref":              c.Dashboard.AuthTokenVaultRef,
 		"mcp.bearer_token_vault_ref":                  c.MCP.BearerTokenVaultRef,
+		"auto_defense.webhook_secret_vault_ref":       c.AutoDefense.WebhookSecretVaultRef,
 	}
 	for i, a := range c.Cloud.Accounts {
 		p := fmt.Sprintf("cloud.accounts[%d].", i)
@@ -754,6 +756,9 @@ func (c *Config) Validate() error {
 		}
 	}
 	if err := c.validateEnforcement(seenTargets); err != nil {
+		return err
+	}
+	if err := c.AutoDefense.Validate(); err != nil {
 		return err
 	}
 	return c.validateV2Sections()

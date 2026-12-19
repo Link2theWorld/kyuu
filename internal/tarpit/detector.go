@@ -53,9 +53,10 @@ type ProbeObservation struct {
 	ContentType      string
 	HasAgentHeader   bool
 	IsGraphQLIntro   bool
-	FollowedCursor   bool
-	FollowedMFAToken bool
-	HasFuzzPayload   bool
+	FollowedCursor    bool
+	FollowedMFAToken  bool
+	HasFuzzPayload    bool
+	HasExploitPayload bool
 	// DecoyToken is a tarpit-minted cursor or MFA challenge presented by the client, if any.
 	// The detector keeps only a short digest of it.
 	DecoyToken string
@@ -108,11 +109,13 @@ type historicalProbe struct {
 	statusReturned   int
 	isJSONContent    bool
 	isGraphQLIntro   bool
-	followedCursor   bool
-	followedMFAToken bool
-	hasFuzzPayload   bool
-	crawler          string // claimed crawler identity name from the embedded catalog
-	crawlerMismatch  bool   // claimed crawler with loaded ranges, source outside them
+	followedCursor    bool
+	followedMFAToken  bool
+	hasFuzzPayload    bool
+	hasExploitPayload bool
+	artexUA           bool
+	crawler           string // claimed crawler identity name from the embedded catalog
+	crawlerMismatch   bool   // claimed crawler with loaded ranges, source outside them
 }
 
 type sourceWindow struct {
@@ -219,11 +222,13 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 		statusReturned:   0,
 		isJSONContent:    isJSON,
 		isGraphQLIntro:   obs.IsGraphQLIntro,
-		followedCursor:   obs.FollowedCursor,
-		followedMFAToken: obs.FollowedMFAToken,
-		hasFuzzPayload:   obs.HasFuzzPayload,
-		crawler:          ua.crawler,
-		crawlerMismatch:  ua.crawler != "" && d.cfg.CrawlerRanges.outside(ua.crawler, src),
+		followedCursor:    obs.FollowedCursor,
+		followedMFAToken:  obs.FollowedMFAToken,
+		hasFuzzPayload:    obs.HasFuzzPayload,
+		hasExploitPayload: obs.HasExploitPayload,
+		artexUA:           ua.artex,
+		crawler:           ua.crawler,
+		crawlerMismatch:   ua.crawler != "" && d.cfg.CrawlerRanges.outside(ua.crawler, src),
 	}
 
 	win.events = append(win.events, entry)
@@ -346,14 +351,23 @@ func evaluateWindow(events []historicalProbe, cur currentProbe, cfg DetectorConf
 		anyIntro        bool
 		anyCursor       bool
 		anyMFAStep      bool
+		anyArtex        bool
 		crawlerMismatch bool
 		fuzzCount       int
+		exploitCount    int
+		authHits        int
 		errorRetries    int
 		rapidIntervals  int
 	)
 
 	for i, ev := range events {
 		distinctRoutes[ev.normalizedRoute] = true
+		if ev.artexUA {
+			anyArtex = true
+		}
+		if isAuthEndpointRoute(ev.normalizedRoute) {
+			authHits++
+		}
 		if ev.crawler != "" {
 			claimedCrawlers[ev.crawler] = true
 			if ev.crawlerMismatch {
@@ -393,6 +407,9 @@ func evaluateWindow(events []historicalProbe, cur currentProbe, cfg DetectorConf
 		}
 		if ev.hasFuzzPayload {
 			fuzzCount++
+		}
+		if ev.hasExploitPayload {
+			exploitCount++
 		}
 		if i > 0 {
 			delta := ev.ts.Sub(events[i-1].ts)
@@ -471,11 +488,33 @@ func evaluateWindow(events []historicalProbe, cur currentProbe, cfg DetectorConf
 		}
 		signals["tool_parameter_fuzzing"] = true
 	}
+	if exploitCount > 0 {
+		scannerScore += 45
+		if anyArtex || agentUA || cur.ua.harness || len(events) >= 2 {
+			agentScore += 30
+		}
+		signals["exploit_payload_detected"] = true
+	}
+	if authHits >= 5 {
+		scannerScore += 40
+		signals["auth_bruteforce_burst"] = true
+	}
 	// Structured parameter variation across >= 3 calls on the same API endpoint (tool-call parameter fuzzing).
 	if countDistinctParamSignaturesOnSameRoute(events) >= 3 {
 		agentScore += 25
 		scannerScore += 25
 		signals["tool_parameter_fuzzing"] = true
+	}
+
+	// ARTEX / autonomous pentest framework UA paired with follow-up probing, AI discovery, or exploit attempts
+	// escalates into a suspected autonomous AI agent verdict (while a single passive UA probe stays background_probe).
+	if anyArtex {
+		signals["artex_framework_ua"] = true
+		if len(events) >= 2 || anyIntro || anyCursor || anyMFAStep || fuzzCount > 0 || exploitCount > 0 || errorRetries > 0 || stagesSeen >= 2 {
+			agentScore += 50
+			scannerScore += 20
+			signals["artex_autonomous_probe"] = true
+		}
 	}
 
 	if len(distinctRoutes) >= 4 || (len(events) >= 4 && rapidIntervals >= 2) {
@@ -613,6 +652,15 @@ var aiAPIRoutePrefixes = []string{
 	"/api/v1/functions/",
 	"/mcp-rest/",
 	"/mcp/",
+}
+
+func isAuthEndpointRoute(route string) bool {
+	switch route {
+	case "/login", "/signin", "/admin/login", "/admin/auth/session", "/admin/auth/mfa",
+		"/api/v1/auths/signin", "/api/v1/auths/signup", "/oauth/token", "/wp-login.php", "/auth/login":
+		return true
+	}
+	return strings.HasPrefix(route, "/admin/auth/") || strings.HasPrefix(route, "/api/v1/auths/")
 }
 
 func isAIAPIRoute(route string) bool {

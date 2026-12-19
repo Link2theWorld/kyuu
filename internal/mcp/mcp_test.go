@@ -854,3 +854,58 @@ func TestMCPFiltersBatchAndMinimalReadOnlyProvider(t *testing.T) {
 		t.Fatalf("expected -32700 parse error, got %s", string(badJSONResp))
 	}
 }
+
+func TestMCPDefaultZeroTrustEvaluatorMatchesZTv2AndHonorsLawOverride(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	// Seed ZT-03 (1 of 2 MFA -> 50), ZT-05 (1 missing JWT exp -> 80), and an explicit zerotrust_law override for ZT-04 (pass -> 100).
+	facts := []core.Fact{
+		core.NewFact("idp.okta", "okta", "idp.user", "u1", map[string]any{
+			"provider": "okta", "email": "alice@acme.example", "privileged": true, "mfa_enabled": true,
+		}),
+		core.NewFact("idp.okta", "okta", "idp.user", "u2", map[string]any{
+			"provider": "okta", "email": "bob@acme.example", "privileged": true, "mfa_enabled": false,
+		}),
+		core.NewFact("ztv2.static_auth", "repo-1", "zt05.auth_policy", "jwt-no-exp", map[string]any{
+			"config_path": "/srv/app/config.yaml", "line": 12, "policy_kind": "jwt_lifecycle",
+			"subject_name": "jwt_ttl", "expiry_enabled": false, "rate_limit_enabled": true,
+		}),
+		core.NewFact("manual", "global", "zerotrust_law", "ZT-04", map[string]any{
+			"law_id": "ZT-04", "status": "pass", "score": 100, "summary": "Verified segmentation",
+		}),
+	}
+	if _, err := st.UpsertFacts(ctx, facts); err != nil {
+		t.Fatalf("UpsertFacts: %v", err)
+	}
+
+	zt := evaluateZeroTrustFromStore(ctx, facts, nil, now)
+	// (50 + 100 + 80) / 3 = 230 / 3 = 76.67 -> 77/100 · 3/6.
+	if zt.Summary() != "77/100 · 3/6" {
+		t.Fatalf("evaluateZeroTrustFromStore = %q, want \"77/100 · 3/6\" (laws=%+v)", zt.Summary(), zt.Laws)
+	}
+
+	// Overriding an assessed law to not_assessed with empty summary must clear Score, FindingIDs, and Summary.
+	factsWithNA := append(append([]core.Fact(nil), facts...),
+		core.NewFact("manual", "global", "zerotrust_law", "ZT-03", map[string]any{
+			"law_id": "ZT-03", "status": "not_assessed",
+		}),
+	)
+	ztNA := evaluateZeroTrustFromStore(ctx, factsWithNA, nil, now)
+	// Remaining assessed: ZT-04 (100) + ZT-05 (80) -> 90/100 · 2/6.
+	if ztNA.Summary() != "90/100 · 2/6" {
+		t.Fatalf("not_assessed override ZeroTrust = %q, want \"90/100 · 2/6\" (laws=%+v)", ztNA.Summary(), ztNA.Laws)
+	}
+	for _, l := range ztNA.Laws {
+		if l.ID == core.LawZT03 {
+			if l.Status != core.ZTNotAssessed || l.Score != nil || len(l.FindingIDs) != 0 || l.Summary != "Not assessed" {
+				t.Fatalf("ZT-03 not_assessed override left stale fields: %+v", l)
+			}
+		}
+	}
+}

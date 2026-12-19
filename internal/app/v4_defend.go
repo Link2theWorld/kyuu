@@ -47,18 +47,26 @@ type DefendOptions struct {
 	Trace                 bool
 	JSON                  bool
 	Quiet                 bool
-	ExplicitConfig        bool
-	MissionTokenBudget    int
+	ExplicitConfig         bool
+	MissionTokenBudget     int
+	AutoDefenseMode        string
+	AllowWAFModify         bool
+	AllowFirewallHotDeploy bool
+	FastTriage             bool
 
 	// Injectable hooks for deterministic offline unit & integration tests.
-	LLMClient          llm.Client
-	L0Collector        *target.L0Collector
-	SSHRunner          target.SSHRunner
-	ContainmentPolicy  *containment.Policy
-	ContainmentDrivers *containment.Drivers
-	CommandRunner      containment.CommandRunner
-	InitialAlerts      []core.IntrusionAlert
-	TrapEvents         []core.TrapTriggerEvent
+	LLMClient           llm.Client
+	L0Collector         *target.L0Collector
+	SSHRunner           target.SSHRunner
+	ContainmentPolicy   *containment.Policy
+	ContainmentDrivers  *containment.Drivers
+	CommandRunner       containment.CommandRunner
+	InitialAlerts       []core.IntrusionAlert
+	TrapEvents          []core.TrapTriggerEvent
+	Anomalies           []agents.AnomalySummary
+	WAFProvider         agents.WAFProvider
+	FirewallProvider    agents.FirewallHotDeployProvider
+	HotDeployController *containment.HotDeployController
 }
 
 // DefendResult packages the multi-agent MissionReport alongside active state handles for programmatic inspection & rollback.
@@ -209,6 +217,66 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 	}
 	containmentDir := filepath.Join(stateDir, "containment")
 
+	adMode, err := effCfg.AutoDefense.EffectiveMode()
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(opts.AutoDefenseMode) != "" {
+		adMode, err = ParseAutoDefenseMode(opts.AutoDefenseMode)
+		if err != nil {
+			return nil, err
+		}
+	}
+	allowWAF := effCfg.AutoDefense.AllowWAFModify || opts.AllowWAFModify
+	allowFW := effCfg.AutoDefense.AllowFirewallHotDeploy || opts.AllowFirewallHotDeploy
+	defTTL, maxTTL, err := effCfg.AutoDefense.EffectiveTTLs()
+	if err != nil {
+		return nil, err
+	}
+	defWAFAct, _ := effCfg.AutoDefense.EffectiveWAFAction()
+	wafBackend, _ := effCfg.AutoDefense.EffectiveWAFBackend()
+	autoDefensePolicy := agents.AutoDefensePolicy{
+		Enabled:                effCfg.AutoDefense.Enabled || allowWAF || allowFW || len(opts.Anomalies) > 0,
+		Mode:                   adMode,
+		AllowWAFModify:         allowWAF,
+		AllowFirewallHotDeploy: allowFW,
+		DefaultWAFAction:       defWAFAct,
+		WAFBackend:             wafBackend,
+		DefaultTTL:             defTTL,
+		MaxTTL:                 maxTTL,
+	}
+
+	wafProv := opts.WAFProvider
+	fwProv := opts.FirewallProvider
+	var hotDeployRT *HotDeployRuntime
+	if (wafProv == nil || fwProv == nil) && (autoDefensePolicy.Enabled || opts.HotDeployController != nil) {
+		ctrl := opts.HotDeployController
+		if ctrl == nil {
+			hotDeployRT, err = NewHotDeployRuntime(g, effCfg, HotDeployOptions{
+				Mode:                   containmentModeFromAutoDefense(adMode),
+				AllowWAFModify:         allowWAF,
+				AllowFirewallHotDeploy: allowFW,
+				Vault:                  vault,
+				Store:                  st,
+				Ledger:                 ledger,
+				DefaultTTL:             defTTL,
+				MaxTTL:                 maxTTL,
+				NoNotify:               true,
+			})
+			if err != nil {
+				return nil, err
+			}
+			defer func() { _ = hotDeployRT.Close() }()
+			ctrl = hotDeployRT.Controller
+		}
+		if wafProv == nil {
+			wafProv = NewHotDeployWAFProvider(ctrl)
+		}
+		if fwProv == nil {
+			fwProv = NewHotDeployFirewallProvider(ctrl)
+		}
+	}
+
 	suite, err := NewV4Providers(V4ProviderOptions{
 		WorkspaceRoot:      stateDir,
 		ForensicsDir:       forensicsDir,
@@ -233,6 +301,8 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 		ContainmentPolicy:  opts.ContainmentPolicy,
 		ContainmentDrivers: opts.ContainmentDrivers,
 		CommandRunner:      opts.CommandRunner,
+		WAF:                wafProv,
+		Firewall:           fwProv,
 	})
 	if err != nil {
 		return nil, err
@@ -254,6 +324,9 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 		InitialMode:           initialMode,
 		InitialAlerts:         opts.InitialAlerts,
 		TrapEvents:            opts.TrapEvents,
+		Anomalies:             opts.Anomalies,
+		FastTriage:            opts.FastTriage,
+		AutoDefense:           autoDefensePolicy,
 		CallbackURL:           firstNonEmpty(opts.CallbackURL, effCfg.Serve.CanaryCallbackURL),
 		ContainmentMode:       string(containMode),
 		EncryptForensicBundle: opts.EncryptForensicBundle,
@@ -470,6 +543,35 @@ func RenderDefendSummary(g GlobalOptions, r *agents.MissionReport, showTrace boo
 			for _, cmd := range step.Commands {
 				fmt.Fprintf(&b, "      $ %s\n", ui.SanitizeCopy(cmd))
 			}
+		}
+	}
+
+	if len(r.Anomalies) > 0 {
+		fmt.Fprintf(&b, "\n Triggering anomalies · %d bundle(s)\n", len(r.Anomalies))
+		for i, a := range r.Anomalies {
+			fmt.Fprintf(&b, "   %d. %-18s %-9s conf=%d  %s\n", i+1, a.Category, a.Severity, a.Confidence, ui.SanitizeCopy(a.Summary))
+		}
+	}
+
+	if len(r.WAFActions) > 0 {
+		fmt.Fprintf(&b, "\n Autonomous WAF actions · %d rule(s)\n", len(r.WAFActions))
+		for _, wa := range r.WAFActions {
+			tok := ""
+			if wa.RollbackToken != "" {
+				tok = " · rollback=" + wa.RollbackToken
+			}
+			fmt.Fprintf(&b, "   - %-12s %-18s status=%-16s rule=%s%s\n", wa.Backend, wa.Action, wa.Status, firstNonEmpty(wa.RuleID, wa.ActionID), tok)
+		}
+	}
+
+	if len(r.FirewallActions) > 0 {
+		fmt.Fprintf(&b, "\n Firewall hot-deploy actions · %d rule(s)\n", len(r.FirewallActions))
+		for _, fa := range r.FirewallActions {
+			tok := ""
+			if fa.RollbackToken != "" {
+				tok = " · rollback=" + fa.RollbackToken
+			}
+			fmt.Fprintf(&b, "   - %-22s %-20s status=%-16s backend=%s%s\n", fa.Kind, ui.SanitizeCopy(fa.Subject), fa.Status, firstNonEmpty(fa.Backend, "auto"), tok)
 		}
 	}
 

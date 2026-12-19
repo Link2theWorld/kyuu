@@ -337,6 +337,47 @@ func TestZeroTrustScoreExcludesNotAssessed(t *testing.T) {
 	if ztDefault.Score != 50 || ztDefault.Summary() != "50/100 · 3/6" {
 		t.Fatalf("expected 50/100 · 3/6, got %s", ztDefault.Summary())
 	}
+	wantDefault := map[ZeroTrustLawID]int{
+		LawZT01: 100,
+		LawZT02: 50,
+		LawZT06: 0,
+	}
+	for _, law := range ztDefault.Laws {
+		if want, assessed := wantDefault[law.ID]; assessed {
+			if law.Score == nil || *law.Score != want {
+				t.Fatalf("law %s normalized Score = %v, want %d", law.ID, law.Score, want)
+			}
+		} else if law.Score != nil {
+			t.Fatalf("unassessed law %s Score = %d, want nil", law.ID, *law.Score)
+		}
+	}
+
+	// Out-of-range scores are clamped to [0, 100], and NotAssessed clears any stray non-nil Score.
+	over, under, stray := 145, -20, 77
+	ztClamped := CalculateZeroTrustScore([]ZeroTrustLawAssessment{
+		{ID: LawZT01, Status: ZTPass, Score: &over},
+		{ID: LawZT02, Status: ZTFail, Score: &under},
+		{ID: LawZT03, Status: ZTNotAssessed, Score: &stray},
+	})
+	if ztClamped.Score != 50 || ztClamped.AssessedCount != 2 {
+		t.Fatalf("clamped ZeroTrustScore = %+v, want 50 across 2/6", ztClamped)
+	}
+	for _, law := range ztClamped.Laws {
+		switch law.ID {
+		case LawZT01:
+			if law.Score == nil || *law.Score != 100 {
+				t.Fatalf("ZT-01 clamped score = %v, want 100", law.Score)
+			}
+		case LawZT02:
+			if law.Score == nil || *law.Score != 0 {
+				t.Fatalf("ZT-02 clamped score = %v, want 0", law.Score)
+			}
+		case LawZT03:
+			if law.Score != nil {
+				t.Fatalf("ZT-03 not_assessed score = %d, want nil", *law.Score)
+			}
+		}
+	}
 }
 
 type stubTrapPlugin struct{}

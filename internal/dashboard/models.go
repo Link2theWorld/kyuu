@@ -15,7 +15,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/traps"
 	"github.com/Link2theWorld/kyuu/internal/ui"
-	"github.com/Link2theWorld/kyuu/internal/zerotrust"
+	"github.com/Link2theWorld/kyuu/internal/ztv2"
 )
 
 // ZeroTrustLawView represents one of the 6 Zero Trust laws for API and UI score-bar rendering.
@@ -627,10 +627,12 @@ func (s *Server) statusLabel(st core.FindingStatus) string {
 func (s *Server) buildZeroTrustView(facts []core.Fact, findings []core.Finding, now time.Time) ZeroTrustView {
 	evalFn := s.cfg.ZeroTrustEvaluator
 	if evalFn == nil {
-		evalFn = zerotrust.EvaluateZeroTrust
+		evalFn = func(eval core.EvalContext, fs []core.Finding) core.ZeroTrustScore {
+			return ztv2.EvaluateAllLaws(context.Background(), eval, fs)
+		}
 	}
 	evalCtx := core.NewEvalContext(facts, s.cfg.AppConfig, now)
-	zt := evalFn(evalCtx, findings)
+	zt := core.CalculateZeroTrustScore(evalFn(evalCtx, findings).Laws)
 
 	lawViews := make([]ZeroTrustLawView, 0, len(zt.Laws))
 	for _, law := range zt.Laws {
