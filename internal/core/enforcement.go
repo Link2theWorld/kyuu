@@ -33,10 +33,57 @@ const (
 // EnforcementKindNames lists the action kinds accepted in enforcement.rules.
 var EnforcementKindNames = []string{
 	"restrict_service_port",
+	"rate_limit_port",
 	"block_oob_egress",
 	"block_source",
 	"disable_chat_ui_item",
 	"block_gateway_key",
+	"waf_rule",
+}
+
+// LocalWAFConfig configures optional local reverse-proxy WAF snippet hot-reload (Nginx or Caddy).
+// Disabled by default; writes only to a dedicated drop-in SnippetDir and never overwrites main proxy configs.
+type LocalWAFConfig struct {
+	Enabled    bool   `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	Engine     string `json:"engine,omitempty" yaml:"engine,omitempty"`           // "nginx", "caddy", or "auto"
+	SnippetDir string `json:"snippet_dir,omitempty" yaml:"snippet_dir,omitempty"` // dedicated KYUU-managed drop-in dir
+	ConfigPath string `json:"config_path,omitempty" yaml:"config_path,omitempty"` // optional main config for syntax validation
+	BinaryPath string `json:"binary_path,omitempty" yaml:"binary_path,omitempty"` // optional allowlisted absolute binary path
+}
+
+// Configured reports whether local_waf has any field set.
+func (l LocalWAFConfig) Configured() bool {
+	return l.Enabled || strings.TrimSpace(l.Engine) != "" || strings.TrimSpace(l.SnippetDir) != "" ||
+		strings.TrimSpace(l.ConfigPath) != "" || strings.TrimSpace(l.BinaryPath) != ""
+}
+
+// Validate checks local reverse-proxy WAF settings.
+func (l LocalWAFConfig) Validate() error {
+	if !l.Configured() {
+		return nil
+	}
+	switch strings.ToLower(strings.TrimSpace(l.Engine)) {
+	case "", "auto", "nginx", "local_nginx", "caddy", "local_caddy":
+	default:
+		return fmt.Errorf("core: enforcement.local_waf.engine %q must be auto, nginx, or caddy", l.Engine)
+	}
+	if l.Enabled && strings.TrimSpace(l.SnippetDir) == "" {
+		return errors.New("core: enforcement.local_waf.snippet_dir is required when local_waf is enabled")
+	}
+	for label, p := range map[string]string{
+		"snippet_dir": l.SnippetDir,
+		"config_path": l.ConfigPath,
+		"binary_path": l.BinaryPath,
+	} {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
+		}
+		if !strings.HasPrefix(trimmed, "/") || strings.Contains(trimmed, "..") || strings.ContainsAny(trimmed, "\r\n\t;|&$`'\"\\") {
+			return fmt.Errorf("core: enforcement.local_waf.%s %q must be a clean absolute path", label, p)
+		}
+	}
+	return nil
 }
 
 // EnforcementConfig configures direct blocking. Defaults live in the accessors so configs without this
@@ -49,6 +96,7 @@ type EnforcementConfig struct {
 	MaxTTL      string             `json:"max_ttl,omitempty" yaml:"max_ttl,omitempty"`
 	ApprovalTTL string             `json:"approval_ttl,omitempty" yaml:"approval_ttl,omitempty"`
 	AIApps      []EnforcementAIApp `json:"ai_apps,omitempty" yaml:"ai_apps,omitempty"`
+	LocalWAF    LocalWAFConfig     `json:"local_waf,omitempty" yaml:"local_waf,omitempty"`
 }
 
 // EnforcementRules are operator overrides of the default judgement. Deny always wins, then ask, then allow.
@@ -73,7 +121,7 @@ type EnforcementAIApp struct {
 func (e EnforcementConfig) Configured() bool {
 	return strings.TrimSpace(e.Mode) != "" || len(e.Rules.Allow)+len(e.Rules.Ask)+len(e.Rules.Deny) > 0 ||
 		len(e.AllowCIDRs) > 0 || strings.TrimSpace(e.DefaultTTL) != "" || strings.TrimSpace(e.MaxTTL) != "" ||
-		strings.TrimSpace(e.ApprovalTTL) != "" || len(e.AIApps) > 0
+		strings.TrimSpace(e.ApprovalTTL) != "" || len(e.AIApps) > 0 || e.LocalWAF.Configured()
 }
 
 // EffectiveMode returns the normalized mode, defaulting to auto.
@@ -260,6 +308,9 @@ func (e EnforcementConfig) Validate() error {
 		if looksLikeInlineSecret(a.APIKeyVaultRef) {
 			return fmt.Errorf("core: enforcement.ai_apps[%d].api_key_vault_ref must be a vault key name, not a plaintext secret", i)
 		}
+	}
+	if err := e.LocalWAF.Validate(); err != nil {
+		return err
 	}
 	return nil
 }

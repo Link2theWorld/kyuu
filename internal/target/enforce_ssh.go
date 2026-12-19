@@ -135,3 +135,12 @@ func (c *EnforceSSHChannel) Enforce(ctx context.Context, targetID string, req co
 	}
 	return rc, nil
 }
+
+// Inspect queries live KYUU-managed firewall rules on targetID via the kyuu-enforce SSH channel.
+func (c *EnforceSSHChannel) Inspect(ctx context.Context, targetID string) (containment.EnforceReceipt, error) {
+	rc, err := c.Enforce(ctx, targetID, containment.EnforceRequest{Op: containment.EnforceInspect})
+	if err == nil && rc.OK() {
+		return rc, nil
+	}
+	return c.Enforce(ctx, targetID, containment.EnforceRequest{Op: containment.EnforceList})
+}

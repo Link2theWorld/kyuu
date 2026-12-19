@@ -224,7 +224,7 @@ func (e *Enforcer) legs(c Candidate) []string {
 	var legs []string
 	hostOK := e.cfg.Host != nil && c.TargetID != "" && e.cfg.Host.Available(c.TargetID)
 	switch c.Kind {
-	case ActionRestrictServicePort, ActionBlockOOBEgress:
+	case ActionRestrictServicePort, ActionRateLimitPort, ActionBlockOOBEgress:
 		if hostOK {
 			legs = append(legs, LegHost)
 		}
@@ -256,6 +256,11 @@ func plannedStatus(mode Mode, d Decision, hasLegs bool) core.EnforcementStatus {
 		return core.EnforcementDrafted
 	case ModeDryRun:
 		return core.EnforcementSimulated
+	case ModeApproveOnly:
+		if !hasLegs {
+			return core.EnforcementDrafted
+		}
+		return core.EnforcementPending
 	}
 	if !hasLegs {
 		return core.EnforcementDrafted
@@ -484,6 +489,12 @@ func (e *Enforcer) hostRequest(id string, c Candidate, op EnforceOp, expires tim
 		req.Proto = c.Port.Proto
 		req.Port = c.Port.Port
 		req.Allow = append([]string(nil), e.cfg.AllowCIDRs...)
+	case ActionRateLimitPort:
+		req.Proto = c.RateLimit.Proto
+		req.Port = c.RateLimit.Port
+		req.RatePerSec = c.RateLimit.RatePerSec
+		req.Burst = c.RateLimit.Burst
+		req.Allow = mergeUniqueCIDRs(e.cfg.AllowCIDRs, c.RateLimit.AllowCIDRs)
 	case ActionBlockOOBEgress:
 		req.Domains = append([]string(nil), c.Egress.Domains...)
 		req.Suffixes = append([]string(nil), c.Egress.Suffixes...)
@@ -494,11 +505,44 @@ func (e *Enforcer) hostRequest(id string, c Candidate, op EnforceOp, expires tim
 	return req
 }
 
+func mergeUniqueCIDRs(a, b []string) []string {
+	seen := make(map[string]bool, len(a)+len(b))
+	out := make([]string, 0, len(a)+len(b))
+	for _, list := range [][]string{a, b} {
+		for _, raw := range list {
+			p, err := core.ParseAddrOrPrefix(raw)
+			if err != nil {
+				continue
+			}
+			s := p.String()
+			if !seen[s] {
+				seen[s] = true
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+func validHostBackendReceipt(receipts map[string]string) string {
+	b := strings.ToLower(strings.TrimSpace(receipts["host.backend"]))
+	switch b {
+	case "iptables", "nftables", "pf":
+		return b
+	default:
+		return ""
+	}
+}
+
 func (e *Enforcer) applyLeg(ctx context.Context, leg string, rec core.EnforcementRecord, c Candidate, op EnforceOp, expires, now time.Time) (map[string]string, error) {
 	meta := make(map[string]string)
 	switch leg {
 	case LegHost:
-		rc, err := e.cfg.Host.Enforce(ctx, c.TargetID, e.hostRequest(rec.ID, c, op, expires))
+		hreq := e.hostRequest(rec.ID, c, op, expires)
+		if op == EnforceRenew {
+			hreq.Backend = validHostBackendReceipt(rec.Receipts)
+		}
+		rc, err := e.cfg.Host.Enforce(ctx, c.TargetID, hreq)
 		if err != nil {
 			return nil, err
 		}
@@ -506,6 +550,9 @@ func (e *Enforcer) applyLeg(ctx context.Context, leg string, rec core.Enforcemen
 			return nil, fmt.Errorf("kyuu-enforce refused: %s", rc.Error)
 		}
 		meta["host.channel"] = e.cfg.Host.Name()
+		if rc.Backend != "" {
+			meta["host.backend"] = rc.Backend
+		}
 		meta["host.rules"] = strconv.Itoa(rc.Rules)
 		meta["host.families"] = rc.Families
 		meta["host.docker_user"] = rc.DockerUser
@@ -575,7 +622,11 @@ func (e *Enforcer) undoLeg(ctx context.Context, leg, id string, c Candidate, rec
 		if e.cfg.Host == nil {
 			return ErrEnforcementNoChannel
 		}
-		rc, err := e.cfg.Host.Enforce(ctx, c.TargetID, EnforceRequest{Op: EnforceRollback, ID: id})
+		rc, err := e.cfg.Host.Enforce(ctx, c.TargetID, EnforceRequest{
+			Op:      EnforceRollback,
+			ID:      id,
+			Backend: validHostBackendReceipt(receipts),
+		})
 		if err != nil {
 			return err
 		}
@@ -701,6 +752,9 @@ func (e *Enforcer) Approve(ctx context.Context, idOrPrefix, actor, channel strin
 	if mode != ModeAuto {
 		return rec, ErrEnforcementPaused
 	}
+	if rec.Kind == string(ActionWAFRule) {
+		return rec, fmt.Errorf("%w: waf_rule action %s must be approved via HotDeployController", ErrEnforcementInvalid, rec.ID)
+	}
 	c, err := DecodeCandidate(rec)
 	if err != nil {
 		return rec, err
@@ -752,6 +806,9 @@ func (e *Enforcer) Rollback(ctx context.Context, idOrPrefix, actor string) (core
 	}
 	if rec.Status != core.EnforcementActive {
 		return rec, ErrEnforcementNotActive
+	}
+	if rec.Kind == string(ActionWAFRule) {
+		return rec, fmt.Errorf("%w: waf_rule action %s must be rolled back via HotDeployController", ErrEnforcementInvalid, rec.ID)
 	}
 	err = e.rollbackLocked(ctx, &rec, firstNonEmpty(strings.TrimSpace(actor), "unknown"), "manual", e.now().Add(e.cfg.MaxTTL))
 	return rec, err
@@ -814,6 +871,9 @@ func (e *Enforcer) Off(ctx context.Context, actor string) (OffReport, error) {
 		return rep, err
 	}
 	for i := range active {
+		if active[i].Kind == string(ActionWAFRule) {
+			continue
+		}
 		if err := e.rollbackLocked(ctx, &active[i], actor, "off", now); err != nil {
 			rep.Errors = append(rep.Errors, err.Error())
 			continue
@@ -882,6 +942,9 @@ func (e *Enforcer) ExpireDue(ctx context.Context) (EnforcementReport, error) {
 	}
 	for i := range recs {
 		rec := recs[i]
+		if rec.Kind == string(ActionWAFRule) {
+			continue
+		}
 		if rec.ExpiresAt == nil || now.Before(*rec.ExpiresAt) {
 			continue
 		}
@@ -957,6 +1020,188 @@ func (e *Enforcer) List(ctx context.Context, f core.EnforcementFilter) ([]core.E
 	return e.cfg.Store.ListEnforcementRecords(ctx, f)
 }
 
+// InspectHost queries the configured HostChannel for live KYUU-managed firewall rules on targetID.
+func (e *Enforcer) InspectHost(ctx context.Context, targetID string) (EnforceReceipt, error) {
+	if e.cfg.Host == nil || !e.cfg.Host.Available(targetID) {
+		return EnforceReceipt{}, ErrEnforcementNoChannel
+	}
+	rc, err := e.cfg.Host.Enforce(ctx, targetID, EnforceRequest{Op: EnforceInspect})
+	if err == nil && rc.OK() {
+		return rc, nil
+	}
+	// Fallback to legacy op=list if target runs an older kyuu-enforce script without op=inspect.
+	return e.cfg.Host.Enforce(ctx, targetID, EnforceRequest{Op: EnforceList})
+}
+
+// ProcessDirect evaluates and executes/simulates/queues/refuses a single explicitly supplied candidate
+// (such as one emitted by auto-awakened KYUU defense) with optional custom TTL, actor, backend, and dry-run.
+func (e *Enforcer) ProcessDirect(ctx context.Context, c Candidate, ttl time.Duration, actor string, backend string, dryRun bool) (EnforcementOutcome, error) {
+	var modeOverride Mode
+	if dryRun {
+		modeOverride = ModeDryRun
+	}
+	return e.ProcessDirectWithMode(ctx, c, ttl, actor, backend, modeOverride)
+}
+
+// ProcessDirectWithMode evaluates and executes/simulates/queues/drafts/refuses a single explicitly supplied
+// candidate, enforcing a restrict-only mode override (it may narrow auto -> approve_only -> dry_run -> observe,
+// and can never escalate beyond the Enforcer's own effective mode).
+func (e *Enforcer) ProcessDirectWithMode(ctx context.Context, c Candidate, ttl time.Duration, actor string, backend string, modeOverride Mode) (EnforcementOutcome, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	mode, err := e.effectiveModeLocked(ctx)
+	if err != nil {
+		return EnforcementOutcome{}, err
+	}
+	if ov := Mode(strings.ToLower(strings.TrimSpace(string(modeOverride)))); ov != "" {
+		ovRank, ok := modeRestrictiveness(ov)
+		if !ok {
+			return EnforcementOutcome{}, fmt.Errorf("%w: unsupported mode override %q", ErrEnforcementInvalid, modeOverride)
+		}
+		baseRank, _ := modeRestrictiveness(mode)
+		if ovRank > baseRank {
+			mode = ov
+		}
+	}
+	now := e.now()
+	effectiveTTL := e.cfg.DefaultTTL
+	if ttl > 0 {
+		if ttl > e.cfg.MaxTTL {
+			return EnforcementOutcome{}, fmt.Errorf("%w: ttl %s exceeds policy max %s", ErrEnforcementInvalid, ttl, e.cfg.MaxTTL)
+		}
+		effectiveTTL = ttl
+	}
+	cleanActor := firstNonEmpty(strings.TrimSpace(actor), e.cfg.Actor)
+	legs := e.legs(c)
+	d := Classify(c, e.cfg.Classifier)
+	rec, err := e.newRecord(c, d, now)
+	if err != nil {
+		return EnforcementOutcome{}, err
+	}
+	rec.Actor = cleanActor
+	status := plannedStatus(mode, d, len(legs) > 0)
+
+	switch status {
+	case core.EnforcementRefused:
+		rec.Status = status
+		rec.ExpiresAt = timePtr(now.Add(effectiveTTL))
+		if err := e.save(ctx, &rec, LedgerEnforcementRefused, cleanActor, map[string]string{"mode": string(mode)}); err != nil {
+			return EnforcementOutcome{Event: EventRefused, Record: rec, Decision: d}, err
+		}
+		return EnforcementOutcome{Event: EventRefused, Record: rec, Decision: d}, nil
+	case core.EnforcementDrafted, core.EnforcementSimulated:
+		rec.Status = status
+		if len(legs) == 0 && mode == ModeAuto {
+			rec.Error = "no execution channel"
+		}
+		rec.ExpiresAt = timePtr(now.Add(effectiveTTL))
+		rec.DraftDir = e.writeDrafts(rec, c, now.Add(effectiveTTL))
+		action, ev := LedgerEnforcementDrafted, EventDrafted
+		if status == core.EnforcementSimulated {
+			action, ev = LedgerEnforcementSimulated, EventSimulated
+		}
+		if err := e.save(ctx, &rec, action, cleanActor, map[string]string{"mode": string(mode), "channels": strings.Join(legs, ",")}); err != nil {
+			return EnforcementOutcome{Event: ev, Record: rec, Decision: d}, err
+		}
+		return EnforcementOutcome{Event: ev, Record: rec, Decision: d}, nil
+	case core.EnforcementPending:
+		rec.Status = status
+		rec.Channels = legs
+		rec.ExpiresAt = timePtr(now.Add(e.cfg.ApprovalTTL))
+		rec.DraftDir = e.writeDrafts(rec, c, now.Add(effectiveTTL))
+		if err := e.save(ctx, &rec, LedgerEnforcementQueued, cleanActor, map[string]string{"channels": strings.Join(legs, ",")}); err != nil {
+			return EnforcementOutcome{Event: EventQueued, Record: rec, Decision: d}, err
+		}
+		e.notify(ctx, rec, "pending")
+		return EnforcementOutcome{Event: EventQueued, Record: rec, Decision: d}, nil
+	case core.EnforcementActive:
+		if mode != ModeAuto {
+			rec.Status = core.EnforcementDrafted
+			rec.ExpiresAt = timePtr(now.Add(effectiveTTL))
+			rec.DraftDir = e.writeDrafts(rec, c, now.Add(effectiveTTL))
+			if err := e.save(ctx, &rec, LedgerEnforcementDrafted, cleanActor, map[string]string{"mode": string(mode), "channels": strings.Join(legs, ",")}); err != nil {
+				return EnforcementOutcome{Event: EventDrafted, Record: rec, Decision: d}, err
+			}
+			return EnforcementOutcome{Event: EventDrafted, Record: rec, Decision: d}, nil
+		}
+		rec.DraftDir = e.writeDrafts(rec, c, now.Add(effectiveTTL))
+		ev, err := e.executeDirectLocked(ctx, &rec, c, legs, cleanActor, backend, effectiveTTL, now)
+		return EnforcementOutcome{Event: ev, Record: rec, Decision: d}, err
+	default:
+		return EnforcementOutcome{Event: EventFailed, Record: rec, Decision: d}, fmt.Errorf("%w: unexpected planned status %q", ErrEnforcementInvalid, status)
+	}
+}
+
+func (e *Enforcer) executeDirectLocked(ctx context.Context, rec *core.EnforcementRecord, c Candidate, legs []string, actor, backend string, ttl time.Duration, now time.Time) (string, error) {
+	if len(legs) == 0 {
+		return EventFailed, ErrEnforcementNoChannel
+	}
+	var expires *time.Time
+	ruleExpiry := now.Add(ttl)
+	if c.Expiring() {
+		expires = timePtr(ruleExpiry)
+	}
+	rec.Channels = legs
+	rec.Actor = actor
+	if err := e.ledger(LedgerEnforcementDispatched, actor, *rec, map[string]string{"op": "apply", "channels": strings.Join(legs, ","), "expires_at": formatPtr(expires)}); err != nil {
+		return EventFailed, err
+	}
+	receipts := make(map[string]string)
+	var done []string
+	for _, leg := range legs {
+		var meta map[string]string
+		var err error
+		if leg == LegHost && strings.TrimSpace(backend) != "" {
+			hreq := e.hostRequest(rec.ID, c, EnforceApply, ruleExpiry)
+			hreq.Backend = strings.TrimSpace(backend)
+			rc, herr := e.cfg.Host.Enforce(ctx, c.TargetID, hreq)
+			if herr != nil {
+				err = herr
+			} else if !rc.OK() {
+				err = fmt.Errorf("kyuu-enforce refused: %s", rc.Error)
+			} else {
+				meta = map[string]string{
+					"host.channel":     e.cfg.Host.Name(),
+					"host.backend":     firstNonEmpty(rc.Backend, hreq.Backend),
+					"host.rules":       strconv.Itoa(rc.Rules),
+					"host.families":    rc.Families,
+					"host.docker_user": rc.DockerUser,
+				}
+			}
+		} else {
+			meta, err = e.applyLeg(ctx, leg, *rec, c, EnforceApply, ruleExpiry, now)
+		}
+		if err != nil {
+			for i := len(done) - 1; i >= 0; i-- {
+				_ = e.undoLeg(ctx, done[i], rec.ID, c, receipts)
+			}
+			rec.Status = core.EnforcementFailed
+			rec.Error = core.SanitizeUntrustedText(leg+": "+err.Error(), 240)
+			rec.ExpiresAt = timePtr(now.Add(failedRetryAfter))
+			rec.UpdatedAt = now
+			if serr := e.save(ctx, rec, LedgerEnforcementFailed, actor, nil); serr != nil {
+				return EventFailed, serr
+			}
+			return EventFailed, fmt.Errorf("containment: %s leg: %w", leg, err)
+		}
+		for k, v := range meta {
+			receipts[k] = v
+		}
+		done = append(done, leg)
+	}
+	rec.Status = core.EnforcementActive
+	rec.Receipts = receipts
+	rec.ExpiresAt = expires
+	rec.Error = ""
+	rec.UpdatedAt = now
+	if err := e.save(ctx, rec, LedgerEnforcementExecuted, actor, map[string]string{"channels": strings.Join(legs, ",")}); err != nil {
+		return EventExecuted, err
+	}
+	e.notify(ctx, *rec, "executed")
+	return EventExecuted, nil
+}
+
 func formatPtr(t *time.Time) string {
 	if t == nil {
 		return ""
@@ -1027,7 +1272,7 @@ func (e *Enforcer) writeDrafts(rec core.EnforcementRecord, c Candidate, expires 
 		firstNonEmpty(c.TargetID, "edge"), rec.Verdict, rec.Reason)
 	contain, rollback := "", ""
 	switch c.Kind {
-	case ActionRestrictServicePort, ActionBlockOOBEgress, ActionBlockSource:
+	case ActionRestrictServicePort, ActionRateLimitPort, ActionBlockOOBEgress, ActionBlockSource:
 		if c.TargetID != "" {
 			var err error
 			contain, rollback, err = RenderHostDraft(e.hostRequest(rec.ID, c, EnforceApply, expires), header)

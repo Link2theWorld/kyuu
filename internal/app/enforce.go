@@ -116,7 +116,7 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 
 	host := opts.Host
 	if host == nil {
-		host = target.NewEnforceSSHChannel(cfg.Targets, opts.Vault)
+		host = buildDefaultHostChannel(cfg, opts.Vault, guard, g.nowUTC, nil, "")
 	}
 	edge := opts.Edge
 	if edge == nil && cfg.Cloudflare.WAF.Enabled && !opts.ReadOnly {
@@ -481,4 +481,273 @@ func configuredTargetFor(targets []core.TargetConfig, id, host string) string {
 		}
 	}
 	return match
+}
+
+// HotDeployOptions configures NewHotDeployRuntime for autonomous WAF modification and firewall hot-deployment.
+type HotDeployOptions struct {
+	Mode                   containment.Mode
+	AllowWAFModify         bool
+	AllowFirewallHotDeploy bool
+	Vault                  *security.Vault
+	Store                  *store.Store
+	Ledger                 *security.Ledger
+	Host                   containment.HostChannel
+	LocalCommandRunner     containment.StdinCommandRunner
+	LocalWAFRunner         cloudflare.LocalWAFRunner
+	LocalFirewallBackend   string
+	DefaultTTL             time.Duration
+	MaxTTL                 time.Duration
+	ApprovalTTL            time.Duration
+	Actor                  string
+	NoNotify               bool
+}
+
+// HotDeployRuntime bundles a configured containment.HotDeployController and its underlying drivers.
+type HotDeployRuntime struct {
+	Controller     *containment.HotDeployController
+	Enforcer       *containment.Enforcer
+	CloudflareGate *cloudflare.WAFApprovalGate
+	LocalWAF       *cloudflare.LocalWAFDriver
+	ownedStore     *store.Store
+}
+
+// Close releases any SQLite store handle opened by NewHotDeployRuntime.
+func (r *HotDeployRuntime) Close() error {
+	if r == nil || r.ownedStore == nil {
+		return nil
+	}
+	return r.ownedStore.Close()
+}
+
+// NewHotDeployRuntime constructs a policy-gated HotDeployController wired to Cloudflare WAF,
+// local Nginx/Caddy WAF hot-reload (when enabled), and atomic local + SSH firewall channels.
+func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOptions) (*HotDeployRuntime, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("app: nil config")
+	}
+	defTTL, maxTTL, approvalTTL, err := cfg.Enforcement.EffectiveTTLs()
+	if err != nil {
+		return nil, err
+	}
+	if opts.MaxTTL > 0 && opts.MaxTTL <= containment.MaxBlockTTL {
+		maxTTL = opts.MaxTTL
+	}
+	if opts.DefaultTTL > 0 {
+		defTTL = opts.DefaultTTL
+	}
+	if defTTL > maxTTL {
+		defTTL = maxTTL
+	}
+	if opts.ApprovalTTL > 0 {
+		approvalTTL = opts.ApprovalTTL
+	}
+
+	rules, err := containment.CompileEnforcementRules(cfg.Enforcement.Rules)
+	if err != nil {
+		return nil, err
+	}
+	allow, err := cfg.Enforcement.ParsedAllowCIDRs()
+	if err != nil {
+		return nil, err
+	}
+	guard := containment.DefaultPolicy()
+	guard.MaxBlockTTL = maxTTL
+	guard.ProtectedCIDRs = append(guard.ProtectedCIDRs, allow...)
+
+	ledger := opts.Ledger
+	if ledger == nil {
+		if ledger, err = security.OpenLedger(cfg.Storage.LedgerPath); err != nil {
+			return nil, err
+		}
+	}
+
+	st := opts.Store
+	var ownedStore *store.Store
+	if st == nil {
+		opened, serr := store.Open(cfg.Storage.DBPath)
+		if serr != nil {
+			return nil, serr
+		}
+		st = opened
+		ownedStore = opened
+	}
+	fail := func(e error) (*HotDeployRuntime, error) {
+		if ownedStore != nil {
+			_ = ownedStore.Close()
+		}
+		return nil, e
+	}
+
+	var cfGate *cloudflare.WAFApprovalGate
+	var edgeDriver containment.EdgeMitigationDriver
+	if cfg.Cloudflare.WAF.Enabled {
+		gcfg := *cfg
+		gcfg.Cloudflare.WAF.AllowedApprovers = append(append([]string(nil), cfg.Cloudflare.WAF.AllowedApprovers...),
+			EnforcementApproverID, cloudflare.AutoDefenseApproverID)
+		cfGate, err = newWAFGate(g, &gcfg, opts.Vault, ledger)
+		if err != nil {
+			return fail(err)
+		}
+		edgeDriver = &enforcementEdge{
+			CloudflareEdgeAdapter: &containment.CloudflareEdgeAdapter{
+				Policy:         guard,
+				Gate:           cfGate,
+				PolicyApprover: cloudflare.AutoDefenseApproverID,
+				OnApplied: func(rule cloudflare.WAFAppliedRule) {
+					_ = appendWAFRuleRecord(cfg, rule)
+				},
+			},
+			cfg: cfg,
+		}
+	}
+
+	var localWAF *cloudflare.LocalWAFDriver
+	if cfg.Enforcement.LocalWAF.Enabled {
+		localWAF, err = cloudflare.NewLocalWAFDriver(cloudflare.LocalWAFConfig{
+			Enabled:    true,
+			Engine:     cfg.Enforcement.LocalWAF.Engine,
+			SnippetDir: cfg.Enforcement.LocalWAF.SnippetDir,
+			ConfigPath: cfg.Enforcement.LocalWAF.ConfigPath,
+			BinaryPath: cfg.Enforcement.LocalWAF.BinaryPath,
+			Runner:     opts.LocalWAFRunner,
+			Ledger:     ledger,
+			Clock:      g.nowUTC,
+		})
+		if err != nil {
+			return fail(err)
+		}
+	}
+
+	host := opts.Host
+	if host == nil {
+		host = buildDefaultHostChannel(cfg, opts.Vault, guard, g.nowUTC, opts.LocalCommandRunner, opts.LocalFirewallBackend)
+	}
+
+	enfMode := opts.Mode
+	switch enfMode {
+	case "":
+		parsed, perr := containment.ParseEnforcementMode(cfg.Enforcement.Mode)
+		if perr != nil {
+			return fail(perr)
+		}
+		enfMode = parsed
+	case containment.ModeApproveOnly:
+		enfMode = containment.ModeAuto
+	}
+
+	targetIDs := make([]string, 0, len(cfg.Targets))
+	for _, t := range cfg.Targets {
+		targetIDs = append(targetIDs, t.ID)
+	}
+	crawlers := loadEnforcementCrawlerRanges()
+	targetAddrs := enforcementTargetAddrs(cfg.Targets)
+
+	enforcer, err := containment.NewEnforcer(containment.EnforcerConfig{
+		Mode: enfMode,
+		Classifier: containment.ClassifierConfig{
+			Rules:       rules,
+			Guard:       guard,
+			TargetAddrs: targetAddrs,
+			SSHPorts:    enforcementSSHPorts(cfg.Targets),
+			Shared: func(p netip.Prefix) (string, bool) {
+				if name, ok := crawlers.Overlapping(p); ok {
+					return "crawler " + name, true
+				}
+				return "", false
+			},
+		},
+		AllowCIDRs:  append([]string(nil), cfg.Enforcement.AllowCIDRs...),
+		DefaultTTL:  defTTL,
+		MaxTTL:      maxTTL,
+		ApprovalTTL: approvalTTL,
+		Store:       st,
+		Ledger:      ledger,
+		Host:        host,
+		Edge:        edgeDriver,
+		OffTargets:  targetIDs,
+		DraftDir:    filepath.Join(filepath.Dir(cfg.Storage.DBPath), enforcementDraftDirName),
+		Actor:       firstNonEmpty(opts.Actor, cloudflare.AutoDefenseApproverID),
+		Clock:       g.nowUTC,
+	})
+	if err != nil {
+		return fail(err)
+	}
+
+	var protectedPaths []string
+	if cb := strings.TrimSpace(cfg.Serve.CanaryCallbackURL); cb != "" {
+		if idx := strings.Index(cb, "://"); idx >= 0 {
+			if slash := strings.IndexByte(cb[idx+3:], '/'); slash >= 0 {
+				protectedPaths = append(protectedPaths, cb[idx+3+slash:])
+			}
+		}
+	}
+	wafGuard := containment.BuildWAFGuardFromPolicy(guard, targetAddrs, protectedPaths)
+
+	ctrlMode := opts.Mode
+	if ctrlMode == "" {
+		ctrlMode = enfMode
+	}
+	ctrl, err := containment.NewHotDeployController(containment.HotDeployConfig{
+		Mode:                   ctrlMode,
+		AllowWAFModify:         opts.AllowWAFModify,
+		AllowFirewallHotDeploy: opts.AllowFirewallHotDeploy,
+		Enforcer:               enforcer,
+		CloudflareGate:         cfGate,
+		LocalWAF:               localWAF,
+		WAFGuard:               wafGuard,
+		WAFApproverID:          cloudflare.AutoDefenseApproverID,
+		Store:                  st,
+		Ledger:                 ledger,
+		DefaultTTL:             defTTL,
+		MaxTTL:                 maxTTL,
+		ApprovalTTL:            approvalTTL,
+		Actor:                  firstNonEmpty(opts.Actor, cloudflare.AutoDefenseApproverID),
+		Clock:                  g.nowUTC,
+		OnWAFApplied: func(rule cloudflare.WAFAppliedRule) {
+			_ = appendWAFRuleRecord(cfg, rule)
+		},
+		OnWAFRevoked: func(ruleID string) {
+			_ = removeWAFRuleRecord(cfg, ruleID)
+		},
+	})
+	if err != nil {
+		return fail(err)
+	}
+
+	return &HotDeployRuntime{
+		Controller:     ctrl,
+		Enforcer:       enforcer,
+		CloudflareGate: cfGate,
+		LocalWAF:       localWAF,
+		ownedStore:     ownedStore,
+	}, nil
+}
+
+func buildDefaultHostChannel(
+	cfg *core.Config,
+	vault *security.Vault,
+	guard containment.Policy,
+	clock func() time.Time,
+	localRunner containment.StdinCommandRunner,
+	localBackend string,
+) containment.HostChannel {
+	sshCh := target.NewEnforceSSHChannel(cfg.Targets, vault)
+	var localIDs []string
+	for _, t := range cfg.Targets {
+		if t.Type == core.TargetTypeLocal {
+			localIDs = append(localIDs, t.ID)
+		}
+	}
+	if len(localIDs) == 0 && localRunner == nil && localBackend == "" {
+		return sshCh
+	}
+	localCh := containment.NewLocalHostChannel(containment.LocalHostChannelConfig{
+		TargetIDs:  localIDs,
+		Backend:    localBackend,
+		AllowCIDRs: append([]string(nil), cfg.Enforcement.AllowCIDRs...),
+		Policy:     guard,
+		Runner:     localRunner,
+		Clock:      clock,
+	})
+	return &containment.MultiHostChannel{Channels: []containment.HostChannel{sshCh, localCh}}
 }

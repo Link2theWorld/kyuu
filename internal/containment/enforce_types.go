@@ -36,6 +36,7 @@ func ParseEnforcementMode(raw string) (Mode, error) {
 // Enforcement action kinds.
 const (
 	ActionRestrictServicePort ActionKind = "restrict_service_port"
+	ActionRateLimitPort       ActionKind = "rate_limit_port"
 	ActionBlockOOBEgress      ActionKind = "block_oob_egress"
 	ActionBlockSource         ActionKind = "block_source"
 	ActionDisableChatUIItem   ActionKind = "disable_chat_ui_item"
@@ -44,7 +45,14 @@ const (
 
 // EnforcementActionKinds returns the enforcement action kinds in a stable order.
 func EnforcementActionKinds() []ActionKind {
-	return []ActionKind{ActionRestrictServicePort, ActionBlockOOBEgress, ActionBlockSource, ActionDisableChatUIItem, ActionBlockGatewayKey}
+	return []ActionKind{
+		ActionRestrictServicePort,
+		ActionRateLimitPort,
+		ActionBlockOOBEgress,
+		ActionBlockSource,
+		ActionDisableChatUIItem,
+		ActionBlockGatewayKey,
+	}
 }
 
 // IsEnforcement reports whether a is an enforcement action kind.
@@ -81,6 +89,17 @@ type ServicePortSpec struct {
 	Service  string `json:"service"`
 	Port     int    `json:"port"`
 	Proto    string `json:"proto"`
+}
+
+// RateLimitPortSpec throttles per-source-IP request rate on a service port without hard-blocking shared NATs.
+type RateLimitPortSpec struct {
+	TargetID   string   `json:"target_id"`
+	Service    string   `json:"service,omitempty"`
+	Port       int      `json:"port"`
+	Proto      string   `json:"proto"` // "tcp" or "udp"
+	RatePerSec int      `json:"rate_per_sec"`
+	Burst      int      `json:"burst"`
+	AllowCIDRs []string `json:"allow_cidrs,omitempty"`
 }
 
 // OOBEgressSpec blocks outbound DNS, TLS and HTTP to an out-of-band capture service from host processes
@@ -151,11 +170,12 @@ type Candidate struct {
 	// AppStatus explains an empty App on AI application actions: "none" or "ambiguous".
 	AppStatus string `json:"app_status,omitempty"`
 
-	Port       *ServicePortSpec `json:"port,omitempty"`
-	Egress     *OOBEgressSpec   `json:"egress,omitempty"`
-	Block      *SourceBlockSpec `json:"block,omitempty"`
-	ChatItem   *ChatUIItemSpec  `json:"chat_item,omitempty"`
-	GatewayKey *GatewayKeySpec  `json:"gateway_key,omitempty"`
+	Port       *ServicePortSpec   `json:"port,omitempty"`
+	RateLimit  *RateLimitPortSpec `json:"rate_limit,omitempty"`
+	Egress     *OOBEgressSpec     `json:"egress,omitempty"`
+	Block      *SourceBlockSpec   `json:"block,omitempty"`
+	ChatItem   *ChatUIItemSpec    `json:"chat_item,omitempty"`
+	GatewayKey *GatewayKeySpec    `json:"gateway_key,omitempty"`
 }
 
 var (
@@ -195,7 +215,7 @@ func (c Candidate) Validate() error {
 		return invalidf("unknown action kind %q", c.Kind)
 	}
 	specs := 0
-	for _, set := range []bool{c.Port != nil, c.Egress != nil, c.Block != nil, c.ChatItem != nil, c.GatewayKey != nil} {
+	for _, set := range []bool{c.Port != nil, c.RateLimit != nil, c.Egress != nil, c.Block != nil, c.ChatItem != nil, c.GatewayKey != nil} {
 		if set {
 			specs++
 		}
@@ -220,6 +240,37 @@ func (c Candidate) Validate() error {
 		}
 		if s.Proto != "tcp" {
 			return invalidf("unsupported protocol %q", s.Proto)
+		}
+	case ActionRateLimitPort:
+		s := c.RateLimit
+		if s == nil {
+			return invalidf("rate_limit_port needs a rate_limit spec")
+		}
+		if !targetIDPattern.MatchString(s.TargetID) || s.TargetID != c.TargetID {
+			return invalidf("invalid target %q", s.TargetID)
+		}
+		if s.Service != "" && !slugPattern.MatchString(s.Service) {
+			return invalidf("invalid service %q", s.Service)
+		}
+		if s.Port < 1 || s.Port > 65535 {
+			return invalidf("invalid port %d", s.Port)
+		}
+		if s.Proto != "tcp" && s.Proto != "udp" {
+			return invalidf("unsupported protocol %q", s.Proto)
+		}
+		if s.RatePerSec < 1 || s.RatePerSec > 100000 {
+			return invalidf("rate_per_sec must be 1..100000")
+		}
+		if s.Burst < 1 || s.Burst > 100000 {
+			return invalidf("burst must be 1..100000")
+		}
+		if len(s.AllowCIDRs) > maxEnforceAllows {
+			return invalidf("too many allow_cidrs")
+		}
+		for _, a := range s.AllowCIDRs {
+			if _, err := core.ParseAddrOrPrefix(a); err != nil {
+				return invalidf("invalid allow_cidr %q", a)
+			}
 		}
 	case ActionBlockOOBEgress:
 		s := c.Egress
@@ -328,13 +379,13 @@ func (c Candidate) Renewable() bool {
 // Expiring reports whether the action carries an expiry. AI application actions are held until rollback,
 // because restoring a flagged tool or key on a timer would re-arm it.
 func (c Candidate) Expiring() bool {
-	return c.Kind == ActionRestrictServicePort || c.Kind == ActionBlockOOBEgress || c.Kind == ActionBlockSource
+	return c.Kind == ActionRestrictServicePort || c.Kind == ActionRateLimitPort || c.Kind == ActionBlockOOBEgress || c.Kind == ActionBlockSource
 }
 
 // Reversible reports whether every leg of the action has a rollback path.
 func (c Candidate) Reversible() bool {
 	switch c.Kind {
-	case ActionRestrictServicePort, ActionBlockOOBEgress, ActionBlockSource:
+	case ActionRestrictServicePort, ActionRateLimitPort, ActionBlockOOBEgress, ActionBlockSource:
 		return true
 	case ActionDisableChatUIItem:
 		return c.ChatItem != nil && (c.ChatItem.ItemType == "tool" || c.ChatItem.ItemType == "function")
@@ -350,6 +401,11 @@ func (c Candidate) Subject() string {
 	switch {
 	case c.Port != nil:
 		return fmt.Sprintf("%s:%d", c.Port.Service, c.Port.Port)
+	case c.RateLimit != nil:
+		if c.RateLimit.Service != "" {
+			return fmt.Sprintf("%s:%d(%d/s)", c.RateLimit.Service, c.RateLimit.Port, c.RateLimit.RatePerSec)
+		}
+		return fmt.Sprintf("%s/%d(%d/s)", c.RateLimit.Proto, c.RateLimit.Port, c.RateLimit.RatePerSec)
 	case c.Egress != nil:
 		return c.Egress.Service
 	case c.Block != nil:
@@ -369,6 +425,11 @@ func (c Candidate) Subjects() []string {
 	switch {
 	case c.Port != nil:
 		out = append(out, c.Port.Service, strconv.Itoa(c.Port.Port), fmt.Sprintf("%s:%d", c.Port.Service, c.Port.Port))
+	case c.RateLimit != nil:
+		out = append(out, strconv.Itoa(c.RateLimit.Port), fmt.Sprintf("%s/%d", c.RateLimit.Proto, c.RateLimit.Port))
+		if c.RateLimit.Service != "" {
+			out = append(out, c.RateLimit.Service, fmt.Sprintf("%s:%d", c.RateLimit.Service, c.RateLimit.Port))
+		}
 	case c.Egress != nil:
 		out = append(out, c.Egress.Service)
 		out = append(out, c.Egress.Domains...)

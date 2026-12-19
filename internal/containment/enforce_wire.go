@@ -37,6 +37,7 @@ const (
 	EnforceRollback EnforceOp = "rollback"
 	EnforceRenew    EnforceOp = "renew"
 	EnforceList     EnforceOp = "list"
+	EnforceInspect  EnforceOp = "inspect"
 	EnforceOff      EnforceOp = "off"
 )
 
@@ -54,23 +55,31 @@ func ValidEnforceID(id string) bool { return enforceIDPattern.MatchString(id) }
 
 // EnforceRequest is one typed request for kyuu-enforce.
 type EnforceRequest struct {
-	Op       EnforceOp
-	ID       string
-	Kind     ActionKind
-	Proto    string
-	Port     int
-	Allow    []string
-	Src      string
-	Domains  []string
-	Suffixes []string
-	Except   []string
-	Expires  time.Time
+	Op         EnforceOp
+	ID         string
+	Kind       ActionKind
+	Backend    string // optional: "", "iptables", "nftables", "pf"
+	Proto      string
+	Port       int
+	RatePerSec int
+	Burst      int
+	Allow      []string
+	Src        string
+	Domains    []string
+	Suffixes   []string
+	Except     []string
+	Expires    time.Time
 }
 
 // Validate mirrors the checks of kyuu-enforce.sh.
 func (r EnforceRequest) Validate() error {
+	switch strings.ToLower(strings.TrimSpace(r.Backend)) {
+	case "", "iptables", "nftables", "pf":
+	default:
+		return invalidf("unsupported firewall backend %q", r.Backend)
+	}
 	switch r.Op {
-	case EnforceList, EnforceOff:
+	case EnforceList, EnforceInspect, EnforceOff:
 		return nil
 	case EnforceRollback:
 		if !ValidEnforceID(r.ID) {
@@ -91,6 +100,21 @@ func (r EnforceRequest) Validate() error {
 	case ActionRestrictServicePort:
 		if r.Proto != "tcp" || r.Port < 1 || r.Port > 65535 {
 			return invalidf("restrict_service_port needs proto tcp and a port")
+		}
+		if len(r.Allow) > maxEnforceAllows {
+			return invalidf("too many allow entries")
+		}
+		for _, a := range r.Allow {
+			if _, err := core.ParseAddrOrPrefix(a); err != nil || !strings.Contains(a, "/") {
+				return invalidf("allow entry %q must be a CIDR", a)
+			}
+		}
+	case ActionRateLimitPort:
+		if (r.Proto != "tcp" && r.Proto != "udp") || r.Port < 1 || r.Port > 65535 {
+			return invalidf("rate_limit_port needs proto tcp|udp and a port")
+		}
+		if r.RatePerSec < 1 || r.RatePerSec > 100000 || r.Burst < 1 || r.Burst > 100000 {
+			return invalidf("rate_limit_port needs positive rate_per_sec and burst (1..100000)")
 		}
 		if len(r.Allow) > maxEnforceAllows {
 			return invalidf("too many allow entries")
@@ -130,6 +154,9 @@ func (r EnforceRequest) Render() (string, error) {
 	var b strings.Builder
 	b.WriteString(EnforceRequestHeader + "\n")
 	b.WriteString("op=" + string(r.Op) + "\n")
+	if backend := strings.ToLower(strings.TrimSpace(r.Backend)); backend != "" {
+		b.WriteString("backend=" + backend + "\n")
+	}
 	if r.ID != "" {
 		b.WriteString("id=" + r.ID + "\n")
 	}
@@ -139,6 +166,14 @@ func (r EnforceRequest) Render() (string, error) {
 		case ActionRestrictServicePort:
 			b.WriteString("proto=" + r.Proto + "\n")
 			b.WriteString("port=" + strconv.Itoa(r.Port) + "\n")
+			for _, a := range r.Allow {
+				b.WriteString("allow=" + a + "\n")
+			}
+		case ActionRateLimitPort:
+			b.WriteString("proto=" + r.Proto + "\n")
+			b.WriteString("port=" + strconv.Itoa(r.Port) + "\n")
+			b.WriteString("rate=" + strconv.Itoa(r.RatePerSec) + "\n")
+			b.WriteString("burst=" + strconv.Itoa(r.Burst) + "\n")
 			for _, a := range r.Allow {
 				b.WriteString("allow=" + a + "\n")
 			}
@@ -162,23 +197,37 @@ func (r EnforceRequest) Render() (string, error) {
 	return b.String(), nil
 }
 
+// EnforceInspectedRule summarizes one active KYUU-managed firewall rule returned by op=inspect.
+type EnforceInspectedRule struct {
+	ID      string `json:"id"`
+	Chain   string `json:"chain,omitempty"`
+	Kind    string `json:"kind,omitempty"`
+	Summary string `json:"summary,omitempty"`
+	Expires string `json:"expires,omitempty"`
+}
+
 // EnforceReceipt is the parsed answer of kyuu-enforce.
 type EnforceReceipt struct {
-	Op         string         `json:"op"`
-	Status     string         `json:"status"`
-	Error      string         `json:"error,omitempty"`
-	ID         string         `json:"id,omitempty"`
-	Rules      int            `json:"rules"`
-	Families   string         `json:"families,omitempty"`
-	DockerUser string         `json:"docker_user,omitempty"`
-	Expires    string         `json:"expires,omitempty"`
-	Active     map[string]int `json:"active,omitempty"`
+	Op           string                 `json:"op"`
+	Status       string                 `json:"status"`
+	Error        string                 `json:"error,omitempty"`
+	ID           string                 `json:"id,omitempty"`
+	Backend      string                 `json:"backend,omitempty"`
+	Rules        int                    `json:"rules"`
+	Families     string                 `json:"families,omitempty"`
+	DockerUser   string                 `json:"docker_user,omitempty"`
+	Expires      string                 `json:"expires,omitempty"`
+	Active       map[string]int         `json:"active,omitempty"`
+	InspectRules []EnforceInspectedRule `json:"inspect_rules,omitempty"`
 }
 
 // OK reports whether the receipt carries status=ok.
 func (r EnforceReceipt) OK() bool { return r.Status == "ok" }
 
-var receiptValuePattern = regexp.MustCompile(`^[A-Za-z0-9_.,:-]{0,80}$`)
+var (
+	receiptValuePattern     = regexp.MustCompile(`^[A-Za-z0-9_.,:-]{0,80}$`)
+	receiptRuleValuePattern = regexp.MustCompile(`^[A-Za-z0-9_.,:/| +-]{1,200}$`)
+)
 
 // ParseEnforceReceipt parses a receipt, ignoring anything outside the receipt frame.
 func ParseEnforceReceipt(raw string) (EnforceReceipt, error) {
@@ -198,7 +247,27 @@ func ParseEnforceReceipt(raw string) (EnforceReceipt, error) {
 			break
 		}
 		key, val, ok := strings.Cut(line, "=")
-		if !ok || !receiptValuePattern.MatchString(val) {
+		if !ok {
+			return EnforceReceipt{}, fmt.Errorf("containment: malformed receipt line")
+		}
+		if key == "rule" {
+			if !receiptRuleValuePattern.MatchString(val) {
+				return EnforceReceipt{}, fmt.Errorf("containment: malformed receipt rule line")
+			}
+			parts := strings.SplitN(val, "|", 4)
+			if len(parts) >= 2 && ValidEnforceID(parts[0]) {
+				item := EnforceInspectedRule{ID: parts[0], Chain: parts[1]}
+				if len(parts) >= 3 {
+					item.Summary = parts[2]
+				}
+				if len(parts) >= 4 {
+					item.Expires = parts[3]
+				}
+				rc.InspectRules = append(rc.InspectRules, item)
+			}
+			continue
+		}
+		if !receiptValuePattern.MatchString(val) {
 			return EnforceReceipt{}, fmt.Errorf("containment: malformed receipt line")
 		}
 		switch key {
@@ -210,6 +279,8 @@ func ParseEnforceReceipt(raw string) (EnforceReceipt, error) {
 			rc.Error = val
 		case "id":
 			rc.ID = val
+		case "backend":
+			rc.Backend = val
 		case "rules":
 			rc.Rules, _ = strconv.Atoi(val)
 		case "families":
@@ -334,6 +405,42 @@ func HostRuleCommands(req EnforceRequest, sshClient string, families []int, dock
 					out = append(out, rule(f, "-A", ChainKYUUFwd, false, append(append([]string(nil), fm...), "-s", a), "RETURN"))
 				}
 				out = append(out, rule(f, "-A", ChainKYUUFwd, false, fm, "DROP"))
+			}
+		case ActionRateLimitPort:
+			allow := builtinAllowV4
+			if f == 6 {
+				allow = builtinAllowV6
+			}
+			allow = append([]string(nil), allow...)
+			for _, a := range req.Allow {
+				if enforceFamilyOf(a) == f {
+					allow = append(allow, a)
+				}
+			}
+			if sshClient != "" && enforceFamilyOf(sshClient) == f {
+				allow = append(allow, sshClient)
+			}
+			port := strconv.Itoa(req.Port)
+			rateSpec := strconv.Itoa(req.RatePerSec) + "/sec"
+			burstSpec := strconv.Itoa(req.Burst)
+			hlName := "k_" + strings.TrimPrefix(req.ID, "enf_")
+			in := []string{"-p", req.Proto, "--dport", port}
+			for _, a := range allow {
+				out = append(out, rule(f, "-A", ChainKYUUIn, false, append(append([]string(nil), in...), "-s", a), "RETURN"))
+			}
+			hlMatch := append(append([]string(nil), in...),
+				"-m", "hashlimit", "--hashlimit-above", rateSpec, "--hashlimit-burst", burstSpec,
+				"--hashlimit-mode", "srcip", "--hashlimit-name", hlName)
+			out = append(out, rule(f, "-A", ChainKYUUIn, false, hlMatch, "DROP"))
+			if fwd {
+				fm := []string{"-p", req.Proto, "-m", "conntrack", "--ctstate", "DNAT", "--ctorigdstport", port, "--ctdir", "ORIGINAL"}
+				for _, a := range allow {
+					out = append(out, rule(f, "-A", ChainKYUUFwd, false, append(append([]string(nil), fm...), "-s", a), "RETURN"))
+				}
+				fmRL := append(append([]string(nil), fm...),
+					"-m", "hashlimit", "--hashlimit-above", rateSpec, "--hashlimit-burst", burstSpec,
+					"--hashlimit-mode", "srcip", "--hashlimit-name", hlName)
+				out = append(out, rule(f, "-A", ChainKYUUFwd, false, fmRL, "DROP"))
 			}
 		case ActionBlockOOBEgress:
 			chains := []string{ChainKYUUOut}

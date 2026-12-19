@@ -397,6 +397,11 @@ func TestEnforceScriptRejectsInvalidAndProtectedRequests(t *testing.T) {
 		{"single label", domain("localhost"), ssh, "invalid_domain", false},
 		{"loopback source", src("127.0.0.1"), ssh, "protected_range", false},
 		{"link-local v6 source", src("fe80::1"), ssh, "protected_range", false},
+		{"ipv4-mapped umbrella v6 ::fffe:0:0/95", src("::fffe:0:0/95"), ssh, "protected_range", false},
+		{"ipv4-mapped v6 ::ffff:0:0/96", src("::ffff:0:0/96"), ssh, "protected_range", false},
+		{"nat64 well-known 64:ff9b::/96", src("64:ff9b::/96"), ssh, "protected_range", false},
+		{"nat64 local 64:ff9b:1::/48", src("64:ff9b:1::/48"), ssh, "protected_range", false},
+		{"ipv4-compatible v6 ::/96", src("::/96"), ssh, "protected_range", false},
 		{"ssh client source", src("198.51.100.20"), ssh, "ssh_client", false},
 		{"network with ssh client", src("198.51.100.0/24"), ssh, "ssh_client", false},
 		{"too broad v4", src("192.0.0.0/7"), ssh, "too_broad", false},
@@ -437,6 +442,332 @@ func TestEnforceScriptRejectsInvalidAndProtectedRequests(t *testing.T) {
 		run := runEnforceScript(t, shell, src("2001:db8:5::7"), scriptEnv{SSHClient: ssh, NoV6: true})
 		if run.Receipt.Error != "family_unavailable" || len(ruleAdds(run.Calls)) != 0 {
 			t.Fatalf("receipt %+v calls %q", run.Receipt, run.Calls)
+		}
+	})
+}
+
+const fakeNFT = `#!/bin/sh
+{
+    printf 'nft'
+    for a in "$@"; do printf '\t%s' "$a"; done
+    printf '\n'
+} >>"$FAKE_LOG"
+if [ "$1" = "list" ] && [ "$2" = "table" ] && [ "$3" = "inet" ] && [ "$4" = "kyuu" ]; then
+    if [ -f "$FAKE_DIR/nft-kyuu.txt" ]; then
+        cat "$FAKE_DIR/nft-kyuu.txt"
+        exit 0
+    fi
+    exit 1
+fi
+if [ "$1" = "-c" ] && [ "$2" = "-f" ]; then
+    [ "${FAKE_NFT_FAIL_SYNTAX:-0}" = 1 ] && exit 1
+    cp "$3" "$FAKE_DIR/nft-checked.txt"
+    exit 0
+fi
+if [ "$1" = "-f" ]; then
+    if [ "$2" != "-" ] && [ "${FAKE_NFT_FAIL_COMMIT:-0}" = 1 ]; then
+        exit 1
+    fi
+    if [ "$2" = "-" ]; then
+        cat > "$FAKE_DIR/nft-restored.txt"
+    else
+        cp "$2" "$FAKE_DIR/nft-kyuu.txt"
+    fi
+    exit 0
+fi
+if [ "$1" = "delete" ] && [ "$2" = "table" ]; then
+    rm -f "$FAKE_DIR/nft-kyuu.txt"
+    exit 0
+fi
+exit 0
+`
+
+func TestEnforceScriptRateLimitInspectAndAtomicNFTables(t *testing.T) {
+	expires := time.Now().UTC().Add(12 * time.Hour).Truncate(time.Second)
+
+	t.Run("rate_limit_port matches HostRuleCommands on iptables", func(t *testing.T) {
+		req := EnforceRequest{
+			Op: EnforceApply, ID: "enf_1234567890ab", Kind: ActionRateLimitPort,
+			Proto: "tcp", Port: 11434, RatePerSec: 20, Burst: 40,
+			Allow: []string{"198.51.100.0/24"}, Expires: expires,
+		}
+		shell := enforceShells(t)[0]
+		env := scriptEnv{SSHClient: "203.0.113.9 50022 2222", DockerUser: true}
+		run := runEnforceScript(t, shell, renderReq(t, req), env)
+		if !run.Receipt.OK() || run.Err != nil || run.Receipt.Backend != "iptables" {
+			t.Fatalf("rate_limit_port receipt=%+v err=%v", run.Receipt, run.Err)
+		}
+		want, err := HostRuleCommands(req, "203.0.113.9", []int{4, 6}, map[int]bool{4: true, 6: true})
+		if err != nil {
+			t.Fatalf("HostRuleCommands: %v", err)
+		}
+		if got := ruleAdds(run.Calls); !reflect.DeepEqual(got, want) {
+			t.Fatalf("rate_limit_port rules mismatch\n got: %q\nwant: %q", got, want)
+		}
+	})
+
+	t.Run("rate_limit_port refuses SSH port", func(t *testing.T) {
+		req := EnforceRequest{
+			Op: EnforceApply, ID: "enf_1234567890ac", Kind: ActionRateLimitPort,
+			Proto: "tcp", Port: 2222, RatePerSec: 10, Burst: 20, Expires: expires,
+		}
+		shell := enforceShells(t)[0]
+		run := runEnforceScript(t, shell, renderReq(t, req), scriptEnv{SSHClient: "203.0.113.9 50022 2222"})
+		if run.Receipt.OK() || run.Receipt.Error != "ssh_port" {
+			t.Fatalf("expected ssh_port refusal, got %+v", run.Receipt)
+		}
+	})
+
+	t.Run("iptables op=inspect returns structured rules", func(t *testing.T) {
+		listing := "Chain KYUU-IN (1 references)\n" +
+			"target     prot opt source               destination\n" +
+			"DROP       all  --  203.0.113.7          0.0.0.0/0            /* kyuu-enf_00000000000b */ TIME to 2026-12-20T08:00:00\n"
+		shell := enforceShells(t)[0]
+		run := runEnforceScript(t, shell, renderReq(t, EnforceRequest{Op: EnforceInspect}),
+			scriptEnv{NoV6: true, Listings: map[string]string{"iptables-KYUU-IN": listing}})
+		if !run.Receipt.OK() || run.Receipt.Backend != "iptables" || len(run.Receipt.InspectRules) != 1 ||
+			run.Receipt.InspectRules[0].ID != "enf_00000000000b" {
+			t.Fatalf("inspect receipt=%+v", run.Receipt)
+		}
+	})
+
+	t.Run("nftables atomic apply, inspect, rollback, syntax check and commit rollback", func(t *testing.T) {
+		shell := enforceShells(t)[0]
+		dir := t.TempDir()
+		bin := filepath.Join(dir, "bin")
+		data := filepath.Join(dir, "data")
+		_ = os.MkdirAll(bin, 0o700)
+		_ = os.MkdirAll(data, 0o700)
+		if err := os.WriteFile(filepath.Join(bin, "nft"), []byte(fakeNFT), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		runNFT := func(request string, extraEnv ...string) (EnforceReceipt, [][]string, error) {
+			logPath := filepath.Join(dir, "nft-calls.log")
+			_ = os.Remove(logPath)
+			cmd := exec.Command(shell, enforceScriptPath(t))
+			cmd.Env = append([]string{
+				"PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+				"KYUU_ENFORCE_TEST_BIN=" + bin,
+				"FAKE_LOG=" + logPath,
+				"FAKE_DIR=" + data,
+				"SSH_CLIENT=198.51.100.20 50022 2222",
+			}, extraEnv...)
+			cmd.Stdin = strings.NewReader(request)
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			runErr := cmd.Run()
+			rc, err := ParseEnforceReceipt(stdout.String())
+			if err != nil {
+				t.Fatalf("parse nft receipt: %v (runErr=%v)\nstdout:\n%s\nstderr:\n%s", err, runErr, stdout.String(), stderr.String())
+			}
+			var calls [][]string
+			raw, _ := os.ReadFile(logPath)
+			for _, line := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {
+				if line != "" {
+					calls = append(calls, strings.Split(line, "\t"))
+				}
+			}
+			return rc, calls, runErr
+		}
+
+		// 1. Apply block_source atomically via nftables.
+		applyReq := renderReq(t, EnforceRequest{
+			Op: EnforceApply, Backend: "nftables", ID: "enf_aaaa1111bbbb",
+			Kind: ActionBlockSource, Src: "203.0.113.55", Expires: expires,
+		})
+		rc, calls, err := runNFT(applyReq)
+		if err != nil || !rc.OK() || rc.Backend != "nftables" || rc.Rules != 4 {
+			t.Fatalf("nft apply: rc=%+v err=%v", rc, err)
+		}
+		checked, _ := os.ReadFile(filepath.Join(data, "nft-checked.txt"))
+		if !strings.Contains(string(checked), "kyuu-ssh-preserve") || !strings.Contains(string(checked), "203.0.113.55") {
+			t.Fatalf("staged nft script missing SSH preservation or source rule:\n%s", string(checked))
+		}
+		// Verify nft -c -f ran before nft -f.
+		checkIdx, commitIdx := -1, -1
+		for i, c := range calls {
+			if len(c) >= 3 && c[1] == "-c" && c[2] == "-f" {
+				checkIdx = i
+			}
+			if len(c) >= 2 && c[1] == "-f" {
+				commitIdx = i
+			}
+		}
+		if checkIdx < 0 || commitIdx < 0 || checkIdx >= commitIdx {
+			t.Fatalf("expected nft -c -f before nft -f, got calls=%q", calls)
+		}
+
+		// 2. Inspect returns active nftables rules.
+		inspRC, _, err := runNFT(renderReq(t, EnforceRequest{Op: EnforceInspect, Backend: "nftables"}))
+		if err != nil || !inspRC.OK() || inspRC.Backend != "nftables" || len(inspRC.InspectRules) != 4 {
+			t.Fatalf("nft inspect: rc=%+v err=%v", inspRC, err)
+		}
+
+		// 3. Syntax error aborts before commit.
+		badRC, badCalls, _ := runNFT(renderReq(t, EnforceRequest{
+			Op: EnforceApply, Backend: "nftables", ID: "enf_cccc2222dddd",
+			Kind: ActionRateLimitPort, Proto: "tcp", Port: 8080, RatePerSec: 15, Burst: 30, Expires: expires,
+		}), "FAKE_NFT_FAIL_SYNTAX=1")
+		if badRC.OK() || badRC.Error != "nft_syntax_failed" {
+			t.Fatalf("expected nft_syntax_failed, got %+v", badRC)
+		}
+		for _, c := range badCalls {
+			if len(c) >= 2 && c[1] == "-f" {
+				t.Fatalf("commit ran after syntax error: %q", badCalls)
+			}
+		}
+
+		// 4. Commit error restores previous snapshot.
+		failRC, _, _ := runNFT(renderReq(t, EnforceRequest{
+			Op: EnforceApply, Backend: "nftables", ID: "enf_cccc2222dddd",
+			Kind: ActionRateLimitPort, Proto: "tcp", Port: 8080, RatePerSec: 15, Burst: 30, Expires: expires,
+		}), "FAKE_NFT_FAIL_COMMIT=1")
+		if failRC.OK() || failRC.Error != "nft_commit_failed" {
+			t.Fatalf("expected nft_commit_failed, got %+v", failRC)
+		}
+		restored, _ := os.ReadFile(filepath.Join(data, "nft-restored.txt"))
+		if !strings.Contains(string(restored), "203.0.113.55") {
+			t.Fatalf("expected prior snapshot restored on commit failure, got:\n%s", string(restored))
+		}
+
+		// 5. Rollback & off succeed cleanly.
+		rbRC, _, err := runNFT(renderReq(t, EnforceRequest{Op: EnforceRollback, Backend: "nftables", ID: "enf_aaaa1111bbbb"}))
+		if err != nil || !rbRC.OK() {
+			t.Fatalf("nft rollback: rc=%+v err=%v", rbRC, err)
+		}
+		offRC, _, err := runNFT(renderReq(t, EnforceRequest{Op: EnforceOff, Backend: "nftables"}))
+		if err != nil || !offRC.OK() {
+			t.Fatalf("nft off: rc=%+v err=%v", offRC, err)
+		}
+	})
+
+	t.Run("nftables prunes expired rules, preserves retained dynamic sets, and mixed off clears both backends", func(t *testing.T) {
+		for _, shell := range enforceShells(t) {
+			t.Run(filepath.Base(shell), func(t *testing.T) {
+				dir := t.TempDir()
+				bin := filepath.Join(dir, "bin")
+				data := filepath.Join(dir, "data")
+				_ = os.MkdirAll(bin, 0o700)
+				_ = os.MkdirAll(data, 0o700)
+				if err := os.WriteFile(filepath.Join(bin, "nft"), []byte(fakeNFT), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(bin, "iptables"), []byte(fakeIptables), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(bin, "ip6tables"), []byte(fakeIptables), 0o700); err != nil {
+					t.Fatal(err)
+				}
+
+				// Seed an existing nft table containing:
+				// - an EXPIRED rate_limit rule (2020-01-01T00:00:00Z) + its set
+				// - a LIVE rate_limit rule (expires in 12h) + its dynamic set with runtime elements
+				// - a LIVE block_source rule (expires in 12h)
+				liveExp := expires.UTC().Format("2006-01-02T15:04:05Z")
+				seededTable := "table inet kyuu {\n" +
+					"\tset k4_deadbeef0001 {\n" +
+					"\t\ttype ipv4_addr\n" +
+					"\t\tsize 65535\n" +
+					"\t\tflags dynamic\n" +
+					"\t}\n" +
+					"\tset k4_111122223333 {\n" +
+					"\t\ttype ipv4_addr\n" +
+					"\t\tsize 65535\n" +
+					"\t\tflags dynamic,timeout\n" +
+					"\t\telements = {\n" +
+					"\t\t\t203.0.113.10 limit rate over 20/second burst 40 packets\n" +
+					"\t\t}\n" +
+					"\t}\n" +
+					"\tchain input {\n" +
+					"\t\ttype filter hook input priority -5; policy accept;\n" +
+					"\t\ttcp dport 9000 add @k4_deadbeef0001 { ip saddr limit rate over 5/second burst 10 packets } drop comment \"kyuu-enf_deadbeef0001|2020-01-01T00:00:00Z\"\n" +
+					"\t\ttcp dport 8080 add @k4_111122223333 { ip saddr limit rate over 20/second burst 40 packets } drop comment \"kyuu-enf_111122223333|" + liveExp + "\"\n" +
+					"\t\tip saddr 203.0.113.70 drop comment \"kyuu-enf_444455556666|" + liveExp + "\"\n" +
+					"\t}\n" +
+					"\tchain output {\n" +
+					"\t\ttype filter hook output priority -5; policy accept;\n" +
+					"\t}\n" +
+					"\tchain forward {\n" +
+					"\t\ttype filter hook forward priority -5; policy accept;\n" +
+					"\t}\n" +
+					"}\n"
+				if err := os.WriteFile(filepath.Join(data, "nft-kyuu.txt"), []byte(seededTable), 0o600); err != nil {
+					t.Fatal(err)
+				}
+
+				logPath := filepath.Join(dir, "mixed-calls.log")
+				runMixed := func(request string) (EnforceReceipt, [][]string) {
+					_ = os.Remove(logPath)
+					cmd := exec.Command(shell, enforceScriptPath(t))
+					cmd.Env = []string{
+						"PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+						"KYUU_ENFORCE_TEST_BIN=" + bin,
+						"FAKE_LOG=" + logPath,
+						"FAKE_DIR=" + data,
+						"SSH_CLIENT=198.51.100.20 50022 2222",
+					}
+					cmd.Stdin = strings.NewReader(request)
+					var stdout, stderr bytes.Buffer
+					cmd.Stdout, cmd.Stderr = &stdout, &stderr
+					runErr := cmd.Run()
+					rc, err := ParseEnforceReceipt(stdout.String())
+					if err != nil {
+						t.Fatalf("parse receipt: %v (runErr=%v)\nstdout:\n%s\nstderr:\n%s", err, runErr, stdout.String(), stderr.String())
+					}
+					var calls [][]string
+					raw, _ := os.ReadFile(logPath)
+					for _, line := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {
+						if line != "" {
+							calls = append(calls, strings.Split(line, "\t"))
+						}
+					}
+					return rc, calls
+				}
+
+				// Apply a new block_source rule on nftables:
+				// - MUST prune expired enf_deadbeef0001 and its set k4_deadbeef0001
+				// - MUST preserve live enf_111122223333 AND its set declaration k4_111122223333 (without stale elements!)
+				// - MUST preserve live enf_444455556666 and add new enf_777788889999
+				rc, _ := runMixed(renderReq(t, EnforceRequest{
+					Op: EnforceApply, Backend: "nftables", ID: "enf_777788889999",
+					Kind: ActionBlockSource, Src: "203.0.113.88", Expires: expires,
+				}))
+				if !rc.OK() {
+					t.Fatalf("nft apply over seeded table failed: %+v", rc)
+				}
+				staged, _ := os.ReadFile(filepath.Join(data, "nft-checked.txt"))
+				s := string(staged)
+				if strings.Contains(s, "deadbeef0001") {
+					t.Fatalf("expired rule or set was NOT pruned:\n%s", s)
+				}
+				if !strings.Contains(s, "set k4_111122223333 {") || !strings.Contains(s, "add @k4_111122223333") {
+					t.Fatalf("live rate-limit set declaration was NOT preserved:\n%s", s)
+				}
+				if strings.Contains(s, "elements =") {
+					t.Fatalf("stale dynamic elements should be stripped from preserved set:\n%s", s)
+				}
+				if !strings.Contains(s, "203.0.113.70") || !strings.Contains(s, "203.0.113.88") {
+					t.Fatalf("live or new block_source rules missing:\n%s", s)
+				}
+
+				// Emergency op=off with empty Backend on mixed host MUST clear BOTH nftables AND iptables!
+				offRC, offCalls := runMixed(renderReq(t, EnforceRequest{Op: EnforceOff}))
+				if !offRC.OK() {
+					t.Fatalf("mixed op=off failed: %+v", offRC)
+				}
+				var clearedNFT, clearedIPT bool
+				for _, c := range offCalls {
+					if len(c) >= 4 && c[0] == "nft" && c[1] == "delete" && c[2] == "table" && c[4] == "kyuu" {
+						clearedNFT = true
+					}
+					if len(c) >= 4 && c[0] == "iptables" && c[2] == "-D" && c[4] == "-j" {
+						clearedIPT = true
+					}
+				}
+				if !clearedNFT || !clearedIPT {
+					t.Fatalf("mixed op=off did not clear both nftables (%v) and iptables (%v): calls=%q", clearedNFT, clearedIPT, offCalls)
+				}
+			})
 		}
 	})
 }
