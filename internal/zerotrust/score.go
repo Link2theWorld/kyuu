@@ -193,12 +193,18 @@ func RatioScore(compliant, total int) int {
 func ZT02FindingsSummary(zt02Findings []core.Finding) string {
 	allPublicEndpoints := true
 	for _, f := range zt02Findings {
-		if f.RuleID == RuleZT02WindowsFirewallOff {
+		switch f.RuleID {
+		case RuleZT02WindowsFirewallOff,
+			RuleL0TLSIPCertLeak,
+			RuleProxyMissingSSLRejectHandshake,
+			RuleNetworkNonstandardOriginAPIExposed:
 			allPublicEndpoints = false
-			break
+		case RuleZT02AIServiceConfig:
+			if !f.Reachability.IsPublic() {
+				allPublicEndpoints = false
+			}
 		}
-		if f.RuleID == RuleZT02AIServiceConfig && !f.Reachability.IsPublic() {
-			allPublicEndpoints = false
+		if !allPublicEndpoints {
 			break
 		}
 	}
@@ -308,17 +314,28 @@ func assessZT05(eval core.EvalContext, zt05Findings []core.Finding) core.ZeroTru
 	const name = "Session and endpoint authentication"
 	cov, partial := CoverageFor(eval, core.LawZT05)
 	hasWinZT05 := HasWindowsZT05Evidence(cov)
-	if len(zt05Findings) == 0 && !hasWinZT05 {
+	hasProxyZT05 := HasProxyHardeningZT05Evidence(cov)
+	hasL0ReconZT05 := HasL0AIReconZT05Evidence(cov)
+	if len(zt05Findings) == 0 && !hasWinZT05 && !hasProxyZT05 && !hasL0ReconZT05 {
 		return notAssessed(core.LawZT05, name)
 	}
 	if len(zt05Findings) == 0 {
 		score := 100
+		summary := "All inspected Windows remote authentication controls enforced"
+		switch {
+		case hasWinZT05:
+			summary = "All inspected Windows remote authentication controls enforced"
+		case hasProxyZT05:
+			summary = "All inspected reverse-proxy API routes enforce uniform error interception"
+		case hasL0ReconZT05:
+			summary = "No exposed OpenAPI specs, recon metadata leaks, or error-envelope differentials detected"
+		}
 		return WithPartialHosts(core.ZeroTrustLawAssessment{
 			ID:      core.LawZT05,
 			Name:    name,
 			Status:  core.ZTPass,
 			Score:   &score,
-			Summary: "All inspected Windows remote authentication controls enforced",
+			Summary: summary,
 		}, partial)
 	}
 
@@ -483,11 +500,19 @@ func isZT02Finding(f core.Finding) bool {
 	if strings.HasPrefix(f.RuleID, "zt02.") {
 		return true
 	}
+	switch f.RuleID {
+	case RuleL0TLSIPCertLeak, RuleProxyMissingSSLRejectHandshake, RuleNetworkNonstandardOriginAPIExposed:
+		return true
+	}
 	return strVal(f.Evidence, "zt_law") == string(core.LawZT02)
 }
 
 func isZT05Finding(f core.Finding) bool {
 	if strings.HasPrefix(f.RuleID, "zt05.") {
+		return true
+	}
+	switch f.RuleID {
+	case RuleL0AIReconMetadataLeak, RuleL0ErrorFingerprintDiff, RuleProxyMissingErrorInterception:
 		return true
 	}
 	return strVal(f.Evidence, "zt_law") == string(core.LawZT05)
@@ -521,13 +546,14 @@ func notAssessed(id core.ZeroTrustLawID, name string) core.ZeroTrustLawAssessmen
 	}
 }
 
-// hasExposureEvidence reports whether listening sockets, proxy routes, Windows firewall posture, or an
-// external port check were observed, or an inside host inspection ran (which always reads listening sockets).
+// hasExposureEvidence reports whether listening sockets, proxy routes, Windows firewall posture,
+// reverse-proxy hardening, bare-IP TLS checks, or an external port check were observed,
+// or an inside host inspection ran (which always reads listening sockets).
 func hasExposureEvidence(eval core.EvalContext) bool {
-	if core.HasAnyFacts(eval, "host.socket", "host.proxy_route", "external.exposure") {
+	if core.HasAnyFacts(eval, "host.socket", "host.proxy_route", "external.exposure", core.FactKindL0TLSIPCertLeak) {
 		return true
 	}
-	return core.HasInternalFacts(eval, "host.meta", "host.user", factWinFirewallProfile)
+	return core.HasInternalFacts(eval, "host.meta", "host.user", factWinFirewallProfile, core.FactKindHostProxyHardening)
 }
 
 // ZT02PassSummary words a clean ZT-02 result by vantage: a network probe alone cannot vouch for every endpoint.
@@ -538,7 +564,7 @@ func ZT02PassSummary(eval core.EvalContext) string {
 }
 
 func zt02PassSummary(cov core.EvalContext) string {
-	if core.HasInternalFacts(cov, "host.socket", "host.proxy_route", "host.meta", "host.user", factWinFirewallProfile) {
+	if core.HasInternalFacts(cov, "host.socket", "host.proxy_route", "host.meta", "host.user", factWinFirewallProfile, core.FactKindHostProxyHardening) {
 		return "All management plane endpoints isolated"
 	}
 	return "No reachable management ports found"

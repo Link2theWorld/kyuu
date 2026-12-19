@@ -1,23 +1,47 @@
 package collectors
 
 import (
+	"fmt"
+	"net/netip"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // ProxyRouteEntry represents a parsed reverse-proxy route from Caddy, Nginx, Traefik, or NPM.
 type ProxyRouteEntry struct {
-	ProxyKind   string
-	ConfigPath  string
-	Host        string
-	Listen      string
-	Path        string
-	Entrypoints []string
-	Upstream    string
-	Public      bool
+	ProxyKind            string
+	ConfigPath           string
+	Host                 string
+	Listen               string
+	Path                 string
+	Entrypoints          []string
+	Upstream             string
+	Public               bool
+	HasTLS               bool
+	SSLRejectHandshake   bool
+	ProxyInterceptErrors bool
+}
+
+// ProxyHardeningPosture captures reverse-proxy anti-recon hardening directives (such as Nginx
+// ssl_reject_handshake on; and proxy_intercept_errors on; or Caddy handle_errors) for one config file.
+type ProxyHardeningPosture struct {
+	ProxyKind               string
+	ConfigPath              string
+	HasPublicTLS            bool
+	HasDefaultTLSCatchAll   bool
+	HasSSLRejectHandshake   bool
+	CatchAllTLSWithoutAbort bool
+	HasProxiedAPI           bool
+	HasProxyInterceptErrors bool
+	UninterceptedAPIRoutes  []string
+	ServerNames             []string
 }
 
 // ParseProxyConfigsSection parses ===KYUU_SECTION:proxy_configs=== blocks with [/path/to/cfg] headers.
@@ -269,6 +293,7 @@ var (
 // ParseNginxConf extracts server/location proxy_pass routes from nginx.conf.
 func ParseNginxConf(configPath, content string) []ProxyRouteEntry {
 	cleaned := stripNginxComments(content)
+	httpIntercept, hasHTTPIntercept := nginxProxyInterceptErrorsInHTTP(cleaned)
 
 	upstreams := make(map[string]string)
 	for _, m := range nginxUpstreamRe.FindAllStringSubmatch(cleaned, -1) {
@@ -280,10 +305,20 @@ func ParseNginxConf(configPath, content string) []ProxyRouteEntry {
 
 	var out []ProxyRouteEntry
 	serverBlocks := extractNamedBraceBlocks(cleaned, "server")
+	fileHasSSLReject := false
+	for _, sb := range serverBlocks {
+		if strings.EqualFold(extractNginxDirective(sb, "ssl_reject_handshake"), "on") {
+			fileHasSSLReject = true
+		}
+	}
 	for _, sb := range serverBlocks {
 		listen := extractNginxDirective(sb, "listen")
 		serverName := extractNginxDirective(sb, "server_name")
-		public := isNginxListenPublic(listen)
+		public, hasTLS, _ := inspectNginxServerListen(sb)
+		if listen == "" {
+			public = isNginxListenPublic(listen)
+		}
+		srvIntercept, hasSrvIntercept := parseNginxOnOffDirective(sb, "proxy_intercept_errors")
 
 		locs := extractNginxLocations(sb)
 		for _, loc := range locs {
@@ -291,15 +326,20 @@ func ParseNginxConf(configPath, content string) []ProxyRouteEntry {
 			if proxyPass == "" {
 				continue
 			}
+			locIntercept, hasLocIntercept := parseNginxOnOffDirective(loc.body, "proxy_intercept_errors")
+			effIntercept := resolveInheritedBool(hasLocIntercept, locIntercept, hasSrvIntercept, srvIntercept, hasHTTPIntercept, httpIntercept)
 			resolved := resolveNginxUpstream(proxyPass, upstreams)
 			out = append(out, ProxyRouteEntry{
-				ProxyKind:  "nginx",
-				ConfigPath: configPath,
-				Host:       serverName,
-				Listen:     listen,
-				Path:       loc.path,
-				Upstream:   resolved,
-				Public:     public,
+				ProxyKind:            "nginx",
+				ConfigPath:           configPath,
+				Host:                 serverName,
+				Listen:               listen,
+				Path:                 loc.path,
+				Upstream:             resolved,
+				Public:               public,
+				HasTLS:               hasTLS,
+				SSLRejectHandshake:   fileHasSSLReject,
+				ProxyInterceptErrors: effIntercept,
 			})
 		}
 	}
@@ -650,4 +690,613 @@ func areTraefikEntrypointsPublic(eps []string, addrByEP map[string]string) bool 
 		}
 	}
 	return false
+}
+
+// ProxyConfigFile represents one reverse-proxy configuration file for multi-file hardening analysis.
+type ProxyConfigFile struct {
+	Path    string
+	Content string
+}
+
+// ParseProxyHardeningSection parses ===KYUU_SECTION:proxy_configs=== blocks for reverse-proxy
+// anti-recon hardening directives (ssl_reject_handshake, proxy_intercept_errors, Caddy handle_errors).
+// Host-wide Nginx/NPM settings (catch-all `ssl_reject_handshake on;` and `http`-context
+// `proxy_intercept_errors`) propagate across included files in the section.
+func ParseProxyHardeningSection(content string) []ProxyHardeningPosture {
+	trimmed := strings.TrimSpace(content)
+	if trimmed == "" || strings.EqualFold(trimmed, "none") {
+		return nil
+	}
+
+	type fileBlock struct {
+		path string
+		body strings.Builder
+	}
+	var blocks []fileBlock
+	curIdx := -1
+	for _, rawLine := range strings.Split(content, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(line, "[/") && strings.HasSuffix(line, "]") {
+			blocks = append(blocks, fileBlock{path: line[1 : len(line)-1]})
+			curIdx = len(blocks) - 1
+			continue
+		}
+		if curIdx >= 0 {
+			blocks[curIdx].body.WriteString(rawLine)
+			blocks[curIdx].body.WriteByte('\n')
+		}
+	}
+
+	files := make([]ProxyConfigFile, 0, len(blocks))
+	for _, b := range blocks {
+		files = append(files, ProxyConfigFile{Path: b.path, Content: b.body.String()})
+	}
+	return ParseProxyHardeningFiles(files)
+}
+
+// ParseProxyHardeningFiles parses multiple reverse-proxy config files together so host-wide Nginx/NPM
+// directives such as a catch-all `ssl_reject_handshake on;` server block and `http`-block
+// `proxy_intercept_errors on|off;` inherit across included site files (while explicit `server` or
+// `location` overrides in individual files still take precedence).
+func ParseProxyHardeningFiles(files []ProxyConfigFile) []ProxyHardeningPosture {
+	if len(files) == 0 {
+		return nil
+	}
+
+	hasHTTPBlockIntercept := false
+	httpBlockIntercept := false
+	hasTopLevelIntercept := false
+	topLevelIntercept := false
+
+	kinds := make([]string, len(files))
+	for i, f := range files {
+		kind := detectProxyKindForHardening(f.Path, f.Content)
+		kinds[i] = kind
+		if kind != "nginx" && kind != "npm" {
+			continue
+		}
+		cleaned := stripNginxComments(f.Content)
+		if v, ok := nginxProxyInterceptErrorsInHTTP(cleaned); ok {
+			hasHTTPBlockIntercept = true
+			httpBlockIntercept = v
+		} else if v, ok := parseNginxOnOffDirective(cleaned, "proxy_intercept_errors"); ok {
+			hasTopLevelIntercept = true
+			topLevelIntercept = v
+		}
+	}
+
+	hasInheritedHTTP := hasHTTPBlockIntercept || hasTopLevelIntercept
+	inheritedHTTP := httpBlockIntercept
+	if hasTopLevelIntercept {
+		inheritedHTTP = topLevelIntercept
+	}
+
+	var out []ProxyHardeningPosture
+	nginxHasGlobalReject := false
+	for i, f := range files {
+		var postures []ProxyHardeningPosture
+		switch kinds[i] {
+		case "nginx", "npm":
+			postures = parseNginxHardeningWithHTTPDefault(f.Path, f.Content, hasInheritedHTTP, inheritedHTTP)
+			if kinds[i] == "npm" {
+				for j := range postures {
+					postures[j].ProxyKind = "npm"
+				}
+			}
+		case "caddy":
+			postures = ParseCaddyHardening(f.Path, f.Content)
+		}
+		for _, p := range postures {
+			if (p.ProxyKind == "nginx" || p.ProxyKind == "npm") && p.HasSSLRejectHandshake {
+				nginxHasGlobalReject = true
+			}
+		}
+		out = append(out, postures...)
+	}
+	if nginxHasGlobalReject {
+		for i := range out {
+			if out[i].ProxyKind == "nginx" || out[i].ProxyKind == "npm" {
+				out[i].HasSSLRejectHandshake = true
+			}
+		}
+	}
+	return out
+}
+
+func detectProxyKindForHardening(configPath, content string) string {
+	if kind := detectProxyKind(configPath); kind != "" {
+		return kind
+	}
+	ext := strings.ToLower(filepath.Ext(filepath.Base(configPath)))
+	switch ext {
+	case "", ".conf", ".cfg", ".vhost", ".caddyfile":
+	default:
+		return ""
+	}
+	lower := strings.ToLower(content)
+	switch {
+	case strings.Contains(lower, "proxy_pass") ||
+		strings.Contains(lower, "ssl_reject_handshake") ||
+		strings.Contains(lower, "server_name") ||
+		strings.Contains(lower, "proxy_intercept_errors"):
+		return "nginx"
+	case strings.Contains(lower, "reverse_proxy") || strings.Contains(lower, "handle_errors"):
+		return "caddy"
+	default:
+		return ""
+	}
+}
+
+// ParseProxyHardening auto-detects Nginx, NPM, or Caddy syntax and extracts anti-recon hardening posture.
+func ParseProxyHardening(configPath, content string) []ProxyHardeningPosture {
+	kind := detectProxyKindForHardening(configPath, content)
+	switch kind {
+	case "nginx", "npm":
+		postures := ParseNginxHardening(configPath, content)
+		if kind == "npm" {
+			for i := range postures {
+				postures[i].ProxyKind = "npm"
+			}
+		}
+		return postures
+	case "caddy":
+		return ParseCaddyHardening(configPath, content)
+	default:
+		return nil
+	}
+}
+
+// ParseNginxHardening inspects Nginx server/location blocks for bare-IP TLS handshake rejection
+// (`ssl_reject_handshake on;`) and uniform error interception (`proxy_intercept_errors on;`).
+func ParseNginxHardening(configPath, content string) []ProxyHardeningPosture {
+	return parseNginxHardeningWithHTTPDefault(configPath, content, false, false)
+}
+
+func parseNginxHardeningWithHTTPDefault(configPath, content string, hasInheritedHTTP, inheritedHTTP bool) []ProxyHardeningPosture {
+	cleaned := stripNginxComments(content)
+	serverBlocks := extractNamedBraceBlocks(cleaned, "server")
+	if len(serverBlocks) == 0 {
+		return nil
+	}
+	httpIntercept, hasHTTPIntercept := nginxProxyInterceptErrorsInHTTP(cleaned)
+	if !hasHTTPIntercept {
+		httpIntercept, hasHTTPIntercept = parseNginxOnOffDirective(cleaned, "proxy_intercept_errors")
+	}
+	if !hasHTTPIntercept && hasInheritedHTTP {
+		httpIntercept, hasHTTPIntercept = inheritedHTTP, true
+	}
+
+	p := ProxyHardeningPosture{
+		ProxyKind:  "nginx",
+		ConfigPath: configPath,
+	}
+	serverNameSet := make(map[string]bool)
+	uninterceptedSet := make(map[string]bool)
+
+	for _, sb := range serverBlocks {
+		public, hasTLS, isDefaultServer := inspectNginxServerListen(sb)
+		serverNames := extractNginxServerNames(sb)
+		isCatchAllName := len(serverNames) == 0
+		for _, sn := range serverNames {
+			if sn == "_" || sn == `""` {
+				isCatchAllName = true
+			} else if sn != "" && !serverNameSet[sn] {
+				serverNameSet[sn] = true
+				p.ServerNames = append(p.ServerNames, sn)
+			}
+		}
+		sslReject := strings.EqualFold(extractNginxDirective(sb, "ssl_reject_handshake"), "on")
+		if sslReject {
+			hasTLS = true
+		}
+
+		if public && hasTLS {
+			p.HasPublicTLS = true
+			if isDefaultServer || isCatchAllName {
+				p.HasDefaultTLSCatchAll = true
+				if sslReject {
+					p.HasSSLRejectHandshake = true
+				}
+			}
+		}
+
+		if !public {
+			continue
+		}
+		srvIntercept, hasSrvIntercept := parseNginxOnOffDirective(sb, "proxy_intercept_errors")
+		isAPIVHost := hasAPIServerName(serverNames)
+		for _, loc := range extractNginxLocations(sb) {
+			if extractNginxDirective(loc.body, "proxy_pass") == "" {
+				continue
+			}
+			if !isProxiedAPILocation(loc.path) && (loc.path != "/" || !isAPIVHost) {
+				continue
+			}
+			p.HasProxiedAPI = true
+			locIntercept, hasLocIntercept := parseNginxOnOffDirective(loc.body, "proxy_intercept_errors")
+			effIntercept := resolveInheritedBool(hasLocIntercept, locIntercept, hasSrvIntercept, srvIntercept, hasHTTPIntercept, httpIntercept)
+			if !effIntercept && !uninterceptedSet[loc.path] {
+				uninterceptedSet[loc.path] = true
+				p.UninterceptedAPIRoutes = append(p.UninterceptedAPIRoutes, loc.path)
+			}
+		}
+	}
+
+	sort.Strings(p.ServerNames)
+	sort.Strings(p.UninterceptedAPIRoutes)
+	if p.HasProxiedAPI && len(p.UninterceptedAPIRoutes) == 0 {
+		p.HasProxyInterceptErrors = true
+	}
+	if !p.HasPublicTLS && !p.HasProxiedAPI && !p.HasSSLRejectHandshake {
+		return nil
+	}
+	return []ProxyHardeningPosture{p}
+}
+
+// ParseCaddyHardening inspects a Caddyfile for explicit catch-all TLS blocks lacking `abort` and
+// proxied API routes lacking `handle_errors` uniform error envelopes.
+func ParseCaddyHardening(configPath, content string) []ProxyHardeningPosture {
+	type caddySite struct {
+		addrs        []string
+		bodyLines    []string
+		routes       []string
+		hasErrors    bool
+		hasAbort     bool
+		public       bool
+		hasPublicTLS bool
+		isCatchAll   bool
+	}
+
+	var sites []caddySite
+	var cur *caddySite
+	depth := 0
+	curHandlePath := ""
+	handleDepth := 0
+
+	for _, rawLine := range strings.Split(content, "\n") {
+		line := stripHashComment(rawLine)
+		if line == "" {
+			continue
+		}
+		openBraces := strings.Count(line, "{")
+		closeBraces := strings.Count(line, "}")
+
+		if depth == 0 && openBraces > 0 {
+			header := strings.TrimSpace(strings.SplitN(line, "{", 2)[0])
+			if header != "" && !strings.HasPrefix(header, "(") {
+				addrs := splitCaddySiteAddresses(header)
+				_, _, pub := classifyCaddySiteAddrs(addrs)
+				hasTLS, isCatchAll := classifyCaddySiteTLS(addrs)
+				sites = append(sites, caddySite{
+					addrs:        addrs,
+					public:       pub,
+					hasPublicTLS: pub && hasTLS,
+					isCatchAll:   isCatchAll,
+				})
+				cur = &sites[len(sites)-1]
+			}
+			depth += openBraces - closeBraces
+			if depth <= 0 {
+				depth = 0
+				cur = nil
+			}
+			continue
+		}
+
+		if cur != nil {
+			cur.bodyLines = append(cur.bodyLines, line)
+			fields := strings.Fields(line)
+			if len(fields) > 0 {
+				switch fields[0] {
+				case "handle_errors":
+					cur.hasErrors = true
+				case "abort":
+					cur.hasAbort = true
+				case "handle", "handle_path", "route":
+					if len(fields) >= 2 && fields[1] != "{" {
+						curHandlePath = fields[1]
+						handleDepth = depth + openBraces
+					}
+				case "reverse_proxy":
+					if len(fields) >= 2 {
+						matcherPath, upstream := extractCaddyReverseProxy(fields[1:])
+						if upstream != "" {
+							rp := matcherPath
+							if rp == "" {
+								rp = curHandlePath
+							}
+							if rp == "" {
+								rp = "/*"
+							}
+							cur.routes = append(cur.routes, rp)
+						}
+					}
+				}
+			}
+		}
+
+		depth += openBraces - closeBraces
+		if depth < 0 {
+			depth = 0
+		}
+		if handleDepth > 0 && depth < handleDepth {
+			curHandlePath = ""
+			handleDepth = 0
+		}
+		if depth == 0 {
+			cur = nil
+		}
+	}
+
+	if len(sites) == 0 {
+		return nil
+	}
+
+	p := ProxyHardeningPosture{
+		ProxyKind:  "caddy",
+		ConfigPath: configPath,
+	}
+	serverNameSet := make(map[string]bool)
+	uninterceptedSet := make(map[string]bool)
+
+	for _, st := range sites {
+		if st.hasPublicTLS {
+			p.HasPublicTLS = true
+			if st.isCatchAll {
+				p.HasDefaultTLSCatchAll = true
+				if st.hasAbort {
+					p.HasSSLRejectHandshake = true
+				} else {
+					p.CatchAllTLSWithoutAbort = true
+				}
+			}
+		}
+		for _, a := range st.addrs {
+			h := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(a, "https://"), "http://"), "/")
+			if h != "" && !strings.HasPrefix(h, ":") && !IsLoopbackBind(h) && !serverNameSet[h] {
+				serverNameSet[h] = true
+				p.ServerNames = append(p.ServerNames, h)
+			}
+		}
+		if !st.public {
+			continue
+		}
+		isAPISite := hasAPIServerName(st.addrs)
+		for _, rp := range st.routes {
+			if !isProxiedAPILocation(rp) && ((rp != "/" && rp != "/*") || !isAPISite) {
+				continue
+			}
+			p.HasProxiedAPI = true
+			if !st.hasErrors && !uninterceptedSet[rp] {
+				uninterceptedSet[rp] = true
+				p.UninterceptedAPIRoutes = append(p.UninterceptedAPIRoutes, rp)
+			}
+		}
+	}
+	// Caddy natively rejects unknown SNI handshakes unless an explicit catch-all :443/IP block serves TLS without abort.
+	if p.HasPublicTLS && !p.CatchAllTLSWithoutAbort {
+		p.HasSSLRejectHandshake = true
+	}
+	sort.Strings(p.ServerNames)
+	sort.Strings(p.UninterceptedAPIRoutes)
+	if p.HasProxiedAPI && len(p.UninterceptedAPIRoutes) == 0 {
+		p.HasProxyInterceptErrors = true
+	}
+	if !p.HasPublicTLS && !p.HasProxiedAPI {
+		return nil
+	}
+	return []ProxyHardeningPosture{p}
+}
+
+// BuildProxyHardeningFacts converts parsed ProxyHardeningPosture entries into canonical host.proxy_hardening facts.
+func BuildProxyHardeningFacts(collector, targetID string, postures []ProxyHardeningPosture, collectedAt time.Time) []core.Fact {
+	if len(postures) == 0 {
+		return nil
+	}
+	out := make([]core.Fact, 0, len(postures))
+	for _, p := range postures {
+		routes := p.UninterceptedAPIRoutes
+		if routes == nil {
+			routes = []string{}
+		}
+		names := p.ServerNames
+		if names == nil {
+			names = []string{}
+		}
+		key := fmt.Sprintf("%s:%s", p.ProxyKind, p.ConfigPath)
+		data := map[string]any{
+			"proxy_kind":                 p.ProxyKind,
+			"config_path":                p.ConfigPath,
+			"has_public_tls":             p.HasPublicTLS,
+			"has_default_tls_catch_all":  p.HasDefaultTLSCatchAll,
+			"has_ssl_reject_handshake":   p.HasSSLRejectHandshake,
+			"catchall_tls_without_abort": p.CatchAllTLSWithoutAbort,
+			"has_proxied_api":            p.HasProxiedAPI,
+			"has_proxy_intercept_errors": p.HasProxyInterceptErrors,
+			"unintercepted_api_routes":   routes,
+			"server_names":               names,
+		}
+		out = append(out, stampFact(core.NewFact(collector, targetID, core.FactKindHostProxyHardening, key, data), collectedAt))
+	}
+	return out
+}
+
+func inspectNginxServerListen(serverBody string) (public, hasTLS, isDefaultServer bool) {
+	lines := extractTopLevelNginxDirectives(serverBody, "listen")
+	if len(lines) == 0 {
+		// Nginx defaults to `listen 80` if omitted unless ssl_certificate is set.
+		public = true
+	}
+	for _, fields := range lines {
+		if len(fields) < 2 {
+			continue
+		}
+		addr := fields[1]
+		if isNginxListenPublic(addr) {
+			public = true
+		}
+		if strings.HasSuffix(addr, ":443") || addr == "443" || strings.HasSuffix(addr, ":8443") || addr == "8443" {
+			// Port 443/8443 counts as TLS if ssl parameter or ssl_certificate is present.
+			for _, tok := range fields[2:] {
+				if strings.EqualFold(tok, "ssl") {
+					hasTLS = true
+				}
+			}
+		}
+		for _, tok := range fields[2:] {
+			lower := strings.ToLower(tok)
+			if lower == "ssl" {
+				hasTLS = true
+			}
+			if lower == "default_server" || lower == "default" {
+				isDefaultServer = true
+			}
+		}
+	}
+	if extractNginxDirective(serverBody, "ssl_certificate") != "" || extractNginxDirective(serverBody, "ssl_reject_handshake") != "" {
+		hasTLS = true
+	}
+	return public, hasTLS, isDefaultServer
+}
+
+func extractNginxServerNames(serverBody string) []string {
+	var out []string
+	for _, fields := range extractTopLevelNginxDirectives(serverBody, "server_name") {
+		for _, tok := range fields[1:] {
+			clean := strings.TrimSpace(tok)
+			if clean != "" {
+				out = append(out, clean)
+			}
+		}
+	}
+	return out
+}
+
+func extractTopLevelNginxDirectives(body, name string) [][]string {
+	var top strings.Builder
+	depth := 0
+	for i := 0; i < len(body); i++ {
+		if body[i] == '{' {
+			depth++
+			continue
+		}
+		if body[i] == '}' {
+			if depth > 0 {
+				depth--
+			}
+			continue
+		}
+		if depth == 0 {
+			top.WriteByte(body[i])
+		}
+	}
+	var out [][]string
+	for _, stmt := range strings.Split(top.String(), ";") {
+		fields := strings.Fields(strings.TrimSpace(stmt))
+		if len(fields) >= 2 && fields[0] == name {
+			out = append(out, fields)
+		}
+	}
+	return out
+}
+
+func parseNginxOnOffDirective(body, name string) (on bool, present bool) {
+	lines := extractTopLevelNginxDirectives(body, name)
+	for _, fields := range lines {
+		if len(fields) < 2 {
+			continue
+		}
+		switch strings.ToLower(fields[1]) {
+		case "on":
+			on, present = true, true
+		case "off":
+			on, present = false, true
+		}
+	}
+	return on, present
+}
+
+func nginxProxyInterceptErrorsInHTTP(cleaned string) (on bool, present bool) {
+	for _, hb := range extractNamedBraceBlocks(cleaned, "http") {
+		if v, ok := parseNginxOnOffDirective(hb, "proxy_intercept_errors"); ok {
+			on, present = v, true
+		}
+	}
+	return on, present
+}
+
+func resolveInheritedBool(hasLoc, locVal, hasSrv, srvVal, hasHTTP, httpVal bool) bool {
+	if hasLoc {
+		return locVal
+	}
+	if hasSrv {
+		return srvVal
+	}
+	if hasHTTP {
+		return httpVal
+	}
+	return false
+}
+
+func isProxiedAPILocation(rawPath string) bool {
+	p := strings.ToLower(strings.TrimSpace(rawPath))
+	if p == "" {
+		return false
+	}
+	// Match explicit API/application prefixes; leave static asset paths (/static, /assets, /images) untouched.
+	for _, pfx := range []string{"/api", "/v1", "/v2", "/v3", "/graphql", "/rpc", "/auth", "/oauth", "/admin", "/internal", "/mcp"} {
+		if p == pfx || strings.HasPrefix(p, pfx+"/") || strings.HasPrefix(p, pfx+"*") || strings.HasPrefix(p, "^"+pfx) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAPIServerName(names []string) bool {
+	for _, raw := range names {
+		clean := strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(raw), "https://"), "http://"), "/"))
+		if colon := strings.IndexByte(clean, ':'); colon > 0 {
+			clean = clean[:colon]
+		}
+		if clean == "" {
+			continue
+		}
+		firstLabel := clean
+		if dot := strings.IndexByte(clean, '.'); dot > 0 {
+			firstLabel = clean[:dot]
+		}
+		if firstLabel == "api" || firstLabel == "gateway" || strings.HasSuffix(firstLabel, "-api") || strings.HasPrefix(firstLabel, "api-") {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyCaddySiteTLS(addrs []string) (hasTLS, isCatchAll bool) {
+	for _, a := range addrs {
+		lower := strings.ToLower(strings.TrimSpace(a))
+		if lower == "" {
+			continue
+		}
+		if strings.HasPrefix(lower, "http://") || lower == ":80" || strings.HasSuffix(lower, ":80") {
+			continue
+		}
+		hasTLS = true
+		if lower == ":443" || lower == "https://" || lower == ":8443" {
+			isCatchAll = true
+			continue
+		}
+		clean := strings.TrimSuffix(strings.TrimPrefix(lower, "https://"), "/")
+		hostOnly := clean
+		if idx := strings.LastIndex(clean, ":"); idx > 0 && !strings.HasSuffix(clean, "]") {
+			hostOnly = clean[:idx]
+		}
+		hostOnly = strings.Trim(hostOnly, "[]")
+		if IsWildcardBind(hostOnly) {
+			isCatchAll = true
+		} else if addr, err := netip.ParseAddr(hostOnly); err == nil && !addr.IsLoopback() {
+			isCatchAll = true
+		}
+	}
+	return hasTLS, isCatchAll
 }

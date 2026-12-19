@@ -65,7 +65,8 @@ func DefaultRules() []core.Rule {
 			},
 		},
 	}
-	return append(rules, windowsRules()...)
+	rules = append(rules, windowsRules()...)
+	return append(rules, aiReconRules()...)
 }
 
 // RegisterAll registers all Module 4 Zero Trust rules into reg.
