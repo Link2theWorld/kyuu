@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 // EnforceOptions configures `kyuu enforce`.
@@ -258,6 +260,189 @@ func renderEnforceState(r core.EnforcementRecord) string {
 		s += " · " + core.SanitizeUntrustedText(r.Error, 160)
 	}
 	return s
+}
+
+// EnforceInspectOptions configures `kyuu enforce inspect`.
+type EnforceInspectOptions struct {
+	TargetID         string
+	ZoneID           string
+	JSON             bool
+	HotDeployOptions HotDeployOptions
+}
+
+// EnforceApplyOptions configures `kyuu enforce apply` via HotDeployController.
+type EnforceApplyOptions struct {
+	TargetID               string
+	Kind                   string // block_source | restrict_service_port | rate_limit_port | block_oob_egress
+	Source                 string
+	Port                   int
+	Proto                  string
+	Service                string
+	RatePerSec             int
+	Burst                  int
+	Domains                []string
+	Suffixes               []string
+	Except                 []string
+	AllowCIDRs             []string
+	Edge                   bool
+	Backend                string // nftables | iptables | pf
+	TTL                    string
+	DryRun                 bool
+	Confirmed              bool
+	Severity               string
+	Reason                 string
+	AnomalyID              string
+	Mode                   string // observe | dry_run | approve_only | auto
+	AllowFirewallHotDeploy bool
+	Actor                  string
+	JSON                   bool
+	HotDeployOptions       HotDeployOptions
+}
+
+// RunEnforceInspect inspects active host firewall rules, active enforcement records, WAF rules, and protected CIDRs.
+func RunEnforceInspect(ctx context.Context, g GlobalOptions, opts EnforceInspectOptions) (*containment.DefenseSnapshot, error) {
+	rt, _, err := openHotDeployForCLI(g, "", false, false, false, "", opts.HotDeployOptions)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rt.Close() }()
+
+	snap, err := rt.Controller.InspectDefenseState(ctx, strings.TrimSpace(opts.TargetID), strings.TrimSpace(opts.ZoneID))
+	if err != nil {
+		return nil, err
+	}
+	if g.JSON || opts.JSON {
+		return &snap, writeIndentedJSON(g.stdout(), snap)
+	}
+	_, err = fmt.Fprint(g.stdout(), renderEnforceInspect(snap))
+	return &snap, err
+}
+
+// RunEnforceApply atomically hot-deploys a policy-gated, TTL-bounded, anti-lockout-verified host firewall rule.
+func RunEnforceApply(ctx context.Context, g GlobalOptions, opts EnforceApplyOptions) (*containment.FirewallHotDeployResult, error) {
+	kind := containment.ActionKind(strings.ToLower(strings.TrimSpace(opts.Kind)))
+	switch kind {
+	case containment.ActionBlockSource, containment.ActionRestrictServicePort, containment.ActionRateLimitPort, containment.ActionBlockOOBEgress:
+	default:
+		return nil, fmt.Errorf("app: invalid --kind %q (want block_source, restrict_service_port, rate_limit_port, or block_oob_egress)", opts.Kind)
+	}
+
+	var ttl time.Duration
+	if rawTTL := strings.TrimSpace(opts.TTL); rawTTL != "" {
+		parsed, err := parseFlexibleDuration(rawTTL)
+		if err != nil || parsed <= 0 || parsed > containment.MaxBlockTTL {
+			return nil, fmt.Errorf("app: invalid --ttl %q (must be >0 and <=168h)", rawTTL)
+		}
+		ttl = parsed
+	}
+
+	sev := core.RiskHigh
+	if rawSev := strings.TrimSpace(opts.Severity); rawSev != "" {
+		parsedSev, err := ParseFailOnLevel(rawSev)
+		if err != nil {
+			return nil, fmt.Errorf("app: invalid --severity %q (want INTRUSION, CRITICAL, HIGH, MEDIUM, or LOW)", rawSev)
+		}
+		sev = parsedSev
+	}
+
+	actor := wafActor(opts.Actor)
+	rt, cfg, err := openHotDeployForCLI(g, opts.Mode, false, opts.AllowFirewallHotDeploy, !opts.DryRun, actor, opts.HotDeployOptions)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rt.Close() }()
+
+	targetID := strings.TrimSpace(opts.TargetID)
+	if targetID == "" {
+		if len(cfg.Targets) == 1 && strings.TrimSpace(cfg.Targets[0].ID) != "" {
+			targetID = strings.TrimSpace(cfg.Targets[0].ID)
+		} else {
+			targetID = "local"
+		}
+	}
+
+	req := containment.FirewallHotDeployRequest{
+		TargetID:   targetID,
+		Kind:       kind,
+		Source:     strings.TrimSpace(opts.Source),
+		Port:       opts.Port,
+		Proto:      strings.ToLower(strings.TrimSpace(opts.Proto)),
+		Service:    strings.TrimSpace(opts.Service),
+		RatePerSec: opts.RatePerSec,
+		Burst:      opts.Burst,
+		Domains:    append([]string(nil), opts.Domains...),
+		Suffixes:   append([]string(nil), opts.Suffixes...),
+		Except:     append([]string(nil), opts.Except...),
+		AllowCIDRs: append([]string(nil), opts.AllowCIDRs...),
+		Edge:       opts.Edge,
+		Backend:    strings.ToLower(strings.TrimSpace(opts.Backend)),
+		TTL:        ttl,
+		DryRun:     opts.DryRun,
+		Confirmed:  opts.Confirmed,
+		Severity:   sev,
+		Reason:     firstNonEmpty(strings.TrimSpace(opts.Reason), "cli firewall hot-deploy"),
+		AnomalyID:  strings.TrimSpace(opts.AnomalyID),
+		Actor:      actor,
+	}
+	if strings.TrimSpace(opts.Mode) != "" {
+		parsedMode, perr := ParseAutoDefenseMode(opts.Mode)
+		if perr != nil {
+			return nil, perr
+		}
+		req.ModeOverride = containmentModeFromAutoDefense(parsedMode)
+	}
+
+	res, deployErr := rt.Controller.HotDeployFirewallRule(ctx, req)
+	if g.JSON || opts.JSON {
+		if jErr := writeIndentedJSON(g.stdout(), res); jErr != nil {
+			return &res, errors.Join(deployErr, jErr)
+		}
+		return &res, deployErr
+	}
+	if res.ActionID != "" || res.Status != "" {
+		_, _ = fmt.Fprint(g.stdout(), renderEnforceApplyResult(res))
+	}
+	return &res, deployErr
+}
+
+func renderEnforceInspect(s containment.DefenseSnapshot) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, " KYUU enforce inspect · mode %s · allow_waf=%t · allow_firewall=%t · active_fw=%d · active_waf=%d\n",
+		s.Mode, s.AllowWAFModify, s.AllowFirewallHotDeploy, len(s.FirewallRules), len(s.CloudflareRules)+len(s.LocalWAFRules))
+	if len(s.FirewallRules) == 0 {
+		b.WriteString(" No active firewall hot-deploy rules\n")
+	} else {
+		tw := tabwriter.NewWriter(&b, 0, 4, 2, ' ', 0)
+		_, _ = fmt.Fprintln(tw, " ACTION_ID\tTARGET\tKIND\tSUBJECT\tBACKEND\tSTATUS")
+		for _, r := range s.FirewallRules {
+			_, _ = fmt.Fprintf(tw, " %s\t%s\t%s\t%s\t%s\t%s\n",
+				r.ActionID, firstNonEmpty(r.TargetID, "local"), r.Kind,
+				core.SanitizeUntrustedText(r.Subject, 48), firstNonEmpty(r.Backend, "auto"), r.Status)
+		}
+		_ = tw.Flush()
+	}
+	return b.String()
+}
+
+func renderEnforceApplyResult(r containment.FirewallHotDeployResult) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, " KYUU enforce apply · %s · target=%s · kind=%s · status=%s\n",
+		firstNonEmpty(r.ActionID, "preview"), firstNonEmpty(r.TargetID, "local"), r.Kind, r.Status)
+	if r.Subject != "" {
+		fmt.Fprintf(&b, "   Subject     %s\n", core.SanitizeUntrustedText(r.Subject, 80))
+	}
+	if r.Backend != "" {
+		fmt.Fprintf(&b, "   Backend     %s (atomic=%t validated=%t)\n", r.Backend, r.Atomic, r.Validated)
+	}
+	if r.RollbackToken != "" {
+		fmt.Fprintf(&b, "   Rollback    %s\n", r.RollbackToken)
+	}
+	if r.RefusalReason != "" {
+		fmt.Fprintf(&b, "   Refused     %s\n", ui.SanitizeCopy(r.RefusalReason))
+	} else if r.Summary != "" {
+		fmt.Fprintf(&b, "   Summary     %s\n", ui.SanitizeCopy(r.Summary))
+	}
+	return b.String()
 }
 
 func formatEnforceTime(t *time.Time) string {

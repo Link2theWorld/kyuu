@@ -240,10 +240,12 @@ func RunMCP(ctx context.Context, g GlobalOptions, opts MCPOptions) error {
 	}
 
 	srv, err := mcp.NewServer(mcp.Config{
-		ReadDB:    st,
-		MapSaver:  st,
-		Vault:     vault,
-		AskEngine: askEngine,
+		ReadDB:            st,
+		MapSaver:          st,
+		Vault:             vault,
+		AskEngine:         askEngine,
+		AutoDefensePolicy: &cfg.AutoDefense,
+		EnforcementConfig: &cfg.Enforcement,
 		ZeroTrustEval: func(evalCtx context.Context, facts []core.Fact, findings []core.Finding) core.ZeroTrustScore {
 			return ztv2.EvaluateAllLaws(evalCtx, core.NewEvalContext(facts, cfg, g.nowUTC()), findings)
 		},

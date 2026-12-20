@@ -32,6 +32,10 @@ type GlobalOptions struct {
 	NoLLM            bool
 	NoColor          bool
 	Passphrase       string
+	JSON             bool
+	NonInteractive   bool
+	Yes              bool
+	StreamJSONL      bool
 	Version          string
 	Stdin            io.Reader
 	Stdout           io.Writer
@@ -142,7 +146,7 @@ func ResolvePassphrase(g GlobalOptions, vaultPath string, allowHeadlessCreate bo
 		}
 	}
 
-	if isReaderTTY(g.stdin()) {
+	if !g.NonInteractive && !g.JSON && isReaderTTY(g.stdin()) {
 		_, _ = fmt.Fprint(g.stderr(), "Vault passphrase: ")
 		reader := bufio.NewReader(g.stdin())
 		line, err := reader.ReadString('\n')
