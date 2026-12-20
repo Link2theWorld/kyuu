@@ -12,8 +12,8 @@ import (
 func runVaultCmd(_ context.Context, g *app.GlobalOptions, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	subArgs, showHelp, _, err := consumeLeadingGlobals(args, g)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 2
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	if showHelp || len(subArgs) == 0 {
 		printVaultTopicHelp(stdout)
@@ -28,13 +28,14 @@ func runVaultCmd(_ context.Context, g *app.GlobalOptions, args []string, stdin i
 	bindGlobalFlags(fs, g)
 	pos, helpReq, err := parseInterspersedFlags(fs, rest)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 2
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	if helpReq {
 		printVaultTopicHelp(stdout)
-		return 0
+		return app.ExitOK
 	}
+	applyHeadlessStdin(g)
 	wantArgs := 1
 	if sub == "list" {
 		wantArgs = 0
@@ -42,40 +43,60 @@ func runVaultCmd(_ context.Context, g *app.GlobalOptions, args []string, stdin i
 	switch sub {
 	case "set", "list", "delete":
 	default:
-		printOperationalError(*g, stderr, fmt.Errorf("unknown vault subcommand %q (want set, list, or delete)", sub))
-		return 2
+		printOperationalErrorCode(*g, stderr, fmt.Errorf("unknown vault subcommand %q (want set, list, or delete)", sub), app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	if len(pos) != wantArgs {
-		printOperationalError(*g, stderr, fmt.Errorf("kyuu vault %s takes %d argument(s)", sub, wantArgs))
-		return 2
+		printOperationalErrorCode(*g, stderr, fmt.Errorf("kyuu vault %s takes %d argument(s)", sub, wantArgs), app.ExitUsageError)
+		return app.ExitUsageError
 	}
 
 	switch sub {
 	case "set":
 		key := pos[0]
+		secretIn := stdin
+		if g.NonInteractive || g.JSON {
+			secretIn = g.Stdin
+		}
 		err = app.RunVaultSet(*g, key, func() (string, error) {
-			return app.ReadVaultSecret(stdin, stderr, key)
+			return app.ReadVaultSecret(secretIn, stderr, key)
 		})
 		if err == nil {
-			_, _ = fmt.Fprintf(stdout, "Stored %s\n", key)
+			if g.JSON {
+				_ = app.WriteJSON(stdout, map[string]any{"action": "set", "key": key, "stored": true})
+			} else {
+				_, _ = fmt.Fprintf(stdout, "Stored %s\n", key)
+			}
 		}
 	case "list":
 		var keys []string
 		if keys, err = app.RunVaultList(*g); err == nil {
-			for _, k := range keys {
-				_, _ = fmt.Fprintln(stdout, k)
+			if keys == nil {
+				keys = []string{}
+			}
+			if g.JSON {
+				_ = app.WriteJSON(stdout, map[string]any{"keys": keys})
+			} else {
+				for _, k := range keys {
+					_, _ = fmt.Fprintln(stdout, k)
+				}
 			}
 		}
 	case "delete":
 		if err = app.RunVaultDelete(*g, pos[0]); err == nil {
-			_, _ = fmt.Fprintf(stdout, "Deleted %s\n", pos[0])
+			if g.JSON {
+				_ = app.WriteJSON(stdout, map[string]any{"action": "delete", "key": pos[0], "deleted": true})
+			} else {
+				_, _ = fmt.Fprintf(stdout, "Deleted %s\n", pos[0])
+			}
 		}
 	}
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 1
+		code := exitCodeForErr(err)
+		printOperationalErrorCode(*g, stderr, err, code)
+		return code
 	}
-	return 0
+	return app.ExitOK
 }
 
 func printVaultTopicHelp(w io.Writer) {

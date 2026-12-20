@@ -27,6 +27,23 @@ type boolFlag interface {
 	IsBoolFlag() bool
 }
 
+// nonTTYReader wraps an io.Reader so ui.TTYChecker and *os.File checks treat it as non-interactive,
+// preventing interactive prompts inside PTY-backed AI agent runners under --non-interactive or --json.
+type nonTTYReader struct {
+	io.Reader
+}
+
+func (nonTTYReader) IsTTY() bool { return false }
+
+func applyHeadlessStdin(g *app.GlobalOptions) {
+	if g == nil || (!g.NonInteractive && !g.JSON) {
+		return
+	}
+	if _, already := g.Stdin.(nonTTYReader); !already && g.Stdin != nil {
+		g.Stdin = nonTTYReader{Reader: g.Stdin}
+	}
+}
+
 // Execute runs the KYUU CLI command specified by args and returns an OS exit code (0 on success).
 func Execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if stdout == nil {
@@ -49,16 +66,21 @@ func Execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 
 	rest, showHelp, showVersion, err := consumeLeadingGlobals(args, &g)
 	if err != nil {
-		printOperationalError(g, stderr, err)
-		return 2
+		printOperationalErrorCode(g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
 	}
+	applyHeadlessStdin(&g)
 	if showVersion {
-		_, _ = fmt.Fprintf(stdout, "kyuu %s\n", g.Version)
-		return 0
+		if g.JSON {
+			_ = app.WriteJSON(stdout, map[string]string{"version": g.Version})
+		} else {
+			_, _ = fmt.Fprintf(stdout, "kyuu %s\n", g.Version)
+		}
+		return app.ExitOK
 	}
 	if showHelp || len(rest) == 0 {
 		printRootHelp(stdout)
-		return 0
+		return app.ExitOK
 	}
 
 	cmd := rest[0]
@@ -66,8 +88,27 @@ func Execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 
 	switch cmd {
 	case "version":
-		_, _ = fmt.Fprintf(stdout, "kyuu %s\n", g.Version)
-		return 0
+		fs := flag.NewFlagSet("version", flag.ContinueOnError)
+		bindGlobalFlags(fs, &g)
+		pos, helpReq, verr := parseInterspersedFlags(fs, cmdArgs)
+		if verr != nil {
+			printOperationalErrorCode(g, stderr, verr, app.ExitUsageError)
+			return app.ExitUsageError
+		}
+		if helpReq {
+			printRootHelp(stdout)
+			return app.ExitOK
+		}
+		if len(pos) > 0 {
+			printOperationalErrorCode(g, stderr, fmt.Errorf("unexpected argument %q for kyuu version", pos[0]), app.ExitUsageError)
+			return app.ExitUsageError
+		}
+		if g.JSON {
+			_ = app.WriteJSON(stdout, map[string]string{"version": g.Version})
+		} else {
+			_, _ = fmt.Fprintf(stdout, "kyuu %s\n", g.Version)
+		}
+		return app.ExitOK
 
 	case "help":
 		topic := ""
@@ -143,9 +184,19 @@ func Execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	case "enforce":
 		return runEnforceCmd(ctx, &g, cmdArgs, stdout, stderr)
 
+	case "waf":
+		return runWAFCmd(ctx, &g, cmdArgs, stdout, stderr)
+
+	case "capabilities":
+		return runCapabilitiesCmd(&g, cmdArgs, stdout, stderr)
+
+	case "tui":
+		applyHeadlessStdin(&g)
+		return runTUICmd(ctx, &g, cmdArgs, g.Stdin, stdout, stderr)
+
 	default:
-		printOperationalError(g, stderr, fmt.Errorf("unknown command %q (run 'kyuu help' for usage)", cmd))
-		return 2
+		printOperationalErrorCode(g, stderr, fmt.Errorf("unknown command %q (run 'kyuu help' for usage)", cmd), app.ExitUsageError)
+		return app.ExitUsageError
 	}
 }
 
@@ -154,6 +205,9 @@ func bindGlobalFlags(fs *flag.FlagSet, g *app.GlobalOptions) {
 	fs.BoolVar(&g.NoLLM, "no-llm", g.NoLLM, "Disable all LLM calls and use deterministic template prose")
 	fs.BoolVar(&g.NoColor, "no-color", g.NoColor, "Emit plain text without ANSI color sequences")
 	fs.StringVar(&g.Passphrase, "passphrase", g.Passphrase, "Master passphrase unlocking .kyuu/vault.enc (or set KYUU_PASSPHRASE)")
+	fs.BoolVar(&g.JSON, "json", g.JSON, "Emit structured JSON on stdout and JSON error envelopes on stderr")
+	fs.BoolVar(&g.NonInteractive, "non-interactive", g.NonInteractive, "Run without interactive TTY prompts")
+	fs.BoolVar(&g.Yes, "yes", g.Yes, "Confirm non-interactive prompts where permitted by policy")
 }
 
 func consumeLeadingGlobals(args []string, g *app.GlobalOptions) (remaining []string, help bool, ver bool, err error) {
@@ -172,7 +226,7 @@ func consumeLeadingGlobals(args []string, g *app.GlobalOptions) (remaining []str
 			return args[i+1:], true, false, nil
 		case "v", "version":
 			return args[i+1:], false, true, nil
-		case "no-llm", "no-color":
+		case "no-llm", "no-color", "json", "non-interactive", "yes":
 			enabled := true
 			if hasEq {
 				enabled, err = strconv.ParseBool(val)
@@ -180,10 +234,17 @@ func consumeLeadingGlobals(args []string, g *app.GlobalOptions) (remaining []str
 					return nil, false, false, fmt.Errorf("invalid boolean value %q for --%s: %w", val, name, err)
 				}
 			}
-			if name == "no-llm" {
+			switch name {
+			case "no-llm":
 				g.NoLLM = enabled
-			} else {
+			case "no-color":
 				g.NoColor = enabled
+			case "json":
+				g.JSON = enabled
+			case "non-interactive":
+				g.NonInteractive = enabled
+			case "yes":
+				g.Yes = enabled
 			}
 			i++
 		case "config":
@@ -290,7 +351,6 @@ func runInitCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 		ghUsers     multiStringFlag
 		trustedKeys multiStringFlag
 	)
-	fs.BoolVar(&opts.NonInteractive, "non-interactive", false, "Run without interactive TTY prompts")
 	fs.Var(&hosts, "host", "Target SSH host specification (id=user@host:port)")
 	fs.StringVar(&opts.SSHKeyPath, "ssh-key", "", "Path to SSH private key to encrypt into vault")
 	fs.Var(&fixtureDirs, "fixture-dir", "Path to deterministic fixture host or bundle directory")
@@ -315,29 +375,43 @@ func runInitCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 2
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	if helpReq {
 		printTopicHelp(stdout, "init")
-		return 0
+		return app.ExitOK
 	}
 	if len(pos) > 0 {
-		printOperationalError(*g, stderr, fmt.Errorf("unexpected positional argument %q for kyuu init", pos[0]))
-		return 2
+		printOperationalErrorCode(*g, stderr, fmt.Errorf("unexpected positional argument %q for kyuu init", pos[0]), app.ExitUsageError)
+		return app.ExitUsageError
 	}
+	applyHeadlessStdin(g)
 
+	opts.NonInteractive = opts.NonInteractive || g.NonInteractive || g.JSON
 	opts.Hosts = hosts
 	opts.FixtureDirs = fixtureDirs
 	opts.LocalRoots = localRoots
 	opts.GitHubUsers = ghUsers
 	opts.TrustedKeys = trustedKeys
 
-	if _, err := app.RunInit(ctx, *g, opts); err != nil {
-		printOperationalError(*g, stderr, err)
-		return 1
+	runG := *g
+	if g.JSON {
+		runG.Stdout = io.Discard
 	}
-	return 0
+	res, err := app.RunInit(ctx, runG, opts)
+	if err != nil {
+		code := exitCodeForErr(err)
+		printOperationalErrorCode(*g, stderr, err, code)
+		return code
+	}
+	if g.JSON {
+		if err := app.WriteJSON(stdout, res); err != nil {
+			printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
+			return app.ExitRuntimeError
+		}
+	}
+	return app.ExitOK
 }
 
 func runAuditCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
@@ -360,26 +434,44 @@ func runAuditCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 	fs.StringVar(&opts.CreateJiraIssueID, "create-jira-issue", "", "Create a Jira Cloud issue for finding short ID or fingerprint")
 	fs.StringVar(&opts.JiraProject, "jira-project", "", "Target Jira Cloud project key for --create-jira-issue")
 	fs.StringVar(&opts.MitigationDraftID, "mitigation-draft", "", "Render temporary Caddy, Nginx, and Cloudflare WAF virtual-patch drafts for finding ID")
+	fs.BoolVar(&opts.StreamJSONL, "stream-jsonl", false, "Emit NDJSON progress, finding, and result frames to stdout")
+	fs.StringVar(&opts.FailOn, "fail-on", "", "Exit with code 4 if active findings meet severity: INTRUSION, CRITICAL, HIGH, MEDIUM, or LOW")
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 2
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	if helpReq {
 		printTopicHelp(stdout, "audit")
-		return 0
+		return app.ExitOK
 	}
 	if len(pos) > 0 {
-		printOperationalError(*g, stderr, fmt.Errorf("unexpected positional argument %q for kyuu audit", pos[0]))
-		return 2
+		printOperationalErrorCode(*g, stderr, fmt.Errorf("unexpected positional argument %q for kyuu audit", pos[0]), app.ExitUsageError)
+		return app.ExitUsageError
 	}
+	if g.JSON && opts.StreamJSONL {
+		printOperationalErrorCode(*g, stderr, errors.New("cannot combine --json and --stream-jsonl"), app.ExitUsageError)
+		return app.ExitUsageError
+	}
+	failThresh, err := app.ParseFailOnLevel(opts.FailOn)
+	if err != nil {
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
+	}
+	applyHeadlessStdin(g)
+	opts.JSON = g.JSON
 
-	if _, err := app.RunAudit(ctx, *g, opts); err != nil {
-		printOperationalError(*g, stderr, err)
-		return 1
+	report, err := app.RunAudit(ctx, *g, opts)
+	if err != nil {
+		code := exitCodeForErr(err)
+		printOperationalErrorCode(*g, stderr, err, code)
+		return code
 	}
-	return 0
+	if failThresh != "" && report != nil && len(app.FilterFindingsAtOrAbove(report.Findings, failThresh)) > 0 {
+		return app.ExitFindingsDetected
+	}
+	return app.ExitOK
 }
 
 func runShowCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
@@ -388,38 +480,40 @@ func runShowCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 
 	var opts app.ShowOptions
 	fs.BoolVar(&opts.ExpandAI, "ai", false, "Expand optional AI explanation block")
-	fs.BoolVar(&opts.JSON, "json", false, "Emit sanitized finding as JSON")
 	fs.BoolVar(&opts.Accept, "accept", false, "Mark finding as accepted (requires --expires)")
 	fs.BoolVar(&opts.Allowlist, "allowlist", false, "Mark finding as allowlisted")
 	fs.StringVar(&opts.Expires, "expires", "", "Expiration duration (e.g. 24h, 30d) or RFC3339 timestamp")
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 2
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	if helpReq {
 		printTopicHelp(stdout, "show")
-		return 0
+		return app.ExitOK
 	}
 	if len(pos) != 1 {
-		printOperationalError(*g, stderr, errors.New("usage: kyuu show <id> [--ai] [--json] [--accept --expires <dur>] [--allowlist [--expires <dur>]]"))
-		return 2
+		printOperationalErrorCode(*g, stderr, errors.New("usage: kyuu show <id> [--ai] [--json] [--accept --expires <dur>] [--allowlist [--expires <dur>]]"), app.ExitUsageError)
+		return app.ExitUsageError
 	}
+	applyHeadlessStdin(g)
 	opts.FindingID = pos[0]
+	opts.JSON = g.JSON
 
 	if _, err := app.RunShow(ctx, *g, opts); err != nil {
-		printOperationalError(*g, stderr, err)
-		return 1
+		code := exitCodeForErr(err)
+		printOperationalErrorCode(*g, stderr, err, code)
+		return code
 	}
-	return 0
+	return app.ExitOK
 }
 
 func runTrapCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
 	subArgs, showHelp, _, err := consumeLeadingGlobals(args, g)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 2
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	if showHelp || len(subArgs) == 0 {
 		printTopicHelp(stdout, "trap")
@@ -440,22 +534,35 @@ func runTrapCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 
 		pos, helpReq, err := parseInterspersedFlags(fs, rest)
 		if err != nil {
-			printOperationalError(*g, stderr, err)
-			return 2
+			printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+			return app.ExitUsageError
 		}
 		if helpReq {
 			printTopicHelp(stdout, "trap")
-			return 0
+			return app.ExitOK
 		}
 		if len(pos) > 0 {
-			printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu trap plan", pos[0]))
-			return 2
+			printOperationalErrorCode(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu trap plan", pos[0]), app.ExitUsageError)
+			return app.ExitUsageError
 		}
-		if _, err := app.RunTrapPlan(ctx, *g, opts); err != nil {
-			printOperationalError(*g, stderr, err)
-			return 1
+		applyHeadlessStdin(g)
+		runG := *g
+		if g.JSON {
+			runG.Stdout = io.Discard
 		}
-		return 0
+		res, err := app.RunTrapPlan(ctx, runG, opts)
+		if err != nil {
+			code := exitCodeForErr(err)
+			printOperationalErrorCode(*g, stderr, err, code)
+			return code
+		}
+		if g.JSON {
+			if err := app.WriteJSON(stdout, res); err != nil {
+				printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
+				return app.ExitRuntimeError
+			}
+		}
+		return app.ExitOK
 
 	case "test":
 		fs := flag.NewFlagSet("trap test", flag.ContinueOnError)
@@ -466,21 +573,34 @@ func runTrapCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 
 		pos, helpReq, err := parseInterspersedFlags(fs, rest)
 		if err != nil {
-			printOperationalError(*g, stderr, err)
-			return 2
+			printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+			return app.ExitUsageError
 		}
 		if helpReq {
 			printTopicHelp(stdout, "trap")
-			return 0
+			return app.ExitOK
 		}
+		applyHeadlessStdin(g)
 		if len(pos) > 0 && opts.TrapID == "" {
 			opts.TrapID = pos[0]
 		}
-		if _, err := app.RunTrapTest(ctx, *g, opts); err != nil {
-			printOperationalError(*g, stderr, err)
-			return 1
+		runG := *g
+		if g.JSON {
+			runG.Stdout = io.Discard
 		}
-		return 0
+		res, err := app.RunTrapTest(ctx, runG, opts)
+		if err != nil {
+			code := exitCodeForErr(err)
+			printOperationalErrorCode(*g, stderr, err, code)
+			return code
+		}
+		if g.JSON {
+			if err := app.WriteJSON(stdout, res); err != nil {
+				printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
+				return app.ExitRuntimeError
+			}
+		}
+		return app.ExitOK
 
 	case "listen":
 		fs := flag.NewFlagSet("trap listen", flag.ContinueOnError)
@@ -493,30 +613,31 @@ func runTrapCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 
 		pos, helpReq, err := parseInterspersedFlags(fs, rest)
 		if err != nil {
-			printOperationalError(*g, stderr, err)
-			return 2
+			printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+			return app.ExitUsageError
 		}
 		if helpReq {
 			printTopicHelp(stdout, "trap")
-			return 0
+			return app.ExitOK
 		}
 		if len(pos) > 0 {
-			printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu trap listen", pos[0]))
-			return 2
+			printOperationalErrorCode(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu trap listen", pos[0]), app.ExitUsageError)
+			return app.ExitUsageError
 		}
 		if err := app.RunTrapListen(ctx, *g, opts); err != nil {
-			printOperationalError(*g, stderr, err)
-			return 1
+			code := exitCodeForErr(err)
+			printOperationalErrorCode(*g, stderr, err, code)
+			return code
 		}
-		return 0
+		return app.ExitOK
 
 	case "help":
 		printTopicHelp(stdout, "trap")
-		return 0
+		return app.ExitOK
 
 	default:
-		printOperationalError(*g, stderr, fmt.Errorf("unknown trap subcommand %q (want 'plan', 'test', or 'listen')", sub))
-		return 2
+		printOperationalErrorCode(*g, stderr, fmt.Errorf("unknown trap subcommand %q (want 'plan', 'test', or 'listen')", sub), app.ExitUsageError)
+		return app.ExitUsageError
 	}
 }
 
@@ -533,7 +654,8 @@ func runServeCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 	fs.StringVar(&opts.Interval, "interval", "", "Periodic delta audit interval (default 15m)")
 	fs.BoolVar(&opts.Once, "once", false, "Run one maintenance and delta audit cycle then exit")
 	fs.BoolVar(&opts.FlushRecon, "flush-recon", false, "Build and dispatch the daily external recon digest immediately")
-	fs.BoolVar(&opts.Dashboard, "dashboard", false, "Mount offline read-only Web Dashboard")
+	fs.BoolVar(&opts.Dashboard, "dashboard", false, "Mount Web Console dashboard")
+	fs.BoolVar(&opts.DashboardInteractive, "dashboard-interactive", false, "Enable authenticated interactive Web Console controls (opt-in; read-only by default)")
 	fs.StringVar(&opts.DashboardAddr, "dashboard-addr", "", "Dedicated listen address for Web Dashboard (defaults to --listen)")
 	fs.BoolVar(&opts.ChatOps, "chatops", false, "Start configured Slack Socket Mode and Discord Gateway bots")
 	fs.StringVar(&opts.PostgresAddr, "postgres", "", "Answer Postgres decoy logins on this address, or off (default traps.protocol_listener.postgres_addr)")
@@ -544,25 +666,34 @@ func runServeCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 2
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	if helpReq {
 		printTopicHelp(stdout, "serve")
-		return 0
+		return app.ExitOK
 	}
 	if len(pos) > 0 {
-		printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu serve", pos[0]))
-		return 2
+		printOperationalErrorCode(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu serve", pos[0]), app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	opts.AccessLogPaths = append([]string(nil), accessLogs...)
 	opts.SSHLogPaths = append([]string(nil), sshLogs...)
+	applyHeadlessStdin(g)
 
-	if err := app.RunServe(ctx, *g, opts); err != nil {
-		printOperationalError(*g, stderr, err)
-		return 1
+	runG := *g
+	if g.JSON && opts.Once {
+		runG.Stdout = io.Discard
 	}
-	return 0
+	if err := app.RunServe(ctx, runG, opts); err != nil {
+		code := exitCodeForErr(err)
+		printOperationalErrorCode(*g, stderr, err, code)
+		return code
+	}
+	if g.JSON && opts.Once {
+		_ = app.WriteJSON(stdout, map[string]any{"status": "completed", "once": true})
+	}
+	return app.ExitOK
 }
 
 func runDemoCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
@@ -577,23 +708,36 @@ func runDemoCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 2
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	if helpReq {
 		printTopicHelp(stdout, "demo")
-		return 0
+		return app.ExitOK
 	}
 	if len(pos) > 0 {
-		printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu demo", pos[0]))
-		return 2
+		printOperationalErrorCode(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu demo", pos[0]), app.ExitUsageError)
+		return app.ExitUsageError
 	}
+	applyHeadlessStdin(g)
 
-	if _, err := app.RunDemo(ctx, *g, opts); err != nil {
-		printOperationalError(*g, stderr, err)
-		return 1
+	runG := *g
+	if g.JSON {
+		runG.Stdout = io.Discard
 	}
-	return 0
+	res, err := app.RunDemo(ctx, runG, opts)
+	if err != nil {
+		code := exitCodeForErr(err)
+		printOperationalErrorCode(*g, stderr, err, code)
+		return code
+	}
+	if g.JSON {
+		if err := app.WriteJSON(stdout, res); err != nil {
+			printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
+			return app.ExitRuntimeError
+		}
+	}
+	return app.ExitOK
 }
 
 func runAskCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
@@ -604,29 +748,31 @@ func runAskCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout,
 	fs.StringVar(&opts.Provider, "provider", "", "Use a local CLI for this query")
 	fs.StringVar(&opts.Model, "llm-model", "", "Optional model override")
 	fs.IntVar(&opts.Limit, "limit", 0, "Maximum number of matching findings to return (0 = all)")
-	fs.BoolVar(&opts.JSON, "json", false, "Emit query result as JSON")
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 2
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	if helpReq {
 		printTopicHelp(stdout, "ask")
-		return 0
+		return app.ExitOK
 	}
 	query := strings.TrimSpace(strings.Join(pos, " "))
 	if query == "" {
-		printOperationalError(*g, stderr, errors.New("usage: kyuu ask \"<query>\" [--limit <n>] [--json]"))
-		return 2
+		printOperationalErrorCode(*g, stderr, errors.New("usage: kyuu ask \"<query>\" [--limit <n>] [--json]"), app.ExitUsageError)
+		return app.ExitUsageError
 	}
+	applyHeadlessStdin(g)
 	opts.Query = query
+	opts.JSON = g.JSON
 
 	if _, err := app.RunAsk(ctx, *g, opts); err != nil {
-		printOperationalError(*g, stderr, err)
-		return 1
+		code := exitCodeForErr(err)
+		printOperationalErrorCode(*g, stderr, err, code)
+		return code
 	}
-	return 0
+	return app.ExitOK
 }
 
 func runEgressCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
@@ -640,23 +786,35 @@ func runEgressCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdo
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 2
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	if helpReq {
 		printTopicHelp(stdout, "egress")
-		return 0
+		return app.ExitOK
 	}
 	if len(pos) > 0 {
-		printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu egress", pos[0]))
-		return 2
+		printOperationalErrorCode(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu egress", pos[0]), app.ExitUsageError)
+		return app.ExitUsageError
+	}
+	applyHeadlessStdin(g)
+	if g.JSON {
+		opts.Quiet = true
 	}
 
-	if _, err := app.RunEgress(ctx, *g, opts); err != nil {
-		printOperationalError(*g, stderr, err)
-		return 1
+	res, err := app.RunEgress(ctx, *g, opts)
+	if err != nil {
+		code := exitCodeForErr(err)
+		printOperationalErrorCode(*g, stderr, err, code)
+		return code
 	}
-	return 0
+	if g.JSON {
+		if err := app.WriteJSON(stdout, res); err != nil {
+			printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
+			return app.ExitRuntimeError
+		}
+	}
+	return app.ExitOK
 }
 
 func runApproveCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
@@ -674,23 +832,36 @@ func runApproveCmd(ctx context.Context, g *app.GlobalOptions, args []string, std
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 2
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	if helpReq {
 		printTopicHelp(stdout, "approve")
-		return 0
+		return app.ExitOK
 	}
 	if len(pos) > 0 {
-		printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu approve", pos[0]))
-		return 2
+		printOperationalErrorCode(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu approve", pos[0]), app.ExitUsageError)
+		return app.ExitUsageError
 	}
+	applyHeadlessStdin(g)
 
-	if _, err := app.RunApprove(ctx, *g, opts); err != nil {
-		printOperationalError(*g, stderr, err)
-		return 1
+	runG := *g
+	if g.JSON {
+		runG.Stdout = io.Discard
 	}
-	return 0
+	res, err := app.RunApprove(ctx, runG, opts)
+	if err != nil {
+		code := exitCodeForErr(err)
+		printOperationalErrorCode(*g, stderr, err, code)
+		return code
+	}
+	if g.JSON {
+		if err := app.WriteJSON(stdout, res); err != nil {
+			printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
+			return app.ExitRuntimeError
+		}
+	}
+	return app.ExitOK
 }
 
 func runChatOpsCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
@@ -704,23 +875,24 @@ func runChatOpsCmd(ctx context.Context, g *app.GlobalOptions, args []string, std
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 2
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	if helpReq {
 		printTopicHelp(stdout, "chatops")
-		return 0
+		return app.ExitOK
 	}
 	if len(pos) > 0 {
-		printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu chatops", pos[0]))
-		return 2
+		printOperationalErrorCode(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu chatops", pos[0]), app.ExitUsageError)
+		return app.ExitUsageError
 	}
 
 	if err := app.RunChatOps(ctx, *g, opts); err != nil {
-		printOperationalError(*g, stderr, err)
-		return 1
+		code := exitCodeForErr(err)
+		printOperationalErrorCode(*g, stderr, err, code)
+		return code
 	}
-	return 0
+	return app.ExitOK
 }
 
 func runCICmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
@@ -736,27 +908,40 @@ func runCICmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, 
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 2
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	if helpReq {
 		printTopicHelp(stdout, "ci")
-		return 0
+		return app.ExitOK
 	}
 	if len(pos) > 0 {
-		printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu ci", pos[0]))
-		return 2
+		printOperationalErrorCode(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu ci", pos[0]), app.ExitUsageError)
+		return app.ExitUsageError
 	}
 
-	res, err := app.RunCI(ctx, *g, opts)
+	applyHeadlessStdin(g)
+	runG := *g
+	jsonMode := g.JSON && strings.TrimSpace(opts.SBOMPath) != "-"
+	if jsonMode {
+		runG.Stdout = io.Discard
+	}
+	res, err := app.RunCI(ctx, runG, opts)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 1
+		code := exitCodeForErr(err)
+		printOperationalErrorCode(*g, stderr, err, code)
+		return code
+	}
+	if jsonMode {
+		if err := app.WriteJSON(stdout, res); err != nil {
+			printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
+			return app.ExitRuntimeError
+		}
 	}
 	if res != nil && res.Gate != nil {
 		return res.Gate.ExitCode
 	}
-	return 0
+	return app.ExitOK
 }
 
 func runMCPCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
@@ -770,23 +955,24 @@ func runMCPCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout,
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 2
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	if helpReq {
 		printTopicHelp(stdout, "mcp")
-		return 0
+		return app.ExitOK
 	}
 	if len(pos) > 0 {
-		printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu mcp", pos[0]))
-		return 2
+		printOperationalErrorCode(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu mcp", pos[0]), app.ExitUsageError)
+		return app.ExitUsageError
 	}
 
 	if err := app.RunMCP(ctx, *g, opts); err != nil {
-		printOperationalError(*g, stderr, err)
-		return 1
+		code := exitCodeForErr(err)
+		printOperationalErrorCode(*g, stderr, err, code)
+		return code
 	}
-	return 0
+	return app.ExitOK
 }
 
 func runTarpitCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
@@ -802,28 +988,40 @@ func runTarpitCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdo
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 2
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	if helpReq {
 		printTopicHelp(stdout, "tarpit")
-		return 0
+		return app.ExitOK
 	}
 	if len(pos) > 0 {
-		printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu tarpit", pos[0]))
-		return 2
+		printOperationalErrorCode(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu tarpit", pos[0]), app.ExitUsageError)
+		return app.ExitUsageError
 	}
 
 	if err := app.RunTarpit(ctx, *g, opts); err != nil {
-		printOperationalError(*g, stderr, err)
-		return 1
+		code := exitCodeForErr(err)
+		printOperationalErrorCode(*g, stderr, err, code)
+		return code
 	}
-	return 0
+	return app.ExitOK
 }
 
-// printOperationalError formats operational errors using warning color (never red error, which is
-// strictly reserved for INTRUSION) and sanitizes copy.
-func printOperationalError(g app.GlobalOptions, stderr io.Writer, err error) {
+func printOperationalErrorExplicit(g app.GlobalOptions, stderr io.Writer, codeStr string, exitCode int, err error) {
+	if g.JSON {
+		app.WriteJSONError(stderr, codeStr, exitCode, err)
+		return
+	}
+	printOperationalErrorCode(g, stderr, err, exitCode)
+}
+
+func printOperationalErrorCode(g app.GlobalOptions, stderr io.Writer, err error, exitCode int) {
+	if g.JSON {
+		codeStr, normExit := app.ClassifyCLIError(err, exitCode)
+		app.WriteJSONError(stderr, codeStr, normExit, err)
+		return
+	}
 	mode := ui.ColorModeAuto
 	if g.NoColor {
 		mode = ui.ColorModePlain
@@ -837,6 +1035,11 @@ func printOperationalError(g app.GlobalOptions, stderr io.Writer, err error) {
 	_, _ = fmt.Fprintf(stderr, "%s %s\n", styler.Warning("kyuu:"), msg)
 }
 
+func exitCodeForErr(err error) int {
+	_, code := app.ClassifyCLIError(err, app.ExitRuntimeError)
+	return code
+}
+
 func printRootHelp(w io.Writer) {
 	_, _ = fmt.Fprint(w, `KYUU — Self-hosted continuous threat exposure management (CTEM) for solo operators and small teams
 
@@ -848,8 +1051,12 @@ Global flags (accepted before or after subcommands):
   --no-llm              Disable all LLM calls and use deterministic template explanations
   --no-color            Emit plain text without ANSI color sequences (honors NO_COLOR)
   --passphrase <str>    Master passphrase unlocking .kyuu/vault.enc (or set KYUU_PASSPHRASE)
+  --json                Emit structured JSON on stdout and JSON error envelopes on stderr
+  --non-interactive     Suppress all interactive TTY prompts for headless agent runs
+  --yes                 Confirm non-interactive prompts where permitted by policy
 
 Commands:
+  capabilities          Emit machine-readable CLI, MCP, exit-code, and runtime posture manifest
   demo                  Run 3-host golden walkthrough, 15-person SaaS team showcase, or Docker lab
   init                  Initialize configuration, encrypted vault, and read-only target scripts
   audit                 Collect facts, evaluate deterministic rules, push Top 5, and sync tickets
@@ -859,10 +1066,12 @@ Commands:
   trap listen           Answer Postgres and SMTP decoy logins, alerts only
   egress                Audit outbound firewall policy, active connections, and allowlist drafts
   approve               Execute human-approved time-bounded Cloudflare WAF mitigation
-  enforce               Review, approve, roll back, or stop direct blocking
+  waf                   Inspect, preview, author/modify, or roll back Cloudflare and local WAF rules
+  enforce               Inspect, hot-deploy, review, approve, roll back, or stop direct blocking
+  tui                   Launch full-screen interactive TUI with Myntra theme and asset topology graph
   chatops               Run interactive Slack App and Discord Bot with approver allowlists
   ci                    Run pre-merge repository security gate or generate CycloneDX 1.5 SBOM
-  serve                 Run scheduled delta audits, canary receiver, Web Dashboard, and pruning
+  serve                 Run scheduled delta audits, canary receiver, Web Console, and log tailers
   connect [client]      Register KYUU with Claude Code, Codex or Antigravity CLI
   mcp                   Run strictly read-only, placeholder-redacted MCP JSON-RPC 2.0 server
   tarpit                Run isolated passive deception honeypot with daily LLM token cap
@@ -942,6 +1151,9 @@ Flags:
   --create-jira-issue <id>       Create a Jira Cloud issue for finding short ID or fingerprint
   --jira-project <key>           Target Jira Cloud project key for --create-jira-issue
   --mitigation-draft <id>        Render review-only Caddy, Nginx, and Cloudflare WAF drafts for finding ID
+  --stream-jsonl                 Emit NDJSON progress, finding, and result frames to stdout
+  --fail-on <level>              Exit 4 if active findings meet severity (INTRUSION, CRITICAL, HIGH, MEDIUM)
+  --json                         Emit full AuditReport as JSON
 `)
 	case "show":
 		_, _ = fmt.Fprint(w, `Usage:
@@ -1021,7 +1233,8 @@ Flags:
   --interval <dur>                       Periodic delta audit interval (default 15m)
   --once                                 Run one maintenance, WAF expiry revocation, and delta audit cycle then exit
   --flush-recon                          Build and dispatch the daily external recon digest immediately
-  --dashboard                            Mount offline read-only Web Dashboard
+  --dashboard                            Mount Web Console dashboard
+  --dashboard-interactive                Enable authenticated interactive Web Console controls (opt-in)
   --dashboard-addr <addr>                Dedicated listen address for Web Dashboard (defaults to --listen)
   --chatops                              Start configured Slack Socket Mode and Discord Gateway bots
   --postgres <addr|off>                  Answer Postgres decoy logins on this address
@@ -1073,6 +1286,12 @@ Flags:
 		printVaultTopicHelp(w)
 	case "enforce":
 		_, _ = fmt.Fprint(w, enforceHelp)
+	case "waf":
+		printWAFTopicHelp(w)
+	case "capabilities":
+		printCapabilitiesTopicHelp(w)
+	case "tui":
+		printTUITopicHelp(w)
 	default:
 		printRootHelp(w)
 	}
@@ -1081,12 +1300,12 @@ Flags:
 func runIntelCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
 	subArgs, showHelp, _, err := consumeLeadingGlobals(args, g)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 2
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	if showHelp || len(subArgs) == 0 {
 		printTopicHelp(stdout, "intel")
-		return 0
+		return app.ExitOK
 	}
 	sub, rest := subArgs[0], subArgs[1:]
 	switch sub {
@@ -1100,48 +1319,74 @@ func runIntelCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 		fs.StringVar(&opts.EPSSAPI, "epss-api", "", "FIRST EPSS API URL")
 		pos, helpReq, err := parseInterspersedFlags(fs, rest)
 		if err != nil {
-			printOperationalError(*g, stderr, err)
-			return 2
+			printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+			return app.ExitUsageError
 		}
 		if helpReq {
 			printTopicHelp(stdout, "intel")
-			return 0
+			return app.ExitOK
 		}
 		if len(pos) > 0 {
-			printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu intel sync", pos[0]))
-			return 2
+			printOperationalErrorCode(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu intel sync", pos[0]), app.ExitUsageError)
+			return app.ExitUsageError
 		}
-		if _, err := app.RunIntelSync(ctx, *g, opts); err != nil {
-			printOperationalError(*g, stderr, err)
-			return 1
+		applyHeadlessStdin(g)
+		runG := *g
+		if g.JSON {
+			runG.Stdout = io.Discard
 		}
-		return 0
+		rep, err := app.RunIntelSync(ctx, runG, opts)
+		if err != nil {
+			code := exitCodeForErr(err)
+			printOperationalErrorCode(*g, stderr, err, code)
+			return code
+		}
+		if g.JSON {
+			if err := app.WriteJSON(stdout, rep); err != nil {
+				printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
+				return app.ExitRuntimeError
+			}
+		}
+		return app.ExitOK
 	case "status":
 		fs := flag.NewFlagSet("intel status", flag.ContinueOnError)
 		bindGlobalFlags(fs, g)
 		pos, helpReq, err := parseInterspersedFlags(fs, rest)
 		if err != nil {
-			printOperationalError(*g, stderr, err)
-			return 2
+			printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+			return app.ExitUsageError
 		}
 		if helpReq {
 			printTopicHelp(stdout, "intel")
-			return 0
+			return app.ExitOK
 		}
 		if len(pos) > 0 {
-			printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu intel status", pos[0]))
-			return 2
+			printOperationalErrorCode(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu intel status", pos[0]), app.ExitUsageError)
+			return app.ExitUsageError
 		}
-		if _, err := app.RunIntelStatus(ctx, *g); err != nil {
-			printOperationalError(*g, stderr, err)
-			return 1
+		applyHeadlessStdin(g)
+		runG := *g
+		if g.JSON {
+			runG.Stdout = io.Discard
 		}
-		return 0
+		fresh, err := app.RunIntelStatus(ctx, runG)
+		if err != nil {
+			code := exitCodeForErr(err)
+			printOperationalErrorCode(*g, stderr, err, code)
+			return code
+		}
+		if g.JSON {
+			if err := app.WriteJSON(stdout, fresh); err != nil {
+				printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
+				return app.ExitRuntimeError
+			}
+		}
+		return app.ExitOK
 	case "help":
 		printTopicHelp(stdout, "intel")
-		return 0
+		return app.ExitOK
 	default:
-		printOperationalError(*g, stderr, fmt.Errorf("unknown intel subcommand %q (want 'sync' or 'status')", sub))
-		return 2
+		printOperationalErrorCode(*g, stderr, fmt.Errorf("unknown intel subcommand %q (want 'sync' or 'status')", sub), app.ExitUsageError)
+		return app.ExitUsageError
 	}
 }
