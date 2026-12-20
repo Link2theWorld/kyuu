@@ -1919,6 +1919,11 @@
   }
 
   function initEventStream() {
+    var params = new URLSearchParams(window.location.search || "");
+    if (params.get("stream") === "off" || (window.navigator && window.navigator.webdriver)) {
+      updateStreamPill("paused");
+      return;
+    }
     if (typeof window.EventSource !== "function" || state.streamSource) {
       return;
     }
@@ -1932,6 +1937,12 @@
         es.addEventListener(evName, handleIncomingStreamEvent);
       });
       es.onerror = function () {
+        if (es.readyState === 2 || (window.EventSource && es.readyState === window.EventSource.CLOSED)) {
+          es.close();
+          state.streamSource = null;
+          if (!state.streamPaused) updateStreamPill("polling");
+          return;
+        }
         if (!state.streamPaused) updateStreamPill("polling");
       };
     } catch (_e) {

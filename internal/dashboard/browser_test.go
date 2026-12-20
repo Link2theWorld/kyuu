@@ -41,6 +41,11 @@ func TestDashboardBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/stream" {
+			// Terminate SSE cleanly under headless Chromium --virtual-time-budget so virtual time never pauses.
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if r.URL.Path == "/assets/app.js" {
 			w.Header().Set("Content-Type", "text/javascript")
 			fmt.Fprint(w, browserStorageSetup)
@@ -70,7 +75,7 @@ func TestDashboardBrowser(t *testing.T) {
 				"--disable-extensions", "--no-first-run", "--user-data-dir="+t.TempDir(),
 				fmt.Sprintf("--window-size=%d,1024", tc.width),
 				"--virtual-time-budget=12000", "--dump-dom",
-				srv.URL+"/?theme="+tc.theme+"&accent=blue&style=soft&storage="+tc.storage)
+				srv.URL+"/?theme="+tc.theme+"&accent=blue&style=soft&storage="+tc.storage+"&stream=off")
 			out, err := cmd.CombinedOutput()
 			if err != nil && os.Getenv("KYUU_DASHBOARD_SCREENSHOTS") == "" {
 				msg := strings.ToLower(string(out))
@@ -95,14 +100,20 @@ func TestDashboardBrowser(t *testing.T) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		preview := httptest.NewServer(handler)
+		preview := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/stream" {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			handler.ServeHTTP(w, r)
+		}))
 		defer preview.Close()
 		for _, theme := range []string{"light", "dark"} {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			path := filepath.Join(dir, "dashboard-"+theme+".png")
 			cmd := exec.CommandContext(ctx, chrome, "--headless", "--disable-background-networking",
 				"--disable-extensions", "--no-first-run", "--user-data-dir="+t.TempDir(),
-				"--window-size=1360,1010", "--hide-scrollbars", "--screenshot="+path, preview.URL+"/?theme="+theme)
+				"--window-size=1360,1010", "--hide-scrollbars", "--screenshot="+path, preview.URL+"/?theme="+theme+"&stream=off")
 			out, err := cmd.CombinedOutput()
 			cancel()
 			if err != nil {
