@@ -62,9 +62,10 @@ type ServeOptions struct {
 	Interval           string
 	Once               bool
 	FlushRecon         bool
-	Dashboard          bool
-	DashboardAddr      string
-	ChatOps            bool
+	Dashboard            bool
+	DashboardAddr        string
+	DashboardInteractive bool
+	ChatOps              bool
 	AutoContain        string
 	ForensicsDir       string
 	ContainmentDrivers *containment.Drivers
@@ -745,11 +746,34 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		}
 		defer enforceRT.Close()
 	}
+	var (
+		dashMu  sync.RWMutex
+		dashSrv *dashboard.Server
+	)
+	publishDashEvent := func(ev dashboard.StreamEvent) {
+		dashMu.RLock()
+		srv := dashSrv
+		dashMu.RUnlock()
+		if srv != nil {
+			srv.PublishEvent(ev)
+		}
+	}
+
 	var enforceWG sync.WaitGroup
 	defer enforceWG.Wait()
 	logEnforcement := func(rep containment.EnforcementReport, err error) {
 		for _, o := range rep.Outcomes {
 			writeOut(renderEnforcementOutcome(o))
+			publishDashEvent(dashboard.StreamEvent{
+				Kind:     "enforcement_update",
+				Target:   o.Record.TargetID,
+				Severity: string(core.RiskMedium),
+				Summary:  fmt.Sprintf("%s %s (%s)", o.Record.Kind, o.Record.Subject, o.Record.Status),
+				Data: map[string]any{
+					"action_id": o.Record.ID,
+					"status":    string(o.Record.Status),
+				},
+			})
 		}
 		for _, e := range rep.Errors {
 			writeOut(" KYUU enforce · error · " + core.SanitizeUntrustedText(e, 240))
@@ -835,7 +859,22 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			HotDeployOptions:   hdOpts,
 			LLMClient:          opts.AutoDefenseLLMClient,
 			Out:                writeOut,
-			OnWakeCompleted:    opts.OnWakeCompleted,
+			OnWakeCompleted: func(rec anomaly.WakeRecord) {
+				publishDashEvent(dashboard.StreamEvent{
+					Kind:     "anomaly_wake",
+					Target:   firstNonEmpty(rec.Bundle.TargetID, rec.Bundle.Hostname, "local"),
+					Severity: string(rec.Bundle.Severity),
+					Summary:  fmt.Sprintf("Wake %s · %s", rec.Status, firstNonEmpty(rec.Bundle.Summary, string(rec.Bundle.Category))),
+					Data: map[string]any{
+						"wake_id":  rec.WakeID,
+						"category": string(rec.Bundle.Category),
+						"status":   string(rec.Status),
+					},
+				})
+				if opts.OnWakeCompleted != nil {
+					opts.OnWakeCompleted(rec)
+				}
+			},
 		})
 		if err != nil {
 			return err
@@ -847,9 +886,22 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		}()
 	}
 
+	dashboardAddr := firstNonEmpty(opts.DashboardAddr, cfg.Dashboard.ListenAddr)
+	enableDashboard := opts.Dashboard || dashboardAddr != ""
 	var onIntrusionHook func(core.IntrusionAlert)
-	if autoResponder != nil || enforceRT != nil || autoDefSvc != nil {
+	if autoResponder != nil || enforceRT != nil || autoDefSvc != nil || enableDashboard {
 		onIntrusionHook = func(alert core.IntrusionAlert) {
+			publishDashEvent(dashboard.StreamEvent{
+				Kind:     "intrusion",
+				Target:   alert.Trap.Host,
+				Severity: string(core.RiskIntrusion),
+				Summary:  fmt.Sprintf("Decoy used on %s from %s", firstNonEmpty(alert.Trap.Host, "host"), firstNonEmpty(alert.Event.SourceIP, "unknown")),
+				Data: map[string]any{
+					"alert_id":  alert.ID,
+					"source_ip": alert.Event.SourceIP,
+					"plugin_id": alert.Trap.PluginID,
+				},
+			})
 			if enforceRT != nil {
 				enforceWG.Add(1)
 				go func() {
@@ -926,13 +978,26 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		return err
 	}
 
-	dashboardAddr := firstNonEmpty(opts.DashboardAddr, cfg.Dashboard.ListenAddr)
-	enableDashboard := opts.Dashboard || dashboardAddr != ""
-	var dashSrv *dashboard.Server
+	var dashConsole *dashboardConsoleController
 	if enableDashboard {
-		dashSrv, err = dashboard.NewServer(dashboard.Config{
+		dashboardInteractive := opts.DashboardInteractive || cfg.Dashboard.Interactive
+		dashConsole = newDashboardConsoleController(dashboardConsoleConfig{
+			ParentCtx:   ctx,
+			Global:      g,
+			Config:      cfg,
+			Store:       st,
+			Ledger:      ledger,
+			EnforceRT:   enforceRT,
+			AutoDefSvc:  autoDefSvc,
+			Interactive: dashboardInteractive,
+			Publish:     publishDashEvent,
+		})
+		defer dashConsole.Close()
+
+		builtDash, dErr := dashboard.NewServer(dashboard.Config{
 			Store:             st,
 			Vault:             vault,
+			Ledger:            ledger,
 			AuthTokenVaultRef: cfg.Dashboard.AuthTokenVaultRef,
 			AppConfig:         cfg,
 			Locale:            cfg.Dashboard.Locale,
@@ -940,13 +1005,18 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			Accent:            ui.AccentName(cfg.Dashboard.Accent),
 			AccentStyle:       ui.AccentStyle(cfg.Dashboard.AccentStyle),
 			Now:               g.Now,
+			EnableInteractive: dashboardInteractive,
+			Console:           dashConsole,
 			ZeroTrustEvaluator: func(eval core.EvalContext, fs []core.Finding) core.ZeroTrustScore {
 				return ztv2.EvaluateAllLaws(ctx, eval, fs)
 			},
 		})
-		if err != nil {
-			return err
+		if dErr != nil {
+			return dErr
 		}
+		dashMu.Lock()
+		dashSrv = builtDash
+		dashMu.Unlock()
 	}
 
 	var chatRuntime *chatopsRuntime
@@ -1171,6 +1241,12 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 					for _, line := range serveAuditErrorLines(err) {
 						writeOut(line)
 					}
+				} else if err == nil {
+					publishDashEvent(dashboard.StreamEvent{
+						Kind:     "audit_complete",
+						Severity: string(core.RiskPass),
+						Summary:  "Periodic delta audit completed",
+					})
 				}
 			}
 			if autoDefSvc != nil {

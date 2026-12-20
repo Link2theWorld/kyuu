@@ -14,32 +14,52 @@ const (
 	KeyEdition       = "dashboard.edition"
 	KeyAssessed      = "dashboard.assessed"
 	KeyNavOverview   = "dashboard.nav.overview"
+	KeyNavTopology   = "dashboard.nav.topology"
 	KeyNavFindings   = "dashboard.nav.findings"
+	KeyNavDefense    = "dashboard.nav.defense"
 	KeyNavTraps      = "dashboard.nav.traps"
 	KeyNavRecon      = "dashboard.nav.recon"
 	KeyNavAppearance = "dashboard.nav.appearance"
 	KeyNavRefresh    = "dashboard.nav.refresh"
+	KeyNavSidebar    = "dashboard.nav.sidebar"
 	KeyNavBack       = "dashboard.nav.back"
 
 	KeyPageOverview      = "dashboard.page.overview"
+	KeyPageTopology      = "dashboard.page.topology"
 	KeyPageFindings      = "dashboard.page.findings"
 	KeyPageFindingDetail = "dashboard.page.finding_detail"
+	KeyPageDefense       = "dashboard.page.defense"
 	KeyPageTraps         = "dashboard.page.traps"
 	KeyPageRecon         = "dashboard.page.recon"
 
-	KeySectionZeroTrust   = "dashboard.section.zero_trust"
-	KeySectionTopFindings = "dashboard.section.top_findings"
-	KeySectionAllFindings = "dashboard.section.all_findings"
-	KeySectionActiveTraps = "dashboard.section.active_traps"
-	KeySectionDiffPreview = "dashboard.section.diff_preview"
-	KeySectionReconTrend  = "dashboard.section.recon_trend"
-	KeySectionEvidence    = "dashboard.section.evidence"
-	KeySectionAttackPath  = "dashboard.section.attack_path"
+	KeySectionZeroTrust     = "dashboard.section.zero_trust"
+	KeySectionTopFindings   = "dashboard.section.top_findings"
+	KeySectionAllFindings   = "dashboard.section.all_findings"
+	KeySectionActiveTraps   = "dashboard.section.active_traps"
+	KeySectionDiffPreview   = "dashboard.section.diff_preview"
+	KeySectionReconTrend    = "dashboard.section.recon_trend"
+	KeySectionEvidence      = "dashboard.section.evidence"
+	KeySectionAttackPath    = "dashboard.section.attack_path"
+	KeySectionTopologyGraph = "dashboard.section.topology_graph"
+	KeySectionInspector     = "dashboard.section.inspector"
+	KeySectionPendingQueue  = "dashboard.section.pending_queue"
+	KeySectionActiveRules   = "dashboard.section.active_rules"
+	KeySectionMissionRunner = "dashboard.section.mission_runner"
+	KeySectionLiveStream    = "dashboard.section.live_stream"
+	KeySectionRecentWakes   = "dashboard.section.recent_wakes"
 
 	KeyMetricActiveFindings = "dashboard.metric.active_findings"
 	KeyMetricHostsScanned   = "dashboard.metric.hosts_scanned"
 	KeyMetricActiveTraps    = "dashboard.metric.active_traps"
 	KeyMetricRecon24h       = "dashboard.metric.recon_24h"
+	KeyMetricDefenseMode    = "dashboard.metric.defense_mode"
+	KeyMetricPendingActions = "dashboard.metric.pending_actions"
+	KeyMetricActiveRules    = "dashboard.metric.active_rules"
+	KeyMetricAutoWakes      = "dashboard.metric.auto_wakes"
+	KeyMetricGraphNodes     = "dashboard.metric.graph_nodes"
+	KeyMetricGraphEdges     = "dashboard.metric.graph_edges"
+	KeyMetricPublicExposed  = "dashboard.metric.public_exposed"
+	KeyMetricLateralPaths   = "dashboard.metric.lateral_paths"
 
 	KeyActionMoreFindings = "dashboard.action.more_findings"
 	KeyActionViewFindings = "dashboard.action.view_findings"
@@ -49,6 +69,36 @@ const (
 	KeyActionFilterAll    = "dashboard.action.filter_all"
 	KeyActionFilterActive = "dashboard.action.filter_active"
 	KeyActionOpenIssue    = "dashboard.action.open_issue"
+	KeyActionApprove      = "dashboard.action.approve"
+	KeyActionDeny         = "dashboard.action.deny"
+	KeyActionRollback     = "dashboard.action.rollback"
+	KeyActionStopEnforce  = "dashboard.action.stop_enforcement"
+	KeyActionResumeEnf    = "dashboard.action.resume_enforcement"
+	KeyActionConfirmStop  = "dashboard.action.confirm_stop"
+	KeyActionCancel       = "dashboard.action.cancel"
+	KeyActionRunAudit     = "dashboard.action.run_audit"
+	KeyActionRunDefend    = "dashboard.action.run_defend"
+	KeyActionRunWake      = "dashboard.action.run_wake"
+	KeyActionPauseStream  = "dashboard.action.pause_stream"
+	KeyActionResumeStream = "dashboard.action.resume_stream"
+	KeyActionClearStream  = "dashboard.action.clear_stream"
+	KeyActionZoomIn       = "dashboard.action.zoom_in"
+	KeyActionZoomOut      = "dashboard.action.zoom_out"
+	KeyActionZoomFit      = "dashboard.action.zoom_fit"
+
+	KeyStreamConnected    = "dashboard.stream.connected"
+	KeyStreamLive         = "dashboard.stream.live"
+	KeyStreamPaused       = "dashboard.stream.paused"
+	KeyStreamPolling      = "dashboard.stream.polling"
+	KeyStreamEmpty        = "dashboard.stream.empty"
+	KeyTopologyEmpty      = "dashboard.topology.empty"
+	KeyTopologySearch     = "dashboard.topology.search"
+	KeyDefenseReadOnly    = "dashboard.defense.read_only"
+	KeyDefenseInteractive = "dashboard.defense.interactive"
+	KeyDefenseEmptyQueue  = "dashboard.defense.empty_queue"
+	KeyDefenseEmptyRules  = "dashboard.defense.empty_rules"
+	KeyDefenseEmptyWakes  = "dashboard.defense.empty_wakes"
+	KeyDefenseEmptyJobs   = "dashboard.defense.empty_jobs"
 
 	KeyFieldAsset        = "dashboard.field.asset"
 	KeyFieldReachability = "dashboard.field.reachability"
@@ -108,32 +158,52 @@ var dashboardEnglishMessages = map[string]string{
 	KeyEdition:       "Security review",
 	KeyAssessed:      "assessed",
 	KeyNavOverview:   "Overview",
+	KeyNavTopology:   "Topology",
 	KeyNavFindings:   "Findings",
+	KeyNavDefense:    "Defense",
 	KeyNavTraps:      "Traps",
 	KeyNavRecon:      "Recon",
 	KeyNavAppearance: "Appearance",
 	KeyNavRefresh:    "Refresh data",
+	KeyNavSidebar:    "Toggle sidebar",
 	KeyNavBack:       "Back to findings",
 
 	KeyPageOverview:      "Audit overview",
+	KeyPageTopology:      "Asset topology",
 	KeyPageFindings:      "Findings",
 	KeyPageFindingDetail: "Finding detail",
+	KeyPageDefense:       "Defense console",
 	KeyPageTraps:         "Canary traps",
 	KeyPageRecon:         "Recon digest",
 
-	KeySectionZeroTrust:   "Zero trust laws",
-	KeySectionTopFindings: "Priority findings",
-	KeySectionAllFindings: "All findings",
-	KeySectionActiveTraps: "Issued decoys",
-	KeySectionDiffPreview: "Change preview",
-	KeySectionReconTrend:  "Seven-day activity",
-	KeySectionEvidence:    "Structured evidence",
-	KeySectionAttackPath:  "Attack path",
+	KeySectionZeroTrust:     "Zero trust laws",
+	KeySectionTopFindings:   "Priority findings",
+	KeySectionAllFindings:   "All findings",
+	KeySectionActiveTraps:   "Issued decoys",
+	KeySectionDiffPreview:   "Change preview",
+	KeySectionReconTrend:    "Seven-day activity",
+	KeySectionEvidence:      "Structured evidence",
+	KeySectionAttackPath:    "Attack path",
+	KeySectionTopologyGraph: "Interactive asset graph",
+	KeySectionInspector:     "Node inspector",
+	KeySectionPendingQueue:  "Pending approvals",
+	KeySectionActiveRules:   "Active rules",
+	KeySectionMissionRunner: "Mission runner",
+	KeySectionLiveStream:    "Live event stream",
+	KeySectionRecentWakes:   "Autonomous wakes",
 
 	KeyMetricActiveFindings: "Active findings",
 	KeyMetricHostsScanned:   "Monitored hosts",
 	KeyMetricActiveTraps:    "Active decoys",
 	KeyMetricRecon24h:       "External hits · 24 h",
+	KeyMetricDefenseMode:    "Defense mode",
+	KeyMetricPendingActions: "Pending approvals",
+	KeyMetricActiveRules:    "Active rules",
+	KeyMetricAutoWakes:      "Autonomous wakes",
+	KeyMetricGraphNodes:     "Assets",
+	KeyMetricGraphEdges:     "Connections",
+	KeyMetricPublicExposed:  "Public exposed",
+	KeyMetricLateralPaths:   "Lateral paths",
 
 	KeyActionMoreFindings: "more to review",
 	KeyActionViewFindings: "View all findings",
@@ -143,6 +213,36 @@ var dashboardEnglishMessages = map[string]string{
 	KeyActionFilterAll:    "All",
 	KeyActionFilterActive: "Active",
 	KeyActionOpenIssue:    "Open issue",
+	KeyActionApprove:      "Approve",
+	KeyActionDeny:         "Deny",
+	KeyActionRollback:     "Rollback",
+	KeyActionStopEnforce:  "Stop enforcement",
+	KeyActionResumeEnf:    "Resume enforcement",
+	KeyActionConfirmStop:  "Confirm stop",
+	KeyActionCancel:       "Cancel",
+	KeyActionRunAudit:     "Run audit",
+	KeyActionRunDefend:    "Run defend",
+	KeyActionRunWake:      "Run dry-run wake",
+	KeyActionPauseStream:  "Pause",
+	KeyActionResumeStream: "Resume",
+	KeyActionClearStream:  "Clear",
+	KeyActionZoomIn:       "Zoom in",
+	KeyActionZoomOut:      "Zoom out",
+	KeyActionZoomFit:      "Reset view",
+
+	KeyStreamConnected:    "Stream connected",
+	KeyStreamLive:         "Live",
+	KeyStreamPaused:       "Paused",
+	KeyStreamPolling:      "Polling",
+	KeyStreamEmpty:        "Waiting for live events",
+	KeyTopologyEmpty:      "No topology assets collected yet",
+	KeyTopologySearch:     "Filter assets by host, domain, IP, port, or service",
+	KeyDefenseReadOnly:    "Read-only mode",
+	KeyDefenseInteractive: "Interactive console enabled",
+	KeyDefenseEmptyQueue:  "No pending approvals",
+	KeyDefenseEmptyRules:  "No active enforcement rules",
+	KeyDefenseEmptyWakes:  "No autonomous wakes recorded",
+	KeyDefenseEmptyJobs:   "No missions launched in this session",
 
 	KeyFieldAsset:        "Asset",
 	KeyFieldReachability: "Reachability",
@@ -176,7 +276,7 @@ var dashboardEnglishMessages = map[string]string{
 	KeyAppearanceThemeLight:  "Light",
 	KeyAppearanceThemeDark:   "Dark",
 	KeyAppearanceAccent:      "Accent",
-	KeyAppearanceAccentRose:  "Print",
+	KeyAppearanceAccentRose:  "Rose",
 	KeyAppearanceAccentBlue:  "Blue",
 	KeyAppearanceAccentPurp:  "Purple",
 	KeyAppearanceAccentGreen: "Green",

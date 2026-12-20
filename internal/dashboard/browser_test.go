@@ -178,6 +178,8 @@ window.addEventListener("load", async function () {
     check(document.querySelectorAll(".finding-card").length === 1, "filter");
     await visit("detail", ".page-header [data-view-link]");
     check(get(".remediation-block .copy-cmd-btn"), "detail");
+    await visit("topology", ".topology-svg");
+    await visit("defense", "#defense-root");
     await visit("traps", ".diff-box");
     await visit("recon", ".recon-chart-svg");
     await visit("overview", ".score-panel");
