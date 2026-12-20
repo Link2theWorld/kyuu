@@ -18,6 +18,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/llm"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/topology"
 	"github.com/Link2theWorld/kyuu/internal/traps"
 	"github.com/Link2theWorld/kyuu/internal/ui"
 	"github.com/Link2theWorld/kyuu/internal/ztv2"
@@ -26,13 +27,16 @@ import (
 // Tool names exposed by KYUU's read-only MCP server.
 // Zero write, mutation, approval, trap-deployment, or active-scan tools exist.
 const (
-	ToolListFindings   = "kyuu_list_findings"
-	ToolGetFinding     = "kyuu_get_finding"
-	ToolZeroTrustScore = "kyuu_zero_trust_score"
-	ToolTrapStatus     = "kyuu_trap_status"
-	ToolReconDigest    = "kyuu_recon_digest"
-	ToolEgressSummary  = "kyuu_egress_summary"
-	ToolAsk            = "kyuu_ask"
+	ToolListFindings      = "kyuu_list_findings"
+	ToolGetFinding        = "kyuu_get_finding"
+	ToolZeroTrustScore    = "kyuu_zero_trust_score"
+	ToolTrapStatus        = "kyuu_trap_status"
+	ToolReconDigest       = "kyuu_recon_digest"
+	ToolEgressSummary     = "kyuu_egress_summary"
+	ToolAsk               = "kyuu_ask"
+	ToolEnforcementStatus = "kyuu_enforcement_status"
+	ToolAutoDefenseStatus = "kyuu_auto_defense_status"
+	ToolAssetGraph        = "kyuu_asset_graph"
 )
 
 // ReadOnlyStore defines the narrow compile-time read-only storage boundary for KYUU's MCP server.
@@ -45,10 +49,18 @@ type ReadOnlyStore interface {
 	ListTrapEvents(ctx context.Context, filter store.TrapEventFilter) ([]core.TrapTriggerEvent, error)
 }
 
-// Compile-time check that *store.Store satisfies ReadOnlyStore and RedactionMapSaver.
+// ReadOnlyEnforcementStore is an optional narrow read-only interface for inspecting enforcement records
+// and kill-switch state without exposing any write, approve, rollback, or state-mutation methods.
+type ReadOnlyEnforcementStore interface {
+	ListEnforcementRecords(ctx context.Context, f core.EnforcementFilter) ([]core.EnforcementRecord, error)
+	EnforcementState(ctx context.Context, key string) (string, error)
+}
+
+// Compile-time check that *store.Store satisfies ReadOnlyStore, ReadOnlyEnforcementStore, and RedactionMapSaver.
 var (
-	_ ReadOnlyStore     = (*store.Store)(nil)
-	_ RedactionMapSaver = (*store.Store)(nil)
+	_ ReadOnlyStore            = (*store.Store)(nil)
+	_ ReadOnlyEnforcementStore = (*store.Store)(nil)
+	_ RedactionMapSaver        = (*store.Store)(nil)
 )
 
 // ZeroTrustEvaluator computes a 6-law ZeroTrustScore over read-only facts and findings.
@@ -82,6 +94,12 @@ type Config struct {
 
 	// SessionID optionally sets a deterministic session identifier for encrypted redaction map storage.
 	SessionID string
+
+	// AutoDefensePolicy optionally provides a read-only snapshot of configured auto-defense policy for kyuu_auto_defense_status.
+	AutoDefensePolicy *core.AutoDefenseConfig
+
+	// EnforcementConfig optionally provides a read-only snapshot of configured enforcement posture for kyuu_enforcement_status.
+	EnforcementConfig *core.EnforcementConfig
 }
 
 // Server implements KYUU's strictly read-only Model Context Protocol (MCP) JSON-RPC 2.0 server.
@@ -250,6 +268,45 @@ func ToolDefinitions() []ToolDefinition {
 				"required":             []string{"query"},
 				"properties": map[string]any{
 					"query": map[string]any{"type": "string", "description": "Natural-language read-only query"},
+				},
+			},
+		},
+		{
+			Name:        ToolEnforcementStatus,
+			Description: "Inspect read-only enforcement mode, kill-switch posture, and redacted WAF and firewall actions.",
+			Annotations: roAnnot("Enforcement status"),
+			InputSchema: map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties": map[string]any{
+					"status": map[string]any{"type": "string", "description": "Optional status filter: all, active, pending, rolled_back, rejected, or expired"},
+					"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "description": "Maximum number of actions to return (default 50)"},
+				},
+			},
+		},
+		{
+			Name:        ToolAutoDefenseStatus,
+			Description: "Inspect read-only autonomous anomaly defense policy posture, watcher counts, and recent redacted actions.",
+			Annotations: roAnnot("Auto-defense status"),
+			InputSchema: map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties": map[string]any{
+					"recent_limit": map[string]any{"type": "integer", "minimum": 0, "maximum": 50, "description": "Maximum recent autonomous actions to include (default 20)"},
+				},
+			},
+		},
+		{
+			Name:        ToolAssetGraph,
+			Description: "Build the redacted multi-layer asset and threat topology graph across edge CDN, domains, hosts, ports, AI services, traps, and mitigations.",
+			Annotations: roAnnot("Asset topology graph"),
+			InputSchema: map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties": map[string]any{
+					"host":              map[string]any{"type": "string", "description": "Optional host or HOST_XX placeholder to scope the graph"},
+					"kind":              map[string]any{"type": "string", "description": "Optional node kind filter (edge_cdn, domain, host, port_service, proxy_route, container, ai_service, ad_domain, canary_trap, attacker_ip)"},
+					"include_mitigated": map[string]any{"type": "boolean", "description": "Include mitigated attacker and enforcement overlay nodes (default true)"},
 				},
 			},
 		},
@@ -458,6 +515,12 @@ func (s *Server) handleToolsCall(ctx context.Context, rawParams json.RawMessage)
 		return s.callEgressSummary(ctx, call.Arguments)
 	case ToolAsk:
 		return s.callAsk(ctx, call.Arguments)
+	case ToolEnforcementStatus:
+		return s.callEnforcementStatus(ctx, call.Arguments)
+	case ToolAutoDefenseStatus:
+		return s.callAutoDefenseStatus(ctx, call.Arguments)
+	case ToolAssetGraph:
+		return s.callAssetGraph(ctx, call.Arguments)
 	default:
 		return CallToolResult{}, &RPCError{
 			Code:    CodeInvalidParams,
@@ -1099,6 +1162,276 @@ func (s *Server) callAsk(ctx context.Context, rawArgs json.RawMessage) (CallTool
 		"finding_count": len(findingViews),
 		"findings":      findingViews,
 		"matched_facts": factViews,
+	})
+}
+
+type enforcementStatusArgs struct {
+	Status string `json:"status,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
+}
+
+func (s *Server) callEnforcementStatus(ctx context.Context, rawArgs json.RawMessage) (CallToolResult, *RPCError) {
+	var args enforcementStatusArgs
+	if err := decodeStrictParams(rawArgs, &args); err != nil {
+		return CallToolResult{}, &RPCError{Code: CodeInvalidParams, Message: "Invalid arguments for kyuu_enforcement_status"}
+	}
+	limit := args.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	statusFilter := strings.ToLower(strings.TrimSpace(args.Status))
+	var filter core.EnforcementFilter
+	filter.Limit = limit
+	switch statusFilter {
+	case "", "all":
+	case "active":
+		filter.Statuses = []core.EnforcementStatus{core.EnforcementActive}
+	case "pending":
+		filter.Statuses = []core.EnforcementStatus{core.EnforcementPending}
+	case "rolled_back":
+		filter.Statuses = []core.EnforcementStatus{core.EnforcementRolledBack}
+	case "rejected":
+		filter.Statuses = []core.EnforcementStatus{core.EnforcementRejected}
+	case "expired":
+		filter.Statuses = []core.EnforcementStatus{core.EnforcementExpired}
+	default:
+		return CallToolResult{}, &RPCError{Code: CodeInvalidParams, Message: "Invalid status filter for kyuu_enforcement_status"}
+	}
+
+	configuredMode := "observe"
+	localWAFEnabled := false
+	localWAFEngine := ""
+	if s.cfg.EnforcementConfig != nil {
+		if m := strings.TrimSpace(s.cfg.EnforcementConfig.Mode); m != "" {
+			configuredMode = m
+		}
+		localWAFEnabled = s.cfg.EnforcementConfig.LocalWAF.Enabled
+		localWAFEngine = strings.TrimSpace(s.cfg.EnforcementConfig.LocalWAF.Engine)
+	}
+	effectiveMode := configuredMode
+	stopped := false
+
+	var (
+		actions      = []MCPEnforcementActionView{}
+		activeCount  int
+		pendingCount int
+		totalCount   int
+	)
+	if enfDB, ok := s.cfg.ReadDB.(ReadOnlyEnforcementStore); ok {
+		if override, err := enfDB.EnforcementState(ctx, "mode_override"); err == nil && strings.TrimSpace(override) != "" {
+			effectiveMode = strings.TrimSpace(override)
+			if effectiveMode == "observe" {
+				stopped = true
+			}
+		}
+		allRecs, err := enfDB.ListEnforcementRecords(ctx, core.EnforcementFilter{Limit: 200})
+		if err == nil {
+			totalCount = len(allRecs)
+			for _, r := range allRecs {
+				switch r.Status {
+				case core.EnforcementActive:
+					activeCount++
+				case core.EnforcementPending:
+					pendingCount++
+				}
+			}
+		}
+		filtered, err := enfDB.ListEnforcementRecords(ctx, filter)
+		if err == nil {
+			actions = make([]MCPEnforcementActionView, 0, len(filtered))
+			for _, r := range filtered {
+				actions = append(actions, redactEnforcementRecordForMCP(s.redactor, r))
+			}
+		}
+	}
+
+	return s.toolSuccessResult(ctx, map[string]any{
+		"configured_mode":   configuredMode,
+		"effective_mode":    effectiveMode,
+		"stopped":           stopped,
+		"local_waf_enabled": localWAFEnabled,
+		"local_waf_engine":  localWAFEngine,
+		"counts": map[string]any{
+			"active":  activeCount,
+			"pending": pendingCount,
+			"total":   totalCount,
+		},
+		"action_count": len(actions),
+		"actions":      actions,
+	})
+}
+
+type autoDefenseStatusArgs struct {
+	RecentLimit *int `json:"recent_limit,omitempty"`
+}
+
+func (s *Server) callAutoDefenseStatus(ctx context.Context, rawArgs json.RawMessage) (CallToolResult, *RPCError) {
+	var args autoDefenseStatusArgs
+	if err := decodeStrictParams(rawArgs, &args); err != nil {
+		return CallToolResult{}, &RPCError{Code: CodeInvalidParams, Message: "Invalid arguments for kyuu_auto_defense_status"}
+	}
+	recentLimit := 20
+	if args.RecentLimit != nil {
+		recentLimit = *args.RecentLimit
+		if recentLimit < 0 || recentLimit > 50 {
+			return CallToolResult{}, &RPCError{Code: CodeInvalidParams, Message: "recent_limit must be between 0 and 50"}
+		}
+	}
+
+	var ad core.AutoDefenseConfig
+	if s.cfg.AutoDefensePolicy != nil {
+		ad = *s.cfg.AutoDefensePolicy
+	}
+	mode := strings.TrimSpace(ad.Mode)
+	if mode == "" {
+		mode = core.AutoDefenseModeObserve
+	}
+	minSev := strings.TrimSpace(ad.MinSeverity)
+	if minSev == "" {
+		minSev = string(core.DefaultAutoDefenseMinSeverity)
+	}
+	minConf := ad.MinConfidence
+	if minConf <= 0 {
+		minConf = core.DefaultAutoDefenseMinConfidence
+	}
+	maxWakes := ad.MaxWakesPerHour
+	if maxWakes <= 0 {
+		maxWakes = core.DefaultAutoDefenseMaxWakesPerHr
+	}
+	wafBackend := strings.TrimSpace(ad.WAFBackend)
+	if wafBackend == "" {
+		wafBackend = "auto"
+	}
+	wafAction := strings.TrimSpace(ad.WAFDefaultAction)
+	if wafAction == "" {
+		wafAction = core.DefaultAutoDefenseWAFAction
+	}
+
+	recent := []MCPEnforcementActionView{}
+	if recentLimit > 0 {
+		if enfDB, ok := s.cfg.ReadDB.(ReadOnlyEnforcementStore); ok {
+			if recs, err := enfDB.ListEnforcementRecords(ctx, core.EnforcementFilter{Limit: recentLimit}); err == nil {
+				for _, r := range recs {
+					recent = append(recent, redactEnforcementRecordForMCP(s.redactor, r))
+				}
+			}
+		}
+	}
+
+	return s.toolSuccessResult(ctx, map[string]any{
+		"enabled":                   ad.Enabled,
+		"mode":                      mode,
+		"allow_waf_modify":          ad.AllowWAFModify,
+		"allow_firewall_hot_deploy": ad.AllowFirewallHotDeploy,
+		"min_severity":              minSev,
+		"min_confidence":            minConf,
+		"max_wakes_per_hour":        maxWakes,
+		"waf_backend":               wafBackend,
+		"default_waf_action":        wafAction,
+		"webhook_enabled":           ad.WebhookEnabled,
+		"tarpit_watcher_configured": strings.TrimSpace(ad.TarpitSnapshotPath) != "",
+		"access_log_watchers_count": len(ad.AccessLogPaths),
+		"ssh_log_watchers_count":    len(ad.SSHLogPaths),
+		"recent_actions_count":      len(recent),
+		"recent_actions":            recent,
+	})
+}
+
+type assetGraphArgs struct {
+	Host             string `json:"host,omitempty"`
+	Kind             string `json:"kind,omitempty"`
+	IncludeMitigated *bool  `json:"include_mitigated,omitempty"`
+}
+
+func (s *Server) callAssetGraph(ctx context.Context, rawArgs json.RawMessage) (CallToolResult, *RPCError) {
+	var args assetGraphArgs
+	if err := decodeStrictParams(rawArgs, &args); err != nil {
+		return CallToolResult{}, &RPCError{Code: CodeInvalidParams, Message: "Invalid arguments for kyuu_asset_graph"}
+	}
+
+	facts, err := s.cfg.ReadDB.ListFacts(ctx, "", "")
+	if err != nil {
+		return s.toolErrorResult(ctx, "Failed to read stored facts for topology")
+	}
+	findings, err := s.cfg.ReadDB.ListFindings(ctx, store.FindingFilter{ActiveOnly: true})
+	if err != nil {
+		return s.toolErrorResult(ctx, "Failed to read stored findings for topology")
+	}
+	trapList, _ := s.cfg.ReadDB.ListTraps(ctx, "", true)
+	redactedTraps := make([]core.IssuedTrap, len(trapList))
+	for i, tr := range trapList {
+		cleaned := tr
+		cleaned.DefangedURL = redactAndDefangTrapURL(s.redactor, tr)
+		cleaned.Location = redactTrapLocation(s.redactor, tr.Location, tr.Tier)
+		cleaned.CallbackURL = ""
+		cleaned.TokenID = ""
+		cleaned.CredentialHint = ""
+		cleaned.Metadata = nil
+		redactedTraps[i] = cleaned
+	}
+
+	trapEvents, _ := s.cfg.ReadDB.ListTrapEvents(ctx, store.TrapEventFilter{ExcludeSelfTest: true})
+	if len(trapEvents) > 200 {
+		trapEvents = trapEvents[:200]
+	}
+	redactedTrapEvents := make([]core.TrapTriggerEvent, len(trapEvents))
+	for i, ev := range trapEvents {
+		cleaned := ev
+		cleaned.TokenID = ""
+		cleaned.CredentialUsed = ""
+		cleaned.Headers = nil
+		cleaned.RequestSummary = ""
+		cleaned.UserAgent = ""
+		cleaned.RoutePath = ""
+		redactedTrapEvents[i] = cleaned
+	}
+
+	var enfRecs []core.EnforcementRecord
+	if enfDB, ok := s.cfg.ReadDB.(ReadOnlyEnforcementStore); ok {
+		enfRecs, _ = enfDB.ListEnforcementRecords(ctx, core.EnforcementFilter{Limit: 200})
+	}
+
+	graph := topology.BuildAssetGraphFromInput(topology.GraphInput{
+		Facts:       facts,
+		Findings:    findings,
+		Traps:       redactedTraps,
+		TrapEvents:  redactedTrapEvents,
+		Enforcement: enfRecs,
+		Now:         s.nowUTC(),
+	})
+
+	var filterOpts topology.FilterOptions
+	if h := strings.TrimSpace(args.Host); h != "" {
+		filterOpts.Host = s.redactor.Restore(h)
+	}
+	if k := strings.ToLower(strings.TrimSpace(args.Kind)); k != "" {
+		nk := topology.NodeKind(k)
+		switch nk {
+		case topology.NodeEdgeCDN, topology.NodeDomain, topology.NodeHost, topology.NodePortService,
+			topology.NodeProxyRoute, topology.NodeContainer, topology.NodeAIService,
+			topology.NodeADDomain, topology.NodeCanaryTrap, topology.NodeAttackerIP:
+			filterOpts.Kinds = []topology.NodeKind{nk}
+		default:
+			return CallToolResult{}, &RPCError{Code: CodeInvalidParams, Message: "Invalid node kind filter for kyuu_asset_graph"}
+		}
+	}
+	if args.IncludeMitigated != nil {
+		filterOpts.IncludeMitigated = args.IncludeMitigated
+	}
+	if filterOpts.Host != "" || len(filterOpts.Kinds) > 0 || filterOpts.IncludeMitigated != nil {
+		graph = graph.Filter(filterOpts)
+	}
+
+	nodes, edges, stats := redactTopologyGraphForMCP(s.redactor, graph)
+	return s.toolSuccessResult(ctx, map[string]any{
+		"generated_at": graph.GeneratedAt.UTC().Format(time.RFC3339),
+		"stats":        stats,
+		"nodes":        nodes,
+		"edges":        edges,
 	})
 }
 

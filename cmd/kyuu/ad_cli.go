@@ -12,8 +12,8 @@ import (
 func runADCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
 	subArgs, showHelp, _, err := consumeLeadingGlobals(args, g)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 2
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	if showHelp || len(subArgs) == 0 {
 		printADTopicHelp(stdout)
@@ -28,28 +28,41 @@ func runADCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, 
 		fs.StringVar(&opts.DomainID, "domain", "", "Check only this ad.domains id")
 		pos, helpReq, err := parseInterspersedFlags(fs, rest)
 		if err != nil {
-			printOperationalError(*g, stderr, err)
-			return 2
+			printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+			return app.ExitUsageError
 		}
 		if helpReq {
 			printADTopicHelp(stdout)
-			return 0
+			return app.ExitOK
 		}
 		if len(pos) > 0 {
-			printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu ad check", pos[0]))
-			return 2
+			printOperationalErrorCode(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu ad check", pos[0]), app.ExitUsageError)
+			return app.ExitUsageError
 		}
-		if _, err := app.RunADCheck(ctx, *g, opts); err != nil {
-			printOperationalError(*g, stderr, err)
-			return 1
+		applyHeadlessStdin(g)
+		runG := *g
+		if g.JSON {
+			runG.Stdout = io.Discard
 		}
-		return 0
+		res, err := app.RunADCheck(ctx, runG, opts)
+		if err != nil {
+			code := exitCodeForErr(err)
+			printOperationalErrorCode(*g, stderr, err, code)
+			return code
+		}
+		if g.JSON {
+			if err := app.WriteJSON(stdout, res); err != nil {
+				printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
+				return app.ExitRuntimeError
+			}
+		}
+		return app.ExitOK
 	case "help":
 		printADTopicHelp(stdout)
 		return 0
 	default:
-		printOperationalError(*g, stderr, fmt.Errorf("unknown ad subcommand %q (want 'check')", sub))
-		return 2
+		printOperationalErrorCode(*g, stderr, fmt.Errorf("unknown ad subcommand %q (want 'check')", sub), app.ExitUsageError)
+		return app.ExitUsageError
 	}
 }
 

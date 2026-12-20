@@ -5,20 +5,23 @@ import (
 	"html/template"
 )
 
-// PageData holds server-side rendered state for any Web Dashboard view.
+// PageData holds server-side rendered state for any Web Console view.
 type PageData struct {
 	Lang        string
 	PageTitle   string
 	ThemeMode   string // "auto", "light", "dark"
 	Accent      string // "rose", "blue", "purple", "green", "yellow", "monochrome"
 	AccentStyle string // "vivid", "tinted", "soft", "monochrome"
-	ActiveNav   string // "overview", "findings", "traps", "recon"
-	ViewMode    string // "overview", "findings", "finding_detail", "traps", "recon", "not_found"
+	ActiveNav   string // "overview", "topology", "findings", "defense", "traps", "recon"
+	ViewMode    string // "overview", "topology", "findings", "finding_detail", "defense", "traps", "recon", "not_found"
+	Interactive bool
 	Msg         map[string]string
 
 	Overview *OverviewResponse
+	Topology *TopologyResponse
 	Findings *FindingsResponse
 	Detail   *FindingView
+	Defense  *DefenseResponse
 	Traps    *TrapsResponse
 	Recon    *ReconResponse
 	NotFound string
@@ -71,73 +74,146 @@ const dashboardHTMLTemplate = `<!DOCTYPE html>
 </head>
 <body>
   <div class="app-shell">
-    <header class="topbar">
-      <a href="/" class="brand-lockup" data-view-link="overview">
-        <span class="brand-wordmark">{{index .Msg "brand.name"}}</span>
-      </a>
-      <span class="edition">{{index .Msg "dashboard.edition"}}</span>
+    <aside class="sidebar-rail" aria-label="Console navigation">
+      <div class="sidebar-head">
+        <a href="/" class="brand-lockup" data-view-link="overview">
+          <span class="brand-mark" aria-hidden="true">K</span>
+          <span class="brand-text">
+            <span class="brand-wordmark">{{index .Msg "brand.name"}}</span>
+            <span class="edition">{{index .Msg "dashboard.edition"}}</span>
+          </span>
+        </a>
+      </div>
+
       <nav class="nav-bar" aria-label="Primary">
         <a href="/" class="nav-tab{{if eq .ActiveNav "overview"}} is-active{{end}}" data-view="overview"{{if eq .ActiveNav "overview"}} aria-current="page"{{end}}>
-          <span>{{index .Msg "dashboard.nav.overview"}}</span>
+          <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true">
+            <rect x="3" y="3" width="6" height="6" rx="1.5"></rect>
+            <rect x="11" y="3" width="6" height="6" rx="1.5"></rect>
+            <rect x="3" y="11" width="6" height="6" rx="1.5"></rect>
+            <rect x="11" y="11" width="6" height="6" rx="1.5"></rect>
+          </svg>
+          <span class="nav-label">{{index .Msg "dashboard.nav.overview"}}</span>
+        </a>
+        <a href="/?view=topology" class="nav-tab{{if eq .ActiveNav "topology"}} is-active{{end}}" data-view="topology"{{if eq .ActiveNav "topology"}} aria-current="page"{{end}}>
+          <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true">
+            <circle cx="4.5" cy="10" r="2.2"></circle>
+            <circle cx="15.5" cy="5" r="2.2"></circle>
+            <circle cx="15.5" cy="15" r="2.2"></circle>
+            <path d="M6.6 9.1L13.4 5.9"></path>
+            <path d="M6.6 10.9L13.4 14.1"></path>
+          </svg>
+          <span class="nav-label">{{index .Msg "dashboard.nav.topology"}}</span>
         </a>
         <a href="/?view=findings" class="nav-tab{{if eq .ActiveNav "findings"}} is-active{{end}}" data-view="findings"{{if eq .ActiveNav "findings"}} aria-current="page"{{end}}>
-          <span>{{index .Msg "dashboard.nav.findings"}}</span>
+          <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true">
+            <circle cx="10" cy="10" r="7"></circle>
+            <path d="M10 6.5v4"></path>
+            <circle cx="10" cy="13.5" r="0.6"></circle>
+          </svg>
+          <span class="nav-label">{{index .Msg "dashboard.nav.findings"}}</span>
+        </a>
+        <a href="/?view=defense" class="nav-tab{{if eq .ActiveNav "defense"}} is-active{{end}}" data-view="defense"{{if eq .ActiveNav "defense"}} aria-current="page"{{end}}>
+          <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M10 3l6 2.5v4.6c0 3.7-2.6 6.2-6 7.4-3.4-1.2-6-3.7-6-7.4V5.5L10 3z"></path>
+            <path d="M7.5 10.2l1.8 1.8 3.4-3.6"></path>
+          </svg>
+          <span class="nav-label">{{index .Msg "dashboard.nav.defense"}}</span>
         </a>
         <a href="/?view=traps" class="nav-tab{{if eq .ActiveNav "traps"}} is-active{{end}}" data-view="traps"{{if eq .ActiveNav "traps"}} aria-current="page"{{end}}>
-          <span>{{index .Msg "dashboard.nav.traps"}}</span>
+          <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true">
+            <circle cx="10" cy="10" r="6.5"></circle>
+            <circle cx="10" cy="10" r="2.8"></circle>
+            <path d="M10 2.5v2"></path>
+            <path d="M10 15.5v2"></path>
+          </svg>
+          <span class="nav-label">{{index .Msg "dashboard.nav.traps"}}</span>
         </a>
         <a href="/?view=recon" class="nav-tab{{if eq .ActiveNav "recon"}} is-active{{end}}" data-view="recon"{{if eq .ActiveNav "recon"}} aria-current="page"{{end}}>
-          <span>{{index .Msg "dashboard.nav.recon"}}</span>
+          <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M3.5 15.5h13"></path>
+            <rect x="5" y="9.5" width="2.5" height="6"></rect>
+            <rect x="9" y="6.5" width="2.5" height="9"></rect>
+            <rect x="13" y="4.5" width="2.5" height="11"></rect>
+          </svg>
+          <span class="nav-label">{{index .Msg "dashboard.nav.recon"}}</span>
         </a>
       </nav>
 
-      <div class="topbar-actions">
-        <button type="button" id="btn-refresh" class="icon-btn" title="{{index .Msg "dashboard.nav.refresh"}}" aria-label="{{index .Msg "dashboard.nav.refresh"}}">
-          <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true">
-            <path d="M15.8 9.2A6 6 0 1 0 14.5 14"></path>
-            <path d="M16 5v4.3h-4.3"></path>
-          </svg>
-        </button>
-        <button type="button" id="btn-appearance" class="icon-btn" title="{{index .Msg "dashboard.nav.appearance"}}" aria-label="{{index .Msg "dashboard.nav.appearance"}}">
-          <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true">
-            <path d="M3.5 6h13"></path>
-            <circle cx="7.5" cy="6" r="2"></circle>
-            <path d="M3.5 14h13"></path>
-            <circle cx="12.5" cy="14" r="2"></circle>
-          </svg>
-        </button>
+      <div class="sidebar-footer">
+        <span class="sidebar-foot-meta">{{if .Interactive}}{{index .Msg "dashboard.defense.interactive"}}{{else}}{{index .Msg "dashboard.defense.read_only"}}{{end}}</span>
       </div>
-    </header>
+    </aside>
 
-    <div id="page-loader" class="page-loader" role="status" aria-live="polite" hidden>
-      <svg class="icon-svg spinner-ring" viewBox="0 0 24 24" aria-hidden="true">
-        <circle cx="12" cy="12" r="9" stroke-opacity="0.24"></circle>
-        <path d="M12 3a9 9 0 0 1 9 9"></path>
-      </svg>
-      <span>{{index .Msg "dashboard.state.loading"}}</span>
-    </div>
-
-    <main id="view-content">
-      {{if eq .ViewMode "overview"}}
-        {{template "viewOverview" .}}
-      {{else if eq .ViewMode "findings"}}
-        {{template "viewFindings" .}}
-      {{else if eq .ViewMode "finding_detail"}}
-        {{template "viewFindingDetail" .}}
-      {{else if eq .ViewMode "traps"}}
-        {{template "viewTraps" .}}
-      {{else if eq .ViewMode "recon"}}
-        {{template "viewRecon" .}}
-      {{else if eq .ViewMode "not_found"}}
-        <div class="operational-notice" role="status">
-          <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true">
-            <circle cx="10" cy="10" r="6.5"></circle>
-            <circle cx="10" cy="10" r="2"></circle>
-          </svg>
-          <span>{{.NotFound}}</span>
+    <div class="main-column">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" id="btn-sidebar-toggle" class="icon-btn btn-sidebar-toggle" title="{{index .Msg "dashboard.nav.sidebar"}}" aria-label="{{index .Msg "dashboard.nav.sidebar"}}">
+            <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true">
+              <rect x="3" y="4" width="14" height="12" rx="2"></rect>
+              <path d="M7.5 4v12"></path>
+            </svg>
+          </button>
+          <span id="stream-status-pill" class="stream-pill" role="status">
+            <span class="stream-dot" aria-hidden="true"></span>
+            <span id="stream-status-label">{{index .Msg "dashboard.stream.polling"}}</span>
+          </span>
         </div>
-      {{end}}
-    </main>
+
+        <div class="topbar-actions">
+          <button type="button" id="btn-refresh" class="icon-btn" title="{{index .Msg "dashboard.nav.refresh"}}" aria-label="{{index .Msg "dashboard.nav.refresh"}}">
+            <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M15.8 9.2A6 6 0 1 0 14.5 14"></path>
+              <path d="M16 5v4.3h-4.3"></path>
+            </svg>
+          </button>
+          <button type="button" id="btn-appearance" class="icon-btn" title="{{index .Msg "dashboard.nav.appearance"}}" aria-label="{{index .Msg "dashboard.nav.appearance"}}">
+            <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M3.5 6h13"></path>
+              <circle cx="7.5" cy="6" r="2"></circle>
+              <path d="M3.5 14h13"></path>
+              <circle cx="12.5" cy="14" r="2"></circle>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="content-wrap">
+        <div id="page-loader" class="page-loader" role="status" aria-live="polite" hidden>
+          <svg class="icon-svg spinner-ring" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" stroke-opacity="0.24"></circle>
+            <path d="M12 3a9 9 0 0 1 9 9"></path>
+          </svg>
+          <span>{{index .Msg "dashboard.state.loading"}}</span>
+        </div>
+
+        <main id="view-content">
+          {{if eq .ViewMode "overview"}}
+            {{template "viewOverview" .}}
+          {{else if eq .ViewMode "topology"}}
+            {{template "viewTopology" .}}
+          {{else if eq .ViewMode "findings"}}
+            {{template "viewFindings" .}}
+          {{else if eq .ViewMode "finding_detail"}}
+            {{template "viewFindingDetail" .}}
+          {{else if eq .ViewMode "defense"}}
+            {{template "viewDefense" .}}
+          {{else if eq .ViewMode "traps"}}
+            {{template "viewTraps" .}}
+          {{else if eq .ViewMode "recon"}}
+            {{template "viewRecon" .}}
+          {{else if eq .ViewMode "not_found"}}
+            <div class="operational-notice" role="status">
+              <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true">
+                <circle cx="10" cy="10" r="6.5"></circle>
+                <circle cx="10" cy="10" r="2"></circle>
+              </svg>
+              <span>{{.NotFound}}</span>
+            </div>
+          {{end}}
+        </main>
+      </div>
+    </div>
   </div>
 
   <div id="appearance-backdrop" class="sheet-backdrop" hidden>
@@ -425,7 +501,7 @@ const dashboardHTMLTemplate = `<!DOCTYPE html>
       <section class="priorities">
         <div class="section-head">
           <h2 class="section-heading">{{index $msg "dashboard.section.top_findings"}}</h2>
-          <a href="/?view=findings" class="btn btn-primary" data-view-link="findings">{{index $msg "dashboard.action.view_findings"}} <span aria-hidden="true">→</span></a>
+          <a href="/?view=findings" class="btn btn-primary" data-view-link="findings">{{index $msg "dashboard.action.view_findings"}}</a>
         </div>
         {{if .PushFindings}}
           <div class="list-group">
@@ -440,7 +516,7 @@ const dashboardHTMLTemplate = `<!DOCTYPE html>
               </a>
             {{end}}
             {{if .RemainingLabel}}
-              <a href="/?view=findings" class="more-findings" data-view-link="findings">{{.RemainingLabel}} {{index $msg "dashboard.action.more_findings"}} <span aria-hidden="true">→</span></a>
+              <a href="/?view=findings" class="more-findings" data-view-link="findings">{{.RemainingLabel}} {{index $msg "dashboard.action.more_findings"}}</a>
             {{end}}
           </div>
         {{else}}
@@ -477,6 +553,138 @@ const dashboardHTMLTemplate = `<!DOCTYPE html>
           </div>
         </section>
       {{end}}
+    </div>
+  {{end}}
+{{end}}
+
+{{define "viewTopology"}}
+  {{$msg := .Msg}}
+  {{with .Topology}}
+    <div class="page-header">
+      <h1 class="page-title">{{index $msg "dashboard.page.topology"}}</h1>
+      <span class="page-meta tabular-nums">{{.Graph.Stats.NodeCount}} · {{.Graph.Stats.EdgeCount}}</span>
+    </div>
+
+    <div class="metrics-grid">
+      <div class="surface-card-md">
+        <span class="metric-label">{{index $msg "dashboard.metric.graph_nodes"}}</span>
+        <span class="metric-value tabular-nums">{{.Graph.Stats.NodeCount}}</span>
+      </div>
+      <div class="surface-card-md">
+        <span class="metric-label">{{index $msg "dashboard.metric.graph_edges"}}</span>
+        <span class="metric-value tabular-nums">{{.Graph.Stats.EdgeCount}}</span>
+      </div>
+      <div class="surface-card-md">
+        <span class="metric-label">{{index $msg "dashboard.metric.public_exposed"}}</span>
+        <span class="metric-value tabular-nums">{{.Graph.Stats.PublicEndpoints}}</span>
+      </div>
+      <div class="surface-card-md">
+        <span class="metric-label">{{index $msg "dashboard.metric.lateral_paths"}}</span>
+        <span class="metric-value tabular-nums">{{.Graph.Stats.LateralPaths}}</span>
+      </div>
+    </div>
+
+    <div id="topology-root" class="topology-layout">
+      <section class="topology-stage">
+        <div class="topology-toolbar">
+          <input type="search" id="topology-search" class="search-input" placeholder="{{index $msg "dashboard.topology.search"}}" aria-label="{{index $msg "dashboard.topology.search"}}">
+        </div>
+        {{if .Graph.Nodes}}
+          <div class="topology-canvas-wrap">
+            <svg class="topology-svg" viewBox="0 0 1120 520" role="img" aria-label="{{index $msg "dashboard.section.topology_graph"}}"></svg>
+          </div>
+        {{else}}
+          <div class="empty-state">{{index $msg "dashboard.topology.empty"}}</div>
+        {{end}}
+      </section>
+    </div>
+  {{end}}
+{{end}}
+
+{{define "viewDefense"}}
+  {{$msg := .Msg}}
+  {{with .Defense}}
+    <div class="page-header">
+      <h1 class="page-title">{{index $msg "dashboard.page.defense"}}</h1>
+      <span class="status-tag">{{if .Capabilities.Interactive}}{{index $msg "dashboard.defense.interactive"}}{{else}}{{index $msg "dashboard.defense.read_only"}}{{end}}</span>
+    </div>
+
+    <div class="metrics-grid">
+      <div class="surface-card-md">
+        <span class="metric-label">{{index $msg "dashboard.metric.defense_mode"}}</span>
+        <span class="metric-value">{{.EffectiveMode}}</span>
+      </div>
+      <div class="surface-card-md">
+        <span class="metric-label">{{index $msg "dashboard.metric.pending_actions"}}</span>
+        <span class="metric-value tabular-nums">{{.PendingCount}}</span>
+      </div>
+      <div class="surface-card-md">
+        <span class="metric-label">{{index $msg "dashboard.metric.active_rules"}}</span>
+        <span class="metric-value tabular-nums">{{.ActiveCount}}</span>
+      </div>
+      <div class="surface-card-md">
+        <span class="metric-label">{{index $msg "dashboard.metric.auto_wakes"}}</span>
+        <span class="metric-value tabular-nums">{{.AutoDefense.TotalWakes}}</span>
+      </div>
+    </div>
+
+    <div id="defense-root" class="defense-grid">
+      <div class="defense-stack">
+        <section class="defense-panel">
+          <div class="section-head">
+            <h2 class="section-heading">{{index $msg "dashboard.section.pending_queue"}}</h2>
+            <span class="status-tag tabular-nums">{{.PendingCount}}</span>
+          </div>
+          {{if .PendingActions}}
+            {{range .PendingActions}}
+              <div class="action-row">
+                <div class="action-row-top">
+                  <span class="mono">{{.Kind}} · {{.Subject}}</span>
+                  <span class="status-tag">{{.Status}}</span>
+                </div>
+                <div class="action-row-meta mono">
+                  <span>{{.TargetID}}</span>
+                  <span>{{.ShortID}}</span>
+                </div>
+              </div>
+            {{end}}
+          {{else}}
+            <div class="empty-state">{{index $msg "dashboard.defense.empty_queue"}}</div>
+          {{end}}
+        </section>
+
+        <section class="defense-panel">
+          <div class="section-head">
+            <h2 class="section-heading">{{index $msg "dashboard.section.active_rules"}}</h2>
+            <span class="status-tag tabular-nums">{{.ActiveCount}}</span>
+          </div>
+          {{if .ActiveActions}}
+            {{range .ActiveActions}}
+              <div class="action-row">
+                <div class="action-row-top">
+                  <span class="mono">{{.Kind}} · {{.Subject}}</span>
+                  <span class="status-tag">{{.Status}}</span>
+                </div>
+                <div class="action-row-meta mono">
+                  <span>{{.TargetID}}</span>
+                  <span>{{.ShortID}}</span>
+                </div>
+              </div>
+            {{end}}
+          {{else}}
+            <div class="empty-state">{{index $msg "dashboard.defense.empty_rules"}}</div>
+          {{end}}
+        </section>
+      </div>
+
+      <div class="defense-stack">
+        <section class="defense-panel">
+          <div class="section-head">
+            <h2 class="section-heading">{{index $msg "dashboard.section.live_stream"}}</h2>
+          </div>
+          <div class="empty-state">{{index $msg "dashboard.stream.empty"}}</div>
+        </section>
+      </div>
     </div>
   {{end}}
 {{end}}

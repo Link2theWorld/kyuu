@@ -11,13 +11,16 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/i18n"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/topology"
 	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
-// Config configures the read-only KYUU Web Dashboard server.
+// Config configures the KYUU Web Dashboard / Interactive Console server.
+// By default EnableInteractive is false, keeping all mutation endpoints strictly fail-closed (405).
 type Config struct {
 	Store                     *store.Store
 	Vault                     *security.Vault
+	Ledger                    *security.Ledger
 	AuthTokenVaultRef         string
 	AuthToken                 string
 	AllowLoopbackWithoutToken bool
@@ -28,15 +31,18 @@ type Config struct {
 	AccentStyle               ui.AccentStyle
 	Now                       func() time.Time
 	ZeroTrustEvaluator        func(core.EvalContext, []core.Finding) core.ZeroTrustScore
+	EnableInteractive         bool
+	Console                   ConsoleController
 }
 
-// Server serves the offline embedded Web Dashboard UI and read-only JSON telemetry API.
+// Server serves the offline embedded Web Console UI, telemetry JSON/SSE API, and opt-in interactive controls.
 type Server struct {
 	cfg         Config
 	bundle      LocaleBundle
 	theme       string
 	accent      ui.AccentName
 	accentStyle ui.AccentStyle
+	stream      *EventBus
 	mux         *http.ServeMux
 }
 
@@ -44,6 +50,9 @@ type Server struct {
 func NewServer(cfg Config) (*Server, error) {
 	if cfg.Store == nil {
 		return nil, errors.New("dashboard: store is required")
+	}
+	if cfg.EnableInteractive && cfg.Ledger == nil {
+		return nil, errors.New("dashboard: audit ledger is required when interactive controls are enabled")
 	}
 	accent, err := NormalizeAccent(string(cfg.Accent))
 	if err != nil {
@@ -67,6 +76,7 @@ func NewServer(cfg Config) (*Server, error) {
 		accentStyle: accentStyle,
 		mux:         http.NewServeMux(),
 	}
+	s.stream = NewEventBus(s.now)
 	s.registerRoutes()
 	return s, nil
 }
@@ -86,16 +96,21 @@ func (s *Server) now() time.Time {
 	return time.Now().UTC()
 }
 
-// ServeHTTP enforces strict security headers, read-only GET/HEAD methods, and token/loopback auth before routing.
+// ServeHTTP enforces strict security headers, method guards (fail-closed read-only by default),
+// and token/loopback authentication before routing.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	isAsset := strings.HasPrefix(r.URL.Path, "/assets/")
 	applySecurityHeaders(w, isAsset)
 
-	// Strictly read-only dashboard & API.
+	isInteractiveWriteRoute := strings.HasPrefix(r.URL.Path, "/api/v1/enforcement/") ||
+		strings.HasPrefix(r.URL.Path, "/api/v1/missions/")
+
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		s.writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
-		return
+		if r.Method != http.MethodPost || !isInteractiveWriteRoute || !s.interactiveEnabled() {
+			w.Header().Set("Allow", "GET, HEAD")
+			s.writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+			return
+		}
 	}
 
 	if !s.checkAuthorized(w, r) {
@@ -111,8 +126,13 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/assets/app.js", s.handleAppJS)
 
 	s.mux.HandleFunc("/api/v1/overview", s.handleAPIOverview)
+	s.mux.HandleFunc("/api/v1/topology", s.handleAPITopology)
 	s.mux.HandleFunc("/api/v1/findings", s.handleAPIFindings)
 	s.mux.HandleFunc("/api/v1/findings/", s.handleAPIFindingByID)
+	s.mux.HandleFunc("/api/v1/defense", s.handleAPIDefense)
+	s.mux.HandleFunc("/api/v1/stream", s.handleAPIStream)
+	s.mux.HandleFunc("/api/v1/enforcement/", s.handleAPIEnforcementAction)
+	s.mux.HandleFunc("/api/v1/missions/", s.handleAPIMissions)
 	s.mux.HandleFunc("/api/v1/traps", s.handleAPITraps)
 	s.mux.HandleFunc("/api/v1/recon", s.handleAPIRecon)
 	s.mux.HandleFunc("/api/v1/i18n/en", s.handleAPII18nEN)
@@ -315,6 +335,7 @@ func (s *Server) basePageData(r *http.Request) (PageData, error) {
 		ThemeMode:   theme,
 		Accent:      string(accent),
 		AccentStyle: string(style),
+		Interactive: s.interactiveEnabled(),
 		Msg:         s.bundle.Messages,
 	}, nil
 }
@@ -346,6 +367,26 @@ func (s *Server) handleIndexPage(w http.ResponseWriter, r *http.Request) {
 
 	view := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("view")))
 	switch view {
+	case "topology":
+		topoResp, err := s.buildTopology(r.Context(), topology.FilterOptions{})
+		if err != nil {
+			http.Error(w, s.bundle.msg(KeyErrorLoadFailed), http.StatusInternalServerError)
+			return
+		}
+		page.ActiveNav = "topology"
+		page.ViewMode = "topology"
+		page.PageTitle = s.bundle.msg(KeyPageTopology)
+		page.Topology = &topoResp
+	case "defense":
+		defResp, err := s.buildDefense(r.Context())
+		if err != nil {
+			http.Error(w, s.bundle.msg(KeyErrorLoadFailed), http.StatusInternalServerError)
+			return
+		}
+		page.ActiveNav = "defense"
+		page.ViewMode = "defense"
+		page.PageTitle = s.bundle.msg(KeyPageDefense)
+		page.Defense = &defResp
 	case "findings":
 		rawFindings, err := s.cfg.Store.ListFindings(r.Context(), store.FindingFilter{})
 		if err != nil {

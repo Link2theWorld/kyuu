@@ -49,16 +49,21 @@ func runConnectCmd(ctx context.Context, g *app.GlobalOptions, args []string, std
 	dryRun := fs.Bool("dry-run", false, "Show registration commands without running them")
 	pos, help, err := parseInterspersedFlags(fs, args)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 2
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	if help {
 		printTopicHelp(stdout, "connect")
-		return 0
+		return app.ExitOK
 	}
+	applyHeadlessStdin(g)
 	if len(pos) > 1 {
-		fmt.Fprint(stderr, connectHelp)
-		return 2
+		if g.JSON {
+			printOperationalErrorCode(*g, stderr, errors.New("usage: kyuu connect [claude-code|codex|antigravity|all] [--config kyuu.yaml] [--dry-run]"), app.ExitUsageError)
+		} else {
+			_, _ = fmt.Fprint(stderr, connectHelp)
+		}
+		return app.ExitUsageError
 	}
 	targets := installedClients()
 	if len(pos) == 1 && pos[0] != "all" {
@@ -67,55 +72,89 @@ func runConnectCmd(ctx context.Context, g *app.GlobalOptions, args []string, std
 			client = llm.ProviderClaudeCode
 		}
 		if llm.CLIExecutable(client) == "" {
-			fmt.Fprint(stderr, connectHelp)
-			return 2
+			if g.JSON {
+				printOperationalErrorCode(*g, stderr, fmt.Errorf("unknown client %q (want claude-code, codex, antigravity, or all)", pos[0]), app.ExitUsageError)
+			} else {
+				_, _ = fmt.Fprint(stderr, connectHelp)
+			}
+			return app.ExitUsageError
 		}
 		targets = []string{client}
 	}
 	if len(targets) == 0 {
-		printOperationalError(*g, stderr, errors.New("no supported CLI found on PATH (claude, codex, agy)"))
-		return 1
+		printOperationalErrorCode(*g, stderr, errors.New("no supported CLI found on PATH (claude, codex, agy)"), app.ExitRuntimeError)
+		return app.ExitRuntimeError
 	}
 	if len(pos) == 0 && len(targets) > 1 {
-		fmt.Fprintf(stdout, "Detected %s. Run kyuu connect <client> or kyuu connect all.\n", strings.Join(targets, ", "))
-		return 0
+		if g.JSON {
+			_ = app.WriteJSON(stdout, map[string]any{
+				"status":   "multiple_detected",
+				"detected": targets,
+			})
+			return app.ExitOK
+		}
+		_, _ = fmt.Fprintf(stdout, "Detected %s. Run kyuu connect <client> or kyuu connect all.\n", strings.Join(targets, ", "))
+		return app.ExitOK
 	}
 
 	config, err := filepath.Abs(g.ConfigPath)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 1
+		printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
+		return app.ExitRuntimeError
 	}
 	root, err := os.Getwd()
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 1
+		printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
+		return app.ExitRuntimeError
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 1
+		printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
+		return app.ExitRuntimeError
 	}
 	if !*dryRun {
 		if _, err := app.LoadEffectiveConfig(*g); err != nil {
-			printOperationalError(*g, stderr, fmt.Errorf("read config before registration (run kyuu init first): %w", err))
-			return 1
+			printOperationalErrorCode(*g, stderr, fmt.Errorf("read config before registration (run kyuu init first): %w", err), app.ExitRuntimeError)
+			return app.ExitRuntimeError
 		}
 	}
-	code := 0
+	type connectItem struct {
+		Client string   `json:"client"`
+		Binary string   `json:"binary"`
+		Args   []string `json:"args"`
+		Status string   `json:"status"`
+		Error  string   `json:"error,omitempty"`
+	}
+	var items []connectItem
+	code := app.ExitOK
 	for _, target := range targets {
 		binary := llm.CLIExecutable(target)
 		argv := registrationArgs(target, exe, config, root)
 		if *dryRun {
-			fmt.Fprintf(stdout, "%s %q\n", binary, argv)
+			items = append(items, connectItem{Client: target, Binary: binary, Args: argv, Status: "dry_run"})
+			if !g.JSON {
+				_, _ = fmt.Fprintf(stdout, "%s %q\n", binary, argv)
+			}
 			continue
 		}
 		if err := registerClient(ctx, binary, argv); err != nil {
-			printOperationalError(*g, stderr, err)
-			code = 1
+			items = append(items, connectItem{Client: target, Binary: binary, Args: argv, Status: "failed", Error: err.Error()})
+			if !g.JSON {
+				printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
+			}
+			code = app.ExitRuntimeError
 			continue
 		}
-		fmt.Fprintf(stdout, "%s · registered kyuu (stdio, read-only). Restart the client.\n", target)
+		items = append(items, connectItem{Client: target, Binary: binary, Args: argv, Status: "registered"})
+		if !g.JSON {
+			_, _ = fmt.Fprintf(stdout, "%s · registered kyuu (stdio, read-only). Restart the client.\n", target)
+		}
+	}
+	if g.JSON {
+		_ = app.WriteJSON(stdout, map[string]any{
+			"dry_run": *dryRun,
+			"targets": items,
+		})
 	}
 	return code
 }

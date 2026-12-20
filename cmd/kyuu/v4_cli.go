@@ -66,38 +66,55 @@ func runDefendCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdo
 	fs.BoolVar(&opts.EnableVersionProbe, "enable-version-probe", false, "Enable opt-in version requests to recognized self-hosted AI services")
 	fs.BoolVar(&opts.EncryptForensicBundle, "encrypt-forensics", false, "Encrypt sealed DFIR evidence bundle at rest with Vault AES-256-GCM")
 	fs.BoolVar(&opts.Trace, "trace", false, "Render chronological multi-agent blackboard trace events")
-	fs.BoolVar(&opts.JSON, "json", false, "Emit sanitized multi-agent MissionReport as JSON")
+	fs.BoolVar(&opts.StreamJSONL, "stream-jsonl", false, "Emit NDJSON progress, trace, finding, and result frames to stdout")
+	fs.StringVar(&opts.FailOn, "fail-on", "", "Exit with code 4 if active findings meet or exceed severity: INTRUSION, CRITICAL, HIGH, MEDIUM, or LOW")
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 2
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	if helpReq {
 		printV4TopicHelp(stdout, "defend")
-		return 0
+		return app.ExitOK
 	}
 	if len(pos) != 1 {
-		printOperationalError(*g, stderr, errors.New("usage: kyuu defend <target> [--mode posture|hunt|ir] [--auto-contain observe|dry-run|auto] [--json]"))
-		return 2
+		printOperationalErrorCode(*g, stderr, errors.New("usage: kyuu defend <target> [--mode posture|hunt|ir] [--auto-contain observe|dry-run|auto] [--json]"), app.ExitUsageError)
+		return app.ExitUsageError
 	}
+	if g.JSON && opts.StreamJSONL {
+		printOperationalErrorCode(*g, stderr, errors.New("cannot combine --json and --stream-jsonl"), app.ExitUsageError)
+		return app.ExitUsageError
+	}
+	failThresh, err := app.ParseFailOnLevel(opts.FailOn)
+	if err != nil {
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
+	}
+	applyHeadlessStdin(g)
 
 	opts.Target = pos[0]
+	opts.JSON = g.JSON
 	opts.ExplicitConfig = explicitCfg || hasExplicitConfigFlag(nil, *g)
 
-	if _, err := app.RunDefend(ctx, *g, opts); err != nil {
-		printOperationalError(*g, stderr, err)
-		return 1
+	res, err := app.RunDefend(ctx, *g, opts)
+	if err != nil {
+		code := exitCodeForErr(err)
+		printOperationalErrorCode(*g, stderr, err, code)
+		return code
 	}
-	return 0
+	if failThresh != "" && res != nil && res.Report != nil && len(app.FilterFindingsAtOrAbove(res.Report.Findings, failThresh)) > 0 {
+		return app.ExitFindingsDetected
+	}
+	return app.ExitOK
 }
 
 func runForensicsCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
 	leadingExplicit := hasExplicitConfigFlag(nil, *g)
 	subArgs, showHelp, _, err := consumeLeadingGlobals(args, g)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 2
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	if showHelp || len(subArgs) == 0 {
 		printV4TopicHelp(stdout, "forensics")
@@ -123,29 +140,31 @@ func runForensicsCmd(ctx context.Context, g *app.GlobalOptions, args []string, s
 		fs.StringVar(&opts.DockerProxyURL, "docker-proxy", "", "Read-only HTTP docker-socket-proxy URL for container upperdir diffs")
 		fs.StringVar(&opts.StateDir, "state-dir", "", "State directory for Vault signing key and Audit Ledger anchor")
 		fs.StringVar(&opts.AIExportPath, "ai-export", "", "Read-only export file or directory of LLM gateway database tables")
-		fs.BoolVar(&opts.JSON, "json", false, "Emit forensic capture summary as JSON")
 
 		pos, helpReq, err := parseInterspersedFlags(fs, rest)
 		if err != nil {
-			printOperationalError(*g, stderr, err)
-			return 2
+			printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+			return app.ExitUsageError
 		}
 		if helpReq {
 			printV4TopicHelp(stdout, "forensics")
-			return 0
+			return app.ExitOK
 		}
 		if len(pos) != 1 {
-			printOperationalError(*g, stderr, errors.New("usage: kyuu forensics capture <target> [--output-dir <dir>] [--encrypt] [--stix-out <path>] [--json]"))
-			return 2
+			printOperationalErrorCode(*g, stderr, errors.New("usage: kyuu forensics capture <target> [--output-dir <dir>] [--encrypt] [--stix-out <path>] [--json]"), app.ExitUsageError)
+			return app.ExitUsageError
 		}
+		applyHeadlessStdin(g)
 		opts.Target = pos[0]
+		opts.JSON = g.JSON
 		opts.ExplicitConfig = explicitCfg || hasExplicitConfigFlag(nil, *g)
 
 		if _, err := app.RunForensicsCapture(ctx, *g, opts); err != nil {
-			printOperationalError(*g, stderr, err)
-			return 1
+			code := exitCodeForErr(err)
+			printOperationalErrorCode(*g, stderr, err, code)
+			return code
 		}
-		return 0
+		return app.ExitOK
 
 	case "verify":
 		fs := flag.NewFlagSet("forensics verify", flag.ContinueOnError)
@@ -155,37 +174,39 @@ func runForensicsCmd(ctx context.Context, g *app.GlobalOptions, args []string, s
 		fs.StringVar(&opts.PubKey, "pubkey", "", "Ed25519 public key (hex, base64, or file path; defaults to Vault signing key)")
 		fs.StringVar(&opts.StateDir, "state-dir", "", "State directory holding vault.enc and audit_ledger.jsonl")
 		fs.BoolVar(&opts.CheckLedger, "check-ledger", false, "Verify hash-chained forensics.bundle_sealed anchor in Audit Ledger")
-		fs.BoolVar(&opts.JSON, "json", false, "Emit cryptographic verification report as JSON")
 
 		pos, helpReq, err := parseInterspersedFlags(fs, rest)
 		if err != nil {
-			printOperationalError(*g, stderr, err)
-			return 2
+			printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+			return app.ExitUsageError
 		}
 		if helpReq {
 			printV4TopicHelp(stdout, "forensics")
-			return 0
+			return app.ExitOK
 		}
 		if len(pos) != 1 {
-			printOperationalError(*g, stderr, errors.New("usage: kyuu forensics verify <bundle-path> [--pubkey <key>] [--state-dir <dir>] [--check-ledger] [--json]"))
-			return 2
+			printOperationalErrorCode(*g, stderr, errors.New("usage: kyuu forensics verify <bundle-path> [--pubkey <key>] [--state-dir <dir>] [--check-ledger] [--json]"), app.ExitUsageError)
+			return app.ExitUsageError
 		}
+		applyHeadlessStdin(g)
 		opts.BundlePath = pos[0]
+		opts.JSON = g.JSON
 		opts.ExplicitConfig = explicitCfg || hasExplicitConfigFlag(nil, *g)
 
 		if _, err := app.RunForensicsVerify(ctx, *g, opts); err != nil {
-			printOperationalError(*g, stderr, err)
-			return 1
+			code := exitCodeForErr(err)
+			printOperationalErrorCode(*g, stderr, err, code)
+			return code
 		}
-		return 0
+		return app.ExitOK
 
 	case "help":
 		printV4TopicHelp(stdout, "forensics")
 		return 0
 
 	default:
-		printOperationalError(*g, stderr, fmt.Errorf("unknown forensics subcommand %q (want 'capture' or 'verify')", sub))
-		return 2
+		printOperationalErrorCode(*g, stderr, fmt.Errorf("unknown forensics subcommand %q (want 'capture' or 'verify')", sub), app.ExitUsageError)
+		return app.ExitUsageError
 	}
 }
 
@@ -219,6 +240,8 @@ Flags:
   --encrypt-forensics                      Encrypt sealed DFIR evidence bag via Vault AES-256-GCM
   --trace                                  Print chronological multi-agent blackboard trace events
   --json                                   Emit sanitized multi-agent MissionReport as JSON
+  --stream-jsonl                           Emit NDJSON progress, trace, finding, and result frames
+  --fail-on <level>                        Exit 4 if active findings meet severity (INTRUSION, CRITICAL, HIGH, MEDIUM)
 `)
 	case "forensics":
 		_, _ = fmt.Fprint(w, `Usage:

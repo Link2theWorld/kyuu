@@ -44,9 +44,11 @@ type DefendOptions struct {
 	EnableCT              bool
 	EnableVersionProbe    bool
 	EncryptForensicBundle bool
-	Trace                 bool
-	JSON                  bool
-	Quiet                 bool
+	Trace                  bool
+	JSON                   bool
+	StreamJSONL            bool
+	FailOn                 string
+	Quiet                  bool
 	ExplicitConfig         bool
 	MissionTokenBudget     int
 	AutoDefenseMode        string
@@ -106,11 +108,27 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 	if err != nil {
 		return nil, err
 	}
+	if _, err := ParseFailOnLevel(opts.FailOn); err != nil {
+		return nil, err
+	}
+
+	var stream *JSONLStream
+	if !opts.Quiet && (opts.StreamJSONL || g.StreamJSONL) {
+		stream = NewJSONLStream(g.stdout(), "defend", g.nowUTC)
+		_ = stream.Emit("start", "resolve_target", "Resolving target for multi-agent defense", map[string]any{
+			"target":       rawTarget,
+			"initial_mode": string(initialMode),
+		})
+	}
 
 	resolvedSpec, err := target.Resolve(rawTarget)
 	if err != nil {
 		return nil, err
 	}
+	_ = stream.Emit("phase", "mission_run", "Running multi-agent defense mission", map[string]any{
+		"target_id": resolvedSpec.TargetID,
+		"kind":      string(resolvedSpec.Kind),
+	})
 
 	effCfg, stateDir, err := bootstrapOrLoadV4StateConfig(g, resolvedSpec, opts.StateDir, opts.ExplicitConfig, "defend")
 	if err != nil {
@@ -357,11 +375,31 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 	}
 
 	if !opts.Quiet {
-		if opts.JSON {
+		switch {
+		case stream != nil:
+			for _, ev := range report.Trace {
+				_ = stream.Emit("trace", string(ev.Agent), ev.Summary, map[string]any{
+					"seq":   ev.Seq,
+					"agent": string(ev.Agent),
+					"kind":  string(ev.Kind),
+					"tool":  ev.Tool,
+				})
+			}
+			for _, pf := range report.TopPushFindings {
+				_ = stream.Emit("finding", "results", pf.Title, toStreamFindingSummary(pf))
+			}
+			for _, wa := range report.WAFActions {
+				_ = stream.Emit("action", "waf", fmt.Sprintf("WAF %s (%s)", wa.Action, wa.Status), wa)
+			}
+			for _, fa := range report.FirewallActions {
+				_ = stream.Emit("action", "firewall", fmt.Sprintf("Firewall %s (%s)", fa.Kind, fa.Status), fa)
+			}
+			_ = stream.Emit("result", "complete", fmt.Sprintf("Defense mission complete · mode=%s · Zero Trust %s", report.FinalMode, report.ZeroTrust.Summary()), report)
+		case opts.JSON || g.JSON:
 			if err := writeIndentedJSON(g.stdout(), report); err != nil {
 				return result, errors.Join(storeErr, err)
 			}
-		} else {
+		default:
 			_, _ = fmt.Fprint(g.stdout(), RenderDefendSummary(g, report, opts.Trace))
 		}
 	}

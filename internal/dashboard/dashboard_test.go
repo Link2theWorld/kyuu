@@ -268,19 +268,26 @@ func seedTestStore(t *testing.T) (*store.Store, core.Finding, core.Finding) {
 	return st, criticalFinding, orphanFinding
 }
 
-func TestEditorialLayoutAndCSSProhibitions(t *testing.T) {
+func TestMyntraDesignTokensAndCSSProhibitions(t *testing.T) {
 	css := dashboard.EmbeddedStylesCSS()
 	if strings.TrimSpace(css) == "" {
 		t.Fatal("embedded styles.css is empty")
 	}
 
-	// Test the report structure, palette controls and accessible fallbacks.
+	// Test the canonical Myntra layered surface tokens, sidebar rail, topology/defense views, and accessible fallbacks.
 	requiredTokens := []string{
-		"--paper: #faf9f6;", "--paper: #181b1e;", "--masthead: #de180c;",
-		"--serif: Georgia", "--mono:", "--plot:", "--secondary:",
+		"--surface-page: #f2f1f5;", "--surface-page: #0f0f12;",
+		"--surface-chrome: #e8e7ec;", "--surface-chrome: #16161b;",
+		"--surface-card: #fafafc;", "--surface-card: #202026;",
+		"--surface-block: #f0eff3;", "--surface-block: #2b2b33;",
+		"--surface-inset: #e5e4ea;", "--surface-inset: #383842;",
+		"--accent-rose: #b83a73;", "--accent-rose: #e06b9e;",
+		"--divider:", "--mono:", "--plot:", "--secondary:",
 		"--critical:", "--warning:", "--pass:", "tabular-nums",
-		".report-columns", ".score-panel", ".section-head::before", ".finding-row-title",
+		".sidebar-rail", ".nav-tab.is-active::before",
+		".report-columns", ".score-panel", ".finding-row-title",
 		".intrusion-header", ".incident[open]", ".zt-segment-na", "meter::-webkit-meter-bar",
+		".topology-svg", ".topology-inspector", ".defense-grid", ".stream-feed",
 		".chart-rules", "grid-template-columns: minmax(0, 1fr);",
 		`[data-accent="rose"]`, `[data-accent="blue"]`, `[data-accent="purple"]`,
 		`[data-accent="green"]`, `[data-accent="yellow"]`, `[data-accent="monochrome"]`,
@@ -860,13 +867,17 @@ func TestXSSPromptInjectionRawSecretPreventionAndHTMLStructure(t *testing.T) {
 
 	endpoints := []string{
 		"/",
+		"/?view=topology",
 		"/?view=findings",
+		"/?view=defense",
 		"/?view=traps",
 		"/?view=recon",
 		"/findings/deadc0de",
 		"/api/v1/overview",
+		"/api/v1/topology",
 		"/api/v1/findings",
 		"/api/v1/findings/deadc0de",
+		"/api/v1/defense",
 		"/api/v1/traps",
 	}
 

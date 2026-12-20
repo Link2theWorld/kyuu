@@ -6,8 +6,10 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -163,4 +165,100 @@ func (s *Server) writeUnauthorized(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusUnauthorized)
 	_, _ = w.Write([]byte(msg + "\n"))
+}
+
+// checkMutationOrigin enforces strict same-origin, loopback Host (anti-DNS-rebinding when tokenless),
+// and explicit action-header checks on POST console endpoints.
+func checkMutationOrigin(r *http.Request, requireLoopbackHost bool) bool {
+	if r == nil {
+		return false
+	}
+	if requireLoopbackHost && !isLoopbackHostHeader(r.Host) {
+		return false
+	}
+	hasActionHeader := strings.TrimSpace(r.Header.Get("X-Kyuu-Action")) == "1"
+	hasJSONContentType := false
+	if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" {
+		if mediaType, _, err := mime.ParseMediaType(ct); err == nil && strings.EqualFold(mediaType, "application/json") {
+			hasJSONContentType = true
+		}
+	}
+	if !hasActionHeader && !hasJSONContentType {
+		return false
+	}
+
+	if fetchSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); fetchSite != "" {
+		if fetchSite != "same-origin" && fetchSite != "none" {
+			return false
+		}
+	}
+
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		if strings.EqualFold(origin, "null") {
+			return false
+		}
+		u, err := url.Parse(origin)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return false
+		}
+		if !sameHostOrigin(u.Host, r.Host) {
+			return false
+		}
+	} else if ref := strings.TrimSpace(r.Header.Get("Referer")); ref != "" {
+		u, err := url.Parse(ref)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return false
+		}
+		if !sameHostOrigin(u.Host, r.Host) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameHostOrigin(originHost, reqHost string) bool {
+	oh := strings.ToLower(strings.TrimSpace(originHost))
+	rh := strings.ToLower(strings.TrimSpace(reqHost))
+	if oh == "" || rh == "" {
+		return false
+	}
+	return oh == rh
+}
+
+// isLoopbackHostHeader reports whether an HTTP Host header names localhost, 127.0.0.0/8, or ::1.
+func isLoopbackHostHeader(rawHost string) bool {
+	h := strings.TrimSpace(rawHost)
+	if h == "" {
+		return false
+	}
+	if parsedHost, _, err := net.SplitHostPort(h); err == nil {
+		h = parsedHost
+	} else {
+		h = strings.Trim(h, "[]")
+	}
+	if idx := strings.IndexByte(h, '%'); idx > 0 {
+		h = h[:idx]
+	}
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+// requestAuditActor derives a sanitized non-secret operator identifier for SHA-256 ledger entries.
+func requestAuditActor(r *http.Request) string {
+	if r == nil {
+		return "web:unknown"
+	}
+	if _, fromHeader := extractRequestCredential(r); fromHeader {
+		return "web:bearer"
+	}
+	if c, err := r.Cookie(SessionCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
+		return "web:session"
+	}
+	if isDirectLoopbackRequest(r) {
+		return "web:loopback"
+	}
+	return "web:operator"
 }

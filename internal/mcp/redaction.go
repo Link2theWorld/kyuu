@@ -12,6 +12,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/llm"
 	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/topology"
 	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
@@ -79,10 +80,27 @@ var structuralVerbatimKeys = map[string]bool{
 	"first_seen_at":        true,
 	"last_seen_at":         true,
 	"created_at":           true,
+	"updated_at":           true,
+	"expires_at":           true,
 	"triggered_at":         true,
 	"collected_at":         true,
+	"generated_at":         true,
 	"window_start":         true,
 	"window_end":           true,
+	"action_id":            true,
+	"node_id":              true,
+	"edge_id":              true,
+	"from":                 true,
+	"to":                   true,
+	"verdict":              true,
+	"exposure":             true,
+	"risk":                 true,
+	"proto":                true,
+	"configured_mode":      true,
+	"effective_mode":       true,
+	"waf_backend":          true,
+	"default_waf_action":   true,
+	"min_severity":         true,
 }
 
 // MCPFindingView represents a single finding after Layer 1 + Layer 2 semantic redaction.
@@ -180,6 +198,209 @@ type MCPFactSummaryView struct {
 	Key         string         `json:"key"`
 	Facts       map[string]any `json:"facts,omitempty"`
 	CollectedAt string         `json:"collected_at,omitempty"`
+}
+
+// MCPEnforcementActionView exposes a sanitized, semantically redacted summary of one enforcement record
+// (never raw Candidate JSON or raw receipt tokens).
+type MCPEnforcementActionView struct {
+	ActionID  string `json:"action_id"`
+	Kind      string `json:"kind"`
+	Status    string `json:"status"`
+	Verdict   string `json:"verdict,omitempty"`
+	Severity  string `json:"severity,omitempty"`
+	Source    string `json:"source,omitempty"`
+	Target    string `json:"target,omitempty"`
+	Subject   string `json:"subject,omitempty"`
+	Summary   string `json:"summary,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	Error     string `json:"error,omitempty"`
+	CreatedAt string `json:"created_at,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+	ExpiresAt string `json:"expires_at,omitempty"`
+}
+
+// MCPTopologyNodeView represents one topology node with an opaque redacted node_id and semantic placeholders.
+type MCPTopologyNodeView struct {
+	NodeID         string         `json:"node_id"`
+	Kind           string         `json:"kind"`
+	Layer          int            `json:"layer"`
+	Label          string         `json:"label"`
+	Sublabel       string         `json:"sublabel,omitempty"`
+	Host           string         `json:"host,omitempty"`
+	Address        string         `json:"address,omitempty"`
+	Port           int            `json:"port,omitempty"`
+	Proto          string         `json:"proto,omitempty"`
+	Exposure       string         `json:"exposure,omitempty"`
+	Risk           string         `json:"risk"`
+	ZeroTrustLaws  []string       `json:"zero_trust_laws,omitempty"`
+	FindingIDs     []string       `json:"finding_ids,omitempty"`
+	FindingCount   int            `json:"finding_count"`
+	ActionIDs      []string       `json:"action_ids,omitempty"`
+	ActiveActions  int            `json:"active_actions"`
+	PendingActions int            `json:"pending_actions"`
+	Metadata       map[string]any `json:"metadata,omitempty"`
+}
+
+// MCPTopologyEdgeView represents one directed relationship using opaque redacted node_id references.
+type MCPTopologyEdgeView struct {
+	EdgeID   string `json:"edge_id"`
+	From     string `json:"from"`
+	To       string `json:"to"`
+	Kind     string `json:"kind"`
+	Label    string `json:"label,omitempty"`
+	Port     int    `json:"port,omitempty"`
+	Proto    string `json:"proto,omitempty"`
+	Risk     string `json:"risk,omitempty"`
+	Evidence string `json:"evidence,omitempty"`
+}
+
+func redactEnforcementRecordForMCP(r *llm.Redactor, rec core.EnforcementRecord) MCPEnforcementActionView {
+	targetPH := ""
+	if strings.TrimSpace(rec.TargetID) != "" {
+		targetPH = r.RedactHost(rec.TargetID)
+	}
+	subjectPH := redactEnforcementSubject(r, rec.Subject)
+	var createdAt, updatedAt, expiresAt string
+	if !rec.CreatedAt.IsZero() {
+		createdAt = rec.CreatedAt.UTC().Format(time.RFC3339)
+	}
+	if !rec.UpdatedAt.IsZero() {
+		updatedAt = rec.UpdatedAt.UTC().Format(time.RFC3339)
+	}
+	if rec.ExpiresAt != nil && !rec.ExpiresAt.IsZero() {
+		expiresAt = rec.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	return MCPEnforcementActionView{
+		ActionID:  rec.ID,
+		Kind:      llm.SanitizeAttackerPayload(rec.Kind, 48),
+		Status:    string(rec.Status),
+		Verdict:   llm.SanitizeAttackerPayload(rec.Verdict, 32),
+		Severity:  string(rec.Severity),
+		Source:    llm.SanitizeAttackerPayload(rec.Source, 48),
+		Target:    targetPH,
+		Subject:   subjectPH,
+		Summary:   ui.SanitizeCopy(r.RedactText(llm.SanitizeAttackerPayload(rec.Summary, 200))),
+		Reason:    ui.SanitizeCopy(r.RedactText(llm.SanitizeAttackerPayload(rec.Reason, 160))),
+		Error:     ui.SanitizeCopy(r.RedactText(llm.SanitizeAttackerPayload(rec.Error, 160))),
+		CreatedAt: createdAt,
+		UpdatedAt: updatedAt,
+		ExpiresAt: expiresAt,
+	}
+}
+
+func redactEnforcementSubject(r *llm.Redactor, subject string) string {
+	s := strings.TrimSpace(subject)
+	if s == "" {
+		return ""
+	}
+	// Handle CIDR notation (e.g. 203.0.113.42/32) cleanly.
+	if slash := strings.IndexByte(s, '/'); slash > 0 {
+		ipPart := s[:slash]
+		if redIP := r.RedactIP(ipPart); redIP != ipPart {
+			return redIP + s[slash:]
+		}
+	}
+	if redIP := r.RedactIP(s); redIP != s {
+		return redIP
+	}
+	return r.RedactText(llm.SanitizeAttackerPayload(s, 120))
+}
+
+func redactTopologyGraphForMCP(r *llm.Redactor, g topology.AssetGraph) (nodes []MCPTopologyNodeView, edges []MCPTopologyEdgeView, stats topology.GraphStats) {
+	nodeIDMap := make(map[string]string, len(g.Nodes))
+	nodes = make([]MCPTopologyNodeView, 0, len(g.Nodes))
+	for i, n := range g.Nodes {
+		opaqueID := fmt.Sprintf("node_%03d", i+1)
+		nodeIDMap[n.ID] = opaqueID
+
+		hostPH := ""
+		if strings.TrimSpace(n.Host) != "" {
+			hostPH = r.RedactHost(n.Host)
+		} else if strings.TrimSpace(n.TargetID) != "" {
+			hostPH = r.RedactHost(n.TargetID)
+		}
+
+		addrPH := ""
+		if strings.TrimSpace(n.Address) != "" {
+			if redIP := r.RedactIP(n.Address); redIP != n.Address {
+				addrPH = redIP
+			} else {
+				addrPH = r.RedactHost(n.Address)
+			}
+		}
+
+		var labelPH string
+		switch n.Kind {
+		case topology.NodeAttackerIP:
+			labelPH = redactEnforcementSubject(r, n.Label)
+		case topology.NodeDomain:
+			labelPH = r.RedactDomain(n.Label)
+		case topology.NodeHost, topology.NodeADDomain:
+			labelPH = r.RedactHost(n.Label)
+		default:
+			labelPH = r.RedactText(llm.SanitizeAttackerPayload(n.Label, 120))
+		}
+
+		sublabelPH := ""
+		if strings.TrimSpace(n.Sublabel) != "" {
+			sublabelPH = r.RedactText(llm.SanitizeAttackerPayload(n.Sublabel, 120))
+		}
+
+		var metaMap map[string]any
+		if len(n.Metadata) > 0 {
+			rawMeta := make(map[string]any, len(n.Metadata))
+			for k, v := range n.Metadata {
+				rawMeta[k] = v
+			}
+			metaMap = sanitizeAndRedactMap(r, rawMeta)
+		}
+
+		nodes = append(nodes, MCPTopologyNodeView{
+			NodeID:         opaqueID,
+			Kind:           string(n.Kind),
+			Layer:          n.Layer,
+			Label:          labelPH,
+			Sublabel:       sublabelPH,
+			Host:           hostPH,
+			Address:        addrPH,
+			Port:           n.Port,
+			Proto:          llm.SanitizeAttackerPayload(n.Proto, 16),
+			Exposure:       llm.SanitizeAttackerPayload(n.Exposure, 32),
+			Risk:           string(n.Risk),
+			ZeroTrustLaws:  append([]string(nil), n.ZeroTrustLaws...),
+			FindingIDs:     append([]string(nil), n.FindingIDs...),
+			FindingCount:   n.FindingCount,
+			ActionIDs:      append([]string(nil), n.ActionIDs...),
+			ActiveActions:  n.ActiveActions,
+			PendingActions: n.PendingActions,
+			Metadata:       metaMap,
+		})
+	}
+
+	edges = make([]MCPTopologyEdgeView, 0, len(g.Edges))
+	for i, e := range g.Edges {
+		fromID, okFrom := nodeIDMap[e.From]
+		toID, okTo := nodeIDMap[e.To]
+		if !okFrom || !okTo {
+			continue
+		}
+		edges = append(edges, MCPTopologyEdgeView{
+			EdgeID:   fmt.Sprintf("edge_%03d", i+1),
+			From:     fromID,
+			To:       toID,
+			Kind:     string(e.Kind),
+			Label:    r.RedactText(llm.SanitizeAttackerPayload(e.Label, 120)),
+			Port:     e.Port,
+			Proto:    llm.SanitizeAttackerPayload(e.Proto, 16),
+			Risk:     string(e.Risk),
+			Evidence: ui.SanitizeCopy(r.RedactText(llm.SanitizeAttackerPayload(e.Evidence, 160))),
+		})
+	}
+
+	stats = g.Stats
+	stats.NodeCount = len(nodes)
+	stats.EdgeCount = len(edges)
+	return nodes, edges, stats
 }
 
 func redactFindingForMCP(r *llm.Redactor, f core.Finding) MCPFindingView {
@@ -358,6 +579,8 @@ func redactAndDefangTrapURL(r *llm.Redactor, t core.IssuedTrap) string {
 	}
 
 	pathPart := u.EscapedPath()
+	pathPart = strings.ReplaceAll(pathPart, "%5BTOKEN_REDACTED%5D", "[TOKEN_REDACTED]")
+	pathPart = strings.ReplaceAll(pathPart, "%5bTOKEN_REDACTED%5d", "[TOKEN_REDACTED]")
 	if tok := strings.TrimSpace(t.TokenID); tok != "" && strings.Contains(pathPart, tok) {
 		pathPart = strings.ReplaceAll(pathPart, tok, "[TOKEN_REDACTED]")
 	}
@@ -490,7 +713,7 @@ func sanitizeAndRedactValue(r *llm.Redactor, lowerKey string, val any) (any, boo
 			return trimmed, true
 		}
 		if lowerKey == "defanged_url" {
-			return core.DefangURL(r.RedactText(trimmed)), true
+			return redactAndDefangTrapURL(r, core.IssuedTrap{DefangedURL: trimmed}), true
 		}
 		switch {
 		case lowerKey == "route" || lowerKey == "route_path" || lowerKey == "top_path":

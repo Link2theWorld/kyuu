@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -52,34 +53,70 @@ func runWakeCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 	fs.StringVar(&opts.LLMURL, "llm-url", "", "Optional LLM API base URL override")
 	fs.StringVar(&opts.LLMModel, "llm-model", "", "Optional LLM model override")
 	fs.BoolVar(&opts.Trace, "trace", false, "Render chronological multi-agent blackboard trace events")
-	fs.BoolVar(&opts.JSON, "json", false, "Emit wake record and MissionReport as JSON")
+	fs.BoolVar(&opts.StreamJSONL, "stream-jsonl", false, "Emit NDJSON progress and action frames to stdout")
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
 	if err != nil {
-		printOperationalError(*g, stderr, err)
-		return 2
+		printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)
+		return app.ExitUsageError
 	}
 	if helpReq {
 		printWakeTopicHelp(stdout)
-		return 0
+		return app.ExitOK
 	}
 	if len(pos) > 1 {
-		printOperationalError(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu wake", pos[1]))
-		return 2
+		printOperationalErrorCode(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu wake", pos[1]), app.ExitUsageError)
+		return app.ExitUsageError
 	}
+	if g.JSON && opts.StreamJSONL {
+		printOperationalErrorCode(*g, stderr, errors.New("cannot combine --json and --stream-jsonl"), app.ExitUsageError)
+		return app.ExitUsageError
+	}
+	applyHeadlessStdin(g)
 	if len(pos) == 1 && strings.TrimSpace(opts.Target) == "" {
 		opts.Target = pos[0]
 	}
+	opts.JSON = g.JSON
 	opts.Signals = append([]string(nil), signals...)
 	opts.FromAccessLogs = append([]string(nil), accessLogs...)
 	opts.FromSSHLogs = append([]string(nil), sshLogs...)
 	opts.ExplicitConfig = explicitCfg || hasExplicitConfigFlag(nil, *g)
 
-	if _, err := app.RunWake(ctx, *g, opts); err != nil {
-		printOperationalError(*g, stderr, err)
-		return 1
+	res, err := app.RunWake(ctx, *g, opts)
+	if err != nil {
+		code := exitCodeForErr(err)
+		printOperationalErrorCode(*g, stderr, err, code)
+		return code
 	}
-	return 0
+	if wakeHasPendingApproval(res) {
+		return app.ExitApprovalRequired
+	}
+	return app.ExitOK
+}
+
+func wakeHasPendingApproval(res *app.WakeCommandResult) bool {
+	if res == nil || res.Report == nil {
+		return false
+	}
+	hasPending := false
+	hasApplied := false
+	for _, wa := range res.Report.WAFActions {
+		switch wa.Status {
+		case "pending_approval", "queued_approval":
+			hasPending = true
+		case "applied":
+			hasApplied = true
+		}
+	}
+	for _, fa := range res.Report.FirewallActions {
+		switch fa.Status {
+		case "pending_approval", "queued_approval":
+			hasPending = true
+		case "applied":
+			hasApplied = true
+		}
+	}
+	return hasPending && !hasApplied
 }
 
 func printWakeTopicHelp(w io.Writer) {
@@ -116,5 +153,6 @@ Flags:
   --state-dir <dir>                  State directory for SQLite, Vault, and Audit Ledger
   --trace                            Print chronological multi-agent blackboard trace events
   --json                             Emit wake record and MissionReport as JSON
+  --stream-jsonl                     Emit NDJSON progress, action, and result frames to stdout
 `)
 }

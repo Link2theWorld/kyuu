@@ -46,6 +46,11 @@ type AuditOptions struct {
 	CreateJiraIssueID   string
 	JiraProject         string
 	MitigationDraftID   string
+
+	// Agent-first machine output and gating options.
+	JSON        bool
+	StreamJSONL bool
+	FailOn      string
 }
 
 // ShowOptions configures `kyuu show <id>`.
@@ -198,6 +203,18 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	if err := validateAuditV3Options(&effCfg, opts); err != nil {
 		return nil, err
 	}
+	if _, err := ParseFailOnLevel(opts.FailOn); err != nil {
+		return nil, err
+	}
+
+	var stream *JSONLStream
+	if !opts.Quiet && (opts.StreamJSONL || g.StreamJSONL) {
+		stream = NewJSONLStream(g.stdout(), "audit", g.nowUTC)
+		_ = stream.Emit("start", "init", "Starting KYUU audit", map[string]any{
+			"targets_configured": len(effCfg.Targets),
+			"no_llm":             effCfg.LLM.NoLLM,
+		})
+	}
 
 	vault, err := OpenVaultIfNeeded(g, &effCfg, false)
 	if err != nil {
@@ -231,6 +248,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	// 1. Collect facts across all configured targets, trusted GitHub keys, static secret scanner, and custom plugins,
 	// then the configured v0.2 / v0.3 global sources (cloud, Git org, IdP, K3s, Cloudflare, offline snapshots) and
 	// AD domains. A failing source is recorded and skipped; the round continues with the others.
+	_ = stream.Emit("phase", "collect_facts", "Collecting target and global facts", nil)
 	round := newAuditRound()
 	allFacts, targetIDs, err := collectFacts(ctx, reg, &effCfg, round)
 	if err != nil {
@@ -266,6 +284,10 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	}
 
 	// 3. Evaluate all deterministic Rule plugins.
+	_ = stream.Emit("phase", "evaluate_rules", "Evaluating deterministic security rules", map[string]any{
+		"facts_collected": len(allFacts),
+		"targets_scanned": len(targetIDs),
+	})
 	evalCtx := core.NewEvalContext(allFacts, &effCfg, scanNow)
 	for k, v := range loginHistoryDays {
 		evalCtx.LoginHistoryDays[k] = v
@@ -367,6 +389,9 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	}
 
 	// 8. Evaluate Zero Trust score, active intrusions, Top-5 push selection, and trap recommendations.
+	_ = stream.Emit("phase", "zero_trust", "Evaluating 6-law Zero Trust score and ranking findings", map[string]any{
+		"findings_total": len(reconciled),
+	})
 	ztScore := ztv2.EvaluateAllLaws(ctx, evalCtx, reconciled)
 	activeIntrusions, _ := loadStoredActiveIntrusions(ctx, st)
 
@@ -479,26 +504,38 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		}
 	}
 
-	// 11. Render Myntra Audit Summary to terminal.
+	// 11. Render terminal summary, structured JSON, or NDJSON progress stream.
 	if !opts.Quiet {
-		renderer := NewRenderer(g, false)
-		_, _ = fmt.Fprintln(g.stdout(), renderer.RenderAuditSummary(*report))
-		if strings.TrimSpace(opts.ExportJSONLPath) != "" {
-			_, _ = fmt.Fprintf(g.stdout(), "\n JSONL exported · %s\n", strings.TrimSpace(opts.ExportJSONLPath))
-		}
-		if strings.TrimSpace(opts.ExportSARIFPath) != "" {
-			_, _ = fmt.Fprintf(g.stdout(), "\n SARIF exported · %s\n", strings.TrimSpace(opts.ExportSARIFPath))
-		}
-		if strings.TrimSpace(opts.ExportHTMLPath) != "" {
-			_, _ = fmt.Fprintf(g.stdout(), "\n HTML report exported · %s\n", strings.TrimSpace(opts.ExportHTMLPath))
-		}
-		if createdIssue != nil {
-			_, _ = fmt.Fprintf(g.stdout(), "\n GitHub issue · %s\n", createdIssue.HTMLURL)
-		}
-		if v3Res != nil && len(v3Res.Lines) > 0 {
-			_, _ = fmt.Fprintln(g.stdout())
-			for _, line := range v3Res.Lines {
-				_, _ = fmt.Fprintln(g.stdout(), line)
+		switch {
+		case stream != nil:
+			for _, pf := range report.PushFindings {
+				_ = stream.Emit("finding", "results", pf.Title, toStreamFindingSummary(pf))
+			}
+			_ = stream.Emit("result", "complete", fmt.Sprintf("Audit complete · %d findings · Zero Trust %s", len(report.Findings), report.ZeroTrust.Summary()), report)
+		case opts.JSON || g.JSON:
+			if err := writeIndentedJSON(g.stdout(), report); err != nil {
+				return report, err
+			}
+		default:
+			renderer := NewRenderer(g, false)
+			_, _ = fmt.Fprintln(g.stdout(), renderer.RenderAuditSummary(*report))
+			if strings.TrimSpace(opts.ExportJSONLPath) != "" {
+				_, _ = fmt.Fprintf(g.stdout(), "\n JSONL exported · %s\n", strings.TrimSpace(opts.ExportJSONLPath))
+			}
+			if strings.TrimSpace(opts.ExportSARIFPath) != "" {
+				_, _ = fmt.Fprintf(g.stdout(), "\n SARIF exported · %s\n", strings.TrimSpace(opts.ExportSARIFPath))
+			}
+			if strings.TrimSpace(opts.ExportHTMLPath) != "" {
+				_, _ = fmt.Fprintf(g.stdout(), "\n HTML report exported · %s\n", strings.TrimSpace(opts.ExportHTMLPath))
+			}
+			if createdIssue != nil {
+				_, _ = fmt.Fprintf(g.stdout(), "\n GitHub issue · %s\n", createdIssue.HTMLURL)
+			}
+			if v3Res != nil && len(v3Res.Lines) > 0 {
+				_, _ = fmt.Fprintln(g.stdout())
+				for _, line := range v3Res.Lines {
+					_, _ = fmt.Fprintln(g.stdout(), line)
+				}
 			}
 		}
 	}

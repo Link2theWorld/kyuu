@@ -1053,6 +1053,7 @@ type WakeOptions struct {
 	LLMModel               string
 	Trace                  bool
 	JSON                   bool
+	StreamJSONL            bool
 	Quiet                  bool
 
 	// Injectable hooks for deterministic offline tests.
@@ -1075,6 +1076,14 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		return nil, err
 	}
 
+	var stream *JSONLStream
+	if !opts.Quiet && (opts.StreamJSONL || g.StreamJSONL) {
+		stream = NewJSONLStream(g.stdout(), "wake", g.nowUTC)
+		_ = stream.Emit("start", "ingest_events", "Ingesting anomaly sources for autonomous wakeup", map[string]any{
+			"mode": mode,
+		})
+	}
+
 	events, err := loadWakeEvents(ctx, g, opts)
 	if err != nil {
 		return nil, err
@@ -1082,6 +1091,9 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 	if len(events) == 0 {
 		return nil, errors.New("app: no actionable anomaly events found (provide --from-tarpit, --from-access-log, --from-ssh-log, --anomaly-json, or --source-ip/--user-agent/--path/--signal)")
 	}
+	_ = stream.Emit("phase", "correlate_and_gate", "Correlating anomaly evidence and preparing defense mission", map[string]any{
+		"events_ingested": len(events),
+	})
 
 	rawTarget := strings.TrimSpace(opts.Target)
 	if rawTarget == "" {
@@ -1214,6 +1226,12 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 	}
 	defer func() { _ = svc.Stop(context.Background()) }()
 
+	_ = stream.Emit("phase", "mission_execute", "Executing autonomous defense mission", map[string]any{
+		"target":                   rawTarget,
+		"mode":                     policy.Mode,
+		"allow_waf_modify":         policy.AllowWAFModify,
+		"allow_firewall_hot_deploy": policy.AllowFirewallHotDeploy,
+	})
 	rec, err := svc.SubmitAndWait(ctx, events...)
 	report, _ := svc.MissionReportForBundle(rec.Bundle.BundleID)
 	res := &WakeCommandResult{
@@ -1222,11 +1240,22 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 	}
 
 	if !opts.Quiet {
-		if opts.JSON {
+		switch {
+		case stream != nil:
+			if report != nil {
+				for _, wa := range report.WAFActions {
+					_ = stream.Emit("action", "waf", fmt.Sprintf("WAF %s (%s)", wa.Action, wa.Status), wa)
+				}
+				for _, fa := range report.FirewallActions {
+					_ = stream.Emit("action", "firewall", fmt.Sprintf("Firewall %s (%s)", fa.Kind, fa.Status), fa)
+				}
+			}
+			_ = stream.Emit("result", "complete", fmt.Sprintf("Wake complete · status=%s · severity=%s", rec.Status, rec.Bundle.Severity), res)
+		case opts.JSON || g.JSON:
 			if jErr := writeIndentedJSON(g.stdout(), res); jErr != nil {
 				return res, errors.Join(err, jErr)
 			}
-		} else {
+		default:
 			_, _ = fmt.Fprint(g.stdout(), RenderWakeSummary(g, res, opts.Trace))
 		}
 	}

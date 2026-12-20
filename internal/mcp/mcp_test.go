@@ -429,13 +429,16 @@ func TestMCPInitializeToolsListAndReadOnlyBoundary(t *testing.T) {
 	}
 
 	wantTools := map[string]bool{
-		"kyuu_list_findings":    true,
-		"kyuu_get_finding":      true,
-		"kyuu_zero_trust_score": true,
-		"kyuu_trap_status":      true,
-		"kyuu_recon_digest":     true,
-		"kyuu_egress_summary":   true,
-		"kyuu_ask":              true,
+		"kyuu_list_findings":       true,
+		"kyuu_get_finding":         true,
+		"kyuu_zero_trust_score":    true,
+		"kyuu_trap_status":         true,
+		"kyuu_recon_digest":        true,
+		"kyuu_egress_summary":      true,
+		"kyuu_ask":                 true,
+		"kyuu_enforcement_status":  true,
+		"kyuu_auto_defense_status": true,
+		"kyuu_asset_graph":         true,
 	}
 	if len(listResp.Result.Tools) != len(wantTools) {
 		t.Fatalf("expected %d read-only tools, got %d", len(wantTools), len(listResp.Result.Tools))
@@ -906,6 +909,212 @@ func TestMCPDefaultZeroTrustEvaluatorMatchesZTv2AndHonorsLawOverride(t *testing.
 			if l.Status != core.ZTNotAssessed || l.Score != nil || len(l.FindingIDs) != 0 || l.Summary != "Not assessed" {
 				t.Fatalf("ZT-03 not_assessed override left stale fields: %+v", l)
 			}
+		}
+	}
+}
+
+func TestMCPEnforcementAutoDefenseAndAssetGraphReadOnlyRedaction(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	st := seedRichTestStore(t, now)
+	vault := newTestVault(t)
+
+	// Seed enforcement records (one active, one pending) + kill-switch override + sensitive Candidate payload.
+	exp := now.Add(2 * time.Hour)
+	if err := st.PutEnforcementRecord(ctx, core.EnforcementRecord{
+		ID:        "enf_active_001",
+		Key:       "block_source|prod-db-01|198.51.100.77",
+		Kind:      "block_source",
+		TargetID:  "prod-db-01",
+		Subject:   "198.51.100.77/32",
+		Summary:   "Blocked ARTEX probe from 198.51.100.77 targeting prod-db-01",
+		Status:    core.EnforcementActive,
+		Verdict:   "allow",
+		Reason:    "multi_port_stage_progression",
+		Severity:  core.RiskCritical,
+		Source:    "autodefense",
+		Candidate: `{"secret_internal_candidate":"NEVER_LEAK_CANDIDATE_JSON"}`,
+		CreatedAt: now,
+		UpdatedAt: now,
+		ExpiresAt: &exp,
+	}); err != nil {
+		t.Fatalf("PutEnforcementRecord active: %v", err)
+	}
+	if err := st.PutEnforcementRecord(ctx, core.EnforcementRecord{
+		ID:        "enf_pending_002",
+		Key:       "waf_rule|prod-db-01|proxy_bypass",
+		Kind:      "waf_rule",
+		TargetID:  "prod-db-01",
+		Subject:   "X-Original-URL",
+		Summary:   "Pending proxy-bypass WAF rule on db.acme.internal",
+		Status:    core.EnforcementPending,
+		Verdict:   "ask",
+		Reason:    "approve_only",
+		Severity:  core.RiskHigh,
+		Source:    "autodefense",
+		CreatedAt: now,
+		UpdatedAt: now,
+		ExpiresAt: &exp,
+	}); err != nil {
+		t.Fatalf("PutEnforcementRecord pending: %v", err)
+	}
+	if err := st.SetEnforcementState(ctx, "mode_override", "observe"); err != nil {
+		t.Fatalf("SetEnforcementState: %v", err)
+	}
+
+	adCfg := core.AutoDefenseConfig{
+		Enabled:                true,
+		Mode:                   core.AutoDefenseModeApproveOnly,
+		AllowWAFModify:         true,
+		AllowFirewallHotDeploy: false,
+		WAFBackend:             "local_nginx",
+		WAFDefaultAction:       "managed_challenge",
+		WebhookEnabled:         true,
+		WebhookSecretVaultRef:  "secret_webhook_ref_never_leak",
+		TarpitSnapshotPath:     "/var/lib/kyuu/secret-tarpit.db",
+		AccessLogPaths:         []string{"/var/log/nginx/private-site-access.log"},
+		SSHLogPaths:            []string{"/var/log/auth.log"},
+	}
+	enfCfg := core.EnforcementConfig{
+		Mode: "auto",
+		LocalWAF: core.LocalWAFConfig{
+			Enabled:    true,
+			Engine:     "nginx",
+			SnippetDir: "/etc/nginx/kyuu-waf",
+		},
+	}
+
+	srv, err := NewServer(Config{
+		ReadDB:            st,
+		MapSaver:          st,
+		Vault:             vault,
+		AutoDefensePolicy: &adCfg,
+		EnforcementConfig: &enfCfg,
+		Clock:             func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+
+	callTool := func(id int, name string, args map[string]any) string {
+		t.Helper()
+		payload := map[string]any{
+			"jsonrpc": "2.0",
+			"id":      id,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name":      name,
+				"arguments": args,
+			},
+		}
+		rawReq, _ := json.Marshal(payload)
+		rawResp, err := srv.HandleJSONRPC(ctx, rawReq)
+		if err != nil {
+			t.Fatalf("%s HandleJSONRPC: %v", name, err)
+		}
+		var env struct {
+			Result CallToolResult `json:"result"`
+			Error  *RPCError      `json:"error"`
+		}
+		if err := json.Unmarshal(rawResp, &env); err != nil {
+			t.Fatalf("%s unmarshal: %v", name, err)
+		}
+		if env.Error != nil || env.Result.IsError || len(env.Result.Content) == 0 {
+			t.Fatalf("%s returned error: rpcErr=%+v result=%+v", name, env.Error, env.Result)
+		}
+		return env.Result.Content[0].Text
+	}
+
+	// 1. kyuu_enforcement_status
+	enfText := callTool(10, ToolEnforcementStatus, map[string]any{"status": "all", "limit": 20})
+	for _, forbidden := range []string{"prod-db-01", "198.51.100.77", "db.acme.internal", "NEVER_LEAK_CANDIDATE_JSON"} {
+		if strings.Contains(enfText, forbidden) {
+			t.Fatalf("kyuu_enforcement_status leaked %q:\n%s", forbidden, enfText)
+		}
+	}
+	var enfOut map[string]any
+	if err := json.Unmarshal([]byte(enfText), &enfOut); err != nil {
+		t.Fatalf("decode enforcement status: %v", err)
+	}
+	if enfOut["stopped"] != true || enfOut["effective_mode"] != "observe" || enfOut["configured_mode"] != "auto" {
+		t.Fatalf("unexpected kill-switch/mode state: %+v", enfOut)
+	}
+	if enfOut["action_count"] != float64(2) {
+		t.Fatalf("expected 2 redacted actions, got %v", enfOut["action_count"])
+	}
+
+	// 2. kyuu_auto_defense_status
+	adText := callTool(11, ToolAutoDefenseStatus, map[string]any{"recent_limit": 10})
+	for _, forbidden := range []string{"secret_webhook_ref_never_leak", "private-site-access.log", "secret-tarpit.db", "prod-db-01", "198.51.100.77"} {
+		if strings.Contains(adText, forbidden) {
+			t.Fatalf("kyuu_auto_defense_status leaked %q:\n%s", forbidden, adText)
+		}
+	}
+	var adOut map[string]any
+	if err := json.Unmarshal([]byte(adText), &adOut); err != nil {
+		t.Fatalf("decode auto defense status: %v", err)
+	}
+	if adOut["enabled"] != true || adOut["mode"] != core.AutoDefenseModeApproveOnly || adOut["access_log_watchers_count"] != float64(1) {
+		t.Fatalf("unexpected auto-defense posture: %+v", adOut)
+	}
+
+	// 3. kyuu_asset_graph (verifying opaque node_id/edge_id + zero raw host/IP/domain/canary-callback/token leaks + placeholder filtering!)
+	graphText := callTool(12, ToolAssetGraph, map[string]any{"include_mitigated": true})
+	for _, forbidden := range []string{
+		"prod-db-01", "vps-edge-02", "203.0.113.42", "198.51.100.77",
+		"db.acme.internal", "SuperSecretPass123", "ghp_",
+		"canary.mycorp", "canary[.]mycorp", "mycorp.com", "mycorp[.]com",
+		"tok_super_secret_999", "tok_ext_route_777", "secret_hmac", "sig=",
+		"KYUU_FAKE_API_KEY_HINT", "/srv/coolify",
+	} {
+		if strings.Contains(graphText, forbidden) {
+			t.Fatalf("kyuu_asset_graph leaked %q:\n%s", forbidden, graphText)
+		}
+	}
+	var graphOut struct {
+		Nodes []MCPTopologyNodeView `json:"nodes"`
+		Edges []MCPTopologyEdgeView `json:"edges"`
+	}
+	if err := json.Unmarshal([]byte(graphText), &graphOut); err != nil {
+		t.Fatalf("decode asset graph: %v", err)
+	}
+	if len(graphOut.Nodes) == 0 {
+		t.Fatalf("expected non-empty redacted asset graph nodes")
+	}
+	nodeIDs := make(map[string]bool)
+	var firstHostPH string
+	var sawCanaryTrap bool
+	for _, n := range graphOut.Nodes {
+		if !strings.HasPrefix(n.NodeID, "node_") {
+			t.Fatalf("expected opaque node_id prefix node_, got %q", n.NodeID)
+		}
+		nodeIDs[n.NodeID] = true
+		if firstHostPH == "" && strings.HasPrefix(n.Host, "HOST_") {
+			firstHostPH = n.Host
+		}
+		if n.Kind == "canary_trap" {
+			sawCanaryTrap = true
+			if defanged, ok := n.Metadata["defanged_url"].(string); ok && defanged != "" {
+				if !strings.Contains(defanged, "[TOKEN_REDACTED]") {
+					t.Fatalf("expected canary trap defanged_url to redact token, got %q", defanged)
+				}
+			}
+		}
+	}
+	if !sawCanaryTrap {
+		t.Fatalf("expected at least one canary_trap node in kyuu_asset_graph:\n%s", graphText)
+	}
+	for _, e := range graphOut.Edges {
+		if !nodeIDs[e.From] || !nodeIDs[e.To] {
+			t.Fatalf("edge %s references unknown node_id (%s -> %s)", e.EdgeID, e.From, e.To)
+		}
+	}
+
+	// 4. Filter kyuu_asset_graph using redacted HOST_XX placeholder!
+	if firstHostPH != "" {
+		scopedText := callTool(13, ToolAssetGraph, map[string]any{"host": firstHostPH})
+		if strings.Contains(scopedText, "prod-db-01") || strings.Contains(scopedText, "vps-edge-02") {
+			t.Fatalf("scoped kyuu_asset_graph leaked raw host:\n%s", scopedText)
 		}
 	}
 }

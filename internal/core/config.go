@@ -488,7 +488,7 @@ type DiscordConfig struct {
 	PublicKeyVaultRef string `json:"public_key_vault_ref,omitempty" yaml:"public_key_vault_ref,omitempty"`
 }
 
-// DashboardConfig configures the read-only Web Dashboard served by `kyuu serve --dashboard`.
+// DashboardConfig configures the Web Dashboard / Console served by `kyuu serve --dashboard`.
 type DashboardConfig struct {
 	ListenAddr        string `json:"listen_addr,omitempty" yaml:"listen_addr,omitempty"`
 	AuthTokenVaultRef string `json:"auth_token_vault_ref,omitempty" yaml:"auth_token_vault_ref,omitempty"`
@@ -496,6 +496,7 @@ type DashboardConfig struct {
 	Theme             string `json:"theme,omitempty" yaml:"theme,omitempty"`
 	Accent            string `json:"accent,omitempty" yaml:"accent,omitempty"`
 	AccentStyle       string `json:"accent_style,omitempty" yaml:"accent_style,omitempty"`
+	Interactive       bool   `json:"interactive,omitempty" yaml:"interactive,omitempty"`
 }
 
 // MCPConfig configures the read-only MCP server (`kyuu mcp`).

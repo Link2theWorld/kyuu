@@ -1,0 +1,732 @@
+package dashboard
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/anomaly"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/store"
+)
+
+const (
+	maxMutationBodyBytes         = 64 << 10
+	enforcementStateModeOverride = "mode_override"
+)
+
+// ConsoleCapabilities advertises which interactive console capabilities are enabled on this server.
+type ConsoleCapabilities struct {
+	Interactive        bool `json:"interactive"`
+	EnforcementEnabled bool `json:"enforcement_enabled"`
+	AutoDefenseEnabled bool `json:"auto_defense_enabled"`
+	MissionsEnabled    bool `json:"missions_enabled"`
+}
+
+// DefenseChannelsView summarizes configured enforcement channels.
+type DefenseChannelsView struct {
+	Host   int  `json:"host"`
+	Edge   bool `json:"edge"`
+	AIApps bool `json:"ai_apps"`
+}
+
+// EnforcementActionView is a sanitized view of one core.EnforcementRecord for the Web Console.
+type EnforcementActionView struct {
+	ID            string `json:"id"`
+	ShortID       string `json:"short_id"`
+	Kind          string `json:"kind"`
+	TargetID      string `json:"target_id"`
+	Subject       string `json:"subject"`
+	Channel       string `json:"channel,omitempty"`
+	Status        string `json:"status"`
+	Mode          string `json:"mode,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+	CreatedAt     string `json:"created_at"`
+	UpdatedAt     string `json:"updated_at"`
+	ExpiresAt     string `json:"expires_at,omitempty"`
+	RollbackToken string `json:"rollback_token,omitempty"`
+	LedgerHash    string `json:"ledger_hash,omitempty"`
+	CanApprove    bool   `json:"can_approve"`
+	CanDeny       bool   `json:"can_deny"`
+	CanRollback   bool   `json:"can_rollback"`
+}
+
+// AutoDefenseStatusView summarizes the autonomous wake controller posture.
+type AutoDefenseStatusView struct {
+	Enabled                bool   `json:"enabled"`
+	Mode                   string `json:"mode"`
+	AllowWAFModify         bool   `json:"allow_waf_modify"`
+	AllowFirewallHotDeploy bool   `json:"allow_firewall_hot_deploy"`
+	TotalAnomalies         int64  `json:"total_anomalies"`
+	TotalWakes             int64  `json:"total_wakes"`
+	ActiveWakes            int    `json:"active_wakes"`
+	LastWakeAt             string `json:"last_wake_at,omitempty"`
+}
+
+// WakeSummaryView summarizes one recent autonomous Kyuu wake execution.
+type WakeSummaryView struct {
+	ID            string `json:"id"`
+	Category      string `json:"category"`
+	Severity      string `json:"severity"`
+	TargetID      string `json:"target_id"`
+	SourceIP      string `json:"source_ip,omitempty"`
+	Status        string `json:"status"`
+	Summary       string `json:"summary"`
+	WAFActions    int    `json:"waf_actions"`
+	FirewallCount int    `json:"firewall_actions"`
+	Timestamp     string `json:"timestamp"`
+}
+
+// MissionJobView tracks an operator-triggered async mission launched from the Web Console.
+type MissionJobView struct {
+	ID          string `json:"id"`
+	Kind        string `json:"kind"` // "audit" | "defend" | "wake"
+	Target      string `json:"target,omitempty"`
+	Mode        string `json:"mode"`
+	Status      string `json:"status"` // "queued" | "running" | "completed" | "failed"
+	Summary     string `json:"summary,omitempty"`
+	Error       string `json:"error,omitempty"`
+	StartedAt   string `json:"started_at"`
+	CompletedAt string `json:"completed_at,omitempty"`
+	Actor       string `json:"actor,omitempty"`
+}
+
+// DefenseResponse is returned by GET /api/v1/defense and SSR /?view=defense.
+type DefenseResponse struct {
+	GeneratedAt    string                  `json:"generated_at"`
+	Capabilities   ConsoleCapabilities     `json:"capabilities"`
+	ConfiguredMode string                  `json:"configured_mode"`
+	EffectiveMode  string                  `json:"effective_mode"`
+	Stopped        bool                    `json:"stopped"`
+	PendingCount   int                     `json:"pending_count"`
+	ActiveCount    int                     `json:"active_count"`
+	TotalActions   int                     `json:"total_actions"`
+	Channels       DefenseChannelsView     `json:"channels"`
+	AutoDefense    AutoDefenseStatusView   `json:"auto_defense"`
+	PendingActions []EnforcementActionView `json:"pending_actions"`
+	ActiveActions  []EnforcementActionView `json:"active_actions"`
+	RecentActions  []EnforcementActionView `json:"recent_actions"`
+	RecentWakes    []WakeSummaryView       `json:"recent_wakes"`
+	Missions       []MissionJobView        `json:"missions"`
+	RecentEvents   []StreamEvent           `json:"recent_events"`
+	KnownTargets   []string                `json:"known_targets"`
+}
+
+// DefenseRuntimeSnapshot is supplied by an attached ConsoleController from kyuu serve.
+type DefenseRuntimeSnapshot struct {
+	ConfiguredMode     string
+	EffectiveMode      string
+	Stopped            bool
+	EnforcementEnabled bool
+	AutoDefenseEnabled bool
+	MissionsEnabled    bool
+	Channels           DefenseChannelsView
+	AutoDefense        AutoDefenseStatusView
+	RecentWakes        []WakeSummaryView
+	Missions           []MissionJobView
+	RecentAnomalies    []anomaly.AnomalyEvent
+}
+
+// EnforcementToggleResult reports the outcome of emergency kill-switch off/on.
+type EnforcementToggleResult struct {
+	Stopped        bool     `json:"stopped"`
+	EffectiveMode  string   `json:"effective_mode"`
+	RolledBack     int      `json:"rolled_back"`
+	Cancelled      int      `json:"cancelled"`
+	ClearedTargets int      `json:"cleared_targets"`
+	Warnings       []string `json:"warnings,omitempty"`
+}
+
+// MissionAuditRequest configures POST /api/v1/missions/audit.
+type MissionAuditRequest struct {
+	OnlyNew bool `json:"only_new,omitempty"`
+}
+
+// MissionDefendRequest configures POST /api/v1/missions/defend.
+// Defaults strictly to read-only/dry-run posture unless server policy explicitly permits live actions.
+type MissionDefendRequest struct {
+	Target      string `json:"target"`
+	Mode        string `json:"mode,omitempty"`
+	AutoContain string `json:"auto_contain,omitempty"`
+	DryRun      *bool  `json:"dry_run,omitempty"`
+}
+
+// MissionWakeRequest configures POST /api/v1/missions/wake.
+type MissionWakeRequest struct {
+	TargetID string `json:"target_id,omitempty"`
+	SourceIP string `json:"source_ip,omitempty"`
+	Category string `json:"category,omitempty"`
+	Summary  string `json:"summary,omitempty"`
+	DryRun   *bool  `json:"dry_run,omitempty"`
+}
+
+// ConsoleController bridges authenticated Web Console operations to runtime services in internal/app.
+type ConsoleController interface {
+	DefenseSnapshot(ctx context.Context) (DefenseRuntimeSnapshot, error)
+	ApproveEnforcement(ctx context.Context, id, actor string) (core.EnforcementRecord, error)
+	DenyEnforcement(ctx context.Context, id, actor string) (core.EnforcementRecord, error)
+	RollbackEnforcement(ctx context.Context, id, actor, reason string) (core.EnforcementRecord, error)
+	EnforcementOff(ctx context.Context, actor string) (EnforcementToggleResult, error)
+	EnforcementOn(ctx context.Context, actor string) (EnforcementToggleResult, error)
+	StartAuditMission(ctx context.Context, req MissionAuditRequest, actor string) (MissionJobView, error)
+	StartDefendMission(ctx context.Context, req MissionDefendRequest, actor string) (MissionJobView, error)
+	StartWakeMission(ctx context.Context, req MissionWakeRequest, actor string) (MissionJobView, error)
+}
+
+func (s *Server) interactiveEnabled() bool {
+	return s.cfg.EnableInteractive && s.cfg.Console != nil
+}
+
+func (s *Server) buildDefense(ctx context.Context) (DefenseResponse, error) {
+	now := s.now()
+	records, err := s.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Limit: 100})
+	if err != nil {
+		return DefenseResponse{}, err
+	}
+
+	overrideVal, err := s.cfg.Store.EnforcementState(ctx, enforcementStateModeOverride)
+	if err != nil {
+		return DefenseResponse{}, err
+	}
+	overrideMode := strings.ToLower(strings.TrimSpace(overrideVal))
+	stopped := overrideMode == core.EnforcementModeObserve
+
+	configuredMode := "observe"
+	var channels DefenseChannelsView
+	var adView AutoDefenseStatusView
+	var caps ConsoleCapabilities
+	if s.cfg.AppConfig != nil {
+		if m := strings.TrimSpace(s.cfg.AppConfig.Enforcement.Mode); m != "" {
+			configuredMode = strings.ToLower(m)
+		}
+		caps.EnforcementEnabled = s.cfg.AppConfig.EnforcementEnabled()
+		for _, t := range s.cfg.AppConfig.Targets {
+			if t.EnforceChannelConfigured() {
+				channels.Host++
+			}
+		}
+		channels.Edge = s.cfg.AppConfig.Cloudflare.WAF.Enabled
+		channels.AIApps = len(s.cfg.AppConfig.Enforcement.AIApps) > 0
+		adView = AutoDefenseStatusView{
+			Enabled:                s.cfg.AppConfig.AutoDefense.Enabled,
+			Mode:                   firstNonEmpty(strings.ToLower(strings.TrimSpace(s.cfg.AppConfig.AutoDefense.Mode)), core.AutoDefenseModeObserve),
+			AllowWAFModify:         s.cfg.AppConfig.AutoDefense.AllowWAFModify,
+			AllowFirewallHotDeploy: s.cfg.AppConfig.AutoDefense.AllowFirewallHotDeploy,
+		}
+		caps.AutoDefenseEnabled = s.cfg.AppConfig.AutoDefense.Enabled
+	}
+	if adView.Mode == "" {
+		adView.Mode = core.AutoDefenseModeObserve
+	}
+
+	effectiveMode := configuredMode
+	if overrideMode != "" {
+		effectiveMode = overrideMode
+	}
+
+	var recentWakes []WakeSummaryView
+	var missions []MissionJobView
+	if s.cfg.Console != nil {
+		if snap, sErr := s.cfg.Console.DefenseSnapshot(ctx); sErr == nil {
+			if snap.ConfiguredMode != "" {
+				configuredMode = cleanSafeProse(snap.ConfiguredMode)
+			}
+			if snap.EffectiveMode != "" {
+				effectiveMode = cleanSafeProse(snap.EffectiveMode)
+			}
+			stopped = snap.Stopped
+			caps.EnforcementEnabled = snap.EnforcementEnabled
+			caps.AutoDefenseEnabled = snap.AutoDefenseEnabled
+			caps.MissionsEnabled = snap.MissionsEnabled
+			channels = snap.Channels
+			adView = sanitizeAutoDefenseView(snap.AutoDefense)
+			recentWakes = sanitizeWakeSummaries(snap.RecentWakes)
+			missions = sanitizeMissionJobs(snap.Missions)
+		}
+	}
+	caps.Interactive = s.interactiveEnabled()
+	if !caps.Interactive {
+		caps.MissionsEnabled = false
+	}
+
+	pending := make([]EnforcementActionView, 0)
+	active := make([]EnforcementActionView, 0)
+	recent := make([]EnforcementActionView, 0, len(records))
+	for _, rec := range records {
+		v := s.buildEnforcementActionView(rec, caps.Interactive)
+		recent = append(recent, v)
+		switch rec.Status {
+		case core.EnforcementPending:
+			pending = append(pending, v)
+		case core.EnforcementActive:
+			active = append(active, v)
+		}
+	}
+
+	targets := s.collectKnownTargets(ctx)
+	events := s.stream.Recent(25)
+	// Present newest-first in the snapshot payload.
+	revEvents := make([]StreamEvent, len(events))
+	for i := range events {
+		revEvents[len(events)-1-i] = events[i]
+	}
+
+	if recentWakes == nil {
+		recentWakes = []WakeSummaryView{}
+	}
+	if missions == nil {
+		missions = []MissionJobView{}
+	}
+
+	return DefenseResponse{
+		GeneratedAt:    now.UTC().Format(time.RFC3339),
+		Capabilities:   caps,
+		ConfiguredMode: configuredMode,
+		EffectiveMode:  effectiveMode,
+		Stopped:        stopped,
+		PendingCount:   len(pending),
+		ActiveCount:    len(active),
+		TotalActions:   len(records),
+		Channels:       channels,
+		AutoDefense:    adView,
+		PendingActions: pending,
+		ActiveActions:  active,
+		RecentActions:  recent,
+		RecentWakes:    recentWakes,
+		Missions:       missions,
+		RecentEvents:   revEvents,
+		KnownTargets:   targets,
+	}, nil
+}
+
+func (s *Server) collectKnownTargets(ctx context.Context) []string {
+	set := make(map[string]struct{})
+	if s.cfg.AppConfig != nil {
+		for _, t := range s.cfg.AppConfig.Targets {
+			if id := cleanSafeProse(firstNonEmpty(t.ID, t.Host)); id != "" {
+				set[id] = struct{}{}
+			}
+		}
+	}
+	if facts, err := s.cfg.Store.ListFacts(ctx, "", ""); err == nil {
+		for _, f := range facts {
+			if tid := cleanSafeProse(f.TargetID); tid != "" {
+				set[tid] = struct{}{}
+			}
+		}
+	}
+	out := make([]string, 0, len(set))
+	for id := range set {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (s *Server) buildEnforcementActionView(rec core.EnforcementRecord, interactive bool) EnforcementActionView {
+	shortID := rec.ID
+	if len(shortID) > 12 {
+		shortID = shortID[:12]
+	}
+	expires := ""
+	if rec.ExpiresAt != nil && !rec.ExpiresAt.IsZero() {
+		expires = rec.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	rollbackTok := ""
+	ledgerHash := ""
+	if rec.Receipts != nil {
+		rollbackTok = escapeUntrustedField(rec.Receipts["rollback_token"], 48)
+		ledgerHash = escapeUntrustedField(rec.Receipts["ledger_hash"], 24)
+	}
+	channelStr := ""
+	if len(rec.Channels) > 0 {
+		channelStr = strings.Join(rec.Channels, ",")
+	}
+	reason := firstNonEmpty(rec.Reason, rec.Summary, rec.Error)
+	return EnforcementActionView{
+		ID:            escapeUntrustedField(rec.ID, 80),
+		ShortID:       escapeUntrustedField(shortID, 16),
+		Kind:          cleanSafeProse(rec.Kind),
+		TargetID:      firstNonEmpty(cleanSafeProse(rec.TargetID), "edge"),
+		Subject:       escapeUntrustedField(defangEmbeddedURLs(rec.Subject), 120),
+		Channel:       cleanSafeProse(channelStr),
+		Status:        cleanSafeProse(string(rec.Status)),
+		Mode:          cleanSafeProse(rec.Verdict),
+		Reason:        cleanSafeProse(reason),
+		CreatedAt:     formatTimestampUTC(rec.CreatedAt, s.now()),
+		UpdatedAt:     formatTimestampUTC(rec.UpdatedAt, s.now()),
+		ExpiresAt:     expires,
+		RollbackToken: rollbackTok,
+		LedgerHash:    ledgerHash,
+		CanApprove:    interactive && rec.Status == core.EnforcementPending,
+		CanDeny:       interactive && rec.Status == core.EnforcementPending,
+		CanRollback:   interactive && rec.Status == core.EnforcementActive,
+	}
+}
+
+func sanitizeAutoDefenseView(in AutoDefenseStatusView) AutoDefenseStatusView {
+	in.Mode = firstNonEmpty(cleanSafeProse(in.Mode), core.AutoDefenseModeObserve)
+	in.LastWakeAt = escapeUntrustedField(in.LastWakeAt, 40)
+	return in
+}
+
+func sanitizeWakeSummaries(in []WakeSummaryView) []WakeSummaryView {
+	out := make([]WakeSummaryView, 0, len(in))
+	for _, w := range in {
+		out = append(out, WakeSummaryView{
+			ID:            escapeUntrustedField(w.ID, 64),
+			Category:      cleanSafeProse(w.Category),
+			Severity:      sanitizeEventSeverity(w.Severity),
+			TargetID:      cleanSafeProse(w.TargetID),
+			SourceIP:      escapeUntrustedField(w.SourceIP, 64),
+			Status:        cleanSafeProse(w.Status),
+			Summary:       cleanSafeProse(w.Summary),
+			WAFActions:    w.WAFActions,
+			FirewallCount: w.FirewallCount,
+			Timestamp:     escapeUntrustedField(w.Timestamp, 40),
+		})
+	}
+	return out
+}
+
+func sanitizeMissionJobs(in []MissionJobView) []MissionJobView {
+	out := make([]MissionJobView, 0, len(in))
+	for _, j := range in {
+		out = append(out, MissionJobView{
+			ID:          escapeUntrustedField(j.ID, 64),
+			Kind:        cleanSafeProse(j.Kind),
+			Target:      cleanSafeProse(j.Target),
+			Mode:        cleanSafeProse(j.Mode),
+			Status:      cleanSafeProse(j.Status),
+			Summary:     cleanSafeProse(j.Summary),
+			Error:       cleanSafeProse(j.Error),
+			StartedAt:   escapeUntrustedField(j.StartedAt, 40),
+			CompletedAt: escapeUntrustedField(j.CompletedAt, 40),
+			Actor:       cleanSafeProse(j.Actor),
+		})
+	}
+	return out
+}
+
+func formatTimestampUTC(t, fallback time.Time) string {
+	if !t.IsZero() {
+		return t.UTC().Format(time.RFC3339)
+	}
+	return fallback.UTC().Format(time.RFC3339)
+}
+
+func (s *Server) handleAPIDefense(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/api/v1/defense" {
+		s.writeJSONError(w, http.StatusNotFound, "Not found")
+		return
+	}
+	resp, err := s.buildDefense(r.Context())
+	if err != nil {
+		s.writeJSONError(w, http.StatusInternalServerError, s.bundle.msg(KeyErrorLoadFailed))
+		return
+	}
+	s.writeJSON(w, http.StatusOK, resp)
+}
+
+// recordConsoleLedger writes a tamper-evident SHA-256 audit entry BEFORE executing any mutating console operation.
+func (s *Server) recordConsoleLedger(action, target, actor string, detail map[string]string) error {
+	if s.cfg.Ledger == nil {
+		return errors.New("dashboard: audit ledger is required for interactive mutations")
+	}
+	sanitized := make(map[string]string, len(detail)+1)
+	sanitized["decision"] = "requested"
+	for k, v := range detail {
+		if sk := escapeUntrustedField(k, 48); sk != "" {
+			sanitized[sk] = escapeUntrustedField(defangEmbeddedURLs(v), 160)
+		}
+	}
+	_, err := s.cfg.Ledger.Append(action, actor, target, sanitized)
+	return err
+}
+
+func decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
+	if r.Body == nil {
+		return nil
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxMutationBodyBytes)
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return errors.New("request body too large")
+		}
+		return errors.New("failed to read request body")
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return errors.New("invalid JSON payload")
+	}
+	return nil
+}
+
+func (s *Server) handleAPIEnforcementAction(w http.ResponseWriter, r *http.Request) {
+	if !s.interactiveEnabled() {
+		w.Header().Set("Allow", "GET, HEAD")
+		s.writeJSONError(w, http.StatusMethodNotAllowed, "Interactive controls are disabled")
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		s.writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	if !checkMutationOrigin(r, s.resolveExpectedToken() == "") {
+		s.writeJSONError(w, http.StatusForbidden, "Cross-origin write request rejected")
+		return
+	}
+
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/enforcement/"), "/")
+	actor := requestAuditActor(r)
+
+	switch rest {
+	case "off":
+		if err := s.recordConsoleLedger("dashboard.enforcement.off", "all", actor, nil); err != nil {
+			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+			return
+		}
+		res, err := s.cfg.Console.EnforcementOff(r.Context(), actor)
+		if err != nil {
+			s.writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		s.PublishEvent(StreamEvent{
+			Kind:     "enforcement_update",
+			Severity: string(core.RiskHigh),
+			Summary:  "Enforcement stopped via web console",
+			Data: map[string]any{
+				"stopped":     res.Stopped,
+				"rolled_back": res.RolledBack,
+				"cancelled":   res.Cancelled,
+			},
+		})
+		s.writeJSON(w, http.StatusOK, res)
+		return
+
+	case "on":
+		if err := s.recordConsoleLedger("dashboard.enforcement.on", "all", actor, nil); err != nil {
+			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+			return
+		}
+		res, err := s.cfg.Console.EnforcementOn(r.Context(), actor)
+		if err != nil {
+			s.writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		s.PublishEvent(StreamEvent{
+			Kind:     "enforcement_update",
+			Severity: string(core.RiskPass),
+			Summary:  "Enforcement resumed via web console",
+			Data: map[string]any{
+				"stopped":        res.Stopped,
+				"effective_mode": res.EffectiveMode,
+			},
+		})
+		s.writeJSON(w, http.StatusOK, res)
+		return
+	}
+
+	parts := strings.Split(rest, "/")
+	if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" {
+		s.writeJSONError(w, http.StatusNotFound, "Unknown enforcement action")
+		return
+	}
+	id := strings.TrimSpace(parts[0])
+	verb := strings.ToLower(strings.TrimSpace(parts[1]))
+
+	var body struct {
+		Reason string `json:"reason,omitempty"`
+	}
+	if err := decodeOptionalJSONBody(w, r, &body); err != nil {
+		s.writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	var (
+		rec core.EnforcementRecord
+		err error
+	)
+	switch verb {
+	case "approve":
+		if lErr := s.recordConsoleLedger("dashboard.enforcement.approve", id, actor, nil); lErr != nil {
+			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+			return
+		}
+		rec, err = s.cfg.Console.ApproveEnforcement(r.Context(), id, actor)
+	case "deny":
+		if lErr := s.recordConsoleLedger("dashboard.enforcement.deny", id, actor, nil); lErr != nil {
+			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+			return
+		}
+		rec, err = s.cfg.Console.DenyEnforcement(r.Context(), id, actor)
+	case "rollback":
+		if lErr := s.recordConsoleLedger("dashboard.enforcement.rollback", id, actor, map[string]string{"reason": body.Reason}); lErr != nil {
+			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+			return
+		}
+		rec, err = s.cfg.Console.RollbackEnforcement(r.Context(), id, actor, strings.TrimSpace(body.Reason))
+	default:
+		s.writeJSONError(w, http.StatusNotFound, "Unknown enforcement verb")
+		return
+	}
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, store.ErrNotFound) {
+			status = http.StatusNotFound
+		} else if errors.Is(err, store.ErrAmbiguousEnforcementID) {
+			status = http.StatusConflict
+		}
+		s.writeJSONError(w, status, err.Error())
+		return
+	}
+
+	view := s.buildEnforcementActionView(rec, true)
+	s.PublishEvent(StreamEvent{
+		Kind:     "enforcement_update",
+		Target:   view.TargetID,
+		Severity: string(core.RiskMedium),
+		Summary:  "Enforcement action " + verb + " completed for " + view.Subject,
+		Data: map[string]any{
+			"action_id": view.ID,
+			"verb":      verb,
+			"status":    view.Status,
+		},
+	})
+	s.writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleAPIMissions(w http.ResponseWriter, r *http.Request) {
+	if !s.interactiveEnabled() {
+		w.Header().Set("Allow", "GET, HEAD")
+		s.writeJSONError(w, http.StatusMethodNotAllowed, "Interactive controls are disabled")
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		s.writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	if !checkMutationOrigin(r, s.resolveExpectedToken() == "") {
+		s.writeJSONError(w, http.StatusForbidden, "Cross-origin write request rejected")
+		return
+	}
+
+	kind := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/missions/"), "/")
+	actor := requestAuditActor(r)
+
+	switch kind {
+	case "audit":
+		var req MissionAuditRequest
+		if err := decodeOptionalJSONBody(w, r, &req); err != nil {
+			s.writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		onlyNewStr := "false"
+		if req.OnlyNew {
+			onlyNewStr = "true"
+		}
+		if err := s.recordConsoleLedger("dashboard.mission.audit", "targets", actor, map[string]string{"only_new": onlyNewStr}); err != nil {
+			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+			return
+		}
+		job, err := s.cfg.Console.StartAuditMission(r.Context(), req, actor)
+		if err != nil {
+			s.writeJSONError(w, http.StatusConflict, err.Error())
+			return
+		}
+		s.PublishEvent(StreamEvent{
+			Kind:    "mission_progress",
+			Summary: "Audit mission started",
+			Data:    map[string]any{"job_id": job.ID, "status": job.Status},
+		})
+		s.writeJSON(w, http.StatusAccepted, sanitizeMissionJobs([]MissionJobView{job})[0])
+
+	case "defend":
+		var req MissionDefendRequest
+		if err := decodeOptionalJSONBody(w, r, &req); err != nil {
+			s.writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if strings.TrimSpace(req.Target) == "" {
+			s.writeJSONError(w, http.StatusBadRequest, "Target is required")
+			return
+		}
+		dryRun := true
+		if req.DryRun != nil {
+			dryRun = *req.DryRun
+		}
+		req.DryRun = &dryRun
+		dryRunStr := "true"
+		if !dryRun {
+			dryRunStr = "false"
+		}
+		if err := s.recordConsoleLedger("dashboard.mission.defend", req.Target, actor, map[string]string{
+			"mode":    req.Mode,
+			"dry_run": dryRunStr,
+		}); err != nil {
+			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+			return
+		}
+		job, err := s.cfg.Console.StartDefendMission(r.Context(), req, actor)
+		if err != nil {
+			s.writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		s.PublishEvent(StreamEvent{
+			Kind:    "mission_progress",
+			Target:  req.Target,
+			Summary: "Defend mission queued for " + cleanSafeProse(req.Target),
+			Data:    map[string]any{"job_id": job.ID, "status": job.Status, "dry_run": dryRun},
+		})
+		s.writeJSON(w, http.StatusAccepted, sanitizeMissionJobs([]MissionJobView{job})[0])
+
+	case "wake":
+		var req MissionWakeRequest
+		if err := decodeOptionalJSONBody(w, r, &req); err != nil {
+			s.writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		dryRun := true
+		if req.DryRun != nil {
+			dryRun = *req.DryRun
+		}
+		req.DryRun = &dryRun
+		dryRunStr := "true"
+		if !dryRun {
+			dryRunStr = "false"
+		}
+		if err := s.recordConsoleLedger("dashboard.mission.wake", firstNonEmpty(req.TargetID, "local"), actor, map[string]string{
+			"category": req.Category,
+			"dry_run":  dryRunStr,
+		}); err != nil {
+			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+			return
+		}
+		job, err := s.cfg.Console.StartWakeMission(r.Context(), req, actor)
+		if err != nil {
+			s.writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		s.PublishEvent(StreamEvent{
+			Kind:    "mission_progress",
+			Target:  req.TargetID,
+			Summary: "Anomaly wake mission queued",
+			Data:    map[string]any{"job_id": job.ID, "status": job.Status, "dry_run": dryRun},
+		})
+		s.writeJSON(w, http.StatusAccepted, sanitizeMissionJobs([]MissionJobView{job})[0])
+
+	default:
+		s.writeJSONError(w, http.StatusNotFound, "Unknown mission kind")
+	}
+}
