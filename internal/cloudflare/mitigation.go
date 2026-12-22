@@ -432,10 +432,12 @@ func renderCloudflareWAFExpression(hostname string, profile MitigationProfile, p
 			strings.Join(pathChecks, " or "), strings.Join(cidrs, " ")))
 	} else {
 		if profile == ProfilePathTraversal || profile == ProfileCombinedNdayShield {
-			clauses = append(clauses, `http.request.uri.path contains ".."`, `lower(http.request.uri.raw) contains "%2e%2e"`)
+			// The path and query without transformation:
+			// https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/raw.http.request.uri/
+			clauses = append(clauses, `http.request.uri.path contains ".."`, `lower(raw.http.request.uri) contains "%2e%2e"`)
 		}
 		if profile == ProfilePayloadInjection || profile == ProfileCombinedNdayShield {
-			clauses = append(clauses, `lower(http.user_agent) contains "${jndi:"`, `lower(http.request.uri.raw) contains "${jndi:"`)
+			clauses = append(clauses, `lower(http.user_agent) contains "${jndi:"`, `lower(raw.http.request.uri) contains "${jndi:"`)
 		}
 		if profile == ProfileAntiARTEXShield {
 			clauses = append(clauses,

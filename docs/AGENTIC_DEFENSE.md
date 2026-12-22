@@ -86,6 +86,79 @@ Real-world autonomous pentest runs demonstrate that modern AI agents rarely look
 - **Header-matrix and credential-bridge sweeps:** Rotates `Host` headers to enumerate virtual hosts, sends reverse-proxy override headers (`X-Original-URL`, `X-Rewrite-URL`, `X-Forwarded-Host`), tests HTTP method matrices (`GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`OPTIONS`/`TRACE`), and probes credential/backup bridge paths (`/.git/HEAD`, `/.env`, `/id_rsa`, `/backup.zip`).
 - **Pure-Python CAPTCHA OCR and cross-Content-Type fuzzing:** Interleaves rapid `/captcha` GETs with authentication POSTs, submits `alg: "none"` JWT probes, and iterates JSON, form, multipart, XML, and malformed `Content-Type` payloads to map validation schemas via `422` responses.
 
+### Behaviour signals
+
+Access logs, SSH logs and decoys are read for these behaviours, taken from public reports on agentic intrusions. Header names and service names are recorded; values are not.
+
+| Behaviour | Signal |
+|---|---|
+| Made-up path requested first, then a sweep compared against that answer | `nonexistent_path_probe` |
+| Telling existing routes apart by 200, 403 and 404 answers | `forbidden_diff_fuzz` |
+| Many sign-in and SSO path spellings | `auth_path_variant_sweep` |
+| Password recovery, registration and reset-token abuse | `account_recovery_abuse` |
+| OAuth callback with forged code or state | `forged_oauth_callback` |
+| Double-slash, dot-segment or encoded spelling of a refused path | `path_normalization_probe` |
+| Source map or runtime config first, then the API routes they name | `client_bundle_recon_chain` |
+| Out-of-band callback domain in a request | `oob_callback_in_request` |
+| Header names of offensive tools | `offensive_tool_header` |
+| Successful web sign-in after a long run of failures | `auth_success_after_failures` |
+| Accepted SSH login after 10 or more failures from the same source | `ssh_auth_success_after_failures` |
+| Six or more SSH accounts tried from one source | `ssh_multi_account_attempt` |
+| Accepted SSH login after web probing from the same source | `ssh_login_after_web_probe` |
+| Varied requests under 2 seconds apart (weak) | `machine_cadence` |
+| Fixed User-Agent that Strix sends by default (weak) | `strix_fixed_ua` |
+
+A weak signal does not wake KYUU on its own.
+
+- For full coverage, log `$request_uri` rather than `$uri`. JSON logs can also include `http_x_artx_key` and `http_x_implant_token`.
+- Not covered: sign-in pages that answer 200 to a failed attempt, HTTP Basic, and OAuth token endpoints.
+- SSH events name the account and method of an accepted login. Account names from failed attempts are not stored.
+- Add administrator addresses to `auto_defense.ignore_cidrs` and `enforcement.allow_cidrs` before using auto mode. An address outside those lists that signs in after a long run of failures is blocked for the TTL. Behind NAT that address is shared by everyone in the office.
+
+`internal/fieldreplay` replays these behaviours as synthetic logs, next to ordinary traffic that must stay below the wake level. Print the coverage table:
+
+```sh
+go test -count=1 -v -run TestFieldReportCoverage ./internal/fieldreplay
+```
+
+### What a public site gives away
+
+`kyuu defend` reads the scripts a web target serves to browsers and reports public source maps, keys in bundles, runtime config files with secrets or internal addresses, debug error pages, and the API paths named in the code. It sends up to 36 additional GET requests per target. Scripts on hosts that are not configured targets are listed and not requested. Keys are stored as name, location, and SHA-256 fingerprint.
+
+### Options with a cost (off by default)
+
+**Behaviour rules.** `cloudflare.waf.behavior_rules` proposes Cloudflare rules that match what a request does instead of its address. `match_on` is required: `path_and_client` can challenge real visitors who share the pattern; `ja4` needs a Cloudflare Enterprise plan with Bot Management, and every client with the same TLS stack shares the value; `asn` affects every visitor from that network who sends the same path or client. `ja4` and `asn` rules are at most a challenge. Trusted addresses are excluded inside each expression. A rule that was rolled back or denied is not deployed again until `auto_defense.max_ttl` has passed.
+
+**Fake console.** `tarpit.fake_console` lets the tarpit sign-in succeed. An intruder may claim a break-in; the records shown are synthetic and traceable. See [deploy/tarpit/README.md](../deploy/tarpit/README.md#fake-console-off-by-default).
+
+**Decoy inference service.** `traps.inference_decoy` answers stolen decoy AI keys like an OpenAI-compatible server, and scanners like Ollama. `enabled`, `modes` (`openai`, `ollama`) and `capture` are required.
+
+- `capture: metadata` stores models, sizes, tool names, headers and host names. `capture: full` also stores request bodies: they may contain data stolen from third parties; stored encrypted and deleted after `retention_days` (default 14, at most 90). Without a vault passphrase the vault key file is next to the vault, so a copy of the whole directory can be decrypted.
+- `responder: builtin` uses no model. `responder: llm` spends tokens, and sends the intruder's prompts, which can include third-party data, to the configured model provider. `llm_daily_tokens` is required.
+- With direct blocking on, the first use of an internal key blocks the source, and its later requests are not seen.
+- The service speaks HTTP; TLS needs a reverse proxy listed in `trusted_proxies`. New decoys point at `public_base_url`; decoys already planted keep the callback URL.
+
+```yaml
+traps:
+  inference_decoy:
+    enabled: true
+    modes: [openai]
+    capture: metadata
+    listen_addr: 127.0.0.1:8088
+    public_base_url: https://llm.example.test
+    trusted_proxies: [127.0.0.1/32]
+```
+
+```sh
+./kyuu trap inference summary        # models, tools, and hosts named in requests
+./kyuu trap inference show <id>      # one request
+./kyuu trap inference delete --all
+```
+
+To run it on its own host, run `kyuu trap inference export-keys --output keys.json` on the main host, then `kyuu trap inference listen --keys keys.json` on the other host with its own small `kyuu.yaml`. The file holds SHA-256 values, key kinds, tiers and trap IDs, no keys or host names. `capture: metadata` needs no vault there; `capture: full` needs a separate one. Do not copy the main vault or the canary HMAC secret. Export again after new decoys are planned. Alerts go to the notifiers of that host.
+
+**Sign-in logs.** `cloud.idps[].sign_in_logs.enabled: true` reads Entra ID or Okta sign-in and audit logs and reports password spraying, sign-ins after a spray, service principal misuse, and credentials added to applications. Entra ID needs `AuditLog.Read.All` and a Microsoft Entra ID P1 license. Okta needs `okta.logs.read`. `service_principals_beta` reads a Microsoft Graph beta endpoint that Microsoft does not support for production. Sign-in events are not stored. Detections are kept for 7 days and name only accounts that signed in, or whose password was accepted, after an attack, and accounts that added a credential.
+
 ### 5-pillar Anti-ARTEX defense blueprint
 
 1. **SSH publickey-only authentication and rate limiting:** Disable password authentication, bind SSH to a private mesh interface (`tailscale0`) or apply atomic per-IP connection rate limits, and restrict non-standard origin ports (such as `8443`) to CDN/VPN CIDRs so direct origin scans cannot bypass edge WAFs.

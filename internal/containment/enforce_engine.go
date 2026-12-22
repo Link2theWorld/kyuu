@@ -99,6 +99,17 @@ type EnforcerConfig struct {
 	Clock      func() time.Time
 	NewID      func() string
 	Notify     func(ctx context.Context, n core.EnforcementNotice)
+	// WAFRules decides and reverts waf_rule actions. While it is nil, those calls fail and name the reason.
+	WAFRules WAFRuleActions
+}
+
+// WAFRuleActions runs waf_rule actions under the current configuration. HotDeployController does the work; the
+// implementation in internal/app builds it for each call.
+type WAFRuleActions interface {
+	ApproveWAFRule(ctx context.Context, id, actor, channel string) (WAFApprovalResult, error)
+	SettleWAFRule(ctx context.Context, id string) (core.EnforcementRecord, error)
+	RollbackWAFRule(ctx context.Context, id, actor, reason string) (core.EnforcementRecord, error)
+	ExpireWAFRules(ctx context.Context) (EnforcementReport, error)
 }
 
 // Enforcer classifies candidates and executes, queues, drafts or refuses them. Every state change is
@@ -713,6 +724,7 @@ func (e *Enforcer) expireLocked(ctx context.Context, rec *core.EnforcementRecord
 }
 
 func (e *Enforcer) finishPending(ctx context.Context, rec *core.EnforcementRecord, status core.EnforcementStatus, action, actor, channel string, now time.Time) error {
+	prev := *rec
 	rec.Status = status
 	rec.UpdatedAt = now
 	rec.Actor = actor
@@ -726,7 +738,16 @@ func (e *Enforcer) finishPending(ctx context.Context, rec *core.EnforcementRecor
 	if channel != "" {
 		details["channel"] = channel
 	}
-	return e.save(ctx, rec, action, actor, details)
+	// Another process can approve or close the action between the read and this write.
+	ok, err := swapRecord(ctx, e.cfg.Store, *rec, prev)
+	if err == nil && !ok {
+		err = fmt.Errorf("%w: %s changed meanwhile", ErrEnforcementNotPending, rec.ID)
+	}
+	if err != nil {
+		*rec = prev
+		return err
+	}
+	return e.ledger(action, actor, *rec, details)
 }
 
 // Approve executes a pending action after re-checking deny rules and anti-lockout guards.
@@ -736,6 +757,9 @@ func (e *Enforcer) Approve(ctx context.Context, idOrPrefix, actor, channel strin
 	rec, err := e.cfg.Store.GetEnforcementRecord(ctx, idOrPrefix)
 	if err != nil {
 		return core.EnforcementRecord{}, err
+	}
+	if rec.Kind == string(ActionWAFRule) {
+		return e.approveWAFLocked(ctx, rec, actor, channel)
 	}
 	if rec.Status != core.EnforcementPending {
 		return rec, ErrEnforcementNotPending
@@ -751,9 +775,6 @@ func (e *Enforcer) Approve(ctx context.Context, idOrPrefix, actor, channel strin
 	}
 	if mode != ModeAuto {
 		return rec, ErrEnforcementPaused
-	}
-	if rec.Kind == string(ActionWAFRule) {
-		return rec, fmt.Errorf("%w: waf_rule action %s must be approved via HotDeployController", ErrEnforcementInvalid, rec.ID)
 	}
 	c, err := DecodeCandidate(rec)
 	if err != nil {
@@ -779,6 +800,38 @@ func (e *Enforcer) Approve(ctx context.Context, idOrPrefix, actor, channel strin
 	return rec, err
 }
 
+// approveWAFLocked approves a queued WAF rule. A stopped or non-auto enforcement mode refuses it like any other action.
+func (e *Enforcer) approveWAFLocked(ctx context.Context, rec core.EnforcementRecord, actor, channel string) (core.EnforcementRecord, error) {
+	mode, err := e.effectiveModeLocked(ctx)
+	if err != nil {
+		return rec, err
+	}
+	if mode != ModeAuto {
+		return rec, ErrEnforcementPaused
+	}
+	if e.cfg.WAFRules == nil {
+		return rec, errWAFRulesUnavailable(rec.ID)
+	}
+	wasPending := rec.Status == core.EnforcementPending
+	res, err := e.cfg.WAFRules.ApproveWAFRule(ctx, rec.ID, actor, channel)
+	if res.Record.ID != "" {
+		rec = res.Record
+	}
+	if res.Requeued != nil {
+		next := *res.Requeued
+		next.Summary = core.SanitizeUntrustedText("Replaces "+rec.ID+", which was not applied because its rule changed under the current configuration. "+next.Summary, 200)
+		e.notify(ctx, next, "pending")
+	}
+	if wasPending && rec.Status == core.EnforcementActive {
+		e.notify(ctx, rec, "executed")
+	}
+	return rec, err
+}
+
+func errWAFRulesUnavailable(id string) error {
+	return fmt.Errorf("%w: waf_rule action %s cannot be changed here: this process has no WAF controller", ErrEnforcementInvalid, id)
+}
+
 // Reject closes a pending action. The same action is not proposed again until max_ttl has passed.
 func (e *Enforcer) Reject(ctx context.Context, idOrPrefix, actor, channel string) (core.EnforcementRecord, error) {
 	e.mu.Lock()
@@ -786,6 +839,11 @@ func (e *Enforcer) Reject(ctx context.Context, idOrPrefix, actor, channel string
 	rec, err := e.cfg.Store.GetEnforcementRecord(ctx, idOrPrefix)
 	if err != nil {
 		return core.EnforcementRecord{}, err
+	}
+	if rec.Kind == string(ActionWAFRule) && rec.Status == core.EnforcementApplying && e.cfg.WAFRules != nil {
+		if rec, err = e.cfg.WAFRules.SettleWAFRule(ctx, rec.ID); err != nil {
+			return rec, err
+		}
 	}
 	if rec.Status != core.EnforcementPending {
 		return rec, ErrEnforcementNotPending
@@ -804,11 +862,14 @@ func (e *Enforcer) Rollback(ctx context.Context, idOrPrefix, actor string) (core
 	if err != nil {
 		return core.EnforcementRecord{}, err
 	}
+	if rec.Kind == string(ActionWAFRule) && (rec.Status == core.EnforcementActive || rec.Status == core.EnforcementApplying) {
+		if e.cfg.WAFRules == nil {
+			return rec, errWAFRulesUnavailable(rec.ID)
+		}
+		return e.cfg.WAFRules.RollbackWAFRule(ctx, rec.ID, firstNonEmpty(strings.TrimSpace(actor), "unknown"), "manual")
+	}
 	if rec.Status != core.EnforcementActive {
 		return rec, ErrEnforcementNotActive
-	}
-	if rec.Kind == string(ActionWAFRule) {
-		return rec, fmt.Errorf("%w: waf_rule action %s must be rolled back via HotDeployController", ErrEnforcementInvalid, rec.ID)
 	}
 	err = e.rollbackLocked(ctx, &rec, firstNonEmpty(strings.TrimSpace(actor), "unknown"), "manual", e.now().Add(e.cfg.MaxTTL))
 	return rec, err
@@ -866,12 +927,20 @@ func (e *Enforcer) Off(ctx context.Context, actor string) (OffReport, error) {
 		return rep, err
 	}
 	now := e.now()
-	active, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Statuses: []core.EnforcementStatus{core.EnforcementActive}})
+	active, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Statuses: []core.EnforcementStatus{core.EnforcementActive, core.EnforcementApplying}})
 	if err != nil {
 		return rep, err
 	}
 	for i := range active {
 		if active[i].Kind == string(ActionWAFRule) {
+			if e.cfg.WAFRules == nil {
+				continue
+			}
+			if _, err := e.cfg.WAFRules.RollbackWAFRule(ctx, active[i].ID, actor, "off"); err != nil {
+				rep.Errors = append(rep.Errors, active[i].ID+": "+err.Error())
+			} else {
+				rep.RolledBack = append(rep.RolledBack, active[i].ID)
+			}
 			continue
 		}
 		if err := e.rollbackLocked(ctx, &active[i], actor, "off", now); err != nil {
@@ -885,11 +954,19 @@ func (e *Enforcer) Off(ctx context.Context, actor string) (OffReport, error) {
 		return rep, err
 	}
 	for i := range pending {
+		prev := pending[i]
 		pending[i].Status = core.EnforcementRejected
 		pending[i].Actor = actor
 		pending[i].ExpiresAt = timePtr(now)
 		pending[i].UpdatedAt = now
-		if err := e.save(ctx, &pending[i], LedgerEnforcementRejected, actor, map[string]string{"why": "off"}); err != nil {
+		ok, err := swapRecord(ctx, e.cfg.Store, pending[i], prev)
+		if err == nil && !ok {
+			err = fmt.Errorf("%w: %s changed meanwhile", ErrEnforcementNotPending, prev.ID)
+		}
+		if err == nil {
+			err = e.ledger(LedgerEnforcementRejected, actor, pending[i], map[string]string{"why": "off"})
+		}
+		if err != nil {
 			rep.Errors = append(rep.Errors, err.Error())
 			continue
 		}
@@ -939,6 +1016,14 @@ func (e *Enforcer) ExpireDue(ctx context.Context) (EnforcementReport, error) {
 	recs, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Statuses: []core.EnforcementStatus{core.EnforcementPending, core.EnforcementActive}})
 	if err != nil {
 		return rep, err
+	}
+	if e.cfg.WAFRules != nil {
+		waf, werr := e.cfg.WAFRules.ExpireWAFRules(ctx)
+		rep.Outcomes = append(rep.Outcomes, waf.Outcomes...)
+		rep.Errors = append(rep.Errors, waf.Errors...)
+		if werr != nil {
+			rep.Errors = append(rep.Errors, "waf_rule: "+werr.Error())
+		}
 	}
 	for i := range recs {
 		rec := recs[i]

@@ -631,12 +631,15 @@ func runTrapCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 		}
 		return app.ExitOK
 
+	case "inference":
+		return runTrapInferenceCmd(ctx, g, rest, stdout, stderr)
+
 	case "help":
 		printTopicHelp(stdout, "trap")
 		return app.ExitOK
 
 	default:
-		printOperationalErrorCode(*g, stderr, fmt.Errorf("unknown trap subcommand %q (want 'plan', 'test', or 'listen')", sub), app.ExitUsageError)
+		printOperationalErrorCode(*g, stderr, fmt.Errorf("unknown trap subcommand %q (want 'plan', 'test', 'listen', or 'inference')", sub), app.ExitUsageError)
 		return app.ExitUsageError
 	}
 }
@@ -976,6 +979,14 @@ func runMCPCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout,
 }
 
 func runTarpitCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "trace":
+			return runTarpitTraceCmd(ctx, g, args[1:], stdout, stderr)
+		case "decoy-hashes":
+			return runTarpitDecoyHashesCmd(ctx, g, args[1:], stdout, stderr)
+		}
+	}
 	fs := flag.NewFlagSet("tarpit", flag.ContinueOnError)
 	bindGlobalFlags(fs, g)
 
@@ -985,6 +996,7 @@ func runTarpitCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdo
 	fs.IntVar(&opts.DailyTokenBudget, "daily-token-budget", 20000, "Hard daily LLM token ceiling before static template fallback")
 	fs.IntVar(&opts.PerIPRPM, "per-ip-rpm", 30, "Per-source-IP dynamic synthesis calls per minute")
 	fs.BoolVar(&opts.AllowUnisolatedDevTest, "allow-unisolated-dev-test", false, "Test-only bypass for container isolation preflight")
+	bindTarpitFakeConsoleFlags(fs, &opts.FakeConsole)
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
 	if err != nil {
@@ -1064,6 +1076,7 @@ Commands:
   trap plan             Recommend two-tier canary placements and write deployment bundle
   trap test             Run authenticated end-to-end canary callback self-test
   trap listen           Answer Postgres and SMTP decoy logins, alerts only
+  trap inference        Answer stolen decoy AI keys like OpenAI and Ollama servers, inspect captures
   egress                Audit outbound firewall policy, active connections, and allowlist drafts
   approve               Execute human-approved time-bounded Cloudflare WAF mitigation
   waf                   Inspect, preview, author/modify, or roll back Cloudflare and local WAF rules
@@ -1175,6 +1188,7 @@ Flags:
   kyuu trap test [--trap-id <id>] [--callback-url <url>]
   kyuu trap listen [--postgres <addr|off>] [--smtp <addr|off>]
                    [--max-conns <n>] [--daily-bytes <n>]
+  kyuu trap inference <listen|list|show|summary|delete|purge|export-keys>
 `)
 	case "egress":
 		_, _ = fmt.Fprint(w, `Usage:
@@ -1267,7 +1281,7 @@ Flags:
   --db <path>                  Isolated SQLite database path for 90-day sanitized telemetry
   --daily-token-budget <int>   Hard daily LLM token ceiling before static fallback (default 20000)
   --per-ip-rpm <int>           Per-source-IP dynamic synthesis calls per minute (default 30)
-`)
+`+tarpitConsoleHelp)
 	case "ask":
 		_, _ = fmt.Fprint(w, `Usage:
   kyuu ask "<query>" [--limit <n>] [--json] [--provider claude-code|codex|antigravity] [--llm-model <model>]

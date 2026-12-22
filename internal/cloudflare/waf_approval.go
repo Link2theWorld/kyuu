@@ -484,7 +484,9 @@ func (g *WAFApprovalGate) TrackAppliedRules(rules []WAFAppliedRule) {
 	for _, r := range rules {
 		id := strings.TrimSpace(r.RuleID)
 		if i, ok := seen[id]; ok {
-			if r.SeparatelyPersisted() {
+			// A second record without a previous state is a refreshed behavior rule; its later expiry applies.
+			refreshed := !r.WasUpdated && !g.appliedRules[i].WasUpdated && r.ExpiresAt.After(g.appliedRules[i].ExpiresAt)
+			if r.SeparatelyPersisted() || refreshed {
 				g.appliedRules[i] = r
 			}
 			continue
@@ -938,6 +940,11 @@ func (g *WAFApprovalGate) UpsertCustomRule(
 		if prev == nil {
 			return WAFAppliedRule{}, fmt.Errorf("cloudflare: rule %s not found in ruleset %s", norm.RuleID, rs.ID)
 		}
+		if norm.Predicate.Behavior != nil {
+			if managed, _, _ := ParseKYUUWAFDescription(prev.Description); !managed {
+				return WAFAppliedRule{}, fmt.Errorf("cloudflare: rule %s was not created by KYUU; behavior rules never modify it", norm.RuleID)
+			}
+		}
 		existingRulesetID = rs.ID
 	}
 
@@ -994,7 +1001,7 @@ func (g *WAFApprovalGate) UpsertCustomRule(
 		Expression:  expr,
 		Description: desc,
 		Enabled:     true,
-		RateLimit:   toCFRateLimitPayload(norm.RateLimit),
+		RateLimit:   toCFRateLimitPayload(norm.EffectiveCloudflareRateLimit()),
 	}
 
 	applied := WAFAppliedRule{
@@ -1017,12 +1024,16 @@ func (g *WAFApprovalGate) UpsertCustomRule(
 		}
 		applied.RulesetID = existingRulesetID
 		applied.RuleID = norm.RuleID
-		applied.WasUpdated = true
-		applied.PreviousExpression = prev.Expression
-		applied.PreviousAction = WAFAction(prev.Action)
-		applied.PreviousDescription = prev.Description
-		applied.PreviousEnabled = prev.Enabled
-		applied.PreviousRateLimit = fromCFRateLimitPayload(prev.RateLimit)
+		// Refreshing a behavior rule extends the same KYUU rule. No previous state is kept, so expiry and
+		// rollback delete the rule instead of restoring its earlier copy.
+		if norm.Predicate.Behavior == nil {
+			applied.WasUpdated = true
+			applied.PreviousExpression = prev.Expression
+			applied.PreviousAction = WAFAction(prev.Action)
+			applied.PreviousDescription = prev.Description
+			applied.PreviousEnabled = prev.Enabled
+			applied.PreviousRateLimit = fromCFRateLimitPayload(prev.RateLimit)
+		}
 	} else {
 		rsID, rID, perr := g.pushRulePayloadToPhase(ctx, token, zid, phase, reqID, payload)
 		if perr != nil {
@@ -1097,7 +1108,7 @@ func (g *WAFApprovalGate) pushRulePayloadToPhase(ctx context.Context, token, zon
 
 	resp, err := g.httpClient().Do(httpReq)
 	if err != nil {
-		return "", "", fmt.Errorf("cloudflare: POST %s rule failed: %w", phase, err)
+		return "", "", unconfirmedWrite(fmt.Errorf("cloudflare: POST %s rule failed: %w", phase, err), false)
 	}
 	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
 	_ = resp.Body.Close()
@@ -1115,7 +1126,7 @@ func (g *WAFApprovalGate) pushRulePayloadToPhase(ctx context.Context, token, zon
 
 		putResp, err := g.httpClient().Do(putReq)
 		if err != nil {
-			return "", "", fmt.Errorf("cloudflare: PUT %s entrypoint failed: %w", phase, err)
+			return "", "", unconfirmedWrite(fmt.Errorf("cloudflare: PUT %s entrypoint failed: %w", phase, err), false)
 		}
 		respBytes, _ = io.ReadAll(io.LimitReader(putResp.Body, 2*1024*1024))
 		_ = putResp.Body.Close()
@@ -1123,15 +1134,15 @@ func (g *WAFApprovalGate) pushRulePayloadToPhase(ctx context.Context, token, zon
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", "", fmt.Errorf("cloudflare: rulesets API rejected rule with HTTP %d", resp.StatusCode)
+		return "", "", writeStatusError(fmt.Errorf("cloudflare: rulesets API rejected rule with HTTP %d", resp.StatusCode), resp.StatusCode)
 	}
 
 	var env cfEnvelope[cfRuleset]
 	if err := json.Unmarshal(respBytes, &env); err != nil {
-		return "", "", fmt.Errorf("cloudflare: decode ruleset response: %w", err)
+		return "", "", unconfirmedWrite(fmt.Errorf("cloudflare: decode ruleset response: %w", err), true)
 	}
 	if !env.Success {
-		return "", "", errors.New("cloudflare: rulesets API returned success=false")
+		return "", "", unconfirmedWrite(errors.New("cloudflare: rulesets API returned success=false"), true)
 	}
 	rulesetID = env.Result.ID
 	if len(env.Result.Rules) > 0 {
@@ -1159,19 +1170,19 @@ func (g *WAFApprovalGate) patchCustomFirewallRule(ctx context.Context, token, zo
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := g.httpClient().Do(req)
 	if err != nil {
-		return fmt.Errorf("cloudflare: PATCH WAF rule %s failed: %w", ruleID, err)
+		return unconfirmedWrite(fmt.Errorf("cloudflare: PATCH WAF rule %s failed: %w", ruleID, err), false)
 	}
 	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
 	_ = resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("cloudflare: PATCH WAF rule %s returned HTTP %d", ruleID, resp.StatusCode)
+		return writeStatusError(fmt.Errorf("cloudflare: PATCH WAF rule %s returned HTTP %d", ruleID, resp.StatusCode), resp.StatusCode)
 	}
 	var env cfEnvelope[json.RawMessage]
 	if err := json.Unmarshal(respBytes, &env); err != nil {
-		return fmt.Errorf("cloudflare: decode PATCH WAF rule response: %w", err)
+		return unconfirmedWrite(fmt.Errorf("cloudflare: decode PATCH WAF rule response: %w", err), true)
 	}
 	if !env.Success {
-		return errors.New("cloudflare: PATCH WAF rule returned success=false")
+		return unconfirmedWrite(errors.New("cloudflare: PATCH WAF rule returned success=false"), true)
 	}
 	return nil
 }

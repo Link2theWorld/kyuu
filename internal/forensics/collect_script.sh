@@ -157,7 +157,7 @@ sanitize_forensic_stream() {
         rest = line
         while (1) {
             low_rest = tolower(rest)
-            if (!match(low_rest, /--(password|passwd|secret|token|api-key|apikey|access-key|private-key)([[:space:]]+|=)[^[:space:]"'\'';]+/)) {
+            if (!match(low_rest, /--(password|passwd|secret|token|auth|key|keyfile|api-key|apikey|access-key|private-key)([[:space:]]+|=)[^[:space:]"'\'';]+/)) {
                 break
             }
             pre = substr(rest, 1, RSTART - 1)
@@ -180,7 +180,7 @@ sanitize_forensic_stream() {
         rest = line
         while (1) {
             low_rest = tolower(rest)
-            if (!match(low_rest, /([a-z0-9_.-]+_pwd|[a-z0-9_.-]*(password|passwd|secret|api_key|apikey|access_token|auth_token|private_key|secret_key|client_secret|db_pass|token))[[:space:]]*[:=][[:space:]]*['\''"]?[^[:space:]"'\'';#]+['\''"]?/)) {
+            if (!match(low_rest, /([a-z0-9_.-]+_pwd|[a-z0-9_.-]*(password|passwd|secret|api_key|api-key|apikey|access_token|auth_token|private_key|secret_key|client_secret|db_pass|token))[[:space:]]*[:=][[:space:]]*['\''"]?[^[:space:]"'\'';#]+['\''"]?/)) {
                 break
             }
             pre = substr(rest, 1, RSTART - 1)
@@ -737,7 +737,550 @@ if [ -r "${ETC_DIR}/passwd" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 8. ai_services
+# 8. host_artifacts
+#    Script files in web roots, probe files and accounts, MySQL log settings,
+#    tunnel tool files, and resolver names. File content is never printed:
+#    a file is reduced to its metadata, a hash, and marker names. Limits on
+#    depth, count, bytes, and run time apply; a limit that was hit is reported.
+# ---------------------------------------------------------------------------
+echo "===KYUU_FORENSIC:host_artifacts==="
+HA_TAB=$(printf '\t')
+HA_NL='
+'
+HA_MAX_DEPTH=10
+HA_MAX_FILES=20000
+HA_MAX_READ=2000
+HA_MAX_READ_BYTES=524288
+HA_MAX_ROOTS=48
+HA_MAX_SECONDS=60
+HA_BATCH=200
+HA_START=$(date +%s 2>/dev/null || echo 0)
+HA_LIMITS=""
+HA_TIMEOUT=""
+if command -v timeout >/dev/null 2>&1 && timeout 5 true </dev/null >/dev/null 2>&1; then
+    HA_TIMEOUT="timeout 20"
+fi
+
+ha_limit() {
+    case ",$HA_LIMITS," in
+        *",$1,"*) ;;
+        *) HA_LIMITS="${HA_LIMITS:+${HA_LIMITS},}$1" ;;
+    esac
+}
+
+ha_expired() {
+    ha_now=$(date +%s 2>/dev/null || echo 0)
+    [ $((ha_now - HA_START)) -ge "$HA_MAX_SECONDS" ]
+}
+
+ha_clean() {
+    printf '%s' "$1" | tr '\001-\037\177' ' ' | cut -c 1-512
+}
+
+# ha_batches CMD reads paths from stdin and calls CMD with up to HA_BATCH paths at a time.
+ha_batches() {
+    hab_cmd="$1"
+    set --
+    while IFS= read -r hab_f; do
+        [ -n "$hab_f" ] || continue
+        set -- "$@" "$hab_f"
+        if [ "$#" -ge "$HA_BATCH" ]; then
+            if ha_expired; then
+                echo "T${HA_TAB}time"
+                return 0
+            fi
+            "$hab_cmd" "$@" </dev/null || true
+            set --
+        fi
+    done
+    if [ "$#" -gt 0 ]; then
+        "$hab_cmd" "$@" </dev/null || true
+    fi
+    return 0
+}
+
+HA_STAT="none"
+if stat -c '%Y' / >/dev/null 2>&1; then
+    HA_STAT="gnu"
+elif stat -f '%m' / >/dev/null 2>&1; then
+    HA_STAT="bsd"
+fi
+
+# mtime ctime mode owner uid size path
+ha_stat_files() {
+    case "$HA_STAT" in
+        gnu) stat -c "S${HA_TAB}%Y${HA_TAB}%Z${HA_TAB}%a${HA_TAB}%U${HA_TAB}%u${HA_TAB}%s${HA_TAB}%n" -- "$@" 2>/dev/null || true ;;
+        bsd) stat -f "S${HA_TAB}%m${HA_TAB}%c${HA_TAB}%Lp${HA_TAB}%Su${HA_TAB}%u${HA_TAB}%z${HA_TAB}%N" -- "$@" 2>/dev/null || true ;;
+    esac
+}
+
+ha_hash_files() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum -- "$@" 2>/dev/null || true
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 -- "$@" 2>/dev/null || true
+    fi
+}
+
+ha_mark_files() {
+    grep -l -i -E -e "$HA_PATTERN" -- "$@" 2>/dev/null || true
+}
+
+HA_FN='(^|[^A-Za-z0-9_>:$])'
+HA_IN='\$_(GET|POST|REQUEST|COOKIE|FILES|SERVER[[:space:]]*\[[[:space:]]*.HTTP_)'
+HA_EXEC='(system|shell_exec|passthru|popen|proc_open|pcntl_exec|exec)[[:space:]]*\('
+HA_DECODE='(gzinflate|gzuncompress|gzdecode|base64_decode|str_rot13|rawurldecode|strrev)[[:space:]]*\('
+# One "name pattern" line per content marker. Patterns are extended regular expressions, case ignored.
+ha_markers() {
+    printf '%s\n' \
+        "php_request_to_exec (${HA_FN}(eval|system|shell_exec|passthru|popen|proc_open|pcntl_exec)|(^|[^A-Za-z0-9_>:\$.])exec)[[:space:]]*\([^;]{0,200}${HA_IN}" \
+        "php_request_to_assert ${HA_FN}assert[[:space:]]*\([[:space:]]*@?${HA_IN}" \
+        "php_decode_to_eval ${HA_FN}(eval|assert)[[:space:]]*\([[:space:]]*@?${HA_DECODE}" \
+        'php_request_callable \$_(GET|POST|REQUEST|COOKIE)[[:space:]]*\[[^]]{1,64}\][[:space:]]*\(' \
+        "php_exec_call ${HA_FN}${HA_EXEC}" \
+        "php_eval_call ${HA_FN}(eval|create_function)[[:space:]]*\(" \
+        "php_request_input ${HA_IN}|php://input" \
+        'jsp_process Runtime\.getRuntime|ProcessBuilder' \
+        'jsp_request_input request\.(getParameter|getHeader|getInputStream|getReader|getQueryString)' \
+        'jsp_class_load defineClass|URLClassLoader|extends[[:space:]]+ClassLoader' \
+        'asp_process Process\.Start|ProcessStartInfo|WScript\.Shell|Shell\.Application' \
+        'asp_request_input (^|[^A-Za-z0-9_])Request[[:space:]]*(\[|\(|\.(Form|QueryString|Item|Params|Headers|InputStream|BinaryRead|Files|Cookies))' \
+        'asp_eval_request (eval|execute|executeglobal)[[:space:]]*\(?[[:space:]]*\(?Request[[:space:]]*[[(.]' \
+        'asp_assembly_load Assembly\.Load' \
+        'cfm_execute <cfexecute' \
+        'cfm_request_input #(form|url|cgi)\.' \
+        'database_log_header (mysqld|mariadbd)[^[:cntrl:]]{0,200}started with:'
+}
+
+# ha_find_scripts ROOT [find arguments that prune roots listed before]
+ha_find_scripts() {
+    hfs_root="$1"
+    shift
+    $HA_TIMEOUT find -H "$hfs_root" -maxdepth "$HA_MAX_DEPTH" "$@" \
+        \( -name .git -o -name .svn -o -name node_modules \) -prune -o \
+        -type f \( -iname '*.php' -o -iname '*.php[3-8]' -o -iname '*.phtml' -o -iname '*.phar' \
+        -o -iname '*.jsp' -o -iname '*.jspx' -o -iname '*.asp' -o -iname '*.aspx' -o -iname '*.ashx' \
+        -o -iname '*.war' -o -iname '*.cfm' \) -print </dev/null 2>/dev/null || echo "!incomplete"
+}
+
+HA_ROOTS=""
+HA_ROOT_COUNT=0
+# ha_add_root PATH SOURCE remembers one web root. System directories are not roots.
+ha_add_root() {
+    har_p="${1%/}"
+    case "$har_p" in
+        /*) ;;
+        *) return 0 ;;
+    esac
+    case "$har_p" in
+        *[!A-Za-z0-9._/@+\ -]*|*/../*|*/..) return 0 ;;
+        /etc|/etc/*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/run|/run/*|/bin|/sbin|/lib|/lib64|/boot|/boot/*) return 0 ;;
+        /usr|/usr/bin|/usr/sbin|/usr/lib|/usr/share|/usr/local|/var|/var/lib|/home|/root|/opt|/srv|/tmp|/mnt|/media) return 0 ;;
+    esac
+    case "${HA_NL}${HA_ROOTS}" in
+        *"${HA_NL}${har_p}${HA_TAB}"*) return 0 ;;
+    esac
+    [ -d "${ROOT_PREFIX}${har_p}" ] || return 0
+    if [ -n "$ROOT_PREFIX" ] && [ -L "${ROOT_PREFIX}${har_p}" ]; then
+        return 0
+    fi
+    if [ "$HA_ROOT_COUNT" -ge "$HA_MAX_ROOTS" ]; then
+        ha_limit roots
+        return 0
+    fi
+    HA_ROOT_COUNT=$((HA_ROOT_COUNT + 1))
+    HA_ROOTS="${HA_ROOTS}${har_p}${HA_TAB}$2${HA_NL}"
+    return 0
+}
+
+# ha_add_roots SOURCE LIST takes one path per line.
+ha_add_roots() {
+    har_list=$(printf '%s\n' "$2" | head -n 256 || true)
+    set -f
+    har_ifs=$IFS
+    IFS=$HA_NL
+    for har_i in $har_list; do
+        IFS=$har_ifs
+        ha_add_root "$har_i" "$1"
+        IFS=$HA_NL
+    done
+    IFS=$har_ifs
+    set +f
+    return 0
+}
+
+ha_config_paths() {
+    hcp_kind="$1"
+    hcp_file="$2"
+    head -n 5000 "$hcp_file" 2>/dev/null | awk -v kind="$hcp_kind" '
+    function unquote(s) {
+        gsub(/^[ \t]+|[ \t;{]+$/, "", s)
+        gsub(/^["\047]|["\047]$/, "", s)
+        return s
+    }
+    kind != "tomcat" { sub(/^[ \t]*#.*/, "") }
+    kind == "nginx" {
+        rest = $0
+        while (match(rest, /(^|[ \t;{])root[ \t]+[^;]+;/)) {
+            seg = substr(rest, RSTART, RLENGTH)
+            rest = substr(rest, RSTART + RLENGTH)
+            sub(/^[ \t;{]*root[ \t]+/, "", seg)
+            print unquote(seg)
+        }
+    }
+    kind == "apache" && tolower($1) == "documentroot" { sub(/^[ \t]*[^ \t]+[ \t]+/, ""); print unquote($0) }
+    kind == "caddy" && $1 == "root" { print unquote(($2 ~ /^\//) ? $2 : $3) }
+    kind == "tomcat" {
+        rest = $0
+        while (match(rest, /(appBase|docBase)="[^"]+"/)) {
+            seg = substr(rest, RSTART, RLENGTH)
+            rest = substr(rest, RSTART + RLENGTH)
+            sub(/^[^"]*"/, "", seg)
+            sub(/"$/, "", seg)
+            print seg
+        }
+    }' || true
+}
+
+HA_ROOT_CONFIGS_DENIED=0
+ha_scan_config() {
+    hsc_kind="$1"
+    hsc_real="$2"
+    [ -f "$hsc_real" ] || return 0
+    hsc_disp=$(strip_prefix_path "$hsc_real")
+    if [ ! -r "$hsc_real" ]; then
+        HA_ROOT_CONFIGS_DENIED=$((HA_ROOT_CONFIGS_DENIED + 1))
+        return 0
+    fi
+    hsc_paths=$(ha_config_paths "$hsc_kind" "$hsc_real" || true)
+    if [ "$hsc_kind" = "tomcat" ]; then
+        hsc_base=${hsc_disp%/*}
+        case "$hsc_base" in
+            /etc/tomcat*) hsc_base="/var/lib/${hsc_base#/etc/}" ;;
+            *) hsc_base=${hsc_base%/*} ;;
+        esac
+        hsc_paths=$(printf '%s\n' "$hsc_paths" | awk -v b="$hsc_base" 'NF > 0 { print ($0 ~ /^\//) ? $0 : b "/" $0 }' || true)
+    fi
+    ha_add_roots "${hsc_kind}:$(ha_clean "$hsc_disp")" "$hsc_paths"
+    return 0
+}
+
+for ha_cfg in \
+    "${ETC_DIR}/nginx/nginx.conf" "${ETC_DIR}/nginx/conf.d"/*.conf "${ETC_DIR}/nginx/sites-enabled"/* \
+    "${ROOT_PREFIX}/usr/local/nginx/conf/nginx.conf" "${ROOT_PREFIX}/usr/local/nginx/conf/vhost"/*.conf \
+    "${ROOT_PREFIX}/usr/local/openresty/nginx/conf/nginx.conf" \
+    "${ROOT_PREFIX}/www/server/panel/vhost/nginx"/*.conf
+do
+    ha_scan_config nginx "$ha_cfg"
+done
+for ha_cfg in \
+    "${ETC_DIR}/apache2/apache2.conf" "${ETC_DIR}/apache2/sites-enabled"/* \
+    "${ETC_DIR}/httpd/conf/httpd.conf" "${ETC_DIR}/httpd/conf.d"/*.conf \
+    "${ROOT_PREFIX}/usr/local/apache2/conf/httpd.conf" \
+    "${ROOT_PREFIX}/www/server/panel/vhost/apache"/*.conf
+do
+    ha_scan_config apache "$ha_cfg"
+done
+for ha_cfg in "${ETC_DIR}/caddy/Caddyfile" "${ETC_DIR}/caddy/conf.d"/*; do
+    ha_scan_config caddy "$ha_cfg"
+done
+for ha_cfg in \
+    "${ETC_DIR}/tomcat"*/server.xml "${ROOT_PREFIX}/opt/tomcat"*/conf/server.xml \
+    "${ROOT_PREFIX}/usr/local/tomcat"*/conf/server.xml "${ROOT_PREFIX}/opt/apache-tomcat"*/conf/server.xml
+do
+    ha_scan_config tomcat "$ha_cfg"
+done
+
+if [ -d "$PROC_DIR" ]; then
+    ha_bases=$(grep -l -e '-Dcatalina\.base=/' "$PROC_DIR"/[0-9]*/cmdline </dev/null 2>/dev/null | head -n 16 | while IFS= read -r ha_pc; do
+        tr '\000' '\n' < "$ha_pc" 2>/dev/null | awk '/^-Dcatalina\.base=\// { sub(/^-Dcatalina\.base=/, ""); print $0 "/webapps"; exit }' || true
+    done || true)
+    ha_add_roots "tomcat:process" "$ha_bases"
+fi
+
+HA_CTR_COUNT=0
+HA_CTR_DENIED=0
+if [ -d "${VAR_DIR}/lib/docker" ] && ! ls "${VAR_DIR}/lib/docker/containers" >/dev/null 2>&1; then
+    HA_CTR_DENIED=1
+fi
+for ha_ctr in "${VAR_DIR}/lib/docker/containers"/*/config.v2.json; do
+    [ -f "$ha_ctr" ] && [ -r "$ha_ctr" ] || continue
+    [ "$HA_CTR_COUNT" -lt 256 ] || break
+    HA_CTR_COUNT=$((HA_CTR_COUNT + 1))
+    ha_cid=${ha_ctr%/config.v2.json}
+    ha_cid=${ha_cid##*/}
+    ha_mroots=$(tr ',' '\n' < "$ha_ctr" 2>/dev/null | awk '
+    {
+        if (match($0, /"Source":"[^"]*"/)) src = substr($0, RSTART + 10, RLENGTH - 11)
+        if (match($0, /"Destination":"[^"]*"/)) {
+            dst = substr($0, RSTART + 15, RLENGTH - 16)
+            if (src != "" && dst ~ /^(\/var\/www|\/usr\/share\/nginx\/html|\/usr\/local\/apache2\/htdocs|\/usr\/local\/tomcat\/webapps|\/opt\/bitnami|\/srv)(\/|$)/) print src
+            src = ""
+        }
+    }' | head -n 16 || true)
+    ha_add_roots "container:$(ha_clean "$ha_cid" | cut -c 1-12)" "$ha_mroots"
+done
+
+for ha_r in \
+    "${VAR_DIR}/www" "${ROOT_PREFIX}/usr/share/nginx/html" "${ROOT_PREFIX}/usr/local/nginx/html" \
+    "${ROOT_PREFIX}/srv/www" "${ROOT_PREFIX}/srv/http" "${ROOT_PREFIX}/usr/local/apache2/htdocs" \
+    "${ROOT_PREFIX}/www/wwwroot" "${VAR_DIR}/lib/tomcat"*/webapps "${ROOT_PREFIX}/opt/tomcat"*/webapps \
+    "${ROOT_PREFIX}/opt/apache-tomcat"*/webapps "${ROOT_PREFIX}/usr/local/tomcat"*/webapps \
+    "${ROOT_PREFIX}/home"/*/public_html
+do
+    [ -d "$ha_r" ] || continue
+    ha_add_root "$(strip_prefix_path "$ha_r")" "default"
+done
+
+printf 'HA_SCAN\tversion=1\tmax_depth=%s\tmax_files=%s\tmax_read=%s\tmax_read_bytes=%s\tmax_seconds=%s\tstat=%s\tconfigs_denied=%s\tcontainers_denied=%s\n' \
+    "$HA_MAX_DEPTH" "$HA_MAX_FILES" "$HA_MAX_READ" "$HA_MAX_READ_BYTES" "$HA_MAX_SECONDS" "$HA_STAT" "$HA_ROOT_CONFIGS_DENIED" "$HA_CTR_DENIED"
+
+if [ -n "$ROOT_PREFIX" ] && [ -r "${ROOT_PREFIX}/forensics/host_artifacts.tsv" ]; then
+    sanitize_forensic_stream < "${ROOT_PREFIX}/forensics/host_artifacts.tsv"
+fi
+
+HA_FILES=""
+HA_FILE_COUNT=0
+HA_ROOT_ID=0
+HA_DONE=""
+set -f
+ha_ifs=$IFS
+IFS=$HA_NL
+for ha_line in $HA_ROOTS; do
+    ha_rp=${ha_line%%"$HA_TAB"*}
+    ha_rs=${ha_line#*"$HA_TAB"}
+    ha_real="${ROOT_PREFIX}${ha_rp}"
+    HA_ROOT_ID=$((HA_ROOT_ID + 1))
+    ha_state="ok"
+    ha_n=0
+    ha_odd=0
+    ha_covered=0
+    set --
+    for ha_prev in $HA_DONE; do
+        case "$ha_rp" in "$ha_prev"/*) ha_covered=1 ;; esac
+        case "$ha_prev" in "$ha_rp"/*) set -- "$@" -path "${ROOT_PREFIX}${ha_prev}" -prune -o ;; esac
+    done
+    IFS=$ha_ifs
+    HA_DONE="${HA_DONE}${ha_rp}${HA_NL}"
+    if [ "$ha_covered" = "1" ]; then
+        ha_state="covered"
+    elif ha_expired; then
+        ha_state="not_scanned"
+        ha_limit time
+    elif [ ! -r "$ha_real" ] || [ ! -x "$ha_real" ]; then
+        ha_state="denied"
+    else
+        # Paths with control characters or backslashes, or over 512 bytes, are counted, not listed.
+        ha_left=$((HA_MAX_FILES - HA_FILE_COUNT))
+        ha_found=$(ha_find_scripts "$ha_real" "$@" | awk -v max="$ha_left" '
+            $0 == "!incomplete" { bad = 1; next }
+            /[\001-\037\177\\]/ || !/^\// || length($0) > 512 { odd++; next }
+            n >= max { over = 1; exit }
+            { n++; print }
+            END { printf "!%d %d %d %d\n", n, odd, over, bad }' || true)
+        ha_tail=${ha_found##*!}
+        ha_found=${ha_found%!*}
+        # shellcheck disable=SC2086
+        set -- $ha_tail
+        ha_n=${1:-0}
+        ha_odd=${2:-0}
+        if [ "${3:-0}" = "1" ]; then
+            ha_state="truncated"
+            ha_limit files
+        elif [ "${4:-0}" = "1" ]; then
+            ha_state="partial"
+        fi
+        HA_FILES="${HA_FILES}${ha_found}"
+        HA_FILE_COUNT=$((HA_FILE_COUNT + ha_n))
+    fi
+    ha_owner=$(ha_stat_files "$ha_real" | awk -F'\t' '{ print $5; exit }' || true)
+    ha_dep=$(ha_stat_files "$ha_real/.git/FETCH_HEAD" "$ha_real/.git/ORIG_HEAD" "$ha_real/.git/HEAD" "$ha_real/.git/index" \
+        "$ha_real/vendor/composer/installed.json" "$ha_real/composer.lock" "$ha_real/../composer.lock" "$ha_real/../.git/index" \
+        | awk -F'\t' '{ s = s (s == "" ? "" : ",") $2 } END { print s }' || true)
+    printf 'HA_ROOT\tid=%s\tpath=%s\tsource=%s\towner=%s\tstatus=%s\tfiles=%s\tskipped_names=%s\tdeploy_times=%s\n' \
+        "$HA_ROOT_ID" "$ha_rp" "$ha_rs" "$(ha_clean "${ha_owner:-unknown}")" "$ha_state" "$ha_n" "$ha_odd" "$ha_dep"
+    IFS=$HA_NL
+done
+IFS=$ha_ifs
+set +f
+
+if [ -n "$HA_FILES" ]; then
+    HA_META=$(printf '%s\n' "$HA_FILES" | awk 'NF > 0 && !seen[$0]++' | ha_batches ha_stat_files || true)
+    # Read order: unusual directories and short numbered names first, then the newest files.
+    HA_READ=$(printf '%s\n' "$HA_META" | awk -F'\t' -v cap="$HA_MAX_READ_BYTES" '
+        $1 == "S" && $7 + 0 <= cap {
+            p = tolower($8)
+            t = ($2 > $3) ? $2 : $3
+            pri = 2
+            if (p ~ /\/(upload|uploads|uploadfile|uploadfiles|userfiles|attachment|attachments|avatar|avatars|files|image|images|img|imgs|media|cache|caches|tmp|temp)\//) pri = 1
+            if (p ~ /\/(\.[^\/]*|[a-z]{1,2}[0-9]{3,4}[a-z]?\.[a-z]+|artx[^\/]*|pwn[^\/]*|artex-probe[^\/]*)$/) pri = 0
+            printf "%d\t%s\t%s\n", pri, t, $8
+        }' | sort -t "$HA_TAB" -k1,1n -k2,2nr 2>/dev/null | head -n "$HA_MAX_READ" | cut -f 3- || true)
+    {
+        printf '%s\n' "$HA_META"
+        if [ -n "$HA_READ" ]; then
+            printf '%s\n' "$HA_READ" | awk '{ print "R\t" $0 }'
+            printf '%s\n' "$HA_READ" | ha_batches ha_hash_files | awk '/^T\t/ { print; next } /^[0-9a-f]+  \// { print "H\t" $1 "\t" substr($0, index($0, "  ") + 2) }'
+            ha_markers | while IFS=' ' read -r ha_mname ha_mpat; do
+                ha_expired && { echo "T${HA_TAB}time"; break; }
+                HA_PATTERN=$ha_mpat
+                printf '%s\n' "$HA_READ" | ha_batches ha_mark_files | awk -v m="$ha_mname" '/^T\t/ { print; next } { print "M\t" m "\t" $0 }'
+            done
+        fi
+    } | awk -F'\t' -v pre="$ROOT_PREFIX" '
+        $1 == "S" { n++; path[n] = $8; mt[n] = $2; ct[n] = $3; md[n] = $4; ow[n] = $5; ui[n] = $6; sz[n] = $7; next }
+        $1 == "R" { if (!($2 in rd)) rd[$2] = "none"; next }
+        $1 == "H" { sha[$3] = $2; next }
+        $1 == "M" { rd[$3] = ((rd[$3] == "none" || rd[$3] == "") ? $2 : rd[$3] "," $2); next }
+        $1 == "T" { late = 1 }
+        END {
+            for (i = 1; i <= n; i++) {
+                p = path[i]
+                m = (p in rd) ? rd[p] : "unread"
+                if (m == "none" && !(p in sha)) m = "unread"
+                h = (p in sha) ? sha[p] : "none"
+                if (pre != "" && index(p, pre) == 1) p = substr(p, length(pre) + 1)
+                printf "HA_FILE\tmtime=%s\tctime=%s\tmode=%s\towner=%s\tuid=%s\tsize=%s\tsha256=%s\tmarkers=%s\tpath=%s\n", mt[i], ct[i], md[i], ow[i], ui[i], sz[i], h, m, p
+            }
+            if (late) print "HA_LIMIT\tname=time"
+        }' || true
+fi
+
+# Probe files and tunnel tool files, by name, in a few directories.
+HA_NAMED_STATE="ok"
+for ha_d in /tmp /var/tmp /dev/shm /root /home /opt /srv /usr/local /var/www /usr/bin /usr/sbin; do
+    ha_real="${ROOT_PREFIX}${ha_d}"
+    [ -d "$ha_real" ] || continue
+    if ha_expired; then
+        HA_NAMED_STATE="partial"
+        ha_limit time
+        break
+    fi
+    if [ ! -r "$ha_real" ] || [ ! -x "$ha_real" ]; then
+        HA_NAMED_STATE="partial"
+        continue
+    fi
+    ha_dep_max=4
+    case "$ha_d" in
+        /usr/bin|/usr/sbin) ha_dep_max=1 ;;
+    esac
+    ha_hits=$($HA_TIMEOUT find -H "$ha_real" -maxdepth "$ha_dep_max" \( \
+        -name 'artex-probe-*' -o -name chisel -o -name 'chisel_[0-9]*' -o -name frpc -o -name frps \
+        -o -name vpnserver -o -name vpnbridge -o -name vpnclient -o -name hamcore.se2 \
+        -o -name adaptixserver -o -name AdaptixClient \) -print </dev/null 2>/dev/null \
+        | awk '!/[\001-\037\177\\]/ && /^\// && length($0) <= 512 { print; n++; if (n >= 200) exit }' || true)
+    [ -n "$ha_hits" ] || continue
+    {
+        printf '%s\n' "$ha_hits" | ha_batches ha_stat_files
+        printf '%s\n' "$ha_hits" | while IFS= read -r ha_h; do
+            [ -d "$ha_h" ] && printf 'D\t%s\n' "$ha_h"
+            [ -f "$ha_h" ] && [ ! -L "$ha_h" ] && printf 'H\t%s\t%s\n' "$(sha256_file "$ha_h" </dev/null)" "$ha_h"
+            true
+        done
+    } | awk -F'\t' -v pre="$ROOT_PREFIX" '
+        $1 == "S" { n++; l[n] = $0; next }
+        $1 == "D" { dir[$2] = 1; next }
+        $1 == "H" { sha[$3] = $2 }
+        END {
+            for (i = 1; i <= n; i++) {
+                split(l[i], a, "\t")
+                p = a[8]
+                k = (p in dir) ? "dir" : "file"
+                h = (p in sha) ? sha[p] : "none"
+                if (pre != "" && index(p, pre) == 1) p = substr(p, length(pre) + 1)
+                printf "HA_NAMED\tkind=%s\tmtime=%s\tctime=%s\tmode=%s\towner=%s\tsize=%s\tsha256=%s\tpath=%s\n", k, a[2], a[3], a[4], a[5], a[7], h, p
+            }
+        }' || true
+done
+printf 'HA_NAMED_STATE\tstatus=%s\n' "$HA_NAMED_STATE"
+if [ -r "${ETC_DIR}/passwd" ]; then
+    awk -F: 'tolower($1) ~ /^artex-?probe/ { gsub(/[\001-\037\177]/, " "); printf "HA_ACCOUNT\tname=%s\tuid=%s\thome=%s\tshell=%s\n", substr($1, 1, 64), $3, $6, $7; n++; if (n >= 50) exit }' "${ETC_DIR}/passwd" || true
+fi
+
+# MySQL and MariaDB log settings. Only the log keys are printed.
+for ha_db in \
+    "${ETC_DIR}/my.cnf" "${ETC_DIR}/my.cnf.d"/*.cnf "${ETC_DIR}/mysql/my.cnf" "${ETC_DIR}/mysql/mariadb.cnf" \
+    "${ETC_DIR}/mysql/conf.d"/*.cnf "${ETC_DIR}/mysql/mysql.conf.d"/*.cnf "${ETC_DIR}/mysql/mariadb.conf.d"/*.cnf \
+    "${ROOT_PREFIX}/usr/local/mysql/my.cnf" "${ROOT_PREFIX}/usr/local/mysql/etc/my.cnf" \
+    "${VAR_DIR}/lib/mysql/mysqld-auto.cnf"
+do
+    [ -f "$ha_db" ] || continue
+    ha_disp=$(ha_clean "$(strip_prefix_path "$ha_db")")
+    if [ ! -r "$ha_db" ]; then
+        printf 'HA_DBCONF\tpath=%s\tstatus=denied\n' "$ha_disp"
+        continue
+    fi
+    printf 'HA_DBCONF\tpath=%s\tstatus=ok\n' "$ha_disp"
+    case "$ha_db" in
+        */mysqld-auto.cnf)
+            head -c 262144 "$ha_db" 2>/dev/null | tr '\n' ' ' | awk -v p="$ha_disp" '
+                {
+                    rest = $0
+                    while (match(rest, /"(general_log|general_log_file|slow_query_log|slow_query_log_file|log_output)"[ \t]*:[ \t]*[{][ \t]*"Value"[ \t]*:[ \t]*"[^"]*"/)) {
+                        seg = substr(rest, RSTART + 1, RLENGTH - 2)
+                        rest = substr(rest, RSTART + RLENGTH)
+                        k = substr(seg, 1, index(seg, "\"") - 1)
+                        sub(/^.*"/, "", seg)
+                        gsub(/[\001-\037\177]/, " ", seg)
+                        printf "HA_DBLOG\tpath=%s\tline=0\tkey=%s\tvalue=%s\n", p, k, substr(seg, 1, 512)
+                    }
+                }' || true
+            ;;
+        *)
+            head -n 5000 "$ha_db" 2>/dev/null | awk -v p="$ha_disp" '
+                /^[ \t]*[#;]/ { next }
+                {
+                    k = $0
+                    v = ""
+                    i = index($0, "=")
+                    if (i > 0) { k = substr($0, 1, i - 1); v = substr($0, i + 1) }
+                    gsub(/[ \t\r]/, "", k)
+                    gsub(/-/, "_", k)
+                    sub(/^loose_/, "", k)
+                    k = tolower(k)
+                    if (k == "log") k = "general_log_file"
+                    if (k !~ /^(general_log|general_log_file|slow_query_log|slow_query_log_file|log_output)$/) next
+                    gsub(/[\001-\037\177]/, " ", v)
+                    sub(/[ ]+#.*$/, "", v)
+                    gsub(/^[ ]+|[ ]+$/, "", v)
+                    gsub(/^["\047]|["\047]$/, "", v)
+                    printf "HA_DBLOG\tpath=%s\tline=%d\tkey=%s\tvalue=%s\n", p, NR, k, substr(v, 1, 512)
+                }' || true
+            ;;
+    esac
+done
+
+# Names for remote addresses: static hosts entries and the systemd-resolved cache.
+if [ -r "${ETC_DIR}/hosts" ]; then
+    head -n 500 "${ETC_DIR}/hosts" 2>/dev/null | awk '
+        { sub(/#.*/, ""); gsub(/[\001-\037\177]/, " ") }
+        NF >= 2 && $1 !~ /^(127\.|::1$|fe00:|ff0|255\.)/ {
+            for (i = 2; i <= NF && i <= 9; i++) printf "HA_NAME\tsource=hosts\taddr=%s\thost=%s\n", substr($1, 1, 64), substr($i, 1, 253)
+        }' || true
+fi
+ha_cache=""
+if [ -n "$ROOT_PREFIX" ]; then
+    if [ -r "${ROOT_PREFIX}/network/resolver_cache.txt" ]; then
+        ha_cache=$(head -n 5000 "${ROOT_PREFIX}/network/resolver_cache.txt")
+    fi
+elif [ -d /run/systemd/resolve ] && command -v resolvectl >/dev/null 2>&1; then
+    ha_cache=$($HA_TIMEOUT resolvectl show-cache --no-pager </dev/null 2>/dev/null | head -n 5000 || true)
+fi
+if [ -n "$ha_cache" ]; then
+    printf '%s\n' "$ha_cache" | awk '
+        { gsub(/[\001-\037\177]/, " ") }
+        $2 == "IN" && ($3 == "A" || $3 == "AAAA") && $4 != "" && n < 2000 {
+            n++
+            printf "HA_NAME\tsource=resolver_cache\taddr=%s\thost=%s\n", substr($4, 1, 64), substr($1, 1, 253)
+        }' || true
+    printf 'HA_NAME_STATE\tresolver_cache=read\n'
+else
+    printf 'HA_NAME_STATE\tresolver_cache=unavailable\n'
+fi
+printf 'HA_END\tlimits=%s\n' "${HA_LIMITS:-none}"
+
+# ---------------------------------------------------------------------------
+# 9. ai_services
 #    Self-hosted chat UI (Open WebUI-style) and LLM gateway (LiteLLM-style)
 #    artifacts. Every read is bounded. Environment values are reduced to
 #    paths, flags, DSN schemes, or "set". Gateway configs are redacted before

@@ -271,6 +271,9 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		}
 		allFacts = append(allFacts, correlations...)
 	}
+	if allFacts, err = retainSignInDetections(ctx, st, sources, allFacts, scanNow); err != nil {
+		return nil, err
+	}
 	round.finish(allFacts)
 
 	// 2. Persist facts (pruning obsolete facts for targets collected cleanly this round so

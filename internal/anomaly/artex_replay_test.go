@@ -705,13 +705,13 @@ func TestLogTailWatcher_SymlinkRejectionGiantLineBudgetAndYearRollover(t *testin
 
 	t.Run("syslog Dec 31 -> Jan 1 year rollover keeps timestamp in prior year and correlates", func(t *testing.T) {
 		jan1 := time.Date(2026, 1, 1, 0, 5, 0, 0, time.UTC)
-		ip, kind, ts, ok := parseSSHAuthLogLine("Dec 31 23:55:00 edge-01 sshd[101]: Invalid user deploy from 198.51.100.96 port 44001", jan1)
-		if !ok || ip != "198.51.100.96" || kind != "invalid_user" {
-			t.Fatalf("unexpected parse result: ok=%v ip=%q kind=%q", ok, ip, kind)
+		rec, ok := parseSSHAuthLogLine("Dec 31 23:55:00 edge-01 sshd[101]: Invalid user deploy from 198.51.100.96 port 44001", jan1)
+		if !ok || rec.ip != "198.51.100.96" || rec.kind != "invalid_user" {
+			t.Fatalf("unexpected parse result: ok=%v ip=%q kind=%q", ok, rec.ip, rec.kind)
 		}
 		want := time.Date(2025, 12, 31, 23, 55, 0, 0, time.UTC)
-		if !ts.Equal(want) {
-			t.Fatalf("expected Dec 31 rollover timestamp %s, got %s", want.Format(time.RFC3339), ts.Format(time.RFC3339))
+		if !rec.ts.Equal(want) {
+			t.Fatalf("expected Dec 31 rollover timestamp %s, got %s", want.Format(time.RFC3339), rec.ts.Format(time.RFC3339))
 		}
 
 		// Verify cross-port correlation across midnight Dec 31 -> Jan 1 works within the 2h window.

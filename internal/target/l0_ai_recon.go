@@ -748,13 +748,38 @@ func ProbeErrorFingerprintDiff(
 		return core.Fact{}, false
 	}
 
-	rootRes := doBoundedPassiveGET(ctx, doer, origin+errorDiffRootProbePath, maxErrorDiffBodyBytes, timeout)
-	if !rootRes.ok || ctx.Err() != nil {
+	return errorFingerprintDiff(fetchErrorProbes(ctx, doer, origin, timeout), collectorID, targetID, origin, host, port, now)
+}
+
+// fetchErrorProbes requests the two nonexistent paths. The bodies are read up to maxErrorPageBytes so the same
+// responses can be checked for debug pages without another request.
+func fetchErrorProbes(ctx context.Context, doer HTTPDoer, origin string, timeout time.Duration) errorProbes {
+	var probes errorProbes
+	if doer == nil || strings.TrimSpace(origin) == "" || ctx.Err() != nil {
+		return probes
+	}
+	probes.root = doBoundedPassiveGET(ctx, doer, origin+errorDiffRootProbePath, maxErrorPageBytes, timeout)
+	if probes.root.ok && ctx.Err() == nil {
+		probes.api = doBoundedPassiveGET(ctx, doer, origin+errorDiffAPIProbePath, maxErrorPageBytes, timeout)
+	}
+	return probes
+}
+
+func errorFingerprintDiff(
+	probes errorProbes,
+	collectorID, targetID, origin, host string,
+	port int,
+	now time.Time,
+) (core.Fact, bool) {
+	rootRes, apiRes := probes.root, probes.api
+	if !rootRes.ok || !apiRes.ok {
 		return core.Fact{}, false
 	}
-	apiRes := doBoundedPassiveGET(ctx, doer, origin+errorDiffAPIProbePath, maxErrorDiffBodyBytes, timeout)
-	if !apiRes.ok {
-		return core.Fact{}, false
+	if len(rootRes.body) > maxErrorDiffBodyBytes {
+		rootRes.body = rootRes.body[:maxErrorDiffBodyBytes]
+	}
+	if len(apiRes.body) > maxErrorDiffBodyBytes {
+		apiRes.body = apiRes.body[:maxErrorDiffBodyBytes]
 	}
 
 	// Only compare when at least one probe yields a non-2xx/3xx error status (avoid flagging catch-all 200 SPAs).

@@ -106,6 +106,7 @@ func CloudRules() []core.Rule {
 func DefaultRules() []core.Rule {
 	rules := append([]core.Rule{}, CloudRules()...)
 	rules = append(rules, CrossAuditRules()...)
+	rules = append(rules, SignInRules()...)
 	return rules
 }
 
@@ -149,6 +150,7 @@ func BuiltinTemplates() []core.RemediationTemplate {
 		},
 	}
 	tpls = append(tpls, crossAuditTemplates()...)
+	tpls = append(tpls, signInTemplates()...)
 	return tpls
 }
 

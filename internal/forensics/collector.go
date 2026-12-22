@@ -49,6 +49,7 @@ var CanonicalSectionNames = []string{
 	"persistence",
 	"container_diffs",
 	"auth_timeline",
+	sectionHostArtifacts,
 	"ai_services",
 }
 
@@ -190,6 +191,7 @@ type Snapshot struct {
 	AuthEvents     []AuthEvent          `json:"auth_events,omitempty"`
 	FileTimestamps []FileTimestamp      `json:"file_timestamps,omitempty"`
 	AIServices     []AIServiceArtifact  `json:"ai_services,omitempty"`
+	HostArtifacts  *HostArtifacts       `json:"host_artifacts,omitempty"`
 	RawSections    map[string]string    `json:"raw_sections,omitempty"`
 }
 
@@ -223,6 +225,7 @@ func (s Snapshot) SanitizedCopy() Snapshot {
 	cp.EBPFPrograms = append([]EBPFProgramRecord(nil), s.EBPFPrograms...)
 	cp.ContainerDiffs = append([]ContainerDiffItem(nil), s.ContainerDiffs...)
 	cp.FileTimestamps = append([]FileTimestamp(nil), s.FileTimestamps...)
+	cp.HostArtifacts = s.HostArtifacts.clone()
 	if len(s.AIServices) > 0 {
 		cp.AIServices = make([]AIServiceArtifact, len(s.AIServices))
 		for i, a := range s.AIServices {
@@ -384,8 +387,10 @@ var (
 	rawURICredsRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^@\s/]+)(@)`)
 	rawTokenRe    = regexp.MustCompile(`\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-(?:live|test|proj|ant)-[A-Za-z0-9_-]{16,}|sk_(?:live|test)_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9]{20,})\b`)
 	rawBearerRe   = regexp.MustCompile(`(?i)(\bBearer\s+)([^\s"';]+)`)
-	rawCLIFlagRe  = regexp.MustCompile(`(?i)(--(?:password|passwd|secret|token|api-key|apikey|access-key|private-key)(?:\s+|=))([^\s"';]+)`)
-	rawKVSecretRe = regexp.MustCompile(`(?i)\b((?:[a-z0-9_.-]+_pwd|[a-z0-9_.-]*(?:password|passwd|secret|api_key|apikey|access_token|auth_token|private_key|secret_key|client_secret|db_pass))\s*[:=]\s*)(['"]?[^\s"';#\[]\S*)`)
+	rawCLIFlagRe  = regexp.MustCompile(`(?i)(--(?:password|passwd|secret|token|auth|key|keyfile|api-key|apikey|access-key|private-key)(?:\s+|=))([^\s"';]+)`)
+	// frpc and frps take the tunnel token as "-t <token>" or "--token".
+	rawFRPTokenRe = regexp.MustCompile(`(\bfrp[cs](?:\.exe)?\s(?:[^\n]*?\s)?-t[\s=]+)([^\s"';]+)`)
+	rawKVSecretRe = regexp.MustCompile(`(?i)\b((?:[a-z0-9_.-]+_pwd|[a-z0-9_.-]*(?:password|passwd|secret|api_key|api-key|apikey|access_token|auth_token|private_key|secret_key|client_secret|db_pass))\s*[:=]\s*)(['"]?[^\s"';#\[]\S*)`)
 )
 
 func shortDigestHex(s string) string {
@@ -424,6 +429,13 @@ func SanitizeRawForensicText(s string) string {
 	})
 	out = rawCLIFlagRe.ReplaceAllStringFunc(out, func(m string) string {
 		parts := rawCLIFlagRe.FindStringSubmatch(m)
+		if len(parts) == 3 && !strings.HasPrefix(parts[2], "[REDACTED") {
+			return parts[1] + "[REDACTED:sha256:" + shortDigestHex(parts[2]) + "]"
+		}
+		return m
+	})
+	out = rawFRPTokenRe.ReplaceAllStringFunc(out, func(m string) string {
+		parts := rawFRPTokenRe.FindStringSubmatch(m)
 		if len(parts) == 3 && !strings.HasPrefix(parts[2], "[REDACTED") {
 			return parts[1] + "[REDACTED:sha256:" + shortDigestHex(parts[2]) + "]"
 		}
@@ -524,6 +536,11 @@ func ParseForensicStreamWithPolicy(targetID string, raw string, policy AIService
 	containerDiffs := parseContainerDiffsSection(sections["container_diffs"])
 	authEvents, fileTimestamps := parseAuthTimelineSection(sections["auth_timeline"], meta.StartedAt)
 
+	var hostArtifacts *HostArtifacts
+	if block, ok := sections[sectionHostArtifacts]; ok {
+		hostArtifacts, sections[sectionHostArtifacts] = parseHostArtifactsSection(block, processes)
+	}
+
 	// Normalize RawSections map to canonical section keys (merging meta_end into meta).
 	rawSections := make(map[string]string, len(CanonicalSectionNames))
 	for _, secName := range CanonicalSectionNames {
@@ -548,6 +565,7 @@ func ParseForensicStreamWithPolicy(targetID string, raw string, policy AIService
 		AuthEvents:     authEvents,
 		FileTimestamps: fileTimestamps,
 		AIServices:     aiArtifacts,
+		HostArtifacts:  hostArtifacts,
 		RawSections:    rawSections,
 	}
 
@@ -1582,6 +1600,8 @@ func SnapshotToFacts(collectorID, targetID string, snap Snapshot) []core.Fact {
 		addFact(FactForensicAIService, aiArtifactFactKey(i, a), aiArtifactFactData(a))
 	}
 
+	addHostArtifactFacts(snap.HostArtifacts, addFact)
+
 	return facts
 }
 
@@ -1703,6 +1723,9 @@ func SnapshotFromFacts(targetID string, facts []core.Fact) Snapshot {
 			})
 		case FactForensicAIService:
 			snap.AIServices = append(snap.AIServices, aiArtifactFromFactData(d))
+		case FactForensicHostArtifactScan, FactForensicWebScript, FactForensicNamedArtifact,
+			FactForensicDatabaseLog, FactForensicResolvedName:
+			snap.addHostArtifactFact(f)
 		}
 	}
 	return snap

@@ -36,17 +36,9 @@ const (
 
 var (
 	// Common / Combined log format: <ip> <ident> <user> [<time>] "<method> <uri> <proto>" <status> <size> ["<ref>" "<ua>"]
-	reCLFLine = regexp.MustCompile(`^(\S+)\s+\S+\s+\S+\s+\[([^\]]+)\]\s+"([A-Z]+)\s+(\S+)(?:\s+[^"]*)?"\s+(\d{3})\s+\S+(?:\s+"[^"]*"\s+"([^"]*)")?(.*)$`)
+	reCLFLine = regexp.MustCompile(`^(\S+)\s+\S+\s+\S+\s+\[([^\]]+)\]\s+"([A-Z]+)\s+(\S+)(?:\s+[^"]*)?"\s+(\d{3})\s+\S+(?:\s+"([^"]*)"\s+"([^"]*)")?(.*)$`)
 	reKVHost  = regexp.MustCompile(`(?:^|\s)host=([^\s"]+)`)
 	reKVCT    = regexp.MustCompile(`(?:^|\s)(?:ct|content_type)="?([^"\s;]+)`)
-
-	// OpenSSH syslog/journald line patterns (strictly extracting source IP and failure class, zero raw credentials).
-	reSSHInvalidUser  = regexp.MustCompile(`Invalid user \S+ from (\S+)`)
-	reSSHFailedAuth   = regexp.MustCompile(`Failed (?:publickey|password|keyboard-interactive) for (?:invalid user )?\S+ from (\S+)`)
-	reSSHPreauthClose = regexp.MustCompile(`(?:Connection closed|Disconnected) (?:by|from) (?:authenticating|invalid) user \S+ (\S+) port \d+.*\[preauth\]`)
-	reSSHNoIdent      = regexp.MustCompile(`Did not receive identification string from (\S+)`)
-	reSSHBannerErr    = regexp.MustCompile(`(?:banner exchange: Connection from|Connection reset by(?: authenticating user \S+)?|kex_exchange_identification:.*from) (\S+)`)
-	reSyslogPrefix    = regexp.MustCompile(`^([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+`)
 )
 
 // LogTailWatcherConfig configures read-only production access & SSH log tailing.
@@ -70,17 +62,6 @@ type tailFileState struct {
 	lastInfo          os.FileInfo
 }
 
-type sshProbeEntry struct {
-	ts   time.Time
-	kind string // invalid_user | failed_auth | preauth_close | banner_err
-}
-
-type sshSourceWindow struct {
-	ip      string
-	events  []sshProbeEntry
-	lruElem *list.Element
-}
-
 // LogTailWatcher reads Nginx/Caddy access logs (Common, Combined, JSON) and OpenSSH auth logs
 // strictly read-only, with inode/log-rotation safety, 16 KiB line bounds, per-tick read caps,
 // UA-agnostic low-and-slow behavioral detection, and cross-port multi-stage correlation.
@@ -97,6 +78,7 @@ type LogTailWatcher struct {
 	files      []*tailFileState
 	sshLRU     *list.List
 	sshSources map[string]*sshSourceWindow
+	sshSalt    [16]byte
 }
 
 // NewLogTailWatcher validates paths and creates a read-only production log tailer.
@@ -146,6 +128,7 @@ func NewLogTailWatcher(cfg LogTailWatcherConfig) (*LogTailWatcher, error) {
 		files:        files,
 		sshLRU:       list.New(),
 		sshSources:   make(map[string]*sshSourceWindow),
+		sshSalt:      newSSHAccountSalt(),
 	}, nil
 }
 
@@ -297,6 +280,7 @@ func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) 
 		bytesRead int64
 		linesRead int
 		batch     []AnomalyEvent
+		logins    []AnomalyEvent
 	)
 
 	for bytesRead < maxLogBytesPerPoll && linesRead < maxLogLinesPerPoll {
@@ -362,16 +346,21 @@ func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) 
 			}
 			if ok {
 				batch = append(batch, ev)
+				if !st.isSSH {
+					if login, found := w.recheckSSHLoginsLocked(ev.SourceIP); found {
+						logins = keepLatestPerSource(logins, login)
+					}
+				}
 			}
 		}
 		if errors.Is(readErr, io.EOF) || hitPollBudget {
 			break
 		}
 		if readErr != nil {
-			return batch, bytesRead > 0, readErr
+			return append(batch, logins...), bytesRead > 0, readErr
 		}
 	}
-	return batch, bytesRead > 0, nil
+	return append(batch, logins...), bytesRead > 0, nil
 }
 
 // readBoundedLine reads one line capped at maxLineBytes memory and maxReadBytes total scan budget.
@@ -429,6 +418,7 @@ type parsedAccessLog struct {
 	Upgrade            string
 	ProxyBypassHeaders []string
 	HasJWTAlgNone      bool
+	Markers            tarpit.RequestMarkers
 }
 
 func (w *LogTailWatcher) processAccessLineLocked(line string) (AnomalyEvent, bool) {
@@ -452,6 +442,7 @@ func (w *LogTailWatcher) processAccessLineLocked(line string) (AnomalyEvent, boo
 		HasJWTAlgNone:        entry.HasJWTAlgNone,
 		HasFuzzPayload:       tarpit.ContainsFuzzMarkers(entry.Query),
 		HasExploitPayload:    tarpit.ContainsExploitMarkers(entry.Path) || tarpit.ContainsExploitMarkers(entry.Query),
+		Markers:              entry.Markers,
 	}
 	assessment := w.httpDetector.Observe(obs)
 
@@ -484,46 +475,46 @@ func (w *LogTailWatcher) processAccessLineLocked(line string) (AnomalyEvent, boo
 	if len(entry.ProxyBypassHeaders) > 0 {
 		ev.ProxyBypassHeaders = dedupeSortedStrings(entry.ProxyBypassHeaders, 4)
 	}
+	own := ev.Signals
 	ev = w.correlator.Correlate(ev)
+	// The correlator cuts merged signals alphabetically; keep the important ones of this event.
+	ev.Signals = boundSignals(append(append([]string(nil), ev.Signals...), own...), maxEventSignals)
 	return ev, true
 }
 
 func (w *LogTailWatcher) processSSHLineLocked(line string) (AnomalyEvent, bool) {
-	ip, kind, ts, ok := parseSSHAuthLogLine(line, w.clock().UTC())
-	if !ok || ip == "" {
+	rec, ok := parseSSHAuthLogLine(line, w.clock().UTC())
+	if !ok {
 		return AnomalyEvent{}, false
 	}
+	ip, ts := rec.ip, rec.ts
 
 	win := w.getOrCreateSSHWindowLocked(ip)
-	cutoff := ts.Add(-defaultSSHWindow)
-	keep := 0
-	for keep < len(win.events) && win.events[keep].ts.Before(cutoff) {
-		keep++
+	win.prune(ts)
+	if rec.kind == sshKindAccepted {
+		return w.processSSHAcceptedLocked(win, rec)
 	}
-	if keep > 0 {
-		rem := make([]sshProbeEntry, len(win.events)-keep)
-		copy(rem, win.events[keep:])
-		win.events = rem
+	var acct sshAccountDigest
+	if rec.kind != sshKindBannerErr || rec.user != "" {
+		acct = w.sshAccount(rec.user)
 	}
-	win.events = append(win.events, sshProbeEntry{ts: ts, kind: kind})
-	if len(win.events) > defaultSSHMaxEventsIP {
-		win.events = win.events[len(win.events)-defaultSSHMaxEventsIP:]
-	}
+	win.recordFailure(rec, acct)
+	attempts := win.attempts()
 
 	var (
-		authFails   int
-		bannerErrs  int
-		preauthCnt  int
-		signals     = []string{"ssh_preauth_probe"}
+		authFails  int
+		bannerErrs int
+		preauthCnt int
+		signals    = []string{"ssh_preauth_probe"}
 	)
-	for _, e := range win.events {
+	for _, e := range attempts {
 		switch e.kind {
-		case "invalid_user", "failed_auth":
-			authFails++
-		case "preauth_close":
-			preauthCnt++
-		case "banner_err":
-			bannerErrs++
+		case sshKindInvalidUser, sshKindFailedAuth:
+			authFails += e.count
+		case sshKindPreauthClose:
+			preauthCnt += e.count
+		case sshKindBannerErr:
+			bannerErrs += e.count
 		}
 	}
 	if authFails >= 5 || (authFails+preauthCnt) >= 6 {
@@ -532,15 +523,23 @@ func (w *LogTailWatcher) processSSHLineLocked(line string) (AnomalyEvent, bool) 
 	if bannerErrs >= 3 {
 		signals = append(signals, "ssh_banner_probe")
 	}
-	hasBackoff := detectSSHAdaptiveBackoff(win.events)
+	hasBackoff := detectSSHAdaptiveBackoff(attempts)
 	if hasBackoff {
 		signals = append(signals, "ssh_adaptive_backoff")
+	}
+	multiAccount := len(win.accounts) >= sshMultiAccountMin
+	if multiAccount {
+		signals = append(signals, signalSSHMultiAccount)
+	}
+
+	if openKeyOffer(rec, attempts) {
+		return AnomalyEvent{}, false
 	}
 
 	// Always prime the multi-stage correlator even on a single polite SSH probe!
 	w.correlator.ObserveSSHProbe(ip, ts, signals)
 
-	standaloneTrigger := authFails >= 5 || (authFails+preauthCnt) >= 6 || bannerErrs >= 3 || hasBackoff
+	standaloneTrigger := authFails >= 5 || (authFails+preauthCnt) >= 6 || bannerErrs >= 3 || hasBackoff || multiAccount
 	correlatedWeb := w.correlator.HasWebStage(ip, ts)
 	if !standaloneTrigger && !correlatedWeb {
 		return AnomalyEvent{}, false
@@ -557,9 +556,16 @@ func (w *LogTailWatcher) processSSHLineLocked(line string) (AnomalyEvent, bool) 
 		sev = core.RiskCritical
 		conf = 92
 	}
+	if !win.changed(ts, sev, append([]string{string(cat)}, signals...)) {
+		return AnomalyEvent{}, false
+	}
+	mitre := []string{"T1110", "T1595"}
+	if multiAccount {
+		mitre = append(mitre, "T1110.003")
+	}
 
 	ev := AnomalyEvent{
-		ID:             "anom_" + core.ComputeFingerprint("anomaly.ssh_log", ip, fmt.Sprintf("%d:%s", ts.UnixNano(), kind))[:16],
+		ID:             "anom_" + core.ComputeFingerprint("anomaly.ssh_log", ip, fmt.Sprintf("%d:%s", ts.UnixNano(), rec.kind))[:16],
 		ObservedAt:     ts,
 		Source:         SourceSSHLog,
 		Category:       cat,
@@ -569,11 +575,12 @@ func (w *LogTailWatcher) processSSHLineLocked(line string) (AnomalyEvent, bool) 
 		SourceVerified: true,
 		TargetID:       w.targetID,
 		Signals:        dedupeSortedStrings(signals, 16),
-		MITRE:          []string{"T1110", "T1595"},
+		MITRE:          mitre,
 		Summary:        formatAnomalySummary(cat, ip, "sshd", signals),
 		Metadata: map[string]string{
-			"ssh_event_kind":   kind,
-			"ssh_window_count": strconv.Itoa(len(win.events)),
+			"ssh_event_kind":      rec.kind,
+			"ssh_window_count":    strconv.Itoa(len(win.events)),
+			"ssh_failed_accounts": strconv.Itoa(len(win.accounts)),
 		},
 	}
 	ev = w.correlator.Correlate(ev)
@@ -749,6 +756,26 @@ func parseJSONAccessLogLine(line string, fallbackNow time.Time) (parsedAccessLog
 	if out.SourceIP == "" || out.Path == "" {
 		return parsedAccessLog{}, false
 	}
+
+	// $request_uri and Caddy's uri keep the target as received; $uri is already normalized.
+	rawTarget := firstNonEmpty(stringField(raw, "request_uri"), stringField(reqMap, "uri"))
+	if rawTarget == "" {
+		if parts := strings.Fields(stringField(raw, "request")); len(parts) >= 2 {
+			rawTarget = parts[1]
+		}
+	}
+	if rawTarget == "" {
+		rawTarget = out.Path + "?" + firstNonEmpty(out.Query, stringField(raw, "args", "query_string"))
+	}
+	// Flat Nginx JSON names request headers http_<name>.
+	for k := range raw {
+		if name, ok := strings.CutPrefix(strings.ToLower(k), "http_"); ok {
+			if v := stringField(raw, k); v != "" {
+				hdrs.Set(strings.ReplaceAll(name, "_", "-"), v)
+			}
+		}
+	}
+	out.Markers = tarpit.InspectRequest(tarpit.RequestInspection{RawTarget: rawTarget, Host: out.Host, Header: hdrs})
 	return out, true
 }
 
@@ -768,12 +795,12 @@ func parseCLFAccessLogLine(line string, fallbackNow time.Time) (parsedAccessLog,
 	status, _ := strconv.Atoi(m[5])
 	path, query := splitPathQuery(m[4])
 	ua := ""
-	if len(m) >= 7 {
-		ua = m[6]
+	if len(m) >= 8 {
+		ua = m[7]
 	}
 	extra := ""
-	if len(m) >= 8 {
-		extra = m[7]
+	if len(m) >= 9 {
+		extra = m[8]
 	}
 	host := ""
 	if hm := reKVHost.FindStringSubmatch(extra); len(hm) >= 2 {
@@ -793,60 +820,12 @@ func parseCLFAccessLogLine(line string, fallbackNow time.Time) (parsedAccessLog,
 		StatusCode:  status,
 		UserAgent:   ua,
 		ContentType: ct,
+		Markers: tarpit.InspectRequest(tarpit.RequestInspection{
+			RawTarget: m[4],
+			Host:      host,
+			Header:    http.Header{"Referer": {m[6]}, "User-Agent": {ua}},
+		}),
 	}, true
-}
-
-func parseSSHAuthLogLine(line string, fallbackNow time.Time) (ip string, kind string, ts time.Time, ok bool) {
-	if !strings.Contains(line, "sshd") {
-		return "", "", time.Time{}, false
-	}
-	ts = fallbackNow
-	// Try RFC3339 leading timestamp (rsyslog/journald ISO format) first.
-	if sp := strings.IndexByte(line, ' '); sp > 10 {
-		if parsed, err := time.Parse(time.RFC3339Nano, line[:sp]); err == nil {
-			ts = parsed.UTC()
-		}
-	}
-	if ts.Equal(fallbackNow) {
-		if sm := reSyslogPrefix.FindStringSubmatch(line); len(sm) >= 2 {
-			if parsed, err := time.Parse("Jan 2 15:04:05", sm[1]); err == nil {
-				ts = time.Date(fallbackNow.Year(), parsed.Month(), parsed.Day(), parsed.Hour(), parsed.Minute(), parsed.Second(), 0, time.UTC)
-				// Handle Dec 31 -> Jan 1 year-boundary rollover when syslog timestamps omit the year.
-				if ts.After(fallbackNow.Add(24 * time.Hour)) {
-					ts = ts.AddDate(-1, 0, 0)
-				}
-			}
-		}
-	}
-
-	switch {
-	case reSSHInvalidUser.MatchString(line):
-		m := reSSHInvalidUser.FindStringSubmatch(line)
-		ip = normalizeSourceIP(stripHostPort(m[1]))
-		kind = "invalid_user"
-	case reSSHFailedAuth.MatchString(line):
-		m := reSSHFailedAuth.FindStringSubmatch(line)
-		ip = normalizeSourceIP(stripHostPort(m[1]))
-		kind = "failed_auth"
-	case reSSHPreauthClose.MatchString(line):
-		m := reSSHPreauthClose.FindStringSubmatch(line)
-		ip = normalizeSourceIP(stripHostPort(m[1]))
-		kind = "preauth_close"
-	case reSSHNoIdent.MatchString(line):
-		m := reSSHNoIdent.FindStringSubmatch(line)
-		ip = normalizeSourceIP(stripHostPort(m[1]))
-		kind = "banner_err"
-	case reSSHBannerErr.MatchString(line):
-		m := reSSHBannerErr.FindStringSubmatch(line)
-		ip = normalizeSourceIP(stripHostPort(m[1]))
-		kind = "banner_err"
-	default:
-		return "", "", time.Time{}, false
-	}
-	if ip == "" {
-		return "", "", time.Time{}, false
-	}
-	return ip, kind, ts, true
 }
 
 func cleanRegularLogPath(raw string) (string, error) {

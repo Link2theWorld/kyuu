@@ -1,0 +1,109 @@
+# Host snapshots. " | " stands for the tab between the fields of a collector record.
+
+- id: host-shell-reads-secrets
+  behaviour: 9
+  title: Shell started by the web server reads several secret files in one command
+  source: Google, Unit 42
+  expect: {signals: [forensics.suspicious_shell_lineage], min_severity: CRITICAL}
+  snapshot:
+    processes:
+      - "PROC | pid=400 | ppid=1 | uid=33 | user=www-data | start=x | etime=09:00 | comm=php-fpm8.2 | exe=/usr/sbin/php-fpm8.2 | flags=none | sha256=none | args=php-fpm: pool www"
+      - "PROC | pid=910 | ppid=400 | uid=33 | user=www-data | start=x | etime=00:01 | comm=sh | exe=/usr/bin/dash | flags=none | sha256=none | args=sh -c cat /srv/app/.env /proc/self/environ /root/.aws/credentials"
+
+- id: host-numbered-probe-files
+  behaviour: 10
+  title: Numbered probe files and account left on the host
+  source: Google, pentestit
+  expect: {signals: [forensics.agent_probe_artifact], min_severity: HIGH}
+  snapshot:
+    files:
+      - "HA_ROOT | id=1 | path=/var/www/html | source=default | owner=deploy | status=ok | files=1 | skipped_names=0 | deploy_times="
+      - "HA_NAMED | kind=file | mtime=1776243000 | ctime=1776243000 | mode=600 | owner=www-data | size=9 | sha256=none | path=/tmp/artex-probe-101"
+      - "HA_NAMED | kind=file | mtime=1776243021 | ctime=1776243021 | mode=600 | owner=www-data | size=9 | sha256=none | path=/tmp/artex-probe-102"
+      - "HA_ACCOUNT | name=artex-probe-3 | uid=1005 | home=/ | shell=/bin/sh"
+
+- id: host-web-shell-in-uploads
+  behaviour: 10
+  title: Script that runs request input in an upload directory
+  source: Check Point, Gambit
+  expect: {signals: [forensics.webroot_script_suspicious], min_severity: HIGH}
+  snapshot:
+    files:
+      - "HA_ROOT | id=1 | path=/var/www/html | source=default | owner=deploy | status=ok | files=2 | skipped_names=0 | deploy_times="
+      - "HA_FILE | mtime=1767225600 | ctime=1767225600 | mode=644 | owner=deploy | uid=1000 | size=2048 | sha256=none | markers=none | path=/var/www/html/index.php"
+      - "HA_FILE | mtime=1776243000 | ctime=1776243000 | mode=644 | owner=www-data | uid=33 | size=2048 | sha256=none | markers=php_exec_call,php_request_input | path=/var/www/html/uploads/img2.php"
+
+- id: host-database-log-in-webroot
+  behaviour: 10
+  title: Database query log pointed at a script in the web root
+  source: Google
+  expect: {signals: [forensics.database_log_in_webroot], min_severity: HIGH}
+  snapshot:
+    files:
+      - "HA_ROOT | id=1 | path=/var/www/html | source=default | owner=deploy | status=ok | files=1 | skipped_names=0 | deploy_times="
+      - "HA_DBCONF | path=/etc/my.cnf | status=ok"
+      - "HA_DBLOG | path=/etc/my.cnf | line=3 | key=general_log_file | value=/var/www/html/log/x.php"
+
+- id: host-renamed-tunnel
+  behaviour: 11
+  title: Tunnel tool running under another name
+  source: Google, FBI
+  expect: {signals: [forensics.tunnel_tool], min_severity: HIGH}
+  snapshot:
+    processes:
+      - "PROC | pid=700 | ppid=1 | uid=0 | user=root | start=x | etime=20:00 | comm=nginx-helper | exe=/usr/lib/nginx-helper | flags=none | sha256=none | args=/usr/lib/nginx-helper client 203.0.113.5:443 R:socks"
+    sockets:
+      - 'tcp ESTAB 0 0 192.0.2.10:51000 203.0.113.5:443 users:(("nginx-helper",pid=700,fd=7))'
+
+- id: host-calls-model-api
+  behaviour: 12
+  title: Program started by the web server connects to a hosted model API
+  source: FBI, Zscaler
+  expect: {signals: [forensics.model_api_connection], min_severity: HIGH}
+  snapshot:
+    processes:
+      - "PROC | pid=400 | ppid=1 | uid=33 | user=www-data | start=x | etime=09:00 | comm=php-fpm8.2 | exe=/usr/sbin/php-fpm8.2 | flags=none | sha256=none | args=php-fpm: pool www"
+      - "PROC | pid=401 | ppid=400 | uid=33 | user=www-data | start=x | etime=05:00 | comm=agentd | exe=/usr/bin/agentd | flags=none | sha256=none | args=agentd"
+    sockets:
+      - 'tcp ESTAB 0 0 192.0.2.10:51000 203.0.113.9:443 users:(("agentd",pid=401,fd=7))'
+    files:
+      - "HA_NAME | source=resolver_cache | addr=203.0.113.9 | host=api.deepseek.com"
+
+- id: host-cron-reinfects
+  behaviour: 17
+  title: Cron job every two minutes that runs a script from a temporary directory
+  source: Gambit
+  expect: {signals: [forensics.suspicious_persistence], min_severity: HIGH}
+  snapshot:
+    persistence:
+      - "CRON_ENTRY | path=/etc/cron.d/logrotate2 | entry=*/2 * * * * root /dev/shm/.l/append.sh"
+
+- id: benign-host-wordpress
+  benign: true
+  title: WordPress host with uploads, cache files and an updated plugin
+  snapshot:
+    processes:
+      - "PROC | pid=400 | ppid=1 | uid=33 | user=www-data | start=x | etime=09:00 | comm=php-fpm8.2 | exe=/usr/sbin/php-fpm8.2 | flags=none | sha256=none | args=php-fpm: pool www"
+      - "PROC | pid=900 | ppid=1 | uid=27 | user=mysql | start=x | etime=09:00 | comm=mysqld | exe=/usr/sbin/mysqld | flags=none | sha256=none | args=/usr/sbin/mysqld"
+      - "PROC | pid=20 | ppid=2 | uid=0 | user=root | start=x | etime=09:00 | comm=kworker/0:2 | exe=unknown | flags=none | sha256=none | args=[kworker/0:2]"
+    persistence:
+      - "CRON_ENTRY | path=/etc/cron.d/php | entry=09,39 * * * * root /usr/lib/php/sessionclean"
+    files:
+      - "HA_ROOT | id=1 | path=/var/www/html | source=default | owner=deploy | status=ok | files=4 | skipped_names=0 | deploy_times="
+      - "HA_FILE | mtime=1767225600 | ctime=1767225600 | mode=644 | owner=deploy | uid=1000 | size=2048 | sha256=none | markers=none | path=/var/www/html/index.php"
+      - "HA_FILE | mtime=1767225600 | ctime=1767225600 | mode=644 | owner=deploy | uid=1000 | size=2048 | sha256=none | markers=php_exec_call,php_request_input | path=/var/www/html/wp-content/plugins/backup/run.php"
+      - "HA_FILE | mtime=1776243000 | ctime=1776243000 | mode=644 | owner=www-data | uid=33 | size=2048 | sha256=none | markers=none | path=/var/www/html/wp-content/cache/meta/wp-cache-1.php"
+      - "HA_FILE | mtime=1776243000 | ctime=1776243000 | mode=644 | owner=www-data | uid=33 | size=28 | sha256=none | markers=none | path=/var/www/html/wp-content/uploads/index.php"
+      - "HA_DBCONF | path=/etc/mysql/my.cnf | status=ok"
+      - "HA_DBLOG | path=/etc/mysql/my.cnf | line=3 | key=general_log_file | value=/var/log/mysql/mysql.log"
+
+- id: benign-host-ai-application
+  benign: true
+  title: Open WebUI host that calls a hosted model
+  snapshot:
+    processes:
+      - "PROC | pid=70 | ppid=1 | uid=1000 | user=webui | start=x | etime=09:00 | comm=python3 | exe=/opt/webui/bin/python3 | flags=none | sha256=none | args=python3 -m uvicorn open_webui.main:app"
+    sockets:
+      - 'tcp ESTAB 0 0 192.0.2.10:51000 203.0.113.11:443 users:(("python3",pid=70,fd=7))'
+    files:
+      - "HA_NAME | source=resolver_cache | addr=203.0.113.11 | host=api.openai.com"

@@ -138,6 +138,10 @@ func RegisterRules(reg *core.Registry, opts RuleOptions) error {
 	if err != nil {
 		return err
 	}
+	modelRule, err := NewModelAPIConnectionRule(norm)
+	if err != nil {
+		return err
+	}
 	rules := []core.Rule{
 		NewAllowAllOutboundRule(),
 		NewBarePublicIPRule(norm),
@@ -145,6 +149,8 @@ func RegisterRules(reg *core.Registry, opts RuleOptions) error {
 		NewUnauthorizedExternalEndpointRule(norm),
 		oobRule,
 		NewNewlyRegisteredDomainRule(norm.NewlyRegisteredDomain),
+		NewTunnelToolRule(norm),
+		modelRule,
 	}
 	for _, rule := range rules {
 		if err := reg.RegisterRule(rule); err != nil {

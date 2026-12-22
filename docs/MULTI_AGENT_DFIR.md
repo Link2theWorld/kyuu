@@ -119,7 +119,7 @@ Missions start in `--mode posture` (`posture_defense`) by default and auto-escal
 | `forensics.ld_preload_hook` | `CRITICAL` | `T1574.006` | Non-empty `/etc/ld.so.preload` entries or suspicious userland shared-object hooks. |
 | `forensics.suspicious_persistence` | `HIGH` / `CRITICAL` | `T1053.003`, `T1543.002` | Malicious cron jobs, rogue systemd units executing from `/tmp`/`/dev/shm` or fetching remote payloads, and anomalous SUID binaries. |
 | `forensics.container_layer_tamper` | `HIGH` / `CRITICAL` | `T1505.003` | Container upperdir webshells (`.php`, `.jsp`, `.aspx`), dropped binaries in `/tmp`/`/dev/shm`, or modified container `/etc/passwd`/`/etc/shadow` via read-only `docker-socket-proxy`. |
-| `forensics.outbound_c2_process` | `CRITICAL` | `T1071` | Established external connections owned by deleted/memfd/temp-path executables or reverse-shell utilities. |
+| `forensics.outbound_c2_process` | `MEDIUM` / `CRITICAL` | `T1071` | External connections. `CRITICAL` when the program is deleted, in memory, in a temporary directory, a reverse-shell utility, or started by a web server, or the port is a known backdoor port. `MEDIUM` for any other program that is not approved. |
 | `forensics.chat_ui_malicious_code` | `LOW`–`CRITICAL` | `T1059.006`, `T1505` | Open WebUI tools and functions whose code reads credentials, runs processes, downloads and executes, or sends data to out-of-band capture hosts. |
 | `forensics.chat_ui_pipe_command_exec` | `CRITICAL` | `T1505.003`, `T1059.004`, `T1059.006` | Open WebUI pipes, filters, and actions that execute chat message content. |
 | `forensics.llm_gateway_minted_key` | `HIGH` | `T1136`, `T1078` | LiteLLM keys created in the last 30 days by a creator missing from the user table (`--ai-export` only). |
@@ -128,6 +128,20 @@ Missions start in `--mode posture` (`posture_defense`) by default and auto-escal
 | `forensics.llm_gateway_callback_credential_exfil` | `HIGH` / `CRITICAL` | `T1552.001`, `T1567` | Callback settings pointing at out-of-band capture hosts and external-account credentials with an outside token URL or credential source (`CRITICAL`); token endpoints on unapproved hosts (`HIGH`). |
 | `forensics.llm_gateway_mcp_stdio_command` | `MEDIUM`–`CRITICAL` | `T1059`, `T1105`, `T1567` | MCP servers registered as stdio commands; shell use is `HIGH`, download-and-execute or out-of-band hosts `CRITICAL`. |
 | `forensics.llm_gateway_custom_code` | `MEDIUM`–`CRITICAL` | `T1059.006`, `T1505` | Custom auth, callback, and guardrail modules (`MEDIUM`); inline Python in gateway settings (`HIGH` / `CRITICAL`). |
+| `forensics.webroot_script_suspicious` | `MEDIUM`–`CRITICAL` | `T1505.003` | Script files in host web roots, scored by content markers, directory, owner, name, and change time. |
+| `forensics.windows_web_script` | `MEDIUM`–`CRITICAL` | `T1505.003` | The same scoring for IIS sites (`kyuu audit`). |
+| `forensics.agent_probe_artifact` | `HIGH` | `T1105`, `T1136.001` | `artex-probe-*` files and accounts. |
+| `forensics.windows_probe_artifact` | `HIGH` | `T1105` | The same files on Windows, and `C:\ProgramData\artx5v`. |
+| `forensics.database_log_in_webroot` | `MEDIUM` / `HIGH` | `T1505.003` | MySQL or MariaDB log files with a script extension or inside a web root. |
+| `forensics.tunnel_tool` | `LOW`–`CRITICAL` | `T1572`, `T1219`, `T1036.005` | chisel, frp, SoftEther, and AdaptixC2 server or client, as process, service, or file. |
+| `forensics.kernel_thread_name_on_program` | `HIGH` | `T1036.004` | Programs that present a kernel thread name such as `[kworker/...]`. |
+| `forensics.model_api_connection` | `LOW`–`HIGH` | `T1071.001` | Connections to hosted model APIs from processes that are not a known AI workload. |
+
+`kyuu forensics capture` lists script files in web roots, probe files, tunnel tools and database log settings. File content is reduced to a SHA-256 and marker names. Checks that did not run are shown as `Not assessed`. The scan adds up to 60 seconds.
+
+Declare tunnel tools in use by program path in `egress.approved_persistent_processes`, and model API endpoints in `egress.approved_endpoints`.
+
+Model API connections are named from the hosts file, the resolver cache, process arguments or connection logs. A destination known only by IP address is not attributed, except for published provider ranges.
 
 ### Self-hosted AI services
 

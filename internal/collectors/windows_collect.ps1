@@ -1774,6 +1774,174 @@ function Write-KyuuAcls {
 }
 
 # ---------------------------------------------------------------------------
+# Script files in IIS sites, and probe files. File content is never printed: a file is
+# reduced to its metadata, a hash and marker names.
+# ---------------------------------------------------------------------------
+
+$script:MaxWebRoots = 48
+$script:MaxWebDepth = 8
+$script:MaxWebEntries = 40000
+$script:MaxWebFiles = 1000
+$script:MaxWebOwners = 300
+$script:MaxWebReadBytes = 524288
+$script:MaxWebSeconds = 60
+$script:WebExtensions = @('.aspx', '.ashx', '.asp', '.php', '.phtml', '.jsp', '.jspx', '.cfm', '.war')
+# Names and meaning match ha_markers in kyuu-forensic-collect.sh. Repeats are bounded, so a crafted
+# file cannot stall the match.
+$script:WebMarkers = @(
+    @('php_request_to_exec', '(?<![\w>:$.])(?:eval|system|shell_exec|passthru|popen|proc_open|exec)\s{0,8}\([^;]{0,200}\$_(?:GET|POST|REQUEST|COOKIE)\b'),
+    @('php_request_to_assert', '(?<![\w>:$.])assert\s{0,8}\(\s{0,8}@?\$_(?:GET|POST|REQUEST|COOKIE)\b'),
+    @('php_decode_to_eval', '(?<![\w>:$.])(?:eval|assert)\s{0,8}\(\s{0,8}@?(?:base64_decode|gzinflate|gzuncompress|str_rot13)\b'),
+    @('php_request_callable', '\$_(?:GET|POST|REQUEST|COOKIE)\s{0,8}\[[^\]]{1,64}\]\s{0,8}\('),
+    @('php_request_input', '\$_(?:GET|POST|REQUEST|COOKIE)\b|php://input'),
+    @('jsp_process', 'Runtime\.getRuntime|ProcessBuilder'),
+    @('jsp_request_input', 'request\.(?:getParameter|getHeader|getInputStream|getReader|getQueryString)'),
+    @('jsp_class_load', 'defineClass|URLClassLoader|extends\s{1,8}ClassLoader'),
+    @('asp_process', 'Process\.Start|ProcessStartInfo|WScript\.Shell|Shell\.Application'),
+    @('asp_request_input', '\bRequest\s{0,8}(?:\[|\(|\.(?:Form|QueryString|Item|Params|Headers|InputStream|BinaryRead|Files|Cookies))'),
+    @('asp_eval_request', '\b(?:eval|execute|executeglobal)[\s(]{1,8}Request\s{0,8}[\[(.]'),
+    @('asp_assembly_load', 'Assembly\.Load'),
+    @('cfm_execute', '<cfexecute'),
+    @('cfm_request_input', '#(?:form|url|cgi)\.'),
+    @('database_log_header', '(?:mysqld|mariadbd)[^\x00-\x1F]{0,200}started with:')
+)
+
+function Add-KyuuWebRoot {
+    param([string]$Path, [string]$Source)
+    $p = (Expand-KyuuPath $Path).Replace('/', '\').TrimEnd('\')
+    # A drive root and the Windows directory are not sites.
+    if ($p.Length -lt 4 -or $p.Substring(1, 2) -cne ':\') { return }
+    if ($p.StartsWith($env:SystemRoot, [System.StringComparison]::OrdinalIgnoreCase)) { return }
+    if ($script:WebSeen.Contains($p)) { return }
+    if ($script:WebRoots.Count -ge $script:MaxWebRoots) { Set-KyuuPartial 'truncated'; return }
+    if (-not (Test-KyuuPath $p 'dir')) { return }
+    if (Test-KyuuReparse $p) { return }
+    [void]$script:WebSeen.Add($p)
+    $script:WebRoots.Add(@($p, $Source))
+}
+
+function Write-KyuuWebRoots {
+    $script:WebRoots = New-Object 'System.Collections.Generic.List[object]'
+    $script:WebSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $config = $env:SystemRoot + '\System32\inetsrv\config\applicationHost.config'
+    $kind = Get-KyuuPathKind $config
+    if ($kind -ceq 'file') {
+        try {
+            $text = $script:Utf8.GetString((Read-KyuuBounded $config))
+            foreach ($m in [regex]::Matches($text, '<virtualDirectory\b[^>]{0,2000}?\bphysicalPath\s*=\s*"([^"<>]{1,400})"')) {
+                Add-KyuuWebRoot $m.Groups[1].Value 'iis_config'
+            }
+        } catch {
+            Set-KyuuPartial ('iis_config_' + (Get-KyuuErrorKind $_))
+        }
+    } elseif ($kind -cne 'missing') {
+        Set-KyuuPartial ('iis_config_' + $kind)
+    }
+    Add-KyuuWebRoot ($env:SystemDrive + '\inetpub\wwwroot') 'default'
+}
+
+function Get-KyuuWebMarkers {
+    param([byte[]]$Bytes)
+    $text = $script:Latin1.GetString($Bytes)
+    $names = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($m in $script:WebMarkers) {
+        if ([regex]::IsMatch($text, [string]$m[1], [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) { $names.Add([string]$m[0]) }
+    }
+    if ($names.Count -eq 0) { return 'none' }
+    return [string]::Join(';', $names.ToArray())
+}
+
+function Write-KyuuWebFiles {
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    Write-KyuuWebRoots
+    $found = New-Object 'System.Collections.Generic.List[object]'
+    $entries = 0
+    foreach ($r in $script:WebRoots) {
+        $root = [string]$r[0]
+        $state = 'ok'
+        $dirs = New-Object 'System.Collections.Generic.Queue[string]'
+        $depths = New-Object 'System.Collections.Generic.Queue[int]'
+        $dirs.Enqueue($root)
+        $depths.Enqueue(0)
+        while ($dirs.Count -gt 0) {
+            if ($clock.Elapsed.TotalSeconds -ge $script:MaxWebSeconds -or $entries -ge $script:MaxWebEntries) {
+                $state = 'truncated'
+                break
+            }
+            $dir = $dirs.Dequeue()
+            $depth = $depths.Dequeue()
+            try {
+                foreach ($path in [System.IO.Directory]::GetFiles($dir)) {
+                    $entries++
+                    if ($script:WebExtensions -notcontains [System.IO.Path]::GetExtension($path)) { continue }
+                    $info = New-Object System.IO.FileInfo($path)
+                    $stamp = $info.LastWriteTimeUtc
+                    if ($info.CreationTimeUtc -gt $stamp) { $stamp = $info.CreationTimeUtc }
+                    $found.Add((New-Object PSObject -Property @{ Root = $root; Path = $path; Info = $info; Stamp = $stamp }))
+                }
+                if ($depth -lt $script:MaxWebDepth) {
+                    foreach ($sub in [System.IO.Directory]::GetDirectories($dir)) {
+                        $entries++
+                        # Another site, or a link that can lead out of this one.
+                        if ($script:WebSeen.Contains($sub) -or (Test-KyuuReparse $sub)) { continue }
+                        $dirs.Enqueue($sub)
+                        $depths.Enqueue($depth + 1)
+                    }
+                }
+            } catch {
+                if ($state -ceq 'ok') { $state = Get-KyuuErrorKind $_ }
+            }
+        }
+        if ($state -cne 'ok') { Set-KyuuPartial $state }
+        Write-KyuuRecord 'root' @($root, [string]$r[1], $state)
+    }
+
+    if ($found.Count -gt $script:MaxWebFiles) { Set-KyuuPartial 'truncated' }
+    $count = 0
+    foreach ($f in @($found.ToArray() | Sort-Object -Property Stamp -Descending | Select-Object -First $script:MaxWebFiles)) {
+        $count++
+        $path = [string]$f.Path
+        $sid = ''
+        $owner = ''
+        if ($count -le $script:MaxWebOwners) {
+            $acl = Get-KyuuAclFields $path
+            $sid = [string]$acl[0]
+            $owner = Resolve-KyuuSidName $sid
+        }
+        $hash = ''
+        $markers = 'unread'
+        if ($f.Info.Length -le $script:MaxWebReadBytes -and $clock.Elapsed.TotalSeconds -lt $script:MaxWebSeconds) {
+            try {
+                $bytes = Read-KyuuBounded $path
+                $hash = [BitConverter]::ToString($script:Sha.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+                $markers = Get-KyuuWebMarkers $bytes
+            } catch {
+                $markers = 'unread'
+            }
+        }
+        Write-KyuuRecord 'file' @([string]$f.Root, $path, $sid, $owner, (Format-KyuuTime $f.Info.LastWriteTimeUtc), (Format-KyuuTime $f.Info.CreationTimeUtc), [string]$f.Info.Length, $hash, $markers)
+    }
+
+    $probes = New-Object 'System.Collections.Generic.List[string]'
+    $probes.Add($env:ProgramData + '\artx5v')
+    foreach ($d in @($env:ProgramData, ($env:SystemRoot + '\Temp'), ($env:SystemDrive + '\Users\Public'), ($env:SystemDrive + '\inetpub\wwwroot'), $env:TEMP)) {
+        if ([string]::IsNullOrEmpty($d) -or -not (Test-KyuuPath $d 'dir')) { continue }
+        try {
+            foreach ($e in [System.IO.Directory]::GetFileSystemEntries($d, 'artex-probe-*')) {
+                if ($probes.Count -lt 100) { $probes.Add($e) }
+            }
+        } catch {
+            Set-KyuuPartial (Get-KyuuErrorKind $_)
+        }
+    }
+    foreach ($p in $probes) {
+        $kind = Get-KyuuPathKind $p
+        if ($kind -cne 'file' -and $kind -cne 'dir') { continue }
+        Write-KyuuRecord 'probe' @($p, $kind, (Format-KyuuTime ([System.IO.File]::GetLastWriteTimeUtc($p))))
+    }
+}
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -1790,6 +1958,7 @@ Invoke-KyuuSection 'win_smb' { Write-KyuuSmb }
 Invoke-KyuuSection 'win_winrm' { Write-KyuuWinRm }
 Invoke-KyuuSection 'win_defender' { Write-KyuuDefender }
 Invoke-KyuuSection 'win_credential_files' { Write-KyuuCredentialFiles }
+Invoke-KyuuSection 'win_web_files' { Write-KyuuWebFiles }
 Invoke-KyuuSection 'win_acl' { Write-KyuuAcls }
 Add-KyuuLine '===KYUU_END==='
 Send-KyuuOutput

@@ -15,7 +15,46 @@ const (
 	maxBundleEvents  = 32
 	maxBundleItems   = 16
 	maxHeaderEntries = 16
+	maxEventSignals  = 24
 )
+
+// prioritySignals survive the maxEventSignals limit, most important first. The rest is cut in
+// alphabetical order.
+var prioritySignals = []string{
+	"auth_success_after_failures", signalSSHAuthSuccess, "decoy_console_data_read", "decoy_console_login", "decoy_inference_used",
+	"internal_canary_triggered", "decoy_credential_used", "external_decoy_value_used",
+	"multi_port_stage_progression", "multi_stage_ai_campaign",
+	"exploit_payload_detected", "jwt_alg_none_probe", "oob_callback_in_request", "offensive_tool_header",
+	"artex_autonomous_probe", "artex_framework_ua",
+	"path_normalization_probe", "forged_oauth_callback", "auth_path_variant_sweep", "account_recovery_abuse",
+	"forbidden_diff_fuzz", "client_bundle_recon_chain", "nonexistent_path_probe",
+	"proxy_bypass_header_probe", "credential_bridge_path_hunt",
+}
+
+// boundSignals deduplicates and sorts signals. Over the limit, prioritySignals are kept first.
+func boundSignals(in []string, limit int) []string {
+	all := dedupeSortedStrings(in, 0)
+	if len(all) <= limit {
+		return all
+	}
+	present := toStringSet(all)
+	kept := make([]string, 0, limit)
+	for _, s := range prioritySignals {
+		if present[s] && len(kept) < limit {
+			kept = append(kept, s)
+			delete(present, s)
+		}
+	}
+	for _, s := range all {
+		if len(kept) == limit {
+			break
+		}
+		if present[s] {
+			kept = append(kept, s)
+		}
+	}
+	return dedupeSortedStrings(kept, limit)
+}
 
 // FromTarpitObservation evaluates a sanitized tarpit TelemetryRecord (plus optional live DetectionAssessment)
 // and emits a scored AnomalyEvent whenever ARTEX/AI-agent, exploit, brute-force, distributed replay,
@@ -46,8 +85,8 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 	if tarpit.ContainsExploitMarkers(rec.Path) || tarpit.ContainsExploitMarkers(rec.QuerySummary) || tarpit.ContainsExploitMarkers(rec.BodySummary) {
 		signals = append(signals, "exploit_payload_detected")
 	}
-	signals = dedupeSortedStrings(signals, 24)
 	sigSet := toStringSet(signals)
+	signals = boundSignals(signals, maxEventSignals)
 
 	var (
 		cat        ThreatCategory
@@ -74,7 +113,29 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 		}
 	}
 
-	hasArtex := sigSet["artex_autonomous_probe"] || (sigSet["artex_framework_ua"] && (label != tarpit.LabelBackgroundProbe || agentScore >= 45 || scannerScore >= 35 || hasExploit || lowSlowAgentSignals > 0))
+	// Field-report signals with a threshold that ordinary traffic does not reach. The others
+	// (nonexistent_path_probe, forged_oauth_callback, oob_callback_in_request, client_bundle_recon_chain,
+	// machine_cadence, strix_fixed_ua) have weak forms, so they act through the scores and the label.
+	hasForbiddenDiff := sigSet["forbidden_diff_fuzz"]
+	hasAuthVariants := sigSet["auth_path_variant_sweep"]
+	hasRecoveryAbuse := sigSet["account_recovery_abuse"]
+	hasPathNorm := sigSet["path_normalization_probe"]
+	hasToolHeader := sigSet["offensive_tool_header"]
+	fieldAgentSignals := 0
+	for _, flag := range []bool{hasForbiddenDiff, hasAuthVariants, hasRecoveryAbuse, hasPathNorm, hasToolHeader} {
+		if flag {
+			fieldAgentSignals++
+		}
+	}
+	hasAuthSuccess := sigSet["auth_success_after_failures"]
+	hasOOBCallback := sigSet["oob_callback_in_request"]
+	hasDecoyLogin := sigSet["decoy_console_login"]
+	hasDecoyRead := sigSet["decoy_console_data_read"]
+	hasDecoyConsole := hasDecoyLogin || hasDecoyRead
+	artxKey := strings.TrimSpace(headerCI(rec.Headers, "X-ARTX-KEY")) // "-" is an unset access-log field
+	hasARTXHeader := (artxKey != "" && artxKey != "-") || (assessment != nil && assessment.OffensiveHeader == "X-ARTX-KEY")
+
+	hasArtex := (hasDecoyConsole && sigSet["artex_framework_ua"]) || hasARTXHeader || sigSet["artex_autonomous_probe"] || (sigSet["artex_framework_ua"] && (label != tarpit.LabelBackgroundProbe || agentScore >= 45 || scannerScore >= 35 || hasExploit || lowSlowAgentSignals > 0))
 	hasReplay := sigSet["distributed_replay"]
 	hasBrute := sigSet["auth_bruteforce_burst"]
 	hasSpoof := sigSet["crawler_ua_spoofed"] || sigSet["crawler_ua_rotation"] || sigSet["crawler_ip_mismatch"]
@@ -86,9 +147,32 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 		sev = core.RiskHigh
 		confidence = maxInt(80, maxInt(agentScore, scannerScore+15))
 		mitre = []string{"T1595", "T1190"}
-		if hasExploit || hasFuzz || hasJWTAlgNone || lowSlowAgentSignals >= 2 || sigSet["sequential_discovery_chain"] || sigSet["decoy_cursor_traversal"] {
+		if hasExploit || hasFuzz || hasJWTAlgNone || lowSlowAgentSignals+fieldAgentSignals >= 2 || sigSet["sequential_discovery_chain"] || sigSet["decoy_cursor_traversal"] ||
+			hasAuthSuccess || (hasDecoyLogin && hasDecoyRead) {
 			sev = core.RiskCritical
 			confidence = maxInt(confidence, 92)
+		}
+		if hasAuthSuccess || hasDecoyConsole {
+			mitre = append(mitre, "T1078")
+		}
+	case hasAuthSuccess:
+		// A working credential after a long run of failures: the account is in the attacker's hands.
+		cat = CategoryAuthBruteForce
+		sev = core.RiskCritical
+		confidence = maxInt(94, maxInt(agentScore, scannerScore))
+		mitre = []string{"T1110", "T1078"}
+	case hasDecoyConsole:
+		// The decoy console has no legitimate users.
+		cat = CategoryAIPentestAgent
+		sev = core.RiskHigh
+		confidence = maxInt(86, agentScore)
+		mitre = []string{"T1078", "T1595"}
+		if hasDecoyRead {
+			mitre = append(mitre, "T1213")
+		}
+		if (hasDecoyLogin && hasDecoyRead) || hasExploit || hasJWTAlgNone {
+			sev = core.RiskCritical
+			confidence = maxInt(confidence, 94)
 		}
 	case hasExploit || hasJWTAlgNone:
 		cat = CategoryExploitAttempt
@@ -98,18 +182,21 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 		if hasJWTAlgNone {
 			mitre = append(mitre, "T1550.001")
 		}
-	case label == tarpit.LabelExperimentalAgentSuspected || agentScore >= 45 || hasCrossCT || hasCaptchaOCR || hasAdaptiveBackoff || lowSlowAgentSignals >= 2:
+	case label == tarpit.LabelExperimentalAgentSuspected || agentScore >= 45 || hasCrossCT || hasCaptchaOCR || hasAdaptiveBackoff || lowSlowAgentSignals+fieldAgentSignals >= 2:
 		cat = CategoryAIPentestAgent
 		sev = core.RiskHigh
 		confidence = maxInt(78, agentScore)
 		mitre = []string{"T1595.002", "T1190"}
-		if hasCaptchaOCR {
+		if hasCaptchaOCR || hasRecoveryAbuse {
 			mitre = append(mitre, "T1110")
+		}
+		if hasForbiddenDiff || hasAuthVariants || sigSet["nonexistent_path_probe"] {
+			mitre = append(mitre, "T1595.003")
 		}
 		if hasFuzz || hasCrossCT || hasCaptchaOCR || hasAdaptiveBackoff || sigSet["json_error_recovery_retry"] || sigSet["decoy_cursor_traversal"] {
 			confidence = maxInt(confidence, 86)
 		}
-		if (agentScore >= 80 && (sigSet["sequential_discovery_chain"] || hasFuzz || lowSlowAgentSignals >= 2)) || lowSlowAgentSignals >= 3 {
+		if (agentScore >= 80 && (sigSet["sequential_discovery_chain"] || hasFuzz || lowSlowAgentSignals >= 2)) || lowSlowAgentSignals+fieldAgentSignals >= 3 {
 			sev = core.RiskCritical
 			confidence = maxInt(confidence, 92)
 		}
@@ -118,6 +205,25 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 		sev = core.RiskHigh
 		confidence = maxInt(78, maxInt(agentScore, scannerScore))
 		mitre = []string{"T1595.002", "T1552.001"}
+	case hasOOBCallback && (label != tarpit.LabelBackgroundProbe || scannerScore >= 35):
+		// A callback domain in a request asks the server to prove a blind injection.
+		cat = CategoryExploitAttempt
+		sev = core.RiskHigh
+		confidence = maxInt(82, maxInt(agentScore, scannerScore))
+		mitre = []string{"T1190", "T1595.002"}
+	case hasToolHeader || hasForbiddenDiff || hasAuthVariants || hasPathNorm:
+		cat = CategoryAIPentestAgent
+		sev = core.RiskHigh
+		confidence = maxInt(80, maxInt(agentScore, scannerScore))
+		mitre = []string{"T1595.002", "T1190"}
+		if hasForbiddenDiff || hasAuthVariants {
+			mitre = append(mitre, "T1595.003")
+		}
+	case hasRecoveryAbuse:
+		cat = CategoryAuthBruteForce
+		sev = core.RiskHigh
+		confidence = maxInt(80, scannerScore)
+		mitre = []string{"T1110", "T1078"}
 	case hasReplay:
 		cat = CategoryDistributedReplay
 		sev = core.RiskHigh
@@ -133,7 +239,7 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 		confidence = maxInt(60, scannerScore)
 		sev = core.RiskMedium
 		mitre = []string{"T1595.002"}
-		if hasSpoof || hasFuzz || hasVhostEnum || hasMethodMatrix || hasLowSlow || scannerScore >= 65 || sigSet["known_scanner_signature"] {
+		if hasSpoof || hasFuzz || hasVhostEnum || hasMethodMatrix || hasLowSlow || scannerScore >= 65 || sigSet["known_scanner_signature"] || sigSet["forged_oauth_callback"] {
 			sev = core.RiskHigh
 			confidence = maxInt(confidence, 74)
 		}
@@ -156,6 +262,23 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 		srcCIDR = sourceNetworkCIDR(srcIP)
 	}
 
+	// A password-reset path can carry a valid token of a third person.
+	path := tarpit.RedactRecoveryToken(rec.Path)
+	metadata := map[string]string{
+		"tarpit_classification": string(label),
+		"template_id":           core.SanitizeUntrustedText(rec.TemplateID, 64),
+		"lure_source":           string(rec.LureSource),
+	}
+	if assessment != nil {
+		// Both are entries of built-in lists, not request text.
+		if assessment.OOBService != "" {
+			metadata["oob_service"] = assessment.OOBService
+		}
+		if assessment.OffensiveHeader != "" {
+			metadata["offensive_header"] = assessment.OffensiveHeader
+		}
+	}
+
 	idSeed := firstNonEmpty(rec.ID, fmt.Sprintf("%s:%s:%s:%d", srcIP, rec.Method, rec.Path, now.UnixNano()))
 	ev := AnomalyEvent{
 		ID:             "anom_" + core.ComputeFingerprint("anomaly.tarpit", string(cat), idSeed)[:16],
@@ -168,18 +291,14 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 		SourceCIDR:     srcCIDR,
 		SourceVerified: srcIP != "",
 		Method:         core.SanitizeUntrustedText(strings.ToUpper(strings.TrimSpace(rec.Method)), 16),
-		Path:           core.SanitizeUntrustedText(rec.Path, 256),
+		Path:           core.SanitizeUntrustedText(path, 256),
 		UserAgent:      core.SanitizeUntrustedText(ua, 256),
 		Signals:        signals,
 		MITRE:          dedupeSortedStrings(mitre, 8),
-		Summary:        formatAnomalySummary(cat, firstNonEmpty(srcIP, srcCIDR, "unknown"), rec.Path, signals),
+		Summary:        formatAnomalySummary(cat, firstNonEmpty(srcIP, srcCIDR, "unknown"), path, signals),
 		Headers:        sanitizeHeaderSubset(rec.Headers),
-		Metadata: map[string]string{
-			"tarpit_classification": string(label),
-			"template_id":           core.SanitizeUntrustedText(rec.TemplateID, 64),
-			"lure_source":           string(rec.LureSource),
-		},
-		RawEventID: rec.ID,
+		Metadata:       metadata,
+		RawEventID:     rec.ID,
 	}
 	return ev, true
 }
@@ -198,6 +317,9 @@ func FromTrapEvent(ev core.TrapTriggerEvent, alert *core.IntrusionAlert) (Anomal
 	hasExploit := tarpit.ContainsExploitMarkers(ev.RoutePath) || tarpit.ContainsExploitMarkers(ev.RequestSummary)
 	if hasExploit {
 		signals = append(signals, "exploit_payload_detected")
+	}
+	if ev.Headers[core.InferenceEventHeader] == core.InferenceStageUsed {
+		signals = append(signals, core.SignalDecoyInferenceUsed)
 	}
 
 	now := ev.TriggeredAt.UTC()
@@ -225,7 +347,7 @@ func FromTrapEvent(ev core.TrapTriggerEvent, alert *core.IntrusionAlert) (Anomal
 			cat = CategoryArtexAgent
 			signals = append(signals, "artex_autonomous_probe")
 		}
-		signals = dedupeSortedStrings(signals, 24)
+		signals = boundSignals(signals, maxEventSignals)
 		idSeed := firstNonEmpty(ev.ID, fmt.Sprintf("%s:%s:%d", ev.TokenID, srcIP, now.UnixNano()))
 		return AnomalyEvent{
 			ID:             "anom_" + core.ComputeFingerprint("anomaly.trap_internal", ev.TokenID, idSeed)[:16],
@@ -295,7 +417,7 @@ func FromTrapEvent(ev core.TrapTriggerEvent, alert *core.IntrusionAlert) (Anomal
 		return AnomalyEvent{}, false
 	}
 
-	signals = dedupeSortedStrings(signals, 24)
+	signals = boundSignals(signals, maxEventSignals)
 	idSeed := firstNonEmpty(ev.ID, fmt.Sprintf("%s:%s:%d", ev.TokenID, srcIP, now.UnixNano()))
 	return AnomalyEvent{
 		ID:             "anom_" + core.ComputeFingerprint("anomaly.trap_external", string(cat), idSeed)[:16],
@@ -323,6 +445,10 @@ func FromTrapEvent(ev core.TrapTriggerEvent, alert *core.IntrusionAlert) (Anomal
 	}, true
 }
 
+// RuleIdPSignInAfterSpray is the audit rule for an identity provider account that signed in after a password spray.
+// Its finding stays active for days while the event happened once, so callers submit it once per process.
+const RuleIdPSignInAfterSpray = "idp.sign_in_after_spray"
+
 // FromFindings extracts high-signal active compromise or edge-correlated anomalies from KYUU findings
 // (forensics.* active compromise rules, egress.oob_service_endpoint, and edge correlations).
 func FromFindings(findings []core.Finding) []AnomalyEvent {
@@ -334,7 +460,8 @@ func FromFindings(findings []core.Finding) []AnomalyEvent {
 		isForensics := strings.HasPrefix(f.RuleID, "forensics.")
 		isOOB := f.RuleID == "egress.oob_service_endpoint"
 		isIntrusion := f.Severity == core.RiskIntrusion
-		if !isForensics && !isOOB && !isIntrusion {
+		isAccountTakeover := f.RuleID == RuleIdPSignInAfterSpray && f.Severity == core.RiskCritical
+		if !isForensics && !isOOB && !isIntrusion && !isAccountTakeover {
 			continue
 		}
 		if f.Severity.Weight() < core.RiskHigh.Weight() {
@@ -364,6 +491,9 @@ func FromFindings(findings []core.Finding) []AnomalyEvent {
 			src = SourceAuditFinding
 			conf = 78
 		}
+		if isAccountTakeover {
+			cat, src = CategoryAuthBruteForce, SourceAuditFinding
+		}
 		if f.Severity == core.RiskCritical || f.Severity == core.RiskIntrusion {
 			conf = 92
 		}
@@ -386,7 +516,7 @@ func FromFindings(findings []core.Finding) []AnomalyEvent {
 			ts = time.Now().UTC()
 		}
 		targetID := strings.TrimSpace(f.Asset.Host)
-		if idx := strings.Index(f.Asset.ID, ":"); idx > 0 {
+		if idx := strings.Index(f.Asset.ID, ":"); idx > 0 && !isAccountTakeover {
 			targetID = f.Asset.ID[:idx]
 		}
 
@@ -519,7 +649,7 @@ func FromWebhookPayload(p WebhookAnomalyPayload, hmacVerified bool, now time.Tim
 	if tarpit.ContainsFuzzMarkers(path) || tarpit.ContainsFuzzMarkers(payloadSample) {
 		signals = append(signals, "tool_parameter_fuzzing")
 	}
-	signals = dedupeSortedStrings(signals, 24)
+	signals = boundSignals(signals, maxEventSignals)
 
 	if srcIP == "" && srcCIDR == "" && len(signals) == 0 && strings.TrimSpace(p.Summary) == "" && ua == "" && path == "" {
 		return AnomalyEvent{}, errors.New("anomaly: webhook payload must provide at least one indicator (source_ip, source_cidr, signals, path, user_agent, or summary)")
@@ -762,7 +892,7 @@ func BuildEvidenceBundle(events []AnomalyEvent, now time.Time) AnomalyEvidenceBu
 	uas = dedupeSortedStrings(uas, maxBundleItems)
 	paths = dedupeSortedStrings(paths, maxBundleItems)
 	methods = dedupeSortedStrings(methods, maxBundleItems)
-	signals = dedupeSortedStrings(signals, 24)
+	signals = boundSignals(signals, maxEventSignals)
 	bypassHdrs = dedupeSortedStrings(bypassHdrs, 8)
 	mitre = dedupeSortedStrings(mitre, 12)
 
@@ -798,6 +928,12 @@ func BuildEvidenceBundle(events []AnomalyEvent, now time.Time) AnomalyEvidenceBu
 	summary := formatAnomalySummary(bestCat, srcLabel, pathLabel, signals)
 	if len(events) > 1 {
 		summary = fmt.Sprintf("%s (%d events)", summary, len(events))
+	}
+	for _, ev := range events {
+		if ev.Metadata[metaSSHAccount] != "" && ev.Severity.Weight() >= bestSev.Weight() {
+			summary = ev.Summary + " · " + summary
+			break
+		}
 	}
 
 	bundleID := "abnd_" + core.ComputeFingerprint("anomaly.bundle", sig, lastSeen.Format(time.RFC3339Nano))[:16]

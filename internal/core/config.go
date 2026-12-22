@@ -234,6 +234,7 @@ type TrapsConfig struct {
 	PerSourceValues  bool                   `json:"per_source_values,omitempty" yaml:"per_source_values,omitempty"`
 	DecoyDepth       bool                   `json:"decoy_depth,omitempty" yaml:"decoy_depth,omitempty"`
 	ProtocolListener ProtocolListenerConfig `json:"protocol_listener,omitempty" yaml:"protocol_listener,omitempty"`
+	InferenceDecoy   InferenceDecoyConfig   `json:"inference_decoy,omitzero" yaml:"inference_decoy,omitempty"`
 }
 
 // ProtocolListenerConfig configures the Postgres/SMTP decoy listeners (`kyuu serve`, `kyuu trap listen`) and
@@ -317,6 +318,8 @@ type CloudflareWAF struct {
 	DefaultTTL       string                `json:"default_ttl,omitempty" yaml:"default_ttl,omitempty"`
 	IPList           CloudflareIPList      `json:"ip_list,omitempty" yaml:"ip_list,omitempty"`
 	UnderAttack      CloudflareUnderAttack `json:"under_attack,omitempty" yaml:"under_attack,omitempty"`
+
+	BehaviorRules CloudflareBehaviorRules `json:"behavior_rules,omitzero" yaml:"behavior_rules,omitempty"`
 }
 
 type CloudflareIPList struct {
@@ -384,6 +387,9 @@ type IdPConfig struct {
 	AuthScheme    string `json:"auth_scheme,omitempty" yaml:"auth_scheme,omitempty"`
 	BaseURL       string `json:"base_url,omitempty" yaml:"base_url,omitempty"`
 	TokenVaultRef string `json:"token_vault_ref,omitempty" yaml:"token_vault_ref,omitempty"`
+
+	// SignInLogs reads sign-in and audit logs of entra_id and okta (disabled by default; see IdPSignInLogsConfig for the cost).
+	SignInLogs IdPSignInLogsConfig `json:"sign_in_logs,omitzero" yaml:"sign_in_logs,omitempty"`
 }
 
 // K8sConfig configures read-only K3s / Kubernetes cluster collectors (v0.3).
@@ -514,6 +520,74 @@ type TarpitConfig struct {
 	DailyTokenBudget int    `json:"daily_token_budget,omitempty" yaml:"daily_token_budget,omitempty"`
 	PerIPRPM         int    `json:"per_ip_rpm,omitempty" yaml:"per_ip_rpm,omitempty"`
 	RetentionDays    int    `json:"retention_days,omitempty" yaml:"retention_days,omitempty"`
+
+	FakeConsole TarpitFakeConsoleConfig `json:"fake_console,omitempty" yaml:"fake_console,omitempty"`
+}
+
+// Values of tarpit.fake_console.accept.
+const (
+	// TarpitAcceptDecoyCredentials accepts credentials KYUU issued in decoys, matched by SHA-256.
+	TarpitAcceptDecoyCredentials = "decoy_credentials"
+	// TarpitAcceptWeakLogins accepts a few user and password pairs from a built-in list of common defaults.
+	TarpitAcceptWeakLogins = "weak_passwords"
+)
+
+// TarpitFakeConsoleConfig lets the tarpit sign-in succeed and shows an admin console with synthetic, traceable
+// records. Off by default. Cost: an intruder may claim a break-in, and the data they show is synthetic.
+type TarpitFakeConsoleConfig struct {
+	Enabled bool `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	// Accept lists what signs in: decoy_credentials, weak_passwords, or both. Required when Enabled.
+	Accept []string `json:"accept,omitempty" yaml:"accept,omitempty"`
+	// DecoyCredentialsFile holds one SHA-256 hex digest per line (`kyuu tarpit decoy-hashes`). Required for decoy_credentials.
+	DecoyCredentialsFile string `json:"decoy_credentials_file,omitempty" yaml:"decoy_credentials_file,omitempty"`
+}
+
+// Accepts reports whether kind is listed in Accept.
+func (c TarpitFakeConsoleConfig) Accepts(kind string) bool {
+	for _, a := range c.Accept {
+		if a == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// Validate checks tarpit.fake_console.
+func (c TarpitFakeConsoleConfig) Validate() error {
+	for _, a := range c.Accept {
+		if a != TarpitAcceptDecoyCredentials && a != TarpitAcceptWeakLogins {
+			return fmt.Errorf("core: tarpit.fake_console.accept %q must be %s or %s", a, TarpitAcceptDecoyCredentials, TarpitAcceptWeakLogins)
+		}
+	}
+	if !c.Enabled {
+		return nil
+	}
+	if len(c.Accept) == 0 {
+		return fmt.Errorf("core: tarpit.fake_console.accept is required when tarpit.fake_console.enabled is true: %s, %s, or both",
+			TarpitAcceptDecoyCredentials, TarpitAcceptWeakLogins)
+	}
+	if c.Accepts(TarpitAcceptDecoyCredentials) && strings.TrimSpace(c.DecoyCredentialsFile) == "" {
+		return fmt.Errorf("core: tarpit.fake_console.decoy_credentials_file is required when tarpit.fake_console.accept lists %s", TarpitAcceptDecoyCredentials)
+	}
+	return nil
+}
+
+// LoadTarpitFakeConsole reads only tarpit.fake_console from a YAML configuration file. The tarpit process keeps no
+// other control-plane setting. The result is not validated: flags and environment variables may complete it.
+func LoadTarpitFakeConsole(path string) (TarpitFakeConsoleConfig, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return TarpitFakeConsoleConfig{}, err
+	}
+	var doc struct {
+		Tarpit struct {
+			FakeConsole TarpitFakeConsoleConfig `yaml:"fake_console"`
+		} `yaml:"tarpit"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return TarpitFakeConsoleConfig{}, fmt.Errorf("core: parse config: %w", err)
+	}
+	return doc.Tarpit.FakeConsole, nil
 }
 
 // OfflineFactsConfig imports pre-collected JSON fact snapshots (air-gapped collection or demo fixtures).
@@ -592,9 +666,15 @@ func (c *Config) validateV2Sections() error {
 		default:
 			return fmt.Errorf("core: cloud.idps[%d].provider %q must be google_workspace, entra_id, or okta", i, idp.Provider)
 		}
+		if err := idp.validateSignInLogs(); err != nil {
+			return fmt.Errorf("core: cloud.idps[%d].%w", i, err)
+		}
 	}
 	if act := strings.TrimSpace(c.Cloudflare.WAF.DefaultAction); act != "" && act != "managed_challenge" && act != "block" {
 		return fmt.Errorf("core: cloudflare.waf.default_action %q must be managed_challenge or block", act)
+	}
+	if err := c.Cloudflare.WAF.BehaviorRules.Validate(c.AutoDefense); err != nil {
+		return err
 	}
 	if err := c.Egress.OOBServices.Validate(); err != nil {
 		return err
@@ -602,7 +682,7 @@ func (c *Config) validateV2Sections() error {
 	if err := c.AD.Validate(); err != nil {
 		return err
 	}
-	return nil
+	return c.Traps.InferenceDecoy.Validate()
 }
 
 // DefaultConfig returns a safe baseline Config:
@@ -760,6 +840,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := c.AutoDefense.Validate(); err != nil {
+		return err
+	}
+	if err := c.Tarpit.FakeConsole.Validate(); err != nil {
 		return err
 	}
 	return c.validateV2Sections()

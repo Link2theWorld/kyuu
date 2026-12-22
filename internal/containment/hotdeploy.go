@@ -51,6 +51,10 @@ type HotDeployConfig struct {
 	NewID                  func() string
 	OnWAFApplied           func(rule cloudflare.WAFAppliedRule)
 	OnWAFRevoked           func(ruleID string)
+	// WAFApprovers is cloudflare.waf.allowed_approvers: the people who may approve a queued Cloudflare rule.
+	WAFApprovers []string
+	// RecheckWAF applies the current configuration to a queued request before ApproveWAFRule compiles it.
+	RecheckWAF RecheckWAFFunc
 }
 
 // HotDeployController is the single policy-gated facade invoked by auto-awakened KYUU agents,
@@ -487,7 +491,11 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 		if lerr != nil {
 			return baseRes, lerr
 		}
-		if err := c.persistWAFRecord(ctx, actionID, norm, expr, core.EnforcementPending, actor, now, &approvalExp, nil); err != nil {
+		receipts, rerr := c.queuedWAFReceipts(norm, expr, spec)
+		if rerr != nil {
+			return baseRes, rerr
+		}
+		if err := c.persistWAFRecord(ctx, actionID, norm, expr, core.EnforcementPending, actor, now, &approvalExp, receipts); err != nil {
 			baseRes.Status = "failed"
 			baseRes.Error = err.Error()
 			return baseRes, err
@@ -556,28 +564,7 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 		return baseRes, nil
 	}
 
-	receipts := map[string]string{
-		"waf.backend":          resolvedBackend,
-		"waf.rule_id":          applied.RuleID,
-		"waf.ruleset_id":       applied.RulesetID,
-		"waf.request_id":       applied.RequestID,
-		"waf.zone_id":          applied.ZoneID,
-		"waf.phase":            applied.Phase,
-		"waf.action":           string(applied.Action),
-		"waf.expression":       applied.Expression,
-		"waf.was_updated":      strconv.FormatBool(applied.WasUpdated),
-		"waf.prev_expression":  applied.PreviousExpression,
-		"waf.prev_action":      string(applied.PreviousAction),
-		"waf.prev_description": applied.PreviousDescription,
-	}
-	if applied.PreviousEnabled != nil {
-		receipts["waf.prev_enabled"] = strconv.FormatBool(*applied.PreviousEnabled)
-	}
-	if applied.PreviousRateLimit != nil {
-		if rawRL, merr := json.Marshal(applied.PreviousRateLimit); merr == nil {
-			receipts["waf.prev_rate_limit"] = string(rawRL)
-		}
-	}
+	receipts := appliedWAFReceipts(resolvedBackend, applied)
 	entry, lerr := c.cfg.Ledger.Append(LedgerHotDeployWAFApplied, actor, firstNonEmpty(applied.ZoneID, norm.TargetID, resolvedBackend), map[string]string{
 		"action_id":  actionID,
 		"rule_id":    applied.RuleID,
@@ -958,49 +945,7 @@ func (c *HotDeployController) ExpireDue(ctx context.Context, now time.Time) (Exp
 	}
 
 	if c.cfg.Store != nil {
-		recs, err := c.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{
-			Statuses: []core.EnforcementStatus{core.EnforcementActive, core.EnforcementPending},
-		})
-		if err != nil {
-			rep.Errors = append(rep.Errors, "store list: "+err.Error())
-		} else {
-			for i := range recs {
-				rec := recs[i]
-				if rec.Kind != string(ActionWAFRule) || rec.ExpiresAt == nil || now.Before(*rec.ExpiresAt) {
-					continue
-				}
-				if rec.Status == core.EnforcementPending {
-					if _, lerr := c.cfg.Ledger.Append(LedgerEnforcementApprovalExpired, "system", rec.ID, map[string]string{
-						"layer":      "waf",
-						"expired_at": rec.ExpiresAt.UTC().Format(time.RFC3339),
-					}); lerr != nil {
-						rep.Errors = append(rep.Errors, rec.ID+": "+lerr.Error())
-						continue
-					}
-					rec.Status = core.EnforcementApprovalExpired
-					rec.UpdatedAt = now
-					if serr := c.cfg.Store.PutEnforcementRecord(ctx, rec); serr != nil {
-						rep.Errors = append(rep.Errors, rec.ID+": "+serr.Error())
-					}
-					continue
-				}
-				backend := rec.Receipts["waf.backend"]
-				ruleID := rec.Receipts["waf.rule_id"]
-				alreadyRevoked := (backend == cloudflare.WAFBackendCloudflare && revokedCF[ruleID]) ||
-					((backend == cloudflare.WAFBackendLocalNginx || backend == cloudflare.WAFBackendLocalCaddy) && revokedLocal[ruleID])
-				if !alreadyRevoked {
-					if rerr := c.expireUnrevokedWAFRecord(ctx, rec, &rep); rerr != nil {
-						rep.Errors = append(rep.Errors, rec.ID+": "+rerr.Error())
-						continue
-					}
-				}
-				rec.Status = core.EnforcementExpired
-				rec.UpdatedAt = now
-				if serr := c.cfg.Store.PutEnforcementRecord(ctx, rec); serr != nil {
-					rep.Errors = append(rep.Errors, rec.ID+": "+serr.Error())
-				}
-			}
-		}
+		c.expireWAFRecords(ctx, now, &rep, revokedCF, revokedLocal)
 	}
 
 	if c.cfg.Enforcer != nil {
@@ -1136,7 +1081,7 @@ func (c *HotDeployController) lookupActionRecord(ctx context.Context, idOrRule s
 		return rec, nil
 	}
 	recs, lerr := c.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{
-		Statuses: []core.EnforcementStatus{core.EnforcementActive, core.EnforcementPending},
+		Statuses: []core.EnforcementStatus{core.EnforcementActive, core.EnforcementPending, core.EnforcementApplying},
 	})
 	if lerr != nil {
 		return core.EnforcementRecord{}, err
@@ -1223,6 +1168,13 @@ func (c *HotDeployController) expireUnrevokedWAFRecord(ctx context.Context, rec 
 }
 
 func (c *HotDeployController) rollbackWAFRecord(ctx context.Context, rec core.EnforcementRecord, actor, reason string) (RollbackResult, error) {
+	if rec.Status == core.EnforcementApplying {
+		settled, err := c.settleWAFRecord(ctx, rec, c.cfg.Clock().UTC())
+		if err != nil {
+			return RollbackResult{ActionID: rec.ID, Layer: "waf", Backend: rec.Receipts["waf.backend"], Status: string(settled.Status), Error: err.Error()}, err
+		}
+		rec = settled
+	}
 	backend := rec.Receipts["waf.backend"]
 	ruleID := rec.Receipts["waf.rule_id"]
 	res := RollbackResult{
@@ -1274,6 +1226,21 @@ func (c *HotDeployController) rollbackWAFRecord(ctx context.Context, rec core.En
 		return res, fmt.Errorf("containment: unknown WAF backend %q", backend)
 	}
 
+	// The rule is gone, so the record is closed before anything else can fail. The gate wrote its own ledger entry
+	// before the API call.
+	ctx = context.WithoutCancel(ctx)
+	now := c.cfg.Clock().UTC()
+	rec.Status = core.EnforcementRolledBack
+	rec.Actor = actor
+	rec.UpdatedAt = now
+	rec.Error = ""
+	var serr error
+	if c.cfg.Store != nil {
+		serr = c.cfg.Store.PutEnforcementRecord(ctx, rec)
+		if !restoredPrev {
+			serr = errors.Join(serr, c.closeSharedWAFRecords(ctx, rec, core.EnforcementRolledBack, now))
+		}
+	}
 	entry, lerr := c.cfg.Ledger.Append(LedgerHotDeployRollback, actor, rec.ID, map[string]string{
 		"layer":             "waf",
 		"backend":           backend,
@@ -1281,23 +1248,11 @@ func (c *HotDeployController) rollbackWAFRecord(ctx context.Context, rec core.En
 		"restored_previous": strconv.FormatBool(restoredPrev),
 		"reason":            core.SanitizeUntrustedText(firstNonEmpty(reason, "manual_rollback"), 120),
 	})
-	if lerr != nil {
+	if err := errors.Join(serr, lerr); err != nil {
 		res.Status = "failed"
-		res.Error = lerr.Error()
-		return res, lerr
-	}
-
-	now := c.cfg.Clock().UTC()
-	rec.Status = core.EnforcementRolledBack
-	rec.Actor = actor
-	rec.UpdatedAt = now
-	if c.cfg.Store != nil {
-		if serr := c.cfg.Store.PutEnforcementRecord(ctx, rec); serr != nil {
-			res.Status = "failed"
-			res.LedgerHash = entry.Hash
-			res.Error = serr.Error()
-			return res, serr
-		}
+		res.LedgerHash = entry.Hash
+		res.Error = err.Error()
+		return res, err
 	}
 
 	res.Status = "rolled_back"

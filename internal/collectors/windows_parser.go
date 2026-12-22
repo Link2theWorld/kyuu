@@ -31,6 +31,7 @@ const (
 	WinSectionWinRM       = "win_winrm"
 	WinSectionDefender    = "win_defender"
 	WinSectionCredentials = "win_credential_files"
+	WinSectionWebFiles    = "win_web_files"
 	WinSectionACL         = "win_acl"
 )
 
@@ -38,7 +39,7 @@ const (
 var WindowsSections = []string{
 	WinSectionListening, WinSectionNetwork, WinSectionUsers, WinSectionServices, WinSectionTasks,
 	WinSectionSoftware, WinSectionFirewall, WinSectionRDP, WinSectionSMB, WinSectionWinRM,
-	WinSectionDefender, WinSectionCredentials, WinSectionACL,
+	WinSectionDefender, WinSectionCredentials, WinSectionWebFiles, WinSectionACL,
 }
 
 const (

@@ -31,6 +31,7 @@ var sourceKindLabels = map[string]string{
 	SourceKindCloud:      "cloud",
 	SourceKindOrg:        "org",
 	SourceKindIdP:        "idp",
+	"idp_sign_in_logs":   "idp sign-in logs",
 	SourceKindK8s:        "k8s",
 	SourceKindEastWest:   "east-west",
 	SourceKindAD:         "ad domain",

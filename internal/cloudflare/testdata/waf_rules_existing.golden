@@ -1,0 +1,310 @@
+## 0
+spec {"backend":"cloudflare","action":"managed_challenge","predicate":{"source_cidrs":["198.51.100.7"]},"ttl":86400000000000}
+notes []
+expr (ip.src eq 198.51.100.7)
+# kyuu-waf-rule-id: rule
+# kyuu-waf-action: managed_challenge
+# kyuu-waf-expires: 2026-04-20T16:00:00Z
+set $kyuu_waf_rule 1;
+if ($remote_addr !~ "^(198\.51\.100\.7)$") {
+    set $kyuu_waf_rule 0;
+}
+if ($kyuu_waf_rule = 1) {
+    return 403;
+}
+# kyuu-waf-rule-id: rule
+# kyuu-waf-action: managed_challenge
+# kyuu-waf-expires: 2026-04-20T16:00:00Z
+@kyuu_waf_rule {
+    remote_ip 198.51.100.7
+}
+respond @kyuu_waf_rule 403
+## 1
+spec {"backend":"cloudflare","zone_id":"z1","name":"n","action":"block","predicate":{"source_cidrs":["198.51.100.0/25"],"hostnames":["api.example.test","www.example.test"],"path_prefixes":["/.env","/admin"],"path_contains":["wp-content"],"methods":["GET","POST"],"user_agent_contains":["Artex-Enrich","sqlmap"],"header_matches":{"x-a":"b","x-tool":"scan"},"header_exists":["x-original-url","x-rewrite-url"]},"ttl":3600000000000,"reason":"r"}
+notes []
+expr (http.host in {"api.example.test" "www.example.test"} and ip.src in {198.51.100.0/25} and (starts_with(http.request.uri.path, "/.env") or starts_with(http.request.uri.path, "/admin") or lower(raw.http.request.uri) contains "wp-content") and http.request.method in {"GET" "POST"} and (lower(http.user_agent) contains "artex-enrich" or lower(http.user_agent) contains "sqlmap") and any(lower(http.request.headers["x-a"][*])[*] contains "b") and any(lower(http.request.headers["x-tool"][*])[*] contains "scan") and (any(lower(http.request.headers.names[*])[*] == "x-original-url") or any(lower(http.request.headers.names[*])[*] == "x-rewrite-url")))
+# kyuu-waf-rule-id: rule
+# kyuu-waf-action: block
+# kyuu-waf-expires: 2026-04-20T16:00:00Z
+# kyuu-waf-reason: r
+set $kyuu_waf_rule 1;
+if ($host !~* "^(api\.example\.test|www\.example\.test)$") {
+    set $kyuu_waf_rule 0;
+}
+if ($remote_addr !~ "^(198\.51\.100\.(?:[0-9]|[1-9][0-9]|1(?:[01][0-9]|2[0-7])))$") {
+    set $kyuu_waf_rule 0;
+}
+if ($request_uri !~* "(^/\.env|^/admin|wp-content)") {
+    set $kyuu_waf_rule 0;
+}
+if ($request_method !~ "^(GET|POST)$") {
+    set $kyuu_waf_rule 0;
+}
+if ($http_user_agent !~* "(Artex-Enrich|sqlmap)") {
+    set $kyuu_waf_rule 0;
+}
+if ($http_x_a !~* "b") {
+    set $kyuu_waf_rule 0;
+}
+if ($http_x_tool !~* "scan") {
+    set $kyuu_waf_rule 0;
+}
+set $kyuu_hdr_rule 0;
+if ($http_x_original_url != "") {
+    set $kyuu_hdr_rule 1;
+}
+if ($http_x_rewrite_url != "") {
+    set $kyuu_hdr_rule 1;
+}
+if ($kyuu_hdr_rule = 0) {
+    set $kyuu_waf_rule 0;
+}
+if ($kyuu_waf_rule = 1) {
+    return 403;
+}
+# kyuu-waf-rule-id: rule
+# kyuu-waf-action: block
+# kyuu-waf-expires: 2026-04-20T16:00:00Z
+# kyuu-waf-reason: r
+@kyuu_waf_rule {
+    host api.example.test www.example.test
+    remote_ip 198.51.100.0/25
+    path_regexp kyuu_path_rule "(?i)(^/\\.env|^/admin|wp-content)"
+    method GET POST
+    header_regexp kyuu_ua_rule User-Agent "(?i)(Artex-Enrich|sqlmap)"
+    header_regexp kyuu_hdr_rule_0 x-a "(?i)b"
+    header_regexp kyuu_hdr_rule_1 x-tool "(?i)scan"
+    expression `header({'X-Original-URL': ['*']}) || header({'X-Rewrite-URL': ['*']})`
+}
+respond @kyuu_waf_rule 403
+## 2
+spec {"backend":"cloudflare","action":"managed_challenge","predicate":{"path_prefixes":["/v1/models"],"user_agent_contains":["artex-enrich"],"exclude_cidrs":["192.0.2.10","2001:db8:1::/48","203.0.113.0/28"],"exclude_paths":["/_kyuu/","/api/v1/traps/callback","/canary/","/healthz","/hooks/canary"]},"ttl":86400000000000}
+notes ["auto-exempted 3 operator/host CIDR(s) from WAF rule" "auto-exempted 5 KYUU control/health path(s)"]
+expr (starts_with(http.request.uri.path, "/v1/models") and lower(http.user_agent) contains "artex-enrich" and not ip.src in {192.0.2.10 2001:db8:1::/48 203.0.113.0/28} and not (starts_with(http.request.uri.path, "/_kyuu/") or starts_with(http.request.uri.path, "/api/v1/traps/callback") or starts_with(http.request.uri.path, "/canary/") or starts_with(http.request.uri.path, "/healthz") or starts_with(http.request.uri.path, "/hooks/canary")))
+# kyuu-waf-rule-id: rule
+# kyuu-waf-action: managed_challenge
+# kyuu-waf-expires: 2026-04-20T16:00:00Z
+set $kyuu_waf_rule 1;
+if ($request_uri !~* "(^/v1/models)") {
+    set $kyuu_waf_rule 0;
+}
+if ($http_user_agent !~* "(artex-enrich)") {
+    set $kyuu_waf_rule 0;
+}
+if ($remote_addr ~ "^(192\.0\.2\.10|2001:db8:1:[0-9a-f:]+|203\.0\.113\.(?:[0-9]|1[0-5]))$") {
+    set $kyuu_waf_rule 0;
+}
+if ($request_uri ~* "(^/_kyuu/|^/api/v1/traps/callback|^/canary/|^/healthz|^/hooks/canary)") {
+    set $kyuu_waf_rule 0;
+}
+if ($kyuu_waf_rule = 1) {
+    return 403;
+}
+# kyuu-waf-rule-id: rule
+# kyuu-waf-action: managed_challenge
+# kyuu-waf-expires: 2026-04-20T16:00:00Z
+@kyuu_waf_rule {
+    path /v1/models*
+    header_regexp kyuu_ua_rule User-Agent "(?i)(artex-enrich)"
+    not remote_ip 192.0.2.10 2001:db8:1::/48 203.0.113.0/28
+    not path /_kyuu/* /api/v1/traps/callback* /canary/* /healthz* /hooks/canary*
+}
+respond @kyuu_waf_rule 403
+## 3
+spec {"backend":"cloudflare","action":"rate_limit","predicate":{"path_prefixes":["/login"],"exclude_cidrs":["192.0.2.10","2001:db8:1::/48","203.0.113.0/28"],"exclude_paths":["/_kyuu/","/api/v1/traps/callback","/canary/","/healthz","/hooks/canary"]},"rate_limit":{"requests_per_period":60,"period_seconds":60,"mitigation_timeout_seconds":600,"characteristics":["ip.src"]},"ttl":86400000000000}
+notes ["auto-exempted 3 operator/host CIDR(s) from WAF rule" "auto-exempted 5 KYUU control/health path(s)"]
+expr (starts_with(http.request.uri.path, "/login") and not ip.src in {192.0.2.10 2001:db8:1::/48 203.0.113.0/28} and not (starts_with(http.request.uri.path, "/_kyuu/") or starts_with(http.request.uri.path, "/api/v1/traps/callback") or starts_with(http.request.uri.path, "/canary/") or starts_with(http.request.uri.path, "/healthz") or starts_with(http.request.uri.path, "/hooks/canary")))
+# kyuu-waf-rule-id: rule
+# kyuu-waf-action: rate_limit
+# kyuu-waf-expires: 2026-04-20T16:00:00Z
+set $kyuu_waf_rule 1;
+if ($request_uri !~* "(^/login)") {
+    set $kyuu_waf_rule 0;
+}
+if ($remote_addr ~ "^(192\.0\.2\.10|2001:db8:1:[0-9a-f:]+|203\.0\.113\.(?:[0-9]|1[0-5]))$") {
+    set $kyuu_waf_rule 0;
+}
+if ($request_uri ~* "(^/_kyuu/|^/api/v1/traps/callback|^/canary/|^/healthz|^/hooks/canary)") {
+    set $kyuu_waf_rule 0;
+}
+if ($kyuu_waf_rule = 1) {
+    return 429;
+}
+# kyuu-waf-rule-id: rule
+# kyuu-waf-action: rate_limit
+# kyuu-waf-expires: 2026-04-20T16:00:00Z
+@kyuu_waf_rule {
+    path /login*
+    not remote_ip 192.0.2.10 2001:db8:1::/48 203.0.113.0/28
+    not path /_kyuu/* /api/v1/traps/callback* /canary/* /healthz* /hooks/canary*
+}
+respond @kyuu_waf_rule 429
+## 4
+spec {"backend":"local_nginx","action":"managed_challenge","predicate":{"path_prefixes":["/internal"],"header_exists":["x-original-url"],"exclude_cidrs":["10.0.0.0/8","127.0.0.0/8","192.0.2.10","2001:db8:1::/48","203.0.113.0/28"],"exclude_paths":["/_kyuu/","/api/v1/traps/callback","/canary/","/healthz","/hooks/canary"]},"ttl":86400000000000}
+notes ["auto-exempted 5 operator/host CIDR(s) from WAF rule" "auto-exempted 5 KYUU control/health path(s)"]
+expr (starts_with(http.request.uri.path, "/internal") and any(lower(http.request.headers.names[*])[*] == "x-original-url") and not ip.src in {10.0.0.0/8 127.0.0.0/8 192.0.2.10 2001:db8:1::/48 203.0.113.0/28} and not (starts_with(http.request.uri.path, "/_kyuu/") or starts_with(http.request.uri.path, "/api/v1/traps/callback") or starts_with(http.request.uri.path, "/canary/") or starts_with(http.request.uri.path, "/healthz") or starts_with(http.request.uri.path, "/hooks/canary")))
+# kyuu-waf-rule-id: rule
+# kyuu-waf-action: managed_challenge
+# kyuu-waf-expires: 2026-04-20T16:00:00Z
+set $kyuu_waf_rule 1;
+if ($request_uri !~* "(^/internal)") {
+    set $kyuu_waf_rule 0;
+}
+set $kyuu_hdr_rule 0;
+if ($http_x_original_url != "") {
+    set $kyuu_hdr_rule 1;
+}
+if ($kyuu_hdr_rule = 0) {
+    set $kyuu_waf_rule 0;
+}
+if ($remote_addr ~ "^(10\.[0-9]+\.[0-9]+\.[0-9]+|127\.[0-9]+\.[0-9]+\.[0-9]+|192\.0\.2\.10|2001:db8:1:[0-9a-f:]+|203\.0\.113\.(?:[0-9]|1[0-5]))$") {
+    set $kyuu_waf_rule 0;
+}
+if ($request_uri ~* "(^/_kyuu/|^/api/v1/traps/callback|^/canary/|^/healthz|^/hooks/canary)") {
+    set $kyuu_waf_rule 0;
+}
+if ($kyuu_waf_rule = 1) {
+    return 403;
+}
+# kyuu-waf-rule-id: rule
+# kyuu-waf-action: managed_challenge
+# kyuu-waf-expires: 2026-04-20T16:00:00Z
+@kyuu_waf_rule {
+    path /internal*
+    header X-Original-URL *
+    not remote_ip 10.0.0.0/8 127.0.0.0/8 192.0.2.10 2001:db8:1::/48 203.0.113.0/28
+    not path /_kyuu/* /api/v1/traps/callback* /canary/* /healthz* /hooks/canary*
+}
+respond @kyuu_waf_rule 403
+## 5
+spec {"backend":"local_caddy","action":"log","predicate":{"path_contains":["xmlrpc"],"exclude_cidrs":["10.0.0.0/8","127.0.0.0/8","192.0.2.0/24","192.0.2.10","2001:db8:1::/48","203.0.113.0/28"],"exclude_paths":["/_kyuu/","/api/v1/traps/callback","/canary/","/healthz","/hooks/canary","/status"]},"ttl":86400000000000}
+notes ["auto-exempted 5 operator/host CIDR(s) from WAF rule" "auto-exempted 5 KYUU control/health path(s)"]
+expr (lower(raw.http.request.uri) contains "xmlrpc" and not ip.src in {10.0.0.0/8 127.0.0.0/8 192.0.2.0/24 192.0.2.10 2001:db8:1::/48 203.0.113.0/28} and not (starts_with(http.request.uri.path, "/_kyuu/") or starts_with(http.request.uri.path, "/api/v1/traps/callback") or starts_with(http.request.uri.path, "/canary/") or starts_with(http.request.uri.path, "/healthz") or starts_with(http.request.uri.path, "/hooks/canary") or starts_with(http.request.uri.path, "/status")))
+# kyuu-waf-rule-id: rule
+# kyuu-waf-action: log
+# kyuu-waf-expires: 2026-04-20T16:00:00Z
+set $kyuu_waf_rule 1;
+if ($request_uri !~* "(xmlrpc)") {
+    set $kyuu_waf_rule 0;
+}
+if ($remote_addr ~ "^(10\.[0-9]+\.[0-9]+\.[0-9]+|127\.[0-9]+\.[0-9]+\.[0-9]+|192\.0\.2\.[0-9]+|192\.0\.2\.10|2001:db8:1:[0-9a-f:]+|203\.0\.113\.(?:[0-9]|1[0-5]))$") {
+    set $kyuu_waf_rule 0;
+}
+if ($request_uri ~* "(^/_kyuu/|^/api/v1/traps/callback|^/canary/|^/healthz|^/hooks/canary|^/status)") {
+    set $kyuu_waf_rule 0;
+}
+if ($kyuu_waf_rule = 1) {
+    add_header X-KYUU-WAF-Observe rule always;
+}
+# kyuu-waf-rule-id: rule
+# kyuu-waf-action: log
+# kyuu-waf-expires: 2026-04-20T16:00:00Z
+@kyuu_waf_rule {
+    path_regexp kyuu_path_rule "(?i)(xmlrpc)"
+    not remote_ip 10.0.0.0/8 127.0.0.0/8 192.0.2.0/24 192.0.2.10 2001:db8:1::/48 203.0.113.0/28
+    not path /_kyuu/* /api/v1/traps/callback* /canary/* /healthz* /hooks/canary* /status*
+}
+header @kyuu_waf_rule X-KYUU-WAF-Observe rule
+## 6
+spec {"backend":"auto","name":"anti-artex-recon-trap","action":"managed_challenge","predicate":{"path_prefixes":["/.env","/.git/HEAD","/api/v1/openapi.json","/backup.zip","/docs","/id_rsa","/openapi.json","/redoc"],"exclude_cidrs":["10.0.0.0/8","127.0.0.0/8","192.0.2.10","2001:db8:1::/48","203.0.113.0/28"],"exclude_paths":["/_kyuu/","/api/v1/traps/callback","/canary/","/healthz","/hooks/canary"]},"ttl":86400000000000,"reason":"Anti-ARTEX reconnaissance and credential-bridge path protection"}
+notes ["auto-exempted 5 operator/host CIDR(s) from WAF rule" "auto-exempted 5 KYUU control/health path(s)"]
+expr ((starts_with(http.request.uri.path, "/.env") or starts_with(http.request.uri.path, "/.git/HEAD") or starts_with(http.request.uri.path, "/api/v1/openapi.json") or starts_with(http.request.uri.path, "/backup.zip") or starts_with(http.request.uri.path, "/docs") or starts_with(http.request.uri.path, "/id_rsa") or starts_with(http.request.uri.path, "/openapi.json") or starts_with(http.request.uri.path, "/redoc")) and not ip.src in {10.0.0.0/8 127.0.0.0/8 192.0.2.10 2001:db8:1::/48 203.0.113.0/28} and not (starts_with(http.request.uri.path, "/_kyuu/") or starts_with(http.request.uri.path, "/api/v1/traps/callback") or starts_with(http.request.uri.path, "/canary/") or starts_with(http.request.uri.path, "/healthz") or starts_with(http.request.uri.path, "/hooks/canary")))
+# kyuu-waf-rule-id: rule
+# kyuu-waf-action: managed_challenge
+# kyuu-waf-expires: 2026-04-20T16:00:00Z
+# kyuu-waf-reason: Anti-ARTEX reconnaissance and credential-bridge path protection
+set $kyuu_waf_rule 1;
+if ($request_uri !~* "(^/\.env|^/\.git/HEAD|^/api/v1/openapi\.json|^/backup\.zip|^/docs|^/id_rsa|^/openapi\.json|^/redoc)") {
+    set $kyuu_waf_rule 0;
+}
+if ($remote_addr ~ "^(10\.[0-9]+\.[0-9]+\.[0-9]+|127\.[0-9]+\.[0-9]+\.[0-9]+|192\.0\.2\.10|2001:db8:1:[0-9a-f:]+|203\.0\.113\.(?:[0-9]|1[0-5]))$") {
+    set $kyuu_waf_rule 0;
+}
+if ($request_uri ~* "(^/_kyuu/|^/api/v1/traps/callback|^/canary/|^/healthz|^/hooks/canary)") {
+    set $kyuu_waf_rule 0;
+}
+if ($kyuu_waf_rule = 1) {
+    return 403;
+}
+# kyuu-waf-rule-id: rule
+# kyuu-waf-action: managed_challenge
+# kyuu-waf-expires: 2026-04-20T16:00:00Z
+# kyuu-waf-reason: Anti-ARTEX reconnaissance and credential-bridge path protection
+@kyuu_waf_rule {
+    path /.env* /.git/HEAD* /api/v1/openapi.json* /backup.zip* /docs* /id_rsa* /openapi.json* /redoc*
+    not remote_ip 10.0.0.0/8 127.0.0.0/8 192.0.2.10 2001:db8:1::/48 203.0.113.0/28
+    not path /_kyuu/* /api/v1/traps/callback* /canary/* /healthz* /hooks/canary*
+}
+respond @kyuu_waf_rule 403
+## 7
+spec {"backend":"auto","name":"anti-artex-proxy-bypass","action":"managed_challenge","predicate":{"header_exists":["x-forwarded-host","x-original-url","x-rewrite-url"],"exclude_cidrs":["10.0.0.0/8","127.0.0.0/8","192.0.2.10","2001:db8:1::/48","203.0.113.0/28"],"exclude_paths":["/_kyuu/","/api/v1/traps/callback","/canary/","/healthz","/hooks/canary"]},"ttl":86400000000000,"reason":"Anti-ARTEX proxy-bypass header protection"}
+notes ["auto-exempted 5 operator/host CIDR(s) from WAF rule" "auto-exempted 5 KYUU control/health path(s)"]
+expr ((any(lower(http.request.headers.names[*])[*] == "x-forwarded-host") or any(lower(http.request.headers.names[*])[*] == "x-original-url") or any(lower(http.request.headers.names[*])[*] == "x-rewrite-url")) and not ip.src in {10.0.0.0/8 127.0.0.0/8 192.0.2.10 2001:db8:1::/48 203.0.113.0/28} and not (starts_with(http.request.uri.path, "/_kyuu/") or starts_with(http.request.uri.path, "/api/v1/traps/callback") or starts_with(http.request.uri.path, "/canary/") or starts_with(http.request.uri.path, "/healthz") or starts_with(http.request.uri.path, "/hooks/canary")))
+# kyuu-waf-rule-id: rule
+# kyuu-waf-action: managed_challenge
+# kyuu-waf-expires: 2026-04-20T16:00:00Z
+# kyuu-waf-reason: Anti-ARTEX proxy-bypass header protection
+set $kyuu_waf_rule 1;
+set $kyuu_hdr_rule 0;
+if ($http_x_forwarded_host != "") {
+    set $kyuu_hdr_rule 1;
+}
+if ($http_x_original_url != "") {
+    set $kyuu_hdr_rule 1;
+}
+if ($http_x_rewrite_url != "") {
+    set $kyuu_hdr_rule 1;
+}
+if ($kyuu_hdr_rule = 0) {
+    set $kyuu_waf_rule 0;
+}
+if ($remote_addr ~ "^(10\.[0-9]+\.[0-9]+\.[0-9]+|127\.[0-9]+\.[0-9]+\.[0-9]+|192\.0\.2\.10|2001:db8:1:[0-9a-f:]+|203\.0\.113\.(?:[0-9]|1[0-5]))$") {
+    set $kyuu_waf_rule 0;
+}
+if ($request_uri ~* "(^/_kyuu/|^/api/v1/traps/callback|^/canary/|^/healthz|^/hooks/canary)") {
+    set $kyuu_waf_rule 0;
+}
+if ($kyuu_waf_rule = 1) {
+    return 403;
+}
+# kyuu-waf-rule-id: rule
+# kyuu-waf-action: managed_challenge
+# kyuu-waf-expires: 2026-04-20T16:00:00Z
+# kyuu-waf-reason: Anti-ARTEX proxy-bypass header protection
+@kyuu_waf_rule {
+    expression `header({'X-Forwarded-Host': ['*']}) || header({'X-Original-URL': ['*']}) || header({'X-Rewrite-URL': ['*']})`
+    not remote_ip 10.0.0.0/8 127.0.0.0/8 192.0.2.10 2001:db8:1::/48 203.0.113.0/28
+    not path /_kyuu/* /api/v1/traps/callback* /canary/* /healthz* /hooks/canary*
+}
+respond @kyuu_waf_rule 403
+## 8
+spec {"backend":"auto","name":"anti-ocr-captcha-challenge","action":"rate_limit","predicate":{"path_prefixes":["/api/v1/auth/","/captcha","/login","/register"],"exclude_cidrs":["10.0.0.0/8","127.0.0.0/8","192.0.2.10","2001:db8:1::/48","203.0.113.0/28"],"exclude_paths":["/_kyuu/","/api/v1/traps/callback","/canary/","/healthz","/hooks/canary"]},"rate_limit":{"requests_per_period":15,"period_seconds":60,"mitigation_timeout_seconds":600,"characteristics":["ip.src"]},"ttl":86400000000000,"reason":"Anti-OCR auth and CAPTCHA challenge protection"}
+notes ["auto-exempted 5 operator/host CIDR(s) from WAF rule" "auto-exempted 5 KYUU control/health path(s)"]
+expr ((starts_with(http.request.uri.path, "/api/v1/auth/") or starts_with(http.request.uri.path, "/captcha") or starts_with(http.request.uri.path, "/login") or starts_with(http.request.uri.path, "/register")) and not ip.src in {10.0.0.0/8 127.0.0.0/8 192.0.2.10 2001:db8:1::/48 203.0.113.0/28} and not (starts_with(http.request.uri.path, "/_kyuu/") or starts_with(http.request.uri.path, "/api/v1/traps/callback") or starts_with(http.request.uri.path, "/canary/") or starts_with(http.request.uri.path, "/healthz") or starts_with(http.request.uri.path, "/hooks/canary")))
+# kyuu-waf-rule-id: rule
+# kyuu-waf-action: rate_limit
+# kyuu-waf-expires: 2026-04-20T16:00:00Z
+# kyuu-waf-reason: Anti-OCR auth and CAPTCHA challenge protection
+set $kyuu_waf_rule 1;
+if ($request_uri !~* "(^/api/v1/auth/|^/captcha|^/login|^/register)") {
+    set $kyuu_waf_rule 0;
+}
+if ($remote_addr ~ "^(10\.[0-9]+\.[0-9]+\.[0-9]+|127\.[0-9]+\.[0-9]+\.[0-9]+|192\.0\.2\.10|2001:db8:1:[0-9a-f:]+|203\.0\.113\.(?:[0-9]|1[0-5]))$") {
+    set $kyuu_waf_rule 0;
+}
+if ($request_uri ~* "(^/_kyuu/|^/api/v1/traps/callback|^/canary/|^/healthz|^/hooks/canary)") {
+    set $kyuu_waf_rule 0;
+}
+if ($kyuu_waf_rule = 1) {
+    return 429;
+}
+# kyuu-waf-rule-id: rule
+# kyuu-waf-action: rate_limit
+# kyuu-waf-expires: 2026-04-20T16:00:00Z
+# kyuu-waf-reason: Anti-OCR auth and CAPTCHA challenge protection
+@kyuu_waf_rule {
+    path /api/v1/auth/* /captcha* /login* /register*
+    not remote_ip 10.0.0.0/8 127.0.0.0/8 192.0.2.10 2001:db8:1::/48 203.0.113.0/28
+    not path /_kyuu/* /api/v1/traps/callback* /canary/* /healthz* /hooks/canary*
+}
+respond @kyuu_waf_rule 429

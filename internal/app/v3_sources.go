@@ -17,6 +17,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/cloudflare"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/egress"
+	"github.com/Link2theWorld/kyuu/internal/forensics"
 	"github.com/Link2theWorld/kyuu/internal/k8s"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/ztv2"
@@ -54,6 +55,9 @@ func registerV3Rules(reg *core.Registry, cfg *core.Config, httpClient *http.Clie
 		return err
 	}
 	if err := ad.RegisterAll(reg); err != nil {
+		return err
+	}
+	if err := forensics.RegisterWindowsRules(reg); err != nil {
 		return err
 	}
 	if _, exists := reg.RemediationTemplate(cloudflare.TemplateVirtualPatchID); !exists {
@@ -213,7 +217,7 @@ func buildV3Sources(cfg *core.Config, vault *security.Vault, httpClient *http.Cl
 		src.global = append(src.global, scopedCollector{collector: col, target: core.TargetConfig{ID: provider + ":" + strings.TrimSpace(o.Name)}, kind: core.SourceKindOrg})
 	}
 
-	for _, idp := range cfg.Cloud.IdPs {
+	for i, idp := range cfg.Cloud.IdPs {
 		provider := strings.ToLower(strings.TrimSpace(idp.Provider))
 		var col core.Collector
 		tenant := ""
@@ -239,6 +243,13 @@ func buildV3Sources(cfg *core.Config, vault *security.Vault, httpClient *http.Cl
 			return nil, fmt.Errorf("app: unsupported idp provider %q", idp.Provider)
 		}
 		src.global = append(src.global, scopedCollector{collector: col, target: core.TargetConfig{ID: provider + ":" + tenant}, kind: core.SourceKindIdP})
+		if idp.SignInLogs.Enabled {
+			logs, err := signInLogSource(idp, tenant, vault, httpClient, now)
+			if err != nil {
+				return nil, fmt.Errorf("app: cloud.idps[%d].sign_in_logs: %w", i, err)
+			}
+			src.global = append(src.global, logs)
+		}
 	}
 
 	for _, kc := range cfg.K8s.Clusters {
@@ -305,6 +316,10 @@ func (s *v3Sources) collectRound(ctx context.Context, round *auditRound) ([]core
 	}
 	var out []core.Fact
 	for _, sc := range s.global {
+		// Outbound planning (collect) uses no sign-in logs.
+		if round == nil && sc.kind == cloud.SourceKindIdPSignIns {
+			continue
+		}
 		facts, err := sc.collector.Collect(ctx, sc.target)
 		if err != nil {
 			if round == nil {
@@ -314,7 +329,8 @@ func (s *v3Sources) collectRound(ctx context.Context, round *auditRound) ([]core
 			if err := round.fail(ctx, src, err); err != nil {
 				return nil, err
 			}
-			if sc.collector.ID() == cloudflare.SecurityEventsCollectorID {
+			// These sources return what they read before the error.
+			if sc.collector.ID() == cloudflare.SecurityEventsCollectorID || sc.kind == cloud.SourceKindIdPSignIns {
 				out = append(out, facts...)
 			}
 			continue

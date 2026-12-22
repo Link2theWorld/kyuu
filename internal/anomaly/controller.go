@@ -254,7 +254,7 @@ func (c *WakeController) Submit(ctx context.Context, ev AnomalyEvent) WakeDecisi
 	}
 
 	// Check cooldown eagerly before opening a new coalesce bucket so repeated noise doesn't spin timers.
-	if reason := c.checkCooldownLocked(ev.SourceIP, key, now); reason != "" {
+	if reason := c.checkCooldownLocked(ev.SourceIP, key, ev.Signals, now); reason != "" {
 		c.stats.SuppressedCooldown++
 		c.mu.Unlock()
 		c.appendLedger("auto_defense.wake_suppressed", ev.SourceIP, map[string]string{
@@ -555,7 +555,7 @@ func (c *WakeController) admitAndQueueBundle(bundle AnomalyEvidenceBundle, now t
 	if len(bundle.SourceIPs) == 1 {
 		primaryIP = bundle.SourceIPs[0]
 	}
-	if reason := c.checkCooldownLocked(primaryIP, bundle.Signature, now); reason != "" {
+	if reason := c.checkCooldownLocked(primaryIP, bundle.Signature, bundle.Signals, now); reason != "" {
 		c.stats.SuppressedCooldown++
 		c.mu.Unlock()
 		c.appendLedger("auto_defense.wake_suppressed", firstBundleSubject(bundle), map[string]string{
@@ -608,6 +608,9 @@ func (c *WakeController) admitAndQueueBundle(bundle AnomalyEvidenceBundle, now t
 		}
 		if primaryIP != "" {
 			c.recordCooldownLocked("ip:"+primaryIP, exp, now)
+			if outcomeSignal(bundle.Signals) {
+				c.recordCooldownLocked("outcome:"+primaryIP, exp, now)
+			}
 		}
 	}
 	c.wakeTimes = append(c.wakeTimes, now)
@@ -659,9 +662,27 @@ func (c *WakeController) recordCooldownLocked(key string, exp, now time.Time) {
 	c.cooldowns[key] = exp
 }
 
-func (c *WakeController) checkCooldownLocked(sourceIP, signature string, now time.Time) string {
+// outcomeSignal reports signals that say an attack succeeded or that a decoy was used. The wake for the attempts
+// has usually started the cooldown by then, so one such wake per source passes it.
+func outcomeSignal(signals []string) bool {
+	for _, s := range signals {
+		switch s {
+		case "ssh_auth_success_after_failures", "auth_success_after_failures", "ssh_login_after_web_probe",
+			"decoy_console_login", "decoy_console_data_read", "decoy_inference_used":
+			return true
+		}
+	}
+	return false
+}
+
+func (c *WakeController) checkCooldownLocked(sourceIP, signature string, signals []string, now time.Time) string {
 	if c.policy.Cooldown <= 0 {
 		return ""
+	}
+	if sourceIP != "" && outcomeSignal(signals) {
+		if exp, ok := c.cooldowns["outcome:"+sourceIP]; !ok || !now.Before(exp) {
+			return ""
+		}
 	}
 	if signature != "" {
 		if exp, ok := c.cooldowns["sig:"+signature]; ok && now.Before(exp) {

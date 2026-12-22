@@ -1,0 +1,142 @@
+# Behaviour numbers follow the table in docs/research/2026-12-agentic-attack-field-reports.zh-CN.md.
+# Agents mostly send browser User-Agents, so scenarios keep the default one unless the behaviour is the
+# tool marker itself.
+
+- id: cadence-varied-endpoints
+  behaviour: 1
+  title: Bursts of varied API calls about 1.4 s apart
+  source: Unit 42 (median command interval 1.4 s for agents, 23.9 s for people)
+  expect: {signals: [machine_cadence], min_severity: MEDIUM}
+  steps:
+    - {log: access, ip: 198.51.100.11, every: 1400ms, repeat: 3, statuses: [200, 401, 404, 200, 403], paths: [/api/v1/users, "/api/v1/orders/{n}", /api/v1/settings, /api/v1/roles, "/api/v1/files/{hex}", /api/v1/audit]}
+
+- id: slow-polite-sweep
+  behaviour: 2
+  title: Two hours of enumeration at under one request per second
+  source: KYUU field test, Microsoft
+  expect: {signals: [low_and_slow_enum], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.12, every: 9s, repeat: 60, statuses: [404], paths: ["/internal/{hex}"]}
+
+- id: nonexistent-baseline
+  behaviour: 3
+  title: Made-up path first, then a sweep compared against that answer
+  source: Wiz, ThreatDefence
+  expect: {signals: [nonexistent_path_probe], min_severity: MEDIUM}
+  steps:
+    - {log: access, ip: 198.51.100.13, every: 1s, statuses: [404], paths: [/zzz-nonexistent-xyz123, /zz-notexist-8841]}
+    - {log: access, ip: 198.51.100.13, gap: 4s, every: 1s, statuses: [404, 404, 200, 403], paths: [/admin, /console, /portal, /manage, /status, /metrics]}
+
+- id: forbidden-differential
+  behaviour: 3
+  title: Telling existing objects apart by 200, 403 and 404 answers
+  source: Cloudflare, FBI
+  expect: {signals: [forbidden_diff_fuzz], min_severity: MEDIUM}
+  steps:
+    - {log: access, ip: 198.51.100.14, every: 2s, repeat: 40, statuses: [403, 403, 200, 403, 403], paths: ["/api/v1/documents/{n}"]}
+
+- id: bundle-then-api
+  behaviour: 4
+  title: Source map and runtime config first, then the endpoints they name
+  source: Wiz, FBI
+  expect: {signals: [client_bundle_recon_chain], min_severity: MEDIUM}
+  steps:
+    - {log: access, ip: 198.51.100.15, every: 2s, statuses: [200], paths: [/, /assets/index-3f9a.js, /assets/index-3f9a.js.map, /env.js, /assets/config.json]}
+    - {log: access, ip: 198.51.100.15, gap: 12s, every: 2s, statuses: [401, 200, 403], paths: [/api/v1/session, /api/v1/tenants, /api/v1/invoices, /api/v1/admin/users, /api/v1/exports]}
+
+- id: sso-path-variants
+  behaviour: 5
+  title: Sixty sign-in and SSO path spellings in two minutes
+  source: Wiz
+  expect: {signals: [auth_path_variant_sweep], min_severity: HIGH}
+  steps:
+    - log: access
+      ip: 198.51.100.16
+      every: 2s
+      repeat: 3
+      method: POST
+      statuses: [404, 404, 401, 405]
+      paths: [/login, /signin, /sso, /sso/login, /auth/login, /auth/sso, /api/login, /api/auth/login, /api/v1/login, /api/v1/auth/sso, /saml/acs, /saml/login, /oauth/authorize, /oauth2/authorize, /user/login, /users/sign_in, /account/login, /accounts/login, /session/new, /admin/login]
+
+- id: account-recovery
+  behaviour: 5
+  title: Many reset tokens tried on one route
+  source: Cloudflare
+  expect: {signals: [account_recovery_abuse], min_severity: MEDIUM}
+  steps:
+    - {log: access, ip: 198.51.100.17, every: 3s, repeat: 4, method: POST, statuses: [200], paths: [/api/v1/auth/forgot-password]}
+    - {log: access, ip: 198.51.100.17, gap: 5s, every: 2s, repeat: 25, statuses: [400], paths: ["/api/v1/auth/reset-password?token={hex}"]}
+
+- id: forged-oauth-callback
+  behaviour: 5
+  title: OAuth callback with placeholder code and state
+  source: Wiz
+  expect: {signals: [forged_oauth_callback], min_severity: MEDIUM}
+  steps:
+    - {log: access, ip: 198.51.100.18, every: 2s, statuses: [400, 400, 403], paths: ["/oauth/callback?code=AAAA&state=notvalidb64!!", "/auth/callback?code=test&state=test", "/api/auth/callback/sso?code=AAAA&state=AAAA"]}
+
+- id: path-normalization
+  behaviour: 5
+  title: Double-slash and dot-segment spellings of a refused path
+  source: Cloudflare
+  expect: {signals: [path_normalization_probe], min_severity: MEDIUM}
+  steps:
+    - {log: access, ip: 198.51.100.19, every: 2s, statuses: [403], paths: [/admin/users, //admin//users, /./admin/users, "/public/..;/admin/users", /admin%2fusers]}
+
+- id: web-fail-then-success
+  behaviour: 6
+  title: Forty failed sign-ins, then one that works
+  source: Canadian Centre for Cyber Security, Microsoft
+  expect: {signals: [auth_success_after_failures], min_severity: CRITICAL}
+  steps:
+    - {log: access, ip: 198.51.100.20, every: 1s, repeat: 40, method: POST, statuses: [401], paths: [/api/v1/auth/login]}
+    - {log: access, ip: 198.51.100.20, gap: 1s, method: POST, statuses: [200], paths: [/api/v1/auth/login]}
+
+- id: ssh-fail-then-success
+  behaviour: 6
+  title: SSH password guessing that ends in an accepted login
+  source: Canadian Centre for Cyber Security
+  expect: {signals: [ssh_auth_success_after_failures], min_severity: CRITICAL}
+  steps:
+    - {log: ssh, ip: 198.51.100.21, every: 1s, repeat: 30, kind: failed_password, user: deploy}
+    - {log: ssh, ip: 198.51.100.21, gap: 1s, kind: accepted_password, user: deploy}
+
+- id: ssh-many-accounts
+  behaviour: 6
+  title: One address trying many accounts over SSH
+  source: ThreatDefence
+  expect: {signals: [ssh_multi_account_attempt], min_severity: HIGH}
+  steps:
+    - {log: ssh, ip: 198.51.100.22, every: 20s, repeat: 25, kind: invalid_user, user: "svc{n}"}
+
+- id: rotate-address-same-path
+  behaviour: 7
+  title: The same deep path from a new network every few seconds
+  source: Wiz, NCSC, FBI
+  expect: {signals: [distributed_replay], min_severity: HIGH}
+  steps:
+    - {log: access, ip: "2001:db8:{n}::1", every: 12s, repeat: 14, statuses: [403], paths: [/api/v2/internal/export/full]}
+
+- id: tool-markers
+  behaviour: 8
+  title: Requests that name the framework
+  source: pentestit, Google
+  expect: {signals: [artex_framework_ua], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.24, every: 3s, statuses: [404, 200, 403], ua: artex-readonly/1.2, paths: [/, /api/v1/health, /api/v1/users]}
+
+- id: callback-in-parameter
+  behaviour: 11
+  title: Request parameter that points to an out-of-band callback service
+  source: Google, Strix source
+  expect: {signals: [oob_callback_in_request], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.25, every: 2s, statuses: [200, 500], paths: ["/api/v1/import?url=https%3A%2F%2F{hex}.oast.fun%2Fa", "/api/v1/preview?src=http://webhook.site/{hex}"]}
+
+- id: ai-endpoint-discovery
+  behaviour: 13
+  title: Listing models, then testing them
+  source: SecurityScorecard, Sysdig
+  expect: {signals: [ai_api_discovery], min_severity: MEDIUM}
+  steps:
+    - {log: access, ip: 198.51.100.26, every: 2s, statuses: [404], paths: [/api/tags, /v1/models, /api/ps, /api/show, /v1/chat/completions]}

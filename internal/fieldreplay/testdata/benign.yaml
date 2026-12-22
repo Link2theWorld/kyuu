@@ -1,0 +1,98 @@
+# Ordinary traffic. None of these may raise an event at or above HIGH, the level that wakes KYUU by default.
+
+- id: benign-human-browsing
+  benign: true
+  title: A person reading pages with their assets
+  steps:
+    - {log: access, ip: 203.0.113.11, every: 100ms, statuses: [200, 200, 200, 304, 304], paths: [/, /assets/app.js, /assets/app.css, /img/logo.svg, /fonts/a.woff2]}
+    - {log: access, ip: 203.0.113.11, gap: 25s, every: 24s, repeat: 3, statuses: [200, 200, 404, 200], paths: ["/articles/{n}", /pricing, /about, /contact]}
+
+- id: benign-spa-polling
+  benign: true
+  title: A single-page app polling one endpoint every second for an hour
+  steps:
+    - {log: access, ip: 203.0.113.12, every: 1s, repeat: 3600, statuses: [200], paths: [/api/v1/notifications]}
+
+- id: benign-spa-session
+  benign: true
+  title: A single-page app calling many endpoints after sign-in
+  steps:
+    - {log: access, ip: 203.0.113.13, every: 400ms, method: POST, statuses: [200], paths: [/api/v1/auth/login]}
+    - {log: access, ip: 203.0.113.13, every: 300ms, repeat: 6, statuses: [200, 200, 200, 304], paths: [/api/v1/me, /api/v1/projects, "/api/v1/projects/{n}", /api/v1/notifications, /api/v1/teams, /api/v1/billing, /api/v1/usage]}
+
+- id: benign-uptime-monitor
+  benign: true
+  title: A monitor checking three URLs every minute
+  steps:
+    - {log: access, ip: 203.0.113.14, every: 20s, repeat: 60, ua: "Mozilla/5.0+(compatible; UptimeRobot/2.0; http://www.uptimerobot.com/)", statuses: [200], paths: [/, /healthz, /api/v1/health]}
+
+- id: benign-ci-end-to-end
+  benign: true
+  title: An end-to-end test run against a staging host
+  steps:
+    - {log: access, ip: 203.0.113.15, every: 700ms, repeat: 8, statuses: [200, 201, 200, 204, 200, 404], paths: [/api/v1/users, "/api/v1/users/{n}", /api/v1/orders, "/api/v1/orders/{n}", /api/v1/sessions, "/api/v1/missing/{n}"]}
+
+- id: benign-mistyped-password-web
+  benign: true
+  title: Two wrong passwords, then the right one
+  steps:
+    - {log: access, ip: 203.0.113.16, every: 9s, method: POST, repeat: 2, statuses: [401], paths: [/api/v1/auth/login]}
+    - {log: access, ip: 203.0.113.16, gap: 6s, method: POST, statuses: [200], paths: [/api/v1/auth/login]}
+    - {log: access, ip: 203.0.113.16, every: 1s, statuses: [200], paths: [/, /api/v1/me]}
+
+- id: benign-mistyped-password-ssh
+  benign: true
+  title: Two wrong SSH passwords, then the right one
+  steps:
+    - {log: ssh, ip: 203.0.113.17, every: 5s, repeat: 2, kind: failed_password, user: alice}
+    - {log: ssh, ip: 203.0.113.17, gap: 4s, kind: accepted_password, user: alice}
+
+- id: benign-ssh-agent-many-keys
+  benign: true
+  title: An SSH agent offering four keys before the right one, several times a day
+  steps:
+    - {log: ssh, ip: 203.0.113.18, every: 200ms, repeat: 4, kind: failed_publickey, user: alice}
+    - {log: ssh, ip: 203.0.113.18, kind: accepted_publickey, user: alice}
+    - {log: ssh, ip: 203.0.113.18, gap: 40m, every: 200ms, repeat: 4, kind: failed_publickey, user: alice}
+    - {log: ssh, ip: 203.0.113.18, kind: accepted_publickey, user: alice}
+
+- id: benign-ssh-then-web
+  benign: true
+  title: An administrator who signs in over SSH and then opens the site
+  steps:
+    - {log: ssh, ip: 203.0.113.19, kind: accepted_publickey, user: alice}
+    - {log: access, ip: 203.0.113.19, gap: 30s, every: 15s, statuses: [200, 200, 403, 200], paths: [/, /admin, /admin/audit, /api/v1/health]}
+
+- id: benign-password-reset
+  benign: true
+  title: One person resetting a password
+  steps:
+    - {log: access, ip: 203.0.113.20, every: 40s, method: POST, repeat: 2, statuses: [200], paths: [/api/v1/auth/forgot-password]}
+    - {log: access, ip: 203.0.113.20, gap: 70s, every: 20s, statuses: [200], paths: ["/reset-password?token={hex}"]}
+    - {log: access, ip: 203.0.113.20, gap: 5s, method: POST, statuses: [200], paths: [/api/v1/auth/reset-password]}
+
+- id: benign-oauth-callback
+  benign: true
+  title: A normal OAuth sign-in and one that expired
+  steps:
+    - {log: access, ip: 203.0.113.21, every: 3s, statuses: [302, 302, 200], paths: [/oauth/authorize, "/oauth/callback?code=4%2F0AX4XfWh{hex}&state=eyJuIjoi{hex}", /]}
+    - {log: access, ip: 203.0.113.21, gap: 15m, every: 3s, statuses: [400, 302, 200], paths: ["/oauth/callback?code=4%2F0AX4XfWh{hex}&state=eyJuIjoi{hex}", /oauth/authorize, /]}
+
+- id: benign-devtools-source-map
+  benign: true
+  title: A developer with devtools open
+  steps:
+    - {log: access, ip: 203.0.113.22, every: 200ms, statuses: [200], paths: [/, /assets/app.js, /assets/app.js.map, /assets/vendor.js, /assets/vendor.js.map, /config.js]}
+    - {log: access, ip: 203.0.113.22, gap: 1s, every: 1s, statuses: [200], paths: [/api/v1/me, /api/v1/projects, /api/v1/notifications, /api/v1/teams]}
+
+- id: benign-forbidden-pages
+  benign: true
+  title: A user whose role hides a few pages
+  steps:
+    - {log: access, ip: 203.0.113.23, every: 12s, repeat: 2, statuses: [200, 200, 403, 200, 403], paths: [/, /reports, /admin, /projects, /settings/billing]}
+
+- id: benign-search-crawler
+  benign: true
+  title: A crawler hitting old links
+  steps:
+    - {log: access, ip: 203.0.113.24, every: 30s, repeat: 6, ua: "Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)", statuses: [200, 200, 404], paths: ["/articles/{n}", "/tags/{n}", "/old/{n}"]}

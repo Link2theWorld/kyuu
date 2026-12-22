@@ -320,6 +320,7 @@ type EnforcementStatus string
 
 const (
 	EnforcementPending         EnforcementStatus = "pending"
+	EnforcementApplying        EnforcementStatus = "applying" // approved; the rule write is not confirmed yet
 	EnforcementActive          EnforcementStatus = "active"
 	EnforcementDrafted         EnforcementStatus = "drafted"
 	EnforcementSimulated       EnforcementStatus = "simulated"

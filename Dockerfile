@@ -36,6 +36,8 @@ LABEL org.opencontainers.image.title="kyuu" \
 COPY --from=builder /src/LICENSE /src/NOTICE /usr/share/doc/kyuu/
 COPY --from=builder --chown=65532:65532 /out/kyuu /usr/local/bin/kyuu
 COPY --from=builder --chown=65532:65532 /out/data /var/lib/kyuu
+# A new named volume takes the owner of the directory it is mounted on; without this one it belongs to root.
+COPY --from=builder --chown=65532:65532 /out/data /var/lib/kyuu-tarpit
 COPY --from=builder --chown=65532:65532 /src/demo/intel /usr/share/kyuu/intel
 COPY --from=builder --chown=65532:65532 /src/demo/fixtures /usr/share/kyuu/demo/fixtures
 COPY --from=builder --chown=65532:65532 /src/scripts /usr/share/kyuu/scripts

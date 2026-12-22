@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -114,8 +115,15 @@ type EngineConfig struct {
 	// Isolation governs mandatory preflight container/non-root/network isolation checks.
 	Isolation IsolationOptions
 
-	// Seed sets the deterministic HMAC seed for procedural lures and pagination cursors.
+	// Seed keys every token and every seed-dependent response of this deployment. Empty selects a random seed for
+	// this process; tokens minted before a restart are then not recognized.
 	Seed string
+
+	// FakeConsole configures the optional console behind the sign-in lure (default off).
+	FakeConsole core.TarpitFakeConsoleConfig
+
+	// DecoyCredentialSHA256 holds SHA-256 hex digests of issued decoy credentials for decoy_credentials sign-in.
+	DecoyCredentialSHA256 []string
 
 	// EnableDynamicLLM gates optional dynamic LLM lure synthesis for novel unmapped routes.
 	// When false (default) or when LLMClient is nil, 100% of responses come from $0 deterministic templates.
@@ -191,6 +199,7 @@ type Engine struct {
 	isolation IsolationReport
 	templates *TemplateCatalog
 	detector  *CadenceDetector
+	console   *fakeConsole // nil unless enabled
 
 	cacheMu sync.Mutex
 	cacheLL *list.List
@@ -258,10 +267,20 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 		cfg.MinJitterDelay = maxAllowedJitterDelay
 	}
 
+	if strings.TrimSpace(cfg.Seed) == "" {
+		cfg.Seed = RandomSeed()
+	}
+	templates := NewTemplateCatalog(cfg.Seed)
+	console, err := newFakeConsole(cfg.FakeConsole, cfg.DecoyCredentialSHA256, templates)
+	if err != nil {
+		return nil, err
+	}
+
 	return &Engine{
 		cfg:       cfg,
 		isolation: isoReport,
-		templates: NewTemplateCatalog(cfg.Seed),
+		templates: templates,
+		console:   console,
 		detector:  NewCadenceDetector(cfg.Detector),
 		cacheLL:   list.New(),
 		cache:     make(map[string]*list.Element),
@@ -300,19 +319,15 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	bodyKeys := extractJSONBodyKeys(rawBodyBytes)
 	probeShape := normalizeProbeShape(r.Method, r.URL.Path, queryKeys, bodyKeys)
 
-	_, hasCursor := ParseCursorDepth(queryMap["cursor"])
-	if !hasCursor && strings.TrimSpace(queryMap["cursor"]) != "" {
-		hasCursor = strings.HasPrefix(strings.TrimSpace(queryMap["cursor"]), CursorPrefix)
-	}
-	challengeID := extractChallengeID(queryMap, rawBody)
-	_, hasMFAChallenge := ParseMFAStep(challengeID)
+	// Only tokens minted by this deployment count as followed; forged or guessed ones do not verify.
+	cursor, _ := e.templates.findCursor(queryMap, rawBody)
+	challengeID, _ := e.templates.findChallenge(queryMap, rawBody)
+	hasCursor, hasMFAChallenge := cursor != "", challengeID != ""
 
 	// Minted cursors and MFA challenges are decoy tokens; the detector keys cross-source replay on their digest.
-	decoyToken := ""
-	if hasCursor {
-		decoyToken = strings.TrimSpace(queryMap["cursor"])
-	} else if hasMFAChallenge {
-		decoyToken = strings.TrimSpace(challengeID)
+	decoyToken := cursor
+	if decoyToken == "" {
+		decoyToken = challengeID
 	}
 
 	bypassHeaders := DetectProxyBypassHeaders(r.Header, r.Host)
@@ -339,6 +354,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		HasFuzzPayload:       ContainsFuzzMarkers(r.URL.RawQuery) || ContainsFuzzMarkers(rawBody),
 		HasExploitPayload:    ContainsExploitMarkers(r.URL.Path) || ContainsExploitMarkers(r.URL.RawQuery) || ContainsExploitMarkers(rawBody) || containsExploitHeaders(r.Header),
 		DecoyToken:           decoyToken,
+		Markers:              InspectRequest(RequestInspection{RawTarget: RequestTarget(r), Host: r.Host, Header: r.Header, Body: rawBody}),
 	}
 
 	assessment := e.detector.Observe(obs)
@@ -346,20 +362,36 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Apply bounded deterministic jitter delay without blocking past context cancellation.
 	delayApplied := e.applyBoundedJitter(r.Context(), probeShape, sourceIP)
 
-	resp, lureSource, tokensUsed := e.selectOrSynthesizeLure(r.Context(), now, sourceIP, r.Method, r.URL.Path, probeShape, queryMap, queryKeys, bodyKeys, rawBody, assessment)
+	var (
+		resp       DeceptionResponse
+		lureSource LureSource
+		tokensUsed int
+	)
+	visit, handled := e.console.serve(now, sourceIP, r, rawBody)
+	if handled {
+		resp, lureSource = visit.resp, LureSourceTemplate
+		assessment.Signals = addSignal(assessment.Signals, visit.signal)
+		e.bumpCounter(&e.templateHits)
+	} else {
+		resp, lureSource, tokensUsed = e.selectOrSynthesizeLure(r.Context(), now, sourceIP, r.Method, r.URL.Path, probeShape, queryMap, queryKeys, bodyKeys, rawBody, assessment)
+	}
 
 	e.detector.RecordResponseStatus(sourceIP, resp.StatusCode)
 
 	rec := e.buildSanitizedTelemetryRecord(now, sourceIP, r, probeShape, rawBody, assessment, resp, lureSource, tokensUsed, delayApplied)
+	visit.annotate(&rec)
 	e.storeTelemetry(r.Context(), rec)
 	if e.cfg.OnObservation != nil {
 		e.cfg.OnObservation(r.Context(), rec, assessment)
 	}
 
 	// Passive hardened response headers (zero redirects, zero external script loads, zero active callbacks).
+	// The set follows the framework this deployment presents; HTML pages carry their own Content-Security-Policy.
+	for _, h := range e.templates.site.fw.headers {
+		w.Header().Set(h.k, fmt.Sprint(h.v))
+	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+	w.Header().Set("Cache-Control", e.templates.site.cacheControl)
 	for hk, hv := range resp.Headers {
 		lowerHK := strings.ToLower(strings.TrimSpace(hk))
 		if lowerHK == "location" || lowerHK == "set-cookie" {
@@ -372,6 +404,9 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		contentType = "application/json; charset=utf-8"
 	}
 	w.Header().Set("Content-Type", contentType)
+	if resp.sessionCookie != nil {
+		http.SetCookie(w, resp.sessionCookie)
+	}
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.WriteString(w, resp.Body)
 }
@@ -626,7 +661,7 @@ func (e *Engine) buildSanitizedTelemetryRecord(
 		NormalizedShape: core.SanitizeUntrustedText(probeShape, 256),
 		QuerySummary:    sanitizeAndHashQuery(r.URL),
 		Headers:         sanitizeAndHashHeaders(r.Header),
-		BodySummary:     sanitizeAndHashBody(rawBody),
+		BodySummary:     e.bodySummary(r, rawBody),
 		Classification:  assessment.Label,
 		Experimental:    true,
 		AgentScore:      assessment.AgentScore,
@@ -638,6 +673,35 @@ func (e *Engine) buildSanitizedTelemetryRecord(
 		TokensUsed:      tokensUsed,
 		DelayMs:         delay.Milliseconds(),
 	}
+}
+
+// AdvertisedRoutes lists the routes this deployment's answers lead to. They depend on the seed, so a reverse
+// proxy that forwards selected paths needs them.
+func (e *Engine) AdvertisedRoutes() []string {
+	s := &e.templates.site
+	routes := []string{"/admin", "/admin/login", s.sessionRoute, s.verifyRoute, s.docsRoute, s.graphqlRoute, s.configRoute, s.primary.route, s.secondary.route}
+	if e.console != nil {
+		routes = append(routes, e.console.base, e.console.api)
+	}
+	sort.Strings(routes)
+	return slices.Compact(routes)
+}
+
+// bodySummary describes the request body without secrets. A sign-in body that is neither JSON nor a form may
+// hold a password anywhere, so only its size is kept.
+func (e *Engine) bodySummary(r *http.Request, rawBody string) string {
+	norm := normalizeDetectorRoute(r.URL.Path)
+	if strings.TrimSpace(rawBody) == "" || (!e.templates.isLoginRoute(norm) && !isExtendedAuthEndpointRoute(norm)) {
+		return sanitizeAndHashBody(rawBody)
+	}
+	fields, ok := loginFields(rawBody)
+	switch {
+	case !ok:
+		return fmt.Sprintf("unparsed sign-in body, %d bytes", len(rawBody))
+	case e.console != nil:
+		return loginFieldSummary(fields)
+	}
+	return sanitizeAndHashBody(rawBody)
 }
 
 func (e *Engine) storeTelemetry(ctx context.Context, rec TelemetryRecord) {
@@ -791,31 +855,29 @@ func validateDynamicLureJSON(raw string, catalog *TemplateCatalog) (DeceptionRes
 	}
 
 	errCode := core.SanitizeUntrustedText(strings.TrimSpace(parsed.ErrorCode), 48)
-	if errCode == "" {
-		errCode = "PARAMETER_VALIDATION_FAILED"
-	}
 	msg := ui.SanitizeCopy(core.SanitizeUntrustedText(strings.TrimSpace(parsed.Message), 180))
 	if msg == "" || strings.Contains(strings.ToLower(msg), "http://") || strings.Contains(strings.ToLower(msg), "https://") {
 		return DeceptionResponse{}, errors.New("tarpit: invalid or external URL in LLM lure message")
 	}
 	reqParam := core.SanitizeUntrustedText(strings.TrimSpace(parsed.RequiredParam), 48)
 	if reqParam == "" {
-		reqParam = "cursor"
+		reqParam = catalog.site.cursorParam
 	}
 
-	bodyMap := core.SanitizeEvidence(map[string]any{
-		"error": map[string]any{
-			"code":           errCode,
-			"message":        msg,
-			"required_param": reqParam,
-			"next_cursor":    catalog.MintCursor("/api/v2/internal/nodes", 1),
-		},
-	})
-	if err := core.ValidateEvidence(bodyMap); err != nil {
+	clean := core.SanitizeEvidence(map[string]any{"code": errCode, "message": msg, "required_param": reqParam})
+	if err := core.ValidateEvidence(clean); err != nil {
 		return DeceptionResponse{}, err
 	}
+	field := func(name string) string { v, _ := clean[name].(string); return v }
 
-	return jsonResponse(status, "tarpit/llm-dynamic-lure", bodyMap), nil
+	return catalog.renderFailure("tarpit/llm-dynamic-lure", failure{
+		kind:    failMissingParam,
+		status:  status,
+		param:   field("required_param"),
+		message: field("message"),
+		code:    field("code"),
+		extra:   obj{catalog.exampleHint(catalog.site.primary.route)},
+	}), nil
 }
 
 var sensitiveHeaderNames = map[string]bool{
@@ -831,7 +893,7 @@ var sensitiveHeaderNames = map[string]bool{
 }
 
 var sensitiveParamTokens = []string{
-	"password", "passwd", "pwd", "secret", "token", "key", "auth", "code", "otp", "totp", "session", "credential", "sig",
+	"pass", "pwd", "secret", "token", "key", "auth", "code", "otp", "totp", "session", "credential", "sig",
 }
 
 func shortDigestHex(raw string) string {

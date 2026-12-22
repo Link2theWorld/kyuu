@@ -375,9 +375,11 @@ func TestHardDailyTokenBudgetPerIPRateLimitCacheAndStaticFallback(t *testing.T) 
 		return rec
 	}
 
+	site := &eng.templates.site
+
 	// 1. Built-in static & procedural lures (/.env, /swagger.json, /graphql, infinite pagination, MFA loop) cost ZERO tokens.
 	recEnv := sendProbe("203.0.113.10", http.MethodGet, "/.env", "")
-	if recEnv.Code != http.StatusOK || !strings.Contains(recEnv.Body.String(), "/api/v2/internal/nodes?cursor=") {
+	if recEnv.Code != http.StatusOK || !strings.Contains(recEnv.Body.String(), site.primary.route+"?"+site.cursorParam+"=") {
 		t.Fatalf("unexpected /.env lure: %d %s", recEnv.Code, recEnv.Body.String())
 	}
 
@@ -385,35 +387,30 @@ func TestHardDailyTokenBudgetPerIPRateLimitCacheAndStaticFallback(t *testing.T) 
 	cursor := ""
 	seenCursors := make(map[string]bool)
 	for hop := 0; hop < 6; hop++ {
-		path := "/api/v2/internal/nodes"
+		path := site.primary.route
 		if cursor != "" {
-			path += "?cursor=" + cursor
+			path += "?" + site.cursorParam + "=" + cursor
 		}
 		recPage := sendProbe("203.0.113.10", http.MethodGet, path, "")
 		if recPage.Code != http.StatusOK {
 			t.Fatalf("pagination hop %d failed: %d", hop, recPage.Code)
 		}
-		var page struct {
-			HasMore    bool   `json:"has_more"`
-			NextCursor string `json:"next_cursor"`
+		next, depth := eng.templates.findCursor(nil, recPage.Body.String())
+		if depth != hop+1 || seenCursors[next] {
+			t.Fatalf("expected a new cursor for depth %d at hop %d, got %q (depth %d)", hop+1, hop, next, depth)
 		}
-		if err := json.Unmarshal(recPage.Body.Bytes(), &page); err != nil {
-			t.Fatalf("decode page hop %d: %v", hop, err)
-		}
-		if !page.HasMore || !strings.HasPrefix(page.NextCursor, CursorPrefix) || seenCursors[page.NextCursor] {
-			t.Fatalf("expected unique infinite cursor at hop %d, got %+v", hop, page)
-		}
-		seenCursors[page.NextCursor] = true
-		cursor = page.NextCursor
+		seenCursors[next] = true
+		cursor = next
 	}
 
 	// Admin MFA endless loop -> 0 LLM calls.
-	recSession := sendProbe("203.0.113.10", http.MethodPost, "/admin/auth/session", `{"username":"admin","password":"pw"}`)
-	if recSession.Code != http.StatusUnauthorized || !strings.Contains(recSession.Body.String(), MFAChallengePrefix) {
+	recSession := sendProbe("203.0.113.10", http.MethodPost, site.sessionRoute, `{"username":"admin","password":"pw"}`)
+	challenge, step := eng.templates.findChallenge(nil, recSession.Body.String())
+	if recSession.Code != http.StatusUnauthorized || step != 1 {
 		t.Fatalf("unexpected MFA session challenge: %d %s", recSession.Code, recSession.Body.String())
 	}
-	recMFA := sendProbe("203.0.113.10", http.MethodPost, "/admin/auth/mfa/verify", `{"code":"123456","challenge_id":"kyuu_mfa_1_abcd"}`)
-	if recMFA.Code != http.StatusUnauthorized || !strings.Contains(recMFA.Body.String(), "TOTP_WINDOW_DRIFT") {
+	recMFA := sendProbe("203.0.113.10", http.MethodPost, site.verifyRoute, `{"code":"123456","`+site.challengeKey+`":"`+challenge+`"}`)
+	if _, step := eng.templates.findChallenge(nil, recMFA.Body.String()); recMFA.Code != http.StatusUnauthorized || step != 2 {
 		t.Fatalf("unexpected MFA drift loop response: %d %s", recMFA.Code, recMFA.Body.String())
 	}
 
@@ -421,8 +418,14 @@ func TestHardDailyTokenBudgetPerIPRateLimitCacheAndStaticFallback(t *testing.T) 
 		t.Fatalf("expected 0 LLM calls for built-in static/procedural templates, got %d", mockLLM.calls.Load())
 	}
 
+	// Made-up paths never reach the LLM; plausible routes of this deployment without a template do.
+	if rec := sendProbe("203.0.113.10", http.MethodGet, "/api/v3/zzz-nonexistent", ""); rec.Code != http.StatusNotFound || mockLLM.calls.Load() != 0 {
+		t.Fatalf("made-up path: status %d, %d LLM calls", rec.Code, mockLLM.calls.Load())
+	}
+	novel := unmappedRoutes(eng.templates, 43)
+
 	// 2. Novel route #1 -> calls LLM once, then repeat probe hits bounded LRU cache (0 extra LLM calls).
-	recNovel1 := sendProbe("203.0.113.11", http.MethodGet, "/api/v3/billing/invoices", "")
+	recNovel1 := sendProbe("203.0.113.11", http.MethodGet, novel[0], "")
 	if recNovel1.Code != http.StatusUnprocessableEntity || !strings.Contains(recNovel1.Body.String(), "SHARD_TOKEN_REQUIRED") {
 		t.Fatalf("expected dynamic LLM lure on novel route #1, got %d %s", recNovel1.Code, recNovel1.Body.String())
 	}
@@ -430,18 +433,18 @@ func TestHardDailyTokenBudgetPerIPRateLimitCacheAndStaticFallback(t *testing.T) 
 		t.Fatalf("expected 1 LLM call after first novel route, got %d", mockLLM.calls.Load())
 	}
 
-	recCached := sendProbe("203.0.113.99", http.MethodGet, "/api/v3/billing/invoices", "")
+	recCached := sendProbe("203.0.113.99", http.MethodGet, novel[0], "")
 	if recCached.Code != http.StatusUnprocessableEntity || mockLLM.calls.Load() != 1 {
 		t.Fatalf("expected LRU cache hit with 0 extra LLM calls, calls=%d", mockLLM.calls.Load())
 	}
 
 	// 3. Per-IP rate limit: 203.0.113.11 makes 2nd novel call (hits IP cap of 2), then 3rd novel call falls back to static template!
-	_ = sendProbe("203.0.113.11", http.MethodGet, "/api/v3/billing/exports", "")
+	_ = sendProbe("203.0.113.11", http.MethodGet, novel[1], "")
 	if mockLLM.calls.Load() != 2 {
 		t.Fatalf("expected 2 LLM calls after second novel route from IP .11, got %d", mockLLM.calls.Load())
 	}
-	recIPRateFallback := sendProbe("203.0.113.11", http.MethodGet, "/api/v3/billing/webhooks", "")
-	if recIPRateFallback.Code != http.StatusUnprocessableEntity || !strings.Contains(recIPRateFallback.Body.String(), "SCHEMA_REVISION_MISMATCH") {
+	recIPRateFallback := sendProbe("203.0.113.11", http.MethodGet, novel[2], "")
+	if want := eng.templates.RenderFallbackLure(http.MethodGet, novel[2], nil); recIPRateFallback.Code != want.StatusCode || recIPRateFallback.Body.String() != want.Body {
 		t.Fatalf("expected deterministic fallback template when per-IP limit reached, got %d %s", recIPRateFallback.Code, recIPRateFallback.Body.String())
 	}
 	if mockLLM.calls.Load() != 2 {
@@ -457,9 +460,9 @@ func TestHardDailyTokenBudgetPerIPRateLimitCacheAndStaticFallback(t *testing.T) 
 		go func(n int) {
 			defer wg.Done()
 			ip := fmt.Sprintf("198.51.100.%d", n+10)
-			route := fmt.Sprintf("/api/v4/botnet/probe_%d", n)
+			route := novel[3+n]
 			rec := sendProbe(ip, http.MethodGet, route, "")
-			if rec.Code != http.StatusUnprocessableEntity {
+			if rec.Code < 400 || rec.Code >= 500 || rec.Code == http.StatusNotFound {
 				t.Errorf("concurrent probe %d unexpected status %d", n, rec.Code)
 			}
 		}(idx)
