@@ -3,8 +3,11 @@ package secrets_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -198,5 +201,220 @@ func TestGitleaksVendorPatternsAndSafeInterpolations(t *testing.T) {
 		if err := core.ValidateEvidence(f.Evidence); err != nil {
 			t.Errorf("ValidateEvidence failed: %v", err)
 		}
+	}
+}
+
+// Each stock line is copied from an unmodified system package; real is a credential of the same shape.
+func TestStockSystemTextIsNotACredential(t *testing.T) {
+	const opensslCnf = "/etc/ssl/openssl.cnf"
+	cases := []struct {
+		name, location, stock, real string
+	}{
+		{"openssl prompt", opensslCnf, "challengePassword\t\t= A challenge password", "challengePassword\t\t= Rk7vQp2mZx"},
+		{"openssl prompt default", opensslCnf, "challengePassword_min\t\t= 4", "challengePassword_default\t= Rk7vQp2mZx"},
+		{"openssl sample value", opensslCnf, "secret = pass:insta # can be used for both client and server side", "secret = pass:Rk7vQp2mZx # can be used for both client and server side"},
+		{"openssl commented-out value", opensslCnf, "secret = # disable PBM", "secret = Rk7vQp2mZx # disable PBM"},
+		{"openssl key password", opensslCnf, "# input_password = secret", "input_password = Rk7vQp2mZx"},
+		{"postgres catalog text column", "/usr/local/share/postgresql/postgres.bki", " rolpassword = text ,", " rolpassword = Rk7vQp2mZx ,"},
+		{"postgres catalog bool column", "/usr/local/share/postgresql/postgres.bki", " subpasswordrequired = bool ,", " subpassword = Rk7vQp2mZx ,"},
+		{"nsswitch database", "/etc/nsswitch.conf", "passwd:     sss files systemd", "bind_passwd: Rk7vQp2mZx"},
+		{"nsswitch backup", "/etc/nsswitch.conf.bak", "passwd:     sss files", "bind_passwd: Rk7vQp2mZx"},
+		{"perl build probe", "/usr/lib/perl-base/Config_heavy.pl", "d_pwpasswd='define'", "d_pwpasswd='Rk7vQp2mZx'"},
+		{"perl build probe group", "/usr/lib/perl-base/Config_heavy.pl", "d_grpasswd='define'", "d_grpasswd='Rk7vQp2mZx'"},
+		{"pam profile type", "/usr/share/pam-configs/unix", "Password-Type: Primary", "Password: Primary"},
+		{"lintian override", "/usr/share/lintian/overrides/base-passwd", "base-passwd: no-debconf-config", "base-passwd: Rk7vQp2mZx"},
+		{"adduser option", "/usr/sbin/adduser", "    'disabled-password' => sub { $ask_passwd = 0 },", "    'disabled-password' => 'Rk7vQp2mZx',"},
+		{"adduser label", "/usr/sbin/adduser", "        PASSWD: for (;;) {", "        PASSWD: Rk7vQp2mZx"},
+		{"perl parser default", "/usr/share/perl/5.36.0/Pod/Simple/PullParser.pm", "    max_token => 400,", "    api_token => 'Rk7vQp2mZx',"},
+		{"perl struct field", "/usr/share/perl/5.36.0/User/pwent.pm", "    passwd  => '$',         # pwent[1]", "    passwd  => 'Rk7vQp2mZx',         # pwent[1]"},
+		{"authselect template", "/usr/share/authselect/default/sssd/dconf-db", `enable-password-authentication={if "with-smartcard-required":false|true}`, "enable-password-authentication=Rk7vQp2mZx"},
+		{"gnupg getent", "/usr/sbin/addgnupghome", "    cat_passwd='getent passwd'", "    db_passwd='Rk7vQp2mZx'"},
+		{"gnupg cat", "/usr/sbin/addgnupghome", "    cat_passwd='cat /etc/passwd'", "    cat_passwd='Rk7vQp2mZx'"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if hits := secrets.ScanContent(tc.location, core.AssetScopeHost, []byte(tc.stock+"\n"), 0); len(hits) != 0 {
+				t.Errorf("stock line %q reported: %+v", tc.stock, hits)
+			}
+			if hits := secrets.ScanContent(tc.location, core.AssetScopeHost, []byte(tc.real+"\n"), 0); len(hits) != 1 {
+				t.Errorf("real line %q: %d hits, want 1", tc.real, len(hits))
+			}
+		})
+	}
+	// Outside nsswitch.conf the same key holds a password.
+	if hits := secrets.ScanContent("/etc/app.conf", core.AssetScopeHost, []byte("passwd: sss files systemd\n"), 0); len(hits) != 1 {
+		t.Errorf("passwd outside nsswitch.conf: %d hits, want 1", len(hits))
+	}
+}
+
+func TestCommentOnlyValues(t *testing.T) {
+	for _, line := range []string{
+		"DB_PASSWORD= # set in production",
+		"DB_PASSWORD=\t#\tset in production",
+		"password: # see the vault",
+		"password = ; see the vault",
+		"password = #",
+	} {
+		if hits := secrets.ScanContent("/etc/app.ini", core.AssetScopeHost, []byte(line), 0); len(hits) != 0 {
+			t.Errorf("comment-only value %q reported: %+v", line, hits)
+		}
+	}
+
+	awsKey := "AKIA" + "1234567890ABCDEF"
+	for line, value := range map[string]string{
+		`password = "# Rk7vQp2mZx"`:              "# Rk7vQp2mZx",
+		`password = '#Rk7vQp2mZx'`:               "#Rk7vQp2mZx",
+		`password: "; Rk7vQp2mZx"`:               "; Rk7vQp2mZx",
+		`DB_PASSWORD=#Rk7vQp2mZx`:                "#Rk7vQp2mZx",
+		`password = ;Rk7vQp2mZx`:                 ";Rk7vQp2mZx",
+		`DB_PASSWORD=Rk7vQp2mZx`:                 "Rk7vQp2mZx",
+		`DB_PASSWORD=Rk7vQp2mZx # production`:    "Rk7vQp2mZx",
+		`password: Rk7vQp2mZx`:                   "Rk7vQp2mZx",
+		`password: Rk7v#Qp2mZx`:                  "Rk7v#Qp2mZx",
+		`password = Rk7vQp2mZx,`:                 "Rk7vQp2mZx,",
+		`password = Rk7vQp2mZx ,`:                "Rk7vQp2mZx",
+		"AWS_ACCESS_KEY_ID= # old key " + awsKey: awsKey,
+	} {
+		hits := secrets.ScanContent("/etc/app.ini", core.AssetScopeHost, []byte(line), 0)
+		if len(hits) != 1 {
+			t.Errorf("value in %q: %d hits, want 1", line, len(hits))
+			continue
+		}
+		if want := secrets.HashSecretValue(value); hits[0].ValueSHA256 != want {
+			t.Errorf("value in %q: fingerprint covers other text than the value", line)
+		}
+	}
+}
+
+func TestPythonSourceReportsLiteralsOnly(t *testing.T) {
+	scan := func(location, content string) []int {
+		var lines []int
+		for _, h := range secrets.ScanContent(location, core.AssetScopeHost, []byte(content), 0) {
+			lines = append(lines, h.Line)
+		}
+		return lines
+	}
+
+	// Lines from the Python standard library and python3-gpg.
+	stock := []string{
+		`passwd = passwd + 'anonymous@'`,
+		`current_token = get_cache_token()`,
+		`cache_token = current_token`,
+		`passwd = _raw_input(prompt, stream, input=input)`,
+		`PASSWD = getpass.getpass("IMAP password for %s on %s: " % (USER, host or "localhost"))`,
+		`passwd = getpass.getpass("Enter password for %s in %s at %s: " %`,
+		`comment_token = line[pos:].rstrip('\r\n')`,
+		`password = auth[2]`,
+		`password = password + b'\x00' * (blocksize - len(password))`,
+		`secret = bytes(password, self.encoding)`,
+		`self.password = config['password']`,
+		`self.add_password = self.passwd.add_password`,
+		`passwd = passwd or ''`,
+		`'password': password,`,
+		`'password': config.get(server, 'password'),`,
+		`GPGME_IMPORT_SECRET = _gpgme.GPGME_IMPORT_SECRET`,
+		`secret = property(_gpgme._gpgme_key_secret_get, _gpgme._gpgme_key_secret_set, doc=r"""secret""")`,
+		`cls._test_support_token = support.ignore_deprecations_from(`,
+	}
+	for _, line := range stock {
+		if got := scan("/usr/lib/python3/x.py", "    "+line+"\n"); len(got) != 0 {
+			t.Errorf("stock line %q reported", line)
+		}
+	}
+	docstrings := strings.Join([]string{
+		`"""Client.`,
+		`- password: password to use with username`,
+		`- password:     The password for the authentication.`,
+		`                      passwd='geheim$parole')`,
+		`"""`,
+	}, "\n")
+	if got := scan("/usr/lib/python3/x.py", docstrings); len(got) != 0 {
+		t.Errorf("stock docstring lines %v reported", got)
+	}
+
+	for _, line := range []string{
+		`password = "Rk7vQp2mZx"`,
+		`password = 'Rk7vQp2mZx'  # production`,
+		`password = "#Rk7vQp2mZx"`,
+		`password: str = "Rk7vQp2mZx"`,
+		`'password': 'Rk7vQp2mZx',`,
+		`"password": "password",`,
+		`password = b"Rk7vQp2mZx"`,
+		`password = """Rk7vQp2mZx"""`,
+		`password = prefix + "Rk7vQp2mZx"`,
+		`passwords = ["Rk7vQp2mZx"]`,
+		`password = os.environ.get("PW", "Rk7vQp2mZx")`,
+		`password = getpass.getpass("Password: ") or "Rk7vQp2mZx"`,
+		`password = config["password"] or "Rk7vQp2mZx"`,
+		`'password': config.get(server, 'Rk7vQp2mZx'),`,
+		`password = 8812930047`,
+		`secret = bytes([0x12, 0x34, 0x56, 0x78])`,
+	} {
+		if got := scan("/srv/app/settings.py", "    "+line+"\n"); len(got) != 1 {
+			t.Errorf("real line %q: %d hits, want 1", line, len(got))
+		}
+	}
+
+	// Configuration text inside a multi-line string keeps the plain-text rules.
+	embedded := strings.Join([]string{
+		`note = 'it\'s """ not a block'  # """`,
+		`env = """`,
+		`POSTGRES_PASSWORD=Rk7vQp2mZx`,
+		`"""`,
+		`password = load(env)`,
+		`yaml = '''`,
+		`password: Rk7vQp2mZx`,
+		`'''`,
+		`db_password = env_password`,
+	}, "\n")
+	if got := scan("/srv/app/deploy.py", embedded); len(got) != 2 || got[0] != 3 || got[1] != 7 {
+		t.Errorf("embedded configuration: lines %v, want [3 7]", got)
+	}
+	// A file whose strings cannot be paired is scanned as plain text.
+	if got := scan("/srv/app/broken.py", "x = \"\"\"\npassword = Rk7vQp2mZx\n"); len(got) != 1 {
+		t.Errorf("unterminated string: %d hits, want 1", len(got))
+	}
+	// Unquoted values in other files are data.
+	if got := scan("/srv/app/settings.yaml", "password: current_token\n"); len(got) != 1 {
+		t.Errorf("yaml value: %d hits, want 1", len(got))
+	}
+}
+
+func TestInstalledSSHHostKeys(t *testing.T) {
+	root := t.TempDir()
+	key := "-----BEGIN OPENSSH PRIVATE " + "KEY-----\nc3ludGhldGljLWtleS1tYXRlcmlhbC1mb3ItdGVzdHM=\n-----END OPENSSH PRIVATE " + "KEY-----\n"
+	for file, mode := range map[string]os.FileMode{
+		"etc/ssh/ssh_host_ed25519_key":     0o600,
+		"etc/ssh/ssh_host_rsa_key":         0o640,
+		"etc/ssh/ssh_host_ecdsa_key":       0o644,
+		"etc/ssh/deploy_key":               0o600,
+		"srv/backup/ssh_host_ed25519_key":  0o600,
+		"srv/etc/ssh/ssh_host_ed25519_key": 0o600,
+	} {
+		full := filepath.Join(root, filepath.FromSlash(file))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(key), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(full, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	facts, err := secrets.NewScannerCollector().Collect(context.Background(), core.TargetConfig{ID: "local", Type: core.TargetTypeLocal, LocalRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range facts {
+		if f.Data["secret_kind"] == secrets.KindPEMPrivateKey {
+			got = append(got, fmt.Sprint(f.Data["location"]))
+		}
+	}
+	sort.Strings(got)
+	want := []string{"/etc/ssh/deploy_key", "/etc/ssh/ssh_host_ecdsa_key", "/srv/backup/ssh_host_ed25519_key", "/srv/etc/ssh/ssh_host_ed25519_key"}
+	if !slices.Equal(got, want) {
+		t.Errorf("reported keys = %v, want %v", got, want)
 	}
 }
