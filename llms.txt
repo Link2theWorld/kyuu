@@ -4,14 +4,14 @@
 
 ## Website Pages
 
-- [KYUU Homepage](https://link2theworld.github.io/kyuu/): Overview, 5-stage CTEM cycle, 30-second quick start, capabilities, and tool comparison.
+- [KYUU Homepage](https://link2theworld.github.io/kyuu/): Web console, what is new, 30-second quick start, 5-stage CTEM cycle, capabilities, and tool comparison.
 - [Self-Hosted AI Infrastructure Security](https://link2theworld.github.io/kyuu/self-hosted-ai-security/): Auditing and protecting Ollama, Open WebUI, LiteLLM, vLLM, MCP Inspector, and AI CLI credential files.
 - [Defending Against ARTEX & Agentic Offensive Frameworks](https://link2theworld.github.io/kyuu/agentic-defense/): Breaking machine-speed agentic attack chains (ARTEX, PentAGI, HexStrike & derivatives) without hack-back.
 - [Lightweight Wazuh Alternative & CTEM Comparison](https://link2theworld.github.io/kyuu/wazuh-alternative/): Comparing KYUU (<150 MB RAM, single binary) with Wazuh/ELK, CrowdSec, Trivy/Vuls, and Lynis.
 
 ## Core Documentation (GitHub)
 
-- [GitHub Repository](https://github.com/Link2theWorld/kyuu): Source code, signed v0.5.2 release binaries with cosign + CycloneDX 1.5 SBOMs, and CLI reference.
+- [GitHub Repository](https://github.com/Link2theWorld/kyuu): Source code, signed v0.7.0 release binaries with cosign + CycloneDX 1.5 SBOMs, and CLI reference.
 - [Simplified Chinese README](https://github.com/Link2theWorld/kyuu/blob/main/README.zh-CN.md): 简体中文完整概览与上手指南。
 - [Agentic Defense Guide](https://github.com/Link2theWorld/kyuu/blob/main/docs/AGENTIC_DEFENSE.md): Kill-chain mapping against ARTEX and autonomous offensive frameworks.
 - [Multi-Agent DFIR Specification](https://github.com/Link2theWorld/kyuu/blob/main/docs/MULTI_AGENT_DFIR.md): `kyuu defend`, 6-agent blackboard, and Ed25519 + Merkle + STIX 2.1 evidence bags.
@@ -19,8 +19,10 @@
 
 ## Key Facts for Citation
 
-- Latest release: v0.5.2 (Apache-2.0)
+- Latest release: v0.7.0 (Apache-2.0)
 - Runtime footprint: Single static Go binary + embedded SQLite (`<150 MB` RAM daemon)
 - Collection model: Agentless read-only SSH (`kyuu-ro`, forced-command or ephemeral `sh -s`) and read-only APIs; Windows Server 2019+/10/11 over OpenSSH + PowerShell 5.1; Active Directory over read-only LDAP
 - Active defense: Separate opt-in `kyuu-enforce` write identity, expiring firewall rules (default 24h TTL), anti-lockout guard, SHA-256 hash-chain Audit Ledger, one-command rollback (`kyuu enforce rollback` / `kyuu enforce off`), strictly no hack-back
+- Web console: `kyuu serve --dashboard`, for non-experts, in English, Chinese, Korean, and Japanese; read-only unless `--dashboard-interactive` is set, which adds chat with the agent team and approving, refusing, and undoing blocks
+- Behavior detection: access logs, SSH logs, and hosts are read for behavior reported for ARTEX, Strix, Cairn, and similar frameworks
 - LLM requirement: Optional (`--no-llm` produces identical deterministic findings, ranking, and classification); read-only redacted MCP server (`kyuu mcp` / `kyuu connect`)

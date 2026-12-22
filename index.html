@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -35,7 +35,7 @@
         "applicationCategory": "SecurityApplication",
         "applicationSubCategory": "Continuous Threat Exposure Management (CTEM)",
         "operatingSystem": "Linux, macOS, Windows (audit target), Docker",
-        "softwareVersion": "0.5.2",
+        "softwareVersion": "0.7.0",
         "license": "https://www.apache.org/licenses/LICENSE-2.0",
         "url": "https://link2theworld.github.io/kyuu/",
         "codeRepository": "https://github.com/Link2theWorld/kyuu",
@@ -72,7 +72,7 @@
             "name": "How does KYUU secure self-hosted AI services like Ollama, Open WebUI, and LiteLLM?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "KYUU v0.5 audits exposed Ollama, Open WebUI, LiteLLM, vLLM, and MCP Inspector services under ZT-02, checks unsafe auth settings (ENABLE_SIGNUP, WEBUI_AUTH, DANGEROUSLY_OMIT_AUTH), syncs OSV advisories for AI components, inspects AI CLI and LiteLLM config credential files, and—with an opt-in write identity—restricts unauthenticated public AI ports and disables backdoored Open WebUI tools and unlisted LiteLLM keys."
+              "text": "KYUU audits exposed Ollama, Open WebUI, LiteLLM, vLLM, and MCP Inspector services under ZT-02, checks unsafe auth settings (ENABLE_SIGNUP, WEBUI_AUTH, DANGEROUSLY_OMIT_AUTH), syncs OSV advisories for AI components, inspects AI CLI and LiteLLM config credential files, and—with an opt-in write identity—restricts unauthenticated public AI ports and disables backdoored Open WebUI tools and unlisted LiteLLM keys."
             }
           },
           {
@@ -104,292 +104,193 @@
     ]
   }
   </script>
-
-  <style>
-    :root {
-      --bg: #161213;
-      --surface: #211b1d;
-      --surface-2: #2b2326;
-      --border: #3a2f33;
-      --text: #f5eced;
-      --muted: #b8a8ae;
-      --accent: #b83a73;
-      --accent-hover: #d14b88;
-      --code-bg: #110d0e;
-      --ok: #3fb950;
-      --radius: 12px;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
-    }
-    [data-theme="light"] {
-      --bg: #f5eced;
-      --surface: #ffffff;
-      --surface-2: #faf4f5;
-      --border: #e4d4d9;
-      --text: #1c1618;
-      --muted: #5c4b51;
-      --accent: #a62f65;
-      --accent-hover: #8e2455;
-      --code-bg: #1b1517;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: var(--sans);
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.6;
-      -webkit-font-smoothing: antialiased;
-    }
-    a { color: var(--accent); text-decoration: none; }
-    a:hover { text-decoration: underline; }
-    .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
-    header {
-      position: sticky; top: 0; z-index: 20;
-      backdrop-filter: blur(10px);
-      background: color-mix(in srgb, var(--bg) 88%, transparent);
-      border-bottom: 1px solid var(--border);
-    }
-    .nav {
-      display: flex; align-items: center; justify-content: space-between;
-      height: 64px; gap: 16px;
-    }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .12em; color: var(--text); }
-    .brand img { width: 28px; height: 28px; }
-    .nav-links { display: flex; align-items: center; gap: 16px; font-size: 14px; }
-    .nav-links a { color: var(--muted); }
-    .nav-links a:hover { color: var(--text); text-decoration: none; }
-    .btn {
-      display: inline-flex; align-items: center; gap: 8px;
-      padding: 10px 18px; border-radius: 999px; font-weight: 600; font-size: 14px;
-      border: 1px solid var(--border); background: var(--surface); color: var(--text);
-      cursor: pointer; transition: background .15s, border-color .15s;
-    }
-    .btn:hover { border-color: var(--accent); text-decoration: none; }
-    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-    .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
-    .hero { padding: 72px 0 48px; text-align: center; }
-    .pill {
-      display: inline-block; font-size: 12px; font-family: var(--mono);
-      padding: 4px 12px; border-radius: 999px;
-      background: color-mix(in srgb, var(--accent) 18%, transparent);
-      color: var(--text); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
-      margin-bottom: 18px;
-    }
-    h1 {
-      font-size: clamp(32px, 5vw, 52px); line-height: 1.12;
-      margin: 0 auto 18px; max-width: 860px; letter-spacing: -.02em; text-wrap: balance;
-    }
-    .lead {
-      font-size: clamp(16px, 2vw, 19px); color: var(--muted);
-      max-width: 760px; margin: 0 auto 28px;
-    }
-    .cta-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-bottom: 40px; }
-    .shot {
-      border-radius: var(--radius); overflow: hidden;
-      border: 1px solid var(--border);
-      box-shadow: 0 24px 64px rgba(0,0,0,.35);
-      background: var(--surface);
-    }
-    .shot img { display: block; width: 100%; height: auto; }
-    .shot-light { display: none; }
-    [data-theme="light"] .shot-dark { display: none; }
-    [data-theme="light"] .shot-light { display: block; }
-    section { padding: 56px 0; border-top: 1px solid var(--border); }
-    h2 { font-size: 28px; margin: 0 0 12px; letter-spacing: -.01em; }
-    .sub { color: var(--muted); margin: 0 0 28px; max-width: 740px; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
-    .card {
-      background: var(--surface); border: 1px solid var(--border);
-      border-radius: var(--radius); padding: 20px;
-      display: flex; flex-direction: column; gap: 8px;
-    }
-    .card h3 { margin: 0; font-size: 16px; }
-    .card p { margin: 0; font-size: 14px; color: var(--muted); }
-    .card .more { margin-top: auto; padding-top: 8px; font-size: 13px; font-weight: 600; }
-    .tag {
-      display: inline-block; width: fit-content;
-      font-size: 11px; font-family: var(--mono); text-transform: uppercase; letter-spacing: .06em;
-      padding: 2px 8px; border-radius: 6px;
-      background: var(--surface-2); color: var(--muted); border: 1px solid var(--border);
-    }
-    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-    .tab {
-      padding: 6px 14px; border-radius: 8px; border: 1px solid var(--border);
-      background: var(--surface); color: var(--muted); font-size: 13px;
-      font-family: var(--mono); cursor: pointer;
-    }
-    .tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
-    .codebox {
-      position: relative; background: var(--code-bg); color: #f5eced;
-      border: 1px solid var(--border); border-radius: var(--radius);
-      padding: 18px 20px; font-family: var(--mono); font-size: 13px;
-      overflow-x: auto; white-space: pre; line-height: 1.55;
-    }
-    .copy-btn {
-      position: absolute; top: 10px; right: 10px;
-      font-size: 12px; font-family: var(--mono);
-      padding: 5px 10px; border-radius: 6px;
-      background: #2b2326; color: #f5eced; border: 1px solid #4a3d42; cursor: pointer;
-    }
-    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); }
-    table { width: 100%; border-collapse: collapse; font-size: 14px; background: var(--surface); }
-    th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--border); }
-    th { background: var(--surface-2); font-weight: 600; }
-    tr:last-child td { border-bottom: none; }
-    .k-col { font-weight: 600; color: var(--text); background: color-mix(in srgb, var(--accent) 8%, transparent); }
-    footer {
-      border-top: 1px solid var(--border); padding: 36px 0;
-      font-size: 13px; color: var(--muted);
-      display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px;
-    }
-    .sub code, .card code { font-family: var(--mono); font-size: .9em; }
-    @media (max-width: 780px) { .nav-links .hide-sm { display: none; } }
-  </style>
+  <script>try { document.documentElement.dataset.theme = localStorage.kyuuSiteTheme || 'light'; } catch {}</script>
+  <link rel="preload" as="image" href="assets/kyuu-mark.png">
+  <link rel="stylesheet" href="assets/site.css">
 </head>
 <body>
-  <header>
-    <div class="wrap nav">
-      <a class="brand" href="#top"><img src="assets/kyuu-mark.png" alt="KYUU mark">KYUU</a>
-      <nav class="nav-links">
-        <a class="hide-sm" href="#ctem">CTEM</a>
-        <a class="hide-sm" href="self-hosted-ai-security/">AI Security</a>
-        <a class="hide-sm" href="agentic-defense/">Agentic / ARTEX</a>
-        <a class="hide-sm" href="wazuh-alternative/">vs Wazuh</a>
-        <a class="hide-sm" href="#quickstart">Quick Start</a>
-        <button class="btn" id="themeBtn" type="button" aria-label="Toggle color theme">Theme</button>
-        <a class="btn btn-primary" href="https://github.com/Link2theWorld/kyuu">Star on GitHub</a>
+  <div class="wrap">
+    <header class="bar">
+      <a class="brand" href="./" aria-label="KYUU"><img src="assets/kyuu-mark.png" width="36" height="36" alt=""><span class="word"></span></a>
+      <nav class="links" aria-label="Site">
+        <a href="#quickstart">Quick start</a>
+        <a href="self-hosted-ai-security/">AI security</a>
+        <a href="agentic-defense/">Agentic attacks</a>
+        <a href="wazuh-alternative/">KYUU and Wazuh</a>
       </nav>
-    </div>
-  </header>
+      <div class="tools">
+        <button class="round" id="theme" type="button" aria-label="Switch between light and dark">
+          <svg class="moon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.500A8.300 8.300 0 0 1 9.500 4a8.300 8.300 0 1 0 10.500 10.500z"/></svg>
+          <svg class="sun" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v1.500M12 19.500V21M3 12h1.500M19.500 12H21M5.600 5.600l1.100 1.100M17.300 17.300l1.100 1.100M5.600 18.400l1.100-1.100M17.300 6.700l1.100-1.100"/></svg>
+        </button>
+        <a class="btn small" href="https://github.com/Link2theWorld/kyuu">GitHub</a>
+      </div>
+    </header>
 
-  <main id="top" class="wrap">
-    <div class="hero">
-      <div class="pill">v0.5.2 · Single Go Binary · Embedded SQLite · Apache-2.0 · No Hack-Back</div>
-      <h1>Self-hosted CTEM &amp; active defense in one binary.</h1>
-      <p class="lead">
-        Find, rank, and close the exposures attackers can actually reach on Linux and Windows servers,
-        VPS, Docker, Kubernetes, cloud accounts, and self-hosted AI stacks (<strong>Ollama, Open WebUI, LiteLLM, MCP Inspector</strong>).
-        Built to raise attacker cost against automated scanners and agentic offensive frameworks (<strong>ARTEX &amp; derivatives</strong>), under 150 MB RAM.
-      </p>
-      <div class="cta-row">
-        <a class="btn btn-primary" href="https://github.com/Link2theWorld/kyuu">View on GitHub</a>
-        <a class="btn" href="https://github.com/Link2theWorld/kyuu/releases/latest">Download v0.5.2 Binary</a>
-        <a class="btn" href="agentic-defense/">Defend Against ARTEX</a>
-        <a class="btn" href="https://github.com/Link2theWorld/kyuu/blob/main/README.zh-CN.md">简体中文文档</a>
+    <main id="top">
+      <div class="hero">
+        <h1>Self-hosted CTEM and active defense in one binary</h1>
+        <p class="lead">Find, rank and close the exposures attackers can actually reach on Linux and Windows servers, Docker, Kubernetes, cloud accounts and self-hosted AI. Built against automated scanners and agentic offensive frameworks such as <strong>ARTEX</strong>. One Go binary, under 150 MB of RAM, read-only by default, no hack-back.</p>
+        <div class="acts">
+          <a class="btn" href="https://github.com/Link2theWorld/kyuu/releases/latest">Download v0.7.0</a>
+          <a class="btn quiet" href="#quickstart">Quick start</a>
+          <a class="btn quiet" href="https://github.com/Link2theWorld/kyuu/blob/main/README.zh-CN.md" lang="zh-CN">简体中文文档</a>
+        </div>
       </div>
-      <div class="shot">
-        <img class="shot-dark" src="assets/dashboard-dark.png" alt="KYUU embedded Web Dashboard in dark mode showing intrusion alert, Zero Trust score, and priority findings">
-        <img class="shot-light" src="assets/dashboard-light.png" alt="KYUU embedded Web Dashboard in light mode showing intrusion alert, Zero Trust score, and priority findings">
-      </div>
-    </div>
 
-    <section id="guides">
-      <h2>Focused deployment guides</h2>
-      <p class="sub">Pick the threat model or stack you are securing right now. Every guide maps directly to deterministic, verifiable KYUU v0.5.2 capabilities.</p>
-      <div class="grid">
-        <div class="card">
-          <span class="tag">Self-Hosted AI · v0.5</span>
-          <h3>Secure Ollama, Open WebUI, LiteLLM &amp; MCP Inspector</h3>
-          <p>Audit exposed ports (like <code>11434</code>), unsafe auth flags (<code>ENABLE_SIGNUP</code>, <code>WEBUI_AUTH</code>, <code>DANGEROUSLY_OMIT_AUTH</code>), AI CLI credentials, OSV advisories, and auto-restrict exposed ports with rollback.</p>
-          <a class="more" href="self-hosted-ai-security/">Read Self-Hosted AI Security Guide →</a>
+      <figure class="viewer" id="console">
+        <div class="tabs" id="pages" role="tablist" aria-label="Console pages">
+          <button type="button" role="tab" aria-selected="true" data-page="overview" data-caption="What happened, how safe you are, and what to fix first." data-run="kyuu serve --dashboard">Overview</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-page="intrusions" data-caption="The attack path, and four response steps in order." data-run="kyuu serve --dashboard">Intrusions</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-page="chat" data-caption="Say what you need. A team of agents does the work." data-run="kyuu serve --dashboard --dashboard-interactive">Chat</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-page="alerts" data-caption="Every problem, sorted by how soon to fix it." data-run="kyuu serve --dashboard">Alerts</button>
         </div>
-        <div class="card">
-          <span class="tag">Agentic Threats · No Hack-Back</span>
-          <h3>Defend Against ARTEX &amp; Agentic Offensive Frameworks</h3>
-          <p>Break machine-speed attack chains (ARTEX, PentAGI, HexStrike &amp; forks) with reachability-ranked CTEM, automatic internal-decoy blocking, OOB egress drops, and an isolated AI tarpit—with zero hack-back.</p>
-          <a class="more" href="agentic-defense/">Read Agentic &amp; ARTEX Defense Guide →</a>
-        </div>
-        <div class="card">
-          <span class="tag">Architecture Comparison</span>
-          <h3>Lightweight Wazuh Alternative Without Elasticsearch</h3>
-          <p>Compare KYUU's single Go binary + SQLite (<code>&lt;150 MB</code> RAM, agentless SSH) against Wazuh/ELK, CrowdSec, Trivy, and Lynis—and see how they pair cleanly.</p>
-          <a class="more" href="wazuh-alternative/">Compare KYUU vs Wazuh &amp; SIEMs →</a>
-        </div>
-      </div>
-    </section>
+        <img id="shot" src="assets/console/overview-light.webp" width="2080" height="1300" alt="KYUU web console, Overview page">
+        <figcaption><b id="caption" aria-live="polite">What happened, how safe you are, and what to fix first.</b><code id="start">kyuu serve --dashboard</code></figcaption>
+      </figure>
 
-    <section id="ctem">
-      <h2>The CTEM cycle in KYUU</h2>
-      <p class="sub">KYUU runs the five stages of continuous threat exposure management (CTEM). <code>kyuu serve</code> repeats them with delta audits, so new exposures show up as they appear.</p>
-      <div class="grid">
-        <div class="card">
-          <h3>1 · Scoping</h3>
-          <p>List hosts, clusters, cloud accounts, Active Directory domains, and identity providers in <code>kyuu.yaml</code>, or point <code>kyuu defend</code> at one domain, IP, SSH host, or directory.</p>
-        </div>
-        <div class="card">
-          <h3>2 · Discovery</h3>
-          <p>Read-only SSH and API collection: listening services, packages, SSH keys and sudoers, Windows/AD posture, org and IdP members, self-hosted AI services, and outbound connections.</p>
-        </div>
-        <div class="card">
-          <h3>3 · Prioritization</h3>
-          <p>N-day CVEs matched with OSV distro backports, self-hosted AI advisories, CISA KEV, and EPSS, ranked by reachability. The Top 5 are pushed first.</p>
-        </div>
-        <div class="card">
-          <h3>4 · Validation</h3>
-          <p>Each finding is checked against the listening socket, firewall, reverse proxy, and cloud security group. Canary traps and the AI tarpit show which exposures attackers actually touch.</p>
-        </div>
-        <div class="card">
-          <h3>5 · Mobilization</h3>
-          <p>Remediation commands, egress allowlists with rollback, issues in GitHub, GitLab, Jira, and Linear, a pre-merge CI gate, and approved, expiring blocks through <code>kyuu-enforce</code>.</p>
-        </div>
-      </div>
-    </section>
+      <section id="new">
+        <h2>New in v0.7.0</h2>
+        <dl class="card pairs">
+          <div>
+            <dt>Web console</dt>
+            <dd>Rebuilt for people who are not security experts, in English, 中文, 한국어 and 日本語. Each page starts with the conclusion and the next step.</dd>
+          </div>
+          <div>
+            <dt>Chat with the agent team</dt>
+            <dd>A message starts a server check, a response to an intrusion, or a fix. It runs on Claude Code, Codex, Antigravity, Ollama, an API key, or the built-in rules.</dd>
+          </div>
+          <div>
+            <dt>Behavior seen in agentic attacks</dt>
+            <dd>Access logs, SSH logs and hosts are read for the behavior reported for ARTEX, Strix, Cairn and similar frameworks.</dd>
+          </div>
+          <div>
+            <dt>Approve every block</dt>
+            <dd><code>enforcement.mode: approve_only</code> queues each block for a person. Approve, refuse or undo it in the chat.</dd>
+          </div>
+        </dl>
+        <p class="more"><a href="https://github.com/Link2theWorld/kyuu/releases/tag/v0.7.0">Release notes for v0.7.0</a></p>
+      </section>
 
-    <section id="quickstart">
-      <h2>Try KYUU in 30 seconds</h2>
-      <p class="sub">Run the offline 3-host golden lab with a simulated canary intrusion, launch zero-config multi-agent defense, or wire KYUU into Claude Code / Codex / Antigravity / Cursor via MCP.</p>
-      <div class="tabs" role="tablist">
-        <button class="tab active" data-tab="binary" type="button">Signed Binary</button>
-        <button class="tab" data-tab="defend" type="button">v0.4 Zero-Config Defend</button>
-        <button class="tab" data-tab="mcp" type="button">MCP Server</button>
-        <button class="tab" data-tab="docker" type="button">Docker</button>
-      </div>
-      <div class="codebox"><button class="copy-btn" id="copyBtn" type="button">Copy</button><code id="codeContent">curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.5.2/kyuu_v0.5.2_linux_amd64" -o kyuu
+      <section id="quickstart">
+        <h2>Try KYUU in 30 seconds</h2>
+        <p class="sub">The demo runs offline on three sample hosts with a simulated intrusion. No servers or Docker needed.</p>
+        <div class="card run">
+          <div class="tabs" id="commands" role="tablist" aria-label="Ways to run KYUU">
+          <button type="button" role="tab" aria-selected="true" data-from="cmd-binary">Signed binary</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-from="cmd-console">Web console</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-from="cmd-defend">One target, no config</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-from="cmd-mcp">MCP server</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-from="cmd-docker">Docker</button>
+          </div>
+          <pre><code id="code"># Also linux_arm64, darwin_arm64 and darwin_amd64
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.7.0/kyuu_v0.7.0_linux_amd64" -o kyuu
 chmod +x kyuu
-./kyuu demo --simulate-intrusion --no-llm</code></div>
-    </section>
+./kyuu demo --simulate-intrusion --no-llm</code></pre>
+          <button class="copy" id="copy" type="button">Copy</button>
+        <template id="cmd-binary"># Also linux_arm64, darwin_arm64 and darwin_amd64
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.7.0/kyuu_v0.7.0_linux_amd64" -o kyuu
+chmod +x kyuu
+./kyuu demo --simulate-intrusion --no-llm</template>
+        <template id="cmd-console"># Opens the demo data at http://127.0.0.1:8787
+export KYUU_PASSPHRASE="kyuu-demo-ephemeral-passphrase"
+./kyuu demo --work-dir ./lab --simulate-intrusion --no-llm
+./kyuu --config ./lab/kyuu.yaml serve --dashboard --dashboard-interactive</template>
+        <template id="cmd-defend"># Any domain, IP, SSH host or local directory
+export KYUU_PASSPHRASE="replace-with-strong-passphrase"
+./kyuu defend ./demo/fixtures/host-01 --no-llm --trace</template>
+        <template id="cmd-mcp">./kyuu connect claude-code
+# or: ./kyuu connect codex, ./kyuu connect antigravity</template>
+        <template id="cmd-docker">git clone https://github.com/Link2theWorld/kyuu.git &amp;&amp; cd kyuu
+docker build -t kyuu:v0.7.0 .
+docker run --rm kyuu:v0.7.0 demo --simulate-intrusion --no-llm</template>
+        </div>
+      </section>
 
-    <section id="capabilities">
-      <h2>Built for cost asymmetry</h2>
-      <p class="sub">Zero Elasticsearch, Kafka, Neo4j, or host agents. Deterministic rules first, optional redacted LLM prose second (<code>--no-llm</code> parity).</p>
-      <div class="grid">
-        <div class="card">
-          <h3>Self-Hosted AI &amp; Direct Blocking (v0.5)</h3>
-          <p>Audits Ollama, Open WebUI, LiteLLM, vLLM, and MCP Inspector. Restricts exposed AI ports, drops OOB egress, blocks decoy triggers, and disables backdoored tools/keys via a separate <code>kyuu-enforce</code> identity with TTL expiry and rollback.</p>
-        </div>
-        <div class="card">
-          <h3>Reachable N-Day Ranking</h3>
-          <p>Offline OSV distro-backport matching + AI component advisories (<code>kyuu intel sync</code>) + CISA KEV + FIRST EPSS correlated with live socket binds, firewalls, reverse proxies, and cloud SGs.</p>
-        </div>
-        <div class="card">
-          <h3>Orphan Keys, Windows &amp; AD Audit</h3>
-          <p>Finds unmanaged SSH keys, shadow accounts, <code>NOPASSWD</code> sudoers, AI/cloud CLI credential files, Windows Server/10/11 risks over read-only SSH, and offboarded Workspace/Entra/Okta/Active Directory accounts.</p>
-        </div>
-        <div class="card">
-          <h3>Two-Tier Canaries &amp; AI Tarpit</h3>
-          <p>Internal fake <code>.env</code>, Postgres, and SMTP decoys fire immediate <code>INTRUSION</code> alerts and auto-block verified external sources; isolated DMZ AI tarpit traps bots and agentic scanners under a hard token cap.</p>
-        </div>
-        <div class="card">
-          <h3>v0.4 Multi-Agent DFIR</h3>
-          <p>Six-role shared blackboard (<code>kyuu defend</code>) with Forensic-Freeze-Before-Contain and Ed25519 + SHA-256 Merkle + STIX 2.1 evidence bags.</p>
-        </div>
-        <div class="card">
-          <h3>Parasitic Workflow &amp; MCP</h3>
-          <p>Delivers to Telegram, Slack, Discord, ntfy, Teams, PagerDuty, Linear, GitHub/GitLab/Jira, CI SARIF, embedded Web UI, and read-only MCP (<code>kyuu connect</code>).</p>
-        </div>
-      </div>
-    </section>
+      <section id="ctem">
+        <h2>The CTEM cycle in KYUU</h2>
+        <p class="sub"><code>kyuu serve</code> repeats the five stages of continuous threat exposure management, so new exposures show up as they appear.</p>
+        <ol class="card stages">
+          <li>
+            <h3>Scoping</h3>
+            <p>List hosts, clusters, cloud accounts and identity providers in <code>kyuu.yaml</code>, or point <code>kyuu defend</code> at one target.</p>
+          </li>
+          <li>
+            <h3>Discovery</h3>
+            <p>Read-only SSH and APIs collect services, packages, keys, accounts, AI services and outbound connections.</p>
+          </li>
+          <li>
+            <h3>Prioritization</h3>
+            <p>CVEs are ranked by reachability, KEV and EPSS. The top five are pushed first.</p>
+          </li>
+          <li>
+            <h3>Validation</h3>
+            <p>Each finding is checked against the socket, firewall, proxy and cloud. Decoys show what attackers touch.</p>
+          </li>
+          <li>
+            <h3>Mobilization</h3>
+            <p>Fix commands, tickets, a CI gate, egress allowlists, and approved, expiring blocks.</p>
+          </li>
+        </ol>
+      </section>
 
-    <section id="compare">
-      <h2>How KYUU compares</h2>
-      <p class="sub">Designed for solo developers, homelabs, and lean teams that want broad CTEM and active defense without operating a SIEM cluster. <a href="wazuh-alternative/">See full comparison →</a></p>
-      <div class="table-wrap">
+      <section id="capabilities">
+        <h2>What it does</h2>
+        <p class="sub">No Elasticsearch, Kafka, Neo4j or host agents.</p>
+        <dl class="card pairs">
+          <div>
+            <dt>Reachable CVEs first</dt>
+            <dd>OSV with distro backports, CISA KEV and EPSS, checked against live sockets, firewalls, reverse proxies and cloud security groups.</dd>
+          </div>
+          <div>
+            <dt>Self-hosted AI</dt>
+            <dd>Audits Ollama, Open WebUI, LiteLLM, vLLM and MCP Inspector for open ports, unsafe auth settings, leaked credentials and known advisories.</dd>
+          </div>
+          <div>
+            <dt>Keys and accounts</dt>
+            <dd>Orphan SSH keys, shadow accounts, <code>NOPASSWD</code> sudoers, AI and cloud CLI credential files, Windows hosts, and offboarded Workspace, Entra, Okta and Active Directory users.</dd>
+          </div>
+          <div>
+            <dt>Decoys and tarpit</dt>
+            <dd>Fake <code>.env</code>, Postgres and SMTP credentials alert on use. An isolated tarpit holds bots and agents under a daily token cap.</dd>
+          </div>
+          <div>
+            <dt>Reversible blocking</dt>
+            <dd>A separate <code>kyuu-enforce</code> identity restricts exposed AI ports, drops out-of-band egress and blocks verified attackers. Every action rolls back, and firewall rules expire.</dd>
+          </div>
+          <div>
+            <dt>Signed evidence</dt>
+            <dd><code>kyuu defend</code> seals volatile evidence before containment, in Ed25519, SHA-256 Merkle and STIX 2.1 bundles.</dd>
+          </div>
+          <div>
+            <dt>Same result without an LLM</dt>
+            <dd>Matching, ranking, scoring and blocking are deterministic. <code>--no-llm</code> gives identical findings.</dd>
+          </div>
+          <div>
+            <dt>Works with your tools</dt>
+            <dd>Telegram, Slack, Discord, ntfy, Teams, PagerDuty, Linear, GitHub, GitLab, Jira, SARIF in CI, and a read-only MCP server.</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section id="guides">
+        <h2>Guides</h2>
+        <ul class="card rows">
+          <li><a href="self-hosted-ai-security/"><span><h3>Secure Ollama, Open WebUI, LiteLLM and MCP Inspector</h3><p>Exposed ports, auth settings, credential files and advisories, with automatic port restriction.</p></span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></a></li>
+          <li><a href="agentic-defense/"><span><h3>Defend against ARTEX and agentic offensive frameworks</h3><p>What autonomous frameworks do at each stage, and what stops them, without hack-back.</p></span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></a></li>
+          <li><a href="wazuh-alternative/"><span><h3>A lightweight Wazuh alternative without Elasticsearch</h3><p>KYUU next to Wazuh, CrowdSec, Trivy and Lynis, and how to combine them.</p></span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></a></li>
+        </ul>
+      </section>
+
+      <section id="compare">
+        <h2>How KYUU compares</h2>
+        <p class="sub">For solo developers, homelabs and small teams that do not want to run a SIEM cluster. <a href="wazuh-alternative/">Full comparison</a></p>
+        <div class="card table">
         <table>
           <thead>
             <tr>
               <th>Capability</th>
-              <th class="k-col">KYUU</th>
+              <th class="ours">KYUU</th>
               <th>Wazuh / ELK</th>
               <th>Trivy / Vuls</th>
               <th>Lynis</th>
@@ -399,7 +300,7 @@ chmod +x kyuu
           <tbody>
             <tr>
               <td>Footprint</td>
-              <td class="k-col">1 Go binary + SQLite (&lt;150 MB)</td>
+              <td class="ours">1 Go binary + SQLite (&lt;150 MB)</td>
               <td>Cluster + host agents</td>
               <td>CLI / CI scanner</td>
               <td>Host shell script</td>
@@ -407,7 +308,7 @@ chmod +x kyuu
             </tr>
             <tr>
               <td>Agentless read-only SSH</td>
-              <td class="k-col">Yes (forced-cmd &amp; sh -s)</td>
+              <td class="ours">Yes (forced-cmd &amp; sh -s)</td>
               <td>Agent required</td>
               <td>Vuls: Yes</td>
               <td>Local only</td>
@@ -415,7 +316,7 @@ chmod +x kyuu
             </tr>
             <tr>
               <td>Reachable KEV/EPSS ranking</td>
-              <td class="k-col">Yes</td>
+              <td class="ours">Yes</td>
               <td>CVE inventory</td>
               <td>Yes</td>
               <td>Partial</td>
@@ -423,7 +324,7 @@ chmod +x kyuu
             </tr>
             <tr>
               <td>Self-hosted AI audit &amp; blocking</td>
-              <td class="k-col">Built-in (v0.5)</td>
+              <td class="ours">Built-in</td>
               <td>No</td>
               <td>Packages only</td>
               <td>No</td>
@@ -431,7 +332,7 @@ chmod +x kyuu
             </tr>
             <tr>
               <td>Orphan SSH + IdP/AD cross-audit</td>
-              <td class="k-col">Yes</td>
+              <td class="ours">Yes</td>
               <td>Custom rules</td>
               <td>No</td>
               <td>Local only</td>
@@ -439,7 +340,7 @@ chmod +x kyuu
             </tr>
             <tr>
               <td>Canary traps + AI tarpit</td>
-              <td class="k-col">Built-in (HTTP/Postgres/SMTP)</td>
+              <td class="ours">Built-in (HTTP/Postgres/SMTP)</td>
               <td>No</td>
               <td>No</td>
               <td>No</td>
@@ -447,7 +348,7 @@ chmod +x kyuu
             </tr>
             <tr>
               <td>Ed25519 + STIX 2.1 DFIR bags</td>
-              <td class="k-col">Built-in</td>
+              <td class="ours">Built-in</td>
               <td>Log store</td>
               <td>No</td>
               <td>No</td>
@@ -455,7 +356,7 @@ chmod +x kyuu
             </tr>
             <tr>
               <td>Read-only MCP server</td>
-              <td class="k-col">Built-in (redacted)</td>
+              <td class="ours">Built-in (redacted)</td>
               <td>No</td>
               <td>No</td>
               <td>No</td>
@@ -463,48 +364,22 @@ chmod +x kyuu
             </tr>
           </tbody>
         </table>
-      </div>
-    </section>
+        </div>
+      </section>
+    </main>
 
     <footer>
-      <div>KYUU · Self-hosted CTEM · Open source under <a href="https://github.com/Link2theWorld/kyuu/blob/main/LICENSE">Apache-2.0</a> · Read-only by default, strictly no hack-back.</div>
-      <div>
-        <a href="https://github.com/Link2theWorld/kyuu">GitHub</a> ·
-        <a href="self-hosted-ai-security/">AI Security</a> ·
-        <a href="agentic-defense/">Agentic / ARTEX</a> ·
-        <a href="wazuh-alternative/">vs Wazuh</a> ·
-        <a href="llms.txt">llms.txt</a> ·
+      <span>KYUU is open source under <a href="https://github.com/Link2theWorld/kyuu/blob/main/LICENSE">Apache-2.0</a>.</span>
+      <nav aria-label="Footer">
+        <a href="self-hosted-ai-security/">AI security</a>
+        <a href="agentic-defense/">Agentic attacks</a>
+        <a href="wazuh-alternative/">KYUU and Wazuh</a>
+        <a href="https://github.com/Link2theWorld/kyuu/releases">Releases</a>
         <a href="https://github.com/Link2theWorld/kyuu/discussions">Discussions</a>
-      </div>
+        <a href="llms.txt">llms.txt</a>
+      </nav>
     </footer>
-  </main>
-
-  <script>
-    const snippets = {
-      binary: 'curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.5.2/kyuu_v0.5.2_linux_amd64" -o kyuu\nchmod +x kyuu\n./kyuu demo --simulate-intrusion --no-llm',
-      defend: 'export KYUU_PASSPHRASE="replace-with-strong-passphrase"\n./kyuu defend ./demo/fixtures/host-01 --no-llm --trace',
-      mcp: 'kyuu connect claude-code\n# or: kyuu connect codex / kyuu connect antigravity',
-      docker: 'git clone https://github.com/Link2theWorld/kyuu.git && cd kyuu\ndocker build -t kyuu:v0.5.2 .\ndocker run --rm kyuu:v0.5.2 demo --simulate-intrusion --no-llm'
-    };
-    const codeEl = document.getElementById('codeContent');
-    document.querySelectorAll('.tab').forEach(btn => {
-      btn.addEventListener('click', () => {
-        document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        codeEl.textContent = snippets[btn.dataset.tab];
-      });
-    });
-    document.getElementById('copyBtn').addEventListener('click', () => {
-      navigator.clipboard.writeText(codeEl.textContent).then(() => {
-        const b = document.getElementById('copyBtn');
-        b.textContent = 'Copied';
-        setTimeout(() => b.textContent = 'Copy', 1400);
-      });
-    });
-    document.getElementById('themeBtn').addEventListener('click', () => {
-      const root = document.documentElement;
-      root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
-    });
-  </script>
+  </div>
+  <script src="assets/site.js"></script>
 </body>
 </html>

@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Defend Against ARTEX &amp; Agentic Offensive Frameworks Without Hack-Back — KYUU</title>
-  <meta name="description" content="How KYUU v0.5.2 defends Linux, Windows, Docker, and self-hosted AI servers against ARTEX, PentAGI, HexStrike, and autonomous offensive agents using CTEM, internal canary blocking, an isolated AI tarpit, OOB egress drops, and Ed25519 DFIR—with strictly no hack-back.">
+  <meta name="description" content="How KYUU defends Linux, Windows, Docker, and self-hosted AI servers against ARTEX, PentAGI, HexStrike, and autonomous offensive agents using CTEM, internal canary blocking, an isolated AI tarpit, OOB egress drops, and Ed25519 DFIR—with strictly no hack-back.">
   <meta name="keywords" content="defend against ARTEX, ARTEX defense, block ARTEX, agentic offensive framework defense, AI pentest agent defense, PentAGI defense, HexStrike defense, AI tarpit honeypot, canary trap blocking, no hack-back defense, self-hosted CTEM, KYUU">
   <link rel="canonical" href="https://link2theworld.github.io/kyuu/agentic-defense/">
   <link rel="icon" type="image/png" href="../assets/kyuu-mark.png">
@@ -34,9 +34,9 @@
       {
         "@type": "TechArticle",
         "headline": "Defending Self-Hosted Servers Against ARTEX and Agentic Offensive Frameworks Without Hack-Back",
-        "description": "Technical mapping of autonomous LLM-driven penetration testing kill chains (ARTEX, PentAGI, HexStrike & derivatives) to KYUU v0.5.2 CTEM, direct blocking, AI tarpit, OOB egress controls, and cryptographic DFIR.",
+        "description": "Technical mapping of autonomous LLM-driven penetration testing kill chains (ARTEX, PentAGI, HexStrike & derivatives) to KYUU CTEM, direct blocking, AI tarpit, OOB egress controls, and cryptographic DFIR.",
         "url": "https://link2theworld.github.io/kyuu/agentic-defense/",
-        "dateModified": "2026-12-12",
+        "dateModified": "2026-12-22",
         "author": { "@type": "Organization", "name": "KYUU Project", "url": "https://github.com/Link2theWorld/kyuu" }
       },
       {
@@ -71,120 +71,71 @@
     ]
   }
   </script>
-
-  <style>
-    :root {
-      --bg: #161213; --surface: #211b1d; --surface-2: #2b2326; --border: #3a2f33;
-      --text: #f5eced; --muted: #b8a8ae; --accent: #b83a73; --accent-hover: #d14b88;
-      --code-bg: #110d0e; --radius: 12px;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
-    }
-    [data-theme="light"] {
-      --bg: #f5eced; --surface: #ffffff; --surface-2: #faf4f5; --border: #e4d4d9;
-      --text: #1c1618; --muted: #5c4b51; --accent: #a62f65; --accent-hover: #8e2455; --code-bg: #1b1517;
-    }
-    * { box-sizing: border-box; }
-    body { margin: 0; font-family: var(--sans); background: var(--bg); color: var(--text); line-height: 1.65; -webkit-font-smoothing: antialiased; }
-    a { color: var(--accent); text-decoration: none; }
-    a:hover { text-decoration: underline; }
-    .wrap { max-width: 1000px; margin: 0 auto; padding: 0 24px; }
-    header { position: sticky; top: 0; z-index: 20; backdrop-filter: blur(10px); background: color-mix(in srgb, var(--bg) 88%, transparent); border-bottom: 1px solid var(--border); }
-    .nav { display: flex; align-items: center; justify-content: space-between; height: 64px; gap: 16px; }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .12em; color: var(--text); }
-    .brand img { width: 28px; height: 28px; }
-    .nav-links { display: flex; align-items: center; gap: 16px; font-size: 14px; }
-    .nav-links a { color: var(--muted); }
-    .nav-links a:hover, .nav-links a.current { color: var(--text); text-decoration: none; }
-    .btn { display: inline-flex; align-items: center; gap: 8px; padding: 9px 16px; border-radius: 999px; font-weight: 600; font-size: 14px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
-    .btn:hover { border-color: var(--accent); text-decoration: none; }
-    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-    .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
-    .hero { padding: 56px 0 36px; }
-    .crumb { font-size: 13px; color: var(--muted); margin-bottom: 14px; }
-    .pill { display: inline-block; font-size: 12px; font-family: var(--mono); padding: 4px 12px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--text); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); margin-bottom: 16px; }
-    h1 { font-size: clamp(28px, 4.5vw, 44px); line-height: 1.15; margin: 0 0 16px; letter-spacing: -.02em; }
-    .lead { font-size: 18px; color: var(--muted); max-width: 760px; margin: 0 0 24px; }
-    .cta-row { display: flex; flex-wrap: wrap; gap: 12px; }
-    section { padding: 44px 0; border-top: 1px solid var(--border); }
-    h2 { font-size: 24px; margin: 0 0 12px; }
-    h3 { font-size: 16px; margin: 0 0 8px; }
-    .sub { color: var(--muted); margin: 0 0 22px; max-width: 760px; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
-    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; }
-    .card p { margin: 0; font-size: 14px; color: var(--muted); }
-    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); }
-    table { width: 100%; border-collapse: collapse; font-size: 14px; background: var(--surface); }
-    th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--border); vertical-align: top; }
-    th { background: var(--surface-2); font-weight: 600; }
-    tr:last-child td { border-bottom: none; }
-    pre { background: var(--code-bg); color: #f5eced; border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; font-family: var(--mono); font-size: 13px; overflow-x: auto; line-height: 1.55; }
-    code { font-family: var(--mono); font-size: .9em; }
-    pre code { font-size: 13px; }
-    .callout { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border)); border-radius: var(--radius); padding: 18px 20px; margin: 20px 0; font-size: 14px; }
-    footer { border-top: 1px solid var(--border); padding: 36px 0; font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; }
-    @media (max-width: 760px) { .nav-links .hide-sm { display: none; } }
-  </style>
+  <script>try { document.documentElement.dataset.theme = localStorage.kyuuSiteTheme || 'light'; } catch {}</script>
+  <link rel="stylesheet" href="../assets/site.css">
 </head>
 <body>
-  <header>
-    <div class="wrap nav">
-      <a class="brand" href="../"><img src="../assets/kyuu-mark.png" alt="KYUU mark">KYUU</a>
-      <nav class="nav-links">
-        <a class="hide-sm" href="../">Overview</a>
-        <a class="hide-sm" href="../self-hosted-ai-security/">AI Security</a>
-        <a class="hide-sm current" href="./">Agentic / ARTEX</a>
-        <a class="hide-sm" href="../wazuh-alternative/">vs Wazuh</a>
-        <button class="btn" id="themeBtn" type="button" aria-label="Toggle color theme">Theme</button>
-        <a class="btn btn-primary" href="https://github.com/Link2theWorld/kyuu">GitHub</a>
+  <div class="wrap">
+    <header class="bar">
+      <a class="brand" href="../" aria-label="KYUU"><img src="../assets/kyuu-mark.png" width="36" height="36" alt=""><span class="word"></span></a>
+      <nav class="links" aria-label="Site">
+        <a href="../#quickstart">Quick start</a>
+        <a href="../self-hosted-ai-security/">AI security</a>
+        <a href="../agentic-defense/" aria-current="page">Agentic attacks</a>
+        <a href="../wazuh-alternative/">KYUU and Wazuh</a>
       </nav>
-    </div>
-  </header>
+      <div class="tools">
+        <button class="round" id="theme" type="button" aria-label="Switch between light and dark">
+          <svg class="moon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.500A8.300 8.300 0 0 1 9.500 4a8.300 8.300 0 1 0 10.500 10.500z"/></svg>
+          <svg class="sun" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v1.500M12 19.500V21M3 12h1.500M19.500 12H21M5.600 5.600l1.100 1.100M17.300 17.300l1.100 1.100M5.600 18.400l1.100-1.100M17.300 6.700l1.100-1.100"/></svg>
+        </button>
+        <a class="btn small" href="https://github.com/Link2theWorld/kyuu">GitHub</a>
+      </div>
+    </header>
 
-  <main class="wrap">
+    <main>
     <div class="hero">
-      <div class="crumb"><a href="../">KYUU</a> / Agentic &amp; ARTEX Defense</div>
-      <div class="pill">CTEM + Direct Blocking + AI Tarpit · Strictly No Hack-Back</div>
-      <h1>Defend against ARTEX and agentic offensive frameworks—without hack-back.</h1>
+      <p class="crumb"><a href="../">KYUU</a> / Agentic attacks</p>
+      <h1>Defend against ARTEX and agentic offensive frameworks, without hack-back</h1>
       <p class="lead">
-        Autonomous penetration frameworks such as <strong>ARTEX</strong> (and its forks and peers like PentAGI, HexStrike AI, and Cairn) compress reconnaissance, exploitation, credential replay, and pivoting from days into minutes. KYUU v0.5.2 breaks that chain across exposure reduction, decoy-triggered blocking, token-capped tarpits, out-of-band egress drops, and Ed25519 DFIR.
+        Autonomous penetration frameworks such as <strong>ARTEX</strong> (and its forks and peers like PentAGI, HexStrike AI, and Cairn) compress reconnaissance, exploitation, credential replay, and pivoting from days into minutes. KYUU breaks that chain with exposure reduction, behavior detection, decoy-triggered blocking, a token-capped tarpit, out-of-band egress drops, and signed evidence.
       </p>
-      <div class="cta-row">
-        <a class="btn btn-primary" href="https://github.com/Link2theWorld/kyuu/blob/main/docs/AGENTIC_DEFENSE.md">Read Full Technical Spec</a>
-        <a class="btn" href="https://github.com/Link2theWorld/kyuu/releases/latest">Download KYUU v0.5.2</a>
-        <a class="btn" href="../self-hosted-ai-security/">Self-Hosted AI Security →</a>
+      <div class="acts">
+        <a class="btn" href="https://github.com/Link2theWorld/kyuu/blob/main/docs/AGENTIC_DEFENSE.md">Read the technical spec</a>
+        <a class="btn quiet" href="https://github.com/Link2theWorld/kyuu/releases/latest">Download v0.7.0</a>
+        <a class="btn quiet" href="../self-hosted-ai-security/">Secure self-hosted AI</a>
       </div>
     </div>
 
     <section>
       <h2>Why "no hack-back" matters in production</h2>
       <p class="sub">Offensive honeypots that try to counter-exploit an attacker's container make headlines, but carry legal liability and blast-radius risk when attackers route through proxied or compromised third-party infrastructure.</p>
-      <div class="grid">
-        <div class="card">
-          <h3>Zero counter-exploitation</h3>
-          <p>KYUU contains zero counter-scanning and zero offensive payloads, and never initiates outbound connections back to source IPs.</p>
-        </div>
-        <div class="card">
-          <h3>Separate write identity</h3>
-          <p>Audits run strictly read-only (<code>kyuu-ro</code>). Direct blocking requires opt-in <code>kyuu-enforce</code> with forced commands, anti-lockout guards, and 24h default TTL expiry.</p>
-        </div>
-        <div class="card">
-          <h3>Ledger &amp; one-command rollback</h3>
-          <p>Every action is written to a SHA-256 hash-chain Audit Ledger before execution and reverses cleanly via <code>kyuu enforce rollback</code> or <code>kyuu enforce off</code>.</p>
-        </div>
-      </div>
+      <dl class="card pairs">
+          <div>
+            <dt>Zero counter-exploitation</dt>
+            <dd>KYUU contains zero counter-scanning and zero offensive payloads, and never initiates outbound connections back to source IPs.</dd>
+          </div>
+          <div>
+            <dt>Separate write identity</dt>
+            <dd>Audits run strictly read-only (<code>kyuu-ro</code>). Direct blocking requires opt-in <code>kyuu-enforce</code> with forced commands, anti-lockout guards, and 24h default TTL expiry.</dd>
+          </div>
+          <div>
+            <dt>Ledger &amp; one-command rollback</dt>
+            <dd>Every action is written to a SHA-256 hash-chain Audit Ledger before execution and reverses cleanly via <code>kyuu enforce rollback</code> or <code>kyuu enforce off</code>.</dd>
+          </div>
+        </dl>
     </section>
 
     <section>
-      <h2>Mapping the agentic kill chain to KYUU v0.5.2</h2>
+      <h2>The agentic kill chain, stage by stage</h2>
       <p class="sub">Autonomous offensive agents succeed by chaining trivial exposures faster than humans can triage alerts. KYUU imposes friction and automated containment at each link.</p>
-      <div class="table-wrap">
+      <div class="card table">
         <table>
           <thead>
             <tr>
               <th>Agentic kill-chain stage</th>
               <th>What autonomous frameworks do</th>
-              <th>How KYUU v0.5.2 counters it</th>
+              <th>How KYUU counters it</th>
             </tr>
           </thead>
           <tbody>
@@ -209,18 +160,46 @@
               <td><code>kyuu tarpit</code> (read-only DMZ container, hard daily LLM token cap, zero egress) traps clients in fake admin panels and MFA loops while detecting <code>crawler_ua_rotation</code>, <code>distributed_replay</code>, and <code>ai_api_discovery</code>.</td>
             </tr>
             <tr>
-              <td><strong>5. OOB exfiltration &amp; backdoors</strong></td>
+              <td><strong>5. Route and sign-in probing</strong></td>
+              <td>Request made-up paths as a baseline, tell routes apart by 200, 403, and 404 answers, sweep sign-in path spellings, and abuse password recovery.</td>
+              <td>Access and SSH logs are read for these behaviors, including a successful sign-in after a long run of failures. See the <a href="https://github.com/Link2theWorld/kyuu/blob/main/docs/AGENTIC_DEFENSE.md#behaviour-signals">signal list</a>.</td>
+            </tr>
+            <tr>
+              <td><strong>6. OOB exfiltration &amp; backdoors</strong></td>
               <td>Send stolen data to <code>webhook.site</code>, <code>*.trycloudflare.com</code>, or <code>oast.fun</code>; plant Open WebUI tools or rogue LiteLLM keys.</td>
               <td><code>block_oob_egress</code> drops out-of-band capture traffic; <code>disable_chat_ui_item</code> and <code>block_gateway_key</code> neutralize backdoored tools and unlisted gateway keys.</td>
             </tr>
             <tr>
-              <td><strong>6. Lateral movement &amp; DFIR</strong></td>
+              <td><strong>7. Lateral movement &amp; DFIR</strong></td>
               <td>Pivot using orphan SSH keys, AI/cloud CLI credential files, <code>docker.sock</code>, or stale Active Directory accounts.</td>
               <td>Cross-audits SSH keys, AI CLI credentials, Windows hosts, and AD/IdP offboarding; <code>kyuu forensics</code> seals volatile state into Ed25519 + SHA-256 Merkle + STIX 2.1 evidence bags.</td>
             </tr>
           </tbody>
         </table>
       </div>
+    </section>
+
+    <section>
+      <h2>Options with a cost</h2>
+      <p class="sub">All are off by default and set in <code>kyuu.yaml</code>.</p>
+      <dl class="card pairs">
+          <div>
+            <dt>Fake console</dt>
+            <dd><code>tarpit.fake_console</code> lets the tarpit sign-in succeed and shows synthetic, traceable records. An intruder may claim a break-in.</dd>
+          </div>
+          <div>
+            <dt>Decoy inference service</dt>
+            <dd><code>traps.inference_decoy</code> answers stolen decoy AI keys. Full capture can contain data stolen from third parties.</dd>
+          </div>
+          <div>
+            <dt>Behavior rules</dt>
+            <dd><code>cloudflare.waf.behavior_rules</code> matches what a request does instead of its address. It can challenge real visitors who share the pattern.</dd>
+          </div>
+          <div>
+            <dt>Sign-in logs</dt>
+            <dd><code>sign_in_logs</code> finds password spraying in Entra ID and Okta. It needs wider read access, and Entra ID needs a P1 license.</dd>
+          </div>
+      </dl>
     </section>
 
     <section>
@@ -238,28 +217,24 @@
 # 4. Inspect or roll back any enforcement rule immediately
 ./kyuu enforce status
 ./kyuu enforce rollback &lt;action-id&gt;</code></pre>
-      <div class="callout">
-        <strong>Deterministic guarantee:</strong> Passing <code>--no-llm</code> keeps vulnerability matching, reachability grading, decoy classification, direct blocking, and DFIR packaging 100% deterministic—no external LLM dependency is required to defend against LLM-driven attackers.
+      <div class="card note"><p>
+        <strong>Deterministic guarantee:</strong> Passing <code>--no-llm</code> keeps vulnerability matching, reachability grading, decoy classification, direct blocking, and DFIR packaging deterministic. No external LLM is required.</p>
       </div>
     </section>
+    </main>
 
     <footer>
-      <div>KYUU · Self-hosted CTEM · Apache-2.0 · Strictly no hack-back.</div>
-      <div>
-        <a href="../">Home</a> ·
-        <a href="../self-hosted-ai-security/">AI Security</a> ·
-        <a href="../wazuh-alternative/">vs Wazuh</a> ·
-        <a href="https://github.com/Link2theWorld/kyuu">GitHub</a> ·
+      <span>KYUU is open source under <a href="https://github.com/Link2theWorld/kyuu/blob/main/LICENSE">Apache-2.0</a>.</span>
+      <nav aria-label="Footer">
+        <a href="../self-hosted-ai-security/">AI security</a>
+        <a href="../agentic-defense/">Agentic attacks</a>
+        <a href="../wazuh-alternative/">KYUU and Wazuh</a>
+        <a href="https://github.com/Link2theWorld/kyuu/releases">Releases</a>
+        <a href="https://github.com/Link2theWorld/kyuu/discussions">Discussions</a>
         <a href="../llms.txt">llms.txt</a>
-      </div>
+      </nav>
     </footer>
-  </main>
-
-  <script>
-    document.getElementById('themeBtn').addEventListener('click', () => {
-      const root = document.documentElement;
-      root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
-    });
-  </script>
+  </div>
+  <script src="../assets/site.js"></script>
 </body>
 </html>
