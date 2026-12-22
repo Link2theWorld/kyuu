@@ -40,9 +40,9 @@ var (
 func DefaultResponseChecklist() []string {
 	return []string{
 		"Isolate host",
+		"Block source",
 		"Rotate credentials",
 		"Review logins",
-		"Block source",
 	}
 }
 

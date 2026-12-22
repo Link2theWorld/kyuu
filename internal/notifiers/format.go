@@ -36,9 +36,9 @@ var (
 // DefaultResponseActions lists the canonical intrusion response actions.
 var DefaultResponseActions = []string{
 	"Isolate host",
+	"Block source",
 	"Rotate credentials",
 	"Review logins",
-	"Block source",
 }
 
 // RiskLabelFunc formats a core.RiskLevel label for a specific notification channel.

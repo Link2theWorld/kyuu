@@ -843,7 +843,7 @@ func TestReceiver_WorkerHMAC_FalsePositiveControls_TwoTierRouting_AndReconDigest
 	if strings.Contains(alert.Event.UserAgent, "\n") || strings.Contains(alert.Event.UserAgent, "`") {
 		t.Fatalf("untrusted attacker User-Agent was not escaped: %q", alert.Event.UserAgent)
 	}
-	wantChecklist := []string{"Isolate host", "Rotate credentials", "Review logins", "Block source"}
+	wantChecklist := []string{"Isolate host", "Block source", "Rotate credentials", "Review logins"}
 	if strings.Join(alert.ResponseChecklist, "|") != strings.Join(wantChecklist, "|") {
 		t.Fatalf("unexpected ResponseChecklist: got %v, want %v", alert.ResponseChecklist, wantChecklist)
 	}

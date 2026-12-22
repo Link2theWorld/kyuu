@@ -838,9 +838,9 @@ func (s *Server) buildIntrusionView(alert core.IntrusionAlert) IntrusionAlertVie
 		AIIntelLines:    aiLines,
 		Actions: []string{
 			s.bundle.msg(i18n.KeyIntrusionActionIsolate),
+			s.bundle.msg(i18n.KeyIntrusionActionBlock),
 			s.bundle.msg(i18n.KeyIntrusionActionRotate),
 			s.bundle.msg(i18n.KeyIntrusionActionReview),
-			s.bundle.msg(i18n.KeyIntrusionActionBlock),
 		},
 	}
 }

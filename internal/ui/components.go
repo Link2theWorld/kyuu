@@ -339,7 +339,7 @@ func (r *Renderer) RenderSourceFailures(failed []core.SourceFailure) string {
 // - Deterministic fields: Time, Decoy (defanged), Source IP, ASN, Credential
 // - Escaped & truncated monospace attacker block (User-Agent + Request summary)
 // - Optional <= 5 line Intel Brief (with AI badge if AI-generated)
-// - Actions: "Isolate host · Rotate credentials · Review logins · Block source"
+// - Actions: "Isolate host · Block source · Rotate credentials · Review logins"
 func (r *Renderer) RenderIntrusionAlert(alert core.IntrusionAlert) string {
 	var b strings.Builder
 
@@ -430,9 +430,9 @@ func (r *Renderer) RenderIntrusionAlert(alert core.IntrusionAlert) string {
 
 	actions := strings.Join([]string{
 		r.cat.T(i18n.KeyIntrusionActionIsolate),
+		r.cat.T(i18n.KeyIntrusionActionBlock),
 		r.cat.T(i18n.KeyIntrusionActionRotate),
 		r.cat.T(i18n.KeyIntrusionActionReview),
-		r.cat.T(i18n.KeyIntrusionActionBlock),
 	}, " · ")
 	b.WriteString("\n")
 	b.WriteString(r.styler.IntrusionSurface(" " + actions))

@@ -241,7 +241,8 @@ button.gate:not(.open):hover .leaf { transform: perspective(620px) rotateY(10deg
 .g-clear dt { font-size: 13px; color: var(--muted); }
 .g-clear dd { display: flex; align-items: center; gap: 3px; min-height: 30px; margin: 0; }
 .g-clear dd b { font-size: 24px; }
-.g-clear .use { font-weight: 600; line-height: 1.4; }
+.g-clear .use { display: block; font-weight: 600; line-height: 1.5; }
+.use code { display: inline-block; }
 .hook { margin-top: 6px; color: var(--intr); font-size: 17px; font-weight: 600; text-wrap: balance; }
 .g-clear .acts { margin-top: 2px; }
 @keyframes pop { from { transform: scale(0); } }

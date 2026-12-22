@@ -211,7 +211,7 @@ func TestCLI_CompiledStaticBinary_StandaloneTempDirAcceptance(t *testing.T) {
 		"self_test excluded from alerts and recon",
 		"RECON  Recon digest",
 		"INTRUSION   Decoy used · host-01",
-		"Isolate host · Rotate credentials · Review logins · Block source",
+		"Isolate host · Block source · Rotate credentials · Review logins",
 	} {
 		if !strings.Contains(demoOut, want) {
 			t.Errorf("demo output missing %q:\n%s", want, demoOut)
