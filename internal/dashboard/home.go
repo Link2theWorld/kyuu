@@ -1,0 +1,666 @@
+package dashboard
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"path"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/topology"
+	"github.com/Link2theWorld/kyuu/internal/traps"
+)
+
+const (
+	maxHomeEvents  = 12
+	maxHomeSources = 5
+	maxHomeActions = 100
+)
+
+// HomeResponse is returned by GET /api/v1/home. It carries everything the Web Console pages draw.
+// It holds data and copy keys only: the browser writes the sentences in the chosen language.
+type HomeResponse struct {
+	GeneratedAt string                  `json:"generated_at"`
+	Interactive bool                    `json:"interactive"`
+	Intrusions  []HomeIntrusion         `json:"intrusions"`
+	Alerts      []HomeAlert             `json:"alerts"`
+	Servers     []HomeServer            `json:"servers"`
+	Sites       []string                `json:"sites"`
+	Score       *int                    `json:"score"`
+	Laws        []*int                  `json:"laws"`
+	Hours       []int                   `json:"hours"`
+	Days        []int                   `json:"days"`
+	Probes      int                     `json:"probes"`
+	Sources     []HomeSource            `json:"sources"`
+	Events      []HomeEvent             `json:"events"`
+	Decoys      []HomeDecoy             `json:"decoys"`
+	Blocking    HomeBlocking            `json:"blocking"`
+	Actions     []EnforcementActionView `json:"actions"`
+	Engine      string                  `json:"engine"`
+	Engines     []ChatEngine            `json:"engines"`
+}
+
+// HomeIntrusion groups every use of internal decoys by one address on one host. At and File describe the latest use.
+// Steps marks which response steps are done.
+type HomeIntrusion struct {
+	ID      string `json:"id"`
+	Count   int    `json:"count"`
+	Host    string `json:"host"`
+	IP      string `json:"ip"`
+	Country string `json:"cc"`
+	At      string `json:"at"`
+	Decoy   string `json:"decoy"`
+	File    string `json:"file"`
+	Steps   []bool `json:"steps"`
+}
+
+// HomeAlert is one active finding. Rule and Vars select and fill the plain-language title.
+type HomeAlert struct {
+	ID       string            `json:"id"`
+	Urgency  string            `json:"u"`
+	Host     string            `json:"host"`
+	Rule     string            `json:"rule"`
+	Vars     map[string]string `json:"vars,omitempty"`
+	Raw      string            `json:"raw"`
+	Commands []string          `json:"cmd"`
+	Since    string            `json:"since"`
+	AI       string            `json:"ai,omitempty"`
+	Ticket   string            `json:"ticket,omitempty"`
+}
+
+// HomePort is a listening port. Alert is the ID of its most severe alert.
+type HomePort struct {
+	Name  string `json:"n"`
+	Port  int    `json:"port"`
+	Alert string `json:"a,omitempty"`
+}
+
+// HomeServer is one server with the ports the internet can reach and the ones it cannot.
+type HomeServer struct {
+	ID     string     `json:"id"`
+	OS     string     `json:"os,omitempty"`
+	Open   []HomePort `json:"open"`
+	Inside []HomePort `json:"inside"`
+	Apps   []string   `json:"apps"`
+}
+
+// HomeSource counts the last 24 hours of probes from one country.
+type HomeSource struct {
+	Country string `json:"cc"`
+	Count   int    `json:"n"`
+}
+
+// HomeEvent is one recent decoy event.
+type HomeEvent struct {
+	At      string `json:"at"`
+	Kind    string `json:"kind"` // "intrusion" | "probe"
+	Decoy   string `json:"n"`
+	IP      string `json:"ip"`
+	Country string `json:"cc"`
+	Path    string `json:"path"`
+}
+
+// HomeDecoy is one deployed decoy.
+type HomeDecoy struct {
+	Kind string `json:"n"` // "dEnv" | "dDoc" | "dWeb" | "dKey"
+	Host string `json:"host"`
+	Used bool   `json:"used"`
+	Hits int    `json:"hits"`
+}
+
+// HomeBlocking is the enforcement mode in effect and the most permissive one kyuu.yaml allows.
+type HomeBlocking struct {
+	Enabled bool   `json:"enabled"`
+	Mode    string `json:"mode"`
+	Limit   string `json:"limit"`
+}
+
+func (s *Server) handleAPIHome(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/api/v1/home" {
+		s.writeJSONError(w, http.StatusNotFound, "Not found")
+		return
+	}
+	home, err := s.buildHome(r.Context())
+	if err != nil {
+		s.writeJSONError(w, http.StatusInternalServerError, s.bundle.msg(KeyErrorLoadFailed))
+		return
+	}
+	s.writeJSON(w, http.StatusOK, home)
+}
+
+// Home returns the data behind GET /api/v1/home.
+func (s *Server) Home(ctx context.Context) (HomeResponse, error) { return s.buildHome(ctx) }
+
+func (s *Server) buildHome(ctx context.Context) (HomeResponse, error) {
+	now := s.now()
+	findings, err := s.cfg.Store.ListFindings(ctx, store.FindingFilter{})
+	if err != nil {
+		return HomeResponse{}, err
+	}
+	facts, err := s.cfg.Store.ListFacts(ctx, "", "")
+	if err != nil {
+		return HomeResponse{}, err
+	}
+	decoys, err := s.cfg.Store.ListTraps(ctx, "", false)
+	if err != nil {
+		return HomeResponse{}, err
+	}
+	events, err := s.cfg.Store.ListTrapEvents(ctx, store.TrapEventFilter{ExcludeSelfTest: true})
+	if err != nil {
+		return HomeResponse{}, err
+	}
+	topo, err := s.buildTopology(ctx, topology.FilterOptions{})
+	if err != nil {
+		return HomeResponse{}, err
+	}
+	defense, err := s.buildDefense(ctx)
+	if err != nil {
+		return HomeResponse{}, err
+	}
+
+	out := HomeResponse{
+		GeneratedAt: now.Format(time.RFC3339),
+		Interactive: s.interactiveEnabled(),
+		Alerts:      s.homeAlerts(findings),
+		Actions:     defense.RecentActions,
+		Blocking: HomeBlocking{
+			Enabled: defense.Capabilities.EnforcementEnabled,
+			Mode:    defense.EffectiveMode,
+			Limit:   defense.ConfiguredMode,
+		},
+		Engine:  "rules",
+		Engines: []ChatEngine{},
+	}
+	if len(out.Actions) > maxHomeActions {
+		out.Actions = out.Actions[:maxHomeActions]
+	}
+
+	zt := s.buildZeroTrustView(facts, findings, now)
+	if zt.HasScore {
+		score := zt.Score
+		out.Score = &score
+	}
+	out.Laws = make([]*int, 0, len(zt.Laws))
+	for _, law := range zt.Laws {
+		if law.SegmentKind == "na" {
+			out.Laws = append(out.Laws, nil)
+			continue
+		}
+		out.Laws = append(out.Laws, law.Score)
+	}
+
+	var steps map[string]IntrusionProgress
+	if s.cfg.Chat != nil {
+		steps = s.cfg.Chat.IntrusionSteps()
+		out.Engine, out.Engines = s.cfg.Chat.Engines()
+	}
+	s.fillDecoyActivity(&out, decoys, events, steps, now)
+	out.Servers, out.Sites = homeServers(topo.Graph, out.Alerts)
+	return out, nil
+}
+
+func urgencyOf(sev core.RiskLevel) string {
+	switch sev {
+	case core.RiskIntrusion, core.RiskCritical:
+		return "now"
+	case core.RiskHigh:
+		return "soon"
+	default:
+		return "later"
+	}
+}
+
+func (s *Server) homeAlerts(findings []core.Finding) []HomeAlert {
+	active := make([]core.Finding, 0, len(findings))
+	for _, f := range findings {
+		if f.Status.IsSuppressed() || f.Status == core.StatusFixed {
+			continue
+		}
+		switch f.Severity {
+		case core.RiskPass, core.RiskNA, core.RiskRecon:
+			continue
+		}
+		active = append(active, f)
+	}
+	out := make([]HomeAlert, 0, len(active))
+	for _, f := range core.RankFindings(active) {
+		v := s.buildFindingView(f)
+		commands := v.Commands
+		if commands == nil {
+			commands = []string{}
+		}
+		out = append(out, HomeAlert{
+			ID:       v.ShortID,
+			Urgency:  urgencyOf(v.Severity),
+			Host:     v.AssetLabel,
+			Rule:     v.RuleID,
+			Vars:     alertVars(f, v),
+			Raw:      v.Title,
+			Commands: commands,
+			Since:    formatTimestampUTC(f.FirstSeenAt, s.now()),
+			AI:       v.AIExplanation,
+			Ticket:   v.TicketURL,
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return urgencyRank(out[i].Urgency) < urgencyRank(out[j].Urgency) })
+	return out
+}
+
+func urgencyRank(u string) int {
+	switch u {
+	case "now":
+		return 0
+	case "soon":
+		return 1
+	default:
+		return 2
+	}
+}
+
+// alertVars picks the names a plain-language alert title may mention.
+func alertVars(f core.Finding, v FindingView) map[string]string {
+	ev := v.Evidence
+	first := func(keys ...string) string {
+		for _, k := range keys {
+			switch val := ev[k].(type) {
+			case string:
+				if strings.TrimSpace(val) != "" {
+					return val
+				}
+			case float64:
+				return strconv.FormatInt(int64(val), 10)
+			case int:
+				return strconv.Itoa(val)
+			}
+		}
+		return ""
+	}
+	vars := make(map[string]string)
+	put := func(key, val string) {
+		if val = escapeUntrustedField(val, 60); val != "" {
+			vars[key] = val
+		}
+	}
+	put("u", firstNonEmpty(first("username", "principal", "user", "account"), f.Asset.Name))
+	if v.Vuln != nil && v.Vuln.Package != "" {
+		put("p", firstNonEmpty(productNames[strings.ToLower(v.Vuln.Package)], v.Vuln.Package))
+		put("v", v.Vuln.FixedVersion)
+	} else {
+		put("p", firstNonEmpty(
+			serviceName(first("service"), first("process"), first("package"), portOf(first("port"))),
+			first("container", "workload", "package"), f.Asset.Name))
+	}
+	put("port", first("port"))
+	if file := first("location", "path", "compose_path", "manifest_path", "file"); file != "" {
+		put("f", path.Base(strings.ReplaceAll(file, `\`, "/")))
+	} else if f.Asset.Location != "" {
+		put("f", path.Base(strings.ReplaceAll(f.Asset.Location, `\`, "/")))
+	}
+	put("n", strconv.Itoa(max(1, listLen(ev["privileged_containers"]), listLen(ev["docker_sock_containers"]))))
+	return vars
+}
+
+func listLen(v any) int {
+	switch list := v.(type) {
+	case []any:
+		return len(list)
+	case []string:
+		return len(list)
+	default:
+		return 0
+	}
+}
+
+func portOf(raw string) int {
+	n, _ := strconv.Atoi(raw)
+	return n
+}
+
+var productNames = map[string]string{
+	"redis": "Redis", "redis-server": "Redis", "valkey": "Valkey",
+	"postgres": "PostgreSQL", "postgresql": "PostgreSQL",
+	"mysql": "MySQL", "mysqld": "MySQL", "mariadb": "MariaDB", "mariadbd": "MariaDB",
+	"mongo": "MongoDB", "mongod": "MongoDB", "mongodb": "MongoDB",
+	"elasticsearch": "Elasticsearch", "opensearch": "OpenSearch", "clickhouse": "ClickHouse", "clickhouse-server": "ClickHouse",
+	"memcached": "Memcached", "rabbitmq": "RabbitMQ", "minio": "MinIO", "etcd": "etcd",
+	"jenkins": "Jenkins", "grafana": "Grafana", "grafana-server": "Grafana", "prometheus": "Prometheus", "kibana": "Kibana",
+	"coolify": "Coolify", "coolify-panel": "Coolify", "portainer": "Portainer", "dokploy": "Dokploy", "gitlab": "GitLab",
+	"docker": "Docker", "docker-proxy": "Docker", "dockerd": "Docker", "kubelet": "Kubernetes", "kube-apiserver": "Kubernetes",
+	"ollama": "Ollama", "open-webui": "Open WebUI", "litellm": "LiteLLM", "vllm": "vLLM", "comfyui": "ComfyUI", "n8n": "n8n",
+}
+
+// serviceName names a port. A "p:" prefix is a copy key the browser translates; anything else is a product name.
+func serviceName(service, process, pkg string, port int) string {
+	for _, raw := range []string{service, process, pkg} {
+		if name, ok := productNames[strings.ToLower(strings.TrimSpace(raw))]; ok {
+			return name
+		}
+	}
+	id := strings.ToLower(strings.TrimSpace(service + " " + process))
+	has := func(words ...string) bool {
+		for _, w := range words {
+			if strings.Contains(id, w) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case port == 22 || has("ssh"):
+		return "p:ssh"
+	case port == 80 || port == 443 || has("nginx", "caddy", "traefik", "apache", "httpd", "haproxy", "envoy", "coolify-proxy"):
+		return "p:web"
+	case port == 3389:
+		return "p:rdp"
+	case port == 445 || port == 139:
+		return "p:share"
+	case port == 5985 || port == 5986:
+		return "p:winrm"
+	case port == 25 || port == 465 || port == 587:
+		return "p:mail"
+	case port == 53:
+		return "p:dns"
+	}
+	return firstNonEmpty(service, process)
+}
+
+func homeServers(graph topology.AssetGraph, alerts []HomeAlert) ([]HomeServer, []string) {
+	rank := make(map[string]int, len(alerts))
+	for i, a := range alerts {
+		rank[a.ID] = i
+	}
+	worst := func(ids []string) string {
+		best := ""
+		for _, id := range ids {
+			if r, ok := rank[id]; ok && (best == "" || r < rank[best]) {
+				best = id
+			}
+		}
+		return best
+	}
+
+	index := make(map[string]*HomeServer)
+	var order []string
+	for _, n := range graph.Nodes {
+		// Only machines KYUU has looked at from inside or outside. Accounts and bare upstream addresses are not servers.
+		if n.Kind != topology.NodeHost || (n.Metadata["os_id"] == "" && n.Metadata["hostname"] == "" && n.Metadata["public_ip"] == "") {
+			continue
+		}
+		id := firstNonEmpty(n.TargetID, n.Host, n.Label)
+		if index[id] != nil {
+			continue
+		}
+		index[id] = &HomeServer{
+			ID:     escapeUntrustedField(id, 64),
+			OS:     osName(firstNonEmpty(n.Metadata["os_id"], n.Sublabel)),
+			Open:   []HomePort{},
+			Inside: []HomePort{},
+			Apps:   []string{},
+		}
+		order = append(order, id)
+	}
+
+	siteSet := make(map[string]bool)
+	for _, n := range graph.Nodes {
+		if n.Kind == topology.NodeDomain {
+			siteSet[escapeUntrustedField(firstNonEmpty(n.Host, n.Label), 120)] = true
+			continue
+		}
+		srv := index[firstNonEmpty(n.TargetID, n.Host)]
+		if srv == nil {
+			continue
+		}
+		if n.Kind == topology.NodeContainer {
+			srv.Apps = append(srv.Apps, escapeUntrustedField(firstNonEmpty(n.Metadata["container_name"], n.Label), 60))
+			continue
+		}
+		if n.Port <= 0 || (n.Kind != topology.NodePortService && n.Kind != topology.NodeAIService) {
+			continue
+		}
+		p := HomePort{
+			Name:  escapeUntrustedField(serviceName(n.Metadata["service"], n.Metadata["process"], n.Metadata["ai_service"], n.Port), 40),
+			Port:  n.Port,
+			Alert: worst(n.FindingIDs),
+		}
+		switch core.ReachabilityLevel(n.Exposure) {
+		case core.ReachPublicVerified, core.ReachPublicInferred:
+			srv.Open = append(srv.Open, p)
+		default:
+			srv.Inside = append(srv.Inside, p)
+		}
+	}
+
+	// An alert about a service on a port belongs on that port, even when the graph files it under the host.
+	byPort := make(map[string]string)
+	for _, a := range alerts {
+		if a.Vars["port"] == "" {
+			continue
+		}
+		if key := a.Host + ":" + a.Vars["port"]; byPort[key] == "" {
+			byPort[key] = a.ID
+		}
+	}
+
+	sort.Strings(order)
+	servers := make([]HomeServer, 0, len(order))
+	for _, id := range order {
+		srv := index[id]
+		for i, p := range srv.Open {
+			if p.Alert == "" {
+				srv.Open[i].Alert = byPort[srv.ID+":"+strconv.Itoa(p.Port)]
+			}
+		}
+		sort.Slice(srv.Open, func(i, j int) bool {
+			a, b := srv.Open[i], srv.Open[j]
+			if (a.Alert == "") != (b.Alert == "") {
+				return a.Alert != ""
+			}
+			return a.Port < b.Port
+		})
+		sort.Slice(srv.Inside, func(i, j int) bool { return srv.Inside[i].Port < srv.Inside[j].Port })
+		sort.Strings(srv.Apps)
+		servers = append(servers, *srv)
+	}
+	sites := make([]string, 0, len(siteSet))
+	for site := range siteSet {
+		if site != "" {
+			sites = append(sites, site)
+		}
+	}
+	sort.Strings(sites)
+	return servers, sites
+}
+
+var osNames = map[string]string{
+	"ubuntu": "Ubuntu", "debian": "Debian", "centos": "CentOS", "rhel": "Red Hat", "fedora": "Fedora", "rocky": "Rocky Linux",
+	"almalinux": "AlmaLinux", "alpine": "Alpine", "amzn": "Amazon Linux", "arch": "Arch Linux", "windows": "Windows", "darwin": "macOS",
+	"opensuse-leap": "openSUSE", "sles": "SUSE", "ol": "Oracle Linux",
+}
+
+func osName(id string) string {
+	key := strings.ToLower(strings.TrimSpace(id))
+	if name, ok := osNames[key]; ok {
+		return name
+	}
+	if strings.HasPrefix(key, "windows") {
+		return "Windows"
+	}
+	return escapeUntrustedField(id, 24)
+}
+
+// IntrusionProgress records the response steps marked done for one HomeIntrusion.
+type IntrusionProgress struct {
+	Done      [intrusionStepCount]bool `json:"done"`
+	UpdatedAt time.Time                `json:"updated_at"`
+}
+
+// Steps returns the marked steps. A decoy used again after every step was done starts over.
+func (p IntrusionProgress) Steps(lastUse time.Time) []bool {
+	if p.Done == [intrusionStepCount]bool{true, true, true, true} && lastUse.After(p.UpdatedAt) {
+		return make([]bool, intrusionStepCount)
+	}
+	return append([]bool(nil), p.Done[:]...)
+}
+
+// IntrusionID identifies the intrusion by ip on host.
+func IntrusionID(host, ip string) string {
+	sum := sha256.Sum256([]byte(host + "|" + ip))
+	return hex.EncodeToString(sum[:6])
+}
+
+// DecoyUse returns the host, address and IntrusionID of a use of an internal decoy. ok is false for
+// probes, self-tests and scanner noise.
+func DecoyUse(ev core.TrapTriggerEvent, trap core.IssuedTrap) (host, ip, id string, ok bool) {
+	if ev.SelfTest || ev.PublicScanner || ev.Tier != core.TrapTierInternal || ev.Kind != core.TrapEventIntrusion {
+		return "", "", "", false
+	}
+	host = escapeUntrustedField(firstNonEmpty(ev.Host, trap.Host, trap.TargetID), 64)
+	ip = escapeUntrustedField(ev.SourceIP, 64)
+	return host, ip, IntrusionID(host, ip), true
+}
+
+func decoyKind(pluginID string) string {
+	switch strings.TrimPrefix(pluginID, "trap.") {
+	case strings.TrimPrefix(traps.PluginIDFakeOpsDoc, "trap."):
+		return "dDoc"
+	case strings.TrimPrefix(traps.PluginIDProxyRoute, "trap."):
+		return "dWeb"
+	case strings.TrimPrefix(traps.PluginIDAWSCanary, "trap."):
+		return "dKey"
+	default:
+		return "dEnv"
+	}
+}
+
+// countryCode returns an ISO 3166 alpha-2 code, or "" when the event carries none.
+func countryCode(raw string) string {
+	c := strings.ToUpper(strings.TrimSpace(raw))
+	if len(c) != 2 || c[0] < 'A' || c[0] > 'Z' || c[1] < 'A' || c[1] > 'Z' {
+		return ""
+	}
+	return c
+}
+
+func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, events []core.TrapTriggerEvent, steps map[string]IntrusionProgress, now time.Time) {
+	byID := make(map[string]core.IssuedTrap, len(decoys))
+	byToken := make(map[string]core.IssuedTrap, len(decoys))
+	for _, t := range decoys {
+		byID[t.ID] = t
+		byToken[t.TokenID] = t
+	}
+
+	out.Intrusions = []HomeIntrusion{}
+	out.Events = []HomeEvent{}
+	out.Hours = make([]int, 24)
+	out.Days = make([]int, 7)
+	hits := make(map[string]int)
+	used := make(map[string]bool)
+	countries := make(map[string]int)
+
+	seen := make(map[string]int)
+	blockedIP := make(map[string]bool)
+	for _, a := range out.Actions {
+		if a.Kind == "block_source" && a.Status == string(core.EnforcementActive) {
+			blockedIP[a.Subject] = true
+		}
+	}
+
+	sort.SliceStable(events, func(i, j int) bool { return events[i].TriggeredAt.After(events[j].TriggeredAt) })
+	for _, ev := range events {
+		if ev.SelfTest || ev.PublicScanner || ev.TriggeredAt.After(now) {
+			continue
+		}
+		trap, ok := byID[ev.TrapID]
+		if !ok {
+			trap = byToken[ev.TokenID]
+		}
+		host, ip, id, intrusion := DecoyUse(ev, trap)
+		probe := ev.Tier == core.TrapTierExternal && ev.Kind == core.TrapEventRecon
+		if !intrusion && !probe {
+			continue
+		}
+		cc := countryCode(ev.Country)
+		at := ev.TriggeredAt.UTC().Format(time.RFC3339)
+		if trap.ID != "" {
+			hits[trap.ID]++
+		}
+
+		view := HomeEvent{At: at, Kind: "probe", Decoy: decoyKind(trap.PluginID), IP: escapeUntrustedField(ev.SourceIP, 64), Country: cc, Path: escapeUntrustedField(core.DefangURL(firstNonEmpty(ev.RoutePath, "/")), 80)}
+		if intrusion {
+			used[trap.ID] = true
+			view.Kind = "intrusion"
+			view.Path = escapeUntrustedField(core.DefangURL(trap.Location), 120)
+			if i, ok := seen[id]; ok {
+				out.Intrusions[i].Count++
+			} else {
+				seen[id] = len(out.Intrusions)
+				done := steps[id].Steps(ev.TriggeredAt)
+				done[3] = done[3] || blockedIP[ip]
+				out.Intrusions = append(out.Intrusions, HomeIntrusion{
+					ID:      id,
+					Count:   1,
+					Host:    host,
+					IP:      ip,
+					Country: cc,
+					At:      at,
+					Decoy:   decoyKind(trap.PluginID),
+					File:    escapeUntrustedField(path.Base(strings.ReplaceAll(trap.Location, `\`, "/")), 80),
+					Steps:   done,
+				})
+			}
+		} else {
+			age := now.Sub(ev.TriggeredAt)
+			if h := int(age / time.Hour); h < 24 {
+				out.Hours[23-h]++
+				out.Probes++
+				countries[cc]++
+			}
+			if d := int(age / (24 * time.Hour)); d < 7 {
+				out.Days[6-d]++
+			}
+		}
+		if len(out.Events) < maxHomeEvents {
+			out.Events = append(out.Events, view)
+		}
+	}
+
+	out.Sources = make([]HomeSource, 0, len(countries))
+	for cc, n := range countries {
+		out.Sources = append(out.Sources, HomeSource{Country: cc, Count: n})
+	}
+	sort.Slice(out.Sources, func(i, j int) bool {
+		if out.Sources[i].Count != out.Sources[j].Count {
+			return out.Sources[i].Count > out.Sources[j].Count
+		}
+		return out.Sources[i].Country < out.Sources[j].Country
+	})
+	if len(out.Sources) > maxHomeSources {
+		out.Sources = out.Sources[:maxHomeSources]
+	}
+
+	out.Decoys = make([]HomeDecoy, 0, len(decoys))
+	for _, t := range decoys {
+		if !t.Active && !used[t.ID] {
+			continue
+		}
+		out.Decoys = append(out.Decoys, HomeDecoy{
+			Kind: decoyKind(t.PluginID),
+			Host: escapeUntrustedField(firstNonEmpty(t.Host, t.TargetID), 64),
+			Used: used[t.ID],
+			Hits: hits[t.ID],
+		})
+	}
+	sort.SliceStable(out.Decoys, func(i, j int) bool {
+		a, b := out.Decoys[i], out.Decoys[j]
+		if a.Used != b.Used {
+			return a.Used
+		}
+		return a.Host < b.Host
+	})
+}

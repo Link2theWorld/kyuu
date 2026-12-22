@@ -1,0 +1,182 @@
+// Plain-language alert copy, keyed by rule ID. Each entry is [zh, en, ko, ja].
+// {u} account, {p} service or package, {v} fixed version, {f} file, {port} port, {n} count.
+// An unknown rule keeps the technical title.
+
+// Used when the finding does not carry the value.
+const FALLBACK = {
+  u: ['某个账号', 'an account', '한 계정', 'あるアカウント'],
+  p: ['某个服务', 'a service', '한 서비스', 'あるサービス'],
+  f: ['配置文件', 'a config file', '설정 파일', '設定ファイル'],
+};
+
+const DO = {
+  up: ['升级', 'Upgrade', '업그레이드', '更新'],
+  upTo: ['升级到 {v}', 'Upgrade to {v}', '{v}(으)로 업그레이드', '{v} に更新'],
+  local: ['改为仅本机可连', 'Allow local access only', '로컬 접속만 허용', 'ローカル接続のみ許可'],
+  inside: ['改为仅内网可用', 'Allow private network only', '내부망에서만 허용', '内部ネットワークのみ許可'],
+  delKey: ['删除这把钥匙', 'Remove the key', '키 삭제', '鍵を削除'],
+  lock: ['锁定这个账号', 'Lock the account', '계정 잠금', 'アカウントをロック'],
+  off: ['停用账号', 'Disable the account', '계정 비활성화', 'アカウントを無効化'],
+  drop: ['收回权限', 'Drop the privileges', '권한 회수', '権限を外す'],
+  pass: ['换掉密码', 'Change the password', '비밀번호 교체', 'パスワードを変更'],
+  secret: ['更换密钥', 'Replace the key', '키 교체', 'キーを交換'],
+  mfa: ['打开两步验证', 'Turn on two-step sign-in', '2단계 인증 켜기', '2 段階認証を有効化'],
+  wall: ['打开防火墙', 'Turn on the firewall', '방화벽 켜기', 'ファイアウォールを有効化'],
+  outbound: ['限制对外连接', 'Limit outbound traffic', '외부 연결 제한', '外部への通信を制限'],
+  who: ['确认是不是自己人', 'Check whether it was your team', '내부 작업인지 확인', '自分たちの操作か確認'],
+  isolate: ['隔离后检查', 'Isolate and inspect', '격리 후 점검', '隔離して調査'],
+  edit: ['修改配置', 'Change the setting', '설정 변경', '設定を変更'],
+  login: ['加上登录', 'Require sign-in', '로그인 요구', 'ログインを必須に'],
+  expire: ['设置有效期', 'Set an expiry', '유효 기간 설정', '有効期限を設定'],
+  limit: ['限制访问次数', 'Limit request rate', '요청 횟수 제한', 'アクセス回数を制限'],
+  rules: ['加强密码要求', 'Tighten password rules', '비밀번호 규칙 강화', 'パスワード規則を強化'],
+  review: ['核对名单', 'Review the list', '목록 확인', '一覧を確認'],
+};
+
+const FLAW = ['{p} 有已知漏洞', '{p} has a known flaw', '{p}에 알려진 취약점이 있습니다', '{p} に既知の脆弱性があります'];
+const PLAIN = ['{f} 里写着明文密码', '{f} holds a password in plain text', '{f}에 비밀번호가 그대로 적혀 있습니다', '{f} にパスワードがそのまま書かれています'];
+const PLAINKEY = ['{f} 里写着明文密钥', '{f} holds a key in plain text', '{f}에 키가 그대로 적혀 있습니다', '{f} にキーがそのまま書かれています'];
+const OWNS = ['容器 {p} 能控制整台服务器', 'Container {p} can control the whole server', '컨테이너 {p}가 서버 전체를 제어할 수 있습니다', 'コンテナ {p} がサーバー全体を操作できます'];
+const ROOT = ['容器 {p} 以管理员身份运行', 'Container {p} runs as administrator', '컨테이너 {p}가 관리자 권한으로 실행됩니다', 'コンテナ {p} が管理者権限で動いています'];
+const FILES = ['容器 {p} 能读写服务器上的重要文件', 'Container {p} can change important server files', '컨테이너 {p}가 서버의 중요한 파일을 바꿀 수 있습니다', 'コンテナ {p} がサーバーの重要なファイルを変更できます'];
+const POWER = ['容器 {p} 的权限过大', 'Container {p} has too much power', '컨테이너 {p}의 권한이 지나치게 큽니다', 'コンテナ {p} の権限が大きすぎます'];
+const SHARED = ['容器 {p} 没有和服务器隔开', 'Container {p} is not separated from the server', '컨테이너 {p}가 서버와 분리되어 있지 않습니다', 'コンテナ {p} がサーバーから分離されていません'];
+const OPEN = ['{p} 对全网开放', '{p} is open to the internet', '{p}이(가) 인터넷에 열려 있습니다', '{p} が外部に公開されています'];
+const HIDDEN = ['有程序在偷偷运行', 'A hidden program is running', '숨은 프로그램이 실행 중입니다', '隠れたプログラムが動いています'];
+const GATE = ['AI 网关里有可疑设置', 'The AI gateway has a suspicious setting', 'AI 게이트웨이에 의심스러운 설정이 있습니다', 'AI ゲートウェイに不審な設定があります'];
+
+const RULES = {
+  // Known flaws
+  'nday.kev_reachable': [['{p} 全网可访问，还有黑客正在用的漏洞', '{p} is open to the internet with a flaw attackers already use', '{p}이(가) 인터넷에 열려 있고, 공격에 쓰이는 취약점이 있습니다', '{p} が外部に公開され、攻撃に使われている脆弱性があります'], 'up'],
+  'nday.vuln_package': [FLAW, 'up'],
+  'nday.vuln_dependency': [FLAW, 'up'],
+  'ci.vulnerable_dependency': [FLAW, 'up'],
+
+  // Open to the internet
+  'zt02.public_database': [['谁都能连上 {p} 数据库', 'Anyone can reach the {p} database', '누구나 {p} 데이터베이스에 접속할 수 있습니다', '誰でも {p} データベースに接続できます'], 'local'],
+  'zt02.public_ssh': [['远程登录对全网开放', 'Remote login is open to the internet', '원격 로그인이 인터넷에 열려 있습니다', 'リモートログインが外部に公開されています'], 'inside'],
+  'zt02.public_rdp': [['远程桌面对全网开放', 'Remote desktop is open to the internet', '원격 데스크톱이 인터넷에 열려 있습니다', 'リモートデスクトップが外部に公開されています'], 'inside'],
+  'zt02.public_smb': [['文件共享对全网开放', 'File sharing is open to the internet', '파일 공유가 인터넷에 열려 있습니다', 'ファイル共有が外部に公開されています'], 'inside'],
+  'zt02.public_winrm': [['远程管理对全网开放', 'Remote management is open to the internet', '원격 관리가 인터넷에 열려 있습니다', 'リモート管理が外部に公開されています'], 'inside'],
+  'zt02.public_management_panel': [['{p} 管理后台对全网开放', 'The {p} admin panel is open to the internet', '{p} 관리 화면이 인터넷에 열려 있습니다', '{p} の管理画面が外部に公開されています'], 'inside'],
+  'zt02.ai_service_config': [['AI 服务 {p} 的设置不安全', 'The AI service {p} has unsafe settings', 'AI 서비스 {p}의 설정이 안전하지 않습니다', 'AI サービス {p} の設定が安全ではありません'], 'edit'],
+  'zt02.cloudflare_unprotected_mgmt': [['管理后台的网址谁都能打开', 'Anyone can open the admin web address', '누구나 관리 화면 주소를 열 수 있습니다', '誰でも管理画面の URL を開けます'], 'login'],
+  'zt02.windows_firewall_disabled': [['防火墙关着', 'The firewall is off', '방화벽이 꺼져 있습니다', 'ファイアウォールが無効です'], 'wall'],
+  'network.nonstandard_origin_api_exposed': [['{port} 端口绕过了防护，直接对外', 'Port {port} bypasses protection and faces the internet', '{port} 포트가 보호를 우회해 외부에 열려 있습니다', 'ポート {port} が防御を迂回して外部に公開されています'], 'inside'],
+  'k8s.exposed_management_service': [OPEN, 'inside'],
+  'cloud.sg_unrestricted_mgmt_port': [['云防火墙让全网都能连管理端口', 'The cloud firewall lets anyone reach an admin port', '클라우드 방화벽이 관리 포트를 모두에게 열어 두었습니다', 'クラウドのファイアウォールが管理ポートを全開にしています'], 'inside'],
+  'zt04.eastwest_unsegmented_service': [['内部机器之间没有隔开，都能连 {p}', 'Every internal machine can reach {p}', '내부의 모든 서버가 {p}에 접속할 수 있습니다', '内部のどのマシンからも {p} に接続できます'], 'inside'],
+
+  // Accounts and keys
+  'identity.orphan_ssh_key': [['{u} 的登录钥匙没人认领', 'Nobody owns the login key for {u}', '{u}의 로그인 키에 주인이 없습니다', '{u} のログイン鍵に持ち主がいません'], 'delKey'],
+  'identity.orphan_ssh_key_privileged': [['{u} 的登录钥匙没人认领', 'Nobody owns the login key for {u}', '{u}의 로그인 키에 주인이 없습니다', '{u} のログイン鍵に持ち主がいません'], 'delKey'],
+  'identity.no_trust_baseline': [['还没确认登录钥匙是谁的', 'Login keys have no confirmed owners yet', '로그인 키의 주인이 아직 확인되지 않았습니다', 'ログイン鍵の持ち主が未確認です'], 'review'],
+  'identity.nopasswd_sudo_legacy_account': [['{u} 不用密码就能当管理员', '{u} can become admin without a password', '{u}이(가) 비밀번호 없이 관리자가 될 수 있습니다', '{u} がパスワードなしで管理者になれます'], 'lock'],
+  'identity.legacy_account_naming': [['旧账号 {u} 还能登录', 'The old account {u} still works', '오래된 계정 {u}이(가) 아직 살아 있습니다', '古いアカウント {u} がまだ使えます'], 'off'],
+  'identity.stale_account': [['账号 {u} 很久没人用了', 'Nobody has used {u} for a long time', '계정 {u}이(가) 오랫동안 쓰이지 않았습니다', 'アカウント {u} は長く使われていません'], 'off'],
+  'identity.offboarded_user_active_credential': [['已离职的 {u} 还能登录', '{u} has left but can still sign in', '퇴사한 {u}이(가) 아직 로그인할 수 있습니다', '退職した {u} がまだログインできます'], 'off'],
+  'idp.privileged_mfa_disabled': [['管理员 {u} 没开两步验证', 'Admin {u} has no two-step sign-in', '관리자 {u}이(가) 2단계 인증을 쓰지 않습니다', '管理者 {u} が 2 段階認証を使っていません'], 'mfa'],
+  'org.admin_2fa_disabled': [['代码仓库管理员 {u} 没开两步验证', 'Code admin {u} has no two-step sign-in', '코드 저장소 관리자 {u}이(가) 2단계 인증을 쓰지 않습니다', 'コード管理者 {u} が 2 段階認証を使っていません'], 'mfa'],
+  'org.member_2fa_disabled': [['代码仓库成员 {u} 没开两步验证', 'Code member {u} has no two-step sign-in', '코드 저장소 멤버 {u}이(가) 2단계 인증을 쓰지 않습니다', 'コードのメンバー {u} が 2 段階認証を使っていません'], 'mfa'],
+  'org.outside_collaborator_access': [['外部人员 {u} 能进代码仓库', 'Outsider {u} can open your code', '외부인 {u}이(가) 코드 저장소에 들어올 수 있습니다', '外部の {u} がコードに入れます'], 'review'],
+  'org.deploy_key_read_write': [['有把部署钥匙能改代码', 'A deploy key can change your code', '배포 키로 코드를 바꿀 수 있습니다', 'デプロイ用の鍵でコードを変更できます'], 'drop'],
+  'cloud.iam_privileged_missing_mfa': [['云管理员 {u} 没开两步验证', 'Cloud admin {u} has no two-step sign-in', '클라우드 관리자 {u}이(가) 2단계 인증을 쓰지 않습니다', 'クラウド管理者 {u} が 2 段階認証を使っていません'], 'mfa'],
+  'cloud.iam_stale_access_key': [['云账号的旧密钥还能用', 'An old cloud key still works', '오래된 클라우드 키가 아직 살아 있습니다', '古いクラウドのキーがまだ使えます'], 'secret'],
+  'cloud.iam_missing_sts_oidc': [['云账号在用永不过期的密钥', 'The cloud account uses keys that never expire', '클라우드 계정이 만료되지 않는 키를 쓰고 있습니다', 'クラウドアカウントが無期限のキーを使っています'], 'expire'],
+
+  // Passwords and secrets
+  'secrets.plaintext_compose_credential': [PLAIN, 'pass'],
+  'ci.plaintext_secret': [PLAINKEY, 'secret'],
+  'secrets.credential_file': [PLAINKEY, 'secret'],
+  'secrets.hardcoded_repo_secret': [['代码里写着明文密钥（{f}）', 'A key is written into the code ({f})', '코드에 키가 그대로 적혀 있습니다 ({f})', 'コードにキーが書かれています（{f}）'], 'secret'],
+  'secrets.static_env_token': [['{f} 里的密钥永不过期', 'Keys in {f} never expire', '{f}의 키가 만료되지 않습니다', '{f} のキーに有効期限がありません'], 'secret'],
+  'secrets.llm_gateway_key': [['AI 网关的密钥是明文', 'The AI gateway key is in plain text', 'AI 게이트웨이 키가 그대로 적혀 있습니다', 'AI ゲートウェイのキーがそのまま書かれています'], 'secret'],
+
+  // Containers
+  'zt06.container_privileged_and_docker_sock': [['{n} 个容器能控制整台服务器', '{n} containers can control the whole server', '컨테이너 {n}개가 서버 전체를 제어할 수 있습니다', '{n} 個のコンテナがサーバー全体を操作できます'], 'drop'],
+  'ci.container_privileged': [OWNS, 'drop'],
+  'ci.container_docker_sock': [OWNS, 'drop'],
+  'ci.container_runs_as_root': [ROOT, 'drop'],
+  'ci.container_dangerous_cap': [POWER, 'drop'],
+  'ci.container_sensitive_mount': [FILES, 'drop'],
+  'ci.k8s_host_namespace': [SHARED, 'drop'],
+  'k8s.privileged_pod': [OWNS, 'drop'],
+  'k8s.root_container': [ROOT, 'drop'],
+  'k8s.dangerous_capabilities': [POWER, 'drop'],
+  'k8s.sensitive_hostpath': [FILES, 'drop'],
+  'k8s.host_namespace_sharing': [SHARED, 'drop'],
+  'k8s.cluster_admin_binding': [['{u} 能管理整个集群', '{u} can manage the whole cluster', '{u}이(가) 클러스터 전체를 관리할 수 있습니다', '{u} がクラスター全体を管理できます'], 'drop'],
+
+  // Websites and sessions
+  'zt05.unauthenticated_admin_route': [['有个管理网址不用登录就能进', 'An admin address opens without sign-in', '로그인 없이 열리는 관리 주소가 있습니다', 'ログインなしで開ける管理用 URL があります'], 'login'],
+  'zt05.missing_rate_limit': [['网站接口可以被无限次尝试', 'The website allows unlimited attempts', '웹사이트에 무제한으로 시도할 수 있습니다', 'サイトに無制限に試行できます'], 'limit'],
+  'zt05.token_missing_expiration': [['登录凭证永不过期', 'Sign-in tokens never expire', '로그인 토큰이 만료되지 않습니다', 'ログイントークンに有効期限がありません'], 'expire'],
+  'zt05.windows_rdp_without_nla': [['远程桌面少一道登录验证', 'Remote desktop skips a sign-in check', '원격 데스크톱에 로그인 확인 단계가 빠져 있습니다', 'リモートデスクトップのログイン確認が不足しています'], 'edit'],
+  'zt05.windows_smb1_enabled': [['还在用不安全的旧版文件共享', 'An old, unsafe file sharing version is on', '안전하지 않은 옛 파일 공유가 켜져 있습니다', '安全でない古いファイル共有が有効です'], 'edit'],
+  'proxy.missing_error_interception': [['网站报错会暴露内部信息', 'Website errors reveal internal details', '웹사이트 오류에 내부 정보가 드러납니다', 'サイトのエラーで内部情報が見えます'], 'edit'],
+  'l0.error_fingerprint_diff': [['网站报错会暴露内部信息', 'Website errors reveal internal details', '웹사이트 오류에 내부 정보가 드러납니다', 'サイトのエラーで内部情報が見えます'], 'edit'],
+  'proxy.missing_ssl_reject_handshake': [['网站证书会暴露其他网址', 'The website certificate reveals other addresses', '웹사이트 인증서에 다른 주소가 드러납니다', 'サイトの証明書から別の URL が分かります'], 'edit'],
+  'l0.tls_ip_cert_leak': [['网站证书会暴露其他网址', 'The website certificate reveals other addresses', '웹사이트 인증서에 다른 주소가 드러납니다', 'サイトの証明書から別の URL が分かります'], 'edit'],
+  'l0.ai_recon_metadata_leak': [['网站公开了内部说明', 'The website publishes internal details', '웹사이트에 내부 설명이 공개되어 있습니다', 'サイトが内部の説明を公開しています'], 'edit'],
+
+  // Outbound traffic
+  'egress.allow_all_outbound': [['服务器可以随意连外网', 'The server can connect anywhere', '서버가 어디로든 연결할 수 있습니다', 'サーバーがどこにでも接続できます'], 'outbound'],
+  'cloud.sg_unrestricted_egress': [['云服务器可以随意连外网', 'The cloud server can connect anywhere', '클라우드 서버가 어디로든 연결할 수 있습니다', 'クラウドサーバーがどこにでも接続できます'], 'outbound'],
+  'egress.bare_public_ip_connection': [['{p} 在连一个陌生地址', '{p} is connecting to an unknown address', '{p}이(가) 낯선 주소에 연결하고 있습니다', '{p} が見知らぬアドレスに接続しています'], 'who'],
+  'egress.suspicious_long_connection': [['{p} 一直连着一个陌生地址', '{p} keeps a long connection to an unknown address', '{p}이(가) 낯선 주소에 계속 연결되어 있습니다', '{p} が見知らぬアドレスに接続し続けています'], 'who'],
+  'egress.unauthorized_external_endpoint': [['{p} 连了名单外的地址', '{p} connected to an address not on the list', '{p}이(가) 목록에 없는 주소에 연결했습니다', '{p} が許可リスト外のアドレスに接続しました'], 'who'],
+  'egress.newly_registered_domain': [['服务器在访问刚注册的网址', 'The server visits a newly registered address', '서버가 새로 등록된 주소에 접속합니다', 'サーバーが登録直後のドメインに接続しています'], 'who'],
+  'egress.oob_service_endpoint': [['服务器在连黑客常用的回传地址', 'The server is contacting an address attackers use', '서버가 공격자가 쓰는 주소에 연결하고 있습니다', 'サーバーが攻撃者のよく使うアドレスに接続しています'], 'isolate'],
+
+  // Signs of an attack
+  'forensics.outbound_c2_process': [['有程序在和黑客的服务器通信', 'A program is talking to an attacker server', '프로그램이 공격자 서버와 통신하고 있습니다', 'プログラムが攻撃者のサーバーと通信しています'], 'isolate'],
+  'forensics.deleted_or_memfd_binary': [HIDDEN, 'isolate'],
+  'forensics.suspicious_shell_lineage': [['{p} 启动了可疑命令', '{p} started a suspicious command', '{p}이(가) 의심스러운 명령을 실행했습니다', '{p} が不審なコマンドを起動しました'], 'isolate'],
+  'forensics.suspicious_persistence': [['有可疑程序会开机自动运行', 'A suspicious program starts by itself', '의심스러운 프로그램이 자동으로 실행됩니다', '不審なプログラムが自動起動します'], 'isolate'],
+  'forensics.ld_preload_hook': [['系统文件被动过手脚', 'A system file was tampered with', '시스템 파일이 조작되었습니다', 'システムファイルが改ざんされています'], 'isolate'],
+  'forensics.container_layer_tamper': [['容器 {p} 里的文件被改过', 'Files inside container {p} were changed', '컨테이너 {p} 안의 파일이 변경되었습니다', 'コンテナ {p} 内のファイルが変更されています'], 'isolate'],
+  'forensics.chat_ui_malicious_code': [['AI 聊天工具里有恶意代码', 'The AI chat tool contains malicious code', 'AI 채팅 도구에 악성 코드가 있습니다', 'AI チャットツールに悪意のあるコードがあります'], 'isolate'],
+  'forensics.chat_ui_pipe_command_exec': [['AI 聊天工具能运行系统命令', 'The AI chat tool can run system commands', 'AI 채팅 도구가 시스템 명령을 실행할 수 있습니다', 'AI チャットツールがシステムコマンドを実行できます'], 'who'],
+  'forensics.llm_gateway_callback_credential_exfil': [['AI 网关在往外发密钥', 'The AI gateway is sending keys out', 'AI 게이트웨이가 키를 외부로 보내고 있습니다', 'AI ゲートウェイがキーを外部に送っています'], 'isolate'],
+  'forensics.llm_gateway_custom_code': [['AI 网关里有来历不明的代码', 'The AI gateway runs unknown code', 'AI 게이트웨이에 출처를 알 수 없는 코드가 있습니다', 'AI ゲートウェイに出所不明のコードがあります'], 'who'],
+  'forensics.llm_gateway_mcp_stdio_command': [['AI 网关能运行系统命令', 'The AI gateway can run system commands', 'AI 게이트웨이가 시스템 명령을 실행할 수 있습니다', 'AI ゲートウェイがシステムコマンドを実行できます'], 'who'],
+  'forensics.llm_gateway_minted_key': [['AI 网关多了一把来历不明的密钥', 'The AI gateway has an unknown new key', 'AI 게이트웨이에 출처를 알 수 없는 키가 생겼습니다', 'AI ゲートウェイに出所不明のキーがあります'], 'secret'],
+  'forensics.llm_gateway_store_model_in_db': [GATE, 'edit'],
+  'forensics.llm_gateway_unapproved_model_route': [['AI 网关把请求发给了名单外的地址', 'The AI gateway sends requests to an unlisted address', 'AI 게이트웨이가 목록에 없는 주소로 요청을 보냅니다', 'AI ゲートウェイが許可リスト外に送信しています'], 'who'],
+  'zt06.windows_defender_realtime_off': [['杀毒软件的实时保护关着', 'Real-time virus protection is off', '실시간 바이러스 보호가 꺼져 있습니다', 'ウイルス対策のリアルタイム保護が無効です'], 'edit'],
+  'zt06.windows_user_writable_autostart': [['开机程序谁都能换掉', 'Anyone can replace a startup program', '누구나 시작 프로그램을 바꿀 수 있습니다', '誰でも自動起動プログラムを差し替えられます'], 'drop'],
+
+  // Windows domain
+  'ad.admincount_orphan': [['{u} 不是管理员了，权限还在', '{u} is no longer admin but keeps the rights', '{u}은(는) 관리자가 아닌데 권한이 남아 있습니다', '{u} は管理者ではないのに権限が残っています'], 'drop'],
+  'ad.asrep_roastable_account': [['{u} 的密码可以被离线破解', 'The password of {u} can be cracked offline', '{u}의 비밀번호를 오프라인으로 풀 수 있습니다', '{u} のパスワードはオフラインで解読できます'], 'edit'],
+  'ad.kerberoastable_account': [['{u} 的密码可以被离线破解', 'The password of {u} can be cracked offline', '{u}의 비밀번호를 오프라인으로 풀 수 있습니다', '{u} のパスワードはオフラインで解読できます'], 'pass'],
+  'ad.des_only_kerberos': [['{u} 用的加密方式太旧', '{u} uses outdated encryption', '{u}이(가) 오래된 암호화를 쓰고 있습니다', '{u} の暗号方式が古すぎます'], 'edit'],
+  'ad.disabled_account_ssh_key': [['{u} 已停用，登录钥匙还能用', '{u} is disabled but its login key still works', '{u}은(는) 비활성인데 로그인 키가 살아 있습니다', '{u} は無効なのにログイン鍵が使えます'], 'delKey'],
+  'ad.krbtgt_password_age': [['域的主密钥很久没换了', 'The domain master key is very old', '도메인 마스터 키가 오래되었습니다', 'ドメインのマスターキーが長く更新されていません'], 'pass'],
+  'ad.laps_missing': [['电脑的管理员密码没有定期更换', 'Computer admin passwords never rotate', '컴퓨터 관리자 비밀번호가 교체되지 않습니다', 'PC の管理者パスワードが定期更新されていません'], 'edit'],
+  'ad.machine_account_quota': [['普通员工能把电脑加进域', 'Any user can add computers to the domain', '일반 사용자가 컴퓨터를 도메인에 추가할 수 있습니다', '一般ユーザーが PC をドメインに追加できます'], 'edit'],
+  'ad.privileged_group_members': [['域管理员太多', 'There are too many domain admins', '도메인 관리자가 너무 많습니다', 'ドメイン管理者が多すぎます'], 'review'],
+  'ad.privileged_not_protected_users': [['管理员 {u} 没有额外保护', 'Admin {u} has no extra protection', '관리자 {u}에게 추가 보호가 없습니다', '管理者 {u} に追加の保護がありません'], 'edit'],
+  'ad.privileged_password_never_expires': [['管理员 {u} 的密码永不过期', 'The password of admin {u} never expires', '관리자 {u}의 비밀번호가 만료되지 않습니다', '管理者 {u} のパスワードに期限がありません'], 'pass'],
+  'ad.privileged_password_not_required': [['管理员 {u} 可以没有密码', 'Admin {u} may have no password', '관리자 {u}은(는) 비밀번호가 없어도 됩니다', '管理者 {u} はパスワードなしでも使えます'], 'pass'],
+  'ad.reversible_password_encryption': [['{u} 的密码能被还原出来', 'The password of {u} can be recovered', '{u}의 비밀번호를 복원할 수 있습니다', '{u} のパスワードは復元できます'], 'pass'],
+  'ad.stale_privileged_account': [['管理员 {u} 很久没登录了', 'Admin {u} has not signed in for a long time', '관리자 {u}이(가) 오랫동안 로그인하지 않았습니다', '管理者 {u} は長くログインしていません'], 'off'],
+  'ad.unconstrained_delegation': [['有台机器能冒充其他用户', 'A machine can act as any user', '다른 사용자를 가장할 수 있는 서버가 있습니다', '他のユーザーになりすませるマシンがあります'], 'drop'],
+  'ad.weak_password_policy': [['域的密码要求太松', 'Domain password rules are too weak', '도메인 비밀번호 규칙이 너무 약합니다', 'ドメインのパスワード規則が弱すぎます'], 'rules'],
+};
+
+export const RULE_IDS = Object.keys(RULES);
+
+// Returns { title, action } for an alert from GET /api/v1/home. i is the language column.
+export function alertCopy(a, i, t) {
+  const rule = RULES[a.rule];
+  if (!rule) return { title: a.raw, action: t('seeFix') };
+  const vars = { ...a.vars };
+  if (vars.p?.startsWith('p:')) vars.p = t(vars.p);
+  const fill = (s) => s.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? FALLBACK[k]?.[i] ?? '');
+  const act = rule[1] === 'up' && vars.v ? 'upTo' : rule[1];
+  const title = fill(rule[0][i]);
+  // An account name at the start keeps its own case.
+  const named = rule[0][i].startsWith('{');
+  return { title: named ? title : title[0].toUpperCase() + title.slice(1), action: fill(DO[act][i]) };
+}

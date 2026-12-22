@@ -502,14 +502,16 @@ sequenceDiagram
 
 ---
 
-## 13. Web Dashboard (`internal/dashboard`, v0.2)
+## 13. Web console (`internal/dashboard`)
 
 ```mermaid
 flowchart LR
   B["Browser"] --> MW["ServeHTTP middleware"]
   MW --> H["Security headers (CSP, X-Frame-Options, Referrer-Policy, COOP, CORP)"]
   H --> M{"GET or HEAD?"}
-  M -- "No" --> E405["405 Method not allowed"]
+  M -- "No" --> I{"Interactive and a write route?"}
+  I -- "No" --> E405["405 Method not allowed"]
+  I -- "Yes" --> AUTH
   M -- "Yes" --> AUTH{"Token configured?"}
   AUTH -- "No" --> LB{"Direct loopback request?"}
   LB -- "No" --> E401["401 Unauthorized"]
@@ -517,17 +519,37 @@ flowchart LR
   AUTH -- "Yes" --> TOK{"Bearer token or session cookie valid?"}
   TOK -- "No" --> E401
   TOK -- "Yes" --> MUX
-  MUX --> PAGES["/ and /findings/id (HTML)"]
-  MUX --> API["/api/v1/overview, findings, traps, recon, i18n (JSON)"]
-  PAGES --> RO[("Store, read-only queries")]
-  API --> RO
+  MUX --> PAGES["/ and /findings/id (page shell)"]
+  MUX --> API["/api/v1/home, overview, findings, ... (JSON)"]
+  MUX --> SSE["/api/v1/stream (events)"]
+  MUX --> W["Write routes: origin check, then ledger"]
+  API --> RO[("Store, read-only queries")]
+  W --> CHAT["ChatController, ConsoleController"]
+  CHAT --> AG["Agent team"]
+  CHAT --> ENF["Enforcer"]
 ```
 
-- **Surfaces:** overview (six Zero Trust score bars, pinned expandable `INTRUSION` reports, ranked findings), findings list, finding detail, traps, and recon digest. Templates and assets are embedded in the binary; there are no external fonts, scripts, or CDNs.
+- **Pages:** overview, chat, intrusions, alerts, assets, protection. The server sends an empty shell; the browser draws every page from `GET /api/v1/home` and redraws on stream events. Assets are embedded; there are no external fonts, scripts, or CDNs.
+- **Markup:** `assets/html.js` escapes every value and is the only file that writes `innerHTML`. A test enforces this.
+- **Copy:** `assets/i18n.js` holds every string in English, Chinese, Korean, and Japanese. `assets/alerts.js` turns rule IDs into plain-language titles; a rule without an entry shows its original title.
 - **CSP:** `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
 - **Auth:** with no token configured, only direct unproxied loopback requests are served. With a token from the vault, the server accepts `Authorization: Bearer <token>` or an `HttpOnly`, `SameSite=Strict` session cookie holding an HMAC-SHA256 digest of the token, compared in constant time.
-- The dashboard uses a KYUU red masthead, system serif headings and a responsive two-column report. Light (`#faf9f6`) and dark (`#181b1e`) themes retain the four existing accent styles. The original `rose` setting selects the print accent so existing links and saved preferences still work.
-- **Read-only:** the dashboard has no form actions and no mutation routes. Approvals happen in Slack or the CLI where the approver allowlist and ledger apply.
+- **Appearance:** Myntra rose paper with a sky header, light by default. Red marks intrusions only.
+- **Read-only by default:** write routes return `405` unless `--dashboard-interactive` or `dashboard.interactive: true` is set. They then require a same-origin JSON request and are written to the ledger before they run.
+
+### Chat (`internal/app/dashboard_chat.go`, `dashboard_chat_run.go`)
+
+A message becomes one of five topics: check, most urgent, intrusion, fix, alert. Keywords choose the topic, or the selected AI does. The AI may also answer in plain text. It has no tools here, sees redacted names and addresses, counts against the token budget, and falls back to the keywords when it fails.
+
+| Topic | What runs |
+| --- | --- |
+| Check | A full audit, then the agent team over the stored facts |
+| Intrusion | The team in `emergency_ir` with evidence capture for configured servers, then enforcement for the attacker's address and the evidence findings |
+| Fix, alert | Enforcement for the active findings, plus commands for the rest |
+
+- Agents read stored facts and propose. Only the enforcer changes anything, through the same classifier and limits as `kyuu enforce`.
+- `approve_only` queues every block for a person. The console can choose a stricter mode than `kyuu.yaml`, never a looser one.
+- Conversations, response steps, and the chosen AI are kept in `console.json` next to the database (`0600`): 50 conversations, 200 messages each. Three runs at a time, 20 minutes each.
 
 ---
 

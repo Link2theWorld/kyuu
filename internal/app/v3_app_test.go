@@ -761,7 +761,7 @@ func TestV3_ServeDashboard_ReadOnlyMCP_CI_AndTarpitIsolationAndBudget(t *testing
 	}
 	cssBytes, _ := io.ReadAll(respCSS.Body)
 	_ = respCSS.Body.Close()
-	for _, token := range []string{"#B83A73", "#F2F1F5", "#0F0F12"} {
+	for _, token := range []string{"#B83A73", "#F5ECED", "#161213"} {
 		if !strings.Contains(strings.ToUpper(string(cssBytes)), token) {
 			t.Errorf("styles.css missing dashboard color token %s", token)
 		}

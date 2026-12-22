@@ -1,9 +1,11 @@
 package dashboard
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"path"
 	"strings"
 	"time"
 
@@ -11,7 +13,6 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/i18n"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
-	"github.com/Link2theWorld/kyuu/internal/topology"
 	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
@@ -33,6 +34,7 @@ type Config struct {
 	ZeroTrustEvaluator        func(core.EvalContext, []core.Finding) core.ZeroTrustScore
 	EnableInteractive         bool
 	Console                   ConsoleController
+	Chat                      ChatController
 }
 
 // Server serves the offline embedded Web Console UI, telemetry JSON/SSE API, and opt-in interactive controls.
@@ -102,11 +104,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	isAsset := strings.HasPrefix(r.URL.Path, "/assets/")
 	applySecurityHeaders(w, isAsset)
 
-	isInteractiveWriteRoute := strings.HasPrefix(r.URL.Path, "/api/v1/enforcement/") ||
-		strings.HasPrefix(r.URL.Path, "/api/v1/missions/")
-
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		if r.Method != http.MethodPost || !isInteractiveWriteRoute || !s.interactiveEnabled() {
+		if r.Method != http.MethodPost || !isWriteRoute(r.URL.Path) || !s.interactiveEnabled() {
 			w.Header().Set("Allow", "GET, HEAD")
 			s.writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
 			return
@@ -121,10 +120,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
-func (s *Server) registerRoutes() {
-	s.mux.HandleFunc("/assets/styles.css", s.handleStylesCSS)
-	s.mux.HandleFunc("/assets/app.js", s.handleAppJS)
+func isWriteRoute(path string) bool {
+	if path == "/api/v1/chats" {
+		return true
+	}
+	for _, prefix := range []string{"/api/v1/enforcement/", "/api/v1/missions/", "/api/v1/chats/", "/api/v1/settings/", "/api/v1/intrusions/"} {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
+}
 
+func (s *Server) registerRoutes() {
+	s.mux.HandleFunc("/assets/", s.handleAsset)
+
+	s.mux.HandleFunc("/api/v1/home", s.handleAPIHome)
+	s.mux.HandleFunc("/api/v1/chats", s.handleAPIChats)
+	s.mux.HandleFunc("/api/v1/chats/", s.handleAPIChats)
+	s.mux.HandleFunc("/api/v1/settings/", s.handleAPISettings)
+	s.mux.HandleFunc("/api/v1/intrusions/", s.handleAPIIntrusionStep)
 	s.mux.HandleFunc("/api/v1/overview", s.handleAPIOverview)
 	s.mux.HandleFunc("/api/v1/topology", s.handleAPITopology)
 	s.mux.HandleFunc("/api/v1/findings", s.handleAPIFindings)
@@ -142,34 +157,20 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/", s.handleIndexPage)
 }
 
-func (s *Server) handleStylesCSS(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/assets/styles.css" {
-		http.NotFound(w, r)
-		return
-	}
-	data, err := embeddedAssets.ReadFile("assets/styles.css")
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	if r.Method != http.MethodHead {
-		_, _ = w.Write(data)
-	}
+var assetTypes = map[string]string{
+	".css": "text/css; charset=utf-8",
+	".js":  "application/javascript; charset=utf-8",
+	".png": "image/png",
 }
 
-func (s *Server) handleAppJS(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/assets/app.js" {
+func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
+	contentType, ok := assetTypes[path.Ext(r.URL.Path)]
+	data, err := embeddedAssets.ReadFile(strings.TrimPrefix(r.URL.Path, "/"))
+	if !ok || err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	data, err := embeddedAssets.ReadFile("assets/app.js")
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	w.Header().Set("Content-Type", contentType)
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(data)
@@ -325,167 +326,58 @@ func (s *Server) resolveAppearanceQuery(r *http.Request) (theme string, accent u
 	return theme, accent, style, nil
 }
 
-func (s *Server) basePageData(r *http.Request) (PageData, error) {
+func (s *Server) handleIndexPage(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/" {
+		s.writeShell(w, r, http.StatusOK, shellData{})
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		s.writeJSONError(w, http.StatusNotFound, "Not found")
+		return
+	}
+	s.writeShell(w, r, http.StatusNotFound, shellData{Missing: "page"})
+}
+
+// handleFindingDetailPage opens one alert. Chat cards link here (/findings/{id}).
+func (s *Server) handleFindingDetailPage(w http.ResponseWriter, r *http.Request) {
+	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/findings/"), "/")
+	if id == "" || strings.Contains(id, "/") {
+		s.writeShell(w, r, http.StatusNotFound, shellData{Missing: "alert"})
+		return
+	}
+	finding, err := s.cfg.Store.GetFinding(r.Context(), id)
+	switch {
+	case errors.Is(err, store.ErrAmbiguousShortID):
+		s.writeShell(w, r, http.StatusConflict, shellData{Missing: "alert"})
+	case err != nil:
+		s.writeShell(w, r, http.StatusNotFound, shellData{Missing: "alert"})
+	default:
+		s.writeShell(w, r, http.StatusOK, shellData{Open: finding.ShortID()})
+	}
+}
+
+func (s *Server) writeShell(w http.ResponseWriter, r *http.Request, status int, data shellData) {
 	theme, accent, style, err := s.resolveAppearanceQuery(r)
 	if err != nil {
-		return PageData{}, err
-	}
-	return PageData{
-		Lang:        s.bundle.Locale,
-		ThemeMode:   theme,
-		Accent:      string(accent),
-		AccentStyle: string(style),
-		Interactive: s.interactiveEnabled(),
-		Msg:         s.bundle.Messages,
-	}, nil
-}
-
-func (s *Server) handleIndexPage(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
-		if strings.HasPrefix(r.URL.Path, "/api/") {
-			s.writeJSONError(w, http.StatusNotFound, "Not found")
-			return
-		}
-		page, err := s.basePageData(r)
-		if err != nil {
-			http.Error(w, "Invalid appearance parameter", http.StatusBadRequest)
-			return
-		}
-		page.ActiveNav = "overview"
-		page.ViewMode = "not_found"
-		page.PageTitle = s.bundle.msg(KeyPageOverview)
-		page.NotFound = "Page not found"
-		s.writeHTML(w, r, http.StatusNotFound, page)
-		return
-	}
-
-	page, err := s.basePageData(r)
-	if err != nil {
 		http.Error(w, "Invalid appearance parameter", http.StatusBadRequest)
 		return
 	}
-
-	view := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("view")))
-	switch view {
-	case "topology":
-		topoResp, err := s.buildTopology(r.Context(), topology.FilterOptions{})
-		if err != nil {
-			http.Error(w, s.bundle.msg(KeyErrorLoadFailed), http.StatusInternalServerError)
-			return
-		}
-		page.ActiveNav = "topology"
-		page.ViewMode = "topology"
-		page.PageTitle = s.bundle.msg(KeyPageTopology)
-		page.Topology = &topoResp
-	case "defense":
-		defResp, err := s.buildDefense(r.Context())
-		if err != nil {
-			http.Error(w, s.bundle.msg(KeyErrorLoadFailed), http.StatusInternalServerError)
-			return
-		}
-		page.ActiveNav = "defense"
-		page.ViewMode = "defense"
-		page.PageTitle = s.bundle.msg(KeyPageDefense)
-		page.Defense = &defResp
-	case "findings":
-		rawFindings, err := s.cfg.Store.ListFindings(r.Context(), store.FindingFilter{})
-		if err != nil {
-			http.Error(w, s.bundle.msg(KeyErrorLoadFailed), http.StatusInternalServerError)
-			return
-		}
-		views := make([]FindingView, 0, len(rawFindings))
-		for _, f := range rawFindings {
-			views = append(views, s.buildFindingView(f))
-		}
-		page.ActiveNav = "findings"
-		page.ViewMode = "findings"
-		page.PageTitle = s.bundle.msg(KeyPageFindings)
-		page.Findings = &FindingsResponse{Total: len(views), Findings: views}
-	case "traps":
-		trapsResp, err := s.buildTraps(r.Context())
-		if err != nil {
-			http.Error(w, s.bundle.msg(KeyErrorLoadFailed), http.StatusInternalServerError)
-			return
-		}
-		page.ActiveNav = "traps"
-		page.ViewMode = "traps"
-		page.PageTitle = s.bundle.msg(KeyPageTraps)
-		page.Traps = &trapsResp
-	case "recon":
-		reconResp, err := s.buildRecon(r.Context())
-		if err != nil {
-			http.Error(w, s.bundle.msg(KeyErrorLoadFailed), http.StatusInternalServerError)
-			return
-		}
-		page.ActiveNav = "recon"
-		page.ViewMode = "recon"
-		page.PageTitle = s.bundle.msg(KeyPageRecon)
-		page.Recon = &reconResp
-	default:
-		overview, err := s.buildOverview(r.Context())
-		if err != nil {
-			http.Error(w, s.bundle.msg(KeyErrorLoadFailed), http.StatusInternalServerError)
-			return
-		}
-		page.ActiveNav = "overview"
-		page.ViewMode = "overview"
-		page.PageTitle = s.bundle.msg(KeyPageOverview)
-		page.Overview = &overview
+	data.Lang = s.cfg.Locale
+	data.Theme = "light"
+	if theme == "dark" {
+		data.Theme = "dark"
 	}
-
-	s.writeHTML(w, r, http.StatusOK, page)
-}
-
-// handleFindingDetailPage serves SSR + SPA deep links (/findings/{id}) for MinimalDetail chat cards.
-func (s *Server) handleFindingDetailPage(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimPrefix(r.URL.Path, "/findings/")
-	id = strings.Trim(id, "/")
-	page, err := s.basePageData(r)
-	if err != nil {
-		http.Error(w, "Invalid appearance parameter", http.StatusBadRequest)
-		return
-	}
-	page.ActiveNav = "findings"
-
-	if id == "" || strings.Contains(id, "/") {
-		page.ViewMode = "not_found"
-		page.PageTitle = s.bundle.msg(KeyPageFindingDetail)
-		page.NotFound = s.bundle.msg(KeyErrorNotFound)
-		s.writeHTML(w, r, http.StatusNotFound, page)
-		return
-	}
-
-	finding, err := s.cfg.Store.GetFinding(r.Context(), id)
-	if err != nil {
-		page.ViewMode = "not_found"
-		page.PageTitle = s.bundle.msg(KeyPageFindingDetail)
-		page.NotFound = s.bundle.msg(KeyErrorNotFound)
-		status := http.StatusNotFound
-		if errors.Is(err, store.ErrAmbiguousShortID) {
-			status = http.StatusConflict
-			page.NotFound = "Ambiguous short finding ID"
-		}
-		s.writeHTML(w, r, status, page)
-		return
-	}
-
-	detail := s.buildFindingView(*finding)
-	page.ViewMode = "finding_detail"
-	page.PageTitle = detail.Title
-	page.Detail = &detail
-	s.writeHTML(w, r, http.StatusOK, page)
-}
-
-func (s *Server) writeHTML(w http.ResponseWriter, r *http.Request, status int, page PageData) {
-	rendered, err := renderPageHTML(page)
-	if err != nil {
+	data.Accent = string(accent)
+	data.AccentStyle = string(style)
+	var page bytes.Buffer
+	if err := shellTemplate.Execute(&page, data); err != nil {
 		http.Error(w, s.bundle.msg(KeyErrorLoadFailed), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	if r.Method != http.MethodHead {
-		_, _ = w.Write(rendered)
+		_, _ = w.Write(page.Bytes())
 	}
 }
 

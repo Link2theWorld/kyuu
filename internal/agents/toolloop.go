@@ -99,6 +99,8 @@ type ToolSpec struct {
 type ToolRegistry struct {
 	order []string
 	tools map[string]ToolSpec
+	// onDone reports each finished call made by a playbook. The LLM loop records its own calls.
+	onDone func(name string, err error)
 }
 
 // NewToolRegistry creates an empty role-scoped ToolRegistry.
@@ -174,7 +176,11 @@ func (r *ToolRegistry) Execute(ctx context.Context, name string, args map[string
 	if args == nil {
 		args = map[string]any{}
 	}
-	return spec.Handler(ctx, args)
+	out, err := spec.Handler(ctx, args)
+	if r.onDone != nil {
+		r.onDone(spec.Name, err)
+	}
+	return out, err
 }
 
 // HypothesisDecision is the strict JSON sub-object for creating or updating an investigative hypothesis.

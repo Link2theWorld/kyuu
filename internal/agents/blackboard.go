@@ -107,6 +107,9 @@ type BlackboardConfig struct {
 	EncryptForensicBundle bool
 	MissionTokenBudget    int
 	Clock                 func() time.Time
+	// OnTrace receives each trace event as it is recorded. It runs under the blackboard lock, so it
+	// must return quickly and must not call the Blackboard.
+	OnTrace func(TraceEvent)
 }
 
 // Blackboard coordinates concurrent specialist agents over shared facts, topology, hypotheses,
@@ -122,6 +125,7 @@ type Blackboard struct {
 	encryptForensics   bool
 	missionTokenBudget int
 	clock              func() time.Time
+	onTrace            func(TraceEvent)
 	startedAt          time.Time
 
 	initialMode MissionMode
@@ -210,6 +214,7 @@ func NewBlackboard(cfg BlackboardConfig) *Blackboard {
 		encryptForensics:   cfg.EncryptForensicBundle,
 		missionTokenBudget: cfg.MissionTokenBudget,
 		clock:              clk,
+		onTrace:            cfg.OnTrace,
 		startedAt:          now,
 		initialMode:        mode,
 		mode:               mode,
@@ -377,6 +382,9 @@ func (b *Blackboard) appendTraceLocked(agent AgentRole, kind TraceEventKind, ste
 		Details:   copied,
 	}
 	b.trace = append(b.trace, ev)
+	if b.onTrace != nil {
+		b.onTrace(ev)
+	}
 	return ev
 }
 
@@ -1277,11 +1285,13 @@ func (b *Blackboard) RecordDAG(dag ExecutionDAG, replan bool) {
 		kind = TraceDAGReplanned
 	}
 	stageDesc := make([]string, 0, len(cp.Stages))
+	var agents []string
 	for _, st := range cp.Stages {
 		names := make([]string, 0, len(st.Tasks))
 		for _, t := range st.Tasks {
 			names = append(names, string(t.Agent))
 		}
+		agents = append(agents, names...)
 		stageDesc = append(stageDesc, fmt.Sprintf("%s[%s]", st.StageID, strings.Join(names, ",")))
 	}
 	b.appendTraceLocked(RoleCommander, kind, 0, "commit_execution_plan",
@@ -1289,6 +1299,7 @@ func (b *Blackboard) RecordDAG(dag ExecutionDAG, replan bool) {
 		map[string]string{
 			"phase":  fmt.Sprintf("%d", cp.Phase),
 			"stages": strings.Join(stageDesc, " -> "),
+			"agents": strings.Join(agents, ","),
 		})
 }
 

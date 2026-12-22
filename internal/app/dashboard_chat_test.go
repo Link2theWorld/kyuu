@@ -1,0 +1,583 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/dashboard"
+	"github.com/Link2theWorld/kyuu/internal/llm"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
+)
+
+const (
+	chatTestHost     = "host-01"
+	chatTestAttacker = "203.0.113.88"
+	chatTestAccount  = "deploy_old"
+)
+
+type chatTestEnv struct {
+	chat  *dashboardChat
+	cfg   dashboardChatConfig
+	st    *store.Store
+	enf   *enforcementRuntime
+	host  *stubDashHostChannel
+	srv   *dashboard.Server
+	alert core.Finding
+
+	mu     sync.Mutex
+	events []dashboard.StreamEvent
+}
+
+// newChatTestEnv stores one intrusion and one alert for host-01.
+func newChatTestEnv(t *testing.T, mode string, change func(*dashboardChatConfig)) *chatTestEnv {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	db := filepath.Join(dir, "kyuu.db")
+	st, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	ledger, err := security.OpenLedger(filepath.Join(dir, "ledger.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	cfg := &core.Config{
+		Storage:     core.StorageConfig{DBPath: db, LedgerPath: filepath.Join(dir, "ledger.jsonl")},
+		Enforcement: core.EnforcementConfig{Mode: mode},
+		// An api target is one KYUU cannot read evidence from.
+		Targets: []core.TargetConfig{{ID: chatTestHost, Type: "api", PublicIP: "203.0.113.10"}},
+	}
+	env := &chatTestEnv{st: st, host: &stubDashHostChannel{}}
+
+	env.alert = core.Finding{
+		RuleID:      "identity.dormant_admin",
+		Module:      "identity",
+		Title:       "Unused admin account " + chatTestAccount,
+		Severity:    core.RiskCritical,
+		Status:      core.StatusNew,
+		Asset:       core.Asset{ID: chatTestHost + ":user:" + chatTestAccount, Host: chatTestHost, Type: "user", Name: chatTestAccount},
+		Fingerprint: core.ComputeFingerprint("identity.dormant_admin", chatTestHost, chatTestAccount),
+		FirstSeenAt: now, LastSeenAt: now,
+		Remediation: core.RemediationPlan{Commands: []string{"sudo usermod -L " + chatTestAccount}},
+	}
+	env.alert.ID = env.alert.Fingerprint
+	if _, err := st.UpsertPartialScanFindings(ctx, []core.Finding{env.alert}, now, func(core.Finding) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	trap := core.IssuedTrap{ID: "trap-1", TokenID: "tok-1", PluginID: "fake_env", Tier: core.TrapTierInternal, TargetID: chatTestHost, Host: chatTestHost, Location: "/srv/app/.env.bak", Active: true, CreatedAt: now}
+	if err := st.SaveTrap(ctx, trap); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTrapEvent(ctx, core.TrapTriggerEvent{ID: "ev-1", TrapID: "trap-1", TokenID: "tok-1", Tier: core.TrapTierInternal, Kind: core.TrapEventIntrusion, Host: chatTestHost, SourceIP: chatTestAttacker, TriggeredAt: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	g := GlobalOptions{Now: func() time.Time { return now }}
+	if env.enf, err = newEnforcementRuntime(g, cfg, enforcementOptions{Ledger: ledger, NoNotify: true, ReadOnly: true, Host: env.host}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = env.enf.Close() })
+
+	env.cfg = dashboardChatConfig{
+		Global: g, Config: cfg, Store: st, Ledger: ledger, EnforceRT: env.enf,
+		RunAuditFn: func(context.Context) ([]string, error) { return nil, nil },
+		Home:       func(ctx context.Context) (dashboard.HomeResponse, error) { return env.srv.Home(ctx) },
+		Publish: func(ev dashboard.StreamEvent) {
+			env.mu.Lock()
+			env.events = append(env.events, ev)
+			env.mu.Unlock()
+		},
+	}
+	if change != nil {
+		change(&env.cfg)
+	}
+	if env.chat, err = newDashboardChat(env.cfg); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { env.chat.Close() })
+	console := newDashboardConsoleController(dashboardConsoleConfig{Global: g, Config: cfg, Store: st, Ledger: ledger, EnforceRT: env.enf, Interactive: true})
+	t.Cleanup(console.Close)
+	if env.srv, err = dashboard.NewServer(dashboard.Config{Store: st, Ledger: ledger, AppConfig: cfg, Now: g.Now, EnableInteractive: true, Console: console, Chat: env.chat}); err != nil {
+		t.Fatal(err)
+	}
+	return env
+}
+
+func (e *chatTestEnv) home(t *testing.T) dashboard.HomeResponse {
+	t.Helper()
+	home, err := e.srv.Home(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+// ask sends one message and waits for the answer.
+func (e *chatTestEnv) ask(t *testing.T, text, topic string) dashboard.Chat {
+	t.Helper()
+	ch, err := e.chat.Send(context.Background(), dashboard.ChatRequest{Text: text, Topic: topic, Lang: "zh-CN"}, "tester")
+	if err != nil {
+		t.Fatalf("Send(%q, %q): %v", text, topic, err)
+	}
+	return e.wait(t, ch.ID)
+}
+
+func (e *chatTestEnv) wait(t *testing.T, id string) dashboard.Chat {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		ch, err := e.chat.Chat(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ch.Running {
+			return ch
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("chat %s is still running: %+v", id, ch)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// said lists the copy keys (or raw text) of every message, in order.
+func said(ch dashboard.Chat) []string {
+	var out []string
+	for _, m := range ch.Messages[1:] {
+		if m.Text != nil {
+			out = append(out, firstNonEmpty(m.Text.Key, m.Text.Raw))
+		}
+	}
+	return out
+}
+
+func wantSaid(t *testing.T, ch dashboard.Chat, keys ...string) {
+	t.Helper()
+	got := said(ch)
+	for _, k := range keys {
+		if !slices.Contains(got, k) {
+			t.Errorf("chat %q says %v, want %q", ch.Title, got, k)
+		}
+	}
+}
+
+func TestDashboardChatCheckRunsTheTeam(t *testing.T) {
+	e := newChatTestEnv(t, core.EnforcementModeObserve, func(c *dashboardChatConfig) {
+		c.RunAuditFn = func(context.Context) ([]string, error) { return []string{"host-02"}, nil }
+	})
+	ch := e.ask(t, "检查所有服务器", dashboard.ChatTopicCheck)
+	wantSaid(t, ch, "uNet", "uAcc", "uTrap", "uPlan", "uMissed", "lIntrFound")
+	for _, role := range []string{"lead", "surface", "identity", "deception", "response"} {
+		if a := ch.Agents[role]; a.State != dashboard.ChatAgentDone || len(a.Tools) == 0 {
+			t.Errorf("agent %s = %+v, want done with tools", role, a)
+		}
+	}
+	if len(ch.Actions) != 0 {
+		t.Errorf("a check must not propose actions, got %v", ch.Actions)
+	}
+	e.chat.flush()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.events) == 0 || e.events[len(e.events)-1].Kind != "chat" || e.events[len(e.events)-1].Data["chat_id"] != ch.ID {
+		t.Errorf("no chat event was pushed: %+v", e.events)
+	}
+}
+
+func TestDashboardChatIntrusionWaitsForApproval(t *testing.T) {
+	e := newChatTestEnv(t, core.EnforcementModeApproveOnly, nil)
+	id := e.home(t).Intrusions[0].ID
+	topic := dashboard.ChatTopicIntrusion + ":" + id
+
+	ch := e.ask(t, "帮我处理", topic)
+	wantSaid(t, ch, "uDecoy", "uNoSeal", "uActs", "lAsk")
+	if len(ch.Actions) != 1 {
+		t.Fatalf("actions = %v, want one block", ch.Actions)
+	}
+	if len(e.host.reqs) != 0 {
+		t.Fatalf("a block ran before approval: %v", e.host.reqs)
+	}
+	home := e.home(t)
+	if len(home.Actions) != 1 || home.Actions[0].ID != ch.Actions[0] || home.Actions[0].Status != string(core.EnforcementPending) {
+		t.Fatalf("home actions = %+v", home.Actions)
+	}
+
+	// Asking again shows the same action instead of queueing a second one.
+	if again := e.ask(t, "再看一下", topic); !slices.Equal(again.Actions, ch.Actions) {
+		t.Errorf("second run actions = %v, want %v", again.Actions, ch.Actions)
+	}
+	if _, err := e.enf.enforcer.Approve(context.Background(), ch.Actions[0], "tester", "dashboard"); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.host.reqs) != 1 {
+		t.Errorf("approval sent %v, want one block", e.host.reqs)
+	}
+	wantSaid(t, e.ask(t, "现在呢", topic), "lActed")
+}
+
+func TestDashboardChatReportsUnavailableBlocking(t *testing.T) {
+	e := newChatTestEnv(t, core.EnforcementModeObserve, nil)
+	topic := dashboard.ChatTopicIntrusion + ":" + e.home(t).Intrusions[0].ID
+	wantSaid(t, e.ask(t, "帮我处理", topic), "lNoAct")
+	if len(e.host.reqs) != 0 {
+		t.Errorf("observe mode sent %v", e.host.reqs)
+	}
+	wantSaid(t, e.ask(t, "帮我处理", dashboard.ChatTopicIntrusion+":000000000000"), "lNoIntr")
+}
+
+func TestDashboardChatFixTopAndAlert(t *testing.T) {
+	e := newChatTestEnv(t, core.EnforcementModeObserve, nil)
+	short := e.alert.ShortID()
+
+	ch := e.ask(t, "能修的先修", dashboard.ChatTopicFix)
+	wantSaid(t, ch, "uPlan", "lNothing", "lManual")
+	if last := ch.Messages[len(ch.Messages)-1]; last.Alert != short || last.Link != "alerts" {
+		t.Errorf("last message = %+v, want the alert with its commands", last)
+	}
+	ch = e.ask(t, "这条怎么办", dashboard.ChatTopicAlert+":"+short)
+	wantSaid(t, ch, "uPlan", "lFix")
+	wantSaid(t, e.ask(t, "这条怎么办", dashboard.ChatTopicAlert+":deadbeef"), "alertGone")
+	wantSaid(t, e.ask(t, "哪个最急", ""), "lIntrFound")
+
+	// With the intrusion handled, the alert is the most urgent thing.
+	id := e.home(t).Intrusions[0].ID
+	for step := range 4 {
+		if err := e.chat.SetIntrusionStep(context.Background(), id, step, true, "tester"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantSaid(t, e.ask(t, "有没有人入侵", ""), "lNoIntr")
+	wantSaid(t, e.ask(t, "哪个最急", ""), "lTop")
+}
+
+func TestGuessTopicInEveryLanguage(t *testing.T) {
+	home := dashboard.HomeResponse{Alerts: []dashboard.HomeAlert{{ID: "cdd284b2"}}}
+	for topic, texts := range map[string][]string{
+		dashboard.ChatTopicCheck:               {"检查所有服务器", "帮我看看服务器", "Check all servers", "모든 서버 점검", "すべてのサーバーを点検"},
+		dashboard.ChatTopicTop:                 {"哪个问题最急？", "What is most urgent?", "가장 급한 문제는?", "一番急ぐ問題は？"},
+		dashboard.ChatTopicIntrusion:           {"有没有人入侵？", "Has anyone broken in?", "침입이 있었나요?", "侵入された形跡は？"},
+		dashboard.ChatTopicFix:                 {"能修的先修", "Fix what you can", "고칠 수 있는 것부터 수정", "直せるものから直して"},
+		dashboard.ChatTopicAlert + ":cdd284b2": {"处理 cdd284b2", "CDD284B2?"},
+		"help":                                 {"今天天气怎么样", "hello", "안녕", "こんにちは"},
+	} {
+		for _, text := range texts {
+			if got := guessTopic(text, home); got != topic {
+				t.Errorf("guessTopic(%q) = %q, want %q", text, got, topic)
+			}
+		}
+	}
+}
+
+func TestDashboardChatRejectsBadRequests(t *testing.T) {
+	e := newChatTestEnv(t, core.EnforcementModeObserve, nil)
+	for _, req := range []dashboard.ChatRequest{
+		{Text: "   "},
+		{Text: "x", Topic: "shell"},
+		{Text: "x", Topic: "check:1"},
+		{Text: "x", Topic: "alert"},
+		{Text: "x", Topic: "alert:../../etc"},
+		{Text: "x", Topic: "intrusion:zz"},
+	} {
+		if _, err := e.chat.Send(context.Background(), req, "tester"); !errors.Is(err, dashboard.ErrChatInvalid) {
+			t.Errorf("Send(%+v) = %v, want ErrChatInvalid", req, err)
+		}
+	}
+	if _, err := e.chat.Send(context.Background(), dashboard.ChatRequest{Text: "x", ChatID: "nope"}, "tester"); !errors.Is(err, dashboard.ErrChatNotFound) {
+		t.Errorf("unknown chat: %v", err)
+	}
+	if n := len(e.chat.Chats()); n != 0 {
+		t.Errorf("rejected requests left %d chats", n)
+	}
+}
+
+func TestDashboardChatStopBusyAndRestart(t *testing.T) {
+	started := make(chan struct{}, 8)
+	e := newChatTestEnv(t, core.EnforcementModeObserve, func(c *dashboardChatConfig) {
+		c.RunAuditFn = func(ctx context.Context) ([]string, error) {
+			started <- struct{}{}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+	})
+	send := func(chatID string) (dashboard.Chat, error) {
+		return e.chat.Send(context.Background(), dashboard.ChatRequest{Text: "检查", Topic: dashboard.ChatTopicCheck, ChatID: chatID}, "tester")
+	}
+	first, err := send("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if _, err := send(first.ID); !errors.Is(err, dashboard.ErrChatBusy) {
+		t.Errorf("a running chat accepted a message: %v", err)
+	}
+	stopped, err := e.chat.Stop(first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stopped.Running || !slices.Contains(said(stopped), "stopped") || stopped.Agents["lead"].State != dashboard.ChatAgentFail {
+		t.Errorf("stopped chat = %+v", stopped)
+	}
+
+	for range maxRunningChats {
+		if _, err := send(""); err != nil {
+			t.Fatal(err)
+		}
+		<-started
+	}
+	if _, err := send(""); !errors.Is(err, dashboard.ErrChatBusy) {
+		t.Errorf("run limit not enforced: %v", err)
+	}
+
+	// A state file written mid-run is what a crash leaves behind.
+	e.chat.flush()
+	path := filepath.Join(filepath.Dir(e.cfg.Config.Storage.DBPath), consoleStateFile)
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("state file: %v %v", info, err)
+	}
+	next, err := newDashboardChat(e.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	chats := next.Chats()
+	if len(chats) != maxRunningChats+1 {
+		t.Fatalf("restart kept %d chats", len(chats))
+	}
+	cut, err := next.Chat(chats[0].ID)
+	if err != nil || cut.Running || !slices.Contains(said(cut), "lCut") {
+		t.Errorf("interrupted chat after restart = %+v, %v", cut, err)
+	}
+}
+
+func TestDashboardChatKeepsDamagedStateAside(t *testing.T) {
+	e := newChatTestEnv(t, core.EnforcementModeObserve, nil)
+	path := filepath.Join(filepath.Dir(e.cfg.Config.Storage.DBPath), consoleStateFile)
+	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	next, err := newDashboardChat(e.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if raw, err := os.ReadFile(path + ".damaged"); err != nil || string(raw) != "{broken" {
+		t.Errorf("damaged state was not kept: %q %v", raw, err)
+	}
+}
+
+func TestDashboardChatBlockingMode(t *testing.T) {
+	ctx := context.Background()
+	e := newChatTestEnv(t, core.EnforcementModeApproveOnly, nil)
+	mode := func() string { return e.home(t).Blocking.Mode }
+	if err := e.chat.SetBlockingMode(ctx, core.EnforcementModeAuto, "tester"); err == nil || mode() != core.EnforcementModeApproveOnly {
+		t.Errorf("mode rose above kyuu.yaml: %v, now %s", err, mode())
+	}
+	for _, m := range []string{core.EnforcementModeObserve, core.EnforcementModeApproveOnly} {
+		if err := e.chat.SetBlockingMode(ctx, m, "tester"); err != nil || mode() != m {
+			t.Errorf("SetBlockingMode(%s) = %v, now %s", m, err, mode())
+		}
+	}
+	if err := e.chat.SetBlockingMode(ctx, "yolo", "tester"); !errors.Is(err, dashboard.ErrChatInvalid) {
+		t.Errorf("unknown mode: %v", err)
+	}
+	e.chat.cfg.EnforceRT = nil
+	if err := e.chat.SetBlockingMode(ctx, core.EnforcementModeObserve, "tester"); !errors.Is(err, dashboard.ErrChatInvalid) {
+		t.Errorf("without enforcement: %v", err)
+	}
+}
+
+// chatTestAI answers Chat requests and leaves every agent to its playbook.
+type chatTestAI struct {
+	mu      sync.Mutex
+	prompts []string
+	reply   func(req llm.CompletionRequest) (string, error)
+}
+
+func (a *chatTestAI) Provider() string { return "openai" }
+func (a *chatTestAI) Model() string    { return "test" }
+func (a *chatTestAI) Complete(_ context.Context, req llm.CompletionRequest) (llm.CompletionResponse, error) {
+	a.mu.Lock()
+	a.prompts = append(a.prompts, req.SystemPrompt+"\n"+req.UserPrompt)
+	a.mu.Unlock()
+	out, err := a.reply(req)
+	return llm.CompletionResponse{Content: out}, err
+}
+
+func withChatAI(ai *chatTestAI) func(*dashboardChatConfig) {
+	return func(c *dashboardChatConfig) {
+		c.LLMClient = ai
+		c.Config.LLM = core.LLMConfig{Provider: "openai", Model: "test"}
+	}
+}
+
+func TestDashboardChatAIAnswersWithoutSeeingNames(t *testing.T) {
+	ai := &chatTestAI{reply: func(req llm.CompletionRequest) (string, error) {
+		host := regexp.MustCompile(`HOST_\d+`).FindString(req.UserPrompt)
+		return `{"topic":"answer","id":"","answer":"` + host + ` 上有一个没人用的管理员账号。"}`, nil
+	}}
+	e := newChatTestEnv(t, core.EnforcementModeObserve, withChatAI(ai))
+	ch := e.ask(t, "host-01 怎么了？", "")
+	wantSaid(t, ch, chatTestHost+" 上有一个没人用的管理员账号。")
+	if len(ai.prompts) != 1 {
+		t.Fatalf("AI was called %d times", len(ai.prompts))
+	}
+	for _, secret := range []string{chatTestHost, chatTestAttacker, chatTestAccount} {
+		if strings.Contains(ai.prompts[0], secret) {
+			t.Errorf("the prompt contains %q:\n%s", secret, ai.prompts[0])
+		}
+	}
+}
+
+func TestDashboardChatAIIsHeldToTheTopics(t *testing.T) {
+	reply := ""
+	ai := &chatTestAI{reply: func(llm.CompletionRequest) (string, error) {
+		if reply == "" {
+			return "", errors.New("offline")
+		}
+		return reply, nil
+	}}
+	e := newChatTestEnv(t, core.EnforcementModeApproveOnly, withChatAI(ai))
+
+	wantSaid(t, e.ask(t, "有没有人入侵", ""), "lNoAI", "lIntrFound")
+	reply = "sure, running it now"
+	wantSaid(t, e.ask(t, "有没有人入侵", ""), "lNoAI", "lIntrFound")
+	reply = `{"topic":"run_command","id":"rm -rf /","answer":""}`
+	wantSaid(t, e.ask(t, "有没有人入侵", ""), "lHelp")
+
+	// Even when the AI picks the response topic, the block still waits for a person.
+	reply = `{"topic":"intrusion","id":"` + e.home(t).Intrusions[0].ID + `","answer":""}`
+	ch := e.ask(t, "处理掉", "")
+	wantSaid(t, ch, "lAsk")
+	if len(ch.Actions) != 1 || len(e.host.reqs) != 0 {
+		t.Errorf("actions %v, sent %v", ch.Actions, e.host.reqs)
+	}
+}
+
+func TestDashboardChatAIBudget(t *testing.T) {
+	ai := &chatTestAI{reply: func(llm.CompletionRequest) (string, error) { return `{"topic":"top","id":"","answer":""}`, nil }}
+	e := newChatTestEnv(t, core.EnforcementModeObserve, func(c *dashboardChatConfig) {
+		withChatAI(ai)(c)
+		c.Config.LLM.DailyTokenBudget = 10
+	})
+	wantSaid(t, e.ask(t, "哪个最急", ""), "lNoBudget", "lIntrFound")
+	if len(ai.prompts) != 0 {
+		t.Errorf("the AI was called %d times over budget", len(ai.prompts))
+	}
+}
+
+func TestDashboardChatEngines(t *testing.T) {
+	ctx := context.Background()
+	e := newChatTestEnv(t, core.EnforcementModeObserve, nil)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, llm.CLIExecutable(llm.ProviderClaudeCode)), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	current, engines := e.chat.Engines()
+	states := make(map[string]string)
+	for _, x := range engines {
+		states[x.ID] = x.State
+	}
+	want := map[string]string{"claude-code": "ready", "codex": "missing", "antigravity": "missing", "ollama": "missing", "api": "key", "rules": "none"}
+	for id, s := range want {
+		if states[id] != s {
+			t.Errorf("engine %s = %q, want %q", id, states[id], s)
+		}
+	}
+	if current != chatEngineRules {
+		t.Errorf("default engine = %q", current)
+	}
+	for _, id := range []string{"codex", "api", "bash"} {
+		if err := e.chat.SetEngine(ctx, id, "tester"); !errors.Is(err, dashboard.ErrChatInvalid) {
+			t.Errorf("SetEngine(%s) = %v", id, err)
+		}
+	}
+	if err := e.chat.SetEngine(ctx, llm.ProviderClaudeCode, "tester"); err != nil {
+		t.Fatal(err)
+	}
+	next, err := newDashboardChat(e.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if got, _ := next.Engines(); got != llm.ProviderClaudeCode {
+		t.Errorf("engine after restart = %q", got)
+	}
+
+	next.cfg.Global.NoLLM = true
+	if got, list := next.Engines(); got != chatEngineRules || len(list) != 1 {
+		t.Errorf("--no-llm offers %q %+v", got, list)
+	}
+	if err := next.SetEngine(ctx, llm.ProviderClaudeCode, "tester"); !errors.Is(err, dashboard.ErrChatInvalid) {
+		t.Errorf("--no-llm accepted an AI: %v", err)
+	}
+}
+
+func TestDashboardChatIntrusionSteps(t *testing.T) {
+	ctx := context.Background()
+	e := newChatTestEnv(t, core.EnforcementModeObserve, nil)
+	id := e.home(t).Intrusions[0].ID
+	if err := e.chat.SetIntrusionStep(ctx, id, 2, true, "tester"); err != nil {
+		t.Fatal(err)
+	}
+	if steps := e.home(t).Intrusions[0].Steps; !steps[2] {
+		t.Errorf("steps = %v", steps)
+	}
+	for _, bad := range []struct {
+		id   string
+		step int
+	}{{"000000000000", 0}, {id, 9}, {id, -1}} {
+		if err := e.chat.SetIntrusionStep(ctx, bad.id, bad.step, true, "tester"); !errors.Is(err, dashboard.ErrChatNotFound) {
+			t.Errorf("SetIntrusionStep(%s, %d) = %v", bad.id, bad.step, err)
+		}
+	}
+}
+
+// Every copy key the server sends must exist in the console's copy table.
+func TestDashboardChatCopyKeysExist(t *testing.T) {
+	copyJS, err := os.ReadFile(filepath.Join("..", "dashboard", "assets", "i18n.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyRe := regexp.MustCompile(`(?:copyText\(|Key: |key(?: :)?= |lure(?: :)?= )"(\w+)"`)
+	seen := 0
+	for _, name := range []string{"dashboard_chat.go", "dashboard_chat_run.go"} {
+		src, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range keyRe.FindAllStringSubmatch(string(src), -1) {
+			seen++
+			if !regexp.MustCompile(`(?m)^  ` + m[1] + `: \[`).Match(copyJS) {
+				t.Errorf("%s sends %q, which i18n.js does not have", name, m[1])
+			}
+		}
+	}
+	if seen < 25 {
+		t.Errorf("found only %d keys; the pattern no longer matches the code", seen)
+	}
+}
+
+func TestDashboardChatJSONShape(t *testing.T) {
+	raw, err := json.Marshal(dashboard.Chat{Agents: map[string]dashboard.ChatAgent{}, Messages: []dashboard.ChatMessage{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(raw); got != `{"id":"","title":"","running":false,"updated_at":"","agents":{},"messages":[]}` {
+		t.Errorf("chat JSON = %s", got)
+	}
+}

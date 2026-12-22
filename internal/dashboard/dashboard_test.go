@@ -268,90 +268,88 @@ func seedTestStore(t *testing.T) (*store.Store, core.Finding, core.Finding) {
 	return st, criticalFinding, orphanFinding
 }
 
+func openEmptyStore(t *testing.T) *store.Store {
+	t.Helper()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
 func TestMyntraDesignTokensAndCSSProhibitions(t *testing.T) {
 	css := dashboard.EmbeddedStylesCSS()
-	if strings.TrimSpace(css) == "" {
-		t.Fatal("embedded styles.css is empty")
+	light, dark, ok := strings.Cut(css, `:root[data-theme="dark"]`)
+	if !ok {
+		t.Fatal("styles.css has no dark theme")
 	}
-
-	// Test the canonical Myntra layered surface tokens, sidebar rail, topology/defense views, and accessible fallbacks.
-	requiredTokens := []string{
-		"--surface-page: #f2f1f5;", "--surface-page: #0f0f12;",
-		"--surface-chrome: #e8e7ec;", "--surface-chrome: #16161b;",
-		"--surface-card: #fafafc;", "--surface-card: #202026;",
-		"--surface-block: #f0eff3;", "--surface-block: #2b2b33;",
-		"--surface-inset: #e5e4ea;", "--surface-inset: #383842;",
-		"--accent-rose: #b83a73;", "--accent-rose: #e06b9e;",
-		"--divider:", "--mono:", "--plot:", "--secondary:",
-		"--critical:", "--warning:", "--pass:", "tabular-nums",
-		".sidebar-rail", ".nav-tab.is-active::before",
-		".report-columns", ".score-panel", ".finding-row-title",
-		".intrusion-header", ".incident[open]", ".zt-segment-na", "meter::-webkit-meter-bar",
-		".topology-svg", ".topology-inspector", ".defense-grid", ".stream-feed",
-		".chart-rules", "grid-template-columns: minmax(0, 1fr);",
-		`[data-accent="rose"]`, `[data-accent="blue"]`, `[data-accent="purple"]`,
-		`[data-accent="green"]`, `[data-accent="yellow"]`, `[data-accent="monochrome"]`,
-		`[data-accent-style="vivid"]`, `[data-accent-style="tinted"]`,
-		`[data-accent-style="soft"]`, `[data-accent-style="monochrome"]`,
-		":focus-visible", "2px solid var(--accent)", "prefers-reduced-motion: reduce",
-		"prefers-color-scheme: dark", "@media (max-width: 760px)", "@media print",
+	dark, _, _ = strings.Cut(dark, "}")
+	light, _, _ = strings.Cut(light, "}")
+	colour := regexp.MustCompile(`(--[\w-]+): (?:#|rgb)`)
+	for _, m := range colour.FindAllStringSubmatch(light, -1) {
+		if !strings.Contains(dark, m[1]+":") {
+			t.Errorf("the dark theme does not set %s", m[1])
+		}
 	}
-
-	for _, tok := range requiredTokens {
-		if !strings.Contains(css, tok) {
-			t.Errorf("styles.css missing required token %q", tok)
+	for _, want := range []string{
+		"--page: #f5eced;", "--card: #fff8f8;", "--accent: #b83a73;", "--intr:", "--good:",
+		":focus-visible", "prefers-reduced-motion: reduce", "@media (max-width:", "@keyframes beat",
+		`[data-accent="blue"]`, `[data-accent="purple"]`, `[data-accent="green"]`, `[data-accent="yellow"]`, `[data-accent="monochrome"]`,
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("styles.css is missing %q", want)
+		}
+	}
+	for _, m := range regexp.MustCompile(`var\((--[\w-]+)\)`).FindAllStringSubmatch(css, -1) {
+		if !strings.Contains(css, m[1]+":") {
+			t.Errorf("styles.css uses undefined %s", m[1])
 		}
 	}
 
-	// Strictly prohibited CSS constructs
 	// Remove Apple system font token "blinkmacsystemfont" before checking for prohibited "blink" animations.
 	lowerCSS := strings.ReplaceAll(strings.ToLower(css), "blinkmacsystemfont", "")
-	prohibitedCSS := []string{
-		`data-accent="red"`,
-		`data-accent="pink"`,
-		`data-accent="orange"`,
-		"backdrop-filter",
-		"-webkit-backdrop-filter",
-		"blur(",
-		"skeleton",
-		"shimmer",
-		"blink",
-		"scale(",
-		"text-shadow",
-		"font-weight: 300",
-		"font-weight: 500",
-		"font-weight: 800",
-		"font-weight: 900",
-		"@import",
-		"https://",
-		"http://",
-	}
-	for _, bad := range prohibitedCSS {
+	for _, bad := range []string{
+		`data-accent="red"`, `data-accent="pink"`, `data-accent="orange"`,
+		"backdrop-filter", "blur(", "skeleton", "shimmer", "blink", "text-shadow",
+		"font-weight: 300", "font-weight: 500", "font-weight: 800", "font-weight: 900",
+		"@import", "https://", "http://",
+	} {
 		if strings.Contains(lowerCSS, bad) {
 			t.Errorf("styles.css contains prohibited construct %q", bad)
 		}
 	}
-
-	js := dashboard.EmbeddedAppJS()
-	if strings.TrimSpace(js) == "" {
-		t.Fatal("embedded app.js is empty")
-	}
-	lowerJS := strings.ReplaceAll(strings.ToLower(js), "http://www.w3.org/2000/svg", "")
-	for _, badJS := range []string{
-		"https://",
-		"http://",
-		"backdrop-filter",
-		"innerhtml",
-		`"red"`,
-		`"pink"`,
-		`"orange"`,
-	} {
-		if strings.Contains(lowerJS, badJS) {
-			t.Errorf("app.js contains prohibited construct %q", badJS)
+	// The logo's heartbeat is the only thing that scales.
+	for _, line := range strings.Split(lowerCSS, "\n") {
+		if strings.Contains(line, "scale(") && !strings.HasPrefix(line, "@keyframes beat") {
+			t.Errorf("scaling outside the heartbeat: %s", line)
 		}
 	}
-	if !strings.Contains(js, `.remediation-block .copy-cmd-btn`) {
-		t.Errorf("app.js must scope command copying strictly to .remediation-block .copy-cmd-btn")
+}
+
+func TestScriptsWriteMarkupInOnePlace(t *testing.T) {
+	scripts := dashboard.EmbeddedScripts()
+	for _, name := range []string{"app.js", "chat.js", "i18n.js", "alerts.js", "html.js"} {
+		if strings.TrimSpace(scripts[name]) == "" {
+			t.Fatalf("%s is missing", name)
+		}
+	}
+	for name, js := range scripts {
+		lower := strings.ToLower(js)
+		for _, bad := range []string{"https://", "http://", "eval(", "new function", "outerhtml", "insertadjacenthtml", "document.write", ` style="`} {
+			if strings.Contains(lower, bad) {
+				t.Errorf("%s contains %q", name, bad)
+			}
+		}
+		if name != "html.js" && strings.Contains(lower, "innerhtml") {
+			t.Errorf("%s writes markup directly; use put() from html.js", name)
+		}
+		// constant() skips escaping, so it may only take the icon table.
+		for _, m := range regexp.MustCompile(`\bconstant\(([^)]*)\)`).FindAllStringSubmatch(js, -1) {
+			if name != "html.js" && m[1] != "P[n]" {
+				t.Errorf("%s passes %q to constant()", name, m[1])
+			}
+		}
 	}
 }
 
@@ -695,94 +693,47 @@ func TestAPIEndpointsDeepLinkAndCopyRestraint(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /findings/7f3e2a91 expected 200, got %d", rec.Code)
 	}
-	detailHTML := rec.Body.String()
-	for _, mustHave := range []string{
-		"Redis 6379 open to the internet",
-		"host-02 · public · verified · no auth",
-		"Fix · ZT-02/redis-bind-localhost",
-		"sudo systemctl restart redis-server",
-		"7f3e2a91 · 2026-12-06",
-		"kyuu show 7f3e2a91",
-	} {
-		if !strings.Contains(detailHTML, mustHave) {
-			t.Errorf("deep-link /findings/7f3e2a91 missing %q", mustHave)
-		}
+	if body := rec.Body.String(); !strings.Contains(body, `data-open="7f3e2a91"`) {
+		t.Errorf("deep link does not open the alert:\n%s", body)
 	}
 
-	// Unknown finding deep link -> 404 with operational-notice (warning role, NOT card-intrusion)
+	// Unknown finding deep link -> 404 that still loads the console
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, newLoopbackRequest(http.MethodGet, "/findings/deadbeef"))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("GET /findings/deadbeef expected 404, got %d", rec.Code)
 	}
-	notFoundHTML := rec.Body.String()
-	if !strings.Contains(notFoundHTML, "operational-notice") || strings.Contains(notFoundHTML, "card-intrusion") {
-		t.Errorf("404 operational notice must use warning container and never card-intrusion:\n%s", notFoundHTML)
+	if body := rec.Body.String(); !strings.Contains(body, `data-missing="alert"`) || !strings.Contains(body, `data-open=""`) {
+		t.Errorf("404 page:\n%s", body)
 	}
 }
 
-func TestFoldedPlainTextAIWithoutCopyButton(t *testing.T) {
+func TestHomeKeepsAITextApartFromCommands(t *testing.T) {
 	st, crit, _ := seedTestStore(t)
-	srv, err := dashboard.NewServer(dashboard.Config{
-		Store: st,
-		Now:   func() time.Time { return fixedNow },
-	})
-	if err != nil {
-		t.Fatalf("NewServer: %v", err)
-	}
-
-	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, newLoopbackRequest(http.MethodGet, "/findings/"+crit.ShortID()))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /findings/%s status=%d", crit.ShortID(), rec.Code)
-	}
-	htmlStr := rec.Body.String()
-
-	// 1. Deterministic Remediation block has <pre class="remediation-commands mono"><code>... and copy-cmd-btn
-	if !strings.Contains(htmlStr, `class="surface-block remediation-block"`) ||
-		!strings.Contains(htmlStr, `class="icon-btn copy-cmd-btn"`) ||
-		!strings.Contains(htmlStr, `<pre class="remediation-commands mono"><code>`) {
-		t.Fatalf("deterministic RemediationPlan.Commands must render monospace command block with copy button:\n%s", htmlStr)
-	}
-
-	// 2. AI explanation block (<details class="ai-fold">) MUST be folded by default (no 'open' attribute)
-	aiStart := strings.Index(htmlStr, `<details class="ai-fold"`)
-	if aiStart < 0 {
-		t.Fatalf("expected <details class=\"ai-fold\"> in rendered finding detail:\n%s", htmlStr)
-	}
-	aiEnd := strings.Index(htmlStr[aiStart:], `</details>`)
-	if aiEnd < 0 {
-		t.Fatal("unclosed <details> tag")
-	}
-	aiSection := htmlStr[aiStart : aiStart+aiEnd+len("</details>")]
-	openTagEnd := strings.Index(aiSection, ">")
-	if strings.Contains(aiSection[:openTagEnd], "open") {
-		t.Errorf("AIExplanation <details> must be folded by default (no 'open' attribute): %s", aiSection[:openTagEnd+1])
-	}
-
-	// 3. Inside AIExplanation: has AI badge, plain text <p class="ai-plain-text">, ZERO <pre>, ZERO <code>, ZERO copy button, ZERO disclaimers
-	if !strings.Contains(aiSection, `<span class="ai-badge">AI</span>`) {
-		t.Errorf("AI section missing AI badge:\n%s", aiSection)
-	}
-	if !strings.Contains(aiSection, `<p class="ai-plain-text">`) {
-		t.Errorf("AI section must render strictly inside plain-text <p class=\"ai-plain-text\">:\n%s", aiSection)
-	}
-	for _, forbiddenInAI := range []string{
-		"<pre",
-		"<code",
-		"copy-cmd-btn",
-		"data-commands",
-		"```",
-		"inaccurate",
-		"AI-generated",
-		"100%",
-		"guaranteed",
-		"!",
-	} {
-		if strings.Contains(strings.ToLower(aiSection), strings.ToLower(forbiddenInAI)) {
-			t.Errorf("AI section illegally contained %q:\n%s", forbiddenInAI, aiSection)
+	home := getHome(t, dashboard.Config{Store: st, Now: func() time.Time { return fixedNow }})
+	for _, a := range home.Alerts {
+		if a.ID != crit.ShortID() {
+			continue
 		}
+		if len(a.Commands) == 0 || !strings.HasPrefix(a.Commands[0], "sudo ") {
+			t.Errorf("commands = %q", a.Commands)
+		}
+		if a.AI == "" {
+			t.Error("the AI explanation is missing")
+		}
+		for _, bad := range []string{"```", "`", "inaccurate", "AI-generated", "100%", "guaranteed", "!", "\n"} {
+			if strings.Contains(a.AI, bad) {
+				t.Errorf("AI text contains %q: %s", bad, a.AI)
+			}
+		}
+		for _, c := range a.Commands {
+			if strings.Contains(c, "FLUSHALL") || strings.Contains(c, "rm -rf") {
+				t.Errorf("a command from the AI text reached the fix: %s", c)
+			}
+		}
+		return
 	}
+	t.Fatalf("alert %s is missing from %+v", crit.ShortID(), home.Alerts)
 }
 
 func TestXSSPromptInjectionRawSecretPreventionAndHTMLStructure(t *testing.T) {
@@ -873,6 +824,7 @@ func TestXSSPromptInjectionRawSecretPreventionAndHTMLStructure(t *testing.T) {
 		"/?view=traps",
 		"/?view=recon",
 		"/findings/deadc0de",
+		"/api/v1/home",
 		"/api/v1/overview",
 		"/api/v1/topology",
 		"/api/v1/findings",
@@ -893,10 +845,6 @@ func TestXSSPromptInjectionRawSecretPreventionAndHTMLStructure(t *testing.T) {
 		`<svg onload=`,
 	}
 
-	tagStripper := regexp.MustCompile(`<[^>]+>`)
-	iconBtnRe := regexp.MustCompile(`<button[^>]*class="[^"]*icon-btn[^"]*"[^>]*>`)
-	insetElemRe := regexp.MustCompile(`<(div|span|button)[^>]*class="[^"]*(?:surface-inset|zt-segment-na|ai-badge|status-tag|option-chip)[^"]*"[^>]*>(.*?)</(?:div|span|button)>`)
-
 	for _, ep := range endpoints {
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, newLoopbackRequest(http.MethodGet, ep))
@@ -915,145 +863,51 @@ func TestXSSPromptInjectionRawSecretPreventionAndHTMLStructure(t *testing.T) {
 			continue
 		}
 
-		// HTML-specific design & accessibility checks:
-		// 1. Zero inline style="..." attributes and zero inline <script> bodies.
-		if strings.Contains(body, ` style="`) {
-			t.Errorf("GET %s contained inline style attribute violating StrictCSP", ep)
-		}
-
-		// 2. Every icon button has both title="..." and aria-label="...".
-		for _, btnTag := range iconBtnRe.FindAllString(body, -1) {
-			if !strings.Contains(btnTag, `title="`) || !strings.Contains(btnTag, `aria-label="`) {
-				t.Errorf("GET %s icon button missing title or aria-label: %s", ep, btnTag)
+		// The shell carries no data and no inline code; the browser draws every page from /api/v1/home.
+		for _, bad := range []string{` style="`, "onerror", "onload", "host-01", "198.51.100.99"} {
+			if strings.Contains(body, bad) {
+				t.Errorf("GET %s contains %q", ep, bad)
 			}
 		}
-
-		// 2b. Inset is the lowest surface tier — never nest HTML elements inside inset elements.
-		for _, m := range insetElemRe.FindAllStringSubmatch(body, -1) {
-			if len(m) >= 3 && strings.Contains(m[2], "<") {
-				t.Errorf("GET %s nested HTML element inside lowest-tier inset element: %s", ep, m[0])
+		for _, tag := range regexp.MustCompile(`<script[^>]*>`).FindAllString(body, -1) {
+			if !strings.Contains(tag, `src="/assets/`) {
+				t.Errorf("GET %s has an inline script: %s", ep, tag)
 			}
 		}
-
-		// 3. Zero prohibited brand clichés.
-		lowerBody := strings.ToLower(body)
-		for _, cliche := range []string{"padlock", "skull", "hooded", "matrix-rain", "neon"} {
-			if strings.Contains(lowerBody, cliche) {
-				t.Errorf("GET %s contained prohibited brand cliché %q", ep, cliche)
-			}
-		}
-
-		// 4. Visible text (stripping <!DOCTYPE html> and HTML tags) passes ui.ValidateCopy!
-		withoutDoctype := strings.Replace(body, "<!DOCTYPE html>", "", 1)
-		visibleText := tagStripper.ReplaceAllString(withoutDoctype, " ")
-		visibleText = strings.ReplaceAll(visibleText, "&#34;", `"`)
-		visibleText = strings.ReplaceAll(visibleText, "&#39;", `'`)
-		visibleText = strings.ReplaceAll(visibleText, "&lt;", "<")
-		visibleText = strings.ReplaceAll(visibleText, "&gt;", ">")
-		visibleText = strings.ReplaceAll(visibleText, "&amp;", "&")
-		if err := ui.ValidateCopy(visibleText); err != nil {
-			t.Errorf("GET %s visible copy violated copy rules: %v", ep, err)
-		}
-	}
-
-	// Verify active INTRUSION is pinned above Audit overview heading inside <main> on "/" and CRITICAL finding card NEVER uses card-intrusion.
-	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, newLoopbackRequest(http.MethodGet, "/"))
-	indexHTML := rec.Body.String()
-	intrIdx := strings.Index(indexHTML, `class="card-intrusion"`)
-	hdrIdx := strings.Index(indexHTML, `<h1 class="page-title">Audit overview</h1>`)
-	if intrIdx < 0 || hdrIdx < 0 || intrIdx > hdrIdx {
-		t.Errorf("active INTRUSION alert must be pinned above Audit overview heading on '/' (intrIdx=%d hdrIdx=%d)", intrIdx, hdrIdx)
-	}
-
-	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, newLoopbackRequest(http.MethodGet, "/findings/deadc0de"))
-	critDetailHTML := rec.Body.String()
-	if strings.Contains(critDetailHTML, "card-intrusion") {
-		t.Errorf("CRITICAL finding card must NEVER fill card with errorContainer (card-intrusion reserved strictly for INTRUSION)")
-	}
-	if !strings.Contains(critDetailHTML, "risk-critical-badge") {
-		t.Errorf("CRITICAL finding card must render small warningContainer badge (risk-critical-badge)")
 	}
 }
 
-func TestSSRViewsZeroTrustSegmentsDiffPreviewReconChartAndThemeModes(t *testing.T) {
+func TestShellAppearance(t *testing.T) {
 	st, _, _ := seedTestStore(t)
-	srv, err := dashboard.NewServer(dashboard.Config{
-		Store: st,
-		Now:   func() time.Time { return fixedNow },
-	})
-	if err != nil {
-		t.Fatalf("NewServer: %v", err)
+	get := func(cfg dashboard.Config, path string) string {
+		t.Helper()
+		cfg.Store, cfg.Now = st, func() time.Time { return fixedNow }
+		srv, err := dashboard.NewServer(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, newLoopbackRequest(http.MethodGet, path))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d", path, rec.Code)
+		}
+		return rec.Body.String()
 	}
-
-	// 1. Dark theme + optional allowed accent + tinted style SSR attributes
-	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, newLoopbackRequest(http.MethodGet, "/?theme=dark&accent=purple&style=tinted"))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /?theme=dark&accent=purple&style=tinted status=%d", rec.Code)
-	}
-	darkHTML := rec.Body.String()
-	for _, attr := range []string{
-		`data-theme="dark"`,
-		`data-accent="purple"`,
-		`data-accent-style="tinted"`,
-		`zt-segment-na`,
-		`class="report-columns"`,
-		`class="priorities"`,
-		`class="score-panel"`,
-		`class="zt-score-number"`,
-		`class="edition"`,
-		`<time class="page-meta tabular-nums"`,
+	for _, tc := range []struct {
+		cfg  dashboard.Config
+		path string
+		want []string
+	}{
+		{dashboard.Config{}, "/", []string{`data-theme="light"`, `data-accent="rose"`, `src="/assets/app.js"`, `href="/assets/kyuu-mark.png"`}},
+		{dashboard.Config{}, "/?theme=dark&accent=purple&style=tinted", []string{`data-theme="dark"`, `data-accent="purple"`, `data-accent-style="tinted"`}},
+		{dashboard.Config{Theme: "dark", Locale: "ja"}, "/", []string{`data-theme="dark"`, `data-locale="ja"`}},
 	} {
-		if !strings.Contains(darkHTML, attr) {
-			t.Errorf("SSR overview missing expected attribute/class %q", attr)
+		body := get(tc.cfg, tc.path)
+		for _, want := range tc.want {
+			if !strings.Contains(body, want) {
+				t.Errorf("GET %s is missing %s:\n%s", tc.path, want, body)
+			}
 		}
-	}
-
-	// Verify Appearance sheet never offers red, pink, or orange accents
-	for _, badOpt := range []string{`data-set-accent="red"`, `data-set-accent="pink"`, `data-set-accent="orange"`} {
-		if strings.Contains(darkHTML, badOpt) {
-			t.Errorf("Appearance sheet illegally offered prohibited accent %s", badOpt)
-		}
-	}
-
-	// 2. Traps view SSR renders Diff Preview (+ in diff-add, - in diff-remove) and defanged URLs only
-	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, newLoopbackRequest(http.MethodGet, "/?view=traps"))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /?view=traps status=%d", rec.Code)
-	}
-	trapsHTML := rec.Body.String()
-	if !strings.Contains(trapsHTML, `diff-line diff-add`) || !strings.Contains(trapsHTML, `diff-line diff-remove`) {
-		t.Errorf("Traps SSR missing Component 5 Diff Preview diff-add / diff-remove classes")
-	}
-	if strings.Contains(trapsHTML, "https://canary.kyuu.example") {
-		t.Errorf("Traps SSR leaked raw clickable decoy URL")
-	}
-
-	// 3. Recon view SSR renders 2-series SVG chart (svg-bar-s1, svg-bar-s2) and neutral table (zero warning/error classes)
-	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, newLoopbackRequest(http.MethodGet, "/?view=recon"))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /?view=recon status=%d", rec.Code)
-	}
-	reconHTML := rec.Body.String()
-	for _, expected := range []string{
-		`class="recon-chart-svg"`,
-		`class="chart-rules"`,
-		`class="svg-bar-s1"`,
-		`class="svg-bar-s2"`,
-		`class="recon-table"`,
-		`AS14061`,
-		`/.env`,
-	} {
-		if !strings.Contains(reconHTML, expected) {
-			t.Errorf("Recon SSR missing %q", expected)
-		}
-	}
-	if strings.Contains(reconHTML, "card-intrusion") || strings.Contains(reconHTML, "risk-critical-badge") || strings.Contains(reconHTML, "risk-high") {
-		t.Errorf("Recon SSR must use strictly neutral colors without intrusion/warning classes")
 	}
 }
 
