@@ -9,11 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/crypto/ssh"
 
@@ -33,8 +36,45 @@ var (
 	// ErrVaultRequired is returned when an SSH target requires a private key from Vault but Vault is nil.
 	ErrVaultRequired = errors.New("collectors: encrypted Vault required to resolve SSH private_key_vault_ref")
 	// ErrHostKeyVerificationRequired is returned when neither KnownHostsPath nor HostKeyCallback is provided.
-	ErrHostKeyVerificationRequired = errors.New("collectors: SSH host key verification required (set known_hosts_path or HostKeyCallback)")
+	ErrHostKeyVerificationRequired = errors.New("collectors: target has no known_hosts_path")
 )
+
+// DefaultKnownHostsPath is the known_hosts file OpenSSH keeps for the current user.
+const DefaultKnownHostsPath = "~/.ssh/known_hosts"
+
+// HostKeyError reports a server key that the known_hosts file does not confirm.
+type HostKeyError struct {
+	Addr    string // dialed host:port
+	Path    string // known_hosts file
+	Changed bool   // the file lists another key for this host
+}
+
+func (e *HostKeyError) Error() string {
+	if e.Changed {
+		return fmt.Sprintf("collectors: ssh host key mismatch for %s: the server's key is not the one in %s; find out why it changed before connecting", e.Addr, e.Path)
+	}
+	return fmt.Sprintf("collectors: unknown ssh host %s: %s", e.Addr, KnownHostsSteps(e.Addr, e.Path))
+}
+
+// KnownHostsSteps says how to add the host key of addr (host:port) to the known_hosts file path.
+func KnownHostsSteps(addr, path string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		host, port = addr, "22"
+	}
+	return fmt.Sprintf("run `ssh-keyscan -p %s %s >> %s`, then compare the fingerprint with the server's", port, shellWord(host), shellWord(path))
+}
+
+// shellWord quotes s for a POSIX shell when it has characters a shell would interpret.
+func shellWord(s string) string {
+	plain := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("_-./:@%+=,~", r)
+	}
+	if s != "" && strings.IndexFunc(s, func(r rune) bool { return !plain(r) }) < 0 {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
 
 // SSHCollector connects over SSH using the restricted kyuu-ro forced-command key from security.Vault,
 // parses ===KYUU_SECTION:...=== output, and optionally queries the read-only docker-socket-proxy.
@@ -89,7 +129,12 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 		return nil, fmt.Errorf("collectors: parse ssh private key for %q: %w", target.ID, err)
 	}
 
-	hkCallback, knownHosts, err := c.resolveHostKeyCallback(target)
+	port := target.SSHPort
+	if port <= 0 {
+		port = 22
+	}
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	hkCallback, knownHosts, err := c.resolveHostKeyCallback(target, addr)
 	if err != nil {
 		return nil, err
 	}
@@ -98,11 +143,6 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 	if user == "" {
 		user = DefaultSSHCollectorUser
 	}
-	port := target.SSHPort
-	if port <= 0 {
-		port = 22
-	}
-	addr := net.JoinHostPort(host, strconv.Itoa(port))
 
 	timeout := c.ConnectTimeout
 	if timeout <= 0 {
@@ -129,6 +169,10 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 	clientConn, chans, reqs, err := ssh.NewClientConn(rawConn, addr, sshCfg)
 	if err != nil {
 		_ = rawConn.Close()
+		var hostKeyErr *HostKeyError
+		if errors.As(err, &hostKeyErr) {
+			return nil, hostKeyErr
+		}
 		return nil, fmt.Errorf("collectors: ssh handshake %s: %w", addr, err)
 	}
 	client := ssh.NewClient(clientConn, chans, reqs)
@@ -206,11 +250,12 @@ func (c *SSHCollector) dial(ctx context.Context, addr string, timeout time.Durat
 	return d.DialContext(ctx, "tcp", addr)
 }
 
-// resolveHostKeyCallback returns the host key callback for target. When verification comes from a
-// known_hosts file, the parsed file is returned too so the caller can restrict HostKeyAlgorithms.
-func (c *SSHCollector) resolveHostKeyCallback(target core.TargetConfig) (ssh.HostKeyCallback, *KnownHosts, error) {
-	if strings.TrimSpace(target.KnownHostsPath) != "" {
-		kh, err := LoadKnownHosts(target.KnownHostsPath)
+// resolveHostKeyCallback returns the host key callback for target, dialed at addr. When verification
+// comes from a known_hosts file, the parsed file is returned too so the caller can restrict
+// HostKeyAlgorithms.
+func (c *SSHCollector) resolveHostKeyCallback(target core.TargetConfig, addr string) (ssh.HostKeyCallback, *KnownHosts, error) {
+	if path := strings.TrimSpace(target.KnownHostsPath); path != "" {
+		kh, err := LoadKnownHostsFor(addr, path)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -219,7 +264,7 @@ func (c *SSHCollector) resolveHostKeyCallback(target core.TargetConfig) (ssh.Hos
 	if c.HostKeyCallback != nil {
 		return c.HostKeyCallback, nil, nil
 	}
-	return nil, nil, ErrHostKeyVerificationRequired
+	return nil, nil, fmt.Errorf("%w: %s and set known_hosts_path in kyuu.yaml", ErrHostKeyVerificationRequired, KnownHostsSteps(addr, DefaultKnownHostsPath))
 }
 
 // KnownHosts is a parsed OpenSSH known_hosts file used for strict host key verification.
@@ -245,8 +290,32 @@ type knownHostPattern struct {
 	hash   []byte
 }
 
-// LoadKnownHosts reads and parses an OpenSSH known_hosts file.
+// ExpandHome replaces a leading ~ in path with the home directory of the current user.
+func ExpandHome(path string) string {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return path
+	}
+	return filepath.Join(home, path[1:])
+}
+
+// LoadKnownHostsFor is LoadKnownHosts for a connection to addr (host:port): when the file does not
+// exist, the error says how to create it.
+func LoadKnownHostsFor(addr, path string) (*KnownHosts, error) {
+	path = ExpandHome(path)
+	kh, err := LoadKnownHosts(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("collectors: known_hosts: %w: %s", fs.ErrNotExist, KnownHostsSteps(addr, path))
+	}
+	return kh, err
+}
+
+// LoadKnownHosts reads and parses an OpenSSH known_hosts file. A leading ~ is the home directory.
 func LoadKnownHosts(path string) (*KnownHosts, error) {
+	path = ExpandHome(path)
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("collectors: read known_hosts %q: %w", path, err)
@@ -310,9 +379,9 @@ func (k *KnownHosts) HostKeyCallback() ssh.HostKeyCallback {
 			return nil
 		}
 		if matchedHost {
-			return fmt.Errorf("collectors: ssh host key mismatch for %s", hostname)
+			return &HostKeyError{Addr: hostname, Path: k.path, Changed: true}
 		}
-		return fmt.Errorf("collectors: unknown ssh host %s (not present in %s)", hostname, k.path)
+		return &HostKeyError{Addr: hostname, Path: k.path}
 	}
 }
 

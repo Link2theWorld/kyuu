@@ -36,15 +36,23 @@ var windowsLawSections = map[core.ZeroTrustLawID][]string{
 	core.LawZT06: {winSectionServices, winSectionTasks, winSectionDefender, winSectionACL, winSectionUsers},
 }
 
-// CoverageFor returns the evidence a law may count as checked, and the number of Windows hosts left
-// out of it: hosts where a section the law depends on was not collected in full. Facts observed from
-// outside a host stay. Without such hosts eval is returned unchanged.
+// CoverageFor returns the evidence a law may count as checked, and the number of hosts left out of it:
+// Windows hosts where a section the law depends on was not collected in full and, for ZT-02, hosts
+// whose listening sockets could not be read. Facts observed from outside a host stay. Without such
+// hosts eval is returned unchanged.
 func CoverageFor(eval core.EvalContext, law core.ZeroTrustLawID) (core.EvalContext, int) {
 	sections := windowsLawSections[law]
 	if len(sections) == 0 {
 		return eval, 0
 	}
 	partial := partialWindowsTargets(eval, sections)
+	if law == core.LawZT02 {
+		for _, f := range eval.FactsOfKind("host.meta") {
+			if core.SocketsUncollected(f) {
+				partial[f.TargetID] = true
+			}
+		}
+	}
 	if len(partial) == 0 {
 		return eval, 0
 	}

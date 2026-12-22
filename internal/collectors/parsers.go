@@ -856,25 +856,47 @@ type SocketEntry struct {
 	ExternalVerified bool
 }
 
-// ParseListeningSockets parses either `ss -tulnp` table output or kyuu-readonly-collect.sh TSV lines.
+// ParseListeningSockets parses `ss -tulnp`, `netstat -tulnp`, or `netstat -an` table output, or
+// kyuu-readonly-collect.sh TSV lines.
 func ParseListeningSockets(content string) []SocketEntry {
-	var out []SocketEntry
+	out, _ := parseListeningSockets(content)
+	return out
+}
+
+// parseListeningSockets also reports whether content shows the sockets of the host: it has a socket,
+// or a table without one in which every TCP and UDP row was understood.
+func parseListeningSockets(content string) (out []SocketEntry, collected bool) {
 	seen := make(map[string]bool)
+	table, unread := false, false
 
 	for _, rawLine := range strings.Split(content, "\n") {
 		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "Netid") || strings.HasPrefix(line, "Proto") {
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "#") || strings.HasPrefix(line, "Netid") || strings.HasPrefix(line, "Proto") {
+			table = true
 			continue
 		}
 
 		var entry SocketEntry
 		var ok bool
-		if strings.Contains(line, "\t") {
+		fields := strings.Fields(line)
+		switch {
+		case strings.Contains(line, "\t"):
 			entry, ok = parseCompactSocketLine(line)
-		} else {
+		case len(fields) >= 5 && isDecimal(fields[1]) && isDecimal(fields[2]):
+			entry, ok = parseNetstatSocketLine(fields)
+		default:
 			entry, ok = parseSSSocketLine(line)
 		}
-		if !ok || entry.Port <= 0 {
+		if !ok {
+			proto := strings.ToLower(fields[0])
+			unread = unread || strings.HasPrefix(proto, "tcp") || strings.HasPrefix(proto, "udp")
+			continue
+		}
+		table = true
+		if entry.Port <= 0 {
 			continue
 		}
 		key := fmt.Sprintf("%s:%s:%d:%s", entry.Proto, entry.BindAddress, entry.Port, entry.Process)
@@ -884,8 +906,10 @@ func ParseListeningSockets(content string) []SocketEntry {
 		seen[key] = true
 		out = append(out, entry)
 	}
-	return out
+	return out, len(out) > 0 || table && !unread
 }
+
+// The socket line parsers return an entry without a port for a socket that is not listening.
 
 func parseCompactSocketLine(line string) (SocketEntry, bool) {
 	parts := strings.Split(line, "\t")
@@ -895,7 +919,7 @@ func parseCompactSocketLine(line string) (SocketEntry, bool) {
 	proto := strings.ToLower(strings.TrimSpace(parts[0]))
 	state := strings.ToUpper(strings.TrimSpace(parts[1]))
 	if proto == "tcp" && state != "LISTEN" {
-		return SocketEntry{}, false
+		return SocketEntry{}, true
 	}
 	host, iface, port, ok := splitBindAddrPort(strings.TrimSpace(parts[2]))
 	if !ok {
@@ -954,7 +978,7 @@ func parseSSSocketLine(line string) (SocketEntry, bool) {
 	}
 	state := strings.ToUpper(fields[1])
 	if baseProto == "tcp" && state != "LISTEN" {
-		return SocketEntry{}, false
+		return SocketEntry{}, true
 	}
 	localField := fields[4]
 	host, iface, port, ok := splitBindAddrPort(localField)
@@ -978,6 +1002,51 @@ func parseSSSocketLine(line string) (SocketEntry, bool) {
 	}
 	inferSocketServiceAndTunnel(&entry)
 	return entry, true
+}
+
+// parseNetstatSocketLine parses a net-tools or busybox row: Proto, Recv-Q, Send-Q, Local Address,
+// Foreign Address, State (empty for an unconnected UDP socket), PID/Program name (with -p).
+func parseNetstatSocketLine(fields []string) (SocketEntry, bool) {
+	var baseProto string
+	switch proto := strings.ToLower(fields[0]); {
+	case strings.HasPrefix(proto, "tcp"):
+		baseProto = "tcp"
+	case strings.HasPrefix(proto, "udp"):
+		baseProto = "udp"
+	default:
+		return SocketEntry{}, false
+	}
+	rest := fields[5:]
+	state := ""
+	if len(rest) > 0 && rest[0] != "-" && !strings.Contains(rest[0], "/") {
+		state = strings.ToUpper(rest[0])
+		rest = rest[1:]
+	}
+	if baseProto == "tcp" && state != "LISTEN" || baseProto == "udp" && state != "" {
+		return SocketEntry{}, true
+	}
+	host, iface, port, ok := splitBindAddrPort(fields[3])
+	if !ok {
+		return SocketEntry{}, false
+	}
+	entry := SocketEntry{
+		Proto:       baseProto,
+		BindAddress: host,
+		Interface:   iface,
+		Port:        port,
+	}
+	if len(rest) > 0 {
+		// A process that sets its own title shows as "812/postgres: master".
+		_, prog, _ := strings.Cut(rest[0], "/")
+		entry.Process = strings.TrimSuffix(prog, ":")
+	}
+	inferSocketServiceAndTunnel(&entry)
+	return entry, true
+}
+
+func isDecimal(s string) bool {
+	_, err := strconv.ParseUint(s, 10, 64)
+	return err == nil
 }
 
 func extractSSProcess(s string) (proc, cmd string) {

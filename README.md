@@ -412,7 +412,7 @@ enforcement:
 ./kyuu enforce on
 ```
 
-**Queued WAF rules.** `kyuu enforce approve <id>` applies a queued WAF rule. The approver must be listed in `cloudflare.waf.allowed_approvers` and `auto_defense.allow_waf_modify` must be true. `enforcement.mode` must be `auto` or `approve_only`. The rule is compiled again under the current configuration. If it differs from the queued rule, nothing is applied and a new action is queued. `applying` means the write is not confirmed; KYUU looks the rule up again after 2 minutes. Web console approvals use the identities `web:session` and `web:bearer`; list them to allow approval from the console. While `kyuu enforce off` or a stricter mode from the console is in effect, automatic defense follows it for WAF rules too.
+**Queued WAF rules.** `kyuu enforce approve <id>` applies a queued WAF rule. The approver must be listed in `cloudflare.waf.allowed_approvers` and `auto_defense.allow_waf_modify` must be true. `enforcement.mode` must be `auto` or `approve_only`. The rule is compiled again under the current configuration. If it differs from the queued rule, nothing is applied and a new action is queued. `applying` means the write is not confirmed; KYUU looks the rule up again after 2 minutes. Web console approvals use the identities `web:session`, `web:bearer`, and, without a login token, `web:loopback`; list them to allow approval from the console. While `kyuu enforce off` or a stricter mode from the console is in effect, automatic defense follows it for WAF rules too.
 
 Out-of-band blocking matches DNS queries on port 53, the TLS server name on port 443, and the HTTP `Host` header on port 80. QUIC, DNS over HTTPS or TLS, Encrypted Client Hello, and other ports are not matched. Hosts with `nftables` but no `iptables` command are not supported.
 
@@ -543,6 +543,17 @@ Set `platform: windows` on the target, or leave it empty to detect Windows from 
 
 ### 3. Run first audit, deploy traps, and start continuous monitoring
 
+Record the host key of each SSH target and compare its fingerprints with the server's. `kyuu init` sets `known_hosts_path` to `~/.ssh/known_hosts`, or to the file given with `--known-hosts`.
+
+```sh
+# On the KYUU host (for a port other than 22: -F "[203.0.113.10]:2222")
+ssh-keyscan -p 22 203.0.113.10 >> ~/.ssh/known_hosts
+ssh-keygen -l -F 203.0.113.10
+
+# On the server
+for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done
+```
+
 ```sh
 # Deterministic audit and Top-5 push
 ./kyuu audit --config kyuu.yaml
@@ -581,8 +592,8 @@ kyuu defend <target> [--mode <posture|hunt|ir>] [--auto-contain <observe|dry-run
 kyuu forensics capture <target> [--output-dir <dir>] [--ssh-key <path>] [--known-hosts <path>] [--encrypt]
 kyuu forensics verify <bundle.kyuu-evidence.tar.gz>
 
-kyuu init [--non-interactive] [--host <id=user@host:port>] [--ssh-key <path>] [--fixture-dir <dir>]
-          [--github-user <user>] [--trusted-key <pubkey-or-fp>]
+kyuu init [--non-interactive] [--host <id=user@host:port>] [--ssh-key <path>] [--known-hosts <path>]
+          [--fixture-dir <dir>] [--github-user <user>] [--trusted-key <pubkey-or-fp>]
           [--ntfy-url <url>] [--discord-webhook <url>] [--slack-webhook <url>]
           [--telegram-token <tok> --telegram-chat <id>] [--github-token <tok>]
           [--llm-api-key <key>] [--llm-provider <auto|anthropic|openai|gemini|deepseek|openai_compatible|vllm|ollama|claude-code|codex|antigravity|none>]
@@ -641,7 +652,7 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 
 | Section | Version | Key fields |
 |---|---|---|
-| `targets` | v0.1 | `id`, `type` (`ssh` / `local` / `fixture`), `host`, `public_ip`, `ssh_user`, `ssh_port`, `private_key_vault_ref`, `platform` (`linux` / `windows`; empty: detected from the SSH server banner), `enforce_ssh_user` (default `kyuu-enforce`), `enforce_key_vault_ref`, `docker_proxy_url`, `repo_paths`, `compose_paths`, `proxy_config_paths` |
+| `targets` | v0.1 | `id`, `type` (`ssh` / `local` / `fixture`), `host`, `public_ip`, `ssh_user`, `ssh_port`, `private_key_vault_ref`, `known_hosts_path`, `platform` (`linux` / `windows`; empty: detected from the SSH server banner), `enforce_ssh_user` (default `kyuu-enforce`), `enforce_key_vault_ref`, `docker_proxy_url`, `repo_paths`, `compose_paths`, `proxy_config_paths` |
 | `trust` | v0.1 | `github_users`, `trusted_ssh_key_fingerprints`, `trusted_ssh_public_keys` |
 | `external_view` | v0.1 | `mode` (`none` / `shodan_internetdb` / `external_probe` / `both`), `probe_endpoint`, `probe_auth_vault_ref` |
 | `llm` | v0.1 | `provider` (`none` / `auto` / `anthropic` / `openai` / `gemini` / `deepseek` / `openai_compatible` / `vllm` / `ollama` / `claude-code` / `codex` / `antigravity`), `base_url`, `model`, `api_key_vault_ref`, `no_llm`, `daily_token_budget`, `monthly_token_budget` |

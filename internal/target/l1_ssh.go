@@ -42,7 +42,7 @@ var (
 	// ErrSSHAuthRequired is returned when no private key (Vault, PEM, path) or ssh-agent is available.
 	ErrSSHAuthRequired = errors.New("target: SSH authentication required (provide private key via Vault/PEM/path or SSH_AUTH_SOCK)")
 	// ErrSSHHostKeyVerificationRequired is returned when neither KnownHostsPath, TrustedHostKeyFingerprint, nor HostKeyCallback is set.
-	ErrSSHHostKeyVerificationRequired = errors.New("target: SSH host key verification required (set KnownHostsPath, TrustedHostKeyFingerprint, or HostKeyCallback)")
+	ErrSSHHostKeyVerificationRequired = errors.New("target: no known_hosts file or host key fingerprint given")
 	// ErrSSHHostKeyMismatch is returned when the remote SSH host key does not match TrustedHostKeyFingerprint.
 	ErrSSHHostKeyMismatch = errors.New("target: remote SSH host key fingerprint mismatch")
 	// ErrSSHOutputLimitExceeded is returned when stdout or stderr exceeds the bounded collection safety budget.
@@ -465,7 +465,8 @@ func (c *EphemeralSSHCollector) execSSH(ctx context.Context, target core.TargetC
 		defer agentCleanup()
 	}
 
-	hkCallback, knownHosts, err := c.resolveHostKeyCallback(target)
+	addr := net.JoinHostPort(req.Host, strconv.Itoa(req.Port))
+	hkCallback, knownHosts, err := c.resolveHostKeyCallback(target, addr)
 	if err != nil {
 		return SSHExecResult{}, err
 	}
@@ -474,7 +475,6 @@ func (c *EphemeralSSHCollector) execSSH(ctx context.Context, target core.TargetC
 	if timeout <= 0 {
 		timeout = defaultSSHConnectTimeout
 	}
-	addr := net.JoinHostPort(req.Host, strconv.Itoa(req.Port))
 
 	sshCfg := &ssh.ClientConfig{
 		User:            req.User,
@@ -684,6 +684,10 @@ func (c *EphemeralSSHCollector) connectSSH(ctx context.Context, addr string, tim
 		clientConn, chans, reqs, err := ssh.NewClientConn(rawConn, addr, &attempt)
 		if err != nil {
 			_ = rawConn.Close()
+			var hostKeyErr *collectors.HostKeyError
+			if errors.As(err, &hostKeyErr) {
+				return nil, presented, hostKeyErr
+			}
 			return nil, presented, fmt.Errorf("target: ssh handshake %s: %w", addr, err)
 		}
 		return ssh.NewClient(clientConn, chans, reqs), nil, nil
@@ -808,9 +812,10 @@ func parseSSHPrivateKey(pemBytes, passphrase []byte) (ssh.Signer, error) {
 	return ssh.ParsePrivateKey(pemBytes)
 }
 
-// resolveHostKeyCallback returns the host key callback for target. When verification comes from a
-// known_hosts file, the parsed file is returned too so the caller can restrict HostKeyAlgorithms.
-func (c *EphemeralSSHCollector) resolveHostKeyCallback(target core.TargetConfig) (ssh.HostKeyCallback, *collectors.KnownHosts, error) {
+// resolveHostKeyCallback returns the host key callback for target, dialed at addr. When verification
+// comes from a known_hosts file, the parsed file is returned too so the caller can restrict
+// HostKeyAlgorithms.
+func (c *EphemeralSSHCollector) resolveHostKeyCallback(target core.TargetConfig, addr string) (ssh.HostKeyCallback, *collectors.KnownHosts, error) {
 	if fp := strings.TrimSpace(c.TrustedHostKeyFingerprint); fp != "" {
 		cb, err := FingerprintHostKeyCallback(fp)
 		return cb, nil, err
@@ -820,7 +825,7 @@ func (c *EphemeralSSHCollector) resolveHostKeyCallback(target core.TargetConfig)
 		khPath = strings.TrimSpace(c.KnownHostsPath)
 	}
 	if khPath != "" {
-		kh, err := collectors.LoadKnownHosts(khPath)
+		kh, err := collectors.LoadKnownHostsFor(addr, khPath)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -829,7 +834,8 @@ func (c *EphemeralSSHCollector) resolveHostKeyCallback(target core.TargetConfig)
 	if c.HostKeyCallback != nil {
 		return c.HostKeyCallback, nil, nil
 	}
-	return nil, nil, ErrSSHHostKeyVerificationRequired
+	return nil, nil, fmt.Errorf("%w: %s and pass --known-hosts or set known_hosts_path in kyuu.yaml",
+		ErrSSHHostKeyVerificationRequired, collectors.KnownHostsSteps(addr, collectors.DefaultKnownHostsPath))
 }
 
 // FingerprintHostKeyCallback builds a strict ssh.HostKeyCallback verifying the server host key against
@@ -1462,7 +1468,7 @@ echo "===KYUU_SECTION:listening_sockets==="
 if command -v ss >/dev/null 2>&1; then
     ss -tulnp 2>/dev/null || ss -tuln 2>/dev/null || true
 elif command -v netstat >/dev/null 2>&1; then
-    netstat -tulnp 2>/dev/null || netstat -an 2>/dev/null || true
+    netstat -tulnpW 2>/dev/null || netstat -tulnp 2>/dev/null || netstat -an 2>/dev/null || true
 fi
 
 echo "===KYUU_SECTION:firewall==="

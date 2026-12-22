@@ -802,6 +802,7 @@ func collectFacts(ctx context.Context, reg *core.Registry, cfg *core.Config, rou
 		allFacts = append(allFacts, tFacts...)
 		targetIDs = append(targetIDs, target.ID)
 		round.ok(target.ID)
+		round.checkSockets(target, tFacts)
 	}
 	return allFacts, targetIDs, nil
 }

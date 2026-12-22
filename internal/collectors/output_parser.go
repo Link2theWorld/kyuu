@@ -68,7 +68,8 @@ func (p CollectorOutputParser) Parse(target core.TargetConfig, raw string) ([]co
 	}
 	tunnels := ParseTunnels(sections["tunnels"])
 	fw := ParseFirewall(sections["firewall"])
-	sockets := ParseListeningSockets(sections["listening_sockets"])
+	socketsRaw, hasSocketSection := sections["listening_sockets"]
+	sockets, socketsRead := parseListeningSockets(socketsRaw)
 	sockets, packages = EnrichSocketsAndPackages(sockets, packages, tunnels, fw, nil)
 	proxyRoutes := ParseProxyConfigsSection(sections["proxy_configs"])
 	envSecrets := ParseEnvMetadataSection(sections["env_metadata"])
@@ -80,9 +81,13 @@ func (p CollectorOutputParser) Parse(target core.TargetConfig, raw string) ([]co
 	}
 
 	var facts []core.Fact
-	facts = append(facts, buildHostMetaFact(
+	meta := buildHostMetaFact(
 		cid, targetID, hostname, target.PublicIP, osID, osVer, ecosystem, histDaysPtr, lastlog.EarliestObservedAt, collectedAt,
-	))
+	)
+	if hasSocketSection && !socketsRead {
+		meta.Data[core.HostMetaSocketsUncollected] = true
+	}
+	facts = append(facts, meta)
 
 	// Index authorized keys by user to recognize forced-command-only accounts (like kyuu-ro).
 	keysByUser := make(map[string][]AuthorizedKeyEntry)

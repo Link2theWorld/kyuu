@@ -93,6 +93,7 @@ func (c *FixtureCollector) Collect(ctx context.Context, target core.TargetConfig
 
 	// Fallback: raw rootfs tree inside fixture directory
 	lc := NewLocalCollector()
+	lc.CommandRunner = nil
 	localTarget := target
 	localTarget.LocalRoot = dir
 	facts, err := lc.Collect(ctx, localTarget)

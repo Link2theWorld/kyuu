@@ -353,6 +353,7 @@ func runInitCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 	)
 	fs.Var(&hosts, "host", "Target SSH host specification (id=user@host:port)")
 	fs.StringVar(&opts.SSHKeyPath, "ssh-key", "", "Path to SSH private key to encrypt into vault")
+	fs.StringVar(&opts.KnownHostsPath, "known-hosts", "", "Path to OpenSSH known_hosts file for host-key verification (default ~/.ssh/known_hosts)")
 	fs.Var(&fixtureDirs, "fixture-dir", "Path to deterministic fixture host or bundle directory")
 	fs.Var(&localRoots, "local-root", "Path to local filesystem root to inspect in read-only mode")
 	fs.Var(&ghUsers, "github-user", "Registered GitHub username for SSH public key verification")
@@ -1130,7 +1131,8 @@ Flags:
 	case "init":
 		_, _ = fmt.Fprint(w, `Usage:
   kyuu init [--non-interactive]
-            [--host <id=user@host:port>] [--ssh-key <path>] [--fixture-dir <dir>] [--local-root <dir>]
+            [--host <id=user@host:port>] [--ssh-key <path>] [--known-hosts <path>]
+            [--fixture-dir <dir>] [--local-root <dir>]
             [--github-user <user>] [--trusted-key <pubkey-or-fp>]
             [--ntfy-url <url>] [--ntfy-token <tok>] [--discord-webhook <url>] [--slack-webhook <url>]
             [--telegram-token <tok>] [--telegram-chat <id>] [--github-token <tok>]

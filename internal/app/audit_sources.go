@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/ad"
@@ -49,6 +50,9 @@ var crossSourceRules = map[string][]string{
 	identity.RuleNoTrustBaseline:        {core.SourceKindTrust, core.SourceKindOrg},
 }
 
+// errSocketsNotRead is the failure recorded for a collected target without its listening sockets.
+var errSocketsNotRead = errors.New("listening ports not read: no usable ss or netstat output")
+
 // fatalSourceErrors still abort the audit when one source returns them: a missing Vault, Vault key,
 // or credential reference is a configuration error, not a source outage.
 var fatalSourceErrors = []error{
@@ -79,6 +83,7 @@ type auditRound struct {
 	failedKeys  map[string]bool
 	okKeys      map[string]bool
 	collected   map[string]bool
+	noSockets   map[string]bool // hosts collected without their listening sockets
 }
 
 func newAuditRound() *auditRound {
@@ -86,6 +91,7 @@ func newAuditRound() *auditRound {
 		failedKinds: make(map[string]bool),
 		failedKeys:  make(map[string]bool),
 		okKeys:      make(map[string]bool),
+		noSockets:   make(map[string]bool),
 	}
 }
 
@@ -106,6 +112,16 @@ func (r *auditRound) fail(ctx context.Context, src sourceRef, err error) error {
 	r.failedKinds[src.kind] = true
 	r.failedKeys[src.key] = true
 	return nil
+}
+
+// checkSockets records a failure when the listening sockets of a collected target could not be
+// read. The other facts of the target count as collected.
+func (r *auditRound) checkSockets(target core.TargetConfig, facts []core.Fact) {
+	if r == nil || !slices.ContainsFunc(facts, core.SocketsUncollected) {
+		return
+	}
+	r.failed = append(r.failed, core.NewSourceFailure(core.SourceKindTarget, target.ID, string(target.Type), errSocketsNotRead))
+	r.noSockets[target.ID] = true
 }
 
 // ok records a source collected without error.
@@ -174,14 +190,16 @@ func (r *auditRound) dropUncertain(findings []core.Finding) []core.Finding {
 }
 
 // keepUnseen decides whether an active finding that this partial round did not observe keeps its
-// status. It is marked fixed only when its Asset.Host was collected without error, no offline
-// snapshot failed, and, for a cross-source rule, no other input failed. Everything else keeps its
-// status, so no false fixed state, ticket auto-close, or lapsed block renewal follows an outage.
+// status. It is marked fixed only when its Asset.Host was collected without error, for a ZT-02 rule
+// with its listening sockets, no offline snapshot failed, and, for a cross-source rule, no other
+// input failed. Everything else keeps its status, so no false fixed state, ticket auto-close, or
+// lapsed block renewal follows an outage.
 func (r *auditRound) keepUnseen(f core.Finding) bool {
 	if r.failedKinds[core.SourceKindOffline] || r.crossInputFailed(f.RuleID) {
 		return true
 	}
-	return !r.collected[strings.TrimSpace(f.Asset.Host)]
+	host := strings.TrimSpace(f.Asset.Host)
+	return !r.collected[host] || r.noSockets[host] && strings.HasPrefix(f.RuleID, "zt02.")
 }
 
 // keepFunc returns keepUnseen for UpsertPartialScanFindings, or nil when every source was collected.
