@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -136,8 +137,37 @@ func TestEphemeralSSHCollector_Ed25519OnlyKnownHostsAgainstMultiKeyServer(t *tes
 		t.Fatalf("hashed ed25519-only known_hosts: CollectSpec failed: %v", err)
 	}
 	otherEd, _ := generateEd25519KeyPEM(t)
-	if err := collect(hostToken, otherEd.PublicKey()); err == nil || !strings.Contains(err.Error(), "host key mismatch") {
-		t.Fatalf("expected host key mismatch, got %v", err)
+	if err := collect(hostToken, otherEd.PublicKey()); err == nil || !strings.Contains(err.Error(), "host key mismatch") || strings.Contains(err.Error(), "ssh-keyscan") {
+		t.Fatalf("expected host key mismatch without a command to add the key, got %v", err)
+	}
+	if err := collect("192.0.2.1", edHost.PublicKey()); err == nil || !strings.Contains(err.Error(), "unknown ssh host 127.0.0.1:"+portStr+": run `ssh-keyscan -p "+portStr+" 127.0.0.1 >> ") {
+		t.Fatalf("expected the command for an unknown host, got %v", err)
+	}
+}
+
+func TestEphemeralSSHCollector_MissingKnownHostsSaysWhatToDo(t *testing.T) {
+	_, clientPEM := generateEd25519KeyPEM(t)
+	spec, err := target.Resolve("triage@192.0.2.10:2222")
+	if err != nil {
+		t.Fatal(err)
+	}
+	collect := func(khPath string) error {
+		col := target.NewEphemeralSSHCollector(nil)
+		col.UseSSHAgent = false
+		col.PrivateKeyPEM = clientPEM
+		col.KnownHostsPath = khPath
+		_, err := col.CollectSpec(context.Background(), spec)
+		return err
+	}
+	err = collect("")
+	if !errors.Is(err, target.ErrSSHHostKeyVerificationRequired) ||
+		!strings.Contains(err.Error(), "run `ssh-keyscan -p 2222 192.0.2.10 >> ~/.ssh/known_hosts`") || !strings.Contains(err.Error(), "--known-hosts") {
+		t.Errorf("no known_hosts file: %v", err)
+	}
+	missing := filepath.Join(t.TempDir(), "known_hosts")
+	err = collect(missing)
+	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "run `ssh-keyscan -p 2222 192.0.2.10 >> "+missing+"`") {
+		t.Errorf("missing known_hosts file: %v", err)
 	}
 }
 

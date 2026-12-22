@@ -33,6 +33,7 @@ type stubConsoleController struct {
 	recentWakes  []dashboard.WakeSummaryView
 	missions     []dashboard.MissionJobView
 	failNextCall error
+	blocked      func(rec core.EnforcementRecord, actor string) string
 }
 
 func (m *stubConsoleController) DefenseSnapshot(_ context.Context) (dashboard.DefenseRuntimeSnapshot, error) {
@@ -63,6 +64,7 @@ func (m *stubConsoleController) DefenseSnapshot(_ context.Context) (dashboard.De
 		RecentWakes:     append([]dashboard.WakeSummaryView(nil), m.recentWakes...),
 		Missions:        append([]dashboard.MissionJobView(nil), m.missions...),
 		RecentAnomalies: append([]anomaly.AnomalyEvent(nil), m.anomalies...),
+		ApproveBlocked:  m.blocked,
 	}, nil
 }
 

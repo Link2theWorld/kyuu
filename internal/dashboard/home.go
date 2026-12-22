@@ -28,6 +28,7 @@ const (
 type HomeResponse struct {
 	GeneratedAt string                  `json:"generated_at"`
 	Interactive bool                    `json:"interactive"`
+	Identity    string                  `json:"identity"` // the name under which this page approves actions
 	Intrusions  []HomeIntrusion         `json:"intrusions"`
 	Alerts      []HomeAlert             `json:"alerts"`
 	Servers     []HomeServer            `json:"servers"`
@@ -126,7 +127,7 @@ func (s *Server) handleAPIHome(w http.ResponseWriter, r *http.Request) {
 		s.writeJSONError(w, http.StatusNotFound, "Not found")
 		return
 	}
-	home, err := s.buildHome(r.Context())
+	home, err := s.buildHome(r.Context(), requestAuditActor(r))
 	if err != nil {
 		s.writeJSONError(w, http.StatusInternalServerError, s.bundle.msg(KeyErrorLoadFailed))
 		return
@@ -135,9 +136,9 @@ func (s *Server) handleAPIHome(w http.ResponseWriter, r *http.Request) {
 }
 
 // Home returns the data behind GET /api/v1/home.
-func (s *Server) Home(ctx context.Context) (HomeResponse, error) { return s.buildHome(ctx) }
+func (s *Server) Home(ctx context.Context) (HomeResponse, error) { return s.buildHome(ctx, "") }
 
-func (s *Server) buildHome(ctx context.Context) (HomeResponse, error) {
+func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, error) {
 	now := s.now()
 	findings, err := s.cfg.Store.ListFindings(ctx, store.FindingFilter{})
 	if err != nil {
@@ -159,7 +160,7 @@ func (s *Server) buildHome(ctx context.Context) (HomeResponse, error) {
 	if err != nil {
 		return HomeResponse{}, err
 	}
-	defense, err := s.buildDefense(ctx)
+	defense, err := s.buildDefense(ctx, actor)
 	if err != nil {
 		return HomeResponse{}, err
 	}
@@ -167,6 +168,7 @@ func (s *Server) buildHome(ctx context.Context) (HomeResponse, error) {
 	out := HomeResponse{
 		GeneratedAt: now.Format(time.RFC3339),
 		Interactive: s.interactiveEnabled(),
+		Identity:    actor,
 		Alerts:      s.homeAlerts(findings),
 		Actions:     defense.RecentActions,
 		Blocking: HomeBlocking{
@@ -601,7 +603,7 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 			} else {
 				seen[id] = len(out.Intrusions)
 				done := steps[id].Steps(ev.TriggeredAt)
-				done[3] = done[3] || blockedIP[ip]
+				done[1] = done[1] || blockedIP[ip] // step 2 blocks the address
 				out.Intrusions = append(out.Intrusions, HomeIntrusion{
 					ID:      id,
 					Count:   1,

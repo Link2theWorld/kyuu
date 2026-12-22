@@ -28,6 +28,7 @@ type InitOptions struct {
 	NonInteractive       bool
 	Hosts                []string
 	SSHKeyPath           string
+	KnownHostsPath       string // known_hosts file for SSH targets; empty means collectors.DefaultKnownHostsPath
 	FixtureDirs          []string
 	LocalRoots           []string
 	GitHubUsers          []string
@@ -56,6 +57,7 @@ type InitResult struct {
 	LedgerPath           string
 	TargetInitScriptPath string
 	CollectorScriptPath  string
+	KnownHostsPath       string // empty without SSH targets
 	TargetsConfigured    int
 	NotifiersConfigured  int
 	ExternalViewMode     core.ExternalViewMode
@@ -124,6 +126,14 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 				return InitResult{}, err
 			}
 			cfg.Targets = append(cfg.Targets, t)
+		}
+	}
+	// The known_hosts file may not exist yet; the audit then says how to create it.
+	knownHosts := ""
+	if len(cfg.Targets) > 0 {
+		knownHosts = resolveKnownHostsPath(opts.KnownHostsPath)
+		for i := range cfg.Targets {
+			cfg.Targets[i].KnownHostsPath = knownHosts
 		}
 	}
 
@@ -380,6 +390,7 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 		LedgerPath:           cfg.Storage.LedgerPath,
 		TargetInitScriptPath: initScriptPath,
 		CollectorScriptPath:  collectScriptPath,
+		KnownHostsPath:       knownHosts,
 		TargetsConfigured:    len(cfg.Targets),
 		NotifiersConfigured:  len(cfg.Notifiers.Channels),
 		ExternalViewMode:     cfg.ExternalView.Mode,
@@ -391,6 +402,9 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 	_, _ = fmt.Fprintf(out, "   Encrypted vault %s\n", res.VaultPath)
 	_, _ = fmt.Fprintf(out, "   Target script   %s\n", res.TargetInitScriptPath)
 	_, _ = fmt.Fprintf(out, "   Targets         %d\n", res.TargetsConfigured)
+	if res.KnownHostsPath != "" {
+		_, _ = fmt.Fprintf(out, "   Known hosts     %s\n", res.KnownHostsPath)
+	}
 	_, _ = fmt.Fprintf(out, "   External view   %s\n", res.ExternalViewMode)
 
 	return res, nil
@@ -505,6 +519,23 @@ func anchorStoragePaths(cfg *core.Config, cfgPath string) {
 	cfg.Storage.DBPath = filepath.Join(dir, ".kyuu", "kyuu.db")
 	cfg.Storage.VaultPath = filepath.Join(dir, ".kyuu", "vault.enc")
 	cfg.Storage.LedgerPath = filepath.Join(dir, ".kyuu", "audit_ledger.jsonl")
+}
+
+// resolveKnownHostsPath returns the absolute path of the known_hosts file, so kyuu.yaml works from
+// any directory. Without a home directory a leading ~ stays and is resolved when the file is read.
+func resolveKnownHostsPath(raw string) string {
+	path := strings.TrimSpace(raw)
+	if path == "" {
+		path = collectors.DefaultKnownHostsPath
+	}
+	path = collectors.ExpandHome(path)
+	if strings.HasPrefix(path, "~") {
+		return path
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return path
 }
 
 func parseHostTargetSpec(raw string, index int) (core.TargetConfig, error) {

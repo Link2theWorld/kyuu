@@ -642,7 +642,7 @@ if [ -n "$ROOT_PREFIX" ] && [ -r "${ROOT_PREFIX}/network/listening_sockets.txt" 
 elif command -v ss >/dev/null 2>&1; then
     sudo -n /usr/bin/ss -tulnp 2>/dev/null || ss -tulnp 2>/dev/null || ss -tuln 2>/dev/null || true
 elif command -v netstat >/dev/null 2>&1; then
-    netstat -tulnp 2>/dev/null || netstat -an 2>/dev/null || true
+    netstat -tulnpW 2>/dev/null || netstat -tulnp 2>/dev/null || netstat -an 2>/dev/null || true
 fi
 
 # 8. firewall

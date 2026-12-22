@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/anomaly"
+	"github.com/Link2theWorld/kyuu/internal/cloudflare"
 	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
@@ -191,6 +192,8 @@ func (c *dashboardConsoleController) DefenseSnapshot(ctx context.Context) (dashb
 		snap.AutoDefenseEnabled = c.cfg.Config.AutoDefense.Enabled
 	}
 
+	snap.ApproveBlocked = c.approvalBlocker(ctx, containment.Mode(snap.EffectiveMode))
+
 	c.mu.Lock()
 	jobsCopy := make([]dashboard.MissionJobView, len(c.jobs))
 	copy(jobsCopy, c.jobs)
@@ -203,17 +206,129 @@ func (c *dashboardConsoleController) DefenseSnapshot(ctx context.Context) (dashb
 // ApproveEnforcement approves a pending enforcement action through the live Enforcer.
 func (c *dashboardConsoleController) ApproveEnforcement(ctx context.Context, id, actor string) (core.EnforcementRecord, error) {
 	if c.cfg.EnforceRT == nil || c.cfg.EnforceRT.enforcer == nil {
-		return core.EnforcementRecord{}, errors.New("enforcement runtime is not enabled")
+		return core.EnforcementRecord{}, errNoEnforcementRuntime
 	}
-	return c.cfg.EnforceRT.enforcer.Approve(ctx, id, actor, "web")
+	rec, err := c.cfg.EnforceRT.enforcer.Approve(ctx, id, actor, "web")
+	if errors.Is(err, containment.ErrEnforcementNoChannel) {
+		windows := func() map[string]bool { return c.cfg.EnforceRT.windowsTargets(ctx) }
+		return rec, &dashboard.CodedError{Code: c.missingChannel(rec, windows), Err: err}
+	}
+	return rec, codedEnforcementError(err)
 }
 
-// DenyEnforcement rejects a pending enforcement action through the live Enforcer.
+// DenyEnforcement rejects a pending enforcement action. Automatic defense queues actions without `enforcement:` in
+// kyuu.yaml as well, so rejecting one needs only the store and the ledger.
 func (c *dashboardConsoleController) DenyEnforcement(ctx context.Context, id, actor string) (core.EnforcementRecord, error) {
-	if c.cfg.EnforceRT == nil || c.cfg.EnforceRT.enforcer == nil {
-		return core.EnforcementRecord{}, errors.New("enforcement runtime is not enabled")
+	var enforcer *containment.Enforcer
+	if c.cfg.EnforceRT != nil {
+		enforcer = c.cfg.EnforceRT.enforcer
 	}
-	return c.cfg.EnforceRT.enforcer.Reject(ctx, id, actor, "web")
+	if enforcer == nil {
+		var err error
+		if enforcer, err = c.storeEnforcer(); err != nil {
+			return core.EnforcementRecord{}, err
+		}
+	}
+	rec, err := enforcer.Reject(ctx, id, actor, "web")
+	return rec, codedEnforcementError(err)
+}
+
+// storeEnforcer has no channel, so it can only close pending actions.
+func (c *dashboardConsoleController) storeEnforcer() (*containment.Enforcer, error) {
+	if c.cfg.Store == nil || c.cfg.Ledger == nil || c.cfg.Config == nil {
+		return nil, errNoEnforcementRuntime
+	}
+	_, maxTTL, _, err := c.cfg.Config.Enforcement.EffectiveTTLs()
+	if err != nil {
+		return nil, err
+	}
+	return containment.NewEnforcer(containment.EnforcerConfig{
+		Mode: containment.ModeObserve, MaxTTL: maxTTL, Store: c.cfg.Store, Ledger: c.cfg.Ledger, Actor: enforcementActor, Clock: c.cfg.Global.nowUTC,
+	})
+}
+
+// approvalBlocker returns the check behind DefenseRuntimeSnapshot.ApproveBlocked. It reads the configuration that this
+// process started with: a new channel needs a restart.
+func (c *dashboardConsoleController) approvalBlocker(ctx context.Context, mode containment.Mode) func(core.EnforcementRecord, string) string {
+	windows := sync.OnceValue(func() map[string]bool { return c.cfg.EnforceRT.windowsTargets(ctx) })
+	return func(rec core.EnforcementRecord, actor string) string {
+		if c.cfg.EnforceRT == nil || c.cfg.EnforceRT.enforcer == nil {
+			return dashboard.CodeNoRuntime
+		}
+		if code := c.missingChannel(rec, windows); code != "" {
+			return code
+		}
+		if mode != containment.ModeAuto && mode != containment.ModeApproveOnly {
+			return dashboard.CodePaused
+		}
+		if rec.Kind == string(containment.ActionWAFRule) {
+			cfg := c.cfg.EnforceRT.cfg
+			if !cfg.AutoDefense.AllowWAFModify {
+				return dashboard.CodeNoWAFModify
+			}
+			if _, ok := containment.MatchWAFApprover(cfg.Cloudflare.WAF.AllowedApprovers, actor); !ok && !containment.LocalWAFRule(rec) {
+				return dashboard.CodeNoApprover
+			}
+		}
+		return ""
+	}
+}
+
+// missingChannel names the channel that rec needs and that is not set up, or returns "".
+func (c *dashboardConsoleController) missingChannel(rec core.EnforcementRecord, windows func() map[string]bool) string {
+	rt := c.cfg.EnforceRT
+	if rec.Kind == string(containment.ActionWAFRule) {
+		local := containment.LocalWAFRule(rec)
+		switch {
+		case local && !rt.cfg.Enforcement.LocalWAF.Enabled:
+			return dashboard.CodeNoLocalWAF
+		case !local && !rt.cfg.Cloudflare.WAF.Enabled:
+			return dashboard.CodeNoEdge
+		}
+		return ""
+	}
+	cand, err := containment.DecodeCandidate(rec)
+	if err != nil || rt.enforcer.HasChannel(cand) {
+		return ""
+	}
+	for _, t := range rt.cfg.Targets {
+		if t.ID == cand.TargetID && t.Type == core.TargetTypeSSH && !windows()[t.ID] {
+			return dashboard.CodeNoHostChannel
+		}
+	}
+	if cand.Block != nil && cand.Block.Edge {
+		return dashboard.CodeNoEdge
+	}
+	return dashboard.CodeNoChannel
+}
+
+var errNoEnforcementRuntime = &dashboard.CodedError{Code: dashboard.CodeNoRuntime, Err: errors.New("enforcement runtime is not enabled")}
+
+// codedEnforcementError adds the code that the page translates.
+func codedEnforcementError(err error) error {
+	for _, known := range []struct {
+		err  error
+		code string
+	}{
+		{containment.ErrEnforcementNotPending, dashboard.CodeHandled},
+		{containment.ErrEnforcementNotActive, dashboard.CodeHandled},
+		{containment.ErrEnforcementApprovalExpired, dashboard.CodeLate},
+		{containment.ErrEnforcementPaused, dashboard.CodePaused},
+		{containment.ErrEnforcementRefused, dashboard.CodeRefused},
+		{containment.ErrWAFRuleRefused, dashboard.CodeRefused},
+		{containment.ErrWAFRuleRequeued, dashboard.CodeRuleChanged},
+		{containment.ErrWAFRuleUnconfirmed, dashboard.CodeUnconfirmed},
+		{containment.ErrWAFApprovalInProgress, dashboard.CodeUnconfirmed},
+		{containment.ErrWAFModifyDisabled, dashboard.CodeNoWAFModify},
+		{containment.ErrWAFApproverNotAllowed, dashboard.CodeNoApprover},
+		{cloudflare.ErrWAFActionDisabled, dashboard.CodeNoEdge},
+		{cloudflare.ErrLocalWAFDisabled, dashboard.CodeNoLocalWAF},
+	} {
+		if errors.Is(err, known.err) {
+			return &dashboard.CodedError{Code: known.code, Err: err}
+		}
+	}
+	return err
 }
 
 // RollbackEnforcement reverts an active WAF or host firewall enforcement record.
@@ -233,7 +348,7 @@ func (c *dashboardConsoleController) RollbackEnforcement(ctx context.Context, id
 		if useHotDeploy {
 			res, err := c.cfg.AutoDefSvc.Controller().RollbackAction(ctx, id, actor, reason)
 			if err != nil {
-				return core.EnforcementRecord{}, err
+				return core.EnforcementRecord{}, codedEnforcementError(err)
 			}
 			lookupID := firstNonEmpty(res.ActionID, id)
 			if c.cfg.Store != nil {
@@ -253,15 +368,16 @@ func (c *dashboardConsoleController) RollbackEnforcement(ctx context.Context, id
 		}
 	}
 	if c.cfg.EnforceRT == nil || c.cfg.EnforceRT.enforcer == nil {
-		return core.EnforcementRecord{}, errors.New("enforcement runtime is not enabled")
+		return core.EnforcementRecord{}, errNoEnforcementRuntime
 	}
-	return c.cfg.EnforceRT.enforcer.Rollback(ctx, id, actor)
+	rec, err := c.cfg.EnforceRT.enforcer.Rollback(ctx, id, actor)
+	return rec, codedEnforcementError(err)
 }
 
 // EnforcementOff activates the emergency kill-switch, rolling back active actions and entering observe mode.
 func (c *dashboardConsoleController) EnforcementOff(ctx context.Context, actor string) (dashboard.EnforcementToggleResult, error) {
 	if c.cfg.EnforceRT == nil || c.cfg.EnforceRT.enforcer == nil {
-		return dashboard.EnforcementToggleResult{}, errors.New("enforcement runtime is not enabled")
+		return dashboard.EnforcementToggleResult{}, errNoEnforcementRuntime
 	}
 	rep, err := c.cfg.EnforceRT.enforcer.Off(ctx, actor)
 	if err != nil {
@@ -280,7 +396,7 @@ func (c *dashboardConsoleController) EnforcementOff(ctx context.Context, actor s
 // EnforcementOn clears the emergency kill-switch so configured enforcement policy resumes.
 func (c *dashboardConsoleController) EnforcementOn(ctx context.Context, actor string) (dashboard.EnforcementToggleResult, error) {
 	if c.cfg.EnforceRT == nil || c.cfg.EnforceRT.enforcer == nil {
-		return dashboard.EnforcementToggleResult{}, errors.New("enforcement runtime is not enabled")
+		return dashboard.EnforcementToggleResult{}, errNoEnforcementRuntime
 	}
 	if err := c.cfg.EnforceRT.enforcer.On(ctx, actor); err != nil {
 		return dashboard.EnforcementToggleResult{}, err
@@ -622,7 +738,7 @@ func (c *dashboardConsoleController) StartWakeMission(ctx context.Context, req d
 			return "", err
 		}
 		if rec.Result != nil {
-			return fmt.Sprintf("Wake %s · %d WAF · %d firewall actions", rec.Status, rec.Result.WAFActionsCount, rec.Result.FWActionsCount), nil
+			return fmt.Sprintf("Wake %s · %d WAF · %d firewall actions", rec.Outcome(), rec.Result.WAFActionsCount, rec.Result.FWActionsCount), nil
 		}
 		return fmt.Sprintf("Wake %s · %s", rec.Status, firstNonEmpty(rec.Reason, string(cat))), nil
 	})

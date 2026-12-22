@@ -19,15 +19,16 @@ type CommandRunner func(ctx context.Context, name string, args ...string) ([]byt
 // LocalCollector inspects a local filesystem root (or chroot snapshot) in strictly read-only mode.
 type LocalCollector struct {
 	Now           func() time.Time
-	CommandRunner CommandRunner
+	CommandRunner CommandRunner // nil: files only
 	DockerClient  *DockerProxyCollector
 }
 
 // NewLocalCollector creates a read-only LocalCollector.
 func NewLocalCollector() *LocalCollector {
 	return &LocalCollector{
-		Now:          func() time.Time { return time.Now().UTC() },
-		DockerClient: NewDockerProxyCollector(nil),
+		Now:           func() time.Time { return time.Now().UTC() },
+		CommandRunner: systemRunner.run,
+		DockerClient:  NewDockerProxyCollector(nil),
 	}
 }
 
@@ -83,7 +84,7 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 
 	lastlogRaw, _ := readOptionalFile(filepath.Join(root, "var", "log", "lastlog.txt"))
 	if lastlogRaw == "" && root == "/" && c.CommandRunner != nil {
-		if out, rErr := c.CommandRunner(ctx, "lastlog"); rErr == nil {
+		if out, rErr := c.CommandRunner(ctx, lastlogCommand[0], lastlogCommand[1:]...); rErr == nil {
 			lastlogRaw = string(out)
 		}
 	}
@@ -131,14 +132,18 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 		ufwRaw, _ = readOptionalFile(filepath.Join(root, "network", "iptables.txt"))
 	}
 	fw := ParseFirewall(ufwRaw)
+	if ufwRaw == "" && root == "/" && c.CommandRunner != nil {
+		fw = readLiveFirewall(ctx, c.CommandRunner)
+	}
 
 	sockRaw, _ := readOptionalFile(filepath.Join(root, "network", "listening_sockets.txt"))
+	sockets, socketsRead := parseListeningSockets(sockRaw)
 	if sockRaw == "" && root == "/" && c.CommandRunner != nil {
-		if out, rErr := c.CommandRunner(ctx, "ss", "-tulnp"); rErr == nil {
-			sockRaw = string(out)
+		sockets, socketsRead = readLiveSockets(ctx, c.CommandRunner)
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 	}
-	sockets := ParseListeningSockets(sockRaw)
 	sockets = enrichSocketsWithLocalServiceConfigs(root, sockets)
 	sockets, packages = EnrichSocketsAndPackages(sockets, packages, tunnels, fw, ipToIface)
 
@@ -153,10 +158,15 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 	}
 
 	var facts []core.Fact
-	facts = append(facts, buildHostMetaFact(
+	meta := buildHostMetaFact(
 		c.ID(), targetID, hostname, target.PublicIP, osRel.ID, osRel.VersionID, osRel.Ecosystem,
 		histPtr, lastlog.EarliestObservedAt, now,
-	))
+	)
+	// A snapshot root may leave the file out; on the live root the sockets always belong to the result.
+	if !socketsRead && (root == "/" || sockRaw != "") {
+		meta.Data[core.HostMetaSocketsUncollected] = true
+	}
+	facts = append(facts, meta)
 
 	keysByUser := make(map[string][]AuthorizedKeyEntry)
 	for _, k := range authKeys {
@@ -281,6 +291,38 @@ func readLocalAuthorizedKeys(root string, users []PasswdEntry) []AuthorizedKeyEn
 	return out
 }
 
+// readLiveSockets returns the first socketCommands output that is understood.
+func readLiveSockets(ctx context.Context, runner CommandRunner) ([]SocketEntry, bool) {
+	for _, argv := range socketCommands {
+		out, err := runner(ctx, argv[0], argv[1:]...)
+		if err != nil {
+			continue
+		}
+		if sockets, ok := parseListeningSockets(string(out)); ok {
+			return sockets, true
+		}
+	}
+	return nil, false
+}
+
+// readLiveFirewall returns the policy of the first firewallCommands output with an active firewall. Without one the
+// firewall is unknown or inactive, and a public port counts as open.
+func readLiveFirewall(ctx context.Context, runner CommandRunner) FirewallPolicy {
+	var last FirewallPolicy
+	for _, argv := range firewallCommands {
+		out, err := runner(ctx, argv[0], argv[1:]...)
+		if err != nil {
+			continue
+		}
+		if fw := ParseFirewall(string(out)); fw.Active {
+			return fw
+		} else if fw.Known {
+			last = fw
+		}
+	}
+	return last
+}
+
 func readLocalPackages(ctx context.Context, root, ecosystem string, runner CommandRunner) []PackageEntry {
 	if dpkgRaw, err := readOptionalFile(filepath.Join(root, "var", "lib", "dpkg", "status")); err == nil && dpkgRaw != "" {
 		return ParseDpkgStatus(dpkgRaw, ecosystem)
@@ -292,7 +334,7 @@ func readLocalPackages(ctx context.Context, root, ecosystem string, runner Comma
 		return ParsePackagesSection("manager=rpm\n"+rpmRaw, ecosystem)
 	}
 	if root == "/" && runner != nil {
-		if out, err := runner(ctx, "rpm", "-qa", "--qf", "%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\n"); err == nil && len(out) > 0 {
+		if out, err := runner(ctx, rpmCommand[0], rpmCommand[1:]...); err == nil && len(out) > 0 {
 			return ParsePackagesSection("manager=rpm\n"+string(out), ecosystem)
 		}
 	}

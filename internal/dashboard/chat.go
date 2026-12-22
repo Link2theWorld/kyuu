@@ -150,11 +150,11 @@ func (s *Server) allowMutation(w http.ResponseWriter, r *http.Request) bool {
 func (s *Server) writeChatError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrChatNotFound):
-		s.writeJSONError(w, http.StatusNotFound, err.Error())
+		s.writeCodedError(w, http.StatusNotFound, err)
 	case errors.Is(err, ErrChatBusy):
-		s.writeJSONError(w, http.StatusConflict, err.Error())
+		s.writeCodedError(w, http.StatusConflict, err)
 	default:
-		s.writeJSONError(w, http.StatusBadRequest, cleanSafeProse(err.Error()))
+		s.writeCodedError(w, http.StatusBadRequest, err)
 	}
 }
 
@@ -297,7 +297,7 @@ func (s *Server) handleAPIIntrusionStep(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) writeHomeAfterChange(w http.ResponseWriter, r *http.Request) {
-	home, err := s.buildHome(r.Context())
+	home, err := s.buildHome(r.Context(), requestAuditActor(r))
 	if err != nil {
 		s.writeJSONError(w, http.StatusInternalServerError, s.bundle.msg(KeyErrorLoadFailed))
 		return

@@ -563,6 +563,16 @@ func TestStrictCSPAndOfflineEmbeddedAssets(t *testing.T) {
 		if rec.Header().Get("X-Frame-Options") != "DENY" {
 			t.Errorf("GET %s missing X-Frame-Options: DENY", p)
 		}
+		if strings.HasPrefix(p, "/assets/") {
+			// The browser asks again each time, and gets the file only when it changed.
+			req := newLoopbackRequest(http.MethodGet, p)
+			req.Header.Set("If-None-Match", rec.Header().Get("ETag"))
+			again := httptest.NewRecorder()
+			srv.ServeHTTP(again, req)
+			if cc := rec.Header().Get("Cache-Control"); cc != "private, no-cache" || again.Code != http.StatusNotModified || again.Body.Len() != 0 {
+				t.Errorf("GET %s: Cache-Control %q, second request %d with %d bytes", p, cc, again.Code, again.Body.Len())
+			}
+		}
 	}
 }
 

@@ -12,6 +12,16 @@ const FactKindContainerInventory = "container.inventory"
 // VantageExternal marks a fact observed from outside the target without host access (`Data["vantage"]`).
 const VantageExternal = "external"
 
+// HostMetaSocketsUncollected is set to true in the Data of a host.meta fact when the host was inspected
+// but its listening sockets could not be read. It is absent otherwise.
+const HostMetaSocketsUncollected = "listening_sockets_uncollected"
+
+// SocketsUncollected reports whether f is a host.meta fact with HostMetaSocketsUncollected set.
+func SocketsUncollected(f Fact) bool {
+	missing, _ := f.Data[HostMetaSocketsUncollected].(bool)
+	return missing && f.Kind == "host.meta"
+}
+
 // IsExternalVantage reports whether a fact was observed from outside the target (L0 recon, external probes),
 // so it cannot prove anything about host internals such as files, accounts, or containers.
 func IsExternalVantage(f Fact) bool {

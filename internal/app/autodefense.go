@@ -31,10 +31,10 @@ import (
 )
 
 const (
-	maxAnomalyWebhookBytes     = 64 * 1024
-	maxAnomalyJSONFileBytes    = 256 * 1024
-	autoDefenseWebhookSkew     = 5 * time.Minute
-	maxWebhookReplayEntries    = 4096
+	maxAnomalyWebhookBytes  = 64 * 1024
+	maxAnomalyJSONFileBytes = 256 * 1024
+	autoDefenseWebhookSkew  = 5 * time.Minute
+	maxWebhookReplayEntries = 4096
 )
 
 // ParseAutoDefenseMode normalizes CLI/config auto-defense mode strings.
@@ -141,7 +141,7 @@ func (a *HotDeployWAFAdapter) UpsertWAFRule(ctx context.Context, spec agents.WAF
 		Operation:      wafOperationLabel(res),
 		Action:         firstNonEmpty(string(res.Action), spec.Action),
 		Expression:     res.Expression,
-		Status:         normalizeDefenseStatus(res.Status),
+		Status:         deployStatus(res.Status, res.Reused),
 		DryRun:         spec.DryRun || res.Status == "simulated" || res.Status == "drafted",
 		Reason:         firstNonEmpty(res.RefusalReason, res.Summary, spec.Reason),
 		TTL:            spec.TTL.String(),
@@ -253,7 +253,7 @@ func (a *HotDeployFirewallAdapter) HotDeployFirewallRule(ctx context.Context, tg
 		Backend:        res.Backend,
 		Kind:           firstNonEmpty(res.Kind, spec.Kind),
 		Subject:        firstNonEmpty(res.Subject, spec.Source),
-		Status:         normalizeDefenseStatus(res.Status),
+		Status:         deployStatus(res.Status, res.Reused),
 		DryRun:         spec.DryRun || res.Status == "simulated" || res.Status == "drafted",
 		Reason:         firstNonEmpty(res.RefusalReason, res.Summary, spec.Reason),
 		TTL:            spec.TTL.String(),
@@ -354,7 +354,19 @@ func normalizeDefenseStatus(raw string) string {
 	}
 }
 
+// deployStatus is the status of one deployment. Nothing was applied when the rule had already been in effect.
+func deployStatus(raw string, reused bool) string {
+	status := normalizeDefenseStatus(raw)
+	if reused && status == "applied" {
+		return behaviorStatusAlreadyActive
+	}
+	return status
+}
+
 func wafOperationLabel(res containment.WAFRuleDeployResult) string {
+	if res.Reused {
+		return "existing"
+	}
 	switch res.Status {
 	case "simulated", "drafted":
 		return "preview"
@@ -401,27 +413,27 @@ func convertEnforcementToSummary(plane string, r core.EnforcementRecord) agents.
 
 func anomalyBundleToAgentSummary(b anomaly.AnomalyEvidenceBundle) agents.AnomalySummary {
 	return agents.AnomalySummary{
-		BundleID:       b.BundleID,
-		Signature:      b.Signature,
-		Category:       string(b.Category),
-		Severity:       b.Severity,
-		Confidence:     b.Confidence,
-		TargetID:       b.TargetID,
-		ZoneID:         b.ZoneID,
-		Hostname:       b.Hostname,
-		SourceIPs:      append([]string(nil), b.SourceIPs...),
-		SourceCIDRs:    append([]string(nil), b.SourceCIDRs...),
-		SourceVerified: b.SourceVerified,
-		UserAgents:     append([]string(nil), b.UserAgents...),
-		Paths:          append([]string(nil), b.Paths...),
+		BundleID:           b.BundleID,
+		Signature:          b.Signature,
+		Category:           string(b.Category),
+		Severity:           b.Severity,
+		Confidence:         b.Confidence,
+		TargetID:           b.TargetID,
+		ZoneID:             b.ZoneID,
+		Hostname:           b.Hostname,
+		SourceIPs:          append([]string(nil), b.SourceIPs...),
+		SourceCIDRs:        append([]string(nil), b.SourceCIDRs...),
+		SourceVerified:     b.SourceVerified,
+		UserAgents:         append([]string(nil), b.UserAgents...),
+		Paths:              append([]string(nil), b.Paths...),
 		Methods:            append([]string(nil), b.Methods...),
 		Signals:            append([]string(nil), b.Signals...),
 		ProxyBypassHeaders: append([]string(nil), b.ProxyBypassHeaders...),
 		MITRE:              append([]string(nil), b.MITRE...),
-		SampleCount:    b.SampleCount,
-		FirstSeen:      b.FirstSeen,
-		LastSeen:       b.LastSeen,
-		Summary:        b.Summary,
+		SampleCount:        b.SampleCount,
+		FirstSeen:          b.FirstSeen,
+		LastSeen:           b.LastSeen,
+		Summary:            b.Summary,
 	}
 }
 
@@ -452,19 +464,19 @@ type AutoDefenseServiceConfig struct {
 	DefaultTarget       string
 	// BehaviorAccessLogs are read when behavior rules are on, in addition to AccessLogPaths, to count other matching requests.
 	BehaviorAccessLogs []string
-	Out                 func(string)
-	OnWakeCompleted     func(anomaly.WakeRecord)
+	Out                func(string)
+	OnWakeCompleted    func(anomaly.WakeRecord)
 }
 
 // AutoDefenseService orchestrates continuous anomaly ingestion (tarpit snapshots, canary events,
 // forensics/audit findings, Cloudflare correlations, HMAC webhooks), WakeController gating,
 // autonomous Kyuu agent missions, and policy-gated WAF/firewall hot-deployment.
 type AutoDefenseService struct {
-	g             GlobalOptions
-	cfg           *core.Config
-	st            *store.Store
-	vault         *security.Vault
-	ledger        *security.Ledger
+	g              GlobalOptions
+	cfg            *core.Config
+	st             *store.Store
+	vault          *security.Vault
+	ledger         *security.Ledger
 	policy         anomaly.WakePolicy
 	webhookEnabled bool
 	webhookSecret  []byte
@@ -479,16 +491,16 @@ type AutoDefenseService struct {
 	tarpitWatcher *anomaly.TarpitSnapshotWatcher
 	logWatcher    *anomaly.LogTailWatcher
 
-	replayMu       sync.Mutex
-	seenWebhooks   map[string]time.Time
+	replayMu     sync.Mutex
+	seenWebhooks map[string]time.Time
 
-	mu             sync.Mutex
-	started        bool
-	stopped        bool
-	watcherCancel  context.CancelFunc
-	watcherWG      sync.WaitGroup
-	lastReports    map[string]*agents.MissionReport
-	submittedOnce  map[string]bool // anomaly IDs of audit findings that wake once per process
+	mu            sync.Mutex
+	started       bool
+	stopped       bool
+	watcherCancel context.CancelFunc
+	watcherWG     sync.WaitGroup
+	lastReports   map[string]*agents.MissionReport
+	submittedOnce map[string]bool // anomaly IDs of audit findings that wake once per process
 
 	behaviorMu      sync.Mutex
 	behaviorLogs    []string
@@ -576,7 +588,7 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 					fwN = rec.Result.FWActionsCount
 				}
 				svc.out(fmt.Sprintf(" KYUU auto-defense · wake %s · %s (%s) · status=%s · waf=%d · firewall=%d",
-					rec.WakeID, rec.Bundle.Category, rec.Bundle.Severity, rec.Status, wafN, fwN))
+					rec.WakeID, rec.Bundle.Category, rec.Bundle.Severity, rec.Outcome(), wafN, fwN))
 			}
 			if opts.OnWakeCompleted != nil {
 				opts.OnWakeCompleted(rec)
@@ -861,7 +873,9 @@ func (s *AutoDefenseService) handleWakeBundle(ctx context.Context, bundle anomal
 	s.mu.Unlock()
 
 	var appliedIDs, rollbackTokens []string
+	statuses := make(map[string]int)
 	for _, wa := range report.WAFActions {
+		statuses[wa.Status]++
 		if wa.RuleID != "" {
 			appliedIDs = append(appliedIDs, "waf:"+wa.RuleID)
 		} else if wa.ActionID != "" {
@@ -872,6 +886,7 @@ func (s *AutoDefenseService) handleWakeBundle(ctx context.Context, bundle anomal
 		}
 	}
 	for _, fa := range report.FirewallActions {
+		statuses[fa.Status]++
 		if fa.ActionID != "" {
 			appliedIDs = append(appliedIDs, "fw:"+fa.ActionID)
 		}
@@ -895,6 +910,7 @@ func (s *AutoDefenseService) handleWakeBundle(ctx context.Context, bundle anomal
 		LLMUsed:          report.LLMUsed,
 		WAFActionsCount:  len(report.WAFActions),
 		FWActionsCount:   len(report.FirewallActions),
+		ActionStatuses:   statuses,
 		AppliedRuleIDs:   appliedIDs,
 		RollbackTokens:   rollbackTokens,
 		Summary:          summary,
@@ -1105,7 +1121,7 @@ type WakeOptions struct {
 
 // WakeCommandResult packages the WakeRecord and full MissionReport from `kyuu wake`.
 type WakeCommandResult struct {
-	Record *anomaly.WakeRecord  `json:"record"`
+	Record *anomaly.WakeRecord   `json:"record"`
 	Report *agents.MissionReport `json:"report,omitempty"`
 
 	BehaviorRules *BehaviorRuleReport `json:"behavior_rules,omitempty"`
@@ -1271,9 +1287,9 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 	defer func() { _ = svc.Stop(context.Background()) }()
 
 	_ = stream.Emit("phase", "mission_execute", "Executing autonomous defense mission", map[string]any{
-		"target":                   rawTarget,
-		"mode":                     policy.Mode,
-		"allow_waf_modify":         policy.AllowWAFModify,
+		"target":                    rawTarget,
+		"mode":                      policy.Mode,
+		"allow_waf_modify":          policy.AllowWAFModify,
 		"allow_firewall_hot_deploy": policy.AllowFirewallHotDeploy,
 	})
 	rec, err := svc.SubmitAndWait(ctx, events...)
@@ -1296,7 +1312,7 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 					_ = stream.Emit("action", "firewall", fmt.Sprintf("Firewall %s (%s)", fa.Kind, fa.Status), fa)
 				}
 			}
-			_ = stream.Emit("result", "complete", fmt.Sprintf("Wake complete · status=%s · severity=%s", rec.Status, rec.Bundle.Severity), res)
+			_ = stream.Emit("result", "complete", fmt.Sprintf("Wake complete · status=%s · severity=%s", rec.Outcome(), rec.Bundle.Severity), res)
 		case opts.JSON || g.JSON:
 			if jErr := writeIndentedJSON(g.stdout(), res); jErr != nil {
 				return res, errors.Join(err, jErr)
@@ -1465,7 +1481,7 @@ func RenderWakeSummary(g GlobalOptions, res *WakeCommandResult, showTrace bool) 
 
 	fmt.Fprintf(&b, " KYUU wake · %s · %s (%s · confidence %d)\n",
 		rec.WakeID, rec.Bundle.Category, rec.Bundle.Severity, rec.Bundle.Confidence)
-	fmt.Fprintf(&b, "   Status        %s\n", rec.Status)
+	fmt.Fprintf(&b, "   Status        %s\n", rec.Outcome())
 	if len(rec.Bundle.SourceIPs) > 0 {
 		fmt.Fprintf(&b, "   Sources       %s\n", strings.Join(rec.Bundle.SourceIPs, ", "))
 	} else if len(rec.Bundle.SourceCIDRs) > 0 {

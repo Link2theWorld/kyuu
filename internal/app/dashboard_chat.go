@@ -86,6 +86,7 @@ type dashboardChat struct {
 	flushes *time.Timer
 	saveErr error
 	saveMu  sync.Mutex
+	flushMu sync.Mutex
 }
 
 func newDashboardChat(cfg dashboardChatConfig) (*dashboardChat, error) {
@@ -195,7 +196,11 @@ func (c *dashboardChat) touchLocked(id string) {
 	}
 }
 
+// flush saves and pushes the changes so far. It waits for a flush that already took them, so Close returns after the
+// last one.
 func (c *dashboardChat) flush() {
+	c.flushMu.Lock()
+	defer c.flushMu.Unlock()
 	c.mu.Lock()
 	c.flushes = nil
 	changed := c.dirty
@@ -332,7 +337,7 @@ func (c *dashboardChat) lead() (*llm.Chat, core.LLMConfig, error) {
 // SetBlockingMode changes the runtime enforcement mode within the limit set by kyuu.yaml.
 func (c *dashboardChat) SetBlockingMode(ctx context.Context, mode, actor string) error {
 	if c.cfg.EnforceRT == nil {
-		return fmt.Errorf("%w: enforcement is not enabled in kyuu.yaml", dashboard.ErrChatInvalid)
+		return &dashboard.CodedError{Code: dashboard.CodeNoRuntime, Err: fmt.Errorf("%w: enforcement is not enabled in kyuu.yaml", dashboard.ErrChatInvalid)}
 	}
 	enforcer := c.cfg.EnforceRT.enforcer
 	switch m := containment.Mode(mode); m {

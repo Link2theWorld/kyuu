@@ -9,6 +9,7 @@ import (
 	"crypto/rsa"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -298,5 +299,74 @@ func TestSSHCollector_Ed25519OnlyKnownHostsAgainstMultiKeyServer(t *testing.T) {
 	// No entry for the host keeps the unknown-host error.
 	if _, err := collect(writeKnownHostsFile(t, "[192.0.2.1]:22 "+knownHostsKey(edHost.PublicKey()))); err == nil || !strings.Contains(err.Error(), "unknown ssh host") {
 		t.Fatalf("expected unknown ssh host, got %v", err)
+	}
+}
+
+// Each failed host key check says what to do for that host and port. A changed key gets no command.
+func TestHostKeyErrorsSayWhatToDo(t *testing.T) {
+	_, clientPEM := generateTestEd25519SSHKey(t)
+	vault := fastTestVault(t)
+	if err := vault.Set("ssh-key", clientPEM); err != nil {
+		t.Fatal(err)
+	}
+	col := collectors.NewSSHCollector(vault)
+	collect := func(host string, port int, knownHosts string) error {
+		_, err := col.Collect(context.Background(), core.TargetConfig{
+			ID: "web-1", Type: core.TargetTypeSSH, Host: host, SSHPort: port, PrivateKeyVaultRef: "ssh-key", KnownHostsPath: knownHosts,
+		})
+		return err
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	err := collect("192.0.2.10", 0, "")
+	want := "collectors: target has no known_hosts_path: run `ssh-keyscan -p 22 192.0.2.10 >> ~/.ssh/known_hosts`, then compare the fingerprint with the server's and set known_hosts_path in kyuu.yaml"
+	if !errors.Is(err, collectors.ErrHostKeyVerificationRequired) || err.Error() != want {
+		t.Errorf("no file configured:\n got %v\nwant %s", err, want)
+	}
+
+	missing := filepath.Join(home, "my keys", "known_hosts")
+	err = collect("2001:db8::10", 2222, "~/my keys/known_hosts")
+	want = "collectors: known_hosts: file does not exist: run `ssh-keyscan -p 2222 2001:db8::10 >> '" + missing + "'`, then compare the fingerprint with the server's"
+	if !errors.Is(err, fs.ErrNotExist) || err.Error() != want {
+		t.Errorf("missing file:\n got %v\nwant %s", err, want)
+	}
+
+	edHost, _ := generateTestEd25519SSHKey(t)
+	host, port := startMultiKeySSHServer(t, edHost, testECDSAHostSigner(t), edHost.PublicKey(), nil)
+	hostToken := fmt.Sprintf("[%s]:%d", host, port)
+
+	other := writeKnownHostsFile(t, "192.0.2.1 "+knownHostsKey(edHost.PublicKey()))
+	var hostKeyErr *collectors.HostKeyError
+	err = collect(host, port, other)
+	want = fmt.Sprintf("collectors: unknown ssh host %s:%d: run `ssh-keyscan -p %d %s >> %s`, then compare the fingerprint with the server's", host, port, port, host, other)
+	if !errors.As(err, &hostKeyErr) || hostKeyErr.Changed || err.Error() != want {
+		t.Errorf("unknown host:\n got %v\nwant %s", err, want)
+	}
+
+	otherEd, _ := generateTestEd25519SSHKey(t)
+	changed := writeKnownHostsFile(t, hostToken+" "+knownHostsKey(otherEd.PublicKey()))
+	err = collect(host, port, changed)
+	want = fmt.Sprintf("collectors: ssh host key mismatch for %s:%d: the server's key is not the one in %s; find out why it changed before connecting", host, port, changed)
+	if !errors.As(err, &hostKeyErr) || !hostKeyErr.Changed || err.Error() != want {
+		t.Errorf("changed key:\n got %v\nwant %s", err, want)
+	}
+}
+
+func TestLoadKnownHostsExpandsHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	ed, _ := generateTestEd25519SSHKey(t)
+	if err := os.WriteFile(filepath.Join(home, "known_hosts"), []byte("192.0.2.10 "+knownHostsKey(ed.PublicKey())+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	kh, err := collectors.LoadKnownHosts("~/known_hosts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := kh.HostKeyCallback()("192.0.2.10:22", nil, ed.PublicKey()); err != nil {
+		t.Fatal(err)
 	}
 }

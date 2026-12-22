@@ -59,20 +59,20 @@ type TrapTestOptions struct {
 
 // ServeOptions configures `kyuu serve`.
 type ServeOptions struct {
-	ListenAddr         string
-	Interval           string
-	Once               bool
-	FlushRecon         bool
+	ListenAddr           string
+	Interval             string
+	Once                 bool
+	FlushRecon           bool
 	Dashboard            bool
 	DashboardAddr        string
 	DashboardInteractive bool
 	ChatOps              bool
-	AutoContain        string
-	ForensicsDir       string
-	ContainmentDrivers *containment.Drivers
-	OnAutoResponse     func(IntrusionResponseSummary)
-	ReadyCh            chan<- string
-	DashboardReadyCh   chan<- string
+	AutoContain          string
+	ForensicsDir         string
+	ContainmentDrivers   *containment.Drivers
+	OnAutoResponse       func(IntrusionResponseSummary)
+	ReadyCh              chan<- string
+	DashboardReadyCh     chan<- string
 	// EnforcementChannel overrides the kyuu-enforce SSH channel (tests).
 	EnforcementChannel containment.HostChannel
 	// PostgresAddr and SMTPAddr answer Postgres and SMTP decoy logins in this process, so their INTRUSIONs
@@ -865,7 +865,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 					Kind:     "anomaly_wake",
 					Target:   firstNonEmpty(rec.Bundle.TargetID, rec.Bundle.Hostname, "local"),
 					Severity: string(rec.Bundle.Severity),
-					Summary:  fmt.Sprintf("Wake %s · %s", rec.Status, firstNonEmpty(rec.Bundle.Summary, string(rec.Bundle.Category))),
+					Summary:  fmt.Sprintf("Wake %s · %s", rec.Outcome(), firstNonEmpty(rec.Bundle.Summary, string(rec.Bundle.Category))),
 					Data: map[string]any{
 						"wake_id":  rec.WakeID,
 						"category": string(rec.Bundle.Category),
