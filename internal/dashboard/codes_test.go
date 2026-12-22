@@ -102,18 +102,31 @@ func TestFailuresCarryACode(t *testing.T) {
 	}
 }
 
-// Step 2 of the response is "block the address".
+// Step 2 of the response is "block the address": on the host whose decoy was used, or at the edge.
 func TestAnActiveBlockTicksTheBlockStep(t *testing.T) {
-	srv, _ := newConsoleServer(t, &stubChat{}, &stubConsoleController{}, core.EnforcementRecord{
-		Kind: "block_source", TargetID: "host-02", Subject: "198.51.100.77", Status: core.EnforcementActive,
-	})
-	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, newLoopbackRequest(http.MethodGet, "/api/v1/home"))
-	var home dashboard.HomeResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &home); err != nil {
-		t.Fatal(err)
-	}
-	if steps := home.Intrusions[0].Steps; steps[0] || !steps[1] || steps[2] || steps[3] {
-		t.Errorf("steps = %v", steps)
+	for _, tc := range []struct {
+		target, subject string
+		status          core.EnforcementStatus
+		want            bool
+	}{
+		{"host-02", "198.51.100.77", core.EnforcementActive, true},
+		{"", "198.51.100.77", core.EnforcementActive, true},
+		{"host-01", "198.51.100.77", core.EnforcementActive, false},
+		{"host-02", "198.51.100.44", core.EnforcementActive, false},
+		{"host-02", "198.51.100.77", core.EnforcementRolledBack, false},
+		{"host-02", "198.51.100.77", core.EnforcementExpired, false},
+	} {
+		srv, _ := newConsoleServer(t, &stubChat{}, &stubConsoleController{}, core.EnforcementRecord{
+			Kind: "block_source", TargetID: tc.target, Subject: tc.subject, Status: tc.status,
+		})
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, newLoopbackRequest(http.MethodGet, "/api/v1/home"))
+		var home dashboard.HomeResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &home); err != nil {
+			t.Fatal(err)
+		}
+		if steps := home.Intrusions[0].Steps; steps[0] || steps[1] != tc.want || steps[2] || steps[3] {
+			t.Errorf("%s of %s on %q: steps = %v, want step 2 = %v", tc.status, tc.subject, tc.target, steps, tc.want)
+		}
 	}
 }
