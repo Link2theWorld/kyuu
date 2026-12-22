@@ -212,7 +212,7 @@ Example sanitized anomaly replay test (using RFC 5737 documentation IP `198.51.1
   --no-llm --json
 ```
 
-All autonomously applied WAF rules (Cloudflare Rulesets API or local Nginx/Caddy drop-in directories with syntax validation and graceful reload) and atomic host firewall rules (`table inet kyuu` nftables, `iptables` + `iptables-save` rollback, or PF `com.kyuu` anchors) expire automatically within the configured TTL ceiling (at most 168h) and can be reverted immediately via `kyuu enforce rollback <action-id>` or `kyuu enforce off`.
+All autonomously applied WAF rules (Cloudflare Rulesets API or local Nginx/Caddy drop-in directories with syntax validation and graceful reload) and atomic host firewall rules (`table inet kyuu` nftables, `iptables` + `iptables-save` rollback, or PF `com.kyuu` anchors) expire automatically within the configured TTL ceiling (at most 168h) and can be reverted immediately via `kyuu enforce rollback <action-id>` or `kyuu enforce off`. On Linux the kernel enforces the expiry; PF rules are removed by `kyuu serve`.
 
 ## Related documentation
 

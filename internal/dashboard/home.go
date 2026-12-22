@@ -566,10 +566,10 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 	countries := make(map[string]int)
 
 	seen := make(map[string]int)
-	blockedIP := make(map[string]bool)
+	blocked := make(map[[2]string]bool) // target ID and address
 	for _, a := range out.Actions {
 		if a.Kind == "block_source" && a.Status == string(core.EnforcementActive) {
-			blockedIP[a.Subject] = true
+			blocked[[2]string{a.TargetID, a.Subject}] = true
 		}
 	}
 
@@ -603,7 +603,8 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 			} else {
 				seen[id] = len(out.Intrusions)
 				done := steps[id].Steps(ev.TriggeredAt)
-				done[1] = done[1] || blockedIP[ip] // step 2 blocks the address
+				// Step 2 blocks the address on this host, or at the edge when the host has no write channel.
+				done[1] = done[1] || blocked[[2]string{firstNonEmpty(trap.TargetID, host), ip}] || blocked[[2]string{"edge", ip}]
 				out.Intrusions = append(out.Intrusions, HomeIntrusion{
 					ID:      id,
 					Count:   1,

@@ -806,6 +806,7 @@ func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req Fir
 			CreatedAt: now,
 			UpdatedAt: now,
 			ExpiresAt: &approvalExp,
+			RuleTTL:   max(req.TTL, 0),
 		}
 		entry, lerr := c.cfg.Ledger.Append(LedgerEnforcementQueued, actor, firstNonEmpty(rec.TargetID, "edge")+" "+rec.Subject, map[string]string{
 			"id":         rec.ID,

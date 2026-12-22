@@ -179,6 +179,10 @@ func ScanContent(location string, scope core.AssetScope, content []byte, estimat
 	}
 
 	lines := strings.Split(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n")
+	var python []pythonLine
+	if strings.EqualFold(filepath.Ext(location), ".py") {
+		python = splitPython(lines)
+	}
 	var hits []SecretHit
 
 	inPEM := false
@@ -247,7 +251,7 @@ func ScanContent(location string, scope core.AssetScope, content []byte, estimat
 
 		// 2. Database connection URI with embedded user:password@host credentials.
 		scanTarget := rawLine
-		if hasKV {
+		if hasKV && rawVal != "" {
 			scanTarget = rawVal
 		}
 		if m := dbConnURIPattern.FindStringSubmatch(scanTarget); len(m) == 4 {
@@ -306,7 +310,8 @@ func ScanContent(location string, scope core.AssetScope, content []byte, estimat
 		}
 
 		// 4. Key-value credential assignments in Compose, .env, CI YAML, or config files.
-		if hasKV && !isPlaceholderOrReference(rawVal) {
+		if hasKV && !isPlaceholderOrReference(rawVal) && !isStockText(location, keyName, rawVal) &&
+			(python == nil || python[idx].holdsCredential(keyName, rawVal)) {
 			if kind, isSecret := classifySensitiveKeyName(keyName, rawVal); isSecret {
 				hits = append(hits, SecretHit{
 					Location:         location,
@@ -369,11 +374,67 @@ func cleanScalarValue(raw string) string {
 			return s[1 : len(s)-1]
 		}
 	}
+	if isCommentOnly(s) {
+		return ""
+	}
 	// Strip inline trailing YAML/dotenv comments on unquoted values ("value # comment").
 	if idx := strings.Index(s, " #"); idx > 0 {
 		s = strings.TrimSpace(s[:idx])
 	}
+	// A comma set apart by a space ("text ,") separates list items and is not part of the value.
+	if t := strings.TrimSuffix(s, ","); t != s && strings.TrimSpace(t) != t {
+		s = strings.TrimSpace(t)
+	}
 	return strings.Trim(s, `"'`)
+}
+
+// isCommentOnly reports whether an unquoted value is an inline comment ("# note", "; note").
+// "#text" without a space is a literal value in shell and .properties files.
+func isCommentOnly(s string) bool {
+	if s == "" || (s[0] != '#' && s[0] != ';') {
+		return false
+	}
+	return len(s) == 1 || s[1] == ' ' || s[1] == '\t'
+}
+
+// stockAssignments are {key, value} pairs that operating system packages ship unchanged:
+// prompts, sample values, and fields whose name only looks like a credential. Any other
+// value under the same key is reported.
+var stockAssignments = map[[2]string]bool{
+	// openssl.cnf: prompt text and the sample value of the CMP demo section.
+	{"challengePassword", "A challenge password"}: true,
+	{"secret", "pass:insta"}:                      true,
+	// Perl Config_heavy.pl: build probes for the pw_passwd and gr_passwd struct fields.
+	{"d_grpasswd", "define"}: true,
+	{"d_pwpasswd", "define"}: true,
+	// Debian and Ubuntu: pam-auth-update profile type, lintian override, adduser source.
+	{"Password-Type", "Primary"}:                        true,
+	{"base-passwd", "no-debconf-config"}:                true,
+	{"disabled-password", "> sub { $ask_passwd = 0 },"}: true,
+	{"PASSWD", "for (;;) {"}:                            true,
+	// authselect: login screen template that turns password sign-in on or off.
+	{"enable-password-authentication", `{if "with-smartcard-required":false|true}`}: true,
+	// GnuPG addgnupghome and applygnupgdefaults: commands that list accounts.
+	{"cat_passwd", "getent passwd"}:   true,
+	{"cat_passwd", "cat /etc/passwd"}: true,
+	// Perl standard library: Pod::Simple::PullParser, User::grent, User::pwent.
+	{"max_token", "> 400,"}: true,
+	{"passwd", "> '$',"}:    true,
+	// Python standard library: anonymous FTP login, docstrings, .pypirc lookup.
+	{"passwd", "passwd + 'anonymous@"}:                   true,
+	{"passwd", "geheim$parole')"}:                        true,
+	{"password", "password to use with username"}:        true,
+	{"password", "The password for the authentication."}: true,
+	{"password", "config.get(server, 'password'),"}:      true,
+}
+
+// isStockText reports whether an assignment is text shipped by the operating system.
+func isStockText(location, key, val string) bool {
+	// nsswitch.conf names the user database "passwd" and lists the services that provide it.
+	if key == "passwd" && strings.HasPrefix(filepath.Base(location), "nsswitch.conf") {
+		return true
+	}
+	return stockAssignments[[2]string{key, val}]
 }
 
 func isPlaceholderOrReference(val string) bool {
@@ -581,7 +642,7 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 				virtualLoc = "/" + filepath.ToSlash(rel)
 			}
 		}
-		if shouldSkipPath(virtualLoc) {
+		if shouldSkipPath(virtualLoc) || isInstalledHostKey(virtualLoc, info.Mode()) {
 			return
 		}
 
@@ -664,6 +725,14 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 	}
 
 	return facts, nil
+}
+
+var sshHostKeyPattern = regexp.MustCompile(`^/etc/ssh/ssh_host_[a-z0-9_]+_key$`)
+
+// isInstalledHostKey reports whether a file is a private key that sshd uses from its own directory and that only its
+// owner, and at most its group (ssh_keys on Red Hat systems), can read. A copy elsewhere or a wider mode is reported.
+func isInstalledHostKey(virtualLoc string, mode fs.FileMode) bool {
+	return mode.Perm()&0o037 == 0 && sshHostKeyPattern.MatchString(virtualLoc)
 }
 
 func shouldSkipPath(virtualLoc string) bool {

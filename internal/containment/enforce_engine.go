@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -483,21 +484,18 @@ func DecodeCandidate(rec core.EnforcementRecord) (Candidate, error) {
 
 func timePtr(t time.Time) *time.Time { return &t }
 
-func (e *Enforcer) expiryFor(c Candidate, now time.Time) *time.Time {
-	if !c.Expiring() {
-		return nil
-	}
-	return timePtr(now.Add(e.cfg.DefaultTTL))
-}
-
 func (e *Enforcer) executeLocked(ctx context.Context, rec *core.EnforcementRecord, c Candidate, legs []string, actor string, now time.Time) (string, error) {
 	if len(legs) == 0 {
 		return EventFailed, ErrEnforcementNoChannel
 	}
-	expires := e.expiryFor(c, now)
-	ruleExpiry := now.Add(e.cfg.DefaultTTL)
-	if expires != nil {
-		ruleExpiry = *expires
+	ttl := e.cfg.DefaultTTL
+	if rec.RuleTTL > 0 {
+		ttl = min(rec.RuleTTL, e.cfg.MaxTTL)
+	}
+	ruleExpiry := now.Add(ttl)
+	var expires *time.Time
+	if c.Expiring() {
+		expires = timePtr(ruleExpiry)
 	}
 	rec.Channels = legs
 	rec.Actor = actor
@@ -561,6 +559,44 @@ func (e *Enforcer) hostRequest(id string, c Candidate, op EnforceOp, expires tim
 	return req
 }
 
+// storedRequests returns the host requests of the stored active actions whose target passes keep.
+type storedRequests func(keep func(targetID string) bool) ([]EnforceRequest, error)
+
+// activeLoader is a HostChannel that rewrites its whole ruleset on every change.
+type activeLoader interface {
+	loadActive(targetID, id string, stored storedRequests) error
+}
+
+// enforceHost changes the rules of one action on the host channel.
+func (e *Enforcer) enforceHost(ctx context.Context, targetID string, req EnforceRequest) (EnforceReceipt, error) {
+	if h, ok := e.cfg.Host.(activeLoader); ok {
+		err := h.loadActive(targetID, req.ID, func(keep func(string) bool) ([]EnforceRequest, error) {
+			recs, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Statuses: []core.EnforcementStatus{core.EnforcementActive}})
+			if err != nil {
+				return nil, err
+			}
+			var out []EnforceRequest
+			for _, rec := range recs {
+				if !keep(rec.TargetID) || !slices.Contains(rec.Channels, LegHost) || rec.ExpiresAt == nil {
+					continue
+				}
+				c, err := DecodeCandidate(rec)
+				if err != nil {
+					continue
+				}
+				r := e.hostRequest(rec.ID, c, EnforceApply, *rec.ExpiresAt)
+				r.Backend = validHostBackendReceipt(rec.Receipts)
+				out = append(out, r)
+			}
+			return out, nil
+		})
+		if err != nil {
+			return EnforceReceipt{}, err
+		}
+	}
+	return e.cfg.Host.Enforce(ctx, targetID, req)
+}
+
 // covers reports whether the stored action puts the rules of next on the same channels. A key alone does not say so:
 // every ad-hoc egress block of a host has the same one, and so has one port limited at different rates.
 func (e *Enforcer) covers(rec core.EnforcementRecord, next Candidate) bool {
@@ -611,7 +647,7 @@ func (e *Enforcer) applyLeg(ctx context.Context, leg string, rec core.Enforcemen
 		if op == EnforceRenew {
 			hreq.Backend = validHostBackendReceipt(rec.Receipts)
 		}
-		rc, err := e.cfg.Host.Enforce(ctx, c.TargetID, hreq)
+		rc, err := e.enforceHost(ctx, c.TargetID, hreq)
 		if err != nil {
 			return nil, err
 		}
@@ -691,7 +727,7 @@ func (e *Enforcer) undoLeg(ctx context.Context, leg, id string, c Candidate, rec
 		if e.cfg.Host == nil {
 			return ErrEnforcementNoChannel
 		}
-		rc, err := e.cfg.Host.Enforce(ctx, c.TargetID, EnforceRequest{
+		rc, err := e.enforceHost(ctx, c.TargetID, EnforceRequest{
 			Op:      EnforceRollback,
 			ID:      id,
 			Backend: validHostBackendReceipt(receipts),
@@ -1241,6 +1277,7 @@ func (e *Enforcer) ProcessDirectWithMode(ctx context.Context, c Candidate, ttl t
 		rec.Status = status
 		rec.Channels = legs
 		rec.ExpiresAt = timePtr(now.Add(e.cfg.ApprovalTTL))
+		rec.RuleTTL = max(ttl, 0)
 		rec.DraftDir = e.writeDrafts(rec, c, now.Add(effectiveTTL))
 		if err := e.save(ctx, &rec, LedgerEnforcementQueued, cleanActor, map[string]string{"channels": strings.Join(legs, ",")}); err != nil {
 			return EnforcementOutcome{Event: EventQueued, Record: rec, Decision: d}, err
@@ -1287,7 +1324,7 @@ func (e *Enforcer) executeDirectLocked(ctx context.Context, rec *core.Enforcemen
 		if leg == LegHost && strings.TrimSpace(backend) != "" {
 			hreq := e.hostRequest(rec.ID, c, EnforceApply, ruleExpiry)
 			hreq.Backend = strings.TrimSpace(backend)
-			rc, herr := e.cfg.Host.Enforce(ctx, c.TargetID, hreq)
+			rc, herr := e.enforceHost(ctx, c.TargetID, hreq)
 			if herr != nil {
 				err = herr
 			} else if !rc.OK() {
