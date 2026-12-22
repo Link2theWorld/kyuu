@@ -8,7 +8,7 @@
 
 set -eu
 
-VERSION="v0.7.0"
+VERSION="v0.7.1"
 DIST_DIR="dist"
 GOMOD_PATH="go.mod"
 COSIGN_BIN="${COSIGN_BIN:-cosign}"
@@ -20,7 +20,7 @@ usage() {
 Usage: release-sign-sbom.sh [options]
 
 Options:
-  --version <ver>     Release version tag (default: v0.7.0)
+  --version <ver>     Release version tag (default: v0.7.1)
   --dist-dir <dir>    Directory containing compiled release artifacts (default: dist)
   --gomod <path>      Path to go.mod for CycloneDX 1.5 SBOM generation (default: go.mod)
   --key <ref>         Optional cosign key reference (e.g. cosign.key or env://COSIGN_PRIVATE_KEY)
