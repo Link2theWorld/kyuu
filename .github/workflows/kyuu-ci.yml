@@ -63,7 +63,8 @@ jobs:
 
   auto-release:
     needs: kyuu-gate
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Off unless the repository variable AUTO_RELEASE is "true".
+    if: vars.AUTO_RELEASE == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
