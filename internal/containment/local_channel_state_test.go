@@ -23,6 +23,9 @@ func (k *localKernel) channel(backend string, clock func() time.Time) *LocalHost
 		if k.noMetaTime && strings.Contains(string(stdin), "meta time") {
 			return []byte("syntax error, unexpected string"), errors.New("exit status 1")
 		}
+		if len(args) == 0 { // iptables-save
+			return nil, nil
+		}
 		if args[0] == "-f" {
 			k.nft = string(stdin)
 		}
@@ -41,7 +44,12 @@ func (k *localKernel) channel(backend string, clock func() time.Time) *LocalHost
 		}
 		return nil, nil
 	}
-	return NewLocalHostChannel(LocalHostChannelConfig{TargetIDs: []string{"web-1"}, Backend: backend, Runner: r, Clock: clock, NFTBin: BinNFT, IPTablesBin: BinIPTables, IP6TablesBin: BinIP6Tables})
+	// Name every binary, so that the tests do not depend on what is installed.
+	return NewLocalHostChannel(LocalHostChannelConfig{
+		TargetIDs: []string{"web-1"}, Backend: backend, Runner: r, Clock: clock,
+		NFTBin: BinNFT, IPTablesBin: BinIPTables, IP6TablesBin: BinIP6Tables,
+		IPTablesSaveBin: "/sbin/iptables-save", IPTablesRestoreBin: "/sbin/iptables-restore",
+	})
 }
 
 func (k *localKernel) iptRules(text string) int {
