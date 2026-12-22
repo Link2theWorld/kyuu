@@ -24,6 +24,7 @@ body { overflow-x: clip; }
 #page h1 { font-weight: 700; line-height: 1.15; }
 .g .btn, .g-clear .btn { transition: transform .12s; }
 .g .btn:active, .g-clear .btn:active { transform: scale(.96); }
+.g .btn:disabled { opacity: .35; cursor: default; transform: none; }
 .acts { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
 .hearts { display: inline-flex; gap: 5px; color: var(--later); }
 .hearts .on { color: var(--accent); }
@@ -69,7 +70,14 @@ button.win:enabled:active { transform: translateY(1px); }
 .walker { position: absolute; z-index: 2; left: 0; top: 14px; display: grid; justify-items: center; gap: 2px; width: 52px; font-size: 13px; font-weight: 600; pointer-events: none; transform: translateX(-90px); transition: opacity .35s; }
 .walker i { display: grid; place-items: center; width: 52px; height: 52px; border-radius: 20px; color: #fff; background: #2f6fb5; }
 .walker.bad i { background: #c0393b; }
+.walker.who i { background: var(--later); color: var(--card); }
+.walker.staff i { background: #2f8a63; }
+.walker.kyuu i { background: var(--card); box-shadow: inset 0 0 0 2px var(--line); }
 .walker small { white-space: nowrap; }
+.walker wbr { display: none; }
+button.walker { pointer-events: auto; cursor: pointer; }
+button.walker:hover i { box-shadow: 0 0 0 3px var(--card), 0 0 0 6px var(--accent); }
+.walker.held i { box-shadow: 0 0 0 3px var(--card), 0 0 0 7px var(--intr); }
 .walker.walk i { animation: step .17s ease-in-out infinite alternate; }
 .walker.gone { opacity: 0; }
 @keyframes step { from { transform: rotate(-6deg); } to { transform: translateY(-6px) rotate(6deg); } }
@@ -98,7 +106,7 @@ button.win:enabled:active { transform: translateY(1px); }
 .node { position: relative; display: grid; place-items: center; width: 76px; height: 76px; border-radius: 26px; background: var(--inset); color: var(--muted); }
 .done .node { background: var(--accent); color: var(--card); }
 .open .node { background: var(--button); color: var(--on-button); animation: beat 1.5s ease-in-out infinite; }
-.end .node { background: none; border: 2px dashed var(--later); }
+.end:not(.open) .node { background: none; border: 2px dashed var(--later); }
 .path h2 { font-size: 18px; font-weight: 700; }
 .path p { margin-top: 3px; font-size: 14px; line-height: 1.5; color: var(--muted); text-wrap: balance; }
 .path .done p { color: var(--ink); font-weight: 500; }
@@ -125,7 +133,7 @@ button.win:enabled:active { transform: translateY(1px); }
 .lv-head h1 { display: flex; gap: 12px; font-size: 28px; white-space: nowrap; }
 .lv-head p { margin-right: auto; color: var(--muted); font-size: 16px; }
 .play { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 344px; gap: 36px; }
-.panel { position: relative; z-index: 1; align-self: start; display: grid; gap: 16px; margin-bottom: 24px; padding: 26px; border-radius: var(--r-card); background: var(--card); box-shadow: var(--shadow); }
+.panel { position: relative; z-index: 1; align-self: start; display: grid; gap: 16px; margin-bottom: 24px; scroll-margin-bottom: 16px; padding: 26px; border-radius: var(--r-card); background: var(--card); box-shadow: var(--shadow); }
 .panel h2 { font-size: 22px; line-height: 1.35; font-weight: 700; }
 .panel .btn { justify-self: start; }
 .note { padding: 13px 16px; border-radius: var(--r-block); background: var(--warn-soft); color: var(--on-warn-soft); font-weight: 500; text-wrap: pretty; }
@@ -171,8 +179,51 @@ button.win:enabled:active { transform: translateY(1px); }
 .leaf::after { content: ""; position: absolute; right: 19%; top: 61%; width: 9px; height: 9px; border-radius: 99px; background: var(--card); }
 .leaf i { position: absolute; inset: 28% 0 auto; text-align: center; font-size: clamp(14px, 1.600vw, 19px); font-style: normal; font-weight: 700; }
 .gate.open .leaf { transform: perspective(620px) rotateY(63deg); filter: brightness(.8); }
-.gate:not(.open):hover .leaf { transform: perspective(620px) rotateY(10deg); }
+button.gate:not(.open):hover .leaf { transform: perspective(620px) rotateY(10deg); }
 [data-night] .gate.open { cursor: default; }
+
+/* Level 3: one login door, the keys that still open it above. */
+.one .doors2 { grid-template-columns: minmax(0, 1fr); }
+.one .gate b { margin-bottom: 8px; }
+.one .room2 { transition: background-color .2s, color .2s, opacity .2s; }
+.one .room2.taken { background: none; box-shadow: inset 0 0 0 2px var(--line); color: var(--muted); text-decoration: line-through; }
+.big-house.raid .body { background: var(--eaves) var(--intr-soft); }
+.tag { display: grid; gap: 12px; padding: 16px 18px; border-radius: 18px; background: var(--block); }
+.tag h3 { display: flex; align-items: center; gap: 10px; font-size: 20px; }
+.g .tag dl { display: grid; gap: 8px; }
+.g .tag dl div { display: flex; align-items: baseline; gap: 14px; }
+.g .tag dt { flex: none; width: 58px; }
+.g .tag dd { font-size: 16px; font-weight: 600; line-height: 1.4; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.panel .two .btn { justify-self: stretch; justify-content: center; gap: 8px; }
+
+/* Level 4: six rooms cut open. Footprints show where people walk. */
+.rooms { position: relative; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding-bottom: 16px; }
+.spot4 { position: relative; display: grid; align-content: start; justify-items: start; gap: 2px; min-height: 148px; padding: 14px; border-radius: 16px 16px 6px 6px; background: var(--block); box-shadow: 0 3px 0 var(--sill); text-align: left; transition: background-color .2s, transform .12s; }
+.spot4:hover { background: var(--inset); }
+.spot4:active { transform: translateY(2px); }
+.spot4 b { margin-top: 5px; line-height: 1.35; }
+.spot4 small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.steps { position: absolute; top: 14px; right: 10px; display: flex; color: var(--muted); }
+.bait { position: absolute; left: 10px; bottom: 10px; display: inline-flex; align-items: center; gap: 5px; padding: 4px 11px 4px 8px; border-radius: 99px; background: var(--accent); color: var(--card); font-size: 14px; font-weight: 600; opacity: 0; transform: translateY(-14px); transition: opacity .15s, transform .2s cubic-bezier(.3, 1.5, .5, 1); }
+.spot4[aria-pressed="true"] .bait { opacity: 1; transform: none; }
+.spot4.kept { cursor: default; }
+.spot4.kept .bait { background: var(--good); }
+.spot4.ring { background: var(--intr-soft); }
+.spot4.ring .bait { background: var(--intr); animation: ring .1s ease-in-out 5 alternate; }
+.mini { position: absolute; z-index: 2; left: 0; top: 0; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 14px; background: #2f6fb5; color: #fff; pointer-events: none; transition: opacity .25s; }
+.mini.staff { background: #2f8a63; } .mini.bad { background: #c0393b; } .mini.gone { opacity: 0; }
+@keyframes ring { from { transform: rotate(-5deg); } to { transform: rotate(5deg); } }
+
+/* Level 5: a fence drops around every server he reached. */
+.house3 .body::after { content: ""; position: absolute; inset: auto -5% 0; height: 0; border-radius: 6px 6px 0 0; background: repeating-linear-gradient(90deg, var(--button) 0 5px, transparent 5px 15px) 0 0 / 100% 100%, linear-gradient(var(--button), var(--button)) 0 12px / 100% 5px no-repeat; transition: height .22s cubic-bezier(.3, 1.4, .5, 1); }
+.house3.cut .body::after { height: 44px; }
+.raid .win.lit { animation: alarm .5s ease-in-out infinite alternate; }
+@keyframes alarm { to { background: var(--intr); color: var(--card); } }
+.ip-big { font-size: 24px; font-weight: 700; letter-spacing: -.02em; }
+.ip-big + .muted { margin-top: -6px; }
+.spark { position: absolute; left: calc(50% - 12px); top: 40%; color: var(--accent); pointer-events: none; }
+.spark path { fill: currentColor; }
 
 /* Level cleared */
 .g-clear { width: min(480px, calc(100vw - 28px)); max-height: calc(100dvh - 20px); padding: 24px 30px 28px; border: 0; border-radius: 34px; background: var(--card); color: var(--ink); text-align: center; }
@@ -257,6 +308,21 @@ button.win:enabled:active { transform: translateY(1px); }
   .room2.dark { width: 66px; height: 34px; }
   .doors2 { gap: 4px; }
   .gate small { margin-bottom: 6px; }
+  .walker wbr { display: inline; }
+  button.walker small { width: 62px; white-space: normal; text-align: center; font-size: 12px; line-height: 1.25; }
+  .one .up { min-height: 0; padding-top: 0; }
+  .one .room2 { padding: 0 13px; }
+  .one .room2 span, .one .gate b { display: none; }
+  .one .frame { width: 70px; }
+  .house3.cut .body::after { height: 32px; }
+  .tag { gap: 9px; padding: 13px 15px; }
+  .rooms { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding-bottom: 10px; }
+  .spot4 { min-height: 104px; padding: 9px 11px; font-size: 14px; }
+  .spot4 > svg { width: 20px; height: 20px; }
+  .spot4 b { margin-top: 1px; }
+  .spot4 small { font-size: 10.500px; }
+  .bait { left: 7px; bottom: 6px; padding: 2px 9px 2px 6px; font-size: 12px; }
+  .steps { top: 9px; }
   .g-clear { padding: 16px 18px 22px; }
   .g-clear .bird { width: 112px; height: 104px; }
   .g-clear h2 { font-size: 28px; }
