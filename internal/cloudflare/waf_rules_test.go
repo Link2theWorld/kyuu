@@ -53,10 +53,10 @@ func TestValidateAndCompileWAFRuleSpec(t *testing.T) {
 			`http.host eq "api.example.com"`,
 			`starts_with(http.request.uri.path, "/.env")`,
 			`starts_with(http.request.uri.path, "/graphql")`,
-			`lower(http.request.uri.raw) contains "../"`,
+			`lower(raw.http.request.uri) contains "../"`,
 			`http.request.method in {"GET" "POST"}`,
 			`lower(http.user_agent) contains "artex-enrich"`,
-			`any(lower(http.request.headers["x-agent-id"][*]) contains "auto")`,
+			`any(lower(http.request.headers["x-agent-id"][*])[*] contains "auto")`,
 			`not ip.src in {198.51.100.0/24 203.0.113.10}`,
 			`starts_with(http.request.uri.path, "/_kyuu/")`,
 			`starts_with(http.request.uri.path, "/admin/health")`,
@@ -297,6 +297,11 @@ func TestWAFApprovalGateInspectUpsertPatchAndRollback(t *testing.T) {
 	}
 	if rlApplied.RuleID != "cf_rl_1" || rlApplied.Phase != WAFPhaseRateLimit {
 		t.Fatalf("unexpected rate limit rule: %+v", rlApplied)
+	}
+	// The API rejects a rate limit without cf.colo.id, and below Enterprise a challenge with a mitigation timeout.
+	sent, _ := json.Marshal(rateLimitRules[0]["ratelimit"])
+	if got := string(sent); got != `{"characteristics":["ip.src","cf.colo.id"],"mitigation_timeout":0,"period":60,"requests_per_period":20}` {
+		t.Fatalf("ratelimit payload = %s", got)
 	}
 
 	// 4. Patch existing rule in-place -> snapshots previous expression -> Rollback restores prior rule via PATCH!
@@ -779,4 +784,19 @@ func TestHeaderExistsAndAntiARTEXWAFPresets(t *testing.T) {
 				draft.CloudflareWAFExpression, draft.NginxSnippet, draft.CaddySnippet)
 		}
 	})
+}
+
+func TestEffectiveCloudflareRateLimit(t *testing.T) {
+	limit := &WAFRateLimitSpec{RequestsPerPeriod: 5, PeriodSeconds: 60, MitigationTimeoutSeconds: 300, Characteristics: []string{"cf.colo.id", "ip.src"}}
+	block := WAFRuleSpec{Action: WAFActionBlock, RateLimit: limit}.EffectiveCloudflareRateLimit()
+	if block.MitigationTimeoutSeconds != 300 || len(block.Characteristics) != 2 {
+		t.Fatalf("block = %+v", block)
+	}
+	challenge := WAFRuleSpec{Action: WAFActionJSChallenge, RateLimit: limit}.EffectiveCloudflareRateLimit()
+	if challenge.MitigationTimeoutSeconds != 0 || limit.MitigationTimeoutSeconds != 300 {
+		t.Fatalf("challenge = %+v, input = %+v", challenge, limit)
+	}
+	if (WAFRuleSpec{Action: WAFActionBlock}).EffectiveCloudflareRateLimit() != nil {
+		t.Fatal("a rule without a rate limit got one")
+	}
 }

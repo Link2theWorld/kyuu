@@ -79,6 +79,8 @@ type AnomalyEvent struct {
 	Headers        map[string]string `json:"headers,omitempty"`
 	Metadata       map[string]string `json:"metadata,omitempty"`
 	RawEventID     string            `json:"raw_event_id,omitempty"`
+	JA4            string            `json:"ja4,omitempty"` // TLS client fingerprint, when the source supplies it
+	ASN            uint32            `json:"asn,omitempty"` // AS number of the source network, when the source supplies it
 }
 
 // AnomalyEvidenceBundle aggregates one or more coalesced AnomalyEvents into a bounded
@@ -129,6 +131,8 @@ type WebhookAnomalyPayload struct {
 	Summary        string            `json:"summary,omitempty"`
 	Headers        map[string]string `json:"headers,omitempty"`
 	ObservedAt     string            `json:"observed_at,omitempty"`
+	JA4            string            `json:"ja4,omitempty"` // TLS client fingerprint, e.g. from cf.bot_management.ja4
+	ASN            uint32            `json:"asn,omitempty"` // AS number of the source network, e.g. from ip.src.asnum
 }
 
 // WakePolicy governs threshold filtering, dedupe/cooldown, rate-limiting, and execution permissions.

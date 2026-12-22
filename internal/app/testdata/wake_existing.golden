@@ -1,0 +1,464 @@
+## observe 0
+{
+ "firewall": null,
+ "hardening": null,
+ "output_keys": [
+  "record",
+  "report"
+ ],
+ "waf": [
+  {
+   "action_id": "enf_X",
+   "backend": "cloudflare",
+   "target_id": "local",
+   "operation": "preview",
+   "action": "managed_challenge",
+   "expression": "(ip.src eq 198.51.100.77 and starts_with(http.request.uri.path, \"/v1/models\") and lower(http.user_agent) contains \"artex\")",
+   "status": "dry_run",
+   "dry_run": true,
+   "reason": "WAF rule drafted (managed_challenge on cloudflare)",
+   "ttl": "24h0m0s",
+   "expires_at": "2026-04-21T16:00:00Z",
+   "ledger_hash": "X",
+   "reload_verified": true
+  }
+ ],
+ "writes": null
+}
+## observe 1
+{
+ "firewall": null,
+ "hardening": null,
+ "output_keys": [
+  "record",
+  "report"
+ ],
+ "waf": [
+  {
+   "action_id": "enf_X",
+   "backend": "cloudflare",
+   "target_id": "local",
+   "operation": "preview",
+   "action": "managed_challenge",
+   "expression": "(ip.src eq 198.51.100.78 and starts_with(http.request.uri.path, \"/api/v1/auth/login\"))",
+   "status": "dry_run",
+   "dry_run": true,
+   "reason": "WAF rule drafted (managed_challenge on cloudflare)",
+   "ttl": "24h0m0s",
+   "expires_at": "2026-04-21T16:00:00Z",
+   "ledger_hash": "X",
+   "reload_verified": true
+  }
+ ],
+ "writes": null
+}
+## observe 2
+{
+ "firewall": null,
+ "hardening": null,
+ "output_keys": [
+  "record",
+  "report"
+ ],
+ "waf": [
+  {
+   "action_id": "enf_X",
+   "backend": "cloudflare",
+   "target_id": "local",
+   "operation": "preview",
+   "action": "managed_challenge",
+   "expression": "((any(lower(http.request.headers.names[*])[*] == \"x-original-url\") or any(lower(http.request.headers.names[*])[*] == \"x-rewrite-url\")) and not ip.src in {203.0.113.0/28} and not (starts_with(http.request.uri.path, \"/_kyuu/\") or starts_with(http.request.uri.path, \"/api/v1/traps/callback\") or starts_with(http.request.uri.path, \"/canary/\") or starts_with(http.request.uri.path, \"/healthz\")))",
+   "status": "dry_run",
+   "dry_run": true,
+   "reason": "WAF rule drafted (managed_challenge on cloudflare)",
+   "ttl": "24h0m0s",
+   "expires_at": "2026-04-21T16:00:00Z",
+   "ledger_hash": "X",
+   "reload_verified": true,
+   "warnings": [
+    "auto-exempted N operator/host CIDR(s) from WAF rule",
+    "auto-exempted 4 KYUU control/health path(s)"
+   ]
+  },
+  {
+   "action_id": "enf_X",
+   "backend": "cloudflare",
+   "target_id": "local",
+   "operation": "preview",
+   "action": "managed_challenge",
+   "expression": "(ip.src eq 198.51.100.79 and starts_with(http.request.uri.path, \"/.env\"))",
+   "status": "dry_run",
+   "dry_run": true,
+   "reason": "WAF rule drafted (managed_challenge on cloudflare)",
+   "ttl": "24h0m0s",
+   "expires_at": "2026-04-21T16:00:00Z",
+   "ledger_hash": "X",
+   "reload_verified": true
+  }
+ ],
+ "writes": null
+}
+## dry_run 0
+{
+ "firewall": [
+  {
+   "action_id": "enf_X",
+   "target_id": "local",
+   "kind": "block_source",
+   "subject": "198.51.100.77",
+   "status": "dry_run",
+   "dry_run": true,
+   "reason": "Firewall rule simulated (block_source 198.51.100.77)",
+   "ttl": "24h0m0s",
+   "expires_at": "2026-04-21T16:00:00Z",
+   "rollback_token": "enf_X",
+   "ledger_hash": "X",
+   "reload_verified": true
+  }
+ ],
+ "hardening": null,
+ "output_keys": [
+  "record",
+  "report"
+ ],
+ "waf": [
+  {
+   "action_id": "enf_X",
+   "backend": "cloudflare",
+   "target_id": "local",
+   "operation": "preview",
+   "action": "managed_challenge",
+   "expression": "(ip.src eq 198.51.100.77 and starts_with(http.request.uri.path, \"/v1/models\") and lower(http.user_agent) contains \"artex\")",
+   "status": "dry_run",
+   "dry_run": true,
+   "reason": "WAF rule simulated (managed_challenge on cloudflare)",
+   "ttl": "24h0m0s",
+   "expires_at": "2026-04-21T16:00:00Z",
+   "ledger_hash": "X",
+   "reload_verified": true
+  }
+ ],
+ "writes": null
+}
+## dry_run 1
+{
+ "firewall": [
+  {
+   "action_id": "enf_X",
+   "target_id": "local",
+   "kind": "rate_limit_port",
+   "subject": "tcp/443(20/s)",
+   "status": "dry_run",
+   "dry_run": true,
+   "reason": "Firewall rule simulated (rate_limit_port tcp/443(20/s))",
+   "ttl": "24h0m0s",
+   "expires_at": "2026-04-21T16:00:00Z",
+   "rollback_token": "enf_X",
+   "ledger_hash": "X",
+   "reload_verified": true
+  }
+ ],
+ "hardening": null,
+ "output_keys": [
+  "record",
+  "report"
+ ],
+ "waf": [
+  {
+   "action_id": "enf_X",
+   "backend": "cloudflare",
+   "target_id": "local",
+   "operation": "preview",
+   "action": "managed_challenge",
+   "expression": "(ip.src eq 198.51.100.78 and starts_with(http.request.uri.path, \"/api/v1/auth/login\"))",
+   "status": "dry_run",
+   "dry_run": true,
+   "reason": "WAF rule simulated (managed_challenge on cloudflare)",
+   "ttl": "24h0m0s",
+   "expires_at": "2026-04-21T16:00:00Z",
+   "ledger_hash": "X",
+   "reload_verified": true
+  }
+ ],
+ "writes": null
+}
+## dry_run 2
+{
+ "firewall": [
+  {
+   "action_id": "enf_X",
+   "target_id": "local",
+   "kind": "block_source",
+   "subject": "198.51.100.79",
+   "status": "dry_run",
+   "dry_run": true,
+   "reason": "Firewall rule simulated (block_source 198.51.100.79)",
+   "ttl": "24h0m0s",
+   "expires_at": "2026-04-21T16:00:00Z",
+   "rollback_token": "enf_X",
+   "ledger_hash": "X",
+   "reload_verified": true
+  }
+ ],
+ "hardening": null,
+ "output_keys": [
+  "record",
+  "report"
+ ],
+ "waf": [
+  {
+   "action_id": "enf_X",
+   "backend": "cloudflare",
+   "target_id": "local",
+   "operation": "preview",
+   "action": "managed_challenge",
+   "expression": "((any(lower(http.request.headers.names[*])[*] == \"x-original-url\") or any(lower(http.request.headers.names[*])[*] == \"x-rewrite-url\")) and not ip.src in {203.0.113.0/28} and not (starts_with(http.request.uri.path, \"/_kyuu/\") or starts_with(http.request.uri.path, \"/api/v1/traps/callback\") or starts_with(http.request.uri.path, \"/canary/\") or starts_with(http.request.uri.path, \"/healthz\")))",
+   "status": "dry_run",
+   "dry_run": true,
+   "reason": "WAF rule simulated (managed_challenge on cloudflare)",
+   "ttl": "24h0m0s",
+   "expires_at": "2026-04-21T16:00:00Z",
+   "ledger_hash": "X",
+   "reload_verified": true,
+   "warnings": [
+    "auto-exempted N operator/host CIDR(s) from WAF rule",
+    "auto-exempted 4 KYUU control/health path(s)"
+   ]
+  },
+  {
+   "action_id": "enf_X",
+   "backend": "cloudflare",
+   "target_id": "local",
+   "operation": "preview",
+   "action": "managed_challenge",
+   "expression": "(ip.src eq 198.51.100.79 and starts_with(http.request.uri.path, \"/.env\"))",
+   "status": "dry_run",
+   "dry_run": true,
+   "reason": "WAF rule simulated (managed_challenge on cloudflare)",
+   "ttl": "24h0m0s",
+   "expires_at": "2026-04-21T16:00:00Z",
+   "ledger_hash": "X",
+   "reload_verified": true
+  }
+ ],
+ "writes": null
+}
+## approve_only 0
+{
+ "firewall": null,
+ "hardening": null,
+ "output_keys": [
+  "record",
+  "report"
+ ],
+ "waf": [
+  {
+   "action_id": "enf_X",
+   "backend": "cloudflare",
+   "target_id": "local",
+   "operation": "queued",
+   "action": "managed_challenge",
+   "expression": "(ip.src eq 198.51.100.77 and starts_with(http.request.uri.path, \"/v1/models\") and lower(http.user_agent) contains \"artex\")",
+   "status": "pending_approval",
+   "dry_run": false,
+   "reason": "WAF rule queued for operator approval (managed_challenge on cloudflare)",
+   "ttl": "24h0m0s",
+   "expires_at": "2026-04-21T16:00:00Z",
+   "ledger_hash": "X",
+   "reload_verified": true
+  }
+ ],
+ "writes": null
+}
+## approve_only 1
+{
+ "firewall": null,
+ "hardening": null,
+ "output_keys": [
+  "record",
+  "report"
+ ],
+ "waf": [
+  {
+   "action_id": "enf_X",
+   "backend": "cloudflare",
+   "target_id": "local",
+   "operation": "queued",
+   "action": "managed_challenge",
+   "expression": "(ip.src eq 198.51.100.78 and starts_with(http.request.uri.path, \"/api/v1/auth/login\"))",
+   "status": "pending_approval",
+   "dry_run": false,
+   "reason": "WAF rule queued for operator approval (managed_challenge on cloudflare)",
+   "ttl": "24h0m0s",
+   "expires_at": "2026-04-21T16:00:00Z",
+   "ledger_hash": "X",
+   "reload_verified": true
+  }
+ ],
+ "writes": null
+}
+## approve_only 2
+{
+ "firewall": null,
+ "hardening": null,
+ "output_keys": [
+  "record",
+  "report"
+ ],
+ "waf": [
+  {
+   "action_id": "enf_X",
+   "backend": "cloudflare",
+   "target_id": "local",
+   "operation": "queued",
+   "action": "managed_challenge",
+   "expression": "((any(lower(http.request.headers.names[*])[*] == \"x-original-url\") or any(lower(http.request.headers.names[*])[*] == \"x-rewrite-url\")) and not ip.src in {203.0.113.0/28} and not (starts_with(http.request.uri.path, \"/_kyuu/\") or starts_with(http.request.uri.path, \"/api/v1/traps/callback\") or starts_with(http.request.uri.path, \"/canary/\") or starts_with(http.request.uri.path, \"/healthz\")))",
+   "status": "pending_approval",
+   "dry_run": false,
+   "reason": "WAF rule queued for operator approval (managed_challenge on cloudflare)",
+   "ttl": "24h0m0s",
+   "expires_at": "2026-04-21T16:00:00Z",
+   "ledger_hash": "X",
+   "reload_verified": true,
+   "warnings": [
+    "auto-exempted N operator/host CIDR(s) from WAF rule",
+    "auto-exempted 4 KYUU control/health path(s)"
+   ]
+  },
+  {
+   "action_id": "enf_X",
+   "backend": "cloudflare",
+   "target_id": "local",
+   "operation": "queued",
+   "action": "managed_challenge",
+   "expression": "(ip.src eq 198.51.100.79 and starts_with(http.request.uri.path, \"/.env\"))",
+   "status": "pending_approval",
+   "dry_run": false,
+   "reason": "WAF rule queued for operator approval (managed_challenge on cloudflare)",
+   "ttl": "24h0m0s",
+   "expires_at": "2026-04-21T16:00:00Z",
+   "ledger_hash": "X",
+   "reload_verified": true
+  }
+ ],
+ "writes": null
+}
+## auto 0
+{
+ "firewall": null,
+ "hardening": null,
+ "output_keys": [
+  "record",
+  "report"
+ ],
+ "waf": [
+  {
+   "action_id": "enf_X",
+   "backend": "cloudflare",
+   "zone_id": "zone-test",
+   "target_id": "local",
+   "rule_id": "cf_rule_1",
+   "operation": "create",
+   "action": "managed_challenge",
+   "expression": "(ip.src eq 198.51.100.77 and starts_with(http.request.uri.path, \"/v1/models\") and lower(http.user_agent) contains \"artex\")",
+   "status": "applied",
+   "dry_run": false,
+   "reason": "WAF rule deployed (managed_challenge on cloudflare, rule=cf_rule_1, expires=2026-04-21T16:00:00Z)",
+   "ttl": "24h0m0s",
+   "expires_at": "2026-04-21T16:00:00Z",
+   "rollback_token": "enf_X",
+   "ledger_hash": "X",
+   "reload_verified": true
+  }
+ ],
+ "writes": [
+  "POST /zones/zone-test/rulesets/phases/http_request_firewall_custom/entrypoint/rules {\"action\":\"managed_challenge\",\"expression\":\"(ip.src eq 198.51.100.77 and starts_with(http.request.uri.path, \\\"/v1/models\\\") and lower(http.user_agent) contains \\\"artex\\\")\",\"description\":\"KYUU kyuu auto-defense: artex_agent (abnd_ff6fee7cd81a6b59) req=enf_X expires=2026-04-21T16:00:00Z\",\"enabled\":true}"
+ ]
+}
+## auto 1
+{
+ "firewall": null,
+ "hardening": null,
+ "output_keys": [
+  "record",
+  "report"
+ ],
+ "waf": [
+  {
+   "action_id": "enf_X",
+   "backend": "cloudflare",
+   "zone_id": "zone-test",
+   "target_id": "local",
+   "rule_id": "cf_rule_1",
+   "operation": "create",
+   "action": "managed_challenge",
+   "expression": "(ip.src eq 198.51.100.78 and starts_with(http.request.uri.path, \"/api/v1/auth/login\"))",
+   "status": "applied",
+   "dry_run": false,
+   "reason": "WAF rule deployed (managed_challenge on cloudflare, rule=cf_rule_1, expires=2026-04-21T16:00:00Z)",
+   "ttl": "24h0m0s",
+   "expires_at": "2026-04-21T16:00:00Z",
+   "rollback_token": "enf_X",
+   "ledger_hash": "X",
+   "reload_verified": true
+  }
+ ],
+ "writes": [
+  "POST /zones/zone-test/rulesets/phases/http_ratelimit/entrypoint/rules {\"action\":\"managed_challenge\",\"expression\":\"(ip.src eq 198.51.100.78 and starts_with(http.request.uri.path, \\\"/api/v1/auth/login\\\"))\",\"description\":\"KYUU kyuu auto-defense: auth_bruteforce (abnd_31568b505ff56cea) req=enf_X expires=2026-04-21T16:00:00Z\",\"enabled\":true,\"ratelimit\":{\"characteristics\":[\"ip.src\",\"cf.colo.id\"],\"period\":60,\"requests_per_period\":20,\"mitigation_timeout\":0}}"
+ ]
+}
+## auto 2
+{
+ "firewall": null,
+ "hardening": null,
+ "output_keys": [
+  "record",
+  "report"
+ ],
+ "waf": [
+  {
+   "action_id": "enf_X",
+   "backend": "cloudflare",
+   "zone_id": "zone-test",
+   "target_id": "local",
+   "rule_id": "cf_rule_1",
+   "operation": "create",
+   "action": "managed_challenge",
+   "expression": "((any(lower(http.request.headers.names[*])[*] == \"x-original-url\") or any(lower(http.request.headers.names[*])[*] == \"x-rewrite-url\")) and not ip.src in {203.0.113.0/28} and not (starts_with(http.request.uri.path, \"/_kyuu/\") or starts_with(http.request.uri.path, \"/api/v1/traps/callback\") or starts_with(http.request.uri.path, \"/canary/\") or starts_with(http.request.uri.path, \"/healthz\")))",
+   "status": "applied",
+   "dry_run": false,
+   "reason": "WAF rule deployed (managed_challenge on cloudflare, rule=cf_rule_1, expires=2026-04-21T16:00:00Z)",
+   "ttl": "24h0m0s",
+   "expires_at": "2026-04-21T16:00:00Z",
+   "rollback_token": "enf_X",
+   "ledger_hash": "X",
+   "reload_verified": true,
+   "warnings": [
+    "auto-exempted N operator/host CIDR(s) from WAF rule",
+    "auto-exempted 4 KYUU control/health path(s)"
+   ]
+  },
+  {
+   "action_id": "enf_X",
+   "backend": "cloudflare",
+   "zone_id": "zone-test",
+   "target_id": "local",
+   "rule_id": "cf_rule_2",
+   "operation": "create",
+   "action": "managed_challenge",
+   "expression": "(ip.src eq 198.51.100.79 and starts_with(http.request.uri.path, \"/.env\"))",
+   "status": "applied",
+   "dry_run": false,
+   "reason": "WAF rule deployed (managed_challenge on cloudflare, rule=cf_rule_2, expires=2026-04-21T16:00:00Z)",
+   "ttl": "24h0m0s",
+   "expires_at": "2026-04-21T16:00:00Z",
+   "rollback_token": "enf_X",
+   "ledger_hash": "X",
+   "reload_verified": true
+  }
+ ],
+ "writes": [
+  "POST /zones/zone-test/rulesets/phases/http_request_firewall_custom/entrypoint/rules {\"action\":\"managed_challenge\",\"expression\":\"((any(lower(http.request.headers.names[*])[*] == \\\"x-original-url\\\") or any(lower(http.request.headers.names[*])[*] == \\\"x-rewrite-url\\\")) and not ip.src in {203.0.113.0/28} and not (starts_with(http.request.uri.path, \\\"/_kyuu/\\\") or starts_with(http.request.uri.path, \\\"/api/v1/traps/callback\\\") or starts_with(http.request.uri.path, \\\"/canary/\\\") or starts_with(http.request.uri.path, \\\"/healthz\\\")))\",\"description\":\"KYUU kyuu anti-artex proxy-bypass: abnd_befedbc85c52e06d req=enf_X expires=2026-04-21T16:00:00Z\",\"enabled\":true}",
+  "POST /zones/zone-test/rulesets/phases/http_request_firewall_custom/entrypoint/rules {\"action\":\"managed_challenge\",\"expression\":\"(ip.src eq 198.51.100.79 and starts_with(http.request.uri.path, \\\"/.env\\\"))\",\"description\":\"KYUU kyuu auto-defense: external_sensor (abnd_befedbc85c52e06d) req=enf_X expires=2026-04-21T16:00:00Z\",\"enabled\":true}"
+ ]
+}

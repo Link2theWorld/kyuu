@@ -61,6 +61,7 @@ type ForensicsCaptureResult struct {
 	MITRETechniques  []string                       `json:"mitre_techniques,omitempty"`
 	Findings         []core.Finding                 `json:"findings,omitempty"`
 	Timeline         []forensics.TimelineEvent      `json:"timeline,omitempty"`
+	HostChecks       []forensics.HostCheck          `json:"host_checks,omitempty"`
 	Enforcement      *containment.EnforcementReport `json:"enforcement,omitempty"`
 }
 
@@ -214,6 +215,7 @@ func RunForensicsCapture(ctx context.Context, g GlobalOptions, opts ForensicsCap
 		MITRETechniques:  sealed.Analysis.MITRETags,
 		Findings:         sealed.Analysis.Findings,
 		Timeline:         sealed.Analysis.Timeline,
+		HostChecks:       snap.HostArtifactCoverage(),
 	}
 	if sealed.LedgerEntry != nil {
 		res.LedgerSeq = sealed.LedgerEntry.Seq
@@ -380,6 +382,13 @@ func renderForensicsCaptureSummary(r *ForensicsCaptureResult) string {
 	}
 	if len(r.MITRETechniques) > 0 {
 		fmt.Fprintf(&b, "   MITRE ATT&CK    %s\n", strings.Join(r.MITRETechniques, ", "))
+	}
+	for i, c := range r.HostChecks {
+		label := ""
+		if i == 0 {
+			label = "Host traces"
+		}
+		fmt.Fprintf(&b, "   %-15s %s: %s\n", label, c.Check, c.Label())
 	}
 	fmt.Fprintf(&b, "\n DFIR findings · %d detected · %d UTC timeline event(s)\n", len(r.Findings), len(r.Timeline))
 	for i, f := range r.Findings {

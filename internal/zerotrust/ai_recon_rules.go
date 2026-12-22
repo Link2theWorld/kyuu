@@ -38,14 +38,14 @@ func aiReconRules() []core.Rule {
 			},
 		}
 	}
-	return []core.Rule{
+	return append([]core.Rule{
 		mk(RuleL0TLSIPCertLeak, evaluateL0TLSIPCertLeak),
 		mk(RuleL0AIReconMetadataLeak, evaluateL0AIReconMetadataLeak),
 		mk(RuleL0ErrorFingerprintDiff, evaluateL0ErrorFingerprintDiff),
 		mk(RuleProxyMissingSSLRejectHandshake, evaluateProxyMissingSSLRejectHandshake),
 		mk(RuleProxyMissingErrorInterception, evaluateProxyMissingErrorInterception),
 		mk(RuleNetworkNonstandardOriginAPIExposed, evaluateNetworkNonstandardOriginAPIExposed),
-	}
+	}, webExposureRules(mk)...)
 }
 
 // IsProxyHardeningHostRule reports whether ruleID is a host-local reverse-proxy hardening rule.
@@ -67,9 +67,10 @@ func HasProxyHardeningZT05Evidence(cov core.EvalContext) bool {
 	return false
 }
 
-// HasL0AIReconZT05Evidence reports whether eval contains L0 AI recon metadata or error-diff probe facts.
+// HasL0AIReconZT05Evidence reports whether eval contains L0 AI recon metadata, error-diff, or assessed web
+// bundle facts.
 func HasL0AIReconZT05Evidence(eval core.EvalContext) bool {
-	return core.HasAnyFacts(eval, core.FactKindL0AIReconMetadata, core.FactKindL0ErrorFingerprintDiff)
+	return core.HasAnyFacts(eval, core.FactKindL0AIReconMetadata, core.FactKindL0ErrorFingerprintDiff) || hasAssessedWebBundles(eval)
 }
 
 func evaluateL0TLSIPCertLeak(eval core.EvalContext) ([]core.Finding, error) {

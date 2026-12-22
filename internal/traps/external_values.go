@@ -158,7 +158,15 @@ func (r *Receiver) renderPerSourceRead(trap *core.IssuedTrap, route, readerIP st
 		archiveKey, _ := externalValue(salt, valueKindArchiveKey, network)
 		archiveSize = len(renderDecoyArchive(archiveKey, apiBase, backupDay(trap.CreatedAt)))
 	}
-	served := renderExternalRouteBody(route, vals, target, apiBase, trap.CreatedAt, archiveSize)
+	bodyBase := apiBase
+	if base := strings.TrimSpace(r.cfg.InferenceBaseURL); base != "" {
+		// In these bodies the base URL belongs to the LLM keys only; the other profiles link to the callback.
+		switch externalRouteProfile(route) {
+		case "env", "environ", "gateway_config":
+			bodyBase = base
+		}
+	}
+	served := renderExternalRouteBody(route, vals, target, bodyBase, trap.CreatedAt, archiveSize)
 	return &served
 }
 

@@ -329,6 +329,8 @@ func trapDecoyParams(cfg *core.Config, mode traps.CallbackMode, callbackURL stri
 		ListenerHost:    strings.TrimSpace(tc.ProtocolListener.PublicHost),
 		PostgresPort:    tc.ProtocolListener.PostgresPort,
 		SMTPPort:        tc.ProtocolListener.SMTPPort,
+
+		InferenceBaseURL: tc.InferenceDecoy.KeyBaseURL(),
 	}
 	if d.ListenerHost == "" && mode == traps.CallbackModeProtocolListener {
 		if u, err := url.Parse(callbackURL); err == nil {

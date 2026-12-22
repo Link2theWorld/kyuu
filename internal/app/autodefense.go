@@ -450,6 +450,8 @@ type AutoDefenseServiceConfig struct {
 	HotDeployOptions    HotDeployOptions
 	LLMClient           llm.Client
 	DefaultTarget       string
+	// BehaviorAccessLogs are read when behavior rules are on, in addition to AccessLogPaths, to count other matching requests.
+	BehaviorAccessLogs []string
 	Out                 func(string)
 	OnWakeCompleted     func(anomaly.WakeRecord)
 }
@@ -486,6 +488,11 @@ type AutoDefenseService struct {
 	watcherCancel  context.CancelFunc
 	watcherWG      sync.WaitGroup
 	lastReports    map[string]*agents.MissionReport
+	submittedOnce  map[string]bool // anomaly IDs of audit findings that wake once per process
+
+	behaviorMu      sync.Mutex
+	behaviorLogs    []string
+	behaviorReports []*BehaviorRuleReport
 }
 
 // NewAutoDefenseService initializes an AutoDefenseService ready to ingest anomalies and wake Kyuu.
@@ -551,6 +558,8 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 		correlator:     correlator,
 		seenWebhooks:   make(map[string]time.Time),
 		lastReports:    make(map[string]*agents.MissionReport),
+		submittedOnce:  make(map[string]bool),
+		behaviorLogs:   mergeNonEmptyPaths(opts.AccessLogPaths, opts.BehaviorAccessLogs, cfg.AutoDefense.AccessLogPaths),
 	}
 
 	wc, err := anomaly.NewWakeController(anomaly.WakeControllerConfig{
@@ -704,10 +713,30 @@ func (s *AutoDefenseService) SubmitTrapEvent(ctx context.Context, ev core.TrapTr
 	}
 }
 
+// maxSubmittedOnce bounds the anomaly IDs remembered by SubmitFindings.
+const maxSubmittedOnce = 1024
+
 // SubmitFindings extracts active compromise / OOB anomalies from findings and submits them.
 func (s *AutoDefenseService) SubmitFindings(ctx context.Context, findings []core.Finding) {
 	for _, ev := range anomaly.FromFindings(findings) {
-		_ = s.wakeCtrl.Submit(ctx, ev)
+		once := ev.Metadata["rule_id"] == anomaly.RuleIdPSignInAfterSpray
+		if once {
+			s.mu.Lock()
+			done := s.submittedOnce[ev.ID]
+			s.mu.Unlock()
+			if done {
+				continue
+			}
+		}
+		// A suppressed submission is not remembered, so it is tried again after the next audit.
+		if d := s.wakeCtrl.Submit(ctx, ev); once && (d.WakeScheduled || d.Status == anomaly.DecisionCoalesced) {
+			s.mu.Lock()
+			if len(s.submittedOnce) >= maxSubmittedOnce {
+				s.submittedOnce = make(map[string]bool)
+			}
+			s.submittedOnce[ev.ID] = true
+			s.mu.Unlock()
+		}
 	}
 }
 
@@ -819,6 +848,9 @@ func (s *AutoDefenseService) handleWakeBundle(ctx context.Context, bundle anomal
 	if err != nil {
 		return anomaly.WakeExecutionResult{}, err
 	}
+	signInSteps := signInHardeningSteps(bundle)
+	prependHardeningSteps(&report.Hardening, signInSteps)
+	s.applyBehaviorRules(ctx, bundle, report)
 
 	s.mu.Lock()
 	if len(s.lastReports) > 64 {
@@ -852,6 +884,11 @@ func (s *AutoDefenseService) handleWakeBundle(ctx context.Context, bundle anomal
 		fbID = report.ForensicBundle.BundleID
 	}
 
+	summary := report.AgentSummaries[agents.RoleResponse]
+	if len(signInSteps) > 0 {
+		summary = strings.TrimSpace(summary + " Sign-in after repeated failures: revoke the account's sessions and rotate its credential.")
+	}
+
 	return anomaly.WakeExecutionResult{
 		MissionID:        report.MissionID,
 		FinalMode:        string(report.FinalMode),
@@ -860,7 +897,7 @@ func (s *AutoDefenseService) handleWakeBundle(ctx context.Context, bundle anomal
 		FWActionsCount:   len(report.FirewallActions),
 		AppliedRuleIDs:   appliedIDs,
 		RollbackTokens:   rollbackTokens,
-		Summary:          report.AgentSummaries[agents.RoleResponse],
+		Summary:          summary,
 		ForensicBundleID: fbID,
 	}, nil
 }
@@ -928,7 +965,7 @@ func (s *AutoDefenseService) handleAnomalyWebhook(w http.ResponseWriter, r *http
 		return
 	}
 
-	ev, err := anomaly.FromWebhookPayload(payload, true, now)
+	ev, err := anomalyEventFromPayload(payload, true, now)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -985,11 +1022,15 @@ func (s *AutoDefenseService) handleStatus(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	status := map[string]any{
 		"stats":  s.Stats(),
 		"recent": s.RecentRecords(20),
-	})
+	}
+	if s.cfg.Cloudflare.WAF.BehaviorRules.Enabled {
+		status["behavior_rules"] = s.recentBehaviorReports(20)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(status)
 }
 
 func hasForwardingProxyHeader(r *http.Request) bool {
@@ -1066,6 +1107,8 @@ type WakeOptions struct {
 type WakeCommandResult struct {
 	Record *anomaly.WakeRecord  `json:"record"`
 	Report *agents.MissionReport `json:"report,omitempty"`
+
+	BehaviorRules *BehaviorRuleReport `json:"behavior_rules,omitempty"`
 }
 
 // RunWake evaluates incoming anomalies from a tarpit SQLite snapshot, JSON payload, or CLI flags,
@@ -1220,6 +1263,7 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		HotDeployOptions:    opts.HotDeployOptions,
 		LLMClient:           opts.LLMClient,
 		DefaultTarget:       rawTarget,
+		BehaviorAccessLogs:  opts.FromAccessLogs,
 	})
 	if err != nil {
 		return nil, err
@@ -1237,6 +1281,8 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 	res := &WakeCommandResult{
 		Record: &rec,
 		Report: report,
+
+		BehaviorRules: svc.behaviorReportForBundle(rec.Bundle.BundleID),
 	}
 
 	if !opts.Quiet {
@@ -1345,7 +1391,7 @@ func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) ([]a
 				return nil, errors.New("app: unexpected trailing data in anomaly json array")
 			}
 			for _, p := range payloads {
-				ev, err := anomaly.FromWebhookPayload(p, true, now)
+				ev, err := anomalyEventFromPayload(p, true, now)
 				if err != nil {
 					return nil, err
 				}
@@ -1363,7 +1409,7 @@ func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) ([]a
 			if err := dec.Decode(&trailing); err != io.EOF {
 				return nil, errors.New("app: unexpected trailing data in anomaly json")
 			}
-			ev, err := anomaly.FromWebhookPayload(p, true, now)
+			ev, err := anomalyEventFromPayload(p, true, now)
 			if err != nil {
 				return nil, err
 			}
@@ -1398,7 +1444,7 @@ func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) ([]a
 			Signals:        opts.Signals,
 			Summary:        opts.Summary,
 		}
-		ev, err := anomaly.FromWebhookPayload(p, true, now)
+		ev, err := anomalyEventFromPayload(p, true, now)
 		if err != nil {
 			return nil, err
 		}
@@ -1442,6 +1488,7 @@ func RenderWakeSummary(g GlobalOptions, res *WakeCommandResult, showTrace bool) 
 		b.WriteString("\n")
 		b.WriteString(RenderDefendSummary(g, res.Report, showTrace))
 	}
+	b.WriteString(renderBehaviorReport(res.BehaviorRules))
 	return b.String()
 }
 

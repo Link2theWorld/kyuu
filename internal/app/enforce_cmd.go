@@ -111,7 +111,7 @@ func RunEnforceList(ctx context.Context, g GlobalOptions, opts EnforceOptions) (
 	if opts.JSON {
 		return recs, writeIndentedJSON(g.stdout(), recs)
 	}
-	_, err = fmt.Fprint(g.stdout(), renderEnforceList(recs))
+	_, err = fmt.Fprint(g.stdout(), renderEnforceList(recs)+renderQueuedWAFRules(recs))
 	return recs, err
 }
 

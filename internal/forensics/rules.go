@@ -46,8 +46,8 @@ type AnalysisResult struct {
 	AnalyzedAt time.Time       `json:"analyzed_at"`
 }
 
-// AllRules returns all deterministic DFIR core.Rule implementations: the six host rules and the
-// eight self-hosted AI service rules.
+// AllRules returns all deterministic DFIR core.Rule implementations: the six host rules, the eight
+// self-hosted AI service rules, and the six host trace rules.
 func AllRules() []core.Rule {
 	rules := []core.Rule{
 		NewDeletedOrMemfdBinaryRule(),
@@ -57,7 +57,8 @@ func AllRules() []core.Rule {
 		NewContainerLayerTamperRule(),
 		NewOutboundC2ProcessRule(),
 	}
-	return append(rules, aiServiceRules()...)
+	rules = append(rules, aiServiceRules()...)
+	return append(rules, hostArtifactRules()...)
 }
 
 // RegisterRules registers all DFIR rules into reg.
@@ -203,6 +204,16 @@ func defaultMITREForRule(ruleID string) []string {
 		return []string{"T1552.001", "T1567"}
 	case RuleLLMGatewayMCPStdioID:
 		return []string{"T1059"}
+	case RuleWebrootScriptID, RuleDatabaseLogInWebrootID, RuleWindowsWebScriptID:
+		return []string{"T1505.003"}
+	case RuleAgentProbeArtifactID, RuleWindowsProbeArtifactID:
+		return []string{"T1105"}
+	case RuleTunnelToolID:
+		return []string{"T1572"}
+	case RuleKernelThreadNameID:
+		return []string{"T1036.004"}
+	case RuleModelAPIConnectionID:
+		return []string{"T1071.001"}
 	default:
 		return nil
 	}
@@ -930,15 +941,16 @@ func NewOutboundC2ProcessRule() core.Rule {
 		ModuleName: ModuleName,
 		Fn: func(_ context.Context, eval core.EvalContext) ([]core.Finding, error) {
 			var findings []core.Finding
+			policy := hostPolicyFromConfig(eval.Config)
 			for _, snap := range snapshotsFromEvalContext(eval) {
-				findings = append(findings, evalOutboundC2Process(snap, eval.Now.UTC())...)
+				findings = append(findings, evalOutboundC2Process(snap, policy, eval.Now.UTC())...)
 			}
 			return findings, nil
 		},
 	}
 }
 
-func evalOutboundC2Process(snap Snapshot, now time.Time) []core.Finding {
+func evalOutboundC2Process(snap Snapshot, policy hostPolicy, now time.Time) []core.Finding {
 	procByPID := make(map[int]ProcessRecord, len(snap.Processes))
 	for _, p := range snap.Processes {
 		if p.PID > 0 {
@@ -956,6 +968,8 @@ func evalOutboundC2Process(snap Snapshot, now time.Time) []core.Finding {
 	}
 
 	host := defaultStr(snap.Meta.Hostname, snap.TargetID)
+	idx := newHostProcessIndex(snap)
+	modelAPIs := modelAPIAddresses(snap)
 	var out []core.Finding
 
 	for _, sock := range snap.Sockets {
@@ -997,7 +1011,8 @@ func evalOutboundC2Process(snap Snapshot, now time.Time) []core.Finding {
 			if listenPorts[sock.LocalPort] || (sock.LocalPort == 22 && baseName == "sshd") {
 				continue
 			}
-			if approvedPersistentProcesses[baseName] {
+			if approvedPersistentProcesses[baseName] || policy.approvedProcess(baseName, exePath) ||
+				policy.approvedEndpoint(remoteIP.String(), sock.RemotePort) {
 				continue
 			}
 		}
@@ -1007,6 +1022,29 @@ func evalOutboundC2Process(snap Snapshot, now time.Time) []core.Finding {
 
 		if !procSuspicious && !isC2Port && !isPublicIP {
 			continue
+		}
+
+		// Every server has programs that call public services. A public peer alone is not a compromise.
+		if !hasProc {
+			proc = ProcessRecord{PID: sock.PID, Comm: procName, ExePath: exePath, User: user}
+		}
+		context := modelCallContext(idx.strongContext(proc), webParents[canonicalProcessName(proc)])
+		compromised := procSuspicious || isC2Port || len(context) > 0
+		if !compromised && modelAPIs[remoteIP.String()] {
+			continue // reported by forensics.model_api_connection
+		}
+		severity, impact := core.RiskCritical, core.ImpactRootOrEscape
+		title := fmt.Sprintf("Outbound C2 / anomalous bare-IP socket %s:%d owned by %s (PID %d)", remoteIP.String(), sock.RemotePort, defaultStr(procName, "unknown"), sock.PID)
+		commands := []string{
+			fmt.Sprintf("nft add rule inet filter output ip daddr %s drop", remoteIP.String()),
+			fmt.Sprintf("kill -STOP %d", sock.PID),
+		}
+		notes := "Seal pre-containment forensic evidence first, block outbound C2 IP at host/edge firewall, and suspend owning process."
+		if !compromised {
+			severity, impact = core.RiskMedium, core.ImpactServiceCompromise
+			title = fmt.Sprintf("Connection to public address %s:%d by %s (PID %d)", remoteIP.String(), sock.RemotePort, defaultStr(procName, "unknown"), sock.PID)
+			commands = nil
+			notes = "Ask the owner of the host which application uses this address. If it is expected, add the address to egress.approved_endpoints or the program to egress.approved_persistent_processes."
 		}
 
 		var reasons []string
@@ -1027,15 +1065,17 @@ func evalOutboundC2Process(snap Snapshot, now time.Time) []core.Finding {
 			}
 		}
 
+		reasons = append(reasons, context...)
+
 		reasonSummary := strings.Join(reasons, "; ")
 		assetID := fmt.Sprintf("%s:c2:%d:%s:%d", snap.TargetID, sock.PID, remoteIP.String(), sock.RemotePort)
 
 		f := core.Finding{
 			RuleID:   RuleOutboundC2ProcessID,
 			Module:   ModuleName,
-			Title:    fmt.Sprintf("Outbound C2 / anomalous bare-IP socket %s:%d owned by %s (PID %d)", remoteIP.String(), sock.RemotePort, defaultStr(procName, "unknown"), sock.PID),
-			Severity: core.RiskCritical,
-			Impact:   core.ImpactRootOrEscape,
+			Title:    title,
+			Severity: severity,
+			Impact:   impact,
 			Asset: core.Asset{
 				Type:     "network_socket",
 				ID:       assetID,
@@ -1060,11 +1100,8 @@ func evalOutboundC2Process(snap Snapshot, now time.Time) []core.Finding {
 					"remote_port": fmt.Sprintf("%d", sock.RemotePort),
 					"pid":         fmt.Sprintf("%d", sock.PID),
 				},
-				Commands: []string{
-					fmt.Sprintf("nft add rule inet filter output ip daddr %s drop", remoteIP.String()),
-					fmt.Sprintf("kill -STOP %d", sock.PID),
-				},
-				Notes: "Seal pre-containment forensic evidence first, block outbound C2 IP at host/edge firewall, and suspend owning process.",
+				Commands: commands,
+				Notes:    notes,
 			},
 			Explanation: fmt.Sprintf("Active %s connection from %s:%d to %s:%d owned by PID %d (%s, binary %q): %s.", sock.Proto, sock.LocalAddr, sock.LocalPort, remoteIP.String(), sock.RemotePort, sock.PID, defaultStr(procName, "unknown"), defaultStr(exePath, "unknown"), reasonSummary),
 			Status:      core.StatusNew,
@@ -1088,6 +1125,8 @@ func evalOutboundC2Process(snap Snapshot, now time.Time) []core.Finding {
 			"public_remote_ip": isPublicIP,
 			"reason":           reasonSummary,
 			"mitre_techniques": mitre,
+			// Containment and the mission mode read this.
+			"active_compromise": compromised,
 		})
 		f.EnsureFingerprint(fmt.Sprintf("%d:%s:%s:%d", sock.PID, exePath, remoteIP.String(), sock.RemotePort))
 		out = append(out, f)

@@ -28,12 +28,74 @@ type CorrelatorConfig struct {
 	MaxSources int
 }
 
+// Signals with special treatment in the correlator.
+const (
+	signalSSHAuthSuccess    = "ssh_auth_success_after_failures"
+	signalSSHMultiAccount   = "ssh_multi_account_attempt"
+	signalSSHLoginAfterWeb  = "ssh_login_after_web_probe"
+	signalForgedOAuth       = "forged_oauth_callback"
+	signalMultiPort         = "multi_port_stage_progression"
+	signalMultiStage        = "multi_stage_ai_campaign"
+	maxCorrelatedSignals    = 24
+	maxTrackedSignalsSource = 32
+)
+
+// timeSpan is the first and last observation of a stage or signal. Entries expire once last leaves the window,
+// so consecutive observations inside a span are never further apart than the window.
+type timeSpan struct {
+	first time.Time
+	last  time.Time
+}
+
+func (s timeSpan) extend(ts time.Time) timeSpan {
+	if s.first.IsZero() || ts.Before(s.first) {
+		s.first = ts
+	}
+	if s.last.IsZero() || ts.After(s.last) {
+		s.last = ts
+	}
+	return s
+}
+
+// activeBefore reports whether an observation falls within window before ts.
+func (s timeSpan) activeBefore(ts time.Time, window time.Duration) bool {
+	return !s.last.IsZero() && !s.first.After(ts) && !s.last.Before(ts.Add(-window))
+}
+
 type sourceChainState struct {
-	sourceIP   string
-	stageTimes map[killChainStage]time.Time
-	signals    map[string]time.Time
-	lastSeen   time.Time
-	lruElem    *list.Element
+	sourceIP string
+	stages   map[killChainStage]timeSpan
+	// webExploit covers stageExploitOrCanary observations other than an SSH sign-in, which stays on port 22.
+	webExploit timeSpan
+	// webHigh covers web-side events that were HIGH or above on their own.
+	webHigh timeSpan
+	// webCategory is the category of the latest web-side event, or of the latest one at HIGH or above if any.
+	webCategory ThreatCategory
+	signals     map[string]timeSpan
+	lastSeen    time.Time
+	lruElem     *list.Element
+}
+
+func (st *sourceChainState) markStage(sg killChainStage, ts time.Time) {
+	st.stages[sg] = st.stages[sg].extend(ts)
+}
+
+func (st *sourceChainState) markSignals(signals []string, ts time.Time) {
+	for _, s := range signals {
+		if s == "" {
+			continue
+		}
+		if _, known := st.signals[s]; known || len(st.signals) < maxTrackedSignalsSource {
+			st.signals[s] = st.signals[s].extend(ts)
+		}
+	}
+}
+
+// hasWebStage reports whether the source was seen on the web or API side, or in a decoy or exploit event.
+func (st *sourceChainState) hasWebStage() bool {
+	_, recon := st.stages[stageWebRecon]
+	_, api := st.stages[stageAPIAuthFuzz]
+	return recon || api || !st.webExploit.last.IsZero()
 }
 
 // MultiStageCorrelator correlates low-and-slow cross-port and multi-stage probing activity
@@ -84,13 +146,9 @@ func (c *MultiStageCorrelator) ObserveSSHProbe(sourceIP string, ts time.Time, si
 
 	st := c.getOrCreateLocked(ip, ts)
 	c.pruneStateLocked(st, ts)
-	st.stageTimes[stageSSHProbe] = ts
+	st.markStage(stageSSHProbe, ts)
 	st.lastSeen = ts
-	for _, s := range signals {
-		if s != "" && len(st.signals) < 32 {
-			st.signals[s] = ts
-		}
-	}
+	st.markSignals(signals, ts)
 }
 
 // HasWebStage reports whether sourceIP has already recorded any web/API/exploit stage within the active window.
@@ -109,10 +167,79 @@ func (c *MultiStageCorrelator) HasWebStage(sourceIP string, now time.Time) bool 
 		return false
 	}
 	c.pruneStateLocked(st, now)
-	_, hasRecon := st.stageTimes[stageWebRecon]
-	_, hasAPI := st.stageTimes[stageAPIAuthFuzz]
-	_, hasExp := st.stageTimes[stageExploitOrCanary]
-	return hasRecon || hasAPI || hasExp
+	return st.hasWebStage()
+}
+
+// webHistory describes web-side activity from one source before a given time.
+type webHistory struct {
+	level    webHistoryLevel
+	first    time.Time
+	category ThreatCategory
+	signals  []string
+}
+
+type webHistoryLevel int
+
+const (
+	webHistoryNone webHistoryLevel = iota
+	// webHistoryMinor is one stage whose events all stayed below HIGH, such as a burst of 404 responses from a
+	// broken release that somebody looks at before connecting over SSH to repair it.
+	webHistoryMinor
+	// webHistoryWeak is one stage at HIGH that the owner of the site can also produce: a scan of their own site,
+	// or a run of failed sign-ins on their own login page.
+	webHistoryWeak
+	// webHistoryStrong is an exploit or decoy event, an API or auth signal that ordinary sign-in trouble does
+	// not produce, or two different web stages.
+	webHistoryStrong
+)
+
+// webHistoryBefore returns the web, API and exploit activity of sourceIP in the window that ends at ts.
+func (c *MultiStageCorrelator) webHistoryBefore(sourceIP string, ts time.Time) webHistory {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st, ok := c.sources[normalizeSourceIP(sourceIP)]
+	if !ok {
+		return webHistory{}
+	}
+	var h webHistory
+	stages := 0
+	add := func(s timeSpan) bool {
+		if !s.activeBefore(ts, c.window) {
+			return false
+		}
+		if h.first.IsZero() || s.first.Before(h.first) {
+			h.first = s.first
+		}
+		stages++
+		return true
+	}
+	add(st.stages[stageWebRecon])
+	add(st.stages[stageAPIAuthFuzz])
+	strong := add(st.webExploit)
+	if stages == 0 {
+		return webHistory{}
+	}
+	for sig, span := range st.signals {
+		sg, known := signalStage(sig)
+		if !known || sg == stageSSHProbe || sig == signalSSHAuthSuccess || !span.activeBefore(ts, c.window) {
+			continue
+		}
+		h.signals = append(h.signals, sig)
+		if sg == stageAPIAuthFuzz && !signInTroubleSignal(sig) {
+			strong = true
+		}
+	}
+	h.signals = dedupeSortedStrings(h.signals, 8)
+	h.category = st.webCategory
+	switch {
+	case strong || stages >= 2:
+		h.level = webHistoryStrong
+	case st.webHigh.activeBefore(ts, c.window):
+		h.level = webHistoryWeak
+	default:
+		h.level = webHistoryMinor
+	}
+	return h
 }
 
 // Correlate records ev's stages in the per-source 2-hour chain state and enriches/escalates ev
@@ -135,42 +262,60 @@ func (c *MultiStageCorrelator) Correlate(ev AnomalyEvent) AnomalyEvent {
 	c.mu.Lock()
 	st := c.getOrCreateLocked(ip, now)
 	c.pruneStateLocked(st, now)
+	unconfirmedOAuth := onlyForgedOAuthEvidence(ev)
 	for _, sg := range stages {
-		st.stageTimes[sg] = now
+		switch {
+		case sg == stageAPIAuthFuzz && unconfirmedOAuth:
+			// The signal is kept for enrichment, but the stage needs a second API or auth signal: a person whose
+			// sign-in is broken also returns to the callback with a bad code or state, and together with one
+			// mistyped SSH password that would read as a cross-port chain.
+			continue
+		case sg == stageSSHProbe || (sg == stageExploitOrCanary && onlySSHSignInEvidence(ev)):
+			// Port 22 activity.
+		default:
+			if sg == stageExploitOrCanary {
+				st.webExploit = st.webExploit.extend(now)
+			}
+			high := ev.Severity.Weight() >= core.RiskHigh.Weight()
+			if high || st.webHigh.last.IsZero() {
+				st.webCategory = ev.Category
+			}
+			if high {
+				st.webHigh = st.webHigh.extend(now)
+			}
+		}
+		st.markStage(sg, now)
 	}
 	st.lastSeen = now
-	for _, sig := range ev.Signals {
-		if sig != "" && len(st.signals) < 32 {
-			st.signals[sig] = now
-		}
-	}
+	st.markSignals(ev.Signals, now)
 
-	stageCount := len(st.stageTimes)
-	_, hasSSH := st.stageTimes[stageSSHProbe]
-	_, hasRecon := st.stageTimes[stageWebRecon]
-	_, hasAPI := st.stageTimes[stageAPIAuthFuzz]
-	_, hasExp := st.stageTimes[stageExploitOrCanary]
-	hasWebOrAPI := hasRecon || hasAPI || hasExp
+	stageCount := len(st.stages)
+	_, hasSSH := st.stages[stageSSHProbe]
+	_, hasAPI := st.stages[stageAPIAuthFuzz]
+	_, hasExp := st.stages[stageExploitOrCanary]
+	hasSSH = hasSSH || (hasExp && st.webExploit.last.IsZero())
+	hasWebOrAPI := st.hasWebStage()
 
-	accumulatedSignals := make([]string, 0, len(st.signals)+len(ev.Signals)+2)
+	accumulatedSignals := make([]string, 0, len(st.signals)+1)
 	for sig := range st.signals {
 		accumulatedSignals = append(accumulatedSignals, sig)
 	}
 	c.mu.Unlock()
 
-	if stageCount < 2 {
+	// Failures and a sign-in on port 22 alone are one plane, not a progression across stages.
+	if stageCount < 2 || (hasSSH && !hasWebOrAPI) {
 		return ev
 	}
 
 	// Cross-port or multi-stage progression detected: enrich signals, severity, confidence, and category.
 	out := ev
-	extraSignals := append(append([]string(nil), ev.Signals...), accumulatedSignals...)
+	ownSignals := append([]string(nil), ev.Signals...)
 	if hasSSH && hasWebOrAPI {
-		extraSignals = append(extraSignals, "multi_port_stage_progression")
+		ownSignals = append(ownSignals, signalMultiPort)
 	} else {
-		extraSignals = append(extraSignals, "multi_stage_ai_campaign")
+		ownSignals = append(ownSignals, signalMultiStage)
 	}
-	out.Signals = dedupeSortedStrings(extraSignals, 24)
+	out.Signals = mergeSignals(ownSignals, accumulatedSignals, maxCorrelatedSignals)
 
 	switch out.Category {
 	case CategoryArtexAgent, CategoryCanaryIntrusion, CategoryHostCompromise:
@@ -199,8 +344,25 @@ func (c *MultiStageCorrelator) Correlate(ev AnomalyEvent) AnomalyEvent {
 		mitre = append(mitre, "T1110")
 	}
 	out.MITRE = dedupeSortedStrings(mitre, 8)
-	out.Summary = formatAnomalySummary(out.Category, ip, out.Path, out.Signals)
+	if ev.Metadata[metaSSHAccount] == "" {
+		// An accepted SSH login keeps its own summary, which names the account and the method.
+		out.Summary = formatAnomalySummary(out.Category, ip, out.Path, out.Signals)
+	}
 	return out
+}
+
+// mergeSignals returns own plus as many of extra as fit in limit, sorted. own is kept first so that a long
+// history cannot push out the signals of the event itself. Within each part prioritySignals go first.
+func mergeSignals(own, extra []string, limit int) []string {
+	out := boundSignals(own, limit)
+	have := toStringSet(out)
+	rest := make([]string, 0, len(extra))
+	for _, s := range extra {
+		if !have[s] {
+			rest = append(rest, s)
+		}
+	}
+	return dedupeSortedStrings(append(out, boundSignals(rest, limit-len(out))...), limit)
 }
 
 func (c *MultiStageCorrelator) getOrCreateLocked(ip string, now time.Time) *sourceChainState {
@@ -216,10 +378,10 @@ func (c *MultiStageCorrelator) getOrCreateLocked(ip string, now time.Time) *sour
 		}
 	}
 	st := &sourceChainState{
-		sourceIP:   ip,
-		stageTimes: make(map[killChainStage]time.Time, 4),
-		signals:    make(map[string]time.Time, 8),
-		lastSeen:   now,
+		sourceIP: ip,
+		stages:   make(map[killChainStage]timeSpan, 4),
+		signals:  make(map[string]timeSpan, 8),
+		lastSeen: now,
 	}
 	st.lruElem = c.lru.PushFront(st)
 	c.sources[ip] = st
@@ -228,38 +390,118 @@ func (c *MultiStageCorrelator) getOrCreateLocked(ip string, now time.Time) *sour
 
 func (c *MultiStageCorrelator) pruneStateLocked(st *sourceChainState, now time.Time) {
 	cutoff := now.Add(-c.window)
-	for sg, ts := range st.stageTimes {
-		if ts.Before(cutoff) {
-			delete(st.stageTimes, sg)
+	for sg, span := range st.stages {
+		if span.last.Before(cutoff) {
+			delete(st.stages, sg)
 		}
 	}
-	for sig, ts := range st.signals {
-		if ts.Before(cutoff) {
+	if st.webExploit.last.Before(cutoff) {
+		st.webExploit = timeSpan{}
+	}
+	if st.webHigh.last.Before(cutoff) {
+		st.webHigh = timeSpan{}
+	}
+	for sig, span := range st.signals {
+		if span.last.Before(cutoff) {
 			delete(st.signals, sig)
 		}
 	}
 }
 
+// signalStage maps a signal name to the kill-chain stage it is evidence for.
+func signalStage(signal string) (killChainStage, bool) {
+	switch signal {
+	case "ssh_preauth_probe", "ssh_auth_bruteforce", "ssh_adaptive_backoff", "ssh_banner_probe",
+		signalSSHMultiAccount:
+		return stageSSHProbe, true
+	case "vhost_header_enumeration", "proxy_bypass_header_probe", "credential_bridge_path_hunt",
+		"low_and_slow_enum", "http_method_matrix_probe", "sequential_discovery_chain",
+		"ai_api_discovery", "high_rate_recon_burst", "adaptive_backoff_cadence",
+		"nonexistent_path_probe", "forbidden_diff_fuzz", "path_normalization_probe",
+		"client_bundle_recon_chain":
+		return stageWebRecon, true
+	case "cross_content_type_schema_fuzz", "captcha_ocr_burst", "auth_bruteforce_burst",
+		"jwt_alg_none_probe", "tool_parameter_fuzzing", "json_error_recovery_retry",
+		"graphql_introspection", "decoy_cursor_traversal", "mfa_challenge_followup",
+		"auth_path_variant_sweep", "account_recovery_abuse", signalForgedOAuth:
+		return stageAPIAuthFuzz, true
+	case "exploit_payload_detected", "internal_canary_triggered", "external_decoy_value_used",
+		"active_host_compromise", "oob_exfiltration_endpoint",
+		"auth_success_after_failures", signalSSHAuthSuccess, "oob_callback_in_request",
+		"offensive_tool_header", "decoy_console_login", "decoy_console_data_read",
+		"decoy_inference_used":
+		return stageExploitOrCanary, true
+	}
+	return "", false
+}
+
+// weakSignal reports signals that describe a client or its timing and match ordinary automation too.
+func weakSignal(signal string) bool {
+	return signal == "strix_fixed_ua" || signal == "machine_cadence"
+}
+
+// signInTroubleSignal reports API and auth signals that a person with a broken sign-in can produce.
+func signInTroubleSignal(signal string) bool {
+	switch signal {
+	case "auth_bruteforce_burst", "json_error_recovery_retry", "mfa_challenge_followup",
+		"account_recovery_abuse", signalForgedOAuth:
+		return true
+	}
+	return false
+}
+
+// carriesNoStage reports events that must not enter the chain at all. The category fallback in
+// classifyEventStages would otherwise give them a stage:
+//   - only weak signals, with or without a generic HTTP client User-Agent;
+//   - an accepted SSH login reported for its web history. The web stages are already recorded, and the login
+//     itself is not a probe.
+func carriesNoStage(ev AnomalyEvent) bool {
+	marked := false
+	for _, s := range ev.Signals {
+		switch {
+		case weakSignal(s) || s == signalSSHLoginAfterWeb:
+			marked = true
+		case s == signalMultiPort || s == signalMultiStage || s == "generic_http_client_ua":
+		default:
+			return false
+		}
+	}
+	return marked
+}
+
+// onlyForgedOAuthEvidence reports whether forged_oauth_callback is the only API or auth evidence in ev.
+func onlyForgedOAuthEvidence(ev AnomalyEvent) bool {
+	return onlyEvidence(ev, stageAPIAuthFuzz, signalForgedOAuth)
+}
+
+// onlySSHSignInEvidence reports whether an accepted SSH login is the only exploit-stage evidence in ev.
+func onlySSHSignInEvidence(ev AnomalyEvent) bool {
+	return onlyEvidence(ev, stageExploitOrCanary, signalSSHAuthSuccess)
+}
+
+func onlyEvidence(ev AnomalyEvent, stage killChainStage, signal string) bool {
+	found := false
+	for _, s := range ev.Signals {
+		if s == signal {
+			found = true
+		} else if sg, ok := signalStage(s); ok && sg == stage {
+			return false
+		}
+	}
+	return found
+}
+
 func classifyEventStages(ev AnomalyEvent) []killChainStage {
+	if carriesNoStage(ev) {
+		return nil
+	}
 	set := make(map[killChainStage]bool)
 	if ev.Source == SourceSSHLog {
 		set[stageSSHProbe] = true
 	}
 	for _, s := range ev.Signals {
-		switch s {
-		case "ssh_preauth_probe", "ssh_auth_bruteforce", "ssh_adaptive_backoff", "ssh_banner_probe":
-			set[stageSSHProbe] = true
-		case "vhost_header_enumeration", "proxy_bypass_header_probe", "credential_bridge_path_hunt",
-			"low_and_slow_enum", "http_method_matrix_probe", "sequential_discovery_chain",
-			"ai_api_discovery", "high_rate_recon_burst", "adaptive_backoff_cadence":
-			set[stageWebRecon] = true
-		case "cross_content_type_schema_fuzz", "captcha_ocr_burst", "auth_bruteforce_burst",
-			"jwt_alg_none_probe", "tool_parameter_fuzzing", "json_error_recovery_retry",
-			"graphql_introspection", "decoy_cursor_traversal", "mfa_challenge_followup":
-			set[stageAPIAuthFuzz] = true
-		case "exploit_payload_detected", "internal_canary_triggered", "external_decoy_value_used",
-			"active_host_compromise", "oob_exfiltration_endpoint":
-			set[stageExploitOrCanary] = true
+		if sg, ok := signalStage(s); ok {
+			set[sg] = true
 		}
 	}
 	if len(set) == 0 {

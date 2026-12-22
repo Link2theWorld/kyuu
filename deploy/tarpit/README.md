@@ -48,13 +48,15 @@ table inet kyuu_tarpit_dmz {
 
 ## Reverse proxy forwarding
 
-Forward only unmapped decoy paths or a dedicated canary virtual host from your reverse proxy to `127.0.0.1:18080`:
+Routes, wording and tokens differ per deployment and depend on `<db>.seed` (mode 0600). `kyuu tarpit` prints the routes at startup. Forward those paths, or a dedicated canary virtual host, from your reverse proxy to `127.0.0.1:18080`:
 
 ```caddyfile
-handle /api/v2/internal/* {
+handle /api/v3/infra/* {
     reverse_proxy 127.0.0.1:18080
 }
 ```
+
+Keep the seed file with the database: without it, earlier tracking values cannot be traced.
 
 Start the isolated container:
 
@@ -62,9 +64,19 @@ Start the isolated container:
 docker compose -f deploy/tarpit/docker-compose.isolated.yml up -d
 ```
 
+## Fake console (off by default)
+
+`tarpit.fake_console.enabled: true` with `accept: [decoy_credentials, weak_passwords]` lets the sign-in succeed and shows an admin console. `accept` is required.
+
+- **Cost:** an intruder may claim a break-in. The records shown are synthetic.
+- `decoy_credentials` accepts credentials KYUU issued in decoys. `kyuu tarpit decoy-hashes --out <file>` exports their SHA-256 digests; set `decoy_credentials_file` to that file.
+- `weak_passwords` accepts 2 of 16 common default pairs, chosen by the seed.
+- Every record holds a value tied to the session that read it. `kyuu tarpit trace --db <path> --file <leak>` names that session.
+- The console is read-only and stores no submitted password.
+
 ## Cost controls
 
-- Deterministic static and procedural templates (`/.env`, `/.git/config`, `/swagger.json`, `/graphql`, `/api/v2/internal/nodes?cursor=...`, `/admin/auth/session`, `/admin/auth/mfa/verify`) and a bounded 512-entry LRU response cache run first at zero LLM token cost.
+- Deterministic static and procedural templates (`/.env`, `/.git/config`, API documentation, GraphQL, paginated collections, sign-in and verification routes) and a bounded 512-entry LRU response cache run first at zero LLM token cost.
 - `KYUU_TARPIT_NO_LLM=1` is enabled by default.
 - When optional dynamic LLM synthesis is enabled for novel unmapped routes, usage is gated by both per-source-IP call/token rate limits and a hard daily token cap (`KYUU_TARPIT_DAILY_TOKEN_CAP=20000`). Reaching either limit triggers instant fallback to deterministic static templates.
 - Scanner versus AI-agent cadence labels (`experimental_agent_suspected`, `automated_scanner`, `background_probe`) are experimental metadata.

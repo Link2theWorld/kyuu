@@ -1,0 +1,52 @@
+# Hosted model API endpoints (category model_api), matched on the destination name.
+#
+# "example.com" matches the name and its subdomains on a label boundary. host_patterns are RE2 on the
+# whole name, for regional endpoints. prefixes list address ranges a provider publishes as fixed and
+# uses for its own service only; every other provider sits behind shared CDN or cloud addresses, so a
+# destination known only by address is not attributed to it.
+#
+# Being listed is not an approval and not a block: the list names traffic. Approve endpoints with
+# egress.approved_endpoints.
+version: "2026.12.1"
+category: model_api
+
+providers:
+  - name: DeepSeek
+    domains: [api.deepseek.com]
+  - name: Zhipu BigModel
+    domains: [open.bigmodel.cn, api.z.ai]
+  - name: Alibaba Model Studio
+    domains: [dashscope.aliyuncs.com, dashscope-intl.aliyuncs.com]
+  - name: Moonshot
+    domains: [api.moonshot.ai, api.moonshot.cn]
+  - name: xAI
+    domains: [api.x.ai, api.grok.com]
+  - name: Anthropic
+    domains: [api.anthropic.com, claude.googleapis.com]
+    # https://platform.claude.com/docs/en/api/ip-addresses, inbound addresses. claude.ai and the
+    # console share them.
+    prefixes: [160.79.104.0/23, 153.61.224.0/22, "2607:6bc0::/48"]
+  - name: OpenAI
+    domains: [api.openai.com]
+  - name: Azure AI
+    domains: [openai.azure.com, services.ai.azure.com, models.inference.ai.azure.com]
+  - name: Google Gemini
+    domains: [generativelanguage.googleapis.com]
+  - name: Amazon Bedrock
+    host_patterns: ['^bedrock-runtime(?:-fips)?\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?$']
+  - name: Mistral
+    domains: [api.mistral.ai]
+  - name: Cohere
+    domains: [api.cohere.com, api.cohere.ai]
+  - name: Groq
+    domains: [api.groq.com]
+  - name: Together
+    domains: [api.together.xyz, api.together.ai]
+  - name: OpenRouter
+    domains: [openrouter.ai]
+  - name: Fireworks
+    domains: [api.fireworks.ai]
+  - name: Perplexity
+    domains: [api.perplexity.ai]
+  - name: Hugging Face inference
+    domains: [router.huggingface.co, api-inference.huggingface.co]

@@ -16,6 +16,9 @@ const (
 	maxProxyBypassHeaderTrack    = 4
 	lowAndSlowMinDistinctRoutes  = 12
 	lowAndSlowMaxRPS             = 4.0
+	// 403 answers count as enumeration only when rejected routes outnumber answered ones by this factor.
+	// A signed-in user who opens forbidden pages, or whose role hides some widgets, has mostly 2xx.
+	lowAndSlowForbiddenDominance = 2
 	methodMatrixMinMethods       = 4
 	vhostEnumMinHosts            = 4
 	crossCTMinContentTypes       = 3
@@ -44,6 +47,7 @@ type longHorizonProbe struct {
 	isAuthPost         bool
 	isCredBridgePath   bool
 	credBridgeKey      string
+	field              fieldProbe
 }
 
 // DetectProxyBypassHeaders checks an HTTP header map for proxy-routing bypass probes
@@ -150,7 +154,7 @@ func normalizeContentTypeFamily(raw string) string {
 	case strings.HasPrefix(ct, "text/"):
 		return "text"
 	case strings.Contains(ct, "octet-stream"), strings.Contains(ct, "graphql"), strings.Contains(ct, "yaml"):
-		return ct
+		return truncateUTF8(strings.Clone(ct), 64)
 	default:
 		// Unusual or malformed Content-Type strings (e.g. fuzzing garbage) form their own distinct family.
 		return "other:" + truncateUTF8(ct, 32)
@@ -280,6 +284,8 @@ func evaluateLongHorizonBehavior(longEvents []longHorizonProbe) (agentDelta, sca
 	sigs := make(map[string]bool)
 
 	distinctErrorRoutes := make(map[string]bool)
+	forbiddenRoutes := make(map[string]bool)
+	answeredRoutes := make(map[string]bool)
 	distinctAllRoutes := make(map[string]bool)
 	methodsByRoute := make(map[string]map[string]bool)
 	distinctHosts := make(map[string]bool)
@@ -311,6 +317,12 @@ func evaluateLongHorizonBehavior(longEvents []longHorizonProbe) (agentDelta, sca
 		}
 		if ev.statusReturned == 404 || ev.statusReturned == 405 || ev.statusReturned == 422 {
 			distinctErrorRoutes[ev.normalizedRoute] = true
+		}
+		switch {
+		case ev.statusReturned == 403:
+			forbiddenRoutes[ev.normalizedRoute] = true
+		case ev.statusReturned >= 200 && ev.statusReturned < 400:
+			answeredRoutes[ev.normalizedRoute] = true
 		}
 
 		// Method matrix tracking per route (including WebSocket Upgrade as distinct method).
@@ -387,13 +399,25 @@ func evaluateLongHorizonBehavior(longEvents []longHorizonProbe) (agentDelta, sca
 		}
 	}
 
-	// 1. low_and_slow_enum: sustained high unique 404/405/422 path sweep at low RPS (<= 4 rps).
+	// 1. low_and_slow_enum: sustained high unique 403/404/405/422 path sweep at low RPS (<= 4 rps).
 	// When HTTP status codes are known (e.g. production access logs), strictly require error statuses
 	// (404/405/422) so normal 200 OK human browsing across many pages never false-positives.
+	// 403 routes are added only when rejected routes dominate the window (lowAndSlowForbiddenDominance).
 	span := longEvents[len(longEvents)-1].ts.Sub(longEvents[0].ts)
 	if span >= 30*time.Second {
 		rps := float64(len(longEvents)) / span.Seconds()
 		errRouteCount := len(distinctErrorRoutes)
+		if len(forbiddenRoutes) > 0 {
+			withForbidden := errRouteCount
+			for route := range forbiddenRoutes {
+				if !distinctErrorRoutes[route] && !answeredRoutes[route] {
+					withForbidden++
+				}
+			}
+			if withForbidden >= lowAndSlowForbiddenDominance*len(answeredRoutes) {
+				errRouteCount = withForbidden
+			}
+		}
 		if !hasAnyKnownStatus {
 			// Tarpit observations prior to status recording: every route hitting the tarpit is already a decoy.
 			if span >= 60*time.Second && len(distinctAllRoutes) >= 15 && rps <= lowAndSlowMaxRPS {

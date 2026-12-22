@@ -25,7 +25,8 @@ type useIntel struct {
 type eventContext struct {
 	valueKind string
 	external  *externalUse
-	served    bool // the request was a route read answered with per-source values
+	served    bool   // the request was a route read answered with per-source values
+	inference string // stage of a decoy inference request (core.InferenceStage*), empty for other hits
 }
 
 // collectUseIntel computes network and timing context for an internal decoy use from stored events.

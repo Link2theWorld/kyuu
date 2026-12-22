@@ -127,6 +127,7 @@ KYUU 坚持**零反攻（Strictly No Hack-Back）**红线，在暴露面管理�
 | **抢占无鉴权端口** | `kyuu serve` 通过独立的 `kyuu-enforce` 写入身份自动收口公网可达的无鉴权 AI 端口，内置防锁死保护、规则到期自动失效与一键回滚（`kyuu enforce rollback`）。 |
 | **自动化凭据窃取与秒级重放** | 布设两层内部金丝雀（假 `.env`、运维文档、LLM 网关密钥、Postgres `DATABASE_URL`、SMTP 账号）；已验证的外部来源一旦使用内部诱饵，立即在主机与 Cloudflare WAF 边缘双层封锁。 |
 | **自主代理持续试探循环** | 隔离式 DMZ `kyuu tarpit` 无任何出站权限并带每日 LLM Token 硬上限，用假后台、无限分页和 MFA 死循环消耗代理算力，同时识别爬虫 UA 轮换（`crawler_ua_rotation`）、跨网段重放（`distributed_replay`）与 AI API 探测（`ai_api_discovery`）。 |
+| **绕过技巧与口令猜解** | 从访问日志与 SSH 日志识别：先请求不存在的路径做基线、按 200/403 差异探测、批量试登录路径、滥用找回密码、伪造 OAuth 回调、变换路径写法绕过、大量失败后登录成功（[信号列表](docs/AGENTIC_DEFENSE.md#behaviour-signals)）。 |
 | **带外回传与后门持久化** | 识别并阻断 `webhook.site`、`*.trycloudflare.com`、`oast.fun` 等带外回连服务；停用被植入后门的 Open WebUI 工具与异常 LiteLLM 密钥；审计 AI / 云 CLI 凭据文件与 Active Directory / IdP 离职残留。 |
 | **事件取证与可审计闭环** | 遏制前通过 `kyuu forensics` 封存易失性证据为 Ed25519 + SHA-256 Merkle + OASIS STIX 2.1 取证包，每次封锁动作写入 SHA-256 哈希链审计账本。 |
 
@@ -189,6 +190,21 @@ KYUU 并非要取代 CI 镜像扫描器或边缘拦截器，它可以与 **Crowd
 详细设计文档见 [docs/MULTI_AGENT_DFIR.md](docs/MULTI_AGENT_DFIR.md)。
 
 ---
+
+### 按公开战报新增的检查
+
+- **对外网站**：`kyuu defend` 读取网站发给浏览器的脚本，报告公开的 source map、脚本里的密钥、运行时配置文件、调试报错页，以及代码里写明的 API 路径。每个目标最多多发 36 个 GET 请求；不在配置目标内的主机只列出，不请求。
+- **主机**：`kyuu forensics capture` 检查网站目录里的可疑脚本、`artex-probe-*` 文件与账号、写进网站目录的数据库日志、隧道工具，以及没有部署 AI 应用却连接模型 API 的进程。文件内容只留 SHA-256 与特征名。
+- **Tarpit**：路由、文案与令牌按部署随机生成，由 `<db>.seed` 决定。
+
+以下默认关闭，各有代价：
+
+| 配置 | 作用 | 代价 |
+|---|---|---|
+| `traps.inference_decoy` | 像 OpenAI 兼容服务与 Ollama 一样应答被盗的诱饵 AI 密钥，记录对方发来的内容 | `capture: full` 会存下可能含第三方数据的请求正文，加密保存、到期删除；`responder: llm` 消耗 token，并把对方的提示词发给所配置的模型服务商 |
+| `tarpit.fake_console` | 诱饵登录成功，进入假后台；每条假数据可追溯到读取它的会话 | 对方可能宣称已攻破 |
+| `cloudflare.waf.behavior_rules` | 按路径、请求头、JA4、ASN 组合生成 Cloudflare 规则 | 可能质询到行为相同的正常访客；JA4 需要 Cloudflare Enterprise 与 Bot Management |
+| `cloud.idps[].sign_in_logs` | 读取 Entra ID、Okta 登录日志，识别密码喷洒与服务主体异常 | 需要额外的只读权限；Entra ID 需要 P1 许可 |
 
 ## v0.5 自建 AI 基础设施防御与直接抵挡
 

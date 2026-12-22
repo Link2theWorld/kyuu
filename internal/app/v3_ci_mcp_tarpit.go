@@ -289,6 +289,7 @@ type TarpitOptions struct {
 	DailyTokenBudget       int
 	PerIPRPM               int
 	AllowUnisolatedDevTest bool
+	FakeConsole            TarpitFakeConsoleOptions
 	LLMClient              llm.Client
 	ReadyCh                chan<- string
 }
@@ -341,6 +342,11 @@ func RunTarpit(ctx context.Context, g GlobalOptions, opts TarpitOptions) error {
 		return err
 	}
 
+	fakeConsole, decoyHashes, err := resolveTarpitFakeConsole(g, opts.FakeConsole)
+	if err != nil {
+		return err
+	}
+
 	var sink tarpit.TelemetrySink
 	var sqliteStore *tarpit.SQLiteTelemetryStore
 	dbPath := firstNonEmpty(opts.DBPath, os.Getenv("KYUU_TARPIT_DB_PATH"))
@@ -352,6 +358,10 @@ func RunTarpit(ctx context.Context, g GlobalOptions, opts TarpitOptions) error {
 		}
 		defer sqliteStore.Close()
 		sink = sqliteStore
+	}
+	seed, seedNote, err := resolveTarpitSeed(dbPath, fakeConsole.Enabled)
+	if err != nil {
+		return err
 	}
 
 	llmClient := opts.LLMClient
@@ -393,6 +403,11 @@ func RunTarpit(ctx context.Context, g GlobalOptions, opts TarpitOptions) error {
 		RetentionDays:    retentionDays,
 		MinJitterDelay:   minJitter,
 		MaxJitterDelay:   maxJitter,
+		Seed:             seed,
+		FakeConsole:      fakeConsole,
+
+		DecoyCredentialSHA256: decoyHashes,
+
 		TelemetrySink:    sink,
 		Detector:         detectorCfg,
 		Clock:            g.Now,
@@ -415,6 +430,7 @@ func RunTarpit(ctx context.Context, g GlobalOptions, opts TarpitOptions) error {
 	}
 	_, _ = fmt.Fprintf(g.stdout(), " KYUU tarpit · listening on %s · daily token cap %d · retention %d d\n",
 		bound, dailyCap, retentionDays)
+	printTarpitDeployment(g.stdout(), engine, seedNote, fakeConsole)
 
 	httpSrv := &http.Server{
 		Handler:           engine,

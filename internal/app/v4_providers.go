@@ -143,6 +143,9 @@ func NewV4Providers(opts V4ProviderOptions) (*V4ProviderSuite, error) {
 			l0Col.HTTP = opts.HTTPClient
 		}
 	}
+	if opts.BaseConfig != nil && l0Col.ConfiguredTargets == nil {
+		l0Col.ConfiguredTargets = opts.BaseConfig.Targets
+	}
 	if opts.EnableCT {
 		l0Col.EnableCTDiscovery = true
 	}

@@ -114,10 +114,13 @@ type DecoyDefaults struct {
 	ListenerHost    string   // host answering decoy logins (kyuu serve --postgres --smtp); enables postgres and smtp values
 	PostgresPort    int      // public Postgres port written into decoys (default 5432)
 	SMTPPort        int      // public SMTP port written into decoys (default 587)
+
+	InferenceBaseURL string // base URL written next to LLM keys (default: the callback URL); enables them
 }
 
 // SpecParams validates d and returns per-plugin default params for PlanOptions.DefaultParams.
-// With a listener host and no explicit value kinds, internal decoys get http, postgres, and smtp values.
+// With a listener host and no explicit value kinds, internal decoys get http, postgres, and smtp values;
+// with an inference base URL they get http, openai, and llm_gateway values.
 func (d DecoyDefaults) SpecParams() (map[string]map[string]string, error) {
 	host := strings.TrimSpace(d.ListenerHost)
 	if err := validateListenerHost(host); err != nil {
@@ -150,8 +153,18 @@ func (d DecoyDefaults) SpecParams() (map[string]map[string]string, error) {
 		if len(kinds) > 0 {
 			internal[paramValueKinds] = strings.Join(kinds, ",")
 		}
-	} else if host != "" {
-		internal[paramValueKinds] = strings.Join([]string{ValueKindHTTP, ValueKindPostgres, ValueKindSMTP}, ",")
+	} else if host != "" || strings.TrimSpace(d.InferenceBaseURL) != "" {
+		kinds := []string{ValueKindHTTP}
+		if strings.TrimSpace(d.InferenceBaseURL) != "" {
+			kinds = append(kinds, ValueKindOpenAI, ValueKindLLMGateway)
+		}
+		if host != "" {
+			kinds = append(kinds, ValueKindPostgres, ValueKindSMTP)
+		}
+		internal[paramValueKinds] = strings.Join(kinds, ",")
+	}
+	if base := strings.TrimSpace(d.InferenceBaseURL); base != "" {
+		internal[paramInferenceBaseURL] = base
 	}
 	if len(d.ProxyRoutes) > 0 {
 		routes := parseDecoyRoutes(core.TrapSpec{Params: map[string]string{"routes": strings.Join(d.ProxyRoutes, ",")}})
@@ -384,7 +397,7 @@ func newInternalValueSet(kinds []string) (decoyValueSet, error) {
 }
 
 // renderEnvValueLines renders KEY=VALUE lines for the non-HTTP value kinds, joined and terminated by sep.
-// apiBase is the trap callback URL: LLM clients send the decoy key there.
+// apiBase is the trap callback URL or the decoy inference base URL: LLM clients send the decoy key there.
 func renderEnvValueLines(kinds []string, vals decoyValueSet, target listenerTarget, apiBase, sep string) string {
 	var lines []string
 	for _, k := range kinds {

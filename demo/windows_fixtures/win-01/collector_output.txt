@@ -168,6 +168,16 @@ entry|C:/Users/svc-backup/AppData/Roaming/gcloud/application_default_credentials
 entry|C:/Users/svc-backup/AppData/Roaming/gcloud/application_default_credentials.json|4|inline|other|refresh_token|sha256:539dc1cdae10ca13
 end|C:/Users/svc-backup/AppData/Roaming/gcloud/application_default_credentials.json
 status|ok|
+===KYUU_SECTION:win_web_files===
+root|C:\inetpub\wwwroot|iis_config|ok
+file|C:\inetpub\wwwroot|C:\inetpub\wwwroot\Default.aspx|S-1-5-32-544|BUILTIN\Administrators|2026-11-02T18:00:00Z|2026-11-02T18:00:00Z|1800|0101010101010101010101010101010101010101010101010101010101010101|none
+file|C:\inetpub\wwwroot|C:\inetpub\wwwroot\Global.asax.aspx|S-1-5-32-544|BUILTIN\Administrators|2026-11-02T18:00:01Z|2026-11-02T18:00:01Z|1837|0202020202020202020202020202020202020202020202020202020202020202|none
+file|C:\inetpub\wwwroot|C:\inetpub\wwwroot\api\Orders.ashx|S-1-5-32-544|BUILTIN\Administrators|2026-11-02T18:00:02Z|2026-11-02T18:00:02Z|1874|0303030303030303030303030303030303030303030303030303030303030303|asp_request_input
+file|C:\inetpub\wwwroot|C:\inetpub\wwwroot\api\Report.ashx|S-1-5-32-544|BUILTIN\Administrators|2026-11-02T18:00:03Z|2026-11-02T18:00:03Z|1911|0404040404040404040404040404040404040404040404040404040404040404|asp_request_input
+file|C:\inetpub\wwwroot|C:\inetpub\wwwroot\account\Login.aspx|S-1-5-32-544|BUILTIN\Administrators|2026-11-02T18:00:04Z|2026-11-02T18:00:04Z|1948|0505050505050505050505050505050505050505050505050505050505050505|asp_request_input
+file|C:\inetpub\wwwroot|C:\inetpub\wwwroot\account\Logout.aspx|S-1-5-32-544|BUILTIN\Administrators|2026-11-02T18:00:05Z|2026-11-02T18:00:05Z|1985|0606060606060606060606060606060606060606060606060606060606060606|none
+file|C:\inetpub\wwwroot|C:\inetpub\wwwroot\errors\500.aspx|S-1-5-32-544|BUILTIN\Administrators|2026-11-02T18:00:06Z|2026-11-02T18:00:06Z|2022|0707070707070707070707070707070707070707070707070707070707070707|none
+status|ok|
 ===KYUU_SECTION:win_acl===
 acl|C:\Program%20Files\Acme%20Sync\agent\acme-sync.exe|file|ok|S-1-5-32-544|A,S-1-5-18,001F01FF;A,S-1-5-32-544,001F01FF;A,S-1-5-32-545,001301BF
 acl|C:\Program%20Files\Acme%20Sync\agent|dir|ok|S-1-5-32-544|A,S-1-5-18,001F01FF;A,S-1-5-32-544,001F01FF;A,S-1-5-32-545,001301BF

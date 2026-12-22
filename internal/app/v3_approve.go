@@ -319,6 +319,7 @@ func revokeExpiredWAFRules(ctx context.Context, cfg *core.Config, gate *cloudfla
 		tracker.TrackAppliedRules(append(persisted, pending...))
 	}
 	revoked, revokeErr := gate.RevokeExpired(ctx, now)
+	revokeErr = errors.Join(revokeErr, closeRevokedWAFRecords(ctx, cfg, revoked, now))
 	if canTrack {
 		var legacy []cloudflare.WAFAppliedRule
 		for _, rule := range tracker.AppliedRules() {

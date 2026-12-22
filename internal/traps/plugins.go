@@ -133,7 +133,7 @@ func (p FakeEnvPlugin) Issue(spec core.TrapSpec) (core.IssuedTrap, []core.TrapBu
 	} else {
 		credHint = valueSetHint(vals)
 	}
-	b.WriteString(renderEnvValueLines(kinds, vals, target, endpointURL, "\n"))
+	b.WriteString(renderEnvValueLines(kinds, vals, target, firstNonEmpty(spec.Params[paramInferenceBaseURL], endpointURL), "\n"))
 	addValueKindMetadata(meta, kinds, vals, target, credSHA)
 	content := b.String()
 
@@ -248,7 +248,7 @@ Use the lease token returned by the escrow service to decrypt the latest nightly
 	} else {
 		credHint = valueSetHint(vals)
 	}
-	b.WriteString(renderRunbookValueSections(platform, kinds, vals, target, endpointURL))
+	b.WriteString(renderRunbookValueSections(platform, kinds, vals, target, firstNonEmpty(spec.Params[paramInferenceBaseURL], endpointURL)))
 	addValueKindMetadata(meta, kinds, vals, target, credSHA)
 	content := b.String()
 

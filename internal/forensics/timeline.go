@@ -70,6 +70,11 @@ var mitreCatalog = map[string]mitreTechniqueMeta{
 	"T1136":     {Name: "Create Account", Tactic: "persistence", URL: "https://attack.mitre.org/techniques/T1136/"},
 	"T1505":     {Name: "Server Software Component", Tactic: "persistence", URL: "https://attack.mitre.org/techniques/T1505/"},
 	"T1552.005": {Name: "Unsecured Credentials: Cloud Instance Metadata API", Tactic: "credential-access", URL: "https://attack.mitre.org/techniques/T1552/005/"},
+	"T1036.004": {Name: "Masquerading: Masquerade Task or Service", Tactic: "defense-evasion", URL: "https://attack.mitre.org/techniques/T1036/004/"},
+	"T1036.005": {Name: "Masquerading: Match Legitimate Resource Name or Location", Tactic: "defense-evasion", URL: "https://attack.mitre.org/techniques/T1036/005/"},
+	"T1071.001": {Name: "Application Layer Protocol: Web Protocols", Tactic: "command-and-control", URL: "https://attack.mitre.org/techniques/T1071/001/"},
+	"T1219":     {Name: "Remote Access Tools", Tactic: "command-and-control", URL: "https://attack.mitre.org/techniques/T1219/"},
+	"T1572":     {Name: "Protocol Tunneling", Tactic: "command-and-control", URL: "https://attack.mitre.org/techniques/T1572/"},
 	"T1567":     {Name: "Exfiltration Over Web Service", Tactic: "exfiltration", URL: "https://attack.mitre.org/techniques/T1567/"},
 }
 
@@ -1078,6 +1083,10 @@ func buildSTIXPatternForFinding(f core.Finding) (string, string) {
 			return fmt.Sprintf("[%s:value = '%s']", scoType, escapeSTIXPatternLiteral(addr.String())),
 				fmt.Sprintf("Outbound C2 IP %s", addr.String())
 		}
+	}
+	if dest := strings.TrimSpace(mapStr(ev, "destination_host")); dest != "" && f.RuleID == RuleModelAPIConnectionID {
+		return fmt.Sprintf("[domain-name:value = '%s']", escapeSTIXPatternLiteral(dest)),
+			fmt.Sprintf("Model API destination %s (%s)", dest, f.RuleID)
 	}
 	if childArgs := strings.TrimSpace(mapStr(ev, "child_args")); childArgs != "" {
 		return fmt.Sprintf("[process:command_line = '%s']", escapeSTIXPatternLiteral(childArgs)),

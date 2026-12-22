@@ -122,6 +122,10 @@ type L0Collector struct {
 	VersionProbe         bool // GET the version endpoints of recognized self-hosted AI services
 	DisableAIReconProbes bool // disable bounded AI recon surface probes (bare-IP TLS leak, metadata, 404 diff)
 	ProbeBareIPTLS       bool // also probe bare primary IP without SNI when scanning a domain target
+	DisableWebExposure   bool // disable the bundle, source map, runtime config, and error page checks
+	// ConfiguredTargets lists the user's other targets. A bundle on another host is fetched only when that
+	// host is one of them; otherwise it is recorded and never requested.
+	ConfiguredTargets []core.TargetConfig
 	CTBaseURL            string
 	CTSubdomainFunc   func(ctx context.Context, domain string) ([]string, error)
 	Now               func() time.Time
@@ -212,7 +216,7 @@ func (c *L0Collector) CollectSpec(ctx context.Context, spec Spec) ([]core.Fact, 
 			if addr, err := netip.ParseAddr(hostIP); err == nil {
 				isPriv = isPrivateAddr(addr)
 			}
-			hostFacts := c.collectHostPortsAndTLS(ctx, hostTargetID, hostIP, hostIP, "", ports, "", 0, isPriv, nil, "", tcpProber, tlsDialer, httpDoer, opTimeout, now)
+			hostFacts := c.collectHostPortsAndTLS(ctx, hostTargetID, hostIP, hostIP, "", ports, "", 0, isPriv, nil, "", tcpProber, tlsDialer, httpDoer, opTimeout, now, nil)
 			facts = append(facts, hostFacts...)
 		}
 		return facts, nil
@@ -301,7 +305,7 @@ func (c *L0Collector) CollectSpec(ctx context.Context, spec Spec) ([]core.Fact, 
 	}
 	portAndTLSFacts := c.collectHostPortsAndTLS(
 		ctx, targetID, host, primaryIP, serverName, ports, explicitScheme, explicitPort, isPrivateTarget,
-		allResolvedIPs, cnameTarget, tcpProber, tlsDialer, httpDoer, opTimeout, now,
+		allResolvedIPs, cnameTarget, tcpProber, tlsDialer, httpDoer, opTimeout, now, c.newWebExposureScan(spec),
 	)
 	facts = append(facts, portAndTLSFacts...)
 
@@ -360,6 +364,7 @@ func (c *L0Collector) collectHostPortsAndTLS(
 	httpDoer HTTPDoer,
 	opTimeout time.Duration,
 	now time.Time,
+	exposure *webExposureScan, // nil skips the web exposure checks (CIDR sweeps)
 ) []core.Fact {
 	explicitTLSPort := 0
 	if explicitScheme == "https" && explicitPort > 0 {
@@ -597,8 +602,13 @@ func (c *L0Collector) collectHostPortsAndTLS(
 			if metaFact, ok := ProbeAIReconMetadata(ctx, httpDoer, c.ID(), targetID, wt.origin, reconHost, wt.port, opTimeout, now); ok {
 				facts = append(facts, metaFact)
 			}
-			if diffFact, ok := ProbeErrorFingerprintDiff(ctx, httpDoer, c.ID(), targetID, wt.origin, reconHost, wt.port, opTimeout, now); ok {
+			probes := fetchErrorProbes(ctx, httpDoer, wt.origin, opTimeout)
+			if diffFact, ok := errorFingerprintDiff(probes, c.ID(), targetID, wt.origin, reconHost, wt.port, now); ok {
 				facts = append(facts, diffFact)
+			}
+			if exposure != nil && ctx.Err() == nil {
+				explicit := wt.port == explicitPort && wt.scheme == explicitScheme
+				facts = append(facts, exposure.collectWebExposure(ctx, httpDoer, targetID, wt.origin, reconHost, wt.port, explicit, isPrivateTarget, probes, opTimeout, now)...)
 			}
 		}
 	}

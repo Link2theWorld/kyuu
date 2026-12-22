@@ -2,6 +2,7 @@ package tarpit
 
 import (
 	"container/list"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -66,6 +67,9 @@ type ProbeObservation struct {
 	// DecoyToken is a tarpit-minted cursor or MFA challenge presented by the client, if any.
 	// The detector keeps only a short digest of it.
 	DecoyToken string
+	// Markers holds what InspectRequest derived from the raw request. When it is unset the path markers
+	// are derived from Path.
+	Markers RequestMarkers
 }
 
 // DetectionAssessment reports the experimental cadence classification for a probing source IP.
@@ -76,6 +80,9 @@ type DetectionAssessment struct {
 	ScannerScore   int          `json:"scanner_score"`
 	WindowRequests int          `json:"window_requests"`
 	Signals        []string     `json:"signals,omitempty"`
+	// OOBService and OffensiveHeader name the built-in list entry the current request matched.
+	OOBService      string `json:"oob_service,omitempty"`
+	OffensiveHeader string `json:"offensive_header,omitempty"`
 }
 
 // DetectorConfig tunes sliding-window cadence detection thresholds and bounded memory capacity.
@@ -128,6 +135,7 @@ type historicalProbe struct {
 	artexUA           bool
 	crawler           string // claimed crawler identity name from the embedded catalog
 	crawlerMismatch   bool   // claimed crawler with loaded ranges, source outside them
+	targetKey         uint64 // path and query as received, see RequestMarkers.targetKey
 }
 
 type sourceWindow struct {
@@ -221,7 +229,8 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 	longCutoff := now.Add(-d.cfg.LongWindowDuration)
 	win.longEvents = pruneOldLongProbes(win.longEvents, longCutoff)
 
-	normRoute := normalizeDetectorRoute(obs.Path)
+	// Stored strings are cloned: a short substring of a request line would keep the whole line in memory.
+	normRoute := strings.Clone(normalizeDetectorRoute(obs.Path))
 	paramSig := buildParamSignature(obs.QueryKeys, obs.BodyKeys)
 	if len(paramSig) > 128 {
 		paramSig = "h:" + shortDigestHex(paramSig)
@@ -229,6 +238,11 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 	method := strings.ToUpper(strings.TrimSpace(obs.Method))
 	if len(method) > 16 {
 		method = method[:16]
+	}
+	method = strings.Clone(method)
+	markers := obs.Markers
+	if markers.CanonicalPath == "" {
+		markers.RawPath, markers.CanonicalPath, markers.pathTrick = inspectRawPath(obs.Path)
 	}
 	isJSON := strings.Contains(strings.ToLower(obs.ContentType), "application/json") ||
 		strings.Contains(strings.ToLower(obs.Accept), "application/json")
@@ -250,6 +264,7 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 		artexUA:           ua.artex,
 		crawler:           ua.crawler,
 		crawlerMismatch:   ua.crawler != "" && d.cfg.CrawlerRanges.outside(ua.crawler, src),
+		targetKey:         markers.targetKey,
 	}
 
 	win.events = append(win.events, entry)
@@ -262,7 +277,7 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 		ts:                 now,
 		method:             method,
 		normalizedRoute:    normRoute,
-		host:               normalizeDetectorHost(obs.Host),
+		host:               strings.Clone(normalizeDetectorHost(obs.Host)),
 		contentTypeFamily:  normalizeContentTypeFamily(obs.ContentType),
 		statusReturned:     obs.StatusCode,
 		hasProxyBypassHdr:  obs.HasProxyBypassHeader || len(obs.ProxyBypassHeaders) > 0,
@@ -272,6 +287,7 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 		isAuthPost:         method == "POST" && isExtendedAuthEndpointRoute(normRoute),
 		isCredBridgePath:   isBridge,
 		credBridgeKey:      bridgeKey,
+		field:              newFieldProbe(method, normRoute, markers, ua.strixFixed),
 	}
 	win.longEvents = append(win.longEvents, longEntry)
 	if len(win.longEvents) > d.cfg.MaxLongEventsPerSource {
@@ -284,12 +300,15 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 		replayNetworks = d.replay.observe(replayKey(normRoute, obs.DecoyToken), src, now, len(win.events))
 	}
 
-	return evaluateWindow(win.events, win.longEvents, currentProbe{
+	assessment := evaluateWindow(win.events, win.longEvents, currentProbe{
 		ua:             ua,
 		hasAgentHeader: obs.HasAgentHeader,
 		isGraphQLIntro: obs.IsGraphQLIntro,
 		replayNetworks: replayNetworks,
 	}, d.cfg)
+	assessment.OOBService = markers.OOBService
+	assessment.OffensiveHeader = markers.OffensiveHeader
+	return assessment
 }
 
 // RecordResponseStatus updates the most recent observation for sourceIP with the HTTP status code served,
@@ -322,6 +341,7 @@ func (d *CadenceDetector) getOrCreateWindowLocked(src string) *sourceWindow {
 			delete(d.sources, evicted.sourceIP)
 		}
 	}
+	src = strings.Clone(src)
 	win := &sourceWindow{sourceIP: src}
 	win.lruElem = d.lru.PushFront(win)
 	d.sources[src] = win
@@ -391,6 +411,8 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 	// 2. Analyze sliding-window trajectory across stages, distinct routes, introspection, cursor traversal, and retries.
 	distinctRoutes := make(map[string]bool, len(events))
 	distinctErrRoutes := make(map[string]bool)
+	deniedRoutes := make(map[string]bool) // answered only with 401 or 403
+	repeatedErrs := make(map[repeatKey]int)
 	distinctAIRoutes := make(map[string]bool)
 	claimedCrawlers := make(map[string]bool)
 	var (
@@ -419,14 +441,29 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 	for i, ev := range events {
 		distinctRoutes[ev.normalizedRoute] = true
 		if ev.statusReturned >= 400 {
-			distinctErrRoutes[ev.normalizedRoute] = true
-			errEvents++
-			if !lastErrTS.IsZero() {
-				if d := ev.ts.Sub(lastErrTS); d >= 0 && d <= 15*time.Second {
-					rapidErrIntervals++
+			if ev.statusReturned == 401 || ev.statusReturned == 403 {
+				if !distinctErrRoutes[ev.normalizedRoute] {
+					deniedRoutes[ev.normalizedRoute] = true
 				}
+			} else {
+				distinctErrRoutes[ev.normalizedRoute] = true
+				delete(deniedRoutes, ev.normalizedRoute)
 			}
-			lastErrTS = ev.ts
+			// A client repeating one failed request is counted once.
+			repeat := false
+			if key, limit := clientRepeat(ev); limit > 0 {
+				repeat = repeatedErrs[key] > 0 && repeatedErrs[key] <= limit
+				repeatedErrs[key]++
+			}
+			if !repeat {
+				errEvents++
+				if !lastErrTS.IsZero() {
+					if d := ev.ts.Sub(lastErrTS); d >= 0 && d <= 15*time.Second {
+						rapidErrIntervals++
+					}
+				}
+				lastErrTS = ev.ts
+			}
 		}
 		if ev.artexUA {
 			anyArtex = true
@@ -587,7 +624,9 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 	}
 
 	if cfg.ProductionAccessLogMode {
-		if len(distinctErrRoutes) >= 4 || (errEvents >= 6 && rapidErrIntervals >= 3) {
+		// A denied route counts half: an expired session or a limited role rejects several routes of one
+		// page, while guessed routes mostly do not exist.
+		if 2*len(distinctErrRoutes)+len(deniedRoutes) >= 8 || (errEvents >= 6 && rapidErrIntervals >= 3) {
 			scannerScore += 35
 			signals["high_rate_recon_burst"] = true
 		}
@@ -637,6 +676,33 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		signals[s] = true
 	}
 
+	// 4. Behavior from public field reports of agent frameworks.
+	evidence := exploitCount > 0 || fuzzCount > 0 || cur.ua.artex || cur.ua.scanner
+	for _, s := range []string{
+		"jwt_alg_none_probe", "proxy_bypass_header_probe", "credential_bridge_path_hunt", "low_and_slow_enum",
+		"http_method_matrix_probe", "vhost_header_enumeration", "cross_content_type_schema_fuzz",
+	} {
+		evidence = evidence || signals[s]
+	}
+	field := evaluateFieldSignals(longEvents, evidence, cfg.ProductionAccessLogMode)
+	agentScore += field.agent
+	scannerScore += field.scanner
+	for _, s := range field.signals {
+		signals[s] = true
+	}
+	// Reported but generic product names count as framework or scanner names only next to such behavior.
+	// Together with the generic-client weight they reach the 20 points of a distinctive framework name.
+	if evidence || field.evidence {
+		if cur.ua.genericFramework {
+			scannerScore += 15
+			signals["artex_framework_ua"] = true
+		}
+		if cur.ua.genericScanner {
+			scannerScore += 15
+			signals["known_scanner_signature"] = true
+		}
+	}
+
 	if agentScore > 100 {
 		agentScore = 100
 	}
@@ -668,6 +734,37 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		WindowRequests: len(events),
 		Signals:        signalList,
 	}
+}
+
+// maxSubmissionRepeats is how often a failed submission may be sent again before each further one counts.
+// Retry libraries give up after three to ten attempts. The body is not logged, so a longer series can be a
+// different payload every time.
+const maxSubmissionRepeats = 10
+
+// repeatKey identifies one request that a client may send again. target is 0 when the query is ignored.
+type repeatKey struct {
+	method, route string
+	target        uint64
+}
+
+// clientRepeat reports how many further errors of the same request are ordinary client behavior: a server or
+// rate-limit error is answered by sending the identical request again, and an application keeps polling after
+// its session expired. A series that changes the query on one failing route is not a repeat. Zero means that
+// every error counts.
+func clientRepeat(ev historicalProbe) (repeatKey, int) {
+	read := ev.method == "GET" || ev.method == "HEAD"
+	key := repeatKey{method: ev.method, route: ev.normalizedRoute}
+	switch {
+	case ev.statusReturned >= 500, ev.statusReturned == 408, ev.statusReturned == 425, ev.statusReturned == 429:
+		key.target = ev.targetKey
+		if !read {
+			return key, maxSubmissionRepeats
+		}
+		return key, math.MaxInt
+	case read && (ev.statusReturned == 401 || ev.statusReturned == 403):
+		return key, math.MaxInt
+	}
+	return key, 0
 }
 
 func countDistinctParamSignaturesOnSameRoute(events []historicalProbe) int {
@@ -817,7 +914,7 @@ func truncateUTF8(s string, maxBytes int) string {
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	return s[:cut]
+	return strings.Clone(s[:cut])
 }
 
 func buildParamSignature(queryKeys, bodyKeys []string) string {

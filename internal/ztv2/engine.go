@@ -247,7 +247,8 @@ func enrichFindingsFromFacts(ctx context.Context, eval core.EvalContext, existin
 		supplementalRules = append(supplementalRules, k8s.DefaultRules()...)
 	}
 	if hasAnyFactKind(eval, FactKindZT04EastWestProbe, FactKindZT05RouteAuth, FactKindZT05AuthPolicy, k8s.FactKindK8sIngress,
-		core.FactKindL0TLSIPCertLeak, core.FactKindL0AIReconMetadata, core.FactKindL0ErrorFingerprintDiff, core.FactKindHostProxyHardening, "external.cdn_exposure") ||
+		core.FactKindL0TLSIPCertLeak, core.FactKindL0AIReconMetadata, core.FactKindL0ErrorFingerprintDiff, core.FactKindHostProxyHardening, "external.cdn_exposure",
+		core.FactKindL0WebBundles, core.FactKindL0BundleKey, core.FactKindL0ConfigEndpoint, core.FactKindL0ErrorPage) ||
 		len(collectCloudflareDNSFacts(eval)) > 0 {
 		supplementalRules = append(supplementalRules, DefaultRules()...)
 	}

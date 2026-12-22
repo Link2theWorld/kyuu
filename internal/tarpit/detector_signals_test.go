@@ -373,7 +373,7 @@ func TestReplayKey(t *testing.T) {
 		{"/robots.txt", ""}:                  "",
 		{"/", ""}:                            "",
 		{"/api/v2/internal/nodes", "  "}:     "path:/api/v2/internal/nodes",
-		{"/.env", CursorPrefix + "1_abcdef"}: "token:" + shortDigestHex(CursorPrefix+"1_abcdef"),
+		{"/.env", "minted-0123456789abcdef"}: "token:" + shortDigestHex("minted-0123456789abcdef"),
 	}
 	for in, want := range cases {
 		if got := replayKey(in[0], in[1]); got != want {

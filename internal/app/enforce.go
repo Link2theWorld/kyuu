@@ -157,6 +157,10 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 		targetIDs = append(targetIDs, t.ID)
 	}
 	crawlers := loadEnforcementCrawlerRanges()
+	var wafRules containment.WAFRuleActions
+	if !opts.ReadOnly {
+		wafRules = newWAFRuleActions(g, cfg, opts, st, ledger, opts.Host)
+	}
 	enf, err := containment.NewEnforcer(containment.EnforcerConfig{
 		Mode: mode,
 		Classifier: containment.ClassifierConfig{
@@ -185,6 +189,7 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 		Actor:       enforcementActor,
 		Clock:       g.nowUTC,
 		Notify:      notify,
+		WAFRules:    wafRules,
 	})
 	if err != nil {
 		return fail(err)
@@ -500,6 +505,9 @@ type HotDeployOptions struct {
 	ApprovalTTL            time.Duration
 	Actor                  string
 	NoNotify               bool
+	// WAFApprovers and RecheckWAF are set only where a person approves a queued WAF rule.
+	WAFApprovers []string
+	RecheckWAF   containment.RecheckWAFFunc
 }
 
 // HotDeployRuntime bundles a configured containment.HotDeployController and its underlying drivers.
@@ -709,6 +717,8 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 		OnWAFRevoked: func(ruleID string) {
 			_ = removeWAFRuleRecord(cfg, ruleID)
 		},
+		WAFApprovers: opts.WAFApprovers,
+		RecheckWAF:   opts.RecheckWAF,
 	})
 	if err != nil {
 		return fail(err)

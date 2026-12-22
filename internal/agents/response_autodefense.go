@@ -25,6 +25,7 @@ var knownSpecificUAMarkers = []string{
 	"strix", "xbow", "burp-ai", "nebula-agent", "pentestgpt", "autogpt-pentest",
 	"nuclei", "sqlmap", "nikto", "ffuf", "gobuster", "feroxbuster", "dirsearch",
 	"wpscan", "masscan", "zgrab", "httpx", "acunetix", "nessus", "openvas",
+	"reconprobe", "cyberstrikeai", "cyberstrike/",
 }
 
 func shouldExposeAutoDefenseTools(bb *Blackboard, providers Providers) bool {

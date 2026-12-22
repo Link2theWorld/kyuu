@@ -24,6 +24,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
+	"github.com/Link2theWorld/kyuu/internal/decoyinference"
 	"github.com/Link2theWorld/kyuu/internal/identity"
 	"github.com/Link2theWorld/kyuu/internal/llm"
 	"github.com/Link2theWorld/kyuu/internal/notifiers"
@@ -926,9 +927,28 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		HMACSecret:    hmacSecret,
 		Now:           g.Now,
 		OnIntrusion:   onIntrusionHook,
+
+		InferenceBaseURL: cfg.Traps.InferenceDecoy.KeyBaseURL(),
+		OnEvent:          inferenceEventHook(ctx, cfg, autoDefSvc),
 	})
 	if err != nil {
 		return err
+	}
+
+	// The decoy inference service shares the receiver too. Its captures expire also after it is turned off.
+	if err := purgeInferenceCaptures(ctx, cfg, st, g.nowUTC()); err != nil {
+		return err
+	}
+	inferenceAddr := cfg.Traps.InferenceDecoy.ServeAddr()
+	var (
+		inferenceSvc   *decoyinference.Service
+		inferenceLines []string
+	)
+	if !opts.Once && inferenceAddr != "" {
+		if inferenceSvc, inferenceLines, err = newInferenceService(ctx, g, cfg, vault, st, receiver, 0, writeOut); err != nil {
+			return err
+		}
+		receiver.AttachInference(inferenceSvc)
 	}
 
 	// Postgres and SMTP decoy logins share the receiver, so they reach enforcement like HTTP decoys.
@@ -1125,6 +1145,14 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		}
 		defer decoys.close()
 	}
+	var inferenceLn net.Listener
+	if inferenceSvc != nil {
+		if inferenceLn, err = net.Listen("tcp", inferenceAddr); err != nil {
+			_ = ln.Close()
+			return decoyListenError("inference", inferenceAddr, "traps.inference_decoy.listen_addr", err)
+		}
+		defer func() { _ = inferenceLn.Close() }()
+	}
 	boundAddr := ln.Addr().String()
 	if opts.ReadyCh != nil {
 		select {
@@ -1135,6 +1163,12 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 	writeOut(fmt.Sprintf(" KYUU serve · listening on %s · interval %s", boundAddr, cfg.Serve.AuditInterval))
 	if decoyListener != nil {
 		for _, line := range decoyListenLines(ctx, " KYUU serve · decoy logins", decoys.addrs(), st, hmacSecret) {
+			writeOut(line)
+		}
+	}
+	if inferenceSvc != nil {
+		writeOut(" KYUU serve · decoy inference on " + inferenceLn.Addr().String() + " · " + inferenceLines[0])
+		for _, line := range inferenceLines[1:] {
 			writeOut(line)
 		}
 	}
@@ -1172,6 +1206,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 	defer decoyWG.Wait()
 	defer stopDecoys()
 	decoys.serve(decoyCtx, &decoyWG, decoyListener, errCh)
+	serveInferenceDecoy(decoyCtx, &decoyWG, inferenceSvc, inferenceLn, errCh)
 
 	var dashHTTPSrv *http.Server
 	if enableDashboard {
@@ -1293,6 +1328,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			}
 		case <-dailyTicker.C:
 			_, _ = st.PruneRetention(ctx, cfg.Storage.RetentionDays, g.nowUTC())
+			_ = purgeInferenceCaptures(ctx, cfg, st, g.nowUTC())
 			if autoResponder != nil {
 				_, _ = autoResponder.Engine().RevokeExpired(ctx, g.nowUTC())
 			}

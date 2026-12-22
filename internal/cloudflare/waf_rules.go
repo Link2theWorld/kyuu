@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -160,6 +161,9 @@ type WAFRulePredicate struct {
 	HeaderExists      []string          `json:"header_exists,omitempty"`
 	ExcludeCIDRs      []string          `json:"exclude_cidrs,omitempty"`
 	ExcludePaths      []string          `json:"exclude_paths,omitempty"`
+
+	// Behavior matches on request behavior instead of a source address (cloudflare.waf.behavior_rules).
+	Behavior *WAFBehaviorPredicate `json:"behavior,omitempty"`
 }
 
 // WAFRateLimitSpec configures per-source rate limiting (Cloudflare http_ratelimit or local proxy throttling).
@@ -477,8 +481,15 @@ func ValidateWAFRuleSpec(spec WAFRuleSpec, guard WAFRuleGuard) (WAFRuleSpec, []s
 	}
 	sort.Strings(pred.HeaderExists)
 
+	if spec.Predicate.Behavior != nil {
+		if pred.Behavior, err = validateBehaviorPredicate(spec, protectedPaths); err != nil {
+			return WAFRuleSpec{}, nil, err
+		}
+	}
+
 	// Anti-catch-all guard: prevent rules that challenge/block all traffic indiscriminately.
 	hasConstraint := len(pred.SourceCIDRs) > 0 ||
+		pred.Behavior != nil ||
 		len(pred.PathPrefixes) > 0 ||
 		len(pred.PathContains) > 0 ||
 		len(pred.UserAgentContains) > 0 ||
@@ -583,6 +594,29 @@ func (s WAFRuleSpec) EffectiveCloudflareAction() WAFAction {
 	return s.Action
 }
 
+// EffectiveCloudflareRateLimit returns the rate limit as the Rulesets API accepts it on every plan. The API requires
+// cf.colo.id as a characteristic. With a challenge action, plans below Enterprise accept only a mitigation timeout
+// of 0: each request above the rate is challenged.
+// https://developers.cloudflare.com/waf/rate-limiting-rules/parameters/
+func (s WAFRuleSpec) EffectiveCloudflareRateLimit() *WAFRateLimitSpec {
+	if s.RateLimit == nil {
+		return nil
+	}
+	rl := *s.RateLimit
+	rl.Characteristics = append([]string(nil), rl.Characteristics...)
+	if len(rl.Characteristics) == 0 {
+		rl.Characteristics = []string{"ip.src"}
+	}
+	if !slices.Contains(rl.Characteristics, "cf.colo.id") {
+		rl.Characteristics = append(rl.Characteristics, "cf.colo.id")
+	}
+	switch s.EffectiveCloudflareAction() {
+	case WAFActionManagedChallenge, WAFActionJSChallenge:
+		rl.MitigationTimeoutSeconds = 0
+	}
+	return &rl
+}
+
 // PreviewWAFRule validates and compiles spec into Cloudflare Wirefilter, Nginx, and Caddy snippets without mutating any backend.
 func PreviewWAFRule(spec WAFRuleSpec, guard WAFRuleGuard) (WAFRulePreview, error) {
 	norm, notes, err := ValidateWAFRuleSpec(spec, guard)
@@ -605,6 +639,10 @@ func PreviewWAFRule(spec WAFRuleSpec, guard WAFRuleGuard) (WAFRulePreview, error
 		nginxOut = CompileNginxWAFRule(previewID, norm, time.Now().UTC().Add(norm.TTL))
 	}
 	caddyOut := CompileCaddyWAFRule(previewID, norm, time.Now().UTC().Add(norm.TTL))
+	if norm.Predicate.Behavior != nil {
+		nginxOut, caddyOut = "", ""
+		warnings = append(warnings, "nginx and caddy snippets omitted: behavior conditions compile for cloudflare only")
+	}
 	return WAFRulePreview{
 		Valid:        true,
 		Backend:      norm.Backend,
@@ -635,6 +673,10 @@ func CompileCloudflareExpression(spec WAFRuleSpec) (string, error) {
 		andClauses = append(andClauses, fmt.Sprintf(`http.host in {%s}`, strings.Join(quoted, " ")))
 	}
 
+	if p.Behavior != nil {
+		andClauses = append(andClauses, compileBehaviorClauses(p.Behavior)...)
+	}
+
 	// Source IP/CIDR match.
 	if len(p.SourceCIDRs) == 1 && !strings.Contains(p.SourceCIDRs[0], "/") {
 		andClauses = append(andClauses, fmt.Sprintf(`ip.src eq %s`, p.SourceCIDRs[0]))
@@ -648,7 +690,9 @@ func CompileCloudflareExpression(spec WAFRuleSpec) (string, error) {
 		pathClauses = append(pathClauses, fmt.Sprintf(`starts_with(http.request.uri.path, %s)`, cfQuote(pfx)))
 	}
 	for _, sub := range p.PathContains {
-		pathClauses = append(pathClauses, fmt.Sprintf(`lower(http.request.uri.raw) contains %s`, cfQuote(strings.ToLower(sub))))
+		// The path and query without transformation, so encoded sequences are still visible:
+		// https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/raw.http.request.uri/
+		pathClauses = append(pathClauses, fmt.Sprintf(`lower(raw.http.request.uri) contains %s`, cfQuote(strings.ToLower(sub))))
 	}
 	if len(pathClauses) == 1 {
 		andClauses = append(andClauses, pathClauses[0])
@@ -688,7 +732,9 @@ func CompileCloudflareExpression(spec WAFRuleSpec) (string, error) {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			andClauses = append(andClauses, fmt.Sprintf(`any(lower(http.request.headers[%s][*]) contains %s)`, cfQuote(k), cfQuote(strings.ToLower(p.HeaderMatches[k]))))
+			// lower() over an array yields an array, and contains needs [*] to run on each element:
+			// https://developers.cloudflare.com/ruleset-engine/rules-language/values/
+			andClauses = append(andClauses, fmt.Sprintf(`any(lower(http.request.headers[%s][*])[*] contains %s)`, cfQuote(k), cfQuote(strings.ToLower(p.HeaderMatches[k]))))
 		}
 	}
 

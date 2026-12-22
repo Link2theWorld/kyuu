@@ -181,13 +181,40 @@ type userAgentProfile struct {
 	harness       bool   // LLM harness or coding-agent CLI product token
 	artex         bool   // publicly reported ARTEX framework product token
 	genericClient bool   // generic HTTP library; weak on its own
+
+	// Reported tool names that ordinary software may also use. They weigh as a generic client until the
+	// same source shows offensive behavior.
+	genericFramework bool
+	genericScanner   bool
+	// strixFixed is the fixed browser User-Agent of the Strix container, a real Chrome release on Linux.
+	strixFixed bool
 }
+
+// strixFixedUserAgent is the User-Agent set in the Strix browser container.
+const strixFixedUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 var scannerUAMarkers = []string{
 	"nuclei", "sqlmap", "nikto", "ffuf", "gobuster",
 	"feroxbuster", "dirbuster", "zgrab", "masscan",
 	"nmap", "wpscan", "acunetix", "nessus",
 }
+
+// scannerUAProducts lists exact product tokens of scanners for exposed AI services and API keys. They are
+// single-purpose scanners rather than agent frameworks, so they raise the scanner score only.
+var scannerUAProducts = map[string]bool{
+	"vllm-scanner":     true,
+	"oh-llama":         true,
+	"ollamanokeycheck": true,
+	"apihunt":          true,
+	"llamascan":        true,
+}
+
+// "azure-toolkit" is a default of one ARTEX tool and "scanner-go" of an Ollama scanner, but both are names
+// anyone could give an internal script.
+const (
+	genericFrameworkUAProduct = "azure-toolkit"
+	genericScannerUAProduct   = "scanner-go"
+)
 
 // agentUAMarkers are matched as substrings, after crawler identities, so declared crawlers such as
 // ChatGPT-User or ClaudeBot do not count as agent tooling.
@@ -204,8 +231,17 @@ var harnessUAProducts = map[string]bool{
 }
 
 // artexUAProducts lists exact User-Agent product tokens observed in ARTEX and peer autonomous
-// AI pentesting frameworks (PentAGI, HexStrike AI, Cairn, CAI, Strix, XBOW, Burp AI, Nebula).
+// AI pentesting frameworks (PentAGI, HexStrike AI, Cairn, CAI, Strix, XBOW, Burp AI, Nebula, CyberStrikeAI).
+// "HexStrike/7.0" matches the "hexstrike" entry; "cyberstrike" is matched only with a version, see profileUserAgent.
 var artexUAProducts = map[string]bool{
+	"artex-pentest":            true,
+	"artex-readonly":           true,
+	"reconprobe":               true,
+	"hexstrike-http-framework": true,
+	"hexstrike-browseragent":   true,
+	"cyberstrikeai":            true,
+	"cyberstrikeai-webshell":   true,
+
 	"artex":           true,
 	"artex-enrich":    true,
 	"artex-agent":     true,
@@ -256,6 +292,7 @@ func profileUserAgent(raw string) userAgentProfile {
 		crawler: matchCrawlerIdentity(uaLower),
 		scanner: containsAnyMarker(uaLower, scannerUAMarkers),
 	}
+	p.strixFixed = strings.TrimSpace(raw) == strixFixedUserAgent
 	if p.crawler == "" {
 		p.agentTooling = containsAnyMarker(uaLower, agentUAMarkers)
 	}
@@ -266,6 +303,17 @@ func profileUserAgent(raw string) userAgentProfile {
 			p.harness = true
 		case artexUAProducts[product]:
 			p.artex = true
+		case product == "cyberstrike":
+			// Also the name of unrelated products; the reported form is cyberstrike/<version>.
+			p.artex = p.artex || strings.Contains(uaLower, "cyberstrike/")
+		case scannerUAProducts[product]:
+			p.scanner = true
+		case product == genericFrameworkUAProduct:
+			p.genericFramework = true
+			generic = true
+		case product == genericScannerUAProduct:
+			p.genericScanner = true
+			generic = true
 		case genericClientUAProducts[product]:
 			generic = true
 		}

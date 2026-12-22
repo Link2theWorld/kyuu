@@ -149,6 +149,7 @@ func (b *winFactBuilder) build() []core.Fact {
 	b.buildServices()
 	b.buildTasks()
 	b.facts = append(b.facts, b.buildCredentialFiles()...)
+	b.buildWebFiles()
 	b.buildCollection()
 	return b.facts
 }

@@ -289,6 +289,8 @@ type ReceiverConfig struct {
 	Now                   func() time.Time
 	OnEvent               func(core.TrapTriggerEvent)
 	OnIntrusion           func(core.IntrusionAlert)
+	// InferenceBaseURL replaces the callback URL as the base URL of per-source LLM keys (without /v1).
+	InferenceBaseURL string
 }
 
 // Receiver implements an `http.Handler` accepting signed Cloudflare Worker webhooks,
@@ -302,6 +304,9 @@ type Receiver struct {
 
 	readersMu sync.Mutex
 	readers   map[string]readerCacheEntry // per-source reader networks by trap ID
+
+	inference     http.Handler   // decoy inference service, nil when it does not run in this process
+	inferenceKeys []InferenceKey // keys imported on a host without the trap store
 }
 
 // NewReceiver creates a passive canary callback Receiver with all two-tier guardrails active.
@@ -347,6 +352,9 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"ok":true}`))
+		return
+	}
+	if r.serveInference(w, req) {
 		return
 	}
 
@@ -762,6 +770,12 @@ func (r *Receiver) routeEvent(ctx context.Context, matchedTrap *core.IssuedTrap,
 			ev.RoutePath = core.SanitizeUntrustedText(route, 256)
 		}
 		ev.Headers = withExternalUseHeaders(ev.Headers, ec.external, ev.SourceIP)
+	}
+	if ec.inference != "" {
+		if ev.Headers == nil {
+			ev.Headers = make(map[string]string, 1)
+		}
+		ev.Headers[core.InferenceEventHeader] = ec.inference
 	}
 
 	if r.cfg.Store != nil {

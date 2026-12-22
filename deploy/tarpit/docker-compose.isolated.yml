@@ -35,6 +35,12 @@ services:
       KYUU_TARPIT_NO_LLM: "1"
       KYUU_TARPIT_DAILY_TOKEN_CAP: "20000"
       KYUU_TARPIT_RETENTION_DAYS: "90"
+      # Fake console (off by default). Cost: an intruder may claim a break-in; the records shown are synthetic.
+      # ACCEPT is required: decoy_credentials, weak_passwords, or both. decoy_credentials reads SHA-256 digests
+      # exported by `kyuu tarpit decoy-hashes`; keep the file in the tarpit_data volume.
+      # KYUU_TARPIT_FAKE_CONSOLE: "1"
+      # KYUU_TARPIT_FAKE_CONSOLE_ACCEPT: ""
+      # KYUU_TARPIT_DECOY_CREDENTIALS_FILE: "/var/lib/kyuu-tarpit/decoy-hashes"
     ports:
       - "127.0.0.1:18080:8080"
     tmpfs:
