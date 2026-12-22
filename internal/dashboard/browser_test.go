@@ -82,12 +82,12 @@ func TestDashboardBrowser(t *testing.T) {
 					w.WriteHeader(http.StatusNoContent)
 				case "/assets/app.js":
 					w.Header().Set("Content-Type", "text/javascript")
-					fmt.Fprintln(w, dashboard.EmbeddedScripts()["app.js"])
-					fmt.Fprint(w, browserChecks)
+					_, _ = fmt.Fprintln(w, dashboard.EmbeddedScripts()["app.js"])
+					_, _ = fmt.Fprint(w, browserChecks)
 				case "/assets/i18n.js": // runs before app.js reads storage
 					w.Header().Set("Content-Type", "text/javascript")
-					fmt.Fprintln(w, dashboard.EmbeddedScripts()["i18n.js"])
-					fmt.Fprint(w, browserStorageSetup)
+					_, _ = fmt.Fprintln(w, dashboard.EmbeddedScripts()["i18n.js"])
+					_, _ = fmt.Fprint(w, browserStorageSetup)
 				default:
 					handler.ServeHTTP(w, r)
 				}

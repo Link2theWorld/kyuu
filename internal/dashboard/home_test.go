@@ -129,12 +129,10 @@ func TestConsoleCopyIsCompleteInFourLanguages(t *testing.T) {
 }
 
 type stubChat struct {
-	mu     sync.Mutex
-	calls  []string
-	mode   string
-	engine string
-	steps  map[string]dashboard.IntrusionProgress
-	chats  []dashboard.Chat
+	mu    sync.Mutex
+	calls []string
+	steps map[string]dashboard.IntrusionProgress
+	chats []dashboard.Chat
 }
 
 func (s *stubChat) log(parts ...string) {

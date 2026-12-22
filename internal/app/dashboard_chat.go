@@ -175,7 +175,7 @@ func (c *dashboardChat) save() error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
+	defer func() { _ = os.Remove(tmp.Name()) }()
 	// CreateTemp makes the file 0600.
 	if _, err := tmp.Write(raw); err != nil {
 		_ = tmp.Close()
