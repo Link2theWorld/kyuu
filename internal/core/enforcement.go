@@ -364,6 +364,8 @@ type EnforcementRecord struct {
 	// and the quiet period for refused, drafted, rejected and rolled back ones.
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	RenewedAt *time.Time `json:"renewed_at,omitempty"`
+	// RuleTTL is the lifetime asked for when the action was queued. Zero means default_ttl.
+	RuleTTL time.Duration `json:"rule_ttl,omitempty"`
 }
 
 // EnforcementFilter selects enforcement records.

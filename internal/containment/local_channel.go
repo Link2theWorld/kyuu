@@ -65,7 +65,11 @@ type LocalHostChannel struct {
 	active          map[string]EnforceRequest
 }
 
-var _ HostChannel = (*LocalHostChannel)(nil)
+var (
+	_ HostChannel  = (*LocalHostChannel)(nil)
+	_ activeLoader = (*LocalHostChannel)(nil)
+	_ activeLoader = (*MultiHostChannel)(nil)
+)
 
 // NewLocalHostChannel creates a local atomic firewall HostChannel.
 func NewLocalHostChannel(cfg LocalHostChannelConfig) *LocalHostChannel {
@@ -253,6 +257,7 @@ func (c *LocalHostChannel) checkLocalGuards(req EnforceRequest) error {
 
 func (c *LocalHostChannel) applyLocked(ctx context.Context, backend string, req EnforceRequest) (EnforceReceipt, error) {
 	prev, hadPrev := c.active[req.ID]
+	req.Backend = backend
 	c.active[req.ID] = req
 	restoreMap := func() {
 		if hadPrev {
@@ -264,20 +269,10 @@ func (c *LocalHostChannel) applyLocked(ctx context.Context, backend string, req 
 
 	switch backend {
 	case "nftables":
-		script, count, err := RenderNFTablesRuleset(c.active, NFTablesRenderOptions{
-			SSHPort:      c.sshPort,
-			SSHClientIP:  c.sshClientIP,
-			AllowCIDRs:   c.allowCIDRs,
-			Now:          c.clock().UTC(),
-			IncludeFlush: true,
-		})
+		count, reason, err := c.commitNFTLocked(ctx)
 		if err != nil {
 			restoreMap()
-			return EnforceReceipt{Op: string(req.Op), Status: "error", Error: "render_failed", ID: req.ID, Backend: backend}, err
-		}
-		if err := CommitNFTablesAtomic(ctx, c.runner, c.nftBin, script); err != nil {
-			restoreMap()
-			return EnforceReceipt{Op: string(req.Op), Status: "error", Error: "nft_commit_failed", ID: req.ID, Backend: backend}, err
+			return EnforceReceipt{Op: string(req.Op), Status: "error", Error: reason, ID: req.ID, Backend: backend}, err
 		}
 		return EnforceReceipt{
 			Op:       string(req.Op),
@@ -290,7 +285,7 @@ func (c *LocalHostChannel) applyLocked(ctx context.Context, backend string, req 
 		}, nil
 
 	case "pf":
-		script, count, err := RenderPFAnchorRuleset(c.active, c.sshPort, c.sshClientIP, c.allowCIDRs, c.clock().UTC())
+		script, count, err := RenderPFAnchorRuleset(c.activeOn(backend), c.sshPort, c.sshClientIP, c.allowCIDRs, c.clock().UTC())
 		if err != nil {
 			restoreMap()
 			return EnforceReceipt{Op: string(req.Op), Status: "error", Error: "render_failed", ID: req.ID, Backend: backend}, err
@@ -316,6 +311,9 @@ func (c *LocalHostChannel) applyLocked(ctx context.Context, backend string, req 
 			restoreMap()
 			return EnforceReceipt{Op: string(req.Op), Status: "error", Error: "iptables_failed", ID: req.ID, Backend: "iptables"}, err
 		}
+		if hadPrev && prev.Backend == backend {
+			c.deleteIPTablesLocked(ctx, prev)
+		}
 		return EnforceReceipt{
 			Op:       string(req.Op),
 			Status:   "ok",
@@ -339,25 +337,15 @@ func (c *LocalHostChannel) rollbackLocked(ctx context.Context, backend, id strin
 
 	switch backend {
 	case "nftables":
-		script, count, err := RenderNFTablesRuleset(c.active, NFTablesRenderOptions{
-			SSHPort:      c.sshPort,
-			SSHClientIP:  c.sshClientIP,
-			AllowCIDRs:   c.allowCIDRs,
-			Now:          c.clock().UTC(),
-			IncludeFlush: true,
-		})
+		count, reason, err := c.commitNFTLocked(ctx)
 		if err != nil {
 			restoreMap()
-			return EnforceReceipt{Op: string(EnforceRollback), Status: "error", Error: "render_failed", ID: id, Backend: backend}, err
-		}
-		if err := CommitNFTablesAtomic(ctx, c.runner, c.nftBin, script); err != nil {
-			restoreMap()
-			return EnforceReceipt{Op: string(EnforceRollback), Status: "error", Error: "nft_commit_failed", ID: id, Backend: backend}, err
+			return EnforceReceipt{Op: string(EnforceRollback), Status: "error", Error: reason, ID: id, Backend: backend}, err
 		}
 		return EnforceReceipt{Op: string(EnforceRollback), Status: "ok", ID: id, Backend: "nftables", Rules: count, Families: "4,6"}, nil
 
 	case "pf":
-		script, count, err := RenderPFAnchorRuleset(c.active, c.sshPort, c.sshClientIP, c.allowCIDRs, c.clock().UTC())
+		script, count, err := RenderPFAnchorRuleset(c.activeOn(backend), c.sshPort, c.sshClientIP, c.allowCIDRs, c.clock().UTC())
 		if err != nil {
 			restoreMap()
 			return EnforceReceipt{Op: string(EnforceRollback), Status: "error", Error: "render_failed", ID: id, Backend: backend}, err
@@ -370,17 +358,78 @@ func (c *LocalHostChannel) rollbackLocked(ctx context.Context, backend, id strin
 
 	default:
 		if existed {
-			cmds, err := HostRuleCommands(prev, c.sshClientIP, []int{4, 6}, map[int]bool{4: false, 6: false})
-			if err == nil {
-				for _, argv := range cmds {
-					bin := c.binForFamily(argv[0])
-					del := deleteArgvFromAdd(argv)
-					_, _ = c.runner.Run(ctx, bin, del...)
-				}
-			}
+			c.deleteIPTablesLocked(ctx, prev)
 		}
 		return EnforceReceipt{Op: string(EnforceRollback), Status: "ok", ID: id, Backend: "iptables", Families: "4,6"}, nil
 	}
+}
+
+// commitNFTLocked writes the whole ruleset. reason names the failed stage.
+func (c *LocalHostChannel) commitNFTLocked(ctx context.Context) (count int, reason string, err error) {
+	opts := NFTablesRenderOptions{
+		SSHPort:      c.sshPort,
+		SSHClientIP:  c.sshClientIP,
+		AllowCIDRs:   c.allowCIDRs,
+		Now:          c.clock().UTC(),
+		IncludeFlush: true,
+		KernelExpiry: true,
+	}
+	for {
+		var script string
+		if script, count, err = RenderNFTablesRuleset(c.activeOn("nftables"), opts); err != nil {
+			return 0, "render_failed", err
+		}
+		err = CommitNFTablesAtomic(ctx, c.runner, c.nftBin, script)
+		if errors.Is(err, ErrNFTablesSyntaxFailed) && opts.KernelExpiry {
+			opts.KernelExpiry = false // nft or the kernel is too old for "meta time"
+			continue
+		}
+		if err != nil {
+			return 0, "nft_commit_failed", err
+		}
+		return count, "", nil
+	}
+}
+
+// activeOn returns the active requests whose rules are on backend.
+func (c *LocalHostChannel) activeOn(backend string) map[string]EnforceRequest {
+	out := make(map[string]EnforceRequest, len(c.active))
+	for id, req := range c.active {
+		if firstNonEmpty(req.Backend, c.backend) == backend {
+			out[id] = req
+		}
+	}
+	return out
+}
+
+func (c *LocalHostChannel) deleteIPTablesLocked(ctx context.Context, req EnforceRequest) {
+	cmds, err := HostRuleCommands(req, c.sshClientIP, []int{4, 6}, map[int]bool{4: false, 6: false})
+	if err != nil {
+		return
+	}
+	for _, argv := range cmds {
+		_, _ = c.runner.Run(ctx, c.binForFamily(argv[0]), deleteArgvFromAdd(argv)...)
+	}
+}
+
+// loadActive replaces the known requests with the stored ones: another KYUU process, or this one before a restart,
+// may have changed the rules. The entry of id stays when it is not stored yet.
+func (c *LocalHostChannel) loadActive(_, id string, stored storedRequests) error {
+	reqs, err := stored(c.Available)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	next := make(map[string]EnforceRequest, len(reqs)+1)
+	if own, ok := c.active[id]; ok {
+		next[id] = own
+	}
+	for _, r := range reqs {
+		next[r.ID] = r
+	}
+	c.active = next
+	return nil
 }
 
 func (c *LocalHostChannel) inspectLocked(ctx context.Context, backend string, op EnforceOp) (EnforceReceipt, error) {
@@ -756,6 +805,13 @@ func (m *MultiHostChannel) Enforce(ctx context.Context, targetID string, req Enf
 		return EnforceReceipt{}, errors.New("containment: no host channel available for target " + targetID)
 	}
 	return ch.Enforce(ctx, targetID, req)
+}
+
+func (m *MultiHostChannel) loadActive(targetID, id string, stored storedRequests) error {
+	if ch, ok := m.channelFor(targetID).(activeLoader); ok {
+		return ch.loadActive(targetID, id, stored)
+	}
+	return nil
 }
 
 func (m *MultiHostChannel) channelFor(targetID string) HostChannel {

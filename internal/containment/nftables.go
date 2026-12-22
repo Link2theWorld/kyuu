@@ -32,6 +32,9 @@ type NFTablesRenderOptions struct {
 	AllowCIDRs   []string
 	Now          time.Time
 	IncludeFlush bool
+	// KernelExpiry adds the expiry to each managed rule, so that it stops matching when KYUU is not running.
+	// It needs nft 0.9.3 and Linux 5.4.
+	KernelExpiry bool
 }
 
 // RenderNFTablesRuleset deterministically renders an atomic `table inet kyuu` nftables script
@@ -95,6 +98,7 @@ func RenderNFTablesRuleset(active map[string]EnforceRequest, opts NFTablesRender
 			return "", 0, fmt.Errorf("containment: nftables invalid request %s: %w", id, err)
 		}
 		comment := fmt.Sprintf("kyuu-%s|%s", req.ID, enforceTime(req.Expires))
+		nIn, nOut, nFwd := len(inRules), len(outRules), len(fwdRules)
 
 		switch req.Kind {
 		case ActionBlockSource:
@@ -162,6 +166,15 @@ func RenderNFTablesRuleset(active map[string]EnforceRequest, opts NFTablesRender
 			// We reject silently dropping OOB rules by returning a clear unsupported-backend error so
 			// LocalHostChannel falls back to iptables cleanly.
 			return "", 0, fmt.Errorf("%w: block_oob_egress requires iptables xt_string backend", ErrInvalidSpec)
+		}
+		if opts.KernelExpiry && !req.Expires.IsZero() {
+			// A number is a Unix time; nft reads a date in the local time zone.
+			until := fmt.Sprintf("meta time < %d ", req.Expires.Unix())
+			for _, added := range [][]string{inRules[nIn:], outRules[nOut:], fwdRules[nFwd:]} {
+				for i := range added {
+					added[i] = until + added[i]
+				}
+			}
 		}
 	}
 
