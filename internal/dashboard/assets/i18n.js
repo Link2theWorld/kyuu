@@ -160,7 +160,8 @@ const T = {
   acEgress: ['禁止 {host} 连接 {x}', 'Stop {host} from reaching {x}', '{host}의 {x} 연결 차단', '{host} から {x} への接続を禁止'],
   acChat: ['停用 {host} 上的 {x}', 'Disable {x} on {host}', '{host}의 {x} 비활성화', '{host} の {x} を無効化'],
   acKey: ['停用 AI 网关密钥 {x}', 'Disable AI gateway key {x}', 'AI 게이트웨이 키 {x} 비활성화', 'AI ゲートウェイのキー {x} を無効化'],
-  acWaf: ['网站拦截规则 {x}', 'Website blocking rule {x}', '웹사이트 차단 규칙 {x}', 'サイトのブロック規則 {x}'],
+  acWaf: ['网站拦截规则：{x}', 'Website blocking rule: {x}', '웹사이트 차단 규칙: {x}', 'サイトのブロック規則：{x}'],
+  acWafAny: ['网站拦截规则', 'Website blocking rule', '웹사이트 차단 규칙', 'サイトのブロック規則'],
   lifts: ['{time}自动解除', 'Lifts {time}', '{time} 자동 해제', '{time}に自動解除'],
   xExpired: ['已到期解除', 'Expired', '만료되어 해제됨', '期限切れで解除'],
   xLate: ['超时未确认', 'Approval timed out', '확인 시간 초과', '確認の期限切れ'],
@@ -168,6 +169,20 @@ const T = {
   xDry: ['只演练，没有执行', 'Dry run, not applied', '모의 실행만 함', '予行のみ、未実行'],
   xRefused: ['安全规则不允许', 'Stopped by safety rules', '안전 규칙이 막음', '安全規則により中止'],
   xFailed: ['没有成功', 'Failed', '실패', '失敗'],
+
+  // Why something is not possible
+  noRuntime: ['拦截还没开启。在 kyuu.yaml 里把 enforcement.mode 设为 approve_only，再重启 KYUU。', 'Blocking is not set up. Set enforcement.mode to approve_only in kyuu.yaml, then restart KYUU.', '차단이 설정되지 않았습니다. kyuu.yaml에서 enforcement.mode를 approve_only로 설정하고 KYUU를 다시 시작하세요.', 'ブロックが未設定です。kyuu.yaml の enforcement.mode を approve_only にして、KYUU を再起動してください。'],
+  noHost: ['{host} 上没有写入账号。在 {host} 上运行 kyuu-target-init.sh --enforce，在 kyuu.yaml 里填写 enforce_key_vault_ref，再重启 KYUU。', '{host} has no write account. Run kyuu-target-init.sh --enforce on {host}, set enforce_key_vault_ref in kyuu.yaml, then restart KYUU.', '{host}에 쓰기 계정이 없습니다. {host}에서 kyuu-target-init.sh --enforce를 실행하고, kyuu.yaml에 enforce_key_vault_ref를 설정한 뒤 KYUU를 다시 시작하세요.', '{host} に書き込み用アカウントがありません。{host} で kyuu-target-init.sh --enforce を実行し、kyuu.yaml に enforce_key_vault_ref を設定して、KYUU を再起動してください。'],
+  noEdge: ['还没接入 Cloudflare。在 kyuu.yaml 的 cloudflare.waf 里填写 enabled、zone_id、waf_token_vault_ref 和 allowed_approvers，再重启 KYUU。', 'Cloudflare is not connected. Set enabled, zone_id, waf_token_vault_ref and allowed_approvers under cloudflare.waf in kyuu.yaml, then restart KYUU.', 'Cloudflare가 연결되지 않았습니다. kyuu.yaml의 cloudflare.waf에 enabled, zone_id, waf_token_vault_ref, allowed_approvers를 설정하고 KYUU를 다시 시작하세요.', 'Cloudflare に接続していません。kyuu.yaml の cloudflare.waf に enabled、zone_id、waf_token_vault_ref、allowed_approvers を設定して、KYUU を再起動してください。'],
+  noLocalWaf: ['本机的网站拦截没有开启。在 kyuu.yaml 里把 enforcement.local_waf.enabled 设为 true，再重启 KYUU。', 'Website blocking on this machine is off. Set enforcement.local_waf.enabled to true in kyuu.yaml, then restart KYUU.', '이 컴퓨터의 웹사이트 차단이 꺼져 있습니다. kyuu.yaml에서 enforcement.local_waf.enabled를 true로 설정하고 KYUU를 다시 시작하세요.', 'このマシンのサイトのブロックが無効です。kyuu.yaml の enforcement.local_waf.enabled を true にして、KYUU を再起動してください。'],
+  noModify: ['还不能修改网站规则。在 kyuu.yaml 里把 auto_defense.allow_waf_modify 设为 true，再重启 KYUU。', 'Website rules cannot be changed yet. Set auto_defense.allow_waf_modify to true in kyuu.yaml, then restart KYUU.', '아직 웹사이트 규칙을 변경할 수 없습니다. kyuu.yaml에서 auto_defense.allow_waf_modify를 true로 설정하고 KYUU를 다시 시작하세요.', 'サイトの規則はまだ変更できません。kyuu.yaml の auto_defense.allow_waf_modify を true にして、KYUU を再起動してください。'],
+  noApprover: ['控制台没有批准网站规则的权限。在 kyuu.yaml 的 cloudflare.waf.allowed_approvers 里加上 {id}，再重启 KYUU。', 'The console may not approve website rules. Add {id} to cloudflare.waf.allowed_approvers in kyuu.yaml, then restart KYUU.', '콘솔에 웹사이트 규칙 승인 권한이 없습니다. kyuu.yaml의 cloudflare.waf.allowed_approvers에 {id}를 추가하고 KYUU를 다시 시작하세요.', 'コンソールにサイトの規則を承認する権限がありません。kyuu.yaml の cloudflare.waf.allowed_approvers に {id} を追加して、KYUU を再起動してください。'],
+  notNow: ['现在不执行拦截。先把拦截方式切到“{mode}”。', 'Blocking is off right now. Switch it to “{mode}” first.', '지금은 차단을 실행하지 않습니다. 먼저 차단 방식을 “{mode}” 모드로 바꾸세요.', '現在、ブロックは実行されません。先にブロック方法を「{mode}」に切り替えてください。'],
+  handled: ['这个动作已经处理过了。', 'This action was already handled.', '이미 처리된 조치입니다.', 'この操作は処理済みです。'],
+  ruleChanged: ['规则按现在的设置变了，这一条没有执行。新的规则等你批准。', 'The rule changed under the current settings, so this one was not applied. The new rule needs your approval.', '현재 설정에 따라 규칙이 바뀌어 이 규칙은 적용하지 않았습니다. 새 규칙을 승인해 주세요.', '現在の設定で規則が変わったため、これは適用していません。新しい規則を承認してください。'],
+  unconfirmed: ['结果还没确认，几分钟后再看。', 'Not confirmed yet. Check again in a few minutes.', '아직 결과가 확인되지 않았습니다. 몇 분 후 다시 확인하세요.', '結果はまだ確認できていません。数分後にもう一度確認してください。'],
+  chatBusy: ['这次任务还在进行。', 'This task is still running.', '아직 작업이 진행 중입니다.', 'まだ作業中です。'],
+  signIn: ['登录已过期，请重新登录。', 'Your session has expired. Sign in again.', '로그인이 만료되었습니다. 다시 로그인하세요.', 'ログインの有効期限が切れました。もう一度ログインしてください。'],
 
   // Chat: agents
   aLead: ['指挥', 'Lead', '총괄', '指揮'],
@@ -255,6 +270,14 @@ const T = {
 };
 
 export const COPY_KEYS = Object.keys(T);
+
+// The copy for each code in internal/dashboard/codes.go. A failure without a code reads "xFailed".
+export const REASONS = {
+  runtime: 'noRuntime', host: 'noHost', edge: 'noEdge', local_waf: 'noLocalWaf', no_channel: 'lByHand',
+  waf_modify: 'noModify', approver: 'noApprover', paused: 'notNow', handled: 'handled', late: 'xLate',
+  refused: 'xRefused', changed: 'ruleChanged', unconfirmed: 'unconfirmed', busy: 'chatBusy', sign_in: 'signIn',
+  offline: 'offline',
+};
 
 export function makeT(lang) {
   const i = Math.max(0, LANGS.findIndex((l) => l.id === lang));

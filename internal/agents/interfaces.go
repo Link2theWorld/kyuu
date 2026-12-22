@@ -348,12 +348,12 @@ type TarpitLureRecommendation struct {
 
 // DeceptionPlanRequest passes stack fingerprints and contextual decoy proposals to DeceptionProvider.
 type DeceptionPlanRequest struct {
-	Target      TargetSpec      `json:"target"`
+	Target      TargetSpec       `json:"target"`
 	Stack       StackFingerprint `json:"stack"`
-	Facts       []core.Fact     `json:"facts,omitempty"`
-	Findings    []core.Finding  `json:"findings,omitempty"`
-	Proposals   []DecoyProposal `json:"proposals,omitempty"`
-	CallbackURL string          `json:"callback_url,omitempty"`
+	Facts       []core.Fact      `json:"facts,omitempty"`
+	Findings    []core.Finding   `json:"findings,omitempty"`
+	Proposals   []DecoyProposal  `json:"proposals,omitempty"`
+	CallbackURL string           `json:"callback_url,omitempty"`
 }
 
 // DeceptionPlanResult holds the generated two-tier canary TrapBundle and tarpit lure recommendations.
@@ -444,27 +444,27 @@ type ContainmentProvider interface {
 // AnomalySummary carries a coalesced anomaly evidence bundle into an auto-awakened Kyuu mission
 // without importing internal/anomaly.
 type AnomalySummary struct {
-	BundleID       string         `json:"bundle_id"`
-	Signature      string         `json:"signature"`
-	Category       string         `json:"category"`
-	Severity       core.RiskLevel `json:"severity"`
-	Confidence     int            `json:"confidence"`
-	TargetID       string         `json:"target_id,omitempty"`
-	ZoneID         string         `json:"zone_id,omitempty"`
-	Hostname       string         `json:"hostname,omitempty"`
-	SourceIPs      []string       `json:"source_ips,omitempty"`
-	SourceCIDRs    []string       `json:"source_cidrs,omitempty"`
-	SourceVerified bool           `json:"source_verified"`
-	UserAgents     []string       `json:"user_agents,omitempty"`
+	BundleID           string         `json:"bundle_id"`
+	Signature          string         `json:"signature"`
+	Category           string         `json:"category"`
+	Severity           core.RiskLevel `json:"severity"`
+	Confidence         int            `json:"confidence"`
+	TargetID           string         `json:"target_id,omitempty"`
+	ZoneID             string         `json:"zone_id,omitempty"`
+	Hostname           string         `json:"hostname,omitempty"`
+	SourceIPs          []string       `json:"source_ips,omitempty"`
+	SourceCIDRs        []string       `json:"source_cidrs,omitempty"`
+	SourceVerified     bool           `json:"source_verified"`
+	UserAgents         []string       `json:"user_agents,omitempty"`
 	Paths              []string       `json:"paths,omitempty"`
 	Methods            []string       `json:"methods,omitempty"`
 	Signals            []string       `json:"signals,omitempty"`
 	ProxyBypassHeaders []string       `json:"proxy_bypass_headers,omitempty"`
 	MITRE              []string       `json:"mitre,omitempty"`
-	SampleCount    int            `json:"sample_count"`
-	FirstSeen      time.Time      `json:"first_seen,omitempty"`
-	LastSeen       time.Time      `json:"last_seen,omitempty"`
-	Summary        string         `json:"summary"`
+	SampleCount        int            `json:"sample_count"`
+	FirstSeen          time.Time      `json:"first_seen,omitempty"`
+	LastSeen           time.Time      `json:"last_seen,omitempty"`
+	Summary            string         `json:"summary"`
 }
 
 // AutoDefensePolicy controls autonomous WAF rule modification and firewall hot-deployment guardrails.
@@ -581,10 +581,10 @@ type WAFRuleResult struct {
 	ZoneID         string     `json:"zone_id,omitempty"`
 	TargetID       string     `json:"target_id,omitempty"`
 	RuleID         string     `json:"rule_id,omitempty"`
-	Operation      string     `json:"operation,omitempty"` // create | update | preview | queued
+	Operation      string     `json:"operation,omitempty"` // create | update | preview | queued | existing
 	Action         string     `json:"action"`
 	Expression     string     `json:"expression,omitempty"`
-	Status         string     `json:"status"` // applied | dry_run | pending_approval | rejected | rolled_back
+	Status         string     `json:"status"` // applied | already_active | dry_run | pending_approval | rejected | rolled_back
 	DryRun         bool       `json:"dry_run"`
 	Reason         string     `json:"reason,omitempty"`
 	TTL            string     `json:"ttl,omitempty"`
@@ -597,17 +597,17 @@ type WAFRuleResult struct {
 
 // FirewallRuleSpec specifies a structured host firewall hot-deployment request.
 type FirewallRuleSpec struct {
-	TargetID    string        `json:"target_id,omitempty"`
-	Kind        string        `json:"kind"` // block_source | restrict_service_port | rate_limit_port | block_oob_egress
-	Source      string        `json:"source,omitempty"`
-	Port        int           `json:"port,omitempty"`
-	Proto       string        `json:"proto,omitempty"` // tcp | udp
-	RatePerSec  int           `json:"rate_per_sec,omitempty"`
-	Burst       int           `json:"burst,omitempty"`
-	Domains     []string      `json:"domains,omitempty"`
-	AllowCIDRs  []string      `json:"allow_cidrs,omitempty"`
-	TTL         time.Duration `json:"ttl,omitempty"`
-	Reason      string        `json:"reason,omitempty"`
+	TargetID    string         `json:"target_id,omitempty"`
+	Kind        string         `json:"kind"` // block_source | restrict_service_port | rate_limit_port | block_oob_egress
+	Source      string         `json:"source,omitempty"`
+	Port        int            `json:"port,omitempty"`
+	Proto       string         `json:"proto,omitempty"` // tcp | udp
+	RatePerSec  int            `json:"rate_per_sec,omitempty"`
+	Burst       int            `json:"burst,omitempty"`
+	Domains     []string       `json:"domains,omitempty"`
+	AllowCIDRs  []string       `json:"allow_cidrs,omitempty"`
+	TTL         time.Duration  `json:"ttl,omitempty"`
+	Reason      string         `json:"reason,omitempty"`
 	DryRun      bool           `json:"dry_run,omitempty"`
 	ApproveOnly bool           `json:"approve_only,omitempty"`
 	AnomalyID   string         `json:"anomaly_id,omitempty"`
@@ -632,7 +632,7 @@ type FirewallDeployResult struct {
 	Backend        string     `json:"backend,omitempty"`
 	Kind           string     `json:"kind"`
 	Subject        string     `json:"subject,omitempty"`
-	Status         string     `json:"status"` // applied | dry_run | pending_approval | rejected | rolled_back
+	Status         string     `json:"status"` // applied | already_active | dry_run | pending_approval | rejected | rolled_back
 	DryRun         bool       `json:"dry_run"`
 	Reason         string     `json:"reason,omitempty"`
 	TTL            string     `json:"ttl,omitempty"`

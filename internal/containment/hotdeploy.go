@@ -23,12 +23,12 @@ const ActionWAFRule ActionKind = "waf_rule"
 const ModeApproveOnly Mode = "approve_only"
 
 const (
-	LedgerHotDeployWAFRefused  = "hotdeploy.waf_refused"
-	LedgerHotDeployWAFQueued   = "hotdeploy.waf_queued"
-	LedgerHotDeployWAFDrafted  = "hotdeploy.waf_drafted"
-	LedgerHotDeployWAFApplied  = "hotdeploy.waf_applied"
-	LedgerHotDeployFWRefused   = "hotdeploy.firewall_refused"
-	LedgerHotDeployRollback    = "hotdeploy.rollback"
+	LedgerHotDeployWAFRefused = "hotdeploy.waf_refused"
+	LedgerHotDeployWAFQueued  = "hotdeploy.waf_queued"
+	LedgerHotDeployWAFDrafted = "hotdeploy.waf_drafted"
+	LedgerHotDeployWAFApplied = "hotdeploy.waf_applied"
+	LedgerHotDeployFWRefused  = "hotdeploy.firewall_refused"
+	LedgerHotDeployRollback   = "hotdeploy.rollback"
 )
 
 // HotDeployConfig configures the unified WAF modification & atomic firewall hot-deployment controller.
@@ -103,26 +103,27 @@ type WAFRuleDeployRequest struct {
 
 // WAFRuleDeployResult reports the structured outcome of DeployWAFRule.
 type WAFRuleDeployResult struct {
-	ActionID         string               `json:"action_id"`
-	RuleID           string               `json:"rule_id,omitempty"`
-	RulesetID        string               `json:"ruleset_id,omitempty"`
-	Backend          string               `json:"backend"`
-	Phase            string               `json:"phase,omitempty"`
-	ZoneID           string               `json:"zone_id,omitempty"`
-	TargetID         string               `json:"target_id,omitempty"`
-	Status           string               `json:"status"` // applied|simulated|queued_approval|drafted|refused|failed
-	Action           cloudflare.WAFAction `json:"action"`
-	Expression       string               `json:"expression,omitempty"`
-	Updated          bool                 `json:"updated,omitempty"`
-	Validated        bool                 `json:"validated"`
-	Reloaded         bool                 `json:"reloaded"`
-	RollbackToken    string               `json:"rollback_token,omitempty"`
-	ExpiresAt        *time.Time           `json:"expires_at,omitempty"`
-	LedgerHash       string               `json:"ledger_hash,omitempty"`
-	RefusalReason    string               `json:"refusal_reason,omitempty"`
-	GuardNotes       []string             `json:"guard_notes,omitempty"`
-	Summary          string               `json:"summary"`
-	Error            string               `json:"error,omitempty"`
+	ActionID      string               `json:"action_id"`
+	RuleID        string               `json:"rule_id,omitempty"`
+	RulesetID     string               `json:"ruleset_id,omitempty"`
+	Backend       string               `json:"backend"`
+	Phase         string               `json:"phase,omitempty"`
+	ZoneID        string               `json:"zone_id,omitempty"`
+	TargetID      string               `json:"target_id,omitempty"`
+	Status        string               `json:"status"` // applied|simulated|queued_approval|drafted|refused|failed
+	Action        cloudflare.WAFAction `json:"action"`
+	Expression    string               `json:"expression,omitempty"`
+	Updated       bool                 `json:"updated,omitempty"`
+	Reused        bool                 `json:"reused,omitempty"` // the action already existed; nothing was queued or applied
+	Validated     bool                 `json:"validated"`
+	Reloaded      bool                 `json:"reloaded"`
+	RollbackToken string               `json:"rollback_token,omitempty"`
+	ExpiresAt     *time.Time           `json:"expires_at,omitempty"`
+	LedgerHash    string               `json:"ledger_hash,omitempty"`
+	RefusalReason string               `json:"refusal_reason,omitempty"`
+	GuardNotes    []string             `json:"guard_notes,omitempty"`
+	Summary       string               `json:"summary"`
+	Error         string               `json:"error,omitempty"`
 }
 
 // FirewallHotDeployRequest specifies one firewall rule to hot-deploy atomically on a local or SSH target.
@@ -160,6 +161,7 @@ type FirewallHotDeployResult struct {
 	Backend       string     `json:"backend,omitempty"`
 	Status        string     `json:"status"` // applied|simulated|queued_approval|drafted|refused|failed
 	RulesApplied  int        `json:"rules_applied"`
+	Reused        bool       `json:"reused,omitempty"` // the action already existed; nothing was queued or applied
 	Validated     bool       `json:"validated"`
 	Atomic        bool       `json:"atomic"`
 	RollbackToken string     `json:"rollback_token,omitempty"`
@@ -489,6 +491,25 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 		return baseRes, nil
 	}
 
+	// An update names the rule it changes, so it is always an action of its own.
+	if norm.RuleID == "" && reusesOpenAction(mode, actor) {
+		open, ok, oerr := c.openAction(ctx, wafRecordKey(norm, expr), now, nil)
+		if oerr != nil {
+			baseRes.Status = "failed"
+			baseRes.Error = oerr.Error()
+			return baseRes, oerr
+		}
+		if ok {
+			baseRes.ActionID = open.ID
+			baseRes.RuleID = open.Receipts["waf.rule_id"]
+			baseRes.Action = cloudflare.WAFAction(firstNonEmpty(open.Receipts["waf.action"], string(effAction)))
+			baseRes.ExpiresAt = open.ExpiresAt
+			baseRes.Reused = true
+			baseRes.Status, baseRes.RollbackToken, baseRes.Summary = describeReused(open)
+			return baseRes, nil
+		}
+	}
+
 	// Approve-only mode persists pending record for human approval without applying.
 	if mode == ModeApproveOnly {
 		approvalExp := now.Add(c.cfg.ApprovalTTL)
@@ -735,8 +756,36 @@ func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req Fir
 		}, fmt.Errorf("%w: ttl %s exceeds max %s", ErrEnforcementInvalid, ttl, c.cfg.MaxTTL)
 	}
 
+	now := c.cfg.Clock().UTC()
+	// In auto mode a port or egress restriction keeps its own lifetime: this path does not renew the open one.
+	if reusesOpenAction(mode, actor) && (mode == ModeApproveOnly || !cand.Renewable()) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		open, ok, oerr := c.openAction(ctx, cand.Key, now, func(rec core.EnforcementRecord) bool {
+			return c.cfg.Enforcer.covers(rec, cand)
+		})
+		if oerr != nil {
+			return FirewallHotDeployResult{
+				TargetID: cand.TargetID, Kind: string(cand.Kind), Subject: cand.Subject(), Status: "failed", Error: oerr.Error(),
+			}, oerr
+		}
+		if ok {
+			res := FirewallHotDeployResult{
+				ActionID:  open.ID,
+				TargetID:  open.TargetID,
+				Kind:      open.Kind,
+				Subject:   open.Subject,
+				Backend:   firstNonEmpty(open.Receipts["host.backend"], open.Receipts["host.channel"]),
+				Reused:    true,
+				Validated: true,
+				ExpiresAt: open.ExpiresAt,
+			}
+			res.Status, res.RollbackToken, res.Summary = describeReused(open)
+			return res, nil
+		}
+	}
+
 	if mode == ModeApproveOnly {
-		now := c.cfg.Clock().UTC()
 		approvalExp := now.Add(c.cfg.ApprovalTTL)
 		rawCand, _ := json.Marshal(cand)
 		rec := core.EnforcementRecord{
@@ -1030,6 +1079,53 @@ func (c *HotDeployController) resolveWAFBackend(raw string) (string, error) {
 	return cloudflare.WAFBackendCloudflare, nil
 }
 
+// reusesOpenAction reports whether an action that is already open stands in for the same request. In auto mode this
+// holds for automatic defense only: a person who applies a rule again wants the new lifetime.
+func reusesOpenAction(mode Mode, actor string) bool {
+	return mode == ModeApproveOnly || (mode == ModeAuto && isKYUUIdentity(actor))
+}
+
+// openAction returns the action under key that waits for approval or is in effect, if same accepts it. As in
+// Enforcer.Process, the caller leaves it as it is: severity, reason and expiry stay those of the first signal.
+// The caller holds c.mu until its own action is stored, so that two wakes cannot both find none.
+func (c *HotDeployController) openAction(ctx context.Context, key string, now time.Time, same func(core.EnforcementRecord) bool) (core.EnforcementRecord, bool, error) {
+	if c.cfg.Store == nil {
+		return core.EnforcementRecord{}, false, nil
+	}
+	recs, err := c.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{
+		Key:      key,
+		Statuses: []core.EnforcementStatus{core.EnforcementPending, core.EnforcementApplying, core.EnforcementActive},
+	})
+	if err != nil {
+		return core.EnforcementRecord{}, false, err
+	}
+	for _, rec := range recs {
+		// The write of an approved rule is unconfirmed whatever its approval window was.
+		ended := rec.Status != core.EnforcementApplying && rec.ExpiresAt != nil && !before(rec.ExpiresAt, now)
+		if !ended && (same == nil || same(rec)) {
+			return rec, true, nil
+		}
+	}
+	return core.EnforcementRecord{}, false, nil
+}
+
+// describeReused is the outcome of a request that an open action already covers.
+func describeReused(rec core.EnforcementRecord) (status, rollbackToken, summary string) {
+	what := rec.Kind + " " + rec.Subject
+	if rec.Status != core.EnforcementActive {
+		return "queued_approval", "", fmt.Sprintf("Already waiting for approval as %s (%s)", rec.ID, what)
+	}
+	summary = fmt.Sprintf("Already in effect as %s (%s)", rec.ID, what)
+	if rec.ExpiresAt != nil {
+		summary += " until " + rec.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	return "applied", rec.ID, summary
+}
+
+func wafRecordKey(spec cloudflare.WAFRuleSpec, expr string) string {
+	return candidateKey(ActionWAFRule, firstNonEmpty(spec.ZoneID, spec.TargetID, spec.Backend), core.ComputeFingerprint("waf", spec.Backend, expr)[:12])
+}
+
 func (c *HotDeployController) persistWAFRecord(
 	ctx context.Context,
 	actionID string,
@@ -1061,10 +1157,9 @@ func (c *HotDeployController) persistWAFRecord(
 	if subj == "" {
 		subj = string(spec.Action)
 	}
-	key := candidateKey(ActionWAFRule, firstNonEmpty(spec.ZoneID, spec.TargetID, spec.Backend), core.ComputeFingerprint("waf", spec.Backend, expr)[:12])
 	rec := core.EnforcementRecord{
 		ID:        actionID,
-		Key:       key,
+		Key:       wafRecordKey(spec, expr),
 		Kind:      string(ActionWAFRule),
 		TargetID:  firstNonEmpty(spec.TargetID, spec.ZoneID),
 		Subject:   core.SanitizeUntrustedText(subj, 80),

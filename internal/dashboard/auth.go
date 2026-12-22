@@ -34,7 +34,8 @@ func applySecurityHeaders(w http.ResponseWriter, isStaticAsset bool) {
 	if !isStaticAsset {
 		h.Set("Cache-Control", "no-store")
 	} else {
-		h.Set("Cache-Control", "private, max-age=300")
+		// The browser asks again each time, so a page never mixes scripts of two versions.
+		h.Set("Cache-Control", "private, no-cache")
 	}
 }
 
@@ -159,6 +160,7 @@ func (s *Server) writeUnauthorized(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(map[string]string{
 			"error": msg,
+			"code":  CodeSignIn,
 		})
 		return
 	}

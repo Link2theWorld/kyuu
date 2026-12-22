@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
+	"net/netip"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -52,8 +56,10 @@ type EnforcementActionView struct {
 	RollbackToken string `json:"rollback_token,omitempty"`
 	LedgerHash    string `json:"ledger_hash,omitempty"`
 	CanApprove    bool   `json:"can_approve"`
-	CanDeny       bool   `json:"can_deny"`
-	CanRollback   bool   `json:"can_rollback"`
+	// ApproveBlocked is the Code of what is missing when a pending action cannot be carried out.
+	ApproveBlocked string `json:"approve_blocked,omitempty"`
+	CanDeny        bool   `json:"can_deny"`
+	CanRollback    bool   `json:"can_rollback"`
 }
 
 // AutoDefenseStatusView summarizes the autonomous wake controller posture.
@@ -130,6 +136,8 @@ type DefenseRuntimeSnapshot struct {
 	RecentWakes        []WakeSummaryView
 	Missions           []MissionJobView
 	RecentAnomalies    []anomaly.AnomalyEvent
+	// ApproveBlocked returns the Code of what keeps actor from approving a pending action, or "".
+	ApproveBlocked func(rec core.EnforcementRecord, actor string) string
 }
 
 // EnforcementToggleResult reports the outcome of emergency kill-switch off/on.
@@ -182,7 +190,8 @@ func (s *Server) interactiveEnabled() bool {
 	return s.cfg.EnableInteractive && s.cfg.Console != nil
 }
 
-func (s *Server) buildDefense(ctx context.Context) (DefenseResponse, error) {
+// buildDefense describes the actions as actor may handle them.
+func (s *Server) buildDefense(ctx context.Context, actor string) (DefenseResponse, error) {
 	now := s.now()
 	records, err := s.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Limit: 100})
 	if err != nil {
@@ -231,6 +240,7 @@ func (s *Server) buildDefense(ctx context.Context) (DefenseResponse, error) {
 
 	var recentWakes []WakeSummaryView
 	var missions []MissionJobView
+	var approveBlocked func(core.EnforcementRecord, string) string
 	if s.cfg.Console != nil {
 		if snap, sErr := s.cfg.Console.DefenseSnapshot(ctx); sErr == nil {
 			if snap.ConfiguredMode != "" {
@@ -247,6 +257,7 @@ func (s *Server) buildDefense(ctx context.Context) (DefenseResponse, error) {
 			adView = sanitizeAutoDefenseView(snap.AutoDefense)
 			recentWakes = sanitizeWakeSummaries(snap.RecentWakes)
 			missions = sanitizeMissionJobs(snap.Missions)
+			approveBlocked = snap.ApproveBlocked
 		}
 	}
 	caps.Interactive = s.interactiveEnabled()
@@ -259,6 +270,10 @@ func (s *Server) buildDefense(ctx context.Context) (DefenseResponse, error) {
 	recent := make([]EnforcementActionView, 0, len(records))
 	for _, rec := range records {
 		v := s.buildEnforcementActionView(rec, caps.Interactive)
+		if v.CanApprove && approveBlocked != nil {
+			v.ApproveBlocked = approveBlocked(rec, actor)
+			v.CanApprove = v.ApproveBlocked == ""
+		}
 		recent = append(recent, v)
 		switch rec.Status {
 		case core.EnforcementPending:
@@ -348,12 +363,17 @@ func (s *Server) buildEnforcementActionView(rec core.EnforcementRecord, interact
 		channelStr = strings.Join(rec.Channels, ",")
 	}
 	reason := firstNonEmpty(rec.Reason, rec.Summary, rec.Error)
+	subject := rec.Subject
+	if rec.Kind == "waf_rule" {
+		// The stored subject is the internal name of the rule.
+		subject = wafRuleSubject(rec.Candidate)
+	}
 	return EnforcementActionView{
 		ID:            escapeUntrustedField(rec.ID, 80),
 		ShortID:       escapeUntrustedField(shortID, 16),
 		Kind:          cleanSafeProse(rec.Kind),
 		TargetID:      firstNonEmpty(cleanSafeProse(rec.TargetID), "edge"),
-		Subject:       escapeUntrustedField(defangEmbeddedURLs(rec.Subject), 120),
+		Subject:       escapeUntrustedField(defangEmbeddedURLs(subject), 120),
 		Channel:       cleanSafeProse(channelStr),
 		Status:        cleanSafeProse(string(rec.Status)),
 		Mode:          cleanSafeProse(rec.Verdict),
@@ -367,6 +387,63 @@ func (s *Server) buildEnforcementActionView(rec core.EnforcementRecord, interact
 		CanDeny:       interactive && rec.Status == core.EnforcementPending,
 		CanRollback:   interactive && rec.Status == core.EnforcementActive,
 	}
+}
+
+// wafRuleSubject says what a WAF rule matches, for example "198.51.100.44" or "/.env +2 · sqlmap". The conditions of
+// one rule are joined with " · ". It is empty when the stored rule is not readable.
+func wafRuleSubject(candidate string) string {
+	var rule struct {
+		Predicate struct {
+			SourceIPs         []string          `json:"source_ips"`
+			SourceCIDRs       []string          `json:"source_cidrs"`
+			PathPrefixes      []string          `json:"path_prefixes"`
+			PathContains      []string          `json:"path_contains"`
+			UserAgentContains []string          `json:"user_agent_contains"`
+			HeaderMatches     map[string]string `json:"header_matches"`
+			HeaderExists      []string          `json:"header_exists"`
+			Behavior          struct {
+				Paths           []string `json:"paths"`
+				PathFamilies    []string `json:"path_families"`
+				RawPathMarkers  []string `json:"raw_path_markers"`
+				HeaderNames     []string `json:"header_names"`
+				UserAgentTokens []string `json:"user_agent_tokens"`
+				JA4             []string `json:"ja4"`
+				ASNs            []uint32 `json:"asns"`
+			} `json:"behavior"`
+		} `json:"predicate"`
+	}
+	if err := json.Unmarshal([]byte(candidate), &rule); err != nil {
+		return ""
+	}
+	p, b := rule.Predicate, rule.Predicate.Behavior
+	sources := append([]string(nil), p.SourceIPs...)
+	for _, raw := range p.SourceCIDRs {
+		if n, err := netip.ParsePrefix(raw); err == nil && n.IsSingleIP() {
+			raw = n.Addr().String()
+		}
+		sources = append(sources, raw)
+	}
+	var networks []string
+	for _, n := range b.ASNs {
+		networks = append(networks, "AS"+strconv.FormatUint(uint64(n), 10))
+	}
+	var parts []string
+	for _, values := range [][]string{
+		sources,
+		slices.Concat(p.PathPrefixes, p.PathContains, b.Paths, b.PathFamilies, b.RawPathMarkers),
+		slices.Concat(p.UserAgentContains, b.UserAgentTokens, p.HeaderExists, slices.Sorted(maps.Keys(p.HeaderMatches)), b.HeaderNames),
+		b.JA4,
+		networks,
+	} {
+		switch len(values) {
+		case 0:
+		case 1:
+			parts = append(parts, values[0])
+		default:
+			parts = append(parts, values[0]+" +"+strconv.Itoa(len(values)-1))
+		}
+	}
+	return strings.Join(parts, " · ")
 }
 
 func sanitizeAutoDefenseView(in AutoDefenseStatusView) AutoDefenseStatusView {
@@ -425,7 +502,7 @@ func (s *Server) handleAPIDefense(w http.ResponseWriter, r *http.Request) {
 		s.writeJSONError(w, http.StatusNotFound, "Not found")
 		return
 	}
-	resp, err := s.buildDefense(r.Context())
+	resp, err := s.buildDefense(r.Context(), requestAuditActor(r))
 	if err != nil {
 		s.writeJSONError(w, http.StatusInternalServerError, s.bundle.msg(KeyErrorLoadFailed))
 		return
@@ -502,7 +579,7 @@ func (s *Server) handleAPIEnforcementAction(w http.ResponseWriter, r *http.Reque
 		}
 		res, err := s.cfg.Console.EnforcementOff(r.Context(), actor)
 		if err != nil {
-			s.writeJSONError(w, http.StatusBadRequest, err.Error())
+			s.writeCodedError(w, http.StatusBadRequest, err)
 			return
 		}
 		s.PublishEvent(StreamEvent{
@@ -525,7 +602,7 @@ func (s *Server) handleAPIEnforcementAction(w http.ResponseWriter, r *http.Reque
 		}
 		res, err := s.cfg.Console.EnforcementOn(r.Context(), actor)
 		if err != nil {
-			s.writeJSONError(w, http.StatusBadRequest, err.Error())
+			s.writeCodedError(w, http.StatusBadRequest, err)
 			return
 		}
 		s.PublishEvent(StreamEvent{
@@ -591,7 +668,7 @@ func (s *Server) handleAPIEnforcementAction(w http.ResponseWriter, r *http.Reque
 		} else if errors.Is(err, store.ErrAmbiguousEnforcementID) {
 			status = http.StatusConflict
 		}
-		s.writeJSONError(w, status, err.Error())
+		s.writeCodedError(w, status, err)
 		return
 	}
 
@@ -600,7 +677,7 @@ func (s *Server) handleAPIEnforcementAction(w http.ResponseWriter, r *http.Reque
 		Kind:     "enforcement_update",
 		Target:   view.TargetID,
 		Severity: string(core.RiskMedium),
-		Summary:  "Enforcement action " + verb + " completed for " + view.Subject,
+		Summary:  "Enforcement action " + verb + " completed for " + firstNonEmpty(view.Subject, view.ShortID),
 		Data: map[string]any{
 			"action_id": view.ID,
 			"verb":      verb,

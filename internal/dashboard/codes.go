@@ -1,0 +1,56 @@
+package dashboard
+
+import (
+	"errors"
+	"net/http"
+)
+
+// Codes name why the console cannot do something. i18n.js holds the text for each one, in the languages of the page.
+// The first group also explains why a pending action cannot be approved.
+const (
+	CodeNoRuntime     = "runtime"     // no `enforcement:` in kyuu.yaml
+	CodeNoHostChannel = "host"        // no write account on the target
+	CodeNoEdge        = "edge"        // no Cloudflare
+	CodeNoLocalWAF    = "local_waf"   // the rule is for the local proxy, which is off
+	CodeNoChannel     = "no_channel"  // nothing that can be set up would carry out the action
+	CodeNoWAFModify   = "waf_modify"  // auto_defense.allow_waf_modify is false
+	CodeNoApprover    = "approver"    // the console is not in cloudflare.waf.allowed_approvers
+	CodePaused        = "paused"      // the mode in effect does not execute actions
+	CodeHandled       = "handled"     // approved, rejected or undone meanwhile
+	CodeLate          = "late"        // the approval window is over
+	CodeRefused       = "refused"     // a deny rule or a guard
+	CodeRuleChanged   = "changed"     // another rule now waits for approval
+	CodeUnconfirmed   = "unconfirmed" // the outcome of a write is not known yet
+	CodeBusy          = "busy"        // the chat is still running
+	CodeSignIn        = "sign_in"
+)
+
+// CodedError is a failure that the page can explain. Err stays the text for API clients.
+type CodedError struct {
+	Code string
+	Err  error
+}
+
+func (e *CodedError) Error() string { return e.Err.Error() }
+func (e *CodedError) Unwrap() error { return e.Err }
+
+func errorCode(err error) string {
+	var coded *CodedError
+	switch {
+	case errors.As(err, &coded):
+		return coded.Code
+	case errors.Is(err, ErrChatBusy):
+		return CodeBusy
+	default:
+		return ""
+	}
+}
+
+// writeCodedError writes {"error", "code"}. Without a code the page shows a general line.
+func (s *Server) writeCodedError(w http.ResponseWriter, status int, err error) {
+	body := map[string]string{"error": cleanSafeProse(err.Error())}
+	if code := errorCode(err); code != "" {
+		body["code"] = code
+	}
+	s.writeJSON(w, status, body)
+}

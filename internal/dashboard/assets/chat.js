@@ -18,7 +18,7 @@ const ENDED = {
   drafted: 'xDraft', simulated: 'xDry', refused: 'xRefused', failed: 'xFailed',
 };
 
-export function createChat({ api, icon, mark, copy, alertById, when, onChange }) {
+export function createChat({ api, icon, mark, copy, alertById, when, reason, onChange }) {
   let t;
   let d;
   let list = [];
@@ -66,7 +66,12 @@ export function createChat({ api, icon, mark, copy, alertById, when, onChange })
     await show(api('chats', { text, topic, lang: document.documentElement.lang, chat_id: chatID }));
     await loadList();
   }
-  c.waiting = () => d.actions.filter((a) => a.status === 'pending').length;
+  c.waiting = () => list.filter(asking).length;
+  // Actions that wait outside every chat. The Protection page lists them.
+  c.waitingElsewhere = () => {
+    const inChats = new Set(list.flatMap((v) => v.actions || []));
+    return d.actions.filter((a) => a.status === 'pending' && !inChats.has(a.id)).length;
+  };
   // Hands an alert, an intrusion or the whole list to the team. An unfinished chat on the same topic is reopened.
   c.hand = async (what) => {
     const alert = alertById(what);
@@ -102,6 +107,7 @@ export function createChat({ api, icon, mark, copy, alertById, when, onChange })
     // A port subject reads "redis:6379" or "tcp/22(30/s)".
     const port = a.subject.match(/[:/](\d+)/)?.[1];
     const x = a.kind === 'restrict_service_port' || a.kind === 'rate_limit_port' ? port || a.subject : a.subject;
+    if (a.kind === 'waf_rule' && !x) return t('acWafAny');
     return key ? t(key, { host: a.target_id, x }) : a.subject || a.kind;
   }
   const verb = (a, v, label, cls) => html`<button class="${cls}" data-verb="${v}" data-id="${a.id}">${t(label)}</button>`;
@@ -110,7 +116,7 @@ export function createChat({ api, icon, mark, copy, alertById, when, onChange })
     if (!a) return '';
     const title = actionTitle(a);
     if (a.status === 'pending') {
-      return html`<div class="need"><span class="pill soon">${t('sAsk')}</span><b>${title}</b><p>${t('canUndo')}</p>${a.can_approve ? html`<div>${verb(a, 'approve', 'approve', 'btn')}${verb(a, 'deny', 'reject', 'btn quiet')}</div>` : ''}</div>`;
+      return html`<div class="need"><span class="pill soon">${t('sAsk')}</span><b>${title}</b><p>${a.approve_blocked ? reason(a.approve_blocked, a) : t('canUndo')}</p>${a.can_deny ? html`<div>${a.can_approve ? verb(a, 'approve', 'approve', 'btn') : ''}${verb(a, 'deny', 'reject', 'btn quiet')}</div>` : ''}</div>`;
     }
     if (a.status === 'active') {
       return html`<div class="did">${icon('okRing', 22)}<span><b>${title}</b>${a.expires_at ? html`<small>${t('lifts', { time: when(a.expires_at) })}</small>` : ''}</span>${a.can_rollback ? verb(a, 'rollback', 'undo', '') : ''}</div>`;

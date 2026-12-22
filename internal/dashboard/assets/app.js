@@ -1,4 +1,4 @@
-import { LANGS, makeT } from './i18n.js';
+import { LANGS, REASONS, makeT } from './i18n.js';
 import { alertCopy } from './alerts.js';
 import { createChat } from './chat.js';
 import { constant, html, put } from './html.js';
@@ -39,18 +39,28 @@ const ui = {
 };
 // The page shown while the address has no #page.
 const landing = boot.open || boot.missing === 'alert' ? 'alerts' : OLD_VIEWS[q.get('view')] || 'overview';
-let t;
+let t = makeT(ui.lang);
 let d;
 let tag;
 let raw;
 
 /* ---------- Data ---------- */
+// A failure carries a code from REASONS. The message is English and never shown.
+const failure = (message, code) => Object.assign(new Error(message), { code });
 async function api(path, body) {
-  const res = await fetch(`/api/v1/${path}`, body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  const out = await res.json();
-  if (!res.ok) throw new Error(out.error || res.statusText);
+  let res;
+  let out;
+  try {
+    res = await fetch(`/api/v1/${path}`, body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    out = await res.json();
+  } catch (e) {
+    throw failure(e.message, 'offline');
+  }
+  if (!res.ok) throw failure(out.error || res.statusText, out.code);
   return out;
 }
+// Says why something is not possible. a is the enforcement action it is about.
+const reason = (code, a) => t(REASONS[code] || 'xFailed', { host: a?.target_id, id: d?.identity, mode: t('mAsk') });
 function setHome(home) {
   const { generated_at: _, ...rest } = home;
   const next = JSON.stringify(rest);
@@ -77,7 +87,8 @@ async function act(el, work) {
   try {
     await work();
   } catch (e) {
-    showTip(el, e.message);
+    console.warn(e);
+    showTip(el, reason(e.code, d.actions.find((a) => a.id === el.dataset.id)));
     return false;
   }
   return true;
@@ -149,7 +160,7 @@ function menu(id, face, title, items) {
 }
 
 const chat = createChat({
-  api, icon, mark, copy, alertById, when,
+  api, icon, mark, copy, alertById, when, reason,
   onChange: () => {
     if (ui.page !== 'chat') return side();
     chat.repaint($);
@@ -420,8 +431,8 @@ function keepFocus(work, from = document.activeElement?.closest('button')) {
 }
 function side() {
   const open = d.intrusions.filter((x) => doneCount(x) < 4).length;
-  const counts = { chat: chat.waiting(), intrusions: open, alerts: d.alerts.length };
-  const tone = { chat: ' ask', intrusions: ' intr', alerts: '' };
+  const counts = { chat: chat.waiting(), intrusions: open, alerts: d.alerts.length, protection: chat.waitingElsewhere() };
+  const tone = { chat: ' ask', intrusions: ' intr', alerts: '', protection: ' ask' };
   put($('side'), html`<div class="brand">${mark(34, `beat${d.intrusion ? ' fast' : ''}`)}<span class="word" role="img" aria-label="KYUU"></span></div><nav class="nav">${PAGES.map((p) => html`<a href="#${p}"${p === ui.page ? html` aria-current="page"` : ''}>${icon(p, 21)}<span>${t(p)}</span>${counts[p] ? html`<span class="count${tone[p]}">${counts[p]}</span>` : ''}</a>`)}</nav>`);
 }
 
@@ -506,7 +517,8 @@ async function start() {
     setHome(await api('home'));
     if (d.interactive) await chat.load();
   } catch (e) {
-    put($('page'), html`<section class="card empty">${e.message}</section>`);
+    console.warn(e);
+    put($('page'), html`<section class="card empty">${reason(e.code)}</section>`);
     setTimeout(start, 5000);
     return;
   }

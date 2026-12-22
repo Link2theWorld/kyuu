@@ -284,9 +284,7 @@ func changedReceipts(queued, current map[string]string) []string {
 // wafApprover returns the allowlist entry that names actor. The list is the configured one: the identities under
 // which KYUU applies its own rules never count as a person.
 func (c *HotDeployController) wafApprover(rec core.EnforcementRecord, actor string) (string, error) {
-	if backend := firstNonEmpty(rec.Receipts["waf.backend"], firstChannel(rec)); backend == cloudflare.WAFBackendLocalNginx || backend == cloudflare.WAFBackendLocalCaddy {
-		// cloudflare.waf.allowed_approvers governs the Cloudflare zone. Rules on the local proxy follow the host
-		// firewall actions, which the entry point authorizes.
+	if LocalWAFRule(rec) {
 		if actor == "" || isKYUUIdentity(actor) {
 			return "", fmt.Errorf("%w: %q", ErrWAFApproverNotAllowed, actor)
 		}
@@ -296,6 +294,13 @@ func (c *HotDeployController) wafApprover(rec core.EnforcementRecord, actor stri
 		return entry, nil
 	}
 	return "", fmt.Errorf("%w: %q", ErrWAFApproverNotAllowed, core.SanitizeUntrustedText(actor, 80))
+}
+
+// LocalWAFRule reports whether a waf_rule action is for the local proxy. cloudflare.waf.allowed_approvers governs the
+// Cloudflare zone only. Rules on the local proxy follow the host firewall actions, which the entry point authorizes.
+func LocalWAFRule(rec core.EnforcementRecord) bool {
+	backend := firstNonEmpty(rec.Receipts["waf.backend"], firstChannel(rec))
+	return backend == cloudflare.WAFBackendLocalNginx || backend == cloudflare.WAFBackendLocalCaddy
 }
 
 // MatchWAFApprover reports the entry of allowed that names actor, either in full ("slack:U1") or, for channels that

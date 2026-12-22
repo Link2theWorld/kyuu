@@ -3,6 +3,7 @@ package anomaly
 import (
 	"fmt"
 	"net/netip"
+	"sort"
 	"strings"
 	"time"
 
@@ -57,57 +58,57 @@ const (
 // AnomalyEvent is a normalized, sanitized anomaly observation from any KYUU sensor.
 // All attacker-controlled strings (UserAgent, Path, Summary, Headers) are truncated and escaped.
 type AnomalyEvent struct {
-	ID             string            `json:"id"`
-	ObservedAt     time.Time         `json:"observed_at"`
-	Source         DetectionSource   `json:"source"`
-	Category       ThreatCategory    `json:"category"`
-	Severity       core.RiskLevel    `json:"severity"`
-	Confidence     int               `json:"confidence"` // 0..100
-	SourceIP       string            `json:"source_ip,omitempty"`
-	SourceCIDR     string            `json:"source_cidr,omitempty"`
-	SourceVerified bool              `json:"source_verified"`
-	TargetID       string            `json:"target_id,omitempty"`
-	ZoneID         string            `json:"zone_id,omitempty"`
-	Hostname       string            `json:"hostname,omitempty"`
-	Method         string            `json:"method,omitempty"`
-	Path           string            `json:"path,omitempty"`
+	ID                 string            `json:"id"`
+	ObservedAt         time.Time         `json:"observed_at"`
+	Source             DetectionSource   `json:"source"`
+	Category           ThreatCategory    `json:"category"`
+	Severity           core.RiskLevel    `json:"severity"`
+	Confidence         int               `json:"confidence"` // 0..100
+	SourceIP           string            `json:"source_ip,omitempty"`
+	SourceCIDR         string            `json:"source_cidr,omitempty"`
+	SourceVerified     bool              `json:"source_verified"`
+	TargetID           string            `json:"target_id,omitempty"`
+	ZoneID             string            `json:"zone_id,omitempty"`
+	Hostname           string            `json:"hostname,omitempty"`
+	Method             string            `json:"method,omitempty"`
+	Path               string            `json:"path,omitempty"`
 	UserAgent          string            `json:"user_agent,omitempty"`
 	Signals            []string          `json:"signals,omitempty"`
 	ProxyBypassHeaders []string          `json:"proxy_bypass_headers,omitempty"`
 	MITRE              []string          `json:"mitre,omitempty"`
-	Summary        string            `json:"summary"`
-	Headers        map[string]string `json:"headers,omitempty"`
-	Metadata       map[string]string `json:"metadata,omitempty"`
-	RawEventID     string            `json:"raw_event_id,omitempty"`
-	JA4            string            `json:"ja4,omitempty"` // TLS client fingerprint, when the source supplies it
-	ASN            uint32            `json:"asn,omitempty"` // AS number of the source network, when the source supplies it
+	Summary            string            `json:"summary"`
+	Headers            map[string]string `json:"headers,omitempty"`
+	Metadata           map[string]string `json:"metadata,omitempty"`
+	RawEventID         string            `json:"raw_event_id,omitempty"`
+	JA4                string            `json:"ja4,omitempty"` // TLS client fingerprint, when the source supplies it
+	ASN                uint32            `json:"asn,omitempty"` // AS number of the source network, when the source supplies it
 }
 
 // AnomalyEvidenceBundle aggregates one or more coalesced AnomalyEvents into a bounded
 // evidence package delivered to an auto-awakened Kyuu defense mission.
 type AnomalyEvidenceBundle struct {
-	BundleID       string         `json:"bundle_id"`
-	Signature      string         `json:"signature"`
-	Category       ThreatCategory `json:"category"`
-	Severity       core.RiskLevel `json:"severity"`
-	Confidence     int            `json:"confidence"`
-	TargetID       string         `json:"target_id,omitempty"`
-	ZoneID         string         `json:"zone_id,omitempty"`
-	Hostname       string         `json:"hostname,omitempty"`
-	SourceIPs      []string       `json:"source_ips,omitempty"`
-	SourceCIDRs    []string       `json:"source_cidrs,omitempty"`
-	SourceVerified bool           `json:"source_verified"`
-	UserAgents     []string       `json:"user_agents,omitempty"`
-	Paths          []string       `json:"paths,omitempty"`
+	BundleID           string         `json:"bundle_id"`
+	Signature          string         `json:"signature"`
+	Category           ThreatCategory `json:"category"`
+	Severity           core.RiskLevel `json:"severity"`
+	Confidence         int            `json:"confidence"`
+	TargetID           string         `json:"target_id,omitempty"`
+	ZoneID             string         `json:"zone_id,omitempty"`
+	Hostname           string         `json:"hostname,omitempty"`
+	SourceIPs          []string       `json:"source_ips,omitempty"`
+	SourceCIDRs        []string       `json:"source_cidrs,omitempty"`
+	SourceVerified     bool           `json:"source_verified"`
+	UserAgents         []string       `json:"user_agents,omitempty"`
+	Paths              []string       `json:"paths,omitempty"`
 	Methods            []string       `json:"methods,omitempty"`
 	Signals            []string       `json:"signals,omitempty"`
 	ProxyBypassHeaders []string       `json:"proxy_bypass_headers,omitempty"`
 	MITRE              []string       `json:"mitre,omitempty"`
-	SampleCount    int            `json:"sample_count"`
-	FirstSeen      time.Time      `json:"first_seen"`
-	LastSeen       time.Time      `json:"last_seen"`
-	Summary        string         `json:"summary"`
-	Events         []AnomalyEvent `json:"events,omitempty"`
+	SampleCount        int            `json:"sample_count"`
+	FirstSeen          time.Time      `json:"first_seen"`
+	LastSeen           time.Time      `json:"last_seen"`
+	Summary            string         `json:"summary"`
+	Events             []AnomalyEvent `json:"events,omitempty"`
 }
 
 // WebhookAnomalyPayload is the strict JSON input schema accepted by POST /_kyuu/anomalies
@@ -269,15 +270,18 @@ type WakeDecision struct {
 
 // WakeExecutionResult is returned by the WakeHandler after Kyuu's agent mission completes.
 type WakeExecutionResult struct {
-	MissionID         string   `json:"mission_id,omitempty"`
-	FinalMode         string   `json:"final_mode,omitempty"`
-	LLMUsed           bool     `json:"llm_used"`
-	WAFActionsCount   int      `json:"waf_actions_count"`
-	FWActionsCount    int      `json:"firewall_actions_count"`
-	AppliedRuleIDs    []string `json:"applied_rule_ids,omitempty"`
-	RollbackTokens    []string `json:"rollback_tokens,omitempty"`
-	Summary           string   `json:"summary,omitempty"`
-	ForensicBundleID  string   `json:"forensic_bundle_id,omitempty"`
+	MissionID       string `json:"mission_id,omitempty"`
+	FinalMode       string `json:"final_mode,omitempty"`
+	LLMUsed         bool   `json:"llm_used"`
+	WAFActionsCount int    `json:"waf_actions_count"`
+	FWActionsCount  int    `json:"firewall_actions_count"`
+	// ActionStatuses counts the WAF and firewall actions by status: applied, already_active, pending_approval,
+	// dry_run, rejected or failed.
+	ActionStatuses   map[string]int `json:"action_statuses,omitempty"`
+	AppliedRuleIDs   []string       `json:"applied_rule_ids,omitempty"`
+	RollbackTokens   []string       `json:"rollback_tokens,omitempty"`
+	Summary          string         `json:"summary,omitempty"`
+	ForensicBundleID string         `json:"forensic_bundle_id,omitempty"`
 }
 
 // WakeRecord persists the audit outcome of a single wakeup or suppression in controller memory.
@@ -290,6 +294,28 @@ type WakeRecord struct {
 	Error       string                `json:"error,omitempty"`
 	TriggeredAt time.Time             `json:"triggered_at"`
 	CompletedAt *time.Time            `json:"completed_at,omitempty"`
+}
+
+// Outcome states what a wake did, for a person. Status "executed" only says that the mission ran: its actions can all
+// wait for approval. Without actions the outcome is no_action, and otherwise the distinct action statuses.
+func (r WakeRecord) Outcome() string {
+	if r.Status != DecisionExecuted || r.Result == nil {
+		return string(r.Status)
+	}
+	var out []string
+	for st, n := range r.Result.ActionStatuses {
+		if n > 0 {
+			out = append(out, st)
+		}
+	}
+	if len(out) == 0 {
+		if r.Result.WAFActionsCount+r.Result.FWActionsCount > 0 {
+			return string(r.Status)
+		}
+		return "no_action"
+	}
+	sort.Strings(out)
+	return strings.Join(out, ",")
 }
 
 // ControllerStats reports bounded operational telemetry for GET /_kyuu/auto-defense/status.

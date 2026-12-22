@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -299,6 +300,9 @@ func (e *Enforcer) legs(c Candidate) []string {
 	return legs
 }
 
+// HasChannel reports whether a channel can carry out c now.
+func (e *Enforcer) HasChannel(c Candidate) bool { return len(e.legs(c)) > 0 }
+
 func plannedStatus(mode Mode, d Decision, hasLegs bool) core.EnforcementStatus {
 	if d.Verdict == VerdictDeny {
 		return core.EnforcementRefused
@@ -555,6 +559,19 @@ func (e *Enforcer) hostRequest(id string, c Candidate, op EnforceOp, expires tim
 		req.Src = c.Block.Source
 	}
 	return req
+}
+
+// covers reports whether the stored action puts the rules of next on the same channels. A key alone does not say so:
+// every ad-hoc egress block of a host has the same one, and so has one port limited at different rates.
+func (e *Enforcer) covers(rec core.EnforcementRecord, next Candidate) bool {
+	old, err := DecodeCandidate(rec)
+	if err != nil || old.Validate() != nil || old.Kind != next.Kind {
+		return false
+	}
+	if next.Block != nil && next.Block.Edge && !old.Block.Edge {
+		return false
+	}
+	return reflect.DeepEqual(e.hostRequest("", old, EnforceApply, time.Time{}), e.hostRequest("", next, EnforceApply, time.Time{}))
 }
 
 func mergeUniqueCIDRs(a, b []string) []string {

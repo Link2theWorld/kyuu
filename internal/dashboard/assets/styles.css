@@ -387,6 +387,7 @@ dialog form > div { display: flex; gap: 10px; margin-top: 22px; }
 .need { display: grid; gap: 8px; justify-items: start; padding: 18px 20px; border-radius: 20px; background: var(--warn-soft); color: var(--on-warn-soft); }
 .need .pill { background: color-mix(in srgb, currentColor 12%, transparent); }
 .need b { font-size: 19px; font-weight: 700; }
+.need p { overflow-wrap: anywhere; }
 .need div { display: flex; gap: 10px; margin-top: 8px; }
 .need .btn { min-height: 44px; }
 .need .quiet { color: inherit; background: color-mix(in srgb, currentColor 12%, transparent); }

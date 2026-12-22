@@ -3,6 +3,7 @@ package dashboard_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -204,14 +205,27 @@ func (s *stubChat) Stop(id string) (dashboard.Chat, error) {
 
 func newChatServer(t *testing.T, chat dashboard.ChatController) (*dashboard.Server, *security.Ledger) {
 	t.Helper()
+	return newConsoleServer(t, chat, &stubConsoleController{})
+}
+
+// newConsoleServer is an interactive server over the seeded store and the given enforcement actions.
+func newConsoleServer(t *testing.T, chat dashboard.ChatController, console dashboard.ConsoleController, actions ...core.EnforcementRecord) (*dashboard.Server, *security.Ledger) {
+	t.Helper()
 	st, _, _ := seedTestStore(t)
+	for i, a := range actions {
+		a.ID = fmt.Sprintf("enf_%012d", i+1)
+		a.Key, a.CreatedAt, a.UpdatedAt = a.ID, fixedNow.Add(-time.Duration(i)*time.Minute), fixedNow.Add(-time.Duration(i)*time.Minute)
+		if err := st.PutEnforcementRecord(context.Background(), a); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ledger, err := security.OpenLedger(filepath.Join(t.TempDir(), "ledger.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv, err := dashboard.NewServer(dashboard.Config{
 		Store: st, Ledger: ledger, Now: func() time.Time { return fixedNow },
-		EnableInteractive: true, Console: &stubConsoleController{}, Chat: chat,
+		EnableInteractive: true, Console: console, Chat: chat,
 	})
 	if err != nil {
 		t.Fatal(err)

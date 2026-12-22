@@ -2,6 +2,7 @@ package dashboard_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -71,7 +72,11 @@ func TestDashboardBrowser(t *testing.T) {
 			handler := readOnly
 			switch {
 			case tc.chat:
-				handler, _ = newChatServer(t, &stubChat{})
+				handler, _ = newConsoleServer(t, &stubChat{}, &stubConsoleController{
+					// Raw server text without a code must never reach the page.
+					failNextCall: errors.New("containment: raw server text"),
+					blocked:      func(rec core.EnforcementRecord, _ string) string { return rec.Receipts["blocked"] },
+				}, browserActions()...)
 			case tc.empty:
 				handler = empty
 			}
@@ -144,6 +149,25 @@ func TestDashboardBrowser(t *testing.T) {
 				t.Fatalf("screenshot: %v %s", err, out)
 			}
 		}
+	}
+}
+
+// browserActions holds one pending action for each code that explains why it cannot be approved, and one that can be.
+func browserActions() []core.EnforcementRecord {
+	pending := func(kind, subject, candidate, blocked string) core.EnforcementRecord {
+		return core.EnforcementRecord{Kind: kind, TargetID: "host-02", Subject: subject, Candidate: candidate, Status: core.EnforcementPending, Receipts: map[string]string{"blocked": blocked}}
+	}
+	waf := `{"name":"kyuu auto-defense: internal name","predicate":{"source_cidrs":["198.51.100.44/32"]}}`
+	return []core.EnforcementRecord{
+		pending("block_source", "198.51.100.40", "", ""),
+		pending("block_source", "198.51.100.41", "", dashboard.CodeNoRuntime),
+		pending("block_source", "198.51.100.42", "", dashboard.CodeNoHostChannel),
+		pending("block_source", "198.51.100.43", "", dashboard.CodeNoChannel),
+		pending("block_source", "198.51.100.45", "", dashboard.CodePaused),
+		pending("waf_rule", "kyuu auto-defense: internal name", waf, dashboard.CodeNoEdge),
+		pending("waf_rule", "kyuu auto-defense: internal name", waf, dashboard.CodeNoLocalWAF),
+		pending("waf_rule", "kyuu auto-defense: internal name", waf, dashboard.CodeNoWAFModify),
+		pending("waf_rule", "kyuu auto-defense: internal name", "{", dashboard.CodeNoApprover),
 	}
 }
 
@@ -229,12 +253,36 @@ const browserChecks = `
       box.dispatchEvent(new Event("input", { bubbles: true }));
       get("[data-send]").click();
       await until(() => !$("tip").hidden, "refusal");
+      check($("tip").textContent === t("chatBusy"), "refusal: " + $("tip").textContent);
       check(get("#saybox").value === "busy", "the refused message was lost");
       await visit("intrusions");
       get('[data-step="0"]').click();
       await until(() => get('[data-step="0"]').ariaPressed === "true", "step");
       await visit("protection");
       check(all("[data-mode]").length === 3, "blocking modes");
+      const pending = d.actions.filter((a) => a.status === "pending");
+      check(pending.length === 9, "pending actions " + pending.length);
+      check(get('.nav [href="#protection"] .count')?.textContent === "9" && !get('.nav [href="#chat"] .count'), "the count is not next to the page with the actions");
+      for (const { id } of LANGS) {
+        get('[data-menu="lang"]').click();
+        get('[data-lang="' + id + '"]').click();
+        const lines = new Set();
+        for (const a of pending) {
+          const card = get('[data-verb="deny"][data-id="' + a.id + '"]').closest(".need");
+          const line = card.querySelector("p").textContent;
+          lines.add(line);
+          check(!!card.querySelector('[data-verb="approve"]') === !a.approve_blocked, "approve button of " + a.approve_blocked);
+          check(a.approve_blocked ? line === reason(a.approve_blocked, a) && line !== t("xFailed") : line === t("canUndo"), a.approve_blocked + ": " + line);
+          check(!card.textContent.includes("internal name"), "internal rule name");
+        }
+        check(lines.size === pending.length, "two codes share a line in " + id);
+        check(get("#page").innerText.includes(t("acWaf", { x: "198.51.100.44" })), "rule title in " + id);
+        $("tip").hidden = true;
+        get('[data-verb="approve"]').click();
+        await until(() => !$("tip").hidden, "refused approval");
+        check($("tip").textContent === t("xFailed"), "refused approval: " + $("tip").textContent);
+      }
+      sound("pending actions");
     }
     root.dataset.review ||= "passed";
   } catch (error) {
