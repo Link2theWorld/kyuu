@@ -743,7 +743,14 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 		t.Fatalf("HotDeployFirewallRule(::ffff:0:0/96) should be refused, got %+v", fres)
 	}
 
-	// 9. Anti-ARTEX WAF preset helpers deploy cleanly through HotDeployController.
+	// 9. Off (step 5) also stops new WAF rules. After On, the Anti-ARTEX WAF preset helpers deploy cleanly.
+	offRes, err := autoCtrl.DeployAntiARTEXProxyBypassWAF(ctx, cloudflare.AntiARTEXWAFOptions{Backend: "nginx", TargetID: "edge-01"}, ModeAuto)
+	if err != nil || offRes.Status != "drafted" || offRes.Reloaded {
+		t.Fatalf("WAF rule after Off: %+v err=%v", offRes, err)
+	}
+	if err := enforcer.On(ctx, "operator"); err != nil {
+		t.Fatal(err)
+	}
 	pbRes, err := autoCtrl.DeployAntiARTEXProxyBypassWAF(ctx, cloudflare.AntiARTEXWAFOptions{
 		Backend:   "nginx",
 		TargetID:  "edge-01",

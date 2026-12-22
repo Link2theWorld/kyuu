@@ -371,6 +371,17 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 			Error:         err.Error(),
 		}, err
 	}
+	// Firewall actions get the runtime mode from the Enforcer. WAF rules do not pass through it.
+	if c.cfg.Store != nil {
+		if mode, err = RuntimeMode(ctx, c.cfg.Store, mode); err != nil {
+			return WAFRuleDeployResult{
+				Status:        "refused",
+				RefusalReason: err.Error(),
+				Summary:       "WAF rule refused: the runtime enforcement mode could not be read",
+				Error:         err.Error(),
+			}, err
+		}
+	}
 	if (req.ForceDryRun || req.Spec.DryRun) && (mode == ModeAuto || mode == ModeApproveOnly) {
 		mode = ModeDryRun
 	}

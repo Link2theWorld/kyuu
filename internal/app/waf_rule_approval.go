@@ -154,11 +154,10 @@ func recheckQueuedWAF(ctx context.Context, st *store.Store, cfg *core.Config, po
 	if err != nil {
 		return spec, err
 	}
-	stopped, err := st.EnforcementState(ctx, containment.EnforcementStateModeOverride)
-	if err != nil {
+	if mode, err = containment.RuntimeMode(ctx, st, mode); err != nil {
 		return spec, err
 	}
-	if mode != containment.ModeAuto || strings.TrimSpace(stopped) != "" {
+	if mode != containment.ModeAuto && mode != containment.ModeApproveOnly {
 		return spec, containment.ErrEnforcementPaused
 	}
 	// allow_cidrs reach the controller through its guard. ignore_cidrs is a trusted list as well, and the wake

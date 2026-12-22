@@ -412,7 +412,7 @@ enforcement:
 ./kyuu enforce on
 ```
 
-**Queued WAF rules.** `kyuu enforce approve <id>` applies a queued WAF rule. The approver must be listed in `cloudflare.waf.allowed_approvers` and `auto_defense.allow_waf_modify` must be true. The rule is compiled again under the current configuration. If it differs from the queued rule, nothing is applied and a new action is queued. `applying` means the write is not confirmed; KYUU looks the rule up again after 2 minutes. Web console approvals use the identities `web:session` and `web:bearer`; list them to allow approval from the console.
+**Queued WAF rules.** `kyuu enforce approve <id>` applies a queued WAF rule. The approver must be listed in `cloudflare.waf.allowed_approvers` and `auto_defense.allow_waf_modify` must be true. `enforcement.mode` must be `auto` or `approve_only`. The rule is compiled again under the current configuration. If it differs from the queued rule, nothing is applied and a new action is queued. `applying` means the write is not confirmed; KYUU looks the rule up again after 2 minutes. Web console approvals use the identities `web:session` and `web:bearer`; list them to allow approval from the console. While `kyuu enforce off` or a stricter mode from the console is in effect, automatic defense follows it for WAF rules too.
 
 Out-of-band blocking matches DNS queries on port 53, the TLS server name on port 443, and the HTTP `Host` header on port 80. QUIC, DNS over HTTPS or TLS, Encrypted Client Hello, and other ports are not matched. Hosts with `nftables` but no `iptables` command are not supported.
 

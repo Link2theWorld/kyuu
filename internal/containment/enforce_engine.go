@@ -65,7 +65,7 @@ var (
 	ErrEnforcementNotPending      = errors.New("containment: enforcement action is not pending approval")
 	ErrEnforcementApprovalExpired = errors.New("containment: approval window has expired")
 	ErrEnforcementNotActive       = errors.New("containment: enforcement action is not active")
-	ErrEnforcementPaused          = errors.New("containment: enforcement is not in auto mode")
+	ErrEnforcementPaused          = errors.New("containment: enforcement is not in auto or approve_only mode")
 	ErrEnforcementRefused         = errors.New("containment: action refused by the classifier")
 	ErrEnforcementNoChannel       = errors.New("containment: no execution channel for this action")
 )
@@ -215,18 +215,24 @@ func (e *Enforcer) EffectiveMode(ctx context.Context) (Mode, error) {
 }
 
 func (e *Enforcer) effectiveModeLocked(ctx context.Context) (Mode, error) {
-	v, err := e.cfg.Store.EnforcementState(ctx, EnforcementStateModeOverride)
+	return RuntimeMode(ctx, e.cfg.Store, e.cfg.Mode)
+}
+
+// RuntimeMode returns the runtime mode set by Off or SetMode when it is stricter than base, else base.
+func RuntimeMode(ctx context.Context, st interface {
+	EnforcementState(ctx context.Context, key string) (string, error)
+}, base Mode) (Mode, error) {
+	v, err := st.EnforcementState(ctx, EnforcementStateModeOverride)
 	if err != nil {
 		return ModeObserve, err
 	}
-	// The runtime mode can only be stricter than kyuu.yaml.
 	override := Mode(strings.TrimSpace(v))
 	rank, ok := modeRestrictiveness(override)
-	base, _ := modeRestrictiveness(e.cfg.Mode)
-	if ok && rank > base {
+	baseRank, _ := modeRestrictiveness(base)
+	if ok && rank > baseRank {
 		return override, nil
 	}
-	return e.cfg.Mode, nil
+	return base, nil
 }
 
 // SetMode narrows the runtime mode to one at least as strict as the configured one. Actions already in
@@ -835,13 +841,13 @@ func (e *Enforcer) Approve(ctx context.Context, idOrPrefix, actor, channel strin
 	return rec, err
 }
 
-// approveWAFLocked approves a queued WAF rule. A stopped or non-auto enforcement mode refuses it like any other action.
+// approveWAFLocked approves a queued WAF rule. The observe and dry_run modes refuse it like any other action.
 func (e *Enforcer) approveWAFLocked(ctx context.Context, rec core.EnforcementRecord, actor, channel string) (core.EnforcementRecord, error) {
 	mode, err := e.effectiveModeLocked(ctx)
 	if err != nil {
 		return rec, err
 	}
-	if mode != ModeAuto {
+	if mode != ModeAuto && mode != ModeApproveOnly {
 		return rec, ErrEnforcementPaused
 	}
 	if e.cfg.WAFRules == nil {

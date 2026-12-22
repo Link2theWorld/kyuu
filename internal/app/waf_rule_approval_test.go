@@ -802,3 +802,57 @@ func TestEnforceListShowsQueuedRule(t *testing.T) {
 		t.Fatalf("the list does not show the rule:\n%s", out)
 	}
 }
+
+// The runtime mode set by the console or `kyuu enforce off` also limits WAF rules of auto_defense.mode auto.
+func TestRuntimeModeLimitsWAFRules(t *testing.T) {
+	for _, tc := range []struct {
+		mode containment.Mode
+		want core.EnforcementStatus
+	}{
+		{containment.ModeApproveOnly, core.EnforcementPending},
+		{containment.ModeObserve, core.EnforcementDrafted},
+	} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			lab := newApprovalLab(t, "behavior", nil)
+			if err := lab.st.SetEnforcementState(context.Background(), containment.EnforcementStateModeOverride, string(tc.mode)); err != nil {
+				t.Fatal(err)
+			}
+			res, _ := lab.wake("auto", behaviorProbe("198.51.100.31"), nil)
+			if len(res.Report.WAFActions) == 0 {
+				t.Fatal("no WAF action")
+			}
+			ids := []string{onlyRule(t, res).ActionID}
+			for _, a := range res.Report.WAFActions {
+				ids = append(ids, a.ActionID)
+			}
+			for _, id := range ids {
+				if rec := lab.record(id); rec.Status != tc.want {
+					t.Errorf("%s: status %s, want %s", rec.Summary, rec.Status, tc.want)
+				}
+			}
+			if n := lab.posts(); n != 0 {
+				t.Errorf("%d rule(s) written", n)
+			}
+		})
+	}
+}
+
+func TestWAFRuleApprovalInApproveOnlyMode(t *testing.T) {
+	eachApprovalKind(t, func(t *testing.T, kind string) {
+		lab := newApprovalLab(t, kind, func(c *core.Config) { c.Enforcement.Mode = "approve_only" })
+		id := lab.queue("198.51.100.33").ID
+		if _, err := lab.approve(id, "cli:operator"); err != nil {
+			t.Fatalf("approve_only in kyuu.yaml: %v", err)
+		}
+
+		lab = newApprovalLab(t, kind, nil)
+		id = lab.queue("198.51.100.34").ID
+		if err := lab.st.SetEnforcementState(context.Background(), containment.EnforcementStateModeOverride, string(containment.ModeApproveOnly)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lab.approve(id, "cli:operator"); err != nil {
+			t.Fatalf("approve_only from the console: %v", err)
+		}
+		lab.check(id, core.EnforcementActive, 1)
+	})
+}
