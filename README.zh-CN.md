@@ -36,10 +36,10 @@ KYUU 通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/brand/dashboard-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/brand/dashboard-light.png">
-  <img src="docs/brand/dashboard-dark.png" width="900" alt="KYUU 内置只读 Web 仪表盘：展示金丝雀入侵告警、六项零信任评分与高危漏洞排序">
+  <img src="docs/brand/dashboard-dark.png" width="900" alt="KYUU 网页控制台：入侵路径、安全分、按紧急程度分的告警、服务器列表">
 </picture>
 
-<sub>单二进制内置只读 Web 仪表盘（<code>kyuu serve --dashboard</code>），无外部 CDN、无外部字体、无集群依赖。</sub>
+<sub>网页控制台内置在同一个二进制里（<code>kyuu serve --dashboard</code>），支持中文、英语、韩语、日语，无外部 CDN、无外部字体、无集群依赖。加上 <code>--dashboard-interactive</code> 可以用对话派出智能体团队，并在页面里批准或撤回拦截。</sub>
 
 </div>
 

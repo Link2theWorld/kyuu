@@ -319,6 +319,7 @@ func (rt *AgentRuntime) RunAgent(ctx context.Context, spec AgentSpec, taskObject
 			// forensic freeze/sealing, or emergency containment evaluation.
 			var invariantSummary string
 			if spec.EnsureInvariants != nil {
+				rt.traceTools(ctx, tools, bb, spec.Role, step)
 				invSum, invErr := spec.EnsureInvariants(ctx, tools, bb)
 				if invErr != nil && ctx.Err() != nil {
 					return "", ctx.Err()
@@ -359,6 +360,7 @@ func (rt *AgentRuntime) runDeterministicFallback(
 		return "", err
 	}
 	bb.RecordFallback(spec.Role, step, reason, budgetExhausted)
+	rt.traceTools(ctx, tools, bb, spec.Role, step)
 
 	var summary string
 	if spec.FallbackPlaybook != nil {
@@ -392,6 +394,18 @@ func (rt *AgentRuntime) runDeterministicFallback(
 		"reason": reason,
 	})
 	return cleanSummary, nil
+}
+
+// traceTools records the tool calls a deterministic playbook makes.
+func (rt *AgentRuntime) traceTools(ctx context.Context, tools *ToolRegistry, bb *Blackboard, role AgentRole, step int) {
+	tools.onDone = func(name string, err error) {
+		if err != nil {
+			errText := llm.SanitizeAttackerPayload(err.Error(), 180)
+			bb.AppendTrace(role, TraceToolResult, step, name, fmt.Sprintf("tool %s returned error: %s", name, rt.restoreProse(ctx, errText)), map[string]string{"status": "error"})
+			return
+		}
+		bb.AppendTrace(role, TraceToolResult, step, name, fmt.Sprintf("tool %s completed", name), map[string]string{"status": "ok"})
+	}
 }
 
 func (rt *AgentRuntime) checkBudgets(ctx context.Context, bb *Blackboard, estimatedTokens int) (bool, string, error) {

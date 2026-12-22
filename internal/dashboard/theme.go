@@ -3,14 +3,16 @@ package dashboard
 import (
 	"embed"
 	"fmt"
+	"io/fs"
 	"net/url"
+	"path"
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
-//go:embed assets/styles.css assets/app.js
+//go:embed assets/*.css assets/*.js assets/*.png
 var embeddedAssets embed.FS
 
 // EmbeddedStylesCSS returns the offline editorial design-system stylesheet embedded in the binary.
@@ -22,13 +24,16 @@ func EmbeddedStylesCSS() string {
 	return string(b)
 }
 
-// EmbeddedAppJS returns the offline vanilla JavaScript bundle embedded in the binary.
-func EmbeddedAppJS() string {
-	b, err := embeddedAssets.ReadFile("assets/app.js")
-	if err != nil {
-		return ""
+// EmbeddedScripts returns every embedded JavaScript module by file name.
+func EmbeddedScripts() map[string]string {
+	out := make(map[string]string)
+	files, _ := fs.Glob(embeddedAssets, "assets/*.js")
+	for _, name := range files {
+		if b, err := embeddedAssets.ReadFile(name); err == nil {
+			out[path.Base(name)] = string(b)
+		}
 	}
-	return string(b)
+	return out
 }
 
 // AllowedAccents returns the exact list of selectable accent names permitted.
@@ -104,10 +109,10 @@ func FindingDetailPath(id string) string {
 // FindingDetailURL constructs a full Web Dashboard deep-link URL (/findings/<shortID>) for MinimalDetail chat cards.
 func FindingDetailURL(baseURL string, f core.Finding) string {
 	shortID := f.ShortID()
-	path := FindingDetailPath(shortID)
+	detail := FindingDetailPath(shortID)
 	trimmedBase := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if trimmedBase == "" {
-		return path
+		return detail
 	}
-	return trimmedBase + path
+	return trimmedBase + detail
 }

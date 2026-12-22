@@ -36,10 +36,10 @@ No Elasticsearch. No Kafka. No Neo4j. No host agent required. One static Go bina
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/brand/dashboard-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/brand/dashboard-light.png">
-  <img src="docs/brand/dashboard-dark.png" width="900" alt="KYUU Embedded Web Dashboard showing canary intrusion alert, Zero Trust 6-law score, and ranked priority findings">
+  <img src="docs/brand/dashboard-dark.png" width="900" alt="KYUU web console: an intrusion with its attack path, the security score, alerts by urgency, and the server list">
 </picture>
 
-<sub>Embedded read-only Web Dashboard served directly from the single Go binary (`kyuu serve --dashboard`) — zero external CDNs, fonts, or cluster backends.</sub>
+<sub>Web console served from the same binary (`kyuu serve --dashboard`), in English, 中文, 한국어 and 日本語. No external CDNs, fonts, or cluster backends.</sub>
 
 </div>
 
@@ -349,7 +349,8 @@ A network probe alone (`kyuu defend <ip>` without host access) assesses ZT-02 on
 ### 6. Pre-merge CI gate, ChatOps & Web Dashboard
 - **CI Gate (`kyuu ci` / GitHub Action):** Blocks newly introduced plaintext secrets, KEV/high dependency CVEs, and privileged/`docker.sock` containers in Dockerfile, Compose, and Kubernetes manifests. Emits **SARIF v2.1.0** for GitHub Code Scanning and **CycloneDX 1.5 SBOMs**. Ready-made [action.yml](action.yml), [.github/workflows/kyuu-ci.yml](.github/workflows/kyuu-ci.yml), and [ci/gitlab-ci.kyuu.yml](ci/gitlab-ci.kyuu.yml).
 - **ChatOps (`kyuu chatops`):** Outbound-only Slack Socket Mode and Discord Gateway bots with HMAC-SHA256 / Ed25519 signature verification, approver allowlists, one-click Linear/GitHub ticketing, and optional expiring Cloudflare Managed Challenge approvals.
-- **Web Dashboard (`kyuu serve --dashboard`):** Embedded read-only UI (`GET`/`HEAD` only, strict CSP, `X-Frame-Options: DENY`, loopback-only unless Vault bearer token is set).
+- **Web console (`kyuu serve --dashboard`):** Overview, intrusions, alerts, assets, and protection. Read-only by default (`GET`/`HEAD` only, strict CSP, `X-Frame-Options: DENY`, loopback-only unless Vault bearer token is set).
+- **Chat (`--dashboard-interactive`):** Ask in plain words and the agent team checks servers, responds to an intrusion, or fixes an alert, with live progress. Blocks wait for approval in the page and can be undone. Works with Claude Code, Codex, Antigravity, Ollama, an API key, or the built-in rules.
 
 ---
 
@@ -393,7 +394,7 @@ Open WebUI and LiteLLM actions use the admin keys in `enforcement.ai_apps`. Open
 
 ```yaml
 enforcement:
-  mode: auto            # auto, observe, dry_run
+  mode: auto            # auto, approve_only, observe, dry_run
   rules:
     ask: ["block_source(*)"]
     deny: ["restrict_service_port(open-webui@gpu-01)"]
@@ -604,7 +605,7 @@ kyuu approve --ip <ip> --approver <id> [--action <managed_challenge|block>] [--t
 kyuu chatops [--listen <addr>] [--slack-socket] [--discord-gateway]
 kyuu enforce status | list [--pending|--active] [--limit <n>] | approve <id> | deny <id> | rollback <id> | off | on [--json]
 kyuu ci [--repo <dir>] [--exclude <csv>] [--fail-on <CRITICAL|HIGH|MEDIUM>] [--export-sarif <path>] [--sbom <path>]
-kyuu serve [--listen <addr>] [--interval <dur>] [--once] [--flush-recon] [--dashboard] [--dashboard-addr <addr>] [--chatops] [--postgres <addr|off>] [--smtp <addr|off>] [--auto-contain <observe|dry-run|auto>]
+kyuu serve [--listen <addr>] [--interval <dur>] [--once] [--flush-recon] [--dashboard] [--dashboard-addr <addr>] [--dashboard-interactive] [--chatops] [--postgres <addr|off>] [--smtp <addr|off>] [--auto-contain <observe|dry-run|auto>]
 kyuu connect [claude-code|codex|antigravity|all] [--dry-run]
 kyuu mcp [--stdio | --listen <loopback-addr>] [--storage-root <dir>]
 kyuu ad check [--domain <id>]
@@ -654,13 +655,13 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 | `zero_trust` | v0.2–v0.3 | `east_west` (`enabled` [default `false`], `source_node`, `timeout_seconds`, `targets[]` [`host`, `port`, `service`, `kind`]), `static_auth` (`enabled` [default `false`], `paths[]`) |
 | `ticketing` | v0.2–v0.3 | `linear` (`team_id`, `api_key_vault_ref`, `endpoint`, `done_state_id`, `minimum_severity`), `gitlab` (`base_url`, `project_id`, `token_vault_ref`, `confidential`), `jira` (`base_url`, `project_key`, `issue_type`, `email`, `token_vault_ref`) |
 | `chatops` | v0.2 | `allowed_approvers[]`, `listen_addr`, `github_repo`, `slack` (`enabled`, `app_token_vault_ref`, `signing_secret_vault_ref`), `discord` (`enabled`, `bot_token_vault_ref`, `public_key_hex`, `public_key_vault_ref`) |
-| `dashboard` | v0.2 | `listen_addr`, `auth_token_vault_ref`, `locale`, `theme`, `accent`, `accent_style` |
+| `dashboard` | v0.2 | `listen_addr`, `auth_token_vault_ref`, `locale` (`en` / `zh` / `ko` / `ja`; default: browser language), `theme` (`light` [default] / `dark`), `accent`, `accent_style`, `interactive` (default `false`) |
 | `mcp` | v0.3 | `listen_addr`, `bearer_token_vault_ref` |
 | `tarpit` | v0.3 | `listen_addr`, `db_path`, `daily_token_budget`, `per_ip_rpm`, `retention_days`, `fake_console` (`enabled` [default `false`], `accept` [`decoy_credentials` / `weak_passwords`; required], `decoy_credentials_file`) (the isolated container normally uses CLI flags and `KYUU_TARPIT_*` environment variables without `kyuu.yaml`) |
 | `offline_facts` | v0.2 | `paths[]` (pre-collected JSON fact snapshots for air-gapped environments or fixtures) |
 | `traps` | v0.5 | `value_kinds` (default `http`; `postgres` and `smtp` are added when a listener host is set), `proxy_routes`, `per_source_values` (default `false`), `decoy_depth` (default `false`, needs `per_source_values`), `protocol_listener` (`public_host`, `postgres_addr`, `smtp_addr`, `postgres_port`, `smtp_port`, `max_conns`, `daily_bytes`), `inference_decoy` (`enabled` [default `false`], `modes` [`openai` / `ollama`; required], `capture` [`metadata` / `full`; required], `listen_addr`, `public_base_url`, `trusted_proxies`, `retention_days` [default `14`], `max_request_bytes`, `daily_bytes`, `max_conns`, `responder` [`builtin` / `llm`], `llm_daily_tokens`, `openai_models`, `ollama_models`) |
 | `ad` | v0.5 | `domains[]` (`id`, `ldap_url`, `start_tls`, `allow_plaintext`, `base_dn`, `bind_dn`, `password_vault_ref`, `ca_cert_path`, `timeout` [default `30s`], `page_size` [default `500`]); `ldap://` needs `start_tls: true` or `allow_plaintext: true` |
-| `enforcement` | v0.5 | `mode` (`auto` [default] / `observe` / `dry_run`), `rules` (`allow`, `ask`, `deny`: `kind`, `kind(arg)`, or `kind(arg@target)` with `*` and `?`), `allow_cidrs`, `default_ttl` (default `24h`), `max_ttl` (default and limit `168h`), `approval_ttl` (default `24h`), `ai_apps[]` (`id`, `type` [`open_webui` / `litellm`], `target_id`, `base_url`, `api_key_vault_ref`, `ca_cert_path`) |
+| `enforcement` | v0.5 | `mode` (`auto` [default] / `approve_only` / `observe` / `dry_run`; the web console can switch to a stricter mode, never a looser one), `rules` (`allow`, `ask`, `deny`: `kind`, `kind(arg)`, or `kind(arg@target)` with `*` and `?`), `allow_cidrs`, `default_ttl` (default `24h`), `max_ttl` (default and limit `168h`), `approval_ttl` (default `24h`), `ai_apps[]` (`id`, `type` [`open_webui` / `litellm`], `target_id`, `base_url`, `api_key_vault_ref`, `ca_cert_path`) |
 
 </details>
 

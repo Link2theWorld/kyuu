@@ -26,7 +26,7 @@ const (
 type StreamEvent struct {
 	ID        string         `json:"id"`
 	Seq       uint64         `json:"seq"`
-	Kind      string         `json:"kind"` // "connected" | "intrusion" | "anomaly_wake" | "enforcement_update" | "mission_progress" | "audit_complete" | "info"
+	Kind      string         `json:"kind"` // "connected" | "intrusion" | "anomaly_wake" | "enforcement_update" | "mission_progress" | "audit_complete" | "chat" | "info"
 	Timestamp string         `json:"timestamp"`
 	Target    string         `json:"target,omitempty"`
 	Severity  string         `json:"severity,omitempty"`
@@ -224,7 +224,7 @@ func sanitizeStreamEvent(ev StreamEvent, now time.Time) StreamEvent {
 
 func sanitizeEventKind(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "connected", "intrusion", "anomaly_wake", "enforcement_update", "mission_progress", "audit_complete", "info":
+	case "connected", "intrusion", "anomaly_wake", "enforcement_update", "mission_progress", "audit_complete", "chat", "info":
 		return strings.ToLower(strings.TrimSpace(raw))
 	default:
 		return "info"

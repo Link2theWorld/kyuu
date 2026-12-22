@@ -1,2182 +1,516 @@
-/* KYUU Web Console — Offline Interactive Client Controller */
-(function () {
-  "use strict";
+import { LANGS, makeT } from './i18n.js';
+import { alertCopy } from './alerts.js';
+import { createChat } from './chat.js';
+import { constant, html, put } from './html.js';
 
-  var ALLOWED_THEMES = ["auto", "light", "dark"];
-  var ALLOWED_ACCENTS = ["rose", "blue", "purple", "green", "yellow", "monochrome"];
-  var ALLOWED_STYLES = ["vivid", "tinted", "soft", "monochrome"];
-  var SVG_NS = "http://www.w3.org/2000/svg";
+const $ = (id) => document.getElementById(id);
+const PAGES = ['overview', 'chat', 'intrusions', 'alerts', 'assets', 'protection'];
+const URGENCY = ['now', 'soon', 'later'];
+const MODES = { observe: 'mWatch', approve_only: 'mAsk', auto: 'mAuto' };
+// Links saved from the previous console.
+const OLD_VIEWS = { topology: 'assets', defense: 'protection', findings: 'alerts', traps: 'intrusions', recon: 'intrusions' };
+const MAX_TILES = 6;
+const MAX_DOORS = 4;
+const MAX_HOSTS = 8;
+const q = new URLSearchParams(location.search);
+const pick = (v, list, d) => (list.includes(v) ? v : d);
+const browserLang = (navigator.language || 'en').slice(0, 2);
 
-  var state = {
-    i18n: null,
-    activeRoute: { kind: "overview", nav: "overview" },
-    findingsCache: [],
-    filterActiveOnly: true,
-    searchQuery: "",
-
-    topologyData: null,
-    topologySig: "",
-    topologyFilter: "all",
-    topologySearch: "",
-    topologySelectedID: "",
-    topologyViewBox: null,
-    topologyDefaultBox: null,
-
-    defenseData: null,
-    defenseToast: null,
-    confirmStopOpen: false,
-
-    streamSource: null,
-    streamPaused: false,
-    streamFilter: "all",
-    streamEvents: [],
-    streamRefreshTimer: null
-  };
-
-  function sanitizeChoice(val, allowed, fallback) {
-    var clean = String(val || "").toLowerCase().trim();
-    for (var i = 0; i < allowed.length; i += 1) {
-      if (allowed[i] === clean) {
-        return clean;
-      }
-    }
-    return fallback;
+// A browser can block storage. The choice then lasts until the page closes.
+const saved = (key, value) => {
+  try {
+    if (value !== undefined) localStorage[key] = value;
+    return value ?? localStorage[key];
+  } catch {
+    return value;
   }
+};
+const boot = document.body.dataset;
 
-  function safeStorageGet(key) {
-    try {
-      return window.localStorage.getItem(key);
-    } catch (_e) {
-      return null;
-    }
+const ui = {
+  lang: [q.get('lang'), saved('kyuuLang'), boot.locale.slice(0, 2).toLowerCase(), browserLang].find((l) => LANGS.some((x) => x.id === l)) || 'en',
+  theme: pick(q.get('theme') || saved('kyuuTheme'), ['light', 'dark'], document.documentElement.dataset.theme),
+  page: 'overview',
+  urgency: 'all',
+  open: boot.open || null,
+  missing: boot.missing,
+  menu: null,
+  offline: false,
+};
+// The page shown while the address has no #page.
+const landing = boot.open || boot.missing === 'alert' ? 'alerts' : OLD_VIEWS[q.get('view')] || 'overview';
+let t;
+let d;
+let tag;
+let raw;
+
+/* ---------- Data ---------- */
+async function api(path, body) {
+  const res = await fetch(`/api/v1/${path}`, body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const out = await res.json();
+  if (!res.ok) throw new Error(out.error || res.statusText);
+  return out;
+}
+function setHome(home) {
+  const { generated_at: _, ...rest } = home;
+  const next = JSON.stringify(rest);
+  const changed = next !== raw;
+  raw = next;
+  d = home;
+  // Handled once every step is done. The latest open one leads the page.
+  d.intrusion = d.intrusions.find((x) => !x.steps.every(Boolean));
+  return changed;
+}
+async function refresh() {
+  const was = ui.offline;
+  let changed = false;
+  try {
+    changed = setHome(await api('home'));
+    ui.offline = false;
+  } catch {
+    ui.offline = true;
   }
-
-  function safeStorageSet(key, val) {
-    try {
-      window.localStorage.setItem(key, val);
-    } catch (_e) {
-      return;
-    }
+  if (d && (changed || was !== ui.offline)) repaint();
+}
+// Runs a change the person asked for and shows the reason when the server refuses it.
+async function act(el, work) {
+  try {
+    await work();
+  } catch (e) {
+    showTip(el, e.message);
+    return false;
   }
+  return true;
+}
 
-  function readAppearancePreference(key, attr) {
-    return safeStorageGet(key) || document.documentElement.getAttribute(attr);
+/* ---------- Icons: 24 grid, one stroke ---------- */
+const P = {
+  overview: '<rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/>',
+  chat: '<path d="M5.500 5h13a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H12l-4.500 3.500V17h-2a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/>',
+  up: '<path d="M12 19V5.500M6 11l6-6 6 6"/>',
+  stop: '<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  undo: '<path d="M8.500 5L4.500 9l4 4"/><path d="M4.500 9H14a5 5 0 0 1 0 10h-4"/>',
+  spark: '<path d="M12 4l1.900 5.100L19 11l-5.100 1.900L12 18l-1.900-5.100L5 11l5.100-1.900z"/><path d="M18.500 16.500v4M16.500 18.500h4"/>',
+  wrench: '<path d="M14.500 9.500a4.500 4.500 0 0 1 5.500-5l-2.700 2.700 2 2L22 6.500a4.500 4.500 0 0 1-6 5.300L8.300 19.500a2 2 0 0 1-2.900-2.900l7.700-7.700"/>',
+  intrusions: '<path d="M3 12h4l2.5-6 4.5 12 2.5-6H21"/>',
+  alerts: '<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15z"/><path d="M10 21h4"/>',
+  assets: '<rect x="4" y="4" width="16" height="7" rx="2.5"/><rect x="4" y="13" width="16" height="7" rx="2.5"/><path d="M8 7.5h.01M8 16.5h.01"/>',
+  protection: '<path d="M12 3.5l7 2.5v5.5c0 4.5-3 7.5-7 9-4-1.500-7-4.500-7-9V6z"/>',
+  heart: '<path d="M12 20s-7.500-4.600-7.500-10.200A4.300 4.300 0 0 1 12 7a4.300 4.300 0 0 1 7.500 2.800C19.500 15.400 12 20 12 20z"/>',
+  warn: '<path d="M12 4.500l8.500 14.500h-17z"/><path d="M12 10.500v4M12 17h.01"/>',
+  check: '<path d="M5 12.500l4.500 4.500L19 7.500"/>',
+  okRing: '<circle cx="12" cy="12" r="8.500"/><path d="M8.500 12.300l2.500 2.500 4.800-5"/>',
+  chev: '<path d="M9.500 6l6 6-6 6"/>',
+  globe: '<circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c5 5 5 12 0 17M12 3.500c-5 5-5 12 0 17"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.600 5.600L7 7M17 17l1.400 1.400M18.400 5.600L17 7M7 17l-1.400 1.400"/>',
+  moon: '<path d="M19.500 14A8 8 0 0 1 10 4.500a8 8 0 1 0 9.500 9.500z"/>',
+  copy: '<rect x="8.500" y="8.500" width="11" height="11" rx="2.500"/><path d="M15.500 5.500a2 2 0 0 0-2-1h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 1 2"/>',
+  person: '<circle cx="12" cy="8.500" r="4"/><path d="M4.500 20c1-4 4-6 7.500-6s6.500 2 7.500 6"/>',
+  file: '<path d="M7 3.500h7l4.500 4.500v12.500H7z"/><path d="M13.500 3.500V8.500h5"/><circle cx="11.500" cy="14" r="1.700"/><path d="M13.200 14h3"/>',
+  doc: '<path d="M6.500 3.500h7l4.500 4.500v12.500h-11.500z"/><path d="M9.500 12.500h5M9.500 16h5"/>',
+  web: '<rect x="3.500" y="5" width="17" height="14" rx="2.500"/><path d="M3.500 9.500h17"/>',
+  key: '<circle cx="8.500" cy="12" r="4"/><path d="M12.500 12H20.500M17 12v3.500"/>',
+  lock: '<rect x="6" y="11" width="12" height="8.500" rx="2.500"/><path d="M8.500 11V8a3.500 3.500 0 0 1 7 0v3"/>',
+  open: '<rect x="6" y="11" width="12" height="8.500" rx="2.500"/><path d="M8.500 11V7.500a3.500 3.500 0 0 1 6.800-1.200"/>',
+  box: '<path d="M12 3.500l7.500 4v9l-7.500 4-7.500-4v-9z"/><path d="M4.500 7.500l7.500 4 7.500-4M12 11.500v9"/>',
+  list: '<path d="M9 6.500h11M9 12h11M9 17.500h11M4.500 6.500h.01M4.500 12h.01M4.500 17.500h.01"/>',
+  block: '<circle cx="12" cy="12" r="8.500"/><path d="M6 6l12 12"/>',
+};
+const icon = (n, s = 20, w = 1.8, cls = '') =>
+  html`<svg class="${cls}" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${constant(P[n])}</svg>`;
+// The KYUU logo. Its heartbeat speeds up during an intrusion.
+const mark = (s, cls = '') => html`<img class="mark ${cls}" src="/assets/kyuu-mark.png" width="${s}" height="${s}" alt="">`;
+const DECOY_ICON = { dEnv: 'file', dDoc: 'doc', dWeb: 'web', dKey: 'key' };
+
+/* ---------- Formatting ---------- */
+const country = (cc) => (cc ? new Intl.DisplayNames([tag], { type: 'region' }).of(cc) : t('unknownPlace'));
+const minutes = (at) => Math.round((Date.now() - new Date(at)) / 6e4);
+// Past or future, in the largest fitting unit.
+const when = (at) => {
+  const min = minutes(at);
+  const f = new Intl.RelativeTimeFormat(tag, { numeric: 'auto' });
+  const n = Math.abs(min);
+  const [size, unit] = n < 60 ? [1, 'minute'] : n < 1440 ? [60, 'hour'] : [1440, 'day'];
+  return f.format(-Math.round(min / size), unit);
+};
+const copy = (a) => alertCopy(a, LANGS.findIndex((l) => l.id === ui.lang), t);
+const alertById = (id) => d.alerts.find((a) => a.id === id);
+const service = (n) => n.startsWith('p:') ? t(n) : n;
+const hourAt = (i) => new Intl.DateTimeFormat(tag, { hour: 'numeric', minute: '2-digit' }).format(new Date().setMinutes(0, 0, 0) - (23 - i) * 36e5);
+const dayAt = (i) => new Intl.DateTimeFormat(tag, { weekday: 'short' }).format(Date.now() - (6 - i) * 864e5);
+const countBy = (list) => Object.fromEntries(URGENCY.map((u) => [u, list.filter((a) => a.u === u).length]));
+const head = (ic, title, to, extra = '') =>
+  html`<div class="head">${icon(ic, 19)}<h2>${title}</h2>${extra}${to ? html`<a class="go" href="#${to}" aria-label="${title}">${icon('chev', 18)}</a>` : ''}</div>`;
+
+function menu(id, face, title, items) {
+  const open = ui.menu === id;
+  return html`<div class="pick"><button type="button" data-menu="${id}" aria-haspopup="true" aria-expanded="${open}" aria-label="${title}">${face}</button>${open ? html`<div class="menu">${items.map((m) => html`<button type="button" ${m.attr}>${m.label}${m.note ? html`<small>${m.note}</small>` : ''}${m.on ? icon('check', 18, 2.2) : ''}</button>`)}</div>` : ''}</div>`;
+}
+
+const chat = createChat({
+  api, icon, mark, copy, alertById, when,
+  onChange: () => {
+    if (ui.page !== 'chat') return side();
+    chat.repaint($);
+    side();
+  },
+});
+
+/* ---------- Charts. Sizes go in data-* and are applied after render, so the page needs no inline styles. ---------- */
+function columns(values, { label, hits = [], tall = false }) {
+  const max = Math.max(...values, 1);
+  const cols = values.map((v, i) => {
+    const tip = `${label(i)}\n${t('probe')} ${t('times', { n: v })}${hits[i] ? `\n${t('intrusion')} ${t('times', { n: hits[i] })}` : ''}`;
+    return html`<div class="col${hits[i] ? ' hit' : ''}" data-tip="${tip}"><i data-h="${(v / max) * 88}"></i></div>`;
+  });
+  return html`<div class="cols${tall ? ' tall' : ''}">${cols}</div>`;
+}
+// Intrusions per slot, where the last slot is the current hour or day.
+const hitsBy = (size, n) => {
+  const out = Array(n).fill(0);
+  for (const x of d.intrusions) {
+    const i = n - 1 - Math.floor(minutes(x.at) / size);
+    if (out[i] !== undefined) out[i] += 1;
   }
+  return out;
+};
+const hours = (tall) =>
+  html`${columns(d.hours, { label: hourAt, hits: hitsBy(60, 24), tall })}<div class="axis"><span>${t('h24')}</span><span>${t('now24')}</span></div>`;
+const days = () =>
+  html`${columns(d.days, { label: dayAt, hits: hitsBy(1440, 7), tall: true })}<div class="axis days">${d.days.map((_, i) => html`<span>${dayAt(i)}</span>`)}</div>`;
+const probeLegend = () =>
+  html`<div class="legend"><span><i class="dot probe"></i>${t('probe')}</span>${d.intrusions.length ? html`<span><i class="dot intr"></i>${t('intrusion')}</span>` : ''}</div>`;
 
-  function applyAppearance(theme, accent, style) {
-    var root = document.documentElement;
-    var t = sanitizeChoice(theme, ALLOWED_THEMES, "auto");
-    var a = sanitizeChoice(accent, ALLOWED_ACCENTS, "rose");
-    var s = sanitizeChoice(style, ALLOWED_STYLES, "vivid");
+function split(c) {
+  return html`<div class="split">${URGENCY.filter((u) => c[u]).map((u) => html`<i class="${u}" data-grow="${c[u]}" data-tip="${`${t(u)} ${c[u]}`}"></i>`)}</div>`;
+}
+const splitLegend = (c) => html`<div class="legend">${URGENCY.map((u) => html`<span><i class="dot ${u}"></i>${t(u)} <b>${c[u]}</b></span>`)}</div>`;
 
-    if (t === "auto") {
-      root.removeAttribute("data-theme");
-    } else {
-      root.setAttribute("data-theme", t);
-    }
-    root.setAttribute("data-accent", a);
-    root.setAttribute("data-accent-style", s);
+function gauge(score) {
+  if (score === null) return html`<div class="empty">${icon('protection', 44, 1.6)}${t('noScore')}</div>`;
+  // 270 degree arc, pathLength 100.
+  const arc = 'M42.300 157.700A81.500 81.500 0 1 1 157.700 157.700';
+  const color = score >= 80 ? 'var(--good)' : 'var(--soon)';
+  return html`<div class="gauge"><svg viewBox="0 0 200 178" fill="none" stroke-width="15" stroke-linecap="round" aria-hidden="true">
+    <path d="${arc}" stroke="var(--inset)"/><path d="${arc}" stroke="${color}" pathLength="100" stroke-dasharray="${score} 200"/></svg>
+    <div class="gauge-in"><b>${score}</b><span class="muted">/ 100</span></div></div>`;
+}
+const meters = () =>
+  html`<div class="meters">${d.laws.map((s, i) => html`<div class="meter"><span>${t(`law${i + 1}`)}</span>${s === null ? html`<span class="muted">${t('notChecked')}</span>` : html`<b class="num">${s}</b>`}<div class="track">${s === null ? '' : html`<i class="${s >= 80 ? 'good' : ''}" data-w="${s}"></i>`}</div></div>`)}</div>`;
 
-    safeStorageSet("kyuu.theme", t);
-    safeStorageSet("kyuu.accent", a);
-    safeStorageSet("kyuu.accentStyle", s);
+/* ---------- Shared pieces ---------- */
+function route(x) {
+  return html`<div class="route">
+    <div class="stop bad"><i>${icon('person', 26)}</i><b>${t('attacker')}</b><span>${country(x.cc)}</span></div><div class="wire"></div>
+    <div class="stop hit"><i>${icon('assets', 26)}</i><b>${x.host}</b><span>${t('server')}</span></div><div class="wire"></div>
+    <div class="stop hit"><i>${icon(DECOY_ICON[x.decoy], 26)}</i><b>${t(x.decoy)}</b><span>${t('touched')}</span></div></div>`;
+}
+const story = (x) => t(x.decoy === 'dEnv' ? 'heroIntrusionSub' : 'heroDecoySub', { host: x.host });
+const steps = (x) => [t('step1', { host: x.host }), t('step2'), t('step3'), t('step4', { ip: x.ip })];
+const doneCount = (x) => x.steps.filter(Boolean).length;
+const handOff = (what, label = t('askAI'), cls = ' small') =>
+  (d.interactive ? html`<button class="btn${cls}" data-hand="${what}">${cls ? icon('chat', 18) : ''}${label}</button>` : '');
+const more = (n, page) => (n > 0 ? html`<a class="more-link" href="#${page}">${t('more', { n })}${icon('chev', 16)}</a>` : '');
+function serverState(s) {
+  const c = countBy(d.alerts.filter((a) => a.host === s.id));
+  if (d.intrusions.some((x) => x.host === s.id && doneCount(x) < 4)) return { cls: 'intr', name: t('hacked'), label: t('hacked') };
+  const u = URGENCY.find((k) => c[k]);
+  return u ? { cls: u, name: t(u), label: `${t(u)} ${c[u]}` } : { cls: 'good', name: t('ok'), label: t('ok') };
+}
+const cmdBox = (a, title = t('fix')) =>
+  html`<div class="cmd"><h3>${title}</h3><pre class="mono">${a.cmd.join('\n')}</pre><button data-copy="${a.id}" aria-label="${t('copy')}" data-tip="${t('copy')}">${icon('copy', 19)}</button></div>`;
+function alertRow(a) {
+  const c = copy(a);
+  const isOpen = ui.open === a.id;
+  return html`<li><button class="row" data-open="${a.id}" aria-expanded="${isOpen}"><i class="dot ${a.u}"></i>
+    <span class="grow"><b>${c.title}</b><span class="sub">${a.host} · ${c.action}</span></span>
+    <span class="pill ${a.u}">${t(a.u)}</span>${icon('chev', 18, 1.8, 'chev')}</button>
+    ${isOpen ? html`<div class="more">${a.cmd.length ? cmdBox(a) : ''}${a.ai ? html`<div class="note"><h3>${t('aiNote')}</h3><p>${a.ai}</p></div>` : ''}
+    <div class="facts"><span>${t('rawName')} <b>${a.raw}</b></span><span>${t('number')} <b class="mono">${a.id}</b></span>${a.ticket ? html`<a href="${a.ticket}" target="_blank" rel="noreferrer">${t('ticket')}</a>` : ''}</div>${handOff(a.id)}</div>` : ''}</li>`;
+}
+const eventRows = () => (d.events.length
+  ? html`<ul class="rows">${d.events.map((e) => html`<li class="row"><i class="dot ${e.kind === 'intrusion' ? 'intr' : 'probe'}"></i><span class="grow"><b>${e.kind === 'intrusion' ? t(e.n === 'dEnv' ? 'evUsed' : 'evDecoy') : t('evTried', { p: e.path })}</b><span class="sub">${country(e.cc)} · ${e.ip}</span></span><span class="sub">${when(e.at)}</span></li>`)}</ul>`
+  : html`<p class="muted">${t('dQuiet')}</p>`);
+const sources = () => {
+  if (!d.sources.length) return html`<p class="muted">${t('dQuiet')}</p>`;
+  const max = d.sources[0].n;
+  return html`<ul class="rank">${d.sources.map(({ cc, n }) => html`<li><span>${country(cc)}</span><b class="num">${n}</b><div class="track"><i data-w="${(n / max) * 100}"></i></div></li>`)}</ul>`;
+};
 
-    syncOptionButtons("[data-set-theme]", "data-set-theme", t);
-    syncOptionButtons("[data-set-accent]", "data-set-accent", a);
-    syncOptionButtons("[data-set-style]", "data-set-style", s);
+function hero() {
+  const urgent = d.alerts.filter((a) => a.u !== 'later').length;
+  if (d.intrusion) {
+    const x = d.intrusion;
+    const go = d.interactive ? handOff(`intrusion:${x.id}`, t('handleNow'), '') : html`<a class="btn" href="#intrusions">${t('handleNow')}</a>`;
+    return html`<section class="card hero intr c8"><div><div class="hero-line">${icon('heart', 40, 2, 'beat')}<h2>${t('heroIntrusion')}</h2></div><p>${story(x)}</p></div>
+      ${route(x)}<div class="hero-foot"><span class="muted">${when(x.at)} · ${x.ip}</span>${go}</div></section>`;
   }
-
-  function syncOptionButtons(selector, attr, currentVal) {
-    var nodes = document.querySelectorAll(selector);
-    for (var i = 0; i < nodes.length; i += 1) {
-      var isMatch = nodes[i].getAttribute(attr) === currentVal;
-      nodes[i].setAttribute("aria-pressed", isMatch ? "true" : "false");
-    }
+  if (urgent) {
+    const c = countBy(d.alerts);
+    const go = d.interactive ? handOff('fix', t('askAI'), '') : html`<a class="btn" href="#alerts">${t('seeAlerts')}</a>`;
+    return html`<section class="card hero risk c8"><div><div class="hero-line">${icon('warn', 40, 2)}<h2>${t('heroRisk', { n: urgent })}</h2></div><p>${t('heroRiskSub')}</p></div>
+      <div>${split(c)}</div><div class="hero-foot">${splitLegend(c)}${go}</div></section>`;
   }
-
-  function initAppearance() {
-    applyAppearance(
-      readAppearancePreference("kyuu.theme", "data-theme"),
-      readAppearancePreference("kyuu.accent", "data-accent"),
-      readAppearancePreference("kyuu.accentStyle", "data-accent-style")
-    );
-    var shell = document.querySelector(".app-shell");
-    if (shell && safeStorageGet("kyuu.sidebar") === "collapsed") {
-      shell.classList.add("is-sidebar-collapsed");
-    }
+  if (!d.servers.length) {
+    return html`<section class="card hero safe c8"><div class="hero-line">${icon('assets', 40, 2)}<h2>${t('noServers')}</h2></div><div class="cmd"><pre class="mono">kyuu audit</pre></div></section>`;
   }
+  return html`<section class="card hero safe c8"><div><div class="hero-line">${icon('okRing', 40, 2)}<h2>${t('heroSafe')}</h2></div><p>${t(d.alerts.length ? 'heroRiskSub' : 'heroSafeSub')}</p></div>
+    <div class="tiles">${serverTiles()}</div></section>`;
+}
+// Servers with the worst problem first.
+const RANK = { intr: 0, now: 1, soon: 2, later: 3, good: 4 };
+const sortedServers = () => d.servers.map((s) => [s, serverState(s)]).sort((a, b) => RANK[a[1].cls] - RANK[b[1].cls]);
+const serverTiles = () =>
+  sortedServers().slice(0, MAX_TILES).map(([s, st]) => html`<a class="tile" href="#assets"><span class="tile-top">${icon('assets', 24)}<i class="dot ${st.cls}"></i></span><b>${s.id}</b><span class="sub muted">${st.name}</span></a>`);
+const noAlerts = () => html`<div class="empty">${icon('okRing', 44, 1.6)}${t('noAlerts')}</div>`;
+const scorePill = () => (d.score === null ? '' : html`<span class="pill ${d.score >= 80 ? 'good' : 'soon'}">${t(d.score >= 80 ? 'scoreHigh' : 'scoreLow')}</span>`);
 
-  function msg(key, fallback) {
-    if (state.i18n && state.i18n[key]) {
-      return state.i18n[key];
-    }
-    return fallback || key;
-  }
-
-  function loadI18n() {
-    if (state.i18n) {
-      return Promise.resolve(state.i18n);
-    }
-    return fetch("/api/v1/i18n/en", { credentials: "same-origin" })
-      .then(function (res) {
-        if (!res.ok) {
-          throw new Error("i18n status " + res.status);
-        }
-        return res.json();
-      })
-      .then(function (payload) {
-        state.i18n = (payload && payload.messages) || {};
-        return state.i18n;
-      });
-  }
-
-  function fetchJSON(url) {
-    return fetch(url, {
-      credentials: "same-origin",
-      headers: { Accept: "application/json" }
-    }).then(function (res) {
-      if (!res.ok) {
-        var err = new Error("HTTP " + res.status);
-        err.status = res.status;
-        throw err;
-      }
-      return res.json();
+/* ---------- Pages ---------- */
+const VIEWS = {
+  overview() {
+    const c = countBy(d.alerts);
+    const recent = d.intrusions[0];
+    return html`<div class="grid">${hero()}
+      <a class="card c4" href="#protection"><div class="score">${gauge(d.score)}<b>${t('score')}</b>${scorePill()}</div></a>
+      <section class="card c4">${head('intrusions', t('intrusions'), 'intrusions', probeLegend())}<p class="big">${d.intrusions.length}<small>${recent ? when(recent.at) : t('noIntrusion')}</small></p><br>${hours()}</section>
+      <section class="card c4">${head('alerts', t('alerts'), 'alerts')}<p class="big">${d.alerts.length}</p><br>${d.alerts.length ? html`${split(c)}<br>${splitLegend(c)}` : html`<span class="pill good">${t('noAlerts')}</span>`}</section>
+      <section class="card c4">${head('assets', t('assets'), 'assets')}<p class="big">${d.servers.length}<small>${t('servers')}</small></p><br><div class="tiles">${serverTiles()}</div>${more(d.servers.length - MAX_TILES, 'assets')}</section>
+      <section class="card c7">${head('list', t('todo'), 'alerts')}${d.alerts.length ? html`<ul class="rows">${d.alerts.slice(0, 4).map(alertRow)}</ul>${more(d.alerts.length - 4, 'alerts')}` : noAlerts()}</section>
+      <section class="card c5">${head('globe', `${t('probes24')} · ${t('sources')}`, 'intrusions')}<p class="big">${d.probes}</p><br>${sources()}</section></div>`;
+  },
+  intrusions() {
+    const x = d.intrusions.find((i) => i.id === ui.open) || d.intrusion || d.intrusions[0];
+    const step = (s, i) => (d.interactive
+      ? html`<button class="step" data-step="${i}" data-of="${x.id}" aria-pressed="${x.steps[i]}"><i><span>${i + 1}</span>${icon('check', 17, 2.4)}</i>${s}</button>`
+      : html`<span class="step"><i><span>${i + 1}</span></i>${s}</span>`);
+    const others = d.intrusions.filter((i) => i !== x);
+    const top = x
+      ? html`<section class="card hero intr c7"><div><div class="hero-line">${icon('heart', 36, 2, 'beat')}<h2>${t('heroIntrusion')}</h2></div><p>${story(x)}</p></div>${route(x)}<div class="facts"><span>${when(x.at)}</span><span><b>${x.ip}</b></span><span><b class="mono">${x.file}</b></span>${x.count > 1 ? html`<span><b>${t('times', { n: x.count })}</b></span>` : ''}</div></section>
+         <section class="card c5">${head('list', t('steps'), '', d.interactive ? html`<span class="pill go-end${doneCount(x) === 4 ? ' good' : ''}">${doneCount(x)}/4</span>` : '')}<ol class="rows">${steps(x).map((s, i) => html`<li>${step(s, i)}</li>`)}</ol>${handOff(`intrusion:${x.id}`)}</section>
+         ${others.length ? html`<section class="card c12">${head('intrusions', t('others'))}<ul class="rows">${others.map((i) => html`<li><button class="row" data-open="${i.id}"><i class="dot ${doneCount(i) === 4 ? 'good' : 'intr'}"></i><span class="grow"><b>${i.host}</b><span class="sub">${country(i.cc)} · ${i.ip}</span></span><span class="sub">${when(i.at)}</span>${d.interactive ? html`<span class="pill${doneCount(i) === 4 ? ' good' : ' intr'}">${doneCount(i)}/4</span>` : ''}</button></li>`)}</ul></section>` : ''}`
+      : html`<section class="card hero safe c12"><div class="hero-line">${icon('okRing', 36, 2)}<h2>${t('noIntrusion')}</h2></div></section>`;
+    return html`<div class="grid">${top}
+      <section class="card c12">${head('intrusions', t('probes24'), '', probeLegend())}${hours(true)}</section>
+      <section class="card c6">${head('intrusions', t('probes7'))}${days()}</section>
+      <section class="card c6">${head('globe', t('sources'))}${sources()}</section>
+      <section class="card c5">${head('file', t('decoys'))}${d.decoys.length ? html`<ul class="rows">${d.decoys.map((k) => html`<li class="row">${icon(DECOY_ICON[k.n], 26)}<span class="grow"><b>${t(k.n)}</b><span class="sub">${k.host}</span></span><span class="pill ${k.used ? 'intr' : ''}">${k.used ? t('dUsed') : k.hits ? `${t('probe')} ${t('times', { n: k.hits })}` : t('dQuiet')}</span></li>`)}</ul>` : html`<p class="muted">${t('none')}</p>`}</section>
+      <section class="card c7">${head('list', t('recent'))}${eventRows()}</section></div>`;
+  },
+  alerts() {
+    const lost = ui.missing === 'alert' ? 'noAlert' : ui.open && !alertById(ui.open) ? 'alertGone' : '';
+    const notice = lost ? html`<section class="card c12 notice">${icon('okRing', 22)}<b>${t(lost)}</b></section>` : '';
+    if (!d.alerts.length) return html`<div class="grid">${notice}<section class="card c12">${noAlerts()}</section></div>`;
+    const c = countBy(d.alerts);
+    const list = d.alerts.filter((a) => ui.urgency === 'all' || a.u === ui.urgency);
+    const seg = (u, n) => html`<button class="seg" data-urgency="${u}" aria-pressed="${ui.urgency === u}">${t(u)} <span class="num">${n}</span></button>`;
+    const byHost = Object.entries(Object.groupBy(d.alerts, (a) => a.host)).sort((a, b) => b[1].length - a[1].length).slice(0, MAX_HOSTS);
+    const rows = byHost.map(([host, items]) => {
+      const k = countBy(items);
+      return html`<div class="stackrow"><span title="${host}">${host}</span><div class="stack" data-w="${(items.length / byHost[0][1].length) * 100}">${URGENCY.filter((u) => k[u]).map((u) => html`<i class="${u}" data-grow="${k[u]}" data-tip="${`${host}\n${t(u)} ${k[u]}`}"></i>`)}</div><b class="num">${items.length}</b></div>`;
     });
-  }
-
-  function postJSON(url, body) {
-    return fetch(url, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "X-Kyuu-Action": "1"
-      },
-      body: JSON.stringify(body || {})
-    }).then(function (res) {
-      return res.json().catch(function () {
-        return {};
-      }).then(function (payload) {
-        if (!res.ok) {
-          var err = new Error((payload && payload.error) || ("HTTP " + res.status));
-          err.status = res.status;
-          throw err;
-        }
-        return payload;
-      });
-    });
-  }
-
-  function el(tag, className, text) {
-    var node = document.createElement(tag);
-    if (className) {
-      node.className = className;
-    }
-    if (typeof text === "string") {
-      node.textContent = text;
-    }
-    return node;
-  }
-
-  function svgEl(tag, attrs, text) {
-    var node = document.createElementNS(SVG_NS, tag);
-    if (attrs) {
-      var keys = Object.keys(attrs);
-      for (var i = 0; i < keys.length; i += 1) {
-        node.setAttribute(keys[i], String(attrs[keys[i]]));
-      }
-    }
-    if (typeof text === "string") {
-      node.textContent = text;
-    }
-    return node;
-  }
-
-  function createIcon(kind) {
-    var svg = svgEl("svg", { viewBox: "0 0 20 20", class: "icon-svg", "aria-hidden": "true" });
-    if (kind === "high") {
-      svg.appendChild(svgEl("circle", { cx: 10, cy: 10, r: 6.5 }));
-      svg.appendChild(svgEl("circle", { cx: 10, cy: 10, r: 2 }));
-    } else if (kind === "pass") {
-      svg.appendChild(svgEl("path", { d: "M4.5 10.5L8.2 14.2L15.5 6.5" }));
-    } else if (kind === "copy") {
-      svg.appendChild(svgEl("rect", { x: 7, y: 7, width: 9, height: 9, rx: 2 }));
-      svg.appendChild(svgEl("path", { d: "M13 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2" }));
-    } else if (kind === "chevron") {
-      svg.setAttribute("class", "icon-svg ai-fold-chevron");
-      svg.appendChild(svgEl("path", { d: "M7.5 5L12.5 10L7.5 15" }));
-    } else if (kind === "back") {
-      svg.appendChild(svgEl("path", { d: "M12.5 5L7.5 10L12.5 15" }));
-    } else if (kind === "close") {
-      svg.appendChild(svgEl("path", { d: "M5.5 5.5l9 9" }));
-      svg.appendChild(svgEl("path", { d: "M14.5 5.5l-9 9" }));
-    }
-    return svg;
-  }
-
-  function truncateLabel(str, maxLen) {
-    var s = String(str || "");
-    if (s.length <= maxLen) return s;
-    return s.slice(0, maxLen - 1) + "…";
-  }
-
-  function renderRiskBadge(f) {
-    if (f.is_intrusion_card) {
-      return el("span", "risk-intrusion-badge", f.severity_label);
-    }
-    if (f.is_critical_badge) {
-      return el("span", "risk-critical-badge", f.severity_label);
-    }
-    if (f.has_warning_icon) {
-      var highWrap = el("span", "risk-tag risk-high");
-      highWrap.appendChild(createIcon("high"));
-      highWrap.appendChild(document.createTextNode(f.severity_label));
-      return highWrap;
-    }
-    if (f.has_pass_icon) {
-      var passWrap = el("span", "risk-tag risk-pass");
-      passWrap.appendChild(createIcon("pass"));
-      passWrap.appendChild(document.createTextNode(f.severity_label));
-      return passWrap;
-    }
-    return el("span", "risk-tag risk-medium", f.severity_label);
-  }
-
-  function renderLevelBadge(level) {
-    var lv = String(level || "").toUpperCase();
-    if (lv === "INTRUSION") return el("span", "risk-intrusion-badge", lv);
-    if (lv === "CRITICAL") return el("span", "risk-critical-badge", lv);
-    if (lv === "HIGH") return el("span", "risk-tag risk-high", lv);
-    if (lv === "PASS") return el("span", "risk-tag risk-pass", lv);
-    return el("span", "risk-tag risk-medium", lv || "INFO");
-  }
-
-  function renderIntrusionCard(alert) {
-    var card = el("article", "card-intrusion");
-    var incident = el("details", "incident");
-    var hdr = el("summary", "intrusion-header");
-    hdr.appendChild(el("span", "risk-intrusion-badge", alert.severity_label || "INTRUSION"));
-    hdr.appendChild(el("span", "intrusion-title", alert.title || ""));
-    hdr.appendChild(el("span", "incident-source mono", alert.source_ip || ""));
-    hdr.appendChild(el("span", "incident-time tabular-nums", alert.time || ""));
-    incident.appendChild(hdr);
-    card.appendChild(incident);
-
-    var grid = el("div", "intrusion-grid");
-    var pairs = [
-      [msg("intrusion.field.time", "Time"), alert.time, true],
-      [msg("intrusion.field.decoy", "Decoy"), alert.decoy, true],
-      [msg("intrusion.field.source_ip", "Source IP"), alert.source_ip, true],
-      [msg("intrusion.field.asn", "ASN"), alert.asn, false],
-      [msg("intrusion.field.credential", "Credential"), alert.credential, true]
-    ];
-    for (var i = 0; i < pairs.length; i += 1) {
-      var cell = el("div", "");
-      cell.appendChild(el("span", "intrusion-kv-label", pairs[i][0]));
-      cell.appendChild(el("span", pairs[i][2] ? "intrusion-kv-value mono" : "intrusion-kv-value", pairs[i][1] || "Unknown"));
-      grid.appendChild(cell);
-    }
-    incident.appendChild(grid);
-
-    var payload = el("div", "intrusion-payload-box");
-    payload.appendChild(el("div", "", msg("intrusion.field.user_agent", "User-Agent") + ": " + (alert.user_agent || "Unknown")));
-    if (alert.request_summary) {
-      payload.appendChild(el("div", "", msg("intrusion.field.request", "Request") + ": " + alert.request_summary));
-    }
-    incident.appendChild(payload);
-
-    if (alert.ai_intel_lines && alert.ai_intel_lines.length > 0) {
-      var details = document.createElement("details");
-      details.className = "ai-fold";
-      var summary = document.createElement("summary");
-      summary.className = "ai-fold-summary";
-      summary.appendChild(createIcon("chevron"));
-      summary.appendChild(el("span", "ai-badge", msg("badge.ai", "AI")));
-      details.appendChild(summary);
-      details.appendChild(el("p", "ai-plain-text", alert.ai_intel_lines.join(" ")));
-      incident.appendChild(details);
-    } else if (alert.intel_brief_lines && alert.intel_brief_lines.length > 0) {
-      incident.appendChild(el("p", "ai-plain-text", alert.intel_brief_lines.join(" ")));
-    }
-
-    if (alert.actions && alert.actions.length > 0) {
-      var actionsRow = el("div", "intrusion-actions");
-      for (var a = 0; a < alert.actions.length; a += 1) {
-        if (a > 0) {
-          actionsRow.appendChild(el("span", "intrusion-action-dot", "·"));
-        }
-        actionsRow.appendChild(el("span", "", alert.actions[a]));
-      }
-      incident.appendChild(actionsRow);
-    }
-    return card;
-  }
-
-  function renderFindingCard(f, showFullDetail) {
-    var cardClass = f.is_intrusion_card ? "card-intrusion finding-card" : "surface-card finding-card";
-    var card = el("article", cardClass);
-
-    var hdr = el("div", "finding-card-header");
-    var headline = el("div", "finding-card-headline");
-    headline.appendChild(renderRiskBadge(f));
-
-    var h3 = el("h3", "finding-card-title");
-    if (showFullDetail) {
-      h3.textContent = f.title;
-    } else {
-      var link = el("a", "", f.title);
-      link.setAttribute("href", f.detail_path || ("/findings/" + f.short_id));
-      link.setAttribute("data-nav-finding", f.short_id);
-      h3.appendChild(link);
-    }
-    headline.appendChild(h3);
-    hdr.appendChild(headline);
-    hdr.appendChild(el("span", "status-tag", f.status_label || f.status));
-    card.appendChild(hdr);
-
-    card.appendChild(el("p", "finding-card-sub mono", f.meta_line));
-    if (f.history_line) {
-      card.appendChild(el("p", "finding-history-line tabular-nums", f.history_line));
-    }
-
-    /* Deterministic RemediationPlan.Commands ONLY */
-    if (f.has_remediation) {
-      var rem = el("div", "surface-block remediation-block");
-      var remHdr = el("div", "remediation-header");
-      remHdr.appendChild(el("span", "remediation-title mono", f.fix_header || msg("finding.fix", "Fix")));
-
-      if (f.commands && f.commands.length > 0) {
-        var copyLabel = msg("dashboard.action.copy_commands", "Copy commands");
-        var copyBtn = document.createElement("button");
-        copyBtn.type = "button";
-        copyBtn.className = "icon-btn copy-cmd-btn";
-        copyBtn.setAttribute("title", copyLabel);
-        copyBtn.setAttribute("aria-label", copyLabel);
-        copyBtn.setAttribute("data-commands", f.commands.join("\n"));
-        copyBtn.appendChild(createIcon("copy"));
-        remHdr.appendChild(copyBtn);
-      }
-      rem.appendChild(remHdr);
-
-      if (f.commands && f.commands.length > 0) {
-        var pre = el("pre", "remediation-commands mono");
-        pre.appendChild(el("code", "", f.commands.join("\n")));
-        rem.appendChild(pre);
-      } else if (f.remediation_notes) {
-        rem.appendChild(el("p", "remediation-notes", f.remediation_notes));
-      }
-      card.appendChild(rem);
-    }
-
-    /* AIExplanation folded by default, AI badge only, plain text, ZERO copy button */
-    if (f.ai_explanation) {
-      var details = document.createElement("details");
-      details.className = "ai-fold";
-      var summary = document.createElement("summary");
-      summary.className = "ai-fold-summary";
-      summary.appendChild(createIcon("chevron"));
-      summary.appendChild(el("span", "ai-badge", msg("badge.ai", "AI")));
-      details.appendChild(summary);
-      details.appendChild(el("p", "ai-plain-text", f.ai_explanation));
-      card.appendChild(details);
-    } else if (f.template_explanation) {
-      card.appendChild(el("p", "ai-plain-text", f.template_explanation));
-    }
-
-    if (showFullDetail) {
-      if (f.vuln) {
-        var vGrid = el("div", "detail-kv-grid");
-        var vItems = [
-          [msg("dashboard.field.cve", "CVE"), f.vuln.cve || f.vuln.id, true],
-          [msg("dashboard.field.package", "Package"), f.vuln.package, true],
-          [msg("dashboard.field.kev", "KEV"), f.vuln.kev ? msg("dashboard.value.yes", "Yes") : msg("dashboard.value.no", "No"), false],
-          [msg("dashboard.field.epss", "EPSS"), f.vuln.epss, true],
-          [msg("dashboard.field.cvss", "CVSS"), f.vuln.cvss, true]
-        ];
-        for (var vi = 0; vi < vItems.length; vi += 1) {
-          if (vItems[vi][1]) {
-            var vBox = el("div", "detail-kv-item");
-            vBox.appendChild(el("span", "detail-kv-key", vItems[vi][0]));
-            vBox.appendChild(el("span", vItems[vi][2] ? "detail-kv-val mono" : "detail-kv-val", vItems[vi][1]));
-            vGrid.appendChild(vBox);
-          }
-        }
-        card.appendChild(vGrid);
-      }
-
-      if (f.evidence_entries && f.evidence_entries.length > 0) {
-        card.appendChild(el("h4", "section-heading", msg("dashboard.section.evidence", "Structured evidence")));
-        var evGrid = el("div", "detail-kv-grid");
-        for (var ei = 0; ei < f.evidence_entries.length; ei += 1) {
-          var entry = f.evidence_entries[ei];
-          var evBox = el("div", "detail-kv-item");
-          evBox.appendChild(el("span", "detail-kv-key mono", entry.key));
-          evBox.appendChild(el("span", entry.is_mono ? "detail-kv-val mono" : "detail-kv-val", entry.value));
-          evGrid.appendChild(evBox);
-        }
-        card.appendChild(evGrid);
-      }
-
-      if (f.attack_path && f.attack_path.length > 0) {
-        card.appendChild(el("h4", "section-heading", msg("dashboard.section.attack_path", "Attack path")));
-        var apBlock = el("div", "surface-block");
-        for (var ai = 0; ai < f.attack_path.length; ai += 1) {
-          apBlock.appendChild(el("p", "remediation-notes", (ai + 1) + ". " + f.attack_path[ai]));
-        }
-        card.appendChild(apBlock);
-      }
-    }
-
-    var footer = el("div", "finding-card-footer");
-    footer.appendChild(el("span", "mono tabular-nums", f.footer_line));
-    if (f.ticket_url) {
-      var issueLink = el("a", "mono", msg("dashboard.action.open_issue", "Open issue"));
-      issueLink.setAttribute("href", f.ticket_url);
-      issueLink.setAttribute("rel", "noopener noreferrer");
-      footer.appendChild(issueLink);
-    } else if (showFullDetail && f.cli_command) {
-      footer.appendChild(el("span", "mono", f.cli_command));
-    }
-    card.appendChild(footer);
-
-    return card;
-  }
-
-  function setLoading(loading) {
-    var loader = document.getElementById("page-loader");
-    var content = document.getElementById("view-content");
-    if (loader) {
-      loader.hidden = !loading;
-    }
-    if (content) {
-      content.hidden = loading;
-    }
-  }
-
-  function setActiveNav(viewName) {
-    var tabs = document.querySelectorAll(".nav-tab[data-view]");
-    for (var i = 0; i < tabs.length; i += 1) {
-      var active = tabs[i].getAttribute("data-view") === viewName;
-      if (active) {
-        tabs[i].classList.add("is-active");
-        tabs[i].setAttribute("aria-current", "page");
-      } else {
-        tabs[i].classList.remove("is-active");
-        tabs[i].removeAttribute("aria-current");
-      }
-    }
-  }
-
-  function showOperationalError(container, text) {
-    container.textContent = "";
-    var banner = el("div", "operational-notice");
-    banner.setAttribute("role", "status");
-    banner.appendChild(createIcon("high"));
-    banner.appendChild(el("span", "", text));
-    container.appendChild(banner);
-  }
-
-  /* ── Overview View ─────────────────────────────────────────────────────── */
-  function renderOverviewView(container, data) {
-    container.textContent = "";
-
-    if (data.active_intrusions && data.active_intrusions.length > 0) {
-      for (var k = 0; k < data.active_intrusions.length; k += 1) {
-        container.appendChild(renderIntrusionCard(data.active_intrusions[k]));
-      }
-    }
-
-    var pageHdr = el("div", "page-header");
-    pageHdr.appendChild(el("h1", "page-title", msg("dashboard.page.overview", "Audit overview")));
-    var date = el("time", "page-meta tabular-nums", data.generated_date + " UTC");
-    date.dateTime = data.generated_date;
-    pageHdr.appendChild(date);
-    container.appendChild(pageHdr);
-
-    var metrics = el("div", "metrics-grid");
-    var mList = [
-      [msg("dashboard.metric.active_findings", "Active findings"), String(data.active_findings || 0)],
-      [msg("dashboard.metric.hosts_scanned", "Monitored hosts"), String(data.hosts_scanned || 0)],
-      [msg("dashboard.metric.active_traps", "Active decoys"), String(data.active_traps || 0)],
-      [msg("dashboard.metric.recon_24h", "External hits · 24 h"), String(data.recon_hits_24h || 0)]
-    ];
-    for (var m = 0; m < mList.length; m += 1) {
-      var mCard = el("div", "surface-card-md");
-      mCard.appendChild(el("span", "metric-label", mList[m][0]));
-      mCard.appendChild(el("span", "metric-value tabular-nums", mList[m][1]));
-      metrics.appendChild(mCard);
-    }
-    container.appendChild(metrics);
-
-    var columns = el("div", "report-columns");
-    var priorities = el("section", "priorities");
-    var topHdr = el("div", "section-head");
-    topHdr.appendChild(el("h2", "section-heading", msg("dashboard.section.top_findings", "Priority findings")));
-    var allBtn = el("a", "btn btn-primary", msg("dashboard.action.view_findings", "View all findings"));
-    allBtn.href = "/?view=findings";
-    allBtn.setAttribute("data-view-link", "findings");
-    topHdr.appendChild(allBtn);
-    priorities.appendChild(topHdr);
-    columns.appendChild(priorities);
-    container.appendChild(columns);
-
-    var push = data.push_findings || [];
-    if (!push.length) {
-      priorities.appendChild(el("div", "empty-state", msg("audit.no_findings", "No active findings")));
-    } else {
-      var group = el("div", "list-group");
-      push.forEach(function (pf) {
-        var row = el("a", "finding-row");
-        row.setAttribute("href", pf.detail_path || ("/findings/" + pf.short_id));
-        row.setAttribute("data-nav-finding", pf.short_id);
-        var meta = el("div", "finding-row-meta");
-        meta.appendChild(renderRiskBadge(pf));
-        meta.appendChild(el("span", "mono", pf.asset_label));
-        meta.appendChild(el("span", "mono tabular-nums", pf.short_id));
-        row.appendChild(meta);
-        row.appendChild(el("span", "finding-row-title", pf.title));
-        group.appendChild(row);
-      });
-      if (data.remaining_label) {
-        var more = el("a", "more-findings", data.remaining_label + " " + msg("dashboard.action.more_findings", "more to review"));
-        more.href = "/?view=findings";
-        more.setAttribute("data-view-link", "findings");
-        group.appendChild(more);
-      }
-      priorities.appendChild(group);
-    }
-
-    var zt = data.zero_trust;
-    if (!zt) return;
-    var panel = el("section", "score-panel");
-    var heading = el("div", "section-head");
-    heading.appendChild(el("h2", "section-heading", msg("dashboard.section.zero_trust", "Zero trust laws")));
-    panel.appendChild(heading);
-    var line = el("div", "score-line tabular-nums");
-    var number = el("strong", "zt-score-number", zt.has_score ? String(zt.score) : "—");
-    number.appendChild(el("small", "", "/100"));
-    line.appendChild(number);
-    line.appendChild(el("span", "", zt.assessed_count + "/" + zt.total_laws + " " + msg("dashboard.assessed", "assessed")));
-    panel.appendChild(line);
-    var laws = el("div", "zt-laws-list");
-    (zt.laws || []).forEach(function (law) {
-      var kind = sanitizeChoice(law.segment_kind, ["pass", "warning"], "na");
-      var item = el("div", "zt-law-item");
-      var label = el("div", "zt-label");
-      label.appendChild(el("span", "zt-law-id mono", law.id));
-      label.appendChild(el("span", "zt-law-title", law.name));
-      label.appendChild(el("span", "zt-law-status zt-status-" + kind, law.status_label));
-      item.appendChild(label);
-      if (kind !== "na" && typeof law.score === "number") {
-        var measure = el("div", "law-measure");
-        var bar = el("meter");
-        bar.min = 0;
-        bar.max = 100;
-        bar.value = law.score;
-        bar.setAttribute("aria-label", law.name);
-        measure.appendChild(bar);
-        measure.appendChild(el("span", "tabular-nums", String(law.score)));
-        item.appendChild(measure);
-      } else {
-        var na = el("div", "zt-segment-na");
-        na.setAttribute("aria-hidden", "true");
-        item.appendChild(na);
-      }
-      laws.appendChild(item);
-    });
-    panel.appendChild(laws);
-    columns.appendChild(panel);
-  }
-
-  /* ── Interactive SVG Asset Topology View (ARTEX-inspired, 100% offline) ── */
-  function topologySignature(data) {
-    if (!data || !data.graph) return "";
-    var ns = data.graph.nodes || [];
-    var es = data.graph.edges || [];
-    return JSON.stringify([
-      ns.map(function (n) { return [n.id, n.kind, n.risk, n.finding_count, n.active_actions, n.pending_actions]; }),
-      es.map(function (e) { return [e.id, e.from, e.to, e.kind]; })
-    ]);
-  }
-
-  function nodeMatchesFilter(n) {
-    var f = state.topologyFilter;
-    if (f === "risky") {
-      var r = String(n.risk || "").toUpperCase();
-      if (r !== "INTRUSION" && r !== "CRITICAL" && r !== "HIGH") return false;
-    } else if (f === "public") {
-      if (String(n.exposure || "").toLowerCase().indexOf("public") !== 0 && n.kind !== "edge_cdn" && n.kind !== "domain") return false;
-    } else if (f === "hosts") {
-      if (n.kind !== "host" && n.kind !== "ad_domain") return false;
-    } else if (f === "services") {
-      if (n.kind !== "port_service" && n.kind !== "proxy_route" && n.kind !== "ai_service" && n.kind !== "container") return false;
-    } else if (f === "threats") {
-      if (n.kind !== "attacker_ip" && String(n.risk || "").toUpperCase() !== "INTRUSION") return false;
-    } else if (f === "decoys") {
-      if (n.kind !== "canary_trap") return false;
-    }
-    var q = state.topologySearch.toLowerCase().trim();
-    if (!q) return true;
-    var hay = [n.label, n.sublabel, n.kind, n.host, n.target_id, n.address, n.exposure, n.risk].join(" ").toLowerCase();
-    return hay.indexOf(q) !== -1;
-  }
-
-  function nodeBarClass(n) {
-    var r = String(n.risk || "").toUpperCase();
-    if (r === "INTRUSION") return "topo-node-bar-error";
-    if (r === "CRITICAL" || r === "HIGH") return "topo-node-bar-warning";
-    if (r === "PASS" || n.active_actions > 0) return "topo-node-bar-pass";
-    if (n.kind === "ai_service" || n.kind === "edge_cdn" || n.kind === "canary_trap") return "topo-node-bar-accent";
-    return "topo-node-bar-neutral";
-  }
-
-  function applySVGViewBox(svg, vb) {
-    if (!svg || !vb) return;
-    svg.setAttribute("viewBox", [
-      Math.round(vb.x),
-      Math.round(vb.y),
-      Math.max(240, Math.round(vb.w)),
-      Math.max(180, Math.round(vb.h))
-    ].join(" "));
-  }
-
-  function renderTopologyInspector(layoutWrap, data) {
-    var existing = layoutWrap.querySelector(".topology-inspector");
-    if (existing) {
-      layoutWrap.removeChild(existing);
-    }
-    var nodes = (data && data.graph && data.graph.nodes) || [];
-    var edges = (data && data.graph && data.graph.edges) || [];
-    var selected = null;
-    for (var i = 0; i < nodes.length; i += 1) {
-      if (nodes[i].id === state.topologySelectedID) {
-        selected = nodes[i];
-        break;
-      }
-    }
-    if (!selected) {
-      layoutWrap.classList.remove("has-inspector");
-      return;
-    }
-    layoutWrap.classList.add("has-inspector");
-
-    var panel = el("aside", "topology-inspector");
-    var hdr = el("div", "section-head");
-    hdr.appendChild(el("h2", "section-heading", msg("dashboard.section.inspector", "Node inspector")));
-    var closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "icon-btn";
-    closeBtn.setAttribute("title", msg("dashboard.action.close", "Close"));
-    closeBtn.setAttribute("aria-label", msg("dashboard.action.close", "Close"));
-    closeBtn.appendChild(createIcon("close"));
-    closeBtn.addEventListener("click", function () {
-      state.topologySelectedID = "";
-      renderTopologyView(document.getElementById("view-content"), state.topologyData);
-    });
-    hdr.appendChild(closeBtn);
-    panel.appendChild(hdr);
-
-    var headBlock = el("div", "");
-    headBlock.appendChild(renderLevelBadge(selected.risk));
-    var titleEl = el("h3", "finding-card-title", selected.label || selected.id);
-    headBlock.appendChild(titleEl);
-    if (selected.sublabel) {
-      headBlock.appendChild(el("p", "finding-card-sub mono", selected.sublabel));
-    }
-    panel.appendChild(headBlock);
-
-    var kv = el("div", "detail-kv-grid");
-    var fields = [
-      ["Kind", selected.kind, true],
-      ["Exposure", selected.exposure || "internal", false],
-      ["Host", selected.host || selected.target_id, true],
-      ["Address", selected.address, true],
-      ["Port", selected.port ? String(selected.port) + (selected.proto ? "/" + selected.proto : "") : "", true]
-    ];
-    for (var fi = 0; fi < fields.length; fi += 1) {
-      if (!fields[fi][1]) continue;
-      var item = el("div", "detail-kv-item");
-      item.appendChild(el("span", "detail-kv-key", fields[fi][0]));
-      item.appendChild(el("span", fields[fi][2] ? "detail-kv-val mono" : "detail-kv-val", fields[fi][1]));
-      kv.appendChild(item);
-    }
-    panel.appendChild(kv);
-
-    if (selected.zero_trust_laws && selected.zero_trust_laws.length > 0) {
-      var ztSec = el("div", "inspector-section");
-      ztSec.appendChild(el("span", "detail-kv-key", msg("dashboard.section.zero_trust", "Zero trust laws")));
-      var ztRow = el("div", "chip-row");
-      for (var zi = 0; zi < selected.zero_trust_laws.length; zi += 1) {
-        ztRow.appendChild(el("span", "status-tag mono", selected.zero_trust_laws[zi]));
-      }
-      ztSec.appendChild(ztRow);
-      panel.appendChild(ztSec);
-    }
-
-    /* Linked findings -> deep-link directly to /findings/{id} */
-    if (selected.finding_ids && selected.finding_ids.length > 0) {
-      var fSec = el("div", "inspector-section");
-      fSec.appendChild(el("span", "detail-kv-key", msg("dashboard.page.findings", "Findings") + " (" + selected.finding_ids.length + ")"));
-      for (var fn = 0; fn < selected.finding_ids.length; fn += 1) {
-        var fid = selected.finding_ids[fn];
-        var shortFid = fid.length > 8 ? fid.slice(0, 8) : fid;
-        var flink = el("a", "inspector-link-row mono");
-        flink.setAttribute("href", "/findings/" + encodeURIComponent(shortFid));
-        flink.setAttribute("data-nav-finding", shortFid);
-        flink.appendChild(el("span", "", shortFid));
-        flink.appendChild(el("span", "", "Open"));
-        fSec.appendChild(flink);
-      }
-      panel.appendChild(fSec);
-    }
-
-    /* Connected neighbors */
-    var nodeMap = {};
-    for (var nm = 0; nm < nodes.length; nm += 1) {
-      nodeMap[nodes[nm].id] = nodes[nm];
-    }
-    var rels = [];
-    for (var ei = 0; ei < edges.length; ei += 1) {
-      if (edges[ei].from === selected.id && nodeMap[edges[ei].to]) {
-        rels.push({ dir: "->", kind: edges[ei].kind, target: nodeMap[edges[ei].to] });
-      } else if (edges[ei].to === selected.id && nodeMap[edges[ei].from]) {
-        rels.push({ dir: "<-", kind: edges[ei].kind, target: nodeMap[edges[ei].from] });
-      }
-    }
-    if (rels.length > 0) {
-      var eSec = el("div", "inspector-section");
-      eSec.appendChild(el("span", "detail-kv-key", msg("dashboard.metric.graph_edges", "Connections") + " (" + rels.length + ")"));
-      var maxRel = Math.min(rels.length, 10);
-      for (var ri = 0; ri < maxRel; ri += 1) {
-        (function (rel) {
-          var btn = el("button", "inspector-link-row");
-          btn.type = "button";
-          btn.appendChild(el("span", "mono", rel.dir + " " + rel.kind));
-          btn.appendChild(el("span", "", truncateLabel(rel.target.label, 22)));
-          btn.addEventListener("click", function () {
-            state.topologySelectedID = rel.target.id;
-            renderTopologyView(document.getElementById("view-content"), state.topologyData);
-          });
-          eSec.appendChild(btn);
-        })(rels[ri]);
-      }
-      panel.appendChild(eSec);
-    }
-
-    /* Interactive quick actions when enabled */
-    if (data.interactive && (selected.target_id || selected.host)) {
-      var qSec = el("div", "inspector-section");
-      var targetVal = selected.target_id || selected.host;
-      var defBtn = el("button", "btn btn-primary btn-sm", msg("dashboard.action.run_defend", "Run defend") + " (dry-run)");
-      defBtn.type = "button";
-      defBtn.addEventListener("click", function () {
-        defBtn.disabled = true;
-        postJSON("/api/v1/missions/defend", { target: targetVal, mode: "posture", dry_run: true })
-          .then(function () {
-            state.defenseToast = { kind: "pass", text: "Dry-run defend mission queued for " + targetVal };
-            navigateTo("/?view=defense", true);
-          })
-          .catch(function (err) {
-            defBtn.disabled = false;
-            state.defenseToast = { kind: "warning", text: err.message || "Mission request failed" };
-          });
-      });
-      qSec.appendChild(defBtn);
-      panel.appendChild(qSec);
-    }
-
-    layoutWrap.appendChild(panel);
-  }
-
-  function renderTopologySVG(canvasWrap, data) {
-    canvasWrap.textContent = "";
-    var graph = (data && data.graph) || { nodes: [], edges: [] };
-    var allNodes = graph.nodes || [];
-    var allEdges = graph.edges || [];
-    var layers = (data && data.layers) || [];
-
-    var matched = {};
-    var matchedCount = 0;
-    for (var i = 0; i < allNodes.length; i += 1) {
-      if (nodeMatchesFilter(allNodes[i])) {
-        matched[allNodes[i].id] = true;
-        matchedCount += 1;
-      }
-    }
-
-    if (allNodes.length === 0) {
-      canvasWrap.appendChild(el("div", "empty-state", msg("dashboard.topology.empty", "No topology assets collected yet")));
-      return;
-    }
-
-    /* Group nodes by deterministic topology.Layer (0..5) */
-    var byLayer = {};
-    var activeLayers = [];
-    for (var li = 0; li < allNodes.length; li += 1) {
-      var lyr = allNodes[li].layer;
-      if (!byLayer[lyr]) {
-        byLayer[lyr] = [];
-        activeLayers.push(lyr);
-      }
-      byLayer[lyr].push(allNodes[li]);
-    }
-    activeLayers.sort(function (a, b) { return a - b; });
-
-    var layerTitleMap = {};
-    for (var lt = 0; lt < layers.length; lt += 1) {
-      layerTitleMap[layers[lt].layer] = layers[lt].title;
-    }
-
-    var colW = 204;
-    var colGap = 44;
-    var padX = 24;
-    var padY = 52;
-    var nodeW = 176;
-    var nodeH = 56;
-    var rowGap = 16;
-
-    var maxRows = 1;
-    for (var al = 0; al < activeLayers.length; al += 1) {
-      var cnt = byLayer[activeLayers[al]].length;
-      if (cnt > maxRows) maxRows = cnt;
-    }
-    var worldW = Math.max(960, padX * 2 + activeLayers.length * colW + Math.max(0, activeLayers.length - 1) * colGap);
-    var worldH = Math.max(460, padY + 32 + maxRows * (nodeH + rowGap));
-
-    state.topologyDefaultBox = { x: 0, y: 0, w: worldW, h: worldH };
-    if (!state.topologyViewBox) {
-      state.topologyViewBox = { x: 0, y: 0, w: worldW, h: worldH };
-    }
-
-    var svg = svgEl("svg", {
-      class: "topology-svg",
-      role: "img",
-      "aria-label": msg("dashboard.section.topology_graph", "Interactive asset graph")
-    });
-    applySVGViewBox(svg, state.topologyViewBox);
-
-    /* Compute positions and render column backdrops */
-    var pos = {};
-    var colsGroup = svgEl("g", {});
-    for (var ci = 0; ci < activeLayers.length; ci += 1) {
-      var layerNum = activeLayers[ci];
-      var colX = padX + ci * (colW + colGap);
-      var colNodes = byLayer[layerNum];
-      colsGroup.appendChild(svgEl("rect", {
-        x: colX - 10,
-        y: 14,
-        width: colW - 8,
-        height: worldH - 28,
-        rx: 14,
-        class: "topo-col-bg"
-      }));
-      var titleStr = (layerTitleMap[layerNum] || ("Layer " + layerNum)) + " (" + colNodes.length + ")";
-      colsGroup.appendChild(svgEl("text", {
-        x: colX + 4,
-        y: 36,
-        class: "topo-col-title"
-      }, titleStr));
-
-      for (var r = 0; r < colNodes.length; r += 1) {
-        var nx = colX + 4;
-        var ny = padY + r * (nodeH + rowGap);
-        pos[colNodes[r].id] = { x: nx, y: ny, cx: nx + nodeW / 2, cy: ny + nodeH / 2 };
-      }
-    }
-    svg.appendChild(colsGroup);
-
-    /* Compute selected neighborhood for highlight */
-    var neighborSet = {};
-    if (state.topologySelectedID) {
-      neighborSet[state.topologySelectedID] = true;
-      for (var ne = 0; ne < allEdges.length; ne += 1) {
-        if (allEdges[ne].from === state.topologySelectedID) neighborSet[allEdges[ne].to] = true;
-        if (allEdges[ne].to === state.topologySelectedID) neighborSet[allEdges[ne].from] = true;
-      }
-    }
-
-    /* Render curved vector edges */
-    var edgeGroup = svgEl("g", {});
-    for (var ei = 0; ei < allEdges.length; ei += 1) {
-      var e = allEdges[ei];
-      var p1 = pos[e.from];
-      var p2 = pos[e.to];
-      if (!p1 || !p2) continue;
-
-      var sx = p1.x + nodeW;
-      var sy = p1.cy;
-      var tx = p2.x;
-      var ty = p2.cy;
-      var d;
-      if (Math.abs(p1.x - p2.x) < 10) {
-        // Same-column lateral path curves softly along right edge
-        var arcX = p1.x + nodeW + 30;
-        d = "M " + sx + " " + sy + " C " + arcX + " " + sy + ", " + arcX + " " + ty + ", " + sx + " " + ty;
-      } else {
-        if (p1.x > p2.x) {
-          sx = p1.x;
-          tx = p2.x + nodeW;
-        }
-        var midX = (sx + tx) / 2;
-        d = "M " + sx + " " + sy + " C " + midX + " " + sy + ", " + midX + " " + ty + ", " + tx + " " + ty;
-      }
-      var eCls = "topo-edge topo-edge-" + sanitizeChoice(e.kind, [
-        "fronts", "routes_to", "exposes", "hosts", "east_west_reachable", "attacks", "mitigated_by"
-      ], "exposes");
-      if (state.topologySelectedID) {
-        if (e.from === state.topologySelectedID || e.to === state.topologySelectedID) {
-          eCls += " is-highlighted";
-        } else {
-          eCls += " is-dimmed";
-        }
-      } else if (matchedCount < allNodes.length && (!matched[e.from] || !matched[e.to])) {
-        eCls += " is-dimmed";
-      }
-      var pathEl = svgEl("path", { d: d, class: eCls });
-      pathEl.appendChild(svgEl("title", {}, e.kind + (e.label ? " · " + e.label : "")));
-      edgeGroup.appendChild(pathEl);
-    }
-    svg.appendChild(edgeGroup);
-
-    /* Render interactive node cards */
-    var nodeGroup = svgEl("g", {});
-    for (var ni = 0; ni < allNodes.length; ni += 1) {
-      (function (n) {
-        var p = pos[n.id];
-        if (!p) return;
-        var nCls = "topo-node";
-        if (n.id === state.topologySelectedID) {
-          nCls += " is-selected";
-        }
-        if (state.topologySelectedID && !neighborSet[n.id]) {
-          nCls += " is-dimmed";
-        } else if (!state.topologySelectedID && matchedCount < allNodes.length && !matched[n.id]) {
-          nCls += " is-dimmed";
-        }
-        var g = svgEl("g", { class: nCls, tabindex: "0", role: "button", "aria-label": n.label + " (" + n.kind + ")" });
-        g.appendChild(svgEl("rect", {
-          x: p.x,
-          y: p.y,
-          width: nodeW,
-          height: nodeH,
-          rx: 12,
-          class: "topo-node-box"
-        }));
-        g.appendChild(svgEl("rect", {
-          x: p.x + 1,
-          y: p.y + 8,
-          width: 4,
-          height: nodeH - 16,
-          rx: 2,
-          class: nodeBarClass(n)
-        }));
-        g.appendChild(svgEl("text", {
-          x: p.x + 14,
-          y: p.y + 23,
-          class: "topo-node-title"
-        }, truncateLabel(n.label || n.id, 20)));
-        var subLine = n.sublabel || n.kind;
-        g.appendChild(svgEl("text", {
-          x: p.x + 14,
-          y: p.y + 41,
-          class: "topo-node-sub"
-        }, truncateLabel(subLine, 22)));
-
-        if (n.finding_count > 0 || n.active_actions > 0) {
-          var badgeTxt = n.finding_count > 0 ? (n.finding_count + "F") : (n.active_actions + "R");
-          g.appendChild(svgEl("text", {
-            x: p.x + nodeW - 10,
-            y: p.y + 21,
-            "text-anchor": "end",
-            class: "topo-node-badge"
-          }, badgeTxt));
-        }
-
-        g.addEventListener("click", function (ev) {
-          ev.stopPropagation();
-          state.topologySelectedID = (state.topologySelectedID === n.id) ? "" : n.id;
-          renderTopologyView(document.getElementById("view-content"), state.topologyData);
-        });
-        g.addEventListener("keydown", function (ev) {
-          if (ev.key === "Enter" || ev.key === " ") {
-            ev.preventDefault();
-            state.topologySelectedID = (state.topologySelectedID === n.id) ? "" : n.id;
-            renderTopologyView(document.getElementById("view-content"), state.topologyData);
-          }
-        });
-        nodeGroup.appendChild(g);
-      })(allNodes[ni]);
-    }
-    svg.appendChild(nodeGroup);
-
-    /* Pointer drag panning via viewBox coordinates (zero CSS scale) */
-    var drag = null;
-    svg.addEventListener("pointerdown", function (ev) {
-      if (ev.target && ev.target.closest && ev.target.closest(".topo-node")) return;
-      drag = {
-        x: ev.clientX,
-        y: ev.clientY,
-        vbX: state.topologyViewBox.x,
-        vbY: state.topologyViewBox.y
-      };
-      svg.classList.add("is-panning");
-    });
-    svg.addEventListener("pointermove", function (ev) {
-      if (!drag) return;
-      var rect = svg.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      var dx = (ev.clientX - drag.x) * (state.topologyViewBox.w / rect.width);
-      var dy = (ev.clientY - drag.y) * (state.topologyViewBox.h / rect.height);
-      state.topologyViewBox.x = drag.vbX - dx;
-      state.topologyViewBox.y = drag.vbY - dy;
-      applySVGViewBox(svg, state.topologyViewBox);
-    });
-    var endPan = function () {
-      drag = null;
-      svg.classList.remove("is-panning");
+    return html`<div class="grid">${notice}<section class="card c5">${head('alerts', t('alerts'))}<p class="big">${d.alerts.length}</p><br>${split(c)}<br>${splitLegend(c)}</section>
+      <section class="card c7">${head('assets', t('byServer'))}${rows}</section>
+      <section class="card c12"><div class="segs">${seg('all', d.alerts.length)}${URGENCY.map((u) => seg(u, c[u]))}</div><br><ul class="rows">${list.map(alertRow)}</ul></section></div>`;
+  },
+  assets() {
+    const open = d.servers.reduce((n, s) => n + s.open.length, 0);
+    const stat = (ic, name, n) => html`<section class="card">${head(ic, name)}<p class="big">${n}</p></section>`;
+    const door = (o) => {
+      const a = alertById(o.a);
+      return html`<div class="door ${a?.u || ''}"${a ? html` data-tip="${copy(a).title}"` : ''}>${icon(a ? 'open' : 'web', 18)}<span>${service(o.n)}</span><small class="num">${o.port}</small></div>`;
     };
-    svg.addEventListener("pointerup", endPan);
-    svg.addEventListener("pointerleave", endPan);
-
-    canvasWrap.appendChild(svg);
-  }
-
-  function zoomTopology(factor) {
-    if (!state.topologyViewBox || !state.topologyDefaultBox) return;
-    var vb = state.topologyViewBox;
-    var nextW = Math.max(360, Math.min(state.topologyDefaultBox.w * 1.8, vb.w * factor));
-    var nextH = Math.max(240, Math.min(state.topologyDefaultBox.h * 1.8, vb.h * factor));
-    vb.x += (vb.w - nextW) / 2;
-    vb.y += (vb.h - nextH) / 2;
-    vb.w = nextW;
-    vb.h = nextH;
-    var svg = document.querySelector(".topology-svg");
-    applySVGViewBox(svg, vb);
-  }
-
-  function renderTopologyView(container, data) {
-    if (!container) return;
-    state.topologyData = data;
-    state.topologySig = topologySignature(data);
-    container.textContent = "";
-
-    var stats = (data && data.graph && data.graph.stats) || {};
-    var hdr = el("div", "page-header");
-    hdr.appendChild(el("h1", "page-title", msg("dashboard.page.topology", "Asset topology")));
-    hdr.appendChild(el("span", "page-meta tabular-nums", String(stats.node_count || 0) + " · " + String(stats.edge_count || 0)));
-    container.appendChild(hdr);
-
-    var metrics = el("div", "metrics-grid");
-    var mList = [
-      [msg("dashboard.metric.graph_nodes", "Assets"), String(stats.node_count || 0)],
-      [msg("dashboard.metric.graph_edges", "Connections"), String(stats.edge_count || 0)],
-      [msg("dashboard.metric.public_exposed", "Public exposed"), String(stats.public_endpoints || 0)],
-      [msg("dashboard.metric.lateral_paths", "Lateral paths"), String(stats.lateral_paths || 0)]
-    ];
-    for (var m = 0; m < mList.length; m += 1) {
-      var mCard = el("div", "surface-card-md");
-      mCard.appendChild(el("span", "metric-label", mList[m][0]));
-      mCard.appendChild(el("span", "metric-value tabular-nums", mList[m][1]));
-      metrics.appendChild(mCard);
-    }
-    container.appendChild(metrics);
-
-    var layout = el("div", "topology-layout");
-    layout.id = "topology-root";
-    var stage = el("section", "topology-stage");
-
-    var toolbar = el("div", "topology-toolbar");
-    var search = document.createElement("input");
-    search.type = "search";
-    search.id = "topology-search";
-    search.className = "search-input";
-    search.placeholder = msg("dashboard.topology.search", "Filter assets by host, domain, IP, port, or service");
-    search.setAttribute("aria-label", search.placeholder);
-    search.value = state.topologySearch;
-    toolbar.appendChild(search);
-
-    var zoomBtns = el("div", "chip-row");
-    var zOut = el("button", "btn btn-sm", "−");
-    zOut.type = "button";
-    zOut.setAttribute("title", msg("dashboard.action.zoom_out", "Zoom out"));
-    zOut.setAttribute("aria-label", msg("dashboard.action.zoom_out", "Zoom out"));
-    zOut.addEventListener("click", function () { zoomTopology(1.25); });
-
-    var zIn = el("button", "btn btn-sm", "+");
-    zIn.type = "button";
-    zIn.setAttribute("title", msg("dashboard.action.zoom_in", "Zoom in"));
-    zIn.setAttribute("aria-label", msg("dashboard.action.zoom_in", "Zoom in"));
-    zIn.addEventListener("click", function () { zoomTopology(0.8); });
-
-    var zFit = el("button", "btn btn-sm", msg("dashboard.action.zoom_fit", "Reset view"));
-    zFit.type = "button";
-    zFit.addEventListener("click", function () {
-      if (state.topologyDefaultBox) {
-        state.topologyViewBox = {
-          x: state.topologyDefaultBox.x,
-          y: state.topologyDefaultBox.y,
-          w: state.topologyDefaultBox.w,
-          h: state.topologyDefaultBox.h
-        };
-        applySVGViewBox(document.querySelector(".topology-svg"), state.topologyViewBox);
-      }
+    const houses = sortedServers().map(([s, st]) => {
+      const decoys = d.decoys.filter((k) => k.host === s.id);
+      const rest = s.open.slice(MAX_DOORS);
+      return html`<article class="house ${st.cls}"><div class="doors">${s.open.slice(0, rest.length ? MAX_DOORS - 1 : MAX_DOORS).map(door)}${rest.length ? html`<div class="door" data-tip="${s.open.slice(MAX_DOORS - 1).map((o) => `${o.n.startsWith('p:') ? t(o.n) : o.n} ${o.port}`).join('\n')}">${icon('web', 18)}<span>+${rest.length + 1}</span></div>` : ''}</div><div class="room"><div class="room-top">${icon('assets', 22)}<b>${s.id}</b><span class="muted">${s.os || ''}</span><span class="pill ${st.cls}">${st.label}</span></div>
+        ${s.inside.length ? html`<h3>${t('insideOnly')}</h3><div class="chips">${s.inside.map((o) => html`<span class="chip">${icon('lock', 15)}${service(o.n)} <span class="num">${o.port}</span></span>`)}</div>` : ''}
+        ${s.apps.length ? html`<h3>${t('running')}</h3><div class="chips">${s.apps.map((a) => html`<span class="chip">${icon('box', 15)}${a}</span>`)}</div>` : ''}
+        ${decoys.length ? html`<h3>${t('decoys')}</h3><div class="chips">${decoys.map((k) => html`<span class="chip">${icon(DECOY_ICON[k.n], 15)}${t(k.n)}</span>`)}</div>` : ''}</div></article>`;
     });
-    zoomBtns.appendChild(zOut);
-    zoomBtns.appendChild(zIn);
-    zoomBtns.appendChild(zFit);
-    toolbar.appendChild(zoomBtns);
-    stage.appendChild(toolbar);
+    return html`<div class="grid"><div class="stats c12">${stat('assets', t('servers'), d.servers.length)}${stat('open', t('openDoors'), open)}${stat('globe', t('sites'), d.sites.length)}${stat('file', t('decoys'), d.decoys.length)}</div>
+      <section class="card c12">${head('globe', t('assetMap'))}<div class="net">${icon('globe', 24)}${t('internet')}${d.intrusion ? html`<span class="pill intr">${icon('person', 15)}${t('attacker')} · ${country(d.intrusion.cc)}</span>` : ''}</div>${houses.length ? html`<div class="houses">${houses}</div>` : html`<div class="empty">${t('noServers')}</div>`}</section>
+      ${d.sites.length ? html`<section class="card c12">${head('web', t('sites'))}<div class="chips">${d.sites.map((x) => html`<span class="chip">${icon('web', 15)}${x}</span>`)}</div></section>` : ''}</div>`;
+  },
+  protection() {
+    const n = d.laws.filter((s) => s !== null).length;
+    const seg = ({ mode, key, off }) => html`<button class="seg" data-mode="${mode}" aria-pressed="${d.blocking.mode === mode}"${off ? ' disabled' : ''}>${t(key)}</button>`;
+    const pending = d.actions.filter((a) => a.status === 'pending');
+    const active = d.actions.filter((a) => a.status === 'active');
+    const list = (ic, k, rows) => html`<section class="card c6">${head(ic, t(k), '', html`<b class="go-end num">${rows.length}</b>`)}${rows.length ? html`<div class="acts">${rows.map((a) => chat.action(a))}</div>` : html`<p class="muted">${t('none')}</p>`}</section>`;
+    return html`<div class="grid"><section class="card c4"><div class="score">${gauge(d.score)}<b>${t('score')}</b><span class="muted">${t('checked', { n })}</span></div></section>
+      <section class="card c8">${head('protection', t('sixAreas'))}${meters()}</section>
+      <section class="card c12">${head('block', t('blocking'), '', d.interactive ? '' : html`<span class="pill go-end">${t('readOnly')}</span>`)}<div class="segs">${modes().map(seg)}</div>${modeHint()}</section>
+      ${list('list', 'waiting', pending)}${list('block', 'blocked', active)}</div>`;
+  },
+  chat: () => (d.interactive ? chat.view(menu, modeMenu(), engineMenu()) : html`<section class="card"><div class="start"><i class="face">${mark(48, 'beat')}</i><h3>${t('chatOff')}</h3><div class="cmd"><pre class="mono">kyuu serve --dashboard --dashboard-interactive</pre></div></div></section>`),
+};
 
-    var pills = el("div", "filter-pills");
-    var filters = [
-      ["all", "All"],
-      ["risky", "At risk"],
-      ["public", "Public"],
-      ["hosts", "Hosts"],
-      ["services", "Services & AI"],
-      ["threats", "Threats"],
-      ["decoys", "Decoys"]
-    ];
-    for (var fi = 0; fi < filters.length; fi += 1) {
-      (function (fKey, fLabel) {
-        var pill = el("button", state.topologyFilter === fKey ? "filter-pill is-selected" : "filter-pill", fLabel);
-        pill.type = "button";
-        pill.addEventListener("click", function () {
-          state.topologyFilter = fKey;
-          renderTopologyView(container, state.topologyData);
-        });
-        pills.appendChild(pill);
-      })(filters[fi][0], filters[fi][1]);
-    }
-    stage.appendChild(pills);
-
-    var canvasWrap = el("div", "topology-canvas-wrap");
-    renderTopologySVG(canvasWrap, data);
-    stage.appendChild(canvasWrap);
-
-    search.addEventListener("input", function () {
-      state.topologySearch = search.value;
-      renderTopologySVG(canvasWrap, state.topologyData);
-    });
-
-    layout.appendChild(stage);
-    renderTopologyInspector(layout, data);
-    container.appendChild(layout);
+/* ---------- Blocking and AI ---------- */
+// kyuu.yaml sets the most permissive mode the console may choose.
+const modes = () => {
+  const order = Object.keys(MODES);
+  const limit = d.blocking.enabled ? Math.max(0, order.indexOf(d.blocking.limit)) : 0;
+  return order.map((mode, i) => ({ mode, key: MODES[mode], off: !d.interactive || i > limit }));
+};
+const modeHint = () => (d.interactive && modes().some((m) => m.off)
+  ? html`<div class="cmd hint"><h3>${t('modeLimit')}</h3><pre class="mono">enforcement:\n  mode: auto</pre></div>` : '');
+const modeMenu = () => menu('mode', html`${icon('protection', 17)}${t(MODES[d.blocking.mode] || 'mWatch')}`, t('blocking'), modes().map((m) => ({ attr: html`data-mode="${m.mode}"${m.off ? ' disabled' : ''}`, label: t(m.key), note: m.off ? 'kyuu.yaml' : '', on: d.blocking.mode === m.mode })));
+const ENGINE_NAME = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', ollama: 'Ollama' };
+const ENGINE_NOTE = { ready: 'aiReady', set: 'aiSet', missing: 'aiMissing', local: 'aiLocal', key: 'aiKey', none: 'aiNone' };
+const engineName = (id) => ENGINE_NAME[id] || t(id === 'rules' ? 'aiRules' : 'aiApi');
+const engineMenu = () => menu('engine', html`${icon('spark', 17)}${engineName(d.engine)}`, t('aiEngine'), d.engines.map((e) => ({ attr: html`data-engine="${e.id}"${e.state === 'missing' || e.state === 'key' ? ' disabled' : ''}`, label: engineName(e.id), note: t(ENGINE_NOTE[e.state]), on: e.id === d.engine })));
+async function change(b, k) {
+  if (k.verb) {
+    await api(`enforcement/${encodeURIComponent(k.id)}/${k.verb}`, {});
+    setHome(await api('home'));
+  } else if (k.step) setHome(await api(`intrusions/${k.of}/steps/${k.step}`, { done: b.ariaPressed !== 'true' }));
+  else if (k.engine) setHome(await api('settings/engine', { value: k.engine }));
+  else {
+    // Watch only drops every block, in effect or waiting.
+    const lost = d.actions.filter((a) => a.status === 'active' || a.status === 'pending').length;
+    if (k.mode === 'observe' && lost && !(await confirm(t('askWatch', { n: lost })))) return;
+    setHome(await api('settings/blocking', { value: k.mode }));
   }
+}
+function confirm(text) {
+  const box = $('ask');
+  put(box, html`<form method="dialog"><h2>${text}</h2><div><button class="btn" value="yes">${t('switchTo')}</button><button class="btn quiet" value="">${t('cancel')}</button></div></form>`);
+  box.returnValue = '';
+  box.showModal();
+  return new Promise((done) => { box.onclose = () => done(box.returnValue === 'yes'); });
+}
 
-  /* ── Defense Operations & Live Stream View ─────────────────────────────── */
-  function renderStreamFeedList(feedWrap) {
-    if (!feedWrap) return;
-    feedWrap.textContent = "";
-    var filtered = [];
-    for (var i = 0; i < state.streamEvents.length; i += 1) {
-      var ev = state.streamEvents[i];
-      if (state.streamFilter !== "all") {
-        if (state.streamFilter === "wake" && ev.kind !== "anomaly_wake") continue;
-        if (state.streamFilter === "enforcement" && ev.kind !== "enforcement_update") continue;
-        if (state.streamFilter === "mission" && ev.kind !== "mission_progress" && ev.kind !== "audit_complete") continue;
-        if (state.streamFilter === "intrusion" && ev.kind !== "intrusion") continue;
-      }
-      filtered.push(ev);
-    }
-    if (filtered.length === 0) {
-      feedWrap.appendChild(el("div", "empty-state", msg("dashboard.stream.empty", "Waiting for live events")));
+/* ---------- Render ---------- */
+function render() {
+  const lang = LANGS.find((l) => l.id === ui.lang);
+  tag = lang.tag;
+  t = makeT(ui.lang);
+  ui.page = pick(location.hash.slice(1), PAGES, landing);
+  document.documentElement.lang = tag;
+  document.documentElement.dataset.theme = ui.theme;
+  document.title = `${t(ui.page)} · KYUU`;
+  document.body.dataset.page = ui.page;
+  chat.bind(t, d);
+  side();
+  put($('top'), html`<h1>${t(ui.page)}</h1>${ui.offline ? html`<span class="pill soon">${t('offline')}</span>` : ''}${ui.missing === 'page' ? html`<span class="pill">${t('noPage')}</span>` : ''}
+    ${menu('lang', html`${icon('globe', 19)}<span>${lang.name}</span>`, t('language'), LANGS.map((l) => ({ attr: html`data-lang="${l.id}" lang="${l.tag}"`, label: l.name, on: l.id === ui.lang })))}
+    <button class="round" data-theme-toggle aria-label="${t('theme')}">${icon(ui.theme === 'dark' ? 'sun' : 'moon', 20)}</button>`);
+  put($('page'), VIEWS[ui.page]());
+  for (const el of document.querySelectorAll('[data-h]')) el.style.height = `${el.dataset.h}%`;
+  for (const el of document.querySelectorAll('[data-w]')) el.style.width = `${el.dataset.w}%`;
+  for (const el of document.querySelectorAll('[data-grow]')) el.style.flexGrow = el.dataset.grow;
+  $('tip').hidden = true;
+  if (ui.page === 'chat' && d.interactive) chat.toEnd($);
+}
+// Redraws after new data without moving the focus or the text being typed.
+function repaint() {
+  if (ui.page === 'chat' && d.interactive) {
+    chat.bind(t, d);
+    chat.repaint($);
+    side();
+    return;
+  }
+  keepFocus(render);
+}
+function keepFocus(work, from = document.activeElement?.closest('button')) {
+  const again = from && Object.entries(from.dataset).find(([n]) => n !== 'tip');
+  work();
+  if (again) document.querySelector(`button[data-${again[0].replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${CSS.escape(again[1])}"]`)?.focus({ preventScroll: true });
+}
+function side() {
+  const open = d.intrusions.filter((x) => doneCount(x) < 4).length;
+  const counts = { chat: chat.waiting(), intrusions: open, alerts: d.alerts.length };
+  const tone = { chat: ' ask', intrusions: ' intr', alerts: '' };
+  put($('side'), html`<div class="brand">${mark(34, `beat${d.intrusion ? ' fast' : ''}`)}KYUU</div><nav class="nav">${PAGES.map((p) => html`<a href="#${p}"${p === ui.page ? html` aria-current="page"` : ''}>${icon(p, 21)}<span>${t(p)}</span>${counts[p] ? html`<span class="count${tone[p]}">${counts[p]}</span>` : ''}</a>`)}</nav>`);
+}
+
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('button');
+  if (e.target.closest('dialog')) return;
+  const k = b?.dataset;
+  const wasOpen = ui.menu;
+  ui.menu = null;
+  if (!b) { if (wasOpen) render(); return; }
+  if (k.menu) ui.menu = wasOpen === k.menu ? null : k.menu;
+  else if (k.hand) {
+    b.disabled = true;
+    if (!(await act(b, () => chat.hand(k.hand)))) { b.disabled = false; return; }
+    if (ui.page === 'chat') render();
+    location.hash = 'chat';
+    return;
+  }
+  else if (k.lang) ui.lang = saved('kyuuLang', k.lang);
+  else if ('themeToggle' in k) ui.theme = saved('kyuuTheme', ui.theme === 'dark' ? 'light' : 'dark');
+  else if (k.open) { ui.open = ui.open === k.open ? null : k.open; ui.missing = ''; }
+  else if (k.urgency) ui.urgency = k.urgency;
+  else if (k.mode || k.engine || k.verb || k.step) {
+    if (!(await act(b, () => change(b, k)))) return;
+  }
+  else if (k.copy) {
+    await navigator.clipboard.writeText(alertById(k.copy).cmd.join('\n'));
+    showTip(b, t('copied'));
+    return;
+  }
+  else {
+    const drawn = await chat.click(k, (work) => act(b, work));
+    if (drawn === false) return;
+    if (drawn && ('send' in k || k.ask)) {
+      render();
+      $('saybox')?.focus();
       return;
     }
-    for (var j = 0; j < filtered.length; j += 1) {
-      var item = filtered[j];
-      var row = el("div", "stream-item");
-      var meta = el("div", "stream-item-meta");
-      meta.appendChild(el("span", "status-tag mono", item.kind || "info"));
-      if (item.target) {
-        meta.appendChild(el("span", "mono", item.target));
-      }
-      meta.appendChild(el("span", "mono tabular-nums", item.timestamp || ""));
-      row.appendChild(meta);
-      if (item.severity) {
-        row.appendChild(renderLevelBadge(item.severity));
-      } else {
-        row.appendChild(el("span", "pill-badge pill-neutral", "EVENT"));
-      }
-      row.appendChild(el("span", "", item.summary || ""));
-      feedWrap.appendChild(row);
-    }
   }
-
-  function refreshDefenseQuietly() {
-    if (state.activeRoute.kind !== "defense") return;
-    fetchJSON("/api/v1/defense")
-      .then(function (payload) {
-        if (state.activeRoute.kind === "defense") {
-          renderDefenseView(document.getElementById("view-content"), payload);
-        }
-      })
-      .catch(function () { return; });
+  keepFocus(render, b);
+});
+document.addEventListener('keydown', async (e) => {
+  if (e.key === 'Escape' && ui.menu) { ui.menu = null; render(); }
+  if (e.target.id === 'saybox' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    if (await act(e.target, chat.send)) { render(); $('saybox').focus(); }
   }
+});
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'saybox') chat.draft = e.target.value;
+});
 
-  function renderDefenseView(container, data) {
-    if (!container) return;
-    state.defenseData = data;
-    container.textContent = "";
+function showTip(el, text) {
+  const tip = $('tip');
+  tip.textContent = text;
+  tip.hidden = false;
+  const r = el.getBoundingClientRect();
+  const w = tip.offsetWidth;
+  tip.style.left = `${Math.min(Math.max(8, r.left + r.width / 2 - w / 2), innerWidth - w - 8)}px`;
+  tip.style.top = `${r.top - tip.offsetHeight - 8 < 8 ? r.bottom + 8 : r.top - tip.offsetHeight - 8}px`;
+}
+document.addEventListener('pointerover', (e) => {
+  const el = e.target.closest('[data-tip]');
+  if (el) showTip(el, el.dataset.tip);
+  else $('tip').hidden = true;
+});
+addEventListener('hashchange', () => { ui.open = null; ui.missing = ''; render(); scrollTo(0, 0); });
 
-    var caps = (data && data.capabilities) || {};
-    var ad = (data && data.auto_defense) || {};
-
-    if (data && data.recent_events && state.streamEvents.length === 0) {
-      state.streamEvents = data.recent_events.slice(0, 100);
-    }
-
-    var hdr = el("div", "page-header");
-    hdr.appendChild(el("h1", "page-title", msg("dashboard.page.defense", "Defense console")));
-    hdr.appendChild(el("span", caps.interactive ? "pill-badge pill-pass" : "status-tag",
-      caps.interactive ? msg("dashboard.defense.interactive", "Interactive console enabled") : msg("dashboard.defense.read_only", "Read-only mode")));
-    container.appendChild(hdr);
-
-    if (state.defenseToast) {
-      var toast = el("div", "toast-banner " + (state.defenseToast.kind === "pass" ? "is-pass" : "is-warning"), state.defenseToast.text);
-      toast.setAttribute("role", "status");
-      container.appendChild(toast);
-    }
-
-    var metrics = el("div", "metrics-grid");
-    var mList = [
-      [msg("dashboard.metric.defense_mode", "Defense mode"), data.effective_mode || "observe"],
-      [msg("dashboard.metric.pending_actions", "Pending approvals"), String(data.pending_count || 0)],
-      [msg("dashboard.metric.active_rules", "Active rules"), String(data.active_count || 0)],
-      [msg("dashboard.metric.auto_wakes", "Autonomous wakes"), String(ad.total_wakes || 0)]
-    ];
-    for (var m = 0; m < mList.length; m += 1) {
-      var mCard = el("div", "surface-card-md");
-      mCard.appendChild(el("span", "metric-label", mList[m][0]));
-      mCard.appendChild(el("span", "metric-value tabular-nums", mList[m][1]));
-      metrics.appendChild(mCard);
-    }
-    container.appendChild(metrics);
-
-    /* Kill-Switch & Policy Banner */
-    if (caps.interactive && caps.enforcement_enabled) {
-      var ks = el("div", data.stopped ? "killswitch-bar is-stopped" : "killswitch-bar");
-      var ksLeft = el("div", "");
-      ksLeft.appendChild(el("strong", "", data.stopped ? "Emergency stop active · observe mode" : "Enforcement active · mode " + (data.effective_mode || "observe")));
-      ks.appendChild(ksLeft);
-
-      var ksRight = el("div", "action-row-btns");
-      if (data.stopped) {
-        var resumeBtn = el("button", "btn btn-pass btn-sm", msg("dashboard.action.resume_enforcement", "Resume enforcement"));
-        resumeBtn.type = "button";
-        resumeBtn.addEventListener("click", function () {
-          resumeBtn.disabled = true;
-          postJSON("/api/v1/enforcement/on", {})
-            .then(function () {
-              state.defenseToast = { kind: "pass", text: "Enforcement resumed" };
-              refreshDefenseQuietly();
-            })
-            .catch(function (err) {
-              state.defenseToast = { kind: "warning", text: err.message || "Resume failed" };
-              refreshDefenseQuietly();
-            });
-        });
-        ksRight.appendChild(resumeBtn);
-      } else if (!state.confirmStopOpen) {
-        var stopBtn = el("button", "btn btn-warning btn-sm", msg("dashboard.action.stop_enforcement", "Stop enforcement"));
-        stopBtn.type = "button";
-        stopBtn.addEventListener("click", function () {
-          state.confirmStopOpen = true;
-          renderDefenseView(container, state.defenseData);
-        });
-        ksRight.appendChild(stopBtn);
-      } else {
-        var confirmBtn = el("button", "btn btn-warning btn-sm", msg("dashboard.action.confirm_stop", "Confirm stop"));
-        confirmBtn.type = "button";
-        confirmBtn.addEventListener("click", function () {
-          confirmBtn.disabled = true;
-          state.confirmStopOpen = false;
-          postJSON("/api/v1/enforcement/off", {})
-            .then(function (res) {
-              state.defenseToast = { kind: "warning", text: "Enforcement stopped · " + String(res.rolled_back || 0) + " rolled back" };
-              refreshDefenseQuietly();
-            })
-            .catch(function (err) {
-              state.defenseToast = { kind: "warning", text: err.message || "Stop failed" };
-              refreshDefenseQuietly();
-            });
-        });
-        var cancelBtn = el("button", "btn btn-sm", msg("dashboard.action.cancel", "Cancel"));
-        cancelBtn.type = "button";
-        cancelBtn.addEventListener("click", function () {
-          state.confirmStopOpen = false;
-          renderDefenseView(container, state.defenseData);
-        });
-        ksRight.appendChild(confirmBtn);
-        ksRight.appendChild(cancelBtn);
-      }
-      ks.appendChild(ksRight);
-      container.appendChild(ks);
-    }
-
-    var grid = el("div", "defense-grid");
-    grid.id = "defense-root";
-    var leftStack = el("div", "defense-stack");
-    var rightStack = el("div", "defense-stack");
-
-    /* Pending Approvals */
-    var pendingPanel = el("section", "defense-panel");
-    var pHead = el("div", "section-head");
-    pHead.appendChild(el("h2", "section-heading", msg("dashboard.section.pending_queue", "Pending approvals")));
-    pHead.appendChild(el("span", "status-tag tabular-nums", String((data.pending_actions || []).length)));
-    pendingPanel.appendChild(pHead);
-
-    var pendingList = data.pending_actions || [];
-    if (pendingList.length === 0) {
-      pendingPanel.appendChild(el("div", "empty-state", msg("dashboard.defense.empty_queue", "No pending approvals")));
-    } else {
-      pendingList.forEach(function (act) {
-        var row = el("div", "action-row");
-        var top = el("div", "action-row-top");
-        top.appendChild(el("strong", "mono", act.kind + " · " + act.subject));
-        top.appendChild(el("span", "pill-badge pill-warning", act.status));
-        row.appendChild(top);
-
-        var meta = el("div", "action-row-meta mono");
-        meta.appendChild(el("span", "", act.target_id));
-        meta.appendChild(el("span", "", act.short_id));
-        if (act.reason) meta.appendChild(el("span", "", act.reason));
-        row.appendChild(meta);
-
-        if (caps.interactive && act.can_approve) {
-          var btns = el("div", "action-row-btns");
-          var appBtn = el("button", "btn btn-primary btn-sm", msg("dashboard.action.approve", "Approve"));
-          appBtn.type = "button";
-          appBtn.addEventListener("click", function () {
-            appBtn.disabled = true;
-            postJSON("/api/v1/enforcement/" + encodeURIComponent(act.id) + "/approve", {})
-              .then(function () {
-                state.defenseToast = { kind: "pass", text: "Approved " + act.short_id };
-                refreshDefenseQuietly();
-              })
-              .catch(function (err) {
-                state.defenseToast = { kind: "warning", text: err.message || "Approve failed" };
-                refreshDefenseQuietly();
-              });
-          });
-          var denyBtn = el("button", "btn btn-sm", msg("dashboard.action.deny", "Deny"));
-          denyBtn.type = "button";
-          denyBtn.addEventListener("click", function () {
-            denyBtn.disabled = true;
-            postJSON("/api/v1/enforcement/" + encodeURIComponent(act.id) + "/deny", {})
-              .then(function () {
-                state.defenseToast = { kind: "warning", text: "Denied " + act.short_id };
-                refreshDefenseQuietly();
-              })
-              .catch(function (err) {
-                state.defenseToast = { kind: "warning", text: err.message || "Deny failed" };
-                refreshDefenseQuietly();
-              });
-          });
-          btns.appendChild(appBtn);
-          btns.appendChild(denyBtn);
-          row.appendChild(btns);
-        }
-        pendingPanel.appendChild(row);
-      });
-    }
-    leftStack.appendChild(pendingPanel);
-
-    /* Active Rules */
-    var activePanel = el("section", "defense-panel");
-    var aHead = el("div", "section-head");
-    aHead.appendChild(el("h2", "section-heading", msg("dashboard.section.active_rules", "Active rules")));
-    aHead.appendChild(el("span", "status-tag tabular-nums", String((data.active_actions || []).length)));
-    activePanel.appendChild(aHead);
-
-    var activeList = data.active_actions || [];
-    if (activeList.length === 0) {
-      activePanel.appendChild(el("div", "empty-state", msg("dashboard.defense.empty_rules", "No active enforcement rules")));
-    } else {
-      activeList.forEach(function (act) {
-        var row = el("div", "action-row");
-        var top = el("div", "action-row-top");
-        top.appendChild(el("strong", "mono", act.kind + " · " + act.subject));
-        top.appendChild(el("span", "pill-badge pill-pass", act.status));
-        row.appendChild(top);
-
-        var meta = el("div", "action-row-meta mono");
-        meta.appendChild(el("span", "", act.target_id));
-        meta.appendChild(el("span", "", act.short_id));
-        if (act.expires_at) meta.appendChild(el("span", "", "TTL " + act.expires_at));
-        row.appendChild(meta);
-
-        if (caps.interactive && act.can_rollback) {
-          var btns = el("div", "action-row-btns");
-          var rbBtn = el("button", "btn btn-warning btn-sm", msg("dashboard.action.rollback", "Rollback"));
-          rbBtn.type = "button";
-          rbBtn.addEventListener("click", function () {
-            rbBtn.disabled = true;
-            postJSON("/api/v1/enforcement/" + encodeURIComponent(act.id) + "/rollback", { reason: "Operator rollback from web console" })
-              .then(function () {
-                state.defenseToast = { kind: "pass", text: "Rolled back " + act.short_id };
-                refreshDefenseQuietly();
-              })
-              .catch(function (err) {
-                state.defenseToast = { kind: "warning", text: err.message || "Rollback failed" };
-                refreshDefenseQuietly();
-              });
-          });
-          btns.appendChild(rbBtn);
-          row.appendChild(btns);
-        }
-        activePanel.appendChild(row);
-      });
-    }
-    leftStack.appendChild(activePanel);
-
-    /* Autonomous Wakes */
-    var wakePanel = el("section", "defense-panel");
-    var wHead = el("div", "section-head");
-    wHead.appendChild(el("h2", "section-heading", msg("dashboard.section.recent_wakes", "Autonomous wakes")));
-    wHead.appendChild(el("span", "status-tag", ad.mode || "observe"));
-    wakePanel.appendChild(wHead);
-
-    var wakes = data.recent_wakes || [];
-    if (wakes.length === 0) {
-      wakePanel.appendChild(el("div", "empty-state", msg("dashboard.defense.empty_wakes", "No autonomous wakes recorded")));
-    } else {
-      wakes.forEach(function (w) {
-        var row = el("div", "action-row");
-        var top = el("div", "action-row-top");
-        top.appendChild(el("strong", "", w.category + " · " + w.target_id));
-        top.appendChild(el("span", "status-tag", w.status));
-        row.appendChild(top);
-        var meta = el("div", "action-row-meta mono");
-        if (w.source_ip) meta.appendChild(el("span", "", w.source_ip));
-        meta.appendChild(el("span", "", "WAF " + String(w.waf_actions || 0) + " · FW " + String(w.firewall_actions || 0)));
-        meta.appendChild(el("span", "", w.timestamp));
-        row.appendChild(meta);
-        if (w.summary) row.appendChild(el("p", "page-meta", w.summary));
-        wakePanel.appendChild(row);
-      });
-    }
-    leftStack.appendChild(wakePanel);
-
-    /* Mission Runner Panel (interactive mode) */
-    if (caps.interactive && caps.missions_enabled) {
-      var missionPanel = el("section", "defense-panel");
-      var mHead = el("div", "section-head");
-      mHead.appendChild(el("h2", "section-heading", msg("dashboard.section.mission_runner", "Mission runner")));
-      mHead.appendChild(el("span", "pill-badge pill-accent", "DRY-RUN DEFAULT"));
-      missionPanel.appendChild(mHead);
-
-      var form = el("div", "mission-form");
-      var row1 = el("div", "mission-form-row");
-      var targetInput = document.createElement("input");
-      targetInput.type = "text";
-      targetInput.className = "search-input";
-      targetInput.placeholder = "Target host or ID";
-      targetInput.setAttribute("aria-label", "Target host or ID");
-      if (data.known_targets && data.known_targets.length > 0) {
-        targetInput.value = data.known_targets[0];
-      }
-      var modeSel = document.createElement("select");
-      modeSel.className = "select-input";
-      modeSel.setAttribute("aria-label", "Defend mode");
-      [["posture", "Posture"], ["hunt", "Hunt"], ["ir", "IR"]].forEach(function (opt) {
-        var o = document.createElement("option");
-        o.value = opt[0];
-        o.textContent = opt[1];
-        modeSel.appendChild(o);
-      });
-      row1.appendChild(targetInput);
-      row1.appendChild(modeSel);
-      form.appendChild(row1);
-
-      var row2 = el("div", "mission-form-row");
-      var auditBtn = el("button", "btn btn-primary btn-sm", msg("dashboard.action.run_audit", "Run audit"));
-      auditBtn.type = "button";
-      auditBtn.addEventListener("click", function () {
-        auditBtn.disabled = true;
-        postJSON("/api/v1/missions/audit", { only_new: false })
-          .then(function () {
-            state.defenseToast = { kind: "pass", text: "Audit mission started" };
-            refreshDefenseQuietly();
-          })
-          .catch(function (err) {
-            state.defenseToast = { kind: "warning", text: err.message || "Audit failed to start" };
-            refreshDefenseQuietly();
-          });
-      });
-
-      var defendBtn = el("button", "btn btn-sm", msg("dashboard.action.run_defend", "Run defend"));
-      defendBtn.type = "button";
-      defendBtn.addEventListener("click", function () {
-        var tgt = targetInput.value.trim();
-        if (!tgt) {
-          state.defenseToast = { kind: "warning", text: "Target is required" };
-          renderDefenseView(container, state.defenseData);
-          return;
-        }
-        defendBtn.disabled = true;
-        postJSON("/api/v1/missions/defend", { target: tgt, mode: modeSel.value, dry_run: true })
-          .then(function () {
-            state.defenseToast = { kind: "pass", text: "Dry-run defend mission queued for " + tgt };
-            refreshDefenseQuietly();
-          })
-          .catch(function (err) {
-            state.defenseToast = { kind: "warning", text: err.message || "Defend failed to start" };
-            refreshDefenseQuietly();
-          });
-      });
-
-      var wakeBtn = el("button", "btn btn-sm", msg("dashboard.action.run_wake", "Run dry-run wake"));
-      wakeBtn.type = "button";
-      wakeBtn.addEventListener("click", function () {
-        wakeBtn.disabled = true;
-        postJSON("/api/v1/missions/wake", { target_id: targetInput.value.trim() || "local", dry_run: true })
-          .then(function () {
-            state.defenseToast = { kind: "pass", text: "Anomaly wake mission queued" };
-            refreshDefenseQuietly();
-          })
-          .catch(function (err) {
-            state.defenseToast = { kind: "warning", text: err.message || "Wake failed to start" };
-            refreshDefenseQuietly();
-          });
-      });
-
-      row2.appendChild(auditBtn);
-      row2.appendChild(defendBtn);
-      if (caps.auto_defense_enabled) {
-        row2.appendChild(wakeBtn);
-      }
-      form.appendChild(row2);
-      missionPanel.appendChild(form);
-
-      var jobs = data.missions || [];
-      if (jobs.length > 0) {
-        var jList = el("div", "surface-block");
-        jobs.slice(0, 6).forEach(function (j) {
-          var jRow = el("div", "action-row");
-          var jTop = el("div", "action-row-top");
-          jTop.appendChild(el("span", "mono", j.kind + " · " + (j.target || "all")));
-          jTop.appendChild(el("span", "status-tag", j.status));
-          jRow.appendChild(jTop);
-          if (j.summary || j.error) {
-            jRow.appendChild(el("span", "page-meta", j.summary || j.error));
-          }
-          jList.appendChild(jRow);
-        });
-        missionPanel.appendChild(jList);
-      }
-      rightStack.appendChild(missionPanel);
-    }
-
-    /* Live Event Stream Panel */
-    var streamPanel = el("section", "defense-panel");
-    var sHead = el("div", "section-head");
-    sHead.appendChild(el("h2", "section-heading", msg("dashboard.section.live_stream", "Live event stream")));
-    var sBtns = el("div", "action-row-btns");
-    var pauseBtn = el("button", "btn btn-sm", state.streamPaused ? msg("dashboard.action.resume_stream", "Resume") : msg("dashboard.action.pause_stream", "Pause"));
-    pauseBtn.type = "button";
-    pauseBtn.addEventListener("click", function () {
-      state.streamPaused = !state.streamPaused;
-      updateStreamPill(state.streamPaused ? "paused" : (state.streamSource ? "live" : "polling"));
-      renderDefenseView(container, state.defenseData);
-    });
-    var clearBtn = el("button", "btn btn-sm", msg("dashboard.action.clear_stream", "Clear"));
-    clearBtn.type = "button";
-    clearBtn.addEventListener("click", function () {
-      state.streamEvents = [];
-      renderStreamFeedList(document.getElementById("defense-stream-feed"));
-    });
-    sBtns.appendChild(pauseBtn);
-    sBtns.appendChild(clearBtn);
-    sHead.appendChild(sBtns);
-    streamPanel.appendChild(sHead);
-
-    var sFilters = el("div", "filter-pills");
-    [
-      ["all", "All"],
-      ["intrusion", "Intrusion"],
-      ["wake", "Wake"],
-      ["enforcement", "Enforcement"],
-      ["mission", "Mission"]
-    ].forEach(function (sf) {
-      var pill = el("button", state.streamFilter === sf[0] ? "filter-pill is-selected" : "filter-pill", sf[1]);
-      pill.type = "button";
-      pill.addEventListener("click", function () {
-        state.streamFilter = sf[0];
-        renderDefenseView(container, state.defenseData);
-      });
-      sFilters.appendChild(pill);
-    });
-    streamPanel.appendChild(sFilters);
-
-    var feedWrap = el("div", "stream-feed");
-    feedWrap.id = "defense-stream-feed";
-    renderStreamFeedList(feedWrap);
-    streamPanel.appendChild(feedWrap);
-    rightStack.appendChild(streamPanel);
-
-    grid.appendChild(leftStack);
-    grid.appendChild(rightStack);
-    container.appendChild(grid);
+/* ---------- Start ---------- */
+let queued;
+const soon = () => { clearTimeout(queued); queued = setTimeout(refresh, 300); };
+function listen() {
+  const live = new EventSource('/api/v1/stream');
+  for (const kind of ['intrusion', 'enforcement_update', 'mission_progress', 'audit_complete', 'anomaly_wake', 'info']) live.addEventListener(kind, soon);
+  live.addEventListener('chat', (e) => { chat.changed(JSON.parse(e.data).data).catch(soon); soon(); });
+  live.addEventListener('connected', soon);
+  live.onerror = soon;
+}
+setInterval(refresh, 60000);
+async function start() {
+  try {
+    setHome(await api('home'));
+    if (d.interactive) await chat.load();
+  } catch (e) {
+    put($('page'), html`<section class="card empty">${e.message}</section>`);
+    setTimeout(start, 5000);
+    return;
   }
-
-  /* ── Findings, Traps, Recon Views ──────────────────────────────────────── */
-  function renderFindingsList(listWrap) {
-    listWrap.textContent = "";
-    var q = state.searchQuery.toLowerCase().trim();
-    var filtered = [];
-    for (var i = 0; i < state.findingsCache.length; i += 1) {
-      var item = state.findingsCache[i];
-      if (state.filterActiveOnly) {
-        if (item.status === "fixed" || item.status === "accepted" || item.status === "allowlisted") {
-          continue;
-        }
-      }
-      if (q) {
-        var hay = [
-          item.title,
-          item.short_id,
-          item.rule_id,
-          item.asset_label,
-          item.severity_label,
-          item.vuln ? item.vuln.cve : ""
-        ].join(" ").toLowerCase();
-        if (hay.indexOf(q) === -1) {
-          continue;
-        }
-      }
-      filtered.push(item);
-    }
-
-    if (filtered.length === 0) {
-      listWrap.appendChild(el("div", "surface-card empty-state", msg("ask.no_matches", "No matching findings")));
-      return;
-    }
-
-    for (var j = 0; j < filtered.length; j += 1) {
-      listWrap.appendChild(renderFindingCard(filtered[j], false));
-    }
-  }
-
-  function renderFindingsView(container, data) {
-    container.textContent = "";
-    state.findingsCache = (data && data.findings) || [];
-
-    var hdr = el("div", "page-header");
-    hdr.appendChild(el("h1", "page-title", msg("dashboard.page.findings", "Findings")));
-    hdr.appendChild(el("span", "page-meta tabular-nums", String(state.findingsCache.length)));
-    container.appendChild(hdr);
-
-    var bar = el("div", "filter-bar");
-    var input = document.createElement("input");
-    input.type = "search";
-    input.id = "findings-search";
-    input.className = "search-input";
-    input.placeholder = msg("dashboard.search.findings", "Filter by host, rule, CVE, or ID");
-    input.setAttribute("aria-label", input.placeholder);
-    input.value = state.searchQuery;
-    bar.appendChild(input);
-
-    var pills = el("div", "filter-pills");
-    var activeBtn = el("button", state.filterActiveOnly ? "filter-pill is-selected" : "filter-pill", msg("dashboard.action.filter_active", "Active"));
-    activeBtn.type = "button";
-    var allBtn = el("button", !state.filterActiveOnly ? "filter-pill is-selected" : "filter-pill", msg("dashboard.action.filter_all", "All"));
-    allBtn.type = "button";
-    pills.appendChild(activeBtn);
-    pills.appendChild(allBtn);
-    bar.appendChild(pills);
-    container.appendChild(bar);
-
-    var stack = el("div", "finding-cards-stack");
-    container.appendChild(stack);
-    renderFindingsList(stack);
-
-    input.addEventListener("input", function () {
-      state.searchQuery = input.value;
-      renderFindingsList(stack);
-    });
-    activeBtn.addEventListener("click", function () {
-      state.filterActiveOnly = true;
-      activeBtn.classList.add("is-selected");
-      allBtn.classList.remove("is-selected");
-      renderFindingsList(stack);
-    });
-    allBtn.addEventListener("click", function () {
-      state.filterActiveOnly = false;
-      allBtn.classList.add("is-selected");
-      activeBtn.classList.remove("is-selected");
-      renderFindingsList(stack);
-    });
-  }
-
-  function renderFindingDetailView(container, finding) {
-    container.textContent = "";
-    var hdr = el("div", "page-header");
-    var backBtn = el("a", "btn", msg("dashboard.nav.back", "Back to findings"));
-    backBtn.setAttribute("href", "/?view=findings");
-    backBtn.setAttribute("data-view-link", "findings");
-    backBtn.insertBefore(createIcon("back"), backBtn.firstChild);
-    hdr.appendChild(backBtn);
-    hdr.appendChild(el("span", "page-meta mono tabular-nums", finding.short_id));
-    container.appendChild(hdr);
-
-    container.appendChild(renderFindingCard(finding, true));
-  }
-
-  function renderTrapsView(container, data) {
-    container.textContent = "";
-    if (data.active_intrusions && data.active_intrusions.length > 0) {
-      for (var i = 0; i < data.active_intrusions.length; i += 1) {
-        container.appendChild(renderIntrusionCard(data.active_intrusions[i]));
-      }
-    }
-
-    var hdr = el("div", "page-header");
-    hdr.appendChild(el("h1", "page-title", msg("dashboard.page.traps", "Canary traps")));
-    hdr.appendChild(el("span", "page-meta tabular-nums", String((data.traps || []).length)));
-    container.appendChild(hdr);
-
-    var traps = data.traps || [];
-    if (traps.length === 0) {
-      container.appendChild(el("div", "surface-card empty-state", msg("dashboard.traps.empty", "No decoys issued")));
-    } else {
-      var stack = el("div", "finding-cards-stack");
-      for (var j = 0; j < traps.length; j += 1) {
-        var t = traps[j];
-        var card = el("article", "surface-card");
-        var top = el("div", "finding-card-header");
-        top.appendChild(el("h3", "finding-card-title", t.tier_label + " · " + t.host));
-        top.appendChild(el("span", "status-tag mono", t.plugin_id));
-        card.appendChild(top);
-        card.appendChild(el("p", "finding-card-sub mono", t.location));
-        var epBlock = el("div", "surface-block remediation-block");
-        epBlock.appendChild(el("span", "detail-kv-key", msg("dashboard.field.endpoint", "Callback")));
-        epBlock.appendChild(el("span", "remediation-commands mono", t.defanged_url));
-        card.appendChild(epBlock);
-        var foot = el("div", "finding-card-footer");
-        foot.appendChild(el("span", "mono tabular-nums", t.id + " · " + t.created_date));
-        card.appendChild(foot);
-        stack.appendChild(card);
-      }
-      container.appendChild(stack);
-    }
-
-    if (data.diff_preview && data.diff_preview.length > 0) {
-      container.appendChild(el("h2", "section-heading", msg("dashboard.section.diff_preview", "Change preview")));
-      var diffCard = el("div", "surface-card diff-box");
-      for (var d = 0; d < data.diff_preview.length; d += 1) {
-        var dl = data.diff_preview[d];
-        var cls = "diff-line diff-context";
-        if (dl.kind === "add") {
-          cls = "diff-line diff-add";
-        } else if (dl.kind === "remove") {
-          cls = "diff-line diff-remove";
-        }
-        diffCard.appendChild(el("div", cls, dl.text));
-      }
-      container.appendChild(diffCard);
-    }
-  }
-
-  function renderReconChartSVG(series) {
-    var svg = svgEl("svg", {
-      viewBox: "0 0 560 132",
-      class: "recon-chart-svg",
-      role: "img",
-      "aria-label": msg("dashboard.section.recon_trend", "Seven-day activity")
-    });
-    svg.appendChild(svgEl("path", { class: "chart-rules", d: "M6 10H554 M6 54H554 M6 98H554" }));
-    for (var i = 0; i < series.length; i += 1) {
-      var pt = series[i];
-      var baseX = 24 + i * 76;
-      var h1 = Math.floor((pt.current_pct * 88) / 100);
-      var h2 = Math.floor((pt.prior_pct * 88) / 100);
-
-      var r2 = svgEl("rect", { x: baseX, y: 98 - h2, width: 14, height: h2, class: "svg-bar-s2" });
-      r2.appendChild(svgEl("title", {}, pt.label + " · " + pt.prior_hits));
-      svg.appendChild(r2);
-
-      var r1 = svgEl("rect", { x: baseX + 18, y: 98 - h1, width: 14, height: h1, class: "svg-bar-s1" });
-      r1.appendChild(svgEl("title", {}, pt.label + " · " + pt.current_hits));
-      svg.appendChild(r1);
-
-      svg.appendChild(svgEl("text", {
-        x: baseX + 16,
-        y: 118,
-        "text-anchor": "middle",
-        class: "svg-chart-label"
-      }, pt.label));
-    }
-    return svg;
-  }
-
-  function renderReconView(container, data) {
-    container.textContent = "";
-    var hdr = el("div", "page-header");
-    hdr.appendChild(el("h1", "page-title", msg("dashboard.page.recon", "Recon digest")));
-    hdr.appendChild(el("span", "page-meta tabular-nums", data.title || ""));
-    container.appendChild(hdr);
-
-    if (data.series && data.series.length > 0) {
-      var chartCard = el("section", "surface-card");
-      chartCard.appendChild(el("h2", "finding-card-title", msg("dashboard.section.recon_trend", "Seven-day activity")));
-      var legend = el("div", "chart-legend");
-      var s1Wrap = el("span", "");
-      s1Wrap.appendChild(el("span", "legend-swatch legend-series-1"));
-      s1Wrap.appendChild(document.createTextNode(msg("dashboard.chart.current_week", "Current 7 d")));
-      var s2Wrap = el("span", "");
-      s2Wrap.appendChild(el("span", "legend-swatch legend-series-2"));
-      s2Wrap.appendChild(document.createTextNode(msg("dashboard.chart.prior_week", "Prior 7 d")));
-      legend.appendChild(s1Wrap);
-      legend.appendChild(s2Wrap);
-      chartCard.appendChild(legend);
-      chartCard.appendChild(renderReconChartSVG(data.series));
-      container.appendChild(chartCard);
-    }
-
-    container.appendChild(el("h2", "section-heading", data.severity || "RECON"));
-
-    var rows = data.rows || [];
-    if (rows.length === 0) {
-      container.appendChild(el("div", "surface-card empty-state", msg("recon.empty", "No external decoy hits")));
-      return;
-    }
-
-    var tableCard = el("div", "surface-card recon-table-wrap");
-    var table = el("table", "recon-table");
-    var thead = document.createElement("thead");
-    var hr = document.createElement("tr");
-    hr.appendChild(el("th", "", msg("recon.col.asn", "ASN")));
-    hr.appendChild(el("th", "num-col", msg("recon.col.hits", "Hits")));
-    hr.appendChild(el("th", "", msg("recon.col.top_path", "Top path")));
-    hr.appendChild(el("th", "num-col", msg("recon.col.vs_last_week", "vs last week")));
-    thead.appendChild(hr);
-    table.appendChild(thead);
-
-    var tbody = document.createElement("tbody");
-    for (var i = 0; i < rows.length; i += 1) {
-      var tr = document.createElement("tr");
-      tr.appendChild(el("td", "mono", rows[i].asn));
-      tr.appendChild(el("td", "num-col tabular-nums", String(rows[i].hits)));
-      tr.appendChild(el("td", "mono", rows[i].top_path));
-      tr.appendChild(el("td", "num-col tabular-nums", rows[i].delta_label));
-      tbody.appendChild(tr);
-    }
-    table.appendChild(tbody);
-    tableCard.appendChild(table);
-    container.appendChild(tableCard);
-  }
-
-  /* ── SSE Live Stream Management ────────────────────────────────────────── */
-  function updateStreamPill(mode) {
-    var pill = document.getElementById("stream-status-pill");
-    var label = document.getElementById("stream-status-label");
-    if (!pill || !label) return;
-    pill.classList.remove("is-live", "is-paused");
-    if (mode === "live") {
-      pill.classList.add("is-live");
-      label.textContent = msg("dashboard.stream.live", "Live");
-    } else if (mode === "paused") {
-      pill.classList.add("is-paused");
-      label.textContent = msg("dashboard.stream.paused", "Paused");
-    } else {
-      label.textContent = msg("dashboard.stream.polling", "Polling");
-    }
-  }
-
-  function handleIncomingStreamEvent(rawEvent) {
-    if (state.streamPaused) return;
-    var ev;
-    try {
-      ev = JSON.parse(rawEvent.data);
-    } catch (_e) {
-      return;
-    }
-    if (!ev || ev.kind === "connected") return;
-    state.streamEvents.unshift(ev);
-    if (state.streamEvents.length > 200) {
-      state.streamEvents.length = 200;
-    }
-    if (state.activeRoute.kind === "defense") {
-      renderStreamFeedList(document.getElementById("defense-stream-feed"));
-    }
-    if (state.streamRefreshTimer) return;
-    state.streamRefreshTimer = window.setTimeout(function () {
-      state.streamRefreshTimer = null;
-      if (state.activeRoute.kind === "defense") {
-        refreshDefenseQuietly();
-      } else if (state.activeRoute.kind === "topology") {
-        fetchJSON("/api/v1/topology")
-          .then(function (payload) {
-            if (state.activeRoute.kind === "topology" && topologySignature(payload) !== state.topologySig) {
-              renderTopologyView(document.getElementById("view-content"), payload);
-            }
-          })
-          .catch(function () { return; });
-      }
-    }, 600);
-  }
-
-  function initEventStream() {
-    var params = new URLSearchParams(window.location.search || "");
-    if (params.get("stream") === "off" || (window.navigator && window.navigator.webdriver)) {
-      updateStreamPill("paused");
-      return;
-    }
-    if (typeof window.EventSource !== "function" || state.streamSource) {
-      return;
-    }
-    try {
-      var es = new window.EventSource("/api/v1/stream");
-      state.streamSource = es;
-      es.addEventListener("connected", function () {
-        if (!state.streamPaused) updateStreamPill("live");
-      });
-      ["intrusion", "anomaly_wake", "enforcement_update", "mission_progress", "audit_complete", "info"].forEach(function (evName) {
-        es.addEventListener(evName, handleIncomingStreamEvent);
-      });
-      es.onerror = function () {
-        if (es.readyState === 2 || (window.EventSource && es.readyState === window.EventSource.CLOSED)) {
-          es.close();
-          state.streamSource = null;
-          if (!state.streamPaused) updateStreamPill("polling");
-          return;
-        }
-        if (!state.streamPaused) updateStreamPill("polling");
-      };
-    } catch (_e) {
-      updateStreamPill("polling");
-    }
-  }
-
-  /* ── Router & Global Bindings ──────────────────────────────────────────── */
-  function resolveRoute(pathname, search) {
-    if (pathname.indexOf("/findings/") === 0) {
-      var id = decodeURIComponent(pathname.slice("/findings/".length)).replace(/\/+$/, "");
-      if (id) {
-        return { kind: "finding_detail", id: id, nav: "findings" };
-      }
-    }
-    var params = new URLSearchParams(search || "");
-    var v = params.get("view") || "overview";
-    if (v === "topology" || v === "findings" || v === "defense" || v === "traps" || v === "recon") {
-      return { kind: v, nav: v };
-    }
-    return { kind: "overview", nav: "overview" };
-  }
-
-  var navigation = 0;
-  function navigateTo(url, pushHistory) {
-    var request = ++navigation;
-    var parsed = new URL(url, window.location.origin);
-    if (pushHistory) {
-      window.history.pushState({}, "", parsed.pathname + parsed.search);
-    }
-    var route = resolveRoute(parsed.pathname, parsed.search);
-    state.activeRoute = route;
-    setActiveNav(route.nav);
-
-    var container = document.getElementById("view-content");
-    if (!container) {
-      return;
-    }
-
-    setLoading(true);
-    var endpoint = "/api/v1/overview";
-    if (route.kind === "topology") {
-      endpoint = "/api/v1/topology";
-    } else if (route.kind === "findings") {
-      endpoint = "/api/v1/findings";
-    } else if (route.kind === "finding_detail") {
-      endpoint = "/api/v1/findings/" + encodeURIComponent(route.id);
-    } else if (route.kind === "defense") {
-      endpoint = "/api/v1/defense";
-    } else if (route.kind === "traps") {
-      endpoint = "/api/v1/traps";
-    } else if (route.kind === "recon") {
-      endpoint = "/api/v1/recon";
-    }
-
-    Promise.all([loadI18n(), fetchJSON(endpoint)])
-      .then(function (results) {
-        if (request !== navigation) return;
-        var payload = results[1];
-        if (route.kind === "topology") {
-          state.topologyViewBox = null;
-          renderTopologyView(container, payload);
-        } else if (route.kind === "findings") {
-          renderFindingsView(container, payload);
-        } else if (route.kind === "finding_detail") {
-          renderFindingDetailView(container, payload);
-        } else if (route.kind === "defense") {
-          renderDefenseView(container, payload);
-        } else if (route.kind === "traps") {
-          renderTrapsView(container, payload);
-        } else if (route.kind === "recon") {
-          renderReconView(container, payload);
-        } else {
-          renderOverviewView(container, payload);
-        }
-        setLoading(false);
-        if (pushHistory) window.scrollTo(0, 0);
-      })
-      .catch(function (err) {
-        if (request !== navigation) return;
-        setLoading(false);
-        if (err && err.status === 404) {
-          showOperationalError(container, msg("dashboard.state.not_found", "Finding not found"));
-        } else {
-          showOperationalError(container, msg("dashboard.state.load_failed", "Telemetry load failed"));
-        }
-      });
-  }
-
-  function openSheet(open) {
-    var backdrop = document.getElementById("appearance-backdrop");
-    if (!backdrop) {
-      return;
-    }
-    if (backdrop.hidden === !open) return;
-    backdrop.hidden = !open;
-    var shell = document.querySelector(".app-shell");
-    if (shell) shell.inert = open;
-    var focusTarget = document.getElementById(open ? "btn-close-sheet" : "btn-appearance");
-    if (focusTarget) focusTarget.focus();
-  }
-
-  function bindGlobalEvents() {
-    document.addEventListener("click", function (ev) {
-      var copyBtn = ev.target.closest ? ev.target.closest(".remediation-block .copy-cmd-btn") : null;
-      if (copyBtn) {
-        var cmds = copyBtn.getAttribute("data-commands") || "";
-        if (cmds && navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(cmds).then(function () {
-            var copiedText = msg("dashboard.action.copied", "Copied");
-            copyBtn.setAttribute("title", copiedText);
-            copyBtn.setAttribute("aria-label", copiedText);
-          });
-        }
-        return;
-      }
-
-      var findingLink = ev.target.closest ? ev.target.closest("a[data-nav-finding]") : null;
-      if (findingLink && ev.button === 0 && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && !ev.altKey) {
-        ev.preventDefault();
-        navigateTo(findingLink.getAttribute("href"), true);
-        return;
-      }
-
-      var viewLink = ev.target.closest ? ev.target.closest("a[data-view-link], a.nav-tab[data-view]") : null;
-      if (viewLink && ev.button === 0 && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && !ev.altKey) {
-        ev.preventDefault();
-        navigateTo(viewLink.getAttribute("href"), true);
-        return;
-      }
-
-      var themeBtn = ev.target.closest ? ev.target.closest("[data-set-theme]") : null;
-      if (themeBtn) {
-        applyAppearance(
-          themeBtn.getAttribute("data-set-theme"),
-          readAppearancePreference("kyuu.accent", "data-accent"),
-          readAppearancePreference("kyuu.accentStyle", "data-accent-style")
-        );
-        return;
-      }
-
-      var accentBtn = ev.target.closest ? ev.target.closest("[data-set-accent]") : null;
-      if (accentBtn) {
-        applyAppearance(
-          readAppearancePreference("kyuu.theme", "data-theme"),
-          accentBtn.getAttribute("data-set-accent"),
-          readAppearancePreference("kyuu.accentStyle", "data-accent-style")
-        );
-        return;
-      }
-
-      var styleBtn = ev.target.closest ? ev.target.closest("[data-set-style]") : null;
-      if (styleBtn) {
-        applyAppearance(
-          readAppearancePreference("kyuu.theme", "data-theme"),
-          readAppearancePreference("kyuu.accent", "data-accent"),
-          styleBtn.getAttribute("data-set-style")
-        );
-      }
-    });
-
-    var btnSidebar = document.getElementById("btn-sidebar-toggle");
-    if (btnSidebar) {
-      btnSidebar.addEventListener("click", function () {
-        var shell = document.querySelector(".app-shell");
-        if (!shell) return;
-        var collapsed = shell.classList.toggle("is-sidebar-collapsed");
-        safeStorageSet("kyuu.sidebar", collapsed ? "collapsed" : "expanded");
-      });
-    }
-
-    var btnApp = document.getElementById("btn-appearance");
-    if (btnApp) {
-      btnApp.addEventListener("click", function () {
-        openSheet(true);
-      });
-    }
-
-    var btnClose = document.getElementById("btn-close-sheet");
-    if (btnClose) {
-      btnClose.addEventListener("click", function () {
-        openSheet(false);
-      });
-    }
-
-    var backdrop = document.getElementById("appearance-backdrop");
-    if (backdrop) {
-      backdrop.addEventListener("click", function (ev) {
-        if (ev.target === backdrop) {
-          openSheet(false);
-        }
-      });
-    }
-
-    var btnRefresh = document.getElementById("btn-refresh");
-    if (btnRefresh) {
-      btnRefresh.addEventListener("click", function () {
-        navigateTo(window.location.pathname + window.location.search, false);
-      });
-    }
-
-    document.addEventListener("keydown", function (ev) {
-      if (ev.key === "Escape") {
-        openSheet(false);
-      }
-    });
-
-    window.addEventListener("popstate", function () {
-      navigateTo(window.location.pathname + window.location.search, false);
-    });
-  }
-
-  document.addEventListener("DOMContentLoaded", function () {
-    initAppearance();
-    bindGlobalEvents();
-    state.activeRoute = resolveRoute(window.location.pathname, window.location.search);
-
-    if (document.getElementById("findings-search") ||
-        document.getElementById("topology-root") ||
-        document.getElementById("defense-root")) {
-      navigateTo(window.location.pathname + window.location.search, false);
-    } else {
-      loadI18n().catch(function () { return; });
-    }
-  });
-
-  window.addEventListener("load", function () {
-    window.setTimeout(initEventStream, 0);
-  });
-
-  window.addEventListener("pagehide", function () {
-    if (state.streamSource && typeof state.streamSource.close === "function") {
-      state.streamSource.close();
-      state.streamSource = null;
-    }
-  });
-})();
+  render();
+  listen();
+}
+start();

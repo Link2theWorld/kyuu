@@ -265,22 +265,6 @@ func TestTopologyEndpointSSRAndFiltering(t *testing.T) {
 	if len(filtered.Graph.Nodes) != 1 || filtered.Graph.Nodes[0].Host != "host-02" {
 		t.Fatalf("expected 1 filtered host-02 node, got %+v", filtered.Graph.Nodes)
 	}
-
-	// 3. SSR GET /?view=topology
-	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, newLoopbackRequest(http.MethodGet, "/?view=topology"))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /?view=topology status=%d", rec.Code)
-	}
-	htmlBody := rec.Body.String()
-	for _, must := range []string{`id="topology-root"`, `class="topology-svg"`, `Asset topology`} {
-		if !strings.Contains(htmlBody, must) {
-			t.Errorf("SSR topology view missing %q", must)
-		}
-	}
-	if strings.Contains(htmlBody, ` style="`) {
-		t.Errorf("SSR topology view contained inline style attribute")
-	}
 }
 
 func TestDefenseReadOnlyDefaultFailClosedAndSSR(t *testing.T) {
@@ -340,16 +324,6 @@ func TestDefenseReadOnlyDefaultFailClosedAndSSR(t *testing.T) {
 		t.Fatalf("unexpected pending actions in read-only mode: %+v", def.PendingActions)
 	}
 
-	// SSR GET /?view=defense
-	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, newLoopbackRequest(http.MethodGet, "/?view=defense"))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /?view=defense status=%d", rec.Code)
-	}
-	if !strings.Contains(rec.Body.String(), `id="defense-root"`) || !strings.Contains(rec.Body.String(), "Read-only mode") {
-		t.Errorf("SSR defense view missing expected structure")
-	}
-
 	// Every mutating endpoint MUST fail closed with 405 Method Not Allowed when EnableInteractive=false.
 	for _, ep := range []string{
 		"/api/v1/enforcement/enf-pend-0001/approve",
@@ -360,6 +334,11 @@ func TestDefenseReadOnlyDefaultFailClosedAndSSR(t *testing.T) {
 		"/api/v1/missions/audit",
 		"/api/v1/missions/defend",
 		"/api/v1/missions/wake",
+		"/api/v1/chats",
+		"/api/v1/chats/c1/stop",
+		"/api/v1/settings/engine",
+		"/api/v1/settings/blocking",
+		"/api/v1/intrusions/0123456789ab/steps/0",
 	} {
 		req := httptest.NewRequest(http.MethodPost, ep, strings.NewReader(`{}`))
 		req.RemoteAddr = "127.0.0.1:54321"
@@ -592,12 +571,6 @@ func TestInteractiveRequiresLedgerAndRejectsLoopbackDNSRebinding(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Errorf("loopback Host %s expected 200 OK, got %d (body=%s)", host, rec.Code, rec.Body.String())
 		}
-	}
-
-	// 4. Verify app.js "Public" topology filter matches public_verified / public_inferred prefixes.
-	js := dashboard.EmbeddedAppJS()
-	if !strings.Contains(js, `indexOf("public") !== 0`) {
-		t.Error(`app.js topology "Public" filter must match exposure prefixes (public_verified / public_inferred)`)
 	}
 }
 

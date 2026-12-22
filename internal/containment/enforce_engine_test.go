@@ -704,3 +704,45 @@ func TestEnforcerAIApplicationActions(t *testing.T) {
 		t.Fatalf("AI app actions must not touch the host firewall: %v", h.host.reqs)
 	}
 }
+
+func TestEnforcerApproveOnlyAndSetMode(t *testing.T) {
+	ctx := context.Background()
+	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+	if err := h.e.SetMode(ctx, ModeApproveOnly, "dashboard"); err != nil {
+		t.Fatal(err)
+	}
+	rep := h.process(portCand("web-1", "ollama", 11434, core.RiskHigh, true))
+	if rep.Count(EventQueued) != 1 || len(h.host.reqs) != 0 {
+		t.Fatalf("approve_only must queue: %+v host=%v", rep.Outcomes, h.host.reqs)
+	}
+	if _, err := h.e.Approve(ctx, rep.Outcomes[0].Record.ID, "dashboard", "dashboard"); err != nil || len(h.host.reqs) == 0 {
+		t.Fatalf("approve: %v host=%v", err, h.host.reqs)
+	}
+	calls := len(h.host.reqs)
+	if err := h.e.SetMode(ctx, ModeObserve, "dashboard"); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := h.e.Status(ctx); err != nil || st.Active != 1 || len(h.host.reqs) != calls {
+		t.Fatalf("a mode change must keep active blocks: %+v %v", st, err)
+	}
+	if err := h.e.SetMode(ctx, ModeAuto, "dashboard"); err != nil {
+		t.Fatal(err)
+	}
+	if mode, _ := h.e.EffectiveMode(ctx); mode != ModeAuto {
+		t.Fatalf("mode: %s", mode)
+	}
+
+	// kyuu.yaml sets the loosest mode allowed, including for an override stored earlier.
+	strict := h.enforcer(ModeApproveOnly, core.EnforcementRules{})
+	for _, m := range []Mode{ModeAuto, "nonsense"} {
+		if err := strict.SetMode(ctx, m, "dashboard"); !errors.Is(err, ErrEnforcementInvalid) {
+			t.Fatalf("%s must be refused: %v", m, err)
+		}
+	}
+	if err := h.store.SetEnforcementState(ctx, EnforcementStateModeOverride, string(ModeAuto)); err != nil {
+		t.Fatal(err)
+	}
+	if mode, _ := strict.EffectiveMode(ctx); mode != ModeApproveOnly {
+		t.Fatalf("stored override loosened the mode: %s", mode)
+	}
+}

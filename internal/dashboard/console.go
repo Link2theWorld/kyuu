@@ -450,10 +450,14 @@ func (s *Server) recordConsoleLedger(action, target, actor string, detail map[st
 }
 
 func decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
+	return decodeJSONBody(w, r, dst, maxMutationBodyBytes)
+}
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any, limit int64) error {
 	if r.Body == nil {
 		return nil
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxMutationBodyBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
 		var maxErr *http.MaxBytesError
