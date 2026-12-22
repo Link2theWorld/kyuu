@@ -26,7 +26,7 @@ const (
 	ServerName = "kyuu-mcp-readonly"
 
 	// ServerVersion reports the KYUU v0.5 MCP capability version.
-	ServerVersion = "0.6.0"
+	ServerVersion = "0.7.0"
 
 	// maxMCPMessageBytes caps a single JSON-RPC frame (1 MiB) memory guardrails.
 	maxMCPMessageBytes = 1 << 20
