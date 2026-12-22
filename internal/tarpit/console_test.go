@@ -28,10 +28,13 @@ func withCookie(login *httptest.ResponseRecorder) func(*http.Request) {
 	}
 }
 
-// signInWeak signs in with an accepted default pair.
+// signInWeak signs in with the first accepted default pair.
 func signInWeak(t *testing.T, eng *Engine) *httptest.ResponseRecorder {
 	t.Helper()
-	for pair := range eng.console.weak {
+	for _, pair := range weakCredentials {
+		if !eng.console.weak[pair] {
+			continue
+		}
 		rec := send(eng, http.MethodPost, eng.templates.site.sessionRoute, `{"username":"`+pair[0]+`","password":"`+pair[1]+`"}`, nil)
 		if rec.Code != http.StatusOK || len(rec.Result().Cookies()) != 1 {
 			t.Fatalf("accepted pair returned %d %s", rec.Code, rec.Body.String())
