@@ -207,7 +207,7 @@ function route(x) {
     <div class="stop hit"><i>${icon(DECOY_ICON[x.decoy], 26)}</i><b>${t(x.decoy)}</b><span>${t('touched')}</span></div></div>`;
 }
 const story = (x) => t(x.decoy === 'dEnv' ? 'heroIntrusionSub' : 'heroDecoySub', { host: x.host });
-const steps = (x) => [t('step1', { host: x.host }), t('step2'), t('step3'), t('step4', { ip: x.ip })];
+const steps = (x) => [t('step1', { host: x.host }), t('step2', { ip: x.ip }), t('step3'), t('step4')];
 const doneCount = (x) => x.steps.filter(Boolean).length;
 const handOff = (what, label = t('askAI'), cls = ' small') =>
   (d.interactive ? html`<button class="btn${cls}" data-hand="${what}">${cls ? icon('chat', 18) : ''}${label}</button>` : '');
@@ -422,7 +422,7 @@ function side() {
   const open = d.intrusions.filter((x) => doneCount(x) < 4).length;
   const counts = { chat: chat.waiting(), intrusions: open, alerts: d.alerts.length };
   const tone = { chat: ' ask', intrusions: ' intr', alerts: '' };
-  put($('side'), html`<div class="brand">${mark(34, `beat${d.intrusion ? ' fast' : ''}`)}KYUU</div><nav class="nav">${PAGES.map((p) => html`<a href="#${p}"${p === ui.page ? html` aria-current="page"` : ''}>${icon(p, 21)}<span>${t(p)}</span>${counts[p] ? html`<span class="count${tone[p]}">${counts[p]}</span>` : ''}</a>`)}</nav>`);
+  put($('side'), html`<div class="brand">${mark(34, `beat${d.intrusion ? ' fast' : ''}`)}<span class="word" role="img" aria-label="KYUU"></span></div><nav class="nav">${PAGES.map((p) => html`<a href="#${p}"${p === ui.page ? html` aria-current="page"` : ''}>${icon(p, 21)}<span>${t(p)}</span>${counts[p] ? html`<span class="count${tone[p]}">${counts[p]}</span>` : ''}</a>`)}</nav>`);
 }
 
 document.addEventListener('click', async (e) => {

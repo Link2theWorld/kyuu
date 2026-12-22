@@ -89,9 +89,9 @@ const T = {
   // Response steps
   steps: ['处理步骤', 'Response steps', '대응 순서', '対応手順'],
   step1: ['隔离 {host}', 'Isolate {host}', '{host} 격리', '{host} を隔離'],
-  step2: ['更换密码', 'Change passwords', '비밀번호 교체', 'パスワードを変更'],
-  step3: ['检查登录记录', 'Review sign-ins', '로그인 기록 확인', 'ログイン履歴を確認'],
-  step4: ['封锁 {ip}', 'Block {ip}', '{ip} 차단', '{ip} をブロック'],
+  step2: ['封锁 {ip}', 'Block {ip}', '{ip} 차단', '{ip} をブロック'],
+  step3: ['更换密码', 'Change passwords', '비밀번호 교체', 'パスワードを変更'],
+  step4: ['检查登录记录', 'Review sign-ins', '로그인 기록 확인', 'ログイン履歴を確認'],
 
   // Decoys
   decoys: ['诱饵', 'Decoys', '미끼', 'おとり'],

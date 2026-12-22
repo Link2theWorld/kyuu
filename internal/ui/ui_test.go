@@ -344,7 +344,7 @@ func TestAllFiveComponentsPlainAndANSI(t *testing.T) {
 		"198.51.100.77",
 		"AS14061 · DE",
 		"hxxps[://]canary[.]example[.]com/t/abc",
-		"Isolate host · Rotate credentials · Review logins · Block source",
+		"Isolate host · Block source · Rotate credentials · Review logins",
 	} {
 		if !strings.Contains(alertPlain, expected) {
 			t.Errorf("IntrusionAlert missing %q:\n%s", expected, alertPlain)

@@ -142,7 +142,7 @@ docker build -t kyuu:v0.6.0 .
    User-Agent: python-requests/2.31.0
    Request: POST /canary/internal/tok_c064c017ae2a99eab8cc3722/sync
 
- Isolate host · Rotate credentials · Review logins · Block source
+ Isolate host · Block source · Rotate credentials · Review logins
 ```
 
 Findings route straight to the tools you already check: **Telegram, ntfy, Email, Discord, Slack, Microsoft Teams, PagerDuty, Linear, GitHub Issues, GitLab Issues, Jira Cloud, SARIF v2.1.0, JSONL, and self-contained HTML reports**.

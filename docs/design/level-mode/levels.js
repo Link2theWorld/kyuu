@@ -33,7 +33,7 @@ export const LEVELS = [
   },
   {
     n: 5, name: '抓人', icon: 'thief', goal: '有人用了假密码，抓住他',
-    title: '抓到了', learn: '先拦住他，再换密码，日志别删。', use: '打开「防护」，选一种拦截方式。',
+    title: '抓到了', learn: '先拦住他，再换密码，日志别删。', use: '启动控制台时加 <code>--dashboard-interactive</code>，再到「防护」选拦截方式。',
   },
 ];
 

@@ -129,7 +129,8 @@ svg { display: block; flex: none; }
 /* Shell */
 .shell { position: relative; display: grid; grid-template-columns: 224px minmax(0, 1fr); min-height: 100dvh; }
 .side { position: sticky; top: 0; height: 100dvh; padding: 22px 10px; background: var(--side); border-right: 1px solid var(--line); }
-.brand { display: flex; align-items: center; gap: 10px; padding: 0 10px 22px; font-size: 17px; font-weight: 600; letter-spacing: .14em; }
+.brand { display: flex; align-items: center; gap: 12px; padding: 0 10px 22px; }
+.word { width: 88px; height: 15px; background: currentColor; -webkit-mask: url(/assets/kyuu-wordmark.png) center / contain no-repeat; mask: url(/assets/kyuu-wordmark.png) center / contain no-repeat; }
 .mark { display: block; flex: none; object-fit: contain; }
 .nav { display: grid; gap: 4px; }
 .nav a { position: relative; display: flex; align-items: center; gap: 12px; height: 42px; padding: 0 12px; border-radius: 12px; font-weight: 600; }

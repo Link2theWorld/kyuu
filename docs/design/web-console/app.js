@@ -191,7 +191,7 @@ const VIEWS = {
   },
   intrusions() {
     const x = d.intrusion;
-    const steps = x ? [t('step1', { host: x.host }), t('step2'), t('step3'), t('step4', { ip: x.ip })] : [];
+    const steps = x ? [t('step1', { host: x.host }), t('step2', { ip: x.ip }), t('step3'), t('step4')] : [];
     const top = x
       ? `<section class="card hero intr c7"><div><div class="hero-line">${icon('heart', 36, 2, 'beat')}<h2>${t('heroIntrusion')}</h2></div><p>${t('heroIntrusionSub', { host: x.host })}</p></div>${route()}<div class="facts"><span>${ago(x.min)}</span><span><b>${x.ip}</b></span><span><b class="mono">${x.file}</b></span></div></section>
          <section class="card c5">${head('list', t('steps'), '', `<span class="pill go-end">${ui.done.size}/4</span>`)}<ol class="rows">${steps.map((s, i) => `<li><button class="step" data-step="${i}" aria-pressed="${ui.done.has(i)}"><i><span>${i + 1}</span>${icon('check', 17, 2.4)}</i>${s}</button></li>`).join('')}</ol><button class="btn small" data-hand="intr">${icon('chat', 18)}${t('askAI')}</button></section>`
@@ -275,7 +275,7 @@ function render() {
 function side() {
   const counts = { chat: chat.waiting(), intrusions: d.intrusion ? 1 : 0, alerts: d.alerts.length };
   const tone = { chat: ' ask', intrusions: ' intr', alerts: '' };
-  $('side').innerHTML = `<div class="brand">${mark(34, `beat${d.intrusion ? ' fast' : ''}`)}KYUU</div><nav class="nav">${PAGES.map((p) => `<a href="#${p}"${p === ui.page ? ' aria-current="page"' : ''}>${icon(p, 21)}<span>${t(p)}</span>${counts[p] ? `<span class="count${tone[p]}">${counts[p]}</span>` : ''}</a>`).join('')}</nav>`;
+  $('side').innerHTML = `<div class="brand">${mark(34, `beat${d.intrusion ? ' fast' : ''}`)}<span class="word" role="img" aria-label="KYUU"></span></div><nav class="nav">${PAGES.map((p) => `<a href="#${p}"${p === ui.page ? ' aria-current="page"' : ''}>${icon(p, 21)}<span>${t(p)}</span>${counts[p] ? `<span class="count${tone[p]}">${counts[p]}</span>` : ''}</a>`).join('')}</nav>`;
 }
 
 document.addEventListener('click', async (e) => {
