@@ -12,9 +12,11 @@ import (
 
 // Enforcement modes. Auto is the default: the deterministic classifier executes, queues, or refuses each action.
 const (
-	EnforcementModeAuto    = "auto"
-	EnforcementModeDryRun  = "dry_run"
-	EnforcementModeObserve = "observe"
+	EnforcementModeAuto = "auto"
+	// EnforcementModeApproveOnly queues every action until a person approves it.
+	EnforcementModeApproveOnly = "approve_only"
+	EnforcementModeDryRun      = "dry_run"
+	EnforcementModeObserve     = "observe"
 )
 
 // Enforcement TTL defaults and ceiling.
@@ -129,17 +131,19 @@ func (e EnforcementConfig) EffectiveMode() (string, error) {
 	return NormalizeEnforcementMode(e.Mode)
 }
 
-// NormalizeEnforcementMode maps accepted spellings to auto, dry_run, or observe.
+// NormalizeEnforcementMode maps accepted spellings to auto, approve_only, dry_run, or observe.
 func NormalizeEnforcementMode(raw string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", "auto":
 		return EnforcementModeAuto, nil
+	case "approve_only", "approve-only", "approve":
+		return EnforcementModeApproveOnly, nil
 	case "dry_run", "dry-run", "dryrun":
 		return EnforcementModeDryRun, nil
 	case "observe", "off":
 		return EnforcementModeObserve, nil
 	default:
-		return "", fmt.Errorf("core: enforcement.mode %q must be auto, dry_run, or observe", raw)
+		return "", fmt.Errorf("core: enforcement.mode %q must be auto, approve_only, dry_run, or observe", raw)
 	}
 }
 

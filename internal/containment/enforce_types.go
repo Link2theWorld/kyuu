@@ -17,7 +17,7 @@ import (
 // It is the default enforcement mode. The legacy containment Engine keeps using observe/dry_run/auto_contain.
 const ModeAuto Mode = "auto"
 
-// ParseEnforcementMode maps enforcement.mode spellings to ModeAuto, ModeDryRun, or ModeObserve.
+// ParseEnforcementMode maps enforcement.mode spellings to ModeAuto, ModeApproveOnly, ModeDryRun, or ModeObserve.
 func ParseEnforcementMode(raw string) (Mode, error) {
 	m, err := core.NormalizeEnforcementMode(raw)
 	if err != nil {
@@ -28,6 +28,8 @@ func ParseEnforcementMode(raw string) (Mode, error) {
 		return ModeObserve, nil
 	case core.EnforcementModeDryRun:
 		return ModeDryRun, nil
+	case core.EnforcementModeApproveOnly:
+		return ModeApproveOnly, nil
 	default:
 		return ModeAuto, nil
 	}

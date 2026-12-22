@@ -1,0 +1,177 @@
+// Chat page: conversations, the agent team and approvals. The server runs the agents; this file draws them.
+import { html, put } from './html.js';
+
+export const ROLES = ['surface', 'identity', 'deception', 'forensics', 'response'];
+const NAME = { lead: 'aLead', surface: 'aSurface', identity: 'aIdentity', deception: 'aDeception', forensics: 'aForensics', response: 'aResponse' };
+const DOING = { lead: 'gLead', surface: 'gSurface', identity: 'gIdentity', deception: 'gDeception', forensics: 'gForensics', response: 'gResponse' };
+const ICON = { surface: 'globe', identity: 'person', deception: 'file', forensics: 'box', response: 'wrench' };
+const STATUS = { idle: ['sIdle', ''], work: ['sWork', 'work'], done: ['sDone', 'good'], ask: ['sAsk', 'soon'], fail: ['sFail', 'soon'] };
+const QUESTIONS = { q1: 'check', q2: 'top', q3: 'intrusion', q4: 'fix' };
+const LINK = { alerts: 'seeAlerts', intrusions: 'steps', protection: 'protection' };
+const ACT = {
+  block_source: 'acSource', restrict_service_port: 'acPort', rate_limit_port: 'acRate', block_oob_egress: 'acEgress',
+  disable_chat_ui_item: 'acChat', block_gateway_key: 'acKey', waf_rule: 'acWaf',
+};
+// Enforcement states other than pending and active.
+const ENDED = {
+  rejected: 'rejected', rolled_back: 'undone', expired: 'xExpired', approval_expired: 'xLate',
+  drafted: 'xDraft', simulated: 'xDry', refused: 'xRefused', failed: 'xFailed',
+};
+
+export function createChat({ api, icon, mark, copy, alertById, when, onChange }) {
+  let t;
+  let d;
+  let list = [];
+  let current = blank();
+  let openAgent = null;
+  let history = false;
+  let latest = 0;
+  const c = { draft: '' };
+
+  function blank() {
+    return { id: '', title: '', running: false, agents: {}, messages: [] };
+  }
+  const actionById = (id) => d.actions.find((a) => a.id === id);
+  const line = (x) => x.raw ?? t(x.k, x.vars);
+
+  c.bind = (nextT, nextD) => { t = nextT; d = nextD; };
+
+  /* ---------- Data ---------- */
+  async function loadList() {
+    list = (await api('chats')).chats;
+  }
+  // Answers can arrive out of order. Only the newest request may change what is on screen.
+  async function show(request) {
+    const mine = ++latest;
+    const next = await request;
+    if (mine === latest) current = next;
+    return mine === latest;
+  }
+  async function open(id) {
+    if (!await show(api(`chats/${id}`))) return;
+    openAgent = null;
+    history = false;
+  }
+  c.load = async () => {
+    await loadList();
+    if (list.length) await open(list[0].id);
+  };
+  // The server says a conversation moved on.
+  c.changed = async (data) => {
+    await loadList();
+    if (data?.chat_id === current.id) await show(api(`chats/${current.id}`));
+    onChange();
+  };
+  async function send(text, topic, chatID) {
+    await show(api('chats', { text, topic, lang: document.documentElement.lang, chat_id: chatID }));
+    await loadList();
+  }
+  c.waiting = () => d.actions.filter((a) => a.status === 'pending').length;
+  // Hands an alert, an intrusion or the whole list to the team. An unfinished chat on the same topic is reopened.
+  c.hand = async (what) => {
+    const alert = alertById(what);
+    const topic = alert ? `alert:${what}` : what;
+    const known = topic === 'fix' ? null : list.find((v) => v.topic === topic);
+    if (known) return open(known.id);
+    const intr = d.intrusions.find((x) => `intrusion:${x.id}` === what);
+    return send(alert ? `${alert.host} · ${copy(alert).title}` : intr ? t('cIntrAsk', { host: intr.host }) : t('q4'), topic);
+  };
+  c.send = async () => {
+    const text = c.draft.trim();
+    if (!text || current.running) return;
+    await send(text, '', current.id);
+    c.draft = '';
+  };
+  // Returns true when the page has something new to draw, false when the server refused, and nothing
+  // when the click was for another page.
+  c.click = async (k, guard) => {
+    if (k.conv) return guard(() => open(k.conv));
+    if (k.ask) return guard(() => send(t(k.ask), QUESTIONS[k.ask], current.id));
+    if ('send' in k) return guard(c.send);
+    if ('stop' in k) return guard(async () => { await show(api(`chats/${current.id}/stop`, {})); await loadList(); });
+    if ('new' in k) { latest++; current = blank(); history = false; openAgent = null; }
+    else if ('history' in k) history = !history;
+    else if (k.agent) openAgent = openAgent === k.agent ? null : k.agent;
+    else return undefined;
+    return true;
+  };
+
+  /* ---------- Actions ---------- */
+  function actionTitle(a) {
+    const key = ACT[a.kind];
+    // A port subject reads "redis:6379" or "tcp/22(30/s)".
+    const port = a.subject.match(/[:/](\d+)/)?.[1];
+    const x = a.kind === 'restrict_service_port' || a.kind === 'rate_limit_port' ? port || a.subject : a.subject;
+    return key ? t(key, { host: a.target_id, x }) : a.subject || a.kind;
+  }
+  const verb = (a, v, label, cls) => html`<button class="${cls}" data-verb="${v}" data-id="${a.id}">${t(label)}</button>`;
+  // One enforcement action, always in its latest state.
+  c.action = (a) => {
+    if (!a) return '';
+    const title = actionTitle(a);
+    if (a.status === 'pending') {
+      return html`<div class="need"><span class="pill soon">${t('sAsk')}</span><b>${title}</b><p>${t('canUndo')}</p>${a.can_approve ? html`<div>${verb(a, 'approve', 'approve', 'btn')}${verb(a, 'deny', 'reject', 'btn quiet')}</div>` : ''}</div>`;
+    }
+    if (a.status === 'active') {
+      return html`<div class="did">${icon('okRing', 22)}<span><b>${title}</b>${a.expires_at ? html`<small>${t('lifts', { time: when(a.expires_at) })}</small>` : ''}</span>${a.can_rollback ? verb(a, 'rollback', 'undo', '') : ''}</div>`;
+    }
+    return html`<div class="did off">${icon(a.status === 'rolled_back' ? 'undo' : 'block', 20)}<span>${t(ENDED[a.status] || 'xFailed')} · ${title}</span></div>`;
+  };
+
+  /* ---------- Views ---------- */
+  const pill = (s) => html`<span class="pill ${STATUS[s][1]}">${t(STATUS[s][0])}</span>`;
+  const asking = (v) => (v.actions || []).some((id) => actionById(id)?.status === 'pending');
+  const stateOf = (v) => (v.running ? 'work' : asking(v) ? 'ask' : 'done');
+  const dot = { work: 'work', ask: 'soon', done: 'good' };
+  const cmd = (id) => {
+    const a = alertById(id);
+    return a?.cmd.length ? html`<div class="cmd"><h3>${a.host}</h3><pre class="mono">${a.cmd.join('\n')}</pre><button data-copy="${id}" aria-label="${t('copy')}" data-tip="${t('copy')}">${icon('copy', 19)}</button></div>` : '';
+  };
+
+  function message(m) {
+    const face = html`<i class="face">${mark(24)}</i>`;
+    if (m.k === 'me') return html`<div class="me">${line(m.text)}</div>`;
+    if (m.k === 'team') return html`<div class="out"><span>${t('teamOut', { n: m.roles.length })}</span>${m.roles.map((r) => html`<span class="chip">${icon(ICON[r], 15)}${t(NAME[r])}</span>`)}</div>`;
+    if (m.k === 'update') return html`<div class="upd"><i>${icon(ICON[m.role], 17)}</i><span><small>${t(NAME[m.role])}</small>${line(m.text)}</span>${icon('check', 17, 2.2)}</div>`;
+    if (m.k === 'action') return c.action(actionById(m.action));
+    const alert = alertById(m.alert);
+    const title = alert && m.text.k === 'lTop' ? copy(alert).title : line(m.text);
+    return html`<div class="says">${face}<div><p>${title}</p>${m.alert ? cmd(m.alert) : ''}${m.to ? html`<a class="seg" href="#${m.to}">${t(LINK[m.to])}${icon('chev', 16)}</a>` : ''}</div></div>`;
+  }
+  const log = () => (current.messages.length
+    ? current.messages.map(message)
+    : html`<div class="start"><i class="face">${mark(48, 'beat')}</i><h3>${t('say')}</h3><div>${Object.keys(QUESTIONS).map((x) => html`<button class="seg" data-ask="${x}">${t(x)}</button>`)}</div></div>`);
+  const convs = () => html`<button class="new" data-new>${icon('plus', 18, 2)}${t('newChat')}</button><ul>${list.map((v) => html`<li><button data-conv="${v.id}"${v.id === current.id ? html` aria-current="true"` : ''}><b>${v.title}</b><span><i class="dot ${dot[stateOf(v)]}"></i>${t(STATUS[stateOf(v)][0])}</span></button></li>`)}</ul>`;
+  const top = () => html`<button class="round hist" data-history aria-expanded="${history}" aria-label="${t('chats')}">${icon('list', 19)}</button><h2>${current.id ? current.title : t('newChat')}</h2>${current.id ? pill(stateOf(current)) : ''}`;
+  const team = () => html`<h2 class="head">${t('team')}</h2><ol class="tree">${['lead', ...ROLES].map((r) => {
+    const a = { s: 'idle', ...current.agents[r] };
+    // Response is done only when nothing waits for the person.
+    if (r === 'response' && a.s !== 'work' && asking(current)) a.s = 'ask';
+    const open = openAgent === r && a.tools?.length;
+    const text = a.text ? line(a.text) : a.s === 'work' ? t(DOING[r]) : '';
+    return html`<li class="${a.s}"><button data-agent="${r}" aria-expanded="${!!open}"><i>${r === 'lead' ? mark(26) : icon(ICON[r], 20)}</i><span><b>${t(NAME[r])}</b>${pill(a.s)}${text ? html`<small>${text}</small>` : ''}</span></button>${open ? html`<ul class="tools">${a.tools.map((x) => html`<li class="mono">${icon('check', 13, 2.2)}${x}</li>`)}</ul>` : ''}</li>`;
+  })}</ol>`;
+  const sendButton = () => (current.running
+    ? html`<button type="button" class="send stop" data-stop aria-label="${t('stop')}">${icon('stop', 18)}</button>`
+    : html`<button type="button" class="send" data-send aria-label="${t('send')}">${icon('up', 20, 2.2)}</button>`);
+
+  c.view = (menu, modeMenu, engineMenu) => html`<div class="chat${history ? ' show-history' : ''}"><aside class="card convs" id="convs" aria-label="${t('chats')}">${convs()}</aside>
+      <section class="card talk"><header id="talk-top">${top()}</header><div class="log" id="log" role="log">${log()}</div>
+        <div class="say"><textarea id="saybox" rows="1" maxlength="2000" placeholder="${t('say')}" aria-label="${t('say')}">${c.draft}</textarea><div class="say-bar">
+          ${modeMenu}${engineMenu}<span id="send">${sendButton()}</span></div></div></section>
+      <section class="card crew" id="crew">${team()}</section></div>`;
+  // New data repaints only the moving parts, so the text box keeps its caret and any IME input.
+  c.repaint = (find) => {
+    const box = find('log');
+    const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    const was = box.scrollTop;
+    put(find('convs'), convs());
+    put(find('talk-top'), top());
+    put(box, log());
+    put(find('crew'), team());
+    put(find('send'), sendButton());
+    box.scrollTop = atEnd ? box.scrollHeight : was;
+  };
+  c.toEnd = (find) => { find('log').scrollTop = find('log').scrollHeight; };
+  return c;
+}

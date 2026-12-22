@@ -31,6 +31,8 @@ type OrchestratorConfig struct {
 	SpecialistMaxSteps  int
 	MaxCompletionTokens int
 	Clock               func() time.Time
+	// OnTrace follows the mission live. See BlackboardConfig.OnTrace for its limits.
+	OnTrace func(TraceEvent)
 }
 
 // Orchestrator decomposes a single-target blue-team mission across six specialized agents
@@ -47,6 +49,7 @@ type Orchestrator struct {
 	specialistMaxSteps  int
 	maxCompletionTokens int
 	clock               func() time.Time
+	onTrace             func(TraceEvent)
 }
 
 // NewOrchestrator constructs an Orchestrator from opts.
@@ -74,6 +77,7 @@ func NewOrchestrator(opts OrchestratorConfig) *Orchestrator {
 		specialistMaxSteps:  specSteps,
 		maxCompletionTokens: opts.MaxCompletionTokens,
 		clock:               clk,
+		onTrace:             opts.OnTrace,
 	}
 }
 
@@ -111,6 +115,7 @@ func (o *Orchestrator) RunMission(ctx context.Context, req MissionRequest) (*Mis
 		EncryptForensicBundle: req.EncryptForensicBundle,
 		MissionTokenBudget:    req.MissionTokenBudget,
 		Clock:                 missionClock,
+		OnTrace:               o.onTrace,
 	})
 
 	bb.AppendTrace(RoleCommander, TraceMissionStarted, 0, "", fmt.Sprintf("Mission %s started in mode %s", bb.MissionID(), bb.Mode()), map[string]string{

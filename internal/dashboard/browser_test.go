@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
 )
 
-// Use the same read-only HTTP handlers as kyuu serve, with an in-memory store.
-// The browser never connects to a deployed KYUU instance. The extra script is
-// served only by this test, as part of the same-origin app.js response.
+// Use the same HTTP handlers as kyuu serve, with an in-memory store. The extra script is served only by
+// this test, as part of the same-origin app.js response.
 func TestDashboardBrowser(t *testing.T) {
 	if testing.Short() {
 		t.Skip("browser integration")
@@ -33,51 +33,75 @@ func TestDashboardBrowser(t *testing.T) {
 		t.Skip("Chrome or Chromium is not installed")
 	}
 	st, _, _ := seedTestStore(t)
-	handler, err := dashboard.NewServer(dashboard.Config{
-		Store: st,
-		Now:   func() time.Time { return fixedNow },
-	})
+	hostile := core.ComputeFingerprint("secrets.env_leak", "host-04", "x")
+	if _, err := st.UpsertPartialScanFindings(context.Background(), []core.Finding{{
+		ID: hostile, Fingerprint: hostile, RuleID: "secrets.env_leak", Severity: core.RiskCritical, Status: core.StatusNew,
+		Title:         `<img src=x onerror="document.title='owned'">`,
+		Asset:         core.Asset{ID: "host-04", Host: `h"><svg onload=alert(1)>`, Scope: core.AssetScopeHost},
+		AIExplanation: `<script>document.title='owned'</script>`,
+		FirstSeenAt:   fixedNow, LastSeenAt: fixedNow,
+	}}, fixedNow, func(core.Finding) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	readOnly, err := dashboard.NewServer(dashboard.Config{Store: st, Now: func() time.Time { return fixedNow }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/stream" {
-			// Terminate SSE cleanly under headless Chromium --virtual-time-budget so virtual time never pauses.
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		if r.URL.Path == "/assets/app.js" {
-			w.Header().Set("Content-Type", "text/javascript")
-			fmt.Fprint(w, browserStorageSetup)
-			fmt.Fprintln(w, dashboard.EmbeddedAppJS())
-			fmt.Fprint(w, browserChecks)
-			return
-		}
-		handler.ServeHTTP(w, r)
-	}))
-	defer srv.Close()
+	empty, err := dashboard.NewServer(dashboard.Config{Store: openEmptyStore(t), Now: func() time.Time { return fixedNow }})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for _, tc := range []struct {
-		name    string
-		theme   string
-		storage string
-		width   int
+		name  string
+		query string
+		width int
+		chat  bool
+		empty bool
 	}{
-		{"light", "light", "normal", 1360},
-		{"dark", "dark", "normal", 390},
-		{"empty-storage", "dark", "empty", 1360},
-		{"blocked-storage", "dark", "blocked", 1360},
+		{name: "light", query: "theme=light&lang=zh", width: 1360},
+		{name: "phone-dark", query: "theme=dark&lang=en", width: 500},
+		{name: "blocked-storage", query: "theme=light&lang=ja&storage=blocked", width: 1360},
+		{name: "empty", query: "lang=ko", width: 1360, empty: true},
+		{name: "chat", query: "lang=zh", width: 1360, chat: true},
+		{name: "chat-phone", query: "lang=ja&theme=dark", width: 500, chat: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+			t.Parallel()
+			handler := readOnly
+			switch {
+			case tc.chat:
+				handler, _ = newChatServer(t, &stubChat{})
+			case tc.empty:
+				handler = empty
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/stream":
+					// End the stream so headless Chromium's virtual time never waits for it.
+					w.WriteHeader(http.StatusNoContent)
+				case "/assets/app.js":
+					w.Header().Set("Content-Type", "text/javascript")
+					fmt.Fprintln(w, dashboard.EmbeddedScripts()["app.js"])
+					fmt.Fprint(w, browserChecks)
+				case "/assets/i18n.js": // runs before app.js reads storage
+					w.Header().Set("Content-Type", "text/javascript")
+					fmt.Fprintln(w, dashboard.EmbeddedScripts()["i18n.js"])
+					fmt.Fprint(w, browserStorageSetup)
+				default:
+					handler.ServeHTTP(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, chrome, "--headless", "--disable-background-networking",
 				"--disable-extensions", "--no-first-run", "--user-data-dir="+t.TempDir(),
 				fmt.Sprintf("--window-size=%d,1024", tc.width),
-				"--virtual-time-budget=12000", "--dump-dom",
-				srv.URL+"/?theme="+tc.theme+"&accent=blue&style=soft&storage="+tc.storage+"&stream=off")
+				"--virtual-time-budget=20000", "--dump-dom", srv.URL+"/?"+tc.query)
 			out, err := cmd.CombinedOutput()
-			if err != nil && os.Getenv("KYUU_DASHBOARD_SCREENSHOTS") == "" {
+			if err != nil {
 				msg := strings.ToLower(string(out))
 				if strings.Contains(msg, "no usable sandbox") || strings.Contains(msg, "running as root without --no-sandbox") {
 					t.Skip("no browser sandbox available")
@@ -87,7 +111,7 @@ func TestDashboardBrowser(t *testing.T) {
 				if start := strings.Index(string(out), "<html"); start >= 0 {
 					out = out[start:]
 				}
-				t.Fatalf("Chrome check %v: %s", err, out[:min(len(out), 2500)])
+				t.Fatalf("Chrome check %v: %s", err, out[:min(len(out), 600)])
 			}
 		})
 	}
@@ -105,7 +129,7 @@ func TestDashboardBrowser(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
-			handler.ServeHTTP(w, r)
+			readOnly.ServeHTTP(w, r)
 		}))
 		defer preview.Close()
 		for _, theme := range []string{"light", "dark"} {
@@ -113,7 +137,7 @@ func TestDashboardBrowser(t *testing.T) {
 			path := filepath.Join(dir, "dashboard-"+theme+".png")
 			cmd := exec.CommandContext(ctx, chrome, "--headless", "--disable-background-networking",
 				"--disable-extensions", "--no-first-run", "--user-data-dir="+t.TempDir(),
-				"--window-size=1360,1010", "--hide-scrollbars", "--screenshot="+path, preview.URL+"/?theme="+theme+"&stream=off")
+				"--window-size=1360,1010", "--hide-scrollbars", "--virtual-time-budget=4000", "--screenshot="+path, preview.URL+"/?lang=en&theme="+theme)
 			out, err := cmd.CombinedOutput()
 			cancel()
 			if err != nil {
@@ -125,79 +149,96 @@ func TestDashboardBrowser(t *testing.T) {
 
 const browserStorageSetup = `
 if (new URLSearchParams(location.search).get("storage") === "blocked") {
-  Storage.prototype.getItem = Storage.prototype.setItem = function () {
-    throw new DOMException("Storage access denied", "SecurityError");
-  };
+  Object.defineProperty(window, "localStorage", { get() { throw new DOMException("Storage access denied", "SecurityError"); } });
 }
 `
 
+// Runs inside app.js, so it can see the module's own state.
 const browserChecks = `
-window.addEventListener("load", async function () {
+(async () => {
   const root = document.documentElement;
-  const get = sel => document.querySelector(sel);
+  const get = (sel) => document.querySelector(sel);
+  const all = (sel) => [...document.querySelectorAll(sel)];
   const check = (yes, message) => { if (!yes) throw new Error(message); };
-  const checkWidth = () => check(root.scrollWidth <= root.clientWidth + 1, "overflow " + location.search);
-  const visit = async (name, selector) => {
-    const before = get("#view-content").firstElementChild;
-    const link = name === "detail" ? ".finding-card-title a" : '.nav-tab[data-view="' + name + '"]';
-    get(link).click();
-    for (let n = 0; n < 200; n++) {
-      if (!get("#view-content").hidden && get("#view-content").firstElementChild !== before) break;
-      await new Promise(resolve => setTimeout(resolve, 20));
+  const until = async (test, message) => {
+    for (let n = 0; n < 250; n++) {
+      if (test()) return;
+      await new Promise((done) => setTimeout(done, 20));
     }
-    check(get(selector), "missing " + name);
-    checkWidth();
+    throw new Error("timed out: " + message);
   };
+  const sound = (where) => {
+    check(root.scrollWidth <= root.clientWidth + 1, "overflow on " + where + " " + root.scrollWidth + ">" + root.clientWidth);
+    check(!/undefined|NaN|\[object|\{\w+\}/.test(document.body.innerText), "broken text on " + where + ": " + document.body.innerText.match(/.{0,30}(undefined|NaN|\[object|\{\w+\}).{0,30}/)?.[0]);
+    check(!all("#page button, #top button").some((b) => !b.innerText.trim() && !b.ariaLabel), "unnamed button on " + where);
+    check(!get("img[src=x], svg[onload], main script") && document.title !== "owned", "injected markup on " + where);
+  };
+  const visit = async (page) => {
+    get('.nav a[href="#' + page + '"]').click();
+    await until(() => document.body.dataset.page === page, page);
+    sound(page + " " + ui.lang);
+  };
+  window.addEventListener("error", (e) => { root.dataset.review = "error: " + e.message; });
   try {
-    check(get(".report-columns") && get(".finding-row") && get(".zt-law-item"), "initial report");
-    checkWidth();
-    const params = new URLSearchParams(location.search);
-    const expected = params.get("theme");
-    check(root.dataset.theme === expected, "theme");
-    const left = get(".priorities").getBoundingClientRect();
-    const right = get(".score-panel").getBoundingClientRect();
-    check(innerWidth <= 760 ? right.top >= left.bottom : right.left >= left.right, "column layout");
-    get(".intrusion-header").click();
-    check(get(".incident").open, "alert");
-    checkWidth();
-    get("#btn-appearance").click();
-    check(!get("#appearance-backdrop").hidden, "appearance");
-    const storage = params.get("storage");
-    const checkAppearance = (theme, accent, style) => {
-      check(root.dataset.theme === theme && root.dataset.accent === accent && root.dataset.accentStyle === style,
-        "appearance expected " + [theme, accent, style] + ", got " + [root.dataset.theme, root.dataset.accent, root.dataset.accentStyle]);
-      if (storage === "normal") {
-        check(localStorage.getItem("kyuu.theme") === theme && localStorage.getItem("kyuu.accent") === accent &&
-          localStorage.getItem("kyuu.accentStyle") === style, "saved appearance");
-      } else if (storage === "empty") {
-        localStorage.clear();
+    await until(() => document.body.dataset.page, "first render");
+    const query = new URLSearchParams(location.search);
+    check(root.dataset.theme === (query.get("theme") || "light"), "theme");
+    check(root.lang.startsWith(query.get("lang")), "language " + root.lang);
+    const logo = get(".brand img.mark.beat");
+    await logo.decode();
+    check(logo.naturalWidth > 0, "logo");
+    check(getComputedStyle(logo).animationName === "beat" || matchMedia("(prefers-reduced-motion: reduce)").matches, "heartbeat");
+
+    for (const { id } of LANGS) {
+      get('[data-menu="lang"]').click();
+      get('[data-lang="' + id + '"]').click();
+      check(ui.lang === id, "switch to " + id);
+      for (const page of PAGES) await visit(page);
+    }
+    const before = ui.theme;
+    get("[data-theme-toggle]").click();
+    check(root.dataset.theme !== before, "theme switch");
+    if (query.get("storage") !== "blocked") check(localStorage.kyuuTheme === ui.theme && localStorage.kyuuLang === ui.lang, "choices are not kept");
+
+    await visit("alerts");
+    if (d.alerts.length) {
+      get('[data-urgency="soon"]').click();
+      check(all("#page .rows > li").length === d.alerts.filter((a) => a.u === "soon").length, "urgency filter");
+      get('[data-urgency="all"]').click();
+      for (const a of d.alerts) {
+        get('button[data-open="' + a.id + '"]').click();
+        check(!a.cmd.length || get("#page .more .cmd pre").textContent === a.cmd.join("\n"), "commands of " + a.id);
+        check(!a.ai || !get("#page .more .note p").children.length, "AI text is markup");
       }
-    };
-    const nextTheme = expected === "dark" ? "light" : "dark";
-    checkAppearance(expected, "blue", "soft");
-    get('[data-set-theme="' + nextTheme + '"]').click();
-    checkAppearance(nextTheme, "blue", "soft");
-    get('[data-set-accent="green"]').click();
-    checkAppearance(nextTheme, "green", "soft");
-    get('[data-set-style="tinted"]').click();
-    checkAppearance(nextTheme, "green", "tinted");
-    get("#btn-close-sheet").click();
-    await visit("findings", "#findings-search");
-    const field = get("#findings-search");
-    field.value = "redis";
-    field.dispatchEvent(new Event("input"));
-    check(document.querySelectorAll(".finding-card").length === 1, "filter");
-    await visit("detail", ".page-header [data-view-link]");
-    check(get(".remediation-block .copy-cmd-btn"), "detail");
-    await visit("topology", ".topology-svg");
-    await visit("defense", "#defense-root");
-    await visit("traps", ".diff-box");
-    await visit("recon", ".recon-chart-svg");
-    await visit("overview", ".score-panel");
-    check(get(".finding-row") && get(".zt-law-item"), "refreshed report");
-    root.dataset.review = "passed";
+      sound("open alert");
+    }
+    await visit("overview");
+    check(!!get(".hero.intr") === !!d.intrusion, "intrusion card");
+
+    await visit("chat");
+    if (!d.interactive) check(!get("#saybox") && !get("[data-hand]"), "read-only page offers controls");
+    else {
+      get('[data-ask="q1"]').click();
+      await until(() => all("#log .me").length === 1, "message");
+      sound("conversation");
+      check(get("#log .says p").textContent.includes("<img"), "raw text");
+      get('[data-agent="surface"]').click();
+      await until(() => get(".tools li")?.textContent.includes("audit_surface_exposure"), "tools");
+      const box = get("#saybox");
+      box.value = "busy";
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+      get("[data-send]").click();
+      await until(() => !$("tip").hidden, "refusal");
+      check(get("#saybox").value === "busy", "the refused message was lost");
+      await visit("intrusions");
+      get('[data-step="0"]').click();
+      await until(() => get('[data-step="0"]').ariaPressed === "true", "step");
+      await visit("protection");
+      check(all("[data-mode]").length === 3, "blocking modes");
+    }
+    root.dataset.review ||= "passed";
   } catch (error) {
     root.dataset.review = String(error);
   }
-});
+})();
 `

@@ -994,7 +994,30 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		})
 		defer dashConsole.Close()
 
-		builtDash, dErr := dashboard.NewServer(dashboard.Config{
+		var builtDash *dashboard.Server
+		// A nil interface keeps the chat routes closed on a read-only console.
+		var chat dashboard.ChatController
+		if dashboardInteractive {
+			dashChat, err := newDashboardChat(dashboardChatConfig{
+				ParentCtx: ctx,
+				Global:    g,
+				Config:    cfg,
+				Store:     st,
+				Vault:     vault,
+				Ledger:    ledger,
+				EnforceRT: enforceRT,
+				Publish:   publishDashEvent,
+				Home:      func(ctx context.Context) (dashboard.HomeResponse, error) { return builtDash.Home(ctx) },
+			})
+			if err != nil {
+				return err
+			}
+			defer dashChat.Close()
+			chat = dashChat
+		}
+
+		var dErr error
+		builtDash, dErr = dashboard.NewServer(dashboard.Config{
 			Store:             st,
 			Vault:             vault,
 			Ledger:            ledger,
@@ -1007,6 +1030,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			Now:               g.Now,
 			EnableInteractive: dashboardInteractive,
 			Console:           dashConsole,
+			Chat:              chat,
 			ZeroTrustEvaluator: func(eval core.EvalContext, fs []core.Finding) core.ZeroTrustScore {
 				return ztv2.EvaluateAllLaws(ctx, eval, fs)
 			},

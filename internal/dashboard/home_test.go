@@ -1,0 +1,337 @@
+package dashboard_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/dashboard"
+	"github.com/Link2theWorld/kyuu/internal/security"
+)
+
+func getHome(t *testing.T, cfg dashboard.Config) dashboard.HomeResponse {
+	t.Helper()
+	srv, err := dashboard.NewServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, newLoopbackRequest(http.MethodGet, "/api/v1/home"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/home = %d: %s", rec.Code, rec.Body.String())
+	}
+	var home dashboard.HomeResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &home); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+func TestHomeSummarisesTheStore(t *testing.T) {
+	st, crit, orphan := seedTestStore(t)
+	home := getHome(t, dashboard.Config{Store: st, Now: func() time.Time { return fixedNow }})
+
+	if home.Interactive || home.Engine != "rules" || len(home.Engines) != 0 {
+		t.Errorf("read-only console reports interactive=%t engine=%q engines=%v", home.Interactive, home.Engine, home.Engines)
+	}
+	// The self-test and the scanner leak are not intrusions.
+	if len(home.Intrusions) != 1 {
+		t.Fatalf("intrusions = %+v", home.Intrusions)
+	}
+	x := home.Intrusions[0]
+	if x.ID != dashboard.IntrusionID("host-02", "198.51.100.77") || x.Host != "host-02" || x.IP != "198.51.100.77" || x.Country != "DE" || x.Decoy != "dEnv" || x.File != ".env.backup" || x.Count != 1 || len(x.Steps) != 4 {
+		t.Errorf("intrusion = %+v", x)
+	}
+	if len(home.Alerts) != 7 || home.Alerts[0].ID != crit.ShortID() || home.Alerts[0].Urgency != "now" || home.Alerts[1].ID != orphan.ShortID() || home.Alerts[1].Urgency != "soon" || home.Alerts[6].Urgency != "later" {
+		t.Errorf("alerts are not ordered by urgency: %+v", home.Alerts)
+	}
+	if home.Probes != 2 || len(home.Hours) != 24 || len(home.Days) != 7 {
+		t.Errorf("probes=%d hours=%d days=%d", home.Probes, len(home.Hours), len(home.Days))
+	}
+	sum := 0
+	for _, n := range home.Hours {
+		sum += n
+	}
+	if sum != home.Probes {
+		t.Errorf("hourly probes add up to %d, want %d", sum, home.Probes)
+	}
+	if len(home.Decoys) != 2 || len(home.Laws) != 6 {
+		t.Errorf("decoys=%d laws=%d", len(home.Decoys), len(home.Laws))
+	}
+}
+
+// Empty lists must be [] rather than null: the page reads them without checks.
+func TestHomeOfAnEmptyStoreHasNoNulls(t *testing.T) {
+	st := openEmptyStore(t)
+	srv, err := dashboard.NewServer(dashboard.Config{Store: st, Now: func() time.Time { return fixedNow }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, newLoopbackRequest(http.MethodGet, "/api/v1/home"))
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	for name, v := range raw {
+		if string(v) == "null" && name != "score" {
+			t.Errorf("%s is null", name)
+		}
+	}
+}
+
+// Every language of every copy entry must be filled in and use the same variables.
+func TestConsoleCopyIsCompleteInFourLanguages(t *testing.T) {
+	js := dashboard.EmbeddedScripts()["i18n.js"]
+	entry := regexp.MustCompile(`(?m)^  '?([\w:]+)'?: \[(.*)\],$`)
+	text := regexp.MustCompile(`'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"`)
+	variable := regexp.MustCompile(`\{\w+\}`)
+	entries := entry.FindAllStringSubmatch(js, -1)
+	if len(entries) < 150 {
+		t.Fatalf("found only %d copy entries", len(entries))
+	}
+	for _, e := range entries {
+		all := text.FindAllStringSubmatch(e[2], -1)
+		if len(all) != 4 {
+			t.Errorf("%s has %d languages, want 4", e[1], len(all))
+			continue
+		}
+		vars := func(i int) map[string]bool {
+			out := make(map[string]bool)
+			for _, v := range variable.FindAllString(all[i][1]+all[i][2], -1) {
+				out[v] = true
+			}
+			return out
+		}
+		want := vars(0)
+		for i := range all {
+			got := vars(i)
+			same := len(got) == len(want)
+			for v := range want {
+				same = same && got[v]
+			}
+			if all[i][1]+all[i][2] == "" || !same {
+				t.Errorf("%s in language %d: %q does not match %q", e[1], i, all[i][0], all[0][0])
+			}
+			if strings.ContainsAny(all[i][0], "!！") {
+				t.Errorf("%s shouts: %s", e[1], all[i][0])
+			}
+		}
+	}
+}
+
+type stubChat struct {
+	mu     sync.Mutex
+	calls  []string
+	mode   string
+	engine string
+	steps  map[string]dashboard.IntrusionProgress
+	chats  []dashboard.Chat
+}
+
+func (s *stubChat) log(parts ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, strings.Join(parts, " "))
+}
+
+func (s *stubChat) Engines() (string, []dashboard.ChatEngine) {
+	return "claude-code", []dashboard.ChatEngine{{ID: "claude-code", State: "ready"}, {ID: "codex", State: "missing"}, {ID: "rules", State: "none"}}
+}
+func (s *stubChat) SetEngine(_ context.Context, id, actor string) error {
+	s.log("engine", id, actor)
+	if id == "codex" {
+		return dashboard.ErrChatInvalid
+	}
+	return nil
+}
+func (s *stubChat) SetBlockingMode(_ context.Context, mode, actor string) error {
+	s.log("blocking", mode, actor)
+	return nil
+}
+func (s *stubChat) IntrusionSteps() map[string]dashboard.IntrusionProgress { return s.steps }
+func (s *stubChat) SetIntrusionStep(_ context.Context, id string, step int, done bool, _ string) error {
+	s.log("step", id)
+	p := s.steps[id]
+	p.Done[step] = done
+	s.steps = map[string]dashboard.IntrusionProgress{id: p}
+	return nil
+}
+func (s *stubChat) Chats() []dashboard.ChatSummary {
+	out := []dashboard.ChatSummary{}
+	for _, c := range s.chats {
+		out = append(out, c.ChatSummary)
+	}
+	return out
+}
+func (s *stubChat) Chat(id string) (dashboard.Chat, error) {
+	for _, c := range s.chats {
+		if c.ID == id {
+			return c, nil
+		}
+	}
+	return dashboard.Chat{}, dashboard.ErrChatNotFound
+}
+func (s *stubChat) Send(_ context.Context, req dashboard.ChatRequest, actor string) (dashboard.Chat, error) {
+	s.log("send", req.Topic, req.Text, actor)
+	if req.Text == "busy" {
+		return dashboard.Chat{}, dashboard.ErrChatBusy
+	}
+	done := dashboard.ChatAgent{State: dashboard.ChatAgentDone, Text: &dashboard.ChatText{Key: "uNet", Vars: map[string]string{"n": "6"}}, Tools: []string{"audit_surface_exposure"}}
+	c := dashboard.Chat{
+		ChatSummary: dashboard.ChatSummary{ID: "c1", Title: req.Text, Topic: req.Topic, UpdatedAt: fixedNow.Format(time.RFC3339)},
+		Agents:      map[string]dashboard.ChatAgent{"surface": done},
+		Messages: []dashboard.ChatMessage{
+			{Kind: dashboard.ChatKindMe, Text: &dashboard.ChatText{Raw: req.Text}},
+			{Kind: dashboard.ChatKindTeam, Roles: []string{"surface"}},
+			{Kind: dashboard.ChatKindUpdate, Role: "surface", Text: done.Text},
+			{Kind: dashboard.ChatKindLead, Text: &dashboard.ChatText{Raw: `<img src=x onerror=alert(1)>`}, Link: "alerts"},
+		},
+	}
+	s.chats = []dashboard.Chat{c}
+	return c, nil
+}
+func (s *stubChat) Stop(id string) (dashboard.Chat, error) {
+	s.log("stop", id)
+	return s.Chat(id)
+}
+
+func newChatServer(t *testing.T, chat dashboard.ChatController) (*dashboard.Server, *security.Ledger) {
+	t.Helper()
+	st, _, _ := seedTestStore(t)
+	ledger, err := security.OpenLedger(filepath.Join(t.TempDir(), "ledger.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := dashboard.NewServer(dashboard.Config{
+		Store: st, Ledger: ledger, Now: func() time.Time { return fixedNow },
+		EnableInteractive: true, Console: &stubConsoleController{}, Chat: chat,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv, ledger
+}
+
+func postConsole(path, body string) *http.Request {
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8787"+path, strings.NewReader(body))
+	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://127.0.0.1:8787")
+	return req
+}
+
+func TestChatRoutes(t *testing.T) {
+	chat := &stubChat{}
+	srv, ledger := newChatServer(t, chat)
+	id := dashboard.IntrusionID("host-02", "198.51.100.77")
+
+	for _, tc := range []struct {
+		path, body string
+		want       int
+		call       string
+	}{
+		{"/api/v1/chats", `{"text":"  check\u0007 it ","topic":"check","lang":"en"}`, http.StatusAccepted, "send check check it web:loopback"},
+		{"/api/v1/chats", `{"text":"   "}`, http.StatusBadRequest, ""},
+		{"/api/v1/chats", `not json`, http.StatusBadRequest, ""},
+		{"/api/v1/chats", `{"text":"` + strings.Repeat("a", 20000) + `"}`, http.StatusBadRequest, ""},
+		{"/api/v1/chats", `{"text":"busy"}`, http.StatusConflict, "send  busy web:loopback"},
+		{"/api/v1/chats/c1/stop", `{}`, http.StatusOK, "stop c1"},
+		{"/api/v1/chats/c9/stop", `{}`, http.StatusNotFound, "stop c9"},
+		{"/api/v1/chats/c1/delete", `{}`, http.StatusNotFound, ""},
+		{"/api/v1/settings/engine", `{"value":"rules"}`, http.StatusOK, "engine rules web:loopback"},
+		{"/api/v1/settings/engine", `{"value":"codex"}`, http.StatusBadRequest, "engine codex web:loopback"},
+		{"/api/v1/settings/blocking", `{"value":"observe"}`, http.StatusOK, "blocking observe web:loopback"},
+		{"/api/v1/settings/token", `{"value":"x"}`, http.StatusNotFound, ""},
+		{"/api/v1/intrusions/" + id + "/steps/1", `{"done":true}`, http.StatusOK, "step " + id},
+		{"/api/v1/intrusions/" + id + "/steps/4", `{"done":true}`, http.StatusBadRequest, ""},
+	} {
+		chat.calls = nil
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, postConsole(tc.path, tc.body))
+		if got := strings.Join(chat.calls, ";"); rec.Code != tc.want || got != tc.call {
+			t.Errorf("POST %s %.60s = %d, calls %q; want %d, %q (%s)", tc.path, tc.body, rec.Code, got, tc.want, tc.call, rec.Body.String())
+		}
+	}
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, newLoopbackRequest(http.MethodGet, "/api/v1/home"))
+	var home dashboard.HomeResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &home); err != nil {
+		t.Fatal(err)
+	}
+	if !home.Interactive || home.Engine != "claude-code" || !home.Intrusions[0].Steps[1] || home.Intrusions[0].Steps[0] {
+		t.Errorf("home = %+v", home)
+	}
+	if err := ledger.Verify(); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := ledger.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := make(map[string]bool)
+	for _, e := range entries {
+		seen[e.Action] = true
+	}
+	for _, action := range []string{"dashboard.chat.send", "dashboard.chat.stop", "dashboard.settings.engine", "dashboard.settings.blocking", "dashboard.intrusion.step"} {
+		if !seen[action] {
+			t.Errorf("the ledger has no %s", action)
+		}
+	}
+}
+
+func TestChatRoutesRejectOtherSites(t *testing.T) {
+	chat := &stubChat{}
+	srv, _ := newChatServer(t, chat)
+	for _, path := range []string{"/api/v1/chats", "/api/v1/chats/c1/stop", "/api/v1/settings/blocking", "/api/v1/intrusions/0123456789ab/steps/0"} {
+		for name, change := range map[string]func(*http.Request){
+			"other origin": func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") },
+			"form post": func(r *http.Request) {
+				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			},
+			"rebound host": func(r *http.Request) {
+				r.Host = "evil.example:8787"
+				r.Header.Set("Origin", "http://evil.example:8787")
+			},
+		} {
+			req := postConsole(path, `{"text":"x","value":"auto","done":true}`)
+			change(req)
+			rec := httptest.NewRecorder()
+			srv.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("%s: POST %s = %d, want 403", name, path, rec.Code)
+			}
+		}
+	}
+	if len(chat.calls) != 0 {
+		t.Errorf("rejected requests reached the controller: %v", chat.calls)
+	}
+}
+
+func TestDecoyUseSkipsNoise(t *testing.T) {
+	trap := core.IssuedTrap{Host: "host-02"}
+	real := core.TrapTriggerEvent{Tier: core.TrapTierInternal, Kind: core.TrapEventIntrusion, SourceIP: "198.51.100.77"}
+	if host, ip, id, ok := dashboard.DecoyUse(real, trap); !ok || host != "host-02" || ip != "198.51.100.77" || id != dashboard.IntrusionID(host, ip) {
+		t.Errorf("DecoyUse = %q %q %q %t", host, ip, id, ok)
+	}
+	for name, change := range map[string]func(*core.TrapTriggerEvent){
+		"self-test": func(e *core.TrapTriggerEvent) { e.SelfTest = true },
+		"scanner":   func(e *core.TrapTriggerEvent) { e.PublicScanner = true },
+		"external":  func(e *core.TrapTriggerEvent) { e.Tier = core.TrapTierExternal },
+		"probe":     func(e *core.TrapTriggerEvent) { e.Kind = core.TrapEventRecon },
+	} {
+		ev := real
+		change(&ev)
+		if _, _, _, ok := dashboard.DecoyUse(ev, trap); ok {
+			t.Errorf("%s counts as an intrusion", name)
+		}
+	}
+}

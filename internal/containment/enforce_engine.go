@@ -56,7 +56,7 @@ const (
 	EventFailed    = "failed"
 )
 
-// EnforcementStateModeOverride is the runtime state key set by `kyuu enforce off`.
+// EnforcementStateModeOverride is the runtime state key set by `kyuu enforce off` and SetMode.
 const EnforcementStateModeOverride = "mode_override"
 
 const failedRetryAfter = time.Hour
@@ -143,9 +143,9 @@ func NewEnforcer(cfg EnforcerConfig) (*Enforcer, error) {
 	switch cfg.Mode {
 	case "":
 		cfg.Mode = ModeAuto
-	case ModeAuto, ModeDryRun, ModeObserve:
+	case ModeAuto, ModeApproveOnly, ModeDryRun, ModeObserve:
 	default:
-		return nil, fmt.Errorf("containment: enforcement mode %q must be auto, dry_run, or observe", cfg.Mode)
+		return nil, fmt.Errorf("containment: enforcement mode %q must be auto, approve_only, dry_run, or observe", cfg.Mode)
 	}
 	if cfg.MaxTTL <= 0 || cfg.MaxTTL > MaxBlockTTL {
 		cfg.MaxTTL = MaxBlockTTL
@@ -196,7 +196,7 @@ func (e *Enforcer) now() time.Time { return e.cfg.Clock().UTC() }
 // ConfiguredMode returns the mode from configuration.
 func (e *Enforcer) ConfiguredMode() Mode { return e.cfg.Mode }
 
-// EffectiveMode returns observe while `kyuu enforce off` is in effect, else the configured mode.
+// EffectiveMode returns the runtime mode set by Off or SetMode, else the configured mode.
 func (e *Enforcer) EffectiveMode(ctx context.Context) (Mode, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -208,10 +208,45 @@ func (e *Enforcer) effectiveModeLocked(ctx context.Context) (Mode, error) {
 	if err != nil {
 		return ModeObserve, err
 	}
-	if strings.TrimSpace(v) == string(ModeObserve) {
-		return ModeObserve, nil
+	// The runtime mode can only be stricter than kyuu.yaml.
+	override := Mode(strings.TrimSpace(v))
+	rank, ok := modeRestrictiveness(override)
+	base, _ := modeRestrictiveness(e.cfg.Mode)
+	if ok && rank > base {
+		return override, nil
 	}
 	return e.cfg.Mode, nil
+}
+
+// SetMode narrows the runtime mode to one at least as strict as the configured one. Actions already in
+// effect stay; use Off to also roll them back.
+func (e *Enforcer) SetMode(ctx context.Context, mode Mode, actor string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	rank, ok := modeRestrictiveness(mode)
+	base, _ := modeRestrictiveness(e.cfg.Mode)
+	if !ok || rank < base {
+		return fmt.Errorf("%w: mode %q is not allowed by enforcement.mode %q", ErrEnforcementInvalid, mode, e.cfg.Mode)
+	}
+	override := string(mode)
+	if mode == e.cfg.Mode {
+		override = ""
+	}
+	return e.overrideModeLocked(ctx, override, mode, actor, "mode")
+}
+
+func (e *Enforcer) overrideModeLocked(ctx context.Context, override string, mode Mode, actor, via string) error {
+	prev, err := e.effectiveModeLocked(ctx)
+	if err != nil {
+		return err
+	}
+	if err := e.cfg.Store.SetEnforcementState(ctx, EnforcementStateModeOverride, override); err != nil {
+		return err
+	}
+	_, err = e.cfg.Ledger.Append(LedgerEnforcementModeChanged, firstNonEmpty(strings.TrimSpace(actor), "unknown"), "enforcement", map[string]string{
+		"from": string(prev), "to": string(mode), "via": via,
+	})
+	return err
 }
 
 // ClassifierConfig returns the classifier settings in use.
@@ -749,7 +784,7 @@ func (e *Enforcer) Approve(ctx context.Context, idOrPrefix, actor, channel strin
 	if err != nil {
 		return rec, err
 	}
-	if mode != ModeAuto {
+	if mode != ModeAuto && mode != ModeApproveOnly {
 		return rec, ErrEnforcementPaused
 	}
 	if rec.Kind == string(ActionWAFRule) {
@@ -857,12 +892,7 @@ func (e *Enforcer) Off(ctx context.Context, actor string) (OffReport, error) {
 	defer e.mu.Unlock()
 	var rep OffReport
 	actor = firstNonEmpty(strings.TrimSpace(actor), "unknown")
-	if err := e.cfg.Store.SetEnforcementState(ctx, EnforcementStateModeOverride, string(ModeObserve)); err != nil {
-		return rep, err
-	}
-	if _, err := e.cfg.Ledger.Append(LedgerEnforcementModeChanged, actor, "enforcement", map[string]string{
-		"from": string(e.cfg.Mode), "to": string(ModeObserve), "via": "off",
-	}); err != nil {
+	if err := e.overrideModeLocked(ctx, string(ModeObserve), ModeObserve, actor, "off"); err != nil {
 		return rep, err
 	}
 	now := e.now()
@@ -917,17 +947,11 @@ func (e *Enforcer) Off(ctx context.Context, actor string) (OffReport, error) {
 	return rep, nil
 }
 
-// On clears the runtime override set by Off and returns to the configured mode.
+// On clears the runtime mode set by Off or SetMode and returns to the configured mode.
 func (e *Enforcer) On(ctx context.Context, actor string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := e.cfg.Store.SetEnforcementState(ctx, EnforcementStateModeOverride, ""); err != nil {
-		return err
-	}
-	_, err := e.cfg.Ledger.Append(LedgerEnforcementModeChanged, firstNonEmpty(strings.TrimSpace(actor), "unknown"), "enforcement", map[string]string{
-		"from": string(ModeObserve), "to": string(e.cfg.Mode), "via": "on",
-	})
-	return err
+	return e.overrideModeLocked(ctx, "", e.cfg.Mode, actor, "on")
 }
 
 // ExpireDue closes pending approvals past their deadline and removes active actions past their expiry.
