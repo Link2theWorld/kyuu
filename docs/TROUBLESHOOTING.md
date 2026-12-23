@@ -1,0 +1,89 @@
+# Operator Troubleshooting Guide
+
+Quick diagnostic solutions for common onboarding, audit, enforcement, MCP, and tarpit issues in KYUU (`v0.7.1`).
+
+---
+
+## 1. Emergency Rollback or Disabling Direct Blocking (`kyuu-enforce`)
+
+Every host block applied by `kyuu-enforce` has an expiring TTL (default 24h) and an Audit Ledger entry. To undo blocks immediately:
+
+```sh
+# Inspect active or pending enforcement actions
+./kyuu enforce status
+./kyuu enforce list --active
+./kyuu enforce list --pending
+
+# Roll back one specific action
+./kyuu enforce rollback <action-id>
+
+# Global kill-switch: switch to observe mode, roll back every action, and remove KYUU-IN/OUT/FWD chains
+./kyuu enforce off
+```
+
+Note on Linux firewall backend: `kyuu-enforce` requires the `iptables` command (legacy or `iptables-nft` backend) with `string`, `time`, and `conntrack` matches. Hosts that have pure `nftables` with no `iptables` binary are not supported for host-level direct blocking (KYUU will generate `contain.sh` / `rollback.sh` drafts instead).
+
+---
+
+## 2. SSH Host Key Verification Fails on Target Onboarding
+
+KYUU enforces strict `known_hosts` verification and never accepts unknown SSH host keys blindly:
+
+```sh
+# Record the server host key (use -F "[host]:port" for non-22 ports)
+ssh-keyscan -p 22 <target-ip> >> ~/.ssh/known_hosts
+ssh-keygen -l -F <target-ip>
+
+# Compare with the fingerprints printed on the target server
+for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done
+```
+
+Ensure `known_hosts_path` in `kyuu.yaml` points to that file.
+
+---
+
+## 3. Older Onboarded Targets Missing AI Credential Checks
+
+Hosts onboarded with an earlier KYUU release may still run an older `/usr/local/bin/kyuu-readonly-collect.sh` (or Windows `ForceCommand` collector). Re-run `scripts/kyuu-target-init.sh` (Linux) or `kyuu-target-init.ps1` (Windows) after upgrading KYUU to update the forced-command collector.
+
+---
+
+## 4. Docker Collection Rejects `unix:///var/run/docker.sock`
+
+By design, KYUU refuses direct `unix:///var/run/docker.sock` paths because read-only (`:ro`) bind mounts do **not** block write calls over the Docker API socket. Re-run onboarding with `--with-docker-proxy` to deploy loopback-only `tecnativa/docker-socket-proxy` (`127.0.0.1:2375`, `POST=0`).
+
+---
+
+## 5. Windows Target Reported as "Partially Collected"
+
+Running `kyuu-target-init.ps1` with `-Access Standard` intentionally restricts inspection to regular-user scope (skipping other users' process owners/profiles, admin-only scheduled tasks, SMB/WinRM server settings, and Defender exclusions). Any Zero Trust law needing an uncollected section excludes that host and notes partial collection in the summary. Use `-Access Administrator` only if you want full collection and accept the higher key privilege. Domain controllers are not supported.
+
+---
+
+## 6. `kyuu audit` Exits `1` Because One Target Failed
+
+When an SSH target, Active Directory domain, or cloud source fails during `kyuu audit`, KYUU still stores and notifies findings from all healthy sources, logs `Source failed · <source> · <error>`, leaves findings belonging to the failed source unchanged, and exits `1` so schedulers know collection was incomplete. In `kyuu serve`, daemon execution continues across source failures.
+
+---
+
+## 7. `kyuu tarpit` Refuses to Start Directly on the Host
+
+By design, `kyuu tarpit` refuses to start outside its isolated container environment. Launch it using the read-only, non-root, zero-egress DMZ compose stack in [`deploy/tarpit/docker-compose.isolated.yml`](../deploy/tarpit/docker-compose.isolated.yml) (see [`deploy/tarpit/README.md`](../deploy/tarpit/README.md)).
+
+---
+
+## 8. MCP Client Cannot Unlock Encrypted Vault
+
+`kyuu connect claude-code|codex|antigravity` registers the binary with `--no-llm` and keeps plaintext secrets out of client config files. If `.kyuu/vault.enc` uses a passphrase, ensure the unlock mechanism is available to the MCP process (for Codex, add `env_vars = ["KYUU_PASSPHRASE"]` under `[mcp_servers.kyuu]`, without hardcoding the passphrase value in config).
+
+---
+
+## 9. Audit Summary Prints `Intel <n> d old`
+
+KYUU flags bundled OSV/KEV/EPSS feeds once older than 7 days. Refresh them with:
+
+```sh
+./kyuu intel status
+./kyuu intel sync
+# Add --inventory to also query OSV for packages observed in local scans
+```

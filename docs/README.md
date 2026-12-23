@@ -1,0 +1,28 @@
+# KYUU Knowledge Base · 文档总目录
+
+Unified index of architecture specs, agentic-defense guides, operator troubleshooting, and machine-readable GEO documentation for **KYUU** (v0.7.1, Apache-2.0).
+
+## Deep Technical Specifications
+
+| Document | Contents |
+|---|---|
+| [ARCHITECTURE.md](ARCHITECTURE.md) | End-to-end pipeline, finding lifecycle, read-only collection vs `kyuu-enforce` write channel, 2-layer redaction & prompt-injection boundary, 6-law Zero Trust engine, egress, Dashboard, MCP, and tarpit isolation |
+| [AGENTIC_DEFENSE.md](AGENTIC_DEFENSE.md) | Threat mapping against ARTEX, PentAGI, HexStrike & autonomous offensive agents; behaviour signals; opt-in high-cost deception options; strictly no hack-back |
+| [MULTI_AGENT_DFIR.md](MULTI_AGENT_DFIR.md) | Zero-config `kyuu defend`, L0→L1→L2 resolution, 6-agent blackboard, Forensic-Freeze-Before-Contain, and Ed25519 + SHA-256 Merkle + STIX 2.1 evidence bags |
+| [PLUGIN_GUIDE.md](PLUGIN_GUIDE.md) | `<100 LoC` Go developer tutorials for `Collector`, `Notifier`, `Rule`, `RemediationTemplate`, and `TrapPlugin` |
+
+## Operator Guides & Reference
+
+| Document | Contents |
+|---|---|
+| [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | SSH `kyuu-ro` onboarding, `known_hosts`, Windows partial collection, `kyuu-enforce` rollback & `iptables` requirements, Docker socket proxy, MCP vault unlock, and tarpit container checks |
+| [FAQ.md](FAQ.md) | Bilingual (English / 中文) citation-ready Q&A covering CTEM, `--no-llm`, Wazuh comparison, anti-lockout safety, and self-hosted AI audits |
+| [Demo Lab Guide](../demo/README.md) | Offline 3-host golden lab, 15-person SaaS team scenario, and isolated Docker Compose lab |
+| [Tarpit Deployment Guide](../deploy/tarpit/README.md) | Isolated non-root read-only DMZ container, token budget caps, and egress isolation |
+| [Release Notes](releases/) | Per-release notes (`v0.7.1.md`, `v0.7.0.md`, `v0.5.2.md`) |
+| [Security Policy](../SECURITY.md) | Supported versions, scope, and private vulnerability disclosure |
+
+## Web Guides & Machine-Readable GEO Files
+
+- **Web pages:** [Homepage](https://link2theworld.github.io/kyuu/) · [Self-Hosted AI Security](https://link2theworld.github.io/kyuu/self-hosted-ai-security/) · [Agentic & ARTEX Defense](https://link2theworld.github.io/kyuu/agentic-defense/) · [KYUU vs Wazuh](https://link2theworld.github.io/kyuu/wazuh-alternative/)
+- **Root docs:** [English README](../README.md) · [简体中文 README](../README.zh-CN.md) · [llms.txt](../llms.txt) · [llms-full.txt](../llms-full.txt) · [CITATION.cff](../CITATION.cff)

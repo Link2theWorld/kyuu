@@ -19,7 +19,7 @@
 
 [English](README.md) | **简体中文**
 
-[30 秒上手](#30-秒体验-kyuu) · [CTEM 五个阶段](#kyuu-里的-ctem-五个阶段) · [对抗 ARTEX 等自主攻击](#对抗-artex-等自主渗透代理agentic-攻击) · [v0.5 直接抵挡](#v05-自建-ai-基础设施防御与直接抵挡) · [v0.4 多智能体取证](#v04-零配置多智能体防御与加密取证) · [工具对比](#与常见开源安全工具对比) · [MCP 服务](#只读-mcp-服务器) · [官网](https://link2theworld.github.io/kyuu/)
+[30 秒上手](#30-秒体验-kyuu) · [CTEM 五个阶段](#kyuu-里的-ctem-五个阶段) · [对抗 ARTEX 等自主攻击](#对抗-artex-等自主渗透代理agentic-攻击) · [v0.5 直接抵挡](#v05-自建-ai-基础设施防御与直接抵挡) · [v0.4 多智能体取证](#v04-零配置多智能体防御与加密取证) · [工具对比](#与常见开源安全工具对比) · [MCP 服务](#只读-mcp-服务器) · [知识库](docs/README.md) · [llms.txt](llms.txt) · [官网](https://link2theworld.github.io/kyuu/)
 
 </div>
 

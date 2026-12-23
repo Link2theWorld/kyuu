@@ -695,10 +695,12 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 
 | Document | Contents |
 |---|---|
+| [Knowledge Base Index](docs/README.md) | Unified index of specs, operator guides, troubleshooting, FAQ & machine-readable GEO files ([llms.txt](llms.txt) / [llms-full.txt](llms-full.txt)) |
 | [Defending Against ARTEX & Agentic Frameworks](docs/AGENTIC_DEFENSE.md) | How KYUU's CTEM audits, direct blocking, AI tarpit, OOB egress drops, and Ed25519 DFIR counter autonomous offensive agents without hack-back |
 | [v0.4 Multi-Agent Defense & Cryptographic DFIR](docs/MULTI_AGENT_DFIR.md) | `kyuu defend`, L0→L1→L2 resolution, 6-agent blackboard, Ed25519 + STIX 2.1 evidence bags, self-hosted AI service forensics, and Forensic-Freeze-Before-Contain |
 | [Architecture Specification](docs/ARCHITECTURE.md) | Pipeline diagram, Finding lifecycle, Windows collection and write channel, redaction & prompt-injection boundary, 6-law Zero Trust engine, egress, ChatOps, Dashboard, MCP, and tarpit isolation |
 | [Plugin Developer Guide](docs/PLUGIN_GUIDE.md) | `<100 LoC` Go tutorials for `Collector`, `Notifier`, `Rule`, `RemediationTemplate`, and `TrapPlugin` |
+| [Operator Troubleshooting](docs/TROUBLESHOOTING.md) & [FAQ](docs/FAQ.md) | `kyuu-enforce` rollback, SSH `known_hosts`, Docker proxy, Windows partial collection, MCP vault unlock, and bilingual Q&A |
 | [Demo Lab Guide](demo/README.md) | Offline 3-host golden set, 15-person SaaS team fixture, and isolated Docker Compose lab |
 | [Tarpit Deployment Guide](deploy/tarpit/README.md) | Isolated DMZ container, host firewall rules, daily LLM token caps, and retention |
 | [Contributing Guide](CONTRIBUTING.md) | Style principles, `<100 LoC` plugin examples, and test commands |
