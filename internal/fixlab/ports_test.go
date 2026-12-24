@@ -24,7 +24,7 @@ type service struct {
 }
 
 var (
-	redis     = service{port: 6379, rule: "zt02.public_database", ask: `timeout 5 redis-cli -h "$HOST" ping | grep -q PONG`}
+	redis     = service{port: 6379, rule: "zt02.public_database", ask: `timeout 5 "$(command -v redis-cli || command -v valkey-cli)" -h "$HOST" ping | grep -q PONG`}
 	postgres  = service{port: 5432, rule: "zt02.public_database", ask: `pg_isready -q -t 3 -h "$HOST"`}
 	mariadb   = service{port: 3306, rule: "zt02.public_database", ask: `mysqladmin --skip-ssl --connect-timeout=3 -h "$HOST" -u app -plab ping | grep -q alive`}
 	portainer = service{port: 9443, rule: "zt02.public_management_panel", ask: web("https", 9443, "/api/system/status", "Version"), also: []int{8000}, panel: true}
