@@ -48,26 +48,6 @@ func TestAllTemplatesAndUntrustedParamSanitization(t *testing.T) {
 			wantSubstr:   "privileged: false",
 		},
 		{
-			name: "compose_secret",
-			finding: core.Finding{
-				RuleID:   "secrets.plaintext_compose_credential",
-				Asset:    core.Asset{Location: "/data/coolify/applications/acme-saas/compose.yml:26", Host: "host-03"},
-				Evidence: map[string]any{"path": "/data/coolify/applications/acme-saas/compose.yml", "key_name": "POSTGRES_PASSWORD"},
-			},
-			wantTemplate: remediation.TemplateZT01ComposeSecretRotate,
-			wantSubstr:   "${POSTGRES_PASSWORD}",
-		},
-		{
-			name: "env_token",
-			finding: core.Finding{
-				RuleID:   "secrets.static_env_token",
-				Asset:    core.Asset{Location: "/data/coolify/applications/acme-saas/.env", Host: "host-03"},
-				Evidence: map[string]any{"path": "/data/coolify/applications/acme-saas/.env", "keys": []string{"JWT_SIGNING_SECRET", "INTERNAL_ADMIN_API_TOKEN"}},
-			},
-			wantTemplate: remediation.TemplateZT01EnvTokenRotate,
-			wantSubstr:   "chmod 600 /data/coolify/applications/acme-saas/.env",
-		},
-		{
 			name: "nday_package_dpkg",
 			finding: core.Finding{
 				RuleID: "nday.kev_reachable",

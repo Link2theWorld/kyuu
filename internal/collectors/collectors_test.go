@@ -26,6 +26,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
 	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
@@ -118,7 +119,7 @@ func TestFixtureCollector_CanonicalFactsAndSecretHygiene(t *testing.T) {
 		collectors.FactHostProxyRoute,
 		collectors.FactContainerRuntime,
 		collectors.FactRepoDependency,
-		collectors.FactSecretMetadata,
+		credfile.FactKindAppFile,
 		collectors.FactExternalExposure,
 	}
 	for _, kind := range requiredKinds {
@@ -258,8 +259,8 @@ func TestCollectorOutputParser_FixturesAndShellScript(t *testing.T) {
 		t.Fatalf("parse live script stdout: %v", err)
 	}
 	eval := core.NewEvalContext(facts, nil, time.Now().UTC())
-	if len(eval.FactsOfKind(collectors.FactSecretMetadata)) == 0 {
-		t.Errorf("expected env_metadata secret.metadata facts from kyuu-readonly-collect.sh")
+	if n := len(eval.FactsOfKind(credfile.FactKindAppFile)); n != 2 {
+		t.Errorf("%d .env and Compose files from kyuu-readonly-collect.sh, want 2", n)
 	}
 	if len(eval.FactsOfKind(collectors.FactHostProxyRoute)) == 0 {
 		t.Errorf("expected host.proxy_route facts from kyuu-readonly-collect.sh")

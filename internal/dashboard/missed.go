@@ -42,6 +42,9 @@ func (h *HomeResponse) addMissed(cov core.Coverage, facts []core.Fact) {
 		}
 	}
 	for _, u := range cov.Unread {
+		if u.Private() {
+			continue
+		}
 		s, part := server(u.TargetID), unreadPart(u.Part)
 		if !slices.Contains(s.Unread, part) {
 			s.Unread = append(s.Unread, part)
@@ -100,6 +103,8 @@ func unreadPart(text string) string {
 		return "services"
 	case name == "inside the host":
 		return "inside"
+	case name == core.AppFilesPart:
+		return "files"
 	case name == "compose_paths":
 		return "containers"
 	case name == "proxy_config_paths":

@@ -243,7 +243,7 @@ shows('clean', can(homes.unread), [t('noAlerts'), TEXT.serversChecked[1].replace
 shows('clean', can({ ...homes.unread, servers: [{ ...web, setup: false }] }), [part], [TEXT.readAgain[1], setup]);
 
 // A list of problems comes with the same about what is not in it.
-const all = 'web-1: ' + ['firewall', 'services', 'repo_paths', 'containers', 'proxy'].map((p) => t('u:' + p)).join(', ');
+const all = 'web-1: ' + ['firewall', 'services', 'files', 'repo_paths', 'containers', 'proxy'].map((p) => t('u:' + p)).join(', ');
 const under = ['<h3>' + t('missed') + '</h3>', ...reasons.slice(0, -1)];
 shows('report', can(homes.urgent), [...under, all], fine);
 shows('report', homes.urgent, [...under, t('w:other'), all], fine);

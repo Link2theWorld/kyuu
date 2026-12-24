@@ -30,6 +30,8 @@ type Host struct {
 	Paths   []string // files and directories the collector looks for and found
 	Tools   []string // programs it looks for and found, or nil when not read
 	Windows bool
+	// ProgramsRead is true when the audit saw which accounts run programs, and what they work with.
+	ProgramsRead bool
 	// OldCollector is true when the collector on the host is too old to print Init, Tools and SSHD.
 	OldCollector bool
 	// SudoersDir is true when a file zz-kyuu-<user> in /etc/sudoers.d overrules every other rule of sudo.
@@ -151,10 +153,12 @@ type HostContainer struct {
 	ComposeService string
 	ComposeDir     string
 	ComposeFiles   []string
+	ComposeEnvFile string // named with --env-file
 	ComposeLines   []ComposeLine
 	PaaS           string // coolify, dokploy: the platform that writes the Compose file
 	NetworkMode    string
 	Privileged     bool
+	AutoRemove     bool // started with --rm
 	EnvNames       []string
 	Settings       []string
 }
@@ -191,6 +195,7 @@ func Hosts(facts []core.Fact) map[string]*Host {
 		case "host.services":
 			h := at(f)
 			h.Init, h.Tools, h.Paths = cmp.Or(factStr(f, "init"), "other"), factList(f, "tools"), factList(f, "paths")
+			h.ProgramsRead = factBool(f, "programs_read")
 			h.SudoersDir = factBool(f, "sudoers_dir")
 		case "host.network":
 			h := at(f)
@@ -405,8 +410,8 @@ func containerFromFact(f core.Fact) HostContainer {
 	c := HostContainer{
 		Name: factStr(f, "name"), Engine: factStr(f, "engine"), Image: factStr(f, "image"),
 		ComposeProject: factStr(f, "compose_project"), ComposeService: factStr(f, "compose_service"), ComposeDir: factStr(f, "compose_dir"),
-		ComposeFiles: factList(f, "compose_files"), PaaS: factStr(f, "paas_platform"), NetworkMode: factStr(f, "network_mode"),
-		Privileged: factBool(f, "privileged"), EnvNames: factList(f, "env_names"), Settings: factList(f, "settings"),
+		ComposeFiles: factList(f, "compose_files"), ComposeEnvFile: factStr(f, "compose_env_file_path"), PaaS: factStr(f, "paas_platform"), NetworkMode: factStr(f, "network_mode"),
+		Privileged: factBool(f, "privileged"), AutoRemove: factBool(f, "auto_remove"), EnvNames: factList(f, "env_names"), Settings: factList(f, "settings"),
 	}
 	for _, l := range factList(f, "compose_lines") {
 		// file:line:content, where the content may hold colons.

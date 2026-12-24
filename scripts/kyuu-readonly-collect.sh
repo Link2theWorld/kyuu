@@ -8,6 +8,8 @@
 #   - Ignores SSH_ORIGINAL_COMMAND completely when invoked via SSH forced command.
 #   - Never emits plaintext secret values from .env files into raw stdout/logs;
 #     only variable names, file locations, and SHA-256 digests are emitted.
+#   - Looks for keys in a .env or Compose file only when every account of the host may read it,
+#     or when a git repository that has a copy elsewhere holds the same version.
 
 set -eu
 umask 077
@@ -128,15 +130,22 @@ emit_authorized_keys() {
 }
 
 # >>> kyuu credential_files v1
-# Credential file metadata. Keep this block identical in scripts/kyuu-readonly-collect.sh
-# and internal/target/l1_ssh.go; internal/secrets/credfile mirrors it in Go. Only key
+# Credential file metadata; internal/secrets/credfile mirrors this block in Go. Only key
 # names, owners, modes and truncated SHA-256 fingerprints computed on this host are
 # printed. Symlinks below a home or base directory are never followed and reads are
 # bounded by CRED_MAX bytes per file.
 CRED_MAX=4194304
 CRED_NF=0
 CRED_ROOT_REAL=""
-CRED_AWK_LIB='
+# A word of 20 letters and digits or more is a key, not a name.
+AWK_RANDOM='
+function random(s,   i, m, part) {
+    m = split(s, part, /[^A-Za-z0-9]+/)
+    for (i = 1; i <= m; i++) if (length(part[i]) >= 20 && part[i] ~ /[0-9][A-Za-z]|[A-Za-z][0-9]/) return 1
+    return 0
+}
+'
+CRED_AWK_LIB="$AWK_RANDOM"'
 BEGIN {
     NEX = split("id ids type uri url urls file path name names expiry expiresat expiresin expireson expires expiration scope scopes hint endpoint enabled count length region user username email version fingerprint kind mode prefix helper format command env var", EXS, " ")
     NIN = split("token secret passw apikey privatekey accesskey masterkey keydata credential passphrase authorization bearer cookie sessionkey", INS, " ")
@@ -158,6 +167,10 @@ function sens(k,   x, i) {
     for (i = 1; i <= NIN; i++) if (index(x, INS[i]) > 0) return 1
     return (length(x) > 3 && endsw(x, "key") && !endsw(x, "publickey"))
 }
+function passname(k,   x) {
+    x = tolower(k); gsub(/[^a-z0-9]/, "", x)
+    return endsw(x, "password") || endsw(x, "passwd") || endsw(x, "pass") || endsw(x, "pwd")
+}
 function cls(v,   lv, c1) {
     lv = tolower(substr(v, 1, 7))
     if (lv == "bearer ") { v = substr(v, 8); sub(/^[ \t]+/, "", v) }
@@ -169,7 +182,7 @@ function cls(v,   lv, c1) {
     if (c1 == "<" || substr(v, 1, 9) == "[REDACTED") return ""
     if (substr(v, 1, 2) == "${" || substr(v, 1, 2) == "{{" || substr(v, 1, 11) == "os.environ/" || c1 == "/" || substr(v, 1, 2) == "./" || substr(v, 1, 2) == "~/") return "ref"
     if (c1 == "$" && substr(v, 2, 1) ~ /^[A-Za-z_]$/) return "ref"
-    if (length(v) < 6) return ""
+    if (length(v) < 6 && !short) return ""
     return "inline"
 }
 function vk(v) {
@@ -186,9 +199,10 @@ function vk(v) {
 function cand(p, k, raw, ln,   st, v, t) {
     if (stop) return
     if (index(raw, "\n") > 0) return
+    short = APP && passname(k)
     st = cls(raw); v = CV
-    if (st == "") return
-    if (!sens(k)) {
+    if (st == "" || APP && tolower(v) ~ /^(your[-_ ].*|.*[-_ ]here|x+|=+)$/) return
+    if (!short && !sens(k)) {
         if (st != "inline") return
         t = vk(v)
         if (t == "pem" || t == "sk" || t == "github" || t == "slack" || t == "aws_akid" || t == "google_api") { if (length(v) < 20) return }
@@ -196,7 +210,8 @@ function cand(p, k, raw, ln,   st, v, t) {
     }
     if (n >= MAXE) { stop = 1; return }
     n++
-    if (st == "inline") { printf "K%d|inline|%s|%s\n", ln, vk(v), p; printf "V%s\n", v }
+    if (st == "inline" && APP) printf "R%d|inline|%s|%s\n", ln, vk(v), p
+    else if (st == "inline") { printf "K%d|inline|%s|%s\n", ln, vk(v), p; printf "V%s\n", v }
     else printf "R%d|ref|-|%s\n", ln, p
 }
 '
@@ -252,8 +267,11 @@ function emitval(   leaf, p, k) {
 }
 END { if (pend && !stop) emitval() }
 '
+# APP is set for .env and Compose files, which have more: "export KEY=value", quoted list items, the password of Redis
+# on its command line, and passwords so short that a digest would give them away. They come without one.
 CRED_AWK_KV='
 BEGIN { sp = 0; sect = "" }
+function kp(k,   i, p) { p = sect; for (i = 1; i <= sp; i++) p = jc(p, skey[i]); return substr(jc(p, k), 1, MAXK) }
 {
     line = $0; sub(/\r$/, "", line)
     t = line; sub(/^[ \t]+/, "", t)
@@ -272,8 +290,15 @@ BEGIN { sp = 0; sect = "" }
             r = substr(t, 2); r2 = r; sub(/^[ \t]+/, "", r2)
             ind = ind + 1 + length(r) - length(r2); t = r2
             if (t == "") next
+            if (APP) {
+                item = t; sub(/[ \t]+$/, "", item)
+                if (item ~ /^"[A-Za-z_][A-Za-z0-9_]*=[^"]*"$/ || item ~ ("^" SQ "[A-Za-z_][A-Za-z0-9_]*=[^" SQ "]*" SQ "$")) t = substr(item, 2, length(item) - 2)
+                gsub("^[\"" SQ "]+|[\"" SQ "]+$", "", item)
+                if (arg) { arg = 0; cand(kp("requirepass"), "requirepass", item, NR); if (stop) exit; next }
+                if (item == "--requirepass") { arg = 1; next }
+            }
         }
-    }
+    } else if (APP) sub(/^export[ \t]+/, "", t)
     pe = index(t, "="); pc = 0; s = t; off = 0
     while ((j = index(s, ":")) > 0) {
         x = substr(s, j + 1, 1)
@@ -298,10 +323,14 @@ BEGIN { sp = 0; sect = "" }
         j = index(v, "\t#"); if (j > 0) v = substr(v, 1, j - 1)
         sub(/[ \t]+$/, "", v)
     }
-    p = sect
-    for (i = 1; i <= sp; i++) p = jc(p, skey[i])
-    p = substr(jc(p, k), 1, MAXK)
-    cand(p, k, v, NR)
+    if (APP && (j = index(v, "--requirepass")) > 0) {
+        r = substr(v, j + 13)
+        if (match(r, "^[\"" SQ ",= \t]+")) {
+            r = substr(r, RLENGTH + 1)
+            if (match(r, "^[^]\"" SQ ", \t]+")) { k = "requirepass"; v = substr(r, 1, RLENGTH) }
+        }
+    }
+    cand(kp(k), k, v, NR)
     if (stop) exit
 }
 '
@@ -398,11 +427,13 @@ cred_file() {
     # $1 real path, $2 display path, $3 class, $4 parse mode, $5 home user, $6 real base, $7 display base
     if [ "$CRED_NF" -ge 256 ]; then return 0; fi
     case "$2" in *'|'*|*[![:print:]]*) return 0 ;; esac
-    if [ ! -f "$1" ] || [ -L "$1" ] || [ ! -r "$1" ]; then return 0; fi
+    if [ ! -f "$1" ] || [ -L "$1" ]; then return 0; fi
+    if [ ! -r "$1" ] && [ "$4" != "app" ]; then return 0; fi
     if ! cred_inroot "$6" || ! cred_nolink "$6" "${1#"$6"/}"; then return 0; fi
     _cf_m=$(cred_stat "$1") || return 0
     CRED_NF=$((CRED_NF + 1))
-    cred_dirs "$6" "$7" "${2#"$7"/}"
+    _cf_d=$(cred_dirs "$6" "$7" "${2#"$7"/}")
+    printf '%s\n' "$_cf_d"
     printf 'file|%s|%s|%s|%s\n' "$2" "$3" "$5" "$_cf_m"
     _cf_s="${_cf_m#*|*|*|}"; _cf_s="${_cf_s%%|*}"
     case "$_cf_s" in ''|*[!0-9]*) _cf_s=0 ;; esac
@@ -410,6 +441,17 @@ cred_file() {
     case "$4" in
         json) head -c "$CRED_MAX" "$1" 2>/dev/null | awk -v MAXE=64 -v MAXK=160 "$CRED_AWK_LIB$CRED_AWK_JSON" 2>/dev/null | cred_entries "$2" ;;
         kv) head -c "$CRED_MAX" "$1" 2>/dev/null | awk -v MAXE=64 -v MAXK=160 -v SQ="'" "$CRED_AWK_LIB$CRED_AWK_KV" 2>/dev/null | cred_entries "$2" ;;
+        app)
+            # What a repository has is in every copy of it, whatever the mode of the file says.
+            _cf_g=$(app_git "$1" "$6" "$2" "$_cf_s" 2>/dev/null)
+            if [ -n "$_cf_g" ]; then printf '%s\n' "$_cf_g"; fi
+            case "$_cf_g" in git*differs) _cf_g="" ;; esac
+            if [ ! -r "$1" ] || { [ "${_cf_g%%|*}" != "git" ] && ! app_shared "$_cf_m" "$_cf_d"; }; then
+                printf 'closed|%s\n' "$2"
+            else
+                head -c "$CRED_MAX" "$1" 2>/dev/null | awk -v APP=1 -v MAXE=64 -v MAXK=160 -v SQ="'" "$CRED_AWK_LIB$CRED_AWK_KV" 2>/dev/null | cred_entries "$2"
+                if grep -q 'env_file' "$1" && grep -Eq "[[:space:]\"'/]\.env[\"']?[[:space:]]*(#.*)?\$" "$1"; then printf 'env_file|%s\n' "$2"; fi
+            fi ;;
         gitcred) head -c "$CRED_MAX" "$1" 2>/dev/null | awk -v MAXE=64 -v MAXK=160 "$CRED_AWK_LIB$CRED_AWK_GIT" 2>/dev/null | cred_entries "$2" ;;
         pem)
             _cf_p=$(head -c "$CRED_MAX" "$1" 2>/dev/null | awk "$CRED_AWK_PEM" 2>/dev/null) || _cf_p=""
@@ -528,15 +570,192 @@ emit_credential_files() {
 }
 # <<< kyuu credential_files v1
 
-# >>> websites
-# A word of 20 letters and digits or more is a key, not a name.
-AWK_RANDOM='
-function random(s,   i, m, part) {
-    m = split(s, part, /[^A-Za-z0-9]+/)
-    for (i = 1; i <= m; i++) if (length(part[i]) >= 20 && part[i] ~ /[0-9][A-Za-z]|[A-Za-z][0-9]/) return 1
+# >>> application files, programs and websites
+app_shared() {
+    # $1 mode and owner of a file, $2 the "dir" lines of its directories: whether every account may read the file.
+    case "${1%%|*}" in *[4567]) ;; *) return 1 ;; esac
+    printf '%s\n' "$2" | awk -F'|' 'NF && substr($3, length($3)) !~ /[1357]/ { c = 1 } END { exit c }'
+}
+
+app_blob() {
+    # $1 file, $2 its size: the name that git gives to its content.
+    { printf 'blob %s\000' "$2"; cat "$1"; } | if command -v sha1sum >/dev/null 2>&1; then sha1sum; else shasum; fi | cut -c1-40
+}
+
+app_git() {
+    # $1 real path, $2 real base, $3 display path, $4 size: names the repository that tracks the file, if that has a
+    # copy elsewhere, and says when it has another version of the file. The index is read here because git runs programs
+    # that the settings of a repository name.
+    _gt_d="${1%/*}"
+    while [ ! -d "$_gt_d/.git" ]; do
+        if [ "$_gt_d" = "$2" ] || [ -z "$_gt_d" ]; then return 0; fi
+        _gt_d="${_gt_d%/*}"
+    done
+    if [ ! -r "$_gt_d/.git/index" ] || ! grep -q '^\[remote ' "$_gt_d/.git/config" 2>/dev/null; then return 0; fi
+    _gt_n="${3%"${1#"$_gt_d"}"}"
+    if [ "$(od -An -tu1 -j7 -N1 "$_gt_d/.git/index" 2>/dev/null | tr -d ' ')" = "4" ]; then
+        printf 'unread|%s/.git/index|format 4\n' "$_gt_n"
+        return 0
+    fi
+    # Each entry ends with 20 bytes for the content, two with flags and the length of the path, the path, and a zero
+    # byte. A file whose changes git has been told to overlook has two more bytes with flags.
+    _gt_at=$(head -c "$((CRED_MAX * 8))" "$_gt_d/.git/index" 2>/dev/null | tr '\000' '\n' | APP_PATH="${1#"$_gt_d"/}" awk '
+        BEGIN {
+            path = want = ENVIRON["APP_PATH"]; n = length(path) % 256
+            if (n != 0 && n != 10) want = sprintf("%c", n) path
+            n = length(want)
+        }
+        $0 == path && want != path { print "overlooked"; exit }
+        length($0) >= n && substr($0, length($0) - n + 1) == want { print at + length($0) - length(path) - 22; exit }
+        { at += length($0) + 1 }')
+    case "$_gt_at" in
+        "") return 0 ;;
+        *[!0-9]*) ;;
+        *)
+            if [ "$(od -An -v -tx1 -j"$_gt_at" -N20 "$_gt_d/.git/index" | tr -d ' \n')" = "$(app_blob "$1" "$4")" ]; then
+                printf 'git|%s|%s\n' "$3" "$_gt_n"
+                return 0
+            fi ;;
+    esac
+    printf 'git|%s|%s|differs\n' "$3" "$_gt_n"
+}
+
+# emit_app_files ROOT CONTAINERS: the .env and Compose files of applications, wherever they were deployed to: owner,
+# mode and the names of the keys. A file that not every account may read is listed and not opened.
+emit_app_files() {
+    _ap_r="$1"
+    if [ -z "$_ap_r" ] && [ ! -d /proc/1 ]; then echo "unread|.env and Compose files|read on Linux only"; return 0; fi
+    # Compose files of running containers can have any name.
+    _ap_x=$(printf '%s\n' "$2" | awk '
+        $1 == "label" && $3 ~ /^com\.docker\.compose\.project\.config_files=/ {
+            sub(/^[^=]*=/, "")
+            n = split($0, files, ",")
+            for (i = 1; i <= n; i++) if (files[i] ~ /^\//) print files[i]
+        }')
+    set --
+    for _ap_d in "$_ap_r"/*; do
+        case "${_ap_d#"$_ap_r"/}" in
+            bin|boot|dev|etc|lib|lib32|lib64|libx32|lost+found|proc|run|sbin|snap|sys|tmp|usr|var) continue ;;
+        esac
+        if [ -d "$_ap_d" ] && [ ! -L "$_ap_d" ]; then set -- "$@" "$_ap_d"; fi
+    done
+    for _ap_d in /etc/dokploy /usr/local /usr/share/nginx /var/www; do
+        if [ -d "$_ap_r$_ap_d" ] && [ ! -L "$_ap_r$_ap_d" ]; then set -- "$@" "$_ap_r$_ap_d"; fi
+    done
+    # -xdev keeps the search away from network drives, so other disks are named here.
+    if [ -z "$_ap_r" ] && [ -r /proc/mounts ]; then
+        for _ap_d in $(awk '$3 ~ /^(ext[234]|xfs|btrfs|zfs|f2fs)$/ && $2 !~ /^\/(boot|dev|etc|proc|run|snap|sys|usr|var)?(\/|$)/ && $2 !~ /\\/ { print $2 }' /proc/mounts); do
+            if [ -d "$_ap_d" ]; then set -- "$@" "$_ap_d"; fi
+        done
+    fi
+    if [ "$#" -eq 0 ]; then return 0; fi
+    _ap_run=""
+    if command -v timeout >/dev/null 2>&1; then _ap_run="timeout 20"; fi
+    CRED_NF=0
+    CRED_ROOT_REAL=""
+    if [ -n "$_ap_r" ]; then CRED_ROOT_REAL=$(CDPATH= cd -P "$_ap_r" 2>/dev/null && pwd -P) || return 0; fi
+    {
+        # shellcheck disable=SC2086
+        if $_ap_run find "$@" -xdev -maxdepth 8 \
+            \( -type d \( -name node_modules -o -name vendor -o -name .git -o -name .cache -o -name .npm -o -name .cargo \
+                -o -name .rustup -o -name .venv -o -name venv -o -name site-packages -o -name __pycache__ \) -prune \) -o \
+            \( -type f \( -name .env -o -name '.env~' -o -name '.env.*' -o -name '*.env' -o -name 'compose.yml' -o -name 'compose.yaml' \
+                -o -name 'compose.*.yml' -o -name 'compose.*.yaml' -o -name 'docker-compose*.yml' -o -name 'docker-compose*.yaml' \) -print \) 2>/dev/null; then :; else
+            case "$?" in 124|143) echo "!stopped" ;; esac
+        fi
+        if [ -n "$_ap_x" ]; then printf '%s\n' "$_ap_x"; fi
+    } | sort -u | {
+        _ap_n=0
+        while IFS= read -r _ap_f; do
+            _ap_p="${_ap_f#"$_ap_r"}"
+            case "${_ap_p##*/}" in
+                '!stopped') echo "unread|.env and Compose files|the search stopped after 20 seconds"; continue ;;
+                *example*|*sample*|*template*|*.dist*|*.tmpl*|*.tpl*) continue ;;
+                *.yml|*.yaml) _ap_c=compose_file ;;
+                *) _ap_c=dotenv ;;
+            esac
+            _ap_n=$((_ap_n + 1))
+            if [ "$_ap_n" -gt 200 ]; then
+                echo "unread|.env and Compose files|more than 200"
+                break
+            fi
+            _ap_t="${_ap_p#/}"; _ap_t="/${_ap_t%%/*}"
+            cred_file "$_ap_f" "$_ap_p" "$_ap_c" app - "$_ap_r$_ap_t" "$_ap_t"
+        done
+    }
     return 0
 }
-'
+
+# emit_programs: the accounts other than root that programs, services and jobs run as, and the files and directories
+# they work with. Of a command line, only the names of things that exist are printed.
+emit_programs() {
+    if ! is_root; then echo "unread|the programs that use them|permission denied"; return 0; fi
+    pr_ns=$(readlink /proc/1/ns/pid 2>/dev/null) || return 0
+    {
+        cat /proc/[0-9]*/status 2>/dev/null | awk '
+            $1 == "Name:" { name = $2 }
+            $1 == "Pid:" { pid = $2 }
+            $1 == "Uid:" { uid = $3 }
+            $1 == "Gid:" { gid = $3 }
+            $1 == "Groups:" && uid > 0 {
+                list = gid
+                for (i = 2; i <= NF; i++) if ($i != gid) list = list "," $i
+                print pid, name "|" uid "|" list
+            }' | while read -r pr_pid pr_who; do
+            [ "$(readlink "/proc/$pr_pid/ns/pid" 2>/dev/null)" = "$pr_ns" ] || continue
+            pr_cwd=$(readlink "/proc/$pr_pid/cwd" 2>/dev/null) || continue
+            printf 'program|%s|%s\n' "$pr_who" "$pr_cwd"
+            { tr '\000' '\n' < "/proc/$pr_pid/cmdline" | sed 's/^-*[A-Za-z-]*=//' | program_paths "$pr_who"; } 2>/dev/null || true
+        done
+        # What does not run now: other services, the workers of PHP, and the jobs of cron.
+        {
+            systemctl show '*.service' -p User -p WorkingDirectory -p ExecStart 2>/dev/null </dev/null | awk '
+                function put() { if (user != "") print user " systemd " text; user = text = "" }
+                { k = $0; sub(/=.*/, "", k); v = substr($0, length(k) + 2) }
+                k == "User" { user = v }
+                k == "WorkingDirectory" || k == "ExecStart" { text = text " " v }
+                NF == 0 { put() }
+                END { put() }'
+            for pr_f in /var/spool/cron/crontabs/* /var/spool/cron/*; do
+                if [ -f "$pr_f" ] && [ -r "$pr_f" ]; then sed "s|^|${pr_f##*/} cron |" "$pr_f"; fi
+            done
+            cat /etc/crontab /etc/cron.d/* 2>/dev/null | awk '$1 ~ /^@/ { print $2, "cron", $0 } $1 ~ /^[0-9*]/ { print $6, "cron", $0 }'
+            cat /etc/php/*/fpm/pool.d/*.conf /etc/php-fpm.d/*.conf /www/server/php/*/etc/php-fpm.conf 2>/dev/null | awk '
+                function put() { if (user != "") print user, "php-fpm", group; user = group = "" }
+                /^[ \t]*\[/ { put() }
+                { k = $0; sub(/[ \t]*=.*/, "", k); sub(/^[ \t]+/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]*(;.*)?$/, "", v) }
+                k == "user" { user = v }
+                k == "group" { group = v }
+                END { put() }'
+        } | while read -r pr_user pr_name pr_text; do
+            case "$pr_user" in root|0|*[!a-zA-Z0-9._-]*) continue ;; esac
+            pr_uid=$(id -u "$pr_user" 2>/dev/null) || continue
+            pr_gid=$(id -g "$pr_user" 2>/dev/null)
+            pr_more=$(id -G "$pr_user" 2>/dev/null | awk -v gid="$pr_gid" '{ for (i = 1; i <= NF; i++) if ($i != gid) printf ",%s", $i }')
+            if [ "$pr_name" = php-fpm ]; then
+                # A pool can have another group than its account.
+                if [ -n "$pr_text" ]; then pr_gid=$(awk -F: -v g="$pr_text" '$1 == g || $3 == g { print $3; exit }' /etc/group); fi
+                printf 'program|php-fpm|%s|%s%s|/\n' "$pr_uid" "$pr_gid" "$pr_more"
+                continue
+            fi
+            pr_who="$pr_name|$pr_uid|$pr_gid$pr_more"
+            printf '%s\n' "$pr_text" | tr -s ' \t;&|()<>"=:,' '\n' | program_paths "$pr_who"
+        done
+    } | sort -u | head -n 1000
+    return 0
+}
+
+program_paths() {
+    # $1 program and account. Reads words, prints those that name an existing file outside of the system directories.
+    sed -n '/^\/./p' | sort -u | head -n 32 | while IFS= read -r pp_p; do
+        case "$pp_p" in
+            *'|'*) continue ;;
+            /etc/dokploy/*|/etc/litellm/*) ;;
+            /bin/*|/dev/*|/etc/*|/lib*|/proc/*|/run/*|/sbin/*|/sys/*|/usr/bin/*|/usr/lib*|/usr/sbin/*) continue ;;
+        esac
+        if [ -e "$pp_p" ]; then printf 'program|%s|%s\n' "$1" "$pp_p"; fi
+    done
+}
 
 # A line of a configuration file is reduced to its number, and the name and arguments of a directive that decides which
 # files a website hands out. Everything else can be a password, also the first word of a line: a "map" lists keys.
@@ -820,7 +1039,7 @@ emit_websites() {
     fi
     return 0
 }
-# <<< websites
+# <<< application files, programs and websites
 
 # >>> live system sections
 
@@ -1054,7 +1273,8 @@ emit_sshd() {
 # emit_containers: running Docker and Podman containers. Environment variables and arguments are
 # reduced to names, except for the settings listed here, which hold no secrets.
 emit_containers() {
-    ct_main='{"Engine":"ENGINE","Id":{{json .Id}},"Name":{{json .Name}},"Config":{"User":{{json .Config.User}},"Image":{{json .Config.Image}}},"HostConfig":{"Privileged":{{json .HostConfig.Privileged}},"NetworkMode":{{json .HostConfig.NetworkMode}},"CapAdd":{{json .HostConfig.CapAdd}},"RestartPolicy":{"Name":{{json .HostConfig.RestartPolicy.Name}}}},"Mounts":{{json .Mounts}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}}}}'
+    ct_main='{"Engine":"ENGINE","Id":{{json .Id}},"Name":{{json .Name}},"Config":{"User":{{json .Config.User}},"Image":{{json .Config.Image}}},"HostConfig":{"Privileged":{{json .HostConfig.Privileged}},"NetworkMode":{{json .HostConfig.NetworkMode}},"CapAdd":{{json .HostConfig.CapAdd}},"AutoRemove":{{json .HostConfig.AutoRemove}},"RestartPolicy":{"Name":{{json .HostConfig.RestartPolicy.Name}}}},"Mounts":{{json .Mounts}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}}}}'
+    ct_some=""
     ct_more='{{range .Config.Env}}env {{$.Id}} {{.}}{{println}}{{end}}{{range $k, $v := .Config.Labels}}label {{$.Id}} {{$k}}={{$v}}{{println}}{{end}}{{range .Args}}arg {{$.Id}} {{.}}{{println}}{{end}}'
     for ct_engine in docker podman; do
         command -v "$ct_engine" >/dev/null 2>&1 || continue
@@ -1076,19 +1296,23 @@ emit_containers() {
         }
         printf 'engine=%s running=%s\n' "$ct_engine" "$(printf '%s\n' "$ct_ids" | awk 'NF' | wc -l | tr -d ' ')"
         [ -n "$ct_ids" ] || continue
+        ct_some=1
         # shellcheck disable=SC2086
         "$ct_engine" inspect --format "$(printf '%s' "$ct_main" | sed "s/ENGINE/$ct_engine/")" $ct_ids 2>/dev/null </dev/null || true
         # The user the main process runs as now: many images start as root and drop the privilege.
         # shellcheck disable=SC2086
         "$ct_engine" inspect --format '{{.Id}} {{.State.Pid}}' $ct_ids 2>/dev/null </dev/null | while read -r ct_id ct_pid; do
             [ -r "/proc/${ct_pid}/status" ] || continue
-            printf 'uid %s %s\n' "$ct_id" "$(awk '$1 == "Uid:" { print $2 }' "/proc/${ct_pid}/status" 2>/dev/null || true)"
+            awk -v id="$ct_id" '$1 == "Uid:" { print "uid " id " " $2 }' "/proc/${ct_pid}/status" 2>/dev/null || true
         done || true
         # shellcheck disable=SC2086
         "$ct_engine" inspect --format "$ct_more" $ct_ids 2>/dev/null </dev/null | awk '
             BEGIN {
-                split("ENABLE_SIGNUP WEBUI_AUTH DEFAULT_USER_ROLE STORE_MODEL_IN_DB DISABLE_ADMIN_UI DANGEROUSLY_OMIT_AUTH POSTGRES_HOST_AUTH_METHOD MYSQL_ALLOW_EMPTY_PASSWORD MARIADB_ALLOW_EMPTY_ROOT_PASSWORD ALLOW_EMPTY_PASSWORD GF_AUTH_ANONYMOUS_ENABLED GF_SERVER_HTTP_ADDR", list, " ")
+                split("ENABLE_SIGNUP WEBUI_AUTH DEFAULT_USER_ROLE STORE_MODEL_IN_DB DISABLE_ADMIN_UI DANGEROUSLY_OMIT_AUTH POSTGRES_HOST_AUTH_METHOD MYSQL_ALLOW_EMPTY_PASSWORD MARIADB_ALLOW_EMPTY_ROOT_PASSWORD ALLOW_EMPTY_PASSWORD GF_AUTH_ANONYMOUS_ENABLED GF_SERVER_HTTP_ADDR POSTGRES_USER MYSQL_USER MARIADB_USER", list, " ")
                 for (i in list) plain[list[i]] = 1
+                # Values that images, installation guides and sample files use. Only the name of the variable is printed.
+                split("admin admin123 changeit changeme change_me change-me dev example guest letmein minioadmin my-secret-pw mysecretpassword mysql pass password password123 postgres rabbitmq redis root rootpassword s3cr3t secret somewordpress test wordpress 123456 12345678 airflow difyai123456 n8n directus nextcloud grafana supersecret your-super-secret-and-long-postgres-password your_password", list, " ")
+                for (i in list) known[list[i]] = 1
             }
             $1 == "env" {
                 rest = substr($0, length($1 $2) + 3)
@@ -1096,11 +1320,12 @@ emit_containers() {
                 name = eq ? substr(rest, 1, eq - 1) : ""
                 if (name !~ /^[A-Za-z_][A-Za-z0-9_]*$/ || length(name) > 128) next
                 value = substr(rest, eq + 1)
+                if ((value in known) && tolower(name) ~ /(password|passwd|pass|pwd|secret)$/) print "known " $2 " " name
                 if (name in plain && value ~ /^[A-Za-z0-9_.-]*$/ && length(value) <= 32) print "env " $2 " " name "=" value
                 else print "env " $2 " " name
                 next
             }
-            $1 == "label" && $3 ~ /^(com\.docker\.compose\.(project|service|project\.config_files|project\.working_dir)|io\.podman\.compose\.project|coolify\.[A-Za-z]+|dokploy\.[A-Za-z]+|traefik\.enable|traefik\.http\.routers\.[A-Za-z0-9_@-]+\.(rule|entrypoints))=/ { print; next }
+            $1 == "label" && $3 ~ /^(com\.docker\.compose\.(project|service|project\.config_files|project\.working_dir|project\.environment_file)|io\.podman\.compose\.project|coolify\.[A-Za-z]+|dokploy\.[A-Za-z]+|traefik\.enable|traefik\.http\.routers\.[A-Za-z0-9_@-]+\.(rule|entrypoints))=/ { print; next }
             $1 == "arg" {
                 if (index($0, "requirepass")) { print "arg " $2 " --requirepass"; next }
                 flag = $3
@@ -1108,6 +1333,23 @@ emit_containers() {
                 if (flag ~ /^--?[A-Za-z][A-Za-z0-9-]*$/) print "arg " $2 " " flag
             }' || true
     done
+    [ -n "$ct_some" ] || return 0
+    # Many programs start as root and do their work as another account.
+    {
+        grep -EHo '[0-9a-f]{64}' /proc/[0-9]*/cgroup 2>/dev/null || true
+        cat /proc/[0-9]*/status 2>/dev/null || true
+    } | awk '
+        /^\/proc\// { split($0, part, "[/:]"); box[part[3]] = part[5]; next }
+        $1 == "Name:" { name = $2 }
+        $1 == "Pid:" { id = box[$2] }
+        $1 == "Uid:" { uid = $3 }
+        $1 == "Gid:" { gid = $3 }
+        $1 == "Groups:" && id != "" && uid > 0 {
+            list = gid
+            for (i = 2; i <= NF; i++) if ($i != gid) list = list "," $i
+            line = "user " id " " uid " " list " " name
+            if (seen[line]++ == 0) print line
+        }'
     return 0
 }
 
@@ -1264,6 +1506,13 @@ if [ "$MODE" = "protected" ]; then
     echo "===KYUU_PROTECTED_CONTAINERS==="
     printf '%s\n' "$PROTECTED_CONTAINERS"
     emit_compose_files "$PROTECTED_CONTAINERS"
+    PROTECTED_APP_FILES=$(emit_app_files "" "$PROTECTED_CONTAINERS")
+    echo "===KYUU_PROTECTED_APP_FILES==="
+    printf '%s\n' "$PROTECTED_APP_FILES"
+    echo "===KYUU_PROTECTED_WEBSITES==="
+    emit_websites "$PROTECTED_APP_FILES"
+    echo "===KYUU_PROTECTED_PROGRAMS==="
+    emit_programs
     echo "===KYUU_PROTECTED_ACCOUNTS==="
     emit_accounts
     echo "===KYUU_PROTECTED_LASTLOG==="
@@ -1360,6 +1609,12 @@ emit_live_sections() {
         fixture_section sshd.txt
         echo "===KYUU_SECTION:containers==="
         fixture_section containers.txt
+        echo "===KYUU_SECTION:app_files==="
+        emit_app_files "$ROOT_PREFIX" ""
+        echo "===KYUU_SECTION:websites==="
+        fixture_section websites.txt
+        echo "===KYUU_SECTION:programs==="
+        fixture_section programs.txt
         echo "===KYUU_SECTION:accounts==="
         fixture_section accounts.txt
         echo "===KYUU_SECTION:tunnels==="
@@ -1389,6 +1644,22 @@ emit_live_sections() {
         LIVE_CONTAINERS=$(emit_containers)
         printf '%s\n' "$LIVE_CONTAINERS"
         emit_compose_files "$LIVE_CONTAINERS"
+    fi
+    echo "===KYUU_SECTION:app_files==="
+    if has_protected APP_FILES; then
+        protected_section APP_FILES
+        echo "===KYUU_SECTION:websites==="
+        protected_section WEBSITES
+        echo "===KYUU_SECTION:programs==="
+        protected_section PROGRAMS
+    else
+        if ! is_root; then echo "unread|.env and Compose files in directories closed to this account|permission denied"; fi
+        LIVE_APP_FILES=$(emit_app_files "" "${LIVE_CONTAINERS:-}")
+        printf '%s\n' "$LIVE_APP_FILES"
+        echo "===KYUU_SECTION:websites==="
+        emit_websites "$LIVE_APP_FILES"
+        echo "===KYUU_SECTION:programs==="
+        emit_programs
     fi
     echo "===KYUU_SECTION:accounts==="
     if has_protected ACCOUNTS; then protected_section ACCOUNTS; else emit_accounts; fi
@@ -1502,7 +1773,8 @@ elif [ -r "${ETC_DIR}/apk/world" ] && [ -r "${ROOT_PREFIX}/lib/apk/db/installed"
     ' "${ROOT_PREFIX}/lib/apk/db/installed"
 fi
 
-# 7. running system: sockets, services, firewall, network, sshd, containers, accounts, tunnels
+# 7. running system: sockets, services, firewall, network, sshd, containers, application files, websites, programs,
+# accounts, tunnels
 emit_live_sections
 
 # 8. proxy_configs (Caddy / Nginx / Traefik — routes only, redact inline password/secret tokens)
@@ -1531,42 +1803,6 @@ done
 if [ "$printed_proxy" -eq 0 ]; then
     echo "none"
 fi
-
-# Safe .env metadata section: inspects candidate deployment directories for .env files
-# and emits ONLY key names, line numbers, and SHA-256 digests — NEVER raw secret values.
-echo "===KYUU_SECTION:env_metadata==="
-for env_base in \
-    "${ROOT_PREFIX}/data/coolify/applications" \
-    "${ROOT_PREFIX}/opt" \
-    "${ROOT_PREFIX}/srv"
-do
-    [ -d "$env_base" ] || continue
-    for env_file in "$env_base"/*/.env "$env_base"/.env; do
-        [ -f "$env_file" ] || continue
-        [ -r "$env_file" ] || continue
-        disp_path="$env_file"
-        if [ -n "$ROOT_PREFIX" ]; then
-            disp_path="${env_file#"$ROOT_PREFIX"}"
-        fi
-        lineno=0
-        while IFS= read -r raw_line || [ -n "$raw_line" ]; do
-            lineno=$((lineno + 1))
-            case "$raw_line" in
-                ""|\#*|[[:space:]]\#*) continue ;;
-            esac
-            case "$raw_line" in
-                *=*)
-                    key_part=$(printf '%s' "$raw_line" | sed -E 's/^[[:space:]]*export[[:space:]]+//; s/=.*$//')
-                    val_part=$(printf '%s' "$raw_line" | sed -E 's/^[^=]*=//; s/^["'\'']//; s/["'\'']$//')
-                    if [ -n "$key_part" ] && [ -n "$val_part" ]; then
-                        val_hash=$(printf '%s' "$val_part" | sha256_stdin)
-                        printf '%s:%d:%s:sha256=%s\n' "$disp_path" "$lineno" "$key_part" "$val_hash"
-                    fi
-                    ;;
-            esac
-        done < "$env_file"
-    done
-done
 
 # Credential files (AI tools, cloud CLIs, kubeconfig, git, SSH keys, LLM gateway configs):
 # metadata, key names and truncated SHA-256 fingerprints only. Privileged mode reads every

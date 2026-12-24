@@ -18,7 +18,6 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/hostfw"
-	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
 )
 
 // IsExternalViewEnabled reports whether any optional external reachability verification mode
@@ -1287,92 +1286,6 @@ func ParseInterfaces(content string) map[string]string {
 		}
 	}
 	return ipToIface
-}
-
-// EnvSecretMeta represents a secret metadata line from ===KYUU_SECTION:env_metadata===.
-type EnvSecretMeta struct {
-	Location   string
-	Line       int
-	KeyName    string
-	SecretKind string
-	Scope      string
-	SHA256     string
-}
-
-// ParseEnvMetadataSection parses redacted `path:line:KEY:sha256=HEX` lines from kyuu-readonly-collect.sh.
-func ParseEnvMetadataSection(content string) []EnvSecretMeta {
-	var out []EnvSecretMeta
-	for _, rawLine := range strings.Split(content, "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "#") || strings.EqualFold(line, "none") {
-			continue
-		}
-		// Format: /path/.env:6:JWT_SIGNING_SECRET:sha256=b451...
-		shaIdx := strings.LastIndex(line, ":sha256=")
-		if shaIdx <= 0 {
-			continue
-		}
-		digest := strings.TrimSpace(line[shaIdx+len(":sha256="):])
-		prefix := line[:shaIdx]
-		lastColon := strings.LastIndex(prefix, ":")
-		if lastColon <= 0 {
-			continue
-		}
-		keyName := strings.TrimSpace(prefix[lastColon+1:])
-		pathAndLine := prefix[:lastColon]
-		lineColon := strings.LastIndex(pathAndLine, ":")
-		if lineColon <= 0 {
-			continue
-		}
-		loc := strings.TrimSpace(pathAndLine[:lineColon])
-		lineNo, err := strconv.Atoi(strings.TrimSpace(pathAndLine[lineColon+1:]))
-		if err != nil || loc == "" || keyName == "" || digest == "" {
-			continue
-		}
-		kind, isSecret := classifyEnvKeySecretKind(keyName)
-		if !isSecret {
-			continue
-		}
-		scope := "host"
-		if !strings.HasSuffix(filepath.Base(loc), ".env") && !strings.Contains(filepath.Base(loc), ".env.") {
-			scope = "repo"
-		}
-		out = append(out, EnvSecretMeta{
-			Location:   loc,
-			Line:       lineNo,
-			KeyName:    keyName,
-			SecretKind: kind,
-			Scope:      scope,
-			SHA256:     digest,
-		})
-	}
-	return out
-}
-
-func classifyEnvKeySecretKind(keyName string) (string, bool) {
-	upper := strings.ToUpper(strings.TrimSpace(keyName))
-	if credfile.IsKnownLLMKeyName(upper) {
-		return "ai_api_key", true
-	}
-	switch {
-	case strings.Contains(upper, "JWT") && (strings.Contains(upper, "SECRET") || strings.Contains(upper, "KEY") || strings.Contains(upper, "TOKEN")):
-		return "long_lived_jwt_secret", true
-	case strings.Contains(upper, "TOKEN") || strings.Contains(upper, "API_KEY") || strings.Contains(upper, "APIKEY"):
-		return "long_lived_api_token", true
-	case strings.Contains(upper, "ACCESS_KEY") || strings.Contains(upper, "SECRET_KEY"):
-		return "cloud_access_key", true
-	case strings.Contains(upper, "PASSWORD") || strings.Contains(upper, "PASSWD") || strings.HasSuffix(upper, "_PASS"):
-		return "database_password", true
-	case strings.HasSuffix(upper, "_URL") || strings.HasSuffix(upper, "_URI") || strings.HasSuffix(upper, "_DSN"):
-		if strings.Contains(upper, "DB") || strings.Contains(upper, "DATABASE") || strings.Contains(upper, "REDIS") || strings.Contains(upper, "POSTGRES") || strings.Contains(upper, "MONGO") {
-			return "database_connection_url", true
-		}
-		return "", false
-	case strings.Contains(upper, "SECRET") || strings.Contains(upper, "PRIVATE_KEY"):
-		return "static_secret", true
-	default:
-		return "", false
-	}
 }
 
 // EnrichSocketsAndPackages links sockets with installed packages, tunnels, and firewall policy.

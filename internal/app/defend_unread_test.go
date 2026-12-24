@@ -134,6 +134,7 @@ Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process
 tcp   LISTEN 0      511          0.0.0.0:22      0.0.0.0:*     users:(("sshd",pid=70,fd=6))
 ===KYUU_SECTION:firewall===
 unread|nft list ruleset|Operation not permitted (you must be root)
+===KYUU_SECTION:app_files===
 ===KYUU_END===
 `}, nil
 	})
@@ -159,7 +160,7 @@ func TestHuntListsWhatTheSnapshotDidNotRead(t *testing.T) {
 		if strings.Contains(string(script), "KYUU_FORENSIC") {
 			return target.SSHExecResult{Stdout: "===KYUU_FORENSIC:meta===\nhostname=h\n===KYUU_FORENSIC:meta_end===\n"}, nil
 		}
-		return target.SSHExecResult{Stdout: "===KYUU_META===\nhost=h\ncollector=2\nos_id=ubuntu\n===KYUU_END===\n"}, nil
+		return target.SSHExecResult{Stdout: "===KYUU_META===\nhost=h\ncollector=2\nos_id=ubuntu\n===KYUU_SECTION:app_files===\n===KYUU_END===\n"}, nil
 	})
 	for _, mode := range []string{"hunt", "ir"} {
 		var out bytes.Buffer

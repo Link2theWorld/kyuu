@@ -14,6 +14,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/secrets"
+	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
 )
 
 const (
@@ -645,13 +646,9 @@ func collectContainers(eval core.EvalContext) []containerRecord {
 
 func inferTargetComposePaths(eval core.EvalContext) map[string]string {
 	hints := make(map[string]string)
-	for _, sf := range eval.FactsOfKind("secret.metadata") {
-		if sf.TargetID == "" || hints[sf.TargetID] != "" {
-			continue
-		}
-		loc := strings.TrimSpace(strVal(sf.Data, "location"))
-		if secrets.IsComposeFilename(loc) {
-			hints[sf.TargetID] = loc
+	for _, f := range eval.FactsOfKind(credfile.FactKindAppFile) {
+		if hints[f.TargetID] == "" && strVal(f.Data, "file_class") == credfile.ClassComposeFile {
+			hints[f.TargetID] = strVal(f.Data, "path")
 		}
 	}
 	if eval.Config != nil {

@@ -353,10 +353,10 @@
       "zt_law": "ZT-01",
       "severity": "HIGH",
       "host": "host-03",
-      "asset_id": "host-03:repo:/data/coolify/applications/acme-saas/compose.yml:26",
+      "asset_id": "host-03:repo:/data/coolify/applications/acme-saas/compose.yml",
       "asset_scope": "repo",
       "sarif_exportable": true,
-      "title": "Plaintext DB password · compose.yml",
+      "title": "Secrets every account can read · compose.yml",
       "kev": false,
       "reachability": "local_only",
       "epss": 0.0,
@@ -364,9 +364,9 @@
       "cvss": 0.0,
       "evidence_assertions": {
         "path": "/data/coolify/applications/acme-saas/compose.yml",
-        "line": 26,
-        "key_name": "POSTGRES_PASSWORD",
-        "value_sha256": "8d2818d172c29415172f8238affc5b7f2f1b32891e7410445fab9464503cf54d",
+        "line": 11,
+        "key_name": "DATABASE_URL",
+        "lines": [11, 26, 40],
         "must_not_contain_plaintext_value": true
       }
     },
@@ -382,15 +382,15 @@
       "asset_id": "host-03:file:/data/coolify/applications/acme-saas/.env",
       "asset_scope": "host",
       "sarif_exportable": false,
-      "title": "Long-lived static tokens · .env",
+      "title": "Secrets every account can read · .env",
       "kev": false,
       "reachability": "local_only",
       "epss": 0.0,
-      "impact": "service_compromise",
+      "impact": "data_exposure",
       "cvss": 0.0,
       "evidence_assertions": {
         "path": "/data/coolify/applications/acme-saas/.env",
-        "keys": ["JWT_SIGNING_SECRET", "INTERNAL_ADMIN_API_TOKEN"],
+        "keys": ["POSTGRES_PASSWORD", "DATABASE_URL", "JWT_SIGNING_SECRET", "INTERNAL_ADMIN_API_TOKEN"],
         "must_not_contain_plaintext_value": true
       }
     },

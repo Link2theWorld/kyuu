@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 	"unicode"
@@ -46,14 +47,13 @@ const (
 // SecretHit holds strictly non-sensitive metadata for a detected static secret.
 // Raw secret values are hashed in-flight and never stored on this struct.
 type SecretHit struct {
-	Location             string          `json:"location"`
-	Line                 int             `json:"line"`
-	KeyName              string          `json:"key_name"`
-	SecretKind           string          `json:"secret_kind"`
-	Scope                core.AssetScope `json:"scope"`
-	ValueSHA256          string          `json:"value_sha256"`
-	EmbeddedSecretSHA256 string          `json:"embedded_secret_sha256,omitempty"`
-	EstimatedAgeDays     int             `json:"estimated_age_days"`
+	Location         string          `json:"location"`
+	Line             int             `json:"line"`
+	KeyName          string          `json:"key_name"`
+	SecretKind       string          `json:"secret_kind"`
+	Scope            core.AssetScope `json:"scope"`
+	ValueSHA256      string          `json:"value_sha256"`
+	EstimatedAgeDays int             `json:"estimated_age_days"`
 }
 
 type tokenPattern struct {
@@ -274,14 +274,13 @@ func ScanContent(location string, scope core.AssetScope, content []byte, estimat
 					kName = "DATABASE_URL"
 				}
 				hits = append(hits, SecretHit{
-					Location:             location,
-					Line:                 lineNo,
-					KeyName:              kName,
-					SecretKind:           KindDatabaseConnectionURI,
-					Scope:                scope,
-					ValueSHA256:          HashSecretValue(fullURI),
-					EmbeddedSecretSHA256: HashSecretValue(embeddedPass),
-					EstimatedAgeDays:     estimatedAgeDays,
+					Location:         location,
+					Line:             lineNo,
+					KeyName:          kName,
+					SecretKind:       KindDatabaseConnectionURI,
+					Scope:            scope,
+					ValueSHA256:      HashSecretValue(fullURI),
+					EstimatedAgeDays: estimatedAgeDays,
 				})
 				matchedOnLine = true
 			}
@@ -569,7 +568,9 @@ func NewScannerCollector() *ScannerCollector {
 
 func (c *ScannerCollector) ID() string { return CollectorIDScanner }
 
-// Collect scans configured target directories/files in read-only mode and emits secret.metadata facts.
+// Collect scans configured target directories/files in read-only mode. It emits secret.app_file facts for the .env and
+// Compose files, and secret.metadata facts for what it finds in other files of a repository and in those that every
+// account of a host may read.
 func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig) ([]core.Fact, error) {
 	now := time.Now().UTC()
 	if c != nil && c.Now != nil {
@@ -581,9 +582,10 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 	}
 
 	type scanRoot struct {
-		diskPath      string
-		stripPrefix   string
-		explicitScope core.AssetScope
+		diskPath    string
+		stripPrefix string
+		// repository is set for the paths the settings name as repositories. They are on the computer that runs KYUU.
+		repository bool
 	}
 
 	var roots []scanRoot
@@ -617,12 +619,12 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 
 	for _, cp := range target.ComposePaths {
 		if strings.TrimSpace(cp) != "" {
-			roots = append(roots, scanRoot{diskPath: cp, explicitScope: core.AssetScopeRepo})
+			roots = append(roots, scanRoot{diskPath: cp, repository: true})
 		}
 	}
 	for _, rp := range target.RepoPaths {
 		if strings.TrimSpace(rp) != "" {
-			roots = append(roots, scanRoot{diskPath: rp, explicitScope: core.AssetScopeRepo})
+			roots = append(roots, scanRoot{diskPath: rp, repository: true})
 		}
 	}
 
@@ -635,10 +637,14 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 	var cred credfile.Result
 	if credRoot != "" {
 		cred = credfile.Discover(ctx, credRoot)
+	}
+	// The collector of a running system describes these files and those of applications, with the programs that need them.
+	live := (target.Type == core.TargetTypeLocal || target.Type == "") && target.LocalRoot == "/" && runtime.GOOS == "linux"
+	if !live {
 		facts = append(facts, credfile.BuildFacts(CollectorIDScanner, targetID, credMode, cred.Files, now)...)
 	}
 
-	processFile := func(diskFile string, stripPrefix string, explicitScope core.AssetScope) {
+	processFile := func(diskFile string, stripPrefix string, repository bool) {
 		if cred.IsHandled(diskFile) {
 			return
 		}
@@ -653,7 +659,11 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 				virtualLoc = "/" + filepath.ToSlash(rel)
 			}
 		}
-		if shouldSkipPath(virtualLoc) || isInstalledHostKey(virtualLoc, info.Mode()) {
+		if shouldSkipPath(virtualLoc) {
+			return
+		}
+		class := credfile.AppFileClass(virtualLoc)
+		if class != "" && live && !repository {
 			return
 		}
 
@@ -667,12 +677,45 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 			ageDays = int(now.Sub(info.ModTime()).Hours() / 24)
 		}
 
-		scope := explicitScope
-		if !scope.Valid() || isDotEnvFilename(virtualLoc) {
+		scope := core.AssetScopeRepo
+		if !repository || isDotEnvFilename(virtualLoc) {
 			scope = ClassifyPathScope(virtualLoc, target.RepoPaths)
 		}
 
 		hits := ScanContent(virtualLoc, scope, raw, ageDays)
+		var file credfile.FileRecord
+		base := stripPrefix
+		if repository {
+			base = ""
+		}
+		if class != "" || !repository {
+			var ok bool
+			if file, ok = credfile.AppFile(diskFile, virtualLoc, base); !ok {
+				return
+			}
+		}
+		if class != "" {
+			for _, h := range hits {
+				file.Entries = append(file.Entries, credfile.Entry{
+					KeyName: h.KeyName, Line: h.Line, Status: credfile.StatusInline, ValueKind: credfile.ValueKindOf(h.SecretKind),
+				})
+			}
+			if dir, differs := credfile.Repository(diskFile, base); dir != "" {
+				file.Repo, file.RepoDiffers = strings.TrimSuffix(virtualLoc, filepath.ToSlash(strings.TrimPrefix(diskFile, dir))), differs
+			}
+			data := credfile.AppFileData(file, now)
+			data["in_repository"] = repository
+			for _, h := range hits {
+				if hint := fixtureAges[h.Location+"|"+h.KeyName]; hint > 0 {
+					data["estimated_age_days"] = hint
+				}
+			}
+			facts = append(facts, core.NewFact(CollectorIDScanner, targetID, credfile.FactKindAppFile, file.Path, data))
+			return
+		}
+		if !repository && !file.WorldAccessible() {
+			return
+		}
 		for _, h := range hits {
 			if hintedAge, ok := fixtureAges[h.Location+"|"+h.KeyName]; ok {
 				h.EstimatedAgeDays = hintedAge
@@ -691,9 +734,7 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 				"scope":              string(h.Scope),
 				"value_sha256":       h.ValueSHA256,
 				"estimated_age_days": h.EstimatedAgeDays,
-			}
-			if h.EmbeddedSecretSHA256 != "" {
-				data["embedded_secret_sha256"] = h.EmbeddedSecretSHA256
+				"in_repository":      repository,
 			}
 			factKey := h.Location + ":" + intToStr(h.Line) + ":" + h.KeyName
 			facts = append(facts, core.NewFact(CollectorIDScanner, targetID, FactKindSecretMetadata, factKey, data))
@@ -709,7 +750,7 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 			continue
 		}
 		if !info.IsDir() {
-			processFile(root.diskPath, root.stripPrefix, root.explicitScope)
+			processFile(root.diskPath, root.stripPrefix, root.repository)
 			continue
 		}
 		_ = filepath.WalkDir(root.diskPath, func(path string, d fs.DirEntry, walkErr error) error {
@@ -730,20 +771,12 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 			if d.Type()&fs.ModeSymlink != 0 {
 				return nil
 			}
-			processFile(path, root.stripPrefix, root.explicitScope)
+			processFile(path, root.stripPrefix, root.repository)
 			return nil
 		})
 	}
 
 	return facts, nil
-}
-
-var sshHostKeyPattern = regexp.MustCompile(`^/etc/ssh/ssh_host_[a-z0-9_]+_key$`)
-
-// isInstalledHostKey reports whether a file is a private key that sshd uses from its own directory and that only its
-// owner, and at most its group (ssh_keys on Red Hat systems), can read. A copy elsewhere or a wider mode is reported.
-func isInstalledHostKey(virtualLoc string, mode fs.FileMode) bool {
-	return mode.Perm()&0o037 == 0 && sshHostKeyPattern.MatchString(virtualLoc)
 }
 
 func shouldSkipPath(virtualLoc string) bool {

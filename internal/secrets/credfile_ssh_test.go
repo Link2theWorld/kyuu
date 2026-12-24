@@ -56,6 +56,7 @@ func TestCredentialFilesSSHPathMatchesScanner(t *testing.T) {
 			var d map[string]any
 			_ = json.Unmarshal(raw, &d)
 			delete(d, "estimated_age_days") // relative to each collector's clock
+			delete(d, "group_name")         // only the collector of a host reads the groups
 			byPath[f.Key] = d
 		}
 		return byPath, kept
@@ -76,7 +77,7 @@ func TestCredentialFilesSSHPathMatchesScanner(t *testing.T) {
 	fromSSH := evaluateSecrets(t, append(append([]core.Fact{}, hostOnly...), sshCred...), nil)
 	fromScan := evaluateSecrets(t, scanFacts, nil)
 	assertNoSecrets(t, "findings (ssh)", fromSSH, m.Secrets)
-	if got, want := fingerprints(fromSSH), fingerprints(fromScan); len(got) != 14 || strings.Join(got, ",") != strings.Join(want, ",") {
+	if got, want := fingerprints(fromSSH), fingerprints(fromScan); len(got) != 2 || strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("finding fingerprints differ:\n%v\n%v", got, want)
 	}
 }

@@ -179,12 +179,14 @@ func TestServicesOfAHostWithoutAnInitSystem(t *testing.T) {
 // The script installed by an earlier release does not print every section.
 func TestOldCollectorOnTheHost(t *testing.T) {
 	old := "===KYUU_META===\nhost=h\nos_id=ubuntu\nos_version=24.04\n===KYUU_SECTION:passwd===\nroot:x:0:0:root:/root:/bin/bash\n===KYUU_END===\n"
+	services := strings.Replace(old, "host=h\n", "host=h\ncollector=2\n", 1)
 	for name, tc := range map[string]struct {
 		raw  string
 		want int
 	}{
-		"older script":   {old, 1},
-		"current script": {strings.Replace(old, "host=h\n", "host=h\ncollector=2\n", 1), 0},
+		"before services":          {old, 2},
+		"before application files": {services, 1},
+		"current script":           {strings.Replace(services, "===KYUU_END===", "===KYUU_SECTION:app_files===\n===KYUU_END===", 1), 0},
 	} {
 		facts, err := collectors.ParseSSHOutput("ssh", core.TargetConfig{ID: "h"}, tc.raw)
 		if got := core.UnreadParts(facts); err != nil || len(got) != tc.want {

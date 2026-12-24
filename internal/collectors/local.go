@@ -7,11 +7,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
 )
 
 // CommandRunner executes fixed read-only local diagnostic commands when inspecting live "/" without snapshot files.
@@ -168,6 +170,9 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 	if !live.SocketsRead && (root == "/" || sections["listening_sockets"] != "") {
 		meta.Data[core.HostMetaSocketsUncollected] = true
 	}
+	if _, read := sections[credfile.AppSectionName]; !read && root == "/" {
+		meta.Data[core.HostMetaFilesUncollected] = true
+	}
 	liveFacts := buildLiveFacts(c.ID(), targetID, &live, &meta, now)
 	facts = append(facts, meta)
 	facts = append(facts, liveFacts...)
@@ -230,6 +235,12 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 		running = append(running, buildContainerRuntimeFact(c.ID(), targetID, cnt, now))
 	}
 	facts = mergeContainerFacts(facts, running)
+	facts = append(facts, live.appFileFacts(c.ID(), targetID, passwdEntries, groupInfo, now)...)
+	if root == "/" && runtime.GOOS == "linux" {
+		credFiles := credfile.Discover(ctx, root).Files
+		live.addReaders(credFiles, passwdEntries, groupInfo)
+		facts = append(facts, credfile.BuildFacts(c.ID(), targetID, "local", credFiles, now)...)
+	}
 	if live.ContainersRead {
 		facts = append(facts, buildContainerInventoryFact(c.ID(), targetID, "collector", len(live.Containers), now))
 	}

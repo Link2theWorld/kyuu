@@ -93,17 +93,17 @@ func TestGoldenHost03SecretsAndZeroPlaintextGuarantee(t *testing.T) {
 	if !ok {
 		t.Fatal("missing golden-04 secrets.plaintext_compose_credential")
 	}
-	if g04.Asset.ID != "host-03:repo:/data/coolify/applications/acme-saas/compose.yml:26" {
-		t.Errorf("golden-04 Asset.ID = %q", g04.Asset.ID)
+	if g04.Asset.ID != "host-03:repo:/data/coolify/applications/acme-saas/compose.yml" || g04.Asset.Location != "/data/coolify/applications/acme-saas/compose.yml:11" {
+		t.Errorf("golden-04 Asset = %+v", g04.Asset)
 	}
 	if g04.Asset.Scope != core.AssetScopeRepo {
 		t.Errorf("golden-04 Asset.Scope = %q, want repo", g04.Asset.Scope)
 	}
-	if g04.Title != "Plaintext DB password · compose.yml" {
+	if g04.Title != "Secrets every account can read · compose.yml" {
 		t.Errorf("golden-04 Title = %q", g04.Title)
 	}
-	if g04.Evidence["value_sha256"] != "8d2818d172c29415172f8238affc5b7f2f1b32891e7410445fab9464503cf54d" {
-		t.Errorf("golden-04 value_sha256 = %v", g04.Evidence["value_sha256"])
+	if lines := fmt.Sprint(g04.Evidence["lines"]); lines != "[11 26 40]" {
+		t.Errorf("golden-04 lines = %s", lines)
 	}
 
 	// Verify golden-08-env-longlived-tokens.
@@ -117,12 +117,11 @@ func TestGoldenHost03SecretsAndZeroPlaintextGuarantee(t *testing.T) {
 	if g08.Asset.Scope != core.AssetScopeHost {
 		t.Errorf("golden-08 Asset.Scope = %q, want host (non-SARIF)", g08.Asset.Scope)
 	}
-	if g08.Title != "Long-lived static tokens · .env" {
+	if g08.Title != "Secrets every account can read · .env" {
 		t.Errorf("golden-08 Title = %q", g08.Title)
 	}
-	gotKeys, _ := g08.Evidence["keys"].([]string)
-	if len(gotKeys) != 2 || gotKeys[0] != "JWT_SIGNING_SECRET" || gotKeys[1] != "INTERNAL_ADMIN_API_TOKEN" {
-		t.Errorf("golden-08 keys = %v, want [JWT_SIGNING_SECRET INTERNAL_ADMIN_API_TOKEN]", g08.Evidence["keys"])
+	if keys, _ := g08.Evidence["keys"].([]string); !slices.Equal(keys, []string{"POSTGRES_PASSWORD", "DATABASE_URL", "JWT_SIGNING_SECRET", "INTERNAL_ADMIN_API_TOKEN"}) {
+		t.Errorf("golden-08 keys = %v", g08.Evidence["keys"])
 	}
 }
 
@@ -410,7 +409,8 @@ func TestPythonSourceReportsLiteralsOnly(t *testing.T) {
 	}
 }
 
-func TestInstalledSSHHostKeys(t *testing.T) {
+// A private key that only its owner and at most its group can read is where it belongs.
+func TestPrivateKeysOfAHost(t *testing.T) {
 	root := t.TempDir()
 	key := "-----BEGIN OPENSSH PRIVATE " + "KEY-----\nc3ludGhldGljLWtleS1tYXRlcmlhbC1mb3ItdGVzdHM=\n-----END OPENSSH PRIVATE " + "KEY-----\n"
 	for file, mode := range map[string]os.FileMode{
@@ -443,7 +443,7 @@ func TestInstalledSSHHostKeys(t *testing.T) {
 		}
 	}
 	sort.Strings(got)
-	want := []string{"/etc/ssh/deploy_key", "/etc/ssh/ssh_host_ecdsa_key", "/srv/backup/ssh_host_ed25519_key", "/srv/etc/ssh/ssh_host_ed25519_key"}
+	want := []string{"/etc/ssh/ssh_host_ecdsa_key"}
 	if !slices.Equal(got, want) {
 		t.Errorf("reported keys = %v, want %v", got, want)
 	}

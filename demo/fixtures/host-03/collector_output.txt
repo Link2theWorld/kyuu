@@ -54,10 +54,21 @@ server { listen 127.0.0.1:8088; server_name internal-assets.acme.example; locati
 entryPoints: web=:80 websecure=:443 dashboard=false
 [/data/coolify/proxy/dynamic/routes.yml]
 router=acme-web rule=Host(`app.acme.example`) entryPoints=websecure upstream=http://acme-web:3000
-===KYUU_SECTION:env_metadata===
-# Secret values intentionally redacted by kyuu-readonly-collect.sh (keys + SHA-256 digests only)
-/data/coolify/applications/acme-saas/.env:4:POSTGRES_PASSWORD:sha256=8d2818d172c29415172f8238affc5b7f2f1b32891e7410445fab9464503cf54d
-/data/coolify/applications/acme-saas/.env:5:DATABASE_URL:sha256=b97f0c5ea2591e6537788d29cf777f3ec2946755b2c9c8889fa779af9878dd8c
-/data/coolify/applications/acme-saas/.env:6:JWT_SIGNING_SECRET:sha256=b451c671aec240ccc09ba532cc61450bf60b6f4c4be051956ffa84fe9f13f733
-/data/coolify/applications/acme-saas/.env:7:INTERNAL_ADMIN_API_TOKEN:sha256=5fcd86aa358d68942c79bd04c612c9a6d5d165c4a4db13804d3e30942280c126
+===KYUU_SECTION:app_files===
+dir|/data|755|0|0|128|1796774400
+dir|/data/coolify|755|0|0|128|1796774400
+dir|/data/coolify/applications|755|0|0|128|1796774400
+dir|/data/coolify/applications/acme-saas|755|0|0|128|1796774400
+file|/data/coolify/applications/acme-saas/.env|dotenv|-|644|0|0|433|1790380800
+entry|/data/coolify/applications/acme-saas/.env|4|inline|other|POSTGRES_PASSWORD|-
+entry|/data/coolify/applications/acme-saas/.env|5|inline|uri_pw|DATABASE_URL|-
+entry|/data/coolify/applications/acme-saas/.env|6|inline|other|JWT_SIGNING_SECRET|-
+entry|/data/coolify/applications/acme-saas/.env|7|inline|other|INTERNAL_ADMIN_API_TOKEN|-
+end|/data/coolify/applications/acme-saas/.env
+file|/data/coolify/applications/acme-saas/compose.yml|compose_file|-|644|0|0|1437|1790380800
+entry|/data/coolify/applications/acme-saas/compose.yml|11|inline|uri_pw|services.acme-web.environment.DATABASE_URL|-
+entry|/data/coolify/applications/acme-saas/compose.yml|26|inline|other|services.acme-postgres.environment.POSTGRES_PASSWORD|-
+entry|/data/coolify/applications/acme-saas/compose.yml|40|inline|other|services.acme-worker.environment.POSTGRES_PASSWORD|-
+env_file|/data/coolify/applications/acme-saas/compose.yml
+end|/data/coolify/applications/acme-saas/compose.yml
 ===KYUU_END===
