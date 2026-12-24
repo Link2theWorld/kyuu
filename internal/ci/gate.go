@@ -1,15 +1,19 @@
 package ci
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -39,7 +43,10 @@ const (
 	RuleCIK8sHostNamespace        = "ci.k8s_host_namespace"
 
 	maxCIScanFileBytes = 2 << 20 // 2 MiB per file cap
+	maxReportLines     = 10      // lines per list of paths that were not read
 )
+
+var errOverSizeLimit = errors.New("over the 2 MB limit")
 
 // GateOptions configures deterministic pre-merge repository inspection.
 type GateOptions struct {
@@ -67,18 +74,31 @@ func DefaultGateOptions(repoRoot string) GateOptions {
 
 // GateResult summarizes the deterministic CI pre-merge gate evaluation.
 type GateResult struct {
-	Passed             bool                `json:"passed"`
-	ExitCode           int                 `json:"exit_code"`
-	FilesScanned       int                 `json:"files_scanned"`
-	Findings           []core.Finding      `json:"findings"`
-	BlockingFindings   []core.Finding      `json:"blocking_findings"`
-	BaselineSuppressed int                 `json:"baseline_suppressed"`
-	SARIF              *exporters.SARIFLog `json:"sarif"`
+	Passed             bool                 `json:"passed"`
+	ExitCode           int                  `json:"exit_code"`
+	FilesScanned       int                  `json:"files_scanned"`
+	Findings           []core.Finding       `json:"findings"`
+	BlockingFindings   []core.Finding       `json:"blocking_findings"`
+	BaselineSuppressed int                  `json:"baseline_suppressed"`
+	FailedSources      []core.SourceFailure `json:"failed_sources,omitempty"` // the gate does not pass with any
+	Unread             []core.UnreadPart    `json:"unread,omitempty"`         // files checked in part or not at all
+	SARIF              *exporters.SARIFLog  `json:"sarif"`
+}
+
+// Block sets the findings that block the merge and decides whether the gate passes.
+func (r *GateResult) Block(findings []core.Finding) {
+	r.BlockingFindings = findings
+	r.Passed = len(findings) == 0 && len(r.FailedSources) == 0
+	r.ExitCode = 0
+	if !r.Passed {
+		r.ExitCode = 1
+	}
 }
 
 // EvaluateGate inspects repository files for newly introduced plaintext long-lived secrets,
 // KEV / high-severity dependency vulnerabilities, and privileged / root / docker.sock container
-// configurations, producing SARIF v2.1.0 and a deterministic pass/fail exit code.
+// configurations, producing SARIF v2.1.0 and a deterministic pass/fail exit code. Paths it has no
+// access to and missing vulnerability intelligence fail the gate.
 func EvaluateGate(ctx context.Context, opts GateOptions) (*GateResult, error) {
 	root := strings.TrimSpace(opts.RepoRoot)
 	if root == "" {
@@ -105,96 +125,109 @@ func EvaluateGate(ctx context.Context, opts GateOptions) (*GateResult, error) {
 		toolVer = "0.2.0"
 	}
 
-	intelDB := opts.IntelDB
+	intelDB, intelErr := opts.IntelDB, error(nil)
 	if intelDB == nil {
-		dir := strings.TrimSpace(opts.IntelDir)
-		if dir == "" {
-			dir = nday.ResolveIntelDir(nil)
-		}
-		if dir != "" {
-			if loaded, loadErr := nday.LoadIntelDB(dir); loadErr == nil {
-				intelDB = loaded
-			}
+		if dir := strings.TrimSpace(opts.IntelDir); dir != "" {
+			intelDB, intelErr = nday.LoadIntelDB(dir)
+		} else {
+			intelDB, intelErr = nday.LoadDefaultIntelDB(nil)
 		}
 	}
 
 	includeSet := normalizeRelPathSet(opts.IncludePaths, absRoot)
-	files, err := collectCandidateFiles(ctx, absRoot, includeSet, opts.ExcludePrefixes)
+	found, err := collectCandidateFiles(ctx, absRoot, includeSet, opts.ExcludePrefixes)
 	if err != nil {
 		return nil, err
 	}
 
+	res := &GateResult{FailedSources: found.failed, Unread: found.unread}
+	notRead := func(relPath, part string) {
+		res.Unread = append(res.Unread, core.UnreadPart{TargetID: relPath, Part: part})
+	}
 	var allNewFindings []core.Finding
-	baselineSuppressed := 0
-	filesScanned := 0
+	hasDependencies := false
 
-	for _, relPath := range files {
+	for _, relPath := range found.files {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		fullPath := filepath.Join(absRoot, filepath.FromSlash(relPath))
-		raw, err := readBoundedFile(fullPath, maxCIScanFileBytes)
-		if err != nil || len(raw) == 0 || bytes.IndexByte(raw, 0) >= 0 {
+		raw, err := readTextFile(filepath.Join(absRoot, filepath.FromSlash(relPath)))
+		switch {
+		case errors.Is(err, errOverSizeLimit):
+			notRead(relPath, err.Error())
+			continue
+		case errors.Is(err, fs.ErrNotExist): // removed after the directory was listed
+			continue
+		case err != nil:
+			res.FailedSources = append(res.FailedSources, pathFailure(relPath, err))
+			continue
+		case len(raw) == 0:
 			continue
 		}
-		filesScanned++
+		res.FilesScanned++
 
 		var fileFindings []core.Finding
 		if opts.IncludeTestFiles || !isGoTestFilename(relPath) {
 			fileFindings = append(fileFindings, evaluateFileSecrets(relPath, raw, now)...)
 		}
-		fileFindings = append(fileFindings, evaluateFileDependencies(relPath, raw, intelDB, now)...)
-		fileFindings = append(fileFindings, evaluateFileContainers(relPath, raw, opts.FailOnRootContainer, now)...)
+		deps, err := parseFileDependencies(relPath, raw)
+		if err != nil {
+			notRead(relPath, "dependencies: "+err.Error())
+		}
+		hasDependencies = hasDependencies || len(deps) > 0
+		fileFindings = append(fileFindings, evaluateDependencies(relPath, raw, deps, intelDB, now)...)
+		containers, err := evaluateFileContainers(relPath, raw, opts.FailOnRootContainer, now)
+		if err != nil {
+			notRead(relPath, "container rules: "+yamlErrorText(err))
+		}
+		fileFindings = append(fileFindings, containers...)
 
 		for _, f := range fileFindings {
 			f.EnsureFingerprint("")
 			if opts.BaselineFingerprints != nil && opts.BaselineFingerprints[f.Fingerprint] {
-				baselineSuppressed++
+				res.BaselineSuppressed++
 				continue
 			}
 			allNewFindings = append(allNewFindings, f)
 		}
 	}
+	if hasDependencies && intelErr != nil {
+		res.FailedSources = append(res.FailedSources, core.NewSourceFailure(core.SourceKindIntel, "", "", intelErr))
+	}
+	if res.FilesScanned == 0 && len(res.FailedSources) == 0 && len(includeSet) == 0 {
+		res.FailedSources = append(res.FailedSources, core.NewSourceFailure(core.SourceKindPath, absRoot, "", errors.New("no files to check")))
+	}
+	slices.SortStableFunc(res.FailedSources, func(a, b core.SourceFailure) int { return strings.Compare(a.Label(), b.Label()) })
+	slices.SortStableFunc(res.Unread, func(a, b core.UnreadPart) int { return strings.Compare(a.TargetID, b.TargetID) })
 
-	ranked := core.RankFindings(allNewFindings)
+	res.Findings = core.RankFindings(allNewFindings)
 	var blocking []core.Finding
-	for _, f := range ranked {
+	for _, f := range res.Findings {
 		if isBlockingCIFinding(f) {
 			blocking = append(blocking, f)
 		}
 	}
+	res.Block(blocking)
 
-	sarifDoc := exporters.BuildSARIF(
-		ranked,
+	var failed, unread []string
+	for _, f := range res.FailedSources {
+		failed = append(failed, f.Label()+": "+f.Error)
+	}
+	for _, u := range res.Unread {
+		unread = append(unread, u.TargetID+": "+u.Part)
+	}
+	sarifOpts := []exporters.SARIFOption{
 		exporters.WithSARIFRepoRoot(absRoot),
 		exporters.WithSARIFToolVersion(toolVer),
-	)
+		exporters.WithSARIFNotRead(failed, unread),
+	}
+	res.SARIF = exporters.BuildSARIF(res.Findings, sarifOpts...)
 	if strings.TrimSpace(opts.SARIFOutputPath) != "" {
-		if err := exporters.ExportSARIFFile(
-			opts.SARIFOutputPath,
-			ranked,
-			exporters.WithSARIFRepoRoot(absRoot),
-			exporters.WithSARIFToolVersion(toolVer),
-		); err != nil {
+		if err := exporters.ExportSARIFFile(opts.SARIFOutputPath, res.Findings, sarifOpts...); err != nil {
 			return nil, fmt.Errorf("ci: write sarif output: %w", err)
 		}
 	}
-
-	passed := len(blocking) == 0
-	exitCode := 0
-	if !passed {
-		exitCode = 1
-	}
-
-	return &GateResult{
-		Passed:             passed,
-		ExitCode:           exitCode,
-		FilesScanned:       filesScanned,
-		Findings:           ranked,
-		BlockingFindings:   blocking,
-		BaselineSuppressed: baselineSuppressed,
-		SARIF:              sarifDoc,
-	}, nil
+	return res, nil
 }
 
 func isBlockingCIFinding(f core.Finding) bool {
@@ -218,10 +251,8 @@ func RenderTerminalReport(w io.Writer, res *GateResult, mode ui.ColorMode) strin
 	if mode == ui.ColorModeAuto {
 		mode = ui.DetectColorMode(w)
 	}
-	styler := ui.NewStyler(mode, ui.LightPalette())
-	if res == nil {
-		res = &GateResult{Passed: true, ExitCode: 0}
-	}
+	palette := ui.LightPalette()
+	styler := ui.NewStyler(mode, palette)
 
 	var b strings.Builder
 	header := fmt.Sprintf("KYUU CI gate · %d files", res.FilesScanned)
@@ -230,15 +261,30 @@ func RenderTerminalReport(w io.Writer, res *GateResult, mode ui.ColorMode) strin
 	}
 	b.WriteString(" " + styler.Primary(ui.SanitizeCopy(header)) + "\n")
 
-	if res.Passed {
-		statusLine := fmt.Sprintf(" %s %s  No blocking findings",
+	switch {
+	case len(res.BlockingFindings) > 0:
+		b.WriteString(styler.Warning(fmt.Sprintf(" Gate blocked · %d actionable", len(res.BlockingFindings))) + "\n")
+	case len(res.FailedSources) > 0:
+		b.WriteString(styler.Warning(fmt.Sprintf(" Gate incomplete · sources failed %d", len(res.FailedSources))) + "\n")
+	case res.FilesScanned == 0:
+		b.WriteString(" No changed files to check\n")
+	default:
+		status := "No blocking findings"
+		if len(res.Unread) > 0 {
+			status += " in what was checked"
+		}
+		fmt.Fprintf(&b, " %s %s  %s\n",
 			styler.Success(core.RiskPass.TerminalSymbol()),
 			styler.RiskLabel(core.RiskPass, string(core.RiskPass)),
+			status,
 		)
-		b.WriteString(statusLine + "\n")
-	} else {
-		summaryLine := fmt.Sprintf(" Gate blocked · %d actionable", len(res.BlockingFindings))
-		b.WriteString(styler.Warning(ui.SanitizeCopy(summaryLine)) + "\n\n")
+	}
+	renderer := ui.NewRenderer(ui.Options{ColorMode: mode, Palette: &palette})
+	failed, moreFailed := firstLines(res.FailedSources)
+	unread, moreUnread := firstLines(res.Unread)
+	b.WriteString(renderer.RenderSourceFailures(failed) + moreFailed + renderer.RenderUnread(unread) + moreUnread)
+	if !res.Passed && len(res.Findings) > 0 {
+		b.WriteString("\n")
 	}
 
 	for _, f := range res.Findings {
@@ -266,6 +312,14 @@ func RenderTerminalReport(w io.Writer, res *GateResult, mode ui.ColorMode) strin
 		_, _ = io.WriteString(w, out)
 	}
 	return out
+}
+
+// firstLines returns the items a report lists and a line with the number of the others.
+func firstLines[T any](items []T) ([]T, string) {
+	if len(items) <= maxReportLines {
+		return items, ""
+	}
+	return items[:maxReportLines], fmt.Sprintf(" %d more\n", len(items)-maxReportLines)
 }
 
 var sourceDeclPrefixPattern = regexp.MustCompile(`^(\s*)(?:const|var|let)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*(.+)$`)
@@ -491,29 +545,33 @@ func severityForSecretKind(kind string) core.RiskLevel {
 	}
 }
 
-func evaluateFileDependencies(relPath string, raw []byte, intelDB *nday.IntelDB, now time.Time) []core.Finding {
+// parseFileDependencies lists the packages of a dependency manifest, and nothing for other files.
+func parseFileDependencies(relPath string, raw []byte) ([]collectors.DependencyEntry, error) {
+	base := strings.ToLower(filepath.Base(relPath))
+	content := string(raw)
+	switch {
+	case base == "go.mod":
+		return collectors.ParseGoMod(relPath, content), nil
+	case base == "package.json":
+		if !json.Valid(raw) {
+			return nil, errors.New("not valid JSON")
+		}
+		return collectors.ParsePackageJSON(relPath, content), nil
+	case base == "requirements.txt" || (strings.HasPrefix(base, "requirements") && strings.HasSuffix(base, ".txt")):
+		return collectors.ParseRequirementsTxt(relPath, content), nil
+	case isDockerfileName(base):
+		return collectors.ParseDockerfile(relPath, content), nil
+	default:
+		return nil, nil
+	}
+}
+
+func evaluateDependencies(relPath string, raw []byte, deps []collectors.DependencyEntry, intelDB *nday.IntelDB, now time.Time) []core.Finding {
 	if intelDB == nil {
 		return nil
 	}
-	base := strings.ToLower(filepath.Base(relPath))
-	content := string(raw)
-
-	var deps []collectors.DependencyEntry
-	switch {
-	case base == "go.mod":
-		deps = collectors.ParseGoMod(relPath, content)
-	case base == "package.json":
-		deps = collectors.ParsePackageJSON(relPath, content)
-	case base == "requirements.txt" || (strings.HasPrefix(base, "requirements") && strings.HasSuffix(base, ".txt")):
-		deps = collectors.ParseRequirementsTxt(relPath, content)
-	case isDockerfileName(base):
-		deps = collectors.ParseDockerfile(relPath, content)
-	default:
-		return nil
-	}
-
 	var out []core.Finding
-	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
 
 	for _, dep := range deps {
 		vulns := intelDB.MatchPackage(dep.Ecosystem, dep.Package, "", dep.Version)
@@ -602,7 +660,9 @@ func upgradeCommandForEcosystem(eco, pkg, fixedVer, manifestPath string) string 
 	}
 }
 
-func evaluateFileContainers(relPath string, raw []byte, failOnRoot bool, now time.Time) []core.Finding {
+// evaluateFileContainers checks a Compose file, Dockerfile, or Kubernetes manifest. With an error it
+// returns the findings of the part it could parse.
+func evaluateFileContainers(relPath string, raw []byte, failOnRoot bool, now time.Time) ([]core.Finding, error) {
 	base := strings.ToLower(filepath.Base(relPath))
 	content := string(raw)
 
@@ -610,19 +670,26 @@ func evaluateFileContainers(relPath string, raw []byte, failOnRoot bool, now tim
 		return evaluateComposeContainerRules(relPath, content, failOnRoot, now)
 	}
 	if isDockerfileName(base) {
-		return evaluateDockerfileRules(relPath, content, failOnRoot, now)
+		return evaluateDockerfileRules(relPath, content, failOnRoot, now), nil
 	}
-	if strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml") {
+	if (strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml")) && strings.Contains(content, "apiVersion") {
 		return evaluateKubernetesManifestRules(relPath, content, failOnRoot, now)
 	}
-	return nil
+	return nil, nil
 }
 
-func evaluateComposeContainerRules(relPath, content string, failOnRoot bool, now time.Time) []core.Finding {
-	entries := collectors.ParseComposeFile(relPath, content)
-	if len(entries) == 0 {
-		return nil
+var yamlErrorLine = regexp.MustCompile(`\bline \d+`)
+
+// yamlErrorText says where a YAML file is broken without quoting its content.
+func yamlErrorText(err error) string {
+	if line := yamlErrorLine.FindString(err.Error()); line != "" {
+		return line + " not valid"
 	}
+	return "not valid YAML"
+}
+
+func evaluateComposeContainerRules(relPath, content string, failOnRoot bool, now time.Time) ([]core.Finding, error) {
+	entries, parseErr := collectors.ParseComposeFile(relPath, content)
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	var out []core.Finding
 
@@ -703,7 +770,7 @@ func evaluateComposeContainerRules(relPath, content string, failOnRoot bool, now
 			))
 		}
 	}
-	return out
+	return out, parseErr
 }
 
 func evaluateDockerfileRules(relPath, content string, failOnRoot bool, now time.Time) []core.Finding {
@@ -866,22 +933,28 @@ var k8sWorkloadKinds = map[string]bool{
 	"cronjob":     true,
 }
 
-func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, now time.Time) []core.Finding {
+func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, now time.Time) ([]core.Finding, error) {
 	dec := yaml.NewDecoder(strings.NewReader(content))
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	var out []core.Finding
+	var workloadErr error
 
 	for {
 		var doc k8sManifestDoc
-		if err := dec.Decode(&doc); err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return out
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		var mismatch *yaml.TypeError
+		if err != nil && !errors.As(err, &mismatch) {
+			return out, err
 		}
 		kindLower := strings.ToLower(strings.TrimSpace(doc.Kind))
 		if doc.APIVersion == "" || !k8sWorkloadKinds[kindLower] {
 			continue
+		}
+		if workloadErr == nil {
+			workloadErr = err
 		}
 
 		podSpec := resolveK8sPodSpec(doc.Spec)
@@ -994,7 +1067,7 @@ func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, n
 			}
 		}
 	}
-	return out
+	return out, workloadErr
 }
 
 func resolveK8sPodSpec(spec k8sWorkloadSpec) k8sWorkloadSpec {
@@ -1058,8 +1131,15 @@ func newContainerFinding(ruleID, title string, sev core.RiskLevel, relPath, comp
 	return f
 }
 
-func collectCandidateFiles(ctx context.Context, absRoot string, includeSet map[string]bool, excludePrefixes []string) ([]string, error) {
-	var relFiles []string
+// candidates are the files of a repository to check and the paths that could not be listed.
+type candidates struct {
+	files  []string
+	failed []core.SourceFailure
+	unread []core.UnreadPart // changed files that are not in the repository
+}
+
+func collectCandidateFiles(ctx context.Context, absRoot string, includeSet map[string]bool, excludePrefixes []string) (candidates, error) {
+	var out candidates
 	normExcludes := make([]string, 0, len(excludePrefixes))
 	for _, p := range excludePrefixes {
 		t := strings.Trim(filepath.ToSlash(strings.TrimSpace(p)), "/")
@@ -1068,54 +1148,82 @@ func collectCandidateFiles(ctx context.Context, absRoot string, includeSet map[s
 		}
 	}
 
+	excluded := func(rel string) bool {
+		return slices.ContainsFunc(normExcludes, func(ex string) bool { return isAtOrBelow(rel, ex) })
+	}
+
 	err := filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
-		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		name := d.Name()
+		// The scan root is always scanned, whatever its name.
+		if path == absRoot {
+			return walkErr
+		}
+		rel, err := filepath.Rel(absRoot, path)
+		if err != nil {
+			return err
+		}
+		relSlash := filepath.ToSlash(rel)
 		if d.IsDir() {
-			// The scan root is always scanned, whatever its name.
-			if path == absRoot {
-				return nil
-			}
-			switch name {
+			switch d.Name() {
 			case ".git", ".kyuu", "node_modules", "vendor", ".venv", "dist", "build":
 				return filepath.SkipDir
 			}
 			// A directory with its own .git (file or directory) is a nested repository or
 			// linked worktree; skip it as git does.
-			if hasGitEntry(path) {
+			if excluded(relSlash) || hasGitEntry(path) {
 				return filepath.SkipDir
 			}
-			return nil
-		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		rel, err := filepath.Rel(absRoot, path)
-		if err != nil {
-			return nil
-		}
-		relSlash := filepath.ToSlash(rel)
-		for _, ex := range normExcludes {
-			if relSlash == ex || strings.HasPrefix(relSlash, ex+"/") {
-				return nil
+			if walkErr != nil && !errors.Is(walkErr, fs.ErrNotExist) && hasPathBelow(includeSet, relSlash) {
+				out.failed = append(out.failed, pathFailure(relSlash, walkErr))
 			}
-		}
-		if len(includeSet) > 0 && !includeSet[relSlash] {
 			return nil
 		}
-		relFiles = append(relFiles, relSlash)
+		if !d.Type().IsRegular() || excluded(relSlash) || len(includeSet) > 0 && !includeSet[relSlash] {
+			return nil
+		}
+		out.files = append(out.files, relSlash)
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return candidates{}, err
 	}
-	sort.Strings(relFiles)
-	return relFiles, nil
+	sort.Strings(out.files)
+
+	for _, rel := range slices.Sorted(maps.Keys(includeSet)) {
+		if _, err := os.Lstat(filepath.Join(absRoot, filepath.FromSlash(rel))); err != nil && !errors.Is(err, fs.ErrPermission) && !excluded(rel) {
+			out.unread = append(out.unread, core.UnreadPart{TargetID: rel, Part: "no such file"})
+		}
+	}
+	return out, nil
+}
+
+func isAtOrBelow(rel, dir string) bool {
+	return rel == dir || strings.HasPrefix(rel, dir+"/")
+}
+
+// hasPathBelow reports whether dir holds one of the changed files. Without a list of changed files
+// every directory counts.
+func hasPathBelow(changed map[string]bool, dir string) bool {
+	if len(changed) == 0 {
+		return true
+	}
+	for rel := range changed {
+		if isAtOrBelow(rel, dir) {
+			return true
+		}
+	}
+	return false
+}
+
+// pathFailure records why a repository path was not read, without repeating the path in the reason.
+func pathFailure(rel string, err error) core.SourceFailure {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		err = pathErr.Err
+	}
+	return core.NewSourceFailure(core.SourceKindPath, rel, "", err)
 }
 
 // hasGitEntry reports whether dir directly contains a .git entry (file or directory).
@@ -1139,23 +1247,31 @@ func normalizeRelPathSet(paths []string, absRoot string) map[string]bool {
 				p = rel
 			}
 		}
-		clean := strings.TrimLeft(filepath.ToSlash(filepath.Clean(p)), "./")
-		if clean != "" {
-			out[clean] = true
-		}
+		out[filepath.ToSlash(filepath.Clean(p))] = true
 	}
 	return out
 }
 
-func readBoundedFile(path string, maxBytes int64) ([]byte, error) {
-	info, err := os.Stat(path)
+// readTextFile returns the content of a text file, nothing for a binary one, and errOverSizeLimit for a
+// text over maxCIScanFileBytes.
+func readTextFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	if info.Size() > maxBytes {
-		return nil, errors.New("file exceeds scan size cap")
+	defer f.Close()
+	r := bufio.NewReader(f)
+	if head, _ := r.Peek(r.Size()); bytes.IndexByte(head, 0) >= 0 {
+		return nil, nil
 	}
-	return os.ReadFile(path)
+	raw, err := io.ReadAll(io.LimitReader(r, maxCIScanFileBytes+1))
+	if err != nil || bytes.IndexByte(raw, 0) >= 0 {
+		return nil, err
+	}
+	if len(raw) > maxCIScanFileBytes {
+		return nil, errOverSizeLimit
+	}
+	return raw, nil
 }
 
 func isDockerfileName(lowerBase string) bool {

@@ -256,8 +256,8 @@ func TestCIGateSkipsNestedRepositoriesAndWorktrees(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collectCandidateFiles: %v", err)
 	}
-	if strings.Join(got, "\n") != strings.Join(collected, "\n") {
-		t.Fatalf("collected files:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(collected, "\n"))
+	if strings.Join(got.files, "\n") != strings.Join(collected, "\n") {
+		t.Fatalf("collected files:\n%s\nwant:\n%s", strings.Join(got.files, "\n"), strings.Join(collected, "\n"))
 	}
 }
 
@@ -270,8 +270,8 @@ func TestCIGateScansRootWhateverItsName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collectCandidateFiles: %v", err)
 	}
-	if strings.Join(got, ",") != "main.go" {
-		t.Fatalf("collected files = %v, want [main.go]", got)
+	if strings.Join(got.files, ",") != "main.go" {
+		t.Fatalf("collected files = %v, want [main.go]", got.files)
 	}
 }
 
@@ -287,8 +287,8 @@ func TestCIGateExcludesArePathPrefixes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collectCandidateFiles: %v", err)
 	}
-	if strings.Join(got, "\n") != strings.Join(collected, "\n") {
-		t.Fatalf("collected files:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(collected, "\n"))
+	if strings.Join(got.files, "\n") != strings.Join(collected, "\n") {
+		t.Fatalf("collected files:\n%s\nwant:\n%s", strings.Join(got.files, "\n"), strings.Join(collected, "\n"))
 	}
 }
 

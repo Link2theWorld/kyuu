@@ -33,6 +33,7 @@ type sarifConfig struct {
 	toolVersion    string
 	informationURI string
 	repoRoot       string
+	invocations    []SARIFInvocation
 }
 
 // WithSARIFToolVersion sets tool.driver.version in the generated SARIF document.
@@ -51,6 +52,24 @@ func WithSARIFRepoRoot(repoRoot string) SARIFOption {
 	}
 }
 
+// WithSARIFNotRead records what the run could not check. A failed source marks the run as unsuccessful;
+// a part that was not read is a warning.
+func WithSARIFNotRead(failed, unread []string) SARIFOption {
+	return func(c *sarifConfig) {
+		if len(failed)+len(unread) == 0 {
+			return
+		}
+		inv := SARIFInvocation{ExecutionSuccessful: len(failed) == 0}
+		for _, text := range failed {
+			inv.ToolExecutionNotifications = append(inv.ToolExecutionNotifications, SARIFNotification{Level: "error", Message: SARIFMessage{Text: text}})
+		}
+		for _, text := range unread {
+			inv.ToolExecutionNotifications = append(inv.ToolExecutionNotifications, SARIFNotification{Level: "warning", Message: SARIFMessage{Text: text}})
+		}
+		c.invocations = []SARIFInvocation{inv}
+	}
+}
+
 // SARIFLog represents a root OASIS SARIF v2.1.0 document.
 type SARIFLog struct {
 	Schema  string     `json:"$schema"`
@@ -60,8 +79,21 @@ type SARIFLog struct {
 
 // SARIFRun represents a single static analysis run in SARIF v2.1.0.
 type SARIFRun struct {
-	Tool    SARIFTool     `json:"tool"`
-	Results []SARIFResult `json:"results"`
+	Tool        SARIFTool         `json:"tool"`
+	Invocations []SARIFInvocation `json:"invocations,omitempty"`
+	Results     []SARIFResult     `json:"results"`
+}
+
+// SARIFInvocation says whether the run checked everything it had to. It is absent when it did.
+type SARIFInvocation struct {
+	ExecutionSuccessful        bool                `json:"executionSuccessful"`
+	ToolExecutionNotifications []SARIFNotification `json:"toolExecutionNotifications"`
+}
+
+// SARIFNotification is one thing the run could not check.
+type SARIFNotification struct {
+	Level   string       `json:"level"`
+	Message SARIFMessage `json:"message"`
 }
 
 // SARIFTool wraps the analysis tool driver metadata.
@@ -227,7 +259,8 @@ func BuildSARIF(findings []core.Finding, opts ...SARIFOption) *SARIFLog {
 						Rules:          rules,
 					},
 				},
-				Results: results,
+				Invocations: cfg.invocations,
+				Results:     results,
 			},
 		},
 	}

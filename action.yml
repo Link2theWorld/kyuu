@@ -41,7 +41,7 @@ outputs:
     description: "Path to the emitted SARIF v2.1.0 report"
     value: ${{ steps.run-gate.outputs.sarif_path }}
   passed:
-    description: "true when zero blocking findings were detected, false otherwise"
+    description: "true when every file was read and zero blocking findings were detected, false otherwise"
     value: ${{ steps.run-gate.outputs.passed }}
 
 runs:

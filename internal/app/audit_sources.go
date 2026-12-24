@@ -27,9 +27,13 @@ type PartialAuditError struct {
 }
 
 func (e *PartialAuditError) Error() string {
-	parts := make([]string, 0, len(e.Failed))
-	for _, f := range e.Failed {
+	const listed = 10
+	var parts []string
+	for _, f := range e.Failed[:min(listed, len(e.Failed))] {
 		parts = append(parts, f.Label()+": "+f.Error)
+	}
+	if more := len(e.Failed) - listed; more > 0 {
+		parts = append(parts, fmt.Sprintf("%d more", more))
 	}
 	return "app: " + cmp.Or(e.Task, "audit") + " incomplete: " + strings.Join(parts, "; ")
 }

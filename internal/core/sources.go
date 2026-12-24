@@ -22,6 +22,8 @@ const (
 	SourceKindCallback   = "callback"
 	SourceKindLog        = "log"
 	SourceKindTarpit     = "tarpit"
+	SourceKindIntel      = "intel"
+	SourceKindPath       = "path"
 )
 
 const maxSourceErrorRunes = 320
@@ -41,6 +43,8 @@ var sourceKindLabels = map[string]string{
 	SourceKindCallback:   "callback",
 	SourceKindLog:        "log",
 	SourceKindTarpit:     "tarpit snapshot",
+	SourceKindIntel:      "vulnerability intelligence",
+	SourceKindPath:       "path",
 }
 
 // urlQueryPattern matches a URL followed by its query string.

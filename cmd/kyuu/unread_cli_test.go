@@ -143,3 +143,31 @@ func TestCLI_WakeJSONNamesLogsThatWereNotRead(t *testing.T) {
 		t.Errorf("result: %+v", res)
 	}
 }
+
+func TestCLI_CINamesPathsItCouldNotRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads files without permission")
+	}
+	repo := t.TempDir()
+	env := filepath.Join(repo, "prod.env")
+	for _, path := range []string{env, filepath.Join(repo, "notes.txt")} {
+		if err := os.WriteFile(path, []byte("text\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(env, 0); err != nil {
+		t.Fatal(err)
+	}
+	const wantErr = "ci incomplete: path prod.env: permission denied"
+
+	code, out, errOut := runCLI(t, "--json", "ci", "--repo", repo, "--fail-on", "CRITICAL")
+	res := requirePartialJSON[app.CIResult](t, code, out, errOut, wantErr)
+	if g := res.Gate; g == nil || g.Passed || g.ExitCode != 1 || g.FilesScanned != 1 || len(g.FailedSources) != 1 {
+		t.Errorf("result: %+v", res.Gate)
+	}
+
+	code, out, errOut = runCLI(t, "ci", "--repo", repo)
+	if code != 1 || strings.Contains(out, "PASS") || !strings.Contains(out, "Source failed · path prod.env · permission denied") || !strings.Contains(errOut, wantErr) {
+		t.Errorf("exit %d\n%s\n%s", code, out, errOut)
+	}
+}

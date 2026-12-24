@@ -16,7 +16,6 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/llm"
 	"github.com/Link2theWorld/kyuu/internal/mcp"
-	"github.com/Link2theWorld/kyuu/internal/nday"
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/tarpit"
 	"github.com/Link2theWorld/kyuu/internal/ui"
@@ -39,6 +38,8 @@ type CIResult struct {
 }
 
 // RunCI runs the deterministic pre-merge repository gate (or writes a CycloneDX 1.5 SBOM when SBOMPath is set).
+// When the gate could not read a path or its vulnerability intelligence, it returns the result with a
+// *PartialAuditError.
 func RunCI(ctx context.Context, g GlobalOptions, opts CIOptions) (*CIResult, error) {
 	repo := strings.TrimSpace(opts.RepoRoot)
 	if repo == "" {
@@ -82,19 +83,13 @@ func RunCI(ctx context.Context, g GlobalOptions, opts CIOptions) (*CIResult, err
 		}
 	}
 
-	var intelDB *nday.IntelDB
-	intelDir, cleanupIntel, intelErr := ResolveIntelDir(nil)
-	if intelErr == nil {
-		defer cleanupIntel()
-		if loaded, loadErr := nday.LoadIntelDB(intelDir); loadErr == nil {
-			if loaded.UseSyncDir(StateIntelDir(nil)) == nil {
-				intelDB = loaded
-			}
-		}
+	intelDB, cleanupIntel, err := loadIntelDB(nil)
+	if err != nil {
+		return nil, err
 	}
+	defer cleanupIntel()
 
 	gateOpts := ci.DefaultGateOptions(repo)
-	gateOpts.IntelDir = intelDir
 	gateOpts.IntelDB = intelDB
 	gateOpts.ExcludePrefixes = excludes
 	gateOpts.SARIFOutputPath = strings.TrimSpace(opts.ExportSARIFPath)
@@ -113,13 +108,7 @@ func RunCI(ctx context.Context, g GlobalOptions, opts CIOptions) (*CIResult, err
 			blocking = append(blocking, f)
 		}
 	}
-	res.BlockingFindings = blocking
-	res.Passed = len(blocking) == 0
-	if res.Passed {
-		res.ExitCode = 0
-	} else {
-		res.ExitCode = 1
-	}
+	res.Block(blocking)
 
 	mode := ui.ColorModeAuto
 	if g.NoColor {
@@ -130,6 +119,9 @@ func RunCI(ctx context.Context, g GlobalOptions, opts CIOptions) (*CIResult, err
 	ci.RenderTerminalReport(g.stdout(), res, mode)
 	if sarifPath := strings.TrimSpace(opts.ExportSARIFPath); sarifPath != "" {
 		_, _ = fmt.Fprintf(g.stdout(), " SARIF exported · %s\n", sarifPath)
+	}
+	if len(res.FailedSources) > 0 {
+		return &CIResult{Gate: res}, &PartialAuditError{Task: "ci", Failed: res.FailedSources}
 	}
 	return &CIResult{Gate: res}, nil
 }

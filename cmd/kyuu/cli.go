@@ -901,21 +901,15 @@ func runCICmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, 
 		runG.Stdout = io.Discard
 	}
 	res, err := app.RunCI(ctx, runG, opts)
-	if err != nil {
-		code := exitCodeForErr(err)
-		printOperationalErrorCode(*g, stderr, err, code)
-		return code
+	jsonRes := res
+	if !jsonMode {
+		jsonRes = nil
 	}
-	if jsonMode {
-		if err := app.WriteJSON(stdout, res); err != nil {
-			printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
-			return app.ExitRuntimeError
-		}
-	}
-	if res != nil && res.Gate != nil {
+	code := finishCmd(*g, stdout, stderr, jsonRes, err)
+	if code == app.ExitOK && res != nil && res.Gate != nil {
 		return res.Gate.ExitCode
 	}
-	return app.ExitOK
+	return code
 }
 
 func runMCPCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {

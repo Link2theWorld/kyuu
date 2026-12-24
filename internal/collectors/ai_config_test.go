@@ -28,7 +28,10 @@ services:
     environment:
       - ENABLE_SIGNUP=true
 `
-	entries := collectors.ParseComposeFile("/srv/ai/compose.yml", compose)
+	entries, err := collectors.ParseComposeFile("/srv/ai/compose.yml", compose)
+	if err != nil {
+		t.Fatal(err)
+	}
 	byName := map[string]collectors.ContainerRuntimeEntry{}
 	for _, e := range entries {
 		byName[e.Name] = e
