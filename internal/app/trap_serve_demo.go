@@ -1360,9 +1360,8 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 				report, err = RunAuditWithConfig(auditCtx, g, cfg, AuditOptions{OnlyNew: true, Quiet: true})
 			}
 			if err != nil && report == nil && auditCtx.Err() == nil {
-				// The store still has the results of an earlier audit. They must not pass for those of this one.
-				stopped := core.NewSourceFailure(core.SourceKindAudit, "", "", err)
-				err = errors.Join(err, st.ReplaceFailedSources(auditCtx, []core.SourceFailure{stopped}, nil))
+				disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: reg.Notifiers()}
+				err = errors.Join(err, recordStoppedAudit(auditCtx, st, disp, g.nowUTC(), err))
 			}
 			auditDone <- err
 		}()
@@ -1448,6 +1447,26 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			_ = flushRecon(false)
 		}
 	}
+}
+
+// recordStoppedAudit records that an audit stopped with err, and sends one message per outage. The store still has the
+// results of an earlier audit, which must not pass for those of this one.
+func recordStoppedAudit(ctx context.Context, st *store.Store, disp *notifiers.Dispatcher, now time.Time, err error) error {
+	stopped := []core.SourceFailure{core.NewSourceFailure(core.SourceKindAudit, "", "", err)}
+	if err := st.ReplaceFailedSources(ctx, stopped, nil); err != nil {
+		return err
+	}
+	if due, err := st.FailedSourcesToNotify(ctx); err != nil || !due || len(disp.Notifiers) == 0 {
+		return err
+	}
+	if err := disp.Dispatch(ctx, core.NotificationEvent{
+		Kind:          core.NotifyAuditSummary,
+		MinimalDetail: disp.MinimalDetail,
+		Report:        &core.AuditReport{GeneratedAt: now, FailedSources: stopped},
+	}); err != nil {
+		return err
+	}
+	return st.MarkFailedSourcesNotified(ctx)
 }
 
 // serveAuditErrorLines renders an audit error for the serve log: one line per failed

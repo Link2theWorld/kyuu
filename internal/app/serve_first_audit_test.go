@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -213,6 +214,36 @@ func TestServeSaysThatItsAuditStopped(t *testing.T) {
 	audit()
 	if home := s.home(); home.Audit != "" || home.Score == nil || len(home.Servers) != 1 || home.Servers[0].Why != "" {
 		t.Errorf("home after an audit from the command line: %+v", home)
+	}
+}
+
+// Whoever waits for messages would take silence for a good audit. One message per outage is enough.
+func TestServeSendsAMessageWhenItsAuditStops(t *testing.T) {
+	cfgPath, cfg := newPartialAuditConfig(t, demoFixtureTarget(t, "host-01"))
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	var mu sync.Mutex
+	var sent []core.SourceFailure
+	g := partialAuditGlobals(cfgPath, nil)
+	g.ExtraPlugins = func(reg *core.Registry) error {
+		return errors.Join(
+			reg.RegisterRule(core.RuleFunc{RuleID: "test.broken", ModuleName: "test", Fn: func(context.Context, core.EvalContext) ([]core.Finding, error) {
+				return nil, errors.New("broken rule")
+			}}),
+			reg.RegisterNotifier(core.NotifierFunc{PluginID: "test.sent", Fn: func(_ context.Context, ev core.NotificationEvent) error {
+				mu.Lock()
+				defer mu.Unlock()
+				sent = append(sent, ev.Report.FailedSources...)
+				return nil
+			}}))
+	}
+	for range 2 {
+		s := serveConsole(t, g, ServeOptions{})
+		s.wait("reason in the log", func() bool { return strings.Contains(s.out.String(), "broken rule") })
+		s.stop()
+		<-s.done
+	}
+	if len(sent) != 1 || sent[0].Kind != core.SourceKindAudit || !strings.Contains(sent[0].Error, "broken rule") {
+		t.Errorf("sent %+v", sent)
 	}
 }
 
