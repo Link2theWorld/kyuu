@@ -323,7 +323,11 @@ func alertVars(f core.Finding, v FindingView) map[string]string {
 	}
 	put("u", firstNonEmpty(first("username", "principal", "user", "account"), f.Asset.Name))
 	if v.Vuln != nil && v.Vuln.Package != "" {
-		put("p", firstNonEmpty(productNames[strings.ToLower(v.Vuln.Package)], v.Vuln.Package))
+		name := v.Vuln.Package
+		if svc, ok := core.ServiceNamed(name); ok {
+			name = svc.Display
+		}
+		put("p", name)
 		put("v", v.Vuln.FixedVersion)
 	} else {
 		put("p", firstNonEmpty(
@@ -331,6 +335,7 @@ func alertVars(f core.Finding, v FindingView) map[string]string {
 			first("container", "workload", "package"), f.Asset.Name))
 	}
 	put("port", first("port"))
+	put("kind", exposureKind(ev))
 	if file := first("location", "path", "compose_path", "manifest_path", "file"); file != "" {
 		put("f", path.Base(strings.ReplaceAll(file, `\`, "/")))
 	} else if f.Asset.Location != "" {
@@ -356,39 +361,26 @@ func portOf(raw string) int {
 	return n
 }
 
-var productNames = map[string]string{
-	"redis": "Redis", "redis-server": "Redis", "valkey": "Valkey",
-	"postgres": "PostgreSQL", "postgresql": "PostgreSQL",
-	"mysql": "MySQL", "mysqld": "MySQL", "mariadb": "MariaDB", "mariadbd": "MariaDB",
-	"mongo": "MongoDB", "mongod": "MongoDB", "mongodb": "MongoDB",
-	"elasticsearch": "Elasticsearch", "opensearch": "OpenSearch", "clickhouse": "ClickHouse", "clickhouse-server": "ClickHouse",
-	"memcached": "Memcached", "rabbitmq": "RabbitMQ", "minio": "MinIO", "etcd": "etcd",
-	"jenkins": "Jenkins", "grafana": "Grafana", "grafana-server": "Grafana", "prometheus": "Prometheus", "kibana": "Kibana",
-	"coolify": "Coolify", "coolify-panel": "Coolify", "portainer": "Portainer", "dokploy": "Dokploy", "gitlab": "GitLab",
-	"docker": "Docker", "docker-proxy": "Docker", "dockerd": "Docker", "kubelet": "Kubernetes", "kube-apiserver": "Kubernetes",
-	"ollama": "Ollama", "open-webui": "Open WebUI", "litellm": "LiteLLM", "vllm": "vLLM", "comfyui": "ComfyUI", "n8n": "n8n",
-}
-
 // serviceName names a port. A "p:" prefix is a copy key the browser translates; anything else is a product name.
 func serviceName(service, process, pkg string, port int) string {
 	for _, raw := range []string{service, process, pkg} {
-		if name, ok := productNames[strings.ToLower(strings.TrimSpace(raw))]; ok {
-			return name
+		switch svc, ok := core.ServiceNamed(raw); {
+		case !ok:
+		case svc.Kind == core.ServiceSSH:
+			return "p:ssh"
+		case svc.Kind == core.ServiceWeb:
+			return "p:web"
+		case svc.Slug == "bt-panel":
+			return "p:bt"
+		default:
+			return svc.Display
 		}
 	}
 	id := strings.ToLower(strings.TrimSpace(service + " " + process))
-	has := func(words ...string) bool {
-		for _, w := range words {
-			if strings.Contains(id, w) {
-				return true
-			}
-		}
-		return false
-	}
 	switch {
-	case port == 22 || has("ssh"):
+	case port == 22 || strings.Contains(id, "ssh"):
 		return "p:ssh"
-	case port == 80 || port == 443 || has("nginx", "caddy", "traefik", "apache", "httpd", "haproxy", "envoy", "coolify-proxy"):
+	case port == 80 || port == 443 || strings.Contains(id, "haproxy") || strings.Contains(id, "envoy"):
 		return "p:web"
 	case port == 3389:
 		return "p:rdp"
@@ -400,8 +392,23 @@ func serviceName(service, process, pkg string, port int) string {
 		return "p:mail"
 	case port == 53:
 		return "p:dns"
+	case process == "docker-proxy":
+		return firstNonEmpty(service, "Docker")
 	}
 	return firstNonEmpty(service, process)
+}
+
+// exposureKind says what strangers reach, for the title of the alert: the kind of the service, "_open" added when it asks
+// for no login, or "guess" when only the number of the port speaks for the service.
+func exposureKind(ev map[string]any) string {
+	if guess, _ := ev["service_guess"].(bool); guess {
+		return "guess"
+	}
+	kind, _ := ev["service_kind"].(string)
+	if asks, known := ev["auth_enabled"].(bool); known && !asks && kind != "" {
+		kind += "_open"
+	}
+	return kind
 }
 
 func homeServers(graph topology.AssetGraph, alerts []HomeAlert) ([]HomeServer, []string) {

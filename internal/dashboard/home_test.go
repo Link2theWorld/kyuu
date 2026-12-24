@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
 func getHome(t *testing.T, cfg dashboard.Config) dashboard.HomeResponse {
@@ -405,4 +408,88 @@ func TestDecoyUseSkipsNoise(t *testing.T) {
 			t.Errorf("%s counts as an intrusion", name)
 		}
 	}
+}
+
+// What strangers reach is told in plain words: what they can do there, not only that a port is open.
+func TestTitlesOfExposedServices(t *testing.T) {
+	st := openEmptyStore(t)
+	var findings []core.Finding
+	want := map[string][4]string{}
+	for _, tc := range []struct {
+		data   map[string]any
+		titles [4]string
+	}{
+		{map[string]any{"process": "redis-server", "port": 6379, "auth_enabled": false}, [4]string{
+			"谁都能读写 Redis 里的数据", "Anyone can read and change the data in Redis", "누구나 Redis의 데이터를 읽고 바꿀 수 있습니다", "誰でも Redis のデータを読み書きできます",
+		}},
+		{map[string]any{"process": "postgres", "port": 5432}, [4]string{
+			"谁都能连上 PostgreSQL 数据库", "Anyone can reach the PostgreSQL database", "누구나 PostgreSQL 데이터베이스에 접속할 수 있습니다", "誰でも PostgreSQL データベースに接続できます",
+		}},
+		{map[string]any{"process": "beam.smp", "unit": "rabbitmq-server.service", "port": 5672}, [4]string{
+			"谁都能连上 RabbitMQ", "Anyone can reach RabbitMQ", "누구나 RabbitMQ에 접속할 수 있습니다", "誰でも RabbitMQ に接続できます",
+		}},
+		{map[string]any{"process": "smbd", "port": 445}, [4]string{
+			"SMB 文件共享对全网开放", "SMB file sharing is open to the internet", "SMB 파일 공유가 인터넷에 열려 있습니다", "SMB のファイル共有が外部に公開されています",
+		}},
+		{map[string]any{"process": "dockerd", "port": 2375}, [4]string{
+			"谁都能通过 Docker API 控制这台服务器", "Anyone can control this server through Docker API", "누구나 Docker API(으)로 이 서버를 제어할 수 있습니다", "誰でも Docker API からこのサーバーを操作できます",
+		}},
+		{map[string]any{"process": "BT-Panel", "port": 23456}, [4]string{
+			"宝塔 管理后台对全网开放", "The BT (aaPanel) admin panel is open to the internet", "BT (aaPanel) 관리 화면이 인터넷에 열려 있습니다", "BT (aaPanel) の管理画面が外部に公開されています",
+		}},
+		{map[string]any{"process": "Xtigervnc", "port": 5901}, [4]string{
+			"VNC 远程桌面对全网开放", "VNC remote desktop is open to the internet", "VNC 원격 데스크톱이 인터넷에 열려 있습니다", "VNC のリモートデスクトップが外部に公開されています",
+		}},
+		{map[string]any{"process": "node", "service": "mongo-express", "port": 8081, "auth_enabled": false}, [4]string{
+			"Mongo Express 管理后台不用登录就能进", "The Mongo Express admin panel opens without sign-in", "Mongo Express 관리 화면이 로그인 없이 열립니다", "Mongo Express の管理画面がログインなしで開けます",
+		}},
+		{map[string]any{"process": "zabbix_agentd", "port": 10050}, [4]string{
+			"Zabbix agent 监控接口对全网开放", "Zabbix agent monitoring is open to the internet", "Zabbix agent 모니터링이 인터넷에 열려 있습니다", "Zabbix agent の監視情報が外部に公開されています",
+		}},
+		{map[string]any{"process": "cadvisor", "port": 8082}, [4]string{
+			"谁都能看到 cAdvisor 的监控数据", "Anyone can read the monitoring data of cAdvisor", "누구나 cAdvisor의 모니터링 데이터를 볼 수 있습니다", "誰でも cAdvisor の監視データを見られます",
+		}},
+		{map[string]any{"process": "alist", "port": 5244}, [4]string{
+			"AList 对全网开放", "AList is open to the internet", "AList이(가) 인터넷에 열려 있습니다", "AList が外部に公開されています",
+		}},
+		{map[string]any{"process": "docker-proxy", "port": 9200}, [4]string{
+			"9200 端口对全网开放，看起来是 Elasticsearch", "Port 9200 is open to the internet and looks like Elasticsearch", "9200 포트가 인터넷에 열려 있고 Elasticsearch(으)로 보입니다", "ポート 9200 が外部に公開されています（Elasticsearch と思われます）",
+		}},
+	} {
+		tc.data["proto"], tc.data["bind_address"] = "tcp", "0.0.0.0"
+		if auth, ok := tc.data["auth_enabled"]; ok {
+			tc.data["has_auth_info"], tc.data["auth_enabled"] = true, auth
+		}
+		eval := core.NewEvalContext([]core.Fact{core.NewFact("ssh", "host-01", "host.socket", "one", tc.data)}, nil, fixedNow)
+		for _, r := range zerotrust.DefaultRules() {
+			found, err := r.Evaluate(context.Background(), eval)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range found {
+				if f.Evidence["service_kind"] == nil {
+					continue
+				}
+				findings = append(findings, f)
+				want[f.Asset.ID] = tc.titles
+			}
+		}
+	}
+	if _, err := st.UpsertScanFindings(context.Background(), findings, fixedNow); err != nil {
+		t.Fatal(err)
+	}
+	home := getHome(t, dashboard.Config{Store: st, Now: func() time.Time { return fixedNow }})
+	alerts, _ := json.Marshal(home.Alerts)
+	titles, _ := json.Marshal(slices.Collect(maps.Values(want)))
+	if len(want) != 12 {
+		t.Fatalf("%d findings", len(want))
+	}
+	runScript(t, "const alerts = "+string(alerts)+", titles = "+string(titles)+`;
+import assert from 'node:assert/strict';
+import { alertCopy } from './alerts.js';
+import { makeT } from './i18n.js';
+const got = alerts.map((a) => ['zh', 'en', 'ko', 'ja'].map((l, i) => alertCopy(a, i, makeT(l)).title));
+const sorted = (rows) => rows.map((r) => JSON.stringify(r)).sort();
+assert.deepEqual(sorted(got), sorted(titles));
+`)
 }

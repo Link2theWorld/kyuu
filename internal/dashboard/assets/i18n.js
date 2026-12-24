@@ -154,6 +154,7 @@ const T = {
   'p:winrm': ['远程管理', 'Remote management', '원격 관리', 'リモート管理'],
   'p:mail': ['邮件', 'Mail', '메일', 'メール'],
   'p:dns': ['域名解析', 'DNS', 'DNS', 'DNS'],
+  'p:bt': ['宝塔', 'BT (aaPanel)', 'BT (aaPanel)', 'BT (aaPanel)'],
 
   // Blocking
   modeLimit: ['在 kyuu.yaml 里开启', 'Enable in kyuu.yaml', 'kyuu.yaml에서 켜기', 'kyuu.yaml で有効化'],

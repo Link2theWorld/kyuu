@@ -167,11 +167,32 @@ const RULES = {
   'ad.weak_password_policy': [['域的密码要求太松', 'Domain password rules are too weak', '도메인 비밀번호 규칙이 너무 약합니다', 'ドメインのパスワード規則が弱すぎます'], 'rules'],
 };
 
+// What strangers reach, where the rule alone does not say it. {kind} of a finding picks the title.
+const CAN = ['谁都能通过 {p} 控制这台服务器', 'Anyone can control this server through {p}', '누구나 {p}(으)로 이 서버를 제어할 수 있습니다', '誰でも {p} からこのサーバーを操作できます'];
+const DATA = ['谁都能读写 {p} 里的数据', 'Anyone can read and change the data in {p}', '누구나 {p}의 데이터를 읽고 바꿀 수 있습니다', '誰でも {p} のデータを読み書きできます'];
+const SHARES = ['{p} 文件共享对全网开放', '{p} file sharing is open to the internet', '{p} 파일 공유가 인터넷에 열려 있습니다', '{p} のファイル共有が外部に公開されています'];
+const KINDS = {
+  database_open: [DATA, 'local'],
+  store: [['谁都能连上 {p}', 'Anyone can reach {p}', '누구나 {p}에 접속할 수 있습니다', '誰でも {p} に接続できます'], 'local'],
+  store_open: [DATA, 'local'],
+  files: [SHARES, 'inside'],
+  files_open: [SHARES, 'inside'],
+  control_open: [CAN, 'inside'],
+  desktop: [['{p} 远程桌面对全网开放', '{p} remote desktop is open to the internet', '{p} 원격 데스크톱이 인터넷에 열려 있습니다', '{p} のリモートデスクトップが外部に公開されています'], 'inside'],
+  desktop_open: [CAN, 'inside'],
+  admin_open: [['{p} 管理后台不用登录就能进', 'The {p} admin panel opens without sign-in', '{p} 관리 화면이 로그인 없이 열립니다', '{p} の管理画面がログインなしで開けます'], 'inside'],
+  monitoring: [['{p} 监控接口对全网开放', '{p} monitoring is open to the internet', '{p} 모니터링이 인터넷에 열려 있습니다', '{p} の監視情報が外部に公開されています'], 'inside'],
+  monitoring_open: [['谁都能看到 {p} 的监控数据', 'Anyone can read the monitoring data of {p}', '누구나 {p}의 모니터링 데이터를 볼 수 있습니다', '誰でも {p} の監視データを見られます'], 'inside'],
+  app: [OPEN, 'inside'],
+  app_open: [OPEN, 'inside'],
+  guess: [['{port} 端口对全网开放，看起来是 {p}', 'Port {port} is open to the internet and looks like {p}', '{port} 포트가 인터넷에 열려 있고 {p}(으)로 보입니다', 'ポート {port} が外部に公開されています（{p} と思われます）'], 'inside'],
+};
+
 export const RULE_IDS = Object.keys(RULES);
 
 // Returns { title, action } for an alert from GET /api/v1/home. i is the language column.
 export function alertCopy(a, i, t) {
-  const rule = RULES[a.rule];
+  const rule = KINDS[a.vars?.kind] ?? RULES[a.rule];
   if (!rule) return { title: a.raw, action: t('seeFix') };
   const vars = { ...a.vars };
   if (vars.p?.startsWith('p:')) vars.p = t(vars.p);
