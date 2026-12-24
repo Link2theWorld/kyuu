@@ -49,6 +49,8 @@ type TrapPlanResult struct {
 	OutputDir    string
 	CallbackPlan traps.CallbackEndpointPlan
 	Candidates   []core.TrapCandidate
+	// FailedSources lists what the plan does not cover.
+	FailedSources []core.SourceFailure `json:"failed_sources,omitempty"`
 }
 
 // TrapTestOptions configures `kyuu trap test`.
@@ -121,6 +123,7 @@ type DemoResult struct {
 // RunTrapPlan recommends decoy placements from stored findings/facts, writes the deployment bundle
 // (deploy and rollback scripts, diff.patch, manifest.json, and decoy files), renders the Myntra DiffPreview,
 // prints zero-stored-token Cloudflare Worker deploy commands, saves traps in SQLite, and logs to Ledger.
+// A plan that misses sources comes with a *PartialAuditError.
 func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*TrapPlanResult, error) {
 	cfg, err := LoadEffectiveConfig(g)
 	if err != nil {
@@ -144,13 +147,10 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 
 	if len(findings) == 0 && len(facts) == 0 && hasAuditSources(cfg) {
 		_ = st.Close()
-		// A round that missed some sources stored the rest: list the failed ones and plan from the rest.
+		// A round that missed some sources stored the rest.
 		var partial *PartialAuditError
-		if _, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{NoNotify: true, Quiet: true}); err != nil {
-			if !errors.As(err, &partial) {
-				return nil, err
-			}
-			_, _ = fmt.Fprintln(g.stdout(), NewRenderer(g, false).RenderSourceFailures(partial.Failed))
+		if _, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{NoNotify: true, Quiet: true}); err != nil && !errors.As(err, &partial) {
+			return nil, err
 		}
 		st, err = store.Open(cfg.Storage.DBPath)
 		if err != nil {
@@ -167,12 +167,22 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 		}
 	}
 
+	cov, err := resultStore{st, cfg}.Coverage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	incomplete := coverageError(cov.Audited, cov.FailedSources)
+
 	candidates := traps.RecommendTraps(findings, facts)
 	if len(candidates) == 0 {
+		reason := "app: no active findings available for trap placement"
 		if len(findings) > 0 {
-			return nil, errors.New("app: no active findings on host targets available for trap placement")
+			reason = "app: no active findings on host targets available for trap placement"
 		}
-		return nil, errors.New("app: no active findings available for trap placement; run kyuu audit first")
+		if incomplete != nil {
+			return nil, fmt.Errorf("%s: %w", reason, incomplete)
+		}
+		return nil, errors.New(reason)
 	}
 	if dir := strings.TrimSpace(opts.OutputDir); dir != "" {
 		if err := traps.CheckBundleDir(dir, trapPlanHostDirs(candidates)); err != nil {
@@ -262,6 +272,9 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 
 	renderer := NewRenderer(g, false)
 	out := g.stdout()
+	if len(cov.FailedSources) > 0 {
+		_, _ = fmt.Fprintln(out, renderer.RenderSourceFailures(cov.FailedSources))
+	}
 	if len(bundle.Hosts) == 0 {
 		_, _ = fmt.Fprintf(out, " Trap plan · %s · %s\n\n", bundle.ID, placementCount(len(bundle.Traps)))
 		for i, t := range bundle.Traps {
@@ -290,11 +303,12 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 	}
 
 	return &TrapPlanResult{
-		Bundle:       bundle,
-		OutputDir:    outDir,
-		CallbackPlan: cbPlan,
-		Candidates:   candidates,
-	}, nil
+		Bundle:        bundle,
+		OutputDir:     outDir,
+		CallbackPlan:  cbPlan,
+		Candidates:    candidates,
+		FailedSources: cov.FailedSources,
+	}, incomplete
 }
 
 func printTrapPlacement(out io.Writer, n int, t core.IssuedTrap) {

@@ -84,6 +84,7 @@ func TestCLI_JSONKeepsTheResultOfAPartialRun(t *testing.T) {
 	}{
 		{[]string{"audit", "--no-notify"}, []string{"host-02"}},
 		{[]string{"egress", "--output-dir", t.TempDir()}, []string{"host-01", "host-02"}},
+		{[]string{"trap", "plan", "--output-dir", t.TempDir()}, []string{"host-02"}},
 		{[]string{"ask", "critical findings"}, []string{"host-02"}},
 		{[]string{"tui"}, []string{"host-02"}},
 	} {

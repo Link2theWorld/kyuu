@@ -552,18 +552,7 @@ func runTrapCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 			runG.Stdout = io.Discard
 		}
 		res, err := app.RunTrapPlan(ctx, runG, opts)
-		if err != nil {
-			code := exitCodeForErr(err)
-			printOperationalErrorCode(*g, stderr, err, code)
-			return code
-		}
-		if g.JSON {
-			if err := app.WriteJSON(stdout, res); err != nil {
-				printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
-				return app.ExitRuntimeError
-			}
-		}
-		return app.ExitOK
+		return finishCmd(*g, stdout, stderr, res, err)
 
 	case "test":
 		fs := flag.NewFlagSet("trap test", flag.ContinueOnError)
