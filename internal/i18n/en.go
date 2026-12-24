@@ -113,9 +113,11 @@ const (
 	KeyTradeoffProbe  = "tradeoff.probe"
 
 	// Read-only ask results
-	KeyAskHeaderMany = "ask.header_many"
-	KeyAskHeaderOne  = "ask.header_one"
-	KeyAskNoMatches  = "ask.no_matches"
+	KeyAskHeaderMany       = "ask.header_many"
+	KeyAskHeaderOne        = "ask.header_one"
+	KeyAskNoMatches        = "ask.no_matches"
+	KeyAskNoMatchesChecked = "ask.no_matches_checked"
+	KeyAskNotAudited       = "ask.not_audited"
 )
 
 var englishMessages = map[string]string{
@@ -212,7 +214,9 @@ var englishMessages = map[string]string{
 	KeyTradeoffShodan: "Shodan InternetDB · non-commercial · weekly · sends IP",
 	KeyTradeoffProbe:  "External probe · real-time · private · requires second host",
 
-	KeyAskHeaderMany: "Query · %d findings",
-	KeyAskHeaderOne:  "Query · 1 finding",
-	KeyAskNoMatches:  "No matching findings",
+	KeyAskHeaderMany:       "Query · %d findings",
+	KeyAskHeaderOne:        "Query · 1 finding",
+	KeyAskNoMatches:        "No matching findings",
+	KeyAskNoMatchesChecked: "No matching findings in what was checked",
+	KeyAskNotAudited:       "No audit results",
 }

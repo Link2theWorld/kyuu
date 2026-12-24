@@ -43,9 +43,9 @@ func TestSourceErrorText(t *testing.T) {
 		t.Errorf("token not redacted: %q", got)
 	}
 
-	long := SourceErrorText(strings.Repeat("x", 300))
-	if n := utf8.RuneCountInString(long); n != maxSourceErrorRunes || !strings.HasSuffix(long, "…") {
-		t.Errorf("long error: %d runes, %q", n, long[len(long)-8:])
+	long := SourceErrorText("stat " + strings.Repeat("/very/long/path", 20) + ": no such file or directory")
+	if n := utf8.RuneCountInString(long); n != maxSourceErrorRunes || !strings.HasPrefix(long, "stat /very") || !strings.HasSuffix(long, ": no such file or directory") {
+		t.Errorf("long error: %d runes, %q", n, long)
 	}
 
 	f := NewSourceFailure(SourceKindTarget, "web-2", "ssh", nil)

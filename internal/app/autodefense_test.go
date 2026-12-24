@@ -400,9 +400,9 @@ func TestLoadWakeEventsStdinUnknownFieldsSizeBoundAndDisabledTarpitWatcher(t *te
 	gValid := GlobalOptions{
 		Stdin: strings.NewReader(`{"source_ip":"203.0.113.44","user_agent":"Artex-Agent/1.0","path":"/graphql"}`),
 	}
-	evs, err := loadWakeEvents(ctx, gValid, WakeOptions{AnomalyJSONPath: "-"})
-	if err != nil || len(evs) != 1 || evs[0].SourceIP != "203.0.113.44" {
-		t.Fatalf("expected 1 event from g.Stdin, got len=%d err=%v", len(evs), err)
+	in, err := loadWakeEvents(ctx, gValid, WakeOptions{AnomalyJSONPath: "-"})
+	if err != nil || len(in.events) != 1 || in.events[0].SourceIP != "203.0.113.44" {
+		t.Fatalf("expected 1 event from g.Stdin, got len=%d err=%v", len(in.events), err)
 	}
 
 	gUnknown := GlobalOptions{

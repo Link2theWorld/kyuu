@@ -500,7 +500,7 @@ func TestDockerContainerDiffWebshellAndReadOnlyProxy(t *testing.T) {
 	}
 
 	// Direct docker.sock must be forbidden.
-	if _, _, err := FetchDockerContainerDiffs(context.Background(), nil, "unix:///var/run/docker.sock"); !errors.Is(err, ErrDirectDockerSocketForbidden) {
+	if err := new(Snapshot).AddContainerDiffs(context.Background(), nil, "unix:///var/run/docker.sock"); !errors.Is(err, ErrDirectDockerSocketForbidden) {
 		t.Fatalf("expected ErrDirectDockerSocketForbidden, got %v", err)
 	}
 

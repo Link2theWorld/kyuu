@@ -25,7 +25,9 @@ import (
 const (
 	adminUser     = "ops"
 	adminPassword = "lab-only-ops"
-	prompt        = "lab-prompt> "
+
+	vaultPassphrase = "lab-only-pass"
+	prompt          = "lab-prompt> "
 )
 
 // host is a server on the internet, set up the way the distribution and scripts/kyuu-target-init.sh leave it.
@@ -54,7 +56,23 @@ type host struct {
 	term   *terminal
 }
 
+// startHost starts a server with the problem to come, and connects it to kyuu.
 func (l *lab) startHost(t *testing.T, sys System, s setup) *host {
+	t.Helper()
+	h := l.boot(t, sys, s)
+	if s.base != nil {
+		s.base(h)
+	}
+	for _, f := range []string{"kyuu-target-init.sh", "kyuu-readonly-collect.sh"} {
+		h.docker("cp", "-q", filepath.Join(scriptsDir(), f), h.name+":/root/"+f)
+	}
+	h.root(fmt.Sprintf(`cd /root && sh kyuu-target-init.sh --pubkey '%s' >/dev/null && rm kyuu-target-init.sh kyuu-readonly-collect.sh`, l.publicKey(t, "ro")))
+	h.laptop(fmt.Sprintf(`cd /lab/%s && ssh-keyscan -T 5 %s 2>/dev/null > known_hosts && test -s known_hosts`, h.work, h.v4))
+	return h
+}
+
+// boot starts a server with an administrator who has a password and a key.
+func (l *lab) boot(t *testing.T, sys System, s setup) *host {
 	t.Helper()
 	image, err := buildImage(sys.ID, sys.file, sys.base)
 	if err != nil {
@@ -106,13 +124,6 @@ func (l *lab) startHost(t *testing.T, sys System, s setup) *host {
 	}
 	h.booted()
 
-	key := func(name string) string {
-		raw, err := os.ReadFile(filepath.Join(l.dir, name+".pub"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return strings.TrimSpace(string(raw))
-	}
 	h.root(fmt.Sprintf(`
 		useradd -m -s /bin/bash %[1]s && echo '%[1]s:%[2]s' | chpasswd
 		usermod -aG "$(getent group sudo >/dev/null && echo sudo || echo wheel)" %[1]s
@@ -121,16 +132,18 @@ func (l *lab) startHost(t *testing.T, sys System, s setup) *host {
 		echo 'PS1="%[4]s"' >> /home/%[1]s/.bashrc
 		chown %[1]s:%[1]s /home/%[1]s/.ssh/authorized_keys && chmod 600 /home/%[1]s/.ssh/authorized_keys
 		systemctl enable -q --now "$(test -e /usr/lib/systemd/system/sshd.service && echo sshd || echo ssh)"`,
-		adminUser, adminPassword, key("ops"), prompt))
-	if s.base != nil {
-		s.base(h)
-	}
-	for _, f := range []string{"kyuu-target-init.sh", "kyuu-readonly-collect.sh"} {
-		h.docker("cp", "-q", filepath.Join(scriptsDir(), f), h.name+":/root/"+f)
-	}
-	h.root(fmt.Sprintf(`cd /root && sh kyuu-target-init.sh --pubkey '%s' >/dev/null && rm kyuu-target-init.sh kyuu-readonly-collect.sh`, key("ro")))
-	h.laptop(fmt.Sprintf(`cd /lab/%s && ssh-keyscan -T 5 %s 2>/dev/null > known_hosts && test -s known_hosts`, h.work, h.v4))
+		adminUser, adminPassword, l.publicKey(t, "ops"), prompt))
 	return h
+}
+
+// publicKey returns one of the keys that newLab makes on the laptop.
+func (l *lab) publicKey(t *testing.T, name string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(l.dir, name+".pub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(raw))
 }
 
 // scriptsDir holds the scripts that connect a target. FIXLAB_SCRIPTS names those of another version.
@@ -184,7 +197,9 @@ func (h *host) remove() { _, _ = docker(nil, "rm", "-fv", h.name, h.name+"-gate"
 func (h *host) restart() {
 	h.t.Helper()
 	h.hangUp()
-	h.docker("restart", "-t", "20", h.name)
+	// "docker restart" keeps the file system mounted, and systemd 239 leaves it read-only at shutdown.
+	h.docker("stop", "-t", "20", h.name)
+	h.docker("start", h.name)
 	h.booted()
 	if h.rejoin != nil {
 		h.rejoin()
@@ -225,7 +240,7 @@ func (h *host) laptop(script string) string {
 }
 
 func (h *host) tryLaptop(script string) (string, error) {
-	return docker(strings.NewReader(script), "exec", "-i", h.lab.admin, "sh", "-e")
+	return docker(strings.NewReader("umask 022\n"+script), "exec", "-i", h.lab.admin, "sh", "-e")
 }
 
 // stranger runs a script on the machine of a stranger. $V4 and $V6 are the addresses of the host.
@@ -372,6 +387,8 @@ type terminal struct {
 	stop  context.CancelFunc
 	ended chan struct{}
 
+	answers map[*regexp.Regexp]string // to questions besides those in questions
+
 	mu  sync.Mutex
 	out strings.Builder
 }
@@ -401,11 +418,17 @@ func (h *host) terminal() *terminal {
 // typeOnLaptop types a command into a terminal on the administrator's computer.
 func (h *host) typeOnLaptop(command string) {
 	h.t.Helper()
-	t := h.newTerminal("script", "-q", "-c", "env PS1='"+prompt+"' bash --norc", "/dev/null")
-	defer func() { t.stop(); <-t.ended }()
-	if out, status := t.typeCommand(command); status != "0" {
+	if out, status := h.laptopTerminal().typeCommand(command); status != "0" {
 		h.t.Fatalf("exit status %s of\n%s\n%s", status, command, out)
 	}
+}
+
+// laptopTerminal opens a shell on the administrator's computer.
+func (h *host) laptopTerminal() *terminal {
+	h.t.Helper()
+	t := h.newTerminal("script", "-q", "-c", "umask 022; exec env PS1='"+prompt+"' bash --norc", "/dev/null")
+	h.t.Cleanup(func() { t.stop(); <-t.ended })
+	return t
 }
 
 // newTerminal opens a terminal on the laptop that runs the given program.
@@ -440,8 +463,10 @@ func (h *host) hangUp() {
 // questions are what programs ask the administrator for, with the answers.
 var questions = map[*regexp.Regexp]string{
 	regexp.MustCompile(`password for ` + adminUser + `:|'s password:`):      adminPassword,
+	regexp.MustCompile(`\[sudo: authenticate\] Password:`):                  adminPassword, // Ubuntu 26.04
 	regexp.MustCompile(`continue connecting \(yes/no`):                      "yes",
 	regexp.MustCompile(`Enter passphrase .*:|Enter same passphrase again:`): "",
+	regexp.MustCompile(`[Vv]ault passphrase: |The same passphrase again: `): vaultPassphrase,
 }
 
 // wait reads the output from the given position up to the next prompt, and answers the questions of the programs.
@@ -453,13 +478,15 @@ func (t *terminal) wait(from int, typed string) string {
 		if strings.HasSuffix(out, prompt) {
 			return strings.TrimSuffix(out, prompt)
 		}
-		for question, answer := range questions {
-			n := len(question.FindAllString(out, -1))
-			if n > asked[question] {
-				_, _ = io.WriteString(t.in, answer+"\n")
-			}
-			if asked[question] = n; answer == adminPassword && n > 1 {
-				t.h.t.Fatalf("the password is refused:\n%s", out)
+		for _, known := range []map[*regexp.Regexp]string{questions, t.answers} {
+			for question, answer := range known {
+				n := len(question.FindAllString(out, -1))
+				if n > asked[question] {
+					_, _ = io.WriteString(t.in, answer+"\n")
+				}
+				if asked[question] = n; answer == adminPassword && n > 1 {
+					t.h.t.Fatalf("the password is refused:\n%s", out)
+				}
 			}
 		}
 		select {
@@ -502,15 +529,15 @@ func (h *host) audit() []core.Finding {
 	h.t.Helper()
 	h.audits++
 	if h.audits == 1 {
-		h.laptop(fmt.Sprintf(`cd /lab/%s && export KYUU_PASSPHRASE=lab-only-pass
-			/lab/kyuu init --non-interactive --host web=kyuu-ro@%s:22 --ssh-key /lab/ro --known-hosts known_hosts`, h.work, h.login))
+		h.laptop(fmt.Sprintf(`cd /lab/%s && export KYUU_PASSPHRASE=%s
+			/lab/kyuu init --non-interactive --host web=kyuu-ro@%s:22 --ssh-key /lab/ro --known-hosts known_hosts`, h.work, vaultPassphrase, h.login))
 		if h.extra != "" {
 			h.laptop(fmt.Sprintf("cd /lab/%s && printf 'offline_facts:\n  paths: [facts.json]\n' >> kyuu.yaml && cat > facts.json <<'EOF'\n%s\nEOF", h.work, h.extra))
 		}
 	}
 	name := fmt.Sprintf("audit-%d", h.audits)
-	_, err := h.tryLaptop(fmt.Sprintf(`cd /lab/%s && export KYUU_PASSPHRASE=lab-only-pass
-		/lab/kyuu audit --no-llm --json > %s.json 2> %s.err`, h.work, name, name))
+	_, err := h.tryLaptop(fmt.Sprintf(`cd /lab/%s && export KYUU_PASSPHRASE=%s
+		/lab/kyuu audit --no-llm --json > %s.json 2> %s.err`, h.work, vaultPassphrase, name, name))
 	base := filepath.Join(h.lab.dir, h.work, name)
 	msg, _ := os.ReadFile(base + ".err")
 	if err != nil {

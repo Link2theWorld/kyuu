@@ -143,7 +143,7 @@ func runInit(t *testing.T, g GlobalOptions, opts InitOptions, answers ...string)
 		g.Stdin = strings.NewReader(strings.Join(answers, "\n") + "\n")
 	}
 	res, err := RunInit(context.Background(), g, opts)
-	if strings.Contains(out.String(), g.Passphrase) {
+	if g.Passphrase != "" && strings.Contains(out.String(), g.Passphrase) {
 		t.Errorf("init prints the vault passphrase:\n%s", out.String())
 	}
 	return res, out.String(), err

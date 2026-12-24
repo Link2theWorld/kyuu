@@ -94,7 +94,7 @@ func (r Result) cell(reasons *[]string) string {
 	case r.Status == Fail:
 		return "✗" + footnote("Failed at: "+r.Step)
 	case len(r.Commands) == 0:
-		return "no commands" + footnote(remediation.Notes()[r.Withheld])
+		return "no commands" + footnote(r.Detail)
 	}
 	return "✓ " + r.Variant
 }

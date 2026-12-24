@@ -1,0 +1,142 @@
+package anomaly
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Drain reads every log it can, and names the others and the logs it did not read to the end.
+func TestDrainNamesLogsThatWereNotRead(t *testing.T) {
+	dir := t.TempDir()
+	path := func(name string) string { return filepath.Join(dir, name) }
+	const scan = `203.0.113.7 - - [20/Apr/2026:15:01:00 +0000] "GET /.git/config HTTP/1.1" 404 10 "-" "nuclei"` + "\n"
+	for name, content := range map[string]string{
+		"access.log": scan,
+		"long.log":   strings.Repeat("-\n", maxDrainPasses*maxLogLinesPerPoll) + scan,
+	} {
+		if err := os.WriteFile(path(name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(path("folder.log"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	events := 0
+	w, err := NewLogTailWatcher(LogTailWatcherConfig{
+		SSHLogPaths:    []string{path("auth.log"), path("folder.log")},
+		AccessLogPaths: []string{path("long.log"), path("access.log")},
+		OnAnomaly:      func(context.Context, AnomalyEvent) { events++ },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := w.Drain(context.Background())
+	var unread LogErrors
+	if !errors.As(err, &unread) || len(unread) != 3 {
+		t.Fatalf("Drain: %v", err)
+	}
+	if n != 1 || events != 1 {
+		t.Errorf("%d events from the readable log, want 1", events)
+	}
+	want := map[string]error{path("auth.log"): fs.ErrNotExist, path("folder.log"): nil, path("long.log"): ErrLogTooLong}
+	for _, e := range unread {
+		cause, listed := want[e.Path]
+		if !listed || (cause != nil && !errors.Is(e.Err, cause)) || errors.Is(e.Err, ErrLogTooLong) != (cause == ErrLogTooLong) {
+			t.Errorf("%s: %v", e.Path, e.Err)
+		}
+		if !strings.Contains(err.Error(), e.Path) {
+			t.Errorf("%q does not name %s", err, e.Path)
+		}
+	}
+}
+
+// A daemon keeps reading the other logs, and says once that it cannot read one, until it can again.
+func TestRunReportsAnUnreadLogOnce(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dir := t.TempDir()
+	auth, access := filepath.Join(dir, "auth.log"), filepath.Join(dir, "access.log")
+	scan := func(ip string) []byte {
+		return []byte(ip + ` - - [20/Apr/2026:15:01:00 +0000] "GET /.git/config HTTP/1.1" 404 10 "-" "nuclei"` + "\n")
+	}
+	write := func(path string, content []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(access, scan("203.0.113.7"))
+
+	unread, sources := make(chan string, 100), make(chan string, 100)
+	next := func(ch chan string, want string) {
+		t.Helper()
+		select {
+		case got := <-ch:
+			if got != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no %q", want)
+		}
+	}
+	w, err := NewLogTailWatcher(LogTailWatcherConfig{
+		AccessLogPaths: []string{auth, access},
+		PollInterval:   time.Millisecond,
+		OnAnomaly:      func(_ context.Context, ev AnomalyEvent) { sources <- ev.SourceIP },
+		OnUnread:       func(e LogError) { unread <- e.Path },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+
+	next(unread, auth)
+	next(sources, "203.0.113.7")
+	write(auth, scan("203.0.113.8"))
+	next(sources, "203.0.113.8")
+	if err := os.Remove(auth); err != nil {
+		t.Fatal(err)
+	}
+	next(unread, auth)
+	cancel()
+	if err := <-done; err != nil || len(unread) != 0 {
+		t.Fatalf("Run: %v, %d more reports", err, len(unread))
+	}
+}
+
+func TestTarpitRunReportsAnUnreadSnapshotOnce(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	path := filepath.Join(t.TempDir(), "tarpit.db")
+	unread := make(chan error, 100)
+	w, err := NewTarpitSnapshotWatcher(TarpitWatcherConfig{DBPath: path, PollInterval: time.Millisecond, OnUnread: func(err error) { unread <- err }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := w.PollOnce(ctx); n != 0 || err != nil {
+		t.Fatalf("a snapshot that does not exist yet: %d %v", n, err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+	select {
+	case err := <-unread:
+		if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), path) {
+			t.Errorf("report: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no report")
+	}
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	if err := <-done; err != nil || len(unread) != 0 {
+		t.Fatalf("Run: %v, %d more reports", err, len(unread))
+	}
+}

@@ -16,7 +16,6 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/store"
-	"github.com/Link2theWorld/kyuu/internal/tarpit"
 	"github.com/Link2theWorld/kyuu/internal/topology"
 	"github.com/Link2theWorld/kyuu/internal/tui"
 	"github.com/Link2theWorld/kyuu/internal/ui"
@@ -111,14 +110,18 @@ func BuildTUISnapshot(ctx context.Context, g GlobalOptions, opts TUIOptions) (*t
 		enfRecords = []core.EnforcementRecord{}
 	}
 
+	cov, err := resultStore{st, cfg}.Coverage(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("tui: audit coverage: %w", err)
+	}
 	now := g.nowUTC()
-	zt := ztv2.EvaluateAllLaws(ctx, core.NewEvalContext(facts, nil, now), findings)
+	readFacts, readFindings := cov.Read(facts, findings)
+	zt := ztv2.EvaluateAllLaws(ctx, core.NewEvalContext(readFacts, nil, now), readFindings)
 
 	// Load enforcement posture using read-only runtime (never opens vault or mutates).
 	enfSummary := deriveEnforcementSummary(ctx, g, cfg, opts.Host, enfRecords)
 
-	// Optionally load recent tarpit telemetry from read-only SQLite snapshot if available.
-	anomalies := loadTUITarpitAnomalies(ctx, cfg, opts.TarpitDBPath)
+	anomalies := loadTUITarpitAnomalies(ctx, firstNonEmpty(opts.TarpitDBPath, cfg.AutoDefense.TarpitSnapshotPath), &cov)
 
 	graph := topology.BuildAssetGraphFromInput(topology.GraphInput{
 		Facts:       facts,
@@ -130,7 +133,6 @@ func BuildTUISnapshot(ctx context.Context, g GlobalOptions, opts TUIOptions) (*t
 		Now:         now,
 	})
 
-	hosts := countDistinctHosts(cfg, facts)
 	header := tuiHeaderLabel(g, cfg)
 
 	adMode, _ := cfg.AutoDefense.EffectiveMode()
@@ -143,7 +145,10 @@ func BuildTUISnapshot(ctx context.Context, g GlobalOptions, opts TUIOptions) (*t
 		GeneratedAt:        now,
 		Header:             header,
 		ConfigPath:         g.configFile(),
-		HostsScanned:       hosts,
+		HostsScanned:       hostsRead(readFacts),
+		Audited:            cov.Audited,
+		FailedSources:      cov.FailedSources,
+		Unread:             cov.Unread,
 		ZeroTrust:          zt,
 		Findings:           findings,
 		Graph:              graph,
@@ -167,6 +172,7 @@ func BuildTUISnapshot(ctx context.Context, g GlobalOptions, opts TUIOptions) (*t
 }
 
 // RunTUI executes `kyuu tui` (interactive full-screen console, --snapshot single-frame render, or --json dump).
+// A dump or a single frame that misses sources comes with a *PartialAuditError.
 func RunTUI(ctx context.Context, g GlobalOptions, opts TUIOptions) (*tui.Snapshot, error) {
 	initialTab, err := tui.ParseTab(opts.Tab)
 	if err != nil {
@@ -196,7 +202,10 @@ func RunTUI(ctx context.Context, g GlobalOptions, opts TUIOptions) (*tui.Snapsho
 		if err != nil {
 			return nil, err
 		}
-		return snap, writeIndentedJSON(g.stdout(), snap)
+		if err := writeIndentedJSON(g.stdout(), snap); err != nil {
+			return snap, err
+		}
+		return snap, coverageError(snap.Audited, snap.FailedSources)
 	}
 
 	if g.NonInteractive && !opts.Snapshot {
@@ -237,7 +246,11 @@ func RunTUI(ctx context.Context, g GlobalOptions, opts TUIOptions) (*tui.Snapsho
 	if err != nil {
 		return nil, err
 	}
-	return provider.latest(), nil
+	snap := provider.latest()
+	if opts.Snapshot {
+		return snap, coverageError(snap.Audited, snap.FailedSources)
+	}
+	return snap, nil
 }
 
 type appTUIProvider struct {
@@ -467,21 +480,17 @@ func deriveEnforcementSummary(
 	return out
 }
 
-func loadTUITarpitAnomalies(ctx context.Context, cfg *core.Config, explicitPath string) []anomaly.AnomalyEvent {
-	dbPath := strings.TrimSpace(explicitPath)
-	if dbPath == "" && cfg != nil {
-		dbPath = strings.TrimSpace(cfg.AutoDefense.TarpitSnapshotPath)
-	}
+// loadTUITarpitAnomalies returns the anomalies of a tarpit snapshot and adds what it could not read to cov.
+func loadTUITarpitAnomalies(ctx context.Context, dbPath string, cov *core.Coverage) []anomaly.AnomalyEvent {
+	dbPath = strings.TrimSpace(dbPath)
 	if dbPath == "" {
 		return nil
 	}
-	if _, err := os.Stat(dbPath); err != nil {
-		return nil
+	recs, unread, err := readTarpitSnapshot(ctx, dbPath, 64)
+	if err != nil {
+		cov.FailedSources = append(cov.FailedSources, core.NewSourceFailure(core.SourceKindTarpit, dbPath, "", err))
 	}
-	recs, err := tarpit.ReadTelemetrySince(ctx, dbPath, time.Time{}, "", 64)
-	if err != nil || len(recs) == 0 {
-		return nil
-	}
+	cov.Unread = append(cov.Unread, unread...)
 	var events []anomaly.AnomalyEvent
 	for _, rec := range recs {
 		if ev, ok := anomaly.FromTarpitObservation(rec, nil); ok {
@@ -493,23 +502,6 @@ func loadTUITarpitAnomalies(ctx context.Context, cfg *core.Config, explicitPath 
 		return events[i].ObservedAt.After(events[j].ObservedAt)
 	})
 	return events
-}
-
-func countDistinctHosts(cfg *core.Config, facts []core.Fact) int {
-	seen := make(map[string]bool)
-	if cfg != nil {
-		for _, t := range cfg.Targets {
-			if id := strings.TrimSpace(t.ID); id != "" {
-				seen[id] = true
-			}
-		}
-	}
-	for _, f := range facts {
-		if id := strings.TrimSpace(f.TargetID); id != "" && !strings.HasPrefix(strings.ToLower(id), "cf:") {
-			seen[id] = true
-		}
-	}
-	return len(seen)
 }
 
 func tuiHeaderLabel(g GlobalOptions, cfg *core.Config) string {

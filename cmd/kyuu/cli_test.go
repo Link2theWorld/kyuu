@@ -179,7 +179,7 @@ func TestCLI_CompiledStaticBinary_StandaloneTempDirAcceptance(t *testing.T) {
 		t.Fatalf("resolve fixtures: %v", err)
 	}
 
-	runBin := func(extraEnv []string, args ...string) string {
+	runBinCode := func(wantCode int, extraEnv []string, args ...string) string {
 		t.Helper()
 		cmd := exec.Command(binPath, args...)
 		cmd.Dir = workDir
@@ -188,10 +188,14 @@ func TestCLI_CompiledStaticBinary_StandaloneTempDirAcceptance(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("kyuu %v failed (%v):\nSTDOUT:\n%s\nSTDERR:\n%s", args, err, stdout.String(), stderr.String())
+		if err := cmd.Run(); cmd.ProcessState.ExitCode() != wantCode {
+			t.Fatalf("kyuu %v failed (%v), want exit %d:\nSTDOUT:\n%s\nSTDERR:\n%s", args, err, wantCode, stdout.String(), stderr.String())
 		}
 		return stdout.String()
+	}
+	runBin := func(extraEnv []string, args ...string) string {
+		t.Helper()
+		return runBinCode(0, extraEnv, args...)
 	}
 
 	// 1. Standalone `kyuu demo --simulate-intrusion --no-llm` with NO_COLOR=1 (even with -trimpath outside repo!).
@@ -277,8 +281,12 @@ func TestCLI_CompiledStaticBinary_StandaloneTempDirAcceptance(t *testing.T) {
 	planOut := runBin([]string{"NO_COLOR=1"}, "trap", "plan")
 	assertCleanCopy(t, "binary trap plan", planOut)
 
-	testOut := runBin([]string{"NO_COLOR=1"}, "trap", "test")
+	// The plan above has the placeholder callback address.
+	testOut := runBinCode(1, []string{"NO_COLOR=1"}, "trap", "test")
 	assertCleanCopy(t, "binary trap test", testOut)
+	if !strings.Contains(testOut, " Not tested · hxxps[://]kyuu-canary[.]workers[.]dev · ") {
+		t.Fatalf("trap test output does not name the callback address:\n%s", testOut)
+	}
 
 	serveOut := runBin([]string{"NO_COLOR=1"}, "serve", "--once", "--listen", "127.0.0.1:0", "--flush-recon")
 	assertCleanCopy(t, "binary serve --once", serveOut)

@@ -116,8 +116,8 @@ func (h *Host) applyGuarded(plan *core.RemediationPlan, name string, change, und
 	file := "/etc/systemd/system/" + unit + ".service"
 	var back strings.Builder
 	for _, s := range undo {
-		// With the dash, the steps after one that fails still run.
-		fmt.Fprintf(&back, "ExecStart=-%s\n", strings.ReplaceAll(s.run, "%", "%%"))
+		// With the dash, the steps after one that fails still run. systemd before 240 wants a path in front.
+		fmt.Fprintf(&back, "ExecStart=-/usr/bin/env %s\n", strings.ReplaceAll(s.run, "%", "%%"))
 	}
 	guard := []step{
 		writeFile(file, fmt.Sprintf(`[Unit]
@@ -126,8 +126,8 @@ After=ufw.service firewalld.service
 
 [Service]
 Type=oneshot
-%sExecStart=systemctl disable --quiet %s
-ExecStart=rm %s
+%sExecStart=/usr/bin/env systemctl disable --quiet %s
+ExecStart=/usr/bin/env rm %s
 
 [Install]
 WantedBy=multi-user.target

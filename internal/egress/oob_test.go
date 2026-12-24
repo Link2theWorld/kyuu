@@ -236,9 +236,9 @@ func TestParseOOBListRejectsProductionRoots(t *testing.T) {
 
 func oobFixtureFacts(t *testing.T, name string) []core.Fact {
 	t.Helper()
-	in := readOutboundInputFromDir(filepath.Join("testdata", "oob", name), oobFixtureNow)
-	if in.DNSAndProxyLogs == "" {
-		t.Fatalf("fixture %s has no logs", name)
+	in, err := readOutboundInputFromDir(filepath.Join("testdata", "oob", name), oobFixtureNow)
+	if err != nil || in.DNSAndProxyLogs == "" {
+		t.Fatalf("fixture %s has no logs: %v", name, err)
 	}
 	recs, dns := AnalyzeOutbound(in, AnalysisOptions{TargetID: "host-01", Now: oobFixtureNow, Window: 24 * time.Hour})
 	return BuildOutboundFacts(CollectorConnectionsID, "host-01", recs, dns, oobFixtureNow)

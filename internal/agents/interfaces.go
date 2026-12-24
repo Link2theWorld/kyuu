@@ -178,6 +178,8 @@ type RuleAuditRequest struct {
 type RuleAuditResult struct {
 	Findings  []core.Finding      `json:"findings,omitempty"`
 	ZeroTrust core.ZeroTrustScore `json:"zero_trust"`
+	// FailedSources lists vulnerability feeds that the rules had to do without.
+	FailedSources []core.SourceFailure `json:"failed_sources,omitempty"`
 }
 
 // RuleAuditProvider evaluates collected facts through KYUU's deterministic N-day, identity,

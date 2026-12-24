@@ -419,6 +419,17 @@ func TestServeLogsFailedSourcesAndKeepsServing(t *testing.T) {
 	}
 }
 
+func TestPartialAuditErrorNamesTenSources(t *testing.T) {
+	partial := &PartialAuditError{Task: "ci"}
+	for i := range 12 {
+		partial.Failed = append(partial.Failed, core.NewSourceFailure(core.SourceKindPath, fmt.Sprintf("f%d.env", i), "", errors.New("permission denied")))
+	}
+	msg := partial.Error()
+	if !strings.HasPrefix(msg, "app: ci incomplete: path f0.env: permission denied; ") || !strings.HasSuffix(msg, "path f9.env: permission denied; 2 more") {
+		t.Errorf("error %q, want ten paths and the number of the others", msg)
+	}
+}
+
 func TestServeAuditErrorLines(t *testing.T) {
 	partial := &PartialAuditError{Failed: []core.SourceFailure{
 		core.NewSourceFailure(core.SourceKindTarget, "web-2", "ssh", errors.New("dial ssh 192.0.2.30:22:\nconnect: connection refused")),

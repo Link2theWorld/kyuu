@@ -611,6 +611,7 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 			OnAnomaly: func(wCtx context.Context, ev anomaly.AnomalyEvent) {
 				_ = svc.SubmitAnomaly(wCtx, ev)
 			},
+			OnUnread: func(err error) { svc.reportUnread(core.SourceKindTarpit, snapPath, err) },
 		})
 		if err != nil {
 			if ownedRT != nil {
@@ -633,6 +634,7 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 			OnAnomaly: func(wCtx context.Context, ev anomaly.AnomalyEvent) {
 				_ = svc.SubmitAnomaly(wCtx, ev)
 			},
+			OnUnread: func(e anomaly.LogError) { svc.reportUnread(core.SourceKindLog, e.Path, e.Err) },
 		})
 		if err != nil {
 			if ownedRT != nil {
@@ -644,6 +646,13 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 	}
 
 	return svc, nil
+}
+
+// reportUnread logs an anomaly source that a watcher cannot read.
+func (s *AutoDefenseService) reportUnread(kind, id string, err error) {
+	if s.out != nil {
+		s.out(serveSourceFailedLine(core.NewSourceFailure(kind, id, "", err)))
+	}
 }
 
 // Start launches the wake worker pool and optional tarpit/production-log watchers.
@@ -1125,10 +1134,25 @@ type WakeCommandResult struct {
 	Report *agents.MissionReport `json:"report,omitempty"`
 
 	BehaviorRules *BehaviorRuleReport `json:"behavior_rules,omitempty"`
+
+	// FailedSources lists the anomaly sources that could not be read, Unread the rest of those that are too long.
+	FailedSources []core.SourceFailure `json:"failed_sources,omitempty"`
+	Unread        []core.UnreadPart    `json:"unread,omitempty"`
+}
+
+// maxWakeTarpitRows is the number of rows that a wake reads from a tarpit snapshot.
+const maxWakeTarpitRows = 256
+
+// wakeInput is what a wake read from its anomaly sources.
+type wakeInput struct {
+	events []anomaly.AnomalyEvent
+	failed []core.SourceFailure
+	unread []core.UnreadPart
 }
 
 // RunWake evaluates incoming anomalies from a tarpit SQLite snapshot, JSON payload, or CLI flags,
 // wakes Kyuu autonomously, and executes policy-gated WAF modification & firewall hot-deployment.
+// When a source could not be read, it acts on the others and returns the result with a *PartialAuditError.
 func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeCommandResult, error) {
 	mode, err := ParseAutoDefenseMode(opts.Mode)
 	if err != nil {
@@ -1143,12 +1167,24 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		})
 	}
 
-	events, err := loadWakeEvents(ctx, g, opts)
+	in, err := loadWakeEvents(ctx, g, opts)
 	if err != nil {
 		return nil, err
 	}
+	events := in.events
+	var incomplete error
+	if len(in.failed) > 0 {
+		incomplete = &PartialAuditError{Task: "wake", Failed: in.failed}
+	}
 	if len(events) == 0 {
-		return nil, errors.New("app: no actionable anomaly events found (provide --from-tarpit, --from-access-log, --from-ssh-log, --anomaly-json, or --source-ip/--user-agent/--path/--signal)")
+		const none = "app: no actionable anomaly events found"
+		switch {
+		case incomplete != nil:
+			return nil, fmt.Errorf("%s: %w", none, incomplete)
+		case len(in.unread) > 0:
+			return nil, fmt.Errorf("%s in what was read; %s: %s", none, in.unread[0].TargetID, in.unread[0].Part)
+		}
+		return nil, errors.New(none + " (provide --from-tarpit, --from-access-log, --from-ssh-log, --anomaly-json, or --source-ip/--user-agent/--path/--signal)")
 	}
 	_ = stream.Emit("phase", "correlate_and_gate", "Correlating anomaly evidence and preparing defense mission", map[string]any{
 		"events_ingested": len(events),
@@ -1181,7 +1217,11 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		}
 	}
 
-	effCfg, stateDir, err := bootstrapOrLoadV4StateConfig(g, resolvedSpec, opts.StateDir, opts.ExplicitConfig, "wake")
+	shared, err := sharedConfig(g, opts.StateDir, opts.ExplicitConfig)
+	if err != nil {
+		return nil, err
+	}
+	effCfg, stateDir, err := missionConfig(shared, resolvedSpec, opts.StateDir, "wake")
 	if err != nil {
 		return nil, err
 	}
@@ -1299,6 +1339,8 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		Report: report,
 
 		BehaviorRules: svc.behaviorReportForBundle(rec.Bundle.BundleID),
+		FailedSources: in.failed,
+		Unread:        in.unread,
 	}
 
 	if !opts.Quiet {
@@ -1312,7 +1354,7 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 					_ = stream.Emit("action", "firewall", fmt.Sprintf("Firewall %s (%s)", fa.Kind, fa.Status), fa)
 				}
 			}
-			_ = stream.Emit("result", "complete", fmt.Sprintf("Wake complete · status=%s · severity=%s", rec.Outcome(), rec.Bundle.Severity), res)
+			_ = stream.Emit("result", "complete", fmt.Sprintf("%s · status=%s · severity=%s", streamOutcome("Wake", len(in.failed)), rec.Outcome(), rec.Bundle.Severity), res)
 		case opts.JSON || g.JSON:
 			if jErr := writeIndentedJSON(g.stdout(), res); jErr != nil {
 				return res, errors.Join(err, jErr)
@@ -1321,18 +1363,31 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 			_, _ = fmt.Fprint(g.stdout(), RenderWakeSummary(g, res, opts.Trace))
 		}
 	}
-	return res, err
+	return res, errors.Join(err, incomplete)
 }
 
-func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) ([]anomaly.AnomalyEvent, error) {
+// readTarpitSnapshot reads up to limit rows of a tarpit snapshot, oldest first, and lists the rest as unread.
+func readTarpitSnapshot(ctx context.Context, path string, limit int) ([]tarpit.TelemetryRecord, []core.UnreadPart, error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, nil, err
+	}
+	recs, err := tarpit.ReadTelemetrySince(ctx, path, time.Time{}, "", limit+1)
+	if err != nil || len(recs) <= limit {
+		return recs, nil, err
+	}
+	return recs[:limit], []core.UnreadPart{{TargetID: path, Part: fmt.Sprintf("rows after the first %d", limit)}}, nil
+}
+
+func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) (wakeInput, error) {
 	now := g.nowUTC()
-	var events []anomaly.AnomalyEvent
+	var in wakeInput
 
 	if dbPath := strings.TrimSpace(opts.FromTarpitDB); dbPath != "" {
-		recs, err := tarpit.ReadTelemetrySince(ctx, dbPath, time.Time{}, "", 256)
+		recs, unread, err := readTarpitSnapshot(ctx, dbPath, maxWakeTarpitRows)
 		if err != nil {
-			return nil, fmt.Errorf("app: read tarpit snapshot %q: %w", dbPath, err)
+			in.failed = append(in.failed, core.NewSourceFailure(core.SourceKindTarpit, dbPath, "", err))
 		}
+		in.unread = unread
 		for _, r := range recs {
 			if ev, ok := anomaly.FromTarpitObservation(r, nil); ok {
 				if opts.Target != "" && ev.TargetID == "" {
@@ -1341,7 +1396,7 @@ func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) ([]a
 				if opts.ZoneID != "" && ev.ZoneID == "" {
 					ev.ZoneID = strings.TrimSpace(opts.ZoneID)
 				}
-				events = append(events, ev)
+				in.events = append(in.events, ev)
 			}
 		}
 	}
@@ -1360,14 +1415,22 @@ func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) ([]a
 				if opts.ZoneID != "" && ev.ZoneID == "" {
 					ev.ZoneID = strings.TrimSpace(opts.ZoneID)
 				}
-				events = append(events, ev)
+				in.events = append(in.events, ev)
 			},
 		})
 		if err != nil {
-			return nil, fmt.Errorf("app: initialize log replay watcher: %w", err)
+			return in, fmt.Errorf("app: initialize log replay watcher: %w", err)
 		}
-		if _, err := lw.Drain(ctx); err != nil {
-			return nil, fmt.Errorf("app: drain production logs: %w", err)
+		var unread anomaly.LogErrors
+		if _, err := lw.Drain(ctx); err != nil && !errors.As(err, &unread) {
+			return in, fmt.Errorf("app: drain production logs: %w", err)
+		}
+		for _, e := range unread {
+			if errors.Is(e.Err, anomaly.ErrLogTooLong) {
+				in.unread = append(in.unread, core.UnreadPart{TargetID: e.Path, Part: strings.TrimPrefix(e.Err.Error(), "anomaly: ")})
+			} else {
+				in.failed = append(in.failed, core.NewSourceFailure(core.SourceKindLog, e.Path, "", e.Err))
+			}
 		}
 	}
 
@@ -1383,16 +1446,16 @@ func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) ([]a
 		} else {
 			f, oErr := os.Open(filepath.Clean(jsonPath))
 			if oErr != nil {
-				return nil, fmt.Errorf("app: open anomaly json %q: %w", jsonPath, oErr)
+				return in, fmt.Errorf("app: open anomaly json %q: %w", jsonPath, oErr)
 			}
 			raw, err = io.ReadAll(io.LimitReader(f, maxAnomalyJSONFileBytes+1))
 			_ = f.Close()
 		}
 		if err != nil {
-			return nil, fmt.Errorf("app: read anomaly json %q: %w", jsonPath, err)
+			return in, fmt.Errorf("app: read anomaly json %q: %w", jsonPath, err)
 		}
 		if len(raw) > maxAnomalyJSONFileBytes {
-			return nil, fmt.Errorf("app: anomaly json %q exceeds %d byte limit", jsonPath, maxAnomalyJSONFileBytes)
+			return in, fmt.Errorf("app: anomaly json %q exceeds %d byte limit", jsonPath, maxAnomalyJSONFileBytes)
 		}
 		trimmed := bytes.TrimSpace(raw)
 		if len(trimmed) > 0 && trimmed[0] == '[' {
@@ -1400,37 +1463,37 @@ func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) ([]a
 			dec := json.NewDecoder(bytes.NewReader(trimmed))
 			dec.DisallowUnknownFields()
 			if err := dec.Decode(&payloads); err != nil {
-				return nil, fmt.Errorf("app: decode anomaly json array: %w", err)
+				return in, fmt.Errorf("app: decode anomaly json array: %w", err)
 			}
 			var trailing any
 			if err := dec.Decode(&trailing); err != io.EOF {
-				return nil, errors.New("app: unexpected trailing data in anomaly json array")
+				return in, errors.New("app: unexpected trailing data in anomaly json array")
 			}
 			for _, p := range payloads {
 				ev, err := anomalyEventFromPayload(p, true, now)
 				if err != nil {
-					return nil, err
+					return in, err
 				}
 				ev.Source = anomaly.SourceManual
-				events = append(events, ev)
+				in.events = append(in.events, ev)
 			}
 		} else {
 			var p anomaly.WebhookAnomalyPayload
 			dec := json.NewDecoder(bytes.NewReader(trimmed))
 			dec.DisallowUnknownFields()
 			if err := dec.Decode(&p); err != nil {
-				return nil, fmt.Errorf("app: decode anomaly json: %w", err)
+				return in, fmt.Errorf("app: decode anomaly json: %w", err)
 			}
 			var trailing any
 			if err := dec.Decode(&trailing); err != io.EOF {
-				return nil, errors.New("app: unexpected trailing data in anomaly json")
+				return in, errors.New("app: unexpected trailing data in anomaly json")
 			}
 			ev, err := anomalyEventFromPayload(p, true, now)
 			if err != nil {
-				return nil, err
+				return in, err
 			}
 			ev.Source = anomaly.SourceManual
-			events = append(events, ev)
+			in.events = append(in.events, ev)
 		}
 	}
 
@@ -1462,13 +1525,13 @@ func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) ([]a
 		}
 		ev, err := anomalyEventFromPayload(p, true, now)
 		if err != nil {
-			return nil, err
+			return in, err
 		}
 		ev.Source = anomaly.SourceManual
-		events = append(events, ev)
+		in.events = append(in.events, ev)
 	}
 
-	return events, nil
+	return in, nil
 }
 
 // RenderWakeSummary renders a restrained, scannable terminal report for `kyuu wake`.
@@ -1498,6 +1561,10 @@ func RenderWakeSummary(g GlobalOptions, res *WakeCommandResult, showTrace bool) 
 	}
 	if rec.Error != "" {
 		fmt.Fprintf(&b, "   Error         %s\n", ui.SanitizeCopy(rec.Error))
+	}
+	if len(res.FailedSources)+len(res.Unread) > 0 {
+		r := NewRenderer(g, false)
+		b.WriteString("\n" + r.RenderSourceFailures(res.FailedSources) + r.RenderUnread(res.Unread))
 	}
 
 	if res.Report != nil {

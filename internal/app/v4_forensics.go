@@ -63,6 +63,10 @@ type ForensicsCaptureResult struct {
 	Timeline         []forensics.TimelineEvent      `json:"timeline,omitempty"`
 	HostChecks       []forensics.HostCheck          `json:"host_checks,omitempty"`
 	Enforcement      *containment.EnforcementReport `json:"enforcement,omitempty"`
+
+	// FailedSources names the target when its output broke off, Unread the parts of the host with no data.
+	FailedSources []core.SourceFailure `json:"failed_sources,omitempty"`
+	Unread        []core.UnreadPart    `json:"unread,omitempty"`
 }
 
 // ForensicsVerifyOptions configures `kyuu forensics verify <bundle-path>`.
@@ -78,18 +82,23 @@ type ForensicsVerifyOptions struct {
 
 // RunForensicsCapture acquires a read-only DFIR snapshot, evaluates the DFIR rules, builds a UTC MITRE ATT&CK
 // timeline + STIX 2.1 export, seals an Ed25519-signed `.kyuu-evidence.tar.gz` (`.enc`), and anchors to security.Ledger.
+// When the collector output broke off, it seals what arrived and returns the result with a *PartialAuditError.
 func RunForensicsCapture(ctx context.Context, g GlobalOptions, opts ForensicsCaptureOptions) (*ForensicsCaptureResult, error) {
 	rawTarget := strings.TrimSpace(opts.Target)
 	if rawTarget == "" {
 		return nil, errors.New("app: target is required (usage: kyuu forensics capture <target> [flags])")
 	}
 
-	resolvedSpec, err := target.Resolve(rawTarget)
+	shared, err := sharedConfig(g, opts.StateDir, opts.ExplicitConfig)
+	if err != nil {
+		return nil, err
+	}
+	resolvedSpec, err := resolveTarget(rawTarget, shared)
 	if err != nil {
 		return nil, err
 	}
 
-	effCfg, stateDir, err := bootstrapOrLoadV4StateConfig(g, resolvedSpec, opts.StateDir, opts.ExplicitConfig, "forensics")
+	effCfg, stateDir, err := missionConfig(shared, resolvedSpec, opts.StateDir, "forensics")
 	if err != nil {
 		return nil, err
 	}
@@ -156,6 +165,13 @@ func RunForensicsCapture(ctx context.Context, g GlobalOptions, opts ForensicsCap
 			return nil, err
 		}
 	}
+	switch {
+	case !snap.Empty():
+	case agentTarget.SupportsL1():
+		return nil, fmt.Errorf("app: no host data in %s", rawTarget)
+	default:
+		return nil, errors.New("app: forensics capture needs a login or a directory: ssh://user@host or a path")
+	}
 
 	analysis := forensics.AnalyzeSnapshotWithConfig(snap, nil, nil, effCfg)
 	for i := range analysis.Findings {
@@ -217,6 +233,14 @@ func RunForensicsCapture(ctx context.Context, g GlobalOptions, opts ForensicsCap
 		Timeline:         sealed.Analysis.Timeline,
 		HostChecks:       snap.HostArtifactCoverage(),
 	}
+	var incomplete error
+	if snap.EndedIn != "" {
+		res.FailedSources = []core.SourceFailure{core.NewSourceFailure(core.SourceKindTarget, res.TargetID, "", fmt.Errorf("the output ended early, in %s", snap.EndedIn))}
+		incomplete = &PartialAuditError{Task: "capture", Failed: res.FailedSources}
+	}
+	for _, part := range snap.Unread {
+		res.Unread = append(res.Unread, core.UnreadPart{TargetID: res.TargetID, Part: part})
+	}
 	if sealed.LedgerEntry != nil {
 		res.LedgerSeq = sealed.LedgerEntry.Seq
 		res.LedgerEntryHash = sealed.LedgerEntry.Hash
@@ -229,7 +253,7 @@ func RunForensicsCapture(ctx context.Context, g GlobalOptions, opts ForensicsCap
 				return res, err
 			}
 		} else {
-			_, _ = fmt.Fprint(g.stdout(), renderForensicsCaptureSummary(res))
+			_, _ = fmt.Fprint(g.stdout(), renderForensicsCaptureSummary(g, res))
 			if res.Enforcement != nil {
 				for _, o := range res.Enforcement.Outcomes {
 					_, _ = fmt.Fprintln(g.stdout(), renderEnforcementOutcome(o))
@@ -240,7 +264,7 @@ func RunForensicsCapture(ctx context.Context, g GlobalOptions, opts ForensicsCap
 			}
 		}
 	}
-	return res, nil
+	return res, incomplete
 }
 
 // RunForensicsVerify cryptographically verifies an evidence bag's Ed25519 signature, SHA-256 Merkle root,
@@ -366,7 +390,7 @@ func resolveForensicsVerifyStatePaths(g GlobalOptions, bundlePath, explicitState
 	return "", "", nil
 }
 
-func renderForensicsCaptureSummary(r *ForensicsCaptureResult) string {
+func renderForensicsCaptureSummary(g GlobalOptions, r *ForensicsCaptureResult) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, " KYUU forensics capture · %s\n", r.TargetID)
 	fmt.Fprintf(&b, "   Bundle ID       %s\n", r.BundleID)
@@ -390,7 +414,16 @@ func renderForensicsCaptureSummary(r *ForensicsCaptureResult) string {
 		}
 		fmt.Fprintf(&b, "   %-15s %s: %s\n", label, c.Check, c.Label())
 	}
-	fmt.Fprintf(&b, "\n DFIR findings · %d detected · %d UTC timeline event(s)\n", len(r.Findings), len(r.Timeline))
+	b.WriteByte('\n')
+	if len(r.FailedSources)+len(r.Unread) > 0 {
+		out := NewRenderer(g, false)
+		b.WriteString(out.RenderSourceFailures(r.FailedSources) + out.RenderUnread(r.Unread) + "\n")
+	}
+	if len(r.Findings) == 0 && len(r.FailedSources)+len(r.Unread) > 0 {
+		fmt.Fprintf(&b, " No findings in what was checked · %d UTC timeline event(s)\n", len(r.Timeline))
+	} else {
+		fmt.Fprintf(&b, " DFIR findings · %d detected · %d UTC timeline event(s)\n", len(r.Findings), len(r.Timeline))
+	}
 	for i, f := range r.Findings {
 		fmt.Fprintf(&b, " %2d. %s  %-9s  %-36s  %s\n",
 			i+1, f.ShortID(), f.Severity, f.RuleID, ui.TruncateTitle(ui.SanitizeCopy(f.Title), 56))

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,6 +30,7 @@ const (
 	maxLogLineBytes        = 16 * 1024
 	maxLogBytesPerPoll     = 4 * 1024 * 1024
 	maxLogLinesPerPoll     = 4096
+	maxDrainPasses         = 32
 	defaultSSHWindow       = 2 * time.Hour
 	defaultSSHMaxSources   = 4096
 	defaultSSHMaxEventsIP  = 64
@@ -41,6 +43,26 @@ var (
 	reKVCT    = regexp.MustCompile(`(?:^|\s)(?:ct|content_type)="?([^"\s;]+)`)
 )
 
+// ErrLogTooLong is the cause of a LogError when Drain stopped before the end of the log.
+var ErrLogTooLong = errors.New("anomaly: log is too long")
+
+// LogError names a log that was not read, or not to its end, and says why.
+type LogError struct {
+	Path string
+	Err  error
+}
+
+// LogErrors is the error of a watcher that read only some of its logs.
+type LogErrors []LogError
+
+func (e LogErrors) Error() string {
+	parts := make([]string, 0, len(e))
+	for _, l := range e {
+		parts = append(parts, l.Path+": "+l.Err.Error())
+	}
+	return "anomaly: logs not read: " + strings.Join(parts, "; ")
+}
+
 // LogTailWatcherConfig configures read-only production access & SSH log tailing.
 type LogTailWatcherConfig struct {
 	AccessLogPaths []string
@@ -51,6 +73,7 @@ type LogTailWatcherConfig struct {
 	Correlator     *MultiStageCorrelator
 	Clock          func() time.Time
 	OnAnomaly      func(context.Context, AnomalyEvent)
+	OnUnread       func(LogError) // Run found that it cannot read a log; not repeated until it could read it again
 }
 
 type tailFileState struct {
@@ -71,6 +94,7 @@ type LogTailWatcher struct {
 	targetID     string
 	clock        func() time.Time
 	onAnomaly    func(context.Context, AnomalyEvent)
+	onUnread     func(LogError)
 	correlator   *MultiStageCorrelator
 	httpDetector *tarpit.CadenceDetector
 
@@ -123,6 +147,7 @@ func NewLogTailWatcher(cfg LogTailWatcherConfig) (*LogTailWatcher, error) {
 		targetID:     core.SanitizeUntrustedText(strings.TrimSpace(cfg.TargetID), 128),
 		clock:        clk,
 		onAnomaly:    cfg.OnAnomaly,
+		onUnread:     cfg.OnUnread,
 		correlator:   corr,
 		httpDetector: tarpit.NewCadenceDetector(tarpit.DetectorConfig{ProductionAccessLogMode: true}),
 		files:        files,
@@ -139,55 +164,89 @@ func (w *LogTailWatcher) Correlator() *MultiStageCorrelator {
 
 // PollOnce reads newly appended log lines (up to per-file byte/line caps), evaluates them
 // through low-and-slow HTTP + SSH detectors and the multi-stage correlator, and emits AnomalyEvents.
-// Missing log files return gracefully so daemons can start before services rotate or create logs.
+// Missing log files return gracefully so daemons can start before services rotate or create logs. Other
+// logs that cannot be read come back in LogErrors.
 func (w *LogTailWatcher) PollOnce(ctx context.Context) (int, error) {
-	emitted, _, err := w.pollOnceStep(ctx)
-	return emitted, err
+	emitted, unread := w.poll(ctx)
+	if err := ctx.Err(); err != nil {
+		return emitted, err
+	}
+	unread = slices.DeleteFunc(unread, func(e LogError) bool { return errors.Is(e.Err, os.ErrNotExist) })
+	if len(unread) > 0 {
+		return emitted, unread
+	}
+	return emitted, nil
+}
+
+// poll reads the new lines of every log and returns the logs that it could not read.
+func (w *LogTailWatcher) poll(ctx context.Context) (int, LogErrors) {
+	emitted := 0
+	var unread LogErrors
+	for _, st := range w.files {
+		if ctx.Err() != nil {
+			break
+		}
+		n, _, err := w.pollFile(ctx, st)
+		emitted += n
+		if err != nil {
+			unread = append(unread, LogError{st.path, err})
+		}
+	}
+	return emitted, unread
 }
 
 // Drain repeatedly polls configured logs until EOF (or bounded pass cap) for one-shot offline replay
-// such as `kyuu wake --from-access-log --from-ssh-log`.
+// such as `kyuu wake --from-access-log --from-ssh-log`. It reads the logs that it can. A log that is
+// missing, unreadable, or longer than the cap comes back in LogErrors.
 func (w *LogTailWatcher) Drain(ctx context.Context) (int, error) {
-	const maxDrainPasses = 32
+	var unread LogErrors
 	total := 0
-	for pass := 0; pass < maxDrainPasses; pass++ {
-		if err := ctx.Err(); err != nil {
-			return total, err
+	open := w.files
+	for pass := 0; pass < maxDrainPasses && len(open) > 0; pass++ {
+		var advanced []*tailFileState
+		for _, st := range open {
+			if err := ctx.Err(); err != nil {
+				return total, err
+			}
+			emitted, more, err := w.pollFile(ctx, st)
+			total += emitted
+			if err != nil {
+				unread = append(unread, LogError{st.path, err})
+			} else if more {
+				advanced = append(advanced, st)
+			}
 		}
-		emitted, advanced, err := w.pollOnceStep(ctx)
-		total += emitted
-		if err != nil {
-			return total, err
+		open = advanced
+	}
+	for _, st := range open {
+		if info, err := os.Stat(st.path); err == nil && info.Size() > st.offset {
+			unread = append(unread, LogError{st.path, fmt.Errorf("%w: read the first %d of %d KB", ErrLogTooLong, st.offset>>10, info.Size()>>10)})
 		}
-		if !advanced {
-			break
-		}
+	}
+	if len(unread) > 0 {
+		return total, unread
 	}
 	return total, nil
 }
 
-func (w *LogTailWatcher) pollOnceStep(ctx context.Context) (int, bool, error) {
-	emitted := 0
-	anyAdvanced := false
-	for _, st := range w.files {
-		if err := ctx.Err(); err != nil {
-			return emitted, anyAdvanced, err
-		}
-		n, adv, err := w.pollFile(ctx, st)
-		emitted += n
-		if adv {
-			anyAdvanced = true
-		}
-		if err != nil {
-			return emitted, anyAdvanced, err
-		}
-	}
-	return emitted, anyAdvanced, nil
-}
-
 // Run continuously polls configured access and SSH logs until ctx is canceled.
 func (w *LogTailWatcher) Run(ctx context.Context) error {
-	_, _ = w.PollOnce(ctx)
+	reported := make(map[string]bool)
+	poll := func() {
+		_, unread := w.poll(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		failing := make(map[string]bool)
+		for _, e := range unread {
+			failing[e.Path] = true
+			if !reported[e.Path] && w.onUnread != nil {
+				w.onUnread(e)
+			}
+		}
+		reported = failing
+	}
+	poll()
 	ticker := time.NewTicker(w.pollInterval)
 	defer ticker.Stop()
 	for {
@@ -195,7 +254,7 @@ func (w *LogTailWatcher) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			_, _ = w.PollOnce(ctx)
+			poll()
 		}
 	}
 }
@@ -220,9 +279,6 @@ func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) 
 	// Use Lstat to reject symlinks, FIFOs, devices, and directories without following links.
 	info, err := os.Lstat(st.path)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, false, nil
-		}
 		return nil, false, err
 	}
 	if !info.Mode().IsRegular() {

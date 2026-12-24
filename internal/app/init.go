@@ -53,6 +53,12 @@ type InitOptions struct {
 	WriteTargetScriptDir string
 }
 
+// usesVault reports whether o has a secret for the vault or a server, whose key is there.
+func (o InitOptions) usesVault() bool {
+	return len(o.Hosts) > 0 || strings.TrimSpace(o.SSHKeyPath+o.NtfyURL+o.NtfyToken+o.DiscordWebhook+
+		o.SlackWebhook+o.TelegramToken+o.GitHubToken+o.LLMAPIKey) != ""
+}
+
 // InitResult reports paths written during `kyuu init`.
 type InitResult struct {
 	ConfigPath           string
@@ -122,9 +128,14 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 	}
 	renderer := NewRenderer(g, false)
 
-	vault, err := openExistingVault(g, &cfg)
-	if err != nil {
-		return InitResult{}, err
+	// A run that only changes kyuu.yaml leaves the vault locked: a script may not have its passphrase.
+	_, noVault := os.Stat(cfg.Storage.VaultPath)
+	needVault := wizard != nil || noVault != nil || cfg.Serve.CanaryHMACVaultRef == "" || opts.usesVault()
+	var vault *security.Vault
+	if needVault {
+		if vault, err = openExistingVault(g, &cfg); err != nil {
+			return InitResult{}, err
+		}
 	}
 	hostTyped := wizard != nil && wizard.askHost(&opts)
 
@@ -274,7 +285,7 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 	}
 
 	// Open and initialize encrypted Vault (.kyuu/vault.enc).
-	if vault == nil {
+	if needVault && vault == nil {
 		if vault, err = OpenVaultIfNeeded(g, &cfg, true); err != nil {
 			return InitResult{}, err
 		}
@@ -399,18 +410,19 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 
 	// Ensure authenticated HMAC secret exists in Vault for canary callback verification.
 	cfg.Serve.CanaryHMACVaultRef = firstNonEmpty(cfg.Serve.CanaryHMACVaultRef, "canary_hmac_secret")
-	if !vault.Has(cfg.Serve.CanaryHMACVaultRef) {
-		hmacHex, err := randomHexBytes(32)
-		if err != nil {
+	if vault != nil {
+		if !vault.Has(cfg.Serve.CanaryHMACVaultRef) {
+			hmacHex, err := randomHexBytes(32)
+			if err != nil {
+				return InitResult{}, err
+			}
+			if err := vault.Set(cfg.Serve.CanaryHMACVaultRef, hmacHex); err != nil {
+				return InitResult{}, err
+			}
+		}
+		if err := vault.Save(); err != nil {
 			return InitResult{}, err
 		}
-		if err := vault.Set(cfg.Serve.CanaryHMACVaultRef, hmacHex); err != nil {
-			return InitResult{}, err
-		}
-	}
-
-	if err := vault.Save(); err != nil {
-		return InitResult{}, err
 	}
 
 	res := newInitResult(cfgPath, &cfg)

@@ -224,6 +224,6 @@ func TestClosePanel(t *testing.T) {
 	if len(plan.Commands) != 1 || len(plan.Confirm) != 1 {
 		t.Fatalf("plan = %+v", plan)
 	}
-	inOrder(t, plan.Commands[0], []string{"ExecStart=-ufw allow 23456/tcp", "systemd-run --quiet --on-active=", "ufw delete allow 23456/tcp"})
+	inOrder(t, plan.Commands[0], []string{"ExecStart=-/usr/bin/env ufw allow 23456/tcp", "systemd-run --quiet --on-active=", "ufw delete allow 23456/tcp"})
 	inOrder(t, plan.Confirm[0], []string{"systemctl stop kyuu-undo-close-23456.timer"})
 }

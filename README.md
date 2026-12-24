@@ -124,11 +124,11 @@ docker build -t kyuu:v0.7.1 .
  KYUU · 3 hosts · 2026-12-08
  Zero trust 47/100 · 3/6  ▓▓▓ ▓▓▓ /// /// /// ▓▓▓
 
- ● CRITICAL  Jenkins 2.441 on 0.0.0.0:8080 · CVE-2024-23897    host-02
- ● HIGH      Orphan SSH key · deploy_old                       host-01
- ● HIGH      Jenkins 8080 open to the internet                 host-02
- ● CRITICAL  Redis 6379 open to the internet                   host-02
- ○ MEDIUM    SSH 22 open to the internet · host-01             host-01
+ ● CRITICAL  Jenkins 2.441 on 0.0.0.0:8080 · CVE-2024-23897    host-02    cdd284b2
+ ● HIGH      Orphan SSH key · deploy_old                       host-01    bcff90f1
+ ● HIGH      Jenkins 8080 open to the internet                 host-02    ee945636
+ ● CRITICAL  Redis 6379 open to the internet                   host-02    6c6ffcf2
+ ○ MEDIUM    SSH 22 open to the internet · host-01             host-01    5677d96d
  +10
 
   INTRUSION   Decoy used · host-01
@@ -230,7 +230,7 @@ KYUU is designed for operators who want broad defensive coverage from a single b
 
 ## Zero-config multi-agent defense & DFIR (v0.4)
 
-`kyuu defend <target>` requires **no pre-existing `kyuu.yaml`**. It automatically resolves domains, URLs, IPs, CIDRs (capped at 64 hosts), SSH targets, and local paths across three progressive levels (`L0` passive external recon → `L1` agentless read-only SSH streamed over `sh -s` in RAM with zero remote disk writes → `L2` reverse-proxy and Docker topology discovery).
+`kyuu defend <target>` requires **no pre-existing `kyuu.yaml`**. It automatically resolves domains, URLs, IPs, CIDRs (capped at 64 hosts), SSH targets, and local paths across three progressive levels (`L0` passive external recon → `L1` agentless read-only SSH streamed over `sh -s` in RAM with zero remote disk writes → `L2` reverse-proxy and Docker topology discovery). The ID or the address of a server in `kyuu.yaml` uses the login configured there.
 
 Six specialized blue-team agents coordinate over a shared thread-safe blackboard (`--no-llm` executes the identical deterministic playbooks):
 
@@ -581,7 +581,13 @@ Run this one on the server. For the same key type, both `SHA256` fingerprints mu
 ./kyuu audit
 ```
 
-Checks the server over the read-only account, prints the five most urgent findings, and pushes them to the configured channels. `./kyuu show <8-char-id>` prints one finding; the web console shows its ID.
+Checks the server over the read-only account, prints the five most urgent findings, and pushes them to the configured channels.
+
+```sh
+./kyuu show cdd284b2
+```
+
+Prints a finding and how to fix it. The ID is at the end of its line. `./kyuu show` lists every finding.
 
 ### 6. Open the web console
 
@@ -645,6 +651,7 @@ kyuu audit [--only-new] [--notify] [--no-notify]
            [--sync-linear] [--create-gitlab-issue <id> --gitlab-project <id>]
            [--create-jira-issue <id> --jira-project <key>] [--mitigation-draft <id>]
 
+kyuu show [--json]
 kyuu show <id> [--ai] [--json] [--accept --expires <dur|RFC3339>] [--allowlist [--expires <dur|RFC3339>]]
 kyuu trap plan [--output-dir <dir>] [--callback-mode <cloudflare_worker|thinkst_canarytokens|direct_serve|protocol_listener>] [--callback-url <url>]
 kyuu trap test [--trap-id <id>] [--callback-url <url>]
