@@ -110,6 +110,7 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 		}
 	}
 	live := parseLiveSections(sections, daysSinceEpoch(now))
+	live.Network.NAT = live.natAddress(target)
 	tunnels := live.Tunnels
 
 	ifacesRaw, _ := readOptionalFile(filepath.Join(root, "network", "interfaces.txt"))
@@ -329,11 +330,9 @@ func enrichSocketsWithLocalServiceConfigs(root string, sockets []SocketEntry) []
 		}
 	}
 	for i := range sockets {
-		if sockets[i].Process == "redis-server" || sockets[i].Service == "redis" || sockets[i].Port == 6379 {
-			if !sockets[i].HasAuthInfo {
-				sockets[i].HasAuthInfo = true
-				sockets[i].AuthEnabled = hasRequirePass
-			}
+		if sockets[i].Service == "redis" && !sockets[i].HasAuthInfo {
+			sockets[i].HasAuthInfo = true
+			sockets[i].AuthEnabled = hasRequirePass
 		}
 	}
 	return sockets

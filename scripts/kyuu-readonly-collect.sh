@@ -536,6 +536,32 @@ emit_sockets() {
     return 0
 }
 
+# program_of PID EXE: the script, archive or class that a runtime such as Java runs, which names the service better
+# than the runtime does. The other arguments may hold passwords and are not printed.
+program_of() {
+    case "$2" in
+        java*|node*|bun*|deno*|python*|php*|perl*) ;;
+        *) return 0 ;;
+    esac
+    po_program=$(tr '\n\000' ' \n' <"/proc/$1/cmdline" 2>/dev/null | awk -v exe="$2" '
+        NR == 1 { next }
+        skip { skip = 0; next }
+        named { print; exit }
+        $0 == "-jar" || $0 == "-m" || $0 == "--module" { named = 1; next }
+        exe ~ /^java/ && /^(-cp|-classpath|--class-path|-p|--module-path|--upgrade-module-path|--add-modules|--limit-modules|--add-opens|--add-exports|--add-reads|--patch-module)$/ { skip = 1; next }
+        exe ~ /^(node|bun|deno)/ && /^(-r|--require|--import|--loader|-C|--conditions)$/ { skip = 1; next }
+        exe ~ /^python/ && /^-[WX]$/ || exe ~ /^php/ && /^-[cdStz]$/ || exe ~ /^perl/ && /^-I$/ { skip = 1; next }
+        /^(-c|-e|--eval|-p|--print|-r|@.*)$/ { exit }
+        /^-/ { next }
+        { print; exit }' || true)
+    case "$po_program" in
+        *[!A-Za-z0-9_@.+/-]*) return 0 ;;
+        ""|/*) ;;
+        *) [ -e "/proc/$1/cwd/$po_program" ] && po_program="$(readlink "/proc/$1/cwd" 2>/dev/null || true)/$po_program" ;;
+    esac
+    printf '%s' "$po_program"
+}
+
 # emit_services SOCKETS: the systemd unit and program of every process that listens, and the units
 # systemd itself listens for.
 emit_services() {
@@ -566,7 +592,7 @@ emit_services() {
             for (i = NF; i > 0; i--) if ($i ~ /\.(service|scope|socket)$/ || (length($i) == 64 && $i ~ /^[0-9a-f]+$/)) { print $i; exit }
         }' "/proc/${es_pid}/cgroup" 2>/dev/null || true)
         es_exe=$(readlink "/proc/${es_pid}/exe" 2>/dev/null || true)
-        printf 'pid=%s unit=%s exe=%s\n' "$es_pid" "${es_unit:-none}" "${es_exe:-unknown}"
+        printf 'pid=%s unit=%s exe=%s program=%s\n' "$es_pid" "${es_unit:-none}" "${es_exe:-unknown}" "$(program_of "$es_pid" "${es_exe##*/}")"
     done
     if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
         systemctl list-sockets --no-legend --no-pager 2>/dev/null </dev/null | awk '
@@ -754,16 +780,16 @@ emit_containers() {
         # shellcheck disable=SC2086
         "$ct_engine" inspect --format "$ct_more" $ct_ids 2>/dev/null </dev/null | awk '
             BEGIN {
-                split("ENABLE_SIGNUP WEBUI_AUTH DEFAULT_USER_ROLE STORE_MODEL_IN_DB DISABLE_ADMIN_UI DANGEROUSLY_OMIT_AUTH POSTGRES_HOST_AUTH_METHOD MYSQL_ALLOW_EMPTY_PASSWORD MARIADB_ALLOW_EMPTY_ROOT_PASSWORD ALLOW_EMPTY_PASSWORD GF_AUTH_ANONYMOUS_ENABLED GF_SERVER_HTTP_ADDR", list, " ")
+                split("ENABLE_SIGNUP WEBUI_AUTH DEFAULT_USER_ROLE STORE_MODEL_IN_DB DISABLE_ADMIN_UI DANGEROUSLY_OMIT_AUTH POSTGRES_HOST_AUTH_METHOD MYSQL_ALLOW_EMPTY_PASSWORD MARIADB_ALLOW_EMPTY_ROOT_PASSWORD ALLOW_EMPTY_PASSWORD xpack.security.enabled DISABLE_SECURITY_PLUGIN plugins.security.disabled NACOS_AUTH_ENABLE INFLUXDB_HTTP_AUTH_ENABLED ETCD_CLIENT_CERT_AUTH ME_CONFIG_BASICAUTH GF_AUTH_ANONYMOUS_ENABLED GF_SERVER_HTTP_ADDR", list, " ")
                 for (i in list) plain[list[i]] = 1
             }
             $1 == "env" {
                 rest = substr($0, length($1 $2) + 3)
                 eq = index(rest, "=")
                 name = eq ? substr(rest, 1, eq - 1) : ""
-                if (name !~ /^[A-Za-z_][A-Za-z0-9_]*$/ || length(name) > 128) next
+                if (name !~ /^[A-Za-z_][A-Za-z0-9_.]*$/ || length(name) > 128) next
                 value = substr(rest, eq + 1)
-                if (name in plain && value ~ /^[A-Za-z0-9_.-]*$/ && length(value) <= 32) print "env " $2 " " name "=" value
+                if (name in plain && value ~ /^[A-Za-z0-9_.-]*$/ && length(value) <= 32 || name == "NEO4J_AUTH" && value == "none") print "env " $2 " " name "=" value
                 else print "env " $2 " " name
                 next
             }
@@ -771,8 +797,10 @@ emit_containers() {
             $1 == "arg" {
                 if (index($0, "requirepass")) { print "arg " $2 " --requirepass"; next }
                 flag = $3
-                sub(/=.*/, "", flag)
-                if (flag ~ /^--?[A-Za-z][A-Za-z0-9-]*$/) print "arg " $2 " " flag
+                if (flag !~ /^--auth=none$/) sub(/=.+/, "", flag)
+                if (flag ~ /^--?[A-Za-z][A-Za-z0-9.-]*(=|=none)?$/) print "arg " $2 " " flag
+                else if (flag == "none" && last == $2 " --auth") print "arg " $2 " --auth=none"
+                last = $2 " " flag
             }' || true
     done
     return 0

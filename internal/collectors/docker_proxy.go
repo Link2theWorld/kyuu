@@ -229,8 +229,8 @@ func parseDockerContainersPayload(raw []byte) ([]ContainerRuntimeEntry, []docker
 func convertDockerDocToRuntime(d dockerContainerDoc) ContainerRuntimeEntry {
 	name := entriesNameForDoc(d)
 	img := strings.TrimSpace(d.Image)
-	if img == "" && d.Config != nil {
-		img = strings.TrimSpace(d.Config.Image)
+	if d.Config != nil && d.Config.Image != "" {
+		img = strings.TrimSpace(d.Config.Image) // Image is only the digest when Docker describes one container
 	}
 	user := ""
 	if d.Config != nil {
@@ -251,10 +251,12 @@ func convertDockerDocToRuntime(d dockerContainerDoc) ContainerRuntimeEntry {
 			}
 		}
 	}
+	ownConfig := false
 	for _, m := range d.Mounts {
 		if (m.Type == "" || m.Type == "bind") && strings.HasPrefix(m.Source, "/") {
 			hostSources = append(hostSources, m.Source)
 		}
+		ownConfig = ownConfig || strings.Contains(m.Destination, "conf") || strings.HasPrefix(m.Destination, "/etc/")
 	}
 
 	dockerSock, sensitive := ClassifyHostMounts(hostSources)
@@ -320,6 +322,7 @@ func convertDockerDocToRuntime(d dockerContainerDoc) ContainerRuntimeEntry {
 		NetworkMode:         netMode,
 		AIConfig:            aiConfig,
 		AIEnvComplete:       aiConfig != nil,
+		OwnConfig:           ownConfig,
 	}
 }
 

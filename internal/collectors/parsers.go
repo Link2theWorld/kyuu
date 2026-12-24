@@ -1,14 +1,16 @@
 package collectors
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"net"
+	"path"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -862,9 +864,17 @@ type SocketEntry struct {
 	SocketUnit string // systemd socket unit that listens for it
 	Exe        string
 	ConfigPath string
+	Program    string // script, archive or class that a runtime such as Java runs
 	Container  string // container the port belongs to
 	Published  bool   // the container engine forwards the port to the container
 	Clients    []ClientConn
+	// ServiceGuess is true when only the number of the port speaks for Service.
+	ServiceGuess bool
+	// ContainerPort is the port inside the container when the port is published.
+	ContainerPort int
+
+	// BehindNAT is true when the internet reaches BindAddress, a private one, under a public one.
+	BehindNAT bool
 
 	FirewallRule    string   // rule that accepts or refuses an internet address
 	FirewallCertain bool     // false when a match KYUU does not model decides
@@ -1016,8 +1026,11 @@ func parseSSSocketLine(line string) (SocketEntry, bool) {
 		Process:     proc,
 		PID:         pid,
 	}
-	if strings.Contains(strings.ToLower(cmdHint), "jenkins") {
-		entry.Service = "jenkins"
+	for _, word := range strings.Fields(cmdHint) {
+		if _, ok := core.ServiceNamed(path.Base(word)); ok {
+			entry.Program = path.Base(word)
+			break
+		}
 	}
 	inferSocketServiceAndTunnel(&entry)
 	return entry, true
@@ -1132,31 +1145,26 @@ func normalizeTunnelKind(raw string) string {
 	}
 }
 
-func inferSocketServiceAndTunnel(s *SocketEntry) {
-	if s.Service == "" {
-		switch s.Process {
-		case "sshd":
-			s.Service = "ssh"
-		case "redis-server":
-			s.Service = "redis"
-		case "grafana-server":
-			s.Service = "grafana"
-		case "postgres":
-			s.Service = "postgresql"
-		case "nginx":
-			s.Service = "nginx"
-		case "caddy":
-			s.Service = "caddy"
-		case "traefik":
-			s.Service = "traefik"
-		case "coolify":
-			s.Service = "coolify-panel"
-		default:
-			if svc, ok := core.AIServiceForProcess(s.Process, s.Port); ok {
-				s.Service = svc.Slug
-			}
-		}
+// identifyService names the service behind a socket from what is known about its program so far. image is the image of
+// its container, or "".
+func identifyService(s *SocketEntry, image string) {
+	if s.Service != "" && !s.ServiceGuess && image == "" {
+		return
 	}
+	l := core.Listener{
+		Process: s.Process, Unit: s.Unit, Exe: s.Exe, Program: s.Program, Package: s.Package,
+		Image: image, Proto: s.Proto, Port: cmp.Or(s.ContainerPort, s.Port),
+	}
+	if s.Published {
+		l.Process = "" // the one of the container engine
+	}
+	if svc, guess, ok := core.FindService(l); ok || s.ServiceGuess {
+		s.Service, s.ServiceGuess = svc.Slug, guess
+	}
+}
+
+func inferSocketServiceAndTunnel(s *SocketEntry) {
+	identifyService(s, "")
 	if s.Tunnel == "" {
 		if strings.HasPrefix(s.Interface, "tailscale") || IsTailscaleIP(s.BindAddress) {
 			s.Tunnel = "tailscale"
@@ -1441,45 +1449,38 @@ func EnrichSocketsAndPackages(sockets []SocketEntry, packages []PackageEntry, tu
 	return sockets, packages
 }
 
+// matchPackageNameForSocket returns the installed package that a listening program comes from, or "".
 func matchPackageNameForSocket(s SocketEntry, packages []PackageEntry) string {
-	candidates := []string{s.Service, s.Process}
-	switch s.Process {
-	case "sshd":
-		candidates = append(candidates, "openssh-server", "openssh")
-	case "redis-server":
-		candidates = append(candidates, "redis-server", "redis")
-	case "grafana-server":
-		candidates = append(candidates, "grafana")
-	case "postgres":
-		candidates = append(candidates, "postgresql-15", "postgresql-16", "postgresql-14", "postgresql")
-	case "nginx":
-		candidates = append(candidates, "nginx")
-	case "java":
-		if s.Service != "" {
-			candidates = append([]string{s.Service}, candidates...)
+	sorted := slices.SortedFunc(slices.Values(packages), func(a, b PackageEntry) int { return strings.Compare(a.Name, b.Name) })
+	find := func(match func(p PackageEntry) bool) string {
+		if i := slices.IndexFunc(sorted, match); i >= 0 {
+			return sorted[i].Name
+		}
+		return ""
+	}
+	programs := []string{s.Process, s.Service}
+	if s.ServiceGuess {
+		programs = programs[:1]
+	}
+	programs = slices.DeleteFunc(programs, func(n string) bool { return n == "" })
+	for _, n := range programs {
+		if name := find(func(p PackageEntry) bool { return p.Name == n }); name != "" {
+			return name
 		}
 	}
-	pkgNames := make(map[string]string, len(packages)*2)
-	var sortedPkgs []string
-	for _, p := range packages {
-		pkgNames[p.Name] = p.Name
-		sortedPkgs = append(sortedPkgs, p.Name)
-		if p.Source != "" && pkgNames[p.Source] == "" {
-			pkgNames[p.Source] = p.Name
+	for _, n := range programs {
+		if name := find(func(p PackageEntry) bool { return p.Source == n }); name != "" {
+			return name
 		}
 	}
-	sort.Strings(sortedPkgs)
-	for _, c := range candidates {
-		if c == "" {
-			continue
+	if svc, ok := core.ServiceNamed(s.Service); ok && !s.ServiceGuess {
+		if name := find(func(p PackageEntry) bool { got, _ := core.ServiceNamed(p.Name); return got.Slug == svc.Slug }); name != "" {
+			return name
 		}
-		if exact, ok := pkgNames[c]; ok {
-			return exact
-		}
-		for _, pn := range sortedPkgs {
-			if strings.HasPrefix(pn, c+"-") {
-				return pn
-			}
+	}
+	for _, n := range programs {
+		if name := find(func(p PackageEntry) bool { return strings.HasPrefix(p.Name, n+"-") }); name != "" {
+			return name
 		}
 	}
 	return ""

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -175,6 +176,77 @@ func TestOldCollectorOnTheHost(t *testing.T) {
 		facts, err := collectors.ParseSSHOutput("ssh", core.TargetConfig{ID: "h"}, tc.raw)
 		if got := core.UnreadParts(facts); err != nil || len(got) != tc.want {
 			t.Errorf("%s: %v %v", name, got, err)
+		}
+	}
+}
+
+// Cloud providers translate the public address of a server to the private one of its first interface, so that a service
+// on the private address is on the internet.
+func TestTranslatedPublicAddress(t *testing.T) {
+	private := "[ip -o addr show]\n1: lo    inet 127.0.0.1/8 scope host lo\n2: eth0    inet 10.0.0.5/24 brd 10.0.0.255 scope global eth0\n3: eth1    inet 10.9.0.5/24 brd 10.9.0.255 scope global eth1\n" +
+		"[ip route show default]\ndefault via 10.0.0.1 dev eth0\n"
+	public := strings.Replace(private, "inet 10.0.0.5/24 brd 10.0.0.255", "inet 203.0.113.10/24 brd 203.0.113.255", 1)
+	for name, tc := range map[string]struct {
+		target  core.TargetConfig
+		network string
+		want    string // the address strangers reach under another one
+	}{
+		"logged in to an address the host does not have": {core.TargetConfig{Host: "203.0.113.10"}, private + "[login]\n10.0.0.5\n", "10.0.0.5"},
+		"logged in to a name from a public address":      {core.TargetConfig{Host: "vm.example.com"}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 198.51.100.7\n", "10.0.0.5"},
+		"audited on the server by somebody logged in":    {core.TargetConfig{}, private + "[established]\n10.0.0.5:22 198.51.100.7\n", "10.0.0.5"},
+		"audited on the server, public address known":    {core.TargetConfig{PublicIP: "203.0.113.10"}, private, "10.0.0.5"},
+
+		"logged in from the private network":                {core.TargetConfig{Host: "10.0.0.5"}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 10.0.0.9\n", ""},
+		"audited on the server, nothing known":              {core.TargetConfig{}, private, ""},
+		"the host connects to others itself":                {core.TargetConfig{}, private + "[established]\n10.0.0.5:40022 198.51.100.7\n", ""},
+		"only the port for the login is forwarded":          {core.TargetConfig{Host: "203.0.113.10", SSHPort: 20122}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 198.51.100.7\n", ""},
+		"the interface has the public address":              {core.TargetConfig{Host: "203.0.113.10", PublicIP: "203.0.113.10"}, public + "[login]\n203.0.113.10\n[established]\n203.0.113.10:22 198.51.100.7\n", ""},
+		"through a tunnel to a host with a private address": {core.TargetConfig{Host: "100.64.0.5"}, private + "[login]\n100.64.0.5\n[established]\n100.64.0.5:22 100.64.0.9\n", ""},
+	} {
+		tc.target.ID = "h"
+		raw := `===KYUU_META===
+host=h
+collector=2
+===KYUU_SECTION:listening_sockets===
+Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+tcp   LISTEN 0      511          0.0.0.0:22        0.0.0.0:*     users:(("sshd",pid=10,fd=3))
+tcp   LISTEN 0      511         10.0.0.5:6379      0.0.0.0:*     users:(("redis-server",pid=70,fd=6))
+tcp   LISTEN 0      511         10.9.0.5:5432      0.0.0.0:*     users:(("postgres",pid=71,fd=6))
+===KYUU_SECTION:network===
+` + tc.network + "===KYUU_END===\n"
+		facts, err := collectors.ParseCollectorOutput("ssh", tc.target, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range factsOf(facts, collectors.FactHostSocket) {
+			if got, want := s["behind_nat"] == true, s["bind_address"] == tc.want; got != want {
+				t.Errorf("%s: %s:%v behind_nat = %v, want %v", name, s["bind_address"], s["port"], got, want)
+			}
+			if got := core.SocketAddress(s); s["bind_address"] == tc.want && got != "0.0.0.0" || s["bind_address"] != tc.want && got != s["bind_address"] {
+				t.Errorf("%s: strangers find %s:%v at %s", name, s["bind_address"], s["port"], got)
+			}
+		}
+	}
+}
+
+// The script prints values only of the variables it knows, so it has to know those whose value the services depend on.
+func TestScriptPrintsSettingsOfServices(t *testing.T) {
+	script, err := os.ReadFile(filepath.Join(repoRoot(t), "scripts", "kyuu-readonly-collect.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, list, ok := strings.Cut(string(script), `split("ENABLE_SIGNUP `)
+	if !ok {
+		t.Fatal("the list of variables is not in the script")
+	}
+	list, _, _ = strings.Cut(list, `"`)
+	printed := append(strings.Fields(list), "NEO4J_AUTH")
+	for _, s := range core.Services {
+		for _, setting := range slices.Concat(s.LoginSettings, s.OpenSettings) {
+			name, _, valued := strings.Cut(setting, "=")
+			if valued && !strings.HasPrefix(name, "-") && !slices.Contains(printed, name) {
+				t.Errorf("%s: the script does not print the value of %s", s.Slug, name)
+			}
 		}
 	}
 }

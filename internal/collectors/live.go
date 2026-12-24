@@ -1,12 +1,14 @@
 package collectors
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/netip"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -98,8 +100,9 @@ type ServiceTable struct {
 
 // ProcessUnit is the systemd unit and program of a process.
 type ProcessUnit struct {
-	Unit string
-	Exe  string
+	Unit    string
+	Exe     string
+	Program string // script, archive or class that a runtime such as Java runs
 }
 
 // ListenUnit is a systemd socket unit and the service it starts.
@@ -125,9 +128,14 @@ type NetworkInfo struct {
 	// They differ when the provider translates the public address.
 	Login   string
 	Address string
+	// NAT is the private address of the host that the internet reaches under a public one.
+	NAT string
 	// Clients maps a local TCP port to the connections from other addresses.
 	Clients map[int][]ClientConn
 }
+
+// translates reports whether the internet reaches an address of the host under another one.
+func (n NetworkInfo) translates(address string) bool { return n.NAT != "" && address == n.NAT }
 
 // ClientConn is an established connection from another address.
 type ClientConn struct {
@@ -173,7 +181,7 @@ func parseServices(content string) ServiceTable {
 			if err != nil {
 				continue
 			}
-			u := ProcessUnit{Unit: kv["unit"], Exe: kv["exe"]}
+			u := ProcessUnit{Unit: kv["unit"], Exe: kv["exe"], Program: kv["program"]}
 			if u.Unit == "none" || u.Unit == "init.scope" {
 				u.Unit = ""
 			}
@@ -442,44 +450,6 @@ type ComposeLine struct {
 	Text    string
 }
 
-// imageServices maps a word in an image name to the service the image runs.
-var imageServices = []struct {
-	match   *regexp.Regexp
-	service string
-}{
-	{regexp.MustCompile(`(^|[/_-])(redis-commander|redisinsight)($|[/_-])`), "redis-admin"},
-	{regexp.MustCompile(`(^|[/_-])(redis|redis-stack|redis-stack-server|valkey|keydb|dragonfly)($|[/_-])`), "redis"},
-	{regexp.MustCompile(`(^|[/_-])(pgadmin|pgadmin4)($|[/_-])`), "pgadmin"},
-	{regexp.MustCompile(`(^|[/_-])(postgres|postgresql|postgis|timescaledb|timescaledb-ha|pgvector)($|[/_-])`), "postgresql"},
-	{regexp.MustCompile(`(^|[/_-])phpmyadmin($|[/_-])`), "phpmyadmin"},
-	{regexp.MustCompile(`(^|[/_-])adminer($|[/_-])`), "adminer"},
-	{regexp.MustCompile(`(^|[/_-])(mysql|mysql-server|mariadb|percona|percona-server)($|[/_-])`), "mysql"},
-	{regexp.MustCompile(`(^|[/_-])mongo-express($|[/_-])`), "mongo-express"},
-	{regexp.MustCompile(`(^|[/_-])(mongo|mongodb|mongodb-community-server)($|[/_-])`), "mongodb"},
-	{regexp.MustCompile(`(^|/)grafana(-oss|-enterprise)?$`), "grafana"},
-	{regexp.MustCompile(`(^|/)portainer(-ce|-ee)?$`), "portainer"},
-	{regexp.MustCompile(`(^|/)coolify$`), "coolify-panel"},
-	{regexp.MustCompile(`(^|/)dokploy$`), "dokploy"},
-	{regexp.MustCompile(`(^|[/_-])jenkins($|[/_-])`), "jenkins"},
-}
-
-// serviceForImage names the service of a container image, or "".
-func serviceForImage(image string) string {
-	name := strings.ToLower(strings.TrimSpace(image))
-	if at := strings.Index(name, "@"); at >= 0 {
-		name = name[:at]
-	}
-	if colon := strings.LastIndex(name, ":"); colon > strings.LastIndex(name, "/") {
-		name = name[:colon]
-	}
-	for _, s := range imageServices {
-		if s.match.MatchString(name) {
-			return s.service
-		}
-	}
-	return ""
-}
-
 // publishedPort is one port a container publishes on the host.
 type publishedPort struct {
 	HostIP        string
@@ -519,10 +489,14 @@ func linkLiveSockets(sockets []SocketEntry, live *liveSections) []SocketEntry {
 		proto string
 		port  int
 	}
-	published := map[portKey]int{}
-	for i, c := range live.Containers {
+	type target struct {
+		container ContainerRuntimeEntry
+		port      int
+	}
+	published := map[portKey]target{}
+	for _, c := range live.Containers {
 		for _, p := range c.publishedPorts() {
-			published[portKey{p.Proto, p.HostPort}] = i
+			published[portKey{p.Proto, p.HostPort}] = target{c, p.ContainerPort}
 		}
 	}
 	listed := map[portKey]bool{}
@@ -530,7 +504,7 @@ func linkLiveSockets(sockets []SocketEntry, live *liveSections) []SocketEntry {
 		s := &sockets[i]
 		listed[portKey{s.Proto, s.Port}] = true
 		u := live.Services.Units[s.PID]
-		s.Unit, s.Exe = u.Unit, u.Exe
+		s.Unit, s.Exe, s.Program = u.Unit, u.Exe, cmp.Or(u.Program, s.Program)
 		if l, ok := live.Services.listenUnit(s.BindAddress, s.Port); ok {
 			s.SocketUnit = l.Socket
 			if s.Unit == "" {
@@ -541,12 +515,12 @@ func linkLiveSockets(sockets []SocketEntry, live *liveSections) []SocketEntry {
 				if s.Process == "ssh" {
 					s.Process = "sshd"
 				}
-				inferSocketServiceAndTunnel(s)
 			}
 		}
-		if ci, ok := published[portKey{s.Proto, s.Port}]; ok && containerFrontProcess(s.Process) {
-			attachContainer(s, live.Containers[ci])
-			s.Published = true
+		identifyService(s, "")
+		if to, ok := published[portKey{s.Proto, s.Port}]; ok && containerFrontProcess(s.Process) {
+			s.Published, s.ContainerPort = true, to.port
+			attachContainer(s, to.container)
 		} else if id := containerIDFromUnit(s.Unit); id != "" {
 			for _, c := range live.Containers {
 				if strings.HasPrefix(c.ID, id) || strings.HasPrefix(id, c.ID) {
@@ -559,9 +533,10 @@ func linkLiveSockets(sockets []SocketEntry, live *liveSections) []SocketEntry {
 				s.Clients = append(s.Clients, c)
 			}
 		}
-		if s.Service == "redis" && s.Container == "" && !s.HasAuthInfo {
+		s.BehindNAT = live.Network.translates(s.BindAddress)
+		if s.Container == "" && !s.HasAuthInfo {
 			for _, r := range live.Services.Redis {
-				if r.Port == s.Port {
+				if r.Port == s.Port && s.Service != "" && strings.Contains(r.Path, s.Service) {
 					s.HasAuthInfo, s.AuthEnabled, s.ConfigPath = true, r.Auth, r.Path
 				}
 			}
@@ -573,7 +548,7 @@ func linkLiveSockets(sockets []SocketEntry, live *liveSections) []SocketEntry {
 			if listed[k] {
 				continue
 			}
-			s := SocketEntry{Proto: p.Proto, BindAddress: p.HostIP, Port: p.HostPort, Published: true}
+			s := SocketEntry{Proto: p.Proto, BindAddress: p.HostIP, Port: p.HostPort, Published: true, ContainerPort: p.ContainerPort, BehindNAT: live.Network.translates(p.HostIP)}
 			attachContainer(&s, c)
 			sockets = append(sockets, s)
 		}
@@ -602,30 +577,20 @@ func containerIDFromUnit(unit string) string {
 	return ""
 }
 
+// attachContainer adds the container behind a socket, the service it runs, and whether that asks for a login.
 func attachContainer(s *SocketEntry, c ContainerRuntimeEntry) {
 	s.Container = c.Name
-	if svc := serviceForImage(c.Image); svc != "" {
-		s.Service = svc
+	identifyService(s, c.Image)
+	svc, ok := core.ServiceForImage(c.Image)
+	if !ok {
+		return
 	}
-	switch s.Service {
-	case "redis":
-		s.HasAuthInfo = true
-		for _, f := range c.Flags {
-			if f == "--requirepass" {
-				s.AuthEnabled = true
-			}
-		}
-		for _, e := range c.EnvNames {
-			if e == "REDIS_PASSWORD" || e == "VALKEY_PASSWORD" {
-				s.AuthEnabled = true
-			}
-		}
-	case "postgresql":
-		for _, e := range c.Settings {
-			if strings.EqualFold(e, "POSTGRES_HOST_AUTH_METHOD=trust") {
-				s.HasAuthInfo, s.AuthEnabled = true, false
-			}
-		}
+	if asks, known := svc.LoginFrom(slices.Concat(c.Flags, c.EnvNames, c.Settings)); known {
+		s.HasAuthInfo, s.AuthEnabled = true, asks
+	} else if svc.Login == core.LoginOff && (svc.Kind == core.ServiceDatabase || svc.Kind == core.ServiceStore) && !c.OwnConfig {
+		// These read a login from their options, their environment and their configuration file, and this container
+		// has none of the three.
+		s.HasAuthInfo, s.AuthEnabled = true, svc.AsksLogin(core.ImageVersion(c.Image))
 	}
 }
 
@@ -656,6 +621,57 @@ func parseLiveSections(sections map[string]string, today int) liveSections {
 		live.Unread = append(live.Unread, parseUnread(name, sections[name])...)
 	}
 	return live
+}
+
+// natAddress returns the private address of the host to which its provider translates a public one, as cloud servers
+// have it, or "". A client with a public address at that address shows it, and so does a login to an address that no
+// interface has.
+func (l *liveSections) natAddress(target core.TargetConfig) string {
+	n := l.Network
+	listens := func(port int) bool {
+		return slices.ContainsFunc(l.Sockets, func(s SocketEntry) bool { return s.Proto == "tcp" && s.Port == port })
+	}
+	if n.Login != "" && !listens(cmp.Or(target.SSHPort, 22)) {
+		return "" // the login came through a port of its own, and the others are closed
+	}
+	isPublic := func(address string) bool {
+		a, err := netip.ParseAddr(address)
+		return err == nil && a.IsGlobalUnicast() && !a.IsPrivate() && !IsTailscaleIP(address)
+	}
+	isPrivate := func(address string) bool {
+		a, err := netip.ParseAddr(address)
+		return err == nil && a.IsPrivate()
+	}
+	for port, clients := range n.Clients {
+		for _, c := range clients {
+			if isPrivate(c.Local) && isPublic(c.Peer) && listens(port) {
+				return c.Local
+			}
+		}
+	}
+	if !isPublic(target.Host) && !isPublic(target.PublicIP) {
+		return ""
+	}
+	if n.Login != "" {
+		if isPrivate(n.Login) {
+			return n.Login
+		}
+		return ""
+	}
+	for _, i := range n.Interfaces {
+		if !slices.Contains(n.Uplinks, i.Name) {
+			continue
+		}
+		for _, p := range i.Prefixes {
+			if p.Addr().Is4() {
+				if isPrivate(p.Addr().String()) {
+					return p.Addr().String()
+				}
+				return ""
+			}
+		}
+	}
+	return ""
 }
 
 // firewallUnread reports whether the packet filter of a host that has one could not be read.
