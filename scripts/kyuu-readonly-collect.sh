@@ -615,8 +615,11 @@ emit_loaded() {
             text = substr($0, index($0, ":") + 1)
         }
         dir[4] ~ /^cgroup:/ {
-            if (text !~ /(docker|libpod|containerd-|crio|kubepods|lxc|machine\.slice|user\.slice)/ && match(text, /\/[^\/]+\.service/))
-                unit[pid] = substr(text, RSTART + 1, RLENGTH - 1)
+            # Only slices are above a service of the host. Above one of a container is a scope or a directory of its engine.
+            if (text !~ /\/((machine|user)\.slice\/|libpod-)/ && match(text, /:(\/[^\/]+\.slice)*\/[^\/]+\.service/)) {
+                unit[pid] = substr(text, RSTART, RLENGTH)
+                sub(/.*\//, "", unit[pid])
+            }
             next
         }
         pid in unit && match(text, / \/.*$/) {

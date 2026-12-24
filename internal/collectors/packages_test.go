@@ -1,10 +1,13 @@
 package collectors
 
 import (
+	"os/exec"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/scripts"
 )
 
 func TestParsePackagesSection(t *testing.T) {
@@ -186,5 +189,44 @@ gpg-pubkey	0:350d275d-6279464b	(none)	(none)	(none)	(none)
 	}
 	if meta["package_services_read"] != nil || meta["package_lists_at"] != nil {
 		t.Errorf("claims to have read what the collector could not: %v", meta)
+	}
+}
+
+// The files of a container are not those of the packages of its host. Docker itself is a service like others.
+func TestFilesThatServicesHaveLoaded(t *testing.T) {
+	_, program, found := strings.Cut(scripts.ReadonlyCollect, "/proc/[0-9]*/maps\n    } | awk '")
+	program, _, end := strings.Cut(program, "'")
+	if !found || !end {
+		t.Fatal("no awk program in emit_loaded")
+	}
+	var in, want strings.Builder
+	for pid, p := range []struct{ cgroup, file, unit string }{
+		{"0::/init.scope", "/usr/lib/systemd/systemd", ""},
+		{"0::/system.slice/docker.service", "/usr/sbin/dockerd", "docker.service"},
+		{"0::/system.slice/crio.service", "/usr/bin/crio (deleted)", "crio.service"},
+		{"1:name=systemd:/system.slice/nginx.service", "/usr/sbin/nginx", "nginx.service"},
+		{"0::/system.slice/system-app.slice/app@2.service", "/opt/my app/server", "app@2.service"},
+		{"0::/system.slice/docker-0f3a.scope/system.slice/nginx.service", "/usr/sbin/nginx", ""},
+		{"0::/docker/0f3a/system.slice/nginx.service", "/usr/sbin/nginx", ""},
+		{"0::/kubepods.slice/kubepods-pod0f3a.slice/cri-containerd-0f3a.scope/system.slice/nginx.service", "/usr/sbin/nginx", ""},
+		{"0::/lxc.payload.web/system.slice/nginx.service", "/usr/sbin/nginx", ""},
+		{"0::/machine.slice/systemd-nspawn@web.service/payload/system.slice/nginx.service", "/usr/sbin/nginx", ""},
+		{"0::/system.slice/shop.service/libpod-payload-0f3a", "/usr/sbin/nginx", ""},
+		{"0::/user.slice/user-1000.slice/user@1000.service/app.slice/dbus.service", "/usr/bin/dbus-daemon", ""},
+	} {
+		dir := "/proc/" + strings.Repeat("1", pid+1)
+		in.WriteString(dir + "/cgroup:" + p.cgroup + "\n" + dir + "/maps:aaaab0110000-aaaab21d3000 r-xp 00000000 fe:01 42    " + p.file + "\n")
+		if p.unit != "" {
+			want.WriteString(p.unit + "\t" + strings.TrimSuffix(p.file, " (deleted)") + "\n")
+		}
+	}
+	cmd := exec.Command("awk", program)
+	cmd.Stdin = strings.NewReader(in.String())
+	got, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, got)
+	}
+	if string(got) != want.String() {
+		t.Errorf("got\n%swant\n%s", got, want.String())
 	}
 }
