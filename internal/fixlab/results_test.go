@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
@@ -78,5 +79,30 @@ func TestPublished(t *testing.T) {
 		if got, err := os.ReadFile(file); err != nil || string(got) != want {
 			t.Errorf("%s differs from the results. Run go generate ./internal/fixlab", file)
 		}
+	}
+}
+
+// The plan written from a result is the one that the lab typed only if the result says what the audit read. An owner
+// with the number 0 is root, and a missing one is an owner that nobody knows.
+func TestResultKeepsWhatWasRead(t *testing.T) {
+	locked := false
+	r := Result{
+		Template: "T-01/x", Setup: "s", System: "debian-12",
+		Finding: &core.Finding{Evidence: map[string]any{"owner_uid": 0, "own_home": false}},
+		Host:    &remediation.Host{Accounts: []remediation.HostAccount{{Name: "root", HasPassword: &locked}, {Name: "app", UID: 1000}}},
+	}
+	dir := t.TempDir()
+	if err := r.save(dir); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(os.DirFS(dir))
+	if err != nil || len(got) != 1 {
+		t.Fatal(got, err)
+	}
+	if ev := got[0].Finding.Evidence; ev["owner_uid"] != 0.0 || ev["own_home"] != false {
+		t.Errorf("evidence %v", ev)
+	}
+	if a := got[0].Host.Accounts; a[0].HasPassword == nil || *a[0].HasPassword || a[1].HasPassword != nil {
+		t.Errorf("accounts %+v", a)
 	}
 }

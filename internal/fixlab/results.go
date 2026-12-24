@@ -157,11 +157,15 @@ func (r Result) line() ([]byte, error) {
 	return b.Bytes(), err
 }
 
-// withoutZeros drops what decodes to the same value when it is missing. An empty list differs from a missing one.
+// withoutZeros drops what decodes to the same value when it is missing. An empty list differs from a missing one, and so
+// does every value in the evidence and behind a pointer.
 func withoutZeros(v any) any {
 	switch v := v.(type) {
 	case map[string]any:
 		for key, value := range v {
+			if value != nil && (key == "evidence" || key == "HasPassword") {
+				continue
+			}
 			value = withoutZeros(value)
 			if m, ok := value.(map[string]any); ok && len(m) == 0 || value == nil || value == false || value == "" || value == 0.0 {
 				delete(v, key)
