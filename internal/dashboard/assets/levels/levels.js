@@ -4,8 +4,8 @@
 
 // The company after each level, before the first one on top.
 export const COMPANY = [
-  { score: 55, problems: 14, decoys: 0, news: ['前任运维昨天走了，什么都没交代。', 'The last admin left yesterday and told you nothing.', '전임 관리자가 어제 떠났습니다. 인수인계는 없었습니다.', '前任の管理者は昨日辞めました。引き継ぎはありません。'] },
-  { score: 55, problems: 13, decoys: 0, news: ['最危险的漏洞修好了，可还有一扇门没锁。', 'The most dangerous flaw is fixed, but one door is still unlocked.', '가장 위험한 취약점은 고쳤지만, 잠기지 않은 문이 하나 있습니다.', '一番危ない脆弱性は直しました。でも、鍵のかかっていないドアがあります。'] },
+  { score: 47, problems: 15, decoys: 0, news: ['前任运维昨天走了，什么都没交代。', 'The last admin left yesterday and told you nothing.', '전임 관리자가 어제 떠났습니다. 인수인계는 없었습니다.', '前任の管理者は昨日辞めました。引き継ぎはありません。'] },
+  { score: 47, problems: 14, decoys: 0, news: ['最危险的漏洞修好了，可还有一扇门没锁。', 'The most dangerous flaw is fixed, but one door is still unlocked.', '가장 위험한 취약점은 고쳤지만, 잠기지 않은 문이 하나 있습니다.', '一番危ない脆弱性は直しました。でも、鍵のかかっていないドアがあります。'] },
   { score: 67, problems: 12, decoys: 0, news: ['官网照常营业，攻击者进不来了。', 'The website is open as usual, and the attacker can’t get in.', '홈페이지는 평소처럼 열려 있고, 공격자는 들어오지 못합니다.', 'サイトはいつもどおり営業中。攻撃者は入れません。'] },
   { score: 67, problems: 9, decoys: 0, news: ['旧钥匙都收了。他没死心，还在附近转。', 'The old keys are gone. He hasn’t given up and is still around.', '오래된 키는 모두 회수했습니다. 공격자는 아직 주위를 맴돌고 있습니다.', '古い鍵はすべて回収しました。攻撃者はあきらめず、まだ近くにいます。'] },
   { score: 67, problems: 9, decoys: 3, news: ['假密码摆好了，就等他来拿。', 'The fake passwords are in place. Now we wait for him.', '가짜 비밀번호를 놓았습니다. 이제 공격자가 오기를 기다립니다.', '偽パスワードを置きました。あとは取りに来るのを待つだけです。'] },
@@ -27,7 +27,7 @@ export const LEVELS = [
     next: ['去关门', 'Close the doors', '문 닫으러 가기', '戸締まりに行く'],
   },
   {
-    n: 2, icon: 'door', stat: 'score', fixes: ['6c6ffcf2'],
+    n: 2, icon: 'door', stat: 'score', fixes: ['6c6ffcf2', 'ee945636'],
     name: ['关门', 'Close the doors', '문 닫기', '戸締まり'],
     goal: ['关上不该对外开的门', 'Close the doors that should not face the internet', '외부에 열려 있으면 안 되는 문 닫기', '外に開けておく必要のないドアを閉める'],
     title: ['门关好了', 'Doors closed', '문을 닫았습니다', 'ドアを閉めました'],
@@ -77,6 +77,7 @@ export const PROBLEMS = [
   { id: '2d77a1f2', host: 'host-01', icon: 'person', no: INSIDE, t: ['dev_temp 不用密码就能当管理员', 'dev_temp can become admin without a password', 'dev_temp 계정이 비밀번호 없이 관리자가 될 수 있습니다', 'dev_temp がパスワードなしで管理者になれます'] },
   { id: 'cdd284b2', host: 'host-02', icon: 'wrench', out: true, used: true, t: ['Jenkins 发布工具有漏洞', 'The release tool Jenkins has a flaw', '배포 도구 Jenkins에 취약점이 있습니다', 'リリース用ツール Jenkins に脆弱性があります'] },
   { id: '6c6ffcf2', host: 'host-02', icon: 'db', out: true, no: ['这个也急，下一关就修。但有个漏洞，他现在就在用。', 'This is urgent too, and it is the next level. But there is a flaw he is using right now.', '이것도 급하지만 다음 스테이지에서 고칩니다. 공격자가 지금 쓰고 있는 취약점이 따로 있습니다.', 'これも急ぎますが、次のステージで直します。攻撃者が今使っている脆弱性がほかにあります。'], t: ['谁都能连上 Redis 数据库', 'Anyone can reach the Redis database', '누구나 Redis 데이터베이스에 접속할 수 있습니다', '誰でも Redis データベースに接続できます'] },
+  { id: 'ee945636', host: 'host-02', icon: 'door', out: true, no: ['他碰得到，但得先猜中密码。下一关就关上这扇门。', 'He can reach it, but he has to guess a password first. The next level closes this door.', '손은 닿지만 먼저 비밀번호를 알아맞혀야 합니다. 다음 스테이지에서 이 문을 닫습니다.', '手は届きますが、先にパスワードを当てる必要があります。次のステージでこのドアを閉めます。'], t: ['Jenkins 的登录页对全网开放', 'The sign-in page of Jenkins is open to the internet', 'Jenkins 로그인 화면이 인터넷에 열려 있습니다', 'Jenkins のログイン画面が外部に公開されています'] },
   { id: '0d73c569', host: 'host-02', icon: 'db', no: INSIDE, t: ['PostgreSQL 数据库有漏洞', 'The PostgreSQL database has a flaw', 'PostgreSQL 데이터베이스에 취약점이 있습니다', 'PostgreSQL データベースに脆弱性があります'] },
   { id: '0f8d0090', host: 'host-02', icon: 'person', no: INSIDE, t: ['旧账号 backup_test 还能登录', 'The old account backup_test still works', '오래된 계정 backup_test로 아직 로그인할 수 있습니다', '古いアカウント backup_test がまだ使えます'] },
   { id: '68321e2b', host: 'host-02', icon: 'code', no: ['它装着，但没在运行。可以等。', 'It is installed but not running. It can wait.', '설치되어 있지만 실행 중이 아닙니다. 나중에 해도 됩니다.', '入っていますが、動いていません。後でも間に合います。'], t: ['curl 下载工具有漏洞', 'The download tool curl has a flaw', '다운로드 도구 curl에 취약점이 있습니다', 'ダウンロードツール curl に脆弱性があります'] },
