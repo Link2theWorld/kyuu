@@ -557,6 +557,9 @@ func buildDeterministicFirewallArgs(a AnomalySummary, target TargetSpec, policy 
 		sliceContainsString(a.Signals, "credential_bridge_path_hunt") ||
 		sliceContainsString(a.Signals, "captcha_ocr_burst") ||
 		sliceContainsString(a.Signals, "cross_content_type_schema_fuzz")
+	// Guesses and scans of the website. A limit on the port slows down the visitors, and a guesser needs a request now and then.
+	onWeb := (a.Category == "auth_bruteforce" || a.Category == "automated_scanner") && !onlySSH(a)
+	shouldBlockSource = shouldBlockSource || (onWeb && a.Severity.Weight() >= core.RiskHigh.Weight())
 
 	if shouldBlockSource && len(sources) > 0 {
 		lim := len(sources)
@@ -576,9 +579,9 @@ func buildDeterministicFirewallArgs(a AnomalySummary, target TargetSpec, policy 
 		return out
 	}
 
-	// Auth brute-force or automated scanner without critical source block -> rate_limit_port. The port of SSH is
-	// never limited, and a limit on the website does not slow down somebody who guesses SSH passwords.
-	if (a.Category == "auth_bruteforce" || a.Category == "automated_scanner") && !onlySSH(a) {
+	// Without a verified source, or below HIGH -> rate_limit_port. The port of SSH is never limited, and a limit on the website
+	// does not slow down somebody who guesses SSH passwords.
+	if onWeb {
 		port := target.Port
 		if port <= 0 {
 			port = 443

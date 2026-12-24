@@ -22,9 +22,10 @@ type replayAggregator struct {
 }
 
 type replayEntry struct {
-	key  string
-	hits []replayHit // one per network
-	elem *list.Element
+	key      string
+	hits     []replayHit // one per network
+	accepted []replayHit // networks whose sign-in on the same route worked
+	elem     *list.Element
 }
 
 type replayHit struct {
@@ -62,16 +63,30 @@ func (a *replayAggregator) observe(key, sourceIP string, now time.Time, sourceRe
 		a.lru.MoveToFront(entry.elem)
 	}
 
-	entry.prune(now.Add(-a.window))
+	entry.hits = pruneHits(entry.hits, now.Add(-a.window))
+	entry.accepted = pruneHits(entry.accepted, now.Add(-a.window))
 	if contributes {
-		entry.record(network, now, a.maxNetworks)
+		entry.hits = recordHit(entry.hits, network, now, a.maxNetworks)
 	}
 	if len(entry.hits) == 0 {
 		a.lru.Remove(entry.elem)
 		delete(a.keys, key)
 		return 0
 	}
+	if len(entry.hits) <= 2*len(entry.accepted) {
+		return 0 // a busy sign-in page, where some people mistype
+	}
 	return len(entry.hits)
+}
+
+// accepted records that a sign-in from sourceIP worked on a route where others failed.
+func (a *replayAggregator) accepted(key, sourceIP string, now time.Time) {
+	entry, ok := a.keys[key]
+	network, netOK := sourceNetwork(sourceIP)
+	if !ok || !netOK {
+		return
+	}
+	entry.accepted = recordHit(pruneHits(entry.accepted, now.Add(-a.window)), network, now, a.maxNetworks)
 }
 
 func (a *replayAggregator) createLocked(key string) *replayEntry {
@@ -88,35 +103,35 @@ func (a *replayAggregator) createLocked(key string) *replayEntry {
 	return entry
 }
 
-func (e *replayEntry) prune(cutoff time.Time) {
-	kept := e.hits[:0]
-	for _, h := range e.hits {
+func pruneHits(hits []replayHit, cutoff time.Time) []replayHit {
+	kept := hits[:0]
+	for _, h := range hits {
 		if !h.last.Before(cutoff) {
 			kept = append(kept, h)
 		}
 	}
-	e.hits = kept
+	return kept
 }
 
-func (e *replayEntry) record(network netip.Prefix, now time.Time, maxNetworks int) {
-	for i := range e.hits {
-		if e.hits[i].network == network {
-			if now.After(e.hits[i].last) {
-				e.hits[i].last = now
+func recordHit(hits []replayHit, network netip.Prefix, now time.Time, maxNetworks int) []replayHit {
+	for i := range hits {
+		if hits[i].network == network {
+			if now.After(hits[i].last) {
+				hits[i].last = now
 			}
-			return
+			return hits
 		}
 	}
-	if len(e.hits) >= maxNetworks {
+	if len(hits) >= maxNetworks {
 		oldest := 0
-		for i := range e.hits {
-			if e.hits[i].last.Before(e.hits[oldest].last) {
+		for i := range hits {
+			if hits[i].last.Before(hits[oldest].last) {
 				oldest = i
 			}
 		}
-		e.hits = append(e.hits[:oldest], e.hits[oldest+1:]...)
+		hits = append(hits[:oldest], hits[oldest+1:]...)
 	}
-	e.hits = append(e.hits, replayHit{network: network, last: now})
+	return append(hits, replayHit{network: network, last: now})
 }
 
 // sourceNetwork maps an address to its IPv4 /24 or IPv6 /48 network.

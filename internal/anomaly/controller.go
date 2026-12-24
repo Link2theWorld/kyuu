@@ -254,7 +254,7 @@ func (c *WakeController) Submit(ctx context.Context, ev AnomalyEvent) WakeDecisi
 	}
 
 	// Check cooldown eagerly before opening a new coalesce bucket so repeated noise doesn't spin timers.
-	if reason := c.checkCooldownLocked(ev.SourceIP, key, ev.Severity, ev.Signals, now); reason != "" {
+	if reason := c.checkCooldownLocked(ev.SourceIP, key, ev.Category, ev.Severity, ev.Signals, now); reason != "" {
 		c.stats.SuppressedCooldown++
 		c.mu.Unlock()
 		c.appendLedger("auto_defense.wake_suppressed", ev.SourceIP, map[string]string{
@@ -555,7 +555,7 @@ func (c *WakeController) admitAndQueueBundle(bundle AnomalyEvidenceBundle, now t
 	if len(bundle.SourceIPs) == 1 {
 		primaryIP = bundle.SourceIPs[0]
 	}
-	if reason := c.checkCooldownLocked(primaryIP, bundle.Signature, bundle.Severity, bundle.Signals, now); reason != "" {
+	if reason := c.checkCooldownLocked(primaryIP, bundle.Signature, bundle.Category, bundle.Severity, bundle.Signals, now); reason != "" {
 		c.stats.SuppressedCooldown++
 		c.mu.Unlock()
 		c.appendLedger("auto_defense.wake_suppressed", firstBundleSubject(bundle), map[string]string{
@@ -685,7 +685,7 @@ func outcomeSignal(signals []string) bool {
 	return false
 }
 
-func (c *WakeController) checkCooldownLocked(sourceIP, signature string, severity core.RiskLevel, signals []string, now time.Time) string {
+func (c *WakeController) checkCooldownLocked(sourceIP, signature string, category ThreatCategory, severity core.RiskLevel, signals []string, now time.Time) string {
 	if c.policy.Cooldown <= 0 {
 		return ""
 	}
@@ -697,8 +697,10 @@ func (c *WakeController) checkCooldownLocked(sourceIP, signature string, severit
 	if cd := c.cooldowns["sig:"+signature]; signature != "" && cd.holds(severity.Weight(), now) {
 		return fmt.Sprintf("signature cooldown active until %s", cd.until.UTC().Format(time.RFC3339))
 	}
-	if cd := c.cooldowns["ip:"+sourceIP]; sourceIP != "" && cd.holds(severity.Weight(), now) {
-		return fmt.Sprintf("source %s cooldown active until %s", sourceIP, cd.until.UTC().Format(time.RFC3339))
+	for _, key := range []string{"ip:" + sourceIP, "ip:" + sourceIP + " " + string(category)} {
+		if cd := c.cooldowns[key]; sourceIP != "" && cd.holds(severity.Weight(), now) {
+			return fmt.Sprintf("source %s cooldown active until %s", sourceIP, cd.until.UTC().Format(time.RFC3339))
+		}
 	}
 	return ""
 }
@@ -755,6 +757,14 @@ func (c *WakeController) executeWake(ctx context.Context, wakeID string, bundle 
 		c.stats.WakesFailed++
 	} else {
 		c.stats.WakesCompleted++
+		if rec.Result.WAFActionsCount+rec.Result.FWActionsCount == 0 && len(bundle.SourceIPs) == 1 {
+			// Nothing was done about this source yet, so its cooldown only covers more of the same.
+			ip := "ip:" + bundle.SourceIPs[0]
+			if cd, held := c.cooldowns[ip]; held {
+				delete(c.cooldowns, ip)
+				c.recordCooldownLocked(ip+" "+string(bundle.Category), cd, started)
+			}
+		}
 	}
 	c.mu.Unlock()
 

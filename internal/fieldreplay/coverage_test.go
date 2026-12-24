@@ -17,7 +17,11 @@ import (
 // replay feeds the scenario's logs to a fresh watcher, the same path `kyuu wake --from-access-log` uses.
 func replay(t *testing.T, s scenario) []anomaly.AnomalyEvent {
 	t.Helper()
-	logs := render(t, s)
+	return replayLogs(t, render(t, s))
+}
+
+func replayLogs(t *testing.T, logs rendered) []anomaly.AnomalyEvent {
+	t.Helper()
 	dir := t.TempDir()
 	cfg := anomaly.LogTailWatcherConfig{}
 	if logs.access != "" {
@@ -126,7 +130,7 @@ func TestFieldReportCoverage(t *testing.T) {
 	byBehaviour := make(map[int]*tally)
 	hit, total := 0, 0
 	for _, s := range loadScenarios(t) {
-		if s.Benign {
+		if !s.reported() {
 			continue
 		}
 		got := observe(t, s)
@@ -161,6 +165,20 @@ func TestFieldReportCoverage(t *testing.T) {
 		fmt.Fprintf(&table, "\n  behaviour %2d: %d/%d", b, byBehaviour[b].hit, byBehaviour[b].total)
 	}
 	t.Logf("scenarios recognised %d/%d, behaviours fully recognised %d/%d%s", hit, total, full, len(rows), table.String())
+}
+
+// TestVariantsAreRecognised replays attacks that hide behind the rules for ordinary visitors.
+func TestVariantsAreRecognised(t *testing.T) {
+	for _, s := range loadScenarios(t) {
+		if s.Set != setVariants {
+			continue
+		}
+		t.Run(s.ID, func(t *testing.T) {
+			if got := observe(t, s); !got.meets(s.Expect) {
+				t.Errorf("want %v at %s or above, got severity %q signals [%s]", s.Expect.Signals, s.Expect.MinSeverity, got.severity, got.names())
+			}
+		})
+	}
 }
 
 func TestBenignTrafficStaysBelowWakeLevel(t *testing.T) {
