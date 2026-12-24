@@ -1,10 +1,12 @@
 package collectors
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -30,13 +32,17 @@ type liveSections struct {
 	ContainersRead bool
 	Accounts       map[string]AccountPassword
 	Tunnels        []TunnelEntry
+	// Loaded maps a package to the systemd services that run its code. It is nil when nobody could tell.
+	Loaded  map[string][]string
+	Updates PackageUpdates
+	Kernel  string // release that runs, as uname prints it
 	// Unread lists what the collector could not read, with the reason.
 	Unread []UnreadItem
 }
 
 // UnreadItem is something the collector tried to read and could not.
 type UnreadItem struct {
-	Section string // firewall, sshd, containers, accounts, sudoers
+	Section string // firewall, sshd, containers, accounts, sudoers, loaded
 	What    string
 	Reason  string
 }
@@ -146,6 +152,68 @@ type SSHDSettings struct {
 type AccountPassword struct {
 	State   string // set, locked, empty
 	Expired bool
+}
+
+// PackageUpdates is what the host knows about newer versions of its packages.
+type PackageUpdates struct {
+	Lists   time.Time         // when the host fetched the lists of its package sources
+	Offered map[string]string // newer source version by package
+	Locked  []string          // patterns of the packages that dnf leaves alone
+}
+
+func parseLoaded(content string) map[string][]string {
+	var loaded map[string][]string
+	for _, line := range strings.Split(content, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 2 || strings.HasPrefix(line, "unread|") {
+			continue
+		}
+		if loaded == nil {
+			loaded = map[string][]string{}
+		}
+		for _, pkg := range f[1:] {
+			loaded[pkg] = append(loaded[pkg], f[0])
+		}
+	}
+	return loaded
+}
+
+func parsePackageUpdates(content string) PackageUpdates {
+	u := PackageUpdates{Offered: map[string]string{}}
+	for _, line := range strings.Split(content, "\n") {
+		if at, ok := strings.CutPrefix(line, "lists="); ok {
+			if n, err := strconv.ParseInt(strings.TrimSpace(at), 10, 64); err == nil && n > 0 {
+				u.Lists = time.Unix(n, 0).UTC()
+			}
+			continue
+		}
+		switch f := strings.Split(strings.TrimRight(line, "\r"), "\t"); {
+		case f[0] == "offer" && len(f) == 4:
+			u.Offered[f[1]] = cmp.Or(f[3], f[2])
+		case f[0] == "locked" && len(f) == 2:
+			u.Locked = append(u.Locked, f[1])
+		}
+	}
+	return u
+}
+
+// locks reports whether dnf leaves the package alone. A pattern names it with or without its version and architecture.
+func (u PackageUpdates) locks(p PackageEntry) bool {
+	epoch, version, ok := strings.Cut(p.Version, ":")
+	if !ok {
+		epoch, version = "0", p.Version
+	}
+	for _, pattern := range u.Locked {
+		for _, name := range []string{
+			p.Name, p.Name + "-" + version, p.Name + "-" + version + ".noarch",
+			p.Name + "-" + epoch + ":" + version, p.Name + "-" + epoch + ":" + version + ".noarch",
+		} {
+			if match, _ := path.Match(pattern, name); match {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func parseUnread(section, content string) []UnreadItem {
@@ -648,11 +716,14 @@ func parseLiveSections(sections map[string]string, today int) liveSections {
 		Accounts: parseAccounts(sections["accounts"], today),
 		Tunnels:  ParseTunnels(sections["tunnels"]),
 		Firewall: hostfw.Parse(sections["firewall"]),
+		Loaded:   parseLoaded(sections["loaded"]),
+		Updates:  parsePackageUpdates(sections["updates"]),
+		Kernel:   parseKeyValueLines(sections["META"])["kernel"],
 	}
 	live.Containers, live.ContainersRead = parseContainers(sections["containers"])
 	live.Sockets, live.SocketsRead = parseListeningSockets(sections["listening_sockets"])
 	live.Firewall.SetInterfaces(live.Network.Interfaces, live.Network.Uplinks)
-	for _, name := range []string{"sudoers", "firewall", "sshd", "containers", "accounts"} {
+	for _, name := range []string{"sudoers", "firewall", "sshd", "containers", "accounts", "loaded"} {
 		live.Unread = append(live.Unread, parseUnread(name, sections[name])...)
 	}
 	return live
@@ -715,8 +786,15 @@ func socketFirewall(s *SocketEntry, fw *hostfw.Ruleset, uplinks []string) {
 	}
 }
 
-// enrich links the sockets with packages, tunnels, units, containers and the firewall.
+// enrich links the sockets with packages, tunnels, units, containers and the firewall, and the packages with the
+// services that run them and with newer versions.
 func (l *liveSections) enrich(packages []PackageEntry, tunnels []TunnelEntry, ipToIface map[string]string) ([]SocketEntry, []PackageEntry) {
+	for i := range packages {
+		p := &packages[i]
+		p.Services = l.Loaded[p.Name]
+		p.Offered = l.Updates.Offered[p.Name]
+		p.Held = p.Held || p.Manager == "rpm" && l.Updates.locks(*p)
+	}
 	return EnrichSocketsAndPackages(linkLiveSockets(l.Sockets, l), packages, tunnels, l.Firewall, l.Network.Uplinks, ipToIface)
 }
 
@@ -744,6 +822,8 @@ func readRecordedSections(root string) map[string]string {
 	for section, names := range map[string][]string{
 		"listening_sockets": {"listening_sockets.txt"},
 		"services":          {"services.txt"},
+		"loaded":            {"loaded.txt"},
+		"updates":           {"updates.txt"},
 		"firewall":          {"ufw_status.txt", "iptables.txt", "firewall.txt"},
 		"network":           {"network.txt"},
 		"sshd":              {"sshd.txt"},

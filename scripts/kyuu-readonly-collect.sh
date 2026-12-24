@@ -17,8 +17,8 @@ LC_ALL=C
 export LC_ALL
 
 # Output format. Version 2 adds the services, network, sshd, containers and accounts sections and "unread|what|reason"
-# lines for everything that could not be read.
-COLLECTOR_VERSION=2
+# lines for everything that could not be read. Version 3 adds the loaded and updates sections.
+COLLECTOR_VERSION=3
 
 # When invoked over SSH forced command, ignore any client-supplied arguments or
 # SSH_ORIGINAL_COMMAND to enforce a fixed, immutable read-only execution path.
@@ -597,6 +597,92 @@ emit_services() {
     return 0
 }
 
+# Packages whose code the processes of each systemd service have loaded: "nginx.service libc6 nginx zlib1g". After an
+# update these services run the old version until they start again. Containers bring files of their own.
+emit_loaded() {
+    [ -d /run/systemd/system ] || return 0
+    if ! [ -r /proc/1/maps ]; then
+        echo "unread|/proc/*/maps|needs root"
+        return 0
+    fi
+    el_files=$({
+        grep -sH '' /proc/[0-9]*/cgroup
+        grep -sHE ' ..x. .* /' /proc/[0-9]*/maps
+    } | awk '
+        {
+            split($0, dir, "/")
+            pid = dir[3]
+            text = substr($0, index($0, ":") + 1)
+        }
+        dir[4] ~ /^cgroup:/ {
+            if (text !~ /(docker|libpod|containerd-|crio|kubepods|lxc|machine\.slice|user\.slice)/ && match(text, /\/[^\/]+\.service/))
+                unit[pid] = substr(text, RSTART + 1, RLENGTH - 1)
+            next
+        }
+        pid in unit && match(text, / \/.*$/) {
+            file = substr(text, RSTART + 1)
+            sub(/ \(deleted\)$/, "", file)
+            if (!((unit[pid], file) in seen)) {
+                seen[unit[pid], file] = 1
+                print unit[pid] "\t" file
+            }
+        }' || true)
+    if command -v dpkg-query >/dev/null 2>&1; then
+        # A package can list a library under /lib that the kernel shows under /usr/lib.
+        {
+            printf '%s\n' "$el_files"
+            echo "="
+            printf '%s\n' "$el_files" | cut -f 2 | sort -u | awk '{ print } sub(/^\/usr/, "") { print }' |
+                xargs -d '\n' dpkg-query -S 2>/dev/null || true
+        } | awk -F '\t' '
+            $0 == "=" { owners = 1; next }
+            !owners { sub(/^\/usr/, "", $2); n++; unit[n] = $1; file[n] = $2; next }
+            match($0, /: \//) {
+                path = substr($0, RSTART + 2)
+                sub(/^\/usr/, "", path)
+                owner[path] = substr($0, 1, RSTART - 1)
+                sub(/:.*/, "", owner[path])
+            }
+            END { for (i = 1; i <= n; i++) if (file[i] in owner) print unit[i], owner[file[i]] }'
+    elif command -v rpm >/dev/null 2>&1; then
+        printf '%s\n' "$el_files" | cut -f 1 | sort -u | while IFS= read -r el_unit; do
+            printf '%s\n' "$el_files" | awk -F '\t' -v u="$el_unit" '$1 == u { print $2 }' |
+                xargs -d '\n' rpm -qf --qf '%{NAME}\n' 2>/dev/null | awk -v u="$el_unit" 'NF == 1 { print u, $1 }' || true
+        done
+    fi | sort -u | awk '
+        $1 != unit { if (unit != "") print line; unit = $1; line = $1 }
+        { line = line " " $2 }
+        END { if (unit != "") print line }'
+}
+
+# Newer versions that the package sources offer, by the lists the host has: "offer<TAB>nginx<TAB>1.22.1-9+deb12u3<TAB>"
+# with the version of the source package when it has another. "lists" is when they were fetched. "locked" is what dnf
+# leaves alone.
+emit_updates() {
+    if command -v apt-cache >/dev/null 2>&1 && command -v dpkg-query >/dev/null 2>&1; then
+        echo "lists=$(stat -c %Y /var/lib/apt/lists/partial 2>/dev/null || echo 0)"
+        # Without these options apt-cache of root writes a cache.
+        eu_cache="-o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache="
+        # shellcheck disable=SC2016,SC2086
+        eu_newer=$(dpkg-query -W -f '${Package}\n' | sort -u | xargs apt-cache $eu_cache policy 2>/dev/null | awk '
+            /^[^ ].*:$/ { pkg = substr($0, 1, length($0) - 1) }
+            $1 == "Installed:" { have = $2 }
+            $1 == "Candidate:" && have != "(none)" && $2 != "(none)" && $2 != have { print pkg "=" $2 }' || true)
+        if [ -n "$eu_newer" ]; then
+            # shellcheck disable=SC2086
+            printf '%s\n' "$eu_newer" | xargs apt-cache $eu_cache show 2>/dev/null | awk '
+                function flush() { if (pkg != "") printf "offer\t%s\t%s\t%s\n", pkg, ver, src; pkg = ver = src = "" }
+                $1 == "Package:" { flush(); pkg = $2 }
+                $1 == "Version:" { ver = $2 }
+                $1 == "Source:" { src = $3; gsub(/[()]/, "", src) }
+                END { flush() }' | sort -u || true
+        fi
+    fi
+    sed -n 's/^[[:space:]]*\([^#[:space:]!][^[:space:]]*\).*/locked\t\1/p' /etc/dnf/plugins/versionlock.list 2>/dev/null || true
+    sed -n 's/^[[:space:]]*exclude\(pkgs\)\{0,1\}[[:space:]]*=//p' /etc/dnf/dnf.conf 2>/dev/null |
+        tr ', ' '\n\n' | sed -n 's/^..*/locked\t&/p' || true
+}
+
 # Address sets of block lists can hold many thousand entries; the first ones are enough to show what
 # a set is for.
 shorten_address_sets() {
@@ -858,6 +944,8 @@ if [ "$MODE" = "protected" ]; then
     printf '%s\n' "$PROTECTED_SOCKETS"
     echo "===KYUU_PROTECTED_SERVICES==="
     emit_services "$PROTECTED_SOCKETS"
+    echo "===KYUU_PROTECTED_LOADED==="
+    emit_loaded
     echo "===KYUU_PROTECTED_FIREWALL==="
     emit_firewall
     echo "===KYUU_PROTECTED_SSHD==="
@@ -932,6 +1020,10 @@ emit_live_sections() {
         fixture_section listening_sockets.txt
         echo "===KYUU_SECTION:services==="
         fixture_section services.txt
+        echo "===KYUU_SECTION:loaded==="
+        fixture_section loaded.txt
+        echo "===KYUU_SECTION:updates==="
+        fixture_section updates.txt
         echo "===KYUU_SECTION:firewall==="
         fixture_section ufw_status.txt
         fixture_section firewall.txt
@@ -957,6 +1049,10 @@ emit_live_sections() {
     printf '%s\n' "$LIVE_SOCKETS"
     echo "===KYUU_SECTION:services==="
     if has_protected SERVICES; then protected_section SERVICES; else emit_services "$LIVE_SOCKETS"; fi
+    echo "===KYUU_SECTION:loaded==="
+    if has_protected LOADED; then protected_section LOADED; else emit_loaded; fi
+    echo "===KYUU_SECTION:updates==="
+    emit_updates
     echo "===KYUU_SECTION:firewall==="
     if has_protected FIREWALL; then protected_section FIREWALL; else emit_firewall; fi
     echo "===KYUU_SECTION:network==="
@@ -999,6 +1095,9 @@ echo "collected_at=${NOW_UTC}"
 echo "os_id=${OS_ID:-unknown}"
 echo "os_version=${OS_VERSION:-unknown}"
 echo "collector=${COLLECTOR_VERSION}"
+if [ -z "$ROOT_PREFIX" ]; then
+    echo "kernel=$(uname -r 2>/dev/null || true)"
+fi
 
 if [ "$MODE" = "live" ]; then
     emit_live_sections
@@ -1058,28 +1157,26 @@ echo "===KYUU_SECTION:packages==="
 if [ -r "${VAR_DIR}/lib/dpkg/status" ]; then
     echo "manager=dpkg os_id=${OS_ID:-unknown} os_version=${OS_VERSION:-unknown}"
     awk '
-        /^Package:/ { pkg=$2; ver=""; arch=""; src=""; ok=0 }
-        /^Status:.*installed/ { ok=1 }
+        function flush() {
+            if (ok && pkg != "" && ver != "") {
+                if (src == "") src = pkg
+                printf "%s\t%s\t%s\t%s\t%s\t%s\n", pkg, ver, arch, src, srcver, hold
+            }
+            pkg=""; ver=""; arch=""; src=""; srcver=""; hold=""; ok=0
+        }
+        /^Package:/ { pkg=$2 }
+        /^Status:/ { ok = ($4 == "installed"); if ($2 == "hold") hold = "hold" }
         /^Architecture:/ { arch=$2 }
-        /^Source:/ { src=$2 }
+        /^Source:/ { src=$2; srcver=$3; gsub(/[()]/, "", srcver) }
         /^Version:/ { ver=$2 }
-        /^$/ {
-            if (ok && pkg != "" && ver != "") {
-                if (src == "") src = pkg
-                printf "%s\t%s\t%s\t%s\n", pkg, ver, arch, src
-            }
-            pkg=""; ver=""; arch=""; src=""; ok=0
-        }
-        END {
-            if (ok && pkg != "" && ver != "") {
-                if (src == "") src = pkg
-                printf "%s\t%s\t%s\t%s\n", pkg, ver, arch, src
-            }
-        }
+        /^$/ { flush() }
+        END { flush() }
     ' "${VAR_DIR}/lib/dpkg/status"
 elif [ -z "$ROOT_PREFIX" ] && command -v rpm >/dev/null 2>&1; then
     echo "manager=rpm os_id=${OS_ID:-unknown} os_version=${OS_VERSION:-unknown}"
-    rpm -qa --qf '%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\n' 2>/dev/null || true
+    # rpm of Red Hat 7 does not know modules.
+    rpm -qa --qf '%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\t%{MODULARITYLABEL}\n' 2>/dev/null ||
+        rpm -qa --qf '%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\n' 2>/dev/null || true
 elif [ -r "${ETC_DIR}/apk/world" ] && [ -r "${ROOT_PREFIX}/lib/apk/db/installed" ]; then
     echo "manager=apk os_id=${OS_ID:-unknown} os_version=${OS_VERSION:-unknown}"
     awk -F: '

@@ -306,8 +306,11 @@ func readLocalPackages(ctx context.Context, root, ecosystem string, runner Comma
 	if rpmRaw, err := readOptionalFile(filepath.Join(root, "var", "lib", "rpm", "packages.txt")); err == nil && rpmRaw != "" {
 		return ParsePackagesSection("manager=rpm\n"+rpmRaw, ecosystem)
 	}
-	if root == "/" && runner != nil {
-		if out, err := runner(ctx, rpmCommand[0], rpmCommand[1:]...); err == nil && len(out) > 0 {
+	if root != "/" || runner == nil {
+		return nil
+	}
+	for _, argv := range [][]string{rpmCommand, rpmCommandOld} {
+		if out, err := runner(ctx, argv[0], argv[1:]...); err == nil && len(out) > 0 {
 			return ParsePackagesSection("manager=rpm\n"+string(out), ecosystem)
 		}
 	}
