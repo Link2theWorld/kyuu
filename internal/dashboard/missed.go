@@ -18,7 +18,7 @@ type HomeMiss struct {
 }
 
 // addMissed notes what the last audit did not read: on the servers, and in Missed for other sources.
-func (h *HomeResponse) addMissed(cov core.Coverage) {
+func (h *HomeResponse) addMissed(cov core.Coverage, facts []core.Fact) {
 	server := func(target string) *HomeServer {
 		id := serverID(target)
 		i := slices.IndexFunc(h.Servers, func(s HomeServer) bool { return s.ID == id })
@@ -46,6 +46,9 @@ func (h *HomeResponse) addMissed(cov core.Coverage) {
 		if !slices.Contains(s.Unread, part) {
 			s.Unread = append(s.Unread, part)
 		}
+		s.Setup = s.Setup || setupReads(u.Part) && slices.ContainsFunc(facts, func(f core.Fact) bool {
+			return f.TargetID == u.TargetID && f.Kind == "host.meta" && f.Collector == "ssh"
+		})
 	}
 	slices.SortFunc(h.Servers, func(a, b HomeServer) int { return cmp.Compare(a.ID, b.ID) })
 }
@@ -80,6 +83,13 @@ func missReason(text string) string {
 		}
 	}
 	return "other"
+}
+
+// setupReads reports whether a part is readable once the setup of kyuu init has run on the server. It installs the
+// newest collector and lets it run as root. The paths from kyuu.yaml are read without root.
+func setupReads(text string) bool {
+	part, why, _ := strings.Cut(text, ": ")
+	return strings.Contains(why, "kyuu-target-init.sh") || strings.HasPrefix(why, "needs root") && !strings.HasSuffix(part, "_paths")
 }
 
 // unreadPart names a part of a server that was not read. The page has copy for it under "u:".

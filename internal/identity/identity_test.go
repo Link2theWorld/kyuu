@@ -413,6 +413,14 @@ func TestNoTrustBaselineDoesNotJudgeKeys(t *testing.T) {
 		t.Fatalf("unverified fingerprints = %v, want [%s]", baseline.Evidence["unverified_fingerprints"], opFP)
 	}
 
+	// The plan says how to register an owner, and which file to look into.
+	plan := baseline.Remediation.Markdown()
+	for _, want := range []string{"kyuu init --non-interactive --github-user ", "sudo ssh-keygen -lf '/home/deploy/.ssh/authorized_keys'", "kyuu init --non-interactive --trusted-key ", "kyuu audit"} {
+		if !strings.Contains(plan, want) {
+			t.Errorf("the plan lacks %q:\n%s", want, plan)
+		}
+	}
+
 	// Once the operator key is trusted, the marker disappears and nothing is orphaned.
 	cfg.Trust.TrustedSSHKeyFingerprints = []string{opFP}
 	eval = core.NewEvalContext(facts, &cfg, refNow)

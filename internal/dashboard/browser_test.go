@@ -17,8 +17,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
 )
 
-// Use the same HTTP handlers as kyuu serve, with an in-memory store. The extra script is served only by
-// this test, as part of the same-origin app.js response.
+// Use the same HTTP handlers as kyuu serve, with an in-memory store.
 func TestDashboardBrowser(t *testing.T) {
 	if testing.Short() {
 		t.Skip("browser integration")
@@ -49,13 +48,14 @@ func TestDashboardBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	empty := func(audit string) func(*testing.T) dashboard.Config {
+	empty := func(audits dashboard.Audits) func(*testing.T) dashboard.Config {
 		return func(t *testing.T) dashboard.Config {
-			return dashboard.Config{Store: openEmptyStore(t), Now: func() time.Time { return fixedNow }, FirstAudit: func() string { return audit }}
+			return dashboard.Config{Store: openEmptyStore(t), Now: func() time.Time { return fixedNow }, Audits: audits}
 		}
 	}
 	for _, tc := range []struct {
 		name   string
+		page   string
 		query  string
 		width  int
 		chat   bool
@@ -64,8 +64,8 @@ func TestDashboardBrowser(t *testing.T) {
 		{name: "light", query: "theme=light&lang=zh", width: 1360},
 		{name: "phone-dark", query: "theme=dark&lang=en", width: 500},
 		{name: "blocked-storage", query: "theme=light&lang=ja&storage=blocked", width: 1360},
-		{name: "empty", query: "lang=ko", width: 1360, config: empty("")},
-		{name: "first-audit", query: "lang=zh", width: 1360, config: empty(dashboard.AuditRunning)},
+		{name: "empty", query: "lang=ko", width: 1360, config: empty(nil)},
+		{name: "first-audit", query: "lang=zh", width: 1360, config: empty(&stubAudits{state: dashboard.AuditState{First: true}})},
 		{name: "stopped-audit", query: "lang=en&theme=dark", width: 500, config: func(t *testing.T) dashboard.Config {
 			cfg := consoleConfig(openEmptyStore(t), "web-1")
 			stopAudit(t, cfg.Store)
@@ -78,6 +78,10 @@ func TestDashboardBrowser(t *testing.T) {
 		}},
 		{name: "chat", query: "lang=zh", width: 1360, chat: true},
 		{name: "chat-phone", query: "lang=ja&theme=dark", width: 500, chat: true},
+		{name: "levels", page: "levels", query: "lang=zh", width: 1360, config: empty(nil)},
+		{name: "levels-phone", page: "levels", query: "lang=ja&theme=dark", width: 500, config: empty(nil)},
+		{name: "levels-blocked-storage", page: "levels", query: "lang=ko&storage=blocked", width: 1360, config: empty(nil)},
+		{name: "levels-intrusion", page: "levels", query: "lang=en", width: 1360},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -95,23 +99,7 @@ func TestDashboardBrowser(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/api/v1/stream":
-					// End the stream so headless Chromium's virtual time never waits for it.
-					w.WriteHeader(http.StatusNoContent)
-				case "/assets/app.js":
-					w.Header().Set("Content-Type", "text/javascript")
-					_, _ = fmt.Fprintln(w, dashboard.EmbeddedScripts()["app.js"])
-					_, _ = fmt.Fprint(w, browserChecks)
-				case "/assets/i18n.js": // runs before app.js reads storage
-					w.Header().Set("Content-Type", "text/javascript")
-					_, _ = fmt.Fprintln(w, dashboard.EmbeddedScripts()["i18n.js"])
-					_, _ = fmt.Fprint(w, browserStorageSetup)
-				default:
-					handler.ServeHTTP(w, r)
-				}
-			}))
+			srv := httptest.NewServer(withChecks(handler))
 			defer srv.Close()
 
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -119,7 +107,7 @@ func TestDashboardBrowser(t *testing.T) {
 			cmd := exec.CommandContext(ctx, chrome, "--headless", "--disable-background-networking",
 				"--disable-extensions", "--no-first-run", "--user-data-dir="+t.TempDir(),
 				fmt.Sprintf("--window-size=%d,1024", tc.width),
-				"--virtual-time-budget=20000", "--dump-dom", srv.URL+"/?"+tc.query)
+				"--virtual-time-budget=20000", "--dump-dom", srv.URL+"/"+tc.page+"?"+tc.query)
 			out, err := cmd.CombinedOutput()
 			if err != nil {
 				msg := strings.ToLower(string(out))
@@ -167,6 +155,29 @@ func TestDashboardBrowser(t *testing.T) {
 	}
 }
 
+// withChecks serves a console whose scripts end with the checks below.
+func withChecks(console http.Handler) http.Handler {
+	scripts := dashboard.EmbeddedScripts()
+	checks := map[string]string{
+		"/assets/i18n.js":        browserSetup, // runs before the page reads storage
+		"/assets/app.js":         browserChecks,
+		"/assets/levels/main.js": levelsChecks,
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		check, ok := checks[r.URL.Path]
+		switch {
+		case ok:
+			w.Header().Set("Content-Type", "text/javascript")
+			_, _ = fmt.Fprintln(w, scripts[strings.TrimPrefix(r.URL.Path, "/assets/")]+"\n"+check)
+		case r.URL.Path == "/api/v1/stream":
+			// End the stream so headless Chromium's virtual time never waits for it.
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			console.ServeHTTP(w, r)
+		}
+	})
+}
+
 // browserActions holds one pending action for each code that explains why it cannot be approved, and one that can be.
 func browserActions() []core.EnforcementRecord {
 	pending := func(kind, subject, candidate, blocked string) core.EnforcementRecord {
@@ -186,15 +197,18 @@ func browserActions() []core.EnforcementRecord {
 	}
 }
 
-const browserStorageSetup = `
+const browserSetup = `
 if (new URLSearchParams(location.search).get("storage") === "blocked") {
   Object.defineProperty(window, "localStorage", { get() { throw new DOMException("Storage access denied", "SecurityError"); } });
 }
+if (location.pathname === "/levels") {
+  // Virtual time does not wait for frames, so nobody walks.
+  window.matchMedia = () => ({ matches: true });
+  Element.prototype.animate = () => ({ finished: Promise.resolve(), cancel() {} });
+}
 `
 
-// Runs inside app.js, so it can see the module's own state.
-const browserChecks = `
-(async () => {
+const browserTools = `
   const root = document.documentElement;
   const get = (sel) => document.querySelector(sel);
   const all = (sel) => [...document.querySelectorAll(sel)];
@@ -206,12 +220,128 @@ const browserChecks = `
     }
     throw new Error("timed out: " + message);
   };
-  const sound = (where) => {
+  const drawn = (where) => {
     check(root.scrollWidth <= root.clientWidth + 1, "overflow on " + where + " " + root.scrollWidth + ">" + root.clientWidth);
     check(!/undefined|NaN|\[object|\{\w+\}/.test(document.body.innerText), "broken text on " + where + ": " + document.body.innerText.match(/.{0,30}(undefined|NaN|\[object|\{\w+\}).{0,30}/)?.[0]);
     check(!all("#page button, #top button").some((b) => !b.innerText.trim() && !b.ariaLabel), "unnamed button on " + where);
+  };
+  window.addEventListener("error", (e) => { root.dataset.review = "error: " + e.message; });
+`
+
+// Runs inside levels/main.js: every level with the right moves, then the own server.
+const levelsChecks = `
+import { LANGS } from "../i18n.js";
+import { CROWD, DOORS, KEYS, PROBLEMS, ROOMS } from "./levels.js";
+(async () => {` + browserTools + `
+  const press = (sel) => {
+    check(get(sel) && !get(sel).disabled, "no " + sel);
+    get(sel).click();
+  };
+  const goes = async (hash, to) => {
+    location.hash = hash;
+    await new Promise((done) => setTimeout(done, 20)); // the page hears of it in a task of its own
+    await until(() => document.body.dataset.screen === to, hash + " to open " + to);
+    drawn(hash + " in " + ui.lang);
+  };
+  const enter = async (n) => {
+    press((get("#clear").open ? "#clear" : "#page") + ' a[href="#level-' + n + '"]');
+    await until(() => !get("#clear").open && get(".lv-head h1")?.textContent.includes(n), "level " + n);
+    drawn("level " + n);
+  };
+  const ends = async (n, left) => {
+    await until(() => get("#clear").open, "the end of level " + n);
+    drawn("the end of level " + n);
+    check(get("#clear .use").scrollWidth <= get("#clear .use").clientWidth, "the advice of level " + n + " does not fit");
+    check(save.best[n] === left, "hearts of level " + n + ": " + save.best[n]);
+  };
+  try {
+    await until(() => document.body.dataset.screen, "first screen");
+    const query = new URLSearchParams(location.search);
+    check(root.lang.startsWith(query.get("lang")) && root.dataset.theme === (query.get("theme") || "light"), "language or theme");
+    if (d.intrusions.length) {
+      for (const hash of ["", "#map", "#level-1", "#level-6"]) {
+        await goes(hash, "stop");
+        check(get('#page a[href="/#intrusions"]') && get("#page").innerText.includes(d.intrusions[0].host), "the way to the intrusion");
+        check(!get(".town, .bird, .hearts, .scene, .path, dialog[open]"), "a piece of the game next to an intrusion");
+      }
+      root.dataset.review ||= "passed";
+      return;
+    }
+
+    drawn("the start");
+    await enter(1);
+    press('[data-act="scan"]');
+    await until(() => get('[data-act="out"]'), "the audit");
+    press('[data-p="' + PROBLEMS.find((p) => p.out && !p.used).id + '"]');
+    press('[data-act="fix"]');
+    check(all("#hearts .on").length === 2, "a wrong answer costs one heart");
+    press('[data-act="out"]');
+    press('[data-act="used"]');
+    check(all(".win.lit:not(.dim)").length === 1, "one problem is left");
+    press(".win.lit:not(.dim)");
+    press('[data-act="fix"]');
+    await ends(1, 2);
+
+    await enter(2);
+    for (const door of DOORS) {
+      press('[data-door="' + door.id + '"]');
+      await until(() => get('[data-door="' + door.id + '"]').classList.contains("open"), door.id);
+    }
+    press('[data-act="day"]');
+    for (const door of DOORS.slice(1)) press('[data-door="' + door.id + '"]');
+    press('[data-act="check"]');
+    await ends(2, 3);
+
+    await enter(3);
+    for (const k of KEYS) {
+      await until(() => get(".key-card .mono")?.textContent === k.id, k.id);
+      press('[data-act="' + (k.keep ? "pass" : "take") + '"]');
+    }
+    await ends(3, 3);
+
+    await enter(4);
+    await until(() => get('[data-act="night"]'), "the question");
+    for (const room of ROOMS.filter((r) => r.lure)) press('[data-room="' + room.id + '"]');
+    press('[data-act="night"]');
+    await ends(4, 3);
+
+    await enter(5);
+    press('[data-act="isolate"]');
+    await until(() => get("[data-ip]"), "the crowd");
+    press('[data-ip="' + CROWD.find((c) => c.bad).ip + '"]');
+    await until(() => get('[data-act="change"]'), "the last question");
+    press('[data-act="change"]');
+    await ends(5, 3);
+
+    press('#clear a[href="#level-6"]');
+    await until(() => document.body.dataset.screen === "own", "the own server");
+    check(get("#page .cmd pre").textContent === d.commands.init, "the command that connects a server");
+    for (const { id } of LANGS) {
+      press('[data-menu="lang"]');
+      press('[data-lang="' + id + '"]');
+      check(ui.lang === id, "switch to " + id);
+      await goes("#map", "map");
+      check(all(".path .done").length === 5, "the map forgot a level");
+      await goes("#level-6", "own");
+    }
+    if (query.get("storage") !== "blocked") check(JSON.parse(localStorage.kyuuLevels).best[1] === 2 && localStorage.kyuuLang === ui.lang, "the progress is not kept");
+    root.dataset.review ||= "passed";
+  } catch (error) {
+    root.dataset.review = String(error);
+  }
+})();
+`
+
+// Runs inside app.js, so it can see the module's own state.
+const browserChecks = `
+import { LANGS } from "./i18n.js";
+import { noteCopy } from "./notes.js";
+(async () => {` + browserTools + `
+  const sound = (where) => {
+    drawn(where);
+    check(!!get('a[href="/levels"]') === !d.intrusion, "the link to the levels on " + where);
     check(!get("img[src=x], svg[onload], main script") && document.title !== "owned", "injected markup on " + where);
-    for (const line of unsure() ? ["heroSafe", "noAlerts", "scoreHigh"] : []) {
+    for (const line of unsure(d) ? ["heroSafe", "noAlerts", "scoreHigh"] : []) {
       check(!get("#page").innerText.includes(t(line)), line + " although not everything was checked, on " + where);
     }
   };
@@ -220,7 +350,6 @@ const browserChecks = `
     await until(() => document.body.dataset.page === page, page);
     sound(page + " " + ui.lang);
   };
-  window.addEventListener("error", (e) => { root.dataset.review = "error: " + e.message; });
   try {
     await until(() => document.body.dataset.page, "first render");
     const query = new URLSearchParams(location.search);
@@ -254,14 +383,14 @@ const browserChecks = `
         const said = all("#page .more .note p").map((x) => x.textContent);
         const notes = [...(a.before || []), ...(a.after || [])];
         check(said.length === notes.length + (a.ai ? 1 : 0), "sentences of " + a.id);
-        for (const n of notes) check(said.some((x) => Object.values(n.args || [n.text]).every((v) => x.includes(v))), "sentence " + n.code);
+        for (const n of notes) check(said.includes(noteCopy(n, t.at)), "sentence " + n.code);
         check(!all("#page .more .note p").some((x) => x.children.length), "a sentence is markup");
       }
       sound("open alert");
     }
     await visit("overview");
     check(!!get(".hero.intr") === !!d.intrusion, "intrusion card");
-    const misses = missed();
+    const misses = missed(d);
     const lead = { running: "firstCheck", failed: "firstCheckFailed" }[d.audit]
       || (misses.length ? (d.missed.length ? "heroMissedAny" : "heroMissed") : d.audit === "none" && "noServers");
     check(!lead || get(".hero h2").textContent === t(lead, { n: misses.length }), "first card: " + get(".hero h2").textContent);
@@ -346,6 +475,11 @@ const browserChecks = `
       get("[data-send]").click();
       await until(() => get("#log .me").textContent === "你", "message with an open menu");
       check(!get(".menu") && get("#saybox").value === "", "a send left the menu or the text");
+      for (const page of ["overview", "alerts"]) {
+        await visit(page);
+        if (page === "overview") get("[data-audit]").click();
+        await until(() => get("[data-audit]").disabled && get("[data-audit]").ariaLabel === t("auditing"), "an audit on " + page);
+      }
       await visit("intrusions");
       get('[data-step="0"]').click();
       await until(() => get('[data-step="0"]').ariaPressed === "true", "step");

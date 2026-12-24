@@ -693,13 +693,42 @@ func (n *intrusionEnrichingNotifier) Notify(ctx context.Context, ev core.Notific
 	return errors.Join(errs...)
 }
 
-// RunServe starts an audit now and at every interval, the canary callback HTTP server (traps.Receiver),
-// daily external ReconDigest push, and 90-day retention pruning with graceful shutdown.
+// RunServe serves until ctx is done. When kyuu.yaml names other servers or trusted login keys, it starts again with
+// that file at the same address, or goes on with the old one when the new one does not work.
 func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
-	cfg, err := LoadEffectiveConfig(g)
+	load := LoadEffectiveConfig
+	if opts.Dashboard && !opts.Once {
+		load = loadOptionalConfig // the console explains KYUU and how to connect the first server
+	}
+	cfg, err := load(g)
 	if err != nil {
 		return err
 	}
+	var works *core.Config // the last config that serve got to run with
+	run := &serveRun{watch: &configWatch{load: load}, ready: func(addr, consoleAddr string) {
+		works = cfg
+		opts.ListenAddr, opts.DashboardAddr, opts.FlushRecon = addr, consoleAddr, false
+	}}
+	for {
+		run.watch.uses, run.next = auditsOf(cfg), nil
+		err := serve(ctx, g, cfg, opts, run)
+		switch {
+		case run.next != nil:
+			cfg, g.Passphrase = run.next.cfg, run.next.passphrase
+		case err != nil && works != nil && cfg != works:
+			_, _ = fmt.Fprintln(g.stdout(), configNotUsed(g, err))
+			cfg = works
+		default:
+			return err
+		}
+	}
+}
+
+// serve starts an audit now and at every interval, the canary callback HTTP server (traps.Receiver),
+// daily external ReconDigest push, and 90-day retention pruning with graceful shutdown.
+func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOptions, run *serveRun) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if strings.TrimSpace(opts.ListenAddr) != "" {
 		cfg.Serve.ListenAddr = strings.TrimSpace(opts.ListenAddr)
 	}
@@ -1072,12 +1101,25 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 	}
 	sweepWAF()
 
-	// firstAudit is what the console says until the first audit ends. After that, the store has the outcome.
+	auditCtx, stopAudit := context.WithCancel(ctx)
+	defer stopAudit()
 	hasSources := hasAuditSources(cfg)
-	var firstAudit atomic.Value
-	firstAudit.Store("")
+	audits := &serveAudits{ctx: auditCtx, now: g.nowUTC, done: make(chan error, 1), run: func(ctx context.Context) error {
+		if !hasSources {
+			return nil
+		}
+		report, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{OnlyNew: true, Quiet: true})
+		if err != nil && report == nil && ctx.Err() == nil {
+			disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: reg.Notifiers()}
+			err = errors.Join(err, recordStoppedAudit(ctx, st, disp, g.nowUTC(), err))
+		}
+		return err
+	}}
+	var locked atomic.Bool             // the terminal asks for the passphrase of a vault
+	var consoleAudits dashboard.Audits // stays nil without sources: the console then offers no audit
 	if hasSources {
-		firstAudit.Store(dashboard.AuditRunning)
+		audits.state.First = true
+		consoleAudits = audits
 	}
 
 	var dashConsole *dashboardConsoleController
@@ -1133,8 +1175,10 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			EnableInteractive: dashboardInteractive,
 			Console:           dashConsole,
 			Chat:              chat,
-			FirstAudit:        func() string { return firstAudit.Load().(string) },
+			Audits:            consoleAudits,
+			Locked:            locked.Load,
 			Coverage:          resultStore{st, cfg}.Coverage,
+			Command:           g.commandLine,
 			ZeroTrustEvaluator: func(eval core.EvalContext, fs []core.Finding) core.ZeroTrustScore {
 				return ztv2.EvaluateAllLaws(ctx, eval, fs)
 			},
@@ -1293,8 +1337,10 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 	serveInferenceDecoy(decoyCtx, &decoyWG, inferenceSvc, inferenceLn, errCh)
 
 	var dashHTTPSrv *http.Server
+	var activeDashAddr string
 	if enableDashboard {
-		activeDashAddr := boundAddr
+		activeDashAddr = boundAddr
+		httpSrv.RegisterOnShutdown(dashSrv.CloseStreams)
 		if separateDashboard {
 			dLn, dErr := net.Listen("tcp", dashboardAddr)
 			if dErr != nil {
@@ -1322,6 +1368,9 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			writeOut(fmt.Sprintf(" KYUU dashboard · http://%s · minimal detail references kyuu show <id> and /findings/<id>", activeDashAddr))
 		} else {
 			writeOut(fmt.Sprintf(" KYUU dashboard · http://%s", activeDashAddr))
+		}
+		if !hasSources {
+			writeOut(" KYUU serve · no servers yet · " + g.commandLine("init") + " connects one")
 		}
 	}
 
@@ -1358,32 +1407,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		sweepEnforcement()
 	}
 
-	// An audit runs beside this loop, one at a time: a server that never answers holds up neither the
-	// blocks that expire nor the end of serve.
-	auditCtx, stopAudit := context.WithCancel(ctx)
-	defer stopAudit()
-	auditDone := make(chan error, 1)
-	auditing := false
-	startAudit := func() {
-		if auditing {
-			return
-		}
-		auditing = true
-		go func() {
-			var report *core.AuditReport
-			var err error
-			if hasSources {
-				report, err = RunAuditWithConfig(auditCtx, g, cfg, AuditOptions{OnlyNew: true, Quiet: true})
-			}
-			if err != nil && report == nil && auditCtx.Err() == nil {
-				disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: reg.Notifiers()}
-				err = errors.Join(err, recordStoppedAudit(auditCtx, st, disp, g.nowUTC(), err))
-			}
-			auditDone <- err
-		}()
-	}
 	finishAudit := func(err error) {
-		firstAudit.Store("")
 		if err != nil {
 			for _, line := range serveAuditErrorLines(err) {
 				writeOut(line)
@@ -1418,32 +1442,39 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		if autoDefSvc != nil {
 			_ = autoDefSvc.Stop(shutCtx)
 		}
-		_ = httpSrv.Shutdown(shutCtx)
-		if dashHTTPSrv != nil {
-			_ = dashHTTPSrv.Shutdown(shutCtx)
-		}
-		if auditing {
-			select {
-			case <-auditDone:
-			case <-shutCtx.Done():
+		for _, srv := range []*http.Server{httpSrv, dashHTTPSrv} {
+			if srv != nil && srv.Shutdown(shutCtx) != nil {
+				_ = srv.Close()
 			}
 		}
+		audits.wait(shutCtx)
 	}
 
-	startAudit()
+	run.ready(boundAddr, activeDashAddr)
+	audits.start()
+	next := make(chan *serveConfig, 1)
+	go func() {
+		next <- run.watch.next(ctx, g, writeOut, func(asks bool) {
+			locked.Store(asks)
+			publishDashEvent(dashboard.StreamEvent{Kind: "info", Summary: "Passphrase prompt in the terminal"})
+		})
+	}()
 
 	for {
 		select {
 		case <-ctx.Done():
 			shutdownAll()
 			return nil
+		case run.next = <-next:
+			shutdownAll()
+			return nil
 		case sErr := <-errCh:
 			shutdownAll()
 			return sErr
 		case <-auditTicker.C:
-			startAudit()
-		case err := <-auditDone:
-			auditing = false
+			audits.start()
+		case err := <-audits.done:
+			audits.finish()
 			if ctx.Err() == nil {
 				finishAudit(err)
 			}
