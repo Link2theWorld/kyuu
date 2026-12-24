@@ -217,7 +217,7 @@
       "rule_id": "nday.vuln_dependency",
       "severity": "MEDIUM",
       "host": "host-03",
-      "asset_id": "host-03:repo:/srv/apps/worker-go/go.mod",
+      "asset_id": "host-03:repo:/srv/apps/worker-go/go.mod:golang.org/x/net",
       "asset_scope": "repo",
       "sarif_exportable": true,
       "title": "golang.org/x/net v0.17.0 · CVE-2023-45288",

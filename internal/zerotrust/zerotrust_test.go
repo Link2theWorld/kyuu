@@ -515,7 +515,7 @@ func TestGoldenSetParityScore55AndFull14Ranking(t *testing.T) {
 		"host-01:user:deploy_old",
 		"host-02:tcp:6379",
 		"host-01:tcp:22",
-		"host-03:repo:/srv/apps/worker-go/go.mod",
+		"host-03:repo:/srv/apps/worker-go/go.mod:golang.org/x/net",
 	}
 	for i, wantAsset := range wantTopAssets {
 		if topPush[i].Asset.ID != wantAsset {

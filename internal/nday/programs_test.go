@@ -194,6 +194,23 @@ func TestDependencyHolesThatCanEnd(t *testing.T) {
 	}
 }
 
+// The end of one hole must not turn the others of the same file into new ones.
+func TestDependencyKeepsItsAsset(t *testing.T) {
+	const hole = `{"id":"GHSA-%[1]s","aliases":["CVE-2099-01%[1]s"],"affected":[{"package":{"ecosystem":"npm","name":"p%[1]s"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"1.2.0"}]}]}]}`
+	db := loadAdvisories(t, fmt.Sprintf(hole, "21")+","+fmt.Sprintf(hole, "22"), "")
+	for _, version := range []string{"1.1.0", "1.2.0"} {
+		var got []string
+		for _, f := range findingsOn(t, db,
+			core.NewFact("local", "web", collectors.FactRepoDependency, "p21", map[string]any{"manifest_path": "/srv/app/package.json", "ecosystem": "npm", "package": "p21", "version": version}),
+			core.NewFact("local", "web", collectors.FactRepoDependency, "p22", map[string]any{"manifest_path": "/srv/app/package.json", "ecosystem": "npm", "package": "p22", "version": "1.1.0"})) {
+			got = append(got, f.Asset.ID)
+		}
+		if !slices.Contains(got, "web:repo:/srv/app/package.json:p22") {
+			t.Errorf("p21 %s: %v", version, got)
+		}
+	}
+}
+
 func TestOnlyTheRunningKernelCounts(t *testing.T) {
 	db := loadAdvisories(t, `
 		{"id":"USN-9002-1","upstream":["CVE-2099-0201"],"affected":[

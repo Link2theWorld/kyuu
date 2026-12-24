@@ -108,7 +108,7 @@ func sampleAuditReport() *core.AuditReport {
 		Title:       "golang.org/x/net v0.17.0 · CVE-2023-45288",
 		Severity:    core.RiskMedium,
 		Asset: core.Asset{
-			ID:       "host-03:repo:/srv/apps/worker-go/go.mod",
+			ID:       "host-03:repo:/srv/apps/worker-go/go.mod:golang.org/x/net",
 			Name:     "go.mod",
 			Host:     "host-03",
 			Location: "/srv/apps/worker-go/go.mod",

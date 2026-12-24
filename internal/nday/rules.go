@@ -468,86 +468,69 @@ func (db *IntelDB) DependencyHoles(pkg Package) (worst core.VulnIntel, ids []str
 }
 
 func evaluateRepoDependencies(ruleID string, db *IntelDB, eval core.EvalContext) []core.Finding {
-	type hit struct {
-		fact  core.Fact
-		pkg   Package
-		vuln  core.VulnIntel
-		holes []string
-	}
-	var hits []hit
-	perManifest := map[string]int{}
-	for _, f := range eval.FactsOfKind(collectors.FactRepoDependency) {
-		str := func(key string) string { return strings.TrimSpace(strVal(f.Data[key])) }
+	var out []core.Finding
+	for _, fact := range eval.FactsOfKind(collectors.FactRepoDependency) {
+		str := func(key string) string { return strings.TrimSpace(strVal(fact.Data[key])) }
 		pkg := Package{Ecosystem: str("ecosystem"), Name: str("package"), Version: str("version")}
 		if pkg.Ecosystem == "" {
 			continue
 		}
-		vuln, ids := db.DependencyHoles(pkg)
-		if len(ids) == 0 {
+		vuln, holes := db.DependencyHoles(pkg)
+		if len(holes) == 0 {
 			continue
 		}
-		hits = append(hits, hit{f, pkg, vuln, ids})
-		perManifest[f.TargetID+"\x00"+str("manifest_path")]++
-	}
-
-	var out []core.Finding
-	for _, h := range hits {
-		targetID, manifest := h.fact.TargetID, strings.TrimSpace(strVal(h.fact.Data["manifest_path"]))
-		reach := ClassifyDependencyReachability(targetID, h.fact, eval)
-		assetID := fmt.Sprintf("%s:repo:%s", targetID, manifest)
-		if perManifest[targetID+"\x00"+manifest] > 1 {
-			assetID += ":" + h.pkg.Name
-		}
-		ev := maps.Clone(h.fact.Data) // says how it was installed
+		targetID, manifest := fact.TargetID, str("manifest_path")
+		reach := ClassifyDependencyReachability(targetID, fact, eval)
+		ev := maps.Clone(fact.Data) // says how it was installed
 		delete(ev, "version")
 		maps.Copy(ev, map[string]any{
 			"host":              targetID,
 			"manifest_path":     manifest,
-			"ecosystem":         h.pkg.Ecosystem,
-			"package":           h.pkg.Name,
-			"installed_version": h.pkg.Version,
-			"fixed_version":     h.vuln.FixedVersion,
-			"cve":               h.vuln.CVE,
-			"osv_id":            h.vuln.ID,
-			"kev":               h.vuln.KEV,
-			"epss":              h.vuln.EPSS,
-			"cvss":              h.vuln.CVSS,
+			"ecosystem":         pkg.Ecosystem,
+			"package":           pkg.Name,
+			"installed_version": pkg.Version,
+			"fixed_version":     vuln.FixedVersion,
+			"cve":               vuln.CVE,
+			"osv_id":            vuln.ID,
+			"kev":               vuln.KEV,
+			"epss":              vuln.EPSS,
+			"cvss":              vuln.CVSS,
 			"reachability":      string(reach.Level),
-			"hole_count":        len(h.holes),
-			"holes":             h.holes[:min(len(h.holes), maxHolesListed)],
+			"hole_count":        len(holes),
+			"holes":             holes[:min(len(holes), maxHolesListed)],
 		})
 		f := core.Finding{
 			RuleID:   ruleID,
 			Module:   ModuleName,
-			Title:    truncateTitle72(fmt.Sprintf("%s %s · %s", h.pkg.Name, h.pkg.Version, holesLabel(h.vuln, h.holes))),
-			Severity: ClassifyNdaySeverity(h.vuln, reach),
-			Impact:   h.vuln.Impact,
+			Title:    truncateTitle72(fmt.Sprintf("%s %s · %s", pkg.Name, pkg.Version, holesLabel(vuln, holes))),
+			Severity: ClassifyNdaySeverity(vuln, reach),
+			Impact:   vuln.Impact,
 			Asset: core.Asset{
 				Type:     "dependency",
-				ID:       assetID,
-				Name:     h.pkg.Name,
+				ID:       fmt.Sprintf("%s:repo:%s:%s", targetID, manifest, pkg.Name),
+				Name:     pkg.Name,
 				Host:     targetID,
 				Location: manifest,
 				Scope:    core.AssetScopeRepo,
 			},
 			Reachability: reach,
-			Vuln:         &h.vuln,
+			Vuln:         &vuln,
 			Remediation: core.RemediationPlan{TemplateID: TemplateUpgradeDependencyID, Params: map[string]string{
 				"host":              targetID,
 				"manifest_path":     manifest,
-				"ecosystem":         h.pkg.Ecosystem,
-				"package":           h.pkg.Name,
-				"installed_version": h.pkg.Version,
-				"fixed_version":     h.vuln.FixedVersion,
-				"cve":               holeID(h.vuln),
+				"ecosystem":         pkg.Ecosystem,
+				"package":           pkg.Name,
+				"installed_version": pkg.Version,
+				"fixed_version":     vuln.FixedVersion,
+				"cve":               holeID(vuln),
 			}},
-			Explanation: buildDependencyExplanation(targetID, manifest, h.pkg.Name, h.pkg.Version, h.vuln, h.holes, reach),
+			Explanation: buildDependencyExplanation(targetID, manifest, pkg.Name, pkg.Version, vuln, holes, reach),
 			Status:      core.StatusNew,
 			FirstSeenAt: eval.Now,
 			LastSeenAt:  eval.Now,
 		}
 		f.SetEvidence(ev)
-		f.EnsureFingerprint(fmt.Sprintf("%s:%s@%s:%s", manifest, h.pkg.Name, h.pkg.Version, holeID(h.vuln)))
+		f.EnsureFingerprint(fmt.Sprintf("%s:%s@%s:%s", manifest, pkg.Name, pkg.Version, holeID(vuln)))
 		out = append(out, f)
 	}
 	return core.RankFindings(out)
