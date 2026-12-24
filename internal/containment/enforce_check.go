@@ -461,6 +461,12 @@ func (e *Enforcer) ExpireDue(ctx context.Context) (EnforcementReport, error) {
 	var elsewhere []core.EnforcementRecord
 	for _, rec := range recs {
 		over, undone := ended(rec, now), rec.Open() && (rec.Undo != nil || e.hitsOwner(rec, owners) != nil)
+		if o := ownerIn(owners, blockedSources(rec)...); o != nil && rec.Status == core.EnforcementPending && rec.Owner == nil && !over {
+			// KYUU has learned since who is there, and a person is about to decide.
+			if err := e.change(ctx, &rec, func(r *core.EnforcementRecord) { r.Owner = o }); err != nil && !errors.Is(err, errRecordChanged) {
+				rep.Errors = append(rep.Errors, err.Error())
+			}
+		}
 		switch {
 		case rec.Kind == string(ActionWAFRule):
 			if undone {

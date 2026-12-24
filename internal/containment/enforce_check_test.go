@@ -380,7 +380,7 @@ func TestCheckHasNoNumbersForAServerItCannotRead(t *testing.T) {
 // KYUU died after the rules of the server were in place and before the rule of Cloudflare was.
 func TestActionThatStoppedHalfWayIsUndone(t *testing.T) {
 	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
-	st, err := h.e.direct(context.Background(), blockCand("web-1", "203.0.113.7", true, true), time.Hour, "cli:alice", "", "")
+	st, err := h.e.direct(context.Background(), blockCand("web-1", "203.0.113.7", true, true), wish{ttl: time.Hour, actor: "cli:alice"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

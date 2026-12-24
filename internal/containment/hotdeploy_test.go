@@ -19,15 +19,20 @@ import (
 )
 
 type stubLocalWAFRunner struct {
-	mu    sync.Mutex
-	calls [][]string
+	mu     sync.Mutex
+	calls  [][]string
+	err    error
+	during func()
 }
 
 func (s *stubLocalWAFRunner) Run(_ context.Context, binary string, args ...string) ([]byte, error) {
 	s.mu.Lock()
 	s.calls = append(s.calls, append([]string{binary}, args...))
 	s.mu.Unlock()
-	return []byte("ok"), nil
+	if s.during != nil {
+		s.during()
+	}
+	return []byte("ok"), s.err
 }
 
 func TestHotDeployControllerEndToEndWAFAndFirewall(t *testing.T) {

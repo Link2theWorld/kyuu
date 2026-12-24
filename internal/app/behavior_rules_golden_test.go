@@ -35,7 +35,7 @@ type fakeCloudflare struct {
 	nextID int
 	rules  map[string][]map[string]any // by ruleset ID, which is the phase
 	writes []string
-	reject int // HTTP status returned to writes when non-zero
+	reject int    // HTTP status returned to writes when non-zero
 	level  string // the security level of the zone
 
 	// before runs without the lock for each request. lose, when set, decides what happens to a write whose

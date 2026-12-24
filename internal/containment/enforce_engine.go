@@ -485,7 +485,7 @@ func (e *Enforcer) decide(ctx context.Context, mode Mode, c Candidate) (*step, e
 		return st, err
 	case core.EnforcementPending:
 		if before(prev.ExpiresAt, now) {
-			return nil, nil
+			return e.propose(ctx, mode, c, wish{waiting: &prev})
 		}
 		if err := e.closePending(ctx, &prev, core.EnforcementApprovalExpired, e.cfg.Actor, now, nil); err != nil {
 			return nil, err
@@ -510,10 +510,18 @@ type wish struct {
 	ttl     time.Duration
 	actor   string
 	backend string
+	// waiting is an open request with the same key. It becomes this action when KYUU takes it by itself, and is left alone
+	// otherwise.
+	waiting *core.EnforcementRecord
 }
 
-// propose classifies a candidate and stores the action that follows from it.
+// propose classifies a candidate and stores the action that follows from it. It returns nil when a request goes on
+// waiting for a person.
 func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) (*step, error) {
+	same := false
+	if w.waiting != nil {
+		c, same = e.join(*w.waiting, c)
+	}
 	now, legs, d := e.now(), e.legs(c), e.Classify(c)
 	byItself := e.byItself(strings.TrimSpace(w.actor))
 	if !byItself && d.Verdict == VerdictExecute {
@@ -547,6 +555,12 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 			rec.Status, rec.Verdict, rec.Reason, rec.Rule = core.EnforcementPending, string(d.Verdict), d.Reason, ""
 		}
 	}
+	if w.waiting != nil && (rec.Status != core.EnforcementActive || same && forAPerson(*w.waiting)) {
+		return nil, nil
+	}
+	if same {
+		rec.ID = w.waiting.ID
+	}
 	if rec.Status != core.EnforcementRefused {
 		rec.DraftDir = e.writeDrafts(rec, c)
 	}
@@ -578,11 +592,24 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 		if byItself && !slices.Contains(legs, LegAIApp) {
 			rec.Trial = &core.EnforcementTrial{}
 		}
+		sent := map[string]string{"op": "apply", "channels": strings.Join(legs, ",")}
+		if same {
+			sent["waited_since"] = formatPtr(&w.waiting.CreatedAt)
+		}
 		// The ledger comes first: nothing is sent that it does not have.
-		if err := e.ledger(LedgerEnforcementDispatched, actor, rec, map[string]string{"op": "apply", "channels": strings.Join(legs, ",")}); err != nil {
+		if err := e.ledger(LedgerEnforcementDispatched, actor, rec, sent); err != nil {
 			return nil, err
 		}
-		if err := e.cfg.Store.PutEnforcementRecord(ctx, rec); err != nil {
+		if !same {
+			err = e.cfg.Store.PutEnforcementRecord(ctx, rec)
+		} else {
+			taken := *w.waiting
+			if err = e.change(ctx, &taken, func(r *core.EnforcementRecord) { *r = rec }); errors.Is(err, errRecordChanged) {
+				return nil, nil // a person decided on it at this moment
+			}
+			rec = taken
+		}
+		if err != nil {
 			return nil, err
 		}
 		st.out.Record, st.out.Decision = rec, d
@@ -634,19 +661,36 @@ func DecodeCandidate(rec core.EnforcementRecord) (Candidate, error) {
 
 func timePtr(t time.Time) *time.Time { return &t }
 
-// covers reports whether the stored action puts the rules of next on the same channels. A key alone does not say so:
-// every ad-hoc egress block of a host has the same one, and so has one port limited at different rates.
+// sameRules reports whether two actions put the same rules on a server. A key alone does not say so: every ad-hoc egress
+// block of a host has the same one, and so has one port limited at different rates.
+func (e *Enforcer) sameRules(a, b Candidate) bool {
+	var none core.EnforcementRecord
+	return a.Validate() == nil && a.Kind == b.Kind && reflect.DeepEqual(e.hostRequest(none, a, EnforceApply), e.hostRequest(none, b, EnforceApply))
+}
+
+// covers reports whether the stored action puts the rules of next on the same channels.
 func (e *Enforcer) covers(rec core.EnforcementRecord, next Candidate) bool {
 	old, err := DecodeCandidate(rec)
-	if err != nil || old.Validate() != nil || old.Kind != next.Kind {
-		return false
-	}
-	if next.Block != nil && next.Block.Edge && !old.Block.Edge {
-		return false
-	}
-	var none core.EnforcementRecord
-	return reflect.DeepEqual(e.hostRequest(none, old, EnforceApply), e.hostRequest(none, next, EnforceApply))
+	return err == nil && e.sameRules(old, next) && (next.Block == nil || !next.Block.Edge || old.Block.Edge)
 }
+
+// join returns next with the channels of a waiting request, and whether both are the same action.
+func (e *Enforcer) join(waiting core.EnforcementRecord, next Candidate) (Candidate, bool) {
+	old, err := DecodeCandidate(waiting)
+	if err != nil || !e.sameRules(old, next) {
+		return next, false
+	}
+	if next.Block != nil && old.Block.Edge {
+		block := *next.Block
+		block.Edge = true
+		next.Block = &block
+	}
+	return next, true
+}
+
+// forAPerson reports whether a request goes on waiting whatever its source does next: it is against an address of the
+// owner, or something stopped answering when KYUU tried it.
+func forAPerson(rec core.EnforcementRecord) bool { return rec.Owner != nil || rec.Trial != nil }
 
 func mergeUniqueCIDRs(a, b []string) []string {
 	seen := make(map[string]bool, len(a)+len(b))
@@ -924,12 +968,12 @@ func (e *Enforcer) ProcessDirect(ctx context.Context, c Candidate, ttl time.Dura
 // candidate, enforcing a restrict-only mode override (it may narrow auto -> approve_only -> dry_run -> observe,
 // and can never escalate beyond the Enforcer's own effective mode).
 func (e *Enforcer) ProcessDirectWithMode(ctx context.Context, c Candidate, ttl time.Duration, actor string, backend string, modeOverride Mode) (EnforcementOutcome, error) {
-	st, err := e.direct(ctx, c, ttl, actor, backend, modeOverride)
+	st, err := e.direct(ctx, c, wish{ttl: ttl, actor: actor, backend: backend}, modeOverride)
 	return e.carryOutStep(ctx, st, err)
 }
 
 // direct stores the action that follows from a request, and carryOutStep sends it.
-func (e *Enforcer) direct(ctx context.Context, c Candidate, ttl time.Duration, actor string, backend string, modeOverride Mode) (*step, error) {
+func (e *Enforcer) direct(ctx context.Context, c Candidate, w wish, modeOverride Mode) (*step, error) {
 	mode, err := e.EffectiveMode(ctx)
 	if err != nil {
 		return nil, err
@@ -944,10 +988,11 @@ func (e *Enforcer) direct(ctx context.Context, c Candidate, ttl time.Duration, a
 			mode = ov
 		}
 	}
-	if ttl > e.cfg.MaxTTL {
-		return nil, fmt.Errorf("%w: ttl %s exceeds policy max %s", ErrEnforcementInvalid, ttl, e.cfg.MaxTTL)
+	if w.ttl > e.cfg.MaxTTL {
+		return nil, fmt.Errorf("%w: ttl %s exceeds policy max %s", ErrEnforcementInvalid, w.ttl, e.cfg.MaxTTL)
 	}
-	return e.propose(ctx, mode, c, wish{ttl: ttl, actor: firstNonEmpty(strings.TrimSpace(actor), e.cfg.Actor), backend: backend})
+	w.actor = firstNonEmpty(strings.TrimSpace(w.actor), e.cfg.Actor)
+	return e.propose(ctx, mode, c, w)
 }
 
 func (e *Enforcer) carryOutStep(ctx context.Context, st *step, err error) (EnforcementOutcome, error) {

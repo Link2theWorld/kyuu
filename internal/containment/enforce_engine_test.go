@@ -84,9 +84,10 @@ func (s *memEnforcementStore) ListEnforcementRecords(_ context.Context, f core.E
 			}
 		}
 		out = append(out, r)
-		if f.Limit > 0 && len(out) == f.Limit {
-			break
-		}
+	}
+	slices.SortStableFunc(out, func(a, b core.EnforcementRecord) int { return b.CreatedAt.Compare(a.CreatedAt) })
+	if f.Limit > 0 && len(out) > f.Limit {
+		out = out[:f.Limit]
 	}
 	return out, nil
 }

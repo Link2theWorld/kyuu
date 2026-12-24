@@ -381,6 +381,45 @@ func TestApproveLocalWAFRule(t *testing.T) {
 	}
 }
 
+// KYUU can die between the snippet that it writes and its own record of it. After the restart it knows the rule.
+func TestAutomaticLocalRuleIsOnRecordBeforeItIsWritten(t *testing.T) {
+	dir, runner := t.TempDir(), &stubLocalWAFRunner{}
+	h := newApproveHarness(t, func(c *HotDeployConfig) {
+		local, err := cloudflare.NewLocalWAFDriver(cloudflare.LocalWAFConfig{
+			Enabled: true, Engine: "nginx", SnippetDir: dir, Runner: runner, Ledger: c.Ledger, Clock: c.Clock,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Mode, c.LocalWAF = ModeAuto, local
+	})
+	var stored []core.EnforcementRecord
+	runner.during = func() { stored = openRecords(t, h.store) }
+	res, err := h.ctrl.DeployWAFRule(context.Background(), WAFRuleDeployRequest{Spec: cloudflare.WAFRuleSpec{
+		Backend: cloudflare.WAFBackendLocalNginx, Action: cloudflare.WAFActionBlock, TTL: 2 * time.Hour,
+		Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"198.51.100.77"}},
+	}})
+	if err != nil || res.Status != "applied" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if len(stored) != 1 || stored[0].ID != res.ActionID || stored[0].Status != core.EnforcementApplying {
+		t.Fatalf("while nginx loads the rule, KYUU has on record %+v", stored)
+	}
+
+	runner.during = nil
+	h.store.recs = map[string]core.EnforcementRecord{res.ActionID: stored[0]}
+	h.now = h.now.Add(wafSettleAfter)
+	if _, err := h.ctrl.ExpireWAFRules(context.Background()); err != nil || h.status(res.ActionID) != core.EnforcementActive {
+		t.Fatalf("%v, the action is %s", err, h.status(res.ActionID))
+	}
+	if _, err := h.ctrl.RollbackAction(context.Background(), res.ActionID, "cli:operator", ""); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "*.conf")); len(left) != 0 || h.status(res.ActionID) != core.EnforcementRolledBack {
+		t.Fatalf("%v, the action is %s", left, h.status(res.ActionID))
+	}
+}
+
 func TestMatchWAFApprover(t *testing.T) {
 	allowed := []string{"alice", "slack:U0123456789", "web:session", "kyuu:auto-defense", ""}
 	for actor, want := range map[string]string{

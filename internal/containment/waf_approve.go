@@ -451,8 +451,7 @@ func (c *HotDeployController) applyApprovedWAF(
 		sent.Candidate = string(raw)
 	}
 	if norm.RuleID == "" && norm.Backend != cloudflare.WAFBackendCloudflare {
-		// A fixed ID lets a later lookup find the snippet that belongs to this action.
-		norm.RuleID = "lwaf_" + core.ComputeFingerprint("local.waf.rule", norm.Backend, claim.ID)[:12]
+		norm.RuleID = localWAFRuleID(norm.Backend, claim.ID)
 	}
 	if err := c.notePreviousRule(ctx, norm, sent.Receipts); errors.Is(err, ErrWAFRuleRefused) {
 		return c.closeWAFClaim(db, claim, core.EnforcementRefused, LedgerEnforcementRefused, actor, err)
@@ -482,6 +481,11 @@ func (c *HotDeployController) applyApprovedWAF(
 	}
 	rec, err := c.recordAppliedWAF(db, sent, applied)
 	return WAFApprovalResult{Record: rec}, err
+}
+
+// localWAFRuleID is the ID of the snippet of an action. A later lookup finds the snippet by it.
+func localWAFRuleID(backend, actionID string) string {
+	return "lwaf_" + core.ComputeFingerprint("local.waf.rule", backend, actionID)[:12]
 }
 
 // notePreviousRule adds the rule that norm changes to the receipts of the write. A rollback restores it.

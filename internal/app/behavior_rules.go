@@ -265,13 +265,25 @@ func (s *AutoDefenseService) deployBehaviorRule(
 		p.Status, p.Reason = "failed", core.SanitizeUntrustedText(err.Error(), 240)
 		return p
 	}
-	var refresh *openBehaviorRule
+	asks := ""
+	if s.policy.Mode == core.AutoDefenseModeAuto {
+		if web, ssh := bundleSignedIn(bundle); web || ssh {
+			asks = "the evidence includes a successful sign-in"
+		} else if bundle.AskFirst {
+			asks = "the source only touched decoys on the outside"
+		}
+	}
+	var refresh, waiting *openBehaviorRule
 	for i := range open {
 		o := &open[i]
 		if !cloudflare.CoversBehavior(o.spec, spec) {
 			continue
 		}
 		if o.rec.Status == core.EnforcementPending {
+			if s.policy.Mode == core.AutoDefenseModeAuto && asks == "" {
+				waiting = o // DeployWAFRule carries it out when it is the same rule
+				continue
+			}
 			p.Status, p.ActionID, p.ExpiresAt = "pending_approval", o.rec.ID, o.rec.ExpiresAt
 			p.Reason = "an equal rule already waits for approval"
 			return p
@@ -308,7 +320,7 @@ func (s *AutoDefenseService) deployBehaviorRule(
 		p.Status = behaviorStatusHeld
 		p.Reason = fmt.Sprintf("%s was rolled back or denied; an overlapping rule is not deployed before %s", held, until.UTC().Format(time.RFC3339))
 		return p
-	} else if len(open) >= maxActive {
+	} else if len(open) >= maxActive && (waiting == nil || !s.hotDeployCtrl.SameWAFRule(spec, waiting.rec)) {
 		p.Status = behaviorStatusLimitReached
 		p.Reason = fmt.Sprintf("%d behavior rule(s) active or pending; cloudflare.waf.behavior_rules.max_active is %d", len(open), maxActive)
 		return p
@@ -318,17 +330,9 @@ func (s *AutoDefenseService) deployBehaviorRule(
 	spec.AnomalyID = bundle.BundleID
 	spec.Actor = cloudflare.AutoDefenseApproverID
 	req := containment.WAFRuleDeployRequest{Spec: spec}
-	if s.policy.Mode == core.AutoDefenseModeAuto {
-		why := ""
-		if web, ssh := bundleSignedIn(bundle); web || ssh {
-			why = "the evidence includes a successful sign-in"
-		} else if bundle.AskFirst {
-			why = "the source only touched decoys on the outside"
-		}
-		if why != "" {
-			req.ModeOverride = containment.ModeApproveOnly
-			p.Notes = append(p.Notes, "waits for approval: "+why)
-		}
+	if asks != "" {
+		req.ModeOverride = containment.ModeApproveOnly
+		p.Notes = append(p.Notes, "waits for approval: "+asks)
 	}
 	res, err := s.hotDeployCtrl.DeployWAFRule(ctx, req)
 	p.Status, p.ActionID, p.ExpiresAt = normalizeDefenseStatus(res.Status), res.ActionID, res.ExpiresAt
