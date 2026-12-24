@@ -220,3 +220,25 @@ func closedURL(t *testing.T) string {
 	defer ln.Close()
 	return "http://" + ln.Addr().String()
 }
+
+func TestCLI_ADCheckJSONNamesTheStageThatFailed(t *testing.T) {
+	const passphrase = "ad-check-test-pass"
+	closed := strings.TrimPrefix(closedURL(t), "http://")
+	config := partialConfig(t, func(cfg *core.Config) {
+		cfg.AD.Domains = []core.ADDomainConfig{{
+			ID: "corp", LDAPURL: "ldap://" + closed, StartTLS: true, BaseDN: "DC=example,DC=com", BindDN: "svc@example.com", PasswordVaultRef: "ad_bind",
+		}}
+		vault, err := app.OpenVaultIfNeeded(app.GlobalOptions{Passphrase: passphrase, NoLLM: true}, cfg, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := vault.Set("ad_bind", "test-bind-value"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	code, out, errOut := runCLI(t, "--config", config, "--passphrase", passphrase, "--json", "ad", "check")
+	res := requirePartialJSON[[]app.ADCheckResult](t, code, out, errOut, "ad check incomplete: ad domain corp: connect: ")
+	if len(res) != 1 || res[0].Bound || res[0].Endpoint != closed || res[0].Stage != "connect" || res[0].Error == "" {
+		t.Errorf("results: %+v", res)
+	}
+}
