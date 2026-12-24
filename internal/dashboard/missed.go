@@ -85,8 +85,11 @@ func missReason(text string) string {
 // unreadPart names a part of a server that was not read. The page has copy for it under "u:".
 func unreadPart(text string) string {
 	name, _, _ := strings.Cut(text, ": ")
-	if strings.HasPrefix(name, "services, ") {
+	switch {
+	case strings.HasPrefix(name, "services, "):
 		return "services"
+	case name == "inside the host":
+		return "inside"
 	}
 	return name
 }

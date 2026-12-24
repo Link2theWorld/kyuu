@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -96,6 +97,24 @@ func TestDefendSucceedsWhenEveryPortIsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "0 detected") {
+		t.Errorf("output:\n%s", out.String())
+	}
+}
+
+// Without a login, KYUU sees a host from the outside only. The stored results say so too.
+func TestDefendStoresThatItSawTheOutsideOnly(t *testing.T) {
+	cfgPath, cfg := newPartialAuditConfig(t)
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	var out bytes.Buffer
+	res, err := RunDefend(context.Background(), partialAuditGlobals(cfgPath, &out), DefendOptions{Target: "192.0.2.30", L0Collector: quietL0([]int{22}, nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []core.UnreadPart{{TargetID: res.Report.Target.TargetID, Part: target.UnreadInside}}
+	if got := storedCoverage(t, &cfg).Unread; !reflect.DeepEqual(got, want) || !reflect.DeepEqual(res.Report.Unread, want) {
+		t.Errorf("stored %q, reported %q", got, res.Report.Unread)
+	}
+	if strings.Count(out.String(), want[0].Part) != 1 {
 		t.Errorf("output:\n%s", out.String())
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
 	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/target"
 )
 
 func hostFacts(id string, meta map[string]any) []core.Fact {
@@ -195,20 +196,30 @@ func envLeak(host string) core.Finding {
 	return f
 }
 
-// An address that gave no answer from outside is not a healthy server.
-func TestHomeNamesServersThatGaveNoAnswer(t *testing.T) {
+// An address that gave no answer from outside is not a healthy server. One that did was not read inside.
+func TestHomeOfServersSeenFromTheOutside(t *testing.T) {
 	st := openEmptyStore(t)
-	if _, err := st.UpsertFacts(context.Background(), []core.Fact{
+	home := func(facts ...core.Fact) dashboard.HomeResponse {
+		t.Helper()
+		if _, err := st.UpsertFacts(context.Background(), facts); err != nil {
+			t.Fatal(err)
+		}
+		return getHome(t, dashboard.Config{Store: st, Now: func() time.Time { return fixedNow }})
+	}
+	silent := home(
 		core.NewFact(core.CollectorTargetL0, "ip-1", "host.meta", "ip-1", map[string]any{
 			"public_ip": "192.0.2.10", core.HostMetaUnreached: "no answer from 192.0.2.10 on 20 ports",
 		}),
 		core.NewFact(core.CollectorTargetL0, "ip-1", "external.cdn", "ip-1", map[string]any{"host": "192.0.2.10"}),
-	}); err != nil {
-		t.Fatal(err)
+	)
+	if len(silent.Servers) != 1 || silent.Servers[0].Why != "unreachable" || silent.Checked != 0 || silent.Score != nil {
+		t.Errorf("score %v, %d checked, servers %+v", silent.Score, silent.Checked, silent.Servers)
 	}
-	home := getHome(t, dashboard.Config{Store: st, Now: func() time.Time { return fixedNow }})
-	if len(home.Servers) != 1 || home.Servers[0].Why != "unreachable" || home.Checked != 0 || home.Score != nil {
-		t.Errorf("score %v, %d checked, servers %+v", home.Score, home.Checked, home.Servers)
+	seen := home(core.NewFact(core.CollectorTargetL0, "ip-2", "host.meta", "ip-2", map[string]any{
+		"public_ip": "192.0.2.20", core.HostMetaUnread: []string{target.UnreadInside},
+	}))
+	if len(seen.Servers) != 2 || seen.Checked != 1 || seen.Servers[1].Why != "" || !slices.Equal(seen.Servers[1].Unread, []string{"inside"}) {
+		t.Errorf("%d checked, servers %+v", seen.Checked, seen.Servers)
 	}
 }
 
@@ -283,7 +294,7 @@ func TestReasonsOfAMissHaveCopy(t *testing.T) {
 	} {
 		hasCopy("k:" + kind)
 	}
-	for _, part := range []string{"sudoers", "firewall", "sshd", "containers", "accounts", "packages", "proxy", "dependencies", "services", "other"} {
+	for _, part := range []string{"sudoers", "firewall", "sshd", "containers", "accounts", "packages", "proxy", "dependencies", "services", "inside", "other"} {
 		hasCopy("u:" + part)
 	}
 }

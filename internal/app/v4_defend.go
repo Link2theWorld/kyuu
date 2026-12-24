@@ -621,8 +621,8 @@ func RenderDefendSummary(g GlobalOptions, r *agents.MissionReport, showTrace boo
 		for _, u := range r.Unread {
 			fmt.Fprintf(&b, "   - %s\n", ui.SanitizeCopy(u.Part))
 		}
-		if outsideOnly {
-			b.WriteString("   - inside the host: needs a login (kyuu init, or user@host with --ssh-key)\n")
+		if outsideOnly && len(r.Unread) == 0 {
+			fmt.Fprintf(&b, "   - %s\n", target.UnreadInside)
 		}
 	}
 

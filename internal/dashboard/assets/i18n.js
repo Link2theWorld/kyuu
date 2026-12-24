@@ -173,6 +173,7 @@ const T = {
   'u:proxy': ['反向代理设置', 'Reverse proxy settings', '리버스 프록시 설정', 'リバースプロキシの設定'],
   'u:dependencies': ['项目依赖', 'Project dependencies', '프로젝트 의존성', 'プロジェクトの依存関係'],
   'u:services': ['服务、容器和远程登录设置', 'Services, containers and remote login settings', '서비스, 컨테이너, 원격 로그인 설정', 'サービス、コンテナ、リモートログインの設定'],
+  'u:inside': ['服务器内部', 'Inside the server', '서버 내부', 'サーバーの内部'],
   'u:other': ['其他内容', 'Other parts', '기타 항목', 'その他の項目'],
 
   noScore: ['还没评分', 'No score yet', '아직 점수가 없습니다', 'スコアはまだありません'],
