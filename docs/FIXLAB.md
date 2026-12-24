@@ -1,0 +1,59 @@
+# Fix lab
+
+Every fix that KYUU proposes for a Linux host is tried on real systems before a release. The lab starts a server, sets up the problem, and types the commands of the plan the way an administrator does.
+
+```sh
+go test -tags fixlab -timeout 0 ./internal/fixlab
+```
+
+It needs Docker and Go. The servers run systemd, sshd and the packages of their distribution. They have no route out of the computer that runs the lab.
+
+| Variable | Meaning |
+| --- | --- |
+| `-run 'TestFixes/ZT-02/close-port/redis-ufw/debian-12'` | Fix, setup and system to try |
+| `FIXLAB_TARGETS` | Servers at the same time, over all labs on the computer. Default 2 |
+| `FIXLAB_KEEP=1` | Keep the server of a failed run |
+| `FIXLAB_RESULTS` | Directory of the results. Default `internal/fixlab/results` |
+| `FIXLAB_KYUU`, `FIXLAB_SCRIPTS` | Binary and scripts of another version to try |
+
+## What a run checks
+
+1. `kyuu audit` reports the problem, over SSH as `kyuu-ro`.
+2. The administrator does what the plan asks for first, then types the commands into a login shell. Each ends with status 0, and a new login works after each.
+3. A stranger can no longer do what the problem allowed. The service still works for those who are meant to use it, and every other port answers as before.
+4. The next `kyuu audit` reports neither this problem nor a new one.
+5. All of this still holds after a restart of the server, and after the same commands a second time.
+6. The undo brings back the files, users, services, ports and firewall rules of the start.
+7. A change that can cut off the administrator undoes itself when nobody confirms it: after 10 minutes, and when the server restarts before.
+
+A plan without commands has to give the reason that the setup expects.
+
+## Rules for a fix
+
+- Write it for the host. A template with `render: func(h *Host, f core.Finding, params map[string]string) core.RemediationPlan` gets what the audit read there: system, firewall, services, accounts, containers.
+- No commands when something is missing or unknown. A note in `Before` says what is missing and how to get it. Never guess a path, a name or a version.
+- Never take away the last way in. A change to logins, accounts or keys leaves an administrator who can log in with what the audit read, and goes through `Host.applyGuarded`.
+- Change what the finding names and nothing else. Leave the files of the distribution alone where a file of its own does the job.
+- Services keep running. A restart that interrupts one is named in a note.
+- One command line, joined by `Host.command`, that stops at the first step that fails. No editor, no question except the password of `sudo`.
+- `Undo` restores what was there. What it cannot restore is named in a note.
+- Values from the host go through `shellQuote` or a strict pattern.
+- Notes are sentences in `internal/remediation/notes.go`, with translations in `internal/dashboard/assets/notes.js`. They state facts and actions.
+- A rule reports what the fix can end. When the problem is gone, so is the finding.
+
+## Adding a setup
+
+A setup is one way to run into a problem, in a `_test.go` file of `internal/fixlab`:
+
+```go
+setups = append(setups, setup{
+	template: remediation.TemplateZT02ClosePort, name: "redis-ufw", about: "Redis package, ufw allow 6379/tcp",
+	rule: "zt02.public_database", asset: ":tcp:6379", variant: "ufw",
+	skip:   map[string]string{"dnf": "Red Hat systems use firewalld"},
+	make:   func(h *host) { … },
+	attack: func(h *host) error { … },
+	works:  func(h *host) error { … },
+})
+```
+
+`setup` in `internal/fixlab/run_test.go` describes the fields. A setup that a system does not have names the reason in `skip`.

@@ -1,0 +1,278 @@
+//go:build fixlab
+
+package fixlab
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
+)
+
+// service is something that listens on a port. ask is a script that succeeds when it answers at $HOST.
+type service struct {
+	port int
+	rule string
+	ask  string
+}
+
+var (
+	redis     = service{6379, "zt02.public_database", `timeout 5 redis-cli -h "$HOST" ping | grep -q PONG`}
+	postgres  = service{5432, "zt02.public_database", `pg_isready -q -t 3 -h "$HOST"`}
+	mariadb   = service{3306, "zt02.public_database", `mysqladmin --skip-ssl --connect-timeout=3 -h "$HOST" -u app -plab ping | grep -q alive`}
+	portainer = service{9443, "zt02.public_management_panel", web("https", 9443, "/api/system/status", "Version")}
+	ollama    = service{11434, "zt02.ai_service_config", web("http", 11434, "/", "Ollama is running")}
+	origin    = service{8443, "network.nonstandard_origin_api_exposed", web("http", 8443, "/", "nginx")}
+)
+
+// web is a script that succeeds when a page holds text.
+func web(scheme string, port int, path, text string) string {
+	return fmt.Sprintf(`case "$HOST" in *:*) HOST="[$HOST]";; esac; curl -sk --max-time 5 "%s://$HOST:%d%s" | grep -q '%s'`, scheme, port, path, text)
+}
+
+func (s service) at(addr string) string { return "HOST=" + addr + "; " + s.ask }
+
+func init() {
+	noUFW, noFirewalld := map[string]string{"dnf": needsUFW}, map[string]string{"apt": needsFirewalld}
+	port := func(s setup, svc service, make ...func(h *host)) {
+		s.template, s.rule, s.asset = remediation.TemplateZT02ClosePort, svc.rule, fmt.Sprintf(":tcp:%d", svc.port)
+		s.make = func(h *host) {
+			for _, m := range make {
+				m(h)
+			}
+			h.wait("the service to start", time.Minute, func() error { _, err := h.tryRoot(svc.at("127.0.0.1")); return err })
+		}
+		s.attack = func(h *host) error {
+			_, err := h.stranger(svc.at(`"$V4"`))
+			if err != nil {
+				_, err = h.stranger(svc.at(`"$V6"`))
+			}
+			return err
+		}
+		s.closes = []string{fmt.Sprintf("%s %d", fromStranger, svc.port), fmt.Sprintf("%s %d", fromStranger6, svc.port)}
+		more := s.works
+		s.works = func(h *host) error {
+			if _, err := h.tryRoot(svc.at("127.0.0.1")); err != nil {
+				return fmt.Errorf("on the host: %w", err)
+			}
+			if h.lan != "" {
+				if _, err := h.neighbour(svc.at(h.lan)); err != nil {
+					return fmt.Errorf("from the private network: %w", err)
+				}
+			}
+			if h.tunnel != "" {
+				if _, err := h.tryLaptop(svc.at(h.tunnel)); err != nil {
+					return fmt.Errorf("over the tunnel: %w", err)
+				}
+			}
+			if more != nil {
+				return more(h)
+			}
+			return nil
+		}
+		after := s.after
+		s.after = func(h *host, plan core.RemediationPlan) {
+			overSSH(h, plan, svc)
+			if after != nil {
+				after(h, plan)
+			}
+		}
+		setups = append(setups, s)
+	}
+
+	port(setup{name: "redis-ufw", about: "Redis package, ufw allow 6379/tcp", skip: noUFW, variant: "ufw", private: true},
+		redis, redisPackage, wireGuardLater(ufw("allow OpenSSH", "allow 6379/tcp")))
+	port(setup{name: "redis-firewalld", about: "Redis package, port 6379/tcp in firewalld", skip: noFirewalld, variant: "firewalld", private: true},
+		redis, redisPackage, wireGuardLater(firewalld("--add-port=6379/tcp")))
+	port(setup{name: "redis-open", about: "Redis package, no firewall", variant: "nft", private: true}, redis, redisPackage, wireGuard)
+	port(setup{name: "redis-docker-ufw", about: "Redis in Docker, ufw without a rule for it", skip: noUFW, variant: "nft", private: true, works: betweenContainers},
+		redis, ufw("allow OpenSSH"), redisContainer("docker"))
+	port(setup{name: "redis-docker-firewalld", about: "Redis in Docker, firewalld without a rule for it", skip: noFirewalld, variant: "nft", private: true, works: betweenContainers},
+		redis, firewalld(), redisContainer("docker"))
+	port(setup{name: "redis-podman", about: "Redis in Podman, no firewall", skip: map[string]string{"apt": "Debian and Ubuntu use Docker"}, variant: "nft", private: true, works: betweenContainers},
+		redis, redisContainer("podman"))
+	port(setup{name: "redis-no-nft", about: "Redis package, no firewall, nft not installed", skip: map[string]string{"dnf": "firewalld brings nft"}, variant: "nft",
+		leaves: []string{"^file etc/nftables.conf ", "^nft "}}, // the package that the fix installs stays
+		redis, func(h *host) { h.root("apt-get purge -y -qq nftables >/dev/null && ! command -v nft") }, redisPackage)
+	port(setup{name: "redis-nftables", about: "Redis package, nftables.service, tcp dport 6379 accept", variant: "nft", after: reloadNFTables},
+		redis, redisPackage, nftablesService)
+	port(setup{name: "redis-in-use", about: "Redis package, no firewall, somebody uses it over the internet", variant: "nft", before: seesTheStranger},
+		redis, redisPackage, strangerStays)
+	port(setup{name: "portainer", about: "Portainer in Docker, installed the way its manual says", variant: "nft", private: true}, portainer, portainerContainer)
+	port(setup{name: "origin-ufw", about: "nginx on port 8443 behind Cloudflare, ufw allow 8443/tcp", skip: noUFW, variant: "nft"},
+		origin, nginxOrigin, ufw("allow OpenSSH", "allow 8443/tcp"))
+	port(setup{name: "origin-open", about: "nginx on port 8443 behind Cloudflare, no firewall", variant: "nft"}, origin, nginxOrigin)
+	setups = append(setups, ollamaInPrivateNetwork())
+	port(setup{name: "postgresql-ufw-range", about: "PostgreSQL package, ufw allow 5000:6000/tcp", skip: noUFW, variant: "nft", private: true},
+		postgres, postgresPackage, ufw("allow OpenSSH", "allow 5000:6000/tcp"))
+	port(setup{name: "mariadb-ufw-default-allow", about: "MariaDB package, ufw default allow", skip: noUFW, variant: "nft", private: true},
+		mariadb, mariadbPackage, ufw("default allow incoming"))
+}
+
+// ufw turns ufw on with the given rules.
+func ufw(rules ...string) func(h *host) {
+	return func(h *host) {
+		for _, r := range rules {
+			h.root("ufw " + r)
+		}
+		h.root("ufw --force enable")
+	}
+}
+
+// firewalld turns firewalld on with the given options, at runtime and for good.
+func firewalld(options ...string) func(h *host) {
+	return func(h *host) {
+		h.root("systemctl enable -q --now firewalld")
+		for _, o := range options {
+			h.root(fmt.Sprintf("firewall-cmd -q %[1]s && firewall-cmd -q --permanent %[1]s", o))
+		}
+	}
+}
+
+// wireGuardLater sets up the tunnel after the firewall, which has to let it through.
+func wireGuardLater(firewall func(h *host)) func(h *host) {
+	return func(h *host) { firewall(h); wireGuard(h) }
+}
+
+func redisPackage(h *host) {
+	h.root(`
+		sed -i 's/^bind .*/bind 0.0.0.0 ::/; s/^protected-mode yes/protected-mode no/' /etc/redis/redis.conf
+		systemctl enable -q --now "$(test -e /usr/lib/systemd/system/redis.service && echo redis || echo redis-server)"`)
+}
+
+func postgresPackage(h *host) {
+	h.root(`
+		if command -v postgresql-setup >/dev/null; then postgresql-setup --initdb >/dev/null; dir=/var/lib/pgsql/data; else dir=$(echo /etc/postgresql/*/main); fi
+		echo "listen_addresses = '*'" >> "$dir/postgresql.conf"
+		echo 'host all all all scram-sha-256' >> "$dir/pg_hba.conf"
+		systemctl enable -q --now postgresql`)
+}
+
+func mariadbPackage(h *host) {
+	h.root(`
+		for f in /etc/mysql/mariadb.conf.d/50-server.cnf /etc/my.cnf.d/mariadb-server.cnf; do
+			if [ -e "$f" ]; then sed -i 's/^#\?bind-address.*/bind-address = 0.0.0.0/' "$f"; fi
+		done
+		systemctl enable -q --now mariadb
+		mysql -e "CREATE USER 'app'@'%' IDENTIFIED BY 'lab'"`)
+}
+
+// ollamaInPrivateNetwork is a model server without a login of its own, which every machine in the private network uses.
+func ollamaInPrivateNetwork() setup {
+	return setup{
+		template: remediation.TemplateZT02ClosePort, name: "ollama-private", about: "Ollama on the address in the private network",
+		rule: ollama.rule, asset: ":tcp:11434", variant: "nft", private: true, closes: []string{fromNeighbour + " 11434"},
+		make: func(h *host) {
+			// A program with the name of Ollama that gives the same answer.
+			h.root(fmt.Sprintf(`
+				cp "$(readlink -f "$(command -v python3)")" /usr/local/bin/ollama
+				install -d /srv/ollama && echo 'Ollama is running' > /srv/ollama/index.html
+				printf '[Unit]\nDescription=Ollama Service\nAfter=network-online.target\n[Service]\nExecStart=/usr/local/bin/ollama -m http.server -b %[1]s -d /srv/ollama 11434\nRestart=always\nRestartSec=3\n[Install]\nWantedBy=default.target\n' \
+					> /etc/systemd/system/ollama.service
+				systemctl enable -q --now ollama`, h.lan))
+			h.wait("the service to start", time.Minute, func() error { _, err := h.tryRoot(ollama.at(h.lan)); return err })
+		},
+		attack: func(h *host) error { _, err := h.neighbour(ollama.at(h.lan)); return err },
+		works:  func(h *host) error { _, err := h.tryRoot(ollama.at(h.lan)); return err },
+		after:  func(h *host, plan core.RemediationPlan) { overSSH(h, plan, ollama) },
+	}
+}
+
+// nftablesService filters with the service of the distribution, whose settings remove every table when they load.
+func nftablesService(h *host) {
+	h.root(`
+		systemctl disable -q --now firewalld 2>/dev/null || true
+		if [ -d /etc/sysconfig ]; then file=/etc/sysconfig/nftables.conf; else file=/etc/nftables.conf; fi
+		printf '%s\n' 'flush ruleset' 'table inet filter {' '	chain input {' '		type filter hook input priority filter; policy drop;' \
+			'		ct state established,related accept' '		iif lo accept' '		meta l4proto { icmp, ipv6-icmp } accept' '		tcp dport { 22, 6379 } accept' '	}' '}' > "$file"
+		systemctl enable -q --now nftables`)
+}
+
+// reloadNFTables lets the administrator change the filter afterwards.
+func reloadNFTables(h *host, _ core.RemediationPlan) {
+	for _, how := range []string{"reload", "restart"} {
+		h.root("systemctl " + how + " nftables")
+		if _, err := h.stranger(redis.at(`"$V4"`)); err == nil {
+			h.t.Fatalf("a stranger can do it again after systemctl %s nftables", how)
+		}
+	}
+}
+
+// strangerStays opens a connection to Redis over the internet that lasts for the audit.
+func strangerStays(h *host) {
+	h.docker("exec", "-d", h.lab.outer, "sh", "-c", fmt.Sprintf("(echo PING; sleep 120) | timeout 120 nc %s 6379", h.v4))
+}
+
+func seesTheStranger(h *host, plan core.RemediationPlan) {
+	if !slices.ContainsFunc(plan.Before, func(n core.PlanNote) bool { return n.Code == "clients_cut_off" && n.Args["clients"] == strangerV4 }) {
+		h.t.Fatalf("the plan does not say that %s uses the port: %+v", strangerV4, plan.Before)
+	}
+}
+
+func portainerContainer(h *host) {
+	const image = "portainer/portainer-ce:lts"
+	h.root("systemctl enable -q --now docker")
+	h.load("docker", image)
+	h.root("docker run -d -p 8000:8000 -p 9443:9443 --name portainer --restart=always -v /var/run/docker.sock:/var/run/docker.sock -v portainer_data:/data " + image)
+}
+
+// nginxOrigin serves a site on a port that Cloudflare fetches, and visitors can open without it.
+func nginxOrigin(h *host) {
+	if err := h.lab.cloudflare(); err != nil {
+		h.t.Fatal(err)
+	}
+	h.cdn = true
+	h.extra = fmt.Sprintf(`{"schema_version": "1.0.0", "collector": "cloudflare.exposure", "target_id": "cloudflare:lab", "facts": [
+		{"kind": "cloudflare.dns_record", "key": "www.example.com", "data": {"name": "www.example.com", "type": "A", "content": "%s", "proxied": true}}]}`, h.v4)
+	h.root(`
+		echo 'server { listen 8443; listen [::]:8443; server_name www.example.com; location / { default_type text/plain; return 200 "nginx\n"; } }' > /etc/nginx/conf.d/origin.conf
+		systemctl enable -q --now nginx`)
+}
+
+const redisImage = "redis:7-alpine"
+
+func redisContainer(engine string) func(h *host) {
+	return func(h *host) {
+		switch engine {
+		case "docker":
+			h.root("systemctl enable -q --now docker")
+		case "podman":
+			h.root("systemctl enable -q podman-restart.service")
+		}
+		h.load(engine, redisImage)
+		h.root(fmt.Sprintf("%s run -d --name cache --restart always -p 6379:6379 %s", engine, redisImage))
+		h.engine = engine
+	}
+}
+
+// betweenContainers checks that another container of the host reaches Redis in its container.
+func betweenContainers(h *host) error {
+	_, err := h.tryRoot(fmt.Sprintf(`%[1]s run --rm %[2]s timeout 5 redis-cli -h "$(%[1]s inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' cache)" ping | grep -q PONG`,
+		h.engine, redisImage))
+	if err != nil {
+		return fmt.Errorf("from another container: %w", err)
+	}
+	return nil
+}
+
+// overSSH types the command that the plan gives for using the port from the administrator's computer.
+func overSSH(h *host, plan core.RemediationPlan, svc service) {
+	h.t.Helper()
+	i := slices.IndexFunc(plan.After, func(n core.PlanNote) bool { return n.Code == "over_ssh" })
+	if i < 0 {
+		h.t.Fatalf("the plan does not say how to go on using the port: %+v", plan.After)
+	}
+	defer lock(fmt.Sprintf("%s-port-%d", h.lab.id, svc.port))() // of the laptop, which all hosts share
+	command, ok := strings.CutPrefix(plan.After[i].Args["command"], "ssh ")
+	if !ok || !strings.Contains(command, "<user>@") {
+		h.t.Fatalf("not a command: %+v", plan.After[i])
+	}
+	options := strings.Join(slices.DeleteFunc(h.sshArgs(""), func(a string) bool { return a == h.user+"@" }), " ")
+	h.laptop(fmt.Sprintf(`
+		ssh %s -o ExitOnForwardFailure=yes -N %s & trap "kill $!" EXIT
+		for i in 1 2 3 4 5 6 7 8 9 10; do if ( %s ) 2>/dev/null; then exit 0; fi; sleep 0.5; done; exit 1`,
+		options, strings.Replace(command, "<user>", h.user, 1), svc.at("127.0.0.1")))
+}

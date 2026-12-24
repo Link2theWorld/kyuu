@@ -8,7 +8,7 @@ RUN printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d && chmod 0755 /usr/sb
  && apt-get update -qq \
  && apt-get install -y -qq --no-install-recommends \
       systemd systemd-sysv dbus openssh-server sudo ufw iproute2 iptables nftables procps passwd \
-      curl ca-certificates openssl gnupg python3 cron
+      curl ca-certificates openssl gnupg python3 cron wireguard-tools
 RUN . /etc/os-release \
  && install -m 0755 -d /etc/apt/keyrings \
  && curl -fsSL "https://download.docker.com/linux/${ID}/gpg" -o /etc/apt/keyrings/docker.asc \
@@ -17,9 +17,18 @@ RUN . /etc/os-release \
  && apt-get install -y -qq --no-install-recommends docker-ce docker-ce-cli containerd.io docker-compose-plugin
 RUN apt-get install -y -qq --no-install-recommends redis-server postgresql mariadb-server nginx-light \
  && rm -f /usr/sbin/policy-rc.d
-RUN systemctl disable docker.service docker.socket containerd.service redis-server.service postgresql.service mariadb.service nginx.service ufw.service nftables.service 2>/dev/null; \
-    systemctl mask getty.target console-getty.service systemd-logind.service systemd-udevd.service systemd-resolved.service \
-      apt-daily.timer apt-daily-upgrade.timer motd-news.timer e2scrub_all.timer fstrim.timer dpkg-db-backup.timer man-db.timer 2>/dev/null; \
+# systemctl stops at the first unit it does not know, so the units go one by one.
+RUN for u in docker.service docker.socket containerd.service redis-server.service postgresql.service mariadb.service nginx.service nftables.service; do \
+      systemctl disable "$u" 2>/dev/null || true; done; \
+    for u in getty.target console-getty.service systemd-logind.service systemd-udevd.service systemd-resolved.service \
+      apt-daily.timer apt-daily-upgrade.timer motd-news.timer e2scrub_all.timer fstrim.timer dpkg-db-backup.timer man-db.timer; do \
+      systemctl mask "$u" 2>/dev/null || true; done; \
     : > /etc/machine-id; mkdir -p /run/sshd; ssh-keygen -A; test -x /sbin/init && test -x /usr/bin/docker && test -x /usr/sbin/sshd
+# The lab has no way out: packages that a fix installs come from the image.
+RUN mkdir /opt/repo && cd /opt/repo && apt-get download -qq sudo nftables \
+ && for f in *.deb; do dpkg-deb -f "$f"; \
+      printf 'Filename: ./%s\nSize: %s\nSHA256: %s\n\n' "$f" "$(stat -c %s "$f")" "$(sha256sum "$f" | cut -d' ' -f1)"; done > Packages \
+ && rm -rf /etc/apt/sources.list /etc/apt/sources.list.d/* /var/lib/apt/lists/* \
+ && echo 'deb [trusted=yes] file:/opt/repo ./' > /etc/apt/sources.list && apt-get update -qq && apt-get install -qq --reinstall sudo nftables
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
