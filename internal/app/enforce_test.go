@@ -34,6 +34,7 @@ type recordingHostChannel struct {
 	onChange  func(change string) // before a server changes
 	reqs      []string
 	rules     map[string]map[string]containment.EnforceRequest // by server and action
+	trials    map[string]bool                                  // actions that were not renewed yet
 }
 
 func (h *recordingHostChannel) Name() string { return "recording_host" }
@@ -56,7 +57,12 @@ func (h *recordingHostChannel) Enforce(_ context.Context, targetID string, req c
 	if req.Port != 0 {
 		line += fmt.Sprintf(" %d", req.Port)
 	}
-	if req.Op != containment.EnforceList {
+	endsTrial := req.Op == containment.EnforceRenew && h.trials[req.ID]
+	if h.trials == nil {
+		h.trials = make(map[string]bool)
+	}
+	h.trials[req.ID] = req.Op == containment.EnforceApply
+	if req.Op != containment.EnforceList && !endsTrial {
 		if h.onChange != nil {
 			h.onChange(line)
 		}
@@ -87,7 +93,7 @@ func (h *recordingHostChannel) Enforce(_ context.Context, targetID string, req c
 	return rc, nil
 }
 
-// requests lists the changes the servers were asked for.
+// requests lists the changes the servers were asked for, an action and the end of its trial as one.
 func (h *recordingHostChannel) requests() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()

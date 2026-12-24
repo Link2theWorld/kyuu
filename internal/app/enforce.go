@@ -60,6 +60,7 @@ type enforcementRuntime struct {
 	defaultTTL time.Duration
 	edge       bool
 	aiApps     bool
+	httpClient *http.Client
 }
 
 func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOptions) (*enforcementRuntime, error) {
@@ -108,6 +109,7 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 		oob:        &oobDirectory{m: matcher},
 		defaultTTL: defTTL,
 		edge:       cfg.Cloudflare.WAF.Enabled,
+		httpClient: g.HTTPClient,
 	}
 	fail := func(err error) (*enforcementRuntime, error) {
 		_ = st.Close()
@@ -184,6 +186,7 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 		Host:        host,
 		Edge:        edge,
 		AIApps:      aiApps,
+		Sites:       rt.requestSites,
 		OffTargets:  targetIDs,
 		DraftDir:    filepath.Join(filepath.Dir(cfg.Storage.DBPath), enforcementDraftDirName),
 		Actor:       enforcementActor,
@@ -410,6 +413,8 @@ func renderEnforcementOutcome(o containment.EnforcementOutcome) string {
 		return fmt.Sprintf(" KYUU enforce · approval needed · %s %s · %s · %s · kyuu enforce approve %s", r.Kind, r.Subject, where, r.Reason, r.ID)
 	case containment.EventFailed:
 		return fmt.Sprintf(" KYUU enforce · failed · %s %s · %s · %s", r.Kind, r.Subject, where, r.ID)
+	case containment.EventUndone:
+		return fmt.Sprintf(" KYUU enforce · undone · %s %s · %s · %s · %s", r.Kind, r.Subject, where, core.SanitizeUntrustedText(r.Error, 160), r.ID)
 	case containment.EventUnconfirmed:
 		return fmt.Sprintf(" KYUU enforce · no answer · %s %s · %s · looked up again every minute · %s", r.Kind, r.Subject, where, r.ID)
 	default:

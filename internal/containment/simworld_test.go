@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -33,9 +35,15 @@ type simServer struct {
 	// answer gets lost after the change.
 	down, hang   bool
 	refuse, lose int
-	// during runs once, after the next change and before its answer.
-	during func()
-	last   map[EnforceOp]EnforceRequest
+	// lost: the answer to the next request of this kind gets lost, and with false the request does too.
+	lost map[EnforceOp]bool
+	// during runs once, after the next request of its kind and before the answer.
+	during map[EnforceOp]func()
+	// cutsOff tells whether the rules of a request keep KYUU from the server.
+	cutsOff func(EnforceRequest) bool
+	// sites answer with an HTTP status, which can depend on the rules in effect. 0 is no answer.
+	sites map[string]func(rules []EnforceRequest) int
+	last  map[EnforceOp]EnforceRequest
 	// unlimited counts the requests without a time limit.
 	unlimited int
 }
@@ -71,6 +79,34 @@ func (w *simWorld) wait(d time.Duration) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.now = w.now.Add(d)
+}
+
+// visit requests the sites of a server.
+func (w *simWorld) visit(_ context.Context, server string) map[string]int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	s := w.servers[server]
+	if s == nil {
+		return nil
+	}
+	out := make(map[string]int)
+	for site, status := range s.sites {
+		if out[site] = status(w.requests(s)); s.down || s.hang {
+			out[site] = 0
+		}
+	}
+	return out
+}
+
+// requests lists the requests whose rules are in effect.
+func (w *simWorld) requests(s *simServer) []EnforceRequest {
+	var out []EnforceRequest
+	for _, id := range slices.Sorted(maps.Keys(s.rules)) {
+		if r := s.rules[id]; r.have > 0 && w.now.Before(r.ends) {
+			out = append(out, r.req)
+		}
+	}
+	return out
 }
 
 func (w *simWorld) Name() string { return "simulated" }
@@ -111,8 +147,8 @@ func (w *simWorld) Enforce(ctx context.Context, target string, req EnforceReques
 		return EnforceReceipt{}, ctx.Err()
 	}
 	rc, err := w.answer(target, s, req, clock)
-	during := s.during
-	s.during = nil
+	during := s.during[req.Op]
+	delete(s.during, req.Op)
 	w.mu.Unlock()
 	if during != nil {
 		during()
@@ -122,7 +158,9 @@ func (w *simWorld) Enforce(ctx context.Context, target string, req EnforceReques
 
 // answer changes the server as the script does, and returns what KYUU hears of it.
 func (w *simWorld) answer(target string, s *simServer, req EnforceRequest, clock time.Time) (EnforceReceipt, error) {
-	if s.down {
+	arrives, lost := s.lost[req.Op]
+	delete(s.lost, req.Op)
+	if s.down || lost && !arrives || s.cutsOff != nil && slices.ContainsFunc(w.requests(s), s.cutsOff) {
 		return EnforceReceipt{}, fmt.Errorf("kyuu-enforce on %s: %w", target, errors.New("i/o timeout"))
 	}
 	rc := EnforceReceipt{Op: string(req.Op), Status: "ok", ID: req.ID, Backend: "nftables", Families: "4,6"}
@@ -155,11 +193,93 @@ func (w *simWorld) answer(target string, s *simServer, req EnforceRequest, clock
 			rc.InspectRules = append(rc.InspectRules, EnforceInspectedRule{ID: id, Expires: enforceTime(r.req.Expires)})
 		}
 	}
-	if s.lose > 0 {
-		s.lose--
+	if s.lose > 0 || lost {
+		s.lose = max(s.lose-1, 0)
 		return EnforceReceipt{}, fmt.Errorf("kyuu-enforce on %s: %w", target, errors.New("connection reset by peer"))
 	}
 	return rc, nil
+}
+
+// mortal is what one process of KYUU has of the world. After its death nothing that it still does has any effect.
+type mortal struct {
+	store *memEnforcementStore
+	world *simWorld
+	dead  atomic.Bool
+}
+
+// mortal lets the Enforcer of the harness be a process that can die.
+func (h *enforceHarness) mortal() *mortal {
+	m := &mortal{store: h.store, world: h.simWorld}
+	h.e.cfg.Store, h.e.cfg.Host, h.e.cfg.Sites = m, m, func(ctx context.Context, server string) map[string]int {
+		m.live()
+		return m.world.visit(ctx, server)
+	}
+	return m
+}
+
+// run waits until f is done, or the process is dead.
+func (m *mortal) run(f func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	<-done
+}
+
+func (m *mortal) live() {
+	if m.dead.Load() {
+		runtime.Goexit()
+	}
+}
+
+func (m *mortal) die() {
+	m.dead.Store(true)
+	runtime.Goexit()
+}
+
+func (m *mortal) Name() string { return m.world.Name() }
+
+func (m *mortal) Available(target string) bool {
+	m.live()
+	return m.world.Available(target)
+}
+
+func (m *mortal) Enforce(ctx context.Context, target string, req EnforceRequest) (EnforceReceipt, error) {
+	m.live()
+	rc, err := m.world.Enforce(ctx, target, req)
+	m.live()
+	return rc, err
+}
+
+func (m *mortal) PutEnforcementRecord(ctx context.Context, rec core.EnforcementRecord) error {
+	m.live()
+	return m.store.PutEnforcementRecord(ctx, rec)
+}
+
+func (m *mortal) SwapEnforcementRecord(ctx context.Context, rec, prev core.EnforcementRecord) (bool, error) {
+	m.live()
+	return m.store.SwapEnforcementRecord(ctx, rec, prev)
+}
+
+func (m *mortal) GetEnforcementRecord(ctx context.Context, id string) (core.EnforcementRecord, error) {
+	m.live()
+	return m.store.GetEnforcementRecord(ctx, id)
+}
+
+func (m *mortal) ListEnforcementRecords(ctx context.Context, f core.EnforcementFilter) ([]core.EnforcementRecord, error) {
+	m.live()
+	return m.store.ListEnforcementRecords(ctx, f)
+}
+
+func (m *mortal) EnforcementState(ctx context.Context, key string) (string, error) {
+	m.live()
+	return m.store.EnforcementState(ctx, key)
+}
+
+func (m *mortal) SetEnforcementState(ctx context.Context, key, value string) error {
+	m.live()
+	return m.store.SetEnforcementState(ctx, key, value)
 }
 
 // reboot takes all rules away, as does `nft flush ruleset`.

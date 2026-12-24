@@ -97,54 +97,11 @@ func (e *Enforcer) openActions(ctx context.Context) ([]core.EnforcementRecord, e
 // check reads the rules on a server and compares them with the records. What is missing is added with the same ID and
 // the same expiry, what no open action asks for is removed. The rules of others are not looked at.
 func (e *Enforcer) check(ctx context.Context, server string) (rep EnforcementReport) {
-	ctx, cancel := context.WithTimeout(ctx, checkLimit)
-	defer cancel()
 	e.checked.Store(server, true)
 	ck := e.lastCheck(ctx, server)
 	before := ck.Error
 	ck.Tried, ck.Error = e.now(), ""
-	fixed := make(map[string]bool)
-	for {
-		rc, err := e.ask(ctx, server, EnforceRequest{Op: EnforceList})
-		if err != nil {
-			ck.Error = err.Error()
-			break
-		}
-		// The rules come first: an action is stored before its rules are sent, so rules without a record are not new.
-		recs, err := e.openActions(ctx)
-		if err != nil {
-			ck.Error = err.Error()
-			break
-		}
-		mode, err := e.EffectiveMode(ctx)
-		if err != nil {
-			ck.Error = err.Error()
-			break
-		}
-		fixes := e.compare(&ck, rc, recs, mode)
-		if len(fixes) == 0 {
-			break
-		}
-		for _, f := range fixes {
-			if fixed[f.id] {
-				ck.Error = f.id + ": the rules do not stay as they were put"
-				continue
-			}
-			fixed[f.id] = true
-			ev, rec, err := f.run(ctx)
-			if err != nil {
-				ck.Error = err.Error()
-			}
-			if ev != "" {
-				rep.Outcomes = append(rep.Outcomes, EnforcementOutcome{Event: ev, Record: rec})
-			}
-			if errors.Is(err, errNoAnswer) {
-				break
-			}
-		}
-		if ck.Error != "" {
-			break
-		}
+	for fixed := make(map[string]bool); e.checkOnce(ctx, &ck, fixed, &rep); {
 	}
 	ck.Error = core.SanitizeUntrustedText(ck.Error, 240)
 	if err := e.saveCheck(ctx, ck); err != nil {
@@ -156,10 +113,55 @@ func (e *Enforcer) check(ctx context.Context, server string) (rep EnforcementRep
 	return rep
 }
 
+// checkOnce corrects what differs and reports whether the server has to be read again. fixed are the actions that were
+// corrected before.
+func (e *Enforcer) checkOnce(ctx context.Context, ck *ServerCheck, fixed map[string]bool, rep *EnforcementReport) bool {
+	limited, cancel := context.WithTimeout(ctx, checkLimit)
+	defer cancel()
+	rc, err := e.ask(limited, ck.Server, EnforceRequest{Op: EnforceList})
+	var recs []core.EnforcementRecord
+	if err == nil {
+		// The rules come first: an action is stored before its rules are sent, so rules without a record are not new.
+		recs, err = e.openActions(limited)
+	}
+	var mode Mode
+	if err == nil {
+		mode, err = e.EffectiveMode(limited)
+	}
+	if err != nil {
+		ck.Error = err.Error()
+		return false
+	}
+	fixes := e.compare(ck, rc, recs, mode)
+	for _, f := range fixes {
+		if fixed[f.id] {
+			ck.Error = f.id + ": the rules do not stay as they were put"
+			continue
+		}
+		fixed[f.id] = true
+		within := limited
+		if f.trial {
+			within = ctx // it has a limit of its own
+		}
+		ev, rec, err := f.run(within)
+		if err != nil {
+			ck.Error = err.Error()
+		}
+		if ev != "" {
+			rep.Outcomes = append(rep.Outcomes, EnforcementOutcome{Event: ev, Record: rec})
+		}
+		if errors.Is(err, errNoAnswer) {
+			break
+		}
+	}
+	return len(fixes) > 0 && ck.Error == ""
+}
+
 // fix makes the server and one action agree. It returns the event to report and the record afterwards.
 type fix struct {
-	id  string
-	run func(ctx context.Context) (string, core.EnforcementRecord, error)
+	id    string
+	trial bool // it begins the trial of the action
+	run   func(ctx context.Context) (string, core.EnforcementRecord, error)
 }
 
 // compare counts what the records and the server have, and returns what has to be done about the difference.
@@ -180,11 +182,16 @@ func (e *Enforcer) compare(ck *ServerCheck, rc EnforceReceipt, recs []core.Enfor
 		if rec.TargetID != ck.Server {
 			continue // one machine can have two names
 		}
+		if rec.OnTrial() && e.underWay(rec) {
+			continue // nothing is decided yet
+		}
 		if a.State != "" && a.State != RulesEnded {
 			ck.Rules++
 		}
 		holds := a.State == RulesInEffect || a.State == RulesOld
-		wanted := rec.Undo == nil && !ended(rec, now) && a.State != RulesEnded
+		// Rules with another expiry are of an earlier request: the one that extends them did not arrive.
+		over := a.State == RulesEnded && a.Expires == expiryOf(rec)
+		wanted := rec.Undo == nil && !ended(rec, now) && !over
 		if wanted {
 			ck.Ledger++
 		}
@@ -192,7 +199,7 @@ func (e *Enforcer) compare(ck *ServerCheck, rc EnforceReceipt, recs []core.Enfor
 			ck.Differ++
 		}
 		if run := e.fixFor(rec, a, wanted, holds, mode); run != nil {
-			fixes = append(fixes, fix{rec.ID, run})
+			fixes = append(fixes, fix{rec.ID, rec.OnTrial(), run})
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(rules)) {
@@ -201,11 +208,19 @@ func (e *Enforcer) compare(ck *ServerCheck, rc EnforceReceipt, recs []core.Enfor
 			ck.Rules++
 			ck.Differ++
 		}
-		fixes = append(fixes, fix{id, func(ctx context.Context) (string, core.EnforcementRecord, error) {
+		fixes = append(fixes, fix{id: id, run: func(ctx context.Context) (string, core.EnforcementRecord, error) {
 			return e.fixStray(ctx, ck.Server, a)
 		}})
 	}
 	return fixes
+}
+
+// expiryOf is the expiry by which kyuu-enforce lists the rules of an action.
+func expiryOf(rec core.EnforcementRecord) string {
+	if t := serverExpiry(rec); t != nil {
+		return enforceTime(*t)
+	}
+	return ""
 }
 
 func (e *Enforcer) fixFor(rec core.EnforcementRecord, a HostAction, wanted, holds bool, mode Mode) func(context.Context) (string, core.EnforcementRecord, error) {
@@ -225,17 +240,31 @@ func (e *Enforcer) fixFor(rec core.EnforcementRecord, a HostAction, wanted, hold
 	undo := e.expiry()
 	switch {
 	case !wanted:
+		if rec.OnTrial() && !ended(rec, e.now()) {
+			undo.Error = stoppedHalfWay
+		}
 		if rec.Undo != nil {
 			undo = *rec.Undo
 		}
 		return finish(undo)
+	case rec.OnTrial() && rec.Trial.Until == nil && adds(mode):
+		return func(ctx context.Context) (string, core.EnforcementRecord, error) {
+			c, err := DecodeCandidate(rec)
+			if err != nil {
+				return "", rec, err
+			}
+			ev, err := e.carryOut(ctx, &rec, c)
+			return ev, rec, err
+		}
+	case rec.OnTrial():
+		undo.Error = stoppedHalfWay
+		return finish(undo)
 	case a.State == "" && !adds(mode):
 		undo.Why, undo.Error = "vanished", "its rules were gone from the server, and mode "+string(mode)+" puts none back"
 		return finish(undo)
-	case a.State == RulesInEffect && rec.ExpiresAt != nil && a.Expires == enforceTime(*rec.ExpiresAt):
+	case a.State == RulesInEffect && a.Expires == expiryOf(rec):
 		if e.unfinished(rec) {
-			undo.Status, undo.Why, undo.Error = core.EnforcementFailed, "failed", stoppedHalfWay
-			return finish(undo)
+			return finish(e.halfWay())
 		}
 		if rec.Status == core.EnforcementActive && rec.Error == "" || missingReceipt(rec) != "" {
 			return nil
@@ -253,6 +282,10 @@ func (e *Enforcer) fixFor(rec core.EnforcementRecord, a HostAction, wanted, hold
 
 const stoppedHalfWay = "KYUU stopped while the action was under way"
 
+func (e *Enforcer) halfWay() core.EnforcementUndo {
+	return core.EnforcementUndo{Status: core.EnforcementFailed, Actor: e.cfg.Actor, Why: "failed", Error: stoppedHalfWay, QuietUntil: timePtr(e.now().Add(failedRetryAfter))}
+}
+
 // missingReceipt names a channel other than the server that has not answered.
 func missingReceipt(rec core.EnforcementRecord) string {
 	for _, leg := range rec.Channels {
@@ -263,9 +296,14 @@ func missingReceipt(rec core.EnforcementRecord) string {
 	return ""
 }
 
-// unfinished reports whether KYUU stopped between the channels of an action.
+// unfinished reports whether KYUU stopped between the channels of an action, or during its trial.
 func (e *Enforcer) unfinished(rec core.EnforcementRecord) bool {
-	return rec.Status == core.EnforcementApplying && missingReceipt(rec) != "" && e.now().Sub(rec.UpdatedAt) >= crashedAfter
+	return rec.Status == core.EnforcementApplying && (missingReceipt(rec) != "" || rec.OnTrial()) && !e.underWay(rec)
+}
+
+// underWay reports whether some part of KYUU can still be at work on an action that is stored as applying.
+func (e *Enforcer) underWay(rec core.EnforcementRecord) bool {
+	return rec.Error == "" && e.now().Sub(rec.UpdatedAt).Abs() < crashedAfter
 }
 
 // restore puts the rules of an open action on its server again.
@@ -452,7 +490,7 @@ func (e *Enforcer) finishElsewhere(ctx context.Context, recs []core.EnforcementR
 			undo.Error = "the server has no write channel any more, its rules were not looked at"
 			host = func() error { return nil }
 		case !ended(rec, e.now()):
-			undo.Status, undo.Why, undo.Error = core.EnforcementFailed, "failed", stoppedHalfWay
+			undo = e.halfWay()
 		}
 		if rec.Undo != nil {
 			undo = *rec.Undo

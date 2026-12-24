@@ -200,6 +200,7 @@ func (h *enforceHarness) enforcer(mode Mode, rules core.EnforcementRules) *Enfor
 		Store:       h.store,
 		Ledger:      h.ledger,
 		Host:        h.simWorld,
+		Sites:       h.visit,
 		Edge:        h.edge,
 		AIApps:      h.ai,
 		OffTargets:  append(slices.Collect(maps.Keys(h.servers)), "lab"),
@@ -211,6 +212,7 @@ func (h *enforceHarness) enforcer(mode Mode, rules core.EnforcementRules) *Enfor
 	if err != nil {
 		h.t.Fatalf("NewEnforcer: %v", err)
 	}
+	e.pause = 0
 	return e
 }
 
@@ -534,7 +536,7 @@ func TestEnforcerFailedLegUndoesCompletedLegs(t *testing.T) {
 	if rec.Status != core.EnforcementFailed || !strings.Contains(rec.Error, "edge") || !rec.ExpiresAt.Equal(h.now.Add(time.Hour)) {
 		t.Fatalf("failed record: %+v", rec)
 	}
-	if strings.Join(h.reqs, ",") != "web-1 apply "+rec.ID+",web-1 rollback "+rec.ID {
+	if strings.Join(h.reqs, ",") != "web-1 list,web-1 apply "+rec.ID+",web-1 rollback "+rec.ID {
 		t.Fatalf("host leg must be undone: %v", h.reqs)
 	}
 	if !strings.Contains(strings.Join(h.ledgerActions(), ","), LedgerEnforcementFailed) {
@@ -551,7 +553,8 @@ func TestEnforcerFailedLegUndoesCompletedLegs(t *testing.T) {
 	}
 
 	// A refusal from kyuu-enforce fails the action without touching the edge.
-	h.servers["web-1"].refuse = 1
+	web := h.servers["web-1"]
+	web.during = map[EnforceOp]func(){EnforceList: func() { web.refuse = 1 }}
 	rep = h.process(portCand("web-1", "ollama", 11434, core.RiskHigh, true))
 	if rep.Outcomes[0].Event != EventFailed || !strings.Contains(rep.Outcomes[0].Record.Error, "host") {
 		t.Fatalf("host refusal: %+v", rep.Outcomes)

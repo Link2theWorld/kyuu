@@ -225,11 +225,11 @@ func TestTwoProcessesOneServer(t *testing.T) {
 	terminal := h.enforcer(ModeAuto, core.EnforcementRules{})
 
 	// A stop while serve waits for the answer to its request.
-	h.servers["web-1"].during = func() {
+	h.servers["web-1"].during = map[EnforceOp]func(){EnforceApply: func() {
 		if rep, err := terminal.Off(ctx, "cli:alice"); err != nil || len(rep.Errors) != 0 {
 			t.Errorf("%+v %v", rep, err)
 		}
-	}
+	}}
 	rep := h.process(blockCand("web-1", "203.0.113.7", true, false))
 	if len(openRecords(t, h.store)) != 0 || len(h.inEffect("web-1")) != 0 {
 		t.Fatalf("after the stop: %v in effect, %+v", h.inEffect("web-1"), rep)
@@ -240,14 +240,14 @@ func TestTwoProcessesOneServer(t *testing.T) {
 
 	// The undo of a person arrives before the request that it undoes.
 	h.wait(time.Hour)
-	h.servers["web-1"].during = func() {
+	h.servers["web-1"].during = map[EnforceOp]func(){EnforceApply: func() {
 		rec := openRecords(t, h.store)[0]
 		h.servers["web-1"].rules = map[string]*simRules{}
 		if _, err := terminal.Rollback(ctx, rec.ID, "cli:alice"); err != nil {
 			t.Error(err)
 		}
 		h.servers["web-1"].rules[rec.ID] = &simRules{req: h.servers["web-1"].last[EnforceApply], have: 2, total: 2, ends: h.now.Add(24 * time.Hour)}
-	}
+	}}
 	h.process(blockCand("web-1", "203.0.113.8", true, false))
 	if got := h.inEffect("web-1"); len(got) != 0 || len(openRecords(t, h.store)) != 0 {
 		t.Fatalf("after the undo: %v in effect", got)
@@ -257,11 +257,11 @@ func TestTwoProcessesOneServer(t *testing.T) {
 	port := portCand("web-1", "ollama", 11434, core.RiskHigh, true)
 	h.process(port)
 	h.wait(25 * time.Hour)
-	h.servers["web-1"].during = func() {
+	h.servers["web-1"].during = map[EnforceOp]func(){EnforceRollback: func() {
 		if _, err := terminal.ExpireDue(ctx); err != nil {
 			t.Error(err)
 		}
-	}
+	}}
 	h.minute()
 	if n := countLedger(t, h, LedgerEnforcementExpired); n != 1 || len(openRecords(t, h.store)) != 0 {
 		t.Fatalf("%d entries for one expiry, open %d", n, len(openRecords(t, h.store)))

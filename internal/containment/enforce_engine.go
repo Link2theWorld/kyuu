@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -58,6 +59,8 @@ const (
 	EventUnconfirmed = "unconfirmed"
 	// EventCorrected: a check made the server agree with the records.
 	EventCorrected = "corrected"
+	// EventUndone: KYUU took its own action back, because the server got worse during the trial.
+	EventUndone = "undone"
 )
 
 // EnforcementStateModeOverride is the runtime state key set by `kyuu enforce off` and SetMode.
@@ -96,6 +99,8 @@ type EnforcerConfig struct {
 	Host        HostChannel
 	Edge        EdgeMitigationDriver
 	AIApps      AIAppDriver
+	// Sites requests the sites of a server the way a visitor does and returns the HTTP status of each URL, 0 for no answer.
+	Sites func(ctx context.Context, server string) map[string]int
 	// OffTargets lists targets whose KYUU chains `off` removes.
 	OffTargets []string
 	DraftDir   string
@@ -125,6 +130,7 @@ type Enforcer struct {
 	mu       sync.Mutex
 	noticeMu sync.Mutex
 	checked  sync.Map // the servers that this process has compared with the records
+	pause    time.Duration
 }
 
 // EnforcementOutcome is the result of processing one candidate.
@@ -199,7 +205,7 @@ func NewEnforcer(cfg EnforcerConfig) (*Enforcer, error) {
 	if strings.TrimSpace(cfg.Actor) == "" {
 		cfg.Actor = "kyuu-enforcement"
 	}
-	return &Enforcer{cfg: cfg}, nil
+	return &Enforcer{cfg: cfg, pause: lookPause}, nil
 }
 
 func newEnforceID() string {
@@ -480,6 +486,17 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 	rec.Actor = strings.TrimSpace(w.actor)
 	actor := firstNonEmpty(rec.Actor, e.cfg.Actor)
 	rec.Status, rec.ExpiresAt = plannedStatus(mode, d, len(legs) > 0), timePtr(now.Add(ttl))
+	byItself := rec.Actor == "" || isKYUUIdentity(rec.Actor)
+	if byItself && rec.Status == core.EnforcementActive {
+		why, err := e.asksFirst(ctx, &rec, legs)
+		if err != nil {
+			return nil, err
+		}
+		if why != "" {
+			d = decide(VerdictAsk, why, "")
+			rec.Status, rec.Verdict, rec.Reason, rec.Rule = core.EnforcementPending, string(d.Verdict), d.Reason, ""
+		}
+	}
 	if rec.Status != core.EnforcementRefused {
 		rec.DraftDir = e.writeDrafts(rec, c)
 	}
@@ -507,6 +524,9 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 		}
 		if b := strings.TrimSpace(w.backend); b != "" {
 			rec.Receipts = map[string]string{receiptAskedBackend: b}
+		}
+		if byItself && !slices.Contains(legs, LegAIApp) {
+			rec.Trial = &core.EnforcementTrial{}
 		}
 		// The ledger comes first: nothing is sent that it does not have.
 		if err := e.ledger(LedgerEnforcementDispatched, actor, rec, map[string]string{"op": "apply", "channels": strings.Join(legs, ",")}); err != nil {
@@ -669,7 +689,7 @@ func (e *Enforcer) Approve(ctx context.Context, idOrPrefix, actor, channel strin
 		ttl = min(rec.RuleTTL, e.cfg.MaxTTL)
 	}
 	if err := e.change(ctx, &rec, func(r *core.EnforcementRecord) {
-		r.Status, r.Actor, r.Channels, r.Error, r.ExpiresAt = core.EnforcementApplying, actor, legs, "", nil
+		r.Status, r.Actor, r.Channels, r.Error, r.ExpiresAt, r.Trial = core.EnforcementApplying, actor, legs, "", nil, nil
 		if c.Expiring() {
 			r.ExpiresAt = timePtr(now.Add(ttl))
 		}

@@ -76,7 +76,7 @@ func TestAutomaticModeOnlyBlocksAddresses(t *testing.T) {
 			}
 		}
 	}
-	if len(h.reqs) != 1 {
+	if strings.Count(strings.Join(h.reqs, "\n"), " apply ") != 1 {
 		t.Errorf("requests: %v", h.reqs)
 	}
 }

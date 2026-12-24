@@ -102,11 +102,11 @@ func (e *Enforcer) ask(ctx context.Context, server string, req EnforceRequest) (
 	return rc, refusal{err}
 }
 
-// hostRequest is the request that puts c into effect on its server until the expiry of rec.
+// hostRequest is the request that puts c into effect on its server.
 func (e *Enforcer) hostRequest(rec core.EnforcementRecord, c Candidate, op EnforceOp) EnforceRequest {
 	req := EnforceRequest{Op: op, ID: rec.ID, Kind: c.Kind, Backend: rec.Receipts[receiptAskedBackend]}
-	if rec.ExpiresAt != nil {
-		req.Expires = *rec.ExpiresAt
+	if ends := serverExpiry(rec); ends != nil {
+		req.Expires = *ends
 	}
 	switch c.Kind {
 	case ActionRestrictServicePort:
@@ -232,9 +232,15 @@ func (e *Enforcer) undoLeg(ctx context.Context, leg string, rec core.Enforcement
 	return fmt.Errorf("%w: %s", ErrEnforcementNoChannel, leg)
 }
 
-// carryOut sends an action whose record is stored as applying to its channels.
+// carryOut sends an action whose record is stored as applying to its channels. An action on trial gets its full life when
+// the server answers as before.
 func (e *Enforcer) carryOut(ctx context.Context, rec *core.EnforcementRecord, c Candidate) (string, error) {
+	receipts := maps.Clone(rec.Receipts)
+	if receipts == nil {
+		receipts = make(map[string]string)
+	}
 	giveUp := func(cause error, gone []string) (string, error) {
+		rec.Receipts = receipts
 		err := e.end(ctx, rec, core.EnforcementUndo{
 			Status: core.EnforcementFailed, Actor: rec.Actor, Why: "failed", Error: core.SanitizeUntrustedText(cause.Error(), 240),
 			QuietUntil: timePtr(e.now().Add(failedRetryAfter)), Gone: gone,
@@ -248,58 +254,94 @@ func (e *Enforcer) carryOut(ctx context.Context, rec *core.EnforcementRecord, c 
 	if err != nil {
 		return giveUp(err, rec.Channels)
 	}
-	receipts := maps.Clone(rec.Receipts)
-	if receipts == nil {
-		receipts = make(map[string]string)
+	var unsure error // the server gave no answer: the next check finds out
+	trial, work := rec.OnTrial(), ctx
+	if trial {
+		limited, cancel := context.WithTimeout(ctx, trialLimit)
+		defer cancel()
+		work = limited
+		unsure = e.beginTrial(work, rec, c)
+		switch {
+		case errors.Is(unsure, errRecordChanged):
+			if now, err := e.cfg.Store.GetEnforcementRecord(context.WithoutCancel(ctx), rec.ID); err == nil {
+				*rec = now
+			}
+			if rec.Open() && rec.Undo == nil {
+				return "", nil // another part of KYUU carries it out
+			}
+			return EventFailed, unsure
+		case errors.As(unsure, new(refusal)):
+			return giveUp(unsure, rec.Channels)
+		}
 	}
-	var unsure error
-	for i, leg := range rec.Channels {
-		meta, err := e.applyLeg(ctx, leg, *rec, c)
-		if err == nil {
-			maps.Copy(receipts, meta)
-			continue
+	if !trial || unsure == nil {
+		for i, leg := range rec.Channels {
+			if receipts[leg+".driver"] != "" {
+				continue // done before a trial that begins again
+			}
+			meta, err := e.applyLeg(work, leg, *rec, c)
+			if err == nil {
+				if leg != LegHost || !trial {
+					maps.Copy(receipts, meta)
+				}
+				continue
+			}
+			refused := errors.As(err, new(refusal))
+			err = fmt.Errorf("%s: %w", leg, err)
+			if leg == LegHost && !refused {
+				unsure = err
+				continue
+			}
+			gone := rec.Channels[i+1:]
+			if refused {
+				gone = rec.Channels[i:]
+			}
+			return giveUp(err, gone)
 		}
-		refused := errors.As(err, new(refusal))
-		err = fmt.Errorf("%s: %w", leg, err)
-		if leg == LegHost && !refused {
-			unsure = err // the next check finds out
-			continue
+		if trial {
+			var event string
+			if event, unsure, err = e.endTrial(ctx, work, rec, c, receipts); event != "" {
+				return event, err
+			}
 		}
-		rec.Receipts = receipts
-		gone := rec.Channels[i+1:]
-		if refused {
-			gone = rec.Channels[i:]
-		}
-		return giveUp(err, gone)
 	}
-	open, err := e.changeOpen(ctx, rec, func(r *core.EnforcementRecord) {
-		r.Receipts = receipts
-		if r.Undo != nil {
-			return
-		}
+	ours, err := e.keep(ctx, rec, receipts, func(r *core.EnforcementRecord) {
 		if r.Status, r.Error = core.EnforcementActive, ""; unsure != nil {
 			r.Status, r.Error = core.EnforcementApplying, core.SanitizeUntrustedText(unsure.Error(), 240)
 		}
 	})
-	if !open || rec.Undo != nil {
-		// Somebody ended the action while the request was under way, and their undo may have been faster.
-		sent := *rec
-		sent.Receipts = receipts
-		var errs []error
-		for _, leg := range rec.Channels {
-			errs = append(errs, e.undoLeg(ctx, leg, sent))
-		}
-		return EventFailed, errors.Join(append(errs, fmt.Errorf("%w: %s", errRecordChanged, rec.ID))...)
-	}
-	if err != nil {
+	switch {
+	case !ours:
+		return EventFailed, err
+	case err != nil:
 		return EventUnconfirmed, err
-	}
-	if unsure != nil {
+	case unsure != nil:
 		return EventUnconfirmed, errors.Join(fmt.Errorf("containment: %w", unsure), e.ledger(LedgerEnforcementUnconfirmed, rec.Actor, *rec, nil))
 	}
 	err = e.ledger(LedgerEnforcementExecuted, rec.Actor, *rec, map[string]string{"channels": strings.Join(rec.Channels, ",")})
 	e.notify(ctx, *rec, "executed")
 	return EventExecuted, err
+}
+
+// keep stores what the requests of carryOut have brought about. When somebody ended the action meanwhile it reports false.
+// Their undo may have come before the last request, so it is repeated.
+func (e *Enforcer) keep(ctx context.Context, rec *core.EnforcementRecord, receipts map[string]string, edit func(*core.EnforcementRecord)) (ours bool, err error) {
+	open, err := e.changeOpen(ctx, rec, func(r *core.EnforcementRecord) {
+		r.Receipts = maps.Clone(receipts)
+		if ours = r.Undo == nil; ours {
+			edit(r)
+		}
+	})
+	if open && ours {
+		return true, err
+	}
+	sent := *rec
+	sent.Receipts = receipts
+	errs := []error{fmt.Errorf("%w: %s", errRecordChanged, rec.ID)}
+	for _, leg := range rec.Channels {
+		errs = append(errs, e.undoLeg(ctx, leg, sent))
+	}
+	return false, errors.Join(errs...)
 }
 
 // renew extends the rules on the server first. When the record cannot follow, the next check shortens the rules again.

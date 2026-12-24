@@ -3,6 +3,7 @@ package containment
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -157,8 +158,8 @@ func TestHotDeployAutoModeReusesOnlyForAutomaticDefense(t *testing.T) {
 	if err != nil || second.Status != "applied" || !second.Reused || second.ActionID != first.ActionID {
 		t.Fatalf("second: %+v %v", second, err)
 	}
-	if len(h.reqs) != 1 {
-		t.Fatalf("the host got the same block %d times: %v", len(h.reqs), h.reqs)
+	if n := strings.Count(strings.Join(h.reqs, ","), "apply"); n != 1 {
+		t.Fatalf("the host got the same block %d times: %v", n, h.reqs)
 	}
 	req.Actor, req.TTL = "cli:operator", 48*time.Hour
 	person, err := ctrl.HotDeployFirewallRule(ctx, req)

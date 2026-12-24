@@ -366,6 +366,8 @@ type EnforcementRecord struct {
 	RenewedAt *time.Time `json:"renewed_at,omitempty"`
 	// RuleTTL is the lifetime asked for when the action was queued. Zero means default_ttl.
 	RuleTTL time.Duration `json:"rule_ttl,omitempty"`
+	// Trial is set for an action that KYUU took by itself on the firewall of a server.
+	Trial *EnforcementTrial `json:"trial,omitempty"`
 	// Undo is set while the action is being ended. Until every channel has confirmed, the action keeps its status.
 	Undo *EnforcementUndo `json:"undo,omitempty"`
 }
@@ -373,6 +375,32 @@ type EnforcementRecord struct {
 // Open reports whether something of the action can be in effect. An action that was sent and never confirmed counts.
 func (r EnforcementRecord) Open() bool {
 	return r.Status == EnforcementApplying || r.Status == EnforcementActive
+}
+
+// Results of a trial.
+const (
+	TrialPassed = "passed"
+	TrialWorse  = "worse"
+)
+
+// EnforcementTrial is the first part of the life of an action that nobody asked for. Its rules end by themselves at Until,
+// unless KYUU finds before that the server answers as it did.
+type EnforcementTrial struct {
+	// Until is nil as long as nothing was sent.
+	Until *time.Time `json:"until,omitempty"`
+	// Before and After hold how the server answered: "login" with "ok", and its sites with their HTTP status. What gave no
+	// answer is empty.
+	Before map[string]string `json:"before,omitempty"`
+	After  map[string]string `json:"after,omitempty"`
+	// NotChecked names what KYUU cannot look at on this server: "login", "sites".
+	NotChecked []string `json:"not_checked,omitempty"`
+	// Result is empty during the trial.
+	Result string `json:"result,omitempty"`
+}
+
+// OnTrial reports whether KYUU has not decided yet about an action that it took by itself.
+func (r EnforcementRecord) OnTrial() bool {
+	return r.Open() && r.Undo == nil && r.Trial != nil && r.Trial.Result == ""
 }
 
 // EnforcementUndo is the end of an action that some channel has not confirmed yet.
