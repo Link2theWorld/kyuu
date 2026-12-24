@@ -1198,61 +1198,6 @@ func containsFuzzMarkers(raw string) bool {
 	return ContainsFuzzMarkers(raw)
 }
 
-// ContainsFuzzMarkers reports whether raw contains common parameter-fuzzing or injection probe patterns.
-func ContainsFuzzMarkers(raw string) bool {
-	if raw == "" {
-		return false
-	}
-	lower := strings.ToLower(raw)
-	markers := []string{
-		"../", "..%2f", "' or ", "\" or ", "union select",
-		"${jndi:", "{{7*7}}", "<script", "__proto__", ";cat /etc/passwd",
-	}
-	for _, m := range markers {
-		if strings.Contains(lower, m) {
-			return true
-		}
-	}
-	return false
-}
-
-// ContainsExploitMarkers reports whether raw contains high-confidence active exploitation payloads
-// (SSRF metadata probing, RCE/shell command injection, LFI, SQLi timing/schema extraction, XXE, webshells).
-func ContainsExploitMarkers(raw string) bool {
-	if raw == "" {
-		return false
-	}
-	lower := strings.ToLower(raw)
-	markers := []string{
-		// Cloud metadata / SSRF
-		"169.254.169.254", "169.254.170.2", "metadata.google.internal", "100.100.100.200",
-		// Log4Shell / JNDI / Shellshock / SSTI / XXE
-		"${jndi:", "() { :;};", "<!entity ", "php://filter", "php://input", "expect://",
-		// LFI / secret file reads
-		"/etc/passwd", "/etc/shadow", "/proc/self/environ", "/proc/self/cmdline",
-		"..%252f", "..%c0%af",
-		// RCE / command injection / reverse shell / webshell
-		";id;", ";whoami", "|sh", "| sh", "|bash", "| bash", "/bin/sh", "/bin/bash",
-		"/dev/tcp/", "pty.spawn", "eval(base64_decode", "system($_", "passthru($_",
-		"curl ", "wget ",
-		// SQLi extraction / blind timing
-		"union select", "information_schema", "waitfor delay", "pg_sleep(", "sleep(", "benchmark(",
-	}
-	for _, m := range markers {
-		if strings.Contains(lower, m) {
-			// Guard curl/wget false positives: only treat as RCE when piped or chained with shell separators.
-			if m == "curl " || m == "wget " {
-				if strings.Contains(lower, "|") || strings.Contains(lower, ";") || strings.Contains(lower, "$(") || strings.Contains(lower, "`") {
-					return true
-				}
-				continue
-			}
-			return true
-		}
-	}
-	return false
-}
-
 func containsExploitHeaders(h http.Header) bool {
 	for k, vals := range h {
 		lk := strings.ToLower(strings.TrimSpace(k))

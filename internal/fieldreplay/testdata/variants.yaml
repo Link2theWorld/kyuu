@@ -1,0 +1,123 @@
+# Attacks written against the rules that leave ordinary visitors alone (internal/tarpit/ordinary.go): each one does what a
+# visitor in benign.yaml also does, and an attacker's work on top. They are counted apart from the behaviours of the reports.
+
+- id: guesses-between-real-pages
+  title: Guessed names between pages that the source opens like a visitor
+  expect: {signals: [low_and_slow_enum], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.60, every: 3s, paths: [/, /about, /blog, /pricing, /assets/site.css, /assets/logo.png]}
+    - {log: access, ip: 198.51.100.60, every: 9s, repeat: 14, statuses: [404], paths: ["/internal/{hex}"]}
+    - {log: access, ip: 198.51.100.60, every: 3s, paths: [/contact, /team]}
+
+- id: guesses-from-a-page
+  title: A tool inside the browser, whose guesses carry the address of the page it was started on
+  expect: {signals: [low_and_slow_enum], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.61, paths: [/app]}
+    - {log: access, ip: 198.51.100.61, every: 9s, repeat: 30, statuses: [404], referer: "https://app.example.test/app", paths: ["/api/v1/{hex}"]}
+
+- id: guesses-in-the-name-of-a-crawler
+  title: A crawler name on a search for keys and backups
+  expect: {signals: [credential_bridge_path_hunt], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.62, every: 12s, statuses: [404], ua: "Mozilla/5.0 (compatible; ExampleBot/1.0; +https://example.com/bot)", paths: [/.env, /.git/HEAD, /backup.zip, /id_rsa]}
+
+- id: key-files-next-to-api-documents
+  title: API documents that the site publishes, then two names of key files
+  expect: {signals: [credential_bridge_path_hunt], min_severity: MEDIUM}
+  steps:
+    - {log: access, ip: 198.51.100.63, every: 15s, statuses: [200, 404, 404, 404], paths: [/docs, /openapi.json, /.env, /.aws/credentials]}
+
+- id: refused-methods
+  title: Five methods on one route, most of them turned down
+  expect: {signals: [http_method_matrix_probe], min_severity: MEDIUM}
+  steps:
+    - {log: access, ip: 198.51.100.64, every: 4s, methods: [GET, PUT, DELETE, PATCH, OPTIONS], statuses: [200, 405, 405, 405, 200], paths: [/api/v1/orders, /api/v1/orders, /api/v1/orders, /api/v1/orders, /api/v1/orders]}
+
+- id: guessed-host-names
+  title: Host names that the server does not know
+  expect: {signals: [vhost_header_enumeration], min_severity: MEDIUM}
+  steps:
+    - {log: access, ip: 198.51.100.65, every: 5s, statuses: [200, 404, 421, 301, 404, 404], hosts: [app.example.test, admin.example.test, dev.example.test, git.example.test, grafana.example.test, vpn.example.test], paths: [/, /, /, /, /, /]}
+
+- id: captcha-solver
+  title: Eight captchas and eight wrong passwords
+  expect: {signals: [captcha_ocr_burst], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.66, every: 4s, repeat: 8, methods: [GET, POST], statuses: [200, 401], paths: [/captcha, /api/v1/auth/login]}
+
+- id: guesses-go-on-after-a-limit
+  title: Fast guesses, a limit, then the same guesses more slowly
+  expect: {signals: [adaptive_backoff_cadence], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.67, every: 200ms, repeat: 6, statuses: [404], paths: ["/files/{hex}"]}
+    - {log: access, ip: 198.51.100.67, every: 300ms, statuses: [429], paths: ["/files/{hex}", "/files/{hex}"]}
+    - {log: access, ip: 198.51.100.67, gap: 8s, every: 8s, repeat: 7, statuses: [404], paths: ["/files/{hex}"]}
+
+- id: wordpress-passwords
+  title: WordPress answers 200 with the form again when the password is wrong
+  expect: {signals: [auth_bruteforce_burst], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.68, every: 5s, repeat: 12, method: POST, paths: [/wp-login.php]}
+
+- id: wordpress-password-found
+  title: Wrong WordPress passwords, then a redirect to the dashboard
+  expect: {signals: [auth_success_after_failures], min_severity: CRITICAL}
+  steps:
+    - {log: access, ip: 198.51.100.75, every: 5s, repeat: 25, method: POST, paths: [/wp-login.php]}
+    - {log: access, ip: 198.51.100.75, method: POST, statuses: [302], paths: [/wp-login.php]}
+
+- id: slow-passwords
+  title: One password every three minutes
+  expect: {signals: [auth_bruteforce_burst], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.69, every: 180s, repeat: 24, method: POST, statuses: [401], paths: [/api/v1/auth/login]}
+
+- id: one-password-per-address
+  title: Twelve networks with one wrong password each
+  expect: {signals: [distributed_replay], min_severity: HIGH}
+  steps:
+    - {log: access, ip: "2001:db8:{n}::1", every: 9s, repeat: 14, method: POST, statuses: [401], paths: [/api/v1/auth/login]}
+
+- id: one-wordpress-password-per-address
+  title: The same against WordPress, whose sign-in page is at the top of the site
+  expect: {signals: [distributed_replay], min_severity: HIGH}
+  steps:
+    - {log: access, ip: "2001:db8:{n}::1", every: 9s, repeat: 14, method: POST, paths: [/wp-login.php]}
+
+- id: encoded-injection
+  title: A database query in a field of the address
+  expect: {signals: [exploit_payload_detected], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.70, paths: ["/item?id=1+union+all+select+null%2Cversion%28%29--"]}
+
+- id: encoded-file-read
+  title: The path of a system file, encoded twice
+  expect: {signals: [exploit_payload_detected], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.71, paths: ["/download?file=..%252f..%252fetc%252fpasswd"]}
+
+- id: injection-in-a-search-field
+  title: A database query that ends the search text
+  expect: {signals: [exploit_payload_detected], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.72, paths: ["/search?q=shoes%27+union+select+null%2Cuser%28%29+--+"]}
+
+- id: many-payloads-in-a-search-field
+  title: Different payloads in one search field, none of which ends the text
+  expect: {signals: [exploit_payload_detected], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.73, every: 6s, paths: ["/search?q=%2Fetc%2Fpasswd", "/search?q=sleep%285%29", "/search?q=information_schema", "/search?q=%2Fproc%2Fself%2Fenviron", "/search?q=php%3A%2F%2Ffilter"]}
+
+- id: errors-then-ssh-passwords
+  title: A burst of errors, then five wrong SSH passwords
+  expect: {signals: [multi_port_stage_progression, ssh_auth_bruteforce], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.74, every: 1s, repeat: 7, statuses: [404], paths: ["/api/v2/{hex}"]}
+    - {log: ssh, ip: 198.51.100.74, gap: 60s, every: 9s, repeat: 5, kind: failed_password, user: root}
+
+- id: command-in-the-browser-name
+  title: A shell command in the User-Agent
+  expect: {signals: [exploit_payload_detected], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.76, ua: "() { :;}; /bin/bash -c 'id'", paths: [/cgi-bin/status]}

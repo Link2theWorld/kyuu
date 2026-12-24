@@ -176,6 +176,7 @@ func matchCrawlerIdentity(uaLower string) string {
 // userAgentProfile holds the User-Agent markers of one request.
 type userAgentProfile struct {
 	crawler       string // claimed crawler identity from the embedded catalog
+	declaredBot   bool   // another crawler that names itself and gives the address of its operator
 	scanner       bool   // known scanner tooling
 	agentTooling  bool   // AI SDK or agent framework marker
 	harness       bool   // LLM harness or coding-agent CLI product token
@@ -294,6 +295,7 @@ func profileUserAgent(raw string) userAgentProfile {
 		crawler: matchCrawlerIdentity(uaLower),
 		scanner: containsAnyMarker(uaLower, scannerUAMarkers),
 	}
+	p.declaredBot = p.crawler == "" && !p.scanner && strings.Contains(uaLower, "http") && reDeclaredBot.MatchString(uaLower)
 	p.strixFixed = strings.TrimSpace(raw) == strixFixedUserAgent
 	if p.crawler == "" {
 		p.agentTooling = containsAnyMarker(uaLower, agentUAMarkers)

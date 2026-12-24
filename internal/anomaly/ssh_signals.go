@@ -43,7 +43,8 @@ const (
 	metaSSHMethod  = "ssh_auth_method"
 )
 
-// MetaLogHost is the metadata key of the computer that an sshd line names as its writer.
+// MetaLogHost is the metadata key of the computer that an sshd line names as its writer, or of the site that an access log
+// is about when the request named another one.
 const MetaLogHost = "log_host"
 
 // sshAccountDigest is a salted SHA-256 prefix of a user name. People type passwords into the user name prompt,
