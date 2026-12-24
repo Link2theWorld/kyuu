@@ -1389,11 +1389,15 @@ func serveAuditErrorLines(err error) []string {
 	if errors.As(err, &partial) {
 		lines := make([]string, 0, len(partial.Failed))
 		for _, f := range partial.Failed {
-			lines = append(lines, " KYUU serve · source failed · "+ui.SanitizeCopy(f.Label())+" · "+ui.SanitizeCopy(core.SourceErrorText(f.Error)))
+			lines = append(lines, serveSourceFailedLine(f))
 		}
 		return lines
 	}
 	return []string{" KYUU serve · audit failed · " + ui.SanitizeCopy(core.SourceErrorText(err.Error()))}
+}
+
+func serveSourceFailedLine(f core.SourceFailure) string {
+	return " KYUU serve · source failed · " + ui.SanitizeCopy(f.Label()) + " · " + ui.SanitizeCopy(core.SourceErrorText(f.Error))
 }
 
 func buildServeHTTPHandler(receiver http.Handler, dashSrv *dashboard.Server, mountDashboard bool, chatRuntime *chatopsRuntime, autoDefSvc *AutoDefenseService) http.Handler {

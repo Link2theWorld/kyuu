@@ -19,6 +19,7 @@ type TarpitSnapshotWatcher struct {
 	pollInterval time.Duration
 	batchLimit   int
 	onAnomaly    func(context.Context, AnomalyEvent)
+	onUnread     func(error)
 
 	mu            sync.Mutex
 	lastTimestamp time.Time
@@ -32,6 +33,7 @@ type TarpitWatcherConfig struct {
 	StartAfter    time.Time // optional watermark seed so restarts skip stale history
 	BatchLimit    int
 	OnAnomaly     func(context.Context, AnomalyEvent)
+	OnUnread      func(error) // Run found that it cannot read the snapshot; not repeated until it could read it again
 }
 
 // NewTarpitSnapshotWatcher creates a read-only tarpit snapshot poller.
@@ -53,6 +55,7 @@ func NewTarpitSnapshotWatcher(cfg TarpitWatcherConfig) (*TarpitSnapshotWatcher, 
 		pollInterval:  interval,
 		batchLimit:    limit,
 		onAnomaly:     cfg.OnAnomaly,
+		onUnread:      cfg.OnUnread,
 		lastTimestamp: cfg.StartAfter.UTC(),
 	}, nil
 }
@@ -61,8 +64,16 @@ func NewTarpitSnapshotWatcher(cfg TarpitWatcherConfig) (*TarpitSnapshotWatcher, 
 // and advances the watermark. Missing snapshot files return (0, nil) so daemons start cleanly before
 // the tarpit container creates its database.
 func (w *TarpitSnapshotWatcher) PollOnce(ctx context.Context) (int, error) {
-	if _, err := os.Stat(w.path); errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+	emitted, err := w.poll(ctx)
+	if errors.Is(err, os.ErrNotExist) {
+		return emitted, nil
+	}
+	return emitted, err
+}
+
+func (w *TarpitSnapshotWatcher) poll(ctx context.Context) (int, error) {
+	if _, err := os.Stat(w.path); err != nil {
+		return 0, err
 	}
 
 	emitted := 0
@@ -102,7 +113,18 @@ func (w *TarpitSnapshotWatcher) PollOnce(ctx context.Context) (int, error) {
 
 // Run continuously polls the tarpit SQLite snapshot until ctx is canceled.
 func (w *TarpitSnapshotWatcher) Run(ctx context.Context) error {
-	_, _ = w.PollOnce(ctx)
+	failing := false
+	poll := func() {
+		_, err := w.poll(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil && !failing && w.onUnread != nil {
+			w.onUnread(err)
+		}
+		failing = err != nil
+	}
+	poll()
 	ticker := time.NewTicker(w.pollInterval)
 	defer ticker.Stop()
 
@@ -111,7 +133,7 @@ func (w *TarpitSnapshotWatcher) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			_, _ = w.PollOnce(ctx)
+			poll()
 		}
 	}
 }

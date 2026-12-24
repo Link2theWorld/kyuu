@@ -16,7 +16,6 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/store"
-	"github.com/Link2theWorld/kyuu/internal/tarpit"
 	"github.com/Link2theWorld/kyuu/internal/topology"
 	"github.com/Link2theWorld/kyuu/internal/tui"
 	"github.com/Link2theWorld/kyuu/internal/ui"
@@ -117,8 +116,11 @@ func BuildTUISnapshot(ctx context.Context, g GlobalOptions, opts TUIOptions) (*t
 	// Load enforcement posture using read-only runtime (never opens vault or mutates).
 	enfSummary := deriveEnforcementSummary(ctx, g, cfg, opts.Host, enfRecords)
 
-	// Optionally load recent tarpit telemetry from read-only SQLite snapshot if available.
-	anomalies := loadTUITarpitAnomalies(ctx, cfg, opts.TarpitDBPath)
+	cov, err := resultStore{st, cfg}.Coverage(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("tui: audit coverage: %w", err)
+	}
+	anomalies := loadTUITarpitAnomalies(ctx, firstNonEmpty(opts.TarpitDBPath, cfg.AutoDefense.TarpitSnapshotPath), &cov)
 
 	graph := topology.BuildAssetGraphFromInput(topology.GraphInput{
 		Facts:       facts,
@@ -130,10 +132,6 @@ func BuildTUISnapshot(ctx context.Context, g GlobalOptions, opts TUIOptions) (*t
 		Now:         now,
 	})
 
-	cov, err := resultStore{st, cfg}.Coverage(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("tui: audit coverage: %w", err)
-	}
 	header := tuiHeaderLabel(g, cfg)
 
 	adMode, _ := cfg.AutoDefense.EffectiveMode()
@@ -481,21 +479,17 @@ func deriveEnforcementSummary(
 	return out
 }
 
-func loadTUITarpitAnomalies(ctx context.Context, cfg *core.Config, explicitPath string) []anomaly.AnomalyEvent {
-	dbPath := strings.TrimSpace(explicitPath)
-	if dbPath == "" && cfg != nil {
-		dbPath = strings.TrimSpace(cfg.AutoDefense.TarpitSnapshotPath)
-	}
+// loadTUITarpitAnomalies returns the anomalies of a tarpit snapshot and adds what it could not read to cov.
+func loadTUITarpitAnomalies(ctx context.Context, dbPath string, cov *core.Coverage) []anomaly.AnomalyEvent {
+	dbPath = strings.TrimSpace(dbPath)
 	if dbPath == "" {
 		return nil
 	}
-	if _, err := os.Stat(dbPath); err != nil {
-		return nil
+	recs, unread, err := readTarpitSnapshot(ctx, dbPath, 64)
+	if err != nil {
+		cov.FailedSources = append(cov.FailedSources, core.NewSourceFailure(core.SourceKindTarpit, dbPath, "", err))
 	}
-	recs, err := tarpit.ReadTelemetrySince(ctx, dbPath, time.Time{}, "", 64)
-	if err != nil || len(recs) == 0 {
-		return nil
-	}
+	cov.Unread = append(cov.Unread, unread...)
 	var events []anomaly.AnomalyEvent
 	for _, rec := range recs {
 		if ev, ok := anomaly.FromTarpitObservation(rec, nil); ok {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -56,6 +57,11 @@ func TestTUINamesWhatTheAuditMissed(t *testing.T) {
 		if err := ui.ValidateCopy(line); err != nil {
 			t.Errorf("%v: %q", err, line)
 		}
+	}
+
+	missing := filepath.Join(t.TempDir(), "tarpit.db")
+	if frame, err := render(TUIOptions{Snapshot: true, TarpitDBPath: missing}); !strings.Contains(frame, "Source failed · tarpit snapshot ") || !strings.Contains(err.Error(), "tarpit snapshot "+missing+": ") {
+		t.Errorf("missing tarpit snapshot: %v\n%s", err, frame)
 	}
 
 	raw, err := render(TUIOptions{JSON: true})

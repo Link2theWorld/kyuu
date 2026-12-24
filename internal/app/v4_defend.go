@@ -500,6 +500,9 @@ func RenderDefendSummary(g GlobalOptions, r *agents.MissionReport, showTrace boo
 		modeLine = fmt.Sprintf("%s -> %s [AUTO-ESCALATED]", r.InitialMode, r.FinalMode)
 	}
 
+	// A wake answers an anomaly without a look at the host.
+	hostChecked := r.FactsCount > 0 || len(r.SourceFailures) > 0
+
 	llmLabel := "deterministic (--no-llm / playbook)"
 	if r.LLMUsed {
 		llmLabel = fmt.Sprintf("active (%d calls, %d tokens)", r.TokenUsage.LLMCalls, r.TokenUsage.TotalTokens)
@@ -507,9 +510,15 @@ func RenderDefendSummary(g GlobalOptions, r *agents.MissionReport, showTrace boo
 
 	fmt.Fprintf(&b, " KYUU defend · %s (%s)\n", ui.SanitizeCopy(firstNonEmpty(r.Target.Raw, r.Target.TargetID)), r.Target.Kind)
 	fmt.Fprintf(&b, "   Target ID     %s\n", r.Target.TargetID)
-	fmt.Fprintf(&b, "   Levels        %s · %d facts\n", strings.Join(caps, ", "), r.FactsCount)
+	if hostChecked {
+		fmt.Fprintf(&b, "   Levels        %s · %d facts\n", strings.Join(caps, ", "), r.FactsCount)
+	} else {
+		b.WriteString("   Host state    not checked\n")
+	}
 	fmt.Fprintf(&b, "   Mission mode  %s\n", modeLine)
-	fmt.Fprintf(&b, "   Zero trust    %s\n", r.ZeroTrust.Summary())
+	if hostChecked {
+		fmt.Fprintf(&b, "   Zero trust    %s\n", r.ZeroTrust.Summary())
+	}
 	fmt.Fprintf(&b, "   Reasoning     %s\n", llmLabel)
 
 	if len(r.DAGs) > 0 {
@@ -541,10 +550,11 @@ func RenderDefendSummary(g GlobalOptions, r *agents.MissionReport, showTrace boo
 		}
 	}
 
-	if len(r.Findings) == 0 && len(r.SourceFailures) > 0 {
+	switch {
+	case len(r.Findings) > 0 || hostChecked && len(r.SourceFailures) == 0:
+		fmt.Fprintf(&b, "\n Ranked findings · %d detected\n", len(r.Findings))
+	case hostChecked:
 		b.WriteString("\n No findings in what was checked\n")
-	} else {
-	fmt.Fprintf(&b, "\n Ranked findings · %d detected\n", len(r.Findings))
 	}
 	for i, f := range r.Findings {
 		kevTag := ""

@@ -122,6 +122,14 @@ type JSONLStream struct {
 	seq     int
 }
 
+// streamOutcome names a finished task in the last frame of a stream.
+func streamOutcome(task string, failedSources int) string {
+	if failedSources == 0 {
+		return task + " complete"
+	}
+	return fmt.Sprintf("%s incomplete · sources failed %d", task, failedSources)
+}
+
 // NewJSONLStream creates an NDJSON emitter writing to w.
 func NewJSONLStream(w io.Writer, command string, clock func() time.Time) *JSONLStream {
 	if clock == nil {

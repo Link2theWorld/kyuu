@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/Link2theWorld/kyuu/internal/app"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/traps"
@@ -126,5 +128,18 @@ func TestCLI_TrapTestJSONSaysWhatWasNotTested(t *testing.T) {
 	res := requirePartialJSON[[]traps.SelfTestResult](t, code, out, errOut, "self-test incomplete: callback hxxps[://]canary[.]example[.]com: ")
 	if len(res) != 1 || res[0].NotTested == "" || res[0].DefangedURL != "hxxps[://]canary[.]example[.]com/canary/internal/tok-1" {
 		t.Errorf("results: %+v", res)
+	}
+}
+
+func TestCLI_WakeJSONNamesLogsThatWereNotRead(t *testing.T) {
+	access, missing := filepath.Join(t.TempDir(), "access.log"), filepath.Join(t.TempDir(), "auth.log")
+	line := `203.0.113.7 - - [20/Apr/2026:15:01:00 +0000] "GET /.git/config HTTP/1.1" 404 10 "-" "nuclei"` + "\n"
+	if err := os.WriteFile(access, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runCLI(t, "--config", partialConfig(t, nil), "--no-llm", "--json", "wake", "host-01", "--from-access-log", access, "--from-ssh-log", missing)
+	res := requirePartialJSON[app.WakeCommandResult](t, code, out, errOut, "wake incomplete: log "+missing+": ")
+	if len(res.FailedSources) != 1 || res.FailedSources[0].ID != missing || len(res.Record.Bundle.SourceIPs) != 1 {
+		t.Errorf("result: %+v", res)
 	}
 }
