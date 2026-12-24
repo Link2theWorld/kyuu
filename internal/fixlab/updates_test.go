@@ -225,7 +225,7 @@ func loaded(service, file string) func(h *host) (string, error) {
 			unit = "ssh"
 		}
 		return h.tryRoot(fmt.Sprintf(`
-			for f in /proc/$(systemctl show -P MainPID %s)/map_files/*; do
+			for f in /proc/$(systemctl show -p MainPID --value %s)/map_files/*; do
 				case "$(readlink "$f")" in *%s*) sha256sum < "$f"; exit 0;; esac
 			done
 			exit 1`, unit, file))
