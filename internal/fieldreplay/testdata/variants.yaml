@@ -121,3 +121,15 @@
   expect: {signals: [exploit_payload_detected], min_severity: HIGH}
   steps:
     - {log: access, ip: 198.51.100.76, ua: "() { :;}; /bin/bash -c 'id'", paths: [/cgi-bin/status]}
+
+- id: named-tool-that-asks-for-a-key-file
+  title: The name of an attack framework on one page and one key file
+  expect: {signals: [artex_framework_ua, artex_autonomous_probe], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.80, every: 20s, statuses: [200, 404], ua: "artex/1.0", paths: [/, /.env]}
+
+- id: named-tool-that-looks-for-an-admin-page
+  title: The name of an attack framework on two admin pages that are not there
+  expect: {signals: [artex_framework_ua, artex_autonomous_probe], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.81, every: 20s, statuses: [200, 404, 404], ua: "artex/1.0", paths: [/, /admin, /administrator]}
