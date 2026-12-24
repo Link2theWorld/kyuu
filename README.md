@@ -130,7 +130,7 @@ docker build -t kyuu:v0.7.1 .
  ● HIGH      Orphan SSH key · deploy_old                       host-01    bcff90f1
  ● CRITICAL  Redis 6379 open to the internet                   host-02    6c6ffcf2
  ○ MEDIUM    SSH 22 open to the internet · host-01             host-01    5677d96d
- ○ MEDIUM    golang.org/x/net v0.17.0 · CVE-2023-45288         host-03    ced2a411
+ ○ MEDIUM    golang.org/x/net v0.17.0 · CVE-2023-45288         host-03    11ad7e9e
  +9
 
   INTRUSION   Decoy used · host-01
