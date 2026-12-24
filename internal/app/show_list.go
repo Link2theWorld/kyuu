@@ -6,7 +6,6 @@ import (
 	"io"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
-	"github.com/Link2theWorld/kyuu/internal/i18n"
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/ui"
 )
@@ -54,7 +53,7 @@ func RunShowList(ctx context.Context, g GlobalOptions) (*FindingList, error) {
 		r := NewRenderer(g, false)
 		_, _ = fmt.Fprint(g.stdout(), r.RenderSourceFailures(list.FailedSources), r.RenderUnread(list.Unread))
 		if len(findings) == 0 {
-			_, _ = fmt.Fprintln(g.stdout(), " "+i18n.Default().T(i18n.KeyAuditNoFindings))
+			_, _ = fmt.Fprintln(g.stdout(), " "+r.RenderNoFindings(list.FailedSources))
 		}
 		printFindings(g.stdout(), findings)
 	}
