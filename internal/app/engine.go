@@ -336,13 +336,21 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 
 	// 6. Persist the results of the round together, the facts last: facts without the findings of their round
 	// would pass for hosts without problems. A reader that loads the facts first finds the rest of the round.
-	// Findings that depend on a failed source keep their status (see auditRound.keepUnseen).
-	reconciled, err := st.UpsertPartialScanFindings(ctx, ranked, scanNow, round.keepFunc())
+	// Findings that this round could not look for keep their status (see auditRound.keepUnseen).
+	if err := round.compare(ctx, st, allFacts, scanNow); err != nil {
+		return nil, err
+	}
+	reconciled, err := st.UpsertRunFindings(ctx, ranked, store.Run{Kind: store.RunAudit, Time: scanNow, Keep: round.keepUnseen})
 	if err != nil {
 		return nil, err
 	}
 	if err := st.ReplaceFailedSources(ctx, round.failures(), round.read(allFacts)); err != nil {
 		return nil, err
+	}
+	if !round.failedKinds[core.SourceKindOffline] { // a missing snapshot can describe any host
+		if err := st.SetUncovered(ctx, round.uncovered()); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := st.ReplaceTargetsFacts(ctx, replacedFactTargets(round, allFacts), allFacts); err != nil {
 		return nil, err

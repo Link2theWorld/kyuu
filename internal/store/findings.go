@@ -19,6 +19,8 @@ type FindingFilter struct {
 	Scope      core.AssetScope
 	Module     string
 	ActiveOnly bool
+	// SeenByRun leaves out the findings that only runs of other kinds saw.
+	SeenByRun string
 }
 
 // ReopenExpiredFindings transitions any 'accepted' or 'allowlisted' findings whose expires_at <= now
@@ -78,11 +80,21 @@ func (s *Store) UpsertScanFindings(ctx context.Context, observed []core.Finding,
 // unseen active finding for which keep returns true keeps its status instead of becoming 'fixed'.
 // A nil keep behaves like UpsertScanFindings.
 func (s *Store) UpsertPartialScanFindings(ctx context.Context, observed []core.Finding, scanTime time.Time, keep func(core.Finding) bool) ([]core.Finding, error) {
-	if scanTime.IsZero() {
-		scanTime = time.Now().UTC()
-	} else {
-		scanTime = scanTime.UTC()
+	run := Run{Time: scanTime}
+	if keep != nil {
+		run.Keep = func(f core.Finding, _ time.Time) bool { return keep(f) }
 	}
+	return s.UpsertRunFindings(ctx, observed, run)
+}
+
+// UpsertRunFindings is UpsertScanFindings for the findings of run. An unseen active finding that run cannot tell
+// about keeps its status.
+func (s *Store) UpsertRunFindings(ctx context.Context, observed []core.Finding, run Run) ([]core.Finding, error) {
+	if run.Time.IsZero() {
+		run.Time = time.Now()
+	}
+	run.Time = run.Time.UTC()
+	scanTime := run.Time
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -96,6 +108,10 @@ func (s *Store) UpsertPartialScanFindings(ctx context.Context, observed []core.F
 	}
 
 	existingByFP, err := loadAllFindingsMapTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	seenBy, err := loadSeenByTx(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -163,17 +179,23 @@ func (s *Store) UpsertPartialScanFindings(ctx context.Context, observed []core.F
 		if err := upsertFindingRowTx(ctx, tx, f); err != nil {
 			return nil, err
 		}
+		if err := recordSeenTx(ctx, tx, f, run); err != nil {
+			return nil, err
+		}
 		result = append(result, f)
 	}
 
-	// Step 3: Mark unseen active findings as 'fixed', except those keep holds back.
+	// Step 3: Mark unseen active findings as 'fixed', except those run cannot tell about.
 	for fp, prev := range existingByFP {
 		if seenFPs[fp] {
 			continue
 		}
-		if prev.Status.IsActive() && (keep == nil || !keep(prev)) {
+		if prev.Status.IsActive() && run.fixes(prev, seenBy[fp]) {
 			if _, err := tx.ExecContext(ctx, `UPDATE findings SET status = ? WHERE fingerprint = ?`,
 				string(core.StatusFixed), fp); err != nil {
+				return nil, err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM finding_runs WHERE fingerprint = ?`, fp); err != nil {
 				return nil, err
 			}
 		}
@@ -326,9 +348,10 @@ func (s *Store) GetFinding(ctx context.Context, idOrShortID string) (*core.Findi
 	}
 }
 
-// ListFindings returns findings matching filter, deterministically sorted via core.RankFindings.
+// ListFindings returns findings matching filter, deterministically sorted via core.RankFindings. It leaves out
+// those of uncovered targets (see SetUncovered).
 func (s *Store) ListFindings(ctx context.Context, filter FindingFilter) ([]core.Finding, error) {
-	query := selectFindingsBaseSQL + ` WHERE 1=1`
+	query := selectFindingsBaseSQL + ` WHERE asset_host NOT IN (SELECT target_id FROM uncovered_targets)`
 	var args []any
 
 	if filter.ActiveOnly {
@@ -358,6 +381,11 @@ func (s *Store) ListFindings(ctx context.Context, filter FindingFilter) ([]core.
 	if filter.Module != "" {
 		query += ` AND module = ?`
 		args = append(args, filter.Module)
+	}
+	if filter.SeenByRun != "" {
+		query += ` AND (NOT EXISTS (SELECT 1 FROM finding_runs r WHERE r.fingerprint = findings.fingerprint)
+	OR EXISTS (SELECT 1 FROM finding_runs r WHERE r.fingerprint = findings.fingerprint AND r.run = ? AND r.seen_at != ''))`
+		args = append(args, filter.SeenByRun)
 	}
 
 	rows, err := s.db.QueryContext(ctx, query, args...)

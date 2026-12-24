@@ -103,6 +103,9 @@ func (s *Store) SetTargetFailure(ctx context.Context, targetID string, failure *
 	if _, err := tx.ExecContext(ctx, mark, targetID); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM uncovered_targets WHERE target_id = ?`, targetID); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

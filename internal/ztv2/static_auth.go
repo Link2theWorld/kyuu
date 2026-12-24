@@ -65,10 +65,16 @@ func NewStaticAuthCollector(cfg StaticAuthCollectorConfig) *StaticAuthCollector 
 func (c *StaticAuthCollector) ID() string { return CollectorIDStaticAuth }
 
 // Collect inspects configured static files and directories and emits zt05.route_auth and zt05.auth_policy facts.
+// A path of zero_trust.static_auth.paths that is not there is an error.
 func (c *StaticAuthCollector) Collect(_ context.Context, target core.TargetConfig) ([]core.Fact, error) {
 	targetID := strings.TrimSpace(target.ID)
 	if targetID == "" {
 		targetID = "local"
+	}
+	for _, p := range c.cfg.Paths {
+		if _, err := os.Stat(strings.TrimSpace(p)); err != nil {
+			return nil, fmt.Errorf("ztv2: zero_trust.static_auth.paths: %w", err)
+		}
 	}
 
 	filesToInspect := make(map[string]string)

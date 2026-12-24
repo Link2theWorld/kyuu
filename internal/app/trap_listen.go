@@ -68,7 +68,10 @@ func RunTrapListen(ctx context.Context, g GlobalOptions, opts TrapListenOptions)
 	if err != nil {
 		return err
 	}
-	hmacSecret := resolveCanaryHMACSecret(cfg, vault)
+	hmacSecret, err := canaryHMACSecret(cfg, vault)
+	if err != nil {
+		return err
+	}
 
 	st, err := store.Open(cfg.Storage.DBPath)
 	if err != nil {
