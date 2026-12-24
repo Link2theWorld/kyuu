@@ -537,7 +537,7 @@ func (c *FixtureCollector) collectFromSnapshot(
 			facts = append(facts, buildRepoDependencyFact(c.ID(), targetID, dep, collectedAt))
 		}
 	}
-	files.markDenied(facts)
+	files.markUnread(facts)
 
 	// Static secret metadata (SHA-256 digests only — never plaintext values).
 	for _, sm := range snap.StaticSecretMetadata {
@@ -602,7 +602,7 @@ func (c *FixtureCollector) collectFromCollectorOutput(
 	for _, dep := range scanLocalDependencyManifests(files, target.RepoPaths) {
 		facts = append(facts, buildRepoDependencyFact(c.ID(), targetID, dep, now))
 	}
-	files.markDenied(facts)
+	files.markUnread(facts)
 
 	return c.finalizeFallbackFacts(target, facts, extEnabled, extView, openExtPorts), nil
 }

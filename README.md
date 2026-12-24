@@ -706,7 +706,7 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 
 | Section | Version | Key fields |
 |---|---|---|
-| `targets` | v0.1 | `id`, `type` (`ssh` / `local` / `fixture`), `host`, `public_ip`, `ssh_user`, `ssh_port`, `private_key_vault_ref` (default `ssh_private_key`), `known_hosts_path`, `platform` (`linux` / `windows`; empty: detected from the SSH server banner), `enforce_ssh_user` (default `kyuu-enforce`), `enforce_key_vault_ref`, `docker_proxy_url`, `repo_paths`, `compose_paths`, `proxy_config_paths` |
+| `targets` | v0.1 | `id`, `type` (`ssh` / `local` / `fixture`), `host`, `public_ip`, `ssh_user`, `ssh_port`, `private_key_vault_ref` (default `ssh_private_key`), `known_hosts_path`, `platform` (`linux` / `windows`; empty: detected from the SSH server banner), `enforce_ssh_user` (default `kyuu-enforce`), `enforce_key_vault_ref`, `docker_proxy_url`, `repo_paths`, `compose_paths`, `proxy_config_paths` (paths on the KYUU host; `compose_paths` of an `ssh` target: on the server, for its fix commands) |
 | `trust` | v0.1 | `github_users`, `trusted_ssh_key_fingerprints`, `trusted_ssh_public_keys` |
 | `external_view` | v0.1 | `mode` (`none` / `shodan_internetdb` / `external_probe` / `both`), `probe_endpoint`, `probe_auth_vault_ref` |
 | `llm` | v0.1 | `provider` (`none` / `auto` / `anthropic` / `openai` / `gemini` / `deepseek` / `openai_compatible` / `vllm` / `ollama` / `claude-code` / `codex` / `antigravity`), `base_url`, `model`, `api_key_vault_ref`, `no_llm`, `daily_token_budget`, `monthly_token_budget` |

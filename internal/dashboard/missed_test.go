@@ -46,6 +46,9 @@ func missedConfig(t *testing.T) dashboard.Config {
 			"firewall: needs root (nft list ruleset)",
 			"firewall: permission denied (/etc/ufw)",
 			"services, containers and sshd settings: the collector installed on the host is older, run kyuu-target-init.sh again",
+			"repo_paths: not found on the KYUU host (/srv/ap)",
+			"compose_paths: not found on the KYUU host (/srv/ap/compose.yaml)",
+			"proxy_config_paths: not found on the KYUU host (/srv/ap/Caddyfile)",
 		}}),
 		hostFacts("web-2", nil), hostFacts("old-1", nil),
 		hostFacts("db-1", map[string]any{core.HostMetaSocketsUncollected: true})[:1],
@@ -103,7 +106,7 @@ func TestHomeNamesWhatTheLastAuditMissed(t *testing.T) {
 	if want := []state{
 		{"db-1", "ports", 0, []string{}},
 		{"new-1", "no_results", 0, []string{}},
-		{"web-1", "", 1, []string{"firewall", "services"}},
+		{"web-1", "", 1, []string{"firewall", "services", "repo_paths", "containers", "proxy"}},
 		{"web-2", "login", 0, []string{}},
 		{"web-3", "unreachable", 0, []string{}},
 	}; !reflect.DeepEqual(got, want) {
@@ -239,7 +242,7 @@ func getOverview(t *testing.T, cfg dashboard.Config) (overview dashboard.Overvie
 
 func TestOverviewCountsOnlyTheServersThatWereRead(t *testing.T) {
 	overview := getOverview(t, missedConfig(t))
-	if overview.HostsScanned != 2 || !strings.Contains(overview.Header, "2 hosts") || len(overview.FailedSources) != 6 || len(overview.Unread) != 3 {
+	if overview.HostsScanned != 2 || !strings.Contains(overview.Header, "2 hosts") || len(overview.FailedSources) != 6 || len(overview.Unread) != 6 {
 		t.Errorf("%q, %d hosts, failed %+v, unread %+v", overview.Header, overview.HostsScanned, overview.FailedSources, overview.Unread)
 	}
 }
@@ -294,7 +297,7 @@ func TestReasonsOfAMissHaveCopy(t *testing.T) {
 	} {
 		hasCopy("k:" + kind)
 	}
-	for _, part := range []string{"sudoers", "firewall", "sshd", "containers", "accounts", "packages", "proxy", "dependencies", "services", "inside", "other"} {
+	for _, part := range []string{"sudoers", "firewall", "sshd", "containers", "accounts", "packages", "proxy", "dependencies", "repo_paths", "services", "inside", "other"} {
 		hasCopy("u:" + part)
 	}
 }

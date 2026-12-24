@@ -141,7 +141,7 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 	proxyRoutes := scanLocalProxyConfigs(files, target.ProxyConfigPaths)
 	containers := scanLocalContainers(files, target.ComposePaths)
 	deps := scanLocalDependencyManifests(files, target.RepoPaths)
-	live.Unread = append(live.Unread, files.denied...)
+	live.Unread = append(live.Unread, files.unread...)
 
 	var histPtr *int
 	if lastlog.HasHistoryDays {
@@ -255,10 +255,10 @@ func checkDir(setting, dir string) error {
 	return nil
 }
 
-// hostFiles reads the files of a host below root. It lists in denied what it had no permission for.
+// hostFiles reads the files of a host below root. It lists in unread what it had no permission for.
 type hostFiles struct {
 	root   string
-	denied []UnreadItem
+	unread []UnreadItem
 }
 
 // read returns the text of the file at path, which belongs to a section of the host.
@@ -270,19 +270,19 @@ func (h *hostFiles) read(section, path string) (string, error) {
 
 func (h *hostFiles) note(section, path string, err error) {
 	if errors.Is(err, fs.ErrPermission) {
-		h.denied = append(h.denied, UnreadItem{Section: section, What: virtualManifestPath(h.root, path), Reason: "permission denied"})
+		h.unread = append(h.unread, UnreadItem{Section: section, What: virtualManifestPath(h.root, path), Reason: "permission denied"})
 	}
 }
 
-// markDenied adds what it had no permission for to the unread parts of the host.meta fact in facts.
-func (h *hostFiles) markDenied(facts []core.Fact) {
-	if len(h.denied) == 0 {
+// markUnread adds unread to the unread parts of the host.meta fact in facts.
+func (h *hostFiles) markUnread(facts []core.Fact) {
+	if len(h.unread) == 0 {
 		return
 	}
 	for i, f := range facts {
 		if f.Kind == FactHostMeta {
 			parts, _ := f.Data[core.HostMetaUnread].([]string)
-			f.Data[core.HostMetaUnread] = append(parts, summarizeUnread(h.denied)...)
+			f.Data[core.HostMetaUnread] = append(parts, summarizeUnread(h.unread)...)
 			facts[i].ContentHash = core.ComputeContentHash(f.Kind, f.Key, f.Data)
 		}
 	}

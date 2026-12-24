@@ -857,6 +857,7 @@ func collectTarget(ctx context.Context, reg *core.Registry, target core.TargetCo
 	if err := collectors.CheckHostData(target, facts); err != nil {
 		return nil, string(target.Type), err
 	}
+	collectors.NoteMissingPaths(target, facts)
 	return facts, "", nil
 }
 

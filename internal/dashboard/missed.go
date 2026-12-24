@@ -90,6 +90,10 @@ func unreadPart(text string) string {
 		return "services"
 	case name == "inside the host":
 		return "inside"
+	case name == "compose_paths":
+		return "containers"
+	case name == "proxy_config_paths":
+		return "proxy"
 	}
 	return name
 }

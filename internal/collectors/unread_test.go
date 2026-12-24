@@ -156,3 +156,41 @@ func TestCheckHostData(t *testing.T) {
 		}
 	}
 }
+
+// A path in kyuu.yaml that does not exist is named, not passed over. The compose_paths of an SSH target are paths on
+// the server.
+func TestNoteMissingPaths(t *testing.T) {
+	root := writeTree(t, map[string]string{"srv/app/go.mod": "module app\n", "srv/app/compose.yaml": "services: {}\n"})
+	here, gone := filepath.Join(root, "srv", "app"), filepath.Join(root, "srv", "ap")
+	for name, tc := range map[string]struct {
+		target core.TargetConfig
+		want   []string
+	}{
+		"right paths": {core.TargetConfig{
+			Type: core.TargetTypeLocal, LocalRoot: root,
+			RepoPaths: []string{here, "/srv/app", ""}, ComposePaths: []string{"/srv/app/compose.yaml"},
+		}, nil},
+		"wrong paths": {core.TargetConfig{
+			Type: core.TargetTypeFixture, FixturePath: root,
+			RepoPaths: []string{here, "/srv/ap"}, ComposePaths: []string{gone}, ProxyConfigPaths: []string{"/srv/ap/Caddyfile"},
+		}, []string{
+			"repo_paths: not found on the KYUU host (/srv/ap)",
+			"compose_paths: not found on the KYUU host (" + gone + ")",
+			"proxy_config_paths: not found on the KYUU host (/srv/ap/Caddyfile)",
+		}},
+		"SSH target": {core.TargetConfig{
+			Type: core.TargetTypeSSH, Host: "192.0.2.10",
+			RepoPaths: []string{here, gone}, ComposePaths: []string{gone}, ProxyConfigPaths: []string{gone},
+		}, []string{"repo_paths: not found on the KYUU host (" + gone + ")", "proxy_config_paths: not found on the KYUU host (" + gone + ")"}},
+	} {
+		facts := []core.Fact{core.NewFact("local", "web-1", FactHostMeta, "web-1", map[string]any{"os_id": "ubuntu"})}
+		hash := facts[0].ContentHash
+		NoteMissingPaths(tc.target, facts)
+		if got := unreadParts(facts); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %q", name, got)
+		}
+		if (facts[0].ContentHash == hash) != (tc.want == nil) {
+			t.Errorf("%s: the hash does not follow the unread parts", name)
+		}
+	}
+}

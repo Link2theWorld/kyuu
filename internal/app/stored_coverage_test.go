@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -166,5 +168,24 @@ func TestStoredCoverageFollowsTheUnreadParts(t *testing.T) {
 		if got := storedCoverage(t, &cfg).Unread; !reflect.DeepEqual(got, round.want) {
 			t.Errorf("audit %d: stored %+v", i+1, got)
 		}
+	}
+}
+
+// A directory of kyuu.yaml that does not exist is part of what was not read.
+func TestAuditNamesConfiguredPathsThatDoNotExist(t *testing.T) {
+	host := demoFixtureTarget(t, "host-01")
+	host.RepoPaths = []string{"/srv/wrong"}
+	cfgPath, cfg := newPartialAuditConfig(t, host)
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	var out bytes.Buffer
+	if _, err := RunAudit(context.Background(), partialAuditGlobals(cfgPath, &out), AuditOptions{NoNotify: true}); err != nil {
+		t.Fatal(err)
+	}
+	want := core.UnreadPart{TargetID: "host-01", Part: "repo_paths: not found on the KYUU host (/srv/wrong)"}
+	if !strings.Contains(out.String(), " Not read · "+want.TargetID+" · "+want.Part+"\n") {
+		t.Errorf("output:\n%s", out.String())
+	}
+	if got := storedCoverage(t, &cfg).Unread; !slices.Contains(got, want) {
+		t.Errorf("stored: %+v", got)
 	}
 }
