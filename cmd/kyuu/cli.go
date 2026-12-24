@@ -1333,18 +1333,7 @@ func runIntelCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 			runG.Stdout = io.Discard
 		}
 		rep, err := app.RunIntelSync(ctx, runG, opts)
-		if err != nil {
-			code := exitCodeForErr(err)
-			printOperationalErrorCode(*g, stderr, err, code)
-			return code
-		}
-		if g.JSON {
-			if err := app.WriteJSON(stdout, rep); err != nil {
-				printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
-				return app.ExitRuntimeError
-			}
-		}
-		return app.ExitOK
+		return finishCmd(*g, stdout, stderr, rep, err)
 	case "status":
 		fs := flag.NewFlagSet("intel status", flag.ContinueOnError)
 		bindGlobalFlags(fs, g)
@@ -1367,18 +1356,7 @@ func runIntelCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 			runG.Stdout = io.Discard
 		}
 		fresh, err := app.RunIntelStatus(ctx, runG)
-		if err != nil {
-			code := exitCodeForErr(err)
-			printOperationalErrorCode(*g, stderr, err, code)
-			return code
-		}
-		if g.JSON {
-			if err := app.WriteJSON(stdout, fresh); err != nil {
-				printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
-				return app.ExitRuntimeError
-			}
-		}
-		return app.ExitOK
+		return finishCmd(*g, stdout, stderr, fresh, err)
 	case "help":
 		printTopicHelp(stdout, "intel")
 		return app.ExitOK

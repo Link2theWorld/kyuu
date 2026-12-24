@@ -65,6 +65,8 @@ func WriteJSONError(w io.Writer, code string, exitCode int, err error) {
 	})
 }
 
+var accessErrorText = strings.NewReplacer("connection refused", "", "actively refused it", "", "permission denied", "", "access is denied", "")
+
 // ClassifyCLIError maps an error to a stable machine-readable error code and exit code.
 func ClassifyCLIError(err error, defaultExitCode int) (string, int) {
 	if err == nil {
@@ -86,7 +88,8 @@ func ClassifyCLIError(err error, defaultExitCode int) (string, int) {
 	if errors.Is(err, cloudflare.ErrWAFAntiLockoutBlocked) || errors.Is(err, cloudflare.ErrInvalidWAFRuleSpec) {
 		return "policy_refused", ExitRuntimeError
 	}
-	low := strings.ToLower(err.Error())
+	// A closed port or a missing permission is not a policy decision.
+	low := accessErrorText.Replace(strings.ToLower(err.Error()))
 	switch {
 	case strings.Contains(low, "not found") || strings.Contains(low, "no such file"):
 		return "not_found", ExitRuntimeError

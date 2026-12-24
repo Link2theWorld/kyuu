@@ -95,24 +95,30 @@ func buildRegistryWithClock(cfg *core.Config, vault *security.Vault, httpClient 
 	if cfg == nil {
 		return nil, func() {}, errors.New("app: nil config")
 	}
-
 	intelDB, cleanupIntel, err := loadIntelDB(cfg)
 	if err != nil {
 		return nil, func() {}, err
 	}
+	reg, err := newRegistry(cfg, intelDB, vault, httpClient, extra, now)
+	if err != nil {
+		cleanupIntel()
+		return nil, func() {}, err
+	}
+	return reg, cleanupIntel, nil
+}
 
+// newRegistry registers the plugins of BuildRegistry. Its rules match packages against intelDB.
+func newRegistry(cfg *core.Config, intelDB *nday.IntelDB, vault *security.Vault, httpClient *http.Client, extra func(*core.Registry) error, now func() time.Time) (*core.Registry, error) {
 	reg := core.NewRegistry()
 	if err := collectors.RegisterAll(reg,
 		collectors.WithConfig(cfg),
 		collectors.WithVault(vault),
 		collectors.WithHTTPClient(httpClient),
 	); err != nil {
-		cleanupIntel()
-		return nil, func() {}, err
+		return nil, err
 	}
 	if err := nday.RegisterAll(reg, intelDB); err != nil {
-		cleanupIntel()
-		return nil, func() {}, err
+		return nil, err
 	}
 
 	var transport http.RoundTripper
@@ -120,8 +126,7 @@ func buildRegistryWithClock(cfg *core.Config, vault *security.Vault, httpClient 
 		transport = httpClient.Transport
 	}
 	if err := identity.RegisterAll(reg, cfg.Trust, transport); err != nil {
-		cleanupIntel()
-		return nil, func() {}, err
+		return nil, err
 	}
 	if httpClient == nil && len(cfg.Targets) > 0 && len(cfg.Trust.TrustedSSHKeyFingerprints) > 0 {
 		allFixtures := true
@@ -140,41 +145,33 @@ func buildRegistryWithClock(cfg *core.Config, vault *security.Vault, httpClient 
 		}
 	}
 	if err := secrets.RegisterAll(reg); err != nil {
-		cleanupIntel()
-		return nil, func() {}, err
+		return nil, err
 	}
 	if err := zerotrust.RegisterAll(reg); err != nil {
-		cleanupIntel()
-		return nil, func() {}, err
+		return nil, err
 	}
 	if err := remediation.RegisterAll(reg); err != nil {
-		cleanupIntel()
-		return nil, func() {}, err
+		return nil, err
 	}
 	if err := traps.RegisterAll(reg); err != nil {
-		cleanupIntel()
-		return nil, func() {}, err
+		return nil, err
 	}
 	if err := registerV3Rules(reg, cfg, httpClient); err != nil {
-		cleanupIntel()
-		return nil, func() {}, err
+		return nil, err
 	}
 	if err := registerV3HostCollectors(reg, cfg, now); err != nil {
-		cleanupIntel()
-		return nil, func() {}, err
+		return nil, err
 	}
 	if err := notifiers.RegisterConfigured(reg, cfg.Notifiers, vault, httpClient); err != nil {
-		cleanupIntel()
-		return nil, func() {}, err
+		return nil, err
 	}
 	if extra != nil {
 		if err := extra(reg); err != nil {
-			cleanupIntel()
-			return nil, func() {}, err
+			return nil, err
 		}
 	}
 
-	return reg, cleanupIntel, nil
+	return reg, nil
 }
 
 // RunAudit executes the full deterministic KYUU audit pipeline using the configuration at g.ConfigPath.
@@ -232,11 +229,15 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		return nil, err
 	}
 
-	reg, cleanupIntel, err := buildRegistryWithClock(&effCfg, vault, g.HTTPClient, g.ExtraPlugins, g.nowUTC)
+	intelDB, cleanupIntel, err := loadIntelDB(&effCfg)
 	if err != nil {
 		return nil, err
 	}
 	defer cleanupIntel()
+	reg, err := newRegistry(&effCfg, intelDB, vault, g.HTTPClient, g.ExtraPlugins, g.nowUTC)
+	if err != nil {
+		return nil, err
+	}
 
 	sources, err := buildV3Sources(&effCfg, vault, g.HTTPClient, g.nowUTC)
 	if err != nil {
@@ -250,6 +251,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	// AD domains. A failing source is recorded and skipped; the round continues with the others.
 	_ = stream.Emit("phase", "collect_facts", "Collecting target and global facts", nil)
 	round := newAuditRound()
+	round.failFeeds(intelDB.FailedFeeds())
 	allFacts, targetIDs, err := collectFacts(ctx, reg, &effCfg, round)
 	if err != nil {
 		return nil, err

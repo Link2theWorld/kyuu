@@ -203,6 +203,9 @@ func NewSurfaceAgentSpec(providers Providers, clock func() time.Time) AgentSpec 
 					if err != nil {
 						return nil, err
 					}
+					for _, f := range res.FailedSources {
+						bb.RecordSourceFailure(f)
+					}
 					enriched := enrichSurfaceMultiHopPaths(res.Findings, facts, bb.AssetGraph())
 					addedFindings = bb.AddFindings(RoleSurface, enriched)
 					bb.SetZeroTrust(RoleSurface, res.ZeroTrust)

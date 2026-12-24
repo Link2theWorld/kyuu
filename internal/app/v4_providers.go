@@ -21,6 +21,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/forensics"
 	"github.com/Link2theWorld/kyuu/internal/identity"
+	"github.com/Link2theWorld/kyuu/internal/nday"
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/secrets"
 	"github.com/Link2theWorld/kyuu/internal/security"
@@ -727,6 +728,7 @@ func hasSimulatedForensicLayout(localPath string) bool {
 type V4RuleAuditProvider struct {
 	baseCfg     *core.Config
 	reg         *core.Registry
+	intelDB     *nday.IntelDB
 	store       *store.Store
 	targetRecon *V4TargetReconProvider
 	clock       func() time.Time
@@ -761,13 +763,19 @@ func newV4RuleAuditProvider(
 		return nil
 	}
 
-	reg, cleanup, err := buildRegistryWithClock(&eff, vault, httpClient, wrappedExtra, clock)
+	intelDB, cleanup, err := loadIntelDB(&eff)
 	if err != nil {
+		return nil, func() {}, err
+	}
+	reg, err := newRegistry(&eff, intelDB, vault, httpClient, wrappedExtra, clock)
+	if err != nil {
+		cleanup()
 		return nil, func() {}, err
 	}
 	return &V4RuleAuditProvider{
 		baseCfg: &eff,
 		reg:     reg,
+		intelDB: intelDB,
 		store:   st,
 		clock:   clock,
 	}, cleanup, nil
@@ -855,11 +863,14 @@ func (p *V4RuleAuditProvider) EvaluateFacts(ctx context.Context, req agents.Rule
 		ztFindings = core.RankFindings(combined)
 	}
 
-	zt := ztv2.EvaluateAllLaws(ctx, evalCtx, ztFindings)
-	return agents.RuleAuditResult{
+	res := agents.RuleAuditResult{
 		Findings:  ranked,
-		ZeroTrust: zt,
-	}, nil
+		ZeroTrust: ztv2.EvaluateAllLaws(ctx, evalCtx, ztFindings),
+	}
+	if len(factsToEval) > 0 && allowModule(nday.ModuleName) {
+		res.FailedSources = p.intelDB.FailedFeeds()
+	}
+	return res, nil
 }
 
 func hasForensicFacts(facts []core.Fact) bool {

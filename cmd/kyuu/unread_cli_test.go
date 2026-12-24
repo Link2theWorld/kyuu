@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/app"
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/nday"
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/traps"
 )
@@ -170,4 +172,51 @@ func TestCLI_CINamesPathsItCouldNotRead(t *testing.T) {
 	if code != 1 || strings.Contains(out, "PASS") || !strings.Contains(out, "Source failed · path prod.env · permission denied") || !strings.Contains(errOut, wantErr) {
 		t.Errorf("exit %d\n%s\n%s", code, out, errOut)
 	}
+}
+
+func TestCLI_IntelJSONKeepsTheFeedsThatWork(t *testing.T) {
+	var cfg core.Config
+	config := partialConfig(t, func(c *core.Config) { cfg = *c })
+	feeds := app.StateIntelDir(&cfg)
+	if err := os.MkdirAll(feeds, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(feeds, "kev_sync.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runCLI(t, "--config", config, "--json", "intel", "status")
+	status := requirePartialJSON[nday.Freshness](t, code, out, errOut, "intel status incomplete: vulnerability intelligence kev: ")
+	if len(status.FailedSources) != 1 || status.Vulns == 0 {
+		t.Errorf("status: %+v", status)
+	}
+
+	closed := closedURL(t)
+	code, out, errOut = runCLI(t, "--config", config, "--json", "intel", "sync", "--osv-api", closed, "--kev-url", closed, "--epss-api", closed)
+	report := requirePartialJSON[nday.SyncReport](t, code, out, errOut, "intel sync incomplete: vulnerability intelligence epss: ")
+	if len(report.FeedErrors) != 3 || report.TotalVulns == 0 {
+		t.Errorf("report: %+v", report)
+	}
+
+	// Nothing was synced or read when the directory cannot be made.
+	if err := os.RemoveAll(feeds); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(feeds, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut = runCLI(t, "--config", config, "intel", "sync", "--osv-api", closed, "--kev-url", closed, "--epss-api", closed)
+	if code != 1 || out != "" || !strings.Contains(errOut, feeds) {
+		t.Errorf("exit %d, output %q, error %q", code, out, errOut)
+	}
+}
+
+// closedURL returns the address of a local port that nothing listens on.
+func closedURL(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return "http://" + ln.Addr().String()
 }

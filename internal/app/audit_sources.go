@@ -118,6 +118,14 @@ func (r *auditRound) fail(ctx context.Context, src sourceRef, err error) error {
 	return nil
 }
 
+// failFeeds records vulnerability feeds that could not be read.
+func (r *auditRound) failFeeds(feeds []core.SourceFailure) {
+	for _, f := range feeds {
+		r.failed = append(r.failed, f)
+		r.failedKinds[f.Kind] = true
+	}
+}
+
 // checkSockets records a failure when the listening sockets of a collected target could not be
 // read. The other facts of the target count as collected.
 func (r *auditRound) checkSockets(target core.TargetConfig, facts []core.Fact) {
@@ -195,11 +203,14 @@ func (r *auditRound) dropUncertain(findings []core.Finding) []core.Finding {
 
 // keepUnseen decides whether an active finding that this partial round did not observe keeps its
 // status. It is marked fixed only when its Asset.Host was collected without error, for a ZT-02 rule
-// with its listening sockets, no offline snapshot failed, and, for a cross-source rule, no other
-// input failed. Everything else keeps its status, so no false fixed state, ticket auto-close, or
-// lapsed block renewal follows an outage.
+// with its listening sockets, for a vulnerability with every feed, no offline snapshot failed, and,
+// for a cross-source rule, no other input failed. Everything else keeps its status, so no false fixed
+// state, ticket auto-close, or lapsed block renewal follows an outage.
 func (r *auditRound) keepUnseen(f core.Finding) bool {
 	if r.failedKinds[core.SourceKindOffline] || r.crossInputFailed(f.RuleID) {
+		return true
+	}
+	if r.failedKinds[core.SourceKindIntel] && f.Vuln != nil {
 		return true
 	}
 	host := strings.TrimSpace(f.Asset.Host)

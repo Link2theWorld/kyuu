@@ -191,8 +191,11 @@ func EvaluateGate(ctx context.Context, opts GateOptions) (*GateResult, error) {
 			allNewFindings = append(allNewFindings, f)
 		}
 	}
-	if hasDependencies && intelErr != nil {
-		res.FailedSources = append(res.FailedSources, core.NewSourceFailure(core.SourceKindIntel, "", "", intelErr))
+	if hasDependencies {
+		if intelErr != nil {
+			res.FailedSources = append(res.FailedSources, core.NewSourceFailure(core.SourceKindIntel, "", "", intelErr))
+		}
+		res.FailedSources = append(res.FailedSources, intelDB.FailedFeeds()...)
 	}
 	if res.FilesScanned == 0 && len(res.FailedSources) == 0 && len(includeSet) == 0 {
 		res.FailedSources = append(res.FailedSources, core.NewSourceFailure(core.SourceKindPath, absRoot, "", errors.New("no files to check")))

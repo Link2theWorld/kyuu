@@ -11,11 +11,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // Official public feed endpoints used by `kyuu intel sync`.
@@ -204,6 +207,8 @@ type Freshness struct {
 	Vulns           int
 	KEVEntries      int
 	EPSSScores      int
+	// FailedSources lists the synced feeds that could not be read.
+	FailedSources []core.SourceFailure `json:"failed_sources,omitempty"`
 }
 
 // LastSync returns the most recent successful sync of any feed (zero when never synced).
@@ -231,6 +236,8 @@ func (db *IntelDB) Freshness() Freshness {
 		Vulns:       len(db.vulns),
 		KEVEntries:  len(db.kev),
 		EPSSScores:  len(db.epss),
+
+		FailedSources: slices.Clone(db.failedFeeds),
 	}
 	if db.syncDir != "" {
 		out.SyncDir = db.syncDir
@@ -327,7 +334,7 @@ func syncKEV(ctx context.Context, client *http.Client, kevURL string, prev syncF
 	if prev.LastModified != "" {
 		req.Header.Set("If-Modified-Since", prev.LastModified)
 	}
-	if _, statErr := os.Stat(filepath.Join(outDir, "kev_sync.json")); statErr != nil {
+	if _, err := loadKEVFile(filepath.Join(outDir, "kev_sync.json"), true, map[string]kevRecord{}); err != nil {
 		req.Header.Del("If-None-Match")
 		req.Header.Del("If-Modified-Since")
 	}
