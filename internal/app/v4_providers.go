@@ -1354,6 +1354,7 @@ func convertSnapshotToAgentSummary(snapID string, snap forensics.Snapshot, facts
 		Persistence:    pers,
 		ContainerDiffs: cdiffs,
 		AuthEvents:     auths,
+		Unread:         snap.Unread,
 		Facts:          facts,
 	}
 }

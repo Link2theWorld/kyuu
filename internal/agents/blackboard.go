@@ -458,11 +458,18 @@ func (b *Blackboard) SourceFailures() []core.SourceFailure {
 	return slices.Clone(b.failures)
 }
 
-// Unread returns the parts of the inspected hosts that the collector had no access to.
+// Unread returns the parts of the inspected hosts that the collector had no access to, and those that the
+// forensic snapshot of a collected host has no data on.
 func (b *Blackboard) Unread() []core.UnreadPart {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	return core.UnreadParts(b.facts)
+	parts := core.UnreadParts(b.facts)
+	if b.l1Collected && b.forensicSnap != nil {
+		for _, part := range b.forensicSnap.Unread {
+			parts = append(parts, core.UnreadPart{TargetID: b.forensicSnap.TargetID, Part: part})
+		}
+	}
+	return parts
 }
 
 // recordUnseen records the targets in facts that gave no answer or no list of listening ports.
