@@ -854,6 +854,9 @@ func collectTarget(ctx context.Context, reg *core.Registry, target core.TargetCo
 		}
 		facts = append(facts, cFacts...)
 	}
+	if err := collectors.CheckHostData(target, facts); err != nil {
+		return nil, string(target.Type), err
+	}
 	return facts, "", nil
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -72,5 +73,38 @@ func TestAuditThatStopsHalfwayStoresNothing(t *testing.T) {
 	}
 	if _, err := RunShowList(context.Background(), g); err == nil {
 		t.Error("the list of findings reports success")
+	}
+}
+
+// What an audit could not read is stored even when nothing else about the host changed.
+func TestStoredCoverageFollowsTheUnreadParts(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, text string) {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("etc/os-release", "ID=ubuntu\n")
+	cfgPath, cfg := newPartialAuditConfig(t, core.TargetConfig{ID: "web-1", Type: core.TargetTypeLocal, LocalRoot: dir})
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	for i, round := range []struct {
+		firewall string
+		want     []core.UnreadPart
+	}{
+		{"[ufw status verbose]\nStatus: inactive\n", nil},
+		{"unread|nft list ruleset|Operation not permitted\n", []core.UnreadPart{{TargetID: "web-1", Part: "firewall: needs root (nft list ruleset)"}}},
+		{"[ufw status verbose]\nStatus: inactive\n", nil},
+	} {
+		write("network/firewall.txt", round.firewall)
+		if _, err := RunAudit(context.Background(), partialAuditGlobals(cfgPath, io.Discard), AuditOptions{NoNotify: true}); err != nil {
+			t.Fatal(err)
+		}
+		if got := storedCoverage(t, &cfg).Unread; !reflect.DeepEqual(got, round.want) {
+			t.Errorf("audit %d: stored %+v", i+1, got)
+		}
 	}
 }

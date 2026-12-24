@@ -476,6 +476,9 @@ func (p *V4TargetReconProvider) collectL1Uncached(ctx context.Context, agentSpec
 		return nil, nil
 	}
 
+	if err := collectors.CheckHostData(tc, facts); err != nil {
+		return nil, err
+	}
 	return facts, nil
 }
 

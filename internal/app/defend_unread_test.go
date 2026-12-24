@@ -64,6 +64,7 @@ func TestDefendFailsWhenTheTargetWasNotRead(t *testing.T) {
 	}{
 		"wrong key path":            {DefendOptions{Target: "root@192.0.2.10", SSHKeyPath: missing, L0Collector: quietL0([]int{22}, nil)}, missing},
 		"wrong directory":           {DefendOptions{Target: missing}, missing},
+		"directory without a host":  {DefendOptions{Target: t.TempDir()}, "no host data"},
 		"login refused":             {DefendOptions{Target: "root@192.0.2.10", SSHRunner: refused, L0Collector: quietL0([]int{22}, nil)}, "connection refused"},
 		"name without an address":   {DefendOptions{Target: "web.example.com", L0Collector: quietL0(nil, nil)}, "no such host"},
 		"address without an answer": {DefendOptions{Target: "192.0.2.10", L0Collector: quietL0(nil, nil)}, "no answer"},

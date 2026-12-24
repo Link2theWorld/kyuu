@@ -1,6 +1,7 @@
 package collectors
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -83,6 +84,21 @@ func RegisterAll(reg *core.Registry, opts ...Option) error {
 		}
 	}
 	return nil
+}
+
+// CheckHostData returns an error when nothing in facts comes from the host itself, as after the collection of a
+// wrong directory: that still gives a host.meta and a host.firewall fact.
+func CheckHostData(target core.TargetConfig, facts []core.Fact) error {
+	for _, f := range facts {
+		switch {
+		case f.Kind == FactHostMeta && f.Data["os_id"] == "":
+		case f.Kind == FactHostFirewall && f.Data["known"] == false:
+		case f.Kind == FactExternalExposure:
+		default:
+			return nil
+		}
+	}
+	return fmt.Errorf("collectors: no host data in %q", cmp.Or(target.FixturePath, target.LocalRoot, target.Host))
 }
 
 // CollectTarget dispatches collection for a single TargetConfig via the registered collectors in reg,
