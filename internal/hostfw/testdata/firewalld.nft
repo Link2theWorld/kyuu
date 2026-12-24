@@ -1,0 +1,640 @@
+table ip nat {
+	chain DOCKER_OUTPUT {
+		ip daddr 127.0.0.11 tcp dport 53 counter packets 0 bytes 0 dnat to 127.0.0.11:42687
+		ip daddr 127.0.0.11 udp dport 53 counter packets 24 bytes 1826 dnat to 127.0.0.11:52290
+	}
+
+	chain OUTPUT {
+		type nat hook output priority dstnat; policy accept;
+		ip daddr 127.0.0.11 counter packets 24 bytes 1826 jump DOCKER_OUTPUT
+	}
+
+	chain DOCKER_POSTROUTING {
+		ip saddr 127.0.0.11 tcp sport 42687 counter packets 0 bytes 0 snat to :53
+		ip saddr 127.0.0.11 udp sport 52290 counter packets 0 bytes 0 snat to :53
+	}
+
+	chain POSTROUTING {
+		type nat hook postrouting priority srcnat; policy accept;
+		ip daddr 127.0.0.11 counter packets 24 bytes 1826 jump DOCKER_POSTROUTING
+	}
+}
+table inet firewalld { # progname firewalld
+	flags owner,persist
+
+	ct helper helper-netbios-ns-udp {
+		type "netbios-ns" protocol udp
+		l3proto ip
+	}
+
+	chain mangle_PREROUTING {
+		type filter hook prerouting priority mangle + 10; policy accept;
+		jump mangle_PREROUTING_ZONES
+	}
+
+	chain mangle_PREROUTING_POLICIES_pre {
+		jump mangle_PRE_policy_allow-host-ipv6
+	}
+
+	chain mangle_PREROUTING_ZONES {
+		ip saddr 198.51.100.7 goto mangle_PRE_trusted
+		iifname "eth9" goto mangle_PRE_internal
+		goto mangle_PRE_public
+	}
+
+	chain mangle_PREROUTING_POLICIES_post {
+	}
+
+	chain nat_PREROUTING {
+		type nat hook prerouting priority dstnat + 10; policy accept;
+		jump nat_PREROUTING_ZONES
+	}
+
+	chain nat_PREROUTING_POLICIES_pre {
+		jump nat_PRE_policy_allow-host-ipv6
+	}
+
+	chain nat_PREROUTING_ZONES {
+		ip saddr 198.51.100.7 goto nat_PRE_trusted
+		iifname "eth9" goto nat_PRE_internal
+		goto nat_PRE_public
+	}
+
+	chain nat_PREROUTING_POLICIES_post {
+	}
+
+	chain nat_POSTROUTING {
+		type nat hook postrouting priority srcnat + 10; policy accept;
+		jump nat_POSTROUTING_ZONES
+	}
+
+	chain nat_POSTROUTING_POLICIES_pre {
+	}
+
+	chain nat_POSTROUTING_ZONES {
+		ip daddr 198.51.100.7 goto nat_POST_trusted
+		oifname "eth9" goto nat_POST_internal
+		goto nat_POST_public
+	}
+
+	chain nat_POSTROUTING_POLICIES_post {
+	}
+
+	chain nat_OUTPUT {
+		type nat hook output priority dstnat + 10; policy accept;
+		jump nat_OUTPUT_POLICIES_pre
+		jump nat_OUTPUT_POLICIES_post
+	}
+
+	chain nat_OUTPUT_POLICIES_pre {
+	}
+
+	chain nat_OUTPUT_POLICIES_post {
+	}
+
+	chain filter_PREROUTING {
+		type filter hook prerouting priority filter + 10; policy accept;
+		icmpv6 type { nd-router-advert, nd-neighbor-solicit } accept
+		meta nfproto ipv6 fib saddr . mark . iif check missing drop
+	}
+
+	chain filter_INPUT {
+		type filter hook input priority filter + 10; policy accept;
+		ct state { established, related } accept
+		ct status dnat accept
+		iifname "lo" accept
+		ct state invalid drop
+		jump filter_INPUT_ZONES
+		reject with icmpx admin-prohibited
+	}
+
+	chain filter_FORWARD {
+		type filter hook forward priority filter + 10; policy accept;
+		ct state { established, related } accept
+		ct status dnat accept
+		iifname "lo" accept
+		ct state invalid drop
+		ip6 daddr { ::/96, ::ffff:0.0.0.0/96, 2002::/24, 2002:a00::/24, 2002:7f00::/24, 2002:a9fe::/32, 2002:ac10::/28, 2002:c0a8::/32, 2002:e000::/19 } reject with icmpv6 addr-unreachable
+		jump filter_FORWARD_ZONES
+		reject with icmpx admin-prohibited
+	}
+
+	chain filter_OUTPUT {
+		type filter hook output priority filter + 10; policy accept;
+		ct state { established, related } accept
+		oifname "lo" accept
+		ip6 daddr { ::/96, ::ffff:0.0.0.0/96, 2002::/24, 2002:a00::/24, 2002:7f00::/24, 2002:a9fe::/32, 2002:ac10::/28, 2002:c0a8::/32, 2002:e000::/19 } reject with icmpv6 addr-unreachable
+		jump filter_OUTPUT_POLICIES_pre
+		jump filter_OUTPUT_POLICIES_post
+	}
+
+	chain filter_INPUT_POLICIES_pre {
+		jump filter_IN_policy_allow-host-ipv6
+	}
+
+	chain filter_INPUT_ZONES {
+		ip saddr 198.51.100.7 goto filter_IN_trusted
+		iifname "eth9" goto filter_IN_internal
+		goto filter_IN_public
+	}
+
+	chain filter_INPUT_POLICIES_post {
+	}
+
+	chain filter_FORWARD_POLICIES_pre {
+	}
+
+	chain filter_FORWARD_ZONES {
+		ip saddr 198.51.100.7 goto filter_FWD_trusted
+		iifname "eth9" goto filter_FWD_internal
+		goto filter_FWD_public
+	}
+
+	chain filter_FORWARD_POLICIES_post {
+	}
+
+	chain filter_OUTPUT_POLICIES_pre {
+	}
+
+	chain filter_OUTPUT_POLICIES_post {
+	}
+
+	chain filter_IN_internal {
+		jump filter_INPUT_POLICIES_pre
+		jump filter_IN_internal_pre
+		jump filter_IN_internal_log
+		jump filter_IN_internal_deny
+		jump filter_IN_internal_allow
+		jump filter_IN_internal_post
+		jump filter_INPUT_POLICIES_post
+		meta l4proto { icmp, ipv6-icmp } accept
+		reject with icmpx admin-prohibited
+	}
+
+	chain filter_IN_internal_pre {
+	}
+
+	chain filter_IN_internal_log {
+	}
+
+	chain filter_IN_internal_deny {
+	}
+
+	chain filter_IN_internal_allow {
+		tcp dport 22 accept
+		ip daddr 224.0.0.251 udp dport 5353 accept
+		ip6 daddr ff02::fb udp dport 5353 accept
+		udp dport 137 ct helper set "helper-netbios-ns-udp"
+		udp dport 137 accept
+		udp dport 138 accept
+		ip6 daddr fe80::/64 udp dport 546 accept
+		tcp dport 9090 accept
+	}
+
+	chain filter_IN_internal_post {
+	}
+
+	chain nat_POST_internal {
+		jump nat_POSTROUTING_POLICIES_pre
+		jump nat_POST_internal_pre
+		jump nat_POST_internal_log
+		jump nat_POST_internal_deny
+		jump nat_POST_internal_allow
+		jump nat_POST_internal_post
+		jump nat_POSTROUTING_POLICIES_post
+	}
+
+	chain nat_POST_internal_pre {
+	}
+
+	chain nat_POST_internal_log {
+	}
+
+	chain nat_POST_internal_deny {
+	}
+
+	chain nat_POST_internal_allow {
+	}
+
+	chain nat_POST_internal_post {
+	}
+
+	chain filter_FWD_internal {
+		jump filter_FORWARD_POLICIES_pre
+		jump filter_FWD_internal_pre
+		jump filter_FWD_internal_log
+		jump filter_FWD_internal_deny
+		jump filter_FWD_internal_allow
+		jump filter_FWD_internal_post
+		jump filter_FORWARD_POLICIES_post
+		reject with icmpx admin-prohibited
+	}
+
+	chain filter_FWD_internal_pre {
+	}
+
+	chain filter_FWD_internal_log {
+	}
+
+	chain filter_FWD_internal_deny {
+	}
+
+	chain filter_FWD_internal_allow {
+		oifname "eth9" accept
+	}
+
+	chain filter_FWD_internal_post {
+	}
+
+	chain nat_PRE_internal {
+		jump nat_PREROUTING_POLICIES_pre
+		jump nat_PRE_internal_pre
+		jump nat_PRE_internal_log
+		jump nat_PRE_internal_deny
+		jump nat_PRE_internal_allow
+		jump nat_PRE_internal_post
+		jump nat_PREROUTING_POLICIES_post
+	}
+
+	chain nat_PRE_internal_pre {
+	}
+
+	chain nat_PRE_internal_log {
+	}
+
+	chain nat_PRE_internal_deny {
+	}
+
+	chain nat_PRE_internal_allow {
+	}
+
+	chain nat_PRE_internal_post {
+	}
+
+	chain mangle_PRE_internal {
+		jump mangle_PREROUTING_POLICIES_pre
+		jump mangle_PRE_internal_pre
+		jump mangle_PRE_internal_log
+		jump mangle_PRE_internal_deny
+		jump mangle_PRE_internal_allow
+		jump mangle_PRE_internal_post
+		jump mangle_PREROUTING_POLICIES_post
+	}
+
+	chain mangle_PRE_internal_pre {
+	}
+
+	chain mangle_PRE_internal_log {
+	}
+
+	chain mangle_PRE_internal_deny {
+	}
+
+	chain mangle_PRE_internal_allow {
+	}
+
+	chain mangle_PRE_internal_post {
+	}
+
+	chain filter_IN_trusted {
+		jump filter_INPUT_POLICIES_pre
+		jump filter_IN_trusted_pre
+		jump filter_IN_trusted_log
+		jump filter_IN_trusted_deny
+		jump filter_IN_trusted_allow
+		jump filter_IN_trusted_post
+		jump filter_INPUT_POLICIES_post
+		accept
+	}
+
+	chain filter_IN_trusted_pre {
+	}
+
+	chain filter_IN_trusted_log {
+	}
+
+	chain filter_IN_trusted_deny {
+	}
+
+	chain filter_IN_trusted_allow {
+	}
+
+	chain filter_IN_trusted_post {
+	}
+
+	chain nat_POST_trusted {
+		jump nat_POSTROUTING_POLICIES_pre
+		jump nat_POST_trusted_pre
+		jump nat_POST_trusted_log
+		jump nat_POST_trusted_deny
+		jump nat_POST_trusted_allow
+		jump nat_POST_trusted_post
+		jump nat_POSTROUTING_POLICIES_post
+	}
+
+	chain nat_POST_trusted_pre {
+	}
+
+	chain nat_POST_trusted_log {
+	}
+
+	chain nat_POST_trusted_deny {
+	}
+
+	chain nat_POST_trusted_allow {
+	}
+
+	chain nat_POST_trusted_post {
+	}
+
+	chain filter_FWD_trusted {
+		jump filter_FORWARD_POLICIES_pre
+		jump filter_FWD_trusted_pre
+		jump filter_FWD_trusted_log
+		jump filter_FWD_trusted_deny
+		jump filter_FWD_trusted_allow
+		jump filter_FWD_trusted_post
+		jump filter_FORWARD_POLICIES_post
+		accept
+	}
+
+	chain filter_FWD_trusted_pre {
+	}
+
+	chain filter_FWD_trusted_log {
+	}
+
+	chain filter_FWD_trusted_deny {
+	}
+
+	chain filter_FWD_trusted_allow {
+		ip daddr 198.51.100.7 accept
+	}
+
+	chain filter_FWD_trusted_post {
+	}
+
+	chain nat_PRE_trusted {
+		jump nat_PREROUTING_POLICIES_pre
+		jump nat_PRE_trusted_pre
+		jump nat_PRE_trusted_log
+		jump nat_PRE_trusted_deny
+		jump nat_PRE_trusted_allow
+		jump nat_PRE_trusted_post
+		jump nat_PREROUTING_POLICIES_post
+	}
+
+	chain nat_PRE_trusted_pre {
+	}
+
+	chain nat_PRE_trusted_log {
+	}
+
+	chain nat_PRE_trusted_deny {
+	}
+
+	chain nat_PRE_trusted_allow {
+	}
+
+	chain nat_PRE_trusted_post {
+	}
+
+	chain mangle_PRE_trusted {
+		jump mangle_PREROUTING_POLICIES_pre
+		jump mangle_PRE_trusted_pre
+		jump mangle_PRE_trusted_log
+		jump mangle_PRE_trusted_deny
+		jump mangle_PRE_trusted_allow
+		jump mangle_PRE_trusted_post
+		jump mangle_PREROUTING_POLICIES_post
+	}
+
+	chain mangle_PRE_trusted_pre {
+	}
+
+	chain mangle_PRE_trusted_log {
+	}
+
+	chain mangle_PRE_trusted_deny {
+	}
+
+	chain mangle_PRE_trusted_allow {
+	}
+
+	chain mangle_PRE_trusted_post {
+	}
+
+	chain filter_IN_public {
+		jump filter_INPUT_POLICIES_pre
+		jump filter_IN_public_pre
+		jump filter_IN_public_log
+		jump filter_IN_public_deny
+		jump filter_IN_public_allow
+		jump filter_IN_public_post
+		jump filter_INPUT_POLICIES_post
+		meta l4proto { icmp, ipv6-icmp } accept
+		reject with icmpx admin-prohibited
+	}
+
+	chain filter_IN_public_pre {
+	}
+
+	chain filter_IN_public_log {
+	}
+
+	chain filter_IN_public_deny {
+		tcp dport 3306 reject with icmp port-unreachable
+	}
+
+	chain filter_IN_public_allow {
+		tcp dport 22 accept
+		ip6 daddr fe80::/64 udp dport 546 accept
+		tcp dport 9090 accept
+		tcp dport 80 accept
+		tcp dport 8443 accept
+		tcp dport 6000-6007 accept
+		ip saddr 192.0.2.0/24 tcp dport 5432 accept
+	}
+
+	chain filter_IN_public_post {
+	}
+
+	chain nat_POST_public {
+		jump nat_POSTROUTING_POLICIES_pre
+		jump nat_POST_public_pre
+		jump nat_POST_public_log
+		jump nat_POST_public_deny
+		jump nat_POST_public_allow
+		jump nat_POST_public_post
+		jump nat_POSTROUTING_POLICIES_post
+	}
+
+	chain nat_POST_public_pre {
+	}
+
+	chain nat_POST_public_log {
+	}
+
+	chain nat_POST_public_deny {
+	}
+
+	chain nat_POST_public_allow {
+	}
+
+	chain nat_POST_public_post {
+	}
+
+	chain filter_FWD_public {
+		jump filter_FORWARD_POLICIES_pre
+		jump filter_FWD_public_pre
+		jump filter_FWD_public_log
+		jump filter_FWD_public_deny
+		jump filter_FWD_public_allow
+		jump filter_FWD_public_post
+		jump filter_FORWARD_POLICIES_post
+		reject with icmpx admin-prohibited
+	}
+
+	chain filter_FWD_public_pre {
+	}
+
+	chain filter_FWD_public_log {
+	}
+
+	chain filter_FWD_public_deny {
+	}
+
+	chain filter_FWD_public_allow {
+	}
+
+	chain filter_FWD_public_post {
+	}
+
+	chain nat_PRE_public {
+		jump nat_PREROUTING_POLICIES_pre
+		jump nat_PRE_public_pre
+		jump nat_PRE_public_log
+		jump nat_PRE_public_deny
+		jump nat_PRE_public_allow
+		jump nat_PRE_public_post
+		jump nat_PREROUTING_POLICIES_post
+	}
+
+	chain nat_PRE_public_pre {
+	}
+
+	chain nat_PRE_public_log {
+	}
+
+	chain nat_PRE_public_deny {
+	}
+
+	chain nat_PRE_public_allow {
+		meta nfproto ipv4 tcp dport 9000 redirect to :8443
+	}
+
+	chain nat_PRE_public_post {
+	}
+
+	chain mangle_PRE_public {
+		jump mangle_PREROUTING_POLICIES_pre
+		jump mangle_PRE_public_pre
+		jump mangle_PRE_public_log
+		jump mangle_PRE_public_deny
+		jump mangle_PRE_public_allow
+		jump mangle_PRE_public_post
+		jump mangle_PREROUTING_POLICIES_post
+	}
+
+	chain mangle_PRE_public_pre {
+	}
+
+	chain mangle_PRE_public_log {
+	}
+
+	chain mangle_PRE_public_deny {
+	}
+
+	chain mangle_PRE_public_allow {
+	}
+
+	chain mangle_PRE_public_post {
+	}
+
+	chain filter_IN_policy_allow-host-ipv6 {
+		jump filter_IN_policy_allow-host-ipv6_pre
+		jump filter_IN_policy_allow-host-ipv6_log
+		jump filter_IN_policy_allow-host-ipv6_deny
+		jump filter_IN_policy_allow-host-ipv6_allow
+		jump filter_IN_policy_allow-host-ipv6_post
+	}
+
+	chain filter_IN_policy_allow-host-ipv6_pre {
+	}
+
+	chain filter_IN_policy_allow-host-ipv6_log {
+	}
+
+	chain filter_IN_policy_allow-host-ipv6_deny {
+	}
+
+	chain filter_IN_policy_allow-host-ipv6_allow {
+		icmpv6 type nd-neighbor-advert accept
+		icmpv6 type nd-neighbor-solicit accept
+		icmpv6 type nd-router-advert accept
+		icmpv6 type nd-redirect accept
+		icmpv6 type mld-listener-done accept
+		icmpv6 type mld-listener-query accept
+		icmpv6 type mld-listener-report accept
+		icmpv6 type mld2-listener-report accept
+	}
+
+	chain filter_IN_policy_allow-host-ipv6_post {
+	}
+
+	chain nat_PRE_policy_allow-host-ipv6 {
+		jump nat_PRE_policy_allow-host-ipv6_pre
+		jump nat_PRE_policy_allow-host-ipv6_log
+		jump nat_PRE_policy_allow-host-ipv6_deny
+		jump nat_PRE_policy_allow-host-ipv6_allow
+		jump nat_PRE_policy_allow-host-ipv6_post
+	}
+
+	chain nat_PRE_policy_allow-host-ipv6_pre {
+	}
+
+	chain nat_PRE_policy_allow-host-ipv6_log {
+	}
+
+	chain nat_PRE_policy_allow-host-ipv6_deny {
+	}
+
+	chain nat_PRE_policy_allow-host-ipv6_allow {
+	}
+
+	chain nat_PRE_policy_allow-host-ipv6_post {
+	}
+
+	chain mangle_PRE_policy_allow-host-ipv6 {
+		jump mangle_PRE_policy_allow-host-ipv6_pre
+		jump mangle_PRE_policy_allow-host-ipv6_log
+		jump mangle_PRE_policy_allow-host-ipv6_deny
+		jump mangle_PRE_policy_allow-host-ipv6_allow
+		jump mangle_PRE_policy_allow-host-ipv6_post
+	}
+
+	chain mangle_PRE_policy_allow-host-ipv6_pre {
+	}
+
+	chain mangle_PRE_policy_allow-host-ipv6_log {
+	}
+
+	chain mangle_PRE_policy_allow-host-ipv6_deny {
+	}
+
+	chain mangle_PRE_policy_allow-host-ipv6_allow {
+	}
+
+	chain mangle_PRE_policy_allow-host-ipv6_post {
+	}
+}

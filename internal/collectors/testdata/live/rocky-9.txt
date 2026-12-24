@@ -1,0 +1,1072 @@
+===KYUU_META===
+host=r9
+collected_at=2026-12-24T14:18:39Z
+os_id=rocky
+os_version=9.9
+collector=2
+===KYUU_SECTION:passwd===
+root:x:0:0:root:/root:/bin/bash
+bin:x:1:1:bin:/bin:/sbin/nologin
+daemon:x:2:2:daemon:/sbin:/sbin/nologin
+adm:x:3:4:adm:/var/adm:/sbin/nologin
+lp:x:4:7:lp:/var/spool/lpd:/sbin/nologin
+sync:x:5:0:sync:/sbin:/bin/sync
+shutdown:x:6:0:shutdown:/sbin:/sbin/shutdown
+halt:x:7:0:halt:/sbin:/sbin/halt
+mail:x:8:12:mail:/var/spool/mail:/sbin/nologin
+operator:x:11:0:operator:/root:/sbin/nologin
+games:x:12:100:games:/usr/games:/sbin/nologin
+ftp:x:14:50:FTP User:/var/ftp:/sbin/nologin
+nobody:x:65534:65534:Kernel Overflow User:/:/sbin/nologin
+tss:x:59:59:Account used for TPM access:/:/usr/sbin/nologin
+systemd-coredump:x:999:999:systemd Core Dumper:/:/sbin/nologin
+dbus:x:81:81:System Message Bus:/:/usr/sbin/nologin
+sshd:x:74:74:Privilege-separated SSH:/usr/share/empty.sshd:/usr/sbin/nologin
+redis:x:998:997:Redis Database Server:/var/lib/redis:/sbin/nologin
+nginx:x:997:996:Nginx web server:/var/lib/nginx:/sbin/nologin
+mysql:x:27:27:MySQL Server:/var/lib/mysql:/sbin/nologin
+postgres:x:26:26:PostgreSQL Server:/var/lib/pgsql:/bin/bash
+kyuu-ro:x:996:995::/home/kyuu-ro:/bin/sh
+===KYUU_SECTION:group===
+root:x:0:
+bin:x:1:
+daemon:x:2:
+sys:x:3:
+adm:x:4:
+tty:x:5:
+disk:x:6:
+lp:x:7:
+mem:x:8:
+kmem:x:9:
+wheel:x:10:
+cdrom:x:11:
+mail:x:12:
+man:x:15:
+dialout:x:18:
+floppy:x:19:
+games:x:20:
+tape:x:33:
+video:x:39:
+ftp:x:50:
+lock:x:54:
+audio:x:63:
+users:x:100:
+nobody:x:65534:
+utmp:x:22:
+utempter:x:35:
+tss:x:59:
+ssh_keys:x:101:
+input:x:104:
+kvm:x:36:
+render:x:105:
+sgx:x:106:
+systemd-journal:x:190:
+systemd-coredump:x:999:
+dbus:x:81:
+sshd:x:74:
+docker:x:998:
+redis:x:997:
+nginx:x:996:
+mysql:x:27:
+postgres:x:26:
+kyuu-ro:x:995:
+===KYUU_SECTION:sudoers===
+[/etc/sudoers]
+Defaults   !visiblepw
+Defaults    always_set_home
+Defaults    match_group_by_gid
+Defaults    always_query_group_plugin
+Defaults    env_reset
+Defaults    env_keep =  "COLORS DISPLAY HOSTNAME HISTSIZE KDEDIR LS_COLORS"
+Defaults    env_keep += "MAIL PS1 PS2 QTDIR USERNAME LANG LC_ADDRESS LC_CTYPE"
+Defaults    env_keep += "LC_COLLATE LC_IDENTIFICATION LC_MEASUREMENT LC_MESSAGES"
+Defaults    env_keep += "LC_MONETARY LC_NAME LC_NUMERIC LC_PAPER LC_TELEPHONE"
+Defaults    env_keep += "LC_TIME LC_ALL LANGUAGE LINGUAS _XKB_CHARSET XAUTHORITY"
+Defaults    secure_path = /sbin:/bin:/usr/sbin:/usr/bin
+root	ALL=(ALL) 	ALL
+%wheel	ALL=(ALL)	ALL
+[/etc/sudoers.d/kyuu-ro]
+Defaults:kyuu-ro !pam_session
+kyuu-ro ALL=(root) NOPASSWD: /usr/local/bin/kyuu-readonly-collect.sh --read-protected
+===KYUU_SECTION:authorized_keys===
+[user=kyuu-ro path=/home/kyuu-ro/.ssh/authorized_keys]
+command="/usr/local/bin/kyuu-readonly-collect.sh",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDpEqdNklAYMeI72nU2vkEE8Xvafp37DeRrF9u2fzOzn kyuu-lab-ro
+===KYUU_SECTION:lastlog===
+Username         Port     From                                       Latest
+root                                                                **Never logged in**
+bin                                                                 **Never logged in**
+daemon                                                              **Never logged in**
+adm                                                                 **Never logged in**
+lp                                                                  **Never logged in**
+sync                                                                **Never logged in**
+shutdown                                                            **Never logged in**
+halt                                                                **Never logged in**
+mail                                                                **Never logged in**
+operator                                                            **Never logged in**
+games                                                               **Never logged in**
+ftp                                                                 **Never logged in**
+nobody                                                              **Never logged in**
+tss                                                                 **Never logged in**
+systemd-coredump                                                    **Never logged in**
+dbus                                                                **Never logged in**
+sshd                                                                **Never logged in**
+redis                                                               **Never logged in**
+nginx                                                               **Never logged in**
+mysql                                                               **Never logged in**
+postgres                                                            **Never logged in**
+kyuu-ro                                                             Thu Dec 24 14:18:38 +0000 2026
+===KYUU_SECTION:packages===
+openssh-server	0:9.9p1-17.el9_9.rocky.0.1	aarch64	openssh-9.9p1-17.el9_9.rocky.0.1.src.rpm
+docker-ce	3:29.10.2-1.el9	aarch64	docker-ce-29.10.2-1.el9.src.rpm
+redis	0:6.2.24-3.el9_9	aarch64	redis-6.2.24-3.el9_9.src.rpm
+nginx	2:1.20.1-32.el9_9.2.rocky.0.1	aarch64	nginx-1.20.1-32.el9_9.2.rocky.0.1.src.rpm
+===KYUU_SECTION:listening_sockets===
+Netid State  Recv-Q Send-Q Local Address:Port  Peer Address:PortProcess                               
+udp   UNCONN 0      0         127.0.0.11:34168      0.0.0.0:*                                         
+tcp   LISTEN 0      4096      127.0.0.11:40997      0.0.0.0:*                                         
+tcp   LISTEN 0      4096         0.0.0.0:6379       0.0.0.0:*    users:(("docker-proxy",pid=411,fd=8))
+tcp   LISTEN 0      5            0.0.0.0:9000       0.0.0.0:*    users:(("python3",pid=525,fd=3))     
+tcp   LISTEN 0      128          0.0.0.0:22         0.0.0.0:*    users:(("sshd",pid=52,fd=7))         
+tcp   LISTEN 0      4096       127.0.0.1:6380       0.0.0.0:*    users:(("docker-proxy",pid=501,fd=8))
+tcp   LISTEN 0      4096            [::]:6379          [::]:*    users:(("docker-proxy",pid=417,fd=8))
+tcp   LISTEN 0      128             [::]:22            [::]:*    users:(("sshd",pid=52,fd=8))         
+===KYUU_SECTION:services===
+init=systemd
+pid=411 unit=docker.service exe=/usr/bin/docker-proxy
+pid=525 unit=init.scope exe=/usr/bin/python3.9
+pid=52 unit=sshd.service exe=/usr/sbin/sshd
+pid=501 unit=docker.service exe=/usr/bin/docker-proxy
+pid=417 unit=docker.service exe=/usr/bin/docker-proxy
+path=/etc/redis/redis.conf
+path=/etc/my.cnf.d
+path=/etc/my.cnf
+path=/etc/ssh/sshd_config
+path=/etc/ssh/sshd_config.d
+path=/etc/nginx/nginx.conf
+path=/etc/nginx/conf.d
+redis_conf=/etc/redis/redis.conf auth=no protected_mode=yes port=6379 bind=127.0.0.1,-::1
+===KYUU_SECTION:firewall===
+[firewall-cmd --list-all-zones]
+block
+  target: %%REJECT%%
+  icmp-block-inversion: no
+  interfaces: 
+  sources: 
+  services: 
+  ports: 
+  protocols: 
+  forward: yes
+  masquerade: no
+  forward-ports: 
+  source-ports: 
+  icmp-blocks: 
+  rich rules: 
+
+dmz
+  target: default
+  icmp-block-inversion: no
+  interfaces: 
+  sources: 
+  services: ssh
+  ports: 
+  protocols: 
+  forward: yes
+  masquerade: no
+  forward-ports: 
+  source-ports: 
+  icmp-blocks: 
+  rich rules: 
+
+docker (active)
+  target: ACCEPT
+  icmp-block-inversion: no
+  interfaces: docker0
+  sources: 
+  services: 
+  ports: 
+  protocols: 
+  forward: yes
+  masquerade: no
+  forward-ports: 
+  source-ports: 
+  icmp-blocks: 
+  rich rules: 
+
+drop
+  target: DROP
+  icmp-block-inversion: no
+  interfaces: 
+  sources: 
+  services: 
+  ports: 
+  protocols: 
+  forward: yes
+  masquerade: no
+  forward-ports: 
+  source-ports: 
+  icmp-blocks: 
+  rich rules: 
+
+external
+  target: default
+  icmp-block-inversion: no
+  interfaces: 
+  sources: 
+  services: ssh
+  ports: 
+  protocols: 
+  forward: yes
+  masquerade: yes
+  forward-ports: 
+  source-ports: 
+  icmp-blocks: 
+  rich rules: 
+
+home
+  target: default
+  icmp-block-inversion: no
+  interfaces: 
+  sources: 
+  services: cockpit dhcpv6-client mdns samba-client ssh
+  ports: 
+  protocols: 
+  forward: yes
+  masquerade: no
+  forward-ports: 
+  source-ports: 
+  icmp-blocks: 
+  rich rules: 
+
+internal
+  target: default
+  icmp-block-inversion: no
+  interfaces: 
+  sources: 
+  services: cockpit dhcpv6-client mdns samba-client ssh
+  ports: 
+  protocols: 
+  forward: yes
+  masquerade: no
+  forward-ports: 
+  source-ports: 
+  icmp-blocks: 
+  rich rules: 
+
+public
+  target: default
+  icmp-block-inversion: no
+  interfaces: 
+  sources: 
+  services: cockpit dhcpv6-client ssh
+  ports: 
+  protocols: 
+  forward: yes
+  masquerade: no
+  forward-ports: 
+  source-ports: 
+  icmp-blocks: 
+  rich rules: 
+
+trusted
+  target: ACCEPT
+  icmp-block-inversion: no
+  interfaces: 
+  sources: 
+  services: 
+  ports: 
+  protocols: 
+  forward: yes
+  masquerade: no
+  forward-ports: 
+  source-ports: 
+  icmp-blocks: 
+  rich rules: 
+
+work
+  target: default
+  icmp-block-inversion: no
+  interfaces: 
+  sources: 
+  services: cockpit dhcpv6-client ssh
+  ports: 
+  protocols: 
+  forward: yes
+  masquerade: no
+  forward-ports: 
+  source-ports: 
+  icmp-blocks: 
+  rich rules: 
+[nft list ruleset]
+table ip nat {
+	chain DOCKER_OUTPUT {
+		ip daddr 127.0.0.11 tcp dport 53 counter packets 0 bytes 0 dnat to 127.0.0.11:40997
+		ip daddr 127.0.0.11 udp dport 53 counter packets 0 bytes 0 dnat to 127.0.0.11:34168
+	}
+
+	chain OUTPUT {
+		type nat hook output priority dstnat; policy accept;
+		ip daddr 127.0.0.11 counter packets 0 bytes 0 jump DOCKER_OUTPUT
+		ip daddr != 127.0.0.0/8 fib daddr type local counter packets 0 bytes 0 jump DOCKER
+	}
+
+	chain DOCKER_POSTROUTING {
+		ip saddr 127.0.0.11 tcp sport 40997 counter packets 0 bytes 0 snat to :53
+		ip saddr 127.0.0.11 udp sport 34168 counter packets 0 bytes 0 snat to :53
+	}
+
+	chain POSTROUTING {
+		type nat hook postrouting priority srcnat; policy accept;
+		ip saddr 172.17.0.0/16 oifname != "docker0" counter packets 0 bytes 0 masquerade
+		ip daddr 127.0.0.11 counter packets 0 bytes 0 jump DOCKER_POSTROUTING
+	}
+
+	chain DOCKER {
+		iifname != "docker0" tcp dport 6379 counter packets 0 bytes 0 dnat to 172.17.0.2:6379
+		ip daddr 127.0.0.1 iifname != "docker0" tcp dport 6380 counter packets 0 bytes 0 dnat to 172.17.0.3:6379
+	}
+
+	chain PREROUTING {
+		type nat hook prerouting priority dstnat; policy accept;
+		fib daddr type local counter packets 0 bytes 0 jump DOCKER
+	}
+}
+table inet firewalld { # progname firewalld
+	flags owner,persist
+
+	chain mangle_PREROUTING {
+		type filter hook prerouting priority mangle + 10; policy accept;
+		jump mangle_PREROUTING_ZONES
+	}
+
+	chain mangle_PREROUTING_POLICIES_pre {
+		jump mangle_PRE_policy_allow-host-ipv6
+	}
+
+	chain mangle_PREROUTING_ZONES {
+		iifname "docker0" goto mangle_PRE_docker
+		goto mangle_PRE_public
+	}
+
+	chain mangle_PREROUTING_POLICIES_post {
+	}
+
+	chain nat_PREROUTING {
+		type nat hook prerouting priority dstnat + 10; policy accept;
+		jump nat_PREROUTING_ZONES
+	}
+
+	chain nat_PREROUTING_POLICIES_pre {
+		jump nat_PRE_policy_allow-host-ipv6
+	}
+
+	chain nat_PREROUTING_ZONES {
+		iifname "docker0" goto nat_PRE_docker
+		goto nat_PRE_public
+	}
+
+	chain nat_PREROUTING_POLICIES_post {
+	}
+
+	chain nat_POSTROUTING {
+		type nat hook postrouting priority srcnat + 10; policy accept;
+		jump nat_POSTROUTING_ZONES
+	}
+
+	chain nat_POSTROUTING_POLICIES_pre {
+		oifname "docker0" jump nat_POST_policy_docker-forwarding
+	}
+
+	chain nat_POSTROUTING_ZONES {
+		oifname "docker0" goto nat_POST_docker
+		goto nat_POST_public
+	}
+
+	chain nat_POSTROUTING_POLICIES_post {
+	}
+
+	chain nat_OUTPUT {
+		type nat hook output priority dstnat + 10; policy accept;
+		jump nat_OUTPUT_POLICIES_pre
+		jump nat_OUTPUT_POLICIES_post
+	}
+
+	chain nat_OUTPUT_POLICIES_pre {
+	}
+
+	chain nat_OUTPUT_POLICIES_post {
+	}
+
+	chain filter_PREROUTING {
+		type filter hook prerouting priority filter + 10; policy accept;
+		icmpv6 type { nd-router-advert, nd-neighbor-solicit } accept
+		meta nfproto ipv6 fib saddr . mark . iif check missing drop
+	}
+
+	chain filter_INPUT {
+		type filter hook input priority filter + 10; policy accept;
+		ct state { established, related } accept
+		ct status dnat accept
+		iifname "lo" accept
+		ct state invalid drop
+		jump filter_INPUT_ZONES
+		reject with icmpx admin-prohibited
+	}
+
+	chain filter_FORWARD {
+		type filter hook forward priority filter + 10; policy accept;
+		ct state { established, related } accept
+		ct status dnat accept
+		iifname "lo" accept
+		ct state invalid drop
+		ip6 daddr { ::/96, ::ffff:0.0.0.0/96, 2002::/24, 2002:a00::/24, 2002:7f00::/24, 2002:a9fe::/32, 2002:ac10::/28, 2002:c0a8::/32, 2002:e000::/19 } reject with icmpv6 addr-unreachable
+		jump filter_FORWARD_ZONES
+		reject with icmpx admin-prohibited
+	}
+
+	chain filter_OUTPUT {
+		type filter hook output priority filter + 10; policy accept;
+		ct state { established, related } accept
+		oifname "lo" accept
+		ip6 daddr { ::/96, ::ffff:0.0.0.0/96, 2002::/24, 2002:a00::/24, 2002:7f00::/24, 2002:a9fe::/32, 2002:ac10::/28, 2002:c0a8::/32, 2002:e000::/19 } reject with icmpv6 addr-unreachable
+		jump filter_OUTPUT_POLICIES_pre
+		jump filter_OUTPUT_POLICIES_post
+	}
+
+	chain filter_INPUT_POLICIES_pre {
+		jump filter_IN_policy_allow-host-ipv6
+	}
+
+	chain filter_INPUT_ZONES {
+		iifname "docker0" goto filter_IN_docker
+		goto filter_IN_public
+	}
+
+	chain filter_INPUT_POLICIES_post {
+	}
+
+	chain filter_FORWARD_POLICIES_pre {
+		oifname "docker0" jump filter_FWD_policy_docker-forwarding
+	}
+
+	chain filter_FORWARD_ZONES {
+		iifname "docker0" goto filter_FWD_docker
+		goto filter_FWD_public
+	}
+
+	chain filter_FORWARD_POLICIES_post {
+	}
+
+	chain filter_OUTPUT_POLICIES_pre {
+	}
+
+	chain filter_OUTPUT_POLICIES_post {
+	}
+
+	chain filter_IN_public {
+		jump filter_INPUT_POLICIES_pre
+		jump filter_IN_public_pre
+		jump filter_IN_public_log
+		jump filter_IN_public_deny
+		jump filter_IN_public_allow
+		jump filter_IN_public_post
+		jump filter_INPUT_POLICIES_post
+		meta l4proto { icmp, ipv6-icmp } accept
+		reject with icmpx admin-prohibited
+	}
+
+	chain filter_IN_public_pre {
+	}
+
+	chain filter_IN_public_log {
+	}
+
+	chain filter_IN_public_deny {
+	}
+
+	chain filter_IN_public_allow {
+		tcp dport 22 accept
+		ip6 daddr fe80::/64 udp dport 546 accept
+		tcp dport 9090 accept
+	}
+
+	chain filter_IN_public_post {
+	}
+
+	chain nat_POST_public {
+		jump nat_POSTROUTING_POLICIES_pre
+		jump nat_POST_public_pre
+		jump nat_POST_public_log
+		jump nat_POST_public_deny
+		jump nat_POST_public_allow
+		jump nat_POST_public_post
+		jump nat_POSTROUTING_POLICIES_post
+	}
+
+	chain nat_POST_public_pre {
+	}
+
+	chain nat_POST_public_log {
+	}
+
+	chain nat_POST_public_deny {
+	}
+
+	chain nat_POST_public_allow {
+	}
+
+	chain nat_POST_public_post {
+	}
+
+	chain filter_FWD_public {
+		jump filter_FORWARD_POLICIES_pre
+		jump filter_FWD_public_pre
+		jump filter_FWD_public_log
+		jump filter_FWD_public_deny
+		jump filter_FWD_public_allow
+		jump filter_FWD_public_post
+		jump filter_FORWARD_POLICIES_post
+		reject with icmpx admin-prohibited
+	}
+
+	chain filter_FWD_public_pre {
+	}
+
+	chain filter_FWD_public_log {
+	}
+
+	chain filter_FWD_public_deny {
+	}
+
+	chain filter_FWD_public_allow {
+	}
+
+	chain filter_FWD_public_post {
+	}
+
+	chain nat_PRE_public {
+		jump nat_PREROUTING_POLICIES_pre
+		jump nat_PRE_public_pre
+		jump nat_PRE_public_log
+		jump nat_PRE_public_deny
+		jump nat_PRE_public_allow
+		jump nat_PRE_public_post
+		jump nat_PREROUTING_POLICIES_post
+	}
+
+	chain nat_PRE_public_pre {
+	}
+
+	chain nat_PRE_public_log {
+	}
+
+	chain nat_PRE_public_deny {
+	}
+
+	chain nat_PRE_public_allow {
+	}
+
+	chain nat_PRE_public_post {
+	}
+
+	chain mangle_PRE_public {
+		jump mangle_PREROUTING_POLICIES_pre
+		jump mangle_PRE_public_pre
+		jump mangle_PRE_public_log
+		jump mangle_PRE_public_deny
+		jump mangle_PRE_public_allow
+		jump mangle_PRE_public_post
+		jump mangle_PREROUTING_POLICIES_post
+	}
+
+	chain mangle_PRE_public_pre {
+	}
+
+	chain mangle_PRE_public_log {
+	}
+
+	chain mangle_PRE_public_deny {
+	}
+
+	chain mangle_PRE_public_allow {
+	}
+
+	chain mangle_PRE_public_post {
+	}
+
+	chain filter_IN_policy_allow-host-ipv6 {
+		jump filter_IN_policy_allow-host-ipv6_pre
+		jump filter_IN_policy_allow-host-ipv6_log
+		jump filter_IN_policy_allow-host-ipv6_deny
+		jump filter_IN_policy_allow-host-ipv6_allow
+		jump filter_IN_policy_allow-host-ipv6_post
+	}
+
+	chain filter_IN_policy_allow-host-ipv6_pre {
+	}
+
+	chain filter_IN_policy_allow-host-ipv6_log {
+	}
+
+	chain filter_IN_policy_allow-host-ipv6_deny {
+	}
+
+	chain filter_IN_policy_allow-host-ipv6_allow {
+		icmpv6 type nd-neighbor-advert accept
+		icmpv6 type nd-neighbor-solicit accept
+		icmpv6 type nd-router-advert accept
+		icmpv6 type nd-redirect accept
+		icmpv6 type mld-listener-done accept
+		icmpv6 type mld-listener-query accept
+		icmpv6 type mld-listener-report accept
+		icmpv6 type mld2-listener-report accept
+	}
+
+	chain filter_IN_policy_allow-host-ipv6_post {
+	}
+
+	chain nat_PRE_policy_allow-host-ipv6 {
+		jump nat_PRE_policy_allow-host-ipv6_pre
+		jump nat_PRE_policy_allow-host-ipv6_log
+		jump nat_PRE_policy_allow-host-ipv6_deny
+		jump nat_PRE_policy_allow-host-ipv6_allow
+		jump nat_PRE_policy_allow-host-ipv6_post
+	}
+
+	chain nat_PRE_policy_allow-host-ipv6_pre {
+	}
+
+	chain nat_PRE_policy_allow-host-ipv6_log {
+	}
+
+	chain nat_PRE_policy_allow-host-ipv6_deny {
+	}
+
+	chain nat_PRE_policy_allow-host-ipv6_allow {
+	}
+
+	chain nat_PRE_policy_allow-host-ipv6_post {
+	}
+
+	chain mangle_PRE_policy_allow-host-ipv6 {
+		jump mangle_PRE_policy_allow-host-ipv6_pre
+		jump mangle_PRE_policy_allow-host-ipv6_log
+		jump mangle_PRE_policy_allow-host-ipv6_deny
+		jump mangle_PRE_policy_allow-host-ipv6_allow
+		jump mangle_PRE_policy_allow-host-ipv6_post
+	}
+
+	chain mangle_PRE_policy_allow-host-ipv6_pre {
+	}
+
+	chain mangle_PRE_policy_allow-host-ipv6_log {
+	}
+
+	chain mangle_PRE_policy_allow-host-ipv6_deny {
+	}
+
+	chain mangle_PRE_policy_allow-host-ipv6_allow {
+	}
+
+	chain mangle_PRE_policy_allow-host-ipv6_post {
+	}
+
+	chain filter_IN_docker {
+		jump filter_INPUT_POLICIES_pre
+		jump filter_IN_docker_pre
+		jump filter_IN_docker_log
+		jump filter_IN_docker_deny
+		jump filter_IN_docker_allow
+		jump filter_IN_docker_post
+		jump filter_INPUT_POLICIES_post
+		accept
+	}
+
+	chain filter_IN_docker_pre {
+	}
+
+	chain filter_IN_docker_log {
+	}
+
+	chain filter_IN_docker_deny {
+	}
+
+	chain filter_IN_docker_allow {
+	}
+
+	chain filter_IN_docker_post {
+	}
+
+	chain nat_POST_docker {
+		jump nat_POSTROUTING_POLICIES_pre
+		jump nat_POST_docker_pre
+		jump nat_POST_docker_log
+		jump nat_POST_docker_deny
+		jump nat_POST_docker_allow
+		jump nat_POST_docker_post
+		jump nat_POSTROUTING_POLICIES_post
+	}
+
+	chain nat_POST_docker_pre {
+	}
+
+	chain nat_POST_docker_log {
+	}
+
+	chain nat_POST_docker_deny {
+	}
+
+	chain nat_POST_docker_allow {
+	}
+
+	chain nat_POST_docker_post {
+	}
+
+	chain filter_FWD_docker {
+		jump filter_FORWARD_POLICIES_pre
+		jump filter_FWD_docker_pre
+		jump filter_FWD_docker_log
+		jump filter_FWD_docker_deny
+		jump filter_FWD_docker_allow
+		jump filter_FWD_docker_post
+		jump filter_FORWARD_POLICIES_post
+		accept
+	}
+
+	chain filter_FWD_docker_pre {
+	}
+
+	chain filter_FWD_docker_log {
+	}
+
+	chain filter_FWD_docker_deny {
+	}
+
+	chain filter_FWD_docker_allow {
+		oifname "docker0" accept
+	}
+
+	chain filter_FWD_docker_post {
+	}
+
+	chain nat_PRE_docker {
+		jump nat_PREROUTING_POLICIES_pre
+		jump nat_PRE_docker_pre
+		jump nat_PRE_docker_log
+		jump nat_PRE_docker_deny
+		jump nat_PRE_docker_allow
+		jump nat_PRE_docker_post
+		jump nat_PREROUTING_POLICIES_post
+	}
+
+	chain nat_PRE_docker_pre {
+	}
+
+	chain nat_PRE_docker_log {
+	}
+
+	chain nat_PRE_docker_deny {
+	}
+
+	chain nat_PRE_docker_allow {
+	}
+
+	chain nat_PRE_docker_post {
+	}
+
+	chain mangle_PRE_docker {
+		jump mangle_PREROUTING_POLICIES_pre
+		jump mangle_PRE_docker_pre
+		jump mangle_PRE_docker_log
+		jump mangle_PRE_docker_deny
+		jump mangle_PRE_docker_allow
+		jump mangle_PRE_docker_post
+		jump mangle_PREROUTING_POLICIES_post
+	}
+
+	chain mangle_PRE_docker_pre {
+	}
+
+	chain mangle_PRE_docker_log {
+	}
+
+	chain mangle_PRE_docker_deny {
+	}
+
+	chain mangle_PRE_docker_allow {
+	}
+
+	chain mangle_PRE_docker_post {
+	}
+
+	chain filter_FWD_policy_docker-forwarding {
+		jump filter_FWD_policy_docker-forwarding_pre
+		jump filter_FWD_policy_docker-forwarding_log
+		jump filter_FWD_policy_docker-forwarding_deny
+		jump filter_FWD_policy_docker-forwarding_allow
+		jump filter_FWD_policy_docker-forwarding_post
+		accept
+	}
+
+	chain filter_FWD_policy_docker-forwarding_pre {
+	}
+
+	chain filter_FWD_policy_docker-forwarding_log {
+	}
+
+	chain filter_FWD_policy_docker-forwarding_deny {
+	}
+
+	chain filter_FWD_policy_docker-forwarding_allow {
+	}
+
+	chain filter_FWD_policy_docker-forwarding_post {
+	}
+
+	chain nat_POST_policy_docker-forwarding {
+		jump nat_POST_policy_docker-forwarding_pre
+		jump nat_POST_policy_docker-forwarding_log
+		jump nat_POST_policy_docker-forwarding_deny
+		jump nat_POST_policy_docker-forwarding_allow
+		jump nat_POST_policy_docker-forwarding_post
+	}
+
+	chain nat_POST_policy_docker-forwarding_pre {
+	}
+
+	chain nat_POST_policy_docker-forwarding_log {
+	}
+
+	chain nat_POST_policy_docker-forwarding_deny {
+	}
+
+	chain nat_POST_policy_docker-forwarding_allow {
+	}
+
+	chain nat_POST_policy_docker-forwarding_post {
+	}
+}
+table ip filter {
+	chain DOCKER {
+		ip daddr 172.17.0.3 iifname != "docker0" oifname "docker0" tcp dport 6379 counter packets 0 bytes 0 accept
+		ip daddr 172.17.0.2 iifname != "docker0" oifname "docker0" tcp dport 6379 counter packets 0 bytes 0 accept
+		iifname != "docker0" oifname "docker0" counter packets 0 bytes 0 drop
+	}
+
+	chain DOCKER-FORWARD {
+		counter packets 0 bytes 0 jump DOCKER-CT
+		counter packets 0 bytes 0 jump DOCKER-INTERNAL
+		counter packets 0 bytes 0 jump DOCKER-BRIDGE
+		iifname "docker0" counter packets 0 bytes 0 accept
+	}
+
+	chain DOCKER-BRIDGE {
+		oifname "docker0" counter packets 0 bytes 0 jump DOCKER
+	}
+
+	chain DOCKER-CT {
+		oifname "docker0" ct state related,established counter packets 0 bytes 0 accept
+	}
+
+	chain DOCKER-INTERNAL {
+	}
+
+	chain FORWARD {
+		type filter hook forward priority filter; policy accept;
+		counter packets 0 bytes 0 jump DOCKER-USER
+		counter packets 0 bytes 0 jump DOCKER-FORWARD
+	}
+
+	chain DOCKER-USER {
+	}
+}
+table ip6 nat {
+	chain DOCKER {
+	}
+
+	chain PREROUTING {
+		type nat hook prerouting priority dstnat; policy accept;
+		fib daddr type local counter packets 0 bytes 0 jump DOCKER
+	}
+
+	chain OUTPUT {
+		type nat hook output priority dstnat; policy accept;
+		ip6 daddr != ::1 fib daddr type local counter packets 0 bytes 0 jump DOCKER
+	}
+}
+table ip6 filter {
+	chain DOCKER {
+	}
+
+	chain DOCKER-FORWARD {
+		counter packets 0 bytes 0 jump DOCKER-CT
+		counter packets 0 bytes 0 jump DOCKER-INTERNAL
+		counter packets 0 bytes 0 jump DOCKER-BRIDGE
+	}
+
+	chain DOCKER-BRIDGE {
+	}
+
+	chain DOCKER-CT {
+	}
+
+	chain DOCKER-INTERNAL {
+	}
+
+	chain FORWARD {
+		type filter hook forward priority filter; policy accept;
+		counter packets 0 bytes 0 jump DOCKER-USER
+		counter packets 0 bytes 0 jump DOCKER-FORWARD
+	}
+
+	chain DOCKER-USER {
+	}
+}
+table ip raw {
+	chain PREROUTING {
+		type filter hook prerouting priority raw; policy accept;
+		ip daddr 172.17.0.2 iifname != "docker0" counter packets 0 bytes 0 drop
+		ip daddr 172.17.0.3 iifname != "docker0" counter packets 0 bytes 0 drop
+		ip daddr 127.0.0.1 iifname != "lo" tcp dport 6380 counter packets 0 bytes 0 drop
+	}
+}
+[iptables -t nat -S]
+-P PREROUTING ACCEPT
+-P INPUT ACCEPT
+-P OUTPUT ACCEPT
+-P POSTROUTING ACCEPT
+-N DOCKER
+-N DOCKER_OUTPUT
+-N DOCKER_POSTROUTING
+-A PREROUTING -m addrtype --dst-type LOCAL -j DOCKER
+-A OUTPUT -d 127.0.0.11/32 -j DOCKER_OUTPUT
+-A OUTPUT ! -d 127.0.0.0/8 -m addrtype --dst-type LOCAL -j DOCKER
+-A POSTROUTING -s 172.17.0.0/16 ! -o docker0 -j MASQUERADE
+-A POSTROUTING -d 127.0.0.11/32 -j DOCKER_POSTROUTING
+-A DOCKER ! -i docker0 -p tcp -m tcp --dport 6379 -j DNAT --to-destination 172.17.0.2:6379
+-A DOCKER -d 127.0.0.1/32 ! -i docker0 -p tcp -m tcp --dport 6380 -j DNAT --to-destination 172.17.0.3:6379
+-A DOCKER_OUTPUT -d 127.0.0.11/32 -p tcp -m tcp --dport 53 -j DNAT --to-destination 127.0.0.11:40997
+-A DOCKER_OUTPUT -d 127.0.0.11/32 -p udp -m udp --dport 53 -j DNAT --to-destination 127.0.0.11:34168
+-A DOCKER_POSTROUTING -s 127.0.0.11/32 -p tcp -m tcp --sport 40997 -j SNAT --to-source :53
+-A DOCKER_POSTROUTING -s 127.0.0.11/32 -p udp -m udp --sport 34168 -j SNAT --to-source :53
+[iptables -S]
+-P INPUT ACCEPT
+-P FORWARD ACCEPT
+-P OUTPUT ACCEPT
+-N DOCKER
+-N DOCKER-BRIDGE
+-N DOCKER-CT
+-N DOCKER-FORWARD
+-N DOCKER-INTERNAL
+-N DOCKER-USER
+-A FORWARD -j DOCKER-USER
+-A FORWARD -j DOCKER-FORWARD
+-A DOCKER -d 172.17.0.3/32 ! -i docker0 -o docker0 -p tcp -m tcp --dport 6379 -j ACCEPT
+-A DOCKER -d 172.17.0.2/32 ! -i docker0 -o docker0 -p tcp -m tcp --dport 6379 -j ACCEPT
+-A DOCKER ! -i docker0 -o docker0 -j DROP
+-A DOCKER-BRIDGE -o docker0 -j DOCKER
+-A DOCKER-CT -o docker0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A DOCKER-FORWARD -j DOCKER-CT
+-A DOCKER-FORWARD -j DOCKER-INTERNAL
+-A DOCKER-FORWARD -j DOCKER-BRIDGE
+-A DOCKER-FORWARD -i docker0 -j ACCEPT
+[iptables -t raw -S]
+-P PREROUTING ACCEPT
+-P OUTPUT ACCEPT
+-A PREROUTING -d 172.17.0.2/32 ! -i docker0 -j DROP
+-A PREROUTING -d 172.17.0.3/32 ! -i docker0 -j DROP
+-A PREROUTING -d 127.0.0.1/32 ! -i lo -p tcp -m tcp --dport 6380 -j DROP
+[ip6tables -t nat -S]
+-P PREROUTING ACCEPT
+-P INPUT ACCEPT
+-P OUTPUT ACCEPT
+-P POSTROUTING ACCEPT
+-N DOCKER
+-A PREROUTING -m addrtype --dst-type LOCAL -j DOCKER
+-A OUTPUT ! -d ::1/128 -m addrtype --dst-type LOCAL -j DOCKER
+[ip6tables -S]
+-P INPUT ACCEPT
+-P FORWARD ACCEPT
+-P OUTPUT ACCEPT
+-N DOCKER
+-N DOCKER-BRIDGE
+-N DOCKER-CT
+-N DOCKER-FORWARD
+-N DOCKER-INTERNAL
+-N DOCKER-USER
+-A FORWARD -j DOCKER-USER
+-A FORWARD -j DOCKER-FORWARD
+-A DOCKER-FORWARD -j DOCKER-CT
+-A DOCKER-FORWARD -j DOCKER-INTERNAL
+-A DOCKER-FORWARD -j DOCKER-BRIDGE
+===KYUU_SECTION:network===
+[ip -o addr show]
+1: lo    inet 127.0.0.1/8 scope host lo\       valid_lft forever preferred_lft forever
+1: lo    inet6 ::1/128 scope host proto kernel_lo \       valid_lft forever preferred_lft forever
+2: eth0    inet 192.0.2.13/24 brd 192.0.2.255 scope global eth0\       valid_lft forever preferred_lft forever
+3: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0\       valid_lft forever preferred_lft forever
+3: docker0    inet6 fe80::286c:79ff:fee1:cb52/64 scope link proto kernel_ll \       valid_lft forever preferred_lft forever
+4: veth9eec3fd    inet6 fe80::74:d4ff:fed4:200f/64 scope link proto kernel_ll \       valid_lft forever preferred_lft forever
+5: veth3147324    inet6 fe80::a4f2:cdff:feac:6055/64 scope link proto kernel_ll \       valid_lft forever preferred_lft forever
+[ip route show default]
+default via 192.0.2.200 dev eth0 
+[ip -6 route show default]
+
+[established]
+===KYUU_SECTION:sshd===
+[sshd -T]
+port 22
+listenaddress [::]:22
+listenaddress 0.0.0.0:22
+usepam yes
+maxauthtries 6
+permitrootlogin without-password
+pubkeyauthentication yes
+passwordauthentication yes
+kbdinteractiveauthentication no
+permitemptypasswords no
+authorizedkeysfile .ssh/authorized_keys
+authenticationmethods any
+include_dir=yes
+match_blocks=0
+===KYUU_SECTION:containers===
+engine=docker running=2
+{"Engine":"docker","Id":"6458ac66cee44f023a7e0f051785de481ef701787121dc021434ac6409a2c873","Name":"/cache-local","Config":{"User":"","Image":"redis:7-alpine"},"HostConfig":{"Privileged":false,"NetworkMode":"bridge","CapAdd":null,"RestartPolicy":{"Name":"no"}},"Mounts":[{"Destination":"/data","Driver":"local","Mode":"","Name":"bbec5b932e4622455c1d2952e15299b7b3d0f639a5a1a48fed753b84c5b0606f","Propagation":"","RW":true,"Source":"/var/lib/docker/volumes/bbec5b932e4622455c1d2952e15299b7b3d0f639a5a1a48fed753b84c5b0606f/_data","Type":"volume"}],"NetworkSettings":{"Ports":{"6379/tcp":[{"HostIp":"127.0.0.1","HostPort":"6380"}]}}}
+{"Engine":"docker","Id":"61c93237a0e225b9391cbd837db9b90f225b6458db7fe191239df738d973ac45","Name":"/cache","Config":{"User":"","Image":"redis:7-alpine"},"HostConfig":{"Privileged":false,"NetworkMode":"bridge","CapAdd":null,"RestartPolicy":{"Name":"no"}},"Mounts":[{"Destination":"/data","Driver":"local","Mode":"","Name":"4cd98dd052d717cac35fe04d361b91a9fb3fdc0e75e288dcf298cd270d78023d","Propagation":"","RW":true,"Source":"/var/lib/docker/volumes/4cd98dd052d717cac35fe04d361b91a9fb3fdc0e75e288dcf298cd270d78023d/_data","Type":"volume"}],"NetworkSettings":{"Ports":{"6379/tcp":[{"HostIp":"0.0.0.0","HostPort":"6379"},{"HostIp":"::","HostPort":"6379"}]}}}
+uid 6458ac66cee44f023a7e0f051785de481ef701787121dc021434ac6409a2c873 999
+uid 61c93237a0e225b9391cbd837db9b90f225b6458db7fe191239df738d973ac45 999
+env 6458ac66cee44f023a7e0f051785de481ef701787121dc021434ac6409a2c873 PATH
+env 6458ac66cee44f023a7e0f051785de481ef701787121dc021434ac6409a2c873 REDIS_VERSION
+arg 6458ac66cee44f023a7e0f051785de481ef701787121dc021434ac6409a2c873 --requirepass
+env 61c93237a0e225b9391cbd837db9b90f225b6458db7fe191239df738d973ac45 PATH
+env 61c93237a0e225b9391cbd837db9b90f225b6458db7fe191239df738d973ac45 REDIS_VERSION
+engine=podman running=0
+===KYUU_SECTION:accounts===
+root:locked:
+bin:locked:
+daemon:locked:
+adm:locked:
+lp:locked:
+sync:locked:
+shutdown:locked:
+halt:locked:
+mail:locked:
+operator:locked:
+games:locked:
+ftp:locked:
+nobody:locked:
+tss:locked:
+systemd-coredump:locked:
+dbus:locked:
+sshd:locked:
+redis:locked:
+nginx:locked:
+mysql:locked:
+postgres:locked:
+kyuu-ro:locked:
+===KYUU_SECTION:tunnels===
+none
+===KYUU_SECTION:proxy_configs===
+===KYUU_SECTION:env_metadata===
+===KYUU_SECTION:credential_files===
+scan|protected
+===KYUU_END===

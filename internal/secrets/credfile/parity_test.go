@@ -17,6 +17,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
 	"github.com/Link2theWorld/kyuu/internal/secrets/credfile/credfiletest"
+	"github.com/Link2theWorld/kyuu/scripts"
 )
 
 const (
@@ -406,28 +407,10 @@ func TestScriptParity_EdgeCases(t *testing.T) {
 	}
 }
 
-// TestScriptBlocksIdentical guards the copy of the credential block embedded in the
-// agentless SSH script (internal/target/l1_ssh.go).
-func TestScriptBlocksIdentical(t *testing.T) {
-	extract := func(rel string) string {
-		raw, err := os.ReadFile(repoFile(t, rel))
-		if err != nil {
-			t.Fatal(err)
-		}
-		s := string(raw)
-		i, j := strings.Index(s, blockStart), strings.Index(s, blockEnd)
-		if i < 0 || j < i || strings.Count(s, blockStart) != 1 {
-			t.Fatalf("%s: credential block markers missing", rel)
-		}
-		return s[i : j+len(blockEnd)]
-	}
-	script := extract("scripts/kyuu-readonly-collect.sh")
-	embedded := extract("internal/target/l1_ssh.go")
-	if script != embedded {
-		t.Fatal("credential block differs between scripts/kyuu-readonly-collect.sh and internal/target/l1_ssh.go")
-	}
-	if strings.Contains(script, "`") {
-		t.Fatal("credential block must not contain backticks (embedded in a Go raw string)")
+// TestScriptBlockMarkers keeps the markers the parity tests cut the credential block at.
+func TestScriptBlockMarkers(t *testing.T) {
+	if strings.Count(scripts.ReadonlyCollect, blockStart) != 1 || strings.Index(scripts.ReadonlyCollect, blockEnd) < strings.Index(scripts.ReadonlyCollect, blockStart) {
+		t.Fatal("credential block markers missing")
 	}
 }
 

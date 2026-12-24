@@ -242,9 +242,8 @@ mv -f "$TMP_AK" "$AUTH_KEYS"
 install -d -o root -g root -m 0750 /etc/sudoers.d
 TMP_SUDO=$(mktemp /etc/sudoers.d/.kyuu-ro.tmp.XXXXXX)
 cat > "$TMP_SUDO" <<EOF
-# Managed by kyuu-target-init.sh — strictly read-only collector command whitelist
+# Managed by kyuu-target-init.sh — only the read-only collector, with this argument
 Defaults:${KYUU_USER} !pam_session
-${KYUU_USER} ALL=(root) NOPASSWD: NOEXEC: /usr/bin/ss -tulnp, /usr/sbin/ufw status verbose, /usr/sbin/iptables -S, /usr/sbin/nft list ruleset, /usr/bin/lastlog
 ${KYUU_USER} ALL=(root) NOPASSWD: ${COLLECTOR_DEST} --read-protected
 EOF
 chown root:root "$TMP_SUDO"

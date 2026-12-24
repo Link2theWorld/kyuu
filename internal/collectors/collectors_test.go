@@ -326,14 +326,6 @@ func TestLocalCollector_RootfsAndLabProxies(t *testing.T) {
 		t.Fatalf("unexpected apk parse result: %+v", apkPkgs)
 	}
 
-	iptPol := collectors.ParseFirewall("-P INPUT DROP\n-A INPUT -i tailscale0 -j ACCEPT\n-A INPUT -p tcp --dport 443 -j ACCEPT\n")
-	if !iptPol.AllowsPublicPort(443, "tcp", "0.0.0.0", "eth0") {
-		t.Errorf("expected iptables to allow public tcp/443")
-	}
-	if iptPol.AllowsPublicPort(6379, "tcp", "0.0.0.0", "eth0") {
-		t.Errorf("expected iptables default DROP to block tcp/6379")
-	}
-
 	pyDeps := collectors.ParseRequirementsTxt("/app/requirements.txt", "requests[socks]==2.31.0 ; python_version >= '3.8'\nFlask_Login>=0.6.2\n# comment\n-r base.txt\n")
 	if len(pyDeps) != 2 || pyDeps[0].Package != "requests" || pyDeps[1].Package != "flask-login" {
 		t.Fatalf("unexpected requirements.txt parse: %+v", pyDeps)

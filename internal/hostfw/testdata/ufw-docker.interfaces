@@ -1,0 +1,10 @@
+[ip -o addr show]
+1: lo    inet 127.0.0.1/8 scope host lo\       valid_lft forever preferred_lft forever
+1: lo    inet6 ::1/128 scope host \       valid_lft forever preferred_lft forever
+2: eth0    inet 192.0.2.10/24 brd 192.0.2.255 scope global eth0\       valid_lft forever preferred_lft forever
+3: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0\       valid_lft forever preferred_lft forever
+3: docker0    inet6 fe80::9097:7aff:fe35:83ed/64 scope link \       valid_lft forever preferred_lft forever
+4: veth6b2926d    inet6 fe80::90ed:16ff:fefb:bad3/64 scope link \       valid_lft forever preferred_lft forever
+5: veth6df9972    inet6 fe80::78dc:19ff:fe90:a6f7/64 scope link \       valid_lft forever preferred_lft forever
+[ip route show default]
+default via 192.0.2.200 dev eth0 

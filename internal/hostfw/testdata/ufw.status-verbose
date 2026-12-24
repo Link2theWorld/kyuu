@@ -1,0 +1,24 @@
+Status: active
+Logging: on (low)
+Default: deny (incoming), allow (outgoing), deny (routed)
+New profiles: skip
+
+To                         Action      From
+--                         ------      ----
+22/tcp (OpenSSH)           ALLOW IN    Anywhere                  
+2222/tcp                   LIMIT IN    Anywhere                  
+80,443/tcp                 ALLOW IN    Anywhere                  
+6000:6007/tcp              ALLOW IN    Anywhere                  
+5432/tcp                   ALLOW IN    192.0.2.0/24              
+3306/tcp                   DENY IN     Anywhere                  
+8080/tcp on tailscale0     ALLOW IN    Anywhere                  
+25/tcp                     REJECT IN   Anywhere                  
+Anywhere                   ALLOW IN    198.51.100.7              
+22/tcp (OpenSSH (v6))      ALLOW IN    Anywhere (v6)             
+2222/tcp (v6)              LIMIT IN    Anywhere (v6)             
+80,443/tcp (v6)            ALLOW IN    Anywhere (v6)             
+6000:6007/tcp (v6)         ALLOW IN    Anywhere (v6)             
+3306/tcp (v6)              DENY IN     Anywhere (v6)             
+8080/tcp (v6) on tailscale0 ALLOW IN    Anywhere (v6)             
+25/tcp (v6)                REJECT IN   Anywhere (v6)             
+

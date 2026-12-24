@@ -1,0 +1,21 @@
+Status: active
+
+To                         Action      From
+--                         ------      ----
+OpenSSH                    ALLOW       Anywhere                  
+2222/tcp                   LIMIT       Anywhere                  
+80,443/tcp                 ALLOW       Anywhere                  
+6000:6007/tcp              ALLOW       Anywhere                  
+5432/tcp                   ALLOW       192.0.2.0/24              
+3306/tcp                   DENY        Anywhere                  
+8080/tcp on tailscale0     ALLOW       Anywhere                  
+25/tcp                     REJECT      Anywhere                  
+Anywhere                   ALLOW       198.51.100.7              
+OpenSSH (v6)               ALLOW       Anywhere (v6)             
+2222/tcp (v6)              LIMIT       Anywhere (v6)             
+80,443/tcp (v6)            ALLOW       Anywhere (v6)             
+6000:6007/tcp (v6)         ALLOW       Anywhere (v6)             
+3306/tcp (v6)              DENY        Anywhere (v6)             
+8080/tcp (v6) on tailscale0 ALLOW       Anywhere (v6)             
+25/tcp (v6)                REJECT      Anywhere (v6)             
+

@@ -100,8 +100,17 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 
 	packages := readLocalPackages(ctx, root, osRel.Ecosystem, c.CommandRunner)
 
-	tunnelsRaw, _ := readOptionalFile(filepath.Join(root, "network", "tunnels.txt"))
-	tunnels := ParseTunnels(tunnelsRaw)
+	sections := readRecordedSections(root)
+	liveRoot := root == "/" && c.CommandRunner != nil && len(sections) == 0
+	if liveRoot {
+		if out, rErr := readRunningSystem(ctx, c.CommandRunner); rErr == nil {
+			sections = out
+		} else if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	live := parseLiveSections(sections, daysSinceEpoch(now))
+	tunnels := live.Tunnels
 
 	ifacesRaw, _ := readOptionalFile(filepath.Join(root, "network", "interfaces.txt"))
 	ipToIface := ParseInterfaces(ifacesRaw)
@@ -127,25 +136,9 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 		}
 	}
 
-	ufwRaw, _ := readOptionalFile(filepath.Join(root, "network", "ufw_status.txt"))
-	if ufwRaw == "" {
-		ufwRaw, _ = readOptionalFile(filepath.Join(root, "network", "iptables.txt"))
-	}
-	fw := ParseFirewall(ufwRaw)
-	if ufwRaw == "" && root == "/" && c.CommandRunner != nil {
-		fw = readLiveFirewall(ctx, c.CommandRunner)
-	}
-
-	sockRaw, _ := readOptionalFile(filepath.Join(root, "network", "listening_sockets.txt"))
-	sockets, socketsRead := parseListeningSockets(sockRaw)
-	if sockRaw == "" && root == "/" && c.CommandRunner != nil {
-		sockets, socketsRead = readLiveSockets(ctx, c.CommandRunner)
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-	}
-	sockets = enrichSocketsWithLocalServiceConfigs(root, sockets)
-	sockets, packages = EnrichSocketsAndPackages(sockets, packages, tunnels, fw, ipToIface)
+	live.Sockets = enrichSocketsWithLocalServiceConfigs(root, live.Sockets)
+	var sockets []SocketEntry
+	sockets, packages = live.enrich(packages, tunnels, ipToIface)
 
 	proxyRoutes := scanLocalProxyConfigs(root, target.ProxyConfigPaths)
 	containers := scanLocalContainers(root, target.ComposePaths)
@@ -163,10 +156,12 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 		histPtr, lastlog.EarliestObservedAt, now,
 	)
 	// A snapshot root may leave the file out; on the live root the sockets always belong to the result.
-	if !socketsRead && (root == "/" || sockRaw != "") {
+	if !live.SocketsRead && (root == "/" || sections["listening_sockets"] != "") {
 		meta.Data[core.HostMetaSocketsUncollected] = true
 	}
+	liveFacts := buildLiveFacts(c.ID(), targetID, &live, &meta, now)
 	facts = append(facts, meta)
+	facts = append(facts, liveFacts...)
 
 	keysByUser := make(map[string][]AuthorizedKeyEntry)
 	for _, k := range authKeys {
@@ -193,10 +188,12 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 			inactivePtr = &days
 		}
 
-		facts = append(facts, buildHostUserFact(
+		userFact := buildHostUserFact(
 			c.ID(), targetID, u.Username, u.UID, u.GID, u.Home, u.Shell, groups,
 			interactive, forcedOnly, nopasswd, lastLoginVal, inactivePtr, histPtr, now,
-		))
+		)
+		live.describeAccount(&userFact, u.Username)
+		facts = append(facts, userFact)
 	}
 
 	for _, k := range authKeys {
@@ -219,6 +216,14 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 	}
 	for _, cnt := range containers {
 		facts = append(facts, buildContainerRuntimeFact(c.ID(), targetID, cnt, now))
+	}
+	var running []core.Fact
+	for _, cnt := range live.Containers {
+		running = append(running, buildContainerRuntimeFact(c.ID(), targetID, cnt, now))
+	}
+	facts = mergeContainerFacts(facts, running)
+	if live.ContainersRead {
+		facts = append(facts, buildContainerInventoryFact(c.ID(), targetID, "collector", len(live.Containers), now))
 	}
 	for _, dep := range deps {
 		facts = append(facts, buildRepoDependencyFact(c.ID(), targetID, dep, now))
@@ -289,38 +294,6 @@ func readLocalAuthorizedKeys(root string, users []PasswdEntry) []AuthorizedKeyEn
 		}
 	}
 	return out
-}
-
-// readLiveSockets returns the first socketCommands output that is understood.
-func readLiveSockets(ctx context.Context, runner CommandRunner) ([]SocketEntry, bool) {
-	for _, argv := range socketCommands {
-		out, err := runner(ctx, argv[0], argv[1:]...)
-		if err != nil {
-			continue
-		}
-		if sockets, ok := parseListeningSockets(string(out)); ok {
-			return sockets, true
-		}
-	}
-	return nil, false
-}
-
-// readLiveFirewall returns the policy of the first firewallCommands output with an active firewall. Without one the
-// firewall is unknown or inactive, and a public port counts as open.
-func readLiveFirewall(ctx context.Context, runner CommandRunner) FirewallPolicy {
-	var last FirewallPolicy
-	for _, argv := range firewallCommands {
-		out, err := runner(ctx, argv[0], argv[1:]...)
-		if err != nil {
-			continue
-		}
-		if fw := ParseFirewall(string(out)); fw.Active {
-			return fw
-		} else if fw.Known {
-			last = fw
-		}
-	}
-	return last
 }
 
 func readLocalPackages(ctx context.Context, root, ecosystem string, runner CommandRunner) []PackageEntry {

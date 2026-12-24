@@ -1,6 +1,9 @@
 package core
 
-import "strings"
+import (
+	"errors"
+	"strings"
+)
 
 // CollectorTargetL0 is the collector ID of zero-credential L0 external recon (internal/target).
 const CollectorTargetL0 = "target.l0"
@@ -15,6 +18,59 @@ const VantageExternal = "external"
 // HostMetaSocketsUncollected is set to true in the Data of a host.meta fact when the host was inspected
 // but its listening sockets could not be read. It is absent otherwise.
 const HostMetaSocketsUncollected = "listening_sockets_uncollected"
+
+// HostMetaUnread lists in the Data of a host.meta fact the parts of the host that the collector had no
+// access to, with the reason: "firewall: needs root (nft list ruleset)".
+const HostMetaUnread = "unread"
+
+// UnreadPart is a part of a collected host that was not read.
+type UnreadPart struct {
+	TargetID string `json:"target_id" yaml:"target_id"`
+	Part     string `json:"part" yaml:"part"`
+}
+
+// UnreadParts returns the parts that the host.meta facts list as not read.
+func UnreadParts(facts []Fact) []UnreadPart {
+	var out []UnreadPart
+	add := func(f Fact, part string) {
+		if part != "" {
+			out = append(out, UnreadPart{TargetID: f.TargetID, Part: SourceErrorText(part)})
+		}
+	}
+	for _, f := range facts {
+		if f.Kind != "host.meta" {
+			continue
+		}
+		switch v := f.Data[HostMetaUnread].(type) {
+		case []string:
+			for _, part := range v {
+				add(f, part)
+			}
+		case []any:
+			for _, item := range v {
+				part, _ := item.(string)
+				add(f, part)
+			}
+		}
+	}
+	return out
+}
+
+// HostMetaUnreached says in the Data of a host.meta fact why an outside view saw nothing of the host. It is
+// absent when at least one port answered, open or closed.
+const HostMetaUnreached = "unreached"
+
+// HostUnreached returns the HostMetaUnreached reason of a host.meta fact, or "".
+func HostUnreached(f Fact) string {
+	if f.Kind != "host.meta" {
+		return ""
+	}
+	why, _ := f.Data[HostMetaUnreached].(string)
+	return why
+}
+
+// ErrSocketsNotRead is the failure of a host collected without its listening sockets.
+var ErrSocketsNotRead = errors.New("listening ports not read: no usable ss or netstat output")
 
 // SocketsUncollected reports whether f is a host.meta fact with HostMetaSocketsUncollected set.
 func SocketsUncollected(f Fact) bool {

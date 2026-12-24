@@ -1,0 +1,760 @@
+package collectors
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/hostfw"
+)
+
+// liveSections is the running system as the collector script prints it: sockets, services, firewall,
+// network, sshd, containers, accounts and tunnels.
+type liveSections struct {
+	Sockets     []SocketEntry
+	SocketsRead bool
+	Firewall    *hostfw.Ruleset
+	Services    ServiceTable
+	Network     NetworkInfo
+	SSHD        *SSHDSettings
+	Containers  []ContainerRuntimeEntry
+	// ContainersRead is true when the container engines were asked, or none is running.
+	ContainersRead bool
+	Accounts       map[string]AccountPassword
+	Tunnels        []TunnelEntry
+	// Unread lists what the collector could not read, with the reason.
+	Unread []UnreadItem
+}
+
+// UnreadItem is something the collector tried to read and could not.
+type UnreadItem struct {
+	Section string // firewall, sshd, containers, accounts, sudoers
+	What    string
+	Reason  string
+}
+
+// needsRoot matches the error texts of commands that only root may run.
+var needsRoot = regexp.MustCompile(`(?i)\broot\b|not permitted|permission denied|superuser|must be run as`)
+
+// summarizeUnread returns one line per section and reason: "firewall: needs root (ufw status verbose,
+// nft list ruleset)".
+func summarizeUnread(items []UnreadItem) []string {
+	type key struct{ section, reason string }
+	what := map[key][]string{}
+	var order []key
+	for _, u := range items {
+		k := key{u.Section, u.Reason}
+		if needsRoot.MatchString(u.Reason) {
+			k.reason = "needs root"
+		}
+		if _, seen := what[k]; !seen {
+			order = append(order, k)
+		}
+		what[k] = appendUniqueString(what[k], u.What)
+	}
+	out := make([]string, 0, len(order))
+	for _, k := range order {
+		out = append(out, fmt.Sprintf("%s: %s (%s)", k.section, k.reason, strings.Join(what[k], ", ")))
+	}
+	return out
+}
+
+// oldCollector is the unread part of a host whose installed script predates the services, network, sshd
+// and containers sections.
+const oldCollector = "services, containers and sshd settings: the collector installed on the host is older, run kyuu-target-init.sh again"
+
+// noteOldCollector adds oldCollector to host.meta when the output of an SSH login has no version.
+func noteOldCollector(facts []core.Fact, raw string) {
+	if strings.Contains(raw, "\ncollector=") || strings.Contains(raw, "===KYUU_SECTION:services===") || isWindowsCollectorOutput(raw) {
+		return
+	}
+	for i, f := range facts {
+		if f.Kind == FactHostMeta {
+			f.Data[core.HostMetaUnread] = []string{oldCollector}
+			facts[i].ContentHash = core.ComputeContentHash(f.Kind, f.Key, f.Data)
+		}
+	}
+}
+
+// ServiceTable maps listening processes to their systemd units.
+type ServiceTable struct {
+	Init  string
+	Units map[int]ProcessUnit
+	// Listen maps an address systemd listens on to the units behind it.
+	Listen map[string]ListenUnit
+	Paths  []string
+	Redis  []RedisConf
+}
+
+// ProcessUnit is the systemd unit and program of a process.
+type ProcessUnit struct {
+	Unit string
+	Exe  string
+}
+
+// ListenUnit is a systemd socket unit and the service it starts.
+type ListenUnit struct {
+	Socket  string
+	Service string
+}
+
+// RedisConf holds the settings of a Redis or Valkey configuration file that decide who may connect.
+type RedisConf struct {
+	Path          string
+	Auth          bool
+	ProtectedMode bool
+	Port          int
+	Bind          []string
+}
+
+// NetworkInfo holds the addresses of the host and the clients connected to it now.
+type NetworkInfo struct {
+	Interfaces []hostfw.Interface
+	Uplinks    []string
+	// Clients maps a local TCP port to the connections from other addresses.
+	Clients map[int][]ClientConn
+}
+
+// ClientConn is an established connection from another address.
+type ClientConn struct {
+	Local string // address of this host the client uses
+	Peer  string
+}
+
+// SSHDSettings are the settings sshd applies.
+type SSHDSettings struct {
+	Values      map[string]string // lower-case key, as sshd -T prints it
+	IncludeDir  bool              // sshd_config includes sshd_config.d
+	MatchBlocks int
+}
+
+// AccountPassword tells how an account can use a password.
+type AccountPassword struct {
+	State   string // set, locked, empty
+	Expired bool
+}
+
+func parseUnread(section, content string) []UnreadItem {
+	var out []UnreadItem
+	for _, line := range strings.Split(content, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "unread|")
+		if !ok {
+			continue
+		}
+		what, reason, _ := strings.Cut(rest, "|")
+		out = append(out, UnreadItem{Section: section, What: what, Reason: reason})
+	}
+	return out
+}
+
+func parseServices(content string) ServiceTable {
+	t := ServiceTable{Units: map[int]ProcessUnit{}, Listen: map[string]ListenUnit{}}
+	for _, line := range strings.Split(content, "\n") {
+		kv := parseFieldPairs(line)
+		switch {
+		case kv["init"] != "":
+			t.Init = kv["init"]
+		case kv["pid"] != "":
+			pid, err := strconv.Atoi(kv["pid"])
+			if err != nil {
+				continue
+			}
+			u := ProcessUnit{Unit: kv["unit"], Exe: kv["exe"]}
+			if u.Unit == "none" || u.Unit == "init.scope" {
+				u.Unit = ""
+			}
+			if u.Exe == "unknown" {
+				u.Exe = ""
+			}
+			t.Units[pid] = u
+		case kv["listen"] != "":
+			t.Listen[strings.TrimPrefix(kv["listen"], "*")] = ListenUnit{Socket: kv["unit"], Service: kv["activates"]}
+		case kv["path"] != "":
+			t.Paths = append(t.Paths, kv["path"])
+		case kv["redis_conf"] != "":
+			port, _ := strconv.Atoi(kv["port"])
+			t.Redis = append(t.Redis, RedisConf{
+				Path: kv["redis_conf"], Auth: kv["auth"] == "yes", ProtectedMode: kv["protected_mode"] != "no", Port: port,
+				Bind: strings.FieldsFunc(kv["bind"], func(r rune) bool { return r == ',' }),
+			})
+		}
+	}
+	return t
+}
+
+func parseFieldPairs(line string) map[string]string {
+	out := map[string]string{}
+	for _, f := range strings.Fields(line) {
+		if k, v, ok := strings.Cut(f, "="); ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func parseNetwork(content string) NetworkInfo {
+	blocks := map[string][]string{}
+	current := ""
+	for _, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			current = strings.Trim(trimmed, "[]")
+			continue
+		}
+		blocks[current] = append(blocks[current], line)
+	}
+	n := NetworkInfo{
+		Interfaces: hostfw.ParseInterfaces(blocks[hostfw.CmdInterfaces]),
+		Uplinks:    hostfw.ParseDefaultRoutes(append(blocks[hostfw.CmdDefaultRoutes], blocks["ip -6 route show default"]...)),
+		Clients:    map[int][]ClientConn{},
+	}
+	own := map[netip.Addr]bool{}
+	for _, i := range n.Interfaces {
+		for _, p := range i.Prefixes {
+			own[p.Addr()] = true
+		}
+	}
+	for _, line := range blocks["established"] {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			continue
+		}
+		local, _, port, ok := splitBindAddrPort(f[0])
+		peer, err := netip.ParseAddr(strings.Trim(f[1], "[]"))
+		if !ok || err != nil {
+			continue
+		}
+		peer = peer.Unmap()
+		if peer.IsLoopback() || own[peer] {
+			continue
+		}
+		local = strings.TrimPrefix(local, "::ffff:")
+		n.Clients[port] = append(n.Clients[port], ClientConn{Local: local, Peer: peer.String()})
+	}
+	return n
+}
+
+func parseSSHD(content string) *SSHDSettings {
+	s := &SSHDSettings{Values: map[string]string{}}
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == "", strings.HasPrefix(line, "["), strings.HasPrefix(line, "unread|"):
+		case strings.HasPrefix(line, "include_dir="):
+			s.IncludeDir = strings.HasSuffix(line, "=yes")
+		case strings.HasPrefix(line, "match_blocks="):
+			s.MatchBlocks, _ = strconv.Atoi(strings.TrimPrefix(line, "match_blocks="))
+		default:
+			k, v, _ := strings.Cut(line, " ")
+			k = strings.ToLower(k)
+			if have, ok := s.Values[k]; ok {
+				v = have + " " + v
+			}
+			s.Values[k] = v
+		}
+	}
+	if len(s.Values) == 0 {
+		return nil
+	}
+	return s
+}
+
+// data returns the Data of the host.sshd fact.
+func (s *SSHDSettings) data() map[string]any {
+	yes := func(key string) bool { return s.Values[key] == "yes" }
+	var ports []int
+	for _, p := range strings.Fields(s.Values["port"]) {
+		if n, err := strconv.Atoi(p); err == nil {
+			ports = append(ports, n)
+		}
+	}
+	data := map[string]any{
+		"ports": ports,
+		// PAM asks for the password through keyboard-interactive too.
+		"password_auth":        yes("passwordauthentication") || yes("kbdinteractiveauthentication") && yes("usepam"),
+		"empty_password":       yes("permitemptypasswords"),
+		"pubkey_auth":          yes("pubkeyauthentication"),
+		"root_login":           s.Values["permitrootlogin"],
+		"authorized_keys_file": s.Values["authorizedkeysfile"],
+		"include_dir":          s.IncludeDir,
+		"match_blocks":         s.MatchBlocks,
+	}
+	for _, k := range []string{"listenaddress", "allowusers", "allowgroups", "denyusers", "denygroups", "authenticationmethods"} {
+		if v := s.Values[k]; v != "" && v != "any" {
+			data[k] = v
+		}
+	}
+	return data
+}
+
+func parseAccounts(content string, today int) map[string]AccountPassword {
+	out := map[string]AccountPassword{}
+	for _, line := range strings.Split(content, "\n") {
+		parts := strings.Split(strings.TrimSpace(line), ":")
+		if len(parts) != 3 || (parts[1] != "set" && parts[1] != "locked" && parts[1] != "empty") {
+			continue
+		}
+		a := AccountPassword{State: parts[1]}
+		if day, err := strconv.Atoi(parts[2]); err == nil && day >= 0 && day < today {
+			a.Expired = true
+		}
+		out[parts[0]] = a
+	}
+	return out
+}
+
+// parseContainers parses the containers section: one JSON object per container followed by its
+// environment names, labels, flags and the relevant lines of its Compose files.
+func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool) {
+	type record struct {
+		doc    dockerContainerDoc
+		engine string
+		env    []string
+		flags  []string
+		uid    int
+	}
+	byID := map[string]*record{}
+	var order []string
+	labels := map[string]map[string]string{}
+	var compose []ComposeLine
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimRight(line, "\r")
+		switch {
+		case strings.HasPrefix(line, "engine="):
+			read = true
+		case strings.HasPrefix(line, "{"):
+			var d struct {
+				Engine string
+				dockerContainerDoc
+			}
+			if err := json.Unmarshal([]byte(line), &d); err != nil || d.ID == "" {
+				continue
+			}
+			if _, dup := byID[d.ID]; dup {
+				continue // docker is podman's compatibility command
+			}
+			byID[d.ID] = &record{doc: d.dockerContainerDoc, engine: d.Engine, uid: -1}
+			order = append(order, d.ID)
+		case strings.HasPrefix(line, "compose|"):
+			parts := strings.SplitN(line, "|", 5)
+			if len(parts) != 5 {
+				continue
+			}
+			n, _ := strconv.Atoi(parts[2])
+			compose = append(compose, ComposeLine{File: parts[1], Line: n, Service: parts[3], Text: parts[4]})
+		default:
+			kind, rest, _ := strings.Cut(line, " ")
+			id, val, ok := strings.Cut(rest, " ")
+			rec := byID[id]
+			if !ok || rec == nil {
+				continue
+			}
+			switch kind {
+			case "uid":
+				if n, err := strconv.Atoi(val); err == nil {
+					rec.uid = n
+				}
+			case "env":
+				rec.env = append(rec.env, val)
+			case "arg":
+				rec.flags = appendUniqueString(rec.flags, val)
+			case "label":
+				if k, v, ok := strings.Cut(val, "="); ok {
+					if labels[id] == nil {
+						labels[id] = map[string]string{}
+					}
+					labels[id][k] = v
+				}
+			}
+		}
+	}
+	for _, id := range order {
+		rec := byID[id]
+		if rec.doc.Config != nil {
+			rec.doc.Config.Labels = labels[id]
+			for _, e := range rec.env {
+				if !strings.Contains(e, "=") {
+					e += "=set"
+				}
+				rec.doc.Config.Env = append(rec.doc.Config.Env, e)
+			}
+		}
+		c := convertDockerDocToRuntime(rec.doc)
+		c.ID, c.Engine = id, rec.engine
+		c.ComposeService = labels[id]["com.docker.compose.service"]
+		c.ComposeProject = labels[id]["com.docker.compose.project"]
+		c.ComposeDir = labels[id]["com.docker.compose.project.working_dir"]
+		c.ComposeFiles = strings.FieldsFunc(labels[id]["com.docker.compose.project.config_files"], func(r rune) bool { return r == ',' })
+		if rec.uid >= 0 {
+			c.RunningAsRoot = rec.uid == 0
+			c.UIDKnown = true
+		}
+		for _, e := range rec.env {
+			name, _, _ := strings.Cut(e, "=")
+			c.EnvNames = appendUniqueString(c.EnvNames, name)
+			if strings.Contains(e, "=") {
+				c.Settings = append(c.Settings, e)
+			}
+		}
+		sort.Strings(c.EnvNames)
+		c.Flags = rec.flags
+		for _, l := range compose {
+			if l.Service != c.ComposeService {
+				continue
+			}
+			for _, f := range c.ComposeFiles {
+				if f == l.File {
+					c.ComposeLines = append(c.ComposeLines, l)
+				}
+			}
+		}
+		entries = append(entries, c)
+	}
+	return entries, read
+}
+
+// ComposeLine is a port mapping, a privileged switch or a docker.sock mount in a Compose file.
+type ComposeLine struct {
+	File    string
+	Line    int
+	Service string
+	Text    string
+}
+
+// imageServices maps a word in an image name to the service the image runs.
+var imageServices = []struct {
+	match   *regexp.Regexp
+	service string
+}{
+	{regexp.MustCompile(`(^|[/_-])(redis-commander|redisinsight)($|[/_-])`), "redis-admin"},
+	{regexp.MustCompile(`(^|[/_-])(redis|redis-stack|redis-stack-server|valkey|keydb|dragonfly)($|[/_-])`), "redis"},
+	{regexp.MustCompile(`(^|[/_-])(pgadmin|pgadmin4)($|[/_-])`), "pgadmin"},
+	{regexp.MustCompile(`(^|[/_-])(postgres|postgresql|postgis|timescaledb|timescaledb-ha|pgvector)($|[/_-])`), "postgresql"},
+	{regexp.MustCompile(`(^|[/_-])phpmyadmin($|[/_-])`), "phpmyadmin"},
+	{regexp.MustCompile(`(^|[/_-])adminer($|[/_-])`), "adminer"},
+	{regexp.MustCompile(`(^|[/_-])(mysql|mysql-server|mariadb|percona|percona-server)($|[/_-])`), "mysql"},
+	{regexp.MustCompile(`(^|[/_-])mongo-express($|[/_-])`), "mongo-express"},
+	{regexp.MustCompile(`(^|[/_-])(mongo|mongodb|mongodb-community-server)($|[/_-])`), "mongodb"},
+	{regexp.MustCompile(`(^|/)grafana(-oss|-enterprise)?$`), "grafana"},
+	{regexp.MustCompile(`(^|/)portainer(-ce|-ee)?$`), "portainer"},
+	{regexp.MustCompile(`(^|/)coolify$`), "coolify-panel"},
+	{regexp.MustCompile(`(^|/)dokploy$`), "dokploy"},
+	{regexp.MustCompile(`(^|[/_-])jenkins($|[/_-])`), "jenkins"},
+}
+
+// serviceForImage names the service of a container image, or "".
+func serviceForImage(image string) string {
+	name := strings.ToLower(strings.TrimSpace(image))
+	if at := strings.Index(name, "@"); at >= 0 {
+		name = name[:at]
+	}
+	if colon := strings.LastIndex(name, ":"); colon > strings.LastIndex(name, "/") {
+		name = name[:colon]
+	}
+	for _, s := range imageServices {
+		if s.match.MatchString(name) {
+			return s.service
+		}
+	}
+	return ""
+}
+
+// publishedPort is one port a container publishes on the host.
+type publishedPort struct {
+	HostIP        string
+	HostPort      int
+	ContainerPort int
+	Proto         string
+}
+
+func (c ContainerRuntimeEntry) publishedPorts() []publishedPort {
+	var out []publishedPort
+	for _, p := range c.Ports {
+		host, inner, ok := strings.Cut(p, "->")
+		if !ok {
+			continue
+		}
+		ip, _, hostPort, ok := splitBindAddrPort(host)
+		if !ok {
+			continue
+		}
+		innerPort, proto, _ := strings.Cut(inner, "/")
+		cp, err := strconv.Atoi(innerPort)
+		if err != nil {
+			continue
+		}
+		if proto == "" {
+			proto = "tcp"
+		}
+		out = append(out, publishedPort{HostIP: ip, HostPort: hostPort, ContainerPort: cp, Proto: proto})
+	}
+	return out
+}
+
+// linkLiveSockets adds to every socket the unit, container and connected clients behind it, and adds
+// the published container ports that have no listening process (Docker with userland-proxy off).
+func linkLiveSockets(sockets []SocketEntry, live *liveSections) []SocketEntry {
+	type portKey struct {
+		proto string
+		port  int
+	}
+	published := map[portKey]int{}
+	for i, c := range live.Containers {
+		for _, p := range c.publishedPorts() {
+			published[portKey{p.Proto, p.HostPort}] = i
+		}
+	}
+	listed := map[portKey]bool{}
+	for i := range sockets {
+		s := &sockets[i]
+		listed[portKey{s.Proto, s.Port}] = true
+		u := live.Services.Units[s.PID]
+		s.Unit, s.Exe = u.Unit, u.Exe
+		if l, ok := live.Services.listenUnit(s.BindAddress, s.Port); ok {
+			s.SocketUnit = l.Socket
+			if s.Unit == "" {
+				s.Unit = l.Service
+			}
+			if s.Process == "systemd" || s.Process == "" {
+				s.Process = strings.TrimSuffix(l.Service, ".service")
+				if s.Process == "ssh" {
+					s.Process = "sshd"
+				}
+				inferSocketServiceAndTunnel(s)
+			}
+		}
+		if ci, ok := published[portKey{s.Proto, s.Port}]; ok && containerFrontProcess(s.Process) {
+			attachContainer(s, live.Containers[ci])
+		} else if id := containerIDFromUnit(s.Unit); id != "" {
+			for _, c := range live.Containers {
+				if strings.HasPrefix(c.ID, id) || strings.HasPrefix(id, c.ID) {
+					attachContainer(s, c)
+				}
+			}
+		}
+		for _, c := range live.Network.Clients[s.Port] {
+			if s.Proto == "tcp" && (IsWildcardBind(s.BindAddress) || s.BindAddress == c.Local) {
+				s.Clients = append(s.Clients, c)
+			}
+		}
+		if s.Service == "redis" && s.Container == "" && !s.HasAuthInfo {
+			for _, r := range live.Services.Redis {
+				if r.Port == s.Port {
+					s.HasAuthInfo, s.AuthEnabled, s.ConfigPath = true, r.Auth, r.Path
+				}
+			}
+		}
+	}
+	for _, c := range live.Containers {
+		for _, p := range c.publishedPorts() {
+			k := portKey{p.Proto, p.HostPort}
+			if listed[k] {
+				continue
+			}
+			s := SocketEntry{Proto: p.Proto, BindAddress: p.HostIP, Port: p.HostPort}
+			attachContainer(&s, c)
+			sockets = append(sockets, s)
+		}
+	}
+	return sockets
+}
+
+// containerFrontProcess reports whether a process holds a published port on behalf of a container.
+func containerFrontProcess(process string) bool {
+	switch process {
+	case "", "docker-proxy", "conmon", "rootlessport", "rootlesskit", "netavark", "dockerd":
+		return true
+	}
+	return false
+}
+
+// containerIDFromUnit returns the container ID in a cgroup name such as docker-<id>.scope.
+func containerIDFromUnit(unit string) string {
+	id := strings.TrimSuffix(unit, ".scope")
+	for _, p := range []string{"docker-", "libpod-conmon-", "libpod-", "cri-containerd-"} {
+		id = strings.TrimPrefix(id, p)
+	}
+	if len(id) == 64 && strings.Trim(id, "0123456789abcdef") == "" {
+		return id
+	}
+	return ""
+}
+
+func attachContainer(s *SocketEntry, c ContainerRuntimeEntry) {
+	s.Container = c.Name
+	if svc := serviceForImage(c.Image); svc != "" {
+		s.Service = svc
+	}
+	switch s.Service {
+	case "redis":
+		s.HasAuthInfo = true
+		for _, f := range c.Flags {
+			if f == "--requirepass" {
+				s.AuthEnabled = true
+			}
+		}
+		for _, e := range c.EnvNames {
+			if e == "REDIS_PASSWORD" || e == "VALKEY_PASSWORD" {
+				s.AuthEnabled = true
+			}
+		}
+	case "postgresql":
+		for _, e := range c.Settings {
+			if strings.EqualFold(e, "POSTGRES_HOST_AUTH_METHOD=trust") {
+				s.HasAuthInfo, s.AuthEnabled = true, false
+			}
+		}
+	}
+}
+
+func (t ServiceTable) listenUnit(bind string, port int) (ListenUnit, bool) {
+	for _, host := range []string{bind, "[" + bind + "]", "0.0.0.0", "[::]", ""} {
+		if l, ok := t.Listen[fmt.Sprintf("%s:%d", host, port)]; ok {
+			return l, true
+		}
+	}
+	return ListenUnit{}, false
+}
+
+// parseLiveSections parses the sections of the running system. ok is false for the output of a
+// collector that does not print them.
+func parseLiveSections(sections map[string]string, today int) liveSections {
+	live := liveSections{
+		Services: parseServices(sections["services"]),
+		Network:  parseNetwork(sections["network"]),
+		SSHD:     parseSSHD(sections["sshd"]),
+		Accounts: parseAccounts(sections["accounts"], today),
+		Tunnels:  ParseTunnels(sections["tunnels"]),
+		Firewall: hostfw.Parse(sections["firewall"]),
+	}
+	live.Containers, live.ContainersRead = parseContainers(sections["containers"])
+	live.Sockets, live.SocketsRead = parseListeningSockets(sections["listening_sockets"])
+	live.Firewall.SetInterfaces(live.Network.Interfaces, live.Network.Uplinks)
+	for _, name := range []string{"sudoers", "firewall", "sshd", "containers", "accounts"} {
+		live.Unread = append(live.Unread, parseUnread(name, sections[name])...)
+	}
+	return live
+}
+
+// firewallUnread reports whether the packet filter of a host that has one could not be read.
+func (l *liveSections) firewallUnread() bool {
+	if l.Firewall.Known() {
+		return false
+	}
+	for _, u := range l.Unread {
+		if u.Section == "firewall" {
+			return true
+		}
+	}
+	return false
+}
+
+func buildFirewallFactData(fw *hostfw.Ruleset, unread bool) map[string]any {
+	data := map[string]any{
+		"known":   fw.Known(),
+		"manager": fw.Manager(),
+		"unread":  unread,
+	}
+	if fw.UFW != nil {
+		data["ufw_active"] = fw.UFW.Active
+		data["default_allow_incoming"] = fw.UFW.DefaultAllowIn
+		rules := make([]string, 0, len(fw.UFW.Rules))
+		for _, r := range fw.UFW.Rules {
+			if !r.V6 && r.Direction == "in" {
+				rules = append(rules, r.Spec())
+			}
+		}
+		data["ufw_rules"] = rules
+	}
+	return data
+}
+
+// socketFirewall fills the firewall fields of a socket.
+func socketFirewall(s *SocketEntry, fw *hostfw.Ruleset, uplinks []string) {
+	if IsLoopbackBind(s.BindAddress) || IsTailscaleIP(s.BindAddress) || strings.HasPrefix(s.Interface, "tailscale") || strings.HasPrefix(s.Interface, "wg") {
+		s.FirewallAllowed = false
+		return
+	}
+	addr, _ := netip.ParseAddr(s.BindAddress)
+	v := fw.Port(s.Proto, s.Port, addr)
+	s.FirewallAllowed = v.Open
+	s.FirewallRule = v.Rule
+	s.FirewallLimited = v.LimitedTo
+	s.FirewallCertain = v.Certain
+	s.DNAT = v.DNAT
+	if u := fw.UFW; u != nil && u.Active {
+		for _, r := range u.RulesFor(s.Proto, s.Port) {
+			s.FirewallSpecs = append(s.FirewallSpecs, "ufw "+r.Spec())
+		}
+	}
+	if z := fw.Firewalld.PublicZone(uplinks...); z != nil {
+		s.FirewallSpecs = append(s.FirewallSpecs, z.SpecsFor(s.Proto, s.Port)...)
+	}
+}
+
+// enrich links the sockets with packages, tunnels, units, containers and the firewall.
+func (l *liveSections) enrich(packages []PackageEntry, tunnels []TunnelEntry, ipToIface map[string]string) ([]SocketEntry, []PackageEntry) {
+	return EnrichSocketsAndPackages(linkLiveSockets(l.Sockets, l), packages, tunnels, l.Firewall, l.Network.Uplinks, ipToIface)
+}
+
+// describeAccount adds how the account can log in to its host.user fact.
+func (l *liveSections) describeAccount(f *core.Fact, username string) {
+	a, ok := l.Accounts[username]
+	if !ok {
+		return
+	}
+	f.Data["has_password"] = a.State == "set"
+	if a.State == "empty" {
+		f.Data["empty_password"] = true
+	}
+	if a.Expired {
+		f.Data["expired"] = true
+	}
+	f.ContentHash = core.ComputeContentHash(f.Kind, f.Key, f.Data)
+}
+
+func daysSinceEpoch(t time.Time) int { return int(t.Unix() / 86400) }
+
+// readRecordedSections reads the sections of a recorded host from the files under network/.
+func readRecordedSections(root string) map[string]string {
+	sections := map[string]string{}
+	for section, names := range map[string][]string{
+		"listening_sockets": {"listening_sockets.txt"},
+		"services":          {"services.txt"},
+		"firewall":          {"ufw_status.txt", "iptables.txt", "firewall.txt"},
+		"network":           {"network.txt"},
+		"sshd":              {"sshd.txt"},
+		"containers":        {"containers.txt"},
+		"accounts":          {"accounts.txt"},
+		"tunnels":           {"tunnels.txt"},
+	} {
+		for _, name := range names {
+			if raw, err := readOptionalFile(filepath.Join(root, "network", name)); err == nil && raw != "" {
+				sections[section] = raw
+				break
+			}
+		}
+	}
+	return sections
+}
+
+// readRunningSystem runs the collector on this machine and returns its sections. The error says why
+// they are missing.
+func readRunningSystem(ctx context.Context, runner CommandRunner) (map[string]string, error) {
+	out, err := runner(ctx, liveCommand[0], liveCommand[1:]...)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.Contains(string(out), "===KYUU_META===") {
+		return nil, ErrMalformedCollectorOutput
+	}
+	return splitCollectorSections(string(out)), nil
+}

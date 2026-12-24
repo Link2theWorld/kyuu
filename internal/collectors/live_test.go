@@ -1,0 +1,180 @@
+package collectors_test
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/core"
+)
+
+// testdata/live holds collector output of three systems on which the same ports were tried from
+// another host: 22 and 6379 answered; 6380 (published on 127.0.0.1) and 9000 (refused by ufw or
+// firewalld) did not. 6379 and 6390 are containers, published past the firewall by Docker.
+func parseLive(t *testing.T, name string) []core.Fact {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "live", name+".txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: name}, string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return facts
+}
+
+func factsOf(facts []core.Fact, kind string) map[string]map[string]any {
+	out := map[string]map[string]any{}
+	for _, f := range facts {
+		if f.Kind == kind {
+			out[f.Key] = f.Data
+		}
+	}
+	return out
+}
+
+func TestLiveHostPorts(t *testing.T) {
+	type port struct {
+		open      bool
+		container string
+		unit      string
+	}
+	for name, want := range map[string]map[string]port{
+		"ubuntu-24.04": {
+			"tcp:0.0.0.0:22": {true, "", "ssh.service"}, "tcp:0.0.0.0:6379": {true, "cache", "docker.service"},
+			"tcp:0.0.0.0:6390": {true, "app-db-1", "docker.service"}, "tcp:127.0.0.1:6380": {false, "cache-local", "docker.service"},
+			"tcp:0.0.0.0:9000": {false, "", ""},
+		},
+		"debian-12": {
+			"tcp:0.0.0.0:22": {true, "", "ssh.service"}, "tcp:0.0.0.0:6379": {true, "cache", "docker.service"},
+			"tcp:127.0.0.1:6380": {false, "cache-local", "docker.service"}, "tcp:0.0.0.0:9000": {false, "", ""},
+		},
+		"rocky-9": {
+			"tcp:0.0.0.0:22": {true, "", "sshd.service"}, "tcp:0.0.0.0:6379": {true, "cache", "docker.service"},
+			"tcp:127.0.0.1:6380": {false, "cache-local", "docker.service"}, "tcp:0.0.0.0:9000": {false, "", ""},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := map[string]port{}
+			for _, s := range factsOf(parseLive(t, name), collectors.FactHostSocket) {
+				key := fmt.Sprintf("%s:%s:%v", s["proto"], s["bind_address"], s["port"])
+				if _, listed := want[key]; !listed {
+					continue
+				}
+				str := func(k string) string { v, _ := s[k].(string); return v }
+				got[key] = port{s["firewall_allowed"] == true, str("container"), str("unit")}
+				if str("container") != "" && (str("service") != "redis" || str("version") != "") {
+					t.Errorf("%s: service %q version %q, want the service of the image and no host package", key, str("service"), str("version"))
+				}
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("got  %+v\nwant %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestLiveHostFacts(t *testing.T) {
+	ubuntu := parseLive(t, "ubuntu-24.04")
+	for name, manager := range map[string]string{"ubuntu-24.04": "ufw", "debian-12": "ufw", "rocky-9": "firewalld"} {
+		facts := parseLive(t, name)
+		if fw := factsOf(facts, collectors.FactHostFirewall)[name]; fw["manager"] != manager || fw["known"] != true || fw["unread"] != false {
+			t.Errorf("%s: firewall %v", name, fw)
+		}
+		sshd := factsOf(facts, collectors.FactHostSSHD)[name]
+		if sshd["password_auth"] != true || sshd["pubkey_auth"] != true || sshd["include_dir"] != true || fmt.Sprint(sshd["ports"]) != "[22]" {
+			t.Errorf("%s: sshd %v", name, sshd)
+		}
+		meta := factsOf(facts, collectors.FactHostMeta)[name]
+		if meta["collector_version"] != "2" || meta[core.HostMetaUnread] != nil {
+			t.Errorf("%s: meta %v", name, meta)
+		}
+		if svc := factsOf(facts, collectors.FactHostServices)[name]; svc["init"] != "systemd" {
+			t.Errorf("%s: services %v", name, svc)
+		}
+	}
+
+	containers := factsOf(ubuntu, collectors.FactContainerRuntime)
+	db := containers["app-db-1"]
+	if db["compose_service"] != "db" || db["compose_dir"] != "/opt/app" || db["privileged"] != true || db["running_as_root"] != false {
+		t.Errorf("app-db-1: %v", db)
+	}
+	if got := fmt.Sprint(db["compose_lines"]); got != `[/opt/app/compose.yml:9:- "6390:6379" /opt/app/compose.yml:10:privileged: true]` {
+		t.Errorf("compose lines: %s", got)
+	}
+	if len(containers) != 3 || len(factsOf(ubuntu, core.FactKindContainerInventory)) != 1 {
+		t.Errorf("containers: %v", containers)
+	}
+	for _, name := range []string{"ubuntu-24.04", "debian-12", "rocky-9"} {
+		raw, _ := os.ReadFile(filepath.Join("testdata", "live", name+".txt"))
+		if strings.Contains(string(raw), "secret-value") {
+			t.Errorf("%s: a container password is in the collector output", name)
+		}
+	}
+	users := factsOf(ubuntu, collectors.FactHostUser)
+	if ops := users["ops"]; ops["has_password"] != false || ops["nopasswd"] != true {
+		t.Errorf("ops: %v", ops)
+	}
+}
+
+// What the collector could not read is listed on host.meta, and a port behind a packet filter that was
+// not read counts as reachable.
+func TestLiveUnreadSections(t *testing.T) {
+	raw := `===KYUU_META===
+host=h
+collector=2
+os_id=ubuntu
+os_version=24.04
+===KYUU_SECTION:listening_sockets===
+Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+tcp   LISTEN 0      511          0.0.0.0:6379      0.0.0.0:*     users:(("redis-server",pid=70,fd=6))
+===KYUU_SECTION:firewall===
+unread|ufw status verbose|ERROR: You need to be root to run this script
+unread|nft list ruleset|Operation not permitted (you must be root)
+===KYUU_SECTION:sshd===
+unread|sshd -T|needs root
+===KYUU_END===
+`
+	facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "h"}, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unread := core.UnreadParts(facts)
+	want := []core.UnreadPart{
+		{TargetID: "h", Part: "firewall: needs root (ufw status verbose, nft list ruleset)"},
+		{TargetID: "h", Part: "sshd: needs root (sshd -T)"},
+	}
+	if !reflect.DeepEqual(unread, want) {
+		t.Errorf("unread %q", unread)
+	}
+	for _, s := range factsOf(facts, collectors.FactHostSocket) {
+		if s["firewall_allowed"] != true {
+			t.Errorf("socket %v", s)
+		}
+	}
+	if fw := factsOf(facts, collectors.FactHostFirewall)["h"]; fw["unread"] != true || fw["known"] != false {
+		t.Errorf("firewall %v", fw)
+	}
+}
+
+// The script installed by an earlier release does not print every section.
+func TestOldCollectorOnTheHost(t *testing.T) {
+	old := "===KYUU_META===\nhost=h\nos_id=ubuntu\nos_version=24.04\n===KYUU_SECTION:passwd===\nroot:x:0:0:root:/root:/bin/bash\n===KYUU_END===\n"
+	for name, tc := range map[string]struct {
+		raw  string
+		want int
+	}{
+		"older script":   {old, 1},
+		"current script": {strings.Replace(old, "host=h\n", "host=h\ncollector=2\n", 1), 0},
+	} {
+		facts, err := collectors.ParseSSHOutput("ssh", core.TargetConfig{ID: "h"}, tc.raw)
+		if got := core.UnreadParts(facts); err != nil || len(got) != tc.want {
+			t.Errorf("%s: %v %v", name, got, err)
+		}
+	}
+}

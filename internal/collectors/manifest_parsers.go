@@ -288,6 +288,20 @@ type ContainerRuntimeEntry struct {
 	// AIEnvComplete is true when AIConfig was read from the full container environment, false when part of it
 	// may come from files KYUU did not read (compose env_file).
 	AIEnvComplete bool
+
+	ID             string
+	Engine         string // docker or podman
+	ComposeProject string
+	ComposeService string
+	ComposeDir     string
+	ComposeFiles   []string
+	// ComposeLines are the port mappings, privileged switches and docker.sock mounts of the service in
+	// its Compose files.
+	ComposeLines []ComposeLine
+	EnvNames     []string // names of the environment variables, without values
+	Settings     []string // NAME=value of settings that hold no secret
+	Flags        []string // option names of the command line, without values
+	UIDKnown     bool     // RunningAsRoot is the user the main process runs as now
 }
 
 // YAMLBool preserves the source line of a boolean value for CI annotations.

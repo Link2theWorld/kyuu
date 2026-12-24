@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/hostfw"
 	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
 )
 
@@ -854,6 +856,20 @@ type SocketEntry struct {
 	Tunnel           string
 	FirewallAllowed  bool
 	ExternalVerified bool
+
+	PID        int
+	Unit       string // systemd unit of the process
+	SocketUnit string // systemd socket unit that listens for it
+	Exe        string
+	ConfigPath string
+	Container  string // container that publishes the port
+	Clients    []ClientConn
+
+	FirewallRule    string   // rule that accepts or refuses an internet address
+	FirewallCertain bool     // false when a match KYUU does not model decides
+	FirewallLimited []string // sources and interfaces other rules accept the port from
+	FirewallSpecs   []string // front end rules that cover the port
+	DNAT            string   // address the port is forwarded to
 }
 
 // ParseListeningSockets parses `ss -tulnp`, `netstat -tulnp`, or `netstat -an` table output, or
@@ -989,13 +1005,14 @@ func parseSSSocketLine(line string) (SocketEntry, bool) {
 	if len(fields) > 5 {
 		rest = strings.Join(fields[5:], " ")
 	}
-	proc, cmdHint := extractSSProcess(rest)
+	proc, pid, cmdHint := extractSSProcess(rest)
 	entry := SocketEntry{
 		Proto:       baseProto,
 		BindAddress: host,
 		Interface:   iface,
 		Port:        port,
 		Process:     proc,
+		PID:         pid,
 	}
 	if strings.Contains(strings.ToLower(cmdHint), "jenkins") {
 		entry.Service = "jenkins"
@@ -1037,7 +1054,8 @@ func parseNetstatSocketLine(fields []string) (SocketEntry, bool) {
 	}
 	if len(rest) > 0 {
 		// A process that sets its own title shows as "812/postgres: master".
-		_, prog, _ := strings.Cut(rest[0], "/")
+		pid, prog, _ := strings.Cut(rest[0], "/")
+		entry.PID, _ = strconv.Atoi(pid)
 		entry.Process = strings.TrimSuffix(prog, ":")
 	}
 	inferSocketServiceAndTunnel(&entry)
@@ -1049,12 +1067,18 @@ func isDecimal(s string) bool {
 	return err == nil
 }
 
-func extractSSProcess(s string) (proc, cmd string) {
-	idx := strings.Index(s, `users:(("`)
-	if idx >= 0 {
-		sub := s[idx+len(`users:(("`):]
-		if end := strings.Index(sub, `"`); end >= 0 {
-			proc = sub[:end]
+// ssUser matches one process in the users:(("name",pid=1,fd=3)) column of ss.
+var ssUser = regexp.MustCompile(`\("([^"]*)"(?:,pid=(\d+))?`)
+
+// extractSSProcess returns the process that holds a socket. systemd counts only when no other
+// process holds the socket it opened.
+func extractSSProcess(s string) (proc string, pid int, cmd string) {
+	if idx := strings.Index(s, "users:("); idx >= 0 {
+		for _, m := range ssUser.FindAllStringSubmatch(s[idx:], -1) {
+			if proc == "" || proc == "systemd" && m[1] != "systemd" {
+				proc = m[1]
+				pid, _ = strconv.Atoi(m[2])
+			}
 		}
 	}
 	if cmdIdx := strings.Index(s, `cmd="`); cmdIdx >= 0 {
@@ -1063,7 +1087,7 @@ func extractSSProcess(s string) (proc, cmd string) {
 			cmd = sub[:end]
 		}
 	}
-	return proc, cmd
+	return proc, pid, cmd
 }
 
 func splitBindAddrPort(addrPort string) (host, iface string, port int, ok bool) {
@@ -1169,177 +1193,6 @@ func IsLoopbackBind(addr string) bool {
 func IsWildcardBind(addr string) bool {
 	trimmed := strings.TrimSpace(strings.Trim(addr, "[]"))
 	return trimmed == "0.0.0.0" || trimmed == "::" || trimmed == "*" || trimmed == "0:0:0:0:0:0:0:0"
-}
-
-// FirewallRule represents a parsed inbound firewall rule from UFW or iptables.
-type FirewallRule struct {
-	Port      int // 0 means any port
-	Proto     string
-	Interface string // empty means any interface
-	Allow     bool
-}
-
-// FirewallPolicy represents the parsed inbound host firewall policy.
-type FirewallPolicy struct {
-	Known          bool
-	Active         bool
-	DefaultAllowIn bool
-	InboundRules   []FirewallRule
-}
-
-// ParseFirewall parses UFW status output, compact collector firewall lines, or iptables -S output.
-func ParseFirewall(content string) FirewallPolicy {
-	var pol FirewallPolicy
-	for _, rawLine := range strings.Split(content, "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "To ") || strings.HasPrefix(line, "--") {
-			continue
-		}
-		lower := strings.ToLower(line)
-		// Compact header: backend=ufw status=active default_incoming=deny default_outgoing=allow
-		if strings.HasPrefix(lower, "backend=") {
-			pol.Known = true
-			pol.Active = strings.Contains(lower, "status=active")
-			pol.DefaultAllowIn = strings.Contains(lower, "default_incoming=allow")
-			continue
-		}
-		if strings.HasPrefix(lower, "status:") {
-			pol.Known = true
-			pol.Active = strings.Contains(lower, "active") && !strings.Contains(lower, "inactive")
-			continue
-		}
-		if strings.HasPrefix(lower, "default:") {
-			pol.Known = true
-			pol.DefaultAllowIn = strings.Contains(lower, "allow (incoming)")
-			continue
-		}
-		// iptables -S lines
-		if strings.HasPrefix(line, "-P INPUT ") {
-			pol.Known = true
-			pol.Active = true
-			pol.DefaultAllowIn = strings.Contains(strings.ToUpper(line), "ACCEPT")
-			continue
-		}
-		if strings.HasPrefix(line, "-A INPUT ") {
-			pol.Known = true
-			pol.Active = true
-			if r, ok := parseIptablesInputRule(line); ok {
-				pol.InboundRules = append(pol.InboundRules, r)
-			}
-			continue
-		}
-		// UFW rule lines: "22/tcp ALLOW IN Anywhere" or "Anywhere on tailscale0 ALLOW IN Anywhere"
-		if strings.Contains(line, "ALLOW") || strings.Contains(line, "DENY") || strings.Contains(line, "REJECT") {
-			if r, ok := parseUFWRuleLine(line); ok {
-				pol.InboundRules = append(pol.InboundRules, r)
-			}
-		}
-	}
-	return pol
-}
-
-func parseUFWRuleLine(line string) (FirewallRule, bool) {
-	upper := strings.ToUpper(line)
-	allow := strings.Contains(upper, "ALLOW")
-	var actionIdx int
-	for _, kw := range []string{"ALLOW", "DENY", "REJECT"} {
-		if idx := strings.Index(upper, kw); idx >= 0 {
-			actionIdx = idx
-			break
-		}
-	}
-	if actionIdx <= 0 {
-		return FirewallRule{}, false
-	}
-	lhs := strings.TrimSpace(line[:actionIdx])
-	var iface string
-	if onIdx := strings.Index(strings.ToLower(lhs), " on "); onIdx >= 0 {
-		iface = strings.Fields(strings.TrimSpace(lhs[onIdx+4:]))[0]
-		lhs = strings.TrimSpace(lhs[:onIdx])
-	}
-	if strings.EqualFold(lhs, "Anywhere") || strings.EqualFold(lhs, "Anywhere (v6)") {
-		return FirewallRule{Port: 0, Interface: iface, Allow: allow}, true
-	}
-	portPart, protoPart, hasProto := strings.Cut(lhs, "/")
-	portPart = strings.Fields(portPart)[0]
-	p, err := strconv.Atoi(portPart)
-	if err != nil || p <= 0 {
-		return FirewallRule{}, false
-	}
-	proto := ""
-	if hasProto {
-		proto = strings.ToLower(strings.Fields(protoPart)[0])
-	}
-	return FirewallRule{
-		Port:      p,
-		Proto:     proto,
-		Interface: iface,
-		Allow:     allow,
-	}, true
-}
-
-func parseIptablesInputRule(line string) (FirewallRule, bool) {
-	fields := strings.Fields(line)
-	var r FirewallRule
-	hasAction := false
-	for i := 0; i < len(fields); i++ {
-		switch fields[i] {
-		case "-p":
-			if i+1 < len(fields) {
-				r.Proto = strings.ToLower(fields[i+1])
-				i++
-			}
-		case "--dport":
-			if i+1 < len(fields) {
-				if p, err := strconv.Atoi(fields[i+1]); err == nil {
-					r.Port = p
-				}
-				i++
-			}
-		case "-i":
-			if i+1 < len(fields) {
-				r.Interface = fields[i+1]
-				i++
-			}
-		case "-j":
-			if i+1 < len(fields) {
-				target := strings.ToUpper(fields[i+1])
-				if target == "ACCEPT" {
-					r.Allow = true
-					hasAction = true
-				} else if target == "DROP" || target == "REJECT" {
-					r.Allow = false
-					hasAction = true
-				}
-				i++
-			}
-		}
-	}
-	return r, hasAction
-}
-
-// AllowsPublicPort reports whether the parsed firewall policy permits public internet ingress to port/proto.
-func (p FirewallPolicy) AllowsPublicPort(port int, proto, bindAddr, iface string) bool {
-	if IsLoopbackBind(bindAddr) || IsTailscaleIP(bindAddr) || strings.HasPrefix(iface, "tailscale") || strings.HasPrefix(iface, "wg") {
-		return false
-	}
-	if !p.Known || !p.Active {
-		return true
-	}
-	for _, r := range p.InboundRules {
-		// Rules restricted to a tunnel/loopback interface do NOT open public internet ingress.
-		if r.Interface != "" && (r.Interface == "lo" || strings.HasPrefix(r.Interface, "tailscale") || strings.HasPrefix(r.Interface, "wg") || strings.HasPrefix(r.Interface, "docker")) {
-			continue
-		}
-		if r.Port != 0 && r.Port != port {
-			continue
-		}
-		if r.Proto != "" && proto != "" && !strings.EqualFold(r.Proto, proto) {
-			continue
-		}
-		return r.Allow
-	}
-	return p.DefaultAllowIn
 }
 
 // TunnelEntry represents a parsed zero-trust mesh or tunnel interface/daemon.
@@ -1532,7 +1385,7 @@ func classifyEnvKeySecretKind(keyName string) (string, bool) {
 }
 
 // EnrichSocketsAndPackages links sockets with installed packages, tunnels, and firewall policy.
-func EnrichSocketsAndPackages(sockets []SocketEntry, packages []PackageEntry, tunnels []TunnelEntry, fw FirewallPolicy, ipToIface map[string]string) ([]SocketEntry, []PackageEntry) {
+func EnrichSocketsAndPackages(sockets []SocketEntry, packages []PackageEntry, tunnels []TunnelEntry, fw *hostfw.Ruleset, uplinks []string, ipToIface map[string]string) ([]SocketEntry, []PackageEntry) {
 	pkgsByName := make(map[string]int, len(packages))
 	for i, p := range packages {
 		pkgsByName[p.Name] = i
@@ -1563,9 +1416,12 @@ func EnrichSocketsAndPackages(sockets []SocketEntry, packages []PackageEntry, tu
 			}
 		}
 		inferSocketServiceAndTunnel(s)
-		s.FirewallAllowed = fw.AllowsPublicPort(s.Port, s.Proto, s.BindAddress, s.Interface)
+		socketFirewall(s, fw, uplinks)
 
-		// Link socket to installed package
+		// Link socket to installed package. A container brings its own version.
+		if s.Container != "" {
+			continue
+		}
 		if s.Package == "" {
 			s.Package = matchPackageNameForSocket(*s, packages)
 		}

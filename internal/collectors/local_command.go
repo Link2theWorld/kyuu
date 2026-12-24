@@ -10,29 +10,21 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/Link2theWorld/kyuu/scripts"
 )
 
 // The commands LocalCollector runs on the live root. localRunner starts no other argv.
 var (
 	lastlogCommand = []string{"lastlog"}
 	rpmCommand     = []string{"rpm", "-qa", "--qf", "%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\n"}
-	// socketCommands are tried in order until one output is understood.
-	socketCommands = [][]string{
-		{"ss", "-tulnp"},
-		{"netstat", "-tulnpW"},
-		{"netstat", "-tulnp"},
-		{"netstat", "-an"},
-	}
-	// firewallCommands are tried in order until one reports an active firewall. They need root.
-	firewallCommands = [][]string{
-		{"ufw", "status", "verbose"},
-		{"iptables", "-S"},
-	}
+	// liveCommand prints the sections of the running system.
+	liveCommand = []string{"sh", "-c", scripts.ReadonlyCollect, "kyuu-readonly-collect.sh", "--live"}
 )
 
 var errLocalOutputTooLarge = errors.New("collectors: local command output exceeds the limit")
 
-// localRunner runs the commands above from fixed directories, without a shell or the caller's environment.
+// localRunner runs the commands above from fixed directories, without the caller's environment.
 type localRunner struct {
 	dirs      []string
 	timeout   time.Duration
@@ -42,15 +34,15 @@ type localRunner struct {
 // systemRunner is the default CommandRunner of LocalCollector.
 var systemRunner = localRunner{
 	dirs:      []string{"/usr/sbin", "/usr/bin", "/sbin", "/bin"},
-	timeout:   10 * time.Second,
+	timeout:   60 * time.Second,
 	maxOutput: maxSSHOutputBytes,
 }
 
 func (r localRunner) run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	argv := append([]string{name}, args...)
-	allowed := slices.Concat([][]string{lastlogCommand, rpmCommand}, socketCommands, firewallCommands)
+	allowed := [][]string{lastlogCommand, rpmCommand, liveCommand}
 	if !slices.ContainsFunc(allowed, func(a []string) bool { return slices.Equal(a, argv) }) {
-		return nil, fmt.Errorf("collectors: local command %q is not allowed", argv)
+		return nil, fmt.Errorf("collectors: local command %.80q is not allowed", argv)
 	}
 	bin, err := r.find(name)
 	if err != nil {

@@ -222,7 +222,7 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 			addr, waitErr, core.SanitizeUntrustedText(stderrBuf.String(), 160))
 	}
 
-	facts, err := ParseCollectorOutput(c.ID(), target, string(outBytes))
+	facts, err := ParseSSHOutput(c.ID(), target, string(outBytes))
 	if err != nil {
 		return nil, err
 	}

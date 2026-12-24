@@ -22,6 +22,10 @@ const (
 	FactRepoDependency   = "repo.dependency"
 	FactSecretMetadata   = "secret.metadata"
 	FactExternalExposure = "external.exposure"
+	FactHostFirewall     = "host.firewall"
+	FactHostSSHD         = "host.sshd"
+	FactHostNetwork      = "host.network"
+	FactHostServices     = "host.services"
 )
 
 func stampFact(f core.Fact, collectedAt time.Time) core.Fact {
@@ -156,6 +160,27 @@ func buildSocketFact(collector, targetID string, s SocketEntry, collectedAt time
 		"firewall_allowed":  s.FirewallAllowed,
 		"external_verified": s.ExternalVerified,
 	}
+	for k, v := range map[string]string{
+		"unit": s.Unit, "socket_unit": s.SocketUnit, "exe": s.Exe, "config_path": s.ConfigPath, "container": s.Container,
+		"firewall_rule": s.FirewallRule, "dnat": s.DNAT,
+	} {
+		if v != "" {
+			data[k] = v
+		}
+	}
+	if len(s.FirewallLimited) > 0 {
+		data["firewall_limited_to"] = s.FirewallLimited
+	}
+	if len(s.FirewallSpecs) > 0 {
+		data["firewall_specs"] = s.FirewallSpecs
+	}
+	if len(s.Clients) > 0 {
+		clients := make([]string, 0, len(s.Clients))
+		for _, c := range s.Clients {
+			clients = append(clients, c.Peer+" via "+c.Local)
+		}
+		data["clients"] = clients
+	}
 	return stampFact(core.NewFact(collector, targetID, FactHostSocket, key, data), collectedAt)
 }
 
@@ -235,6 +260,32 @@ func buildContainerRuntimeFact(collector, targetID string, c ContainerRuntimeEnt
 		data["ai_config"] = cfg
 		data["ai_env_complete"] = c.AIEnvComplete
 	}
+	for k, v := range map[string]string{
+		"engine": c.Engine, "container_id": c.ID, "compose_project": c.ComposeProject, "compose_service": c.ComposeService, "compose_dir": c.ComposeDir,
+	} {
+		if v != "" {
+			data[k] = v
+		}
+	}
+	if len(c.ComposeFiles) > 0 {
+		data["compose_files"] = c.ComposeFiles
+	}
+	if len(c.ComposeLines) > 0 {
+		lines := make([]string, 0, len(c.ComposeLines))
+		for _, l := range c.ComposeLines {
+			lines = append(lines, fmt.Sprintf("%s:%d:%s", l.File, l.Line, l.Text))
+		}
+		data["compose_lines"] = lines
+	}
+	if len(c.EnvNames) > 0 {
+		data["env_names"] = c.EnvNames
+	}
+	if len(c.Settings) > 0 {
+		data["settings"] = c.Settings
+	}
+	if len(c.Flags) > 0 {
+		data["flags"] = c.Flags
+	}
 	return stampFact(core.NewFact(collector, targetID, FactContainerRuntime, c.Name, data), collectedAt)
 }
 
@@ -285,4 +336,32 @@ func buildExternalExposureFact(collector, targetID, publicIP, source string, ope
 		"verified_at": verifiedAt,
 	}
 	return stampFact(core.NewFact(collector, targetID, FactExternalExposure, key, data), collectedAt)
+}
+
+// buildLiveFacts turns the sections of the running system other than sockets, containers and tunnels
+// into facts, and marks on meta what could not be read.
+func buildLiveFacts(collector, targetID string, live *liveSections, meta *core.Fact, collectedAt time.Time) []core.Fact {
+	stamp := func(kind string, data map[string]any) core.Fact {
+		return stampFact(core.NewFact(collector, targetID, kind, targetID, data), collectedAt)
+	}
+	out := []core.Fact{stamp(FactHostFirewall, buildFirewallFactData(live.Firewall, live.firewallUnread()))}
+	if live.SSHD != nil {
+		out = append(out, stamp(FactHostSSHD, live.SSHD.data()))
+	}
+	if len(live.Network.Interfaces) > 0 {
+		var addrs []string
+		for _, i := range live.Network.Interfaces {
+			for _, p := range i.Prefixes {
+				addrs = append(addrs, i.Name+" "+p.String())
+			}
+		}
+		out = append(out, stamp(FactHostNetwork, map[string]any{"addresses": addrs, "uplinks": live.Network.Uplinks}))
+	}
+	if live.Services.Init != "" || len(live.Services.Paths) > 0 {
+		out = append(out, stamp(FactHostServices, map[string]any{"init": live.Services.Init, "paths": live.Services.Paths}))
+	}
+	if len(live.Unread) > 0 {
+		meta.Data[core.HostMetaUnread] = summarizeUnread(live.Unread)
+	}
+	return out
 }

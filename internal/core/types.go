@@ -1085,6 +1085,8 @@ type AuditReport struct {
 	IntelUpdatedAt time.Time `json:"intel_updated_at,omitempty" yaml:"intel_updated_at,omitempty"`
 	// FailedSources lists the sources that could not be collected; the report covers the rest.
 	FailedSources []SourceFailure `json:"failed_sources,omitempty" yaml:"failed_sources,omitempty"`
+	// Unread lists the parts of collected hosts that were not read.
+	Unread []UnreadPart `json:"unread,omitempty" yaml:"unread,omitempty"`
 }
 
 // DefangURL neutralizes HTTP(S) URLs so chat link previewers never accidentally trigger decoys.
