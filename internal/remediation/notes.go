@@ -29,6 +29,24 @@ var notes = map[string]string{
 	"tried":             "Tried on {systems}",
 	"not_tried":         "Not tried on {system}",
 	"behind_proxy":      "The site {name} in {file} passes visitors on to it. Closing its port does not change that.",
+
+	"own_keys":           "List the keys of your computer: {command}",
+	"known_key":          "If {key} belongs to you or a colleague, run this, then kyuu audit again: {command}",
+	"keys_stay":          "Administrators still log in with these keys: {keys}",
+	"logins_stay":        "Administrators still log in with a password: {accounts}",
+	"last_way_in":        "No administrator was found who can log in without this key. Add one of your own, then run kyuu audit again: {command}",
+	"sshd_unread":        "The settings of sshd could not be read, so nobody knows who can still log in afterwards. This shows the reason: {command}",
+	"locked_file":        "The command first unlocks {files}. Attackers lock files so that nobody removes their keys.",
+	"key_used":           "Logins that are open stay open until the server restarts. When and from where the key was used: {command}",
+	"sudo_asks":          "sudo then asks for the password of {account}. If you do not know it, set one first: {command}",
+	"sudo_refused":       "{account} has no password, so it can no longer use sudo.",
+	"sudo_scripts":       "Programs that run sudo as {account} by themselves fail, such as deployments.",
+	"last_admin":         "{account} has no password, so nobody could become administrator any more. Set one, then run kyuu audit again: {command}",
+	"other_admin":        "Log in with another administrator first: {login}",
+	"no_other_admin":     "No other administrator was found who can log in. Add one, then run kyuu audit again.",
+	"cron_stops":         "Scheduled tasks of {account} stop.",
+	"user_services_stop": "Services of {account} do not start with the server any more.",
+	"programs_stay":      "Programs of {account} go on running: {programs}. To end them: {command}",
 }
 
 // Notes returns the sentences that plans use, by code.

@@ -60,7 +60,8 @@ func assertCopyRulesAndNoSecrets(t *testing.T, findings []core.Finding, forbidde
 		if len(f.Title) > 72 {
 			t.Errorf("title length > 72 (%d) on %s: %q", len(f.Title), f.RuleID, f.Title)
 		}
-		if f.Remediation.TemplateID == "" || len(f.Remediation.Commands) == 0 {
+		// The fix of a host says why it has no commands.
+		if f.Remediation.TemplateID == "" || len(f.Remediation.Commands)+len(f.Remediation.Before) == 0 {
 			t.Errorf("missing deterministic RemediationPlan on %s (%s)", f.RuleID, f.Asset.ID)
 		}
 	}

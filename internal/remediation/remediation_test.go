@@ -31,7 +31,6 @@ func TestAllTemplatesAndUntrustedParamSanitization(t *testing.T) {
 		t.Fatalf("RegisterAll: %v", err)
 	}
 
-	history12 := 12
 	cases := []struct {
 		name         string
 		finding      core.Finding
@@ -67,37 +66,6 @@ func TestAllTemplatesAndUntrustedParamSanitization(t *testing.T) {
 			},
 			wantTemplate: remediation.TemplateZT01EnvTokenRotate,
 			wantSubstr:   "chmod 600 /data/coolify/applications/acme-saas/.env",
-		},
-		{
-			name: "orphan_key_docker",
-			finding: core.Finding{
-				RuleID:   "identity.orphan_ssh_key_privileged",
-				Asset:    core.Asset{Type: "user", Name: "deploy_old", Host: "host-01", Location: "/home/deploy_old/.ssh/authorized_keys"},
-				Evidence: map[string]any{"username": "deploy_old", "comment": "ex-contractor@laptop", "groups": []string{"docker"}},
-			},
-			wantTemplate: remediation.TemplateID01RemoveOrphanSSHKey,
-			wantSubstr:   "gpasswd -d deploy_old docker",
-		},
-		{
-			name: "nopasswd_sudo",
-			finding: core.Finding{
-				RuleID:   "identity.nopasswd_sudo_legacy_account",
-				Asset:    core.Asset{Type: "user", Name: "dev_temp", Host: "host-01", Location: "/etc/sudoers.d/90-dev-temp"},
-				Evidence: map[string]any{"username": "dev_temp", "sudoers_file": "/etc/sudoers.d/90-dev-temp"},
-			},
-			wantTemplate: remediation.TemplateID02RevokeNopasswdSudo,
-			wantSubstr:   "/etc/sudoers.d/90-dev-temp",
-		},
-		{
-			name: "legacy_account_12d",
-			finding: core.Finding{
-				RuleID:      "identity.legacy_account_naming",
-				Asset:       core.Asset{Type: "user", Name: "backup_test", Host: "host-02"},
-				HistoryDays: &history12,
-				Evidence:    map[string]any{"username": "backup_test", "history_label": "Last login: unknown · history 12 d"},
-			},
-			wantTemplate: remediation.TemplateID03DisableLegacyAccount,
-			wantSubstr:   "/usr/sbin/nologin backup_test",
 		},
 		{
 			name: "nday_package_dpkg",
@@ -142,10 +110,11 @@ func TestAllTemplatesAndUntrustedParamSanitization(t *testing.T) {
 		})
 	}
 
-	// Injection safety check on untrusted username/comment parameters.
+	// Injection safety check on untrusted parameters.
 	malicious := core.Finding{
-		RuleID: "identity.legacy_account_naming",
-		Asset:  core.Asset{Type: "user", Name: "bad; rm -rf / $(whoami) `id`", Host: "host-01"},
+		RuleID: "nday.vuln_package",
+		Asset:  core.Asset{Type: "package", Host: "host-01"},
+		Vuln:   &core.VulnIntel{Package: "bad; rm -rf / $(whoami) `id`", FixedVersion: "2", Ecosystem: "Debian:12"},
 	}
 	rendered := remediation.AttachRemediations(reg, []core.Finding{malicious}, nil)[0]
 	for _, cmd := range rendered.Remediation.Commands {

@@ -96,9 +96,9 @@ func BuiltinTemplates() []core.RemediationTemplate {
 		dynamicTemplate{id: TemplateZT06ContainerLeastPrivilege, render: renderContainerLeastPrivilege},
 		dynamicTemplate{id: TemplateZT01ComposeSecretRotate, render: renderComposeSecret},
 		dynamicTemplate{id: TemplateZT01EnvTokenRotate, render: renderEnvToken},
-		dynamicTemplate{id: TemplateID01RemoveOrphanSSHKey, render: renderRemoveSSHKey},
-		dynamicTemplate{id: TemplateID02RevokeNopasswdSudo, render: renderRevokeNopasswdSudo},
-		dynamicTemplate{id: TemplateID03DisableLegacyAccount, render: renderDisableAccount},
+		hostTemplate{id: TemplateID01RemoveOrphanSSHKey, render: renderRemoveSSHKey},
+		hostTemplate{id: TemplateID02RevokeNopasswdSudo, render: renderAskForPassword},
+		hostTemplate{id: TemplateID03DisableLegacyAccount, render: renderDisableAccount},
 		dynamicTemplate{id: TemplateNDAY01UpgradePackage, render: renderUpgradePackage},
 		dynamicTemplate{id: TemplateNDAY02UpgradeDependency, render: renderUpgradeDependency},
 		dynamicTemplate{id: TemplateProxyRejectBareIPTLS, render: renderRejectBareIPTLS},
@@ -205,13 +205,6 @@ func DefaultParamsForFinding(f core.Finding) map[string]string {
 	if params["username"] == "" && f.Asset.Type == "user" {
 		setIfEmpty("username", f.Asset.Name)
 	}
-	setIfEmpty("authorized_keys_path", stringFromEvidence(f.Evidence, "authorized_keys_path"))
-	if params["authorized_keys_path"] == "" && strings.Contains(f.Asset.Location, "authorized_keys") {
-		setIfEmpty("authorized_keys_path", f.Asset.Location)
-	}
-	setIfEmpty("comment", stringFromEvidence(f.Evidence, "comment"))
-	setIfEmpty("key_fingerprints", strings.Join(keyFingerprintsFromEvidence(f.Evidence), ","))
-
 	setIfEmpty("sudoers_file", stringFromEvidence(f.Evidence, "sudoers_file"))
 	if params["sudoers_file"] == "" && strings.HasPrefix(f.Asset.Location, "/etc/sudoers") {
 		setIfEmpty("sudoers_file", f.Asset.Location)
@@ -522,25 +515,4 @@ func attach(tpl core.RemediationTemplate, f *core.Finding, h *Host) {
 	if err == nil {
 		f.Remediation = plan
 	}
-}
-
-// keyFingerprintsFromEvidence returns every orphan key fingerprint recorded on a finding.
-func keyFingerprintsFromEvidence(ev map[string]any) []string {
-	var out []string
-	switch v := ev["all_key_fingerprints"].(type) {
-	case []string:
-		out = append(out, v...)
-	case []any:
-		for _, item := range v {
-			if s, ok := item.(string); ok {
-				out = append(out, s)
-			}
-		}
-	}
-	if len(out) == 0 {
-		if fp := stringFromEvidence(ev, "key_fingerprint"); fp != "" {
-			out = append(out, fp)
-		}
-	}
-	return out
 }

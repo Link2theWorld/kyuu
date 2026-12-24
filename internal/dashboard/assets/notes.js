@@ -21,6 +21,24 @@ const NOTES = {
   tried: ['在 {systems} 上试过', 'Tried on {systems}', '{systems}에서 시험함', '{systems} で試行済み'],
   not_tried: ['没有在 {system} 上试过', 'Not tried on {system}', '{system}에서는 시험하지 않음', '{system} では未試行'],
   behind_proxy: ['{file} 里的网站 {name} 会把访客转过去，关掉它的端口没有用。', 'The site {name} in {file} passes visitors on to it. Closing its port does not change that.', '{file}의 사이트 {name}이(가) 방문자를 이곳으로 넘깁니다. 포트를 닫아도 달라지지 않습니다.', '{file} のサイト {name} が訪問者をここへ渡します。ポートを閉じても変わりません。'],
+
+  own_keys: ['看看自己电脑上有哪些钥匙：{command}', 'List the keys of your computer: {command}', '내 컴퓨터에 있는 키 목록을 봅니다: {command}', '自分のパソコンにある鍵を一覧表示します: {command}'],
+  known_key: ['{key} 是自己或同事的，就运行这条命令，再运行 kyuu audit：{command}', 'If {key} belongs to you or a colleague, run this, then kyuu audit again: {command}', '{key}이(가) 본인이나 동료의 것이면 이 명령을 실행한 뒤 kyuu audit을 다시 실행하세요: {command}', '{key} が自分か同僚のものなら、このコマンドを実行してから kyuu audit を再実行してください: {command}'],
+  keys_stay: ['管理员还能用这些钥匙登录：{keys}', 'Administrators still log in with these keys: {keys}', '관리자가 계속 로그인할 수 있는 키: {keys}', '管理者が引き続きログインできる鍵: {keys}'],
+  logins_stay: ['管理员还能用密码登录：{accounts}', 'Administrators still log in with a password: {accounts}', '관리자가 계속 비밀번호로 로그인할 수 있는 계정: {accounts}', '管理者が引き続きパスワードでログインできるアカウント: {accounts}'],
+  last_way_in: ['没有找到不用这把钥匙也能登录的管理员。先加一把自己的钥匙，再运行 kyuu audit：{command}', 'No administrator was found who can log in without this key. Add one of your own, then run kyuu audit again: {command}', '이 키 없이 로그인할 수 있는 관리자를 찾지 못했습니다. 본인의 키를 추가한 뒤 kyuu audit을 다시 실행하세요: {command}', 'この鍵を使わずにログインできる管理者が見つかりませんでした。自分の鍵を追加してから kyuu audit を再実行してください: {command}'],
+  sshd_unread: ['读不到 sshd 的设置，不知道改完谁还能登录。看看原因：{command}', 'The settings of sshd could not be read, so nobody knows who can still log in afterwards. This shows the reason: {command}', 'sshd 설정을 읽지 못해 변경 후 누가 로그인할 수 있는지 알 수 없습니다. 이유 확인: {command}', 'sshd の設定を読み取れず、変更後に誰がログインできるか分かりません。理由の確認: {command}'],
+  locked_file: ['命令会先解锁 {files}。黑客会锁住文件，让自己的钥匙删不掉。', 'The command first unlocks {files}. Attackers lock files so that nobody removes their keys.', '명령이 먼저 {files}의 잠금을 풉니다. 공격자는 자기 키를 지우지 못하도록 파일을 잠급니다.', 'コマンドは先に {files} のロックを解除します。攻撃者は自分の鍵を消されないようにファイルをロックします。'],
+  key_used: ['已经打开的登录要等服务器重启才会断开。这把钥匙什么时候、从哪里用过：{command}', 'Logins that are open stay open until the server restarts. When and from where the key was used: {command}', '열려 있는 로그인은 서버를 다시 시작할 때까지 유지됩니다. 이 키가 언제 어디서 쓰였는지 보기: {command}', '開いているログインはサーバーを再起動するまで切れません。この鍵がいつ、どこから使われたか: {command}'],
+  sudo_asks: ['改完后，sudo 会问 {account} 的密码。不知道密码就先设一个：{command}', 'sudo then asks for the password of {account}. If you do not know it, set one first: {command}', '변경 후 sudo가 {account}의 비밀번호를 묻습니다. 모르면 먼저 새로 설정하세요: {command}', '変更後、sudo は {account} のパスワードを尋ねます。分からない場合は先に設定します: {command}'],
+  sudo_refused: ['{account} 没有密码，改完就不能再用 sudo。', '{account} has no password, so it can no longer use sudo.', '{account}에는 비밀번호가 없어 변경 후 sudo를 쓸 수 없습니다.', '{account} にはパスワードがなく、変更後は sudo を使えません。'],
+  sudo_scripts: ['用 {account} 自动运行 sudo 的程序会失败，比如自动部署。', 'Programs that run sudo as {account} by themselves fail, such as deployments.', '{account}(으)로 sudo를 자동 실행하는 프로그램은 실패합니다. 예: 자동 배포.', '{account} で sudo を自動実行するプログラムは失敗します。例: 自動デプロイ。'],
+  last_admin: ['{account} 没有密码，改完就没人能当管理员了。先设一个密码，再运行 kyuu audit：{command}', '{account} has no password, so nobody could become administrator any more. Set one, then run kyuu audit again: {command}', '{account}에 비밀번호가 없어 변경하면 아무도 관리자가 될 수 없습니다. 비밀번호를 설정한 뒤 kyuu audit을 다시 실행하세요: {command}', '{account} にはパスワードがなく、変更すると誰も管理者になれません。パスワードを設定してから kyuu audit を再実行してください: {command}'],
+  other_admin: ['先用另一个管理员登录：{login}', 'Log in with another administrator first: {login}', '먼저 다른 관리자로 로그인하세요: {login}', '先に別の管理者でログインします: {login}'],
+  no_other_admin: ['没有找到别的能登录的管理员。先加一个，再运行 kyuu audit。', 'No other administrator was found who can log in. Add one, then run kyuu audit again.', '로그인할 수 있는 다른 관리자를 찾지 못했습니다. 추가한 뒤 kyuu audit을 다시 실행하세요.', 'ログインできる別の管理者が見つかりませんでした。追加してから kyuu audit を再実行してください。'],
+  cron_stops: ['{account} 的定时任务会停。', 'Scheduled tasks of {account} stop.', '{account}의 예약 작업이 멈춥니다.', '{account} の定期タスクは止まります。'],
+  user_services_stop: ['{account} 自己的服务不再随服务器启动。', 'Services of {account} do not start with the server any more.', '{account}의 서비스가 더 이상 서버와 함께 시작되지 않습니다.', '{account} のサービスはサーバーと一緒に起動しなくなります。'],
+  programs_stay: ['{account} 的程序还在运行：{programs}。要结束它们：{command}', 'Programs of {account} go on running: {programs}. To end them: {command}', '{account}의 프로그램은 계속 실행됩니다: {programs}. 끝내려면: {command}', '{account} のプログラムは動き続けます: {programs}。終了するには: {command}'],
 };
 
 export const NOTE_CODES = Object.keys(NOTES);
