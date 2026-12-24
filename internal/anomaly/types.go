@@ -382,6 +382,19 @@ func normalizeSourceIP(raw string) string {
 	return ""
 }
 
+// soleClient names the client that all of the addresses belong to, or nothing if there are several.
+func soleClient(ips []string) string {
+	client := ""
+	for _, ip := range ips {
+		key := core.ClientKey(ip)
+		if client != "" && key != client {
+			return ""
+		}
+		client = key
+	}
+	return client
+}
+
 func normalizeSourceCIDR(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {

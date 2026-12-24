@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // CadenceLabel classifies per-source probing behavior as an experimental telemetry tag.
@@ -230,7 +232,7 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 	}
 	src := normalizeDetectorSource(obs.SourceIP)
 
-	win := d.getOrCreateWindowLocked(src)
+	win := d.getOrCreateWindowLocked(core.ClientKey(src))
 	cutoff := now.Add(-d.cfg.WindowDuration)
 	win.events = pruneOldProbes(win.events, cutoff)
 	longCutoff := now.Add(-d.cfg.LongWindowDuration)
@@ -347,7 +349,7 @@ func (d *CadenceDetector) RecordResponseStatus(sourceIP string, statusCode int) 
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	win, ok := d.sources[normalizeDetectorSource(sourceIP)]
+	win, ok := d.sources[core.ClientKey(normalizeDetectorSource(sourceIP))]
 	if !ok {
 		return
 	}
@@ -442,6 +444,7 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 	distinctRoutes := make(map[string]bool, len(events))
 	distinctErrRoutes := make(map[string]bool)
 	deniedRoutes := make(map[string]bool) // answered only with 401 or 403
+	forbiddenRoutes := make(map[string]bool)
 	repeatedErrs := make(map[repeatKey]int)
 	distinctAIRoutes := make(map[string]bool)
 	claimedCrawlers := make(map[string]bool)
@@ -449,6 +452,7 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		sawStage1         bool
 		sawStage2         bool
 		sawStage3         bool
+		askedForKeyFile   bool // in stage 1, other than the settings that a page loads
 		ordered1To2       bool
 		ordered2To3       bool
 		ordered1To3       bool
@@ -477,6 +481,9 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 			if ev.statusReturned == 401 || ev.statusReturned == 403 {
 				if !distinctErrRoutes[ev.normalizedRoute] {
 					deniedRoutes[ev.normalizedRoute] = true
+				}
+				if ev.statusReturned == 403 {
+					forbiddenRoutes[ev.normalizedRoute] = true
 				}
 			} else {
 				distinctErrRoutes[ev.normalizedRoute] = true
@@ -525,6 +532,7 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		switch ev.stage {
 		case stageSecretConfigDiscovery:
 			sawStage1 = true
+			askedForKeyFile = askedForKeyFile || !strings.HasPrefix(ev.normalizedRoute, "/config")
 		case stageSchemaDiscovery, stageAIAPIDiscovery:
 			// AI API listing (/v1/models, /api/tags, /model/info) is API discovery, like schema discovery.
 			sawStage2 = true
@@ -659,7 +667,15 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 	// escalates into a suspected autonomous AI agent verdict (while a single passive UA probe stays background_probe).
 	if anyArtex {
 		signals["artex_framework_ua"] = true
-		if len(events) >= 2 || anyIntro || anyCursor || anyMFAStep || fuzzCount > 0 || exploitCount > 0 || errorRetries > 0 || stagesSeen >= 2 {
+		probing := anyIntro || anyCursor || anyMFAStep || fuzzCount > 0 || exploitCount > 0 || errorRetries > 0
+		if cfg.ProductionAccessLogMode {
+			// Other products have such names too. Their users do not ask for key files, or for one missing route after another.
+			guesses := 2*len(distinctErrRoutes) + len(forbiddenRoutes)
+			probing = probing || askedForKeyFile || len(distinctAIRoutes) > 0 || (guesses >= namedToolMinGuesses && guesses >= len(answeredRoutes))
+		} else {
+			probing = probing || len(events) >= 2 || stagesSeen >= 2
+		}
+		if probing {
 			agentScore += 50
 			scannerScore += 20
 			signals["artex_autonomous_probe"] = true
@@ -722,7 +738,7 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 	}
 
 	// 4. Behavior from public field reports of agent frameworks.
-	evidence := exploitCount > 0 || fuzzCount > 0 || cur.ua.artex || cur.ua.scanner
+	evidence := exploitCount > 0 || fuzzCount > 0 || cur.ua.scanner || signals["artex_autonomous_probe"] || (cur.ua.artex && !cfg.ProductionAccessLogMode)
 	for _, s := range []string{
 		"jwt_alg_none_probe", "proxy_bypass_header_probe", "credential_bridge_path_hunt", "low_and_slow_enum",
 		"http_method_matrix_probe", "vhost_header_enumeration", "cross_content_type_schema_fuzz",

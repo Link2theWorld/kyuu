@@ -783,7 +783,7 @@ func CoalesceKey(ev AnomalyEvent) string {
 		return fmt.Sprintf("replay|%s|%s", strings.ToLower(ev.TargetID), strings.ToLower(ev.Path))
 	}
 	if ev.SourceIP != "" {
-		return fmt.Sprintf("src|%s|%s|%s", ev.SourceIP, strings.ToLower(ev.TargetID), ev.Category)
+		return fmt.Sprintf("src|%s|%s|%s", core.ClientKey(ev.SourceIP), strings.ToLower(ev.TargetID), ev.Category)
 	}
 	if ev.SourceCIDR != "" {
 		return fmt.Sprintf("cidr|%s|%s|%s", ev.SourceCIDR, strings.ToLower(ev.TargetID), ev.Category)
@@ -897,7 +897,7 @@ func BuildEvidenceBundle(events []AnomalyEvent, now time.Time) AnomalyEvidenceBu
 	mitre = dedupeSortedStrings(mitre, 12)
 
 	sig := CoalesceKey(events[0])
-	if len(ips) > 1 && bestCat != CategoryDistributedReplay {
+	if len(ips) > 1 && soleClient(ips) == "" && bestCat != CategoryDistributedReplay {
 		sig = fmt.Sprintf("multi|%s|%s|%s", bestCat, strings.ToLower(targetID), strings.Join(ips[:minInt(len(ips), 3)], ","))
 	}
 
