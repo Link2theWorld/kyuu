@@ -118,7 +118,7 @@ func TestRunEgressSkipsGitHubKeys(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cfgPath, cfg := newPartialAuditConfig(t, demoFixtureTarget(t, "host-01"))
+	cfgPath, cfg := newPartialAuditConfig(t, egressSnapshotTarget(t))
 	cfg.Trust.GitHubUsers = []string{"alice"}
 	savePartialAuditConfig(t, cfgPath, &cfg)
 	g := partialAuditGlobals(cfgPath, io.Discard)

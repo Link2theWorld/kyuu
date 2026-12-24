@@ -807,18 +807,7 @@ func runEgressCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdo
 	}
 
 	res, err := app.RunEgress(ctx, *g, opts)
-	if err != nil {
-		code := exitCodeForErr(err)
-		printOperationalErrorCode(*g, stderr, err, code)
-		return code
-	}
-	if g.JSON {
-		if err := app.WriteJSON(stdout, res); err != nil {
-			printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
-			return app.ExitRuntimeError
-		}
-	}
-	return app.ExitOK
+	return finishCmd(*g, stdout, stderr, res, err)
 }
 
 func runApproveCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
@@ -1046,6 +1035,23 @@ func printOperationalErrorCode(g app.GlobalOptions, stderr io.Writer, err error,
 	styler := ui.NewStyler(mode, ui.LightPalette())
 	msg := ui.SanitizeCopy(err.Error())
 	_, _ = fmt.Fprintf(stderr, "%s %s\n", styler.Warning("kyuu:"), msg)
+}
+
+// finishCmd ends a command: under --json it writes the result, a partial one included, and then
+// reports err.
+func finishCmd[T any](g app.GlobalOptions, stdout, stderr io.Writer, res *T, err error) int {
+	if g.JSON && res != nil {
+		if writeErr := app.WriteJSON(stdout, res); writeErr != nil {
+			printOperationalErrorCode(g, stderr, writeErr, app.ExitRuntimeError)
+			return app.ExitRuntimeError
+		}
+	}
+	if err != nil {
+		code := exitCodeForErr(err)
+		printOperationalErrorCode(g, stderr, err, code)
+		return code
+	}
+	return app.ExitOK
 }
 
 func exitCodeForErr(err error) int {

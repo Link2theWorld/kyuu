@@ -303,28 +303,16 @@ func hasAuditSources(cfg *core.Config) bool {
 		len(cfg.Cloud.IdPs) > 0 || len(cfg.K8s.Clusters) > 0 || cfg.ZeroTrust.EastWest.Enabled
 }
 
-// collect runs each global collector exactly once; the first error aborts.
-func (s *v3Sources) collect(ctx context.Context) ([]core.Fact, error) {
-	return s.collectRound(ctx, nil)
-}
-
-// collectRound is collect for an audit round: with a non-nil round a failing source is recorded
-// and skipped.
+// collectRound runs each global collector exactly once. A failing source is recorded in round and
+// skipped.
 func (s *v3Sources) collectRound(ctx context.Context, round *auditRound) ([]core.Fact, error) {
 	if s == nil {
 		return nil, nil
 	}
 	var out []core.Fact
 	for _, sc := range s.global {
-		// Outbound planning (collect) uses no sign-in logs.
-		if round == nil && sc.kind == cloud.SourceKindIdPSignIns {
-			continue
-		}
 		facts, err := sc.collector.Collect(ctx, sc.target)
 		if err != nil {
-			if round == nil {
-				return nil, fmt.Errorf("app: collector %s (%s): %w", sc.collector.ID(), sc.target.ID, err)
-			}
 			src := sourceRef{kind: sc.kind, id: firstNonEmpty(sc.name, sc.target.ID), collector: sc.collector.ID(), key: sc.target.ID}
 			if err := round.fail(ctx, src, err); err != nil {
 				return nil, err

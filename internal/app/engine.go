@@ -758,11 +758,6 @@ var builtinDispatchedCollectors = map[string]bool{
 	secrets.CollectorIDScanner:     true,
 }
 
-func collectAllFacts(ctx context.Context, reg *core.Registry, cfg *core.Config) ([]core.Fact, error) {
-	facts, _, err := collectFacts(ctx, reg, cfg, nil)
-	return facts, err
-}
-
 // collectFacts collects trusted GitHub keys, then every target with its secret scanner and custom
 // collectors, and returns the facts with the IDs of the targets collected. With a non-nil round a
 // failing source is recorded and skipped; a target that fails at any collector contributes no facts.
