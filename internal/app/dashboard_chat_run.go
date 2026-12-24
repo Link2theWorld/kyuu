@@ -669,6 +669,7 @@ func (r *chatRun) fix(ctx context.Context, home dashboard.HomeResponse) error {
 			r.sayAlert(a, link)
 		}
 	}
+	r.sayMissed(home)
 	r.explain(ctx, home)
 	return nil
 }

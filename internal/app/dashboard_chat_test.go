@@ -278,7 +278,7 @@ func TestDashboardChatSaysWhatItCannotKnow(t *testing.T) {
 		},
 		"check stopped with an alert": {
 			home: dashboard.HomeResponse{Audit: dashboard.AuditFailed, Alerts: []dashboard.HomeAlert{alert}},
-			top:  words{"lTop", "lFailed"}, intrusion: words{"lFailed"},
+			top:  words{"lTop", "lFailed"}, intrusion: words{"lFailed"}, plan: words{"lNothing", "lFailed"},
 		},
 		"nothing read": {
 			home: dashboard.HomeResponse{Servers: []dashboard.HomeServer{missed}},
@@ -290,7 +290,7 @@ func TestDashboardChatSaysWhatItCannotKnow(t *testing.T) {
 		},
 		"one server missed, one alert": {
 			home: dashboard.HomeResponse{Checked: 1, Servers: []dashboard.HomeServer{read, missed}, Alerts: []dashboard.HomeAlert{alert}},
-			top:  words{"lTop", "uMissed"}, intrusion: words{"lNoIntr", "uMissed"}, check: words{"lFound", "uMissed"},
+			top:  words{"lTop", "uMissed"}, intrusion: words{"lNoIntr", "uMissed"}, check: words{"lFound", "uMissed"}, plan: words{"lNothing", "uMissed"},
 		},
 		"another source missed": {
 			home: dashboard.HomeResponse{Checked: 1, Servers: []dashboard.HomeServer{read}, Missed: []dashboard.HomeMiss{source}},
