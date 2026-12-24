@@ -54,7 +54,8 @@ SELECT address, how, account, server, first_seen, last_seen, removed FROM enforc
 	return out, rows.Err()
 }
 
-// SeeOwner records where the owner was seen. An entry that a person added or removed keeps that mark.
+// SeeOwner records where the owner or visitors were seen. An entry that a person added or removed keeps that mark, and
+// visitors do not change what is known about an address of the owner.
 func (s *Store) SeeOwner(ctx context.Context, o core.Owner) error {
 	if o.FirstSeen.IsZero() {
 		o.FirstSeen = o.LastSeen
@@ -63,9 +64,11 @@ func (s *Store) SeeOwner(ctx context.Context, o core.Owner) error {
 INSERT INTO enforcement_owners (address, how, account, server, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT(address) DO UPDATE SET
 	how = CASE how WHEN ? THEN how ELSE excluded.how END,
+	removed = CASE WHEN how <> excluded.how AND how = ? THEN 0 ELSE removed END,
 	account = excluded.account, server = excluded.server, last_seen = excluded.last_seen
-WHERE excluded.last_seen > last_seen`,
-		o.Address, o.How, o.Account, o.Server, formatTime(o.FirstSeen), formatTime(o.LastSeen), core.OwnerByHand)
+WHERE CASE WHEN how = excluded.how OR ? NOT IN (how, excluded.how) THEN excluded.last_seen > last_seen ELSE how = ? END`,
+		o.Address, o.How, o.Account, o.Server, formatTime(o.FirstSeen), formatTime(o.LastSeen),
+		core.OwnerByHand, core.SeenVisitors, core.SeenVisitors, core.SeenVisitors)
 	if err != nil {
 		return fmt.Errorf("store: see owner: %w", err)
 	}

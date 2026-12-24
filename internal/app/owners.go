@@ -36,6 +36,16 @@ func noteConsoleUse(ctx context.Context, st *store.Store, now func() time.Time) 
 	}
 }
 
+// noteVisitors stores that an address stands for many people.
+func (s *AutoDefenseService) noteVisitors(ctx context.Context, v anomaly.Visitors) {
+	if s.st == nil {
+		return
+	}
+	if err := s.st.SeeOwner(ctx, core.Owner{Address: v.IP, How: core.SeenVisitors, LastSeen: v.At}); err != nil && s.out != nil {
+		s.out(" KYUU auto-defense · an address of many visitors could not be stored: " + err.Error())
+	}
+}
+
 // noteKeyLogin stores where a login came from that the log of sshd shows, for servers that KYUU cannot ask themselves.
 func (s *AutoDefenseService) noteKeyLogin(ctx context.Context, l anomaly.KeyLogin) {
 	switch l.Account {

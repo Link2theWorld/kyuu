@@ -14,9 +14,14 @@ const (
 	// These two count only while the login is open: an attacker can have guessed the password.
 	OwnerByPass  = "password" // an SSH login with a password
 	OwnerByLogin = "login"    // an SSH login, nobody knows how it was made
+
+	// SeenVisitors is not an address of the owner: ordinary visitors of a website come from it, many as a rule. It is that
+	// of a proxy in front of the server, an office or a mobile network.
+	SeenVisitors = "visitors"
 )
 
-// Owner is an address from which the people who run the servers work. A person decides before it is blocked.
+// Owner is an address from which the people who run the servers work, or many visitors of a website. A person decides
+// before it is blocked.
 type Owner struct {
 	// Address is an IPv4 address, the /64 network of an IPv6 address, or what a person entered.
 	Address string `json:"address"`
@@ -40,6 +45,14 @@ func OwnerAddress(addr netip.Addr) (string, bool) {
 	return ClientKey(addr.String()), true
 }
 
+// Whose says whose address it is and how it was recognised.
+func (o Owner) Whose() string {
+	if o.How == SeenVisitors {
+		return o.Sign()
+	}
+	return "an address of the owner, " + o.Sign()
+}
+
 // Sign says how the address was recognised, and when.
 func (o Owner) Sign() string {
 	where := ""
@@ -59,6 +72,8 @@ func (o Owner) Sign() string {
 		return "SSH login with a password" + where + ", open since " + at(o.FirstSeen)
 	case OwnerByLogin:
 		return "open SSH login" + where
+	case SeenVisitors:
+		return "visitors of a website" + where + " come from it, last " + at(o.LastSeen)
 	}
 	return "added by hand"
 }

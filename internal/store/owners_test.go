@@ -54,6 +54,26 @@ func TestOwners(t *testing.T) {
 		core.Owner{Address: "203.0.113.7", How: core.OwnerByKey, Account: "root", FirstSeen: day(2), LastSeen: day(7), Removed: true},
 		core.Owner{Address: "2001:db8:1::/64", How: core.OwnerByHand, Account: "deploy", FirstSeen: day(1), LastSeen: day(4)},
 	)
+
+	// Visitors come from there. That is less than what is known about the owner, and more than what a person took off the list.
+	see("203.0.113.8", core.SeenVisitors, "", day(1))
+	see("203.0.113.8", core.SeenVisitors, "", day(3))
+	see("203.0.113.8", core.OwnerByKey, "root", day(2)) // of a server that was read later
+	see("203.0.113.8", core.SeenVisitors, "", day(4))
+	see("203.0.113.9", core.SeenVisitors, "", day(1))
+	put(core.Owner{Address: "203.0.113.9", How: core.SeenVisitors, FirstSeen: day(1), LastSeen: day(1), Removed: true})
+	see("203.0.113.9", core.SeenVisitors, "", day(2))
+	want(
+		core.Owner{Address: "203.0.113.7", How: core.OwnerByKey, Account: "root", FirstSeen: day(2), LastSeen: day(7), Removed: true},
+		core.Owner{Address: "2001:db8:1::/64", How: core.OwnerByHand, Account: "deploy", FirstSeen: day(1), LastSeen: day(4)},
+		core.Owner{Address: "203.0.113.8", How: core.OwnerByKey, Account: "root", FirstSeen: day(1), LastSeen: day(2)},
+		core.Owner{Address: "203.0.113.9", How: core.SeenVisitors, FirstSeen: day(1), LastSeen: day(2), Removed: true},
+	)
+	see("203.0.113.9", core.OwnerByKey, "root", day(3))
+	if got, err := s.Owners(ctx); err != nil || got[2].Address != "203.0.113.9" || got[2].Removed {
+		t.Fatalf("the owner logged in from there: %v %+v", err, got)
+	}
+
 	put(core.Owner{Address: "203.0.113.7", How: core.OwnerByHand, FirstSeen: day(8), LastSeen: day(8)})
 	put(core.Owner{Address: "203.0.113.8", How: core.OwnerByHand, FirstSeen: day(8), LastSeen: day(8), Removed: true})
 	see("203.0.113.9", core.OwnerByKey, "root", day(8))

@@ -32,7 +32,7 @@ Commands:
   approve     Execute a pending action
   deny        Close a pending action
   rollback    Revert an active action now
-  owners      Your own addresses. KYUU asks before it blocks one of them
+  owners      Your addresses, and those of many visitors. KYUU asks before it blocks one
   off         Stop: observe mode, roll back every active action, remove KYUU chains
   on          Return to the configured mode
 

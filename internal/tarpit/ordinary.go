@@ -61,6 +61,31 @@ func partOfPage(route string, p fieldProbe) bool {
 	return true
 }
 
+// VisitKind is what a path of a site is to a browser.
+type VisitKind uint8
+
+const (
+	VisitOther  VisitKind = iota // what browsers and programs ask every site for
+	VisitPage                    // also an API call
+	VisitSignIn                  // a page where guesses begin too
+	VisitFile                    // of a page
+)
+
+// KindOfVisit tells what a path is by its name.
+func KindOfVisit(path string, m RequestMarkers) VisitKind {
+	route := normalizeDetectorRoute(path)
+	p := newFieldProbe("GET", route, m, false)
+	switch {
+	case lookedForEverywhere(route):
+		return VisitOther
+	case partOfPage(route, p):
+		return VisitFile
+	case p.has(fieldAuthSurface) || isExtendedAuthEndpointRoute(route):
+		return VisitSignIn
+	}
+	return VisitPage
+}
+
 // reDeclaredBot matches a crawler that names itself and its operator, as in "(compatible; SomeBot/1.0; +https://example.com/bot)".
 var reDeclaredBot = regexp.MustCompile(`(?:bot|crawler|spider)\b[^()]*https?://`)
 

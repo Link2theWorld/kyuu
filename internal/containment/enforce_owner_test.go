@@ -119,7 +119,6 @@ func TestOwnerIsNotBlockedWithoutAPerson(t *testing.T) {
 	}
 }
 
-// KYUU blocked an address, and then the owner turns up there.
 // An action that a person decides on anyway says whom it would hit.
 func TestRequestNamesTheOwner(t *testing.T) {
 	h := newEnforceHarness(t, ModeApproveOnly, core.EnforcementRules{})
@@ -136,6 +135,7 @@ func TestRequestNamesTheOwner(t *testing.T) {
 	}
 }
 
+// KYUU blocked an address, and then the owner turns up there.
 func TestBlockIsTakenBackWhenItHitsTheOwner(t *testing.T) {
 	for name, server := range map[string]string{"on a server": "web-1", "at the edge only": "shop"} {
 		t.Run(name, func(t *testing.T) {

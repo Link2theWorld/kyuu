@@ -25,9 +25,16 @@ const (
 	// loginsOverlap is longer than a request takes, so that no login falls between two readings.
 	loginsOverlap = 5 * time.Minute
 
-	reasonOwner   = "owner_address"
 	receiptOwners = "host.owners"
 )
+
+// askAbout is the reason why a person decides on an action against an address on the list.
+func askAbout(o *core.Owner) string {
+	if o.How == core.SeenVisitors {
+		return "visitors_address"
+	}
+	return "owner_address"
+}
 
 // Owners lists the addresses of the owner, last seen first. Those that a person removed are among them, marked.
 func (e *Enforcer) Owners(ctx context.Context) ([]core.Owner, error) {
@@ -63,20 +70,25 @@ func (e *Enforcer) ownersAt(ctx context.Context, fresh ServerCheck) ([]core.Owne
 	return owners, nil
 }
 
-// ownerIn returns the owner who works from an address in source.
+// ownerIn returns the entry of an address in one of the sources. The owner's come before those of visitors.
 func ownerIn(owners []core.Owner, sources ...string) *core.Owner {
+	var visitors *core.Owner
 	for _, source := range sources {
 		src, err := core.ParseAddrOrPrefix(source)
 		if err != nil {
 			continue
 		}
 		for _, o := range owners {
-			if at, err := core.ParseAddrOrPrefix(o.Address); err == nil && !o.Removed && at.Overlaps(src) {
+			if at, err := core.ParseAddrOrPrefix(o.Address); err != nil || o.Removed || !at.Overlaps(src) {
+				continue
+			}
+			if o.How != core.SeenVisitors {
 				return &o
 			}
+			visitors = &o
 		}
 	}
-	return nil
+	return visitors
 }
 
 // blockedSources are the addresses that an action keeps out.
@@ -99,7 +111,7 @@ func (e *Enforcer) byItself(actor string) bool {
 	return actor == "" || actor == e.cfg.Actor || isKYUUIdentity(actor)
 }
 
-// hitsOwner returns how an action is taken back that KYUU took by itself against an address of the owner, else nil.
+// hitsOwner returns how an action is taken back that KYUU took by itself against an address on the list, else nil.
 func (e *Enforcer) hitsOwner(rec core.EnforcementRecord, owners []core.Owner) *core.EnforcementUndo {
 	if !e.byItself(rec.Actor) {
 		return nil
@@ -109,19 +121,19 @@ func (e *Enforcer) hitsOwner(rec core.EnforcementRecord, owners []core.Owner) *c
 		return nil
 	}
 	return &core.EnforcementUndo{
-		Status: core.EnforcementRolledBack, Actor: e.cfg.Actor, Why: core.EndedOwner, Error: "an address of the owner: " + o.Sign(), QuietUntil: timePtr(e.now()),
+		Status: core.EnforcementRolledBack, Actor: e.cfg.Actor, Why: core.EndedOwner, Error: o.Whose(), QuietUntil: timePtr(e.now()),
 	}
 }
 
 // spare lets a request leave the owner alone, and returns for which addresses. What they have open from inside a blocked
 // network goes on, and a port that is closed or limited stays open to them. Whoever blocks this very address wants what is
-// open there to end.
+// open there to end. A limit counts by address, so it also leaves out those that stand for many visitors.
 func spare(req *EnforceRequest, owners []core.Owner) []string {
 	src, _ := core.ParseAddrOrPrefix(req.Src)
 	var spared []string
 	for _, o := range owners {
 		at, err := core.ParseAddrOrPrefix(o.Address)
-		if err != nil || o.Removed {
+		if err != nil || o.Removed || o.How == core.SeenVisitors && req.Kind != ActionRateLimitPort {
 			continue
 		}
 		list := &req.Allow
@@ -137,6 +149,11 @@ func spare(req *EnforceRequest, owners []core.Owner) []string {
 		if len(*list) < MaxEnforceAllows && !slices.Contains(*list, at.String()) {
 			*list = append(*list, at.String())
 			spared = append(spared, o.Address)
+		}
+	}
+	for _, p := range core.CloudflareNetworks {
+		if req.Kind == ActionRateLimitPort && len(req.Allow) < MaxEnforceAllows {
+			req.Allow = append(req.Allow, p.String())
 		}
 	}
 	return spared

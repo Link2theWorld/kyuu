@@ -132,7 +132,7 @@ func TestCLI_EnforceCommands(t *testing.T) {
 		t.Fatalf("on: %d\n%s", code, out)
 	}
 
-	if out, _, code := run("enforce", "owners"); code != 0 || out != " No addresses of the owner are known\n" {
+	if out, _, code := run("enforce", "owners"); code != 0 || out != " KYUU knows no address of the owner or of visitors\n" {
 		t.Fatalf("owners: %d %q", code, out)
 	}
 	for _, args := range [][]string{{"add", "203.0.113.7"}, {"add", "2001:db8:1:2::7"}, {"remove", "203.0.113.7"}} {

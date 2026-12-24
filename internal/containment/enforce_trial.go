@@ -144,13 +144,13 @@ func (e *Enforcer) beginTrial(ctx context.Context, rec *core.EnforcementRecord, 
 		}
 		if owner := ownerIn(owners, c.Block.Source); owner != nil {
 			if len(rec.Receipts) > 0 && missingReceipt(*rec) == "" {
-				return errors.New("an address of the owner: " + owner.Sign()) // the next check takes back what is in effect
+				return errors.New(owner.Whose()) // the next check takes back what is in effect
 			}
 			return e.change(ctx, rec, func(r *core.EnforcementRecord) {
 				if r.ExpiresAt != nil {
 					r.RuleTTL = r.ExpiresAt.Sub(r.CreatedAt)
 				}
-				r.Status, r.Verdict, r.Reason, r.Rule, r.Owner = core.EnforcementPending, string(VerdictAsk), reasonOwner, "", owner
+				r.Status, r.Verdict, r.Reason, r.Rule, r.Owner = core.EnforcementPending, string(VerdictAsk), askAbout(owner), "", owner
 				r.Trial, r.Auto, r.Error, r.ExpiresAt = nil, false, "", timePtr(e.now().Add(e.cfg.ApprovalTTL))
 			})
 		}
@@ -190,7 +190,7 @@ func (e *Enforcer) lookAfter(ctx context.Context, rec core.EnforcementRecord, c 
 // asksFirst says why a person decides on an action that KYUU would take by itself.
 func (e *Enforcer) asksFirst(ctx context.Context, rec *core.EnforcementRecord, c Candidate, legs []string) (string, error) {
 	if rec.Owner != nil {
-		return reasonOwner, nil
+		return askAbout(rec.Owner), nil
 	}
 	if l := localFirewall(e.cfg.Host, rec.TargetID); l != nil && l.pf() && slices.Contains(legs, LegHost) {
 		return "no_expiry", nil // a rule would stay when KYUU dies

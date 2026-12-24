@@ -218,7 +218,7 @@ func renderEnforceOwners(owners []core.Owner, checks []containment.ServerCheck) 
 		fmt.Fprintf(&b, " %s · %s\n", o.Address, core.SanitizeUntrustedText(o.Sign(), 160))
 	}
 	if b.Len() == 0 {
-		b.WriteString(" No addresses of the owner are known\n")
+		b.WriteString(" KYUU knows no address of the owner or of visitors\n")
 	}
 	if len(removed) > 0 {
 		fmt.Fprintf(&b, " Removed · %s\n", strings.Join(removed, ", "))
@@ -376,7 +376,7 @@ func renderAgainstOwner(recs []core.EnforcementRecord) string {
 	var b strings.Builder
 	for _, r := range recs {
 		if r.Owner != nil && r.Status == core.EnforcementPending {
-			fmt.Fprintf(&b, " %s · one of your addresses: %s · %s\n", r.ID, r.Owner.Address, core.SanitizeUntrustedText(r.Owner.Sign(), 160))
+			fmt.Fprintf(&b, " %s · %s · %s\n", r.ID, r.Owner.Address, core.SanitizeUntrustedText(r.Owner.Whose(), 160))
 		}
 	}
 	return b.String()

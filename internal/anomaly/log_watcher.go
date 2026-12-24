@@ -44,6 +44,8 @@ var (
 	reCLFLine = regexp.MustCompile(`^(\S+)\s+\S+\s+\S+\s+\[([^\]]+)\]\s+"([A-Z]+)\s+(\S+)(?:\s+[^"]*)?"\s+(\d{3})\s+\S+(?:\s+"([^"]*)"\s+"([^"]*)")?(.*)$`)
 	reKVHost  = regexp.MustCompile(`(?:^|\s)host=([^\s"]+)`)
 	reKVCT    = regexp.MustCompile(`(?:^|\s)(?:ct|content_type)="?([^"\s;]+)`)
+	// The packages of nginx.org add "$http_x_forwarded_for" to the combined format.
+	reForwarded = regexp.MustCompile(`^\s+"([0-9a-fA-F.:, ]+)"`)
 )
 
 // ErrLogTooLong is the cause of a LogError when Drain stopped before the end of the log.
@@ -80,6 +82,7 @@ type LogTailWatcherConfig struct {
 	Clock          func() time.Time
 	OnAnomaly      func(context.Context, AnomalyEvent)
 	OnKeyLogin     func(context.Context, KeyLogin) // called before the anomalies of the same log
+	OnVisitors     func(context.Context, Visitors) // the same, about once an hour for each address
 	OnUnread       func(LogError)                  // Run found that it cannot read a log; not repeated until it could read it again
 }
 
@@ -99,6 +102,7 @@ type tailFileState struct {
 	skippingOversized bool
 	lastInfo          os.FileInfo
 	sites             logSites // of an access log
+	visitors          logVisitors
 }
 
 // LogTailWatcher reads Nginx/Caddy access logs (Common, Combined, JSON) and OpenSSH auth logs
@@ -111,6 +115,7 @@ type LogTailWatcher struct {
 	clock        func() time.Time
 	onAnomaly    func(context.Context, AnomalyEvent)
 	onKeyLogin   func(context.Context, KeyLogin)
+	onVisitors   func(context.Context, Visitors)
 	onUnread     func(LogError)
 	correlator   *MultiStageCorrelator
 	httpDetector *tarpit.CadenceDetector
@@ -120,7 +125,8 @@ type LogTailWatcher struct {
 	sshLRU     *list.List
 	sshSources map[string]*sshSourceWindow
 	sshSalt    [16]byte
-	keyLogins  []KeyLogin // not handed on yet
+	keyLogins  []KeyLogin // not handed on yet, like the next
+	visitors   []Visitors
 }
 
 // NewLogTailWatcher validates paths and creates a read-only production log tailer.
@@ -166,6 +172,7 @@ func NewLogTailWatcher(cfg LogTailWatcherConfig) (*LogTailWatcher, error) {
 		clock:        clk,
 		onAnomaly:    cfg.OnAnomaly,
 		onKeyLogin:   cfg.OnKeyLogin,
+		onVisitors:   cfg.OnVisitors,
 		onUnread:     cfg.OnUnread,
 		correlator:   corr,
 		httpDetector: tarpit.NewCadenceDetector(tarpit.DetectorConfig{ProductionAccessLogMode: true}),
@@ -310,11 +317,14 @@ func (w *LogTailWatcher) Run(ctx context.Context) error {
 func (w *LogTailWatcher) pollFile(ctx context.Context, st *tailFileState) (int, bool, error) {
 	batch, advanced, err := w.readFileEvents(ctx, st)
 	w.mu.Lock()
-	logins := w.keyLogins
-	w.keyLogins = nil
+	logins, visitors := w.keyLogins, w.visitors
+	w.keyLogins, w.visitors = nil, nil
 	w.mu.Unlock()
 	for _, l := range logins {
 		w.onKeyLogin(ctx, l)
+	}
+	for _, v := range visitors {
+		w.onVisitors(ctx, v)
 	}
 	if w.onAnomaly != nil {
 		for _, ev := range batch {
@@ -347,6 +357,9 @@ func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) 
 		if w.startAtEnd {
 			st.offset = info.Size()
 			st.skippingOversized = false
+			if !st.isSSH && w.onVisitors != nil {
+				w.lookBack(st, info)
+			}
 			return nil, false, nil
 		}
 	} else {
@@ -362,20 +375,11 @@ func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) 
 		return nil, false, nil
 	}
 
-	f, err := os.Open(st.path)
+	f, err := openLog(st.path, info)
 	if err != nil {
 		return nil, false, err
 	}
 	defer func() { _ = f.Close() }()
-
-	// Verify opened fd is still a regular file and matches the Lstat'd inode (symlink/TOCTOU hardening).
-	fdInfo, fErr := f.Stat()
-	if fErr != nil {
-		return nil, false, fErr
-	}
-	if !fdInfo.Mode().IsRegular() || !os.SameFile(info, fdInfo) {
-		return nil, false, fmt.Errorf("anomaly: opened log %q failed regular-file/inode verification", st.path)
-	}
 
 	if st.offset > 0 {
 		if _, err := f.Seek(st.offset, io.SeekStart); err != nil {
@@ -453,7 +457,7 @@ func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) 
 					batch = append(batch, ev)
 				}
 			} else {
-				for _, ev := range w.processAccessLineLocked(trimmed, &st.sites) {
+				for _, ev := range w.processAccessLineLocked(trimmed, st) {
 					batch = append(batch, ev)
 					if login, found := w.recheckSSHLoginsLocked(ev.SourceIP); found {
 						logins = keepLatestPerSource(logins, login)
@@ -469,6 +473,23 @@ func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) 
 		}
 	}
 	return append(batch, logins...), bytesRead > 0, nil
+}
+
+// openLog opens the regular file that info describes, not one that took its place since (symlink/TOCTOU hardening).
+func openLog(path string, info os.FileInfo) (*os.File, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := f.Stat()
+	if err == nil && (!opened.Mode().IsRegular() || !os.SameFile(info, opened)) {
+		err = fmt.Errorf("anomaly: opened log %q failed regular-file/inode verification", path)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // readBoundedLine reads one line capped at maxLineBytes memory and maxReadBytes total scan budget.
@@ -522,6 +543,7 @@ type parsedAccessLog struct {
 	Query              string
 	StatusCode         int
 	UserAgent          string
+	Forwarded          string // the visitor that a proxy names
 	ContentType        string
 	Upgrade            string
 	ProxyBypassHeaders []string
@@ -529,11 +551,13 @@ type parsedAccessLog struct {
 	Markers            tarpit.RequestMarkers
 }
 
-func (w *LogTailWatcher) processAccessLineLocked(line string, sites *logSites) []AnomalyEvent {
+func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState) []AnomalyEvent {
+	sites := &st.sites
 	entry, ok := parseAccessLogLine(line, w.clock().UTC())
 	if !ok || entry.SourceIP == "" {
 		return nil
 	}
+	w.noteVisitorsLocked(st, entry)
 	if entry.StatusCode >= 200 && entry.StatusCode < 300 || entry.StatusCode == http.StatusNotModified {
 		sites.answered(strings.ToLower(entry.Host), entry.SourceIP)
 	}
@@ -940,6 +964,7 @@ func parseJSONAccessLogLine(line string, fallbackNow time.Time) (parsedAccessLog
 			}
 		}
 	}
+	out.Forwarded = forwardedFor(hdrs.Get("X-Forwarded-For"))
 	out.Markers = tarpit.InspectRequest(tarpit.RequestInspection{RawTarget: rawTarget, Host: out.Host, Header: hdrs})
 	return out, true
 }
@@ -975,6 +1000,10 @@ func parseCLFAccessLogLine(line string, fallbackNow time.Time) (parsedAccessLog,
 	if cm := reKVCT.FindStringSubmatch(extra); len(cm) >= 2 {
 		ct = cm[1]
 	}
+	forwarded := ""
+	if fm := reForwarded.FindStringSubmatch(extra); len(fm) >= 2 {
+		forwarded = forwardedFor(fm[1])
+	}
 	return parsedAccessLog{
 		Timestamp:   ts,
 		SourceIP:    ip,
@@ -984,6 +1013,7 @@ func parseCLFAccessLogLine(line string, fallbackNow time.Time) (parsedAccessLog,
 		Query:       query,
 		StatusCode:  status,
 		UserAgent:   ua,
+		Forwarded:   forwarded,
 		ContentType: ct,
 		Markers: tarpit.InspectRequest(tarpit.RequestInspection{
 			RawTarget: m[4],

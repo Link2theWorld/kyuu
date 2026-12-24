@@ -120,10 +120,11 @@ func (s *memEnforcementStore) SeeOwner(_ context.Context, o core.Owner) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if known, ok := s.owners[o.Address]; ok {
-		if !o.LastSeen.After(known.LastSeen) {
+		visitors, still := known.How == core.SeenVisitors, o.How == core.SeenVisitors
+		if visitors == still && !o.LastSeen.After(known.LastSeen) || still && !visitors {
 			return nil
 		}
-		o.FirstSeen, o.Removed = known.FirstSeen, known.Removed
+		o.FirstSeen, o.Removed = known.FirstSeen, known.Removed && visitors == still
 		if known.How == core.OwnerByHand {
 			o.How = known.How
 		}

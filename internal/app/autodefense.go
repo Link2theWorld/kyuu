@@ -637,6 +637,7 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 				_ = svc.SubmitAnomaly(wCtx, ev)
 			},
 			OnKeyLogin: svc.noteKeyLogin,
+			OnVisitors: svc.noteVisitors,
 			OnUnread:   func(e anomaly.LogError) { svc.reportUnread(core.SourceKindLog, e.Path, e.Err) },
 		})
 		if err != nil {
@@ -1209,6 +1210,7 @@ const maxWakeTarpitRows = 256
 type wakeInput struct {
 	events    []anomaly.AnomalyEvent
 	keyLogins map[string]anomaly.KeyLogin // the last one from each address
+	visitors  map[string]anomaly.Visitors // the same
 	failed    []core.SourceFailure
 	unread    []core.UnreadPart
 }
@@ -1390,6 +1392,9 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 	for _, l := range in.keyLogins {
 		svc.noteKeyLogin(ctx, l)
 	}
+	for _, v := range in.visitors {
+		svc.noteVisitors(ctx, v)
+	}
 
 	_ = stream.Emit("phase", "mission_execute", "Executing autonomous defense mission", map[string]any{
 		"target":                    svc.resolveWakeTarget(ctx, anomaly.AnomalyEvidenceBundle{Events: events}),
@@ -1445,7 +1450,7 @@ func readTarpitSnapshot(ctx context.Context, path string, limit int) ([]tarpit.T
 
 func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) (wakeInput, error) {
 	now := g.nowUTC()
-	in := wakeInput{keyLogins: make(map[string]anomaly.KeyLogin)}
+	in := wakeInput{keyLogins: make(map[string]anomaly.KeyLogin), visitors: make(map[string]anomaly.Visitors)}
 
 	if dbPath := strings.TrimSpace(opts.FromTarpitDB); dbPath != "" {
 		recs, unread, err := readTarpitSnapshot(ctx, dbPath, maxWakeTarpitRows)
@@ -1483,6 +1488,7 @@ func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) (wak
 				in.events = append(in.events, ev)
 			},
 			OnKeyLogin: func(_ context.Context, l anomaly.KeyLogin) { in.keyLogins[l.IP] = l },
+			OnVisitors: func(_ context.Context, v anomaly.Visitors) { in.visitors[v.IP] = v },
 		})
 		if err != nil {
 			return in, fmt.Errorf("app: initialize log replay watcher: %w", err)

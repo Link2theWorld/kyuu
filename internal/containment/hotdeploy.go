@@ -959,7 +959,7 @@ func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req Fir
 		res.Status = "queued_approval"
 		why := rec.Reason
 		if rec.Owner != nil {
-			why = "an address of the owner, " + rec.Owner.Sign()
+			why = rec.Owner.Whose()
 		}
 		res.Summary = fmt.Sprintf("Firewall rule queued for approval (%s %s: %s)", rec.Kind, rec.Subject, why)
 	case EventRefused:
@@ -1295,7 +1295,7 @@ func (c *HotDeployController) owners(ctx context.Context) ([]core.Owner, error) 
 func spareOwners(norm cloudflare.WAFRuleSpec, expr string, guard cloudflare.WAFRuleGuard, owners []core.Owner) (cloudflare.WAFRuleSpec, string, []string) {
 	var spared []string
 	for _, o := range owners {
-		if o.Removed || len(spared) == MaxEnforceAllows || len(norm.Predicate.SourceCIDRs) > 0 {
+		if o.Removed || o.How == core.SeenVisitors || len(spared) == MaxEnforceAllows || len(norm.Predicate.SourceCIDRs) > 0 {
 			continue
 		}
 		next, _, err := cloudflare.ValidateWAFRuleSpec(norm, guardFor(guard, []string{o.Address}))
