@@ -28,5 +28,111 @@
       "Debian 12",
       "Rocky Linux 9"
     ]
+  },
+  "ZT-01/compose-secret-rotate": {
+    "env_file": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "group": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "ZT-01/env-token-rotate": {
+    "group": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "mode": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "platform": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "ZT-01/secret-on-website": {
+    "apache": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "caddy": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "caddy_container": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "nginx": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "nginx_container": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
   }
 }

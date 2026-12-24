@@ -15,8 +15,11 @@ RUN . /etc/os-release \
  && echo "deb [signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${ID} ${VERSION_CODENAME} stable" > /etc/apt/sources.list.d/docker.list \
  && apt-get update -qq \
  && apt-get install -y -qq --no-install-recommends docker-ce docker-ce-cli containerd.io docker-compose-plugin
+RUN apt-get install -y -qq --no-install-recommends git apache2 php-fpm \
+ && for u in apache2.service $(cd /usr/lib/systemd/system && ls php*-fpm.service); do systemctl disable "$u"; done
+# MariaDB brings gawk. A server without it has mawk.
 RUN apt-get install -y -qq --no-install-recommends redis-server postgresql mariadb-server nginx-light \
- && rm -f /usr/sbin/policy-rc.d
+ && update-alternatives --set awk /usr/bin/mawk && rm -f /usr/sbin/policy-rc.d
 # systemctl stops at the first unit it does not know, so the units go one by one.
 RUN for u in docker.service docker.socket containerd.service redis-server.service postgresql.service mariadb.service nginx.service nftables.service; do \
       systemctl disable "$u" 2>/dev/null || true; done; \

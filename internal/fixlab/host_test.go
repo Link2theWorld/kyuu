@@ -547,7 +547,7 @@ func (h *host) facts() []core.Fact {
 
 const snapshotScript = `
 cd /
-find etc root home opt srv usr/local -xdev \( -path root/.cache -o -path etc/mtab -o -path etc/resolv.conf -o -path etc/hosts \
+find etc root home opt srv usr/local $(ls -d data www var/www 2>/dev/null) -xdev \( -path root/.cache -o -path www/wwwlogs -o -path etc/mtab -o -path etc/resolv.conf -o -path etc/hosts \
 	-o -path etc/hostname -o -path etc/ld.so.cache -o -name .pwd.lock -o -name '.bash_history' -o -name .sudo_as_admin_successful -o -path 'etc/*-' \
 	-o -path etc/ufw/user.rules -o -path etc/ufw/user6.rules -o -path etc/firewalld/zones \) -prune -o \( -type f -o -type l -o -type d \) -print |
 	sort | while IFS= read -r f; do
@@ -564,7 +564,9 @@ systemctl list-units --no-legend --plain --all 'kyuu-*' | awk '{ print "running"
 if command -v ufw >/dev/null; then ufw status | sed '/^$/d; s/^/ufw /' | sort; ufw show added 2>/dev/null | sed 's/^/ufw-rule /' | sort; fi
 if systemctl is-active -q firewalld; then for p in "" --permanent; do firewall-cmd $p --list-all-zones |
 	awk -v p="firewalld $p" '/^[^ \t]/ { zone = $1; next } /^  [a-z-]+: ./ { for (i = 2; i <= NF; i++) print p, zone, $1, $i; next } { print p, zone, $0 }' | sort; done; fi
-if command -v nft >/dev/null; then nft -s list ruleset 2>/dev/null | grep -v -e '^# ' -e '127\.0\.0\.11' | sed 's/^/nft /' | sort; fi
+# Docker hands out the addresses of its containers anew after a restart.
+if command -v nft >/dev/null; then nft -s list ruleset 2>/dev/null | grep -v -e '^# ' -e '127\.0\.0\.11' |
+	sed -E 's/172\.(1[6-9]|2[0-9]|3[01])\.[0-9]+\.[0-9]+/container/g; s/^/nft /' | sort; fi
 if docker ps >/dev/null 2>&1; then docker ps -a --format 'container {{.Names}} {{.Image}} {{.Ports}} {{.State}}' | sort; fi
 `
 

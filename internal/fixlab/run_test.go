@@ -35,6 +35,8 @@ type setup struct {
 	variant  string
 	withheld string
 	resolve  func(h *host, n core.PlanNote)
+	// steps does what the notes say in place of commands. It ends the problem.
+	steps func(h *host, plan core.RemediationPlan)
 
 	// closes names the machines that lose a port, and the port: "stranger 22". Whatever else could be reached
 	// before the fix can be reached after it, and nothing more.
@@ -154,6 +156,17 @@ func (r *run) try(l *lab, sys System) {
 		r.result.Withheld = r.withheld
 		if r.resolve == nil {
 			r.result.Detail = plan.Before[i].Text
+			if r.steps != nil {
+				r.result.Variant = byHand
+				r.at("do what the notes say")
+				r.steps(r.h, plan)
+				r.expect(false)
+				r.sameReach(r.closes)
+				r.gone(first)
+				r.at("restart the host")
+				r.restart()
+				r.expect(false)
+			}
 			return
 		}
 		r.at("do what the note says")
@@ -180,22 +193,12 @@ func (r *run) try(l *lab, sys System) {
 	r.at("run the commands")
 	r.typeAll(plan.Commands)
 	r.typeAll(plan.Confirm)
-	r.expect(false)
-	r.sameReach(r.closes)
 	if r.setup.after != nil {
 		r.setup.after(r.h, plan)
 	}
-
-	r.at("audit again")
-	second := r.h.audit()
-	if j := slices.IndexFunc(second, r.isOurs); j >= 0 {
-		r.fatalf("the problem is still reported: %+v", second[j])
-	}
-	for _, f := range second {
-		if !slices.ContainsFunc(first, func(g core.Finding) bool { return g.RuleID == f.RuleID && g.Asset.ID == f.Asset.ID }) {
-			r.fatalf("a new problem is reported: %s", list([]core.Finding{f}))
-		}
-	}
+	r.expect(false)
+	r.sameReach(r.closes)
+	r.gone(first)
 
 	r.at("restart the host")
 	r.restart()
@@ -225,6 +228,21 @@ func (r *run) try(l *lab, sys System) {
 		r.restart()
 		r.h.wait("the undo", time.Minute, func() error { _, err := r.h.tryRoot("! ls /etc/systemd/system/kyuu-undo-*"); return err })
 		r.restored(start)
+	}
+}
+
+// gone checks that the next audit reports neither the problem nor a new one.
+func (r *run) gone(first []core.Finding) {
+	r.Helper()
+	r.at("audit again")
+	second := r.h.audit()
+	if j := slices.IndexFunc(second, r.isOurs); j >= 0 {
+		r.fatalf("the problem is still reported: %+v", second[j])
+	}
+	for _, f := range second {
+		if !slices.ContainsFunc(first, func(g core.Finding) bool { return g.RuleID == f.RuleID && g.Asset.ID == f.Asset.ID }) {
+			r.fatalf("a new problem is reported: %s", list([]core.Finding{f}))
+		}
 	}
 }
 
