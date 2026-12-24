@@ -314,6 +314,10 @@ const T = {
   lCut: ['KYUU 重启过，这次任务中断了。', 'KYUU restarted and this run was cut short.', 'KYUU가 재시작되어 작업이 중단되었습니다.', 'KYUU の再起動により中断しました。'],
   lFound: ['有 {n} 个问题，其中 {m} 个要立即处理。', '{n} problems found, {m} to fix now.', '문제 {n}개 중 {m}개는 즉시 처리해야 합니다.', '問題は {n} 件、うち {m} 件は今すぐ対応が必要です。'],
   lClean: ['没有发现问题。', 'No problems found.', '문제가 없습니다.', '問題はありません。'],
+  lRest: ['其余的没有发现问题。', 'No problems found on the rest.', '나머지에서는 문제가 없습니다.', 'ほかに問題は見つかっていません。'],
+  lNone: ['还没有体检过。', 'Nothing was checked yet.', '아직 점검한 적이 없습니다.', 'まだ点検していません。'],
+  lFirst: ['正在做第一次体检，还没有结果。', 'The first check is still running. No results yet.', '첫 점검 중입니다. 아직 결과가 없습니다.', '最初の点検中です。結果はまだありません。'],
+  lFailed: ['上次体检没有完成，运行 kyuu audit 看原因。', 'The last check did not finish. Run kyuu audit for the reason.', '지난 점검을 완료하지 못했습니다. kyuu audit를 실행해 원인을 확인하세요.', '前回の点検が完了しませんでした。kyuu audit で原因を確認してください。'],
   lFix: ['在 {host} 上运行这些命令。', 'Run these commands on {host}.', '{host}에서 다음 명령을 실행하세요.', '{host} で次のコマンドを実行してください。'],
 };
 

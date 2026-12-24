@@ -129,3 +129,36 @@ func TestConsoleSaysWhyAServerWasNotRead(t *testing.T) {
 		}
 	}
 }
+
+func TestAuditMissionFailsWhenAServerWasNotRead(t *testing.T) {
+	ctx := context.Background()
+	cfgPath, cfg := newPartialAuditConfig(t, demoFixtureTarget(t, "host-01"), missingTarget(t, "host-02"))
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	st, err := store.Open(cfg.Storage.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	run := func() dashboard.MissionJobView {
+		t.Helper()
+		ctrl := newDashboardConsoleController(dashboardConsoleConfig{Global: partialAuditGlobals(cfgPath, io.Discard), Config: &cfg, Store: st, Interactive: true})
+		if _, err := ctrl.StartAuditMission(ctx, dashboard.MissionAuditRequest{}, "tester"); err != nil {
+			t.Fatal(err)
+		}
+		ctrl.Close()
+		snap, err := ctrl.DefenseSnapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snap.Missions[0]
+	}
+
+	job := run()
+	if job.Status != "failed" || !strings.Contains(job.Error, "target host-02: ") || !strings.HasSuffix(job.Summary, " findings across 1 host(s)") {
+		t.Errorf("audit that missed host-02: %+v", job)
+	}
+	cfg.Targets = cfg.Targets[:1]
+	if job = run(); job.Status != "completed" || job.Error != "" {
+		t.Errorf("audit that read every server: %+v", job)
+	}
+}
