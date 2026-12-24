@@ -112,7 +112,6 @@ func TestHomeBeforeTheFirstAuditEnds(t *testing.T) {
 		{name: "nothing audits", store: openEmptyStore(t), want: dashboard.AuditNone},
 		{name: "running", store: openEmptyStore(t), first: says(dashboard.AuditRunning), want: dashboard.AuditRunning},
 		{name: "facts stored, findings not yet", store: halfway, first: says(dashboard.AuditRunning), want: dashboard.AuditRunning},
-		{name: "one server missed", store: halfway, first: says(dashboard.AuditFailed), want: dashboard.AuditFailed, servers: 1, scored: true},
 		{name: "no problems found", store: halfway, first: says(""), servers: 1, scored: true},
 		{name: "findings from an earlier run", store: full, first: says(dashboard.AuditRunning), alerts: 7, scored: true},
 	} {

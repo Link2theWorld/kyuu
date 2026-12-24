@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -37,8 +38,11 @@ type Config struct {
 	EnableInteractive         bool
 	Console                   ConsoleController
 	Chat                      ChatController
-	// FirstAudit returns AuditRunning or AuditFailed until an audit has completed, then "". Nil without audits.
+	// FirstAudit returns AuditRunning until the first audit ends, then "". Nil without audits.
 	FirstAudit func() string
+	// Coverage says what the last audit read. The default is that of Store, which does not know the servers
+	// in kyuu.yaml that were never audited.
+	Coverage func(context.Context) (core.Coverage, error)
 }
 
 // Server serves the offline embedded Web Console UI, telemetry JSON/SSE API, and opt-in interactive controls.
@@ -72,6 +76,9 @@ func NewServer(cfg Config) (*Server, error) {
 	locale := strings.TrimSpace(cfg.Locale)
 	if locale == "" {
 		locale = string(i18n.LocaleEN)
+	}
+	if cfg.Coverage == nil {
+		cfg.Coverage = cfg.Store.Coverage
 	}
 
 	s := &Server{

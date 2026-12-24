@@ -1045,7 +1045,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		return err
 	}
 
-	// firstAudit is what the console says while it has no results. It is empty once an audit completed.
+	// firstAudit is what the console says until the first audit ends. After that, the store has the outcome.
 	hasSources := hasAuditSources(cfg)
 	var firstAudit atomic.Value
 	firstAudit.Store("")
@@ -1107,6 +1107,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			Console:           dashConsole,
 			Chat:              chat,
 			FirstAudit:        func() string { return firstAudit.Load().(string) },
+			Coverage:          resultStore{st, cfg}.Coverage,
 			ZeroTrustEvaluator: func(eval core.EvalContext, fs []core.Finding) core.ZeroTrustScore {
 				return ztv2.EvaluateAllLaws(ctx, eval, fs)
 			},
@@ -1341,28 +1342,32 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			return
 		}
 		auditing = true
-		firstAudit.CompareAndSwap(dashboard.AuditFailed, dashboard.AuditRunning)
 		go func() {
+			var report *core.AuditReport
 			var err error
 			if hasSources {
-				_, err = RunAuditWithConfig(auditCtx, g, cfg, AuditOptions{OnlyNew: true, Quiet: true})
+				report, err = RunAuditWithConfig(auditCtx, g, cfg, AuditOptions{OnlyNew: true, Quiet: true})
+			}
+			if err != nil && report == nil && auditCtx.Err() == nil {
+				// The store still has the results of an earlier audit. They must not pass for those of this one.
+				stopped := core.NewSourceFailure(core.SourceKindAudit, "", "", err)
+				err = errors.Join(err, st.ReplaceFailedSources(auditCtx, []core.SourceFailure{stopped}, nil))
 			}
 			auditDone <- err
 		}()
 	}
 	finishAudit := func(err error) {
+		firstAudit.Store("")
 		if err != nil {
 			for _, line := range serveAuditErrorLines(err) {
 				writeOut(line)
 			}
-			firstAudit.CompareAndSwap(dashboard.AuditRunning, dashboard.AuditFailed)
 			publishDashEvent(dashboard.StreamEvent{
 				Kind:     "info",
 				Severity: string(core.RiskMedium),
 				Summary:  "Delta audit incomplete",
 			})
 		} else if hasSources {
-			firstAudit.Store("")
 			publishDashEvent(dashboard.StreamEvent{
 				Kind:     "audit_complete",
 				Severity: string(core.RiskPass),
