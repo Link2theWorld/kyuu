@@ -1,12 +1,15 @@
 package collectors_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
+	"text/template"
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -119,6 +122,50 @@ func TestLiveHostFacts(t *testing.T) {
 	users := factsOf(ubuntu, collectors.FactHostUser)
 	if ops := users["ops"]; ops["has_password"] != false || ops["nopasswd"] != true {
 		t.Errorf("ops: %v", ops)
+	}
+}
+
+// Podman puts a format into {{range .}}, and knows the field by the name ID that is Id in its JSON. Docker takes both.
+func TestContainerFormatsWorkInPodman(t *testing.T) {
+	script, err := os.ReadFile(filepath.Join("..", "..", "scripts", "kyuu-readonly-collect.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var container struct {
+		ID, Name string
+		Args     []string
+		Config   struct {
+			User, Image string
+			Env         []string
+			Labels      map[string]string
+		}
+		HostConfig struct {
+			Privileged          bool
+			NetworkMode, CapAdd string
+			RestartPolicy       struct{ Name string }
+		}
+		Mounts          []string
+		NetworkSettings struct{ Ports []string }
+	}
+	container.ID, container.Args = "a1", []string{"--port"}
+	container.Config.Env, container.Config.Labels = []string{"TZ=UTC"}, map[string]string{"app": "shop"}
+	var out strings.Builder
+	for _, format := range regexp.MustCompile(`(?m)^    ct_(?:main|more)='(.*)'$`).FindAllSubmatch(script, -1) {
+		inspect, err := template.New("inspect").Funcs(template.FuncMap{"json": func(v any) (string, error) {
+			raw, err := json.Marshal(v)
+			return string(raw), err
+		}}).Parse("{{range .}}" + string(format[1]) + "{{end}}")
+		if err == nil {
+			err = inspect.Execute(&out, []any{container})
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	for _, want := range []string{`"Id":"a1"`, "env a1 TZ=UTC\n", "label a1 app=shop\n", "arg a1 --port\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in\n%s", want, out.String())
+		}
 	}
 }
 

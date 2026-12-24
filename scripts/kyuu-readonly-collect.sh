@@ -739,8 +739,8 @@ emit_sshd() {
 # emit_containers: running Docker and Podman containers. Environment variables and arguments are
 # reduced to names, except for the settings listed here, which hold no secrets.
 emit_containers() {
-    ct_main='{"Engine":"ENGINE","Id":{{json .Id}},"Name":{{json .Name}},"Config":{"User":{{json .Config.User}},"Image":{{json .Config.Image}}},"HostConfig":{"Privileged":{{json .HostConfig.Privileged}},"NetworkMode":{{json .HostConfig.NetworkMode}},"CapAdd":{{json .HostConfig.CapAdd}},"RestartPolicy":{"Name":{{json .HostConfig.RestartPolicy.Name}}}},"Mounts":{{json .Mounts}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}}}}'
-    ct_more='{{range .Config.Env}}env {{$.Id}} {{.}}{{println}}{{end}}{{range $k, $v := .Config.Labels}}label {{$.Id}} {{$k}}={{$v}}{{println}}{{end}}{{range .Args}}arg {{$.Id}} {{.}}{{println}}{{end}}'
+    ct_main='{"Engine":"ENGINE","Id":{{json .ID}},"Name":{{json .Name}},"Config":{"User":{{json .Config.User}},"Image":{{json .Config.Image}}},"HostConfig":{"Privileged":{{json .HostConfig.Privileged}},"NetworkMode":{{json .HostConfig.NetworkMode}},"CapAdd":{{json .HostConfig.CapAdd}},"RestartPolicy":{"Name":{{json .HostConfig.RestartPolicy.Name}}}},"Mounts":{{json .Mounts}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}}}}'
+    ct_more='{{$id := .ID}}{{range .Config.Env}}env {{$id}} {{.}}{{println}}{{end}}{{range $k, $v := .Config.Labels}}label {{$id}} {{$k}}={{$v}}{{println}}{{end}}{{range .Args}}arg {{$id}} {{.}}{{println}}{{end}}'
     for ct_engine in docker podman; do
         command -v "$ct_engine" >/dev/null 2>&1 || continue
         # Asking a stopped Docker starts it through its socket, and asking Podman for the first time
@@ -765,7 +765,7 @@ emit_containers() {
         "$ct_engine" inspect --format "$(printf '%s' "$ct_main" | sed "s/ENGINE/$ct_engine/")" $ct_ids 2>/dev/null </dev/null || true
         # The user the main process runs as now: many images start as root and drop the privilege.
         # shellcheck disable=SC2086
-        "$ct_engine" inspect --format '{{.Id}} {{.State.Pid}}' $ct_ids 2>/dev/null </dev/null | while read -r ct_id ct_pid; do
+        "$ct_engine" inspect --format '{{.ID}} {{.State.Pid}}' $ct_ids 2>/dev/null </dev/null | while read -r ct_id ct_pid; do
             [ -r "/proc/${ct_pid}/status" ] || continue
             printf 'uid %s %s\n' "$ct_id" "$(awk '$1 == "Uid:" { print $2 }' "/proc/${ct_pid}/status" 2>/dev/null || true)"
         done || true
