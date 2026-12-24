@@ -105,11 +105,12 @@ func TestAttacksEndAtTheFirewall(t *testing.T) {
 			continue
 		}
 		t.Run(s.ID, func(t *testing.T) {
-			fw, records := defend(t, replay(t, s))
+			events, _ := replay(t, s)
+			fw, records := defend(t, events)
 			nothing, source := map[string][]string{}, map[string][]string{"web-01": {s.Steps[0].IP}}
 			want := []map[string][]string{nothing, source}
 			switch {
-			case s.Benign:
+			case s.Benign, s.Set == setNotices:
 				want = want[:1]
 			case strings.ContainsAny(s.Steps[0].IP, ":{"): // To block an IPv6 source or many sources is to block their network, which a person approves.
 				asked := func(r anomaly.WakeRecord) bool {

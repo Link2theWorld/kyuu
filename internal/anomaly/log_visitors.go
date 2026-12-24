@@ -197,7 +197,7 @@ func (w *LogTailWatcher) lookBack(st *tailFileState, info os.FileInfo) {
 
 func (w *LogTailWatcher) noteVisitorsLocked(st *tailFileState, e parsedAccessLog) {
 	if w.onVisitors != nil && st.visitors.note(e) {
-		w.visitors = append(w.visitors, Visitors{IP: core.ClientKey(e.SourceIP), At: e.Timestamp})
+		w.news.visitors = append(w.news.visitors, Visitors{IP: core.ClientKey(e.SourceIP), At: e.Timestamp})
 	}
 }
 

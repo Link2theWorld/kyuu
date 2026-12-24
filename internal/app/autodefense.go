@@ -468,6 +468,9 @@ type AutoDefenseServiceConfig struct {
 	BehaviorAccessLogs []string
 	Out                func(string)
 	OnWakeCompleted    func(anomaly.WakeRecord)
+	// TellLive tells the owner about something that the logs show, see liveBoard. It returns errNobodyToTell without a
+	// notification channel.
+	TellLive func(context.Context, core.Finding) error
 }
 
 // AutoDefenseService orchestrates continuous anomaly ingestion (tarpit snapshots, canary events,
@@ -492,6 +495,7 @@ type AutoDefenseService struct {
 	wakeCtrl      *anomaly.WakeController
 	tarpitWatcher *anomaly.TarpitSnapshotWatcher
 	logWatcher    *anomaly.LogTailWatcher
+	live          *liveBoard // of the logs, nil without a store
 
 	replayMu     sync.Mutex
 	seenWebhooks map[string]time.Time
@@ -625,6 +629,16 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 	}
 
 	if len(opts.AccessLogPaths) > 0 || len(opts.SSHLogPaths) > 0 {
+		var onNotice func(context.Context, anomaly.Notice)
+		if opts.Store != nil {
+			if svc.live, err = svc.newLiveBoard(opts.TellLive); err != nil {
+				if ownedRT != nil {
+					_ = ownedRT.Close()
+				}
+				return nil, err
+			}
+			onNotice = func(_ context.Context, n anomaly.Notice) { svc.live.add(n) }
+		}
 		lw, err := anomaly.NewLogTailWatcher(anomaly.LogTailWatcherConfig{
 			AccessLogPaths: opts.AccessLogPaths,
 			SSHLogPaths:    opts.SSHLogPaths,
@@ -638,6 +652,7 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 			},
 			OnKeyLogin: svc.noteKeyLogin,
 			OnVisitors: svc.noteVisitors,
+			OnNotice:   onNotice,
 			OnUnread:   func(e anomaly.LogError) { svc.reportUnread(core.SourceKindLog, e.Path, e.Err) },
 		})
 		if err != nil {
@@ -681,6 +696,9 @@ func (s *AutoDefenseService) Start(ctx context.Context) {
 			}()
 		}
 		if s.logWatcher != nil {
+			if s.live != nil {
+				s.live.start(ctx)
+			}
 			s.watcherWG.Add(1)
 			go func() {
 				defer s.watcherWG.Done()
@@ -706,6 +724,9 @@ func (s *AutoDefenseService) Stop(ctx context.Context) error {
 		cancel()
 	}
 	s.watcherWG.Wait()
+	if s.live != nil {
+		s.live.close(ctx)
+	}
 
 	var firstErr error
 	if s.wakeCtrl != nil {
@@ -840,6 +861,33 @@ func (s *AutoDefenseService) resolveWakeTarget(ctx context.Context, bundle anoma
 		return firstNonEmpty(s.cfg.Targets[0].ID, s.cfg.Targets[0].Host, "local")
 	}
 	return firstNonEmpty(bundle.Hostname, "local")
+}
+
+// newLiveBoard returns a board for the notices of the logs that the service reads.
+func (s *AutoDefenseService) newLiveBoard(tell func(context.Context, core.Finding) error) (*liveBoard, error) {
+	own, err := ownAddressesOf(s.cfg, s.policy)
+	if err != nil {
+		return nil, err
+	}
+	if tell == nil {
+		tell = func(context.Context, core.Finding) error { return errNobodyToTell }
+	}
+	return &liveBoard{
+		st: s.st, now: s.g.nowUTC, own: own, tell: tell,
+		server: s.serverOfNotice,
+		failed: func(err error) {
+			if s.out != nil {
+				s.out(" KYUU serve · error · " + core.SanitizeUntrustedText(err.Error(), 240))
+			}
+		},
+	}, nil
+}
+
+// serverOfNotice returns the server that a notice is about.
+func (s *AutoDefenseService) serverOfNotice(ctx context.Context, n anomaly.Notice) string {
+	return s.resolveWakeTarget(ctx, anomaly.AnomalyEvidenceBundle{Events: []anomaly.AnomalyEvent{{
+		TargetID: n.TargetID, Hostname: n.Hostname, Metadata: map[string]string{anomaly.MetaLogHost: n.LogHost},
+	}}})
 }
 
 // serverNamed returns the registered server with this ID or address, or else the only one that the last audit saw go by
@@ -1193,10 +1241,13 @@ type WakeOptions struct {
 
 // WakeCommandResult packages the WakeRecord and full MissionReport from `kyuu wake`.
 type WakeCommandResult struct {
-	Record *anomaly.WakeRecord   `json:"record"`
+	Record *anomaly.WakeRecord   `json:"record"` // null when only Notices were found
 	Report *agents.MissionReport `json:"report,omitempty"`
 
 	BehaviorRules *BehaviorRuleReport `json:"behavior_rules,omitempty"`
+
+	// Notices are what else the logs show that the owner should know. They did not wake the defense.
+	Notices []core.Finding `json:"notices,omitempty"`
 
 	// FailedSources lists the anomaly sources that could not be read, Unread the rest of those that are too long.
 	FailedSources []core.SourceFailure `json:"failed_sources,omitempty"`
@@ -1211,6 +1262,7 @@ type wakeInput struct {
 	events    []anomaly.AnomalyEvent
 	keyLogins map[string]anomaly.KeyLogin // the last one from each address
 	visitors  map[string]anomaly.Visitors // the same
+	notices   []anomaly.Notice
 	failed    []core.SourceFailure
 	unread    []core.UnreadPart
 }
@@ -1241,15 +1293,18 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 	if len(in.failed) > 0 {
 		incomplete = &PartialAuditError{Task: "wake", Failed: in.failed}
 	}
-	if len(events) == 0 {
+	nothing := func() error {
 		const none = "app: no actionable anomaly events found"
 		switch {
 		case incomplete != nil:
-			return nil, fmt.Errorf("%s: %w", none, incomplete)
+			return fmt.Errorf("%s: %w", none, incomplete)
 		case len(in.unread) > 0:
-			return nil, fmt.Errorf("%s in what was read; %s: %s", none, in.unread[0].TargetID, in.unread[0].Part)
+			return fmt.Errorf("%s in what was read; %s: %s", none, in.unread[0].TargetID, in.unread[0].Part)
 		}
-		return nil, errors.New(none + " (provide --from-tarpit, --from-access-log, --from-ssh-log, --anomaly-json, or --source-ip/--user-agent/--path/--signal)")
+		return errors.New(none + " (provide --from-tarpit, --from-access-log, --from-ssh-log, --anomaly-json, or --source-ip/--user-agent/--path/--signal)")
+	}
+	if len(events)+len(in.notices) == 0 {
+		return nil, nothing()
 	}
 	_ = stream.Emit("phase", "correlate_and_gate", "Correlating anomaly evidence and preparing defense mission", map[string]any{
 		"events_ingested": len(events),
@@ -1265,6 +1320,9 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 	}
 	for _, ev := range events {
 		rawTarget = firstNonEmpty(rawTarget, ev.TargetID, ev.Hostname)
+	}
+	for _, n := range in.notices {
+		rawTarget = firstNonEmpty(rawTarget, noticeSite(n))
 	}
 	if rawTarget == "" {
 		rawTarget = "local"
@@ -1396,6 +1454,19 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		svc.noteVisitors(ctx, v)
 	}
 
+	own, err := ownAddressesOf(effCfg, policy)
+	if err != nil {
+		return nil, err
+	}
+	notices := noticeFindings(slices.DeleteFunc(in.notices, own.cause), func(n anomaly.Notice) string { return svc.serverOfNotice(ctx, n) })
+	if len(events) == 0 {
+		if len(notices) == 0 {
+			return nil, nothing()
+		}
+		res := &WakeCommandResult{Notices: notices, FailedSources: in.failed, Unread: in.unread}
+		return res, errors.Join(showWake(g, opts, stream, res), incomplete)
+	}
+
 	_ = stream.Emit("phase", "mission_execute", "Executing autonomous defense mission", map[string]any{
 		"target":                    svc.resolveWakeTarget(ctx, anomaly.AnomalyEvidenceBundle{Events: events}),
 		"mode":                      policy.Mode,
@@ -1409,31 +1480,40 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		Report: report,
 
 		BehaviorRules: svc.behaviorReportForBundle(rec.Bundle.BundleID),
+		Notices:       notices,
 		FailedSources: in.failed,
 		Unread:        in.unread,
 	}
+	return res, errors.Join(err, showWake(g, opts, stream, res), incomplete)
+}
 
-	if !opts.Quiet {
-		switch {
-		case stream != nil:
-			if report != nil {
-				for _, wa := range report.WAFActions {
-					_ = stream.Emit("action", "waf", fmt.Sprintf("WAF %s (%s)", wa.Action, wa.Status), wa)
-				}
-				for _, fa := range report.FirewallActions {
-					_ = stream.Emit("action", "firewall", fmt.Sprintf("Firewall %s (%s)", fa.Kind, fa.Status), fa)
-				}
-			}
-			_ = stream.Emit("result", "complete", fmt.Sprintf("%s · status=%s · severity=%s", streamOutcome("Wake", len(in.failed)), rec.Outcome(), rec.Bundle.Severity), res)
-		case opts.JSON || g.JSON:
-			if jErr := writeIndentedJSON(g.stdout(), res); jErr != nil {
-				return res, errors.Join(err, jErr)
-			}
-		default:
-			_, _ = fmt.Fprint(g.stdout(), RenderWakeSummary(g, res, opts.Trace))
+// showWake prints the result of a wake in the format that was asked for.
+func showWake(g GlobalOptions, opts WakeOptions, stream *JSONLStream, res *WakeCommandResult) error {
+	switch {
+	case opts.Quiet:
+	case stream != nil:
+		outcome := streamOutcome("Wake", len(res.FailedSources))
+		if rec := res.Record; rec != nil {
+			outcome += fmt.Sprintf(" · status=%s · severity=%s", rec.Outcome(), rec.Bundle.Severity)
 		}
+		if res.Report != nil {
+			for _, wa := range res.Report.WAFActions {
+				_ = stream.Emit("action", "waf", fmt.Sprintf("WAF %s (%s)", wa.Action, wa.Status), wa)
+			}
+			for _, fa := range res.Report.FirewallActions {
+				_ = stream.Emit("action", "firewall", fmt.Sprintf("Firewall %s (%s)", fa.Kind, fa.Status), fa)
+			}
+		}
+		for _, f := range res.Notices {
+			_ = stream.Emit("notice", f.RuleID, f.Title, f)
+		}
+		_ = stream.Emit("result", "complete", outcome, res)
+	case opts.JSON || g.JSON:
+		return writeIndentedJSON(g.stdout(), res)
+	default:
+		_, _ = fmt.Fprint(g.stdout(), RenderWakeSummary(g, res, opts.Trace))
 	}
-	return res, errors.Join(err, incomplete)
+	return nil
 }
 
 // readTarpitSnapshot reads up to limit rows of a tarpit snapshot, oldest first, and lists the rest as unread.
@@ -1489,6 +1569,7 @@ func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) (wak
 			},
 			OnKeyLogin: func(_ context.Context, l anomaly.KeyLogin) { in.keyLogins[l.IP] = l },
 			OnVisitors: func(_ context.Context, v anomaly.Visitors) { in.visitors[v.IP] = v },
+			OnNotice:   func(_ context.Context, n anomaly.Notice) { in.notices = append(in.notices, n) },
 		})
 		if err != nil {
 			return in, fmt.Errorf("app: initialize log replay watcher: %w", err)
@@ -1608,11 +1689,23 @@ func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) (wak
 
 // RenderWakeSummary renders a restrained, scannable terminal report for `kyuu wake`.
 func RenderWakeSummary(g GlobalOptions, res *WakeCommandResult, showTrace bool) string {
-	if res == nil || res.Record == nil {
+	if res == nil {
 		return ""
 	}
 	rec := res.Record
 	var b strings.Builder
+	coverage := func() {
+		if len(res.FailedSources)+len(res.Unread) > 0 {
+			r := NewRenderer(g, false)
+			b.WriteString("\n" + r.RenderSourceFailures(res.FailedSources) + r.RenderUnread(res.Unread))
+		}
+	}
+	if rec == nil {
+		b.WriteString(" KYUU wake · nothing to block\n")
+		coverage()
+		b.WriteString(renderNotices(res.Notices))
+		return b.String()
+	}
 
 	fmt.Fprintf(&b, " KYUU wake · %s · %s (%s · confidence %d)\n",
 		rec.WakeID, rec.Bundle.Category, rec.Bundle.Severity, rec.Bundle.Confidence)
@@ -1634,10 +1727,8 @@ func RenderWakeSummary(g GlobalOptions, res *WakeCommandResult, showTrace bool) 
 	if rec.Error != "" {
 		fmt.Fprintf(&b, "   Error         %s\n", ui.SanitizeCopy(rec.Error))
 	}
-	if len(res.FailedSources)+len(res.Unread) > 0 {
-		r := NewRenderer(g, false)
-		b.WriteString("\n" + r.RenderSourceFailures(res.FailedSources) + r.RenderUnread(res.Unread))
-	}
+	coverage()
+	b.WriteString(renderNotices(res.Notices))
 
 	if res.Report != nil {
 		b.WriteString("\n")

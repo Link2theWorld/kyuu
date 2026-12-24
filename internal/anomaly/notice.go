@@ -1,0 +1,71 @@
+package anomaly
+
+import (
+	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/tarpit"
+)
+
+// Notice is something in a log that the owner of the server should hear about although it is no attack by itself. It does
+// not wake the defense, and nobody gets blocked for it.
+type Notice struct {
+	Rule     string // one of those in core for live findings
+	At       time.Time
+	TargetID string
+	Hostname string // the site
+	LogHost  string // see MetaLogHost
+	Client   string // the client that it is about, see core.ClientKey. Empty for more than one
+	Evidence map[string]any
+}
+
+// signUpsToTell is how many accounts one client registers within the long window of the detector before the owner hears
+// about it. The people behind one address seldom register that many.
+const signUpsToTell = 5
+
+// accessNotices returns what the owner should hear about after a request.
+func accessNotices(entry *parsedAccessLog, assessment *tarpit.DetectionAssessment, traffic *surgeWatch) []Notice {
+	var out []Notice
+	client := core.ClientKey(entry.SourceIP)
+	request := core.SanitizeUntrustedText(entry.Method+" "+tarpit.RedactRecoveryToken(entry.Path), 160)
+	if s, ok := traffic.observe(entry.Timestamp, entry.SourceIP, entry.StatusCode); ok {
+		out = append(out, surgeNotice(s))
+	}
+	if assessment.SignUps >= signUpsToTell {
+		out = append(out, Notice{Rule: core.RuleLiveSignUps, Client: client, Evidence: map[string]any{"count": assessment.SignUps, "request": request}})
+	}
+	if change := tarpit.GatewayChange(entry.Method, entry.Path); change != "" && entry.StatusCode >= 200 && entry.StatusCode < 300 && !sharedSource(entry.SourceIP) {
+		out = append(out, Notice{Rule: core.RuleLiveGatewayChange, Client: client, Evidence: map[string]any{"change": change, "request": request}})
+	}
+	for _, c := range assessment.Crowds {
+		if !c.Network.IsValid() { // nobody can block clients from everywhere
+			out = append(out, crowdNotice(c))
+		}
+	}
+	return out
+}
+
+func surgeNotice(s surge) Notice {
+	n := Notice{Rule: core.RuleLiveTrafficSurge, Evidence: map[string]any{
+		"requests_per_minute": s.Requests, "usual_per_minute": s.Usual, "missing_percent": 100 * s.Missing / s.Requests,
+	}}
+	if s.Clients == 0 {
+		return n
+	}
+	n.Evidence["clients"] = s.Clients
+	n.Evidence["more_clients"] = s.Clients >= maxSurgeClients
+	if share := 100 * s.TopRequests / s.Requests; share >= 50 {
+		n.Client = s.Top
+		n.Evidence["client_percent"] = share
+	}
+	return n
+}
+
+func crowdNotice(c tarpit.Crowd) Notice {
+	n := Notice{Rule: core.RuleLiveCrowdClaims, Evidence: map[string]any{"clients": c.Claims, "accepted": c.Accepted}}
+	if c.SignIns > c.Claims {
+		n = Notice{Rule: core.RuleLiveCrowdSignIns, Evidence: map[string]any{"clients": c.SignIns}}
+	}
+	n.Evidence["request"] = core.SanitizeUntrustedText(c.Method+" "+tarpit.RedactRecoveryToken(c.Route), 160)
+	return n
+}

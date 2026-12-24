@@ -893,14 +893,20 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		opts.AllowWAFModify ||
 		opts.AllowFirewallHotDeploy ||
 		strings.TrimSpace(opts.AutoDefenseMode) != ""
-	wantAutoDefense := autoDefEnabled || webhookOptIn
+	// The logs that the command line names are read in any case. Without auto-defense KYUU only looks.
+	onlyLooks := !autoDefEnabled && len(mergeNonEmptyPaths(opts.AccessLogPaths, opts.SSHLogPaths)) > 0
+	wantAutoDefense := autoDefEnabled || webhookOptIn || onlyLooks
 	if wantAutoDefense {
 		adPolicy, err := anomaly.PolicyFromConfig(cfg.AutoDefense)
 		if err != nil {
 			return err
 		}
-		if autoDefEnabled {
+		switch {
+		case autoDefEnabled:
 			adPolicy.Enabled = true
+		case onlyLooks:
+			adPolicy.Enabled, adPolicy.Mode = true, core.AutoDefenseModeObserve
+			adPolicy.AllowWAFModify, adPolicy.AllowFirewallHotDeploy = false, false
 		}
 		if strings.TrimSpace(opts.AutoDefenseMode) != "" {
 			parsedMode, err := ParseAutoDefenseMode(opts.AutoDefenseMode)
@@ -957,6 +963,15 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			HotDeployOptions:   hdOpts,
 			LLMClient:          opts.AutoDefenseLLMClient,
 			Out:                writeOut,
+			TellLive: func(ctx context.Context, f core.Finding) error {
+				writeOut(liveFindingLine(f))
+				publishDashEvent(dashboard.StreamEvent{Kind: "info", Target: f.Asset.Host, Severity: string(f.Severity), Summary: f.Title})
+				if len(reg.Notifiers()) == 0 {
+					return errNobodyToTell
+				}
+				disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: reg.Notifiers()}
+				return disp.Dispatch(ctx, core.NotificationEvent{Kind: core.NotifyLiveFinding, MinimalDetail: cfg.Notifiers.MinimalDetail, Finding: &f})
+			},
 			OnWakeCompleted: func(rec anomaly.WakeRecord) {
 				publishDashEvent(dashboard.StreamEvent{
 					Kind:     "anomaly_wake",
@@ -1318,6 +1333,8 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		autoDefSvc.Start(ctx)
 		writeOut(fmt.Sprintf(" KYUU auto-defense · enabled=%t · mode=%s · waf_modify=%t · firewall_hot_deploy=%t",
 			autoDefSvc.Stats().Enabled, autoDefSvc.Stats().Mode, autoDefSvc.Stats().AllowWAFModify, autoDefSvc.Stats().AllowFirewallDeploy))
+	} else if len(mergeNonEmptyPaths(cfg.AutoDefense.AccessLogPaths, cfg.AutoDefense.SSHLogPaths)) > 0 {
+		writeOut(" KYUU auto-defense · off, logs not read · set auto_defense.enabled to true")
 	}
 
 	separateDashboard := enableDashboard && dashboardAddr != "" && dashboardAddr != cfg.Serve.ListenAddr

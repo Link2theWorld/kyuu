@@ -95,6 +95,8 @@ type DetectionAssessment struct {
 	ReplayNetwork netip.Prefix `json:"replay_network,omitzero"`
 	// Crowds became clear with the current request, which need not be part of any.
 	Crowds []Crowd `json:"crowds,omitempty"`
+	// SignUps is how many accounts the source registered on a real site, if the current request registered one.
+	SignUps int `json:"sign_ups,omitempty"`
 }
 
 // DetectorConfig tunes sliding-window cadence detection thresholds and bounded memory capacity.
@@ -160,6 +162,7 @@ type sourceWindow struct {
 	sourceIP   string
 	events     []historicalProbe
 	longEvents []longHorizonProbe
+	signUps    []signUp
 	seen       time.Time // by the clock of this machine: logs that are read one after the other each have their own time
 	lruElem    *list.Element
 }
@@ -370,6 +373,7 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 		}
 		if !obs.SharedSource {
 			assessment.Crowds = d.crowd.observe(src, &longEntry)
+			assessment.SignUps = win.signedUp(&longEntry, longCutoff)
 		}
 	}
 	return assessment

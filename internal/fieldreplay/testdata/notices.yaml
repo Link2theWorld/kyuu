@@ -1,0 +1,59 @@
+# What the owner hears about although KYUU blocks nobody for it (internal/anomaly/notice.go). Made up for these tests.
+
+- id: accounts-one-by-one
+  title: One address registers an account every eight minutes
+  expect: {notices: [live.sign_ups]}
+  steps:
+    - {log: access, ip: 198.51.100.90, every: 8m, repeat: 12, method: POST, statuses: [201], paths: [/api/v1/auth/register]}
+
+- id: one-claim-each
+  title: Addresses of many providers come once each, only to claim something
+  expect: {notices: [live.crowd_claims]}
+  steps:
+    - {log: access, ip: "198.51.100.{r}", every: 9s, repeat: 18, method: POST, statuses: [200], paths: [/api/v1/gift/claim]}
+    - {log: access, ip: "203.0.113.{r}", every: 9s, repeat: 18, method: POST, statuses: [200], paths: [/api/v1/gift/claim]}
+    - {log: access, ip: "192.0.2.{r}", every: 9s, repeat: 18, method: POST, statuses: [200], paths: [/api/v1/gift/claim]}
+    - {log: access, ip: 198.51.100.200, gap: 3m, paths: [/]}
+
+- id: one-password-each
+  title: Addresses of many providers try one password each
+  expect: {notices: [live.crowd_sign_ins]}
+  steps:
+    - {log: access, ip: "198.51.100.{r}", every: 9s, repeat: 18, method: POST, statuses: [401], paths: [/api/v1/auth/login]}
+    - {log: access, ip: "203.0.113.{r}", every: 9s, repeat: 18, method: POST, statuses: [401], paths: [/api/v1/auth/login]}
+    - {log: access, ip: "192.0.2.{r}", every: 9s, repeat: 18, method: POST, statuses: [401], paths: [/api/v1/auth/login]}
+    - {log: access, ip: 198.51.100.200, gap: 3m, paths: [/]}
+
+- id: gateway-key-for-a-stranger
+  title: Somebody creates a key on an AI gateway whose admin routes are open
+  expect: {notices: [live.gateway_change]}
+  steps:
+    - {log: access, ip: 198.51.100.91, every: 20s, paths: [/health/readiness, /v1/models]}
+    - {log: access, ip: 198.51.100.91, method: POST, paths: [/key/generate]}
+
+- id: gateway-tools-from-several-networks
+  title: A tool is uploaded to a chat UI now and then, each time from another network
+  expect: {notices: [live.gateway_change]}
+  steps:
+    - {log: access, ip: "2001:db8:{r}00::1", every: 40m, repeat: 5, method: POST, paths: [/api/v1/tools/create]}
+
+- id: flood-of-one-address
+  title: One address opens the home page thousands of times in a minute
+  expect: {notices: [live.traffic_surge]}
+  steps:
+    - {log: access, ip: "2001:db8:1:{n}::1", every: 5s, repeat: 240, paths: [/]}
+    - {log: access, ip: 198.51.100.92, every: 12ms, repeat: 8000, paths: [/]}
+
+- id: flood-of-many-networks
+  title: Thousands of networks open the home page once each
+  expect: {notices: [live.traffic_surge]}
+  steps:
+    - {log: access, ip: "2001:db8:1:{n}::1", every: 5s, repeat: 240, paths: [/]}
+    - {log: access, ip: "2001:db8:{r}::1", every: 12ms, repeat: 8000, paths: [/]}
+
+- id: flood-of-missing-pages
+  title: Thousands of networks ask for one page each that does not exist
+  expect: {notices: [live.traffic_surge]}
+  steps:
+    - {log: access, ip: "2001:db8:1:{n}::1", every: 5s, repeat: 240, paths: [/]}
+    - {log: access, ip: "2001:db8:{r}::1", every: 12ms, repeat: 8000, statuses: [404], paths: ["/{hex}"]}

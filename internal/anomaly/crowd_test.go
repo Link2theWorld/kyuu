@@ -15,23 +15,22 @@ func accessLine(ip string, at time.Time, request string, status int) string {
 		ip, at.Format("02/Jan/2006:15:04:05 -0700"), request, status)
 }
 
-// registrations returns the events of n registrations, each from another address, and of somebody else's visit after them.
-func registrations(t *testing.T, n int, address func(int) string) []AnomalyEvent {
-	t.Helper()
+// crowdLog holds n requests, each from another address, and somebody else's visit after them.
+func crowdLog(n int, address func(int) string, request string, status int) []string {
 	var lines []string
 	at := time.Date(2026, 4, 20, 14, 0, 0, 0, time.UTC)
 	for i := range n {
-		lines = append(lines, accessLine(address(i), at, "POST /api/v1/auth/register", 201))
+		lines = append(lines, accessLine(address(i), at, request, status))
 		at = at.Add(5 * time.Second)
 	}
-	events, _ := runWatcher(t, nil, append(lines, accessLine("203.0.113.9", at.Add(3*time.Minute), "GET /", 200)))
-	return events
+	return append(lines, accessLine("203.0.113.9", at.Add(3*time.Minute), "GET /", 200))
 }
 
 func TestCrowdEvent(t *testing.T) {
-	events := registrations(t, 30, func(i int) string { return fmt.Sprintf("2001:db8:4%x:%x::1", i%16, i+1) })
-	if len(events) != 1 {
-		t.Fatalf("%d events, want one for the crowd: %+v", len(events), events)
+	oneProvider := func(i int) string { return fmt.Sprintf("2001:db8:4%x:%x::1", i%16, i+1) }
+	events, notices, _ := readLogs(t, nil, crowdLog(30, oneProvider, "POST /api/v1/auth/register", 201))
+	if len(events) != 1 || len(notices) != 0 {
+		t.Fatalf("%d events, want one for the crowd: %+v, notices %+v", len(events), events, notices)
 	}
 	ev := events[0]
 	if ev.Category != CategoryDistributedReplay || ev.Severity != core.RiskHigh || ev.SourceCIDR != "2001:db8:40::/44" || ev.SourceIP != "" || !ev.SourceVerified ||
@@ -50,11 +49,25 @@ func TestCrowdEvent(t *testing.T) {
 	}
 }
 
-// Clients from everywhere cannot be blocked, so there is nothing to ask a person.
+// Clients from everywhere cannot be blocked, so the owner hears about them and nothing waits for an answer.
 func TestCrowdFromEverywhere(t *testing.T) {
-	events := registrations(t, 60, func(i int) string { return fmt.Sprintf("2001:db8:%x::1", 16*i) })
-	if len(events) != 1 || events[0].Severity != core.RiskMedium || events[0].SourceCIDR != "" || events[0].SourceVerified {
-		t.Fatalf("events: %+v", events)
+	everywhere := func(i int) string { return fmt.Sprintf("2001:db8:%x::1", 16*i) }
+	events, notices, _ := readLogs(t, nil, crowdLog(60, everywhere, "POST /api/v1/auth/register", 201))
+	if len(events) != 0 || len(notices) != 1 {
+		t.Fatalf("events %+v, notices %+v", events, notices)
+	}
+	n := notices[0]
+	if n.Rule != core.RuleLiveCrowdClaims || n.Client != "" || n.Hostname != "app.example.test" || n.Evidence["clients"].(int) < 40 ||
+		n.Evidence["accepted"] != n.Evidence["clients"] || n.Evidence["request"] != "POST /api/v1/auth/register" {
+		t.Errorf("notice: %+v", n)
+	}
+}
+
+func TestCrowdOfSignInsFromEverywhere(t *testing.T) {
+	everywhere := func(i int) string { return fmt.Sprintf("2001:db8:%x::1", 16*i) }
+	_, notices, _ := readLogs(t, nil, crowdLog(60, everywhere, "POST /api/v1/auth/login", 401))
+	if len(notices) != 1 || notices[0].Rule != core.RuleLiveCrowdSignIns {
+		t.Fatalf("notices: %+v", notices)
 	}
 }
 
