@@ -37,8 +37,9 @@ type Config struct {
 	EnableInteractive         bool
 	Console                   ConsoleController
 	Chat                      ChatController
-	// FirstAudit returns AuditRunning or AuditFailed until an audit has completed, then "". Nil without audits.
-	FirstAudit func() string
+	Audits                    Audits // nil when this process has nothing to audit
+	// Command returns a KYUU command for the config file of this process, ready to paste into a shell.
+	Command func(args ...string) string
 }
 
 // Server serves the offline embedded Web Console UI, telemetry JSON/SSE API, and opt-in interactive controls.
@@ -125,7 +126,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func isWriteRoute(path string) bool {
-	if path == "/api/v1/chats" {
+	if path == "/api/v1/audits" || path == "/api/v1/chats" {
 		return true
 	}
 	for _, prefix := range []string{"/api/v1/enforcement/", "/api/v1/missions/", "/api/v1/chats/", "/api/v1/settings/", "/api/v1/intrusions/"} {
@@ -140,6 +141,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/assets/", s.handleAsset)
 
 	s.mux.HandleFunc("/api/v1/home", s.handleAPIHome)
+	s.mux.HandleFunc("/api/v1/audits", s.handleAPIAudits)
 	s.mux.HandleFunc("/api/v1/chats", s.handleAPIChats)
 	s.mux.HandleFunc("/api/v1/chats/", s.handleAPIChats)
 	s.mux.HandleFunc("/api/v1/settings/", s.handleAPISettings)

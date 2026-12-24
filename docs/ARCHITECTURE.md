@@ -526,11 +526,13 @@ flowchart LR
   MUX --> W["Write routes: origin check, then ledger"]
   API --> RO[("Store, read-only queries")]
   W --> CHAT["ChatController, ConsoleController"]
+  W --> AUD["Audits of kyuu serve"]
   CHAT --> AG["Agent team"]
   CHAT --> ENF["Enforcer"]
 ```
 
 - **Pages:** overview, chat, intrusions, alerts, assets, protection. The server sends an empty shell; the browser draws every page from `GET /api/v1/home` and redraws on stream events. Assets are embedded; there are no external fonts, scripts, or CDNs.
+- **Audits:** `POST /api/v1/audits` starts the regular audit of `kyuu serve` now. One audit runs at a time; a request during an audit gets the next one, since the running one may have read the server before the change.
 - **Markup:** `assets/html.js` escapes every value and is the only file that writes `innerHTML`. A test enforces this.
 - **Copy:** `assets/i18n.js` holds every string in English, Chinese, Korean, and Japanese. `assets/alerts.js` turns rule IDs into plain-language titles; a rule without an entry shows its original title.
 - **CSP:** `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.

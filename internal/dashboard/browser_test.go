@@ -78,7 +78,7 @@ func TestDashboardBrowser(t *testing.T) {
 				}, browserActions()...)
 			case tc.empty:
 				var err error
-				if handler, err = dashboard.NewServer(dashboard.Config{Store: openEmptyStore(t), Now: func() time.Time { return fixedNow }, FirstAudit: func() string { return tc.audit }}); err != nil {
+				if handler, err = dashboard.NewServer(dashboard.Config{Store: openEmptyStore(t), Now: func() time.Time { return fixedNow }, Audits: &stubAudits{state: dashboard.AuditState{First: tc.audit}}}); err != nil {
 					t.Fatal(err)
 				}
 			}

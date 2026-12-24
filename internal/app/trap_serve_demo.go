@@ -19,7 +19,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/anomaly"
@@ -683,7 +682,11 @@ func (n *intrusionEnrichingNotifier) Notify(ctx context.Context, ev core.Notific
 // RunServe starts an audit now and at every interval, the canary callback HTTP server (traps.Receiver),
 // daily external ReconDigest push, and 90-day retention pruning with graceful shutdown.
 func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
-	cfg, err := LoadEffectiveConfig(g)
+	load := LoadEffectiveConfig
+	if opts.Dashboard && !opts.Once {
+		load = loadOptionalConfig // the console explains KYUU and how to connect the first server
+	}
+	cfg, err := load(g)
 	if err != nil {
 		return err
 	}
@@ -1056,12 +1059,20 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 	}
 	sweepWAF()
 
-	// firstAudit is what the console says while it has no results. It is empty once an audit completed.
+	auditCtx, stopAudit := context.WithCancel(ctx)
+	defer stopAudit()
 	hasSources := hasAuditSources(cfg)
-	var firstAudit atomic.Value
-	firstAudit.Store("")
+	audits := &serveAudits{ctx: auditCtx, now: g.nowUTC, done: make(chan error, 1), run: func(ctx context.Context) error {
+		if !hasSources {
+			return nil
+		}
+		_, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{OnlyNew: true, Quiet: true})
+		return err
+	}}
+	var consoleAudits dashboard.Audits // stays nil without sources: the console then offers no audit
 	if hasSources {
-		firstAudit.Store(dashboard.AuditRunning)
+		audits.state.First = dashboard.AuditRunning
+		consoleAudits = audits
 	}
 
 	var dashConsole *dashboardConsoleController
@@ -1117,7 +1128,8 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			EnableInteractive: dashboardInteractive,
 			Console:           dashConsole,
 			Chat:              chat,
-			FirstAudit:        func() string { return firstAudit.Load().(string) },
+			Audits:            consoleAudits,
+			Command:           g.commandLine,
 			ZeroTrustEvaluator: func(eval core.EvalContext, fs []core.Finding) core.ZeroTrustScore {
 				return ztv2.EvaluateAllLaws(ctx, eval, fs)
 			},
@@ -1306,6 +1318,9 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		} else {
 			writeOut(fmt.Sprintf(" KYUU dashboard · http://%s", activeDashAddr))
 		}
+		if !hasSources {
+			writeOut(" KYUU serve · no servers yet · " + g.commandLine("init") + " connects one")
+		}
 	}
 
 	if chatRuntime != nil {
@@ -1341,39 +1356,17 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		sweepEnforcement()
 	}
 
-	// An audit runs beside this loop, one at a time: a server that never answers holds up neither the
-	// blocks that expire nor the end of serve.
-	auditCtx, stopAudit := context.WithCancel(ctx)
-	defer stopAudit()
-	auditDone := make(chan error, 1)
-	auditing := false
-	startAudit := func() {
-		if auditing {
-			return
-		}
-		auditing = true
-		firstAudit.CompareAndSwap(dashboard.AuditFailed, dashboard.AuditRunning)
-		go func() {
-			var err error
-			if hasSources {
-				_, err = RunAuditWithConfig(auditCtx, g, cfg, AuditOptions{OnlyNew: true, Quiet: true})
-			}
-			auditDone <- err
-		}()
-	}
 	finishAudit := func(err error) {
 		if err != nil {
 			for _, line := range serveAuditErrorLines(err) {
 				writeOut(line)
 			}
-			firstAudit.CompareAndSwap(dashboard.AuditRunning, dashboard.AuditFailed)
 			publishDashEvent(dashboard.StreamEvent{
 				Kind:     "info",
 				Severity: string(core.RiskMedium),
 				Summary:  "Delta audit incomplete",
 			})
 		} else if hasSources {
-			firstAudit.Store("")
 			publishDashEvent(dashboard.StreamEvent{
 				Kind:     "audit_complete",
 				Severity: string(core.RiskPass),
@@ -1402,15 +1395,10 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		if dashHTTPSrv != nil {
 			_ = dashHTTPSrv.Shutdown(shutCtx)
 		}
-		if auditing {
-			select {
-			case <-auditDone:
-			case <-shutCtx.Done():
-			}
-		}
+		audits.wait(shutCtx)
 	}
 
-	startAudit()
+	audits.start()
 
 	for {
 		select {
@@ -1421,9 +1409,9 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			shutdownAll()
 			return sErr
 		case <-auditTicker.C:
-			startAudit()
-		case err := <-auditDone:
-			auditing = false
+			audits.start()
+		case err := <-audits.done:
+			audits.finish(err)
 			if ctx.Err() == nil {
 				finishAudit(err)
 			}

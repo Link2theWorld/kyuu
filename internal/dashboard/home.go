@@ -30,6 +30,20 @@ const (
 	AuditFailed  = "failed"  // the first audit missed a source
 )
 
+// Audits are the regular audits of the process that serves the console.
+type Audits interface {
+	State() AuditState
+	// Request has an audit begin now, or as soon as the one that runs has ended.
+	Request()
+}
+
+// AuditState is what the console says about them.
+type AuditState struct {
+	First     string    // AuditRunning or AuditFailed until an audit has completed, then ""
+	Requested bool      // the audit from Request has not ended
+	Last      time.Time // when the last audit that ended began
+}
+
 // HomeResponse is returned by GET /api/v1/home. It carries everything the Web Console pages draw.
 // It holds data and copy keys only: the browser writes the sentences in the chosen language.
 type HomeResponse struct {
@@ -37,6 +51,8 @@ type HomeResponse struct {
 	Interactive bool                    `json:"interactive"`
 	Identity    string                  `json:"identity"` // the name under which this page approves actions
 	Audit       string                  `json:"audit"`    // why there are no results yet; empty after an audit
+	Audits      *HomeAudits             `json:"audits"`   // null when this process has nothing to audit
+	Commands    HomeCommands            `json:"commands"`
 	Intrusions  []HomeIntrusion         `json:"intrusions"`
 	Alerts      []HomeAlert             `json:"alerts"`
 	Servers     []HomeServer            `json:"servers"`
@@ -53,6 +69,20 @@ type HomeResponse struct {
 	Actions     []EnforcementActionView `json:"actions"`
 	Engine      string                  `json:"engine"`
 	Engines     []ChatEngine            `json:"engines"`
+}
+
+// HomeAudits is the state of the audits that this process runs.
+type HomeAudits struct {
+	Running bool   `json:"running"` // one was asked for on the page and has not ended
+	Last    string `json:"last"`    // when the last one that ended began; it did not read what an alert with an older Seen is about
+}
+
+// HomeCommands are KYUU commands for a terminal in the directory where this process was started.
+type HomeCommands struct {
+	Init     string `json:"init"`
+	Audit    string `json:"audit"`
+	TrapPlan string `json:"trapPlan"`
+	Serve    string `json:"serve"` // with the controls of the console
 }
 
 // HomeIntrusion groups every use of internal decoys by one address on one host. At and File describe the latest use.
@@ -84,6 +114,7 @@ type HomeAlert struct {
 	After    []core.PlanNote   `json:"after,omitempty"`
 	Undo     []string          `json:"undo,omitempty"`
 	Since    string            `json:"since"`
+	Seen     string            `json:"seen"` // the last audit that found it
 	AI       string            `json:"ai,omitempty"`
 	Ticket   string            `json:"ticket,omitempty"`
 }
@@ -140,12 +171,34 @@ func (s *Server) handleAPIHome(w http.ResponseWriter, r *http.Request) {
 		s.writeJSONError(w, http.StatusNotFound, "Not found")
 		return
 	}
+	s.writeHome(w, r, http.StatusOK)
+}
+
+func (s *Server) writeHome(w http.ResponseWriter, r *http.Request, status int) {
 	home, err := s.buildHome(r.Context(), requestAuditActor(r))
 	if err != nil {
 		s.writeJSONError(w, http.StatusInternalServerError, s.bundle.msg(KeyErrorLoadFailed))
 		return
 	}
-	s.writeJSON(w, http.StatusOK, home)
+	s.writeJSON(w, status, home)
+}
+
+// handleAPIAudits has the regular audit begin now: POST /api/v1/audits.
+func (s *Server) handleAPIAudits(w http.ResponseWriter, r *http.Request) {
+	if !s.allowMutation(w, r) {
+		return
+	}
+	if s.cfg.Audits == nil {
+		s.writeJSONError(w, http.StatusConflict, "This console has nothing to audit")
+		return
+	}
+	if err := s.recordConsoleLedger("dashboard.audit", "targets", requestAuditActor(r), nil); err != nil {
+		s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+		return
+	}
+	s.cfg.Audits.Request()
+	s.PublishEvent(StreamEvent{Kind: "mission_progress", Summary: "Audit requested"})
+	s.writeHome(w, r, http.StatusAccepted)
 }
 
 // Home returns the data behind GET /api/v1/home.
@@ -155,9 +208,9 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	now := s.now()
 	// An audit stores its findings, then its facts, then its state. Reading them the other way round never shows
 	// a server without its problems.
-	audit := ""
-	if s.cfg.FirstAudit != nil {
-		audit = s.cfg.FirstAudit()
+	var audits AuditState
+	if s.cfg.Audits != nil {
+		audits = s.cfg.Audits.State()
 	}
 	facts, err := s.cfg.Store.ListFacts(ctx, "", "")
 	if err != nil {
@@ -188,8 +241,14 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		GeneratedAt: now.Format(time.RFC3339),
 		Interactive: s.interactiveEnabled(),
 		Identity:    actor,
-		Alerts:      s.homeAlerts(findings),
-		Actions:     defense.RecentActions,
+		Commands: HomeCommands{
+			Init:     s.command("init"),
+			Audit:    s.command("audit"),
+			TrapPlan: s.command("trap", "plan"),
+			Serve:    s.command("serve", "--dashboard", "--dashboard-interactive"),
+		},
+		Alerts:  s.homeAlerts(findings),
+		Actions: defense.RecentActions,
 		Blocking: HomeBlocking{
 			Enabled: defense.Capabilities.EnforcementEnabled,
 			Mode:    defense.EffectiveMode,
@@ -201,9 +260,12 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	if len(out.Actions) > maxHomeActions {
 		out.Actions = out.Actions[:maxHomeActions]
 	}
+	if s.cfg.Audits != nil {
+		out.Audits = &HomeAudits{Running: audits.Requested, Last: formatTimestampUTC(audits.Last, time.Time{})}
+	}
 	if len(findings) == 0 {
-		out.Audit = audit
-		if audit == "" && len(facts) == 0 {
+		out.Audit = audits.First
+		if audits.First == "" && len(facts) == 0 {
 			out.Audit = AuditNone
 		}
 	}
@@ -230,6 +292,13 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	s.fillDecoyActivity(&out, decoys, events, steps, now)
 	out.Servers, out.Sites = homeServers(topo.Graph, out.Alerts)
 	return out, nil
+}
+
+func (s *Server) command(args ...string) string {
+	if s.cfg.Command == nil {
+		return "kyuu " + strings.Join(args, " ")
+	}
+	return s.cfg.Command(args...)
 }
 
 func urgencyOf(sev core.RiskLevel) string {
@@ -276,6 +345,7 @@ func (s *Server) homeAlerts(findings []core.Finding) []HomeAlert {
 			After:    v.After,
 			Undo:     v.Undo,
 			Since:    formatTimestampUTC(f.FirstSeenAt, s.now()),
+			Seen:     formatTimestampUTC(f.LastSeenAt, s.now()),
 			AI:       v.AIExplanation,
 			Ticket:   v.TicketURL,
 		})
