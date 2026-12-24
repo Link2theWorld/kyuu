@@ -1560,7 +1560,7 @@ func newV4ContainmentProvider(cfg v4ContainmentConfig) (*V4ContainmentProvider, 
 		drv = containment.Drivers{
 			Firewall:  containment.NewLocalFirewallDriver(policy, runner),
 			Container: containment.NewLocalContainerDriver(policy, runner),
-			Account:   containment.NewLocalAccountDriver(policy, runner),
+			Account:   containment.NewLocalAccountDriver(policy),
 		}
 	}
 
@@ -1660,6 +1660,16 @@ func (p *V4ContainmentProvider) freezeBeforeContain(ctx context.Context, freq co
 	}, nil
 }
 
+// hostRoot is the file system of the machine KYUU runs on. Tests put a prepared host in its place.
+var hostRoot = "/"
+
+// containmentTarget tells the engine whether KYUU read the target as the machine it runs on. A copy of another host in
+// a directory is not that machine, and neither is one that KYUU logs in to.
+func containmentTarget(id string, spec agents.TargetSpec) containment.Target {
+	local := spec.Kind == agents.TargetKindLocal || spec.Kind == agents.TargetKindFixture
+	return containment.Target{ID: id, Here: local && filepath.Clean(firstNonEmpty(spec.LocalPath, "/")) == hostRoot}
+}
+
 // EvaluateAndContain executes policy-gated emergency containment after guaranteeing forensic freeze and mapping remote_addr -> remote_ip.
 func (p *V4ContainmentProvider) EvaluateAndContain(ctx context.Context, req agents.ContainmentRequest) (agents.ContainmentSummary, error) {
 	mode := p.basePolicy.Mode
@@ -1689,11 +1699,12 @@ func (p *V4ContainmentProvider) EvaluateAndContain(ctx context.Context, req agen
 	}()
 
 	normalizedFindings := mapRemoteAddrEvidence(req.Findings)
+	target := containmentTarget(firstNonEmpty(req.Target.TargetID, req.Target.Host, req.Target.Raw, "target"), req.Target)
 
 	var outcome *containment.ResponseOutcome
 	if len(req.Alerts) > 0 {
 		for _, alert := range req.Alerts {
-			out, aErr := eng.RespondToIntrusion(ctx, alert)
+			out, aErr := eng.RespondToIntrusion(ctx, target, alert)
 			if aErr != nil {
 				return convertContainmentOutcome(out, mode), aErr
 			}
@@ -1705,8 +1716,7 @@ func (p *V4ContainmentProvider) EvaluateAndContain(ctx context.Context, req agen
 		}
 	}
 	if (outcome == nil || !outcome.Eligible) && len(normalizedFindings) > 0 {
-		tid := firstNonEmpty(req.Target.TargetID, req.Target.Host, req.Target.Raw, "target")
-		out, fErr := eng.RespondToCriticalFindings(ctx, tid, normalizedFindings)
+		out, fErr := eng.RespondToCriticalFindings(ctx, target, normalizedFindings)
 		if fErr != nil {
 			return convertContainmentOutcome(out, mode), fErr
 		}
@@ -1785,10 +1795,8 @@ func convertContainmentOutcome(out *containment.ResponseOutcome, fallbackMode co
 			ttlStr = rec.BlockIP.TTL.String()
 		}
 		reason := rec.Summary
-		if rec.RejectReason != "" {
-			reason = rec.RejectReason
-		} else if rec.Error != "" {
-			reason = rec.Error
+		if why := firstNonEmpty(rec.RejectReason, rec.NotRun, rec.Error); why != "" {
+			reason = why
 		}
 		actions = append(actions, agents.ContainmentActionRecord{
 			ActionID:      rec.ActionID,

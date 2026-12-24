@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -39,7 +38,7 @@ type ContainerDriver interface {
 	RestoreContainer(ctx context.Context, spec ContainerActionSpec, receipt DriverReceipt) error
 }
 
-// AccountDriver locks compromised POSIX user sessions or quarantines rogue SSH keys by SHA-256 fingerprint.
+// AccountDriver quarantines rogue SSH keys by SHA-256 fingerprint. It locks no account, see errLeftToPerson.
 type AccountDriver interface {
 	Name() string
 	QuarantineAccount(ctx context.Context, spec AccountQuarantineSpec) (DriverReceipt, error)
@@ -81,8 +80,6 @@ var defaultAllowedBinaries = map[string]bool{
 	"/usr/sbin/ip6tables-restore": true,
 	"/sbin/pfctl":             true,
 	BinDocker:                 true,
-	BinUsermod:                true,
-	BinPkill:                  true,
 	BinSSHKeygen:              true,
 }
 
@@ -332,75 +329,44 @@ func (d *LocalContainerDriver) RestoreContainer(ctx context.Context, spec Contai
 	return nil
 }
 
-// LocalAccountDriver locks compromised POSIX user accounts via argv and quarantines SSH keys in pure Go without shell invocation.
+// LocalAccountDriver quarantines SSH keys in pure Go without shell invocation.
 type LocalAccountDriver struct {
 	policy Policy
-	runner CommandRunner
 }
 
 // NewLocalAccountDriver constructs a safe local account quarantine driver.
-func NewLocalAccountDriver(policy Policy, runner CommandRunner) *LocalAccountDriver {
-	if runner == nil {
-		runner = NewExecCommandRunner()
-	}
-	return &LocalAccountDriver{policy: policy, runner: runner}
+func NewLocalAccountDriver(policy Policy) *LocalAccountDriver {
+	return &LocalAccountDriver{policy: policy}
 }
 
 func (d *LocalAccountDriver) Name() string { return "local_posix_account" }
 
-func (d *LocalAccountDriver) QuarantineAccount(ctx context.Context, spec AccountQuarantineSpec) (DriverReceipt, error) {
+func (d *LocalAccountDriver) QuarantineAccount(_ context.Context, spec AccountQuarantineSpec) (DriverReceipt, error) {
 	if err := spec.Validate(d.policy); err != nil {
 		return DriverReceipt{}, err
 	}
-	if spec.Operation == AccountOpQuarantineSSHKey {
-		canonFP, matchedCount, err := quarantineAuthorizedKeyFile(spec.EffectiveAuthorizedKeysPath(), spec.SSHKeyFingerprint)
-		if err != nil {
-			return DriverReceipt{}, err
-		}
-		return DriverReceipt{
-			Driver: d.Name(),
-			Target: spec.TargetKey(),
-			Metadata: map[string]string{
-				"operation":            AccountOpQuarantineSSHKey,
-				"authorized_keys_path": spec.EffectiveAuthorizedKeysPath(),
-				"ssh_key_fingerprint":  canonFP,
-				"matched_keys":         fmt.Sprintf("%d", matchedCount),
-			},
-			ExecutedCmd: spec.ArgvPreview(),
-		}, nil
+	canonFP, matchedCount, err := quarantineAuthorizedKeyFile(spec.EffectiveAuthorizedKeysPath(), spec.SSHKeyFingerprint)
+	if err != nil {
+		return DriverReceipt{}, err
 	}
-
-	if out, err := d.runner.Run(ctx, BinUsermod, "-L", spec.Username); err != nil {
-		return DriverReceipt{}, fmt.Errorf("containment: usermod -L %s failed: %w (%s)", spec.Username, err, strings.TrimSpace(string(out)))
-	}
-	if out, err := d.runner.Run(ctx, BinPkill, "-KILL", "-u", spec.Username); err != nil && !isPkillNoMatch(err) {
-		return DriverReceipt{}, fmt.Errorf("containment: pkill -u %s failed: %w (%s)", spec.Username, err, strings.TrimSpace(string(out)))
-	}
-
 	return DriverReceipt{
-		Driver:      d.Name(),
-		Target:      spec.Username,
-		Metadata:    map[string]string{"operation": AccountOpLockSession},
+		Driver: d.Name(),
+		Target: spec.TargetKey(),
+		Metadata: map[string]string{
+			"operation":            AccountOpQuarantineSSHKey,
+			"authorized_keys_path": spec.EffectiveAuthorizedKeysPath(),
+			"ssh_key_fingerprint":  canonFP,
+			"matched_keys":         fmt.Sprintf("%d", matchedCount),
+		},
 		ExecutedCmd: spec.ArgvPreview(),
 	}, nil
 }
 
-func (d *LocalAccountDriver) RestoreAccount(ctx context.Context, spec AccountQuarantineSpec, _ DriverReceipt) error {
+func (d *LocalAccountDriver) RestoreAccount(_ context.Context, spec AccountQuarantineSpec, _ DriverReceipt) error {
 	if err := spec.Validate(d.policy); err != nil {
 		return err
 	}
-	if spec.Operation == AccountOpQuarantineSSHKey {
-		return restoreAuthorizedKeyFile(spec.EffectiveAuthorizedKeysPath(), spec.SSHKeyFingerprint)
-	}
-	if out, err := d.runner.Run(ctx, BinUsermod, "-U", spec.Username); err != nil {
-		return fmt.Errorf("containment: usermod -U %s failed: %w (%s)", spec.Username, err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
-func isPkillNoMatch(err error) bool {
-	var exitErr *exec.ExitError
-	return errors.As(err, &exitErr) && exitErr.ExitCode() == 1
+	return restoreAuthorizedKeyFile(spec.EffectiveAuthorizedKeysPath(), spec.SSHKeyFingerprint)
 }
 
 // quarantineAuthorizedKeyFile parses an OpenSSH authorized_keys file in pure Go (no shell/sed)
@@ -664,7 +630,6 @@ type MemoryDrivers struct {
 	blockedIPs         map[string]BlockIPSpec
 	pausedContainers   map[string]ContainerActionSpec
 	isolatedContainers map[string]ContainerActionSpec
-	lockedUsers        map[string]AccountQuarantineSpec
 	quarantinedKeys    map[string]AccountQuarantineSpec
 	edgeIPs            map[string]BlockIPSpec
 	events             []RecordedDriverEvent
@@ -677,7 +642,6 @@ func NewMemoryDrivers(observer func(op string, target string)) *MemoryDrivers {
 		blockedIPs:         make(map[string]BlockIPSpec),
 		pausedContainers:   make(map[string]ContainerActionSpec),
 		isolatedContainers: make(map[string]ContainerActionSpec),
-		lockedUsers:        make(map[string]AccountQuarantineSpec),
 		quarantinedKeys:    make(map[string]AccountQuarantineSpec),
 		edgeIPs:            make(map[string]BlockIPSpec),
 	}
@@ -733,14 +697,6 @@ func (m *MemoryDrivers) IsContainerIsolated(containerID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	_, ok := m.isolatedContainers[containerID]
-	return ok
-}
-
-// IsUserLocked reports whether username is currently session-locked.
-func (m *MemoryDrivers) IsUserLocked(username string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	_, ok := m.lockedUsers[username]
 	return ok
 }
 
@@ -862,13 +818,8 @@ func (d *memoryAccountDriver) QuarantineAccount(ctx context.Context, spec Accoun
 		return DriverReceipt{}, d.m.AccountErr
 	}
 	key := spec.TargetKey()
-	if spec.Operation == AccountOpQuarantineSSHKey {
-		d.m.quarantinedKeys[key] = spec
-		d.m.recordLocked(d.Name(), "quarantine_ssh_key", key)
-	} else {
-		d.m.lockedUsers[spec.Username] = spec
-		d.m.recordLocked(d.Name(), "lock_session", spec.Username)
-	}
+	d.m.quarantinedKeys[key] = spec
+	d.m.recordLocked(d.Name(), spec.Operation, key)
 	return DriverReceipt{
 		Driver:      d.Name(),
 		Target:      key,
@@ -886,13 +837,8 @@ func (d *memoryAccountDriver) RestoreAccount(ctx context.Context, spec AccountQu
 		return d.m.AccountErr
 	}
 	key := spec.TargetKey()
-	if spec.Operation == AccountOpQuarantineSSHKey {
-		delete(d.m.quarantinedKeys, key)
-		d.m.recordLocked(d.Name(), "restore_ssh_key", key)
-	} else {
-		delete(d.m.lockedUsers, spec.Username)
-		d.m.recordLocked(d.Name(), "unlock_session", spec.Username)
-	}
+	delete(d.m.quarantinedKeys, key)
+	d.m.recordLocked(d.Name(), "restore_ssh_key", key)
 	return nil
 }
 

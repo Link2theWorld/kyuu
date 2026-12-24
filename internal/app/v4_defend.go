@@ -736,11 +736,13 @@ func RenderDefendSummary(g GlobalOptions, r *agents.MissionReport, showTrace boo
 			fmt.Fprintf(&b, "   Rollback script   %s\n", cs.RollbackScriptPath)
 		}
 		for _, act := range cs.Actions {
-			tok := ""
+			more := ""
 			if act.RollbackToken != "" {
-				tok = " · rollback_token=" + act.RollbackToken
+				more = " · rollback_token=" + act.RollbackToken
+			} else if cs.Mode == string(containment.ModeAutoContain) {
+				more = " · " + ui.SanitizeCopy(act.Reason)
 			}
-			fmt.Fprintf(&b, "   - %-24s %-22s status=%s%s\n", act.Kind, ui.SanitizeCopy(act.Target), act.Status, tok)
+			fmt.Fprintf(&b, "   - %-24s %-22s status=%s%s\n", act.Kind, ui.SanitizeCopy(act.Target), act.Status, more)
 		}
 	}
 

@@ -172,13 +172,13 @@ When `--encrypt` (or `--encrypt-forensics`) is set, the archive is wrapped in an
 | --- | --- | --- |
 | `observe` (default) | `--auto-contain observe` | Freezes forensic evidence bag, validates actions against anti-lockout guards, writes `0700` `contain.sh` + `rollback.sh`, executes nothing. |
 | `dry_run` | `--auto-contain dry-run` | Freezes forensic evidence bag, validates actions, writes `contain.sh` + `rollback.sh`, logs simulated drafts to Audit Ledger without mutating targets. |
-| `auto_contain` | `--auto-contain auto` | Freezes forensic evidence bag **first** (halting if freeze fails), enforces anti-lockout guards, executes argv-only drivers, issues rollback tokens, and schedules TTL expiry. |
+| `auto_contain` | `--auto-contain auto` | Freezes forensic evidence bag **first** (halting if freeze fails), enforces anti-lockout guards, executes argv-only drivers, issues rollback tokens, and schedules TTL expiry. Acts only when the target is the machine KYUU runs on (`/`). For a server that KYUU logs in to, and for a copy in a directory, it writes the scripts, changes nothing, and the report says so. |
 
 ### Anti-Lockout & Zero-Shell Safety Invariants
 - **Protected IPs/CIDRs**: Loopback (`127.0.0.0/8`, `::1`), unspecified, link-local, multicast, local host interface IPs, and operator-configured management CIDRs can never be blocked. Attacker-spoofable HTTP headers (`X-Forwarded-For`, `X-Real-IP`) are never read for block targets.
-- **Protected Accounts**: `root`, `kyuu-ro`, `kyuu`, system accounts (`UID < 1000`), and the active SSH operator user are protected from lockout. SSH key quarantine parses `authorized_keys` in pure Go by exact SHA-256 fingerprint.
+- **Protected Accounts**: `auto_contain` locks no account and ends no process. `contain.sh` locks an account only when it is named: `sh contain.sh lock=<account>`. Without that argument it lists the processes that would end. It refuses `root`, `kyuu-ro`, `kyuu`, system accounts (`UID < 1000`), accounts without a login shell or with a service of their own, the account of the person who runs it (also behind `sudo`), and an account without which nobody can log in with a key and become root. `rollback.sh` opens the account again. SSH key quarantine parses `authorized_keys` in pure Go by exact SHA-256 fingerprint.
 - **Protected Containers**: `kyuu*` and `*docker-socket-proxy*` infrastructure containers can never be paused or disconnected.
-- **Zero Shell Interpolation**: Local drivers execute strictly allowlisted absolute binaries (`/sbin/iptables`, `/sbin/ip6tables`, `/usr/sbin/nft`, `/usr/bin/docker`, `/usr/sbin/usermod`, `/usr/bin/pkill`, `/usr/bin/ssh-keygen`) via `exec.CommandContext` discrete argv slices; shell interpreters (`sh`, `bash`, `zsh`, `env`) are hard-blocked.
+- **Zero Shell Interpolation**: Local drivers execute strictly allowlisted absolute binaries (`/sbin/iptables`, `/sbin/ip6tables`, `/usr/sbin/nft`, `/usr/bin/docker`, `/usr/bin/ssh-keygen`) via `exec.CommandContext` discrete argv slices; shell interpreters (`sh`, `bash`, `zsh`, `env`) are hard-blocked.
 - **Mandatory Expiry & Rollback**: Automated IP blocks carry a bounded TTL (default `24h`, max `168h`) and every executed action receives a `RollbackToken` (`rbt_*`) plus a deterministic `rollback.sh` script.
 
 ---

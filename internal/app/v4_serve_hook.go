@@ -120,7 +120,7 @@ func NewIntrusionAutoResponder(opts IntrusionAutoResponderConfig) (*IntrusionAut
 		drv = containment.Drivers{
 			Firewall:  containment.NewLocalFirewallDriver(policy, runner),
 			Container: containment.NewLocalContainerDriver(policy, runner),
-			Account:   containment.NewLocalAccountDriver(policy, runner),
+			Account:   containment.NewLocalAccountDriver(policy),
 		}
 	}
 
@@ -184,12 +184,13 @@ func (r *IntrusionAutoResponder) HandleIntrusion(ctx context.Context, alert core
 	targetID := firstNonEmpty(alert.Trap.TargetID, alert.Event.Host, alert.Trap.Host, "local")
 	host := firstNonEmpty(alert.Event.Host, alert.Trap.Host, targetID)
 	reason := firstNonEmpty(alert.Title, "internal canary INTRUSION auto-freeze")
+	contain := containmentTarget(targetID, r.resolveAlertTargetSpec(targetID, host))
 
 	bundleSummary, freezeErr := r.freezeTargetBundle(ctx, targetID, host, reason, []core.TrapTriggerEvent{alert.Event})
 	if freezeErr != nil {
 		r.activeFreeze = nil
 		// Engine.RespondToIntrusion will invoke freezeBeforeContain and enforce RequireForensicFreeze failure handling & ledger logging.
-		out, err := r.engine.RespondToIntrusion(ctx, alert)
+		out, err := r.engine.RespondToIntrusion(ctx, contain, alert)
 		return &IntrusionResponseSummary{
 			AlertID:     alert.ID,
 			TargetID:    targetID,
@@ -205,7 +206,7 @@ func (r *IntrusionAutoResponder) HandleIntrusion(ctx context.Context, alert core
 	}
 	defer func() { r.activeFreeze = nil }()
 
-	outcome, err := r.engine.RespondToIntrusion(ctx, alert)
+	outcome, err := r.engine.RespondToIntrusion(ctx, contain, alert)
 	summary := IntrusionResponseSummary{
 		AlertID:        alert.ID,
 		TargetID:       targetID,
@@ -333,12 +334,19 @@ func renderIntrusionAutoResponseLine(s IntrusionResponseSummary) string {
 			merkle = s.ForensicBundle.MerkleRoot
 		}
 	}
-	mode := ""
-	actCount := 0
+	mode, notRun := "", ""
+	total, executed := 0, 0
 	if s.Containment != nil {
 		mode = string(s.Containment.Mode)
-		actCount = len(s.Containment.Actions)
+		total = len(s.Containment.Actions)
+		for _, a := range s.Containment.Actions {
+			if a.Status == containment.StatusExecuted {
+				executed++
+			} else if notRun == "" && a.NotRun != "" {
+				notRun = " · " + a.NotRun
+			}
+		}
 	}
-	return fmt.Sprintf(" KYUU auto-response · bundle=%s (merkle=%s) · containment=%s (%d action(s))",
-		ui.SanitizeCopy(bundleID), ui.SanitizeCopy(merkle), mode, actCount)
+	return fmt.Sprintf(" KYUU auto-response · bundle=%s (merkle=%s) · containment=%s (%d of %d action(s) executed)%s",
+		ui.SanitizeCopy(bundleID), ui.SanitizeCopy(merkle), mode, executed, total, ui.SanitizeCopy(notRun))
 }

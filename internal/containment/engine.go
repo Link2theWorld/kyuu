@@ -42,6 +42,16 @@ const (
 	StatusExpiredRevoked      ActionStatus = "expired_revoked"
 )
 
+// Target is the server an incident was found on.
+type Target struct {
+	ID string
+	// Here is true when KYUU read that server as the machine it runs on. The engine changes no other.
+	Here bool
+}
+
+// errLeftToPerson means that the automatic mode drafts an action and does not run it.
+var errLeftToPerson = errors.New("not done automatically")
+
 // FreezeRequest carries incident context into ForensicFreezer.FreezeBeforeContain.
 type FreezeRequest struct {
 	IncidentID  string            `json:"incident_id"`
@@ -109,6 +119,7 @@ type ActionRecord struct {
 	ForensicBundleID   string                 `json:"forensic_bundle_id,omitempty"`
 	ForensicMerkleRoot string                 `json:"forensic_merkle_root,omitempty"`
 	RejectReason       string                 `json:"reject_reason,omitempty"`
+	NotRun             string                 `json:"not_run,omitempty"` // why the automatic mode left the action to a person
 	Error              string                 `json:"error,omitempty"`
 	ExecutedAt         *time.Time             `json:"executed_at,omitempty"`
 	ExpiresAt          *time.Time             `json:"expires_at,omitempty"`
@@ -200,12 +211,16 @@ func (e *Engine) now() time.Time {
 
 // RespondToIntrusion evaluates a high-confidence canary IntrusionAlert, freezes forensic evidence first,
 // enforces anti-lockout guards, generates contain.sh/rollback.sh, and executes stop-bleeding containment when in ModeAutoContain.
-func (e *Engine) RespondToIntrusion(ctx context.Context, alert core.IntrusionAlert) (*ResponseOutcome, error) {
+func (e *Engine) RespondToIntrusion(ctx context.Context, target Target, alert core.IntrusionAlert) (*ResponseOutcome, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	now := e.now()
-	targetID := firstNonEmpty(alert.Trap.TargetID, alert.Event.Host, alert.Trap.Host, "local")
+	if id := alert.Trap.TargetID; id != "" && id != target.ID {
+		target = Target{ID: id}
+	}
+	targetID := firstNonEmpty(target.ID, alert.Event.Host, alert.Trap.Host, "local")
+	target.ID = targetID
 	incidentID := e.nextIncidentID("intrusion", firstNonEmpty(alert.ID, alert.Event.ID, targetID), now)
 
 	eligible, skipReason := evaluateIntrusionEligibility(alert)
@@ -232,17 +247,18 @@ func (e *Engine) RespondToIntrusion(ctx context.Context, alert core.IntrusionAle
 		RequestedAt: now,
 	}
 
-	return e.executePipeline(ctx, incidentID, targetID, freezeReq, candidates, now)
+	return e.executePipeline(ctx, incidentID, target, freezeReq, candidates, now)
 }
 
 // RespondToCriticalFindings evaluates findings for active intrusion or opted-in critical active compromise,
 // runs ForensicFreezer.FreezeBeforeContain first, validates candidates against Policy, drafts scripts, and executes approved actions.
-func (e *Engine) RespondToCriticalFindings(ctx context.Context, targetID string, findings []core.Finding) (*ResponseOutcome, error) {
+func (e *Engine) RespondToCriticalFindings(ctx context.Context, target Target, findings []core.Finding) (*ResponseOutcome, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	now := e.now()
-	cleanTarget := firstNonEmpty(strings.TrimSpace(targetID), "local")
+	cleanTarget := firstNonEmpty(strings.TrimSpace(target.ID), "local")
+	target.ID = cleanTarget
 
 	var qualifying []core.Finding
 	var findingIDs []string
@@ -289,16 +305,17 @@ func (e *Engine) RespondToCriticalFindings(ctx context.Context, targetID string,
 		RequestedAt: now,
 	}
 
-	return e.executePipeline(ctx, incidentID, cleanTarget, freezeReq, candidates, now)
+	return e.executePipeline(ctx, incidentID, target, freezeReq, candidates, now)
 }
 
 // ExecuteActions runs explicit typed ActionSpec candidates through the mandatory Forensic Freeze -> Policy Guard -> Bundle & Driver pipeline.
-func (e *Engine) ExecuteActions(ctx context.Context, targetID, reason string, candidates []ActionSpec) (*ResponseOutcome, error) {
+func (e *Engine) ExecuteActions(ctx context.Context, target Target, reason string, candidates []ActionSpec) (*ResponseOutcome, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	now := e.now()
-	cleanTarget := firstNonEmpty(strings.TrimSpace(targetID), "local")
+	cleanTarget := firstNonEmpty(strings.TrimSpace(target.ID), "local")
+	target.ID = cleanTarget
 	incidentID := e.nextIncidentID("plan", cleanTarget+":"+reason, now)
 
 	freezeReq := FreezeRequest{
@@ -308,18 +325,23 @@ func (e *Engine) ExecuteActions(ctx context.Context, targetID, reason string, ca
 		Reason:      core.SanitizeUntrustedText(firstNonEmpty(reason, "explicit emergency containment plan"), 160),
 		RequestedAt: now,
 	}
-	return e.executePipeline(ctx, incidentID, cleanTarget, freezeReq, candidates, now)
+	return e.executePipeline(ctx, incidentID, target, freezeReq, candidates, now)
 }
 
 func (e *Engine) executePipeline(
 	ctx context.Context,
 	incidentID string,
-	targetID string,
+	target Target,
 	freezeReq FreezeRequest,
 	rawCandidates []ActionSpec,
 	now time.Time,
 ) (*ResponseOutcome, error) {
 	mode := e.policy.EffectiveMode()
+	targetID := target.ID
+	policy := e.policy
+	if !target.Here {
+		policy.UIDLookup = nil // the accounts of this machine say nothing about another
+	}
 	outcome := &ResponseOutcome{
 		IncidentID: incidentID,
 		TargetID:   targetID,
@@ -381,7 +403,7 @@ func (e *Engine) executePipeline(
 		actionID := e.nextActionID(incidentID, spec)
 		rec := buildBaseRecord(actionID, incidentID, mode, spec, bundleID, merkleRoot)
 
-		if err := spec.Validate(e.policy); err != nil {
+		if err := spec.Validate(policy); err != nil {
 			rec.Status = StatusRejectedSafetyGuard
 			rec.RejectReason = err.Error()
 			outcome.Actions = append(outcome.Actions, rec)
@@ -413,7 +435,7 @@ func (e *Engine) executePipeline(
 	if e.bundleDir != "" {
 		outDir = filepath.Join(e.bundleDir, sanitizeHeaderLabel(incidentID, "incident"))
 	}
-	bundle, err := RenderEmergencyBundle(outDir, e.policy, approvedSpecs, BundleMeta{
+	bundle, err := RenderEmergencyBundle(outDir, policy, approvedSpecs, BundleMeta{
 		IncidentID:         incidentID,
 		TargetID:           targetID,
 		Mode:               mode,
@@ -426,29 +448,31 @@ func (e *Engine) executePipeline(
 	}
 	outcome.Bundle = bundle
 
+	drafted := func(rec ActionRecord) error {
+		return e.appendLedger(LedgerActionDrafted, rec.Target, map[string]string{
+			"incident_id":            incidentID,
+			"action_id":              rec.ActionID,
+			"kind":                   string(rec.Kind),
+			"mode":                   string(mode),
+			"simulated":              strconv.FormatBool(rec.Status == StatusSimulated),
+			"not_run":                rec.NotRun,
+			"contain_script_sha256":  bundle.ContainScriptSHA256,
+			"rollback_script_sha256": bundle.RollbackScriptSHA256,
+			"forensic_bundle_id":     bundleID,
+			"merkle_root":            merkleRoot,
+			"forensic_merkle_root":   merkleRoot,
+		})
+	}
+
 	switch mode {
 	case ModeObserve, ModeDryRun:
 		status := StatusDrafted
-		simulated := "false"
 		if mode == ModeDryRun {
 			status = StatusSimulated
-			simulated = "true"
 		}
 		for _, idx := range approvedIndices {
 			outcome.Actions[idx].Status = status
-			rec := outcome.Actions[idx]
-			if err := e.appendLedger(LedgerActionDrafted, rec.Target, map[string]string{
-				"incident_id":            incidentID,
-				"action_id":              rec.ActionID,
-				"kind":                   string(rec.Kind),
-				"mode":                   string(mode),
-				"simulated":              simulated,
-				"contain_script_sha256":  bundle.ContainScriptSHA256,
-				"rollback_script_sha256": bundle.RollbackScriptSHA256,
-				"forensic_bundle_id":     bundleID,
-				"merkle_root":            merkleRoot,
-				"forensic_merkle_root":   merkleRoot,
-			}); err != nil {
+			if err := drafted(outcome.Actions[idx]); err != nil {
 				return outcome, err
 			}
 		}
@@ -460,7 +484,15 @@ func (e *Engine) executePipeline(
 			spec := approvedSpecs[i]
 			rec := &outcome.Actions[idx]
 
-			receipt, edgeApplied, edgeReceipt, expiresAt, runErr := e.dispatchDriver(ctx, spec, now)
+			receipt, edgeApplied, edgeReceipt, expiresAt, runErr := e.dispatchDriver(ctx, target, spec, now)
+			if errors.Is(runErr, errLeftToPerson) {
+				rec.Status = StatusDrafted
+				rec.NotRun = runErr.Error()
+				if err := drafted(*rec); err != nil {
+					return outcome, err
+				}
+				continue
+			}
 			if runErr != nil {
 				rec.Status = StatusFailed
 				rec.Error = runErr.Error()
@@ -514,9 +546,13 @@ func (e *Engine) executePipeline(
 
 func (e *Engine) dispatchDriver(
 	ctx context.Context,
+	target Target,
 	spec ActionSpec,
 	now time.Time,
 ) (receipt DriverReceipt, edgeApplied bool, edgeReceipt DriverReceipt, expiresAt *time.Time, err error) {
+	if !target.Here {
+		return DriverReceipt{}, false, DriverReceipt{}, nil, fmt.Errorf("%w: KYUU does not run on %s, contain.sh is for that server", errLeftToPerson, target.ID)
+	}
 	switch s := spec.(type) {
 	case BlockIPSpec:
 		if e.drivers.Firewall == nil {
@@ -548,6 +584,9 @@ func (e *Engine) dispatchDriver(
 		return receipt, false, DriverReceipt{}, nil, err
 
 	case AccountQuarantineSpec:
+		if s.Operation == AccountOpLockSession {
+			return DriverReceipt{}, false, DriverReceipt{}, nil, fmt.Errorf("%w: sh contain.sh lock=%s locks the account and ends its sessions", errLeftToPerson, s.Username)
+		}
 		if e.drivers.Account == nil {
 			return DriverReceipt{}, false, DriverReceipt{}, nil, fmt.Errorf("%w: AccountDriver", ErrDriverNotConfigured)
 		}

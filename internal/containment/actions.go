@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -36,8 +37,6 @@ const (
 	BinIP6Tables = "/sbin/ip6tables"
 	BinNFT       = "/usr/sbin/nft"
 	BinDocker    = "/usr/bin/docker"
-	BinUsermod   = "/usr/sbin/usermod"
-	BinPkill     = "/usr/bin/pkill"
 	BinSSHKeygen = "/usr/bin/ssh-keygen"
 )
 
@@ -341,7 +340,7 @@ func (s AccountQuarantineSpec) Summary() string {
 		}
 		return fmt.Sprintf("quarantine SSH key %s for user %s", canonFP, s.Username)
 	}
-	return fmt.Sprintf("lock user account and active sessions for %s", s.Username)
+	return fmt.Sprintf("lock the account %s and end its sessions", s.Username)
 }
 
 // ParseSSHKeySHA256Fingerprint validates an OpenSSH SHA-256 key fingerprint ("SHA256:<base64-43>" or 64-hex SHA-256)
@@ -434,10 +433,7 @@ func (s AccountQuarantineSpec) ArgvPreview() [][]string {
 			{"kyuu-internal:quarantine-authorized-key", s.EffectiveAuthorizedKeysPath(), canonFP},
 		}
 	}
-	return [][]string{
-		{BinUsermod, "-L", s.Username},
-		{BinPkill, "-KILL", "-u", s.Username},
-	}
+	return [][]string{{"contain.sh", "lock=" + s.Username}}
 }
 
 func (s AccountQuarantineSpec) RollbackArgvPreview() [][]string {
@@ -447,9 +443,7 @@ func (s AccountQuarantineSpec) RollbackArgvPreview() [][]string {
 			{"kyuu-internal:restore-authorized-key", s.EffectiveAuthorizedKeysPath(), canonFP},
 		}
 	}
-	return [][]string{
-		{BinUsermod, "-U", s.Username},
-	}
+	return [][]string{{"rollback.sh"}}
 }
 
 // BundleMeta carries incident provenance headers embedded into generated emergency scripts.
@@ -519,10 +513,17 @@ func RenderEmergencyBundle(outDir string, policy Policy, specs []ActionSpec, met
 		containBuf.WriteString("# No approved containment actions to execute.\nexit 0\n")
 		rollbackBuf.WriteString("# No containment actions to roll back.\nexit 0\n")
 	} else {
+		locks := slices.ContainsFunc(specs, func(s ActionSpec) bool { return s.Kind() == ActionLockUserSession })
+		if locks {
+			containBuf.WriteString(accountFunctions)
+		}
 		for idx, spec := range specs {
 			fmt.Fprintf(&containBuf, "# [%d] %s\n", idx+1, sanitizeComment(spec.Summary()))
 			renderSpecContainCommands(&containBuf, spec)
 			containBuf.WriteString("\n")
+		}
+		if locks {
+			containBuf.WriteString("exit \"$status\"\n")
 		}
 		// Rollback executes in reverse LIFO order.
 		for idx := len(specs) - 1; idx >= 0; idx-- {
@@ -602,14 +603,12 @@ func renderSpecContainCommands(b *strings.Builder, spec ActionSpec) {
 		fmt.Fprintf(b, "  /bin/mv -f %s %s\n", posixQuote(tmpPath), posixQuote(authPath))
 		b.WriteString("fi\n")
 		return
+	} else if ok {
+		renderLockCommands(b, acct.Username)
+		return
 	}
 
 	for _, argv := range spec.ArgvPreview() {
-		if acct, ok := spec.(AccountQuarantineSpec); ok && acct.Operation == AccountOpLockSession && len(argv) > 0 && argv[0] == BinPkill {
-			// pkill exits 1 if the locked user has zero active processes; tolerate no-match cleanly.
-			b.WriteString(joinQuotedArgv(argv) + " || true\n")
-			continue
-		}
 		b.WriteString(joinQuotedArgv(argv) + "\n")
 	}
 }
@@ -622,6 +621,9 @@ func renderSpecRollbackCommands(b *strings.Builder, spec ActionSpec) {
 		fmt.Fprintf(b, "if [ -f %s ]; then\n", posixQuote(bakPath))
 		fmt.Fprintf(b, "  /bin/mv -f %s %s\n", posixQuote(bakPath), posixQuote(authPath))
 		b.WriteString("fi\n")
+		return
+	} else if ok {
+		renderUnlockCommands(b, acct.Username)
 		return
 	}
 

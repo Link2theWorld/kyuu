@@ -201,8 +201,16 @@ func TestV4Defend_ZeroConfig_CleanDemoFixture_PostureAndL2Topology(t *testing.T)
 	}
 }
 
+// runOn makes the prepared host in dir the machine KYUU runs on.
+func runOn(t *testing.T, dir string) {
+	t.Helper()
+	t.Cleanup(func() { hostRoot = "/" })
+	hostRoot = dir
+}
+
 func TestV4Defend_CompromisedForensicFixture_AutoEscalation_Seal_AutoContain_Rollback_AndLedger(t *testing.T) {
 	compDir, plantedSecrets := buildV4CompromisedHostFixture(t)
+	runOn(t, compDir)
 	stateDir := t.TempDir()
 	forensicsDir := filepath.Join(stateDir, "evidence-bags")
 
@@ -560,6 +568,7 @@ func (m *recordingMockLLMClient) Complete(_ context.Context, req llm.CompletionR
 
 func TestV4Defend_MockLLM_TwoLayerRedaction_AndNoLLMParity(t *testing.T) {
 	compDir, plantedSecrets := buildV4CompromisedHostFixture(t)
+	runOn(t, compDir)
 	fixedNow := time.Date(2026, 12, 9, 12, 30, 0, 0, time.UTC)
 
 	// 1. Run with recording mock LLM client.
@@ -763,12 +772,26 @@ func TestV4AgentlessSSH_AndServeIntrusionAutoFreezeAndContain(t *testing.T) {
 		t.Fatalf("expected SSH compromise auto-escalation + sealed bundle, got mode=%s bundle=%v",
 			sshRes.Report.FinalMode, sshRes.Report.ForensicBundle)
 	}
-	if !sshMem.IsIPBlocked("198.51.100.99") {
-		t.Fatalf("expected SSH C2 IP 198.51.100.99 blocked, events=%v", sshMem.Events())
+	if ev := sshMem.Events(); len(ev) != 0 {
+		t.Fatalf("a break-in on another server changed the machine KYUU runs on: %v", ev)
+	}
+	blocks := 0
+	for _, a := range sshRes.Report.Containment.Actions {
+		if a.Kind != string(containment.ActionBlockSourceIP) {
+			continue // the account is root, which is refused before that
+		}
+		blocks++
+		if a.Status != string(containment.StatusDrafted) || !strings.Contains(a.Reason, "KYUU does not run on") {
+			t.Errorf("%s %s: status %s, reason %q", a.Kind, a.Target, a.Status, a.Reason)
+		}
+	}
+	if blocks == 0 {
+		t.Errorf("the report does not name the block: %+v", sshRes.Report.Containment)
 	}
 
 	// Part 2: Verify `kyuu serve` Canary INTRUSION Auto-Freeze & Auto-Contain Hook end-to-end!
 	compDir, _ := buildV4CompromisedHostFixture(t)
+	runOn(t, compDir)
 	serveDir := t.TempDir()
 	cfgPath := filepath.Join(serveDir, "kyuu.yaml")
 	forensicsDir := filepath.Join(serveDir, "serve-forensics")
@@ -1047,5 +1070,20 @@ func TestV4EphemeralLLMKey_DockerProxyForensics_AndAntiLockoutGuard(t *testing.T
 	if !foundContainerTamper {
 		t.Fatalf("expected %s finding from docker-socket-proxy webshell diff, got %+v",
 			forensics.RuleContainerLayerTamperID, capRes.Findings)
+	}
+}
+
+func TestContainmentTargetIsDecidedByTheConnection(t *testing.T) {
+	cfg := &core.Config{Targets: []core.TargetConfig{
+		{ID: "local", Type: core.TargetTypeSSH, Host: "203.0.113.25"},
+		{ID: "this-one", Type: core.TargetTypeLocal, LocalRoot: "/"},
+		{ID: "mounted", Type: core.TargetTypeLocal, LocalRoot: "/mnt/backup"},
+		{ID: "copy", Type: core.TargetTypeFixture, FixturePath: "/srv/copy"},
+	}}
+	r := &IntrusionAutoResponder{cfg: cfg}
+	for id, here := range map[string]bool{"local": false, "this-one": true, "mounted": false, "copy": false, "web-9.example.com": false} {
+		if got := containmentTarget(id, r.resolveAlertTargetSpec(id, id)); got.Here != here || got.ID != id {
+			t.Errorf("%s: %+v, want here %t", id, got, here)
+		}
 	}
 }

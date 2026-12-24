@@ -100,7 +100,7 @@ func TestForensicFreezeStrictlyBeforeContainment(t *testing.T) {
 		},
 	}
 
-	outcome, err := eng.RespondToCriticalFindings(ctx, "prod-node-01", findings)
+	outcome, err := eng.RespondToCriticalFindings(ctx, Target{ID: "prod-node-01", Here: true}, findings)
 	if err != nil {
 		t.Fatalf("RespondToCriticalFindings: %v", err)
 	}
@@ -111,14 +111,14 @@ func TestForensicFreezeStrictlyBeforeContainment(t *testing.T) {
 		t.Fatalf("merkle root mismatch: got %q, want %q", outcome.FreezeReceipt.MerkleRoot, wantMerkle)
 	}
 
-	if len(callOrder) != 4 {
-		t.Fatalf("expected 4 ordered calls (1 freeze + 3 driver actions), got %v", callOrder)
+	if len(callOrder) != 3 {
+		t.Fatalf("expected 3 ordered calls (1 freeze + 2 driver actions), got %v", callOrder)
 	}
 	if callOrder[0] != "forensic_freeze:critical_findings" {
 		t.Fatalf("INVARIANT VIOLATION: forensic freeze must execute first, got order %v", callOrder)
 	}
-	if !mem.IsIPBlocked("198.51.100.77") || !mem.IsContainerPaused("webapp-worker-01") || !mem.IsUserLocked("compromised_svc") {
-		t.Fatalf("expected all 3 containment actions applied in memory drivers")
+	if !mem.IsIPBlocked("198.51.100.77") || !mem.IsContainerPaused("webapp-worker-01") {
+		t.Fatalf("expected both containment actions applied in memory drivers")
 	}
 
 	// Subtest: Freeze failure MUST halt before any mutation when RequireForensicFreeze=true.
@@ -147,7 +147,7 @@ func TestForensicFreezeStrictlyBeforeContainment(t *testing.T) {
 			SourceVerified: true,
 		},
 	}
-	_, err = failEng.RespondToIntrusion(ctx, alert)
+	_, err = failEng.RespondToIntrusion(ctx, Target{Here: true}, alert)
 	if !errors.Is(err, ErrForensicFreezeFailed) {
 		t.Fatalf("expected ErrForensicFreezeFailed, got %v", err)
 	}
@@ -165,7 +165,7 @@ func TestForensicFreezeStrictlyBeforeContainment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEngine(nilFreezerEng): %v", err)
 	}
-	_, err = nilFreezerEng.RespondToIntrusion(ctx, alert)
+	_, err = nilFreezerEng.RespondToIntrusion(ctx, Target{Here: true}, alert)
 	if !errors.Is(err, ErrForensicFreezerRequired) {
 		t.Fatalf("expected ErrForensicFreezerRequired, got %v", err)
 	}
@@ -185,7 +185,7 @@ func TestForensicFreezeStrictlyBeforeContainment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEngine(overrideEng): %v", err)
 	}
-	overrideOut, err := overrideEng.RespondToIntrusion(ctx, alert)
+	overrideOut, err := overrideEng.RespondToIntrusion(ctx, Target{Here: true}, alert)
 	if err != nil {
 		t.Fatalf("expected override containment to succeed, got %v", err)
 	}
@@ -272,16 +272,6 @@ func TestAntiLockoutSafetyGuards(t *testing.T) {
 		})
 	}
 
-	// Verify AllowSystemUIDQuarantine override allows non-zero system UID, but STILL blocks UID 0!
-	sysOverridePolicy := policy
-	sysOverridePolicy.AllowSystemUIDQuarantine = true
-	if err := (AccountQuarantineSpec{Username: "svc_app", UID: &uidSystem, Operation: AccountOpLockSession}).Validate(sysOverridePolicy); err != nil {
-		t.Fatalf("expected AllowSystemUIDQuarantine to permit UID 499 svc_app, got %v", err)
-	}
-	if err := (AccountQuarantineSpec{Username: "toor_alias", UID: &uidZero, Operation: AccountOpLockSession}).Validate(sysOverridePolicy); !errors.Is(err, ErrProtectedUser) {
-		t.Fatalf("UID 0 must ALWAYS remain protected even when AllowSystemUIDQuarantine=true, got %v", err)
-	}
-
 	// 3. Protected containers (kyuu*, *docker-socket-proxy*, operator patterns, and ContainerName cross-check).
 	blockedContainerCases := []ContainerActionSpec{
 		{ContainerID: "kyuu-agent", Operation: ContainerOpPause},
@@ -328,7 +318,7 @@ func TestAntiLockoutSafetyGuards(t *testing.T) {
 			},
 		},
 	}
-	out, err := eng.RespondToIntrusion(context.Background(), spoofAlert)
+	out, err := eng.RespondToIntrusion(context.Background(), Target{Here: true}, spoofAlert)
 	if err != nil {
 		t.Fatalf("RespondToIntrusion(spoofAlert): %v", err)
 	}
@@ -346,7 +336,7 @@ func TestAntiLockoutSafetyGuards(t *testing.T) {
 			SourceVerified: true,
 		},
 	}
-	outLoop, err := eng.RespondToIntrusion(context.Background(), loopbackAlert)
+	outLoop, err := eng.RespondToIntrusion(context.Background(), Target{Here: true}, loopbackAlert)
 	if err != nil {
 		t.Fatalf("RespondToIntrusion(loopbackAlert): %v", err)
 	}
@@ -422,7 +412,7 @@ func TestZeroShellInjectionAndMetacharacterRejection(t *testing.T) {
 		},
 	}
 
-	out, err := eng.RespondToCriticalFindings(context.Background(), "host-1", []core.Finding{injectedFinding})
+	out, err := eng.RespondToCriticalFindings(context.Background(), Target{ID: "host-1", Here: true}, []core.Finding{injectedFinding})
 	if err != nil {
 		t.Fatalf("RespondToCriticalFindings: %v", err)
 	}
@@ -504,7 +494,7 @@ func TestModesObserveDryRunAutoContainAndBundle0700(t *testing.T) {
 				t.Fatalf("NewEngine: %v", err)
 			}
 
-			out, err := eng.RespondToIntrusion(ctx, alert)
+			out, err := eng.RespondToIntrusion(ctx, Target{Here: true}, alert)
 			if err != nil {
 				t.Fatalf("RespondToIntrusion: %v", err)
 			}
@@ -582,7 +572,7 @@ func TestTTLExpiryRevocationAndManualRollback(t *testing.T) {
 		t.Fatalf("NewEngine: %v", err)
 	}
 
-	out, err := eng.ExecuteActions(ctx, "node-ttl", "active C2 & rogue container", []ActionSpec{
+	out, err := eng.ExecuteActions(ctx, Target{ID: "node-ttl", Here: true}, "active C2 & rogue container", []ActionSpec{
 		BlockIPSpec{IP: "203.0.113.77", TTL: 2 * time.Hour, UseCloudflareEdge: true},
 		ContainerActionSpec{ContainerID: "rogue-worker-2", Operation: ContainerOpNetworkDisconnect, Networks: []string{"app_net"}},
 	})
@@ -677,7 +667,7 @@ func TestLocalArgvDriversAndPureGoSSHKeyQuarantine(t *testing.T) {
 	recRunner := NewRecordingCommandRunner()
 	fw := NewLocalFirewallDriver(p, recRunner)
 	ct := NewLocalContainerDriver(p, recRunner)
-	ac := NewLocalAccountDriver(p, recRunner)
+	ac := NewLocalAccountDriver(p)
 
 	// 1. IPv6 block & unblock via /sbin/ip6tables argv.
 	v6Spec := BlockIPSpec{IP: "2001:db8::dead:beef", TTL: time.Hour, Direction: DirectionIngress}
@@ -699,25 +689,15 @@ func TestLocalArgvDriversAndPureGoSSHKeyQuarantine(t *testing.T) {
 		t.Fatalf("LocalContainerDriver.RestoreContainer: %v", err)
 	}
 
-	// 3. POSIX user lock & unlock via /usr/sbin/usermod and /usr/bin/pkill argv.
-	uSpec := AccountQuarantineSpec{Username: "attacker_acct", Operation: AccountOpLockSession}
-	uRec, err := ac.QuarantineAccount(ctx, uSpec)
-	if err != nil {
-		t.Fatalf("LocalAccountDriver.QuarantineAccount(lock): %v", err)
-	}
-	if err := ac.RestoreAccount(ctx, uSpec, uRec); err != nil {
-		t.Fatalf("LocalAccountDriver.RestoreAccount(unlock): %v", err)
-	}
-
 	cmds := recRunner.Commands()
-	if len(cmds) != 7 {
-		t.Fatalf("expected 7 recorded argv calls, got %d: %+v", len(cmds), cmds)
+	if len(cmds) != 4 {
+		t.Fatalf("expected 4 recorded argv calls, got %d: %+v", len(cmds), cmds)
 	}
-	if cmds[0].Binary != BinIP6Tables || cmds[2].Binary != BinDocker || cmds[4].Binary != BinUsermod || cmds[5].Binary != BinPkill {
+	if cmds[0].Binary != BinIP6Tables || cmds[2].Binary != BinDocker {
 		t.Fatalf("unexpected argv binaries: %+v", cmds)
 	}
 
-	// 4. Pure-Go SSH key quarantine & byte-exact restoration on a temp authorized_keys file.
+	// 3. Pure-Go SSH key quarantine & byte-exact restoration on a temp authorized_keys file.
 	goodLine, _, _ := makeSSHKeyFixture("innocent-operator-ed25519-pubkey", "ops@workstation")
 	rogueLine, _, rogueHexFP := makeSSHKeyFixture("rogue-implant-ed25519-pubkey-999", "backdoor; rm -rf /")
 	originalContent := "# Managed keys\n" + goodLine + "\n" + rogueLine + "\n"
@@ -797,7 +777,7 @@ func TestTriggerEligibilityAndCloudflareEdgeAdapter(t *testing.T) {
 		{ID: "a5", Severity: core.RiskHigh, Event: core.TrapTriggerEvent{SourceIP: "198.51.100.2"}},
 	}
 	for _, al := range ineligibleAlerts {
-		out, err := eng.RespondToIntrusion(ctx, al)
+		out, err := eng.RespondToIntrusion(ctx, Target{Here: true}, al)
 		if err != nil {
 			t.Fatalf("RespondToIntrusion(%s): %v", al.ID, err)
 		}
@@ -821,7 +801,7 @@ func TestTriggerEligibilityAndCloudflareEdgeAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEngine(engCrit): %v", err)
 	}
-	ndayOut, err := engCrit.RespondToCriticalFindings(ctx, "host-1", []core.Finding{
+	ndayOut, err := engCrit.RespondToCriticalFindings(ctx, Target{ID: "host-1", Here: true}, []core.Finding{
 		{ID: "nday-1", RuleID: "NDAY-01", Module: "nday", Severity: core.RiskCritical, Title: "Outdated OpenSSL package"},
 	})
 	if err != nil || ndayOut.Eligible {
@@ -909,7 +889,7 @@ func TestCloudflareEdgeQueuedApprovalIsNotReportedAsApplied(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	out, err := eng.ExecuteActions(ctx, "node-edge", "active C2", []ActionSpec{
+	out, err := eng.ExecuteActions(ctx, Target{ID: "node-edge", Here: true}, "active C2", []ActionSpec{
 		BlockIPSpec{IP: "198.51.100.123", TTL: 2 * time.Hour, UseCloudflareEdge: true},
 	})
 	if err != nil {
@@ -973,7 +953,6 @@ func TestDeterministicBundleRenderingAndMixedGuardFiltering(t *testing.T) {
 		t.Fatalf("RenderEmergencyBundle must be 100%% deterministic across invocations")
 	}
 	if !strings.Contains(b1.ContainScript, "KYUU_QUARANTINED:"+sshFP) ||
-		!strings.Contains(b1.ContainScript, "'/usr/bin/pkill' '-KILL' '-u' 'rogue_guest' || true") ||
 		!strings.Contains(b1.RollbackScript, "'/usr/bin/docker' 'network' 'connect' 'backend' 'compromised-worker-9'") {
 		t.Fatalf("missing expected deterministic script lines:\nCONTAIN:\n%s\nROLLBACK:\n%s", b1.ContainScript, b1.RollbackScript)
 	}
@@ -997,7 +976,7 @@ func TestDeterministicBundleRenderingAndMixedGuardFiltering(t *testing.T) {
 		t.Fatalf("NewEngine: %v", err)
 	}
 
-	mixedOut, err := eng.RespondToCriticalFindings(ctx, "prod-mixed", []core.Finding{
+	mixedOut, err := eng.RespondToCriticalFindings(ctx, Target{ID: "prod-mixed", Here: true}, []core.Finding{
 		{
 			ID:       "f-mixed-1",
 			RuleID:   "forensics.suspicious_shell_lineage",
@@ -1039,7 +1018,7 @@ func TestDeterministicBundleRenderingAndMixedGuardFiltering(t *testing.T) {
 	if rejectedCount != 2 || executedCount != 2 {
 		t.Fatalf("expected 2 rejected (root, kyuu-sensor) and 2 executed (IP, worker-9), got %+v", mixedOut.Actions)
 	}
-	if !mem.IsIPBlocked("198.51.100.199") || !mem.IsContainerIsolated("compromised-worker-9") || mem.IsUserLocked("root") {
+	if !mem.IsIPBlocked("198.51.100.199") || !mem.IsContainerIsolated("compromised-worker-9") {
 		t.Fatalf("unexpected memory driver state after mixed batch")
 	}
 }
