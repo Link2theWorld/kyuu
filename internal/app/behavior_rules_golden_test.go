@@ -11,11 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Link2theWorld/kyuu/internal/cloudflare"
 	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/security"
@@ -25,12 +27,13 @@ const behaviorTestZone = "zone-test"
 
 var behaviorTestNow = time.Date(2026, 4, 20, 16, 0, 0, 0, time.UTC)
 
-// fakeCloudflare is an httptest stand-in for the Rulesets API. It keeps rules in memory and logs writes.
+// fakeCloudflare is an httptest stand-in for the Rulesets API. It keeps rules in memory and logs writes. The zone
+// starts with a ruleset for custom rules and with none for rate limits.
 type fakeCloudflare struct {
 	mu     sync.Mutex
 	srv    *httptest.Server
 	nextID int
-	rules  []map[string]any
+	rules  map[string][]map[string]any // by ruleset ID, which is the phase
 	writes []string
 	reject int // HTTP status returned to writes when non-zero
 
@@ -42,7 +45,7 @@ type fakeCloudflare struct {
 
 func newFakeCloudflare(t *testing.T) *fakeCloudflare {
 	t.Helper()
-	f := &fakeCloudflare{}
+	f := &fakeCloudflare{rules: map[string][]map[string]any{cloudflare.WAFPhaseCustom: {}}}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
 	return f
@@ -65,7 +68,6 @@ func (f *fakeCloudflare) serve(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	raw, _ := io.ReadAll(r.Body)
 	w.Header().Set("Content-Type", "application/json")
-	custom := strings.Contains(r.URL.Path, "http_request_firewall_custom") || strings.Contains(r.URL.Path, "/rulesets/rs_1/rules/")
 	if r.Method != http.MethodGet {
 		f.writes = append(f.writes, fmt.Sprintf("%s %s %s", r.Method, r.URL.Path, raw))
 		if f.reject != 0 {
@@ -80,48 +82,51 @@ func (f *fakeCloudflare) serve(w http.ResponseWriter, r *http.Request) {
 			w = httptest.NewRecorder()
 		}
 	}
-	switch {
-	case r.Method == http.MethodGet && !custom:
-		http.NotFound(w, r)
-	case r.Method == http.MethodGet:
-		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{"id": "rs_1", "rules": f.rules}})
-	case r.Method == http.MethodPost:
-		var body map[string]any
-		_ = json.Unmarshal(raw, &body)
+	var body map[string]any
+	_ = json.Unmarshal(raw, &body)
+	add := func(phase string, rule map[string]any) {
 		f.nextID++
-		body["id"] = fmt.Sprintf("cf_rule_%d", f.nextID)
-		f.rules = append(f.rules, body)
-		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{"id": "rs_1", "rules": f.rules}})
-	case r.Method == http.MethodPatch:
-		id := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
-		var body map[string]any
-		_ = json.Unmarshal(raw, &body)
-		body["id"] = id
-		for i := range f.rules {
-			if f.rules[i]["id"] == id {
-				f.rules[i] = body
-			}
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{}})
-	case r.Method == http.MethodDelete:
-		id := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
-		kept := f.rules[:0]
-		for _, rule := range f.rules {
-			if rule["id"] != id {
-				kept = append(kept, rule)
-			}
-		}
-		f.rules = kept
-		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{}})
-	default:
-		http.NotFound(w, r)
+		rule["id"] = fmt.Sprintf("cf_rule_%d", f.nextID)
+		f.rules[phase] = append(f.rules[phase], rule)
 	}
+	// Only the calls that https://developers.cloudflare.com/ruleset-engine/rulesets-api/ describes exist.
+	_, path, inZone := strings.Cut(r.URL.Path, "/rulesets")
+	entrypoint, isEntrypoint := strings.CutSuffix(path, "/entrypoint")
+	set, ruleID, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/rules")
+	ruleID = strings.TrimPrefix(ruleID, "/")
+	at := slices.IndexFunc(f.rules[set], func(rule map[string]any) bool { return rule["id"] == ruleID })
+	switch {
+	case !inZone:
+		http.NotFound(w, r)
+		return
+	case r.Method == http.MethodGet && isEntrypoint:
+		set = strings.TrimPrefix(entrypoint, "/phases/")
+	case r.Method == http.MethodPost && path == "":
+		set = fmt.Sprint(body["phase"])
+		for _, rule := range body["rules"].([]any) {
+			add(set, rule.(map[string]any))
+		}
+	case r.Method == http.MethodPost && f.rules[set] != nil && ruleID == "":
+		add(set, body)
+	case r.Method == http.MethodPatch && at >= 0:
+		body["id"] = ruleID
+		f.rules[set][at] = body
+	case r.Method == http.MethodDelete && at >= 0:
+		f.rules[set] = slices.Delete(f.rules[set], at, at+1)
+	default:
+		set = ""
+	}
+	if f.rules[set] == nil {
+		http.NotFound(w, r)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{"id": set, "rules": f.rules[set]}})
 }
 
 func (f *fakeCloudflare) snapshot() (rules []map[string]any, writes []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]map[string]any(nil), f.rules...), append([]string(nil), f.writes...)
+	return append(slices.Clone(f.rules[cloudflare.WAFPhaseCustom]), f.rules[cloudflare.WAFPhaseRateLimit]...), slices.Clone(f.writes)
 }
 
 // behaviorTestConfig writes a config whose Cloudflare API is the fake and returns its path.

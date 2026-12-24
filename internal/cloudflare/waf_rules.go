@@ -1378,10 +1378,9 @@ func hexNibbleClass(lo, hi byte) string {
 
 // ParseKYUUWAFDescription extracts request_id and expiry timestamp from a KYUU-managed Cloudflare rule description.
 func ParseKYUUWAFDescription(desc string) (managed bool, requestID string, expiresAt *time.Time) {
-	if !strings.Contains(desc, "KYUU ") {
+	if !strings.HasPrefix(desc, "KYUU ") {
 		return false, "", nil
 	}
-	managed = true
 	for _, field := range strings.Fields(desc) {
 		if strings.HasPrefix(field, "req=") {
 			requestID = strings.TrimPrefix(field, "req=")
@@ -1392,7 +1391,7 @@ func ParseKYUUWAFDescription(desc string) (managed bool, requestID string, expir
 			}
 		}
 	}
-	return managed, requestID, expiresAt
+	return requestID != "", requestID, expiresAt
 }
 
 // canonicalWAFHeaderName formats a validated lowercase HTTP header name into standard title/acronym form

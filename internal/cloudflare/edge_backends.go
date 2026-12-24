@@ -160,7 +160,7 @@ func (g *WAFApprovalGate) edgeAPIWithResultInfo(ctx context.Context, token, verb
 	}
 	defer resp.Body.Close()
 	var env cfEnvelope[json.RawMessage]
-	decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&env)
+	decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&env)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || decodeErr == nil && !env.Success {
 		e := &edgeAPIError{status: resp.StatusCode}
 		if len(env.Errors) > 0 {
