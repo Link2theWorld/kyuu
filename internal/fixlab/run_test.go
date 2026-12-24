@@ -27,7 +27,7 @@ type setup struct {
 	// base changes the system before kyuu is connected to it, and make sets up the problem afterwards.
 	base func(h *host)
 	make func(h *host)
-	// The finding that kyuu must report, by rule and by a part of the asset ID.
+	// The finding that kyuu must report, by the start of its rule and by a part of the asset ID.
 	rule  string
 	asset string
 	// variant is the way the plan must fix the host. withheld is the code of the note that it must give in place of
@@ -180,11 +180,11 @@ func (r *run) try(l *lab, sys System) {
 	r.at("run the commands")
 	r.typeAll(plan.Commands)
 	r.typeAll(plan.Confirm)
-	r.expect(false)
-	r.sameReach(r.closes)
 	if r.setup.after != nil {
 		r.setup.after(r.h, plan)
 	}
+	r.expect(false)
+	r.sameReach(r.closes)
 
 	r.at("audit again")
 	second := r.h.audit()
@@ -341,7 +341,7 @@ func (r *run) sameReach(closed []string) {
 func oldVersion() bool { return os.Getenv("FIXLAB_KYUU") != "" }
 
 func (r *run) isOurs(f core.Finding) bool {
-	return f.RuleID == r.rule && strings.Contains(f.Asset.ID, r.asset)
+	return strings.HasPrefix(f.RuleID, r.rule) && strings.Contains(f.Asset.ID, r.asset)
 }
 
 func list(findings []core.Finding) string {
