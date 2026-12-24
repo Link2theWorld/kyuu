@@ -324,7 +324,7 @@ type EnforcementStatus string
 
 const (
 	EnforcementPending         EnforcementStatus = "pending"
-	EnforcementApplying        EnforcementStatus = "applying" // approved; the rule write is not confirmed yet
+	EnforcementApplying        EnforcementStatus = "applying" // sent; not confirmed yet
 	EnforcementActive          EnforcementStatus = "active"
 	EnforcementDrafted         EnforcementStatus = "drafted"
 	EnforcementSimulated       EnforcementStatus = "simulated"
@@ -366,11 +366,33 @@ type EnforcementRecord struct {
 	RenewedAt *time.Time `json:"renewed_at,omitempty"`
 	// RuleTTL is the lifetime asked for when the action was queued. Zero means default_ttl.
 	RuleTTL time.Duration `json:"rule_ttl,omitempty"`
+	// Undo is set while the action is being ended. Until every channel has confirmed, the action keeps its status.
+	Undo *EnforcementUndo `json:"undo,omitempty"`
+}
+
+// Open reports whether something of the action can be in effect. An action that was sent and never confirmed counts.
+func (r EnforcementRecord) Open() bool {
+	return r.Status == EnforcementApplying || r.Status == EnforcementActive
+}
+
+// EnforcementUndo is the end of an action that some channel has not confirmed yet.
+type EnforcementUndo struct {
+	// Status is the status of the action once it is gone everywhere: expired, rolled_back or failed.
+	Status EnforcementStatus `json:"status"`
+	Actor  string            `json:"actor"`
+	Why    string            `json:"why"`
+	// Error stays on the closed record.
+	Error string `json:"error,omitempty"`
+	// QuietUntil is how long the same action is not started again by itself.
+	QuietUntil *time.Time `json:"quiet_until,omitempty"`
+	// Gone lists the channels on which nothing is left.
+	Gone []string `json:"gone,omitempty"`
 }
 
 // EnforcementFilter selects enforcement records.
 type EnforcementFilter struct {
 	Statuses []EnforcementStatus
+	ID       string
 	Key      string
 	Limit    int
 }

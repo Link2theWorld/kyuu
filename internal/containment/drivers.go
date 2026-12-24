@@ -496,6 +496,7 @@ func (a *CloudflareEdgeAdapter) MitigateIP(ctx context.Context, spec BlockIPSpec
 	}
 	now := time.Now().UTC()
 	req, err := a.Gate.CreateRequest(cloudflare.WAFMitigationRequest{
+		RequestID:   spec.RequestID,
 		SourceIP:    spec.CanonicalIP(),
 		Action:      spec.EffectiveCloudflareAction(),
 		Reason:      spec.Reason,
@@ -550,28 +551,45 @@ func (a *CloudflareEdgeAdapter) MitigateIP(ctx context.Context, spec BlockIPSpec
 	}, nil
 }
 
+// RevokeIP returns nil only when the rule is gone. Without the ID of the rule in the receipt it goes by spec.RequestID.
 func (a *CloudflareEdgeAdapter) RevokeIP(ctx context.Context, spec BlockIPSpec, receipt DriverReceipt) error {
 	if a.RevokeHook != nil {
 		return a.RevokeHook(ctx, spec.CanonicalIP(), receipt.Metadata["rule_id"])
 	}
-	if a.Gate != nil && a.Gate.Enabled() && receipt.Metadata["rule_id"] != "" && (receipt.Metadata["ruleset_id"] != "" || receipt.Metadata["list_id"] != "") {
-		return a.Gate.Revoke(ctx, cloudflare.WAFAppliedRule{
-			RequestID:     receipt.Metadata["request_id"],
-			ZoneID:        receipt.Metadata["zone_id"],
-			RulesetID:     receipt.Metadata["ruleset_id"],
-			RuleID:        receipt.Metadata["rule_id"],
-			SourceIP:      spec.CanonicalIP(),
-			Action:        cloudflare.WAFAction(receipt.Metadata["action"]),
-			ListID:        receipt.Metadata["list_id"],
-			ListAccountID: receipt.Metadata["list_account_id"],
-		}, firstNonEmpty(a.PolicyApprover, "kyuu-containment"))
+	if a.Gate == nil || !a.Gate.Enabled() {
+		return cloudflare.ErrWAFActionDisabled
 	}
-	if a.Gate != nil && a.Gate.Enabled() {
-		// Force expiry check at current time if rule has expired; custom revocation hook handles immediate manual delete.
-		_, err := a.Gate.RevokeExpired(ctx, time.Now().UTC())
-		return err
+	rule := cloudflare.WAFAppliedRule{
+		RequestID:     firstNonEmpty(receipt.Metadata["request_id"], spec.RequestID),
+		ZoneID:        receipt.Metadata["zone_id"],
+		RulesetID:     receipt.Metadata["ruleset_id"],
+		RuleID:        receipt.Metadata["rule_id"],
+		SourceIP:      spec.CanonicalIP(),
+		Action:        cloudflare.WAFAction(receipt.Metadata["action"]),
+		ListID:        receipt.Metadata["list_id"],
+		ListAccountID: receipt.Metadata["list_account_id"],
 	}
-	return nil
+	if rule.RuleID == "" {
+		if rule.RequestID == "" {
+			return errors.New("containment: the receipt names no edge rule")
+		}
+		found := false
+		for _, r := range a.Gate.AppliedRules() {
+			if r.RequestID == rule.RequestID {
+				rule, found = r, true
+			}
+		}
+		if !found {
+			live, ok, err := a.Gate.FindRule(ctx, "", cloudflare.WAFPhaseCustom, func(r cloudflare.WAFLiveRule) bool {
+				return r.KYUUManaged && r.RequestID == rule.RequestID
+			})
+			if err != nil || !ok {
+				return err
+			}
+			rule.ZoneID, rule.RulesetID, rule.RuleID, rule.Action = live.ZoneID, live.RulesetID, live.RuleID, live.Action
+		}
+	}
+	return a.Gate.Revoke(ctx, rule, firstNonEmpty(a.PolicyApprover, "kyuu-containment"))
 }
 
 // RecordedDriverEvent captures an ordered operation across in-memory mock drivers.

@@ -410,6 +410,8 @@ func renderEnforcementOutcome(o containment.EnforcementOutcome) string {
 		return fmt.Sprintf(" KYUU enforce · approval needed · %s %s · %s · %s · kyuu enforce approve %s", r.Kind, r.Subject, where, r.Reason, r.ID)
 	case containment.EventFailed:
 		return fmt.Sprintf(" KYUU enforce · failed · %s %s · %s · %s", r.Kind, r.Subject, where, r.ID)
+	case containment.EventUnconfirmed:
+		return fmt.Sprintf(" KYUU enforce · no answer · %s %s · %s · looked up again every minute · %s", r.Kind, r.Subject, where, r.ID)
 	default:
 		return fmt.Sprintf(" KYUU enforce · %s · %s %s · %s · %s", strings.ReplaceAll(o.Event, "_", " "), r.Kind, r.Subject, where, r.ID)
 	}

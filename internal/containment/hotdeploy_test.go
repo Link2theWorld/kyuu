@@ -300,11 +300,10 @@ func TestHotDeployControllerEndToEndWAFAndFirewall(t *testing.T) {
 		t.Fatalf("RollbackAction firewall: %+v err=%v", rbFW, err)
 	}
 
-	// Advance clock past 2h TTL -> ExpireDue revokes local Nginx WAF rule.
+	// Advance clock past 2h TTL -> ExpireWAF revokes local Nginx WAF rule.
 	now = now.Add(3 * time.Hour)
-	expRep, err := ctrl.ExpireDue(ctx, now)
-	if err != nil || len(expRep.ExpiredLocalWAF) != 1 {
-		t.Fatalf("ExpireDue: %+v err=%v", expRep, err)
+	if expRep := ctrl.ExpireWAF(ctx, now); len(expRep.Errors) != 0 || len(expRep.ExpiredLocalWAF) != 1 {
+		t.Fatalf("ExpireWAF: %+v", expRep)
 	}
 
 	if err := ledger.Verify(); err != nil {
@@ -567,7 +566,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 		t.Fatalf("PreviousRateLimit was not restored on rollback: %+v", restoredRL)
 	}
 
-	// 5. ExpireDue MUST NOT double-revoke Cloudflare/LocalWAF or write spurious hotdeploy.rollback!
+	// 5. ExpireWAF MUST NOT double-revoke Cloudflare/LocalWAF or write spurious hotdeploy.rollback!
 	cfNew, err := autoCtrl.DeployWAFRule(ctx, WAFRuleDeployRequest{
 		Spec: cloudflare.WAFRuleSpec{
 			Backend:   "cloudflare",
@@ -591,7 +590,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 		t.Fatalf("DeployWAFRule localNew: %+v err=%v", localNew, err)
 	}
 
-	// Enforcer.Approve / Rollback / ExpireDue / Off must handle ActionWAFRule records cleanly (no DecodeCandidate errors).
+	// Enforcer.Approve / Rollback / Off must handle ActionWAFRule records cleanly (no DecodeCandidate errors).
 	if _, err := enforcer.Rollback(ctx, localNew.ActionID, "op"); !errors.Is(err, ErrEnforcementInvalid) {
 		t.Fatalf("expected ErrEnforcementInvalid rolling back waf_rule via Enforcer, got %v", err)
 	}
@@ -608,9 +607,9 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 	}
 
 	now = now.Add(2 * time.Hour)
-	expRep, err := autoCtrl.ExpireDue(ctx, now)
-	if err != nil {
-		t.Fatalf("ExpireDue: %+v err=%v", expRep, err)
+	expRep := autoCtrl.ExpireWAF(ctx, now)
+	if len(expRep.Errors) != 0 {
+		t.Fatalf("ExpireWAF: %+v", expRep)
 	}
 	if len(expRep.ExpiredCloudflareWAF) != 1 || len(expRep.ExpiredLocalWAF) != 1 {
 		t.Fatalf("expected 1 expired CF and 1 expired local WAF, got %+v", expRep)
@@ -624,7 +623,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 	}
 	cfMu.Unlock()
 	if deletesAfter != 1 {
-		t.Fatalf("expected exactly 1 Cloudflare DELETE during ExpireDue (no double-revoke), got %d", deletesAfter)
+		t.Fatalf("expected exactly 1 Cloudflare DELETE during ExpireWAF (no double-revoke), got %d", deletesAfter)
 	}
 	ledgerAfter, _ := ledger.List()
 	rollbackEntriesAfter := 0
@@ -634,11 +633,11 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 		}
 	}
 	if rollbackEntriesAfter != rollbackEntriesBefore {
-		t.Fatalf("ExpireDue wrote spurious %s ledger entry", LedgerHotDeployRollback)
+		t.Fatalf("ExpireWAF wrote spurious %s ledger entry", LedgerHotDeployRollback)
 	}
 
-	// Enforcer.Off with an active ActionWAFRule in SQLite must NOT error on DecodeCandidate.
-	_, err = autoCtrl.DeployWAFRule(ctx, WAFRuleDeployRequest{
+	// An Enforcer without a WAF controller cannot remove a WAF rule, and Off says so.
+	left, err := autoCtrl.DeployWAFRule(ctx, WAFRuleDeployRequest{
 		Spec: cloudflare.WAFRuleSpec{
 			Backend:   "nginx",
 			Action:    cloudflare.WAFActionBlock,
@@ -650,8 +649,8 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 		t.Fatalf("DeployWAFRule before Off: %v", err)
 	}
 	offRep, err := enforcer.Off(ctx, "operator")
-	if err != nil || len(offRep.Errors) > 0 {
-		t.Fatalf("Enforcer.Off failed with ActionWAFRule present: rep=%+v err=%v", offRep, err)
+	if err != nil || len(offRep.Errors) != 1 || !strings.Contains(offRep.Errors[0], left.ActionID) || !strings.Contains(offRep.Errors[0], "no WAF controller") {
+		t.Fatalf("Enforcer.Off with a WAF rule in effect: rep=%+v err=%v", offRep, err)
 	}
 
 	// 6. ModeApproveOnly MUST append ledger BEFORE store PutEnforcementRecord and propagate store errors.

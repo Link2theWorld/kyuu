@@ -781,18 +781,21 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		}
 	}
 
+	// checkRT compares the servers with the records. The actions of `kyuu enforce apply` need that without any
+	// enforcement in kyuu.yaml too.
+	checkRT, err := newEnforcementRuntime(g, cfg, enforcementOptions{
+		Vault:     vault,
+		Ledger:    ledger,
+		Notifiers: reg.Notifiers(),
+		Host:      opts.EnforcementChannel,
+	})
+	if err != nil {
+		return err
+	}
+	defer checkRT.Close()
 	var enforceRT *enforcementRuntime
 	if cfg.EnforcementEnabled() {
-		enforceRT, err = newEnforcementRuntime(g, cfg, enforcementOptions{
-			Vault:     vault,
-			Ledger:    ledger,
-			Notifiers: reg.Notifiers(),
-			Host:      opts.EnforcementChannel,
-		})
-		if err != nil {
-			return err
-		}
-		defer enforceRT.Close()
+		enforceRT = checkRT
 	}
 	var (
 		dashMu  sync.RWMutex
@@ -830,9 +833,11 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			writeOut(" KYUU enforce · error · " + core.SanitizeUntrustedText(err.Error(), 240))
 		}
 	}
-	sweepEnforcement := func() {
-		if enforceRT != nil {
+	sweepEnforcement := func(ctx context.Context, findings bool) {
+		if findings && enforceRT != nil {
 			logEnforcement(enforceRT.sweep(ctx))
+		} else {
+			logEnforcement(checkRT.enforcer.ExpireDue(ctx))
 		}
 	}
 
@@ -1187,7 +1192,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			}
 			defer st.Close()
 		}
-		sweepEnforcement()
+		sweepEnforcement(ctx, true)
 		if opts.FlushRecon {
 			if err := flushRecon(true); err != nil {
 				return err
@@ -1333,13 +1338,30 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 	defer dailyTicker.Stop()
 	wafExpiryTicker := time.NewTicker(time.Minute)
 	defer wafExpiryTicker.Stop()
-	var enforceTick <-chan time.Time
-	if enforceRT != nil {
-		enforceTicker := time.NewTicker(enforceRT.sweepInterval())
-		defer enforceTicker.Stop()
-		enforceTick = enforceTicker.C
-		sweepEnforcement()
-	}
+
+	// The servers are read beside this loop, one round at a time: one that does not answer holds up nothing else.
+	sweepCtx, stopSweeps := context.WithCancel(ctx)
+	defer stopSweeps()
+	audited := make(chan struct{}, 1)
+	enforceWG.Go(func() {
+		minute := time.NewTicker(time.Minute)
+		defer minute.Stop()
+		renewals := time.NewTicker(checkRT.sweepInterval())
+		defer renewals.Stop()
+		sweepEnforcement(sweepCtx, true)
+		for {
+			select {
+			case <-sweepCtx.Done():
+				return
+			case <-minute.C:
+				sweepEnforcement(sweepCtx, false)
+			case <-renewals.C:
+				sweepEnforcement(sweepCtx, true)
+			case <-audited:
+				sweepEnforcement(sweepCtx, true)
+			}
+		}
+	})
 
 	// An audit runs beside this loop, one at a time: a server that never answers holds up neither the
 	// blocks that expire nor the end of serve.
@@ -1388,7 +1410,10 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 				autoDefSvc.SubmitFacts(ctx, cfFacts)
 			}
 		}
-		sweepEnforcement()
+		select {
+		case audited <- struct{}{}:
+		default:
+		}
 	}
 
 	shutdownAll := func() {
@@ -1427,12 +1452,10 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			if ctx.Err() == nil {
 				finishAudit(err)
 			}
-		case <-enforceTick:
-			sweepEnforcement()
 		case <-wafExpiryTicker.C:
 			sweepWAF()
 			if autoDefSvc != nil {
-				_, _ = autoDefSvc.ExpireDue(ctx)
+				_ = autoDefSvc.ExpireWAF(ctx)
 			}
 		case <-dailyTicker.C:
 			_, _ = st.PruneRetention(ctx, cfg.Storage.RetentionDays, g.nowUTC())

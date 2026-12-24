@@ -1,0 +1,613 @@
+package containment
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
+)
+
+const (
+	// checkEvery is how old the last check of a server is before the next one. `kyuu serve` asks every minute.
+	checkEvery = 50 * time.Second
+	// checkLimit and offLimit bound the work on one server. The servers do not wait for each other.
+	checkLimit = 45 * time.Second
+	offLimit   = 20 * time.Second
+	// crashedAfter is when an action whose request is still under way is taken for one that KYUU did not finish.
+	crashedAfter = 3 * time.Minute
+
+	enforcementStateCheck = "check:" // and the server
+)
+
+// ServerCheck is the last comparison of the records with the rules on a server.
+type ServerCheck struct {
+	Server string    `json:"server"`
+	Tried  time.Time `json:"tried"`
+	// Error says why the rules could not be read or corrected. The numbers are those of At, the last time they were read.
+	Error  string    `json:"error,omitempty"`
+	At     time.Time `json:"at"`
+	Ledger int       `json:"ledger"` // actions that should be in effect
+	Rules  int       `json:"rules"`  // actions that are
+	Differ int       `json:"differ"` // actions that are in one of both only
+}
+
+// Checks returns the last check of every server with a write channel. A server that was never read has no At.
+func (e *Enforcer) Checks(ctx context.Context) ([]ServerCheck, error) {
+	var out []ServerCheck
+	for _, server := range e.hostServers() {
+		raw, err := e.cfg.Store.EnforcementState(ctx, enforcementStateCheck+server)
+		if err != nil {
+			return nil, err
+		}
+		ck := ServerCheck{Server: server}
+		if raw != "" {
+			if err := json.Unmarshal([]byte(raw), &ck); err != nil {
+				return nil, fmt.Errorf("containment: check of %s: %w", server, err)
+			}
+		}
+		out = append(out, ck)
+	}
+	return out, nil
+}
+
+func (e *Enforcer) lastCheck(ctx context.Context, server string) ServerCheck {
+	ck := ServerCheck{}
+	if raw, err := e.cfg.Store.EnforcementState(ctx, enforcementStateCheck+server); err == nil {
+		_ = json.Unmarshal([]byte(raw), &ck)
+	}
+	ck.Server = server
+	return ck
+}
+
+func (e *Enforcer) saveCheck(ctx context.Context, ck ServerCheck) error {
+	raw, err := json.Marshal(ck)
+	if err != nil {
+		return err
+	}
+	return e.cfg.Store.SetEnforcementState(context.WithoutCancel(ctx), enforcementStateCheck+ck.Server, string(raw))
+}
+
+// hostServers lists the configured servers with a write channel.
+func (e *Enforcer) hostServers() []string {
+	var out []string
+	for _, t := range e.cfg.OffTargets {
+		if e.cfg.Host != nil && e.cfg.Host.Available(t) {
+			out = append(out, t)
+		}
+	}
+	return sortedUnique(out)
+}
+
+// check reads the rules on a server and compares them with the records. What is missing is added with the same ID and
+// the same expiry, what no open action asks for is removed. The rules of others are not looked at.
+func (e *Enforcer) check(ctx context.Context, server string) (rep EnforcementReport) {
+	ctx, cancel := context.WithTimeout(ctx, checkLimit)
+	defer cancel()
+	e.checked.Store(server, true)
+	ck := e.lastCheck(ctx, server)
+	before := ck.Error
+	ck.Tried, ck.Error = e.now(), ""
+	fixed := make(map[string]bool)
+	for {
+		rc, err := e.ask(ctx, server, EnforceRequest{Op: EnforceList})
+		if err != nil {
+			ck.Error = err.Error()
+			break
+		}
+		// The rules come first: an action is stored before its rules are sent, so rules without a record are not new.
+		recs, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Statuses: []core.EnforcementStatus{core.EnforcementApplying, core.EnforcementActive}})
+		if err != nil {
+			ck.Error = err.Error()
+			break
+		}
+		mode, err := e.EffectiveMode(ctx)
+		if err != nil {
+			ck.Error = err.Error()
+			break
+		}
+		fixes := e.compare(&ck, rc, recs, mode)
+		if len(fixes) == 0 {
+			break
+		}
+		for _, f := range fixes {
+			if fixed[f.id] {
+				ck.Error = f.id + ": the rules do not stay as they were put"
+				continue
+			}
+			fixed[f.id] = true
+			ev, rec, err := f.run(ctx)
+			if err != nil {
+				ck.Error = err.Error()
+			}
+			if ev != "" {
+				rep.Outcomes = append(rep.Outcomes, EnforcementOutcome{Event: ev, Record: rec})
+			}
+			if errors.Is(err, errNoAnswer) {
+				break
+			}
+		}
+		if ck.Error != "" {
+			break
+		}
+	}
+	ck.Error = core.SanitizeUntrustedText(ck.Error, 240)
+	if err := e.saveCheck(ctx, ck); err != nil {
+		rep.Errors = append(rep.Errors, server+": "+err.Error())
+	}
+	if ck.Error != "" && ck.Error != before {
+		rep.Errors = append(rep.Errors, server+": "+ck.Error)
+	}
+	return rep
+}
+
+// fix makes the server and one action agree. It returns the event to report and the record afterwards.
+type fix struct {
+	id  string
+	run func(ctx context.Context) (string, core.EnforcementRecord, error)
+}
+
+// compare counts what the records and the server have, and returns what has to be done about the difference.
+func (e *Enforcer) compare(ck *ServerCheck, rc EnforceReceipt, recs []core.EnforcementRecord, mode Mode) []fix {
+	now := e.now()
+	ck.At, ck.Ledger, ck.Rules, ck.Differ = now, 0, 0, 0
+	rules := make(map[string]HostAction, len(rc.Actions))
+	for _, a := range rc.Actions {
+		rules[a.ID] = a
+		if a.State != RulesEnded {
+			ck.Rules++
+		}
+	}
+	var fixes []fix
+	for _, rec := range recs {
+		if rec.TargetID != ck.Server || !slices.Contains(rec.Channels, LegHost) {
+			continue
+		}
+		a := rules[rec.ID]
+		delete(rules, rec.ID)
+		holds := a.State == RulesInEffect || a.State == RulesOld
+		wanted := rec.Undo == nil && !ended(rec, now) && a.State != RulesEnded
+		if wanted {
+			ck.Ledger++
+		}
+		if wanted != holds {
+			ck.Differ++
+		}
+		if run := e.fixFor(rec, a, wanted, holds, mode); run != nil {
+			fixes = append(fixes, fix{rec.ID, run})
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(rules)) {
+		a := rules[id]
+		if a.State != RulesEnded {
+			ck.Differ++
+		}
+		fixes = append(fixes, fix{id, func(ctx context.Context) (string, core.EnforcementRecord, error) {
+			return e.fixStray(ctx, ck.Server, a)
+		}})
+	}
+	return fixes
+}
+
+func (e *Enforcer) fixFor(rec core.EnforcementRecord, a HostAction, wanted, holds bool, mode Mode) func(context.Context) (string, core.EnforcementRecord, error) {
+	finish := func(undo core.EnforcementUndo) func(context.Context) (string, core.EnforcementRecord, error) {
+		return func(ctx context.Context) (string, core.EnforcementRecord, error) {
+			var host func() error
+			if a.State == "" {
+				host = func() error { return nil } // there are no rules to remove
+			}
+			err := e.end(ctx, &rec, undo, host)
+			if rec.Open() {
+				return "", rec, err
+			}
+			return string(rec.Status), rec, err
+		}
+	}
+	undo := e.expiry()
+	switch {
+	case !wanted:
+		if rec.Undo != nil {
+			undo = *rec.Undo
+		}
+		return finish(undo)
+	case a.State == "" && !adds(mode):
+		undo.Why, undo.Error = "vanished", "its rules were gone from the server, and mode "+string(mode)+" puts none back"
+		return finish(undo)
+	case a.State == RulesInEffect && rec.ExpiresAt != nil && a.Expires == enforceTime(*rec.ExpiresAt):
+		if e.unfinished(rec) {
+			undo.Status, undo.Why, undo.Error = core.EnforcementFailed, "failed", stoppedHalfWay
+			return finish(undo)
+		}
+		if rec.Status == core.EnforcementActive && rec.Error == "" || missingReceipt(rec) != "" {
+			return nil
+		}
+		return func(ctx context.Context) (string, core.EnforcementRecord, error) {
+			return e.confirm(ctx, rec, map[string]string{"host.rules": strconv.Itoa(a.Rules)}, "")
+		}
+	case !adds(mode):
+		return nil
+	}
+	return func(ctx context.Context) (string, core.EnforcementRecord, error) {
+		return e.restore(ctx, rec, a, holds)
+	}
+}
+
+const stoppedHalfWay = "KYUU stopped while the action was under way"
+
+// missingReceipt names a channel other than the server that has not answered.
+func missingReceipt(rec core.EnforcementRecord) string {
+	for _, leg := range rec.Channels {
+		if leg != LegHost && rec.Receipts[leg+".driver"] == "" {
+			return leg
+		}
+	}
+	return ""
+}
+
+// unfinished reports whether KYUU stopped between the channels of an action.
+func (e *Enforcer) unfinished(rec core.EnforcementRecord) bool {
+	return rec.Status == core.EnforcementApplying && missingReceipt(rec) != "" && e.now().Sub(rec.UpdatedAt) >= crashedAfter
+}
+
+// restore puts the rules of an open action on its server again.
+func (e *Enforcer) restore(ctx context.Context, rec core.EnforcementRecord, a HostAction, holds bool) (string, core.EnforcementRecord, error) {
+	c, err := DecodeCandidate(rec)
+	if err != nil {
+		return "", rec, err
+	}
+	was := firstNonEmpty(a.State, "missing")
+	if a.State == RulesInEffect {
+		was = "expires " + a.Expires
+	}
+	if !holds {
+		// Before the request, so that nothing is added when the records cannot be written.
+		if err := e.change(ctx, &rec, func(r *core.EnforcementRecord) {
+			if r.Status == core.EnforcementActive {
+				r.Status, r.Error = core.EnforcementApplying, "rules on the server: "+was
+			}
+		}); err != nil {
+			return "", rec, unlessChanged(err)
+		}
+	}
+	meta, err := e.applyHost(ctx, rec, c, EnforceApply)
+	if err == nil {
+		return e.confirm(ctx, rec, meta, was)
+	}
+	if why := core.SanitizeUntrustedText("host: "+err.Error(), 240); rec.Error != why {
+		cerr := e.change(ctx, &rec, func(r *core.EnforcementRecord) { r.Error = why })
+		err = errors.Join(err, unlessChanged(cerr), e.ledger(LedgerEnforcementFailed, e.cfg.Actor, rec, map[string]string{"op": "restore", "why": was}))
+	}
+	return "", rec, err
+}
+
+// unlessChanged drops the error of a record that another part of KYUU has moved on: the next round reads it again.
+func unlessChanged(err error) error {
+	if errors.Is(err, errRecordChanged) {
+		return nil
+	}
+	return err
+}
+
+// confirm records that the rules of an action are on the server. was says in what state they were before, or nothing.
+func (e *Enforcer) confirm(ctx context.Context, rec core.EnforcementRecord, meta map[string]string, was string) (string, core.EnforcementRecord, error) {
+	fresh := rec.Receipts["host.rules"] == ""
+	open, err := e.changeOpen(ctx, &rec, func(r *core.EnforcementRecord) {
+		if r.Receipts == nil {
+			r.Receipts = make(map[string]string)
+		}
+		maps.Copy(r.Receipts, meta)
+		if r.Undo == nil {
+			r.Status, r.Error = core.EnforcementActive, ""
+		}
+	})
+	switch {
+	case !open || rec.Undo != nil:
+		return "", rec, e.undoLeg(ctx, LegHost, rec) // it was ended while the request was under way
+	case err != nil:
+		return "", rec, err
+	case fresh:
+		err = e.ledger(LedgerEnforcementExecuted, rec.Actor, rec, map[string]string{"channels": strings.Join(rec.Channels, ",")})
+		e.notify(ctx, rec, "executed")
+		return EventExecuted, rec, err
+	case was == "":
+		return "", rec, nil
+	}
+	return EventCorrected, rec, e.ledger(LedgerEnforcementCorrected, e.cfg.Actor, rec, map[string]string{"op": "added", "was": was})
+}
+
+// fixStray removes rules of KYUU for which there is no open action. When a person ran the script of a draft by hand,
+// the draft becomes an action in effect instead.
+func (e *Enforcer) fixStray(ctx context.Context, server string, a HostAction) (string, core.EnforcementRecord, error) {
+	recs, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{ID: a.ID})
+	if err != nil {
+		return "", core.EnforcementRecord{}, err
+	}
+	rec := core.EnforcementRecord{ID: a.ID, TargetID: server, Subject: "unknown", Status: core.EnforcementRolledBack}
+	found := len(recs) > 0 && recs[0].TargetID == server
+	if found {
+		rec = recs[0]
+	}
+	if rec.Open() {
+		return "", rec, nil
+	}
+	op := "removed"
+	if ends, perr := time.Parse(time.RFC3339, a.Expires); found && perr == nil && a.State == RulesInEffect && rec.DraftDir != "" &&
+		(rec.Status == core.EnforcementDrafted || rec.Status == core.EnforcementSimulated || rec.Status == core.EnforcementPending) {
+		op = "adopted"
+		if err := e.change(ctx, &rec, func(r *core.EnforcementRecord) {
+			r.Status, r.Error, r.Actor, r.Channels, r.ExpiresAt = core.EnforcementActive, "", "by hand", []string{LegHost}, &ends
+			r.Receipts = map[string]string{"host.rules": strconv.Itoa(a.Rules)}
+		}); err != nil {
+			return "", rec, unlessChanged(err)
+		}
+	} else if _, err := e.ask(ctx, server, EnforceRequest{Op: EnforceRollback, ID: a.ID}); err != nil {
+		return "", rec, err
+	}
+	if a.State == RulesEnded {
+		return "", rec, nil // only what the kernel had left
+	}
+	return EventCorrected, rec, e.ledger(LedgerEnforcementCorrected, e.cfg.Actor, rec, map[string]string{"op": op, "was": a.State})
+}
+
+// ExpireDue ends what is over, tries again what could not be undone or confirmed, and checks the servers with rules or
+// open actions. A server that this process has not looked at yet is always checked. `kyuu serve` calls it every minute.
+func (e *Enforcer) ExpireDue(ctx context.Context) (EnforcementReport, error) {
+	var rep EnforcementReport
+	now := e.now()
+	recs, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Statuses: []core.EnforcementStatus{
+		core.EnforcementPending, core.EnforcementApplying, core.EnforcementActive}})
+	if err != nil {
+		return rep, err
+	}
+	servers := make(map[string]bool)
+	due := func(last ServerCheck) bool { return now.Before(last.Tried) || now.Sub(last.Tried) >= checkEvery }
+	for _, s := range e.hostServers() {
+		last := e.lastCheck(ctx, s)
+		_, known := e.checked.Load(s)
+		servers[s] = due(last) && (!known || last.Error != "" || last.Rules > 0 || last.Differ > 0)
+	}
+	var elsewhere []core.EnforcementRecord
+	for _, rec := range recs {
+		over := ended(rec, now)
+		switch {
+		case rec.Kind == string(ActionWAFRule):
+			if rec.Open() && rec.Undo != nil {
+				elsewhere = append(elsewhere, rec)
+			}
+		case rec.Status == core.EnforcementPending:
+			if over {
+				if err := e.closePending(ctx, &rec, core.EnforcementApprovalExpired, e.cfg.Actor, now, nil); err != nil {
+					rep.Errors = append(rep.Errors, err.Error())
+				} else {
+					rep.Outcomes = append(rep.Outcomes, EnforcementOutcome{Event: string(rec.Status), Record: rec})
+				}
+			}
+		case slices.Contains(rec.Channels, LegHost) && e.cfg.Host != nil && e.cfg.Host.Available(rec.TargetID):
+			if last := e.lastCheck(ctx, rec.TargetID); due(last) || over && rec.ExpiresAt.After(last.Tried) {
+				servers[rec.TargetID] = true
+			}
+		case over || rec.Undo != nil || e.unfinished(rec):
+			elsewhere = append(elsewhere, rec)
+		}
+	}
+	names := slices.Sorted(maps.Keys(servers))
+	reports := make([]EnforcementReport, len(names)+1)
+	var wg sync.WaitGroup
+	for i, name := range names {
+		if servers[name] {
+			wg.Go(func() { reports[i] = e.check(ctx, name) })
+		}
+	}
+	wg.Go(func() { reports[len(names)] = e.finishElsewhere(ctx, elsewhere) })
+	wg.Wait()
+	for _, r := range reports {
+		rep.Outcomes = append(rep.Outcomes, r.Outcomes...)
+		rep.Errors = append(rep.Errors, r.Errors...)
+	}
+	if e.cfg.WAFRules != nil {
+		waf, werr := e.cfg.WAFRules.ExpireWAFRules(ctx)
+		rep.Outcomes = append(rep.Outcomes, waf.Outcomes...)
+		rep.Errors = append(rep.Errors, waf.Errors...)
+		if werr != nil {
+			rep.Errors = append(rep.Errors, "waf_rule: "+werr.Error())
+		}
+	}
+	return rep, nil
+}
+
+// finishElsewhere ends actions that are over and have no rules on a server that can be read.
+func (e *Enforcer) finishElsewhere(ctx context.Context, recs []core.EnforcementRecord) (rep EnforcementReport) {
+	for _, rec := range recs {
+		before := rec.Error
+		if rec.Kind == string(ActionWAFRule) {
+			next, err := e.rollbackWAF(ctx, rec, rec.Undo.Actor, rec.Undo.Why)
+			if err != nil {
+				rep.Errors = append(rep.Errors, rec.ID+": "+err.Error())
+			} else {
+				rep.Outcomes = append(rep.Outcomes, EnforcementOutcome{Event: string(next.Status), Record: next})
+			}
+			continue
+		}
+		undo, host := e.expiry(), (func() error)(nil)
+		switch {
+		case ended(rec, e.now()) && slices.Contains(rec.Channels, LegHost):
+			undo.Error = "the server has no write channel any more, its rules were not looked at"
+			host = func() error { return nil }
+		case !ended(rec, e.now()):
+			undo.Status, undo.Why, undo.Error = core.EnforcementFailed, "failed", stoppedHalfWay
+		}
+		if rec.Undo != nil {
+			undo = *rec.Undo
+		}
+		if err := e.end(ctx, &rec, undo, host); err != nil && rec.Error != before {
+			rep.Errors = append(rep.Errors, err.Error())
+		}
+		if !rec.Open() {
+			rep.Outcomes = append(rep.Outcomes, EnforcementOutcome{Event: string(rec.Status), Record: rec})
+		}
+	}
+	return rep
+}
+
+func (e *Enforcer) rollbackWAF(ctx context.Context, rec core.EnforcementRecord, actor, why string) (core.EnforcementRecord, error) {
+	if e.cfg.WAFRules == nil {
+		return rec, errWAFRulesUnavailable(rec.ID)
+	}
+	out, err := e.cfg.WAFRules.RollbackWAFRule(ctx, rec.ID, actor, why)
+	if rec.Undo != nil && errors.Is(err, ErrEnforcementNotActive) && !out.Open() {
+		err = nil // the rule was never written
+	}
+	return out, err
+}
+
+// OffReport is the result of the emergency stop. Without Errors nothing of KYUU is in effect any more.
+type OffReport struct {
+	RolledBack []string `json:"rolled_back,omitempty"`
+	Cancelled  []string `json:"cancelled,omitempty"`
+	Cleared    []string `json:"cleared_targets,omitempty"`
+	// Errors name what is left and where. `kyuu serve` goes on with it every minute.
+	Errors []string `json:"errors,omitempty"`
+}
+
+// Off is the emergency stop: observe mode, every action undone, every approval cancelled, and every rule of KYUU removed
+// from every server with a write channel. The servers do not wait for each other, and nothing that fails stops the rest.
+func (e *Enforcer) Off(ctx context.Context, actor string) (OffReport, error) {
+	actor = firstNonEmpty(strings.TrimSpace(actor), "unknown")
+	var (
+		rep OffReport
+		mu  sync.Mutex
+		wg  sync.WaitGroup
+	)
+	fail := func(where string, err error) {
+		if err != nil {
+			mu.Lock()
+			defer mu.Unlock()
+			rep.Errors = append(rep.Errors, where+": "+err.Error())
+		}
+	}
+	fail("mode", e.overrideMode(ctx, string(ModeObserve), ModeObserve, actor, "off"))
+	recs, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Statuses: []core.EnforcementStatus{
+		core.EnforcementPending, core.EnforcementApplying, core.EnforcementActive}})
+	fail("records", err)
+
+	undo := core.EnforcementUndo{Status: core.EnforcementRolledBack, Actor: actor, Why: "off", QuietUntil: timePtr(e.now())}
+	onServer := make(map[string][]core.EnforcementRecord)
+	for _, s := range e.hostServers() {
+		onServer[s] = nil
+	}
+	var elsewhere []core.EnforcementRecord
+	for _, rec := range recs {
+		if rec.Status == core.EnforcementPending {
+			if err := e.closePending(ctx, &rec, core.EnforcementRejected, actor, e.now(), map[string]string{"why": "off"}); err != nil {
+				fail(rec.ID, err)
+			} else {
+				rep.Cancelled = append(rep.Cancelled, rec.ID)
+			}
+			continue
+		}
+		// The mark comes before the first request: what this call does not get done, `kyuu serve` does.
+		open, err := e.changeOpen(ctx, &rec, func(r *core.EnforcementRecord) {
+			next := undo
+			if r.Undo != nil {
+				next.Gone = r.Undo.Gone
+			}
+			r.Undo = &next
+		})
+		fail(rec.ID, err)
+		if _, ok := onServer[rec.TargetID]; !open {
+			continue
+		} else if ok && slices.Contains(rec.Channels, LegHost) {
+			onServer[rec.TargetID] = append(onServer[rec.TargetID], rec)
+		} else {
+			elsewhere = append(elsewhere, rec)
+		}
+	}
+	finish := func(recs []core.EnforcementRecord, host func() error) (left []error) {
+		silent := false
+		for _, rec := range recs {
+			if silent {
+				left = append(left, fmt.Errorf("%s %s: not tried, the one before got no answer", rec.ID, rec.Subject))
+				continue
+			}
+			start := time.Now()
+			ctx, cancel := context.WithTimeout(ctx, offLimit)
+			var err error
+			if rec.Kind == string(ActionWAFRule) {
+				rec, err = e.rollbackWAF(ctx, rec, actor, "off")
+			} else {
+				err = e.end(ctx, &rec, undo, host)
+			}
+			cancel()
+			if err != nil {
+				left = append(left, fmt.Errorf("%s %s: %w", rec.ID, rec.Subject, err))
+				silent = time.Since(start) > offLimit/4
+				continue
+			}
+			mu.Lock()
+			rep.RolledBack = append(rep.RolledBack, rec.ID)
+			mu.Unlock()
+		}
+		return left
+	}
+	for server, recs := range onServer {
+		wg.Go(func() {
+			err := e.clear(ctx, server, actor)
+			left := finish(recs, func() error { return err })
+			if err != nil {
+				fail(server, fmt.Errorf("%w (%d open actions)", err, len(left)))
+				return
+			}
+			for _, l := range left {
+				fail(server, l)
+			}
+			mu.Lock()
+			rep.Cleared = append(rep.Cleared, server)
+			mu.Unlock()
+		})
+	}
+	wg.Go(func() {
+		for _, l := range finish(elsewhere, nil) {
+			fail("not on a server", l)
+		}
+	})
+	wg.Wait()
+	slices.Sort(rep.RolledBack)
+	slices.Sort(rep.Cleared)
+	slices.Sort(rep.Errors)
+	return rep, nil
+}
+
+// clear removes everything of KYUU from a server and reads the rules again. It returns nil only when nothing is left.
+func (e *Enforcer) clear(ctx context.Context, server, actor string) error {
+	ctx, cancel := context.WithTimeout(ctx, offLimit)
+	defer cancel()
+	// The stop goes on when the audit ledger cannot be written. The change of the mode has reported that.
+	_, _ = e.cfg.Ledger.Append(LedgerEnforcementDispatched, actor, server, map[string]string{"op": "off"})
+	ck := ServerCheck{Server: server, Tried: e.now(), At: e.now()}
+	_, err := e.ask(ctx, server, EnforceRequest{Op: EnforceOff})
+	if err == nil {
+		// The request of another process can have come in between.
+		var rc EnforceReceipt
+		if rc, err = e.ask(ctx, server, EnforceRequest{Op: EnforceList}); err == nil && len(rc.Actions) > 0 {
+			var ids []string
+			for _, a := range rc.Actions {
+				ids = append(ids, a.ID)
+			}
+			err = fmt.Errorf("rules are left: %s", strings.Join(ids, " "))
+		}
+	}
+	if err != nil {
+		last := e.lastCheck(ctx, server)
+		last.Tried, last.Error = ck.Tried, core.SanitizeUntrustedText(err.Error(), 240)
+		ck = last
+	}
+	_ = e.saveCheck(ctx, ck) // shown only; the open records are what kyuu serve goes by
+	return err
+}

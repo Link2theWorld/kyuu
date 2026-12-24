@@ -340,6 +340,9 @@ func firstChannel(rec core.EnforcementRecord) string {
 
 // swapWAF stores next if the stored record is still prev.
 func (c *HotDeployController) swapWAF(ctx context.Context, next *core.EnforcementRecord, prev core.EnforcementRecord) error {
+	if !next.Open() {
+		next.Undo = nil
+	}
 	ok, err := swapRecord(ctx, c.cfg.Store, *next, prev)
 	if err != nil {
 		return err
@@ -627,6 +630,9 @@ func (c *HotDeployController) settleWAFRecord(ctx context.Context, rec core.Enfo
 	if now.Sub(rec.UpdatedAt) < wafSettleAfter {
 		return rec, ErrWAFApprovalInProgress
 	}
+	if rec.Receipts[receiptWAFWrite] != wafWriteSent && rec.Undo != nil {
+		return c.closeUnwrittenWAF(ctx, rec, core.EnforcementRejected, LedgerEnforcementRejected)
+	}
 	if rec.Receipts[receiptWAFWrite] != wafWriteSent {
 		// The approval stopped before the write. The deadline of the queued action is unchanged.
 		next := rec
@@ -641,13 +647,32 @@ func (c *HotDeployController) settleWAFRecord(ctx context.Context, rec core.Enfo
 		return rec, fmt.Errorf("%w: %w", ErrWAFRuleUnconfirmed, err)
 	}
 	if !found {
-		res, err := c.closeWAFClaim(ctx, rec, core.EnforcementFailed, LedgerEnforcementFailed, "", errors.New("the rule was not written"))
-		if res.Record.Status != core.EnforcementFailed {
-			return res.Record, err
-		}
-		return res.Record, nil
+		return c.closeUnwrittenWAF(ctx, rec, core.EnforcementFailed, LedgerEnforcementFailed)
 	}
 	return c.recordAppliedWAF(ctx, rec, applied)
+}
+
+func (c *HotDeployController) closeUnwrittenWAF(ctx context.Context, rec core.EnforcementRecord, status core.EnforcementStatus, ledgerAction string) (core.EnforcementRecord, error) {
+	res, err := c.closeWAFClaim(ctx, rec, status, ledgerAction, "", errors.New("the rule was not written"))
+	if res.Record.Status == status {
+		err = nil
+	}
+	return res.Record, err
+}
+
+// keepWAFRule stores why a rule could not be removed. The action stays in effect and is tried again every minute. undo
+// is what a person asked for; an expiry needs no such note.
+func (c *HotDeployController) keepWAFRule(ctx context.Context, rec core.EnforcementRecord, undo *core.EnforcementUndo, cause error) error {
+	next := rec
+	if undo != nil {
+		next.Undo = undo
+	}
+	next.Error = core.SanitizeUntrustedText("remove: "+cause.Error(), 240)
+	if c.cfg.Store == nil || next.Error == rec.Error && (undo == nil || rec.Undo != nil) {
+		return nil
+	}
+	next.UpdatedAt = c.cfg.Clock().UTC()
+	return c.swapWAF(context.WithoutCancel(ctx), &next, rec)
 }
 
 // lookupWAFRule finds the rule that belongs to an applying record.
@@ -887,7 +912,7 @@ func (c *HotDeployController) expireWAFRecords(ctx context.Context, now time.Tim
 			(backend != cloudflare.WAFBackendCloudflare && revokedLocal[ruleID])
 		if !revoked {
 			if err := c.expireUnrevokedWAFRecord(ctx, rec, rep); err != nil {
-				fail(rec, err)
+				fail(rec, errors.Join(err, c.keepWAFRule(ctx, rec, nil, err)))
 				continue
 			}
 		}

@@ -278,7 +278,7 @@ func (s *Server) buildDefense(ctx context.Context, actor string) (DefenseRespons
 		switch rec.Status {
 		case core.EnforcementPending:
 			pending = append(pending, v)
-		case core.EnforcementActive:
+		case core.EnforcementActive, core.EnforcementApplying:
 			active = append(active, v)
 		}
 	}
@@ -385,7 +385,7 @@ func (s *Server) buildEnforcementActionView(rec core.EnforcementRecord, interact
 		LedgerHash:    ledgerHash,
 		CanApprove:    interactive && rec.Status == core.EnforcementPending,
 		CanDeny:       interactive && rec.Status == core.EnforcementPending,
-		CanRollback:   interactive && rec.Status == core.EnforcementActive,
+		CanRollback:   interactive && rec.Open(),
 	}
 }
 

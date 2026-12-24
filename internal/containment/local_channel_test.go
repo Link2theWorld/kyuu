@@ -135,7 +135,7 @@ func TestLocalChannelAnswers(t *testing.T) {
 }
 
 func TestMultiHostChannelRouting(t *testing.T) {
-	a, b := &fakeHost{targets: map[string]bool{"a": true}}, &fakeHost{targets: map[string]bool{"b": true}}
+	a, b := newSimWorld(time.Now(), "a"), newSimWorld(time.Now(), "b")
 	multi := &MultiHostChannel{Channels: []HostChannel{a, b}}
 	if !multi.Available("a") || !multi.Available("b") || multi.Available("c") {
 		t.Fatal("unexpected MultiHostChannel.Available")

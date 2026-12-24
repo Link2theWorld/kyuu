@@ -29,10 +29,15 @@ type simServer struct {
 	rules map[string]*simRules
 	// others are the rules that are not of KYUU.
 	others map[string]string
-	// down: requests get no answer. The next ones are refused, or their answer gets lost after the change.
-	down         bool
+	// down: requests get no answer, and with hang not before the caller gives up. The next ones are refused, or their
+	// answer gets lost after the change.
+	down, hang   bool
 	refuse, lose int
-	last         map[EnforceOp]EnforceRequest
+	// during runs once, after the next change and before its answer.
+	during func()
+	last   map[EnforceOp]EnforceRequest
+	// unlimited counts the requests without a time limit.
+	unlimited int
 }
 
 // simRules are the rules of one action in the kernel.
@@ -90,10 +95,29 @@ func (w *simWorld) Enforce(ctx context.Context, target string, req EnforceReques
 		return EnforceReceipt{}, err
 	}
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	w.reqs = append(w.reqs, strings.TrimSpace(fmt.Sprintf("%s %s %s", target, req.Op, req.ID)))
 	s := w.servers[target]
 	s.last[req.Op] = req
+	if at, ok := ctx.Deadline(); !ok || time.Until(at) > askLimit {
+		s.unlimited++
+	}
+	if s.hang {
+		w.mu.Unlock()
+		<-ctx.Done()
+		return EnforceReceipt{}, ctx.Err()
+	}
+	rc, err := w.answer(target, s, req, clock)
+	during := s.during
+	s.during = nil
+	w.mu.Unlock()
+	if during != nil {
+		during()
+	}
+	return rc, err
+}
+
+// answer changes the server as the script does, and returns what KYUU hears of it.
+func (w *simWorld) answer(target string, s *simServer, req EnforceRequest, clock time.Time) (EnforceReceipt, error) {
 	if s.down {
 		return EnforceReceipt{}, fmt.Errorf("kyuu-enforce on %s: %w", target, errors.New("i/o timeout"))
 	}
@@ -132,6 +156,13 @@ func (w *simWorld) Enforce(ctx context.Context, target string, req EnforceReques
 		return EnforceReceipt{}, fmt.Errorf("kyuu-enforce on %s: %w", target, errors.New("connection reset by peer"))
 	}
 	return rc, nil
+}
+
+// reboot takes all rules away, as does `nft flush ruleset`.
+func (w *simWorld) reboot(target string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.servers[target].rules = make(map[string]*simRules)
 }
 
 // inEffect lists the actions whose rules stop something on a server.

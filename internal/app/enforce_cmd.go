@@ -98,7 +98,7 @@ func RunEnforceList(ctx context.Context, g GlobalOptions, opts EnforceOptions) (
 		f.Statuses = append(f.Statuses, core.EnforcementPending)
 	}
 	if opts.Active {
-		f.Statuses = append(f.Statuses, core.EnforcementActive)
+		f.Statuses = append(f.Statuses, core.EnforcementActive, core.EnforcementApplying)
 	}
 	f.Limit = opts.Limit
 	recs, err := rt.enforcer.List(ctx, f)
@@ -179,6 +179,8 @@ func RunEnforceOff(ctx context.Context, g GlobalOptions, opts EnforceOptions) (*
 	}
 	if len(rep.Errors) == 0 {
 		b.WriteString(" Resume with kyuu enforce on\n")
+	} else {
+		b.WriteString(" kyuu serve goes on with it every minute\n")
 	}
 	_, err = fmt.Fprint(g.stdout(), b.String())
 	return &rep, err
@@ -215,18 +217,38 @@ func renderEnforceStatus(s *EnforceStatus) string {
 	} else {
 		fmt.Fprintf(&b, " KYUU enforce · mode %s\n", s.EffectiveMode)
 	}
-	fmt.Fprintf(&b, " Pending %d · Active %d\n", s.Pending, s.Active)
+	fmt.Fprintf(&b, " Pending %d · Active %d", s.Pending, s.Active)
+	if s.Unconfirmed > 0 {
+		fmt.Fprintf(&b, " · Unconfirmed %d", s.Unconfirmed)
+	}
+	b.WriteByte('\n')
 	channel := "none"
 	if len(s.ChannelTargets) > 0 {
 		channel = strings.Join(s.ChannelTargets, ", ")
 	}
 	fmt.Fprintf(&b, " Write channel · %s\n", channel)
+	for _, c := range s.Checks {
+		fmt.Fprintf(&b, " Check · %s · %s\n", c.Server, renderServerCheck(c))
+	}
 	fmt.Fprintf(&b, " Cloudflare edge · %s\n", onOff(s.Edge))
 	fmt.Fprintf(&b, " AI apps · %s\n", onOff(s.AIApps))
 	if n := len(s.Rules.Allow) + len(s.Rules.Ask) + len(s.Rules.Deny); n > 0 {
 		fmt.Fprintf(&b, " Rules · allow %d · ask %d · deny %d\n", len(s.Rules.Allow), len(s.Rules.Ask), len(s.Rules.Deny))
 	}
 	return b.String()
+}
+
+// renderServerCheck says what the last comparison of the records with a server found. Numbers that were not read are not
+// shown as equal.
+func renderServerCheck(c containment.ServerCheck) string {
+	s := "not read yet"
+	if !c.At.IsZero() {
+		s = fmt.Sprintf("records %d · rules %d · differ %d · %s", c.Ledger, c.Rules, c.Differ, formatEnforceTime(&c.At))
+	}
+	if c.Error != "" {
+		s = fmt.Sprintf("unknown since %s · %s", formatEnforceTime(&c.Tried), core.SanitizeUntrustedText(c.Error, 160))
+	}
+	return s
 }
 
 func onOff(v bool) string {
@@ -253,7 +275,7 @@ func renderEnforceList(recs []core.EnforcementRecord) string {
 
 func renderEnforceState(r core.EnforcementRecord) string {
 	s := string(r.Status)
-	if r.ExpiresAt != nil && (r.Status == core.EnforcementActive || r.Status == core.EnforcementPending) {
+	if r.ExpiresAt != nil && (r.Open() || r.Status == core.EnforcementPending) {
 		s += " · expires " + formatEnforceTime(r.ExpiresAt)
 	}
 	if r.Error != "" {

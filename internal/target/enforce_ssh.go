@@ -3,6 +3,7 @@ package target
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"sync"
@@ -36,8 +37,8 @@ type EnforceSSHChannel struct {
 	Runner                    SSHRunner
 	Clock                     func() time.Time
 
-	mu    sync.Mutex
-	locks map[string]*sync.Mutex
+	mu   sync.Mutex
+	busy map[string]chan struct{}
 }
 
 var _ containment.HostChannel = (*EnforceSSHChannel)(nil)
@@ -63,18 +64,25 @@ func (c *EnforceSSHChannel) Available(targetID string) bool {
 	return ok && t.EnforceChannelConfigured()
 }
 
-func (c *EnforceSSHChannel) lockFor(targetID string) *sync.Mutex {
+// turn waits until no other request to the target is under way, or until ctx ends: an emergency stop does not wait for
+// a request that gets no answer. The caller calls done afterwards.
+func (c *EnforceSSHChannel) turn(ctx context.Context, targetID string) (done func(), err error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.locks == nil {
-		c.locks = make(map[string]*sync.Mutex)
+	if c.busy == nil {
+		c.busy = make(map[string]chan struct{})
 	}
-	l, ok := c.locks[targetID]
-	if !ok {
-		l = &sync.Mutex{}
-		c.locks[targetID] = l
+	b := c.busy[targetID]
+	if b == nil {
+		b = make(chan struct{}, 1)
+		c.busy[targetID] = b
 	}
-	return l
+	c.mu.Unlock()
+	select {
+	case b <- struct{}{}:
+		return func() { <-b }, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("target: %s is busy with another request: %w", targetID, ctx.Err())
+	}
 }
 
 // collectorFor returns a collector and target copy that authenticate only with the enforce key.
@@ -100,9 +108,13 @@ func (c *EnforceSSHChannel) Enforce(ctx context.Context, targetID string, req co
 	if !c.Available(targetID) {
 		return containment.EnforceReceipt{}, ErrEnforceChannelNotConfigured
 	}
-	l := c.lockFor(targetID)
-	l.Lock()
-	defer l.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, enforceRequestTimeout)
+	defer cancel()
+	done, err := c.turn(ctx, targetID)
+	if err != nil {
+		return containment.EnforceReceipt{}, err
+	}
+	defer done()
 	body, err := req.Render(c.Clock())
 	if err != nil {
 		return containment.EnforceReceipt{}, err
@@ -113,8 +125,6 @@ func (c *EnforceSSHChannel) Enforce(ctx context.Context, targetID string, req co
 	if err != nil {
 		return containment.EnforceReceipt{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, enforceRequestTimeout)
-	defer cancel()
 	res, runErr := col.execSSH(ctx, wt, SSHExecRequest{
 		TargetID: targetID,
 		Host:     host,

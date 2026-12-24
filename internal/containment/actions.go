@@ -66,6 +66,8 @@ type BlockIPSpec struct {
 	UseCloudflareEdge bool                 `json:"use_cloudflare_edge,omitempty"`
 	CloudflareAction  cloudflare.WAFAction `json:"cloudflare_action,omitempty"`
 	Reason            string               `json:"reason,omitempty"`
+	// RequestID names the rule at the edge, so that it is found again when the answer to its creation got lost.
+	RequestID string `json:"request_id,omitempty"`
 }
 
 func (s BlockIPSpec) Kind() ActionKind { return ActionBlockSourceIP }

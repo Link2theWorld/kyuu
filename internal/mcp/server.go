@@ -1226,7 +1226,7 @@ func (s *Server) callEnforcementStatus(ctx context.Context, rawArgs json.RawMess
 	switch statusFilter {
 	case "", "all":
 	case "active":
-		filter.Statuses = []core.EnforcementStatus{core.EnforcementActive}
+		filter.Statuses = []core.EnforcementStatus{core.EnforcementActive, core.EnforcementApplying}
 	case "pending":
 		filter.Statuses = []core.EnforcementStatus{core.EnforcementPending}
 	case "rolled_back":
@@ -1270,7 +1270,7 @@ func (s *Server) callEnforcementStatus(ctx context.Context, rawArgs json.RawMess
 			totalCount = len(allRecs)
 			for _, r := range allRecs {
 				switch r.Status {
-				case core.EnforcementActive:
+				case core.EnforcementActive, core.EnforcementApplying:
 					activeCount++
 				case core.EnforcementPending:
 					pendingCount++

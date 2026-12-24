@@ -54,7 +54,9 @@ func (h *recordingHostChannel) Enforce(_ context.Context, targetID string, req c
 	if req.Port != 0 {
 		line += fmt.Sprintf(" %d", req.Port)
 	}
-	h.reqs = append(h.reqs, line)
+	if req.Op != containment.EnforceList {
+		h.reqs = append(h.reqs, line)
+	}
 	if h.rules == nil {
 		h.rules = make(map[string]map[string]containment.EnforceRequest)
 	}
@@ -80,6 +82,7 @@ func (h *recordingHostChannel) Enforce(_ context.Context, targetID string, req c
 	return rc, nil
 }
 
+// requests lists the changes the servers were asked for.
 func (h *recordingHostChannel) requests() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()

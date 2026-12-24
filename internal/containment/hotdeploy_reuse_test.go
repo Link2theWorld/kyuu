@@ -18,7 +18,7 @@ func reuseController(t *testing.T, h *enforceHarness, mode Mode, st EnforcementS
 	ctrl, err := NewHotDeployController(HotDeployConfig{
 		Mode: mode, AllowWAFModify: true, AllowFirewallHotDeploy: true, Enforcer: h.e,
 		WAFGuard: BuildWAFGuardFromPolicy(DefaultPolicy(), nil, nil), Store: st, Ledger: h.ledger,
-		DefaultTTL: time.Hour, ApprovalTTL: 24 * time.Hour, Clock: func() time.Time { return h.now },
+		DefaultTTL: time.Hour, ApprovalTTL: 24 * time.Hour, Clock: h.clock,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +35,7 @@ func blockRequest(src string, sev core.RiskLevel, reason string) FirewallHotDepl
 func openRecords(t *testing.T, st EnforcementStore) []core.EnforcementRecord {
 	t.Helper()
 	recs, err := st.ListEnforcementRecords(context.Background(), core.EnforcementFilter{
-		Statuses: []core.EnforcementStatus{core.EnforcementPending, core.EnforcementActive},
+		Statuses: []core.EnforcementStatus{core.EnforcementPending, core.EnforcementApplying, core.EnforcementActive},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -157,8 +157,8 @@ func TestHotDeployAutoModeReusesOnlyForAutomaticDefense(t *testing.T) {
 	if err != nil || second.Status != "applied" || !second.Reused || second.ActionID != first.ActionID {
 		t.Fatalf("second: %+v %v", second, err)
 	}
-	if len(h.host.reqs) != 1 {
-		t.Fatalf("the host got the same block %d times: %v", len(h.host.reqs), h.host.reqs)
+	if len(h.reqs) != 1 {
+		t.Fatalf("the host got the same block %d times: %v", len(h.reqs), h.reqs)
 	}
 	req.Actor, req.TTL = "cli:operator", 48*time.Hour
 	person, err := ctrl.HotDeployFirewallRule(ctx, req)

@@ -238,8 +238,8 @@ func TestBehaviorRuleRefreshExpiryAndRollback(t *testing.T) {
 	// The first expiry passes without a delete, through both sweepers.
 	ctrl, st := lab.controller()
 	lab.now = start.Add(11 * time.Hour)
-	if _, err := ctrl.ExpireDue(ctx, lab.now); err != nil {
-		t.Fatalf("ExpireDue: %v", err)
+	if rep := ctrl.ExpireWAF(ctx, lab.now); len(rep.Errors) != 0 {
+		t.Fatalf("ExpireWAF: %v", rep.Errors)
 	}
 	ledger, err := security.OpenLedger(lab.cfg.Storage.LedgerPath)
 	if err != nil {
@@ -261,8 +261,8 @@ func TestBehaviorRuleRefreshExpiryAndRollback(t *testing.T) {
 
 	// The second expiry deletes the rule. Its earlier copy is not restored.
 	lab.now = start.Add(17 * time.Hour)
-	if _, err := ctrl.ExpireDue(ctx, lab.now); err != nil {
-		t.Fatalf("ExpireDue: %v", err)
+	if rep := ctrl.ExpireWAF(ctx, lab.now); len(rep.Errors) != 0 {
+		t.Fatalf("ExpireWAF: %v", rep.Errors)
 	}
 	if len(lab.behaviorRulesLive()) != 0 || len(lab.behaviorWrites(http.MethodDelete)) == 0 {
 		t.Fatal("the expired rule was not deleted")

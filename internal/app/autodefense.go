@@ -770,12 +770,16 @@ func (s *AutoDefenseService) SubmitFacts(ctx context.Context, facts []core.Fact)
 	}
 }
 
-// ExpireDue sweeps expired WAF and firewall rules via HotDeployController.
-func (s *AutoDefenseService) ExpireDue(ctx context.Context) (containment.ExpiryReport, error) {
+// ExpireWAF ends the WAF rules that are over. The rules on the servers belong to the enforcement runtime of kyuu serve:
+// two parts of KYUU with different modes must not both decide about them.
+func (s *AutoDefenseService) ExpireWAF(ctx context.Context) error {
 	if s.hotDeployCtrl == nil {
-		return containment.ExpiryReport{}, nil
+		return nil
 	}
-	return s.hotDeployCtrl.ExpireDue(ctx, s.g.nowUTC())
+	if rep := s.hotDeployCtrl.ExpireWAF(ctx, s.g.nowUTC()); len(rep.Errors) > 0 {
+		return errors.New(strings.Join(rep.Errors, "; "))
+	}
+	return nil
 }
 
 // Stats returns a thread-safe snapshot of WakeController telemetry.
