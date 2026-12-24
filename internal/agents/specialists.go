@@ -134,8 +134,10 @@ func NewSurfaceAgentSpec(providers Providers, clock func() time.Time) AgentSpec 
 				if providers.Target != nil && (!bb.L0Collected() || refresh) {
 					facts, err := providers.Target.CollectL0(ctx, bb.Target())
 					if err != nil {
+						bb.RecordSourceFailure(core.NewSourceFailure(core.SourceKindTarget, bb.Target().Raw, "outside view", err))
 						return nil, err
 					}
+					bb.recordUnseen(bb.Target(), facts)
 					added = bb.AddFacts(RoleSurface, facts)
 					bb.MarkL0Collected()
 				}
@@ -298,8 +300,10 @@ func NewIdentityAgentSpec(providers Providers, clock func() time.Time) AgentSpec
 				if providers.Target != nil && target.SupportsL1() && !bb.L1Collected() {
 					facts, err := providers.Target.CollectL1(ctx, target)
 					if err != nil {
+						bb.RecordSourceFailure(core.NewSourceFailure(core.SourceKindTarget, target.Raw, "host", err))
 						return nil, err
 					}
+					bb.recordUnseen(target, facts)
 					added = bb.AddFacts(RoleIdentity, facts)
 					bb.MarkL1Collected()
 				}

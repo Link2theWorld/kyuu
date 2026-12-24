@@ -125,6 +125,12 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 	if err != nil {
 		return nil, err
 	}
+	var sshKey []byte
+	if keyPath := strings.TrimSpace(opts.SSHKeyPath); keyPath != "" {
+		if sshKey, err = os.ReadFile(keyPath); err != nil {
+			return nil, fmt.Errorf("app: --ssh-key: %w", err)
+		}
+	}
 	_ = stream.Emit("phase", "mission_run", "Running multi-agent defense mission", map[string]any{
 		"target_id": resolvedSpec.TargetID,
 		"kind":      string(resolvedSpec.Kind),
@@ -192,11 +198,9 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 	}
 
 	sshKeyVaultRef := ""
-	if keyPath := strings.TrimSpace(opts.SSHKeyPath); keyPath != "" && vault != nil {
-		if pemBytes, rErr := os.ReadFile(keyPath); rErr == nil && len(pemBytes) > 0 {
-			if sErr := vault.Set(ephemeralDefendSSHKeyRef, string(pemBytes)); sErr == nil {
+	if vault != nil && len(sshKey) > 0 {
+		if err := vault.Set(ephemeralDefendSSHKeyRef, string(sshKey)); err == nil {
 				sshKeyVaultRef = ephemeralDefendSSHKeyRef
-			}
 		}
 	}
 
@@ -404,6 +408,9 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 		}
 	}
 
+	if len(report.SourceFailures) > 0 {
+		return result, errors.Join(storeErr, &PartialAuditError{Failed: report.SourceFailures})
+	}
 	return result, storeErr
 }
 
@@ -524,7 +531,21 @@ func RenderDefendSummary(g GlobalOptions, r *agents.MissionReport, showTrace boo
 		}
 	}
 
+	if len(r.SourceFailures)+len(r.Unread) > 0 {
+		b.WriteString("\n Not checked\n")
+		for _, f := range r.SourceFailures {
+			fmt.Fprintf(&b, "   - %s: %s\n", ui.SanitizeCopy(f.Label()), ui.SanitizeCopy(f.Error))
+		}
+		for _, u := range r.Unread {
+			fmt.Fprintf(&b, "   - %s\n", ui.SanitizeCopy(u.Part))
+		}
+	}
+
+	if len(r.Findings) == 0 && len(r.SourceFailures) > 0 {
+		b.WriteString("\n No findings in what was checked\n")
+	} else {
 	fmt.Fprintf(&b, "\n Ranked findings · %d detected\n", len(r.Findings))
+	}
 	for i, f := range r.Findings {
 		kevTag := ""
 		if f.IsPublicKEV() {

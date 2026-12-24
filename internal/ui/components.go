@@ -259,6 +259,7 @@ func (r *Renderer) RenderAuditSummary(report core.AuditReport) string {
 	}
 
 	b.WriteString(r.RenderSourceFailures(report.FailedSources))
+	b.WriteString(r.RenderUnread(report.Unread))
 
 	push := report.PushFindings
 	if len(push) == 0 && len(report.Findings) > 0 {
@@ -328,6 +329,17 @@ func (r *Renderer) RenderSourceFailures(failed []core.SourceFailure) string {
 	for _, f := range failed {
 		b.WriteString(" ")
 		b.WriteString(r.styler.Warning(r.cat.T(i18n.KeyAuditSourceFailed, SanitizeCopy(f.Label()), SanitizeCopy(core.SourceErrorText(f.Error)))))
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// RenderUnread renders one "Not read" line per part of a collected host that was not read.
+func (r *Renderer) RenderUnread(parts []core.UnreadPart) string {
+	var b strings.Builder
+	for _, p := range parts {
+		b.WriteString(" ")
+		b.WriteString(r.styler.Warning(r.cat.T(i18n.KeyAuditNotRead, SanitizeCopy(p.TargetID), SanitizeCopy(p.Part))))
 		b.WriteString("\n")
 	}
 	return b.String()

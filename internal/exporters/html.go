@@ -60,6 +60,7 @@ type htmlReportView struct {
 	Laws                   []htmlLawView
 	Intrusions             []htmlIntrusionView
 	FailedSources          []htmlSourceFailureView
+	Unread                 []htmlSourceFailureView
 	Findings               []htmlFindingView
 	Counts                 htmlSeverityCounts
 	IntrusionCount         int
@@ -234,6 +235,10 @@ func buildHTMLReportView(report *core.AuditReport, cfg htmlConfig) (htmlReportVi
 			Label: cleanHTMLText(failed.Label()),
 			Error: cleanHTMLText(failed.Error),
 		})
+	}
+
+	for _, u := range report.Unread {
+		view.Unread = append(view.Unread, htmlSourceFailureView{Label: cleanHTMLText(u.TargetID), Error: cleanHTMLText(u.Part)})
 	}
 
 	for i, raw := range report.Findings {
@@ -551,13 +556,21 @@ footer { color: var(--muted); font-size: 0.82rem; margin: 26px 4px 0; }
     {{ end }}
   </section>
 
-  {{ if .FailedSources }}
+  {{ if or .FailedSources .Unread }}
   <section class="panel warning">
     <h2>Incomplete collection</h2>
+    {{ if .FailedSources }}
     <p>This report covers the sources that were collected successfully. These sources failed:</p>
     <ul>
       {{ range .FailedSources }}<li><strong>{{ .Label }}</strong> — {{ .Error }}</li>{{ end }}
     </ul>
+    {{ end }}
+    {{ if .Unread }}
+    <p>Not read:</p>
+    <ul>
+      {{ range .Unread }}<li><strong>{{ .Label }}</strong> — {{ .Error }}</li>{{ end }}
+    </ul>
+    {{ end }}
   </section>
   {{ end }}
 

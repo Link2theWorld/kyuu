@@ -295,6 +295,7 @@ type V4TargetReconProvider struct {
 
 	l1Mu     sync.Mutex
 	cachedL1 map[string][]core.Fact
+	failedL1 map[string]error
 }
 
 // ResolveTarget parses a zero-config single-target expression and bootstraps an ephemeral *core.Config.
@@ -345,6 +346,9 @@ func (p *V4TargetReconProvider) CollectL1(ctx context.Context, agentSpec agents.
 	p.l1Mu.Lock()
 	defer p.l1Mu.Unlock()
 
+	if err := p.failedL1[cacheKey]; err != nil {
+		return nil, err
+	}
 	if cacheKey != "" && p.cachedL1 != nil {
 		if prev, ok := p.cachedL1[cacheKey]; ok {
 			out := make([]core.Fact, len(prev))
@@ -355,6 +359,13 @@ func (p *V4TargetReconProvider) CollectL1(ctx context.Context, agentSpec agents.
 
 	facts, err := p.collectL1Uncached(ctx, agentSpec)
 	if err != nil {
+		// Other agents ask for the same facts: one login attempt is enough.
+		if cacheKey != "" && ctx.Err() == nil {
+			if p.failedL1 == nil {
+				p.failedL1 = make(map[string]error)
+			}
+			p.failedL1[cacheKey] = err
+		}
 		return nil, err
 	}
 	if cacheKey != "" {

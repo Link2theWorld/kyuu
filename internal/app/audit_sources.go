@@ -50,9 +50,6 @@ var crossSourceRules = map[string][]string{
 	identity.RuleNoTrustBaseline:        {core.SourceKindTrust, core.SourceKindOrg},
 }
 
-// errSocketsNotRead is the failure recorded for a collected target without its listening sockets.
-var errSocketsNotRead = errors.New("listening ports not read: no usable ss or netstat output")
-
 // fatalSourceErrors still abort the audit when one source returns them: a missing Vault, Vault key,
 // or credential reference is a configuration error, not a source outage.
 var fatalSourceErrors = []error{
@@ -120,7 +117,7 @@ func (r *auditRound) checkSockets(target core.TargetConfig, facts []core.Fact) {
 	if r == nil || !slices.ContainsFunc(facts, core.SocketsUncollected) {
 		return
 	}
-	r.failed = append(r.failed, core.NewSourceFailure(core.SourceKindTarget, target.ID, string(target.Type), errSocketsNotRead))
+	r.failed = append(r.failed, core.NewSourceFailure(core.SourceKindTarget, target.ID, string(target.Type), core.ErrSocketsNotRead))
 	r.noSockets[target.ID] = true
 }
 

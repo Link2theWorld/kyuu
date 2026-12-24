@@ -769,11 +769,15 @@ type MissionReport struct {
 	TarpitLures       []TarpitLureRecommendation `json:"tarpit_lures,omitempty"`
 	Hardening         HardeningPlan              `json:"hardening"`
 	Containment       *ContainmentSummary        `json:"containment,omitempty"`
-	AgentSummaries    map[AgentRole]string       `json:"agent_summaries,omitempty"`
-	TokenUsage        MissionTokenUsage          `json:"token_usage"`
-	Trace             []TraceEvent               `json:"trace"`
-	LedgerEntry       *security.LedgerEntry      `json:"ledger_entry,omitempty"`
-	LLMUsed           bool                       `json:"llm_used"`
-	StartedAt         time.Time                  `json:"started_at"`
-	CompletedAt       time.Time                  `json:"completed_at"`
+	// SourceFailures lists what the mission could not look at. Its findings do not cover them.
+	SourceFailures []core.SourceFailure `json:"source_failures,omitempty"`
+	// Unread lists the parts of the hosts read that the collector had no access to.
+	Unread         []core.UnreadPart     `json:"unread,omitempty"`
+	AgentSummaries map[AgentRole]string  `json:"agent_summaries,omitempty"`
+	TokenUsage     MissionTokenUsage     `json:"token_usage"`
+	Trace          []TraceEvent          `json:"trace"`
+	LedgerEntry    *security.LedgerEntry `json:"ledger_entry,omitempty"`
+	LLMUsed        bool                  `json:"llm_used"`
+	StartedAt      time.Time             `json:"started_at"`
+	CompletedAt    time.Time             `json:"completed_at"`
 }

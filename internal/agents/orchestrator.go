@@ -148,6 +148,7 @@ func (o *Orchestrator) RunMission(ctx context.Context, req MissionRequest) (*Mis
 				"status": "warning",
 			})
 		} else {
+			bb.recordUnseen(targetSpec, l0Facts)
 			bb.AddFacts(RoleCommander, l0Facts)
 			bb.MarkL0Collected()
 		}
@@ -355,6 +356,8 @@ func (o *Orchestrator) RunMission(ctx context.Context, req MissionRequest) (*Mis
 		TarpitLures:       bb.TarpitLures(),
 		Hardening:         hardening,
 		Containment:       csPtr,
+		SourceFailures:    bb.SourceFailures(),
+		Unread:            bb.Unread(),
 		AgentSummaries:    bb.AgentSummaries(),
 		TokenUsage:        tokUsage,
 		Trace:             bb.Trace(),
@@ -388,6 +391,7 @@ func (o *Orchestrator) executeDAGStage(
 					"stage_id": stage.StageID,
 					"panic":    fmt.Sprintf("%v", rec),
 				})
+				bb.recordAgentFailure(task.Agent, errors.New(msg))
 			}
 		}()
 
@@ -396,8 +400,11 @@ func (o *Orchestrator) executeDAGStage(
 			return nil
 		}
 		_, err := rt.RunAgent(stageCtx, spec, task.Objective, bb)
-		if err != nil && stageCtx.Err() != nil {
-			return stageCtx.Err()
+		if err != nil {
+			if stageCtx.Err() != nil {
+				return stageCtx.Err()
+			}
+			bb.recordAgentFailure(task.Agent, err)
 		}
 		return nil
 	}

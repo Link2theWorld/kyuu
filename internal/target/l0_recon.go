@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -20,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
@@ -85,6 +87,7 @@ type TCPProbeResult struct {
 }
 
 // TCPProber performs a safe TCP handshake check and optional server-first passive banner read (zero exploit/fuzz bytes sent).
+// A refused connection is Open false; no answer is an error.
 type TCPProber interface {
 	ProbeTCP(ctx context.Context, host string, port int) (TCPProbeResult, error)
 }
@@ -204,6 +207,7 @@ func (c *L0Collector) CollectSpec(ctx context.Context, spec Spec) ([]core.Fact, 
 			hosts = hosts[:MaxCIDRHosts]
 		}
 		ports := c.candidatePorts(spec)
+		anyAnswered := false
 		for _, hostIP := range hosts {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -216,8 +220,15 @@ func (c *L0Collector) CollectSpec(ctx context.Context, spec Spec) ([]core.Fact, 
 			if addr, err := netip.ParseAddr(hostIP); err == nil {
 				isPriv = isPrivateAddr(addr)
 			}
-			hostFacts := c.collectHostPortsAndTLS(ctx, hostTargetID, hostIP, hostIP, "", ports, "", 0, isPriv, nil, "", tcpProber, tlsDialer, httpDoer, opTimeout, now, nil)
+			hostFacts, answered := c.collectHostPortsAndTLS(ctx, hostTargetID, hostIP, hostIP, "", ports, "", 0, isPriv, nil, "", tcpProber, tlsDialer, httpDoer, opTimeout, now, nil)
 			facts = append(facts, hostFacts...)
+			anyAnswered = anyAnswered || answered
+		}
+		if !anyAnswered {
+			facts = append(facts, stampCollectedAt(core.NewFact(c.ID(), targetID, FactHostMeta, targetID, map[string]any{
+				"host_id": targetID, "hostname": core.SanitizeUntrustedText(spec.Raw, 253), "public_ip": "", "os_id": "unknown", "ecosystem": "",
+				core.HostMetaUnreached: fmt.Sprintf("no answer from any of %d addresses on %d ports", len(hosts), len(ports)),
+			}), now))
 		}
 		return facts, nil
 	}
@@ -230,12 +241,18 @@ func (c *L0Collector) CollectSpec(ctx context.Context, spec Spec) ([]core.Fact, 
 	// 1. DNS Posture (for domain names in KindDomain, KindURL, or KindSSH).
 	var resolvedIPv4 []string
 	var resolvedIPv6 []string
-	var cnameTarget string
+	var cnameTarget, unreached string
 	_, hostIsLiteralIP := netip.ParseAddr(host)
 	isDomainHost := hostIsLiteralIP != nil
 
 	if isDomainHost {
-		dnsFact, v4, v6, cname := c.collectDNSPosture(ctx, dns, targetID, host, opTimeout, now)
+		dnsFact, v4, v6, cname, addrErr := c.collectDNSPosture(ctx, dns, targetID, host, opTimeout, now)
+		if len(v4)+len(v6) == 0 {
+			unreached = "no address for " + host
+			if addrErr != nil {
+				unreached += ": " + addrErr.Error()
+			}
+		}
 		facts = append(facts, dnsFact)
 		resolvedIPv4 = v4
 		resolvedIPv6 = v6
@@ -289,7 +306,6 @@ func (c *L0Collector) CollectSpec(ctx context.Context, spec Spec) ([]core.Fact, 
 		"os_id":     "unknown",
 		"ecosystem": "",
 	}
-	facts = append(facts, stampCollectedAt(core.NewFact(c.ID(), targetID, FactHostMeta, targetID, metaData), now))
 
 	// 2. Bounded TCP port reachability, passive banners, HTTP response headers, TLS cert inspection, and CDN detection.
 	ports := c.candidatePorts(spec)
@@ -303,10 +319,20 @@ func (c *L0Collector) CollectSpec(ctx context.Context, spec Spec) ([]core.Fact, 
 		explicitScheme = spec.Scheme
 		explicitPort = spec.Port
 	}
-	portAndTLSFacts := c.collectHostPortsAndTLS(
+	portAndTLSFacts, answered := c.collectHostPortsAndTLS(
 		ctx, targetID, host, primaryIP, serverName, ports, explicitScheme, explicitPort, isPrivateTarget,
 		allResolvedIPs, cnameTarget, tcpProber, tlsDialer, httpDoer, opTimeout, now, c.newWebExposureScan(spec),
 	)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if unreached == "" && !answered {
+		unreached = fmt.Sprintf("no answer from %s on %d ports", host, len(ports))
+	}
+	if unreached != "" {
+		metaData[core.HostMetaUnreached] = core.SanitizeUntrustedText(unreached, 240)
+	}
+	facts = append(facts, stampCollectedAt(core.NewFact(c.ID(), targetID, FactHostMeta, targetID, metaData), now))
 	facts = append(facts, portAndTLSFacts...)
 
 	// 3. Opt-in Certificate Transparency subdomain discovery (strictly off by default, graceful fallback on timeout/error).
@@ -341,6 +367,7 @@ func (c *L0Collector) CollectSpec(ctx context.Context, spec Spec) ([]core.Fact, 
 type portObservation struct {
 	port        int
 	open        bool
+	answered    bool // the host accepted or refused the connection
 	banner      string
 	httpServer  string
 	httpPowered string
@@ -365,7 +392,7 @@ func (c *L0Collector) collectHostPortsAndTLS(
 	opTimeout time.Duration,
 	now time.Time,
 	exposure *webExposureScan, // nil skips the web exposure checks (CIDR sweeps)
-) []core.Fact {
+) (facts []core.Fact, answered bool) {
 	explicitTLSPort := 0
 	if explicitScheme == "https" && explicitPort > 0 {
 		explicitTLSPort = explicitPort
@@ -399,13 +426,18 @@ func (c *L0Collector) collectHostPortsAndTLS(
 			probeCtx, cancel := context.WithTimeout(ctx, opTimeout)
 			res, err := tcpProber.ProbeTCP(probeCtx, dialHost, p)
 			cancel()
-			if err != nil || !res.Open {
+			if err != nil {
+				return
+			}
+			results[i].answered = true
+			if !res.Open {
 				return
 			}
 
 			obs := portObservation{
 				port:   p,
 				open:   true,
+				answered: true,
 				banner: core.SanitizeUntrustedText(strings.TrimSpace(res.Banner), 200),
 			}
 
@@ -465,7 +497,9 @@ func (c *L0Collector) collectHostPortsAndTLS(
 	}
 	wg.Wait()
 
-	var facts []core.Fact
+	for _, obs := range results {
+		answered = answered || obs.answered
+	}
 	var openPorts []int
 	var nonHTTPOpenPorts []int
 	aggregatedCDNHeaders := make(map[string]string)
@@ -613,7 +647,7 @@ func (c *L0Collector) collectHostPortsAndTLS(
 		}
 	}
 
-	return facts
+	return facts, answered
 }
 
 func (c *L0Collector) collectDNSPosture(
@@ -622,7 +656,7 @@ func (c *L0Collector) collectDNSPosture(
 	targetID, domain string,
 	opTimeout time.Duration,
 	now time.Time,
-) (fact core.Fact, ipv4s, ipv6s []string, cname string) {
+) (fact core.Fact, ipv4s, ipv6s []string, cname string, addrErr error) {
 	v4Set := make(map[string]bool)
 	v6Set := make(map[string]bool)
 
@@ -759,7 +793,7 @@ func (c *L0Collector) collectDNSPosture(
 		"dmarc_policy":  dmarcPolicy,
 	}
 	fact = stampCollectedAt(core.NewFact(c.ID(), targetID, FactDNSPosture, domain, data), now)
-	return fact, ipv4s, ipv6s, cname
+	return fact, ipv4s, ipv6s, cname, ipErr
 }
 
 func classifySPFQualifier(lowerSPF string) string {
@@ -1506,7 +1540,10 @@ func (p defaultTCPProber) ProbeTCP(ctx context.Context, host string, port int) (
 		if ctx.Err() != nil {
 			return TCPProbeResult{}, ctx.Err()
 		}
+		if errors.Is(err, syscall.ECONNREFUSED) || strings.Contains(err.Error(), "refused") {
 		return TCPProbeResult{Open: false}, nil
+		}
+		return TCPProbeResult{}, err
 	}
 	defer conn.Close()
 

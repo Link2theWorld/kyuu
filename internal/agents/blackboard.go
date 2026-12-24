@@ -1,7 +1,9 @@
 package agents
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -137,6 +139,7 @@ type Blackboard struct {
 	newL2NodesSincePlan  int
 	l0Collected          bool
 	l1Collected          bool
+	failures             []core.SourceFailure
 	activeCompromiseFlag bool
 
 	facts        []core.Fact
@@ -418,6 +421,54 @@ func (b *Blackboard) L0Collected() bool {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return b.l0Collected
+}
+
+// RecordSourceFailure records something the mission could not look at. A repeated failure counts once.
+func (b *Blackboard) RecordSourceFailure(f core.SourceFailure) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !slices.Contains(b.failures, f) {
+		b.failures = append(b.failures, f)
+	}
+}
+
+// recordAgentFailure records an agent that gave up, unless its cause is recorded already.
+func (b *Blackboard) recordAgentFailure(role AgentRole, err error) {
+	f := core.NewSourceFailure("agent", string(role), "", err)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, have := range b.failures {
+		if strings.Contains(f.Error, have.Error) {
+			return
+		}
+	}
+	b.failures = append(b.failures, f)
+}
+
+// SourceFailures returns what the mission could not look at.
+func (b *Blackboard) SourceFailures() []core.SourceFailure {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return slices.Clone(b.failures)
+}
+
+// Unread returns the parts of the inspected hosts that the collector had no access to.
+func (b *Blackboard) Unread() []core.UnreadPart {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return core.UnreadParts(b.facts)
+}
+
+// recordUnseen records the targets in facts that gave no answer or no list of listening ports.
+func (b *Blackboard) recordUnseen(target TargetSpec, facts []core.Fact) {
+	for _, f := range facts {
+		if why := core.HostUnreached(f); why != "" {
+			b.RecordSourceFailure(core.NewSourceFailure(core.SourceKindTarget, target.Raw, "outside view", errors.New(why)))
+		}
+		if core.SocketsUncollected(f) {
+			b.RecordSourceFailure(core.NewSourceFailure(core.SourceKindTarget, target.Raw, "host", core.ErrSocketsNotRead))
+		}
+	}
 }
 
 // MarkL1Collected flags that L1 host collection has run.

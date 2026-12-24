@@ -433,6 +433,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		LLMUsed:          llmUsed,
 		IntelUpdatedAt:   intelUpdatedAt(&effCfg),
 		FailedSources:    round.failures(),
+		Unread:           core.UnreadParts(allFacts),
 	}
 
 	// 9. Dispatch notifications across enabled channels unless --no-notify is set.

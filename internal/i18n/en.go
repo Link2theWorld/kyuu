@@ -67,6 +67,7 @@ const (
 	KeyAuditRemaining    = "audit.remaining"
 	KeyAuditNoFindings   = "audit.no_findings"
 	KeyAuditSourceFailed = "audit.source_failed"
+	KeyAuditNotRead      = "audit.not_read"
 
 	// Finding card component
 	KeyFindingFixWithID = "finding.fix_with_id"
@@ -171,6 +172,7 @@ var englishMessages = map[string]string{
 	KeyAuditRemaining:    "+%d",
 	KeyAuditNoFindings:   "No active findings",
 	KeyAuditSourceFailed: "Source failed · %s · %s",
+	KeyAuditNotRead:      "Not read · %s · %s",
 
 	KeyFindingFixWithID: "Fix · %s",
 	KeyFindingFix:       "Fix",
