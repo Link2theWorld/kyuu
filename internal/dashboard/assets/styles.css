@@ -190,7 +190,7 @@ svg { display: block; flex: none; }
 /* Status card */
 .hero { display: flex; flex-direction: column; gap: 22px; padding: 28px; }
 .hero-line { display: flex; align-items: center; gap: 14px; }
-.hero-line h2 { font-size: clamp(30px, 3.6vw, 42px); line-height: 1.12; font-weight: 700; }
+.hero-line h2 { font-size: clamp(30px, 3.6vw, 42px); line-height: 1.12; font-weight: 700; overflow-wrap: anywhere; }
 .hero.intr .hero-line { color: var(--intr); }
 .hero.risk .hero-line { color: var(--now); }
 .hero.safe .hero-line { color: var(--accent); }
@@ -306,7 +306,7 @@ svg { display: block; flex: none; }
 a.tile:hover { background: var(--inset); }
 .tile-top { display: flex; align-items: center; justify-content: space-between; }
 .tile b { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.tile .sub { font-size: 13px; }
+.tile .sub { font-size: 13px; overflow-wrap: anywhere; }
 .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
 
 /* Asset map: servers are houses, open ports are doors on the street side. */
@@ -519,6 +519,10 @@ dialog form > div { display: flex; gap: 10px; margin-top: 22px; }
 @media (max-width: 400px) {
   .top .pick > button { padding: 0; }
   .top .pick > button span { display: none; }
+  .hero-line { gap: 10px; }
+  .hero-line svg { width: 32px; height: 32px; }
+  .hero-line h2 { font-size: 27px; }
+  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { animation: none !important; transition: none !important; }
