@@ -112,13 +112,14 @@ func init() {
 		mariadb, mariadbPackage, ufw("default allow incoming"))
 }
 
-// ufw turns ufw on with the given rules.
+// ufw turns ufw on with the given rules. Its first start by hand leaves out chains that every start of the server
+// creates, so it starts a second time.
 func ufw(rules ...string) func(h *host) {
 	return func(h *host) {
 		for _, r := range rules {
 			h.root("ufw " + r)
 		}
-		h.root("ufw --force enable")
+		h.root("ufw --force enable && systemctl restart ufw")
 	}
 }
 
