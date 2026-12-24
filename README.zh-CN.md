@@ -121,7 +121,7 @@ curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.7.1/kyuu_v0
 ./kyuu init
 ```
 
-在 `Target SSH host` 后面填服务器的地址（SSH 端口不是 22 时写成 `203.0.113.10:2222`），其余问题直接按回车，最后在 `Vault passphrase` 后面设一个保险箱口令。记下口令，以后运行 KYUU 时还要输入。
+在 `Target SSH host` 后面填服务器的地址（SSH 端口不是 22 时写成 `203.0.113.10:2222`），其余问题直接按回车，最后在 `New vault passphrase` 后面设一个保险箱口令，要输入两遍，屏幕上不显示。记下口令，以后运行 KYUU 时还要输入。以后要加服务器，再运行一次 `kyuu init`，其他设置不变。
 
 KYUU 会生成一对登录钥匙：私钥加密后存进保险箱，公钥写到 `.kyuu/kyuu_ro.pub`。结束时会打印第 3 到第 5 步的命令，地址、端口和公钥都已填好，可以直接复制。
 

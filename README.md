@@ -495,7 +495,7 @@ Saves KYUU in the current directory, where the other commands run too. Replace `
 ./kyuu init
 ```
 
-Enter the address of the server after `Target SSH host` (`203.0.113.10:2222` when SSH uses another port), press Enter at the other questions, and choose a passphrase at `Vault passphrase`. KYUU asks for it again at each start unless `KYUU_PASSPHRASE` is set.
+Enter the address of the server after `Target SSH host` (`203.0.113.10:2222` when SSH uses another port), press Enter at the other questions, and choose a passphrase at `New vault passphrase`, which does not show what you type. KYUU asks for it again at each start unless `KYUU_PASSPHRASE` is set. To add a server later, run `kyuu init` again; the other settings stay.
 
 KYUU creates an SSH key pair: the private key goes into the encrypted vault, the public key into `.kyuu/kyuu_ro.pub`. To use a key of your own, enter its path at the key question. At the end, `kyuu init` prints the commands of steps 3 to 5 with your address, port, and public key filled in.
 

@@ -9,11 +9,14 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
+
+	"golang.org/x/term"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/notifiers"
@@ -136,14 +139,7 @@ func isReaderTTY(r io.Reader) bool {
 		return tc.IsTTY()
 	}
 	f, ok := r.(*os.File)
-	if !ok {
-		return false
-	}
-	info, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return (info.Mode() & os.ModeCharDevice) != 0
+	return ok && term.IsTerminal(int(f.Fd()))
 }
 
 func masterKeyFallbackPath(vaultPath string) string {
@@ -172,17 +168,7 @@ func ResolvePassphrase(g GlobalOptions, vaultPath string, allowHeadlessCreate bo
 	}
 
 	if !g.NonInteractive && !g.JSON && isReaderTTY(g.stdin()) {
-		_, _ = fmt.Fprint(g.stderr(), "Vault passphrase: ")
-		reader := bufio.NewReader(g.stdin())
-		line, err := reader.ReadString('\n')
-		_, _ = fmt.Fprintln(g.stderr())
-		if err != nil && !errors.Is(err, io.EOF) {
-			return "", fmt.Errorf("app: read vault passphrase: %w", err)
-		}
-		if trimmed := strings.TrimSpace(line); trimmed != "" {
-			return trimmed, nil
-		}
-		return "", security.ErrEmptyPassphrase
+		return askPassphrase(g, allowHeadlessCreate)
 	}
 
 	if allowHeadlessCreate {
@@ -200,6 +186,70 @@ func ResolvePassphrase(g GlobalOptions, vaultPath string, allowHeadlessCreate bo
 	}
 
 	return "", errors.New("app: vault passphrase required (pass --passphrase or set KYUU_PASSPHRASE)")
+}
+
+// askPassphrase asks for the vault passphrase on the terminal, which does not show it. Nobody can recover
+// the passphrase, so a new vault asks for it twice.
+func askPassphrase(g GlobalOptions, newVault bool) (string, error) {
+	lines := bufio.NewReader(g.stdin())
+	ask := func(prompt string) (string, error) {
+		for {
+			_, _ = fmt.Fprint(g.stderr(), prompt)
+			var line []byte
+			var err error
+			if f, ok := g.stdin().(*os.File); ok {
+				line, err = readHidden(f)
+			} else {
+				line, err = lines.ReadBytes('\n')
+			}
+			_, _ = fmt.Fprintln(g.stderr())
+			if pass := strings.TrimSpace(string(line)); pass != "" {
+				return pass, nil
+			}
+			if errors.Is(err, io.EOF) {
+				return "", security.ErrEmptyPassphrase
+			}
+			if err != nil {
+				return "", fmt.Errorf("app: read vault passphrase: %w", err)
+			}
+		}
+	}
+	if !newVault {
+		return ask("Vault passphrase: ")
+	}
+	for {
+		pass, err := ask("New vault passphrase: ")
+		if err != nil {
+			return "", err
+		}
+		again, err := ask("The same passphrase again: ")
+		if err != nil {
+			return "", err
+		}
+		if again == pass {
+			return pass, nil
+		}
+		_, _ = fmt.Fprintln(g.stderr(), "The two passphrases differ.")
+	}
+}
+
+// readHidden reads a line from a terminal that does not show it. Ctrl+C ends KYUU and leaves the terminal as it was.
+func readHidden(f *os.File) ([]byte, error) {
+	fd := int(f.Fd())
+	state, err := term.GetState(fd)
+	if err != nil {
+		return nil, err
+	}
+	interrupted := make(chan os.Signal, 1)
+	signal.Notify(interrupted, os.Interrupt)
+	defer func() { signal.Stop(interrupted); close(interrupted) }()
+	go func() {
+		if _, ok := <-interrupted; ok {
+			_ = term.Restore(fd, state)
+			os.Exit(130)
+		}
+	}()
+	return term.ReadPassword(fd)
 }
 
 // OpenVaultIfNeeded unlocks the encrypted Vault when it exists on disk, when secrets must be read,

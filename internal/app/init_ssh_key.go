@@ -164,7 +164,7 @@ func isWindowsTarget(t core.TargetConfig) bool {
 }
 
 // planSSHKeys picks the key of each SSH target, by target ID, before anything is written: the one it
-// has in the vault, or a new one for all of them. configured are the targets of the current kyuu.yaml.
+// has in the vault, or a new one for all of them. configured are all targets of kyuu.yaml.
 // Windows targets get no key, kyuu-target-init.ps1 sets them up. Without a target, the key at path is
 // returned under an empty ID.
 func planSSHKeys(vault *security.Vault, configured, targets []core.TargetConfig, path string, w *initWizard) (map[string]sshKey, error) {
@@ -208,26 +208,24 @@ func planSSHKeys(vault *security.Vault, configured, targets []core.TargetConfig,
 	return keys, nil
 }
 
-// storedSSHKeyRef returns the vault name of the key target already has: the one kyuu.yaml names for
-// the same host, else for another SSH target, else ssh_private_key. It is empty without a stored key.
+// storedSSHKeyRef returns the vault name of the key target already has: its own, else that of another
+// SSH target, else ssh_private_key. It is empty without a stored key.
 func storedSSHKeyRef(vault *security.Vault, configured []core.TargetConfig, target core.TargetConfig) string {
 	if vault == nil {
 		return ""
 	}
-	other := ""
+	if vault.Has(target.PrivateKeyVaultRef) {
+		return target.PrivateKeyVaultRef
+	}
 	for _, c := range configured {
-		if c.Type != core.TargetTypeSSH || !vault.Has(c.PrivateKeyVaultRef) {
-			continue
-		}
-		if c.Host == target.Host && c.SSHPort == target.SSHPort {
+		if c.Type == core.TargetTypeSSH && vault.Has(c.PrivateKeyVaultRef) {
 			return c.PrivateKeyVaultRef
 		}
-		other = firstNonEmpty(other, c.PrivateKeyVaultRef)
 	}
-	if other == "" && vault.Has(sshKeyVaultRef) {
+	if vault.Has(sshKeyVaultRef) {
 		return sshKeyVaultRef
 	}
-	return other
+	return ""
 }
 
 // chooseSSHKey returns the key file at path, the default key file, or a new pair, and nil to keep the
@@ -259,6 +257,9 @@ func chooseSSHKey(path string, haveStored bool, w *initWizard) (*sshKey, error) 
 			var ok bool
 			if answer, ok = w.askSSHKeyPath(def, blank); !ok && lastErr != nil {
 				return nil, lastErr
+			}
+			if err := w.scanner.Err(); err != nil {
+				return nil, err
 			}
 		}
 		if answer == "" {
