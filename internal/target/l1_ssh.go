@@ -2,6 +2,7 @@ package target
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -458,6 +459,8 @@ func (c *EphemeralSSHCollector) execSSH(ctx context.Context, target core.TargetC
 	if c.Runner != nil {
 		return c.Runner.Run(ctx, req)
 	}
+	ctx, cancel := context.WithTimeout(ctx, collectors.MaxSSHCollection)
+	defer cancel()
 
 	authMethods, agentCleanup, err := c.resolveAuthMethods(target)
 	if err != nil {
@@ -558,7 +561,7 @@ func (c *EphemeralSSHCollector) execSSH(ctx context.Context, target core.TargetC
 			ErrSSHOutputLimitExceeded, maxL1SSHOutputBytes, stdoutTruncated, stderrBuf.Truncated())
 	}
 	if readErr != nil {
-		return res, fmt.Errorf("target: read ssh stdout from %s: %w", addr, readErr)
+		return res, fmt.Errorf("target: read ssh stdout from %s: %w", addr, cmp.Or(ctx.Err(), readErr))
 	}
 	return res, waitErr
 }
@@ -668,9 +671,6 @@ func (c *EphemeralSSHCollector) connectSSH(ctx context.Context, addr string, tim
 		if err != nil {
 			return nil, nil, fmt.Errorf("target: dial ssh %s: %w", addr, err)
 		}
-		if deadline, ok := ctx.Deadline(); ok {
-			_ = rawConn.SetDeadline(deadline)
-		}
 		attempt := *cfg
 		if knownHosts != nil {
 			attempt.HostKeyAlgorithms = knownHosts.HostKeyAlgorithms(addr, rawConn.RemoteAddr())
@@ -683,16 +683,15 @@ func (c *EphemeralSSHCollector) connectSSH(ctx context.Context, addr string, tim
 			presented = key
 			return cfg.HostKeyCallback(hostname, remote, key)
 		}
-		clientConn, chans, reqs, err := ssh.NewClientConn(rawConn, addr, &attempt)
+		client, err := collectors.SSHHandshake(ctx, rawConn, addr, &attempt)
 		if err != nil {
-			_ = rawConn.Close()
 			var hostKeyErr *collectors.HostKeyError
 			if errors.As(err, &hostKeyErr) {
 				return nil, presented, hostKeyErr
 			}
-			return nil, presented, fmt.Errorf("target: ssh handshake %s: %w", addr, err)
+			return nil, presented, fmt.Errorf("target: ssh handshake %s: %w", addr, cmp.Or(ctx.Err(), err))
 		}
-		return ssh.NewClient(clientConn, chans, reqs), nil, nil
+		return client, nil, nil
 	}
 
 	client, first, err := handshake(nil)
