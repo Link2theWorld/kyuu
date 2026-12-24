@@ -58,12 +58,6 @@ const unread = (d, servers = d.servers) => {
   const lines = Object.entries(Object.groupBy(partly, parts)).map(([what, on]) => html`<p class="muted">${tx(TEXT.parts, { host: nameList(t, on), parts: what })}</p>`);
   return html`${lines}${partly.some((s) => s.setup) ? html`<p>${tx(TEXT.readAgain)}</p>${setup(d, 'parts')}` : ''}`;
 };
-// Under a list of problems: what is not in it.
-const gap = (d) => {
-  const hosts = nameList(t, missed(d));
-  const text = d.audit === 'failed' ? t('firstCheckFailed') : hosts && t('uMissed', { hosts });
-  return html`${text ? html`<p class="muted">${text}</p>` : ''}${unread(d)}`;
-};
 // The setup of a server is not finished, or its identity has to be recorded again.
 const SETUP = ['no_key', 'login', 'host_key', 'host_key_changed'];
 function miss(d, list) {
@@ -73,6 +67,11 @@ function miss(d, list) {
     ${SETUP.includes(why) ? setup(d, why) : ''}</div>`;
 }
 const misses = (d) => Object.values(Object.groupBy(missed(d), (m) => whyMissed(t, d, m))).map((list) => miss(d, list));
+// Under a list of problems: what is not in it.
+const gap = (d) => {
+  const lost = d.audit === 'failed' ? html`<p class="muted">${t('firstCheckFailed')}</p>` : missed(d).length ? html`<h3>${t('missed')}</h3>${misses(d)}` : '';
+  return html`${lost}${unread(d)}`;
+};
 const stopped = (d) => html`${canAudit(d) ? html`<p>${t('inTerminal')}</p>` : ''}${again(d)}`;
 // What a check can say about the chosen problem.
 function result(d, a) {

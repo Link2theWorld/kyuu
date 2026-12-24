@@ -222,12 +222,12 @@ const can = (d) => ({ ...d, interactive: true, audits: { running: false, last: '
 const fine = [t('noAlerts'), TEXT.noneLeft[1], TEXT.onlyThis[1]];
 const command = '<pre class="mono">kyuu audit</pre>';
 const setup = '<pre class="mono">kyuu init --ssh-key-only</pre>';
-const missed = t('uMissed', { hosts: 'db-1, new-1, web-2, web-3, ' + t('more', { n: 2 }) });
+const reasons = [
+  'web-2', t('w:login'), NEXT.login[1], setup, 'web-3', t('w:unreachable'), NEXT.unreachable[1],
+  'db-1', t('w:ports'), NEXT.ports[1], 'new-1', t('w:no_results'), 'aws:prod', t('w:permission'), 'GitHub', t('inTerminal'),
+];
 
-shows('missed', can(homes.missed), [
-  t('heroMissedAny', { n: 6 }), 'web-2', t('w:login'), NEXT.login[1], setup, 'web-3', t('w:unreachable'), NEXT.unreachable[1],
-  'db-1', t('w:ports'), NEXT.ports[1], 'new-1', t('w:no_results'), 'aws:prod', t('w:permission'), 'GitHub', t('inTerminal'), 'data-audit',
-], [...fine, command]);
+shows('missed', can(homes.missed), [t('heroMissedAny', { n: 6 }), ...reasons, 'data-audit'], [...fine, command]);
 shows('missed', homes.missed, [command, t('w:other')], ['data-audit']);
 shows('missed', homes.never, [t('heroMissed', { n: 2 }), 'web-1, web-2', t('w:no_results'), command], fine);
 shows('failed', can(homes.stopped), [t('firstCheckFailed'), t('inTerminal'), 'data-audit'], [...fine, command]);
@@ -242,9 +242,12 @@ const [web] = homes.unread.servers;
 shows('clean', can(homes.unread), [t('noAlerts'), TEXT.serversChecked[1].replace('{n}', '1'), part, TEXT.readAgain[1], setup]);
 shows('clean', can({ ...homes.unread, servers: [{ ...web, setup: false }] }), [part], [TEXT.readAgain[1], setup]);
 
-// A list of problems names the servers and the parts that are not in it.
+// A list of problems comes with the same about what is not in it.
 const all = 'web-1: ' + ['firewall', 'services', 'repo_paths', 'containers', 'proxy'].map((p) => t('u:' + p)).join(', ');
-shows('report', homes.urgent, [missed, all, setup], fine);
+const under = ['<h3>' + t('missed') + '</h3>', ...reasons.slice(0, -1)];
+shows('report', can(homes.urgent), [...under, all], fine);
+shows('report', homes.urgent, [...under, t('w:other'), all], fine);
+shows('report', { ...homes.unread, alerts: homes.urgent.alerts }, [part], ['<h3>' + t('missed')]);
 shows('missed', can(homes.missed), [all]);
 
 // A fix ends its problem, not the doubts about the rest.
@@ -263,7 +266,7 @@ shows('fix', at('2026-06-01T10:05:00Z', [{ ...web, unread: [], setup: false }]),
 save.own.fixed = true;
 shows('done', can(homes.missed), ['web-2', t('w:login'), setup, 'web-3', 'data-audit'], fine);
 shows('done', homes.missed, [command], fine);
-shows('done', can(homes.urgent), ['Problems left: 1', missed], fine);
+shows('done', can(homes.urgent), ['Problems left: 1', ...under], fine);
 shows('done', can(homes.stopped), [t('firstCheckFailed'), 'data-audit'], [...fine, t('w:no_results')]);
 shows('done', can(homes.unread), [TEXT.noneLeft[1], part]);
 `))
@@ -286,7 +289,7 @@ for (const s of [inPart, whole, other]) {
   assert.ok(!s.includes('could not read web-1') && !s.includes('still there'), s);
 }
 assert.ok(inPart.includes(part), inPart);
-assert.ok(other.includes(t('uMissed', { hosts: 'GitHub' })), other);
+assert.ok(other.includes('<h3>' + t('missed') + '</h3>') && other.includes('GitHub') && other.includes(t('inTerminal')), other);
 // Everything was read, so only an investigation looks for this problem.
 const why = TEXT.notInCheck[1];
 assert.ok(whole.includes(why) && !inPart.includes(why) && !other.includes(why), whole);
