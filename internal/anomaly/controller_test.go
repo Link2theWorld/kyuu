@@ -2,8 +2,13 @@ package anomaly
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/netip"
+	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -567,5 +572,181 @@ func TestWakeControllerPendingCoalesceCapAndConcurrentShutdownSafety(t *testing.
 	}
 	if ctrl.Stats().PendingCoalesced != 0 {
 		t.Fatalf("expected 0 pending coalesce timers after Stop, got %d", ctrl.Stats().PendingCoalesced)
+	}
+}
+
+// testController returns a controller whose clock the test moves, and which blocks every source that it wakes for.
+func testController(t *testing.T, now *time.Time, adjust func(*WakeControllerConfig)) *WakeController {
+	t.Helper()
+	cfg := WakeControllerConfig{
+		Policy: DefaultWakePolicy(),
+		Clock:  func() time.Time { return *now },
+		Handler: func(context.Context, AnomalyEvidenceBundle) (WakeExecutionResult, error) {
+			return WakeExecutionResult{FWActionsCount: 1}, nil
+		},
+	}
+	cfg.Policy.Enabled = true
+	cfg.Policy.CoalesceWindow = 0
+	adjust(&cfg)
+	ctrl, err := NewWakeController(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ctrl.Stop(context.Background()) })
+	return ctrl
+}
+
+func attackEvent(source string, category ThreatCategory, signals ...string) AnomalyEvent {
+	return AnomalyEvent{Category: category, Severity: core.RiskHigh, Confidence: 90, SourceIP: source, TargetID: "web-01", Signals: signals}
+}
+
+// A flood has thousands of sources that do the same. It counts once, and the attack behind it still wakes KYUU.
+func TestAttacksCountOnce(t *testing.T) {
+	now := time.Date(2026, 4, 20, 14, 0, 0, 0, time.UTC)
+	followUps := make(map[string]bool)
+	ctrl := testController(t, &now, func(cfg *WakeControllerConfig) {
+		cfg.Policy.MaxWakesPerHour = 3
+		handle := cfg.Handler
+		cfg.Handler = func(ctx context.Context, b AnomalyEvidenceBundle) (WakeExecutionResult, error) {
+			followUps[b.SourceIPs[0]] = b.FollowUp
+			return handle(ctx, b)
+		}
+	})
+	flood := func(i int) AnomalyEvent {
+		signals := []string{"high_rate_recon_burst", "low_and_slow_enum"}
+		return attackEvent(fmt.Sprintf("10.0.0.%d", i), CategoryAIPentestAgent, signals[:1+i%2]...)
+	}
+	type step struct {
+		event AnomalyEvent
+		want  WakeDecisionStatus
+	}
+	var steps []step
+	for i := range 20 {
+		steps = append(steps, step{flood(i), DecisionExecuted})
+		if i >= 3 {
+			steps[i].want = DecisionSuppressedRateLimit
+		}
+	}
+	other := attackEvent("10.0.0.0", CategoryExploitAttempt, "exploit_payload_detected")
+	other.Severity = core.RiskCritical
+	steps = append(steps,
+		step{other, DecisionExecuted}, // a source of the flood that does something else, too
+		step{attackEvent("203.0.113.1", CategoryAIPentestAgent, "exploit_payload_detected", "high_rate_recon_burst"), DecisionExecuted},
+		step{attackEvent("203.0.113.2", CategoryAutomatedScanner, "low_and_slow_enum"), DecisionExecuted},
+		step{attackEvent("203.0.113.3", CategoryAuthBruteForce, "auth_bruteforce_burst"), DecisionSuppressedRateLimit}, // the fourth attack
+		step{attackEvent("203.0.113.4", CategoryAuthBruteForce, "auth_success_after_failures"), DecisionExecuted},      // it worked
+	)
+	// Many sources touch a decoy: ten times as many are dealt with, and a model looks at the first ones only.
+	for i := range 32 {
+		st := step{attackEvent(fmt.Sprintf("10.0.1.%d", i), CategoryCanaryIntrusion, "decoy_credential_used"), DecisionExecuted}
+		st.event.Severity = core.RiskIntrusion
+		if i >= 30 {
+			st.want = DecisionSuppressedRateLimit
+		}
+		steps = append(steps, st)
+	}
+	// A person has no limit.
+	for i := range 5 {
+		st := step{attackEvent(fmt.Sprintf("10.0.2.%d", i), CategoryAIPentestAgent, "operator_console_triage"), DecisionExecuted}
+		st.event.Source = SourceManual
+		steps = append(steps, st)
+	}
+	for i, st := range steps {
+		now = now.Add(time.Second)
+		rec, err := ctrl.SubmitAndWait(context.Background(), st.event)
+		if err != nil || rec.Status != st.want {
+			t.Errorf("step %d, %s from %s: %s (%v), want %s", i, st.event.Category, st.event.SourceIP, rec.Status, err, st.want)
+		}
+	}
+	for source, want := range map[string]bool{
+		"10.0.0.0": false, "10.0.0.2": true, "203.0.113.1": false, "10.0.1.2": false, "10.0.1.3": true, "10.0.2.4": false,
+	} {
+		if got, woke := followUps[source]; !woke || got != want {
+			t.Errorf("%s: follow-up %v", source, got)
+		}
+	}
+	now = now.Add(time.Hour)
+	if rec, _ := ctrl.SubmitAndWait(context.Background(), flood(19)); rec.Status != DecisionExecuted {
+		t.Errorf("an hour later: %s", rec.Status)
+	}
+}
+
+// The sources of a flood do not take the places of everybody who waits to be put together with later events.
+func TestAFloodLeavesRoomToWait(t *testing.T) {
+	now := time.Date(2026, 4, 20, 14, 0, 0, 0, time.UTC)
+	ctrl := testController(t, &now, func(cfg *WakeControllerConfig) { cfg.Policy.CoalesceWindow = time.Hour })
+	for i := range 1000 {
+		ctrl.Submit(context.Background(), attackEvent(fmt.Sprintf("10.0.%d.%d", i/250, i%250), CategoryAIPentestAgent, "high_rate_recon_burst"))
+	}
+	if d := ctrl.Submit(context.Background(), attackEvent("203.0.113.1", CategoryAIPentestAgent, "exploit_payload_detected")); d.Status != DecisionScheduled {
+		t.Errorf("another attack: %+v", d)
+	}
+}
+
+// Somebody who did not answer yet is not asked the same every five minutes.
+func TestTheSameWaitsLongerEachTime(t *testing.T) {
+	start := time.Date(2026, 4, 20, 14, 0, 0, 0, time.UTC)
+	now := start
+	ctrl := testController(t, &now, func(cfg *WakeControllerConfig) { cfg.Policy.Cooldown = 5 * time.Minute })
+	network := AnomalyEvent{Category: CategoryDistributedReplay, Severity: core.RiskHigh, Confidence: 90, SourceCIDR: "2001:db8:40::/44", TargetID: "web-01"}
+	var woke []int
+	for minute := range 6 * 60 {
+		now = start.Add(time.Duration(minute) * time.Minute)
+		if rec, err := ctrl.SubmitAndWait(context.Background(), network); err != nil {
+			t.Fatal(err)
+		} else if rec.Status == DecisionExecuted {
+			woke = append(woke, minute)
+		}
+	}
+	if want := []int{0, 5, 15, 35, 75, 135, 195, 255, 315}; !slices.Equal(woke, want) {
+		t.Errorf("woke in minutes %v, want %v", woke, want)
+	}
+	now = now.Add(3 * time.Hour)
+	for _, after := range []time.Duration{0, 5 * time.Minute} { // from the start again
+		now = now.Add(after)
+		if rec, _ := ctrl.SubmitAndWait(context.Background(), network); rec.Status != DecisionExecuted {
+			t.Errorf("%s after a break: %s", after, rec.Status)
+		}
+	}
+	network.SourceCIDR = "2001:db8:80::/44"
+	if rec, _ := ctrl.SubmitAndWait(context.Background(), network); rec.Status != DecisionExecuted {
+		t.Errorf("another network: %s", rec.Status)
+	}
+}
+
+// The ledger is for what KYUU did. What it left alone is summed up there.
+func TestLedgerSumsUpWhatWasLeftAlone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ledger.jsonl")
+	ledger, err := security.OpenLedger(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 4, 20, 14, 0, 0, 0, time.UTC)
+	ctrl := testController(t, &now, func(cfg *WakeControllerConfig) { cfg.Ledger = ledger })
+	quiet := attackEvent("203.0.113.1", CategoryAutomatedScanner, "high_rate_recon_burst")
+	quiet.Severity = core.RiskMedium
+	for range 300 {
+		now = now.Add(time.Second)
+		ctrl.Submit(context.Background(), quiet)
+	}
+	now = now.Add(time.Hour)
+	ctrl.Submit(context.Background(), quiet)
+	if err := ctrl.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var counts []string
+	for line := range strings.Lines(string(raw)) {
+		var e security.LedgerEntry
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatal(err)
+		}
+		counts = append(counts, e.Details["status"]+" "+e.Details["count"])
+	}
+	if want := []string{"suppressed_threshold 1", "suppressed_threshold 300"}; !slices.Equal(counts, want) {
+		t.Errorf("ledger: %q, want %q", counts, want)
 	}
 }

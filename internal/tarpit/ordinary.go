@@ -2,6 +2,7 @@ package tarpit
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -74,6 +75,16 @@ var publishedBridgeKeys = map[string]bool{
 
 // neverUsedMethods are methods that no browser, API client or WebDAV program sends to a site.
 var neverUsedMethods = map[string]bool{"TRACE": true, "TRACK": true, "DEBUG": true, "CONNECT": true}
+
+// appWords end the routes that an app calls on its own for whoever has it open. All of them fail once the session is over.
+var appWords = map[string]bool{
+	"refresh": true, "renew": true, "me": true, "session": true, "sessions": true, "userinfo": true, "profile": true,
+	"heartbeat": true, "keepalive": true, "csrf": true, "logout": true,
+}
+
+func calledByApp(route string) bool {
+	return slices.ContainsFunc(segmentWords(route[strings.LastIndexByte(route, '/')+1:]), func(word string) bool { return appWords[word] })
+}
 
 // answered reports an answer that shows the requested thing, or that the client's copy is still good.
 func answered(status int) bool {

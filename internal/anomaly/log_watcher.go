@@ -31,9 +31,12 @@ const (
 	maxLogBytesPerPoll     = 4 * 1024 * 1024
 	maxLogLinesPerPoll     = 4096
 	maxDrainPasses         = 32
-	defaultSSHWindow       = 2 * time.Hour
-	defaultSSHMaxSources   = 4096
-	defaultSSHMaxEventsIP  = 64
+	// maxLogLag is how far Run may fall behind the end of a log, and logTail what it still reads after it gave up on the rest.
+	maxLogLag             = 32 * 1024 * 1024
+	logTail               = 4 * 1024 * 1024
+	defaultSSHWindow      = 2 * time.Hour
+	defaultSSHMaxSources  = 4096
+	defaultSSHMaxEventsIP = 64
 )
 
 var (
@@ -45,6 +48,9 @@ var (
 
 // ErrLogTooLong is the cause of a LogError when Drain stopped before the end of the log.
 var ErrLogTooLong = errors.New("anomaly: log is too long")
+
+// ErrLogTooFast is the cause of a LogError when Run left out lines to catch up with a log.
+var ErrLogTooFast = errors.New("anomaly: log grows faster than it can be read")
 
 // LogError names a log that was not read, or not to its end, and says why.
 type LogError struct {
@@ -175,12 +181,12 @@ func (w *LogTailWatcher) Correlator() *MultiStageCorrelator {
 	return w.correlator
 }
 
-// PollOnce reads newly appended log lines (up to per-file byte/line caps), evaluates them
+// PollOnce reads newly appended log lines (up to per-file byte/line caps; Run goes on to the end), evaluates them
 // through low-and-slow HTTP + SSH detectors and the multi-stage correlator, and emits AnomalyEvents.
 // Missing log files return gracefully so daemons can start before services rotate or create logs. Other
 // logs that cannot be read come back in LogErrors.
 func (w *LogTailWatcher) PollOnce(ctx context.Context) (int, error) {
-	emitted, unread := w.poll(ctx)
+	emitted, unread := w.poll(ctx, time.Time{})
 	if err := ctx.Err(); err != nil {
 		return emitted, err
 	}
@@ -191,21 +197,45 @@ func (w *LogTailWatcher) PollOnce(ctx context.Context) (int, error) {
 	return emitted, nil
 }
 
-// poll reads the new lines of every log and returns the logs that it could not read.
-func (w *LogTailWatcher) poll(ctx context.Context) (int, LogErrors) {
+// poll reads the new lines of every log and returns the logs that it could not read. It reads them in turns, up to the
+// end or until the time is over.
+func (w *LogTailWatcher) poll(ctx context.Context, until time.Time) (int, LogErrors) {
 	emitted := 0
 	var unread LogErrors
-	for _, st := range w.files {
-		if ctx.Err() != nil {
+	open := w.files
+	for len(open) > 0 {
+		var more []*tailFileState
+		for _, st := range open {
+			if ctx.Err() != nil {
+				return emitted, unread
+			}
+			n, advanced, err := w.pollFile(ctx, st)
+			emitted += n
+			if err != nil {
+				unread = append(unread, LogError{st.path, err})
+			} else if advanced {
+				more = append(more, st)
+			}
+		}
+		if !time.Now().Before(until) {
 			break
 		}
-		n, _, err := w.pollFile(ctx, st)
-		emitted += n
-		if err != nil {
-			unread = append(unread, LogError{st.path, err})
-		}
+		open = more
 	}
 	return emitted, unread
+}
+
+// catchUp leaves out what Run will not get to, and returns how much that is. A flood writes a log faster than a small
+// server reads it, and what happens now matters more than what happened minutes ago.
+func (st *tailFileState) catchUp() int64 {
+	info, err := os.Lstat(st.path)
+	if err != nil || !st.initialized || !os.SameFile(st.lastInfo, info) || info.Size()-st.offset <= maxLogLag {
+		return 0
+	}
+	left := info.Size() - logTail - st.offset
+	st.offset += left
+	st.skippingOversized = true // up to the start of a line
+	return left
 }
 
 // Drain repeatedly polls configured logs until EOF (or bounded pass cap) for one-shot offline replay
@@ -246,9 +276,14 @@ func (w *LogTailWatcher) Drain(ctx context.Context) (int, error) {
 func (w *LogTailWatcher) Run(ctx context.Context) error {
 	reported := make(map[string]bool)
 	poll := func() {
-		_, unread := w.poll(ctx)
+		_, unread := w.poll(ctx, time.Now().Add(w.pollInterval/2))
 		if ctx.Err() != nil {
 			return
+		}
+		for _, st := range w.files {
+			if left := st.catchUp(); left > 0 {
+				unread = append(unread, LogError{st.path, fmt.Errorf("%w: left out %d MB", ErrLogTooFast, left>>20)})
+			}
 		}
 		failing := make(map[string]bool)
 		for _, e := range unread {
@@ -413,16 +448,13 @@ func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) 
 
 		trimmed := strings.TrimSpace(string(line))
 		if trimmed != "" {
-			var ev AnomalyEvent
-			var ok bool
 			if st.isSSH {
-				ev, ok = w.processSSHLineLocked(trimmed)
+				if ev, ok := w.processSSHLineLocked(trimmed); ok {
+					batch = append(batch, ev)
+				}
 			} else {
-				ev, ok = w.processAccessLineLocked(trimmed, &st.sites)
-			}
-			if ok {
-				batch = append(batch, ev)
-				if !st.isSSH {
+				for _, ev := range w.processAccessLineLocked(trimmed, &st.sites) {
+					batch = append(batch, ev)
 					if login, found := w.recheckSSHLoginsLocked(ev.SourceIP); found {
 						logins = keepLatestPerSource(logins, login)
 					}
@@ -497,10 +529,10 @@ type parsedAccessLog struct {
 	Markers            tarpit.RequestMarkers
 }
 
-func (w *LogTailWatcher) processAccessLineLocked(line string, sites *logSites) (AnomalyEvent, bool) {
+func (w *LogTailWatcher) processAccessLineLocked(line string, sites *logSites) []AnomalyEvent {
 	entry, ok := parseAccessLogLine(line, w.clock().UTC())
 	if !ok || entry.SourceIP == "" {
-		return AnomalyEvent{}, false
+		return nil
 	}
 	if entry.StatusCode >= 200 && entry.StatusCode < 300 || entry.StatusCode == http.StatusNotModified {
 		sites.answered(strings.ToLower(entry.Host), entry.SourceIP)
@@ -551,15 +583,29 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, sites *logSites) (
 		},
 	}
 
-	ev, ok := FromTarpitObservation(rec, &assessment)
-	if !ok {
-		return AnomalyEvent{}, false
+	var events []AnomalyEvent
+	for _, c := range assessment.Crowds {
+		events = append(events, crowdEvent(c, entry.Timestamp))
 	}
-	ev.Source = SourceAccessLog
-	ev.TargetID = firstNonEmpty(ev.TargetID, w.targetID)
-	ev.Hostname = core.SanitizeUntrustedText(entry.Host, 128)
-	if site := sites.siteOf(strings.ToLower(entry.Host), entry.SourceIP); !strings.EqualFold(site, entry.Host) {
-		ev.Metadata[MetaLogHost] = core.SanitizeUntrustedText(site, 128)
+	ev, ok := FromTarpitObservation(rec, &assessment)
+	if ok {
+		events = append(events, ev)
+	}
+	for i := range events {
+		ev := &events[i]
+		ev.Source = SourceAccessLog
+		ev.TargetID = firstNonEmpty(ev.TargetID, w.targetID)
+		ev.Hostname = core.SanitizeUntrustedText(entry.Host, 128)
+		if site := sites.siteOf(strings.ToLower(entry.Host), entry.SourceIP); !strings.EqualFold(site, entry.Host) {
+			ev.Metadata[MetaLogHost] = core.SanitizeUntrustedText(site, 128)
+		}
+	}
+	if !ok {
+		return events
+	}
+	ev = events[len(events)-1]
+	if ev.Category == CategoryDistributedReplay {
+		ev.SourceCIDR = prefixText(assessment.ReplayNetwork)
 	}
 	if len(entry.ProxyBypassHeaders) > 0 {
 		ev.ProxyBypassHeaders = dedupeSortedStrings(entry.ProxyBypassHeaders, 4)
@@ -568,7 +614,8 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, sites *logSites) (
 	ev = w.correlator.Correlate(ev)
 	// The correlator cuts merged signals alphabetically; keep the important ones of this event.
 	ev.Signals = boundSignals(append(append([]string(nil), ev.Signals...), own...), maxEventSignals)
-	return ev, true
+	events[len(events)-1] = ev
+	return events
 }
 
 // sharedSource reports the address of a proxy in front of the server: one of its own networks, or Cloudflare. A log without

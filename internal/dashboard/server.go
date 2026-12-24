@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html/template"
 	"net/http"
 	"net/netip"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -39,13 +41,17 @@ type Config struct {
 	EnableInteractive         bool
 	Console                   ConsoleController
 	Chat                      ChatController
-	// FirstAudit returns AuditRunning until the first audit ends, then "". Nil without audits.
-	FirstAudit func() string
+	Audits                    Audits // nil when this process has nothing to audit
+	// Locked reports whether this process asks for the passphrase of the vault in its terminal, without which it cannot
+	// audit the servers in kyuu.yaml.
+	Locked func() bool
 	// Coverage says what the last audit read. The default is that of Store, which does not know the servers
 	// in kyuu.yaml that were never audited.
 	Coverage func(context.Context) (core.Coverage, error)
 	// OnUse is called for each request of somebody who signed in, with their address. Behind a proxy it is not known.
 	OnUse func(netip.Addr)
+	// Command returns a KYUU command for the config file of this process, ready to paste into a shell.
+	Command func(args ...string) string
 }
 
 // Server serves the offline embedded Web Console UI, telemetry JSON/SSE API, and opt-in interactive controls.
@@ -57,6 +63,8 @@ type Server struct {
 	accentStyle ui.AccentStyle
 	stream      *EventBus
 	mux         *http.ServeMux
+	closing     chan struct{} // closed by CloseStreams
+	closeOnce   sync.Once
 }
 
 // NewServer validates configuration (including strict accent constraints) and constructs a Dashboard Server.
@@ -91,6 +99,7 @@ func NewServer(cfg Config) (*Server, error) {
 		accent:      accent,
 		accentStyle: accentStyle,
 		mux:         http.NewServeMux(),
+		closing:     make(chan struct{}),
 	}
 	s.stream = NewEventBus(s.now)
 	s.registerRoutes()
@@ -138,7 +147,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func isWriteRoute(path string) bool {
-	if path == "/api/v1/chats" {
+	if path == "/api/v1/audits" || path == "/api/v1/chats" {
 		return true
 	}
 	for _, prefix := range []string{"/api/v1/enforcement/", "/api/v1/missions/", "/api/v1/chats/", "/api/v1/settings/", "/api/v1/intrusions/"} {
@@ -153,6 +162,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/assets/", s.handleAsset)
 
 	s.mux.HandleFunc("/api/v1/home", s.handleAPIHome)
+	s.mux.HandleFunc("/api/v1/audits", s.handleAPIAudits)
 	s.mux.HandleFunc("/api/v1/chats", s.handleAPIChats)
 	s.mux.HandleFunc("/api/v1/chats/", s.handleAPIChats)
 	s.mux.HandleFunc("/api/v1/settings/", s.handleAPISettings)
@@ -171,6 +181,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/i18n/", s.handleAPII18nLocale)
 
 	s.mux.HandleFunc("/findings/", s.handleFindingDetailPage)
+	s.mux.HandleFunc("/levels", func(w http.ResponseWriter, r *http.Request) {
+		s.writePage(w, r, levelsTemplate, http.StatusOK, shellData{})
+	})
 	s.mux.HandleFunc("/", s.handleIndexPage)
 }
 
@@ -343,35 +356,35 @@ func (s *Server) resolveAppearanceQuery(r *http.Request) (theme string, accent u
 
 func (s *Server) handleIndexPage(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/" {
-		s.writeShell(w, r, http.StatusOK, shellData{})
+		s.writePage(w, r, shellTemplate, http.StatusOK, shellData{})
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		s.writeJSONError(w, http.StatusNotFound, "Not found")
 		return
 	}
-	s.writeShell(w, r, http.StatusNotFound, shellData{Missing: "page"})
+	s.writePage(w, r, shellTemplate, http.StatusNotFound, shellData{Missing: "page"})
 }
 
 // handleFindingDetailPage opens one alert. Chat cards link here (/findings/{id}).
 func (s *Server) handleFindingDetailPage(w http.ResponseWriter, r *http.Request) {
 	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/findings/"), "/")
 	if id == "" || strings.Contains(id, "/") {
-		s.writeShell(w, r, http.StatusNotFound, shellData{Missing: "alert"})
+		s.writePage(w, r, shellTemplate, http.StatusNotFound, shellData{Missing: "alert"})
 		return
 	}
 	finding, err := s.cfg.Store.GetFinding(r.Context(), id)
 	switch {
 	case errors.Is(err, store.ErrAmbiguousShortID):
-		s.writeShell(w, r, http.StatusConflict, shellData{Missing: "alert"})
+		s.writePage(w, r, shellTemplate, http.StatusConflict, shellData{Missing: "alert"})
 	case err != nil:
-		s.writeShell(w, r, http.StatusNotFound, shellData{Missing: "alert"})
+		s.writePage(w, r, shellTemplate, http.StatusNotFound, shellData{Missing: "alert"})
 	default:
-		s.writeShell(w, r, http.StatusOK, shellData{Open: finding.ShortID()})
+		s.writePage(w, r, shellTemplate, http.StatusOK, shellData{Open: finding.ShortID()})
 	}
 }
 
-func (s *Server) writeShell(w http.ResponseWriter, r *http.Request, status int, data shellData) {
+func (s *Server) writePage(w http.ResponseWriter, r *http.Request, shell *template.Template, status int, data shellData) {
 	theme, accent, style, err := s.resolveAppearanceQuery(r)
 	if err != nil {
 		http.Error(w, "Invalid appearance parameter", http.StatusBadRequest)
@@ -385,7 +398,7 @@ func (s *Server) writeShell(w http.ResponseWriter, r *http.Request, status int, 
 	data.Accent = string(accent)
 	data.AccentStyle = string(style)
 	var page bytes.Buffer
-	if err := shellTemplate.Execute(&page, data); err != nil {
+	if err := shell.Execute(&page, data); err != nil {
 		http.Error(w, s.bundle.msg(KeyErrorLoadFailed), http.StatusInternalServerError)
 		return
 	}

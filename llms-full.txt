@@ -52,7 +52,7 @@ Six design red lines:
 
 ## 4. Web Console, MCP Server & Tool Comparison
 
-- **Web Console:** `kyuu serve --dashboard` (English, Chinese, Korean, Japanese; zero external CDNs; read-only loopback by default; optional `--dashboard-interactive` adds agent chat and block approval/undo).
+- **Web Console:** `kyuu serve --dashboard` (English, Chinese, Korean, Japanese; zero external CDNs; read-only loopback by default; optional `--dashboard-interactive` adds agent chat and block approval/undo; `/levels` teaches beginners in five short levels, then guides the first fix on an own server).
 - **Read-only MCP Server:** `kyuu mcp` (`stdio` or loopback `--listen`) exposes 7 redacted read-only tools (`kyuu_list_findings`, `kyuu_get_finding`, `kyuu_zero_trust_score`, `kyuu_trap_status`, `kyuu_recon_digest`, `kyuu_egress_summary`, `kyuu_ask`); register cleanly with `kyuu connect claude-code|codex|antigravity`.
 - **Comparison:**
   - vs **Wazuh / ELK SIEM**: `<150 MB` RAM single binary + SQLite and agentless read-only SSH vs multi-node indexer clusters and persistent host agents.

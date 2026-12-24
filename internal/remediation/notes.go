@@ -29,6 +29,14 @@ var notes = map[string]string{
 	"tried":             "Tried on {systems}",
 	"not_tried":         "Not tried on {system}",
 	"behind_proxy":      "The site {name} in {file} passes visitors on to it. Closing its port does not change that.",
+
+	// Whose SSH keys these are, see accounts.go.
+	"trust_github":  "Is the key you log in with on GitHub? Then register your user name: kyuu init --non-interactive --github-user <name>",
+	"trust_list":    "If it is not, log in to the host and list the keys: {command}",
+	"trust_key":     "Register your key, and those of people you know, by the SHA256 fingerprint: kyuu init --non-interactive --trusted-key <fingerprint>",
+	"trust_rest":    "Run kyuu audit again. It lists the keys that nobody registered, with the commands that remove them.",
+	"own_key":       "Look up the fingerprint of your own key on your computer: ssh-keygen -lf ~/.ssh/id_ed25519.pub",
+	"own_key_named": "If the commands name it, do not run them. Register the key: kyuu init --non-interactive --trusted-key <fingerprint>",
 }
 
 // Notes returns the sentences that plans use, by code.

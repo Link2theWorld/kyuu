@@ -162,6 +162,34 @@ func TestWakeLogNamesWhatHappened(t *testing.T) {
 	}
 }
 
+// A model looks at an attack once. The other sources of the attack are left to the rules.
+func TestAModelLooksAtAnAttackOnce(t *testing.T) {
+	lab := newWakeLab(t, core.AutoDefenseModeDryRun, func(o *AutoDefenseServiceConfig) {
+		o.Global.NoLLM, o.LLMClient = false, &mockWakeLLMClient{}
+		o.Config.LLM = core.LLMConfig{Provider: "openai", Model: "mock-llm"}
+	})
+	for _, tc := range []struct {
+		source, signal string
+		model          bool
+	}{
+		{"198.51.100.44", "secret_path_enumeration", true},
+		{"198.51.100.45", "secret_path_enumeration", false},
+		{"198.51.100.46", "secret_path_enumeration", false},
+		{"198.51.100.47", "exploit_payload_detected", true},
+	} {
+		rec, err := lab.svc.SubmitAndWait(context.Background(), anomaly.AnomalyEvent{
+			ID: "ev-" + tc.source, ObservedAt: lab.clock(), Source: anomaly.SourceAccessLog, Category: anomaly.CategoryAIPentestAgent,
+			Severity: core.RiskHigh, Confidence: 95, SourceIP: tc.source, SourceVerified: true, TargetID: "host-01", Signals: []string{tc.signal},
+		})
+		if err != nil || rec.Result == nil {
+			t.Fatalf("%s: %+v %v", tc.source, rec, err)
+		}
+		if rec.Result.LLMUsed != tc.model || rec.Result.FWActionsCount != 1 {
+			t.Errorf("%s: model %v, %d firewall actions", tc.source, rec.Result.LLMUsed, rec.Result.FWActionsCount)
+		}
+	}
+}
+
 func TestWakeOutcome(t *testing.T) {
 	for want, rec := range map[string]anomaly.WakeRecord{
 		"no_action":                {Status: anomaly.DecisionExecuted, Result: &anomaly.WakeExecutionResult{}},

@@ -8,6 +8,22 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
+// RegisterSSHKeys says how to register whose keys are in files. Until one key is known, none can be judged.
+func RegisterSSHKeys(files []string, windows bool) core.RemediationPlan {
+	sudo := "sudo "
+	if windows {
+		sudo = ""
+	}
+	var list []string
+	for _, file := range files {
+		list = append(list, sudo+"ssh-keygen -lf "+shellQuote(sanitizeParam(file)))
+	}
+	return core.RemediationPlan{
+		Before: []core.PlanNote{note("trust_github"), note("trust_list", "command", strings.Join(list, "; ")), note("trust_key")},
+		After:  []core.PlanNote{note("trust_rest")},
+	}
+}
+
 // renderRemoveSSHKey removes SSH keys that belong to nobody known.
 func renderRemoveSSHKey(finding core.Finding, params map[string]string) (core.RemediationPlan, error) {
 	username := paramOrDefault(params, "username", "user")
@@ -20,11 +36,14 @@ func renderRemoveSSHKey(finding core.Finding, params map[string]string) (core.Re
 	}
 	// Keys are removed by fingerprint only: comments are free text an attacker controls.
 	notes := fmt.Sprintf("Remove unregistered SSH key from %s and review %s account privilege.", authKeysPath, username)
+	var before []core.PlanNote
 	var cmds []string
 	if len(fps) == 0 {
 		cmds = []string{"sudo ssh-keygen -lf " + shellQuote(authKeysPath)}
 		notes = fmt.Sprintf("Key fingerprint unknown: compare the keys listed for %s and remove the unregistered entry by hand.", authKeysPath)
 	} else {
+		// A key counts as unknown until somebody registers it, also the one the reader logs in with.
+		before = []core.PlanNote{note("own_key"), note("own_key_named")}
 		quotedFPs := make([]string, 0, len(fps))
 		for _, fp := range fps {
 			quotedFPs = append(quotedFPs, shellQuote(fp))
@@ -43,6 +62,7 @@ func renderRemoveSSHKey(finding core.Finding, params map[string]string) (core.Re
 	return core.RemediationPlan{
 		TemplateID: TemplateID01RemoveOrphanSSHKey,
 		Params:     copied,
+		Before:     before,
 		Commands:   cmds,
 		Notes:      notes,
 	}, nil
