@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -396,7 +397,15 @@ func buildDeterministicWAFPlan(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 	return out
 }
 
+// onlySSH reports an anomaly that sshd saw and no website did.
+func onlySSH(a AnomalySummary) bool {
+	return len(a.Signals) > 0 && len(a.Paths) == 0 && !slices.ContainsFunc(a.Signals, func(s string) bool { return !strings.HasPrefix(s, "ssh_") })
+}
+
 func buildDeterministicWAFArgs(a AnomalySummary, policy AutoDefensePolicy, ttlStr string) map[string]any {
+	if onlySSH(a) {
+		return nil // SSH does not pass a web firewall.
+	}
 	var cidrs []string
 	seenCIDR := make(map[string]bool)
 	addCIDR := func(raw string) {
@@ -567,8 +576,9 @@ func buildDeterministicFirewallArgs(a AnomalySummary, target TargetSpec, policy 
 		return out
 	}
 
-	// Auth brute-force or automated scanner without critical source block -> rate_limit_port.
-	if a.Category == "auth_bruteforce" || a.Category == "automated_scanner" {
+	// Auth brute-force or automated scanner without critical source block -> rate_limit_port. The port of SSH is
+	// never limited, and a limit on the website does not slow down somebody who guesses SSH passwords.
+	if (a.Category == "auth_bruteforce" || a.Category == "automated_scanner") && !onlySSH(a) {
 		port := target.Port
 		if port <= 0 {
 			port = 443
