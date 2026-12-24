@@ -352,7 +352,8 @@ type terminal struct {
 	stop  context.CancelFunc
 	ended chan struct{}
 
-	answers map[*regexp.Regexp]string // to questions besides those in questions
+	answers  map[*regexp.Regexp]string // to questions besides those in questions
+	mayClose bool                      // the commands can cut the connection
 
 	mu  sync.Mutex
 	out strings.Builder
@@ -461,6 +462,9 @@ func (t *terminal) wait(from int, typed string) string {
 		}
 		select {
 		case <-t.ended:
+			if t.mayClose {
+				return out
+			}
 			t.h.t.Fatalf("the terminal closed after %q:\n%s", typed, out)
 		default:
 		}
@@ -473,7 +477,7 @@ func (t *terminal) wait(from int, typed string) string {
 
 var reStatus = regexp.MustCompile(`status:(\d+)`)
 
-// typeCommand types a command and returns what it prints and its exit status.
+// typeCommand types a command and returns what it prints and its exit status, which is "" when the connection is cut.
 func (t *terminal) typeCommand(command string) (string, string) {
 	t.h.t.Helper()
 	from := len(t.text())
@@ -482,6 +486,9 @@ func (t *terminal) typeCommand(command string) (string, string) {
 	from = len(t.text())
 	_, _ = io.WriteString(t.in, "echo status:$?\n")
 	m := reStatus.FindStringSubmatch(t.wait(from, command))
+	if m == nil && t.mayClose {
+		return out, ""
+	}
 	if m == nil {
 		t.h.t.Fatalf("no exit status of %q", command)
 	}

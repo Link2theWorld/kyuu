@@ -30,7 +30,7 @@ On GitHub, the workflow `Fix lab` runs for pull requests that change the lab or 
 6. The undo brings back the files, users, services, ports and firewall rules of the start.
 7. A change that can cut off the administrator undoes itself when nobody confirms it: after 10 minutes, and when the server restarts before.
 
-A plan without commands has to give the reason that the setup expects.
+A plan without commands has to give the reason that the setup expects. Once a person did what it says, the problem is gone, or the next plan holds commands.
 
 ## Rules for a fix
 

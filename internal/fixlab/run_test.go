@@ -31,10 +31,12 @@ type setup struct {
 	rule  string
 	asset string
 	// variant is the way the plan must fix the host. withheld is the code of the note that it must give in place of
-	// commands, and resolve does what the note asks for, after which the plan has to have them.
+	// commands, and resolve does what the note asks for, after which the plan has to have them, or the problem is
+	// gone when settles is set.
 	variant  string
 	withheld string
 	resolve  func(h *host, n core.PlanNote)
+	settles  bool
 
 	// closes names the machines that lose a port, and the port: "stranger 22". Whatever else could be reached
 	// before the fix can be reached after it, and nothing more.
@@ -51,6 +53,8 @@ type setup struct {
 	leaves []string
 	// patient waits until the timer of the automatic undo runs out, in place of starting the undo by hand.
 	patient bool
+	// drops marks commands that cut off the login in which they are typed. The administrator logs in again.
+	drops bool
 }
 
 var setups []setup
@@ -158,6 +162,12 @@ func (r *run) try(l *lab, sys System) {
 		}
 		r.at("do what the note says")
 		r.resolve(r.h, plan.Before[i])
+		if r.settles {
+			r.result.Detail = plan.Before[i].Text
+			r.expect(false)
+			r.gone(first)
+			return
+		}
 		first, ours = r.find()
 		plan = ours.Remediation
 	}
@@ -186,16 +196,7 @@ func (r *run) try(l *lab, sys System) {
 		r.setup.after(r.h, plan)
 	}
 
-	r.at("audit again")
-	second := r.h.audit()
-	if j := slices.IndexFunc(second, r.isOurs); j >= 0 {
-		r.fatalf("the problem is still reported: %+v", second[j])
-	}
-	for _, f := range second {
-		if !slices.ContainsFunc(first, func(g core.Finding) bool { return g.RuleID == f.RuleID && g.Asset.ID == f.Asset.ID }) {
-			r.fatalf("a new problem is reported: %s", list([]core.Finding{f}))
-		}
-	}
+	r.gone(first)
 
 	r.at("restart the host")
 	r.restart()
@@ -228,6 +229,21 @@ func (r *run) try(l *lab, sys System) {
 	}
 }
 
+// gone checks that kyuu audit reports neither the problem any more nor one that it did not report before.
+func (r *run) gone(before []core.Finding) {
+	r.Helper()
+	r.at("audit again")
+	now := r.h.audit()
+	if i := slices.IndexFunc(now, r.isOurs); i >= 0 {
+		r.fatalf("the problem is still reported: %+v", now[i])
+	}
+	for _, f := range now {
+		if !slices.ContainsFunc(before, func(g core.Finding) bool { return g.RuleID == f.RuleID && g.Asset.ID == f.Asset.ID }) {
+			r.fatalf("a new problem is reported: %s", list([]core.Finding{f}))
+		}
+	}
+}
+
 // restart restarts the host and waits until it does its work again.
 func (r *run) restart() {
 	r.Helper()
@@ -242,7 +258,7 @@ func (r *run) restart() {
 func (r *run) timeUp(plan core.RemediationPlan) {
 	r.Helper()
 	timer, _, _ := strings.Cut(strings.TrimPrefix(plan.Confirm[0], "sudo systemctl stop "), " ")
-	left := r.h.root("systemctl show -P NextElapseUSecMonotonic " + timer + "; cut -d' ' -f1 /proc/uptime")
+	left := r.h.root("systemctl show --value -p NextElapseUSecMonotonic " + timer + "; cut -d' ' -f1 /proc/uptime")
 	r.Logf("%s runs at %s", timer, strings.Join(strings.Fields(left), " "))
 	if r.patient {
 		r.release() // the server does nothing now, so another one may run
@@ -251,6 +267,10 @@ func (r *run) timeUp(plan core.RemediationPlan) {
 		return
 	}
 	r.h.root(fmt.Sprintf("systemctl daemon-reload; systemctl start %s.service; systemctl stop %s", strings.TrimSuffix(timer, ".timer"), timer))
+	if r.drops {
+		r.h.rejoin()
+		r.h.wait("the administrator to log in again", time.Minute, r.h.canLogin)
+	}
 }
 
 func (r *run) restored(start []string) {
@@ -266,7 +286,15 @@ func (r *run) restored(start []string) {
 func (r *run) typeAll(commands []string) {
 	r.Helper()
 	for _, c := range commands {
-		out, status := r.h.terminal().typeCommand(c)
+		t := r.h.terminal()
+		t.mayClose = r.drops
+		out, status := t.typeCommand(c)
+		if status == "" {
+			r.h.hangUp()
+			r.h.wait("the administrator to log in again", time.Minute, r.h.canLogin)
+			r.h.wait("the commands to end", time.Minute, func() error { _, err := r.h.tryRoot("! pgrep -f 'up -d'"); return err })
+			continue
+		}
 		if status != "0" {
 			r.fatalf("exit status %s of\n%s\n%s", status, c, out)
 		}
