@@ -248,12 +248,17 @@ const under = ['<h3>' + t('missed') + '</h3>', ...reasons.slice(0, -1)];
 shows('report', can(homes.urgent), [...under, all], fine);
 shows('report', homes.urgent, [...under, t('w:other'), all], fine);
 shows('report', { ...homes.unread, alerts: homes.urgent.alerts }, [part], ['<h3>' + t('missed')]);
+const halted = { ...homes.stopped, alerts: homes.urgent.alerts };
+shows('report', can(halted), [t('firstCheckFailed'), t('inTerminal')], [...fine, command, t('w:no_results')]);
+shows('report', halted, [t('firstCheckFailed'), t('seeWhy'), command], [...fine, t('inTerminal')]);
 shows('missed', can(homes.missed), [all]);
 
 // A fix ends its problem, not the doubts about the rest.
 const leak = homes.urgent.alerts[0];
 choose(leak);
 shows('fix', can({ ...homes.urgent, alerts: [{ ...leak, seen }] }), ['could not read web-2', t('w:login'), setup, 'data-audit'], [command]);
+shows('fix', can(halted), [t('firstCheckFailed'), t('inTerminal'), 'data-audit'], [command]);
+shows('fix', halted, [t('firstCheckFailed'), t('seeWhy'), command], [t('inTerminal')]);
 
 // KYUU sees the problem again, but it cannot see everything that a fix changes. That is no reason to do it again.
 const onWeb = { ...leak, host: 'web-1', seen };
@@ -267,7 +272,7 @@ save.own.fixed = true;
 shows('done', can(homes.missed), ['web-2', t('w:login'), setup, 'web-3', 'data-audit'], fine);
 shows('done', homes.missed, [command], fine);
 shows('done', can(homes.urgent), ['Problems left: 1', ...under], fine);
-shows('done', can(homes.stopped), [t('firstCheckFailed'), 'data-audit'], [...fine, t('w:no_results')]);
+shows('done', can(homes.stopped), [t('firstCheckFailed'), t('inTerminal'), 'data-audit'], [...fine, t('w:no_results')]);
 shows('done', can(homes.unread), [TEXT.noneLeft[1], part]);
 `))
 }

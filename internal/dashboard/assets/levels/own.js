@@ -67,19 +67,20 @@ function miss(d, list) {
     ${SETUP.includes(why) ? setup(d, why) : ''}</div>`;
 }
 const misses = (d) => Object.values(Object.groupBy(missed(d), (m) => whyMissed(t, d, m))).map((list) => miss(d, list));
+const inTerminal = (d) => (canAudit(d) ? html`<p>${t('inTerminal')}</p>` : '');
+const stopped = (d) => html`${inTerminal(d)}${again(d)}`;
 // Under a list of problems: what is not in it.
 const gap = (d) => {
-  const lost = d.audit === 'failed' ? html`<p class="muted">${t('firstCheckFailed')}</p>` : missed(d).length ? html`<h3>${t('missed')}</h3>${misses(d)}` : '';
+  const lost = d.audit === 'failed' ? html`<h3>${t('firstCheckFailed')}</h3>${inTerminal(d) || again(d)}` : missed(d).length ? html`<h3>${t('missed')}</h3>${misses(d)}` : '';
   return html`${lost}${unread(d)}`;
 };
-const stopped = (d) => html`${canAudit(d) ? html`<p>${t('inTerminal')}</p>` : ''}${again(d)}`;
 // What a check can say about the chosen problem.
 function result(d, a) {
   const server = d.servers.find((s) => s.id === a.host);
   const lost = d.audits && a.seen < d.audits.last; // the last check did not see it, and could not call it fixed
   const time = clock(lost ? d.audits.last : a.seen);
   const unsure = note(tx(TEXT.unsure, { time }));
-  if (d.audit === 'failed') return note(t('firstCheckFailed'));
+  if (d.audit === 'failed') return html`${note(t('firstCheckFailed'))}${inTerminal(d)}`;
   if (lost && server?.why) return html`${note(tx(TEXT.unread, { time, host: a.host }))}${miss(d, [server])}`;
   const checked = lost || a.seen > save.own.seen; // since somebody chose it
   if (server?.unread.length) return html`${checked ? unsure : ''}${unread(d, [server])}`;
@@ -118,7 +119,7 @@ export const VIEWS = {
   done(d) {
     const n = d.alerts.length;
     const rest = n ? html`<p>${tx(TEXT.leftOver, { n })}</p>${gap(d)}${toConsole('alerts')}`
-      : d.audit === 'failed' ? html`${gap(d)}${stopped(d)}`
+      : d.audit === 'failed' ? html`<h2>${t('firstCheckFailed')}</h2>${stopped(d)}`
         : missed(d).length ? html`<h2>${missedTitle(t, d)}</h2>${misses(d)}${unread(d)}${again(d)}`
           : html`<p>${tx(TEXT.noneLeft)}</p>${unread(d)}${toConsole('overview')}`;
     return html`${good(tx(TEXT.fixed))}<p><b>${copy(save.own).title}</b><br>${save.own.host}</p>${rest}${regular(d)}`;
