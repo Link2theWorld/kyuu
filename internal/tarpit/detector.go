@@ -3,6 +3,7 @@ package tarpit
 import (
 	"container/list"
 	"math"
+	"net/netip"
 	"sort"
 	"strings"
 	"sync"
@@ -89,6 +90,10 @@ type DetectionAssessment struct {
 	// OOBService and OffensiveHeader name the built-in list entry the current request matched.
 	OOBService      string `json:"oob_service,omitempty"`
 	OffensiveHeader string `json:"offensive_header,omitempty"`
+	// ReplayNetwork holds nearly all of the networks that asked a real site for the same thing, if one network does.
+	ReplayNetwork netip.Prefix `json:"replay_network,omitzero"`
+	// Crowds became clear with the current request, which need not be part of any.
+	Crowds []Crowd `json:"crowds,omitempty"`
 }
 
 // DetectorConfig tunes sliding-window cadence detection thresholds and bounded memory capacity.
@@ -172,6 +177,7 @@ type CadenceDetector struct {
 	lru     *list.List
 	sources map[string]*sourceWindow
 	replay  *replayAggregator
+	crowd   *crowdDetector
 }
 
 // NewCadenceDetector constructs a bounded sliding-window CadenceDetector.
@@ -217,6 +223,7 @@ func NewCadenceDetector(cfg DetectorConfig) *CadenceDetector {
 		lru:     list.New(),
 		sources: make(map[string]*sourceWindow),
 		replay:  newReplayAggregator(cfg),
+		crowd:   newCrowdDetector(),
 	}
 }
 
@@ -319,16 +326,20 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 	}
 
 	replayNetworks := 0
-	switch key := replayKey(normRoute, obs.DecoyToken); {
+	key := replayKey(normRoute, obs.DecoyToken)
+	if longEntry.signIn != signInNone {
+		key = "sign-in:" + normRoute
+	}
+	switch {
 	case !d.cfg.ProductionAccessLogMode || obs.DecoyToken != "" || (isBridge && !publishedBridgeKeys[bridgeKey]):
 		replayNetworks = d.replay.observe(key, src, now, len(win.events))
 	case longEntry.signIn == signInAccepted:
-		d.replay.accepted("sign-in:"+normRoute, src, now)
+		d.replay.accepted(key, src, now)
 	case hasVisited(win.longEvents):
 		// Many visitors of a real site open the same dead link, lose their session or cannot sign in at the same time.
 	case longEntry.signIn == signInFailed:
-		replayNetworks = d.replay.observe("sign-in:"+normRoute, src, now, len(win.events))
-	case obs.StatusCode == 403 && !longEntry.ordinary:
+		replayNetworks = d.replay.observe(key, src, now, len(win.events))
+	case obs.StatusCode == 403 && !longEntry.ordinary && !calledByApp(normRoute):
 		replayNetworks = d.replay.observe(key, src, now, len(win.events))
 	}
 
@@ -340,6 +351,14 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 	}, d.cfg)
 	assessment.OOBService = markers.OOBService
 	assessment.OffensiveHeader = markers.OffensiveHeader
+	if d.cfg.ProductionAccessLogMode {
+		if replayNetworks >= d.cfg.ReplayMinNetworks {
+			assessment.ReplayNetwork = d.replay.network(key)
+		}
+		if !obs.SharedSource {
+			assessment.Crowds = d.crowd.observe(src, &longEntry)
+		}
+	}
 	return assessment
 }
 
