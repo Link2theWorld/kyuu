@@ -6,13 +6,25 @@ import (
 	"io"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/i18n"
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
-// RunShowList prints the active findings of the last audit with the IDs that kyuu show takes. A list that misses
-// sources comes with a *PartialAuditError.
-func RunShowList(ctx context.Context, g GlobalOptions) ([]core.Finding, error) {
+// FindingList is what kyuu show prints without an ID.
+type FindingList struct {
+	Findings []core.Finding `json:"findings"`
+
+	// Audited is false when no audit stored results yet.
+	Audited bool `json:"audited"`
+	// FailedSources and Unread list what the last audit did not read.
+	FailedSources []core.SourceFailure `json:"failed_sources,omitempty"`
+	Unread        []core.UnreadPart    `json:"unread,omitempty"`
+}
+
+// RunShowList prints the active findings with the IDs that kyuu show takes. A list that misses sources
+// comes with a *PartialAuditError.
+func RunShowList(ctx context.Context, g GlobalOptions) (*FindingList, error) {
 	cfg, err := LoadEffectiveConfig(g)
 	if err != nil {
 		return nil, err
@@ -29,11 +41,24 @@ func RunShowList(ctx context.Context, g GlobalOptions) ([]core.Finding, error) {
 	for i := range findings {
 		findings[i].Evidence = core.SanitizeEvidence(findings[i].Evidence)
 	}
-	if g.JSON {
-		return findings, writeIndentedJSON(g.stdout(), findings)
+	cov, err := resultStore{st, cfg}.Coverage(ctx)
+	if err != nil {
+		return nil, err
 	}
-	printFindings(g.stdout(), findings)
-	return findings, nil
+	list := &FindingList{Findings: findings, Audited: cov.Audited, FailedSources: cov.FailedSources, Unread: cov.Unread}
+	if g.JSON {
+		if err := writeIndentedJSON(g.stdout(), list); err != nil {
+			return nil, err
+		}
+	} else if list.Audited {
+		r := NewRenderer(g, false)
+		_, _ = fmt.Fprint(g.stdout(), r.RenderSourceFailures(list.FailedSources), r.RenderUnread(list.Unread))
+		if len(findings) == 0 {
+			_, _ = fmt.Fprintln(g.stdout(), " "+i18n.Default().T(i18n.KeyAuditNoFindings))
+		}
+		printFindings(g.stdout(), findings)
+	}
+	return list, coverageError(list.Audited, list.FailedSources)
 }
 
 // printFindings lists findings with the IDs that kyuu show takes.

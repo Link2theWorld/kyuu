@@ -3,8 +3,11 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // The audit prints the ID of each finding and the commands that show the fixes. kyuu show without an ID lists all.
@@ -26,8 +29,12 @@ func TestAuditLeadsToTheFixes(t *testing.T) {
 	}
 	requireText(t, "the audit", out.String(), want...)
 
-	out.Reset()
-	listed, err := RunShowList(ctx, g)
+	list := func() ([]core.Finding, error) {
+		out.Reset()
+		l, err := RunShowList(ctx, g)
+		return l.Findings, err
+	}
+	listed, err := list()
 	if err != nil || len(listed) != len(rep.Findings) {
 		t.Fatalf("%d findings listed, want %d (%v)", len(listed), len(rep.Findings), err)
 	}
@@ -39,9 +46,30 @@ func TestAuditLeadsToTheFixes(t *testing.T) {
 	if _, err := RunShow(ctx, g, ShowOptions{FindingID: gone, Accept: true, Expires: "24h"}); err != nil {
 		t.Fatal(err)
 	}
-	out.Reset()
-	if _, err := RunShowList(ctx, g); err != nil || strings.Contains(out.String(), gone) {
+	if _, err := list(); err != nil || strings.Contains(out.String(), gone) {
 		t.Errorf("an accepted finding is listed (%v):\n%s", err, out.String())
+	}
+
+	// The findings of a host that the next audit cannot read stay in the list, which says so and fails.
+	cfg.Targets[1].FixturePath += "-missing"
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	if _, err := RunAudit(ctx, g, AuditOptions{NoNotify: true, Quiet: true}); err == nil {
+		t.Fatal("the audit misses a host and reports success")
+	}
+	listed, err = list()
+	var partial *PartialAuditError
+	if !errors.As(err, &partial) || len(listed) != len(rep.Findings)-1 {
+		t.Errorf("%d findings listed, error %v", len(listed), err)
+	}
+	requireText(t, "the list", out.String(), "Source failed", "host-02")
+}
+
+func TestFindingListBeforeTheFirstAudit(t *testing.T) {
+	cfgPath, cfg := newPartialAuditConfig(t, demoFixtureTarget(t, "host-01"))
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	var out bytes.Buffer
+	if _, err := RunShowList(context.Background(), partialAuditGlobals(cfgPath, &out)); err == nil || !strings.Contains(err.Error(), "run kyuu audit first") {
+		t.Errorf("error %v, output:\n%s", err, out.String())
 	}
 }
 
