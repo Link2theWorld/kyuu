@@ -45,8 +45,9 @@ type setup struct {
 	works func(h *host) error
 	// before does what the notes of the plan ask for before the commands.
 	before func(h *host, plan core.RemediationPlan)
-	// after does what the notes ask for once the commands have run.
-	after func(h *host, plan core.RemediationPlan)
+	// after does what the notes ask for once the commands have run, and undone what they ask for after the undo.
+	after  func(h *host, plan core.RemediationPlan)
+	undone func(h *host, plan core.RemediationPlan)
 	// leaves lists what the undo does not bring back, as patterns of snapshot lines.
 	leaves []string
 	// patient waits until the timer of the automatic undo runs out, in place of starting the undo by hand.
@@ -211,6 +212,9 @@ func (r *run) try(l *lab, sys System) {
 	if len(plan.Undo) > 0 {
 		r.at("undo")
 		r.typeAll(plan.Undo)
+		if r.undone != nil {
+			r.undone(r.h, plan)
+		}
 		r.restored(start)
 	}
 	if len(plan.Confirm) > 0 {

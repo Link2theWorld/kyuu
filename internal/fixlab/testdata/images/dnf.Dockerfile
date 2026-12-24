@@ -27,10 +27,10 @@ RUN dnf -y -q install e2fsprogs
 # Containers have no kernel. These are empty packages with the names of real ones: an old one in /opt/old, and the fixed
 # one in /opt/updates.
 RUN . /etc/os-release && dnf -y -q install rpm-build && mkdir -p /opt/updates /opt/old/kernel \
- && { printf '%s\n' 'Name: kernel' 'Version: %{v}' 'Release: %{r}' 'Summary: Stand-in without files' 'License: GPLv2' \
+ && { printf '%s\n' 'Name: kernel' 'Version: %{ver}' 'Release: %{rel}' 'Summary: Stand-in without files' 'License: GPLv2' \
         'Requires: kernel-core = %{version}-%{release}' 'Requires: kernel-modules = %{version}-%{release}' '%description' 'Stand-in without files.' '%files'; \
       for p in core modules; do printf "%%package $p\nSummary: Stand-in without files\nProvides: installonlypkg(kernel)\n%%description $p\nStand-in without files.\n%%files $p\n"; done; } > /tmp/kernel.spec \
- && kernel() { rpmbuild -bb --quiet --define "v $2" --define "r $3" --define "_rpmdir $1" --define '_build_name_fmt %%{NAME}-%%{VERSION}-%%{RELEASE}.%%{ARCH}.rpm' /tmp/kernel.spec; } \
+ && kernel() { rpmbuild -bb --quiet --define "ver $2" --define "rel $3" --define "_rpmdir $1" --define '_build_name_fmt %%{NAME}-%%{VERSION}-%%{RELEASE}.%%{ARCH}.rpm' /tmp/kernel.spec; } \
  && case "$VERSION_ID" in \
       8.*) kernel /opt/old/kernel 4.18.0 513.5.1.el8_9 && kernel /opt/updates 4.18.0 553.201.1.el8_10 ;; \
       9.*) kernel /opt/old/kernel 5.14.0 611.5.1.el9_7 && kernel /opt/updates 5.14.0 741.38.1.el9_9 ;; \

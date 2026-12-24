@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -85,8 +86,9 @@ func (r *Result) writtenFor(f core.Finding, facts []core.Fact) {
 	}
 	if r.Host = remediation.Hosts(facts)[f.Asset.Host]; r.Host != nil {
 		// Most accounts are those of the distribution, which nobody can use.
+		owner := fmt.Sprint(f.Evidence["owner_uid"]) // of the program that the finding is about
 		r.Host.Accounts = slices.DeleteFunc(r.Host.Accounts, func(a remediation.HostAccount) bool {
-			return !a.Interactive && !a.Admin && len(a.Keys) == 0
+			return !a.Interactive && !a.Admin && len(a.Keys) == 0 && fmt.Sprint(a.UID) != owner
 		})
 	}
 }

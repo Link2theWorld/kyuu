@@ -50,6 +50,8 @@ RUN printf '%s\n' '#!/bin/sh -e' '# Makes a package source of the packages in a 
       'done > Packages' > /usr/local/sbin/package-source && chmod 0755 /usr/local/sbin/package-source \
  && . /etc/os-release && built() { dpkg-query -W -f '${source:Package} ${Package}\n' | awk -v s="$1" '$1 == s { print $2 }'; } \
  && programs="glibc nginx openssh openssl" && cd /opt/updates && for s in $programs; do apt-get download -qq $(built $s); done \
+ && docker="apt-get install -y -qq --no-install-recommends --download-only docker.io docker-ce- docker-ce-cli- containerd.io- -o Dir::Cache::archives=" \
+ && mkdir -p /opt/updates/partial /opt/old/docker/partial && ${docker}/opt/updates \
  && dpkg-deb -R nginx-common_*.deb /tmp/common && rm nginx-common_*.deb && echo '# Another default.' >> /tmp/common/etc/nginx/nginx.conf \
  && dpkg-deb -b /tmp/common . > /dev/null && rm -r /tmp/common && package-source /opt/updates \
  && case "$ID $VERSION_ID" in \
@@ -60,8 +62,15 @@ RUN printf '%s\n' '#!/bin/sh -e' '# Makes a package source of the packages in a 
  && old() { "$@" -o Dir::Etc::SourceList=/tmp/old.list -o Dir::Etc::SourceParts=/dev/null -o Dir::State::Lists=/tmp/lists; } && old apt-get update -qq \
  && for s in $programs; do mkdir /opt/old/$s && cd /opt/old/$s && for p in $(built $s); do \
       old apt-get download -qq "$p=$(old apt-cache madison "$p" | awk 'END { print $3 }')"; done; done \
+ && old ${docker}/opt/old/docker \
  && rm -r /tmp/old.list /tmp/lists \
  && mkdir -p /opt/needrestart/partial && apt-get install -y -qq --no-install-recommends --download-only -o Dir::Cache::archives=/opt/needrestart needrestart
+# What Python needs for a virtual environment is a package of its own here.
+RUN apt-get install -y -qq --no-install-recommends python3-venv
+# Debian 13 has the docker command in a package of its own.
+RUN . /etc/os-release && if [ "$ID $VERSION_ID" = "debian 13" ]; then \
+      cd /opt/updates && apt-get download -qq docker-cli && package-source . \
+      && cd /opt/old/docker && curl -fsSLO "http://snapshot.debian.org/archive/debian/20250901T000000Z/pool/main/d/docker.io/docker-cli_26.1.5+dfsg1-9+b9_$(dpkg --print-architecture).deb"; fi
 # The lab has no way out: packages that a fix installs come from the image.
 RUN mkdir /opt/repo && cd /opt/repo && apt-get download -qq sudo nftables \
  && for f in *.deb; do dpkg-deb -f "$f"; \

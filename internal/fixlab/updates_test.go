@@ -30,6 +30,11 @@ func init() {
 		return err
 	}
 
+	cache := func(h *host) error {
+		_, err := h.stranger(redis.at(`"$V4"`))
+		return err
+	}
+
 	outdated("openssh", loaded("sshd", "/sshd"), setup{
 		name: "openssh", about: "OpenSSH on two ports, a mistake in sshd_config that sshd has not read yet",
 		make: func(h *host) {
@@ -74,11 +79,7 @@ func init() {
 		},
 		works:    shop,
 		withheld: "held_apt",
-		resolve: func(h *host, n core.PlanNote) {
-			if out, status := h.terminal().typeCommand(n.Args["command"]); status != "0" {
-				h.t.Fatalf("exit status %s of\n%s\n%s", status, n.Args["command"], out)
-			}
-		},
+		resolve:  func(h *host, n core.PlanNote) { h.typeOnHost(n.Args["command"]) },
 	})
 	outdated("openssl", loaded("nginx", "/libssl.so"), setup{
 		name: "openssl-exclude", about: "OpenSSL held back with excludepkgs, a package source that is gone",
@@ -95,6 +96,26 @@ func init() {
 	})
 	outdated("glibc", loaded("nginx", "/libc[.-]"), setup{
 		name: "glibc", about: "The C library, which every program uses", make: changedNginx, works: shop, after: restartServer,
+	})
+	outdated("docker", loaded("docker", "/dockerd"), setup{
+		name: "docker", about: "Docker of the distribution, a container that does not start by itself", variant: "apt-containers",
+		skip: map[string]string{"dnf": "Red Hat systems have no Docker of their own"},
+		base: func(h *host) {
+			h.root("apt-get purge -y -qq docker-ce docker-ce-cli containerd.io docker-compose-plugin >/dev/null")
+		},
+		make: func(h *host) {
+			h.root("systemctl enable -q --now docker")
+			h.load("docker", redisImage)
+			h.root(fmt.Sprintf("docker run -d --name cache --restart always -p 6379:6379 %[1]s && docker run -d --name jobs %[1]s", redisImage))
+		},
+		works: cache,
+		after: func(h *host, plan core.RemediationPlan) {
+			h.wait("the container to come back", time.Minute, func() error { return cache(h) })
+			i := slices.IndexFunc(plan.After, func(n core.PlanNote) bool { return n.Code == "containers_start" })
+			h.root("docker inspect -f '{{.State.Running}}' jobs | grep -qx false")
+			h.typeOnHost(plan.After[i].Args["command"])
+			h.root("docker inspect -f '{{.State.Running}}' jobs | grep -qx true")
+		},
 	})
 	outdated("kernel", func(h *host) (string, error) { return h.tryRoot("uname -r") }, setup{
 		name: "kernel", about: "Linux kernel (stand-in packages with the names of the real ones)", after: restartServer,

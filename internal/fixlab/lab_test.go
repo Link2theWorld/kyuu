@@ -48,6 +48,10 @@ type lab struct {
 
 	edgeOnce sync.Once
 	edgeErr  error
+
+	registryOnce sync.Once
+	registryAt   string // see registry
+	registryErr  error
 }
 
 var (
@@ -137,11 +141,24 @@ func (l *lab) cloudflare() error {
 	return l.edgeErr
 }
 
+// registry starts the machine that npm, pnpm, Yarn, Go and pip download from, and returns its address.
+func (l *lab) registry() (string, error) {
+	l.registryOnce.Do(func() {
+		image, err := buildImage("registry", "registry.Dockerfile", "")
+		if err == nil {
+			_, err = docker(nil, "run", "-d", "--name", l.id+"-registry", "--hostname", "registry", "--network", wanName, image)
+		}
+		ip, _ := addresses(l.id+"-registry", wanName)
+		l.registryAt, l.registryErr = ip+":4873", err
+	})
+	return l.registryAt, l.registryErr
+}
+
 func (l *lab) close() {
 	if l == nil {
 		return
 	}
-	_, _ = docker(nil, "rm", "-fv", l.admin, l.outer, l.inner, l.edge)
+	_, _ = docker(nil, "rm", "-fv", l.admin, l.outer, l.inner, l.edge, l.id+"-registry")
 	// Another lab on this computer may still use the networks. Docker then refuses.
 	_, _ = docker(nil, "network", "rm", wanName)
 	_, _ = docker(nil, "network", "rm", lanName)
