@@ -22,13 +22,16 @@ CREATE TABLE IF NOT EXISTS failed_sources (
 	notified  INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (kind, id)
 );
+CREATE TABLE IF NOT EXISTS stale_targets (
+	target_id TEXT PRIMARY KEY
+);
 `,
 	})
 }
 
 // ReplaceFailedSources records the sources that an audit round could not collect. A source that the
-// round before also missed stays marked as notified.
-func (s *Store) ReplaceFailedSources(ctx context.Context, failed []core.SourceFailure) error {
+// round before also missed stays marked as notified. Stored targets that are not in read become stale.
+func (s *Store) ReplaceFailedSources(ctx context.Context, failed []core.SourceFailure, read []string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -61,6 +64,44 @@ func (s *Store) ReplaceFailedSources(ctx context.Context, failed []core.SourceFa
 			f.Kind, f.ID, f.Collector, f.Error, notified[source{f.Kind, f.ID}]); err != nil {
 			return fmt.Errorf("store: record failed source: %w", err)
 		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM stale_targets`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO stale_targets (target_id) SELECT DISTINCT target_id FROM facts`); err != nil {
+		return err
+	}
+	for _, id := range read {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM stale_targets WHERE target_id = ?`, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// SetTargetFailure records the outcome of a run that covered one target: what failed, or nil, and whether the
+// run renewed the stored results of the target.
+func (s *Store) SetTargetFailure(ctx context.Context, targetID string, failure *core.SourceFailure, read bool) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM failed_sources WHERE kind = ? AND id = ?`, core.SourceKindTarget, targetID); err != nil {
+		return err
+	}
+	if failure != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO failed_sources (kind, id, collector, error) VALUES (?, ?, ?, ?)`,
+			core.SourceKindTarget, targetID, failure.Collector, failure.Error); err != nil {
+			return err
+		}
+	}
+	mark := `INSERT OR IGNORE INTO stale_targets (target_id) VALUES (?)`
+	if read {
+		mark = `DELETE FROM stale_targets WHERE target_id = ?`
+	}
+	if _, err := tx.ExecContext(ctx, mark, targetID); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -97,10 +138,28 @@ func (s *Store) Coverage(ctx context.Context) (core.Coverage, error) {
 		return cov, err
 	}
 
+	stale, err := s.db.QueryContext(ctx, `SELECT target_id FROM stale_targets ORDER BY target_id`)
+	if err != nil {
+		return cov, err
+	}
+	defer stale.Close()
+	for stale.Next() {
+		var id string
+		if err := stale.Scan(&id); err != nil {
+			return cov, err
+		}
+		cov.Stale = append(cov.Stale, id)
+	}
+	if err := stale.Err(); err != nil {
+		return cov, err
+	}
+
 	meta, err := s.ListFacts(ctx, "", "host.meta")
 	if err != nil {
 		return cov, err
 	}
+	meta, _ = cov.Read(meta, nil)
+	cov.FailedSources = append(cov.FailedSources, core.UnansweredHosts(meta)...)
 	cov.Unread = core.UnreadParts(meta)
 
 	err = s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM failed_sources) OR EXISTS (SELECT 1 FROM facts) OR EXISTS (SELECT 1 FROM findings)`).Scan(&cov.Audited)

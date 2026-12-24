@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -159,6 +160,16 @@ func (r *auditRound) finish(facts []core.Fact) {
 	for k := range r.failedKeys {
 		delete(r.collected, k)
 	}
+}
+
+// read returns the target IDs that this round has results of.
+func (r *auditRound) read(facts []core.Fact) []string {
+	ids := slices.Collect(maps.Keys(r.okKeys))
+	for _, f := range facts {
+		ids = append(ids, f.TargetID)
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
 }
 
 func (r *auditRound) failures() []core.SourceFailure {

@@ -733,16 +733,17 @@ func (s *Server) callZeroTrustScore(ctx context.Context, rawArgs json.RawMessage
 		return s.toolErrorResult(ctx, "Failed to query facts for Zero Trust score")
 	}
 
+	cov, err := s.coverage(ctx, resolvedHost)
+	if err != nil {
+		return s.toolErrorResult(ctx, "Failed to query audit coverage")
+	}
+	facts, findings = cov.Read(facts, findings)
+
 	var zt core.ZeroTrustScore
 	if s.cfg.ZeroTrustEval != nil {
 		zt = s.cfg.ZeroTrustEval(ctx, facts, findings)
 	} else {
 		zt = evaluateZeroTrustFromStore(ctx, facts, findings, s.nowUTC())
-	}
-
-	cov, err := s.coverage(ctx, resolvedHost)
-	if err != nil {
-		return s.toolErrorResult(ctx, "Failed to query audit coverage")
 	}
 
 	view := redactZeroTrustForMCP(s.redactor, zt)

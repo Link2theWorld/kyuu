@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/agents"
@@ -367,6 +368,9 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 			storeErr = fmt.Errorf("app: store mission findings: %w", err)
 		}
 	}
+	if err := storeMissionCoverage(ctx, st, report); err != nil {
+		storeErr = errors.Join(storeErr, fmt.Errorf("app: store mission coverage: %w", err))
+	}
 
 	result := &DefendResult{
 		Report:            report,
@@ -412,6 +416,20 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 		return result, errors.Join(storeErr, &PartialAuditError{Failed: report.SourceFailures})
 	}
 	return result, storeErr
+}
+
+// storeMissionCoverage records whether the mission got into its target, for the views of stored results. An
+// outside view without an answer is in the host.meta fact.
+func storeMissionCoverage(ctx context.Context, st *store.Store, report *agents.MissionReport) error {
+	if !report.Target.SupportsL1() {
+		return nil
+	}
+	i := slices.IndexFunc(report.SourceFailures, func(f core.SourceFailure) bool { return f.Collector == agents.CollectorHost })
+	if i < 0 {
+		return st.SetTargetFailure(ctx, report.Target.TargetID, nil, true)
+	}
+	failure := report.SourceFailures[i]
+	return st.SetTargetFailure(ctx, report.Target.TargetID, &failure, failure.Error == core.ErrSocketsNotRead.Error())
 }
 
 func bootstrapOrLoadV4StateConfig(

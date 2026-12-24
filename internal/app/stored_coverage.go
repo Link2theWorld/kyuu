@@ -25,34 +25,15 @@ func (s resultStore) Coverage(ctx context.Context) (core.Coverage, error) {
 	if err != nil {
 		return cov, err
 	}
-	known := make(map[string]bool)
-	for _, f := range facts {
-		known[f.TargetID] = true
-	}
-	for _, f := range cov.FailedSources {
-		if f.Kind == core.SourceKindTarget {
-			known[f.ID] = true
-		}
-	}
-	for _, t := range s.cfg.Targets {
-		if !known[t.ID] {
-			cov.FailedSources = append(cov.FailedSources, core.NewSourceFailure(core.SourceKindTarget, t.ID, "", errors.New("no audit results")))
-		}
-	}
-	return cov, nil
+	return cov.WithTargets(s.cfg.Targets, facts), nil
 }
 
-// hostsRead counts the hosts in facts that the last audit read.
-func hostsRead(facts []core.Fact, cov core.Coverage) int {
+// hostsRead counts the hosts that facts describe, without those that gave no answer.
+func hostsRead(facts []core.Fact) int {
 	read := make(map[string]bool)
 	for _, f := range facts {
-		if f.Kind == collectors.FactHostMeta {
+		if f.Kind == collectors.FactHostMeta && core.HostUnreached(f) == "" {
 			read[f.TargetID] = true
-		}
-	}
-	for _, f := range cov.FailedSources {
-		if f.Kind == core.SourceKindTarget {
-			delete(read, f.ID)
 		}
 	}
 	return len(read)

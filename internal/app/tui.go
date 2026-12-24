@@ -110,16 +110,17 @@ func BuildTUISnapshot(ctx context.Context, g GlobalOptions, opts TUIOptions) (*t
 		enfRecords = []core.EnforcementRecord{}
 	}
 
-	now := g.nowUTC()
-	zt := ztv2.EvaluateAllLaws(ctx, core.NewEvalContext(facts, nil, now), findings)
-
-	// Load enforcement posture using read-only runtime (never opens vault or mutates).
-	enfSummary := deriveEnforcementSummary(ctx, g, cfg, opts.Host, enfRecords)
-
 	cov, err := resultStore{st, cfg}.Coverage(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("tui: audit coverage: %w", err)
 	}
+	now := g.nowUTC()
+	readFacts, readFindings := cov.Read(facts, findings)
+	zt := ztv2.EvaluateAllLaws(ctx, core.NewEvalContext(readFacts, nil, now), readFindings)
+
+	// Load enforcement posture using read-only runtime (never opens vault or mutates).
+	enfSummary := deriveEnforcementSummary(ctx, g, cfg, opts.Host, enfRecords)
+
 	anomalies := loadTUITarpitAnomalies(ctx, firstNonEmpty(opts.TarpitDBPath, cfg.AutoDefense.TarpitSnapshotPath), &cov)
 
 	graph := topology.BuildAssetGraphFromInput(topology.GraphInput{
@@ -144,7 +145,7 @@ func BuildTUISnapshot(ctx context.Context, g GlobalOptions, opts TUIOptions) (*t
 		GeneratedAt:        now,
 		Header:             header,
 		ConfigPath:         g.configFile(),
-		HostsScanned:       hostsRead(facts, cov),
+		HostsScanned:       hostsRead(readFacts),
 		Audited:            cov.Audited,
 		FailedSources:      cov.FailedSources,
 		Unread:             cov.Unread,

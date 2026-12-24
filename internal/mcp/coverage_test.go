@@ -70,7 +70,7 @@ func TestMCPAnswersSayWhatTheLastAuditMissed(t *testing.T) {
 	}
 	if err := st.ReplaceFailedSources(ctx, []core.SourceFailure{{
 		Kind: core.SourceKindTarget, ID: "web-2", Collector: "ssh", Error: "dial tcp 203.0.113.7:22: connection refused, key /srv/keys/web-2",
-	}}); err != nil {
+	}}, []string{"web-1"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -98,6 +98,58 @@ func TestMCPAnswersSayWhatTheLastAuditMissed(t *testing.T) {
 			if want == "" && len(cov.FailedSources) != 0 || want != "" && (len(cov.FailedSources) != 1 || !strings.Contains(cov.FailedSources[0].Error, want)) {
 				t.Errorf("%s about %s: %+v", tool, host, cov)
 			}
+		}
+	}
+}
+
+func TestMCPScoreLeavesOutStaleHosts(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv, err := NewServer(Config{ReadDB: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	score := func(args string) string {
+		t.Helper()
+		raw, err := srv.HandleJSONRPC(ctx, fmt.Appendf(nil, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, ToolZeroTrustScore, args))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var resp struct {
+			Result CallToolResult `json:"result"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil || len(resp.Result.Content) != 1 {
+			t.Fatalf("%v %s", err, raw)
+		}
+		var answer struct {
+			ZeroTrust MCPZeroTrustView `json:"zero_trust"`
+		}
+		if err := json.Unmarshal([]byte(resp.Result.Content[0].Text), &answer); err != nil {
+			t.Fatal(err)
+		}
+		return answer.ZeroTrust.ScoreSummary
+	}
+
+	if _, err := st.UpsertFacts(ctx, []core.Fact{
+		core.NewFact("ssh", "web-1", "host.meta", "meta", map[string]any{"hostname": "web-1"}),
+		core.NewFact("ssh", "web-1", "host.user", "root", map[string]any{"username": "root", "uid": 0}),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := score(`{}`); !strings.Contains(got, "/100") {
+		t.Fatalf("score %s for a host that was read", got)
+	}
+	lost := core.SourceFailure{Kind: core.SourceKindTarget, ID: "web-1", Collector: "ssh", Error: "connection refused"}
+	if err := st.ReplaceFailedSources(ctx, []core.SourceFailure{lost}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range []string{`{}`, `{"host":"web-1"}`} {
+		if got := score(args); !strings.HasPrefix(got, "N/A") {
+			t.Errorf("%s: score %s after an audit that read nothing", args, got)
 		}
 	}
 }
