@@ -251,6 +251,7 @@ type ForensicSnapshotSummary struct {
 	Persistence    []ForensicPersistenceClue   `json:"persistence,omitempty"`
 	ContainerDiffs []ForensicContainerDiffClue `json:"container_diffs,omitempty"`
 	AuthEvents     []ForensicAuthClue          `json:"auth_events,omitempty"`
+	Unread         []string                    `json:"unread,omitempty"`
 	Facts          []core.Fact                 `json:"facts,omitempty"`
 }
 

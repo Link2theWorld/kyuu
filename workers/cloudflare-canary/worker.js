@@ -78,11 +78,11 @@ async function classifyCanaryHit(request, url) {
   let decoyId = "route:" + sanitizeUntrusted(url.pathname, MAX_ID_LENGTH);
   let decoyKind = "proxy_decoy_route";
 
-  // Explicit path routing:
-  //   /canary/internal/<decoy_id> -> internal fake .env API endpoint
-  //   /canary/doc/<decoy_id>      -> internal fake ops runbook callback
-  //   /canary/external/<route_id> -> external reverse-proxy decoy route
-  if (segments[0] === "canary" && segments.length >= 2) {
+  // Explicit path routing (decoys of v0.7.1 and before use /canary/ in place of /relay/):
+  //   /relay/internal/<decoy_id> -> internal fake .env API endpoint
+  //   /relay/doc/<decoy_id>      -> internal fake ops runbook callback
+  //   /relay/external/<route_id> -> external reverse-proxy decoy route
+  if ((segments[0] === "relay" || segments[0] === "canary") && segments.length >= 2) {
     const sub = segments[1];
     const idPart = sanitizeUntrusted(segments.slice(2).join("/") || "default", MAX_ID_LENGTH);
     if (sub === "internal") {

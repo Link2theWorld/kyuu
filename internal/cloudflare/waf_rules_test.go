@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -162,176 +161,74 @@ func TestValidateAndCompileWAFRuleSpec(t *testing.T) {
 }
 
 func TestWAFApprovalGateInspectUpsertPatchAndRollback(t *testing.T) {
-	vault, ledger := openTestVaultAndLedger(t)
-	if err := vault.Set("cf_ro_tok", "ro-token-111"); err != nil {
-		t.Fatal(err)
-	}
-	if err := vault.Set("cf_waf_tok", "waf-write-token-222"); err != nil {
-		t.Fatal(err)
-	}
-
-	var mu sync.Mutex
-	customRules := []map[string]any{
-		{
-			"id":          "existing_rule_1",
-			"action":      "managed_challenge",
-			"expression":  `(ip.src eq 198.51.100.77)`,
-			"description": "operator existing rule",
-			"enabled":     true,
-		},
-	}
-	var rateLimitRules []map[string]any
-	var calls []string
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		calls = append(calls, r.Method+" "+r.URL.Path)
-		w.Header().Set("Content-Type", "application/json")
-
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/zones/z1/rulesets/phases/http_request_firewall_custom/entrypoint":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"success": true,
-				"result":  map[string]any{"id": "rs_custom", "phase": WAFPhaseCustom, "rules": customRules},
-			})
-		case r.Method == http.MethodGet && r.URL.Path == "/zones/z1/rulesets/phases/http_ratelimit/entrypoint":
-			if len(rateLimitRules) == 0 {
-				http.NotFound(w, r)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"success": true,
-				"result":  map[string]any{"id": "rs_rl", "phase": WAFPhaseRateLimit, "rules": rateLimitRules},
-			})
-		case r.Method == http.MethodPost && r.URL.Path == "/zones/z1/rulesets/phases/http_request_firewall_custom/entrypoint/rules":
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			body["id"] = "cf_rule_new_1"
-			customRules = append(customRules, body)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"success": true,
-				"result":  map[string]any{"id": "rs_custom", "phase": WAFPhaseCustom, "rules": customRules},
-			})
-		case r.Method == http.MethodPost && r.URL.Path == "/zones/z1/rulesets/phases/http_ratelimit/entrypoint/rules":
-			http.NotFound(w, r)
-		case r.Method == http.MethodPut && r.URL.Path == "/zones/z1/rulesets/phases/http_ratelimit/entrypoint":
-			var body struct {
-				Rules []map[string]any `json:"rules"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			for i := range body.Rules {
-				body.Rules[i]["id"] = "cf_rl_1"
-			}
-			rateLimitRules = body.Rules
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"success": true,
-				"result":  map[string]any{"id": "rs_rl", "phase": WAFPhaseRateLimit, "rules": rateLimitRules},
-			})
-		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/zones/z1/rulesets/rs_custom/rules/"):
-			ruleID := strings.TrimPrefix(r.URL.Path, "/zones/z1/rulesets/rs_custom/rules/")
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			body["id"] = ruleID
-			for i := range customRules {
-				if customRules[i]["id"] == ruleID {
-					customRules[i] = body
-				}
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"success": true,
-				"result":  map[string]any{"id": "rs_custom", "rules": customRules},
-			})
-		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/zones/z1/rulesets/"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{}})
-		default:
-			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
-		}
-	}))
-	defer srv.Close()
-
-	gate, err := NewWAFApprovalGate(WAFApprovalConfig{
-		Enabled:               true,
-		BaseURL:               srv.URL,
-		ZoneID:                "z1",
-		WAFTokenVaultRef:      "cf_waf_tok",
-		ReadOnlyTokenVaultRef: "cf_ro_tok",
-		AllowedApprovers:      []string{AutoDefenseApproverID},
-		HTTPClient:            srv.Client(),
-	}, vault, ledger)
-	if err != nil {
-		t.Fatalf("NewWAFApprovalGate: %v", err)
-	}
-
+	z, gate := newTestZone(t, zoneRule{"action": "managed_challenge", "expression": "(ip.src eq 198.51.100.77)", "description": "operator existing rule", "enabled": true})
 	ctx := context.Background()
-	now := time.Now().UTC().Truncate(time.Second)
+	approved := func(id string) HumanApproval {
+		return HumanApproval{RequestID: id, ApproverID: "alice", ApprovedAt: zoneNow}
+	}
 
-	// 1. Inspect live rules.
 	live, err := gate.InspectCustomRules(ctx, "z1")
-	if err != nil || len(live) != 1 || live[0].RuleID != "existing_rule_1" || live[0].KYUUManaged {
+	if err != nil || len(live) != 1 || live[0].Expression != "(ip.src eq 198.51.100.77)" || live[0].KYUUManaged {
 		t.Fatalf("InspectCustomRules: %+v err=%v", live, err)
 	}
 
-	// 2. Dry-run makes zero write HTTP calls and logs to ledger.
 	dryRes, err := gate.UpsertCustomRule(ctx, WAFRuleSpec{
 		Action:    WAFActionBlock,
 		Predicate: WAFRulePredicate{SourceIPs: []string{"203.0.113.55"}},
 		TTL:       12 * time.Hour,
 		DryRun:    true,
 		Reason:    "dry run check",
-	}, WAFRuleGuard{}, HumanApproval{ApproverID: AutoDefenseApproverID, ApprovedAt: now})
-	if err != nil || dryRes.Expression != `(ip.src eq 203.0.113.55)` {
-		t.Fatalf("dry run failed: %+v err=%v", dryRes, err)
+	}, WAFRuleGuard{}, approved(""))
+	if err != nil || dryRes.Expression != `(ip.src eq 203.0.113.55)` || len(z.writes) > 0 {
+		t.Fatalf("dry run: %+v err=%v writes=%v", dryRes, err, z.writes)
 	}
 
-	// 3. Create new rate-limit rule (triggers 404 -> PUT entrypoint bootstrap).
-	rlApplied, err := gate.UpsertCustomRule(ctx, WAFRuleSpec{
+	limited, err := gate.UpsertCustomRule(ctx, WAFRuleSpec{
 		Action:    WAFActionRateLimit,
 		Predicate: WAFRulePredicate{PathPrefixes: []string{"/v1/models"}, UserAgentContains: []string{"artex"}},
 		RateLimit: &WAFRateLimitSpec{RequestsPerPeriod: 20, PeriodSeconds: 60, MitigationTimeoutSeconds: 300},
 		TTL:       24 * time.Hour,
 		Reason:    "throttle ARTEX AI API recon",
-	}, WAFRuleGuard{}, HumanApproval{ApproverID: AutoDefenseApproverID, ApprovedAt: now})
-	if err != nil {
-		t.Fatalf("UpsertCustomRule rate_limit: %v", err)
-	}
-	if rlApplied.RuleID != "cf_rl_1" || rlApplied.Phase != WAFPhaseRateLimit {
-		t.Fatalf("unexpected rate limit rule: %+v", rlApplied)
+	}, WAFRuleGuard{}, approved("enf_1"))
+	if err != nil || limited.Phase != WAFPhaseRateLimit {
+		t.Fatalf("UpsertCustomRule rate_limit: %+v err=%v", limited, err)
 	}
 	// The API rejects a rate limit without cf.colo.id, and below Enterprise a challenge with a mitigation timeout.
-	sent, _ := json.Marshal(rateLimitRules[0]["ratelimit"])
+	sent, _ := json.Marshal(z.ours(WAFPhaseRateLimit)[0]["ratelimit"])
 	if got := string(sent); got != `{"characteristics":["ip.src","cf.colo.id"],"mitigation_timeout":0,"period":60,"requests_per_period":20}` {
 		t.Fatalf("ratelimit payload = %s", got)
 	}
 
-	// 4. Patch existing rule in-place -> snapshots previous expression -> Rollback restores prior rule via PATCH!
+	// A change of a rule keeps its previous content, and the rollback puts that back.
+	first, err := gate.UpsertCustomRule(ctx, WAFRuleSpec{
+		Action:    WAFActionManagedChallenge,
+		Predicate: WAFRulePredicate{SourceIPs: []string{"203.0.113.55"}},
+		TTL:       24 * time.Hour,
+	}, WAFRuleGuard{}, approved("enf_2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := z.ours(WAFPhaseCustom)
 	patched, err := gate.UpsertCustomRule(ctx, WAFRuleSpec{
-		RuleID:    "existing_rule_1",
+		RuleID:    first.RuleID,
 		Action:    WAFActionBlock,
 		Predicate: WAFRulePredicate{SourceCIDRs: []string{"203.0.113.0/24"}},
 		TTL:       6 * time.Hour,
 		Reason:    "tighten existing rule",
-	}, WAFRuleGuard{}, HumanApproval{ApproverID: AutoDefenseApproverID, ApprovedAt: now})
+	}, WAFRuleGuard{}, approved("enf_3"))
 	if err != nil {
 		t.Fatalf("UpsertCustomRule patch: %v", err)
 	}
-	if !patched.WasUpdated || patched.PreviousExpression != `(ip.src eq 198.51.100.77)` || patched.PreviousAction != WAFActionManagedChallenge {
+	if !patched.WasUpdated || patched.PreviousExpression != `(ip.src eq 203.0.113.55)` || patched.PreviousAction != WAFActionManagedChallenge {
 		t.Fatalf("expected snapshot of previous rule, got %+v", patched)
 	}
-	if err := gate.Rollback(ctx, patched, AutoDefenseApproverID); err != nil {
+	if err := gate.Rollback(ctx, patched, "alice"); err != nil {
 		t.Fatalf("Rollback patched rule: %v", err)
 	}
-
-	mu.Lock()
-	restoredExpr := customRules[0]["expression"]
-	restoredAction := customRules[0]["action"]
-	mu.Unlock()
-	if restoredExpr != `(ip.src eq 198.51.100.77)` || restoredAction != "managed_challenge" {
-		t.Fatalf("rollback did not restore prior rule: expr=%v action=%v", restoredExpr, restoredAction)
+	if got := z.ours(WAFPhaseCustom); !sameRules(got, before) {
+		t.Fatalf("after the rollback %v, before the change %v", got, before)
 	}
-
-	// Verify ledger integrity.
-	if err := ledger.Verify(); err != nil {
+	if err := z.ledger.Verify(); err != nil {
 		t.Fatalf("ledger tampered: %v", err)
 	}
 }
@@ -556,10 +453,13 @@ func TestWAFRuleVerifierSecurityRegressions(t *testing.T) {
 					"success": true,
 					"result":  map[string]any{"id": "rs_1", "phase": WAFPhaseCustom, "rules": []any{}},
 				})
-			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/rules"):
+			case r.Method == http.MethodPost && r.URL.Path == "/zones/zone_abc/rulesets/rs_1/rules":
+				var rule map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&rule)
+				rule["id"] = "ua_rule_1"
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"success": true,
-					"result":  map[string]any{"id": "rs_1", "rules": []any{map[string]any{"id": "ua_rule_1"}}},
+					"result":  map[string]any{"id": "rs_1", "rules": []any{rule}},
 				})
 			case r.Method == http.MethodDelete:
 				_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{}})

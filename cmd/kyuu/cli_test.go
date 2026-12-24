@@ -278,13 +278,13 @@ func TestCLI_CompiledStaticBinary_StandaloneTempDirAcceptance(t *testing.T) {
 	showOut := runBin([]string{"NO_COLOR=1"}, "show", findings[0].ShortID(), "--accept", "--expires", "24h")
 	assertCleanCopy(t, "binary show --accept", showOut)
 
-	planOut := runBin([]string{"NO_COLOR=1"}, "trap", "plan")
+	planOut := runBin([]string{"NO_COLOR=1"}, "trap", "plan", "--callback-url", "https://sync.example.com")
 	assertCleanCopy(t, "binary trap plan", planOut)
 
-	// The plan above has the placeholder callback address.
+	// The address of the plan above is an example, which nothing is sent to.
 	testOut := runBinCode(1, []string{"NO_COLOR=1"}, "trap", "test")
 	assertCleanCopy(t, "binary trap test", testOut)
-	if !strings.Contains(testOut, " Not tested · hxxps[://]kyuu-canary[.]workers[.]dev · ") {
+	if !strings.Contains(testOut, " Not tested · hxxps[://]sync[.]example[.]com · ") {
 		t.Fatalf("trap test output does not name the callback address:\n%s", testOut)
 	}
 

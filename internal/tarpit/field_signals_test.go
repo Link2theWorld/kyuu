@@ -156,7 +156,11 @@ func TestOffensiveToolHeader(t *testing.T) {
 	if hasSignal(alone, signalOffensiveToolHeader) || alone.ScannerScore != 0 || alone.AgentScore != 0 {
 		t.Errorf("X-Session-Token alone: %+v", alone)
 	}
-	with := observeAll([]fieldReq{{method: "GET", target: "/api/me", status: 200, header: session, ua: "CyberStrikeAI/1.0"}})[0]
+	named := observeAll([]fieldReq{{method: "GET", target: "/api/me", status: 200, header: session, ua: "CyberStrikeAI/1.0"}})[0]
+	if hasSignal(named, signalOffensiveToolHeader) {
+		t.Errorf("X-Session-Token of an app with the name of a framework: %+v", named)
+	}
+	with := observeAll([]fieldReq{{method: "GET", target: "/.env", status: 404, header: session, ua: "CyberStrikeAI/1.0"}})[0]
 	requireSignal(t, with, signalOffensiveToolHeader)
 }
 

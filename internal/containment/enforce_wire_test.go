@@ -209,14 +209,19 @@ func TestCloudflareEdgeAdapterPolicyApproverAndRevoke(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		rules := []map[string]any{{"id": "cf_rule_old"}}
+		if len(posted) > 0 {
+			rules = append(rules, map[string]any{"id": "cf_rule_9", "description": posted[0].Description})
+		}
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/zones/zone_test_1/rulesets/phases/http_request_firewall_custom/entrypoint/rules":
+		case r.Method == http.MethodGet && r.URL.Path == "/zones/zone_test_1/rulesets/phases/http_request_firewall_custom/entrypoint":
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{"id": "rs_custom_1", "rules": rules}})
+		case r.Method == http.MethodPost && r.URL.Path == "/zones/zone_test_1/rulesets/rs_custom_1/rules":
 			var p cfRulePost
 			_ = json.NewDecoder(r.Body).Decode(&p)
 			posted = append(posted, p)
-			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{
-				"id": "rs_custom_1", "rules": []map[string]any{{"id": "cf_rule_old"}, {"id": "cf_rule_9"}},
-			}})
+			rules = append(rules, map[string]any{"id": "cf_rule_9", "description": p.Description})
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{"id": "rs_custom_1", "rules": rules}})
 		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/zones/zone_test_1/rulesets/rs_custom_1/rules/"):
 			deleted = append(deleted, strings.TrimPrefix(r.URL.Path, "/zones/zone_test_1/rulesets/rs_custom_1/rules/"))
 			_ = json.NewEncoder(w).Encode(map[string]any{"success": true})
@@ -308,6 +313,7 @@ func TestCloudflareEdgeAdapterPolicyApproverAndRevoke(t *testing.T) {
 }
 
 type cfRulePost struct {
-	Action     string `json:"action"`
-	Expression string `json:"expression"`
+	Action      string `json:"action"`
+	Expression  string `json:"expression"`
+	Description string `json:"description"`
 }

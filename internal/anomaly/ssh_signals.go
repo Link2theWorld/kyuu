@@ -43,6 +43,10 @@ const (
 	metaSSHMethod  = "ssh_auth_method"
 )
 
+// MetaLogHost is the metadata key of the computer that an sshd line names as its writer, or of the site that an access log
+// is about when the request named another one.
+const MetaLogHost = "log_host"
+
 // sshAccountDigest is a salted SHA-256 prefix of a user name. People type passwords into the user name prompt,
 // so names of failed attempts are never kept.
 type sshAccountDigest [8]byte
@@ -67,6 +71,7 @@ type sshGuess struct {
 
 // sshLogin is an account that signed in from a source. The name is kept because the event has to state it.
 type sshLogin struct {
+	ip       string // of the last sign-in
 	name     string
 	method   string
 	span     timeSpan
@@ -74,7 +79,7 @@ type sshLogin struct {
 }
 
 type sshSourceWindow struct {
-	ip       string
+	client   string
 	events   []sshProbeEntry
 	guesses  []sshGuess
 	accounts map[sshAccountDigest]time.Time // accounts with unsettled failures -> last failure
@@ -317,7 +322,7 @@ func (w *LogTailWatcher) processSSHAcceptedLocked(win *sshSourceWindow, rec sshA
 		login = &sshLogin{name: sanitizeSSHAccount(rec.user)}
 		win.logins[acct] = login
 	}
-	login.method = rec.method
+	login.ip, login.method = rec.ip, rec.method
 	login.span = login.span.extend(rec.ts)
 
 	scope := ""
@@ -351,7 +356,7 @@ func (w *LogTailWatcher) processSSHAcceptedLocked(win *sshSourceWindow, rec sshA
 	if accounts != 1 {
 		onAccounts = fmt.Sprintf("%d accounts", accounts)
 	}
-	ev := w.newSSHLoginEvent(win.ip, login, rec.ts, scope)
+	ev := w.newSSHLoginEvent(login, rec.ts, scope)
 	ev.Category = CategoryAuthBruteForce
 	ev.Severity = core.RiskCritical
 	ev.Confidence = conf
@@ -361,11 +366,11 @@ func (w *LogTailWatcher) processSSHAcceptedLocked(win *sshSourceWindow, rec sshA
 	}
 	ev.MITRE = []string{"T1078", "T1110"}
 	ev.Summary = fmt.Sprintf("SSH login accepted for \"%s\" (%s) from %s after %d failed attempts on %s in %s",
-		login.name, login.method, win.ip, run.total, onAccounts, rec.ts.Sub(run.first).Round(time.Second))
+		login.name, login.method, login.ip, run.total, onAccounts, rec.ts.Sub(run.first).Round(time.Second))
 	ev.Metadata["ssh_failed_attempts"] = strconv.Itoa(run.total)
 	ev.Metadata["ssh_failed_attempts_same_account"] = strconv.Itoa(run.sameAccount)
 	ev.Metadata["ssh_failed_accounts"] = strconv.Itoa(accounts)
-	if hist := w.correlator.webHistoryBefore(win.ip, rec.ts); hist.level > webHistoryNone {
+	if hist := w.correlator.webHistoryBefore(login.ip, rec.ts); hist.level > webHistoryNone {
 		ev.Signals = append(ev.Signals, signalSSHLoginAfterWeb)
 		ev.Metadata["prior_web_signals"] = strings.Join(hist.signals, ",")
 		win.webReportedAt, win.webReported = rec.ts, hist.level
@@ -384,7 +389,7 @@ func (w *LogTailWatcher) processSSHAcceptedLocked(win *sshSourceWindow, rec sshA
 // the same coalescing group of the wake controller. In a group of its own it could be handled first, with a
 // milder response, and the cooldown it starts would suppress the response to the web activity.
 func (w *LogTailWatcher) sshLoginAfterWebLocked(win *sshSourceWindow, login *sshLogin, ts time.Time) (AnomalyEvent, bool) {
-	hist := w.correlator.webHistoryBefore(win.ip, ts)
+	hist := w.correlator.webHistoryBefore(login.ip, ts)
 	if hist.level <= win.webReported {
 		return AnomalyEvent{}, false
 	}
@@ -394,7 +399,7 @@ func (w *LogTailWatcher) sshLoginAfterWebLocked(win *sshSourceWindow, login *ssh
 	}
 	win.webReportedAt, win.webReported = ts, hist.level
 
-	ev := w.newSSHLoginEvent(win.ip, login, ts, "web")
+	ev := w.newSSHLoginEvent(login, ts, "web")
 	ev.Signals = []string{signalSSHLoginAfterWeb}
 	ev.MITRE = []string{"T1078", "T1595"}
 	ev.Category = hist.category
@@ -417,7 +422,7 @@ func (w *LogTailWatcher) sshLoginAfterWebLocked(win *sshSourceWindow, login *ssh
 	prior := strings.Join(hist.signals, ",")
 	ev.Metadata["prior_web_signals"] = prior
 	ev.Summary = core.SanitizeUntrustedText(fmt.Sprintf("SSH login accepted for \"%s\" (%s) from %s after web activity from the same source: %s",
-		login.name, login.method, win.ip, firstNonEmpty(prior, "no named signal")), 240)
+		login.name, login.method, login.ip, firstNonEmpty(prior, "no named signal")), 240)
 	return ev, true
 }
 
@@ -425,7 +430,7 @@ func (w *LogTailWatcher) sshLoginAfterWebLocked(win *sshSourceWindow, login *ssh
 // the web activity that came before a login is often parsed after it. The caller submits the result behind the web
 // events of the same batch.
 func (w *LogTailWatcher) recheckSSHLoginsLocked(ip string) (AnomalyEvent, bool) {
-	win, ok := w.sshSources[ip]
+	win, ok := w.sshSources[core.ClientKey(ip)]
 	if !ok {
 		return AnomalyEvent{}, false
 	}
@@ -458,7 +463,7 @@ func (w *LogTailWatcher) recheckSSHLoginsLocked(ip string) (AnomalyEvent, bool) 
 // is raised only for stronger web activity and covers the earlier one.
 func keepLatestPerSource(events []AnomalyEvent, ev AnomalyEvent) []AnomalyEvent {
 	for i := range events {
-		if events[i].SourceIP == ev.SourceIP {
+		if core.ClientKey(events[i].SourceIP) == core.ClientKey(ev.SourceIP) {
 			events[i] = ev
 			return events
 		}
@@ -466,12 +471,12 @@ func keepLatestPerSource(events []AnomalyEvent, ev AnomalyEvent) []AnomalyEvent 
 	return append(events, ev)
 }
 
-func (w *LogTailWatcher) newSSHLoginEvent(ip string, login *sshLogin, ts time.Time, relation string) AnomalyEvent {
+func (w *LogTailWatcher) newSSHLoginEvent(login *sshLogin, ts time.Time, relation string) AnomalyEvent {
 	return AnomalyEvent{
-		ID:             "anom_" + core.ComputeFingerprint("anomaly.ssh_log", ip, fmt.Sprintf("%d:%s:%s", ts.UnixNano(), sshKindAccepted, relation))[:16],
+		ID:             "anom_" + core.ComputeFingerprint("anomaly.ssh_log", login.ip, fmt.Sprintf("%d:%s:%s", ts.UnixNano(), sshKindAccepted, relation))[:16],
 		ObservedAt:     ts,
 		Source:         SourceSSHLog,
-		SourceIP:       ip,
+		SourceIP:       login.ip,
 		SourceVerified: true,
 		TargetID:       w.targetID,
 		Metadata: map[string]string{

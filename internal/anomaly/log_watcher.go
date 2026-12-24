@@ -83,6 +83,7 @@ type tailFileState struct {
 	initialized       bool
 	skippingOversized bool
 	lastInfo          os.FileInfo
+	sites             logSites // of an access log
 }
 
 // LogTailWatcher reads Nginx/Caddy access logs (Common, Combined, JSON) and OpenSSH auth logs
@@ -393,16 +394,13 @@ func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) 
 
 		trimmed := strings.TrimSpace(string(line))
 		if trimmed != "" {
-			var ev AnomalyEvent
-			var ok bool
 			if st.isSSH {
-				ev, ok = w.processSSHLineLocked(trimmed)
+				if ev, ok := w.processSSHLineLocked(trimmed); ok {
+					batch = append(batch, ev)
+				}
 			} else {
-				ev, ok = w.processAccessLineLocked(trimmed)
-			}
-			if ok {
-				batch = append(batch, ev)
-				if !st.isSSH {
+				for _, ev := range w.processAccessLineLocked(trimmed, &st.sites) {
+					batch = append(batch, ev)
 					if login, found := w.recheckSSHLoginsLocked(ev.SourceIP); found {
 						logins = keepLatestPerSource(logins, login)
 					}
@@ -477,12 +475,16 @@ type parsedAccessLog struct {
 	Markers            tarpit.RequestMarkers
 }
 
-func (w *LogTailWatcher) processAccessLineLocked(line string) (AnomalyEvent, bool) {
+func (w *LogTailWatcher) processAccessLineLocked(line string, sites *logSites) []AnomalyEvent {
 	entry, ok := parseAccessLogLine(line, w.clock().UTC())
 	if !ok || entry.SourceIP == "" {
-		return AnomalyEvent{}, false
+		return nil
+	}
+	if entry.StatusCode >= 200 && entry.StatusCode < 300 || entry.StatusCode == http.StatusNotModified {
+		sites.answered(strings.ToLower(entry.Host), entry.SourceIP)
 	}
 
+	payload := tarpit.InspectQuery(entry.Query)
 	obs := tarpit.ProbeObservation{
 		SourceIP:             entry.SourceIP,
 		Timestamp:            entry.Timestamp,
@@ -496,11 +498,17 @@ func (w *LogTailWatcher) processAccessLineLocked(line string) (AnomalyEvent, boo
 		HasProxyBypassHeader: len(entry.ProxyBypassHeaders) > 0,
 		ProxyBypassHeaders:   entry.ProxyBypassHeaders,
 		HasJWTAlgNone:        entry.HasJWTAlgNone,
-		HasFuzzPayload:       tarpit.ContainsFuzzMarkers(entry.Query),
-		HasExploitPayload:    tarpit.ContainsExploitMarkers(entry.Path) || tarpit.ContainsExploitMarkers(entry.Query),
+		HasFuzzPayload:       payload.Fuzz,
+		HasExploitPayload:    payload.Exploit || tarpit.ContainsExploitMarkers(entry.Path) || tarpit.ContainsExploitMarkers(entry.UserAgent),
+		TypedPayload:         payload.Typed,
+		SharedSource:         sharedSource(entry.SourceIP),
 		Markers:              entry.Markers,
 	}
 	assessment := w.httpDetector.Observe(obs)
+	query := core.SanitizeUntrustedText(entry.Query, 256)
+	if payload.Typed != 0 {
+		query = "" // FromTarpitObservation reads payload markers without the field they are in
+	}
 
 	rec := tarpit.TelemetryRecord{
 		ID:             "alog_" + core.ComputeFingerprint("anomaly.access_log", entry.SourceIP, fmt.Sprintf("%d:%s:%s", entry.Timestamp.UnixNano(), entry.Method, entry.Path))[:16],
@@ -508,7 +516,7 @@ func (w *LogTailWatcher) processAccessLineLocked(line string) (AnomalyEvent, boo
 		SourceIP:       entry.SourceIP,
 		Method:         entry.Method,
 		Path:           entry.Path,
-		QuerySummary:   core.SanitizeUntrustedText(entry.Query, 256),
+		QuerySummary:   query,
 		Classification: assessment.Label,
 		AgentScore:     assessment.AgentScore,
 		ScannerScore:   assessment.ScannerScore,
@@ -521,13 +529,30 @@ func (w *LogTailWatcher) processAccessLineLocked(line string) (AnomalyEvent, boo
 		},
 	}
 
-	ev, ok := FromTarpitObservation(rec, &assessment)
-	if !ok {
-		return AnomalyEvent{}, false
+	var events []AnomalyEvent
+	for _, c := range assessment.Crowds {
+		events = append(events, crowdEvent(c, entry.Timestamp))
 	}
-	ev.Source = SourceAccessLog
-	ev.TargetID = firstNonEmpty(ev.TargetID, w.targetID)
-	ev.Hostname = core.SanitizeUntrustedText(entry.Host, 128)
+	ev, ok := FromTarpitObservation(rec, &assessment)
+	if ok {
+		events = append(events, ev)
+	}
+	for i := range events {
+		ev := &events[i]
+		ev.Source = SourceAccessLog
+		ev.TargetID = firstNonEmpty(ev.TargetID, w.targetID)
+		ev.Hostname = core.SanitizeUntrustedText(entry.Host, 128)
+		if site := sites.siteOf(strings.ToLower(entry.Host), entry.SourceIP); !strings.EqualFold(site, entry.Host) {
+			ev.Metadata[MetaLogHost] = core.SanitizeUntrustedText(site, 128)
+		}
+	}
+	if !ok {
+		return events
+	}
+	ev = events[len(events)-1]
+	if ev.Category == CategoryDistributedReplay {
+		ev.SourceCIDR = prefixText(assessment.ReplayNetwork)
+	}
 	if len(entry.ProxyBypassHeaders) > 0 {
 		ev.ProxyBypassHeaders = dedupeSortedStrings(entry.ProxyBypassHeaders, 4)
 	}
@@ -535,7 +560,19 @@ func (w *LogTailWatcher) processAccessLineLocked(line string) (AnomalyEvent, boo
 	ev = w.correlator.Correlate(ev)
 	// The correlator cuts merged signals alphabetically; keep the important ones of this event.
 	ev.Signals = boundSignals(append(append([]string(nil), ev.Signals...), own...), maxEventSignals)
-	return ev, true
+	events[len(events)-1] = ev
+	return events
+}
+
+// sharedSource reports the address of a proxy in front of the server: one of its own networks, or Cloudflare. A log without
+// the addresses of the visitors shows all of them under it.
+func sharedSource(ip string) bool {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return false
+	}
+	return addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() ||
+		slices.ContainsFunc(core.CloudflareNetworks, func(p netip.Prefix) bool { return p.Contains(addr) })
 }
 
 func (w *LogTailWatcher) processSSHLineLocked(line string) (AnomalyEvent, bool) {
@@ -543,6 +580,14 @@ func (w *LogTailWatcher) processSSHLineLocked(line string) (AnomalyEvent, bool) 
 	if !ok {
 		return AnomalyEvent{}, false
 	}
+	ev, ok := w.processSSHRecordLocked(rec)
+	if host := core.SanitizeUntrustedText(rec.host, 128); ok && host != "" {
+		ev.Metadata[MetaLogHost] = host
+	}
+	return ev, ok
+}
+
+func (w *LogTailWatcher) processSSHRecordLocked(rec sshAuthRecord) (AnomalyEvent, bool) {
 	ip, ts := rec.ip, rec.ts
 
 	win := w.getOrCreateSSHWindowLocked(ip)
@@ -561,7 +606,7 @@ func (w *LogTailWatcher) processSSHLineLocked(line string) (AnomalyEvent, bool) 
 		authFails  int
 		bannerErrs int
 		preauthCnt int
-		signals    = []string{"ssh_preauth_probe"}
+		signals    = []string{signalSSHProbe}
 	)
 	for _, e := range attempts {
 		switch e.kind {
@@ -596,7 +641,7 @@ func (w *LogTailWatcher) processSSHLineLocked(line string) (AnomalyEvent, bool) 
 	w.correlator.ObserveSSHProbe(ip, ts, signals)
 
 	standaloneTrigger := authFails >= 5 || (authFails+preauthCnt) >= 6 || bannerErrs >= 3 || hasBackoff || multiAccount
-	correlatedWeb := w.correlator.HasWebStage(ip, ts)
+	correlatedWeb := w.correlator.followsWebProbe(ip, ts)
 	if !standaloneTrigger && !correlatedWeb {
 		return AnomalyEvent{}, false
 	}
@@ -644,7 +689,8 @@ func (w *LogTailWatcher) processSSHLineLocked(line string) (AnomalyEvent, bool) 
 }
 
 func (w *LogTailWatcher) getOrCreateSSHWindowLocked(ip string) *sshSourceWindow {
-	if existing, ok := w.sshSources[ip]; ok {
+	client := core.ClientKey(ip)
+	if existing, ok := w.sshSources[client]; ok {
 		w.sshLRU.MoveToFront(existing.lruElem)
 		return existing
 	}
@@ -652,12 +698,12 @@ func (w *LogTailWatcher) getOrCreateSSHWindowLocked(ip string) *sshSourceWindow 
 		if tail := w.sshLRU.Back(); tail != nil {
 			evicted := tail.Value.(*sshSourceWindow)
 			w.sshLRU.Remove(tail)
-			delete(w.sshSources, evicted.ip)
+			delete(w.sshSources, evicted.client)
 		}
 	}
-	win := &sshSourceWindow{ip: ip}
+	win := &sshSourceWindow{client: client}
 	win.lruElem = w.sshLRU.PushFront(win)
-	w.sshSources[ip] = win
+	w.sshSources[client] = win
 	return win
 }
 

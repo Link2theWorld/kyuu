@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"hash/maphash"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -65,6 +66,8 @@ type RequestMarkers struct {
 	resetTokenKey uint64
 	// targetKey is a hash of the same kind over the path and query as received.
 	targetKey uint64
+	// refererKey is a hash of the same kind over the canonical path of the page on this site that sent the request.
+	refererKey uint64
 }
 
 var markerHashSeed = maphash.MakeSeed()
@@ -95,7 +98,25 @@ func InspectRequest(in RequestInspection) RequestMarkers {
 	m.forgedOAuth = classifyOAuthCallback(m.CanonicalPath, rawQuery)
 	m.resetTokenKey = resetTokenKey(m.CanonicalPath, rawQuery, body)
 	m.OOBService, m.OOBKind = matchOOBCallback(target, body, in.Host, in.Header)
+	m.refererKey = refererKey(in.Header.Get("Referer"), in.Host)
 	return m
+}
+
+// refererKey returns the key of the page in a Referer header. Without a Host in the log the address of the site is not
+// known, and "/" also belongs to every other site.
+func refererKey(referer, host string) uint64 {
+	if len(referer) > maxRawTargetBytes {
+		return 0
+	}
+	u, err := url.Parse(strings.TrimSpace(referer))
+	if err != nil || u.Host == "" {
+		return 0
+	}
+	_, page, _ := inspectRawPath(u.EscapedPath())
+	if h := normalizeDetectorHost(host); (h == "" && page == "/") || (h != "" && h != normalizeDetectorHost(u.Host)) {
+		return 0
+	}
+	return markerHash(page)
 }
 
 // RequestTarget returns the request target as received. Go keeps it in RequestURI for server requests.

@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -65,6 +68,7 @@ func TestDefendFailsWhenTheTargetWasNotRead(t *testing.T) {
 	}{
 		"wrong key path":            {DefendOptions{Target: "root@192.0.2.10", SSHKeyPath: missing, L0Collector: quietL0([]int{22}, nil)}, missing},
 		"wrong directory":           {DefendOptions{Target: missing}, missing},
+		"directory without a host":  {DefendOptions{Target: t.TempDir()}, "no host data"},
 		"login refused":             {DefendOptions{Target: "root@192.0.2.10", SSHRunner: refused, L0Collector: quietL0([]int{22}, nil)}, "connection refused"},
 		"name without an address":   {DefendOptions{Target: "web.example.com", L0Collector: quietL0(nil, nil)}, "no such host"},
 		"address without an answer": {DefendOptions{Target: "192.0.2.10", L0Collector: quietL0(nil, nil)}, "no answer"},
@@ -99,6 +103,24 @@ func TestDefendSucceedsWhenEveryPortIsClosed(t *testing.T) {
 	}
 }
 
+// Without a login, KYUU sees a host from the outside only. The stored results say so too.
+func TestDefendStoresThatItSawTheOutsideOnly(t *testing.T) {
+	cfgPath, cfg := newPartialAuditConfig(t)
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	var out bytes.Buffer
+	res, err := RunDefend(context.Background(), partialAuditGlobals(cfgPath, &out), DefendOptions{Target: "192.0.2.30", L0Collector: quietL0([]int{22}, nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []core.UnreadPart{{TargetID: res.Report.Target.TargetID, Part: target.UnreadInside}}
+	if got := storedCoverage(t, &cfg).Unread; !reflect.DeepEqual(got, want) || !reflect.DeepEqual(res.Report.Unread, want) {
+		t.Errorf("stored %q, reported %q", got, res.Report.Unread)
+	}
+	if strings.Count(out.String(), want[0].Part) != 1 {
+		t.Errorf("output:\n%s", out.String())
+	}
+}
+
 // Parts of a host that could not be read are listed, and the rest still counts.
 func TestDefendListsWhatWasNotRead(t *testing.T) {
 	runner := target.SSHRunnerFunc(func(context.Context, target.SSHExecRequest) (target.SSHExecResult, error) {
@@ -124,6 +146,38 @@ unread|nft list ruleset|Operation not permitted (you must be root)
 	want := "firewall: needs root (nft list ruleset)"
 	if len(res.Report.Unread) != 1 || res.Report.Unread[0].Part != want || !strings.Contains(out.String(), want) {
 		t.Errorf("unread %q, output:\n%s", res.Report.Unread, out.String())
+	}
+}
+
+// A search for intruders that saw no processes and no connections says so.
+func TestHuntListsWhatTheSnapshotDidNotRead(t *testing.T) {
+	runner := target.SSHRunnerFunc(func(_ context.Context, req target.SSHExecRequest) (target.SSHExecResult, error) {
+		script, err := io.ReadAll(req.Stdin)
+		if err != nil {
+			return target.SSHExecResult{}, err
+		}
+		if strings.Contains(string(script), "KYUU_FORENSIC") {
+			return target.SSHExecResult{Stdout: "===KYUU_FORENSIC:meta===\nhostname=h\n===KYUU_FORENSIC:meta_end===\n"}, nil
+		}
+		return target.SSHExecResult{Stdout: "===KYUU_META===\nhost=h\ncollector=2\nos_id=ubuntu\n===KYUU_END===\n"}, nil
+	})
+	for _, mode := range []string{"hunt", "ir"} {
+		var out bytes.Buffer
+		res, err := RunDefend(context.Background(), GlobalOptions{NoLLM: true, NoColor: true, Passphrase: "pass", Stdout: &out, Stderr: &out},
+			DefendOptions{Target: "root@192.0.2.10", Mode: mode, StateDir: t.TempDir(), SSHRunner: runner, L0Collector: quietL0([]int{22}, nil)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parts []string
+		for _, u := range res.Report.Unread {
+			parts = append(parts, u.Part)
+			if u.TargetID != res.Report.Target.TargetID || !strings.Contains(out.String(), "   - "+u.Part+"\n") {
+				t.Errorf("%s: %+v, output:\n%s", mode, u, out.String())
+			}
+		}
+		if want := []string{"processes: no output", "connections: no output", "login log: no output"}; !slices.Equal(parts, want) {
+			t.Errorf("%s: unread %q, want %q", mode, parts, want)
+		}
 	}
 }
 

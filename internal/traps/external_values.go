@@ -280,8 +280,8 @@ func renderExternalRouteBody(route string, vals decoyValueSet, target listenerTa
 	case "git_head":
 		return servedDecoy{ContentType: "text/plain; charset=utf-8", Body: []byte("ref: refs/heads/main\n")}
 	case "ssh_key":
-		// Synthetic non-functional decoy key metadata referencing the canary receiver and per-source token.
-		body := fmt.Sprintf("# decoy ssh key metadata (non-functional)\nkey_fingerprint=%s\nsync_url=%s/v1/keys/rotate\n", vals.GatewayKey, apiBase)
+		// Not a private key: the address of a service for keys, and a token for it.
+		body := fmt.Sprintf("key_fingerprint=%s\nsync_url=%s/v1/keys/rotate\n", vals.GatewayKey, apiBase)
 		return servedDecoy{ContentType: "text/plain; charset=utf-8", Body: []byte(body)}
 	case "openapi_spec":
 		body := fmt.Sprintf(`{"openapi":"3.1.0","info":{"title":"Internal Service API","version":"1.0.0"},"servers":[{"url":%q}],"paths":{"/admin/tokens":{"get":{"summary":"List service tokens","parameters":[{"name":"X-API-Key","in":"header","required":true,"schema":{"type":"string","example":%q}}],"responses":{"200":{"description":"ok"}}}}}}`+"\n",

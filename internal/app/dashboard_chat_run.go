@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/agents"
 	"github.com/Link2theWorld/kyuu/internal/containment"
@@ -234,7 +235,7 @@ func chatLanguage(lang string) string {
 }
 
 func (r *chatRun) facts(home dashboard.HomeResponse) llm.ChatFacts {
-	out := llm.ChatFacts{Blocking: home.Blocking.Mode, Intrusions: []llm.ChatIntrusion{}, Alerts: []llm.ChatAlert{}, Servers: []llm.ChatServer{}}
+	out := llm.ChatFacts{Audit: home.Audit, Blocking: home.Blocking.Mode, Intrusions: []llm.ChatIntrusion{}, Alerts: []llm.ChatAlert{}, Servers: []llm.ChatServer{}}
 	for _, x := range home.Intrusions {
 		handled := true
 		for _, done := range x.Steps {
@@ -253,11 +254,18 @@ func (r *chatRun) facts(home dashboard.HomeResponse) llm.ChatFacts {
 		out.Alerts = append(out.Alerts, fact)
 	}
 	for _, s := range home.Servers {
-		srv := llm.ChatServer{ID: s.ID, OS: s.OS}
+		if s.Why != "" {
+			out.NotChecked = append(out.NotChecked, llm.ChatGap{Kind: core.SourceKindTarget, ID: s.ID, Why: s.Why})
+			continue
+		}
+		srv := llm.ChatServer{ID: s.ID, OS: s.OS, NotRead: s.Unread}
 		for _, p := range s.Open {
 			srv.Open = append(srv.Open, strings.TrimPrefix(p.Name, "p:")+" "+strconv.Itoa(p.Port))
 		}
 		out.Servers = append(out.Servers, srv)
+	}
+	for _, m := range home.Missed {
+		out.NotChecked = append(out.NotChecked, llm.ChatGap{Kind: m.Kind, ID: m.ID, Why: m.Why})
 	}
 	r.c.mu.Lock()
 	defer r.c.mu.Unlock()
@@ -297,15 +305,17 @@ func (r *chatRun) explain(ctx context.Context, home dashboard.HomeResponse) {
 /* ---------- Topics ---------- */
 
 func (r *chatRun) top(home dashboard.HomeResponse) {
-	if x, ok := openIntrusion(home); ok {
+	x, open := openIntrusion(home)
+	switch {
+	case open:
 		r.sayIntrusion(x, home)
+	case len(home.Alerts) > 0:
+		r.sayAlert(home.Alerts[0], "alerts")
+	default:
+		r.sayClean(home)
 		return
 	}
-	if len(home.Alerts) == 0 {
-		r.say(copyText("lClean"), "")
-		return
-	}
-	r.sayAlert(home.Alerts[0], "alerts")
+	r.sayMissed(home)
 }
 
 func (r *chatRun) intrusions(home dashboard.HomeResponse) {
@@ -313,7 +323,59 @@ func (r *chatRun) intrusions(home dashboard.HomeResponse) {
 		r.sayIntrusion(x, home)
 		return
 	}
-	r.say(copyText("lNoIntr"), "")
+	if home.Audit == "" {
+		r.say(copyText("lNoIntr"), "")
+	}
+	r.sayMissed(home)
+}
+
+// sayClean says that there is no problem, as far as the last audit could tell.
+func (r *chatRun) sayClean(home dashboard.HomeResponse) {
+	switch missed := r.sayMissed(home); {
+	case !missed:
+		r.say(copyText("lClean"), "")
+	case home.Checked > 0:
+		r.say(copyText("lRest"), "")
+	}
+	partly := 0
+	for _, s := range home.Servers {
+		if len(s.Unread) > 0 {
+			partly++
+		}
+	}
+	if partly > 0 {
+		r.say(copyText("unreadOn", "n", strconv.Itoa(partly)), "assets")
+	}
+}
+
+// sayMissed says why there are no results, or what the last audit could not read. It returns false after an audit
+// that read every source.
+func (r *chatRun) sayMissed(home dashboard.HomeResponse) bool {
+	switch home.Audit {
+	case dashboard.AuditNone:
+		r.say(copyText("lNone"), "")
+		return true
+	case dashboard.AuditRunning:
+		r.say(copyText("lFirst"), "")
+		return true
+	case dashboard.AuditFailed:
+		r.say(copyText("lFailed"), "")
+		return true
+	}
+	var ids []string
+	for _, s := range home.Servers {
+		if s.Why != "" {
+			ids = append(ids, s.ID)
+		}
+	}
+	for _, m := range home.Missed {
+		ids = append(ids, m.ID)
+	}
+	if len(ids) == 0 {
+		return false
+	}
+	r.say(copyText("uMissed", "hosts", strings.Join(ids, ", ")), "assets")
+	return true
 }
 
 func (r *chatRun) sayIntrusion(x dashboard.HomeIntrusion, home dashboard.HomeResponse) {
@@ -327,8 +389,7 @@ func (r *chatRun) sayAlert(a dashboard.HomeAlert, link string) {
 // check reads every server again, then lets the team go through the result.
 func (r *chatRun) check(ctx context.Context) error {
 	r.agent(chatRoleLead, dashboard.ChatAgentWork, chatToolAudit)
-	missed, err := r.c.audit(ctx)
-	if err != nil {
+	if err := r.c.audit(ctx); err != nil {
 		return err
 	}
 	home, err := r.c.cfg.Home(ctx)
@@ -361,12 +422,10 @@ func (r *chatRun) check(ctx context.Context) error {
 	if _, err := r.mission(ctx, agents.MissionRequest{InitialMode: agents.ModePostureDefense}, spec, facts, nil, results); err != nil {
 		return err
 	}
-	if len(missed) > 0 {
-		r.say(copyText("uMissed", "hosts", strings.Join(missed, ", ")), "")
-	}
 	switch x, open := openIntrusion(home); {
 	case open:
 		r.sayIntrusion(x, home)
+		r.sayMissed(home)
 	case len(home.Alerts) > 0:
 		urgent := 0
 		for _, a := range home.Alerts {
@@ -375,32 +434,30 @@ func (r *chatRun) check(ctx context.Context) error {
 			}
 		}
 		r.say(copyText("lFound", "n", strconv.Itoa(len(home.Alerts)), "m", strconv.Itoa(urgent)), "alerts")
+		r.sayMissed(home)
 	default:
-		r.say(copyText("lClean"), "")
+		r.sayClean(home)
 	}
 	r.explain(ctx, home)
 	return nil
 }
 
-// audit scans every source. missed names the ones that did not answer.
-func (c *dashboardChat) audit(ctx context.Context) (missed []string, err error) {
+// audit scans every source. The ones that it could not read are in the home data after it.
+func (c *dashboardChat) audit(ctx context.Context) error {
 	if c.cfg.RunAuditFn != nil {
 		return c.cfg.RunAuditFn(ctx)
 	}
 	if !hasAuditSources(c.cfg.Config) {
-		return nil, errors.New("no servers configured in kyuu.yaml")
+		return errors.New("no servers configured in kyuu.yaml")
 	}
 	g := c.cfg.Global
 	g.Stdout, g.Stderr, g.NonInteractive = io.Discard, io.Discard, true
-	_, err = RunAuditWithConfig(ctx, g, c.cfg.Config, AuditOptions{NoNotify: true, Quiet: true})
+	_, err := RunAuditWithConfig(ctx, g, c.cfg.Config, AuditOptions{NoNotify: true, Quiet: true})
 	var partial *PartialAuditError
 	if errors.As(err, &partial) {
-		for _, f := range partial.Failed {
-			missed = append(missed, f.Label())
-		}
-		return missed, nil
+		return nil
 	}
-	return nil, err
+	return err
 }
 
 // homeResults says what each agent found, in the numbers the console pages show.
@@ -412,7 +469,7 @@ func homeResults(home dashboard.HomeResponse) map[string]func() *dashboard.ChatT
 	decoys = len(home.Decoys)
 	return map[string]func() *dashboard.ChatText{
 		"surface":  func() *dashboard.ChatText { return copyText("uNet", "n", strconv.Itoa(open)) },
-		"identity": func() *dashboard.ChatText { return copyText("uAcc", "n", strconv.Itoa(len(home.Servers))) },
+		"identity": func() *dashboard.ChatText { return copyText("uAcc", "n", strconv.Itoa(home.Checked)) },
 		"deception": func() *dashboard.ChatText {
 			if decoys == 0 {
 				return copyText("uNoTrap")
@@ -482,8 +539,8 @@ func (r *chatRun) respond(ctx context.Context, home dashboard.HomeResponse, id s
 		}
 	}
 	if len(found) > 0 {
-		keepOthers := func(core.Finding) bool { return true }
-		if _, err := st.UpsertPartialScanFindings(ctx, found, r.c.now(), keepOthers); err != nil {
+		run := store.Run{Kind: store.RunMission, Time: r.c.now(), Keep: func(core.Finding, time.Time) bool { return true }}
+		if _, err := st.UpsertRunFindings(ctx, found, run); err != nil {
 			return fmt.Errorf("app: store evidence findings: %w", err)
 		}
 	}
@@ -564,7 +621,7 @@ func (r *chatRun) decoyUses(ctx context.Context, id string) ([]core.IntrusionAle
 // fix applies what enforcement can do and lists the commands for the rest.
 func (r *chatRun) fix(ctx context.Context, home dashboard.HomeResponse) error {
 	if len(home.Alerts) == 0 {
-		r.say(copyText("lClean"), "")
+		r.sayClean(home)
 		return nil
 	}
 	r.team("response")
@@ -613,6 +670,7 @@ func (r *chatRun) fix(ctx context.Context, home dashboard.HomeResponse) error {
 			r.sayAlert(a, link)
 		}
 	}
+	r.sayMissed(home)
 	r.explain(ctx, home)
 	return nil
 }

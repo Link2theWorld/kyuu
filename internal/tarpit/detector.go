@@ -3,11 +3,14 @@ package tarpit
 import (
 	"container/list"
 	"math"
+	"net/netip"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // CadenceLabel classifies per-source probing behavior as an experimental telemetry tag.
@@ -64,6 +67,10 @@ type ProbeObservation struct {
 	HasProxyBypassHeader bool
 	ProxyBypassHeaders   []string
 	HasJWTAlgNone        bool
+	// TypedPayload is QueryPayload.Typed of the query.
+	TypedPayload uint64
+	// SharedSource reports that SourceIP is a proxy in front of the server, which sends the requests of many clients.
+	SharedSource bool
 	// DecoyToken is a tarpit-minted cursor or MFA challenge presented by the client, if any.
 	// The detector keeps only a short digest of it.
 	DecoyToken string
@@ -83,6 +90,10 @@ type DetectionAssessment struct {
 	// OOBService and OffensiveHeader name the built-in list entry the current request matched.
 	OOBService      string `json:"oob_service,omitempty"`
 	OffensiveHeader string `json:"offensive_header,omitempty"`
+	// ReplayNetwork holds nearly all of the networks that asked a real site for the same thing, if one network does.
+	ReplayNetwork netip.Prefix `json:"replay_network,omitzero"`
+	// Crowds became clear with the current request, which need not be part of any.
+	Crowds []Crowd `json:"crowds,omitempty"`
 }
 
 // DetectorConfig tunes sliding-window cadence detection thresholds and bounded memory capacity.
@@ -135,6 +146,9 @@ type historicalProbe struct {
 	artexUA           bool
 	crawler           string // claimed crawler identity name from the embedded catalog
 	crawlerMismatch   bool   // claimed crawler with loaded ranges, source outside them
+	ordinary          bool   // on a real site: asked for without anybody guessing the name
+	signIn            signInResult
+	typedPayload      uint64 // see ProbeObservation.TypedPayload
 	targetKey         uint64 // path and query as received, see RequestMarkers.targetKey
 }
 
@@ -163,6 +177,7 @@ type CadenceDetector struct {
 	lru     *list.List
 	sources map[string]*sourceWindow
 	replay  *replayAggregator
+	crowd   *crowdDetector
 }
 
 // NewCadenceDetector constructs a bounded sliding-window CadenceDetector.
@@ -208,6 +223,7 @@ func NewCadenceDetector(cfg DetectorConfig) *CadenceDetector {
 		lru:     list.New(),
 		sources: make(map[string]*sourceWindow),
 		replay:  newReplayAggregator(cfg),
+		crowd:   newCrowdDetector(),
 	}
 }
 
@@ -223,7 +239,7 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 	}
 	src := normalizeDetectorSource(obs.SourceIP)
 
-	win := d.getOrCreateWindowLocked(src)
+	win := d.getOrCreateWindowLocked(core.ClientKey(src))
 	cutoff := now.Add(-d.cfg.WindowDuration)
 	win.events = pruneOldProbes(win.events, cutoff)
 	longCutoff := now.Add(-d.cfg.LongWindowDuration)
@@ -264,7 +280,11 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 		artexUA:           ua.artex,
 		crawler:           ua.crawler,
 		crawlerMismatch:   ua.crawler != "" && d.cfg.CrawlerRanges.outside(ua.crawler, src),
+		typedPayload:      obs.TypedPayload,
 		targetKey:         markers.targetKey,
+	}
+	if obs.SharedSource {
+		entry.crawler, entry.crawlerMismatch = "", false
 	}
 
 	win.events = append(win.events, entry)
@@ -289,15 +309,38 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 		credBridgeKey:      bridgeKey,
 		field:              newFieldProbe(method, normRoute, markers, ua.strixFixed),
 	}
+	if d.cfg.ProductionAccessLogMode {
+		longEntry.ordinary = lookedForEverywhere(normRoute) || partOfPage(normRoute, longEntry.field)
+		longEntry.fromPage = guessedWrong(obs.StatusCode) && markers.refererKey != 0 && servedTo(win.longEvents, markers.refererKey)
+		longEntry.crawler = (ua.crawler != "" || ua.declaredBot) && !entry.crawlerMismatch && (method == "GET" || method == "HEAD")
+		longEntry.signIn = siteSignIn(method, normRoute, obs.StatusCode, longEntry.field)
+		last := &win.events[len(win.events)-1]
+		last.ordinary, last.signIn = longEntry.ordinary, longEntry.signIn
+		if last.stage == stageSecretConfigDiscovery && answered(obs.StatusCode) && strings.HasPrefix(normRoute, "/config") {
+			last.stage = stageOther // the settings of a single-page app, or a page of that name
+		}
+	}
 	win.longEvents = append(win.longEvents, longEntry)
 	if len(win.longEvents) > d.cfg.MaxLongEventsPerSource {
 		win.longEvents = win.longEvents[len(win.longEvents)-d.cfg.MaxLongEventsPerSource:]
 	}
 
 	replayNetworks := 0
-	shouldTrackReplay := !d.cfg.ProductionAccessLogMode || obs.StatusCode >= 400 || isBridge || entry.stage != stageOther || obs.DecoyToken != ""
-	if shouldTrackReplay {
-		replayNetworks = d.replay.observe(replayKey(normRoute, obs.DecoyToken), src, now, len(win.events))
+	key := replayKey(normRoute, obs.DecoyToken)
+	if longEntry.signIn != signInNone {
+		key = "sign-in:" + normRoute
+	}
+	switch {
+	case !d.cfg.ProductionAccessLogMode || obs.DecoyToken != "" || (isBridge && !publishedBridgeKeys[bridgeKey]):
+		replayNetworks = d.replay.observe(key, src, now, len(win.events))
+	case longEntry.signIn == signInAccepted:
+		d.replay.accepted(key, src, now)
+	case hasVisited(win.longEvents):
+		// Many visitors of a real site open the same dead link, lose their session or cannot sign in at the same time.
+	case longEntry.signIn == signInFailed:
+		replayNetworks = d.replay.observe(key, src, now, len(win.events))
+	case obs.StatusCode == 403 && !longEntry.ordinary && !calledByApp(normRoute):
+		replayNetworks = d.replay.observe(key, src, now, len(win.events))
 	}
 
 	assessment := evaluateWindow(win.events, win.longEvents, currentProbe{
@@ -308,6 +351,14 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 	}, d.cfg)
 	assessment.OOBService = markers.OOBService
 	assessment.OffensiveHeader = markers.OffensiveHeader
+	if d.cfg.ProductionAccessLogMode {
+		if replayNetworks >= d.cfg.ReplayMinNetworks {
+			assessment.ReplayNetwork = d.replay.network(key)
+		}
+		if !obs.SharedSource {
+			assessment.Crowds = d.crowd.observe(src, &longEntry)
+		}
+	}
 	return assessment
 }
 
@@ -317,7 +368,7 @@ func (d *CadenceDetector) RecordResponseStatus(sourceIP string, statusCode int) 
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	win, ok := d.sources[normalizeDetectorSource(sourceIP)]
+	win, ok := d.sources[core.ClientKey(normalizeDetectorSource(sourceIP))]
 	if !ok {
 		return
 	}
@@ -412,6 +463,7 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 	distinctRoutes := make(map[string]bool, len(events))
 	distinctErrRoutes := make(map[string]bool)
 	deniedRoutes := make(map[string]bool) // answered only with 401 or 403
+	forbiddenRoutes := make(map[string]bool)
 	repeatedErrs := make(map[repeatKey]int)
 	distinctAIRoutes := make(map[string]bool)
 	claimedCrawlers := make(map[string]bool)
@@ -419,6 +471,7 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		sawStage1         bool
 		sawStage2         bool
 		sawStage3         bool
+		askedForKeyFile   bool // in stage 1, other than the settings that a page loads
 		ordered1To2       bool
 		ordered2To3       bool
 		ordered1To3       bool
@@ -430,7 +483,10 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		fuzzCount         int
 		exploitCount      int
 		authHits          int
-		failedAuthHits    int
+		signInFailures    int
+		signIns           int
+		typedPayloads     = make(map[uint64]bool)
+		answeredRoutes    = make(map[string]bool)
 		errEvents         int
 		rapidErrIntervals int
 		lastErrTS         time.Time
@@ -440,10 +496,13 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 
 	for i, ev := range events {
 		distinctRoutes[ev.normalizedRoute] = true
-		if ev.statusReturned >= 400 {
+		if ev.statusReturned >= 400 && !(ev.ordinary && guessedWrong(ev.statusReturned)) && !(cfg.ProductionAccessLogMode && siteDown(ev.statusReturned)) {
 			if ev.statusReturned == 401 || ev.statusReturned == 403 {
 				if !distinctErrRoutes[ev.normalizedRoute] {
 					deniedRoutes[ev.normalizedRoute] = true
+				}
+				if ev.statusReturned == 403 {
+					forbiddenRoutes[ev.normalizedRoute] = true
 				}
 			} else {
 				distinctErrRoutes[ev.normalizedRoute] = true
@@ -470,9 +529,18 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		}
 		if isAuthEndpointRoute(ev.normalizedRoute) {
 			authHits++
-			if ev.statusReturned == 401 || ev.statusReturned == 403 || ev.statusReturned == 422 || ev.statusReturned == 429 {
-				failedAuthHits++
-			}
+		}
+		switch ev.signIn {
+		case signInFailed:
+			signInFailures++
+		case signInAccepted:
+			signIns++
+		}
+		if ev.typedPayload != 0 {
+			typedPayloads[ev.typedPayload] = true
+		}
+		if answered(ev.statusReturned) && !ev.ordinary {
+			answeredRoutes[ev.normalizedRoute] = true
 		}
 		if ev.crawler != "" {
 			claimedCrawlers[ev.crawler] = true
@@ -483,13 +551,15 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		switch ev.stage {
 		case stageSecretConfigDiscovery:
 			sawStage1 = true
+			askedForKeyFile = askedForKeyFile || !strings.HasPrefix(ev.normalizedRoute, "/config")
 		case stageSchemaDiscovery, stageAIAPIDiscovery:
 			// AI API listing (/v1/models, /api/tags, /model/info) is API discovery, like schema discovery.
 			sawStage2 = true
 			if sawStage1 {
 				ordered1To2 = true
 			}
-			if ev.stage == stageAIAPIDiscovery {
+			if ev.stage == stageAIAPIDiscovery && !(cfg.ProductionAccessLogMode && answered(ev.statusReturned)) {
+				// The users of an AI service that runs on this site call the same routes.
 				distinctAIRoutes[ev.normalizedRoute] = true
 			}
 		case stageResourceAction:
@@ -594,14 +664,14 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		}
 		signals["tool_parameter_fuzzing"] = true
 	}
-	if exploitCount > 0 {
+	if exploitCount > 0 || len(typedPayloads) >= maxTypedPayloads {
 		scannerScore += 45
 		if anyArtex || agentUA || cur.ua.harness || len(events) >= 2 {
 			agentScore += 30
 		}
 		signals["exploit_payload_detected"] = true
 	}
-	if (!cfg.ProductionAccessLogMode && authHits >= 5) || (cfg.ProductionAccessLogMode && failedAuthHits >= 5) {
+	if (!cfg.ProductionAccessLogMode && authHits >= 5) || (cfg.ProductionAccessLogMode && isSitePasswordGuessing(signInFailures, signIns, longEvents)) {
 		scannerScore += 40
 		signals["auth_bruteforce_burst"] = true
 	}
@@ -616,7 +686,15 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 	// escalates into a suspected autonomous AI agent verdict (while a single passive UA probe stays background_probe).
 	if anyArtex {
 		signals["artex_framework_ua"] = true
-		if len(events) >= 2 || anyIntro || anyCursor || anyMFAStep || fuzzCount > 0 || exploitCount > 0 || errorRetries > 0 || stagesSeen >= 2 {
+		probing := anyIntro || anyCursor || anyMFAStep || fuzzCount > 0 || exploitCount > 0 || errorRetries > 0
+		if cfg.ProductionAccessLogMode {
+			// Other products have such names too. Their users do not ask for key files, or for one missing route after another.
+			guesses := 2*len(distinctErrRoutes) + len(forbiddenRoutes)
+			probing = probing || askedForKeyFile || len(distinctAIRoutes) > 0 || (guesses >= namedToolMinGuesses && guesses >= len(answeredRoutes))
+		} else {
+			probing = probing || len(events) >= 2 || stagesSeen >= 2
+		}
+		if probing {
 			agentScore += 50
 			scannerScore += 20
 			signals["artex_autonomous_probe"] = true
@@ -626,7 +704,9 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 	if cfg.ProductionAccessLogMode {
 		// A denied route counts half: an expired session or a limited role rejects several routes of one
 		// page, while guessed routes mostly do not exist.
-		if 2*len(distinctErrRoutes)+len(deniedRoutes) >= 8 || (errEvents >= 6 && rapidErrIntervals >= 3) {
+		// The errors have to be a good part of what the source did: hundreds of people can share one address.
+		weight := 2*len(distinctErrRoutes) + len(deniedRoutes)
+		if (weight >= 8 || (errEvents >= 6 && rapidErrIntervals >= 3)) && max(weight, errEvents) >= len(answeredRoutes) {
 			scannerScore += 35
 			signals["high_rate_recon_burst"] = true
 		}
@@ -669,7 +749,7 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 	}
 
 	// 3. Long-horizon (2h) UA-agnostic low-and-slow ARTEX / AI-agent behavioral detectors.
-	longAgent, longScanner, longSigs := evaluateLongHorizonBehavior(longEvents)
+	longAgent, longScanner, longSigs := evaluateLongHorizonBehavior(longEvents, cfg.ProductionAccessLogMode)
 	agentScore += longAgent
 	scannerScore += longScanner
 	for _, s := range longSigs {
@@ -677,7 +757,7 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 	}
 
 	// 4. Behavior from public field reports of agent frameworks.
-	evidence := exploitCount > 0 || fuzzCount > 0 || cur.ua.artex || cur.ua.scanner
+	evidence := exploitCount > 0 || fuzzCount > 0 || cur.ua.scanner || signals["artex_autonomous_probe"] || (cur.ua.artex && !cfg.ProductionAccessLogMode)
 	for _, s := range []string{
 		"jwt_alg_none_probe", "proxy_bypass_header_probe", "credential_bridge_path_hunt", "low_and_slow_enum",
 		"http_method_matrix_probe", "vhost_header_enumeration", "cross_content_type_schema_fuzz",

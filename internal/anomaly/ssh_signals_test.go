@@ -64,7 +64,7 @@ func jwtNoneLine(at time.Duration, ip string) string {
 func missingPageLine(at time.Duration, n int) string {
 	b, _ := json.Marshal(map[string]any{
 		"time_iso8601": sshTestBase.Add(at).Format(time.RFC3339), "remote_addr": testAttacker, "host": "app.example.test",
-		"request_method": "GET", "request_uri": fmt.Sprintf("/assets/chunk-%02d.js", n), "status": 404,
+		"request_method": "GET", "request_uri": fmt.Sprintf("/products/item-%02d", n), "status": 404,
 		"http_user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
 	})
 	return string(b)
@@ -422,6 +422,32 @@ func sortLinesByTime(lines []string) {
 	}
 }
 
+// A client with IPv6 can take another address of its /64 for every connection.
+func TestSSH_AddressesOfOneClient(t *testing.T) {
+	var log sshLog
+	for i := range 12 {
+		log.failPassword(time.Duration(i)*10*time.Second, fmt.Sprintf("2001:db8:1:2::%x", i+1), "root")
+	}
+	log.accept(3*time.Minute, "2001:db8:1:2::ff", "root", "password")
+	log.accept(4*time.Minute, "2001:db8:1:3::1", "admin", "password")
+	events, _ := runWatcher(t, log.lines, nil)
+	if len(withSignal(events, "ssh_auth_bruteforce")) == 0 {
+		t.Errorf("the guesses were not seen: %+v", events)
+	}
+	logins := withSignal(events, signalSSHAuthSuccess)
+	if len(logins) != 1 || logins[0].SourceIP != "2001:db8:1:2::ff" || logins[0].Metadata["ssh_failed_attempts"] != "12" {
+		t.Errorf("sign-ins after guesses: %+v", logins)
+	}
+
+	log = sshLog{}
+	log.accept(time.Hour, "2001:db8:1:2::ff", "deploy", "publickey")
+	events, _ = runWatcher(t, log.lines, []string{jwtNoneLine(30*time.Minute, "2001:db8:1:2::1")})
+	logins = withSignal(events, signalSSHLoginAfterWeb)
+	if len(logins) != 1 || logins[0].SourceIP != "2001:db8:1:2::ff" || !strings.Contains(logins[0].Summary, "from 2001:db8:1:2::ff ") {
+		t.Errorf("sign-ins after an attack on the website: %+v", logins)
+	}
+}
+
 func TestSSH_RepeatedLinesDoNotRepeatEvents(t *testing.T) {
 	var l sshLog
 	for i := 0; i < 30; i++ {
@@ -498,11 +524,31 @@ func TestSSH_LoginAfterWebActivity(t *testing.T) {
 		}
 	})
 
-	t.Run("agent keys next to a burst of missing pages", func(t *testing.T) {
+	t.Run("mistyped passwords next to a burst of missing pages", func(t *testing.T) {
 		var access []string
 		for i := 0; i < 11; i++ {
 			access = append(access, missingPageLine(time.Duration(i)*time.Second, i))
 		}
+		for _, at := range []time.Duration{-10 * time.Minute, 10 * time.Minute} {
+			for tries, high := range map[int]bool{4: false, 5: true} {
+				var l sshLog
+				for i := range tries {
+					l.failPassword(at+time.Duration(i)*10*time.Second, testAttacker, "alice")
+				}
+				events, _ := runWatcher(t, l.lines, access)
+				raised := false
+				for _, ev := range events {
+					raised = raised || ev.Severity.Weight() >= core.RiskHigh.Weight()
+				}
+				if raised != high {
+					t.Errorf("%d wrong passwords at %s: raised %v, want %v", tries, at, raised, high)
+				}
+			}
+		}
+	})
+
+	t.Run("agent keys next to a web probe", func(t *testing.T) {
+		access := []string{bypassProbeLine(0, testAttacker), bypassProbeLine(time.Minute, testAttacker)}
 		session := func(at time.Duration, last string) []string {
 			var l sshLog
 			port := l.offerKeys(at, testAttacker, "alice", 4)

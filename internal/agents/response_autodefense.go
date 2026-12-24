@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -128,7 +129,12 @@ func registerAutoDefenseTools(reg *ToolRegistry, bb *Blackboard, providers Provi
 			if mode == core.AutoDefenseModeObserve || mode == core.AutoDefenseModeDryRun {
 				spec.DryRun = true
 			}
-			if mode == core.AutoDefenseModeApproveOnly && !spec.DryRun {
+			// A network has other people in it, so a rule about one is for a person to decide, as in the firewall.
+			network := slices.ContainsFunc(spec.Predicate.SourceCIDRs, func(source string) bool {
+				p, err := core.ParseAddrOrPrefix(source)
+				return err != nil || !oneClient(p)
+			})
+			if (mode == core.AutoDefenseModeApproveOnly || network) && !spec.DryRun {
 				spec.ApproveOnly = true
 			}
 
@@ -396,7 +402,23 @@ func buildDeterministicWAFPlan(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 	return out
 }
 
+// oneClient reports a source no larger than what one customer of a provider gets.
+func oneClient(source netip.Prefix) bool {
+	return source.Bits() >= core.ClientNetwork(source.Addr()).Bits()
+}
+
+// cameOnce reports an anomaly about many clients that sent a request or two each. Its summary says what they did.
+func cameOnce(a AnomalySummary) bool { return sliceContainsString(a.Signals, "one_shot_sources") }
+
+// onlySSH reports an anomaly that sshd saw and no website did.
+func onlySSH(a AnomalySummary) bool {
+	return len(a.Signals) > 0 && len(a.Paths) == 0 && !slices.ContainsFunc(a.Signals, func(s string) bool { return !strings.HasPrefix(s, "ssh_") })
+}
+
 func buildDeterministicWAFArgs(a AnomalySummary, policy AutoDefensePolicy, ttlStr string) map[string]any {
+	if onlySSH(a) {
+		return nil // SSH does not pass a web firewall.
+	}
 	var cidrs []string
 	seenCIDR := make(map[string]bool)
 	addCIDR := func(raw string) {
@@ -459,6 +481,7 @@ func buildDeterministicWAFArgs(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 			"period_seconds":      60,
 			"mitigation_seconds":  600,
 		}
+	case cameOnce(a): // which a limit for each address does not notice
 	case a.Category == "auth_bruteforce" || a.Category == "distributed_replay":
 		action = "rate_limit"
 		rateLimit = map[string]any{
@@ -468,11 +491,15 @@ func buildDeterministicWAFArgs(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 		}
 	}
 
+	reason := fmt.Sprintf("Autonomous mitigation for %s (%s, confidence=%d, bundle=%s)", a.Category, a.Severity, a.Confidence, a.BundleID)
+	if cameOnce(a) {
+		reason = a.Summary
+	}
 	args := map[string]any{
 		"backend":     firstNonEmpty(policy.WAFBackend, "auto"),
 		"action":      action,
 		"ttl":         ttlStr,
-		"reason":      fmt.Sprintf("Autonomous mitigation for %s (%s, confidence=%d, bundle=%s)", a.Category, a.Severity, a.Confidence, a.BundleID),
+		"reason":      reason,
 		"description": fmt.Sprintf("kyuu auto-defense: %s (%s)", a.Category, a.BundleID),
 		"anomaly_id":  a.BundleID,
 	}
@@ -509,6 +536,9 @@ func buildDeterministicFirewallArgs(a AnomalySummary, target TargetSpec, policy 
 	var out []map[string]any
 	targetID := firstNonEmpty(a.TargetID, target.TargetID, target.Host)
 	reason := fmt.Sprintf("Autonomous firewall hot-deploy for %s (%s, bundle=%s)", a.Category, a.Severity, a.BundleID)
+	if cameOnce(a) {
+		reason = a.Summary
+	}
 
 	// Host compromise with OOB exfiltration domain -> block_oob_egress.
 	if a.Category == "host_compromise" && sliceContainsString(a.Signals, "oob_exfiltration_endpoint") && a.Hostname != "" {
@@ -530,7 +560,7 @@ func buildDeterministicFirewallArgs(a AnomalySummary, target TargetSpec, policy 
 			sources = append(sources, norm)
 		}
 	}
-	if len(sources) == 0 && a.SourceVerified {
+	if len(sources) == 0 && a.SourceVerified && a.Category != "distributed_replay" { // none of those did much
 		for _, ip := range a.SourceIPs {
 			if addr, err := netip.ParseAddr(strings.TrimSpace(ip)); err == nil && addr.Zone() == "" {
 				sources = append(sources, addr.Unmap().String())
@@ -548,6 +578,9 @@ func buildDeterministicFirewallArgs(a AnomalySummary, target TargetSpec, policy 
 		sliceContainsString(a.Signals, "credential_bridge_path_hunt") ||
 		sliceContainsString(a.Signals, "captcha_ocr_burst") ||
 		sliceContainsString(a.Signals, "cross_content_type_schema_fuzz")
+	// Guesses and scans of the website. A limit on the port slows down the visitors, and a guesser needs a request now and then.
+	onWeb := (a.Category == "auth_bruteforce" || a.Category == "automated_scanner") && !onlySSH(a)
+	shouldBlockSource = shouldBlockSource || (onWeb && a.Severity.Weight() >= core.RiskHigh.Weight())
 
 	if shouldBlockSource && len(sources) > 0 {
 		lim := len(sources)
@@ -567,8 +600,9 @@ func buildDeterministicFirewallArgs(a AnomalySummary, target TargetSpec, policy 
 		return out
 	}
 
-	// Auth brute-force or automated scanner without critical source block -> rate_limit_port.
-	if a.Category == "auth_bruteforce" || a.Category == "automated_scanner" {
+	// Without a verified source, or below HIGH -> rate_limit_port. The port of SSH is never limited, and a limit on the website
+	// does not slow down somebody who guesses SSH passwords.
+	if onWeb {
 		port := target.Port
 		if port <= 0 {
 			port = 443
@@ -805,7 +839,7 @@ func deriveFirewallEvidenceAttributes(anomalies []AnomalySummary, kind, source s
 			if a.Severity.Weight() > matchedSev.Weight() {
 				matchedSev = a.Severity
 			}
-			if a.SourceVerified {
+			if a.SourceVerified && (a.Category != "distributed_replay" || !oneClient(reqPfx)) {
 				matchedConfirmed = true
 			}
 		}
@@ -898,7 +932,7 @@ func normalizePathPrefix(raw string) string {
 		return ""
 	}
 	lower := strings.ToLower(trimmed)
-	for _, protected := range []string{"/_kyuu", "/canary", "/api/v1/traps/callback", "/healthz"} {
+	for _, protected := range []string{"/_kyuu", "/relay", "/canary", "/api/v1/traps/callback", "/healthz"} {
 		if lower == protected || strings.HasPrefix(lower, protected+"/") {
 			return ""
 		}

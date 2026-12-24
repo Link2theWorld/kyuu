@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -476,6 +477,9 @@ func (p *V4TargetReconProvider) collectL1Uncached(ctx context.Context, agentSpec
 		return nil, nil
 	}
 
+	if err := collectors.CheckHostData(tc, facts); err != nil {
+		return nil, err
+	}
 	return facts, nil
 }
 
@@ -732,6 +736,10 @@ type V4RuleAuditProvider struct {
 	store       *store.Store
 	targetRecon *V4TargetReconProvider
 	clock       func() time.Time
+
+	mu        sync.Mutex
+	evaluated core.EvalContext // of the last evaluation
+	modules   map[string]bool  // evaluated so far
 }
 
 func newV4RuleAuditProvider(
@@ -781,6 +789,15 @@ func newV4RuleAuditProvider(
 	}, cleanup, nil
 }
 
+// StoreFacts stores the facts that the mission evaluated. It comes after the findings: facts without them pass for a
+// host without problems.
+func (p *V4RuleAuditProvider) StoreFacts(ctx context.Context) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, err := p.store.UpsertFacts(ctx, p.evaluated.Facts)
+	return err
+}
+
 // EvaluateFacts runs selected (or all) deterministic KYUU rules, attaches remediation templates, and computes the 6-law Zero Trust score.
 func (p *V4RuleAuditProvider) EvaluateFacts(ctx context.Context, req agents.RuleAuditRequest) (agents.RuleAuditResult, error) {
 	if err := ctx.Err(); err != nil {
@@ -811,7 +828,6 @@ func (p *V4RuleAuditProvider) EvaluateFacts(ctx context.Context, req agents.Rule
 
 	var loginHistory map[string]int
 	if p.store != nil && len(factsToEval) > 0 {
-		_, _ = p.store.UpsertFacts(ctx, factsToEval)
 		if lh, err := accumulateLoginHistory(ctx, p.store, factsToEval, scanNow); err == nil {
 			loginHistory = lh
 		}
@@ -823,6 +839,7 @@ func (p *V4RuleAuditProvider) EvaluateFacts(ctx context.Context, req agents.Rule
 	}
 
 	allowModule := buildRuleModuleFilter(req.Modules, hasForensicFacts(factsToEval))
+	modules := make(map[string]bool)
 	var findings []core.Finding
 	for _, rule := range p.reg.Rules() {
 		if !allowModule(rule.Module()) {
@@ -833,7 +850,15 @@ func (p *V4RuleAuditProvider) EvaluateFacts(ctx context.Context, req agents.Rule
 			return agents.RuleAuditResult{}, fmt.Errorf("app: evaluate rule %s: %w", rule.ID(), err)
 		}
 		findings = append(findings, res...)
+		modules[normalizeRuleModuleName(rule.Module())] = true
 	}
+	p.mu.Lock()
+	p.evaluated = evalCtx
+	if p.modules == nil {
+		p.modules = make(map[string]bool)
+	}
+	maps.Copy(p.modules, modules)
+	p.mu.Unlock()
 
 	for i := range findings {
 		findings[i].SetEvidence(findings[i].Evidence)
@@ -1336,6 +1361,7 @@ func convertSnapshotToAgentSummary(snapID string, snap forensics.Snapshot, facts
 		Persistence:    pers,
 		ContainerDiffs: cdiffs,
 		AuthEvents:     auths,
+		Unread:         snap.Unread,
 		Facts:          facts,
 	}
 }
@@ -1436,12 +1462,13 @@ func (p *V4DeceptionProvider) PlanDeception(ctx context.Context, req agents.Dece
 		}
 		hmacRef = strings.TrimSpace(p.Config.Serve.CanaryHMACVaultRef)
 	}
-	if cbURL == "" {
-		cbURL = "https://kyuu-canary.workers.dev"
-	}
 	res := agents.DeceptionPlanResult{
 		Candidates: candidates,
 		Proposals:  decoyProposalsFromCandidates(candidates, cbURL),
+	}
+	if cbURL == "" {
+		res.PlanError = "decoys need an address that receives their requests: set serve.canary_callback_url"
+		return res, nil
 	}
 
 	reg := core.NewRegistry()

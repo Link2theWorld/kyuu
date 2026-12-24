@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/agents"
 	"github.com/Link2theWorld/kyuu/internal/anomaly"
 	"github.com/Link2theWorld/kyuu/internal/cloudflare"
+	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/llm"
@@ -799,27 +801,82 @@ func (s *AutoDefenseService) MissionReportForBundle(bundleID string) (*agents.Mi
 	return r, ok
 }
 
-func (s *AutoDefenseService) resolveWakeTarget(bundle anomaly.AnomalyEvidenceBundle) string {
-	if t := strings.TrimSpace(bundle.TargetID); t != "" {
-		return t
+// resolveWakeTarget returns the server that a bundle is about. A log names the site of a request or the computer that wrote
+// the line. Neither has to be the ID of a server, and a block for any other name has nowhere to go.
+func (s *AutoDefenseService) resolveWakeTarget(ctx context.Context, bundle anomaly.AnomalyEvidenceBundle) string {
+	servers := make(map[string]string) // by name
+	server, worst := "", 0
+	for _, ev := range append(slices.Clip(bundle.Events), anomaly.AnomalyEvent{TargetID: bundle.TargetID, Hostname: bundle.Hostname}) {
+		name := firstNonEmpty(ev.TargetID, ev.Metadata[anomaly.MetaLogHost], ev.Hostname)
+		if _, looked := servers[name]; !looked {
+			servers[name] = s.serverNamed(ctx, name)
+		}
+		if weight := ev.Severity.Weight(); servers[name] != "" && (server == "" || weight >= worst) {
+			server, worst = servers[name], weight
+		}
 	}
-	if h := strings.TrimSpace(bundle.Hostname); h != "" {
-		return h
+	if server != "" {
+		return server
 	}
-	if s.defaultTarget != "" {
-		return s.defaultTarget
+	if id := firstNonEmpty(bundle.TargetID, s.defaultTarget); id != "" {
+		return id
 	}
 	if len(s.policy.TargetIDs) > 0 && strings.TrimSpace(s.policy.TargetIDs[0]) != "" {
 		return strings.TrimSpace(s.policy.TargetIDs[0])
 	}
+	// The logs are files on this computer.
+	for _, t := range s.cfg.Targets {
+		if t.Type == core.TargetTypeLocal {
+			return t.ID
+		}
+	}
 	if len(s.cfg.Targets) > 0 {
 		return firstNonEmpty(s.cfg.Targets[0].ID, s.cfg.Targets[0].Host, "local")
 	}
-	return "local"
+	return firstNonEmpty(bundle.Hostname, "local")
+}
+
+// serverNamed returns the registered server with this ID or address, or else the only one that the last audit saw go by
+// this name or answer for this site.
+func (s *AutoDefenseService) serverNamed(ctx context.Context, name string) string {
+	if host, _, err := net.SplitHostPort(name); err == nil {
+		name = host
+	}
+	known := configuredTargetFor(s.cfg.Targets, name, name)
+	if name == "" || known != "" || s.st == nil {
+		return known
+	}
+	for _, by := range []struct{ kind, field string }{{collectors.FactHostMeta, "hostname"}, {collectors.FactHostProxyRoute, "host"}} {
+		facts, _ := s.st.ListFacts(ctx, "", by.kind)
+		var servers []string
+		for _, f := range facts {
+			names, _ := f.Data[by.field].(string)
+			id := configuredTargetFor(s.cfg.Targets, f.TargetID, "")
+			if id != "" && !slices.Contains(servers, id) && slices.ContainsFunc(strings.Fields(names), func(n string) bool { return sameName(n, name) }) {
+				servers = append(servers, id)
+			}
+		}
+		if len(servers) == 1 {
+			return servers[0]
+		}
+	}
+	return ""
+}
+
+// sameName reports whether a host is meant by name: in full, by its first label as syslog writes it, or by a wildcard.
+func sameName(host, name string) bool {
+	host, name = strings.ToLower(host), strings.ToLower(name)
+	label, _, _ := strings.Cut(host, ".")
+	domain, wildcard := strings.CutPrefix(host, "*")
+	return host == name || label == name || wildcard && domain != "" && strings.HasSuffix(name, domain)
 }
 
 func (s *AutoDefenseService) handleWakeBundle(ctx context.Context, bundle anomaly.AnomalyEvidenceBundle) (anomaly.WakeExecutionResult, error) {
-	targetRef := s.resolveWakeTarget(bundle)
+	targetRef := s.resolveWakeTarget(ctx, bundle)
+	evidence := anomalyBundleToAgentSummary(bundle)
+	if evidence.TargetID != "" {
+		evidence.TargetID = targetRef
+	}
 	initMode := agents.ModeIntrusionHunt
 	if bundle.Severity == core.RiskIntrusion || bundle.Category == anomaly.CategoryCanaryIntrusion || bundle.Category == anomaly.CategoryHostCompromise {
 		initMode = agents.ModeEmergencyIR
@@ -859,7 +916,7 @@ func (s *AutoDefenseService) handleWakeBundle(ctx context.Context, bundle anomal
 		Target:             targetRef,
 		Goal:               fmt.Sprintf("Autonomous anomaly response for %s (%s): %s", bundle.Category, bundle.Severity, bundle.Summary),
 		InitialMode:        initMode,
-		Anomalies:          []agents.AnomalySummary{anomalyBundleToAgentSummary(bundle)},
+		Anomalies:          []agents.AnomalySummary{evidence},
 		FastTriage:         true,
 		AutoDefense:        adPolicy,
 		CallbackURL:        s.cfg.Serve.CanaryCallbackURL,
@@ -1190,13 +1247,16 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		"events_ingested": len(events),
 	})
 
+	shared, err := sharedConfig(g, opts.StateDir, opts.ExplicitConfig)
+	if err != nil {
+		return nil, err
+	}
 	rawTarget := strings.TrimSpace(opts.Target)
-	if rawTarget == "" {
-		for _, ev := range events {
-			if rawTarget = firstNonEmpty(ev.TargetID, ev.Hostname); rawTarget != "" {
-				break
-			}
-		}
+	if rawTarget == "" && shared != nil && len(shared.Targets) > 0 {
+		rawTarget = shared.Targets[0].ID // resolveWakeTarget looks for the right one of them.
+	}
+	for _, ev := range events {
+		rawTarget = firstNonEmpty(rawTarget, ev.TargetID, ev.Hostname)
 	}
 	if rawTarget == "" {
 		rawTarget = "local"
@@ -1217,10 +1277,6 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		}
 	}
 
-	shared, err := sharedConfig(g, opts.StateDir, opts.ExplicitConfig)
-	if err != nil {
-		return nil, err
-	}
 	effCfg, stateDir, err := missionConfig(shared, resolvedSpec, opts.StateDir, "wake")
 	if err != nil {
 		return nil, err
@@ -1318,7 +1374,7 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		HotDeployController: opts.HotDeployController,
 		HotDeployOptions:    opts.HotDeployOptions,
 		LLMClient:           opts.LLMClient,
-		DefaultTarget:       rawTarget,
+		DefaultTarget:       strings.TrimSpace(opts.Target),
 		BehaviorAccessLogs:  opts.FromAccessLogs,
 	})
 	if err != nil {
@@ -1327,7 +1383,7 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 	defer func() { _ = svc.Stop(context.Background()) }()
 
 	_ = stream.Emit("phase", "mission_execute", "Executing autonomous defense mission", map[string]any{
-		"target":                    rawTarget,
+		"target":                    svc.resolveWakeTarget(ctx, anomaly.AnomalyEvidenceBundle{Events: events}),
 		"mode":                      policy.Mode,
 		"allow_waf_modify":          policy.AllowWAFModify,
 		"allow_firewall_hot_deploy": policy.AllowFirewallHotDeploy,

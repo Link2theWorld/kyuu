@@ -24,6 +24,7 @@ const (
 	SourceKindTarpit     = "tarpit"
 	SourceKindIntel      = "intel"
 	SourceKindPath       = "path"
+	SourceKindAudit      = "audit" // an audit that stopped before it stored its results
 )
 
 const maxSourceErrorRunes = 320
@@ -45,6 +46,7 @@ var sourceKindLabels = map[string]string{
 	SourceKindTarpit:     "tarpit snapshot",
 	SourceKindIntel:      "vulnerability intelligence",
 	SourceKindPath:       "path",
+	SourceKindAudit:      "audit",
 }
 
 // urlQueryPattern matches a URL followed by its query string.

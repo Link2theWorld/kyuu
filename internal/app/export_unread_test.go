@@ -57,16 +57,32 @@ func TestAuditExportsSayWhatWasNotRead(t *testing.T) {
 	}
 }
 
-func TestAuditStreamEndsWithWhatFailed(t *testing.T) {
-	cfgPath, cfg := newPartialAuditConfig(t, demoFixtureTarget(t, "host-01"))
-	for want, targets := range map[string][]core.TargetConfig{
-		"Audit complete · ":                      cfg.Targets,
-		"Audit incomplete · sources failed 1 · ": append(slices.Clone(cfg.Targets), core.TargetConfig{ID: "host-02", Type: core.TargetTypeFixture, FixturePath: filepath.Join(t.TempDir(), "missing")}),
+func TestStreamEndsWithWhatFailed(t *testing.T) {
+	good, missing := demoFixtureTarget(t, "host-01"), missingTarget(t, "host-02")
+	cfgPath, cfg := newPartialAuditConfig(t)
+	audit := func(targets ...core.TargetConfig) func(GlobalOptions) error {
+		return func(g GlobalOptions) error {
+			cfg.Targets = targets
+			_, err := RunAuditWithConfig(context.Background(), g, &cfg, AuditOptions{NoNotify: true, StreamJSONL: true})
+			return err
+		}
+	}
+	defend := func(dir string) func(GlobalOptions) error {
+		return func(g GlobalOptions) error {
+			_, err := RunDefend(context.Background(), g, DefendOptions{Target: dir, StateDir: t.TempDir(), StreamJSONL: true})
+			return err
+		}
+	}
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	for want, run := range map[string]func(GlobalOptions) error{
+		"Audit complete · ":                                audit(good),
+		"Audit incomplete · sources failed 1 · ":           audit(good, missing),
+		"Defense mission complete · ":                      defend(good.FixturePath),
+		"Defense mission incomplete · sources failed 1 · ": defend(t.TempDir()), // without a host in it
 	} {
-		cfg.Targets = targets
 		var out bytes.Buffer
-		if _, err := RunAuditWithConfig(context.Background(), partialAuditGlobals(cfgPath, &out), &cfg, AuditOptions{NoNotify: true, StreamJSONL: true}); err != nil && len(targets) == 1 {
-			t.Fatal(err)
+		if err := run(partialAuditGlobals(cfgPath, &out)); (err != nil) != strings.Contains(want, "incomplete") {
+			t.Errorf("%s: %v", want, err)
 		}
 		var last StreamEvent
 		sc := bufio.NewScanner(&out)
