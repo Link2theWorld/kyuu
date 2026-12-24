@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -153,18 +154,8 @@ func masterKeyFallbackPath(vaultPath string) string {
 // 4. Interactive TTY prompt on stderr
 // 5. Generated 0600 headless master.key when running non-interactively without TTY
 func ResolvePassphrase(g GlobalOptions, vaultPath string, allowHeadlessCreate bool) (string, error) {
-	if p := strings.TrimSpace(g.Passphrase); p != "" {
+	if p := knownPassphrase(g, vaultPath); p != "" {
 		return p, nil
-	}
-	if p := strings.TrimSpace(os.Getenv("KYUU_PASSPHRASE")); p != "" {
-		return p, nil
-	}
-
-	keyPath := masterKeyFallbackPath(vaultPath)
-	if raw, err := os.ReadFile(keyPath); err == nil {
-		if k := strings.TrimSpace(string(raw)); k != "" {
-			return k, nil
-		}
 	}
 
 	if !g.NonInteractive && !g.JSON && isReaderTTY(g.stdin()) {
@@ -172,6 +163,7 @@ func ResolvePassphrase(g GlobalOptions, vaultPath string, allowHeadlessCreate bo
 	}
 
 	if allowHeadlessCreate {
+		keyPath := masterKeyFallbackPath(vaultPath)
 		keyHex, err := randomHexBytes(32)
 		if err != nil {
 			return "", err
@@ -186,6 +178,12 @@ func ResolvePassphrase(g GlobalOptions, vaultPath string, allowHeadlessCreate bo
 	}
 
 	return "", errors.New("app: vault passphrase required (pass --passphrase or set KYUU_PASSPHRASE)")
+}
+
+// knownPassphrase returns the passphrase from the first three of these places, or "".
+func knownPassphrase(g GlobalOptions, vaultPath string) string {
+	raw, _ := os.ReadFile(masterKeyFallbackPath(vaultPath))
+	return firstNonEmpty(g.Passphrase, os.Getenv("KYUU_PASSPHRASE"), string(raw))
 }
 
 // askPassphrase asks for the vault passphrase on the terminal, which does not show it. Nobody can recover
@@ -241,7 +239,7 @@ func readHidden(f *os.File) ([]byte, error) {
 		return nil, err
 	}
 	interrupted := make(chan os.Signal, 1)
-	signal.Notify(interrupted, os.Interrupt)
+	signal.Notify(interrupted, os.Interrupt, syscall.SIGTERM)
 	defer func() { signal.Stop(interrupted); close(interrupted) }()
 	go func() {
 		if _, ok := <-interrupted; ok {

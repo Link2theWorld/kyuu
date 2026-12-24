@@ -52,6 +52,7 @@ type HomeResponse struct {
 	Identity    string                  `json:"identity"` // the name under which this page approves actions
 	Audit       string                  `json:"audit"`    // why there are no results; empty after an audit
 	Audits      *HomeAudits             `json:"audits"`   // null when this process has nothing to audit
+	Locked      bool                    `json:"locked"`   // the terminal of this process asks for the passphrase of the vault
 	Commands    HomeCommands            `json:"commands"`
 	Intrusions  []HomeIntrusion         `json:"intrusions"`
 	Alerts      []HomeAlert             `json:"alerts"`
@@ -262,6 +263,7 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		Interactive: s.interactiveEnabled(),
 		Identity:    actor,
 		Audit:       audit,
+		Locked:      s.cfg.Locked != nil && s.cfg.Locked(),
 		Commands: HomeCommands{
 			Init:     s.command("init"),
 			Setup:    s.command("init", "--ssh-key-only"),

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -40,6 +41,9 @@ type Config struct {
 	Console                   ConsoleController
 	Chat                      ChatController
 	Audits                    Audits // nil when this process has nothing to audit
+	// Locked reports whether this process asks for the passphrase of the vault in its terminal, without which it cannot
+	// audit the servers in kyuu.yaml.
+	Locked func() bool
 	// Coverage says what the last audit read. The default is that of Store, which does not know the servers
 	// in kyuu.yaml that were never audited.
 	Coverage func(context.Context) (core.Coverage, error)
@@ -56,6 +60,8 @@ type Server struct {
 	accentStyle ui.AccentStyle
 	stream      *EventBus
 	mux         *http.ServeMux
+	closing     chan struct{} // closed by CloseStreams
+	closeOnce   sync.Once
 }
 
 // NewServer validates configuration (including strict accent constraints) and constructs a Dashboard Server.
@@ -90,6 +96,7 @@ func NewServer(cfg Config) (*Server, error) {
 		accent:      accent,
 		accentStyle: accentStyle,
 		mux:         http.NewServeMux(),
+		closing:     make(chan struct{}),
 	}
 	s.stream = NewEventBus(s.now)
 	s.registerRoutes()

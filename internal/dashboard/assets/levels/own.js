@@ -40,11 +40,12 @@ export function stateOf(d) {
   if (d.alerts.length) return 'report';
   if (d.audit === 'running' || d.audit === 'failed') return d.audit;
   if (missed(d).length) return 'missed';
-  return d.checked ? 'clean' : 'connect';
+  if (d.checked) return 'clean';
+  return d.locked ? 'locked' : 'connect';
 }
 
 const good = (title) => html`<h1 class="good">${icon('check', 32, 2.6)}${title}</h1>`;
-const regular = (d) => (d.audits ? '' : html`<p class="muted">${tx(TEXT.regular)}</p>`);
+const regular = (d) => (d.locked ? html`<p class="muted">${tx(TEXT.regular)}</p>` : '');
 const toConsole = (page) => html`<a class="btn" href="/#${page}">${tx(TEXT.openPage, { page: t(page) })}</a>`;
 const again = (d) => auditButton(t, d, 'btn') || command(t, 'audit', d.commands.audit, d.audit === 'failed' ? t('seeWhy') : tx(TEXT.secondTerminal));
 
@@ -76,6 +77,7 @@ export const VIEWS = {
   connect: (d) => html`<h1>${t('connect')}</h1><p>${t('connectSub')}</p>
     ${command(t, 'init', d.commands.init, tx(TEXT.runInit))}
     <p>${tx(TEXT.askInit, { q: html`<code class="mono whole">Target SSH host</code>` })}</p><p>${tx(TEXT.afterInit)}</p>`,
+  locked: () => html`<h1>${t('locked')}</h1><p>${t('lockedSub')}</p><p>${tx(TEXT.listToo)}</p>`,
   running: () => html`<h1>${t('firstCheck')}</h1><p>${tx(TEXT.soonHere)}</p>`,
   failed: (d) => html`<h1>${t('firstCheckFailed')}</h1>${stopped(d)}`,
   missed: (d) => html`<h1>${missedTitle(t, d)}</h1>${misses(d)}${again(d)}`,

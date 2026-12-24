@@ -600,6 +600,8 @@ Prints a finding and how to fix it. The ID is at the end of its line. `./kyuu sh
 
 Serves the console at <http://127.0.0.1:8787>. KYUU audits at start and then every 15 minutes (`--interval`). With `--dashboard-interactive`, "Check again" on the page starts an audit. Ctrl+C stops it. A scheduled audit that cannot collect a source logs `KYUU serve · source failed · <source> · <error>` and the service keeps running. The overview page names the source and the reason. `kyuu serve --once` exits `1` after such a cycle.
 
+When `kyuu init` adds a server or a trusted login key meanwhile, KYUU starts again with the new `kyuu.yaml` by itself. If it does not have the passphrase of the vault yet, it asks for it in its terminal. Other changes to `kyuu.yaml` wait for the next start.
+
 If KYUU runs on another machine, run this on your computer first, with the account and address of that machine:
 
 ```sh

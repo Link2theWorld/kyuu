@@ -57,8 +57,8 @@ function top() {
     ${screen === 'map' && parts() ? html`<button class="g-link" data-reset>${icon('undo', 18)}${tx(TEXT.startOver)}</button>` : ''}
     ${screen === 'level' ? '' : languages(t, ui.menu === 'lang')}${themes(t, ui.theme)}`);
 }
-// The first audit has servers that the page does not know yet.
-const known = () => d.servers.length > 0 || d.audit === 'running';
+// Before the first audit ends, the page does not know the servers of kyuu.yaml yet.
+const known = () => d.servers.length > 0 || d.audit === 'running' || d.locked;
 const toOwn = () => tx(known() ? TEXT.mine : TEXT.connectMine);
 
 const DRAW = {

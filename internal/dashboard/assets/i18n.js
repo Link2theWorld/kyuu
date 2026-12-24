@@ -132,6 +132,8 @@ const T = {
   noServers: ['还没有服务器', 'No servers yet', '아직 서버가 없습니다', 'サーバーはまだありません'],
   firstCheck: ['正在做第一次体检', 'Running the first check', '첫 점검 진행 중', '最初の点検を実行中'],
   firstCheckFailed: ['上次体检没有完成', 'The last check did not finish', '지난 점검을 완료하지 못했습니다', '前回の点検が完了しませんでした'],
+  locked: ['等你输入口令', 'Waiting for the passphrase', '암호 입력 대기 중', 'パスフレーズの入力待ち'],
+  lockedSub: ['在运行 KYUU 的终端里输入刚才设的口令，体检就会开始。', 'Type the passphrase that you just set into the terminal of KYUU. Then the check starts.', 'KYUU를 실행 중인 터미널에 방금 정한 암호를 입력하면 점검이 시작됩니다.', 'KYUU を実行しているターミナルに、先ほど決めたパスフレーズを入力すると、点検が始まります。'],
   seeWhy: ['查看原因', 'See why', '원인 보기', '理由を見る'],
   auditAgain: ['再体检一次', 'Check again', '다시 점검', 'もう一度点検'],
   auditing: ['正在体检', 'Checking', '점검 중', '点検中'],

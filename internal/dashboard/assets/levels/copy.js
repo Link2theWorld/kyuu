@@ -112,6 +112,7 @@ export const TEXT = {
   runInit: ['再开一个终端，进入 KYUU 所在的目录，运行', 'Open another terminal in the directory of KYUU and run', '터미널을 하나 더 열고 KYUU가 있는 디렉터리에서 실행하세요', 'ターミナルをもう 1 つ開き、KYUU のあるディレクトリで実行します'],
   askInit: ['在 {q} 后面填服务器的地址，其余问题直接按回车，最后设一个口令并记下来。', 'Type the address of the server after {q}, press Enter at the other questions, then set a passphrase and write it down.', '{q} 뒤에 서버 주소를 입력하고, 나머지 질문에서는 Enter를 누릅니다. 마지막에 암호를 정하고 적어 두세요.', '{q} の後にサーバーのアドレスを入力し、ほかの質問では Enter を押します。最後にパスフレーズを決めて、控えておきます。'],
   afterInit: ['然后按顺序运行它列出的命令。最后一条做完，报告会出现在这里。', 'Then run the commands that it lists, in order. After the last one, the report appears here.', '그다음 표시된 명령을 차례로 실행하세요. 마지막 명령이 끝나면 여기에 결과가 나타납니다.', '次に、表示されたコマンドを順に実行します。最後のコマンドが終わると、ここに結果が出ます。'],
+  listToo: ['kyuu init 列出的命令，也按顺序做完。', 'Run the commands that kyuu init listed as well, in order.', 'kyuu init이 표시한 명령도 차례로 실행하세요.', 'kyuu init が表示したコマンドも、順に実行します。'],
   soonHere: ['做完后，报告会出现在这里。', 'The report appears here when it is done.', '끝나면 여기에 결과가 나타납니다.', '終わると、ここに結果が出ます。'],
   startWith: ['{n} 个问题，先修这个', '{n} problems. Start with this one', '문제 {n}개. 이것부터 고치세요', '問題は {n} 件。\nまずこれを直します'],
   onlyThis: ['只有这一个问题', 'Only one problem', '문제는 이것 하나입니다', '問題はこれだけです'],
@@ -127,7 +128,7 @@ export const TEXT = {
   serversChecked: ['体检了 {n} 台服务器。', 'Servers checked: {n}.', '서버 {n}대를 점검했습니다.', 'サーバー {n} 台を点検しました。'],
   parts: ['{host} 没读到：{parts}', 'Not read on {host}: {parts}', '{host}에서 읽지 못함: {parts}', '{host} で読み取れず: {parts}'],
   listAgain: ['再看一遍这些命令', 'List these commands again', '이 명령 다시 보기', 'コマンドをもう一度表示する'],
-  regular: ['想让 KYUU 定时体检，在它的终端里按 Ctrl+C，再用同一条命令启动。', 'For regular checks, press Ctrl+C in the terminal of KYUU and start it again with the same command.', '정기 점검을 하려면 KYUU의 터미널에서 Ctrl+C를 누르고 같은 명령으로 다시 시작하세요.', '定期的に点検するには、KYUU のターミナルで Ctrl+C を押し、同じコマンドで起動し直します。'],
+  regular: ['想让 KYUU 定时体检，在它的终端里输入口令。', 'For regular checks, type the passphrase into the terminal of KYUU.', '정기 점검을 하려면 KYUU의 터미널에 암호를 입력하세요.', '定期的に点検するには、KYUU のターミナルにパスフレーズを入力します。'],
   openPage: ['打开「{page}」', 'Open {page}', '“{page}” 열기', '「{page}」を開く'],
 };
 

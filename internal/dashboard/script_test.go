@@ -175,6 +175,19 @@ assert.match(chat(), /<pre class="mono">kyuu audit<\/pre>/, 'a KYUU without serv
 `)
 }
 
+// After kyuu init, KYUU asks for the passphrase in its terminal. Until somebody types it, the page would otherwise
+// go on asking for a server.
+func TestConsoleSaysThatKyuuWaitsForThePassphrase(t *testing.T) {
+	runScript(t, "const homes = "+missedHomes(t)+`;
+let home = { ...homes.never, servers: [], locked: true };
+const hash = '#overview';
+`+openPage+showPage+`
+const text = await show(home, '#overview');
+assert.ok(text.includes(t('locked')) && text.includes(t('lockedSub')), text);
+assert.ok(!text.includes('kyuu init') && !text.includes(t('noServers')), text);
+`)
+}
+
 // The score is an average. It does not call a server strong that has something to fix now.
 func TestScoreIsNotStrongWithAnUrgentProblem(t *testing.T) {
 	runScript(t, "const homes = "+missedHomes(t)+`;

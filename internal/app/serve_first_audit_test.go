@@ -82,6 +82,7 @@ func (s *servedConsole) home() (home struct {
 	Alerts   []dashboard.HomeAlert  `json:"alerts"`
 	Servers  []dashboard.HomeServer `json:"servers"`
 	Score    *int                   `json:"score"`
+	Locked   bool                   `json:"locked"`
 }) {
 	s.t.Helper()
 	s.get("/api/v1/home", &home)

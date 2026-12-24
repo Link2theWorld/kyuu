@@ -142,8 +142,13 @@ assert.equal(stateOf({ ...none, audit: 'failed' }), 'failed');
 assert.match(drawn({ ...none, audit: 'failed' }), /<pre class="mono">kyuu audit<\/pre>/);
 const clean = { ...none, servers: [server], checked: 1, audit: '' };
 assert.equal(stateOf(clean), 'clean');
-assert.match(drawn(clean), /Ctrl\+C/, 'a console that never audits does not say how to get regular checks');
-assert.doesNotMatch(drawn({ ...clean, audits: quiet.audits }), /Ctrl\+C/);
+assert.doesNotMatch(drawn(clean), /passphrase/);
+// The first server is in kyuu.yaml, and the terminal asks for the passphrase.
+const locked = { ...none, locked: true };
+assert.equal(stateOf(locked), 'locked');
+assert.match(drawn(locked), /passphrase/);
+assert.doesNotMatch(drawn(locked), /<pre/, 'the server is connected already');
+assert.match(drawn({ ...clean, locked: true }), /passphrase/, 'a console that cannot audit yet does not say how to get regular checks');
 
 // The report leads with the most urgent problem that has commands.
 const d = { ...quiet, interactive: true, servers: [server], audit: '' };
@@ -270,6 +275,7 @@ assert.match(drawn(), /class="end done"[^]*Nothing to fix/);
 for (const [d, text] of [
   [homes.missed, 'Not fully checked'], [homes.stopped, 'The last check did not finish'], [homes.never, 'Not checked'],
   [{ ...homes.never, servers: [], audit: 'running' }, 'Running the first check'],
+  [{ ...homes.never, servers: [], locked: true }, 'Waiting for the passphrase'],
 ]) {
   home = d;
   news();

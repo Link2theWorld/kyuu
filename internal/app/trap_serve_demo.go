@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/anomaly"
@@ -689,8 +690,8 @@ func (n *intrusionEnrichingNotifier) Notify(ctx context.Context, ev core.Notific
 	return errors.Join(errs...)
 }
 
-// RunServe starts an audit now and at every interval, the canary callback HTTP server (traps.Receiver),
-// daily external ReconDigest push, and 90-day retention pruning with graceful shutdown.
+// RunServe serves until ctx is done. When kyuu.yaml names other servers or trusted login keys, it starts again with
+// that file at the same address, or goes on with the old one when the new one does not work.
 func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 	load := LoadEffectiveConfig
 	if opts.Dashboard && !opts.Once {
@@ -700,6 +701,31 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 	if err != nil {
 		return err
 	}
+	var works *core.Config // the last config that serve got to run with
+	run := &serveRun{watch: &configWatch{load: load}, ready: func(addr, consoleAddr string) {
+		works = cfg
+		opts.ListenAddr, opts.DashboardAddr, opts.FlushRecon = addr, consoleAddr, false
+	}}
+	for {
+		run.watch.uses, run.next = auditsOf(cfg), nil
+		err := serve(ctx, g, cfg, opts, run)
+		switch {
+		case run.next != nil:
+			cfg, g.Passphrase = run.next.cfg, run.next.passphrase
+		case err != nil && works != nil && cfg != works:
+			_, _ = fmt.Fprintln(g.stdout(), configNotUsed(g, err))
+			cfg = works
+		default:
+			return err
+		}
+	}
+}
+
+// serve starts an audit now and at every interval, the canary callback HTTP server (traps.Receiver),
+// daily external ReconDigest push, and 90-day retention pruning with graceful shutdown.
+func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOptions, run *serveRun) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if strings.TrimSpace(opts.ListenAddr) != "" {
 		cfg.Serve.ListenAddr = strings.TrimSpace(opts.ListenAddr)
 	}
@@ -1083,6 +1109,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		}
 		return err
 	}}
+	var locked atomic.Bool             // the terminal asks for the passphrase of a vault
 	var consoleAudits dashboard.Audits // stays nil without sources: the console then offers no audit
 	if hasSources {
 		audits.state.First = true
@@ -1143,6 +1170,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			Console:           dashConsole,
 			Chat:              chat,
 			Audits:            consoleAudits,
+			Locked:            locked.Load,
 			Coverage:          resultStore{st, cfg}.Coverage,
 			Command:           g.commandLine,
 			ZeroTrustEvaluator: func(eval core.EvalContext, fs []core.Finding) core.ZeroTrustScore {
@@ -1303,8 +1331,10 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 	serveInferenceDecoy(decoyCtx, &decoyWG, inferenceSvc, inferenceLn, errCh)
 
 	var dashHTTPSrv *http.Server
+	var activeDashAddr string
 	if enableDashboard {
-		activeDashAddr := boundAddr
+		activeDashAddr = boundAddr
+		httpSrv.RegisterOnShutdown(dashSrv.CloseStreams)
 		if separateDashboard {
 			dLn, dErr := net.Listen("tcp", dashboardAddr)
 			if dErr != nil {
@@ -1406,18 +1436,30 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		if autoDefSvc != nil {
 			_ = autoDefSvc.Stop(shutCtx)
 		}
-		_ = httpSrv.Shutdown(shutCtx)
-		if dashHTTPSrv != nil {
-			_ = dashHTTPSrv.Shutdown(shutCtx)
+		for _, srv := range []*http.Server{httpSrv, dashHTTPSrv} {
+			if srv != nil && srv.Shutdown(shutCtx) != nil {
+				_ = srv.Close()
+			}
 		}
 		audits.wait(shutCtx)
 	}
 
+	run.ready(boundAddr, activeDashAddr)
 	audits.start()
+	next := make(chan *serveConfig, 1)
+	go func() {
+		next <- run.watch.next(ctx, g, writeOut, func(asks bool) {
+			locked.Store(asks)
+			publishDashEvent(dashboard.StreamEvent{Kind: "info", Summary: "Passphrase prompt in the terminal"})
+		})
+	}()
 
 	for {
 		select {
 		case <-ctx.Done():
+			shutdownAll()
+			return nil
+		case run.next = <-next:
 			shutdownAll()
 			return nil
 		case sErr := <-errCh:
