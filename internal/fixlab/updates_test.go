@@ -196,7 +196,8 @@ func (h *host) old(program string) {
 	if h.apt() {
 		h.root("DEBIAN_FRONTEND=noninteractive dpkg -i /opt/old/" + program + "/*.deb >/dev/null")
 	} else {
-		h.root("rpm -U --oldpackage --quiet /opt/old/" + program + "/*.rpm")
+		// curl of the image asks for the OpenSSL that it was built with.
+		h.root("rpm -U --oldpackage --nodeps --quiet /opt/old/" + program + "/*.rpm")
 		if h.sys.ID == "rocky-8" && program == "nginx" {
 			h.root(`printf '[nginx]\nname=nginx\nstream=1.24\nprofiles=\nstate=enabled\n' > /etc/dnf/modules.d/nginx.module`)
 		}
