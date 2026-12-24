@@ -418,3 +418,38 @@ func TestInstalledSSHHostKeys(t *testing.T) {
 		t.Errorf("reported keys = %v, want %v", got, want)
 	}
 }
+
+// Packages from a registry have sample passwords in their tests and texts. An update of one puts other files there.
+func TestPackagesFromARegistryAreNotScanned(t *testing.T) {
+	root := t.TempDir()
+	for _, file := range []string{
+		"root/go/pkg/mod/cache/download/golang.org/x/net/@v/v0.23.0.mod",
+		"root/go/pkg/mod/golang.org/x/net@v0.23.0/internal/socks/dial_test.go",
+		"srv/api/.venv/lib/python3.11/site-packages/requests/auth.py",
+		"usr/local/lib/python3.11/dist-packages/requests/auth.py",
+		"srv/web/node_modules/pg/index.js",
+		"srv/api/pkg/mod/config.go",
+	} {
+		full := filepath.Join(root, filepath.FromSlash(file))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("db_password: \"Rk7vQp2mZx\"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	facts, err := secrets.NewScannerCollector().Collect(context.Background(), core.TargetConfig{ID: "local", Type: core.TargetTypeLocal, LocalRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range facts {
+		if f.Kind == secrets.FactKindSecretMetadata {
+			got = append(got, fmt.Sprint(f.Data["location"]))
+		}
+	}
+	sort.Strings(got)
+	if want := []string{"/srv/api/pkg/mod/config.go"}; !slices.Equal(got, want) {
+		t.Errorf("reported files = %v, want %v", got, want)
+	}
+}
