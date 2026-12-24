@@ -528,6 +528,300 @@ emit_credential_files() {
 }
 # <<< kyuu credential_files v1
 
+# >>> websites
+# A word of 20 letters and digits or more is a key, not a name.
+AWK_RANDOM='
+function random(s,   i, m, part) {
+    m = split(s, part, /[^A-Za-z0-9]+/)
+    for (i = 1; i <= m; i++) if (length(part[i]) >= 20 && part[i] ~ /[0-9][A-Za-z]|[A-Za-z][0-9]/) return 1
+    return 0
+}
+'
+
+# A line of a configuration file is reduced to its number, and the name and arguments of a directive that decides which
+# files a website hands out. Everything else can be a password, also the first word of a line: a "map" lists keys.
+#
+# NGINX_AWK reads words up to ";", "{" or "}" and hands them to put(). Blocks other than BLOCKS are left out.
+NGINX_AWK="$AWK_RANDOM"'
+function finish(c) {
+    if (skip) { if (c == "{") skip++; else if (c == "}") skip-- }
+    else if (c == "{" && (n == 0 || W[1] !~ BLOCKS)) {
+        if (n && W[1] ~ /_by_lua_block$/) { lua = 1; put(";") } else skip = 1
+    } else put(c)
+    n = 0
+}
+{
+    line = $0; len = length(line); i = 1
+    while (i <= len) {
+        c = substr(line, i, 1)
+        if (lua) {
+            if (q != "") { if (c == "\\") i++; else if (c == q) q = "" }
+            else if (c == "-" && substr(line, i + 1, 1) == "-") break
+            else if (c == "\"" || c == SQ) q = c
+            else if (c == "{") lua++
+            else if (c == "}") lua--
+            i++; continue
+        }
+        if (q != "") {
+            if (c == "\\") { w = w c substr(line, i + 1, 1); i += 2; continue }
+            if (c == q) { q = ""; W[++n] = w; w = ""; i++; continue }
+            w = w c; i++; continue
+        }
+        if (c ~ /[ \t\r;{}]/ || (c == "#" && w == "")) {
+            if (c == "{" && w ~ /\$$/) { j = index(substr(line, i), "}"); w = w substr(line, i, j); i += (j ? j : 1); continue }
+            if (w != "") { W[++n] = w; w = "" }
+            if (c == "#") break
+            if (c == ";" || c == "{" || c == "}") finish(c)
+            i++; continue
+        }
+        if (w == "" && (c == "\"" || c == SQ)) { q = c; i++; continue }
+        if (c == "\\") { w = w c substr(line, i + 1, 1); i += 2; continue }
+        w = w c; i++
+    }
+    if (lua) q = ""
+    else if (q != "") w = w "\n"
+    else if (w != "") { W[++n] = w; w = "" }
+}
+'
+WEB_AWK_NGINX='
+BEGIN { BLOCKS = "^(http|server|location|if)$" }
+function most(m) { if (n > m) n = m }
+function put(end,   i, out, d) {
+    if (n == 0) { if (end == "}") print NR "\t}"; return }
+    d = W[1]
+    if (d !~ /^(http|include|user|server|listen|server_name|location|if|return|rewrite|root|alias|try_files|allow|deny|satisfy|auth_basic|auth_request|internal|perl|stub_status|content_by_[a-z_]+|[a-z]+_pass)$/) d = "other"
+    out = NR "\t" d
+    if (d == "if") { if (W[2] !~ /^\(\$(uri|request_uri|document_uri)$/ || index(W[4], "=")) n = 1 }
+    else if (d == "return") { if (W[2] !~ /^[0-9][0-9][0-9]$/) W[2] = "url"; most(2) }
+    else if (d == "rewrite") { W[3] = (n > 3 ? W[4] : ""); n = (n > 3 ? 3 : 2) }
+    else if (d == "auth_basic") { if (W[2] != "off") W[2] = "on"; most(2) }
+    else if (d ~ /^(include|user|root|alias|allow|deny|satisfy)$/) most(2)
+    else if (d == "location") most(3)
+    else if (d == "try_files") { for (i = 2; i <= n; i++) sub(/\?.*/, "?", W[i]) }
+    else if (d !~ /^(listen|server_name)$/) n = 1
+    for (i = 2; i <= n; i++) out = out "\t" (d ~ /^(if|location|rewrite|try_files)$/ && random(W[i]) ? "_" : W[i])
+    print out (end == ";" ? "" : "\t" end)
+}
+'"$NGINX_AWK"
+WEB_AWK_APACHE="$AWK_RANDOM"'
+{
+    line = $0; sub(/\r$/, "", line)
+    if (more != "") { line = more " " line; more = "" }
+    if (line ~ /\\$/) { more = substr(line, 1, length(line) - 1); next }
+    sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line)
+    if (line == "" || line ~ /^#/) next
+    n = 0; w = ""; q = ""; len = length(line)
+    for (i = 1; i <= len; i++) {
+        c = substr(line, i, 1)
+        if (q != "") { if (c == q) { W[++n] = w; w = ""; q = "" } else w = w c; continue }
+        if (c == "\"" && w == "") { q = c; continue }
+        if (c ~ /[ \t]/) { if (w != "") { W[++n] = w; w = "" }; continue }
+        w = w c
+    }
+    if (w != "") W[++n] = w
+    if (n == 0) next
+    d = tolower(W[1])
+    if (d ~ /^<\//) { n = 1; if (d !~ /^<\/[a-z]+>$/) d = "</other" }
+    else if (d ~ /^<(virtualhost|(directory|files|location)(match)?|ifmodule|ifversion|ifdefine)$/) sub(/>$/, "", W[n])
+    else if (d ~ /^<require(all|any|none)>$/) { sub(/>$/, "", d); n = 1 }
+    else if (d ~ /^</) { d = "<other"; n = 1 }
+    else if (d == "rewriterule") { if (W[3] != "-") W[3] = "path"; gsub(/(E|env|CO|cookie)=[^],]*/, "", W[4]) }
+    else if (d == "redirect" || d == "redirectmatch") { if (W[2] ~ /^([0-9]+|permanent|temp|seeother|gone)$/) n = 3; else n = 2 }
+    else if (d == "proxypass") { if (n > 2) { if (W[3] != "!") W[3] = "url"; n = 3 } else n = 1 }
+    else if (d == "define") n = (n > 2 && W[2] ~ /^[A-Z_]*(ROOT|DIR|PATH)$/ && W[3] ~ /^\// ? 3 : 1)
+    else if (d ~ /^(allow|deny)$/) { if (W[3] != "all") W[3] = "other"; if (n > 3) n = 3 }
+    else if (d == "require") { if (W[2] != "all") { W[2] = "other"; n = 2 } }
+    else if (d == "rewritecond") { if (W[2] !~ /^%\{(REQUEST_URI|REQUEST_FILENAME)\}$/) { W[2] = "other"; n = 2 } }
+    else if (d ~ /^(authtype|sethandler)$/) n = 1
+    else if (d !~ /^(include|includeoptional|serverroot|listen|servername|serveralias|documentroot|alias|aliasmatch|order|allowoverride|rewriteengine|user)$/) next
+    out = NR "\t" d
+    for (i = 2; i <= n; i++) out = out "\t" (d ~ /^(<location|rewrite|redirect)/ && random(W[i]) ? "_" : W[i])
+    print out
+}
+'
+WEB_AWK_CADDY="$AWK_RANDOM"'
+function show(text, from,   i) {
+    for (i = from; i <= n; i++) text = text "\t" (random(W[i]) ? "_" : W[i])
+    print text (open ? "\t{" : "")
+    if (open) depth++
+}
+function put(   d, i, m) {
+    d = (n ? W[1] : "")
+    if (skip) { if (open) skip++; else if (d == "}") skip--; return }
+    if (d == "}") { depth--; print NR "\t}"; return }
+    # A file that a website imports begins with directives.
+    if (depth == 0 && d !~ /^(@.*|abort|basic_?auth|encode|error|file_server|forward_auth|handle|handle_errors|handle_path|header|invoke|log|php_fastcgi|redir|request_body|request_header|respond|reverse_proxy|rewrite|root|route|templates|tls|try_files|uri|vars)$/) {
+        if (d ~ /^\(.*\)$/) { n = 1; W[1] = substr(d, 2, length(d) - 2); show(NR "\tsnippet", 1) }
+        else if (d == "import") { n = 2; show(NR "\timport", 2) }
+        else if (n == 0 || d ~ /^&/) skip = open
+        else {
+            if (!open && W[n] ~ /,$/) { more = 1; return }
+            for (i = 1; i <= n; i++) sub(/,$/, "", W[i])
+            m = (open ? "site" : "bare"); open = 1; show(NR "\t" m, 1)
+        }
+        return
+    }
+    if (d == "basicauth") d = "basic_auth"
+    if (d ~ /^@/) {
+        if (n == 1) { if (open) show(NR "\tmatcher\t" substr(d, 2), 2); return }
+        for (i = 1; i < n; i++) W[i] = W[i + 1]
+        n--; test(NR "\tmatcher\t" substr(d, 2) "\t")
+    }
+    else if (d ~ /^(path|path_regexp|host|file|not|remote_ip|client_ip|header|header_regexp|method|query|protocol|vars|vars_regexp|expression)$/) test(NR "\t")
+    else if (d ~ /^(import|hide|bind)$/) { if (d == "import") n = 2; open = 0; show(NR "\t" d, 2) }
+    else if (d == "try_files") { for (i = 2; i <= n; i++) sub(/\?.*/, "?", W[i]); open = 0; show(NR "\ttry_files\t*", 2) }
+    else if (d ~ /^(root|redir|rewrite|uri|basic_auth|forward_auth|invoke|handle|handle_path|route|abort|error|respond|reverse_proxy|file_server)$/) {
+        i = 2; m = "*"
+        if ((n > 2 || d !~ /^(root|redir|rewrite)$/) && W[2] ~ /^([\/@]|\*$)/) { i = 3; m = random(W[2]) ? "_" : W[2] }
+        if (d != "root") n = 0
+        if (open && d !~ /^(handle|handle_path|route|file_server)$/) { skip = 1; open = 0 }
+        show(NR "\t" d "\t" m, i)
+    }
+    else skip = open
+}
+function test(text,   i) {
+    if (W[1] == "path_regexp") { W[2] = W[n]; n = 2 }
+    else if (W[1] == "not" && n > 1) { text = text "not\t"; for (i = 1; i < n; i++) W[i] = W[i + 1]; n--; test(text); return }
+    else if (W[1] !~ /^(path|host|file|not)$/) { n = 0; text = text "other"; if (open) { skip = 1; open = 0 }; print text; return }
+    show(text W[1], 2)
+}
+{
+    line = $0; sub(/\r$/, "", line); len = length(line); i = 1
+    if (mark != "") {
+        sub(/^[ \t]+/, "", line)
+        if (index(line, mark) != 1) next
+        mark = ""; i = len + 1
+    }
+    if (q == "" && !more) { split("", W); n = 0; w = "" }
+    more = 0; open = 0
+    while (i <= len) {
+        c = substr(line, i, 1)
+        if (q != "") {
+            if (c == "\\" && q == "\"" && substr(line, i + 1, 1) == q) { w = w q; i += 2; continue }
+            if (c == q) { W[++n] = w; w = ""; q = "" } else w = w c
+            i++; continue
+        }
+        if (w == "" && (c == "\"" || c == "`")) { q = c; i++; continue }
+        if (c ~ /[ \t]/) { if (w != "") { W[++n] = w; w = "" }; i++; continue }
+        if (c == "#" && w == "") break
+        w = w c; i++
+    }
+    if (q != "") { w = w "\n"; next }
+    if (w == "{") { open = 1; w = "" }
+    if (w ~ /\\$/) { w = substr(w, 1, length(w) - 1); more = 1 }
+    if (w != "") { W[++n] = w; w = "" }
+    if (more) next
+    if (n > 1 && W[n] ~ /^<<[A-Za-z0-9_-]+$/) { mark = substr(W[n], 3); n-- }
+    if (n > 0 || open) put()
+}
+END { while (depth-- > 0) print NR "\t}" }
+'
+
+web_files() {
+    # $1 awk program, $2 prefix for reading, $3 main file, $4 directory of relative includes, which is that of the file
+    # itself without one: the main file and every file it includes.
+    if [ ! -f "$2$3" ] || [ ! -r "$2$3" ]; then echo "unread|the settings of $ws_name in $3|no such file"; return 0; fi
+    wf_todo="$3"; wf_seen="|"; wf_n=0
+    while [ -n "$wf_todo" ] && [ "$wf_n" -lt 300 ]; do
+        wf_next=""
+        wf_ifs="$IFS"; IFS='
+'
+        for wf_f in $wf_todo; do
+            case "$wf_seen" in *"|$wf_f|"*) continue ;; esac
+            if [ ! -f "$2$wf_f" ] || [ ! -r "$2$wf_f" ]; then continue; fi
+            wf_seen="$wf_seen$wf_f|"; wf_n=$((wf_n + 1))
+            wf_out=$(head -c "$CRED_MAX" "$2$wf_f" 2>/dev/null | awk -v SQ="'" "$1" 2>/dev/null) || wf_out=""
+            wf_dir="${4:-${wf_f%/*}}"
+            printf 'conf|%s\n%s\n' "$wf_f" "$wf_out"
+            if [ -z "$2" ]; then
+                for wf_i in $(printf '%s\n' "$wf_out" | awk -F'\t' '$2 ~ /^(root|alias|documentroot)$/ { print $NF }'); do
+                    wf_g=$(readlink -f "$wf_i" 2>/dev/null) || continue
+                    if [ "$wf_g" != "${wf_i%/}" ]; then printf 'link|%s|%s\n' "${wf_i%/}" "$wf_g"; fi
+                done
+            fi
+            for wf_i in $(printf '%s\n' "$wf_out" | awk -F'\t' '$2 == "include" || $2 == "includeoptional" || $2 == "import" { print $3 }'); do
+                case "$wf_i" in /*) ;; *) wf_i="$wf_dir/$wf_i" ;; esac
+                # The pattern is expanded here.
+                for wf_g in $2$wf_i; do wf_next="$wf_next
+${wf_g#"$2"}"; done
+            done
+        done
+        IFS="$wf_ifs"
+        wf_todo="$wf_next"
+    done
+}
+
+# emit_websites APP_FILES: the configuration of the running web servers, and the .htaccess files that apply to the
+# files of the app_files section.
+emit_websites() {
+    command -v pgrep >/dev/null 2>&1 || return 0
+    if ! is_root; then
+        for ws_name in nginx apache2 httpd caddy; do
+            if pgrep -x "$ws_name" >/dev/null 2>&1; then echo "unread|the settings of $ws_name|permission denied"; fi
+        done
+        return 0
+    fi
+    ws_ns=$(readlink /proc/1/ns/pid 2>/dev/null) || return 0
+    ws_apache=""
+    for ws_name in nginx apache2 httpd caddy; do
+        for ws_pid in $(pgrep -x "$ws_name" 2>/dev/null || true); do
+            # The workers are children of the process that read the configuration.
+            ws_up=$(awk '$1 == "PPid:" { print $2 }' "/proc/$ws_pid/status" 2>/dev/null) || continue
+            if [ "$(cat "/proc/$ws_up/comm" 2>/dev/null)" = "$ws_name" ]; then continue; fi
+            ws_exe=$(readlink "/proc/$ws_pid/exe" 2>/dev/null) || continue
+            ws_exe="${ws_exe% (deleted)}"
+            ws_id="-"; ws_pre=""
+            if [ "$(readlink "/proc/$ws_pid/ns/pid" 2>/dev/null)" != "$ws_ns" ]; then
+                ws_id=$(sed -n 's/^.*[^0-9a-f]\([0-9a-f]\{64\}\)[^0-9a-f]*.*$/\1/p' "/proc/$ws_pid/cgroup" 2>/dev/null | head -n 1)
+                [ -n "$ws_id" ] || continue
+                ws_pre="/proc/$ws_pid/root"
+            fi
+            case "$ws_name" in nginx) ws_flag=c ;; *) ws_flag=f ;; esac
+            ws_conf=$(tr '\000' ' ' < "/proc/$ws_pid/cmdline" 2>/dev/null | sed -n "s/.* -$ws_flag *\([^ ;]*\).*/\1/p")
+            if [ "$ws_name" = "nginx" ]; then
+                if [ -z "$ws_conf" ]; then
+                    ws_conf=/etc/nginx/nginx.conf
+                    if [ -f "$ws_pre${ws_exe%/sbin/nginx}/conf/nginx.conf" ]; then ws_conf="${ws_exe%/sbin/nginx}/conf/nginx.conf"; fi
+                fi
+                printf 'server|nginx|%s|%s|%s\n' "$ws_exe" "$ws_conf" "$ws_id"
+                web_files "$WEB_AWK_NGINX" "$ws_pre" "$ws_conf" "${ws_conf%/*}"
+            elif [ "$ws_name" = "caddy" ]; then
+                ws_conf=$(tr '\000' ' ' < "/proc/$ws_pid/cmdline" 2>/dev/null | sed -n 's/.* --*config[ =]\([^ ]*\).*/\1/p')
+                case "$ws_conf" in
+                    *.json) echo "unread|the settings of caddy|only a Caddyfile is read"; continue ;;
+                    /*) ;;
+                    *) ws_conf="$(readlink "/proc/$ws_pid/cwd" 2>/dev/null)/${ws_conf:-Caddyfile}" ;;
+                esac
+                printf 'server|caddy|%s|%s|%s\n' "$ws_exe" "$ws_conf" "$ws_id"
+                web_files "$WEB_AWK_CADDY" "$ws_pre" "$ws_conf" ""
+            else
+                if [ -z "$ws_conf" ]; then
+                    ws_conf=/etc/httpd/conf/httpd.conf
+                    if [ -f "$ws_pre/etc/apache2/apache2.conf" ]; then ws_conf=/etc/apache2/apache2.conf; fi
+                    if [ -f "$ws_pre/usr/local/apache2/conf/httpd.conf" ]; then ws_conf=/usr/local/apache2/conf/httpd.conf; fi
+                fi
+                ws_dir=$(awk 'tolower($1) == "serverroot" { gsub(/"/, "", $2); print $2; exit }' "$ws_pre$ws_conf" 2>/dev/null) || ws_dir=""
+                if [ -z "$ws_dir" ]; then ws_dir="${ws_conf%/*}"; fi
+                printf 'server|apache|%s|%s|%s\n' "$ws_exe" "$ws_conf" "$ws_id"
+                web_files "$WEB_AWK_APACHE" "$ws_pre" "$ws_conf" "$ws_dir"
+                ws_apache=1
+            fi
+        done
+    done
+    if [ -n "$ws_apache" ]; then
+        printf '%s\n' "$1" | awk -F'|' '$1 == "file" { sub(/\/[^\/]*$/, "", $2); print $2 }' | while IFS= read -r ws_d; do
+            while [ -n "$ws_d" ]; do printf '%s\n' "$ws_d/.htaccess"; ws_d="${ws_d%/*}"; done
+        done | sort -u | while IFS= read -r ws_f; do
+            if [ -f "$ws_f" ] && [ -r "$ws_f" ]; then
+                printf 'conf|%s\n' "$ws_f"
+                head -c "$CRED_MAX" "$ws_f" 2>/dev/null | awk "$WEB_AWK_APACHE" 2>/dev/null || true
+            fi
+        done
+    fi
+    return 0
+}
+# <<< websites
+
 # >>> live system sections
 
 # emit_command LABEL COMMAND...: the output of a read-only command under a "[LABEL]" header, or an
