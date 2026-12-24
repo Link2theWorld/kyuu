@@ -245,7 +245,7 @@ Mission modes auto-escalate monotonically: `posture_defense` → `intrusion_hunt
 
 ```sh
 # Capture and cryptographically verify a chain-of-custody DFIR evidence bag
-./kyuu forensics capture ssh://ops@203.0.113.10:22 --ssh-key ~/.ssh/kyuu_ro_ed25519 --known-hosts ~/.ssh/known_hosts
+./kyuu forensics capture ssh://ops@203.0.113.10:22 --ssh-key ~/.ssh/id_ed25519 --known-hosts ~/.ssh/known_hosts
 ./kyuu forensics verify ./evidence/host-01.kyuu-evidence.tar.gz
 ```
 
