@@ -36,7 +36,7 @@ func onePanelProgram(h *host) {
 	h.root(`
 		install "$(readlink -f "$(command -v python3)")" /usr/local/bin/1panel-core
 		install -d /opt/1panel && echo 1Panel > /opt/1panel/index.html
-		printf '[Unit]\nDescription=1Panel\nAfter=network-online.target\n[Service]\nExecStart=/usr/local/bin/1panel-core -m http.server -d /opt/1panel 23456\nRestart=always\n[Install]\nWantedBy=multi-user.target\n' \
+		printf '[Unit]\nDescription=1Panel\nAfter=network-online.target\n[Service]\nWorkingDirectory=/opt/1panel\nExecStart=/usr/local/bin/1panel-core -m http.server 23456\nRestart=always\n[Install]\nWantedBy=multi-user.target\n' \
 			> /etc/systemd/system/1panel-core.service
 		systemctl enable -q --now 1panel-core`)
 }
@@ -46,7 +46,8 @@ func btPanelProgram(h *host) {
 	h.root(`
 		install -d /www/server/panel && cat > /www/server/panel/BT-Panel <<'END'
 #!/usr/bin/python3
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import ThreadingMixIn
 
 class Page(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -54,7 +55,10 @@ class Page(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b"BT-Panel\n")
 
-ThreadingHTTPServer(("0.0.0.0", 8888), Page).serve_forever()
+class Server(ThreadingMixIn, HTTPServer):
+    pass
+
+Server(("0.0.0.0", 8888), Page).serve_forever()
 END
 		chmod 700 /www/server/panel/BT-Panel
 		printf '[Unit]\nAfter=network-online.target\n[Service]\nExecStart=/www/server/panel/BT-Panel\nRestart=always\n[Install]\nWantedBy=multi-user.target\n' \
@@ -73,7 +77,7 @@ func nginxAs(h *host, names ...string) {
 }
 
 // phpMyAdminCompose is the example of phpMyAdmin's image. The page opens only when the database in the other container
-// answers.
+// answers. The addresses are fixed because Docker gives them out anew when the host restarts, and its rules name them.
 func phpMyAdminCompose(h *host) {
 	nginxAs(h, "mariadb:11", "phpmyadmin:5")
 	h.root(`
@@ -83,11 +87,16 @@ services:
     image: mariadb:11
     restart: always
     volumes: ["./db.conf:/etc/nginx/conf.d/default.conf:ro"]
+    networks: {default: {ipv4_address: 172.30.0.2}}
   phpmyadmin:
     image: phpmyadmin:5
     restart: always
     ports: ["8080:80"]
     volumes: ["./page.conf:/etc/nginx/conf.d/default.conf:ro"]
+    networks: {default: {ipv4_address: 172.30.0.3}}
+networks:
+  default:
+    ipam: {config: [{subnet: 172.30.0.0/24}]}
 END
 		echo 'server { listen 3306; default_type text/plain; return 200 "phpMyAdmin on db\n"; }' > db.conf
 		echo 'server { listen 80; location / { proxy_pass http://db:3306; } }' > page.conf
@@ -131,8 +140,4 @@ func memcachedPackage(h *host) {
 }
 
 // redisOnPrivateAddress follows the advice to bind Redis to the private address, which the provider translates.
-func redisOnPrivateAddress(h *host) {
-	h.root(fmt.Sprintf(`
-		sed -i 's/^bind .*/bind 127.0.0.1 %s/; s/^protected-mode yes/protected-mode no/' /etc/redis/redis.conf
-		systemctl enable -q --now "$(test -e /usr/lib/systemd/system/redis.service && echo redis || echo redis-server)"`, h.lan))
-}
+func redisOnPrivateAddress(h *host) { redisOn(h, "127.0.0.1 "+h.lan) }

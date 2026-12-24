@@ -168,11 +168,13 @@ func wireGuardLater(firewall func(h *host)) func(h *host) {
 	return func(h *host) { firewall(h); wireGuard(h) }
 }
 
-// redisPackage installs what the distribution calls Redis: Red Hat 10 has Valkey.
-func redisPackage(h *host) {
+func redisPackage(h *host) { redisOn(h, "0.0.0.0 ::") }
+
+// redisOn lets what the distribution calls Redis listen on some addresses. Red Hat 10 has Valkey.
+func redisOn(h *host, addresses string) {
 	h.root(`
 		for f in /etc/redis/redis.conf /etc/redis.conf /etc/valkey/valkey.conf; do
-			if [ -e "$f" ]; then sed -i 's/^bind .*/bind 0.0.0.0 ::/; s/^protected-mode yes/protected-mode no/' "$f"; fi
+			if [ -e "$f" ]; then sed -i 's/^bind .*/bind ` + addresses + `/; s/^protected-mode yes/protected-mode no/' "$f"; fi
 		done
 		for u in redis-server redis valkey; do
 			if [ -e "/usr/lib/systemd/system/$u.service" ]; then systemctl enable -q --now "$u"; exit 0; fi
