@@ -51,10 +51,9 @@ Create a dedicated enforcement key in the encrypted vault and onboard each targe
 ssh-keygen -t ed25519 -f ~/.ssh/kyuu_enforce_ed25519 -N "" -C "kyuu-enforce"
 ./kyuu vault set host_01_enforce_key < ~/.ssh/kyuu_enforce_ed25519
 
-# On each Linux target:
-sudo sh ./scripts/kyuu-target-init.sh \
-  --pubkey "$(cat ~/.ssh/kyuu_ro_ed25519.pub)" \
-  --enforce --enforce-pubkey "$(cat ~/.ssh/kyuu_enforce_ed25519.pub)"
+# For each Linux target:
+scp .kyuu/scripts/kyuu-target-init.sh .kyuu/scripts/kyuu-readonly-collect.sh .kyuu/scripts/kyuu-enforce.sh root@203.0.113.10:
+ssh -t root@203.0.113.10 "sh kyuu-target-init.sh --pubkey '$(cat .kyuu/kyuu_ro.pub)' --enforce --enforce-pubkey '$(cat ~/.ssh/kyuu_enforce_ed25519.pub)'"
 ```
 
 Start continuous CTEM audits, decoy listeners, and direct blocking:
