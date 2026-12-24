@@ -162,6 +162,20 @@ unread|sshd -T|needs root
 	}
 }
 
+// A host without an init system that the collector knows differs from one whose services were not read.
+func TestServicesOfAHostWithoutAnInitSystem(t *testing.T) {
+	for section, want := range map[string]int{
+		"":                                      0,
+		"===KYUU_SECTION:services===\n":         0,
+		"===KYUU_SECTION:services===\ntools=\n": 1,
+	} {
+		facts, err := collectors.ParseSSHOutput("ssh", core.TargetConfig{ID: "h"}, "===KYUU_META===\nhost=h\ncollector=2\n"+section+"===KYUU_END===\n")
+		if got := factsOf(facts, collectors.FactHostServices); err != nil || len(got) != want {
+			t.Errorf("%q: %v %v, want %d", section, got, err, want)
+		}
+	}
+}
+
 // The script installed by an earlier release does not print every section.
 func TestOldCollectorOnTheHost(t *testing.T) {
 	old := "===KYUU_META===\nhost=h\nos_id=ubuntu\nos_version=24.04\n===KYUU_SECTION:passwd===\nroot:x:0:0:root:/root:/bin/bash\n===KYUU_END===\n"

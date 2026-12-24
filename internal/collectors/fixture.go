@@ -294,13 +294,17 @@ func (c *FixtureCollector) collectFromSnapshot(
 		sudoEntries = append(sudoEntries, SudoerEntry{
 			File:      s.File,
 			Principal: s.Principal,
+			AsRoot:    true,
 			NoPasswd:  s.Nopasswd,
 			Commands:  s.Commands,
 		})
 	}
 
 	for _, u := range snap.Users {
-		nopasswd := u.NopasswdSudo || u.Nopasswd || UserHasNoPasswdSudo(u.Username, u.Groups, sudoEntries)
+		rules := sudoEntries
+		if u.NopasswdSudo || u.Nopasswd {
+			rules = append([]SudoerEntry{{Principal: u.Username, AsRoot: true, NoPasswd: true, Commands: []string{"ALL"}}}, rules...)
+		}
 		var lastLoginVal any
 		if u.LastLoginAt != nil && *u.LastLoginAt != "" {
 			lastLoginVal = *u.LastLoginAt
@@ -309,10 +313,12 @@ func (c *FixtureCollector) collectFromSnapshot(
 		if histDays == nil {
 			histDays = snap.LoginHistoryWindow.HistoryDays
 		}
-		facts = append(facts, buildHostUserFact(
+		userFact := buildHostUserFact(
 			c.ID(), targetID, u.Username, u.UID, u.GID, u.Home, u.Shell, u.Groups,
-			u.InteractiveShell, u.ForcedCommandOnly, nopasswd, lastLoginVal, u.InactiveDays, histDays, collectedAt,
-		))
+			u.InteractiveShell, u.ForcedCommandOnly, lastLoginVal, u.InactiveDays, histDays, collectedAt,
+		)
+		(&liveSections{}).describeAccount(&userFact, u.Username, u.Groups, rules)
+		facts = append(facts, userFact)
 	}
 
 	for _, ak := range snap.AuthorizedKeys {
