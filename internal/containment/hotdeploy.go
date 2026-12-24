@@ -1259,7 +1259,7 @@ func (c *HotDeployController) owners(ctx context.Context) ([]core.Owner, error) 
 func spareOwners(norm cloudflare.WAFRuleSpec, expr string, guard cloudflare.WAFRuleGuard, owners []core.Owner) (cloudflare.WAFRuleSpec, string, []string) {
 	var spared []string
 	for _, o := range owners {
-		if o.Removed || len(spared) == maxEnforceAllows || len(norm.Predicate.SourceCIDRs) > 0 {
+		if o.Removed || len(spared) == MaxEnforceAllows || len(norm.Predicate.SourceCIDRs) > 0 {
 			continue
 		}
 		next, _, err := cloudflare.ValidateWAFRuleSpec(norm, guardFor(guard, []string{o.Address}))

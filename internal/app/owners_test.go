@@ -7,11 +7,13 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/anomaly"
+	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
@@ -105,6 +107,61 @@ func TestOwnerWhoMistypedIsNotBlockedByTheAutomaticDefence(t *testing.T) {
 			}
 			if name == "owner" && (action.Status != "pending_approval" || !strings.Contains(action.Reason, "SSH login with a key on web as deploy, last 2026-12-09 08:00 UTC")) {
 				t.Fatalf("%+v", action)
+			}
+		})
+	}
+}
+
+// There are two lists of own addresses in kyuu.yaml. One of them is enough for everything that KYUU does.
+func TestAddressInEitherListIsNotBlocked(t *testing.T) {
+	ctx := context.Background()
+	const own, network = "203.0.113.7", "203.0.113.0/24"
+	for list, edit := range map[string]func(*core.Config){
+		"enforcement.allow_cidrs":   func(c *core.Config) { c.Enforcement.AllowCIDRs = []string{network} },
+		"auto_defense.ignore_cidrs": func(c *core.Config) { c.AutoDefense.IgnoreCIDRs = []string{network} },
+	} {
+		t.Run(list, func(t *testing.T) {
+			cfg := enforceTestConfig(t, t.TempDir(), core.TargetConfig{ID: "web", Type: core.TargetTypeSSH, Host: "192.0.2.10"})
+			cfg.Enforcement.AllowCIDRs = nil
+			edit(&cfg)
+			host := &recordingHostChannel{available: map[string]bool{"web": true}}
+			g := GlobalOptions{NoLLM: true, Stdout: io.Discard, Stderr: io.Discard}
+			rt, err := newEnforcementRuntime(g, &cfg, enforcementOptions{Host: host, NoNotify: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rt.Close()
+			rep, err := rt.processIntrusion(ctx, core.IntrusionAlert{
+				ID: "alert-1", Severity: core.RiskIntrusion,
+				Trap:  core.IssuedTrap{TargetID: "web", Tier: core.TrapTierInternal},
+				Event: core.TrapTriggerEvent{Kind: core.TrapEventIntrusion, Tier: core.TrapTierInternal, SourceIP: own, SourceVerified: true},
+			})
+			if err != nil || len(rep.Outcomes) != 1 || rep.Outcomes[0].Event != containment.EventRefused || rep.Outcomes[0].Record.Reason != "protected_address" {
+				t.Fatalf("own decoy: %v %+v", err, rep.Outcomes)
+			}
+
+			defence, err := NewHotDeployRuntime(g, &cfg, HotDeployOptions{Mode: containment.ModeAuto, AllowFirewallHotDeploy: true, Host: host, NoNotify: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer defence.Close()
+			req := containment.FirewallHotDeployRequest{
+				TargetID: "web", Kind: containment.ActionBlockSource, Source: own, Confirmed: true, Severity: core.RiskCritical, Reason: "guessed passwords",
+			}
+			if res, err := defence.Controller.HotDeployFirewallRule(ctx, req); err == nil && res.Status == "applied" || len(host.requests()) != 0 {
+				t.Fatalf("automatic defence: %v %+v, changes %v", err, res, host.requests())
+			}
+			req = containment.FirewallHotDeployRequest{
+				TargetID: "web", Kind: containment.ActionRateLimitPort, Port: 443, Proto: "tcp", RatePerSec: 20, Burst: 40,
+				Confirmed: true, Severity: core.RiskHigh, Reason: "many requests",
+			}
+			if res, err := defence.Controller.HotDeployFirewallRule(ctx, req); err != nil || res.Status != "applied" {
+				t.Fatalf("limit: %v %+v", err, res)
+			}
+			for _, limit := range host.rules["web"] {
+				if !slices.Contains(limit.Allow, network) {
+					t.Fatalf("the limit counts the own addresses: %+v", limit)
+				}
 			}
 		})
 	}

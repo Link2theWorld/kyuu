@@ -62,6 +62,25 @@ type enforcementRuntime struct {
 	aiApps     bool
 }
 
+// enforcementGuard returns the limits of every action and the networks that keep access to a port KYUU closes or limits.
+func enforcementGuard(cfg *core.Config, maxTTL time.Duration) (containment.Policy, []string, error) {
+	trusted, err := cfg.TrustedCIDRs()
+	if err != nil {
+		return containment.Policy{}, nil, err
+	}
+	guard := containment.DefaultPolicy()
+	guard.MaxBlockTTL = maxTTL
+	guard.ProtectedCIDRs = append(guard.ProtectedCIDRs, trusted...)
+	var allow []string
+	for _, p := range trusted {
+		// A request has room for so many. allow_cidrs has to fit, ignore_cidrs takes what is left.
+		if len(allow) < max(containment.MaxEnforceAllows, len(cfg.Enforcement.AllowCIDRs)) {
+			allow = append(allow, p.String())
+		}
+	}
+	return guard, allow, nil
+}
+
 func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOptions) (*enforcementRuntime, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("app: nil config")
@@ -78,13 +97,10 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 	if err != nil {
 		return nil, err
 	}
-	allow, err := cfg.Enforcement.ParsedAllowCIDRs()
+	guard, allow, err := enforcementGuard(cfg, maxTTL)
 	if err != nil {
 		return nil, err
 	}
-	guard := containment.DefaultPolicy()
-	guard.MaxBlockTTL = maxTTL
-	guard.ProtectedCIDRs = append(guard.ProtectedCIDRs, allow...)
 
 	matcherOpts := egressRuleOptions(cfg, nil)
 	matcher, err := egress.NewOOBMatcher(matcherOpts.OOBServices, matcherOpts.OOBExempt)
@@ -175,7 +191,7 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 				return "", false
 			},
 		},
-		AllowCIDRs:  append([]string(nil), cfg.Enforcement.AllowCIDRs...),
+		AllowCIDRs:  allow,
 		DefaultTTL:  defTTL,
 		MaxTTL:      maxTTL,
 		ApprovalTTL: approvalTTL,
@@ -540,13 +556,10 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 	if err != nil {
 		return nil, err
 	}
-	allow, err := cfg.Enforcement.ParsedAllowCIDRs()
+	guard, allow, err := enforcementGuard(cfg, maxTTL)
 	if err != nil {
 		return nil, err
 	}
-	guard := containment.DefaultPolicy()
-	guard.MaxBlockTTL = maxTTL
-	guard.ProtectedCIDRs = append(guard.ProtectedCIDRs, allow...)
 
 	ledger := opts.Ledger
 	if ledger == nil {
@@ -650,7 +663,7 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 				return "", false
 			},
 		},
-		AllowCIDRs:  append([]string(nil), cfg.Enforcement.AllowCIDRs...),
+		AllowCIDRs:  allow,
 		DefaultTTL:  defTTL,
 		MaxTTL:      maxTTL,
 		ApprovalTTL: approvalTTL,

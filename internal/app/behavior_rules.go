@@ -209,7 +209,7 @@ func behaviorRuleOptions(cfg *core.Config, policy anomaly.WakePolicy) (cloudflar
 			return cloudflare.BehaviorRuleOptions{}, 0, err
 		}
 	}
-	allow, err := cfg.Enforcement.ParsedAllowCIDRs()
+	trusted, err := cfg.TrustedCIDRs()
 	if err != nil {
 		return cloudflare.BehaviorRuleOptions{}, 0, err
 	}
@@ -218,7 +218,7 @@ func behaviorRuleOptions(cfg *core.Config, policy anomaly.WakePolicy) (cloudflar
 		Action:       cloudflare.WAFAction(action),
 		TTL:          ttl,
 		ZoneID:       strings.TrimSpace(cfg.Cloudflare.WAF.ZoneID),
-		TrustedCIDRs: append(append([]netip.Prefix(nil), allow...), policy.IgnoreCIDRs...),
+		TrustedCIDRs: trusted,
 	}, maxActive, nil
 }
 

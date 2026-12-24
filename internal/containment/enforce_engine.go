@@ -200,8 +200,8 @@ func NewEnforcer(cfg EnforcerConfig) (*Enforcer, error) {
 		}
 		allow = append(allow, p.String())
 	}
-	if len(allow) > maxEnforceAllows {
-		return nil, fmt.Errorf("containment: at most %d allow CIDRs", maxEnforceAllows)
+	if len(allow) > MaxEnforceAllows {
+		return nil, fmt.Errorf("containment: at most %d allow CIDRs", MaxEnforceAllows)
 	}
 	cfg.AllowCIDRs = allow
 	if cfg.Clock == nil {

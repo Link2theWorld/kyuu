@@ -115,7 +115,7 @@ func (r EnforceRequest) Validate() error {
 		if r.Proto != "tcp" || r.Port < 1 || r.Port > 65535 {
 			return invalidf("restrict_service_port needs proto tcp and a port")
 		}
-		if len(r.Allow) > maxEnforceAllows {
+		if len(r.Allow) > MaxEnforceAllows {
 			return invalidf("too many allow entries")
 		}
 		for _, a := range r.Allow {
@@ -130,7 +130,7 @@ func (r EnforceRequest) Validate() error {
 		if r.RatePerSec < 1 || r.RatePerSec > 100000 || r.Burst < 1 || r.Burst > 100000 {
 			return invalidf("rate_limit_port needs positive rate_per_sec and burst (1..100000)")
 		}
-		if len(r.Allow) > maxEnforceAllows {
+		if len(r.Allow) > MaxEnforceAllows {
 			return invalidf("too many allow entries")
 		}
 		for _, a := range r.Allow {
@@ -142,7 +142,7 @@ func (r EnforceRequest) Validate() error {
 		if _, err := CanonicalSource(r.Src); err != nil {
 			return err
 		}
-		if len(r.Owners) > maxEnforceAllows {
+		if len(r.Owners) > MaxEnforceAllows {
 			return invalidf("too many owner addresses")
 		}
 		for _, o := range r.Owners {

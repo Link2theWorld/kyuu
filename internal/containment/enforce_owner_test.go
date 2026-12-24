@@ -206,7 +206,7 @@ func TestPortStaysOpenToTheOwner(t *testing.T) {
 		h.wait(time.Second)
 		h.used("192.0.2." + string(rune('0'+i/10)) + string(rune('0'+i%10)))
 	}
-	if h.minute(); len(allowed()) != maxEnforceAllows || !slices.Contains(allowed(), "198.51.100.0/24") || !slices.Contains(allowed(), "192.0.2.39/32") {
+	if h.minute(); len(allowed()) != MaxEnforceAllows || !slices.Contains(allowed(), "198.51.100.0/24") || !slices.Contains(allowed(), "192.0.2.39/32") {
 		t.Fatalf("%v", allowed())
 	}
 }

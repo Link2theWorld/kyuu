@@ -135,7 +135,7 @@ func spare(req *EnforceRequest, owners []core.Owner) []string {
 		default:
 			continue
 		}
-		if len(*list) < maxEnforceAllows && !slices.Contains(*list, at.String()) {
+		if len(*list) < MaxEnforceAllows && !slices.Contains(*list, at.String()) {
 			*list = append(*list, at.String())
 			spared = append(spared, o.Address)
 		}
