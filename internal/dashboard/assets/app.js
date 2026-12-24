@@ -1,9 +1,9 @@
-import { COPY_KEYS, REASONS, makeT } from './i18n.js';
+import { REASONS, makeT } from './i18n.js';
 import { alertCopy } from './alerts.js';
 import { createChat } from './chat.js';
 import { html, put } from './html.js';
 import { icon, mark } from './icons.js';
-import { api, auditButton, command, copyNear, firstLang, firstTheme, isNew, keepFocus, languages, menu as choices, onNews, openIntrusion, pick, plan, saved, showTip, showTips, story, themes } from './page.js';
+import { api, auditButton, command, copyNear, firstLang, firstTheme, isNew, keepFocus, languages, menu as choices, missed, missedTitle, named, nameList, onNews, openIntrusion, pick, plan, saved, showTip, showTips, story, themes, unsure, whyMissed } from './page.js';
 
 const $ = (id) => document.getElementById(id);
 const PAGES = ['overview', 'chat', 'intrusions', 'alerts', 'assets', 'protection'];
@@ -14,7 +14,6 @@ const OLD_VIEWS = { topology: 'assets', defense: 'protection', findings: 'alerts
 const MAX_TILES = 6;
 const MAX_DOORS = 4;
 const MAX_HOSTS = 8;
-const MAX_NAMES = 4;
 const boot = document.body.dataset;
 
 const ui = {
@@ -130,7 +129,7 @@ function gauge(score) {
   if (score === null) return html`<div class="empty">${icon('protection', 44, 1.6)}${t('notChecked')}</div>`;
   // 270 degree arc, pathLength 100.
   const arc = 'M42.300 157.700A81.500 81.500 0 1 1 157.700 157.700';
-  const color = score < 80 ? 'var(--soon)' : unsure() ? 'var(--later)' : 'var(--good)';
+  const color = score < 80 ? 'var(--soon)' : unsure(d) ? 'var(--later)' : 'var(--good)';
   return html`<div class="gauge"><svg viewBox="0 0 200 178" fill="none" stroke-width="15" stroke-linecap="round" aria-hidden="true">
     <path d="${arc}" stroke="var(--inset)"/><path d="${arc}" stroke="${color}" pathLength="100" stroke-dasharray="${score} 200"/></svg>
     <div class="gauge-in"><b>${score}</b><span class="muted">/ 100</span></div></div>`;
@@ -179,9 +178,7 @@ const sources = () => {
 // The levels are for quiet times.
 const levelsLink = (cls = '') => (d.intrusion ? '' : html`<a class="${cls}" href="/levels">${icon('flag', 21)}<span>${t('levels')}</span></a>`);
 
-// d.audit says why there are no results.
-const NO_RESULTS = { none: 'notChecked', running: 'firstCheck', failed: 'firstCheckFailed' };
-const count = (n) => n || (unsure() ? '–' : 0);
+const count = (n) => n || (unsure(d) ? '–' : 0);
 function hero() {
   const urgent = d.alerts.filter((a) => a.u !== 'later').length;
   if (d.intrusion) {
@@ -200,7 +197,7 @@ function hero() {
   if (d.audit === 'failed') {
     return html`<section class="card hero risk c8"><div class="hero-line">${icon('warn', 40, 2)}<h2>${t('firstCheckFailed')}</h2></div>${command(t, 'audit', d.commands.audit, t('seeWhy'))}</section>`;
   }
-  if (missed().length) return missedHero();
+  if (missed(d).length) return missedHero();
   if (!d.servers.length) {
     return html`<section class="card hero safe c8"><div class="hero-line">${icon('assets', 40, 2)}<h2>${t('noServers')}</h2></div>${d.audit ? html`<div class="ways">
       <div><h3>${icon('flag', 22)}${t('levels')}</h3><p>${t('levelsSub')}</p><a class="btn" href="/levels">${t('play')}</a></div>
@@ -214,37 +211,28 @@ const RANK = { intr: 0, now: 1, soon: 2, miss: 3, later: 4, good: 5 };
 const sortedServers = () => d.servers.map((s) => [s, serverState(s)]).sort((a, b) => RANK[a[1].cls] - RANK[b[1].cls]);
 const serverTiles = () =>
   sortedServers().slice(0, MAX_TILES).map(([s, st]) => html`<a class="tile" href="#assets"><span class="tile-top">${icon('assets', 24)}<i class="dot ${st.cls}"></i></span><b>${s.id}</b><span class="sub muted">${st.name}</span></a>`);
-const noAlerts = () => (unsure()
-  ? html`<div class="empty">${t(unsure())}</div>`
+const noAlerts = () => (unsure(d)
+  ? html`<div class="empty">${t(unsure(d))}</div>`
   : html`<div class="empty">${icon('okRing', 44, 1.6)}${t('noAlerts')}</div>`);
 const scorePill = () => {
   if (d.score === null) return '';
-  const [tone, key] = d.score < 80 ? ['soon', 'scoreLow'] : unsure() ? ['', unsure()] : ['good', 'scoreHigh'];
+  const [tone, key] = d.score < 80 ? ['soon', 'scoreLow'] : unsure(d) ? ['', unsure(d)] : ['good', 'scoreHigh'];
   return html`<span class="pill ${tone}">${t(key)}</span>`;
 };
 
 /* ---------- What the last check did not read ---------- */
-// Servers first, then the other sources.
-const missed = () => [...d.servers.filter((s) => s.why), ...d.missed];
-// The copy that says why a zero or "nothing to fix" would be a claim.
-const unsure = () => NO_RESULTS[d.audit] || (missed().length ? 'partly' : '');
-// Copy for a name that the server sends. A name without copy reads "other".
-const named = (prefix, name) => t(COPY_KEYS.includes(prefix + name) ? prefix + name : `${prefix}other`);
 // Without its open ports, the rest of a server was read.
 const missName = (s) => t(s.why === 'ports' ? 'partly' : 'missed');
-const whyMissed = (m) => [m.kind && named('k:', m.kind), named('w:', m.why)].filter(Boolean).join(' · ');
 const serverCount = () => (d.servers.some((s) => s.why) ? `${d.checked}/${d.servers.length}` : count(d.servers.length));
 function missedHero() {
-  const list = missed();
-  return html`<section class="card hero risk c8"><div class="hero-line">${icon('warn', 40, 2)}<h2>${t(d.missed.length ? 'heroMissedAny' : 'heroMissed', { n: list.length })}</h2></div>
-    <div><div class="tiles">${list.slice(0, MAX_TILES).map((m) => html`<a class="tile" href="#assets"><span class="tile-top">${icon(m.kind ? 'globe' : 'assets', 24)}<i class="dot miss"></i></span><b>${m.id}</b><span class="sub muted">${whyMissed(m)}</span></a>`)}</div>${more(list.length - MAX_TILES, 'assets')}</div>
+  const list = missed(d);
+  return html`<section class="card hero risk c8"><div class="hero-line">${icon('warn', 40, 2)}<h2>${missedTitle(t, d)}</h2></div>
+    <div><div class="tiles">${list.slice(0, MAX_TILES).map((m) => html`<a class="tile" href="#assets"><span class="tile-top">${icon(m.kind ? 'globe' : 'assets', 24)}<i class="dot miss"></i></span><b>${m.id}</b><span class="sub muted">${whyMissed(t, d, m)}</span></a>`)}</div>${more(list.length - MAX_TILES, 'assets')}</div>
     ${command(t, 'audit', d.commands.audit, d.audit ? '' : t('seeWhy'))}</section>`;
 }
 // One line with what the numbers above it leave out. The status card names the misses unless it has something urgent.
 function gapLine(names) {
-  const list = missed();
-  const rest = list.length - MAX_NAMES;
-  const hosts = [...list.slice(0, MAX_NAMES).map((m) => m.id), ...(rest > 0 ? [t('more', { n: rest })] : [])].join(', ');
+  const hosts = nameList(t, missed(d));
   const partly = d.servers.filter((s) => s.unread.length).length;
   const text = [
     names && (d.audit === 'failed' ? t('firstCheckFailed') : hosts && t('uMissed', { hosts })),
@@ -252,10 +240,10 @@ function gapLine(names) {
   ].filter(Boolean).join(' · ');
   return text ? html`<a class="gaps c12" href="#assets">${text}${icon('chev', 16)}</a>` : '';
 }
-const serverGaps = (s, st) => html`${s.why ? html`<p class="muted">${st.cls === 'miss' ? '' : `${missName(s)} · `}${whyMissed(s)}</p>` : ''}
-  ${s.unread.length ? html`<h3>${t('unread')}</h3><div class="chips">${s.unread.map((p) => html`<span class="chip">${named('u:', p)}</span>`)}</div>` : ''}`;
+const serverGaps = (s, st) => html`${s.why ? html`<p class="muted">${st.cls === 'miss' ? '' : `${missName(s)} · `}${whyMissed(t, d, s)}</p>` : ''}
+  ${s.unread.length ? html`<h3>${t('unread')}</h3><div class="chips">${s.unread.map((p) => html`<span class="chip">${named(t, 'u:', p)}</span>`)}</div>` : ''}`;
 const sourceGaps = () => (d.missed.length
-  ? html`<section class="card c12">${head('warn', t('missed'))}<ul class="rows">${d.missed.map((m) => html`<li class="row"><i class="dot miss"></i><span class="grow"><b>${m.id}</b><span class="sub">${whyMissed(m)}</span></span></li>`)}</ul></section>` : '');
+  ? html`<section class="card c12">${head('warn', t('missed'))}<ul class="rows">${d.missed.map((m) => html`<li class="row"><i class="dot miss"></i><span class="grow"><b>${m.id}</b><span class="sub">${whyMissed(t, d, m)}</span></span></li>`)}</ul></section>` : '');
 
 /* ---------- Pages ---------- */
 const VIEWS = {
@@ -266,7 +254,7 @@ const VIEWS = {
       <a class="card c4" href="#protection"><div class="score">${gauge(d.score)}<b>${t('score')}</b>${scorePill()}</div></a>
       ${gapLine(d.intrusion || d.alerts.some((a) => a.u !== 'later'))}
       <section class="card c4">${head('intrusions', t('intrusions'), 'intrusions', probeLegend())}<p class="big">${d.intrusions.length}<small>${recent ? when(recent.at) : t('noIntrusion')}</small></p><br>${hours()}</section>
-      <section class="card c4">${head('alerts', t('alerts'), 'alerts')}<p class="big">${count(d.alerts.length)}</p><br>${d.alerts.length ? html`${split(c)}<br>${splitLegend(c)}` : unsure() ? html`<span class="pill">${t(unsure())}</span>` : html`<span class="pill good">${t('noAlerts')}</span>`}</section>
+      <section class="card c4">${head('alerts', t('alerts'), 'alerts')}<p class="big">${count(d.alerts.length)}</p><br>${d.alerts.length ? html`${split(c)}<br>${splitLegend(c)}` : unsure(d) ? html`<span class="pill">${t(unsure(d))}</span>` : html`<span class="pill good">${t('noAlerts')}</span>`}</section>
       <section class="card c4">${head('assets', t('assets'), 'assets')}<p class="big">${serverCount()}<small>${t('servers')}</small></p><br><div class="tiles">${serverTiles()}</div>${more(d.servers.length - MAX_TILES, 'assets')}</section>
       <section class="card c7">${head('list', t('todo'), 'alerts')}${d.alerts.length ? html`<ul class="rows">${d.alerts.slice(0, 4).map(alertRow)}</ul>${more(d.alerts.length - 4, 'alerts')}` : noAlerts()}</section>
       <section class="card c5">${head('globe', `${t('probes24')} · ${t('sources')}`, 'intrusions')}<p class="big">${d.probes}</p><br>${sources()}</section></div>${levelsLink('more-link')}`;
@@ -322,7 +310,7 @@ const VIEWS = {
         ${decoys.length ? html`<h3>${t('decoys')}</h3><div class="chips">${decoys.map((k) => html`<span class="chip">${icon(DECOY_ICON[k.n], 15)}${t(k.n)}</span>`)}</div>` : ''}</div></article>`;
     });
     return html`<div class="grid"><div class="stats c12">${stat('assets', t('servers'), serverCount())}${stat('open', t('openDoors'), count(open))}${stat('globe', t('sites'), count(d.sites.length))}${stat('file', t('decoys'), d.decoys.length)}</div>
-      <section class="card c12">${head('globe', t('assetMap'))}<div class="net">${icon('globe', 24)}${t('internet')}${d.intrusion ? html`<span class="pill intr">${icon('person', 15)}${t('attacker')} · ${country(d.intrusion.cc)}</span>` : ''}</div>${houses.length ? html`<div class="houses">${houses}</div>` : html`<div class="empty">${t(d.audit === 'running' || d.audit === 'failed' ? NO_RESULTS[d.audit] : 'noServers')}</div>`}</section>
+      <section class="card c12">${head('globe', t('assetMap'))}<div class="net">${icon('globe', 24)}${t('internet')}${d.intrusion ? html`<span class="pill intr">${icon('person', 15)}${t('attacker')} · ${country(d.intrusion.cc)}</span>` : ''}</div>${houses.length ? html`<div class="houses">${houses}</div>` : html`<div class="empty">${t(d.audit === 'running' || d.audit === 'failed' ? unsure(d) : 'noServers')}</div>`}</section>
       ${sourceGaps()}
       ${d.sites.length ? html`<section class="card c12">${head('web', t('sites'))}<div class="chips">${d.sites.map((x) => html`<span class="chip">${icon('web', 15)}${x}</span>`)}</div></section>` : ''}</div>`;
   },

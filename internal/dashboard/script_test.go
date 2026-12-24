@@ -2,7 +2,6 @@ package dashboard_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
 )
 
@@ -114,26 +112,7 @@ assert.equal(page.page.innerHTML, 'as the person left it');
 
 // A server that the last audit did not read is never fine, and the page says why it was not read.
 func TestPagesSayWhatWasNotChecked(t *testing.T) {
-	missed := missedConfig(t)
-	urgent := missedConfig(t)
-	if _, err := urgent.Store.UpsertPartialScanFindings(context.Background(), []core.Finding{envLeak("web-2")}, fixedNow, nil); err != nil {
-		t.Fatal(err)
-	}
-	stopped := missedConfig(t)
-	stopAudit(t, stopped.Store)
-	unread := openEmptyStore(t)
-	if _, err := unread.UpsertFacts(context.Background(), hostFacts("web-1", map[string]any{core.HostMetaUnread: []string{"firewall: needs root (nft list ruleset)"}})); err != nil {
-		t.Fatal(err)
-	}
-	homes, err := json.Marshal(map[string]dashboard.HomeResponse{
-		"missed": getHome(t, missed), "urgent": getHome(t, urgent), "stopped": getHome(t, stopped),
-		"never":  getHome(t, consoleConfig(openEmptyStore(t), "web-1", "web-2")),
-		"unread": getHome(t, consoleConfig(unread, "web-1")),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	runScript(t, "const homes = "+string(homes)+"; let home = homes.missed; const hash = '#overview';"+openPage+`
+	runScript(t, "const homes = "+missedHomes(t)+"; let home = homes.missed; const hash = '#overview';"+openPage+`
 const t = makeT('en');
 const open = async (name, address) => {
   home = homes[name];

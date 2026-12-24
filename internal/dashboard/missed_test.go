@@ -83,6 +83,31 @@ func consoleConfig(st *store.Store, servers ...string) dashboard.Config {
 	}
 }
 
+// missedHomes returns GET home as JSON after audits that did not read everything: missed is missedConfig, urgent
+// has a critical problem too. The last audit stopped as a whole, or never ran. unread missed a part of a server.
+func missedHomes(t *testing.T) string {
+	t.Helper()
+	urgent := missedConfig(t)
+	if _, err := urgent.Store.UpsertPartialScanFindings(context.Background(), []core.Finding{envLeak("web-2")}, fixedNow, nil); err != nil {
+		t.Fatal(err)
+	}
+	stopped := missedConfig(t)
+	stopAudit(t, stopped.Store)
+	unread := openEmptyStore(t)
+	if _, err := unread.UpsertFacts(context.Background(), hostFacts("web-1", map[string]any{core.HostMetaUnread: []string{"firewall: needs root (nft list ruleset)"}})); err != nil {
+		t.Fatal(err)
+	}
+	homes, err := json.Marshal(map[string]dashboard.HomeResponse{
+		"missed": getHome(t, missedConfig(t)), "urgent": getHome(t, urgent), "stopped": getHome(t, stopped),
+		"never":  getHome(t, consoleConfig(openEmptyStore(t), "web-1", "web-2")),
+		"unread": getHome(t, consoleConfig(unread, "web-1")),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(homes)
+}
+
 func TestHomeNamesWhatTheLastAuditMissed(t *testing.T) {
 	cfg := missedConfig(t)
 	var scored []string

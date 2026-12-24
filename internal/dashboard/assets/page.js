@@ -1,5 +1,5 @@
 // What the pages of the console share: language, theme, data and the parts of a fix.
-import { LANGS } from './i18n.js';
+import { COPY_KEYS, LANGS } from './i18n.js';
 import { noteCopy } from './notes.js';
 import { html } from './html.js';
 import { icon } from './icons.js';
@@ -54,6 +54,26 @@ export function isNew({ generated_at: _, ...home }) {
   return last !== before;
 }
 
+/* ---------- What the last check did not read ---------- */
+// Servers first, then the other sources.
+export const missed = (d) => [...d.servers.filter((s) => s.why), ...d.missed];
+// d.audit says why there are no results.
+const NO_RESULTS = { none: 'notChecked', running: 'firstCheck', failed: 'firstCheckFailed' };
+// The copy that says why a zero or "nothing to fix" would be a claim.
+export const unsure = (d) => NO_RESULTS[d.audit] || (missed(d).length ? 'partly' : '');
+// Copy for a name that the server sends. A name without copy reads "other".
+export const named = (t, prefix, name) => t(COPY_KEYS.includes(prefix + name) ? prefix + name : `${prefix}other`);
+// Whether the page can have KYUU audit again: it may change something, and this KYUU has servers.
+export const canAudit = (d) => d.interactive && d.audits;
+const why = (t, d, m) => (m.why === 'other' && canAudit(d) ? t('inTerminal') : named(t, 'w:', m.why));
+export const whyMissed = (t, d, m) => [m.kind && named(t, 'k:', m.kind), why(t, d, m)].filter(Boolean).join(' · ');
+export const missedTitle = (t, d) => t(d.missed.length ? 'heroMissedAny' : 'heroMissed', { n: missed(d).length });
+const MAX_NAMES = 4;
+export const nameList = (t, list) => {
+  const rest = list.length - MAX_NAMES;
+  return [...list.slice(0, MAX_NAMES).map((m) => m.id), ...(rest > 0 ? [t('more', { n: rest })] : [])].join(', ');
+};
+
 /* ---------- Pieces ---------- */
 export function menu(open, id, face, title, items) {
   return html`<div class="pick"><button type="button" data-menu="${id}" aria-haspopup="true" aria-expanded="${open}" aria-label="${title}">${face}</button>${open ? html`<div class="menu">${items.map((m) => html`<button type="button" ${m.attr}>${m.label}${m.note ? html`<small>${m.note}</small>` : ''}${m.on ? icon('check', 18, 2.2) : ''}</button>`)}</div>` : ''}</div>`;
@@ -72,9 +92,9 @@ export function plan(t, a, title = t('fix')) {
   const say = (part, heading) => (a[part]?.length ? html`<div class="note"><h3>${heading}</h3>${lines(a[part])}</div>` : '');
   return [say('before', t('fixFirst')), box('cmd', title, a.tried), box('confirm', t('confirm')), say('after', t('fixAfter')), box('undo', t('undo'))];
 }
-// Has KYUU audit again. A page that may not change anything, or a KYUU without servers, has no such button.
+// Has KYUU audit again.
 export function auditButton(t, d, cls) {
-  if (!d.interactive || !d.audits) return '';
+  if (!canAudit(d)) return '';
   const busy = d.audits.running || d.audit === 'running';
   return html`<button class="${cls}" data-audit aria-label="${t(busy ? 'auditing' : 'auditAgain')}"${busy ? ' disabled' : ''}>${icon('again', 19, 2, busy ? 'turn' : '')}<span>${t(busy ? 'auditing' : 'auditAgain')}</span></button>`;
 }

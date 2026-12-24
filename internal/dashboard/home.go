@@ -82,6 +82,7 @@ type HomeAudits struct {
 // HomeCommands are KYUU commands for a terminal in the directory where this process was started.
 type HomeCommands struct {
 	Init     string `json:"init"`
+	Setup    string `json:"setup"` // lists again what kyuu init listed
 	Audit    string `json:"audit"`
 	TrapPlan string `json:"trapPlan"`
 	Serve    string `json:"serve"` // with the controls of the console
@@ -263,6 +264,7 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		Audit:       audit,
 		Commands: HomeCommands{
 			Init:     s.command("init"),
+			Setup:    s.command("init", "--ssh-key-only"),
 			Audit:    s.command("audit"),
 			TrapPlan: s.command("trap", "plan"),
 			Serve:    s.command("serve", "--dashboard", "--dashboard-interactive"),

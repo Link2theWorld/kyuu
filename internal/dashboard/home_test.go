@@ -167,7 +167,8 @@ func TestHomeTellsWhatTheLastAuditRead(t *testing.T) {
 func TestHomeShowsTheCommandsOfThisProcess(t *testing.T) {
 	cfg := dashboard.Config{Store: openEmptyStore(t)}
 	if got, want := getHome(t, cfg).Commands, (dashboard.HomeCommands{
-		Init: "kyuu init", Audit: "kyuu audit", TrapPlan: "kyuu trap plan", Serve: "kyuu serve --dashboard --dashboard-interactive",
+		Init: "kyuu init", Setup: "kyuu init --ssh-key-only", Audit: "kyuu audit", TrapPlan: "kyuu trap plan",
+		Serve: "kyuu serve --dashboard --dashboard-interactive",
 	}); got != want {
 		t.Errorf("commands = %+v, want %+v", got, want)
 	}

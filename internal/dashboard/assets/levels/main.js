@@ -6,7 +6,7 @@ import { VIEWS, choose, settle, stateOf } from './own.js';
 import { REASONS } from '../i18n.js';
 import { html, put } from '../html.js';
 import { icon, mark } from '../icons.js';
-import { api, copyNear, isNew, keepFocus, languages, onNews, openIntrusion, saved, showTip, showTips, story, themes } from '../page.js';
+import { api, copyNear, isNew, keepFocus, languages, onNews, openIntrusion, saved, showTip, showTips, story, themes, unsure } from '../page.js';
 import { $, OWN, bird, cleared, fill, hearts, keep, newRun, parts, run, save, setLang, sky, still, t, town, tx, ui } from './stage.js';
 
 let d;
@@ -57,7 +57,9 @@ function top() {
     ${screen === 'map' && parts() ? html`<button class="g-link" data-reset>${icon('undo', 18)}${tx(TEXT.startOver)}</button>` : ''}
     ${screen === 'level' ? '' : languages(t, ui.menu === 'lang')}${themes(t, ui.theme)}`);
 }
-const toOwn = () => tx(d.servers.length ? TEXT.mine : TEXT.connectMine);
+// The first audit has servers that the page does not know yet.
+const known = () => d.servers.length > 0 || d.audit === 'running';
+const toOwn = () => tx(known() ? TEXT.mine : TEXT.connectMine);
 
 const DRAW = {
   // A real intrusion takes the place of the game.
@@ -81,11 +83,10 @@ const DRAW = {
         : next ? html`<a class="btn small" href="#level-${l.n}">${tx(done ? TEXT.goOn : TEXT.begin)}</a>` : html`<span class="muted">${tx(TEXT.locked)}</span>`;
       return html`<li class="${how}">${beatLine(Boolean(best))}<i class="node">${icon(how === 'shut' ? 'lock' : l.icon, 30)}</i><div><h2>${tx(l.name)}</h2><p>${tx(best ? l.learn : l.goal)}</p><div class="foot">${foot}</div></div></li>`;
     });
-    // The own server is open at any time. One without problems is done too, until the first problem is there.
-    const own = save.best[OWN];
-    const known = d.servers.length > 0;
-    const about = own === 'done' ? tx(TEXT.mineDone) : !known ? t('connectSub') : own && !d.alerts.length ? t('noAlerts') : tx(TEXT.mineGoal);
-    const end = html`<li class="end ${own ? 'done' : all ? 'open' : ''}"><i class="node">${icon('home', 30)}</i><div><h2>${known ? tx(TEXT.mine) : t('connect')}</h2><p>${about}</p><div class="foot"><a class="${all && !own ? 'btn small' : 'g-link'}" href="#level-${OWN}">${tx(all && !own ? TEXT.begin : TEXT.look)}</a></div></div></li>`;
+    // The own server is open at any time. One without problems is done too, as long as that is known.
+    const own = save.best[OWN] === 'clean' && (d.alerts.length || unsure(d)) ? '' : save.best[OWN];
+    const about = own === 'done' ? tx(TEXT.mineDone) : !known() ? t('connectSub') : unsure(d) && !d.alerts.length ? t(unsure(d)) : own ? t('noAlerts') : tx(TEXT.mineGoal);
+    const end = html`<li class="end ${own ? 'done' : all ? 'open' : ''}"><i class="node">${icon('home', 30)}</i><div><h2>${known() ? tx(TEXT.mine) : t('connect')}</h2><p>${about}</p><div class="foot"><a class="${all && !own ? 'btn small' : 'g-link'}" href="#level-${OWN}">${tx(all && !own ? TEXT.begin : TEXT.look)}</a></div></div></li>`;
     put($('#page'), html`<section><div class="map-head">${bird()}<div><h1>${tx(all ? TEXT.defended : TEXT.yours)}</h1><p>${tx(COMPANY[done].news)}</p></div>
       <dl><div><dt>${t('score')}</dt><dd class="num">${COMPANY[done].score}</dd></div><div><dt>${tx(TEXT.problems)}</dt><dd class="num">${COMPANY[done].problems}</dd></div></dl></div>
       <ol class="path">${items}${end}</ol></section>

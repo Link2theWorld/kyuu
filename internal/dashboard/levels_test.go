@@ -101,22 +101,15 @@ const until = async (test, what) => {
   throw new Error('timed out: ' + what + '\n' + page['#page'].innerHTML);
 };
 const quiet = { ...seeded, intrusions: [] };
-const server = { id: 'host-01', os: 'ubuntu', open: [], inside: [], apps: [] };
+const server = { id: 'host-01', os: 'ubuntu', open: [], inside: [], apps: [], unread: [] };
 ` + script
 }
 
-// The own server: which screen the data gets, and when the problem counts as gone.
-func TestOwnServerScreens(t *testing.T) {
-	runScript(t, levelsPage(t, `
+// ownScreens draws the screens of the own server.
+const ownScreens = `
 const { VIEWS, choose, settle, stateOf } = await import('./levels/own.js');
 const { save, setLang } = await import('./levels/stage.js');
-let answer;
-globalThis.fetch = async (path) => {
-  if (!answer) throw new TypeError('no connection');
-  assert.equal(path, '/api/v1/findings/' + save.own.id);
-  return { ok: answer.ok ?? true, status: answer.ok === false ? 404 : 200, statusText: '', json: async () => answer };
-};
-// Every screen in every language: text without gaps, and one next step at most.
+// Every screen in every language: text without gaps, and one next step at most. Returns the English one.
 const drawn = (d) => {
   const state = stateOf(d);
   let last;
@@ -128,15 +121,26 @@ const drawn = (d) => {
   }
   return last;
 };
+`
 
-const none = { ...quiet, alerts: [], servers: [], audit: 'none', audits: null };
+// The own server: which screen the data gets, and when the problem counts as gone.
+func TestOwnServerScreens(t *testing.T) {
+	runScript(t, levelsPage(t, ownScreens+`
+let answer;
+globalThis.fetch = async (path) => {
+  if (!answer) throw new TypeError('no connection');
+  assert.equal(path, '/api/v1/findings/' + save.own.id);
+  return { ok: answer.ok ?? true, status: answer.ok === false ? 404 : 200, statusText: '', json: async () => answer };
+};
+
+const none = { ...quiet, alerts: [], servers: [], checked: 0, audit: 'none', audits: null };
 assert.equal(stateOf(none), 'connect');
 assert.match(drawn(none), /<pre class="mono">kyuu init<\/pre>/);
 assert.equal(stateOf({ ...none, audit: 'running' }), 'running');
 drawn({ ...none, audit: 'running' });
 assert.equal(stateOf({ ...none, audit: 'failed' }), 'failed');
 assert.match(drawn({ ...none, audit: 'failed' }), /<pre class="mono">kyuu audit<\/pre>/);
-const clean = { ...none, servers: [server], audit: '' };
+const clean = { ...none, servers: [server], checked: 1, audit: '' };
 assert.equal(stateOf(clean), 'clean');
 assert.match(drawn(clean), /Ctrl\+C/, 'a console that never audits does not say how to get regular checks');
 assert.doesNotMatch(drawn({ ...clean, audits: quiet.audits }), /Ctrl\+C/);
@@ -194,6 +198,91 @@ for (const other of [{ status: 'accepted' }, { ok: false }]) {
 `))
 }
 
+// No screen of the own server passes over what the last audit did not read: which server, why, and what to do.
+func TestOwnServerSaysWhatWasNotChecked(t *testing.T) {
+	runScript(t, levelsPage(t, "const homes = "+missedHomes(t)+";"+ownScreens+`
+const { makeT } = await import('./i18n.js');
+const { NEXT, TEXT } = await import('./levels/copy.js');
+const t = makeT('en');
+const seen = '2026-06-01T10:00:00Z';
+const shows = (state, d, shown, never = []) => {
+  assert.equal(stateOf(d), state);
+  const text = drawn(d);
+  for (const s of shown) assert.ok(text.includes(s), state + ' lacks "' + s + '":\n' + text);
+  for (const s of never) assert.ok(!text.includes(s), state + ' shows "' + s + '":\n' + text);
+};
+// The same data in a console that can audit again.
+const can = (d) => ({ ...d, interactive: true, audits: { running: false, last: '2026-06-01T10:05:00Z' } });
+const fine = [t('noAlerts'), TEXT.noneLeft[1], TEXT.onlyThis[1]];
+const command = '<pre class="mono">kyuu audit</pre>';
+const setup = '<pre class="mono">kyuu init --ssh-key-only</pre>';
+const missed = t('uMissed', { hosts: 'db-1, new-1, web-2, web-3, ' + t('more', { n: 2 }) });
+
+shows('missed', can(homes.missed), [
+  t('heroMissedAny', { n: 6 }), 'web-2', t('w:login'), NEXT.login[1], setup, 'web-3', t('w:unreachable'), NEXT.unreachable[1],
+  'db-1', t('w:ports'), NEXT.ports[1], 'new-1', t('w:no_results'), 'aws:prod', t('w:permission'), 'GitHub', t('inTerminal'), 'data-audit',
+], [...fine, command]);
+shows('missed', homes.missed, [command, t('w:other')], ['data-audit']);
+shows('missed', homes.never, [t('heroMissed', { n: 2 }), 'web-1, web-2', t('w:no_results'), command], fine);
+shows('failed', can(homes.stopped), [t('firstCheckFailed'), t('inTerminal'), 'data-audit'], [...fine, command]);
+shows('failed', homes.stopped, [t('firstCheckFailed'), command], fine);
+for (const why of ['unreachable', 'login', 'no_key', 'host_key', 'host_key_changed', 'ports', 'not_found', 'empty']) {
+  shows('missed', { ...homes.never, servers: [{ ...server, why }] }, [t('w:' + why), NEXT[why][1]]);
+}
+
+// A server that was read in part counts, with a line about the rest.
+const part = TEXT.parts[1].replace('{host}', 'web-1').replace('{parts}', t('u:firewall'));
+shows('clean', can(homes.unread), [t('noAlerts'), TEXT.serversChecked[1].replace('{n}', '1'), part]);
+
+// A list of problems names the servers that are not in it.
+shows('report', homes.urgent, [missed], fine);
+
+// A fix ends its problem, not the doubts about the rest.
+const leak = homes.urgent.alerts[0];
+choose(leak);
+shows('fix', can({ ...homes.urgent, alerts: [{ ...leak, seen }] }), ['could not read web-2', t('w:login'), setup, 'data-audit'], [command]);
+save.own.fixed = true;
+shows('done', can(homes.missed), ['web-2', t('w:login'), setup, 'web-3', 'data-audit'], fine);
+shows('done', homes.missed, [command], fine);
+shows('done', can(homes.urgent), ['Problems left: 1', missed], fine);
+shows('done', can(homes.stopped), [t('firstCheckFailed'), 'data-audit'], [...fine, t('w:no_results')]);
+shows('done', can(homes.unread), [TEXT.noneLeft[1], part]);
+`))
+}
+
+// The map knows a server that was not read, and does not call it fine.
+func TestMapSaysWhatWasNotChecked(t *testing.T) {
+	runScript(t, levelsPage(t, "const homes = "+missedHomes(t)+`;
+let home = homes.missed;
+globalThis.fetch = async () => ({ ok: true, json: async () => home });
+const best = () => JSON.parse(localStorage.kyuuLevels || '{"best":{}}').best[6];
+const go = (hash) => { location.hash = hash; route(); };
+const drawn = () => page['#page'].innerHTML;
+location.hash = '#level-6';
+await import('./levels/main.js');
+await until(() => news, 'first screen');
+assert.equal(best(), undefined, 'a server that was not read ended the level');
+home = homes.unread;
+news();
+await until(best, 'a server without a problem');
+go('#map');
+assert.match(drawn(), /class="end done"[^]*Nothing to fix/);
+for (const [d, text] of [
+  [homes.missed, 'Not fully checked'], [homes.stopped, 'The last check did not finish'], [homes.never, 'Not checked'],
+  [{ ...homes.never, servers: [], audit: 'running' }, 'Running the first check'],
+]) {
+  home = d;
+  news();
+  await until(() => drawn().includes(text), text);
+  assert.doesNotMatch(drawn(), /class="end done"|Nothing to fix|onnect (your|my) server/);
+}
+home = { ...homes.never, servers: [], audit: 'none' };
+news();
+await until(() => drawn().includes('Connect your server'), 'no server at all');
+process.exit(0); // the page would go on
+`))
+}
+
 // A problem that went away while the page was closed is told once. Then comes the next one.
 func TestFixIsToldOnTheNextVisit(t *testing.T) {
 	runScript(t, levelsPage(t, `
@@ -214,7 +303,7 @@ process.exit(0); // the page would go on
 // The map tells a fix from a server that never had a problem.
 func TestMapSaysHowTheOwnServerEnded(t *testing.T) {
 	runScript(t, levelsPage(t, `
-const own = { ...quiet, servers: [server], audit: '', alerts: [] };
+const own = { ...quiet, servers: [server], checked: 1, audit: '', alerts: [] };
 const [a, ...rest] = quiet.alerts.filter((x) => x.cmd.length);
 let home = own;
 globalThis.fetch = async (path) => ({ ok: true, json: async () => (path.includes('/findings/') ? { status: 'fixed' } : home) });

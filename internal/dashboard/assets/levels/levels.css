@@ -263,6 +263,7 @@ button.gate:not(.open):hover .leaf { transform: perspective(620px) rotateY(10deg
 .own .g-link { margin-left: -14px; }
 .first { display: grid; justify-items: start; gap: 6px; padding: 20px; border-radius: 20px; background: var(--block); }
 .first .btn { margin-top: 10px; }
+.first .cmd { width: 100%; margin-top: 6px; background: var(--card); }
 
 @media (max-height: 760px) and (min-width: 1001px) {
   .g-start { padding-bottom: 80px; }

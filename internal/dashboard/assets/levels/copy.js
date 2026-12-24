@@ -115,6 +115,7 @@ export const TEXT = {
   soonHere: ['做完后，报告会出现在这里。', 'The report appears here when it is done.', '끝나면 여기에 결과가 나타납니다.', '終わると、ここに結果が出ます。'],
   startWith: ['{n} 个问题，先修这个', '{n} problems. Start with this one', '문제 {n}개. 이것부터 고치세요', '問題は {n} 件。\nまずこれを直します'],
   onlyThis: ['只有这一个问题', 'Only one problem', '문제는 이것 하나입니다', '問題はこれだけです'],
+  firstThis: ['先修这个', 'Start with this one', '이것부터 고치세요', 'まずこれを直します'],
   another: ['换一个', 'Pick another one', '다른 문제 고르기', 'ほかの問題を選ぶ'],
   thenCheck: ['运行完，再体检一次。', 'When the commands are done, check again.', '모두 실행했으면 다시 점검하세요.', '実行し終えたら、もう一度点検します。'],
   secondTerminal: ['在另一个终端、同一个目录里运行', 'Run in another terminal, in the same directory', '다른 터미널의 같은 디렉터리에서 실행하세요', '別のターミナルの同じディレクトリで実行します'],
@@ -124,6 +125,18 @@ export const TEXT = {
   leftOver: ['还有 {n} 个问题。', 'Problems left: {n}.', '남은 문제는 {n}개입니다.', '残りの問題は {n} 件です。'],
   noneLeft: ['没有别的问题了。', 'No other problems are left.', '남은 문제가 없습니다.', 'ほかに問題はありません。'],
   serversChecked: ['体检了 {n} 台服务器。', 'Servers checked: {n}.', '서버 {n}대를 점검했습니다.', 'サーバー {n} 台を点検しました。'],
+  parts: ['{host} 没读到：{parts}', 'Not read on {host}: {parts}', '{host}에서 읽지 못함: {parts}', '{host} で読み取れず: {parts}'],
+  listAgain: ['再看一遍这些命令', 'List these commands again', '이 명령 다시 보기', 'コマンドをもう一度表示する'],
   regular: ['想让 KYUU 定时体检，在它的终端里按 Ctrl+C，再用同一条命令启动。', 'For regular checks, press Ctrl+C in the terminal of KYUU and start it again with the same command.', '정기 점검을 하려면 KYUU의 터미널에서 Ctrl+C를 누르고 같은 명령으로 다시 시작하세요.', '定期的に点検するには、KYUU のターミナルで Ctrl+C を押し、同じコマンドで起動し直します。'],
   openPage: ['打开「{page}」', 'Open {page}', '“{page}” 열기', '「{page}」を開く'],
+};
+
+// What to do about a server that the last check did not read, by reason. The reasons are in i18n.js under "w:".
+const setup = ['按顺序做完 kyuu init 列出的命令，最后一条就是体检。', 'Run the commands that kyuu init listed, in order. The last one is the check.', 'kyuu init이 표시한 명령을 차례로 실행하세요. 마지막 명령이 점검입니다.', 'kyuu init が表示したコマンドを順に実行します。最後のコマンドが点検です。'];
+const folder = ['检查 kyuu.yaml 里写的目录。', 'Check the folder named in kyuu.yaml.', 'kyuu.yaml에 적힌 폴더를 확인하세요.', 'kyuu.yaml に書いたフォルダーを確認します。'];
+export const NEXT = {
+  host_key: setup, no_key: setup, login: setup, not_found: folder, empty: folder,
+  host_key_changed: ['重装或换过服务器：运行 ssh-keygen -R 加服务器的地址，再按顺序运行下面列出的命令。都没有：先不要登录，问服务商。', 'If the server was installed again or replaced, run ssh-keygen -R with its address, then the commands listed below in order. If not, do not log in, and ask the provider.', '서버를 다시 설치했거나 교체했다면 ssh-keygen -R 뒤에 서버 주소를 붙여 실행한 다음, 아래에서 표시되는 명령을 차례로 실행하세요. 그런 적이 없다면 로그인하지 말고 제공업체에 문의하세요.', 'サーバーを入れ直したか交換した場合は、ssh-keygen -R にサーバーのアドレスを付けて実行し、下で表示されるコマンドを順に実行します。心当たりがなければ、ログインせずに事業者へ問い合わせます。'],
+  unreachable: ['看三件事：服务器开着没有，kyuu.yaml 里的地址和端口对不对，服务器的防火墙有没有放行这台电脑。', 'Check three things: the server is on, the address and port in kyuu.yaml are right, and the firewall of the server lets this computer in.', '세 가지를 확인하세요. 서버가 켜져 있는지, kyuu.yaml의 주소와 포트가 맞는지, 서버 방화벽이 이 컴퓨터를 허용하는지입니다.', '3 つ確認します。サーバーが動いているか、kyuu.yaml のアドレスとポートが正しいか、サーバーのファイアウォールがこのコンピューターを通すか。'],
+  ports: ['在服务器上装好 ss 命令，软件包叫 iproute2 或 iproute。', 'Install the ss command on the server. The package is iproute2 or iproute.', '서버에 ss 명령을 설치하세요. 패키지 이름은 iproute2 또는 iproute입니다.', 'サーバーに ss コマンドを入れます。パッケージ名は iproute2 か iproute です。'],
 };
