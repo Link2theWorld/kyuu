@@ -91,6 +91,8 @@ func EffectiveKind(ev core.NotificationEvent) core.NotificationKind {
 		return core.NotifyReconDigest
 	case ev.Enforcement != nil:
 		return core.NotifyEnforcement
+	case ev.Finding != nil:
+		return core.NotifyLiveFinding
 	default:
 		return core.NotifyAuditSummary
 	}
@@ -105,6 +107,8 @@ func DominantRisk(ev core.NotificationEvent) core.RiskLevel {
 		return core.RiskRecon
 	case core.NotifyEnforcement:
 		return enforcementRisk(ev.Enforcement)
+	case core.NotifyLiveFinding:
+		return liveRisk(ev.Finding)
 	case core.NotifyAuditSummary:
 		if ev.Report == nil {
 			return core.RiskPass
@@ -162,13 +166,16 @@ func NtfyPriority(ev core.NotificationEvent) string {
 }
 
 // EmailSubjectPrefix returns the bracketed email subject tag:
-// [INTRUSION], [CRITICAL], [HIGH], [AUDIT], or [RECON].
+// [INTRUSION], [CRITICAL], [HIGH], [AUDIT], [RECON], [ENFORCE], or [NOTICE].
 func EmailSubjectPrefix(ev core.NotificationEvent) string {
 	if EffectiveKind(ev) == core.NotifyReconDigest {
 		return "[RECON]"
 	}
 	if EffectiveKind(ev) == core.NotifyEnforcement {
 		return "[ENFORCE]"
+	}
+	if EffectiveKind(ev) == core.NotifyLiveFinding {
+		return "[NOTICE]"
 	}
 	switch DominantRisk(ev) {
 	case core.RiskIntrusion:
@@ -321,6 +328,8 @@ func FormatNotification(ev core.NotificationEvent, channelMinimal bool, labelFn 
 		formatRecon(&out, ev.Recon, minimal, labelFn)
 	case core.NotifyEnforcement:
 		formatEnforcement(&out, ev.Enforcement, minimal, labelFn)
+	case core.NotifyLiveFinding:
+		formatLiveFinding(&out, ev.Finding, minimal, labelFn)
 	default:
 		formatAuditSummary(&out, ev.Report, minimal, labelFn)
 	}

@@ -1,5 +1,5 @@
 // Plain-language alert copy, keyed by rule ID. Each entry is [zh, en, ko, ja].
-// {u} account, {p} service or package, {v} fixed version, {f} file, {port} port, {n} count.
+// {u} account, {p} service or package, {v} fixed version, {f} file, {port} port, {n} count, {ip} address.
 // An unknown rule keeps the technical title.
 
 // Used when the finding does not carry the value.
@@ -7,6 +7,7 @@ const FALLBACK = {
   u: ['某个账号', 'an account', '한 계정', 'あるアカウント'],
   p: ['某个服务', 'a service', '한 서비스', 'あるサービス'],
   f: ['配置文件', 'a config file', '설정 파일', '設定ファイル'],
+  ip: ['多个地址', 'Several addresses', '여러 주소', '複数のアドレス'],
 };
 
 const DO = {
@@ -32,6 +33,8 @@ const DO = {
   limit: ['限制访问次数', 'Limit request rate', '요청 횟수 제한', 'アクセス回数を制限'],
   rules: ['加强密码要求', 'Tighten password rules', '비밀번호 규칙 강화', 'パスワード規則を強化'],
   review: ['核对名单', 'Review the list', '목록 확인', '一覧を確認'],
+  captcha: ['加上验证码', 'Add a captcha', '보안 문자 추가', 'CAPTCHA を追加'],
+  shield: ['打开流量防护', 'Turn on flood protection', '트래픽 방어 켜기', 'アクセス急増への防御を有効化'],
 };
 
 const FLAW = ['{p} 有已知漏洞', '{p} has a known flaw', '{p}에 알려진 취약점이 있습니다', '{p} に既知の脆弱性があります'];
@@ -47,6 +50,13 @@ const HIDDEN = ['有程序在偷偷运行', 'A hidden program is running', '숨�
 const GATE = ['AI 网关里有可疑设置', 'The AI gateway has a suspicious setting', 'AI 게이트웨이에 의심스러운 설정이 있습니다', 'AI ゲートウェイに不審な設定があります'];
 
 const RULES = {
+  // What the logs show now
+  'live.gateway_change': [['{ip} 改动了 AI 网关', '{ip} changed the AI gateway', '{ip}에서 AI 게이트웨이를 변경했습니다', '{ip} が AI ゲートウェイを変更しました'], 'who'],
+  'live.sign_ups': [['{ip} 接连注册了很多账号', '{ip} registered account after account', '{ip}에서 계정을 잇달아 만들었습니다', '{ip} からアカウントが次々に登録されました'], 'captcha'],
+  'live.crowd_claims': [['{n} 个地址各来一次，只为注册或领取', '{n} addresses came once each, only to register or claim', '주소 {n}곳이 한 번씩만 와서 가입하거나 혜택을 받아 갔습니다', '{n} 個のアドレスが 1 回ずつ来て、登録や受け取りだけをしました'], 'captcha'],
+  'live.crowd_sign_ins': [['{n} 个地址各试了一两次密码', '{n} addresses tried a password or two each', '주소 {n}곳이 비밀번호를 한두 번씩 시도했습니다', '{n} 個のアドレスがパスワードを 1、2 回ずつ試しました'], 'mfa'],
+  'live.traffic_surge': [['访问量突然变大：1 分钟至少 {n} 次', 'Traffic jumped to at least {n} requests a minute', '방문이 갑자기 늘었습니다: 1분에 {n}회 이상', 'アクセスが急増しました: 1 分間に {n} 回以上'], 'shield'],
+
   // Known flaws
   'nday.kev_reachable': [['{p} 全网可访问，还有黑客正在用的漏洞', '{p} is open to the internet with a flaw attackers already use', '{p}이(가) 인터넷에 열려 있고, 공격에 쓰이는 취약점이 있습니다', '{p} が外部に公開され、攻撃に使われている脆弱性があります'], 'up'],
   'nday.vuln_package': [FLAW, 'up'],

@@ -123,9 +123,10 @@ const (
 	NotifyIntrusionAlert NotificationKind = "intrusion_alert"
 	NotifyReconDigest    NotificationKind = "recon_digest"
 	NotifyEnforcement    NotificationKind = "enforcement"
+	NotifyLiveFinding    NotificationKind = "live_finding" // what the logs show, see Finding.Live
 )
 
-// NotificationEvent wraps an audit summary, immediate intrusion alert, or daily recon digest.
+// NotificationEvent wraps an audit summary, immediate intrusion alert, daily recon digest, enforcement notice or live finding.
 type NotificationEvent struct {
 	Kind          NotificationKind `json:"kind"`
 	MinimalDetail bool             `json:"minimal_detail,omitempty"`
@@ -134,6 +135,7 @@ type NotificationEvent struct {
 	Recon         *ReconDigest     `json:"recon,omitempty"`
 
 	Enforcement *EnforcementNotice `json:"enforcement,omitempty"`
+	Finding     *Finding           `json:"finding,omitempty"` // of NotifyLiveFinding
 }
 
 // Notifier delivers findings or alerts to external notification/ticketing systems.

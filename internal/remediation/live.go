@@ -1,0 +1,41 @@
+package remediation
+
+import (
+	"fmt"
+	"strconv"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
+)
+
+// ForNotice returns what to do about something that the logs show. There is nothing to run on the server: the answer is
+// with the people who look after the site, or in its own settings.
+func ForNotice(rule string, evidence map[string]any) core.RemediationPlan {
+	client, _ := evidence["client"].(string)
+	missing, _ := evidence["missing_percent"].(int)
+	var steps []core.PlanNote
+	switch rule {
+	case core.RuleLiveGatewayChange:
+		if client != "" {
+			steps = append(steps, note("live_own_change", "client", client))
+		} else {
+			steps = append(steps, note("live_who_changed"))
+		}
+		steps = append(steps, note("live_undo_change"))
+	case core.RuleLiveSignUps:
+		steps = append(steps, note("live_shared_address"), note("live_stop_sign_ups"))
+	case core.RuleLiveCrowdClaims:
+		steps = append(steps, note("live_new_accounts"), note("live_stop_claims"))
+	case core.RuleLiveCrowdSignIns:
+		steps = append(steps, note("live_two_steps"), note("live_sign_ins"))
+	case core.RuleLiveTrafficSurge:
+		switch {
+		case client != "":
+			steps = append(steps, note("live_one_client", "client", client, "n", fmt.Sprint(evidence["client_percent"])))
+		case missing >= 50:
+			steps = append(steps, note("live_missing_pages", "n", strconv.Itoa(missing)), note("live_protection"))
+		default:
+			steps = append(steps, note("live_more_visitors"), note("live_protection"))
+		}
+	}
+	return core.RemediationPlan{Before: steps}
+}

@@ -111,6 +111,20 @@ func (w *LogTailWatcher) sshAccount(name string) sshAccountDigest {
 	return d
 }
 
+// signedInWithKeyLocked reports whether the client got into the server with a key that it accepts, as its administrators do.
+func (w *LogTailWatcher) signedInWithKeyLocked(source string) bool {
+	win := w.sshSources[core.ClientKey(source)]
+	if win == nil {
+		return false
+	}
+	for _, login := range win.logins {
+		if sshKeyMethod(login.method) {
+			return true
+		}
+	}
+	return false
+}
+
 func (win *sshSourceWindow) prune(now time.Time) {
 	cutoff := now.Add(-defaultSSHWindow)
 	win.events = dropWhile(win.events, func(e sshProbeEntry) bool { return e.ts.Before(cutoff) })

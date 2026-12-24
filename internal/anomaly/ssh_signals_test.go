@@ -72,11 +72,19 @@ func missingPageLine(at time.Duration, n int) string {
 
 func runWatcher(t *testing.T, sshLines, accessLines []string) ([]AnomalyEvent, *LogTailWatcher) {
 	t.Helper()
+	events, _, w := readLogs(t, sshLines, accessLines)
+	return events, w
+}
+
+func readLogs(t *testing.T, sshLines, accessLines []string) ([]AnomalyEvent, []Notice, *LogTailWatcher) {
+	t.Helper()
 	dir := t.TempDir()
 	var events []AnomalyEvent
+	var notices []Notice
 	cfg := LogTailWatcherConfig{
 		Clock:     func() time.Time { return sshTestBase.Add(24 * time.Hour) },
 		OnAnomaly: func(_ context.Context, ev AnomalyEvent) { events = append(events, ev) },
+		OnNotice:  func(_ context.Context, n Notice) { notices = append(notices, n) },
 	}
 	write := func(name string, lines []string) string {
 		p := filepath.Join(dir, name)
@@ -98,7 +106,7 @@ func runWatcher(t *testing.T, sshLines, accessLines []string) ([]AnomalyEvent, *
 	if _, err := w.Drain(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	return events, w
+	return events, notices, w
 }
 
 func withSignal(events []AnomalyEvent, signal string) []AnomalyEvent {
