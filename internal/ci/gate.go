@@ -706,7 +706,7 @@ func evaluateComposeContainerRules(relPath, content string, failOnRoot bool, now
 				core.RiskCritical,
 				relPath, e.Name, line,
 				map[string]any{"file": relPath, "line": line, "service": e.Name, "privileged": true},
-				[]string{fmt.Sprintf("Set privileged: false on service %s in %s", e.Name, relPath)},
+				fmt.Sprintf("Set privileged: false on service %s in %s", e.Name, relPath),
 				now,
 			))
 		}
@@ -721,7 +721,7 @@ func evaluateComposeContainerRules(relPath, content string, failOnRoot bool, now
 				core.RiskCritical,
 				relPath, e.Name, line,
 				map[string]any{"file": relPath, "line": line, "service": e.Name, "docker_sock_mounted": true},
-				[]string{fmt.Sprintf("Replace direct docker.sock mount on %s with a read-only docker-socket-proxy", e.Name)},
+				fmt.Sprintf("Replace direct docker.sock mount on %s with a read-only docker-socket-proxy", e.Name),
 				now,
 			))
 		}
@@ -742,7 +742,7 @@ func evaluateComposeContainerRules(relPath, content string, failOnRoot bool, now
 				core.RiskHigh,
 				relPath, e.Name, line,
 				map[string]any{"file": relPath, "line": line, "service": e.Name, "mounts": nonSockMounts},
-				[]string{fmt.Sprintf("Remove sensitive host bind mounts (%s) from %s", strings.Join(nonSockMounts, ", "), e.Name)},
+				fmt.Sprintf("Remove sensitive host bind mounts (%s) from %s", strings.Join(nonSockMounts, ", "), e.Name),
 				now,
 			))
 		}
@@ -757,7 +757,7 @@ func evaluateComposeContainerRules(relPath, content string, failOnRoot bool, now
 				core.RiskHigh,
 				relPath, e.Name, line,
 				map[string]any{"file": relPath, "line": line, "service": e.Name, "capabilities": e.DangerousCaps},
-				[]string{fmt.Sprintf("Drop %s from cap_add on service %s", strings.Join(e.DangerousCaps, ", "), e.Name)},
+				fmt.Sprintf("Drop %s from cap_add on service %s", strings.Join(e.DangerousCaps, ", "), e.Name),
 				now,
 			))
 		}
@@ -768,7 +768,7 @@ func evaluateComposeContainerRules(relPath, content string, failOnRoot bool, now
 				core.RiskHigh,
 				relPath, e.Name, svcLine,
 				map[string]any{"file": relPath, "line": svcLine, "service": e.Name, "user": e.User},
-				[]string{fmt.Sprintf("Set non-root user (e.g. user: \"65532:65532\") on service %s in %s", e.Name, relPath)},
+				fmt.Sprintf("Set non-root user (e.g. user: \"65532:65532\") on service %s in %s", e.Name, relPath),
 				now,
 			))
 		}
@@ -843,7 +843,7 @@ func evaluateDockerfileRules(relPath, content string, failOnRoot bool, now time.
 				core.RiskHigh,
 				relPath, "final-stage", finalStage.fromLine,
 				map[string]any{"file": relPath, "line": finalStage.fromLine, "base_image": finalStage.baseImage},
-				[]string{fmt.Sprintf("Add USER 65532:65532 to the final runtime stage in %s", relPath)},
+				fmt.Sprintf("Add USER 65532:65532 to the final runtime stage in %s", relPath),
 				now,
 			),
 		}
@@ -858,7 +858,7 @@ func evaluateDockerfileRules(relPath, content string, failOnRoot bool, now time.
 				core.RiskHigh,
 				relPath, "final-stage", finalStage.userLine,
 				map[string]any{"file": relPath, "line": finalStage.userLine, "user": effectiveUser},
-				[]string{fmt.Sprintf("Replace USER %s with a non-root UID (e.g. USER 65532:65532) in %s", effectiveUser, relPath)},
+				fmt.Sprintf("Replace USER %s with a non-root UID (e.g. USER 65532:65532) in %s", effectiveUser, relPath),
 				now,
 			),
 		}
@@ -978,7 +978,7 @@ func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, n
 					"host_pid":     podSpec.HostPID,
 					"host_ipc":     podSpec.HostIPC,
 				},
-				[]string{fmt.Sprintf("Disable hostNetwork/hostPID/hostIPC on %s in %s", workloadName, relPath)},
+				fmt.Sprintf("Disable hostNetwork/hostPID/hostIPC on %s in %s", workloadName, relPath),
 				now,
 			))
 		}
@@ -998,7 +998,7 @@ func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, n
 				core.RiskCritical,
 				relPath, workloadName, line,
 				map[string]any{"file": relPath, "line": line, "workload": workloadName, "docker_sock_mounted": true},
-				[]string{fmt.Sprintf("Remove hostPath docker.sock volume from %s in %s", workloadName, relPath)},
+				fmt.Sprintf("Remove hostPath docker.sock volume from %s in %s", workloadName, relPath),
 				now,
 			))
 		}
@@ -1016,7 +1016,7 @@ func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, n
 				core.RiskHigh,
 				relPath, workloadName, line,
 				map[string]any{"file": relPath, "line": line, "workload": workloadName, "mounts": otherMounts},
-				[]string{fmt.Sprintf("Remove sensitive hostPath mounts (%s) from %s", strings.Join(otherMounts, ", "), workloadName)},
+				fmt.Sprintf("Remove sensitive hostPath mounts (%s) from %s", strings.Join(otherMounts, ", "), workloadName),
 				now,
 			))
 		}
@@ -1037,7 +1037,7 @@ func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, n
 					core.RiskCritical,
 					relPath, workloadName+":"+cName, pLine,
 					map[string]any{"file": relPath, "line": pLine, "workload": workloadName, "container": cName, "privileged": true},
-					[]string{fmt.Sprintf("Set securityContext.privileged: false on container %s in %s", cName, relPath)},
+					fmt.Sprintf("Set securityContext.privileged: false on container %s in %s", cName, relPath),
 					now,
 				))
 			}
@@ -1051,7 +1051,7 @@ func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, n
 						core.RiskHigh,
 						relPath, workloadName+":"+cName, cLine,
 						map[string]any{"file": relPath, "line": cLine, "workload": workloadName, "container": cName, "capabilities": caps},
-						[]string{fmt.Sprintf("Drop %s from capabilities.add on container %s", strings.Join(caps, ", "), cName)},
+						fmt.Sprintf("Drop %s from capabilities.add on container %s", strings.Join(caps, ", "), cName),
 						now,
 					))
 				}
@@ -1064,7 +1064,7 @@ func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, n
 					core.RiskHigh,
 					relPath, workloadName+":"+cName, cLine,
 					map[string]any{"file": relPath, "line": cLine, "workload": workloadName, "container": cName},
-					[]string{fmt.Sprintf("Set securityContext.runAsNonRoot: true and runAsUser: 65532 on %s in %s", cName, relPath)},
+					fmt.Sprintf("Set securityContext.runAsNonRoot: true and runAsUser: 65532 on %s in %s", cName, relPath),
 					now,
 				))
 			}
@@ -1103,7 +1103,7 @@ func k8sContainerRunsAsRoot(podSC *k8sPodSecCtx, ctrSC *k8sContainerSecCtx, imag
 	return collectors.IsContainerRunningAsRoot("", image, false)
 }
 
-func newContainerFinding(ruleID, title string, sev core.RiskLevel, relPath, component string, line int, ev map[string]any, cmds []string, now time.Time) core.Finding {
+func newContainerFinding(ruleID, title string, sev core.RiskLevel, relPath, component string, line int, ev map[string]any, fix string, now time.Time) core.Finding {
 	if line <= 0 {
 		line = 1
 	}
@@ -1123,7 +1123,7 @@ func newContainerFinding(ruleID, title string, sev core.RiskLevel, relPath, comp
 		Reachability: core.Reachability{Level: core.ReachUnknown},
 		Remediation: core.RemediationPlan{
 			TemplateID: remediation.TemplateZT06ContainerLeastPrivilege,
-			Commands:   cmds,
+			Before:     []core.PlanNote{{Text: fix}}, // the author of the file makes the change
 		},
 		Status:      core.StatusNew,
 		FirstSeenAt: now,
