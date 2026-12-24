@@ -122,14 +122,14 @@ docker build -t kyuu:v0.7.1 .
 
 ```text
  KYUU · 3 hosts · 2026-12-08
- Zero trust 55/100 · 3/6  ▓▓▓ ▓▓▓ /// /// /// ▓▓▓
+ Zero trust 47/100 · 3/6  ▓▓▓ ▓▓▓ /// /// /// ▓▓▓
 
  ● CRITICAL  Jenkins 2.441 on 0.0.0.0:8080 · CVE-2024-23897    host-02
  ● HIGH      Orphan SSH key · deploy_old                       host-01
+ ● HIGH      Jenkins 8080 open to the internet                 host-02
  ● CRITICAL  Redis 6379 open to the internet                   host-02
  ○ MEDIUM    SSH 22 open to the internet · host-01             host-01
- ○ MEDIUM    golang.org/x/net v0.17.0 · CVE-2023-45288         host-03
- +9
+ +10
 
   INTRUSION   Decoy used · host-01
 

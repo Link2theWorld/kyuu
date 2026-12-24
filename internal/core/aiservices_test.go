@@ -1,6 +1,9 @@
 package core
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestAIServiceCatalogLookups(t *testing.T) {
 	cases := []struct {
@@ -44,15 +47,10 @@ func TestAIServiceCatalogLookups(t *testing.T) {
 		t.Fatal("unrelated hostname matched")
 	}
 
-	got := PublishedHostPorts([]string{"0.0.0.0:3000->8080/tcp", "127.0.0.1:4000:4000", "11434:11434/tcp", "8080", "[::]:6274->6274/tcp", "9000-9002:9000-9002"})
-	want := []int{3000, 4000, 11434, 6274, 9000}
-	if len(got) != len(want) {
-		t.Fatalf("PublishedHostPorts = %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("PublishedHostPorts = %v, want %v", got, want)
-		}
+	got := PublishedPorts([]string{"0.0.0.0:3000->8080/tcp", "127.0.0.1:4000:4000", "11434:11434/tcp", "8080", "[::]:6274->6274/tcp", "9001-9002:9000-9001"})
+	want := []PublishedPort{{3000, 8080}, {4000, 4000}, {11434, 11434}, {6274, 6274}, {9001, 9000}, {9002, 9001}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("PublishedPorts = %v, want %v", got, want)
 	}
 }
 

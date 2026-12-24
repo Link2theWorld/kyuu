@@ -353,14 +353,14 @@ Summary = "<Score>/100 · <AssessedCount>/6"   (or "N/A · 0/6" when AssessedCou
 Across the 3-host golden set (`host-01`, `host-02`, `host-03`):
 
 - **`ZT-01` (`partial`, `65/100`):** Starts at `100`; deducts `20` for `HIGH` plaintext PostgreSQL password in `compose.yml` and `15` for `MEDIUM` long-lived static tokens in `.env` (`100 - 20 - 15 = 65`).
-- **`ZT-02` (`partial`, `50/100`):** Starts at `100`; deducts `35` for `CRITICAL` public unauthenticated Redis (`0.0.0.0:6379` on `host-02`) and `15` for `MEDIUM` public SSH (`0.0.0.0:22` on `host-01`), while Tailscale-bound Grafana (`100.64.0.2:3000`) and Cloudflare-tunneled Coolify (`127.0.0.1:8000`) are isolated (`100 - 35 - 15 = 50`).
+- **`ZT-02` (`partial`, `25/100`):** Starts at `100`; deducts `35` for `CRITICAL` public unauthenticated Redis (`0.0.0.0:6379` on `host-02`), `25` for `HIGH` public Jenkins (`0.0.0.0:8080` on `host-02`) and `15` for `MEDIUM` public SSH (`0.0.0.0:22` on `host-01`), while Tailscale-bound Grafana (`100.64.0.2:3000`) and Cloudflare-tunneled Coolify (`127.0.0.1:8000`) are isolated (`100 - 35 - 25 - 15 = 25`).
 - **`ZT-03`, `ZT-04`, `ZT-05` (`not_assessed`):** Excluded from the denominator; summary set to `Not assessed`.
 - **`ZT-06` (`partial`, `50/100`):** 2 of 4 inspected containers on `host-03` meet the least-privilege baseline while `acme-worker` and `acme-ops-agent` violate `privileged: true` / `docker.sock` (`round(2 / 4 * 100) = 50`).
 
 Result across the 3 assessed laws:
 
 ```text
-round((65 + 50 + 50) / 3) = round(165 / 3) = 55   ->   55/100 · 3/6
+round((65 + 25 + 50) / 3) = round(140 / 3) = 47   ->   47/100 · 3/6
 ```
 
 The team scenario (`kyuu demo --team`) supplies Org, cloud IAM, IdP, east-west, static auth, and Kubernetes facts, so all six laws are assessed and the summary reads `<score>/100 · 6/6`.

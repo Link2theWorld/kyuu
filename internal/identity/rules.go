@@ -942,7 +942,7 @@ func resolveHostSSHExposure(eval core.EvalContext, targetID string) sshExposure 
 		if port <= 0 {
 			port = 22
 		}
-		bindAddr := strings.TrimSpace(strVal(f.Data, "bind_address"))
+		bindAddr := core.SocketAddress(f.Data)
 		if bindAddr == "" {
 			bindAddr = "0.0.0.0"
 		}

@@ -73,7 +73,7 @@ func TestAuditReportsPublicDatabaseFromNetstat(t *testing.T) {
 		return titles, rep.ZeroTrust.Summary()
 	}
 	titles, score := audit(alpineNetstatSockets)
-	want := []string{"CRITICAL PostgreSQL 5432 open to the internet", "MEDIUM SSH 22 open to the internet · alpine-01"}
+	want := []string{"HIGH Port 5432 open to the internet · looks like PostgreSQL", "MEDIUM SSH 22 open to the internet · alpine-01"}
 	if !reflect.DeepEqual(titles, want) || strings.HasPrefix(score, "100/") {
 		t.Errorf("netstat: findings %q, zero trust %s", titles, score)
 	}

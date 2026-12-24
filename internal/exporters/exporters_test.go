@@ -312,8 +312,8 @@ func TestSARIFStrictRepoOnlyFilteringOnGoldenManifest(t *testing.T) {
 	if err := json.Unmarshal(rawManifest, &manifest); err != nil {
 		t.Fatalf("unmarshal manifest: %v", err)
 	}
-	if len(manifest.ExpectedFindings) != 14 {
-		t.Fatalf("expected 14 golden findings in manifest, got %d", len(manifest.ExpectedFindings))
+	if len(manifest.ExpectedFindings) != 15 {
+		t.Fatalf("expected 15 golden findings in manifest, got %d", len(manifest.ExpectedFindings))
 	}
 
 	findings := make([]core.Finding, 0, len(manifest.ExpectedFindings)+1)

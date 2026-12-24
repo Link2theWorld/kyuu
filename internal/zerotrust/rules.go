@@ -1,6 +1,7 @@
 package zerotrust
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net"
@@ -108,13 +109,13 @@ type socketCandidate struct {
 	port         int
 	process      string
 	service      string
-	pkg          string
 	tunnel       string
 	authEnabled  bool
 	hasAuthInfo  bool
 	signupOpen   bool
 	hasSignup    bool
 	reachability core.Reachability
+	serviceBehind
 }
 
 func collectClassifiedSockets(eval core.EvalContext) []socketCandidate {
@@ -160,15 +161,9 @@ func collectClassifiedSockets(eval core.EvalContext) []socketCandidate {
 			extVer = true
 		}
 
-		service := strings.TrimSpace(strVal(f.Data, "service"))
-		if service == "" || isGenericServiceLabel(service) {
-			if ai, ok := aiServiceFromContainers(eval, f.TargetID, port); ok {
-				service = ai.Slug
-			}
-		}
-
 		tunnels := eval.TargetFacts(f.TargetID, "host.tunnel")
-		reach := classifySocketReachability(bindAddr, iface, tunnel, port, hasFW, fwAllowed, extEnabled && extVer, tunnels)
+		seenAt := cmp.Or(core.SocketAddress(f.Data), bindAddr)
+		reach := classifySocketReachability(seenAt, iface, tunnel, port, hasFW, fwAllowed, extEnabled && extVer, tunnels)
 		if privateClosed && reach.Level == core.ReachInternalOnly {
 			reach = core.Reachability{Level: core.ReachLocalOnly, Sources: []string{"socket", "firewall"}}
 		}
@@ -189,12 +184,13 @@ func collectClassifiedSockets(eval core.EvalContext) []socketCandidate {
 			iface:        iface,
 			port:         port,
 			process:      strings.TrimSpace(strVal(f.Data, "process")),
-			service:      service,
-			pkg:          strings.TrimSpace(strVal(f.Data, "package")),
+			service:      strings.TrimSpace(strVal(f.Data, "service")),
 			tunnel:       tunnel,
 			authEnabled:  authEnabled,
 			hasAuthInfo:  hasAuth,
 			reachability: reach,
+
+			serviceBehind: identifyService(eval, f, proto, port),
 		}
 
 		sk := socketKey{targetID: f.TargetID, proto: proto, port: port}
@@ -228,61 +224,7 @@ func collectClassifiedSockets(eval core.EvalContext) []socketCandidate {
 }
 
 func evaluatePublicDatabases(eval core.EvalContext) ([]core.Finding, error) {
-	sockets := collectClassifiedSockets(eval)
-	now := evalNow(eval)
-	var findings []core.Finding
-
-	for _, s := range sockets {
-		dbDisplay, dbSlug, isDB := identifyDatabaseSocket(s)
-		if !isDB {
-			continue
-		}
-		if !s.reachability.IsPublic() {
-			continue
-		}
-
-		ev := map[string]any{
-			"zt_law":       string(core.LawZT02),
-			"service":      dbSlug,
-			"process":      s.process,
-			"bind_address": s.bindAddress,
-			"port":         s.port,
-			"proto":        s.proto,
-		}
-		if s.hasAuthInfo {
-			ev["auth_enabled"] = s.authEnabled
-		}
-
-		assetID := fmt.Sprintf("%s:%s:%d", s.targetID, s.proto, s.port)
-		f := core.Finding{
-			RuleID:   RuleZT02PublicDatabase,
-			Module:   ModuleID,
-			Title:    fmt.Sprintf("%s %d open to the internet", dbDisplay, s.port),
-			Severity: core.RiskCritical,
-			Impact:   core.ImpactDataExposure,
-			Asset: core.Asset{
-				Type:     "socket",
-				ID:       assetID,
-				Name:     dbDisplay,
-				Host:     s.targetID,
-				Location: fmt.Sprintf("%s:%d", s.bindAddress, s.port),
-				Scope:    core.AssetScopeHost,
-			},
-			Reachability: s.reachability,
-			Remediation: core.RemediationPlan{
-				TemplateID: remediation.TemplateZT02ClosePort,
-			},
-			Status:      core.StatusNew,
-			FirstSeenAt: now,
-			LastSeenAt:  now,
-		}
-		f.SetEvidence(ev)
-		f.EnsureFingerprint(fmt.Sprintf("%s:%d", dbSlug, s.port))
-		attachSingleRemediation(&f)
-		findings = append(findings, f)
-	}
-
-	return findings, nil
+	return exposureFindings(eval, RuleZT02PublicDatabase, core.ServiceDatabase, core.ServiceStore, core.ServiceFiles), nil
 }
 
 func evaluatePublicSSH(eval core.EvalContext) ([]core.Finding, error) {
@@ -348,90 +290,13 @@ func evaluatePublicSSH(eval core.EvalContext) ([]core.Finding, error) {
 }
 
 func evaluatePublicManagementPanels(eval core.EvalContext) ([]core.Finding, error) {
+	findings := exposureFindings(eval, RuleZT02PublicManagementPanel,
+		core.ServiceControl, core.ServiceDesktop, core.ServiceAdmin, core.ServiceMonitoring, core.ServiceApp)
 	sockets := collectClassifiedSockets(eval)
 	now := evalNow(eval)
-	var findings []core.Finding
 	emitted := make(map[string]bool)
 
-	// 1. Direct listening sockets for Portainer, Coolify, Dokploy, Grafana.
-	for _, s := range sockets {
-		display, slug, impact, isPanel := identifyManagementPanelSocket(s)
-		if !isPanel {
-			continue
-		}
-		// Strictly suppress panels isolated behind Tailscale, WireGuard, Cloudflare Tunnel, or loopback (neg-01, neg-05).
-		if !s.reachability.IsPublic() {
-			continue
-		}
-
-		assetID := fmt.Sprintf("%s:%s:%d", s.targetID, s.proto, s.port)
-		if emitted[assetID] {
-			continue
-		}
-		emitted[assetID] = true
-
-		ev := map[string]any{
-			"zt_law":       string(core.LawZT02),
-			"service":      slug,
-			"process":      s.process,
-			"bind_address": s.bindAddress,
-			"port":         s.port,
-			"proto":        s.proto,
-		}
-
-		severity := core.RiskHigh
-		title := fmt.Sprintf("%s %d open to the internet", display, s.port)
-		if ai, ok := core.AIServiceBySlug(slug); ok {
-			if ai.Critical {
-				severity = core.RiskCritical
-			}
-			if s.hasAuthInfo {
-				ev["auth_enabled"] = s.authEnabled
-				if !s.authEnabled {
-					title += " · no auth"
-					severity = core.RiskCritical
-				}
-			}
-			if s.hasSignup {
-				ev["signup_open"] = s.signupOpen
-				if s.signupOpen {
-					title += " · signup open"
-				}
-			}
-		}
-
-		f := core.Finding{
-			RuleID:   RuleZT02PublicManagementPanel,
-			Module:   ModuleID,
-			Title:    title,
-			Severity: severity,
-			Impact:   impact,
-			Asset: core.Asset{
-				Type:     "socket",
-				ID:       assetID,
-				Name:     display,
-				Host:     s.targetID,
-				Location: fmt.Sprintf("%s:%d", s.bindAddress, s.port),
-				Scope:    core.AssetScopeHost,
-			},
-			Reachability: s.reachability,
-			Remediation: core.RemediationPlan{
-				TemplateID: remediation.TemplateZT02ClosePort,
-			},
-			Status:      core.StatusNew,
-			FirstSeenAt: now,
-			LastSeenAt:  now,
-		}
-		f.SetEvidence(ev)
-		f.EnsureFingerprint(fmt.Sprintf("%s:%d", slug, s.port))
-		if isWindowsTarget(eval, s.targetID) {
-			f.Remediation = winExposureRemediation(winSocketFirewall(eval, s), s)
-		}
-		attachSingleRemediation(&f)
-		findings = append(findings, f)
-	}
-
-	// 2. Public reverse-proxy routes forwarding directly to a management panel (not behind Cloudflare Tunnel / Tailscale).
+	// Public reverse-proxy routes forwarding directly to a management panel (not behind Cloudflare Tunnel / Tailscale).
 	for _, rf := range eval.FactsOfKind("host.proxy_route") {
 		if rf.TargetID == "" {
 			continue
@@ -442,8 +307,8 @@ func evaluatePublicManagementPanels(eval core.EvalContext) ([]core.Finding, erro
 		}
 		upstream := strings.ToLower(strings.TrimSpace(strVal(rf.Data, "upstream")))
 		hostHeader := strings.ToLower(strings.TrimSpace(strVal(rf.Data, "host")))
-		display, slug, impact, isPanel := identifyPanelFromProxy(upstream, hostHeader, sockets, rf.TargetID)
-		if !isPanel {
+		svc, ok := panelBehindProxy(upstream, hostHeader, sockets, rf.TargetID)
+		if !ok {
 			continue
 		}
 		// Suppress if the target upstream is isolated via Cloudflare Tunnel.
@@ -452,7 +317,7 @@ func evaluatePublicManagementPanels(eval core.EvalContext) ([]core.Finding, erro
 			continue
 		}
 
-		assetID := fmt.Sprintf("%s:proxy:%s", rf.TargetID, slug)
+		assetID := fmt.Sprintf("%s:proxy:%s", rf.TargetID, svc.Slug)
 		if emitted[assetID] {
 			continue
 		}
@@ -461,7 +326,7 @@ func evaluatePublicManagementPanels(eval core.EvalContext) ([]core.Finding, erro
 		cfgPath := strVal(rf.Data, "config_path")
 		ev := map[string]any{
 			"zt_law":      string(core.LawZT02),
-			"service":     slug,
+			"service":     svc.Slug,
 			"proxy_kind":  strVal(rf.Data, "proxy_kind"),
 			"config_path": cfgPath,
 			"host":        strVal(rf.Data, "host"),
@@ -471,13 +336,13 @@ func evaluatePublicManagementPanels(eval core.EvalContext) ([]core.Finding, erro
 		f := core.Finding{
 			RuleID:   RuleZT02PublicManagementPanel,
 			Module:   ModuleID,
-			Title:    fmt.Sprintf("%s exposed via public reverse proxy · %s", display, rf.TargetID),
+			Title:    fmt.Sprintf("%s exposed via public reverse proxy · %s", svc.Display, rf.TargetID),
 			Severity: core.RiskHigh,
-			Impact:   impact,
+			Impact:   svc.EffectiveImpact(),
 			Asset: core.Asset{
 				Type:     "proxy_route",
 				ID:       assetID,
-				Name:     display,
+				Name:     svc.Display,
 				Host:     rf.TargetID,
 				Location: cfgPath,
 				Scope:    core.AssetScopeHost,
@@ -494,7 +359,7 @@ func evaluatePublicManagementPanels(eval core.EvalContext) ([]core.Finding, erro
 			LastSeenAt:  now,
 		}
 		f.SetEvidence(ev)
-		f.EnsureFingerprint(slug + ":" + hostHeader)
+		f.EnsureFingerprint(svc.Slug + ":" + hostHeader)
 		attachSingleRemediation(&f)
 		findings = append(findings, f)
 	}
@@ -848,88 +713,10 @@ func formatZT06Title(privs, socks, roots []string, base string) string {
 	}
 }
 
-func identifyDatabaseSocket(s socketCandidate) (displayName, slug string, ok bool) {
-	combined := strings.ToLower(s.service + " " + s.process + " " + s.pkg)
-	switch {
-	case s.port == 6379 || strings.Contains(combined, "redis"):
-		return "Redis", "redis", true
-	case s.port == 5432 || strings.Contains(combined, "postgres"):
-		return "PostgreSQL", "postgresql", true
-	case s.port == 3306 || strings.Contains(combined, "mysql") || strings.Contains(combined, "mariadb"):
-		return "MySQL", "mysql", true
-	case s.port == 27017 || strings.Contains(combined, "mongo"):
-		return "MongoDB", "mongodb", true
-	default:
-		return "", "", false
-	}
-}
-
 func isSSHSocket(s socketCandidate) bool {
 	svc := strings.ToLower(s.service)
 	proc := strings.ToLower(s.process)
 	return s.port == 22 || svc == "ssh" || proc == "sshd"
-}
-
-func identifyManagementPanelSocket(s socketCandidate) (displayName, slug string, impact core.ImpactLevel, ok bool) {
-	proc := strings.ToLower(strings.TrimSpace(s.process))
-	svc := strings.ToLower(strings.TrimSpace(s.service))
-	pkg := strings.ToLower(strings.TrimSpace(s.pkg))
-
-	// Exclude reverse-proxy ingress daemons (e.g. Coolify's Traefik "coolify-proxy" on 80/443);
-	// public proxy routes forwarding to an actual panel are evaluated separately via host.proxy_route facts.
-	switch proc {
-	case "traefik", "caddy", "nginx", "haproxy", "envoy":
-		return "", "", "", false
-	}
-	if strings.HasSuffix(svc, "-proxy") || svc == "proxy" || svc == "reverse-proxy" {
-		return "", "", "", false
-	}
-
-	if ai, ok := aiServiceForSocket(s); ok {
-		return ai.Display, ai.Slug, ai.Impact, true
-	}
-
-	switch {
-	case proc == "portainer" || svc == "portainer" || pkg == "portainer":
-		return "Portainer", "portainer", core.ImpactRootOrEscape, true
-	case proc == "coolify" || svc == "coolify" || svc == "coolify-panel" || pkg == "coolify":
-		return "Coolify", "coolify", core.ImpactRootOrEscape, true
-	case proc == "dokploy" || svc == "dokploy" || svc == "dokploy-panel" || pkg == "dokploy":
-		return "Dokploy", "dokploy", core.ImpactRootOrEscape, true
-	case proc == "grafana" || proc == "grafana-server" || svc == "grafana" || pkg == "grafana":
-		return "Grafana", "grafana", core.ImpactDataExposure, true
-	default:
-		return "", "", "", false
-	}
-}
-
-func identifyPanelFromProxy(upstream, hostHeader string, sockets []socketCandidate, targetID string) (string, string, core.ImpactLevel, bool) {
-	if ai, ok := core.AIServiceForHostname(hostHeader); ok {
-		return ai.Display, ai.Slug, ai.Impact, true
-	}
-	combined := upstream + " " + hostHeader
-	switch {
-	case strings.Contains(combined, "portainer"):
-		return "Portainer", "portainer", core.ImpactRootOrEscape, true
-	case strings.Contains(combined, "coolify"):
-		return "Coolify", "coolify", core.ImpactRootOrEscape, true
-	case strings.Contains(combined, "dokploy"):
-		return "Dokploy", "dokploy", core.ImpactRootOrEscape, true
-	case strings.Contains(combined, "grafana"):
-		return "Grafana", "grafana", core.ImpactDataExposure, true
-	}
-	// Check if upstream points to 127.0.0.1:<port> where <port> is a local panel socket on targetID.
-	for _, s := range sockets {
-		if s.targetID != targetID {
-			continue
-		}
-		portToken := fmt.Sprintf("127.0.0.1:%d", s.port)
-		localhostToken := fmt.Sprintf("localhost:%d", s.port)
-		if strings.Contains(upstream, portToken) || strings.Contains(upstream, localhostToken) {
-			return identifyManagementPanelSocket(s)
-		}
-	}
-	return "", "", "", false
 }
 
 func isProxyRouteBehindTunnel(upstream, hostHeader string, tunnels []core.Fact) bool {
@@ -948,19 +735,6 @@ func isProxyRouteBehindTunnel(upstream, hostHeader string, tunnels []core.Fact) 
 		if (tUp != "" && tUp == upstream) || (tHost != "" && tHost == hostHeader) {
 			return true
 		}
-	}
-	return false
-}
-
-func isMgmtPlaneSocket(s socketCandidate) bool {
-	if isSSHSocket(s) || isWindowsRemoteSocket(s) {
-		return true
-	}
-	if _, _, ok := identifyDatabaseSocket(s); ok {
-		return true
-	}
-	if _, _, _, ok := identifyManagementPanelSocket(s); ok {
-		return true
 	}
 	return false
 }
@@ -1286,36 +1060,4 @@ func strSliceVal(m map[string]any, key string) []string {
 	default:
 		return nil
 	}
-}
-
-// aiServiceForSocket identifies a self-hosted AI service by its service label, process, or unique default port.
-func aiServiceForSocket(s socketCandidate) (core.AIService, bool) {
-	if ai, ok := core.AIServiceBySlug(s.service); ok {
-		return ai, true
-	}
-	return core.AIServiceForProcess(s.process, s.port)
-}
-
-// aiServiceFromContainers maps a published host port to the AI service image of the container publishing it.
-func aiServiceFromContainers(eval core.EvalContext, targetID string, port int) (core.AIService, bool) {
-	for _, cf := range eval.TargetFacts(targetID, "container.runtime") {
-		ai, ok := core.AIServiceForImage(strVal(cf.Data, "image"))
-		if !ok {
-			continue
-		}
-		for _, hp := range core.PublishedHostPorts(strSliceVal(cf.Data, "ports")) {
-			if hp == port {
-				return ai, true
-			}
-		}
-	}
-	return core.AIService{}, false
-}
-
-func isGenericServiceLabel(service string) bool {
-	switch strings.ToLower(strings.TrimSpace(service)) {
-	case "", "http", "https", "http-alt", "https-alt", "tcp-unknown", "unknown":
-		return true
-	}
-	return false
 }
