@@ -1427,9 +1427,9 @@ func correlateIdentityAndSecretPivots(facts []core.Fact, findings []core.Finding
 					dockerUsers = mergeUniqueStrings(dockerUsers, []string{u})
 				}
 			}
-		case strings.Contains(lk, "sudo"):
+		case lk == "host.user": // a rule of host.sudoer may cover a few commands only
 			if np, ok := f.Data["nopasswd"].(bool); ok && np {
-				if u := strFromMap(f.Data, "user", "username", "principal"); u != "" {
+				if u := strFromMap(f.Data, "username"); u != "" {
 					sudoNopasswdUsers = mergeUniqueStrings(sudoNopasswdUsers, []string{u})
 				}
 			}

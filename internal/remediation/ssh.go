@@ -127,6 +127,10 @@ func renderSSHKeysOnly(h *Host, _ core.Finding, _ map[string]string) core.Remedi
 	if h.SSHD == nil {
 		return plan
 	}
+	if h.Init != "systemd" {
+		plan.Before = []core.PlanNote{note("need_systemd")}
+		return plan
+	}
 	if !h.SSHD.PubkeyAuth {
 		plan.Before = []core.PlanNote{note("keys_off")}
 		return plan
@@ -144,10 +148,6 @@ func renderSSHKeysOnly(h *Host, _ core.Finding, _ map[string]string) core.Remedi
 	// Without passwords, a list that asks for a key and something else is no way in.
 	if m := h.SSHD.AuthMethods; m != "" && !slices.Contains(strings.Fields(m), "publickey") {
 		plan.Before = []core.PlanNote{note("auth_methods", "methods", m)}
-		return plan
-	}
-	if h.Init != "systemd" {
-		plan.Before = []core.PlanNote{note("need_systemd")}
 		return plan
 	}
 	plan.Before = []core.PlanNote{note("login_with_key", "login", h.loginAs(admins[0].Name, "-o PasswordAuthentication=no"))}
@@ -244,8 +244,8 @@ func (s *HostSSHD) sshAllows(a HostAccount) bool {
 	return true
 }
 
-// keyAdmins returns the administrators who can log in with an SSH key, with those keys. The keys with the given
-// fingerprints do not count.
+// keyAdmins returns the administrators who can log in with an SSH key, with those keys. Unknown keys, the one that
+// kyuu init made for the audits, and those with the given fingerprints do not count.
 func (h *Host) keyAdmins(without ...string) []HostAccount {
 	if h.SSHD == nil || !h.SSHD.PubkeyAuth {
 		return nil
@@ -258,7 +258,9 @@ func (h *Host) keyAdmins(without ...string) []HostAccount {
 		if a.UID == 0 && (h.SSHD.RootLogin == "no" || h.SSHD.RootLogin == "forced-commands-only") {
 			continue
 		}
-		a.Keys = slices.DeleteFunc(slices.Clone(a.Keys), func(k HostKey) bool { return k.ForcedCommand || slices.Contains(without, k.Fingerprint) })
+		a.Keys = slices.DeleteFunc(slices.Clone(a.Keys), func(k HostKey) bool {
+			return k.ForcedCommand || k.Comment == core.AuditKeyComment || slices.Contains(h.UnknownKeys, k.Fingerprint) || slices.Contains(without, k.Fingerprint)
+		})
 		if len(a.Keys) > 0 {
 			out = append(out, a)
 		}

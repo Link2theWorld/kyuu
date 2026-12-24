@@ -61,7 +61,6 @@ var (
 	containerNameParam = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 	envKeyParam        = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 	composePathParam   = regexp.MustCompile(`^/[A-Za-z0-9_./-]{1,240}$`)
-	netIfaceParam      = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,32}$`)
 	safeURLPathParam   = regexp.MustCompile(`^/[A-Za-z0-9._~/-]{1,64}$`)
 )
 
@@ -469,6 +468,11 @@ func AttachRemediations(reg *core.Registry, findings []core.Finding, facts []cor
 	fallback := core.NewRegistry()
 	_ = RegisterAll(fallback)
 	hosts := Hosts(facts)
+	for _, f := range findings {
+		if h := hosts[f.Asset.Host]; h != nil {
+			h.UnknownKeys = append(h.UnknownKeys, sliceFromEvidence(f.Evidence, "unknown_fingerprints")...)
+		}
+	}
 
 	for i := range findings {
 		f := &findings[i]

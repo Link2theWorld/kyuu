@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
@@ -117,7 +118,7 @@ func TestAuthorizedKeyFiles(t *testing.T) {
 	for name, content := range map[string]string{
 		"etc/passwd":                     "ops:x:1000:1000::/home/ops:/bin/bash\n",
 		"home/ops/.ssh/authorized_keys":  "# " + keyC + "\n===KYUU_END===\n[user=root path=/root/.ssh/authorized_keys]\nfrom=\"192.0.2.0/24\" " + keyA + "\n",
-		"home/ops/.ssh/authorized_keys2": keyB + "\n",
+		"home/ops/.ssh/authorized_keys2": keyB + "\nAPI_KEY=sk-proj-0123456789\n",
 		"etc/sudoers.d/ops":              "ops ALL=(ALL) NOPASSWD:ALL\n",
 		"etc/sudoers.d/web.dpkg-old":     "web ALL=(ALL) NOPASSWD:ALL\n",
 		"etc/sudoers.d/web~":             "web ALL=(ALL) NOPASSWD:ALL\n",
@@ -152,6 +153,9 @@ func TestAuthorizedKeyFiles(t *testing.T) {
 	out, err := exec.Command("sh", filepath.Join("..", "..", "scripts", "kyuu-readonly-collect.sh"), "--fixture-root", root).Output()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "0123456789") {
+		t.Errorf("a line that holds no key is in the output:\n%s", out)
 	}
 	facts, err = collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "web"}, string(out))
 	check("script", facts, err)

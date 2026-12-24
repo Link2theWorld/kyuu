@@ -146,6 +146,25 @@ func TestNamesOfOldAccounts(t *testing.T) {
 	}
 }
 
+// kyuu may log in with an account of a person. Its key there is not unknown, and with no other one there is nothing to register.
+func TestTheKeyOfKyuuItself(t *testing.T) {
+	own := sshKey("deploy", "SHA256:kyuu")
+	facts := append(admin, account("deploy", map[string]any{"sudo_all": true, "has_password": true}), own)
+	if got := judge(t, core.DefaultConfig(), facts...); len(got) != 1 {
+		t.Fatalf("a key that nobody registered: got %v", got)
+	}
+	own.Data["used_by_kyuu"] = true
+	if got := judge(t, core.DefaultConfig(), facts...); len(got) != 0 {
+		t.Errorf("got %v, want nothing", got)
+	}
+	for _, r := range identity.DefaultRules() {
+		found, err := r.Evaluate(context.Background(), core.NewEvalContext([]core.Fact{account("deploy", nil), own}, nil, time.Now()))
+		if err != nil || len(found) > 0 {
+			t.Errorf("without a registered key: %v %+v", err, found)
+		}
+	}
+}
+
 // A key on an account that a rule of its own lets run every command is as good as one of root.
 func TestUnknownKeyOfAnAdministrator(t *testing.T) {
 	for sudo, want := range map[bool]string{true: "orphan_ssh_key_privileged deploy", false: "orphan_ssh_key deploy"} {

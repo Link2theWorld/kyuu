@@ -37,10 +37,9 @@ func (h *Host) addKeyCommand(account string) string {
 		strings.Replace(h.loginAs(account, "-i ~/.ssh/id_ed25519.pub"), "ssh ", "ssh-copy-id ", 1)
 }
 
-// AdminsBesides returns the administrators other than name who can log in, those with a key first. The keys with the
-// given fingerprints do not count.
-func (h *Host) AdminsBesides(name string, without []string) []HostAccount {
-	admins := append(h.keyAdmins(without...), h.passwordAdmins()...)
+// AdminsBesides returns the administrators other than name who can log in, those with a key first.
+func (h *Host) AdminsBesides(name string) []HostAccount {
+	admins := append(h.keyAdmins(), h.passwordAdmins()...)
 	return slices.DeleteFunc(admins, func(a HostAccount) bool { return a.Name == name })
 }
 
@@ -117,13 +116,13 @@ func renderRemoveSSHKey(h *Host, f core.Finding, params map[string]string) core.
 		plan.Before = []core.PlanNote{note("sshd_unread", "command", h.command([]step{run("sshd -T")}))}
 		return plan
 	}
-	if strings.HasPrefix(f.RuleID, "identity.") {
+	if strings.HasPrefix(f.RuleID, "identity.orphan_ssh_key") {
 		plan.Before = whoseKeys(keys, func(key, command string) core.PlanNote {
 			return note("known_key", "key", key, "command", command)
 		})
 	}
 	var change, undo, lock []step
-	if admins := h.keyAdmins(slices.Concat(sliceFromEvidence(f.Evidence, "unknown_fingerprints"), reported)...); len(admins) > 0 {
+	if admins := h.keyAdmins(reported...); len(admins) > 0 {
 		var stay []string
 		for _, a := range admins {
 			for _, k := range a.Keys {
@@ -182,7 +181,7 @@ func renderRemoveSSHKey(h *Host, f core.Finding, params map[string]string) core.
 }
 
 // renderAskForPassword makes sudo ask an account for its password.
-func renderAskForPassword(h *Host, f core.Finding, params map[string]string) core.RemediationPlan {
+func renderAskForPassword(h *Host, _ core.Finding, params map[string]string) core.RemediationPlan {
 	name := params["username"]
 	plan := core.RemediationPlan{Params: map[string]string{"username": name}}
 	account := h.Account(name)
@@ -198,7 +197,7 @@ func renderAskForPassword(h *Host, f core.Finding, params map[string]string) cor
 	switch {
 	case !account.Locked():
 		plan.Before = []core.PlanNote{note("sudo_asks", "account", name, "command", set)}
-	case account.Interactive && len(h.AdminsBesides(name, sliceFromEvidence(f.Evidence, "unknown_fingerprints"))) == 0:
+	case account.Interactive && len(h.AdminsBesides(name)) == 0:
 		plan.Before = []core.PlanNote{note("last_admin", "account", name, "command", set)}
 		return plan
 	default:
@@ -226,7 +225,7 @@ func renderAskForPassword(h *Host, f core.Finding, params map[string]string) cor
 }
 
 // renderDisableAccount disables an account that nobody needs.
-func renderDisableAccount(h *Host, f core.Finding, params map[string]string) core.RemediationPlan {
+func renderDisableAccount(h *Host, _ core.Finding, params map[string]string) core.RemediationPlan {
 	name := params["username"]
 	plan := core.RemediationPlan{Params: map[string]string{"username": name}}
 	if h.Windows && winNameParam.MatchString(name) {
@@ -247,7 +246,7 @@ func renderDisableAccount(h *Host, f core.Finding, params map[string]string) cor
 		plan.Before = []core.PlanNote{note("sshd_unread", "command", h.command([]step{run("sshd -T")}))}
 		return plan
 	}
-	others := h.AdminsBesides(name, sliceFromEvidence(f.Evidence, "unknown_fingerprints"))
+	others := h.AdminsBesides(name)
 	if len(others) == 0 {
 		plan.Before = []core.PlanNote{note("no_other_admin")}
 		return plan

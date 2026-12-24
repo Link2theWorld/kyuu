@@ -257,7 +257,7 @@ func (idx hostIdentityIndex) unneeded(eval core.EvalContext, targetID string) []
 			continue
 		}
 		// Who gets in is only known with the settings of sshd.
-		if a.Admin && h.SSHD != nil && len(h.AdminsBesides(name, idx.unknownKeys(targetID))) == 0 {
+		if a.Admin && h.SSHD != nil && len(h.AdminsBesides(name)) == 0 {
 			continue
 		}
 		out = append(out, u)
@@ -431,7 +431,7 @@ func buildHostIdentityIndex(eval core.EvalContext) hostIdentityIndex {
 
 		idx.authKeys[f.TargetID] = append(idx.authKeys[f.TargetID], rec)
 
-		if isRestrictedCollectorKey(rec, *u, eval.Config) {
+		if used, _ := boolVal(f.Data, "used_by_kyuu"); used || isRestrictedCollectorKey(rec, *u, eval.Config) {
 			continue
 		}
 		if !hasBaseline {
@@ -449,6 +449,9 @@ func buildHostIdentityIndex(eval core.EvalContext) hostIdentityIndex {
 
 	for t := range targetSet {
 		idx.targetIDs = append(idx.targetIDs, t)
+		if h := idx.hosts[t]; h != nil {
+			h.UnknownKeys = idx.unknownKeys(t)
+		}
 	}
 	sort.Strings(idx.targetIDs)
 	return idx
@@ -683,9 +686,6 @@ func evaluateNopasswdSudo(eval core.EvalContext) ([]core.Finding, error) {
 				"sudoers_file": sudoFile,
 				"legacy_name":  legacy,
 			}
-			if unknown := idx.unknownKeys(targetID); len(unknown) > 0 {
-				ev["unknown_fingerprints"] = unknown
-			}
 			if len(u.groups) > 0 {
 				ev["groups"] = u.groups
 			}
@@ -741,7 +741,6 @@ func evaluateLegacyAccounts(eval core.EvalContext) ([]core.Finding, error) {
 
 	for _, targetID := range idx.targetIDs {
 		sshExp := resolveHostSSHExposure(eval, targetID)
-		unknown := idx.unknownKeys(targetID)
 
 		for _, u := range idx.unneeded(eval, targetID) {
 			username := u.username
@@ -776,9 +775,6 @@ func evaluateLegacyAccounts(eval core.EvalContext) ([]core.Finding, error) {
 			location := u.home
 			if location == "" {
 				location = "/etc/passwd"
-			}
-			if len(unknown) > 0 {
-				ev["unknown_fingerprints"] = unknown
 			}
 			assetID := fmt.Sprintf("%s:user:%s", targetID, username)
 			f := core.Finding{
@@ -818,7 +814,6 @@ func evaluateStaleAccounts(eval core.EvalContext) ([]core.Finding, error) {
 
 	for _, targetID := range idx.targetIDs {
 		sshExp := resolveHostSSHExposure(eval, targetID)
-		unknown := idx.unknownKeys(targetID)
 
 		for _, u := range idx.unneeded(eval, targetID) {
 			username := u.username
@@ -863,9 +858,6 @@ func evaluateStaleAccounts(eval core.EvalContext) ([]core.Finding, error) {
 			location := u.home
 			if location == "" {
 				location = "/etc/passwd"
-			}
-			if len(unknown) > 0 {
-				ev["unknown_fingerprints"] = unknown
 			}
 			assetID := fmt.Sprintf("%s:user:%s", targetID, username)
 			f := core.Finding{

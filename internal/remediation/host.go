@@ -34,6 +34,8 @@ type Host struct {
 	OldCollector bool
 	// SudoersDir is true when a file zz-kyuu-<user> in /etc/sudoers.d overrules every other rule of sudo.
 	SudoersDir bool
+	// UnknownKeys holds the fingerprints of the SSH keys that nobody registered. They are no way in for an administrator.
+	UnknownKeys []string
 }
 
 // HostFirewall is the packet filter of the host.

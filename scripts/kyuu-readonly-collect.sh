@@ -123,7 +123,7 @@ emit_authorized_keys() {
         ak_file="$2$ak_path"
         [ -f "$ak_file" ] && [ -r "$ak_file" ] || continue
         echo "[user=${ak_user} path=${ak_path} attr=$(locked "$ak_file") dir_attr=$(locked "$(dirname "$ak_file")")]"
-        awk '/(ssh-|ecdsa-|sk-)/ && !/^[[:space:]]*[#=[]/ { print }' "$ak_file"
+        awk '/(ssh-(rsa|dss|ed25519)|ecdsa-sha2-nistp)/ && !/^[[:space:]]*[#=[]/ { print }' "$ak_file"
     done
 }
 
