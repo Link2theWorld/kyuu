@@ -54,8 +54,8 @@ assert.equal(el.innerHTML, '<b aria-pressed="false"></b>');
 }
 
 // openPage opens app.js on stand-ins for the page and the network. The script before it defines home, the data
-// that the server sends, and hash, the address of the page. The script after it can load new data with refresh
-// and move to the page in location.hash with turn.
+// that the server sends, and hash, the address of the page; globalThis.answers holds what it sends for other
+// addresses. The script after it can load new data with refresh and move to the page in location.hash with turn.
 const openPage = `
 import assert from 'node:assert/strict';
 import { makeT } from './i18n.js';
@@ -78,7 +78,7 @@ globalThis.setInterval = (work) => { refresh = work; };
 let online = true;
 globalThis.fetch = async (path) => {
   if (!online) throw new TypeError('no connection');
-  return { ok: true, json: async () => (path === '/api/v1/home' ? home : { chats: [] }) };
+  return { ok: true, json: async () => (path === '/api/v1/home' ? home : globalThis.answers?.[path] || { chats: [] }) };
 };
 // app.js opens the event stream after its first render.
 await new Promise((drawn) => {
@@ -112,15 +112,7 @@ assert.equal(page.page.innerHTML, 'as the person left it');
 
 // A server that the last audit did not read is never fine, and the page says why it was not read.
 func TestPagesSayWhatWasNotChecked(t *testing.T) {
-	runScript(t, "const homes = "+missedHomes(t)+"; let home = homes.missed; const hash = '#overview';"+openPage+`
-const t = makeT('en');
-const open = async (name, address) => {
-  home = homes[name];
-  await refresh();
-  location.hash = address;
-  turn();
-  return page.page.innerHTML;
-};
+	runScript(t, "const homes = "+missedHomes(t)+"; let home = homes.missed; const hash = '#overview';"+openPage+showPage+`
 for (const [name, address, shown, never] of [
   ['missed', '#overview',
     [t('heroMissedAny', { n: 6 }), 'web-2', t('w:login'), 'web-3', t('w:unreachable'), 'aws:prod', t('w:permission'), 'kyuu audit', '2/5', t('missed'), t('partly'), t('unreadOn', { n: 1 })],
@@ -138,9 +130,82 @@ for (const [name, address, shown, never] of [
   ['unread', '#overview', [t('heroSafe'), t('unreadOn', { n: 1 })], [t('missed'), t('partly')]],
   ['unread', '#assets', [t('unread'), t('u:firewall'), t('ok')], [t('missed')]],
 ]) {
-  const text = await open(name, address);
+  const text = await show(homes[name], address);
   for (const s of shown) assert.ok(text.includes(s), name + ' ' + address + ' lacks "' + s + '"');
   for (const s of never) assert.ok(!text.includes(s), name + ' ' + address + ' shows "' + s + '"');
+}
+`)
+}
+
+// showPage draws the page of the console at an address with the data of home.
+const showPage = `
+const t = makeT('en');
+const show = async (next, address) => {
+  home = next;
+  await refresh();
+  location.hash = address;
+  turn();
+  return page.page.innerHTML;
+};
+`
+
+// A console that can have KYUU audit again has a button for it, where a read-only one shows the command.
+func TestConsoleOffersTheNextCheck(t *testing.T) {
+	runScript(t, "const homes = "+missedHomes(t)+`;
+const can = (d) => ({ ...d, interactive: true, engines: [], audits: { running: false, last: '' } });
+let home = can(homes.missed);
+const hash = '#chat';
+globalThis.answers = {
+  '/api/v1/chats': { chats: [{ id: 'c1', title: 'Check' }] },
+  '/api/v1/chats/c1': { id: 'c1', title: 'Check', agents: {}, messages: [{ k: 'lead', text: { k: 'lFailed' } }] },
+};
+`+openPage+showPage+`
+await new Promise((done) => setTimeout(done)); // the conversation comes after the first drawing
+await refresh();
+const chat = () => page.page.innerHTML + (page.log?.innerHTML || '');
+for (const [name, address] of [['missed', '#overview'], ['stopped', '#overview'], ['never', '#overview'], ['missed', '#assets'], ['stopped', '#chat']]) {
+  await show(can(homes[name]), address);
+  const text = address === '#chat' ? chat() : page.page.innerHTML;
+  if (address !== '#assets') assert.ok(text.includes('data-audit'), name + ' ' + address + ' has no button');
+  assert.ok(!text.includes('kyuu audit'), name + ' ' + address + ' sends the person to a terminal');
+}
+assert.ok((await show(can(homes.missed), '#assets')).includes(t('inTerminal')), 'the reason without copy is nowhere');
+await show({ ...can(homes.stopped), audits: null }, '#chat');
+assert.match(chat(), /<pre class="mono">kyuu audit<\/pre>/, 'a KYUU without servers cannot audit');
+`)
+}
+
+// The score is an average. It does not call a server strong that has something to fix now.
+func TestScoreIsNotStrongWithAnUrgentProblem(t *testing.T) {
+	runScript(t, "const homes = "+missedHomes(t)+`;
+let home = homes.unread;
+const hash = '#overview';
+`+openPage+showPage+`
+const fine = { ...homes.unread, score: 95 };
+assert.ok((await show(fine, '#overview')).includes(t('scoreHigh')));
+assert.ok((await show(fine, '#protection')).includes('stroke="var(--good)"'));
+const urgent = { ...fine, alerts: homes.urgent.alerts };
+assert.equal(urgent.alerts[0].u, 'now');
+const intruded = { ...fine, intrusions: [{ id: 'i1', count: 1, host: 'web-1', ip: '192.0.2.1', cc: '', at: '2026-06-01T10:00:00Z', decoy: 'dEnv', file: '.env', steps: [false, false, false, false] }] };
+for (const d of [urgent, intruded]) {
+  assert.ok(!(await show(d, '#overview')).includes(t('scoreHigh')));
+  assert.ok(!(await show(d, '#protection')).includes('stroke="var(--good)"'));
+}
+`)
+}
+
+// The page shows how to turn on approvals. It never recommends to block without asking.
+func TestBlockingHintStopsAtApproval(t *testing.T) {
+	runScript(t, "const homes = "+missedHomes(t)+`;
+let home = homes.unread;
+const hash = '#protection';
+`+openPage+showPage+`
+for (const [interactive, enabled, limit, hint] of [
+  [true, false, 'auto', true], [true, true, 'observe', true], [true, true, 'approve_only', false], [true, true, 'auto', false], [false, true, 'observe', false],
+]) {
+  const text = await show({ ...homes.unread, interactive, blocking: { enabled, limit, mode: 'observe' } }, '#protection');
+  assert.equal(text.includes('enforcement:\n  mode: approve_only'), hint, limit + ' ' + interactive);
+  assert.ok(!text.includes('mode: auto'), limit + ' recommends automatic blocking');
 }
 `)
 }

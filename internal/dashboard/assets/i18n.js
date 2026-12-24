@@ -185,7 +185,6 @@ const T = {
   'u:inside': ['服务器内部', 'Inside the server', '서버 내부', 'サーバーの内部'],
   'u:other': ['其他内容', 'Other parts', '기타 항목', 'その他の項目'],
 
-  noScore: ['还没评分', 'No score yet', '아직 점수가 없습니다', 'スコアはまだありません'],
   unknownPlace: ['未知地区', 'Unknown', '알 수 없는 지역', '地域不明'],
   more: ['还有 {n} 个', '{n} more', '{n}개 더 보기', 'ほか {n} 件'],
   others: ['其他入侵', 'Other intrusions', '다른 침입', 'ほかの侵入'],
@@ -327,7 +326,7 @@ const T = {
   lRest: ['其余的没有发现问题。', 'No problems found on the rest.', '나머지에서는 문제가 없습니다.', 'ほかに問題は見つかっていません。'],
   lNone: ['还没有体检过。', 'Nothing was checked yet.', '아직 점검한 적이 없습니다.', 'まだ点検していません。'],
   lFirst: ['正在做第一次体检，还没有结果。', 'The first check is still running. No results yet.', '첫 점검 중입니다. 아직 결과가 없습니다.', '最初の点検中です。結果はまだありません。'],
-  lFailed: ['上次体检没有完成，运行 kyuu audit 看原因。', 'The last check did not finish. Run kyuu audit for the reason.', '지난 점검을 완료하지 못했습니다. kyuu audit를 실행해 원인을 확인하세요.', '前回の点検が完了しませんでした。kyuu audit で原因を確認してください。'],
+  lFailed: ['上次体检没有完成。', 'The last check did not finish.', '지난 점검을 완료하지 못했습니다.', '前回の点検が完了しませんでした。'],
   lFix: ['在 {host} 上运行这些命令。', 'Run these commands on {host}.', '{host}에서 다음 명령을 실행하세요.', '{host} で次のコマンドを実行してください。'],
 };
 

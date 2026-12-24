@@ -396,7 +396,7 @@ Open WebUI and LiteLLM actions use the admin keys in `enforcement.ai_apps`. Open
 
 ```yaml
 enforcement:
-  mode: auto            # auto, approve_only, observe, dry_run
+  mode: approve_only    # observe, dry_run, approve_only, auto
   rules:
     ask: ["block_source(*)"]
     deny: ["restrict_service_port(open-webui@gpu-01)"]

@@ -3,7 +3,7 @@ import { alertCopy } from './alerts.js';
 import { createChat } from './chat.js';
 import { html, put } from './html.js';
 import { icon, mark } from './icons.js';
-import { api, auditButton, command, copyNear, firstLang, firstTheme, isNew, keepFocus, languages, menu as choices, missed, missedTitle, named, nameList, onNews, openIntrusion, pick, plan, saved, showTip, showTips, story, themes, unsure, whyMissed } from './page.js';
+import { api, auditButton, canAudit, command, copyNear, firstLang, firstTheme, isNew, keepFocus, languages, menu as choices, missed, missedTitle, named, nameList, onNews, openIntrusion, pick, plan, saved, showTip, showTips, story, themes, unsure, whyMissed } from './page.js';
 
 const $ = (id) => document.getElementById(id);
 const PAGES = ['overview', 'chat', 'intrusions', 'alerts', 'assets', 'protection'];
@@ -88,6 +88,7 @@ const menu = (id, ...rest) => choices(ui.menu === id, id, ...rest);
 const chat = createChat({
   api, icon, mark, copy, alertById, when, reason,
   plan: (a, title) => plan(t, a, title),
+  again: () => auditButton(t, d, 'btn small') || command(t, 'audit', d.commands.audit),
   onChange: () => {
     if (ui.page !== 'chat') return side();
     chat.repaint($);
@@ -125,14 +126,19 @@ function split(c) {
 }
 const splitLegend = (c) => html`<div class="legend">${URGENCY.map((u) => html`<span><i class="dot ${u}"></i>${t(u)} <b>${c[u]}</b></span>`)}</div>`;
 
-function gauge(score) {
-  if (score === null) return html`<div class="empty">${icon('protection', 44, 1.6)}${t('notChecked')}</div>`;
+// The score is an average: with a high one, a server can still have something to fix now.
+const verdict = () => (d.score < 80 ? ['soon', 'scoreLow']
+  : d.intrusion ? ['intr', 'hacked']
+    : d.alerts.some((a) => a.u === 'now') ? ['now', 'now']
+      : unsure(d) ? ['', unsure(d)] : ['good', 'scoreHigh']);
+function gauge() {
+  if (d.score === null) return html`<div class="empty">${icon('protection', 44, 1.6)}${t('notChecked')}</div>`;
   // 270 degree arc, pathLength 100.
   const arc = 'M42.300 157.700A81.500 81.500 0 1 1 157.700 157.700';
-  const color = score < 80 ? 'var(--soon)' : unsure(d) ? 'var(--later)' : 'var(--good)';
+  const [tone] = verdict();
   return html`<div class="gauge"><svg viewBox="0 0 200 178" fill="none" stroke-width="15" stroke-linecap="round" aria-hidden="true">
-    <path d="${arc}" stroke="var(--inset)"/><path d="${arc}" stroke="${color}" pathLength="100" stroke-dasharray="${score} 200"/></svg>
-    <div class="gauge-in"><b>${score}</b><span class="muted">/ 100</span></div></div>`;
+    <path d="${arc}" stroke="var(--inset)"/><path d="${arc}" stroke="var(--${tone || 'later'})" pathLength="100" stroke-dasharray="${d.score} 200"/></svg>
+    <div class="gauge-in"><b>${d.score}</b><span class="muted">/ 100</span></div></div>`;
 }
 const meters = () =>
   html`<div class="meters">${d.laws.map((s, i) => html`<div class="meter"><span>${t(`law${i + 1}`)}</span>${s === null ? html`<span class="muted">${t('notChecked')}</span>` : html`<b class="num">${s}</b>`}<div class="track">${s === null ? '' : html`<i class="${s >= 80 ? 'good' : ''}" data-w="${s}"></i>`}</div></div>`)}</div>`;
@@ -179,6 +185,7 @@ const sources = () => {
 const levelsLink = (cls = '') => (d.intrusion ? '' : html`<a class="${cls}" href="/levels">${icon('flag', 21)}<span>${t('levels')}</span></a>`);
 
 const count = (n) => n || (unsure(d) ? '–' : 0);
+const nextCheck = (heading) => (canAudit(d) ? html`<div class="hero-foot">${auditButton(t, d, 'btn')}</div>` : command(t, 'audit', d.commands.audit, heading));
 function hero() {
   const urgent = d.alerts.filter((a) => a.u !== 'later').length;
   if (d.intrusion) {
@@ -195,7 +202,7 @@ function hero() {
   }
   if (d.audit === 'running') return html`<section class="card hero safe c8"><div class="hero-line">${icon('assets', 40, 2, 'beat')}<h2>${t('firstCheck')}</h2></div></section>`;
   if (d.audit === 'failed') {
-    return html`<section class="card hero risk c8"><div class="hero-line">${icon('warn', 40, 2)}<h2>${t('firstCheckFailed')}</h2></div>${command(t, 'audit', d.commands.audit, t('seeWhy'))}</section>`;
+    return html`<section class="card hero risk c8"><div><div class="hero-line">${icon('warn', 40, 2)}<h2>${t('firstCheckFailed')}</h2></div>${canAudit(d) ? html`<p>${t('inTerminal')}</p>` : ''}</div>${nextCheck(t('seeWhy'))}</section>`;
   }
   if (missed(d).length) return missedHero();
   if (!d.servers.length) {
@@ -216,7 +223,7 @@ const noAlerts = () => (unsure(d)
   : html`<div class="empty">${icon('okRing', 44, 1.6)}${t('noAlerts')}</div>`);
 const scorePill = () => {
   if (d.score === null) return '';
-  const [tone, key] = d.score < 80 ? ['soon', 'scoreLow'] : unsure(d) ? ['', unsure(d)] : ['good', 'scoreHigh'];
+  const [tone, key] = verdict();
   return html`<span class="pill ${tone}">${t(key)}</span>`;
 };
 
@@ -228,7 +235,7 @@ function missedHero() {
   const list = missed(d);
   return html`<section class="card hero risk c8"><div class="hero-line">${icon('warn', 40, 2)}<h2>${missedTitle(t, d)}</h2></div>
     <div><div class="tiles">${list.slice(0, MAX_TILES).map((m) => html`<a class="tile" href="#assets"><span class="tile-top">${icon(m.kind ? 'globe' : 'assets', 24)}<i class="dot miss"></i></span><b>${m.id}</b><span class="sub muted">${whyMissed(t, d, m)}</span></a>`)}</div>${more(list.length - MAX_TILES, 'assets')}</div>
-    ${command(t, 'audit', d.commands.audit, d.audit ? '' : t('seeWhy'))}</section>`;
+    ${nextCheck(d.audit ? '' : t('seeWhy'))}</section>`;
 }
 // One line with what the numbers above it leave out. The status card names the misses unless it has something urgent.
 function gapLine(names) {
@@ -251,7 +258,7 @@ const VIEWS = {
     const c = countBy(d.alerts);
     const recent = d.intrusions[0];
     return html`<div class="grid">${hero()}
-      <a class="card c4" href="#protection"><div class="score">${gauge(d.score)}<b>${t('score')}</b>${scorePill()}</div></a>
+      <a class="card c4" href="#protection"><div class="score">${gauge()}<b>${t('score')}</b>${scorePill()}</div></a>
       ${gapLine(d.intrusion || d.alerts.some((a) => a.u !== 'later'))}
       <section class="card c4">${head('intrusions', t('intrusions'), 'intrusions', probeLegend())}<p class="big">${d.intrusions.length}<small>${recent ? when(recent.at) : t('noIntrusion')}</small></p><br>${hours()}</section>
       <section class="card c4">${head('alerts', t('alerts'), 'alerts')}<p class="big">${count(d.alerts.length)}</p><br>${d.alerts.length ? html`${split(c)}<br>${splitLegend(c)}` : unsure(d) ? html`<span class="pill">${t(unsure(d))}</span>` : html`<span class="pill good">${t('noAlerts')}</span>`}</section>
@@ -320,7 +327,7 @@ const VIEWS = {
     const pending = d.actions.filter((a) => a.status === 'pending');
     const active = d.actions.filter((a) => a.status === 'active');
     const list = (ic, k, rows) => html`<section class="card c6">${head(ic, t(k), '', html`<b class="go-end num">${rows.length}</b>`)}${rows.length ? html`<div class="acts">${rows.map((a) => chat.action(a))}</div>` : html`<p class="muted">${t('none')}</p>`}</section>`;
-    return html`<div class="grid"><section class="card c4"><div class="score">${gauge(d.score)}<b>${t('score')}</b><span class="muted">${t('checked', { n })}</span></div></section>
+    return html`<div class="grid"><section class="card c4"><div class="score">${gauge()}<b>${t('score')}</b><span class="muted">${t('checked', { n })}</span></div></section>
       <section class="card c8">${head('protection', t('sixAreas'))}${meters()}</section>
       ${gapLine(true)}
       <section class="card c12">${head('block', t('blocking'), '', d.interactive ? '' : html`<span class="pill go-end">${t('readOnly')}</span>`)}<div class="segs">${modes().map(seg)}</div>${modeHint()}</section>
@@ -336,8 +343,8 @@ const modes = () => {
   const limit = d.blocking.enabled ? Math.max(0, order.indexOf(d.blocking.limit)) : 0;
   return order.map((mode, i) => ({ mode, key: MODES[mode], off: !d.interactive || i > limit }));
 };
-const modeHint = () => (d.interactive && modes().some((m) => m.off)
-  ? html`<div class="cmd hint"><h3>${t('modeLimit')}</h3><pre class="mono">enforcement:\n  mode: auto</pre></div>` : '');
+const modeHint = () => (d.interactive && modes().every((m) => m.off || m.mode === 'observe')
+  ? html`<div class="cmd hint"><h3>${t('modeLimit')}</h3><pre class="mono">enforcement:\n  mode: approve_only</pre></div>` : '');
 const modeMenu = () => menu('mode', html`${icon('protection', 17)}${t(MODES[d.blocking.mode] || 'mWatch')}`, t('blocking'), modes().map((m) => ({ attr: html`data-mode="${m.mode}"${m.off ? ' disabled' : ''}`, label: t(m.key), note: m.off ? 'kyuu.yaml' : '', on: d.blocking.mode === m.mode })));
 const ENGINE_NAME = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', ollama: 'Ollama' };
 const ENGINE_NOTE = { ready: 'aiReady', set: 'aiSet', missing: 'aiMissing', local: 'aiLocal', key: 'aiKey', none: 'aiNone' };
