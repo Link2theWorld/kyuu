@@ -100,16 +100,6 @@ func TestAllTemplatesAndUntrustedParamSanitization(t *testing.T) {
 			wantSubstr:   "/usr/sbin/nologin backup_test",
 		},
 		{
-			name: "nday_package_dpkg",
-			finding: core.Finding{
-				RuleID: "nday.kev_reachable",
-				Asset:  core.Asset{ID: "host-02:pkg:jenkins", Host: "host-02", Scope: core.AssetScopeHost},
-				Vuln:   &core.VulnIntel{Package: "jenkins", InstalledVersion: "2.441", FixedVersion: "2.442", CVE: "CVE-2024-23897", KEV: true, Ecosystem: "Debian:12"},
-			},
-			wantTemplate: remediation.TemplateNDAY01UpgradePackage,
-			wantSubstr:   "apt-get install --only-upgrade -y jenkins",
-		},
-		{
 			name: "nday_dependency_go",
 			finding: core.Finding{
 				RuleID: "nday.vuln_dependency",

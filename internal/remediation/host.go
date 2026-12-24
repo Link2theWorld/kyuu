@@ -3,6 +3,7 @@ package remediation
 import (
 	"cmp"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ type Host struct {
 	Init       string // systemd, openrc, or "" when not read
 	Firewall   HostFirewall
 	SSHD       *HostSSHD // nil when not read
+	SSHDError  string    // what sshd says about settings that it does not accept
 	Tunnels    []HostTunnel
 	Networks   []HostNetwork
 	Sockets    []HostSocket
@@ -149,6 +151,9 @@ type ComposeLine struct {
 	Text string
 }
 
+// reSSHDError matches what the audit notes when sshd names a line of its settings in place of printing them.
+var reSSHDError = regexp.MustCompile(`^sshd: (/.*) \(sshd -T\)$`)
+
 // Hosts builds the hosts that facts describe, by target ID. Hosts seen only from the outside are left out.
 func Hosts(facts []core.Fact) map[string]*Host {
 	hosts := map[string]*Host{}
@@ -170,6 +175,11 @@ func Hosts(facts []core.Fact) map[string]*Host {
 			h.OS, h.Version = strings.ToLower(factStr(f, "os_id")), factStr(f, "os_version")
 			h.Address = cmp.Or(h.Address, factStr(f, "public_ip"))
 			h.Windows = strings.EqualFold(factStr(f, "platform"), core.PlatformWindows) || h.OS == core.PlatformWindows
+			for _, unread := range factList(f, core.HostMetaUnread) {
+				if m := reSSHDError.FindStringSubmatch(unread); m != nil {
+					h.SSHDError = m[1]
+				}
+			}
 		case "host.services":
 			h := at(f)
 			h.Init, h.Tools, h.Paths = factStr(f, "init"), factList(f, "tools"), factList(f, "paths")

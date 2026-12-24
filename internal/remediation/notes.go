@@ -26,6 +26,21 @@ var notes = map[string]string{
 	"tried":             "Tried on {systems}",
 	"not_tried":         "Not tried on {system}",
 	"behind_proxy":      "The site {name} in {file} passes visitors on to it. Closing its port does not change that.",
+	"no_undo":           "The old version cannot be brought back.",
+	"services_restart":  "Restarted, and unreachable for a few seconds: {services}",
+	"restart_server":    "Restart the server. Programs that run now use the old version until then.",
+	"restart_for":       "Restart the server when it suits you. These use the old version until then: {services}",
+	"containers_stop":   "Docker restarts, and these containers stop with it: {containers}",
+	"containers_start":  "Start the containers that do not come back by themselves: {command}",
+	"second_login":      "Leave this window open. Check in another one that you can still log in: {login}",
+	"sshd_broken":       "The settings of sshd have an error: {error}. The update restarts sshd, and after that nobody can log in. Correct the error, then run kyuu audit again.",
+	"held_apt":          "This server holds {packages} back from updates. Release them, then run kyuu audit again: {command}",
+	"held_dnf":          "This server holds {packages} back from updates. Delete the entry in /etc/dnf/plugins/versionlock.list, or under excludepkgs in /etc/dnf/dnf.conf, then run kyuu audit again.",
+	"not_offered":       "{package} is fixed in {fixed}. The package sources of this server have {offered} at most. Add the source of the security updates in /etc/apt, or move to a release that still gets updates, then run kyuu audit again.",
+	"kernel_waits":      "The fixed kernel {version} is installed. The server uses it after a restart.",
+	"no_fix_yet":        "There is no fixed version of {package} yet. Until there is one, close port {port} to the internet.",
+	"image_update":      "{package} runs in the container {name}. Where the container is defined, set the image to version {fixed} or later, then create the container again.",
+	"update_by_hand":    "Update {package} to {fixed} or later the way it was installed.",
 }
 
 // Notes returns the sentences that plans use, by code.

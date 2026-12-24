@@ -99,7 +99,7 @@ func BuiltinTemplates() []core.RemediationTemplate {
 		dynamicTemplate{id: TemplateID01RemoveOrphanSSHKey, render: renderRemoveSSHKey},
 		dynamicTemplate{id: TemplateID02RevokeNopasswdSudo, render: renderRevokeNopasswdSudo},
 		dynamicTemplate{id: TemplateID03DisableLegacyAccount, render: renderDisableAccount},
-		dynamicTemplate{id: TemplateNDAY01UpgradePackage, render: renderUpgradePackage},
+		hostTemplate{id: TemplateNDAY01UpgradePackage, render: renderUpgradePackage},
 		dynamicTemplate{id: TemplateNDAY02UpgradeDependency, render: renderUpgradeDependency},
 		dynamicTemplate{id: TemplateProxyRejectBareIPTLS, render: renderRejectBareIPTLS},
 		dynamicTemplate{id: TemplateProxyUniformErrorEnvelope, render: renderUniformErrors},
