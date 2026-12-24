@@ -47,6 +47,7 @@ type ReadOnlyStore interface {
 	ListFacts(ctx context.Context, targetID, kind string) ([]core.Fact, error)
 	ListTraps(ctx context.Context, tier core.TrapTier, activeOnly bool) ([]core.IssuedTrap, error)
 	ListTrapEvents(ctx context.Context, filter store.TrapEventFilter) ([]core.TrapTriggerEvent, error)
+	Coverage(ctx context.Context) (core.Coverage, error)
 }
 
 // ReadOnlyEnforcementStore is an optional narrow read-only interface for inspecting enforcement records
@@ -479,7 +480,7 @@ func (s *Server) handleInitialize(rawParams json.RawMessage) (InitializeResult, 
 			Name:    ServerName,
 			Version: ServerVersion,
 		},
-		Instructions: "KYUU read-only security query server. Outputs apply semantic placeholder redaction and secret stripping. Write actions are not available.",
+		Instructions: "KYUU read-only security query server. Outputs apply semantic placeholder redaction and secret stripping. Write actions are not available. The coverage field lists what the last audit did not check.",
 	}, nil
 }
 
@@ -558,6 +559,16 @@ func (s *Server) toolErrorResult(ctx context.Context, msg string) (CallToolResul
 		Content: []ToolContent{{Type: "text", Text: text}},
 		IsError: true,
 	}, nil
+}
+
+// coverage returns what the stored results behind an answer miss. A non-empty host narrows it to that host.
+func (s *Server) coverage(ctx context.Context, host string) (core.Coverage, error) {
+	cov, err := s.cfg.ReadDB.Coverage(ctx)
+	if err != nil || host == "" {
+		return cov, err
+	}
+	facts, err := s.cfg.ReadDB.ListFacts(ctx, host, "")
+	return cov.ForHosts([]string{host}, func(string) bool { return len(facts) > 0 }), err
 }
 
 func (s *Server) toolSuccessResult(ctx context.Context, payload map[string]any) (CallToolResult, *RPCError) {
@@ -656,12 +667,17 @@ func (s *Server) callListFindings(ctx context.Context, rawArgs json.RawMessage) 
 	for _, f := range selected {
 		views = append(views, redactFindingForMCP(s.redactor, f))
 	}
+	cov, err := s.coverage(ctx, resolvedHost)
+	if err != nil {
+		return s.toolErrorResult(ctx, "Failed to query audit coverage")
+	}
 
 	return s.toolSuccessResult(ctx, map[string]any{
 		"total_matched": totalMatched,
 		"returned":      len(views),
 		"top_push_only": args.TopPushOnly,
 		"findings":      views,
+		"coverage":      redactCoverageForMCP(s.redactor, cov),
 	})
 }
 
@@ -724,9 +740,15 @@ func (s *Server) callZeroTrustScore(ctx context.Context, rawArgs json.RawMessage
 		zt = evaluateZeroTrustFromStore(ctx, facts, findings, s.nowUTC())
 	}
 
+	cov, err := s.coverage(ctx, resolvedHost)
+	if err != nil {
+		return s.toolErrorResult(ctx, "Failed to query audit coverage")
+	}
+
 	view := redactZeroTrustForMCP(s.redactor, zt)
 	return s.toolSuccessResult(ctx, map[string]any{
 		"zero_trust": view,
+		"coverage":   redactCoverageForMCP(s.redactor, cov),
 	})
 }
 
@@ -1088,11 +1110,22 @@ func (s *Server) callEgressSummary(ctx context.Context, rawArgs json.RawMessage)
 		findingViews = append(findingViews, redactFindingForMCP(s.redactor, f))
 	}
 
+	cov, err := s.coverage(ctx, resolvedHost)
+	if err != nil {
+		return s.toolErrorResult(ctx, "Failed to query audit coverage")
+	}
+	for _, fact := range allFacts {
+		if fact.Kind == "host.meta" && hostsByID[fact.TargetID] == nil {
+			cov.Unread = append(cov.Unread, core.UnreadPart{TargetID: fact.TargetID, Part: "outbound traffic"})
+		}
+	}
+
 	return s.toolSuccessResult(ctx, map[string]any{
 		"unrestricted_host_count": unrestrictedCount,
 		"anomalous_finding_count": len(findingViews),
 		"host_policies":           policyViews,
 		"anomalous_findings":      findingViews,
+		"coverage":                redactCoverageForMCP(s.redactor, cov),
 	})
 }
 
@@ -1162,6 +1195,9 @@ func (s *Server) callAsk(ctx context.Context, rawArgs json.RawMessage) (CallTool
 		"finding_count": len(findingViews),
 		"findings":      findingViews,
 		"matched_facts": factViews,
+		"coverage": redactCoverageForMCP(s.redactor, core.Coverage{
+			Audited: res.Audited, FailedSources: res.FailedSources, Unread: res.Unread,
+		}),
 	})
 }
 
@@ -1426,12 +1462,18 @@ func (s *Server) callAssetGraph(ctx context.Context, rawArgs json.RawMessage) (C
 		graph = graph.Filter(filterOpts)
 	}
 
+	cov, err := s.coverage(ctx, filterOpts.Host)
+	if err != nil {
+		return s.toolErrorResult(ctx, "Failed to query audit coverage")
+	}
+
 	nodes, edges, stats := redactTopologyGraphForMCP(s.redactor, graph)
 	return s.toolSuccessResult(ctx, map[string]any{
 		"generated_at": graph.GeneratedAt.UTC().Format(time.RFC3339),
 		"stats":        stats,
 		"nodes":        nodes,
 		"edges":        edges,
+		"coverage":     redactCoverageForMCP(s.redactor, cov),
 	})
 }
 

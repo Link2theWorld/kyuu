@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"slices"
 	"strings"
 )
 
@@ -61,6 +62,36 @@ type Coverage struct {
 	Audited       bool // an audit stored something
 	FailedSources []SourceFailure
 	Unread        []UnreadPart
+}
+
+// ForHosts narrows c to the named hosts. A host that has no stored results counts as a failed source.
+func (c Coverage) ForHosts(hosts []string, stored func(host string) bool) Coverage {
+	if !c.Audited {
+		return c
+	}
+	named := func(id string) bool {
+		return slices.ContainsFunc(hosts, func(h string) bool { return strings.EqualFold(h, id) })
+	}
+	out := Coverage{Audited: true}
+	for _, f := range c.FailedSources {
+		if f.Kind != SourceKindTarget || named(f.ID) {
+			out.FailedSources = append(out.FailedSources, f)
+		}
+	}
+	for _, h := range hosts {
+		listed := slices.ContainsFunc(out.FailedSources, func(f SourceFailure) bool {
+			return f.Kind == SourceKindTarget && strings.EqualFold(f.ID, h)
+		})
+		if !listed && !stored(h) {
+			out.FailedSources = append(out.FailedSources, NewSourceFailure(SourceKindTarget, h, "", errors.New("no audit results")))
+		}
+	}
+	for _, u := range c.Unread {
+		if named(u.TargetID) {
+			out.Unread = append(out.Unread, u)
+		}
+	}
+	return out
 }
 
 // HostMetaUnreached says in the Data of a host.meta fact why an outside view saw nothing of the host. It is

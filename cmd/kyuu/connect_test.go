@@ -9,6 +9,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/store"
 )
 
 func TestConnectUsesNativeManagersAndNoSecrets(t *testing.T) {
@@ -70,6 +73,16 @@ func TestAskCLIOverrideAndNoLLM(t *testing.T) {
 	settings := "storage:\n  db_path: " + filepath.Join(dir, "db") + "\n  vault_path: " + filepath.Join(dir, "vault") +
 		"\nllm:\n  provider: openai\n  model: api-only\n  api_key_vault_ref: fixture-key\n"
 	if err := os.WriteFile(config, []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertFacts(context.Background(), []core.Fact{core.NewFact("ssh", "host-01", "host.meta", "meta", nil)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
 	const script = `#!/bin/sh

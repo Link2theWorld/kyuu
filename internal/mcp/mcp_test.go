@@ -763,7 +763,7 @@ func TestMCPStdioDualFramingAndLocalHTTPTransport(t *testing.T) {
 	}
 }
 
-// minimalReadOnlyMock proves at compile time that mcp.Server requires ONLY the 5 narrow read-only query methods.
+// minimalReadOnlyMock proves at compile time that mcp.Server requires ONLY the 6 narrow read-only query methods.
 type minimalReadOnlyMock struct {
 	findings []core.Finding
 }
@@ -792,6 +792,10 @@ func (m *minimalReadOnlyMock) ListTraps(_ context.Context, _ core.TrapTier, _ bo
 
 func (m *minimalReadOnlyMock) ListTrapEvents(_ context.Context, _ store.TrapEventFilter) ([]core.TrapTriggerEvent, error) {
 	return nil, nil
+}
+
+func (m *minimalReadOnlyMock) Coverage(_ context.Context) (core.Coverage, error) {
+	return core.Coverage{Audited: true}, nil
 }
 
 func TestMCPFiltersBatchAndMinimalReadOnlyProvider(t *testing.T) {

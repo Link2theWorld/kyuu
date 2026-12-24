@@ -669,7 +669,8 @@ func RunShow(ctx context.Context, g GlobalOptions, opts ShowOptions) (*core.Find
 	return &displayFinding, nil
 }
 
-// RunAsk executes a strictly read-only natural language query via llm.AskEngine.
+// RunAsk executes a strictly read-only natural language query via llm.AskEngine. An answer that misses
+// sources comes with a *PartialAuditError.
 func RunAsk(ctx context.Context, g GlobalOptions, opts AskOptions) (llm.AskResult, error) {
 	if strings.TrimSpace(opts.Query) == "" {
 		return llm.AskResult{ReadOnly: true}, llm.ErrEmptyQuery
@@ -739,14 +740,20 @@ func RunAsk(ctx context.Context, g GlobalOptions, opts AskOptions) (llm.AskResul
 			return res, err
 		}
 		_, _ = g.stdout().Write(buf.Bytes())
-		return res, nil
+	} else if res.Audited {
+		renderer := NewRenderer(g, false)
+		_, _ = fmt.Fprintf(g.stdout(), " %s\n", res.Summary)
+		_, _ = fmt.Fprint(g.stdout(), renderer.RenderSourceFailures(res.FailedSources), renderer.RenderUnread(res.Unread))
+		for _, f := range res.Findings {
+			_, _ = fmt.Fprintln(g.stdout())
+			_, _ = fmt.Fprintln(g.stdout(), renderer.RenderFindingCard(f))
+		}
 	}
-
-	renderer := NewRenderer(g, false)
-	_, _ = fmt.Fprintf(g.stdout(), " %s\n", res.Summary)
-	for _, f := range res.Findings {
-		_, _ = fmt.Fprintln(g.stdout())
-		_, _ = fmt.Fprintln(g.stdout(), renderer.RenderFindingCard(f))
+	switch {
+	case !res.Audited:
+		return res, errors.New("app: no audit results; run kyuu audit first")
+	case len(res.FailedSources) > 0:
+		return res, &PartialAuditError{Failed: res.FailedSources}
 	}
 	return res, nil
 }
