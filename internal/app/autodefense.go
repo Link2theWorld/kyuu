@@ -436,6 +436,7 @@ func anomalyBundleToAgentSummary(b anomaly.AnomalyEvidenceBundle) agents.Anomaly
 		FirstSeen:          b.FirstSeen,
 		LastSeen:           b.LastSeen,
 		Summary:            b.Summary,
+		AskFirst:           b.AskFirst,
 	}
 }
 
