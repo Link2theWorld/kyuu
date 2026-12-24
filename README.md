@@ -25,7 +25,7 @@
 
 ---
 
-**Low-cost defense that forces attackers to pay far more.** Built for solo developers, site owners, homelab operators, and lean engineering teams without a dedicated security engineer.
+**Read-only checks that put the problems attackers can reach first, with the commands that fix them.** Built for solo developers, site owners, homelab operators, and lean engineering teams without a dedicated security engineer.
 
 KYUU inspects Linux and Windows servers, VPS instances, Docker hosts, Coolify/Dokploy/Portainer stacks, self-hosted AI services, Kubernetes clusters, cloud accounts, identity providers, and Active Directory over **read-only SSH and read-only APIs**. It ranks the N-day vulnerabilities that are actually reachable, finds orphan SSH keys and offboarded users, scores pragmatic Zero Trust across 6 concrete laws, drafts outbound egress allowlists, plants two-tier canary traps, traps automated scanners in an isolated AI tarpit, and seals Ed25519-signed DFIR evidence bundles. With a separate write identity, it blocks exposed AI service ports, out-of-band egress, and addresses that use internal decoys, and disables backdoored Open WebUI tools and LiteLLM keys; every action can be rolled back.
 
@@ -183,21 +183,21 @@ Read the full threat mapping and deployment guide in [docs/AGENTIC_DEFENSE.md](d
 
 KYUU is built on an analysis of public security incidents since 2024 and of attacks against self-hosted AI infrastructure (LLM gateways, chat UIs, model servers, MCP tooling) collected by the author's own sensors, including automated and agent-like sources. Automated scanners and autonomous agents find these services within minutes, and leaked credentials are tried within seconds, often from a different network than the one that found them. Each KYUU capability targets one step of that chain and makes it more expensive for the attacker. The experimental tarpit is aimed at automated and agentic clients: it feeds them fake admin panels, endless pagination, and MFA loops, with a hard daily cap on LLM tokens.
 
-## Why cost asymmetry
+## What it takes, and what it costs an attacker
 
 Automated scanners and AI penetration agents probe public infrastructure at near-zero marginal cost. Solo operators and small teams rarely have the budget for commercial vulnerability platforms or the time to operate multi-node ELK, Wazuh, and SIEM clusters.
 
-Borrowing from cryptography, where encryption is cheap and brute-force recovery is expensive, every KYUU capability enforces an asymmetric cost ratio:
+KYUU favours measures that take little effort to run and that an attacker has to work around. The table says what each one takes and what it stops. It puts no number on either:
 
-| Capability | Defender effort | Cost imposed on the attacker |
+| Capability | What you do | What it does to an attacker |
 |---|---|---|
-| **Exposure reduction** | Run one audit and move exposed ports behind Tailscale or Cloudflare Tunnel | Automated sweeps lose direct entry points and must shift to higher-cost paths |
-| **Reachable N-day patching** | Fix only the Top 5 reachable vulnerabilities (OSV distro backports + CISA KEV + EPSS) | Public one-click exploit scripts fail against internet-facing services |
+| **Exposure reduction** | Run one audit and move exposed ports behind Tailscale or Cloudflare Tunnel | Automated sweeps no longer reach those ports and have to find another way in |
+| **Reachable N-day patching** | Fix only the Top 5 reachable vulnerabilities (OSV distro backports + CISA KEV + EPSS) | Public exploit scripts for these vulnerabilities no longer work |
 | **Shadow account & key audit** | Automated diff against GitHub/GitLab Org members, trusted keys, and IdP offboarding | Forgotten SSH keys, offboarded users, `NOPASSWD` sudoers, and stale cloud keys disappear |
-| **Pragmatic Zero Trust (6 laws)** | Incremental hardening across six concrete, measurable laws | Compromising one container or host no longer grants lateral movement |
-| **Egress allowlists** | Review one generated `ufw` or `nftables` outbound allowlist with rollback script | Reverse shells, cryptominers, and data exfiltration hit outbound policy walls |
-| **Two-tier canary traps** | Plant fake `.env`, recovery runbooks, and reverse-proxy decoy routes | Every post-exploitation action risks immediate high-confidence `INTRUSION` detection |
-| **Isolated AI tarpit** | One DMZ container with a hard daily LLM token cap | Automated scanners and AI agents burn time and tokens on endless fake admin panels and MFA loops |
+| **Pragmatic Zero Trust (6 laws)** | Incremental hardening across six concrete, measurable laws | It is harder to move on from one compromised container or host |
+| **Egress allowlists** | Review one generated `ufw` or `nftables` outbound allowlist with rollback script | Reverse shells, cryptominers, and exfiltration cannot connect to addresses that are not on the list |
+| **Two-tier canary traps** | Plant fake `.env`, recovery runbooks, and reverse-proxy decoy routes | Using a decoy after getting in raises an `INTRUSION` alert |
+| **Isolated AI tarpit** | One DMZ container with a hard daily LLM token cap | Automated scanners and AI agents spend time and tokens on fake admin panels, endless pagination, and MFA loops |
 | **Multi-agent DFIR (`v0.4`)** | Run `kyuu defend <target>` or `kyuu forensics capture` over ephemeral read-only SSH | Volatile evidence is sealed into Ed25519 + Merkle + STIX 2.1 bags before containment |
 | **Direct blocking (`v0.5`)** | Install a separate `kyuu-enforce` write identity on each target | Exposed AI service ports are restricted, out-of-band egress is dropped, and a verified address that used an internal decoy is blocked |
 

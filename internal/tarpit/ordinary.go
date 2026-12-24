@@ -29,6 +29,10 @@ const (
 
 	// credential_bridge_path_hunt on a real site: API descriptions alone need this many refused names.
 	bridgeSiteMinPublished = 5
+
+	// namedToolMinGuesses is what a client with the name of an attack framework has to guess on a real site before the name
+	// counts. A route that does not exist weighs two, a forbidden one weighs one. An app whose session ended gets a 401.
+	namedToolMinGuesses = 3
 )
 
 // lookedForEverywhere reports whether browsers, crawlers, phones or mail programs ask every site for the route.

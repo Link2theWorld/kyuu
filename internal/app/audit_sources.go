@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/ad"
 	"github.com/Link2theWorld/kyuu/internal/cloud"
@@ -17,6 +18,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/egress"
 	"github.com/Link2theWorld/kyuu/internal/identity"
 	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
 )
 
 // PartialAuditError reports an audit round whose results were stored without one or more sources.
@@ -89,6 +91,8 @@ type auditRound struct {
 	okKeys      map[string]bool
 	collected   map[string]bool
 	noSockets   map[string]bool // hosts collected without their listening sockets
+	stale       map[string]bool // hosts with stored facts that this round did not renew
+	gaps        map[string][]store.Gap
 }
 
 func newAuditRound() *auditRound {
@@ -172,6 +176,32 @@ func (r *auditRound) read(facts []core.Fact) []string {
 	return slices.Compact(ids)
 }
 
+// compare looks up in st which hosts and parts of hosts this round missed.
+func (r *auditRound) compare(ctx context.Context, st *store.Store, facts []core.Fact, now time.Time) error {
+	stored, err := st.FactTargets(ctx)
+	if err != nil {
+		return err
+	}
+	read := r.read(facts)
+	r.stale = make(map[string]bool)
+	for _, id := range stored {
+		r.stale[id] = !slices.Contains(read, id)
+	}
+	r.gaps, err = st.TrackUnread(ctx, store.RunAudit, read, core.UnreadParts(facts), now)
+	return err
+}
+
+// uncovered returns the hosts with stored facts that no source of this round stands for.
+func (r *auditRound) uncovered() []string {
+	var out []string
+	for id, stale := range r.stale {
+		if stale && !r.failedKeys[id] {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 func (r *auditRound) failures() []core.SourceFailure {
 	if r == nil {
 		return nil
@@ -212,12 +242,13 @@ func (r *auditRound) dropUncertain(findings []core.Finding) []core.Finding {
 	return out
 }
 
-// keepUnseen decides whether an active finding that this partial round did not observe keeps its
-// status. It is marked fixed only when its Asset.Host was collected without error, for a ZT-02 rule
-// with its listening sockets, for a vulnerability with every feed, no offline snapshot failed, and,
-// for a cross-source rule, no other input failed. Everything else keeps its status, so no false fixed
-// state, ticket auto-close, or lapsed block renewal follows an outage.
-func (r *auditRound) keepUnseen(f core.Finding) bool {
+// keepUnseen decides whether an active finding that this round did not observe keeps its status.
+// It is marked fixed only when its Asset.Host was collected without error, including every part that
+// the finding may come from, for a ZT-02 rule with its listening sockets, for a vulnerability with
+// every feed, no offline snapshot failed, and, for a cross-source rule, no other input failed.
+// Everything else keeps its status, so no false fixed state, ticket auto-close, or lapsed block
+// renewal follows an outage. seen is when an audit saw the finding last.
+func (r *auditRound) keepUnseen(f core.Finding, seen time.Time) bool {
 	if r.failedKinds[core.SourceKindOffline] || r.crossInputFailed(f.RuleID) {
 		return true
 	}
@@ -225,13 +256,8 @@ func (r *auditRound) keepUnseen(f core.Finding) bool {
 		return true
 	}
 	host := strings.TrimSpace(f.Asset.Host)
-	return !r.collected[host] || r.noSockets[host] && strings.HasPrefix(f.RuleID, "zt02.")
-}
-
-// keepFunc returns keepUnseen for UpsertPartialScanFindings, or nil when every source was collected.
-func (r *auditRound) keepFunc() func(core.Finding) bool {
-	if r == nil || len(r.failed) == 0 {
-		return nil
+	if len(r.failed) > 0 && !r.collected[host] || r.noSockets[host] && strings.HasPrefix(f.RuleID, "zt02.") {
+		return true
 	}
-	return r.keepUnseen
+	return r.stale[host] || missedSince(r.gaps[host], f, seen)
 }

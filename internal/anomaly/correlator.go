@@ -65,8 +65,8 @@ func (s timeSpan) activeBefore(ts time.Time, window time.Duration) bool {
 }
 
 type sourceChainState struct {
-	sourceIP string
-	stages   map[killChainStage]timeSpan
+	client string
+	stages map[killChainStage]timeSpan
 	// webExploit covers stageExploitOrCanary observations other than an SSH sign-in, which stays on port 22.
 	webExploit timeSpan
 	// webHigh covers web-side events that were HIGH or above on their own.
@@ -116,7 +116,7 @@ func (st *sourceChainState) ownerLike() bool {
 
 // MultiStageCorrelator correlates low-and-slow cross-port and multi-stage probing activity
 // (e.g., SSH preauth/backoff -> web vhost/credential/method sweeps -> API schema fuzz / captcha OCR / exploit)
-// per source IP over a bounded 2-hour LRU window.
+// per client over a bounded 2-hour LRU window.
 type MultiStageCorrelator struct {
 	mu         sync.Mutex
 	window     time.Duration
@@ -144,7 +144,7 @@ func NewMultiStageCorrelator(cfg CorrelatorConfig) *MultiStageCorrelator {
 }
 
 // ObserveSSHProbe records an OpenSSH preauth/auth/banner probe from sourceIP so later web/API
-// probes from the same IP immediately trigger cross-port multi_port_stage_progression even if
+// probes from the same client immediately trigger cross-port multi_port_stage_progression even if
 // the SSH stage alone stayed slow and below standalone brute-force thresholds.
 func (c *MultiStageCorrelator) ObserveSSHProbe(sourceIP string, ts time.Time, signals []string) {
 	ip := normalizeSourceIP(sourceIP)
@@ -178,7 +178,7 @@ func (c *MultiStageCorrelator) HasWebStage(sourceIP string, now time.Time) bool 
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	st, ok := c.sources[ip]
+	st, ok := c.sources[core.ClientKey(ip)]
 	if !ok {
 		return false
 	}
@@ -191,7 +191,7 @@ func (c *MultiStageCorrelator) HasWebStage(sourceIP string, now time.Time) bool 
 func (c *MultiStageCorrelator) followsWebProbe(sourceIP string, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	st, ok := c.sources[normalizeSourceIP(sourceIP)]
+	st, ok := c.sources[core.ClientKey(normalizeSourceIP(sourceIP))]
 	if !ok {
 		return false
 	}
@@ -226,7 +226,7 @@ const (
 func (c *MultiStageCorrelator) webHistoryBefore(sourceIP string, ts time.Time) webHistory {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	st, ok := c.sources[normalizeSourceIP(sourceIP)]
+	st, ok := c.sources[core.ClientKey(normalizeSourceIP(sourceIP))]
 	if !ok {
 		return webHistory{}
 	}
@@ -396,7 +396,8 @@ func mergeSignals(own, extra []string, limit int) []string {
 }
 
 func (c *MultiStageCorrelator) getOrCreateLocked(ip string, now time.Time) *sourceChainState {
-	if existing, ok := c.sources[ip]; ok {
+	client := core.ClientKey(ip)
+	if existing, ok := c.sources[client]; ok {
 		c.lru.MoveToFront(existing.lruElem)
 		return existing
 	}
@@ -404,17 +405,17 @@ func (c *MultiStageCorrelator) getOrCreateLocked(ip string, now time.Time) *sour
 		if tail := c.lru.Back(); tail != nil {
 			evicted := tail.Value.(*sourceChainState)
 			c.lru.Remove(tail)
-			delete(c.sources, evicted.sourceIP)
+			delete(c.sources, evicted.client)
 		}
 	}
 	st := &sourceChainState{
-		sourceIP: ip,
+		client:   client,
 		stages:   make(map[killChainStage]timeSpan, 4),
 		signals:  make(map[string]timeSpan, 8),
 		lastSeen: now,
 	}
 	st.lruElem = c.lru.PushFront(st)
-	c.sources[ip] = st
+	c.sources[client] = st
 	return st
 }
 

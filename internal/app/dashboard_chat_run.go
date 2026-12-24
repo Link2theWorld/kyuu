@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/agents"
 	"github.com/Link2theWorld/kyuu/internal/containment"
@@ -538,8 +539,8 @@ func (r *chatRun) respond(ctx context.Context, home dashboard.HomeResponse, id s
 		}
 	}
 	if len(found) > 0 {
-		keepOthers := func(core.Finding) bool { return true }
-		if _, err := st.UpsertPartialScanFindings(ctx, found, r.c.now(), keepOthers); err != nil {
+		run := store.Run{Kind: store.RunMission, Time: r.c.now(), Keep: func(core.Finding, time.Time) bool { return true }}
+		if _, err := st.UpsertRunFindings(ctx, found, run); err != nil {
 			return fmt.Errorf("app: store evidence findings: %w", err)
 		}
 	}

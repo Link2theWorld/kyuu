@@ -677,7 +677,8 @@ func (w *LogTailWatcher) processSSHRecordLocked(rec sshAuthRecord) (AnomalyEvent
 }
 
 func (w *LogTailWatcher) getOrCreateSSHWindowLocked(ip string) *sshSourceWindow {
-	if existing, ok := w.sshSources[ip]; ok {
+	client := core.ClientKey(ip)
+	if existing, ok := w.sshSources[client]; ok {
 		w.sshLRU.MoveToFront(existing.lruElem)
 		return existing
 	}
@@ -685,12 +686,12 @@ func (w *LogTailWatcher) getOrCreateSSHWindowLocked(ip string) *sshSourceWindow 
 		if tail := w.sshLRU.Back(); tail != nil {
 			evicted := tail.Value.(*sshSourceWindow)
 			w.sshLRU.Remove(tail)
-			delete(w.sshSources, evicted.ip)
+			delete(w.sshSources, evicted.client)
 		}
 	}
-	win := &sshSourceWindow{ip: ip}
+	win := &sshSourceWindow{client: client}
 	win.lruElem = w.sshLRU.PushFront(win)
-	w.sshSources[ip] = win
+	w.sshSources[client] = win
 	return win
 }
 

@@ -184,7 +184,7 @@ type lruCacheEntry struct {
 }
 
 type ipBudgetState struct {
-	sourceIP   string
+	client     string
 	callTimes  []time.Time
 	day        string
 	dayTokens  int
@@ -498,7 +498,7 @@ func (e *Engine) tryReserveLLMBudget(now time.Time, sourceIP string, estimatedTo
 	}
 
 	// Per-IP call-rate and daily-token check first so a single noisy source IP cannot starve other telemetry or drain budget.
-	ipState := e.getOrCreateIPBudgetLocked(sourceIP)
+	ipState := e.getOrCreateIPBudgetLocked(core.ClientKey(sourceIP))
 	if ipState.day != day {
 		ipState.day = day
 		ipState.dayTokens = 0
@@ -546,7 +546,7 @@ func (e *Engine) finalizeLLMBudget(now time.Time, sourceIP string, reservedToken
 		}
 	}
 
-	if ipState, ok := e.ipBudgets[sourceIP]; ok && ipState.day == day {
+	if ipState, ok := e.ipBudgets[core.ClientKey(sourceIP)]; ok && ipState.day == day {
 		ipState.dayTokens = ipState.dayTokens - reservedTokens + actualTokens
 		if ipState.dayTokens < 0 {
 			ipState.dayTokens = 0
@@ -558,8 +558,8 @@ func (e *Engine) finalizeLLMBudget(now time.Time, sourceIP string, reservedToken
 	}
 }
 
-func (e *Engine) getOrCreateIPBudgetLocked(sourceIP string) *ipBudgetState {
-	if existing, ok := e.ipBudgets[sourceIP]; ok {
+func (e *Engine) getOrCreateIPBudgetLocked(client string) *ipBudgetState {
+	if existing, ok := e.ipBudgets[client]; ok {
 		e.ipLRU.MoveToFront(existing.lruElement)
 		return existing
 	}
@@ -568,12 +568,12 @@ func (e *Engine) getOrCreateIPBudgetLocked(sourceIP string) *ipBudgetState {
 		if tail := e.ipLRU.Back(); tail != nil {
 			evicted := tail.Value.(*ipBudgetState)
 			e.ipLRU.Remove(tail)
-			delete(e.ipBudgets, evicted.sourceIP)
+			delete(e.ipBudgets, evicted.client)
 		}
 	}
-	st := &ipBudgetState{sourceIP: sourceIP}
+	st := &ipBudgetState{client: client}
 	st.lruElement = e.ipLRU.PushFront(st)
-	e.ipBudgets[sourceIP] = st
+	e.ipBudgets[client] = st
 	return st
 }
 

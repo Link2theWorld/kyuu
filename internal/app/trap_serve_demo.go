@@ -438,7 +438,10 @@ func RunTrapTest(ctx context.Context, g GlobalOptions, opts TrapTestOptions) ([]
 	if err != nil {
 		return nil, err
 	}
-	hmacSecret := resolveCanaryHMACSecret(cfg, vault)
+	hmacSecret, err := canaryHMACSecret(cfg, vault)
+	if err != nil {
+		return nil, err
+	}
 
 	st, err := store.Open(cfg.Storage.DBPath)
 	if err != nil {
@@ -634,18 +637,18 @@ func callbackAddress(rawURL string) string {
 	return core.DefangURL(u.Scheme + "://" + u.Host)
 }
 
-func resolveCanaryHMACSecret(cfg *core.Config, vault *security.Vault) []byte {
-	if cfg == nil || vault == nil {
-		return nil
-	}
+// canaryHMACSecret returns the secret that signs the reports of the decoys, or nil when kyuu.yaml names none. Without
+// it a receiver takes any report for a signed one.
+func canaryHMACSecret(cfg *core.Config, vault *security.Vault) ([]byte, error) {
 	ref := strings.TrimSpace(cfg.Serve.CanaryHMACVaultRef)
 	if ref == "" {
-		return nil
+		return nil, nil
 	}
-	if val, err := vault.Get(ref); err == nil && strings.TrimSpace(val) != "" {
-		return []byte(strings.TrimSpace(val))
+	val, err := vault.Get(ref)
+	if err != nil {
+		return nil, fmt.Errorf("app: serve.canary_hmac_vault_ref: %w (kyuu vault set %s)", err, ref)
 	}
-	return nil
+	return []byte(strings.TrimSpace(val)), nil
 }
 
 type intrusionEnrichingNotifier struct {
@@ -713,7 +716,10 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		return err
 	}
 	g.Passphrase = firstNonEmpty(passphrase, g.Passphrase) // every audit opens the vault again
-	hmacSecret := resolveCanaryHMACSecret(cfg, vault)
+	hmacSecret, err := canaryHMACSecret(cfg, vault)
+	if err != nil {
+		return err
+	}
 
 	st, err := store.Open(cfg.Storage.DBPath)
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -727,7 +728,8 @@ type V4RuleAuditProvider struct {
 	clock       func() time.Time
 
 	mu        sync.Mutex
-	evaluated []core.Fact // the facts of the last evaluation
+	evaluated core.EvalContext // of the last evaluation
+	modules   map[string]bool  // evaluated so far
 }
 
 func newV4RuleAuditProvider(
@@ -782,7 +784,7 @@ func newV4RuleAuditProvider(
 func (p *V4RuleAuditProvider) StoreFacts(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	_, err := p.store.UpsertFacts(ctx, p.evaluated)
+	_, err := p.store.UpsertFacts(ctx, p.evaluated.Facts)
 	return err
 }
 
@@ -814,10 +816,6 @@ func (p *V4RuleAuditProvider) EvaluateFacts(ctx context.Context, req agents.Rule
 		factsToEval = p.targetRecon.EnsureL1Facts(ctx, req.Target, factsToEval)
 	}
 
-	p.mu.Lock()
-	p.evaluated = factsToEval
-	p.mu.Unlock()
-
 	var loginHistory map[string]int
 	if p.store != nil && len(factsToEval) > 0 {
 		if lh, err := accumulateLoginHistory(ctx, p.store, factsToEval, scanNow); err == nil {
@@ -831,6 +829,7 @@ func (p *V4RuleAuditProvider) EvaluateFacts(ctx context.Context, req agents.Rule
 	}
 
 	allowModule := buildRuleModuleFilter(req.Modules, hasForensicFacts(factsToEval))
+	modules := make(map[string]bool)
 	var findings []core.Finding
 	for _, rule := range p.reg.Rules() {
 		if !allowModule(rule.Module()) {
@@ -841,7 +840,15 @@ func (p *V4RuleAuditProvider) EvaluateFacts(ctx context.Context, req agents.Rule
 			return agents.RuleAuditResult{}, fmt.Errorf("app: evaluate rule %s: %w", rule.ID(), err)
 		}
 		findings = append(findings, res...)
+		modules[normalizeRuleModuleName(rule.Module())] = true
 	}
+	p.mu.Lock()
+	p.evaluated = evalCtx
+	if p.modules == nil {
+		p.modules = make(map[string]bool)
+	}
+	maps.Copy(p.modules, modules)
+	p.mu.Unlock()
 
 	for i := range findings {
 		findings[i].SetEvidence(findings[i].Evidence)
