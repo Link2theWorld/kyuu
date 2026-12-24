@@ -2,7 +2,10 @@ package collectors
 
 import (
 	"encoding/json"
+	"maps"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -17,13 +20,35 @@ type DependencyEntry struct {
 	Ecosystem    string
 	Scope        string
 	Package      string
-	Version      string
+	Version      string // in use, or "" when only a range is known
+
+	Spec        string // what the manifest asks for: ^7.0.0, requests[socks]==2.30.0
+	Pinned      string // the version in Spec, when it allows no other
+	Section     string // of package.json that names it: dependencies, optionalDependencies, devDependencies
+	Tool        string // that installs it: npm, pnpm, yarn, yarn-berry, bun, go, pip
+	ToolVersion string // of pip
+	ToolPath    string // the program of Tool that the owner can start, on a running host
+	LockFile    string // its name, or "" without one
+	Workspace   bool   // several programs share the lock file
+	Venv        string // virtual environment of Python beside the manifest
+	Installed   bool   // beside the manifest: in node_modules or in the virtual environment
+	WithoutDev  bool   // the packages for development were left out of node_modules
+	Builds      bool   // the program has to be built after a change
+	Vendored    bool   // go.mod has a vendor directory beside it
+	Replaced    bool   // go.mod puts it in the place of another module
+	Generated   bool   // requirements.txt holds checksums, or was written by a program
+
+	OwnerUID *int     // of the directory, on a running host
+	OwnHome  bool     // the owner has a home that belongs to it
+	Services []string // systemd units that run the program
 }
 
 type packageJSONDoc struct {
 	Dependencies         map[string]string `json:"dependencies"`
 	OptionalDependencies map[string]string `json:"optionalDependencies"`
 	DevDependencies      map[string]string `json:"devDependencies"`
+	Scripts              map[string]string `json:"scripts"`
+	Workspaces           json.RawMessage   `json:"workspaces"`
 }
 
 // ParsePackageJSON parses npm dependencies from package.json. Development dependencies are skipped, except
@@ -33,56 +58,38 @@ func ParsePackageJSON(manifestPath, content string) []DependencyEntry {
 	if err := json.Unmarshal([]byte(content), &doc); err != nil {
 		return nil
 	}
-	merged := make(map[string]string, len(doc.Dependencies)+len(doc.OptionalDependencies))
+	type wish struct{ spec, section string }
+	merged := map[string]wish{}
 	for k, v := range doc.DevDependencies {
 		if core.IsAIServicePackage("npm", k) {
-			merged[k] = v
+			merged[k] = wish{v, "devDependencies"}
 		}
 	}
 	for k, v := range doc.OptionalDependencies {
-		merged[k] = v
+		merged[k] = wish{v, "optionalDependencies"}
 	}
 	for k, v := range doc.Dependencies {
-		merged[k] = v
+		merged[k] = wish{v, "dependencies"}
 	}
-	names := make([]string, 0, len(merged))
-	for k := range merged {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-
 	var out []DependencyEntry
-	for _, name := range names {
-		ver := cleanNpmVersionSpec(merged[name])
-		if name == "" || ver == "" {
+	for _, name := range slices.Sorted(maps.Keys(merged)) {
+		spec := strings.TrimSpace(merged[name].spec)
+		// Addresses, directories and other names (npm:, file:, git+https:, owner/repository) are not in the registry.
+		if name == "" || strings.ContainsAny(spec, ":/") {
 			continue
 		}
-		out = append(out, DependencyEntry{
-			ManifestPath: manifestPath,
-			Ecosystem:    "npm",
-			Scope:        "repo",
-			Package:      name,
-			Version:      ver,
-		})
+		d := DependencyEntry{
+			ManifestPath: manifestPath, Ecosystem: "npm", Scope: "repo", Package: name, Spec: spec, Section: merged[name].section,
+		}
+		if m := reNpmExact.FindStringSubmatch(spec); m != nil {
+			d.Version, d.Pinned = m[1], m[1]
+		}
+		out = append(out, d)
 	}
 	return out
 }
 
-func cleanNpmVersionSpec(spec string) string {
-	s := strings.TrimSpace(spec)
-	if s == "" || s == "*" || s == "latest" || strings.HasPrefix(s, "workspace:") || strings.HasPrefix(s, "file:") || strings.HasPrefix(s, "git+") {
-		return ""
-	}
-	// Take first clause before "||" or space range if simple caret/tilde pin
-	if idx := strings.Index(s, "||"); idx > 0 {
-		s = strings.TrimSpace(s[:idx])
-	}
-	s = strings.TrimLeft(s, "^~=>vV ")
-	if fields := strings.Fields(s); len(fields) > 0 {
-		s = fields[0]
-	}
-	return s
-}
+var reNpmExact = regexp.MustCompile(`^[=v ]*([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?)$`)
 
 // ParseGoMod parses required Go modules from go.mod / go.mod.txt (respecting replace directives).
 func ParseGoMod(manifestPath, content string) []DependencyEntry {
@@ -148,7 +155,8 @@ func ParseGoMod(manifestPath, content string) []DependencyEntry {
 	for _, mod := range order {
 		ver := requires[mod]
 		pkg := mod
-		if rep, ok := replaces[mod]; ok {
+		rep, replaced := replaces[mod]
+		if replaced {
 			if rep[1] == "" {
 				// Local directory replacement
 				continue
@@ -162,6 +170,7 @@ func ParseGoMod(manifestPath, content string) []DependencyEntry {
 			Scope:        "repo",
 			Package:      pkg,
 			Version:      ver,
+			Replaced:     replaced,
 		})
 	}
 	return out
@@ -185,38 +194,38 @@ func parseGoModReplaceLine(line string, replaces map[string][2]string) {
 	}
 }
 
+var (
+	reRequirement = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*((?:[=~!<>][^@]*)?)$`)
+	rePinned      = regexp.MustCompile(`^===?\s*([^\s,*]+)$`)
+	// reGenerated matches the first lines that pip-compile and uv write.
+	reGenerated = regexp.MustCompile(`(?m)^#.*(autogenerated by|was autogenerated)`)
+)
+
 // ParseRequirementsTxt parses Python PyPI dependencies from requirements.txt.
 func ParseRequirementsTxt(manifestPath, content string) []DependencyEntry {
 	var out []DependencyEntry
-	for _, rawLine := range strings.Split(content, "\n") {
-		line := stripHashComment(rawLine)
-		if line == "" || strings.HasPrefix(line, "-") {
+	generated := reGenerated.MatchString(content) || strings.Contains(content, "--hash=")
+	joined := strings.NewReplacer("\\\r\n", " ", "\\\n", " ").Replace(content)
+	for _, rawLine := range strings.Split(joined, "\n") {
+		line, _, _ := strings.Cut(stripHashComment(rawLine), " --")
+		line, _, _ = strings.Cut(line, ";")
+		line = strings.TrimSpace(line)
+		m := reRequirement.FindStringSubmatch(line)
+		if m == nil {
 			continue
 		}
-		if semi := strings.Index(line, ";"); semi >= 0 {
-			line = strings.TrimSpace(line[:semi])
+		d := DependencyEntry{
+			ManifestPath: manifestPath,
+			Ecosystem:    "PyPI",
+			Scope:        "repo",
+			Package:      strings.ToLower(strings.ReplaceAll(m[1], "_", "-")),
+			Spec:         line,
+			Generated:    generated,
 		}
-		var name, ver string
-		for _, sep := range []string{"===", "==", "~=", ">=", "<="} {
-			if idx := strings.Index(line, sep); idx > 0 {
-				name = strings.TrimSpace(line[:idx])
-				ver = strings.TrimSpace(strings.SplitN(line[idx+len(sep):], ",", 2)[0])
-				break
-			}
+		if pin := rePinned.FindStringSubmatch(m[2]); pin != nil {
+			d.Version, d.Pinned = pin[1], pin[1]
 		}
-		if bracket := strings.Index(name, "["); bracket > 0 {
-			name = strings.TrimSpace(name[:bracket])
-		}
-		name = strings.ToLower(strings.ReplaceAll(name, "_", "-"))
-		if name != "" && ver != "" {
-			out = append(out, DependencyEntry{
-				ManifestPath: manifestPath,
-				Ecosystem:    "PyPI",
-				Scope:        "repo",
-				Package:      name,
-				Version:      ver,
-			})
-		}
+		out = append(out, d)
 	}
 	return out
 }

@@ -2,6 +2,7 @@ package collectors
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -321,6 +322,7 @@ func buildRepoDependencyFact(collector, targetID string, d DependencyEntry, coll
 		"package":       d.Package,
 		"version":       d.Version,
 	}
+	maps.Copy(data, d.Installation())
 	return stampFact(core.NewFact(collector, targetID, FactRepoDependency, key, data), collectedAt)
 }
 

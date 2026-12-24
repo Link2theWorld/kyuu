@@ -299,7 +299,7 @@ func (d *discoverer) file(realPath, disp, class, mode, user, realBase, dispBase 
 		MTimeUnix: li.ModTime().Unix(),
 		Truncated: li.Size() > MaxParseBytes,
 	}
-	rec.UID, rec.GID = ownerOf(li)
+	rec.UID, rec.GID = OwnerOf(li)
 	rec.Parents = parentDirs(realBase, dispBase, strings.TrimPrefix(disp, dispBase+"/"))
 	rec.Entries = Analyze(mode, content)
 	d.res.Files = append(d.res.Files, rec)
@@ -338,7 +338,7 @@ func parentDirs(realBase, dispBase, rel string) []DirInfo {
 			return
 		}
 		di := DirInfo{Path: dispDir, Mode: NormalizeMode(octalPerm(li.Mode()))}
-		di.UID, di.GID = ownerOf(li)
+		di.UID, di.GID = OwnerOf(li)
 		out = append(out, di)
 	}
 	add(realBase, dispBase, true)

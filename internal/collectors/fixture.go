@@ -83,12 +83,12 @@ func (c *FixtureCollector) Collect(ctx context.Context, target core.TargetConfig
 
 	snapPath := filepath.Join(dir, "host_snapshot.json")
 	if snapBytes, err := os.ReadFile(snapPath); err == nil && len(snapBytes) > 0 {
-		return c.collectFromSnapshot(target, dir, snapBytes, extEnabled, extView, openExtPorts)
+		return c.collectFromSnapshot(ctx, target, dir, snapBytes, extEnabled, extView, openExtPorts)
 	}
 
 	outPath := filepath.Join(dir, "collector_output.txt")
 	if outBytes, err := os.ReadFile(outPath); err == nil && len(outBytes) > 0 {
-		return c.collectFromCollectorOutput(target, dir, string(outBytes), extEnabled, extView, openExtPorts)
+		return c.collectFromCollectorOutput(ctx, target, dir, string(outBytes), extEnabled, extView, openExtPorts)
 	}
 
 	// Fallback: raw rootfs tree inside fixture directory
@@ -248,6 +248,7 @@ type hostSnapshotDoc struct {
 }
 
 func (c *FixtureCollector) collectFromSnapshot(
+	ctx context.Context,
 	target core.TargetConfig,
 	dir string,
 	snapBytes []byte,
@@ -517,14 +518,14 @@ func (c *FixtureCollector) collectFromSnapshot(
 			}
 			if relPath != "" {
 				if raw, err := readOptionalFile(filepath.Join(dir, relPath)); err == nil {
-					for _, dep := range parseRawManifestByEcosystem(dm.Path, dm.Ecosystem, raw) {
+					for _, dep := range InstalledDependencies(dir, filepath.Join(dir, relPath), dm.Path, raw) {
 						facts = append(facts, buildRepoDependencyFact(c.ID(), targetID, dep, collectedAt))
 					}
 				}
 			}
 		}
 	} else {
-		for _, dep := range scanLocalDependencyManifests(dir, target.RepoPaths) {
+		for _, dep := range scanLocalDependencyManifests(ctx, dir, target.RepoPaths, nil) {
 			facts = append(facts, buildRepoDependencyFact(c.ID(), targetID, dep, collectedAt))
 		}
 	}
@@ -549,22 +550,8 @@ func (c *FixtureCollector) collectFromSnapshot(
 	return facts, nil
 }
 
-func parseRawManifestByEcosystem(manifestPath, ecosystem, raw string) []DependencyEntry {
-	switch strings.ToLower(ecosystem) {
-	case "npm":
-		return ParsePackageJSON(manifestPath, raw)
-	case "go", "golang":
-		return ParseGoMod(manifestPath, raw)
-	case "pypi", "python":
-		return ParseRequirementsTxt(manifestPath, raw)
-	case "docker":
-		return ParseDockerfile(manifestPath, raw)
-	default:
-		return nil
-	}
-}
-
 func (c *FixtureCollector) collectFromCollectorOutput(
+	ctx context.Context,
 	target core.TargetConfig,
 	dir string,
 	rawOutput string,
@@ -588,7 +575,7 @@ func (c *FixtureCollector) collectFromCollectorOutput(
 	for _, cnt := range scanLocalContainers(dir, target.ComposePaths) {
 		facts = append(facts, buildContainerRuntimeFact(c.ID(), targetID, cnt, now))
 	}
-	for _, dep := range scanLocalDependencyManifests(dir, target.RepoPaths) {
+	for _, dep := range scanLocalDependencyManifests(ctx, dir, target.RepoPaths, nil) {
 		facts = append(facts, buildRepoDependencyFact(c.ID(), targetID, dep, now))
 	}
 
