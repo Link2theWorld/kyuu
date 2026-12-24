@@ -526,7 +526,7 @@ Copies the onboarding script and the collector to the server.
 ssh -t root@203.0.113.10 "sh kyuu-target-init.sh --pubkey '$(cat .kyuu/kyuu_ro.pub)'"
 ```
 
-Creates the account `kyuu-ro` on the server. As another user than `root`, put `sudo` before `sh`. Add `--dry-run` to preview the changes.
+Creates the account `kyuu-ro` on the server, and installs `sudo` if the server lacks it. As another user than `root`, put `sudo` before `sh`. Add `--dry-run` to preview the changes.
 
 The script enforces four read-only boundaries:
 1. Creates system user `kyuu-ro` with no password login and zero membership in `sudo`, `wheel`, or `docker`.

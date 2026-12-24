@@ -173,11 +173,26 @@ FORCED_OPTS="command=\"${COLLECTOR_DEST}\",no-port-forwarding,no-X11-forwarding,
 AUTH_LINE="${FORCED_OPTS} ${PUBKEY}"
 ENFORCE_AUTH_LINE="command=\"/usr/bin/sudo -n ${ENFORCE_DEST}\",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-user-rc ${ENFORCE_PUBKEY}"
 
+install_sudo() {
+    if command -v apt-get >/dev/null 2>&1; then
+        apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q sudo
+    elif command -v dnf >/dev/null 2>&1; then
+        dnf install -y -q sudo
+    elif command -v yum >/dev/null 2>&1; then
+        yum install -y -q sudo
+    elif command -v apk >/dev/null 2>&1; then
+        apk add --quiet sudo
+    elif command -v zypper >/dev/null 2>&1; then
+        zypper --non-interactive install sudo
+    fi
+}
+
 if [ "$DRY_RUN" -eq 1 ]; then
     echo "[dry-run] Ensure restricted user '${KYUU_USER}' exists (no sudo/wheel/docker group)"
     echo "[dry-run] Install root-owned collector to ${COLLECTOR_DEST} (0755)"
     echo "[dry-run] Write forced-command authorized_keys entry:"
     echo "          ${AUTH_LINE}"
+    command -v sudo >/dev/null 2>&1 || echo "[dry-run] Install the package sudo"
     echo "[dry-run] Validate and install minimal sudoers whitelist to ${SUDOERS_DEST} (0440)"
     if [ "$WITH_DOCKER_PROXY" -eq 1 ]; then
         echo "[dry-run] Deploy read-only ${DOCKER_PROXY_IMAGE} (${DOCKER_PROXY_BIND}, POST=0)"
@@ -239,6 +254,12 @@ chmod 0600 "$TMP_AK"
 mv -f "$TMP_AK" "$AUTH_KEYS"
 
 # 4. Write minimal /etc/sudoers.d/kyuu-ro whitelist and verify with visudo -cf
+if ! command -v sudo >/dev/null 2>&1; then
+    echo "Installing sudo: ${KYUU_USER} reads the firewall, the accounts and the SSH settings with it."
+    install_sudo || true
+    command -v sudo >/dev/null 2>&1 ||
+        echo "warning: sudo could not be installed. KYUU cannot read the firewall, the accounts and the SSH settings of this host." >&2
+fi
 install -d -o root -g root -m 0750 /etc/sudoers.d
 TMP_SUDO=$(mktemp /etc/sudoers.d/.kyuu-ro.tmp.XXXXXX)
 cat > "$TMP_SUDO" <<EOF

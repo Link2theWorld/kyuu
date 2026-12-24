@@ -137,7 +137,7 @@ scp .kyuu/scripts/kyuu-target-init.sh .kyuu/scripts/kyuu-readonly-collect.sh roo
 ssh -t root@203.0.113.10 "sh kyuu-target-init.sh --pubkey '$(cat .kyuu/kyuu_ro.pub)'"
 ```
 
-在服务器上新建只读账号 `kyuu-ro`，KYUU 用它登录时只能运行采集脚本。不用 `root` 登录时，在 `sh` 前加 `sudo`。看到 `KYUU target onboarding complete` 就完成了。
+在服务器上新建只读账号 `kyuu-ro`，KYUU 用它登录时只能运行采集脚本。服务器上没有 `sudo` 时会先装上。不用 `root` 登录时，在 `sh` 前加 `sudo`。看到 `KYUU target onboarding complete` 就完成了。
 
 ### 4. 记录并核对服务器的指纹
 
