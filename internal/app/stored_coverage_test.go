@@ -77,30 +77,62 @@ func TestAuditThatStopsHalfwayStoresNothing(t *testing.T) {
 	}
 }
 
-// Whoever reads the facts of a round must find its findings too.
-func TestAuditStoresTheFactsOfARoundLast(t *testing.T) {
-	ctx := context.Background()
-	cfgPath, cfg := newPartialAuditConfig(t, demoFixtureTarget(t, "host-01"))
+func TestDefendThatStopsHalfwayStoresNothing(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	cfgPath, cfg := newPartialAuditConfig(t)
 	savePartialAuditConfig(t, cfgPath, &cfg)
 	g := partialAuditGlobals(cfgPath, io.Discard)
-	db, err := sql.Open("sqlite", cfg.Storage.DBPath)
-	if err != nil {
-		t.Fatal(err)
+	g.ExtraPlugins = func(reg *core.Registry) error {
+		return reg.RegisterRule(core.RuleFunc{RuleID: "test.stop", ModuleName: "zerotrust", Fn: func(context.Context, core.EvalContext) ([]core.Finding, error) {
+			stop()
+			return nil, nil
+		}})
 	}
-	defer db.Close()
-	storedCoverage(t, &cfg) // creates the tables
-	if _, err := db.Exec(`CREATE TRIGGER full BEFORE INSERT ON facts BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
-		t.Fatal(err)
+	if _, err := RunDefend(ctx, g, DefendOptions{Target: demoFixtureTarget(t, "host-01").FixturePath}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("defend: %v", err)
 	}
-	if _, err := RunAudit(ctx, g, AuditOptions{NoNotify: true}); err == nil || !strings.Contains(err.Error(), "disk full") {
-		t.Fatalf("audit: %v", err)
+	if cov := storedCoverage(t, &cfg); cov.Audited {
+		t.Errorf("stored: %+v", cov)
 	}
-	var facts, findings int
-	if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM facts), (SELECT COUNT(*) FROM findings)`).Scan(&facts, &findings); err != nil {
-		t.Fatal(err)
-	}
-	if facts != 0 || findings == 0 {
-		t.Errorf("stored %d facts and %d findings", facts, findings)
+}
+
+// Whoever reads the facts of a run must find its findings too.
+func TestFactsAreStoredAfterTheFindings(t *testing.T) {
+	host := demoFixtureTarget(t, "host-01")
+	for name, run := range map[string]func(GlobalOptions) error{
+		"audit": func(g GlobalOptions) error {
+			_, err := RunAudit(context.Background(), g, AuditOptions{NoNotify: true})
+			return err
+		},
+		"defend": func(g GlobalOptions) error {
+			_, err := RunDefend(context.Background(), g, DefendOptions{Target: host.FixturePath})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfgPath, cfg := newPartialAuditConfig(t, host)
+			savePartialAuditConfig(t, cfgPath, &cfg)
+			db, err := sql.Open("sqlite", cfg.Storage.DBPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			storedCoverage(t, &cfg) // creates the tables
+			if _, err := db.Exec(`CREATE TRIGGER full BEFORE INSERT ON facts BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
+				t.Fatal(err)
+			}
+			if err := run(partialAuditGlobals(cfgPath, io.Discard)); err == nil || !strings.Contains(err.Error(), "disk full") {
+				t.Fatalf("%s: %v", name, err)
+			}
+			var facts, findings int
+			if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM facts), (SELECT COUNT(*) FROM findings)`).Scan(&facts, &findings); err != nil {
+				t.Fatal(err)
+			}
+			if facts != 0 || findings == 0 {
+				t.Errorf("stored %d facts and %d findings", facts, findings)
+			}
+		})
 	}
 }
 

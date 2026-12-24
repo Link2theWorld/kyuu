@@ -735,6 +735,9 @@ type V4RuleAuditProvider struct {
 	store       *store.Store
 	targetRecon *V4TargetReconProvider
 	clock       func() time.Time
+
+	mu        sync.Mutex
+	evaluated []core.Fact // the facts of the last evaluation
 }
 
 func newV4RuleAuditProvider(
@@ -784,6 +787,15 @@ func newV4RuleAuditProvider(
 	}, cleanup, nil
 }
 
+// StoreFacts stores the facts that the mission evaluated. It comes after the findings: facts without them pass for a
+// host without problems.
+func (p *V4RuleAuditProvider) StoreFacts(ctx context.Context) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, err := p.store.UpsertFacts(ctx, p.evaluated)
+	return err
+}
+
 // EvaluateFacts runs selected (or all) deterministic KYUU rules, attaches remediation templates, and computes the 6-law Zero Trust score.
 func (p *V4RuleAuditProvider) EvaluateFacts(ctx context.Context, req agents.RuleAuditRequest) (agents.RuleAuditResult, error) {
 	if err := ctx.Err(); err != nil {
@@ -812,9 +824,12 @@ func (p *V4RuleAuditProvider) EvaluateFacts(ctx context.Context, req agents.Rule
 		factsToEval = p.targetRecon.EnsureL1Facts(ctx, req.Target, factsToEval)
 	}
 
+	p.mu.Lock()
+	p.evaluated = factsToEval
+	p.mu.Unlock()
+
 	var loginHistory map[string]int
 	if p.store != nil && len(factsToEval) > 0 {
-		_, _ = p.store.UpsertFacts(ctx, factsToEval)
 		if lh, err := accumulateLoginHistory(ctx, p.store, factsToEval, scanNow); err == nil {
 			loginHistory = lh
 		}

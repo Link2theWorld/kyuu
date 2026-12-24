@@ -379,6 +379,9 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 	if err := storeMissionCoverage(ctx, st, report); err != nil {
 		storeErr = errors.Join(storeErr, fmt.Errorf("app: store mission coverage: %w", err))
 	}
+	if err := suite.Rules.StoreFacts(ctx); err != nil {
+		storeErr = errors.Join(storeErr, fmt.Errorf("app: store mission facts: %w", err))
+	}
 
 	result := &DefendResult{
 		Report:            report,
