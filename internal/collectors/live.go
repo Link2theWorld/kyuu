@@ -91,7 +91,9 @@ type ServiceTable struct {
 	// Listen maps an address systemd listens on to the units behind it.
 	Listen map[string]ListenUnit
 	Paths  []string
-	Redis  []RedisConf
+	// Tools lists the programs the host has, of the ones fixes call: sudo, nft, docker, compose.
+	Tools []string
+	Redis []RedisConf
 }
 
 // ProcessUnit is the systemd unit and program of a process.
@@ -119,6 +121,8 @@ type RedisConf struct {
 type NetworkInfo struct {
 	Interfaces []hostfw.Interface
 	Uplinks    []string
+	// Login is the address of the host that the collector logged in to.
+	Login string
 	// Clients maps a local TCP port to the connections from other addresses.
 	Clients map[int][]ClientConn
 }
@@ -179,6 +183,8 @@ func parseServices(content string) ServiceTable {
 			t.Listen[strings.TrimPrefix(kv["listen"], "*")] = ListenUnit{Socket: kv["unit"], Service: kv["activates"]}
 		case kv["path"] != "":
 			t.Paths = append(t.Paths, kv["path"])
+		case kv["tools"] != "":
+			t.Tools = strings.Split(kv["tools"], ",")
 		case kv["redis_conf"] != "":
 			port, _ := strconv.Atoi(kv["port"])
 			t.Redis = append(t.Redis, RedisConf{
@@ -215,6 +221,11 @@ func parseNetwork(content string) NetworkInfo {
 		Interfaces: hostfw.ParseInterfaces(blocks[hostfw.CmdInterfaces]),
 		Uplinks:    hostfw.ParseDefaultRoutes(append(blocks[hostfw.CmdDefaultRoutes], blocks["ip -6 route show default"]...)),
 		Clients:    map[int][]ClientConn{},
+	}
+	for _, line := range blocks["login"] {
+		if a, err := netip.ParseAddr(strings.TrimSpace(line)); err == nil {
+			n.Login = a.Unmap().String()
+		}
 	}
 	own := map[netip.Addr]bool{}
 	for _, i := range n.Interfaces {
@@ -533,6 +544,7 @@ func linkLiveSockets(sockets []SocketEntry, live *liveSections) []SocketEntry {
 		}
 		if ci, ok := published[portKey{s.Proto, s.Port}]; ok && containerFrontProcess(s.Process) {
 			attachContainer(s, live.Containers[ci])
+			s.Published = true
 		} else if id := containerIDFromUnit(s.Unit); id != "" {
 			for _, c := range live.Containers {
 				if strings.HasPrefix(c.ID, id) || strings.HasPrefix(id, c.ID) {
@@ -559,7 +571,7 @@ func linkLiveSockets(sockets []SocketEntry, live *liveSections) []SocketEntry {
 			if listed[k] {
 				continue
 			}
-			s := SocketEntry{Proto: p.Proto, BindAddress: p.HostIP, Port: p.HostPort}
+			s := SocketEntry{Proto: p.Proto, BindAddress: p.HostIP, Port: p.HostPort, Published: true}
 			attachContainer(&s, c)
 			sockets = append(sockets, s)
 		}

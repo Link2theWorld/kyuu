@@ -120,7 +120,7 @@ func (r *Renderer) RenderFindingCard(f core.Finding) string {
 	}
 
 	// Section 3: Deterministic Remediation block
-	if f.Remediation.TemplateID != "" || len(f.Remediation.Commands) > 0 || f.Remediation.Notes != "" {
+	if !f.Remediation.Empty() {
 		b.WriteString("\n ")
 		if f.Remediation.TemplateID != "" {
 			b.WriteString(r.styler.Primary(r.cat.T(i18n.KeyFindingFixWithID, SanitizeCopy(f.Remediation.TemplateID))))
@@ -128,19 +128,12 @@ func (r *Renderer) RenderFindingCard(f core.Finding) string {
 			b.WriteString(r.styler.Primary(r.cat.T(i18n.KeyFindingFix)))
 		}
 		b.WriteString("\n")
-		for _, cmd := range f.Remediation.Commands {
-			trimmed := strings.TrimSpace(cmd)
-			if trimmed == "" {
+		for _, l := range PlanLines(f.Remediation) {
+			if l.Heading {
+				b.WriteString("\n " + r.styler.Primary(l.Text) + "\n")
 				continue
 			}
-			b.WriteString("   ")
-			b.WriteString(trimmed)
-			b.WriteString("\n")
-		}
-		if len(f.Remediation.Commands) == 0 && strings.TrimSpace(f.Remediation.Notes) != "" {
-			b.WriteString("   ")
-			b.WriteString(SanitizeCopy(f.Remediation.Notes))
-			b.WriteString("\n")
+			b.WriteString("   " + l.Text + "\n")
 		}
 	}
 
@@ -171,6 +164,36 @@ func (r *Renderer) RenderFindingCard(f core.Finding) string {
 	b.WriteString(r.styler.Secondary(fmt.Sprintf("%s · %s", f.ShortID(), dateStr)))
 
 	return b.String()
+}
+
+// PlanLine is one line of a plan: a heading, a sentence or a command.
+type PlanLine struct {
+	Text    string
+	Heading bool
+	Command bool
+}
+
+// PlanLines lays out a plan below the heading of its fix. Commands stay as they are, since people copy them into a
+// shell. A plan that has nothing to run or to do first shows its notes.
+func PlanLines(p core.RemediationPlan) []PlanLine {
+	var out []PlanLine
+	for _, part := range p.Parts() {
+		if part.Kind == core.PlanConfirm || part.Kind == core.PlanUndo {
+			out = append(out, PlanLine{Text: part.Kind.Label(), Heading: true})
+		}
+		for _, n := range part.Notes {
+			out = append(out, PlanLine{Text: SanitizeCopy(n.Text)})
+		}
+		for _, cmd := range part.Commands {
+			if cmd = strings.TrimSpace(cmd); cmd != "" {
+				out = append(out, PlanLine{Text: cmd, Command: true})
+			}
+		}
+	}
+	if notes := SanitizeCopy(p.Notes); len(out) == 0 && notes != "" {
+		out = append(out, PlanLine{Text: notes})
+	}
+	return out
 }
 
 // RenderZeroTrustBar renders the 6-segment Zero Trust score bar:

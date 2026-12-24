@@ -382,7 +382,7 @@ dialog form > div { display: flex; gap: 10px; margin-top: 22px; }
 .says { display: flex; gap: 12px; }
 .says > div { display: grid; flex: 1; gap: 10px; min-width: 0; justify-items: start; }
 .says p { padding-top: 6px; white-space: pre-line; overflow-wrap: anywhere; }
-.says .cmd { width: 100%; }
+.says .cmd, .says .note { width: 100%; }
 .says .seg { font-size: 14px; }
 .need { display: grid; gap: 8px; justify-items: start; padding: 18px 20px; border-radius: 20px; background: var(--warn-soft); color: var(--on-warn-soft); }
 .need .pill { background: color-mix(in srgb, currentColor 12%, transparent); }

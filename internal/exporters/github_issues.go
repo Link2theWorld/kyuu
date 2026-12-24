@@ -406,21 +406,9 @@ func FormatFindingIssueBody(f core.Finding) string {
 		}
 	}
 
-	if clean.Remediation.TemplateID != "" || len(clean.Remediation.Commands) > 0 || clean.Remediation.Notes != "" {
+	if !clean.Remediation.Empty() {
 		b.WriteString("\n## Remediation\n\n")
-		if clean.Remediation.TemplateID != "" {
-			fmt.Fprintf(&b, "Template: `%s`\n\n", clean.Remediation.TemplateID)
-		}
-		if len(clean.Remediation.Commands) > 0 {
-			b.WriteString("```sh\n")
-			for _, cmd := range clean.Remediation.Commands {
-				b.WriteString(cmd + "\n")
-			}
-			b.WriteString("```\n")
-		}
-		if clean.Remediation.Notes != "" {
-			b.WriteString("\n" + clean.Remediation.Notes + "\n")
-		}
+		b.WriteString(clean.Remediation.Markdown())
 	}
 
 	firstSeen := "Unknown"
@@ -499,6 +487,8 @@ func sanitizeFindingForExport(f core.Finding) core.Finding {
 		}
 		out.AttackPath = hops
 	}
+	text := func(s string) string { return notifiers.CleanCopy(notifiers.DefangURLsInText(redactSecretText(s))) }
+	out.Remediation = f.Remediation.Map(func(cmd string) string { return cmd }, text)
 	if len(f.Remediation.Params) > 0 {
 		sanParams := core.SanitizeEvidence(stringMapToAny(f.Remediation.Params))
 		cleanParams := make(map[string]string, len(sanParams))
@@ -507,7 +497,6 @@ func sanitizeFindingForExport(f core.Finding) core.Finding {
 		}
 		out.Remediation.Params = cleanParams
 	}
-	out.Remediation.Notes = notifiers.CleanCopy(notifiers.DefangURLsInText(redactSecretText(f.Remediation.Notes)))
 	return out
 }
 

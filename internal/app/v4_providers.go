@@ -831,7 +831,7 @@ func (p *V4RuleAuditProvider) EvaluateFacts(ctx context.Context, req agents.Rule
 		findings[i].SetEvidence(findings[i].Evidence)
 		findings[i].EnsureFingerprint("")
 	}
-	findings = remediation.AttachRemediations(p.reg, findings)
+	findings = remediation.AttachRemediations(p.reg, findings, factsToEval)
 	ranked := core.RankFindings(findings)
 
 	ztFindings := ranked
@@ -1149,7 +1149,7 @@ func (p *V4ForensicsProvider) AnalyzeSnapshot(
 	}
 
 	res := forensics.AnalyzeSnapshotWithConfig(rawSnap, nonForensicFindings, trapEvents, p.Config)
-	res.Findings = remediation.AttachRemediations(nil, res.Findings)
+	res.Findings = remediation.AttachRemediations(nil, res.Findings, nil)
 
 	// Return only DFIR findings in ForensicAnalysis.Findings while keeping full correlated timeline + STIX 2.1.
 	var dfirFindings []core.Finding

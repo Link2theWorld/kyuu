@@ -251,13 +251,12 @@ func RenderTerminalReport(w io.Writer, res *GateResult, mode ui.ColorMode) strin
 			loc = fmt.Sprintf("%s:%d", loc, line)
 		}
 		fmt.Fprintf(&b, " %s %s  %-44s %s\n", styledSym, sevLabel, title, styler.Secondary(loc))
-		if len(f.Remediation.Commands) > 0 || f.Remediation.TemplateID != "" {
-			tpl := ui.SanitizeCopy(f.Remediation.TemplateID)
-			if tpl != "" {
+		if !f.Remediation.Empty() {
+			if tpl := ui.SanitizeCopy(f.Remediation.TemplateID); tpl != "" {
 				fmt.Fprintf(&b, "   %s\n", styler.Secondary("Fix · "+tpl))
 			}
-			for _, cmd := range f.Remediation.Commands {
-				fmt.Fprintf(&b, "     %s\n", ui.SanitizeCopy(cmd))
+			for _, l := range ui.PlanLines(f.Remediation) {
+				fmt.Fprintf(&b, "     %s\n", l.Text)
 			}
 		}
 	}

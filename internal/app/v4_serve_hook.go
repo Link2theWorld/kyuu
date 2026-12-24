@@ -235,7 +235,7 @@ func (r *IntrusionAutoResponder) freezeTargetBundle(
 		return agents.ForensicBundleSummary{}, err
 	}
 	analysis := forensics.AnalyzeSnapshotWithConfig(snap, nil, trapEvents, r.cfg)
-	analysis.Findings = remediation.AttachRemediations(nil, analysis.Findings)
+	analysis.Findings = remediation.AttachRemediations(nil, analysis.Findings, nil)
 
 	sealed, err := forensics.SealEvidenceBundle(forensics.BundleOptions{
 		TargetID:       tSpec.TargetID,

@@ -136,13 +136,19 @@ func BuildFindingADF(finding core.Finding) map[string]any {
 		}
 	}
 
-	if clean.Remediation.TemplateID != "" || len(clean.Remediation.Commands) > 0 || clean.Remediation.Notes != "" {
+	if !clean.Remediation.Empty() {
 		content = append(content, adfHeading(2, "Remediation"))
 		if clean.Remediation.TemplateID != "" {
 			content = append(content, adfParagraph("Template: "+clean.Remediation.TemplateID))
 		}
-		if len(clean.Remediation.Commands) > 0 {
-			content = append(content, adfCodeBlock("sh", strings.Join(clean.Remediation.Commands, "\n")))
+		for _, part := range clean.Remediation.Parts() {
+			content = append(content, adfHeading(3, part.Kind.Label()))
+			for _, n := range part.Notes {
+				content = append(content, adfParagraph(n.Text))
+			}
+			if len(part.Commands) > 0 {
+				content = append(content, adfCodeBlock("sh", strings.Join(part.Commands, "\n")))
+			}
 		}
 		if clean.Remediation.Notes != "" {
 			content = append(content, adfParagraph(clean.Remediation.Notes))

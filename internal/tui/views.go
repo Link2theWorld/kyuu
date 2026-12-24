@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -601,25 +602,50 @@ func (m *Model) renderFindingInspector(items []core.Finding, width, height int) 
 			out = append(out, m.makeMutedLine(fmt.Sprintf(" %d. %s", idx+1, safeCopy(step, "")), width))
 		}
 	}
-	if len(f.Remediation.Commands) > 0 && len(out) < height-2 {
-		out = append(out, m.makeSectionTitle("Remediation ("+f.Remediation.TemplateID+")", width))
-		for _, cmd := range f.Remediation.Commands {
-			if len(out) >= height {
-				break
-			}
-			p := fitPlain(" $ "+safeCopy(cmd, ""), width)
-			out = append(out, linePair{plain: p, styled: m.Theme.StyleSuccess(p, false)})
+	if plan := m.planRows(f.Remediation, width); len(plan) > 0 && len(out) < height-2 {
+		title := "Remediation"
+		if id := f.Remediation.TemplateID; id != "" {
+			title += " (" + id + ")"
 		}
-	} else if notes := safeCopy(f.Remediation.Notes, ""); notes != "" && len(out) < height {
-		out = append(out, m.makeSectionTitle("Remediation", width))
-		for _, wLine := range wrapText(notes, width-2) {
-			if len(out) >= height {
-				break
-			}
-			out = append(out, m.makeMutedLine(" "+wLine, width))
+		out = append(out, m.makeSectionTitle(title, width))
+		if room := height - len(out); len(plan) > room {
+			plan = append(plan[:room-1], m.makeMutedLine("Rest of the fix: kyuu show "+f.ShortID(), width))
 		}
+		out = append(out, plan...)
 	}
 	return out
+}
+
+// planRows lays out a plan. Commands wrap in the middle of a word, so no character is lost or added.
+func (m *Model) planRows(p core.RemediationPlan, width int) []linePair {
+	var rows []linePair
+	for _, l := range ui.PlanLines(p) {
+		if !l.Command {
+			for _, w := range wrapText(l.Text, width-2) {
+				rows = append(rows, m.makeMutedLine(" "+w, width))
+			}
+			continue
+		}
+		mark := " $ "
+		for _, line := range strings.Split(l.Text, "\n") {
+			line = strings.Map(func(r rune) rune {
+				if unicode.IsControl(r) {
+					return -1
+				}
+				return r
+			}, line)
+			for rest := []rune(line); ; {
+				n := min(len(rest), max(width-3, 1))
+				row := fitPlain(mark+string(rest[:n]), width)
+				rows = append(rows, linePair{plain: row, styled: m.Theme.StyleSuccess(row, false)})
+				mark = "   "
+				if rest = rest[n:]; len(rest) == 0 {
+					break
+				}
+			}
+		}
+	}
+	return rows
 }
 
 // --- Tab 4: Live Defense & Telemetry ---

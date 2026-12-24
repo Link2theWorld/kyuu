@@ -248,6 +248,35 @@ func TestAllTabsRenderModesCopyRestraintAndZeroANSIInPlain(t *testing.T) {
 	}
 }
 
+// A command that is cut off cannot be typed or copied, so the whole of it is on the page or the page says where it is.
+func TestLongFixesAreShownInFull(t *testing.T) {
+	snap := sampleSnapshot(t)
+	cmd := "sudo systemd-run --quiet --collect --on-active=10min --unit=kyuu-undo-ssh sh -c 'ufw allow OpenSSH; [ ! -e /run/x ]' &&\n  sudo ufw delete allow OpenSSH"
+	snap.Findings[0].Remediation = core.RemediationPlan{
+		TemplateID: "ZT-02/ssh-restrict-tailscale",
+		Before:     []core.PlanNote{{Code: "login_over_tunnel", Text: "Log in over the tunnel first: ssh <user>@100.101.102.103"}},
+		Commands:   []string{cmd},
+		Confirm:    []string{"sudo systemctl stop kyuu-undo-ssh.timer"},
+	}
+	page := func(height int) (inspector []string) {
+		m := tui.NewModel(snap, tui.ModelOptions{InitialTab: tui.TabFindings, Theme: tui.NewTheme(ui.ThemeDark, ui.AccentRose, true, ui.ColorModePlain)})
+		for _, l := range m.Render(120, height).PlainLines {
+			if _, right, ok := strings.Cut(l, " | "); ok {
+				inspector = append(inspector, right)
+			}
+		}
+		return inspector
+	}
+	noSpace := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	if got := noSpace(strings.Join(page(44), "")); !strings.Contains(got, "$"+noSpace(cmd)) || !strings.Contains(got, "$sudosystemctlstopkyuu-undo-ssh.timer") {
+		t.Errorf("the page lacks a part of the fix:\n%s", strings.Join(page(44), "\n"))
+	}
+	short := strings.Join(page(24), "\n")
+	if strings.Contains(short, "stop kyuu-undo-ssh.timer") || !strings.Contains(short, "kyuu show "+snap.Findings[0].ShortID()) {
+		t.Errorf("a short page does not say where the rest is:\n%s", short)
+	}
+}
+
 func TestInteractiveNavigationFiltersModalsAndFailClosedReadOnly(t *testing.T) {
 	snap := sampleSnapshot(t)
 	m := tui.NewModel(snap, tui.ModelOptions{

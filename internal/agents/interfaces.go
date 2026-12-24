@@ -380,8 +380,7 @@ type HardeningStep struct {
 	Title           string         `json:"title"`
 	Severity        core.RiskLevel `json:"severity"`
 	PublicKEV       bool           `json:"public_kev,omitempty"`
-	TemplateID      string         `json:"template_id,omitempty"`
-	Commands        []string       `json:"commands,omitempty"`
+	core.RemediationPlan
 	ConflictChecked bool           `json:"conflict_checked"`
 	ConflictNotes   string         `json:"conflict_notes,omitempty"`
 }

@@ -54,7 +54,7 @@ func TestRegisterAllAndRedisComponentParity(t *testing.T) {
 		Evidence:     map[string]any{"service": "redis", "port": 6379, "auth_enabled": false},
 	}
 
-	findings := remediation.AttachRemediations(reg, []core.Finding{redisFinding})
+	findings := remediation.AttachRemediations(reg, []core.Finding{redisFinding}, nil)
 	got := findings[0]
 	if got.Remediation.TemplateID != "ZT-02/redis-bind-localhost" {
 		t.Fatalf("TemplateID = %q, want ZT-02/redis-bind-localhost", got.Remediation.TemplateID)
@@ -86,15 +86,6 @@ func TestAllTemplatesAndUntrustedParamSanitization(t *testing.T) {
 		wantTemplate string
 		wantSubstr   string
 	}{
-		{
-			name: "public_ssh",
-			finding: core.Finding{
-				RuleID: "zt02.public_ssh",
-				Asset:  core.Asset{ID: "host-01:tcp:22", Host: "host-01"},
-			},
-			wantTemplate: remediation.TemplateZT02SSHRestrictTailscale,
-			wantSubstr:   "tailscale0",
-		},
 		{
 			name: "public_panel",
 			finding: core.Finding{
@@ -190,7 +181,7 @@ func TestAllTemplatesAndUntrustedParamSanitization(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			out := remediation.AttachRemediations(reg, []core.Finding{tc.finding})[0]
+			out := remediation.AttachRemediations(reg, []core.Finding{tc.finding}, nil)[0]
 			if out.Remediation.TemplateID != tc.wantTemplate {
 				t.Fatalf("TemplateID = %q, want %q", out.Remediation.TemplateID, tc.wantTemplate)
 			}
@@ -214,7 +205,7 @@ func TestAllTemplatesAndUntrustedParamSanitization(t *testing.T) {
 		RuleID: "identity.legacy_account_naming",
 		Asset:  core.Asset{Type: "user", Name: "bad; rm -rf / $(whoami) `id`", Host: "host-01"},
 	}
-	rendered := remediation.AttachRemediations(reg, []core.Finding{malicious})[0]
+	rendered := remediation.AttachRemediations(reg, []core.Finding{malicious}, nil)[0]
 	for _, cmd := range rendered.Remediation.Commands {
 		if strings.ContainsAny(cmd, ";|`") || strings.Contains(cmd, "$(") {
 			t.Fatalf("shell metacharacter escaped sanitization in command: %q", cmd)
@@ -326,7 +317,7 @@ func TestAntiARTEXRemediationTemplates(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			out := remediation.AttachRemediations(reg, []core.Finding{tc.finding})[0]
+			out := remediation.AttachRemediations(reg, []core.Finding{tc.finding}, nil)[0]
 			if out.Remediation.TemplateID != tc.wantTemplate {
 				t.Fatalf("TemplateID = %q, want %q", out.Remediation.TemplateID, tc.wantTemplate)
 			}

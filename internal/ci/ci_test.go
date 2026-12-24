@@ -210,7 +210,7 @@ func TestCIGatePassesAcrossFullKyuuRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts := DefaultGateOptions(repoRoot)
-	opts.ExcludePrefixes = []string{"demo", "testdata"}
+	opts.ExcludePrefixes = []string{"demo", "testdata", "internal/fixlab/testdata"}
 	res, err := EvaluateGate(context.Background(), opts)
 	if err != nil {
 		t.Fatalf("EvaluateGate across full KYUU repo: %v", err)

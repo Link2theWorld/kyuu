@@ -544,6 +544,14 @@ emit_services() {
     elif [ -d /run/openrc ]; then
         echo "init=openrc"
     fi
+    es_tools=""
+    for es_tool in sudo nft iptables docker docker-compose podman; do
+        command -v "$es_tool" >/dev/null 2>&1 && es_tools="${es_tools},${es_tool}"
+    done
+    if docker compose version >/dev/null 2>&1 </dev/null; then
+        es_tools="${es_tools},compose"
+    fi
+    printf 'tools=%s\n' "${es_tools#,}"
     printf '%s\n' "$1" | awk '
         {
             line = $0
@@ -671,6 +679,9 @@ emit_network() {
         emit_command "ip -o addr show" ip -o addr show
         emit_command "ip route show default" ip route show default
         emit_command "ip -6 route show default" ip -6 route show default
+    fi
+    if [ -n "${SSH_CONNECTION:-}" ]; then
+        printf '[login]\n%s\n' "$(printf '%s' "$SSH_CONNECTION" | awk '{ print $3 }')"
     fi
     if command -v ss >/dev/null 2>&1; then
         echo "[established]"

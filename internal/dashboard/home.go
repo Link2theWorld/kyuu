@@ -69,7 +69,10 @@ type HomeAlert struct {
 	Rule     string            `json:"rule"`
 	Vars     map[string]string `json:"vars,omitempty"`
 	Raw      string            `json:"raw"`
+	Before   []core.PlanNote   `json:"before,omitempty"`
 	Commands []string          `json:"cmd"`
+	Confirm  []string          `json:"confirm,omitempty"`
+	Undo     []string          `json:"undo,omitempty"`
 	Since    string            `json:"since"`
 	AI       string            `json:"ai,omitempty"`
 	Ticket   string            `json:"ticket,omitempty"`
@@ -244,7 +247,10 @@ func (s *Server) homeAlerts(findings []core.Finding) []HomeAlert {
 			Rule:     v.RuleID,
 			Vars:     alertVars(f, v),
 			Raw:      v.Title,
+			Before:   v.Before,
 			Commands: commands,
+			Confirm:  v.Confirm,
+			Undo:     v.Undo,
 			Since:    formatTimestampUTC(f.FirstSeenAt, s.now()),
 			AI:       v.AIExplanation,
 			Ticket:   v.TicketURL,

@@ -427,7 +427,7 @@ func TestDisabledAccountSSHKeyCorrelation(t *testing.T) {
 	}
 
 	// The shared ID-01 template renders the host-side commands from the plan parameters.
-	for _, f := range remediation.AttachRemediations(nil, got) {
+	for _, f := range remediation.AttachRemediations(nil, got, nil) {
 		path := f.Remediation.Params["authorized_keys_path"]
 		joined := strings.Join(f.Remediation.Commands, "\n")
 		if len(f.Remediation.Commands) < 2 || !strings.Contains(joined, path) || !strings.Contains(joined, "SHA256:") {

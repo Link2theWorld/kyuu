@@ -1,5 +1,6 @@
 import { LANGS, REASONS, makeT } from './i18n.js';
 import { alertCopy } from './alerts.js';
+import { noteCopy } from './notes.js';
 import { createChat } from './chat.js';
 import { constant, html, put } from './html.js';
 
@@ -145,7 +146,8 @@ const when = (at) => {
   const [size, unit] = n < 60 ? [1, 'minute'] : n < 1440 ? [60, 'hour'] : [1440, 'day'];
   return f.format(-Math.round(min / size), unit);
 };
-const copy = (a) => alertCopy(a, LANGS.findIndex((l) => l.id === ui.lang), t);
+const langAt = () => LANGS.findIndex((l) => l.id === ui.lang);
+const copy = (a) => alertCopy(a, langAt(), t);
 const alertById = (id) => d.alerts.find((a) => a.id === id);
 const service = (n) => n.startsWith('p:') ? t(n) : n;
 const hourAt = (i) => new Intl.DateTimeFormat(tag, { hour: 'numeric', minute: '2-digit' }).format(new Date().setMinutes(0, 0, 0) - (23 - i) * 36e5);
@@ -160,7 +162,7 @@ function menu(id, face, title, items) {
 }
 
 const chat = createChat({
-  api, icon, mark, copy, alertById, when, reason,
+  api, icon, mark, copy, alertById, plan, when, reason,
   onChange: () => {
     if (ui.page !== 'chat') return side();
     chat.repaint($);
@@ -229,15 +231,19 @@ function serverState(s) {
   const u = URGENCY.find((k) => c[k]);
   return u ? { cls: u, name: t(u), label: `${t(u)} ${c[u]}` } : { cls: 'good', name: t('ok'), label: t('ok') };
 }
-const cmdBox = (a, title = t('fix')) =>
-  html`<div class="cmd"><h3>${title}</h3><pre class="mono">${a.cmd.join('\n')}</pre><button data-copy="${a.id}" aria-label="${t('copy')}" data-tip="${t('copy')}">${icon('copy', 19)}</button></div>`;
+// The parts of a fix in the order they are used. Each part with commands has its own copy button.
+function plan(a, title = t('fix')) {
+  const box = (part, heading) => (a[part]?.length ? html`<div class="cmd"><h3>${heading}</h3><pre class="mono">${a[part].join('\n')}</pre><button data-copy="${a.id}" data-part="${part}" aria-label="${t('copy')}" data-tip="${t('copy')}">${icon('copy', 19)}</button></div>` : '');
+  const first = a.before?.length ? html`<div class="note"><h3>${t('fixFirst')}</h3>${a.before.map((n) => html`<p>${noteCopy(n, langAt())}</p>`)}</div>` : '';
+  return [first, box('cmd', title), box('confirm', t('confirm')), box('undo', t('undo'))];
+}
 function alertRow(a) {
   const c = copy(a);
   const isOpen = ui.open === a.id;
   return html`<li><button class="row" data-open="${a.id}" aria-expanded="${isOpen}"><i class="dot ${a.u}"></i>
     <span class="grow"><b>${c.title}</b><span class="sub">${a.host} · ${c.action}</span></span>
     <span class="pill ${a.u}">${t(a.u)}</span>${icon('chev', 18, 1.8, 'chev')}</button>
-    ${isOpen ? html`<div class="more">${a.cmd.length ? cmdBox(a) : ''}${a.ai ? html`<div class="note"><h3>${t('aiNote')}</h3><p>${a.ai}</p></div>` : ''}
+    ${isOpen ? html`<div class="more">${plan(a)}${a.ai ? html`<div class="note"><h3>${t('aiNote')}</h3><p>${a.ai}</p></div>` : ''}
     <div class="facts"><span>${t('rawName')} <b>${a.raw}</b></span><span>${t('number')} <b class="mono">${a.id}</b></span>${a.ticket ? html`<a href="${a.ticket}" target="_blank" rel="noreferrer">${t('ticket')}</a>` : ''}</div>${handOff(a.id)}</div>` : ''}</li>`;
 }
 const eventRows = () => (d.events.length
@@ -485,7 +491,7 @@ document.addEventListener('click', async (e) => {
     if (!(await act(b, () => change(b, k)))) return;
   }
   else if (k.copy) {
-    await navigator.clipboard.writeText(alertById(k.copy).cmd.join('\n'));
+    await navigator.clipboard.writeText(alertById(k.copy)[k.part].join('\n'));
     showTip(b, t('copied'));
     return;
   }

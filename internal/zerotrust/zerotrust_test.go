@@ -380,7 +380,7 @@ func TestGoldenSetParityScore55AndFull14Ranking(t *testing.T) {
 		}
 		ourFindings = append(ourFindings, fs...)
 	}
-	remediation.AttachRemediations(reg, ourFindings)
+	remediation.AttachRemediations(reg, ourFindings, eval.Facts)
 
 	// We own 8 of the 14 golden findings (Module 2 identity + secrets, Module 4 Zero Trust).
 	if len(ourFindings) != 8 {
@@ -398,7 +398,7 @@ func TestGoldenSetParityScore55AndFull14Ranking(t *testing.T) {
 		if f.Asset.Name == "alice" || f.Asset.Name == "kyuu-ro" {
 			t.Fatalf("neg-04 / collector skip violated: unexpected finding %+v", f)
 		}
-		if f.Remediation.TemplateID == "" || len(f.Remediation.Commands) == 0 {
+		if f.Remediation.TemplateID == "" || len(f.Remediation.Parts()) == 0 {
 			t.Errorf("missing RemediationPlan on %s (%s)", f.RuleID, f.Asset.ID)
 		}
 	}
@@ -480,7 +480,7 @@ func TestGoldenSetParityScore55AndFull14Ranking(t *testing.T) {
 		f.EnsureFingerprint(ef.CVE)
 		combined = append(combined, f)
 	}
-	remediation.AttachRemediations(reg, combined)
+	remediation.AttachRemediations(reg, combined, eval.Facts)
 
 	ranked := core.RankFindings(combined)
 	if len(ranked) != len(mf.ExpectedFindings) {
@@ -647,7 +647,7 @@ func TestIntegrationWithLiveFixtureCollectorAndTrapRecommender(t *testing.T) {
 		}
 		findings = append(findings, fs...)
 	}
-	remediation.AttachRemediations(reg, findings)
+	remediation.AttachRemediations(reg, findings, facts)
 
 	if len(findings) != 8 {
 		t.Fatalf("expected 8 findings from live FixtureCollector facts, got %d: %+v", len(findings), findings)

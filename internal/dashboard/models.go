@@ -92,8 +92,11 @@ type FindingView struct {
 	HasRemediation      bool            `json:"has_remediation"`
 	FixHeader           string          `json:"fix_header,omitempty"`
 	TemplateID          string          `json:"template_id,omitempty"`
+	Before              []core.PlanNote `json:"before,omitempty"`
 	Commands            []string        `json:"commands,omitempty"`
 	CommandsJoined      string          `json:"commands_joined,omitempty"`
+	Confirm             []string        `json:"confirm,omitempty"`
+	Undo                []string        `json:"undo,omitempty"`
 	RemediationNotes    string          `json:"remediation_notes,omitempty"`
 	AIExplanation       string          `json:"ai_explanation,omitempty"`
 	TemplateExplanation string          `json:"template_explanation,omitempty"`
@@ -346,17 +349,16 @@ func (s *Server) buildFindingView(f core.Finding) FindingView {
 
 	// Deterministic RemediationPlan ONLY.
 	tplID := cleanSafeProse(f.Remediation.TemplateID)
-	var commands []string
-	for _, cmd := range f.Remediation.Commands {
-		cleanedCmd := strings.TrimSpace(scrubSecretString(cmd))
-		// Neutralize any '!' inside commands if injected via untrusted params? No: deterministic commands are safe,
-		// and keeping exact deterministic command text preserves copy-paste accuracy while scrubbing raw secrets.
-		if cleanedCmd != "" {
-			commands = append(commands, cleanedCmd)
+	// Commands stay as they are apart from secrets, since people copy them into a shell.
+	plan := f.Remediation.Map(func(cmd string) string { return strings.TrimSpace(scrubSecretString(cmd)) }, cleanSafeProse)
+	for _, n := range plan.Before {
+		for name, v := range n.Args {
+			n.Args[name] = cleanSafeProse(v)
 		}
 	}
-	remNotes := cleanSafeProse(f.Remediation.Notes)
-	hasRemediation := tplID != "" || len(commands) > 0 || remNotes != ""
+	commands := plan.Commands
+	remNotes := plan.Notes
+	hasRemediation := !plan.Empty()
 	var fixHeader string
 	if hasRemediation {
 		if tplID != "" {
@@ -436,8 +438,11 @@ func (s *Server) buildFindingView(f core.Finding) FindingView {
 		HasRemediation:      hasRemediation,
 		FixHeader:           fixHeader,
 		TemplateID:          tplID,
+		Before:              plan.Before,
 		Commands:            commands,
 		CommandsJoined:      strings.Join(commands, "\n"),
+		Confirm:             plan.Confirm,
+		Undo:                plan.Undo,
 		RemediationNotes:    remNotes,
 		AIExplanation:       aiPlain,
 		TemplateExplanation: tplPlain,

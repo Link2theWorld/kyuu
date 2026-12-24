@@ -18,7 +18,7 @@ const ENDED = {
   drafted: 'xDraft', simulated: 'xDry', refused: 'xRefused', failed: 'xFailed',
 };
 
-export function createChat({ api, icon, mark, copy, alertById, when, reason, onChange }) {
+export function createChat({ api, icon, mark, copy, alertById, plan, when, reason, onChange }) {
   let t;
   let d;
   let list = [];
@@ -131,9 +131,9 @@ export function createChat({ api, icon, mark, copy, alertById, when, reason, onC
   const asking = (v) => (v.actions || []).some((id) => actionById(id)?.status === 'pending');
   const stateOf = (v) => (v.running ? 'work' : asking(v) ? 'ask' : 'done');
   const dot = { work: 'work', ask: 'soon', done: 'good' };
-  const cmd = (id) => {
+  const fix = (id) => {
     const a = alertById(id);
-    return a?.cmd.length ? html`<div class="cmd"><h3>${a.host}</h3><pre class="mono">${a.cmd.join('\n')}</pre><button data-copy="${id}" aria-label="${t('copy')}" data-tip="${t('copy')}">${icon('copy', 19)}</button></div>` : '';
+    return a ? plan(a, a.host) : '';
   };
 
   function message(m) {
@@ -144,7 +144,7 @@ export function createChat({ api, icon, mark, copy, alertById, when, reason, onC
     if (m.k === 'action') return c.action(actionById(m.action));
     const alert = alertById(m.alert);
     const title = alert && m.text.k === 'lTop' ? copy(alert).title : line(m.text);
-    return html`<div class="says">${face}<div><p>${title}</p>${m.alert ? cmd(m.alert) : ''}${m.to ? html`<a class="seg" href="#${m.to}">${t(LINK[m.to])}${icon('chev', 16)}</a>` : ''}</div></div>`;
+    return html`<div class="says">${face}<div><p>${title}</p>${m.alert ? fix(m.alert) : ''}${m.to ? html`<a class="seg" href="#${m.to}">${t(LINK[m.to])}${icon('chev', 16)}</a>` : ''}</div></div>`;
   }
   const log = () => (current.messages.length
     ? current.messages.map(message)

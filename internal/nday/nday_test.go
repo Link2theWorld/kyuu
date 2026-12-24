@@ -579,7 +579,7 @@ func TestCrossModule_All14GoldenFindingsParity(t *testing.T) {
 		}
 		allFindings = append(allFindings, f...)
 	}
-	allFindings = remediation.AttachRemediations(reg, allFindings)
+	allFindings = remediation.AttachRemediations(reg, allFindings, nil)
 	ranked := core.RankFindings(allFindings)
 
 	if len(ranked) != len(manifest.ExpectedFindings) {

@@ -1265,7 +1265,7 @@ func attachSingleRemediation(f *core.Finding) {
 		return
 	}
 	s := []core.Finding{*f}
-	remediation.AttachRemediations(nil, s)
+	remediation.AttachRemediations(nil, s, nil)
 	*f = s[0]
 }
 

@@ -141,7 +141,7 @@ func RunEgressWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config,
 		findings[i].EnsureFingerprint("")
 		findings[i].AIExplanation = ""
 	}
-	findings = remediation.AttachRemediations(reg, findings)
+	findings = remediation.AttachRemediations(reg, findings, facts)
 	findings = core.RankFindings(findings)
 
 	res := &EgressResult{Window: window, Findings: findings, RDAP: effCfg.Egress.NewlyRegisteredDomain.Enabled}

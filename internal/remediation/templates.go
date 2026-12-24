@@ -123,6 +123,9 @@ func BuiltinTemplates() []core.RemediationTemplate {
 					"port":    port,
 					"service": service,
 				}
+				if port == "22" {
+					return keepSSHOpen(TemplateZT02DatabaseBindLocalhost, copied), nil
+				}
 				return core.RemediationPlan{
 					TemplateID: TemplateZT02DatabaseBindLocalhost,
 					Params:     copied,
@@ -135,27 +138,7 @@ func BuiltinTemplates() []core.RemediationTemplate {
 				}, nil
 			},
 		},
-		dynamicTemplate{
-			id: TemplateZT02SSHRestrictTailscale,
-			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
-				port := paramOrDefault(params, "port", "22")
-				iface := paramOrDefault(params, "tunnel_interface", "tailscale0")
-				copied := map[string]string{
-					"port":             port,
-					"tunnel_interface": iface,
-				}
-				return core.RemediationPlan{
-					TemplateID: TemplateZT02SSHRestrictTailscale,
-					Params:     copied,
-					Commands: []string{
-						fmt.Sprintf("sudo ufw allow in on %s to any port %s proto tcp", iface, port),
-						fmt.Sprintf("sudo ufw delete allow %s/tcp", port),
-						"sudo systemctl reload ssh",
-					},
-					Notes: fmt.Sprintf("Restrict SSH port %s to %s and remove public firewall ingress.", port, iface),
-				}, nil
-			},
-		},
+		hostTemplate{id: TemplateZT02SSHRestrictTailscale, render: renderSSHTunnelOnly},
 		dynamicTemplate{
 			id: TemplateZT02PanelTunnelIsolate,
 			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
@@ -164,6 +147,9 @@ func BuiltinTemplates() []core.RemediationTemplate {
 				copied := map[string]string{
 					"port":    port,
 					"service": panel,
+				}
+				if port == "22" {
+					return keepSSHOpen(TemplateZT02PanelTunnelIsolate, copied), nil
 				}
 				return core.RemediationPlan{
 					TemplateID: TemplateZT02PanelTunnelIsolate,
@@ -605,11 +591,7 @@ func BuiltinTemplates() []core.RemediationTemplate {
 					"allow_cidr":       allowCIDR,
 				}
 				if portNum == 22 {
-					return core.RemediationPlan{
-						TemplateID: TemplateZT02OriginPortLockdown,
-						Params:     copied,
-						Notes:      "Port 22 carries SSH; use ZT-02/ssh-restrict-tailscale to avoid locking out administrative access.",
-					}, nil
+					return keepSSHOpen(TemplateZT02OriginPortLockdown, copied), nil
 				}
 				return core.RemediationPlan{
 					TemplateID: TemplateZT02OriginPortLockdown,
@@ -626,6 +608,11 @@ func BuiltinTemplates() []core.RemediationTemplate {
 			},
 		},
 	}
+}
+
+// keepSSHOpen is the plan of a template that would close the port administrators log in on.
+func keepSSHOpen(template string, params map[string]string) core.RemediationPlan {
+	return core.RemediationPlan{TemplateID: template, Params: params, Before: []core.PlanNote{note("ssh_port", "port", params["port"])}}
 }
 
 func parseSafePort(raw string, fallback int) int {
@@ -1041,44 +1028,52 @@ func hostOrTarget(f core.Finding) string {
 	return f.Asset.ID
 }
 
-// AttachRemediations deterministically populates RemediationPlan and --no-llm Explanation
-// on every finding in-place (and returns the updated slice) using templates registered in reg.
-func AttachRemediations(reg *core.Registry, findings []core.Finding) []core.Finding {
+// AttachRemediations writes the plan and the explanation of every finding in place and returns findings.
+// facts describe the hosts: a template that depends on the host renders its plan from them, replacing one
+// that a rule rendered without. A finding on a host that facts do not describe gets a plan without commands.
+func AttachRemediations(reg *core.Registry, findings []core.Finding, facts []core.Fact) []core.Finding {
 	if len(findings) == 0 {
 		return findings
 	}
-	lookup := reg
-	if lookup == nil {
-		lookup = core.NewRegistry()
-		_ = RegisterAll(lookup)
-	} else if len(lookup.RemediationTemplates()) == 0 {
-		_ = RegisterAll(lookup)
-	}
-
 	fallback := core.NewRegistry()
 	_ = RegisterAll(fallback)
+	hosts := Hosts(facts)
 
 	for i := range findings {
-		tplID := DefaultTemplateIDForFinding(findings[i])
-		if tplID != "" {
-			tpl, ok := lookup.RemediationTemplate(tplID)
-			if !ok {
-				tpl, ok = fallback.RemediationTemplate(tplID)
-			}
-			if ok {
-				if len(findings[i].Remediation.Commands) == 0 || findings[i].Remediation.TemplateID == "" {
-					plan, err := tpl.Render(findings[i], findings[i].Remediation.Params)
-					if err == nil {
-						findings[i].Remediation = plan
-					}
-				}
+		f := &findings[i]
+		tpl, ok := fallback.RemediationTemplate(DefaultTemplateIDForFinding(*f))
+		if reg != nil {
+			if own, found := reg.RemediationTemplate(DefaultTemplateIDForFinding(*f)); found {
+				tpl, ok = own, true
 			}
 		}
-		if strings.TrimSpace(findings[i].Explanation) == "" {
-			findings[i].Explanation = FormatExplanation(findings[i])
+		if ok {
+			attach(tpl, f, hosts[f.Asset.Host])
+		}
+		if strings.TrimSpace(f.Explanation) == "" {
+			f.Explanation = FormatExplanation(*f)
 		}
 	}
 	return findings
+}
+
+func attach(tpl core.RemediationTemplate, f *core.Finding, h *Host) {
+	var plan core.RemediationPlan
+	var err error
+	if ht, ok := tpl.(hostRenderer); ok {
+		if h == nil && (len(f.Remediation.Commands) > 0 || len(f.Remediation.Before) > 0) {
+			return // rendered earlier, when the facts were at hand
+		}
+		plan, err = ht.RenderForHost(h, *f, f.Remediation.Params)
+	} else {
+		if len(f.Remediation.Commands) > 0 && f.Remediation.TemplateID != "" {
+			return
+		}
+		plan, err = tpl.Render(*f, f.Remediation.Params)
+	}
+	if err == nil {
+		f.Remediation = plan
+	}
 }
 
 // keyFingerprintsFromEvidence returns every orphan key fingerprint recorded on a finding.

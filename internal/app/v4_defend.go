@@ -599,8 +599,11 @@ func RenderDefendSummary(g GlobalOptions, r *agents.MissionReport, showTrace boo
 		fmt.Fprintf(&b, "\n Hardening plan · %d prioritized step(s)\n", len(r.Hardening.Steps))
 		for _, step := range r.Hardening.Steps {
 			fmt.Fprintf(&b, "   %d. [%s] %s\n", step.Order, step.Severity, ui.SanitizeCopy(step.Title))
-			for _, cmd := range step.Commands {
-				fmt.Fprintf(&b, "      $ %s\n", ui.SanitizeCopy(cmd))
+			for _, l := range ui.PlanLines(step.RemediationPlan) {
+				if l.Command {
+					l.Text = "$ " + l.Text
+				}
+				fmt.Fprintf(&b, "      %s\n", l.Text)
 			}
 		}
 	}

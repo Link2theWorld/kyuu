@@ -162,7 +162,7 @@ func RunForensicsCapture(ctx context.Context, g GlobalOptions, opts ForensicsCap
 		analysis.Findings[i].SetEvidence(analysis.Findings[i].Evidence)
 		analysis.Findings[i].EnsureFingerprint("")
 	}
-	analysis.Findings = remediation.AttachRemediations(nil, analysis.Findings)
+	analysis.Findings = remediation.AttachRemediations(nil, analysis.Findings, nil)
 	analysis.Findings = core.RankFindings(analysis.Findings)
 
 	sealed, err := forensics.SealEvidenceBundle(forensics.BundleOptions{

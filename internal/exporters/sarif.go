@@ -281,12 +281,27 @@ func buildSARIFRule(ruleID string, sample core.Finding, level string) SARIFRule 
 		if sample.Remediation.TemplateID != "" {
 			helpParts = append(helpParts, "Remediation template: "+sample.Remediation.TemplateID)
 		}
-		if len(sample.Remediation.Commands) > 0 {
-			helpParts = append(helpParts, strings.Join(sample.Remediation.Commands, "\n"))
+		if text := planText(sample.Remediation); text != "" {
+			helpParts = append(helpParts, text)
 		}
 		rule.Help = &SARIFMessage{Text: strings.Join(helpParts, "\n")}
 	}
 	return rule
+}
+
+func planText(p core.RemediationPlan) string {
+	var lines []string
+	parts := p.Parts()
+	for _, part := range parts {
+		if len(parts) > 1 {
+			lines = append(lines, part.Kind.Label()+":")
+		}
+		for _, n := range part.Notes {
+			lines = append(lines, n.Text)
+		}
+		lines = append(lines, part.Commands...)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func buildSARIFResultMessage(f core.Finding) string {

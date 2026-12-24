@@ -1,0 +1,400 @@
+package remediation
+
+import (
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
+)
+
+// Host is what an audit read on one machine. The same finding takes other commands on another host: ufw and
+// firewalld close a port differently, and a service in a container has no configuration file on the host.
+type Host struct {
+	ID         string
+	OS         string // os-release ID: ubuntu, debian, rocky
+	Version    string // os-release VERSION_ID: 24.04
+	Address    string // public address, "" when not known
+	Login      string // address of the host the audit logged in to
+	Init       string // systemd, openrc, or "" when not read
+	Firewall   HostFirewall
+	SSHD       *HostSSHD // nil when not read
+	Tunnels    []HostTunnel
+	Sockets    []HostSocket
+	Accounts   []HostAccount
+	Containers []HostContainer
+
+	paths   map[string]bool
+	tools   []string // nil when not read
+	windows bool
+}
+
+// HostFirewall is the packet filter of the host.
+type HostFirewall struct {
+	Known   bool
+	Manager string // ufw, firewalld, nftables, iptables, or "" when nothing filters inbound connections
+	// DefaultAllow is true when ufw accepts what no rule names.
+	DefaultAllow bool
+}
+
+// HostSSHD holds the settings sshd applies.
+type HostSSHD struct {
+	Ports        []int
+	PasswordAuth bool
+	PubkeyAuth   bool
+	RootLogin    string
+	KeysFile     string
+	IncludeDir   bool
+	MatchBlocks  int
+	AllowUsers   []string
+	AllowGroups  []string
+	DenyUsers    []string
+	DenyGroups   []string
+	AuthMethods  string
+}
+
+// HostTunnel is a private network the host is part of.
+type HostTunnel struct {
+	Kind      string // tailscale, wireguard, cloudflare_tunnel
+	Interface string
+	Prefixes  []netip.Prefix
+	Active    bool
+}
+
+// HostSocket is one listening socket.
+type HostSocket struct {
+	Proto      string
+	Bind       string
+	Port       int
+	Process    string
+	Service    string
+	Unit       string
+	SocketUnit string
+	ConfigPath string
+	Container  string
+	// Published is true when the container engine forwards the port to the container.
+	Published bool
+	Tunnel    string
+	// Open is true when an internet address can reach the port through the packet filter.
+	Open bool
+	// FirewallSpecs are the rules that open the port, as the front end writes them: "ufw allow OpenSSH",
+	// "firewalld public service ssh".
+	FirewallSpecs []string
+	Clients       []HostClient
+}
+
+// HostClient is a machine connected to a socket during the audit.
+type HostClient struct {
+	Peer netip.Addr
+	Via  netip.Addr // address of the host it uses
+}
+
+// HostAccount is a user of the host.
+type HostAccount struct {
+	Name        string
+	UID         int
+	Home        string
+	Shell       string
+	Groups      []string
+	Interactive bool
+	// Admin is true for root and for accounts that sudo lets run every command.
+	Admin bool
+	// HasPassword is nil when the password state was not read.
+	HasPassword *bool
+	Expired     bool
+	Keys        []HostKey
+}
+
+// HostKey is an authorized SSH key.
+type HostKey struct {
+	Fingerprint   string
+	Path          string
+	ForcedCommand bool
+}
+
+// HostContainer is a container of the host.
+type HostContainer struct {
+	Name           string
+	Engine         string // docker, podman
+	Image          string
+	ComposeProject string
+	ComposeService string
+	ComposeDir     string
+	ComposeFiles   []string
+	ComposeLines   []ComposeLine
+	PaaS           string // coolify, dokploy: the platform that writes the Compose file
+	NetworkMode    string
+	Privileged     bool
+	EnvNames       []string
+	Settings       []string
+}
+
+// ComposeLine is a line of a Compose file that sets a port, a privilege or a mount of a container.
+type ComposeLine struct {
+	File string
+	Line int
+	Text string
+}
+
+// Hosts builds the hosts that facts describe, by target ID. Hosts seen only from the outside are left out.
+func Hosts(facts []core.Fact) map[string]*Host {
+	hosts := map[string]*Host{}
+	at := func(f core.Fact) *Host {
+		h := hosts[f.TargetID]
+		if h == nil {
+			h = &Host{ID: f.TargetID, paths: map[string]bool{}}
+			hosts[f.TargetID] = h
+		}
+		return h
+	}
+	for _, f := range facts {
+		if f.TargetID == "" || factStr(f, "vantage") == core.VantageExternal || f.Collector == core.CollectorTargetL0 {
+			continue
+		}
+		switch f.Kind {
+		case "host.meta":
+			h := at(f)
+			h.OS, h.Version = strings.ToLower(factStr(f, "os_id")), factStr(f, "os_version")
+			h.Address = factStr(f, "public_ip")
+			h.windows = strings.EqualFold(factStr(f, "platform"), core.PlatformWindows) || h.OS == core.PlatformWindows
+		case "host.services":
+			h := at(f)
+			h.Init, h.tools = factStr(f, "init"), factList(f, "tools")
+			for _, p := range factList(f, "paths") {
+				h.paths[p] = true
+			}
+		case "host.network":
+			at(f).Login = factStr(f, "login_address")
+		case "host.firewall":
+			at(f).Firewall = HostFirewall{
+				Known: factBool(f, "known"), Manager: factStr(f, "manager"), DefaultAllow: factBool(f, "default_allow_incoming"),
+			}
+		case "host.sshd":
+			at(f).SSHD = sshdFromFact(f)
+		case "host.tunnel":
+			at(f).Tunnels = append(at(f).Tunnels, tunnelFromFact(f))
+		case "host.socket":
+			at(f).Sockets = append(at(f).Sockets, socketFromFact(f))
+		case "container.runtime":
+			at(f).Containers = append(at(f).Containers, containerFromFact(f))
+		case "host.user":
+			at(f).Accounts = append(at(f).Accounts, accountFromFact(f))
+		}
+	}
+	// Keys and sudo rules belong to accounts that may come later in facts.
+	for _, f := range facts {
+		h := hosts[f.TargetID]
+		if h == nil {
+			continue
+		}
+		switch f.Kind {
+		case "host.authorized_key":
+			if a := h.Account(factStr(f, "username")); a != nil {
+				a.Keys = append(a.Keys, HostKey{Fingerprint: factStr(f, "fingerprint"), Path: factStr(f, "path"), ForcedCommand: factStr(f, "forced_command") != ""})
+			}
+		case "host.sudoer":
+			h.grantSudo(factStr(f, "principal"), factList(f, "commands"))
+		}
+	}
+	for id, h := range hosts {
+		if h.OS == "" && len(h.Sockets) == 0 && len(h.Accounts) == 0 {
+			delete(hosts, id)
+		}
+	}
+	return hosts
+}
+
+// Account returns the account with the given name, or nil.
+func (h *Host) Account(name string) *HostAccount {
+	for i := range h.Accounts {
+		if h.Accounts[i].Name == name {
+			return &h.Accounts[i]
+		}
+	}
+	return nil
+}
+
+// Listening returns the sockets on a port.
+func (h *Host) Listening(proto string, port int) []HostSocket {
+	var out []HostSocket
+	for _, s := range h.Sockets {
+		if s.Port == port && (proto == "" || s.Proto == proto) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// HasPath reports whether the collector found the file or directory.
+func (h *Host) HasPath(p string) bool { return h.paths[p] }
+
+// Family is the package family of the operating system: debian, rhel, alpine, or "".
+func (h *Host) Family() string {
+	switch h.OS {
+	case "ubuntu", "debian", "linuxmint", "pop", "raspbian", "kali":
+		return "debian"
+	case "rhel", "rocky", "almalinux", "centos", "fedora", "ol", "amzn", "alinux", "openeuler", "opencloudos", "tencentos":
+		return "rhel"
+	case "alpine":
+		return "alpine"
+	}
+	return ""
+}
+
+// lacks reports whether the host is known not to have a program.
+func (h *Host) lacks(tool string) bool { return h.tools != nil && !slices.Contains(h.tools, tool) }
+
+// installMissing returns the step that installs a package when the host lacks the program it brings.
+func (h *Host) installMissing(tool, pkg string) []step {
+	if !h.lacks(tool) {
+		return nil
+	}
+	switch h.Family() {
+	case "debian":
+		return []step{run("apt-get update -q"), run("apt-get install -y -q %s", pkg)}
+	case "rhel":
+		return []step{run("dnf install -y -q %s", pkg)}
+	}
+	return nil
+}
+
+func (h *Host) grantSudo(principal string, commands []string) {
+	if !slices.Contains(commands, "ALL") {
+		return
+	}
+	for i := range h.Accounts {
+		a := &h.Accounts[i]
+		if a.Name == principal || strings.HasPrefix(principal, "%") && slices.Contains(a.Groups, principal[1:]) || principal == "ALL" {
+			a.Admin = true
+		}
+	}
+}
+
+func accountFromFact(f core.Fact) HostAccount {
+	a := HostAccount{
+		Name: factStr(f, "username"), UID: factInt(f, "uid"), Home: factStr(f, "home"), Shell: factStr(f, "shell"),
+		Groups: factList(f, "groups"), Interactive: factBool(f, "interactive_shell"), Expired: factBool(f, "expired"),
+	}
+	if v, ok := f.Data["has_password"].(bool); ok {
+		a.HasPassword = &v
+	}
+	// The sudo rule of these groups ships with the distribution; sudoers.d may not be readable.
+	a.Admin = a.UID == 0 && a.Name != "" || slices.ContainsFunc(a.Groups, func(g string) bool { return g == "sudo" || g == "wheel" || g == "admin" })
+	return a
+}
+
+func sshdFromFact(f core.Fact) *HostSSHD {
+	s := &HostSSHD{
+		PasswordAuth: factBool(f, "password_auth"), PubkeyAuth: factBool(f, "pubkey_auth"), RootLogin: factStr(f, "root_login"),
+		KeysFile: factStr(f, "authorized_keys_file"), IncludeDir: factBool(f, "include_dir"), MatchBlocks: factInt(f, "match_blocks"),
+		AllowUsers: strings.Fields(factStr(f, "allowusers")), AllowGroups: strings.Fields(factStr(f, "allowgroups")),
+		DenyUsers: strings.Fields(factStr(f, "denyusers")), DenyGroups: strings.Fields(factStr(f, "denygroups")),
+		AuthMethods: factStr(f, "authenticationmethods"),
+	}
+	switch ports := f.Data["ports"].(type) {
+	case []int:
+		s.Ports = ports
+	case []any:
+		for _, p := range ports {
+			if n, ok := toInt(p); ok {
+				s.Ports = append(s.Ports, n)
+			}
+		}
+	}
+	return s
+}
+
+func tunnelFromFact(f core.Fact) HostTunnel {
+	t := HostTunnel{Kind: factStr(f, "kind"), Interface: factStr(f, "interface"), Active: factBool(f, "active")}
+	for _, a := range factList(f, "addresses") {
+		if p, err := netip.ParsePrefix(a); err == nil {
+			t.Prefixes = append(t.Prefixes, p)
+		}
+	}
+	return t
+}
+
+func socketFromFact(f core.Fact) HostSocket {
+	s := HostSocket{
+		Proto: factStr(f, "proto"), Bind: factStr(f, "bind_address"), Port: factInt(f, "port"), Process: factStr(f, "process"),
+		Service: factStr(f, "service"), Unit: factStr(f, "unit"), SocketUnit: factStr(f, "socket_unit"), ConfigPath: factStr(f, "config_path"),
+		Container: factStr(f, "container"), Published: factBool(f, "published"), Tunnel: factStr(f, "tunnel"), Open: factBool(f, "firewall_allowed"), FirewallSpecs: factList(f, "firewall_specs"),
+	}
+	for _, c := range factList(f, "clients") {
+		peer, via, _ := strings.Cut(c, " via ")
+		p, err := netip.ParseAddr(peer)
+		if err != nil {
+			continue
+		}
+		v, _ := netip.ParseAddr(via)
+		s.Clients = append(s.Clients, HostClient{Peer: p, Via: v})
+	}
+	return s
+}
+
+func containerFromFact(f core.Fact) HostContainer {
+	c := HostContainer{
+		Name: factStr(f, "name"), Engine: factStr(f, "engine"), Image: factStr(f, "image"),
+		ComposeProject: factStr(f, "compose_project"), ComposeService: factStr(f, "compose_service"), ComposeDir: factStr(f, "compose_dir"),
+		ComposeFiles: factList(f, "compose_files"), PaaS: factStr(f, "paas_platform"), NetworkMode: factStr(f, "network_mode"),
+		Privileged: factBool(f, "privileged"), EnvNames: factList(f, "env_names"), Settings: factList(f, "settings"),
+	}
+	for _, l := range factList(f, "compose_lines") {
+		// file:line:content, where the content may hold colons.
+		parts := strings.SplitN(l, ":", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		if n, err := strconv.Atoi(parts[1]); err == nil {
+			c.ComposeLines = append(c.ComposeLines, ComposeLine{File: parts[0], Line: n, Text: parts[2]})
+		}
+	}
+	return c
+}
+
+func factStr(f core.Fact, key string) string {
+	s, _ := f.Data[key].(string)
+	return strings.TrimSpace(s)
+}
+
+func factBool(f core.Fact, key string) bool {
+	b, _ := f.Data[key].(bool)
+	return b
+}
+
+func factInt(f core.Fact, key string) int {
+	n, _ := toInt(f.Data[key])
+	return n
+}
+
+func toInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case float64:
+		return int(n), true
+	case string:
+		i, err := strconv.Atoi(strings.TrimSpace(n))
+		return i, err == nil
+	}
+	return 0, false
+}
+
+func factList(f core.Fact, key string) []string {
+	switch v := f.Data[key].(type) {
+	case []string:
+		return v
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}

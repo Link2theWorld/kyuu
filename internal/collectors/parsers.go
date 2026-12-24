@@ -862,7 +862,8 @@ type SocketEntry struct {
 	SocketUnit string // systemd socket unit that listens for it
 	Exe        string
 	ConfigPath string
-	Container  string // container that publishes the port
+	Container  string // container the port belongs to
+	Published  bool   // the container engine forwards the port to the container
 	Clients    []ClientConn
 
 	FirewallRule    string   // rule that accepts or refuses an internet address

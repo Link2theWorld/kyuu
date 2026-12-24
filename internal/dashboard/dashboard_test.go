@@ -86,10 +86,16 @@ func seedTestStore(t *testing.T) (*store.Store, core.Finding, core.Finding) {
 		},
 		Remediation: core.RemediationPlan{
 			TemplateID: "ZT-02/redis-bind-localhost",
+			Before: []core.PlanNote{
+				{Code: "login_over_tunnel", Args: map[string]string{"login": "ssh <user>@100.101.102.103"}, Text: "Log in over the tunnel first: ssh <user>@100.101.102.103"},
+				{Code: "not_translated", Text: "A sentence the page has no copy for."},
+			},
 			Commands: []string{
 				"sudo sed -i 's/^bind .*/bind 127.0.0.1 ::1/' /etc/redis/redis.conf",
 				"sudo systemctl restart redis-server",
 			},
+			Confirm: []string{"sudo systemctl stop kyuu-undo-redis.timer"},
+			Undo:    []string{"printf '%s' 'bind  0.0.0.0\nport 6379\n' | sudo tee /etc/redis/redis.conf >/dev/null"},
 		},
 		AIExplanation: "Redis listens on 0.0.0.0:6379 without authentication on host-02. This explanation is AI-generated and may be inaccurate. Do not run ```bash\nsudo rm -rf /tmp/redis\n``` or `redis-cli FLUSHALL` blindly! 100% guaranteed protection is impossible!",
 		Status:        core.StatusNew,
@@ -329,7 +335,7 @@ func TestMyntraDesignTokensAndCSSProhibitions(t *testing.T) {
 
 func TestScriptsWriteMarkupInOnePlace(t *testing.T) {
 	scripts := dashboard.EmbeddedScripts()
-	for _, name := range []string{"app.js", "chat.js", "i18n.js", "alerts.js", "html.js"} {
+	for _, name := range []string{"app.js", "chat.js", "i18n.js", "alerts.js", "notes.js", "html.js"} {
 		if strings.TrimSpace(scripts[name]) == "" {
 			t.Fatalf("%s is missing", name)
 		}

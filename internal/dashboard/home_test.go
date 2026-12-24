@@ -15,6 +15,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
@@ -91,7 +92,7 @@ func TestHomeOfAnEmptyStoreHasNoNulls(t *testing.T) {
 
 // Every language of every copy entry must be filled in and use the same variables.
 func TestConsoleCopyIsCompleteInFourLanguages(t *testing.T) {
-	js := dashboard.EmbeddedScripts()["i18n.js"]
+	js := dashboard.EmbeddedScripts()["i18n.js"] + dashboard.EmbeddedScripts()["notes.js"]
 	entry := regexp.MustCompile(`(?m)^  '?([\w:]+)'?: \[(.*)\],$`)
 	text := regexp.MustCompile(`'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"`)
 	variable := regexp.MustCompile(`\{\w+\}`)
@@ -125,6 +126,28 @@ func TestConsoleCopyIsCompleteInFourLanguages(t *testing.T) {
 			if strings.ContainsAny(all[i][0], "!！") {
 				t.Errorf("%s shouts: %s", e[1], all[i][0])
 			}
+		}
+	}
+}
+
+// The page translates every sentence of a fix. The English one is the text that the command line shows.
+func TestEveryNoteOfAFixHasCopy(t *testing.T) {
+	js := dashboard.EmbeddedScripts()["notes.js"]
+	notes := remediation.Notes()
+	for code, text := range notes {
+		_, entry, ok := strings.Cut(js, "\n  "+code+": [")
+		if !ok {
+			t.Errorf("notes.js has no copy for %q", code)
+			continue
+		}
+		entry, _, _ = strings.Cut(entry, "\n")
+		if !strings.Contains(entry, ", '"+strings.ReplaceAll(text, "'", `\'`)+"', ") {
+			t.Errorf("the English copy of %q is not %q", code, text)
+		}
+	}
+	for _, m := range regexp.MustCompile(`(?m)^  (\w+): \[`).FindAllStringSubmatch(js, -1) {
+		if _, ok := notes[m[1]]; !ok {
+			t.Errorf("notes.js explains %q, which no plan uses", m[1])
 		}
 	}
 }

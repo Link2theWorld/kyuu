@@ -168,6 +168,9 @@ func buildSocketFact(collector, targetID string, s SocketEntry, collectedAt time
 			data[k] = v
 		}
 	}
+	if s.Published {
+		data["published"] = true
+	}
 	if len(s.FirewallLimited) > 0 {
 		data["firewall_limited_to"] = s.FirewallLimited
 	}
@@ -355,10 +358,18 @@ func buildLiveFacts(collector, targetID string, live *liveSections, meta *core.F
 				addrs = append(addrs, i.Name+" "+p.String())
 			}
 		}
-		out = append(out, stamp(FactHostNetwork, map[string]any{"addresses": addrs, "uplinks": live.Network.Uplinks}))
+		data := map[string]any{"addresses": addrs, "uplinks": live.Network.Uplinks}
+		if live.Network.Login != "" {
+			data["login_address"] = live.Network.Login
+		}
+		out = append(out, stamp(FactHostNetwork, data))
 	}
 	if live.Services.Init != "" || len(live.Services.Paths) > 0 {
-		out = append(out, stamp(FactHostServices, map[string]any{"init": live.Services.Init, "paths": live.Services.Paths}))
+		data := map[string]any{"init": live.Services.Init, "paths": live.Services.Paths}
+		if len(live.Services.Tools) > 0 {
+			data["tools"] = live.Services.Tools
+		}
+		out = append(out, stamp(FactHostServices, data))
 	}
 	if len(live.Unread) > 0 {
 		meta.Data[core.HostMetaUnread] = summarizeUnread(live.Unread)

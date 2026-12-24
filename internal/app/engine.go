@@ -311,7 +311,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		rawFindings[i].SetEvidence(rawFindings[i].Evidence)
 		rawFindings[i].EnsureFingerprint("")
 	}
-	rawFindings = remediation.AttachRemediations(reg, rawFindings)
+	rawFindings = remediation.AttachRemediations(reg, rawFindings, allFacts)
 	ranked := core.RankFindings(rawFindings)
 
 	// 5. Optional LLM prose enrichment (strictly after deterministic ranking; never alters order/severity/commands).

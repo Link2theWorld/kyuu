@@ -16,7 +16,7 @@ func TestWindowsFindingsGetPowerShellCommands(t *testing.T) {
 			f.Remediation.TemplateID = remediation.TemplateZT01EnvTokenRotate
 		}
 		f.SetEvidence(ev)
-		return remediation.AttachRemediations(nil, []core.Finding{f})[0].Remediation
+		return remediation.AttachRemediations(nil, []core.Finding{f}, nil)[0].Remediation
 	}
 
 	cred := render("secrets.credential_file", core.Asset{Type: "file", Location: "C:/Users/alice/.aws/credentials"},

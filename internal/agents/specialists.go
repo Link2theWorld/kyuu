@@ -1942,7 +1942,8 @@ func buildConflictCheckedHardeningPlan(bb *Blackboard) HardeningPlan {
 	steps := make([]HardeningStep, 0, len(topPush))
 
 	for idx, f := range topPush {
-		cmds := append([]string(nil), f.Remediation.Commands...)
+		plan := f.Remediation.Clone()
+		cmds := plan.Commands
 		var conflictNote string
 		lowerRule := strings.ToLower(f.RuleID + " " + f.Module + " " + f.Remediation.TemplateID + " " + strings.Join(cmds, " "))
 
@@ -1986,8 +1987,7 @@ func buildConflictCheckedHardeningPlan(bb *Blackboard) HardeningPlan {
 			Title:           f.Title,
 			Severity:        f.Severity,
 			PublicKEV:       f.IsPublicKEV(),
-			TemplateID:      f.Remediation.TemplateID,
-			Commands:        cmds,
+			RemediationPlan: plan,
 			ConflictChecked: true,
 			ConflictNotes:   conflictNote,
 		})

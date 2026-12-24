@@ -476,14 +476,13 @@ func (e *Explainer) allowedTemplatesForFinding(f core.Finding) []string {
 	return uniqueNonEmptySorted(list)
 }
 
-// applyDeterministicTemplateIfUnset lets the LLM select a registered RemediationTemplate ID ONLY when
-// the finding did not already carry deterministic commands, rendering commands strictly via the deterministic
-// core.RemediationTemplate engine (never from LLM prose).
+// applyDeterministicTemplateIfUnset lets the model name a registered template for a finding that has no plan. The
+// template renders the commands. A plan without commands stays as it is: its template left them out on purpose.
 func (e *Explainer) applyDeterministicTemplateIfUnset(f *core.Finding, selectedID string) {
 	if selectedID == "" || e.registry == nil {
 		return
 	}
-	if f.Remediation.TemplateID != "" && len(f.Remediation.Commands) > 0 {
+	if p := f.Remediation; p.TemplateID != "" || len(p.Commands) > 0 || len(p.Before) > 0 {
 		return
 	}
 	tmpl, ok := e.registry.RemediationTemplate(selectedID)

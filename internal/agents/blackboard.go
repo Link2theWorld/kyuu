@@ -1743,15 +1743,7 @@ func cloneFinding(f core.Finding) core.Finding {
 		d := *f.HistoryDays
 		cp.HistoryDays = &d
 	}
-	if len(f.Remediation.Params) > 0 {
-		cp.Remediation.Params = make(map[string]string, len(f.Remediation.Params))
-		for k, v := range f.Remediation.Params {
-			cp.Remediation.Params[k] = v
-		}
-	}
-	if len(f.Remediation.Commands) > 0 {
-		cp.Remediation.Commands = append([]string(nil), f.Remediation.Commands...)
-	}
+	cp.Remediation = f.Remediation.Clone()
 	if f.ExpiresAt != nil {
 		t := *f.ExpiresAt
 		cp.ExpiresAt = &t

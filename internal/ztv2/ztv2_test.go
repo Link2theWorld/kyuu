@@ -81,7 +81,7 @@ func TestBackwardCompatibilityV01GoldenSetExact55And3Of6(t *testing.T) {
 		}
 		findings = append(findings, fs...)
 	}
-	remediation.AttachRemediations(reg, findings)
+	remediation.AttachRemediations(reg, findings, nil)
 
 	if len(findings) != 8 {
 		t.Fatalf("v0.1 3-host golden set findings len = %d, want exact 8: %+v", len(findings), findings)

@@ -245,14 +245,6 @@ type VulnIntel struct {
 	DistroBackported bool        `json:"distro_backported,omitempty" yaml:"distro_backported,omitempty"`
 }
 
-// RemediationPlan holds deterministic remediation template output (never LLM-generated commands).
-type RemediationPlan struct {
-	TemplateID string            `json:"template_id" yaml:"template_id"`
-	Params     map[string]string `json:"params,omitempty" yaml:"params,omitempty"`
-	Commands   []string          `json:"commands,omitempty" yaml:"commands,omitempty"`
-	Notes      string            `json:"notes,omitempty" yaml:"notes,omitempty"`
-}
-
 // Finding represents a single deterministic security finding across KYUU modules.
 type Finding struct {
 	ID            string          `json:"id" yaml:"id"`
