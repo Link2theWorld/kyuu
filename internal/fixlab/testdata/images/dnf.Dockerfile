@@ -22,8 +22,9 @@ RUN for u in docker.service docker.socket containerd.service redis.service valke
     for u in getty.target console-getty.service systemd-logind.service systemd-udevd.service systemd-resolved.service dnf-makecache.timer; do \
       systemctl mask "$u" 2>/dev/null || true; done; \
     : > /etc/machine-id; ssh-keygen -A; test -x /sbin/init && test -x /usr/bin/docker && test -x /usr/sbin/sshd
-# Real servers have the tools of ext4, their container image does not.
-RUN dnf -y -q install e2fsprogs
+# Real servers have the tools of ext4, their container image does not. Docker does not start without iptables, which
+# its package only recommends on Red Hat 10.
+RUN dnf -y -q install e2fsprogs iptables
 # The lab has no way out: packages that a fix installs come from the image.
 RUN dnf -y -q install createrepo_c && dnf -q download --destdir=/opt/repo sudo nftables && createrepo_c -q /opt/repo \
  && dnf -y -q remove createrepo_c && rm -f /etc/yum.repos.d/* \

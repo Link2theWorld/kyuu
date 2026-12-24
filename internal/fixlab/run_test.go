@@ -243,7 +243,7 @@ func (r *run) restart() {
 func (r *run) timeUp(plan core.RemediationPlan) {
 	r.Helper()
 	timer, _, _ := strings.Cut(strings.TrimPrefix(plan.Confirm[0], "sudo systemctl stop "), " ")
-	left := r.h.root("systemctl show -P NextElapseUSecMonotonic " + timer + "; cut -d' ' -f1 /proc/uptime")
+	left := r.h.root("systemctl show --value -p NextElapseUSecMonotonic " + timer + "; cut -d' ' -f1 /proc/uptime")
 	r.Logf("%s runs at %s", timer, strings.Join(strings.Fields(left), " "))
 	if r.patient {
 		r.release() // the server does nothing now, so another one may run
