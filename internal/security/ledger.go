@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -84,6 +85,23 @@ func OpenLedger(path string) (*Ledger, error) {
 	return l, nil
 }
 
+// ledgerLockWait bounds the wait for another process that writes the ledger.
+const ledgerLockWait = 10 * time.Second
+
+// open opens the ledger file and locks it against other processes until it is closed: two that append at the same time
+// would both continue the same entry, and no later one could be added.
+func (l *Ledger) open(flag int) (*os.File, error) {
+	f, err := os.OpenFile(l.path, flag, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockFile(f, flag != os.O_RDONLY, ledgerLockWait); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("security: lock %s: %w", l.path, err)
+	}
+	return f, nil
+}
+
 // Append verifies existing chain integrity, appends a new hash-chained entry, and fsyncs it to disk.
 func (l *Ledger) Append(action, actor, target string, details map[string]string) (LedgerEntry, error) {
 	if strings.TrimSpace(action) == "" {
@@ -96,7 +114,15 @@ func (l *Ledger) Append(action, actor, target string, details map[string]string)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	entries, err := l.readAndVerifyLocked()
+	if err := os.MkdirAll(filepath.Dir(l.path), 0o700); err != nil {
+		return LedgerEntry{}, err
+	}
+	f, err := l.open(os.O_CREATE | os.O_RDWR | os.O_APPEND)
+	if err != nil {
+		return LedgerEntry{}, err
+	}
+	defer f.Close()
+	entries, err := readAndVerify(f)
 	if err != nil {
 		return LedgerEntry{}, err
 	}
@@ -134,22 +160,10 @@ func (l *Ledger) Append(action, actor, target string, details map[string]string)
 	}
 	line = append(line, '\n')
 
-	if err := os.MkdirAll(filepath.Dir(l.path), 0o700); err != nil {
-		return LedgerEntry{}, err
-	}
-	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return LedgerEntry{}, err
-	}
 	if _, err := f.Write(line); err != nil {
-		_ = f.Close()
 		return LedgerEntry{}, err
 	}
 	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return LedgerEntry{}, err
-	}
-	if err := f.Close(); err != nil {
 		return LedgerEntry{}, err
 	}
 	return entry, nil
@@ -197,11 +211,20 @@ func (l *Ledger) VerifyExpectingHead(expectedSeq uint64, expectedHeadHash string
 }
 
 func (l *Ledger) readAndVerifyLocked() ([]LedgerEntry, error) {
-	raw, err := os.ReadFile(l.path)
+	f, err := l.open(os.O_RDONLY)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
+		return nil, err
+	}
+	defer f.Close()
+	return readAndVerify(f)
+}
+
+func readAndVerify(f *os.File) ([]LedgerEntry, error) {
+	raw, err := io.ReadAll(f)
+	if err != nil {
 		return nil, err
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
