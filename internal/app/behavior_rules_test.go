@@ -419,6 +419,35 @@ func TestSuccessfulSignInNeedsAPerson(t *testing.T) {
 	}
 }
 
+func TestADecoyOnTheOutsideNeedsAPerson(t *testing.T) {
+	for _, tc := range []struct {
+		source anomaly.DetectionSource
+		status string
+		live   int
+	}{{anomaly.SourceTrapExternal, "pending_approval", 0}, {anomaly.SourceAccessLog, "applied", 1}} {
+		lab := newBehaviorLab(t, nil)
+		_, st := lab.controller()
+		policy := anomaly.DefaultWakePolicy()
+		policy.Enabled, policy.Mode, policy.AllowWAFModify, policy.WAFBackend = true, core.AutoDefenseModeAuto, true, "cloudflare"
+		svc, err := NewAutoDefenseService(AutoDefenseServiceConfig{Global: lab.options(), Config: lab.cfg, Store: st, Vault: lab.vault, Policy: policy})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = svc.Stop(context.Background()) })
+		rec, err := svc.SubmitAndWait(context.Background(), anomaly.AnomalyEvent{
+			ObservedAt: lab.now, Source: tc.source, Category: anomaly.CategoryAIPentestAgent, Severity: core.RiskHigh, Confidence: 90,
+			SourceIP: "198.51.100.7", SourceVerified: true, Hostname: "www.example.test", Path: "/nonexistent-a81f03",
+			UserAgent: "python-requests/2.32.0", Signals: []string{"nonexistent_path_probe"},
+		})
+		if err != nil || rec.Result == nil {
+			t.Fatalf("%s: %+v %v", tc.source, rec, err)
+		}
+		if rec.Result.ActionStatuses[tc.status] == 0 || len(rec.Result.ActionStatuses) != 1 || len(lab.behaviorRulesLive()) != tc.live {
+			t.Errorf("%s: %v and %d rules in effect, want %s and %d", tc.source, rec.Result.ActionStatuses, len(lab.behaviorRulesLive()), tc.status, tc.live)
+		}
+	}
+}
+
 func TestBehaviorRuleOtherMatches(t *testing.T) {
 	line := func(ts, ip, path, ua string) string {
 		return fmt.Sprintf(`{"time":%q,"remote_addr":%q,"host":"www.example.test","request_method":"GET","request_uri":%q,"status":404,"http_user_agent":%q}`, ts, ip, path, ua)

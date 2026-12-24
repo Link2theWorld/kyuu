@@ -22,8 +22,9 @@ RUN for u in docker.service docker.socket containerd.service redis.service valke
     for u in getty.target console-getty.service systemd-logind.service systemd-udevd.service systemd-resolved.service dnf-makecache.timer; do \
       systemctl mask "$u" 2>/dev/null || true; done; \
     : > /etc/machine-id; ssh-keygen -A; test -x /sbin/init && test -x /usr/bin/docker && test -x /usr/sbin/sshd
-# Real servers have the tools of ext4, their container image does not.
-RUN dnf -y -q install e2fsprogs
+# Real servers have the tools of ext4, their container image does not. Docker does not start without iptables, which
+# its package only recommends on Red Hat 10.
+RUN dnf -y -q install e2fsprogs iptables
 # Containers have no kernel. These are empty packages with the names of real ones: an old one in /opt/old, and the fixed
 # one in /opt/updates.
 RUN . /etc/os-release && dnf -y -q install rpm-build && mkdir -p /opt/updates /opt/old/kernel \
