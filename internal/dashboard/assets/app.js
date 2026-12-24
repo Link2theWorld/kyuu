@@ -173,6 +173,9 @@ const sources = () => {
   return html`<ul class="rank">${d.sources.map(({ cc, n }) => html`<li><span>${country(cc)}</span><b class="num">${n}</b><div class="track"><i data-w="${(n / max) * 100}"></i></div></li>`)}</ul>`;
 };
 
+// The levels are for quiet times.
+const levelsLink = (cls = '') => (d.intrusion ? '' : html`<a class="${cls}" href="/levels">${icon('flag', 21)}<span>${t('levels')}</span></a>`);
+
 // d.audit says why there are no results yet. Until then, a zero or "nothing to fix" would be a claim.
 const NO_RESULTS = { none: 'notChecked', running: 'firstCheck', failed: 'firstCheckFailed' };
 const count = (n) => n || (d.audit ? '–' : 0);
@@ -195,7 +198,9 @@ function hero() {
     return html`<section class="card hero risk c8"><div class="hero-line">${icon('warn', 40, 2)}<h2>${t('firstCheckFailed')}</h2></div>${command(t, 'audit', d.commands.audit, t('seeWhy'))}</section>`;
   }
   if (!d.servers.length) {
-    return html`<section class="card hero safe c8"><div class="hero-line">${icon('assets', 40, 2)}<h2>${t('noServers')}</h2></div>${d.audit ? command(t, 'init', d.commands.init) : command(t, 'audit', d.commands.audit)}</section>`;
+    return html`<section class="card hero safe c8"><div class="hero-line">${icon('assets', 40, 2)}<h2>${t('noServers')}</h2></div>${d.audit ? html`<div class="ways">
+      <div><h3>${icon('flag', 22)}${t('levels')}</h3><p>${t('levelsSub')}</p><a class="btn" href="/levels">${t('play')}</a></div>
+      <div><h3>${icon('assets', 22)}${t('connect')}</h3><p>${t('connectSub')}</p>${command(t, 'init', d.commands.init)}</div></div>` : command(t, 'audit', d.commands.audit)}</section>`;
   }
   return html`<section class="card hero safe c8"><div><div class="hero-line">${icon('okRing', 40, 2)}<h2>${t('heroSafe')}</h2></div><p>${t(d.alerts.length ? 'heroRiskSub' : 'heroSafeSub')}</p></div>
     <div class="tiles">${serverTiles()}</div></section>`;
@@ -221,7 +226,7 @@ const VIEWS = {
       <section class="card c4">${head('alerts', t('alerts'), 'alerts')}<p class="big">${count(d.alerts.length)}</p><br>${d.alerts.length ? html`${split(c)}<br>${splitLegend(c)}` : d.audit ? html`<span class="pill">${t(NO_RESULTS[d.audit])}</span>` : html`<span class="pill good">${t('noAlerts')}</span>`}</section>
       <section class="card c4">${head('assets', t('assets'), 'assets')}<p class="big">${count(d.servers.length)}<small>${t('servers')}</small></p><br><div class="tiles">${serverTiles()}</div>${more(d.servers.length - MAX_TILES, 'assets')}</section>
       <section class="card c7">${head('list', t('todo'), 'alerts')}${d.alerts.length ? html`<ul class="rows">${d.alerts.slice(0, 4).map(alertRow)}</ul>${more(d.alerts.length - 4, 'alerts')}` : noAlerts()}</section>
-      <section class="card c5">${head('globe', `${t('probes24')} · ${t('sources')}`, 'intrusions')}<p class="big">${d.probes}</p><br>${sources()}</section></div>`;
+      <section class="card c5">${head('globe', `${t('probes24')} · ${t('sources')}`, 'intrusions')}<p class="big">${d.probes}</p><br>${sources()}</section></div>${levelsLink('more-link')}`;
   },
   intrusions() {
     const x = d.intrusions.find((i) => i.id === ui.open) || d.intrusion || d.intrusions[0];
@@ -386,7 +391,7 @@ function side() {
   const open = d.intrusions.filter((x) => doneCount(x) < 4).length;
   const counts = { chat: chat.waiting(), intrusions: open, alerts: d.alerts.length, protection: chat.waitingElsewhere() };
   const tone = { chat: ' ask', intrusions: ' intr', alerts: '', protection: ' ask' };
-  put($('side'), html`<div class="brand">${mark(34, `beat${d.intrusion ? ' fast' : ''}`)}<span class="word" role="img" aria-label="KYUU"></span></div><nav class="nav">${PAGES.map((p) => html`<a href="#${p}"${p === ui.page ? html` aria-current="page"` : ''}>${icon(p, 21)}<span>${t(p)}</span>${counts[p] ? html`<span class="count${tone[p]}">${counts[p]}</span>` : ''}</a>`)}</nav>`);
+  put($('side'), html`<div class="brand">${mark(34, `beat${d.intrusion ? ' fast' : ''}`)}<span class="word" role="img" aria-label="KYUU"></span></div><nav class="nav">${PAGES.map((p) => html`<a href="#${p}"${p === ui.page ? html` aria-current="page"` : ''}>${icon(p, 21)}<span>${t(p)}</span>${counts[p] ? html`<span class="count${tone[p]}">${counts[p]}</span>` : ''}</a>`)}${levelsLink()}</nav>`);
 }
 
 document.addEventListener('click', async (e) => {

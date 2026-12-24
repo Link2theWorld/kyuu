@@ -30,7 +30,7 @@
 - Runtime footprint: Single static Go binary + embedded pure-Go SQLite (`<150 MB` daemon RAM, `<512 MB` scan peak).
 - Collection model: Agentless read-only SSH (`kyuu-ro`, forced-command or ephemeral `sh -s`) and read-only APIs; Windows Server 2019+/10/11 over OpenSSH + PowerShell 5.1; Active Directory over read-only LDAP.
 - Active defense & strict no hack-back: Separate opt-in `kyuu-enforce` write identity, expiring firewall rules (default 24h TTL, max 168h), anti-lockout guard, SHA-256 hash-chain Audit Ledger, one-command rollback (`kyuu enforce rollback` / `kyuu enforce off`), strictly zero offensive payloads or counter-scanning.
-- Web console: `kyuu serve --dashboard` in English, Chinese, Korean, and Japanese; read-only by default unless `--dashboard-interactive` is explicitly enabled.
+- Web console: `kyuu serve --dashboard` in English, Chinese, Korean, and Japanese; read-only by default unless `--dashboard-interactive` is explicitly enabled. `/levels` teaches beginners in five short levels, then guides the first fix on an own server.
 - LLM & MCP: 100% deterministic parity with `--no-llm`; read-only redacted MCP server (`kyuu mcp` / `kyuu connect` for Claude Code, Codex, Antigravity, Cursor); raw secrets and logs never leave the host unredacted.
 
 ## Related Infrastructure Projects by Mint Ryu

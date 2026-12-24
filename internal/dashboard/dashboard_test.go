@@ -286,7 +286,7 @@ func openEmptyStore(t *testing.T) *store.Store {
 }
 
 func TestMyntraDesignTokensAndCSSProhibitions(t *testing.T) {
-	css := dashboard.EmbeddedStylesCSS()
+	css := dashboard.EmbeddedStyles()["styles.css"]
 	light, dark, ok := strings.Cut(css, `:root[data-theme="dark"]`)
 	if !ok {
 		t.Fatal("styles.css has no dark theme")
@@ -308,26 +308,28 @@ func TestMyntraDesignTokensAndCSSProhibitions(t *testing.T) {
 			t.Errorf("styles.css is missing %q", want)
 		}
 	}
-	for _, m := range regexp.MustCompile(`var\((--[\w-]+)\)`).FindAllStringSubmatch(css, -1) {
-		if !strings.Contains(css, m[1]+":") {
-			t.Errorf("styles.css uses undefined %s", m[1])
+	for name, sheet := range dashboard.EmbeddedStyles() {
+		for _, m := range regexp.MustCompile(`var\((--[\w-]+)\)`).FindAllStringSubmatch(sheet, -1) {
+			if !strings.Contains(css+sheet, m[1]+":") && !strings.Contains(sheet, "@property "+m[1]+" ") {
+				t.Errorf("%s uses undefined %s", name, m[1])
+			}
 		}
-	}
 
-	// Remove Apple system font token "blinkmacsystemfont" before checking for prohibited "blink" animations.
-	lowerCSS := strings.ReplaceAll(strings.ToLower(css), "blinkmacsystemfont", "")
-	for _, bad := range []string{
-		`data-accent="red"`, `data-accent="pink"`, `data-accent="orange"`,
-		"backdrop-filter", "blur(", "skeleton", "shimmer", "blink", "text-shadow",
-		"font-weight: 300", "font-weight: 500", "font-weight: 800", "font-weight: 900",
-		"@import", "https://", "http://",
-	} {
-		if strings.Contains(lowerCSS, bad) {
-			t.Errorf("styles.css contains prohibited construct %q", bad)
+		// Remove Apple system font token "blinkmacsystemfont" before checking for prohibited "blink" animations.
+		lower := strings.ReplaceAll(strings.ToLower(sheet), "blinkmacsystemfont", "")
+		for _, bad := range []string{
+			`data-accent="red"`, `data-accent="pink"`, `data-accent="orange"`,
+			"backdrop-filter", "blur(", "skeleton", "shimmer", "blink", "text-shadow",
+			"font-weight: 300", "font-weight: 500", "font-weight: 800", "font-weight: 900",
+			"@import", "https://", "http://",
+		} {
+			if strings.Contains(lower, bad) {
+				t.Errorf("%s contains prohibited construct %q", name, bad)
+			}
 		}
 	}
-	// The logo's heartbeat is the only thing that scales.
-	for _, line := range strings.Split(lowerCSS, "\n") {
+	// In the console, the logo's heartbeat is the only thing that scales.
+	for _, line := range strings.Split(css, "\n") {
 		if strings.Contains(line, "scale(") && !strings.HasPrefix(line, "@keyframes beat") {
 			t.Errorf("scaling outside the heartbeat: %s", line)
 		}
@@ -336,7 +338,10 @@ func TestMyntraDesignTokensAndCSSProhibitions(t *testing.T) {
 
 func TestScriptsWriteMarkupInOnePlace(t *testing.T) {
 	scripts := dashboard.EmbeddedScripts()
-	for _, name := range []string{"app.js", "chat.js", "i18n.js", "alerts.js", "notes.js", "html.js", "icons.js", "page.js"} {
+	for _, name := range []string{
+		"app.js", "chat.js", "i18n.js", "alerts.js", "notes.js", "html.js", "icons.js", "page.js",
+		"levels/main.js", "levels/play.js", "levels/own.js", "levels/stage.js", "levels/levels.js", "levels/copy.js",
+	} {
 		if strings.TrimSpace(scripts[name]) == "" {
 			t.Fatalf("%s is missing", name)
 		}
@@ -542,8 +547,11 @@ func TestStrictCSPAndOfflineEmbeddedAssets(t *testing.T) {
 		"/?view=traps",
 		"/?view=recon",
 		dashboard.FindingDetailPath(crit.ShortID()),
+		"/levels",
 		"/assets/styles.css",
 		"/assets/app.js",
+		"/assets/levels/levels.css",
+		"/assets/levels/main.js",
 		"/api/v1/overview",
 	}
 
@@ -918,6 +926,7 @@ func TestShellAppearance(t *testing.T) {
 		{dashboard.Config{}, "/", []string{`data-theme="light"`, `data-accent="rose"`, `src="/assets/app.js"`, `href="/assets/kyuu-mark.png"`}},
 		{dashboard.Config{}, "/?theme=dark&accent=purple&style=tinted", []string{`data-theme="dark"`, `data-accent="purple"`, `data-accent-style="tinted"`}},
 		{dashboard.Config{Theme: "dark", Locale: "ja"}, "/", []string{`data-theme="dark"`, `data-locale="ja"`}},
+		{dashboard.Config{Theme: "dark", Locale: "ja"}, "/levels", []string{`data-theme="dark"`, `data-locale="ja"`, `src="/assets/levels/main.js"`, `href="/assets/styles.css"`, `href="/assets/levels/levels.css"`}},
 	} {
 		body := get(tc.cfg, tc.path)
 		for _, want := range tc.want {

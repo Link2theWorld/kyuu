@@ -5,32 +5,29 @@ import (
 	"fmt"
 	"io/fs"
 	"net/url"
-	"path"
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
-//go:embed assets/*.css assets/*.js assets/*.png
+//go:embed assets/*.css assets/*.js assets/*.png assets/levels/*.css assets/levels/*.js
 var embeddedAssets embed.FS
 
-// EmbeddedStylesCSS returns the offline editorial design-system stylesheet embedded in the binary.
-func EmbeddedStylesCSS() string {
-	b, err := embeddedAssets.ReadFile("assets/styles.css")
-	if err != nil {
-		return ""
-	}
-	return string(b)
-}
+// EmbeddedStyles returns every embedded style sheet by its path below /assets/.
+func EmbeddedStyles() map[string]string { return embeddedFiles("*.css") }
 
-// EmbeddedScripts returns every embedded JavaScript module by file name.
-func EmbeddedScripts() map[string]string {
+// EmbeddedScripts returns every embedded JavaScript module by its path below /assets/.
+func EmbeddedScripts() map[string]string { return embeddedFiles("*.js") }
+
+func embeddedFiles(pattern string) map[string]string {
 	out := make(map[string]string)
-	files, _ := fs.Glob(embeddedAssets, "assets/*.js")
-	for _, name := range files {
-		if b, err := embeddedAssets.ReadFile(name); err == nil {
-			out[path.Base(name)] = string(b)
+	for _, dir := range []string{"assets/", "assets/levels/"} {
+		files, _ := fs.Glob(embeddedAssets, dir+pattern)
+		for _, name := range files {
+			if b, err := embeddedAssets.ReadFile(name); err == nil {
+				out[strings.TrimPrefix(name, "assets/")] = string(b)
+			}
 		}
 	}
 	return out

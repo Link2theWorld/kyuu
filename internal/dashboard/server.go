@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html/template"
 	"net/http"
 	"path"
 	"strings"
@@ -160,6 +161,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/i18n/", s.handleAPII18nLocale)
 
 	s.mux.HandleFunc("/findings/", s.handleFindingDetailPage)
+	s.mux.HandleFunc("/levels", func(w http.ResponseWriter, r *http.Request) {
+		s.writePage(w, r, levelsTemplate, http.StatusOK, shellData{})
+	})
 	s.mux.HandleFunc("/", s.handleIndexPage)
 }
 
@@ -332,35 +336,35 @@ func (s *Server) resolveAppearanceQuery(r *http.Request) (theme string, accent u
 
 func (s *Server) handleIndexPage(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/" {
-		s.writeShell(w, r, http.StatusOK, shellData{})
+		s.writePage(w, r, shellTemplate, http.StatusOK, shellData{})
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		s.writeJSONError(w, http.StatusNotFound, "Not found")
 		return
 	}
-	s.writeShell(w, r, http.StatusNotFound, shellData{Missing: "page"})
+	s.writePage(w, r, shellTemplate, http.StatusNotFound, shellData{Missing: "page"})
 }
 
 // handleFindingDetailPage opens one alert. Chat cards link here (/findings/{id}).
 func (s *Server) handleFindingDetailPage(w http.ResponseWriter, r *http.Request) {
 	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/findings/"), "/")
 	if id == "" || strings.Contains(id, "/") {
-		s.writeShell(w, r, http.StatusNotFound, shellData{Missing: "alert"})
+		s.writePage(w, r, shellTemplate, http.StatusNotFound, shellData{Missing: "alert"})
 		return
 	}
 	finding, err := s.cfg.Store.GetFinding(r.Context(), id)
 	switch {
 	case errors.Is(err, store.ErrAmbiguousShortID):
-		s.writeShell(w, r, http.StatusConflict, shellData{Missing: "alert"})
+		s.writePage(w, r, shellTemplate, http.StatusConflict, shellData{Missing: "alert"})
 	case err != nil:
-		s.writeShell(w, r, http.StatusNotFound, shellData{Missing: "alert"})
+		s.writePage(w, r, shellTemplate, http.StatusNotFound, shellData{Missing: "alert"})
 	default:
-		s.writeShell(w, r, http.StatusOK, shellData{Open: finding.ShortID()})
+		s.writePage(w, r, shellTemplate, http.StatusOK, shellData{Open: finding.ShortID()})
 	}
 }
 
-func (s *Server) writeShell(w http.ResponseWriter, r *http.Request, status int, data shellData) {
+func (s *Server) writePage(w http.ResponseWriter, r *http.Request, shell *template.Template, status int, data shellData) {
 	theme, accent, style, err := s.resolveAppearanceQuery(r)
 	if err != nil {
 		http.Error(w, "Invalid appearance parameter", http.StatusBadRequest)
@@ -374,7 +378,7 @@ func (s *Server) writeShell(w http.ResponseWriter, r *http.Request, status int, 
 	data.Accent = string(accent)
 	data.AccentStyle = string(style)
 	var page bytes.Buffer
-	if err := shellTemplate.Execute(&page, data); err != nil {
+	if err := shell.Execute(&page, data); err != nil {
 		http.Error(w, s.bundle.msg(KeyErrorLoadFailed), http.StatusInternalServerError)
 		return
 	}

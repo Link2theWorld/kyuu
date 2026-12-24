@@ -520,7 +520,7 @@ flowchart LR
   AUTH -- "Yes" --> TOK{"Bearer token or session cookie valid?"}
   TOK -- "No" --> E401
   TOK -- "Yes" --> MUX
-  MUX --> PAGES["/ and /findings/id (page shell)"]
+  MUX --> PAGES["/, /findings/id and /levels (page shells)"]
   MUX --> API["/api/v1/home, overview, findings, ... (JSON)"]
   MUX --> SSE["/api/v1/stream (events)"]
   MUX --> W["Write routes: origin check, then ledger"]
@@ -532,9 +532,10 @@ flowchart LR
 ```
 
 - **Pages:** overview, chat, intrusions, alerts, assets, protection. The server sends an empty shell; the browser draws every page from `GET /api/v1/home` and redraws on stream events. Assets are embedded; there are no external fonts, scripts, or CDNs.
+- **Levels:** `/levels` has five short levels with fixed data from `kyuu demo`, then the first fix on an own server with real data. Progress stays in the browser. While an intrusion has unfinished steps, the page shows a link to it and no game. `TestLevelsMatchTheProduct` compares the fixed data with a real audit of the demo hosts.
 - **Audits:** `POST /api/v1/audits` starts the regular audit of `kyuu serve` now. One audit runs at a time; a request during an audit gets the next one, since the running one may have read the server before the change.
 - **Markup:** `assets/html.js` escapes every value and is the only file that writes `innerHTML`. A test enforces this.
-- **Copy:** `assets/i18n.js` holds every string in English, Chinese, Korean, and Japanese. `assets/alerts.js` turns rule IDs into plain-language titles; a rule without an entry shows its original title.
+- **Copy:** `assets/i18n.js` holds every string in English, Chinese, Korean, and Japanese; `assets/levels/copy.js` and `levels.js` hold those of the levels. `assets/alerts.js` turns rule IDs into plain-language titles; a rule without an entry shows its original title.
 - **CSP:** `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
 - **Auth:** with no token configured, only direct unproxied loopback requests are served. With a token from the vault, the server accepts `Authorization: Bearer <token>` or an `HttpOnly`, `SameSite=Strict` session cookie holding an HMAC-SHA256 digest of the token, compared in constant time.
 - **Appearance:** Myntra rose paper with a sky header, light by default. Red marks intrusions only.
