@@ -115,7 +115,7 @@ func (h *fakeHost) Name() string                   { return "fake_host" }
 func (h *fakeHost) Available(targetID string) bool { return h.targets[targetID] }
 
 func (h *fakeHost) Enforce(_ context.Context, targetID string, req EnforceRequest) (EnforceReceipt, error) {
-	if _, err := req.Render(); err != nil {
+	if err := req.Validate(); err != nil {
 		return EnforceReceipt{}, err
 	}
 	h.reqs = append(h.reqs, fmt.Sprintf("%s %s %s", targetID, req.Op, req.ID))
@@ -744,5 +744,24 @@ func TestEnforcerApproveOnlyAndSetMode(t *testing.T) {
 	}
 	if mode, _ := strict.EffectiveMode(ctx); mode != ModeApproveOnly {
 		t.Fatalf("stored override loosened the mode: %s", mode)
+	}
+}
+
+func TestApprovalKeepsTheRequestedLifetime(t *testing.T) {
+	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+	for _, tc := range []struct{ ttl, want time.Duration }{{20 * time.Minute, 20 * time.Minute}, {0, 24 * time.Hour}} {
+		cand := blockCand("web-1", "203.0.113.7", false, false)
+		out, err := h.e.ProcessDirect(context.Background(), cand, tc.ttl, "tester", "", false)
+		if err != nil || out.Event != EventQueued {
+			t.Fatalf("ProcessDirect = %s, %v", out.Event, err)
+		}
+		h.now = h.now.Add(time.Hour)
+		rec, err := h.e.Approve(context.Background(), out.Record.ID, "tester", "cli")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := rec.ExpiresAt.Sub(h.now); got != tc.want {
+			t.Errorf("asked for %s: lifetime after approval = %s, want %s", tc.ttl, got, tc.want)
+		}
 	}
 }

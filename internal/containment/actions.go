@@ -35,7 +35,6 @@ const (
 	// Explicit absolute binary paths used in argv execution and emergency script generation.
 	BinIPTables  = "/sbin/iptables"
 	BinIP6Tables = "/sbin/ip6tables"
-	BinNFT       = "/usr/sbin/nft"
 	BinDocker    = "/usr/bin/docker"
 )
 

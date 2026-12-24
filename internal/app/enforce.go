@@ -116,7 +116,7 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 
 	host := opts.Host
 	if host == nil {
-		host = buildDefaultHostChannel(cfg, opts.Vault, guard, g.nowUTC, nil, "")
+		host = buildDefaultHostChannel(cfg, opts.Vault, g.nowUTC)
 	}
 	edge := opts.Edge
 	if edge == nil && cfg.Cloudflare.WAF.Enabled && !opts.ReadOnly {
@@ -480,9 +480,7 @@ type HotDeployOptions struct {
 	Store                  *store.Store
 	Ledger                 *security.Ledger
 	Host                   containment.HostChannel
-	LocalCommandRunner     containment.StdinCommandRunner
 	LocalWAFRunner         cloudflare.LocalWAFRunner
-	LocalFirewallBackend   string
 	DefaultTTL             time.Duration
 	MaxTTL                 time.Duration
 	ApprovalTTL            time.Duration
@@ -611,7 +609,7 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 
 	host := opts.Host
 	if host == nil {
-		host = buildDefaultHostChannel(cfg, opts.Vault, guard, g.nowUTC, opts.LocalCommandRunner, opts.LocalFirewallBackend)
+		host = buildDefaultHostChannel(cfg, opts.Vault, g.nowUTC)
 	}
 
 	enfMode := opts.Mode
@@ -716,31 +714,25 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 	}, nil
 }
 
-func buildDefaultHostChannel(
-	cfg *core.Config,
-	vault *security.Vault,
-	guard containment.Policy,
-	clock func() time.Time,
-	localRunner containment.StdinCommandRunner,
-	localBackend string,
-) containment.HostChannel {
+func buildDefaultHostChannel(cfg *core.Config, vault *security.Vault, clock func() time.Time) containment.HostChannel {
 	sshCh := target.NewEnforceSSHChannel(cfg.Targets, vault)
+	sshCh.Clock = clock
 	var localIDs []string
 	for _, t := range cfg.Targets {
 		if t.Type == core.TargetTypeLocal {
 			localIDs = append(localIDs, t.ID)
 		}
 	}
-	if len(localIDs) == 0 && localRunner == nil && localBackend == "" {
+	if len(localIDs) == 0 {
+		return sshCh
+	}
+	// Not loadEnforceScript: it also looks into the current directory, and this script runs as root.
+	embedded, err := readEmbeddedFiles()
+	if err != nil {
 		return sshCh
 	}
 	localCh := containment.NewLocalHostChannel(containment.LocalHostChannelConfig{
-		TargetIDs:  localIDs,
-		Backend:    localBackend,
-		AllowCIDRs: append([]string(nil), cfg.Enforcement.AllowCIDRs...),
-		Policy:     guard,
-		Runner:     localRunner,
-		Clock:      clock,
+		TargetIDs: localIDs, Script: string(embedded["scripts/"+enforceScriptName]), Clock: clock,
 	})
 	return &containment.MultiHostChannel{Channels: []containment.HostChannel{sshCh, localCh}}
 }

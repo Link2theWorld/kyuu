@@ -127,15 +127,7 @@ func TestHotDeployControllerEndToEndWAFAndFirewall(t *testing.T) {
 	}
 
 	st := newMemEnforcementStore()
-	fwRunner := NewRecordingCommandRunner()
-	localHost := NewLocalHostChannel(LocalHostChannelConfig{
-		TargetIDs:  []string{"edge-01"},
-		Backend:    "nftables",
-		SSHPort:    22,
-		AllowCIDRs: []string{"198.51.100.0/24"},
-		Runner:     fwRunner,
-		Clock:      clock,
-	})
+	hosts := newSimWorld(now, "edge-01")
 	guard := DefaultPolicy()
 	guard.ProtectedCIDRs = append(guard.ProtectedCIDRs, netip.MustParsePrefix("198.51.100.0/24"))
 
@@ -148,7 +140,7 @@ func TestHotDeployControllerEndToEndWAFAndFirewall(t *testing.T) {
 		AllowCIDRs: []string{"198.51.100.0/24"},
 		Store:      st,
 		Ledger:     ledger,
-		Host:       localHost,
+		Host:       hosts,
 		OffTargets: []string{"edge-01"},
 		Clock:      clock,
 	})
@@ -433,15 +425,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 	}
 
 	st := newMemEnforcementStore()
-	fwRunner := NewRecordingCommandRunner()
-	localHost := NewLocalHostChannel(LocalHostChannelConfig{
-		TargetIDs:  []string{"edge-01"},
-		Backend:    "nftables",
-		SSHPort:    22,
-		AllowCIDRs: []string{"198.51.100.0/24"},
-		Runner:     fwRunner,
-		Clock:      clock,
-	})
+	hosts := newSimWorld(now, "edge-01")
 	guard := DefaultPolicy()
 	guard.ProtectedCIDRs = append(guard.ProtectedCIDRs, netip.MustParsePrefix("198.51.100.0/24"))
 
@@ -451,7 +435,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 		AllowCIDRs: []string{"198.51.100.0/24"},
 		Store:      st,
 		Ledger:     ledger,
-		Host:       localHost,
+		Host:       hosts,
 		OffTargets: []string{"edge-01"},
 		Clock:      clock,
 	})
@@ -501,7 +485,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 	}
 
 	// 2. ModeObserve on HotDeployFirewallRule MUST draft only even when Enforcer is in ModeAuto!
-	cmdCountBefore := len(fwRunner.Commands())
+	changesBefore := len(hosts.reqs)
 	obsFW, err := obsCtrl.HotDeployFirewallRule(ctx, FirewallHotDeployRequest{
 		TargetID:  "edge-01",
 		Kind:      ActionBlockSource,
@@ -512,8 +496,8 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 	if err != nil || obsFW.Status != "drafted" {
 		t.Fatalf("observe firewall rule should draft only, got %+v err=%v", obsFW, err)
 	}
-	if len(fwRunner.Commands()) != cmdCountBefore {
-		t.Fatalf("observe firewall rule executed live firewall commands: %v", fwRunner.Commands()[cmdCountBefore:])
+	if len(hosts.reqs) != changesBefore {
+		t.Fatalf("observe firewall rule reached the server: %v", hosts.reqs[changesBefore:])
 	}
 
 	// 3. Auto controller with AllowPrivateSources=false (default) MUST reject private CIDRs even on local_nginx.
@@ -545,7 +529,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 	}
 
 	// Narrowing ModeAuto -> ModeObserve via ModeOverride MUST also draft only (no live firewall commands).
-	cmdCountBefore = len(fwRunner.Commands())
+	changesBefore = len(hosts.reqs)
 	narrowFW, err := autoCtrl.HotDeployFirewallRule(ctx, FirewallHotDeployRequest{
 		ModeOverride: ModeObserve,
 		TargetID:     "edge-01",
@@ -554,8 +538,8 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 		Confirmed:    true,
 		TTL:          time.Hour,
 	})
-	if err != nil || narrowFW.Status != "drafted" || len(fwRunner.Commands()) != cmdCountBefore {
-		t.Fatalf("narrowed observe firewall rule executed live commands: res=%+v err=%v cmds=%d", narrowFW, err, len(fwRunner.Commands())-cmdCountBefore)
+	if err != nil || narrowFW.Status != "drafted" || len(hosts.reqs) != changesBefore {
+		t.Fatalf("narrowed observe firewall rule reached the server: res=%+v err=%v requests=%v", narrowFW, err, hosts.reqs[changesBefore:])
 	}
 
 	// 4. Patch Cloudflare http_ratelimit rule -> RollbackAction MUST restore PreviousRateLimit!

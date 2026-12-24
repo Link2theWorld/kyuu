@@ -110,12 +110,8 @@ func TestRunWAFUpsertRollbackAndEnforceApplyLiveLocalNginxAndNftables(t *testing
 		t.Fatalf("SaveConfig: %v", err)
 	}
 
-	runners := &recordingHotDeployRunners{}
-	hdOpts := HotDeployOptions{
-		LocalCommandRunner:   recordingFWRunner{parent: runners},
-		LocalWAFRunner:       recordingWAFRunner{parent: runners},
-		LocalFirewallBackend: "nftables",
-	}
+	host := &recordingHostChannel{available: map[string]bool{"edge-01": true}}
+	hdOpts := HotDeployOptions{Host: host, LocalWAFRunner: testAppLocalWAFRunner{}}
 
 	// 1. Live `kyuu waf upsert` with Anti-ARTEX proxy-bypass preset -> writes Nginx drop-in + reloads.
 	var wafOut bytes.Buffer
@@ -187,11 +183,8 @@ func TestRunWAFUpsertRollbackAndEnforceApplyLiveLocalNginxAndNftables(t *testing
 	if fwRes.Status != "applied" || !fwRes.Atomic {
 		t.Fatalf("expected atomic applied firewall rule, got %+v", fwRes)
 	}
-	runners.mu.Lock()
-	fwJoined := strings.Join(runners.fwStdins, "\n")
-	runners.mu.Unlock()
-	if !strings.Contains(fwJoined, "198.51.100.77") {
-		t.Fatalf("expected nftables stdin to contain 198.51.100.77, got:\n%s", fwJoined)
+	if reqs := strings.Join(host.requests(), "\n"); !strings.Contains(reqs, "block_source 198.51.100.77") {
+		t.Fatalf("expected a block of 198.51.100.77, requests:\n%s", reqs)
 	}
 
 	// 4. Verify SHA-256 audit ledger integrity.

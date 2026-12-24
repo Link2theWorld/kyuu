@@ -4,11 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -19,37 +20,41 @@ import (
 
 func TestEnforceRequestRenderAndValidate(t *testing.T) {
 	exp := time.Date(2026, 12, 10, 8, 0, 0, 0, time.FixedZone("x", 3600))
+	now := exp.Add(-2 * time.Hour)
 	got, err := EnforceRequest{
 		Op: EnforceApply, ID: "enf_0123456789ab", Kind: ActionRestrictServicePort, Proto: "tcp", Port: 11434,
 		Allow: []string{"198.51.100.0/24", "2001:db8:1::/48"}, Expires: exp,
-	}.Render()
+	}.Render(now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := "KYUU-ENFORCE/1\nop=apply\nid=enf_0123456789ab\nkind=restrict_service_port\nproto=tcp\nport=11434\n" +
-		"allow=198.51.100.0/24\nallow=2001:db8:1::/48\nexpires=2026-12-10T07:00:00Z\nend\n"
+		"allow=198.51.100.0/24\nallow=2001:db8:1::/48\nexpires=2026-12-10T07:00:00Z\nttl=7200\nend\n"
 	if got != want {
 		t.Fatalf("render\n got %q\nwant %q", got, want)
 	}
 	got, err = EnforceRequest{Op: EnforceApply, ID: "enf_0123456789ab", Kind: ActionBlockOOBEgress, Domains: []string{"oast.fun"},
-		Suffixes: []string{"trycloudflare.com"}, Except: []string{"kyuu-canary.trycloudflare.com"}, Expires: exp}.Render()
+		Suffixes: []string{"trycloudflare.com"}, Except: []string{"kyuu-canary.trycloudflare.com"}, Expires: exp}.Render(now)
 	if err != nil || !strings.Contains(got, "domain=oast.fun\nsuffix=trycloudflare.com\nexcept=kyuu-canary.trycloudflare.com\n") {
 		t.Fatalf("egress render: %q %v", got, err)
 	}
-	if got, err := (EnforceRequest{Op: EnforceRollback, ID: "enf_0123456789ab"}).Render(); err != nil || got != "KYUU-ENFORCE/1\nop=rollback\nid=enf_0123456789ab\nend\n" {
+	if got, err := (EnforceRequest{Op: EnforceRollback, ID: "enf_0123456789ab"}).Render(now); err != nil || got != "KYUU-ENFORCE/1\nop=rollback\nid=enf_0123456789ab\nend\n" {
 		t.Fatalf("rollback render: %q %v", got, err)
 	}
-	if got, err := (EnforceRequest{Op: EnforceOff}).Render(); err != nil || got != "KYUU-ENFORCE/1\nop=off\nend\n" {
+	if got, err := (EnforceRequest{Op: EnforceOff}).Render(now); err != nil || got != "KYUU-ENFORCE/1\nop=off\nend\n" {
 		t.Fatalf("off render: %q %v", got, err)
 	}
 
-	base := EnforceRequest{Op: EnforceApply, ID: "enf_0123456789ab", Kind: ActionBlockSource, Src: "203.0.113.7", Expires: exp}
+	base := EnforceRequest{Op: EnforceApply, ID: "enf_0123456789ab", Kind: ActionBlockSource, Src: "203.0.113.7", Owners: []string{"203.0.113.9"}, Expires: exp}
 	bad := map[string]func(*EnforceRequest){
 		"op":           func(r *EnforceRequest) { r.Op = "flush" },
 		"id":           func(r *EnforceRequest) { r.ID = "enf_0123456789AB" },
 		"id injection": func(r *EnforceRequest) { r.ID = "enf_0123456789ab\nop=off" },
 		"rollback id":  func(r *EnforceRequest) { r.Op = EnforceRollback; r.ID = "x" },
 		"no expiry":    func(r *EnforceRequest) { r.Expires = time.Time{} },
+		"past expiry":  func(r *EnforceRequest) { r.Expires = now },
+		"far expiry":   func(r *EnforceRequest) { r.Expires = now.Add(MaxBlockTTL + time.Minute) },
+		"owner":        func(r *EnforceRequest) { r.Owners = []string{"203.0.113.0/24"} },
 		"source":       func(r *EnforceRequest) { r.Src = "203.0.113.7\nop=off" },
 		"kind":         func(r *EnforceRequest) { r.Kind = ActionDisableChatUIItem },
 		"port":         func(r *EnforceRequest) { r.Kind = ActionRestrictServicePort; r.Proto = "tcp"; r.Port = 70000 },
@@ -71,12 +76,12 @@ func TestEnforceRequestRenderAndValidate(t *testing.T) {
 	for name, mod := range bad {
 		r := base
 		mod(&r)
-		if _, err := r.Render(); !errors.Is(err, ErrEnforcementInvalid) {
+		if _, err := r.Render(now); !errors.Is(err, ErrEnforcementInvalid) {
 			t.Errorf("%s: accepted (%v)", name, err)
 		}
 	}
-	if _, err := base.Render(); err != nil {
-		t.Fatalf("base request: %v", err)
+	if got, err := base.Render(now); err != nil || !strings.Contains(got, "src=203.0.113.7\nowner=203.0.113.9\n") {
+		t.Fatalf("base request: %q %v", got, err)
 	}
 }
 
@@ -86,6 +91,17 @@ func TestParseEnforceReceipt(t *testing.T) {
 	rc, err := ParseEnforceReceipt(raw)
 	if err != nil || !rc.OK() || rc.Families != "4,6" || rc.DockerUser != "4" || len(rc.Active) != 1 || rc.Active["enf_0123456789ab"] != 7 {
 		t.Fatalf("receipt: %+v %v", rc, err)
+	}
+	if want := []HostAction{{ID: "enf_0123456789ab", State: RulesOld, Rules: 7}}; !reflect.DeepEqual(rc.Actions, want) {
+		t.Fatalf("a script that only counts rules: %+v, want %+v", rc.Actions, want)
+	}
+	rc, err = ParseEnforceReceipt("KYUU-ENFORCE-RECEIPT/1\nop=list\nstatus=ok\nactive=enf_0123456789ab:7\naction=enf_0123456789ab,ended,2026-12-10T08:00:00Z\nend\n")
+	if want := []HostAction{{ID: "enf_0123456789ab", State: RulesEnded, Expires: "2026-12-10T08:00:00Z", Rules: 7}}; err != nil || !reflect.DeepEqual(rc.Actions, want) {
+		t.Fatalf("receipt: %+v %v, want %+v", rc.Actions, err, want)
+	}
+	rc, err = ParseEnforceReceipt("KYUU-ENFORCE-RECEIPT/1\nop=off\nstatus=error\nerror=rules_left\nleft=iptables,KYUU-IN,3\nleft=nftables,inet_kyuu,12\nend\n")
+	if want := []string{"iptables,KYUU-IN,3", "nftables,inet_kyuu,12"}; err != nil || rc.OK() || !reflect.DeepEqual(rc.Left, want) {
+		t.Fatalf("receipt: %+v %v, want %v", rc, err, want)
 	}
 	rc, err = ParseEnforceReceipt("KYUU-ENFORCE-RECEIPT/1\nop=apply\nstatus=error\nerror=protected_source\nend\n")
 	if err != nil || rc.OK() || rc.Error != "protected_source" {
@@ -125,7 +141,7 @@ func TestStringMatchPatterns(t *testing.T) {
 	var fwd int
 	for _, c := range cmds {
 		line := strings.Join(c, " ")
-		if !strings.Contains(line, "--comment kyuu-enf_0123456789ab -m time --datestop 2026-12-10T08:00:00") {
+		if !strings.Contains(line, fmt.Sprintf("--comment kyuu-enf_0123456789ab|2026-12-10T08:00:00Z|%d -m time --datestop 2026-12-10T08:00:00", len(cmds))) {
 			t.Fatalf("rule without id or expiry: %v", c)
 		}
 		if c[3] == ChainKYUUFwd {
@@ -154,10 +170,10 @@ func TestRenderHostDraft(t *testing.T) {
 		"#!/bin/sh\n",
 		"iptables -w -N KYUU-IN 2>/dev/null || true",
 		"iptables -w -C INPUT -j KYUU-IN 2>/dev/null || iptables -w -I INPUT 1 -j KYUU-IN",
-		"iptables -w -A KYUU-IN -p tcp --dport 11434 -s 198.51.100.0/24 -m comment --comment kyuu-enf_0123456789ab -m time --datestop 2026-12-10T08:00:00 -j RETURN",
-		"iptables -w -A KYUU-IN -p tcp --dport 11434 -m comment --comment kyuu-enf_0123456789ab -m time --datestop 2026-12-10T08:00:00 -j DROP",
+		"iptables -w -A KYUU-IN -p tcp --dport 11434 '!' -i lo -m conntrack --ctdir ORIGINAL -s 198.51.100.0/24 -m comment --comment 'kyuu-enf_0123456789ab|2026-12-10T08:00:00Z|18' -m time --datestop 2026-12-10T08:00:00 -j RETURN",
+		"iptables -w -A KYUU-IN -p tcp --dport 11434 '!' -i lo -m conntrack --ctdir ORIGINAL -m comment --comment 'kyuu-enf_0123456789ab|2026-12-10T08:00:00Z|18' -m time --datestop 2026-12-10T08:00:00 -j DROP",
 		"iptables -w -n -L KYUU-FWD >/dev/null 2>&1 && iptables -w -A KYUU-FWD -p tcp -m conntrack --ctstate DNAT --ctorigdstport 11434",
-		"ip6tables -w -A KYUU-IN -p tcp --dport 11434 -s fc00::/7",
+		"ip6tables -w -A KYUU-IN -p tcp --dport 11434 '!' -i lo -m conntrack --ctdir ORIGINAL -s fc00::/7",
 	} {
 		if !strings.Contains(contain, want) {
 			t.Errorf("contain.sh misses %q", want)
@@ -168,7 +184,7 @@ func TestRenderHostDraft(t *testing.T) {
 			t.Fatalf("header text escaped its comment: %q", line)
 		}
 	}
-	if !strings.Contains(rollback, "iptables -w -D KYUU-IN -p tcp --dport 11434 -m comment --comment kyuu-enf_0123456789ab -m time --datestop 2026-12-10T08:00:00 -j DROP 2>/dev/null || true") {
+	if !strings.Contains(rollback, "iptables -w -D KYUU-IN -p tcp --dport 11434 '!' -i lo -m conntrack --ctdir ORIGINAL -m comment --comment 'kyuu-enf_0123456789ab|2026-12-10T08:00:00Z|18' -m time --datestop 2026-12-10T08:00:00 -j DROP 2>/dev/null || true") {
 		t.Fatalf("rollback.sh:\n%s", rollback)
 	}
 	if strings.Contains(rollback, " -I ") || strings.Contains(rollback, " -A ") || strings.Contains(rollback, " -F") || strings.Contains(rollback, " -X") {
@@ -181,18 +197,23 @@ func TestRenderHostDraft(t *testing.T) {
 		t.Fatalf("block draft: %v\n%s", err, src)
 	}
 
-	sh, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skip("sh not available")
+	run := func(s *fakeServer, body string) error {
+		cmd := exec.Command(s.shell, "-c", body)
+		cmd.Env = []string{"PATH=" + s.dir + ":/usr/bin:/bin", "FAKE_DIR=" + s.dir}
+		out, err := cmd.CombinedOutput()
+		t.Logf("%s", out)
+		return err
 	}
-	dir := t.TempDir()
-	for name, body := range map[string]string{"contain.sh": contain, "rollback.sh": rollback} {
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
+	for _, shell := range enforceShells(t) {
+		s := newFakeServer(t, shell, true, "iptables", "ip6tables")
+		if err := run(s, contain); err != nil || kyuuRules(t, s)[req.ID] != 18 {
+			t.Fatalf("contain.sh: %v, rules %v", err, kyuuRules(t, s))
 		}
-		if out, err := exec.Command(sh, "-n", p).CombinedOutput(); err != nil {
-			t.Fatalf("%s does not parse: %v\n%s", name, err, out)
+		if err := run(s, rollback); err != nil || len(kyuuRules(t, s)) != 0 {
+			t.Fatalf("rollback.sh: %v, rules %v", err, kyuuRules(t, s))
+		}
+		if err := run(newFakeServer(t, shell, false), contain); err == nil {
+			t.Fatal("contain.sh reports success on a server without iptables")
 		}
 	}
 }

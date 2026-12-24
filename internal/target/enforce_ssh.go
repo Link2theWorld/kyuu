@@ -3,7 +3,6 @@ package target
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"strings"
 	"sync"
@@ -35,6 +34,7 @@ type EnforceSSHChannel struct {
 	DialContext               func(ctx context.Context, network, addr string) (net.Conn, error)
 	ConnectTimeout            time.Duration
 	Runner                    SSHRunner
+	Clock                     func() time.Time
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
@@ -48,7 +48,7 @@ func NewEnforceSSHChannel(targets []core.TargetConfig, vault *security.Vault) *E
 	for _, t := range targets {
 		m[t.ID] = t
 	}
-	return &EnforceSSHChannel{Targets: m, Vault: vault, ConnectTimeout: defaultSSHConnectTimeout}
+	return &EnforceSSHChannel{Targets: m, Vault: vault, ConnectTimeout: defaultSSHConnectTimeout, Clock: time.Now}
 }
 
 // Name identifies the channel in receipts.
@@ -100,13 +100,13 @@ func (c *EnforceSSHChannel) Enforce(ctx context.Context, targetID string, req co
 	if !c.Available(targetID) {
 		return containment.EnforceReceipt{}, ErrEnforceChannelNotConfigured
 	}
-	body, err := req.Render()
-	if err != nil {
-		return containment.EnforceReceipt{}, err
-	}
 	l := c.lockFor(targetID)
 	l.Lock()
 	defer l.Unlock()
+	body, err := req.Render(c.Clock())
+	if err != nil {
+		return containment.EnforceReceipt{}, err
+	}
 
 	col, wt := c.collectorFor(c.Targets[targetID])
 	host, port, user, err := resolveSSHEndpoint(wt)
@@ -123,17 +123,7 @@ func (c *EnforceSSHChannel) Enforce(ctx context.Context, targetID string, req co
 		Command:  EnforceRemoteCommand,
 		Stdin:    strings.NewReader(body),
 	})
-	rc, perr := containment.ParseEnforceReceipt(res.Stdout)
-	if perr != nil {
-		if runErr != nil {
-			return containment.EnforceReceipt{}, fmt.Errorf("target: kyuu-enforce on %s: %w", targetID, runErr)
-		}
-		return containment.EnforceReceipt{}, fmt.Errorf("target: kyuu-enforce on %s: %w", targetID, perr)
-	}
-	if !rc.OK() {
-		return rc, fmt.Errorf("target: kyuu-enforce on %s refused %s: %s", targetID, req.Op, rc.Error)
-	}
-	return rc, nil
+	return containment.EnforceAnswer(targetID, req.Op, res.Stdout, runErr)
 }
 
 // Inspect queries live KYUU-managed firewall rules on targetID via the kyuu-enforce SSH channel.
