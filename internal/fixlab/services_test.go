@@ -29,6 +29,11 @@ func init() {
 	port(setup{name: "memcached-ufw", about: "Memcached package over TCP and UDP, ufw allow 11211", skip: noUFW, variant: "ufw", private: true},
 		memcached, memcachedPackage, ufw("allow OpenSSH", "allow 11211"))
 	port(setup{name: "redis-cloud", about: "Redis package on the private address of a cloud server", variant: "nft", cloud: true}, redis, redisOnPrivateAddress)
+	newContainer := []string{`^container cache\.1\.`} // a swarm makes one with every start of the host
+	port(setup{name: "redis-swarm-ufw", about: "Redis as a service of a Docker swarm, ufw without a rule for it", skip: noUFW, variant: "nft", leaves: newContainer},
+		redis, ufw("allow OpenSSH"), redisInSwarm)
+	port(setup{name: "redis-swarm-firewalld", about: "Redis as a service of a Docker swarm, firewalld without a rule for it", skip: noFirewalld, variant: "nft", leaves: newContainer},
+		redis, firewalld(), redisInSwarm)
 }
 
 // onePanelProgram is a program with the name, the place and the unit that the installer of 1Panel gives it.
@@ -110,6 +115,12 @@ func dockerOverTCP(h *host) {
 		printf '[Service]\nExecStart=\nExecStart=/usr/bin/dockerd -H fd:// -H tcp://0.0.0.0:2375 --containerd=/run/containerd/containerd.sock\n' \
 			> /etc/systemd/system/docker.service.d/tcp.conf
 		systemctl daemon-reload && systemctl enable -q --now docker`)
+}
+
+func redisInSwarm(h *host) {
+	h.root("systemctl enable -q --now docker")
+	h.load("docker", redisImage)
+	h.root(fmt.Sprintf("docker swarm init --advertise-addr %s >/dev/null && docker service create -q --name cache --publish 6379:6379 %s", h.v4, redisImage))
 }
 
 func minioContainer(h *host) {
