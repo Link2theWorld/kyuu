@@ -46,7 +46,7 @@ func TestOwnerIsNotBlockedWithoutAPerson(t *testing.T) {
 			h.minute()
 			return "on web-2 as root"
 		}},
-		"logged in with a password, still open": {known: login("203.0.113.7", core.OwnerByPassword, time.Hour, true)},
+		"logged in with a password, still open": {known: login("203.0.113.7", core.OwnerByPass, time.Hour, true)},
 		"logged in, nobody knows how, open":     {known: login("203.0.113.7", core.OwnerByLogin, 0, true)},
 		"uses the console":                      {known: func(h *enforceHarness) string { h.used("203.0.113.7"); return "console" }},
 		"added by hand": {known: func(h *enforceHarness) string {
@@ -59,7 +59,7 @@ func TestOwnerIsNotBlockedWithoutAPerson(t *testing.T) {
 		"another address of the same home": {source: "2001:db8:1:2:ffff::9", known: login("2001:db8:1:2::7", core.OwnerByKey, day, false)},
 		"a network with the owner in it":   {source: "203.0.113.0/26", known: login("203.0.113.7", core.OwnerByKey, day, false)},
 
-		"logged in with a password, over":       {blocked: true, known: login("203.0.113.7", core.OwnerByPassword, time.Hour, false)},
+		"logged in with a password, over":       {blocked: true, known: login("203.0.113.7", core.OwnerByPass, time.Hour, false)},
 		"logged in with a key, a long time ago": {blocked: true, known: login("203.0.113.7", core.OwnerByKey, 31*day, false)},
 		"used the console a long time ago": {blocked: true, known: func(h *enforceHarness) string {
 			h.used("203.0.113.7")
@@ -416,7 +416,7 @@ func TestOwnerList(t *testing.T) {
 	}
 	h.used("203.0.113.7")
 	h.wait(20 * day)
-	h.servers["web-1"].logins = []simLogin{{"203.0.113.9", core.OwnerByPassword, "deploy", h.now, true}}
+	h.servers["web-1"].logins = []simLogin{{"203.0.113.9", core.OwnerByPass, "deploy", h.now, true}}
 	h.minute()
 	for address, listed := range map[string]string{"203.0.113.8": "203.0.113.8", " 2001:db8:1:2::7 ": "2001:db8:1:2::/64", "203.0.113.65/28": "203.0.113.64/28"} {
 		if o, err := h.e.AddOwner(ctx, address, "cli:alice"); err != nil || o.Address != listed {

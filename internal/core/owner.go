@@ -12,8 +12,8 @@ const (
 	OwnerByHand    = "hand"    // a person added it
 
 	// These two count only while the login is open: an attacker can have guessed the password.
-	OwnerByPassword = "password" // an SSH login with a password
-	OwnerByLogin    = "login"    // an SSH login, nobody knows how it was made
+	OwnerByPass  = "password" // an SSH login with a password
+	OwnerByLogin = "login"    // an SSH login, nobody knows how it was made
 )
 
 // Owner is an address from which the people who run the servers work. A person decides before it is blocked.
@@ -55,7 +55,7 @@ func (o Owner) Sign() string {
 		return "SSH login with a key" + where + ", last " + at(o.LastSeen)
 	case OwnerByConsole:
 		return "the KYUU console was used from there, last " + at(o.LastSeen)
-	case OwnerByPassword:
+	case OwnerByPass:
 		return "SSH login with a password" + where + ", open since " + at(o.FirstSeen)
 	case OwnerByLogin:
 		return "open SSH login" + where

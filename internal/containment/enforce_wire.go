@@ -264,7 +264,7 @@ type HostAction struct {
 // HostLogin is an SSH login on a host that is open now, or that was made with a key.
 type HostLogin struct {
 	Addr    netip.Addr
-	How     string // core.OwnerByKey, core.OwnerByPassword, or core.OwnerByLogin when nobody knows
+	How     string // core.OwnerByKey, core.OwnerByPass, or core.OwnerByLogin when nobody knows
 	Account string
 	Ago     time.Duration // since the login; meaningless with core.OwnerByLogin
 	Open    bool
@@ -283,7 +283,7 @@ func parseHostLogin(raw string) (HostLogin, bool) {
 	switch {
 	case err != nil || !addr.IsGlobalUnicast() || addr.Zone() != "":
 		return HostLogin{}, false
-	case serr != nil || f[1] != core.OwnerByKey && f[1] != core.OwnerByPassword:
+	case serr != nil || f[1] != core.OwnerByKey && f[1] != core.OwnerByPass:
 		l.How = core.OwnerByLogin
 	default:
 		l.How, l.Ago = f[1], time.Duration(secs)*time.Second
