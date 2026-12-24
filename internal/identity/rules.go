@@ -3,8 +3,10 @@ package identity
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -586,19 +588,15 @@ func evaluateNoTrustBaseline(eval core.EvalContext) ([]core.Finding, error) {
 		if len(keys) == 0 {
 			continue
 		}
-		users := map[string]bool{}
+		users, files := map[string]bool{}, map[string]bool{}
 		fps := make([]string, 0, len(keys))
 		for _, k := range keys {
-			users[k.username] = true
+			users[k.username], files[k.path] = true, true
 			if k.fingerprint != "" {
 				fps = append(fps, k.fingerprint)
 			}
 		}
-		usernames := make([]string, 0, len(users))
-		for u := range users {
-			usernames = append(usernames, u)
-		}
-		sort.Strings(usernames)
+		usernames := slices.Sorted(maps.Keys(users))
 		sort.Strings(fps)
 
 		f := core.Finding{
@@ -618,9 +616,7 @@ func evaluateNoTrustBaseline(eval core.EvalContext) ([]core.Finding, error) {
 			Status:       core.StatusNew,
 			FirstSeenAt:  now,
 			LastSeenAt:   now,
-			Remediation: core.RemediationPlan{
-				Notes: "kyuu init --github-user <user> or --trusted-key <fingerprint>",
-			},
+			Remediation:  remediation.RegisterSSHKeys(slices.Sorted(maps.Keys(files)), eval.TargetPlatform(targetID) == core.PlatformWindows),
 		}
 		f.SetEvidence(map[string]any{
 			"unverified_key_count":    len(keys),

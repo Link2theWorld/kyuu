@@ -56,6 +56,9 @@ func TestOrphanKeyRemovalMatchesFingerprintNotComment(t *testing.T) {
 		Evidence: map[string]any{"username": "deploy", "comment": "ex-contractor@laptop", "key_fingerprint": orphanFP, "authorized_keys_path": path},
 	}
 	out := remediation.AttachRemediations(nil, []core.Finding{f}, nil)
+	if codes := noteCodes(out[0].Remediation); codes != "own_key,own_key_named" {
+		t.Errorf("before = %s, want the check whether it is the key of the reader", codes)
+	}
 	cmds := out[0].Remediation.Commands
 	if len(cmds) < 2 || strings.Contains(strings.Join(cmds, "\n"), "sed -i") {
 		t.Fatalf("unexpected commands: %q", cmds)
