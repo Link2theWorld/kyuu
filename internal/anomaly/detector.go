@@ -781,7 +781,7 @@ func FromWebhookPayload(p WebhookAnomalyPayload, hmacVerified bool, now time.Tim
 func CoalesceKey(ev AnomalyEvent) string {
 	// Distributed replay coalesces by category + path/signal rather than per-IP since many IPs hit one path.
 	if ev.Category == CategoryDistributedReplay && ev.Path != "" {
-		return fmt.Sprintf("replay|%s|%s", strings.ToLower(ev.TargetID), strings.ToLower(ev.Path))
+		return fmt.Sprintf("replay|%s|%s|%s", strings.ToLower(ev.TargetID), strings.ToLower(ev.Path), ev.SourceCIDR)
 	}
 	if ev.SourceIP != "" {
 		return fmt.Sprintf("src|%s|%s|%s", core.ClientKey(ev.SourceIP), strings.ToLower(ev.TargetID), ev.Category)
