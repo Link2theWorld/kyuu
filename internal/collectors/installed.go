@@ -304,7 +304,7 @@ func DescribeInstallations(root string, deps []DependencyEntry, users []PasswdEn
 			}
 		}
 		d.ToolPath = toolPath(root, home, strings.TrimSuffix(d.Tool, "-berry"))
-		runs := regexp.MustCompile(regexp.QuoteMeta(dir) + `(/|\s|"|$)`)
+		runs := regexp.MustCompile(`(?m)(^|[^\w./])` + regexp.QuoteMeta(dir) + `(/|\s|"|$)`)
 		d.Services = []string{}
 		for _, f := range files {
 			if name := filepath.Base(f); runs.MatchString(units[name]) {

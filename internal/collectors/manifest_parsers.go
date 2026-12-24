@@ -114,6 +114,9 @@ func ParseGoMod(manifestPath, content string) []DependencyEntry {
 			inReplace = false
 			continue
 		}
+		if line == "module std" || line == "module cmd" {
+			return nil // the source code of Go
+		}
 		if strings.HasPrefix(line, "require (") || line == "require(" {
 			inRequire = true
 			continue

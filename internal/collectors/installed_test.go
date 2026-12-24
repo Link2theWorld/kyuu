@@ -198,6 +198,7 @@ func TestDependencyScanLeavesOut(t *testing.T) {
 		"opt/conda/conda-meta/history":                          "",
 		"opt/conda/share/jupyter/lab/static/package.json":       vulnerable,
 		"opt/go/pkg/mod/example.com/a@v1.0.0/web/package.json":  vulnerable,
+		"opt/go/src/go.mod":                                     "module std\n\ngo 1.24\n\nrequire golang.org/x/net v0.17.0\n",
 		"opt/gitlab/embedded/service/gitlab-rails/package.json": vulnerable,
 		"var/lib/dpkg/info/gitlab-ee.list":                      "/.\n/opt\n/opt/gitlab/embedded/service/gitlab-rails\n/opt/gitlab/embedded/service/gitlab-rails/package.json\n",
 		"var/lib/dpkg/info/unrelated.list":                      "/srv/web/package.json.example\n",
@@ -239,6 +240,7 @@ func TestDescribeInstallations(t *testing.T) {
 		"etc/systemd/system/web.service":               "[Service]\nWorkingDirectory=/srv/web\nExecStart=/usr/bin/node server.js\n",
 		"etc/systemd/system/worker.service":            "[Service]\nExecStart=/usr/bin/node /srv/web/worker.js --port 1\n",
 		"etc/systemd/system/webhook.service":           "[Service]\nWorkingDirectory=/srv/webhook\n# not /srv/web\n",
+		"etc/systemd/system/mirror.service":            "[Service]\nExecStart=/mirror/srv/web/run\n",
 	} {
 		full := filepath.Join(root, file)
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
