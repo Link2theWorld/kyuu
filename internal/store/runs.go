@@ -12,6 +12,7 @@ import (
 const (
 	RunAudit   = "audit"
 	RunMission = "mission"
+	RunWatch   = "watch" // of the logs, for live findings
 )
 
 // runsMigrationVersion is outside the sequential range, like enforcementMigrationVersion.
@@ -44,8 +45,8 @@ CREATE TABLE IF NOT EXISTS uncovered_targets (
 // Run is a collection that findings come from. It marks an active finding that it did not see as fixed only
 // when it can tell.
 type Run struct {
-	// Kind is RunAudit or RunMission. A run cannot tell about a finding that only runs of the other kind saw. Empty
-	// stands for both.
+	// Kind is one of the kinds above. A run cannot tell about a finding that only runs of the other kinds saw. Empty
+	// stands for all of them.
 	Kind string
 	Time time.Time
 	// Also lists the other kinds of runs that see a finding of this one, too.

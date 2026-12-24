@@ -134,7 +134,24 @@ About the logs and what they show:
 go test -count=1 -v -run TestFieldReportCoverage ./internal/fieldreplay
 ```
 
-`TestVariantsAreRecognised` replays attacks that mix with ordinary requests. `TestOrdinaryDays` replays whole days of made-up visitors, offices, crawlers and monitors; `KYUU_DAYS` and `KYUU_DAY_PEOPLE` make it larger.
+`TestVariantsAreRecognised` replays attacks that mix with ordinary requests, `TestNoticesReachTheOwner` what is told and not blocked. `TestOrdinaryDays` replays whole days of made-up visitors, offices, crawlers and monitors; `KYUU_DAYS` and `KYUU_DAY_PEOPLE` make it larger.
+
+### Told, not blocked
+
+Some lines need a person who knows the site. With `--access-log`, KYUU lists these as problems of the server and sends a message. Nobody is blocked for them.
+
+| In the access log | Rule |
+|---|---|
+| Somebody adds or changes keys, models, settings or tools of an AI gateway: LiteLLM, One API, New API, Open WebUI, Ollama or vLLM | `live.gateway_change` |
+| One client registers five or more accounts within two hours | `live.sign_ups` |
+| Forty or more addresses of different providers come once each within an hour, only to register or claim something | `live.crowd_claims` |
+| The same to try a password or two | `live.crowd_sign_ins` |
+| A minute with at least 3,000 requests, and five times as many as any minute of the day before | `live.traffic_surge` |
+
+- KYUU sends at most one message in six hours about the same problem. It is over when the log shows nothing about it for 24 hours.
+- Addresses in `auto_defense.ignore_cidrs` and `enforcement.allow_cidrs` cause no message. Whoever signed in over SSH with a key may change the gateway.
+- The first 15 minutes of a log only show how busy the site usually is.
+- `kyuu wake` prints them for a log that it reads.
 
 ### What a public site gives away
 
@@ -215,6 +232,8 @@ KYUU combines read-only log tailing (`--access-log`, `--ssh-log`) with long-hori
   --allow-waf-modify \
   --allow-firewall-hot-deploy
 ```
+
+With `--access-log` or `--ssh-log` alone, KYUU reads the logs, reports what it finds and changes nothing.
 
 `--auto-defense-mode auto` acts without asking. A visitor who is taken for an attacker is then shut out until the rule expires. Compare what a dry run would have blocked with your own visitors first.
 

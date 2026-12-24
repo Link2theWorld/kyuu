@@ -220,6 +220,7 @@ KYUU 坚持**零反攻（Strictly No Hack-Back）**红线，在暴露面管理�
 | **自动化凭据窃取与秒级重放** | 布设两层内部金丝雀（假 `.env`、运维文档、LLM 网关密钥、Postgres `DATABASE_URL`、SMTP 账号）；已验证的外部来源一旦使用内部诱饵，立即在主机与 Cloudflare WAF 边缘双层封锁。 |
 | **自主代理持续试探循环** | 隔离式 DMZ `kyuu tarpit` 无任何出站权限并带每日 LLM Token 硬上限，用假后台、无限分页和 MFA 死循环消耗代理算力，同时识别爬虫 UA 轮换（`crawler_ua_rotation`）、跨网段重放（`distributed_replay`）与 AI API 探测（`ai_api_discovery`）。 |
 | **绕过技巧与口令猜解** | 从访问日志与 SSH 日志识别：先请求不存在的路径做基线、按 200/403 差异探测、批量试登录路径、滥用找回密码、伪造 OAuth 回调、变换路径写法绕过、大量失败后登录成功（[信号列表](docs/AGENTIC_DEFENSE.md#behaviour-signals)）。 |
+| **批量注册、改动网关与流量突增** | 只提醒，不封锁：同一来源接连注册账号、陌生地址改动 AI 网关、访问量突然变大（[清单](docs/AGENTIC_DEFENSE.md#told-not-blocked)）。 |
 | **带外回传与后门持久化** | 识别并阻断 `webhook.site`、`*.trycloudflare.com`、`oast.fun` 等带外回连服务；停用被植入后门的 Open WebUI 工具与异常 LiteLLM 密钥；审计 AI / 云 CLI 凭据文件与 Active Directory / IdP 离职残留。 |
 | **事件取证与可审计闭环** | 遏制前通过 `kyuu forensics` 封存易失性证据为 Ed25519 + SHA-256 Merkle + OASIS STIX 2.1 取证包，每次封锁动作写入 SHA-256 哈希链审计账本。 |
 

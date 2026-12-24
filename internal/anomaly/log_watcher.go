@@ -79,6 +79,7 @@ type LogTailWatcherConfig struct {
 	Correlator     *MultiStageCorrelator
 	Clock          func() time.Time
 	OnAnomaly      func(context.Context, AnomalyEvent)
+	OnNotice       func(context.Context, Notice)
 	OnUnread       func(LogError) // Run found that it cannot read a log; not repeated until it could read it again
 }
 
@@ -89,7 +90,11 @@ type tailFileState struct {
 	initialized       bool
 	skippingOversized bool
 	lastInfo          os.FileInfo
-	sites             logSites // of an access log
+
+	// Of an access log.
+	sites   logSites
+	traffic surgeWatch
+	notices []Notice // of the lines that were read last
 }
 
 // LogTailWatcher reads Nginx/Caddy access logs (Common, Combined, JSON) and OpenSSH auth logs
@@ -101,6 +106,7 @@ type LogTailWatcher struct {
 	targetID     string
 	clock        func() time.Time
 	onAnomaly    func(context.Context, AnomalyEvent)
+	onNotice     func(context.Context, Notice)
 	onUnread     func(LogError)
 	correlator   *MultiStageCorrelator
 	httpDetector *tarpit.CadenceDetector
@@ -154,6 +160,7 @@ func NewLogTailWatcher(cfg LogTailWatcherConfig) (*LogTailWatcher, error) {
 		targetID:     core.SanitizeUntrustedText(strings.TrimSpace(cfg.TargetID), 128),
 		clock:        clk,
 		onAnomaly:    cfg.OnAnomaly,
+		onNotice:     cfg.OnNotice,
 		onUnread:     cfg.OnUnread,
 		correlator:   corr,
 		httpDetector: tarpit.NewCadenceDetector(tarpit.DetectorConfig{ProductionAccessLogMode: true}),
@@ -296,7 +303,12 @@ func (w *LogTailWatcher) Run(ctx context.Context) error {
 }
 
 func (w *LogTailWatcher) pollFile(ctx context.Context, st *tailFileState) (int, bool, error) {
-	batch, advanced, err := w.readFileEvents(ctx, st)
+	batch, notices, advanced, err := w.readLines(ctx, st)
+	if w.onNotice != nil && ctx.Err() == nil {
+		for _, n := range notices {
+			w.onNotice(ctx, n)
+		}
+	}
 	if w.onAnomaly != nil {
 		for _, ev := range batch {
 			if ctx.Err() != nil {
@@ -308,10 +320,17 @@ func (w *LogTailWatcher) pollFile(ctx context.Context, st *tailFileState) (int, 
 	return len(batch), advanced, err
 }
 
-func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) ([]AnomalyEvent, bool, error) {
+// readLines reads what is new in a log and returns what it shows, and whether there may be more.
+func (w *LogTailWatcher) readLines(ctx context.Context, st *tailFileState) ([]AnomalyEvent, []Notice, bool, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	batch, advanced, err := w.readFileEvents(ctx, st)
+	notices := st.notices
+	st.notices = nil
+	return batch, notices, advanced, err
+}
 
+func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) ([]AnomalyEvent, bool, error) {
 	// Use Lstat to reject symlinks, FIFOs, devices, and directories without following links.
 	info, err := os.Lstat(st.path)
 	if err != nil {
@@ -326,6 +345,7 @@ func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) 
 		st.initialized = true
 		st.lastInfo = info
 		if w.startAtEnd {
+			st.traffic.start(w.clock())
 			st.offset = info.Size()
 			st.skippingOversized = false
 			return nil, false, nil
@@ -434,7 +454,7 @@ func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) 
 					batch = append(batch, ev)
 				}
 			} else {
-				for _, ev := range w.processAccessLineLocked(trimmed, &st.sites) {
+				for _, ev := range w.processAccessLineLocked(trimmed, st) {
 					batch = append(batch, ev)
 					if login, found := w.recheckSSHLoginsLocked(ev.SourceIP); found {
 						logins = keepLatestPerSource(logins, login)
@@ -510,13 +530,13 @@ type parsedAccessLog struct {
 	Markers            tarpit.RequestMarkers
 }
 
-func (w *LogTailWatcher) processAccessLineLocked(line string, sites *logSites) []AnomalyEvent {
+func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState) []AnomalyEvent {
 	entry, ok := parseAccessLogLine(line, w.clock().UTC())
 	if !ok || entry.SourceIP == "" {
 		return nil
 	}
 	if entry.StatusCode >= 200 && entry.StatusCode < 300 || entry.StatusCode == http.StatusNotModified {
-		sites.answered(strings.ToLower(entry.Host), entry.SourceIP)
+		st.sites.answered(strings.ToLower(entry.Host), entry.SourceIP)
 	}
 
 	payload := tarpit.InspectQuery(entry.Query)
@@ -566,20 +586,36 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, sites *logSites) [
 
 	var events []AnomalyEvent
 	for _, c := range assessment.Crowds {
-		events = append(events, crowdEvent(c, entry.Timestamp))
+		if c.Network.IsValid() {
+			events = append(events, crowdEvent(c, entry.Timestamp))
+		}
 	}
 	ev, ok := FromTarpitObservation(rec, &assessment)
 	if ok {
 		events = append(events, ev)
 	}
+	notices := accessNotices(&entry, &assessment, &st.traffic)
+	if w.signedInWithKeyLocked(entry.SourceIP) {
+		notices = slices.DeleteFunc(notices, func(n Notice) bool { return n.Rule == core.RuleLiveGatewayChange })
+	}
+	host, logHost := core.SanitizeUntrustedText(entry.Host, 128), ""
+	if len(events)+len(notices) > 0 {
+		if site := st.sites.siteOf(strings.ToLower(entry.Host), entry.SourceIP); !strings.EqualFold(site, entry.Host) {
+			logHost = core.SanitizeUntrustedText(site, 128)
+		}
+	}
 	for i := range events {
 		ev := &events[i]
 		ev.Source = SourceAccessLog
 		ev.TargetID = firstNonEmpty(ev.TargetID, w.targetID)
-		ev.Hostname = core.SanitizeUntrustedText(entry.Host, 128)
-		if site := sites.siteOf(strings.ToLower(entry.Host), entry.SourceIP); !strings.EqualFold(site, entry.Host) {
-			ev.Metadata[MetaLogHost] = core.SanitizeUntrustedText(site, 128)
+		ev.Hostname = host
+		if logHost != "" {
+			ev.Metadata[MetaLogHost] = logHost
 		}
+	}
+	for _, n := range notices {
+		n.At, n.TargetID, n.Hostname, n.LogHost = entry.Timestamp, w.targetID, host, logHost
+		st.notices = append(st.notices, n)
 	}
 	if !ok {
 		return events
@@ -599,6 +635,9 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, sites *logSites) [
 	return events
 }
 
+// cloudNetwork holds addresses that no visitor has: those of load balancers of some clouds, and of Tailscale.
+var cloudNetwork = netip.MustParsePrefix("100.64.0.0/10")
+
 // sharedSource reports the address of a proxy in front of the server: one of its own networks, or Cloudflare. A log without
 // the addresses of the visitors shows all of them under it.
 func sharedSource(ip string) bool {
@@ -606,7 +645,7 @@ func sharedSource(ip string) bool {
 	if err != nil {
 		return false
 	}
-	return addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() ||
+	return addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || cloudNetwork.Contains(addr) ||
 		slices.ContainsFunc(core.CloudflareNetworks, func(p netip.Prefix) bool { return p.Contains(addr) })
 }
 

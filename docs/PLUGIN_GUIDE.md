@@ -127,14 +127,18 @@ const (
 	NotifyAuditSummary   NotificationKind = "audit_summary"
 	NotifyIntrusionAlert NotificationKind = "intrusion_alert"
 	NotifyReconDigest    NotificationKind = "recon_digest"
+	NotifyEnforcement    NotificationKind = "enforcement"
+	NotifyLiveFinding    NotificationKind = "live_finding"
 )
 
 type NotificationEvent struct {
-	Kind          NotificationKind `json:"kind"`
-	MinimalDetail bool             `json:"minimal_detail,omitempty"`
-	Report        *AuditReport     `json:"report,omitempty"`
-	Intrusion     *IntrusionAlert  `json:"intrusion,omitempty"`
-	Recon         *ReconDigest     `json:"recon,omitempty"`
+	Kind          NotificationKind   `json:"kind"`
+	MinimalDetail bool               `json:"minimal_detail,omitempty"`
+	Report        *AuditReport       `json:"report,omitempty"`
+	Intrusion     *IntrusionAlert    `json:"intrusion,omitempty"`
+	Recon         *ReconDigest       `json:"recon,omitempty"`
+	Enforcement   *EnforcementNotice `json:"enforcement,omitempty"`
+	Finding       *Finding           `json:"finding,omitempty"`
 }
 
 type Notifier interface {

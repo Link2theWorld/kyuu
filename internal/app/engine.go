@@ -344,6 +344,9 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	if err != nil {
 		return nil, err
 	}
+	if err := expireLive(ctx, st, scanNow); err != nil {
+		return nil, err
+	}
 	if err := st.ReplaceFailedSources(ctx, round.failures(), round.read(allFacts)); err != nil {
 		return nil, err
 	}

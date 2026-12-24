@@ -40,6 +40,21 @@ var notes = map[string]string{
 	"trust_rest":    "Run kyuu audit again. It lists the keys that nobody registered, with the commands that remove them.",
 	"own_key":       "Look up the fingerprint of your own key on your computer: ssh-keygen -lf ~/.ssh/id_ed25519.pub",
 	"own_key_named": "If the commands name it, do not run them. Register the key: kyuu init --non-interactive --trusted-key <fingerprint>",
+
+	// What the logs show, see live.go.
+	"live_own_change":     "If it was your team, add {client} to auto_defense.ignore_cidrs in kyuu.yaml. KYUU then leaves it out.",
+	"live_who_changed":    "Ask your team who changed it.",
+	"live_undo_change":    "If it was a stranger, delete the keys, models and tools that were added in the gateway, and replace its master key.",
+	"live_shared_address": "An office, a school or a phone network can share one address. See whether the new accounts look like different people.",
+	"live_stop_sign_ups":  "If not, disable them and add a captcha to the sign-up form.",
+	"live_new_accounts":   "See whether the new accounts look like people.",
+	"live_stop_claims":    "If not, disable them and put a captcha before registering and claiming. Blocking does not help: each address came once.",
+	"live_two_steps":      "Turn on two-step sign-in for important accounts and add a captcha to the sign-in form.",
+	"live_sign_ins":       "Look through the recent sign-ins. If a stranger got into an account, change its password.",
+	"live_one_client":     "{n} of 100 requests come from {client}. Stop it if it is a program of yours, or block the address.",
+	"live_missing_pages":  "{n} of 100 requests ask for pages that do not exist, which people seldom do.",
+	"live_more_visitors":  "See whether an event or a shared link brings the visitors. Then there is nothing to do.",
+	"live_protection":     "Turn on the protection of your CDN, which Cloudflare calls Under Attack Mode. Without a CDN, put one in front of the site.",
 }
 
 // Notes returns the sentences that plans use, by code.

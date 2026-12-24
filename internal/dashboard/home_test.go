@@ -243,6 +243,97 @@ func TestEveryNoteOfAFixHasCopy(t *testing.T) {
 	}
 }
 
+// logFindings stores what the logs show about web-1.
+func logFindings(t *testing.T, st *store.Store) {
+	t.Helper()
+	live := func(rule string, severity core.RiskLevel, evidence map[string]any) core.Finding {
+		return core.Finding{
+			Fingerprint: core.ComputeFingerprint(rule, "web-1", ""), RuleID: rule, Severity: severity, Title: rule,
+			Asset: core.Asset{Type: "host", ID: "web-1", Host: "web-1"}, Evidence: evidence, Remediation: remediation.ForNotice(rule, evidence),
+		}
+	}
+	if _, err := st.UpsertRunFindings(context.Background(), []core.Finding{
+		live(core.RuleLiveGatewayChange, core.RiskHigh, map[string]any{"client": "203.0.113.7", "request": "POST /key/generate", "times": 3}),
+		live(core.RuleLiveSignUps, core.RiskMedium, map[string]any{"count": 9, "several_clients": true}),
+		live(core.RuleLiveCrowdClaims, core.RiskMedium, map[string]any{"clients": 60, "accepted": 58, "request": "POST /api/claim"}),
+		live(core.RuleLiveCrowdSignIns, core.RiskMedium, map[string]any{"clients": 80, "request": "POST /login"}),
+		live(core.RuleLiveTrafficSurge, core.RiskMedium, map[string]any{"requests_per_minute": 9000, "usual_per_minute": 120, "clients": 40, "missing_percent": 3}),
+	}, store.Run{Kind: store.RunWatch, Time: fixedNow}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// What the logs show is on the page at once, and does not pass for the result of an audit.
+func TestHomeShowsWhatTheLogsShow(t *testing.T) {
+	st := openEmptyStore(t)
+	logFindings(t, st)
+	home := getHome(t, dashboard.Config{Store: st, Now: func() time.Time { return fixedNow }, Audits: &stubAudits{state: dashboard.AuditState{First: true}}})
+	if home.Audit != dashboard.AuditRunning || len(home.Alerts) != 5 || home.Alerts[0].Rule != core.RuleLiveGatewayChange || home.Alerts[0].Urgency != "soon" {
+		t.Fatalf("audit %q, alerts %+v", home.Audit, home.Alerts)
+	}
+	got := map[string]string{}
+	for _, a := range home.Alerts {
+		got[a.Rule] = a.Vars["ip"] + "|" + a.Vars["n"]
+		if len(a.Before) == 0 || len(a.Commands) > 0 {
+			t.Errorf("%s: %+v", a.Rule, a)
+		}
+	}
+	if want := map[string]string{
+		core.RuleLiveGatewayChange: "203.0.113.7|", core.RuleLiveSignUps: "|9", core.RuleLiveCrowdClaims: "|60", core.RuleLiveCrowdSignIns: "|80", core.RuleLiveTrafficSurge: "|9000",
+	}; !maps.Equal(got, want) {
+		t.Errorf("address and number: %v, want %v", got, want)
+	}
+}
+
+// Every problem has a sentence with the same variables in four languages, and so has everything to do.
+func TestAlertCopyIsCompleteInFourLanguages(t *testing.T) {
+	js := dashboard.EmbeddedScripts()["alerts.js"]
+	text := regexp.MustCompile(`'((?:[^'\\]|\\.)*)'`)
+	variables := func(s string) string {
+		all := regexp.MustCompile(`\{\w+\}`).FindAllString(s, -1)
+		slices.Sort(all)
+		return strings.Join(slices.Compact(all), "")
+	}
+	check := func(name, list string) {
+		all := text.FindAllStringSubmatch(list, -1)
+		if len(all) != 4 {
+			t.Errorf("%s has %d languages, want 4", name, len(all))
+			return
+		}
+		for i, m := range all {
+			if m[1] == "" || variables(m[1]) != variables(all[0][1]) || strings.ContainsAny(m[1], "!！") {
+				t.Errorf("%s in language %d: %q does not match %q", name, i, m[1], all[0][1])
+			}
+		}
+	}
+	_, rules, ok := strings.Cut(js, "const RULES = {")
+	todo := regexp.MustCompile(`(?m)^  (\w+): \[(.*)\],$`).FindAllStringSubmatch(js, -1)
+	if !ok || len(todo) < 10 {
+		t.Fatalf("%d things to do, rules %v", len(todo), ok)
+	}
+	actions := map[string]bool{}
+	for _, m := range todo {
+		actions[m[1]] = true
+		check(m[1], m[2])
+	}
+	entries := map[string]bool{}
+	for _, m := range regexp.MustCompile(`(?m)^  '([\w.:-]+)': \[\[(.*)\], '(\w+)'\],$`).FindAllStringSubmatch(rules, -1) {
+		entries[m[1]] = true
+		check(m[1], m[2])
+		if !actions[m[3]] {
+			t.Errorf("%s: nothing to do is called %q", m[1], m[3])
+		}
+	}
+	if want := strings.Count(rules, ": [["); len(entries) != want {
+		t.Errorf("read %d of %d problems", len(entries), want)
+	}
+	for _, rule := range []string{core.RuleLiveGatewayChange, core.RuleLiveSignUps, core.RuleLiveCrowdClaims, core.RuleLiveCrowdSignIns, core.RuleLiveTrafficSurge} {
+		if !entries[rule] {
+			t.Errorf("%s has no copy", rule)
+		}
+	}
+}
+
 type stubChat struct {
 	mu    sync.Mutex
 	calls []string
