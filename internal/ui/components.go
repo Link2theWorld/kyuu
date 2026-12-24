@@ -233,7 +233,7 @@ const intelStaleAfter = 7 * 24 * time.Hour
 // - KYUU · N hosts · YYYY-MM-DD
 // - Zero trust 55/100 · 3/6 + 6-segment Zero Trust bar
 // - One "Source failed" line per source the audit could not collect
-// - Top-5 rows with ●/○ glyphs + aligned host + "+N" remaining count
+// - Top-5 rows with ●/○ glyphs + aligned host and ID + "+N" remaining count
 func (r *Renderer) RenderAuditSummary(report core.AuditReport) string {
 	var b strings.Builder
 
@@ -296,36 +296,25 @@ func (r *Renderer) RenderAuditSummary(report core.AuditReport) string {
 	}
 
 	b.WriteString("\n")
-	// Pre-compute title column width for neat tabular alignment.
-	titles := make([]string, len(push))
-	maxTitleWidth := 0
+	// Pre-compute the column widths for neat tabular alignment.
+	titles, hosts := make([]string, len(push)), make([]string, len(push))
+	titleWidth, hostWidth := 0, 0
 	for i, f := range push {
-		t := TruncateTitle(f.Title, MaxFindingTitleRunes)
-		titles[i] = t
-		if w := utf8.RuneCountInString(t); w > maxTitleWidth {
-			maxTitleWidth = w
-		}
+		titles[i], hosts[i] = TruncateTitle(f.Title, MaxFindingTitleRunes), SanitizeCopy(resolveFindingHostLabel(f))
+		titleWidth = max(titleWidth, utf8.RuneCountInString(titles[i]))
+		hostWidth = max(hostWidth, utf8.RuneCountInString(hosts[i]))
 	}
 
 	for i, f := range push {
-		glyph := f.Severity.TerminalSymbol()
-		sevText := fmt.Sprintf("%-8s", r.riskText(f.Severity))
-		styledLead := r.styler.RiskLabel(f.Severity, glyph+" "+sevText)
-
-		pad := maxTitleWidth - utf8.RuneCountInString(titles[i])
-		if pad < 0 {
-			pad = 0
+		pad := func(text string, width int) string {
+			return strings.Repeat(" ", width-utf8.RuneCountInString(text)+4)
 		}
-		host := resolveFindingHostLabel(f)
-
 		b.WriteString(" ")
-		b.WriteString(styledLead)
+		b.WriteString(r.styler.RiskLabel(f.Severity, fmt.Sprintf("%s %-8s", f.Severity.TerminalSymbol(), r.riskText(f.Severity))))
 		b.WriteString("  ")
 		b.WriteString(r.styler.Primary(titles[i]))
-		if host != "" {
-			b.WriteString(strings.Repeat(" ", pad+4))
-			b.WriteString(r.styler.Secondary(SanitizeCopy(host)))
-		}
+		b.WriteString(pad(titles[i], titleWidth))
+		b.WriteString(r.styler.Secondary(hosts[i] + pad(hosts[i], hostWidth) + f.ShortID()))
 		if i < len(push)-1 {
 			b.WriteString("\n")
 		}

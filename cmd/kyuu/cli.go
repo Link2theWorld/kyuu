@@ -500,11 +500,19 @@ func runShowCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 		printTopicHelp(stdout, "show")
 		return app.ExitOK
 	}
-	if len(pos) != 1 {
-		printOperationalErrorCode(*g, stderr, errors.New("usage: kyuu show <id> [--ai] [--json] [--accept --expires <dur>] [--allowlist [--expires <dur>]]"), app.ExitUsageError)
+	if len(pos) > 1 || len(pos) == 0 && (opts.Accept || opts.Allowlist || opts.Expires != "") {
+		printOperationalErrorCode(*g, stderr, errors.New("usage: kyuu show [<id> [--ai] [--accept --expires <dur>] [--allowlist [--expires <dur>]]] [--json]"), app.ExitUsageError)
 		return app.ExitUsageError
 	}
 	applyHeadlessStdin(g)
+	if len(pos) == 0 {
+		if _, err := app.RunShowList(ctx, *g); err != nil {
+			code := exitCodeForErr(err)
+			printOperationalErrorCode(*g, stderr, err, code)
+			return code
+		}
+		return app.ExitOK
+	}
 	opts.FindingID = pos[0]
 	opts.JSON = g.JSON
 
@@ -1079,7 +1087,7 @@ Commands:
   demo                  Run 3-host golden walkthrough, 15-person SaaS team showcase, or Docker lab
   init                  Initialize configuration, encrypted vault, and read-only target scripts
   audit                 Collect facts, evaluate deterministic rules, push Top 5, and sync tickets
-  show <id>             Inspect finding card, expand AI explanation, accept, or allowlist
+  show [<id>]           List active findings, or inspect one, accept, or allowlist it
   trap plan             Recommend two-tier canary placements and write deployment bundle
   trap test             Run authenticated end-to-end canary callback self-test
   trap listen           Answer Postgres and SMTP decoy logins, alerts only
@@ -1184,8 +1192,11 @@ Flags:
 `)
 	case "show":
 		_, _ = fmt.Fprint(w, `Usage:
+  kyuu show [--json]
   kyuu show <id> [--ai] [--json]
                  [--accept --expires <dur|RFC3339>] [--allowlist [--expires <dur|RFC3339>]]
+
+Without an ID, lists the active findings of the last audit.
 
 Flags:
   --ai                      Expand optional AI explanation block (folded by default)

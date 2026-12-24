@@ -1617,10 +1617,7 @@ func RunDemo(ctx context.Context, g GlobalOptions, opts DemoOptions) (*DemoResul
 
 	// Render full 14-finding ranked inventory.
 	_, _ = fmt.Fprintf(out, "\n Findings · %d detected\n", len(report.Findings))
-	for i, f := range report.Findings {
-		_, _ = fmt.Fprintf(out, " %2d. %s  %-8s  %-56s  %-7s  %s\n",
-			i+1, f.ShortID(), f.Severity, ui.TruncateTitle(f.Title, 56), f.Asset.Host, f.Asset.Scope)
-	}
+	printFindings(out, report.Findings)
 
 	// Render 3 recommended trap placements.
 	_, _ = fmt.Fprintf(out, "\n Recommended traps · %s\n", placementCount(len(report.TrapCandidates)))

@@ -523,6 +523,10 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		default:
 			renderer := NewRenderer(g, false)
 			_, _ = fmt.Fprintln(g.stdout(), renderer.RenderAuditSummary(*report))
+			if len(report.PushFindings) > 0 {
+				first, all := g.commandLine("show", report.PushFindings[0].ShortID()), g.commandLine("show")
+				_, _ = fmt.Fprintf(g.stdout(), "\n %s   how to fix the first one\n %-*s   every finding\n", first, len(first), all)
+			}
 			if strings.TrimSpace(opts.ExportJSONLPath) != "" {
 				_, _ = fmt.Fprintf(g.stdout(), "\n JSONL exported · %s\n", strings.TrimSpace(opts.ExportJSONLPath))
 			}

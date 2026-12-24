@@ -165,7 +165,13 @@ for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done
 ./kyuu audit
 ```
 
-用只读账号检查服务器，列出最要紧的 5 个问题。
+用只读账号检查服务器，列出最要紧的 5 个问题。每行末尾是这个问题的编号。
+
+```sh
+./kyuu show cdd284b2
+```
+
+显示一个问题和它的修复命令，把 `cdd284b2` 换成你看到的编号。`./kyuu show` 列出全部问题。
 
 ### 6. 打开控制台
 
