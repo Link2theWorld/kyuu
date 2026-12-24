@@ -3,6 +3,7 @@ package collectors
 import (
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -279,6 +280,7 @@ type ContainerRuntimeEntry struct {
 	PrivilegedLine      int `json:"-" yaml:"-"`
 	DockerSockMounted   bool
 	SensitiveHostMounts []string
+	ReadOnlyMounts      []string // those of SensitiveHostMounts that the container cannot write to
 	DangerousCaps       []string
 	Ports               []string
 	Platform            string
@@ -295,13 +297,21 @@ type ContainerRuntimeEntry struct {
 	ComposeService string
 	ComposeDir     string
 	ComposeFiles   []string
-	// ComposeLines are the port mappings, privileged switches and docker.sock mounts of the service in
-	// its Compose files.
+	EnvFiles       []string // files named with --env-file, or nil for .env
+	ServiceUnit    string   // the systemd unit that makes a container of Podman
+	ServiceFile    string
+	// ComposeLines are the lines of the service in its Compose files that set ports, rights and variables.
 	ComposeLines []ComposeLine
-	EnvNames     []string // names of the environment variables, without values
-	Settings     []string // NAME=value of settings that hold no secret
-	Flags        []string // option names of the command line, without values
-	UIDKnown     bool     // RunningAsRoot is the user the main process runs as now
+	// ComposeUnset are variables in the Compose files that were taken from the shell that started the
+	// container: started from another shell, it loses them.
+	ComposeUnset []string
+	// Uses holds the devices that programs of the container have open, "net:" with the interfaces they made,
+	// and "containers" when they run containers.
+	Uses     []string
+	EnvNames []string // names of the environment variables, without values
+	Settings []string // NAME=value of settings that are empty or hold no secret
+	Flags    []string // option names of the command line, without values
+	UIDKnown bool     // RunningAsRoot is the user the main process runs as now
 }
 
 // YAMLBool preserves the source line of a boolean value for CI annotations.
@@ -377,22 +387,21 @@ func ParseComposeFile(composePath, content string) ([]ContainerRuntimeEntry, err
 		user := strings.TrimSpace(svc.User)
 		asRoot := IsContainerRunningAsRoot(user, svc.Image, svc.Privileged.Value)
 
-		var hostSources []string
+		var mounts bindMounts
 		for _, v := range svc.Volumes {
 			switch tv := v.(type) {
 			case string:
-				if src := extractBindMountSource(tv); src != "" {
-					hostSources = append(hostSources, src)
-				}
+				mounts.addSpec(tv)
 			case map[string]any:
 				if t, _ := tv["type"].(string); t == "" || t == "bind" {
 					if src, _ := tv["source"].(string); strings.HasPrefix(src, "/") {
-						hostSources = append(hostSources, src)
+						readOnly, _ := tv["read_only"].(bool)
+						mounts.add(src, readOnly)
 					}
 				}
 			}
 		}
-		dockerSock, sensitive := ClassifyHostMounts(hostSources)
+		dockerSock, sensitive := ClassifyHostMounts(mounts.sources)
 		caps := FilterDangerousCaps(svc.CapAdd)
 
 		var ports []string
@@ -429,6 +438,7 @@ func ParseComposeFile(composePath, content string) ([]ContainerRuntimeEntry, err
 			PrivilegedLine:      svc.Privileged.Line,
 			DockerSockMounted:   dockerSock,
 			SensitiveHostMounts: sensitive,
+			ReadOnlyMounts:      mounts.readOnly(sensitive),
 			DangerousCaps:       caps,
 			Ports:               ports,
 			Platform:            platform,
@@ -481,16 +491,39 @@ func IsContainerRunningAsRoot(userSpec, image string, privileged bool) bool {
 	return true
 }
 
-func extractBindMountSource(spec string) string {
-	parts := strings.Split(strings.TrimSpace(spec), ":")
-	if len(parts) < 2 {
-		return ""
+// bindMounts are the directories and files of the host that a container sees.
+type bindMounts struct {
+	sources  []string
+	writable map[string]bool
+}
+
+func (b *bindMounts) add(source string, readOnly bool) {
+	b.sources = append(b.sources, source)
+	if b.writable == nil {
+		b.writable = map[string]bool{}
 	}
-	src := strings.TrimSpace(parts[0])
-	if strings.HasPrefix(src, "/") {
-		return filepath.Clean(src)
+	b.writable[source] = b.writable[source] || !readOnly
+}
+
+// addSpec adds "source:target:options" when the source is on the host.
+func (b *bindMounts) addSpec(spec string) {
+	parts := strings.SplitN(strings.TrimSpace(spec), ":", 3)
+	if len(parts) < 2 || !strings.HasPrefix(parts[0], "/") {
+		return
 	}
-	return ""
+	readOnly := len(parts) == 3 && slices.Contains(strings.Split(parts[2], ","), "ro")
+	b.add(filepath.Clean(strings.TrimSpace(parts[0])), readOnly)
+}
+
+// readOnly returns those of sources that the container cannot write to.
+func (b *bindMounts) readOnly(sources []string) []string {
+	var out []string
+	for _, s := range sources {
+		if !b.writable[s] {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // ClassifyHostMounts identifies docker.sock mounts and sensitive host paths.

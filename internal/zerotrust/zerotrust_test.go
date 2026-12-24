@@ -161,6 +161,7 @@ type hostSnapshot struct {
 	Containers []struct {
 		Name                string   `json:"name"`
 		Image               string   `json:"image"`
+		ComposePath         string   `json:"compose_path"`
 		User                string   `json:"user"`
 		Privileged          bool     `json:"privileged"`
 		DockerSockMounted   bool     `json:"docker_sock_mounted"`
@@ -330,6 +331,7 @@ func loadGoldenEvalContext(t *testing.T) (fixtureManifest, core.EvalContext) {
 			facts = append(facts, core.NewFact("fixture", snap.HostID, "container.runtime", c.Name, map[string]any{
 				"name":                  c.Name,
 				"image":                 c.Image,
+				"compose_path":          c.ComposePath,
 				"user":                  c.User,
 				"privileged":            c.Privileged,
 				"docker_sock_mounted":   c.DockerSockMounted,

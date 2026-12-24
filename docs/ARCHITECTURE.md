@@ -355,7 +355,7 @@ Across the 3-host golden set (`host-01`, `host-02`, `host-03`):
 - **`ZT-01` (`partial`, `65/100`):** Starts at `100`; deducts `20` for `HIGH` plaintext PostgreSQL password in `compose.yml` and `15` for `MEDIUM` long-lived static tokens in `.env` (`100 - 20 - 15 = 65`).
 - **`ZT-02` (`partial`, `50/100`):** Starts at `100`; deducts `35` for `CRITICAL` public unauthenticated Redis (`0.0.0.0:6379` on `host-02`) and `15` for `MEDIUM` public SSH (`0.0.0.0:22` on `host-01`), while Tailscale-bound Grafana (`100.64.0.2:3000`) and Cloudflare-tunneled Coolify (`127.0.0.1:8000`) are isolated (`100 - 35 - 15 = 50`).
 - **`ZT-03`, `ZT-04`, `ZT-05` (`not_assessed`):** Excluded from the denominator; summary set to `Not assessed`.
-- **`ZT-06` (`partial`, `50/100`):** 2 of 4 inspected containers on `host-03` meet the least-privilege baseline while `acme-worker` and `acme-ops-agent` violate `privileged: true` / `docker.sock` (`round(2 / 4 * 100) = 50`).
+- **`ZT-06` (`partial`, `50/100`):** 2 of 4 inspected containers on `host-03` cannot take over the host, while `acme-worker` and `acme-ops-agent` can through `privileged: true` and `docker.sock` (`round(2 / 4 * 100) = 50`).
 
 Result across the 3 assessed laws:
 

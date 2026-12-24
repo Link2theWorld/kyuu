@@ -268,13 +268,19 @@ func buildContainerRuntimeFact(collector, targetID string, c ContainerRuntimeEnt
 	}
 	for k, v := range map[string]string{
 		"engine": c.Engine, "container_id": c.ID, "compose_project": c.ComposeProject, "compose_service": c.ComposeService, "compose_dir": c.ComposeDir,
+		"service_unit": c.ServiceUnit, "service_file": c.ServiceFile,
 	} {
 		if v != "" {
 			data[k] = v
 		}
 	}
-	if len(c.ComposeFiles) > 0 {
-		data["compose_files"] = c.ComposeFiles
+	for k, v := range map[string][]string{
+		"read_only_mounts": c.ReadOnlyMounts, "compose_files": c.ComposeFiles, "compose_env_files": c.EnvFiles,
+		"compose_unset": c.ComposeUnset, "uses": c.Uses, "env_names": c.EnvNames, "settings": c.Settings, "flags": c.Flags,
+	} {
+		if len(v) > 0 {
+			data[k] = v
+		}
 	}
 	if len(c.ComposeLines) > 0 {
 		lines := make([]string, 0, len(c.ComposeLines))
@@ -282,15 +288,6 @@ func buildContainerRuntimeFact(collector, targetID string, c ContainerRuntimeEnt
 			lines = append(lines, fmt.Sprintf("%s:%d:%s", l.File, l.Line, l.Text))
 		}
 		data["compose_lines"] = lines
-	}
-	if len(c.EnvNames) > 0 {
-		data["env_names"] = c.EnvNames
-	}
-	if len(c.Settings) > 0 {
-		data["settings"] = c.Settings
-	}
-	if len(c.Flags) > 0 {
-		data["flags"] = c.Flags
 	}
 	return stampFact(core.NewFact(collector, targetID, FactContainerRuntime, c.Name, data), collectedAt)
 }

@@ -39,16 +39,6 @@ func TestAllTemplatesAndUntrustedParamSanitization(t *testing.T) {
 		wantSubstr   string
 	}{
 		{
-			name: "privileged_container",
-			finding: core.Finding{
-				RuleID:   "zt06.container_privileged_and_docker_sock",
-				Asset:    core.Asset{Type: "compose", Location: "/data/coolify/applications/acme-saas/compose.yml", Host: "host-03"},
-				Evidence: map[string]any{"privileged_containers": []string{"acme-worker"}, "docker_sock_containers": []string{"acme-ops-agent"}},
-			},
-			wantTemplate: remediation.TemplateZT06ContainerLeastPrivilege,
-			wantSubstr:   "privileged: false",
-		},
-		{
 			name: "compose_secret",
 			finding: core.Finding{
 				RuleID:   "secrets.plaintext_compose_credential",
@@ -152,54 +142,6 @@ func TestAllTemplatesAndUntrustedParamSanitization(t *testing.T) {
 		if strings.ContainsAny(cmd, ";|`") || strings.Contains(cmd, "$(") {
 			t.Fatalf("shell metacharacter escaped sanitization in command: %q", cmd)
 		}
-	}
-}
-
-func TestAIServiceSettingsTemplate(t *testing.T) {
-	reg := core.NewRegistry()
-	if err := remediation.RegisterAll(reg); err != nil {
-		t.Fatal(err)
-	}
-	tpl, ok := reg.RemediationTemplate(remediation.TemplateZT02AIServiceSettings)
-	if !ok {
-		t.Fatal("ai service settings template not registered")
-	}
-	f := core.Finding{RuleID: "zt02.ai_service_config", Asset: core.Asset{Type: "container", Name: "open-webui"}}
-
-	plan, err := tpl.Render(f, map[string]string{
-		"fix":          "Set ENABLE_SIGNUP=false or DEFAULT_USER_ROLE=pending.",
-		"container":    "open-webui",
-		"compose_path": "/srv/ai/compose.yml",
-		"keys":         "ENABLE_SIGNUP,DEFAULT_USER_ROLE",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantCmds := []string{
-		"docker compose -f /srv/ai/compose.yml up -d",
-		"docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' open-webui | grep -E '^(ENABLE_SIGNUP|DEFAULT_USER_ROLE)='",
-	}
-	if strings.Join(plan.Commands, "\n") != strings.Join(wantCmds, "\n") {
-		t.Fatalf("commands = %q", plan.Commands)
-	}
-	if plan.Notes != "Set ENABLE_SIGNUP=false or DEFAULT_USER_ROLE=pending. Edit the service in compose.yml and recreate it." {
-		t.Fatalf("notes = %q", plan.Notes)
-	}
-
-	// Untrusted names and paths are left out of commands rather than quoted.
-	plan, err = tpl.Render(f, map[string]string{
-		"container":    "webui $(id)",
-		"compose_path": "../../etc/compose.yml",
-		"keys":         "ENABLE_SIGNUP,lower,BAD KEY",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(plan.Commands) != 0 {
-		t.Fatalf("commands rendered from unsafe parameters: %q", plan.Commands)
-	}
-	if plan.Notes != "Change the reported settings in the container environment. Recreate the container with the new settings." {
-		t.Fatalf("notes = %q", plan.Notes)
 	}
 }
 

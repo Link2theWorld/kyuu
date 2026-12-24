@@ -14,17 +14,12 @@ import (
 // whitelisted container settings (core.AIConfigFromEnv) and listening sockets.
 const RuleZT02AIServiceConfig = "zt02.ai_service_config"
 
+// aiConfigIssue is a setting that leaves an AI service without a login.
 type aiConfigIssue struct {
-	key     string
-	label   string
-	setting string
-	fix     string
-	// envKeys are the container environment variables the fix changes.
-	envKeys  []string
-	severity core.RiskLevel
+	key      string
+	label    string
+	settings []string
 	impact   core.ImpactLevel
-	// raise marks issues that become one level worse when the service is reachable from the internet.
-	raise bool
 }
 
 func evaluateAIServiceConfig(eval core.EvalContext) ([]core.Finding, error) {
@@ -46,43 +41,16 @@ func evaluateAIServiceConfig(eval core.EvalContext) ([]core.Finding, error) {
 			continue
 		}
 		complete, _ := boolVal(cf.Data, "ai_env_complete")
-		public := aiServiceReachablePublicly(sockets, cf.TargetID, ai.Slug)
-		issues := aiConfigIssues(ai.Slug, cfg, complete, public)
-		if len(issues) == 0 {
+		issue, ok := aiConfigIssueOf(ai.Slug, cfg, complete)
+		if !ok {
 			continue
 		}
-
-		name := strVal(cf.Data, "name")
-		severity := core.RiskLow
-		impact := core.ImpactServiceCompromise
-		labels := make([]string, 0, len(issues))
-		keys := make([]string, 0, len(issues))
-		settings := make([]string, 0, len(issues))
-		fixes := make([]string, 0, len(issues))
-		var envKeys []string
-		for _, is := range issues {
-			sev := is.severity
-			if is.raise && public {
-				sev = raiseRisk(sev)
-			}
-			if riskRank(sev) > riskRank(severity) {
-				severity = sev
-			}
-			if is.impact.RankWeight() > impact.RankWeight() {
-				impact = is.impact
-			}
-			labels = append(labels, is.label)
-			keys = append(keys, is.key)
-			if is.setting != "" {
-				settings = append(settings, is.setting)
-			}
-			fixes = append(fixes, upperFirst(is.fix)+".")
-			for _, k := range is.envKeys {
-				if !containsString(envKeys, k) {
-					envKeys = append(envKeys, k)
-				}
-			}
+		reach := aiServiceReachability(sockets, cf.TargetID, ai.Slug)
+		severity := core.RiskHigh
+		if reach.IsPublic() {
+			severity = core.RiskCritical
 		}
+		name := strVal(cf.Data, "name")
 		location := strVal(cf.Data, "compose_path")
 		if location == "" {
 			location = name
@@ -90,9 +58,9 @@ func evaluateAIServiceConfig(eval core.EvalContext) ([]core.Finding, error) {
 		f := core.Finding{
 			RuleID:   RuleZT02AIServiceConfig,
 			Module:   ModuleID,
-			Title:    ai.Display + " " + strings.Join(labels, " · "),
+			Title:    ai.Display + " " + issue.label,
 			Severity: severity,
-			Impact:   impact,
+			Impact:   issue.impact,
 			Asset: core.Asset{
 				Type:     "container",
 				ID:       fmt.Sprintf("%s:container:%s", cf.TargetID, name),
@@ -101,29 +69,24 @@ func evaluateAIServiceConfig(eval core.EvalContext) ([]core.Finding, error) {
 				Location: location,
 				Scope:    core.AssetScopeHost,
 			},
-			Reachability: aiServiceReachability(sockets, cf.TargetID, ai.Slug),
-			Remediation: core.RemediationPlan{
-				TemplateID: remediation.TemplateZT02AIServiceSettings,
-				Params: map[string]string{
-					"fix":          strings.Join(fixes, " "),
-					"container":    name,
-					"compose_path": strVal(cf.Data, "compose_path"),
-					"keys":         strings.Join(envKeys, ","),
-				},
-			},
-			Status:      core.StatusNew,
-			FirstSeenAt: now,
-			LastSeenAt:  now,
+			Reachability: reach,
+			Remediation:  core.RemediationPlan{TemplateID: remediation.TemplateZT02AIServiceSettings},
+			Status:       core.StatusNew,
+			FirstSeenAt:  now,
+			LastSeenAt:   now,
 		}
-		f.SetEvidence(map[string]any{
+		ev := map[string]any{
 			"zt_law":             string(core.LawZT02),
 			"service":            ai.Slug,
 			"container":          name,
 			"image":              strVal(cf.Data, "image"),
-			"issues":             keys,
-			"settings":           settings,
-			"internet_reachable": public,
-		})
+			"issues":             []string{issue.key},
+			"internet_reachable": reach.IsPublic(),
+		}
+		if len(issue.settings) > 0 {
+			ev["settings"] = issue.settings
+		}
+		f.SetEvidence(ev)
 		f.EnsureFingerprint(ai.Slug + ":" + name)
 		attachSingleRemediation(&f)
 		findings = append(findings, f)
@@ -191,62 +154,41 @@ func evaluateAIServiceConfig(eval core.EvalContext) ([]core.Finding, error) {
 	return findings, nil
 }
 
-// aiConfigIssues maps whitelisted settings to issues. Settings that were not set are never guessed from defaults,
-// because these services also keep them in their own database.
-func aiConfigIssues(slug string, cfg map[string]string, envComplete, public bool) []aiConfigIssue {
-	var out []aiConfigIssue
-	add := func(is aiConfigIssue) { out = append(out, is) }
+// aiConfigIssueOf finds the setting that lets in whoever reaches the service. Open WebUI reads sign-up and the role of
+// new accounts from its database after the first start, unless ENABLE_PERSISTENT_CONFIG is off.
+func aiConfigIssueOf(slug string, cfg map[string]string, envComplete bool) (aiConfigIssue, bool) {
 	switch slug {
 	case "open-webui":
-		role := cfg["DEFAULT_USER_ROLE"]
-		elevatedRole := role == "user" || role == "admin"
-		switch {
-		case cfg["WEBUI_AUTH"] == "false":
-			add(aiConfigIssue{key: "login_off", label: "login off", setting: "WEBUI_AUTH=false",
-				fix: "set WEBUI_AUTH=true", envKeys: []string{"WEBUI_AUTH"}, severity: core.RiskHigh, impact: core.ImpactRootOrEscape, raise: true})
-		case cfg["ENABLE_SIGNUP"] == "true" && elevatedRole:
-			add(aiConfigIssue{key: "signup_open", label: "sign-up open · default role " + role,
-				setting: "ENABLE_SIGNUP=true, DEFAULT_USER_ROLE=" + role, fix: "set ENABLE_SIGNUP=false or DEFAULT_USER_ROLE=pending",
-				envKeys:  []string{"ENABLE_SIGNUP", "DEFAULT_USER_ROLE"},
-				severity: core.RiskHigh, impact: roleImpact(role), raise: true})
-		case cfg["ENABLE_SIGNUP"] == "true":
-			add(aiConfigIssue{key: "signup_open", label: "sign-up open", setting: "ENABLE_SIGNUP=true",
-				fix: "set ENABLE_SIGNUP=false", envKeys: []string{"ENABLE_SIGNUP"}, severity: core.RiskMedium, impact: core.ImpactServiceCompromise, raise: true})
-		case cfg["ENABLE_SIGNUP"] != "false" && elevatedRole:
-			add(aiConfigIssue{key: "default_role", label: "new accounts skip approval", setting: "DEFAULT_USER_ROLE=" + role,
-				fix: "set DEFAULT_USER_ROLE=pending", envKeys: []string{"DEFAULT_USER_ROLE"}, severity: core.RiskMedium, impact: roleImpact(role), raise: true})
+		role, signup := cfg["DEFAULT_USER_ROLE"], cfg["ENABLE_SIGNUP"]
+		if cfg["WEBUI_AUTH"] == "false" {
+			return aiConfigIssue{"login_off", "login off", []string{"WEBUI_AUTH=false"}, core.ImpactRootOrEscape}, true
+		}
+		if cfg["ENABLE_PERSISTENT_CONFIG"] == "false" && (role == "user" || role == "admin") && (signup == "true" || signup == "" && envComplete) {
+			settings := []string{"DEFAULT_USER_ROLE=" + role, "ENABLE_PERSISTENT_CONFIG=false"}
+			if signup != "" {
+				settings = append(settings, "ENABLE_SIGNUP="+signup)
+			}
+			impact := core.ImpactServiceCompromise
+			if role == "admin" {
+				impact = core.ImpactRootOrEscape // an administrator can install code
+			}
+			return aiConfigIssue{"signup_open", "sign-up open · default role " + role, settings, impact}, true
 		}
 	case "litellm":
-		if cfg["STORE_MODEL_IN_DB"] == "true" {
-			add(aiConfigIssue{key: "store_model_in_db", label: "models editable through the API", setting: "STORE_MODEL_IN_DB=true",
-				fix: "set STORE_MODEL_IN_DB=false", envKeys: []string{"STORE_MODEL_IN_DB"}, severity: core.RiskLow, impact: core.ImpactServiceCompromise, raise: true})
-		}
-		if envComplete && public && cfg["DISABLE_ADMIN_UI"] != "true" && cfg["SSO"] == "" {
-			add(aiConfigIssue{key: "admin_ui_no_sso", label: "admin UI without SSO",
-				fix: "set DISABLE_ADMIN_UI=true or put the admin UI behind SSO", envKeys: []string{"DISABLE_ADMIN_UI"}, severity: core.RiskMedium, impact: core.ImpactServiceCompromise})
+		switch cfg["MASTER_KEY"] {
+		case "none":
+			return aiConfigIssue{"no_key", "without a key", nil, core.ImpactDataExposure}, true
+		case "default":
+			return aiConfigIssue{"default_key", "example key in use", nil, core.ImpactDataExposure}, true
+		case "default_in_file":
+			return aiConfigIssue{"default_key_in_file", "example key in use", nil, core.ImpactDataExposure}, true
 		}
 	case "mcp-inspector":
 		if cfg["DANGEROUSLY_OMIT_AUTH"] == "true" {
-			add(aiConfigIssue{key: "proxy_auth_off", label: "proxy auth off", setting: "DANGEROUSLY_OMIT_AUTH",
-				fix: "remove DANGEROUSLY_OMIT_AUTH", envKeys: []string{"DANGEROUSLY_OMIT_AUTH"}, severity: core.RiskHigh, impact: core.ImpactRootOrEscape, raise: true})
+			return aiConfigIssue{"proxy_auth_off", "proxy auth off", []string{"DANGEROUSLY_OMIT_AUTH=true"}, core.ImpactRootOrEscape}, true
 		}
 	}
-	return out
-}
-
-// roleImpact: an admin account can install code (Open WebUI functions); a user account reaches models and data.
-func roleImpact(role string) core.ImpactLevel {
-	if role == "admin" {
-		return core.ImpactRootOrEscape
-	}
-	return core.ImpactServiceCompromise
-}
-
-func upperFirst(s string) string {
-	if s == "" {
-		return s
-	}
-	return strings.ToUpper(s[:1]) + s[1:]
+	return aiConfigIssue{}, false
 }
 
 func aiServiceReachability(sockets []socketCandidate, targetID, slug string) core.Reachability {
@@ -267,36 +209,6 @@ func aiServiceReachability(sockets []socketCandidate, targetID, slug string) cor
 		return core.Reachability{Level: core.ReachUnknown}
 	}
 	return best
-}
-
-func aiServiceReachablePublicly(sockets []socketCandidate, targetID, slug string) bool {
-	return aiServiceReachability(sockets, targetID, slug).IsPublic()
-}
-
-func raiseRisk(r core.RiskLevel) core.RiskLevel {
-	switch r {
-	case core.RiskLow:
-		return core.RiskMedium
-	case core.RiskMedium:
-		return core.RiskHigh
-	default:
-		return core.RiskCritical
-	}
-}
-
-func riskRank(r core.RiskLevel) int {
-	switch r {
-	case core.RiskCritical:
-		return 4
-	case core.RiskHigh:
-		return 3
-	case core.RiskMedium:
-		return 2
-	case core.RiskLow:
-		return 1
-	default:
-		return 0
-	}
 }
 
 func stringMapVal(v any) map[string]string {
