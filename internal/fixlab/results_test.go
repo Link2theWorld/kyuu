@@ -11,7 +11,7 @@ import (
 
 func published(t *testing.T) []Result {
 	t.Helper()
-	results, err := Load(os.DirFS("results"))
+	results, err := Load(os.DirFS(resultsDir()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,8 +62,14 @@ func TestEveryFixWasTried(t *testing.T) {
 
 func TestPublished(t *testing.T) {
 	results := published(t)
+	publish := os.Getenv("FIXLAB_PUBLISH") != ""
+	if publish && resultsDir() != "results" {
+		if err := write("results", results); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for file, want := range map[string]string{"../../docs/FIXES.md": Table(results), "../remediation/tested.json": Tested(results)} {
-		if os.Getenv("FIXLAB_PUBLISH") != "" {
+		if publish {
 			if err := os.WriteFile(file, []byte(want), 0o644); err != nil {
 				t.Fatal(err)
 			}

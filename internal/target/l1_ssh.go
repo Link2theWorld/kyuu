@@ -2,6 +2,7 @@ package target
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -42,7 +43,7 @@ const (
 
 var (
 	// ErrSSHAuthRequired is returned when no private key (Vault, PEM, path) or ssh-agent is available.
-	ErrSSHAuthRequired = errors.New("target: SSH authentication required (provide private key via Vault/PEM/path or SSH_AUTH_SOCK)")
+	ErrSSHAuthRequired = errors.New("target: no SSH key for the server: pass --ssh-key <path>, or add the server with kyuu init")
 	// ErrSSHHostKeyVerificationRequired is returned when neither KnownHostsPath, TrustedHostKeyFingerprint, nor HostKeyCallback is set.
 	ErrSSHHostKeyVerificationRequired = errors.New("target: no known_hosts file or host key fingerprint given")
 	// ErrSSHHostKeyMismatch is returned when the remote SSH host key does not match TrustedHostKeyFingerprint.
@@ -281,12 +282,10 @@ func (c *EphemeralSSHCollector) collectSnapshotOutput(ctx context.Context, targe
 		return windowsCollectorOutput(host, port, res, err)
 	}
 	if err != nil && !strings.Contains(res.Stdout, "===KYUU_END===") {
-		return "", fmt.Errorf("target: ephemeral ssh collection on %s:%d failed: %w (%s)",
-			host, port, err, core.SanitizeUntrustedText(res.Stderr, 160))
+		return "", fmt.Errorf("target: ephemeral ssh collection on %s:%d failed: %w%s", host, port, err, stderrNote(res.Stderr))
 	}
 	if !strings.Contains(res.Stdout, "===KYUU_META===") {
-		return "", fmt.Errorf("target: ephemeral ssh output from %s:%d missing ===KYUU_META=== sentinel (%s)",
-			host, port, core.SanitizeUntrustedText(res.Stderr, 160))
+		return "", fmt.Errorf("target: ephemeral ssh output from %s:%d missing ===KYUU_META=== sentinel%s", host, port, stderrNote(res.Stderr))
 	}
 	return res.Stdout, nil
 }
@@ -298,11 +297,17 @@ func windowsCollectorOutput(host string, port int, res SSHExecResult, err error)
 		return res.Stdout, nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("target: windows ssh collection on %s:%d failed: %w (%s)",
-			host, port, err, core.SanitizeUntrustedText(res.Stderr, 160))
+		return "", fmt.Errorf("target: windows ssh collection on %s:%d failed: %w%s", host, port, err, stderrNote(res.Stderr))
 	}
-	return "", fmt.Errorf("target: windows ssh output from %s:%d missing ===KYUU_META=== sentinel (%s)",
-		host, port, core.SanitizeUntrustedText(res.Stderr, 160))
+	return "", fmt.Errorf("target: windows ssh output from %s:%d missing ===KYUU_META=== sentinel%s", host, port, stderrNote(res.Stderr))
+}
+
+// stderrNote is what a remote command wrote to stderr, as the end of an error text.
+func stderrNote(stderr string) string {
+	if stderr = core.SanitizeUntrustedText(stderr, 160); stderr != "" {
+		return " (" + stderr + ")"
+	}
+	return ""
 }
 
 // StreamForensic streams an optional read-only forensic collection script over stdin (`sh -s`, zero disk writes)
@@ -363,8 +368,7 @@ func (c *EphemeralSSHCollector) StreamForensicTarget(ctx context.Context, target
 		return nil, err
 	}
 	if err != nil && len(sections) == 0 {
-		return nil, fmt.Errorf("target: forensic ssh stream on %s:%d failed: %w (%s)",
-			host, port, err, core.SanitizeUntrustedText(res.Stderr, 160))
+		return nil, fmt.Errorf("target: forensic ssh stream on %s:%d failed: %w%s", host, port, err, stderrNote(res.Stderr))
 	}
 	if len(sections) == 0 {
 		return nil, fmt.Errorf("target: forensic ssh stream on %s:%d returned zero delimited sections", host, port)
@@ -458,6 +462,8 @@ func (c *EphemeralSSHCollector) execSSH(ctx context.Context, target core.TargetC
 	if c.Runner != nil {
 		return c.Runner.Run(ctx, req)
 	}
+	ctx, cancel := context.WithTimeout(ctx, collectors.MaxSSHCollection)
+	defer cancel()
 
 	authMethods, agentCleanup, err := c.resolveAuthMethods(target)
 	if err != nil {
@@ -558,7 +564,7 @@ func (c *EphemeralSSHCollector) execSSH(ctx context.Context, target core.TargetC
 			ErrSSHOutputLimitExceeded, maxL1SSHOutputBytes, stdoutTruncated, stderrBuf.Truncated())
 	}
 	if readErr != nil {
-		return res, fmt.Errorf("target: read ssh stdout from %s: %w", addr, readErr)
+		return res, fmt.Errorf("target: read ssh stdout from %s: %w", addr, cmp.Or(ctx.Err(), readErr))
 	}
 	return res, waitErr
 }
@@ -668,9 +674,6 @@ func (c *EphemeralSSHCollector) connectSSH(ctx context.Context, addr string, tim
 		if err != nil {
 			return nil, nil, fmt.Errorf("target: dial ssh %s: %w", addr, err)
 		}
-		if deadline, ok := ctx.Deadline(); ok {
-			_ = rawConn.SetDeadline(deadline)
-		}
 		attempt := *cfg
 		if knownHosts != nil {
 			attempt.HostKeyAlgorithms = knownHosts.HostKeyAlgorithms(addr, rawConn.RemoteAddr())
@@ -683,16 +686,15 @@ func (c *EphemeralSSHCollector) connectSSH(ctx context.Context, addr string, tim
 			presented = key
 			return cfg.HostKeyCallback(hostname, remote, key)
 		}
-		clientConn, chans, reqs, err := ssh.NewClientConn(rawConn, addr, &attempt)
+		client, err := collectors.SSHHandshake(ctx, rawConn, addr, &attempt)
 		if err != nil {
-			_ = rawConn.Close()
 			var hostKeyErr *collectors.HostKeyError
 			if errors.As(err, &hostKeyErr) {
 				return nil, presented, hostKeyErr
 			}
-			return nil, presented, fmt.Errorf("target: ssh handshake %s: %w", addr, err)
+			return nil, presented, fmt.Errorf("target: ssh handshake %s: %w", addr, cmp.Or(ctx.Err(), err))
 		}
-		return ssh.NewClient(clientConn, chans, reqs), nil, nil
+		return client, nil, nil
 	}
 
 	client, first, err := handshake(nil)

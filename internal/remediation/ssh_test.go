@@ -99,17 +99,17 @@ func TestSSHClosesBehindATunnel(t *testing.T) {
 	}{
 		"ufw": {
 			sshHost("ubuntu", "ufw", []string{"ufw allow OpenSSH"}, tailscale()), "ufw",
-			[]string{"\nExecStart=-ufw allow OpenSSH\nExecStart=-ufw delete allow in on tailscale0 to any port 22 proto tcp\n", "systemd-run", "sudo ufw allow in on tailscale0 to any port 22 proto tcp", "sudo ufw delete allow OpenSSH"},
+			[]string{"\nExecStart=-/usr/bin/env ufw allow OpenSSH\nExecStart=-/usr/bin/env ufw delete allow in on tailscale0 to any port 22 proto tcp\n", "systemd-run", "sudo ufw allow in on tailscale0 to any port 22 proto tcp", "sudo ufw delete allow OpenSSH"},
 			[]string{"sudo ufw allow OpenSSH", "sudo ufw delete allow in on tailscale0 to any port 22 proto tcp"},
 		},
 		"firewalld": {
 			sshHost("rocky", "firewalld", []string{"firewalld public service ssh"}, tailscale()), "firewalld",
-			[]string{"\nExecStart=-firewall-cmd --quiet --zone=public --add-service=ssh\n", `ExecStart=-firewall-cmd --quiet --zone=public '\''--remove-rich-rule=rule family="ipv4"`, "systemd-run", `source address="100.64.0.0/10"`, "--remove-service=ssh"},
+			[]string{"\nExecStart=-/usr/bin/env firewall-cmd --quiet --zone=public --add-service=ssh\n", `ExecStart=-/usr/bin/env firewall-cmd --quiet --zone=public '\''--remove-rich-rule=rule family="ipv4"`, "systemd-run", `source address="100.64.0.0/10"`, "--remove-service=ssh"},
 			[]string{"sudo firewall-cmd --quiet --zone=public --add-service=ssh"},
 		},
 		"no firewall": {
 			sshHost("debian", "", nil, tailscale()), "nft",
-			[]string{"\nExecStart=-systemctl disable --quiet --now kyuu-close-22-tcp\n", "systemd-run", "ct state established,related accept", "iifname tailscale0 accept", "tcp dport 22 drop", "systemctl enable", "systemctl restart"},
+			[]string{"\nExecStart=-/usr/bin/env systemctl disable --quiet --now kyuu-close-22-tcp\n", "systemd-run", "ct state established,related accept", "iifname tailscale0 accept", "tcp dport 22 drop", "systemctl enable", "systemctl restart"},
 			[]string{"sudo systemctl disable --quiet --now kyuu-close-22-tcp"},
 		},
 	} {

@@ -795,9 +795,11 @@ emit_sshd() {
                 $1 ~ /^(port|listenaddress|permitrootlogin|passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|pubkeyauthentication|authenticationmethods|permitemptypasswords|usepam|allowusers|allowgroups|denyusers|denygroups|authorizedkeysfile|maxauthtries)$/ { print }'
             ;;
     esac
+    # The first value counts: files in sshd_config.d override sshd_config where Include comes before its settings.
     if [ -r /etc/ssh/sshd_config ]; then
         awk '
-            tolower($1) == "include" && /sshd_config\.d/ { inc = 1 }
+            tolower($1) ~ /^(password|kbdinteractive|challengeresponse)authentication$/ { set = 1 }
+            tolower($1) == "include" && /sshd_config\.d/ && !set { inc = 1 }
             tolower($1) == "match" { m++ }
             END { printf "include_dir=%s\nmatch_blocks=%d\n", (inc ? "yes" : "no"), m + 0 }' /etc/ssh/sshd_config
     fi

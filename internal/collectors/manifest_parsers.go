@@ -354,13 +354,12 @@ var knownDefaultNonRootImages = []string{
 	"rabbitmq:",
 }
 
-// ParseComposeFile parses a Docker Compose YAML file into ContainerRuntimeEntry items.
+// ParseComposeFile parses a Docker Compose YAML file into ContainerRuntimeEntry items. When a field has
+// another type than Compose gives it, the entries are returned without it, together with the error.
 // Note: never retains environment secret values (Red Line 4).
-func ParseComposeFile(composePath, content string) []ContainerRuntimeEntry {
+func ParseComposeFile(composePath, content string) ([]ContainerRuntimeEntry, error) {
 	var doc composeDoc
-	if err := yaml.Unmarshal([]byte(content), &doc); err != nil || len(doc.Services) == 0 {
-		return nil
-	}
+	err := yaml.Unmarshal([]byte(content), &doc)
 
 	svcNames := make([]string, 0, len(doc.Services))
 	for k := range doc.Services {
@@ -438,7 +437,7 @@ func ParseComposeFile(composePath, content string) []ContainerRuntimeEntry {
 			AIEnvComplete:       aiConfig != nil && svc.EnvFile == nil,
 		})
 	}
-	return out
+	return out, err
 }
 
 // composeEnvPairs flattens a Compose environment block (list or map form) into KEY=VALUE pairs.

@@ -423,6 +423,12 @@ func (b *Blackboard) L0Collected() bool {
 	return b.l0Collected
 }
 
+// Collectors of the failures that RecordSourceFailure gets for the target of the mission.
+const (
+	CollectorOutside = "outside view"
+	CollectorHost    = "host"
+)
+
 // RecordSourceFailure records something the mission could not look at. A repeated failure counts once.
 func (b *Blackboard) RecordSourceFailure(f core.SourceFailure) {
 	b.mu.Lock()
@@ -463,10 +469,10 @@ func (b *Blackboard) Unread() []core.UnreadPart {
 func (b *Blackboard) recordUnseen(target TargetSpec, facts []core.Fact) {
 	for _, f := range facts {
 		if why := core.HostUnreached(f); why != "" {
-			b.RecordSourceFailure(core.NewSourceFailure(core.SourceKindTarget, target.Raw, "outside view", errors.New(why)))
+			b.RecordSourceFailure(core.NewSourceFailure(core.SourceKindTarget, target.Raw, CollectorOutside, errors.New(why)))
 		}
 		if core.SocketsUncollected(f) {
-			b.RecordSourceFailure(core.NewSourceFailure(core.SourceKindTarget, target.Raw, "host", core.ErrSocketsNotRead))
+			b.RecordSourceFailure(core.NewSourceFailure(core.SourceKindTarget, target.Raw, CollectorHost, core.ErrSocketsNotRead))
 		}
 	}
 }

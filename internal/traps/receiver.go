@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -905,6 +906,8 @@ type SelfTestResult struct {
 	EventRecorded bool          `json:"event_recorded"`
 	EventID       string        `json:"event_id,omitempty"`
 	Latency       time.Duration `json:"latency"`
+	// NotTested says why DefangedURL was not contacted. The probe then went to a receiver in this process.
+	NotTested string `json:"not_tested,omitempty"`
 }
 
 // BuildSelfTestRequest constructs an authenticated HTTP self-test probe for `kyuu trap test`.
@@ -961,6 +964,16 @@ func RunSelfTest(ctx context.Context, client *http.Client, st *store.Store, trap
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
+	earlier := make(map[string]bool)
+	if st != nil {
+		events, err := selfTestEvents(ctx, st, trap, started)
+		if err != nil {
+			return SelfTestResult{}, err
+		}
+		for _, ev := range events {
+			earlier[ev.ID] = true
+		}
+	}
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -986,15 +999,12 @@ func RunSelfTest(ctx context.Context, client *http.Client, st *store.Store, trap
 	}
 
 	if st != nil {
-		events, err := st.ListTrapEvents(ctx, store.TrapEventFilter{
-			Kind:  core.TrapEventSelfTest,
-			Since: started.Add(-1 * time.Minute),
-		})
+		events, err := selfTestEvents(ctx, st, trap, started)
 		if err != nil {
 			return res, err
 		}
 		for _, ev := range events {
-			if (trap.ID != "" && ev.TrapID == trap.ID) || (trap.TokenID != "" && ev.TokenID == trap.TokenID) {
+			if !earlier[ev.ID] {
 				res.EventRecorded = true
 				res.EventID = ev.ID
 				break
@@ -1006,4 +1016,15 @@ func RunSelfTest(ctx context.Context, client *http.Client, st *store.Store, trap
 	}
 
 	return res, nil
+}
+
+// selfTestEvents lists the self_test events of trap since the minute before started.
+func selfTestEvents(ctx context.Context, st *store.Store, trap core.IssuedTrap, started time.Time) ([]core.TrapTriggerEvent, error) {
+	events, err := st.ListTrapEvents(ctx, store.TrapEventFilter{
+		Kind:  core.TrapEventSelfTest,
+		Since: started.Add(-1 * time.Minute),
+	})
+	return slices.DeleteFunc(events, func(ev core.TrapTriggerEvent) bool {
+		return (trap.ID == "" || ev.TrapID != trap.ID) && (trap.TokenID == "" || ev.TokenID != trap.TokenID)
+	}), err
 }

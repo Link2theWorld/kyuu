@@ -1,9 +1,11 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -18,17 +20,23 @@ import (
 )
 
 // PartialAuditError reports an audit round whose results were stored without one or more sources.
-// RunAuditWithConfig returns it together with the report.
+// RunAuditWithConfig returns it together with the report. Other commands that lose part of their input
+// return it with their name in Task.
 type PartialAuditError struct {
+	Task   string // "audit" when empty
 	Failed []core.SourceFailure
 }
 
 func (e *PartialAuditError) Error() string {
-	parts := make([]string, 0, len(e.Failed))
-	for _, f := range e.Failed {
+	const listed = 10
+	var parts []string
+	for _, f := range e.Failed[:min(listed, len(e.Failed))] {
 		parts = append(parts, f.Label()+": "+f.Error)
 	}
-	return "app: audit incomplete: " + strings.Join(parts, "; ")
+	if more := len(e.Failed) - listed; more > 0 {
+		parts = append(parts, fmt.Sprintf("%d more", more))
+	}
+	return "app: " + cmp.Or(e.Task, "audit") + " incomplete: " + strings.Join(parts, "; ")
 }
 
 // sourceRef identifies one fact source of an audit round.
@@ -111,6 +119,14 @@ func (r *auditRound) fail(ctx context.Context, src sourceRef, err error) error {
 	return nil
 }
 
+// failFeeds records vulnerability feeds that could not be read.
+func (r *auditRound) failFeeds(feeds []core.SourceFailure) {
+	for _, f := range feeds {
+		r.failed = append(r.failed, f)
+		r.failedKinds[f.Kind] = true
+	}
+}
+
 // checkSockets records a failure when the listening sockets of a collected target could not be
 // read. The other facts of the target count as collected.
 func (r *auditRound) checkSockets(target core.TargetConfig, facts []core.Fact) {
@@ -144,6 +160,16 @@ func (r *auditRound) finish(facts []core.Fact) {
 	for k := range r.failedKeys {
 		delete(r.collected, k)
 	}
+}
+
+// read returns the target IDs that this round has results of.
+func (r *auditRound) read(facts []core.Fact) []string {
+	ids := slices.Collect(maps.Keys(r.okKeys))
+	for _, f := range facts {
+		ids = append(ids, f.TargetID)
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
 }
 
 func (r *auditRound) failures() []core.SourceFailure {
@@ -188,11 +214,14 @@ func (r *auditRound) dropUncertain(findings []core.Finding) []core.Finding {
 
 // keepUnseen decides whether an active finding that this partial round did not observe keeps its
 // status. It is marked fixed only when its Asset.Host was collected without error, for a ZT-02 rule
-// with its listening sockets, no offline snapshot failed, and, for a cross-source rule, no other
-// input failed. Everything else keeps its status, so no false fixed state, ticket auto-close, or
-// lapsed block renewal follows an outage.
+// with its listening sockets, for a vulnerability with every feed, no offline snapshot failed, and,
+// for a cross-source rule, no other input failed. Everything else keeps its status, so no false fixed
+// state, ticket auto-close, or lapsed block renewal follows an outage.
 func (r *auditRound) keepUnseen(f core.Finding) bool {
 	if r.failedKinds[core.SourceKindOffline] || r.crossInputFailed(f.RuleID) {
+		return true
+	}
+	if r.failedKinds[core.SourceKindIntel] && f.Vuln != nil {
 		return true
 	}
 	host := strings.TrimSpace(f.Asset.Host)

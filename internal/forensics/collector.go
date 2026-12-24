@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"path"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -193,6 +192,11 @@ type Snapshot struct {
 	AIServices     []AIServiceArtifact  `json:"ai_services,omitempty"`
 	HostArtifacts  *HostArtifacts       `json:"host_artifacts,omitempty"`
 	RawSections    map[string]string    `json:"raw_sections,omitempty"`
+
+	// Unread lists the parts of the host that the collector returned nothing for.
+	Unread []string `json:"unread,omitempty"`
+	// EndedIn names the section in which the collector output broke off.
+	EndedIn string `json:"ended_in,omitempty"`
 }
 
 // SanitizedCopy returns a deep-sanitized copy of Snapshot without raw section blobs, suitable for snapshot.json.
@@ -226,6 +230,7 @@ func (s Snapshot) SanitizedCopy() Snapshot {
 	cp.ContainerDiffs = append([]ContainerDiffItem(nil), s.ContainerDiffs...)
 	cp.FileTimestamps = append([]FileTimestamp(nil), s.FileTimestamps...)
 	cp.HostArtifacts = s.HostArtifacts.clone()
+	cp.Unread = append([]string(nil), s.Unread...)
 	if len(s.AIServices) > 0 {
 		cp.AIServices = make([]AIServiceArtifact, len(s.AIServices))
 		for i, a := range s.AIServices {
@@ -303,35 +308,8 @@ func (c *ForensicCollector) CollectSnapshot(ctx context.Context, target core.Tar
 		return Snapshot{}, nil, err
 	}
 
-	if strings.TrimSpace(target.DockerProxyURL) != "" {
-		diffs, rawByContainer, dErr := FetchDockerContainerDiffs(ctx, c.HTTPClient, target.DockerProxyURL)
-		if dErr != nil {
-			return Snapshot{}, nil, dErr
-		}
-		if len(diffs) > 0 {
-			snap.ContainerDiffs = append(snap.ContainerDiffs, diffs...)
-		}
-		if len(rawByContainer) > 0 {
-			var b strings.Builder
-			if existing := snap.RawSections["container_diffs"]; existing != "" {
-				b.WriteString(existing)
-				if !strings.HasSuffix(existing, "\n") {
-					b.WriteByte('\n')
-				}
-			}
-			names := make([]string, 0, len(rawByContainer))
-			for k := range rawByContainer {
-				names = append(names, k)
-			}
-			sort.Strings(names)
-			for _, name := range names {
-				fmt.Fprintf(&b, "[container=%s format=docker_changes_json]\n%s\n", name, SanitizeRawForensicText(rawByContainer[name]))
-			}
-			if snap.RawSections == nil {
-				snap.RawSections = make(map[string]string)
-			}
-			snap.RawSections["container_diffs"] = b.String()
-		}
+	if err := snap.AddContainerDiffs(ctx, c.HTTPClient, target.DockerProxyURL); err != nil {
+		return Snapshot{}, nil, err
 	}
 
 	facts := SnapshotToFacts(c.ID(), snap.TargetID, snap)
@@ -567,10 +545,77 @@ func ParseForensicStreamWithPolicy(targetID string, raw string, policy AIService
 		AIServices:     aiArtifacts,
 		HostArtifacts:  hostArtifacts,
 		RawSections:    rawSections,
+		EndedIn:        endedIn(raw),
 	}
+	snap.Unread = UnreadParts(snap)
 
 	facts := SnapshotToFacts(ModuleName, resolvedTargetID, snap)
 	return snap, facts, nil
+}
+
+// endedIn returns the last section of a stream without an end marker.
+func endedIn(raw string) string {
+	last := ""
+	for line := range strings.Lines(raw) {
+		name, ok := strings.CutPrefix(strings.TrimSpace(line), "===KYUU_FORENSIC:")
+		if !ok {
+			continue
+		}
+		if name = strings.TrimSuffix(name, "==="); name == "end" {
+			return ""
+		}
+		last = name
+	}
+	return core.SanitizeUntrustedText(last, 32)
+}
+
+// UnreadParts names the volatile parts that a snapshot has no data on. A running host always has processes
+// and connections, and a host that people log in to has a login log.
+func UnreadParts(s Snapshot) []string {
+	const kernelThreads = 2
+	var parts []string
+	noPath := 0
+	for _, p := range s.Processes {
+		if p.ExePath == "unknown" && p.PID != kernelThreads && p.PPID != kernelThreads {
+			noPath++
+		}
+	}
+	switch {
+	case len(s.Processes) == 0:
+		parts = append(parts, "processes: no output")
+	case noPath > 0:
+		parts = append(parts, fmt.Sprintf("programs: path not readable for %d of %d processes", noPath, len(s.Processes)))
+	}
+	if !hasLines(s.RawSections["network_sockets"], "[connections]") {
+		parts = append(parts, "connections: no output")
+	}
+	if !hasLines(s.RawSections["auth_timeline"], "[auth_events]") {
+		parts = append(parts, "login log: no output")
+	}
+	return parts
+}
+
+// hasLines reports whether a section has data under marker, which also covers the lines before any marker.
+func hasLines(section, marker string) bool {
+	current := marker
+	for line := range strings.Lines(section) {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]"):
+			current = line
+		case line != "" && current == marker:
+			return true
+		}
+	}
+	return false
+}
+
+// Empty reports whether the snapshot has no data from the host.
+func (s Snapshot) Empty() bool {
+	h := s.HostArtifacts
+	return len(s.Processes)+len(s.Sockets)+len(s.Neighbors)+len(s.KernelModules)+len(s.EBPFPrograms)+len(s.Persistence)+
+		len(s.ContainerDiffs)+len(s.AuthEvents)+len(s.FileTimestamps)+len(s.AIServices) == 0 &&
+		(h == nil || h.ScriptsListed+len(h.Named)+len(h.Database)+len(h.Names) == 0)
 }
 
 func parseMetaSection(metaBlock, metaEndBlock string) HostForensicMeta {

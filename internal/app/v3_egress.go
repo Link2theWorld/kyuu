@@ -7,10 +7,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/Link2theWorld/kyuu/internal/cloud"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/egress"
 	"github.com/Link2theWorld/kyuu/internal/identity"
@@ -41,11 +43,14 @@ type EgressResult struct {
 	Findings []core.Finding
 	Targets  []EgressTargetResult
 	RDAP     bool
+	// FailedSources lists the sources that were not read, among them targets without outbound data.
+	FailedSources []core.SourceFailure `json:"failed_sources,omitempty"`
 }
 
 // RunEgress executes the Module 3 outbound policy and connection / DNS audit, renders Myntra finding
 // cards, and writes reviewable ufw + nftables allowlist and rollback scripts per target. Scripts are
-// never executed; each generation is recorded in the Audit Ledger.
+// never executed; each generation is recorded in the Audit Ledger. When outbound data of some targets
+// is missing, it returns the result for the others with a *PartialAuditError.
 func RunEgress(ctx context.Context, g GlobalOptions, opts EgressOptions) (*EgressResult, error) {
 	cfg, err := LoadEffectiveConfig(g)
 	if err != nil {
@@ -111,11 +116,14 @@ func RunEgressWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config,
 	}
 
 	now := g.nowUTC()
-	facts, err := collectAllFacts(ctx, g, vault, reg, &effCfg)
+	round := newAuditRound()
+	facts, _, err := collectFacts(ctx, g, vault, reg, &effCfg, round)
 	if err != nil {
 		return nil, err
 	}
-	globalFacts, err := sources.collect(ctx)
+	// Outbound planning uses no sign-in logs.
+	sources.global = slices.DeleteFunc(sources.global, func(sc scopedCollector) bool { return sc.kind == cloud.SourceKindIdPSignIns })
+	globalFacts, err := sources.collectRound(ctx, round)
 	if err != nil {
 		return nil, err
 	}
@@ -154,6 +162,18 @@ func RunEgressWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config,
 			byTarget[f.TargetID] = append(byTarget[f.TargetID], f)
 		}
 	}
+	for _, target := range effCfg.Targets {
+		if round.failedKeys[target.ID] || len(byTarget[target.ID]) > 0 {
+			continue
+		}
+		if missing := egress.SnapshotMissing(target); missing != nil {
+			if err := round.fail(ctx, sourceRef{kind: core.SourceKindTarget, id: target.ID, collector: egress.CollectorConnectionsID, key: target.ID}, missing); err != nil {
+				return nil, err
+			}
+		}
+	}
+	res.FailedSources = round.failures()
+
 	targetIDs := make([]string, 0, len(byTarget))
 	for id := range byTarget {
 		targetIDs = append(targetIDs, id)
@@ -194,6 +214,9 @@ func RunEgressWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config,
 	if !opts.Quiet {
 		renderEgressResult(g, res)
 	}
+	if len(res.FailedSources) > 0 {
+		return res, &PartialAuditError{Failed: res.FailedSources}
+	}
 	return res, nil
 }
 
@@ -204,7 +227,12 @@ func renderEgressResult(g GlobalOptions, res *EgressResult) {
 	if res.RDAP {
 		rdap = "on · sends observed domains to RDAP"
 	}
-	_, _ = fmt.Fprintf(out, " KYUU egress · window %s · %d findings · RDAP %s\n", formatWindow(res.Window), len(res.Findings), rdap)
+	found := fmt.Sprintf("%d findings", len(res.Findings))
+	if len(res.FailedSources) > 0 && len(res.Findings) == 0 && len(res.Targets) == 0 {
+		found = "not assessed"
+	}
+	_, _ = fmt.Fprintf(out, " KYUU egress · window %s · %s · RDAP %s\n", formatWindow(res.Window), found, rdap)
+	_, _ = fmt.Fprint(out, renderer.RenderSourceFailures(res.FailedSources))
 	for _, f := range res.Findings {
 		_, _ = fmt.Fprintln(out)
 		_, _ = fmt.Fprintln(out, renderer.RenderFindingCard(f))

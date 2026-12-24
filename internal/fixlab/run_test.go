@@ -128,12 +128,8 @@ func (r *run) finish() {
 			r.result.Status, r.result.Step = Fail, r.step
 		}
 	}
-	dir := os.Getenv("FIXLAB_RESULTS")
-	if dir == "" {
-		dir = "results"
-	}
 	defer lock("results")()
-	if err := r.result.save(dir); err != nil {
+	if err := r.result.save(resultsDir()); err != nil {
 		r.Error(err)
 	}
 }
@@ -150,13 +146,14 @@ func (r *run) try(l *lab, sys System) {
 	r.at("find the problem")
 	first, ours := r.find()
 	plan := ours.Remediation
-	if r.withheld != "" {
+	if r.withheld != "" && !(oldVersion() && len(plan.Commands) > 0) {
 		i := slices.IndexFunc(plan.Before, func(n core.PlanNote) bool { return n.Code == r.withheld })
 		if i < 0 || len(plan.Commands) > 0 {
 			r.fatalf("want no commands and the note %s, got %+v", r.withheld, plan)
 		}
 		r.result.Withheld = r.withheld
 		if r.resolve == nil {
+			r.result.Detail = plan.Before[i].Text
 			return
 		}
 		r.at("do what the note says")
@@ -165,11 +162,11 @@ func (r *run) try(l *lab, sys System) {
 		plan = ours.Remediation
 	}
 	r.result.Variant, r.result.Commands, r.result.Confirm, r.result.Undo = plan.Variant, plan.Commands, plan.Confirm, plan.Undo
-	if len(plan.Commands) == 0 || r.variant != "" && plan.Variant != r.variant {
+	if len(plan.Commands) == 0 || r.variant != "" && plan.Variant != r.variant && !oldVersion() {
 		r.fatalf("want commands of the variant %q, got %+v", r.variant, plan)
 	}
 	r.result.writtenFor(ours, r.h.facts())
-	if again := r.result.plan(); !slices.Equal(again.Commands, plan.Commands) && os.Getenv("FIXLAB_KYUU") == "" {
+	if again := r.result.plan(); !slices.Equal(again.Commands, plan.Commands) && !oldVersion() {
 		r.fatalf("the results do not hold what the commands depend on. They would be\n%s", strings.Join(again.Commands, "\n"))
 	}
 	r.Logf("commands:\n%s", strings.Join(append(slices.Clone(plan.Commands), plan.Confirm...), "\n"))
@@ -309,7 +306,7 @@ func (r *run) find() ([]core.Finding, core.Finding) {
 	if i < 0 {
 		r.fatalf("kyuu audit does not report %s on %q:\n%s", r.rule, r.asset, list(found))
 	}
-	if id := found[i].Remediation.TemplateID; id != r.template {
+	if id := found[i].Remediation.TemplateID; id != r.template && !oldVersion() {
 		r.fatalf("the plan comes from %s", id)
 	}
 	return found, found[i]
@@ -338,6 +335,10 @@ func (r *run) sameReach(closed []string) {
 		r.fatalf("other ports than %q changed:\n%s", closed, strings.Join(diff, "\n"))
 	}
 }
+
+// oldVersion reports whether the lab tries another version of kyuu, which knows other fixes. It gives commands where
+// this one says why it has none, and the lab types them all the same.
+func oldVersion() bool { return os.Getenv("FIXLAB_KYUU") != "" }
 
 func (r *run) isOurs(f core.Finding) bool {
 	return f.RuleID == r.rule && strings.Contains(f.Asset.ID, r.asset)

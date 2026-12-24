@@ -16,6 +16,10 @@ It needs Docker and Go. The servers run systemd, sshd and the packages of their 
 | `FIXLAB_RESULTS` | Directory of the results. Default `internal/fixlab/results` |
 | `FIXLAB_KYUU`, `FIXLAB_SCRIPTS` | Binary and scripts of another version to try |
 
+The results of a run replace the earlier ones. `go generate ./internal/fixlab` writes [FIXES.md](FIXES.md) and the list of tested systems that KYUU prints with a fix.
+
+On GitHub, the workflow `Fix lab` runs for pull requests that change the lab or the fixes, and by hand. The artifact `fixes` of a run holds the results, FIXES.md and the list.
+
 ## What a run checks
 
 1. `kyuu audit` reports the problem, over SSH as `kyuu-ro`.

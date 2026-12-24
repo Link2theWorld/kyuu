@@ -121,7 +121,7 @@ curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.7.1/kyuu_v0
 ./kyuu init
 ```
 
-在 `Target SSH host` 后面填服务器的地址（SSH 端口不是 22 时写成 `203.0.113.10:2222`），其余问题直接按回车，最后在 `Vault passphrase` 后面设一个保险箱口令。记下口令，以后运行 KYUU 时还要输入。
+在 `Target SSH host` 后面填服务器的地址（SSH 端口不是 22 时写成 `203.0.113.10:2222`），其余问题直接按回车，最后在 `New vault passphrase` 后面设一个保险箱口令，要输入两遍，屏幕上不显示。记下口令，以后运行 KYUU 时还要输入。以后要加服务器，再运行一次 `kyuu init`，其他设置不变。
 
 KYUU 会生成一对登录钥匙：私钥加密后存进保险箱，公钥写到 `.kyuu/kyuu_ro.pub`。结束时会打印第 3 到第 5 步的命令，地址、端口和公钥都已填好，可以直接复制。
 
@@ -165,7 +165,13 @@ for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done
 ./kyuu audit
 ```
 
-用只读账号检查服务器，列出最要紧的 5 个问题。
+用只读账号检查服务器，列出最要紧的 5 个问题。每行末尾是这个问题的编号。
+
+```sh
+./kyuu show cdd284b2
+```
+
+显示一个问题和它的修复命令，把 `cdd284b2` 换成你看到的编号。`./kyuu show` 列出全部问题。
 
 ### 6. 打开控制台
 
@@ -258,7 +264,7 @@ KYUU 并非要取代 CI 镜像扫描器或边缘拦截器，它可以与 **Crowd
 
 ## v0.4 零配置多智能体防御与加密取证
 
-`kyuu defend <target>` 无需预先配置 `kyuu.yaml`，自动完成 **L0 被动外网侦察 → L1 零落盘内存流式只读 SSH（`sh -s`）→ L2 反代与 Docker 拓扑自动发现**。
+`kyuu defend <target>` 无需预先配置 `kyuu.yaml`，自动完成 **L0 被动外网侦察 → L1 零落盘内存流式只读 SSH（`sh -s`）→ L2 反代与 Docker 拓扑自动发现**。写 `kyuu.yaml` 里服务器的编号或地址，就用那里登记的账号登录。
 
 内部由 6 个专职蓝队 Agent 通过线程安全共享黑板协同执行（传入 `--no-llm` 可运行完全等价的确定性剧本）：
 

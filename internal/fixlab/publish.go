@@ -19,7 +19,21 @@ var fixes = []fix{
 	{template: remediation.TemplateZT02ClosePort, title: "Close a port to the internet"},
 	{template: remediation.TemplateZT02SSHRestrictTailscale, title: "Close SSH to the internet behind a private tunnel"},
 	{template: remediation.TemplateZT02SSHKeysOnly, title: "Log in with keys only"},
+	{template: remediation.TemplateZT02AIServiceSettings, title: "Settings of AI services", untried: later},
+	{template: remediation.TemplateZT06ContainerLeastPrivilege, title: "Take privileges from a container", untried: later},
+	{template: remediation.TemplateID01RemoveOrphanSSHKey, title: "Remove an unknown SSH key", untried: later},
+	{template: remediation.TemplateID02RevokeNopasswdSudo, title: "Ask for a password at sudo", untried: later},
+	{template: remediation.TemplateID03DisableLegacyAccount, title: "Lock an account nobody uses", untried: later},
+	{template: remediation.TemplateNDAY01UpgradePackage, title: "Upgrade a package", untried: later},
+	{template: remediation.TemplateNDAY02UpgradeDependency, title: "Upgrade a dependency", untried: later},
+	{template: remediation.TemplateZT01ComposeSecretRotate, title: "Take a secret out of a Compose file", untried: later},
+	{template: remediation.TemplateZT01EnvTokenRotate, title: "Protect the secrets in an .env file", untried: later},
+	{template: remediation.TemplateProxyRejectBareIPTLS, title: "Answer no TLS on the bare address", untried: later},
+	{template: remediation.TemplateProxyUniformErrorEnvelope, title: "Say less in error pages", untried: later},
+	{template: remediation.TemplateWAFAntiOCRAuthChallenge, title: "Challenge at Cloudflare", untried: later},
 }
+
+const later = "the lab does not cover it yet"
 
 // Table renders the results for docs/FIXES.md.
 func Table(results []Result) string {
@@ -80,7 +94,7 @@ func (r Result) cell(reasons *[]string) string {
 	case r.Status == Fail:
 		return "✗" + footnote("Failed at: "+r.Step)
 	case len(r.Commands) == 0:
-		return "no commands" + footnote(remediation.Notes()[r.Withheld])
+		return "no commands" + footnote(r.Detail)
 	}
 	return "✓ " + r.Variant
 }

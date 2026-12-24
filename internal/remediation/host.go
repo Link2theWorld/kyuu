@@ -48,16 +48,19 @@ type HostSSHD struct {
 	PasswordAuth bool
 	// EmptyPasswords is true when sshd lets accounts in that have no password.
 	EmptyPasswords bool
-	PubkeyAuth     bool
-	RootLogin      string
-	KeysFile       string
-	IncludeDir     bool
-	MatchBlocks    int
-	AllowUsers     []string
-	AllowGroups    []string
-	DenyUsers      []string
-	DenyGroups     []string
-	AuthMethods    string
+	// ChallengeResponse is true when ChallengeResponseAuthentication is a setting of its own, before OpenSSH 8.7.
+	ChallengeResponse bool
+	PubkeyAuth        bool
+	RootLogin         string
+	KeysFile          string
+	// IncludeDir is true when a file in sshd_config.d overrides sshd_config.
+	IncludeDir  bool
+	MatchBlocks int
+	AllowUsers  []string
+	AllowGroups []string
+	DenyUsers   []string
+	DenyGroups  []string
+	AuthMethods string
 }
 
 // HostTunnel is a private network the host is part of.
@@ -327,7 +330,7 @@ func accountFromFact(f core.Fact) HostAccount {
 
 func sshdFromFact(f core.Fact) *HostSSHD {
 	s := &HostSSHD{
-		PasswordAuth: factBool(f, "password_auth"), EmptyPasswords: factBool(f, "empty_password"),
+		PasswordAuth: factBool(f, "password_auth"), EmptyPasswords: factBool(f, "empty_password"), ChallengeResponse: factBool(f, "challenge_response"),
 		PubkeyAuth: factBool(f, "pubkey_auth"), RootLogin: factStr(f, "root_login"),
 		KeysFile: factStr(f, "authorized_keys_file"), IncludeDir: factBool(f, "include_dir"), MatchBlocks: factInt(f, "match_blocks"),
 		AllowUsers: strings.Fields(factStr(f, "allowusers")), AllowGroups: strings.Fields(factStr(f, "allowgroups")),

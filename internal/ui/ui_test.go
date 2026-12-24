@@ -323,6 +323,7 @@ func TestAllFiveComponentsPlainAndANSI(t *testing.T) {
 		"Zero trust 55/100 · 3/6",
 		"▓▓▓ ▓▓▓ /// /// /// ▓▓▓",
 		"● CRITICAL  Redis 6379 open to the internet  ",
+		"host-02    " + redisFinding.ShortID(),
 		"○ MEDIUM    Legacy account · backup_test",
 		"+12",
 	} {

@@ -399,7 +399,11 @@ func scanLocalContainers(root string, extraComposePaths []string) []ContainerRun
 		if err != nil {
 			continue
 		}
-		for _, entry := range ParseComposeFile(dispPath, raw) {
+		entries, err := ParseComposeFile(dispPath, raw)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
 			if _, exists := composeByName[entry.Name]; !exists {
 				composeOrder = append(composeOrder, entry.Name)
 			}

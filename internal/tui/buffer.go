@@ -247,9 +247,14 @@ func runEventLoop(
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			s, lErr := cfg.Provider.LoadSnapshot(runCtx)
+			out := asyncOutcome{label: "refresh"}
+			if s, lErr := cfg.Provider.LoadSnapshot(runCtx); lErr != nil {
+				out.err = lErr
+			} else {
+				out.snapshot = &s
+			}
 			select {
-			case asyncCh <- asyncOutcome{snapshot: &s, err: lErr, label: "refresh"}:
+			case asyncCh <- out:
 			case <-runCtx.Done():
 			}
 		}()
@@ -269,11 +274,10 @@ func runEventLoop(
 		go func() {
 			defer wg.Done()
 			res, aErr := cfg.Executor.ExecuteAction(runCtx, req)
+			// An audit that missed a source fails after it stored the rest.
 			var fresh *Snapshot
-			if aErr == nil {
-				if s, lErr := cfg.Provider.LoadSnapshot(runCtx); lErr == nil {
-					fresh = &s
-				}
+			if s, lErr := cfg.Provider.LoadSnapshot(runCtx); lErr == nil {
+				fresh = &s
 			}
 			select {
 			case asyncCh <- asyncOutcome{snapshot: fresh, action: &res, err: aErr, label: string(req.Kind)}:
@@ -321,12 +325,12 @@ func runEventLoop(
 			if inFlight == 0 {
 				model.ClearBusy()
 			}
+			if out.snapshot != nil {
+				model.UpdateSnapshot(*out.snapshot)
+			}
 			if out.err != nil {
 				model.SetStatus(fmt.Sprintf("%s failed: %s", out.label, ui.SanitizeCopy(out.err.Error())), true)
 			} else {
-				if out.snapshot != nil {
-					model.UpdateSnapshot(*out.snapshot)
-				}
 				if out.action != nil && out.action.Message != "" {
 					model.SetStatus(out.action.Message, false)
 				} else if out.label == "refresh" {

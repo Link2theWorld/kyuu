@@ -171,6 +171,18 @@ func TestEphemeralSSHCollector_MissingKnownHostsSaysWhatToDo(t *testing.T) {
 	}
 }
 
+func TestEphemeralSSHCollector_MissingKeySaysWhatToDo(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	spec, err := target.Resolve("kyuu-ro@192.0.2.10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = target.NewEphemeralSSHCollector(nil).CollectSpec(context.Background(), spec)
+	if !errors.Is(err, target.ErrSSHAuthRequired) || !strings.HasSuffix(err.Error(), "pass --ssh-key <path>, or add the server with kyuu init") {
+		t.Errorf("no key: %v", err)
+	}
+}
+
 // Regression: --host-key-fp pins one SHA256 fingerprint without a key type. A server holding ECDSA and
 // Ed25519 keys presents ECDSA by default, so an ed25519 pin must be retried per key family.
 func TestEphemeralSSHCollector_FingerprintPinAgainstMultiKeyServer(t *testing.T) {

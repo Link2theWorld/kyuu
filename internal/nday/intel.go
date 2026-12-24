@@ -35,6 +35,7 @@ type IntelDB struct {
 
 	seedGeneratedAt string
 	kevReleased     string
+	failedFeeds     []core.SourceFailure
 }
 
 type osvBundle struct {
@@ -182,12 +183,26 @@ func (db *IntelDB) reloadFromDiskLocked() error {
 	}
 
 	// Optional incremental sync overlays: the seed directory itself, then the writable sync directory.
+	var failedFeeds []core.SourceFailure
 	for _, overlay := range db.overlayDirsLocked() {
-		_, _ = loadOSVFile(filepath.Join(overlay, "osv_sync.json"), false, vulnByID, &vulnOrder)
-		if released, _ := loadKEVFile(filepath.Join(overlay, "kev_sync.json"), false, kevMap); released > kevReleased {
-			kevReleased = released
+		meta := readSyncMeta(filepath.Join(overlay, "sync_meta.json"))
+		load := func(feed string, read func(path string, required bool) error) {
+			if err := read(filepath.Join(overlay, feed+"_sync.json"), meta.Entries[feed].Count > 0); err != nil {
+				failedFeeds = append(failedFeeds, core.NewSourceFailure(core.SourceKindIntel, feed, "", err))
+			}
 		}
-		_ = loadEPSSFile(filepath.Join(overlay, "epss_sync.json"), false, epssMap)
+		load("osv", func(path string, required bool) error {
+			_, err := loadOSVFile(path, required, vulnByID, &vulnOrder)
+			return err
+		})
+		load("kev", func(path string, required bool) error {
+			released, err := loadKEVFile(path, required, kevMap)
+			kevReleased = max(kevReleased, released)
+			return err
+		})
+		load("epss", func(path string, required bool) error {
+			return loadEPSSFile(path, required, epssMap)
+		})
 	}
 
 	vulns := make([]osvVulnerability, 0, len(vulnOrder))
@@ -211,7 +226,18 @@ func (db *IntelDB) reloadFromDiskLocked() error {
 	db.epss = epssMap
 	db.seedGeneratedAt = seedGenerated
 	db.kevReleased = kevReleased
+	db.failedFeeds = failedFeeds
 	return nil
+}
+
+// FailedFeeds lists the synced feeds that could not be read. For these the database holds the seed records alone.
+func (db *IntelDB) FailedFeeds() []core.SourceFailure {
+	if db == nil {
+		return nil
+	}
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	return slices.Clone(db.failedFeeds)
 }
 
 func (db *IntelDB) overlayDirsLocked() []string {
@@ -253,7 +279,7 @@ func loadOSVFile(path string, required bool, byID map[string]osvVulnerability, o
 		if !required && errors.Is(err, os.ErrNotExist) {
 			return "", nil
 		}
-		return "", fmt.Errorf("nday: read %s: %w", path, err)
+		return "", fmt.Errorf("nday: %w", err)
 	}
 	var bundle osvBundle
 	if err := json.Unmarshal(raw, &bundle); err != nil {
@@ -277,7 +303,7 @@ func loadKEVFile(path string, required bool, out map[string]kevRecord) (string, 
 		if !required && errors.Is(err, os.ErrNotExist) {
 			return "", nil
 		}
-		return "", fmt.Errorf("nday: read %s: %w", path, err)
+		return "", fmt.Errorf("nday: %w", err)
 	}
 	var cat kevCatalog
 	if err := json.Unmarshal(raw, &cat); err != nil {
@@ -298,7 +324,7 @@ func loadEPSSFile(path string, required bool, out map[string]float64) error {
 		if !required && errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		return fmt.Errorf("nday: read %s: %w", path, err)
+		return fmt.Errorf("nday: %w", err)
 	}
 	var bundle epssBundle
 	if err := json.Unmarshal(raw, &bundle); err != nil {

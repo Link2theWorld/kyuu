@@ -500,11 +500,19 @@ func runShowCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 		printTopicHelp(stdout, "show")
 		return app.ExitOK
 	}
-	if len(pos) != 1 {
-		printOperationalErrorCode(*g, stderr, errors.New("usage: kyuu show <id> [--ai] [--json] [--accept --expires <dur>] [--allowlist [--expires <dur>]]"), app.ExitUsageError)
+	if len(pos) > 1 || len(pos) == 0 && (opts.Accept || opts.Allowlist || opts.Expires != "") {
+		printOperationalErrorCode(*g, stderr, errors.New("usage: kyuu show [<id> [--ai] [--accept --expires <dur>] [--allowlist [--expires <dur>]]] [--json]"), app.ExitUsageError)
 		return app.ExitUsageError
 	}
 	applyHeadlessStdin(g)
+	if len(pos) == 0 {
+		if _, err := app.RunShowList(ctx, *g); err != nil {
+			code := exitCodeForErr(err)
+			printOperationalErrorCode(*g, stderr, err, code)
+			return code
+		}
+		return app.ExitOK
+	}
 	opts.FindingID = pos[0]
 	opts.JSON = g.JSON
 
@@ -558,18 +566,7 @@ func runTrapCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 			runG.Stdout = io.Discard
 		}
 		res, err := app.RunTrapPlan(ctx, runG, opts)
-		if err != nil {
-			code := exitCodeForErr(err)
-			printOperationalErrorCode(*g, stderr, err, code)
-			return code
-		}
-		if g.JSON {
-			if err := app.WriteJSON(stdout, res); err != nil {
-				printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
-				return app.ExitRuntimeError
-			}
-		}
-		return app.ExitOK
+		return finishCmd(*g, stdout, stderr, res, err)
 
 	case "test":
 		fs := flag.NewFlagSet("trap test", flag.ContinueOnError)
@@ -596,18 +593,10 @@ func runTrapCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 			runG.Stdout = io.Discard
 		}
 		res, err := app.RunTrapTest(ctx, runG, opts)
-		if err != nil {
-			code := exitCodeForErr(err)
-			printOperationalErrorCode(*g, stderr, err, code)
-			return code
+		if len(res) == 0 {
+			return finishCmd[any](*g, stdout, stderr, nil, err)
 		}
-		if g.JSON {
-			if err := app.WriteJSON(stdout, res); err != nil {
-				printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
-				return app.ExitRuntimeError
-			}
-		}
-		return app.ExitOK
+		return finishCmd(*g, stdout, stderr, &res, err)
 
 	case "listen":
 		fs := flag.NewFlagSet("trap listen", flag.ContinueOnError)
@@ -813,18 +802,7 @@ func runEgressCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdo
 	}
 
 	res, err := app.RunEgress(ctx, *g, opts)
-	if err != nil {
-		code := exitCodeForErr(err)
-		printOperationalErrorCode(*g, stderr, err, code)
-		return code
-	}
-	if g.JSON {
-		if err := app.WriteJSON(stdout, res); err != nil {
-			printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
-			return app.ExitRuntimeError
-		}
-	}
-	return app.ExitOK
+	return finishCmd(*g, stdout, stderr, res, err)
 }
 
 func runApproveCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
@@ -937,21 +915,15 @@ func runCICmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, 
 		runG.Stdout = io.Discard
 	}
 	res, err := app.RunCI(ctx, runG, opts)
-	if err != nil {
-		code := exitCodeForErr(err)
-		printOperationalErrorCode(*g, stderr, err, code)
-		return code
+	jsonRes := res
+	if !jsonMode {
+		jsonRes = nil
 	}
-	if jsonMode {
-		if err := app.WriteJSON(stdout, res); err != nil {
-			printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
-			return app.ExitRuntimeError
-		}
-	}
-	if res != nil && res.Gate != nil {
+	code := finishCmd(*g, stdout, stderr, jsonRes, err)
+	if code == app.ExitOK && res != nil && res.Gate != nil {
 		return res.Gate.ExitCode
 	}
-	return app.ExitOK
+	return code
 }
 
 func runMCPCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
@@ -1054,6 +1026,23 @@ func printOperationalErrorCode(g app.GlobalOptions, stderr io.Writer, err error,
 	_, _ = fmt.Fprintf(stderr, "%s %s\n", styler.Warning("kyuu:"), msg)
 }
 
+// finishCmd ends a command: under --json it writes the result, a partial one included, and then
+// reports err.
+func finishCmd[T any](g app.GlobalOptions, stdout, stderr io.Writer, res *T, err error) int {
+	if g.JSON && res != nil {
+		if writeErr := app.WriteJSON(stdout, res); writeErr != nil {
+			printOperationalErrorCode(g, stderr, writeErr, app.ExitRuntimeError)
+			return app.ExitRuntimeError
+		}
+	}
+	if err != nil {
+		code := exitCodeForErr(err)
+		printOperationalErrorCode(g, stderr, err, code)
+		return code
+	}
+	return app.ExitOK
+}
+
 func exitCodeForErr(err error) int {
 	_, code := app.ClassifyCLIError(err, app.ExitRuntimeError)
 	return code
@@ -1079,7 +1068,7 @@ Commands:
   demo                  Run 3-host golden walkthrough, 15-person SaaS team showcase, or Docker lab
   init                  Initialize configuration, encrypted vault, and read-only target scripts
   audit                 Collect facts, evaluate deterministic rules, push Top 5, and sync tickets
-  show <id>             Inspect finding card, expand AI explanation, accept, or allowlist
+  show [<id>]           List active findings, or inspect one, accept, or allowlist it
   trap plan             Recommend two-tier canary placements and write deployment bundle
   trap test             Run authenticated end-to-end canary callback self-test
   trap listen           Answer Postgres and SMTP decoy logins, alerts only
@@ -1184,8 +1173,11 @@ Flags:
 `)
 	case "show":
 		_, _ = fmt.Fprint(w, `Usage:
+  kyuu show [--json]
   kyuu show <id> [--ai] [--json]
                  [--accept --expires <dur|RFC3339>] [--allowlist [--expires <dur|RFC3339>]]
+
+Without an ID, lists the active findings of the last audit.
 
 Flags:
   --ai                      Expand optional AI explanation block (folded by default)
@@ -1364,18 +1356,7 @@ func runIntelCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 			runG.Stdout = io.Discard
 		}
 		rep, err := app.RunIntelSync(ctx, runG, opts)
-		if err != nil {
-			code := exitCodeForErr(err)
-			printOperationalErrorCode(*g, stderr, err, code)
-			return code
-		}
-		if g.JSON {
-			if err := app.WriteJSON(stdout, rep); err != nil {
-				printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
-				return app.ExitRuntimeError
-			}
-		}
-		return app.ExitOK
+		return finishCmd(*g, stdout, stderr, rep, err)
 	case "status":
 		fs := flag.NewFlagSet("intel status", flag.ContinueOnError)
 		bindGlobalFlags(fs, g)
@@ -1398,18 +1379,7 @@ func runIntelCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 			runG.Stdout = io.Discard
 		}
 		fresh, err := app.RunIntelStatus(ctx, runG)
-		if err != nil {
-			code := exitCodeForErr(err)
-			printOperationalErrorCode(*g, stderr, err, code)
-			return code
-		}
-		if g.JSON {
-			if err := app.WriteJSON(stdout, fresh); err != nil {
-				printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
-				return app.ExitRuntimeError
-			}
-		}
-		return app.ExitOK
+		return finishCmd(*g, stdout, stderr, fresh, err)
 	case "help":
 		printTopicHelp(stdout, "intel")
 		return app.ExitOK

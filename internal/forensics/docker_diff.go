@@ -342,20 +342,21 @@ type dockerProxyContainerSummary struct {
 	Image string   `json:"Image"`
 }
 
-// FetchDockerContainerDiffs queries a read-only HTTP docker-socket-proxy (/containers/json and /containers/{id}/changes)
-// without ever touching unix:///var/run/docker.sock directly or issuing mutating calls.
-func FetchDockerContainerDiffs(ctx context.Context, client *http.Client, dockerProxyURL string) ([]ContainerDiffItem, map[string]string, error) {
+// AddContainerDiffs queries a read-only HTTP docker-socket-proxy (/containers/json and /containers/{id}/changes)
+// without ever touching unix:///var/run/docker.sock directly or issuing mutating calls. A container whose
+// changes cannot be read is listed in s.Unread.
+func (s *Snapshot) AddContainerDiffs(ctx context.Context, client *http.Client, dockerProxyURL string) error {
 	rawURL := strings.TrimSpace(dockerProxyURL)
 	if rawURL == "" {
-		return nil, nil, nil
+		return nil
 	}
 	lowerURL := strings.ToLower(rawURL)
 	if strings.HasPrefix(lowerURL, "unix://") || strings.Contains(lowerURL, "docker.sock") {
-		return nil, nil, ErrDirectDockerSocketForbidden
+		return ErrDirectDockerSocketForbidden
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, nil, fmt.Errorf("forensics: invalid docker_proxy_url %q", rawURL)
+		return fmt.Errorf("forensics: invalid docker_proxy_url %q", rawURL)
 	}
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
@@ -364,19 +365,21 @@ func FetchDockerContainerDiffs(ctx context.Context, client *http.Client, dockerP
 
 	listBody, err := getReadOnlyJSON(ctx, client, base+"/containers/json")
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
 	var summaries []dockerProxyContainerSummary
 	if err := json.Unmarshal(listBody, &summaries); err != nil {
-		return nil, nil, fmt.Errorf("forensics: decode /containers/json: %w", err)
+		return fmt.Errorf("forensics: decode /containers/json: %w", err)
 	}
 
 	sort.Slice(summaries, func(i, j int) bool {
 		return summaries[i].ID < summaries[j].ID
 	})
 
-	var allDiffs []ContainerDiffItem
-	rawByContainer := make(map[string]string, len(summaries))
+	raw := s.RawSections["container_diffs"]
+	if raw != "" && !strings.HasSuffix(raw, "\n") {
+		raw += "\n"
+	}
 	for _, c := range summaries {
 		if strings.TrimSpace(c.ID) == "" {
 			continue
@@ -387,19 +390,24 @@ func FetchDockerContainerDiffs(ctx context.Context, client *http.Client, dockerP
 		} else if len(cname) > 12 {
 			cname = cname[:12]
 		}
-		diffBody, dErr := getReadOnlyJSON(ctx, client, base+"/containers/"+url.PathEscape(c.ID)+"/changes")
-		if dErr != nil {
-			// Proxy may disallow /changes on individual stopped containers; continue gracefully.
-			continue
+		diffBody, err := getReadOnlyJSON(ctx, client, base+"/containers/"+url.PathEscape(c.ID)+"/changes")
+		if err == nil {
+			var items []ContainerDiffItem
+			raw += fmt.Sprintf("[container=%s format=docker_changes_json]\n%s\n", cname, SanitizeRawForensicText(string(diffBody)))
+			items, err = ParseDockerChangesJSON(c.ID, cname, c.Image, diffBody)
+			s.ContainerDiffs = append(s.ContainerDiffs, items...)
 		}
-		rawByContainer[cname] = string(diffBody)
-		items, pErr := ParseDockerChangesJSON(c.ID, cname, c.Image, diffBody)
-		if pErr != nil {
-			continue
+		if err != nil {
+			s.Unread = append(s.Unread, fmt.Sprintf("changes in container %s: %s", core.SanitizeUntrustedText(cname, 128), core.SourceErrorText(err.Error())))
 		}
-		allDiffs = append(allDiffs, items...)
 	}
-	return allDiffs, rawByContainer, nil
+	if raw != "" {
+		if s.RawSections == nil {
+			s.RawSections = make(map[string]string)
+		}
+		s.RawSections["container_diffs"] = raw
+	}
+	return nil
 }
 
 func getReadOnlyJSON(ctx context.Context, client *http.Client, endpoint string) ([]byte, error) {

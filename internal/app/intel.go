@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -97,15 +99,16 @@ func loadOptionalConfig(g GlobalOptions) (*core.Config, error) {
 	return LoadEffectiveConfig(g)
 }
 
-// RunIntelSync refreshes OSV, CISA KEV, and FIRST EPSS intelligence into StateIntelDir.
-func RunIntelSync(ctx context.Context, g GlobalOptions, opts IntelSyncOptions) (nday.SyncReport, error) {
+// RunIntelSync refreshes OSV, CISA KEV, and FIRST EPSS intelligence into StateIntelDir. When a feed
+// fails, it returns the report of the others with a *PartialAuditError.
+func RunIntelSync(ctx context.Context, g GlobalOptions, opts IntelSyncOptions) (*nday.SyncReport, error) {
 	cfg, err := loadOptionalConfig(g)
 	if err != nil {
-		return nday.SyncReport{}, err
+		return nil, err
 	}
 	db, cleanup, err := loadIntelDB(cfg)
 	if err != nil {
-		return nday.SyncReport{}, err
+		return nil, err
 	}
 	defer cleanup()
 
@@ -113,7 +116,7 @@ func RunIntelSync(ctx context.Context, g GlobalOptions, opts IntelSyncOptions) (
 	if opts.Inventory {
 		inv, invErr := inventoryPackages(ctx, cfg)
 		if invErr != nil {
-			return nday.SyncReport{}, invErr
+			return nil, invErr
 		}
 		pkgs = append(pkgs, inv...)
 	}
@@ -122,7 +125,7 @@ func RunIntelSync(ctx context.Context, g GlobalOptions, opts IntelSyncOptions) (
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
-	rep, syncErr := db.SyncOfficial(ctx, nday.OfficialSyncOptions{
+	rep, err := db.SyncOfficial(ctx, nday.OfficialSyncOptions{
 		HTTPClient: client,
 		OSVAPI:     opts.OSVAPI,
 		KEVURL:     opts.KEVURL,
@@ -130,25 +133,39 @@ func RunIntelSync(ctx context.Context, g GlobalOptions, opts IntelSyncOptions) (
 		Packages:   pkgs,
 		Now:        g.nowUTC,
 	})
+	if err != nil && rep.Dir == "" {
+		return nil, err
+	}
 	renderIntelSync(g.stdout(), rep, opts.Inventory)
-	return rep, syncErr
+	if len(rep.FeedErrors) == 0 {
+		return &rep, err
+	}
+	partial := &PartialAuditError{Task: "intel sync"}
+	for _, feed := range slices.Sorted(maps.Keys(rep.FeedErrors)) {
+		partial.Failed = append(partial.Failed, core.NewSourceFailure(core.SourceKindIntel, feed, "", errors.New(rep.FeedErrors[feed])))
+	}
+	return &rep, partial
 }
 
-// RunIntelStatus prints the age of the loaded vulnerability intelligence.
-func RunIntelStatus(ctx context.Context, g GlobalOptions) (nday.Freshness, error) {
+// RunIntelStatus prints the age of the loaded vulnerability intelligence. When a synced feed could not
+// be read, it returns the status with a *PartialAuditError.
+func RunIntelStatus(ctx context.Context, g GlobalOptions) (*nday.Freshness, error) {
 	_ = ctx
 	cfg, err := loadOptionalConfig(g)
 	if err != nil {
-		return nday.Freshness{}, err
+		return nil, err
 	}
 	db, cleanup, err := loadIntelDB(cfg)
 	if err != nil {
-		return nday.Freshness{}, err
+		return nil, err
 	}
 	defer cleanup()
 	fr := db.Freshness()
 	renderIntelStatus(g.stdout(), fr, g.nowUTC())
-	return fr, nil
+	if len(fr.FailedSources) > 0 {
+		return &fr, &PartialAuditError{Task: "intel status", Failed: fr.FailedSources}
+	}
+	return &fr, nil
 }
 
 // inventoryPackages lists distinct packages from host.package and repo.dependency facts in local state databases.
@@ -257,8 +274,16 @@ func renderIntelStatus(w io.Writer, fr nday.Freshness, now time.Time) {
 	for _, f := range fr.Feeds {
 		byName[f.Name] = f
 	}
+	failed := map[string]string{}
+	for _, f := range fr.FailedSources {
+		failed[f.ID] = f.Error
+	}
 	for _, name := range []string{"osv", "kev", "epss"} {
 		label := strings.ToUpper(name)
+		if msg := failed[name]; msg != "" {
+			_, _ = fmt.Fprintf(w, "  %-6s not read · %s · kyuu intel sync\n", label, msg)
+			continue
+		}
 		f, ok := byName[name]
 		if !ok {
 			_, _ = fmt.Fprintf(w, "  %-6s never synced\n", label)

@@ -45,18 +45,10 @@ func runADCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, 
 			runG.Stdout = io.Discard
 		}
 		res, err := app.RunADCheck(ctx, runG, opts)
-		if err != nil {
-			code := exitCodeForErr(err)
-			printOperationalErrorCode(*g, stderr, err, code)
-			return code
+		if len(res) == 0 {
+			return finishCmd[any](*g, stdout, stderr, nil, err)
 		}
-		if g.JSON {
-			if err := app.WriteJSON(stdout, res); err != nil {
-				printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
-				return app.ExitRuntimeError
-			}
-		}
-		return app.ExitOK
+		return finishCmd(*g, stdout, stderr, &res, err)
 	case "help":
 		printADTopicHelp(stdout)
 		return 0

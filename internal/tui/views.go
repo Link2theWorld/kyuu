@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/i18n"
 	"github.com/Link2theWorld/kyuu/internal/topology"
 	"github.com/Link2theWorld/kyuu/internal/ui"
 )
@@ -289,6 +290,7 @@ func (m *Model) renderOverview(width, height int) []linePair {
 		rows = append(rows, linePair{plain: banner, styled: m.Theme.StyleIntrusion(banner)})
 	}
 
+	rows = append(rows, m.coverageRows(width)...)
 	rows = append(rows, m.makeSectionTitle(" Zero Trust 6 Laws · "+m.Snap.ZeroTrust.Summary(), width))
 
 	// 6-segment bar + law rows.
@@ -316,7 +318,14 @@ func (m *Model) renderOverview(width, height int) []linePair {
 		return rows
 	}
 	if len(topFindings) == 0 {
-		rows = append(rows, m.makeMutedLine("  No active findings recorded.", width))
+		empty := "  No active findings recorded."
+		switch {
+		case !m.Snap.Audited:
+			empty = "  No audit results."
+		case len(m.Snap.FailedSources) > 0:
+			empty = "  No findings in what was checked."
+		}
+		rows = append(rows, m.makeMutedLine(empty, width))
 		return rows
 	}
 	for i := 0; i < len(topFindings) && i < rem; i++ {
@@ -324,6 +333,34 @@ func (m *Model) renderOverview(width, height int) []linePair {
 		line := fmt.Sprintf("  %-9s %-10s %-16s %s", f.Severity, safeCopy(f.ShortID(), "-"), truncPlain(safeCopy(f.Asset.Host, "-"), 16), safeCopy(f.Title, f.RuleID))
 		plain := fitPlain(line, width)
 		rows = append(rows, linePair{plain: plain, styled: m.Theme.StyleRisk(f.Severity, plain)})
+	}
+	return rows
+}
+
+// coverageRows lists what the last audit did not check, at most maxCoverageItems of each kind.
+func (m *Model) coverageRows(width int) []linePair {
+	const maxCoverageItems = 3
+	cat := i18n.Default()
+	var rows []linePair
+	add := func(text string) {
+		for _, line := range wrapText(ui.SanitizeCopy(text), width-2) {
+			p := fitPlain(" "+line, width)
+			rows = append(rows, linePair{plain: p, styled: m.Theme.StyleWarning(p, false)})
+		}
+	}
+	for i, f := range m.Snap.FailedSources {
+		if i == maxCoverageItems {
+			add(fmt.Sprintf("Source failed · +%d", len(m.Snap.FailedSources)-i))
+			break
+		}
+		add(cat.T(i18n.KeyAuditSourceFailed, f.Label(), f.Error))
+	}
+	for i, u := range m.Snap.Unread {
+		if i == maxCoverageItems {
+			add(fmt.Sprintf("Not read · +%d", len(m.Snap.Unread)-i))
+			break
+		}
+		add(cat.T(i18n.KeyAuditNotRead, u.TargetID, u.Part))
 	}
 	return rows
 }

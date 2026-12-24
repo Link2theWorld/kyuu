@@ -68,11 +68,13 @@ func init() {
 		}
 		setups = append(setups, s)
 	}
-	keysOnly(setup{name: "defaults", about: "sshd as installed", variant: "sshd_config.d"})
+	const reload = "\nsystemctl reload ssh 2>/dev/null || systemctl reload sshd\n"
+	keysOnly(setup{name: "defaults", about: "sshd as installed"})
 	keysOnly(setup{name: "cloud-init", about: "PasswordAuthentication yes in 50-cloud-init.conf", variant: "sshd_config.d",
+		skip: map[string]string{"rocky-8": "sshd of Rocky Linux 8 reads no sshd_config.d"},
 		make: func(h *host) {
-			h.root(`echo 'PasswordAuthentication yes' > /etc/ssh/sshd_config.d/50-cloud-init.conf; systemctl reload ssh 2>/dev/null || systemctl reload sshd
-				useradd -m -s /bin/bash web && echo 'web:lab-only-web' | chpasswd`)
+			h.root(`echo 'PasswordAuthentication yes' > /etc/ssh/sshd_config.d/50-cloud-init.conf
+				useradd -m -s /bin/bash web && echo 'web:lab-only-web' | chpasswd` + reload)
 		},
 		before: func(h *host, plan core.RemediationPlan) {
 			tryTheKey(h, plan)
@@ -81,12 +83,21 @@ func init() {
 			}
 		}})
 	keysOnly(setup{name: "no-include", about: "sshd_config without Include", variant: "sshd_config",
+		make: func(h *host) { h.root("sed -i '/^Include/d' /etc/ssh/sshd_config" + reload) }})
+	keysOnly(setup{name: "pam", about: "PasswordAuthentication no, and PAM still asks for the password", variant: "sshd_config",
 		make: func(h *host) {
-			h.root(`sed -i '/^Include/d' /etc/ssh/sshd_config; systemctl reload ssh 2>/dev/null || systemctl reload sshd`)
+			h.root("sed -i '1i PasswordAuthentication no\\nChallengeResponseAuthentication yes' /etc/ssh/sshd_config" + reload)
 		}})
-	keysOnly(setup{name: "unconfirmed", about: "sshd as installed, and nobody confirms the change", variant: "sshd_config.d", patient: true})
-	keysOnly(setup{name: "root-only", about: "root logs in, sudo is not installed", variant: "sshd_config.d", base: rootOnly})
-	keysOnly(setup{name: "no-key", about: "nobody has a key", withheld: "need_key", variant: "sshd_config.d",
+	// The fix would turn off the code too, and then nobody gets in.
+	keysOnly(setup{name: "key-and-code", about: "AuthenticationMethods: a key and a code, or the password", withheld: "auth_methods",
+		make: func(h *host) {
+			h.root("sed -i '1i AuthenticationMethods publickey,keyboard-interactive password' /etc/ssh/sshd_config\n" +
+				"printf 'Match User kyuu-ro\\nAuthenticationMethods publickey\\n' >> /etc/ssh/sshd_config" + reload)
+			h.key = ""
+		}})
+	keysOnly(setup{name: "unconfirmed", about: "sshd as installed, and nobody confirms the change", patient: true})
+	keysOnly(setup{name: "root-only", about: "root logs in, sudo is not installed", base: rootOnly})
+	keysOnly(setup{name: "no-key", about: "nobody has a key", withheld: "need_key",
 		make: func(h *host) { h.root("rm /home/" + adminUser + "/.ssh/authorized_keys"); h.key = "" },
 		resolve: func(h *host, n core.PlanNote) {
 			defer lock(h.lab.id + "-laptop-key")() // all hosts of a lab share the laptop
@@ -102,9 +113,9 @@ func rootOnly(h *host) {
 		install -d -m 700 /root/.ssh && mv /home/%[1]s/.ssh/authorized_keys /root/.ssh/authorized_keys && chown root:root /root/.ssh/authorized_keys
 		echo 'PS1="%[3]s"' >> /root/.bashrc
 		echo 'root:%[2]s' | chpasswd && userdel -r %[1]s 2>/dev/null
-		echo 'PermitRootLogin yes' > /etc/ssh/sshd_config.d/01-permitrootlogin.conf
+		sed -i '1i PermitRootLogin yes' /etc/ssh/sshd_config
 		systemctl reload ssh 2>/dev/null || systemctl reload sshd
-		if command -v apt-get >/dev/null; then SUDO_FORCE_REMOVE=yes apt-get purge -y -qq sudo >/dev/null 2>&1; else rpm -e --nodeps sudo; fi
+		if command -v apt-get >/dev/null; then SUDO_FORCE_REMOVE=yes apt-get purge -y -qq '^sudo' >/dev/null 2>&1; else rpm -e --nodeps sudo; fi
 		! command -v sudo`, adminUser, adminPassword, prompt))
 }
 
