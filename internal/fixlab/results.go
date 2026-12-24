@@ -74,7 +74,8 @@ type Result struct {
 func (r *Result) writtenFor(f core.Finding, facts []core.Fact) {
 	r.Finding = &core.Finding{
 		RuleID: f.RuleID, Asset: f.Asset, Vuln: f.Vuln, Evidence: f.Evidence,
-		Remediation: core.RemediationPlan{TemplateID: f.Remediation.TemplateID, Params: f.Remediation.Params},
+		Reachability: core.Reachability{Level: f.Reachability.Level},
+		Remediation:  core.RemediationPlan{TemplateID: f.Remediation.TemplateID, Params: f.Remediation.Params},
 	}
 	if r.Host = remediation.Hosts(facts)[f.Asset.Host]; r.Host != nil {
 		// Most accounts are those of the distribution, which nobody can use.
