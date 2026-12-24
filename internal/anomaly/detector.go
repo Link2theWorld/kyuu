@@ -964,6 +964,7 @@ func BuildEvidenceBundle(events []AnomalyEvent, now time.Time) AnomalyEvidenceBu
 		LastSeen:       lastSeen.UTC(),
 		Summary:        summary,
 		Events:         copiedEvents,
+		AskFirst:       !slices.ContainsFunc(events, func(ev AnomalyEvent) bool { return ev.Source != SourceTrapExternal }),
 	}
 }
 

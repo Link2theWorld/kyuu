@@ -302,7 +302,7 @@ func (c *WakeController) Submit(ctx context.Context, ev AnomalyEvent) WakeDecisi
 			waiting++
 		}
 	}
-	suppressed, reason := DecisionSuppressedCooldown, c.checkCooldownLocked(client, key, ev.Category, ev.Severity, ev.Signals, now)
+	suppressed, reason := DecisionSuppressedCooldown, c.checkCooldownLocked(client, key, ev.Category, weigh(ev.Severity, ev.Source == SourceTrapExternal), ev.Signals, now)
 	if reason == "" {
 		c.pruneAttacksLocked(now)
 		suppressed, reason = DecisionSuppressedRateLimit, c.checkLimitLocked(attack, client, waiting, urgencyOf(ev.Severity, ev.Signals, ev))
@@ -590,7 +590,8 @@ func (c *WakeController) admitAndQueueBundle(bundle *AnomalyEvidenceBundle, now 
 	client := soleClient(bundle.SourceIPs)
 	key := attackKey(bundle.TargetID, bundle.Category, bundle.Signals)
 	urgent := urgencyOf(bundle.Severity, bundle.Signals, bundle.Events...)
-	suppressed, reason := DecisionSuppressedCooldown, c.checkCooldownLocked(client, bundle.Signature, bundle.Category, bundle.Severity, bundle.Signals, now)
+	weight := weigh(bundle.Severity, bundle.AskFirst)
+	suppressed, reason := DecisionSuppressedCooldown, c.checkCooldownLocked(client, bundle.Signature, bundle.Category, weight, bundle.Signals, now)
 	if reason == "" {
 		suppressed, reason = DecisionSuppressedRateLimit, c.checkLimitLocked(key, client, 0, urgent)
 	}
@@ -619,14 +620,13 @@ func (c *WakeController) admitAndQueueBundle(bundle *AnomalyEvidenceBundle, now 
 
 	// Admit wakeup: record the cooldown and the attack only after queue acceptance.
 	if c.policy.Cooldown > 0 {
-		severity := bundle.Severity.Weight()
 		if bundle.Signature != "" {
-			c.beginCooldownLocked("sig:"+bundle.Signature, severity, now)
+			c.beginCooldownLocked("sig:"+bundle.Signature, weight, now)
 		}
 		if client != "" {
-			c.beginCooldownLocked("ip:"+client, severity, now)
+			c.beginCooldownLocked("ip:"+client, weight, now)
 			if outcomeSignal(bundle.Signals) {
-				c.beginCooldownLocked("outcome:"+client, severity, now)
+				c.beginCooldownLocked("outcome:"+client, weight, now)
 			}
 		}
 	}
@@ -741,21 +741,30 @@ func (c *WakeController) pruneCooldownsLocked(now time.Time) {
 // cooldown holds back further wakes for one source or signature, unless they are worse than the one that began it.
 // Each wake that follows within maxCooldown of its end doubles it.
 type cooldown struct {
-	until    time.Time
-	length   time.Duration
-	severity int
+	until  time.Time
+	length time.Duration
+	weight int
 }
 
-func (cd cooldown) holds(severity int, now time.Time) bool {
-	return now.Before(cd.until) && severity <= cd.severity
+// weigh orders wakes by how much they say about a source. One that only asks a person says less than one of the same
+// severity that KYUU acts on.
+func weigh(severity core.RiskLevel, askFirst bool) int {
+	if askFirst {
+		return 2*severity.Weight() - 1
+	}
+	return 2 * severity.Weight()
 }
 
-func (c *WakeController) beginCooldownLocked(key string, severity int, now time.Time) {
+func (cd cooldown) holds(weight int, now time.Time) bool {
+	return now.Before(cd.until) && weight <= cd.weight
+}
+
+func (c *WakeController) beginCooldownLocked(key string, weight int, now time.Time) {
 	length := c.policy.Cooldown
-	if last, again := c.cooldowns[key]; again && severity <= last.severity {
+	if last, again := c.cooldowns[key]; again && weight <= last.weight {
 		length = max(length, min(2*last.length, maxCooldown))
 	}
-	c.recordCooldownLocked(key, cooldown{now.Add(length), length, severity}, now)
+	c.recordCooldownLocked(key, cooldown{now.Add(length), length, weight}, now)
 }
 
 func (c *WakeController) recordCooldownLocked(key string, cd cooldown, now time.Time) {
@@ -793,7 +802,7 @@ func outcomeSignal(signals []string) bool {
 	return false
 }
 
-func (c *WakeController) checkCooldownLocked(client, signature string, category ThreatCategory, severity core.RiskLevel, signals []string, now time.Time) string {
+func (c *WakeController) checkCooldownLocked(client, signature string, category ThreatCategory, weight int, signals []string, now time.Time) string {
 	if c.policy.Cooldown <= 0 {
 		return ""
 	}
@@ -802,11 +811,11 @@ func (c *WakeController) checkCooldownLocked(client, signature string, category 
 			return ""
 		}
 	}
-	if cd := c.cooldowns["sig:"+signature]; signature != "" && cd.holds(severity.Weight(), now) {
+	if cd := c.cooldowns["sig:"+signature]; signature != "" && cd.holds(weight, now) {
 		return fmt.Sprintf("signature cooldown active until %s", cd.until.UTC().Format(time.RFC3339))
 	}
 	for _, key := range []string{"ip:" + client, "ip:" + client + " " + string(category)} {
-		if cd := c.cooldowns[key]; client != "" && cd.holds(severity.Weight(), now) {
+		if cd := c.cooldowns[key]; client != "" && cd.holds(weight, now) {
 			return fmt.Sprintf("source %s cooldown active until %s", client, cd.until.UTC().Format(time.RFC3339))
 		}
 	}

@@ -209,7 +209,7 @@ func ollamaInPrivateNetwork() setup {
 			h.root(fmt.Sprintf(`
 				cp "$(readlink -f "$(command -v python3)")" /usr/local/bin/ollama
 				install -d /srv/ollama && echo 'Ollama is running' > /srv/ollama/index.html
-				printf '[Unit]\nDescription=Ollama Service\nAfter=network-online.target\n[Service]\nExecStart=/usr/local/bin/ollama -m http.server -b %[1]s -d /srv/ollama 11434\nRestart=always\nRestartSec=3\n[Install]\nWantedBy=default.target\n' \
+				printf '[Unit]\nDescription=Ollama Service\nAfter=network-online.target\n[Service]\nWorkingDirectory=/srv/ollama\nExecStart=/usr/local/bin/ollama -m http.server -b %[1]s 11434\nRestart=always\nRestartSec=3\n[Install]\nWantedBy=default.target\n' \
 					> /etc/systemd/system/ollama.service
 				systemctl enable -q --now ollama`, h.lan))
 			h.wait("the service to start", time.Minute, func() error { return ollama.answers(h.tryRoot, h.lan) })
