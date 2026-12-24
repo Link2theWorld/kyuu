@@ -11,9 +11,9 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
-const (
-	needsUFW       = "Red Hat systems use firewalld"
-	needsFirewalld = "Debian and Ubuntu use ufw"
+var (
+	noUFW       = map[string]string{"dnf": "Red Hat systems use firewalld"}
+	noFirewalld = map[string]string{"apt": "Debian and Ubuntu use ufw"}
 )
 
 func init() {
@@ -23,7 +23,6 @@ func init() {
 		s.closes = []string{fromStranger + " 22", fromStranger6 + " 22"}
 		setups = append(setups, s)
 	}
-	noUFW, noFirewalld := map[string]string{"dnf": needsUFW}, map[string]string{"apt": needsFirewalld}
 
 	// Without a tunnel there is nothing to run: the commands would lock the administrator out.
 	ssh(setup{name: "ufw-port", about: "ufw allow 22/tcp, no tunnel", skip: noUFW, make: ufw("allow 22/tcp"), withheld: "need_tunnel"})

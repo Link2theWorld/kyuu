@@ -17,15 +17,19 @@ type service struct {
 	port int
 	rule string
 	ask  string
+	udp  string // ask over UDP, on the same port
+	also []int  // more ports for its owner
+	// panel says that its page gives the owner a shell, so he may have no other way in.
+	panel bool
 }
 
 var (
-	redis     = service{6379, "zt02.public_database", `timeout 5 redis-cli -h "$HOST" ping | grep -q PONG`}
-	postgres  = service{5432, "zt02.public_database", `pg_isready -q -t 3 -h "$HOST"`}
-	mariadb   = service{3306, "zt02.public_database", `mysqladmin --skip-ssl --connect-timeout=3 -h "$HOST" -u app -plab ping | grep -q alive`}
-	portainer = service{9443, "zt02.public_management_panel", web("https", 9443, "/api/system/status", "Version")}
-	ollama    = service{11434, "zt02.ai_service_config", web("http", 11434, "/", "Ollama is running")}
-	origin    = service{8443, "network.nonstandard_origin_api_exposed", web("http", 8443, "/", "nginx")}
+	redis     = service{port: 6379, rule: "zt02.public_database", ask: `timeout 5 redis-cli -h "$HOST" ping | grep -q PONG`}
+	postgres  = service{port: 5432, rule: "zt02.public_database", ask: `pg_isready -q -t 3 -h "$HOST"`}
+	mariadb   = service{port: 3306, rule: "zt02.public_database", ask: `mysqladmin --skip-ssl --connect-timeout=3 -h "$HOST" -u app -plab ping | grep -q alive`}
+	portainer = service{port: 9443, rule: "zt02.public_management_panel", ask: web("https", 9443, "/api/system/status", "Version"), also: []int{8000}, panel: true}
+	ollama    = service{port: 11434, rule: "zt02.ai_service_config", ask: web("http", 11434, "/", "Ollama is running")}
+	origin    = service{port: 8443, rule: "network.nonstandard_origin_api_exposed", ask: web("http", 8443, "/", "nginx")}
 )
 
 // web is a script that succeeds when a page holds text.
@@ -33,56 +37,82 @@ func web(scheme string, port int, path, text string) string {
 	return fmt.Sprintf(`case "$HOST" in *:*) HOST="[$HOST]";; esac; curl -sk --max-time 5 "%s://$HOST:%d%s" | grep -q '%s'`, scheme, port, path, text)
 }
 
-func (s service) at(addr string) string { return "HOST=" + addr + "; " + s.ask }
+// asks returns the scripts that ask the service at an address.
+func (s service) asks(addr string) []string {
+	out := []string{"HOST=" + addr + "; " + s.ask}
+	if s.udp != "" {
+		out = append(out, "HOST="+addr+"; "+s.udp)
+	}
+	return out
+}
 
-func init() {
-	noUFW, noFirewalld := map[string]string{"dnf": needsUFW}, map[string]string{"apt": needsFirewalld}
-	port := func(s setup, svc service, make ...func(h *host)) {
-		s.template, s.rule, s.asset = remediation.TemplateZT02ClosePort, svc.rule, fmt.Sprintf(":tcp:%d", svc.port)
-		s.make = func(h *host) {
-			for _, m := range make {
-				m(h)
-			}
-			h.wait("the service to start", time.Minute, func() error { _, err := h.tryRoot(svc.at("127.0.0.1")); return err })
-		}
-		s.attack = func(h *host) error {
-			_, err := h.stranger(svc.at(`"$V4"`))
-			if err != nil {
-				_, err = h.stranger(svc.at(`"$V6"`))
-			}
+// answers checks that the service answers all it is asked, on the machine that try runs scripts on.
+func (s service) answers(try func(script string) (string, error), addr string) error {
+	for _, ask := range s.asks(addr) {
+		if _, err := try(ask); err != nil {
 			return err
 		}
-		s.closes = []string{fmt.Sprintf("%s %d", fromStranger, svc.port), fmt.Sprintf("%s %d", fromStranger6, svc.port)}
-		more := s.works
-		s.works = func(h *host) error {
-			if _, err := h.tryRoot(svc.at("127.0.0.1")); err != nil {
-				return fmt.Errorf("on the host: %w", err)
-			}
-			if h.lan != "" {
-				if _, err := h.neighbour(svc.at(h.lan)); err != nil {
-					return fmt.Errorf("from the private network: %w", err)
-				}
-			}
-			if h.tunnel != "" {
-				if _, err := h.tryLaptop(svc.at(h.tunnel)); err != nil {
-					return fmt.Errorf("over the tunnel: %w", err)
-				}
-			}
-			if more != nil {
-				return more(h)
-			}
-			return nil
-		}
-		after := s.after
-		s.after = func(h *host, plan core.RemediationPlan) {
-			overSSH(h, plan, svc)
-			if after != nil {
-				after(h, plan)
-			}
-		}
-		setups = append(setups, s)
 	}
+	return nil
+}
 
+// port adds a setup for closing the port of a service, which make sets up.
+func port(s setup, svc service, make ...func(h *host)) {
+	s.template, s.rule, s.asset = remediation.TemplateZT02ClosePort, svc.rule, fmt.Sprintf(":tcp:%d", svc.port)
+	s.make = func(h *host) {
+		for _, m := range make {
+			m(h)
+		}
+		h.wait("the service to start", time.Minute, func() error { return svc.answers(h.tryRoot, "127.0.0.1") })
+	}
+	s.attack = func(h *host) error {
+		var err error
+		for _, addr := range slices.DeleteFunc([]string{h.v4, h.v6}, func(a string) bool { return a == "" }) {
+			for _, ask := range svc.asks(addr) {
+				if _, err = h.stranger(ask); err == nil {
+					return nil
+				}
+			}
+		}
+		return err
+	}
+	for _, p := range append([]int{svc.port}, svc.also...) {
+		s.closes = append(s.closes, fmt.Sprintf("%s %d", fromStranger, p), fmt.Sprintf("%s %d", fromStranger6, p))
+	}
+	more := s.works
+	s.works = func(h *host) error {
+		if err := svc.answers(h.tryRoot, "127.0.0.1"); err != nil {
+			return fmt.Errorf("on the host: %w", err)
+		}
+		if h.lan != "" {
+			if err := svc.answers(h.neighbour, h.lan); err != nil {
+				return fmt.Errorf("from the private network: %w", err)
+			}
+		}
+		if h.tunnel != "" {
+			if err := svc.answers(h.tryLaptop, h.tunnel); err != nil {
+				return fmt.Errorf("over the tunnel: %w", err)
+			}
+		}
+		if more != nil {
+			return more(h)
+		}
+		return nil
+	}
+	if svc.panel {
+		s.before = func(h *host, plan core.RemediationPlan) { overSSH(h, plan, svc) }
+	}
+	after := s.after
+	s.after = func(h *host, plan core.RemediationPlan) {
+		overSSH(h, plan, svc)
+		if after != nil {
+			after(h, plan)
+		}
+	}
+	setups = append(setups, s)
+}
+
+func init() {
 	port(setup{name: "redis-ufw", about: "Redis package, ufw allow 6379/tcp", skip: noUFW, variant: "ufw", private: true},
 		redis, redisPackage, wireGuardLater(ufw("allow OpenSSH", "allow 6379/tcp")))
 	port(setup{name: "redis-firewalld", about: "Redis package, port 6379/tcp in firewalld", skip: noFirewalld, variant: "firewalld", private: true},
@@ -174,10 +204,10 @@ func ollamaInPrivateNetwork() setup {
 				printf '[Unit]\nDescription=Ollama Service\nAfter=network-online.target\n[Service]\nExecStart=/usr/local/bin/ollama -m http.server -b %[1]s -d /srv/ollama 11434\nRestart=always\nRestartSec=3\n[Install]\nWantedBy=default.target\n' \
 					> /etc/systemd/system/ollama.service
 				systemctl enable -q --now ollama`, h.lan))
-			h.wait("the service to start", time.Minute, func() error { _, err := h.tryRoot(ollama.at(h.lan)); return err })
+			h.wait("the service to start", time.Minute, func() error { return ollama.answers(h.tryRoot, h.lan) })
 		},
-		attack: func(h *host) error { _, err := h.neighbour(ollama.at(h.lan)); return err },
-		works:  func(h *host) error { _, err := h.tryRoot(ollama.at(h.lan)); return err },
+		attack: func(h *host) error { return ollama.answers(h.neighbour, h.lan) },
+		works:  func(h *host) error { return ollama.answers(h.tryRoot, h.lan) },
 		after:  func(h *host, plan core.RemediationPlan) { overSSH(h, plan, ollama) },
 	}
 }
@@ -196,7 +226,7 @@ func nftablesService(h *host) {
 func reloadNFTables(h *host, _ core.RemediationPlan) {
 	for _, how := range []string{"reload", "restart"} {
 		h.root("systemctl " + how + " nftables")
-		if _, err := h.stranger(redis.at(`"$V4"`)); err == nil {
+		if err := redis.answers(h.stranger, h.v4); err == nil {
 			h.t.Fatalf("a stranger can do it again after systemctl %s nftables", how)
 		}
 	}
@@ -259,21 +289,27 @@ func betweenContainers(h *host) error {
 	return nil
 }
 
-// overSSH types the command that the plan gives for using the port from the administrator's computer.
+// overSSH types the command that the plan gives for using the port from the administrator's computer. For a panel the plan
+// gives it before the change.
 func overSSH(h *host, plan core.RemediationPlan, svc service) {
 	h.t.Helper()
-	i := slices.IndexFunc(plan.After, func(n core.PlanNote) bool { return n.Code == "over_ssh" })
+	notes, code := plan.After, "over_ssh"
+	if svc.panel {
+		notes, code = plan.Before, "only_over_ssh"
+	}
+	i := slices.IndexFunc(notes, func(n core.PlanNote) bool { return n.Code == code })
 	if i < 0 {
-		h.t.Fatalf("the plan does not say how to go on using the port: %+v", plan.After)
+		h.t.Fatalf("the plan does not say how to go on using the port: %+v", notes)
 	}
 	defer lock(fmt.Sprintf("%s-port-%d", h.lab.id, svc.port))() // of the laptop, which all hosts share
-	command, ok := strings.CutPrefix(plan.After[i].Args["command"], "ssh ")
+	command, ok := strings.CutPrefix(notes[i].Args["command"], "ssh ")
 	if !ok || !strings.Contains(command, "<user>@") {
-		h.t.Fatalf("not a command: %+v", plan.After[i])
+		h.t.Fatalf("not a command: %+v", notes[i])
 	}
 	options := strings.Join(slices.DeleteFunc(h.sshArgs(""), func(a string) bool { return a == h.user+"@" }), " ")
 	h.laptop(fmt.Sprintf(`
 		ssh %s -o ExitOnForwardFailure=yes -N %s & trap "kill $!" EXIT
+		HOST=127.0.0.1
 		for i in 1 2 3 4 5 6 7 8 9 10; do if ( %s ) 2>/dev/null; then exit 0; fi; sleep 0.5; done; exit 1`,
-		options, strings.Replace(command, "<user>", h.user, 1), svc.at("127.0.0.1")))
+		options, strings.Replace(command, "<user>", h.user, 1), svc.ask))
 }

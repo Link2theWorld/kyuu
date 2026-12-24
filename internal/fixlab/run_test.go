@@ -23,6 +23,7 @@ type setup struct {
 	// skip says why the setup does not exist on a system, by system ID or by its recipe: "apt", "dnf".
 	skip    map[string]string
 	private bool // the host has a second interface in a private network
+	cloud   bool // the host has only a private address, to which its provider translates the public one
 
 	// base changes the system before kyuu is connected to it, and make sets up the problem afterwards.
 	base func(h *host)

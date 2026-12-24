@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -39,6 +40,7 @@ type host struct {
 	v4     string
 	v6     string
 	lan    string // address in the private network, "" without one
+	gate   string // address in the private network of the machine that translates the public one, see translate
 	tunnel string // address in the VPN of the administrator, "" without one
 	rejoin func() // connects the laptop to the tunnel again
 	login  string // address the administrator logs in to
@@ -70,13 +72,22 @@ func (l *lab) startHost(t *testing.T, sys System, s setup) *host {
 		at, release = lockOneOf("address", 200)
 		t.Cleanup(release)
 		h.v4, h.v6 = fmt.Sprintf("203.0.113.%d", 50+at), fmt.Sprintf("2001:db8:113::1:%x", 50+at)
-		_, err := docker(nil, "run", "-d", "--name", h.name, "--hostname", "web", "--network", wanName, "--ip", h.v4, "--ip6", h.v6,
-			"--privileged", "--cgroupns=private", "--tmpfs", "/run", "--tmpfs", "/run/lock", "--tmpfs", "/tmp",
-			"-v", "/var/lib/docker", "-v", "/var/lib/containerd", "-v", "/var/lib/containers", image)
+		network := []string{"--network", wanName, "--ip", h.v4, "--ip6", h.v6}
+		var err error
+		if s.cloud {
+			h.lan, h.v6 = fmt.Sprintf("10.77.1.%d", 50+at), ""
+			network = []string{"--network", lanName, "--ip", h.lan}
+			err = h.translate(image)
+		}
+		if err == nil {
+			_, err = docker(nil, slices.Concat([]string{"run", "-d", "--name", h.name, "--hostname", "web"}, network, []string{
+				"--privileged", "--cgroupns=private", "--tmpfs", "/run", "--tmpfs", "/run/lock", "--tmpfs", "/tmp",
+				"-v", "/var/lib/docker", "-v", "/var/lib/containerd", "-v", "/var/lib/containers", image})...)
+		}
 		if err == nil {
 			break
 		}
-		_, _ = docker(nil, "rm", "-fv", h.name)
+		h.remove()
 		if !strings.Contains(err.Error(), "Address already in use") { // by a server that FIXLAB_KEEP left behind
 			t.Fatal(err)
 		}
@@ -87,7 +98,7 @@ func (l *lab) startHost(t *testing.T, sys System, s setup) *host {
 			t.Logf("kept %s (administrator: %s, stranger: %s)", h.name, l.admin, l.outer)
 			return
 		}
-		_, _ = docker(nil, "rm", "-fv", h.name)
+		h.remove()
 	})
 	if s.private {
 		h.lan = fmt.Sprintf("10.77.1.%d", 50+at)
@@ -140,8 +151,34 @@ func (h *host) booted() {
 		}
 		return nil
 	})
+	if h.gate != "" {
+		h.root("ip route replace default via " + h.gate)
+		return
+	}
 	h.root(fmt.Sprintf("ip route replace default via %s; ip -6 route replace default via %s", h.lab.via4, h.lab.via6))
 }
+
+// translate starts the machine of a provider that has the public address of the host and passes everything on to the
+// private one.
+func (h *host) translate(image string) error {
+	name := h.name + "-gate"
+	if _, err := docker(nil, "run", "-d", "--name", name, "--network", wanName, "--ip", h.v4, "--cap-add", "NET_ADMIN",
+		"--sysctl", "net.ipv4.ip_forward=1", image, "sleep", "infinity"); err != nil {
+		return err
+	}
+	if _, err := docker(nil, "network", "connect", lanName, name); err != nil {
+		return err
+	}
+	h.gate, _ = addresses(name, lanName)
+	_, err := docker(nil, "exec", name, "sh", "-ec", fmt.Sprintf(`ip route replace default via %[1]s
+		nft 'table ip cloud {
+			chain in { type nat hook prerouting priority -100; ip daddr %[2]s dnat to %[3]s; }
+			chain out { type nat hook postrouting priority 100; ip saddr %[3]s oifname eth0 snat to %[2]s; }
+		}' `, h.lab.via4, h.v4, h.lan))
+	return err
+}
+
+func (h *host) remove() { _, _ = docker(nil, "rm", "-fv", h.name, h.name+"-gate") }
 
 // restart boots the host again. Rules and services that are not set up to survive a boot are gone.
 func (h *host) restart() {

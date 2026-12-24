@@ -15,10 +15,10 @@ RUN . /etc/os-release \
  && echo "deb [signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${ID} ${VERSION_CODENAME} stable" > /etc/apt/sources.list.d/docker.list \
  && apt-get update -qq \
  && apt-get install -y -qq --no-install-recommends docker-ce docker-ce-cli containerd.io docker-compose-plugin
-RUN apt-get install -y -qq --no-install-recommends redis-server postgresql mariadb-server nginx-light \
+RUN apt-get install -y -qq --no-install-recommends redis-server memcached postgresql mariadb-server nginx-light \
  && rm -f /usr/sbin/policy-rc.d
 # systemctl stops at the first unit it does not know, so the units go one by one.
-RUN for u in docker.service docker.socket containerd.service redis-server.service postgresql.service mariadb.service nginx.service nftables.service; do \
+RUN for u in docker.service docker.socket containerd.service redis-server.service memcached.service postgresql.service mariadb.service nginx.service nftables.service; do \
       systemctl disable "$u" 2>/dev/null || true; done; \
     for u in getty.target console-getty.service systemd-logind.service systemd-udevd.service systemd-resolved.service \
       apt-daily.timer apt-daily-upgrade.timer motd-news.timer e2scrub_all.timer fstrim.timer dpkg-db-backup.timer man-db.timer; do \

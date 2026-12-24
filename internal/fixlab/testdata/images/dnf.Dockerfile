@@ -9,9 +9,9 @@ RUN dnf config-manager --add-repo https://download.docker.com/linux/centos/docke
  && dnf -y -q install --setopt=install_weak_deps=False docker-ce docker-ce-cli containerd.io docker-compose-plugin
 # Red Hat 10 ships Valkey in place of Redis.
 RUN (dnf -y -q install --setopt=install_weak_deps=False redis || dnf -y -q install --setopt=install_weak_deps=False valkey) \
- && dnf -y -q install --setopt=install_weak_deps=False postgresql-server mariadb-server nginx podman
+ && dnf -y -q install --setopt=install_weak_deps=False memcached postgresql-server mariadb-server nginx podman
 # systemctl stops at the first unit it does not know, so the units go one by one.
-RUN for u in docker.service docker.socket containerd.service redis.service valkey.service postgresql.service mariadb.service nginx.service \
+RUN for u in docker.service docker.socket containerd.service redis.service valkey.service memcached.service postgresql.service mariadb.service nginx.service \
       firewalld.service nftables.service podman.socket; do systemctl disable "$u" 2>/dev/null || true; done; \
     for u in getty.target console-getty.service systemd-logind.service systemd-udevd.service systemd-resolved.service dnf-makecache.timer; do \
       systemctl mask "$u" 2>/dev/null || true; done; \
