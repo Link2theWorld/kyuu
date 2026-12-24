@@ -150,5 +150,8 @@
     }
   ],
   "tunnels": [],
-  "containers": []
+  "containers": [],
+  "facts": [
+    {"kind": "host.services", "data": {"init": "systemd", "sudoers_dir": true}}
+  ]
 }

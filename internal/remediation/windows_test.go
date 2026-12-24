@@ -33,14 +33,10 @@ func TestWindowsFindingsGetPowerShellCommands(t *testing.T) {
 		t.Fatalf("a path that is unsafe in PowerShell must leave only the notes: %+v", unsafe)
 	}
 
-	acct := render("identity.legacy_account_naming", core.Asset{Type: "user", Name: "svc-backup"},
-		map[string]any{"username": "svc-backup", "platform": "windows"})
-	if len(acct.Commands) != 1 || acct.Commands[0] != "Disable-LocalUser -Name 'svc-backup'" {
+	acct := remediation.AttachRemediations(nil,
+		[]core.Finding{{RuleID: "identity.legacy_account_naming", Asset: core.Asset{Type: "user", Host: "web", Name: "svc-backup"}}},
+		[]core.Fact{hostFact("host.meta", "web", map[string]any{"os_id": core.PlatformWindows})})[0].Remediation
+	if strings.Join(acct.Commands, "\n") != "Disable-LocalUser -Name 'svc-backup'" || strings.Join(acct.Undo, "\n") != "Enable-LocalUser -Name 'svc-backup'" {
 		t.Fatalf("windows legacy account: %+v", acct)
-	}
-
-	linux := render("identity.legacy_account_naming", core.Asset{Type: "user", Name: "svc-backup"}, map[string]any{"username": "svc-backup"})
-	if len(linux.Commands) == 0 || !strings.Contains(linux.Commands[0], "usermod") {
-		t.Fatalf("linux legacy account: %+v", linux)
 	}
 }

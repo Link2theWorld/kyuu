@@ -3,6 +3,7 @@ package collectors
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,7 +52,8 @@ func TestOnlyLocalLiveRootRunsCommands(t *testing.T) {
 	record := "echo \"$0 $*\" >> '" + ran + "'\n"
 	useSystemCommands(t, map[string]string{
 		"sh": "echo \"$0 $3 $4\" >> '" + ran + "'\ncat <<'OUT'\n===KYUU_META===\ncollector=2\n===KYUU_SECTION:listening_sockets===\n" + liveSSOutput +
-			"===KYUU_SECTION:firewall===\n[iptables -S]\n-P INPUT DROP\n-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT\n===KYUU_END===\nOUT\n",
+			"===KYUU_SECTION:firewall===\n[iptables -S]\n-P INPUT DROP\n-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT\n" +
+			"===KYUU_SECTION:authorized_keys===\n[user=root path=/etc/ssh/keys/root attr=ia dir_attr=i]\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP77ie20nBdOCQBh5k9PC2fR0OkibfdCK49T3kAcIQEB a@example.com\n===KYUU_END===\nOUT\n",
 		"lastlog": record, "rpm": record,
 	})
 	reg := core.NewRegistry()
@@ -78,10 +80,17 @@ func TestOnlyLocalLiveRootRunsCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(ran)
+	var keys []string
 	for _, f := range facts {
 		if f.Kind == FactHostSocket && f.Data["firewall_allowed"] != false {
 			t.Errorf("the firewall blocks 5432: %v", f.Data)
 		}
+		if f.Kind == FactHostAuthKey {
+			keys = append(keys, fmt.Sprint(f.Data["path"], " ", f.Data["file_attributes"], " ", f.Data["dir_attributes"]))
+		}
+	}
+	if !reflect.DeepEqual(keys, []string{"/etc/ssh/keys/root ia i"}) {
+		t.Errorf("keys: %v", keys)
 	}
 	if !strings.Contains(string(raw), "/sh kyuu-readonly-collect.sh --live\n") ||
 		!reflect.DeepEqual(socketPorts(facts), []int{5432}) || core.SocketsUncollected(facts[0]) {

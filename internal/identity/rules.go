@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -120,8 +121,8 @@ type userRecord struct {
 	interactiveShell  bool
 	forcedCommandOnly bool
 	nopasswd          bool
+	sudoAll           bool
 	sudoersFile       string
-	sudoCommands      []string
 	lastLoginAt       string
 	inactiveDays      *int
 	historyDays       *int
@@ -221,6 +222,52 @@ type hostIdentityIndex struct {
 	orphanMap map[string]map[string][]authKeyRecord
 	// unverified holds keys that could not be judged because no trust baseline exists (targetID -> keys).
 	unverified map[string][]authKeyRecord
+	hosts      map[string]*remediation.Host
+}
+
+// unknownKeys returns the fingerprints of the keys on a host that nobody registered.
+func (idx hostIdentityIndex) unknownKeys(targetID string) []string {
+	var out []string
+	for _, keys := range idx.orphanMap[targetID] {
+		for _, k := range keys {
+			if k.fingerprint != "" {
+				out = append(out, k.fingerprint)
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// unneeded returns the accounts of a host that a fix may disable: they are not expired yet, no other rule here
+// reports them, kyuu does not log in with them, and another administrator can log in.
+func (idx hostIdentityIndex) unneeded(eval core.EvalContext, targetID string) []*userRecord {
+	h := idx.hosts[targetID]
+	if h == nil {
+		return nil
+	}
+	var out []*userRecord
+	for _, name := range sortedUsernames(idx.users[targetID]) {
+		u, a := idx.users[targetID][name], h.Account(name)
+		if a == nil || a.Expired || u.uid == 0 || name == "root" || u.nopasswd || len(idx.orphanMap[targetID][name]) > 0 ||
+			isRestrictedCollectorAccount(*u, eval.Config) {
+			continue
+		}
+		if eval.Config != nil && slices.ContainsFunc(eval.Config.Targets, func(t core.TargetConfig) bool { return t.ID == targetID && t.SSHUser == name }) {
+			continue
+		}
+		// Who gets in is only known with the settings of sshd.
+		if a.Admin && h.SSHD != nil && len(h.AdminsBesides(name, idx.unknownKeys(targetID))) == 0 {
+			continue
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
+// takesPassword reports whether somebody who knows or guesses a password gets a shell with the account.
+func (idx hostIdentityIndex) takesPassword(u *userRecord) bool {
+	return u.interactiveShell && !idx.hosts[u.targetID].Account(u.username).Locked()
 }
 
 func buildHostIdentityIndex(eval core.EvalContext) hostIdentityIndex {
@@ -229,6 +276,7 @@ func buildHostIdentityIndex(eval core.EvalContext) hostIdentityIndex {
 		authKeys:   make(map[string][]authKeyRecord),
 		orphanMap:  make(map[string]map[string][]authKeyRecord),
 		unverified: make(map[string][]authKeyRecord),
+		hosts:      remediation.Hosts(eval.Facts),
 	}
 	targetSet := make(map[string]bool)
 	hostHistoryDays := make(map[string]int)
@@ -284,9 +332,9 @@ func buildHostIdentityIndex(eval core.EvalContext) hostIdentityIndex {
 		if fc, ok := boolVal(f.Data, "forced_command_only"); ok {
 			u.forcedCommandOnly = fc
 		}
-		if np, ok := boolVal(f.Data, "nopasswd"); ok && np {
-			u.nopasswd = true
-		}
+		u.nopasswd, _ = boolVal(f.Data, "nopasswd")
+		u.sudoAll, _ = boolVal(f.Data, "sudo_all")
+		u.sudoersFile = strVal(f.Data, "sudoers_file")
 		u.lastLoginAt = strings.TrimSpace(strVal(f.Data, "last_login_at"))
 		if inact, ok := intVal(f.Data, "inactive_days"); ok && inact >= 0 {
 			val := inact
@@ -300,47 +348,6 @@ func buildHostIdentityIndex(eval core.EvalContext) hostIdentityIndex {
 		if hd, ok := intVal(f.Data, "history_days"); ok && hd > 0 {
 			val := hd
 			u.historyDays = &val
-		}
-	}
-
-	// Enrich NOPASSWD grants from host.sudoer facts.
-	for _, f := range eval.FactsOfKind("host.sudoer") {
-		if f.TargetID == "" {
-			continue
-		}
-		np, ok := boolVal(f.Data, "nopasswd")
-		if !ok || !np {
-			continue
-		}
-		principal := strings.TrimSpace(strVal(f.Data, "principal"))
-		if principal == "" {
-			continue
-		}
-		file := strVal(f.Data, "file")
-		cmds := strSliceVal(f.Data, "commands")
-
-		if strings.HasPrefix(principal, "%") {
-			grpName := strings.TrimPrefix(principal, "%")
-			for _, u := range idx.users[f.TargetID] {
-				if containsGroup(u.groups, grpName) {
-					u.nopasswd = true
-					if u.sudoersFile == "" {
-						u.sudoersFile = file
-					}
-					if len(u.sudoCommands) == 0 {
-						u.sudoCommands = cmds
-					}
-				}
-			}
-		} else {
-			u := ensureUser(f.TargetID, principal)
-			u.nopasswd = true
-			if file != "" {
-				u.sudoersFile = file
-			}
-			if len(cmds) > 0 {
-				u.sudoCommands = cmds
-			}
 		}
 	}
 
@@ -535,6 +542,7 @@ func evaluateOrphanSSHKeys(eval core.EvalContext, wantPrivileged bool) ([]core.F
 			if len(fps) > 1 {
 				ev["all_key_fingerprints"] = fps
 			}
+			ev["unknown_fingerprints"] = idx.unknownKeys(targetID)
 			if u.inactiveDays != nil {
 				ev["inactive_days"] = *u.inactiveDays
 			}
@@ -588,13 +596,15 @@ func evaluateNoTrustBaseline(eval core.EvalContext) ([]core.Finding, error) {
 		if len(keys) == 0 {
 			continue
 		}
-		users, files := map[string]bool{}, map[string]bool{}
+		users := map[string]bool{}
 		fps := make([]string, 0, len(keys))
+		var register []remediation.HostKey
 		for _, k := range keys {
-			users[k.username], files[k.path] = true, true
+			users[k.username] = true
 			if k.fingerprint != "" {
 				fps = append(fps, k.fingerprint)
 			}
+			register = append(register, remediation.HostKey{Fingerprint: k.fingerprint, Comment: k.comment})
 		}
 		usernames := slices.Sorted(maps.Keys(users))
 		sort.Strings(fps)
@@ -616,7 +626,7 @@ func evaluateNoTrustBaseline(eval core.EvalContext) ([]core.Finding, error) {
 			Status:       core.StatusNew,
 			FirstSeenAt:  now,
 			LastSeenAt:   now,
-			Remediation:  remediation.RegisterSSHKeys(slices.Sorted(maps.Keys(files)), eval.TargetPlatform(targetID) == core.PlatformWindows),
+			Remediation:  remediation.RegisterSSHKeys(register),
 		}
 		f.SetEvidence(map[string]any{
 			"unverified_key_count":    len(keys),
@@ -629,6 +639,10 @@ func evaluateNoTrustBaseline(eval core.EvalContext) ([]core.Finding, error) {
 	}
 	return findings, nil
 }
+
+// cloudSudoers holds the files in which cloud-init and the guest agent of Google Cloud let the users that they create
+// run sudo without a password. These have none.
+var cloudSudoers = []string{"/etc/sudoers.d/90-cloud-init-users", "/etc/sudoers.d/google_sudoers"}
 
 func evaluateNopasswdSudo(eval core.EvalContext) ([]core.Finding, error) {
 	idx := buildHostIdentityIndex(eval)
@@ -654,17 +668,23 @@ func evaluateNopasswdSudo(eval core.EvalContext) ([]core.Finding, error) {
 			if sudoFile == "" {
 				sudoFile = "/etc/sudoers"
 			}
-			cmds := u.sudoCommands
-			if len(cmds) == 0 {
-				cmds = []string{"ALL"}
+			legacy := isLegacyAccountName(username)
+			severity := core.RiskMedium
+			switch {
+			case slices.Contains(cloudSudoers, sudoFile):
+				severity = core.RiskLow
+			case legacy, !u.interactiveShell, u.inactiveDays != nil && *u.inactiveDays >= StaleAccountWarningDays:
+				severity = core.RiskHigh
 			}
 
 			ev := map[string]any{
 				"username":     username,
 				"nopasswd":     true,
 				"sudoers_file": sudoFile,
-				"commands":     cmds,
-				"legacy_name":  isLegacyAccountName(username),
+				"legacy_name":  legacy,
+			}
+			if unknown := idx.unknownKeys(targetID); len(unknown) > 0 {
+				ev["unknown_fingerprints"] = unknown
 			}
 			if len(u.groups) > 0 {
 				ev["groups"] = u.groups
@@ -685,7 +705,7 @@ func evaluateNopasswdSudo(eval core.EvalContext) ([]core.Finding, error) {
 				RuleID:   RuleNopasswdSudoLegacyAccount,
 				Module:   ModuleID,
 				Title:    fmt.Sprintf("Passwordless sudo account · %s", username),
-				Severity: core.RiskHigh,
+				Severity: severity,
 				Impact:   core.ImpactRootOrEscape,
 				Asset: core.Asset{
 					Type:     "user",
@@ -720,27 +740,13 @@ func evaluateLegacyAccounts(eval core.EvalContext) ([]core.Finding, error) {
 	var findings []core.Finding
 
 	for _, targetID := range idx.targetIDs {
-		userMap := idx.users[targetID]
-		usernames := sortedUsernames(userMap)
 		sshExp := resolveHostSSHExposure(eval, targetID)
+		unknown := idx.unknownKeys(targetID)
 
-		for _, username := range usernames {
-			u := userMap[username]
-			if u.uid == 0 || username == "root" {
-				continue
-			}
-			if isRestrictedCollectorAccount(*u, eval.Config) {
-				continue
-			}
-			// Skip non-interactive system service accounts unless they hold SSH authorized_keys.
-			if !u.interactiveShell && !userHasAuthorizedKey(idx.authKeys[targetID], username) {
-				continue
-			}
-			// Avoid duplicate findings on accounts already reported for NOPASSWD sudo or orphan SSH keys.
-			if u.nopasswd || len(idx.orphanMap[targetID][username]) > 0 {
-				continue
-			}
-			if !isLegacyAccountName(username) {
+		for _, u := range idx.unneeded(eval, targetID) {
+			username := u.username
+			// The keys of an account have rules of their own.
+			if !isLegacyAccountName(username) || !idx.takesPassword(u) {
 				continue
 			}
 
@@ -771,8 +777,8 @@ func evaluateLegacyAccounts(eval core.EvalContext) ([]core.Finding, error) {
 			if location == "" {
 				location = "/etc/passwd"
 			}
-			if eval.TargetPlatform(targetID) == core.PlatformWindows {
-				ev["platform"] = core.PlatformWindows
+			if len(unknown) > 0 {
+				ev["unknown_fingerprints"] = unknown
 			}
 			assetID := fmt.Sprintf("%s:user:%s", targetID, username)
 			f := core.Finding{
@@ -811,28 +817,17 @@ func evaluateStaleAccounts(eval core.EvalContext) ([]core.Finding, error) {
 	var findings []core.Finding
 
 	for _, targetID := range idx.targetIDs {
-		userMap := idx.users[targetID]
-		usernames := sortedUsernames(userMap)
 		sshExp := resolveHostSSHExposure(eval, targetID)
+		unknown := idx.unknownKeys(targetID)
 
-		for _, username := range usernames {
-			u := userMap[username]
-			if u.uid == 0 || username == "root" {
-				continue
-			}
-			if isRestrictedCollectorAccount(*u, eval.Config) {
-				continue
-			}
+		for _, u := range idx.unneeded(eval, targetID) {
+			username := u.username
 			hasKey := userHasAuthorizedKey(idx.authKeys[targetID], username)
-			if !u.interactiveShell && !hasKey {
+			if u.inactiveDays == nil || *u.inactiveDays < StaleAccountWarningDays || !hasKey && !idx.takesPassword(u) {
 				continue
 			}
-			// Skip accounts already covered by higher-specificity identity rules.
-			if u.nopasswd || len(idx.orphanMap[targetID][username]) > 0 || isLegacyAccountName(username) {
-				continue
-			}
-			if u.inactiveDays == nil || *u.inactiveDays < StaleAccountWarningDays {
-				continue
+			if isLegacyAccountName(username) && idx.takesPassword(u) {
+				continue // reported for its name
 			}
 
 			days := *u.inactiveDays
@@ -869,8 +864,8 @@ func evaluateStaleAccounts(eval core.EvalContext) ([]core.Finding, error) {
 			if location == "" {
 				location = "/etc/passwd"
 			}
-			if eval.TargetPlatform(targetID) == core.PlatformWindows {
-				ev["platform"] = core.PlatformWindows
+			if len(unknown) > 0 {
+				ev["unknown_fingerprints"] = unknown
 			}
 			assetID := fmt.Sprintf("%s:user:%s", targetID, username)
 			f := core.Finding{
@@ -1131,7 +1126,7 @@ func matchesCloudflareTunnelUpstream(port int, tunnels []core.Fact) bool {
 }
 
 func isPrivilegedAccount(u userRecord) bool {
-	if u.uid == 0 || u.username == "root" || u.nopasswd {
+	if u.uid == 0 || u.username == "root" || u.nopasswd || u.sudoAll {
 		return true
 	}
 	return containsAnyGroup(u.groups, "docker", "sudo", "wheel", "admin", "administrators")
@@ -1193,42 +1188,13 @@ func isInteractiveShell(shell string) bool {
 	}
 }
 
-// isLegacyAccountName checks whether username contains legacy tokens:
-// test, dev, temp, backup, staging (without false-positiving on system names like udev).
+// oldName matches a part of an account name that tells a test or a former job: "test", "tmp", "backupuser".
+var oldName = regexp.MustCompile(`^(test|temp|tmp|dev|backup|staging)(user|usr|admin|account|acct|acc|er|ing|s)?$`)
+
+// isLegacyAccountName reports whether one of the words in an account name is such a part.
 func isLegacyAccountName(username string) bool {
-	lower := strings.ToLower(strings.TrimSpace(username))
-	if lower == "" || lower == "root" || lower == "udev" {
-		return false
-	}
-	exactTokens := map[string]bool{
-		"test":    true,
-		"dev":     true,
-		"temp":    true,
-		"tmp":     true,
-		"backup":  true,
-		"staging": true,
-	}
-	if exactTokens[lower] {
-		return true
-	}
-	// Split on non-letters (`_`, `-`, `.`, digits).
-	parts := strings.FieldsFunc(lower, func(r rune) bool {
-		return r < 'a' || r > 'z'
-	})
-	for _, p := range parts {
-		if exactTokens[p] {
-			return true
-		}
-		for _, prefix := range []string{"test", "temp", "backup", "staging"} {
-			if strings.HasPrefix(p, prefix) || strings.HasSuffix(p, prefix) {
-				return true
-			}
-		}
-		if strings.HasPrefix(p, "dev") && len(p) > 3 && p != "device" {
-			return true
-		}
-	}
-	return false
+	words := strings.FieldsFunc(strings.ToLower(username), func(r rune) bool { return r < 'a' || r > 'z' })
+	return slices.ContainsFunc(words, oldName.MatchString)
 }
 
 func userHasAuthorizedKey(keys []authKeyRecord, username string) bool {
