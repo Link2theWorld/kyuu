@@ -50,7 +50,7 @@ jobs:
         run: |
           go run ./internal/ci/cmd/kyuu-ci gate \
             --repo . \
-            --exclude demo,testdata \
+            --exclude demo,testdata,internal/fixlab/testdata \
             --sarif kyuu-ci.sarif
 
       - name: Upload SARIF v2.1.0 to GitHub Code Scanning

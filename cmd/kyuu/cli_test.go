@@ -339,7 +339,7 @@ func TestCLI_CompiledStaticBinary_StandaloneTempDirAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ciOut := runBin([]string{"NO_COLOR=1"}, "ci", "--repo", repoRoot, "--exclude", "demo,testdata")
+	ciOut := runBin([]string{"NO_COLOR=1"}, "ci", "--repo", repoRoot, "--exclude", "demo,testdata,internal/fixlab/testdata")
 	assertCleanCopy(t, "binary ci gate", ciOut)
 	if !strings.Contains(ciOut, "PASS") {
 		t.Fatalf("expected CI gate PASS, got:\n%s", ciOut)
