@@ -286,9 +286,10 @@ export const REASONS = {
 };
 
 export function makeT(lang) {
-  const i = Math.max(0, LANGS.findIndex((l) => l.id === lang));
-  return (key, v) => {
+  const at = Math.max(0, LANGS.findIndex((l) => l.id === lang));
+  const t = (key, v) => {
     if (!T[key]) throw new Error(`missing copy: ${key}`);
-    return T[key][i].replace(/\{(\w+)\}/g, (_, k) => v?.[k] ?? '');
+    return T[key][at].replace(/\{(\w+)\}/g, (_, k) => v?.[k] ?? '');
   };
+  return Object.assign(t, { at, lang: LANGS[at] });
 }

@@ -181,6 +181,8 @@ if (new URLSearchParams(location.search).get("storage") === "blocked") {
 
 // Runs inside app.js, so it can see the module's own state.
 const browserChecks = `
+import { LANGS } from "./i18n.js";
+import { noteCopy } from "./notes.js";
 (async () => {
   const root = document.documentElement;
   const get = (sel) => document.querySelector(sel);
@@ -239,7 +241,7 @@ const browserChecks = `
         const said = all("#page .more .note p").map((x) => x.textContent);
         const notes = [...(a.before || []), ...(a.after || [])];
         check(said.length === notes.length + (a.ai ? 1 : 0), "sentences of " + a.id);
-        for (const n of notes) check(said.includes(noteCopy(n, langAt())), "sentence " + n.code);
+        for (const n of notes) check(said.includes(noteCopy(n, t.at)), "sentence " + n.code);
         check(!all("#page .more .note p").some((x) => x.children.length), "a sentence is markup");
       }
       sound("open alert");

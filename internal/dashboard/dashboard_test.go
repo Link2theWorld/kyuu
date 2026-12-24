@@ -336,7 +336,7 @@ func TestMyntraDesignTokensAndCSSProhibitions(t *testing.T) {
 
 func TestScriptsWriteMarkupInOnePlace(t *testing.T) {
 	scripts := dashboard.EmbeddedScripts()
-	for _, name := range []string{"app.js", "chat.js", "i18n.js", "alerts.js", "notes.js", "html.js"} {
+	for _, name := range []string{"app.js", "chat.js", "i18n.js", "alerts.js", "notes.js", "html.js", "icons.js", "page.js"} {
 		if strings.TrimSpace(scripts[name]) == "" {
 			t.Fatalf("%s is missing", name)
 		}

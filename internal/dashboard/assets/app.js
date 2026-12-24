@@ -1,8 +1,9 @@
-import { LANGS, REASONS, makeT } from './i18n.js';
+import { REASONS, makeT } from './i18n.js';
 import { alertCopy } from './alerts.js';
-import { noteCopy } from './notes.js';
 import { createChat } from './chat.js';
-import { constant, html, put } from './html.js';
+import { html, put } from './html.js';
+import { icon, mark } from './icons.js';
+import { api, command, copyNear, firstLang, firstTheme, isNew, keepFocus, languages, menu as choices, onNews, openIntrusion, pick, plan, saved, showTip, showTips, story, themes } from './page.js';
 
 const $ = (id) => document.getElementById(id);
 const PAGES = ['overview', 'chat', 'intrusions', 'alerts', 'assets', 'protection'];
@@ -13,24 +14,11 @@ const OLD_VIEWS = { topology: 'assets', defense: 'protection', findings: 'alerts
 const MAX_TILES = 6;
 const MAX_DOORS = 4;
 const MAX_HOSTS = 8;
-const q = new URLSearchParams(location.search);
-const pick = (v, list, d) => (list.includes(v) ? v : d);
-const browserLang = (navigator.language || 'en').slice(0, 2);
-
-// A browser can block storage. The choice then lasts until the page closes.
-const saved = (key, value) => {
-  try {
-    if (value !== undefined) localStorage[key] = value;
-    return value ?? localStorage[key];
-  } catch {
-    return value;
-  }
-};
 const boot = document.body.dataset;
 
 const ui = {
-  lang: [q.get('lang'), saved('kyuuLang'), boot.locale.slice(0, 2).toLowerCase(), browserLang].find((l) => LANGS.some((x) => x.id === l)) || 'en',
-  theme: pick(q.get('theme') || saved('kyuuTheme'), ['light', 'dark'], document.documentElement.dataset.theme),
+  lang: firstLang(),
+  theme: firstTheme(),
   page: 'overview',
   urgency: 'all',
   open: boot.open || null,
@@ -39,38 +27,16 @@ const ui = {
   offline: false,
 };
 // The page shown while the address has no #page.
-const landing = boot.open || boot.missing === 'alert' ? 'alerts' : OLD_VIEWS[q.get('view')] || 'overview';
+const landing = boot.open || boot.missing === 'alert' ? 'alerts' : OLD_VIEWS[new URLSearchParams(location.search).get('view')] || 'overview';
 let t = makeT(ui.lang);
 let d;
-let tag;
-let raw;
 
 /* ---------- Data ---------- */
-// A failure carries a code from REASONS. The message is English and never shown.
-const failure = (message, code) => Object.assign(new Error(message), { code });
-async function api(path, body) {
-  let res;
-  let out;
-  try {
-    res = await fetch(`/api/v1/${path}`, body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    out = await res.json();
-  } catch (e) {
-    throw failure(e.message, 'offline');
-  }
-  if (!res.ok) throw failure(out.error || res.statusText, out.code);
-  return out;
-}
 // Says why something is not possible. a is the enforcement action it is about.
 const reason = (code, a) => t(REASONS[code] || 'xFailed', { host: a?.target_id, id: d?.identity, mode: t('mAsk') });
 function setHome(home) {
-  const { generated_at: _, ...rest } = home;
-  const next = JSON.stringify(rest);
-  const changed = next !== raw;
-  raw = next;
-  d = home;
-  // Handled once every step is done. The latest open one leads the page.
-  d.intrusion = d.intrusions.find((x) => !x.steps.every(Boolean));
-  return changed;
+  d = { ...home, intrusion: openIntrusion(home) };
+  return isNew(home);
 }
 async function refresh() {
   const was = ui.offline;
@@ -95,74 +61,33 @@ async function act(el, work) {
   return true;
 }
 
-/* ---------- Icons: 24 grid, one stroke ---------- */
-const P = {
-  overview: '<rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/>',
-  chat: '<path d="M5.500 5h13a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H12l-4.500 3.500V17h-2a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/>',
-  up: '<path d="M12 19V5.500M6 11l6-6 6 6"/>',
-  stop: '<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/>',
-  plus: '<path d="M12 5v14M5 12h14"/>',
-  undo: '<path d="M8.500 5L4.500 9l4 4"/><path d="M4.500 9H14a5 5 0 0 1 0 10h-4"/>',
-  spark: '<path d="M12 4l1.900 5.100L19 11l-5.100 1.900L12 18l-1.900-5.100L5 11l5.100-1.900z"/><path d="M18.500 16.500v4M16.500 18.500h4"/>',
-  wrench: '<path d="M14.500 9.500a4.500 4.500 0 0 1 5.500-5l-2.700 2.700 2 2L22 6.500a4.500 4.500 0 0 1-6 5.300L8.300 19.500a2 2 0 0 1-2.900-2.900l7.700-7.700"/>',
-  intrusions: '<path d="M3 12h4l2.5-6 4.5 12 2.5-6H21"/>',
-  alerts: '<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15z"/><path d="M10 21h4"/>',
-  assets: '<rect x="4" y="4" width="16" height="7" rx="2.5"/><rect x="4" y="13" width="16" height="7" rx="2.5"/><path d="M8 7.5h.01M8 16.5h.01"/>',
-  protection: '<path d="M12 3.5l7 2.5v5.5c0 4.5-3 7.5-7 9-4-1.500-7-4.500-7-9V6z"/>',
-  heart: '<path d="M12 20s-7.500-4.600-7.500-10.200A4.300 4.300 0 0 1 12 7a4.300 4.300 0 0 1 7.500 2.800C19.500 15.400 12 20 12 20z"/>',
-  warn: '<path d="M12 4.500l8.500 14.500h-17z"/><path d="M12 10.500v4M12 17h.01"/>',
-  check: '<path d="M5 12.500l4.500 4.500L19 7.500"/>',
-  okRing: '<circle cx="12" cy="12" r="8.500"/><path d="M8.500 12.300l2.500 2.500 4.800-5"/>',
-  chev: '<path d="M9.500 6l6 6-6 6"/>',
-  globe: '<circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c5 5 5 12 0 17M12 3.500c-5 5-5 12 0 17"/>',
-  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.600 5.600L7 7M17 17l1.400 1.400M18.400 5.600L17 7M7 17l-1.400 1.400"/>',
-  moon: '<path d="M19.500 14A8 8 0 0 1 10 4.500a8 8 0 1 0 9.500 9.500z"/>',
-  copy: '<rect x="8.500" y="8.500" width="11" height="11" rx="2.500"/><path d="M15.500 5.500a2 2 0 0 0-2-1h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 1 2"/>',
-  person: '<circle cx="12" cy="8.500" r="4"/><path d="M4.500 20c1-4 4-6 7.500-6s6.500 2 7.500 6"/>',
-  file: '<path d="M7 3.500h7l4.500 4.500v12.500H7z"/><path d="M13.500 3.500V8.500h5"/><circle cx="11.500" cy="14" r="1.700"/><path d="M13.200 14h3"/>',
-  doc: '<path d="M6.500 3.500h7l4.500 4.500v12.500h-11.500z"/><path d="M9.500 12.500h5M9.500 16h5"/>',
-  web: '<rect x="3.500" y="5" width="17" height="14" rx="2.500"/><path d="M3.500 9.500h17"/>',
-  key: '<circle cx="8.500" cy="12" r="4"/><path d="M12.500 12H20.500M17 12v3.500"/>',
-  lock: '<rect x="6" y="11" width="12" height="8.500" rx="2.500"/><path d="M8.500 11V8a3.500 3.500 0 0 1 7 0v3"/>',
-  open: '<rect x="6" y="11" width="12" height="8.500" rx="2.500"/><path d="M8.500 11V7.500a3.500 3.500 0 0 1 6.800-1.200"/>',
-  box: '<path d="M12 3.500l7.500 4v9l-7.500 4-7.500-4v-9z"/><path d="M4.500 7.500l7.500 4 7.500-4M12 11.500v9"/>',
-  list: '<path d="M9 6.500h11M9 12h11M9 17.500h11M4.500 6.500h.01M4.500 12h.01M4.500 17.500h.01"/>',
-  block: '<circle cx="12" cy="12" r="8.500"/><path d="M6 6l12 12"/>',
-};
-const icon = (n, s = 20, w = 1.8, cls = '') =>
-  html`<svg class="${cls}" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${constant(P[n])}</svg>`;
-// The KYUU logo. Its heartbeat speeds up during an intrusion.
-const mark = (s, cls = '') => html`<img class="mark ${cls}" src="/assets/kyuu-mark.png" width="${s}" height="${s}" alt="">`;
 const DECOY_ICON = { dEnv: 'file', dDoc: 'doc', dWeb: 'web', dKey: 'key' };
 
 /* ---------- Formatting ---------- */
-const country = (cc) => (cc ? new Intl.DisplayNames([tag], { type: 'region' }).of(cc) : t('unknownPlace'));
+const country = (cc) => (cc ? new Intl.DisplayNames([t.lang.tag], { type: 'region' }).of(cc) : t('unknownPlace'));
 const minutes = (at) => Math.round((Date.now() - new Date(at)) / 6e4);
 // Past or future, in the largest fitting unit.
 const when = (at) => {
   const min = minutes(at);
-  const f = new Intl.RelativeTimeFormat(tag, { numeric: 'auto' });
+  const f = new Intl.RelativeTimeFormat(t.lang.tag, { numeric: 'auto' });
   const n = Math.abs(min);
   const [size, unit] = n < 60 ? [1, 'minute'] : n < 1440 ? [60, 'hour'] : [1440, 'day'];
   return f.format(-Math.round(min / size), unit);
 };
-const langAt = () => LANGS.findIndex((l) => l.id === ui.lang);
-const copy = (a) => alertCopy(a, langAt(), t);
+const copy = (a) => alertCopy(a, t.at, t);
 const alertById = (id) => d.alerts.find((a) => a.id === id);
 const service = (n) => n.startsWith('p:') ? t(n) : n;
-const hourAt = (i) => new Intl.DateTimeFormat(tag, { hour: 'numeric', minute: '2-digit' }).format(new Date().setMinutes(0, 0, 0) - (23 - i) * 36e5);
-const dayAt = (i) => new Intl.DateTimeFormat(tag, { weekday: 'short' }).format(Date.now() - (6 - i) * 864e5);
+const hourAt = (i) => new Intl.DateTimeFormat(t.lang.tag, { hour: 'numeric', minute: '2-digit' }).format(new Date().setMinutes(0, 0, 0) - (23 - i) * 36e5);
+const dayAt = (i) => new Intl.DateTimeFormat(t.lang.tag, { weekday: 'short' }).format(Date.now() - (6 - i) * 864e5);
 const countBy = (list) => Object.fromEntries(URGENCY.map((u) => [u, list.filter((a) => a.u === u).length]));
 const head = (ic, title, to, extra = '') =>
   html`<div class="head">${icon(ic, 19)}<h2>${title}</h2>${extra}${to ? html`<a class="go" href="#${to}" aria-label="${title}">${icon('chev', 18)}</a>` : ''}</div>`;
 
-function menu(id, face, title, items) {
-  const open = ui.menu === id;
-  return html`<div class="pick"><button type="button" data-menu="${id}" aria-haspopup="true" aria-expanded="${open}" aria-label="${title}">${face}</button>${open ? html`<div class="menu">${items.map((m) => html`<button type="button" ${m.attr}>${m.label}${m.note ? html`<small>${m.note}</small>` : ''}${m.on ? icon('check', 18, 2.2) : ''}</button>`)}</div>` : ''}</div>`;
-}
+const menu = (id, ...rest) => choices(ui.menu === id, id, ...rest);
 
 const chat = createChat({
-  api, icon, mark, copy, alertById, plan, when, reason,
+  api, icon, mark, copy, alertById, when, reason,
+  plan: (a, title) => plan(t, a, title),
   onChange: () => {
     if (ui.page !== 'chat') return side();
     chat.repaint($);
@@ -219,7 +144,6 @@ function route(x) {
     <div class="stop hit"><i>${icon('assets', 26)}</i><b>${x.host}</b><span>${t('server')}</span></div><div class="wire"></div>
     <div class="stop hit"><i>${icon(DECOY_ICON[x.decoy], 26)}</i><b>${t(x.decoy)}</b><span>${t('touched')}</span></div></div>`;
 }
-const story = (x) => t(x.decoy === 'dEnv' ? 'heroIntrusionSub' : 'heroDecoySub', { host: x.host });
 const steps = (x) => [t('step1', { host: x.host }), t('step2', { ip: x.ip }), t('step3'), t('step4')];
 const doneCount = (x) => x.steps.filter(Boolean).length;
 const handOff = (what, label = t('askAI'), cls = ' small') =>
@@ -231,20 +155,13 @@ function serverState(s) {
   const u = URGENCY.find((k) => c[k]);
   return u ? { cls: u, name: t(u), label: `${t(u)} ${c[u]}` } : { cls: 'good', name: t('ok'), label: t('ok') };
 }
-// The parts of a fix in the order they are used. Each part with commands has its own copy button.
-function plan(a, title = t('fix')) {
-  const lines = (notes) => (notes || []).map((n) => html`<p>${noteCopy(n, langAt())}</p>`);
-  const box = (part, heading, notes) => (a[part]?.length ? html`<div class="cmd"><h3>${heading}</h3>${lines(notes)}<pre class="mono">${a[part].join('\n')}</pre><button data-copy="${a.id}" data-part="${part}" aria-label="${t('copy')}" data-tip="${t('copy')}">${icon('copy', 19)}</button></div>` : '');
-  const say = (part, heading) => (a[part]?.length ? html`<div class="note"><h3>${heading}</h3>${lines(a[part])}</div>` : '');
-  return [say('before', t('fixFirst')), box('cmd', title, a.tried), box('confirm', t('confirm')), say('after', t('fixAfter')), box('undo', t('undo'))];
-}
 function alertRow(a) {
   const c = copy(a);
   const isOpen = ui.open === a.id;
   return html`<li><button class="row" data-open="${a.id}" aria-expanded="${isOpen}"><i class="dot ${a.u}"></i>
     <span class="grow"><b>${c.title}</b><span class="sub">${a.host} · ${c.action}</span></span>
     <span class="pill ${a.u}">${t(a.u)}</span>${icon('chev', 18, 1.8, 'chev')}</button>
-    ${isOpen ? html`<div class="more">${plan(a)}${a.ai ? html`<div class="note"><h3>${t('aiNote')}</h3><p>${a.ai}</p></div>` : ''}
+    ${isOpen ? html`<div class="more">${plan(t, a)}${a.ai ? html`<div class="note"><h3>${t('aiNote')}</h3><p>${a.ai}</p></div>` : ''}
     <div class="facts"><span>${t('rawName')} <b>${a.raw}</b></span><span>${t('number')} <b class="mono">${a.id}</b></span>${a.ticket ? html`<a href="${a.ticket}" target="_blank" rel="noreferrer">${t('ticket')}</a>` : ''}</div>${handOff(a.id)}</div>` : ''}</li>`;
 }
 const eventRows = () => (d.events.length
@@ -264,7 +181,7 @@ function hero() {
   if (d.intrusion) {
     const x = d.intrusion;
     const go = d.interactive ? handOff(`intrusion:${x.id}`, t('handleNow'), '') : html`<a class="btn" href="#intrusions">${t('handleNow')}</a>`;
-    return html`<section class="card hero intr c8"><div><div class="hero-line">${icon('heart', 40, 2, 'beat')}<h2>${t('heroIntrusion')}</h2></div><p>${story(x)}</p></div>
+    return html`<section class="card hero intr c8"><div><div class="hero-line">${icon('heart', 40, 2, 'beat')}<h2>${t('heroIntrusion')}</h2></div><p>${story(x, t)}</p></div>
       ${route(x)}<div class="hero-foot"><span class="muted">${when(x.at)} · ${x.ip}</span>${go}</div></section>`;
   }
   if (urgent) {
@@ -275,10 +192,10 @@ function hero() {
   }
   if (d.audit === 'running') return html`<section class="card hero safe c8"><div class="hero-line">${icon('assets', 40, 2, 'beat')}<h2>${t('firstCheck')}</h2></div></section>`;
   if (d.audit === 'failed') {
-    return html`<section class="card hero risk c8"><div class="hero-line">${icon('warn', 40, 2)}<h2>${t('firstCheckFailed')}</h2></div><div class="cmd"><h3>${t('seeWhy')}</h3><pre class="mono">kyuu audit</pre></div></section>`;
+    return html`<section class="card hero risk c8"><div class="hero-line">${icon('warn', 40, 2)}<h2>${t('firstCheckFailed')}</h2></div>${command(t, 'audit', d.commands.audit, t('seeWhy'))}</section>`;
   }
   if (!d.servers.length) {
-    return html`<section class="card hero safe c8"><div class="hero-line">${icon('assets', 40, 2)}<h2>${t('noServers')}</h2></div><div class="cmd"><pre class="mono">kyuu ${d.audit ? 'init' : 'audit'}</pre></div></section>`;
+    return html`<section class="card hero safe c8"><div class="hero-line">${icon('assets', 40, 2)}<h2>${t('noServers')}</h2></div>${d.audit ? command(t, 'init', d.commands.init) : command(t, 'audit', d.commands.audit)}</section>`;
   }
   return html`<section class="card hero safe c8"><div><div class="hero-line">${icon('okRing', 40, 2)}<h2>${t('heroSafe')}</h2></div><p>${t(d.alerts.length ? 'heroRiskSub' : 'heroSafeSub')}</p></div>
     <div class="tiles">${serverTiles()}</div></section>`;
@@ -313,7 +230,7 @@ const VIEWS = {
       : html`<span class="step"><i><span>${i + 1}</span></i>${s}</span>`);
     const others = d.intrusions.filter((i) => i !== x);
     const top = x
-      ? html`<section class="card hero intr c7"><div><div class="hero-line">${icon('heart', 36, 2, 'beat')}<h2>${t('heroIntrusion')}</h2></div><p>${story(x)}</p></div>${route(x)}<div class="facts"><span>${when(x.at)}</span><span><b>${x.ip}</b></span><span><b class="mono">${x.file}</b></span>${x.count > 1 ? html`<span><b>${t('times', { n: x.count })}</b></span>` : ''}</div></section>
+      ? html`<section class="card hero intr c7"><div><div class="hero-line">${icon('heart', 36, 2, 'beat')}<h2>${t('heroIntrusion')}</h2></div><p>${story(x, t)}</p></div>${route(x)}<div class="facts"><span>${when(x.at)}</span><span><b>${x.ip}</b></span><span><b class="mono">${x.file}</b></span>${x.count > 1 ? html`<span><b>${t('times', { n: x.count })}</b></span>` : ''}</div></section>
          <section class="card c5">${head('list', t('steps'), '', d.interactive ? html`<span class="pill go-end${doneCount(x) === 4 ? ' good' : ''}">${doneCount(x)}/4</span>` : '')}<ol class="rows">${steps(x).map((s, i) => html`<li>${step(s, i)}</li>`)}</ol>${handOff(`intrusion:${x.id}`)}</section>
          ${others.length ? html`<section class="card c12">${head('intrusions', t('others'))}<ul class="rows">${others.map((i) => html`<li><button class="row" data-open="${i.id}"><i class="dot ${doneCount(i) === 4 ? 'good' : 'intr'}"></i><span class="grow"><b>${i.host}</b><span class="sub">${country(i.cc)} · ${i.ip}</span></span><span class="sub">${when(i.at)}</span>${d.interactive ? html`<span class="pill${doneCount(i) === 4 ? ' good' : ' intr'}">${doneCount(i)}/4</span>` : ''}</button></li>`)}</ul></section>` : ''}`
       : html`<section class="card hero safe c12"><div class="hero-line">${icon('okRing', 36, 2)}<h2>${t('noIntrusion')}</h2></div></section>`;
@@ -370,7 +287,7 @@ const VIEWS = {
       <section class="card c12">${head('block', t('blocking'), '', d.interactive ? '' : html`<span class="pill go-end">${t('readOnly')}</span>`)}<div class="segs">${modes().map(seg)}</div>${modeHint()}</section>
       ${list('list', 'waiting', pending)}${list('block', 'blocked', active)}</div>`;
   },
-  chat: () => (d.interactive ? chat.view(menu, modeMenu(), engineMenu()) : html`<section class="card"><div class="start"><i class="face">${mark(48, 'beat')}</i><h3>${t('chatOff')}</h3><div class="cmd"><pre class="mono">kyuu serve --dashboard --dashboard-interactive</pre></div></div></section>`),
+  chat: () => (d.interactive ? chat.view(menu, modeMenu(), engineMenu()) : html`<section class="card"><div class="start"><i class="face">${mark(48, 'beat')}</i><h3>${t('chatOff')}</h3>${command(t, 'serve', d.commands.serve)}</div></section>`),
 };
 
 /* ---------- Blocking and AI ---------- */
@@ -409,17 +326,14 @@ function confirm(text) {
 }
 
 /* ---------- Render ---------- */
-const language = () => LANGS.find((l) => l.id === ui.lang);
 function topBar() {
   put($('top'), html`<h1>${t(ui.page)}</h1>${ui.offline ? html`<span class="pill soon">${t('offline')}</span>` : ''}${ui.missing === 'page' ? html`<span class="pill">${t('noPage')}</span>` : ''}
-    ${menu('lang', html`${icon('globe', 19)}<span>${language().name}</span>`, t('language'), LANGS.map((l) => ({ attr: html`data-lang="${l.id}" lang="${l.tag}"`, label: l.name, on: l.id === ui.lang })))}
-    <button class="round" data-theme-toggle aria-label="${t('theme')}">${icon(ui.theme === 'dark' ? 'sun' : 'moon', 20)}</button>`);
+    ${languages(t, ui.menu === 'lang')}${themes(t, ui.theme)}`);
 }
 function render() {
-  tag = language().tag;
   t = makeT(ui.lang);
   ui.page = pick(location.hash.slice(1), PAGES, landing);
-  document.documentElement.lang = tag;
+  document.documentElement.lang = t.lang.tag;
   document.documentElement.dataset.theme = ui.theme;
   document.title = `${t(ui.page)} · KYUU`;
   document.body.dataset.page = ui.page;
@@ -466,11 +380,6 @@ function dropStale() {
   $('saybox').setRangeText('', 0, stale);
   stale = 0;
 }
-function keepFocus(work, from = document.activeElement?.closest('button')) {
-  const again = from && Object.entries(from.dataset).find(([n]) => n !== 'tip');
-  work();
-  if (again) document.querySelector(`button[data-${again[0].replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${CSS.escape(again[1])}"]`)?.focus({ preventScroll: true });
-}
 function side() {
   const open = d.intrusions.filter((x) => doneCount(x) < 4).length;
   const counts = { chat: chat.waiting(), intrusions: open, alerts: d.alerts.length, protection: chat.waitingElsewhere() };
@@ -501,8 +410,7 @@ document.addEventListener('click', async (e) => {
     if (!(await act(b, () => change(b, k)))) return;
   }
   else if (k.copy) {
-    await navigator.clipboard.writeText(alertById(k.copy)[k.part].join('\n'));
-    showTip(b, t('copied'));
+    await copyNear(b, t);
     return;
   }
   else {
@@ -529,31 +437,13 @@ document.addEventListener('input', (e) => {
 document.addEventListener('compositionstart', () => { composing = true; });
 document.addEventListener('compositionend', () => { composing = false; setTimeout(dropStale); });
 
-function showTip(el, text) {
-  const tip = $('tip');
-  tip.textContent = text;
-  tip.hidden = false;
-  const r = el.getBoundingClientRect();
-  const w = tip.offsetWidth;
-  tip.style.left = `${Math.min(Math.max(8, r.left + r.width / 2 - w / 2), innerWidth - w - 8)}px`;
-  tip.style.top = `${r.top - tip.offsetHeight - 8 < 8 ? r.bottom + 8 : r.top - tip.offsetHeight - 8}px`;
-}
-document.addEventListener('pointerover', (e) => {
-  const el = e.target.closest('[data-tip]');
-  if (el) showTip(el, el.dataset.tip);
-  else $('tip').hidden = true;
-});
+showTips();
 addEventListener('hashchange', () => { ui.open = null; ui.missing = ''; render(); scrollTo(0, 0); });
 
 /* ---------- Start ---------- */
-let queued;
-const soon = () => { clearTimeout(queued); queued = setTimeout(refresh, 300); };
 function listen() {
-  const live = new EventSource('/api/v1/stream');
-  for (const kind of ['intrusion', 'enforcement_update', 'mission_progress', 'audit_complete', 'anomaly_wake', 'info']) live.addEventListener(kind, soon);
+  const { live, soon } = onNews(refresh);
   live.addEventListener('chat', (e) => { chat.changed(JSON.parse(e.data).data).catch(soon); soon(); });
-  live.addEventListener('connected', soon);
-  live.onerror = soon;
 }
 setInterval(refresh, 60000);
 async function start() {
