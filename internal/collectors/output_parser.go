@@ -78,6 +78,7 @@ func (p CollectorOutputParser) Parse(target core.TargetConfig, raw string) ([]co
 	}
 	live := parseLiveSections(sections, daysSinceEpoch(collectedAt))
 	live.Network.Address, live.Network.NAT = target.Host, live.natAddresses(target)
+	live.addLogins(&lastlog)
 	_, hasSocketSection := sections["listening_sockets"]
 	var sockets []SocketEntry
 	sockets, packages = live.enrich(packages, live.Tunnels, nil)
@@ -117,7 +118,6 @@ func (p CollectorOutputParser) Parse(target core.TargetConfig, raw string) ([]co
 		if forcedOnly {
 			interactive = false
 		}
-		nopasswd := UserHasNoPasswdSudo(u.Username, groups, sudoers)
 
 		var lastLoginVal any
 		var inactivePtr *int
@@ -132,9 +132,9 @@ func (p CollectorOutputParser) Parse(target core.TargetConfig, raw string) ([]co
 
 		userFact := buildHostUserFact(
 			cid, targetID, u.Username, u.UID, u.GID, u.Home, u.Shell, groups,
-			interactive, forcedOnly, nopasswd, lastLoginVal, inactivePtr, histDaysPtr, collectedAt,
+			interactive, forcedOnly, lastLoginVal, inactivePtr, histDaysPtr, collectedAt,
 		)
-		live.describeAccount(&userFact, u.Username)
+		live.describeAccount(&userFact, u.Username, groups, sudoers)
 		facts = append(facts, userFact)
 	}
 

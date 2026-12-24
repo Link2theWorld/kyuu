@@ -128,6 +128,10 @@ func renderSSHKeysOnly(h *Host, _ core.Finding, _ map[string]string) core.Remedi
 	if h.SSHD == nil {
 		return plan
 	}
+	if h.Init != "systemd" {
+		plan.Before = []core.PlanNote{note("need_systemd")}
+		return plan
+	}
 	if !h.SSHD.PubkeyAuth {
 		plan.Before = []core.PlanNote{note("keys_off")}
 		return plan
@@ -135,13 +139,11 @@ func renderSSHKeysOnly(h *Host, _ core.Finding, _ map[string]string) core.Remedi
 	accounts, _ := h.PasswordLogins()
 	admins := h.keyAdmins()
 	if len(admins) == 0 {
-		user := "<user>"
-		if i := slices.IndexFunc(accounts, func(a HostAccount) bool { return a.Admin }); i >= 0 {
-			user = accounts[i].Name
+		user := ""
+		if admins := h.passwordAdmins(); len(admins) > 0 {
+			user = admins[0].Name
 		}
-		add := "[ -e ~/.ssh/id_ed25519 ] || ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 && " +
-			strings.Replace(h.sshCommand("-i ~/.ssh/id_ed25519.pub"), "ssh ", "ssh-copy-id ", 1)
-		plan.Before = []core.PlanNote{note("need_key", "command", strings.Replace(add, "<user>", user, 1))}
+		plan.Before = []core.PlanNote{note("need_key", "command", h.addKeyCommand(user))}
 		return plan
 	}
 	// Without passwords, a list that asks for a key and something else is no way in.
@@ -149,12 +151,7 @@ func renderSSHKeysOnly(h *Host, _ core.Finding, _ map[string]string) core.Remedi
 		plan.Before = []core.PlanNote{note("auth_methods", "methods", m)}
 		return plan
 	}
-	if h.Init != "systemd" {
-		plan.Before = []core.PlanNote{note("need_systemd")}
-		return plan
-	}
-	login := strings.Replace(h.sshCommand("-o PasswordAuthentication=no"), "<user>", admins[0].Name, 1)
-	plan.Before = []core.PlanNote{note("login_with_key", "login", login)}
+	plan.Before = []core.PlanNote{note("login_with_key", "login", h.loginAs(admins[0].Name, "-o PasswordAuthentication=no"))}
 	var lose []string
 	for _, a := range accounts {
 		if len(a.Keys) == 0 {
@@ -248,8 +245,9 @@ func (s *HostSSHD) sshAllows(a HostAccount) bool {
 	return true
 }
 
-// keyAdmins returns the administrators who can log in with an SSH key.
-func (h *Host) keyAdmins() []HostAccount {
+// keyAdmins returns the administrators who can log in with an SSH key, with those keys. Unknown keys, the one that
+// kyuu init made for the audits, and those with the given fingerprints do not count.
+func (h *Host) keyAdmins(without ...string) []HostAccount {
 	if h.SSHD == nil || !h.SSHD.PubkeyAuth {
 		return nil
 	}
@@ -261,9 +259,18 @@ func (h *Host) keyAdmins() []HostAccount {
 		if a.UID == 0 && (h.SSHD.RootLogin == "no" || h.SSHD.RootLogin == "forced-commands-only") {
 			continue
 		}
-		if slices.ContainsFunc(a.Keys, func(k HostKey) bool { return !k.ForcedCommand }) {
+		a.Keys = slices.DeleteFunc(slices.Clone(a.Keys), func(k HostKey) bool {
+			return k.ForcedCommand || k.Comment == core.AuditKeyComment || slices.Contains(h.UnknownKeys, k.Fingerprint) || slices.Contains(without, k.Fingerprint)
+		})
+		if len(a.Keys) > 0 {
 			out = append(out, a)
 		}
 	}
 	return out
+}
+
+// passwordAdmins returns the administrators who can log in with a password.
+func (h *Host) passwordAdmins() []HostAccount {
+	accounts, _ := h.PasswordLogins()
+	return slices.DeleteFunc(accounts, func(a HostAccount) bool { return !a.Admin })
 }

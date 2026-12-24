@@ -13,6 +13,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/cloud"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/identity"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
@@ -60,7 +61,8 @@ func assertCopyRulesAndNoSecrets(t *testing.T, findings []core.Finding, forbidde
 		if len(f.Title) > 72 {
 			t.Errorf("title length > 72 (%d) on %s: %q", len(f.Title), f.RuleID, f.Title)
 		}
-		if f.Remediation.TemplateID == "" || len(f.Remediation.Commands) == 0 {
+		// The fix of a host says why it has no commands.
+		if f.Remediation.TemplateID == "" || len(f.Remediation.Commands)+len(f.Remediation.Before) == 0 {
 			t.Errorf("missing deterministic RemediationPlan on %s (%s)", f.RuleID, f.Asset.ID)
 		}
 	}
@@ -491,6 +493,9 @@ func TestOrgAndIdPCrossSourceCorrelationAndOrphanSSHIntegration(t *testing.T) {
 		core.NewFact("test", "host-prod-01", "host.user", "erin", map[string]any{
 			"username": "erin", "uid": 1003, "groups": []string{"erin"}, "interactive_shell": true, "last_login_at": "2026-12-01T10:00:00Z",
 		}),
+		core.NewFact("test", "host-prod-01", "host.sudoer", "erin", map[string]any{
+			"principal": "erin", "nopasswd": true, "commands": []string{"/usr/bin/systemctl restart web"},
+		}),
 		core.NewFact("cloud.aws", "aws:123456789012", cloud.FactKindCloudIAMAccessKey, "frank-key", map[string]any{
 			"provider":        "aws",
 			"account_id":      "123456789012",
@@ -534,6 +539,7 @@ func TestOrgAndIdPCrossSourceCorrelationAndOrphanSSHIntegration(t *testing.T) {
 		}
 		findings = append(findings, fs...)
 	}
+	findings = remediation.AttachRemediations(reg, findings, facts)
 
 	assertCopyRulesAndNoSecrets(t, findings, "readonly-idp-token")
 
@@ -576,5 +582,15 @@ func TestOrgAndIdPCrossSourceCorrelationAndOrphanSSHIntegration(t *testing.T) {
 	}
 	if len(offboardedFindings) != 4 { // bob (SSH key on deploy), erin (Linux user), frank (AWS IAM key), dave (AWS console user)
 		t.Fatalf("expected 4 cross-source offboarded active credential findings, got %d: %+v", len(offboardedFindings), offboardedFindings)
+	}
+	// The fixes of the host leave the other keys alone and somebody a way in.
+	for _, f := range offboardedFindings {
+		want, ok := map[string]string{"deploy": remediation.TemplateID01RemoveOrphanSSHKey, "erin": remediation.TemplateID03DisableLegacyAccount}[f.Asset.Name]
+		if ok && (f.Remediation.TemplateID != want || len(f.Remediation.Commands) > 0) {
+			t.Errorf("%s: %s with %q, want the commands of %s", f.Title, f.Remediation.TemplateID, f.Remediation.Commands, want)
+		}
+		if f.Asset.Name == "erin" && f.Impact != core.ImpactServiceCompromise {
+			t.Errorf("one command without a password: impact %s", f.Impact)
+		}
 	}
 }

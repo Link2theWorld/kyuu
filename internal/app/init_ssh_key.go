@@ -27,7 +27,6 @@ const (
 	// defaultSSHKeyPath is the key file kyuu init takes when it exists.
 	defaultSSHKeyPath = "~/.ssh/kyuu_ro_ed25519"
 	sshPublicKeyFile  = "kyuu_ro.pub" // next to the vault
-	sshKeyComment     = "kyuu-control"
 )
 
 // Origin of the SSH key of kyuu init (InitResult.SSHKeySource).
@@ -54,7 +53,7 @@ type sshKey struct {
 
 // authorizedKey returns the public key as an authorized_keys line.
 func (k sshKey) authorizedKey() string {
-	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k.public))) + " " + sshKeyComment
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k.public))) + " " + core.AuditKeyComment
 }
 
 func (k sshKey) samePair(other sshKey) bool {
@@ -114,7 +113,7 @@ func generateSSHKey() (sshKey, error) {
 	if err != nil {
 		return sshKey{}, fmt.Errorf("app: generate SSH key: %w", err)
 	}
-	block, err := ssh.MarshalPrivateKey(priv, sshKeyComment)
+	block, err := ssh.MarshalPrivateKey(priv, core.AuditKeyComment)
 	if err != nil {
 		return sshKey{}, fmt.Errorf("app: generate SSH key: %w", err)
 	}

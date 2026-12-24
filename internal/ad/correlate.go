@@ -143,11 +143,7 @@ func disabledKeyFinding(m disabledMatch, ak core.Fact, hostUser, fp string, now 
 		evidence: ev,
 		plan: core.RemediationPlan{
 			TemplateID: remediation.TemplateID01RemoveOrphanSSHKey,
-			Params: map[string]string{
-				"username":             hostUser,
-				"authorized_keys_path": path,
-				"key_fingerprints":     fp,
-			},
+			Params:     map[string]string{"username": hostUser},
 		},
 		explanation: fmt.Sprintf("AD account %s (%s) is disabled, but %s still authorizes an SSH key for local account %s. Disabling the directory account does not revoke this key.", u.name, u.dom.label(), host, hostUser),
 		attackPath:  []string{"disabled AD account " + u.name, "SSH key still authorized for " + hostUser + " on " + host},

@@ -92,6 +92,9 @@ type TargetConfig struct {
 	Platform           string     `json:"platform,omitempty" yaml:"platform,omitempty"`
 }
 
+// AuditKeyComment ends the authorized_keys line of the key that kyuu init makes. The private key is only in the vault.
+const AuditKeyComment = "kyuu-control"
+
 // TrustConfig lists registered human identities for orphan SSH public key detection.
 type TrustConfig struct {
 	GitHubUsers               []string `json:"github_users,omitempty" yaml:"github_users,omitempty"`

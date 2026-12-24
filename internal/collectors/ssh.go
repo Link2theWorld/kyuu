@@ -227,6 +227,7 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 	if err != nil {
 		return nil, err
 	}
+	markOwnKey(facts, ssh.FingerprintSHA256(signer.PublicKey()))
 
 	if strings.TrimSpace(target.DockerProxyURL) != "" {
 		dc := c.DockerClient
@@ -241,6 +242,16 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 	}
 
 	return facts, nil
+}
+
+// markOwnKey tells the key that kyuu logs in with from the others.
+func markOwnKey(facts []core.Fact, fingerprint string) {
+	for i := range facts {
+		if f := &facts[i]; f.Kind == FactHostAuthKey && f.Data["fingerprint"] == fingerprint {
+			f.Data["used_by_kyuu"] = true
+			f.ContentHash = core.ComputeContentHash(f.Kind, f.Key, f.Data)
+		}
+	}
 }
 
 // SSHHandshake opens an SSH connection on conn and closes conn when ctx ends, so that a server that stops answering
