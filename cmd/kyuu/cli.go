@@ -579,18 +579,10 @@ func runTrapCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 			runG.Stdout = io.Discard
 		}
 		res, err := app.RunTrapTest(ctx, runG, opts)
-		if err != nil {
-			code := exitCodeForErr(err)
-			printOperationalErrorCode(*g, stderr, err, code)
-			return code
+		if len(res) == 0 {
+			return finishCmd[any](*g, stdout, stderr, nil, err)
 		}
-		if g.JSON {
-			if err := app.WriteJSON(stdout, res); err != nil {
-				printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
-				return app.ExitRuntimeError
-			}
-		}
-		return app.ExitOK
+		return finishCmd(*g, stdout, stderr, &res, err)
 
 	case "listen":
 		fs := flag.NewFlagSet("trap listen", flag.ContinueOnError)

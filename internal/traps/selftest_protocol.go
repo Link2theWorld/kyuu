@@ -101,6 +101,7 @@ func runProtocolSelfTestKind(ctx context.Context, st *store.Store, rec *Receiver
 		Kind:        kind,
 		DefangedURL: defangHostPort(firstNonEmpty(trap.Metadata[kind+"_endpoint"], ln.Addr().String())),
 		Latency:     time.Since(started),
+		NotTested:   kind + " login is tested with a local listener only",
 	}
 	events, err := st.ListTrapEvents(ctx, store.TrapEventFilter{TrapID: trap.ID, Kind: core.TrapEventSelfTest, Since: since})
 	if err != nil {

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,8 +19,10 @@ import (
 )
 
 // PartialAuditError reports an audit round whose results were stored without one or more sources.
-// RunAuditWithConfig returns it together with the report.
+// RunAuditWithConfig returns it together with the report. Other commands that lose part of their input
+// return it with their name in Task.
 type PartialAuditError struct {
+	Task   string // "audit" when empty
 	Failed []core.SourceFailure
 }
 
@@ -28,7 +31,7 @@ func (e *PartialAuditError) Error() string {
 	for _, f := range e.Failed {
 		parts = append(parts, f.Label()+": "+f.Error)
 	}
-	return "app: audit incomplete: " + strings.Join(parts, "; ")
+	return "app: " + cmp.Or(e.Task, "audit") + " incomplete: " + strings.Join(parts, "; ")
 }
 
 // sourceRef identifies one fact source of an audit round.

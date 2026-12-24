@@ -19,6 +19,7 @@ const (
 	SourceKindK8s        = "k8s"
 	SourceKindEastWest   = "eastwest"
 	SourceKindAD         = "ad"
+	SourceKindCallback   = "callback"
 )
 
 const maxSourceErrorRunes = 320
@@ -35,6 +36,7 @@ var sourceKindLabels = map[string]string{
 	SourceKindK8s:        "k8s",
 	SourceKindEastWest:   "east-west",
 	SourceKindAD:         "ad domain",
+	SourceKindCallback:   "callback",
 }
 
 // urlQueryPattern matches a URL followed by its query string.
