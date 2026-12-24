@@ -159,13 +159,8 @@ func TestIdentityRulesGoldenAndNegativeAssertions(t *testing.T) {
 			"shell":             "/bin/bash",
 			"groups":            []string{"dev_temp"},
 			"interactive_shell": true,
-			"nopasswd":          false,
-		}),
-		core.NewFact("test", "host-01", "host.sudoer", "90-dev-temp", map[string]any{
-			"file":      "/etc/sudoers.d/90-dev-temp",
-			"principal": "dev_temp",
-			"nopasswd":  true,
-			"commands":  []string{"ALL"},
+			"nopasswd":          true,
+			"sudoers_file":      "/etc/sudoers.d/90-dev-temp",
 		}),
 		core.NewFact("test", "host-01", "host.user", "kyuu-ro", map[string]any{
 			"username":            "kyuu-ro",
@@ -407,6 +402,9 @@ func TestNoTrustBaselineDoesNotJudgeKeys(t *testing.T) {
 	}
 	if baseline.Severity != core.RiskLow || len(baseline.Remediation.Commands) != 0 || !strings.Contains(baseline.Title, "1 keys unverified") {
 		t.Fatalf("unexpected baseline marker: %+v", *baseline)
+	}
+	if notes := baseline.Remediation.Before; len(notes) != 2 || !strings.HasSuffix(notes[1].Text, "kyuu init --non-interactive --trusted-key "+opFP) {
+		t.Errorf("notes = %+v, want the command that trusts the key", notes)
 	}
 	fps, _ := baseline.Evidence["unverified_fingerprints"].([]string)
 	if len(fps) != 1 || fps[0] != opFP {
