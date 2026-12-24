@@ -40,7 +40,7 @@ func TestCLI_HelpTopics_Version_AndInterspersedGlobalFlags(t *testing.T) {
 	helpExpectations := map[string][]string{
 		"":        {"--config", "--no-llm", "--no-color", "--passphrase", "demo", "init", "audit", "show", "trap plan", "trap test", "trap listen", "trap inference", "egress", "approve", "chatops", "ci", "serve", "mcp", "tarpit", "ask", "version", "help"},
 		"demo":    {"--work-dir", "--simulate-intrusion", "--team", "--docker"},
-		"init":    {"--non-interactive", "--host", "--known-hosts", "--fixture-dir", "--github-user", "--trusted-key", "--ntfy-url", "--discord-webhook", "--slack-webhook", "--telegram-token", "--telegram-chat", "--llm-provider", "--llm-url", "--llm-model", "--llm-api-key", "--external-view", "--probe-endpoint", "--write-target-script"},
+		"init":    {"--non-interactive", "--host", "--ssh-key", "--ssh-key-only", "--known-hosts", "--fixture-dir", "--github-user", "--trusted-key", "--ntfy-url", "--discord-webhook", "--slack-webhook", "--telegram-token", "--telegram-chat", "--llm-provider", "--llm-url", "--llm-model", "--llm-api-key", "--external-view", "--probe-endpoint", "--write-target-script"},
 		"audit":   {"--only-new", "--notify", "--no-notify", "--export-jsonl", "--export-sarif", "--export-html", "--create-github-issue", "--github-repo", "--sync-linear", "--create-gitlab-issue", "--gitlab-project", "--create-jira-issue", "--jira-project", "--mitigation-draft"},
 		"show":    {"--ai", "--json", "--accept", "--allowlist", "--expires"},
 		"trap":    {"trap plan", "trap test", "trap listen", "trap inference", "--output-dir", "--callback-mode", "--callback-url", "--trap-id", "--postgres", "--smtp", "--max-conns", "--daily-bytes"},
@@ -233,6 +233,9 @@ func TestCLI_CompiledStaticBinary_StandaloneTempDirAcceptance(t *testing.T) {
 		"--external-view", "external_probe",
 	)
 	assertCleanCopy(t, "binary init", initOut)
+	if !strings.Contains(initOut, "      "+binPath+" audit\n") {
+		t.Errorf("init does not print the next command for this binary %s:\n%s", binPath, initOut)
+	}
 
 	sarifPath := filepath.Join(workDir, "out.sarif")
 	jsonlPath := filepath.Join(workDir, "out.jsonl")

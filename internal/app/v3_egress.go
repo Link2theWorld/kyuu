@@ -111,7 +111,7 @@ func RunEgressWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config,
 	}
 
 	now := g.nowUTC()
-	facts, err := collectAllFacts(ctx, reg, &effCfg)
+	facts, err := collectAllFacts(ctx, g, vault, reg, &effCfg)
 	if err != nil {
 		return nil, err
 	}

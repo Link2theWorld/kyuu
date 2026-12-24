@@ -598,6 +598,7 @@ kyuu init [--non-interactive] [--host <id=user@host:port>] [--ssh-key <path>] [-
           [--telegram-token <tok> --telegram-chat <id>] [--github-token <tok>]
           [--llm-api-key <key>] [--llm-provider <auto|anthropic|openai|gemini|deepseek|openai_compatible|vllm|ollama|claude-code|codex|antigravity|none>]
           [--external-view <none|shodan_internetdb|external_probe|both>] [--write-target-script <dir>]
+kyuu init --ssh-key-only [--ssh-key <path>] [--write-target-script <dir>]
 
 kyuu audit [--only-new] [--notify] [--no-notify]
            [--export-jsonl <path>] [--export-sarif <path>] [--export-html <path>]
@@ -632,6 +633,7 @@ kyuu version | kyuu help [topic]
 
 | Subcommand | Defaults |
 |---|---|
+| `kyuu init` | `--ssh-key ~/.ssh/kyuu_ro_ed25519` when the file exists, otherwise a new key pair; `--ssh-key-only` adds the key and leaves `kyuu.yaml` unchanged |
 | `kyuu egress` | `--window 24h`, RDAP off |
 | `kyuu approve` | `--action managed_challenge`, `--ttl 168h` (7 days); disabled until a separate WAF token and approver allowlist are configured |
 | `kyuu ci` | `--repo .`, `--exclude demo,testdata`, `--fail-on HIGH` |
@@ -652,7 +654,7 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 
 | Section | Version | Key fields |
 |---|---|---|
-| `targets` | v0.1 | `id`, `type` (`ssh` / `local` / `fixture`), `host`, `public_ip`, `ssh_user`, `ssh_port`, `private_key_vault_ref`, `known_hosts_path`, `platform` (`linux` / `windows`; empty: detected from the SSH server banner), `enforce_ssh_user` (default `kyuu-enforce`), `enforce_key_vault_ref`, `docker_proxy_url`, `repo_paths`, `compose_paths`, `proxy_config_paths` |
+| `targets` | v0.1 | `id`, `type` (`ssh` / `local` / `fixture`), `host`, `public_ip`, `ssh_user`, `ssh_port`, `private_key_vault_ref` (default `ssh_private_key`), `known_hosts_path`, `platform` (`linux` / `windows`; empty: detected from the SSH server banner), `enforce_ssh_user` (default `kyuu-enforce`), `enforce_key_vault_ref`, `docker_proxy_url`, `repo_paths`, `compose_paths`, `proxy_config_paths` |
 | `trust` | v0.1 | `github_users`, `trusted_ssh_key_fingerprints`, `trusted_ssh_public_keys` |
 | `external_view` | v0.1 | `mode` (`none` / `shodan_internetdb` / `external_probe` / `both`), `probe_endpoint`, `probe_auth_vault_ref` |
 | `llm` | v0.1 | `provider` (`none` / `auto` / `anthropic` / `openai` / `gemini` / `deepseek` / `openai_compatible` / `vllm` / `ollama` / `claude-code` / `codex` / `antigravity`), `base_url`, `model`, `api_key_vault_ref`, `no_llm`, `daily_token_budget`, `monthly_token_budget` |

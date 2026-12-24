@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/notifiers"
@@ -28,6 +29,7 @@ const DefaultVersion = "0.7.1"
 
 // GlobalOptions holds cross-command CLI flags and injectable runtime dependencies.
 type GlobalOptions struct {
+	Program          string // how KYUU was started, for the commands it prints; empty means kyuu
 	ConfigPath       string
 	NoLLM            bool
 	NoColor          bool
@@ -51,6 +53,29 @@ func (g GlobalOptions) configFile() string {
 		return strings.TrimSpace(g.ConfigPath)
 	}
 	return DefaultConfigPath
+}
+
+// commandLine returns a KYUU command for the current config file, ready to paste into a shell.
+func (g GlobalOptions) commandLine(args ...string) string {
+	args = append([]string{firstNonEmpty(g.Program, "kyuu")}, args...)
+	if cfgPath := g.configFile(); cfgPath != DefaultConfigPath {
+		args = append(args, "--config", cfgPath)
+	}
+	for i := range args {
+		args[i] = shellArg(args[i])
+	}
+	return strings.Join(args, " ")
+}
+
+// shellArg quotes s for a POSIX shell when a shell would interpret one of its characters.
+func shellArg(s string) string {
+	special := func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_-./:@%+,~", r)
+	}
+	if s != "" && strings.IndexFunc(s, special) < 0 {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func (g GlobalOptions) stdin() io.Reader {
@@ -232,6 +257,14 @@ func OpenVaultIfNeeded(g GlobalOptions, cfg *core.Config, forceCreate bool) (*se
 		}
 	}
 	return v, nil
+}
+
+// openExistingVault unlocks the vault when it is already on disk. Without one it returns nil.
+func openExistingVault(g GlobalOptions, cfg *core.Config) (*security.Vault, error) {
+	if _, err := os.Stat(cfg.Storage.VaultPath); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return OpenVaultIfNeeded(g, cfg, true)
 }
 
 func hasV2VaultRefs(cfg *core.Config) bool {

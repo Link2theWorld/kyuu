@@ -57,6 +57,7 @@ func Execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 
 	g := app.GlobalOptions{
+		Program:    program,
 		ConfigPath: app.DefaultConfigPath,
 		Version:    version,
 		Stdin:      stdin,
@@ -352,7 +353,8 @@ func runInitCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 		trustedKeys multiStringFlag
 	)
 	fs.Var(&hosts, "host", "Target SSH host specification (id=user@host:port)")
-	fs.StringVar(&opts.SSHKeyPath, "ssh-key", "", "Path to SSH private key to encrypt into vault")
+	fs.StringVar(&opts.SSHKeyPath, "ssh-key", "", "Path to SSH private key to encrypt into vault (default ~/.ssh/kyuu_ro_ed25519 when it exists, otherwise a new key is generated)")
+	fs.BoolVar(&opts.SSHKeyOnly, "ssh-key-only", false, "Add the SSH key for the targets in kyuu.yaml and leave kyuu.yaml unchanged")
 	fs.StringVar(&opts.KnownHostsPath, "known-hosts", "", "Path to OpenSSH known_hosts file for host-key verification (default ~/.ssh/known_hosts)")
 	fs.Var(&fixtureDirs, "fixture-dir", "Path to deterministic fixture host or bundle directory")
 	fs.Var(&localRoots, "local-root", "Path to local filesystem root to inspect in read-only mode")
@@ -385,6 +387,10 @@ func runInitCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 	}
 	if len(pos) > 0 {
 		printOperationalErrorCode(*g, stderr, fmt.Errorf("unexpected positional argument %q for kyuu init", pos[0]), app.ExitUsageError)
+		return app.ExitUsageError
+	}
+	if opts.SSHKeyOnly && len(hosts)+len(fixtureDirs)+len(localRoots) > 0 {
+		printOperationalErrorCode(*g, stderr, errors.New("--ssh-key-only works on the targets in kyuu.yaml, omit --host, --fixture-dir and --local-root"), app.ExitUsageError)
 		return app.ExitUsageError
 	}
 	applyHeadlessStdin(g)
@@ -1140,6 +1146,12 @@ Flags:
             [--llm-url <url>] [--llm-model <model>]
             [--external-view <none|shodan_internetdb|external_probe|both>]
             [--probe-endpoint <url>] [--write-target-script <dir>]
+  kyuu init --ssh-key-only [--ssh-key <path>] [--write-target-script <dir>]
+
+Flags:
+  --ssh-key <path>    SSH private key for the read-only account, stored in the encrypted vault.
+                      Default: ~/.ssh/kyuu_ro_ed25519 when it exists, otherwise a new key pair
+  --ssh-key-only      Add the SSH key for the targets in kyuu.yaml and leave kyuu.yaml unchanged
 `)
 	case "audit":
 		_, _ = fmt.Fprint(w, `Usage:

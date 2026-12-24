@@ -42,6 +42,7 @@ func assertCopyRules(t *testing.T, label, text string) {
 
 func TestInit_VaultEncryption_TargetScripts_AndStrictDefaults(t *testing.T) {
 	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
 	cfgPath := filepath.Join(tmpDir, "kyuu.yaml")
 	scriptsDir := filepath.Join(tmpDir, "exported-scripts")
 
@@ -175,10 +176,12 @@ func TestInit_VaultEncryption_TargetScripts_AndStrictDefaults(t *testing.T) {
 
 func TestInit_InteractiveWizardPrompts(t *testing.T) {
 	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
 	cfgPath := filepath.Join(tmpDir, "kyuu.yaml")
 
 	wizardInput := strings.Join([]string{
 		"edge-01=kyuu-ro@198.51.100.10:22", // Target SSH host
+		"",                                 // SSH private key (generate one)
 		"alice",                            // GitHub user
 		"https://ntfy.sh/kyuu-wizard-test", // ntfy URL
 		"",                                 // Discord webhook (skip)

@@ -250,7 +250,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	// AD domains. A failing source is recorded and skipped; the round continues with the others.
 	_ = stream.Emit("phase", "collect_facts", "Collecting target and global facts", nil)
 	round := newAuditRound()
-	allFacts, targetIDs, err := collectFacts(ctx, reg, &effCfg, round)
+	allFacts, targetIDs, err := collectFacts(ctx, g, vault, reg, &effCfg, round)
 	if err != nil {
 		return nil, err
 	}
@@ -758,15 +758,15 @@ var builtinDispatchedCollectors = map[string]bool{
 	secrets.CollectorIDScanner:     true,
 }
 
-func collectAllFacts(ctx context.Context, reg *core.Registry, cfg *core.Config) ([]core.Fact, error) {
-	facts, _, err := collectFacts(ctx, reg, cfg, nil)
+func collectAllFacts(ctx context.Context, g GlobalOptions, vault *security.Vault, reg *core.Registry, cfg *core.Config) ([]core.Fact, error) {
+	facts, _, err := collectFacts(ctx, g, vault, reg, cfg, nil)
 	return facts, err
 }
 
 // collectFacts collects trusted GitHub keys, then every target with its secret scanner and custom
 // collectors, and returns the facts with the IDs of the targets collected. With a non-nil round a
 // failing source is recorded and skipped; a target that fails at any collector contributes no facts.
-func collectFacts(ctx context.Context, reg *core.Registry, cfg *core.Config, round *auditRound) ([]core.Fact, []string, error) {
+func collectFacts(ctx context.Context, g GlobalOptions, vault *security.Vault, reg *core.Registry, cfg *core.Config, round *auditRound) ([]core.Fact, []string, error) {
 	var allFacts []core.Fact
 	var targetIDs []string
 
@@ -792,7 +792,12 @@ func collectFacts(ctx context.Context, reg *core.Registry, cfg *core.Config, rou
 	}
 
 	for _, target := range cfg.Targets {
-		tFacts, collectorID, err := collectTarget(ctx, reg, target, secCol, customCollectors)
+		var tFacts []core.Fact
+		collectorID := string(target.Type)
+		target, err := withSSHKey(g, vault, target)
+		if err == nil {
+			tFacts, collectorID, err = collectTarget(ctx, reg, target, secCol, customCollectors)
+		}
 		if err != nil {
 			src := sourceRef{kind: core.SourceKindTarget, id: target.ID, collector: collectorID, key: target.ID}
 			if err := round.fail(ctx, src, err); err != nil {

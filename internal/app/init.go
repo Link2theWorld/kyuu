@@ -28,6 +28,7 @@ type InitOptions struct {
 	NonInteractive       bool
 	Hosts                []string
 	SSHKeyPath           string
+	SSHKeyOnly           bool   // add the SSH key to the setup in kyuu.yaml, nothing else
 	KnownHostsPath       string // known_hosts file for SSH targets; empty means collectors.DefaultKnownHostsPath
 	FixtureDirs          []string
 	LocalRoots           []string
@@ -61,6 +62,22 @@ type InitResult struct {
 	TargetsConfigured    int
 	NotifiersConfigured  int
 	ExternalViewMode     core.ExternalViewMode
+	SSHKeySource         string // SSHKeyGenerated, SSHKeyImported or SSHKeyStored; empty without SSH targets
+	SSHKeyPath           string // file of an imported key
+	SSHPublicKeyPath     string
+	SSHPublicKey         string
+	NextSteps            []InitStep
+}
+
+func newInitResult(cfgPath string, cfg *core.Config) InitResult {
+	return InitResult{
+		ConfigPath:          cfgPath,
+		VaultPath:           cfg.Storage.VaultPath,
+		LedgerPath:          cfg.Storage.LedgerPath,
+		TargetsConfigured:   len(cfg.Targets),
+		NotifiersConfigured: len(cfg.Notifiers.Channels),
+		ExternalViewMode:    cfg.ExternalView.Mode,
+	}
 }
 
 type fixtureBundleManifest struct {
@@ -79,22 +96,70 @@ type fixtureBundleManifest struct {
 }
 
 // RunInit executes the interactive onboarding wizard or non-interactive flag initialization,
-// encrypting all credentials in security.Vault, exporting target onboarding scripts, and writing kyuu.yaml.
+// encrypting all credentials in security.Vault, exporting target onboarding scripts, writing kyuu.yaml,
+// and listing the commands that remain until the first audit.
 func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult, error) {
 	if err := ctx.Err(); err != nil {
 		return InitResult{}, err
 	}
 
+	opts.SSHKeyPath = strings.TrimSpace(opts.SSHKeyPath)
+	out := g.stdout()
+	var wizard *initWizard // nil in non-interactive runs
+	if !opts.NonInteractive {
+		wizard = &initWizard{scanner: bufio.NewScanner(g.stdin()), out: out}
+	}
+	if opts.SSHKeyOnly {
+		return runInitSSHKey(g, opts, wizard)
+	}
+
 	cfgPath := g.configFile()
 	cfg := core.DefaultConfig()
 	anchorStoragePaths(&cfg, cfgPath)
-
-	out := g.stdout()
 	renderer := NewRenderer(g, false)
 
-	// Interactive TTY wizard prompts when --non-interactive is false.
-	if !opts.NonInteractive {
-		if err := runInteractiveWizardPrompts(g.stdin(), out, &opts); err != nil {
+	vault, err := openExistingVault(g, &cfg)
+	if err != nil {
+		return InitResult{}, err
+	}
+	hostTyped := wizard != nil && wizard.askHost(&opts)
+
+	// Parse SSH host targets.
+	logins := make(map[string]string) // by target ID: who the operator logs in as, when that is not KYUU's account
+	for idx, rawHost := range opts.Hosts {
+		for _, part := range splitCommaOrSingle(rawHost) {
+			t, err := parseHostTargetSpec(part, idx+1)
+			if err != nil {
+				return InitResult{}, err
+			}
+			if hostTyped && t.SSHUser != collectors.DefaultSSHCollectorUser {
+				logins[t.ID] = t.SSHUser
+				t.SSHUser = wizard.askAccount(t.Host)
+			}
+			cfg.Targets = append(cfg.Targets, t)
+		}
+	}
+	// The known_hosts file may not exist yet; the audit then says how to create it.
+	knownHosts := ""
+	if len(cfg.Targets) > 0 {
+		knownHosts = resolveKnownHostsPath(opts.KnownHostsPath)
+		for i := range cfg.Targets {
+			cfg.Targets[i].KnownHostsPath = knownHosts
+		}
+	}
+
+	// Settle the SSH keys before anything is written: an unusable key leaves no kyuu.yaml behind.
+	var configured []core.TargetConfig
+	if current, err := core.LoadConfig(cfgPath); err == nil {
+		configured = current.Targets
+	}
+	sshKeys, err := planSSHKeys(vault, configured, cfg.Targets, opts.SSHKeyPath, wizard)
+	if err != nil {
+		return InitResult{}, err
+	}
+
+	if wizard != nil {
+		if err := wizard.askSettings(&opts); err != nil {
 			return InitResult{}, err
 		}
 	}
@@ -116,25 +181,6 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 	cfg.ExternalView.Mode = extMode
 	if ep := strings.TrimSpace(opts.ProbeEndpoint); ep != "" {
 		cfg.ExternalView.ProbeEndpoint = ep
-	}
-
-	// Parse SSH host targets.
-	for idx, rawHost := range opts.Hosts {
-		for _, part := range splitCommaOrSingle(rawHost) {
-			t, err := parseHostTargetSpec(part, idx+1)
-			if err != nil {
-				return InitResult{}, err
-			}
-			cfg.Targets = append(cfg.Targets, t)
-		}
-	}
-	// The known_hosts file may not exist yet; the audit then says how to create it.
-	knownHosts := ""
-	if len(cfg.Targets) > 0 {
-		knownHosts = resolveKnownHostsPath(opts.KnownHostsPath)
-		for i := range cfg.Targets {
-			cfg.Targets[i].KnownHostsPath = knownHosts
-		}
 	}
 
 	// Parse fixture directories (supports single host dir, parent bundle dir, or manifest.json dir).
@@ -212,23 +258,19 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 	}
 
 	// Open and initialize encrypted Vault (.kyuu/vault.enc).
-	vault, err := OpenVaultIfNeeded(g, &cfg, true)
-	if err != nil {
-		return InitResult{}, err
-	}
-
-	// Optional SSH private key file -> encrypted in Vault.
-	if keyFile := strings.TrimSpace(opts.SSHKeyPath); keyFile != "" {
-		pemBytes, err := os.ReadFile(keyFile)
-		if err != nil {
-			return InitResult{}, fmt.Errorf("app: read ssh private key %q: %w", keyFile, err)
+	if vault == nil {
+		if vault, err = OpenVaultIfNeeded(g, &cfg, true); err != nil {
+			return InitResult{}, err
 		}
-		if err := vault.Set("ssh_private_key", string(pemBytes)); err != nil {
+	}
+	for id, key := range sshKeys {
+		ref, err := storeSSHKey(vault, key)
+		if err != nil {
 			return InitResult{}, err
 		}
 		for i := range cfg.Targets {
-			if cfg.Targets[i].Type == core.TargetTypeSSH && cfg.Targets[i].PrivateKeyVaultRef == "" {
-				cfg.Targets[i].PrivateKeyVaultRef = "ssh_private_key"
+			if cfg.Targets[i].ID == id {
+				cfg.Targets[i].PrivateKeyVaultRef = ref
 			}
 		}
 	}
@@ -352,13 +394,9 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 		return InitResult{}, err
 	}
 
-	// Export target read-only onboarding scripts (kyuu-target-init.sh & kyuu-readonly-collect.sh).
-	scriptDir := strings.TrimSpace(opts.WriteTargetScriptDir)
-	if scriptDir == "" {
-		scriptDir = filepath.Join(filepath.Dir(cfg.Storage.VaultPath), "scripts")
-	}
-	initScriptPath, collectScriptPath, err := WriteTargetOnboardingScripts(scriptDir)
-	if err != nil {
+	res := newInitResult(cfgPath, &cfg)
+	res.KnownHostsPath = knownHosts
+	if err := res.prepareOnboarding(g, &cfg, sshKeys, logins, opts.WriteTargetScriptDir); err != nil {
 		return InitResult{}, err
 	}
 
@@ -384,18 +422,6 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 		return InitResult{}, err
 	}
 
-	res := InitResult{
-		ConfigPath:           cfgPath,
-		VaultPath:            cfg.Storage.VaultPath,
-		LedgerPath:           cfg.Storage.LedgerPath,
-		TargetInitScriptPath: initScriptPath,
-		CollectorScriptPath:  collectScriptPath,
-		KnownHostsPath:       knownHosts,
-		TargetsConfigured:    len(cfg.Targets),
-		NotifiersConfigured:  len(cfg.Notifiers.Channels),
-		ExternalViewMode:     cfg.ExternalView.Mode,
-	}
-
 	_, _ = fmt.Fprintln(out)
 	_, _ = fmt.Fprintf(out, " %s\n", renderer.Catalog().T("brand.name")+" initialized")
 	_, _ = fmt.Fprintf(out, "   Config          %s\n", res.ConfigPath)
@@ -405,7 +431,9 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 	if res.KnownHostsPath != "" {
 		_, _ = fmt.Fprintf(out, "   Known hosts     %s\n", res.KnownHostsPath)
 	}
+	res.printSSHKey(out)
 	_, _ = fmt.Fprintf(out, "   External view   %s\n", res.ExternalViewMode)
+	printInitSteps(out, res.NextSteps)
 
 	return res, nil
 }
@@ -420,8 +448,8 @@ func WriteTargetOnboardingScripts(dir string) (targetInitPath string, collectorP
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", "", fmt.Errorf("app: mkdir script dir %q: %w", dir, err)
 	}
-	targetInitPath = filepath.Join(dir, "kyuu-target-init.sh")
-	collectorPath = filepath.Join(dir, "kyuu-readonly-collect.sh")
+	targetInitPath = filepath.Join(dir, targetInitScriptName)
+	collectorPath = filepath.Join(dir, collectScriptName)
 	if err := os.WriteFile(targetInitPath, initBytes, 0o755); err != nil {
 		return "", "", err
 	}
@@ -444,30 +472,78 @@ func WriteTargetOnboardingScripts(dir string) (targetInitPath string, collectorP
 	return targetInitPath, collectorPath, nil
 }
 
-func runInteractiveWizardPrompts(in io.Reader, out io.Writer, opts *InitOptions) error {
-	scanner := bufio.NewScanner(in)
-	ask := func(prompt, def string) string {
-		if def != "" {
-			_, _ = fmt.Fprintf(out, " %s [%s]: ", prompt, def)
-		} else {
-			_, _ = fmt.Fprintf(out, " %s: ", prompt)
-		}
-		if !scanner.Scan() {
-			return def
-		}
-		ans := strings.TrimSpace(scanner.Text())
-		if ans == "" {
-			return def
-		}
+// initWizard asks the questions of an interactive kyuu init.
+type initWizard struct {
+	scanner *bufio.Scanner
+	out     io.Writer
+}
+
+// line reads one answer; ok is false at the end of the input.
+func (w *initWizard) line() (answer string, ok bool) {
+	if !w.scanner.Scan() {
+		return "", false
+	}
+	return strings.TrimSpace(w.scanner.Text()), true
+}
+
+func (w *initWizard) ask(prompt, def string) string {
+	if def != "" {
+		_, _ = fmt.Fprintf(w.out, " %s [%s]: ", prompt, def)
+	} else {
+		_, _ = fmt.Fprintf(w.out, " %s: ", prompt)
+	}
+	if ans, _ := w.line(); ans != "" {
 		return ans
 	}
+	return def
+}
 
-	_, _ = fmt.Fprintln(out, " KYUU onboarding wizard")
-	if len(opts.Hosts) == 0 && len(opts.FixtureDirs) == 0 && len(opts.LocalRoots) == 0 {
-		if h := ask("Target SSH host (id=kyuu-ro@host:22, blank to skip)", ""); h != "" {
-			opts.Hosts = append(opts.Hosts, h)
+// askHost asks for the server to audit unless the options name a source. It reports whether the
+// operator typed one.
+func (w *initWizard) askHost(opts *InitOptions) bool {
+	_, _ = fmt.Fprintln(w.out, " KYUU onboarding wizard")
+	if len(opts.Hosts) > 0 || len(opts.FixtureDirs) > 0 || len(opts.LocalRoots) > 0 {
+		return false
+	}
+	host := w.ask("Target SSH host (id=kyuu-ro@host:22, blank to skip)", "")
+	if host == "" {
+		return false
+	}
+	opts.Hosts = append(opts.Hosts, host)
+	return true
+}
+
+// askAccount asks for KYUU's account on host, after the operator typed a login other than kyuu-ro.
+func (w *initWizard) askAccount(host string) string {
+	return w.ask("KYUU account on "+host+", kyuu-ro can only run the read-only collector", collectors.DefaultSSHCollectorUser)
+}
+
+// askSSHKeyPath asks for the private key file of the read-only account; ok is false at the end of the
+// input. When a key is pasted instead, it reads the rest of the key, so no line of it becomes the
+// answer to another question.
+func (w *initWizard) askSSHKeyPath(def, blank string) (answer string, ok bool) {
+	hint := "(" + blank + ")"
+	if def != "" {
+		hint = "[" + def + "]"
+	}
+	_, _ = fmt.Fprintf(w.out, " Path to the SSH private key of the read-only account %s: ", hint)
+	answer, ok = w.line()
+	if strings.Contains(answer, "-----BEGIN") {
+		for more := true; more; {
+			var rest string
+			rest, more = w.line()
+			more = more && !strings.Contains(rest, "-----END")
 		}
 	}
+	return answer, ok
+}
+
+func (w *initWizard) sayError(err error) {
+	_, _ = fmt.Fprintf(w.out, " %s\n", strings.TrimPrefix(err.Error(), "app: "))
+}
+
+func (w *initWizard) askSettings(opts *InitOptions) error {
+	ask, out := w.ask, w.out
 	if len(opts.GitHubUsers) == 0 {
 		if gh := ask("Trusted GitHub username (blank to skip)", ""); gh != "" {
 			opts.GitHubUsers = append(opts.GitHubUsers, gh)
@@ -508,7 +584,7 @@ func runInteractiveWizardPrompts(in io.Reader, out io.Writer, opts *InitOptions)
 			}
 		}
 	}
-	return scanner.Err()
+	return w.scanner.Err()
 }
 
 func anchorStoragePaths(cfg *core.Config, cfgPath string) {
