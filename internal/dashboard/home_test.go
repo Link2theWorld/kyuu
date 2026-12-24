@@ -85,37 +85,58 @@ func TestHomeOfAnEmptyStoreHasNoNulls(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, v := range raw {
-		if string(v) == "null" && name != "score" {
+		if string(v) == "null" && name != "score" && name != "audits" {
 			t.Errorf("%s is null", name)
 		}
 	}
 }
 
+// stubAudits are the audits of a kyuu serve. One that was asked for never ends.
+type stubAudits struct {
+	mu       sync.Mutex
+	state    dashboard.AuditState
+	requests int
+}
+
+func (a *stubAudits) State() dashboard.AuditState {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.state
+}
+
+func (a *stubAudits) Request() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.requests++
+	a.state.Requested = true
+}
+
 // Before the first audit ends, the page must say so instead of showing an empty list as good news.
 func TestHomeBeforeTheFirstAuditEnds(t *testing.T) {
 	full, _, _ := seedTestStore(t)
-	halfway := openEmptyStore(t)
-	if _, err := halfway.UpsertFact(context.Background(), core.Fact{
+	clean := openEmptyStore(t)
+	if _, err := clean.UpsertFact(context.Background(), core.Fact{
 		TargetID: "host-01", Collector: "ssh", Kind: "host.meta", Key: "meta", CollectedAt: fixedNow,
 		Data: map[string]any{"hostname": "host-01", "os_id": "ubuntu"},
 	}); err != nil {
 		t.Fatal(err)
 	}
+	first := &stubAudits{state: dashboard.AuditState{First: true}}
 	for _, tc := range []struct {
 		name            string
 		store           *store.Store
-		first           func() string
+		audits          dashboard.Audits
 		want            string
 		servers, alerts int
 		scored          bool
 	}{
 		{name: "nothing audits", store: openEmptyStore(t), want: dashboard.AuditNone},
-		{name: "running", store: openEmptyStore(t), first: says(dashboard.AuditRunning), want: dashboard.AuditRunning},
-		{name: "facts stored, findings not yet", store: halfway, first: says(dashboard.AuditRunning), want: dashboard.AuditRunning},
-		{name: "no problems found", store: halfway, first: says(""), servers: 1, scored: true},
-		{name: "findings from an earlier run", store: full, first: says(dashboard.AuditRunning), alerts: 7, scored: true},
+		{name: "running", store: openEmptyStore(t), audits: first, want: dashboard.AuditRunning},
+		{name: "running after one that found nothing", store: clean, audits: first, want: dashboard.AuditRunning},
+		{name: "no problems found", store: clean, audits: &stubAudits{}, servers: 1, scored: true},
+		{name: "findings from an earlier run", store: full, audits: first, alerts: 7, scored: true},
 	} {
-		home := getHome(t, dashboard.Config{Store: tc.store, Now: func() time.Time { return fixedNow }, FirstAudit: tc.first})
+		home := getHome(t, dashboard.Config{Store: tc.store, Now: func() time.Time { return fixedNow }, Audits: tc.audits})
 		if home.Audit != tc.want || len(home.Servers) != tc.servers || len(home.Alerts) != tc.alerts || (home.Score != nil) != tc.scored {
 			t.Errorf("%s: audit %q, %d servers, %d alerts, score %t; want %q, %d, %d, %t",
 				tc.name, home.Audit, len(home.Servers), len(home.Alerts), home.Score != nil, tc.want, tc.servers, tc.alerts, tc.scored)
@@ -123,7 +144,39 @@ func TestHomeBeforeTheFirstAuditEnds(t *testing.T) {
 	}
 }
 
-func says(audit string) func() string { return func() string { return audit } }
+// An alert that the last audit found is as new as that audit. An older one belongs to a server that it could not read.
+func TestHomeTellsWhatTheLastAuditRead(t *testing.T) {
+	st, _, _ := seedTestStore(t)
+	audits := &stubAudits{state: dashboard.AuditState{Last: fixedNow.Add(-time.Hour)}}
+	home := getHome(t, dashboard.Config{Store: st, Now: func() time.Time { return fixedNow }, Audits: audits})
+	if home.Audits == nil || home.Audits.Running || home.Audits.Last != fixedNow.Add(-time.Hour).UTC().Format(time.RFC3339) {
+		t.Fatalf("audits = %+v", home.Audits)
+	}
+	for _, a := range home.Alerts {
+		f, err := st.GetFinding(context.Background(), a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := f.LastSeenAt.UTC().Format(time.RFC3339); a.Seen != want {
+			t.Errorf("%s was seen %s, want %s", a.ID, a.Seen, want)
+		}
+	}
+}
+
+// The commands on the page have to work in a shell of the person who started KYUU.
+func TestHomeShowsTheCommandsOfThisProcess(t *testing.T) {
+	cfg := dashboard.Config{Store: openEmptyStore(t)}
+	if got, want := getHome(t, cfg).Commands, (dashboard.HomeCommands{
+		Init: "kyuu init", Setup: "kyuu init --ssh-key-only", Audit: "kyuu audit", TrapPlan: "kyuu trap plan",
+		Serve: "kyuu serve --dashboard --dashboard-interactive",
+	}); got != want {
+		t.Errorf("commands = %+v, want %+v", got, want)
+	}
+	cfg.Command = func(args ...string) string { return "./kyuu " + strings.Join(args, " ") + " --config lab.yaml" }
+	if got := getHome(t, cfg).Commands.TrapPlan; got != "./kyuu trap plan --config lab.yaml" {
+		t.Errorf("trap plan command = %q", got)
+	}
+}
 
 // Every language of every copy entry must be filled in and use the same variables.
 func TestConsoleCopyIsCompleteInFourLanguages(t *testing.T) {
@@ -283,7 +336,7 @@ func newConsoleServer(t *testing.T, chat dashboard.ChatController, console dashb
 	}
 	srv, err := dashboard.NewServer(dashboard.Config{
 		Store: st, Ledger: ledger, Now: func() time.Time { return fixedNow },
-		EnableInteractive: true, Console: console, Chat: chat,
+		EnableInteractive: true, Console: console, Chat: chat, Audits: &stubAudits{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -361,7 +414,7 @@ func TestChatRoutes(t *testing.T) {
 func TestChatRoutesRejectOtherSites(t *testing.T) {
 	chat := &stubChat{}
 	srv, _ := newChatServer(t, chat)
-	for _, path := range []string{"/api/v1/chats", "/api/v1/chats/c1/stop", "/api/v1/settings/blocking", "/api/v1/intrusions/0123456789ab/steps/0"} {
+	for _, path := range []string{"/api/v1/audits", "/api/v1/chats", "/api/v1/chats/c1/stop", "/api/v1/settings/blocking", "/api/v1/intrusions/0123456789ab/steps/0"} {
 		for name, change := range map[string]func(*http.Request){
 			"other origin": func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") },
 			"form post": func(r *http.Request) {
@@ -383,6 +436,58 @@ func TestChatRoutesRejectOtherSites(t *testing.T) {
 	}
 	if len(chat.calls) != 0 {
 		t.Errorf("rejected requests reached the controller: %v", chat.calls)
+	}
+}
+
+func TestAuditFromTheConsole(t *testing.T) {
+	st, _, _ := seedTestStore(t)
+	ledger, err := security.OpenLedger(filepath.Join(t.TempDir(), "ledger.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	audits := &stubAudits{}
+	cfg := dashboard.Config{
+		Store: st, Ledger: ledger, Now: func() time.Time { return fixedNow },
+		EnableInteractive: true, Console: &stubConsoleController{}, Chat: &stubChat{}, Audits: audits,
+	}
+	serve := func(cfg dashboard.Config, req *http.Request) *httptest.ResponseRecorder {
+		t.Helper()
+		srv, err := dashboard.NewServer(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := serve(cfg, newLoopbackRequest(http.MethodGet, "/api/v1/audits")); rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET = %d, want 405", rec.Code)
+	}
+	foreign := postConsole("/api/v1/audits", `{}`)
+	foreign.Header.Set("Origin", "https://evil.example")
+	if rec := serve(cfg, foreign); rec.Code != http.StatusForbidden {
+		t.Errorf("POST from another site = %d, want 403", rec.Code)
+	}
+	without := cfg
+	without.Audits = nil
+	if rec := serve(without, postConsole("/api/v1/audits", `{}`)); rec.Code != http.StatusConflict {
+		t.Errorf("POST to a console that audits nothing = %d, want 409", rec.Code)
+	}
+	if entries, err := ledger.List(); err != nil || len(entries) != 0 || audits.requests != 0 {
+		t.Fatalf("refused requests left %d ledger entries and %d audits (%v)", len(entries), audits.requests, err)
+	}
+
+	rec := serve(cfg, postConsole("/api/v1/audits", `{}`))
+	var home dashboard.HomeResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &home); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusAccepted || audits.requests != 1 || home.Audits == nil || !home.Audits.Running || len(home.Alerts) != 7 {
+		t.Errorf("POST = %d, %d audits, home %+v", rec.Code, audits.requests, home.Audits)
+	}
+	entries, err := ledger.List()
+	if err != nil || len(entries) != 1 || entries[0].Action != "dashboard.audit" || entries[0].Actor != "web:loopback" {
+		t.Errorf("ledger = %+v (%v)", entries, err)
 	}
 }
 

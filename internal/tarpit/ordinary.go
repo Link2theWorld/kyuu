@@ -2,6 +2,7 @@ package tarpit
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -29,6 +30,10 @@ const (
 
 	// credential_bridge_path_hunt on a real site: API descriptions alone need this many refused names.
 	bridgeSiteMinPublished = 5
+
+	// namedToolMinGuesses is what a client with the name of an attack framework has to guess on a real site before the name
+	// counts. A route that does not exist weighs two, a forbidden one weighs one. An app whose session ended gets a 401.
+	namedToolMinGuesses = 3
 )
 
 // lookedForEverywhere reports whether browsers, crawlers, phones or mail programs ask every site for the route.
@@ -70,6 +75,16 @@ var publishedBridgeKeys = map[string]bool{
 
 // neverUsedMethods are methods that no browser, API client or WebDAV program sends to a site.
 var neverUsedMethods = map[string]bool{"TRACE": true, "TRACK": true, "DEBUG": true, "CONNECT": true}
+
+// appWords end the routes that an app calls on its own for whoever has it open. All of them fail once the session is over.
+var appWords = map[string]bool{
+	"refresh": true, "renew": true, "me": true, "session": true, "sessions": true, "userinfo": true, "profile": true,
+	"heartbeat": true, "keepalive": true, "csrf": true, "logout": true,
+}
+
+func calledByApp(route string) bool {
+	return slices.ContainsFunc(segmentWords(route[strings.LastIndexByte(route, '/')+1:]), func(word string) bool { return appWords[word] })
+}
 
 // answered reports an answer that shows the requested thing, or that the client's copy is still good.
 func answered(status int) bool {

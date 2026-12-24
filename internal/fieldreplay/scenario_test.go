@@ -64,7 +64,8 @@ type expect struct {
 }
 
 // step renders Repeat rounds over Paths (access) or one line per round (SSH). In paths, users and access-log
-// addresses {n} is a running number and {hex} a running digest. In access-log addresses {r} is the round.
+// addresses {n} is a running number, {x} its last hexadecimal digit and {hex} a running digest. In access-log addresses {r}
+// is the round.
 type step struct {
 	Log      string   `yaml:"log"`
 	Gap      string   `yaml:"gap"`   // pause before the step
@@ -142,7 +143,7 @@ func duration(t *testing.T, raw string, fallback time.Duration) time.Duration {
 
 func expand(tpl string, n int) string {
 	sum := sha256.Sum256([]byte("fieldreplay" + strconv.Itoa(n)))
-	return strings.NewReplacer("{n}", strconv.Itoa(n), "{hex}", hex.EncodeToString(sum[:6])).Replace(tpl)
+	return strings.NewReplacer("{n}", strconv.Itoa(n), "{x}", strconv.FormatInt(int64(n%16), 16), "{hex}", hex.EncodeToString(sum[:6])).Replace(tpl)
 }
 
 // render turns a scenario into a combined-format access log and an sshd log.

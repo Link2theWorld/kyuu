@@ -59,14 +59,22 @@ func TestReadingIPTablesChangesNothing(t *testing.T) {
 	for name, tc := range map[string]struct {
 		nft, saved, want string
 	}{
+		"no legacy tables":            {"", "", "[none]\n"},
 		"a table without some chains": {"table ip nat {\n}", saved, "[nft list ruleset]\ntable ip nat {\n}\n[iptables -t nat -S]\n" + listed},
 		"rules that only nft reads":   {"table ip nat {\n}", foreign, "[nft list ruleset]\ntable ip nat {\n}\n[iptables -t nat -S]\n"},
 		"nft is not installed": {"", foreign, "unread|iptables -S|# Table `nat' is incompatible, use 'nft' tool.\n" +
 			"unread|iptables -t nat -S|# Table `nat' is incompatible, use 'nft' tool.\n"},
 	} {
+		variant := "nf_tables"
+		if tc.saved == "" {
+			variant = "legacy"
+			if _, err := os.Stat("/proc/net/ip_tables_names"); err == nil {
+				continue // this machine has legacy tables
+			}
+		}
 		dir := t.TempDir()
 		commands := map[string]string{
-			"iptables":      `[ "$1" = -V ] && echo "iptables v1.8.5 (nf_tables)" || echo "iptables $* changes the tables"`,
+			"iptables":      `[ "$1" = -V ] && echo "iptables v1.8.5 (` + variant + `)" || echo "iptables $* changes the tables"`,
 			"iptables-save": "cat <<'END'\n" + tc.saved + "END",
 		}
 		if tc.nft != "" {

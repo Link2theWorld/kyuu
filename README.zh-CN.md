@@ -60,6 +60,8 @@ chmod +x kyuu
 ./kyuu demo --simulate-intrusion --no-llm
 ```
 
+没有安全基础，可以从闯关开始：运行 `./kyuu serve --dashboard`，在浏览器打开 <http://127.0.0.1:8787/levels>。五个小关卡，每关讲一件事；最后一关修好自己服务器上的第一个问题。
+
 <details>
 <summary>用 <a href="https://docs.sigstore.dev/cosign/system_config/installation/">cosign</a> 校验下载的文件</summary>
 
@@ -179,7 +181,9 @@ for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done
 ./kyuu serve --dashboard
 ```
 
-启动网页控制台，在浏览器打开 <http://127.0.0.1:8787>。启动后先体检一次，之后每 15 分钟一次。没查到的服务器会列在首页，并写明原因。在「告警」页点开一个问题，可以看到修复命令。按 Ctrl+C 停止。
+启动网页控制台，在浏览器打开 <http://127.0.0.1:8787>。启动后先体检一次，之后每 15 分钟一次。没查到的服务器会列在首页，并写明原因。在「告警」页点开一个问题，可以看到修复命令。加上 `--dashboard-interactive`，修完可以在页面上点「再体检一次」。按 Ctrl+C 停止。
+
+控制台开着的时候，用 `kyuu init` 接入了服务器或登记了登录钥匙，KYUU 会自己按新的 `kyuu.yaml` 重新开始；它还没有口令时，会在自己的终端里问。`kyuu.yaml` 的其他改动，下次启动时生效。
 
 KYUU 装在另一台机器上时，先在自己的电脑上运行这条命令（换成那台机器的账号和地址），再打开同一个网址：
 

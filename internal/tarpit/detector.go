@@ -3,11 +3,14 @@ package tarpit
 import (
 	"container/list"
 	"math"
+	"net/netip"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // CadenceLabel classifies per-source probing behavior as an experimental telemetry tag.
@@ -24,7 +27,8 @@ const (
 
 const (
 	defaultDetectorWindow         = 5 * time.Minute
-	defaultDetectorMaxSources     = 4096
+	defaultDetectorMaxSources     = 65536
+	defaultDetectorMaxRequests    = 120_000 // some 60 MB
 	defaultDetectorMaxEventsPerIP = 64
 	defaultCrawlerRotationMin     = 3
 
@@ -87,6 +91,10 @@ type DetectionAssessment struct {
 	// OOBService and OffensiveHeader name the built-in list entry the current request matched.
 	OOBService      string `json:"oob_service,omitempty"`
 	OffensiveHeader string `json:"offensive_header,omitempty"`
+	// ReplayNetwork holds nearly all of the networks that asked a real site for the same thing, if one network does.
+	ReplayNetwork netip.Prefix `json:"replay_network,omitzero"`
+	// Crowds became clear with the current request, which need not be part of any.
+	Crowds []Crowd `json:"crowds,omitempty"`
 }
 
 // DetectorConfig tunes sliding-window cadence detection thresholds and bounded memory capacity.
@@ -97,6 +105,9 @@ type DetectorConfig struct {
 	MaxTrackedSources      int
 	MaxEventsPerSource     int
 	MaxLongEventsPerSource int
+	// MaxTrackedRequests bounds the requests kept for all sources together. The sources that have been quiet for the
+	// longest time are forgotten first.
+	MaxTrackedRequests int
 
 	// CrawlerRotationMin is the number of distinct claimed crawler identities from one source within
 	// WindowDuration that raises crawler_ua_rotation (default 3).
@@ -149,6 +160,7 @@ type sourceWindow struct {
 	sourceIP   string
 	events     []historicalProbe
 	longEvents []longHorizonProbe
+	seen       time.Time // by the clock of this machine: logs that are read one after the other each have their own time
 	lruElem    *list.Element
 }
 
@@ -169,7 +181,9 @@ type CadenceDetector struct {
 	cfg     DetectorConfig
 	lru     *list.List
 	sources map[string]*sourceWindow
+	kept    int // requests in the long windows of all sources
 	replay  *replayAggregator
+	crowd   *crowdDetector
 }
 
 // NewCadenceDetector constructs a bounded sliding-window CadenceDetector.
@@ -188,6 +202,9 @@ func NewCadenceDetector(cfg DetectorConfig) *CadenceDetector {
 	}
 	if cfg.MaxLongEventsPerSource <= 0 {
 		cfg.MaxLongEventsPerSource = defaultMaxLongEventsPerIP
+	}
+	if cfg.MaxTrackedRequests <= 0 {
+		cfg.MaxTrackedRequests = defaultDetectorMaxRequests
 	}
 	if cfg.CrawlerRotationMin <= 0 {
 		cfg.CrawlerRotationMin = defaultCrawlerRotationMin
@@ -215,6 +232,7 @@ func NewCadenceDetector(cfg DetectorConfig) *CadenceDetector {
 		lru:     list.New(),
 		sources: make(map[string]*sourceWindow),
 		replay:  newReplayAggregator(cfg),
+		crowd:   newCrowdDetector(),
 	}
 }
 
@@ -230,7 +248,8 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 	}
 	src := normalizeDetectorSource(obs.SourceIP)
 
-	win := d.getOrCreateWindowLocked(src)
+	win := d.getOrCreateWindowLocked(core.ClientKey(src))
+	kept := len(win.longEvents)
 	cutoff := now.Add(-d.cfg.WindowDuration)
 	win.events = pruneOldProbes(win.events, cutoff)
 	longCutoff := now.Add(-d.cfg.LongWindowDuration)
@@ -315,18 +334,25 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 	if len(win.longEvents) > d.cfg.MaxLongEventsPerSource {
 		win.longEvents = win.longEvents[len(win.longEvents)-d.cfg.MaxLongEventsPerSource:]
 	}
+	d.kept += len(win.longEvents) - kept
+	win.seen = time.Now()
+	d.forgetLocked()
 
 	replayNetworks := 0
-	switch key := replayKey(normRoute, obs.DecoyToken); {
+	key := replayKey(normRoute, obs.DecoyToken)
+	if longEntry.signIn != signInNone {
+		key = "sign-in:" + normRoute
+	}
+	switch {
 	case !d.cfg.ProductionAccessLogMode || obs.DecoyToken != "" || (isBridge && !publishedBridgeKeys[bridgeKey]):
 		replayNetworks = d.replay.observe(key, src, now, len(win.events))
 	case longEntry.signIn == signInAccepted:
-		d.replay.accepted("sign-in:"+normRoute, src, now)
+		d.replay.accepted(key, src, now)
 	case hasVisited(win.longEvents):
 		// Many visitors of a real site open the same dead link, lose their session or cannot sign in at the same time.
 	case longEntry.signIn == signInFailed:
-		replayNetworks = d.replay.observe("sign-in:"+normRoute, src, now, len(win.events))
-	case obs.StatusCode == 403 && !longEntry.ordinary:
+		replayNetworks = d.replay.observe(key, src, now, len(win.events))
+	case obs.StatusCode == 403 && !longEntry.ordinary && !calledByApp(normRoute):
 		replayNetworks = d.replay.observe(key, src, now, len(win.events))
 	}
 
@@ -338,6 +364,14 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 	}, d.cfg)
 	assessment.OOBService = markers.OOBService
 	assessment.OffensiveHeader = markers.OffensiveHeader
+	if d.cfg.ProductionAccessLogMode {
+		if replayNetworks >= d.cfg.ReplayMinNetworks {
+			assessment.ReplayNetwork = d.replay.network(key)
+		}
+		if !obs.SharedSource {
+			assessment.Crowds = d.crowd.observe(src, &longEntry)
+		}
+	}
 	return assessment
 }
 
@@ -347,7 +381,7 @@ func (d *CadenceDetector) RecordResponseStatus(sourceIP string, statusCode int) 
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	win, ok := d.sources[normalizeDetectorSource(sourceIP)]
+	win, ok := d.sources[core.ClientKey(normalizeDetectorSource(sourceIP))]
 	if !ok {
 		return
 	}
@@ -364,18 +398,25 @@ func (d *CadenceDetector) getOrCreateWindowLocked(src string) *sourceWindow {
 		d.lru.MoveToFront(existing.lruElem)
 		return existing
 	}
-	if len(d.sources) >= d.cfg.MaxTrackedSources {
-		if tail := d.lru.Back(); tail != nil {
-			evicted := tail.Value.(*sourceWindow)
-			d.lru.Remove(tail)
-			delete(d.sources, evicted.sourceIP)
-		}
-	}
 	src = strings.Clone(src)
 	win := &sourceWindow{sourceIP: src}
 	win.lruElem = d.lru.PushFront(win)
 	d.sources[src] = win
 	return win
+}
+
+// forgetLocked drops sources that no window reaches back to, and the quietest ones over the limits.
+func (d *CadenceDetector) forgetLocked() {
+	for tail := d.lru.Back(); tail != d.lru.Front(); tail = d.lru.Back() {
+		win := tail.Value.(*sourceWindow)
+		if len(d.sources) <= d.cfg.MaxTrackedSources && d.kept <= d.cfg.MaxTrackedRequests &&
+			time.Since(win.seen) <= d.cfg.LongWindowDuration {
+			return
+		}
+		d.lru.Remove(tail)
+		delete(d.sources, win.sourceIP)
+		d.kept -= len(win.longEvents)
+	}
 }
 
 func normalizeDetectorSource(raw string) string {
@@ -442,6 +483,7 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 	distinctRoutes := make(map[string]bool, len(events))
 	distinctErrRoutes := make(map[string]bool)
 	deniedRoutes := make(map[string]bool) // answered only with 401 or 403
+	forbiddenRoutes := make(map[string]bool)
 	repeatedErrs := make(map[repeatKey]int)
 	distinctAIRoutes := make(map[string]bool)
 	claimedCrawlers := make(map[string]bool)
@@ -449,6 +491,7 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		sawStage1         bool
 		sawStage2         bool
 		sawStage3         bool
+		askedForKeyFile   bool // in stage 1, other than the settings that a page loads
 		ordered1To2       bool
 		ordered2To3       bool
 		ordered1To3       bool
@@ -477,6 +520,9 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 			if ev.statusReturned == 401 || ev.statusReturned == 403 {
 				if !distinctErrRoutes[ev.normalizedRoute] {
 					deniedRoutes[ev.normalizedRoute] = true
+				}
+				if ev.statusReturned == 403 {
+					forbiddenRoutes[ev.normalizedRoute] = true
 				}
 			} else {
 				distinctErrRoutes[ev.normalizedRoute] = true
@@ -525,6 +571,7 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		switch ev.stage {
 		case stageSecretConfigDiscovery:
 			sawStage1 = true
+			askedForKeyFile = askedForKeyFile || !strings.HasPrefix(ev.normalizedRoute, "/config")
 		case stageSchemaDiscovery, stageAIAPIDiscovery:
 			// AI API listing (/v1/models, /api/tags, /model/info) is API discovery, like schema discovery.
 			sawStage2 = true
@@ -659,7 +706,15 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 	// escalates into a suspected autonomous AI agent verdict (while a single passive UA probe stays background_probe).
 	if anyArtex {
 		signals["artex_framework_ua"] = true
-		if len(events) >= 2 || anyIntro || anyCursor || anyMFAStep || fuzzCount > 0 || exploitCount > 0 || errorRetries > 0 || stagesSeen >= 2 {
+		probing := anyIntro || anyCursor || anyMFAStep || fuzzCount > 0 || exploitCount > 0 || errorRetries > 0
+		if cfg.ProductionAccessLogMode {
+			// Other products have such names too. Their users do not ask for key files, or for one missing route after another.
+			guesses := 2*len(distinctErrRoutes) + len(forbiddenRoutes)
+			probing = probing || askedForKeyFile || len(distinctAIRoutes) > 0 || (guesses >= namedToolMinGuesses && guesses >= len(answeredRoutes))
+		} else {
+			probing = probing || len(events) >= 2 || stagesSeen >= 2
+		}
+		if probing {
 			agentScore += 50
 			scannerScore += 20
 			signals["artex_autonomous_probe"] = true
@@ -722,7 +777,7 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 	}
 
 	// 4. Behavior from public field reports of agent frameworks.
-	evidence := exploitCount > 0 || fuzzCount > 0 || cur.ua.artex || cur.ua.scanner
+	evidence := exploitCount > 0 || fuzzCount > 0 || cur.ua.scanner || signals["artex_autonomous_probe"] || (cur.ua.artex && !cfg.ProductionAccessLogMode)
 	for _, s := range []string{
 		"jwt_alg_none_probe", "proxy_bypass_header_probe", "credential_bridge_path_hunt", "low_and_slow_enum",
 		"http_method_matrix_probe", "vhost_header_enumeration", "cross_content_type_schema_fuzz",

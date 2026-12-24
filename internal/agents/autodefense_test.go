@@ -302,6 +302,53 @@ func TestSSHGuessesLeaveTheWebsiteAlone(t *testing.T) {
 	}
 }
 
+// Many clients that came once are kept out by a rule for their network, which has other people in it. A person decides on it.
+func TestRulesForANetworkWaitForAPerson(t *testing.T) {
+	mitigate := func(a AnomalySummary) *stubDefenseProviders {
+		stub := &stubDefenseProviders{}
+		orch := NewOrchestrator(OrchestratorConfig{LLM: core.LLMConfig{NoLLM: true}, Providers: Providers{Target: stub, WAF: stub, Firewall: stub}})
+		if _, err := orch.RunMission(t.Context(), MissionRequest{
+			Target: "web-01", FastTriage: true, Anomalies: []AnomalySummary{a},
+			AutoDefense: AutoDefensePolicy{Enabled: true, Mode: core.AutoDefenseModeAuto, AllowWAFModify: true, AllowFirewallHotDeploy: true, DefaultWAFAction: "managed_challenge"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return stub
+	}
+	crowd := AnomalySummary{
+		BundleID: "abnd_crowd", Category: "distributed_replay", Severity: core.RiskHigh, SourceCIDRs: []string{"2001:db8:40::/44"}, SourceVerified: true,
+		Signals: []string{"one_shot_sources"}, Summary: "20 addresses came once and left",
+	}
+	stub := mitigate(crowd)
+	if len(stub.wafUpserts) != 1 || !stub.wafUpserts[0].ApproveOnly || stub.wafUpserts[0].Action != "managed_challenge" || stub.wafUpserts[0].Reason != crowd.Summary {
+		t.Errorf("website rules: %+v", stub.wafUpserts)
+	}
+	if len(stub.fwDeploys) != 1 || stub.fwDeploys[0].Source != "2001:db8:40::/44" || !stub.fwDeploys[0].Confirmed || stub.fwDeploys[0].Reason != crowd.Summary {
+		t.Errorf("firewall: %+v", stub.fwDeploys)
+	}
+
+	replay := AnomalySummary{
+		BundleID: "abnd_replay", Category: "distributed_replay", Severity: core.RiskHigh, SourceIPs: []string{"198.51.100.7", "203.0.113.8"}, SourceVerified: true,
+		Signals: []string{"distributed_replay"}, Paths: []string{"/login"},
+	}
+	stub = mitigate(replay)
+	if len(stub.fwDeploys) != 0 {
+		t.Errorf("blocked an address for one request: %+v", stub.fwDeploys)
+	}
+	if confirmed, _ := deriveFirewallEvidenceAttributes([]AnomalySummary{replay}, "block_source", "203.0.113.8", nil); confirmed {
+		t.Error("one address of a replay counts as confirmed")
+	}
+	single := replay
+	single.Category = "ai_pentest_agent"
+	if stub = mitigate(single); len(stub.fwDeploys) != 2 || len(stub.wafUpserts) != 1 || stub.wafUpserts[0].ApproveOnly {
+		t.Errorf("single addresses: website %+v, firewall %+v", stub.wafUpserts, stub.fwDeploys)
+	}
+	single.SourceIPs, single.SourceCIDRs = nil, []string{"2001:db8:1:2::/64"} // what one customer has
+	if stub = mitigate(single); len(stub.wafUpserts) != 1 || stub.wafUpserts[0].ApproveOnly {
+		t.Errorf("one IPv6 client: website %+v", stub.wafUpserts)
+	}
+}
+
 func TestAutoDefenseLLMReActRedactionAndRestoreToolArgs(t *testing.T) {
 	stub := &stubDefenseProviders{}
 	client := &scriptedAutoDefenseLLM{
