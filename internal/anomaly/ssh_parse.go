@@ -34,9 +34,9 @@ const maxSSHRepeatCount = 64
 var (
 	// reSSHHeader accepts up to five header fields (timestamp, host) before the program tag. A field that ends
 	// in a colon is the tag of another program, so its text cannot pose as an sshd line.
-	reSSHHeader = regexp.MustCompile(`^(?:<\d{1,3}>)?(?:\S*[^\s:]\s+){0,5}sshd(?:-session|-auth)?(?:\.pam)?(?:\[\d+\])?:\s+(.*)$`)
+	reSSHHeader = regexp.MustCompile(`^(?:<\d{1,3}>)?(?:(\S*[^\s:])\s+){0,5}sshd(?:-session|-auth)?(?:\.pam)?(?:\[\d+\])?:\s+(.*)$`)
 	// reSSHHeader5424 is the RFC 5424 form, which has no colon after the tag.
-	reSSHHeader5424 = regexp.MustCompile(`^<\d{1,3}>1 (\S+) \S+ sshd(?:-session|-auth)?(?:\.pam)? \S+ \S+ (?:-|(?:\[[^\]]*\])+) (?:\x{FEFF})?(.*)$`)
+	reSSHHeader5424 = regexp.MustCompile(`^<\d{1,3}>1 (\S+) (\S+) sshd(?:-session|-auth)?(?:\.pam)? \S+ \S+ (?:-|(?:\[[^\]]*\])+) (?:\x{FEFF})?(.*)$`)
 	reSSHIdentifier = regexp.MustCompile(`^sshd(?:-session|-auth)?(?:\.pam)?$`)
 
 	reSSHRepeated     = regexp.MustCompile(`^message repeated (\d{1,9}) times: \[ ?(.*)\]$`)
@@ -65,7 +65,8 @@ type sshAuthRecord struct {
 	kind   string
 	method string
 	user   string
-	count  int // 1, or N for "message repeated N times"
+	host   string // the computer that logged it, or any other field in front of the program tag
+	count  int    // 1, or N for "message repeated N times"
 }
 
 // parseSSHAuthLogLine parses one OpenSSH line in syslog, RFC 3339, RFC 5424 or journald (short*, json) form.
@@ -74,21 +75,21 @@ func parseSSHAuthLogLine(line string, fallbackNow time.Time) (sshAuthRecord, boo
 		return sshAuthRecord{}, false
 	}
 	var (
-		msg string
-		ts  time.Time
+		msg, host string
+		ts        time.Time
 	)
 	switch {
 	case strings.HasPrefix(line, "{"):
 		var ok bool
-		if msg, ts, ok = parseSSHJournalJSON(line, fallbackNow); !ok {
+		if msg, host, ts, ok = parseSSHJournalJSON(line, fallbackNow); !ok {
 			return sshAuthRecord{}, false
 		}
 	default:
 		if m := reSSHHeader.FindStringSubmatch(line); m != nil {
-			msg = m[1]
+			host, msg = m[1], m[2]
 			ts = parseSSHTimestamp(line, fallbackNow)
 		} else if m := reSSHHeader5424.FindStringSubmatch(line); m != nil {
-			msg = m[2]
+			host, msg = m[2], m[3]
 			ts = parseSSHTimestamp(m[1]+" ", fallbackNow)
 		} else {
 			return sshAuthRecord{}, false
@@ -99,28 +100,29 @@ func parseSSHAuthLogLine(line string, fallbackNow time.Time) (sshAuthRecord, boo
 	if !ok {
 		return sshAuthRecord{}, false
 	}
-	rec.ts = ts
+	rec.ts, rec.host = ts, host
 	return rec, true
 }
 
-func parseSSHJournalJSON(line string, fallbackNow time.Time) (string, time.Time, bool) {
+func parseSSHJournalJSON(line string, fallbackNow time.Time) (msg, host string, ts time.Time, ok bool) {
 	var entry struct {
 		Message    any    `json:"MESSAGE"` // journald writes an array of bytes for non-UTF-8 text; sshd escapes it first
 		Identifier string `json:"SYSLOG_IDENTIFIER"`
+		Hostname   string `json:"_HOSTNAME"`
 		Realtime   string `json:"__REALTIME_TIMESTAMP"`
 	}
 	if err := json.Unmarshal([]byte(line), &entry); err != nil {
-		return "", time.Time{}, false
+		return "", "", time.Time{}, false
 	}
-	msg, ok := entry.Message.(string)
+	msg, ok = entry.Message.(string)
 	if !ok || !reSSHIdentifier.MatchString(entry.Identifier) {
-		return "", time.Time{}, false
+		return "", "", time.Time{}, false
 	}
-	ts := fallbackNow
+	ts = fallbackNow
 	if us, err := strconv.ParseInt(entry.Realtime, 10, 64); err == nil && us > 0 {
 		ts = time.UnixMicro(us).UTC()
 	}
-	return strings.TrimSpace(msg), ts, true
+	return strings.TrimSpace(msg), entry.Hostname, ts, true
 }
 
 // parseSSHTimestamp reads the leading timestamp of line. Classic syslog and journald "short" and "short-full"

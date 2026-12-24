@@ -314,7 +314,7 @@ func (s *AutoDefenseService) deployBehaviorRule(
 		return p
 	}
 
-	spec.TargetID = s.resolveWakeTarget(bundle)
+	spec.TargetID = s.resolveWakeTarget(ctx, bundle)
 	spec.AnomalyID = bundle.BundleID
 	spec.Actor = cloudflare.AutoDefenseApproverID
 	req := containment.WAFRuleDeployRequest{Spec: spec}
