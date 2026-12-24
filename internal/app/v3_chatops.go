@@ -266,6 +266,10 @@ func buildStoredStatusReport(ctx context.Context, st *store.Store, cfg *core.Con
 	if err != nil {
 		return nil, err
 	}
+	cov, err := resultStore{st, cfg}.Coverage(ctx)
+	if err != nil {
+		return nil, err
+	}
 	evalCtx := core.NewEvalContext(facts, cfg, now)
 	zt := ztv2.EvaluateAllLaws(ctx, evalCtx, findings)
 	intrusions, _ := loadStoredActiveIntrusions(ctx, st)
@@ -278,12 +282,14 @@ func buildStoredStatusReport(ctx context.Context, st *store.Store, cfg *core.Con
 	return &core.AuditReport{
 		ID:               "status",
 		GeneratedAt:      now,
-		TargetsScanned:   len(cfg.Targets),
+		TargetsScanned:   hostsRead(facts, cov),
 		ZeroTrust:        zt,
 		Findings:         findings,
 		PushFindings:     push,
 		RemainingCount:   rem,
 		ActiveIntrusions: intrusions,
+		FailedSources:    cov.FailedSources,
+		Unread:           cov.Unread,
 	}, nil
 }
 

@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/store"
 )
 
 // partialConfig writes a config with the readable host-01 and the missing host-02 and returns its path.
@@ -35,6 +38,21 @@ func partialConfig(t *testing.T, change func(*core.Config)) string {
 	return path
 }
 
+// storeHost records that an audit has read the host.
+func storeHost(t *testing.T, dbPath, id string) {
+	t.Helper()
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertFacts(context.Background(), []core.Fact{core.NewFact("ssh", id, "host.meta", "meta", nil)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // requirePartialJSON checks that a command wrote its result to stdout, a partial_failure envelope
 // to stderr, and exited 1.
 func requirePartialJSON(t *testing.T, code int, out, errOut, wantErr string) map[string]any {
@@ -58,10 +76,29 @@ func requirePartialJSON(t *testing.T, code int, out, errOut, wantErr string) map
 	return res
 }
 
-func TestCLI_EgressJSONKeepsResultOfPartialRun(t *testing.T) {
-	code, out, errOut := runCLI(t, "--config", partialConfig(t, nil), "--no-llm", "--json", "egress", "--output-dir", t.TempDir())
-	res := requirePartialJSON(t, code, out, errOut, "target host-02: ")
-	if failed, _ := res["failed_sources"].([]any); len(failed) != 2 {
-		t.Errorf("failed_sources: %v", res["failed_sources"])
+func TestCLI_JSONKeepsTheResultOfAPartialRun(t *testing.T) {
+	config := partialConfig(t, nil)
+	for _, tc := range []struct {
+		args   []string
+		failed []string
+	}{
+		{[]string{"audit", "--no-notify"}, []string{"host-02"}},
+		{[]string{"egress", "--output-dir", t.TempDir()}, []string{"host-01", "host-02"}},
+		{[]string{"ask", "critical findings"}, []string{"host-02"}},
+		{[]string{"tui"}, []string{"host-02"}},
+	} {
+		t.Run(tc.args[0], func(t *testing.T) {
+			code, out, errOut := runCLI(t, append([]string{"--config", config, "--no-llm", "--json"}, tc.args...)...)
+			res := requirePartialJSON(t, code, out, errOut, "target host-02: ")
+			var failed []string
+			sources, _ := res["failed_sources"].([]any)
+			for _, src := range sources {
+				failed = append(failed, src.(map[string]any)["id"].(string))
+			}
+			slices.Sort(failed)
+			if !slices.Equal(failed, tc.failed) {
+				t.Errorf("failed_sources %q, want %q", failed, tc.failed)
+			}
+		})
 	}
 }

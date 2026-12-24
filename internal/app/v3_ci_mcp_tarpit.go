@@ -223,7 +223,7 @@ func RunMCP(ctx context.Context, g GlobalOptions, opts MCPOptions) error {
 		LLM:    cfg.LLM,
 		Client: llmClient,
 		Store:  st,
-		ReadDB: st,
+		ReadDB: resultStore{st, cfg},
 		Vault:  vault,
 	})
 
@@ -240,7 +240,7 @@ func RunMCP(ctx context.Context, g GlobalOptions, opts MCPOptions) error {
 	}
 
 	srv, err := mcp.NewServer(mcp.Config{
-		ReadDB:            st,
+		ReadDB:            resultStore{st, cfg},
 		MapSaver:          st,
 		Vault:             vault,
 		AskEngine:         askEngine,

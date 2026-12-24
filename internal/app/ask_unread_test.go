@@ -14,7 +14,7 @@ import (
 
 // An answer from stored results says which sources those results miss.
 func TestAskNamesWhatTheAuditMissed(t *testing.T) {
-	cfgPath, cfg := newPartialAuditConfig(t, demoFixtureTarget(t, "host-01"), missingTarget(t, "host-02"), missingTarget(t, "web-3"))
+	cfgPath, cfg := newPartialAuditConfig(t, demoFixtureTarget(t, "host-01"), missingTarget(t, "host-02"))
 	savePartialAuditConfig(t, cfgPath, &cfg)
 	var out bytes.Buffer
 	g := partialAuditGlobals(cfgPath, &out)
@@ -34,6 +34,9 @@ func TestAskNamesWhatTheAuditMissed(t *testing.T) {
 
 	rep, err := RunAudit(context.Background(), g, AuditOptions{NoNotify: true, Quiet: true})
 	requirePartial(t, rep, err)
+	// web-3 joins after the audit.
+	cfg.Targets = append(cfg.Targets, demoFixtureTarget(t, "web-3"))
+	savePartialAuditConfig(t, cfgPath, &cfg)
 
 	const none = " No matching findings in what was checked\n"
 	for _, tc := range []struct {

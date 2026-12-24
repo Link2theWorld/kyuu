@@ -9,9 +9,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-
-	"github.com/Link2theWorld/kyuu/internal/core"
-	"github.com/Link2theWorld/kyuu/internal/store"
 )
 
 func TestConnectUsesNativeManagersAndNoSecrets(t *testing.T) {
@@ -75,16 +72,7 @@ func TestAskCLIOverrideAndNoLLM(t *testing.T) {
 	if err := os.WriteFile(config, []byte(settings), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(filepath.Join(dir, "db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.UpsertFacts(context.Background(), []core.Fact{core.NewFact("ssh", "host-01", "host.meta", "meta", nil)}); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
+	storeHost(t, filepath.Join(dir, "db"), "host-01")
 	const script = `#!/bin/sh
 set -eu
 case "$*" in *api-only*) exit 1 ;; esac

@@ -719,7 +719,7 @@ func RunAsk(ctx context.Context, g GlobalOptions, opts AskOptions) (llm.AskResul
 		LLM:    cfg.LLM,
 		Client: llmClient,
 		Store:  st,
-		ReadDB: st,
+		ReadDB: resultStore{st, cfg},
 		Vault:  vault,
 	})
 	res, err := engine.Ask(ctx, opts.Query, g.nowUTC())
@@ -755,13 +755,7 @@ func RunAsk(ctx context.Context, g GlobalOptions, opts AskOptions) (llm.AskResul
 			_, _ = fmt.Fprintln(g.stdout(), renderer.RenderFindingCard(f))
 		}
 	}
-	switch {
-	case !res.Audited:
-		return res, errors.New("app: no audit results; run kyuu audit first")
-	case len(res.FailedSources) > 0:
-		return res, &PartialAuditError{Failed: res.FailedSources}
-	}
-	return res, nil
+	return res, coverageError(res.Audited, res.FailedSources)
 }
 
 var builtinDispatchedCollectors = map[string]bool{
