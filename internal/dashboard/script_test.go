@@ -38,6 +38,17 @@ func runScript(t *testing.T, check string) {
 	}
 }
 
+func TestTemplateKeepsFalseInAttributes(t *testing.T) {
+	runScript(t, `
+import assert from 'node:assert/strict';
+import { html, put } from './html.js';
+
+const el = {};
+put(el, html`+"`<b aria-pressed=\"${false}\">${false}</b>`"+`);
+assert.equal(el.innerHTML, '<b aria-pressed="false"></b>');
+`)
+}
+
 // The reproduction from issue #77. It runs app.js on stand-ins for the page and the network.
 func TestChatPageShowsALostConnection(t *testing.T) {
 	srv, _ := newChatServer(t, &stubChat{})
