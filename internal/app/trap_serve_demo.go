@@ -1110,7 +1110,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	sweepWAF := func() {
 		now := g.nowUTC()
 		_, err := revokeExpiredWAFRules(ctx, cfg, wafGate, now)
-		if wafGate.Enabled() && now.Sub(wafSwept) >= time.Hour {
+		if wafGate.CanRemove() && now.Sub(wafSwept) >= time.Hour {
 			wafSwept = now
 			_, sweepErr := wafGate.RemoveForgotten(ctx, now)
 			err = errors.Join(err, sweepErr)

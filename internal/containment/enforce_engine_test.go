@@ -153,12 +153,16 @@ func (s *memEnforcementStore) ForgetOwners(_ context.Context, before time.Time) 
 }
 
 type fakeEdge struct {
+	off     bool  // no new rules
+	gone    error // no access to the zone any more
 	fail    bool
 	applied []string
 	revoked []string
 }
 
 func (e *fakeEdge) Name() string { return "fake_edge" }
+
+func (e *fakeEdge) Enabled() bool { return !e.off }
 
 func (e *fakeEdge) MitigateIP(_ context.Context, spec BlockIPSpec) (DriverReceipt, error) {
 	if e.fail {
@@ -172,6 +176,9 @@ func (e *fakeEdge) MitigateIP(_ context.Context, spec BlockIPSpec) (DriverReceip
 }
 
 func (e *fakeEdge) RevokeIP(_ context.Context, spec BlockIPSpec, r DriverReceipt) error {
+	if e.gone != nil {
+		return e.gone
+	}
 	e.revoked = append(e.revoked, spec.IP+" "+r.Metadata["rule_id"])
 	return nil
 }

@@ -19,6 +19,8 @@ type DriverReceipt struct {
 // EdgeMitigationDriver provides a pluggable adapter hook for Cloudflare edge challenge/block integration.
 type EdgeMitigationDriver interface {
 	Name() string
+	// Enabled reports whether MitigateIP may write new rules. RevokeIP removes them either way.
+	Enabled() bool
 	MitigateIP(ctx context.Context, spec BlockIPSpec) (DriverReceipt, error)
 	RevokeIP(ctx context.Context, spec BlockIPSpec, receipt DriverReceipt) error
 }
@@ -38,11 +40,13 @@ type CloudflareEdgeAdapter struct {
 
 func (a *CloudflareEdgeAdapter) Name() string { return "cloudflare_waf_edge" }
 
+func (a *CloudflareEdgeAdapter) Enabled() bool { return a.Gate.Enabled() }
+
 func (a *CloudflareEdgeAdapter) MitigateIP(ctx context.Context, spec BlockIPSpec) (DriverReceipt, error) {
 	if err := spec.Validate(a.Policy); err != nil {
 		return DriverReceipt{}, err
 	}
-	if a.Gate == nil || !a.Gate.Enabled() {
+	if !a.Enabled() {
 		return DriverReceipt{}, cloudflare.ErrWAFActionDisabled
 	}
 	now := time.Now().UTC()
@@ -98,9 +102,6 @@ func (a *CloudflareEdgeAdapter) MitigateIP(ctx context.Context, spec BlockIPSpec
 
 // RevokeIP returns nil only when the rule is gone. Without the ID of the rule in the receipt it goes by spec.RequestID.
 func (a *CloudflareEdgeAdapter) RevokeIP(ctx context.Context, spec BlockIPSpec, receipt DriverReceipt) error {
-	if a.Gate == nil || !a.Gate.Enabled() {
-		return cloudflare.ErrWAFActionDisabled
-	}
 	rule := cloudflare.WAFAppliedRule{
 		RequestID:     firstNonEmpty(receipt.Metadata["request_id"], spec.RequestID),
 		ZoneID:        receipt.Metadata["zone_id"],

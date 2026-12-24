@@ -109,21 +109,35 @@ func TestExpiryThatFailedIsTriedAgain(t *testing.T) {
 	}
 }
 
-// The owner turned the writes to Cloudflare off, because a block hit the wrong person.
 func TestExpiryWithoutTheChannelOfTheRule(t *testing.T) {
 	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
 	rec := h.block("web-1", "203.0.113.7", true)
-	edge := h.e.cfg.Edge
-	h.e.cfg.Edge = nil
+	h.edge.gone = errors.New("cloudflare.waf.zone_id is required")
 	h.wait(25 * time.Hour)
 	h.minute()
-	if got := h.get(rec.ID); got.Status != core.EnforcementActive || !strings.Contains(got.Error, "cloudflare.waf.enabled") {
+	if got := h.get(rec.ID); got.Status != core.EnforcementActive || !strings.Contains(got.Error, "cloudflare.waf.zone_id") {
 		t.Fatalf("the rule is still at Cloudflare: %+v", got)
 	}
-	h.e.cfg.Edge = edge
+	h.edge.gone = nil
 	h.minute()
 	if got := h.get(rec.ID); got.Status != core.EnforcementExpired || len(h.edge.revoked) != 1 {
 		t.Fatalf("%+v, revoked %v", got, h.edge.revoked)
+	}
+}
+
+// The owner turned the writes to Cloudflare off, because a block hit the wrong person.
+func TestEdgeThatIsSwitchedOff(t *testing.T) {
+	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+	rec := h.block("web-1", "203.0.113.7", true)
+	h.edge.off = true
+	if later := h.block("web-1", "203.0.113.8", true); later.Status != core.EnforcementActive || len(h.edge.applied) != 1 {
+		t.Fatalf("%+v, written there %v", later, h.edge.applied)
+	}
+	if rep, err := h.e.Status(context.Background()); err != nil || rep.Edge {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	if _, err := h.e.Rollback(context.Background(), rec.ID, "cli:alice", ""); err != nil || len(h.edge.revoked) != 1 {
+		t.Fatalf("%v, revoked %v", err, h.edge.revoked)
 	}
 }
 

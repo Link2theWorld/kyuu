@@ -228,8 +228,6 @@ func (e *Enforcer) undoLeg(ctx context.Context, leg string, rec core.Enforcement
 	switch {
 	case leg == LegEdge && e.cfg.Edge != nil:
 		return e.cfg.Edge.RevokeIP(ctx, BlockIPSpec{IP: c.Block.Source, UseCloudflareEdge: true, RequestID: rec.ID}, r)
-	case leg == LegEdge:
-		return errors.New("cloudflare.waf.enabled is false, so KYUU cannot remove its rule there")
 	case leg == LegAIApp && e.cfg.AIApps != nil && c.ChatItem != nil:
 		return e.cfg.AIApps.RestoreChatUIItem(ctx, *c.ChatItem, r)
 	case leg == LegAIApp && e.cfg.AIApps != nil:

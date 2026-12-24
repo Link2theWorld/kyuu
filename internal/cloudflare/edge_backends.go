@@ -68,6 +68,22 @@ func (g *WAFApprovalGate) tokenForAction(action WAFAction) (string, error) {
 	if !enabled {
 		return "", ErrWAFActionDisabled
 	}
+	return g.edgeToken(ref)
+}
+
+// tokenForRemoval returns the token that wrote rule. The switch of its backend can be off by now.
+func (g *WAFApprovalGate) tokenForRemoval(rule WAFAppliedRule) (string, error) {
+	switch {
+	case rule.Action == WAFActionUnderAttack:
+		return g.edgeToken(g.cfg.UnderAttack.TokenVaultRef)
+	case rule.ListID != "":
+		return g.edgeToken(g.cfg.IPList.TokenVaultRef)
+	default:
+		return g.resolveMinimalPrivilegeToken()
+	}
+}
+
+func (g *WAFApprovalGate) edgeToken(ref string) (string, error) {
 	token, err := g.vault.Get(strings.TrimSpace(ref))
 	if err != nil {
 		return "", err
@@ -346,7 +362,7 @@ func (g *WAFApprovalGate) updateListPending(rule WAFAppliedRule) error {
 }
 
 func (g *WAFApprovalGate) removeListIP(ctx context.Context, token string, rule WAFAppliedRule) error {
-	if rule.ListID != g.cfg.IPList.ID || rule.ListAccountID != g.cfg.IPList.AccountID || !g.cfg.IPList.Enabled {
+	if rule.ListID != g.cfg.IPList.ID || rule.ListAccountID != g.cfg.IPList.AccountID {
 		return errors.New("cloudflare: restore the original IP List configuration before revoking items")
 	}
 	if rule.ListOperationID != "" {

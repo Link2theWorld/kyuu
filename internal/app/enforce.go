@@ -135,7 +135,7 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 		host = buildDefaultHostChannel(cfg, opts.Vault, g.nowUTC)
 	}
 	edge := opts.Edge
-	if edge == nil && cfg.Cloudflare.WAF.Enabled && !opts.ReadOnly {
+	if edge == nil && !opts.ReadOnly {
 		if edge, err = newEnforcementEdge(g, cfg, opts.Vault, ledger, guard); err != nil {
 			return fail(err)
 		}
@@ -585,44 +585,40 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 		return nil, e
 	}
 
-	var cfGate *cloudflare.WAFApprovalGate
-	var edgeDriver containment.EdgeMitigationDriver
-	if cfg.Cloudflare.WAF.Enabled {
-		gcfg := *cfg
-		gcfg.Cloudflare.WAF.AllowedApprovers = append(append([]string(nil), cfg.Cloudflare.WAF.AllowedApprovers...),
-			EnforcementApproverID, cloudflare.AutoDefenseApproverID)
-		cfGate, err = newWAFGate(g, &gcfg, opts.Vault, ledger)
-		if err != nil {
-			return fail(err)
-		}
-		edgeDriver = &enforcementEdge{
-			CloudflareEdgeAdapter: &containment.CloudflareEdgeAdapter{
-				Policy:         guard,
-				Gate:           cfGate,
-				PolicyApprover: cloudflare.AutoDefenseApproverID,
-				OnApplied: func(rule cloudflare.WAFAppliedRule) {
-					_ = appendWAFRuleRecord(cfg, rule)
-				},
-			},
-			cfg: cfg,
-		}
+	// Without cloudflare.waf.enabled or local_waf.enabled, the rules that are there still end.
+	gcfg := *cfg
+	gcfg.Cloudflare.WAF.AllowedApprovers = append(append([]string(nil), cfg.Cloudflare.WAF.AllowedApprovers...),
+		EnforcementApproverID, cloudflare.AutoDefenseApproverID)
+	cfGate, err := newWAFGate(g, &gcfg, opts.Vault, ledger)
+	if err != nil {
+		return fail(err)
 	}
-
-	var localWAF *cloudflare.LocalWAFDriver
-	if cfg.Enforcement.LocalWAF.Enabled {
-		localWAF, err = cloudflare.NewLocalWAFDriver(cloudflare.LocalWAFConfig{
-			Enabled:    true,
-			Engine:     cfg.Enforcement.LocalWAF.Engine,
-			SnippetDir: cfg.Enforcement.LocalWAF.SnippetDir,
-			ConfigPath: cfg.Enforcement.LocalWAF.ConfigPath,
-			BinaryPath: cfg.Enforcement.LocalWAF.BinaryPath,
-			Runner:     opts.LocalWAFRunner,
-			Ledger:     ledger,
-			Clock:      g.nowUTC,
-		})
-		if err != nil {
+	edgeDriver := &enforcementEdge{
+		CloudflareEdgeAdapter: &containment.CloudflareEdgeAdapter{
+			Policy:         guard,
+			Gate:           cfGate,
+			PolicyApprover: cloudflare.AutoDefenseApproverID,
+			OnApplied: func(rule cloudflare.WAFAppliedRule) {
+				_ = appendWAFRuleRecord(cfg, rule)
+			},
+		},
+		cfg: cfg,
+	}
+	localWAF, err := cloudflare.NewLocalWAFDriver(cloudflare.LocalWAFConfig{
+		Enabled:    cfg.Enforcement.LocalWAF.Enabled,
+		Engine:     cfg.Enforcement.LocalWAF.Engine,
+		SnippetDir: cfg.Enforcement.LocalWAF.SnippetDir,
+		ConfigPath: cfg.Enforcement.LocalWAF.ConfigPath,
+		BinaryPath: cfg.Enforcement.LocalWAF.BinaryPath,
+		Runner:     opts.LocalWAFRunner,
+		Ledger:     ledger,
+		Clock:      g.nowUTC,
+	})
+	if err != nil {
+		if cfg.Enforcement.LocalWAF.Enabled {
 			return fail(err)
 		}
+		localWAF = nil
 	}
 
 	host := opts.Host

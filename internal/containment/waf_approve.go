@@ -684,9 +684,6 @@ func (c *HotDeployController) lookupWAFRule(ctx context.Context, rec core.Enforc
 	var live cloudflare.WAFLiveRule
 	found := false
 	if applied.Backend == cloudflare.WAFBackendCloudflare {
-		if !c.cfg.CloudflareGate.Enabled() {
-			return applied, false, cloudflare.ErrWAFActionDisabled
-		}
 		var err error
 		live, found, err = c.cfg.CloudflareGate.FindRule(ctx, applied.ZoneID, applied.Phase, func(r cloudflare.WAFLiveRule) bool {
 			return r.KYUUManaged && r.RequestID == rec.ID
@@ -695,7 +692,7 @@ func (c *HotDeployController) lookupWAFRule(ctx context.Context, rec core.Enforc
 			return applied, false, err
 		}
 	} else {
-		if c.cfg.LocalWAF == nil || !c.cfg.LocalWAF.Enabled() {
+		if !c.cfg.LocalWAF.CanRemove() {
 			return applied, false, cloudflare.ErrLocalWAFDisabled
 		}
 		rules, err := c.cfg.LocalWAF.Inspect(ctx)

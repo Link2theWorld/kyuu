@@ -136,7 +136,7 @@ func (l *approvalLab) check(id string, status core.EnforcementStatus, liveRules 
 	}
 	if status == core.EnforcementActive {
 		// A refresh appends a second entry for the same rule. The last one counts.
-		if n := len(saved); n == 0 || saved[n-1].RequestID != id || saved[n-1].RuleID != rec.Receipts["waf.rule_id"] || rules[0]["id"] != saved[n-1].RuleID {
+		if n := len(saved); n == 0 || saved[n-1].RequestID != id || saved[n-1].RuleID != firstNonEmpty(rec.Receipts["waf.rule_id"], rec.Receipts["edge.rule_id"]) || rules[0]["id"] != saved[n-1].RuleID {
 			l.t.Fatalf("active record without its rule: saved %+v live %+v", saved, rules)
 		}
 	}

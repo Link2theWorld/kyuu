@@ -298,7 +298,7 @@ func (e *Enforcer) legs(c Candidate) []string {
 		if hostOK {
 			legs = append(legs, LegHost)
 		}
-		if c.Block != nil && c.Block.Edge && e.cfg.Edge != nil {
+		if c.Block != nil && c.Block.Edge && e.edgeEnabled() {
 			legs = append(legs, LegEdge)
 		}
 	case ActionDisableChatUIItem:
@@ -312,6 +312,8 @@ func (e *Enforcer) legs(c Candidate) []string {
 	}
 	return legs
 }
+
+func (e *Enforcer) edgeEnabled() bool { return e.cfg.Edge != nil && e.cfg.Edge.Enabled() }
 
 // HasChannel reports whether a channel can carry out c now.
 func (e *Enforcer) HasChannel(c Candidate) bool { return len(e.legs(c)) > 0 }
@@ -859,7 +861,7 @@ func (e *Enforcer) Status(ctx context.Context) (EnforcementStatusReport, error) 
 		ConfiguredMode: e.cfg.Mode,
 		EffectiveMode:  mode,
 		Stopped:        mode == ModeObserve && e.cfg.Mode != ModeObserve,
-		Edge:           e.cfg.Edge != nil,
+		Edge:           e.edgeEnabled(),
 		AIApps:         e.cfg.AIApps != nil,
 		Counts:         make(map[string]int),
 	}

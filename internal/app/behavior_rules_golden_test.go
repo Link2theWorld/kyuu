@@ -36,6 +36,7 @@ type fakeCloudflare struct {
 	rules  map[string][]map[string]any // by ruleset ID, which is the phase
 	writes []string
 	reject int // HTTP status returned to writes when non-zero
+	level  string // the security level of the zone
 
 	// before runs without the lock for each request. lose, when set, decides what happens to a write whose
 	// connection is then dropped: "before" discards it, "after" applies it.
@@ -96,6 +97,12 @@ func (f *fakeCloudflare) serve(w http.ResponseWriter, r *http.Request) {
 	ruleID = strings.TrimPrefix(ruleID, "/")
 	at := slices.IndexFunc(f.rules[set], func(rule map[string]any) bool { return rule["id"] == ruleID })
 	switch {
+	case strings.HasSuffix(r.URL.Path, "/settings/security_level"):
+		if r.Method == http.MethodPatch {
+			f.level = fmt.Sprint(body["value"])
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{"value": f.level}})
+		return
 	case !inZone:
 		http.NotFound(w, r)
 		return

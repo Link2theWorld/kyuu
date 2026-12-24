@@ -1021,7 +1021,7 @@ func (c *HotDeployController) RollbackAction(ctx context.Context, idOrToken, act
 	}
 
 	// Fallback: allow rolling back a local WAF rule directly by rule_id even without store persistence.
-	if c.cfg.LocalWAF != nil && c.cfg.LocalWAF.Enabled() && strings.HasPrefix(key, "lwaf_") {
+	if c.cfg.LocalWAF.CanRemove() && strings.HasPrefix(key, "lwaf_") {
 		restored, err := c.cfg.LocalWAF.RollbackRule(ctx, key, cleanActor)
 		if err != nil {
 			return RollbackResult{RuleID: key, Layer: "waf", Backend: c.cfg.LocalWAF.Backend(), Status: "failed", Error: err.Error()}, err
@@ -1065,30 +1065,26 @@ func (c *HotDeployController) ExpireWAF(ctx context.Context, now time.Time) Expi
 	var rep ExpiryReport
 
 	revokedCF := make(map[string]bool)
-	if c.cfg.CloudflareGate != nil && c.cfg.CloudflareGate.Enabled() {
-		revoked, err := c.cfg.CloudflareGate.RevokeExpired(ctx, now)
-		rep.ExpiredCloudflareWAF = append(rep.ExpiredCloudflareWAF, revoked...)
-		if err != nil {
-			rep.Errors = append(rep.Errors, "cloudflare_waf: "+err.Error())
-		}
-		for _, rid := range revoked {
-			revokedCF[rid] = true
-			if c.cfg.OnWAFRevoked != nil {
-				c.cfg.OnWAFRevoked(rid)
-			}
+	revoked, err := c.cfg.CloudflareGate.RevokeExpired(ctx, now)
+	rep.ExpiredCloudflareWAF = append(rep.ExpiredCloudflareWAF, revoked...)
+	if err != nil {
+		rep.Errors = append(rep.Errors, "cloudflare_waf: "+err.Error())
+	}
+	for _, rid := range revoked {
+		revokedCF[rid] = true
+		if c.cfg.OnWAFRevoked != nil {
+			c.cfg.OnWAFRevoked(rid)
 		}
 	}
 
 	revokedLocal := make(map[string]bool)
-	if c.cfg.LocalWAF != nil && c.cfg.LocalWAF.Enabled() {
-		revoked, err := c.cfg.LocalWAF.RevokeExpired(ctx, now)
-		rep.ExpiredLocalWAF = append(rep.ExpiredLocalWAF, revoked...)
-		if err != nil {
-			rep.Errors = append(rep.Errors, "local_waf: "+err.Error())
-		}
-		for _, rid := range revoked {
-			revokedLocal[rid] = true
-		}
+	revoked, err = c.cfg.LocalWAF.RevokeExpired(ctx, now)
+	rep.ExpiredLocalWAF = append(rep.ExpiredLocalWAF, revoked...)
+	if err != nil {
+		rep.Errors = append(rep.Errors, "local_waf: "+err.Error())
+	}
+	for _, rid := range revoked {
+		revokedLocal[rid] = true
 	}
 
 	if c.cfg.Store != nil {
@@ -1381,9 +1377,6 @@ func (c *HotDeployController) expireUnrevokedWAFRecord(ctx context.Context, rec 
 	ruleID := rec.Receipts["waf.rule_id"]
 	switch backend {
 	case cloudflare.WAFBackendCloudflare:
-		if c.cfg.CloudflareGate == nil || !c.cfg.CloudflareGate.Enabled() {
-			return cloudflare.ErrWAFActionDisabled
-		}
 		applied := wafAppliedRuleFromRecord(rec)
 		if err := c.cfg.CloudflareGate.Revoke(ctx, applied, "system"); err != nil {
 			return err
@@ -1397,9 +1390,6 @@ func (c *HotDeployController) expireUnrevokedWAFRecord(ctx context.Context, rec 
 		}
 		return nil
 	case cloudflare.WAFBackendLocalNginx, cloudflare.WAFBackendLocalCaddy:
-		if c.cfg.LocalWAF == nil || !c.cfg.LocalWAF.Enabled() {
-			return cloudflare.ErrLocalWAFDisabled
-		}
 		if _, err := c.cfg.LocalWAF.RollbackRule(ctx, ruleID, "system"); err != nil {
 			return err
 		}
@@ -1437,17 +1427,11 @@ func (c *HotDeployController) rollbackWAFRecord(ctx context.Context, rec core.En
 	restoredPrev, err := applied.WasUpdated && applied.PreviousExpression != "", error(nil)
 	switch backend {
 	case cloudflare.WAFBackendCloudflare:
-		if c.cfg.CloudflareGate == nil || !c.cfg.CloudflareGate.Enabled() {
-			err = cloudflare.ErrWAFActionDisabled
-		} else if err = c.cfg.CloudflareGate.Revoke(ctx, applied, actor); err == nil && c.cfg.OnWAFRevoked != nil && ruleID != "" && !restoredPrev {
+		if err = c.cfg.CloudflareGate.Revoke(ctx, applied, actor); err == nil && c.cfg.OnWAFRevoked != nil && ruleID != "" && !restoredPrev {
 			c.cfg.OnWAFRevoked(ruleID)
 		}
 	case cloudflare.WAFBackendLocalNginx, cloudflare.WAFBackendLocalCaddy:
-		if c.cfg.LocalWAF == nil || !c.cfg.LocalWAF.Enabled() {
-			err = cloudflare.ErrLocalWAFDisabled
-		} else {
-			restoredPrev, err = c.cfg.LocalWAF.RollbackRule(ctx, ruleID, actor)
-		}
+		restoredPrev, err = c.cfg.LocalWAF.RollbackRule(ctx, ruleID, actor)
 	default:
 		err = fmt.Errorf("containment: unknown WAF backend %q", backend)
 	}
