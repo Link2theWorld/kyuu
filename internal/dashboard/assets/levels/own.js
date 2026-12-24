@@ -79,14 +79,14 @@ function result(d, a) {
   const server = d.servers.find((s) => s.id === a.host);
   const lost = d.audits && a.seen < d.audits.last; // the last check did not see it, and could not call it fixed
   const time = clock(lost ? d.audits.last : a.seen);
-  const unsure = note(tx(TEXT.unsure, { time }));
+  const doubt = note(tx(TEXT.unsure, { time }));
   if (d.audit === 'failed') return html`${note(t('firstCheckFailed'))}${inTerminal(d)}`;
   if (lost && server?.why) return html`${note(tx(TEXT.unread, { time, host: a.host }))}${miss(d, [server])}`;
   const checked = lost || a.seen > save.own.seen; // since somebody chose it
-  if (server?.unread.length) return html`${checked ? unsure : ''}${unread(d, [server])}`;
+  if (server?.unread.length) return html`${checked ? doubt : ''}${unread(d, [server])}`;
   if (!checked) return '';
   if (!lost) return note(tx(TEXT.still, { time }));
-  return html`${unsure}${missed(d).length ? gap(d) : html`<p class="muted">${tx(TEXT.notInCheck)}</p>`}`;
+  return html`${doubt}${missed(d).length ? gap(d) : html`<p class="muted">${tx(TEXT.notInCheck)}</p>`}`;
 }
 
 export const VIEWS = {
