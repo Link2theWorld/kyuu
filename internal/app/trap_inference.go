@@ -178,6 +178,10 @@ func RunTrapInferenceListen(ctx context.Context, g GlobalOptions, opts TrapInfer
 	if err != nil {
 		return err
 	}
+	hmacSecret, err := canaryHMACSecret(cfg, vault)
+	if err != nil {
+		return err
+	}
 	st, err := store.Open(cfg.Storage.DBPath)
 	if err != nil {
 		return err
@@ -214,7 +218,7 @@ func RunTrapInferenceListen(ctx context.Context, g GlobalOptions, opts TrapInfer
 			nowFn:     g.Now,
 		}},
 		MinimalDetail:    cfg.Notifiers.MinimalDetail,
-		HMACSecret:       resolveCanaryHMACSecret(cfg, vault),
+		HMACSecret:       hmacSecret,
 		Now:              g.Now,
 		InferenceBaseURL: cfg.Traps.InferenceDecoy.KeyBaseURL(),
 	})
@@ -298,12 +302,16 @@ func RunTrapInferenceExportKeys(ctx context.Context, g GlobalOptions, outPath st
 	if err != nil {
 		return nil, err
 	}
+	hmacSecret, err := canaryHMACSecret(cfg, vault)
+	if err != nil {
+		return nil, err
+	}
 	st, err := store.Open(cfg.Storage.DBPath)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = st.Close() }()
-	receiver, err := traps.NewReceiver(traps.ReceiverConfig{Store: st, HMACSecret: resolveCanaryHMACSecret(cfg, vault), Now: g.Now})
+	receiver, err := traps.NewReceiver(traps.ReceiverConfig{Store: st, HMACSecret: hmacSecret, Now: g.Now})
 	if err != nil {
 		return nil, err
 	}

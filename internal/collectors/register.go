@@ -1,10 +1,14 @@
 package collectors
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
+	"os"
+	"strings"
 
 	"golang.org/x/crypto/ssh"
 
@@ -83,6 +87,45 @@ func RegisterAll(reg *core.Registry, opts ...Option) error {
 		}
 	}
 	return nil
+}
+
+// CheckHostData returns an error when nothing in facts comes from the host itself, as after the collection of a
+// wrong directory: that still gives a host.meta and a host.firewall fact.
+func CheckHostData(target core.TargetConfig, facts []core.Fact) error {
+	for _, f := range facts {
+		switch {
+		case f.Kind == FactHostMeta && f.Data["os_id"] == "":
+		case f.Kind == FactHostFirewall && f.Data["known"] == false:
+		case f.Kind == FactExternalExposure:
+		default:
+			return nil
+		}
+	}
+	return fmt.Errorf("collectors: no host data in %q", cmp.Or(target.FixturePath, target.LocalRoot, target.Host))
+}
+
+// NoteMissingPaths adds the paths of target that do not exist to the unread parts of the host.meta fact in facts. The
+// compose_paths of an SSH target are not looked for: fixes name them as paths on the server.
+func NoteMissingPaths(target core.TargetConfig, facts []core.Fact) {
+	files := hostFiles{root: cmp.Or(target.FixturePath, target.LocalRoot, "/")}
+	exists := func(path string) bool {
+		_, err := os.Stat(path)
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	look := func(field string, paths []string) {
+		for _, path := range paths {
+			_, inRoot := resolveVirtualAndRealPath(files.root, path)
+			if strings.TrimSpace(path) != "" && !exists(path) && !exists(inRoot) {
+				files.unread = append(files.unread, UnreadItem{Section: field, What: path, Reason: "not found on the KYUU host"})
+			}
+		}
+	}
+	look("repo_paths", target.RepoPaths)
+	if target.Type != core.TargetTypeSSH {
+		look("compose_paths", target.ComposePaths)
+	}
+	look("proxy_config_paths", target.ProxyConfigPaths)
+	files.markUnread(facts)
 }
 
 // CollectTarget dispatches collection for a single TargetConfig via the registered collectors in reg,

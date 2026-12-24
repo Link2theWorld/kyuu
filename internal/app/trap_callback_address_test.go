@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/agents"
 	"github.com/Link2theWorld/kyuu/internal/store"
@@ -128,6 +129,30 @@ func TestServeSendsCallbacksToTheReceiver(t *testing.T) {
 		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
 		if w.Code != http.StatusTeapot {
 			t.Errorf("%s: status %d, not from the receiver", path, w.Code)
+		}
+	}
+}
+
+// Without the secret, a receiver would take any report for a signed one, and any visitor could pass for a self-test.
+func TestReceiversNeedTheirSecret(t *testing.T) {
+	cfgPath, cfg := newPartialAuditConfig(t)
+	cfg.Serve.CanaryHMACVaultRef = "gone"
+	cfg.Serve.ListenAddr = "127.0.0.1:0"
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	g := partialAuditGlobals(cfgPath, io.Discard)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for name, run := range map[string]func() error{
+		"serve":       func() error { return RunServe(ctx, g, ServeOptions{}) },
+		"trap listen": func() error { return RunTrapListen(ctx, g, TrapListenOptions{PostgresAddr: "127.0.0.1:0"}) },
+		"trap test":   func() error { _, err := RunTrapTest(ctx, g, TrapTestOptions{}); return err },
+		"inference export": func() error {
+			_, err := RunTrapInferenceExportKeys(ctx, g, filepath.Join(t.TempDir(), "keys"))
+			return err
+		},
+	} {
+		if err := run(); err == nil || !strings.Contains(err.Error(), "kyuu vault set gone") {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

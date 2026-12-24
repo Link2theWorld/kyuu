@@ -439,7 +439,10 @@ func RunTrapTest(ctx context.Context, g GlobalOptions, opts TrapTestOptions) ([]
 	if err != nil {
 		return nil, err
 	}
-	hmacSecret := resolveCanaryHMACSecret(cfg, vault)
+	hmacSecret, err := canaryHMACSecret(cfg, vault)
+	if err != nil {
+		return nil, err
+	}
 
 	st, err := store.Open(cfg.Storage.DBPath)
 	if err != nil {
@@ -635,18 +638,18 @@ func callbackAddress(rawURL string) string {
 	return core.DefangURL(u.Scheme + "://" + u.Host)
 }
 
-func resolveCanaryHMACSecret(cfg *core.Config, vault *security.Vault) []byte {
-	if cfg == nil || vault == nil {
-		return nil
-	}
+// canaryHMACSecret returns the secret that signs the reports of the decoys, or nil when kyuu.yaml names none. Without
+// it a receiver takes any report for a signed one.
+func canaryHMACSecret(cfg *core.Config, vault *security.Vault) ([]byte, error) {
 	ref := strings.TrimSpace(cfg.Serve.CanaryHMACVaultRef)
 	if ref == "" {
-		return nil
+		return nil, nil
 	}
-	if val, err := vault.Get(ref); err == nil && strings.TrimSpace(val) != "" {
-		return []byte(strings.TrimSpace(val))
+	val, err := vault.Get(ref)
+	if err != nil {
+		return nil, fmt.Errorf("app: serve.canary_hmac_vault_ref: %w (kyuu vault set %s)", err, ref)
 	}
-	return nil
+	return []byte(strings.TrimSpace(val)), nil
 }
 
 type intrusionEnrichingNotifier struct {
@@ -714,7 +717,10 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		return err
 	}
 	g.Passphrase = firstNonEmpty(passphrase, g.Passphrase) // every audit opens the vault again
-	hmacSecret := resolveCanaryHMACSecret(cfg, vault)
+	hmacSecret, err := canaryHMACSecret(cfg, vault)
+	if err != nil {
+		return err
+	}
 
 	st, err := store.Open(cfg.Storage.DBPath)
 	if err != nil {
@@ -1066,7 +1072,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 	}
 	sweepWAF()
 
-	// firstAudit is what the console says while it has no results. It is empty once an audit completed.
+	// firstAudit is what the console says until the first audit ends. After that, the store has the outcome.
 	hasSources := hasAuditSources(cfg)
 	var firstAudit atomic.Value
 	firstAudit.Store("")
@@ -1128,6 +1134,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			Console:           dashConsole,
 			Chat:              chat,
 			FirstAudit:        func() string { return firstAudit.Load().(string) },
+			Coverage:          resultStore{st, cfg}.Coverage,
 			ZeroTrustEvaluator: func(eval core.EvalContext, fs []core.Finding) core.ZeroTrustScore {
 				return ztv2.EvaluateAllLaws(ctx, eval, fs)
 			},
@@ -1362,28 +1369,31 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			return
 		}
 		auditing = true
-		firstAudit.CompareAndSwap(dashboard.AuditFailed, dashboard.AuditRunning)
 		go func() {
+			var report *core.AuditReport
 			var err error
 			if hasSources {
-				_, err = RunAuditWithConfig(auditCtx, g, cfg, AuditOptions{OnlyNew: true, Quiet: true})
+				report, err = RunAuditWithConfig(auditCtx, g, cfg, AuditOptions{OnlyNew: true, Quiet: true})
+			}
+			if err != nil && report == nil && auditCtx.Err() == nil {
+				disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: reg.Notifiers()}
+				err = errors.Join(err, recordStoppedAudit(auditCtx, st, disp, g.nowUTC(), err))
 			}
 			auditDone <- err
 		}()
 	}
 	finishAudit := func(err error) {
+		firstAudit.Store("")
 		if err != nil {
 			for _, line := range serveAuditErrorLines(err) {
 				writeOut(line)
 			}
-			firstAudit.CompareAndSwap(dashboard.AuditRunning, dashboard.AuditFailed)
 			publishDashEvent(dashboard.StreamEvent{
 				Kind:     "info",
 				Severity: string(core.RiskMedium),
 				Summary:  "Delta audit incomplete",
 			})
 		} else if hasSources {
-			firstAudit.Store("")
 			publishDashEvent(dashboard.StreamEvent{
 				Kind:     "audit_complete",
 				Severity: string(core.RiskPass),
@@ -1453,6 +1463,26 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			_ = flushRecon(false)
 		}
 	}
+}
+
+// recordStoppedAudit records that an audit stopped with err, and sends one message per outage. The store still has the
+// results of an earlier audit, which must not pass for those of this one.
+func recordStoppedAudit(ctx context.Context, st *store.Store, disp *notifiers.Dispatcher, now time.Time, err error) error {
+	stopped := []core.SourceFailure{core.NewSourceFailure(core.SourceKindAudit, "", "", err)}
+	if err := st.ReplaceFailedSources(ctx, stopped, nil); err != nil {
+		return err
+	}
+	if due, err := st.FailedSourcesToNotify(ctx); err != nil || !due || len(disp.Notifiers) == 0 {
+		return err
+	}
+	if err := disp.Dispatch(ctx, core.NotificationEvent{
+		Kind:          core.NotifyAuditSummary,
+		MinimalDetail: disp.MinimalDetail,
+		Report:        &core.AuditReport{GeneratedAt: now, FailedSources: stopped},
+	}); err != nil {
+		return err
+	}
+	return st.MarkFailedSourcesNotified(ctx)
 }
 
 // serveAuditErrorLines renders an audit error for the serve log: one line per failed

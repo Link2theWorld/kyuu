@@ -56,6 +56,9 @@ const (
 	defaultCTBaseURL      = "https://crt.sh"
 )
 
+// UnreadInside is the unread part of a host that KYUU has no login for.
+const UnreadInside = "inside the host: needs a login (kyuu init, or user@host with --ssh-key)"
+
 // DefaultHighRiskPorts lists the high-risk blue-team TCP ports passively checked at L0, including the default
 // ports of self-hosted AI infrastructure (LM Studio 1234, LiteLLM 4000, MCP Inspector 6274/6277, vLLM 8000, Ollama 11434).
 var DefaultHighRiskPorts = []int{22, 80, 443, 1234, 2375, 2379, 3000, 3306, 4000, 5432, 6274, 6277, 6379, 8000, 8080, 8443, 9000, 9200, 11434, 27017}
@@ -332,6 +335,8 @@ func (c *L0Collector) CollectSpec(ctx context.Context, spec Spec) ([]core.Fact, 
 	}
 	if unreached != "" {
 		metaData[core.HostMetaUnreached] = core.SanitizeUntrustedText(unreached, 240)
+	} else if !spec.HasCapability(LevelL1EphemeralSSH) {
+		metaData[core.HostMetaUnread] = []string{UnreadInside}
 	}
 	facts = append(facts, stampCollectedAt(core.NewFact(c.ID(), targetID, FactHostMeta, targetID, metaData), now))
 	facts = append(facts, portAndTLSFacts...)

@@ -25,7 +25,7 @@
 
 ---
 
-**Low-cost defense that forces attackers to pay far more.** Built for solo developers, site owners, homelab operators, and lean engineering teams without a dedicated security engineer.
+**Read-only checks that put the problems attackers can reach first, with the commands that fix them.** Built for solo developers, site owners, homelab operators, and lean engineering teams without a dedicated security engineer.
 
 KYUU inspects Linux and Windows servers, VPS instances, Docker hosts, Coolify/Dokploy/Portainer stacks, 1Panel and BT Panel servers, self-hosted AI services, Kubernetes clusters, cloud accounts, identity providers, and Active Directory over **read-only SSH and read-only APIs**. It ranks the N-day vulnerabilities that are actually reachable, finds orphan SSH keys and offboarded users, scores pragmatic Zero Trust across 6 concrete laws, drafts outbound egress allowlists, plants two-tier canary traps, traps automated scanners in an isolated AI tarpit, and seals Ed25519-signed DFIR evidence bundles. With a separate write identity, it blocks exposed AI service ports, out-of-band egress, and addresses that use internal decoys, and disables backdoored Open WebUI tools and LiteLLM keys; every action can be rolled back.
 
@@ -183,21 +183,21 @@ Read the full threat mapping and deployment guide in [docs/AGENTIC_DEFENSE.md](d
 
 KYUU is built on an analysis of public security incidents since 2024 and of attacks against self-hosted AI infrastructure (LLM gateways, chat UIs, model servers, MCP tooling) collected by the author's own sensors, including automated and agent-like sources. Automated scanners and autonomous agents find these services within minutes, and leaked credentials are tried within seconds, often from a different network than the one that found them. Each KYUU capability targets one step of that chain and makes it more expensive for the attacker. The experimental tarpit is aimed at automated and agentic clients: it feeds them fake admin panels, endless pagination, and MFA loops, with a hard daily cap on LLM tokens.
 
-## Why cost asymmetry
+## What it takes, and what it costs an attacker
 
 Automated scanners and AI penetration agents probe public infrastructure at near-zero marginal cost. Solo operators and small teams rarely have the budget for commercial vulnerability platforms or the time to operate multi-node ELK, Wazuh, and SIEM clusters.
 
-Borrowing from cryptography, where encryption is cheap and brute-force recovery is expensive, every KYUU capability enforces an asymmetric cost ratio:
+KYUU favours measures that take little effort to run and that an attacker has to work around. The table says what each one takes and what it stops. It puts no number on either:
 
-| Capability | Defender effort | Cost imposed on the attacker |
+| Capability | What you do | What it does to an attacker |
 |---|---|---|
-| **Exposure reduction** | Run one audit and move exposed ports behind Tailscale or Cloudflare Tunnel | Automated sweeps lose direct entry points and must shift to higher-cost paths |
-| **Reachable N-day patching** | Fix only the Top 5 reachable vulnerabilities (OSV distro backports + CISA KEV + EPSS) | Public one-click exploit scripts fail against internet-facing services |
+| **Exposure reduction** | Run one audit and move exposed ports behind Tailscale or Cloudflare Tunnel | Automated sweeps no longer reach those ports and have to find another way in |
+| **Reachable N-day patching** | Fix only the Top 5 reachable vulnerabilities (OSV distro backports + CISA KEV + EPSS) | Public exploit scripts for these vulnerabilities no longer work |
 | **Shadow account & key audit** | Automated diff against GitHub/GitLab Org members, trusted keys, and IdP offboarding | Forgotten SSH keys, offboarded users, `NOPASSWD` sudoers, and stale cloud keys disappear |
-| **Pragmatic Zero Trust (6 laws)** | Incremental hardening across six concrete, measurable laws | Compromising one container or host no longer grants lateral movement |
-| **Egress allowlists** | Review one generated `ufw` or `nftables` outbound allowlist with rollback script | Reverse shells, cryptominers, and data exfiltration hit outbound policy walls |
-| **Two-tier canary traps** | Plant fake `.env`, recovery runbooks, and reverse-proxy decoy routes | Every post-exploitation action risks immediate high-confidence `INTRUSION` detection |
-| **Isolated AI tarpit** | One DMZ container with a hard daily LLM token cap | Automated scanners and AI agents burn time and tokens on endless fake admin panels and MFA loops |
+| **Pragmatic Zero Trust (6 laws)** | Incremental hardening across six concrete, measurable laws | It is harder to move on from one compromised container or host |
+| **Egress allowlists** | Review one generated `ufw` or `nftables` outbound allowlist with rollback script | Reverse shells, cryptominers, and exfiltration cannot connect to addresses that are not on the list |
+| **Two-tier canary traps** | Plant fake `.env`, recovery runbooks, and reverse-proxy decoy routes | Using a decoy after getting in raises an `INTRUSION` alert |
+| **Isolated AI tarpit** | One DMZ container with a hard daily LLM token cap | Automated scanners and AI agents spend time and tokens on fake admin panels, endless pagination, and MFA loops |
 | **Multi-agent DFIR (`v0.4`)** | Run `kyuu defend <target>` or `kyuu forensics capture` over ephemeral read-only SSH | Volatile evidence is sealed into Ed25519 + Merkle + STIX 2.1 bags before containment |
 | **Direct blocking (`v0.5`)** | Install a separate `kyuu-enforce` write identity on each target | Exposed AI service ports are restricted, out-of-band egress is dropped, and a verified address that used an internal decoy is blocked |
 
@@ -245,7 +245,7 @@ Mission modes auto-escalate monotonically: `posture_defense` → `intrusion_hunt
 
 ```sh
 # Capture and cryptographically verify a chain-of-custody DFIR evidence bag
-./kyuu forensics capture ssh://ops@203.0.113.10:22 --ssh-key ~/.ssh/kyuu_ro_ed25519 --known-hosts ~/.ssh/known_hosts
+./kyuu forensics capture ssh://ops@203.0.113.10:22 --ssh-key ~/.ssh/id_ed25519 --known-hosts ~/.ssh/known_hosts
 ./kyuu forensics verify ./evidence/host-01.kyuu-evidence.tar.gz
 ```
 
@@ -347,7 +347,7 @@ A network probe alone (`kyuu defend <ip>` without host access) assesses ZT-02 on
 - **Strictly no hack-back:** KYUU decoys, direct blocking, and the tarpit only deceive, record, and drop or challenge traffic on the operator's own hosts and edge. The codebase contains zero counter-scanning and zero offensive payloads, and opens no connection to source addresses.
 
 ### 6. Pre-merge CI gate, ChatOps & Web Dashboard
-- **CI Gate (`kyuu ci` / GitHub Action):** Blocks newly introduced plaintext secrets, KEV/high dependency CVEs, and privileged/`docker.sock` containers in Dockerfile, Compose, and Kubernetes manifests. Emits **SARIF v2.1.0** for GitHub Code Scanning and **CycloneDX 1.5 SBOMs**. Ready-made [action.yml](action.yml), [.github/workflows/kyuu-ci.yml](.github/workflows/kyuu-ci.yml), and [ci/gitlab-ci.kyuu.yml](ci/gitlab-ci.kyuu.yml).
+- **CI Gate (`kyuu ci` / GitHub Action):** Blocks newly introduced plaintext secrets, KEV/high dependency CVEs, and privileged/`docker.sock` containers in Dockerfile, Compose, and Kubernetes manifests. Emits **SARIF v2.1.0** for GitHub Code Scanning and **CycloneDX 1.5 SBOMs**. Ready-made [action.yml](action.yml), [.github/workflows/kyuu-ci.yml](.github/workflows/kyuu-ci.yml), and [ci/gitlab-ci.kyuu.yml](ci/gitlab-ci.kyuu.yml). The gate fails on a path that it cannot read.
 - **ChatOps (`kyuu chatops`):** Outbound-only Slack Socket Mode and Discord Gateway bots with HMAC-SHA256 / Ed25519 signature verification, approver allowlists, one-click Linear/GitHub ticketing, and optional expiring Cloudflare Managed Challenge approvals.
 - **Web console (`kyuu serve --dashboard`):** Overview, intrusions, alerts, assets, and protection. Read-only by default (`GET`/`HEAD` only, strict CSP, `X-Frame-Options: DENY`, loopback-only unless Vault bearer token is set).
 - **Chat (`--dashboard-interactive`):** Ask in plain words and the agent team checks servers, responds to an intrusion, or fixes an alert, with live progress. Blocks wait for approval in the page and can be undone. Works with Claude Code, Codex, Antigravity, Ollama, an API key, or the built-in rules.
@@ -595,7 +595,7 @@ Prints a finding and how to fix it. The ID is at the end of its line. `./kyuu sh
 ./kyuu serve --dashboard
 ```
 
-Serves the console at <http://127.0.0.1:8787>. KYUU audits at start and then every 15 minutes (`--interval`). Ctrl+C stops it. A scheduled audit that cannot collect a source logs `KYUU serve · source failed · <source> · <error>` and the service keeps running. `kyuu serve --once` exits `1` after such a cycle.
+Serves the console at <http://127.0.0.1:8787>. KYUU audits at start and then every 15 minutes (`--interval`). Ctrl+C stops it. A scheduled audit that cannot collect a source logs `KYUU serve · source failed · <source> · <error>` and the service keeps running. The overview page names the source and the reason. `kyuu serve --once` exits `1` after such a cycle.
 
 If KYUU runs on another machine, run this on your computer first, with the account and address of that machine:
 
@@ -619,6 +619,8 @@ ssh -L 8787:127.0.0.1:8787 root@203.0.113.20
 When the decoys span several hosts, each host gets its own `./trap-bundles/latest/<target-id>/` with its `deploy.sh`, `rollback.sh`, `diff.patch`, and `files/`; `manifest.json` stays at the top level.
 
 Windows hosts get `deploy.ps1` and `rollback.ps1` (Windows PowerShell 5.1) in place of `deploy.sh` and `rollback.sh`.
+
+`kyuu trap test` prints `Not tested` and exits `1` for a callback address that it did not contact. `--callback-url` gives the address to contact.
 
 </details>
 
@@ -693,6 +695,10 @@ kyuu version | kyuu help [topic]
 
 `kyuu audit` exits `0` on success, `1` on an operational error, and `2` on a usage error. When an SSH target, an AD domain, or another configured source cannot be collected, the audit still stores and notifies the findings from the other sources, prints `Source failed · <source> · <error>`, leaves the status of findings that depend on the failed source unchanged, and exits `1`. Configuration, Vault, store, and ledger errors stop the audit.
 
+`kyuu defend`, `egress`, `trap plan`, `wake`, `forensics capture`, `ad check`, `intel`, and `ci` also finish what they can, name each source that they could not read, and exit `1`. `kyuu show`, `ask`, and `tui --snapshot` answer from the last audit and exit `1` when it missed a source or when there is none. Under `--json`, the result goes to stdout and a `partial_failure` error that names the sources goes to stderr. A JSONL export of an audit that did not read everything ends with a record of `failed_sources` and `unread`.
+
+`Not read · <target> · <part>` names a part of a host that was not read, such as a file that needs root. It does not change the exit code.
+
 </details>
 
 <details>
@@ -702,7 +708,7 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 
 | Section | Version | Key fields |
 |---|---|---|
-| `targets` | v0.1 | `id`, `type` (`ssh` / `local` / `fixture`), `host`, `public_ip`, `ssh_user`, `ssh_port`, `private_key_vault_ref` (default `ssh_private_key`), `known_hosts_path`, `platform` (`linux` / `windows`; empty: detected from the SSH server banner), `enforce_ssh_user` (default `kyuu-enforce`), `enforce_key_vault_ref`, `docker_proxy_url`, `repo_paths`, `compose_paths`, `proxy_config_paths` |
+| `targets` | v0.1 | `id`, `type` (`ssh` / `local` / `fixture`), `host`, `public_ip`, `ssh_user`, `ssh_port`, `private_key_vault_ref` (default `ssh_private_key`), `known_hosts_path`, `platform` (`linux` / `windows`; empty: detected from the SSH server banner), `enforce_ssh_user` (default `kyuu-enforce`), `enforce_key_vault_ref`, `docker_proxy_url`, `repo_paths`, `compose_paths`, `proxy_config_paths` (paths on the KYUU host; `compose_paths` of an `ssh` target: on the server, for its fix commands) |
 | `trust` | v0.1 | `github_users`, `trusted_ssh_key_fingerprints`, `trusted_ssh_public_keys` |
 | `external_view` | v0.1 | `mode` (`none` / `shodan_internetdb` / `external_probe` / `both`), `probe_endpoint`, `probe_auth_vault_ref` |
 | `llm` | v0.1 | `provider` (`none` / `auto` / `anthropic` / `openai` / `gemini` / `deepseek` / `openai_compatible` / `vllm` / `ollama` / `claude-code` / `codex` / `antigravity`), `base_url`, `model`, `api_key_vault_ref`, `no_llm`, `daily_token_budget`, `monthly_token_budget` |

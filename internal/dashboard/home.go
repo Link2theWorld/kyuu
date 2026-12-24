@@ -27,7 +27,7 @@ const (
 const (
 	AuditNone    = "none"    // nothing was audited
 	AuditRunning = "running" // the first audit runs
-	AuditFailed  = "failed"  // the first audit missed a source
+	AuditFailed  = "failed"  // the last audit stopped before it stored its results
 )
 
 // HomeResponse is returned by GET /api/v1/home. It carries everything the Web Console pages draw.
@@ -36,10 +36,12 @@ type HomeResponse struct {
 	GeneratedAt string                  `json:"generated_at"`
 	Interactive bool                    `json:"interactive"`
 	Identity    string                  `json:"identity"` // the name under which this page approves actions
-	Audit       string                  `json:"audit"`    // why there are no results yet; empty after an audit
+	Audit       string                  `json:"audit"`    // why there are no results; empty after an audit
 	Intrusions  []HomeIntrusion         `json:"intrusions"`
 	Alerts      []HomeAlert             `json:"alerts"`
 	Servers     []HomeServer            `json:"servers"`
+	Checked     int                     `json:"checked"` // servers that the last audit read
+	Missed      []HomeMiss              `json:"missed"`
 	Sites       []string                `json:"sites"`
 	Score       *int                    `json:"score"`
 	Laws        []*int                  `json:"laws"`
@@ -95,13 +97,16 @@ type HomePort struct {
 	Alert string `json:"a,omitempty"`
 }
 
-// HomeServer is one server with the ports the internet can reach and the ones it cannot.
+// HomeServer is one server with the ports the internet can reach and the ones it cannot. Why is the reason
+// that the last audit could not read it, and Unread the parts that it could not read.
 type HomeServer struct {
 	ID     string     `json:"id"`
 	OS     string     `json:"os,omitempty"`
 	Open   []HomePort `json:"open"`
 	Inside []HomePort `json:"inside"`
 	Apps   []string   `json:"apps"`
+	Why    string     `json:"why,omitempty"`
+	Unread []string   `json:"unread"`
 }
 
 // HomeSource counts the last 24 hours of probes from one country.
@@ -157,14 +162,30 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	if s.cfg.FirstAudit != nil {
 		audit = s.cfg.FirstAudit()
 	}
-	findings, err := s.cfg.Store.ListFindings(ctx, store.FindingFilter{})
-	if err != nil {
-		return HomeResponse{}, err
-	}
+	// An audit stores its facts last: when they are here, so are its findings.
 	facts, err := s.cfg.Store.ListFacts(ctx, "", "")
 	if err != nil {
 		return HomeResponse{}, err
 	}
+	cov, err := s.cfg.Coverage(ctx)
+	if err != nil {
+		return HomeResponse{}, err
+	}
+	findings, err := s.cfg.Store.ListFindings(ctx, store.FindingFilter{})
+	if err != nil {
+		return HomeResponse{}, err
+	}
+	alerts := s.homeAlerts(findings)
+	switch {
+	case audit == AuditRunning && len(findings) == 0:
+		facts, cov = nil, core.Coverage{}
+	case !cov.Audited:
+		audit = AuditNone
+	default:
+		audit = ""
+	}
+	facts, findings = cov.Read(facts, findings)
+
 	decoys, err := s.cfg.Store.ListTraps(ctx, "", false)
 	if err != nil {
 		return HomeResponse{}, err
@@ -173,7 +194,7 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	if err != nil {
 		return HomeResponse{}, err
 	}
-	topo, err := s.buildTopology(ctx, topology.FilterOptions{})
+	topo, err := s.topologyOf(ctx, facts, findings, topology.FilterOptions{})
 	if err != nil {
 		return HomeResponse{}, err
 	}
@@ -186,7 +207,10 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		GeneratedAt: now.Format(time.RFC3339),
 		Interactive: s.interactiveEnabled(),
 		Identity:    actor,
-		Alerts:      s.homeAlerts(findings),
+		Audit:       audit,
+		Alerts:      alerts,
+		Checked:     core.HostsRead(facts),
+		Missed:      []HomeMiss{},
 		Actions:     defense.RecentActions,
 		Blocking: HomeBlocking{
 			Enabled: defense.Capabilities.EnforcementEnabled,
@@ -198,16 +222,6 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	}
 	if len(out.Actions) > maxHomeActions {
 		out.Actions = out.Actions[:maxHomeActions]
-	}
-	if len(findings) == 0 {
-		out.Audit = audit
-		if audit == "" && len(facts) == 0 {
-			out.Audit = AuditNone
-		}
-	}
-	// A running audit has stored its facts, but no findings yet: without them every server looks fine.
-	if out.Audit == AuditRunning {
-		facts, topo.Graph = nil, topology.AssetGraph{}
 	}
 
 	zt := s.buildZeroTrustView(facts, findings, now)
@@ -231,6 +245,7 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	}
 	s.fillDecoyActivity(&out, decoys, events, steps, now)
 	out.Servers, out.Sites = homeServers(topo.Graph, out.Alerts)
+	out.addMissed(cov)
 	return out, nil
 }
 
@@ -443,6 +458,7 @@ func homeServers(graph topology.AssetGraph, alerts []HomeAlert) ([]HomeServer, [
 			Open:   []HomePort{},
 			Inside: []HomePort{},
 			Apps:   []string{},
+			Unread: []string{},
 		}
 		order = append(order, id)
 	}

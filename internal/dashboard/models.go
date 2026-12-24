@@ -209,6 +209,8 @@ type OverviewResponse struct {
 	PushFindings     []FindingView        `json:"push_findings"`
 	RemainingCount   int                  `json:"remaining_count"`
 	RemainingLabel   string               `json:"remaining_label,omitempty"`
+	FailedSources    []core.SourceFailure `json:"failed_sources,omitempty"`
+	Unread           []core.UnreadPart    `json:"unread,omitempty"`
 }
 
 // FindingsResponse is returned by GET /api/v1/findings.
@@ -858,11 +860,15 @@ func (s *Server) buildIntrusionView(alert core.IntrusionAlert) IntrusionAlertVie
 // buildOverview constructs the OverviewResponse for GET /api/v1/overview and SSR "/".
 func (s *Server) buildOverview(ctx context.Context) (OverviewResponse, error) {
 	now := s.now()
-	allFindings, err := s.cfg.Store.ListFindings(ctx, store.FindingFilter{})
+	facts, err := s.cfg.Store.ListFacts(ctx, "", "")
 	if err != nil {
 		return OverviewResponse{}, err
 	}
-	facts, err := s.cfg.Store.ListFacts(ctx, "", "")
+	cov, err := s.cfg.Coverage(ctx)
+	if err != nil {
+		return OverviewResponse{}, err
+	}
+	allFindings, err := s.cfg.Store.ListFindings(ctx, store.FindingFilter{})
 	if err != nil {
 		return OverviewResponse{}, err
 	}
@@ -879,25 +885,8 @@ func (s *Server) buildOverview(ctx context.Context) (OverviewResponse, error) {
 		return OverviewResponse{}, err
 	}
 
-	hostSet := make(map[string]bool)
-	if s.cfg.AppConfig != nil {
-		for _, t := range s.cfg.AppConfig.Targets {
-			if id := strings.TrimSpace(t.ID); id != "" {
-				hostSet[id] = true
-			}
-		}
-	}
-	for _, fact := range facts {
-		if tid := strings.TrimSpace(fact.TargetID); tid != "" {
-			hostSet[tid] = true
-		}
-	}
-	for _, f := range allFindings {
-		if h := strings.TrimSpace(f.Asset.Host); h != "" {
-			hostSet[h] = true
-		}
-	}
-	hostCount := len(hostSet)
+	readFacts, readFindings := cov.Read(facts, allFindings)
+	hostCount := core.HostsRead(readFacts)
 
 	sevCounts := map[string]int{
 		string(core.RiskIntrusion): len(intrusions),
@@ -941,7 +930,7 @@ func (s *Server) buildOverview(ctx context.Context) (OverviewResponse, error) {
 		header = fmt.Sprintf(s.bundle.msg(i18n.KeyAuditHeaderMany), hostCount, genDate)
 	}
 
-	ztView := s.buildZeroTrustView(facts, allFindings, now)
+	ztView := s.buildZeroTrustView(readFacts, readFindings, now)
 
 	return OverviewResponse{
 		Header:           cleanSafeProse(header),
@@ -956,6 +945,8 @@ func (s *Server) buildOverview(ctx context.Context) (OverviewResponse, error) {
 		PushFindings:     pushedViews,
 		RemainingCount:   remaining,
 		RemainingLabel:   remLabel,
+		FailedSources:    cov.FailedSources,
+		Unread:           cov.Unread,
 	}, nil
 }
 

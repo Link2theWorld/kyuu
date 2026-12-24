@@ -37,8 +37,6 @@ var topologyLayerTitles = []string{
 }
 
 func (s *Server) buildTopology(ctx context.Context, opts topology.FilterOptions) (TopologyResponse, error) {
-	now := s.now()
-
 	facts, err := s.cfg.Store.ListFacts(ctx, "", "")
 	if err != nil {
 		return TopologyResponse{}, err
@@ -47,6 +45,12 @@ func (s *Server) buildTopology(ctx context.Context, opts topology.FilterOptions)
 	if err != nil {
 		return TopologyResponse{}, err
 	}
+	return s.topologyOf(ctx, facts, findings, opts)
+}
+
+// topologyOf draws the assets of facts and findings, with the stored decoys, events, and enforcement.
+func (s *Server) topologyOf(ctx context.Context, facts []core.Fact, findings []core.Finding, opts topology.FilterOptions) (TopologyResponse, error) {
+	now := s.now()
 	issuedTraps, err := s.cfg.Store.ListTraps(ctx, "", false)
 	if err != nil {
 		return TopologyResponse{}, err

@@ -1,12 +1,15 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -170,10 +173,94 @@ func TestServeReportsAFailedFirstAudit(t *testing.T) {
 	s.wait("failed source in the log", func() bool {
 		return strings.Contains(s.out.String(), " KYUU serve · source failed · target host-02 · collectors: stat fixture_path ")
 	})
-	s.wait("failed audit on the home page", func() bool { return s.home().Audit == "failed" })
+	s.wait("reason on the home page", func() bool {
+		home := s.home()
+		return home.Audit == "" && len(home.Servers) == 1 && home.Servers[0].Why == "not_found"
+	})
 	s.wait("event for the open pages", func() bool { return s.published("info") })
 	if s.published("audit_complete") {
 		t.Error("a failed audit counts as complete")
+	}
+}
+
+// An audit that stops stores nothing. What the store still has must not pass for its results, until an audit
+// from anywhere stores new ones.
+func TestServeSaysThatItsAuditStopped(t *testing.T) {
+	cfgPath, cfg := newPartialAuditConfig(t, demoFixtureTarget(t, "host-01"))
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	audit := func() {
+		t.Helper()
+		if _, err := RunAudit(context.Background(), partialAuditGlobals(cfgPath, io.Discard), AuditOptions{NoNotify: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	audit()
+	g := partialAuditGlobals(cfgPath, nil)
+	g.ExtraPlugins = func(reg *core.Registry) error {
+		return reg.RegisterRule(core.RuleFunc{RuleID: "test.broken", ModuleName: "test", Fn: func(context.Context, core.EvalContext) ([]core.Finding, error) {
+			return nil, errors.New("broken rule")
+		}})
+	}
+	s := serveConsole(t, g, ServeOptions{})
+	s.wait("stopped audit on the home page", func() bool { return s.home().Audit == dashboard.AuditFailed })
+	if home := s.home(); home.Score != nil || len(home.Alerts) == 0 || len(home.Servers) != 1 || home.Servers[0].Why != "no_results" {
+		t.Errorf("home after an audit that stopped: %+v", home)
+	}
+	var list bytes.Buffer
+	var partial *PartialAuditError
+	if _, err := RunShowList(context.Background(), partialAuditGlobals(cfgPath, &list)); !errors.As(err, &partial) || !strings.Contains(list.String(), " Source failed · audit · ") {
+		t.Errorf("kyuu show: %v\n%s", err, list.String())
+	}
+	audit()
+	if home := s.home(); home.Audit != "" || home.Score == nil || len(home.Servers) != 1 || home.Servers[0].Why != "" {
+		t.Errorf("home after an audit from the command line: %+v", home)
+	}
+}
+
+// Whoever waits for messages would take silence for a good audit. One message per outage is enough.
+func TestServeSendsAMessageWhenItsAuditStops(t *testing.T) {
+	cfgPath, cfg := newPartialAuditConfig(t, demoFixtureTarget(t, "host-01"))
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	var mu sync.Mutex
+	var sent []core.SourceFailure
+	g := partialAuditGlobals(cfgPath, nil)
+	g.ExtraPlugins = func(reg *core.Registry) error {
+		return errors.Join(
+			reg.RegisterRule(core.RuleFunc{RuleID: "test.broken", ModuleName: "test", Fn: func(context.Context, core.EvalContext) ([]core.Finding, error) {
+				return nil, errors.New("broken rule")
+			}}),
+			reg.RegisterNotifier(core.NotifierFunc{PluginID: "test.sent", Fn: func(_ context.Context, ev core.NotificationEvent) error {
+				mu.Lock()
+				defer mu.Unlock()
+				sent = append(sent, ev.Report.FailedSources...)
+				return nil
+			}}))
+	}
+	for range 2 {
+		s := serveConsole(t, g, ServeOptions{})
+		s.wait("reason in the log", func() bool { return strings.Contains(s.out.String(), "broken rule") })
+		s.stop()
+		<-s.done
+	}
+	if len(sent) != 1 || sent[0].Kind != core.SourceKindAudit || !strings.Contains(sent[0].Error, "broken rule") {
+		t.Errorf("sent %+v", sent)
+	}
+}
+
+// The results of an audit count, also when nobody could be told about them.
+func TestServeKeepsAnAuditWhoseMessageWasNotSent(t *testing.T) {
+	cfgPath, cfg := newPartialAuditConfig(t, demoFixtureTarget(t, "host-01"))
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	g := partialAuditGlobals(cfgPath, nil)
+	g.ExtraPlugins = func(reg *core.Registry) error {
+		return reg.RegisterNotifier(core.NotifierFunc{PluginID: "test.down", Fn: func(context.Context, core.NotificationEvent) error {
+			return errors.New("channel is down")
+		}})
+	}
+	s := serveConsole(t, g, ServeOptions{})
+	s.wait("reason in the log", func() bool { return strings.Contains(s.out.String(), "channel is down") })
+	if home := s.home(); home.Audit != "" || len(home.Alerts) == 0 || home.Score == nil {
+		t.Errorf("home: %+v", home)
 	}
 }
 
