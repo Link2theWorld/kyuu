@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"io"
+	"sync"
+	"time"
 	"unicode/utf8"
 )
 
@@ -35,8 +37,24 @@ type KeyEvent struct {
 	Rune rune
 }
 
-// ReadKey reads and decodes the next KeyEvent from r.
+// A terminal can deliver the bytes of one key in several reads. These are the longest waits for the next byte.
+const (
+	escapeWait   = 50 * time.Millisecond  // after Esc, which is also a key on its own
+	sequenceWait = 500 * time.Millisecond // inside a sequence
+)
+
+// lateReads holds the reads that were still blocked when ReadKey stopped waiting for them. A blocked read cannot be
+// cancelled, so the next ReadKey on the same reader lets it finish first.
+var lateReads sync.Map // *bufio.Reader -> chan error
+
+// ReadKey reads and decodes the next KeyEvent from r. After it returns KeyEsc, a read of r can still be running, so
+// use only ReadKey on r.
 func ReadKey(r *bufio.Reader) (KeyEvent, error) {
+	if late, ok := lateReads.LoadAndDelete(r); ok {
+		if err := <-late.(chan error); err != nil {
+			return KeyEvent{}, err
+		}
+	}
 	b, err := r.ReadByte()
 	if err != nil {
 		return KeyEvent{}, err
@@ -71,42 +89,50 @@ func ReadKey(r *bufio.Reader) (KeyEvent, error) {
 	return KeyEvent{Kind: KeyRune, Rune: rn}, nil
 }
 
-func decodeEscapeSeq(r *bufio.Reader) (KeyEvent, error) {
+// nextByte returns the next byte from r, or false when none arrives in time.
+func nextByte(r *bufio.Reader, wait time.Duration) (byte, bool) {
 	if r.Buffered() == 0 {
-		return KeyEvent{Kind: KeyEsc}, nil
+		read := make(chan error, 1)
+		go func() {
+			_, err := r.Peek(1)
+			read <- err
+		}()
+		select {
+		case err := <-read:
+			if err != nil {
+				return 0, false
+			}
+		case <-time.After(wait):
+			lateReads.Store(r, read)
+			return 0, false
+		}
 	}
-	next, err := r.ReadByte()
-	if err != nil {
+	b, err := r.ReadByte()
+	return b, err == nil
+}
+
+// decodeEscapeSeq decodes the bytes after Esc. A byte that cannot belong to the same key stays in r.
+func decodeEscapeSeq(r *bufio.Reader) (KeyEvent, error) {
+	next, ok := nextByte(r, escapeWait)
+	if !ok {
 		return KeyEvent{Kind: KeyEsc}, nil
 	}
 	if next != '[' && next != 'O' {
 		_ = r.UnreadByte()
 		return KeyEvent{Kind: KeyEsc}, nil
 	}
-	code, err := r.ReadByte()
-	if err != nil {
-		return KeyEvent{Kind: KeyEsc}, nil
+
+	// Parameters come before the byte that names the key: \x1b[5~ is PgUp and \x1b[1;5A is Ctrl+Up.
+	var params []byte
+	code, ok := nextByte(r, sequenceWait)
+	for ok && code >= 0x20 && code <= 0x3f {
+		params = append(params, code)
+		code, ok = nextByte(r, sequenceWait)
 	}
-	if next == 'O' {
-		switch code {
-		case 'A':
-			return KeyEvent{Kind: KeyUp}, nil
-		case 'B':
-			return KeyEvent{Kind: KeyDown}, nil
-		case 'C':
-			return KeyEvent{Kind: KeyRight}, nil
-		case 'D':
-			return KeyEvent{Kind: KeyLeft}, nil
-		case 'H':
-			return KeyEvent{Kind: KeyHome}, nil
-		case 'F':
-			return KeyEvent{Kind: KeyEnd}, nil
-		default:
-			return KeyEvent{Kind: KeyEsc}, nil
-		}
+	if ok && (code < 0x40 || code > 0x7e) {
+		_ = r.UnreadByte()
 	}
 
-	// CSI sequence: \x1b[...
 	switch code {
 	case 'A':
 		return KeyEvent{Kind: KeyUp}, nil
@@ -122,21 +148,16 @@ func decodeEscapeSeq(r *bufio.Reader) (KeyEvent, error) {
 		return KeyEvent{Kind: KeyHome}, nil
 	case 'F':
 		return KeyEvent{Kind: KeyEnd}, nil
-	case '1', '4', '5', '6':
-		// Consume optional trailing '~' (e.g. \x1b[5~ PgUp, \x1b[6~ PgDn).
-		if r.Buffered() > 0 {
-			if tilde, err := r.ReadByte(); err == nil && tilde != '~' {
-				_ = r.UnreadByte()
-			}
-		}
-		switch code {
-		case '1':
+	case '~':
+		number, _, _ := bytes.Cut(params, []byte(";"))
+		switch string(number) {
+		case "1":
 			return KeyEvent{Kind: KeyHome}, nil
-		case '4':
+		case "4":
 			return KeyEvent{Kind: KeyEnd}, nil
-		case '5':
+		case "5":
 			return KeyEvent{Kind: KeyPgUp}, nil
-		case '6':
+		case "6":
 			return KeyEvent{Kind: KeyPgDn}, nil
 		}
 	}
