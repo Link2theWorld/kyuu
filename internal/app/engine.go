@@ -278,14 +278,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	}
 	round.finish(allFacts)
 
-	// 2. Persist facts (pruning obsolete facts for targets collected cleanly this round so
-	// Dashboard, MCP, and ChatOps stay aligned with `kyuu audit`) and accumulate user login history.
-	if _, err := st.ReplaceTargetsFacts(ctx, replacedFactTargets(round, allFacts), allFacts); err != nil {
-		return nil, err
-	}
-	if err := st.ReplaceFailedSources(ctx, round.failures(), round.read(allFacts)); err != nil {
-		return nil, err
-	}
+	// 2. Accumulate user login history.
 	loginHistoryDays, err := accumulateLoginHistory(ctx, st, allFacts, scanNow)
 	if err != nil {
 		return nil, err
@@ -344,6 +337,14 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	// Findings that depend on a failed source keep their status (see auditRound.keepUnseen).
 	reconciled, err := st.UpsertPartialScanFindings(ctx, ranked, scanNow, round.keepFunc())
 	if err != nil {
+		return nil, err
+	}
+	// Facts follow, with obsolete ones of cleanly collected targets pruned: Dashboard, MCP, and ChatOps read the
+	// store at any time, and facts without findings mean that nothing is wrong.
+	if _, err := st.ReplaceTargetsFacts(ctx, replacedFactTargets(round, allFacts), allFacts); err != nil {
+		return nil, err
+	}
+	if err := st.ReplaceFailedSources(ctx, round.failures(), round.read(allFacts)); err != nil {
 		return nil, err
 	}
 	if !effCfg.LLM.Enabled() {

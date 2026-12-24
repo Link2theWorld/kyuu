@@ -153,13 +153,11 @@ func (s *Server) Home(ctx context.Context) (HomeResponse, error) { return s.buil
 
 func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, error) {
 	now := s.now()
-	audit := "" // read before the results: they are complete when it is not running
+	// An audit stores its findings, then its facts, then its state. Reading them the other way round never shows
+	// a server without its problems.
+	audit := ""
 	if s.cfg.FirstAudit != nil {
 		audit = s.cfg.FirstAudit()
-	}
-	findings, err := s.cfg.Store.ListFindings(ctx, store.FindingFilter{})
-	if err != nil {
-		return HomeResponse{}, err
 	}
 	facts, err := s.cfg.Store.ListFacts(ctx, "", "")
 	if err != nil {
@@ -174,6 +172,10 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		return HomeResponse{}, err
 	}
 	topo, err := s.buildTopology(ctx, topology.FilterOptions{})
+	if err != nil {
+		return HomeResponse{}, err
+	}
+	findings, err := s.cfg.Store.ListFindings(ctx, store.FindingFilter{})
 	if err != nil {
 		return HomeResponse{}, err
 	}
@@ -204,10 +206,6 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		if audit == "" && len(facts) == 0 {
 			out.Audit = AuditNone
 		}
-	}
-	// A running audit has stored its facts, but no findings yet: without them every server looks fine.
-	if out.Audit == AuditRunning {
-		facts, topo.Graph = nil, topology.AssetGraph{}
 	}
 
 	zt := s.buildZeroTrustView(facts, findings, now)

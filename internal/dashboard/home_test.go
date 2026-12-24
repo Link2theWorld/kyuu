@@ -94,8 +94,8 @@ func TestHomeOfAnEmptyStoreHasNoNulls(t *testing.T) {
 // Before the first audit ends, the page must say so instead of showing an empty list as good news.
 func TestHomeBeforeTheFirstAuditEnds(t *testing.T) {
 	full, _, _ := seedTestStore(t)
-	halfway := openEmptyStore(t)
-	if _, err := halfway.UpsertFact(context.Background(), core.Fact{
+	clean := openEmptyStore(t)
+	if _, err := clean.UpsertFact(context.Background(), core.Fact{
 		TargetID: "host-01", Collector: "ssh", Kind: "host.meta", Key: "meta", CollectedAt: fixedNow,
 		Data: map[string]any{"hostname": "host-01", "os_id": "ubuntu"},
 	}); err != nil {
@@ -111,9 +111,9 @@ func TestHomeBeforeTheFirstAuditEnds(t *testing.T) {
 	}{
 		{name: "nothing audits", store: openEmptyStore(t), want: dashboard.AuditNone},
 		{name: "running", store: openEmptyStore(t), first: says(dashboard.AuditRunning), want: dashboard.AuditRunning},
-		{name: "facts stored, findings not yet", store: halfway, first: says(dashboard.AuditRunning), want: dashboard.AuditRunning},
-		{name: "one server missed", store: halfway, first: says(dashboard.AuditFailed), want: dashboard.AuditFailed, servers: 1, scored: true},
-		{name: "no problems found", store: halfway, first: says(""), servers: 1, scored: true},
+		{name: "an earlier run found nothing", store: clean, first: says(dashboard.AuditRunning), want: dashboard.AuditRunning, servers: 1, scored: true},
+		{name: "one server missed", store: clean, first: says(dashboard.AuditFailed), want: dashboard.AuditFailed, servers: 1, scored: true},
+		{name: "no problems found", store: clean, first: says(""), servers: 1, scored: true},
 		{name: "findings from an earlier run", store: full, first: says(dashboard.AuditRunning), alerts: 7, scored: true},
 	} {
 		home := getHome(t, dashboard.Config{Store: tc.store, Now: func() time.Time { return fixedNow }, FirstAudit: tc.first})
