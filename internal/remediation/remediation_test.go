@@ -8,7 +8,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
-func TestRegisterAllAndRedisComponentParity(t *testing.T) {
+func TestRegisterAll(t *testing.T) {
 	reg := core.NewRegistry()
 	if err := remediation.RegisterAll(reg); err != nil {
 		t.Fatalf("RegisterAll failed: %v", err)
@@ -18,57 +18,9 @@ func TestRegisterAllAndRedisComponentParity(t *testing.T) {
 		t.Fatalf("second RegisterAll failed: %v", err)
 	}
 
-	requiredIDs := []string{
-		remediation.TemplateZT02RedisBindLocalhost,
-		remediation.TemplateZT02SSHRestrictTailscale,
-		remediation.TemplateZT02PanelTunnelIsolate,
-		remediation.TemplateZT06ContainerLeastPrivilege,
-		remediation.TemplateZT01ComposeSecretRotate,
-		remediation.TemplateZT01EnvTokenRotate,
-		remediation.TemplateID01RemoveOrphanSSHKey,
-		remediation.TemplateID02RevokeNopasswdSudo,
-		remediation.TemplateID03DisableLegacyAccount,
-		remediation.TemplateNDAY01UpgradePackage,
-		remediation.TemplateNDAY02UpgradeDependency,
-	}
-	for _, id := range requiredIDs {
-		if _, ok := reg.RemediationTemplate(id); !ok {
-			t.Errorf("missing required template %q", id)
-		}
-	}
-
-	// Verify lines 581-583 exact Redis remediation commands.
-	redisFinding := core.Finding{
-		RuleID:   "zt02.public_database",
-		Module:   "module-4-zerotrust",
-		Title:    "Redis 6379 open to the internet",
-		Severity: core.RiskCritical,
-		Asset: core.Asset{
-			Type:  "socket",
-			ID:    "host-02:tcp:6379",
-			Name:  "Redis",
-			Host:  "host-02",
-			Scope: core.AssetScopeHost,
-		},
-		Reachability: core.Reachability{Level: core.ReachPublicVerified, Verified: true},
-		Evidence:     map[string]any{"service": "redis", "port": 6379, "auth_enabled": false},
-	}
-
-	findings := remediation.AttachRemediations(reg, []core.Finding{redisFinding}, nil)
-	got := findings[0]
-	if got.Remediation.TemplateID != "ZT-02/redis-bind-localhost" {
-		t.Fatalf("TemplateID = %q, want ZT-02/redis-bind-localhost", got.Remediation.TemplateID)
-	}
-	wantCmds := []string{
-		"sudo sed -i 's/^bind .*/bind 127.0.0.1 ::1/' /etc/redis/redis.conf",
-		"sudo systemctl restart redis-server",
-	}
-	if len(got.Remediation.Commands) != len(wantCmds) {
-		t.Fatalf("commands len = %d, want %d (%v)", len(got.Remediation.Commands), len(wantCmds), got.Remediation.Commands)
-	}
-	for i := range wantCmds {
-		if got.Remediation.Commands[i] != wantCmds[i] {
-			t.Errorf("command[%d] = %q, want %q", i, got.Remediation.Commands[i], wantCmds[i])
+	for _, tpl := range remediation.BuiltinTemplates() {
+		if _, ok := reg.RemediationTemplate(tpl.ID()); !ok {
+			t.Errorf("template %q is not registered", tpl.ID())
 		}
 	}
 }
@@ -86,16 +38,6 @@ func TestAllTemplatesAndUntrustedParamSanitization(t *testing.T) {
 		wantTemplate string
 		wantSubstr   string
 	}{
-		{
-			name: "public_panel",
-			finding: core.Finding{
-				RuleID:   "zt02.public_management_panel",
-				Asset:    core.Asset{ID: "host-01:tcp:9000", Name: "Portainer", Host: "host-01"},
-				Evidence: map[string]any{"port": 9000, "service": "portainer"},
-			},
-			wantTemplate: remediation.TemplateZT02PanelTunnelIsolate,
-			wantSubstr:   "127.0.0.1:9000",
-		},
 		{
 			name: "privileged_container",
 			finding: core.Finding{
@@ -303,16 +245,6 @@ func TestAntiARTEXRemediationTemplates(t *testing.T) {
 			wantTemplate: remediation.TemplateWAFAntiOCRAuthChallenge,
 			wantSubstrs:  []string{"http_ratelimit", "Turnstile", "/captcha", "/api/v1/auth/"},
 		},
-		{
-			name: "nonstandard_origin_port_lockdown",
-			finding: core.Finding{
-				RuleID:   "network.nonstandard_origin_api_exposed",
-				Asset:    core.Asset{ID: "edge-01:tcp:8443", Host: "edge-01"},
-				Evidence: map[string]any{"port": 8443},
-			},
-			wantTemplate: remediation.TemplateZT02OriginPortLockdown,
-			wantSubstrs:  []string{"tailscale0", "198.51.100.0/24", "8443", "ufw delete allow 8443/tcp"},
-		},
 	}
 
 	for _, tc := range cases {
@@ -335,33 +267,5 @@ func TestAntiARTEXRemediationTemplates(t *testing.T) {
 				t.Errorf("forbidden marketing term in %q", lower)
 			}
 		})
-	}
-
-	// Origin port lockdown MUST refuse destructive commands for SSH port 22.
-	tpl, ok := reg.RemediationTemplate(remediation.TemplateZT02OriginPortLockdown)
-	if !ok {
-		t.Fatalf("missing %s", remediation.TemplateZT02OriginPortLockdown)
-	}
-	sshPlan, err := tpl.Render(core.Finding{RuleID: "network.nonstandard_origin_api_exposed"}, map[string]string{"port": "22"})
-	if err != nil {
-		t.Fatalf("render port 22: %v", err)
-	}
-	if len(sshPlan.Commands) != 0 {
-		t.Fatalf("origin port lockdown must not emit deny commands for SSH port 22: %v", sshPlan.Commands)
-	}
-
-	// Untrusted parameters must not inject shell metacharacters.
-	injPlan, err := tpl.Render(core.Finding{RuleID: "network.nonstandard_origin_api_exposed"}, map[string]string{
-		"port":             "8443; rm -rf /",
-		"tunnel_interface": "eth0 $(id)",
-		"allow_cidr":       "198.51.100.0/24; reboot",
-	})
-	if err != nil {
-		t.Fatalf("render injected params: %v", err)
-	}
-	for _, cmd := range injPlan.Commands {
-		if strings.ContainsAny(cmd, ";|`") || strings.Contains(cmd, "$(") {
-			t.Fatalf("shell metacharacter escaped in command: %q", cmd)
-		}
 	}
 }

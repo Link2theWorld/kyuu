@@ -1,0 +1,184 @@
+package remediation_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
+)
+
+func redisFinding() core.Finding {
+	return core.Finding{
+		RuleID: "zt02.public_database", Title: "Redis 6379 open to the internet", Severity: core.RiskCritical,
+		Asset:        core.Asset{Type: "socket", ID: "web:tcp:6379", Host: "web", Name: "Redis"},
+		Reachability: core.Reachability{Level: core.ReachPublicInferred},
+		Evidence:     map[string]any{"service": "redis", "port": 6379, "proto": "tcp"},
+	}
+}
+
+func socketFact(port int, data map[string]any) core.Fact {
+	d := map[string]any{"proto": "tcp", "bind_address": "0.0.0.0", "port": port, "process": "redis-server", "firewall_allowed": true}
+	for k, v := range data {
+		d[k] = v
+	}
+	return hostFact("host.socket", "tcp:redis", d)
+}
+
+func networkFact(addresses ...string) core.Fact {
+	return hostFact("host.network", "web", map[string]any{"addresses": addresses, "address": "203.0.113.10", "login_address": "203.0.113.10"})
+}
+
+// The port closes with the rules that opened it, or with a table of its own when those rules have to stay.
+func TestClosePort(t *testing.T) {
+	const private = "ip saddr { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } accept"
+	ufw := func(spec string, more ...core.Fact) []core.Fact {
+		return sshHost("ubuntu", "ufw", []string{"ufw allow OpenSSH"}, append(more, socketFact(6379, map[string]any{"firewall_specs": []string{spec}}))...)
+	}
+	for name, tc := range map[string]struct {
+		facts   []core.Fact
+		change  func(f *core.Finding)
+		variant string
+		want    []string // in this order
+		absent  []string
+		undo    []string
+	}{
+		"ufw rule for the port": {
+			facts: ufw("ufw allow 6379/tcp"), variant: "ufw",
+			want: []string{"sudo ufw delete allow 6379/tcp"}, absent: []string{"systemctl", "nft"}, undo: []string{"sudo ufw allow 6379/tcp"},
+		},
+		"ufw rule, tunnel and private networks": {
+			facts:   ufw("ufw allow 6379/tcp", tailscale(), networkFact("eth0 203.0.113.10/24", "eth1 10.0.0.5/24", "docker0 172.17.0.1/16", "eth0 fe80::1/64")),
+			variant: "ufw",
+			want: []string{
+				"sudo ufw allow in on tailscale0 to any port 6379 proto tcp &&", "sudo ufw allow from 10.0.0.0/24 to any port 6379 proto tcp &&",
+				"sudo ufw allow from 172.17.0.0/16 to any port 6379 proto tcp &&", "sudo ufw delete allow 6379/tcp",
+			},
+			absent: []string{"203.0.113", "fe80"},
+			undo:   []string{"sudo ufw allow 6379/tcp &&", "sudo ufw delete allow in on tailscale0", "sudo ufw delete allow from 10.0.0.0/24", "sudo ufw delete allow from 172.17.0.0/16"},
+		},
+		"ufw rule for one interface": {
+			facts:   ufw("ufw allow in on eth0 to any port 6379 proto tcp", tailscale(), networkFact("eth0 203.0.113.10/24", "eth0 10.0.0.5/24", "eth1 10.1.0.5/24")),
+			variant: "ufw", want: []string{"allow from 10.0.0.0/24", "ufw delete allow in on eth0"}, absent: []string{"10.1.0.0", "tailscale0"},
+		},
+		"ufw rule for more ports": {
+			facts: ufw("ufw allow 6000:7000/tcp"), variant: "nft",
+			want: []string{"ct direction reply accept; iifname lo accept;", private, "tcp dport 6379 drop", "| sudo tee /etc/systemd/system/kyuu-close-6379-tcp.service", "sudo systemctl enable --quiet kyuu-close-6379-tcp &&", "sudo systemctl restart kyuu-close-6379-tcp"},
+			undo: []string{"sudo systemctl disable --quiet --now kyuu-close-6379-tcp", "sudo rm -f /etc/systemd/system/kyuu-close-6379-tcp.service"}, absent: []string{"ufw"},
+		},
+		"ufw application profile": {facts: ufw("ufw allow 'Redis Server'"), variant: "nft"},
+		"two ufw rules": {
+			facts:   sshHost("ubuntu", "ufw", nil, socketFact(6379, map[string]any{"firewall_specs": []string{"ufw allow 6379", "ufw allow 6379/tcp", "ufw allow from 198.51.100.7 to any port 6379 proto tcp"}})),
+			variant: "ufw", want: []string{"ufw delete allow 6379 &&", "ufw delete allow 6379/tcp"}, absent: []string{"198.51.100.7"},
+		},
+		"container port behind ufw": {
+			facts:   sshHost("ubuntu", "ufw", nil, socketFact(6379, map[string]any{"published": true, "container": "cache"})),
+			variant: "nft", absent: []string{"ufw"},
+		},
+		"firewalld port": {
+			facts:   sshHost("rocky", "firewalld", nil, networkFact("eth1 10.0.0.5/24"), socketFact(6379, map[string]any{"firewall_specs": []string{"firewalld public port 6379/tcp"}})),
+			variant: "firewalld",
+			want:    []string{`--add-rich-rule='rule family="ipv4" source address="10.0.0.0/24" port port="6379" protocol="tcp" accept'`, "--zone=public --remove-port=6379/tcp &&", "--permanent --zone=public --remove-port=6379/tcp"},
+			undo:    []string{"--zone=public --add-port=6379/tcp", "--remove-rich-rule="},
+		},
+		"firewalld service in its own zone": {
+			facts:   sshHost("rocky", "firewalld", nil, socketFact(6379, map[string]any{"firewall_specs": []string{"firewalld edge service redis"}})),
+			variant: "firewalld", want: []string{"--zone=edge --remove-service=redis"},
+		},
+		"firewalld port range": {
+			facts:   sshHost("rocky", "firewalld", nil, socketFact(6379, map[string]any{"firewall_specs": []string{"firewalld public port 6000-7000/tcp"}})),
+			variant: "nft",
+		},
+		"no firewall, no nft, no sudo": {
+			facts: []core.Fact{
+				hostFact("host.meta", "web", map[string]any{"os_id": "debian", "os_version": "12"}),
+				hostFact("host.services", "web", map[string]any{"init": "systemd", "tools": []string{"curl"}}), socketFact(6379, nil),
+			},
+			variant: "nft", want: []string{"apt-get install -y -q nftables &&", "| tee /etc/systemd/system/kyuu-close-6379-tcp.service"}, absent: []string{"sudo"},
+		},
+		"origin behind Cloudflare": {
+			facts:   ufw("ufw allow 6379/tcp"),
+			change:  func(f *core.Finding) { f.RuleID = "network.nonstandard_origin_api_exposed" },
+			variant: "nft", want: []string{"173.245.48.0/20", "2c0f:f248::/32"},
+		},
+		"open to private networks": {
+			facts:   sshHost("ubuntu", "ufw", nil, networkFact("eth0 10.0.0.5/24"), socketFact(6379, map[string]any{"bind_address": "10.0.0.5"})),
+			change:  func(f *core.Finding) { f.Reachability.Level = core.ReachInternalOnly },
+			variant: "nft", want: []string{"iifname docker* accept", "tcp dport 6379 drop"}, absent: []string{"saddr"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := redisFinding()
+			if tc.change != nil {
+				tc.change(&f)
+			}
+			plan := remediation.AttachRemediations(nil, []core.Finding{f}, tc.facts)[0].Remediation
+			if plan.TemplateID != remediation.TemplateZT02ClosePort || plan.Variant != tc.variant || len(plan.Commands) != 1 || len(plan.Undo) != 1 {
+				t.Fatalf("plan = %+v, want the variant %q", plan, tc.variant)
+			}
+			inOrder(t, plan.Commands[0], tc.want)
+			inOrder(t, plan.Undo[0], tc.undo)
+			for _, a := range tc.absent {
+				if strings.Contains(plan.Commands[0], a) {
+					t.Errorf("%q in\n%s", a, plan.Commands[0])
+				}
+			}
+		})
+	}
+}
+
+func inOrder(t *testing.T, text string, want []string) {
+	t.Helper()
+	rest := text
+	for _, w := range want {
+		_, after, ok := strings.Cut(rest, w)
+		if !ok {
+			t.Fatalf("%q missing or out of order in\n%s", w, text)
+		}
+		rest = after
+	}
+}
+
+func TestClosePortNotes(t *testing.T) {
+	clients := socketFact(6379, map[string]any{
+		"bind_address": "203.0.113.10", "firewall_specs": []string{"ufw allow 6379/tcp"},
+		"clients": []string{"198.51.100.9 via 203.0.113.10", "10.0.0.8 via 10.0.0.5", "10.4.0.8 via 10.0.0.5"},
+	})
+	base := sshHost("ubuntu", "ufw", []string{"ufw allow OpenSSH"}, networkFact("eth1 10.0.0.5/24"), clients)
+	plan := remediation.AttachRemediations(nil, []core.Finding{redisFinding()}, base)[0].Remediation
+	if got := noteCodes(plan); got != "clients_cut_off" || plan.Before[0].Args["clients"] != "198.51.100.9" {
+		t.Errorf("before = %+v, want the client on the internet", plan.Before)
+	}
+	if !strings.Contains(plan.Commands[0], "allow from 10.4.0.8/32") {
+		t.Errorf("the client in another private network is cut off:\n%s", plan.Commands[0])
+	}
+	if len(plan.After) != 1 || plan.After[0].Args["command"] != "ssh -L 6379:203.0.113.10:6379 <user>@203.0.113.10" {
+		t.Errorf("after = %+v", plan.After)
+	}
+
+	for name, tc := range map[string]struct {
+		facts  []core.Fact
+		change func(f *core.Finding)
+		code   string
+	}{
+		"no facts": {nil, func(*core.Finding) {}, "no_access"},
+		"site that passes visitors on": {base, func(f *core.Finding) {
+			f.Asset.Type = "proxy_route"
+			f.Evidence = map[string]any{"host": "panel.example.com", "config_path": "/etc/nginx/sites-enabled/panel"}
+		}, "behind_proxy"},
+		"no systemd": {[]core.Fact{
+			hostFact("host.meta", "web", map[string]any{"os_id": "alpine", "os_version": "3"}),
+			hostFact("host.services", "web", map[string]any{"init": "openrc"}), socketFact(6379, nil),
+		}, func(*core.Finding) {}, "need_systemd"},
+		"port of sshd": {base, func(f *core.Finding) { f.Evidence["port"] = 22 }, "ssh_port"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := redisFinding()
+			tc.change(&f)
+			plan := remediation.AttachRemediations(nil, []core.Finding{f}, tc.facts)[0].Remediation
+			if len(plan.Commands) != 0 || noteCodes(plan) != tc.code {
+				t.Errorf("plan = %+v, want no commands and %s", plan, tc.code)
+			}
+		})
+	}
+}

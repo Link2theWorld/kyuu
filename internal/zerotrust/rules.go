@@ -141,6 +141,7 @@ func collectClassifiedSockets(eval core.EvalContext) []socketCandidate {
 		iface := strings.TrimSpace(strVal(f.Data, "interface"))
 		tunnel := strings.TrimSpace(strVal(f.Data, "tunnel"))
 		fwAllowed, hasFW := boolVal(f.Data, "firewall_allowed")
+		privateClosed, _ := boolVal(f.Data, "private_closed")
 		extVer, _ := boolVal(f.Data, "external_verified")
 
 		extPorts, cached := extPortsCache[f.TargetID]
@@ -161,6 +162,9 @@ func collectClassifiedSockets(eval core.EvalContext) []socketCandidate {
 
 		tunnels := eval.TargetFacts(f.TargetID, "host.tunnel")
 		reach := classifySocketReachability(bindAddr, iface, tunnel, port, hasFW, fwAllowed, extEnabled && extVer, tunnels)
+		if privateClosed && reach.Level == core.ReachInternalOnly {
+			reach = core.Reachability{Level: core.ReachLocalOnly, Sources: []string{"socket", "firewall"}}
+		}
 
 		authEnabled, hasAuth := boolVal(f.Data, "auth_enabled")
 		if explicitHasAuth, ok := boolVal(f.Data, "has_auth_info"); ok {
@@ -230,11 +234,6 @@ func evaluatePublicDatabases(eval core.EvalContext) ([]core.Finding, error) {
 			continue
 		}
 
-		tplID := remediation.TemplateZT02DatabaseBindLocalhost
-		if dbSlug == "redis" {
-			tplID = remediation.TemplateZT02RedisBindLocalhost
-		}
-
 		ev := map[string]any{
 			"zt_law":       string(core.LawZT02),
 			"service":      dbSlug,
@@ -264,7 +263,7 @@ func evaluatePublicDatabases(eval core.EvalContext) ([]core.Finding, error) {
 			},
 			Reachability: s.reachability,
 			Remediation: core.RemediationPlan{
-				TemplateID: tplID,
+				TemplateID: remediation.TemplateZT02ClosePort,
 			},
 			Status:      core.StatusNew,
 			FirstSeenAt: now,
@@ -405,7 +404,7 @@ func evaluatePublicManagementPanels(eval core.EvalContext) ([]core.Finding, erro
 			},
 			Reachability: s.reachability,
 			Remediation: core.RemediationPlan{
-				TemplateID: remediation.TemplateZT02PanelTunnelIsolate,
+				TemplateID: remediation.TemplateZT02ClosePort,
 			},
 			Status:      core.StatusNew,
 			FirstSeenAt: now,
@@ -476,7 +475,7 @@ func evaluatePublicManagementPanels(eval core.EvalContext) ([]core.Finding, erro
 				Sources: []string{"proxy_route"},
 			},
 			Remediation: core.RemediationPlan{
-				TemplateID: remediation.TemplateZT02PanelTunnelIsolate,
+				TemplateID: remediation.TemplateZT02ClosePort,
 			},
 			Status:      core.StatusNew,
 			FirstSeenAt: now,

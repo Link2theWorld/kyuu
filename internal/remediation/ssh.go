@@ -1,7 +1,7 @@
 package remediation
 
 import (
-	"fmt"
+	"cmp"
 	"net/netip"
 	"path"
 	"slices"
@@ -89,44 +89,32 @@ func renderSSHTunnelOnly(h *Host, _ core.Finding, params map[string]string) core
 		plan.Before = []core.PlanNote{note("need_systemd")}
 		return plan
 	}
-	login := "ssh <user>@" + addr.String()
-	if port != 22 {
-		login = fmt.Sprintf("ssh -p %d <user>@%s", port, addr)
-	}
-	plan.Before = []core.PlanNote{note("login_over_tunnel", "login", login)}
+	plan.Before = []core.PlanNote{note("login_over_tunnel", "login", sshCommand(port, addr.String()))}
 	if via, err := netip.ParseAddr(h.Login); err == nil && !slices.ContainsFunc(tunnel.networks(), func(p netip.Prefix) bool { return p.Contains(via) }) {
-		plan.Before = append(plan.Before, note("kyuu_over_tunnel", "old", via.String(), "new", addr.String()))
+		plan.After = []core.PlanNote{note("kyuu_over_tunnel", "old", cmp.Or(h.Address, h.Login), "new", addr.String())}
 	}
-	keep := keepOpen{interfaces: []string{tunnel.Interface}, sources: h.privateClients("tcp", port), sessions: true}
-	if h.Firewall.Manager == "firewalld" {
-		// The tunnel interface is in the same zone as the uplink, so its addresses tell them apart.
-		keep.sources = append(tunnel.networks(), keep.sources...)
-	}
+	keep := h.insiders("tcp", port)
+	keep.sessions = true
 	c := h.closePort("tcp", port, keep)
 	plan.Variant = c.variant
-	cmd, confirm := guarded("ssh", c.change, c.undo)
-	plan.Commands, plan.Confirm, plan.Undo = []string{cmd}, []string{confirm}, commands(c.undo)
+	h.applyGuarded(&plan, "ssh", c.change, c.undo)
 	return plan
 }
 
-// privateClients returns the machines on private networks that use a port now.
-func (h *Host) privateClients(proto string, port int) []netip.Prefix {
-	var out []netip.Prefix
-	for _, s := range h.Listening(proto, port) {
-		for _, c := range s.Clients {
-			p := netip.PrefixFrom(c.Peer, c.Peer.BitLen())
-			if c.Peer.IsPrivate() && !h.inTunnel(c.Peer) && !slices.Contains(out, p) {
-				out = append(out, p)
-			}
-		}
+// sshCommand is the command that logs in to the host, with more options if given.
+func (h *Host) sshCommand(options ...string) string {
+	port := 22
+	if ports := h.sshPorts(); !slices.Contains(ports, port) {
+		port = ports[0]
 	}
-	return out
+	return sshCommand(port, cmp.Or(h.Address, h.Login, "<server>"), options...)
 }
 
-func (h *Host) inTunnel(a netip.Addr) bool {
-	return slices.ContainsFunc(h.Tunnels, func(t HostTunnel) bool {
-		return slices.ContainsFunc(t.networks(), func(p netip.Prefix) bool { return p.Contains(a) })
-	})
+func sshCommand(port int, address string, options ...string) string {
+	if port != 22 {
+		options = append([]string{"-p " + strconv.Itoa(port)}, options...)
+	}
+	return strings.Join(slices.Concat([]string{"ssh"}, options, []string{"<user>@" + address}), " ")
 }
 
 // sshAllows reports whether the user lists of sshd let the account log in.

@@ -171,6 +171,9 @@ func buildSocketFact(collector, targetID string, s SocketEntry, collectedAt time
 	if s.Published {
 		data["published"] = true
 	}
+	if s.PrivateClosed {
+		data["private_closed"] = true
+	}
 	if len(s.FirewallLimited) > 0 {
 		data["firewall_limited_to"] = s.FirewallLimited
 	}
@@ -359,8 +362,10 @@ func buildLiveFacts(collector, targetID string, live *liveSections, meta *core.F
 			}
 		}
 		data := map[string]any{"addresses": addrs, "uplinks": live.Network.Uplinks}
-		if live.Network.Login != "" {
-			data["login_address"] = live.Network.Login
+		for k, v := range map[string]string{"login_address": live.Network.Login, "address": live.Network.Address} {
+			if v != "" {
+				data[k] = v
+			}
 		}
 		out = append(out, stamp(FactHostNetwork, data))
 	}

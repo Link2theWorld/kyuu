@@ -14,7 +14,11 @@ var notes = map[string]string{
 	"ssh_port":          "Administrators log in on port {port}, so it stays open.",
 	"need_tunnel":       "Connect this host to Tailscale or WireGuard, log in over it, then run kyuu audit again. Without a tunnel, closing port {port} locks you out.",
 	"login_over_tunnel": "Log in over the tunnel first: {login}",
-	"kyuu_over_tunnel":  "kyuu logs in to {old}. Set the host to {new} in kyuu.yaml after the change.",
+	"kyuu_over_tunnel":  "kyuu logs in to {old}. Set the host to {new} in kyuu.yaml.",
+	"clients_cut_off":   "Connected to port {port} over the internet now, and cut off by the change: {clients}",
+	"over_ssh":          "To use port {port} from your computer, keep this running: {command}",
+	"cloudflare_only":   "Cloudflare goes on reaching port {port}. Other addresses on the internet do not.",
+	"behind_proxy":      "The site {name} in {file} passes visitors on to it. Closing its port does not change that.",
 }
 
 // Notes returns the sentences that plans use, by code.

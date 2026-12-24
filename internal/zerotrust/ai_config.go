@@ -165,7 +165,7 @@ func evaluateAIServiceConfig(eval core.EvalContext) ([]core.Finding, error) {
 			},
 			Reachability: s.reachability,
 			Remediation: core.RemediationPlan{
-				TemplateID: remediation.TemplateZT02PanelTunnelIsolate,
+				TemplateID: remediation.TemplateZT02ClosePort,
 			},
 			Status:      core.StatusNew,
 			FirstSeenAt: now,

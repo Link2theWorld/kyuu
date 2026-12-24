@@ -72,6 +72,7 @@ type HomeAlert struct {
 	Before   []core.PlanNote   `json:"before,omitempty"`
 	Commands []string          `json:"cmd"`
 	Confirm  []string          `json:"confirm,omitempty"`
+	After    []core.PlanNote   `json:"after,omitempty"`
 	Undo     []string          `json:"undo,omitempty"`
 	Since    string            `json:"since"`
 	AI       string            `json:"ai,omitempty"`
@@ -250,6 +251,7 @@ func (s *Server) homeAlerts(findings []core.Finding) []HomeAlert {
 			Before:   v.Before,
 			Commands: commands,
 			Confirm:  v.Confirm,
+			After:    v.After,
 			Undo:     v.Undo,
 			Since:    formatTimestampUTC(f.FirstSeenAt, s.now()),
 			AI:       v.AIExplanation,

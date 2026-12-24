@@ -42,6 +42,7 @@ type packet struct {
 	origPort int    // destination port before NAT
 	iif      string // interface it arrives on, "" when not known
 	bound    netip.Addr
+	from     netip.Prefix // network of the client, or the zero value for the internet
 
 	daddr     netip.Addr // destination after NAT; the zero value is an address of the host
 	oif       string     // interface it leaves on when forwarded, "" when not known
@@ -256,9 +257,9 @@ func (e *evaluator) value(sel selector, v string) tri {
 		}
 		return matchInterface(v, p.oif, true)
 	case selSaddr:
-		return matchFamily(p, famIPv4, matchAnySource(v))
+		return matchFamily(p, famIPv4, p.matchSource(v))
 	case selSaddr6:
-		return matchFamily(p, famIPv6, matchAnySource(v))
+		return matchFamily(p, famIPv6, p.matchSource(v))
 	case selDaddr:
 		return matchFamily(p, famIPv4, e.matchDestination(v))
 	case selDaddr6:
@@ -394,6 +395,22 @@ func internalInterface(name string) bool {
 		}
 	}
 	return false
+}
+
+// matchSource compares a source address match with the client.
+func (p *packet) matchSource(v string) tri {
+	lo, hi, ok := parseAddrRange(v)
+	if !p.from.IsValid() || !ok {
+		return matchAnySource(v)
+	}
+	first, last := p.from.Masked().Addr(), lastAddr(p.from)
+	switch {
+	case within(first, lo, hi) && within(last, lo, hi):
+		return yes
+	case first.Is4() != lo.Is4() || last.Compare(lo) < 0 || hi.Compare(first) < 0:
+		return no
+	}
+	return maybe
 }
 
 // matchAnySource compares a source address match with an arbitrary internet address. Only a prefix

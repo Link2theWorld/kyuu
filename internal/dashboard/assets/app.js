@@ -234,8 +234,8 @@ function serverState(s) {
 // The parts of a fix in the order they are used. Each part with commands has its own copy button.
 function plan(a, title = t('fix')) {
   const box = (part, heading) => (a[part]?.length ? html`<div class="cmd"><h3>${heading}</h3><pre class="mono">${a[part].join('\n')}</pre><button data-copy="${a.id}" data-part="${part}" aria-label="${t('copy')}" data-tip="${t('copy')}">${icon('copy', 19)}</button></div>` : '');
-  const first = a.before?.length ? html`<div class="note"><h3>${t('fixFirst')}</h3>${a.before.map((n) => html`<p>${noteCopy(n, langAt())}</p>`)}</div>` : '';
-  return [first, box('cmd', title), box('confirm', t('confirm')), box('undo', t('undo'))];
+  const say = (part, heading) => (a[part]?.length ? html`<div class="note"><h3>${heading}</h3>${a[part].map((n) => html`<p>${noteCopy(n, langAt())}</p>`)}</div>` : '');
+  return [say('before', t('fixFirst')), box('cmd', title), box('confirm', t('confirm')), say('after', t('fixAfter')), box('undo', t('undo'))];
 }
 function alertRow(a) {
   const c = copy(a);

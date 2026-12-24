@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -96,6 +97,7 @@ type FindingView struct {
 	Commands            []string        `json:"commands,omitempty"`
 	CommandsJoined      string          `json:"commands_joined,omitempty"`
 	Confirm             []string        `json:"confirm,omitempty"`
+	After               []core.PlanNote `json:"after,omitempty"`
 	Undo                []string        `json:"undo,omitempty"`
 	RemediationNotes    string          `json:"remediation_notes,omitempty"`
 	AIExplanation       string          `json:"ai_explanation,omitempty"`
@@ -351,7 +353,7 @@ func (s *Server) buildFindingView(f core.Finding) FindingView {
 	tplID := cleanSafeProse(f.Remediation.TemplateID)
 	// Commands stay as they are apart from secrets, since people copy them into a shell.
 	plan := f.Remediation.Map(func(cmd string) string { return strings.TrimSpace(scrubSecretString(cmd)) }, cleanSafeProse)
-	for _, n := range plan.Before {
+	for _, n := range slices.Concat(plan.Before, plan.After) {
 		for name, v := range n.Args {
 			n.Args[name] = cleanSafeProse(v)
 		}
@@ -442,6 +444,7 @@ func (s *Server) buildFindingView(f core.Finding) FindingView {
 		Commands:            commands,
 		CommandsJoined:      strings.Join(commands, "\n"),
 		Confirm:             plan.Confirm,
+		After:               plan.After,
 		Undo:                plan.Undo,
 		RemediationNotes:    remNotes,
 		AIExplanation:       aiPlain,

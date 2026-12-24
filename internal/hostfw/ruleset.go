@@ -211,6 +211,27 @@ func (r *Ruleset) Port(proto string, port int, addr netip.Addr) Verdict {
 	return *closed
 }
 
+// PortFromNetwork asks whether the machines in a private network of the host can open a connection to a port. addr is
+// the address of the host in that network, to which the socket is bound.
+func (r *Ruleset) PortFromNetwork(proto string, port int, addr netip.Addr) Verdict {
+	if !r.KernelRead() || r.frontEndRulesMissing() {
+		return Verdict{Open: true}
+	}
+	for _, i := range r.interfaces {
+		for _, p := range i.Prefixes {
+			if p.Addr() != addr {
+				continue
+			}
+			fam := famIPv4
+			if addr.Is6() {
+				fam = famIPv6
+			}
+			return r.evaluate(&packet{fam: fam, proto: proto, dport: port, origPort: port, iif: i.Name, bound: addr, from: p.Masked()})
+		}
+	}
+	return Verdict{Open: true}
+}
+
 // frontEndRulesMissing reports whether ufw is active but the rules it loads are not among the rules
 // read, as when nft lists the tables of a host that uses iptables-legacy.
 func (r *Ruleset) frontEndRulesMissing() bool {

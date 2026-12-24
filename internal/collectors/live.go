@@ -121,8 +121,10 @@ type RedisConf struct {
 type NetworkInfo struct {
 	Interfaces []hostfw.Interface
 	Uplinks    []string
-	// Login is the address of the host that the collector logged in to.
-	Login string
+	// Login is the address of the host that the collector logged in to, and Address the one it was given for that.
+	// They differ when the provider translates the public address.
+	Login   string
+	Address string
 	// Clients maps a local TCP port to the connections from other addresses.
 	Clients map[int][]ClientConn
 }
@@ -696,6 +698,7 @@ func socketFirewall(s *SocketEntry, fw *hostfw.Ruleset, uplinks []string) {
 		return
 	}
 	addr, _ := netip.ParseAddr(s.BindAddress)
+	s.PrivateClosed = addr.IsPrivate() && !fw.PortFromNetwork(s.Proto, s.Port, addr).Open
 	v := fw.Port(s.Proto, s.Port, addr)
 	s.FirewallAllowed = v.Open
 	s.FirewallRule = v.Rule

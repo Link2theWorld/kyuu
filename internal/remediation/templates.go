@@ -2,7 +2,6 @@ package remediation
 
 import (
 	"fmt"
-	"net/netip"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -13,12 +12,9 @@ import (
 
 // Template IDs for KYUU v0.1 deterministic remediation library.
 const (
-	TemplateZT02RedisBindLocalhost      = "ZT-02/redis-bind-localhost"
-	TemplateZT02DatabaseBindLocalhost   = "ZT-02/database-bind-localhost"
+	TemplateZT02ClosePort               = "ZT-02/close-port"
 	TemplateZT02SSHRestrictTailscale    = "ZT-02/ssh-restrict-tailscale"
-	TemplateZT02PanelTunnelIsolate      = "ZT-02/panel-tunnel-isolate"
 	TemplateZT02AIServiceSettings       = "ZT-02/ai-service-settings"
-	TemplateZT02OriginPortLockdown      = "ZT-02/origin-port-lockdown"
 	TemplateZT06ContainerLeastPrivilege = "ZT-06/container-least-privilege"
 	TemplateZT01ComposeSecretRotate     = "ZT-01/compose-secret-rotate"
 	TemplateZT01EnvTokenRotate          = "ZT-01/env-token-rotate"
@@ -93,75 +89,8 @@ func paramOrDefault(params map[string]string, key, fallback string) string {
 // BuiltinTemplates returns all built-in deterministic RemediationTemplate plugins.
 func BuiltinTemplates() []core.RemediationTemplate {
 	return []core.RemediationTemplate{
-		// lines 581-583 exact Redis bind-localhost remediation.
-		dynamicTemplate{
-			id: TemplateZT02RedisBindLocalhost,
-			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
-				cfgPath := paramOrDefault(params, "config_path", "/etc/redis/redis.conf")
-				unit := paramOrDefault(params, "service_unit", "redis-server")
-				copied := map[string]string{
-					"config_path":  cfgPath,
-					"service_unit": unit,
-				}
-				return core.RemediationPlan{
-					TemplateID: TemplateZT02RedisBindLocalhost,
-					Params:     copied,
-					Commands: []string{
-						fmt.Sprintf("sudo sed -i 's/^bind .*/bind 127.0.0.1 ::1/' %s", cfgPath),
-						fmt.Sprintf("sudo systemctl restart %s", unit),
-					},
-					Notes: "Bind Redis to loopback and restart the service.",
-				}, nil
-			},
-		},
-		dynamicTemplate{
-			id: TemplateZT02DatabaseBindLocalhost,
-			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
-				port := paramOrDefault(params, "port", "5432")
-				service := paramOrDefault(params, "service", "postgresql")
-				copied := map[string]string{
-					"port":    port,
-					"service": service,
-				}
-				if port == "22" {
-					return keepSSHOpen(TemplateZT02DatabaseBindLocalhost, copied), nil
-				}
-				return core.RemediationPlan{
-					TemplateID: TemplateZT02DatabaseBindLocalhost,
-					Params:     copied,
-					Commands: []string{
-						fmt.Sprintf("sudo ufw delete allow %s/tcp", port),
-						fmt.Sprintf("sudo ufw deny in to any port %s proto tcp", port),
-						fmt.Sprintf("sudo systemctl restart %s", service),
-					},
-					Notes: fmt.Sprintf("Close public ingress on TCP port %s and bind %s to 127.0.0.1 or a private tunnel interface.", port, service),
-				}, nil
-			},
-		},
+		hostTemplate{id: TemplateZT02ClosePort, render: renderClosePort},
 		hostTemplate{id: TemplateZT02SSHRestrictTailscale, render: renderSSHTunnelOnly},
-		dynamicTemplate{
-			id: TemplateZT02PanelTunnelIsolate,
-			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
-				port := paramOrDefault(params, "port", "3000")
-				panel := paramOrDefault(params, "service", "panel")
-				copied := map[string]string{
-					"port":    port,
-					"service": panel,
-				}
-				if port == "22" {
-					return keepSSHOpen(TemplateZT02PanelTunnelIsolate, copied), nil
-				}
-				return core.RemediationPlan{
-					TemplateID: TemplateZT02PanelTunnelIsolate,
-					Params:     copied,
-					Commands: []string{
-						fmt.Sprintf("sudo ufw delete allow %s/tcp", port),
-						fmt.Sprintf("sudo tailscale serve --bg http://127.0.0.1:%s", port),
-					},
-					Notes: fmt.Sprintf("Bind %s to 127.0.0.1:%s and publish access only over Tailscale or Cloudflare Tunnel.", panel, port),
-				}, nil
-			},
-		},
 		dynamicTemplate{
 			id: TemplateZT02AIServiceSettings,
 			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
@@ -570,49 +499,7 @@ func BuiltinTemplates() []core.RemediationTemplate {
 				}, nil
 			},
 		},
-		dynamicTemplate{
-			id: TemplateZT02OriginPortLockdown,
-			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
-				portNum := parseSafePort(params["port"], 8443)
-				port := strconv.Itoa(portNum)
-				iface := "tailscale0"
-				if cand := strings.TrimSpace(params["tunnel_interface"]); netIfaceParam.MatchString(cand) {
-					iface = cand
-				}
-				allowCIDR := "198.51.100.0/24"
-				if rawCIDR := strings.TrimSpace(params["allow_cidr"]); rawCIDR != "" {
-					if pfx, err := netip.ParsePrefix(rawCIDR); err == nil {
-						allowCIDR = pfx.Masked().String()
-					}
-				}
-				copied := map[string]string{
-					"port":             port,
-					"tunnel_interface": iface,
-					"allow_cidr":       allowCIDR,
-				}
-				if portNum == 22 {
-					return keepSSHOpen(TemplateZT02OriginPortLockdown, copied), nil
-				}
-				return core.RemediationPlan{
-					TemplateID: TemplateZT02OriginPortLockdown,
-					Params:     copied,
-					Commands: []string{
-						fmt.Sprintf("sudo ufw allow in on %s to any port %s proto tcp", iface, port),
-						fmt.Sprintf("sudo ufw allow from %s to any port %s proto tcp", allowCIDR, port),
-						fmt.Sprintf("# For CDN-proxied origins, add published Cloudflare IPv4/IPv6 CIDR allow rules for port %s before removing public ingress:", port),
-						fmt.Sprintf("sudo ufw delete allow %s/tcp", port),
-						fmt.Sprintf("sudo ufw deny in to any port %s proto tcp", port),
-					},
-					Notes: fmt.Sprintf("Restrict non-standard origin port %s to VPN (%s), allowlisted management CIDR (%s), or Cloudflare proxy CIDRs so scanners cannot bypass CDN WAF controls.", port, iface, allowCIDR),
-				}, nil
-			},
-		},
 	}
-}
-
-// keepSSHOpen is the plan of a template that would close the port administrators log in on.
-func keepSSHOpen(template string, params map[string]string) core.RemediationPlan {
-	return core.RemediationPlan{TemplateID: template, Params: params, Before: []core.PlanNote{note("ssh_port", "port", params["port"])}}
 }
 
 func parseSafePort(raw string, fallback int) int {
@@ -704,16 +591,10 @@ func DefaultTemplateIDForFinding(f core.Finding) string {
 		return f.Remediation.TemplateID
 	}
 	switch f.RuleID {
-	case "zt02.public_database":
-		svc := strings.ToLower(stringFromEvidence(f.Evidence, "service"))
-		if svc == "redis" || svc == "redis-server" || strings.Contains(strings.ToLower(f.Title), "redis") || strings.HasSuffix(f.Asset.ID, ":6379") {
-			return TemplateZT02RedisBindLocalhost
-		}
-		return TemplateZT02DatabaseBindLocalhost
+	case "zt02.public_database", "zt02.public_management_panel", "network.nonstandard_origin_api_exposed":
+		return TemplateZT02ClosePort
 	case "zt02.public_ssh":
 		return TemplateZT02SSHRestrictTailscale
-	case "zt02.public_management_panel":
-		return TemplateZT02PanelTunnelIsolate
 	case "zt06.container_privileged_and_docker_sock":
 		return TemplateZT06ContainerLeastPrivilege
 	case "secrets.plaintext_compose_credential", "secrets.hardcoded_repo_secret":
@@ -736,8 +617,6 @@ func DefaultTemplateIDForFinding(f core.Finding) string {
 		return TemplateProxyUniformErrorEnvelope
 	case "l0.ai_recon_metadata_leak", "anomaly.captcha_ocr_burst", "anomaly.cross_content_type_schema_fuzz":
 		return TemplateWAFAntiOCRAuthChallenge
-	case "network.nonstandard_origin_api_exposed":
-		return TemplateZT02OriginPortLockdown
 	default:
 		if f.Vuln != nil {
 			if f.Asset.Scope == core.AssetScopeRepo {

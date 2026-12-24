@@ -2,6 +2,7 @@ package remediation
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -59,15 +60,7 @@ func run(format string, args ...any) step { return step{run: fmt.Sprintf(format,
 
 func writeFile(path, content string) step { return step{file: path, content: content} }
 
-// asUser is the step as an administrator types it.
-func (s step) asUser() string {
-	if s.file != "" {
-		return fmt.Sprintf("printf '%%s' %s | sudo tee %s >/dev/null", shellQuote(s.content), s.file)
-	}
-	return "sudo " + s.run
-}
-
-// asRoot is the step for a shell that already runs as root.
+// asRoot is the step for a shell that runs as root.
 func (s step) asRoot() string {
 	if s.file != "" {
 		return fmt.Sprintf("printf '%%s' %s > %s", shellQuote(s.content), s.file)
@@ -75,24 +68,41 @@ func (s step) asRoot() string {
 	return s.run
 }
 
-// commands returns one command per step.
-func commands(steps []step) []string {
-	out := make([]string, 0, len(steps))
-	for _, s := range steps {
-		out = append(out, s.asUser())
+// command joins steps into one command, which stops at the first step that fails. Typed one by one, the steps after
+// the first would be lost: a shell without bracketed paste hands them to the password prompt of sudo.
+func (h *Host) command(steps []step) string {
+	sudo := "sudo "
+	if h.lacks("sudo") {
+		sudo = "" // root is the one who logs in
 	}
-	return out
+	lines := make([]string, 0, len(steps))
+	for _, s := range steps {
+		if s.file != "" {
+			lines = append(lines, fmt.Sprintf("printf '%%s' %s | %stee %s >/dev/null", shellQuote(s.content), sudo, s.file))
+		} else {
+			lines = append(lines, sudo+s.run)
+		}
+	}
+	return strings.Join(lines, " &&\n  ")
 }
 
-// guarded returns change as one command that first schedules undo, and the command that calls the schedule
-// off. The change stops at the first step that fails, so nothing is changed without a way back: a person who
-// is cut off can log in again once undo has run.
-func guarded(name string, change, undo []step) (command, confirm string) {
+// apply puts change into the plan, with the command that undoes it.
+func (h *Host) apply(plan *core.RemediationPlan, change, undo []step) {
+	plan.Commands = []string{h.command(change)}
+	if len(undo) > 0 {
+		plan.Undo = []string{h.command(undo)}
+	}
+}
+
+// applyGuarded is apply for a change that can cut off the person who makes it. The command first schedules undo, and
+// changes nothing if that fails: whoever is cut off can log in again once undo has run. Confirm calls it off.
+func (h *Host) applyGuarded(plan *core.RemediationPlan, name string, change, undo []step) {
 	unit := "kyuu-undo-" + name
 	back := make([]string, 0, len(undo))
 	for _, s := range undo {
 		back = append(back, s.asRoot())
 	}
 	schedule := run("systemd-run --quiet --collect --on-active=%dmin --unit=%s sh -c %s", core.UndoAfterMinutes, unit, shellQuote(strings.Join(back, "; ")))
-	return strings.Join(commands(append([]step{schedule}, change...)), " &&\n  "), "sudo systemctl stop " + unit + ".timer"
+	h.apply(plan, slices.Concat([]step{schedule}, change), undo)
+	plan.Confirm = []string{h.command([]step{run("systemctl stop %s.timer", unit)})}
 }

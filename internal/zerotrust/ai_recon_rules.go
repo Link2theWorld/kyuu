@@ -22,10 +22,9 @@ const (
 	RuleProxyMissingErrorInterception      = "proxy.missing_error_interception"
 	RuleNetworkNonstandardOriginAPIExposed = "network.nonstandard_origin_api_exposed"
 
-	TemplateProxySSLRejectHandshake   = remediation.TemplateProxyRejectBareIPTLS
-	TemplateProxyErrorInterception    = remediation.TemplateProxyUniformErrorEnvelope
-	TemplateReconHideMetadata         = "RECON-01/minimize-ai-recon-metadata"
-	TemplateNetworkRestrictOriginPort = remediation.TemplateZT02OriginPortLockdown
+	TemplateProxySSLRejectHandshake = remediation.TemplateProxyRejectBareIPTLS
+	TemplateProxyErrorInterception  = remediation.TemplateProxyUniformErrorEnvelope
+	TemplateReconHideMetadata       = "RECON-01/minimize-ai-recon-metadata"
 )
 
 func aiReconRules() []core.Rule {
@@ -636,18 +635,6 @@ func evaluateNetworkNonstandardOriginAPIExposed(eval core.EvalContext) ([]core.F
 			sampleDomains = sampleDomains[:4]
 		}
 		assetID := fmt.Sprintf("%s:origin_api:%s:%d", s.targetID, s.proto, s.port)
-		plan := core.RemediationPlan{
-			TemplateID: TemplateNetworkRestrictOriginPort,
-			Params: map[string]string{
-				"host": s.targetID,
-				"port": strconv.Itoa(s.port),
-			},
-			Commands: []string{
-				fmt.Sprintf("sudo ufw deny in proto %s to any port %d", s.proto, s.port),
-			},
-			Notes: fmt.Sprintf("Restrict direct public access to non-standard origin API port %d on %s so traffic must pass through Cloudflare edge/WAF or VPN allowlists.", s.port, s.targetID),
-		}
-
 		finding := core.Finding{
 			RuleID:   RuleNetworkNonstandardOriginAPIExposed,
 			Module:   ModuleID,
@@ -668,7 +655,7 @@ func evaluateNetworkNonstandardOriginAPIExposed(eval core.EvalContext) ([]core.F
 				fmt.Sprintf("connect directly to %s:%d bypassing Cloudflare WAF", s.bindAddress, s.port),
 				"probe origin API without edge rate limits or challenges",
 			},
-			Remediation: plan,
+			Remediation: core.RemediationPlan{TemplateID: remediation.TemplateZT02ClosePort},
 			Explanation: fmt.Sprintf("Host %s exposes non-standard HTTPS/API port %d on %s while domain traffic (%s) is proxied behind Cloudflare, enabling direct CDN and WAF bypass.",
 				s.targetID, s.port, s.bindAddress, strings.Join(sampleDomains, ", ")),
 			Status:      core.StatusNew,

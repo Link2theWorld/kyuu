@@ -871,6 +871,7 @@ type SocketEntry struct {
 	FirewallLimited []string // sources and interfaces other rules accept the port from
 	FirewallSpecs   []string // front end rules that cover the port
 	DNAT            string   // address the port is forwarded to
+	PrivateClosed   bool     // the socket is on a private address and no machine in that network reaches it
 }
 
 // ParseListeningSockets parses `ss -tulnp`, `netstat -tulnp`, or `netstat -an` table output, or

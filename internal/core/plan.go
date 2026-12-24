@@ -19,6 +19,8 @@ type RemediationPlan struct {
 	// Confirm keeps the fix. It is set when Commands could cut off the person who runs them: the fix then
 	// undoes itself after UndoAfterMinutes unless Confirm runs.
 	Confirm []string `json:"confirm,omitempty" yaml:"confirm,omitempty"`
+	// After says how to go on once the fix is in place.
+	After []PlanNote `json:"after,omitempty" yaml:"after,omitempty"`
 	// Undo restores the state before Commands.
 	Undo []string `json:"undo,omitempty" yaml:"undo,omitempty"`
 	// TestedOn lists the systems on which the fix lab ran this variant, such as "Ubuntu 24.04".
@@ -50,6 +52,7 @@ const (
 	PlanBefore  PlanPartKind = "before"
 	PlanFix     PlanPartKind = "fix"
 	PlanConfirm PlanPartKind = "confirm"
+	PlanAfter   PlanPartKind = "after"
 	PlanUndo    PlanPartKind = "undo"
 )
 
@@ -62,6 +65,8 @@ func (k PlanPartKind) Label() string {
 		return "Fix"
 	case PlanConfirm:
 		return fmt.Sprintf("Keep the change · undone after %d min otherwise", UndoAfterMinutes)
+	case PlanAfter:
+		return "Afterwards"
 	case PlanUndo:
 		return "Undo"
 	}
@@ -76,15 +81,15 @@ func (p RemediationPlan) Empty() bool {
 // Parts returns the parts of the plan that are set, in the order they are read.
 func (p RemediationPlan) Parts() []PlanPart {
 	var out []PlanPart
-	if len(p.Before) > 0 {
-		out = append(out, PlanPart{Kind: PlanBefore, Notes: p.Before})
-	}
-	for _, c := range []struct {
-		kind     PlanPartKind
-		commands []string
-	}{{PlanFix, p.Commands}, {PlanConfirm, p.Confirm}, {PlanUndo, p.Undo}} {
-		if len(c.commands) > 0 {
-			out = append(out, PlanPart{Kind: c.kind, Commands: c.commands})
+	for _, part := range []PlanPart{
+		{Kind: PlanBefore, Notes: p.Before},
+		{Kind: PlanFix, Commands: p.Commands},
+		{Kind: PlanConfirm, Commands: p.Confirm},
+		{Kind: PlanAfter, Notes: p.After},
+		{Kind: PlanUndo, Commands: p.Undo},
+	} {
+		if len(part.Notes) > 0 || len(part.Commands) > 0 {
+			out = append(out, part)
 		}
 	}
 	return out
@@ -132,10 +137,14 @@ func (p RemediationPlan) Map(command, text func(string) string) RemediationPlan 
 	out.Confirm = each(p.Confirm, command)
 	out.Undo = each(p.Undo, command)
 	out.TestedOn = each(p.TestedOn, text)
-	out.Before = nil
-	for _, n := range p.Before {
-		out.Before = append(out.Before, PlanNote{Code: n.Code, Args: maps.Clone(n.Args), Text: text(n.Text)})
+	notes := func(in []PlanNote) []PlanNote {
+		var res []PlanNote
+		for _, n := range in {
+			res = append(res, PlanNote{Code: n.Code, Args: maps.Clone(n.Args), Text: text(n.Text)})
+		}
+		return res
 	}
+	out.Before, out.After = notes(p.Before), notes(p.After)
 	out.Notes = text(p.Notes)
 	return out
 }

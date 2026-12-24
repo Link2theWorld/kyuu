@@ -1,6 +1,7 @@
 package remediation
 
 import (
+	"cmp"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -15,12 +16,13 @@ type Host struct {
 	ID         string
 	OS         string // os-release ID: ubuntu, debian, rocky
 	Version    string // os-release VERSION_ID: 24.04
-	Address    string // public address, "" when not known
-	Login      string // address of the host the audit logged in to
+	Address    string // address the audit was given to log in to, or the public address
+	Login      string // address of the host at which that login arrived
 	Init       string // systemd, openrc, or "" when not read
 	Firewall   HostFirewall
 	SSHD       *HostSSHD // nil when not read
 	Tunnels    []HostTunnel
+	Networks   []HostNetwork
 	Sockets    []HostSocket
 	Accounts   []HostAccount
 	Containers []HostContainer
@@ -60,6 +62,12 @@ type HostTunnel struct {
 	Interface string
 	Prefixes  []netip.Prefix
 	Active    bool
+}
+
+// HostNetwork is a private network that an interface of the host is in: of the provider, or of its containers.
+type HostNetwork struct {
+	Interface string
+	Prefix    netip.Prefix
 }
 
 // HostSocket is one listening socket.
@@ -156,7 +164,7 @@ func Hosts(facts []core.Fact) map[string]*Host {
 		case "host.meta":
 			h := at(f)
 			h.OS, h.Version = strings.ToLower(factStr(f, "os_id")), factStr(f, "os_version")
-			h.Address = factStr(f, "public_ip")
+			h.Address = cmp.Or(h.Address, factStr(f, "public_ip"))
 			h.windows = strings.EqualFold(factStr(f, "platform"), core.PlatformWindows) || h.OS == core.PlatformWindows
 		case "host.services":
 			h := at(f)
@@ -165,7 +173,9 @@ func Hosts(facts []core.Fact) map[string]*Host {
 				h.paths[p] = true
 			}
 		case "host.network":
-			at(f).Login = factStr(f, "login_address")
+			h := at(f)
+			h.Login, h.Networks = factStr(f, "login_address"), networksFromFact(f)
+			h.Address = cmp.Or(factStr(f, "address"), h.Address)
 		case "host.firewall":
 			at(f).Firewall = HostFirewall{
 				Known: factBool(f, "known"), Manager: factStr(f, "manager"), DefaultAllow: factBool(f, "default_allow_incoming"),
@@ -201,6 +211,9 @@ func Hosts(facts []core.Fact) map[string]*Host {
 		if h.OS == "" && len(h.Sockets) == 0 && len(h.Accounts) == 0 {
 			delete(hosts, id)
 		}
+		h.Networks = slices.DeleteFunc(h.Networks, func(n HostNetwork) bool {
+			return slices.ContainsFunc(h.Tunnels, func(t HostTunnel) bool { return t.Interface == n.Interface })
+		})
 	}
 	return hosts
 }
@@ -303,6 +316,21 @@ func sshdFromFact(f core.Fact) *HostSSHD {
 		}
 	}
 	return s
+}
+
+func networksFromFact(f core.Fact) []HostNetwork {
+	var out []HostNetwork
+	for _, a := range factList(f, "addresses") {
+		name, addr, _ := strings.Cut(a, " ")
+		p, err := netip.ParsePrefix(addr)
+		if err != nil || !p.Addr().IsPrivate() {
+			continue
+		}
+		if n := (HostNetwork{Interface: name, Prefix: p.Masked()}); !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 func tunnelFromFact(f core.Fact) HostTunnel {

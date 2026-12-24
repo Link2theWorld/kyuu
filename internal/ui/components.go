@@ -178,7 +178,7 @@ type PlanLine struct {
 func PlanLines(p core.RemediationPlan) []PlanLine {
 	var out []PlanLine
 	for _, part := range p.Parts() {
-		if part.Kind == core.PlanConfirm || part.Kind == core.PlanUndo {
+		if part.Kind != core.PlanBefore && part.Kind != core.PlanFix {
 			out = append(out, PlanLine{Text: part.Kind.Label(), Heading: true})
 		}
 		for _, n := range part.Notes {
