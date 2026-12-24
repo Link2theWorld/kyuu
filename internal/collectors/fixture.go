@@ -253,6 +253,11 @@ type hostSnapshotDoc struct {
 		DangerousCaps       []string `json:"dangerous_caps"`
 		Ports               []string `json:"ports"`
 	} `json:"containers"`
+	// Facts holds facts about the running system the way the collector reports them, such as host.services.
+	Facts []struct {
+		Kind string         `json:"kind"`
+		Data map[string]any `json:"data"`
+	} `json:"facts"`
 }
 
 func (c *FixtureCollector) collectFromSnapshot(
@@ -550,6 +555,10 @@ func (c *FixtureCollector) collectFromSnapshot(
 		facts = append(facts, buildSecretMetadataFact(
 			c.ID(), targetID, sm.Location, sm.Line, sm.KeyName, sm.SecretKind, sm.Scope, sm.ValueSHA256, sm.EstimatedAgeDays, collectedAt,
 		))
+	}
+
+	for _, f := range snap.Facts {
+		facts = append(facts, stampFact(core.NewFact(c.ID(), targetID, f.Kind, targetID, f.Data), collectedAt))
 	}
 
 	if extEnabled && extView != nil {
