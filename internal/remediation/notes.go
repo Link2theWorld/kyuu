@@ -16,6 +16,7 @@ var notes = map[string]string{
 	"login_over_tunnel": "Log in over the tunnel first: {login}",
 	"need_key":          "No administrator can log in with a key. Create one on your computer and add it to the server, then run kyuu audit again: {command}",
 	"keys_off":          "sshd refuses keys. Remove the line PubkeyAuthentication no from its settings, reload it, then run kyuu audit again.",
+	"auth_methods":      "AuthenticationMethods of sshd is {methods}. Put publickey into every list of it, reload sshd, then run kyuu audit again.",
 	"login_with_key":    "Check from your computer that the key gets you in: {login}",
 	"loses_login":       "These accounts have no key and can no longer log in over SSH: {accounts}",
 	"match_blocks":      "Match blocks in the settings of sshd can still allow passwords for some logins: {count}. The change does not cover them.",

@@ -39,7 +39,8 @@ func TestSSHKeysOnly(t *testing.T) {
 			want: []string{
 				"ExecStart=-/usr/bin/env rm -f /etc/ssh/sshd_config.d/00-kyuu.conf\nExecStart=-/usr/bin/env systemctl try-reload-or-restart ssh\n", "systemd-run",
 				"PasswordAuthentication no\nKbdInteractiveAuthentication no\n", "| sudo tee /etc/ssh/sshd_config.d/00-kyuu.conf",
-				"sudo sshd -t &&", "sudo sshd -T | grep -x 'passwordauthentication no' &&", "sudo systemctl try-reload-or-restart ssh",
+				"sudo sshd -t &&", "sudo sshd -T | grep -x 'passwordauthentication no' &&", "sudo sshd -T | grep -x 'kbdinteractiveauthentication no' &&",
+				"sudo systemctl try-reload-or-restart ssh",
 			},
 			undo:  "sudo rm -f /etc/ssh/sshd_config.d/00-kyuu.conf &&\n  sudo systemctl try-reload-or-restart ssh",
 			notes: "login_with_key", text: "ssh -o PasswordAuthentication=no ops@203.0.113.10",
@@ -52,6 +53,20 @@ func TestSSHKeysOnly(t *testing.T) {
 				`sudo sed -i '1i # kyuu-begin\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n# kyuu-end' /etc/ssh/sshd_config &&`, "sudo sshd -t",
 			},
 			undo: "sudo sed -i '/^# kyuu-begin/,/^# kyuu-end/d' /etc/ssh/sshd_config &&", notes: "login_with_key",
+		},
+		// Before OpenSSH 8.7 this setting overrides KbdInteractiveAuthentication.
+		"ChallengeResponseAuthentication": {
+			facts: host(sshd(map[string]any{"include_dir": false, "challenge_response": true}), user("ops", 1000, "sudo"), key("ops")), variant: "sshd_config",
+			want:  []string{`1i # kyuu-begin\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nChallengeResponseAuthentication no\n# kyuu-end'`},
+			notes: "login_with_key",
+		},
+		"a key and a code, or a password": {
+			facts: host(sshd(map[string]any{"authenticationmethods": "publickey,keyboard-interactive password"}), user("ops", 1000, "sudo"), key("ops")), notes: "auth_methods",
+			text: "is publickey,keyboard-interactive password. Put publickey into every list",
+		},
+		"a key alone is one way in": {
+			facts:   host(sshd(map[string]any{"authenticationmethods": "publickey password"}), user("ops", 1000, "sudo"), key("ops")),
+			variant: "sshd_config.d", notes: "login_with_key",
 		},
 		"another port": {
 			facts:   host(sshd(map[string]any{"ports": []int{2222}}), user("root", 0), key("root")),
