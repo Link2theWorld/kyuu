@@ -700,7 +700,11 @@ func socketFirewall(s *SocketEntry, fw *hostfw.Ruleset, uplinks []string) {
 	}
 	addr, _ := netip.ParseAddr(s.BindAddress)
 	s.PrivateClosed = addr.IsPrivate() && !fw.PortFromNetwork(s.Proto, s.Port, addr).Open
-	v := fw.Port(s.Proto, s.Port, addr)
+	ask := fw.Port
+	if s.Published || s.Process == "docker-proxy" {
+		ask = fw.PublishedPort
+	}
+	v := ask(s.Proto, s.Port, addr)
 	s.FirewallAllowed = v.Open
 	s.FirewallRule = v.Rule
 	s.FirewallLimited = v.LimitedTo

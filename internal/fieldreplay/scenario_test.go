@@ -26,6 +26,7 @@ const (
 	logSSH    = "ssh"
 
 	defaultHost = "app.example.test"
+	logHost     = "edge-01" // writes the sshd log
 	defaultUA   = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"
 )
 
@@ -187,7 +188,7 @@ func render(t *testing.T, s scenario) rendered {
 					now = now.Add(every)
 				}
 			case logSSH:
-				fmt.Fprintf(&ssh, "%s edge-01 sshd[%d]: %s\n", now.Format(time.RFC3339), 2000+line, sshLine(t, s.ID, st, line))
+				fmt.Fprintf(&ssh, "%s %s sshd[%d]: %s\n", now.Format(time.RFC3339), logHost, 2000+line, sshLine(t, s.ID, st, line))
 				line++
 				now = now.Add(every)
 			default:

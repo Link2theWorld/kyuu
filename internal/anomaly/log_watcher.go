@@ -543,6 +543,14 @@ func (w *LogTailWatcher) processSSHLineLocked(line string) (AnomalyEvent, bool) 
 	if !ok {
 		return AnomalyEvent{}, false
 	}
+	ev, ok := w.processSSHRecordLocked(rec)
+	if host := core.SanitizeUntrustedText(rec.host, 128); ok && host != "" {
+		ev.Metadata[MetaLogHost] = host
+	}
+	return ev, ok
+}
+
+func (w *LogTailWatcher) processSSHRecordLocked(rec sshAuthRecord) (AnomalyEvent, bool) {
 	ip, ts := rec.ip, rec.ts
 
 	win := w.getOrCreateSSHWindowLocked(ip)
