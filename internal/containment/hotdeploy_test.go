@@ -56,9 +56,10 @@ func TestHotDeployControllerEndToEndWAFAndFirewall(t *testing.T) {
 			"id":          "op_rule_1",
 			"action":      "managed_challenge",
 			"expression":  `(http.request.uri.path eq "/old")`,
-			"description": "existing op rule",
+			"description": "KYUU earlier rule req=enf_0 expires=2026-12-20T14:00:00Z",
 			"enabled":     true,
 		},
+		{"id": "site_rule_1", "action": "log", "expression": `(http.request.uri.path eq "/new")`, "description": "kept by the site team", "enabled": true},
 	}
 	cfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cfMu.Lock()
@@ -72,7 +73,7 @@ func TestHotDeployControllerEndToEndWAFAndFirewall(t *testing.T) {
 			})
 		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "http_ratelimit"):
 			http.NotFound(w, r)
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/rules"):
+		case r.Method == http.MethodPost && r.URL.Path == "/zones/z1/rulesets/rs_1/rules":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			body["id"] = "cf_created_1"
@@ -91,7 +92,7 @@ func TestHotDeployControllerEndToEndWAFAndFirewall(t *testing.T) {
 					cfRules[i] = body
 				}
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{"id": "rs_1", "rules": cfRules}})
 		case r.Method == http.MethodDelete:
 			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{}})
 		default:
@@ -206,6 +207,17 @@ func TestHotDeployControllerEndToEndWAFAndFirewall(t *testing.T) {
 		t.Fatalf("NewHotDeployController: %v", err)
 	}
 
+	// Automatic mode does not change a rule of the user.
+	taken, err := ctrl.DeployWAFRule(ctx, WAFRuleDeployRequest{
+		Spec: cloudflare.WAFRuleSpec{
+			Backend: "cloudflare", RuleID: "site_rule_1", Action: cloudflare.WAFActionBlock,
+			Predicate: cloudflare.WAFRulePredicate{PathPrefixes: []string{"/graphql"}}, TTL: time.Hour,
+		},
+	})
+	if err == nil || taken.Status != "failed" || cfRules[1]["action"] != "log" {
+		t.Fatalf("changed the user's rule: %+v err=%v rule=%v", taken, err, cfRules[1])
+	}
+
 	// Patch existing Cloudflare WAF rule -> then roll back restores prior expression!
 	patched, err := ctrl.DeployWAFRule(ctx, WAFRuleDeployRequest{
 		Spec: cloudflare.WAFRuleSpec{
@@ -267,7 +279,7 @@ func TestHotDeployControllerEndToEndWAFAndFirewall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InspectDefenseState: %v", err)
 	}
-	if len(snap.CloudflareRules) != 1 || len(snap.LocalWAFRules) != 1 || len(snap.FirewallRules) != 1 {
+	if len(snap.CloudflareRules) != 2 || len(snap.LocalWAFRules) != 1 || len(snap.FirewallRules) != 1 {
 		t.Fatalf("unexpected InspectDefenseState counts: cf=%d local=%d fw=%d",
 			len(snap.CloudflareRules), len(snap.LocalWAFRules), len(snap.FirewallRules))
 	}
@@ -339,12 +351,13 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 
 	var cfMu sync.Mutex
 	var cfCalls []string
+	custom := []map[string]any{}
 	rlRules := []map[string]any{
 		{
 			"id":          "rl_existing_1",
 			"action":      "managed_challenge",
 			"expression":  `(starts_with(http.request.uri.path, "/v1/chat"))`,
-			"description": "original ratelimit",
+			"description": "KYUU original ratelimit req=enf_0 expires=2026-12-20T14:00:00Z",
 			"enabled":     true,
 			"ratelimit": map[string]any{
 				"characteristics":     []string{"ip.src"},
@@ -368,18 +381,22 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "http_request_firewall_custom"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"success": true,
-				"result":  map[string]any{"id": "rs_c", "phase": cloudflare.WAFPhaseCustom, "rules": []any{}},
+				"result":  map[string]any{"id": "rs_c", "phase": cloudflare.WAFPhaseCustom, "rules": custom},
 			})
 		case r.Method == http.MethodPatch && strings.Contains(r.URL.Path, "/rules/rl_existing_1"):
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			body["id"] = "rl_existing_1"
 			rlRules[0] = body
-			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{}})
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/rules"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{"id": "rs_rl", "rules": rlRules}})
+		case r.Method == http.MethodPost && r.URL.Path == "/zones/z1/rulesets/rs_c/rules":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			body["id"] = "cf_exp_1"
+			custom = append(custom, body)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"success": true,
-				"result":  map[string]any{"id": "rs_c", "rules": []any{map[string]any{"id": "cf_exp_1"}}},
+				"result":  map[string]any{"id": "rs_c", "rules": custom},
 			})
 		case r.Method == http.MethodDelete:
 			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{}})
@@ -744,7 +761,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 	}
 
 	// 9. Off (step 5) also stops new WAF rules. After On, the Anti-ARTEX WAF preset helpers deploy cleanly.
-	offRes, err := autoCtrl.DeployAntiARTEXProxyBypassWAF(ctx, cloudflare.AntiARTEXWAFOptions{Backend: "nginx", TargetID: "edge-01"}, ModeAuto)
+	offRes, err := autoCtrl.DeployAntiARTEXProxyBypassWAF(ctx, cloudflare.AntiARTEXWAFOptions{Backend: "nginx", TargetID: "edge-01", Action: cloudflare.WAFActionBlock}, ModeAuto)
 	if err != nil || offRes.Status != "drafted" || offRes.Reloaded {
 		t.Fatalf("WAF rule after Off: %+v err=%v", offRes, err)
 	}
@@ -753,6 +770,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 	}
 	pbRes, err := autoCtrl.DeployAntiARTEXProxyBypassWAF(ctx, cloudflare.AntiARTEXWAFOptions{
 		Backend:   "nginx",
+		Action:    cloudflare.WAFActionBlock,
 		TargetID:  "edge-01",
 		Hostnames: []string{"api.example.test"},
 		TTL:       2 * time.Hour,
@@ -762,6 +780,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 	}
 	ocrRes, err := autoCtrl.DeployAntiOCRCaptchaWAF(ctx, cloudflare.AntiOCRWAFOptions{
 		Backend:      "nginx",
+		SourceIPs:    []string{"203.0.113.60"},
 		TargetID:     "edge-01",
 		Hostnames:    []string{"api.example.test"},
 		UseRateLimit: true,
@@ -772,6 +791,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 	}
 	reconRes, err := autoCtrl.DeployAntiARTEXReconTrapWAF(ctx, cloudflare.AntiARTEXWAFOptions{
 		Backend:   "nginx",
+		Action:    cloudflare.WAFActionBlock,
 		TargetID:  "edge-01",
 		Hostnames: []string{"api.example.test"},
 		TTL:       2 * time.Hour,

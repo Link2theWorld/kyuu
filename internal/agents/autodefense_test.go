@@ -284,6 +284,24 @@ func TestAutoDefenseFastTriageNoLLMDeterministicParity(t *testing.T) {
 	}
 }
 
+// Somebody who guesses SSH passwords is not slowed down by a limit on the website, which only holds up its visitors.
+func TestSSHGuessesLeaveTheWebsiteAlone(t *testing.T) {
+	policy := AutoDefensePolicy{Enabled: true, AllowWAFModify: true, AllowFirewallHotDeploy: true}
+	guesses := AnomalySummary{Category: "auth_bruteforce", Severity: core.RiskHigh, SourceIPs: []string{"198.51.100.20"}, SourceVerified: true, Signals: []string{"ssh_auth_bruteforce", "ssh_preauth_probe"}}
+	server := TargetSpec{TargetID: "web-01"}
+	if waf, fw := buildDeterministicWAFPlan(guesses, policy, "1h"), buildDeterministicFirewallArgs(guesses, server, policy, "1h"); len(waf)+len(fw) > 0 {
+		t.Errorf("five failed SSH logins: %v %v", waf, fw)
+	}
+	guesses.Severity = core.RiskCritical
+	if fw := buildDeterministicFirewallArgs(guesses, server, policy, "1h"); len(fw) != 1 || fw[0]["kind"] != "block_source" {
+		t.Errorf("ten failed SSH logins: %v", fw)
+	}
+	website := AnomalySummary{Category: "auth_bruteforce", Severity: core.RiskHigh, SourceIPs: guesses.SourceIPs, SourceVerified: true, Signals: []string{"auth_bruteforce"}, Paths: []string{"/login"}}
+	if waf := buildDeterministicWAFPlan(website, policy, "1h"); len(waf) == 0 {
+		t.Error("failed sign-ins on the website: no web firewall rule")
+	}
+}
+
 func TestAutoDefenseLLMReActRedactionAndRestoreToolArgs(t *testing.T) {
 	stub := &stubDefenseProviders{}
 	client := &scriptedAutoDefenseLLM{

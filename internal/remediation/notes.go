@@ -11,6 +11,8 @@ import (
 var notes = map[string]string{
 	"no_access":         "The commands depend on the host. Add it with kyuu init, then run kyuu audit.",
 	"need_systemd":      "The commands need systemd, which this host does not run.",
+	"old_collector":     "Update the collector on this host first: run kyuu init --ssh-key-only and do the first two steps it lists. Then run kyuu audit again.",
+	"services_unread":   "The audit did not read the services of this host. Run kyuu audit again.",
 	"ssh_port":          "Administrators log in on port {port}, so it stays open.",
 	"need_tunnel":       "Connect this host to Tailscale or WireGuard, log in over it, then run kyuu audit again. Without a tunnel, closing port {port} locks you out.",
 	"login_over_tunnel": "Log in over the tunnel first: {login}",

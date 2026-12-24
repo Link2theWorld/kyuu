@@ -72,7 +72,7 @@ func TestUnauthenticatedWebhookSourceIsNotVerified(t *testing.T) {
 		Store: st,
 		Specs: []core.TrapSpec{{
 			PluginID: PluginIDAWSCanary, Host: "host-01", Location: "/home/deploy_old/.aws/credentials.bak", CallbackURL: srv.URL,
-			Params: map[string]string{"mode": "cloudtrail", "token_id": "aws_111122223333444455556666"},
+			Params: awsTestKey(map[string]string{"mode": "cloudtrail", "token_id": "aws_111122223333444455556666"}),
 		}},
 	}); err != nil {
 		t.Fatalf("PlanBundle: %v", err)

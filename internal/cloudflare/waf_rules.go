@@ -52,7 +52,8 @@ var (
 
 	defaultProtectedWAFPaths = []string{
 		"/_kyuu/",
-		"/canary/",
+		"/relay/",
+		"/canary/", // decoys of v0.7.1 and before
 		"/api/v1/traps/callback",
 		"/healthz",
 	}
@@ -565,6 +566,10 @@ func ValidateWAFRuleSpec(spec WAFRuleSpec, guard WAFRuleGuard) (WAFRuleSpec, []s
 	sort.Strings(pred.ExcludePaths)
 
 	spec.Predicate = pred
+	if (spec.Backend == WAFBackendLocalNginx || spec.Backend == WAFBackendLocalCaddy) && spec.turnsEveryoneAway() {
+		return WAFRuleSpec{}, nil, fmt.Errorf("%w: %s can neither challenge nor count visitors, so this rule would turn away everyone who opens these pages; name source addresses or a user agent, or use the action block",
+			ErrInvalidWAFRuleSpec, strings.TrimPrefix(spec.Backend, "local_"))
+	}
 	if spec.Backend == WAFBackendLocalNginx {
 		if err := validateNginxCIDRs(spec.Predicate); err != nil {
 			return WAFRuleSpec{}, nil, err
@@ -575,6 +580,16 @@ func ValidateWAFRuleSpec(spec WAFRuleSpec, guard WAFRuleGuard) (WAFRuleSpec, []s
 	spec.AnomalyID = sanitizeCleanLabel(spec.AnomalyID, "")
 	spec.Actor = core.SanitizeUntrustedText(strings.TrimSpace(spec.Actor), 80)
 	return spec, guardNotes, nil
+}
+
+// turnsEveryoneAway reports whether a local proxy, which can only refuse a request, would refuse ordinary visitors with a
+// rule that is meant to check or count them.
+func (s WAFRuleSpec) turnsEveryoneAway() bool {
+	if s.RateLimit == nil && (s.Action == WAFActionBlock || s.Action == WAFActionLog) {
+		return false
+	}
+	p := s.Predicate
+	return len(p.SourceCIDRs) == 0 && len(p.UserAgentContains) == 0 && len(p.HeaderMatches) == 0
 }
 
 // EffectiveCloudflarePhase returns the Cloudflare Rulesets API phase for spec.
@@ -1378,10 +1393,9 @@ func hexNibbleClass(lo, hi byte) string {
 
 // ParseKYUUWAFDescription extracts request_id and expiry timestamp from a KYUU-managed Cloudflare rule description.
 func ParseKYUUWAFDescription(desc string) (managed bool, requestID string, expiresAt *time.Time) {
-	if !strings.Contains(desc, "KYUU ") {
+	if !strings.HasPrefix(desc, "KYUU ") {
 		return false, "", nil
 	}
-	managed = true
 	for _, field := range strings.Fields(desc) {
 		if strings.HasPrefix(field, "req=") {
 			requestID = strings.TrimPrefix(field, "req=")
@@ -1392,7 +1406,7 @@ func ParseKYUUWAFDescription(desc string) (managed bool, requestID string, expir
 			}
 		}
 	}
-	return managed, requestID, expiresAt
+	return requestID != "", requestID, expiresAt
 }
 
 // canonicalWAFHeaderName formats a validated lowercase HTTP header name into standard title/acronym form

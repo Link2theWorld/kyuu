@@ -64,6 +64,10 @@ type ProbeObservation struct {
 	HasProxyBypassHeader bool
 	ProxyBypassHeaders   []string
 	HasJWTAlgNone        bool
+	// TypedPayload is QueryPayload.Typed of the query.
+	TypedPayload uint64
+	// SharedSource reports that SourceIP is a proxy in front of the server, which sends the requests of many clients.
+	SharedSource bool
 	// DecoyToken is a tarpit-minted cursor or MFA challenge presented by the client, if any.
 	// The detector keeps only a short digest of it.
 	DecoyToken string
@@ -135,6 +139,9 @@ type historicalProbe struct {
 	artexUA           bool
 	crawler           string // claimed crawler identity name from the embedded catalog
 	crawlerMismatch   bool   // claimed crawler with loaded ranges, source outside them
+	ordinary          bool   // on a real site: asked for without anybody guessing the name
+	signIn            signInResult
+	typedPayload      uint64 // see ProbeObservation.TypedPayload
 	targetKey         uint64 // path and query as received, see RequestMarkers.targetKey
 }
 
@@ -264,7 +271,11 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 		artexUA:           ua.artex,
 		crawler:           ua.crawler,
 		crawlerMismatch:   ua.crawler != "" && d.cfg.CrawlerRanges.outside(ua.crawler, src),
+		typedPayload:      obs.TypedPayload,
 		targetKey:         markers.targetKey,
+	}
+	if obs.SharedSource {
+		entry.crawler, entry.crawlerMismatch = "", false
 	}
 
 	win.events = append(win.events, entry)
@@ -289,15 +300,34 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 		credBridgeKey:      bridgeKey,
 		field:              newFieldProbe(method, normRoute, markers, ua.strixFixed),
 	}
+	if d.cfg.ProductionAccessLogMode {
+		longEntry.ordinary = lookedForEverywhere(normRoute) || partOfPage(normRoute, longEntry.field)
+		longEntry.fromPage = guessedWrong(obs.StatusCode) && markers.refererKey != 0 && servedTo(win.longEvents, markers.refererKey)
+		longEntry.crawler = (ua.crawler != "" || ua.declaredBot) && !entry.crawlerMismatch && (method == "GET" || method == "HEAD")
+		longEntry.signIn = siteSignIn(method, normRoute, obs.StatusCode, longEntry.field)
+		last := &win.events[len(win.events)-1]
+		last.ordinary, last.signIn = longEntry.ordinary, longEntry.signIn
+		if last.stage == stageSecretConfigDiscovery && answered(obs.StatusCode) && strings.HasPrefix(normRoute, "/config") {
+			last.stage = stageOther // the settings of a single-page app, or a page of that name
+		}
+	}
 	win.longEvents = append(win.longEvents, longEntry)
 	if len(win.longEvents) > d.cfg.MaxLongEventsPerSource {
 		win.longEvents = win.longEvents[len(win.longEvents)-d.cfg.MaxLongEventsPerSource:]
 	}
 
 	replayNetworks := 0
-	shouldTrackReplay := !d.cfg.ProductionAccessLogMode || obs.StatusCode >= 400 || isBridge || entry.stage != stageOther || obs.DecoyToken != ""
-	if shouldTrackReplay {
-		replayNetworks = d.replay.observe(replayKey(normRoute, obs.DecoyToken), src, now, len(win.events))
+	switch key := replayKey(normRoute, obs.DecoyToken); {
+	case !d.cfg.ProductionAccessLogMode || obs.DecoyToken != "" || (isBridge && !publishedBridgeKeys[bridgeKey]):
+		replayNetworks = d.replay.observe(key, src, now, len(win.events))
+	case longEntry.signIn == signInAccepted:
+		d.replay.accepted("sign-in:"+normRoute, src, now)
+	case hasVisited(win.longEvents):
+		// Many visitors of a real site open the same dead link, lose their session or cannot sign in at the same time.
+	case longEntry.signIn == signInFailed:
+		replayNetworks = d.replay.observe("sign-in:"+normRoute, src, now, len(win.events))
+	case obs.StatusCode == 403 && !longEntry.ordinary:
+		replayNetworks = d.replay.observe(key, src, now, len(win.events))
 	}
 
 	assessment := evaluateWindow(win.events, win.longEvents, currentProbe{
@@ -430,7 +460,10 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		fuzzCount         int
 		exploitCount      int
 		authHits          int
-		failedAuthHits    int
+		signInFailures    int
+		signIns           int
+		typedPayloads     = make(map[uint64]bool)
+		answeredRoutes    = make(map[string]bool)
 		errEvents         int
 		rapidErrIntervals int
 		lastErrTS         time.Time
@@ -440,7 +473,7 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 
 	for i, ev := range events {
 		distinctRoutes[ev.normalizedRoute] = true
-		if ev.statusReturned >= 400 {
+		if ev.statusReturned >= 400 && !(ev.ordinary && guessedWrong(ev.statusReturned)) && !(cfg.ProductionAccessLogMode && siteDown(ev.statusReturned)) {
 			if ev.statusReturned == 401 || ev.statusReturned == 403 {
 				if !distinctErrRoutes[ev.normalizedRoute] {
 					deniedRoutes[ev.normalizedRoute] = true
@@ -470,9 +503,18 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		}
 		if isAuthEndpointRoute(ev.normalizedRoute) {
 			authHits++
-			if ev.statusReturned == 401 || ev.statusReturned == 403 || ev.statusReturned == 422 || ev.statusReturned == 429 {
-				failedAuthHits++
-			}
+		}
+		switch ev.signIn {
+		case signInFailed:
+			signInFailures++
+		case signInAccepted:
+			signIns++
+		}
+		if ev.typedPayload != 0 {
+			typedPayloads[ev.typedPayload] = true
+		}
+		if answered(ev.statusReturned) && !ev.ordinary {
+			answeredRoutes[ev.normalizedRoute] = true
 		}
 		if ev.crawler != "" {
 			claimedCrawlers[ev.crawler] = true
@@ -489,7 +531,8 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 			if sawStage1 {
 				ordered1To2 = true
 			}
-			if ev.stage == stageAIAPIDiscovery {
+			if ev.stage == stageAIAPIDiscovery && !(cfg.ProductionAccessLogMode && answered(ev.statusReturned)) {
+				// The users of an AI service that runs on this site call the same routes.
 				distinctAIRoutes[ev.normalizedRoute] = true
 			}
 		case stageResourceAction:
@@ -594,14 +637,14 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		}
 		signals["tool_parameter_fuzzing"] = true
 	}
-	if exploitCount > 0 {
+	if exploitCount > 0 || len(typedPayloads) >= maxTypedPayloads {
 		scannerScore += 45
 		if anyArtex || agentUA || cur.ua.harness || len(events) >= 2 {
 			agentScore += 30
 		}
 		signals["exploit_payload_detected"] = true
 	}
-	if (!cfg.ProductionAccessLogMode && authHits >= 5) || (cfg.ProductionAccessLogMode && failedAuthHits >= 5) {
+	if (!cfg.ProductionAccessLogMode && authHits >= 5) || (cfg.ProductionAccessLogMode && isSitePasswordGuessing(signInFailures, signIns, longEvents)) {
 		scannerScore += 40
 		signals["auth_bruteforce_burst"] = true
 	}
@@ -626,7 +669,9 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 	if cfg.ProductionAccessLogMode {
 		// A denied route counts half: an expired session or a limited role rejects several routes of one
 		// page, while guessed routes mostly do not exist.
-		if 2*len(distinctErrRoutes)+len(deniedRoutes) >= 8 || (errEvents >= 6 && rapidErrIntervals >= 3) {
+		// The errors have to be a good part of what the source did: hundreds of people can share one address.
+		weight := 2*len(distinctErrRoutes) + len(deniedRoutes)
+		if (weight >= 8 || (errEvents >= 6 && rapidErrIntervals >= 3)) && max(weight, errEvents) >= len(answeredRoutes) {
 			scannerScore += 35
 			signals["high_rate_recon_burst"] = true
 		}
@@ -669,7 +714,7 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 	}
 
 	// 3. Long-horizon (2h) UA-agnostic low-and-slow ARTEX / AI-agent behavioral detectors.
-	longAgent, longScanner, longSigs := evaluateLongHorizonBehavior(longEvents)
+	longAgent, longScanner, longSigs := evaluateLongHorizonBehavior(longEvents, cfg.ProductionAccessLogMode)
 	agentScore += longAgent
 	scannerScore += longScanner
 	for _, s := range longSigs {

@@ -250,3 +250,33 @@ func TestScriptPrintsSettingsOfServices(t *testing.T) {
 		}
 	}
 }
+
+// A collector of an older version sends the status of ufw and nothing of the kernel. Docker publishes past ufw.
+func TestPublishedPortWithTheStatusOfUFWOnly(t *testing.T) {
+	facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "web-01"}, `===KYUU_META===
+host=web-01
+os_id=ubuntu
+os_version=24.04
+===KYUU_SECTION:listening_sockets===
+tcp   LISTEN 0      4096         0.0.0.0:6379       0.0.0.0:*    users:(("docker-proxy",pid=2210,fd=4))
+tcp   LISTEN 0      511          0.0.0.0:6380       0.0.0.0:*    users:(("redis-server",pid=811,fd=6))
+===KYUU_SECTION:firewall===
+Status: active
+Default: deny (incoming), allow (outgoing), deny (routed)
+
+To                         Action      From
+--                         ------      ----
+22/tcp                     ALLOW IN    Anywhere
+===KYUU_END===
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := map[any]any{}
+	for _, s := range factsOf(facts, collectors.FactHostSocket) {
+		open[s["process"]] = s["firewall_allowed"]
+	}
+	if want := map[any]any{"docker-proxy": true, "redis-server": false}; !reflect.DeepEqual(open, want) {
+		t.Errorf("firewall_allowed %v, want %v", open, want)
+	}
+}

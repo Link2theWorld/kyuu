@@ -31,6 +31,14 @@ func (t hostTemplate) RenderForHost(h *Host, f core.Finding, params map[string]s
 	}
 	plan := t.render(h, f, cleanParams(f, params))
 	plan.TemplateID = t.id
+	for i, n := range plan.Before {
+		if n.Code == "need_systemd" && h.Init == "" && !h.Windows { // not read, so it may run systemd
+			plan.Before[i] = note("services_unread")
+			if h.OldCollector {
+				plan.Before[i] = note("old_collector")
+			}
+		}
+	}
 	if len(plan.Commands) > 0 {
 		if on := tested()[plan.TemplateID][plan.Variant]; slices.Contains(on, h.System()) {
 			plan.Tried = []core.PlanNote{note("tried", "systems", strings.Join(on, ", "))}

@@ -37,7 +37,7 @@ func TestExistingWAFRuleOutputUnchanged(t *testing.T) {
 			}},
 		{Backend: "cloudflare", Predicate: WAFRulePredicate{UserAgentContains: []string{"artex-enrich"}, PathPrefixes: []string{"/v1/models"}}},
 		{Backend: "cloudflare", Action: WAFActionRateLimit, Predicate: WAFRulePredicate{PathPrefixes: []string{"/login"}}},
-		{Backend: "local_nginx", Predicate: WAFRulePredicate{HeaderExists: []string{"X-Original-URL"}, PathPrefixes: []string{"/internal"}}},
+		{Backend: "local_nginx", Action: WAFActionBlock, Predicate: WAFRulePredicate{HeaderExists: []string{"X-Original-URL"}, PathPrefixes: []string{"/internal"}}},
 		{Backend: "local_caddy", Action: WAFActionLog, Predicate: WAFRulePredicate{PathContains: []string{"xmlrpc"}, ExcludeCIDRs: []string{"192.0.2.0/24"}, ExcludePaths: []string{"/status"}}},
 		BuildAntiARTEXReconTrapWAFRule(AntiARTEXWAFOptions{}),
 		BuildAntiARTEXProxyBypassWAFRule(AntiARTEXWAFOptions{}),

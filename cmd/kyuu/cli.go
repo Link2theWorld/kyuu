@@ -544,7 +544,7 @@ func runTrapCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 		bindGlobalFlags(fs, g)
 		var opts app.TrapPlanOptions
 		fs.StringVar(&opts.OutputDir, "output-dir", "", "Output directory for deployment bundle (default ./trap-bundles/<bundle-id>)")
-		fs.StringVar(&opts.CallbackMode, "callback-mode", "cloudflare_worker", "Callback mode: cloudflare_worker, thinkst_canarytokens, direct_serve, or protocol_listener")
+		fs.StringVar(&opts.CallbackMode, "callback-mode", "", "Callback mode: cloudflare_worker, thinkst_canarytokens, direct_serve, or protocol_listener")
 		fs.StringVar(&opts.CallbackURL, "callback-url", "", "Public HTTP/HTTPS canary callback endpoint URL")
 
 		pos, helpReq, err := parseInterspersedFlags(fs, rest)
@@ -838,18 +838,7 @@ func runApproveCmd(ctx context.Context, g *app.GlobalOptions, args []string, std
 		runG.Stdout = io.Discard
 	}
 	res, err := app.RunApprove(ctx, runG, opts)
-	if err != nil {
-		code := exitCodeForErr(err)
-		printOperationalErrorCode(*g, stderr, err, code)
-		return code
-	}
-	if g.JSON {
-		if err := app.WriteJSON(stdout, res); err != nil {
-			printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
-			return app.ExitRuntimeError
-		}
-	}
-	return app.ExitOK
+	return finishCmd(*g, stdout, stderr, res, err)
 }
 
 func runChatOpsCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {

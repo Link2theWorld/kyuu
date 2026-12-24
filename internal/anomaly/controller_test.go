@@ -274,7 +274,7 @@ func TestWakeControllerCooldownRateLimitAndQueueFull(t *testing.T) {
 	advance(2 * time.Minute)
 	rec, err = ctrl.SubmitAndWait(context.Background(), AnomalyEvent{
 		Category:   CategoryExploitAttempt,
-		Severity:   core.RiskCritical,
+		Severity:   core.RiskHigh,
 		Confidence: 95,
 		SourceIP:   "203.0.113.1",
 	})
@@ -328,6 +328,85 @@ func TestWakeControllerCooldownRateLimitAndQueueFull(t *testing.T) {
 	}
 	if err := ledger.Verify(); err != nil {
 		t.Fatalf("ledger chain verification failed: %v", err)
+	}
+}
+
+// The first wake for a source may only slow it down. The next one stops it, so it does not wait for the cooldown.
+func TestWorseEventPassesTheCooldown(t *testing.T) {
+	now := time.Date(2026, 4, 20, 14, 0, 0, 0, time.UTC)
+	policy := DefaultWakePolicy()
+	policy.Enabled = true
+	policy.CoalesceWindow = 0
+	ctrl, err := NewWakeController(WakeControllerConfig{
+		Policy: policy,
+		Clock:  func() time.Time { return now },
+		Handler: func(context.Context, AnomalyEvidenceBundle) (WakeExecutionResult, error) {
+			return WakeExecutionResult{}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ctrl.Stop(context.Background()) }()
+	for i, step := range []struct {
+		severity core.RiskLevel
+		want     WakeDecisionStatus
+	}{
+		{core.RiskHigh, DecisionExecuted},
+		{core.RiskHigh, DecisionSuppressedCooldown},
+		{core.RiskCritical, DecisionExecuted},
+		{core.RiskCritical, DecisionSuppressedCooldown},
+		{core.RiskHigh, DecisionSuppressedCooldown},
+		{core.RiskIntrusion, DecisionExecuted},
+	} {
+		now = now.Add(10 * time.Second)
+		rec, err := ctrl.SubmitAndWait(context.Background(), AnomalyEvent{
+			Category: CategoryAuthBruteForce, Severity: step.severity, Confidence: 90, SourceIP: "203.0.113.1",
+		})
+		if err != nil || rec.Status != step.want {
+			t.Fatalf("step %d, %s: %s (%v), want %s", i, step.severity, rec.Status, err, step.want)
+		}
+	}
+}
+
+// A wake that found nothing to do holds back more of the same, and not another kind of attack from the source.
+func TestCooldownAfterNothingWasDone(t *testing.T) {
+	now := time.Date(2026, 4, 20, 14, 0, 0, 0, time.UTC)
+	policy := DefaultWakePolicy()
+	policy.Enabled = true
+	policy.CoalesceWindow = 0
+	ctrl, err := NewWakeController(WakeControllerConfig{
+		Policy: policy,
+		Clock:  func() time.Time { return now },
+		Handler: func(_ context.Context, b AnomalyEvidenceBundle) (WakeExecutionResult, error) {
+			if b.Category == CategoryAIPentestAgent {
+				return WakeExecutionResult{FWActionsCount: 1}, nil
+			}
+			return WakeExecutionResult{}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ctrl.Stop(context.Background()) }()
+	for i, step := range []struct {
+		category ThreatCategory
+		path     string
+		want     WakeDecisionStatus
+	}{
+		{CategoryAuthBruteForce, "/a", DecisionExecuted}, // nothing was done
+		{CategoryAuthBruteForce, "/b", DecisionSuppressedCooldown},
+		{CategoryAIPentestAgent, "/c", DecisionExecuted}, // blocked
+		{CategoryAutomatedScanner, "/d", DecisionSuppressedCooldown},
+		{CategoryAuthBruteForce, "/e", DecisionSuppressedCooldown},
+	} {
+		now = now.Add(10 * time.Second)
+		rec, err := ctrl.SubmitAndWait(context.Background(), AnomalyEvent{
+			Category: step.category, Path: step.path, Severity: core.RiskHigh, Confidence: 90, SourceIP: "203.0.113.1",
+		})
+		if err != nil || rec.Status != step.want {
+			t.Fatalf("step %d, %s: %s (%v), want %s", i, step.category, rec.Status, err, step.want)
+		}
 	}
 }
 

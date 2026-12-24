@@ -409,7 +409,12 @@ func (t *terminal) text() string {
 func (h *host) terminal() *terminal {
 	h.t.Helper()
 	if h.term == nil {
-		h.term = h.newTerminal(append([]string{"ssh", "-tt"}, h.sshArgs(h.login)...)...)
+		program := append([]string{"ssh", "-tt"}, h.sshArgs(h.login)...)
+		if h.key == "" {
+			program = []string{"sshpass", "-p", adminPassword, "ssh", "-tt", "-o", "PubkeyAuthentication=no",
+				"-o", "UserKnownHostsFile=/lab/" + h.work + "/known_hosts", h.user + "@" + h.login}
+		}
+		h.term = h.newTerminal(program...)
 		h.t.Cleanup(h.hangUp)
 	}
 	return h.term
@@ -587,6 +592,7 @@ find etc root home opt srv usr/local -xdev \( -path root/.cache -o -path etc/mta
 		elif [ -d "$f" ]; then printf 'file %s %s\n' "$f" "$(stat -c '%a %U:%G' "$f")"
 		else printf 'file %s %s %s\n' "$f" "$(stat -c '%a %U:%G' "$f")" "$(sha256sum < "$f" | cut -c1-16)"; fi
 	done
+lsattr -d /home/*/.ssh /home/*/.ssh/* 2>/dev/null | awk '{ gsub(/[^ia]/, "", $1); print "locked", $2, $1 }'
 ss -Hltnup | grep -v '127\.0\.0\.11:' | awk '{ p = $7; sub(/^users:\(\("/, "", p); sub(/".*/, "", p); print "listen", $1, $5, p }' | sort -u
 getent passwd | sed 's/^/user /'
 getent group | sed 's/^/group /'

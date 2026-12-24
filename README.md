@@ -140,7 +140,7 @@ docker build -t kyuu:v0.7.1 .
  Credential    svc_live_tok_c06... (sha256:75b81a9ee6c82d1d)
 
    User-Agent: python-requests/2.31.0
-   Request: POST /canary/internal/tok_c064c017ae2a99eab8cc3722/sync
+   Request: POST /relay/internal/tok_c064c017ae2a99eab8cc3722/sync
 
  Isolate host · Block source · Rotate credentials · Review logins
 ```
@@ -334,7 +334,7 @@ ZT-02 also reads a few settings of self-hosted AI services from container enviro
 A network probe alone (`kyuu defend <ip>` without host access) assesses ZT-02 only; ZT-01 and ZT-06 need a host inspection, and ZT-06 also needs a container inventory.
 
 ### 5. Two-tier canary traps & isolated AI tarpit
-- **Internal decoys (`trap.fake_env`, `trap.fake_ops_doc`, `trap.aws_canary`):** Trigger strictly on active use (never on backup/AV file reads) to emit an immediate `INTRUSION` alert with a 5-line Attacker Intel Brief and response checklist. Values can be HTTP callbacks, an OpenAI-style key, an LLM gateway master key, a Postgres `DATABASE_URL`, or SMTP credentials. Defanged URLs (`hxxps[://]...`) prevent chat link-preview bots from false triggering.
+- **Internal decoys (`trap.fake_env`, `trap.fake_ops_doc`, and from Go `trap.aws_canary`):** Trigger strictly on active use (never on backup/AV file reads) to emit an immediate `INTRUSION` alert with a 5-line Attacker Intel Brief and response checklist. Values can be HTTP callbacks, an OpenAI-style key, an LLM gateway master key, a Postgres `DATABASE_URL`, or SMTP credentials. Defanged URLs (`hxxps[://]...`) prevent chat link-preview bots from false triggering.
 - **External decoys (`trap.proxy_route`):** Public Caddy/Nginx/Traefik decoy paths (default `/.env`, `/.env.production`, `/proc/self/environ`, `/config.yaml`, `/.aws/credentials`, `/backup/`; set with `traps.proxy_routes`) never page on-call; they aggregate into a daily `RECON` digest by ASN and 7-day delta.
 - **Callback ingestion:** Cloudflare Worker (`workers/cloudflare-canary/worker.js` with HMAC-SHA256 signing), self-hosted Thinkst Canarytokens, direct `kyuu serve` listener, or Postgres / SMTP protocol listener.
 - **Protocol listener (`protocol_listener`):** `kyuu serve --postgres <addr> --smtp <addr>` answers Postgres and SMTP logins for decoy `DATABASE_URL` and `SMTP_*` values. Postgres logins get errors and never data; SMTP accepts only decoy logins and discards every message without relaying. The listener makes no outbound connections and caps connections, bytes per day, and session length. Exposing the decoy ports is up to you. Decoys point at ports 5432 and 587 (`traps.protocol_listener.postgres_port`, `smtp_port`); to listen on 587 as a non-root user, grant `CAP_NET_BIND_SERVICE` (systemd `AmbientCapabilities=CAP_NET_BIND_SERVICE`) or forward 587 to a higher port. A decoy login raises `INTRUSION` and reaches direct blocking; other logins are recon. `kyuu trap listen` answers the same logins in a separate process and only alerts.
@@ -607,12 +607,14 @@ ssh -L 8787:127.0.0.1:8787 root@203.0.113.20
 
 ```sh
 # Plan and self-test two-tier canary bundle
-./kyuu trap plan --callback-mode cloudflare_worker --callback-url "https://kyuu-canary.example.workers.dev" --output-dir ./trap-bundles/latest
-./kyuu trap test --callback-url "https://kyuu-canary.example.workers.dev"
+./kyuu trap plan --callback-mode cloudflare_worker --callback-url "https://sync-relay.example.workers.dev" --output-dir ./trap-bundles/latest
+./kyuu trap test
 
 # Continuous delta audits, canary ingestion, Web Dashboard, and ChatOps
 ./kyuu serve --listen 127.0.0.1:8787 --interval 15m --dashboard --chatops
 ```
+
+`--callback-url` is the public address of the Worker that the printed command deploys. Without it, the decoys call `kyuu serve` itself at `serve.canary_callback_url`; with neither, no decoys are planned. The address is written into the decoys, so choose a name that does not say what it is.
 
 When the decoys span several hosts, each host gets its own `./trap-bundles/latest/<target-id>/` with its `deploy.sh`, `rollback.sh`, `diff.patch`, and `files/`; `manifest.json` stays at the top level.
 

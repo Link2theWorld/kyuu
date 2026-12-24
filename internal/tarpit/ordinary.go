@@ -1,0 +1,310 @@
+package tarpit
+
+import (
+	"regexp"
+	"strings"
+)
+
+// The access log of a real site is full of errors that nobody caused by guessing: browsers look for icons, crawlers
+// return to pages that are gone, a page asks for images that were deleted. The helpers below tell them from guesses.
+// A decoy listener has no ordinary clients, so there every request counts.
+
+const (
+	// maxPageErrors is how many missing routes a page may ask for before they count as guesses. A page under a wrong
+	// API address asks for the same few routes again and again; a tool that runs inside a page keeps finding new ones.
+	maxPageErrors = 24
+
+	// captcha_ocr_burst on a real site, when nothing else about the source stands out: people give up, or reset the
+	// password, before the fifth rejected form.
+	captchaSiteMinHits    = 5
+	captchaSiteMinRejects = 5
+
+	// auth_bruteforce_burst on a real site: ten wrong passwords is the usual limit before an account is locked, and
+	// people reset the password before that. Slow guessing needs twice as many over the long window.
+	guessingMinFailures     = 10
+	guessingMinSlowFailures = 20
+
+	// maxTypedPayloads is how many different texts that only mention a payload one source may type within the short window.
+	maxTypedPayloads = 4
+
+	// credential_bridge_path_hunt on a real site: API descriptions alone need this many refused names.
+	bridgeSiteMinPublished = 5
+)
+
+// lookedForEverywhere reports whether browsers, crawlers, phones or mail programs ask every site for the route.
+func lookedForEverywhere(route string) bool {
+	switch route {
+	case "/robots.txt", "/ads.txt", "/app-ads.txt", "/llms.txt", "/humans.txt", "/security.txt",
+		"/sitemap.xml", "/sitemap_index.xml", "/browserconfig.xml", "/crossdomain.xml", "/opensearch.xml",
+		"/manifest.json", "/site.webmanifest", "/sw.js", "/service-worker.js",
+		"/autodiscover/autodiscover.xml", "/mail/config-v1.1.xml", "/principals":
+		return true
+	}
+	return strings.HasPrefix(route, "/.well-known/") || strings.HasPrefix(route, "/favicon") ||
+		strings.HasPrefix(route, "/apple-touch-icon")
+}
+
+// partOfPage reports whether browsers load the file for a page they show, such as an image or a script bundle.
+func partOfPage(route string, p fieldProbe) bool {
+	if !p.has(fieldStatic) || p.has(fieldRuntimeConfig) {
+		return false
+	}
+	switch routeExtension(route) {
+	case "txt", "pdf", "ts":
+		return false
+	}
+	return true
+}
+
+// reDeclaredBot matches a crawler that names itself and its operator, as in "(compatible; SomeBot/1.0; +https://example.com/bot)".
+var reDeclaredBot = regexp.MustCompile(`(?:bot|crawler|spider)\b[^()]*https?://`)
+
+// publishedBridgeKeys are the names on the credential bridge list that sites also publish on purpose.
+var publishedBridgeKeys = map[string]bool{
+	"openapi_docs": true, "openapi_redoc": true, "openapi_json": true, "openapi_yaml": true, "swagger_json": true,
+	"swagger_yaml": true, "swagger_ui": true, "api_docs": true, "v3_api_docs": true, "api_docs_prefixed": true,
+	"api_redoc": true, "api_openapi_json": true, "v1_docs": true, "v1_redoc": true, "v1_openapi_json": true,
+	"v1_openapi_yaml": true, "wk_openapi_json": true, "config_json": true, "suffix:/openapi.json": true,
+	"suffix:/openapi.yaml": true, "suffix:/swagger.json": true, "suffix:/redoc": true,
+}
+
+// neverUsedMethods are methods that no browser, API client or WebDAV program sends to a site.
+var neverUsedMethods = map[string]bool{"TRACE": true, "TRACK": true, "DEBUG": true, "CONNECT": true}
+
+// answered reports an answer that shows the requested thing, or that the client's copy is still good.
+func answered(status int) bool {
+	return (status >= 200 && status < 300) || status == 304
+}
+
+// siteDown reports the answers of a proxy whose site does not run. They say nothing about the request.
+func siteDown(status int) bool {
+	return status >= 502 && status <= 504
+}
+
+// guessedWrong reports the answers to a name that does not exist or does not take the request.
+func guessedWrong(status int) bool {
+	return status == 404 || status == 405 || status == 422
+}
+
+// servedTo reports whether the source was shown the page with this canonical path.
+func servedTo(events []longHorizonProbe, canonicalKey uint64) bool {
+	for i := range events {
+		if events[i].field.canonicalKey == canonicalKey && answered(events[i].statusReturned) {
+			return true
+		}
+	}
+	return false
+}
+
+// onlyCrawler reports whether every request came as a GET or HEAD in the name of a crawler. The name is not proof:
+// it only takes the weight off missing pages and off visits to many sites of one server, which is what crawlers do.
+func onlyCrawler(events []longHorizonProbe) bool {
+	for i := range events {
+		if !events[i].crawler {
+			return false
+		}
+	}
+	return len(events) > 0
+}
+
+// isSiteSweep reports a slow run of guessed names on a real site: most of what the source asked for does not exist.
+func isSiteSweep(events []longHorizonProbe) bool {
+	if onlyCrawler(events) {
+		return false
+	}
+	missing := make(map[string]bool)
+	pageMissing := make(map[string]bool)
+	forbidden := make(map[string]bool)
+	served := make(map[string]bool)
+	for i := range events {
+		ev := &events[i]
+		if ev.ordinary {
+			continue
+		}
+		switch status := ev.statusReturned; {
+		case guessedWrong(status) && ev.fromPage:
+			pageMissing[ev.normalizedRoute] = true
+		case guessedWrong(status):
+			missing[ev.normalizedRoute] = true
+		case status == 403:
+			forbidden[ev.normalizedRoute] = true
+		case status >= 200 && status < 400:
+			served[ev.normalizedRoute] = true
+		}
+	}
+	if len(pageMissing) > maxPageErrors {
+		for route := range pageMissing {
+			missing[route] = true
+		}
+	}
+	for route := range missing {
+		// A redirect to https or to the spelling with a slash comes before the 404 answer to the same name.
+		delete(served, route)
+	}
+	guesses := len(missing)
+	for route := range forbidden {
+		if !missing[route] && !served[route] {
+			guesses++
+		}
+	}
+	if guesses < lowAndSlowForbiddenDominance*len(served) {
+		guesses = len(missing)
+	}
+	return guesses >= lowAndSlowMinDistinctRoutes && guesses > len(served)
+}
+
+// isSiteMethodSweep reports a trial of methods on one route of a real site. Applications and WebDAV programs use four and
+// more methods on a route, and the site takes them; a trial is mostly turned down.
+func isSiteMethodSweep(events []longHorizonProbe) bool {
+	byRoute := make(map[string]map[string]bool) // route -> method -> turned down every time
+	for i := range events {
+		ev := &events[i]
+		if ev.normalizedRoute == "" || ev.method == "" || ev.statusReturned == 0 {
+			continue
+		}
+		methods := byRoute[ev.normalizedRoute]
+		if methods == nil {
+			methods = make(map[string]bool)
+			byRoute[ev.normalizedRoute] = methods
+		}
+		refused := isRejectedStatus(ev.statusReturned) || ev.statusReturned == 501
+		note := func(name string) {
+			if before, seen := methods[name]; !seen || before {
+				methods[name] = refused
+			}
+		}
+		note(ev.method)
+		if ev.isWebSocketUpgrade {
+			note("WEBSOCKET")
+		}
+	}
+	for _, methods := range byRoute {
+		if len(methods) < methodMatrixMinMethods {
+			continue
+		}
+		refused := 0
+		for name, down := range methods {
+			if neverUsedMethods[name] {
+				return true
+			}
+			if down {
+				refused++
+			}
+		}
+		if refused >= methodMatrixMinMethods-1 {
+			return true
+		}
+	}
+	return false
+}
+
+// isSiteHostSweep reports guesses of host names. Monitors, crawlers and the owner visit many sites of one server, and the
+// sites answer. A guessed name gets an error or a redirect. A 401 or 5xx answer says that the site is there.
+func isSiteHostSweep(events []longHorizonProbe) bool {
+	if onlyCrawler(events) {
+		return false
+	}
+	unknown := make(map[string]bool)
+	for i := range events {
+		ev := &events[i]
+		if ev.host == "" {
+			continue
+		}
+		switch status := ev.statusReturned; {
+		case answered(status), status == 401, status >= 500:
+			unknown[ev.host] = false
+		case status > 0:
+			if _, known := unknown[ev.host]; !known {
+				unknown[ev.host] = true
+			}
+		}
+	}
+	guessed := 0
+	for _, wrong := range unknown {
+		if wrong {
+			guessed++
+		}
+	}
+	return guessed >= vhostEnumMinHosts
+}
+
+// probesAfterBackoff reports whether a source that slowed down after 429 or 503 answers goes on guessing. A page that was
+// open while the server restarted slows down too, and then goes on polling routes that exist.
+func probesAfterBackoff(events []longHorizonProbe) bool {
+	last := -1
+	for i := range events {
+		if s := events[i].statusReturned; s == 429 || s == 503 {
+			last = i
+		}
+	}
+	rejected, served := make(map[string]bool), make(map[string]bool)
+	signIns := 0
+	for i := last + 1; i < len(events); i++ {
+		ev := &events[i]
+		switch {
+		case ev.ordinary || ev.fromPage:
+		case isRejectedStatus(ev.statusReturned):
+			rejected[ev.normalizedRoute] = true
+			if ev.field.has(fieldSignIn) {
+				signIns++
+			}
+		case answered(ev.statusReturned):
+			served[ev.normalizedRoute] = true
+		}
+	}
+	return (len(rejected) >= adaptiveBackoffMinPostEvents && len(rejected) > len(served)) || signIns >= adaptiveBackoffMinPostEvents
+}
+
+// hasVisited reports whether the source was shown a page of the site other than the one for signing in.
+func hasVisited(events []longHorizonProbe) bool {
+	for i := range events {
+		if ev := &events[i]; answered(ev.statusReturned) && !ev.ordinary && !ev.field.has(fieldSignIn) && !isAuthEndpointRoute(ev.normalizedRoute) {
+			return true
+		}
+	}
+	return false
+}
+
+// signInResult is what an access log tells about a sent sign-in form.
+type signInResult uint8
+
+const (
+	signInNone signInResult = iota
+	signInFailed
+	signInAccepted
+)
+
+// siteSignIn reads the result of a sign-in from its status. WordPress answers 200 with the form again when the password is
+// wrong, and redirects when it is right.
+func siteSignIn(method, route string, status int, p fieldProbe) signInResult {
+	if method != "POST" || !(p.has(fieldSignIn) || isAuthEndpointRoute(route)) {
+		return signInNone
+	}
+	wordpress := strings.HasSuffix(route, "/wp-login.php")
+	switch {
+	case status == 401, status == 403, status == 422, status == 429, wordpress && status == 200,
+		status == 400 && p.has(fieldSignIn): // a token endpoint answers 400 to an app whose token ran out
+		return signInFailed
+	case status >= 200 && status < 400:
+		return signInAccepted
+	}
+	return signInNone
+}
+
+// isSitePasswordGuessing reports a source whose sign-ins fail, in the short window or slowly over the long one. An address that
+// many people share has failures too, among more sign-ins that work.
+func isSitePasswordGuessing(failed, accepted int, events []longHorizonProbe) bool {
+	if failed >= guessingMinFailures && failed > accepted {
+		return true
+	}
+	failed, accepted = 0, 0
+	for i := range events {
+		switch events[i].signIn {
+		case signInFailed:
+			failed++
+		case signInAccepted:
+			accepted++
+		}
+	}
+	return failed >= guessingMinSlowFailures && failed > authRunFailureFactor*accepted
+}

@@ -232,7 +232,7 @@ func InferenceRequestFrom(ctx context.Context) *InferenceRequest {
 	return ir
 }
 
-// AttachInference lets h answer callback requests under /canary/<sub>/<token>/v1/ that carry an active LLM
+// AttachInference lets h answer callback requests under /relay/<kind>/<token>/v1/ that carry an active LLM
 // decoy key, so decoys planted with the callback URL are answered too. Call it before the receiver serves.
 func (r *Receiver) AttachInference(h http.Handler) {
 	r.inference = h
@@ -244,7 +244,7 @@ func (r *Receiver) serveInference(w http.ResponseWriter, req *http.Request) bool
 	if r.inference == nil {
 		return false
 	}
-	rest, ok := strings.CutPrefix(req.URL.Path, "/canary/")
+	rest, ok := CutCallbackPath(req.URL.Path)
 	if !ok {
 		return false
 	}

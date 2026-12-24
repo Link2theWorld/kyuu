@@ -1436,12 +1436,13 @@ func (p *V4DeceptionProvider) PlanDeception(ctx context.Context, req agents.Dece
 		}
 		hmacRef = strings.TrimSpace(p.Config.Serve.CanaryHMACVaultRef)
 	}
-	if cbURL == "" {
-		cbURL = "https://kyuu-canary.workers.dev"
-	}
 	res := agents.DeceptionPlanResult{
 		Candidates: candidates,
 		Proposals:  decoyProposalsFromCandidates(candidates, cbURL),
+	}
+	if cbURL == "" {
+		res.PlanError = "decoys need an address that receives their requests: set serve.canary_callback_url"
+		return res, nil
 	}
 
 	reg := core.NewRegistry()
