@@ -1,6 +1,7 @@
 package nday
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -26,6 +29,7 @@ type IntelDB struct {
 	dir     string
 	syncDir string
 	vulns   []osvVulnerability
+	byName  map[string][]int // indexes of vulns by the comparable name of a package
 	kev     map[string]kevRecord
 	epss    map[string]float64
 
@@ -42,6 +46,7 @@ type osvBundle struct {
 type osvVulnerability struct {
 	ID       string   `json:"id"`
 	Aliases  []string `json:"aliases"`
+	Upstream []string `json:"upstream,omitempty"` // the CVEs a distribution's advisory is about
 	Summary  string   `json:"summary"`
 	Details  string   `json:"details"`
 	Severity []struct {
@@ -193,6 +198,15 @@ func (db *IntelDB) reloadFromDiskLocked() error {
 	}
 
 	db.vulns = vulns
+	db.byName = map[string][]int{}
+	for i, v := range vulns {
+		for _, a := range v.Affected {
+			name := comparableName(a.Package.Name)
+			if at := db.byName[name]; len(at) == 0 || at[len(at)-1] != i {
+				db.byName[name] = append(at, i)
+			}
+		}
+	}
 	db.kev = kevMap
 	db.epss = epssMap
 	db.seedGeneratedAt = seedGenerated
@@ -320,162 +334,286 @@ func (db *IntelDB) EPSS(cveID string) float64 {
 	return db.epss[strings.ToUpper(strings.TrimSpace(cveID))]
 }
 
-// MatchPackage returns all active (unpatched) vulnerabilities affecting package name/source at installedVersion in ecosystem.
-// Distro security backports (such as Debian 12 openssh-server 1:9.2p1-2+deb12u3 and nginx 1.22.1-9+deb12u1)
-// are accurately recognized as patched and suppressed.
-func (db *IntelDB) MatchPackage(ecosystem, name, source, installedVersion string) []core.VulnIntel {
-	active, _ := db.InspectPackage(ecosystem, name, source, installedVersion)
+// Package is an installed package in the names of the advisories. Distributions publish most advisories for the
+// source package, with its version.
+type Package struct {
+	Ecosystem     string
+	Name          string
+	Version       string
+	Source        string // source package
+	SourceVersion string // its version, when it is not Version
+	Module        string // module stream the rpm belongs to, "nginx:1.26"
+}
+
+// MatchPackage returns the known holes in p, one for each CVE. FixedVersion is empty when the publisher of the
+// advisory has no fixed version yet.
+func (db *IntelDB) MatchPackage(p Package) []core.VulnIntel {
+	active, _ := db.InspectPackage(p)
 	return active
 }
 
-// InspectPackage evaluates a package against the vulnerability DB and returns both:
-//  1. active: vulnerabilities affecting installedVersion
-//  2. backportSuppressed: vulnerabilities whose upstream base version appears older than upstream_fixed,
-//     but which are already fixed in installedVersion via a distro security backport.
-func (db *IntelDB) InspectPackage(ecosystem, name, source, installedVersion string) (active []core.VulnIntel, backportSuppressed []core.VulnIntel) {
-	if db == nil || strings.TrimSpace(name) == "" || strings.TrimSpace(installedVersion) == "" {
+// InspectPackage returns the holes in p, and those that p has fixed with a patch of its distribution while the
+// version number of the program stayed below the one of the fix.
+func (db *IntelDB) InspectPackage(p Package) (active, backported []core.VulnIntel) {
+	if db == nil || strings.TrimSpace(p.Name) == "" || strings.TrimSpace(p.Version) == "" {
 		return nil, nil
 	}
 	db.mu.RLock()
 	defer db.mu.RUnlock()
 
-	pkgName := strings.TrimSpace(name)
-	srcName := strings.TrimSpace(source)
-	eco := strings.TrimSpace(ecosystem)
-	instVer := strings.TrimSpace(installedVersion)
-
-	seenActiveCVE := make(map[string]bool)
-	seenSuppressedCVE := make(map[string]bool)
-
-	for _, vuln := range db.vulns {
-		matchedAff := selectMatchingAffected(vuln.Affected, eco, pkgName, srcName)
-		if len(matchedAff) == 0 {
-			continue
-		}
-
-		isVuln := false
-		isBackportPatched := false
-		var fixedVer string
-
-		for _, aff := range matchedAff {
-			vulnHit, fixedCandidate, patchedByDistro := evaluateAffectedVersion(aff, eco, instVer)
-			if vulnHit {
-				isVuln = true
-				if fixedVer == "" && fixedCandidate != "" {
-					fixedVer = fixedCandidate
-				}
+	type verdict struct {
+		core.VulnIntel
+		scope int // number of holes that the record is about
+	}
+	known := map[string]verdict{}
+	var order []string
+	for _, vuln := range db.about(p) {
+		affected, patched := false, false
+		installed, fixed := "", ""
+		for _, m := range p.affectedBy(vuln) {
+			hit, version, byDistro := evaluateAffectedVersion(m.entry, p.Ecosystem, m.installed)
+			if hit {
+				affected, installed, fixed = true, m.installed, version
 				break
 			}
-			if patchedByDistro {
-				isBackportPatched = true
-				if fixedVer == "" && fixedCandidate != "" {
-					fixedVer = fixedCandidate
-				}
+			if byDistro && !patched {
+				patched, installed, fixed = true, m.installed, version
 			}
 		}
-
-		cveID := resolveCVE(vuln)
-		dedupKey := cveID
-		if dedupKey == "" {
-			dedupKey = vuln.ID
+		if !affected && !patched {
+			continue
 		}
-
-		if isVuln {
-			if seenActiveCVE[dedupKey] {
-				continue
+		ids := vuln.holes()
+		for _, id := range ids {
+			v := verdict{db.buildVulnIntel(vuln, id, p, fixed, !affected), len(ids)}
+			v.InstalledVersion = installed
+			old, seen := known[id]
+			if !seen {
+				order = append(order, id)
 			}
-			seenActiveCVE[dedupKey] = true
-			active = append(active, db.buildVulnIntel(vuln, cveID, pkgName, eco, instVer, fixedVer, false))
-		} else if isBackportPatched {
-			if seenSuppressedCVE[dedupKey] {
-				continue
+			// A collective advisory repeats a hole with the version that fixes all of its holes: the record that is
+			// about fewer knows better. Among equals the last fix counts, the ones before were not complete.
+			if !seen || v.scope < old.scope || v.scope == old.scope &&
+				(old.DistroBackported && !v.DistroBackported || old.DistroBackported == v.DistroBackported &&
+					CompareEcosystemVersions(p.Ecosystem, "ECOSYSTEM", old.FixedVersion, v.FixedVersion) < 0) {
+				known[id] = v
 			}
-			seenSuppressedCVE[dedupKey] = true
-			backportSuppressed = append(backportSuppressed, db.buildVulnIntel(vuln, cveID, pkgName, eco, instVer, fixedVer, true))
 		}
 	}
-	return active, backportSuppressed
+	for _, id := range order {
+		if v := known[id].VulnIntel; v.DistroBackported {
+			backported = append(backported, v)
+		} else {
+			active = append(active, v)
+		}
+	}
+	return active, backported
 }
 
-// selectMatchingAffected prefers exact distro/ecosystem package advisories over generic upstream ranges,
-// preventing generic upstream version checks from overriding distro security backports.
-func selectMatchingAffected(affected []osvAffected, ecosystem, pkgName, srcName string) []osvAffected {
-	// 1. Exact ecosystem + binary package name
-	var exactPkg []osvAffected
-	for _, a := range affected {
-		if ecosystemsMatch(a.Package.Ecosystem, ecosystem) && packageNamesMatch(a.Package.Ecosystem, a.Package.Name, pkgName) {
-			exactPkg = append(exactPkg, a)
-		}
-	}
-	if len(exactPkg) > 0 {
-		return exactPkg
-	}
-
-	// 2. Exact ecosystem + source package name (for Debian/Ubuntu/Alpine split binary packages like openssh-server -> openssh)
-	if srcName != "" && !strings.EqualFold(srcName, pkgName) {
-		var exactSrc []osvAffected
-		for _, a := range affected {
-			if ecosystemsMatch(a.Package.Ecosystem, ecosystem) && packageNamesMatch(a.Package.Ecosystem, a.Package.Name, srcName) {
-				exactSrc = append(exactSrc, a)
+// Summarize returns the worst of the holes in p with the version that ends all of them, and the IDs of the holes, the
+// worst first. The order does not depend on EPSS, which changes every day.
+func (db *IntelDB) Summarize(p Package, holes []core.VulnIntel) (worst core.VulnIntel, ids []string) {
+	holes = slices.Clone(holes)
+	slices.SortStableFunc(holes, func(a, b core.VulnIntel) int {
+		return cmp.Or(btoi(b.KEV)-btoi(a.KEV), cmp.Compare(b.CVSS, a.CVSS), strings.Compare(holeID(a), holeID(b)))
+	})
+	highest := func(holes []core.VulnIntel, fixed string) string {
+		for _, v := range holes {
+			if v.FixedVersion != "" && (fixed == "" || CompareEcosystemVersions(p.Ecosystem, "ECOSYSTEM", v.FixedVersion, fixed) > 0) {
+				fixed = v.FixedVersion
 			}
 		}
-		if len(exactSrc) > 0 {
-			return exactSrc
-		}
+		return fixed
 	}
-
-	// 3. Fallback to "generic" ecosystem ONLY when no distro-specific advisory exists for this ecosystem.
-	var genericMatches []osvAffected
-	for _, a := range affected {
-		if strings.EqualFold(strings.TrimSpace(a.Package.Ecosystem), "generic") && packageNamesMatch("generic", a.Package.Name, pkgName) {
-			genericMatches = append(genericMatches, a)
+	worst = holes[0]
+	worst.FixedVersion = highest(holes, "")
+	// That version can have holes of its own, which came into the program after the installed one.
+	for worst.FixedVersion != "" {
+		p.Version, p.SourceVersion = worst.FixedVersion, ""
+		next := highest(db.MatchPackage(p), worst.FixedVersion)
+		if next == worst.FixedVersion {
+			break
 		}
+		worst.FixedVersion = next
 	}
-	return genericMatches
+	for _, v := range holes {
+		ids = append(ids, holeID(v))
+	}
+	return worst, ids
 }
 
+// holes returns the CVEs that the record is about, or its own ID when it names none.
+func (v osvVulnerability) holes() []string {
+	var out []string
+	for _, id := range append([]string{v.DatabaseSpecific.CVE, v.ID}, append(v.Aliases, v.Upstream...)...) {
+		id = strings.ToUpper(strings.TrimSpace(id))
+		if strings.HasPrefix(id, "CVE-") && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	if len(out) == 0 {
+		return []string{v.ID}
+	}
+	return out
+}
+
+// about returns the records that name p or its source package, in the order in which they were loaded.
+func (db *IntelDB) about(p Package) []osvVulnerability {
+	at := slices.Clone(db.byName[comparableName(p.Name)])
+	if p.Source != "" && p.Source != p.Name {
+		at = append(at, db.byName[comparableName(p.Source)]...)
+	}
+	slices.Sort(at)
+	var out []osvVulnerability
+	for _, i := range slices.Compact(at) {
+		out = append(out, db.vulns[i])
+	}
+	return out
+}
+
+// affectedEntry is an entry of an advisory that applies to a package, and the installed version to compare.
+type affectedEntry struct {
+	entry     osvAffected
+	installed string
+}
+
+// affectedBy returns the entries of an advisory that apply to p: those for its binary package, else those for its
+// source package. The range of the upstream program counts only when the distribution has no entry of its own,
+// because the distribution fixes holes without a new version number.
+func (p Package) affectedBy(v osvVulnerability) []affectedEntry {
+	var binary, source, generic []affectedEntry
+	stream := v.moduleStream()
+	for _, a := range v.Affected {
+		eco, name := a.Package.Ecosystem, a.Package.Name
+		if strings.EqualFold(strings.TrimSpace(eco), "generic") {
+			if packageNamesMatch(eco, name, p.Name) {
+				generic = append(generic, affectedEntry{a, p.Version})
+			}
+			continue
+		}
+		// Rocky Linux lists the packages that its interest groups build for themselves under the same names.
+		if !ecosystemsMatch(eco, p.Ecosystem) || strings.Contains(a.Package.PURL, "-sig-") || !p.sameModule(a, stream) {
+			continue
+		}
+		if packageNamesMatch(eco, name, p.Name) && !strings.Contains(a.Package.PURL, "arch=source") {
+			binary = append(binary, affectedEntry{a, p.Version})
+		}
+		if packageNamesMatch(eco, name, cmp.Or(p.Source, p.Name)) {
+			source = append(source, affectedEntry{a, p.sourceVersion(a.firstFix())})
+		}
+	}
+	for _, entries := range [][]affectedEntry{binary, source, generic} {
+		if len(entries) > 0 {
+			return entries
+		}
+	}
+	return nil
+}
+
+// sourceVersion is the version to compare with the one in an advisory for the source package. The file name of a
+// source rpm has no epoch: it is the one of a binary package with the same version, else that of the advisory.
+func (p Package) sourceVersion(fixed string) string {
+	if p.SourceVersion == "" {
+		return p.Version
+	}
+	if packageFormat(p.Ecosystem) == "rpm" {
+		if _, version, ok := strings.Cut(p.Version, ":"); ok && version == p.SourceVersion {
+			return p.Version
+		}
+		if epoch, _, ok := strings.Cut(fixed, ":"); ok {
+			return epoch + ":" + p.SourceVersion
+		}
+	}
+	return p.SourceVersion
+}
+
+// firstFix returns the first fixed version that the entry names.
+func (a osvAffected) firstFix() string {
+	for _, r := range a.Ranges {
+		for _, e := range r.Events {
+			if e.Fixed != "" {
+				return e.Fixed
+			}
+		}
+	}
+	return ""
+}
+
+// moduleVersion matches the release of an rpm that was built for a module.
+var moduleVersion = regexp.MustCompile(`\.module[+_]el`)
+
+// advisoryStream matches the module stream in "Important: nginx:1.26 security update".
+var advisoryStream = regexp.MustCompile(`^\w+: ([\w.-]+:[\w.-]+) `)
+
+// moduleStream returns the module stream that an advisory of a Red Hat family distribution is about, or "".
+func (v osvVulnerability) moduleStream() string {
+	if m := advisoryStream.FindStringSubmatch(v.Summary); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// sameModule reports whether a and p come from the same module stream, or both from none. The packages of another
+// stream have higher version numbers, but they are no update for p.
+func (p Package) sameModule(a osvAffected, stream string) bool {
+	fixed := a.firstFix()
+	if fixed == "" {
+		return true
+	}
+	modular := moduleVersion.MatchString(p.Version)
+	if modular != moduleVersion.MatchString(fixed) {
+		return false
+	}
+	return !modular || stream == "" || p.Module == "" || stream == p.Module
+}
+
+// ecosystemsMatch reports whether an advisory for advEco covers a host of targetEco. OSV adds to the name of a
+// system what its publisher adds: Ubuntu:22.04:LTS, Red Hat:enterprise_linux:9::baseos. Ubuntu:Pro is another
+// source of packages with versions of its own.
 func ecosystemsMatch(advEco, targetEco string) bool {
 	a := strings.ToLower(strings.TrimSpace(advEco))
 	t := strings.ToLower(strings.TrimSpace(targetEco))
 	if a == "" || t == "" {
 		return false
 	}
-	if a == t {
-		return true
+	switch system, _, _ := strings.Cut(a, ":"); system {
+	case "ubuntu":
+		a, t = strings.TrimSuffix(a, ":lts"), strings.TrimSuffix(t, ":lts")
+	case "alpine":
+		a, t = strings.Replace(a, ":v", ":", 1), strings.Replace(t, ":v", ":", 1)
+	case "red hat":
+		if rest, ok := strings.CutPrefix(a, "red hat:enterprise_linux:"); ok {
+			major := strings.FieldsFunc(rest, func(r rune) bool { return r == ':' || r == '.' })
+			return len(major) > 0 && t == "red hat:"+major[0]
+		}
 	}
-	// Normalize Alpine:3.20 vs Alpine:v3.20
-	if strings.HasPrefix(a, "alpine:") && strings.HasPrefix(t, "alpine:") {
-		av := strings.TrimPrefix(strings.TrimPrefix(a, "alpine:"), "v")
-		tv := strings.TrimPrefix(strings.TrimPrefix(t, "alpine:"), "v")
-		return av == tv
-	}
-	return false
+	return a == t
 }
 
 func packageNamesMatch(ecosystem, a, b string) bool {
-	if strings.EqualFold(ecosystem, "PyPI") {
-		na := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(a), "_", "-"))
-		nb := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(b), "_", "-"))
-		return na == nb
-	}
 	if strings.EqualFold(ecosystem, "Go") {
 		return strings.TrimSpace(a) == strings.TrimSpace(b)
+	}
+	if strings.EqualFold(ecosystem, "PyPI") {
+		return comparableName(a) == comparableName(b)
 	}
 	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
 }
 
+// comparableName is the form in which PyPI compares names. Names that differ in it differ in every ecosystem.
+func comparableName(name string) string {
+	return strings.ToLower(strings.NewReplacer("_", "-", ".", "-").Replace(strings.TrimSpace(name)))
+}
+
+// evaluateAffectedVersion reports whether installedVer is affected and the version that fixes it, or that the
+// distribution has fixed it.
 func evaluateAffectedVersion(aff osvAffected, targetEco, installedVer string) (vulnerable bool, fixedVersion string, backportPatched bool) {
 	effEco := aff.Package.Ecosystem
 	if effEco == "" || strings.EqualFold(effEco, "generic") {
 		effEco = targetEco
 	}
 
-	for _, ver := range aff.Versions {
-		if CompareEcosystemVersions(effEco, "ECOSYSTEM", installedVer, ver) == 0 {
-			return true, "", false
-		}
-	}
-
+	nextFix := "" // the lowest fixed version above the installed one, for a version that only the list names
 	for _, rng := range aff.Ranges {
 		// GIT ranges hold commit hashes, which cannot be compared with installed package versions.
 		if strings.EqualFold(strings.TrimSpace(rng.Type), "GIT") {
@@ -493,11 +631,13 @@ func evaluateAffectedVersion(aff osvAffected, targetEco, installedVer string) (v
 			}
 			if ev.Fixed != "" {
 				curFixed = ev.Fixed
-				if inRange {
-					if CompareEcosystemVersions(effEco, rng.Type, installedVer, ev.Fixed) >= 0 {
-						inRange = false
-						reachedFixed = true
+				if CompareEcosystemVersions(effEco, rng.Type, installedVer, ev.Fixed) < 0 {
+					if nextFix == "" || CompareEcosystemVersions(effEco, rng.Type, ev.Fixed, nextFix) < 0 {
+						nextFix = ev.Fixed
 					}
+				} else if inRange {
+					inRange = false
+					reachedFixed = true
 				}
 			}
 			if ev.LastAffected != "" && inRange {
@@ -508,10 +648,10 @@ func evaluateAffectedVersion(aff osvAffected, targetEco, installedVer string) (v
 		}
 
 		if inRange {
-			return true, curFixed, false
+			return true, nextFix, false
 		}
 		if reachedFixed {
-			if aff.EcosystemSpecific.DistroBackport || isDistroEcosystem(effEco) {
+			if aff.EcosystemSpecific.DistroBackport || packageFormat(effEco) != "" {
 				backportPatched = true
 				if fixedVersion == "" {
 					fixedVersion = curFixed
@@ -520,80 +660,54 @@ func evaluateAffectedVersion(aff osvAffected, targetEco, installedVer string) (v
 		}
 	}
 
+	for _, ver := range aff.Versions {
+		if CompareEcosystemVersions(effEco, "ECOSYSTEM", installedVer, ver) == 0 {
+			return true, nextFix, false
+		}
+	}
 	return false, fixedVersion, backportPatched
 }
 
-func isDistroEcosystem(eco string) bool {
-	lower := strings.ToLower(strings.TrimSpace(eco))
-	return strings.HasPrefix(lower, "debian") ||
-		strings.HasPrefix(lower, "ubuntu") ||
-		strings.HasPrefix(lower, "alpine") ||
-		strings.HasPrefix(lower, "rocky") ||
-		strings.HasPrefix(lower, "red hat") ||
-		strings.HasPrefix(lower, "rhel")
-}
-
-func resolveCVE(v osvVulnerability) string {
-	if strings.HasPrefix(strings.ToUpper(v.DatabaseSpecific.CVE), "CVE-") {
-		return strings.ToUpper(strings.TrimSpace(v.DatabaseSpecific.CVE))
+// buildVulnIntel describes the hole id, one of those that the record v is about.
+func (db *IntelDB) buildVulnIntel(v osvVulnerability, id string, p Package, fixedVer string, backported bool) core.VulnIntel {
+	cve := ""
+	if strings.HasPrefix(id, "CVE-") {
+		cve = id
 	}
-	if strings.HasPrefix(strings.ToUpper(v.ID), "CVE-") {
-		return strings.ToUpper(strings.TrimSpace(v.ID))
-	}
-	for _, al := range v.Aliases {
-		up := strings.ToUpper(strings.TrimSpace(al))
-		if strings.HasPrefix(up, "CVE-") {
-			return up
-		}
-	}
-	return ""
-}
-
-func (db *IntelDB) buildVulnIntel(v osvVulnerability, cveID, pkgName, eco, installedVer, fixedVer string, backported bool) core.VulnIntel {
-	isKEV := false
-	epssScore := 0.0
-	if cveID != "" {
-		_, isKEV = db.kev[cveID]
-		epssScore = db.epss[cveID]
-	}
-	for _, al := range v.Aliases {
-		up := strings.ToUpper(strings.TrimSpace(al))
-		if !isKEV {
-			if _, ok := db.kev[up]; ok {
-				isKEV = true
-			}
-		}
-		if epssScore == 0 {
-			if s, ok := db.epss[up]; ok {
-				epssScore = s
-			}
-		}
-	}
+	_, isKEV := db.kev[id]
 
 	cvss := v.DatabaseSpecific.CVSSScore
 	if cvss <= 0 && len(v.Severity) > 0 {
 		cvss = estimateCVSSFromVector(v.Severity[0].Score)
 	}
+	if cvss <= 0 {
+		word, _, _ := strings.Cut(v.Summary, ":")
+		cvss = advisorySeverity[word]
+	}
 	impact := parseImpactLevel(v.DatabaseSpecific.Impact, v.Severity, cvss)
 
-	aliases := append([]string(nil), v.Aliases...)
+	aliases := append(append([]string(nil), v.Aliases...), v.Upstream...)
 	sort.Strings(aliases)
 
 	return core.VulnIntel{
 		ID:               v.ID,
-		CVE:              cveID,
-		Aliases:          aliases,
+		CVE:              cve,
+		Aliases:          slices.Compact(aliases),
 		KEV:              isKEV,
-		EPSS:             epssScore,
+		EPSS:             db.epss[id],
 		CVSS:             cvss,
 		Impact:           impact,
-		Package:          pkgName,
-		Ecosystem:        eco,
-		InstalledVersion: installedVer,
+		Package:          p.Name,
+		Ecosystem:        p.Ecosystem,
+		InstalledVersion: p.Version,
 		FixedVersion:     fixedVer,
 		DistroBackported: backported,
 	}
 }
+
+// advisorySeverity maps the word at the start of an advisory of the Red Hat family to the lowest score of its
+// class. AlmaLinux publishes no other severity.
+var advisorySeverity = map[string]float64{"Critical": 9, "Important": 7, "Moderate": 4, "Low": 0.1}
 
 func parseImpactLevel(raw string, sev []struct {
 	Type  string `json:"type"`

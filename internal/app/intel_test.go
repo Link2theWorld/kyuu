@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/nday"
 )
 
 func TestStateIntelDirSharedAcrossTargets(t *testing.T) {
@@ -113,7 +114,7 @@ func TestRunIntelSyncZeroConfigWatchlistOnly(t *testing.T) {
 		t.Fatalf("loadIntelDB: %v", err)
 	}
 	defer cleanup()
-	if hits := db.MatchPackage("PyPI", "open-webui", "", "0.6.0"); len(hits) != 1 || !hits[0].KEV {
+	if hits := db.MatchPackage(nday.Package{Ecosystem: "PyPI", Name: "open-webui", Version: "0.6.0"}); len(hits) != 1 || !hits[0].KEV {
 		t.Fatalf("audits do not see synced intelligence: %+v", hits)
 	}
 }

@@ -1,32 +1,42 @@
 package nday
 
 import (
+	"cmp"
 	"strconv"
 	"strings"
+	"unicode"
 )
+
+// packageFormat returns how the packages of an operating system are versioned: "dpkg", "rpm" or "apk". It is ""
+// for the ecosystems of programming languages.
+func packageFormat(ecosystem string) string {
+	system, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(ecosystem)), ":")
+	switch system {
+	case "debian", "ubuntu":
+		return "dpkg"
+	case "alpine":
+		return "apk"
+	case "rocky linux", "red hat", "almalinux", "centos", "fedora":
+		return "rpm"
+	}
+	return ""
+}
 
 // CompareEcosystemVersions compares two package versions according to the package ecosystem and OSV range type.
 // Returns -1 if a < b, 0 if a == b, and +1 if a > b.
 func CompareEcosystemVersions(ecosystem, rangeType, a, b string) int {
-	eco := strings.ToLower(strings.TrimSpace(ecosystem))
-	switch {
-	case strings.HasPrefix(eco, "debian"), strings.HasPrefix(eco, "ubuntu"):
+	switch packageFormat(ecosystem) {
+	case "dpkg":
 		return CompareDpkgVersions(a, b)
-	case strings.HasPrefix(eco, "alpine"):
+	case "apk":
 		return CompareApkVersions(a, b)
-	case strings.HasPrefix(eco, "rocky"),
-		strings.HasPrefix(eco, "red hat"),
-		strings.HasPrefix(eco, "rhel"),
-		strings.HasPrefix(eco, "centos"),
-		strings.HasPrefix(eco, "almalinux"),
-		strings.HasPrefix(eco, "fedora"):
+	case "rpm":
 		return CompareRPMVersions(a, b)
-	default:
-		if strings.EqualFold(rangeType, "ECOSYSTEM") && (strings.Contains(a, "+deb") || strings.Contains(b, "+deb") || strings.Contains(a, "ubuntu") || strings.Contains(b, "ubuntu")) {
-			return CompareDpkgVersions(a, b)
-		}
-		return CompareSemver(a, b)
 	}
+	if strings.EqualFold(rangeType, "ECOSYSTEM") && (strings.Contains(a, "+deb") || strings.Contains(b, "+deb") || strings.Contains(a, "ubuntu") || strings.Contains(b, "ubuntu")) {
+		return CompareDpkgVersions(a, b)
+	}
+	return CompareSemver(a, b)
 }
 
 // CompareDpkgVersions implements Debian Policy Manual §5.6.12 version comparison
@@ -309,7 +319,84 @@ func splitApkVersion(v string) (base string, suffixRank int, suffixNum, rev stri
 	return rest, suffixRank, suffixNum, rev
 }
 
-// CompareRPMVersions compares RPM EVR strings (`[epoch:]version[-release]`).
+// CompareRPMVersions compares RPM EVR strings (`[epoch:]version[-release]`) the way rpm does. A missing
+// release on either side is not compared.
 func CompareRPMVersions(a, b string) int {
-	return CompareDpkgVersions(a, b)
+	epochA, verA, relA := splitDpkgEVR(strings.TrimSpace(a))
+	epochB, verB, relB := splitDpkgEVR(strings.TrimSpace(b))
+	if epochA != epochB {
+		return cmp.Compare(epochA, epochB)
+	}
+	if c := rpmVerCmp(verA, verB); c != 0 || relA == "" || relB == "" {
+		return c
+	}
+	return rpmVerCmp(relA, relB)
+}
+
+// rpmVerCmp is rpmvercmp: runs of digits and of letters are compared in turn, everything between them
+// only separates. "~" sorts before the end of a version, "^" after it.
+func rpmVerCmp(a, b string) int {
+	separator := func(r rune) bool {
+		return r > unicode.MaxASCII || !isASCIIDigit(byte(r)) && !isASCIILetter(byte(r)) && r != '~' && r != '^'
+	}
+	for {
+		a, b = strings.TrimLeftFunc(a, separator), strings.TrimLeftFunc(b, separator)
+		if a == "" && b == "" {
+			return 0
+		}
+		if ta, tb := strings.HasPrefix(a, "~"), strings.HasPrefix(b, "~"); ta || tb {
+			if ta != tb {
+				return cmp.Compare(btoi(tb), btoi(ta))
+			}
+			a, b = a[1:], b[1:]
+			continue
+		}
+		if ca, cb := strings.HasPrefix(a, "^"), strings.HasPrefix(b, "^"); ca || cb {
+			switch {
+			case ca && cb:
+				a, b = a[1:], b[1:]
+				continue
+			case a == "":
+				return -1
+			case b == "":
+				return 1
+			}
+			return cmp.Compare(btoi(cb), btoi(ca))
+		}
+		if a == "" || b == "" {
+			return cmp.Compare(len(a), len(b))
+		}
+		if isASCIIDigit(a[0]) != isASCIIDigit(b[0]) {
+			return cmp.Compare(btoi(isASCIIDigit(a[0])), btoi(isASCIIDigit(b[0]))) // a number is newer than letters
+		}
+		kind := isASCIILetter
+		if isASCIIDigit(a[0]) {
+			kind = isASCIIDigit
+		}
+		var partA, partB string
+		partA, a = leading(a, kind)
+		partB, b = leading(b, kind)
+		c := strings.Compare(partA, partB)
+		if isASCIIDigit(partA[0]) {
+			c = compareDecimalDigitStrings(partA, partB)
+		}
+		if c != 0 {
+			return c
+		}
+	}
+}
+
+func leading(s string, kind func(byte) bool) (part, rest string) {
+	i := 0
+	for i < len(s) && kind(s[i]) {
+		i++
+	}
+	return s[:i], s[i:]
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

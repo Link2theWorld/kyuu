@@ -109,7 +109,7 @@ func TestSyncOfficialWritesOverlaysIntoSyncDir(t *testing.T) {
 	if err := db.UseSyncDir(syncDir); err != nil {
 		t.Fatalf("UseSyncDir: %v", err)
 	}
-	if got := db.MatchPackage("PyPI", "litellm", "", "1.30.0"); len(got) != 0 {
+	if got := db.MatchPackage(Package{Ecosystem: "PyPI", Name: "litellm", Version: "1.30.0"}); len(got) != 0 {
 		t.Fatalf("seed unexpectedly matched litellm: %+v", got)
 	}
 
@@ -141,11 +141,11 @@ func TestSyncOfficialWritesOverlaysIntoSyncDir(t *testing.T) {
 		}
 	}
 
-	hits := db.MatchPackage("PyPI", "litellm", "", "1.30.0")
+	hits := db.MatchPackage(Package{Ecosystem: "PyPI", Name: "litellm", Version: "1.30.0"})
 	if len(hits) != 1 || hits[0].CVE != "CVE-2099-0001" || !hits[0].KEV || hits[0].EPSS != 0.42 || hits[0].FixedVersion != "1.40.0" {
 		t.Fatalf("synced advisory not applied: %+v", hits)
 	}
-	if fixed := db.MatchPackage("PyPI", "litellm", "", "1.40.0"); len(fixed) != 0 {
+	if fixed := db.MatchPackage(Package{Ecosystem: "PyPI", Name: "litellm", Version: "1.40.0"}); len(fixed) != 0 {
 		t.Fatalf("fixed version still matched (GIT range must be ignored): %+v", fixed)
 	}
 
@@ -171,7 +171,7 @@ func TestSyncOfficialWritesOverlaysIntoSyncDir(t *testing.T) {
 	if err := db2.UseSyncDir(syncDir); err != nil {
 		t.Fatalf("UseSyncDir reload: %v", err)
 	}
-	if got := db2.MatchPackage("PyPI", "litellm", "", "1.30.0"); len(got) != 1 {
+	if got := db2.MatchPackage(Package{Ecosystem: "PyPI", Name: "litellm", Version: "1.30.0"}); len(got) != 1 {
 		t.Fatalf("synced overlay not persisted: %+v", got)
 	}
 }

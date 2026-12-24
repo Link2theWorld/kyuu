@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -634,8 +635,9 @@ func matchesAskClause(f core.Finding, cl AskClause) bool {
 			return false
 		}
 		cveMatch := false
+		others := strings.Fields(strings.Trim(fmt.Sprint(f.Evidence["holes"]), "[]"))
 		for _, want := range cl.CVEs {
-			if strings.EqualFold(f.Vuln.CVE, want) || strings.EqualFold(f.Vuln.ID, want) || containsCI(f.Vuln.Aliases, want) {
+			if strings.EqualFold(f.Vuln.CVE, want) || strings.EqualFold(f.Vuln.ID, want) || containsCI(f.Vuln.Aliases, want) || containsCI(others, want) {
 				cveMatch = true
 				break
 			}

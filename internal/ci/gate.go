@@ -516,58 +516,54 @@ func evaluateFileDependencies(relPath string, raw []byte, intelDB *nday.IntelDB,
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 
 	for _, dep := range deps {
-		vulns := intelDB.MatchPackage(dep.Ecosystem, dep.Package, "", dep.Version)
-		if len(vulns) == 0 && strings.EqualFold(dep.Ecosystem, "Docker") && strings.Contains(dep.Package, "/") {
-			vulns = intelDB.MatchPackage(dep.Ecosystem, filepath.Base(dep.Package), "", dep.Version)
+		pkg := nday.Package{Ecosystem: dep.Ecosystem, Name: dep.Package, Version: dep.Version}
+		holes := intelDB.MatchPackage(pkg)
+		if len(holes) == 0 && strings.EqualFold(dep.Ecosystem, "Docker") && strings.Contains(dep.Package, "/") {
+			pkg.Name = filepath.Base(dep.Package)
+			holes = intelDB.MatchPackage(pkg)
 		}
-		for _, v := range vulns {
-			vi := v
-			sev := severityForVuln(vi)
-			cveLabel := firstNonEmptyStr(vi.CVE, vi.ID)
-			lineNo := findLineContaining(lines, dep.Package)
-			title := ui.TruncateTitle(fmt.Sprintf("%s %s · %s", dep.Package, dep.Version, cveLabel), 72)
-
-			var cmds []string
-			if vi.FixedVersion != "" {
-				cmds = []string{upgradeCommandForEcosystem(dep.Ecosystem, dep.Package, vi.FixedVersion, relPath)}
-			}
-			f := core.Finding{
-				RuleID:   RuleCIVulnerableDependency,
-				Module:   ModuleID,
-				Title:    title,
-				Severity: sev,
-				Impact:   vi.Impact,
-				Asset: core.Asset{
-					Type:     "dependency",
-					ID:       fmt.Sprintf("repo:%s:%s", relPath, dep.Package),
-					Name:     dep.Package,
-					Location: relPath,
-					Scope:    core.AssetScopeRepo,
-				},
-				Reachability: core.Reachability{Level: core.ReachUnknown},
-				Vuln:         &vi,
-				Explanation:  fmt.Sprintf("Dependency %s %s in %s matches %s", dep.Package, dep.Version, relPath, cveLabel),
-				Remediation: core.RemediationPlan{
-					TemplateID: remediation.TemplateNDAY02UpgradeDependency,
-					Commands:   cmds,
-				},
-				Status:      core.StatusNew,
-				FirstSeenAt: now,
-				LastSeenAt:  now,
-			}
-			f.SetEvidence(map[string]any{
-				"manifest_path":     relPath,
-				"line":              lineNo,
-				"ecosystem":         dep.Ecosystem,
-				"package":           dep.Package,
-				"installed_version": dep.Version,
-				"fixed_version":     vi.FixedVersion,
-				"cve":               cveLabel,
-				"kev":               vi.KEV,
-			})
-			f.EnsureFingerprint(fmt.Sprintf("%s:%s:%s:%s", relPath, dep.Package, dep.Version, cveLabel))
-			out = append(out, f)
+		if len(holes) == 0 {
+			continue
 		}
+		vi, ids := intelDB.Summarize(pkg, holes)
+		cveLabel := firstNonEmptyStr(vi.CVE, vi.ID)
+		others := ""
+		if len(ids) > 1 {
+			others = fmt.Sprintf(" +%d", len(ids)-1)
+		}
+		f := core.Finding{
+			RuleID:   RuleCIVulnerableDependency,
+			Module:   ModuleID,
+			Title:    ui.TruncateTitle(fmt.Sprintf("%s %s · %s%s", dep.Package, dep.Version, cveLabel, others), 72),
+			Severity: severityForVuln(vi),
+			Impact:   vi.Impact,
+			Asset: core.Asset{
+				Type:     "dependency",
+				ID:       fmt.Sprintf("repo:%s:%s", relPath, dep.Package),
+				Name:     dep.Package,
+				Location: relPath,
+				Scope:    core.AssetScopeRepo,
+			},
+			Reachability: core.Reachability{Level: core.ReachUnknown},
+			Vuln:         &vi,
+			Explanation:  fmt.Sprintf("Dependency %s %s in %s matches %s", dep.Package, dep.Version, relPath, strings.Join(ids, ", ")),
+			Status:       core.StatusNew,
+			FirstSeenAt:  now,
+			LastSeenAt:   now,
+		}
+		f.SetEvidence(map[string]any{
+			"manifest_path":     relPath,
+			"line":              findLineContaining(lines, dep.Package),
+			"ecosystem":         dep.Ecosystem,
+			"package":           dep.Package,
+			"installed_version": dep.Version,
+			"fixed_version":     vi.FixedVersion,
+			"cve":               cveLabel,
+			"holes":             ids,
+			"kev":               vi.KEV,
+		})
+		f.EnsureFingerprint(fmt.Sprintf("%s:%s:%s:%s", relPath, dep.Package, dep.Version, cveLabel))
+		out = append(out, f)
 	}
 	return out
 }
@@ -583,23 +579,6 @@ func severityForVuln(v core.VulnIntel) core.RiskLevel {
 		return core.RiskMedium
 	}
 	return core.RiskLow
-}
-
-func upgradeCommandForEcosystem(eco, pkg, fixedVer, manifestPath string) string {
-	switch strings.ToLower(strings.TrimSpace(eco)) {
-	case "go":
-		v := fixedVer
-		if !strings.HasPrefix(v, "v") {
-			v = "v" + v
-		}
-		return fmt.Sprintf("go get %s@%s && go mod tidy", pkg, v)
-	case "npm":
-		return fmt.Sprintf("npm install %s@%s", pkg, fixedVer)
-	case "pypi":
-		return fmt.Sprintf("pip install '%s>=%s'", pkg, fixedVer)
-	default:
-		return fmt.Sprintf("Update %s to %s in %s", pkg, fixedVer, manifestPath)
-	}
 }
 
 func evaluateFileContainers(relPath string, raw []byte, failOnRoot bool, now time.Time) []core.Finding {
