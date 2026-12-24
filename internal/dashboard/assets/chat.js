@@ -64,7 +64,8 @@ export function createChat({ api, icon, mark, copy, alertById, when, reason, onC
   };
   async function send(text, topic, chatID) {
     await show(api('chats', { text, topic, lang: document.documentElement.lang, chat_id: chatID }));
-    await loadList();
+    // The message is sent even when the list does not load. The next chat event loads it again.
+    await loadList().catch(() => {});
   }
   c.waiting = () => list.filter(asking).length;
   // Actions that wait outside every chat. The Protection page lists them.
@@ -82,10 +83,11 @@ export function createChat({ api, icon, mark, copy, alertById, when, reason, onC
     return send(alert ? `${alert.host} · ${copy(alert).title}` : intr ? t('cIntrAsk', { host: intr.host }) : t('q4'), topic);
   };
   c.send = async () => {
-    const text = c.draft.trim();
-    if (!text || current.running) return;
-    await send(text, '', current.id);
-    c.draft = '';
+    const sent = c.draft;
+    if (!sent.trim() || current.running) return;
+    await send(sent.trim(), '', current.id);
+    // The person can type during the wait. Only what was sent leaves the draft.
+    if (c.draft.startsWith(sent)) c.draft = c.draft.slice(sent.length);
   };
   // Returns true when the page has something new to draw, false when the server refused, and nothing
   // when the click was for another page.

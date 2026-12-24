@@ -275,6 +275,48 @@ const browserChecks = `
       check(document.activeElement === get("[data-theme-toggle]"), "a button in the header lost the focus");
       window.fetch = network;
       await refresh();
+
+      // Text typed while a message is on its way stays in the box, and the caret stays in the text.
+      let deliver;
+      window.fetch = (path, request) => (request ? new Promise((done) => { deliver = done; }).then(() => network(path, request)) : network(path, request));
+      const type = (text, caret) => {
+        typing.value = text;
+        typing.setSelectionRange(caret, caret);
+        typing.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      for (const [name, press] of [
+        ["click", () => get("[data-send]").click()],
+        ["enter", () => typing.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))],
+      ]) {
+        type(name, name.length);
+        press();
+        type(name + " and more", name.length + 4);
+        deliver();
+        await until(() => get("#log .me").textContent === name, "slow message by " + name);
+        check(get("#saybox").value === " and more", "draft after " + name + ": " + get("#saybox").value);
+        check(get("#saybox").selectionStart === 4, "caret after " + name + ": " + get("#saybox").selectionStart);
+        check(get("#saybox") === typing && document.activeElement === typing, "the text box was replaced after " + name);
+        check($("tip").hidden, "the refusal is still shown after " + name);
+      }
+      // A change to the box breaks off an IME, so the sent text leaves when the IME is done.
+      const compose = (kind) => typing.dispatchEvent(new CompositionEvent(kind, { bubbles: true }));
+      type("sent", 4);
+      get("[data-send]").click();
+      compose("compositionstart");
+      type("sent ni", 7);
+      deliver();
+      await until(() => get("#log .me").textContent === "sent", "slow message during a composition");
+      check(typing.value === "sent ni", "the text box changed during a composition: " + typing.value);
+      type("sent 你", 6);
+      check(chat.draft === " 你", "draft during a composition: " + chat.draft);
+      compose("compositionend");
+      await until(() => typing.value === " 你", "the sent text to leave the box");
+      check(chat.draft === " 你" && typing.selectionStart === 2, "draft after a composition: " + chat.draft + " " + typing.selectionStart);
+      window.fetch = network;
+      get('[data-menu="engine"]').click();
+      get("[data-send]").click();
+      await until(() => get("#log .me").textContent === "你", "message with an open menu");
+      check(!get(".menu") && get("#saybox").value === "", "a send left the menu or the text");
       await visit("intrusions");
       get('[data-step="0"]').click();
       await until(() => get('[data-step="0"]').ariaPressed === "true", "step");

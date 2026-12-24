@@ -411,6 +411,9 @@ function render() {
   side();
   topBar();
   put($('page'), VIEWS[ui.page]());
+  // The text box is new and holds the draft.
+  composing = false;
+  stale = 0;
   for (const el of document.querySelectorAll('[data-h]')) el.style.height = `${el.dataset.h}%`;
   for (const el of document.querySelectorAll('[data-w]')) el.style.width = `${el.dataset.w}%`;
   for (const el of document.querySelectorAll('[data-grow]')) el.style.flexGrow = el.dataset.grow;
@@ -427,6 +430,25 @@ function repaint() {
     return;
   }
   keepFocus(render);
+}
+let composing = false; // an IME is at work in the text box
+let stale = 0; // length of the sent text that is still at the start of the text box
+// Redraws after a send. The text box stays, with its caret and any IME input, and loses only the text that was sent.
+function drawSent() {
+  repaint();
+  const box = $('saybox');
+  if (!box) return;
+  stale = Math.max(0, box.value.length - chat.draft.length);
+  dropStale();
+  box.focus();
+  chat.toEnd($);
+  $('tip').hidden = true;
+}
+// A change to the text box breaks off what an IME is composing, so the sent text waits for the end of that.
+function dropStale() {
+  if (composing || !stale) return;
+  $('saybox').setRangeText('', 0, stale);
+  stale = 0;
 }
 function keepFocus(work, from = document.activeElement?.closest('button')) {
   const again = from && Object.entries(from.dataset).find(([n]) => n !== 'tip');
@@ -471,8 +493,8 @@ document.addEventListener('click', async (e) => {
     const drawn = await chat.click(k, (work) => act(b, work));
     if (drawn === false) return;
     if (drawn && ('send' in k || k.ask)) {
-      render();
-      $('saybox')?.focus();
+      if (wasOpen) render();
+      drawSent();
       return;
     }
   }
@@ -482,12 +504,14 @@ document.addEventListener('keydown', async (e) => {
   if (e.key === 'Escape' && ui.menu) { ui.menu = null; render(); }
   if (e.target.id === 'saybox' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
-    if (await act(e.target, chat.send)) { render(); $('saybox').focus(); }
+    if (await act(e.target, chat.send)) drawSent();
   }
 });
 document.addEventListener('input', (e) => {
-  if (e.target.id === 'saybox') chat.draft = e.target.value;
+  if (e.target.id === 'saybox') chat.draft = e.target.value.slice(stale);
 });
+document.addEventListener('compositionstart', () => { composing = true; });
+document.addEventListener('compositionend', () => { composing = false; setTimeout(dropStale); });
 
 function showTip(el, text) {
   const tip = $('tip');

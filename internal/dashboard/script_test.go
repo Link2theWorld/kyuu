@@ -87,3 +87,65 @@ assert.ok(!page.top.innerHTML.includes(offline), 'the header still shows the los
 assert.equal(page.page.innerHTML, 'as the person left it');
 `)
 }
+
+// The text box stays open while a message is on its way. Only what was sent may leave it.
+func TestChatDraftDuringSend(t *testing.T) {
+	const setup = `
+import assert from 'node:assert/strict';
+import { createChat } from './chat.js';
+
+globalThis.document = { documentElement: { lang: 'en-US' } };
+let answer;
+let chats = async () => ({ chats: [] });
+const chat = createChat({
+  api: (path, body) => {
+    if (body) return new Promise((yes, no) => { answer = { yes, no }; });
+    return path === 'chats' ? chats() : Promise.resolve({ id: 'c2', messages: [], agents: {} });
+  },
+});
+const accepted = { id: 'c1', running: true, messages: [], agents: {} };
+chat.draft = 'first message';
+const sending = chat.send();
+`
+	for name, check := range map[string]string{
+		"nothing typed": `
+answer.yes(accepted);
+await sending;
+assert.equal(chat.draft, '');
+`,
+		// The reproduction from issue #76.
+		"another message typed": `
+chat.draft = 'next draft typed while waiting';
+answer.yes(accepted);
+await sending;
+assert.equal(chat.draft, 'next draft typed while waiting');
+`,
+		"more typed after the message": `
+chat.draft = 'first message, and more';
+answer.yes(accepted);
+await sending;
+assert.equal(chat.draft, ', and more');
+`,
+		"another conversation opened": `
+await chat.click({ conv: 'c2' }, (work) => work());
+chat.draft = 'for the other conversation';
+answer.yes(accepted);
+await sending;
+assert.equal(chat.draft, 'for the other conversation');
+`,
+		"refused": `
+chat.draft = 'first message, and more';
+answer.no(new Error('refused'));
+await assert.rejects(sending);
+assert.equal(chat.draft, 'first message, and more');
+`,
+		"accepted, then the list does not load": `
+chats = async () => { throw new Error('offline'); };
+answer.yes(accepted);
+await sending;
+assert.equal(chat.draft, '');
+`,
+	} {
+		t.Run(name, func(t *testing.T) { runScript(t, setup+check) })
+	}
+}
