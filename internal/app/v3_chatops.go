@@ -176,9 +176,8 @@ func buildChatOpsRuntime(g GlobalOptions, cfg *core.Config, st *store.Store, vau
 				if err != nil {
 					return chatops.CloudflareBlockResult{}, err
 				}
-				if err := appendWAFRuleRecord(cfg, applied); err != nil {
-					return chatops.CloudflareBlockResult{}, err
-				}
+				// The rule is in place, and its description ends it at the expiry even without a record.
+				_ = appendWAFRuleRecord(cfg, applied)
 				return chatops.CloudflareBlockResult{
 					RuleID:    applied.RuleID,
 					Mode:      string(applied.Action),

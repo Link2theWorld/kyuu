@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/anomaly"
+	"github.com/Link2theWorld/kyuu/internal/cloudflare"
 	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/security"
@@ -339,7 +340,7 @@ func TestBehaviorRuleDeletedInCloudflare(t *testing.T) {
 	lab := newBehaviorLab(t, nil)
 	lab.wake("auto", behaviorProbe("198.51.100.7"), nil)
 	lab.cf.mu.Lock()
-	lab.cf.rules = nil
+	lab.cf.rules[cloudflare.WAFPhaseCustom] = []map[string]any{}
 	lab.cf.mu.Unlock()
 	lab.now = lab.now.Add(6 * time.Hour)
 	res, _ := lab.wake("auto", behaviorProbe("198.51.100.8"), nil)
@@ -353,7 +354,7 @@ func TestBehaviorRuleTakenOverByOperator(t *testing.T) {
 	lab := newBehaviorLab(t, nil)
 	lab.wake("auto", behaviorProbe("198.51.100.7"), nil)
 	lab.cf.mu.Lock()
-	for _, r := range lab.cf.rules {
+	for _, r := range lab.cf.rules[cloudflare.WAFPhaseCustom] {
 		r["description"] = "kept by the site team"
 	}
 	lab.cf.mu.Unlock()

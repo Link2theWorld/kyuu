@@ -381,7 +381,7 @@ The team scenario (`kyuu demo --team`) supplies Org, cloud IAM, IdP, east-west, 
 | `redaction_maps` | `session_id` | Vault-encrypted AES-256-GCM placeholder dictionaries for LLM and MCP sessions; pruned on `expires_at` (24h default) or `retention_days` |
 | `token_usage` | `(usage_date, provider, model)` | Daily and monthly prompt/completion token counters enforcing LLM cost caps; pruned after `retention_days` |
 
-`kyuu serve` runs `PruneRetention` and `cloudflare.WAFApprovalGate.RevokeExpired` on each scheduler tick.
+`kyuu serve` runs `cloudflare.WAFApprovalGate.RevokeExpired` every minute and `PruneRetention` once a day.
 
 ---
 
@@ -497,7 +497,8 @@ sequenceDiagram
 - **Signature checks:** Slack uses HMAC-SHA256 over `v0:<timestamp>:<body>` with a 5-minute replay window. Discord uses Ed25519 over `<timestamp><body>` with the application public key.
 - **Approver allowlist:** `Authorizer` normalizes platform user IDs and rejects any actor outside the list. Both outcomes are written to the ledger before the action runs; without a ledger, mutations return `ErrAuditLedgerRequired`.
 - **WAF gate invariants:** disabled by default (`ErrWAFActionDisabled`); requires a WAF token vault reference distinct from the read-only token (`ErrSeparateWAFTokenRequired`); rejects private, loopback, and malformed IPs (`ErrInvalidAttackerIP`); defaults to `managed_challenge` and a 7-day TTL. `kyuu approve` uses the same gate with channel `cli`.
-- **Revocation:** Applied rules from one-shot `kyuu approve` and interactive Slack approvals are persisted to `.kyuu/cloudflare_waf_rules.json` (`0600`) so `kyuu serve` can run `RevokeExpired` across separate processes and delete rules past `expires_at`, logging each revocation to `security.Ledger` first.
+- **Revocation:** Applied rules from one-shot `kyuu approve` and interactive Slack approvals are persisted to `.kyuu/cloudflare_waf_rules.json` (`0600`) so `kyuu serve` can run `RevokeExpired` across separate processes and delete rules past `expires_at`, logging each revocation to `security.Ledger` first. The description of a rule in Cloudflare holds its request ID and expiry too: `RemoveForgotten` uses it, at startup and hourly, to delete rules whose record was lost.
+- **Rules of the user:** the gate reads the ruleset first, adds rules one at a time under the ruleset ID, and never replaces the list. It deletes or restores only rules that carry the description of KYUU. Changing a rule of the user needs the approval of a person, and the previous version returns at the expiry.
 - **CrowdSec:** `CrowdSecClient.SubmitCanarySignal` is off by default, accepts only confirmed internal decoy intrusion events (`ErrNonIntrusionSignalRejected`), and logs each submission.
 
 ---

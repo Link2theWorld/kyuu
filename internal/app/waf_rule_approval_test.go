@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -311,6 +313,77 @@ func TestRevokedWAFRuleClosesItsRecord(t *testing.T) {
 	lab.check(queued.ID, core.EnforcementExpired, 0)
 }
 
+// A damaged list of rules keeps neither the next record nor the expiry from working.
+func TestDamagedWAFRuleList(t *testing.T) {
+	lab := newApprovalLab(t, "ip", nil)
+	queued := lab.queue("198.51.100.77")
+	if _, err := lab.approve(queued.ID, "cli:operator"); err != nil {
+		t.Fatal(err)
+	}
+	path := wafRulesPath(lab.cfg)
+	damage := func() {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(`[{"request_id":"enf_`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	damage()
+	if err := appendWAFRuleRecord(lab.cfg, cloudflare.WAFAppliedRule{RuleID: "cf_rule_2"}); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := loadWAFRuleRecords(lab.cfg); err != nil || len(saved) != 1 {
+		t.Fatalf("saved %+v, %v", saved, err)
+	}
+
+	damage()
+	ledger, err := security.OpenLedger(lab.cfg.Storage.LedgerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate, err := newWAFGate(lab.options(), lab.cfg, lab.vault, ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lab.now = lab.now.Add(200 * time.Hour)
+	if _, err := revokeExpiredWAFRules(context.Background(), lab.cfg, gate, lab.now); !errors.Is(err, errWAFRecordsDamaged) {
+		t.Fatalf("the damage is not reported: %v", err)
+	}
+	if kept, err := os.ReadFile(path + ".damaged"); err != nil || len(kept) == 0 {
+		t.Fatalf("the damaged list is gone: %v", err)
+	}
+	if removed, err := gate.RemoveForgotten(context.Background(), lab.now); err != nil || len(removed) != 1 {
+		t.Fatalf("the rule outlives its expiry: %v, %v", removed, err)
+	}
+	if rules, _ := lab.cf.snapshot(); len(rules) != 0 {
+		t.Fatalf("left in the zone: %v", rules)
+	}
+}
+
+func TestWAFRuleListKeepsConcurrentRecords(t *testing.T) {
+	cfg := core.DefaultConfig()
+	cfg.Storage.DBPath = filepath.Join(t.TempDir(), "kyuu.db")
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			for j := range 5 {
+				id := fmt.Sprintf("cf_rule_%d_%d", i, j)
+				if err := appendWAFRuleRecord(&cfg, cloudflare.WAFAppliedRule{RuleID: id}); err != nil {
+					t.Error(err)
+				}
+				if j%2 == 0 {
+					if err := removeWAFRuleRecords(&cfg, id); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if saved, err := loadWAFRuleRecords(&cfg); err != nil || len(saved) != 8*2 {
+		t.Fatalf("%d records (%v), want 16", len(saved), err)
+	}
+}
+
 func TestConcurrentWAFRuleApprovals(t *testing.T) {
 	eachApprovalKind(t, func(t *testing.T, kind string) {
 		lab := newApprovalLab(t, kind, nil)
@@ -427,7 +500,7 @@ func TestWAFRuleApprovalAPIFailures(t *testing.T) {
 			applying := lab.check(queued.ID, core.EnforcementApplying, 0)
 			lab.cf.set(func(f *fakeCloudflare) {
 				f.lose = ""
-				f.rules = append(f.rules, map[string]any{
+				f.rules[cloudflare.WAFPhaseCustom] = append(f.rules[cloudflare.WAFPhaseCustom], map[string]any{
 					"id": "cf_rule_late", "action": applying.Receipts["waf.action"], "expression": applying.Receipts["waf.expression"], "enabled": true,
 					"description": "KYUU auto-defense req=" + applying.ID + " expires=" + applying.ExpiresAt.Format(time.RFC3339),
 				})

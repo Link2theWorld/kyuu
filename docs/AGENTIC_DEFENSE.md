@@ -200,6 +200,8 @@ KYUU combines read-only log tailing (`--access-log`, `--ssh-log`) with long-hori
   --allow-firewall-hot-deploy
 ```
 
+With several servers, KYUU acts on the one that a line is about. It finds it by the `host` field of an access log and by the computer name in an sshd line, among the names that the last audit read. A line that names no known server counts for the target of `type: local`, otherwise for the first target.
+
 Example sanitized anomaly replay test (using RFC 5737 documentation IP `198.51.100.77` and RFC 2606 domain `api.example.test`):
 
 ```sh

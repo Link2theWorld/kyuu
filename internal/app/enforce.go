@@ -396,26 +396,9 @@ func (e *enforcementEdge) RevokeIP(ctx context.Context, spec containment.BlockIP
 		return err
 	}
 	if id := receipt.Metadata["rule_id"]; id != "" {
-		_ = removeWAFRuleRecord(e.cfg, id)
+		_ = removeWAFRuleRecords(e.cfg, id)
 	}
 	return nil
-}
-
-func removeWAFRuleRecord(cfg *core.Config, ruleID string) error {
-	rules, err := loadWAFRuleRecords(cfg)
-	if err != nil || len(rules) == 0 {
-		return err
-	}
-	kept := rules[:0]
-	for _, r := range rules {
-		if r.RuleID != ruleID {
-			kept = append(kept, r)
-		}
-	}
-	if len(kept) == len(rules) {
-		return nil
-	}
-	return saveWAFRuleRecords(cfg, kept)
 }
 
 // renderEnforcementOutcome is the one-line serve log for an outcome.
@@ -715,7 +698,7 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 			_ = appendWAFRuleRecord(cfg, rule)
 		},
 		OnWAFRevoked: func(ruleID string) {
-			_ = removeWAFRuleRecord(cfg, ruleID)
+			_ = removeWAFRuleRecords(cfg, ruleID)
 		},
 		WAFApprovers: opts.WAFApprovers,
 		RecheckWAF:   opts.RecheckWAF,

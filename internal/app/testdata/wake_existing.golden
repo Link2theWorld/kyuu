@@ -372,7 +372,7 @@
   }
  ],
  "writes": [
-  "POST /zones/zone-test/rulesets/phases/http_request_firewall_custom/entrypoint/rules {\"action\":\"managed_challenge\",\"expression\":\"(ip.src eq 198.51.100.77 and starts_with(http.request.uri.path, \\\"/v1/models\\\") and lower(http.user_agent) contains \\\"artex\\\")\",\"description\":\"KYUU kyuu auto-defense: artex_agent (abnd_ff6fee7cd81a6b59) req=enf_X expires=2026-04-21T16:00:00Z\",\"enabled\":true}"
+  "POST /zones/zone-test/rulesets/http_request_firewall_custom/rules {\"action\":\"managed_challenge\",\"expression\":\"(ip.src eq 198.51.100.77 and starts_with(http.request.uri.path, \\\"/v1/models\\\") and lower(http.user_agent) contains \\\"artex\\\")\",\"description\":\"KYUU kyuu auto-defense: artex_agent (abnd_ff6fee7cd81a6b59) req=enf_X expires=2026-04-21T16:00:00Z origin=kyuu\",\"enabled\":true}"
  ]
 }
 ## auto 1
@@ -404,7 +404,7 @@
   }
  ],
  "writes": [
-  "POST /zones/zone-test/rulesets/phases/http_ratelimit/entrypoint/rules {\"action\":\"managed_challenge\",\"expression\":\"(ip.src eq 198.51.100.78 and starts_with(http.request.uri.path, \\\"/api/v1/auth/login\\\"))\",\"description\":\"KYUU kyuu auto-defense: auth_bruteforce (abnd_31568b505ff56cea) req=enf_X expires=2026-04-21T16:00:00Z\",\"enabled\":true,\"ratelimit\":{\"characteristics\":[\"ip.src\",\"cf.colo.id\"],\"period\":60,\"requests_per_period\":20,\"mitigation_timeout\":0}}"
+  "POST /zones/zone-test/rulesets {\"name\":\"default\",\"kind\":\"zone\",\"phase\":\"http_ratelimit\",\"rules\":[{\"action\":\"managed_challenge\",\"expression\":\"(ip.src eq 198.51.100.78 and starts_with(http.request.uri.path, \\\"/api/v1/auth/login\\\"))\",\"description\":\"KYUU kyuu auto-defense: auth_bruteforce (abnd_31568b505ff56cea) req=enf_X expires=2026-04-21T16:00:00Z origin=kyuu\",\"enabled\":true,\"ratelimit\":{\"characteristics\":[\"ip.src\",\"cf.colo.id\"],\"period\":60,\"requests_per_period\":20,\"mitigation_timeout\":0}}]}"
  ]
 }
 ## auto 2
@@ -458,7 +458,7 @@
   }
  ],
  "writes": [
-  "POST /zones/zone-test/rulesets/phases/http_request_firewall_custom/entrypoint/rules {\"action\":\"managed_challenge\",\"expression\":\"((any(lower(http.request.headers.names[*])[*] == \\\"x-original-url\\\") or any(lower(http.request.headers.names[*])[*] == \\\"x-rewrite-url\\\")) and not ip.src in {203.0.113.0/28} and not (starts_with(http.request.uri.path, \\\"/_kyuu/\\\") or starts_with(http.request.uri.path, \\\"/api/v1/traps/callback\\\") or starts_with(http.request.uri.path, \\\"/canary/\\\") or starts_with(http.request.uri.path, \\\"/healthz\\\")))\",\"description\":\"KYUU kyuu anti-artex proxy-bypass: abnd_befedbc85c52e06d req=enf_X expires=2026-04-21T16:00:00Z\",\"enabled\":true}",
-  "POST /zones/zone-test/rulesets/phases/http_request_firewall_custom/entrypoint/rules {\"action\":\"managed_challenge\",\"expression\":\"(ip.src eq 198.51.100.79 and starts_with(http.request.uri.path, \\\"/.env\\\"))\",\"description\":\"KYUU kyuu auto-defense: external_sensor (abnd_befedbc85c52e06d) req=enf_X expires=2026-04-21T16:00:00Z\",\"enabled\":true}"
+  "POST /zones/zone-test/rulesets/http_request_firewall_custom/rules {\"action\":\"managed_challenge\",\"expression\":\"((any(lower(http.request.headers.names[*])[*] == \\\"x-original-url\\\") or any(lower(http.request.headers.names[*])[*] == \\\"x-rewrite-url\\\")) and not ip.src in {203.0.113.0/28} and not (starts_with(http.request.uri.path, \\\"/_kyuu/\\\") or starts_with(http.request.uri.path, \\\"/api/v1/traps/callback\\\") or starts_with(http.request.uri.path, \\\"/canary/\\\") or starts_with(http.request.uri.path, \\\"/healthz\\\")))\",\"description\":\"KYUU kyuu anti-artex proxy-bypass: abnd_befedbc85c52e06d req=enf_X expires=2026-04-21T16:00:00Z origin=kyuu\",\"enabled\":true}",
+  "POST /zones/zone-test/rulesets/http_request_firewall_custom/rules {\"action\":\"managed_challenge\",\"expression\":\"(ip.src eq 198.51.100.79 and starts_with(http.request.uri.path, \\\"/.env\\\"))\",\"description\":\"KYUU kyuu auto-defense: external_sensor (abnd_befedbc85c52e06d) req=enf_X expires=2026-04-21T16:00:00Z origin=kyuu\",\"enabled\":true}"
  ]
 }
