@@ -381,7 +381,7 @@ func TestRulesHandleTamperedFacts(t *testing.T) {
 func hostKeyFacts() []core.Fact {
 	mk := func(target, user, fp, comment, path string) core.Fact {
 		f := core.NewFact("ssh", target, hostAuthorizedKeyKind, user+":"+path+":"+fp, map[string]any{
-			"username": user, "path": path, "fingerprint": fp, "comment": comment, "key_type": "ssh-ed25519",
+			"username": user, "path": path, "fingerprint": fp, "comment": comment, "key_type": "ssh-ed25519", "public_key": "ssh-ed25519 AAAA" + user,
 		})
 		f.CollectedAt = testNow
 		return f
@@ -406,11 +406,6 @@ func TestDisabledAccountSSHKeyCorrelation(t *testing.T) {
 			if f.Evidence["match"] != "account_name" || f.Severity != core.RiskHigh {
 				t.Errorf("web01 finding: %+v", f.Evidence)
 			}
-			p := f.Remediation
-			if p.TemplateID != remediation.TemplateID01RemoveOrphanSSHKey || p.Params["username"] != "ivan" ||
-				p.Params["authorized_keys_path"] != "/home/ivan/.ssh/authorized_keys" || p.Params["key_fingerprints"] == "" {
-				t.Errorf("web01 remediation: %+v", p)
-			}
 		case "web02":
 			if f.Evidence["match"] != "key_comment" || f.Severity != core.RiskCritical || f.Impact != core.ImpactRootOrEscape {
 				t.Errorf("web02 finding: %+v", f.Evidence)
@@ -426,12 +421,22 @@ func TestDisabledAccountSSHKeyCorrelation(t *testing.T) {
 		t.Errorf("duplicates not merged: %v", brief(again))
 	}
 
-	// The shared ID-01 template renders the host-side commands from the plan parameters.
-	for _, f := range remediation.AttachRemediations(nil, got, nil) {
-		path := f.Remediation.Params["authorized_keys_path"]
-		joined := strings.Join(f.Remediation.Commands, "\n")
-		if len(f.Remediation.Commands) < 2 || !strings.Contains(joined, path) || !strings.Contains(joined, "SHA256:") {
-			t.Errorf("rendered remediation for %s: %+v", f.Asset.Host, f.Remediation)
+	// The template for unknown keys removes the key on the host.
+	host := []core.Fact{
+		core.NewFact("ssh", "web01", "host.services", "web01", map[string]any{"init": "systemd"}),
+		core.NewFact("ssh", "web01", "host.sshd", "web01", map[string]any{"ports": []int{22}, "pubkey_auth": true, "root_login": "prohibit-password"}),
+		core.NewFact("ssh", "web01", "host.user", "ivan", map[string]any{"username": "ivan", "uid": 1001, "interactive_shell": true}),
+		core.NewFact("ssh", "web01", "host.user", "root", map[string]any{"username": "root", "uid": 0, "interactive_shell": true}),
+		core.NewFact("ssh", "web01", hostAuthorizedKeyKind, "root", map[string]any{"username": "root", "path": "/root/.ssh/authorized_keys", "fingerprint": "SHA256:root"}),
+	}
+	for _, f := range remediation.AttachRemediations(nil, got, append(host, hostKeyFacts()...)) {
+		p, codes := f.Remediation, ""
+		for _, n := range p.Before {
+			codes += n.Code + " "
+		}
+		if f.Asset.Host == "web01" && (p.TemplateID != remediation.TemplateID01RemoveOrphanSSHKey || codes != "keys_stay loses_login " ||
+			!strings.Contains(strings.Join(p.Undo, "\n"), "'/home/ivan/.ssh/authorized_keys'")) {
+			t.Errorf("plan for web01: %+v", p)
 		}
 	}
 }
@@ -473,7 +478,7 @@ func TestDisabledAccountSSHKeyParsesPublicKey(t *testing.T) {
 		t.Fatalf("want one finding from the parsed key comment, got %v", brief(got))
 	}
 	fp, _ := got[0].Evidence["key_fingerprint"].(string)
-	if fp != ssh.FingerprintSHA256(sshPub) || got[0].Remediation.Params["authorized_keys_path"] != "/home/svc/.ssh/authorized_keys" {
+	if fp != ssh.FingerprintSHA256(sshPub) || got[0].Evidence["authorized_keys_path"] != "/home/svc/.ssh/authorized_keys" {
 		t.Errorf("parsed key evidence: %+v", got[0].Evidence)
 	}
 }

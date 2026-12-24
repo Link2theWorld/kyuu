@@ -8,6 +8,8 @@ import { api, auditButton, canAudit, command, missed, missedTitle, named, nameLi
 import { keep, note, save, t, tx } from './stage.js';
 
 const copy = (a) => alertCopy(a, t.at, t);
+// The last level is about what a check finds and can call fixed, not about what the logs show now.
+export const problems = (d) => d.alerts.filter((a) => !a.rule.startsWith('live.'));
 const clock = (at) => new Intl.DateTimeFormat(t.lang.tag, { hour: 'numeric', minute: '2-digit' }).format(new Date(at));
 
 export function choose(a) {
@@ -37,7 +39,7 @@ export async function settle(d) {
 export function stateOf(d) {
   if (save.own?.fixed) return 'done';
   if (d.alerts.some((a) => a.id === save.own?.id)) return 'fix';
-  if (d.alerts.length) return 'report';
+  if (problems(d).length) return 'report';
   if (d.audit === 'running' || d.audit === 'failed') return d.audit;
   if (missed(d).length) return 'missed';
   if (d.checked) return 'clean';
@@ -98,10 +100,11 @@ export const VIEWS = {
   failed: (d) => html`<h1>${t('firstCheckFailed')}</h1>${stopped(d)}`,
   missed: (d) => html`<h1>${missedTitle(t, d)}</h1>${misses(d)}${unread(d)}${again(d)}`,
   report(d) {
-    const able = d.alerts.filter((a) => a.cmd.length);
-    const a = able[0] || d.alerts.find((x) => x.before?.length) || d.alerts[0];
+    const all = problems(d);
+    const able = all.filter((a) => a.cmd.length);
+    const a = able[0] || all.find((x) => x.before?.length) || all[0];
     const rest = able.slice(1);
-    return html`<h1>${d.alerts.length > 1 ? tx(TEXT.startWith, { n: d.alerts.length }) : tx(unsure(d) ? TEXT.firstThis : TEXT.onlyThis)}</h1>
+    return html`<h1>${all.length > 1 ? tx(TEXT.startWith, { n: all.length }) : tx(unsure(d) ? TEXT.firstThis : TEXT.onlyThis)}</h1>
       <div class="first"><span class="pill ${a.u}">${t(a.u)}</span><h2>${copy(a).title}</h2><p class="muted">${a.host}</p><button class="btn" data-fix="${a.id}">${tx(TEXT.fixThis)}</button></div>
       ${rest.length ? html`<div><h3>${tx(TEXT.another)}</h3><ul class="rows">${rest.map((x) => html`<li><button class="row" data-fix="${x.id}"><i class="dot ${x.u}"></i><span class="grow"><b>${copy(x).title}</b><span class="sub">${x.host}</span></span>${icon('chev', 18)}</button></li>`)}</ul></div>` : ''}
       ${gap(d)}`;
@@ -117,7 +120,7 @@ export const VIEWS = {
       ${d.alerts.some((x) => x.cmd.length && x.id !== a.id) ? html`<button class="g-link" data-fix="">${tx(TEXT.another)}</button>` : ''}`;
   },
   done(d) {
-    const n = d.alerts.length;
+    const n = problems(d).length;
     const rest = n ? html`<p>${tx(TEXT.leftOver, { n })}</p>${gap(d)}${toConsole('alerts')}`
       : d.audit === 'failed' ? html`<h2>${t('firstCheckFailed')}</h2>${stopped(d)}`
         : missed(d).length ? html`<h2>${missedTitle(t, d)}</h2>${misses(d)}${unread(d)}${again(d)}`

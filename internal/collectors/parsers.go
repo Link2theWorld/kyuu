@@ -226,12 +226,15 @@ func ResolveUserGroups(user PasswdEntry, groups GroupInfo) []string {
 	return out
 }
 
-// SudoerEntry represents a parsed sudoers rule.
+// SudoerEntry is a rule of sudo. A line that asks for the password for some of its commands only makes one entry for
+// those and one for the others.
 type SudoerEntry struct {
 	File      string
 	Principal string
-	NoPasswd  bool
-	Commands  []string
+	// AsRoot is true when the commands run as root, or as anybody.
+	AsRoot   bool
+	NoPasswd bool
+	Commands []string
 }
 
 // ParseSudoersSection parses multi-file sudoers output with [/etc/sudoers...] section markers.
@@ -241,7 +244,7 @@ func ParseSudoersSection(content, defaultFile string) []SudoerEntry {
 		curFile = "/etc/sudoers"
 	}
 	var out []SudoerEntry
-	for _, rawLine := range strings.Split(content, "\n") {
+	for _, rawLine := range strings.Split(strings.ReplaceAll(content, "\\\n", " "), "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -258,88 +261,71 @@ func ParseSudoersSection(content, defaultFile string) []SudoerEntry {
 			strings.HasPrefix(line, "@include") {
 			continue
 		}
-		entry, ok := parseSudoerRuleLine(curFile, line)
-		if ok {
-			out = append(out, entry)
+		out = append(out, parseSudoerRule(curFile, line, false)...)
+	}
+	return out
+}
+
+// sudoTag matches a tag in front of a command, such as NOPASSWD:
+var sudoTag = regexp.MustCompile(`^[A-Z_]+:`)
+
+// parseSudoerRule parses "ops ALL=(ALL) NOPASSWD: ALL". free tells whether commands without a tag need no password.
+func parseSudoerRule(file, line string, free bool) []SudoerEntry {
+	who, what, ok := strings.Cut(line, "=")
+	users := strings.Fields(who)
+	if !ok || len(users) < 2 {
+		return nil
+	}
+	users = strings.FieldsFunc(strings.Join(users[:len(users)-1], ""), func(r rune) bool { return r == ',' })
+	what, asRoot := strings.TrimSpace(what), true
+	if runas, rest, ok := strings.Cut(what, ")"); ok && strings.HasPrefix(runas, "(") {
+		names, _, _ := strings.Cut(runas[1:], ":")
+		list := strings.FieldsFunc(names, func(r rune) bool { return r == ',' || r == ' ' })
+		asRoot = (slices.Contains(list, "ALL") || slices.Contains(list, "root")) && !slices.Contains(list, "!root")
+		what = strings.TrimSpace(rest)
+	}
+	commands := map[bool][]string{}
+	for _, c := range strings.Split(what, ",") {
+		c = strings.TrimSpace(c)
+		for tag := sudoTag.FindString(c); tag != ""; tag = sudoTag.FindString(c) {
+			// A tag counts for the commands after it too.
+			if tag == "NOPASSWD:" || tag == "PASSWD:" {
+				free = tag == "NOPASSWD:"
+			}
+			c = strings.TrimSpace(c[len(tag):])
+		}
+		if c != "" {
+			commands[free] = append(commands[free], c)
+		}
+	}
+	var out []SudoerEntry
+	for _, user := range users {
+		for _, free := range []bool{false, true} {
+			if len(commands[free]) > 0 {
+				out = append(out, SudoerEntry{File: file, Principal: user, AsRoot: asRoot, NoPasswd: free, Commands: commands[free]})
+			}
 		}
 	}
 	return out
 }
 
-func parseSudoerRuleLine(file, line string) (SudoerEntry, bool) {
-	fields := strings.Fields(line)
-	if len(fields) < 2 {
-		return SudoerEntry{}, false
-	}
-	principal := fields[0]
-	rest := strings.TrimSpace(line[len(principal):])
-	eqIdx := strings.Index(rest, "=")
-	if eqIdx < 0 {
-		return SudoerEntry{}, false
-	}
-	rhs := strings.TrimSpace(rest[eqIdx+1:])
-	// Strip optional (runas) prefix
-	if strings.HasPrefix(rhs, "(") {
-		if closeIdx := strings.Index(rhs, ")"); closeIdx >= 0 {
-			rhs = strings.TrimSpace(rhs[closeIdx+1:])
-		}
-	}
-	nopasswd := false
-	for {
-		upper := strings.ToUpper(rhs)
-		if strings.HasPrefix(upper, "NOPASSWD:") {
-			nopasswd = true
-			rhs = strings.TrimSpace(rhs[len("NOPASSWD:"):])
-		} else if strings.HasPrefix(upper, "PASSWD:") {
-			nopasswd = false
-			rhs = strings.TrimSpace(rhs[len("PASSWD:"):])
-		} else if strings.HasPrefix(upper, "SETENV:") {
-			rhs = strings.TrimSpace(rhs[len("SETENV:"):])
-		} else if strings.HasPrefix(upper, "NOEXEC:") {
-			rhs = strings.TrimSpace(rhs[len("NOEXEC:"):])
-		} else {
-			break
-		}
-	}
-	if rhs == "" {
-		return SudoerEntry{}, false
-	}
-	var cmds []string
-	for _, c := range strings.Split(rhs, ",") {
-		tc := strings.TrimSpace(c)
-		if tc != "" {
-			cmds = append(cmds, tc)
-		}
-	}
-	return SudoerEntry{
-		File:      file,
-		Principal: principal,
-		NoPasswd:  nopasswd,
-		Commands:  cmds,
-	}, true
-}
-
-// UserHasNoPasswdSudo checks whether username or any of their groups has a NOPASSWD sudoer entry.
-func UserHasNoPasswdSudo(username string, userGroups []string, sudoers []SudoerEntry) bool {
-	groupSet := make(map[string]bool, len(userGroups))
-	for _, g := range userGroups {
-		groupSet[g] = true
-	}
-	for _, s := range sudoers {
-		if !s.NoPasswd {
+// SudoRights tells whether sudo lets an account run every command as root, and the rule that spares it the password
+// for that, or nil. The last rule that matches counts.
+func SudoRights(username string, groups []string, rules []SudoerEntry) (all bool, free *SudoerEntry) {
+	for i, r := range rules {
+		group, isGroup := strings.CutPrefix(r.Principal, "%")
+		if r.Principal != username && r.Principal != "ALL" && (!isGroup || !slices.Contains(groups, group)) {
 			continue
 		}
-		if s.Principal == username || s.Principal == "ALL" {
-			return true
+		if !r.AsRoot || !slices.Contains(r.Commands, "ALL") {
+			continue
 		}
-		if strings.HasPrefix(s.Principal, "%") {
-			g := strings.TrimPrefix(s.Principal, "%")
-			if groupSet[g] {
-				return true
-			}
+		all, free = true, nil
+		if r.NoPasswd {
+			free = &rules[i]
 		}
 	}
-	return false
+	return all, free
 }
 
 // AuthorizedKeyEntry represents a parsed SSH authorized_keys entry.
@@ -351,6 +337,8 @@ type AuthorizedKeyEntry struct {
 	Fingerprint   string
 	Comment       string
 	ForcedCommand string
+	// Attributes of the file and of its directory: i for immutable, a for append only.
+	Attributes, DirAttributes string
 }
 
 var knownSSHKeyTypes = map[string]bool{
@@ -366,7 +354,7 @@ var knownSSHKeyTypes = map[string]bool{
 
 // ParseAuthorizedKeysSection parses collector_output.txt authorized_keys blocks with [user=... path=...] headers.
 func ParseAuthorizedKeysSection(content string) []AuthorizedKeyEntry {
-	var curUser, curPath string
+	var file AuthorizedKeyEntry
 	var out []AuthorizedKeyEntry
 	for _, rawLine := range strings.Split(content, "\n") {
 		line := strings.TrimSpace(rawLine)
@@ -374,23 +362,23 @@ func ParseAuthorizedKeysSection(content string) []AuthorizedKeyEntry {
 			continue
 		}
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			inner := line[1 : len(line)-1]
-			curUser, curPath = "", ""
-			for _, tok := range strings.Fields(inner) {
-				k, v, ok := strings.Cut(tok, "=")
-				if !ok {
-					continue
-				}
-				switch k {
+			file = AuthorizedKeyEntry{}
+			for _, tok := range strings.Fields(line[1 : len(line)-1]) {
+				switch k, v, _ := strings.Cut(tok, "="); k {
 				case "user":
-					curUser = v
+					file.Username = v
 				case "path":
-					curPath = v
+					file.Path = v
+				case "attr":
+					file.Attributes = v
+				case "dir_attr":
+					file.DirAttributes = v
 				}
 			}
 			continue
 		}
-		if entry, ok := ParseAuthorizedKeyLine(curUser, curPath, line); ok {
+		if entry, ok := ParseAuthorizedKeyLine(file.Username, file.Path, line); ok {
+			entry.Attributes, entry.DirAttributes = file.Attributes, file.DirAttributes
 			out = append(out, entry)
 		}
 	}

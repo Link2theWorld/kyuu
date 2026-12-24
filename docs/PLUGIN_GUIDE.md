@@ -127,14 +127,18 @@ const (
 	NotifyAuditSummary   NotificationKind = "audit_summary"
 	NotifyIntrusionAlert NotificationKind = "intrusion_alert"
 	NotifyReconDigest    NotificationKind = "recon_digest"
+	NotifyEnforcement    NotificationKind = "enforcement"
+	NotifyLiveFinding    NotificationKind = "live_finding"
 )
 
 type NotificationEvent struct {
-	Kind          NotificationKind `json:"kind"`
-	MinimalDetail bool             `json:"minimal_detail,omitempty"`
-	Report        *AuditReport     `json:"report,omitempty"`
-	Intrusion     *IntrusionAlert  `json:"intrusion,omitempty"`
-	Recon         *ReconDigest     `json:"recon,omitempty"`
+	Kind          NotificationKind   `json:"kind"`
+	MinimalDetail bool               `json:"minimal_detail,omitempty"`
+	Report        *AuditReport       `json:"report,omitempty"`
+	Intrusion     *IntrusionAlert    `json:"intrusion,omitempty"`
+	Recon         *ReconDigest       `json:"recon,omitempty"`
+	Enforcement   *EnforcementNotice `json:"enforcement,omitempty"`
+	Finding       *Finding           `json:"finding,omitempty"`
 }
 
 type Notifier interface {
@@ -477,8 +481,8 @@ A collector that observes a target from outside (a network probe, an internet sc
 | `Fact.Kind` | `Fact.Key` format | `Fact.Data` fields |
 |---|---|---|
 | `host.meta` | `<target_id>` | `host_id` (string), `hostname` (string), `public_ip` (string), `os_id` (string), `os_version` (string), `ecosystem` (string), `login_history_days` (int or nil), `earliest_observed_at` (string). With a login also `kernel` (string, the release that runs), `package_services_read` (bool), `package_lists_at` (RFC 3339, when the host fetched the lists of its package sources) |
-| `host.user` | `<username>` | `username` (string), `uid` (int), `gid` (int), `home` (string), `shell` (string), `groups` (`[]string`), `interactive_shell` (bool), `forced_command_only` (bool), `nopasswd` (bool), `last_login_at` (RFC3339 string or nil), `inactive_days` (int or nil), `history_days` (int or nil) |
-| `host.authorized_key` | `<user>:<path>:<fingerprint>` | `username` (string), `path` (string), `key_type` (string), `public_key` (string), `fingerprint` (string), `comment` (string), `forced_command` (string) |
+| `host.user` | `<username>` | `username` (string), `uid` (int), `gid` (int), `home` (string), `shell` (string), `groups` (`[]string`), `interactive_shell` (bool), `forced_command_only` (bool), `nopasswd` (bool), `last_login_at` (RFC3339 string or nil), `inactive_days` (int or nil), `history_days` (int or nil), optional `sudo_all` (bool, every command as root), `sudoers_file` (string, of the `NOPASSWD` rule), `has_password`, `empty_password`, `expired` (bool), `expire_day` (string, days since 1970), `programs` (`[]string`, running now), `cron_jobs`, `user_services` (bool) |
+| `host.authorized_key` | `<user>:<path>:<fingerprint>` | `username` (string), `path` (string), `key_type` (string), `public_key` (string), `fingerprint` (string), `comment` (string), `forced_command` (string), optional `file_attributes`, `dir_attributes` (string, `i` and `a` of `chattr`), `used_by_kyuu` (bool, the key that KYUU logs in with) |
 | `host.sudoer` | `<file>:<principal>:<idx>` | `file` (string), `principal` (string), `nopasswd` (bool), `commands` (`[]string`) |
 | `host.package` | `<manager>:<name>:<version>` | `name` (string), `source` (string), `version` (string), `ecosystem` (string), `manager` (string), `running` (bool), `listening_port` (int or nil). When they apply also `source_version` (string, when the source package has another version), `module` (string, module stream of an rpm: `nginx:1.24`), `third_party` (bool, an rpm that somebody else than the distribution built), `held` (bool), `offered` (string, newer source version in the package sources), `services` (`[]string`, systemd units that run its code) |
 | `host.socket` | `<proto>:<bind>:<port>:<proc>` | `proto` (string), `bind_address` (string), `interface` (string), `port` (int), `process` (string), `service` (string), `package` (string), `version` (string), `auth_enabled` (bool), `has_auth_info` (bool), `tunnel` (string), `firewall_allowed` (bool), `external_verified` (bool), optional `signup_open` (bool, self-hosted AI chat UIs) |

@@ -125,6 +125,33 @@ func TestSSHKeysOnly(t *testing.T) {
 	}
 }
 
+// Whoever put an unknown key on the host would be the only one left who gets in, and the key of the audits is in the
+// vault, where nobody can log in with it.
+func TestKeysThatAreNoWayIn(t *testing.T) {
+	login := core.Finding{RuleID: "zt02.ssh_password_login", Asset: core.Asset{ID: "web:tcp:22", Host: "web"}}
+	unknown := core.Finding{RuleID: "identity.orphan_ssh_key_privileged", Asset: core.Asset{ID: "web:user:ops", Host: "web", Name: "ops"},
+		Evidence: map[string]any{"username": "ops", "key_fingerprint": "SHA256:old", "unknown_fingerprints": []string{"SHA256:old"}}}
+	elsewhere := unknown
+	elsewhere.Asset.Host = "db"
+	facts := sshHost("ubuntu", "", nil, networkFact("eth0 203.0.113.10/24"),
+		hostFact("host.sshd", "web", map[string]any{"ports": []int{22}, "password_auth": true, "pubkey_auth": true, "root_login": "no", "include_dir": true}),
+		person("ops", 1000, sudoer))
+	for name, tc := range map[string]struct {
+		key      core.Fact
+		findings []core.Finding
+		notes    string
+	}{
+		"unknown":                 {keyOf("ops", "old", "AAAAold", nil), []core.Finding{login, unknown}, "need_key"},
+		"unknown on another host": {keyOf("ops", "old", "AAAAold", nil), []core.Finding{login, elsewhere}, "login_with_key"},
+		"of the audits":           {keyOf("ops", "audit", "AAAAaudit", map[string]any{"comment": core.AuditKeyComment}), []core.Finding{login}, "need_key"},
+	} {
+		plan := remediation.AttachRemediations(nil, tc.findings, append(facts, tc.key))[0].Remediation
+		if codes := noteCodes(plan); codes != tc.notes || (len(plan.Commands) == 0) != (tc.notes == "need_key") {
+			t.Errorf("%s: notes %q, want %q, commands %q", name, codes, tc.notes, plan.Commands)
+		}
+	}
+}
+
 // Both fixes may wait for a confirmation at the same time. With one undo for the two, the second would replace the
 // undo of the first and then stop, because the timer runs already.
 func TestLoginFixesHaveAnUndoOfTheirOwn(t *testing.T) {

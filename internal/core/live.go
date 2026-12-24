@@ -1,0 +1,17 @@
+package core
+
+import "strings"
+
+const liveRulePrefix = "live."
+
+// Rules about what the logs show while KYUU runs. An audit can neither find such a problem nor tell that it is over.
+const (
+	RuleLiveSignUps       = liveRulePrefix + "sign_ups"       // one client registered account after account
+	RuleLiveCrowdClaims   = liveRulePrefix + "crowd_claims"   // many clients came once, to register or for what the site hands out
+	RuleLiveCrowdSignIns  = liveRulePrefix + "crowd_sign_ins" // many clients tried a password or two each
+	RuleLiveTrafficSurge  = liveRulePrefix + "traffic_surge"
+	RuleLiveGatewayChange = liveRulePrefix + "gateway_change" // somebody changed an AI gateway as its administrator
+)
+
+// Live reports whether the finding comes from the logs and not from an audit.
+func (f Finding) Live() bool { return strings.HasPrefix(f.RuleID, liveRulePrefix) }

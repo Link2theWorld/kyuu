@@ -60,7 +60,7 @@ func buildHostMetaFact(collector, targetID, hostname, publicIP, osID, osVersion,
 	return stampFact(core.NewFact(collector, targetID, FactHostMeta, targetID, data), collectedAt)
 }
 
-func buildHostUserFact(collector, targetID string, username string, uid, gid int, home, shell string, groups []string, interactive, forcedOnly, nopasswd bool, lastLoginAt any, inactiveDays, historyDays *int, collectedAt time.Time) core.Fact {
+func buildHostUserFact(collector, targetID string, username string, uid, gid int, home, shell string, groups []string, interactive, forcedOnly bool, lastLoginAt any, inactiveDays, historyDays *int, collectedAt time.Time) core.Fact {
 	if groups == nil {
 		groups = []string{}
 	}
@@ -81,7 +81,6 @@ func buildHostUserFact(collector, targetID string, username string, uid, gid int
 		"groups":              groups,
 		"interactive_shell":   interactive,
 		"forced_command_only": forcedOnly,
-		"nopasswd":            nopasswd,
 		"last_login_at":       lastLoginAt,
 		"inactive_days":       inactVal,
 		"history_days":        histVal,
@@ -99,6 +98,11 @@ func buildAuthorizedKeyFact(collector, targetID string, k AuthorizedKeyEntry, co
 		"fingerprint":    k.Fingerprint,
 		"comment":        k.Comment,
 		"forced_command": k.ForcedCommand,
+	}
+	for name, v := range map[string]string{"file_attributes": k.Attributes, "dir_attributes": k.DirAttributes} {
+		if v != "" {
+			data[name] = v
+		}
 	}
 	return stampFact(core.NewFact(collector, targetID, FactHostAuthKey, key, data), collectedAt)
 }
@@ -384,10 +388,13 @@ func buildLiveFacts(collector, targetID string, live *liveSections, meta *core.F
 		}
 		out = append(out, stamp(FactHostNetwork, data))
 	}
-	if live.Services.Init != "" || len(live.Services.Paths) > 0 {
+	if live.Services.Read {
 		data := map[string]any{"init": live.Services.Init, "paths": live.Services.Paths}
 		if len(live.Services.Tools) > 0 {
 			data["tools"] = live.Services.Tools
+		}
+		if live.SudoersDir {
+			data["sudoers_dir"] = true
 		}
 		out = append(out, stamp(FactHostServices, data))
 	}

@@ -76,6 +76,14 @@ func TestDashboardBrowser(t *testing.T) {
 		{name: "never-read", query: "lang=en", width: 500, config: func(t *testing.T) dashboard.Config {
 			return consoleConfig(openEmptyStore(t), "web-1", "web-2")
 		}},
+		{name: "logs", query: "lang=zh", width: 1360, config: func(t *testing.T) dashboard.Config {
+			st := openEmptyStore(t)
+			if _, err := st.UpsertFacts(context.Background(), hostFacts("web-1", nil)); err != nil {
+				t.Fatal(err)
+			}
+			logFindings(t, st)
+			return consoleConfig(st, "web-1")
+		}},
 		{name: "chat", query: "lang=zh", width: 1360, chat: true},
 		{name: "chat-phone", query: "lang=ja&theme=dark", width: 500, chat: true},
 		{name: "levels", page: "levels", query: "lang=zh", width: 1360, config: empty(nil)},
@@ -385,6 +393,7 @@ import { noteCopy } from "./notes.js";
         check(said.length === notes.length + (a.ai ? 1 : 0), "sentences of " + a.id);
         for (const n of notes) check(said.includes(noteCopy(n, t.at)), "sentence " + n.code);
         check(!all("#page .more .note p").some((x) => x.children.length), "a sentence is markup");
+        check(!a.rule.startsWith("live.") || copy(a).title !== a.raw, "no copy for " + a.rule);
       }
       sound("open alert");
     }

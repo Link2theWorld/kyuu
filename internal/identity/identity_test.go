@@ -159,13 +159,8 @@ func TestIdentityRulesGoldenAndNegativeAssertions(t *testing.T) {
 			"shell":             "/bin/bash",
 			"groups":            []string{"dev_temp"},
 			"interactive_shell": true,
-			"nopasswd":          false,
-		}),
-		core.NewFact("test", "host-01", "host.sudoer", "90-dev-temp", map[string]any{
-			"file":      "/etc/sudoers.d/90-dev-temp",
-			"principal": "dev_temp",
-			"nopasswd":  true,
-			"commands":  []string{"ALL"},
+			"nopasswd":          true,
+			"sudoers_file":      "/etc/sudoers.d/90-dev-temp",
 		}),
 		core.NewFact("test", "host-01", "host.user", "kyuu-ro", map[string]any{
 			"username":            "kyuu-ro",
@@ -413,9 +408,9 @@ func TestNoTrustBaselineDoesNotJudgeKeys(t *testing.T) {
 		t.Fatalf("unverified fingerprints = %v, want [%s]", baseline.Evidence["unverified_fingerprints"], opFP)
 	}
 
-	// The plan says how to register an owner, and which file to look into.
+	// The plan says how to register an owner.
 	plan := baseline.Remediation.Markdown()
-	for _, want := range []string{"kyuu init --non-interactive --github-user ", "sudo ssh-keygen -lf '/home/deploy/.ssh/authorized_keys'", "kyuu init --non-interactive --trusted-key ", "kyuu audit"} {
+	for _, want := range []string{"kyuu init --non-interactive --github-user ", "ssh-keygen -lf", "kyuu init --non-interactive --trusted-key " + opFP, "kyuu audit"} {
 		if !strings.Contains(plan, want) {
 			t.Errorf("the plan lacks %q:\n%s", want, plan)
 		}

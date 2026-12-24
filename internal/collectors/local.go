@@ -78,9 +78,6 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 	groupRaw, _ := files.read("accounts", filepath.Join(root, "etc", "group"))
 	groupInfo := ParseGroups(groupRaw)
 
-	sudoers := readLocalSudoers(files)
-	authKeys := readLocalAuthorizedKeys(files, passwdEntries)
-
 	lastlogRaw, _ := files.read("accounts", filepath.Join(root, "var", "log", "lastlog.txt"))
 	if lastlogRaw == "" && root == "/" && c.CommandRunner != nil {
 		if out, rErr := c.CommandRunner(ctx, lastlogCommand[0], lastlogCommand[1:]...); rErr == nil {
@@ -109,6 +106,19 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 		}
 	}
 	live := parseLiveSections(sections, daysSinceEpoch(now))
+	live.addLogins(&lastlog)
+	var sudoers []SudoerEntry
+	if raw, ok := sections["sudoers"]; ok {
+		sudoers = ParseSudoersSection(raw, "/etc/sudoers")
+	} else {
+		sudoers = readLocalSudoers(files)
+	}
+	var authKeys []AuthorizedKeyEntry
+	if raw, ok := sections["authorized_keys"]; ok {
+		authKeys = ParseAuthorizedKeysSection(raw)
+	} else {
+		authKeys = readLocalAuthorizedKeys(files, passwdEntries)
+	}
 	tunnels := live.Tunnels
 
 	ifacesRaw, _ := files.read("network", filepath.Join(root, "network", "interfaces.txt"))
@@ -178,7 +188,6 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 		if forcedOnly {
 			interactive = false
 		}
-		nopasswd := UserHasNoPasswdSudo(u.Username, groups, sudoers)
 
 		var lastLoginVal any
 		var inactivePtr *int
@@ -193,9 +202,9 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 
 		userFact := buildHostUserFact(
 			c.ID(), targetID, u.Username, u.UID, u.GID, u.Home, u.Shell, groups,
-			interactive, forcedOnly, nopasswd, lastLoginVal, inactivePtr, histPtr, now,
+			interactive, forcedOnly, lastLoginVal, inactivePtr, histPtr, now,
 		)
-		live.describeAccount(&userFact, u.Username)
+		live.describeAccount(&userFact, u.Username, groups, sudoers)
 		facts = append(facts, userFact)
 	}
 
@@ -306,8 +315,9 @@ func readLocalSudoers(files *hostFiles) []SudoerEntry {
 			if e.IsDir() {
 				continue
 			}
+			// sudo ignores the other names too.
 			n := e.Name()
-			if n == "README" || strings.HasSuffix(n, ".bak") || strings.HasSuffix(n, "~") {
+			if n == "README" || strings.Contains(n, ".") || strings.HasSuffix(n, "~") {
 				continue
 			}
 			names = append(names, n)
@@ -328,10 +338,11 @@ func readLocalAuthorizedKeys(files *hostFiles, users []PasswdEntry) []Authorized
 		if u.Home == "" {
 			continue
 		}
-		dispPath := filepath.ToSlash(filepath.Join(u.Home, ".ssh", "authorized_keys"))
-		realPath := filepath.Join(files.root, strings.TrimPrefix(u.Home, "/"), ".ssh", "authorized_keys")
-		if raw, err := files.read("accounts", realPath); err == nil && strings.TrimSpace(raw) != "" {
-			out = append(out, ParseAuthorizedKeysFile(u.Username, dispPath, raw)...)
+		for _, name := range []string{"authorized_keys", "authorized_keys2"} {
+			file := filepath.ToSlash(filepath.Join(u.Home, ".ssh", name))
+			if raw, err := files.read("accounts", filepath.Join(files.root, strings.TrimPrefix(file, "/"))); err == nil {
+				out = append(out, ParseAuthorizedKeysFile(u.Username, file, raw)...)
+			}
 		}
 	}
 	return out

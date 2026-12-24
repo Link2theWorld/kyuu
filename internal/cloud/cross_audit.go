@@ -9,6 +9,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/identity"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
 const (
@@ -797,19 +798,6 @@ func indexHostUsersForCrossAudit(eval core.EvalContext) map[string]map[string]ho
 			home:             strVal(f.Data, "home"),
 		}
 	}
-	for _, f := range eval.FactsOfKind("host.sudoer") {
-		np, _ := boolVal(f.Data, "nopasswd")
-		principal := strings.TrimSpace(strVal(f.Data, "principal"))
-		if !np || f.TargetID == "" || principal == "" || strings.HasPrefix(principal, "%") {
-			continue
-		}
-		if res[f.TargetID] == nil {
-			res[f.TargetID] = make(map[string]hostUserPrivilegeSummary)
-		}
-		cur := res[f.TargetID][principal]
-		cur.nopasswd = true
-		res[f.TargetID][principal] = cur
-	}
 	return res
 }
 
@@ -1010,24 +998,6 @@ func evaluateOffboardedActiveCredentials(eval core.EvalContext) ([]core.Finding,
 				}
 			}
 
-			matchTok := firstNonEmpty(comment, fp, hostUser)
-			plan := core.RemediationPlan{
-				TemplateID: TemplateCrossRevokeOffboarded,
-				Params: map[string]string{
-					"idp_provider":         id.provider,
-					"idp_email":            id.primaryLabel,
-					"host":                 ak.TargetID,
-					"username":             hostUser,
-					"authorized_keys_path": akPath,
-				},
-				Commands: []string{
-					fmt.Sprintf("sudo cp %s %s.bak", akPath, akPath),
-					fmt.Sprintf("sudo sed -i '/%s/d' %s", sanitizeSedToken(matchTok), akPath),
-				},
-				Notes: fmt.Sprintf("Remove SSH key %s belonging to offboarded %s user %s from %s on %s.",
-					firstNonEmpty(fp, comment), id.provider, id.primaryLabel, akPath, ak.TargetID),
-			}
-
 			finding := core.Finding{
 				RuleID:   RuleOffboardedUserActiveCred,
 				Module:   ModuleCloudIdentity,
@@ -1044,9 +1014,9 @@ func evaluateOffboardedActiveCredentials(eval core.EvalContext) ([]core.Finding,
 				},
 				Reachability: sshReach,
 				AttackPath:   attackPath,
-				Remediation:  plan,
-				Explanation: fmt.Sprintf("Offboarded %s identity %s (%s) still holds an active SSH key on %s (%s). Attack path: %s. %s",
-					id.provider, id.primaryLabel, id.status, ak.TargetID, akPath, strings.Join(attackPath, " -> "), plan.Notes),
+				Remediation:  core.RemediationPlan{TemplateID: remediation.TemplateID01RemoveOrphanSSHKey, Params: map[string]string{"username": hostUser}},
+				Explanation: fmt.Sprintf("Offboarded %s identity %s (%s) still holds an active SSH key on %s (%s). Attack path: %s.",
+					id.provider, id.primaryLabel, id.status, ak.TargetID, akPath, strings.Join(attackPath, " -> ")),
 				Status:      core.StatusNew,
 				FirstSeenAt: now,
 				LastSeenAt:  now,
@@ -1105,21 +1075,6 @@ func evaluateOffboardedActiveCredentials(eval core.EvalContext) ([]core.Finding,
 					impact = core.ImpactRootOrEscape
 				}
 
-				plan := core.RemediationPlan{
-					TemplateID: TemplateCrossRevokeOffboarded,
-					Params: map[string]string{
-						"idp_provider": id.provider,
-						"idp_email":    id.primaryLabel,
-						"host":         targetID,
-						"username":     hostUser,
-					},
-					Commands: []string{
-						fmt.Sprintf("sudo usermod -L -s /usr/sbin/nologin %s", hostUser),
-						fmt.Sprintf("sudo chage -E 0 %s", hostUser),
-					},
-					Notes: fmt.Sprintf("Lock Linux account %s on %s belonging to offboarded %s user %s.", hostUser, targetID, id.provider, id.primaryLabel),
-				}
-
 				finding := core.Finding{
 					RuleID:   RuleOffboardedUserActiveCred,
 					Module:   ModuleCloudIdentity,
@@ -1136,9 +1091,9 @@ func evaluateOffboardedActiveCredentials(eval core.EvalContext) ([]core.Finding,
 					},
 					Reachability: sshReach,
 					AttackPath:   attackPath,
-					Remediation:  plan,
-					Explanation: fmt.Sprintf("Offboarded %s identity %s (%s) still has an active Linux account %s on %s. Attack path: %s. %s",
-						id.provider, id.primaryLabel, id.status, hostUser, targetID, strings.Join(attackPath, " -> "), plan.Notes),
+					Remediation:  core.RemediationPlan{TemplateID: remediation.TemplateID03DisableLegacyAccount, Params: map[string]string{"username": hostUser}},
+					Explanation: fmt.Sprintf("Offboarded %s identity %s (%s) still has an active Linux account %s on %s. Attack path: %s.",
+						id.provider, id.primaryLabel, id.status, hostUser, targetID, strings.Join(attackPath, " -> ")),
 					Status:      core.StatusNew,
 					FirstSeenAt: now,
 					LastSeenAt:  now,
@@ -1377,9 +1332,4 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
-}
-
-func sanitizeSedToken(s string) string {
-	r := strings.NewReplacer("/", `\/`, "'", "", `\`, `\\`, "&", `\&`, ";", "", "`", "")
-	return r.Replace(strings.TrimSpace(s))
 }

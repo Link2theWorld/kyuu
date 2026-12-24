@@ -248,7 +248,11 @@ func TestOrdinaryDays(t *testing.T) {
 		t.Run(strconv.Itoa(i+1), func(t *testing.T) {
 			d := ordinaryDay(uint64(i+1), people)
 			medium := map[string]int{}
-			for _, ev := range replayLogs(t, d.logs()) {
+			events, notices := replayLogs(t, d.logs())
+			for _, n := range notices {
+				t.Errorf("%s %s about %s: %v", n.At.Format("15:04:05"), n.Rule, n.Client, n.Evidence)
+			}
+			for _, ev := range events {
 				if ev.Severity.Weight() >= core.RiskHigh.Weight() {
 					t.Errorf("%s %s from %s: %v", ev.ObservedAt.Format("15:04:05"), ev.Severity, ev.SourceIP, ev.Signals)
 				}

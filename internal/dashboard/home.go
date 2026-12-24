@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -235,7 +236,7 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	alerts := s.homeAlerts(findings)
 	audit := ""
 	switch {
-	case audits.First && len(findings) == 0:
+	case audits.First && !slices.ContainsFunc(findings, func(f core.Finding) bool { return !f.Live() }):
 		audit = AuditRunning
 		facts, cov = nil, core.Coverage{}
 	case !cov.Audited:
@@ -411,6 +412,11 @@ func alertVars(f core.Finding, v FindingView) map[string]string {
 		if val = escapeUntrustedField(val, 60); val != "" {
 			vars[key] = val
 		}
+	}
+	if f.Live() {
+		put("ip", first("client"))
+		put("n", first("requests_per_minute", "clients", "count"))
+		return vars
 	}
 	put("u", firstNonEmpty(first("username", "principal", "user", "account"), f.Asset.Name))
 	if v.Vuln != nil && v.Vuln.Package != "" {

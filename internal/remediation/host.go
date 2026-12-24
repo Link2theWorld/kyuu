@@ -34,6 +34,10 @@ type Host struct {
 	Windows bool
 	// OldCollector is true when the collector on the host is too old to print Init, Tools and SSHD.
 	OldCollector bool
+	// SudoersDir is true when a file zz-kyuu-<user> in /etc/sudoers.d overrules every other rule of sudo.
+	SudoersDir bool
+	// UnknownKeys holds the fingerprints of the SSH keys that nobody registered. They are no way in for an administrator.
+	UnknownKeys []string
 }
 
 // HostFirewall is the packet filter of the host.
@@ -115,21 +119,29 @@ type HostAccount struct {
 	Shell       string
 	Groups      []string
 	Interactive bool
-	// Admin is true for root and for accounts that sudo lets run every command.
+	// Admin is true for root and for accounts that can run every command with sudo.
 	Admin bool
 	// HasPassword is nil when the password state was not read.
 	HasPassword *bool
 	// EmptyPassword is true for an account that needs no password at all.
 	EmptyPassword bool
 	Expired       bool
+	ExpireDay     string // days since 1970, or "" for an account that does not expire
 	Keys          []HostKey
+	Programs      []string // programs that ran as the account during the audit
+	CronJobs      bool
+	UserServices  bool // systemd starts services of the account with the host
 }
 
 // HostKey is an authorized SSH key.
 type HostKey struct {
 	Fingerprint   string
+	Body          string // the key itself, in base64
+	Comment       string
 	Path          string
 	ForcedCommand bool
+	// FileAttributes and DirAttributes keep the file and its directory as they are: i for immutable, a for append only.
+	FileAttributes, DirAttributes string
 }
 
 // HostContainer is a container of the host.
@@ -189,6 +201,7 @@ func Hosts(facts []core.Fact) map[string]*Host {
 		case "host.services":
 			h := at(f)
 			h.Init, h.Tools, h.Paths = cmp.Or(factStr(f, "init"), "other"), factList(f, "tools"), factList(f, "paths")
+			h.SudoersDir = factBool(f, "sudoers_dir")
 		case "host.network":
 			h := at(f)
 			h.Login, h.Networks = factStr(f, "login_address"), networksFromFact(f)
@@ -209,19 +222,12 @@ func Hosts(facts []core.Fact) map[string]*Host {
 			at(f).Accounts = append(at(f).Accounts, accountFromFact(f))
 		}
 	}
-	// Keys and sudo rules belong to accounts that may come later in facts.
+	// Keys belong to accounts that may come later in facts.
 	for _, f := range facts {
-		h := hosts[f.TargetID]
-		if h == nil {
-			continue
-		}
-		switch f.Kind {
-		case "host.authorized_key":
+		if h := hosts[f.TargetID]; h != nil && f.Kind == "host.authorized_key" {
 			if a := h.Account(factStr(f, "username")); a != nil {
-				a.Keys = append(a.Keys, HostKey{Fingerprint: factStr(f, "fingerprint"), Path: factStr(f, "path"), ForcedCommand: factStr(f, "forced_command") != ""})
+				a.Keys = append(a.Keys, keyFromFact(f))
 			}
-		case "host.sudoer":
-			h.grantSudo(factStr(f, "principal"), factList(f, "commands"))
 		}
 	}
 	for id, h := range hosts {
@@ -305,30 +311,39 @@ func (h *Host) installMissing(tool, pkg string) []step {
 	return nil
 }
 
-func (h *Host) grantSudo(principal string, commands []string) {
-	if !slices.Contains(commands, "ALL") {
-		return
-	}
-	for i := range h.Accounts {
-		a := &h.Accounts[i]
-		if a.Name == principal || strings.HasPrefix(principal, "%") && slices.Contains(a.Groups, principal[1:]) || principal == "ALL" {
-			a.Admin = true
-		}
-	}
-}
-
 func accountFromFact(f core.Fact) HostAccount {
 	a := HostAccount{
 		Name: factStr(f, "username"), UID: factInt(f, "uid"), Home: factStr(f, "home"), Shell: factStr(f, "shell"),
 		Groups: factList(f, "groups"), Interactive: factBool(f, "interactive_shell"), Expired: factBool(f, "expired"),
-		EmptyPassword: factBool(f, "empty_password"),
+		EmptyPassword: factBool(f, "empty_password"), ExpireDay: factStr(f, "expire_day"),
+		Programs: factList(f, "programs"), CronJobs: factBool(f, "cron_jobs"), UserServices: factBool(f, "user_services"),
 	}
 	if v, ok := f.Data["has_password"].(bool); ok {
 		a.HasPassword = &v
 	}
-	// The sudo rule of these groups ships with the distribution; sudoers.d may not be readable.
-	a.Admin = a.UID == 0 && a.Name != "" || slices.ContainsFunc(a.Groups, func(g string) bool { return g == "sudo" || g == "wheel" || g == "admin" })
+	sudo, known := f.Data["sudo_all"].(bool)
+	if !known {
+		// The sudo rule of these groups ships with the distribution; sudoers.d may not be readable.
+		sudo = slices.ContainsFunc(a.Groups, func(g string) bool { return g == "sudo" || g == "wheel" || g == "admin" })
+	}
+	a.Admin = a.UID == 0 && a.Name != "" || factBool(f, "nopasswd") || sudo && !a.Locked()
 	return a
+}
+
+// Locked reports whether the account is known to have no password that works.
+func (a HostAccount) Locked() bool {
+	return a.HasPassword != nil && !*a.HasPassword && !a.EmptyPassword
+}
+
+func keyFromFact(f core.Fact) HostKey {
+	k := HostKey{
+		Fingerprint: factStr(f, "fingerprint"), Comment: factStr(f, "comment"), Path: factStr(f, "path"), ForcedCommand: factStr(f, "forced_command") != "",
+		FileAttributes: factStr(f, "file_attributes"), DirAttributes: factStr(f, "dir_attributes"),
+	}
+	if parts := strings.Fields(factStr(f, "public_key")); len(parts) > 1 {
+		k.Body = parts[1]
+	}
+	return k
 }
 
 func sshdFromFact(f core.Fact) *HostSSHD {
