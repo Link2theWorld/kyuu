@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"os"
@@ -73,6 +74,33 @@ func TestAuditThatStopsHalfwayStoresNothing(t *testing.T) {
 	}
 	if _, err := RunShowList(context.Background(), g); err == nil {
 		t.Error("the list of findings reports success")
+	}
+}
+
+// Whoever reads the facts of a round must find its findings too.
+func TestAuditStoresTheFactsOfARoundLast(t *testing.T) {
+	ctx := context.Background()
+	cfgPath, cfg := newPartialAuditConfig(t, demoFixtureTarget(t, "host-01"))
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	g := partialAuditGlobals(cfgPath, io.Discard)
+	db, err := sql.Open("sqlite", cfg.Storage.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	storedCoverage(t, &cfg) // creates the tables
+	if _, err := db.Exec(`CREATE TRIGGER full BEFORE INSERT ON facts BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunAudit(ctx, g, AuditOptions{NoNotify: true}); err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("audit: %v", err)
+	}
+	var facts, findings int
+	if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM facts), (SELECT COUNT(*) FROM findings)`).Scan(&facts, &findings); err != nil {
+		t.Fatal(err)
+	}
+	if facts != 0 || findings == 0 {
+		t.Errorf("stored %d facts and %d findings", facts, findings)
 	}
 }
 

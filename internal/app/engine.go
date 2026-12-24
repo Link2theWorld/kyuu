@@ -184,7 +184,8 @@ func RunAudit(ctx context.Context, g GlobalOptions, opts AuditOptions) (*core.Au
 }
 
 // RunAuditWithConfig executes the full deterministic KYUU audit pipeline against an in-memory *core.Config.
-// When some sources fail and the others are stored, it returns the report with a *PartialAuditError.
+// When some sources fail and the others are stored, it returns the report with a *PartialAuditError. A
+// notification that cannot be sent also leaves the results stored: its error comes with the report too.
 func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, opts AuditOptions) (*core.AuditReport, error) {
 	if cfg == nil {
 		return nil, errors.New("app: nil config")
@@ -333,18 +334,17 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		}
 	}
 
-	// 6. Persist the results of the round together: facts alone would pass for hosts without problems. Obsolete
-	// facts of targets collected cleanly this round are pruned so Dashboard, MCP, and ChatOps stay aligned with
-	// `kyuu audit`. Then reconcile finding lifecycle states (new / notified / ticketed / fixed / regressed /
-	// accepted / allowlisted). Findings that depend on a failed source keep their status (see auditRound.keepUnseen).
-	if _, err := st.ReplaceTargetsFacts(ctx, replacedFactTargets(round, allFacts), allFacts); err != nil {
+	// 6. Persist the results of the round together, the facts last: facts without the findings of their round
+	// would pass for hosts without problems. A reader that loads the facts first finds the rest of the round.
+	// Findings that depend on a failed source keep their status (see auditRound.keepUnseen).
+	reconciled, err := st.UpsertPartialScanFindings(ctx, ranked, scanNow, round.keepFunc())
+	if err != nil {
 		return nil, err
 	}
 	if err := st.ReplaceFailedSources(ctx, round.failures(), round.read(allFacts)); err != nil {
 		return nil, err
 	}
-	reconciled, err := st.UpsertPartialScanFindings(ctx, ranked, scanNow, round.keepFunc())
-	if err != nil {
+	if _, err := st.ReplaceTargetsFacts(ctx, replacedFactTargets(round, allFacts), allFacts); err != nil {
 		return nil, err
 	}
 	if !effCfg.LLM.Enabled() {
@@ -448,7 +448,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	if shouldNotify && opts.OnlyNew && !opts.Notify && len(pushFindings) == 0 && len(activeIntrusions) == 0 {
 		shouldNotify, err = st.FailedSourcesToNotify(ctx)
 		if err != nil {
-			return nil, err
+			return report, err
 		}
 	}
 	if shouldNotify {
@@ -461,16 +461,16 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 			MinimalDetail: effCfg.Notifiers.MinimalDetail,
 			Report:        report,
 		}); err != nil {
-			return nil, err
+			return report, err
 		}
 		if err := st.MarkFailedSourcesNotified(ctx); err != nil {
-			return nil, err
+			return report, err
 		}
 		notifiedFPs := make(map[string]bool, len(report.PushFindings))
 		for i := range report.PushFindings {
 			fp := report.PushFindings[i].Fingerprint
 			if err := st.MarkFindingNotified(ctx, fp); err != nil {
-				return nil, err
+				return report, err
 			}
 			notifiedFPs[fp] = true
 			if report.PushFindings[i].Status != core.StatusTicketed {

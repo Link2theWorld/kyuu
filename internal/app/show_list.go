@@ -34,16 +34,16 @@ func RunShowList(ctx context.Context, g GlobalOptions) (*FindingList, error) {
 		return nil, err
 	}
 	defer st.Close()
+	cov, err := resultStore{st, cfg}.Coverage(ctx)
+	if err != nil {
+		return nil, err
+	}
 	findings, err := st.ListFindings(ctx, store.FindingFilter{ActiveOnly: true})
 	if err != nil {
 		return nil, err
 	}
 	for i := range findings {
 		findings[i].Evidence = core.SanitizeEvidence(findings[i].Evidence)
-	}
-	cov, err := resultStore{st, cfg}.Coverage(ctx)
-	if err != nil {
-		return nil, err
 	}
 	list := &FindingList{Findings: findings, Audited: cov.Audited, FailedSources: cov.FailedSources, Unread: cov.Unread}
 	if g.JSON {
