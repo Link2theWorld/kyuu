@@ -393,9 +393,14 @@ function confirm(text) {
 }
 
 /* ---------- Render ---------- */
+const language = () => LANGS.find((l) => l.id === ui.lang);
+function topBar() {
+  put($('top'), html`<h1>${t(ui.page)}</h1>${ui.offline ? html`<span class="pill soon">${t('offline')}</span>` : ''}${ui.missing === 'page' ? html`<span class="pill">${t('noPage')}</span>` : ''}
+    ${menu('lang', html`${icon('globe', 19)}<span>${language().name}</span>`, t('language'), LANGS.map((l) => ({ attr: html`data-lang="${l.id}" lang="${l.tag}"`, label: l.name, on: l.id === ui.lang })))}
+    <button class="round" data-theme-toggle aria-label="${t('theme')}">${icon(ui.theme === 'dark' ? 'sun' : 'moon', 20)}</button>`);
+}
 function render() {
-  const lang = LANGS.find((l) => l.id === ui.lang);
-  tag = lang.tag;
+  tag = language().tag;
   t = makeT(ui.lang);
   ui.page = pick(location.hash.slice(1), PAGES, landing);
   document.documentElement.lang = tag;
@@ -404,9 +409,7 @@ function render() {
   document.body.dataset.page = ui.page;
   chat.bind(t, d);
   side();
-  put($('top'), html`<h1>${t(ui.page)}</h1>${ui.offline ? html`<span class="pill soon">${t('offline')}</span>` : ''}${ui.missing === 'page' ? html`<span class="pill">${t('noPage')}</span>` : ''}
-    ${menu('lang', html`${icon('globe', 19)}<span>${lang.name}</span>`, t('language'), LANGS.map((l) => ({ attr: html`data-lang="${l.id}" lang="${l.tag}"`, label: l.name, on: l.id === ui.lang })))}
-    <button class="round" data-theme-toggle aria-label="${t('theme')}">${icon(ui.theme === 'dark' ? 'sun' : 'moon', 20)}</button>`);
+  topBar();
   put($('page'), VIEWS[ui.page]());
   for (const el of document.querySelectorAll('[data-h]')) el.style.height = `${el.dataset.h}%`;
   for (const el of document.querySelectorAll('[data-w]')) el.style.width = `${el.dataset.w}%`;
@@ -420,6 +423,7 @@ function repaint() {
     chat.bind(t, d);
     chat.repaint($);
     side();
+    keepFocus(topBar);
     return;
   }
   keepFocus(render);

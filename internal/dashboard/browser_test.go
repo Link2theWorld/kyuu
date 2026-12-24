@@ -255,6 +255,26 @@ const browserChecks = `
       await until(() => !$("tip").hidden, "refusal");
       check($("tip").textContent === t("chatBusy"), "refusal: " + $("tip").textContent);
       check(get("#saybox").value === "busy", "the refused message was lost");
+
+      // Losing the connection and getting it back changes the header, not the text box.
+      const network = window.fetch;
+      const typing = get("#saybox");
+      typing.focus();
+      typing.setSelectionRange(2, 2);
+      window.fetch = () => Promise.reject(new TypeError("no connection"));
+      await refresh();
+      check(get("#top .pill")?.textContent === t("offline"), "the header does not show the lost connection");
+      window.fetch = network;
+      await refresh();
+      check(!get("#top .pill"), "the header still shows the lost connection");
+      check(get("#saybox") === typing && document.activeElement === typing, "the header took the place of the text box");
+      check(typing.value === "busy" && typing.selectionStart === 2, "the text or the caret moved: " + typing.value + " " + typing.selectionStart);
+      get("[data-theme-toggle]").focus();
+      window.fetch = () => Promise.reject(new TypeError("no connection"));
+      await refresh();
+      check(document.activeElement === get("[data-theme-toggle]"), "a button in the header lost the focus");
+      window.fetch = network;
+      await refresh();
       await visit("intrusions");
       get('[data-step="0"]').click();
       await until(() => get('[data-step="0"]').ariaPressed === "true", "step");
