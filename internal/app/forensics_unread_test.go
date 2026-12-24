@@ -32,6 +32,23 @@ func TestForensicsCaptureNeedsHostData(t *testing.T) {
 	}
 }
 
+// The login that kyuu init sets up answers every command with the output of the audit collector.
+func TestForensicsNeedsALoginWithAShell(t *testing.T) {
+	collector := target.SSHRunnerFunc(func(context.Context, target.SSHExecRequest) (target.SSHExecResult, error) {
+		return target.SSHExecResult{Stdout: "===KYUU_META===\nhost=h\ncollector=2\nos_id=ubuntu\n===KYUU_END===\n"}, nil
+	})
+	g := GlobalOptions{NoLLM: true, Passphrase: "capture-test", Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}
+	_, capture := RunForensicsCapture(context.Background(), g, ForensicsCaptureOptions{Target: "kyuu-ro@192.0.2.10", StateDir: t.TempDir(), SSHRunner: collector})
+	_, hunt := RunDefend(context.Background(), g, DefendOptions{
+		Target: "kyuu-ro@192.0.2.10", Mode: "hunt", StateDir: t.TempDir(), SSHRunner: collector, L0Collector: quietL0([]int{22}, nil),
+	})
+	for _, err := range []error{capture, hunt} {
+		if err == nil || !strings.Contains(err.Error(), "runs only the audit collector") || !strings.Contains(err.Error(), "--ssh-key") {
+			t.Errorf("%v", err)
+		}
+	}
+}
+
 func TestForensicsCaptureListsWhatWasNotRead(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "etc"), 0o755); err != nil {

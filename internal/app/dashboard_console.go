@@ -513,17 +513,10 @@ func (c *dashboardConsoleController) StartAuditMission(_ context.Context, req da
 			NoNotify: true,
 			Quiet:    true,
 		})
-		if err != nil {
-			var partial *PartialAuditError
-			if errors.As(err, &partial) && rep != nil {
-				return fmt.Sprintf("Audit finished with %d findings and %d source warning(s)", len(rep.Findings), len(partial.Failed)), nil
-			}
+		if rep == nil {
 			return "", err
 		}
-		if rep == nil {
-			return "Audit cycle completed", nil
-		}
-		return fmt.Sprintf("Audit completed with %d findings across %d host(s)", len(rep.Findings), rep.TargetsScanned), nil
+		return fmt.Sprintf("Audit finished with %d findings across %d host(s)", len(rep.Findings), rep.TargetsScanned), err
 	})
 }
 

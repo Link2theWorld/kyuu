@@ -159,7 +159,10 @@ func (s *Store) Coverage(ctx context.Context) (core.Coverage, error) {
 		return cov, err
 	}
 	meta, _ = cov.Read(meta, nil)
-	cov.FailedSources = append(cov.FailedSources, core.UnansweredHosts(meta)...)
+	for _, f := range core.UnansweredHosts(meta) {
+		cov.FailedSources = append(cov.FailedSources, f)
+		cov.Stale = append(cov.Stale, f.ID)
+	}
 	cov.Unread = core.UnreadParts(meta)
 
 	err = s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM failed_sources) OR EXISTS (SELECT 1 FROM facts) OR EXISTS (SELECT 1 FROM findings)`).Scan(&cov.Audited)

@@ -245,7 +245,7 @@ Mission modes auto-escalate monotonically: `posture_defense` → `intrusion_hunt
 
 ```sh
 # Capture and cryptographically verify a chain-of-custody DFIR evidence bag
-./kyuu forensics capture ssh://ops@203.0.113.10:22 --ssh-key ~/.ssh/kyuu_ro_ed25519 --known-hosts ~/.ssh/known_hosts
+./kyuu forensics capture ssh://ops@203.0.113.10:22 --ssh-key ~/.ssh/id_ed25519 --known-hosts ~/.ssh/known_hosts
 ./kyuu forensics verify ./evidence/host-01.kyuu-evidence.tar.gz
 ```
 
@@ -347,7 +347,7 @@ A network probe alone (`kyuu defend <ip>` without host access) assesses ZT-02 on
 - **Strictly no hack-back:** KYUU decoys, direct blocking, and the tarpit only deceive, record, and drop or challenge traffic on the operator's own hosts and edge. The codebase contains zero counter-scanning and zero offensive payloads, and opens no connection to source addresses.
 
 ### 6. Pre-merge CI gate, ChatOps & Web Dashboard
-- **CI Gate (`kyuu ci` / GitHub Action):** Blocks newly introduced plaintext secrets, KEV/high dependency CVEs, and privileged/`docker.sock` containers in Dockerfile, Compose, and Kubernetes manifests. Emits **SARIF v2.1.0** for GitHub Code Scanning and **CycloneDX 1.5 SBOMs**. Ready-made [action.yml](action.yml), [.github/workflows/kyuu-ci.yml](.github/workflows/kyuu-ci.yml), and [ci/gitlab-ci.kyuu.yml](ci/gitlab-ci.kyuu.yml).
+- **CI Gate (`kyuu ci` / GitHub Action):** Blocks newly introduced plaintext secrets, KEV/high dependency CVEs, and privileged/`docker.sock` containers in Dockerfile, Compose, and Kubernetes manifests. Emits **SARIF v2.1.0** for GitHub Code Scanning and **CycloneDX 1.5 SBOMs**. Ready-made [action.yml](action.yml), [.github/workflows/kyuu-ci.yml](.github/workflows/kyuu-ci.yml), and [ci/gitlab-ci.kyuu.yml](ci/gitlab-ci.kyuu.yml). The gate fails on a path that it cannot read.
 - **ChatOps (`kyuu chatops`):** Outbound-only Slack Socket Mode and Discord Gateway bots with HMAC-SHA256 / Ed25519 signature verification, approver allowlists, one-click Linear/GitHub ticketing, and optional expiring Cloudflare Managed Challenge approvals.
 - **Web console (`kyuu serve --dashboard`):** Overview, intrusions, alerts, assets, and protection. Read-only by default (`GET`/`HEAD` only, strict CSP, `X-Frame-Options: DENY`, loopback-only unless Vault bearer token is set).
 - **Chat (`--dashboard-interactive`):** Ask in plain words and the agent team checks servers, responds to an intrusion, or fixes an alert, with live progress. Blocks wait for approval in the page and can be undone. Works with Claude Code, Codex, Antigravity, Ollama, an API key, or the built-in rules.
@@ -595,7 +595,7 @@ Prints a finding and how to fix it. The ID is at the end of its line. `./kyuu sh
 ./kyuu serve --dashboard
 ```
 
-Serves the console at <http://127.0.0.1:8787>. KYUU audits at start and then every 15 minutes (`--interval`). Ctrl+C stops it. A scheduled audit that cannot collect a source logs `KYUU serve · source failed · <source> · <error>` and the service keeps running. `kyuu serve --once` exits `1` after such a cycle.
+Serves the console at <http://127.0.0.1:8787>. KYUU audits at start and then every 15 minutes (`--interval`). Ctrl+C stops it. A scheduled audit that cannot collect a source logs `KYUU serve · source failed · <source> · <error>` and the service keeps running. The overview page names the source and the reason. `kyuu serve --once` exits `1` after such a cycle.
 
 If KYUU runs on another machine, run this on your computer first, with the account and address of that machine:
 
@@ -619,6 +619,8 @@ ssh -L 8787:127.0.0.1:8787 root@203.0.113.20
 When the decoys span several hosts, each host gets its own `./trap-bundles/latest/<target-id>/` with its `deploy.sh`, `rollback.sh`, `diff.patch`, and `files/`; `manifest.json` stays at the top level.
 
 Windows hosts get `deploy.ps1` and `rollback.ps1` (Windows PowerShell 5.1) in place of `deploy.sh` and `rollback.sh`.
+
+`kyuu trap test` prints `Not tested` and exits `1` for a callback address that it did not contact. `--callback-url` gives the address to contact.
 
 </details>
 
@@ -693,6 +695,10 @@ kyuu version | kyuu help [topic]
 
 `kyuu audit` exits `0` on success, `1` on an operational error, and `2` on a usage error. When an SSH target, an AD domain, or another configured source cannot be collected, the audit still stores and notifies the findings from the other sources, prints `Source failed · <source> · <error>`, leaves the status of findings that depend on the failed source unchanged, and exits `1`. Configuration, Vault, store, and ledger errors stop the audit.
 
+`kyuu defend`, `egress`, `trap plan`, `wake`, `forensics capture`, `ad check`, `intel`, and `ci` also finish what they can, name each source that they could not read, and exit `1`. `kyuu show`, `ask`, and `tui --snapshot` answer from the last audit and exit `1` when it missed a source or when there is none. Under `--json`, the result goes to stdout and a `partial_failure` error that names the sources goes to stderr. A JSONL export of an audit that did not read everything ends with a record of `failed_sources` and `unread`.
+
+`Not read · <target> · <part>` names a part of a host that was not read, such as a file that needs root. It does not change the exit code.
+
 </details>
 
 <details>
@@ -702,7 +708,7 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 
 | Section | Version | Key fields |
 |---|---|---|
-| `targets` | v0.1 | `id`, `type` (`ssh` / `local` / `fixture`), `host`, `public_ip`, `ssh_user`, `ssh_port`, `private_key_vault_ref` (default `ssh_private_key`), `known_hosts_path`, `platform` (`linux` / `windows`; empty: detected from the SSH server banner), `enforce_ssh_user` (default `kyuu-enforce`), `enforce_key_vault_ref`, `docker_proxy_url`, `repo_paths`, `compose_paths`, `proxy_config_paths` |
+| `targets` | v0.1 | `id`, `type` (`ssh` / `local` / `fixture`), `host`, `public_ip`, `ssh_user`, `ssh_port`, `private_key_vault_ref` (default `ssh_private_key`), `known_hosts_path`, `platform` (`linux` / `windows`; empty: detected from the SSH server banner), `enforce_ssh_user` (default `kyuu-enforce`), `enforce_key_vault_ref`, `docker_proxy_url`, `repo_paths`, `compose_paths`, `proxy_config_paths` (paths on the KYUU host; `compose_paths` of an `ssh` target: on the server, for its fix commands) |
 | `trust` | v0.1 | `github_users`, `trusted_ssh_key_fingerprints`, `trusted_ssh_public_keys` |
 | `external_view` | v0.1 | `mode` (`none` / `shodan_internetdb` / `external_probe` / `both`), `probe_endpoint`, `probe_auth_vault_ref` |
 | `llm` | v0.1 | `provider` (`none` / `auto` / `anthropic` / `openai` / `gemini` / `deepseek` / `openai_compatible` / `vllm` / `ollama` / `claude-code` / `codex` / `antigravity`), `base_url`, `model`, `api_key_vault_ref`, `no_llm`, `daily_token_budget`, `monthly_token_budget` |

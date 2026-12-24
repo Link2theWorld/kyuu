@@ -379,6 +379,9 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 	if err := storeMissionCoverage(ctx, st, report); err != nil {
 		storeErr = errors.Join(storeErr, fmt.Errorf("app: store mission coverage: %w", err))
 	}
+	if err := suite.Rules.StoreFacts(ctx); err != nil {
+		storeErr = errors.Join(storeErr, fmt.Errorf("app: store mission facts: %w", err))
+	}
 
 	result := &DefendResult{
 		Report:            report,
@@ -621,8 +624,8 @@ func RenderDefendSummary(g GlobalOptions, r *agents.MissionReport, showTrace boo
 		for _, u := range r.Unread {
 			fmt.Fprintf(&b, "   - %s\n", ui.SanitizeCopy(u.Part))
 		}
-		if outsideOnly {
-			b.WriteString("   - inside the host: needs a login (kyuu init, or user@host with --ssh-key)\n")
+		if outsideOnly && len(r.Unread) == 0 {
+			fmt.Fprintf(&b, "   - %s\n", target.UnreadInside)
 		}
 	}
 

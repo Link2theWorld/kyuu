@@ -94,7 +94,7 @@ func newChatTestEnv(t *testing.T, mode string, change func(*dashboardChatConfig)
 
 	env.cfg = dashboardChatConfig{
 		Global: g, Config: cfg, Store: st, Ledger: ledger, EnforceRT: env.enf,
-		RunAuditFn: func(context.Context) ([]string, error) { return nil, nil },
+		RunAuditFn: func(context.Context) error { return nil },
 		Home:       func(ctx context.Context) (dashboard.HomeResponse, error) { return env.srv.Home(ctx) },
 		Publish: func(ev dashboard.StreamEvent) {
 			env.mu.Lock()
@@ -177,7 +177,10 @@ func wantSaid(t *testing.T, ch dashboard.Chat, keys ...string) {
 
 func TestDashboardChatCheckRunsTheTeam(t *testing.T) {
 	e := newChatTestEnv(t, core.EnforcementModeObserve, func(c *dashboardChatConfig) {
-		c.RunAuditFn = func(context.Context) ([]string, error) { return []string{"host-02"}, nil }
+		c.RunAuditFn = func(ctx context.Context) error {
+			failed := core.NewSourceFailure(core.SourceKindTarget, "host-02", "ssh", errors.New("connection refused"))
+			return c.Store.ReplaceFailedSources(ctx, []core.SourceFailure{failed}, []string{chatTestHost})
+		}
 	})
 	ch := e.ask(t, "检查所有服务器", dashboard.ChatTopicCheck)
 	wantSaid(t, ch, "uNet", "uAcc", "uTrap", "uPlan", "uMissed", "lIntrFound")
@@ -194,6 +197,127 @@ func TestDashboardChatCheckRunsTheTeam(t *testing.T) {
 	defer e.mu.Unlock()
 	if len(e.events) == 0 || e.events[len(e.events)-1].Kind != "chat" || e.events[len(e.events)-1].Data["chat_id"] != ch.ID {
 		t.Errorf("no chat event was pushed: %+v", e.events)
+	}
+}
+
+// The check reads the servers for real here: web-2 has a wrong directory.
+func TestDashboardChatCheckNamesTheServersItMissed(t *testing.T) {
+	clean := t.TempDir()
+	if err := os.WriteFile(filepath.Join(clean, "host_snapshot.json"), []byte(`{"os":{"id":"ubuntu"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	web1 := core.TargetConfig{ID: "web-1", Type: core.TargetTypeFixture, FixturePath: clean}
+	web2 := core.TargetConfig{ID: "web-2", Type: core.TargetTypeFixture, FixturePath: filepath.Join(clean, "missing")}
+	e := newChatTestEnv(t, core.EnforcementModeObserve, func(c *dashboardChatConfig) {
+		c.RunAuditFn = nil
+		c.Config.Targets = []core.TargetConfig{web1, web2}
+	})
+	if err := e.st.TransitionFindingStatus(context.Background(), e.alert.ID, core.StatusFixed, nil); err != nil {
+		t.Fatal(err)
+	}
+	id := e.home(t).Intrusions[0].ID
+	for step := range 4 {
+		if err := e.chat.SetIntrusionStep(context.Background(), id, step, true, "tester"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ask := func() dashboard.Chat {
+		t.Helper()
+		return e.ask(t, "检查所有服务器", dashboard.ChatTopicCheck)
+	}
+
+	ch := ask()
+	wantSaid(t, ch, "uAcc", "uMissed", "lRest")
+	for _, m := range ch.Messages[1:] {
+		switch {
+		case m.Text == nil:
+		case m.Text.Key == "lClean":
+			t.Error("the chat says that nothing is wrong, and web-2 was not read")
+		case m.Text.Key == "uMissed" && (m.Text.Vars["hosts"] != "web-2" || m.Link != "assets"):
+			t.Errorf("missed servers: %v, link %q", m.Text.Vars, m.Link)
+		case m.Text.Key == "uAcc" && m.Text.Vars["n"] != "1":
+			t.Errorf("checked %s servers, want 1", m.Text.Vars["n"])
+		}
+	}
+
+	e.cfg.Config.Targets = []core.TargetConfig{web1}
+	ch = ask()
+	wantSaid(t, ch, "lClean")
+	if got := said(ch); slices.Contains(got, "uMissed") || slices.Contains(got, "lRest") {
+		t.Errorf("after a check that read every server, the chat says %v", got)
+	}
+}
+
+// Without results, or with a server that was not read, "no problems" would be a claim.
+func TestDashboardChatSaysWhatItCannotKnow(t *testing.T) {
+	var home dashboard.HomeResponse
+	e := newChatTestEnv(t, core.EnforcementModeObserve, func(c *dashboardChatConfig) {
+		c.Home = func(context.Context) (dashboard.HomeResponse, error) { return home, nil }
+	})
+	read := dashboard.HomeServer{ID: "web-1"}
+	missed := dashboard.HomeServer{ID: "web-2", Why: "unreachable"}
+	partly := dashboard.HomeServer{ID: "web-3", Unread: []string{"sudoers"}}
+	source := dashboard.HomeMiss{Kind: core.SourceKindAD, ID: "corp", Why: "login"}
+	alert := dashboard.HomeAlert{ID: "cdd284b2", Host: "web-1", Urgency: "now"}
+	type words []string
+	for name, tc := range map[string]struct {
+		home                        dashboard.HomeResponse
+		top, intrusion, check, plan words // plan is the answer to "fix what you can"
+	}{
+		"never checked": {
+			home: dashboard.HomeResponse{Audit: dashboard.AuditNone, Servers: []dashboard.HomeServer{missed}},
+			top:  words{"lNone"}, intrusion: words{"lNone"}, plan: words{"lNone"},
+		},
+		"first check": {
+			home: dashboard.HomeResponse{Audit: dashboard.AuditRunning},
+			top:  words{"lFirst"}, intrusion: words{"lFirst"}, plan: words{"lFirst"},
+		},
+		"check stopped": {
+			home: dashboard.HomeResponse{Audit: dashboard.AuditFailed, Servers: []dashboard.HomeServer{missed}},
+			top:  words{"lFailed"}, intrusion: words{"lFailed"}, plan: words{"lFailed"},
+		},
+		"check stopped with an alert": {
+			home: dashboard.HomeResponse{Audit: dashboard.AuditFailed, Alerts: []dashboard.HomeAlert{alert}},
+			top:  words{"lTop", "lFailed"}, intrusion: words{"lFailed"}, plan: words{"lNothing", "lFailed"},
+		},
+		"nothing read": {
+			home: dashboard.HomeResponse{Servers: []dashboard.HomeServer{missed}},
+			top:  words{"uMissed"}, intrusion: words{"lNoIntr", "uMissed"}, check: words{"uMissed"}, plan: words{"uMissed"},
+		},
+		"one server missed": {
+			home: dashboard.HomeResponse{Checked: 1, Servers: []dashboard.HomeServer{read, missed}},
+			top:  words{"uMissed", "lRest"}, intrusion: words{"lNoIntr", "uMissed"}, check: words{"uMissed", "lRest"}, plan: words{"uMissed", "lRest"},
+		},
+		"one server missed, one alert": {
+			home: dashboard.HomeResponse{Checked: 1, Servers: []dashboard.HomeServer{read, missed}, Alerts: []dashboard.HomeAlert{alert}},
+			top:  words{"lTop", "uMissed"}, intrusion: words{"lNoIntr", "uMissed"}, check: words{"lFound", "uMissed"}, plan: words{"lNothing", "uMissed"},
+		},
+		"another source missed": {
+			home: dashboard.HomeResponse{Checked: 1, Servers: []dashboard.HomeServer{read}, Missed: []dashboard.HomeMiss{source}},
+			top:  words{"uMissed", "lRest"}, intrusion: words{"lNoIntr", "uMissed"}, check: words{"uMissed", "lRest"}, plan: words{"uMissed", "lRest"},
+		},
+		"parts not read": {
+			home: dashboard.HomeResponse{Checked: 2, Servers: []dashboard.HomeServer{read, partly}},
+			top:  words{"lClean", "unreadOn"}, intrusion: words{"lNoIntr"}, check: words{"lClean", "unreadOn"}, plan: words{"lClean", "unreadOn"},
+		},
+		"all read": {
+			home: dashboard.HomeResponse{Checked: 1, Servers: []dashboard.HomeServer{read}},
+			top:  words{"lClean"}, intrusion: words{"lNoIntr"}, check: words{"lClean"}, plan: words{"lClean"},
+		},
+	} {
+		home = tc.home
+		for topic, want := range map[string]words{
+			dashboard.ChatTopicTop: tc.top, dashboard.ChatTopicIntrusion: tc.intrusion, dashboard.ChatTopicCheck: tc.check, dashboard.ChatTopicFix: tc.plan,
+		} {
+			if want == nil {
+				continue
+			}
+			got := said(e.ask(t, "x", topic))
+			// The team reports of a check come first.
+			if got = got[max(0, len(got)-len(want)):]; !slices.Equal(got, want) {
+				t.Errorf("%s, %s: the chat says %v, want %v", name, topic, got, want)
+			}
+		}
 	}
 }
 
@@ -306,10 +430,10 @@ func TestDashboardChatRejectsBadRequests(t *testing.T) {
 func TestDashboardChatStopBusyAndRestart(t *testing.T) {
 	started := make(chan struct{}, 8)
 	e := newChatTestEnv(t, core.EnforcementModeObserve, func(c *dashboardChatConfig) {
-		c.RunAuditFn = func(ctx context.Context) ([]string, error) {
+		c.RunAuditFn = func(ctx context.Context) error {
 			started <- struct{}{}
 			<-ctx.Done()
-			return nil, ctx.Err()
+			return ctx.Err()
 		}
 	})
 	send := func(chatID string) (dashboard.Chat, error) {
@@ -438,6 +562,37 @@ func TestDashboardChatAIAnswersWithoutSeeingNames(t *testing.T) {
 	for _, secret := range []string{chatTestHost, chatTestAttacker, chatTestAccount} {
 		if strings.Contains(ai.prompts[0], secret) {
 			t.Errorf("the prompt contains %q:\n%s", secret, ai.prompts[0])
+		}
+	}
+}
+
+func TestDashboardChatAIKnowsWhatWasNotChecked(t *testing.T) {
+	ai := &chatTestAI{reply: func(req llm.CompletionRequest) (string, error) {
+		_, missed, _ := strings.Cut(req.UserPrompt, `"not_checked":`)
+		return `{"topic":"answer","id":"","answer":"` + regexp.MustCompile(`HOST_\d+`).FindString(missed) + ` 没查到。"}`, nil
+	}}
+	e := newChatTestEnv(t, core.EnforcementModeObserve, func(c *dashboardChatConfig) {
+		withChatAI(ai)(c)
+		c.Home = func(context.Context) (dashboard.HomeResponse, error) {
+			return dashboard.HomeResponse{
+				Audit:   dashboard.AuditFailed,
+				Servers: []dashboard.HomeServer{{ID: "web-1", Unread: []string{"sudoers"}}, {ID: "web-2", Why: "unreachable"}},
+				Missed:  []dashboard.HomeMiss{{Kind: core.SourceKindAD, ID: "corp-lab", Why: "login"}},
+			}, nil
+		}
+	})
+	wantSaid(t, e.ask(t, "都没问题吧？", ""), "web-2 没查到。")
+	for _, want := range []string{
+		`"audit":"failed","not_checked":\[{"kind":"target","id":"HOST_\d+","why":"unreachable"},{"kind":"ad","id":"HOST_\d+","why":"login"}\]`,
+		`"servers":\[{"id":"HOST_\d+","not_read":\["sudoers"\]}\]`,
+	} {
+		if !regexp.MustCompile(want).MatchString(ai.prompts[0]) {
+			t.Errorf("the prompt does not match %s:\n%s", want, ai.prompts[0])
+		}
+	}
+	for _, name := range []string{"web-1", "web-2", "corp-lab"} {
+		if strings.Contains(ai.prompts[0], name) {
+			t.Errorf("the prompt contains %q:\n%s", name, ai.prompts[0])
 		}
 	}
 }

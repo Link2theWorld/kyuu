@@ -60,6 +60,10 @@ func BuildTUISnapshot(ctx context.Context, g GlobalOptions, opts TUIOptions) (*t
 	if err != nil {
 		return nil, fmt.Errorf("tui: list facts: %w", err)
 	}
+	cov, err := resultStore{st, cfg}.Coverage(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("tui: audit coverage: %w", err)
+	}
 	findings, err := st.ListFindings(ctx, store.FindingFilter{})
 	if err != nil {
 		return nil, fmt.Errorf("tui: list findings: %w", err)
@@ -110,10 +114,6 @@ func BuildTUISnapshot(ctx context.Context, g GlobalOptions, opts TUIOptions) (*t
 		enfRecords = []core.EnforcementRecord{}
 	}
 
-	cov, err := resultStore{st, cfg}.Coverage(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("tui: audit coverage: %w", err)
-	}
 	now := g.nowUTC()
 	readFacts, readFindings := cov.Read(facts, findings)
 	zt := ztv2.EvaluateAllLaws(ctx, core.NewEvalContext(readFacts, nil, now), readFindings)
@@ -145,7 +145,7 @@ func BuildTUISnapshot(ctx context.Context, g GlobalOptions, opts TUIOptions) (*t
 		GeneratedAt:        now,
 		Header:             header,
 		ConfigPath:         g.configFile(),
-		HostsScanned:       hostsRead(readFacts),
+		HostsScanned:       core.HostsRead(readFacts),
 		Audited:            cov.Audited,
 		FailedSources:      cov.FailedSources,
 		Unread:             cov.Unread,

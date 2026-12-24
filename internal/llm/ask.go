@@ -154,14 +154,6 @@ func (a *AskEngine) Ask(ctx context.Context, query string, now time.Time) (AskRe
 		}
 	}
 
-	allFindings, err := a.ro.ListFindings(ctx, store.FindingFilter{})
-	if err != nil {
-		return AskResult{ReadOnly: true}, err
-	}
-
-	matched := FilterFindingsByPlan(allFindings, plan)
-	ranked := core.RankFindings(matched)
-
 	allFacts, err := a.ro.ListFacts(ctx, "", "")
 	if err != nil {
 		return AskResult{ReadOnly: true}, err
@@ -172,6 +164,14 @@ func (a *AskEngine) Ask(ctx context.Context, query string, now time.Time) (AskRe
 	if err != nil {
 		return AskResult{ReadOnly: true}, err
 	}
+
+	allFindings, err := a.ro.ListFindings(ctx, store.FindingFilter{})
+	if err != nil {
+		return AskResult{ReadOnly: true}, err
+	}
+
+	matched := FilterFindingsByPlan(allFindings, plan)
+	ranked := core.RankFindings(matched)
 	cov = coverageOfPlan(cov, plan, allFindings, allFacts)
 
 	cat := i18n.Default()

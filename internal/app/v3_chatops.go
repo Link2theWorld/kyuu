@@ -257,15 +257,15 @@ func resolveWAFApproverID(allowed []string, platform, userID string) string {
 }
 
 func buildStoredStatusReport(ctx context.Context, st *store.Store, cfg *core.Config, now time.Time) (*core.AuditReport, error) {
-	findings, err := st.ListFindings(ctx, store.FindingFilter{})
-	if err != nil {
-		return nil, err
-	}
 	facts, err := st.ListFacts(ctx, "", "")
 	if err != nil {
 		return nil, err
 	}
 	cov, err := resultStore{st, cfg}.Coverage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	findings, err := st.ListFindings(ctx, store.FindingFilter{})
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +281,7 @@ func buildStoredStatusReport(ctx context.Context, st *store.Store, cfg *core.Con
 	return &core.AuditReport{
 		ID:               "status",
 		GeneratedAt:      now,
-		TargetsScanned:   hostsRead(readFacts),
+		TargetsScanned:   core.HostsRead(readFacts),
 		ZeroTrust:        zt,
 		Findings:         findings,
 		PushFindings:     push,
