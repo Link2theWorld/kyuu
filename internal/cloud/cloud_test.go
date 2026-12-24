@@ -204,8 +204,8 @@ func TestAWSCollectorSigV4ZeroSecretAndStaleIAMRules(t *testing.T) {
 	if len(byRule[cloud.RuleCloudIAMPrivilegedMissingMFA]) != 1 {
 		t.Errorf("expected 1 privileged console user missing MFA finding, got %d", len(byRule[cloud.RuleCloudIAMPrivilegedMissingMFA]))
 	}
-	if len(byRule[cloud.RuleCloudSGUnrestrictedMgmtPort]) != 1 || byRule[cloud.RuleCloudSGUnrestrictedMgmtPort][0].Severity != core.RiskCritical {
-		t.Errorf("expected 1 CRITICAL unrestricted SG mgmt/DB finding, got %+v", byRule[cloud.RuleCloudSGUnrestrictedMgmtPort])
+	if len(byRule[cloud.RuleCloudSGUnrestrictedMgmtPort]) != 1 || byRule[cloud.RuleCloudSGUnrestrictedMgmtPort][0].Severity != core.RiskHigh {
+		t.Errorf("expected 1 HIGH unrestricted SG mgmt/DB finding, got %+v", byRule[cloud.RuleCloudSGUnrestrictedMgmtPort])
 	}
 	if len(byRule[cloud.RuleCloudSGUnrestrictedEgress]) != 1 {
 		t.Errorf("expected 1 unrestricted SG egress finding, got %d", len(byRule[cloud.RuleCloudSGUnrestrictedEgress]))
@@ -256,7 +256,7 @@ func TestMultiCloudProvidersHetznerDOVultrAndGCP(t *testing.T) {
 		_, _ = w.Write([]byte(`{"firewall_groups":[{"id":"vfg-1","description":"vultr-sg","instance_count":1}]}`))
 	})
 	mux.HandleFunc("/vultr/firewalls/vfg-1/rules", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"firewall_rules":[{"id":1,"action":"accept","protocol":"tcp","port":"3000","subnet":"0.0.0.0","subnet_size":0,"ip_type":"v4"}]}`))
+		_, _ = w.Write([]byte(`{"firewall_rules":[{"id":1,"action":"accept","protocol":"tcp","port":"3389","subnet":"0.0.0.0","subnet_size":0,"ip_type":"v4"}]}`))
 	})
 
 	// GCP

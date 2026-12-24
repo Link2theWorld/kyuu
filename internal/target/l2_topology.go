@@ -1190,23 +1190,14 @@ func classifyProxyProcess(process, service string) (string, bool) {
 }
 
 func classifyDatabaseEndpoint(hostOrName string, port int, hint string) (bool, string) {
-	combined := strings.ToLower(hostOrName + " " + hint)
-	switch {
-	case port == 5432 || strings.Contains(combined, "postgres") || strings.Contains(combined, "pgbouncer"):
-		return true, "postgresql"
-	case port == 3306 || strings.Contains(combined, "mysql") || strings.Contains(combined, "mariadb"):
-		return true, "mysql"
-	case port == 6379 || strings.Contains(combined, "redis") || strings.Contains(combined, "valkey"):
-		return true, "redis"
-	case port == 27017 || strings.Contains(combined, "mongo"):
-		return true, "mongodb"
-	case port == 9200 || strings.Contains(combined, "elasticsearch") || strings.Contains(combined, "opensearch"):
-		return true, "elasticsearch"
-	case port == 2379 || strings.Contains(combined, "etcd"):
-		return true, "etcd"
-	default:
-		return false, ""
+	svc, ok := core.ServiceInName(hint)
+	if !ok {
+		svc, ok = core.ServiceInName(hostOrName)
 	}
+	if !ok {
+		svc, _, ok = core.FindService(core.Listener{Proto: "tcp", Port: port})
+	}
+	return ok && (svc.Kind == core.ServiceDatabase || svc.Kind == core.ServiceStore), svc.Slug
 }
 
 func splitUpstreamTargets(raw string) []string {
