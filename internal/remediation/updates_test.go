@@ -83,10 +83,20 @@ func TestUpgradePackage(t *testing.T) {
 			facts: rocky, variant: "dnf-kernel", evidence: map[string]any{"manager": "rpm", "kernel": true, "packages": []string{"kernel-core"}, "services": []string{}},
 			want: []string{"'kernel-core >= "}, absent: []string{"systemctl"}, before: "no_undo", after: "restart_server",
 		},
-		"Docker itself": {
+		"Docker": {
 			facts:    append(debian, hostFact("container.runtime", "app", map[string]any{"name": "app", "engine": "docker"})),
 			evidence: map[string]any{"packages": []string{"docker.io"}, "services": []string{"docker.service"}},
-			variant:  "apt-containers", absent: []string{"systemctl"}, before: "no_undo,containers_stop", after: "containers_start",
+			want:     []string{"apt-get install", "sudo systemctl daemon-reload &&\n", "sudo systemctl try-restart docker.service"},
+			variant:  "apt-containers", before: "no_undo,containers_stop", after: "containers_start",
+		},
+		"Docker without a container": {
+			facts: debian, evidence: map[string]any{"packages": []string{"docker.io"}, "services": []string{"docker.service"}},
+			want: []string{"sudo systemctl try-restart docker.service"}, variant: "apt", before: "no_undo,services_restart",
+		},
+		"containerd, whose containers go on": {
+			facts:    append(debian, hostFact("container.runtime", "app", map[string]any{"name": "app", "engine": "docker"})),
+			evidence: map[string]any{"packages": []string{"containerd"}, "services": []string{"containerd.service"}},
+			want:     []string{"sudo systemctl try-restart containerd.service"}, variant: "apt", before: "no_undo,services_restart",
 		},
 		"a unit with a name that a shell reads": {
 			facts: debian, variant: "apt", evidence: map[string]any{"services": []string{"a$(id).service"}}, absent: []string{"$(id)"}, before: "no_undo",

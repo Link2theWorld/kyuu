@@ -26,7 +26,7 @@ func renderUpgradePackage(h *Host, f core.Finding, params map[string]string) cor
 	for _, unit := range sliceFromEvidence(f.Evidence, "services") {
 		switch {
 		case !unitParam.MatchString(unit):
-		case keepsRunning.MatchString(unit):
+		case keepsRunning.MatchString(unit) && !slices.Contains(pkgs, containerEngines[unit]):
 			later = append(later, strings.TrimSuffix(unit, ".service"))
 		default:
 			services = append(services, unit)
@@ -60,15 +60,20 @@ func renderUpgradePackage(h *Host, f core.Finding, params map[string]string) cor
 		plan.Variant += "-kernel"
 	}
 	plan.Before = []core.PlanNote{note("no_undo")}
-	if containers := h.stoppedWith(pkgs); len(containers) > 0 {
-		plan.Variant += "-containers"
-		plan.Before = append(plan.Before, note("containers_stop", "containers", strings.Join(containers, ", ")))
-		later = slices.DeleteFunc(later, func(s string) bool { return s == "docker" || s == "containerd" })
-		start := h.command([]step{run("docker start %s", strings.Join(containers, " "))})
-		plan.After = append(plan.After, note("containers_start", "command", start))
+	if slices.Contains(services, "docker.service") {
+		change = append(change, run("systemctl daemon-reload")) // the package leaves it to the administrator
 	}
 	if len(services) > 0 {
 		change = append(change, run("systemctl try-restart %s", strings.Join(services, " ")))
+	}
+	if containers := h.dockerContainers(); slices.Contains(services, "docker.service") && len(containers) > 0 {
+		plan.Variant += "-containers"
+		plan.Before = append(plan.Before, note("containers_stop", "containers", strings.Join(containers, ", ")))
+		start := h.command([]step{run("docker start %s", strings.Join(containers, " "))})
+		plan.After = append(plan.After, note("containers_start", "command", start))
+		services = slices.DeleteFunc(services, func(s string) bool { return s == "docker.service" })
+	}
+	if len(services) > 0 {
 		names := strings.ReplaceAll(strings.Join(services, ", "), ".service", "")
 		plan.Before = append(plan.Before, note("services_restart", "services", names))
 	}
@@ -85,15 +90,12 @@ func renderUpgradePackage(h *Host, f core.Finding, params map[string]string) cor
 	return plan
 }
 
-// stoppedWith returns the containers that stop when the packages are updated: Docker takes them down with itself.
-func (h *Host) stoppedWith(pkgs []string) []string {
-	engine := []string{"docker.io", "docker-ce", "moby-engine", "containerd", "containerd.io"}
+// dockerContainers returns the containers that stop when Docker does.
+func (h *Host) dockerContainers() []string {
 	var out []string
-	if slices.ContainsFunc(pkgs, func(p string) bool { return slices.Contains(engine, p) }) {
-		for _, c := range h.Containers {
-			if c.Engine != "podman" && containerNameParam.MatchString(c.Name) {
-				out = append(out, c.Name)
-			}
+	for _, c := range h.Containers {
+		if c.Engine != "podman" && containerNameParam.MatchString(c.Name) {
+			out = append(out, c.Name)
 		}
 	}
 	return out
@@ -133,6 +135,9 @@ var (
 	// containers, or the logins that are open.
 	keepsRunning = regexp.MustCompile(`^(systemd-|dbus|polkit|getty@|serial-getty@|display-manager|gdm|lightdm|sddm|network|NetworkManager|ModemManager|` +
 		`wpa_supplicant|dhc|tailscaled|wg-|openvpn|strongswan|ipsec|zerotier|cloudflared|firewalld|ufw|nftables|docker|containerd|crio|podman|lxc|libvirt|virt|k3s|kubelet|rc-local)`)
+	// containerEngines are the packages whose own update restarts such a service all the same. The docker command of the
+	// new version does not speak with an old Docker.
+	containerEngines = map[string]string{"docker.service": "docker.io", "containerd.service": "containerd"}
 )
 
 // aptUpgrade installs the newest version of the packages, and fails when it is older than the fixed one. A source that
