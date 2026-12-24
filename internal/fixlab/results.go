@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -34,9 +35,14 @@ type System struct {
 
 // Systems lists the systems on which every fix is tried.
 var Systems = []System{
+	{"ubuntu-22.04", "Ubuntu 22.04", "ubuntu:22.04", "apt.Dockerfile"},
 	{"ubuntu-24.04", "Ubuntu 24.04", "ubuntu:24.04", "apt.Dockerfile"},
+	{"ubuntu-26.04", "Ubuntu 26.04", "ubuntu:26.04", "apt.Dockerfile"},
 	{"debian-12", "Debian 12", "debian:12", "apt.Dockerfile"},
+	{"debian-13", "Debian 13", "debian:13", "apt.Dockerfile"},
+	{"rocky-8", "Rocky Linux 8", "rockylinux/rockylinux:8", "dnf.Dockerfile"},
 	{"rocky-9", "Rocky Linux 9", "rockylinux/rockylinux:9", "dnf.Dockerfile"},
+	{"rocky-10", "Rocky Linux 10", "rockylinux/rockylinux:10", "dnf.Dockerfile"},
 }
 
 // Status is the outcome of a run.
@@ -57,7 +63,7 @@ type Result struct {
 	Status   Status `json:"status"`
 	// Withheld is the code of the note that the plan gave in place of commands.
 	Withheld string `json:"withheld,omitempty"`
-	// Step and Detail say where a failed run stopped, or why a setup does not exist on the system.
+	// Step is where a failed run stopped. Detail is the note, or why a setup does not exist on the system.
 	Step   string `json:"step,omitempty"`
 	Detail string `json:"detail,omitempty"`
 	// Commands were typed as they are here. Variant is the way they fix the host, such as "ufw".
@@ -92,10 +98,9 @@ func (r Result) compare(o Result) int {
 	return cmp.Or(strings.Compare(r.Template, o.Template), strings.Compare(r.Setup, o.Setup), strings.Compare(r.System, o.System))
 }
 
-// save puts the result into the file of its template below dir, one line for each result.
+// save puts the result into the file of its template below dir.
 func (r Result) save(dir string) error {
-	file := filepath.Join(dir, strings.ReplaceAll(r.Template, "/", "_")+".jsonl")
-	raw, err := os.ReadFile(file)
+	raw, err := os.ReadFile(filepath.Join(dir, r.file()))
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -103,20 +108,34 @@ func (r Result) save(dir string) error {
 	if err != nil {
 		return err
 	}
-	all = append(slices.DeleteFunc(all, func(o Result) bool { return o.compare(r) == 0 }), r)
-	slices.SortFunc(all, Result.compare)
-	var b bytes.Buffer
-	for _, r := range all {
+	return write(dir, append(slices.DeleteFunc(all, func(o Result) bool { return o.compare(r) == 0 }), r))
+}
+
+func (r Result) file() string { return strings.ReplaceAll(r.Template, "/", "_") + ".jsonl" }
+
+// write replaces the files of the templates in results, one line for each result.
+func write(dir string, results []Result) error {
+	files := map[string]*bytes.Buffer{}
+	slices.SortFunc(results, Result.compare)
+	for _, r := range results {
 		line, err := r.line()
 		if err != nil {
 			return err
 		}
-		b.Write(line)
+		if files[r.file()] == nil {
+			files[r.file()] = &bytes.Buffer{}
+		}
+		files[r.file()].Write(line)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(file, b.Bytes(), 0o644)
+	for name, b := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), b.Bytes(), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // line encodes the result without the zero values of its host and its finding.
@@ -168,24 +187,24 @@ func parse(raw []byte) ([]Result, error) {
 	return out, nil
 }
 
-// Load reads the results in dir, ordered by template, setup and system.
+// Load reads the results in dir and in the directories below it, ordered by template, setup and system.
 func Load(dir fs.FS) ([]Result, error) {
-	files, err := fs.Glob(dir, "*.jsonl")
-	if err != nil {
-		return nil, err
-	}
 	var out []Result
-	for _, file := range files {
+	err := fs.WalkDir(dir, ".", func(file string, _ fs.DirEntry, err error) error {
+		if err != nil || path.Ext(file) != ".jsonl" {
+			return err
+		}
 		raw, err := fs.ReadFile(dir, file)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		results, err := parse(raw)
-		if err != nil {
-			return nil, err
-		}
 		out = append(out, results...)
-	}
+		return err
+	})
 	slices.SortFunc(out, Result.compare)
-	return out, nil
+	return out, err
 }
+
+// resultsDir is where the lab writes its results and where the table comes from.
+func resultsDir() string { return cmp.Or(os.Getenv("FIXLAB_RESULTS"), "results") }

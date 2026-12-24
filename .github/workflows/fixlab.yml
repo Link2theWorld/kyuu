@@ -1,0 +1,98 @@
+name: Fix lab
+
+# Tries the fixes on real systems. docs/FIXLAB.md says what a run checks.
+on:
+  workflow_dispatch:
+    inputs:
+      setup:
+        description: Setups to try, as a regular expression
+        default: ".*"
+  pull_request:
+    branches: [main]
+    paths:
+      - "internal/fixlab/**"
+      - "internal/remediation/**"
+      - "scripts/kyuu-readonly-collect.sh"
+      - ".github/workflows/fixlab.yml"
+
+concurrency:
+  group: fixlab-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    name: ${{ matrix.fix }} · ${{ matrix.system }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        fix:
+          - ZT-02/close-port
+          - ZT-02/ssh-restrict-tailscale
+          - ZT-02/ssh-keys-only
+        system:
+          - ubuntu-22.04
+          - ubuntu-24.04
+          - ubuntu-26.04
+          - debian-12
+          - debian-13
+          - rocky-8
+          - rocky-9
+          - rocky-10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Try the fix
+        env:
+          FIXLAB_TARGETS: 3
+          FIXLAB_RESULTS: ${{ runner.temp }}/results
+          RUN: TestFixes/${{ matrix.fix }}/${{ inputs.setup || '.*' }}/${{ matrix.system }}
+        run: go test -tags fixlab -timeout 0 ./internal/fixlab -v -run "$RUN"
+      - name: Name the artifact
+        if: always()
+        id: name
+        env:
+          FIX: ${{ matrix.fix }}
+        run: echo "fix=$(printf %s "$FIX" | tr / _)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ steps.name.outputs.fix }}-${{ matrix.system }}
+          path: ${{ runner.temp }}/results
+
+  table:
+    name: Table
+    needs: try
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: results-*
+          path: ${{ runner.temp }}/results
+      - name: Write the table
+        env:
+          FIXLAB_RESULTS: ${{ runner.temp }}/results
+        run: |
+          go generate ./internal/fixlab
+          cat docs/FIXES.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fixes
+          path: |
+            docs/FIXES.md
+            internal/remediation/tested.json
+            internal/fixlab/results
