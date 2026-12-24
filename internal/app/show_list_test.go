@@ -64,6 +64,22 @@ func TestAuditLeadsToTheFixes(t *testing.T) {
 	requireText(t, "the list", out.String(), "Source failed", "host-02")
 }
 
+// Without the host, "No active findings" would say more than the audit knows.
+func TestNoFindingsOnlyInWhatWasChecked(t *testing.T) {
+	cfgPath, cfg := newPartialAuditConfig(t, missingTarget(t, "host-01"))
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	var audit, list bytes.Buffer
+	if _, err := RunAudit(context.Background(), partialAuditGlobals(cfgPath, &audit), AuditOptions{NoNotify: true}); err == nil {
+		t.Error("the audit reports success")
+	}
+	if _, err := RunShowList(context.Background(), partialAuditGlobals(cfgPath, &list)); err == nil {
+		t.Error("the list reports success")
+	}
+	for name, text := range map[string]string{"the audit": audit.String(), "the list": list.String()} {
+		requireText(t, name, text, "Source failed · target host-01 · ", " No findings in what was checked\n")
+	}
+}
+
 func TestFindingListBeforeTheFirstAudit(t *testing.T) {
 	cfgPath, cfg := newPartialAuditConfig(t, demoFixtureTarget(t, "host-01"))
 	savePartialAuditConfig(t, cfgPath, &cfg)

@@ -606,12 +606,16 @@ func (s *Server) callListFindings(ctx context.Context, rawArgs json.RawMessage) 
 		limit = 200
 	}
 
+	resolvedHost := strings.TrimSpace(s.redactor.Restore(strings.TrimSpace(args.Host)))
+	cov, err := s.coverage(ctx, resolvedHost)
+	if err != nil {
+		return s.toolErrorResult(ctx, "Failed to query audit coverage")
+	}
 	all, err := s.cfg.ReadDB.ListFindings(ctx, store.FindingFilter{})
 	if err != nil {
 		return s.toolErrorResult(ctx, "Failed to query findings")
 	}
 
-	resolvedHost := strings.TrimSpace(s.redactor.Restore(strings.TrimSpace(args.Host)))
 	modFilter := strings.ToLower(strings.TrimSpace(args.Module))
 	sevFilter := strings.ToUpper(strings.TrimSpace(args.Severity))
 	statusFilter := strings.ToLower(strings.TrimSpace(args.Status))
@@ -667,10 +671,6 @@ func (s *Server) callListFindings(ctx context.Context, rawArgs json.RawMessage) 
 	for _, f := range selected {
 		views = append(views, redactFindingForMCP(s.redactor, f))
 	}
-	cov, err := s.coverage(ctx, resolvedHost)
-	if err != nil {
-		return s.toolErrorResult(ctx, "Failed to query audit coverage")
-	}
 
 	return s.toolSuccessResult(ctx, map[string]any{
 		"total_matched": totalMatched,
@@ -724,18 +724,17 @@ func (s *Server) callZeroTrustScore(ctx context.Context, rawArgs json.RawMessage
 
 	resolvedHost := strings.TrimSpace(s.redactor.Restore(strings.TrimSpace(args.Host)))
 
-	findings, err := s.cfg.ReadDB.ListFindings(ctx, store.FindingFilter{TargetHost: resolvedHost})
-	if err != nil {
-		return s.toolErrorResult(ctx, "Failed to query findings for Zero Trust score")
-	}
 	facts, err := s.cfg.ReadDB.ListFacts(ctx, resolvedHost, "")
 	if err != nil {
 		return s.toolErrorResult(ctx, "Failed to query facts for Zero Trust score")
 	}
-
 	cov, err := s.coverage(ctx, resolvedHost)
 	if err != nil {
 		return s.toolErrorResult(ctx, "Failed to query audit coverage")
+	}
+	findings, err := s.cfg.ReadDB.ListFindings(ctx, store.FindingFilter{TargetHost: resolvedHost})
+	if err != nil {
+		return s.toolErrorResult(ctx, "Failed to query findings for Zero Trust score")
 	}
 	facts, findings = cov.Read(facts, findings)
 
@@ -981,13 +980,17 @@ func (s *Server) callEgressSummary(ctx context.Context, rawArgs json.RawMessage)
 
 	resolvedHost := strings.TrimSpace(s.redactor.Restore(strings.TrimSpace(args.Host)))
 
-	allFindings, err := s.cfg.ReadDB.ListFindings(ctx, store.FindingFilter{TargetHost: resolvedHost})
-	if err != nil {
-		return s.toolErrorResult(ctx, "Failed to query egress findings")
-	}
 	allFacts, err := s.cfg.ReadDB.ListFacts(ctx, resolvedHost, "")
 	if err != nil {
 		return s.toolErrorResult(ctx, "Failed to query egress facts")
+	}
+	cov, err := s.coverage(ctx, resolvedHost)
+	if err != nil {
+		return s.toolErrorResult(ctx, "Failed to query audit coverage")
+	}
+	allFindings, err := s.cfg.ReadDB.ListFindings(ctx, store.FindingFilter{TargetHost: resolvedHost})
+	if err != nil {
+		return s.toolErrorResult(ctx, "Failed to query egress findings")
 	}
 
 	type hostAcc struct {
@@ -1111,10 +1114,6 @@ func (s *Server) callEgressSummary(ctx context.Context, rawArgs json.RawMessage)
 		findingViews = append(findingViews, redactFindingForMCP(s.redactor, f))
 	}
 
-	cov, err := s.coverage(ctx, resolvedHost)
-	if err != nil {
-		return s.toolErrorResult(ctx, "Failed to query audit coverage")
-	}
 	for _, fact := range allFacts {
 		if fact.Kind == "host.meta" && hostsByID[fact.TargetID] == nil {
 			cov.Unread = append(cov.Unread, core.UnreadPart{TargetID: fact.TargetID, Part: "outbound traffic"})

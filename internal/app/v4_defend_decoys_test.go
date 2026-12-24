@@ -16,13 +16,17 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
-// runFixtureDefend runs a deterministic defend mission on a fixture directory from an empty working directory.
+// runFixtureDefend runs a deterministic defend mission on a fixture directory. Its configuration has nothing but
+// the address the decoys report to.
 func runFixtureDefend(t *testing.T, fixtureDir string) (*agents.MissionReport, string) {
 	t.Helper()
 	t.Chdir(t.TempDir())
+	cfgPath, cfg := newPartialAuditConfig(t)
+	cfg.Serve.CanaryCallbackURL = "https://canary.example.com"
+	savePartialAuditConfig(t, cfgPath, &cfg)
 	var stdout, stderr bytes.Buffer
 	g := GlobalOptions{
-		ConfigPath: DefaultConfigPath,
+		ConfigPath: cfgPath,
 		NoLLM:      true,
 		NoColor:    true,
 		Passphrase: "defend-decoys-passphrase",

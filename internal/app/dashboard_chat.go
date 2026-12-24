@@ -62,7 +62,7 @@ type dashboardChatConfig struct {
 	Timeout time.Duration
 
 	// Injectable hooks for offline deterministic testing.
-	RunAuditFn func(context.Context) (missed []string, err error)
+	RunAuditFn func(context.Context) error
 	LLMClient  llm.Client
 }
 

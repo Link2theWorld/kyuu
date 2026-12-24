@@ -62,10 +62,10 @@ type Coverage struct {
 	Audited       bool // an audit stored something
 	FailedSources []SourceFailure
 	Unread        []UnreadPart
-	Stale         []string // targets whose stored results the last audit did not renew
+	Stale         []string // targets whose stored results the last audit did not renew, or that gave no answer
 }
 
-// Read returns the facts and findings that the last audit renewed.
+// Read returns the facts and findings of the targets that are not stale.
 func (c Coverage) Read(facts []Fact, findings []Finding) ([]Fact, []Finding) {
 	if len(c.Stale) == 0 {
 		return facts, findings
@@ -75,11 +75,13 @@ func (c Coverage) Read(facts []Fact, findings []Finding) ([]Fact, []Finding) {
 	return facts, findings
 }
 
-var errNoResults = errors.New("no audit results")
+// ErrNoResults is the failure of a target that has no results of the last audit.
+var ErrNoResults = errors.New("no audit results")
 
-// WithTargets counts a target without stored facts as a failed source.
+// WithTargets counts a target without facts of the last audit as a failed source.
 func (c Coverage) WithTargets(targets []TargetConfig, facts []Fact) Coverage {
 	known := make(map[string]bool)
+	facts, _ = c.Read(facts, nil)
 	for _, f := range facts {
 		known[f.TargetID] = true
 	}
@@ -90,7 +92,7 @@ func (c Coverage) WithTargets(targets []TargetConfig, facts []Fact) Coverage {
 	}
 	for _, t := range targets {
 		if !known[t.ID] {
-			c.FailedSources = append(c.FailedSources, NewSourceFailure(SourceKindTarget, t.ID, "", errNoResults))
+			c.FailedSources = append(c.FailedSources, NewSourceFailure(SourceKindTarget, t.ID, "", ErrNoResults))
 		}
 	}
 	return c
@@ -115,7 +117,7 @@ func (c Coverage) ForHosts(hosts []string, stored func(host string) bool) Covera
 			return f.Kind == SourceKindTarget && strings.EqualFold(f.ID, h)
 		})
 		if !listed && !stored(h) {
-			out.FailedSources = append(out.FailedSources, NewSourceFailure(SourceKindTarget, h, "", errNoResults))
+			out.FailedSources = append(out.FailedSources, NewSourceFailure(SourceKindTarget, h, "", ErrNoResults))
 		}
 	}
 	for _, u := range c.Unread {
@@ -137,6 +139,17 @@ func HostUnreached(f Fact) string {
 	}
 	why, _ := f.Data[HostMetaUnreached].(string)
 	return why
+}
+
+// HostsRead counts the hosts that facts describe.
+func HostsRead(facts []Fact) int {
+	hosts := make(map[string]bool)
+	for _, f := range facts {
+		if f.Kind == "host.meta" {
+			hosts[f.TargetID] = true
+		}
+	}
+	return len(hosts)
 }
 
 // UnansweredHosts returns a failed source for each host that no host.meta fact says more of than HostUnreached.

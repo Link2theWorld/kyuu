@@ -56,6 +56,10 @@ var CanonicalSectionNames = []string{
 // ErrMalformedForensicStream indicates missing KYUU forensic sentinel markers in collector output.
 var ErrMalformedForensicStream = errors.New("forensics: malformed forensic stream (missing ===KYUU_FORENSIC:meta===)")
 
+// ErrCollectorOnlyLogin is the failure of a login that runs the audit collector whatever the command is, as the one of
+// kyuu init does.
+var ErrCollectorOnlyLogin = errors.New("forensics: this login runs only the audit collector, use one with a shell: user@host with --ssh-key")
+
 //go:embed collect_script.sh
 var embeddedCollectorScript string
 
@@ -481,6 +485,9 @@ func ParseForensicStream(targetID string, raw string) (Snapshot, []core.Fact, er
 // applied to the ai_services section.
 func ParseForensicStreamWithPolicy(targetID string, raw string, policy AIServicePolicy) (Snapshot, []core.Fact, error) {
 	if !strings.Contains(raw, "===KYUU_FORENSIC:meta===") {
+		if strings.Contains(raw, "===KYUU_META===") {
+			return Snapshot{}, nil, ErrCollectorOnlyLogin
+		}
 		return Snapshot{}, nil, ErrMalformedForensicStream
 	}
 

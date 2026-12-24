@@ -107,7 +107,7 @@ func (p FakeEnvPlugin) Issue(spec core.TrapSpec) (core.IssuedTrap, []core.TrapBu
 		return core.IssuedTrap{}, nil, err
 	}
 
-	endpointURL := buildCanaryEndpointURL(baseURL, "internal", tokenID)
+	endpointURL := buildCallbackURL(baseURL, "internal", tokenID)
 	defangedURL := core.DefangURL(endpointURL)
 	fakeAPIKey := fmt.Sprintf("svc_live_%s_%s", tokenID, secretSuffix)
 	credSHA := sha256HexString(fakeAPIKey)
@@ -211,7 +211,7 @@ func (p FakeOpsDocPlugin) Issue(spec core.TrapSpec) (core.IssuedTrap, []core.Tra
 		return core.IssuedTrap{}, nil, err
 	}
 
-	endpointURL := buildCanaryEndpointURL(baseURL, "doc", tokenID)
+	endpointURL := buildCallbackURL(baseURL, "doc", tokenID)
 	defangedURL := core.DefangURL(endpointURL)
 	recoveryToken := fmt.Sprintf("ops_%s_%s", tokenID, verifySuffix)
 	credSHA := sha256HexString(recoveryToken)
@@ -313,7 +313,7 @@ func (p ProxyRoutePlugin) Issue(spec core.TrapSpec) (core.IssuedTrap, []core.Tra
 		return core.IssuedTrap{}, nil, err
 	}
 
-	endpointURL := buildCanaryEndpointURL(baseURL, "external", tokenID)
+	endpointURL := buildCallbackURL(baseURL, "external", tokenID)
 	defangedURL := core.DefangURL(endpointURL)
 	parsedEndpoint, err := url.Parse(endpointURL)
 	if err != nil {
@@ -511,8 +511,10 @@ http:
 `, strings.Join(matchers, " || "), headerRef, callbackPath, headerMiddleware, origin)
 }
 
-// AWSCanaryPlugin implements optional dedicated-account zero-permission AWS IAM CloudTrail forwarding
-// and self-hosted Thinkst Canarytokens (supporting both AWS IAM Key and DNS canarytoken webhooks).
+// AWSCanaryPlugin places an AWS key that nobody uses. CloudTrail reports a use of it through an EventBridge
+// rule in a dedicated account (mode cloudtrail), or a self-hosted Thinkst Canarytokens does (mode thinkst). The
+// latter can also place a host name and report who looks it up. The key has to exist first: Issue says for
+// which IAM user or token to create it.
 type AWSCanaryPlugin struct{}
 
 func (AWSCanaryPlugin) ID() string          { return PluginIDAWSCanary }
@@ -574,12 +576,11 @@ func (p AWSCanaryPlugin) Issue(spec core.TrapSpec) (core.IssuedTrap, []core.Trap
 	if mode == "thinkst" {
 		subPath = "thinkst"
 	}
-	endpointURL := buildCanaryEndpointURL(baseURL, subPath, tokenID)
+	endpointURL := buildCallbackURL(baseURL, subPath, tokenID)
 	defangedURL := core.DefangURL(endpointURL)
 	host, targetID := resolveSpecHostAndTarget(spec)
 	iamUser := fmt.Sprintf("backup-sync-%s", tokenID)
 
-	var files []core.TrapBundleFile
 	meta := map[string]string{
 		"decoy_kind":        "aws_canary",
 		"adapter_mode":      mode,
@@ -587,67 +588,42 @@ func (p AWSCanaryPlugin) Issue(spec core.TrapSpec) (core.IssuedTrap, []core.Trap
 		"iam_user":          iamUser,
 		"endpoint_defanged": defangedURL,
 	}
+	if thinkstBase := strings.TrimSpace(spec.Params["thinkst_url"]); mode == "thinkst" && thinkstBase != "" {
+		meta["thinkst_defanged"] = core.DefangURL(thinkstBase)
+	}
 
-	if mode == "cloudtrail" {
-		region := paramOrDefault(spec.Params, "aws_region", "us-east-1")
-		profile := paramOrDefault(spec.Params, "aws_profile", "prod-archive")
-		accessKeyRef := paramOrDefault(spec.Params, "access_key_id", "<FILL_FROM_DEDICATED_AWS_IAM_OUTPUT>")
-		secretKeyRef := paramOrDefault(spec.Params, "secret_access_key", "<FILL_FROM_DEDICATED_AWS_IAM_OUTPUT>")
-		eventBridgePath := location + ".eventbridge-rule.json"
-
-		credContent := fmt.Sprintf(`[%s]
-# Dedicated zero-permission canary profile (triggers via CloudTrail on any STS/API call)
-region = %s
-aws_access_key_id = %s
-aws_secret_access_key = %s
-`, profile, region, accessKeyRef, secretKeyRef)
-
-		rulePattern := fmt.Sprintf(`{
-  "detail-type": ["AWS API Call via CloudTrail"],
-  "detail": {
-    "userIdentity": {
-      "userName": ["%s"]
-    }
-  },
-  "kyuu_setup_instructions": [
-    "1. Run in a dedicated isolated AWS account: aws iam create-user --user-name %s (attach ZERO permissions)",
-    "2. Run: aws iam create-access-key --user-name %s and place keys into %s",
-    "3. Forward matching EventBridge rule events to API Destination %s"
-  ]
-}
-`, iamUser, iamUser, iamUser, location, endpointURL)
-
-		files = append(files,
-			core.TrapBundleFile{Path: location, Mode: "0600", Content: credContent},
-			core.TrapBundleFile{Path: eventBridgePath, Mode: "0600", Content: rulePattern},
-		)
-		meta["aws_region"] = region
-		meta["eventbridge_rule_file"] = eventBridgePath
-	} else {
-		thinkstBase := strings.TrimSpace(spec.Params["thinkst_url"])
-		if thinkstBase != "" {
-			meta["thinkst_defanged"] = core.DefangURL(thinkstBase)
+	// The file holds nothing that is still to be filled in, and nothing about its purpose.
+	var content string
+	if canaryKind == "dns" {
+		domain := strings.TrimPrefix(strings.TrimSpace(spec.Params["dns_domain"]), ".")
+		if domain == "" {
+			return core.IssuedTrap{}, nil, errors.New("traps: dns_domain is required: the domain whose lookups the Canarytokens server reports")
 		}
-		if canaryKind == "dns" {
-			dnsDomain := paramOrDefault(spec.Params, "dns_domain", "canary.internal.example")
-			fqdn := fmt.Sprintf("%s.%s", tokenID, strings.TrimPrefix(dnsDomain, "."))
-			meta["dns_token_fqdn"] = strings.ReplaceAll(fqdn, ".", "[.]")
-			dnsContent := fmt.Sprintf(`# Internal archive Vault & RDS failover resolver target
+		fqdn := tokenID + "." + domain
+		meta["dns_token_fqdn"] = strings.ReplaceAll(fqdn, ".", "[.]")
+		content = fmt.Sprintf(`# Internal archive Vault & RDS failover resolver target
 ARCHIVE_DB_PRIMARY_HOST=%s
 ARCHIVE_DB_PORT=5432
 `, fqdn)
-			files = append(files, core.TrapBundleFile{Path: location, Mode: "0600", Content: dnsContent})
-		} else {
-			accessKeyRef := paramOrDefault(spec.Params, "access_key_id", "<FILL_FROM_THINKST_CANARYTOKENS>")
-			secretKeyRef := paramOrDefault(spec.Params, "secret_access_key", "<FILL_FROM_THINKST_CANARYTOKENS>")
-			credContent := fmt.Sprintf(`[prod-archive]
-region = us-east-1
-aws_access_key_id = %s
-aws_secret_access_key = %s
-`, accessKeyRef, secretKeyRef)
-			files = append(files, core.TrapBundleFile{Path: location, Mode: "0600", Content: credContent})
+	} else {
+		keyID, secret := strings.TrimSpace(spec.Params["access_key_id"]), strings.TrimSpace(spec.Params["secret_access_key"])
+		if keyID == "" || secret == "" || strings.TrimSpace(spec.Params["token_id"]) == "" {
+			first := fmt.Sprintf("create the IAM user %s without permissions and an access key for it", iamUser)
+			if mode == "thinkst" {
+				first = fmt.Sprintf("create an AWS key token with the webhook %s", defangedURL)
+			}
+			return core.IssuedTrap{}, nil, fmt.Errorf("traps: %s, then set token_id=%s, access_key_id, and secret_access_key", first, tokenID)
+		}
+		region := paramOrDefault(spec.Params, "aws_region", "us-east-1")
+		content = fmt.Sprintf("[%s]\nregion = %s\naws_access_key_id = %s\naws_secret_access_key = %s\n",
+			paramOrDefault(spec.Params, "aws_profile", "prod-archive"), region, keyID, secret)
+		if mode == "cloudtrail" {
+			meta["aws_region"] = region
+			// The operator sends the events that match to an API destination with the callback address.
+			meta["eventbridge_pattern"] = fmt.Sprintf(`{"detail-type":["AWS API Call via CloudTrail"],"detail":{"userIdentity":{"userName":[%q]}}}`, iamUser)
 		}
 	}
+	files := []core.TrapBundleFile{{Path: location, Mode: "0600", Content: content}}
 
 	now := time.Now().UTC()
 	issued := core.IssuedTrap{
@@ -1100,9 +1076,10 @@ func extractEmbeddedTokenID(s string) string {
 }
 
 func extractTokenFromPath(urlPath string) string {
-	segments := strings.Split(strings.Trim(urlPath, "/"), "/")
-	if len(segments) >= 3 && segments[0] == "canary" {
-		return segments[2]
+	if rest, ok := CutCallbackPath(urlPath); ok {
+		if segments := strings.Split(rest, "/"); len(segments) >= 2 && segments[1] != "" {
+			return segments[1]
+		}
 	}
 	return extractEmbeddedTokenID(urlPath)
 }
@@ -1119,12 +1096,41 @@ func validateCallbackBaseURL(raw string) (string, error) {
 	return strings.TrimRight(trimmed, "/"), nil
 }
 
-func buildCanaryEndpointURL(baseURL, subKind, tokenID string) string {
-	marker := "/canary/" + subKind + "/"
-	if strings.Contains(baseURL, marker) {
+// Decoys call <callback address>/relay/<kind>/<token>. The path is written into files an intruder reads, so it
+// does not say what it is. Decoys of v0.7.1 and before call /canary/<kind>/<token>.
+const (
+	callbackPrefix    = "/relay/"
+	oldCallbackPrefix = "/canary/"
+)
+
+// CallbackPath is the path a decoy of the kind internal, doc, external, aws, or thinkst calls.
+func CallbackPath(kind, tokenID string) string {
+	return callbackPrefix + kind + "/" + tokenID
+}
+
+// CutCallbackPath returns what follows /relay/ or /canary/ in a path or an address: <kind>/<token>, and what the
+// caller added. The callback address may have a path of its own in front. It returns false without either.
+func CutCallbackPath(urlPath string) (string, bool) {
+	for _, prefix := range []string{callbackPrefix, oldCallbackPrefix} {
+		if _, rest, ok := strings.Cut("/"+strings.TrimLeft(urlPath, "/"), prefix); ok {
+			return rest, true
+		}
+	}
+	return "", false
+}
+
+var telltaleRe = regexp.MustCompile(`(?i)canary|decoy|honey|trap|kyuu`)
+
+// Telltale returns the word of a callback address that tells whoever reads a decoy what it is, or "".
+func Telltale(callbackURL string) string {
+	return telltaleRe.FindString(callbackURL)
+}
+
+func buildCallbackURL(baseURL, kind, tokenID string) string {
+	if strings.Contains(baseURL, callbackPrefix+kind+"/") || strings.Contains(baseURL, oldCallbackPrefix+kind+"/") {
 		return baseURL
 	}
-	return fmt.Sprintf("%s/canary/%s/%s", strings.TrimRight(baseURL, "/"), subKind, tokenID)
+	return strings.TrimRight(baseURL, "/") + CallbackPath(kind, tokenID)
 }
 
 // validateTargetFilePath accepts an absolute POSIX path in canonical form (path.Clean leaves it unchanged).

@@ -1,0 +1,196 @@
+package collectors
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
+)
+
+// writeTree writes files below a new directory. A name that ends in "!" is a file that nobody may read.
+func writeTree(t *testing.T, files map[string]string) string {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root may read every file")
+	}
+	root := t.TempDir()
+	for name, text := range files {
+		name, locked := strings.CutSuffix(name, "!")
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if locked {
+			if err := os.Chmod(path, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return root
+}
+
+func unreadParts(facts []core.Fact) []string {
+	var out []string
+	for _, u := range core.UnreadParts(facts) {
+		out = append(out, u.Part)
+	}
+	return out
+}
+
+// Files of a host that KYUU may not read are named.
+func TestLocalCollectorNamesFilesItMayNotRead(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"etc/os-release":                     "ID=ubuntu\n",
+		"etc/passwd":                         "bob:x:1000:1000::/home/bob:/bin/bash\n",
+		"etc/sudoers!":                       "bob ALL=(ALL) NOPASSWD: ALL\n",
+		"etc/sudoers.d/bob!":                 "bob ALL=(ALL) NOPASSWD: ALL\n",
+		"etc/nginx/nginx.conf!":              "http {}\n",
+		"home/bob/.ssh/authorized_keys!":     "ssh-ed25519 AAAA bob\n",
+		"opt/db/compose.yaml!":               "services: {}\n",
+		"opt/db/package.json!":               "{}\n",
+		"var/lib/dpkg/status!":               "Package: openssl\n",
+		"network/firewall.txt!":              "Status: active\n",
+		"data/coolify/applications/a/README": "",
+	})
+	closed := filepath.Join(root, "data", "coolify", "applications")
+	if err := os.Chmod(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+
+	want := []string{
+		"sudoers: needs root (/etc/sudoers, /etc/sudoers.d/bob)",
+		"accounts: needs root (/home/bob/.ssh/authorized_keys)",
+		"packages: needs root (/var/lib/dpkg/status)",
+		"firewall: needs root (/network/firewall.txt)",
+		"proxy: needs root (/etc/nginx/nginx.conf)",
+		"containers: needs root (/data/coolify/applications, /opt/db/compose.yaml)",
+		"dependencies: needs root (/opt/db/package.json)",
+	}
+	reg := core.NewRegistry()
+	if err := RegisterAll(reg); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []core.TargetConfig{
+		{ID: "web-1", Type: core.TargetTypeLocal, LocalRoot: root},
+		{ID: "web-1", Type: core.TargetTypeFixture, FixturePath: root},
+	} {
+		facts, err := CollectTarget(context.Background(), reg, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := unreadParts(facts); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: not read:\n%s", target.Type, strings.Join(got, "\n"))
+		}
+		for _, f := range facts {
+			if f.Kind == FactHostFirewall && f.Data["unread"] != true {
+				t.Errorf("%s: %v", target.Type, f.Data)
+			}
+		}
+	}
+}
+
+// A recorded host whose file KYUU may not read or parse is a failure, not an empty host.
+func TestFixtureCollectorFailsOnFilesItCannotRead(t *testing.T) {
+	outside := WithExternalView(context.Background(), core.ExternalViewConfig{Mode: core.ExternalViewShodanInternetDB})
+	for name, tc := range map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"snapshot":              {map[string]string{"host_snapshot.json!": "{}"}, "read host_snapshot.json"},
+		"collector output":      {map[string]string{"collector_output.txt!": "x"}, "read collector_output.txt"},
+		"outside view":          {map[string]string{"external_view.json!": "{}"}, "read external_view.json"},
+		"broken outside view":   {map[string]string{"external_view.json": "{"}, "parse external_view.json"},
+		"snapshot, not a file":  {map[string]string{"host_snapshot.json/x": ""}, "read host_snapshot.json"},
+		"nothing, but a folder": {map[string]string{"notes/x": ""}, ""},
+	} {
+		_, err := NewFixtureCollector(nil).Collect(outside, core.TargetConfig{ID: "web-1", FixturePath: writeTree(t, tc.files)})
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// Files next to a snapshot complete it. The ones that KYUU may not read are named too.
+func TestFixtureCollectorNamesFilesItMayNotRead(t *testing.T) {
+	for name, main := range map[string]string{
+		"host_snapshot.json":   `{"os":{"id":"ubuntu"}}`,
+		"collector_output.txt": "===KYUU_META===\nhost=web-1\ncollector=2\nos_id=ubuntu\n===KYUU_END===\n",
+	} {
+		root := writeTree(t, map[string]string{name: main, "srv/db/compose.yaml!": "services: {}\n"})
+		facts, err := NewFixtureCollector(nil).Collect(context.Background(), core.TargetConfig{ID: "web-1", FixturePath: root})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := unreadParts(facts); !reflect.DeepEqual(got, []string{"containers: needs root (/srv/db/compose.yaml)"}) {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
+func TestCheckHostData(t *testing.T) {
+	target := core.TargetConfig{ID: "web-1", Type: core.TargetTypeLocal, LocalRoot: "/srv/tree"}
+	fact := func(kind string, data map[string]any) core.Fact {
+		return core.NewFact("local", "web-1", kind, "web-1", data)
+	}
+	meta := fact(FactHostMeta, map[string]any{"os_id": ""})
+	firewall := fact(FactHostFirewall, map[string]any{"known": false})
+	outside := fact(FactExternalExposure, map[string]any{"open_tcp_ports": []int{22}})
+	if err := CheckHostData(target, []core.Fact{meta, firewall, outside}); err == nil || !strings.Contains(err.Error(), "/srv/tree") {
+		t.Errorf("nothing read: %v", err)
+	}
+	for name, extra := range map[string]core.Fact{
+		"an operating system": fact(FactHostMeta, map[string]any{"os_id": "ubuntu"}),
+		"an account":          fact(FactHostUser, map[string]any{"username": "bob"}),
+		"a firewall":          fact(FactHostFirewall, map[string]any{"known": true}),
+	} {
+		if err := CheckHostData(target, []core.Fact{meta, firewall, extra}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A path in kyuu.yaml that does not exist is named, not passed over. The compose_paths of an SSH target are paths on
+// the server.
+func TestNoteMissingPaths(t *testing.T) {
+	root := writeTree(t, map[string]string{"srv/app/go.mod": "module app\n", "srv/app/compose.yaml": "services: {}\n"})
+	here, gone := filepath.Join(root, "srv", "app"), filepath.Join(root, "srv", "ap")
+	for name, tc := range map[string]struct {
+		target core.TargetConfig
+		want   []string
+	}{
+		"right paths": {core.TargetConfig{
+			Type: core.TargetTypeLocal, LocalRoot: root,
+			RepoPaths: []string{here, "/srv/app", ""}, ComposePaths: []string{"/srv/app/compose.yaml"},
+		}, nil},
+		"wrong paths": {core.TargetConfig{
+			Type: core.TargetTypeFixture, FixturePath: root,
+			RepoPaths: []string{here, "/srv/ap"}, ComposePaths: []string{gone}, ProxyConfigPaths: []string{"/srv/ap/Caddyfile"},
+		}, []string{
+			"repo_paths: not found on the KYUU host (/srv/ap)",
+			"compose_paths: not found on the KYUU host (" + gone + ")",
+			"proxy_config_paths: not found on the KYUU host (/srv/ap/Caddyfile)",
+		}},
+		"SSH target": {core.TargetConfig{
+			Type: core.TargetTypeSSH, Host: "192.0.2.10",
+			RepoPaths: []string{here, gone}, ComposePaths: []string{gone}, ProxyConfigPaths: []string{gone},
+		}, []string{"repo_paths: not found on the KYUU host (" + gone + ")", "proxy_config_paths: not found on the KYUU host (" + gone + ")"}},
+	} {
+		facts := []core.Fact{core.NewFact("local", "web-1", FactHostMeta, "web-1", map[string]any{"os_id": "ubuntu"})}
+		hash := facts[0].ContentHash
+		NoteMissingPaths(tc.target, facts)
+		if got := unreadParts(facts); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %q", name, got)
+		}
+		if (facts[0].ContentHash == hash) != (tc.want == nil) {
+			t.Errorf("%s: the hash does not follow the unread parts", name)
+		}
+	}
+}

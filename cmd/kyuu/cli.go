@@ -544,7 +544,7 @@ func runTrapCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 		bindGlobalFlags(fs, g)
 		var opts app.TrapPlanOptions
 		fs.StringVar(&opts.OutputDir, "output-dir", "", "Output directory for deployment bundle (default ./trap-bundles/<bundle-id>)")
-		fs.StringVar(&opts.CallbackMode, "callback-mode", "cloudflare_worker", "Callback mode: cloudflare_worker, thinkst_canarytokens, direct_serve, or protocol_listener")
+		fs.StringVar(&opts.CallbackMode, "callback-mode", "", "Callback mode: cloudflare_worker, thinkst_canarytokens, direct_serve, or protocol_listener")
 		fs.StringVar(&opts.CallbackURL, "callback-url", "", "Public HTTP/HTTPS canary callback endpoint URL")
 
 		pos, helpReq, err := parseInterspersedFlags(fs, rest)

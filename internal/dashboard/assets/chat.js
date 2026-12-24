@@ -7,7 +7,7 @@ const DOING = { lead: 'gLead', surface: 'gSurface', identity: 'gIdentity', decep
 const ICON = { surface: 'globe', identity: 'person', deception: 'file', forensics: 'box', response: 'wrench' };
 const STATUS = { idle: ['sIdle', ''], work: ['sWork', 'work'], done: ['sDone', 'good'], ask: ['sAsk', 'soon'], fail: ['sFail', 'soon'] };
 const QUESTIONS = { q1: 'check', q2: 'top', q3: 'intrusion', q4: 'fix' };
-const LINK = { alerts: 'seeAlerts', intrusions: 'steps', protection: 'protection' };
+const LINK = { alerts: 'seeAlerts', assets: 'seeFix', intrusions: 'steps', protection: 'protection' };
 const ACT = {
   block_source: 'acSource', restrict_service_port: 'acPort', rate_limit_port: 'acRate', block_oob_egress: 'acEgress',
   disable_chat_ui_item: 'acChat', block_gateway_key: 'acKey', waf_rule: 'acWaf',
