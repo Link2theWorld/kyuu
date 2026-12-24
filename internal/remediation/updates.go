@@ -183,7 +183,10 @@ func renderUpgradeDependency(h *Host, f core.Finding, _ map[string]string) core.
 		return plan
 	}
 
-	plan.Before = append(plan.Before, note("undo_dependency", "package", d.str("package"), "installed", installed))
+	plan.Before = append(plan.Before, note("undo_dependency", "package", d.str("package"), "installed", installed, "manifest", d.str("manifest_path")))
+	if d.str("tool") == "pip" {
+		plan.Before = append(plan.Before, note("pip_conflict", "manifest", d.str("manifest_path")))
+	}
 	enter := "cd " + dir + " && "
 	if !d.is("own_home") {
 		enter += "export HOME=$(mktemp -d) && " // package managers keep files there

@@ -42,7 +42,7 @@ var notes = map[string]string{
 	"no_fix_yet":           "There is no fixed version of {package} yet. Until there is one, close port {port} to the internet.",
 	"image_update":         "{package} runs in the container {name}. Where the container is defined, set the image to version {fixed} or later, then create the container again.",
 	"update_by_hand":       "Update {package} to {fixed} or later the way it was installed.",
-	"undo_dependency":      "The undo installs {package} {installed} again. Other packages that changed with it keep their new versions.",
+	"undo_dependency":      "The undo installs {package} {installed} again and needs the same restart. {manifest} and other packages can differ from before.",
 	"major_change":         "{package} goes from {installed} to {fixed}, a new major version. The program may need changes.",
 	"rebuild_app":          "Build the program in {dir} again.",
 	"restart_app":          "Restart the program that runs from {dir}. It uses the old version until then.",
@@ -51,6 +51,7 @@ var notes = map[string]string{
 	"dependency_by_hand":   "Set {package} to {fixed} or later in {manifest}. Install or build the program again, then restart it.",
 	"no_fixed_dependency":  "There is no fixed version of {package} yet, and attackers use the hole. If the program works without it, take it out of {manifest}.",
 	"malicious_package":    "{package} {installed} contains malicious code. Take it out of {manifest} or set another version, then install again. Change every password and key that the program can read.",
+	"pip_conflict":         "If another package in {manifest} does not accept the new version, pip reports a conflict and changes nothing. Raise the version of that package first, then run the command again.",
 }
 
 // Notes returns the sentences that plans use, by code.

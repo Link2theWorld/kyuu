@@ -1,6 +1,7 @@
 package remediation_test
 
 import (
+	"cmp"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -246,7 +247,7 @@ func TestUpgradeDependency(t *testing.T) {
 			after:   "rebuild_app,restart_app_services",
 		},
 		"pip": {
-			evidence: pythonEvidence, variant: "pip",
+			evidence: pythonEvidence, variant: "pip", before: "undo_dependency,pip_conflict",
 			command: `sudo -u web sh -c 'cd /srv/api && sed -E "s/^( *idna==)3\.6([^0-9A-Za-z.]|\$)/\13.7\2/" requirements.txt > requirements.new && ` +
 				`{ .venv/bin/pip install --disable-pip-version-check -r requirements.new && cp requirements.new requirements.txt; s=$?; rm requirements.new; exit $s; }'`,
 			undo: `sudo -u web sh -c 'cd /srv/api && sed -E "s/^( *idna==)3\.7([^0-9A-Za-z.]|\$)/\13.6\2/" requirements.txt > requirements.new && ` +
@@ -254,21 +255,21 @@ func TestUpgradeDependency(t *testing.T) {
 			after: "restart_app",
 		},
 		"pip with a range": {
-			evidence: with(pythonEvidence, "spec", "idna>=3.0,<4", "pinned", nil), variant: "pip",
+			evidence: with(pythonEvidence, "spec", "idna>=3.0,<4", "pinned", nil), variant: "pip", before: "undo_dependency,pip_conflict",
 			command: `sudo -u web sh -c 'cd /srv/api && .venv/bin/pip install --disable-pip-version-check -r requirements.txt '\''idna==3.7'\'''`,
 			undo:    `sudo -u web sh -c 'cd /srv/api && .venv/bin/pip install --disable-pip-version-check -r requirements.txt '\''idna==3.6'\'''`,
 			after:   "restart_app",
 		},
 		"a new major version": {
 			evidence: map[string]any{"package": "axios", "spec": "0.27.2", "pinned": "0.27.2", "installed_version": "0.27.2", "fixed_version": "1.6.0", "own_home": true},
-			variant:  "npm", before: "major_change,",
+			variant:  "npm", before: "major_change,undo_dependency",
 			command: `sudo -u web sh -c 'cd /srv/web && NODE_ENV=production npm install --no-audit --no-fund --save-exact axios@1.6.0'`,
 			undo:    `sudo -u web sh -c 'cd /srv/web && NODE_ENV=production npm install --no-audit --no-fund --save-exact axios@0.27.2'`,
 			after:   "restart_app_services",
 		},
 		"a name that looks like a secret": {
 			evidence: map[string]any{"package": "jsonwebtoken", "spec": "^8.5.1", "pinned": nil, "installed_version": "8.5.1", "fixed_version": "9.0.0", "own_home": true},
-			variant:  "npm", before: "major_change,",
+			variant:  "npm", before: "major_change,undo_dependency",
 			command: `sudo -u web sh -c 'cd /srv/web && NODE_ENV=production npm install --no-audit --no-fund --save-prefix=^ jsonwebtoken@9.0.0'`,
 			undo:    `sudo -u web sh -c 'cd /srv/web && NODE_ENV=production npm install --no-audit --no-fund --save-prefix=^ jsonwebtoken@8.5.1'`,
 			after:   "restart_app_services",
@@ -292,7 +293,7 @@ func TestUpgradeDependency(t *testing.T) {
 				t.Errorf("undo\n%s\nwant\n%s", plan.Undo[0], tc.undo)
 			}
 			after := noteCodes(core.RemediationPlan{Before: plan.After})
-			if before := noteCodes(plan); before != tc.before+"undo_dependency" || after != tc.after+",source_too" {
+			if before := noteCodes(plan); before != cmp.Or(tc.before, "undo_dependency") || after != tc.after+",source_too" {
 				t.Errorf("notes before %q and after %q", before, after)
 			}
 		})
