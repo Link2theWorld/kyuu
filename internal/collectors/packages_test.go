@@ -165,15 +165,23 @@ locked	redis*
 locked	nginx-1:1.18*
 ===KYUU_SECTION:packages===
 manager=rpm os_id=rocky os_version=9.4
-openssh-server	0:8.7p1-38.el9	x86_64	openssh-8.7p1-38.el9.src.rpm	(none)
-openssh	0:8.7p1-38.el9	x86_64	openssh-8.7p1-38.el9.src.rpm	(none)
-redis	0:6.2.7-1.el9	x86_64	redis-6.2.7-1.el9.src.rpm	(none)
-nginx	1:1.20.1-14.el9	x86_64	nginx-1.20.1-14.el9.src.rpm	(none)
+openssh-server	0:8.7p1-38.el9	x86_64	openssh-8.7p1-38.el9.src.rpm	(none)	Rocky
+openssh	0:8.7p1-38.el9	x86_64	openssh-8.7p1-38.el9.src.rpm	(none)	Rocky
+redis	0:6.2.7-1.el9	x86_64	redis-6.2.7-1.el9.src.rpm	(none)	Rocky
+nginx	1:1.26.2-1.el9.ngx	x86_64	nginx-1.26.2-1.el9.ngx.src.rpm	(none)	NGINX Packaging
+glibc	0:2.34-100.el9	x86_64	glibc-2.34-100.el9.src.rpm	(none)	Rocky
+gpg-pubkey	0:350d275d-6279464b	(none)	(none)	(none)	(none)
 ===KYUU_END===
 `)
 	for name, held := range map[string]any{"openssh-server": true, "openssh": nil, "redis": true, "nginx": nil} {
 		if got[name]["held"] != held {
 			t.Errorf("%s: held = %v, want %v", name, got[name]["held"], held)
+		}
+	}
+	// Its version says nothing about the holes that the distribution fixed in a package of the same name.
+	for name, other := range map[string]any{"nginx": true, "redis": nil, "gpg-pubkey": nil} {
+		if got[name]["third_party"] != other {
+			t.Errorf("%s: third_party = %v, want %v", name, got[name]["third_party"], other)
 		}
 	}
 	if meta["package_services_read"] != nil || meta["package_lists_at"] != nil {

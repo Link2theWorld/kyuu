@@ -10,8 +10,9 @@ import (
 // installed: only the one that was started counts.
 type kernel struct {
 	image installedPackage
-	// updates are the packages that bring a new version.
+	// updates are the packages that bring a new version, and held those of them that the administrator excluded.
 	updates []string
+	held    []string
 	// installed are the versions of the same kernel on the host.
 	installed []string
 }
@@ -42,12 +43,13 @@ func runningKernel(pkgs []installedPackage, release string) *kernel {
 	image := &k.image
 	rpm := packageFormat(image.Ecosystem) == "rpm"
 	for _, p := range pkgs {
-		switch {
-		case rpm && p.Source == image.Source && p.SourceVersion == image.SourceVersion:
+		if rpm && p.Source == image.Source && p.SourceVersion == image.SourceVersion ||
+			!rpm && flavour(p.Source) == flavour(image.Source) && !kernelVersion.MatchString(p.Name) &&
+				(strings.HasPrefix(p.Source, "linux-meta") || strings.HasPrefix(p.Name, "linux-image-") || strings.HasPrefix(p.Name, "linux-headers-")) {
 			k.updates = append(k.updates, p.Name)
-		case !rpm && flavour(p.Source) == flavour(image.Source) && !kernelVersion.MatchString(p.Name) &&
-			(strings.HasPrefix(p.Source, "linux-meta") || strings.HasPrefix(p.Name, "linux-image-") || strings.HasPrefix(p.Name, "linux-headers-")):
-			k.updates = append(k.updates, p.Name)
+			if p.held() {
+				k.held = append(k.held, p.Name)
+			}
 		}
 		if p.Name == image.Name || !rpm && strings.HasPrefix(p.Name, "linux-image-") && kernelVersion.MatchString(p.Name) && flavour(p.Source) == flavour(image.Source) {
 			k.installed = append(k.installed, p.Version)

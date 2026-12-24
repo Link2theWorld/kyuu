@@ -1175,7 +1175,7 @@ if [ -r "${VAR_DIR}/lib/dpkg/status" ]; then
 elif [ -z "$ROOT_PREFIX" ] && command -v rpm >/dev/null 2>&1; then
     echo "manager=rpm os_id=${OS_ID:-unknown} os_version=${OS_VERSION:-unknown}"
     # rpm of Red Hat 7 does not know modules.
-    rpm -qa --qf '%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\t%{MODULARITYLABEL}\n' 2>/dev/null ||
+    rpm -qa --qf '%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\t%{MODULARITYLABEL}\t%{VENDOR}\n' 2>/dev/null ||
         rpm -qa --qf '%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\n' 2>/dev/null || true
 elif [ -r "${ETC_DIR}/apk/world" ] && [ -r "${ROOT_PREFIX}/lib/apk/db/installed" ]; then
     echo "manager=apk os_id=${OS_ID:-unknown} os_version=${OS_VERSION:-unknown}"

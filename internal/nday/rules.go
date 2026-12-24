@@ -232,7 +232,7 @@ func installedPrograms(eval core.EvalContext) []*program {
 			Ecosystem: cmp.Or(str("ecosystem"), hosts[f.TargetID].ecosystem), Name: str("name"), Version: str("version"),
 			Source: str("source"), SourceVersion: str("source_version"), Module: str("module"),
 		}}
-		if pkg.Name == "" || pkg.Version == "" {
+		if pkg.Name == "" || pkg.Version == "" || isThirdParty(f) {
 			continue
 		}
 		if pkg.ofKernel() {
@@ -258,6 +258,13 @@ func installedPrograms(eval core.EvalContext) []*program {
 		}
 	}
 	return out
+}
+
+// isThirdParty reports whether somebody else than the distribution built a package. The advisories of the distribution
+// are about packages of its own: nginx 1:1.26 of nginx.org is not older than nginx 2:1.20 of Red Hat.
+func isThirdParty(f core.Fact) bool {
+	other, _ := boolVal(f.Data["third_party"])
+	return other
 }
 
 // mostExposed returns the package that represents a program: the one with the port that strangers reach best, else one
@@ -303,6 +310,9 @@ func (p *program) finding(ruleID string, eval core.EvalContext, pkg installedPac
 	}
 	if held := p.held(); len(held) > 0 {
 		ev["held"] = held
+	}
+	if apart := p.versionedApart(); len(apart) > 0 {
+		ev["versioned_apart"] = apart
 	}
 	if p.host.services {
 		ev["services"] = p.services()
@@ -368,9 +378,32 @@ func (p *program) names() []string {
 
 // held returns the packages that the administrator excluded from updates.
 func (p *program) held() []string {
+	if p.kernel != nil {
+		return p.kernel.held
+	}
 	var out []string
 	for _, pkg := range p.packages {
-		if held, _ := boolVal(pkg.fact.Data["held"]); held && !slices.Contains(out, pkg.Name) {
+		if pkg.held() && !slices.Contains(out, pkg.Name) {
+			out = append(out, pkg.Name)
+		}
+	}
+	return out
+}
+
+func (p installedPackage) held() bool {
+	held, _ := boolVal(p.fact.Data["held"])
+	return held
+}
+
+// versionedApart returns the packages with another version than the source package that they were built from.
+func (p *program) versionedApart() []string {
+	var out []string
+	for _, pkg := range p.packages {
+		_, version, epoch := strings.Cut(pkg.Version, ":")
+		if !epoch {
+			version = pkg.Version
+		}
+		if pkg.SourceVersion != "" && pkg.SourceVersion != version && !slices.Contains(out, pkg.Name) {
 			out = append(out, pkg.Name)
 		}
 	}

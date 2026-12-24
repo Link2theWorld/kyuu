@@ -112,6 +112,23 @@ func TestWhatTheUpdateDependsOn(t *testing.T) {
 	}
 }
 
+// nginx of nginx.org has a lower epoch than the one of Red Hat, and is years newer.
+func TestThirdPartyPackages(t *testing.T) {
+	db := loadAdvisories(t, `{"id":"RLSA-2099:1","upstream":["CVE-2099-0301"],"affected":[{"package":{"ecosystem":"Rocky Linux:9","name":"nginx"},
+		"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"2:1.20.1-28.el9"}]}]}]}`, "")
+	for _, tc := range []struct {
+		pkg  core.Fact
+		want int
+	}{
+		{hostPackage("rpm", "nginx", "2:1.20.1-20.el9", map[string]any{"source_version": "1.20.1-20.el9"}), 1},
+		{hostPackage("rpm", "nginx", "1:1.26.2-1.el9.ngx", map[string]any{"source_version": "1.26.2-1.el9.ngx", "third_party": true}), 0},
+	} {
+		if found := findingsOn(t, db, hostMeta("Rocky Linux:9", ""), tc.pkg); len(found) != tc.want {
+			t.Errorf("%s: found %d, want %d", tc.pkg.Data["version"], len(found), tc.want)
+		}
+	}
+}
+
 // Nobody can end a hole that has no fixed version, except by closing the port through which attackers use it.
 func TestHolesWithoutAFixedVersion(t *testing.T) {
 	socket := func(bind string) core.Fact {

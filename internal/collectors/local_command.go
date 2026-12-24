@@ -17,7 +17,7 @@ import (
 // The commands LocalCollector runs on the live root. localRunner starts no other argv.
 var (
 	lastlogCommand = []string{"lastlog"}
-	rpmCommand     = []string{"rpm", "-qa", "--qf", "%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\t%{MODULARITYLABEL}\n"}
+	rpmCommand     = []string{"rpm", "-qa", "--qf", "%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\t%{MODULARITYLABEL}\t%{VENDOR}\n"}
 	// rpm of Red Hat 7 does not know modules.
 	rpmCommandOld = []string{"rpm", "-qa", "--qf", "%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\n"}
 	// liveCommand prints the sections of the running system.

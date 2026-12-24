@@ -8,6 +8,7 @@ import (
 	"net"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -676,6 +677,8 @@ type PackageEntry struct {
 	Ecosystem     string
 	Manager       string
 	Module        string // module stream of an rpm, "nginx:1.24"
+	ThirdParty    bool   // an rpm that somebody else than the distribution built
+	vendor        string
 	Held          bool   // the administrator excluded it from updates
 	Offered       string // newer source version that the package sources of the host have
 	Services      []string
@@ -818,7 +821,7 @@ func ParsePackagesSection(content, fallbackEcosystem string) []PackageEntry {
 			continue
 		}
 
-		// name, version, architecture, source, then the source version and "hold" (dpkg) or the module (rpm)
+		// name, version, architecture, source, then the source version and "hold" (dpkg) or the module and the vendor (rpm)
 		parts := strings.Split(line, "\t")
 		if len(parts) < 2 {
 			continue
@@ -839,6 +842,7 @@ func ParsePackagesSection(content, fallbackEcosystem string) []PackageEntry {
 			if module := strings.SplitN(column(4), ":", 3); len(module) > 1 {
 				p.Module = module[0] + ":" + module[1]
 			}
+			p.vendor = column(5)
 		} else {
 			p.Source, _, _ = strings.Cut(column(3), " ")
 			p.SourceVersion = column(4)
@@ -849,6 +853,12 @@ func ParsePackagesSection(content, fallbackEcosystem string) []PackageEntry {
 		}
 		if p.Name != "" && p.Version != "" {
 			out = append(out, p)
+		}
+	}
+	// The C library is always the one of the distribution.
+	if i := slices.IndexFunc(out, func(p PackageEntry) bool { return p.Name == "glibc" }); i >= 0 {
+		for j := range out {
+			out[j].ThirdParty = out[j].vendor != "" && out[j].vendor != out[i].vendor
 		}
 	}
 	return out

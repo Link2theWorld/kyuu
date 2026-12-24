@@ -141,8 +141,10 @@ func buildPackageFact(collector, targetID string, p PackageEntry, collectedAt ti
 			data[k] = v
 		}
 	}
-	if p.Held {
-		data["held"] = true
+	for k, v := range map[string]bool{"held": p.Held, "third_party": p.ThirdParty} {
+		if v {
+			data[k] = true
+		}
 	}
 	if len(p.Services) > 0 {
 		data["services"] = p.Services
