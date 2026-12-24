@@ -239,7 +239,7 @@ const browserChecks = `
         const said = all("#page .more .note p").map((x) => x.textContent);
         const notes = [...(a.before || []), ...(a.after || [])];
         check(said.length === notes.length + (a.ai ? 1 : 0), "sentences of " + a.id);
-        for (const n of notes) check(said.some((x) => x.includes(n.args?.login || n.text)), "sentence " + n.code);
+        for (const n of notes) check(said.includes(noteCopy(n, langAt())), "sentence " + n.code);
         check(!all("#page .more .note p").some((x) => x.children.length), "a sentence is markup");
       }
       sound("open alert");
