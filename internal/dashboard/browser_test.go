@@ -48,10 +48,6 @@ func TestDashboardBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	empty, err := dashboard.NewServer(dashboard.Config{Store: openEmptyStore(t), Now: func() time.Time { return fixedNow }})
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	for _, tc := range []struct {
 		name  string
@@ -59,11 +55,14 @@ func TestDashboardBrowser(t *testing.T) {
 		width int
 		chat  bool
 		empty bool
+		audit string
 	}{
 		{name: "light", query: "theme=light&lang=zh", width: 1360},
 		{name: "phone-dark", query: "theme=dark&lang=en", width: 500},
 		{name: "blocked-storage", query: "theme=light&lang=ja&storage=blocked", width: 1360},
 		{name: "empty", query: "lang=ko", width: 1360, empty: true},
+		{name: "first-audit", query: "lang=zh", width: 1360, empty: true, audit: dashboard.AuditRunning},
+		{name: "first-audit-failed", query: "lang=en&theme=dark", width: 500, empty: true, audit: dashboard.AuditFailed},
 		{name: "chat", query: "lang=zh", width: 1360, chat: true},
 		{name: "chat-phone", query: "lang=ja&theme=dark", width: 500, chat: true},
 	} {
@@ -78,7 +77,10 @@ func TestDashboardBrowser(t *testing.T) {
 					blocked:      func(rec core.EnforcementRecord, _ string) string { return rec.Receipts["blocked"] },
 				}, browserActions()...)
 			case tc.empty:
-				handler = empty
+				var err error
+				if handler, err = dashboard.NewServer(dashboard.Config{Store: openEmptyStore(t), Now: func() time.Time { return fixedNow }, FirstAudit: func() string { return tc.audit }}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
@@ -196,6 +198,7 @@ const browserChecks = `
     check(!/undefined|NaN|\[object|\{\w+\}/.test(document.body.innerText), "broken text on " + where + ": " + document.body.innerText.match(/.{0,30}(undefined|NaN|\[object|\{\w+\}).{0,30}/)?.[0]);
     check(!all("#page button, #top button").some((b) => !b.innerText.trim() && !b.ariaLabel), "unnamed button on " + where);
     check(!get("img[src=x], svg[onload], main script") && document.title !== "owned", "injected markup on " + where);
+    check(!d.audit || !get("#page").innerText.includes(t("noAlerts")), "no problems before an audit on " + where);
   };
   const visit = async (page) => {
     get('.nav a[href="#' + page + '"]').click();
@@ -243,6 +246,8 @@ const browserChecks = `
     }
     await visit("overview");
     check(!!get(".hero.intr") === !!d.intrusion, "intrusion card");
+    const lead = { none: "noServers", running: "firstCheck", failed: "firstCheckFailed" }[d.audit];
+    check(!lead || get(".hero h2").textContent === t(lead), "first card: " + get(".hero h2").textContent);
 
     await visit("chat");
     if (!d.interactive) check(!get("#saybox") && !get("[data-hand]"), "read-only page offers controls");

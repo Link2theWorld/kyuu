@@ -17,6 +17,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
 )
 
 func getHome(t *testing.T, cfg dashboard.Config) dashboard.HomeResponse {
@@ -89,6 +90,41 @@ func TestHomeOfAnEmptyStoreHasNoNulls(t *testing.T) {
 		}
 	}
 }
+
+// Before the first audit ends, the page must say so instead of showing an empty list as good news.
+func TestHomeBeforeTheFirstAuditEnds(t *testing.T) {
+	full, _, _ := seedTestStore(t)
+	halfway := openEmptyStore(t)
+	if _, err := halfway.UpsertFact(context.Background(), core.Fact{
+		TargetID: "host-01", Collector: "ssh", Kind: "host.meta", Key: "meta", CollectedAt: fixedNow,
+		Data: map[string]any{"hostname": "host-01", "os_id": "ubuntu"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name            string
+		store           *store.Store
+		first           func() string
+		want            string
+		servers, alerts int
+		scored          bool
+	}{
+		{name: "nothing audits", store: openEmptyStore(t), want: dashboard.AuditNone},
+		{name: "running", store: openEmptyStore(t), first: says(dashboard.AuditRunning), want: dashboard.AuditRunning},
+		{name: "facts stored, findings not yet", store: halfway, first: says(dashboard.AuditRunning), want: dashboard.AuditRunning},
+		{name: "one server missed", store: halfway, first: says(dashboard.AuditFailed), want: dashboard.AuditFailed, servers: 1, scored: true},
+		{name: "no problems found", store: halfway, first: says(""), servers: 1, scored: true},
+		{name: "findings from an earlier run", store: full, first: says(dashboard.AuditRunning), alerts: 7, scored: true},
+	} {
+		home := getHome(t, dashboard.Config{Store: tc.store, Now: func() time.Time { return fixedNow }, FirstAudit: tc.first})
+		if home.Audit != tc.want || len(home.Servers) != tc.servers || len(home.Alerts) != tc.alerts || (home.Score != nil) != tc.scored {
+			t.Errorf("%s: audit %q, %d servers, %d alerts, score %t; want %q, %d, %d, %t",
+				tc.name, home.Audit, len(home.Servers), len(home.Alerts), home.Score != nil, tc.want, tc.servers, tc.alerts, tc.scored)
+		}
+	}
+}
+
+func says(audit string) func() string { return func() string { return audit } }
 
 // Every language of every copy entry must be filled in and use the same variables.
 func TestConsoleCopyIsCompleteInFourLanguages(t *testing.T) {

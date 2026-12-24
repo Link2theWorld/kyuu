@@ -255,6 +255,9 @@ const sources = () => {
   return html`<ul class="rank">${d.sources.map(({ cc, n }) => html`<li><span>${country(cc)}</span><b class="num">${n}</b><div class="track"><i data-w="${(n / max) * 100}"></i></div></li>`)}</ul>`;
 };
 
+// d.audit says why there are no results yet. Until then, a zero or "nothing to fix" would be a claim.
+const NO_RESULTS = { none: 'notChecked', running: 'firstCheck', failed: 'firstCheckFailed' };
+const count = (n) => n || (d.audit ? '–' : 0);
 function hero() {
   const urgent = d.alerts.filter((a) => a.u !== 'later').length;
   if (d.intrusion) {
@@ -269,8 +272,12 @@ function hero() {
     return html`<section class="card hero risk c8"><div><div class="hero-line">${icon('warn', 40, 2)}<h2>${t('heroRisk', { n: urgent })}</h2></div><p>${t('heroRiskSub')}</p></div>
       <div>${split(c)}</div><div class="hero-foot">${splitLegend(c)}${go}</div></section>`;
   }
+  if (d.audit === 'running') return html`<section class="card hero safe c8"><div class="hero-line">${icon('assets', 40, 2, 'beat')}<h2>${t('firstCheck')}</h2></div></section>`;
+  if (d.audit === 'failed') {
+    return html`<section class="card hero risk c8"><div class="hero-line">${icon('warn', 40, 2)}<h2>${t('firstCheckFailed')}</h2></div><div class="cmd"><h3>${t('seeWhy')}</h3><pre class="mono">kyuu audit</pre></div></section>`;
+  }
   if (!d.servers.length) {
-    return html`<section class="card hero safe c8"><div class="hero-line">${icon('assets', 40, 2)}<h2>${t('noServers')}</h2></div><div class="cmd"><pre class="mono">kyuu audit</pre></div></section>`;
+    return html`<section class="card hero safe c8"><div class="hero-line">${icon('assets', 40, 2)}<h2>${t('noServers')}</h2></div><div class="cmd"><pre class="mono">kyuu ${d.audit ? 'init' : 'audit'}</pre></div></section>`;
   }
   return html`<section class="card hero safe c8"><div><div class="hero-line">${icon('okRing', 40, 2)}<h2>${t('heroSafe')}</h2></div><p>${t(d.alerts.length ? 'heroRiskSub' : 'heroSafeSub')}</p></div>
     <div class="tiles">${serverTiles()}</div></section>`;
@@ -280,7 +287,9 @@ const RANK = { intr: 0, now: 1, soon: 2, later: 3, good: 4 };
 const sortedServers = () => d.servers.map((s) => [s, serverState(s)]).sort((a, b) => RANK[a[1].cls] - RANK[b[1].cls]);
 const serverTiles = () =>
   sortedServers().slice(0, MAX_TILES).map(([s, st]) => html`<a class="tile" href="#assets"><span class="tile-top">${icon('assets', 24)}<i class="dot ${st.cls}"></i></span><b>${s.id}</b><span class="sub muted">${st.name}</span></a>`);
-const noAlerts = () => html`<div class="empty">${icon('okRing', 44, 1.6)}${t('noAlerts')}</div>`;
+const noAlerts = () => (d.audit
+  ? html`<div class="empty">${t(NO_RESULTS[d.audit])}</div>`
+  : html`<div class="empty">${icon('okRing', 44, 1.6)}${t('noAlerts')}</div>`);
 const scorePill = () => (d.score === null ? '' : html`<span class="pill ${d.score >= 80 ? 'good' : 'soon'}">${t(d.score >= 80 ? 'scoreHigh' : 'scoreLow')}</span>`);
 
 /* ---------- Pages ---------- */
@@ -291,8 +300,8 @@ const VIEWS = {
     return html`<div class="grid">${hero()}
       <a class="card c4" href="#protection"><div class="score">${gauge(d.score)}<b>${t('score')}</b>${scorePill()}</div></a>
       <section class="card c4">${head('intrusions', t('intrusions'), 'intrusions', probeLegend())}<p class="big">${d.intrusions.length}<small>${recent ? when(recent.at) : t('noIntrusion')}</small></p><br>${hours()}</section>
-      <section class="card c4">${head('alerts', t('alerts'), 'alerts')}<p class="big">${d.alerts.length}</p><br>${d.alerts.length ? html`${split(c)}<br>${splitLegend(c)}` : html`<span class="pill good">${t('noAlerts')}</span>`}</section>
-      <section class="card c4">${head('assets', t('assets'), 'assets')}<p class="big">${d.servers.length}<small>${t('servers')}</small></p><br><div class="tiles">${serverTiles()}</div>${more(d.servers.length - MAX_TILES, 'assets')}</section>
+      <section class="card c4">${head('alerts', t('alerts'), 'alerts')}<p class="big">${count(d.alerts.length)}</p><br>${d.alerts.length ? html`${split(c)}<br>${splitLegend(c)}` : d.audit ? html`<span class="pill">${t(NO_RESULTS[d.audit])}</span>` : html`<span class="pill good">${t('noAlerts')}</span>`}</section>
+      <section class="card c4">${head('assets', t('assets'), 'assets')}<p class="big">${count(d.servers.length)}<small>${t('servers')}</small></p><br><div class="tiles">${serverTiles()}</div>${more(d.servers.length - MAX_TILES, 'assets')}</section>
       <section class="card c7">${head('list', t('todo'), 'alerts')}${d.alerts.length ? html`<ul class="rows">${d.alerts.slice(0, 4).map(alertRow)}</ul>${more(d.alerts.length - 4, 'alerts')}` : noAlerts()}</section>
       <section class="card c5">${head('globe', `${t('probes24')} · ${t('sources')}`, 'intrusions')}<p class="big">${d.probes}</p><br>${sources()}</section></div>`;
   },
@@ -345,8 +354,8 @@ const VIEWS = {
         ${s.apps.length ? html`<h3>${t('running')}</h3><div class="chips">${s.apps.map((a) => html`<span class="chip">${icon('box', 15)}${a}</span>`)}</div>` : ''}
         ${decoys.length ? html`<h3>${t('decoys')}</h3><div class="chips">${decoys.map((k) => html`<span class="chip">${icon(DECOY_ICON[k.n], 15)}${t(k.n)}</span>`)}</div>` : ''}</div></article>`;
     });
-    return html`<div class="grid"><div class="stats c12">${stat('assets', t('servers'), d.servers.length)}${stat('open', t('openDoors'), open)}${stat('globe', t('sites'), d.sites.length)}${stat('file', t('decoys'), d.decoys.length)}</div>
-      <section class="card c12">${head('globe', t('assetMap'))}<div class="net">${icon('globe', 24)}${t('internet')}${d.intrusion ? html`<span class="pill intr">${icon('person', 15)}${t('attacker')} · ${country(d.intrusion.cc)}</span>` : ''}</div>${houses.length ? html`<div class="houses">${houses}</div>` : html`<div class="empty">${t('noServers')}</div>`}</section>
+    return html`<div class="grid"><div class="stats c12">${stat('assets', t('servers'), count(d.servers.length))}${stat('open', t('openDoors'), count(open))}${stat('globe', t('sites'), count(d.sites.length))}${stat('file', t('decoys'), d.decoys.length)}</div>
+      <section class="card c12">${head('globe', t('assetMap'))}<div class="net">${icon('globe', 24)}${t('internet')}${d.intrusion ? html`<span class="pill intr">${icon('person', 15)}${t('attacker')} · ${country(d.intrusion.cc)}</span>` : ''}</div>${houses.length ? html`<div class="houses">${houses}</div>` : html`<div class="empty">${t(d.audit === 'running' || d.audit === 'failed' ? NO_RESULTS[d.audit] : 'noServers')}</div>`}</section>
       ${d.sites.length ? html`<section class="card c12">${head('web', t('sites'))}<div class="chips">${d.sites.map((x) => html`<span class="chip">${icon('web', 15)}${x}</span>`)}</div></section>` : ''}</div>`;
   },
   protection() {

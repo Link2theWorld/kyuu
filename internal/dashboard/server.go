@@ -37,6 +37,8 @@ type Config struct {
 	EnableInteractive         bool
 	Console                   ConsoleController
 	Chat                      ChatController
+	// FirstAudit returns AuditRunning or AuditFailed until an audit has completed, then "". Nil without audits.
+	FirstAudit func() string
 }
 
 // Server serves the offline embedded Web Console UI, telemetry JSON/SSE API, and opt-in interactive controls.

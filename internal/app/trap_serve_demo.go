@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/anomaly"
@@ -634,7 +635,7 @@ func (n *intrusionEnrichingNotifier) Notify(ctx context.Context, ev core.Notific
 	return errors.Join(errs...)
 }
 
-// RunServe starts the scheduled audit loop, canary callback HTTP server (traps.Receiver),
+// RunServe starts an audit now and at every interval, the canary callback HTTP server (traps.Receiver),
 // daily external ReconDigest push, and 90-day retention pruning with graceful shutdown.
 func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 	cfg, err := LoadEffectiveConfig(g)
@@ -653,10 +654,11 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		return fmt.Errorf("app: invalid --interval duration %q", cfg.Serve.AuditInterval)
 	}
 
-	vault, err := OpenVaultIfNeeded(g, cfg, false)
+	vault, passphrase, err := openVaultIfNeeded(g, cfg, false)
 	if err != nil {
 		return err
 	}
+	g.Passphrase = firstNonEmpty(passphrase, g.Passphrase) // every audit opens the vault again
 	hmacSecret := resolveCanaryHMACSecret(cfg, vault)
 
 	st, err := store.Open(cfg.Storage.DBPath)
@@ -998,6 +1000,14 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		return err
 	}
 
+	// firstAudit is what the console says while it has no results. It is empty once an audit completed.
+	hasSources := hasAuditSources(cfg)
+	var firstAudit atomic.Value
+	firstAudit.Store("")
+	if hasSources {
+		firstAudit.Store(dashboard.AuditRunning)
+	}
+
 	var dashConsole *dashboardConsoleController
 	if enableDashboard {
 		dashboardInteractive := opts.DashboardInteractive || cfg.Dashboard.Interactive
@@ -1051,6 +1061,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			EnableInteractive: dashboardInteractive,
 			Console:           dashConsole,
 			Chat:              chat,
+			FirstAudit:        func() string { return firstAudit.Load().(string) },
 			ZeroTrustEvaluator: func(eval core.EvalContext, fs []core.Finding) core.ZeroTrustScore {
 				return ztv2.EvaluateAllLaws(ctx, eval, fs)
 			},
@@ -1274,9 +1285,60 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		sweepEnforcement()
 	}
 
+	// An audit runs beside this loop, one at a time: a server that never answers holds up neither the
+	// blocks that expire nor the end of serve.
+	auditCtx, stopAudit := context.WithCancel(ctx)
+	defer stopAudit()
+	auditDone := make(chan error, 1)
+	auditing := false
+	startAudit := func() {
+		if auditing {
+			return
+		}
+		auditing = true
+		firstAudit.CompareAndSwap(dashboard.AuditFailed, dashboard.AuditRunning)
+		go func() {
+			var err error
+			if hasSources {
+				_, err = RunAuditWithConfig(auditCtx, g, cfg, AuditOptions{OnlyNew: true, Quiet: true})
+			}
+			auditDone <- err
+		}()
+	}
+	finishAudit := func(err error) {
+		if err != nil {
+			for _, line := range serveAuditErrorLines(err) {
+				writeOut(line)
+			}
+			firstAudit.CompareAndSwap(dashboard.AuditRunning, dashboard.AuditFailed)
+			publishDashEvent(dashboard.StreamEvent{
+				Kind:     "info",
+				Severity: string(core.RiskMedium),
+				Summary:  "Delta audit incomplete",
+			})
+		} else if hasSources {
+			firstAudit.Store("")
+			publishDashEvent(dashboard.StreamEvent{
+				Kind:     "audit_complete",
+				Severity: string(core.RiskPass),
+				Summary:  "Delta audit completed",
+			})
+		}
+		if autoDefSvc != nil {
+			if fs, fErr := st.ListFindings(ctx, store.FindingFilter{ActiveOnly: true}); fErr == nil {
+				autoDefSvc.SubmitFindings(ctx, fs)
+			}
+			if cfFacts, cErr := st.ListFacts(ctx, "", "cloudflare.security_event_correlation"); cErr == nil {
+				autoDefSvc.SubmitFacts(ctx, cfFacts)
+			}
+		}
+		sweepEnforcement()
+	}
+
 	shutdownAll := func() {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		stopAudit()
 		if autoDefSvc != nil {
 			_ = autoDefSvc.Stop(shutCtx)
 		}
@@ -1284,7 +1346,15 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		if dashHTTPSrv != nil {
 			_ = dashHTTPSrv.Shutdown(shutCtx)
 		}
+		if auditing {
+			select {
+			case <-auditDone:
+			case <-shutCtx.Done():
+			}
+		}
 	}
+
+	startAudit()
 
 	for {
 		select {
@@ -1295,28 +1365,12 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			shutdownAll()
 			return sErr
 		case <-auditTicker.C:
-			if hasAuditSources(cfg) {
-				if _, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{OnlyNew: true, Quiet: true}); err != nil && ctx.Err() == nil {
-					for _, line := range serveAuditErrorLines(err) {
-						writeOut(line)
-					}
-				} else if err == nil {
-					publishDashEvent(dashboard.StreamEvent{
-						Kind:     "audit_complete",
-						Severity: string(core.RiskPass),
-						Summary:  "Periodic delta audit completed",
-					})
-				}
+			startAudit()
+		case err := <-auditDone:
+			auditing = false
+			if ctx.Err() == nil {
+				finishAudit(err)
 			}
-			if autoDefSvc != nil {
-				if fs, fErr := st.ListFindings(ctx, store.FindingFilter{ActiveOnly: true}); fErr == nil {
-					autoDefSvc.SubmitFindings(ctx, fs)
-				}
-				if cfFacts, cErr := st.ListFacts(ctx, "", "cloudflare.security_event_correlation"); cErr == nil {
-					autoDefSvc.SubmitFacts(ctx, cfFacts)
-				}
-			}
-			sweepEnforcement()
 		case <-enforceTick:
 			sweepEnforcement()
 		case <-wafExpiryTicker.C:
@@ -1337,7 +1391,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 	}
 }
 
-// serveAuditErrorLines renders a periodic audit error for the serve log: one line per failed
+// serveAuditErrorLines renders an audit error for the serve log: one line per failed
 // source, or one line when the round did not complete.
 func serveAuditErrorLines(err error) []string {
 	var partial *PartialAuditError

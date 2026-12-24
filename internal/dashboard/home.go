@@ -23,12 +23,20 @@ const (
 	maxHomeActions = 100
 )
 
+// Values of HomeResponse.Audit.
+const (
+	AuditNone    = "none"    // nothing was audited
+	AuditRunning = "running" // the first audit runs
+	AuditFailed  = "failed"  // the first audit missed a source
+)
+
 // HomeResponse is returned by GET /api/v1/home. It carries everything the Web Console pages draw.
 // It holds data and copy keys only: the browser writes the sentences in the chosen language.
 type HomeResponse struct {
 	GeneratedAt string                  `json:"generated_at"`
 	Interactive bool                    `json:"interactive"`
 	Identity    string                  `json:"identity"` // the name under which this page approves actions
+	Audit       string                  `json:"audit"`    // why there are no results yet; empty after an audit
 	Intrusions  []HomeIntrusion         `json:"intrusions"`
 	Alerts      []HomeAlert             `json:"alerts"`
 	Servers     []HomeServer            `json:"servers"`
@@ -144,6 +152,10 @@ func (s *Server) Home(ctx context.Context) (HomeResponse, error) { return s.buil
 
 func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, error) {
 	now := s.now()
+	audit := "" // read before the results: they are complete when it is not running
+	if s.cfg.FirstAudit != nil {
+		audit = s.cfg.FirstAudit()
+	}
 	findings, err := s.cfg.Store.ListFindings(ctx, store.FindingFilter{})
 	if err != nil {
 		return HomeResponse{}, err
@@ -185,6 +197,16 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	}
 	if len(out.Actions) > maxHomeActions {
 		out.Actions = out.Actions[:maxHomeActions]
+	}
+	if len(findings) == 0 {
+		out.Audit = audit
+		if audit == "" && len(facts) == 0 {
+			out.Audit = AuditNone
+		}
+	}
+	// A running audit has stored its facts, but no findings yet: without them every server looks fine.
+	if out.Audit == AuditRunning {
+		facts, topo.Graph = nil, topology.AssetGraph{}
 	}
 
 	zt := s.buildZeroTrustView(facts, findings, now)

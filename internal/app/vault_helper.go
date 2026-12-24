@@ -205,8 +205,14 @@ func ResolvePassphrase(g GlobalOptions, vaultPath string, allowHeadlessCreate bo
 // OpenVaultIfNeeded unlocks the encrypted Vault when it exists on disk, when secrets must be read,
 // or when LLM redaction map encryption requires Vault AES-256-GCM keys.
 func OpenVaultIfNeeded(g GlobalOptions, cfg *core.Config, forceCreate bool) (*security.Vault, error) {
+	v, _, err := openVaultIfNeeded(g, cfg, forceCreate)
+	return v, err
+}
+
+// openVaultIfNeeded also returns the passphrase, for a command that opens the vault again later.
+func openVaultIfNeeded(g GlobalOptions, cfg *core.Config, forceCreate bool) (*security.Vault, string, error) {
 	if cfg == nil {
-		return nil, errors.New("app: nil config")
+		return nil, "", errors.New("app: nil config")
 	}
 	vaultPath := strings.TrimSpace(cfg.Storage.VaultPath)
 	if vaultPath == "" {
@@ -240,23 +246,23 @@ func OpenVaultIfNeeded(g GlobalOptions, cfg *core.Config, forceCreate bool) (*se
 		needsSecrets = hasV2VaultRefs(cfg)
 	}
 	if !needsSecrets {
-		return nil, nil
+		return nil, "", nil
 	}
 
 	pass, err := ResolvePassphrase(g, vaultPath, !vaultExists)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	v, err := security.OpenVault(vaultPath, pass)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if !vaultExists && forceCreate {
 		if err := v.Save(); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 	}
-	return v, nil
+	return v, pass, nil
 }
 
 // openExistingVault unlocks the vault when it is already on disk. Without one it returns nil.

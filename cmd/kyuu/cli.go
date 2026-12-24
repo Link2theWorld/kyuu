@@ -661,7 +661,7 @@ func runServeCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 		sshLogs    multiStringFlag
 	)
 	fs.StringVar(&opts.ListenAddr, "listen", "", "HTTP listen address for canary callbacks (default 127.0.0.1:8787)")
-	fs.StringVar(&opts.Interval, "interval", "", "Periodic delta audit interval (default 15m)")
+	fs.StringVar(&opts.Interval, "interval", "", "Time between delta audits, the first one runs at start (default 15m)")
 	fs.BoolVar(&opts.Once, "once", false, "Run one maintenance and delta audit cycle then exit")
 	fs.BoolVar(&opts.FlushRecon, "flush-recon", false, "Build and dispatch the daily external recon digest immediately")
 	fs.BoolVar(&opts.Dashboard, "dashboard", false, "Mount Web Console dashboard")
@@ -1258,7 +1258,7 @@ Flags:
 
 Flags:
   --listen <addr>                        HTTP listen address for canary callbacks (default 127.0.0.1:8787)
-  --interval <dur>                       Periodic delta audit interval (default 15m)
+  --interval <dur>                       Time between delta audits, the first one runs at start (default 15m)
   --once                                 Run one maintenance, WAF expiry revocation, and delta audit cycle then exit
   --flush-recon                          Build and dispatch the daily external recon digest immediately
   --dashboard                            Mount Web Console dashboard
