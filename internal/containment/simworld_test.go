@@ -52,9 +52,13 @@ type simRules struct {
 func newSimWorld(now time.Time, servers ...string) *simWorld {
 	w := &simWorld{now: now, servers: make(map[string]*simServer)}
 	for _, name := range servers {
-		w.servers[name] = &simServer{rules: make(map[string]*simRules), others: make(map[string]string), last: make(map[EnforceOp]EnforceRequest)}
+		w.addServer(name)
 	}
 	return w
+}
+
+func (w *simWorld) addServer(name string) {
+	w.servers[name] = &simServer{rules: make(map[string]*simRules), others: make(map[string]string), last: make(map[EnforceOp]EnforceRequest)}
 }
 
 func (w *simWorld) clock() time.Time {

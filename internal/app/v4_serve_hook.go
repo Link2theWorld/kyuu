@@ -21,28 +21,27 @@ import (
 
 // IntrusionAutoResponderConfig configures the canary INTRUSION auto-freeze & auto-contain pipeline for `kyuu serve`.
 type IntrusionAutoResponderConfig struct {
-	AutoContainMode    string
-	ForensicsDir       string
-	ContainmentDir     string
-	AppConfig          *core.Config
-	Vault              *security.Vault
-	Ledger             *security.Ledger
-	HTTPClient         *http.Client
-	SSHRunner          target.SSHRunner
-	ContainmentPolicy  *containment.Policy
-	ContainmentDrivers *containment.Drivers
-	CommandRunner      containment.CommandRunner
-	Clock              func() time.Time
-	Out                func(string)
-	OnCompleted        func(IntrusionResponseSummary)
+	AutoContainMode   string
+	ForensicsDir      string
+	ContainmentDir    string
+	AppConfig         *core.Config
+	Vault             *security.Vault
+	Ledger            *security.Ledger
+	HTTPClient        *http.Client
+	SSHRunner         target.SSHRunner
+	ContainmentPolicy *containment.Policy
+	Enforcer          *containment.Enforcer // blocks addresses in the automatic mode
+	Clock             func() time.Time
+	Out               func(string)
+	OnCompleted       func(IntrusionResponseSummary)
 }
 
 // IntrusionResponseSummary reports the forensic bundle freeze receipt and containment outcome for a canary INTRUSION event.
 type IntrusionResponseSummary struct {
-	AlertID        string                       `json:"alert_id"`
-	TargetID       string                       `json:"target_id"`
+	AlertID        string                        `json:"alert_id"`
+	TargetID       string                        `json:"target_id"`
 	ForensicBundle *agents.ForensicBundleSummary `json:"forensic_bundle,omitempty"`
-	Containment    *containment.ResponseOutcome `json:"containment,omitempty"`
+	Containment    *containment.ResponseOutcome  `json:"containment,omitempty"`
 }
 
 // IntrusionAutoResponder automatically freezes a cryptographic DFIR evidence bundle FIRST and invokes
@@ -109,21 +108,6 @@ func NewIntrusionAutoResponder(opts IntrusionAutoResponderConfig) (*IntrusionAut
 	policy.Mode = mode
 	policy.RequireForensicFreeze = true
 
-	var drv containment.Drivers
-	if opts.ContainmentDrivers != nil {
-		drv = *opts.ContainmentDrivers
-	} else {
-		runner := opts.CommandRunner
-		if runner == nil {
-			runner = containment.NewExecCommandRunner()
-		}
-		drv = containment.Drivers{
-			Firewall:  containment.NewLocalFirewallDriver(policy, runner),
-			Container: containment.NewLocalContainerDriver(policy, runner),
-			Account:   containment.NewLocalAccountDriver(policy),
-		}
-	}
-
 	resp := &IntrusionAutoResponder{
 		cfg:         opts.AppConfig,
 		mode:        mode,
@@ -136,7 +120,7 @@ func NewIntrusionAutoResponder(opts IntrusionAutoResponderConfig) (*IntrusionAut
 	eng, err := containment.NewEngine(containment.EngineConfig{
 		Policy:    policy,
 		Freezer:   containment.ForensicFreezerFunc(resp.freezeBeforeContain),
-		Drivers:   drv,
+		Enforcer:  opts.Enforcer,
 		Ledger:    opts.Ledger,
 		BundleDir: containmentDir,
 		Actor:     "kyuu-serve-auto-contain",
@@ -147,11 +131,6 @@ func NewIntrusionAutoResponder(opts IntrusionAutoResponderConfig) (*IntrusionAut
 	}
 	resp.engine = eng
 	return resp, nil
-}
-
-// Engine returns the underlying containment.Engine so callers can inspect active actions, expire TTLs, or Rollback.
-func (r *IntrusionAutoResponder) Engine() *containment.Engine {
-	return r.engine
 }
 
 func (r *IntrusionAutoResponder) freezeBeforeContain(ctx context.Context, freq containment.FreezeRequest) (containment.FreezeReceipt, error) {

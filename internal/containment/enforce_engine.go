@@ -788,7 +788,7 @@ func (e *Enforcer) Status(ctx context.Context) (EnforcementStatusReport, error) 
 		Counts:         make(map[string]int),
 	}
 	if e.cfg.Host != nil {
-		rep.HostChannel, rep.ChannelTargets = e.cfg.Host.Name(), e.hostServers()
+		rep.HostChannel, rep.ChannelTargets = e.cfg.Host.Name(), e.hostServers(nil)
 	}
 	if rep.Checks, err = e.Checks(ctx); err != nil {
 		return rep, err

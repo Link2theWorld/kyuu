@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -26,21 +25,10 @@ const (
 	// Account operations supported by AccountQuarantineSpec.
 	AccountOpLockSession      = "lock_session"
 	AccountOpQuarantineSSHKey = "quarantine_ssh_key"
-
-	// Firewall traffic directions supported by BlockIPSpec.
-	DirectionIngress = "ingress"
-	DirectionEgress  = "egress"
-	DirectionBoth    = "both"
-
-	// Explicit absolute binary paths used in argv execution and emergency script generation.
-	BinIPTables  = "/sbin/iptables"
-	BinIP6Tables = "/sbin/ip6tables"
-	BinDocker    = "/usr/bin/docker"
 )
 
 var (
 	containerIdentRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,127}$`)
-	networkIdentRe   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 	posixUsernameRe  = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 	sshFPBase64Re    = regexp.MustCompile(`^[A-Za-z0-9+/]{43}=?$`)
 	sshFPHexRe       = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
@@ -54,15 +42,15 @@ type ActionSpec interface {
 	TargetKey() string
 	Summary() string
 	Validate(policy Policy) error
-	ArgvPreview() [][]string
-	RollbackArgvPreview() [][]string
+	// contain and rollback are the steps in contain.sh and rollback.sh.
+	contain() string
+	rollback() string
 }
 
 // BlockIPSpec specifies a time-bounded host firewall (and optional Cloudflare edge) IP block.
 type BlockIPSpec struct {
 	IP                string               `json:"ip"`
 	TTL               time.Duration        `json:"ttl"`
-	Direction         string               `json:"direction,omitempty"`
 	UseCloudflareEdge bool                 `json:"use_cloudflare_edge,omitempty"`
 	CloudflareAction  cloudflare.WAFAction `json:"cloudflare_action,omitempty"`
 	Reason            string               `json:"reason,omitempty"`
@@ -94,15 +82,6 @@ func (s BlockIPSpec) CanonicalIP() string {
 	return addr.String()
 }
 
-// EffectiveDirection returns ingress, egress, or both (default).
-func (s BlockIPSpec) EffectiveDirection() string {
-	d := strings.ToLower(strings.TrimSpace(s.Direction))
-	if d == "" {
-		return DirectionBoth
-	}
-	return d
-}
-
 // EffectiveCloudflareAction returns the configured Cloudflare WAF action, defaulting to managed_challenge.
 func (s BlockIPSpec) EffectiveCloudflareAction() cloudflare.WAFAction {
 	if s.CloudflareAction == "" {
@@ -116,10 +95,10 @@ func (s BlockIPSpec) TargetKey() string {
 }
 
 func (s BlockIPSpec) Summary() string {
-	return fmt.Sprintf("block IP %s (%s, ttl=%s)", s.CanonicalIP(), s.EffectiveDirection(), s.TTL)
+	return fmt.Sprintf("block IP %s for %s", s.CanonicalIP(), s.TTL)
 }
 
-// Validate checks action allowlist, IP validity, anti-lockout CIDR/host guards, direction, and mandatory expiry TTL bounds.
+// Validate checks action allowlist, IP validity, anti-lockout CIDR/host guards, and mandatory expiry TTL bounds.
 func (s BlockIPSpec) Validate(policy Policy) error {
 	if !policy.IsActionAllowed(ActionBlockSourceIP) {
 		return fmt.Errorf("%w: %w: %s", ErrSafetyGuardBlocked, ErrActionNotAllowed, ActionBlockSourceIP)
@@ -138,11 +117,6 @@ func (s BlockIPSpec) Validate(policy Policy) error {
 	if s.TTL > maxTTL {
 		return fmt.Errorf("%w: block IP TTL %s exceeds policy max %s", ErrInvalidSpec, s.TTL, maxTTL)
 	}
-	switch s.EffectiveDirection() {
-	case DirectionIngress, DirectionEgress, DirectionBoth:
-	default:
-		return fmt.Errorf("%w: unsupported block direction %q", ErrInvalidSpec, s.Direction)
-	}
 	if s.UseCloudflareEdge && s.CloudflareAction != "" {
 		if s.CloudflareAction != cloudflare.WAFActionManagedChallenge && s.CloudflareAction != cloudflare.WAFActionBlock {
 			return fmt.Errorf("%w: unsupported cloudflare action %q", ErrInvalidSpec, s.CloudflareAction)
@@ -151,56 +125,32 @@ func (s BlockIPSpec) Validate(policy Policy) error {
 	return nil
 }
 
-func (s BlockIPSpec) firewallBin() string {
-	addr, err := s.ParsedAddr()
-	if err == nil && addr.Is6() {
-		return BinIP6Tables
+// rules returns the tool that knows the address family, and the name of the rules.
+func (s BlockIPSpec) rules() (tool, name string) {
+	tool = "iptables"
+	if addr, err := s.ParsedAddr(); err == nil && addr.Is6() {
+		tool = "ip6tables"
 	}
-	return BinIPTables
-}
-
-func (s BlockIPSpec) commentTag() string {
 	sum := sha256.Sum256([]byte(s.CanonicalIP()))
-	return "kyuu-contain-" + hex.EncodeToString(sum[:6])
+	return tool, "kyuu-contain-" + hex.EncodeToString(sum[:6])
 }
 
-func (s BlockIPSpec) ArgvPreview() [][]string {
-	bin := s.firewallBin()
-	ip := s.CanonicalIP()
-	tag := s.commentTag()
-	dir := s.EffectiveDirection()
-	var cmds [][]string
-	if dir == DirectionIngress || dir == DirectionBoth {
-		cmds = append(cmds, []string{bin, "-I", "INPUT", "1", "-s", ip, "-m", "comment", "--comment", tag, "-j", "DROP"})
-	}
-	if dir == DirectionEgress || dir == DirectionBoth {
-		cmds = append(cmds, []string{bin, "-I", "OUTPUT", "1", "-d", ip, "-m", "comment", "--comment", tag, "-j", "DROP"})
-	}
-	return cmds
+func (s BlockIPSpec) contain() string {
+	tool, name := s.rules()
+	return fmt.Sprintf("block %s %s %s %d", tool, s.CanonicalIP(), name, int64(s.TTL/time.Second))
 }
 
-func (s BlockIPSpec) RollbackArgvPreview() [][]string {
-	bin := s.firewallBin()
-	ip := s.CanonicalIP()
-	tag := s.commentTag()
-	dir := s.EffectiveDirection()
-	var cmds [][]string
-	if dir == DirectionEgress || dir == DirectionBoth {
-		cmds = append(cmds, []string{bin, "-D", "OUTPUT", "-d", ip, "-m", "comment", "--comment", tag, "-j", "DROP"})
-	}
-	if dir == DirectionIngress || dir == DirectionBoth {
-		cmds = append(cmds, []string{bin, "-D", "INPUT", "-s", ip, "-m", "comment", "--comment", tag, "-j", "DROP"})
-	}
-	return cmds
+func (s BlockIPSpec) rollback() string {
+	tool, name := s.rules()
+	return "unblock " + tool + " " + name
 }
 
-// ContainerActionSpec specifies pausing a compromised container or disconnecting its Docker networks.
+// ContainerActionSpec specifies pausing a compromised container or disconnecting it from its Docker networks.
 type ContainerActionSpec struct {
-	ContainerID   string   `json:"container_id"`
-	ContainerName string   `json:"container_name,omitempty"`
-	Operation     string   `json:"operation"` // "pause" or "network_disconnect"
-	Networks      []string `json:"networks,omitempty"`
-	Reason        string   `json:"reason,omitempty"`
+	ContainerID   string `json:"container_id"`
+	ContainerName string `json:"container_name,omitempty"`
+	Operation     string `json:"operation"` // "pause" or "network_disconnect"
+	Reason        string `json:"reason,omitempty"`
 }
 
 func (s ContainerActionSpec) Kind() ActionKind {
@@ -214,27 +164,9 @@ func (s ContainerActionSpec) TargetKey() string {
 	return s.ContainerID
 }
 
-// EffectiveNetworks returns validated sorted unique network names to disconnect (defaulting to ["bridge"]).
-func (s ContainerActionSpec) EffectiveNetworks() []string {
-	var nets []string
-	seen := make(map[string]bool)
-	for _, n := range s.Networks {
-		trimmed := strings.TrimSpace(n)
-		if trimmed != "" && !seen[trimmed] {
-			seen[trimmed] = true
-			nets = append(nets, trimmed)
-		}
-	}
-	if len(nets) == 0 {
-		return []string{"bridge"}
-	}
-	sort.Strings(nets)
-	return nets
-}
-
 func (s ContainerActionSpec) Summary() string {
 	if s.Operation == ContainerOpNetworkDisconnect {
-		return fmt.Sprintf("disconnect container %s from networks [%s]", s.ContainerID, strings.Join(s.EffectiveNetworks(), ","))
+		return fmt.Sprintf("disconnect container %s from its networks", s.ContainerID)
 	}
 	return fmt.Sprintf("pause container %s", s.ContainerID)
 }
@@ -263,37 +195,21 @@ func (s ContainerActionSpec) Validate(policy Policy) error {
 	if err := policy.CheckContainerAllowed(s.ContainerID, s.ContainerName); err != nil {
 		return err
 	}
-
-	for _, netName := range s.Networks {
-		if !networkIdentRe.MatchString(netName) || netName == "host" || netName == "none" {
-			return fmt.Errorf("%w: invalid or non-disconnectable container network %q", ErrInvalidSpec, netName)
-		}
-	}
 	return nil
 }
 
-func (s ContainerActionSpec) ArgvPreview() [][]string {
+func (s ContainerActionSpec) contain() string {
 	if s.Operation == ContainerOpNetworkDisconnect {
-		nets := s.EffectiveNetworks()
-		cmds := make([][]string, 0, len(nets))
-		for _, n := range nets {
-			cmds = append(cmds, []string{BinDocker, "network", "disconnect", "-f", n, s.ContainerID})
-		}
-		return cmds
+		return "cut_off " + s.ContainerID
 	}
-	return [][]string{{BinDocker, "pause", s.ContainerID}}
+	return "docker pause " + s.ContainerID
 }
 
-func (s ContainerActionSpec) RollbackArgvPreview() [][]string {
+func (s ContainerActionSpec) rollback() string {
 	if s.Operation == ContainerOpNetworkDisconnect {
-		nets := s.EffectiveNetworks()
-		cmds := make([][]string, 0, len(nets))
-		for _, n := range nets {
-			cmds = append(cmds, []string{BinDocker, "network", "connect", n, s.ContainerID})
-		}
-		return cmds
+		return "put_back " + s.ContainerID
 	}
-	return [][]string{{BinDocker, "unpause", s.ContainerID}}
+	return "[ \"$(docker inspect -f '{{.State.Paused}}' " + s.ContainerID + ")\" = false ] || docker unpause " + s.ContainerID
 }
 
 // AccountQuarantineSpec specifies locking a compromised POSIX user session or quarantining an SSH key by SHA-256 fingerprint.
@@ -426,24 +342,20 @@ func (s AccountQuarantineSpec) Validate(policy Policy) error {
 	return nil
 }
 
-func (s AccountQuarantineSpec) ArgvPreview() [][]string {
+func (s AccountQuarantineSpec) contain() string {
 	if s.Operation == AccountOpQuarantineSSHKey {
-		canonFP, _, _ := ParseSSHKeySHA256Fingerprint(s.SSHKeyFingerprint)
-		return [][]string{
-			{"kyuu-internal:quarantine-authorized-key", s.EffectiveAuthorizedKeysPath(), canonFP},
-		}
+		fp, _, _ := ParseSSHKeySHA256Fingerprint(s.SSHKeyFingerprint)
+		return fmt.Sprintf("quarantine_key %s %s %s", s.Username, posixQuote(s.EffectiveAuthorizedKeysPath()), fp)
 	}
-	return [][]string{{"contain.sh", "lock=" + s.Username}}
+	return "lock_when_told " + s.Username + ` "${1-}"`
 }
 
-func (s AccountQuarantineSpec) RollbackArgvPreview() [][]string {
+func (s AccountQuarantineSpec) rollback() string {
 	if s.Operation == AccountOpQuarantineSSHKey {
-		canonFP, _, _ := ParseSSHKeySHA256Fingerprint(s.SSHKeyFingerprint)
-		return [][]string{
-			{"kyuu-internal:restore-authorized-key", s.EffectiveAuthorizedKeysPath(), canonFP},
-		}
+		fp, _, _ := ParseSSHKeySHA256Fingerprint(s.SSHKeyFingerprint)
+		return fmt.Sprintf("restore_key %s %s", posixQuote(s.EffectiveAuthorizedKeysPath()), fp)
 	}
-	return [][]string{{"rollback.sh"}}
+	return "unlock_account " + s.Username
 }
 
 // BundleMeta carries incident provenance headers embedded into generated emergency scripts.
@@ -496,7 +408,7 @@ func RenderEmergencyBundle(outDir string, policy Policy, specs []ActionSpec, met
 
 	writeHeader := func(b *strings.Builder, scriptRole string) {
 		b.WriteString("#!/bin/sh\n")
-		b.WriteString("set -eu\n")
+		b.WriteString("set -u\n")
 		fmt.Fprintf(b, "# KYUU Emergency Containment %s Script\n", scriptRole)
 		fmt.Fprintf(b, "# Incident-ID: %s\n", incidentID)
 		fmt.Fprintf(b, "# Target-ID: %s\n", targetID)
@@ -513,32 +425,16 @@ func RenderEmergencyBundle(outDir string, policy Policy, specs []ActionSpec, met
 		containBuf.WriteString("# No approved containment actions to execute.\nexit 0\n")
 		rollbackBuf.WriteString("# No containment actions to roll back.\nexit 0\n")
 	} else {
-		has := func(kind ActionKind) bool {
-			return slices.ContainsFunc(specs, func(s ActionSpec) bool { return s.Kind() == kind })
-		}
-		accounts := has(ActionLockUserSession) || has(ActionQuarantineSSHKey)
-		if accounts {
-			containBuf.WriteString(accountFunctions)
-		}
-		if has(ActionQuarantineSSHKey) {
-			containBuf.WriteString(keyFunctions + quarantineFunction)
-			rollbackBuf.WriteString(keyFunctions)
-		}
+		writeFunctions(&containBuf, &rollbackBuf, specs)
 		for idx, spec := range specs {
-			fmt.Fprintf(&containBuf, "# [%d] %s\n", idx+1, sanitizeComment(spec.Summary()))
-			renderSpecContainCommands(&containBuf, spec)
-			containBuf.WriteString("\n")
-		}
-		if accounts {
-			containBuf.WriteString("exit \"$status\"\n")
+			fmt.Fprintf(&containBuf, "# [%d] %s\n%s || not_done %s\n\n", idx+1, sanitizeComment(spec.Summary()), spec.contain(), posixQuote(sanitizeComment(spec.Summary())))
 		}
 		// Rollback executes in reverse LIFO order.
-		for idx := len(specs) - 1; idx >= 0; idx-- {
-			spec := specs[idx]
-			fmt.Fprintf(&rollbackBuf, "# [rollback %d] %s\n", idx+1, sanitizeComment(spec.Summary()))
-			renderSpecRollbackCommands(&rollbackBuf, spec)
-			rollbackBuf.WriteString("\n")
+		for idx, spec := range slices.Backward(specs) {
+			fmt.Fprintf(&rollbackBuf, "# [rollback %d] %s\n%s || not_done %s\n\n", idx+1, sanitizeComment(spec.Summary()), spec.rollback(), posixQuote("undo: "+sanitizeComment(spec.Summary())))
 		}
+		containBuf.WriteString("exit \"$status\"\n")
+		rollbackBuf.WriteString("exit \"$status\"\n")
 	}
 
 	containText := containBuf.String()
@@ -588,36 +484,6 @@ func RenderEmergencyBundle(outDir string, policy Policy, specs []ActionSpec, met
 	return bundle, nil
 }
 
-func renderSpecContainCommands(b *strings.Builder, spec ActionSpec) {
-	if acct, ok := spec.(AccountQuarantineSpec); ok && acct.Operation == AccountOpQuarantineSSHKey {
-		fp, _, _ := ParseSSHKeySHA256Fingerprint(acct.SSHKeyFingerprint)
-		fmt.Fprintf(b, "quarantine_key %s %s %s\n", acct.Username, posixQuote(acct.EffectiveAuthorizedKeysPath()), fp)
-		return
-	} else if ok {
-		renderLockCommands(b, acct.Username)
-		return
-	}
-
-	for _, argv := range spec.ArgvPreview() {
-		b.WriteString(joinQuotedArgv(argv) + "\n")
-	}
-}
-
-func renderSpecRollbackCommands(b *strings.Builder, spec ActionSpec) {
-	if acct, ok := spec.(AccountQuarantineSpec); ok && acct.Operation == AccountOpQuarantineSSHKey {
-		fp, _, _ := ParseSSHKeySHA256Fingerprint(acct.SSHKeyFingerprint)
-		renderRestoreKeyCommands(b, acct.EffectiveAuthorizedKeysPath(), fp)
-		return
-	} else if ok {
-		renderUnlockCommands(b, acct.Username)
-		return
-	}
-
-	for _, argv := range spec.RollbackArgvPreview() {
-		b.WriteString(joinQuotedArgv(argv) + "\n")
-	}
-}
-
 func writeExecutable0700(path string, content []byte) error {
 	if err := os.WriteFile(path, content, 0o700); err != nil {
 		return fmt.Errorf("containment: write %s: %w", path, err)
@@ -626,14 +492,6 @@ func writeExecutable0700(path string, content []byte) error {
 		return fmt.Errorf("containment: chmod 0700 %s: %w", path, err)
 	}
 	return nil
-}
-
-func joinQuotedArgv(argv []string) string {
-	quoted := make([]string, len(argv))
-	for i, arg := range argv {
-		quoted[i] = posixQuote(arg)
-	}
-	return strings.Join(quoted, " ")
 }
 
 // posixQuote wraps s in strict POSIX single quotes, escaping any literal single quote as '\”.

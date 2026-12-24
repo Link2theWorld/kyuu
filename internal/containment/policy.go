@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// Mode controls whether emergency containment only drafts scripts, simulates actions, or executes drivers.
+// Mode controls whether emergency containment only drafts scripts, simulates actions, or blocks addresses.
 type Mode string
 
 const (
@@ -20,7 +20,8 @@ const (
 	ModeObserve Mode = "observe"
 	// ModeDryRun validates candidate actions, generates scripts, and logs simulated actions to the Audit Ledger without mutating targets.
 	ModeDryRun Mode = "dry_run"
-	// ModeAutoContain automatically executes validated containment drivers after sealing a pre-containment forensic snapshot.
+	// ModeAutoContain blocks an address by itself after sealing a pre-containment forensic snapshot. The other actions stay
+	// a draft: they do not end by themselves.
 	ModeAutoContain Mode = "auto_contain"
 )
 
@@ -94,12 +95,8 @@ var (
 	ErrForensicFreezeFailed = errors.New("containment: pre-containment forensic freeze failed")
 	// ErrForensicFreezerRequired indicates RequireForensicFreeze is enabled in ModeAutoContain without a configured ForensicFreezer.
 	ErrForensicFreezerRequired = errors.New("containment: forensic freezer is required by policy before mutation")
-	// ErrActionNotFound indicates an unknown action ID or rollback token was requested for rollback.
+	// ErrActionNotFound indicates an unknown action ID was requested for rollback.
 	ErrActionNotFound = errors.New("containment: action record not found")
-	// ErrAlreadyRolledBack indicates an action was already rolled back or expired.
-	ErrAlreadyRolledBack = errors.New("containment: action has already been rolled back")
-	// ErrDriverNotConfigured indicates ModeAutoContain attempted an action whose driver was not wired.
-	ErrDriverNotConfigured = errors.New("containment: required containment driver is not configured")
 )
 
 var (

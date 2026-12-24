@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -26,7 +25,6 @@ const (
 	LedgerActionRejectedSafetyGuard = "containment.rejected_safety_guard"
 	LedgerActionDrafted             = "containment.drafted"
 	LedgerActionExecuted            = "containment.executed"
-	LedgerActionRolledBack          = "containment.rolled_back"
 )
 
 // ActionStatus tracks the lifecycle outcome of an evaluated containment action.
@@ -37,9 +35,9 @@ const (
 	StatusDrafted             ActionStatus = "drafted"
 	StatusSimulated           ActionStatus = "simulated"
 	StatusExecuted            ActionStatus = "executed"
-	StatusFailed              ActionStatus = "failed"
-	StatusRolledBack          ActionStatus = "rolled_back"
-	StatusExpiredRevoked      ActionStatus = "expired_revoked"
+	// StatusUnconfirmed: sent to the firewall, and `kyuu serve` finds out what became of it.
+	StatusUnconfirmed ActionStatus = "unconfirmed"
+	StatusFailed      ActionStatus = "failed"
 )
 
 // Target is the server an incident was found on.
@@ -48,9 +46,6 @@ type Target struct {
 	// Here is true when KYUU read that server as the machine it runs on. The engine changes no other.
 	Here bool
 }
-
-// errLeftToPerson means that the automatic mode drafts an action and does not run it.
-var errLeftToPerson = errors.New("not done automatically")
 
 // FreezeRequest carries incident context into ForensicFreezer.FreezeBeforeContain.
 type FreezeRequest struct {
@@ -85,26 +80,19 @@ func (f ForensicFreezerFunc) FreezeBeforeContain(ctx context.Context, req Freeze
 	return f(ctx, req)
 }
 
-// Drivers aggregates the pluggable execution backends wired into an Engine.
-type Drivers struct {
-	Firewall  FirewallDriver
-	Container ContainerDriver
-	Account   AccountDriver
-	Edge      EdgeMitigationDriver
-}
-
 // EngineConfig configures an emergency containment Engine.
 type EngineConfig struct {
-	Policy    Policy
-	Freezer   ForensicFreezer
-	Drivers   Drivers
+	Policy  Policy
+	Freezer ForensicFreezer
+	// Enforcer blocks the addresses in the automatic mode. Without it they stay a draft.
+	Enforcer  *Enforcer
 	Ledger    *security.Ledger
 	BundleDir string
 	Actor     string
 	Clock     func() time.Time
 }
 
-// ActionRecord captures the validation, script-drafting, execution, or rollback state of one containment action.
+// ActionRecord captures the validation, script-drafting or execution state of one containment action.
 type ActionRecord struct {
 	ActionID           string                 `json:"action_id"`
 	IncidentID         string                 `json:"incident_id"`
@@ -113,9 +101,7 @@ type ActionRecord struct {
 	Summary            string                 `json:"summary"`
 	Status             ActionStatus           `json:"status"`
 	Mode               Mode                   `json:"mode"`
-	Driver             string                 `json:"driver,omitempty"`
-	EdgeDriver         string                 `json:"edge_driver,omitempty"`
-	RollbackToken      string                 `json:"rollback_token,omitempty"`
+	EnforcementID      string                 `json:"enforcement_id,omitempty"` // for `kyuu enforce rollback`
 	ForensicBundleID   string                 `json:"forensic_bundle_id,omitempty"`
 	ForensicMerkleRoot string                 `json:"forensic_merkle_root,omitempty"`
 	RejectReason       string                 `json:"reject_reason,omitempty"`
@@ -123,10 +109,6 @@ type ActionRecord struct {
 	Error              string                 `json:"error,omitempty"`
 	ExecutedAt         *time.Time             `json:"executed_at,omitempty"`
 	ExpiresAt          *time.Time             `json:"expires_at,omitempty"`
-	RolledBackAt       *time.Time             `json:"rolled_back_at,omitempty"`
-	RolledBackBy       string                 `json:"rolled_back_by,omitempty"`
-	Commands           [][]string             `json:"commands,omitempty"`
-	RollbackCommands   [][]string             `json:"rollback_commands,omitempty"`
 	BlockIP            *BlockIPSpec           `json:"block_ip,omitempty"`
 	Container          *ContainerActionSpec   `json:"container,omitempty"`
 	Account            *AccountQuarantineSpec `json:"account,omitempty"`
@@ -149,29 +131,18 @@ type ResponseOutcome struct {
 	CreatedAt      time.Time        `json:"created_at"`
 }
 
-type trackedAction struct {
-	record      ActionRecord
-	spec        ActionSpec
-	receipt     DriverReceipt
-	edgeApplied bool
-	edgeReceipt DriverReceipt
-}
-
 // Engine coordinates trigger eligibility, forensic-freeze-before-contain ordering, anti-lockout policy validation,
-// deterministic script bundle generation, TTL expiry, rollback, and tamper-evident Audit Ledger logging.
+// deterministic script bundle generation and tamper-evident Audit Ledger logging. It keeps nothing in memory: what it
+// put into effect is a record of the Enforcer.
 type Engine struct {
-	mu          sync.Mutex
-	policy      Policy
-	freezer     ForensicFreezer
-	drivers     Drivers
-	ledger      *security.Ledger
-	bundleDir   string
-	actor       string
-	clock       func() time.Time
-	seq         atomic.Uint64
-	byActionID  map[string]*trackedAction
-	byToken     map[string]string
-	actionOrder []string
+	policy    Policy
+	freezer   ForensicFreezer
+	enforcer  *Enforcer
+	ledger    *security.Ledger
+	bundleDir string
+	actor     string
+	clock     func() time.Time
+	seq       atomic.Uint64
 }
 
 // NewEngine validates cfg.Policy and constructs a ready containment Engine.
@@ -188,15 +159,13 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 		clock = func() time.Time { return time.Now().UTC() }
 	}
 	return &Engine{
-		policy:     cfg.Policy,
-		freezer:    cfg.Freezer,
-		drivers:    cfg.Drivers,
-		ledger:     cfg.Ledger,
-		bundleDir:  strings.TrimSpace(cfg.BundleDir),
-		actor:      actor,
-		clock:      clock,
-		byActionID: make(map[string]*trackedAction),
-		byToken:    make(map[string]string),
+		policy:    cfg.Policy,
+		freezer:   cfg.Freezer,
+		enforcer:  cfg.Enforcer,
+		ledger:    cfg.Ledger,
+		bundleDir: strings.TrimSpace(cfg.BundleDir),
+		actor:     actor,
+		clock:     clock,
 	}, nil
 }
 
@@ -210,7 +179,7 @@ func (e *Engine) now() time.Time {
 }
 
 // RespondToIntrusion evaluates a high-confidence canary IntrusionAlert, freezes forensic evidence first,
-// enforces anti-lockout guards, generates contain.sh/rollback.sh, and executes stop-bleeding containment when in ModeAutoContain.
+// enforces anti-lockout guards, generates contain.sh/rollback.sh, and blocks the address when in ModeAutoContain.
 func (e *Engine) RespondToIntrusion(ctx context.Context, target Target, alert core.IntrusionAlert) (*ResponseOutcome, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -251,7 +220,8 @@ func (e *Engine) RespondToIntrusion(ctx context.Context, target Target, alert co
 }
 
 // RespondToCriticalFindings evaluates findings for active intrusion or opted-in critical active compromise,
-// runs ForensicFreezer.FreezeBeforeContain first, validates candidates against Policy, drafts scripts, and executes approved actions.
+// runs ForensicFreezer.FreezeBeforeContain first, validates candidates against Policy, drafts scripts, and blocks the
+// addresses when in ModeAutoContain.
 func (e *Engine) RespondToCriticalFindings(ctx context.Context, target Target, findings []core.Finding) (*ResponseOutcome, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -305,26 +275,6 @@ func (e *Engine) RespondToCriticalFindings(ctx context.Context, target Target, f
 		RequestedAt: now,
 	}
 
-	return e.executePipeline(ctx, incidentID, target, freezeReq, candidates, now)
-}
-
-// ExecuteActions runs explicit typed ActionSpec candidates through the mandatory Forensic Freeze -> Policy Guard -> Bundle & Driver pipeline.
-func (e *Engine) ExecuteActions(ctx context.Context, target Target, reason string, candidates []ActionSpec) (*ResponseOutcome, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	now := e.now()
-	cleanTarget := firstNonEmpty(strings.TrimSpace(target.ID), "local")
-	target.ID = cleanTarget
-	incidentID := e.nextIncidentID("plan", cleanTarget+":"+reason, now)
-
-	freezeReq := FreezeRequest{
-		IncidentID:  incidentID,
-		TargetID:    cleanTarget,
-		Trigger:     "explicit_plan",
-		Reason:      core.SanitizeUntrustedText(firstNonEmpty(reason, "explicit emergency containment plan"), 160),
-		RequestedAt: now,
-	}
 	return e.executePipeline(ctx, incidentID, target, freezeReq, candidates, now)
 }
 
@@ -423,8 +373,6 @@ func (e *Engine) executePipeline(
 			continue
 		}
 
-		rec.Commands = spec.ArgvPreview()
-		rec.RollbackCommands = spec.RollbackArgvPreview()
 		approvedIndices = append(approvedIndices, len(outcome.Actions))
 		outcome.Actions = append(outcome.Actions, rec)
 		approvedSpecs = append(approvedSpecs, spec)
@@ -481,335 +429,106 @@ func (e *Engine) executePipeline(
 	case ModeAutoContain:
 		var execErrs []error
 		for i, idx := range approvedIndices {
-			spec := approvedSpecs[i]
 			rec := &outcome.Actions[idx]
-
-			receipt, edgeApplied, edgeReceipt, expiresAt, runErr := e.dispatchDriver(ctx, target, spec, now)
-			if errors.Is(runErr, errLeftToPerson) {
-				rec.Status = StatusDrafted
-				rec.NotRun = runErr.Error()
+			if err := e.carryOut(ctx, target, approvedSpecs[i], rec); err != nil {
+				rec.Status, rec.Error = StatusFailed, err.Error()
+				execErrs = append(execErrs, err)
+			}
+			switch rec.Status {
+			case StatusDrafted:
 				if err := drafted(*rec); err != nil {
 					return outcome, err
 				}
-				continue
-			}
-			if runErr != nil {
-				rec.Status = StatusFailed
-				rec.Error = runErr.Error()
-				execErrs = append(execErrs, runErr)
-				continue
-			}
-
-			execAt := now
-			token := computeRollbackToken(incidentID, rec.ActionID, rec.Target, execAt)
-			rec.Status = StatusExecuted
-			rec.Driver = receipt.Driver
-			if edgeApplied {
-				rec.EdgeDriver = edgeReceipt.Driver
-			}
-			rec.RollbackToken = token
-			rec.ExecutedAt = &execAt
-			rec.ExpiresAt = expiresAt
-
-			e.trackExecutedAction(*rec, spec, receipt, edgeApplied, edgeReceipt)
-
-			expStr := ""
-			if expiresAt != nil {
-				expStr = expiresAt.UTC().Format(time.RFC3339)
-			}
-			if err := e.appendLedger(LedgerActionExecuted, rec.Target, map[string]string{
-				"incident_id":            incidentID,
-				"action_id":              rec.ActionID,
-				"rollback_token":         token,
-				"kind":                   string(rec.Kind),
-				"driver":                 rec.Driver,
-				"edge_driver":            rec.EdgeDriver,
-				"expires_at":             expStr,
-				"contain_script_sha256":  bundle.ContainScriptSHA256,
-				"rollback_script_sha256": bundle.RollbackScriptSHA256,
-				"forensic_bundle_id":     bundleID,
-				"merkle_root":            merkleRoot,
-				"forensic_merkle_root":   merkleRoot,
-			}); err != nil {
-				return outcome, err
+			case StatusExecuted:
+				if err := e.appendLedger(LedgerActionExecuted, rec.Target, map[string]string{
+					"incident_id":            incidentID,
+					"action_id":              rec.ActionID,
+					"enforcement_id":         rec.EnforcementID,
+					"kind":                   string(rec.Kind),
+					"expires_at":             formatPtr(rec.ExpiresAt),
+					"contain_script_sha256":  bundle.ContainScriptSHA256,
+					"rollback_script_sha256": bundle.RollbackScriptSHA256,
+					"forensic_bundle_id":     bundleID,
+					"merkle_root":            merkleRoot,
+					"forensic_merkle_root":   merkleRoot,
+				}); err != nil {
+					return outcome, err
+				}
 			}
 		}
-		if len(execErrs) > 0 {
-			return outcome, errors.Join(execErrs...)
-		}
-		return outcome, nil
+		return outcome, errors.Join(execErrs...)
 
 	default:
 		return outcome, fmt.Errorf("containment: unsupported mode %q", mode)
 	}
 }
 
-func (e *Engine) dispatchDriver(
-	ctx context.Context,
-	target Target,
-	spec ActionSpec,
-	now time.Time,
-) (receipt DriverReceipt, edgeApplied bool, edgeReceipt DriverReceipt, expiresAt *time.Time, err error) {
-	if !target.Here {
-		return DriverReceipt{}, false, DriverReceipt{}, nil, fmt.Errorf("%w: KYUU does not run on %s, contain.sh is for that server", errLeftToPerson, target.ID)
+// carryOut does what the automatic mode may do by itself: it blocks an address, on the machine KYUU runs on. The block
+// is an action of the Enforcer like any other, so the kernel ends it, and every KYUU finds it in the records. The rest
+// of the actions does not end by itself and is left to a person.
+func (e *Engine) carryOut(ctx context.Context, target Target, spec ActionSpec, rec *ActionRecord) error {
+	rec.Status = StatusDrafted
+	block, ok := spec.(BlockIPSpec)
+	switch {
+	case !target.Here:
+		rec.NotRun = "not done automatically: KYUU does not run on " + target.ID + ", contain.sh is for that server"
+		return nil
+	case rec.Kind == ActionLockUserSession:
+		rec.NotRun = "not done automatically: sh contain.sh lock=" + rec.Target + " locks the account and ends its sessions"
+		return nil
+	case !ok:
+		rec.NotRun = "not done automatically, it does not end by itself: contain.sh does it"
+		return nil
+	case e.enforcer == nil:
+		rec.NotRun = "not done automatically: without kyuu.yaml no kyuu enforce could undo it, contain.sh does it"
+		return nil
 	}
-	switch s := spec.(type) {
-	case BlockIPSpec:
-		if e.drivers.Firewall == nil {
-			return DriverReceipt{}, false, DriverReceipt{}, nil, fmt.Errorf("%w: FirewallDriver", ErrDriverNotConfigured)
-		}
-		receipt, err = e.drivers.Firewall.BlockIP(ctx, s)
-		if err != nil {
-			return DriverReceipt{}, false, DriverReceipt{}, nil, err
-		}
-		exp := now.Add(s.TTL)
-		expiresAt = &exp
-
-		if (s.UseCloudflareEdge || e.policy.EnableCloudflareEdge) && e.drivers.Edge != nil {
-			edgeReceipt, err = e.drivers.Edge.MitigateIP(ctx, s)
-			if err != nil {
-				// Best-effort rollback of host firewall rule if required edge mitigation fails, or surface clean error.
-				_ = e.drivers.Firewall.UnblockIP(ctx, s, receipt)
-				return DriverReceipt{}, false, DriverReceipt{}, nil, err
-			}
-			edgeApplied = edgeReceiptApplied(edgeReceipt)
-		}
-		return receipt, edgeApplied, edgeReceipt, expiresAt, nil
-
-	case ContainerActionSpec:
-		if e.drivers.Container == nil {
-			return DriverReceipt{}, false, DriverReceipt{}, nil, fmt.Errorf("%w: ContainerDriver", ErrDriverNotConfigured)
-		}
-		receipt, err = e.drivers.Container.ContainContainer(ctx, s)
-		return receipt, false, DriverReceipt{}, nil, err
-
-	case AccountQuarantineSpec:
-		if s.Operation == AccountOpLockSession {
-			return DriverReceipt{}, false, DriverReceipt{}, nil, fmt.Errorf("%w: sh contain.sh lock=%s locks the account and ends its sessions", errLeftToPerson, s.Username)
-		}
-		if e.drivers.Account == nil {
-			return DriverReceipt{}, false, DriverReceipt{}, nil, fmt.Errorf("%w: AccountDriver", ErrDriverNotConfigured)
-		}
-		receipt, err = e.drivers.Account.QuarantineAccount(ctx, s)
-		return receipt, false, DriverReceipt{}, nil, err
-
-	default:
-		return DriverReceipt{}, false, DriverReceipt{}, nil, fmt.Errorf("%w: unsupported ActionSpec type %T", ErrInvalidSpec, spec)
+	c := Candidate{
+		Key:       candidateKey(ActionBlockSource, target.ID, block.CanonicalIP()),
+		Kind:      ActionBlockSource,
+		TargetID:  target.ID,
+		Severity:  core.RiskIntrusion,
+		Source:    "containment",
+		SourceRef: rec.IncidentID,
+		Summary:   core.SanitizeUntrustedText(block.Reason, 120),
+		Confirmed: true,
+		Block:     &SourceBlockSpec{TargetID: target.ID, Source: block.CanonicalIP(), Edge: block.UseCloudflareEdge || e.policy.EnableCloudflareEdge},
 	}
-}
-
-// edgeReceiptApplied distinguishes an actually applied edge rule from a receipt that
-// only queued a human-approval request. Missing status preserves compatibility with
-// simple EdgeMitigationDriver implementations whose successful return means applied.
-func edgeReceiptApplied(receipt DriverReceipt) bool {
-	status := strings.ToLower(strings.TrimSpace(receipt.Metadata["status"]))
-	return status == "" || status == "applied" || status == "executed"
-}
-
-func (e *Engine) undoDriver(ctx context.Context, item *trackedAction) error {
-	var errs []error
-	switch s := item.spec.(type) {
-	case BlockIPSpec:
-		if item.edgeApplied && e.drivers.Edge != nil {
-			if err := e.drivers.Edge.RevokeIP(ctx, s, item.edgeReceipt); err != nil {
-				errs = append(errs, err)
-			}
-		}
-		if e.drivers.Firewall == nil {
-			errs = append(errs, fmt.Errorf("%w: FirewallDriver", ErrDriverNotConfigured))
-		} else if err := e.drivers.Firewall.UnblockIP(ctx, s, item.receipt); err != nil {
-			errs = append(errs, err)
-		}
-	case ContainerActionSpec:
-		if e.drivers.Container == nil {
-			errs = append(errs, fmt.Errorf("%w: ContainerDriver", ErrDriverNotConfigured))
-		} else if err := e.drivers.Container.RestoreContainer(ctx, s, item.receipt); err != nil {
-			errs = append(errs, err)
-		}
-	case AccountQuarantineSpec:
-		if e.drivers.Account == nil {
-			errs = append(errs, fmt.Errorf("%w: AccountDriver", ErrDriverNotConfigured))
-		} else if err := e.drivers.Account.RestoreAccount(ctx, s, item.receipt); err != nil {
-			errs = append(errs, err)
-		}
-	default:
-		errs = append(errs, fmt.Errorf("%w: unknown spec type %T", ErrInvalidSpec, item.spec))
+	rep, err := e.enforcer.Process(ctx, []Candidate{c})
+	if err == nil && len(rep.Errors) > 0 {
+		err = errors.New(strings.Join(rep.Errors, "; "))
 	}
-	return errors.Join(errs...)
-}
-
-// Rollback executes the inverse driver operation for actionID (or its RollbackToken) and appends containment.rolled_back to the Audit Ledger.
-func (e *Engine) Rollback(ctx context.Context, actionID string, actor string) error {
-	if err := ctx.Err(); err != nil {
+	// Without an outcome the address is blocked already, or somebody ended the block and it stays away for a while.
+	r, stored, lerr := e.enforcer.latest(ctx, c.Key)
+	if !stored {
+		return errors.Join(err, lerr)
+	}
+	rec.EnforcementID = r.ID
+	switch {
+	case r.Status == core.EnforcementActive && r.Undo == nil:
+		rec.Status, rec.ExecutedAt, rec.ExpiresAt = StatusExecuted, &r.CreatedAt, r.ExpiresAt
+	case r.Open():
+		rec.Status, rec.Error = StatusUnconfirmed, r.Error
+	case r.Status == core.EnforcementRefused:
+		rec.Status, rec.RejectReason = StatusRejectedSafetyGuard, r.Reason
+	case r.Status == core.EnforcementPending:
+		rec.NotRun = "waits for approval (" + r.Reason + "): kyuu enforce approve " + r.ID
+	case err != nil:
 		return err
-	}
-	key := strings.TrimSpace(actionID)
-	if key == "" {
-		return ErrActionNotFound
-	}
-	cleanActor := strings.TrimSpace(actor)
-	if cleanActor == "" {
-		cleanActor = "operator"
-	}
-
-	e.mu.Lock()
-	resolvedID := key
-	if mapped, ok := e.byToken[key]; ok {
-		resolvedID = mapped
-	}
-	item, exists := e.byActionID[resolvedID]
-	if !exists {
-		e.mu.Unlock()
-		return fmt.Errorf("%w: %s", ErrActionNotFound, key)
-	}
-	if item.record.Status == StatusRolledBack || item.record.Status == StatusExpiredRevoked {
-		e.mu.Unlock()
-		return fmt.Errorf("%w: %s", ErrAlreadyRolledBack, resolvedID)
-	}
-	snapshot := *item
-	e.mu.Unlock()
-
-	if err := e.undoDriver(ctx, &snapshot); err != nil {
-		return err
-	}
-
-	rolledAt := e.now()
-	e.mu.Lock()
-	if cur, ok := e.byActionID[resolvedID]; ok {
-		cur.record.Status = StatusRolledBack
-		cur.record.RolledBackAt = &rolledAt
-		cur.record.RolledBackBy = cleanActor
-	}
-	e.mu.Unlock()
-
-	return e.appendLedgerWithActor(LedgerActionRolledBack, cleanActor, snapshot.record.Target, map[string]string{
-		"incident_id":          snapshot.record.IncidentID,
-		"action_id":            snapshot.record.ActionID,
-		"rollback_token":       snapshot.record.RollbackToken,
-		"kind":                 string(snapshot.record.Kind),
-		"reason":               "manual_rollback",
-		"forensic_bundle_id":   snapshot.record.ForensicBundleID,
-		"merkle_root":          snapshot.record.ForensicMerkleRoot,
-		"forensic_merkle_root": snapshot.record.ForensicMerkleRoot,
-	})
-}
-
-// RevokeExpired automatically rolls back any executed actions whose TTL ExpiresAt has elapsed at or before now,
-// logging each revocation to the Audit Ledger.
-func (e *Engine) RevokeExpired(ctx context.Context, now time.Time) ([]string, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if now.IsZero() {
-		now = e.now()
-	} else {
-		now = now.UTC()
-	}
-
-	e.mu.Lock()
-	var due []trackedAction
-	for _, id := range e.actionOrder {
-		item := e.byActionID[id]
-		if item == nil || item.record.Status != StatusExecuted || item.record.ExpiresAt == nil {
-			continue
-		}
-		if !now.Before(*item.record.ExpiresAt) {
-			due = append(due, *item)
+	default:
+		rec.NotRun = "not done: " + r.ID + " is " + string(r.Status)
+		if r.Error != "" {
+			rec.NotRun += ", " + r.Error
 		}
 	}
-	e.mu.Unlock()
-
-	var revoked []string
-	for i := range due {
-		snap := due[i]
-		if err := e.undoDriver(ctx, &snap); err != nil {
-			return revoked, err
-		}
-
-		e.mu.Lock()
-		if cur, ok := e.byActionID[snap.record.ActionID]; ok {
-			t := now
-			cur.record.Status = StatusExpiredRevoked
-			cur.record.RolledBackAt = &t
-			cur.record.RolledBackBy = "ttl_expiry"
-		}
-		e.mu.Unlock()
-
-		expStr := ""
-		if snap.record.ExpiresAt != nil {
-			expStr = snap.record.ExpiresAt.UTC().Format(time.RFC3339)
-		}
-		if err := e.appendLedgerWithActor(LedgerActionRolledBack, "system", snap.record.Target, map[string]string{
-			"incident_id":          snap.record.IncidentID,
-			"action_id":            snap.record.ActionID,
-			"rollback_token":       snap.record.RollbackToken,
-			"kind":                 string(snap.record.Kind),
-			"reason":               "ttl_expired",
-			"expired_at":           expStr,
-			"forensic_bundle_id":   snap.record.ForensicBundleID,
-			"merkle_root":          snap.record.ForensicMerkleRoot,
-			"forensic_merkle_root": snap.record.ForensicMerkleRoot,
-		}); err != nil {
-			return revoked, err
-		}
-		revoked = append(revoked, snap.record.ActionID)
-	}
-	return revoked, nil
-}
-
-// ActiveActions returns a defensive copy of currently active (StatusExecuted) containment records.
-func (e *Engine) ActiveActions() []ActionRecord {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	var out []ActionRecord
-	for _, id := range e.actionOrder {
-		if item := e.byActionID[id]; item != nil && item.record.Status == StatusExecuted {
-			out = append(out, item.record)
-		}
-	}
-	return out
-}
-
-// GetAction retrieves an action record by ActionID or RollbackToken.
-func (e *Engine) GetAction(idOrToken string) (ActionRecord, bool) {
-	key := strings.TrimSpace(idOrToken)
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if mapped, ok := e.byToken[key]; ok {
-		key = mapped
-	}
-	item, ok := e.byActionID[key]
-	if !ok {
-		return ActionRecord{}, false
-	}
-	return item.record, true
-}
-
-func (e *Engine) trackExecutedAction(rec ActionRecord, spec ActionSpec, receipt DriverReceipt, edgeApplied bool, edgeReceipt DriverReceipt) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.byActionID[rec.ActionID] = &trackedAction{
-		record:      rec,
-		spec:        spec,
-		receipt:     receipt,
-		edgeApplied: edgeApplied,
-		edgeReceipt: edgeReceipt,
-	}
-	if rec.RollbackToken != "" {
-		e.byToken[rec.RollbackToken] = rec.ActionID
-	}
-	e.actionOrder = append(e.actionOrder, rec.ActionID)
+	return nil
 }
 
 func (e *Engine) appendLedger(action, target string, details map[string]string) error {
-	return e.appendLedgerWithActor(action, e.actor, target, details)
-}
-
-func (e *Engine) appendLedgerWithActor(action, actor, target string, details map[string]string) error {
 	if e.ledger == nil {
 		return nil
 	}
-	_, err := e.ledger.Append(action, actor, target, details)
+	_, err := e.ledger.Append(action, e.actor, target, details)
 	return err
 }
 
@@ -825,12 +544,6 @@ func (e *Engine) nextActionID(incidentID string, spec ActionSpec) string {
 	raw := fmt.Sprintf("%s:%s:%s:%d", incidentID, spec.Kind(), spec.TargetKey(), n)
 	sum := sha256.Sum256([]byte(raw))
 	return "act_" + hex.EncodeToString(sum[:8])
-}
-
-func computeRollbackToken(incidentID, actionID, target string, at time.Time) string {
-	raw := fmt.Sprintf("%s:%s:%s:%d", incidentID, actionID, target, at.UnixNano())
-	sum := sha256.Sum256([]byte(raw))
-	return "rbt_" + hex.EncodeToString(sum[:12])
 }
 
 func buildBaseRecord(actionID, incidentID string, mode Mode, spec ActionSpec, bundleID, merkleRoot string) ActionRecord {
@@ -926,7 +639,6 @@ func (e *Engine) extractIntrusionCandidates(alert core.IntrusionAlert) []ActionS
 		out = append(out, BlockIPSpec{
 			IP:                normalizeSocketHostOrRaw(rawIP),
 			TTL:               ttl,
-			Direction:         DirectionBoth,
 			UseCloudflareEdge: e.policy.EnableCloudflareEdge,
 			CloudflareAction:  cloudflare.WAFActionManagedChallenge,
 			Reason:            firstNonEmpty(alert.Title, "internal canary intrusion trigger"),
@@ -980,7 +692,6 @@ func (e *Engine) extractFindingCandidates(f core.Finding) []ActionSpec {
 			out = append(out, BlockIPSpec{
 				IP:                normalizeSocketHostOrRaw(raw),
 				TTL:               ttl,
-				Direction:         DirectionBoth,
 				UseCloudflareEdge: useEdge,
 				CloudflareAction:  cloudflare.WAFActionManagedChallenge,
 				Reason:            reason,
@@ -1009,17 +720,10 @@ func (e *Engine) extractFindingCandidates(f core.Finding) []ActionSpec {
 				op = ContainerOpPause
 			}
 		}
-		var nets []string
-		if rawNets, ok := f.Evidence["networks"].([]string); ok {
-			nets = append(nets, rawNets...)
-		} else if singleNet := evString(f.Evidence, "network"); singleNet != "" {
-			nets = append(nets, singleNet)
-		}
 		out = append(out, ContainerActionSpec{
 			ContainerID:   normalizeDockerLeadingSlash(cid),
 			ContainerName: normalizeDockerLeadingSlash(cname),
 			Operation:     op,
-			Networks:      nets,
 			Reason:        reason,
 		})
 	}

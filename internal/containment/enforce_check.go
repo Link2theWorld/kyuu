@@ -41,8 +41,12 @@ type ServerCheck struct {
 
 // Checks returns the last check of every server with a write channel. A server that was never read has no At.
 func (e *Enforcer) Checks(ctx context.Context) ([]ServerCheck, error) {
+	recs, err := e.openActions(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var out []ServerCheck
-	for _, server := range e.hostServers() {
+	for _, server := range e.hostServers(recs) {
 		raw, err := e.cfg.Store.EnforcementState(ctx, enforcementStateCheck+server)
 		if err != nil {
 			return nil, err
@@ -75,15 +79,19 @@ func (e *Enforcer) saveCheck(ctx context.Context, ck ServerCheck) error {
 	return e.cfg.Store.SetEnforcementState(context.WithoutCancel(ctx), enforcementStateCheck+ck.Server, string(raw))
 }
 
-// hostServers lists the configured servers with a write channel.
-func (e *Enforcer) hostServers() []string {
-	var out []string
-	for _, t := range e.cfg.OffTargets {
-		if e.cfg.Host != nil && e.cfg.Host.Available(t) {
-			out = append(out, t)
+// hostServers lists the servers with a write channel that are configured or have an open action in recs.
+func (e *Enforcer) hostServers(recs []core.EnforcementRecord) []string {
+	names := slices.Clone(e.cfg.OffTargets)
+	for _, rec := range recs {
+		if rec.Open() && slices.Contains(rec.Channels, LegHost) {
+			names = append(names, rec.TargetID)
 		}
 	}
-	return sortedUnique(out)
+	return slices.DeleteFunc(sortedUnique(names), func(name string) bool { return e.cfg.Host == nil || !e.cfg.Host.Available(name) })
+}
+
+func (e *Enforcer) openActions(ctx context.Context) ([]core.EnforcementRecord, error) {
+	return e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Statuses: []core.EnforcementStatus{core.EnforcementApplying, core.EnforcementActive}})
 }
 
 // check reads the rules on a server and compares them with the records. What is missing is added with the same ID and
@@ -103,7 +111,7 @@ func (e *Enforcer) check(ctx context.Context, server string) (rep EnforcementRep
 			break
 		}
 		// The rules come first: an action is stored before its rules are sent, so rules without a record are not new.
-		recs, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Statuses: []core.EnforcementStatus{core.EnforcementApplying, core.EnforcementActive}})
+		recs, err := e.openActions(ctx)
 		if err != nil {
 			ck.Error = err.Error()
 			break
@@ -161,17 +169,20 @@ func (e *Enforcer) compare(ck *ServerCheck, rc EnforceReceipt, recs []core.Enfor
 	rules := make(map[string]HostAction, len(rc.Actions))
 	for _, a := range rc.Actions {
 		rules[a.ID] = a
-		if a.State != RulesEnded {
-			ck.Rules++
-		}
 	}
 	var fixes []fix
 	for _, rec := range recs {
-		if rec.TargetID != ck.Server || !slices.Contains(rec.Channels, LegHost) {
+		if !slices.Contains(rec.Channels, LegHost) {
 			continue
 		}
 		a := rules[rec.ID]
 		delete(rules, rec.ID)
+		if rec.TargetID != ck.Server {
+			continue // one machine can have two names
+		}
+		if a.State != "" && a.State != RulesEnded {
+			ck.Rules++
+		}
 		holds := a.State == RulesInEffect || a.State == RulesOld
 		wanted := rec.Undo == nil && !ended(rec, now) && a.State != RulesEnded
 		if wanted {
@@ -187,6 +198,7 @@ func (e *Enforcer) compare(ck *ServerCheck, rc EnforceReceipt, recs []core.Enfor
 	for _, id := range slices.Sorted(maps.Keys(rules)) {
 		a := rules[id]
 		if a.State != RulesEnded {
+			ck.Rules++
 			ck.Differ++
 		}
 		fixes = append(fixes, fix{id, func(ctx context.Context) (string, core.EnforcementRecord, error) {
@@ -330,19 +342,18 @@ func (e *Enforcer) fixStray(ctx context.Context, server string, a HostAction) (s
 		return "", core.EnforcementRecord{}, err
 	}
 	rec := core.EnforcementRecord{ID: a.ID, TargetID: server, Subject: "unknown", Status: core.EnforcementRolledBack}
-	found := len(recs) > 0 && recs[0].TargetID == server
-	if found {
+	if len(recs) > 0 {
 		rec = recs[0]
 	}
 	if rec.Open() {
 		return "", rec, nil
 	}
 	op := "removed"
-	if ends, perr := time.Parse(time.RFC3339, a.Expires); found && perr == nil && a.State == RulesInEffect && rec.DraftDir != "" &&
+	if ends, perr := time.Parse(time.RFC3339, a.Expires); perr == nil && a.State == RulesInEffect && rec.DraftDir != "" &&
 		(rec.Status == core.EnforcementDrafted || rec.Status == core.EnforcementSimulated || rec.Status == core.EnforcementPending) {
 		op = "adopted"
 		if err := e.change(ctx, &rec, func(r *core.EnforcementRecord) {
-			r.Status, r.Error, r.Actor, r.Channels, r.ExpiresAt = core.EnforcementActive, "", "by hand", []string{LegHost}, &ends
+			r.Status, r.Error, r.Actor, r.TargetID, r.Channels, r.ExpiresAt = core.EnforcementActive, "", "by hand", server, []string{LegHost}, &ends
 			r.Receipts = map[string]string{"host.rules": strconv.Itoa(a.Rules)}
 		}); err != nil {
 			return "", rec, unlessChanged(err)
@@ -368,7 +379,7 @@ func (e *Enforcer) ExpireDue(ctx context.Context) (EnforcementReport, error) {
 	}
 	servers := make(map[string]bool)
 	due := func(last ServerCheck) bool { return now.Before(last.Tried) || now.Sub(last.Tried) >= checkEvery }
-	for _, s := range e.hostServers() {
+	for _, s := range e.hostServers(recs) {
 		last := e.lastCheck(ctx, s)
 		_, known := e.checked.Load(s)
 		servers[s] = due(last) && (!known || last.Error != "" || last.Rules > 0 || last.Differ > 0)
@@ -499,7 +510,7 @@ func (e *Enforcer) Off(ctx context.Context, actor string) (OffReport, error) {
 
 	undo := core.EnforcementUndo{Status: core.EnforcementRolledBack, Actor: actor, Why: "off", QuietUntil: timePtr(e.now())}
 	onServer := make(map[string][]core.EnforcementRecord)
-	for _, s := range e.hostServers() {
+	for _, s := range e.hostServers(recs) {
 		onServer[s] = nil
 	}
 	var elsewhere []core.EnforcementRecord

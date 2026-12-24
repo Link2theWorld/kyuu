@@ -384,3 +384,81 @@ func TestActionThatStoppedHalfWayIsUndone(t *testing.T) {
 		t.Fatalf("%+v, rules %v, edge %v", got, h.servers["web-1"].rules, h.edge.revoked)
 	}
 }
+
+// One machine can have two names: two entries in kyuu.yaml, or its entry and the one of `kyuu defend /`.
+func TestTwoNamesForOneServer(t *testing.T) {
+	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{}, "web-1", "web-2")
+	h.servers["web-2"] = h.servers["web-1"]
+	first, second := h.block("web-1", "203.0.113.7", false), h.block("web-2", "203.0.113.8", false)
+	for range 2 {
+		if rep := h.minute(); len(rep.Outcomes) != 0 || len(rep.Errors) != 0 {
+			t.Fatalf("a machine that is in order was corrected: %+v", rep)
+		}
+	}
+	if got := h.inEffect("web-1"); !slices.Equal(got, []string{first.ID, second.ID}) {
+		t.Fatalf("in effect: %v", got)
+	}
+	checks, err := h.e.Checks(context.Background())
+	if err != nil || len(checks) != 2 {
+		t.Fatalf("checks %+v, err %v", checks, err)
+	}
+	for _, c := range checks {
+		if c.Ledger != 1 || c.Rules != 1 || c.Differ != 0 {
+			t.Errorf("check: %+v", c)
+		}
+	}
+	if _, err := h.e.Rollback(context.Background(), first.ID, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	h.minute()
+	if got := h.inEffect("web-1"); !slices.Equal(got, []string{second.ID}) || countLedger(t, h, LedgerEnforcementCorrected) != 0 {
+		t.Fatalf("in effect after one rollback: %v, ledger %v", got, h.ledgerActions())
+	}
+	if rep, err := h.e.Off(context.Background(), "owner"); err != nil || len(rep.Errors) != 0 || len(h.inEffect("web-1")) != 0 {
+		t.Fatalf("stop: %+v, err %v, in effect %v", rep, err, h.inEffect("web-1"))
+	}
+
+	// A person runs the script of a draft for the first name. The check under the second name can come before the other.
+	draft := h.process(blockCand("web-1", "203.0.113.9", true, false)).Outcomes[0].Record
+	byHand := EnforceRequest{Op: EnforceApply, ID: draft.ID, Kind: ActionBlockSource, Src: "203.0.113.9", Expires: h.now.Add(time.Hour)}
+	if _, err := h.Enforce(context.Background(), "web-1", byHand); err != nil {
+		t.Fatal(err)
+	}
+	h.e.check(context.Background(), "web-2")
+	h.minute()
+	if got := h.get(draft.ID); got.Status != core.EnforcementActive || !h.blocks("web-1", "203.0.113.9") {
+		t.Fatalf("draft run by hand: %+v, in effect %v", got, h.inEffect("web-1"))
+	}
+}
+
+// `kyuu defend /` acts on a machine that kyuu.yaml does not list.
+func TestServerThatIsNotConfigured(t *testing.T) {
+	ctx := context.Background()
+	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+	h.addServer("local-rootfs")
+	names := func() (out []string) {
+		checks, err := h.e.Checks(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range checks {
+			out = append(out, c.Server)
+		}
+		return out
+	}
+	if got := names(); !slices.Equal(got, []string{"web-1"}) {
+		t.Fatalf("nothing was done there: %v", got)
+	}
+	h.block("local-rootfs", "203.0.113.7", false)
+	stray := EnforceRequest{Op: EnforceApply, ID: "enf_f00000000000", Kind: ActionBlockSource, Src: "203.0.113.9", Expires: h.now.Add(time.Hour)}
+	if _, err := h.Enforce(ctx, "local-rootfs", stray); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(); !slices.Equal(got, []string{"local-rootfs", "web-1"}) {
+		t.Fatalf("checks: %v", got)
+	}
+	rep, err := h.e.Off(ctx, "owner")
+	if err != nil || len(rep.Errors) != 0 || !slices.Contains(rep.Cleared, "local-rootfs") || len(h.servers["local-rootfs"].rules) != 0 {
+		t.Fatalf("stop: %+v, err %v, rules %v", rep, err, h.servers["local-rootfs"].rules)
+	}
+}

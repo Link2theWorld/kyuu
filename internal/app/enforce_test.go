@@ -23,6 +23,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/forensics"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/target"
 	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
@@ -30,6 +31,7 @@ import (
 type recordingHostChannel struct {
 	mu        sync.Mutex
 	available map[string]bool
+	onChange  func(change string) // before a server changes
 	reqs      []string
 	rules     map[string]map[string]containment.EnforceRequest // by server and action
 }
@@ -55,6 +57,9 @@ func (h *recordingHostChannel) Enforce(_ context.Context, targetID string, req c
 		line += fmt.Sprintf(" %d", req.Port)
 	}
 	if req.Op != containment.EnforceList {
+		if h.onChange != nil {
+			h.onChange(line)
+		}
 		h.reqs = append(h.reqs, line)
 	}
 	if h.rules == nil {
@@ -717,5 +722,29 @@ func TestEnforcementSkipsHostActionsOnWindowsTargets(t *testing.T) {
 	}
 	if rep, err := rt.processIntrusion(ctx, alert); err != nil || len(rep.Outcomes) != 0 {
 		t.Fatalf("without the edge a decoy use on a Windows target has no action: %v %+v", err, rep.Outcomes)
+	}
+}
+
+// `kyuu defend /` works in the directory of a kyuu.yaml that does not list this machine, and what it blocks there must
+// be found again. A directory with the files of another machine has no firewall.
+func TestLocalChannelIsThisMachine(t *testing.T) {
+	cfg := &core.Config{Targets: []core.TargetConfig{
+		{ID: "this-one", Type: core.TargetTypeLocal, LocalRoot: "/"},
+		{ID: "unset", Type: core.TargetTypeLocal},
+		{ID: "mounted", Type: core.TargetTypeLocal, LocalRoot: "/mnt/backup"},
+		{ID: "web-1", Type: core.TargetTypeSSH, Host: "203.0.113.25"},
+	}}
+	slash, err := target.Resolve("/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := buildDefaultHostChannel(cfg, nil, time.Now)
+	for id, want := range map[string]bool{"this-one": true, "unset": true, slash.TargetID: true, "mounted": false, "web-1": false} {
+		if got := ch.Available(id); got != want {
+			t.Errorf("%s: available %t, want %t", id, got, want)
+		}
+	}
+	if !buildDefaultHostChannel(&core.Config{}, nil, time.Now).Available(slash.TargetID) {
+		t.Error("nothing can undo what kyuu defend / blocked")
 	}
 }

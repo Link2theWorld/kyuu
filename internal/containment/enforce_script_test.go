@@ -490,6 +490,33 @@ func TestEnforceScriptUndoesRulesOfAnEarlierVersion(t *testing.T) {
 	})
 }
 
+// contain.sh blocks outside of the KYUU chains. Up to v0.7.1 --auto-contain did too, and those blocks have no expiry.
+func TestEnforceScriptOffEndsOtherBlocksOfKYUU(t *testing.T) {
+	const old, other = "-s 203.0.113.7/32 -m comment --comment kyuu-contain-0123456789ab -j DROP", "-s 203.0.113.7/32 -m comment --comment office -j ACCEPT"
+	for _, tools := range [][]string{{"iptables", "ip6tables"}, {"nft", "iptables", "ip6tables"}} {
+		s := newFakeServer(t, enforceShells(t)[0], false, tools...)
+		s.edit(t, func(fw *fakeFirewall) {
+			for _, chain := range []string{"INPUT", "FORWARD"} {
+				c := named(fw.Chains["iptables"], chain, chainName)
+				c.Rules = append(c.Rules, fakeRule{Text: old}, fakeRule{Text: other}, fakeRule{Text: old})
+			}
+		})
+		s.fault = "ignored:iptables -w -D FORWARD"
+		if rc := s.enforce(t, EnforceRequest{Op: EnforceOff}); rc.OK() || !slices.Equal(rc.Left, []string{"iptables,FORWARD,2"}) {
+			t.Errorf("%v: rules are left: %+v", tools, rc)
+		}
+		s.fault = ""
+		if rc := s.enforce(t, EnforceRequest{Op: EnforceOff}); !rc.OK() {
+			t.Errorf("%v: %+v", tools, rc)
+		}
+		for _, chain := range []string{"INPUT", "FORWARD"} {
+			if got := s.rules(t, "iptables "+chain); !slices.Equal(got, []string{other}) {
+				t.Errorf("%v: %s: %q", tools, chain, got)
+			}
+		}
+	}
+}
+
 func TestEnforceScriptInspect(t *testing.T) {
 	onFirewalls(t, func(t *testing.T, s *fakeServer, backend string) {
 		exp := s.expires(t, time.Hour)

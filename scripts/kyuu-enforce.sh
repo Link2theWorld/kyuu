@@ -13,7 +13,7 @@
 # Every rule carries kyuu-<action ID>|<expiry>|<number of rules of the action> as its comment, and the kernel ends it
 # by itself: in nftables with the timeout of the set f_<action>, in iptables with xt_time --datestop. The request says
 # how many seconds that is, so the clocks of KYUU and of this host need not agree. A change is read back before the
-# receipt says ok.
+# receipt says ok. op=off also removes the rules that contain.sh put into INPUT, OUTPUT and FORWARD.
 
 set -u
 set -f
@@ -543,7 +543,7 @@ read_rules() {
         bin_for "$_f"
         reads "$BIN" -w -S || continue
         FAMS="$FAMS $_f"
-        IPT_NOW="$IPT_NOW$(printf '%s\n' "$SAID" | sed -nE "/^-[NA] KYUU-(IN|OUT|FWD)( |\$)|^-A [^ ]+ -j KYUU-(IN|OUT|FWD)\$|^-N DOCKER-USER\$/s/^/$BIN /p")
+        IPT_NOW="$IPT_NOW$(printf '%s\n' "$SAID" | sed -nE "/^-[NA] KYUU-(IN|OUT|FWD)( |\$)|^-A [^ ]+ -j KYUU-(IN|OUT|FWD)\$|^-A .*--comment kyuu-contain-|^-N DOCKER-USER\$/s/^/$BIN /p")
 "
     done
 }
@@ -905,6 +905,10 @@ if [ "$OP" = off ]; then
         done
         for _chain in KYUU-IN KYUU-OUT KYUU-FWD; do
             "$BIN" -w -F "$_chain" >/dev/null 2>&1 && "$BIN" -w -X "$_chain" >&2
+        done
+        # The blocks of contain.sh, and those of --auto-contain up to 0.7.1.
+        "$BIN" -w -S 2>/dev/null | grep -F -e '--comment kyuu-contain-' | while read -r _ _rule; do
+            "$BIN" -w -D $_rule >&2
         done
     done
 fi

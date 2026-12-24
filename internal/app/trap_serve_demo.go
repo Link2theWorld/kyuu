@@ -74,7 +74,6 @@ type ServeOptions struct {
 	ChatOps              bool
 	AutoContain          string
 	ForensicsDir         string
-	ContainmentDrivers   *containment.Drivers
 	OnAutoResponse       func(IntrusionResponseSummary)
 	ReadyCh              chan<- string
 	DashboardReadyCh     chan<- string
@@ -768,29 +767,6 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		return err
 	}
 
-	var autoResponder *IntrusionAutoResponder
-	if strings.TrimSpace(opts.AutoContain) != "" || strings.TrimSpace(opts.ForensicsDir) != "" || opts.OnAutoResponse != nil {
-		respVault := vault
-		if respVault == nil {
-			respVault, _ = OpenVaultIfNeeded(g, cfg, true)
-		}
-		autoResponder, err = NewIntrusionAutoResponder(IntrusionAutoResponderConfig{
-			AutoContainMode:    opts.AutoContain,
-			ForensicsDir:       opts.ForensicsDir,
-			AppConfig:          cfg,
-			Vault:              respVault,
-			Ledger:             ledger,
-			HTTPClient:         g.HTTPClient,
-			ContainmentDrivers: opts.ContainmentDrivers,
-			Clock:              g.nowUTC,
-			Out:                writeOut,
-			OnCompleted:        opts.OnAutoResponse,
-		})
-		if err != nil {
-			return err
-		}
-	}
-
 	// checkRT compares the servers with the records. The actions of `kyuu enforce apply` need that without any
 	// enforcement in kyuu.yaml too.
 	checkRT, err := newEnforcementRuntime(g, cfg, enforcementOptions{
@@ -803,6 +779,30 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		return err
 	}
 	defer checkRT.Close()
+
+	var autoResponder *IntrusionAutoResponder
+	if strings.TrimSpace(opts.AutoContain) != "" || strings.TrimSpace(opts.ForensicsDir) != "" || opts.OnAutoResponse != nil {
+		respVault := vault
+		if respVault == nil {
+			respVault, _ = OpenVaultIfNeeded(g, cfg, true)
+		}
+		autoResponder, err = NewIntrusionAutoResponder(IntrusionAutoResponderConfig{
+			AutoContainMode: opts.AutoContain,
+			ForensicsDir:    opts.ForensicsDir,
+			AppConfig:       cfg,
+			Vault:           respVault,
+			Ledger:          ledger,
+			HTTPClient:      g.HTTPClient,
+			Enforcer:        checkRT.enforcer,
+			Clock:           g.nowUTC,
+			Out:             writeOut,
+			OnCompleted:     opts.OnAutoResponse,
+		})
+		if err != nil {
+			return err
+		}
+	}
+
 	var enforceRT *enforcementRuntime
 	if cfg.EnforcementEnabled() {
 		enforceRT = checkRT
@@ -1474,9 +1474,6 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		case <-dailyTicker.C:
 			_, _ = st.PruneRetention(ctx, cfg.Storage.RetentionDays, g.nowUTC())
 			_ = purgeInferenceCaptures(ctx, cfg, st, g.nowUTC())
-			if autoResponder != nil {
-				_, _ = autoResponder.Engine().RevokeExpired(ctx, g.nowUTC())
-			}
 			_ = flushRecon(false)
 		}
 	}

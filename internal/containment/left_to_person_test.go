@@ -14,17 +14,17 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
-func autoEngine(t *testing.T, drivers Drivers) *Engine {
+// autoEngine is an engine in the automatic mode. It blocks addresses through the Enforcer of h, or drafts them.
+func autoEngine(t *testing.T, h *enforceHarness) *Engine {
 	t.Helper()
-	p := DefaultPolicy()
-	p.Mode, p.AllowCriticalCompromise, p.HostIPs = ModeAutoContain, true, nil
-	ledger, _ := openTestLedger(t)
-	eng, err := NewEngine(EngineConfig{
-		Policy: p, Drivers: drivers, Ledger: ledger, BundleDir: t.TempDir(),
-		Freezer: ForensicFreezerFunc(func(context.Context, FreezeRequest) (FreezeReceipt, error) {
-			return FreezeReceipt{BundleID: "evb_1"}, nil
-		}),
-	})
+	cfg := EngineConfig{Policy: DefaultPolicy(), BundleDir: t.TempDir(), Freezer: ForensicFreezerFunc(func(context.Context, FreezeRequest) (FreezeReceipt, error) {
+		return FreezeReceipt{BundleID: "evb_1"}, nil
+	})}
+	cfg.Policy.Mode, cfg.Policy.AllowCriticalCompromise, cfg.Policy.HostIPs = ModeAutoContain, true, nil
+	if h != nil {
+		cfg.Enforcer, cfg.Ledger, cfg.Clock = h.e, h.ledger, h.clock
+	}
+	eng, err := NewEngine(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,21 +35,20 @@ func canaryAlert(trap map[string]string) core.IntrusionAlert {
 	return core.IntrusionAlert{
 		ID: "al-1", Severity: core.RiskIntrusion,
 		Trap:  core.IssuedTrap{Metadata: trap},
-		Event: core.TrapTriggerEvent{Tier: core.TrapTierInternal, Kind: core.TrapEventIntrusion, SourceIP: "198.51.100.77", SourceVerified: true},
+		Event: core.TrapTriggerEvent{Tier: core.TrapTierInternal, Kind: core.TrapEventIntrusion, SourceIP: "203.0.113.77", SourceVerified: true},
 	}
 }
 
-func TestAutomaticModeNeverLocksAnAccount(t *testing.T) {
-	run := NewRecordingCommandRunner()
-	p := DefaultPolicy()
-	p.HostIPs = nil
-	eng := autoEngine(t, Drivers{
-		Firewall: NewLocalFirewallDriver(p, run), Container: NewLocalContainerDriver(p, run), Account: NewLocalAccountDriver(p),
-	})
-	here := Target{ID: "local", Here: true}
+// The automatic mode does only what ends by itself. An account, a key and a container stay as they are: the wrong one is
+// the way in of the owner, or the site.
+func TestAutomaticModeOnlyBlocksAddresses(t *testing.T) {
+	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+	eng := autoEngine(t, h)
+	_, fp, _ := makeSSHKeyFixture("implant", "x")
+	here := Target{ID: "web-1", Here: true}
 	finding, err := eng.RespondToCriticalFindings(context.Background(), here, []core.Finding{{
 		RuleID: "forensics.deleted_or_memfd_binary", Module: "forensics", Severity: core.RiskCritical,
-		Evidence: map[string]any{"user": "deploy", "uid": 1001, "remote_ip": "198.51.100.77"},
+		Evidence: map[string]any{"user": "deploy", "uid": 1001, "remote_ip": "203.0.113.77", "container_id": "webapp-1"},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -58,32 +57,36 @@ func TestAutomaticModeNeverLocksAnAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, out := range map[string]*ResponseOutcome{"finding": finding, "decoy": decoy} {
-		var lock ActionRecord
+	key, err := eng.RespondToIntrusion(context.Background(), here, canaryAlert(map[string]string{"username": "deploy", "ssh_key_fingerprint": fp}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := map[ActionKind]string{ActionLockUserSession: "lock=deploy", ActionPauseContainer: "contain.sh", ActionQuarantineSSHKey: "contain.sh"}
+	for name, out := range map[string]*ResponseOutcome{"finding": finding, "decoy": decoy, "key": key} {
+		if len(out.Actions) < 2 {
+			t.Errorf("%s: actions %+v", name, out.Actions)
+		}
 		for _, a := range out.Actions {
-			if a.Kind == ActionLockUserSession {
-				lock = a
-			} else if a.Status != StatusExecuted {
-				t.Errorf("%s: %s is %s: %s", name, a.Kind, a.Status, a.Error)
+			if a.Kind == ActionBlockSourceIP {
+				if a.Status != StatusExecuted {
+					t.Errorf("%s: the block is %s: %s %s", name, a.Status, a.NotRun, a.Error)
+				}
+			} else if a.Status != StatusDrafted || !strings.Contains(a.NotRun, left[a.Kind]) {
+				t.Errorf("%s: %s is %q, reason %q", name, a.Kind, a.Status, a.NotRun)
 			}
 		}
-		if lock.Status != StatusDrafted || !strings.Contains(lock.NotRun, "lock=deploy") {
-			t.Errorf("%s: lock is %q, reason %q", name, lock.Status, lock.NotRun)
-		}
 	}
-	for _, c := range run.Commands() {
-		if c.Binary != BinIPTables {
-			t.Errorf("ran %s %q", c.Binary, c.Args)
-		}
+	if len(h.reqs) != 1 {
+		t.Errorf("requests: %v", h.reqs)
 	}
 }
 
 func TestEngineActsOnlyOnTheMachineItRunsOn(t *testing.T) {
-	mem := NewMemoryDrivers(nil)
-	eng := autoEngine(t, mem.Drivers())
+	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{}, "local", "web-1")
+	eng := autoEngine(t, h)
 	finding := core.Finding{
 		RuleID: "forensics.outbound_c2_process", Module: "forensics", Severity: core.RiskCritical,
-		Evidence: map[string]any{"remote_ip": "198.51.100.77", "container_id": "webapp-1", "username": "deploy", "uid": 1001},
+		Evidence: map[string]any{"remote_ip": "203.0.113.77", "container_id": "webapp-1", "username": "deploy", "uid": 1001},
 	}
 	remote, err := eng.RespondToCriticalFindings(context.Background(), Target{ID: "web-1"}, []core.Finding{finding})
 	if err != nil {
@@ -104,8 +107,8 @@ func TestEngineActsOnlyOnTheMachineItRunsOn(t *testing.T) {
 			t.Errorf("%s is %q, reason %q", a.Kind, a.Status, a.NotRun)
 		}
 	}
-	if ev := mem.Events(); len(ev) != 0 {
-		t.Errorf("changed the machine KYUU runs on: %v", ev)
+	if len(h.reqs) != 0 {
+		t.Errorf("requests: %v", h.reqs)
 	}
 }
 
@@ -275,22 +278,22 @@ func TestContainScriptRefusesToLock(t *testing.T) {
 		change func(*accountServer)
 		reason string
 	}{
-		"system account":   {func(s *accountServer) { s.account("deploy", "998", "/bin/bash", "") }, "a service uses"},
-		"no login shell":   {func(s *accountServer) { s.account("deploy", "61001", "/usr/sbin/nologin", "") }, "a service uses"},
-		"runs a service":   {func(s *accountServer) { s.write("services", "\ndeploy\n", 0o600) }, "a service uses"},
-		"operator":         {func(s *accountServer) { s.env = append(s.env, "SUDO_USER=deploy") }, "you are logged in"},
-		"only one in sudo": {rootOnly, "nobody but deploy"},
+		"system account":   {func(s *accountServer) { s.account("deploy", "998", "/bin/bash", "") }, "A service uses"},
+		"no login shell":   {func(s *accountServer) { s.account("deploy", "61001", "/usr/sbin/nologin", "") }, "A service uses"},
+		"runs a service":   {func(s *accountServer) { s.write("services", "\ndeploy\n", 0o600) }, "A service uses"},
+		"operator":         {func(s *accountServer) { s.env = append(s.env, "SUDO_USER=deploy") }, "You are logged in"},
+		"only one in sudo": {rootOnly, "Nobody but deploy"},
 		"root is not let in": {func(s *accountServer) {
 			rootOnly(s)
 			s.key("root")
 			s.write("sshd", "pubkeyauthentication yes\npermitrootlogin no\n", 0o600)
-		}, "nobody but deploy"},
-		"other has no key": {func(s *accountServer) { s.write("home/ops/.ssh/authorized_keys", "# none\n", 0o600) }, "nobody but deploy"},
-		"other is locked":  {func(s *accountServer) { s.account("ops", "61002", "/bin/bash", "0") }, "nobody but deploy"},
+		}, "Nobody but deploy"},
+		"other has no key": {func(s *accountServer) { s.write("home/ops/.ssh/authorized_keys", "# none\n", 0o600) }, "Nobody but deploy"},
+		"other is locked":  {func(s *accountServer) { s.account("ops", "61002", "/bin/bash", "0") }, "Nobody but deploy"},
 		"other is not on the list of sshd": {func(s *accountServer) {
 			s.write("sshd", "pubkeyauthentication yes\nallowusers deploy\n", 0o600)
-		}, "nobody but deploy"},
-		"sshd takes no keys": {func(s *accountServer) { s.write("sshd", "pubkeyauthentication no\n", 0o600) }, "nobody but deploy"},
+		}, "Nobody but deploy"},
+		"sshd takes no keys": {func(s *accountServer) { s.write("sshd", "pubkeyauthentication no\n", 0o600) }, "Nobody but deploy"},
 	}
 	lock := []ActionSpec{AccountQuarantineSpec{Username: "deploy", Operation: AccountOpLockSession}}
 	for name, c := range cases {

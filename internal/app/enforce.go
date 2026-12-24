@@ -719,14 +719,12 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 func buildDefaultHostChannel(cfg *core.Config, vault *security.Vault, clock func() time.Time) containment.HostChannel {
 	sshCh := target.NewEnforceSSHChannel(cfg.Targets, vault)
 	sshCh.Clock = clock
-	var localIDs []string
+	// The name that `kyuu defend /` gives this machine, and those in kyuu.yaml. Another file system is not this machine.
+	localIDs := []string{target.Spec{Kind: target.KindLocal, LocalPath: "/"}.Slug()}
 	for _, t := range cfg.Targets {
-		if t.Type == core.TargetTypeLocal {
+		if t.Type == core.TargetTypeLocal && isHere(t.LocalRoot) {
 			localIDs = append(localIDs, t.ID)
 		}
-	}
-	if len(localIDs) == 0 {
-		return sshCh
 	}
 	// Not loadEnforceScript: it also looks into the current directory, and this script runs as root.
 	embedded, err := readEmbeddedFiles()

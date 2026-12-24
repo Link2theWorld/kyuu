@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -208,32 +209,46 @@ func runOn(t *testing.T, dir string) {
 	hostRoot = dir
 }
 
+// writeV4Config writes a kyuu.yaml that keeps its state in dir, and returns its path.
+func writeV4Config(t *testing.T, dir string) string {
+	t.Helper()
+	cfg := core.DefaultConfig()
+	cfg.Storage.DBPath = filepath.Join(dir, "kyuu.db")
+	cfg.Storage.VaultPath = filepath.Join(dir, "vault.enc")
+	cfg.Storage.LedgerPath = filepath.Join(dir, "audit_ledger.jsonl")
+	path := filepath.Join(dir, "kyuu.yaml")
+	if err := core.SaveConfig(path, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// channelTo answers for the machine that a mission calls dir.
+func channelTo(t *testing.T, dir string) *recordingHostChannel {
+	t.Helper()
+	spec, err := target.Resolve(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &recordingHostChannel{available: map[string]bool{spec.TargetID: true}}
+}
+
 func TestV4Defend_CompromisedForensicFixture_AutoEscalation_Seal_AutoContain_Rollback_AndLedger(t *testing.T) {
 	compDir, plantedSecrets := buildV4CompromisedHostFixture(t)
 	runOn(t, compDir)
 	stateDir := t.TempDir()
 	forensicsDir := filepath.Join(stateDir, "evidence-bags")
-
-	var orderMu sync.Mutex
-	var mutationEvents []string
-	memDrivers := containment.NewMemoryDrivers(func(op, target string) {
-		orderMu.Lock()
-		// Verify forensic bundle already exists on disk BEFORE any containment driver mutation runs!
-		entries, _ := os.ReadDir(forensicsDir)
-		sealedFiles := 0
-		for _, e := range entries {
-			if strings.Contains(e.Name(), ".kyuu-evidence.tar.gz") {
-				sealedFiles++
-			}
+	host := channelTo(t, compDir)
+	host.onChange = func(change string) {
+		if sealed, _ := filepath.Glob(filepath.Join(forensicsDir, "*.kyuu-evidence.tar.gz*")); len(sealed) == 0 {
+			t.Errorf("%s: before the evidence was sealed", change)
 		}
-		mutationEvents = append(mutationEvents, op+":"+target+":pre_sealed="+strconv.Itoa(sealedFiles))
-		orderMu.Unlock()
-	})
-	drv := memDrivers.Drivers()
+	}
 
 	var stdout, stderr bytes.Buffer
 	fixedNow := time.Date(2026, 12, 9, 12, 10, 0, 0, time.UTC)
 	g := GlobalOptions{
+		ConfigPath: writeV4Config(t, stateDir),
 		NoLLM:      true,
 		NoColor:    true,
 		Passphrase: "v4-compromised-ir-passphrase",
@@ -246,10 +261,9 @@ func TestV4Defend_CompromisedForensicFixture_AutoEscalation_Seal_AutoContain_Rol
 		Target:                compDir,
 		Mode:                  "posture", // Starts in posture mode -> MUST auto-escalate to emergency_ir!
 		AutoContain:           "auto",
-		StateDir:              stateDir,
 		ForensicsDir:          forensicsDir,
 		EncryptForensicBundle: true,
-		ContainmentDrivers:    &drv,
+		EnforcementChannel:    host,
 		Trace:                 true,
 	})
 	if err != nil {
@@ -323,16 +337,9 @@ func TestV4Defend_CompromisedForensicFixture_AutoEscalation_Seal_AutoContain_Rol
 		t.Fatalf("containment merkle root %q != forensic bundle merkle root %q",
 			rep.Containment.ForensicMerkleRoot, rep.ForensicBundle.MerkleRoot)
 	}
-	if !memDrivers.IsIPBlocked("198.51.100.77") {
-		t.Fatalf("expected outbound C2 IP 198.51.100.77 to be blocked in auto-contain mode; events=%v", memDrivers.Events())
+	if got := host.requests(); len(got) != 1 || !strings.HasSuffix(got[0], " block_source 198.51.100.77") {
+		t.Fatalf("the address of the implant was not blocked: %v", got)
 	}
-	orderMu.Lock()
-	for _, ev := range mutationEvents {
-		if strings.HasSuffix(ev, ":pre_sealed=0") {
-			t.Fatalf("forensic-freeze-before-contain violated: driver mutated before bundle was sealed on disk (%s)", ev)
-		}
-	}
-	orderMu.Unlock()
 
 	// Verify contain.sh and rollback.sh were written with 0700 permissions.
 	for _, scriptPath := range []string{rep.Containment.ContainScriptPath, rep.Containment.RollbackScriptPath} {
@@ -345,22 +352,16 @@ func TestV4Defend_CompromisedForensicFixture_AutoEscalation_Seal_AutoContain_Rol
 		}
 	}
 
-	// Rollback the C2 IP block via RollbackToken and verify unblock + ledger chain integrity!
-	var c2RollbackToken string
-	for _, act := range rep.Containment.Actions {
-		if act.Target == "198.51.100.77" && act.Status == string(containment.StatusExecuted) {
-			c2RollbackToken = act.RollbackToken
-			break
-		}
+	// The mission is over. The block is in the records, and the report says how to undo it.
+	block := rep.Containment.Actions[slices.IndexFunc(rep.Containment.Actions, func(a agents.ContainmentActionRecord) bool { return a.Target == "198.51.100.77" })]
+	if block.Status != string(containment.StatusExecuted) || !strings.Contains(stdout.String(), "undo: kyuu enforce rollback "+block.RollbackToken) {
+		t.Fatalf("action %+v, output:\n%s", block, stdout.String())
 	}
-	if c2RollbackToken == "" {
-		t.Fatalf("expected executed 198.51.100.77 action with RollbackToken, got %+v", rep.Containment.Actions)
+	if _, err := RunEnforceRollback(context.Background(), g, block.RollbackToken, EnforceOptions{Host: host}); err != nil {
+		t.Fatal(err)
 	}
-	if err := res.ContainmentEngine.Rollback(context.Background(), c2RollbackToken, "soc-operator"); err != nil {
-		t.Fatalf("Rollback(%s) failed: %v", c2RollbackToken, err)
-	}
-	if memDrivers.IsIPBlocked("198.51.100.77") {
-		t.Fatal("expected 198.51.100.77 to be unblocked after Rollback")
+	if got := host.requests(); len(got) != 2 || !strings.HasSuffix(got[1], "rollback "+block.RollbackToken) {
+		t.Fatalf("requests: %v", got)
 	}
 
 	if err := ledger.Verify(); err != nil {
@@ -379,7 +380,7 @@ func TestV4Defend_CompromisedForensicFixture_AutoEscalation_Seal_AutoContain_Rol
 		containment.LedgerActionFreezeCompleted,
 		containment.LedgerActionExecuted,
 		"agents.mission_completed",
-		containment.LedgerActionRolledBack,
+		containment.LedgerEnforcementRolledBack,
 	} {
 		if !seenActions[wantAction] {
 			t.Errorf("missing expected Audit Ledger action %q in %v", wantAction, seenActions)
@@ -573,11 +574,10 @@ func TestV4Defend_MockLLM_TwoLayerRedaction_AndNoLLMParity(t *testing.T) {
 
 	// 1. Run with recording mock LLM client.
 	mockLLM := &recordingMockLLMClient{}
-	llmStateDir := t.TempDir()
-	memLLM := containment.NewMemoryDrivers(nil)
-	drvLLM := memLLM.Drivers()
+	hostLLM := channelTo(t, compDir)
 
 	resLLM, err := RunDefend(context.Background(), GlobalOptions{
+		ConfigPath: writeV4Config(t, t.TempDir()),
 		NoLLM:      false,
 		NoColor:    true,
 		Passphrase: "v4-llm-redaction-pass",
@@ -588,9 +588,8 @@ func TestV4Defend_MockLLM_TwoLayerRedaction_AndNoLLMParity(t *testing.T) {
 		Target:             compDir,
 		Mode:               "posture",
 		AutoContain:        "auto",
-		StateDir:           llmStateDir,
 		LLMClient:          mockLLM,
-		ContainmentDrivers: &drvLLM,
+		EnforcementChannel: hostLLM,
 		Quiet:              true,
 	})
 	if err != nil {
@@ -634,11 +633,10 @@ func TestV4Defend_MockLLM_TwoLayerRedaction_AndNoLLMParity(t *testing.T) {
 	}
 
 	// 2. Run against the exact same target with --no-llm and assert 100% deterministic finding/ZeroTrust/containment parity!
-	noLLMStateDir := t.TempDir()
-	memNoLLM := containment.NewMemoryDrivers(nil)
-	drvNoLLM := memNoLLM.Drivers()
+	hostNoLLM := channelTo(t, compDir)
 
 	resNoLLM, err := RunDefend(context.Background(), GlobalOptions{
+		ConfigPath: writeV4Config(t, t.TempDir()),
 		NoLLM:      true,
 		NoColor:    true,
 		Passphrase: "v4-nollm-parity-pass",
@@ -649,8 +647,7 @@ func TestV4Defend_MockLLM_TwoLayerRedaction_AndNoLLMParity(t *testing.T) {
 		Target:             compDir,
 		Mode:               "posture",
 		AutoContain:        "auto",
-		StateDir:           noLLMStateDir,
-		ContainmentDrivers: &drvNoLLM,
+		EnforcementChannel: hostNoLLM,
 		Quiet:              true,
 	})
 	if err != nil {
@@ -680,8 +677,10 @@ func TestV4Defend_MockLLM_TwoLayerRedaction_AndNoLLMParity(t *testing.T) {
 				resNoLLM.Report.Findings[i].RuleID, resNoLLM.Report.Findings[i].Severity)
 		}
 	}
-	if memLLM.IsIPBlocked("198.51.100.77") != memNoLLM.IsIPBlocked("198.51.100.77") || !memNoLLM.IsIPBlocked("198.51.100.77") {
-		t.Fatal("expected identical C2 IP auto-containment under both LLM and --no-llm modes")
+	for _, h := range []*recordingHostChannel{hostLLM, hostNoLLM} {
+		if got := h.requests(); len(got) != 1 || !strings.HasSuffix(got[0], " block_source 198.51.100.77") {
+			t.Fatalf("requests: %v", got)
+		}
 	}
 }
 
@@ -746,10 +745,9 @@ func TestV4AgentlessSSH_AndServeIntrusionAutoFreezeAndContain(t *testing.T) {
 		}),
 	}
 
-	sshStateDir := t.TempDir()
-	sshMem := containment.NewMemoryDrivers(nil)
-	sshDrv := sshMem.Drivers()
+	sshHost := &recordingHostChannel{}
 	sshRes, err := RunDefend(context.Background(), GlobalOptions{
+		ConfigPath: writeV4Config(t, t.TempDir()),
 		NoLLM:      true,
 		NoColor:    true,
 		Passphrase: "v4-ssh-stream-pass",
@@ -759,10 +757,9 @@ func TestV4AgentlessSSH_AndServeIntrusionAutoFreezeAndContain(t *testing.T) {
 		Target:             "root@203.0.113.25:22",
 		Mode:               "posture",
 		AutoContain:        "auto",
-		StateDir:           sshStateDir,
 		L0Collector:        noopL0,
 		SSHRunner:          mockSSH,
-		ContainmentDrivers: &sshDrv,
+		EnforcementChannel: sshHost,
 		Quiet:              true,
 	})
 	if err != nil {
@@ -772,8 +769,8 @@ func TestV4AgentlessSSH_AndServeIntrusionAutoFreezeAndContain(t *testing.T) {
 		t.Fatalf("expected SSH compromise auto-escalation + sealed bundle, got mode=%s bundle=%v",
 			sshRes.Report.FinalMode, sshRes.Report.ForensicBundle)
 	}
-	if ev := sshMem.Events(); len(ev) != 0 {
-		t.Fatalf("a break-in on another server changed the machine KYUU runs on: %v", ev)
+	if got := sshHost.requests(); len(got) != 0 {
+		t.Fatalf("a break-in on another server changed the machine KYUU runs on: %v", got)
 	}
 	blocks := 0
 	for _, a := range sshRes.Report.Containment.Actions {
@@ -865,8 +862,7 @@ func TestV4AgentlessSSH_AndServeIntrusionAutoFreezeAndContain(t *testing.T) {
 	_ = st.Close()
 	issuedTrap := trapBundle.Traps[0]
 
-	serveMem := containment.NewMemoryDrivers(nil)
-	serveDrv := serveMem.Drivers()
+	serveHost := &recordingHostChannel{available: map[string]bool{"host-edge-01": true}}
 	readyCh := make(chan string, 1)
 	autoRespCh := make(chan IntrusionResponseSummary, 1)
 
@@ -878,7 +874,7 @@ func TestV4AgentlessSSH_AndServeIntrusionAutoFreezeAndContain(t *testing.T) {
 			ListenAddr:         "127.0.0.1:0",
 			AutoContain:        "auto",
 			ForensicsDir:       forensicsDir,
-			ContainmentDrivers: &serveDrv,
+			EnforcementChannel: serveHost,
 			ReadyCh:            readyCh,
 			OnAutoResponse: func(s IntrusionResponseSummary) {
 				select {
@@ -956,8 +952,8 @@ func TestV4AgentlessSSH_AndServeIntrusionAutoFreezeAndContain(t *testing.T) {
 	if autoSummary.ForensicBundle == nil || autoSummary.ForensicBundle.BundleID == "" {
 		t.Fatalf("expected pre-containment ForensicBundle on canary INTRUSION, got %+v", autoSummary)
 	}
-	if !serveMem.IsIPBlocked("198.51.100.44") {
-		t.Fatalf("expected intruder IP 198.51.100.44 auto-blocked on canary INTRUSION; events=%v", serveMem.Events())
+	if got := serveHost.requests(); len(got) != 1 || !strings.HasSuffix(got[0], " block_source 198.51.100.44") {
+		t.Fatalf("the source of the intrusion was not blocked: %v", got)
 	}
 
 	// Verify the sealed forensic bundle and ledger hash-chain (reload Vault from disk to pick up generated Ed25519 key)!

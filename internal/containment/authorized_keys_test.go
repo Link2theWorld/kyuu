@@ -1,22 +1,11 @@
 package containment
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
-
-// keyFile writes an authorized_keys file that others may read, as useradd and cloud images do.
-func keyFile(t *testing.T, lines ...string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "authorized_keys")
-	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
 
 func content(t *testing.T, path string) string {
 	t.Helper()
@@ -28,59 +17,6 @@ func content(t *testing.T, path string) string {
 }
 
 // sshd judges the owner, the mode and the SELinux label of the file. All of them stay when the file itself stays.
-func TestKeyQuarantineKeepsTheFile(t *testing.T) {
-	owner, _, _ := makeSSHKeyFixture("owner", "owner@laptop")
-	implant, fp, _ := makeSSHKeyFixture("implant", "x")
-	later, _, _ := makeSSHKeyFixture("later", "later@laptop")
-	path := keyFile(t, "# keys", `no-pty,command="echo hi" `+owner, implant, "")
-	link := filepath.Join(filepath.Dir(path), "link")
-	if err := os.Symlink(path, link); err != nil {
-		t.Fatal(err)
-	}
-	before, _ := os.Stat(path)
-	same := func(when string) {
-		t.Helper()
-		after, err := os.Stat(path)
-		if err != nil || !os.SameFile(before, after) || after.Mode() != before.Mode() {
-			t.Errorf("%s the file is another one: %v %v", when, after, err)
-		}
-		if left, _ := os.ReadDir(filepath.Dir(path)); len(left) != 2 {
-			t.Errorf("%s files are left behind: %v", when, left)
-		}
-	}
-
-	if _, n, err := quarantineAuthorizedKeyFile(path, fp); err != nil || n != 1 {
-		t.Fatalf("quarantine: %d %v", n, err)
-	}
-	same("after the quarantine")
-	if got := content(t, path); !strings.Contains(got, "\n"+`no-pty,command="echo hi" `+owner+"\n") || strings.Contains(got, "\n"+implant) {
-		t.Errorf("after the quarantine:\n%s", got)
-	}
-	if err := os.WriteFile(path, []byte(content(t, path)+later+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := restoreAuthorizedKeyFile(path, fp); err != nil {
-		t.Fatal(err)
-	}
-	same("after the undo")
-	want := "# keys\n" + `no-pty,command="echo hi" ` + owner + "\n" + implant + "\n" + later + "\n"
-	if got := content(t, path); got != want {
-		t.Errorf("after the undo:\n%s\nwant:\n%s", got, want)
-	}
-	if _, _, err := quarantineAuthorizedKeyFile(link, fp); err == nil || content(t, path) != want {
-		t.Errorf("followed a link of the account: %v", err)
-	}
-}
-
-func TestKeyQuarantineLeavesTheLastKey(t *testing.T) {
-	line, fp, _ := makeSSHKeyFixture("only", "owner@laptop")
-	path := keyFile(t, "# ssh-ed25519 AAAA an old one", line, "")
-	before := content(t, path)
-	if _, _, err := quarantineAuthorizedKeyFile(path, fp); !errors.Is(err, errLeftToPerson) || content(t, path) != before {
-		t.Errorf("err %v, file:\n%s", err, content(t, path))
-	}
-}
-
 func TestScriptsQuarantineOneKey(t *testing.T) {
 	owner, _, _ := makeSSHKeyFixture("owner", "owner@laptop")
 	implant, fp, _ := makeSSHKeyFixture("implant", "x")
@@ -120,6 +56,19 @@ func TestScriptsQuarantineOneKey(t *testing.T) {
 			t.Error("rollback.sh put another file there")
 		}
 		alone(t, path)
+	})
+	t.Run("a link of the account", func(t *testing.T) {
+		s, path, spec := setup(t, owner, implant)
+		if err := os.Rename(path, path+".real"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(path+".real", path); err != nil {
+			t.Fatal(err)
+		}
+		before := content(t, path)
+		if out, status := s.run("contain.sh", spec); status != 1 || content(t, path) != before {
+			t.Errorf("status %d, says:\n%s\nfile:\n%s", status, out, content(t, path))
+		}
 	})
 	t.Run("last way in", func(t *testing.T) {
 		s, path, spec := setup(t, implant)
