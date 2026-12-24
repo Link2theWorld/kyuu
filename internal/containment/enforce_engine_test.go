@@ -1,6 +1,7 @@
 package containment
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -25,11 +26,12 @@ type memEnforcementStore struct {
 	recs    map[string]core.EnforcementRecord
 	order   []string
 	state   map[string]string
+	owners  map[string]core.Owner
 	failPut bool
 }
 
 func newMemEnforcementStore() *memEnforcementStore {
-	return &memEnforcementStore{recs: map[string]core.EnforcementRecord{}, state: map[string]string{}}
+	return &memEnforcementStore{recs: map[string]core.EnforcementRecord{}, state: map[string]string{}, owners: map[string]core.Owner{}}
 }
 
 func (s *memEnforcementStore) PutEnforcementRecord(_ context.Context, rec core.EnforcementRecord) error {
@@ -103,6 +105,49 @@ func (s *memEnforcementStore) SetEnforcementState(_ context.Context, key, value 
 	} else {
 		s.state[key] = value
 	}
+	return nil
+}
+
+func (s *memEnforcementStore) Owners(context.Context) ([]core.Owner, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.SortedFunc(maps.Values(s.owners), func(a, b core.Owner) int {
+		return cmp.Or(b.LastSeen.Compare(a.LastSeen), strings.Compare(a.Address, b.Address))
+	}), nil
+}
+
+func (s *memEnforcementStore) SeeOwner(_ context.Context, o core.Owner) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if known, ok := s.owners[o.Address]; ok {
+		if !o.LastSeen.After(known.LastSeen) {
+			return nil
+		}
+		o.FirstSeen, o.Removed = known.FirstSeen, known.Removed
+		if known.How == core.OwnerByHand {
+			o.How = known.How
+		}
+	}
+	s.owners[o.Address] = o
+	return nil
+}
+
+func (s *memEnforcementStore) PutOwner(_ context.Context, o core.Owner) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if known, ok := s.owners[o.Address]; ok {
+		o.FirstSeen = known.FirstSeen
+	}
+	s.owners[o.Address] = o
+	return nil
+}
+
+func (s *memEnforcementStore) ForgetOwners(_ context.Context, before time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	maps.DeleteFunc(s.owners, func(_ string, o core.Owner) bool {
+		return o.LastSeen.Before(before) && (o.How != core.OwnerByHand || o.Removed)
+	})
 	return nil
 }
 
@@ -536,7 +581,7 @@ func TestEnforcerFailedLegUndoesCompletedLegs(t *testing.T) {
 	if rec.Status != core.EnforcementFailed || !strings.Contains(rec.Error, "edge") || !rec.ExpiresAt.Equal(h.now.Add(time.Hour)) {
 		t.Fatalf("failed record: %+v", rec)
 	}
-	if strings.Join(h.reqs, ",") != "web-1 list,web-1 apply "+rec.ID+",web-1 rollback "+rec.ID {
+	if strings.Join(h.reqs, ",") != "web-1 logins,web-1 apply "+rec.ID+",web-1 rollback "+rec.ID {
 		t.Fatalf("host leg must be undone: %v", h.reqs)
 	}
 	if !strings.Contains(strings.Join(h.ledgerActions(), ","), LedgerEnforcementFailed) {
@@ -554,7 +599,7 @@ func TestEnforcerFailedLegUndoesCompletedLegs(t *testing.T) {
 
 	// A refusal from kyuu-enforce fails the action without touching the edge.
 	web := h.servers["web-1"]
-	web.during = map[EnforceOp]func(){EnforceList: func() { web.refuse = 1 }}
+	web.during = map[EnforceOp]func(){EnforceLogins: func() { web.refuse = 1 }}
 	rep = h.process(portCand("web-1", "ollama", 11434, core.RiskHigh, true))
 	if rep.Outcomes[0].Event != EventFailed || !strings.Contains(rep.Outcomes[0].Record.Error, "host") {
 		t.Fatalf("host refusal: %+v", rep.Outcomes)
@@ -670,7 +715,7 @@ func TestEnforcerAIApplicationActions(t *testing.T) {
 	if got := strings.Join(h.ai.calls, ","); got != want {
 		t.Fatalf("AI driver calls\n got %s\nwant %s", got, want)
 	}
-	if slices.ContainsFunc(h.reqs, func(r string) bool { return r != "web-1 list" }) {
+	if slices.ContainsFunc(h.reqs, func(r string) bool { return r != "web-1 logins" }) {
 		t.Fatalf("AI app actions must not touch the host firewall: %v", h.reqs)
 	}
 }

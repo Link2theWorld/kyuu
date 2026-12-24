@@ -131,13 +131,19 @@ func (e *Enforcer) hostRequest(rec core.EnforcementRecord, c Candidate, op Enfor
 
 // applyHost puts the rules of an action on its server, or replaces those that are there.
 func (e *Enforcer) applyHost(ctx context.Context, rec core.EnforcementRecord, c Candidate, op EnforceOp) (map[string]string, error) {
-	rc, err := e.ask(ctx, c.TargetID, e.hostRequest(rec, c, op))
+	owners, err := e.Owners(ctx)
+	if err != nil {
+		return nil, refusal{err}
+	}
+	req := e.hostRequest(rec, c, op)
+	spared := spare(&req, owners)
+	rc, err := e.ask(ctx, c.TargetID, req)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]string{
 		"host.channel": e.cfg.Host.Name(), "host.backend": rc.Backend, "host.rules": strconv.Itoa(rc.Rules),
-		"host.families": rc.Families, "host.docker_user": rc.DockerUser,
+		"host.families": rc.Families, "host.docker_user": rc.DockerUser, receiptOwners: strings.Join(spared, ","),
 	}, nil
 }
 
@@ -272,6 +278,9 @@ func (e *Enforcer) carryOut(ctx context.Context, rec *core.EnforcementRecord, c 
 			return EventFailed, unsure
 		case errors.As(unsure, new(refusal)):
 			return giveUp(unsure, rec.Channels)
+		case unsure == nil && rec.Status == core.EnforcementPending:
+			e.notify(ctx, *rec, "pending")
+			return EventQueued, e.ledger(LedgerEnforcementQueued, rec.Actor, *rec, map[string]string{"channels": strings.Join(rec.Channels, ",")})
 		}
 	}
 	if !trial || unsure == nil {
@@ -451,6 +460,11 @@ func (e *Enforcer) end(ctx context.Context, rec *core.EnforcementRecord, undo co
 			core.EnforcementExpired: LedgerEnforcementExpired, core.EnforcementRolledBack: LedgerEnforcementRolledBack,
 		}[undo.Status]
 		note(e.ledger(firstNonEmpty(action, LedgerEnforcementFailed), undo.Actor, *rec, map[string]string{"why": undo.Why}))
+		if undo.Why == undoOwner {
+			told := *rec
+			told.Reason = undo.Error
+			e.notify(ctx, told, eventUndone)
+		}
 	}
 	return errors.Join(trouble...)
 }

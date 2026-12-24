@@ -24,6 +24,7 @@ const (
 	// Receipt keys of a queued rule. receiptWAFRequest holds the request before exclusions were merged into it.
 	receiptWAFRequest = "waf.request"
 	receiptWAFWrite   = "waf.write"
+	receiptWAFOwners  = "waf.owners"
 	wafWriteSent      = "sent"
 )
 
@@ -411,7 +412,7 @@ func (c *HotDeployController) requeueWAF(
 	}); err != nil {
 		return c.releaseWAFClaim(ctx, claim, pending, err)
 	}
-	if err := c.persistWAFRecord(ctx, id, norm, expr, core.EnforcementPending, proposer, now, &exp, receipts); err != nil {
+	if err := c.persistWAFRecord(ctx, id, wafRecordKey(norm, expr), norm, core.EnforcementPending, proposer, now, &exp, receipts); err != nil {
 		return c.releaseWAFClaim(ctx, claim, pending, err)
 	}
 	why := strings.Join(changed, ", ")

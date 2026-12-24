@@ -70,7 +70,7 @@ func TestAutomaticActionBeginsWithATrial(t *testing.T) {
 
 // KYUU can die at every request of a trial. What it began ends without it, by the clock of the server.
 func TestTrialEndsWithoutKYUU(t *testing.T) {
-	for _, op := range []EnforceOp{EnforceList, EnforceApply} {
+	for _, op := range []EnforceOp{EnforceLogins, EnforceApply} {
 		t.Run(string(op), func(t *testing.T) {
 			h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
 			kyuu := h.mortal()
@@ -86,7 +86,7 @@ func TestTrialEndsWithoutKYUU(t *testing.T) {
 			h.e = h.enforcer(ModeAuto, core.EnforcementRules{})
 			h.minute()
 			recs := openRecords(t, h.store)
-			if op == EnforceList {
+			if op == EnforceLogins {
 				// Nothing was sent. The next KYUU begins the trial.
 				if len(recs) != 1 || recs[0].Status != core.EnforcementActive || recs[0].Trial.Result != core.TrialPassed {
 					t.Fatalf("%+v", recs)

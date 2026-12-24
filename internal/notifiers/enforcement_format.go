@@ -70,6 +70,9 @@ func formatEnforcement(out *RenderedNotification, n *core.EnforcementNotice, min
 		{Name: "Subject", Value: subject},
 		{Name: "Reason", Value: CleanCopy(core.SanitizeUntrustedText(n.Reason, 160))},
 	}
+	if n.Owner != nil {
+		out.Fields = append(out.Fields, RenderedField{Name: "Address of the owner", Value: CleanCopy(core.SanitizeUntrustedText(n.Owner.Sign(), 160))})
+	}
 	if undone {
 		out.ShowCommands = []string{"kyuu enforce list"}
 	} else if pending {

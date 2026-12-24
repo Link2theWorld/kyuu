@@ -298,7 +298,7 @@ func (s *AutoDefenseService) deployBehaviorRule(
 			return p
 		}
 		p.Expression, p.Action, p.RuleID = preview.Expression, string(preview.Action), spec.RuleID
-		unchanged := preview.Expression == refresh.rec.Receipts["waf.expression"] && string(preview.Action) == refresh.rec.Receipts["waf.action"]
+		unchanged := s.hotDeployCtrl.SameWAFRule(spec, refresh.rec)
 		// Below half of the lifetime a refresh is due. Refreshing on every wake would only repeat the API write.
 		if unchanged && refresh.rec.ExpiresAt != nil && refresh.rec.ExpiresAt.Sub(now)*2 > spec.TTL {
 			p.Status, p.ActionID, p.ExpiresAt = behaviorStatusAlreadyActive, refresh.rec.ID, refresh.rec.ExpiresAt
@@ -324,7 +324,7 @@ func (s *AutoDefenseService) deployBehaviorRule(
 	}
 	res, err := s.hotDeployCtrl.DeployWAFRule(ctx, req)
 	p.Status, p.ActionID, p.ExpiresAt = normalizeDefenseStatus(res.Status), res.ActionID, res.ExpiresAt
-	p.RuleID = firstNonEmpty(res.RuleID, p.RuleID)
+	p.RuleID, p.Expression = firstNonEmpty(res.RuleID, p.RuleID), firstNonEmpty(res.Expression, p.Expression)
 	if err != nil || res.RefusalReason != "" {
 		p.Reason = core.SanitizeUntrustedText(firstNonEmpty(res.RefusalReason, res.Error, errText(err)), 240)
 	}

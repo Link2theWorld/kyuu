@@ -1140,6 +1140,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			Chat:              chat,
 			FirstAudit:        func() string { return firstAudit.Load().(string) },
 			Coverage:          resultStore{st, cfg}.Coverage,
+			OnUse:             noteConsoleUse(ctx, st, g.nowUTC),
 			ZeroTrustEvaluator: func(eval core.EvalContext, fs []core.Finding) core.ZeroTrustScore {
 				return ztv2.EvaluateAllLaws(ctx, eval, fs)
 			},

@@ -2,10 +2,12 @@ package containment
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,9 +18,9 @@ import (
 	"time"
 )
 
-// A fakeServer is a server for tests of kyuu-enforce.sh. The test binary stands in for nft, iptables, ip6tables, sshd
-// and date when it is called by one of these names. The rules are in a file. A transaction of nft takes effect as a
-// whole or not at all, and the lists have the form of nft 1.0.9 and iptables 1.8.10.
+// A fakeServer is a server for tests of kyuu-enforce.sh. The test binary stands in for nft, iptables, ip6tables, sshd and
+// the others in fakeTools when it is called by one of these names. The rules are in a file. A transaction of nft takes
+// effect as a whole or not at all, and the lists have the form of nft 1.0.9 and iptables 1.8.10.
 type fakeServer struct {
 	dir   string
 	shell string
@@ -30,7 +32,7 @@ type fakeServer struct {
 
 var fakeTools = map[string]func(fw *fakeFirewall, args []string) error{
 	"nft": fakeNFT, "iptables": fakeIPTables, "ip6tables": fakeIPTables, "iptables-restore": fakeRestore,
-	"ip6tables-restore": fakeRestore, "sshd": fakeSSHD, "date": fakeDate,
+	"ip6tables-restore": fakeRestore, "sshd": fakeSSHD, "date": fakeDate, "ss": fakeSS, "journalctl": fakeJournal, "timeout": fakeTimeout,
 }
 
 func TestMain(m *testing.M) {
@@ -77,9 +79,23 @@ type fakeFirewall struct {
 	Tables map[string]*fakeTable
 	// Chains are the iptables chains by tool.
 	Chains map[string][]*fakeChain
+	Logins []fakeLogin
 
 	tool string
 }
+
+// fakeLogin is a connection to sshd. By is how the login was made, or nothing when there was none.
+type fakeLogin struct {
+	Peer, Account, By string
+	At                int64
+	Open              bool
+	// To is the local address, or that of sshd when it is not set.
+	To string
+	// Title is that of its process, or the one of a login when it is not set.
+	Title string
+}
+
+func (l fakeLogin) port(i int) int { return 50000 + i }
 
 type fakeTable struct {
 	Sets   []*fakeSet
@@ -120,6 +136,46 @@ func fakeSSHD(fw *fakeFirewall, _ []string) error {
 		fmt.Println("port", p)
 	}
 	return nil
+}
+
+// fakeSS prints open connections as ss -Htnp does.
+func fakeSS(fw *fakeFirewall, args []string) error {
+	if strings.Join(args, " ") != "-Htnp state established" {
+		return fmt.Errorf("ss: %q", args)
+	}
+	fmt.Println("0      0        192.0.2.10:443     203.0.113.90:41000 users:((\"nginx\",pid=90,fd=4))")
+	for i, l := range fw.Logins {
+		if l.Open {
+			fmt.Printf("0      0      %s %s users:((\"sshd\",pid=%d,fd=4),(\"sshd\",pid=%d,fd=4))\n", cmp.Or(l.To, "192.0.2.10:22"),
+				net.JoinHostPort(l.Peer, strconv.Itoa(l.port(i))), 1000+i, 2000+i)
+		}
+	}
+	return nil
+}
+
+// fakeJournal prints the log of sshd as journalctl -r -o short-unix does.
+func fakeJournal(fw *fakeFirewall, args []string) error {
+	i := slices.Index(args, "--since")
+	if i < 0 || !slices.Contains(args, "_UID=0") || !slices.Contains(args, "_COMM=sshd-session") {
+		return fmt.Errorf("journalctl: %q", args)
+	}
+	since, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(args[i+1], "-"), "s"), 10, 64)
+	if err != nil {
+		return err
+	}
+	for i, l := range slices.Backward(fw.Logins) {
+		if l.By != "" && fw.Now-l.At <= since {
+			fmt.Printf("%d.000000 web sshd[%d]: Connection from %s port %d on 192.0.2.10 port 22 rdomain \"\"\n", l.At, 1000+i, l.Peer, l.port(i))
+			fmt.Printf("%d.000000 web sshd[%d]: Accepted %s for %s from %s port %d ssh2: ED25519 SHA256:abc\n", l.At, 1000+i, l.By, l.Account, l.Peer, l.port(i))
+		}
+	}
+	return nil
+}
+
+func fakeTimeout(_ *fakeFirewall, args []string) error {
+	cmd := exec.Command(args[1], args[2:]...)
+	cmd.Stdout = os.Stdout
+	return cmd.Run()
 }
 
 func fakeDate(fw *fakeFirewall, args []string) error {
@@ -415,7 +471,7 @@ func newFakeServer(t *testing.T, shell string, docker bool, tools ...string) *fa
 		t.Fatal(err)
 	}
 	fw := &fakeFirewall{Now: 1766563200, SSH: []int{22}, Chains: make(map[string][]*fakeChain)}
-	for _, tool := range append([]string{"sshd", "date"}, tools...) {
+	for _, tool := range append([]string{"sshd", "date", "ss", "journalctl", "timeout"}, tools...) {
 		if err := os.Symlink(self, filepath.Join(s.dir, tool)); err != nil {
 			t.Fatal(err)
 		}
@@ -460,6 +516,26 @@ func (s *fakeServer) firewall(t *testing.T) *fakeFirewall {
 	var now fakeFirewall
 	s.edit(t, func(fw *fakeFirewall) { now = *fw })
 	return &now
+}
+
+// login adds connections to sshd, and their processes.
+func (s *fakeServer) login(t *testing.T, logins ...fakeLogin) {
+	t.Helper()
+	s.edit(t, func(fw *fakeFirewall) {
+		for _, l := range logins {
+			i := len(fw.Logins)
+			fw.Logins = append(fw.Logins, l)
+			for pid, title := range map[int]string{1000 + i: "sshd: " + l.Account + " [priv]", 2000 + i: cmp.Or(l.Title, "sshd: "+l.Account+"@pts/0")} {
+				dir := filepath.Join(s.dir, "proc", strconv.Itoa(pid))
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte(title+"\x00\x00\x00\x00"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	})
 }
 
 // rules returns the text of the rules in an nftables chain "inet kyuu prerouting" or an iptables chain "iptables INPUT".

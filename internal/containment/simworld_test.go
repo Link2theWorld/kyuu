@@ -46,6 +46,15 @@ type simServer struct {
 	last  map[EnforceOp]EnforceRequest
 	// unlimited counts the requests without a time limit.
 	unlimited int
+	// logins are the SSH logins there. oldScript has not learned to tell them.
+	logins    []simLogin
+	oldScript bool
+}
+
+type simLogin struct {
+	addr, how, account string
+	at                 time.Time
+	open               bool
 }
 
 // simRules are the rules of one action in the kernel.
@@ -185,6 +194,19 @@ func (w *simWorld) answer(target string, s *simServer, req EnforceRequest, clock
 	case EnforceOff:
 		s.rules = make(map[string]*simRules)
 	default:
+		if req.Op == EnforceLogins {
+			if s.oldScript {
+				rc.Status, rc.Error = "error", "invalid_op"
+				return rc, rc.failure(target, req.Op)
+			}
+			rc.LoginsRead.Open, rc.LoginsRead.Log = true, true
+			for _, l := range s.logins {
+				ago := w.now.Sub(l.at)
+				if l.open || l.how == core.OwnerByKey && ago <= req.Since {
+					rc.Logins = append(rc.Logins, HostLogin{Addr: netip.MustParseAddr(l.addr), How: l.how, Account: l.account, Ago: ago, Open: l.open})
+				}
+			}
+		}
 		rc.Active = make(map[string]int)
 		for _, id := range slices.Sorted(maps.Keys(s.rules)) {
 			r := s.rules[id]
@@ -280,6 +302,26 @@ func (m *mortal) EnforcementState(ctx context.Context, key string) (string, erro
 func (m *mortal) SetEnforcementState(ctx context.Context, key, value string) error {
 	m.live()
 	return m.store.SetEnforcementState(ctx, key, value)
+}
+
+func (m *mortal) Owners(ctx context.Context) ([]core.Owner, error) {
+	m.live()
+	return m.store.Owners(ctx)
+}
+
+func (m *mortal) SeeOwner(ctx context.Context, o core.Owner) error {
+	m.live()
+	return m.store.SeeOwner(ctx, o)
+}
+
+func (m *mortal) PutOwner(ctx context.Context, o core.Owner) error {
+	m.live()
+	return m.store.PutOwner(ctx, o)
+}
+
+func (m *mortal) ForgetOwners(ctx context.Context, before time.Time) error {
+	m.live()
+	return m.store.ForgetOwners(ctx, before)
 }
 
 // reboot takes all rules away, as does `nft flush ruleset`.

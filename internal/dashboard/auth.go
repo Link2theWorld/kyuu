@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 )
@@ -71,30 +72,29 @@ func constantTimeTokenEqual(candidate, expected string) bool {
 // isDirectLoopbackRequest reports whether r originated directly from a loopback IP (127.0.0.1 / ::1)
 // AND carries zero reverse-proxy forwarding headers (preventing X-Forwarded-For loopback bypass).
 func isDirectLoopbackRequest(r *http.Request) bool {
+	return directAddr(r).IsLoopback()
+}
+
+// directAddr returns the address that r came from, or none when it carries the header of a proxy. What such a header says
+// about the client is not used, because a client can send it too.
+func directAddr(r *http.Request) netip.Addr {
 	if r == nil {
-		return false
+		return netip.Addr{}
 	}
 	for _, proxyHdr := range []string{"X-Forwarded-For", "X-Real-IP", "Forwarded", "CF-Connecting-IP"} {
 		if strings.TrimSpace(r.Header.Get(proxyHdr)) != "" {
-			return false
+			return netip.Addr{}
 		}
 	}
-
-	rawAddr := strings.TrimSpace(r.RemoteAddr)
-	if rawAddr == "" {
-		return false
+	host := strings.TrimSpace(r.RemoteAddr)
+	if parsed, _, err := net.SplitHostPort(host); err == nil {
+		host = parsed
 	}
-	host := rawAddr
-	if parsedHost, _, err := net.SplitHostPort(rawAddr); err == nil {
-		host = parsedHost
-	} else {
-		host = strings.Trim(host, "[]")
+	addr, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	if err != nil {
+		return netip.Addr{}
 	}
-	if idx := strings.IndexByte(host, '%'); idx > 0 {
-		host = host[:idx]
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	return addr.Unmap().WithZone("")
 }
 
 // extractRequestCredential extracts a candidate bearer token or session cookie value from r.

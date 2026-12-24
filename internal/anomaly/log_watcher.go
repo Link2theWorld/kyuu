@@ -73,7 +73,16 @@ type LogTailWatcherConfig struct {
 	Correlator     *MultiStageCorrelator
 	Clock          func() time.Time
 	OnAnomaly      func(context.Context, AnomalyEvent)
-	OnUnread       func(LogError) // Run found that it cannot read a log; not repeated until it could read it again
+	OnKeyLogin     func(context.Context, KeyLogin) // called before the anomalies of the same log
+	OnUnread       func(LogError)                  // Run found that it cannot read a log; not repeated until it could read it again
+}
+
+// KeyLogin is an SSH login with a key, which nobody gets by guessing.
+type KeyLogin struct {
+	IP      string
+	Account string
+	Host    string // the computer that logged it, see MetaLogHost
+	At      time.Time
 }
 
 type tailFileState struct {
@@ -95,6 +104,7 @@ type LogTailWatcher struct {
 	targetID     string
 	clock        func() time.Time
 	onAnomaly    func(context.Context, AnomalyEvent)
+	onKeyLogin   func(context.Context, KeyLogin)
 	onUnread     func(LogError)
 	correlator   *MultiStageCorrelator
 	httpDetector *tarpit.CadenceDetector
@@ -104,6 +114,7 @@ type LogTailWatcher struct {
 	sshLRU     *list.List
 	sshSources map[string]*sshSourceWindow
 	sshSalt    [16]byte
+	keyLogins  []KeyLogin // not handed on yet
 }
 
 // NewLogTailWatcher validates paths and creates a read-only production log tailer.
@@ -148,6 +159,7 @@ func NewLogTailWatcher(cfg LogTailWatcherConfig) (*LogTailWatcher, error) {
 		targetID:     core.SanitizeUntrustedText(strings.TrimSpace(cfg.TargetID), 128),
 		clock:        clk,
 		onAnomaly:    cfg.OnAnomaly,
+		onKeyLogin:   cfg.OnKeyLogin,
 		onUnread:     cfg.OnUnread,
 		correlator:   corr,
 		httpDetector: tarpit.NewCadenceDetector(tarpit.DetectorConfig{ProductionAccessLogMode: true}),
@@ -262,6 +274,13 @@ func (w *LogTailWatcher) Run(ctx context.Context) error {
 
 func (w *LogTailWatcher) pollFile(ctx context.Context, st *tailFileState) (int, bool, error) {
 	batch, advanced, err := w.readFileEvents(ctx, st)
+	w.mu.Lock()
+	logins := w.keyLogins
+	w.keyLogins = nil
+	w.mu.Unlock()
+	for _, l := range logins {
+		w.onKeyLogin(ctx, l)
+	}
 	if w.onAnomaly != nil {
 		for _, ev := range batch {
 			if ctx.Err() != nil {
@@ -568,8 +587,17 @@ func (w *LogTailWatcher) processSSHLineLocked(line string) (AnomalyEvent, bool) 
 	if !ok {
 		return AnomalyEvent{}, false
 	}
+	host := core.SanitizeUntrustedText(rec.host, 128)
+	if w.onKeyLogin != nil && rec.kind == sshKindAccepted && sshKeyMethod(rec.method) {
+		// A line that is read as it is written tells the time better than its text, which has no zone in most logs.
+		at := w.clock().UTC()
+		if !w.startAtEnd && rec.ts.Before(at) {
+			at = rec.ts
+		}
+		w.keyLogins = append(w.keyLogins, KeyLogin{IP: rec.ip, Account: sanitizeSSHAccount(rec.user), Host: host, At: at})
+	}
 	ev, ok := w.processSSHRecordLocked(rec)
-	if host := core.SanitizeUntrustedText(rec.host, 128); ok && host != "" {
+	if ok && host != "" {
 		ev.Metadata[MetaLogHost] = host
 	}
 	return ev, ok

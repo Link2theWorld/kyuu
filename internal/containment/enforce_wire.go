@@ -42,6 +42,7 @@ const (
 	EnforceRenew    EnforceOp = "renew"
 	EnforceList     EnforceOp = "list"
 	EnforceInspect  EnforceOp = "inspect"
+	EnforceLogins   EnforceOp = "logins" // a list, with the SSH logins on the host
 	EnforceOff      EnforceOp = "off"
 )
 
@@ -69,12 +70,14 @@ type EnforceRequest struct {
 	Burst      int
 	Allow      []string
 	Src        string
-	// Owners are addresses of the owner inside Src. What they have open goes on.
+	// Owners are addresses and networks of the owner inside Src. What they have open goes on.
 	Owners   []string
 	Domains  []string
 	Suffixes []string
 	Except   []string
 	Expires  time.Time
+	// Since is how far back the logins go.
+	Since time.Duration
 }
 
 // Validate mirrors the checks of kyuu-enforce.sh.
@@ -86,6 +89,11 @@ func (r EnforceRequest) Validate() error {
 	}
 	switch r.Op {
 	case EnforceList, EnforceInspect, EnforceOff:
+		return nil
+	case EnforceLogins:
+		if r.Since < time.Second || r.Since > ownerFor {
+			return invalidf("logins of the last %s were asked for, at most %s are kept", r.Since, ownerFor)
+		}
 		return nil
 	case EnforceRollback:
 		if !ValidEnforceID(r.ID) {
@@ -138,8 +146,8 @@ func (r EnforceRequest) Validate() error {
 			return invalidf("too many owner addresses")
 		}
 		for _, o := range r.Owners {
-			if a, err := netip.ParseAddr(o); err != nil || a.Zone() != "" {
-				return invalidf("owner %q must be an address", o)
+			if _, err := core.ParseAddrOrPrefix(o); err != nil {
+				return invalidf("owner %q must be an address or a network", o)
 			}
 		}
 	case ActionBlockOOBEgress:
@@ -182,6 +190,9 @@ func (r EnforceRequest) Render(now time.Time) (string, error) {
 	}
 	if r.ID != "" {
 		b.WriteString("id=" + r.ID + "\n")
+	}
+	if r.Op == EnforceLogins {
+		b.WriteString("since=" + strconv.FormatInt(int64(r.Since/time.Second), 10) + "\n")
 	}
 	if r.Op == EnforceApply || r.Op == EnforceRenew {
 		b.WriteString("kind=" + string(r.Kind) + "\n")
@@ -250,6 +261,36 @@ type HostAction struct {
 	Rules   int    `json:"rules"`
 }
 
+// HostLogin is an SSH login on a host that is open now, or that was made with a key.
+type HostLogin struct {
+	Addr    netip.Addr
+	How     string // core.OwnerByKey, core.OwnerByPassword, or core.OwnerByLogin when nobody knows
+	Account string
+	Ago     time.Duration // since the login; meaningless with core.OwnerByLogin
+	Open    bool
+}
+
+// parseHostLogin reads address, way, account, seconds since the login, and "open" or "over".
+func parseHostLogin(raw string) (HostLogin, bool) {
+	f := strings.Split(raw, ",")
+	if len(f) != 5 {
+		return HostLogin{}, false
+	}
+	addr, err := netip.ParseAddr(f[0])
+	addr = addr.Unmap()
+	l := HostLogin{Addr: addr, Account: f[2], Open: f[4] == "open"}
+	secs, serr := strconv.ParseInt(f[3], 10, 32)
+	switch {
+	case err != nil || !addr.IsGlobalUnicast() || addr.Zone() != "":
+		return HostLogin{}, false
+	case serr != nil || f[1] != core.OwnerByKey && f[1] != core.OwnerByPassword:
+		l.How = core.OwnerByLogin
+	default:
+		l.How, l.Ago = f[1], time.Duration(secs)*time.Second
+	}
+	return l, l.Open || l.How == core.OwnerByKey
+}
+
 // EnforceReceipt is the parsed answer of kyuu-enforce.
 type EnforceReceipt struct {
 	Op           string                 `json:"op"`
@@ -265,7 +306,10 @@ type EnforceReceipt struct {
 	Actions      []HostAction           `json:"actions,omitempty"`
 	InspectRules []EnforceInspectedRule `json:"inspect_rules,omitempty"`
 	// Left are the rules that an undo or an off could not remove: backend, place, number of rules.
-	Left []string `json:"left,omitempty"`
+	Left   []string    `json:"left,omitempty"`
+	Logins []HostLogin `json:"-"`
+	// LoginsRead tells what the host could say about its logins: which are open, and which there were.
+	LoginsRead struct{ Open, Log bool } `json:"-"`
 }
 
 // OK reports whether the receipt carries status=ok.
@@ -274,6 +318,7 @@ func (r EnforceReceipt) OK() bool { return r.Status == "ok" }
 var (
 	receiptValuePattern     = regexp.MustCompile(`^[A-Za-z0-9_.,:-]{0,80}$`)
 	receiptRuleValuePattern = regexp.MustCompile(`^[A-Za-z0-9_.,:/| +!=@{}-]{1,200}$`)
+	receiptLoginPattern     = regexp.MustCompile(`^[A-Za-z0-9_.,:-]{1,120}$`)
 )
 
 // ParseEnforceReceipt parses a receipt, ignoring anything outside the receipt frame.
@@ -314,6 +359,12 @@ func ParseEnforceReceipt(raw string) (EnforceReceipt, error) {
 			}
 			continue
 		}
+		if key == "login" && receiptLoginPattern.MatchString(val) {
+			if l, ok := parseHostLogin(val); ok {
+				rc.Logins = append(rc.Logins, l)
+			}
+			continue
+		}
 		if !receiptValuePattern.MatchString(val) {
 			return EnforceReceipt{}, fmt.Errorf("containment: malformed receipt line")
 		}
@@ -350,6 +401,10 @@ func ParseEnforceReceipt(raw string) (EnforceReceipt, error) {
 			}
 		case "left":
 			rc.Left = append(rc.Left, val)
+		case "open_logins":
+			rc.LoginsRead.Open = val == "yes"
+		case "login_log":
+			rc.LoginsRead.Log = val == "yes" || val == "cut"
 		}
 	}
 	if !in || !done {
@@ -371,9 +426,12 @@ func ParseEnforceReceipt(raw string) (EnforceReceipt, error) {
 	return rc, nil
 }
 
+const oldScript = "the script on the server is of an earlier KYUU, kyuu-target-init.sh --enforce installs the current one"
+
 // enforceErrors puts the refusals of kyuu-enforce.sh into words that a person can act on.
 var enforceErrors = map[string]string{
-	"unknown_key":         "the script on the server is of an earlier KYUU, kyuu-target-init.sh --enforce installs the current one",
+	"unknown_key":         oldScript,
+	"invalid_op":          oldScript,
 	"not_root":            "the script does not run as root",
 	"busy":                "another change of the firewall is not finished",
 	"no_firewall":         "the server has neither nft nor iptables",
@@ -493,7 +551,7 @@ func HostRuleCommands(req EnforceRequest, sshClient string, families []int, dock
 			}
 			blocked, _ := core.ParseAddrOrPrefix(src)
 			for _, o := range req.Owners {
-				if a, err := netip.ParseAddr(o); err != nil || !blocked.Contains(a) {
+				if a, err := core.ParseAddrOrPrefix(o); err != nil || !blocked.Overlaps(a) {
 					continue
 				}
 				for _, p := range places {

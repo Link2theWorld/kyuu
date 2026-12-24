@@ -368,6 +368,8 @@ type EnforcementRecord struct {
 	RuleTTL time.Duration `json:"rule_ttl,omitempty"`
 	// Trial is set for an action that KYUU took by itself on the firewall of a server.
 	Trial *EnforcementTrial `json:"trial,omitempty"`
+	// Owner is set for a block that hits the owner.
+	Owner *Owner `json:"owner,omitempty"`
 	// Undo is set while the action is being ended. Until every channel has confirmed, the action keeps its status.
 	Undo *EnforcementUndo `json:"undo,omitempty"`
 }
@@ -392,7 +394,7 @@ type EnforcementTrial struct {
 	// answer is empty.
 	Before map[string]string `json:"before,omitempty"`
 	After  map[string]string `json:"after,omitempty"`
-	// NotChecked names what KYUU cannot look at on this server: "login", "sites".
+	// NotChecked names what KYUU cannot look at on this server: "login", "sites", "logins" (who is logged in there).
 	NotChecked []string `json:"not_checked,omitempty"`
 	// Result is empty during the trial.
 	Result string `json:"result,omitempty"`
@@ -436,6 +438,7 @@ type EnforcementNotice struct {
 	Reason    string     `json:"reason"`
 	Severity  RiskLevel  `json:"severity,omitempty"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	Owner     *Owner     `json:"owner,omitempty"` // whom the action would hit
 }
 
 // DefaultEnforceSSHUser is the write identity created by kyuu-target-init.sh --enforce.

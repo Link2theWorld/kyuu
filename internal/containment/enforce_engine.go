@@ -37,6 +37,8 @@ const (
 	LedgerEnforcementModeChanged     = "enforcement.mode_changed"
 	LedgerEnforcementUnconfirmed     = "enforcement.unconfirmed"
 	LedgerEnforcementCorrected       = "enforcement.corrected"
+	LedgerOwnerAdded                 = "enforcement.owner_added"
+	LedgerOwnerRemoved               = "enforcement.owner_removed"
 )
 
 // Execution legs of an enforcement action.
@@ -59,7 +61,7 @@ const (
 	EventUnconfirmed = "unconfirmed"
 	// EventCorrected: a check made the server agree with the records.
 	EventCorrected = "corrected"
-	// EventUndone: KYUU took its own action back, because the server got worse during the trial.
+	// EventUndone: KYUU took its own action back, because the server got worse during the trial or it hit the owner.
 	EventUndone = "undone"
 )
 
@@ -84,6 +86,12 @@ type EnforcementStore interface {
 	ListEnforcementRecords(ctx context.Context, f core.EnforcementFilter) ([]core.EnforcementRecord, error)
 	EnforcementState(ctx context.Context, key string) (string, error)
 	SetEnforcementState(ctx context.Context, key, value string) error
+	// Owners lists the addresses of the owner, last seen first, with those that a person removed.
+	Owners(ctx context.Context) ([]core.Owner, error)
+	// SeeOwner records that the owner was seen at an address. It leaves alone what a person decided about it.
+	SeeOwner(ctx context.Context, o core.Owner) error
+	PutOwner(ctx context.Context, o core.Owner) error
+	ForgetOwners(ctx context.Context, before time.Time) error
 }
 
 // EnforcerConfig wires the classifier, persistence, ledger and execution channels.
@@ -486,8 +494,15 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 	rec.Actor = strings.TrimSpace(w.actor)
 	actor := firstNonEmpty(rec.Actor, e.cfg.Actor)
 	rec.Status, rec.ExpiresAt = plannedStatus(mode, d, len(legs) > 0), timePtr(now.Add(ttl))
-	byItself := rec.Actor == "" || isKYUUIdentity(rec.Actor)
-	if byItself && rec.Status == core.EnforcementActive {
+	if c.Kind == ActionBlockSource && rec.Status != core.EnforcementRefused {
+		owners, err := e.Owners(ctx)
+		if err != nil {
+			return nil, err
+		}
+		rec.Owner = ownerIn(owners, c.Block.Source)
+	}
+	byItself := e.byItself(rec.Actor)
+	if byItself && (rec.Status == core.EnforcementActive || rec.Status == core.EnforcementPending && rec.Owner != nil) {
 		why, err := e.asksFirst(ctx, &rec, legs)
 		if err != nil {
 			return nil, err
@@ -949,6 +964,7 @@ func (e *Enforcer) notify(ctx context.Context, rec core.EnforcementRecord, event
 		Reason:    rec.Reason,
 		Severity:  rec.Severity,
 		ExpiresAt: rec.ExpiresAt,
+		Owner:     rec.Owner,
 	})
 }
 

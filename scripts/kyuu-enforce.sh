@@ -14,6 +14,9 @@
 # by itself: in nftables with the timeout of the set f_<action>, in iptables with xt_time --datestop. The request says
 # how many seconds that is, so the clocks of KYUU and of this host need not agree. A change is read back before the
 # receipt says ok. op=off also removes the rules that contain.sh put into INPUT, OUTPUT and FORWARD.
+#
+# op=logins changes nothing. It tells who is logged in over SSH and from where a key was used, so that KYUU does not block
+# the people who run this host.
 
 set -u
 set -f
@@ -25,6 +28,7 @@ export LC_ALL
 RECEIPT_HEADER="KYUU-ENFORCE-RECEIPT/1"
 OP=none
 ID=''
+PROC=/proc
 
 # fail CODE [LINE...]
 fail() {
@@ -43,6 +47,7 @@ fail() {
 if [ "$(id -u)" -ne 0 ]; then
     if [ -n "${KYUU_ENFORCE_TEST_BIN:-}" ]; then
         PATH="$KYUU_ENFORCE_TEST_BIN:$PATH"
+        PROC="$KYUU_ENFORCE_TEST_BIN/proc"
     else
         fail not_root
     fi
@@ -256,7 +261,7 @@ valid_time() {
 
 # ---- request ------------------------------------------------------------------------------------
 
-KIND='' PROTO='' PORT='' SRC='' EXPIRES='' TTL=''
+KIND='' PROTO='' PORT='' SRC='' EXPIRES='' TTL='' SINCE=''
 BACKEND="${KYUU_ENFORCE_BACKEND:-}" RATE='' BURST=''
 ALLOWS='' OWNERS='' DOMAINS='' SUFFIXES='' EXCEPTS=''
 N_ALLOW=0 N_OWNER=0 N_DOMAIN=0 N_EXCEPT=0
@@ -290,7 +295,7 @@ while IFS= read -r line; do
         op)
             once op
             case "$val" in
-                apply | rollback | renew | list | inspect | off) OP=$val ;;
+                apply | rollback | renew | list | inspect | logins | off) OP=$val ;;
                 *) fail invalid_op ;;
             esac
             ;;
@@ -348,7 +353,7 @@ while IFS= read -r line; do
             SRC=$val
             ;;
         owner)
-            parse_prefix "$val" && [ "$P_CIDR" = 0 ] || fail invalid_owner
+            parse_prefix "$val" || fail invalid_owner
             N_OWNER=$((N_OWNER + 1))
             [ "$N_OWNER" -le 32 ] || fail too_many_owners
             OWNERS="$OWNERS $val"
@@ -382,6 +387,14 @@ while IFS= read -r line; do
             [ "${#val}" -le 6 ] && [ "$val" -le 605400 ] || fail invalid_ttl
             TTL=$val
             ;;
+        since)
+            once since
+            case "$val" in
+                '' | *[!0-9]* | 0*) fail invalid_since ;;
+            esac
+            [ "${#val}" -le 7 ] && [ "$val" -le 2592000 ] || fail invalid_since
+            SINCE=$val
+            ;;
         *)
             fail unknown_key
             ;;
@@ -392,6 +405,10 @@ done
 case "$OP" in
     none)
         fail missing_op
+        ;;
+    logins)
+        [ -n "$SINCE" ] || fail missing_since
+        [ -z "$ID$KIND$PROTO$PORT$RATE$BURST$SRC$EXPIRES$TTL$ALLOWS$OWNERS$DOMAINS$SUFFIXES$EXCEPTS" ] || fail unexpected_field
         ;;
     list | inspect | off)
         [ -z "$ID$KIND$PROTO$PORT$RATE$BURST$SRC$EXPIRES$TTL$ALLOWS$OWNERS$DOMAINS$SUFFIXES$EXCEPTS" ] || fail unexpected_field
@@ -447,13 +464,18 @@ if [ -n "${SSH_CLIENT:-}" ]; then
     set --
 fi
 
+# ssh_ports prints the ports of sshd.
+ssh_ports() {
+    echo 22 $SSH_PORT $(sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }')
+}
+
 if [ "$OP" = apply ] || [ "$OP" = renew ]; then
     if [ "$SSH_SET" = 1 ] && [ -z "$SSH_IP" ]; then
         fail ssh_client_unparsed
     fi
     case "$KIND" in
         restrict_service_port | rate_limit_port)
-            for _p in 22 $SSH_PORT $(sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }'); do
+            for _p in $(ssh_ports); do
                 [ "$PORT" != "$_p" ] || fail ssh_port
             done
             ;;
@@ -481,6 +503,88 @@ if [ "$OP" = apply ] || [ "$OP" = renew ]; then
             ;;
     esac
 fi
+
+# ---- SSH logins ---------------------------------------------------------------------------------
+
+# open_logins: address, port and account of every open SSH login. The title of an sshd process ends in ] until somebody
+# has logged in.
+open_logins() {
+    ss -Htnp state established 2>/dev/null | awk -v ports=" $(ssh_ports) " '
+        /"sshd/ {
+            port = $3
+            sub(/.*:/, "", port)
+            if (!index(ports, " " port " ")) next # a connection that a login forwards
+            peer = far = $4
+            sub(/.*:/, "", far)
+            sub(/:[0-9]+$/, "", peer)
+            gsub(/[][]/, "", peer)
+            if (peer ~ /[.]/) sub(/^::ffff:/, "", peer)
+            if (peer ~ /[^0-9a-f.:]/) next
+            while (match($0, /pid=[0-9]+/)) {
+                print peer, far, substr($0, RSTART + 4, RLENGTH - 4)
+                $0 = substr($0, RSTART + RLENGTH)
+            }
+        }' | while read -r _peer _far _pid; do
+        _title=$(tr '\0' ' ' 2>/dev/null <"$PROC/$_pid/cmdline") || continue
+        case "$_title" in
+            *']'*) ;;
+            "sshd: "* | "sshd-session: "*)
+                set -- $_title
+                echo "open $_peer $_far ${2%%@*}"
+                ;;
+        esac
+    done
+}
+
+# logins: the open logins, and those with a key of the last $SINCE seconds, one line for each address, way and account:
+# address, way, account, seconds since the login, open or over. Two lines before that say whether they could be read.
+logins() {
+    command -v ss >/dev/null 2>&1 && _ss=yes || _ss=no
+    {
+        [ "$_ss" = no ] || open_logins
+        # Written by the kernel and not by the sender of a line, _UID and _COMM show that a line is from sshd.
+        timeout 15 journalctl -q -r --no-pager -o short-unix --since "-${SINCE}s" _UID=0 _COMM=sshd _COMM=sshd-session 2>/dev/null </dev/null
+        echo "status $?"
+    } | awk -v now="$(date +%s)" -v remote="$SSH_SET" -v ss="$_ss" '
+        # Whoever has an account on a code host logs in there with a key and this name.
+        function shared(account) { return account ~ /^(git|gitea|gitlab|gogs|forgejo)$/ }
+        function add(line) { if (++lines <= 200) out[lines] = line }
+        function clean(account) {
+            gsub(/[^A-Za-z0-9_.-]/, "_", account)
+            return substr(account, 1, 32)
+        }
+        $1 == "open" {
+            if (!shared($4)) { conn[++n] = $2 " " $3; addr[n] = $2; account[n] = $4 }
+            next
+        }
+        $1 == "status" { status = $2; next }
+        $4 == "Accepted" && $6 == "for" && $8 == "from" && $10 == "port" {
+            read = 1
+            way = $5 ~ /^(publickey|hostbased|gssapi.*)$/ ? "key" : "password"
+            age = int(now - $1)
+            if (age < 0) age = 0
+            if (!(($9 " " $11) in how)) { how[$9 " " $11] = way; since[$9 " " $11] = age }
+            if (way == "key" && !shared($7) && !(($9 " " $7) in seen)) {
+                seen[$9 " " $7] = 1
+                over[++m] = $9 "," way "," clean($7) "," age ",over"
+            }
+        }
+        END {
+            # KYUU has just logged in: a journal without that login is not the one of sshd.
+            log_read = status == 124 ? "cut" : status != 0 || (remote && !read) ? "no" : "yes"
+            print "open_logins=" ss
+            print "login_log=" log_read
+            for (i = 1; i <= n; i++) {
+                c = conn[i]
+                add(addr[i] "," (c in how ? how[c] : "unknown") "," clean(account[i]) "," (c in how ? since[c] : "") ",open")
+            }
+            for (i = 1; i <= m; i++) add(over[i])
+            for (i = 1; i <= lines && i <= 200; i++) print "login=" out[i]
+        }'
+}
+
+# Reading the journal can take a while. No change of the firewall has to wait for it.
+[ "$OP" != logins ] || LOGINS=$(logins)
 
 # ---- firewall -----------------------------------------------------------------------------------
 
@@ -957,7 +1061,7 @@ case "$OP" in
         [ -z "$_left" ] || fail rules_left $_left
         ok "id=$ID" "rules=$_n" "families=$FAMILIES"
         ;;
-    list | inspect)
+    list | inspect | logins)
         _backend=''
         [ "$NFT" = 0 ] || _backend=nftables
         [ -z "$FAMS" ] || _backend="$_backend${_backend:+,}iptables"
@@ -973,6 +1077,7 @@ case "$OP" in
                 printf "rule=%s|%s|%s|%s\n", id, place, substr($0, 1, 120), expiry
             }'
         fi
+        [ "$OP" != logins ] || printf '%s\n' "$LOGINS"
         actions | while read -r _id _state _expiry _n; do
             printf 'active=%s:%s\naction=%s,%s,%s\n' "$_id" "$_n" "$_id" "$_state" "$_expiry"
         done

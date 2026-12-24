@@ -29,8 +29,9 @@ const (
 	lookPause = 2 * time.Second
 
 	// What is looked at, apart from the sites, which go by their URL.
-	lookLogin = "login"
-	lookSites = "sites"
+	lookLogin  = "login"
+	lookSites  = "sites"
+	lookLogins = "logins" // who is logged in there, and from where a key was used
 
 	eventUndone = "undone" // of a notice
 )
@@ -50,13 +51,13 @@ type sight struct {
 	err     error // the server did not answer
 }
 
-// look logs in to the server of an action and requests its sites.
-func (e *Enforcer) look(ctx context.Context, rec core.EnforcementRecord, c Candidate) sight {
+// look logs in to the server of an action, where read asks for the rules, and requests its sites.
+func (e *Enforcer) look(ctx context.Context, rec core.EnforcementRecord, c Candidate, read func(context.Context) (EnforceReceipt, error)) sight {
 	s := sight{answers: make(map[string]string)}
 	var wg sync.WaitGroup
 	if slices.Contains(rec.Channels, LegHost) {
 		wg.Go(func() {
-			rc, err := e.ask(ctx, rec.TargetID, EnforceRequest{Op: EnforceList})
+			rc, err := read(ctx)
 			s.rules, s.err = rc.Actions, err
 		})
 	}
@@ -125,18 +126,41 @@ func worse(before, after map[string]string) string {
 }
 
 // beginTrial looks at the server before the change. Storing what it saw also tells the other parts of KYUU that this one
-// carries out the action.
+// carries out the action. When the action would hit the owner it becomes a request for approval.
 func (e *Enforcer) beginTrial(ctx context.Context, rec *core.EnforcementRecord, c Candidate) error {
-	s := e.look(ctx, *rec, c)
+	ck := e.lastCheck(ctx, rec.TargetID)
+	s := e.look(ctx, *rec, c, func(ctx context.Context) (EnforceReceipt, error) { return e.readServer(ctx, &ck) })
 	if s.err != nil {
 		return s.err
+	}
+	unread := notChecked(*rec, s.answers)
+	if slices.Contains(rec.Channels, LegHost) && ck.LoginsError != "" {
+		unread = append(unread, lookLogins)
+	}
+	if c.Kind == ActionBlockSource {
+		owners, err := e.ownersAt(ctx, ck)
+		if err != nil {
+			return err
+		}
+		if owner := ownerIn(owners, c.Block.Source); owner != nil {
+			if len(rec.Receipts) > 0 && missingReceipt(*rec) == "" {
+				return errors.New("an address of the owner: " + owner.Sign()) // the next check takes back what is in effect
+			}
+			return e.change(ctx, rec, func(r *core.EnforcementRecord) {
+				if r.ExpiresAt != nil {
+					r.RuleTTL = r.ExpiresAt.Sub(r.CreatedAt)
+				}
+				r.Status, r.Verdict, r.Reason, r.Rule, r.Owner = core.EnforcementPending, string(VerdictAsk), reasonOwner, "", owner
+				r.Trial, r.Error, r.ExpiresAt = nil, "", timePtr(e.now().Add(e.cfg.ApprovalTTL))
+			})
+		}
 	}
 	until := e.now().Add(trialLife)
 	if rec.ExpiresAt != nil && rec.ExpiresAt.Before(until) {
 		until = *rec.ExpiresAt
 	}
 	return e.change(ctx, rec, func(r *core.EnforcementRecord) {
-		r.Error, r.Trial = "", &core.EnforcementTrial{Before: s.answers, NotChecked: notChecked(*rec, s.answers)}
+		r.Error, r.Trial = "", &core.EnforcementTrial{Before: s.answers, NotChecked: unread}
 		if slices.Contains(rec.Channels, LegHost) {
 			r.Trial.Until = &until
 		}
@@ -147,8 +171,11 @@ func (e *Enforcer) beginTrial(ctx context.Context, rec *core.EnforcementRecord, 
 func (e *Enforcer) lookAfter(ctx context.Context, rec core.EnforcementRecord, c Candidate) (s sight, why string) {
 	limited, cancel := context.WithTimeout(ctx, lookLimit)
 	defer cancel()
+	list := func(ctx context.Context) (EnforceReceipt, error) {
+		return e.ask(ctx, rec.TargetID, EnforceRequest{Op: EnforceList})
+	}
 	for try := 1; ; try++ {
-		s = e.look(limited, rec, c)
+		s = e.look(limited, rec, c, list)
 		if why = worse(rec.Trial.Before, s.answers); why == "" && s.err == nil || try == lookTries {
 			return s, why
 		}
@@ -162,6 +189,9 @@ func (e *Enforcer) lookAfter(ctx context.Context, rec core.EnforcementRecord, c 
 
 // asksFirst says why a person decides on an action that KYUU would take by itself.
 func (e *Enforcer) asksFirst(ctx context.Context, rec *core.EnforcementRecord, legs []string) (string, error) {
+	if rec.Owner != nil {
+		return reasonOwner, nil
+	}
 	if l := localFirewall(e.cfg.Host, rec.TargetID); l != nil && l.pf() && slices.Contains(legs, LegHost) {
 		return "no_expiry", nil // a rule would stay when KYUU dies
 	}

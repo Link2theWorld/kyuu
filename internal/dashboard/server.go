@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"path"
 	"strings"
 	"time"
@@ -43,6 +44,8 @@ type Config struct {
 	// Coverage says what the last audit read. The default is that of Store, which does not know the servers
 	// in kyuu.yaml that were never audited.
 	Coverage func(context.Context) (core.Coverage, error)
+	// OnUse is called for each request of somebody who signed in, with their address. Behind a proxy it is not known.
+	OnUse func(netip.Addr)
 }
 
 // Server serves the offline embedded Web Console UI, telemetry JSON/SSE API, and opt-in interactive controls.
@@ -126,6 +129,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !s.checkAuthorized(w, r) {
 		s.writeUnauthorized(w, r)
 		return
+	}
+	if addr := directAddr(r); addr.IsValid() && s.cfg.OnUse != nil {
+		s.cfg.OnUse(addr)
 	}
 
 	s.mux.ServeHTTP(w, r)

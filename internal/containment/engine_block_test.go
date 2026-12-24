@@ -81,7 +81,7 @@ func TestEngineLeavesNoBlockBehind(t *testing.T) {
 		}
 		h.wait(24 * time.Hour)
 		s := h.servers["web-1"]
-		s.during = map[EnforceOp]func(){EnforceList: func() { s.refuse = 1 }} // after the rules were read
+		s.during = map[EnforceOp]func(){EnforceLogins: func() { s.refuse = 1 }} // after the rules were read
 		h.minute()
 		if len(s.rules) != 1 {
 			t.Fatalf("%d of 3 blocks are left after one failure", len(s.rules))

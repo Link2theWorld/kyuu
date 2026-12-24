@@ -111,7 +111,7 @@ func RunEnforceList(ctx context.Context, g GlobalOptions, opts EnforceOptions) (
 	if opts.JSON {
 		return recs, writeIndentedJSON(g.stdout(), recs)
 	}
-	_, err = fmt.Fprint(g.stdout(), renderEnforceList(recs)+renderQueuedWAFRules(recs))
+	_, err = fmt.Fprint(g.stdout(), renderEnforceList(recs)+renderQueuedWAFRules(recs)+renderAgainstOwner(recs))
 	return recs, err
 }
 
@@ -154,6 +154,88 @@ func runEnforceRecordOp(ctx context.Context, g GlobalOptions, opts EnforceOption
 		_, _ = fmt.Fprintf(g.stdout(), " %s %s · %s %s · %s\n", verb, rec.ID, rec.Kind, rec.Subject, renderEnforceState(rec))
 	}
 	return &rec, opErr
+}
+
+// RunEnforceOwners lists the addresses that KYUU does not block without a person, those that a person removed marked.
+func RunEnforceOwners(ctx context.Context, g GlobalOptions, opts EnforceOptions) ([]core.Owner, error) {
+	rt, err := openEnforcement(g, opts, false)
+	if err != nil {
+		return nil, err
+	}
+	defer rt.Close()
+	owners, err := rt.enforcer.Owners(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if opts.JSON {
+		return owners, writeIndentedJSON(g.stdout(), append([]core.Owner{}, owners...))
+	}
+	checks, err := rt.enforcer.Checks(ctx)
+	if err != nil {
+		return owners, err
+	}
+	_, err = fmt.Fprint(g.stdout(), renderEnforceOwners(owners, checks))
+	return owners, err
+}
+
+// RunEnforceOwnerChange adds an address of the owner, or removes one that is not theirs. No server is asked, so neither
+// needs the vault.
+func RunEnforceOwnerChange(ctx context.Context, g GlobalOptions, address string, add bool, opts EnforceOptions) (*core.Owner, error) {
+	rt, err := openEnforcement(g, opts, false)
+	if err != nil {
+		return nil, err
+	}
+	defer rt.Close()
+	change, verb := rt.enforcer.RemoveOwner, "Removed"
+	if add {
+		change, verb = rt.enforcer.AddOwner, "Added"
+	}
+	o, err := change(ctx, address, opts.actor())
+	if err != nil {
+		return nil, err
+	}
+	if opts.JSON {
+		return &o, writeIndentedJSON(g.stdout(), o)
+	}
+	_, err = fmt.Fprintf(g.stdout(), " %s %s\n", verb, o.Address)
+	return &o, err
+}
+
+func renderEnforceOwners(owners []core.Owner, checks []containment.ServerCheck) string {
+	var b strings.Builder
+	var removed []string
+	for _, o := range owners {
+		if o.Removed {
+			removed = append(removed, o.Address)
+			continue
+		}
+		fmt.Fprintf(&b, " %s · %s\n", o.Address, core.SanitizeUntrustedText(o.Sign(), 160))
+	}
+	if b.Len() == 0 {
+		b.WriteString(" No addresses of the owner are known\n")
+	}
+	if len(removed) > 0 {
+		fmt.Fprintf(&b, " Removed · %s\n", strings.Join(removed, ", "))
+	}
+	for _, c := range checks {
+		if why := loginsUnread(c); why != "" {
+			fmt.Fprintf(&b, " Logins not read · %s · %s\n", c.Server, why)
+		}
+	}
+	return b.String()
+}
+
+// loginsUnread says why it is not known who logged in to a server.
+func loginsUnread(c containment.ServerCheck) string {
+	why := c.LoginsError
+	switch {
+	case why != "":
+	case c.Error != "":
+		why = c.Error
+	case c.LoginsAt.IsZero():
+		why = "not read yet"
+	}
+	return core.SanitizeUntrustedText(why, 160)
 }
 
 // RunEnforceOff is the emergency stop: observe mode, every active action rolled back, pending approvals
@@ -245,8 +327,11 @@ func renderServerCheck(c containment.ServerCheck) string {
 	if !c.At.IsZero() {
 		s = fmt.Sprintf("records %d · rules %d · differ %d · %s", c.Ledger, c.Rules, c.Differ, formatEnforceTime(&c.At))
 	}
-	if c.Error != "" {
+	switch {
+	case c.Error != "":
 		s = fmt.Sprintf("unknown since %s · %s", formatEnforceTime(&c.Tried), core.SanitizeUntrustedText(c.Error, 160))
+	case c.LoginsError != "":
+		s += " · logins not read: " + core.SanitizeUntrustedText(c.LoginsError, 160)
 	}
 	return s
 }
@@ -266,10 +351,25 @@ func renderEnforceList(recs []core.EnforcementRecord) string {
 	tw := tabwriter.NewWriter(&b, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, " ID\tSTATUS\tKIND\tTARGET\tSUBJECT\tREASON\tEXPIRES")
 	for _, r := range recs {
-		_, _ = fmt.Fprintf(tw, " %s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.ID, r.Status, r.Kind, firstNonEmpty(r.TargetID, "edge"),
+		status := string(r.Status)
+		if r.OnTrial() {
+			status += " (trial)"
+		}
+		_, _ = fmt.Fprintf(tw, " %s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.ID, status, r.Kind, firstNonEmpty(r.TargetID, "edge"),
 			core.SanitizeUntrustedText(r.Subject, 48), r.Reason, formatEnforceTime(r.ExpiresAt))
 	}
 	_ = tw.Flush()
+	return b.String()
+}
+
+// renderAgainstOwner says whom a pending action would hit, for the person who decides on it.
+func renderAgainstOwner(recs []core.EnforcementRecord) string {
+	var b strings.Builder
+	for _, r := range recs {
+		if r.Owner != nil && r.Status == core.EnforcementPending {
+			fmt.Fprintf(&b, " %s · one of your addresses: %s · %s\n", r.ID, r.Owner.Address, core.SanitizeUntrustedText(r.Owner.Sign(), 160))
+		}
+	}
 	return b.String()
 }
 

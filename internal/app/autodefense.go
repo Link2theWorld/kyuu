@@ -636,7 +636,8 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 			OnAnomaly: func(wCtx context.Context, ev anomaly.AnomalyEvent) {
 				_ = svc.SubmitAnomaly(wCtx, ev)
 			},
-			OnUnread: func(e anomaly.LogError) { svc.reportUnread(core.SourceKindLog, e.Path, e.Err) },
+			OnKeyLogin: svc.noteKeyLogin,
+			OnUnread:   func(e anomaly.LogError) { svc.reportUnread(core.SourceKindLog, e.Path, e.Err) },
 		})
 		if err != nil {
 			if ownedRT != nil {
@@ -1206,9 +1207,10 @@ const maxWakeTarpitRows = 256
 
 // wakeInput is what a wake read from its anomaly sources.
 type wakeInput struct {
-	events []anomaly.AnomalyEvent
-	failed []core.SourceFailure
-	unread []core.UnreadPart
+	events    []anomaly.AnomalyEvent
+	keyLogins map[string]anomaly.KeyLogin // the last one from each address
+	failed    []core.SourceFailure
+	unread    []core.UnreadPart
 }
 
 // RunWake evaluates incoming anomalies from a tarpit SQLite snapshot, JSON payload, or CLI flags,
@@ -1385,6 +1387,9 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		return nil, err
 	}
 	defer func() { _ = svc.Stop(context.Background()) }()
+	for _, l := range in.keyLogins {
+		svc.noteKeyLogin(ctx, l)
+	}
 
 	_ = stream.Emit("phase", "mission_execute", "Executing autonomous defense mission", map[string]any{
 		"target":                    svc.resolveWakeTarget(ctx, anomaly.AnomalyEvidenceBundle{Events: events}),
@@ -1440,7 +1445,7 @@ func readTarpitSnapshot(ctx context.Context, path string, limit int) ([]tarpit.T
 
 func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) (wakeInput, error) {
 	now := g.nowUTC()
-	var in wakeInput
+	in := wakeInput{keyLogins: make(map[string]anomaly.KeyLogin)}
 
 	if dbPath := strings.TrimSpace(opts.FromTarpitDB); dbPath != "" {
 		recs, unread, err := readTarpitSnapshot(ctx, dbPath, maxWakeTarpitRows)
@@ -1477,6 +1482,7 @@ func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) (wak
 				}
 				in.events = append(in.events, ev)
 			},
+			OnKeyLogin: func(_ context.Context, l anomaly.KeyLogin) { in.keyLogins[l.IP] = l },
 		})
 		if err != nil {
 			return in, fmt.Errorf("app: initialize log replay watcher: %w", err)

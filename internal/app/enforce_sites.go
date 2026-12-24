@@ -12,6 +12,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/store"
 )
 
 const (
@@ -20,8 +21,15 @@ const (
 	maxSites = 12
 )
 
-// serverSites lists the sites that the last audit saw on a server, by the URL that a visitor uses.
-func (r *enforcementRuntime) serverSites(ctx context.Context, server string) []string {
+// siteCheck requests the sites of a server before and after an automatic action.
+type siteCheck struct {
+	store   *store.Store
+	targets []core.TargetConfig
+	client  *http.Client // nil for one of its own
+}
+
+// sites lists the sites that the last audit saw on a server, by the URL that a visitor uses.
+func (c siteCheck) sites(ctx context.Context, server string) []string {
 	var sites []string
 	add := func(url string) {
 		if !slices.Contains(sites, url) && len(sites) < maxSites {
@@ -29,12 +37,12 @@ func (r *enforcementRuntime) serverSites(ctx context.Context, server string) []s
 		}
 	}
 	of := func(kind string, use func(core.Fact)) {
-		facts, err := r.store.ListFacts(ctx, "", kind)
+		facts, err := c.store.ListFacts(ctx, "", kind)
 		if err != nil {
 			return
 		}
 		for _, f := range facts {
-			if f.TargetID == server || configuredTargetFor(r.cfg.Targets, "", f.TargetID) == server {
+			if f.TargetID == server || configuredTargetFor(c.targets, "", f.TargetID) == server {
 				use(f)
 			}
 		}
@@ -91,12 +99,12 @@ func siteName(raw string) string {
 	return name
 }
 
-// requestSites requests the sites of a server and returns their HTTP status, 0 for no answer. Every request opens a new
+// request requests the sites of a server and returns their HTTP status, 0 for no answer. Every request opens a new
 // connection, because a firewall lets open ones pass.
-func (r *enforcementRuntime) requestSites(ctx context.Context, server string) map[string]int {
+func (c siteCheck) request(ctx context.Context, server string) map[string]int {
 	client := &http.Client{}
-	if r.httpClient != nil {
-		*client = *r.httpClient
+	if c.client != nil {
+		*client = *c.client
 	} else {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		transport.DisableKeepAlives = true
@@ -107,7 +115,7 @@ func (r *enforcementRuntime) requestSites(ctx context.Context, server string) ma
 	client.Timeout = siteTimeout
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-	sites := r.serverSites(ctx, server)
+	sites := c.sites(ctx, server)
 	status := make([]int, len(sites))
 	var wg sync.WaitGroup
 	for i, site := range sites {

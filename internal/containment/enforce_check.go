@@ -37,6 +37,12 @@ type ServerCheck struct {
 	Ledger int       `json:"ledger"` // actions that should be in effect
 	Rules  int       `json:"rules"`  // actions that are
 	Differ int       `json:"differ"` // actions that are in one of both only
+
+	// LoginsAt is when the SSH logins there were last read, LoginsError why they could not be read this time.
+	LoginsAt    time.Time `json:"logins_at,omitzero"`
+	LoginsError string    `json:"logins_error,omitempty"`
+	// LoggedIn are the addresses with a login open at that time that is not known to have used a key.
+	LoggedIn []core.Owner `json:"logged_in,omitempty"`
 }
 
 // Checks returns the last check of every server with a write channel. A server that was never read has no At.
@@ -118,7 +124,13 @@ func (e *Enforcer) check(ctx context.Context, server string) (rep EnforcementRep
 func (e *Enforcer) checkOnce(ctx context.Context, ck *ServerCheck, fixed map[string]bool, rep *EnforcementReport) bool {
 	limited, cancel := context.WithTimeout(ctx, checkLimit)
 	defer cancel()
-	rc, err := e.ask(limited, ck.Server, EnforceRequest{Op: EnforceList})
+	var rc EnforceReceipt
+	var err error
+	if len(fixed) == 0 {
+		rc, err = e.readServer(limited, ck)
+	} else {
+		rc, err = e.ask(limited, ck.Server, EnforceRequest{Op: EnforceList})
+	}
 	var recs []core.EnforcementRecord
 	if err == nil {
 		// The rules come first: an action is stored before its rules are sent, so rules without a record are not new.
@@ -128,11 +140,15 @@ func (e *Enforcer) checkOnce(ctx context.Context, ck *ServerCheck, fixed map[str
 	if err == nil {
 		mode, err = e.EffectiveMode(limited)
 	}
+	var owners []core.Owner
+	if err == nil {
+		owners, err = e.ownersAt(limited, *ck)
+	}
 	if err != nil {
 		ck.Error = err.Error()
 		return false
 	}
-	fixes := e.compare(ck, rc, recs, mode)
+	fixes := e.compare(ck, rc, recs, mode, owners)
 	for _, f := range fixes {
 		if fixed[f.id] {
 			ck.Error = f.id + ": the rules do not stay as they were put"
@@ -165,7 +181,7 @@ type fix struct {
 }
 
 // compare counts what the records and the server have, and returns what has to be done about the difference.
-func (e *Enforcer) compare(ck *ServerCheck, rc EnforceReceipt, recs []core.EnforcementRecord, mode Mode) []fix {
+func (e *Enforcer) compare(ck *ServerCheck, rc EnforceReceipt, recs []core.EnforcementRecord, mode Mode, owners []core.Owner) []fix {
 	now := e.now()
 	ck.At, ck.Ledger, ck.Rules, ck.Differ = now, 0, 0, 0
 	rules := make(map[string]HostAction, len(rc.Actions))
@@ -191,14 +207,18 @@ func (e *Enforcer) compare(ck *ServerCheck, rc EnforceReceipt, recs []core.Enfor
 		holds := a.State == RulesInEffect || a.State == RulesOld
 		// Rules with another expiry are of an earlier request: the one that extends them did not arrive.
 		over := a.State == RulesEnded && a.Expires == expiryOf(rec)
-		wanted := rec.Undo == nil && !ended(rec, now) && !over
+		undo := rec.Undo
+		if undo == nil {
+			undo = e.hitsOwner(rec, owners)
+		}
+		wanted := undo == nil && !ended(rec, now) && !over
 		if wanted {
 			ck.Ledger++
 		}
 		if wanted != holds {
 			ck.Differ++
 		}
-		if run := e.fixFor(rec, a, wanted, holds, mode); run != nil {
+		if run := e.fixFor(rec, a, wanted, holds, mode, undo, owners); run != nil {
 			fixes = append(fixes, fix{rec.ID, rec.OnTrial(), run})
 		}
 	}
@@ -223,7 +243,8 @@ func expiryOf(rec core.EnforcementRecord) string {
 	return ""
 }
 
-func (e *Enforcer) fixFor(rec core.EnforcementRecord, a HostAction, wanted, holds bool, mode Mode) func(context.Context) (string, core.EnforcementRecord, error) {
+// fixFor returns what makes the server and an action agree, nil when they do. undo is why the action ends before its time.
+func (e *Enforcer) fixFor(rec core.EnforcementRecord, a HostAction, wanted, holds bool, mode Mode, undo *core.EnforcementUndo, owners []core.Owner) func(context.Context) (string, core.EnforcementRecord, error) {
 	finish := func(undo core.EnforcementUndo) func(context.Context) (string, core.EnforcementRecord, error) {
 		return func(ctx context.Context) (string, core.EnforcementRecord, error) {
 			var host func() error
@@ -237,16 +258,15 @@ func (e *Enforcer) fixFor(rec core.EnforcementRecord, a HostAction, wanted, hold
 			return string(rec.Status), rec, err
 		}
 	}
-	undo := e.expiry()
+	over, was := e.expiry(), firstNonEmpty(a.State, "missing")
 	switch {
+	case undo != nil:
+		return finish(*undo)
 	case !wanted:
 		if rec.OnTrial() && !ended(rec, e.now()) {
-			undo.Error = stoppedHalfWay
+			over.Error = stoppedHalfWay
 		}
-		if rec.Undo != nil {
-			undo = *rec.Undo
-		}
-		return finish(undo)
+		return finish(over)
 	case rec.OnTrial() && rec.Trial.Until == nil && adds(mode):
 		return func(ctx context.Context) (string, core.EnforcementRecord, error) {
 			c, err := DecodeCandidate(rec)
@@ -257,26 +277,32 @@ func (e *Enforcer) fixFor(rec core.EnforcementRecord, a HostAction, wanted, hold
 			return ev, rec, err
 		}
 	case rec.OnTrial():
-		undo.Error = stoppedHalfWay
-		return finish(undo)
+		over.Error = stoppedHalfWay
+		return finish(over)
 	case a.State == "" && !adds(mode):
-		undo.Why, undo.Error = "vanished", "its rules were gone from the server, and mode "+string(mode)+" puts none back"
-		return finish(undo)
+		over.Why, over.Error = "vanished", "its rules were gone from the server, and mode "+string(mode)+" puts none back"
+		return finish(over)
 	case a.State == RulesInEffect && a.Expires == expiryOf(rec):
-		if e.unfinished(rec) {
+		switch {
+		case e.unfinished(rec):
 			return finish(e.halfWay())
-		}
-		if rec.Status == core.EnforcementActive && rec.Error == "" || missingReceipt(rec) != "" {
+		case missingReceipt(rec) != "":
+			return nil
+		case rec.Status != core.EnforcementActive || rec.Error != "":
+			return func(ctx context.Context) (string, core.EnforcementRecord, error) {
+				return e.confirm(ctx, rec, map[string]string{"host.rules": strconv.Itoa(a.Rules)}, "")
+			}
+		case !adds(mode) || e.spares(rec, owners):
 			return nil
 		}
-		return func(ctx context.Context) (string, core.EnforcementRecord, error) {
-			return e.confirm(ctx, rec, map[string]string{"host.rules": strconv.Itoa(a.Rules)}, "")
-		}
+		was = "without an address of the owner"
 	case !adds(mode):
 		return nil
+	case a.State == RulesInEffect:
+		was = "expires " + a.Expires
 	}
 	return func(ctx context.Context) (string, core.EnforcementRecord, error) {
-		return e.restore(ctx, rec, a, holds)
+		return e.restore(ctx, rec, was, holds)
 	}
 }
 
@@ -306,15 +332,12 @@ func (e *Enforcer) underWay(rec core.EnforcementRecord) bool {
 	return rec.Error == "" && e.now().Sub(rec.UpdatedAt).Abs() < crashedAfter
 }
 
-// restore puts the rules of an open action on its server again.
-func (e *Enforcer) restore(ctx context.Context, rec core.EnforcementRecord, a HostAction, holds bool) (string, core.EnforcementRecord, error) {
+// restore puts the rules of an open action on its server again. was says what was wrong with those that are there, and
+// holds whether they do what they should all the same.
+func (e *Enforcer) restore(ctx context.Context, rec core.EnforcementRecord, was string, holds bool) (string, core.EnforcementRecord, error) {
 	c, err := DecodeCandidate(rec)
 	if err != nil {
 		return "", rec, err
-	}
-	was := firstNonEmpty(a.State, "missing")
-	if a.State == RulesInEffect {
-		was = "expires " + a.Expires
 	}
 	if !holds {
 		// Before the request, so that nothing is added when the records cannot be written.
@@ -415,19 +438,32 @@ func (e *Enforcer) ExpireDue(ctx context.Context) (EnforcementReport, error) {
 	if err != nil {
 		return rep, err
 	}
+	if err := e.cfg.Store.ForgetOwners(ctx, now.Add(-ownerFor)); err != nil {
+		rep.Errors = append(rep.Errors, err.Error())
+	}
+	owners, err := e.Owners(ctx)
+	if err != nil {
+		rep.Errors = append(rep.Errors, err.Error())
+	}
 	servers := make(map[string]bool)
-	due := func(last ServerCheck) bool { return now.Before(last.Tried) || now.Sub(last.Tried) >= checkEvery }
+	since := func(last ServerCheck) time.Duration {
+		if now.Before(last.Tried) {
+			return loginsEvery // the clock was changed
+		}
+		return now.Sub(last.Tried)
+	}
+	due := func(last ServerCheck) bool { return since(last) >= checkEvery }
 	for _, s := range e.hostServers(recs) {
 		last := e.lastCheck(ctx, s)
 		_, known := e.checked.Load(s)
-		servers[s] = due(last) && (!known || last.Error != "" || last.Rules > 0 || last.Differ > 0)
+		servers[s] = due(last) && (!known || last.Error != "" || last.Rules > 0 || last.Differ > 0 || since(last) >= loginsEvery)
 	}
 	var elsewhere []core.EnforcementRecord
 	for _, rec := range recs {
-		over := ended(rec, now)
+		over, undone := ended(rec, now), rec.Open() && (rec.Undo != nil || e.hitsOwner(rec, owners) != nil)
 		switch {
 		case rec.Kind == string(ActionWAFRule):
-			if rec.Open() && rec.Undo != nil {
+			if undone {
 				elsewhere = append(elsewhere, rec)
 			}
 		case rec.Status == core.EnforcementPending:
@@ -442,7 +478,7 @@ func (e *Enforcer) ExpireDue(ctx context.Context) (EnforcementReport, error) {
 			if last := e.lastCheck(ctx, rec.TargetID); due(last) || over && rec.ExpiresAt.After(last.Tried) {
 				servers[rec.TargetID] = true
 			}
-		case over || rec.Undo != nil || e.unfinished(rec):
+		case over || undone || e.unfinished(rec):
 			elsewhere = append(elsewhere, rec)
 		}
 	}
@@ -454,7 +490,7 @@ func (e *Enforcer) ExpireDue(ctx context.Context) (EnforcementReport, error) {
 			wg.Go(func() { reports[i] = e.check(ctx, name) })
 		}
 	}
-	wg.Go(func() { reports[len(names)] = e.finishElsewhere(ctx, elsewhere) })
+	wg.Go(func() { reports[len(names)] = e.finishElsewhere(ctx, elsewhere, owners) })
 	wg.Wait()
 	for _, r := range reports {
 		rep.Outcomes = append(rep.Outcomes, r.Outcomes...)
@@ -472,15 +508,22 @@ func (e *Enforcer) ExpireDue(ctx context.Context) (EnforcementReport, error) {
 }
 
 // finishElsewhere ends actions that are over and have no rules on a server that can be read.
-func (e *Enforcer) finishElsewhere(ctx context.Context, recs []core.EnforcementRecord) (rep EnforcementReport) {
+func (e *Enforcer) finishElsewhere(ctx context.Context, recs []core.EnforcementRecord, owners []core.Owner) (rep EnforcementReport) {
 	for _, rec := range recs {
-		before := rec.Error
+		before, undone := rec.Error, rec.Undo
+		if undone == nil {
+			undone = e.hitsOwner(rec, owners)
+		}
 		if rec.Kind == string(ActionWAFRule) {
-			next, err := e.rollbackWAF(ctx, rec, rec.Undo.Actor, rec.Undo.Why)
+			next, err := e.rollbackWAF(ctx, rec, undone.Actor, undone.Why)
 			if err != nil {
 				rep.Errors = append(rep.Errors, rec.ID+": "+err.Error())
-			} else {
-				rep.Outcomes = append(rep.Outcomes, EnforcementOutcome{Event: string(next.Status), Record: next})
+				continue
+			}
+			rep.Outcomes = append(rep.Outcomes, EnforcementOutcome{Event: string(next.Status), Record: next})
+			if undone.Why == undoOwner {
+				next.Reason = undone.Error
+				e.notify(ctx, next, eventUndone)
 			}
 			continue
 		}
@@ -492,8 +535,8 @@ func (e *Enforcer) finishElsewhere(ctx context.Context, recs []core.EnforcementR
 		case !ended(rec, e.now()):
 			undo = e.halfWay()
 		}
-		if rec.Undo != nil {
-			undo = *rec.Undo
+		if undone != nil {
+			undo = *undone
 		}
 		if err := e.end(ctx, &rec, undo, host); err != nil && rec.Error != before {
 			rep.Errors = append(rep.Errors, err.Error())
@@ -510,7 +553,7 @@ func (e *Enforcer) rollbackWAF(ctx context.Context, rec core.EnforcementRecord, 
 		return rec, errWAFRulesUnavailable(rec.ID)
 	}
 	out, err := e.cfg.WAFRules.RollbackWAFRule(ctx, rec.ID, actor, why)
-	if rec.Undo != nil && errors.Is(err, ErrEnforcementNotActive) && !out.Open() {
+	if why != "manual" && errors.Is(err, ErrEnforcementNotActive) && !out.Open() {
 		err = nil // the rule was never written
 	}
 	return out, err
@@ -639,7 +682,10 @@ func (e *Enforcer) clear(ctx context.Context, server, actor string) error {
 	defer cancel()
 	// The stop goes on when the audit ledger cannot be written. The change of the mode has reported that.
 	_, _ = e.cfg.Ledger.Append(LedgerEnforcementDispatched, actor, server, map[string]string{"op": "off"})
-	ck := ServerCheck{Server: server, Tried: e.now(), At: e.now()}
+	last := e.lastCheck(ctx, server)
+	last.Tried = e.now()
+	ck := last
+	ck.At, ck.Error, ck.Ledger, ck.Rules, ck.Differ = ck.Tried, "", 0, 0, 0
 	_, err := e.ask(ctx, server, EnforceRequest{Op: EnforceOff})
 	if err == nil {
 		// The request of another process can have come in between.
@@ -653,9 +699,8 @@ func (e *Enforcer) clear(ctx context.Context, server, actor string) error {
 		}
 	}
 	if err != nil {
-		last := e.lastCheck(ctx, server)
-		last.Tried, last.Error = ck.Tried, core.SanitizeUntrustedText(err.Error(), 240)
 		ck = last
+		ck.Error = core.SanitizeUntrustedText(err.Error(), 240)
 	}
 	_ = e.saveCheck(ctx, ck) // shown only; the open records are what kyuu serve goes by
 	return err

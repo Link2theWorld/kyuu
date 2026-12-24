@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Link2theWorld/kyuu/internal/cloudflare"
 	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
@@ -40,7 +42,7 @@ func TestSitesOfAServer(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	got := rt.serverSites(context.Background(), "web-1")
+	got := siteCheck{store: rt.store, targets: cfg.Targets}.sites(context.Background(), "web-1")
 	slices.Sort(got)
 	want := []string{
 		"http://blog.example.com:8080/", "http://shop.example.com/", "http://www.example.com/", "https://admin.example.com:8443/",
@@ -67,8 +69,7 @@ func TestRequestSites(t *testing.T) {
 	defer srv.Close()
 	defer close(hang)
 	to, _ := url.Parse(srv.URL)
-	g := GlobalOptions{HTTPClient: &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(to)}}}
-	rt, err := newEnforcementRuntime(g, &cfg, enforcementOptions{NoNotify: true})
+	rt, err := newEnforcementRuntime(GlobalOptions{}, &cfg, enforcementOptions{NoNotify: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +83,7 @@ func TestRequestSites(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	got := rt.requestSites(ctx, "web-1")
+	got := siteCheck{rt.store, cfg.Targets, &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(to)}}}.request(ctx, "web-1")
 	for name, want := range map[string]int{"fine": 200, "moved": 301, "broken": 502, "slow": 0} {
 		if s, ok := got["http://"+name+".example.com:8080/"]; !ok || s != want {
 			t.Errorf("%s: %d, want %d", name, s, want)
@@ -90,5 +91,37 @@ func TestRequestSites(t *testing.T) {
 	}
 	if len(got) != 4 {
 		t.Errorf("%v", got)
+	}
+}
+
+// The automatic defence has an enforcer of its own. Its trials look at the sites too.
+func TestAutomaticDefenceLooksAtTheSites(t *testing.T) {
+	cfg := enforceTestConfig(t, t.TempDir(), core.TargetConfig{ID: "web-1", Type: core.TargetTypeSSH, Host: "198.51.100.10"})
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	to, _ := url.Parse(srv.URL)
+	rt, err := NewHotDeployRuntime(GlobalOptions{HTTPClient: &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(to)}}}, &cfg, HotDeployOptions{
+		Mode: containment.ModeAuto, AllowFirewallHotDeploy: true, Host: &recordingHostChannel{available: map[string]bool{"web-1": true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	ctx := context.Background()
+	if _, err := rt.ownedStore.UpsertFacts(ctx, []core.Fact{
+		siteFact("web-1", collectors.FactHostProxyRoute, "shop", map[string]any{"host": "shop.example.com", "listen": "8080"}),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := rt.Controller.HotDeployFirewallRule(ctx, containment.FirewallHotDeployRequest{
+		TargetID: "web-1", Kind: containment.ActionBlockSource, Source: "203.0.113.7", Severity: core.RiskHigh, Confirmed: true,
+		TTL: time.Hour, Actor: cloudflare.AutoDefenseApproverID,
+	})
+	if err != nil || res.Status != "applied" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	rec, err := rt.ownedStore.GetEnforcementRecord(ctx, res.ActionID)
+	if err != nil || rec.Trial == nil || rec.Trial.Before["http://shop.example.com:8080/"] != "404" || rec.Trial.After["http://shop.example.com:8080/"] != "404" {
+		t.Fatalf("%v %+v", err, rec.Trial)
 	}
 }

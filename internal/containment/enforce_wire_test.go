@@ -54,7 +54,7 @@ func TestEnforceRequestRenderAndValidate(t *testing.T) {
 		"no expiry":    func(r *EnforceRequest) { r.Expires = time.Time{} },
 		"past expiry":  func(r *EnforceRequest) { r.Expires = now },
 		"far expiry":   func(r *EnforceRequest) { r.Expires = now.Add(MaxBlockTTL + time.Minute) },
-		"owner":        func(r *EnforceRequest) { r.Owners = []string{"203.0.113.0/24"} },
+		"owner":        func(r *EnforceRequest) { r.Owners = []string{"203.0.113.0/24;reboot"} },
 		"source":       func(r *EnforceRequest) { r.Src = "203.0.113.7\nop=off" },
 		"kind":         func(r *EnforceRequest) { r.Kind = ActionDisableChatUIItem },
 		"port":         func(r *EnforceRequest) { r.Kind = ActionRestrictServicePort; r.Proto = "tcp"; r.Port = 70000 },

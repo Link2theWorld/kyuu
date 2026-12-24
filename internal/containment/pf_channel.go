@@ -162,10 +162,11 @@ func pfRules(req EnforceRequest) ([]string, error) {
 		if client.IsValid() && src.Contains(client) {
 			return nil, fmt.Errorf("%s contains the address of this SSH session", req.Src)
 		}
-		rules = []string{
-			"block drop in quick from " + src.String() + " to any",
-			"block drop out quick from any to " + src.String(),
+		// pf cannot tell the packets of an open connection by themselves, so the owner stays free of the block.
+		for _, o := range req.Owners {
+			rules = append(rules, "pass in quick from "+o+" to any", "pass out quick from any to "+o)
 		}
+		rules = append(rules, "block drop in quick from "+src.String()+" to any", "block drop out quick from any to "+src.String())
 	case ActionRestrictServicePort:
 		if req.Port == 22 || strconv.Itoa(req.Port) == sshPort {
 			return nil, fmt.Errorf("port %d carries SSH", req.Port)

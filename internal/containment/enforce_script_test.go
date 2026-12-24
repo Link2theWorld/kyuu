@@ -1,6 +1,7 @@
 package containment
 
 import (
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -578,7 +579,12 @@ func TestEnforceScriptRejectsInvalidAndProtectedRequests(t *testing.T) {
 		{"too broad v6", src("2001::/16"), ssh, "too_broad"},
 		{"host bits set", src("203.0.113.7/24"), ssh, "invalid_src"},
 		{"bad source", src("203.0.113.256"), ssh, "invalid_src"},
-		{"owner is a network", src("203.0.113.0/24\nowner=203.0.113.0/28"), ssh, "invalid_owner"},
+		{"owner is no address", src("203.0.113.0/24\nowner=203.0.113.0/28;reboot"), ssh, "invalid_owner"},
+		{"logins without a time", head + "op=logins\nend\n", ssh, "missing_since"},
+		{"logins of no time", head + "op=logins\nsince=0\nend\n", ssh, "invalid_since"},
+		{"logins of a year", head + "op=logins\nsince=31536000\nend\n", ssh, "invalid_since"},
+		{"logins with a command", head + "op=logins\nsince=60s;reboot\nend\n", ssh, "invalid_since"},
+		{"field on logins", head + "op=logins\nsince=60\nsrc=203.0.113.7\nend\n", ssh, "unexpected_field"},
 		{"owner of a port", port("80\nowner=203.0.113.9"), ssh, "unexpected_field"},
 		{"no lifetime", strings.Replace(src("203.0.113.7"), "ttl=7200\n", "", 1), ssh, "missing_ttl"},
 		{"lifetime zero", ttl("0"), ssh, "invalid_ttl"},
@@ -634,6 +640,78 @@ func TestEnforceScriptRejectsInvalidAndProtectedRequests(t *testing.T) {
 			if rc := newFakeServer(t, shell, false).run(t, head+"op="+op+"\nend\n"); rc.Error != "no_firewall" {
 				t.Fatalf("%s: receipt %+v", op, rc)
 			}
+		}
+	})
+}
+
+// KYUU asks a server who works on it. A connection counts as a login once somebody has logged in, and a password that was
+// used in the past does not count.
+func TestEnforceScriptTellsTheLogins(t *testing.T) {
+	const day = 24 * 60 * 60
+	onFirewalls(t, func(t *testing.T, s *fakeServer, _ string) {
+		s.ssh = "192.0.2.50 50009 22"
+		s.enforce(t, blockReq("enf_00000000000a", "203.0.113.66", s.expires(t, time.Hour)))
+		now := s.firewall(t).Now
+		s.login(t,
+			fakeLogin{Peer: "203.0.113.1", Account: "deploy", By: "publickey", At: now - 40*day},
+			fakeLogin{Peer: "203.0.113.2", Account: "deploy", By: "password", At: now - 60},
+			fakeLogin{Peer: "203.0.113.3", Account: "git", By: "publickey", At: now - 60},
+			fakeLogin{Peer: "203.0.113.4", Account: "root", By: "publickey", At: now - 5*day},
+			fakeLogin{Peer: "203.0.113.4", Account: "root", By: "publickey", At: now - 2*day},
+			fakeLogin{Peer: "2001:db8:1::7", Account: "deploy", By: "publickey", At: now - 600, Open: true, Title: "sshd: deploy"},
+			fakeLogin{Peer: "203.0.113.5", Account: "deploy", By: "password", At: now - 500, Open: true, Title: "sshd-session: deploy@notty"},
+			fakeLogin{Peer: "::ffff:203.0.113.6", Account: "admin", Open: true},
+			fakeLogin{Peer: "203.0.113.7", Account: "root", Open: true, Title: "sshd: root [net]"},
+			fakeLogin{Peer: "203.0.113.8", Account: "[accepted]", Open: true, Title: "sshd: [accepted]"},
+			fakeLogin{Peer: "203.0.113.9", Account: "deploy", Open: true, To: "127.0.0.1:8099"},
+			fakeLogin{Peer: "192.0.2.50", Account: "kyuu-enforce", By: "publickey", At: now - 1, Open: true, Title: "sshd: kyuu-enforce@notty"},
+		)
+		before := s.firewall(t)
+		ask := func(since time.Duration) EnforceReceipt {
+			return s.enforce(t, EnforceRequest{Op: EnforceLogins, Since: since})
+		}
+		rc := ask(30 * day * time.Second)
+		login := func(addr, how, account string, ago int, open bool) HostLogin {
+			return HostLogin{Addr: netip.MustParseAddr(addr), How: how, Account: account, Ago: time.Duration(ago) * time.Second, Open: open}
+		}
+		want := []HostLogin{
+			login("2001:db8:1::7", "key", "deploy", 600, true),
+			login("203.0.113.5", "password", "deploy", 500, true),
+			login("203.0.113.6", "login", "admin", 0, true),
+			login("192.0.2.50", "key", "kyuu-enforce", 1, true),
+			login("192.0.2.50", "key", "kyuu-enforce", 1, false),
+			login("2001:db8:1::7", "key", "deploy", 600, false),
+			login("203.0.113.4", "key", "root", 2*day, false),
+		}
+		if !reflect.DeepEqual(rc.Logins, want) || !rc.LoginsRead.Open || !rc.LoginsRead.Log {
+			t.Errorf("logins\n got %+v\nwant %+v", rc.Logins, want)
+		}
+		if len(rc.Actions) != 1 || rc.Actions[0].State != RulesInEffect {
+			t.Errorf("the rules do not come along: %+v", rc.Actions)
+		}
+		if rc := ask(time.Hour); slices.ContainsFunc(rc.Logins, func(l HostLogin) bool { return l.Account == "root" }) {
+			t.Errorf("older than asked for: %+v", rc.Logins)
+		}
+		if after := s.firewall(t); !reflect.DeepEqual(after, before) {
+			t.Error("the firewall changed")
+		}
+
+		// What cannot be read is named.
+		s.edit(t, func(fw *fakeFirewall) { fw.Logins = fw.Logins[:len(fw.Logins)-1] })
+		if rc := ask(5 * time.Second); rc.LoginsRead.Log || !rc.LoginsRead.Open {
+			t.Errorf("KYUU has just logged in, and the journal does not have it: %+v", rc)
+		}
+		if err := os.Remove(filepath.Join(s.dir, "ss")); err != nil {
+			t.Fatal(err)
+		}
+		if rc := ask(30 * day * time.Second); rc.LoginsRead.Open || !rc.LoginsRead.Log || slices.ContainsFunc(rc.Logins, func(l HostLogin) bool { return l.Open }) {
+			t.Errorf("without ss: %+v", rc)
+		}
+		if err := os.Remove(filepath.Join(s.dir, "journalctl")); err != nil {
+			t.Fatal(err)
+		}
+		if rc := ask(30 * day * time.Second); rc.LoginsRead.Open || rc.LoginsRead.Log || len(rc.Logins) != 0 || len(rc.Actions) != 1 {
+			t.Errorf("without ss and journalctl: %+v", rc)
 		}
 	})
 }

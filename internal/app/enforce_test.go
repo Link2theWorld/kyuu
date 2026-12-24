@@ -62,7 +62,7 @@ func (h *recordingHostChannel) Enforce(_ context.Context, targetID string, req c
 		h.trials = make(map[string]bool)
 	}
 	h.trials[req.ID] = req.Op == containment.EnforceApply
-	if req.Op != containment.EnforceList && !endsTrial {
+	if req.Op != containment.EnforceList && req.Op != containment.EnforceLogins && !endsTrial {
 		if h.onChange != nil {
 			h.onChange(line)
 		}
@@ -81,7 +81,7 @@ func (h *recordingHostChannel) Enforce(_ context.Context, targetID string, req c
 		rules[req.ID] = req
 	case containment.EnforceRollback:
 		delete(rules, req.ID)
-	case containment.EnforceList, containment.EnforceInspect:
+	case containment.EnforceList, containment.EnforceInspect, containment.EnforceLogins:
 		rc.Active = make(map[string]int)
 		for id, r := range rules {
 			rc.Active[id] = 1

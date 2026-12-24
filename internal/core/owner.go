@@ -1,0 +1,64 @@
+package core
+
+import (
+	"net/netip"
+	"time"
+)
+
+// How KYUU recognised an address of the owner.
+const (
+	OwnerByKey     = "key"     // an SSH login with a key
+	OwnerByConsole = "console" // somebody uses the web console from there
+	OwnerByHand    = "hand"    // a person added it
+
+	// These two count only while the login is open: an attacker can have guessed the password.
+	OwnerByPassword = "password" // an SSH login with a password
+	OwnerByLogin    = "login"    // an SSH login, nobody knows how it was made
+)
+
+// Owner is an address from which the people who run the servers work. A person decides before it is blocked.
+type Owner struct {
+	// Address is an IPv4 address, the /64 network of an IPv6 address, or what a person entered.
+	Address string `json:"address"`
+	How     string `json:"how"`
+	// Account and Server are those of the SSH login.
+	Account   string    `json:"account,omitempty"`
+	Server    string    `json:"server,omitempty"`
+	FirstSeen time.Time `json:"first_seen"`
+	LastSeen  time.Time `json:"last_seen"`
+	// Removed means that a person said the address is not theirs. It does not become one of the owner again by itself.
+	Removed bool `json:"removed,omitempty"`
+}
+
+// OwnerAddress returns how the address of somebody who works on the servers is listed. It reports false for one that
+// says nothing about where they are, like loopback.
+func OwnerAddress(addr netip.Addr) (string, bool) {
+	addr = addr.Unmap()
+	if !addr.IsGlobalUnicast() || addr.Zone() != "" {
+		return "", false
+	}
+	return ClientKey(addr.String()), true
+}
+
+// Sign says how the address was recognised, and when.
+func (o Owner) Sign() string {
+	where := ""
+	if o.Server != "" {
+		where += " on " + o.Server
+	}
+	if o.Account != "" {
+		where += " as " + o.Account
+	}
+	at := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
+	switch o.How {
+	case OwnerByKey:
+		return "SSH login with a key" + where + ", last " + at(o.LastSeen)
+	case OwnerByConsole:
+		return "the KYUU console was used from there, last " + at(o.LastSeen)
+	case OwnerByPassword:
+		return "SSH login with a password" + where + ", open since " + at(o.FirstSeen)
+	case OwnerByLogin:
+		return "open SSH login" + where
+	}
+	return "added by hand"
+}
