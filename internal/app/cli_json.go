@@ -110,7 +110,7 @@ type StreamEvent struct {
 	Seq     int       `json:"seq"`
 	TS      time.Time `json:"ts"`
 	Command string    `json:"command"`
-	Event   string    `json:"event"` // start | phase | progress | finding | action | trace | result | error
+	Event   string    `json:"event"` // start | phase | progress | finding | notice | action | trace | result | error
 	Phase   string    `json:"phase,omitempty"`
 	Summary string    `json:"summary,omitempty"`
 	Data    any       `json:"data,omitempty"`

@@ -321,3 +321,16 @@
   steps:
     - {log: access, ip: "2001:db8:4{x}:{n}::1", every: 5s, repeat: 60, method: POST, statuses: [401], ua: "ExampleApp/3.1 (Android 15)", paths: [/api/v1/user/refresh]}
     - {log: access, ip: "2001:db8:5{x}:{n}::1", gap: 10m, every: 5s, repeat: 60, method: POST, statuses: [403], ua: "ExampleApp/3.1 (Android 15)", paths: [/api/v1/user/refresh]}
+
+- id: benign-colleagues-who-register
+  benign: true
+  title: Three colleagues register from their office within a quarter of an hour
+  steps:
+    - {log: access, ip: 203.0.113.53, every: 50s, repeat: 3, methods: [GET, GET, POST, GET, GET, GET], statuses: [200, 200, 201, 200, 200, 200], paths: [/, /register, /api/v1/auth/register, /app, /api/v1/me, /api/v1/projects]}
+
+- id: benign-administrator-of-a-gateway
+  benign: true
+  title: The administrator of an AI gateway signs in with a key, then sets the gateway up in the browser
+  steps:
+    - {log: ssh, ip: 203.0.113.54, kind: accepted_publickey, user: alice}
+    - {log: access, ip: 203.0.113.54, every: 25s, method: POST, statuses: [200], paths: [/key/generate, /model/new, /config/update, /v1/mcp/server]}

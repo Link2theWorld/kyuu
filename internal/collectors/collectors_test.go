@@ -369,6 +369,8 @@ func TestSSHCollector_ForcedCommandAndDockerSocketProxy(t *testing.T) {
 
 	hostSigner, _ := generateTestEd25519SSHKey(t)
 	clientSigner, clientPEM := generateTestEd25519SSHKey(t)
+	keys := []byte("===KYUU_SECTION:authorized_keys===\n")
+	fixtureOut = bytes.Replace(fixtureOut, keys, append(keys, "[user=root path=/root/.ssh/authorized_keys]\n"+string(ssh.MarshalAuthorizedKey(clientSigner.PublicKey()))...), 1)
 
 	// Start in-process forced-command SSH server simulating kyuu-ro restricted account.
 	serverCfg := &ssh.ServerConfig{
@@ -515,6 +517,15 @@ func TestSSHCollector_ForcedCommandAndDockerSocketProxy(t *testing.T) {
 	}
 	if routes := eval.FactsOfKind(collectors.FactHostProxyRoute); len(routes) != 1 {
 		t.Fatalf("expected traefik label proxy route fact, got %+v", routes)
+	}
+	authorized := eval.FactsOfKind(collectors.FactHostAuthKey)
+	if len(authorized) < 2 {
+		t.Fatalf("%d authorized keys", len(authorized))
+	}
+	for _, k := range authorized {
+		if own := k.Data["fingerprint"] == ssh.FingerprintSHA256(clientSigner.PublicKey()); (k.Data["used_by_kyuu"] == true) != own {
+			t.Errorf("key %v of the login = %v, marked %v", k.Data["fingerprint"], own, k.Data["used_by_kyuu"])
+		}
 	}
 }
 

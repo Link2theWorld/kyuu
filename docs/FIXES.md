@@ -65,19 +65,39 @@ Generated from `internal/fixlab/results` by `go generate ./internal/fixlab`. Eac
 
 `ID-01/remove-orphan-ssh-key`
 
-Not tried: the lab does not cover it yet.
+| Server | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| the only key that lets an administrator in | – | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | – | – | ✓ authorized_keys | – |
+| a stranger's key in a file that chattr locks, and an administrator without a key | – | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | – | – | ✓ authorized_keys | – |
+| a stranger's key, with options, next to that of the administrator | – | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | – | – | ✓ authorized_keys | – |
+| a stranger's key for root, on a server without sudo | – | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | – | – | ✓ authorized_keys | – |
+| the only key of a second administrator, in /etc/ssh/authorized_keys | – | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | – | – | ✓ authorized_keys | – |
 
 ## Ask for a password at sudo
 
 `ID-02/revoke-nopasswd-sudo`
 
-Not tried: the lab does not cover it yet.
+| Server | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| the user of a cloud image, without a password | – | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | – | – | ✓ sudoers.d | – |
+| a rule at the end of /etc/sudoers | – | ✓ sudoers | ✓ sudoers | ✓ sudoers | – | – | ✓ sudoers | – |
+| a rule for the group of the administrators | – | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | – | – | ✓ sudoers.d | – |
+| /etc/sudoers.d/ops with rules for two accounts | – | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | – | – | ✓ sudoers.d | – |
+| the account of a web application, without a password | – | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | – | – | ✓ sudoers.d | – |
 
 ## Lock an account nobody uses
 
 `ID-03/disable-legacy-account`
 
-Not tried: the lab does not cover it yet.
+| Server | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| a test account with every right, next to the administrator | – | ✓ usermod | ✓ usermod | ✓ usermod | – | – | ✓ usermod | – |
+| an account with a key, not used for 100 days | – | ✓ usermod | n/a<sup>1</sup> | ✓ usermod | – | – | ✓ usermod | – |
+| a test account, and no administrator whose key is known | – | ✓ usermod | ✓ usermod | ✓ usermod | – | – | ✓ usermod | – |
+| a test account that runs a program | – | ✓ usermod | ✓ usermod | ✓ usermod | – | – | ✓ usermod | – |
+| a test account with a password | – | ✓ usermod | ✓ usermod | ✓ usermod | – | – | ✓ usermod | – |
+
+1. no record of the last login
 
 ## Upgrade a package
 

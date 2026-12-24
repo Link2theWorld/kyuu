@@ -30,8 +30,10 @@ type liveSections struct {
 	Containers  []ContainerRuntimeEntry
 	// ContainersRead is true when the container engines were asked, or none is running.
 	ContainersRead bool
-	Accounts       map[string]AccountPassword
-	Tunnels        []TunnelEntry
+	Accounts       map[string]AccountState
+	// SudoersDir is true when a file in /etc/sudoers.d can overrule every other rule of sudo.
+	SudoersDir bool
+	Tunnels    []TunnelEntry
 	// Unread lists what the collector could not read, with the reason.
 	Unread []UnreadItem
 }
@@ -88,7 +90,8 @@ func noteOldCollector(facts []core.Fact, raw string) {
 
 // ServiceTable maps listening processes to their systemd units.
 type ServiceTable struct {
-	Init  string
+	Read  bool
+	Init  string // systemd, openrc, or "" for anything else
 	Units map[int]ProcessUnit
 	// Listen maps an address systemd listens on to the units behind it.
 	Listen map[string]ListenUnit
@@ -144,10 +147,20 @@ type SSHDSettings struct {
 	MatchBlocks int
 }
 
-// AccountPassword tells how an account can use a password.
-type AccountPassword struct {
-	State   string // set, locked, empty
-	Expired bool
+// AccountState is what the accounts section tells about an account.
+type AccountState struct {
+	Password  string // set, locked, empty
+	ExpireDay string // days since 1970, or ""
+	Expired   bool
+	// Sudo holds the rules that apply to the account, in the order sudo reads them. nil when sudo did not say.
+	Sudo []SudoerEntry
+	// Programs run as the account now. Cron is true when cron jobs do, and Linger when its own services start with
+	// the host.
+	Programs []string
+	Cron     bool
+	Linger   bool
+	// Session is the last login of any kind that the journal holds.
+	Session time.Time
 }
 
 func parseUnread(section, content string) []UnreadItem {
@@ -164,7 +177,7 @@ func parseUnread(section, content string) []UnreadItem {
 }
 
 func parseServices(content string) ServiceTable {
-	t := ServiceTable{Units: map[int]ProcessUnit{}, Listen: map[string]ListenUnit{}}
+	t := ServiceTable{Read: strings.TrimSpace(content) != "", Units: map[int]ProcessUnit{}, Listen: map[string]ListenUnit{}}
 	for _, line := range strings.Split(content, "\n") {
 		kv := parseFieldPairs(line)
 		switch {
@@ -311,20 +324,49 @@ func (s *SSHDSettings) data() map[string]any {
 	return data
 }
 
-func parseAccounts(content string, today int) map[string]AccountPassword {
-	out := map[string]AccountPassword{}
+func (l *liveSections) parseAccounts(content string, today int) {
+	l.Accounts = map[string]AccountState{}
+	unasked := map[string]bool{} // accounts that sudo asks for no password unless a rule says so
 	for _, line := range strings.Split(content, "\n") {
-		parts := strings.Split(strings.TrimSpace(line), ":")
-		if len(parts) != 3 || (parts[1] != "set" && parts[1] != "locked" && parts[1] != "empty") {
+		line = strings.TrimSpace(line)
+		if parts := strings.Split(line, ":"); len(parts) == 3 && (parts[1] == "set" || parts[1] == "locked" || parts[1] == "empty") {
+			a := l.Accounts[parts[0]]
+			a.Password, a.ExpireDay = parts[1], parts[2]
+			day, err := strconv.Atoi(parts[2])
+			a.Expired = err == nil && day >= 0 && day < today
+			l.Accounts[parts[0]] = a
 			continue
 		}
-		a := AccountPassword{State: parts[1]}
-		if day, err := strconv.Atoi(parts[2]); err == nil && day >= 0 && day < today {
-			a.Expired = true
+		kind, rest, _ := strings.Cut(line, "|")
+		name, value, _ := strings.Cut(rest, "|")
+		a := l.Accounts[name]
+		switch kind {
+		case "sudoers_d":
+			l.SudoersDir = name == "last"
+			continue
+		case "sudo":
+			if value == "!authenticate" {
+				unasked[name] = true
+			}
+			a.Sudo = append(a.Sudo, parseSudoerRule("", name+" ALL="+value, unasked[name])...)
+			if a.Sudo == nil {
+				a.Sudo = []SudoerEntry{}
+			}
+		case "runs":
+			a.Programs = append(a.Programs, value)
+		case "cron":
+			a.Cron = true
+		case "linger":
+			a.Linger = true
+		case "session":
+			if at, err := strconv.ParseInt(value, 10, 64); err == nil {
+				a.Session = time.Unix(at, 0).UTC()
+			}
+		default:
+			continue
 		}
-		out[parts[0]] = a
+		l.Accounts[name] = a
 	}
-	return out
 }
 
 // parseContainers parses the containers section: one JSON object per container followed by its
@@ -678,10 +720,10 @@ func parseLiveSections(sections map[string]string, today int) liveSections {
 		Services: parseServices(sections["services"]),
 		Network:  parseNetwork(sections["network"]),
 		SSHD:     parseSSHD(sections["sshd"]),
-		Accounts: parseAccounts(sections["accounts"], today),
 		Tunnels:  ParseTunnels(sections["tunnels"]),
 		Firewall: hostfw.Parse(sections["firewall"]),
 	}
+	live.parseAccounts(sections["accounts"], today)
 	live.Containers, live.ContainersRead = parseContainers(sections["containers"])
 	live.Sockets, live.SocketsRead = parseListeningSockets(sections["listening_sockets"])
 	live.Firewall.SetInterfaces(live.Network.Interfaces, live.Network.Uplinks)
@@ -757,18 +799,50 @@ func (l *liveSections) enrich(packages []PackageEntry, tunnels []TunnelEntry, ip
 	return EnrichSocketsAndPackages(linkLiveSockets(l.Sockets, l), packages, tunnels, l.Firewall, l.Network.Uplinks, ipToIface)
 }
 
-// describeAccount adds how the account can log in to its host.user fact.
-func (l *liveSections) describeAccount(f *core.Fact, username string) {
-	a, ok := l.Accounts[username]
-	if !ok {
-		return
+// addLogins puts the logins of the journal into last when they are later.
+func (l *liveSections) addLogins(last *LastlogSummary) {
+	for name, a := range l.Accounts {
+		if a.Session.After(last.LastLoginByUser[name]) {
+			last.LastLoginByUser[name] = a.Session
+		}
 	}
-	f.Data["has_password"] = a.State == "set"
-	if a.State == "empty" {
-		f.Data["empty_password"] = true
+}
+
+// describeAccount adds to the host.user fact how the account can log in, what sudo lets it do, and what uses it.
+// rules are those of the sudoers files.
+func (l *liveSections) describeAccount(f *core.Fact, username string, groups []string, rules []SudoerEntry) {
+	a, known := l.Accounts[username]
+	all, free := SudoRights(username, groups, rules)
+	if free != nil && free.File != "" {
+		f.Data["sudoers_file"] = free.File
 	}
-	if a.Expired {
-		f.Data["expired"] = true
+	if a.Sudo != nil {
+		all, free = SudoRights(username, groups, a.Sudo)
+	}
+	f.Data["nopasswd"] = free != nil
+	if all || a.Sudo != nil {
+		f.Data["sudo_all"] = all
+	}
+	if known && a.Password != "" {
+		f.Data["has_password"] = a.Password == "set"
+		if a.Password == "empty" {
+			f.Data["empty_password"] = true
+		}
+		if a.ExpireDay != "" {
+			f.Data["expire_day"] = a.ExpireDay
+		}
+		if a.Expired {
+			f.Data["expired"] = true
+		}
+	}
+	if len(a.Programs) > 0 {
+		f.Data["programs"] = a.Programs
+	}
+	if a.Cron {
+		f.Data["cron_jobs"] = true
+	}
+	if a.Linger {
+		f.Data["user_services"] = true
 	}
 	f.ContentHash = core.ComputeContentHash(f.Kind, f.Key, f.Data)
 }

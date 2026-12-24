@@ -193,10 +193,10 @@ func (p *fixtureProviders) CollectL1(_ context.Context, spec TargetSpec) ([]core
 			"user":    "deploy",
 			"members": []string{"deploy", "svc_payments"},
 		}),
-		core.NewFact("l1.ssh", spec.TargetID, "sudoers", "/etc/sudoers.d/deploy", map[string]any{
-			"user":     "deploy",
-			"path":     "/etc/sudoers.d/deploy",
-			"nopasswd": true,
+		core.NewFact("l1.ssh", spec.TargetID, "host.user", "deploy", map[string]any{
+			"username":     "deploy",
+			"sudoers_file": "/etc/sudoers.d/deploy",
+			"nopasswd":     true,
 		}),
 		core.NewFact("l1.ssh", spec.TargetID, "compose_service", "/srv/checkout/docker-compose.yml", map[string]any{
 			"compose_dir": "/srv/checkout",

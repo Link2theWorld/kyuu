@@ -81,8 +81,9 @@ emit_sudoers_files() {
         for f in "${base_etc}/sudoers.d"/*; do
             [ -f "$f" ] || continue
             [ -r "$f" ] || continue
+            # sudo ignores the other names too.
             case "$(basename "$f")" in
-                README|*.bak|*~) continue ;;
+                *.*|*~|README) continue ;;
             esac
             echo "[/etc/sudoers.d/$(basename "$f")]"
             awk '!/^[[:space:]]*#/ && NF > 0 { print }' "$f"
@@ -90,20 +91,40 @@ emit_sudoers_files() {
     fi
 }
 
-emit_authorized_keys_from_passwd() {
-    passwd_file="$1"
-    prefix="$2"
-    [ -r "$passwd_file" ] || return 0
-    while IFS=: read -r uname _ _ _ _ homedir _; do
-        [ -n "$uname" ] || continue
-        [ -n "$homedir" ] || continue
-        ak_real="${prefix}${homedir}/.ssh/authorized_keys"
-        ak_display="${homedir}/.ssh/authorized_keys"
-        if [ -f "$ak_real" ] && [ -r "$ak_real" ]; then
-            echo "[user=${uname} path=${ak_display}]"
-            awk '!/^[[:space:]]*#/ && NF > 0 { print }' "$ak_real"
-        fi
-    done < "$passwd_file"
+# key_files: where sshd looks for the keys of an account, as its setting AuthorizedKeysFile.
+key_files() {
+    kf_set=$(sshd -T 2>/dev/null </dev/null | awk '$1 == "authorizedkeysfile" { $1 = ""; print }' || true)
+    printf '%s\n' "${kf_set:-.ssh/authorized_keys .ssh/authorized_keys2}"
+}
+
+# locked FILE: which of the attributes i (immutable) and a (append only) keep a file or directory as it is.
+locked() {
+    lsattr -d "$1" 2>/dev/null </dev/null | awk '{ gsub(/[^ia]/, "", $1); print $1 }' || true
+}
+
+# emit_authorized_keys PASSWD PREFIX KEY_FILES: the keys that log in to each account, with their file. Only lines that
+# hold a key are printed: the owner of the file could write the marker of another section into it.
+emit_authorized_keys() {
+    [ -r "$1" ] || return 0
+    awk -F: -v files="$3" '
+        BEGIN { n = split(files, file, " ") }
+        $1 == "" || $6 == "" { next }
+        {
+            for (i = 1; i <= n; i++) {
+                path = file[i]
+                if (path == "none") continue
+                # One file for all accounts says nothing about those that nobody logs in to.
+                if (path ~ /^\// && path !~ /%[uUh]/ && $7 ~ /\/(nologin|false|sync|halt|shutdown)$/) continue
+                gsub(/%h/, $6, path); gsub(/%u/, $1, path); gsub(/%U/, $3, path)
+                if (path !~ /^\//) path = $6 "/" path
+                print $1, path
+            }
+        }' "$1" | while read -r ak_user ak_path; do
+        ak_file="$2$ak_path"
+        [ -f "$ak_file" ] && [ -r "$ak_file" ] || continue
+        echo "[user=${ak_user} path=${ak_path} attr=$(locked "$ak_file") dir_attr=$(locked "$(dirname "$ak_file")")]"
+        awk '/(ssh-(rsa|dss|ed25519)|ecdsa-sha2-nistp)/ && !/^[[:space:]]*[#=[]/ { print }' "$ak_file"
+    done
 }
 
 # >>> kyuu credential_files v1
@@ -998,7 +1019,7 @@ emit_lastlog() {
     fi
 }
 
-# emit_accounts: whether an account has a password, and its expiry day. No hash is printed.
+# emit_accounts: who can log in, what sudo lets them do, and what uses their accounts. No hash is printed.
 emit_accounts() {
     if [ ! -r /etc/shadow ]; then
         echo "unread|/etc/shadow|permission denied"
@@ -1010,6 +1031,71 @@ emit_accounts() {
         else if ($2 ~ /^[!*]/) state = "locked"
         printf "%s:%s:%s\n", $1, state, $8
     }' /etc/shadow
+    emit_sudo_rights
+    # The programs of the host only: those of a container can have the number of an account by chance.
+    ac_ns=$(readlink /proc/1/ns/pid 2>/dev/null | tr -cd '0-9' || true)
+    ps -eo uid=,pidns=,comm= 2>/dev/null | awk -v ns="$ac_ns" '
+        BEGIN {
+            while ((getline line < "/etc/passwd") > 0) {
+                split(line, p, ":")
+                if (p[3] != 0 && p[7] !~ /\/(nologin|false|sync|halt|shutdown)$/) name[p[3]] = p[1]
+            }
+        }
+        ($1 in name) && ($2 == ns || $2 == "-") && $3 !~ /^(systemd|\(sd-pam\))$/ {
+            program = $3
+            gsub(/[^A-Za-z0-9_.+-]/, "", program)
+            if (program != "" && !(($1, program) in seen) && ++count[$1] <= 6) {
+                seen[$1, program] = 1
+                printf "runs|%s|%s\n", name[$1], program
+            }
+        }' || true
+    for ac_file in /var/spool/cron/crontabs/* /var/spool/cron/*; do
+        [ -f "$ac_file" ] && printf 'cron|%s\n' "$(basename "$ac_file")"
+    done
+    cat /etc/crontab /etc/cron.d/* 2>/dev/null | awk '
+        /^[[:space:]]*(#|$)/ || $1 ~ /=/ || $2 == "=" { next }
+        { user = $1 ~ /^@/ ? $2 : $6 }
+        !(user in seen) { seen[user] = 1; print "cron|" user }' || true
+    for ac_file in /var/lib/systemd/linger/*; do
+        [ -f "$ac_file" ] && printf 'linger|%s\n' "$(basename "$ac_file")"
+    done
+    # systemd-logind notes every login. lastlog has none without a terminal: a deployment, a copy of files.
+    if command -v journalctl >/dev/null 2>&1; then
+        journalctl -q --no-pager -o short-unix -r -n 20000 --since=-60d \
+            MESSAGE_ID=8d45620c1a4348dbb17410da57c60c66 2>/dev/null </dev/null | awk '
+            match($0, /of user [^ ]+/) {
+                user = substr($0, RSTART + 8, RLENGTH - 8)
+                gsub(/\047|\.$/, "", user)
+                if (!(user in seen)) { seen[user] = 1; printf "session|%s|%d\n", user, $1 }
+            }' || true
+    fi
+    return 0
+}
+
+# emit_sudo_rights: the rules of sudo for the accounts that somebody logs in to or that a rule names. sudo itself
+# knows best which of them count: it resolves groups, aliases and hosts, and the last rule that matches wins.
+emit_sudo_rights() {
+    [ -r /etc/sudoers ] && command -v sudo >/dev/null 2>&1 || return 0
+    # A file zz-kyuu-<user> overrules every other rule if it comes last in the directory, and the directory last here.
+    awk -v file="$(ls /etc/sudoers.d 2>/dev/null | grep -v -e '\.' -e '~$' | tail -n 1)" '
+        /^[[:space:]]*[#@]includedir[[:space:]]+"?\/etc\/sudoers\.d\/?"?[[:space:]]*$/ { last = 1; next }
+        /^[[:space:]]*(#|$|Defaults|[A-Za-z]+_Alias)/ && !/^[[:space:]]*#include[[:space:]]/ { next }
+        { last = 0 }
+        END { if (last && file <= "zz-kyuu-~") print "sudoers_d|last" }' /etc/sudoers
+    { cat /etc/sudoers /etc/sudoers.d/* 2>/dev/null || true; echo "===passwd==="; cat /etc/passwd; } | awk '
+        $0 == "===passwd===" { accounts = 1; next }
+        !accounts { gsub(/[^A-Za-z0-9_.-]+/, " "); n = split($0, word, " "); for (i = 1; i <= n; i++) named[word[i]] = 1; next }
+        { split($0, p, ":") }
+        p[3] != 0 && (p[1] in named || p[7] !~ /\/(nologin|false|sync|halt|shutdown)$/) && ++count <= 50 { print p[1] }' |
+        while IFS= read -r sr_user; do
+            sudo -l -U "$sr_user" 2>/dev/null </dev/null | awk -v user="$sr_user" '
+                /^Matching Defaults/ { defaults = 1; next }
+                /^User / { defaults = 0; rules = 1; next }
+                defaults && /(^|[ ,])!authenticate(,|$)/ { printf "sudo|%s|!authenticate\n", user }
+                rules && /^ +\(/ { sub(/^ +/, ""); printf "sudo|%s|%s\n", user, $0; some = 1 }
+                END { if (rules && !some) printf "sudo|%s|\n", user }' || true
+        done
+    return 0
 }
 # <<< live system sections
 
@@ -1025,7 +1111,7 @@ if [ "$MODE" = "protected" ]; then
     echo "===KYUU_PROTECTED_SUDOERS==="
     emit_sudoers_files "/etc"
     echo "===KYUU_PROTECTED_AUTHORIZED_KEYS==="
-    emit_authorized_keys_from_passwd "/etc/passwd" ""
+    emit_authorized_keys "/etc/passwd" "" "$(key_files)"
     PROTECTED_SOCKETS=$(emit_sockets)
     echo "===KYUU_PROTECTED_SOCKETS==="
     printf '%s\n' "$PROTECTED_SOCKETS"
@@ -1096,6 +1182,27 @@ emit_tunnels() {
     fi
     if [ "$et_found" -eq 0 ]; then
         echo "none"
+    fi
+}
+
+# emit_access_sections: the rules of sudo and the keys that log in.
+emit_access_sections() {
+    echo "===KYUU_SECTION:sudoers==="
+    if has_protected SUDOERS; then
+        protected_section SUDOERS
+    else
+        if [ -z "$ROOT_PREFIX" ] && [ ! -r /etc/sudoers ] && [ -e /etc/sudoers ]; then
+            echo "unread|/etc/sudoers|permission denied"
+        fi
+        emit_sudoers_files "$ETC_DIR"
+    fi
+    echo "===KYUU_SECTION:authorized_keys==="
+    if has_protected AUTHORIZED_KEYS; then
+        protected_section AUTHORIZED_KEYS
+    elif [ -n "$ROOT_PREFIX" ]; then
+        emit_authorized_keys "${ETC_DIR}/passwd" "$ROOT_PREFIX" ".ssh/authorized_keys .ssh/authorized_keys2"
+    else
+        emit_authorized_keys "/etc/passwd" "" "$(key_files)"
     fi
 }
 
@@ -1174,6 +1281,7 @@ echo "os_version=${OS_VERSION:-unknown}"
 echo "collector=${COLLECTOR_VERSION}"
 
 if [ "$MODE" = "live" ]; then
+    emit_access_sections
     emit_live_sections
     echo "===KYUU_END==="
     exit 0
@@ -1192,22 +1300,7 @@ if [ -r "${ETC_DIR}/group" ]; then
 fi
 
 # 3. sudoers & 4. authorized_keys
-echo "===KYUU_SECTION:sudoers==="
-if has_protected SUDOERS; then
-    protected_section SUDOERS
-else
-    if [ -z "$ROOT_PREFIX" ] && [ ! -r /etc/sudoers ] && [ -e /etc/sudoers ]; then
-        echo "unread|/etc/sudoers|permission denied"
-    fi
-    emit_sudoers_files "$ETC_DIR"
-fi
-
-echo "===KYUU_SECTION:authorized_keys==="
-if has_protected AUTHORIZED_KEYS; then
-    protected_section AUTHORIZED_KEYS
-elif [ -r "${ETC_DIR}/passwd" ]; then
-    emit_authorized_keys_from_passwd "${ETC_DIR}/passwd" "$ROOT_PREFIX"
-fi
+emit_access_sections
 
 # 5. lastlog
 echo "===KYUU_SECTION:lastlog==="

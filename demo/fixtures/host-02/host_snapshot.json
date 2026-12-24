@@ -216,5 +216,8 @@
       "active": true
     }
   ],
-  "containers": []
+  "containers": [],
+  "facts": [
+    {"kind": "host.services", "data": {"init": "systemd"}}
+  ]
 }
