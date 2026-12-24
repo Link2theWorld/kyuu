@@ -189,19 +189,20 @@ func TestTranslatedPublicAddress(t *testing.T) {
 	for name, tc := range map[string]struct {
 		target  core.TargetConfig
 		network string
-		want    string // the address strangers reach under another one
+		want    []string // the addresses strangers reach under another one
 	}{
-		"logged in to an address the host does not have": {core.TargetConfig{Host: "203.0.113.10"}, private + "[login]\n10.0.0.5\n", "10.0.0.5"},
-		"logged in to a name from a public address":      {core.TargetConfig{Host: "vm.example.com"}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 198.51.100.7\n", "10.0.0.5"},
-		"audited on the server by somebody logged in":    {core.TargetConfig{}, private + "[established]\n10.0.0.5:22 198.51.100.7\n", "10.0.0.5"},
-		"audited on the server, public address known":    {core.TargetConfig{PublicIP: "203.0.113.10"}, private, "10.0.0.5"},
+		"logged in to an address the host does not have": {core.TargetConfig{Host: "203.0.113.10"}, private + "[login]\n10.0.0.5\n", []string{"10.0.0.5"}},
+		"logged in to a name from a public address":      {core.TargetConfig{Host: "vm.example.com"}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 198.51.100.7\n", []string{"10.0.0.5"}},
+		"audited on the server by somebody logged in":    {core.TargetConfig{}, private + "[established]\n10.0.0.5:22 198.51.100.7\n", []string{"10.0.0.5"}},
+		"audited on the server, public address known":    {core.TargetConfig{PublicIP: "203.0.113.10"}, private, []string{"10.0.0.5"}},
+		"two interfaces with a public address each":      {core.TargetConfig{Host: "203.0.113.10"}, private + "[login]\n10.0.0.5\n[established]\n10.9.0.5:5432 198.51.100.8\n", []string{"10.0.0.5", "10.9.0.5"}},
 
-		"logged in from the private network":                {core.TargetConfig{Host: "10.0.0.5"}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 10.0.0.9\n", ""},
-		"audited on the server, nothing known":              {core.TargetConfig{}, private, ""},
-		"the host connects to others itself":                {core.TargetConfig{}, private + "[established]\n10.0.0.5:40022 198.51.100.7\n", ""},
-		"only the port for the login is forwarded":          {core.TargetConfig{Host: "203.0.113.10", SSHPort: 20122}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 198.51.100.7\n", ""},
-		"the interface has the public address":              {core.TargetConfig{Host: "203.0.113.10", PublicIP: "203.0.113.10"}, public + "[login]\n203.0.113.10\n[established]\n203.0.113.10:22 198.51.100.7\n", ""},
-		"through a tunnel to a host with a private address": {core.TargetConfig{Host: "100.64.0.5"}, private + "[login]\n100.64.0.5\n[established]\n100.64.0.5:22 100.64.0.9\n", ""},
+		"logged in from the private network":                {core.TargetConfig{Host: "10.0.0.5"}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 10.0.0.9\n", nil},
+		"audited on the server, nothing known":              {core.TargetConfig{}, private, nil},
+		"the host connects to others itself":                {core.TargetConfig{}, private + "[established]\n10.0.0.5:40022 198.51.100.7\n", nil},
+		"only the port for the login is forwarded":          {core.TargetConfig{Host: "203.0.113.10", SSHPort: 20122}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 198.51.100.7\n", nil},
+		"the interface has the public address":              {core.TargetConfig{Host: "203.0.113.10", PublicIP: "203.0.113.10"}, public + "[login]\n203.0.113.10\n[established]\n203.0.113.10:22 198.51.100.7\n", nil},
+		"through a tunnel to a host with a private address": {core.TargetConfig{Host: "100.64.0.5"}, private + "[login]\n100.64.0.5\n[established]\n100.64.0.5:22 100.64.0.9\n", nil},
 	} {
 		tc.target.ID = "h"
 		raw := `===KYUU_META===
@@ -219,11 +220,13 @@ tcp   LISTEN 0      511         10.9.0.5:5432      0.0.0.0:*     users:(("postgr
 			t.Fatal(err)
 		}
 		for _, s := range factsOf(facts, collectors.FactHostSocket) {
-			if got, want := s["behind_nat"] == true, s["bind_address"] == tc.want; got != want {
-				t.Errorf("%s: %s:%v behind_nat = %v, want %v", name, s["bind_address"], s["port"], got, want)
+			bind := s["bind_address"].(string)
+			want := slices.Contains(tc.want, bind)
+			if got := s["behind_nat"] == true; got != want {
+				t.Errorf("%s: %s:%v behind_nat = %v, want %v", name, bind, s["port"], got, want)
 			}
-			if got := core.SocketAddress(s); s["bind_address"] == tc.want && got != "0.0.0.0" || s["bind_address"] != tc.want && got != s["bind_address"] {
-				t.Errorf("%s: strangers find %s:%v at %s", name, s["bind_address"], s["port"], got)
+			if got := core.SocketAddress(s); want && got != "0.0.0.0" || !want && got != bind {
+				t.Errorf("%s: strangers find %s:%v at %s", name, bind, s["port"], got)
 			}
 		}
 	}

@@ -77,7 +77,7 @@ func (p CollectorOutputParser) Parse(target core.TargetConfig, raw string) ([]co
 		ecosystem = packages[0].Ecosystem
 	}
 	live := parseLiveSections(sections, daysSinceEpoch(collectedAt))
-	live.Network.Address, live.Network.NAT = target.Host, live.natAddress(target)
+	live.Network.Address, live.Network.NAT = target.Host, live.natAddresses(target)
 	_, hasSocketSection := sections["listening_sockets"]
 	var sockets []SocketEntry
 	sockets, packages = live.enrich(packages, live.Tunnels, nil)

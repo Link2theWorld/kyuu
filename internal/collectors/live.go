@@ -128,14 +128,11 @@ type NetworkInfo struct {
 	// They differ when the provider translates the public address.
 	Login   string
 	Address string
-	// NAT is the private address of the host that the internet reaches under a public one.
-	NAT string
+	// NAT are the private addresses of the host that the internet reaches under public ones.
+	NAT []string
 	// Clients maps a local TCP port to the connections from other addresses.
 	Clients map[int][]ClientConn
 }
-
-// translates reports whether the internet reaches an address of the host under another one.
-func (n NetworkInfo) translates(address string) bool { return n.NAT != "" && address == n.NAT }
 
 // ClientConn is an established connection from another address.
 type ClientConn struct {
@@ -534,7 +531,7 @@ func linkLiveSockets(sockets []SocketEntry, live *liveSections) []SocketEntry {
 				s.Clients = append(s.Clients, c)
 			}
 		}
-		s.BehindNAT = live.Network.translates(s.BindAddress)
+		s.BehindNAT = slices.Contains(live.Network.NAT, s.BindAddress)
 		if s.Container == "" && !s.HasAuthInfo {
 			for _, r := range live.Services.Redis {
 				if r.Port == s.Port && s.Service != "" && strings.Contains(r.Path, s.Service) {
@@ -549,7 +546,7 @@ func linkLiveSockets(sockets []SocketEntry, live *liveSections) []SocketEntry {
 			if listed[k] {
 				continue
 			}
-			s := SocketEntry{Proto: p.Proto, BindAddress: p.HostIP, Port: p.HostPort, Published: true, ContainerPort: p.ContainerPort, BehindNAT: live.Network.translates(p.HostIP)}
+			s := SocketEntry{Proto: p.Proto, BindAddress: p.HostIP, Port: p.HostPort, Published: true, ContainerPort: p.ContainerPort, BehindNAT: slices.Contains(live.Network.NAT, p.HostIP)}
 			attachContainer(&s, c)
 			sockets = append(sockets, s)
 		}
@@ -624,40 +621,39 @@ func parseLiveSections(sections map[string]string, today int) liveSections {
 	return live
 }
 
-// natAddress returns the private address of the host to which its provider translates a public one, as cloud servers
-// have it, or "". A client with a public address at that address shows it, and so does a login to an address that no
-// interface has.
-func (l *liveSections) natAddress(target core.TargetConfig) string {
+// natAddresses returns the private addresses of the host to which its provider translates public ones, as cloud servers
+// have them. A client with a public address shows one, and so does a login to an address that no interface has.
+func (l *liveSections) natAddresses(target core.TargetConfig) []string {
 	n := l.Network
 	listens := func(port int) bool {
 		return slices.ContainsFunc(l.Sockets, func(s SocketEntry) bool { return s.Proto == "tcp" && s.Port == port })
 	}
 	if n.Login != "" && !listens(cmp.Or(target.SSHPort, 22)) {
-		return "" // the login came through a port of its own, and the others are closed
+		return nil // the login came through a port of its own, and the others are closed
 	}
 	isPublic := func(address string) bool {
 		a, err := netip.ParseAddr(address)
 		return err == nil && a.IsGlobalUnicast() && !a.IsPrivate() && !IsTailscaleIP(address)
 	}
-	isPrivate := func(address string) bool {
-		a, err := netip.ParseAddr(address)
-		return err == nil && a.IsPrivate()
+	var out []string
+	add := func(address string) {
+		if a, err := netip.ParseAddr(address); err == nil && a.IsPrivate() {
+			out = append(out, address)
+		}
 	}
 	for port, clients := range n.Clients {
 		for _, c := range clients {
-			if isPrivate(c.Local) && isPublic(c.Peer) && listens(port) {
-				return c.Local
+			if isPublic(c.Peer) && listens(port) {
+				add(c.Local)
 			}
 		}
 	}
 	if !isPublic(target.Host) && !isPublic(target.PublicIP) {
-		return ""
+		return out
 	}
 	if n.Login != "" {
-		if isPrivate(n.Login) {
-			return n.Login
-		}
-		return ""
+		add(n.Login)
+		return out
 	}
 	for _, i := range n.Interfaces {
 		if !slices.Contains(n.Uplinks, i.Name) {
@@ -665,14 +661,12 @@ func (l *liveSections) natAddress(target core.TargetConfig) string {
 		}
 		for _, p := range i.Prefixes {
 			if p.Addr().Is4() {
-				if isPrivate(p.Addr().String()) {
-					return p.Addr().String()
-				}
-				return ""
+				add(p.Addr().String())
+				return out
 			}
 		}
 	}
-	return ""
+	return out
 }
 
 // firewallUnread reports whether the packet filter of a host that has one could not be read.
