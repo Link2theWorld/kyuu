@@ -72,7 +72,7 @@ RUN . /etc/os-release && if [ "$ID $VERSION_ID" = "debian 13" ]; then \
       cd /opt/updates && apt-get download -qq docker-cli && package-source . \
       && cd /opt/old/docker && curl -fsSLO "http://snapshot.debian.org/archive/debian/20250901T000000Z/pool/main/d/docker.io/docker-cli_26.1.5+dfsg1-9+b9_$(dpkg --print-architecture).deb"; fi
 # The lab has no way out: packages that a fix installs come from the image.
-RUN mkdir /opt/repo && cd /opt/repo && apt-get download -qq sudo nftables \
+RUN mkdir /opt/repo && cd /opt/repo && apt-get download -qq nftables $(dpkg -l 'sudo*' | awk '$1 == "ii" { print $2 }') \
  && for f in *.deb; do dpkg-deb -f "$f"; \
       printf 'Filename: ./%s\nSize: %s\nSHA256: %s\n\n' "$f" "$(stat -c %s "$f")" "$(sha256sum "$f" | cut -d' ' -f1)"; done > Packages \
  && rm -rf /etc/apt/sources.list /etc/apt/sources.list.d/* /var/lib/apt/lists/* \

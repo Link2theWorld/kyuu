@@ -400,7 +400,7 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 				rawCredPrefix = raw.CredentialUsed.Prefix
 			}
 			if tok, _, found := strings.Cut(ev.TokenID, "/"); found && tok != "" && !strings.HasPrefix(ev.TokenID, "route:") {
-				ev.TokenID = tok // /canary/<tier>/<token>/v1/... API paths
+				ev.TokenID = tok // /relay/<kind>/<token>/v1/... API paths
 			}
 			matchedTrap, active, credKind := r.resolveIssuedTrapKind(req.Context(), ev.TokenID, rawCredSHA)
 			ec := eventContext{valueKind: credKind}
@@ -601,13 +601,11 @@ func (r *Receiver) parseDirectCanaryHTTPRequest(req *http.Request, rawBody []byt
 	var tokenID string
 	routePath := req.URL.Path
 
-	segments := strings.Split(strings.Trim(req.URL.Path, "/"), "/")
-	if len(segments) >= 2 && segments[0] == "canary" {
-		sub := segments[1]
-		if len(segments) >= 3 {
-			tokenID = segments[2]
-		}
-		switch sub {
+	rest, isCallback := CutCallbackPath(req.URL.Path)
+	kind, after, _ := strings.Cut(rest, "/")
+	if isCallback {
+		tokenID, _, _ = strings.Cut(after, "/")
+		switch kind {
 		case "internal", "doc", "aws", "thinkst":
 			tier = core.TrapTierInternal
 		case "external":
@@ -638,7 +636,7 @@ func (r *Receiver) parseDirectCanaryHTTPRequest(req *http.Request, rawBody []byt
 		routePath = explicitRoute
 	} else if qRoute := strings.TrimSpace(req.URL.Query().Get("route")); qRoute != "" {
 		routePath = qRoute
-	} else if replaced := strings.TrimSpace(req.Header.Get("X-Replaced-Path")); replaced != "" && len(segments) >= 2 && segments[0] == "canary" && segments[1] == "external" {
+	} else if replaced := strings.TrimSpace(req.Header.Get("X-Replaced-Path")); replaced != "" && isCallback && kind == "external" {
 		// Traefik replacePathRegex keeps the original decoy route in X-Replaced-Path.
 		routePath = replaced
 	}

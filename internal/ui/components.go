@@ -291,7 +291,7 @@ func (r *Renderer) RenderAuditSummary(report core.AuditReport) string {
 
 	if len(push) == 0 {
 		b.WriteString("\n ")
-		b.WriteString(r.styler.Secondary(r.cat.T(i18n.KeyAuditNoFindings)))
+		b.WriteString(r.RenderNoFindings(report.FailedSources))
 		return b.String()
 	}
 
@@ -333,6 +333,15 @@ func (r *Renderer) RenderAuditSummary(report core.AuditReport) string {
 	}
 
 	return b.String()
+}
+
+// RenderNoFindings says that there are no findings: in what was checked, when a source failed.
+func (r *Renderer) RenderNoFindings(failed []core.SourceFailure) string {
+	key := i18n.KeyAuditNoFindings
+	if len(failed) > 0 {
+		key = i18n.KeyAuditNoneInChecked
+	}
+	return r.styler.Secondary(r.cat.T(key))
 }
 
 // RenderSourceFailures renders one "Source failed" line per source an audit could not collect.

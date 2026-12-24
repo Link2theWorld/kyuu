@@ -52,7 +52,8 @@ var (
 
 	defaultProtectedWAFPaths = []string{
 		"/_kyuu/",
-		"/canary/",
+		"/relay/",
+		"/canary/", // decoys of v0.7.1 and before
 		"/api/v1/traps/callback",
 		"/healthz",
 	}

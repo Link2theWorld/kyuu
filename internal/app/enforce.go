@@ -282,7 +282,7 @@ func (r *enforcementRuntime) sweep(ctx context.Context) (containment.Enforcement
 	if err != nil {
 		return expired, err
 	}
-	findings, err := r.store.ListFindings(ctx, store.FindingFilter{ActiveOnly: true})
+	findings, err := r.store.ListFindings(ctx, store.FindingFilter{ActiveOnly: true, SeenByRun: store.RunAudit})
 	if err != nil {
 		return expired, err
 	}

@@ -62,12 +62,13 @@ const (
 	KeyZTLaw06       = "zt.law.06"
 
 	// Audit summary component
-	KeyAuditHeaderMany   = "audit.header_many"
-	KeyAuditHeaderOne    = "audit.header_one"
-	KeyAuditRemaining    = "audit.remaining"
-	KeyAuditNoFindings   = "audit.no_findings"
-	KeyAuditSourceFailed = "audit.source_failed"
-	KeyAuditNotRead      = "audit.not_read"
+	KeyAuditHeaderMany    = "audit.header_many"
+	KeyAuditHeaderOne     = "audit.header_one"
+	KeyAuditRemaining     = "audit.remaining"
+	KeyAuditNoFindings    = "audit.no_findings"
+	KeyAuditNoneInChecked = "audit.none_in_checked"
+	KeyAuditSourceFailed  = "audit.source_failed"
+	KeyAuditNotRead       = "audit.not_read"
 
 	// Finding card component
 	KeyFindingFixWithID = "finding.fix_with_id"
@@ -169,12 +170,13 @@ var englishMessages = map[string]string{
 	KeyZTLaw05:       "Session and endpoint authentication",
 	KeyZTLaw06:       "Container and runtime least privilege",
 
-	KeyAuditHeaderMany:   "KYUU · %d hosts · %s",
-	KeyAuditHeaderOne:    "KYUU · 1 host · %s",
-	KeyAuditRemaining:    "+%d",
-	KeyAuditNoFindings:   "No active findings",
-	KeyAuditSourceFailed: "Source failed · %s · %s",
-	KeyAuditNotRead:      "Not read · %s · %s",
+	KeyAuditHeaderMany:    "KYUU · %d hosts · %s",
+	KeyAuditHeaderOne:     "KYUU · 1 host · %s",
+	KeyAuditRemaining:     "+%d",
+	KeyAuditNoFindings:    "No active findings",
+	KeyAuditNoneInChecked: "No findings in what was checked",
+	KeyAuditSourceFailed:  "Source failed · %s · %s",
+	KeyAuditNotRead:       "Not read · %s · %s",
 
 	KeyFindingFixWithID: "Fix · %s",
 	KeyFindingFix:       "Fix",

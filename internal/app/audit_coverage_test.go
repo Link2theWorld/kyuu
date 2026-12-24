@@ -95,7 +95,7 @@ func TestTrapPlanSaysWhyNothingWasPlanned(t *testing.T) {
 	cfgPath, cfg := newPartialAuditConfig(t, missingTarget(t, "host-02"))
 	savePartialAuditConfig(t, cfgPath, &cfg)
 	outDir := filepath.Join(t.TempDir(), "bundle")
-	_, err := RunTrapPlan(context.Background(), partialAuditGlobals(cfgPath, io.Discard), TrapPlanOptions{OutputDir: outDir})
+	_, err := RunTrapPlan(context.Background(), partialAuditGlobals(cfgPath, io.Discard), TrapPlanOptions{OutputDir: outDir, CallbackURL: "https://canary.example.com"})
 	var partial *PartialAuditError
 	if !errors.As(err, &partial) || !strings.Contains(err.Error(), "no such file or directory") || strings.Contains(err.Error(), "run kyuu audit first") {
 		t.Fatalf("trap plan: %v", err)

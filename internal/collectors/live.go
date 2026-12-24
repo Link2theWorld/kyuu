@@ -42,7 +42,7 @@ type liveSections struct {
 
 // UnreadItem is something the collector tried to read and could not.
 type UnreadItem struct {
-	Section string // firewall, sshd, containers, accounts, sudoers, loaded
+	Section string // firewall, sshd, containers, accounts, sudoers, packages, proxy, dependencies, loaded
 	What    string
 	Reason  string
 }
@@ -822,7 +822,7 @@ func (l *liveSections) describeAccount(f *core.Fact, username string) {
 func daysSinceEpoch(t time.Time) int { return int(t.Unix() / 86400) }
 
 // readRecordedSections reads the sections of a recorded host from the files under network/.
-func readRecordedSections(root string) map[string]string {
+func readRecordedSections(files *hostFiles) map[string]string {
 	sections := map[string]string{}
 	for section, names := range map[string][]string{
 		"listening_sockets": {"listening_sockets.txt"},
@@ -837,7 +837,7 @@ func readRecordedSections(root string) map[string]string {
 		"tunnels":           {"tunnels.txt"},
 	} {
 		for _, name := range names {
-			if raw, err := readOptionalFile(filepath.Join(root, "network", name)); err == nil && raw != "" {
+			if raw, err := files.read(section, filepath.Join(files.root, "network", name)); err == nil && raw != "" {
 				sections[section] = raw
 				break
 			}

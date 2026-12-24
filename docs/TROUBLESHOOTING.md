@@ -64,6 +64,8 @@ Running `kyuu-target-init.ps1` with `-Access Standard` intentionally restricts i
 
 When an SSH target, Active Directory domain, or cloud source fails during `kyuu audit`, KYUU still stores and notifies findings from all healthy sources, logs `Source failed · <source> · <error>`, leaves findings belonging to the failed source unchanged, and exits `1` so schedulers know collection was incomplete. In `kyuu serve`, daemon execution continues across source failures.
 
+Until an audit reads the source again, `kyuu show`, `kyuu ask`, `kyuu tui`, and the web console name it, and its hosts do not count in the score. A `fixture` target fails with `no host data in "<dir>"` when its directory holds no host snapshot.
+
 ---
 
 ## 7. `kyuu tarpit` Refuses to Start Directly on the Host

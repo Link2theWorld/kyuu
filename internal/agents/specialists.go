@@ -555,6 +555,7 @@ func NewForensicsAgentSpec(providers Providers) AgentSpec {
 					"persistence":     len(snap.Persistence),
 					"container_diffs": len(snap.ContainerDiffs),
 					"auth_events":     len(snap.AuthEvents),
+					"unread":          snap.Unread,
 				}, nil
 			},
 		})

@@ -317,6 +317,12 @@ func (s *Store) PruneRetention(ctx context.Context, retentionDays int, now time.
 		return stats, err
 	}
 	stats.FixedFindingsDeleted, _ = res.RowsAffected()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM findings WHERE asset_host IN (SELECT target_id FROM uncovered_targets) AND last_seen_at < ?`, cutoffStr); err != nil {
+		return stats, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM finding_runs WHERE fingerprint NOT IN (SELECT fingerprint FROM findings)`); err != nil {
+		return stats, err
+	}
 
 	res, err = tx.ExecContext(ctx, `DELETE FROM token_usage WHERE usage_date < ?`, cutoffDate)
 	if err != nil {

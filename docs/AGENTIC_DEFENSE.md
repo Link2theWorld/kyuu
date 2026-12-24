@@ -109,8 +109,20 @@ Access logs, SSH logs and decoys are read for these behaviours, taken from publi
 
 A weak signal does not wake KYUU on its own.
 
+On the access log of a site, these do not count as guesses:
+
+- Files that browsers and crawlers look for on every site, and missing images, scripts and styles.
+- Up to 24 missing routes that a page asks for after the source was shown that page.
+- Dead links that a crawler returns to, and visits to several sites of one server.
+- Errors 502 to 504, which say that the site is down.
+- Wrong passwords, until ten within five minutes or twenty within two hours, and only while they outnumber the sign-ins that work.
+- Text in a search field that mentions an attack, up to the third.
+
+About the logs and what they show:
+
 - For full coverage, log `$request_uri` rather than `$uri`. JSON logs can also include `http_x_artx_key` and `http_x_implant_token`.
-- Not covered: sign-in pages that answer 200 to a failed attempt, HTTP Basic, and OAuth token endpoints.
+- Behind a proxy or a CDN, log the address of the visitor. Otherwise all visitors count as one source.
+- Not covered: sign-in pages other than WordPress that answer 200 to a failed attempt, HTTP Basic, and OAuth token endpoints.
 - SSH events name the account and method of an accepted login. Account names from failed attempts are not stored.
 - Add administrator addresses to `auto_defense.ignore_cidrs` and `enforcement.allow_cidrs` before using auto mode. An address outside those lists that signs in after a long run of failures is blocked for the TTL. Behind NAT that address is shared by everyone in the office.
 
@@ -119,6 +131,8 @@ A weak signal does not wake KYUU on its own.
 ```sh
 go test -count=1 -v -run TestFieldReportCoverage ./internal/fieldreplay
 ```
+
+`TestVariantsAreRecognised` replays attacks that mix with ordinary requests. `TestOrdinaryDays` replays whole days of made-up visitors, offices, crawlers and monitors; `KYUU_DAYS` and `KYUU_DAY_PEOPLE` make it larger.
 
 ### What a public site gives away
 
@@ -190,7 +204,7 @@ KYUU combines read-only log tailing (`--access-log`, `--ssh-log`) with long-hori
   --allow-firewall-hot-deploy \
   --no-llm --json
 
-# 3. Promote to approve-only (queues operator approval) or auto (live atomic WAF + nftables/iptables/pf hot-deploy)
+# 3. Let KYUU propose actions. Each one waits for a person.
 ./kyuu serve --config kyuu.yaml \
   --auto-defend \
   --auto-defense-mode approve-only \
@@ -200,7 +214,9 @@ KYUU combines read-only log tailing (`--access-log`, `--ssh-log`) with long-hori
   --allow-firewall-hot-deploy
 ```
 
-With several servers, KYUU acts on the one that a line is about. It finds it by the `host` field of an access log and by the computer name in an sshd line, among the names that the last audit read. A line that names no known server counts for the target of `type: local`, otherwise for the first target.
+`--auto-defense-mode auto` acts without asking. A visitor who is taken for an attacker is then shut out until the rule expires. Compare what a dry run would have blocked with your own visitors first.
+
+With several servers, KYUU acts on the one that a line is about. It finds it by the `host` field of an access log and by the computer name in an sshd line, among the names that the last audit read. A site name that the server answered to nobody but the source itself does not count; the site that the log is mostly about does. A line that names no known server counts for the target of `type: local`, otherwise for the first target.
 
 Example sanitized anomaly replay test (using RFC 5737 documentation IP `198.51.100.77` and RFC 2606 domain `api.example.test`):
 

@@ -204,7 +204,6 @@ func RenderRobotsDecoyBait(callbackURL string, routes []string) (string, error) 
 		return "", errors.New("traps: at least one valid decoy route is required")
 	}
 	var b strings.Builder
-	b.WriteString("# KYUU external decoy robots.txt snippet (points solely to canary routes)\n")
 	b.WriteString("User-agent: *\n")
 	for _, r := range cleanRoutes {
 		fmt.Fprintf(&b, "Disallow: %s\n", r)

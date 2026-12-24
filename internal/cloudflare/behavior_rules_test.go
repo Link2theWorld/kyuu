@@ -54,7 +54,7 @@ func mustBehaviorExpr(t *testing.T, r BehaviorRule) string {
 	return expr
 }
 
-const behaviorTestExclusions = ` and not ip.src in {203.0.113.0/28} and not (starts_with(http.request.uri.path, "/_kyuu/") or starts_with(http.request.uri.path, "/api/v1/traps/callback") or starts_with(http.request.uri.path, "/canary/") or starts_with(http.request.uri.path, "/healthz")))`
+const behaviorTestExclusions = ` and not ip.src in {203.0.113.0/28} and not (starts_with(http.request.uri.path, "/_kyuu/") or starts_with(http.request.uri.path, "/api/v1/traps/callback") or starts_with(http.request.uri.path, "/canary/") or starts_with(http.request.uri.path, "/healthz") or starts_with(http.request.uri.path, "/relay/")))`
 
 func TestBuildBehaviorRulesExpressions(t *testing.T) {
 	const host = `(http.host eq "www.example.test" and `

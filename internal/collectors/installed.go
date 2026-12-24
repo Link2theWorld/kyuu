@@ -102,19 +102,19 @@ func installedNodePackages(root, dir, manifestPath, content string) []Dependency
 	})
 	locked := func(string, string) string { return "" }
 	if lockFile != "" {
-		if raw, err := readOptionalFile(filepath.Join(lockDir, lockFile)); err == nil {
+		if raw, err := os.ReadFile(filepath.Join(lockDir, lockFile)); err == nil {
 			rel, _ := filepath.Rel(lockDir, dir)
-			locked = lockedNodeVersions(tool, raw, filepath.ToSlash(rel))
-			if tool == "yarn" && strings.Contains(raw, "__metadata:") {
+			locked = lockedNodeVersions(tool, string(raw), filepath.ToSlash(rel))
+			if tool == "yarn" && strings.Contains(string(raw), "__metadata:") {
 				tool = "yarn-berry" // from version 2 on, with other commands
 			}
 		}
 	}
 	installed := func(name string) (version string) {
 		upwards(root, dir, func(d string) bool {
-			raw, err := readOptionalFile(filepath.Join(d, "node_modules", filepath.FromSlash(name), "package.json"))
+			raw, err := os.ReadFile(filepath.Join(d, "node_modules", filepath.FromSlash(name), "package.json"))
 			var pkg struct{ Version string }
-			if err == nil && json.Unmarshal([]byte(raw), &pkg) == nil {
+			if err == nil && json.Unmarshal(raw, &pkg) == nil {
 				version = pkg.Version
 			}
 			return version != ""
@@ -125,8 +125,8 @@ func installedNodePackages(root, dir, manifestPath, content string) []Dependency
 	var manifest packageJSONDoc
 	_ = json.Unmarshal([]byte(content), &manifest)
 	var pnpm struct{ Packages []string }
-	raw, _ := readOptionalFile(filepath.Join(dir, "pnpm-workspace.yaml"))
-	_ = yaml.Unmarshal([]byte(raw), &pnpm)
+	raw, _ := os.ReadFile(filepath.Join(dir, "pnpm-workspace.yaml"))
+	_ = yaml.Unmarshal(raw, &pnpm)
 	workspace := lockFile != "" && lockDir != dir || len(manifest.Workspaces) > 0 || len(pnpm.Packages) > 0
 	withoutDev := false
 	for name := range manifest.DevDependencies {
@@ -273,8 +273,8 @@ func DescribeInstallations(root string, deps []DependencyEntry, users []PasswdEn
 	units := map[string]string{}
 	files, _ := filepath.Glob(filepath.Join(root, "etc", "systemd", "system", "*.service"))
 	for _, f := range files {
-		raw, _ := readOptionalFile(f)
-		for _, m := range reUnitPaths.FindAllStringSubmatch(raw, -1) {
+		raw, _ := os.ReadFile(f)
+		for _, m := range reUnitPaths.FindAllStringSubmatch(string(raw), -1) {
 			units[filepath.Base(f)] += m[1] + "\n"
 		}
 	}

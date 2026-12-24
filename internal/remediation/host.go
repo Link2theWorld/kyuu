@@ -19,7 +19,7 @@ type Host struct {
 	Version    string // os-release VERSION_ID: 24.04
 	Address    string // address the audit was given to log in to, or the public address
 	Login      string // address of the host at which that login arrived
-	Init       string // systemd, openrc, or "" when not read
+	Init       string // systemd, openrc, other, or "" when not read
 	Firewall   HostFirewall
 	SSHD       *HostSSHD // nil when not read
 	SSHDError  string    // what sshd says about settings that it does not accept
@@ -32,6 +32,8 @@ type Host struct {
 	Paths   []string // files and directories the collector looks for and found
 	Tools   []string // programs it looks for and found, or nil when not read
 	Windows bool
+	// OldCollector is true when the collector on the host is too old to print Init, Tools and SSHD.
+	OldCollector bool
 }
 
 // HostFirewall is the packet filter of the host.
@@ -183,9 +185,10 @@ func Hosts(facts []core.Fact) map[string]*Host {
 					h.SSHDError = m[1]
 				}
 			}
+			h.OldCollector = f.Collector == "ssh" && !h.Windows && factStr(f, "collector_version") == ""
 		case "host.services":
 			h := at(f)
-			h.Init, h.Tools, h.Paths = factStr(f, "init"), factList(f, "tools"), factList(f, "paths")
+			h.Init, h.Tools, h.Paths = cmp.Or(factStr(f, "init"), "other"), factList(f, "tools"), factList(f, "paths")
 		case "host.network":
 			h := at(f)
 			h.Login, h.Networks = factStr(f, "login_address"), networksFromFact(f)
