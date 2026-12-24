@@ -66,7 +66,7 @@ type WakeController struct {
 	activeCount int
 
 	pending    map[string]*pendingCoalesceGroup
-	cooldowns  map[string]time.Time // source IP or bundle signature -> cooldown expiry
+	cooldowns  map[string]cooldown  // by source IP or bundle signature
 	wakeTimes  []time.Time          // sliding 1-hour timestamps for global rate limiting
 	recent     []WakeRecord
 	stats      ControllerStats
@@ -111,7 +111,7 @@ func NewWakeController(cfg WakeControllerConfig) (*WakeController, error) {
 		clock:     clk,
 		queue:     make(chan queuedWake, p.QueueSize),
 		pending:   make(map[string]*pendingCoalesceGroup),
-		cooldowns: make(map[string]time.Time),
+		cooldowns: make(map[string]cooldown),
 		stats: ControllerStats{
 			Enabled:             p.Enabled,
 			Mode:                p.Mode,
@@ -254,7 +254,7 @@ func (c *WakeController) Submit(ctx context.Context, ev AnomalyEvent) WakeDecisi
 	}
 
 	// Check cooldown eagerly before opening a new coalesce bucket so repeated noise doesn't spin timers.
-	if reason := c.checkCooldownLocked(ev.SourceIP, key, ev.Signals, now); reason != "" {
+	if reason := c.checkCooldownLocked(ev.SourceIP, key, ev.Severity, ev.Signals, now); reason != "" {
 		c.stats.SuppressedCooldown++
 		c.mu.Unlock()
 		c.appendLedger("auto_defense.wake_suppressed", ev.SourceIP, map[string]string{
@@ -555,7 +555,7 @@ func (c *WakeController) admitAndQueueBundle(bundle AnomalyEvidenceBundle, now t
 	if len(bundle.SourceIPs) == 1 {
 		primaryIP = bundle.SourceIPs[0]
 	}
-	if reason := c.checkCooldownLocked(primaryIP, bundle.Signature, bundle.Signals, now); reason != "" {
+	if reason := c.checkCooldownLocked(primaryIP, bundle.Signature, bundle.Severity, bundle.Signals, now); reason != "" {
 		c.stats.SuppressedCooldown++
 		c.mu.Unlock()
 		c.appendLedger("auto_defense.wake_suppressed", firstBundleSubject(bundle), map[string]string{
@@ -602,14 +602,14 @@ func (c *WakeController) admitAndQueueBundle(bundle AnomalyEvidenceBundle, now t
 
 	// Admit wakeup: record cooldown & hourly timestamp atomically only after queue acceptance.
 	if c.policy.Cooldown > 0 {
-		exp := now.Add(c.policy.Cooldown)
+		cd := cooldown{until: now.Add(c.policy.Cooldown), severity: bundle.Severity.Weight()}
 		if bundle.Signature != "" {
-			c.recordCooldownLocked("sig:"+bundle.Signature, exp, now)
+			c.recordCooldownLocked("sig:"+bundle.Signature, cd, now)
 		}
 		if primaryIP != "" {
-			c.recordCooldownLocked("ip:"+primaryIP, exp, now)
+			c.recordCooldownLocked("ip:"+primaryIP, cd, now)
 			if outcomeSignal(bundle.Signals) {
-				c.recordCooldownLocked("outcome:"+primaryIP, exp, now)
+				c.recordCooldownLocked("outcome:"+primaryIP, cd, now)
 			}
 		}
 	}
@@ -633,14 +633,24 @@ func (c *WakeController) admitAndQueueBundle(bundle AnomalyEvidenceBundle, now t
 }
 
 func (c *WakeController) pruneCooldownsLocked(now time.Time) {
-	for k, exp := range c.cooldowns {
-		if !now.Before(exp) {
+	for k, cd := range c.cooldowns {
+		if !now.Before(cd.until) {
 			delete(c.cooldowns, k)
 		}
 	}
 }
 
-func (c *WakeController) recordCooldownLocked(key string, exp, now time.Time) {
+// cooldown holds back further wakes for one source or signature, unless they are worse than the one that began it.
+type cooldown struct {
+	until    time.Time
+	severity int
+}
+
+func (cd cooldown) holds(severity int, now time.Time) bool {
+	return now.Before(cd.until) && severity <= cd.severity
+}
+
+func (c *WakeController) recordCooldownLocked(key string, cd cooldown, now time.Time) {
 	if _, exists := c.cooldowns[key]; !exists && len(c.cooldowns) >= c.policy.MaxCooldownEntries {
 		c.pruneCooldownsLocked(now)
 		// If still at capacity after pruning expired entries, evict earliest-expiring entry.
@@ -648,9 +658,9 @@ func (c *WakeController) recordCooldownLocked(key string, exp, now time.Time) {
 			var oldestKey string
 			var oldestExp time.Time
 			for k, e := range c.cooldowns {
-				if oldestKey == "" || e.Before(oldestExp) {
+				if oldestKey == "" || e.until.Before(oldestExp) {
 					oldestKey = k
-					oldestExp = e
+					oldestExp = e.until
 				}
 			}
 			if oldestKey == "" {
@@ -659,7 +669,7 @@ func (c *WakeController) recordCooldownLocked(key string, exp, now time.Time) {
 			delete(c.cooldowns, oldestKey)
 		}
 	}
-	c.cooldowns[key] = exp
+	c.cooldowns[key] = cd
 }
 
 // outcomeSignal reports signals that say an attack succeeded or that a decoy was used. The wake for the attempts
@@ -675,24 +685,20 @@ func outcomeSignal(signals []string) bool {
 	return false
 }
 
-func (c *WakeController) checkCooldownLocked(sourceIP, signature string, signals []string, now time.Time) string {
+func (c *WakeController) checkCooldownLocked(sourceIP, signature string, severity core.RiskLevel, signals []string, now time.Time) string {
 	if c.policy.Cooldown <= 0 {
 		return ""
 	}
 	if sourceIP != "" && outcomeSignal(signals) {
-		if exp, ok := c.cooldowns["outcome:"+sourceIP]; !ok || !now.Before(exp) {
+		if !now.Before(c.cooldowns["outcome:"+sourceIP].until) {
 			return ""
 		}
 	}
-	if signature != "" {
-		if exp, ok := c.cooldowns["sig:"+signature]; ok && now.Before(exp) {
-			return fmt.Sprintf("signature cooldown active until %s", exp.UTC().Format(time.RFC3339))
-		}
+	if cd := c.cooldowns["sig:"+signature]; signature != "" && cd.holds(severity.Weight(), now) {
+		return fmt.Sprintf("signature cooldown active until %s", cd.until.UTC().Format(time.RFC3339))
 	}
-	if sourceIP != "" {
-		if exp, ok := c.cooldowns["ip:"+sourceIP]; ok && now.Before(exp) {
-			return fmt.Sprintf("source %s cooldown active until %s", sourceIP, exp.UTC().Format(time.RFC3339))
-		}
+	if cd := c.cooldowns["ip:"+sourceIP]; sourceIP != "" && cd.holds(severity.Weight(), now) {
+		return fmt.Sprintf("source %s cooldown active until %s", sourceIP, cd.until.UTC().Format(time.RFC3339))
 	}
 	return ""
 }
