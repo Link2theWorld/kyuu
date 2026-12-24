@@ -148,6 +148,10 @@ svg { display: block; flex: none; }
 .top h1 { margin-right: auto; font-size: 28px; line-height: 1.2; font-weight: 700; }
 .round, .top .pick > button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 40px; min-width: 40px; border-radius: 99px; background: color-mix(in srgb, var(--card) 72%, transparent); }
 .round:hover, .top .pick > button:hover { background: var(--card); }
+.round[data-audit] { padding: 0 16px 0 13px; font-weight: 600; white-space: nowrap; }
+.round:disabled { color: var(--muted); cursor: default; }
+.turn { animation: turn 1.2s linear infinite; }
+@keyframes turn { to { transform: rotate(1turn); } }
 .pick { position: relative; }
 .top .pick > button { padding: 0 14px 0 12px; font-weight: 600; }
 .menu { position: absolute; z-index: 20; right: 0; top: 48px; min-width: 168px; padding: 6px; border-radius: 18px; background: var(--card); box-shadow: 0 16px 44px rgb(27 39 56 / 22%); }
@@ -463,6 +467,8 @@ dialog form > div { display: flex; gap: 10px; margin-top: 22px; }
   [data-theme="dark"] .side { background: var(--block); }
   .brand { display: none; }
   .nav { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px; }
+  .round[data-audit] { padding: 0; }
+  .round[data-audit] span { display: none; }
   .nav a { flex-direction: column; justify-content: center; gap: 3px; height: 54px; padding: 0 2px; border-radius: 22px; font-size: 11px; }
   .nav a[aria-current] { color: var(--accent); }
   .nav a[aria-current]::before { display: none; }

@@ -329,6 +329,11 @@ import { noteCopy } from "./notes.js";
       get("[data-send]").click();
       await until(() => get("#log .me").textContent === "你", "message with an open menu");
       check(!get(".menu") && get("#saybox").value === "", "a send left the menu or the text");
+      for (const page of ["overview", "alerts"]) {
+        await visit(page);
+        if (page === "overview") get("[data-audit]").click();
+        await until(() => get("[data-audit]").disabled && get("[data-audit]").ariaLabel === t("auditing"), "an audit on " + page);
+      }
       await visit("intrusions");
       get('[data-step="0"]').click();
       await until(() => get('[data-step="0"]').ariaPressed === "true", "step");

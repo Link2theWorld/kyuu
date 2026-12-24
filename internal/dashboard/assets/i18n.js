@@ -133,6 +133,8 @@ const T = {
   firstCheck: ['正在做第一次体检', 'Running the first check', '첫 점검 진행 중', '最初の点検を実行中'],
   firstCheckFailed: ['第一次体检没有完成', 'The first check did not finish', '첫 점검을 완료하지 못했습니다', '最初の点検が完了しませんでした'],
   seeWhy: ['查看原因', 'See why', '원인 보기', '理由を見る'],
+  auditAgain: ['再体检一次', 'Check again', '다시 점검', 'もう一度点検'],
+  auditing: ['正在体检', 'Checking', '점검 중', '点検中'],
   noScore: ['还没评分', 'No score yet', '아직 점수가 없습니다', 'スコアはまだありません'],
   unknownPlace: ['未知地区', 'Unknown', '알 수 없는 지역', '地域不明'],
   more: ['还有 {n} 个', '{n} more', '{n}개 더 보기', 'ほか {n} 件'],

@@ -3,7 +3,7 @@ import { alertCopy } from './alerts.js';
 import { createChat } from './chat.js';
 import { html, put } from './html.js';
 import { icon, mark } from './icons.js';
-import { api, command, copyNear, firstLang, firstTheme, isNew, keepFocus, languages, menu as choices, onNews, openIntrusion, pick, plan, saved, showTip, showTips, story, themes } from './page.js';
+import { api, auditButton, command, copyNear, firstLang, firstTheme, isNew, keepFocus, languages, menu as choices, onNews, openIntrusion, pick, plan, saved, showTip, showTips, story, themes } from './page.js';
 
 const $ = (id) => document.getElementById(id);
 const PAGES = ['overview', 'chat', 'intrusions', 'alerts', 'assets', 'protection'];
@@ -305,7 +305,8 @@ const ENGINE_NOTE = { ready: 'aiReady', set: 'aiSet', missing: 'aiMissing', loca
 const engineName = (id) => ENGINE_NAME[id] || t(id === 'rules' ? 'aiRules' : 'aiApi');
 const engineMenu = () => menu('engine', html`${icon('spark', 17)}${engineName(d.engine)}`, t('aiEngine'), d.engines.map((e) => ({ attr: html`data-engine="${e.id}"${e.state === 'missing' || e.state === 'key' ? ' disabled' : ''}`, label: engineName(e.id), note: t(ENGINE_NOTE[e.state]), on: e.id === d.engine })));
 async function change(b, k) {
-  if (k.verb) {
+  if ('audit' in k) setHome(await api('audits', {}));
+  else if (k.verb) {
     await api(`enforcement/${encodeURIComponent(k.id)}/${k.verb}`, {});
     setHome(await api('home'));
   } else if (k.step) setHome(await api(`intrusions/${k.of}/steps/${k.step}`, { done: b.ariaPressed !== 'true' }));
@@ -328,6 +329,7 @@ function confirm(text) {
 /* ---------- Render ---------- */
 function topBar() {
   put($('top'), html`<h1>${t(ui.page)}</h1>${ui.offline ? html`<span class="pill soon">${t('offline')}</span>` : ''}${ui.missing === 'page' ? html`<span class="pill">${t('noPage')}</span>` : ''}
+    ${ui.page === 'overview' || ui.page === 'alerts' ? auditButton(t, d, 'round') : ''}
     ${languages(t, ui.menu === 'lang')}${themes(t, ui.theme)}`);
 }
 function render() {
@@ -406,7 +408,7 @@ document.addEventListener('click', async (e) => {
   else if ('themeToggle' in k) ui.theme = saved('kyuuTheme', ui.theme === 'dark' ? 'light' : 'dark');
   else if (k.open) { ui.open = ui.open === k.open ? null : k.open; ui.missing = ''; }
   else if (k.urgency) ui.urgency = k.urgency;
-  else if (k.mode || k.engine || k.verb || k.step) {
+  else if (k.mode || k.engine || k.verb || k.step || 'audit' in k) {
     if (!(await act(b, () => change(b, k)))) return;
   }
   else if (k.copy) {

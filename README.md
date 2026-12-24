@@ -595,7 +595,7 @@ Prints a finding and how to fix it. The ID is at the end of its line. `./kyuu sh
 ./kyuu serve --dashboard
 ```
 
-Serves the console at <http://127.0.0.1:8787>. KYUU audits at start and then every 15 minutes (`--interval`). Ctrl+C stops it. A scheduled audit that cannot collect a source logs `KYUU serve · source failed · <source> · <error>` and the service keeps running. `kyuu serve --once` exits `1` after such a cycle.
+Serves the console at <http://127.0.0.1:8787>. KYUU audits at start and then every 15 minutes (`--interval`). With `--dashboard-interactive`, "Check again" on the page starts an audit. Ctrl+C stops it. A scheduled audit that cannot collect a source logs `KYUU serve · source failed · <source> · <error>` and the service keeps running. `kyuu serve --once` exits `1` after such a cycle.
 
 If KYUU runs on another machine, run this on your computer first, with the account and address of that machine:
 

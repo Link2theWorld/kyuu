@@ -72,6 +72,12 @@ export function plan(t, a, title = t('fix')) {
   const say = (part, heading) => (a[part]?.length ? html`<div class="note"><h3>${heading}</h3>${lines(a[part])}</div>` : '');
   return [say('before', t('fixFirst')), box('cmd', title, a.tried), box('confirm', t('confirm')), say('after', t('fixAfter')), box('undo', t('undo'))];
 }
+// Has KYUU audit again. A page that may not change anything, or a KYUU without servers, has no such button.
+export function auditButton(t, d, cls) {
+  if (!d.interactive || !d.audits) return '';
+  const busy = d.audits.running || d.audit === 'running';
+  return html`<button class="${cls}" data-audit aria-label="${t(busy ? 'auditing' : 'auditAgain')}"${busy ? ' disabled' : ''}>${icon('again', 19, 2, busy ? 'turn' : '')}<span>${t(busy ? 'auditing' : 'auditAgain')}</span></button>`;
+}
 
 export function showTip(el, text) {
   const tip = document.getElementById('tip');
