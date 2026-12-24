@@ -341,7 +341,7 @@ import { noteCopy } from "./notes.js";
     drawn(where);
     check(!!get('a[href="/levels"]') === !d.intrusion, "the link to the levels on " + where);
     check(!get("img[src=x], svg[onload], main script") && document.title !== "owned", "injected markup on " + where);
-    for (const line of unsure() ? ["heroSafe", "noAlerts", "scoreHigh"] : []) {
+    for (const line of unsure(d) ? ["heroSafe", "noAlerts", "scoreHigh"] : []) {
       check(!get("#page").innerText.includes(t(line)), line + " although not everything was checked, on " + where);
     }
   };
@@ -390,7 +390,7 @@ import { noteCopy } from "./notes.js";
     }
     await visit("overview");
     check(!!get(".hero.intr") === !!d.intrusion, "intrusion card");
-    const misses = missed();
+    const misses = missed(d);
     const lead = { running: "firstCheck", failed: "firstCheckFailed" }[d.audit]
       || (misses.length ? (d.missed.length ? "heroMissedAny" : "heroMissed") : d.audit === "none" && "noServers");
     check(!lead || get(".hero h2").textContent === t(lead, { n: misses.length }), "first card: " + get(".hero h2").textContent);
