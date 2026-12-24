@@ -23,6 +23,8 @@ const (
 	SlackColorWarning = "#8B5000"
 
 	maxFindingTitleRunes = 72
+	// maxCoverageLines caps the lines per kind in coverageLines, so a message fits the size limits of the channels.
+	maxCoverageLines = 5
 )
 
 var (
@@ -130,10 +132,14 @@ func DominantRisk(ev core.NotificationEvent) core.RiskLevel {
 				return core.RiskIntrusion
 			}
 		}
-		if !hasActionable {
+		switch {
+		case hasActionable:
+			return best
+		case len(ev.Report.FailedSources) > 0:
+			return core.RiskNA
+		default:
 			return core.RiskPass
 		}
-		return best
 	default:
 		return core.RiskPass
 	}
@@ -401,14 +407,16 @@ func formatAuditSummary(out *RenderedNotification, report *core.AuditReport, min
 		lines = append(lines, pinLine)
 	}
 
-	lines = append(lines, out.Title, ztSummary)
-	out.SummaryLines = append(out.SummaryLines, ztSummary)
-
+	state := append([]string{ztSummary}, coverageLines(report)...)
 	if len(pushed) == 0 && len(report.ActiveIntrusions) == 0 {
-		passLine := labelFn(core.RiskPass) + "  No active findings"
-		lines = append(lines, passLine)
-		out.SummaryLines = append(out.SummaryLines, passLine)
+		if len(report.FailedSources) > 0 {
+			state = append(state, "No findings in what was checked")
+		} else {
+			state = append(state, labelFn(core.RiskPass)+"  No active findings")
+		}
 	}
+	lines = append(append(lines, out.Title), state...)
+	out.SummaryLines = append(out.SummaryLines, state...)
 
 	if len(pushed) > 0 {
 		lines = append(lines, "")
@@ -689,6 +697,27 @@ func formatRecon(out *RenderedNotification, recon *core.ReconDigest, minimal boo
 	out.PlainText = strings.Join(lines, "\n")
 }
 
+// coverageLines lists what an audit did not check: the sources that failed, then the parts of hosts
+// that were not read.
+func coverageLines(report *core.AuditReport) []string {
+	var lines []string
+	for i, f := range report.FailedSources {
+		if i == maxCoverageLines {
+			lines = append(lines, fmt.Sprintf("Source failed · +%d", len(report.FailedSources)-i))
+			break
+		}
+		lines = append(lines, "Source failed · "+CleanCopy(DefangURLsInText(f.Label()+" · "+f.Error)))
+	}
+	for i, u := range report.Unread {
+		if i == maxCoverageLines {
+			lines = append(lines, fmt.Sprintf("Not read · +%d", len(report.Unread)-i))
+			break
+		}
+		lines = append(lines, "Not read · "+CleanCopy(u.TargetID+" · "+u.Part))
+	}
+	return lines
+}
+
 func formatSeverityCounts(report *core.AuditReport, labelFn RiskLabelFunc) string {
 	counts := make(map[core.RiskLevel]int)
 	if len(report.ActiveIntrusions) > 0 {
@@ -717,8 +746,14 @@ func formatSeverityCounts(report *core.AuditReport, labelFn RiskLabelFunc) strin
 			parts = append(parts, fmt.Sprintf("%s %d", labelFn(lvl), counts[lvl]))
 		}
 	}
-	if len(parts) == 0 {
-		return fmt.Sprintf("%s 0", labelFn(core.RiskPass))
+	if len(parts) == 0 && len(report.FailedSources) == 0 {
+		parts = append(parts, labelFn(core.RiskPass)+" 0")
+	}
+	if n := len(report.FailedSources); n > 0 {
+		parts = append(parts, fmt.Sprintf("Sources failed %d", n))
+	}
+	if n := len(report.Unread); n > 0 {
+		parts = append(parts, fmt.Sprintf("Not read %d", n))
 	}
 	return strings.Join(parts, " · ")
 }

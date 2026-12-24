@@ -443,7 +443,10 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	registeredNotifiers := reg.Notifiers()
 	shouldNotify := !opts.NoNotify && len(registeredNotifiers) > 0
 	if shouldNotify && opts.OnlyNew && !opts.Notify && len(pushFindings) == 0 && len(activeIntrusions) == 0 {
-		shouldNotify = false
+		shouldNotify, err = st.FailedSourcesToNotify(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if shouldNotify {
 		disp := &notifiers.Dispatcher{
@@ -455,6 +458,9 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 			MinimalDetail: effCfg.Notifiers.MinimalDetail,
 			Report:        report,
 		}); err != nil {
+			return nil, err
+		}
+		if err := st.MarkFailedSourcesNotified(ctx); err != nil {
 			return nil, err
 		}
 		notifiedFPs := make(map[string]bool, len(report.PushFindings))
