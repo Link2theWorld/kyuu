@@ -145,7 +145,10 @@ func TestServiceInName(t *testing.T) {
 	for name, want := range map[string]string{
 		"redis-public": "redis", "n8n-postgres": "postgresql", "prod-mongo-express": "mongo-express", "acme_mysql_1": "mysql",
 		"k8s-dashboard": "kubernetes-dashboard", "nginx/1.24.0 (Ubuntu)": "nginx", "Docker/27.3.1 (linux)": "docker-api", "MiniServ/2.105": "webmin",
+		"prod-mongo": "mongodb", "mysql8-0": "mysql", "nfs4": "nfs",
 		"db.example.com": "", "shop": "", "": "",
+		// The names of some processes are words that mean something else in the name of a service.
+		"lms-web": "", "lms": "", "sui-node": "", "weed-shop": "", "service-registry": "",
 	} {
 		if svc, _ := ServiceInName(name); svc.Slug != want {
 			t.Errorf("%q: %q, want %q", name, svc.Slug, want)

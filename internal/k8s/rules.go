@@ -843,7 +843,8 @@ func k8sMgmtService(name string, ports []int) (svc core.Service, label string, o
 		}
 	}
 	svc, ok = core.ServiceInName(name)
-	return svc, svc.Display, ok && svc.Kind != core.ServiceWeb && svc.Kind != core.ServiceSSH
+	// docker in a name says how something was built.
+	return svc, svc.Display, ok && svc.Kind != core.ServiceWeb && svc.Kind != core.ServiceSSH && svc.Slug != "docker-api"
 }
 
 func sortFindings(findings []core.Finding) {

@@ -104,7 +104,7 @@ var Services = []Service{
 	{Slug: "mariadb", Display: "MariaDB", Kind: ServiceDatabase, Ports: []int{3306}, Names: words("mariadbd mariadbd-safe mariadb-server"),
 		LoginSettings: words("MARIADB_ROOT_PASSWORD MARIADB_ROOT_PASSWORD_FILE MARIADB_RANDOM_ROOT_PASSWORD MYSQL_ROOT_PASSWORD MYSQL_ROOT_PASSWORD_FILE MYSQL_RANDOM_ROOT_PASSWORD"),
 		OpenSettings:  words("MARIADB_ALLOW_EMPTY_ROOT_PASSWORD MYSQL_ALLOW_EMPTY_PASSWORD ALLOW_EMPTY_PASSWORD")},
-	{Slug: "mongodb", Display: "MongoDB", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{27017, 27018, 27019}, Names: words("mongod mongos mongodb-org mongodb-org-server"),
+	{Slug: "mongodb", Display: "MongoDB", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{27017, 27018, 27019}, Names: words("mongo mongod mongos mongodb-org mongodb-org-server"),
 		Images:        words("mongo mongodb-community-server mongodb-enterprise-server percona-server-mongodb"),
 		LoginSettings: words("--auth --keyFile MONGO_INITDB_ROOT_USERNAME MONGO_INITDB_ROOT_USERNAME_FILE MONGODB_ROOT_PASSWORD MONGODB_INITDB_ROOT_USERNAME")},
 	{Slug: "sql-server", Display: "SQL Server", Kind: ServiceDatabase, Ports: []int{1433}, Names: words("sqlservr mssql-server"), Images: words("mssql/server azure-sql-edge")},
@@ -146,7 +146,7 @@ var Services = []Service{
 		Runtime: "java", LoginSettings: words("NACOS_AUTH_ENABLE=true")},
 	{Slug: "solr", Display: "Solr", Kind: ServiceStore, Login: LoginOff, Ports: []int{8983}, Names: words("org.apache.solr."), Runtime: "java"},
 	{Slug: "meilisearch", Display: "Meilisearch", Kind: ServiceStore, Login: LoginOff, Ports: []int{7700}, LoginSettings: words("--master-key MEILI_MASTER_KEY")},
-	{Slug: "docker-registry", Display: "Docker Registry", Kind: ServiceStore, Login: LoginOff, Ports: []int{5000}, Names: words("registry"), Images: words("registry"), LoginSettings: words("REGISTRY_AUTH")},
+	{Slug: "docker-registry", Display: "Docker Registry", Kind: ServiceStore, Login: LoginOff, Ports: []int{5000}, Names: words("docker-distribution"), Images: words("registry"), LoginSettings: words("REGISTRY_AUTH")},
 	{Slug: "seaweedfs", Display: "SeaweedFS", Kind: ServiceStore, Login: LoginOff, Ports: []int{9333, 8888, 8080, 8333, 19333, 18888, 18080}, Names: words("weed")},
 	{Slug: "fastdfs", Display: "FastDFS", Kind: ServiceStore, Login: LoginNone, Ports: []int{22122, 23000}, OnlyPorts: true, Names: words("fdfs_trackerd fdfs_storaged")},
 	{Slug: "vault", Display: "Vault", Kind: ServiceStore, Ports: []int{8200, 8201}},
@@ -267,7 +267,7 @@ var Services = []Service{
 	{Slug: "nginx-proxy-manager", Display: "Nginx Proxy Manager", Kind: ServiceAdmin, Ports: []int{81}, OnlyPorts: true, Images: words("nginx-proxy-manager-zh")},
 	{Slug: "nginx-ui", Display: "Nginx UI", Kind: ServiceAdmin, Ports: []int{9000}, OnlyPorts: true},
 	{Slug: "nginxwebui", Display: "nginxWebUI", Kind: ServiceAdmin, Ports: []int{8080}, OnlyPorts: true, Runtime: "java"},
-	{Slug: "apisix-dashboard", Display: "APISIX Dashboard", Kind: ServiceAdmin, Ports: []int{9000}, Names: words("manager-api")},
+	{Slug: "apisix-dashboard", Display: "APISIX Dashboard", Kind: ServiceAdmin, Ports: []int{9000}},
 	{Slug: "safeline", Display: "SafeLine", Kind: ServiceAdmin, Ports: []int{1443}, Images: words("safeline-mgt safeline-mgt-g")},
 	{Slug: "frps", Display: "frp", Kind: ServiceAdmin, Ports: []int{7500}, OnlyPorts: true},
 	{Slug: "nps-server", Display: "nps", Kind: ServiceAdmin, Ports: []int{8080, 8081}, OnlyPorts: true, Images: words("ffdfgdfg/nps yisier1/nps")},
@@ -550,12 +550,14 @@ func ServiceNamed(name string) (Service, bool) {
 }
 
 // ServiceInName returns the service that a part of a name speaks for, as in the names of machines and of Kubernetes
-// services. The longest part that names one counts, and of two the last one: n8n-postgres is a database.
+// services. The longest part that names one counts, and of two the last one: n8n-postgres is a database. The short names
+// of some processes do not count, since they have other meanings: lms is a learning platform too.
 func ServiceInName(name string) (Service, bool) {
 	parts := strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 	for n := min(len(parts), 4); n > 0; n-- {
 		for i := len(parts) - n; i >= 0; i-- {
-			if s, ok := ServiceNamed(strings.Join(parts[i:i+n], "-")); ok {
+			part := strings.Join(parts[i:i+n], "-")
+			if s, ok := ServiceNamed(part); ok && (len(part) > 4 || strings.HasPrefix(part, s.Slug)) {
 				return s, true
 			}
 		}
