@@ -448,14 +448,14 @@ func TestEnforcerApproveRejectAndRollback(t *testing.T) {
 		t.Fatalf("rejected action proposed again before max_ttl: %+v", rep.Outcomes)
 	}
 
-	rec, err = h.e.Rollback(ctx, webui, "cli:alice")
+	rec, err = h.e.Rollback(ctx, webui, "cli:alice", "")
 	if err != nil || rec.Status != core.EnforcementRolledBack {
 		t.Fatalf("rollback: %+v %v", rec, err)
 	}
 	if last := h.reqs[len(h.reqs)-1]; last != "web-1 rollback "+webui {
 		t.Fatalf("rollback request: %v", h.reqs)
 	}
-	if _, err := h.e.Rollback(ctx, webui, "cli:alice"); !errors.Is(err, ErrEnforcementNotActive) {
+	if _, err := h.e.Rollback(ctx, webui, "cli:alice", ""); !errors.Is(err, ErrEnforcementNotActive) {
 		t.Fatalf("second rollback: %v", err)
 	}
 	if rep := h.process(portCand("web-1", "open-webui", 3000, core.RiskCritical, false)); len(rep.Outcomes) != 0 {
@@ -708,7 +708,7 @@ func TestEnforcerAIApplicationActions(t *testing.T) {
 	if exp, _ := h.e.ExpireDue(ctx); len(exp.Outcomes) != 0 {
 		t.Fatalf("AI app actions must not expire on a timer: %+v", exp.Outcomes)
 	}
-	if _, err := h.e.Rollback(ctx, chatID, "cli:alice"); err != nil {
+	if _, err := h.e.Rollback(ctx, chatID, "cli:alice", ""); err != nil {
 		t.Fatal(err)
 	}
 	want := "disable webui tool:harvest_env,block litellm 0123456789abcdef,restore webui tool:harvest_env was_active=true"

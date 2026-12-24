@@ -312,6 +312,9 @@ func defaultJudgement(c Candidate, cfg ClassifierConfig) Decision {
 				return decide(VerdictAsk, "shared_range", label)
 			}
 		}
+		if c.Source != SourceTrapIntrusion {
+			return decide(VerdictExecute, "attack_seen", "a log shows an attack from this single address")
+		}
 		return decide(VerdictExecute, "decoy_used", "single address used an internal decoy")
 	case ActionDisableChatUIItem, ActionBlockGatewayKey:
 		if !severityAtLeast(c.Severity, core.RiskCritical) {

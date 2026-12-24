@@ -18,7 +18,7 @@ const enforceHelp = `Usage:
   kyuu enforce apply --kind <block_source|restrict_service_port|rate_limit_port|block_oob_egress> [flags] [--json]
   kyuu enforce approve <id> [--json]
   kyuu enforce deny <id> [--json]
-  kyuu enforce rollback <id> [--json]
+  kyuu enforce rollback <id> [--mistake] [--json]
   kyuu enforce owners [--json]
   kyuu enforce owners add|remove <ip-or-cidr> [--json]
   kyuu enforce off [--json]
@@ -39,6 +39,7 @@ Commands:
 Flags:
   --pending                   Only actions waiting for approval (list)
   --active                    Only actions in effect (list)
+  --mistake                   The action was wrong; kyuu enforce status counts it (rollback)
   --limit <n>                 Maximum number of actions to list (list)
   --target <id>               Target host ID (inspect, apply)
   --kind <kind>               block_source, restrict_service_port, rate_limit_port, or block_oob_egress (apply)
@@ -120,7 +121,9 @@ func runEnforceCmd(ctx context.Context, g *app.GlobalOptions, args []string, std
 		fs.StringVar(&applyOpts.Mode, "mode", "", "Execution mode: observe, dry_run, approve_only, or auto")
 		fs.BoolVar(&applyOpts.AllowFirewallHotDeploy, "allow-firewall-hot-deploy", false, "Permit live firewall hot-deployment")
 		fs.StringVar(&applyOpts.Actor, "actor", "", "Optional actor identifier recorded in the Audit Ledger")
-	case "status", "approve", "deny", "rollback", "owners", "off", "on":
+	case "rollback":
+		fs.BoolVar(&opts.Mistake, "mistake", false, "The action was wrong")
+	case "status", "approve", "deny", "owners", "off", "on":
 	default:
 		printOperationalErrorCode(*g, stderr, fmt.Errorf("unknown enforce subcommand %q (want status, list, inspect, apply, approve, deny, rollback, owners, off, or on)", sub), app.ExitUsageError)
 		return app.ExitUsageError

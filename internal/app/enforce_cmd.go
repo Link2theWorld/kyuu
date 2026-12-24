@@ -20,6 +20,8 @@ type EnforceOptions struct {
 	Pending bool
 	Active  bool
 	Limit   int
+	// Mistake marks the action that is rolled back as one that was wrong.
+	Mistake bool
 	// Actor is recorded in the audit ledger; it defaults to cli:<login user>.
 	Actor string
 	// Host overrides the kyuu-enforce SSH channel (tests).
@@ -131,8 +133,12 @@ func RunEnforceDeny(ctx context.Context, g GlobalOptions, id string, opts Enforc
 
 // RunEnforceRollback reverts an active action.
 func RunEnforceRollback(ctx context.Context, g GlobalOptions, id string, opts EnforceOptions) (*core.EnforcementRecord, error) {
+	reason := ""
+	if opts.Mistake {
+		reason = core.EndedMistake
+	}
 	return runEnforceRecordOp(ctx, g, opts, "Rolled back", func(rt *enforcementRuntime) (core.EnforcementRecord, error) {
-		return rt.enforcer.Rollback(ctx, id, opts.actor())
+		return rt.enforcer.Rollback(ctx, id, opts.actor(), reason)
 	})
 }
 
@@ -304,6 +310,9 @@ func renderEnforceStatus(s *EnforceStatus) string {
 		fmt.Fprintf(&b, " · Unconfirmed %d", s.Unconfirmed)
 	}
 	b.WriteByte('\n')
+	if s.Auto > 0 {
+		fmt.Fprintf(&b, " Without a person, last 30 days · %d, wrong %d\n", s.Auto, s.AutoWrong)
+	}
 	channel := "none"
 	if len(s.ChannelTargets) > 0 {
 		channel = strings.Join(s.ChannelTargets, ", ")

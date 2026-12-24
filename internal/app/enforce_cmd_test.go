@@ -1,6 +1,9 @@
 package app
 
 import (
+	"bytes"
+	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -35,5 +38,40 @@ func TestEnforceTextsNameTheOwner(t *testing.T) {
 	}
 	if got := renderServerCheck(checks[1]); !strings.Contains(got, "differ 0") || !strings.Contains(got, "logins not read: the journal") {
 		t.Errorf("%q", got)
+	}
+}
+
+func TestRollbackOfAMistakeIsCounted(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	cfg := enforceTestConfig(t, dir, core.TargetConfig{ID: "web", Type: core.TargetTypeSSH, Host: "192.0.2.10"})
+	path := filepath.Join(dir, "kyuu.yaml")
+	if err := core.SaveConfig(path, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	host := &recordingHostChannel{available: map[string]bool{"web": true}}
+	g := GlobalOptions{ConfigPath: path, NoLLM: true, Stdout: &out, Stderr: &out}
+	rt, err := newEnforcementRuntime(g, &cfg, enforcementOptions{Host: host, NoNotify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	for i, addr := range []string{"203.0.113.7", "203.0.113.8"} {
+		rep, err := rt.processIntrusion(ctx, core.IntrusionAlert{
+			ID: "alert-" + addr, Severity: core.RiskIntrusion,
+			Trap:  core.IssuedTrap{TargetID: "web", Tier: core.TrapTierInternal},
+			Event: core.TrapTriggerEvent{Kind: core.TrapEventIntrusion, Tier: core.TrapTierInternal, SourceIP: addr, SourceVerified: true},
+		})
+		if err != nil || len(rep.Outcomes) != 1 || rep.Outcomes[0].Event != containment.EventExecuted {
+			t.Fatalf("%v %+v", err, rep.Outcomes)
+		}
+		rec, err := RunEnforceRollback(ctx, g, rep.Outcomes[0].Record.ID, EnforceOptions{Host: host, Mistake: i == 0})
+		if err != nil || rec.Status != core.EnforcementRolledBack || rec.Wrong() != (i == 0) {
+			t.Fatalf("%v %+v", err, rec)
+		}
+	}
+	out.Reset()
+	if _, err := RunEnforceStatus(ctx, g, EnforceOptions{Host: host}); err != nil || !strings.Contains(out.String(), "Without a person, last 30 days · 2, wrong 1\n") {
+		t.Fatalf("%v\n%s", err, out.String())
 	}
 }

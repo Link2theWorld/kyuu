@@ -151,7 +151,7 @@ func (e *Enforcer) beginTrial(ctx context.Context, rec *core.EnforcementRecord, 
 					r.RuleTTL = r.ExpiresAt.Sub(r.CreatedAt)
 				}
 				r.Status, r.Verdict, r.Reason, r.Rule, r.Owner = core.EnforcementPending, string(VerdictAsk), reasonOwner, "", owner
-				r.Trial, r.Error, r.ExpiresAt = nil, "", timePtr(e.now().Add(e.cfg.ApprovalTTL))
+				r.Trial, r.Auto, r.Error, r.ExpiresAt = nil, false, "", timePtr(e.now().Add(e.cfg.ApprovalTTL))
 			})
 		}
 	}
@@ -188,12 +188,16 @@ func (e *Enforcer) lookAfter(ctx context.Context, rec core.EnforcementRecord, c 
 }
 
 // asksFirst says why a person decides on an action that KYUU would take by itself.
-func (e *Enforcer) asksFirst(ctx context.Context, rec *core.EnforcementRecord, legs []string) (string, error) {
+func (e *Enforcer) asksFirst(ctx context.Context, rec *core.EnforcementRecord, c Candidate, legs []string) (string, error) {
 	if rec.Owner != nil {
 		return reasonOwner, nil
 	}
 	if l := localFirewall(e.cfg.Host, rec.TargetID); l != nil && l.pf() && slices.Contains(legs, LegHost) {
 		return "no_expiry", nil // a rule would stay when KYUU dies
+	}
+	word, err := e.lastWord(ctx, c)
+	if err != nil || word != nil {
+		return "undone_before", err
 	}
 	earlier, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Key: rec.Key})
 	for _, r := range earlier {
@@ -230,7 +234,7 @@ func (e *Enforcer) endTrial(ctx, work context.Context, rec *core.EnforcementReco
 	case work.Err() != nil:
 		return "", errors.New("the trial was cut short"), nil
 	case why != "":
-		undo := core.EnforcementUndo{Status: core.EnforcementRolledBack, Actor: e.cfg.Actor, Why: "worse", Error: why, QuietUntil: timePtr(e.now())}
+		undo := core.EnforcementUndo{Status: core.EnforcementRolledBack, Actor: e.cfg.Actor, Why: core.EndedWorse, Error: why, QuietUntil: timePtr(e.now())}
 		trial.Result = core.TrialWorse
 		if ours, err := e.keep(ctx, rec, receipts, func(r *core.EnforcementRecord) { r.Trial, r.Undo, r.Error = &trial, &undo, why }); !ours {
 			return EventFailed, nil, err

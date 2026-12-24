@@ -504,7 +504,16 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 			baseRes.Status, baseRes.Error = "failed", err.Error()
 			return baseRes, err
 		}
-		if mode == ModeAuto && ownerIn(owners, norm.Predicate.SourceCIDRs...) != nil {
+		word, werr := c.lastWord(ctx, key, now)
+		if werr != nil {
+			baseRes.Status, baseRes.Error = "failed", werr.Error()
+			return baseRes, werr
+		}
+		if word != nil && word.Status == core.EnforcementRejected {
+			baseRes.Status, baseRes.RefusalReason, baseRes.Summary = "refused", refusedBefore(*word), "WAF rule not asked for again"
+			return baseRes, nil
+		}
+		if mode == ModeAuto && (word != nil || ownerIn(owners, norm.Predicate.SourceCIDRs...) != nil) {
 			mode = ModeApproveOnly
 		}
 	}
@@ -807,6 +816,19 @@ func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req Fir
 		}, fmt.Errorf("%w: ttl %s exceeds max %s", ErrEnforcementInvalid, ttl, c.cfg.MaxTTL)
 	}
 
+	if isKYUUIdentity(actor) && adds(mode) {
+		word, werr := c.cfg.Enforcer.lastWord(ctx, cand)
+		res := FirewallHotDeployResult{TargetID: cand.TargetID, Kind: string(cand.Kind), Subject: cand.Subject()}
+		if werr != nil {
+			res.Status, res.Error = "failed", werr.Error()
+			return res, werr
+		}
+		if word != nil && word.Status == core.EnforcementRejected {
+			res.Status, res.RefusalReason, res.Summary = "refused", refusedBefore(*word), "Firewall rule not asked for again"
+			return res, nil
+		}
+	}
+
 	now := c.cfg.Clock().UTC()
 	stored := func() {}
 	// In auto mode a port or egress restriction keeps its own lifetime: this path does not renew the open one.
@@ -977,7 +999,7 @@ func (c *HotDeployController) RollbackAction(ctx context.Context, idOrToken, act
 				return c.rollbackWAFRecord(ctx, rec, cleanActor, reason)
 			}
 			if c.cfg.Enforcer != nil {
-				rolled, rerr := c.cfg.Enforcer.Rollback(ctx, rec.ID, cleanActor)
+				rolled, rerr := c.cfg.Enforcer.Rollback(ctx, rec.ID, cleanActor, reason)
 				res := RollbackResult{
 					ActionID: rolled.ID,
 					Layer:    "firewall",
@@ -1133,6 +1155,19 @@ func reusesOpenAction(mode Mode, actor string) bool {
 	return mode == ModeApproveOnly || (mode == ModeAuto && isKYUUIdentity(actor))
 }
 
+// lastWord returns the last rule under key that a person undid or refused, as long as KYUU keeps to that.
+func (c *HotDeployController) lastWord(ctx context.Context, key string, now time.Time) (*core.EnforcementRecord, error) {
+	if c.cfg.Store == nil {
+		return nil, nil
+	}
+	recs, err := c.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Key: key})
+	return lastWord(recs, now), err
+}
+
+func refusedBefore(rec core.EnforcementRecord) string {
+	return fmt.Sprintf("%s refused the same action %s, KYUU does not ask again before %s", rec.Actor, rec.ID, formatPtr(rec.ExpiresAt))
+}
+
 // openAction returns the action under key that waits for approval or is in effect, if same accepts it. As in
 // Enforcer.Process, the caller leaves it as it is: severity, reason and expiry stay those of the first signal.
 // The caller holds c.mu until its own action is stored, so that two wakes cannot both find none.
@@ -1226,6 +1261,7 @@ func (c *HotDeployController) persistWAFRecord(
 		Channels:  []string{spec.Backend},
 		Receipts:  receipts,
 		Actor:     actor,
+		Auto:      status != core.EnforcementPending && isKYUUIdentity(actor),
 		CreatedAt: now,
 		UpdatedAt: now,
 		ExpiresAt: expiresAt,
@@ -1417,7 +1453,7 @@ func (c *HotDeployController) rollbackWAFRecord(ctx context.Context, rec core.En
 	}
 	if err != nil {
 		err = errors.Join(err, c.keepWAFRule(ctx, rec, &core.EnforcementUndo{
-			Status: core.EnforcementRolledBack, Actor: actor, Why: firstNonEmpty(reason, "manual"),
+			Status: core.EnforcementRolledBack, Actor: actor, Why: endedWhy(reason),
 		}, err))
 		res.Status, res.Error = "failed", err.Error()
 		return res, err
@@ -1430,7 +1466,10 @@ func (c *HotDeployController) rollbackWAFRecord(ctx context.Context, rec core.En
 	rec.Status = core.EnforcementRolledBack
 	rec.Actor = actor
 	rec.UpdatedAt = now
-	rec.Error, rec.Undo = "", nil
+	rec.Error, rec.Undo, rec.Ended, rec.ExpiresAt = "", nil, endedWhy(reason), &now
+	if !isKYUUIdentity(actor) && (rec.Ended == endedManual || rec.Ended == core.EndedMistake) {
+		rec.ExpiresAt = timePtr(now.Add(c.cfg.MaxTTL)) // KYUU does not write it again by itself
+	}
 	var serr error
 	if c.cfg.Store != nil {
 		serr = c.cfg.Store.PutEnforcementRecord(ctx, rec)

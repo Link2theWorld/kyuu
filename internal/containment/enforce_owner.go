@@ -26,7 +26,6 @@ const (
 	loginsOverlap = 5 * time.Minute
 
 	reasonOwner   = "owner_address"
-	undoOwner     = "owner"
 	receiptOwners = "host.owners"
 )
 
@@ -110,7 +109,7 @@ func (e *Enforcer) hitsOwner(rec core.EnforcementRecord, owners []core.Owner) *c
 		return nil
 	}
 	return &core.EnforcementUndo{
-		Status: core.EnforcementRolledBack, Actor: e.cfg.Actor, Why: undoOwner, Error: "an address of the owner: " + o.Sign(), QuietUntil: timePtr(e.now()),
+		Status: core.EnforcementRolledBack, Actor: e.cfg.Actor, Why: core.EndedOwner, Error: "an address of the owner: " + o.Sign(), QuietUntil: timePtr(e.now()),
 	}
 }
 

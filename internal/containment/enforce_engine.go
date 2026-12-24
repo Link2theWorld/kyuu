@@ -413,6 +413,36 @@ func (e *Enforcer) latest(ctx context.Context, key string) (core.EnforcementReco
 
 func before(t *time.Time, now time.Time) bool { return t != nil && now.Before(*t) }
 
+// lastWord returns the last action like c that a person undid or refused, as long as KYUU keeps to that.
+func (e *Enforcer) lastWord(ctx context.Context, c Candidate) (*core.EnforcementRecord, error) {
+	recs, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Key: c.Key})
+	if c.Kind == ActionBlockOOBEgress { // every ad-hoc egress block of a host has the same key
+		recs = slices.DeleteFunc(recs, func(r core.EnforcementRecord) bool { return !e.covers(r, c) })
+	}
+	return lastWord(recs, e.now()), err
+}
+
+func lastWord(newestFirst []core.EnforcementRecord, now time.Time) *core.EnforcementRecord {
+	for _, r := range newestFirst {
+		switch {
+		case (r.Status == core.EnforcementRolledBack || r.Status == core.EnforcementRejected) && before(r.ExpiresAt, now):
+			return &r
+		case r.Open(), r.Status == core.EnforcementExpired && !r.Auto:
+			return nil // somebody wanted it since
+		}
+	}
+	return nil
+}
+
+// endedWhy is what the record keeps of the reason for a rollback. The audit ledger has all of it.
+func endedWhy(reason string) string {
+	switch reason {
+	case core.EndedMistake, core.EndedOwner, core.EndedWorse, "off":
+		return reason
+	}
+	return endedManual
+}
+
 // decide looks at the last action of the key and stores the next one. It returns nil when there is nothing to do.
 func (e *Enforcer) decide(ctx context.Context, mode Mode, c Candidate) (*step, error) {
 	e.mu.Lock()
@@ -483,6 +513,10 @@ type wish struct {
 // propose classifies a candidate and stores the action that follows from it.
 func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) (*step, error) {
 	now, legs, d := e.now(), e.legs(c), e.Classify(c)
+	byItself := e.byItself(strings.TrimSpace(w.actor))
+	if !byItself && d.Verdict == VerdictExecute {
+		d.Reason, d.Detail = "by_hand", ""
+	}
 	rec, err := e.newRecord(c, d, now)
 	if err != nil {
 		return nil, err
@@ -501,9 +535,8 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 		}
 		rec.Owner = ownerIn(owners, c.Block.Source)
 	}
-	byItself := e.byItself(rec.Actor)
 	if byItself && (rec.Status == core.EnforcementActive || rec.Status == core.EnforcementPending && rec.Owner != nil) {
-		why, err := e.asksFirst(ctx, &rec, legs)
+		why, err := e.asksFirst(ctx, &rec, c, legs)
 		if err != nil {
 			return nil, err
 		}
@@ -533,7 +566,7 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 		ledger, st.out.Event = LedgerEnforcementQueued, EventQueued
 		rec.Channels, rec.RuleTTL, rec.ExpiresAt = legs, max(w.ttl, 0), timePtr(now.Add(e.cfg.ApprovalTTL))
 	default:
-		rec.Status, rec.Actor, rec.Channels = core.EnforcementApplying, actor, legs
+		rec.Status, rec.Actor, rec.Channels, rec.Auto = core.EnforcementApplying, actor, legs, byItself
 		if !c.Expiring() {
 			rec.ExpiresAt = nil
 		}
@@ -704,7 +737,7 @@ func (e *Enforcer) Approve(ctx context.Context, idOrPrefix, actor, channel strin
 		ttl = min(rec.RuleTTL, e.cfg.MaxTTL)
 	}
 	if err := e.change(ctx, &rec, func(r *core.EnforcementRecord) {
-		r.Status, r.Actor, r.Channels, r.Error, r.ExpiresAt, r.Trial = core.EnforcementApplying, actor, legs, "", nil, nil
+		r.Status, r.Actor, r.Channels, r.Error, r.ExpiresAt, r.Trial, r.Auto = core.EnforcementApplying, actor, legs, "", nil, nil, false
 		if c.Expiring() {
 			r.ExpiresAt = timePtr(now.Add(ttl))
 		}
@@ -766,9 +799,11 @@ func (e *Enforcer) Reject(ctx context.Context, idOrPrefix, actor, channel string
 	return rec, err
 }
 
-// Rollback reverts an action now. A manual rollback keeps the same action from being executed
-// again until max_ttl has passed.
-func (e *Enforcer) Rollback(ctx context.Context, idOrPrefix, actor string) (core.EnforcementRecord, error) {
+const endedManual = "manual"
+
+// Rollback reverts an action now. Until max_ttl has passed, KYUU does not take the same action again by itself. reason is
+// core.EndedMistake when the action was wrong.
+func (e *Enforcer) Rollback(ctx context.Context, idOrPrefix, actor, reason string) (core.EnforcementRecord, error) {
 	rec, err := e.cfg.Store.GetEnforcementRecord(ctx, idOrPrefix)
 	if err != nil {
 		return core.EnforcementRecord{}, err
@@ -777,11 +812,12 @@ func (e *Enforcer) Rollback(ctx context.Context, idOrPrefix, actor string) (core
 		return rec, ErrEnforcementNotActive
 	}
 	actor = firstNonEmpty(strings.TrimSpace(actor), "unknown")
+	why := endedWhy(reason)
 	if rec.Kind == string(ActionWAFRule) {
-		return e.rollbackWAF(ctx, rec, actor, "manual")
+		return e.rollbackWAF(ctx, rec, actor, why)
 	}
 	err = e.end(ctx, &rec, core.EnforcementUndo{
-		Status: core.EnforcementRolledBack, Actor: actor, Why: "manual", QuietUntil: timePtr(e.now().Add(e.cfg.MaxTTL)),
+		Status: core.EnforcementRolledBack, Actor: actor, Why: why, QuietUntil: timePtr(e.now().Add(e.cfg.MaxTTL)),
 	}, nil)
 	return rec, err
 }
@@ -790,6 +826,8 @@ func (e *Enforcer) Rollback(ctx context.Context, idOrPrefix, actor string) (core
 func (e *Enforcer) On(ctx context.Context, actor string) error {
 	return e.overrideMode(ctx, "", e.cfg.Mode, actor, "on")
 }
+
+const autoCounted = 30 * 24 * time.Hour
 
 // EnforcementStatusReport summarizes enforcement state for `kyuu enforce status`.
 type EnforcementStatusReport struct {
@@ -806,6 +844,9 @@ type EnforcementStatusReport struct {
 	AIApps         bool           `json:"ai_apps"`
 	Counts         map[string]int `json:"counts,omitempty"`
 	Checks         []ServerCheck  `json:"checks,omitempty"`
+	// Auto counts what KYUU did without a person in the last 30 days, and AutoWrong how much of it was wrong.
+	Auto      int `json:"auto_30d"`
+	AutoWrong int `json:"auto_wrong_30d"`
 }
 
 // Status reports modes, channels and record counts.
@@ -836,6 +877,12 @@ func (e *Enforcer) Status(ctx context.Context) (EnforcementStatusReport, error) 
 		rep.Counts[string(r.Status)]++
 		if r.Open() && (r.Status == core.EnforcementApplying || r.Undo != nil) {
 			rep.Unconfirmed++
+		}
+		if r.Auto && e.now().Sub(r.CreatedAt) < autoCounted && (r.Open() || r.Status == core.EnforcementExpired || r.Status == core.EnforcementRolledBack) {
+			rep.Auto++
+			if r.Wrong() {
+				rep.AutoWrong++
+			}
 		}
 	}
 	rep.Pending = rep.Counts[string(core.EnforcementPending)]

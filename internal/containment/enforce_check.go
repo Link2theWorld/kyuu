@@ -521,7 +521,7 @@ func (e *Enforcer) finishElsewhere(ctx context.Context, recs []core.EnforcementR
 				continue
 			}
 			rep.Outcomes = append(rep.Outcomes, EnforcementOutcome{Event: string(next.Status), Record: next})
-			if undone.Why == undoOwner {
+			if undone.Why == core.EndedOwner {
 				next.Reason = undone.Error
 				e.notify(ctx, next, eventUndone)
 			}
@@ -553,7 +553,7 @@ func (e *Enforcer) rollbackWAF(ctx context.Context, rec core.EnforcementRecord, 
 		return rec, errWAFRulesUnavailable(rec.ID)
 	}
 	out, err := e.cfg.WAFRules.RollbackWAFRule(ctx, rec.ID, actor, why)
-	if why != "manual" && errors.Is(err, ErrEnforcementNotActive) && !out.Open() {
+	if why != endedManual && why != core.EndedMistake && errors.Is(err, ErrEnforcementNotActive) && !out.Open() {
 		err = nil // the rule was never written
 	}
 	return out, err

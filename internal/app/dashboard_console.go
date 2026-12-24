@@ -370,7 +370,7 @@ func (c *dashboardConsoleController) RollbackEnforcement(ctx context.Context, id
 	if c.cfg.EnforceRT == nil || c.cfg.EnforceRT.enforcer == nil {
 		return core.EnforcementRecord{}, errNoEnforcementRuntime
 	}
-	rec, err := c.cfg.EnforceRT.enforcer.Rollback(ctx, id, actor)
+	rec, err := c.cfg.EnforceRT.enforcer.Rollback(ctx, id, actor, reason)
 	return rec, codedEnforcementError(err)
 }
 

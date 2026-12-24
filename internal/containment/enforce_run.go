@@ -446,7 +446,7 @@ func (e *Enforcer) end(ctx context.Context, rec *core.EnforcementRecord, undo co
 		return errors.Join(append(trouble, fmt.Errorf("containment: %s is still in effect (%s)", rec.ID, strings.Join(left, "; ")))...)
 	}
 	open, err := e.changeOpen(ctx, rec, func(r *core.EnforcementRecord) {
-		r.Status, r.Error, r.Undo = undo.Status, undo.Error, nil
+		r.Status, r.Error, r.Undo, r.Ended = undo.Status, undo.Error, nil, undo.Why
 		if undo.QuietUntil != nil {
 			r.ExpiresAt = undo.QuietUntil
 		}
@@ -460,7 +460,7 @@ func (e *Enforcer) end(ctx context.Context, rec *core.EnforcementRecord, undo co
 			core.EnforcementExpired: LedgerEnforcementExpired, core.EnforcementRolledBack: LedgerEnforcementRolledBack,
 		}[undo.Status]
 		note(e.ledger(firstNonEmpty(action, LedgerEnforcementFailed), undo.Actor, *rec, map[string]string{"why": undo.Why}))
-		if undo.Why == undoOwner {
+		if undo.Why == core.EndedOwner {
 			told := *rec
 			told.Reason = undo.Error
 			e.notify(ctx, told, eventUndone)

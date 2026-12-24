@@ -372,6 +372,22 @@ type EnforcementRecord struct {
 	Owner *Owner `json:"owner,omitempty"`
 	// Undo is set while the action is being ended. Until every channel has confirmed, the action keeps its status.
 	Undo *EnforcementUndo `json:"undo,omitempty"`
+	// Auto is set for an action that KYUU took without a person.
+	Auto bool `json:"auto,omitempty"`
+	// Ended is why the action is over, as in Undo.Why.
+	Ended string `json:"ended,omitempty"`
+}
+
+// Why an action that was wrong is over.
+const (
+	EndedMistake = "mistake" // a person said so
+	EndedOwner   = "owner"   // it was against an address of the owner
+	EndedWorse   = "worse"   // the server or a site stopped answering
+)
+
+// Wrong reports whether the action should not have been taken.
+func (r EnforcementRecord) Wrong() bool {
+	return r.Ended == EndedMistake || r.Ended == EndedOwner || r.Ended == EndedWorse
 }
 
 // Open reports whether something of the action can be in effect. An action that was sent and never confirmed counts.
@@ -410,7 +426,8 @@ type EnforcementUndo struct {
 	// Status is the status of the action once it is gone everywhere: expired, rolled_back or failed.
 	Status EnforcementStatus `json:"status"`
 	Actor  string            `json:"actor"`
-	Why    string            `json:"why"`
+	// Why is expiry, manual, off, failed or one of the reasons above.
+	Why string `json:"why"`
 	// Error stays on the closed record.
 	Error string `json:"error,omitempty"`
 	// QuietUntil is how long the same action is not started again by itself.

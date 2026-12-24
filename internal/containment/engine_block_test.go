@@ -67,7 +67,7 @@ func TestEngineLeavesNoBlockBehind(t *testing.T) {
 		if again := respond(t, autoEngine(t, h), addrs[1]); again.EnforcementID != ids[1] || len(h.inEffect("web-1")) != 3 {
 			t.Fatalf("the next KYUU blocks the address again: %+v", again)
 		}
-		if _, err := h.e.Rollback(ctx, ids[1], "owner"); err != nil || h.blocks("web-1", addrs[1]) {
+		if _, err := h.e.Rollback(ctx, ids[1], "owner", ""); err != nil || h.blocks("web-1", addrs[1]) {
 			t.Fatalf("rollback: %v", err)
 		}
 		if a := respond(t, autoEngine(t, h), addrs[1]); a.Status != StatusDrafted || !strings.Contains(a.NotRun, "rolled_back") || h.blocks("web-1", addrs[1]) {

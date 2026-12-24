@@ -96,7 +96,7 @@ func TestExpiryThatFailedIsTriedAgain(t *testing.T) {
 			t.Fatalf("nobody could look at the server, and the record says %s", got.Status)
 		}
 	}
-	if _, err := h.e.Rollback(ctx, rec.ID, "cli:alice"); err == nil {
+	if _, err := h.e.Rollback(ctx, rec.ID, "cli:alice", ""); err == nil {
 		t.Fatal("an undo without an answer was reported as done")
 	}
 	if got := h.get(rec.ID); got.Status != core.EnforcementActive || !strings.Contains(got.Error, "timeout") {
@@ -243,7 +243,7 @@ func TestTwoProcessesOneServer(t *testing.T) {
 	h.servers["web-1"].during = map[EnforceOp]func(){EnforceApply: func() {
 		rec := openRecords(t, h.store)[0]
 		h.servers["web-1"].rules = map[string]*simRules{}
-		if _, err := terminal.Rollback(ctx, rec.ID, "cli:alice"); err != nil {
+		if _, err := terminal.Rollback(ctx, rec.ID, "cli:alice", ""); err != nil {
 			t.Error(err)
 		}
 		h.servers["web-1"].rules[rec.ID] = &simRules{req: h.servers["web-1"].last[EnforceApply], have: 2, total: 2, ends: h.now.Add(24 * time.Hour)}
@@ -407,7 +407,7 @@ func TestTwoNamesForOneServer(t *testing.T) {
 			t.Errorf("check: %+v", c)
 		}
 	}
-	if _, err := h.e.Rollback(context.Background(), first.ID, "owner"); err != nil {
+	if _, err := h.e.Rollback(context.Background(), first.ID, "owner", ""); err != nil {
 		t.Fatal(err)
 	}
 	h.minute()

@@ -101,7 +101,7 @@ func TestHotDeployFirewallReusesTheOpenAction(t *testing.T) {
 	}
 
 	// Once it has ended, the block is proposed again.
-	if _, err := h.e.Rollback(ctx, first.ActionID, "operator"); err != nil {
+	if _, err := h.e.Rollback(ctx, first.ActionID, "operator", ""); err != nil {
 		t.Fatal(err)
 	}
 	again, err := ctrl.HotDeployFirewallRule(ctx, blockRequest("203.0.113.44", core.RiskHigh, ""))
@@ -265,5 +265,90 @@ func TestHotDeployConcurrentWakesQueueOneAction(t *testing.T) {
 	}
 	if open := openRecords(t, st); len(open) != 2 {
 		t.Fatalf("%d open actions, want one firewall block and one WAF rule", len(open))
+	}
+}
+
+// What a person undid or refused does not come back with the next line of a log.
+func TestAutomaticDefenceKeepsToTheDecisionOfAPerson(t *testing.T) {
+	ctx := context.Background()
+	type side struct {
+		again    func() (status, id, why string) // KYUU sees the same attack again
+		undo     func(id string) error
+		deny     func(id string) error
+		inEffect func() bool
+		later    func(time.Duration)
+	}
+	sides := map[string]func(t *testing.T) side{
+		"firewall": func(t *testing.T) side {
+			h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+			ctrl := reuseController(t, h, ModeAuto, h.store)
+			req := blockRequest("203.0.113.44", core.RiskHigh, "")
+			req.Confirmed = true
+			return side{
+				again: func() (string, string, string) {
+					res, err := ctrl.HotDeployFirewallRule(ctx, req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return res.Status, res.ActionID, res.RefusalReason + res.Summary
+				},
+				undo:     func(id string) error { _, err := h.e.Rollback(ctx, id, "web:operator", ""); return err },
+				deny:     func(id string) error { _, err := h.e.Reject(ctx, id, "web:operator", "web"); return err },
+				inEffect: func() bool { return h.blocks("web-1", "203.0.113.44") },
+				later:    func(d time.Duration) { h.now = h.now.Add(d); h.minute() },
+			}
+		},
+		"cloudflare": func(t *testing.T) side {
+			h, e, _ := ownWAFHarness(t, nil)
+			return side{
+				again: func() (string, string, string) {
+					res, err := h.ctrl.DeployWAFRule(ctx, WAFRuleDeployRequest{Spec: cloudflare.WAFRuleSpec{
+						Backend: cloudflare.WAFBackendCloudflare, Action: cloudflare.WAFActionManagedChallenge, TTL: 2 * time.Hour,
+						Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"203.0.113.44"}},
+					}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return res.Status, res.ActionID, res.RefusalReason + res.Summary
+				},
+				undo:     func(id string) error { _, err := h.ctrl.RollbackAction(ctx, id, "web:operator", ""); return err },
+				deny:     func(id string) error { _, err := e.Reject(ctx, id, "web:operator", "web"); return err },
+				inEffect: func() bool { return len(h.zone.live()) > 0 },
+				later: func(d time.Duration) {
+					h.now = h.now.Add(d)
+					if _, err := e.ExpireDue(ctx); err != nil {
+						t.Fatal(err)
+					}
+				},
+			}
+		},
+	}
+	for name, open := range sides {
+		t.Run(name, func(t *testing.T) {
+			s := open(t)
+			status, id, _ := s.again()
+			if status != "applied" || !s.inEffect() {
+				t.Fatalf("first time: %s", status)
+			}
+			if err := s.undo(id); err != nil || s.inEffect() {
+				t.Fatal(err)
+			}
+			s.later(time.Minute)
+			status, asked, why := s.again()
+			if status != "queued_approval" || s.inEffect() {
+				t.Fatalf("a minute after a person undid it: %s %s", status, why)
+			}
+			if err := s.deny(asked); err != nil {
+				t.Fatal(err)
+			}
+			s.later(time.Minute)
+			if status, _, why := s.again(); status != "refused" || s.inEffect() || !strings.Contains(why, "web:operator") {
+				t.Fatalf("a minute after a person refused it: %s %s", status, why)
+			}
+			s.later(MaxBlockTTL)
+			if status, _, why := s.again(); status != "applied" || !s.inEffect() {
+				t.Fatalf("after the quiet time: %s %s", status, why)
+			}
+		})
 	}
 }

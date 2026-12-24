@@ -591,7 +591,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 	}
 
 	// Enforcer.Approve / Rollback / Off must handle ActionWAFRule records cleanly (no DecodeCandidate errors).
-	if _, err := enforcer.Rollback(ctx, localNew.ActionID, "op"); !errors.Is(err, ErrEnforcementInvalid) {
+	if _, err := enforcer.Rollback(ctx, localNew.ActionID, "op", ""); !errors.Is(err, ErrEnforcementInvalid) {
 		t.Fatalf("expected ErrEnforcementInvalid rolling back waf_rule via Enforcer, got %v", err)
 	}
 
@@ -705,7 +705,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 	if err != nil || out.Event != EventExecuted {
 		t.Fatalf("ProcessDirectWithMode nftables: %+v err=%v", out, err)
 	}
-	if _, err := mixedEnf.Rollback(ctx, out.Record.ID, "operator"); err != nil {
+	if _, err := mixedEnf.Rollback(ctx, out.Record.ID, "operator", ""); err != nil {
 		t.Fatalf("Rollback nftables: %v", err)
 	}
 	if len(recCh.reqs) < 2 || recCh.reqs[1].Op != EnforceRollback || recCh.reqs[1].Backend != "nftables" {

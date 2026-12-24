@@ -62,7 +62,7 @@ func TestLocalRulesOfTwoProcesses(t *testing.T) {
 		}
 		running := h.e
 		restart()
-		if _, err := h.e.Rollback(context.Background(), one.ID, "tester"); err != nil {
+		if _, err := h.e.Rollback(context.Background(), one.ID, "tester", ""); err != nil {
 			t.Fatal(err)
 		}
 		// The process that runs must not bring back what another one undid.

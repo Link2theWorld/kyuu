@@ -32,6 +32,11 @@ func blockCand(target, src string, confirmed, edge bool) Candidate {
 	}
 }
 
+func seenInLog(c Candidate) Candidate {
+	c.Source = "auto_defense"
+	return c
+}
+
 func chatCand(target, app, itemType, itemID string, sev core.RiskLevel) Candidate {
 	return Candidate{
 		Key: candidateKey(ActionDisableChatUIItem, target, itemType+":"+itemID), Kind: ActionDisableChatUIItem, TargetID: target,
@@ -117,6 +122,7 @@ func TestClassifyDefaultsRulesAndAntiLockout(t *testing.T) {
 			rules: core.EnforcementRules{Ask: []string{"block_oob_egress(*.oast.pro)"}}, want: VerdictAsk, reason: "rule_ask"},
 
 		{name: "decoy used", c: blockCand("web-1", "203.0.113.7", true, true), want: VerdictExecute, reason: "decoy_used"},
+		{name: "attack in a log", c: seenInLog(blockCand("web-1", "203.0.113.7", true, true)), want: VerdictExecute, reason: "attack_seen"},
 		{name: "unconfirmed", c: blockCand("web-1", "203.0.113.7", false, false), want: VerdictAsk, reason: "unconfirmed"},
 		{name: "network", c: blockCand("web-1", "203.0.113.0/26", true, false), want: VerdictAsk, reason: "network_range"},
 		{name: "cgnat", c: blockCand("web-1", "100.64.1.2", true, false), want: VerdictAsk, reason: "shared_range"},
