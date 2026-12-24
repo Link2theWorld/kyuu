@@ -1,6 +1,9 @@
 package remediation_test
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -141,5 +144,234 @@ func TestUpgradePackageWithoutCommands(t *testing.T) {
 				t.Errorf("plan = %+v, want no commands and %s with %q", plan, tc.code, tc.text)
 			}
 		})
+	}
+}
+
+// dependencyFinding is what the audit reports about semver in a program of the account web, with the given evidence in
+// place of its own.
+func dependencyFinding(evidence map[string]any) core.Finding {
+	f := core.Finding{
+		RuleID: "nday.vuln_dependency", Severity: core.RiskHigh,
+		Asset: core.Asset{Type: "dependency", ID: "web:repo:/srv/web/package.json", Host: "web", Name: "semver", Scope: core.AssetScopeRepo},
+		Evidence: map[string]any{
+			"package": "semver", "installed_version": "7.3.8", "fixed_version": "7.5.2", "osv_id": "GHSA-c2qf-rxjj-qqgw", "manifest_path": "/srv/web/package.json",
+			"spec": "7.3.8", "pinned": "7.3.8", "section": "dependencies", "tool": "npm", "tool_path": "/usr/bin/npm", "lock_file": "package-lock.json",
+			"installed": true, "without_dev": true, "owner_uid": 990, "own_home": false, "services": []string{"web.service"},
+		},
+	}
+	for k, v := range evidence {
+		if f.Evidence[k] = v; v == nil {
+			delete(f.Evidence, k)
+		}
+	}
+	return f
+}
+
+func dependencyHost(tools ...string) []core.Fact {
+	return append(sshHost("debian", "ufw", nil),
+		hostFact("host.user", "root", map[string]any{"username": "root", "uid": 0}),
+		hostFact("host.user", "web", map[string]any{"username": "web", "uid": 990}),
+		hostFact("host.services", "web", map[string]any{"init": "systemd", "tools": append(tools, "curl")}))
+}
+
+var pythonEvidence = map[string]any{
+	"package": "idna", "installed_version": "3.6", "fixed_version": "3.7", "manifest_path": "/srv/api/requirements.txt", "spec": "idna==3.6", "pinned": "3.6",
+	"tool": "pip", "tool_path": nil, "tool_version": "24.0", "venv_path": "/srv/api/.venv", "lock_file": nil, "own_home": true, "services": []string{},
+}
+
+func TestUpgradeDependency(t *testing.T) {
+	with := func(base map[string]any, more ...any) map[string]any {
+		out := map[string]any{}
+		for k, v := range base {
+			out[k] = v
+		}
+		for i := 0; i < len(more); i += 2 {
+			out[more[i].(string)] = more[i+1]
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		evidence map[string]any
+		without  string // a tool that the host lacks
+		variant  string
+		command  string
+		undo     string
+		before   string
+		after    string
+	}{
+		"npm": {
+			variant: "npm",
+			command: `sudo -u web sh -c 'cd /srv/web && export HOME=$(mktemp -d) && NODE_ENV=production npm install --no-audit --no-fund --save-exact semver@7.5.2'`,
+			undo:    `sudo -u web sh -c 'cd /srv/web && export HOME=$(mktemp -d) && NODE_ENV=production npm install --no-audit --no-fund --save-exact semver@7.3.8'`,
+			after:   "restart_app_services",
+		},
+		"npm of a version manager, without a lock file": {
+			evidence: map[string]any{
+				"tool_path": "/home/web/.nvm/versions/node/v20.19.0/bin/npm", "own_home": true, "spec": "^7.0.0", "pinned": nil, "section": "optionalDependencies",
+				"lock_file": nil, "without_dev": nil, "builds": true, "services": []string{},
+			},
+			variant: "npm",
+			command: `sudo -u web sh -c 'cd /srv/web && PATH=/home/web/.nvm/versions/node/v20.19.0/bin:$PATH npm install --no-audit --no-fund --save-prefix=^ --save-optional --no-package-lock semver@7.5.2'`,
+			undo:    `sudo -u web sh -c 'cd /srv/web && PATH=/home/web/.nvm/versions/node/v20.19.0/bin:$PATH npm install --no-audit --no-fund --save-prefix=^ --save-optional --no-package-lock semver@7.3.8'`,
+			after:   "rebuild_app,restart_app",
+		},
+		"pnpm": {
+			evidence: map[string]any{"tool": "pnpm", "tool_path": "/usr/local/bin/pnpm", "own_home": true, "spec": "~7.3.0", "pinned": nil, "lock_file": "pnpm-lock.yaml"},
+			variant:  "pnpm",
+			command:  `sudo -u web sh -c 'cd /srv/web && PATH=/usr/local/bin:$PATH pnpm add --save-prefix=~ --prod semver@7.5.2'`,
+			undo:     `sudo -u web sh -c 'cd /srv/web && PATH=/usr/local/bin:$PATH pnpm add --save-prefix=~ --prod semver@7.3.8'`,
+			after:    "restart_app_services",
+		},
+		"yarn as root, without sudo": {
+			evidence: map[string]any{"tool": "yarn", "tool_path": "/usr/bin/yarn", "own_home": true, "spec": "^7.0.0", "pinned": nil, "lock_file": "yarn.lock", "owner_uid": 0},
+			without:  "sudo", variant: "yarn",
+			command: `sh -c 'cd /srv/web && NODE_ENV=production yarn upgrade semver@^7.5.2'`,
+			undo:    `sh -c 'cd /srv/web && NODE_ENV=production yarn upgrade --exact semver@7.3.8'`,
+			after:   "restart_app_services",
+		},
+		"another account, without sudo": {
+			evidence: map[string]any{"own_home": true, "without_dev": nil}, without: "sudo", variant: "npm",
+			command: `runuser -s /bin/sh -c 'cd /srv/web && npm install --no-audit --no-fund --save-exact semver@7.5.2' web`,
+			undo:    `runuser -s /bin/sh -c 'cd /srv/web && npm install --no-audit --no-fund --save-exact semver@7.3.8' web`,
+			after:   "restart_app_services",
+		},
+		"Go with a vendor directory": {
+			evidence: map[string]any{
+				"package": "golang.org/x/net", "installed_version": "v0.17.0", "fixed_version": "0.23.0", "manifest_path": "/srv/worker/go.mod", "tool": "go",
+				"tool_path": "/usr/local/go/bin/go", "lock_file": nil, "spec": nil, "pinned": nil, "installed": nil, "vendored": true, "builds": true, "owner_uid": 0, "own_home": true,
+			},
+			variant: "go",
+			command: `sudo sh -c 'cd /srv/worker && PATH=/usr/local/go/bin:$PATH go get golang.org/x/net@v0.23.0 && PATH=/usr/local/go/bin:$PATH go mod vendor'`,
+			undo:    `sudo sh -c 'cd /srv/worker && PATH=/usr/local/go/bin:$PATH go get golang.org/x/net@v0.17.0 && PATH=/usr/local/go/bin:$PATH go mod vendor'`,
+			after:   "rebuild_app,restart_app_services",
+		},
+		"pip": {
+			evidence: pythonEvidence, variant: "pip",
+			command: `sudo -u web sh -c 'cd /srv/api && sed -E "s/^( *idna==)3\.6([^0-9A-Za-z.]|\$)/\13.7\2/" requirements.txt > requirements.new && ` +
+				`{ .venv/bin/pip install --disable-pip-version-check -r requirements.new && cp requirements.new requirements.txt; s=$?; rm requirements.new; exit $s; }'`,
+			undo: `sudo -u web sh -c 'cd /srv/api && sed -E "s/^( *idna==)3\.7([^0-9A-Za-z.]|\$)/\13.6\2/" requirements.txt > requirements.new && ` +
+				`{ .venv/bin/pip install --disable-pip-version-check -r requirements.new && cp requirements.new requirements.txt; s=$?; rm requirements.new; exit $s; }'`,
+			after: "restart_app",
+		},
+		"pip with a range": {
+			evidence: with(pythonEvidence, "spec", "idna>=3.0,<4", "pinned", nil), variant: "pip",
+			command: `sudo -u web sh -c 'cd /srv/api && .venv/bin/pip install --disable-pip-version-check -r requirements.txt '\''idna==3.7'\'''`,
+			undo:    `sudo -u web sh -c 'cd /srv/api && .venv/bin/pip install --disable-pip-version-check -r requirements.txt '\''idna==3.6'\'''`,
+			after:   "restart_app",
+		},
+		"a new major version": {
+			evidence: map[string]any{"package": "axios", "spec": "0.27.2", "pinned": "0.27.2", "installed_version": "0.27.2", "fixed_version": "1.6.0", "own_home": true},
+			variant:  "npm", before: "major_change,",
+			command: `sudo -u web sh -c 'cd /srv/web && NODE_ENV=production npm install --no-audit --no-fund --save-exact axios@1.6.0'`,
+			undo:    `sudo -u web sh -c 'cd /srv/web && NODE_ENV=production npm install --no-audit --no-fund --save-exact axios@0.27.2'`,
+			after:   "restart_app_services",
+		},
+		"a name that looks like a secret": {
+			evidence: map[string]any{"package": "jsonwebtoken", "spec": "^8.5.1", "pinned": nil, "installed_version": "8.5.1", "fixed_version": "9.0.0", "own_home": true},
+			variant:  "npm", before: "major_change,",
+			command: `sudo -u web sh -c 'cd /srv/web && NODE_ENV=production npm install --no-audit --no-fund --save-prefix=^ jsonwebtoken@9.0.0'`,
+			undo:    `sudo -u web sh -c 'cd /srv/web && NODE_ENV=production npm install --no-audit --no-fund --save-prefix=^ jsonwebtoken@8.5.1'`,
+			after:   "restart_app_services",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tools := []string{"sudo"}
+			if tc.without == "sudo" {
+				tools = nil
+			}
+			f := dependencyFinding(tc.evidence)
+			f.SetEvidence(f.Evidence) // what a secret could be is taken out
+			plan := remediation.AttachRemediations(nil, []core.Finding{f}, dependencyHost(tools...))[0].Remediation
+			if plan.TemplateID != remediation.TemplateNDAY02UpgradeDependency || plan.Variant != tc.variant || len(plan.Commands) != 1 || len(plan.Undo) != 1 {
+				t.Fatalf("plan = %+v, want the variant %q", plan, tc.variant)
+			}
+			if plan.Commands[0] != tc.command {
+				t.Errorf("commands\n%s\nwant\n%s", plan.Commands[0], tc.command)
+			}
+			if plan.Undo[0] != tc.undo {
+				t.Errorf("undo\n%s\nwant\n%s", plan.Undo[0], tc.undo)
+			}
+			after := noteCodes(core.RemediationPlan{Before: plan.After})
+			if before := noteCodes(plan); before != tc.before+"undo_dependency" || after != tc.after+",source_too" {
+				t.Errorf("notes before %q and after %q", before, after)
+			}
+		})
+	}
+}
+
+// What a command cannot do, or what nobody tried, stays with the user.
+func TestUpgradeDependencyWithoutCommands(t *testing.T) {
+	for name, tc := range map[string]struct {
+		evidence map[string]any
+		code     string
+	}{
+		"yarn from version 2 on":         {map[string]any{"tool": "yarn-berry"}, "dependency_by_hand"},
+		"bun":                            {map[string]any{"tool": "bun"}, "dependency_by_hand"},
+		"a lock file of a workspace":     {map[string]any{"workspace": true}, "dependency_by_hand"},
+		"not installed on this host":     {map[string]any{"installed": nil}, "dependency_by_hand"},
+		"no package manager":             {map[string]any{"tool_path": nil}, "dependency_by_hand"},
+		"an account nobody knows":        {map[string]any{"owner_uid": 4711}, "dependency_by_hand"},
+		"files of several accounts":      {map[string]any{"owner_uid": nil}, "dependency_by_hand"},
+		"the manifest is ahead":          {map[string]any{"spec": "7.6.0", "pinned": "7.6.0"}, "dependency_by_hand"},
+		"a directory that a shell reads": {map[string]any{"manifest_path": "/srv/$(id)/package.json"}, "dependency_by_hand"},
+		"a name that a shell reads":      {map[string]any{"package": "a$(id)"}, "dependency_by_hand"},
+		"a module in place of another":   {map[string]any{"tool": "go", "tool_path": "/usr/bin/go", "replaced": true}, "dependency_by_hand"},
+		"requirements with checksums":    {map[string]any{"tool": "pip", "tool_version": "24.0", "venv_path": "/srv/web/.venv", "generated": true}, "dependency_by_hand"},
+		"no virtual environment":         {map[string]any{"tool": "pip", "tool_version": nil, "venv_path": nil}, "dependency_by_hand"},
+		"pip that ignores conflicts":     {map[string]any{"tool": "pip", "tool_version": "20.2.4", "venv_path": "/srv/web/.venv"}, "dependency_by_hand"},
+		"no fixed version":               {map[string]any{"fixed_version": ""}, "no_fixed_dependency"},
+		"malicious":                      {map[string]any{"osv_id": "MAL-2099-0001"}, "malicious_package"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := dependencyFinding(tc.evidence)
+			plan := remediation.AttachRemediations(nil, []core.Finding{f}, dependencyHost("sudo"))[0].Remediation
+			if len(plan.Commands) != 0 || noteCodes(plan) != tc.code {
+				t.Errorf("plan = %+v, want no commands and %s", plan, tc.code)
+			}
+		})
+	}
+	if plan := remediation.AttachRemediations(nil, []core.Finding{dependencyFinding(nil)}, nil)[0].Remediation; noteCodes(plan) != "no_access" {
+		t.Errorf("without a host: %+v", plan)
+	}
+}
+
+func TestUpgradeDependencyInRepository(t *testing.T) {
+	for want, evidence := range map[string]map[string]any{
+		"npm install --no-audit --no-fund --save-exact semver@7.5.2":               {"manifest_path": "package.json"},
+		"cd web/app && npm install --no-audit --no-fund --save-exact semver@7.5.2": {"manifest_path": "web/app/package.json"},
+		"": pythonEvidence,
+	} {
+		plan := remediation.InRepository(dependencyFinding(evidence))
+		if got := strings.Join(plan.Commands, "\n"); got != want || len(plan.Undo) != 0 || (want == "") != (noteCodes(plan) == "dependency_by_hand") {
+			t.Errorf("%v: %+v, want %q", evidence, plan, want)
+		}
+	}
+}
+
+// The pip in this test stands for one that finds a conflict, or none.
+func TestRequirementsChangeOnlyWithTheirPackages(t *testing.T) {
+	const before = "requests==2.31.0\n  idna==3.6 ; python_version >= \"3.9\"\nidna==3.65; python_version < \"3.9\"\nidna-ssl==3.6\n"
+	const after = "requests==2.31.0\n  idna==3.7 ; python_version >= \"3.9\"\nidna==3.65; python_version < \"3.9\"\nidna-ssl==3.6\n"
+	for pip, want := range map[string]string{"exit 0": after, "exit 1": before} {
+		dir := t.TempDir()
+		file := filepath.Join(dir, "requirements.txt")
+		if err := os.MkdirAll(filepath.Join(dir, ".venv", "bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".venv", "bin", "pip"), []byte("#!/bin/sh\ngrep -q 'idna==3.7 ;' requirements.new || exit 3\n"+pip+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(before), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		plan := remediation.AttachRemediations(nil, []core.Finding{dependencyFinding(pythonEvidence)}, dependencyHost("sudo"))[0].Remediation
+		line := strings.NewReplacer("sudo -u web ", "", "cd /srv/api", "cd "+dir).Replace(plan.Commands[0])
+		out, err := exec.Command("sh", "-c", line).CombinedOutput()
+		if raw, _ := os.ReadFile(file); string(raw) != want || (err == nil) != (want == after) {
+			t.Errorf("%s: %v\n%s\nrequirements.txt:\n%s", pip, err, out, raw)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "requirements.new")); err == nil {
+			t.Errorf("%s leaves requirements.new behind", pip)
+		}
 	}
 }

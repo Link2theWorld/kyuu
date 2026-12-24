@@ -70,14 +70,23 @@ func cleanParams(f core.Finding, params map[string]string) map[string]string {
 	return merged
 }
 
-// step is one change to a host: a command, or a file with its content. Both need root.
+// step is one change to a host: a command, or a file with its content. Both need root, unless as names an account.
 type step struct {
 	run     string
+	as      string // account that runs it, in a shell
 	file    string
 	content string
 }
 
 func run(format string, args ...any) step { return step{run: fmt.Sprintf(format, args...)} }
+
+// runAs is a line for the shell of an account.
+func runAs(account, line string) step {
+	if account == "root" {
+		return step{run: "sh -c " + shellQuote(line)}
+	}
+	return step{as: account, run: line}
+}
 
 func writeFile(path, content string) step { return step{file: path, content: content} }
 
@@ -90,9 +99,14 @@ func (h *Host) command(steps []step) string {
 	}
 	lines := make([]string, 0, len(steps))
 	for _, s := range steps {
-		if s.file != "" {
+		switch {
+		case s.file != "":
 			lines = append(lines, fmt.Sprintf("printf '%%s' %s | %stee %s >/dev/null", shellQuote(s.content), sudo, s.file))
-		} else {
+		case s.as != "" && sudo == "":
+			lines = append(lines, fmt.Sprintf("runuser -s /bin/sh -c %s %s", shellQuote(s.run), s.as))
+		case s.as != "":
+			lines = append(lines, fmt.Sprintf("sudo -u %s sh -c %s", s.as, shellQuote(s.run)))
+		default:
 			lines = append(lines, sudo+s.run)
 		}
 	}

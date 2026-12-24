@@ -99,16 +99,6 @@ func TestAllTemplatesAndUntrustedParamSanitization(t *testing.T) {
 			wantTemplate: remediation.TemplateID03DisableLegacyAccount,
 			wantSubstr:   "/usr/sbin/nologin backup_test",
 		},
-		{
-			name: "nday_dependency_go",
-			finding: core.Finding{
-				RuleID: "nday.vuln_dependency",
-				Asset:  core.Asset{ID: "host-03:repo:/srv/apps/worker-go/go.mod", Location: "/srv/apps/worker-go/go.mod", Host: "host-03", Scope: core.AssetScopeRepo},
-				Vuln:   &core.VulnIntel{Package: "golang.org/x/net", InstalledVersion: "v0.17.0", FixedVersion: "v0.23.0", CVE: "CVE-2023-45288", Ecosystem: "Go"},
-			},
-			wantTemplate: remediation.TemplateNDAY02UpgradeDependency,
-			wantSubstr:   "go get golang.org/x/net@v0.23.0",
-		},
 	}
 
 	for _, tc := range cases {
