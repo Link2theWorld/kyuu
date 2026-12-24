@@ -485,12 +485,20 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 
 	// 10. Optional JSONL and repo-only SARIF exports.
 	if jsonlPath := strings.TrimSpace(opts.ExportJSONLPath); jsonlPath != "" {
-		if err := exporters.ExportFindingsJSONLFile(jsonlPath, report.Findings); err != nil {
+		if err := exporters.ExportAuditJSONLFile(jsonlPath, report); err != nil {
 			return nil, err
 		}
 	}
 	if sarifPath := strings.TrimSpace(opts.ExportSARIFPath); sarifPath != "" {
-		if err := exporters.ExportSARIFFile(sarifPath, report.Findings, exporters.WithSARIFToolVersion(g.versionString())); err != nil {
+		// SARIF is made for upload to a code host: it counts what was not read without naming hosts.
+		var failed, unread []string
+		if n := len(report.FailedSources); n > 0 {
+			failed = []string{fmt.Sprintf("sources failed %d", n)}
+		}
+		if n := len(report.Unread); n > 0 {
+			unread = []string{fmt.Sprintf("parts not read %d", n)}
+		}
+		if err := exporters.ExportSARIFFile(sarifPath, report.Findings, exporters.WithSARIFToolVersion(g.versionString()), exporters.WithSARIFNotRead(failed, unread)); err != nil {
 			return nil, err
 		}
 	}
@@ -526,7 +534,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 			for _, pf := range report.PushFindings {
 				_ = stream.Emit("finding", "results", pf.Title, toStreamFindingSummary(pf))
 			}
-			_ = stream.Emit("result", "complete", fmt.Sprintf("Audit complete · %d findings · Zero Trust %s", len(report.Findings), report.ZeroTrust.Summary()), report)
+			_ = stream.Emit("result", "complete", fmt.Sprintf("%s · %d findings · Zero Trust %s", streamOutcome("Audit", len(report.FailedSources)), len(report.Findings), report.ZeroTrust.Summary()), report)
 		case opts.JSON || g.JSON:
 			if err := writeIndentedJSON(g.stdout(), report); err != nil {
 				return report, err

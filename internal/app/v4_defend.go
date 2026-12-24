@@ -398,7 +398,7 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 			for _, fa := range report.FirewallActions {
 				_ = stream.Emit("action", "firewall", fmt.Sprintf("Firewall %s (%s)", fa.Kind, fa.Status), fa)
 			}
-			_ = stream.Emit("result", "complete", fmt.Sprintf("Defense mission complete · mode=%s · Zero Trust %s", report.FinalMode, report.ZeroTrust.Summary()), report)
+			_ = stream.Emit("result", "complete", fmt.Sprintf("%s · mode=%s · Zero Trust %s", streamOutcome("Defense mission", len(report.SourceFailures)), report.FinalMode, report.ZeroTrust.Summary()), report)
 		case opts.JSON || g.JSON:
 			if err := writeIndentedJSON(g.stdout(), report); err != nil {
 				return result, errors.Join(storeErr, err)

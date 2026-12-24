@@ -187,6 +187,24 @@ func TestServeOnceWithoutSourcesKeepsFindings(t *testing.T) {
 	}
 }
 
+func TestAuditFailsOnOfflineFactsDirWithoutSnapshots(t *testing.T) {
+	cfgPath, cfg := newPartialAuditConfig(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "host-01.json.gz"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.OfflineFacts.Paths = []string{dir}
+	var out bytes.Buffer
+	rep, err := RunAuditWithConfig(context.Background(), partialAuditGlobals(cfgPath, &out), &cfg, AuditOptions{NoNotify: true})
+	partial := requirePartial(t, rep, err)
+	if got := failedIDs(partial.Failed); len(got) != 1 || got[0] != dir || !strings.Contains(partial.Error(), "no .json files") {
+		t.Errorf("error %v, want the directory without snapshots", partial)
+	}
+	if !strings.Contains(out.String(), "Source failed · offline facts "+dir) {
+		t.Errorf("output:\n%s", out.String())
+	}
+}
+
 func TestServeAuditsGlobalSourcesPeriodically(t *testing.T) {
 	cfgPath, cfg := newPartialAuditConfig(t)
 	cfg.OfflineFacts.Paths = []string{filepath.Join(t.TempDir(), "missing")}

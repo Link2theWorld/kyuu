@@ -44,19 +44,36 @@ func WriteFindingsJSONL(w io.Writer, findings []core.Finding) error {
 	return nil
 }
 
-// ExportFindingsJSONLFile atomically writes sanitized core.Finding records as JSONL to path with 0600 permissions.
-func ExportFindingsJSONLFile(path string, findings []core.Finding) error {
+// notReadRecord is the last record of an export whose audit did not read everything.
+type notReadRecord struct {
+	FailedSources []core.SourceFailure `json:"failed_sources,omitempty"`
+	Unread        []core.UnreadPart    `json:"unread,omitempty"`
+}
+
+func (r notReadRecord) empty() bool { return len(r.FailedSources)+len(r.Unread) == 0 }
+
+// ExportAuditJSONLFile atomically writes the findings of an audit as JSONL to path with 0600 permissions.
+// When the audit did not read everything, a last record lists its failed_sources and unread parts.
+func ExportAuditJSONLFile(path string, report *core.AuditReport) error {
 	if strings.TrimSpace(path) == "" {
 		return errors.New("exporters(jsonl): output path cannot be empty")
 	}
 	var buf bytes.Buffer
-	if err := WriteFindingsJSONL(&buf, findings); err != nil {
+	if err := WriteFindingsJSONL(&buf, report.Findings); err != nil {
 		return err
+	}
+	if rec := (notReadRecord{report.FailedSources, report.Unread}); !rec.empty() {
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(rec); err != nil {
+			return fmt.Errorf("exporters(jsonl): encode sources not read: %w", err)
+		}
 	}
 	return writeFileAtomic(path, buf.Bytes(), 0o600)
 }
 
 // ReadFindingsJSONL parses newline-delimited JSON (JSONL) core.Finding records from r and re-sanitizes Evidence.
+// It skips the record of what an audit did not read.
 func ReadFindingsJSONL(r io.Reader) ([]core.Finding, error) {
 	if r == nil {
 		return nil, errors.New("exporters(jsonl): nil reader")
@@ -70,6 +87,10 @@ func ReadFindingsJSONL(r io.Reader) ([]core.Finding, error) {
 		lineNum++
 		raw := strings.TrimSpace(scanner.Text())
 		if raw == "" {
+			continue
+		}
+		var notRead notReadRecord
+		if err := json.Unmarshal([]byte(raw), &notRead); err == nil && !notRead.empty() {
 			continue
 		}
 		var f core.Finding

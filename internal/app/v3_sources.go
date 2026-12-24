@@ -426,6 +426,9 @@ func (c *offlineFactsCollector) Collect(ctx context.Context, _ core.TargetConfig
 			}
 		}
 		sort.Strings(files)
+		if len(files) == 0 {
+			return nil, errors.New("no .json files")
+		}
 	} else {
 		files = []string{c.path}
 	}
