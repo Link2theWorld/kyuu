@@ -85,6 +85,24 @@
   steps:
     - {log: access, ip: "2001:db8:{n}::1", every: 9s, repeat: 14, method: POST, paths: [/wp-login.php]}
 
+- id: one-registration-per-address
+  title: An address of the same provider for every registration
+  expect: {signals: [one_shot_sources], min_severity: HIGH}
+  steps:
+    - {log: access, ip: "2001:db8:4{x}:{n}::1", every: 12s, repeat: 40, method: POST, statuses: [201], paths: [/api/v1/auth/register]}
+
+- id: one-guess-per-address
+  title: An address of the same provider for every guess at the name of an API
+  expect: {signals: [one_shot_sources], min_severity: HIGH}
+  steps:
+    - {log: access, ip: "2001:db8:4{x}:{n}::1", every: 12s, repeat: 40, statuses: [404], paths: ["/api/v1/internal-{n}"]}
+
+- id: three-passwords-per-address
+  title: Three wrong passwords from each address of the same provider, after the sign-in page
+  expect: {signals: [one_shot_sources], min_severity: HIGH}
+  steps:
+    - {log: access, ip: "198.51.100.{r}", every: 7s, repeat: 40, methods: [GET, POST, POST, POST], statuses: [200, 401, 401, 401], paths: [/login, /api/v1/auth/login, /api/v1/auth/login, /api/v1/auth/login]}
+
 - id: encoded-injection
   title: A database query in a field of the address
   expect: {signals: [exploit_payload_detected], min_severity: HIGH}
@@ -121,3 +139,15 @@
   expect: {signals: [exploit_payload_detected], min_severity: HIGH}
   steps:
     - {log: access, ip: 198.51.100.76, ua: "() { :;}; /bin/bash -c 'id'", paths: [/cgi-bin/status]}
+
+- id: named-tool-that-asks-for-a-key-file
+  title: The name of an attack framework on one page and one key file
+  expect: {signals: [artex_framework_ua, artex_autonomous_probe], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.80, every: 20s, statuses: [200, 404], ua: "artex/1.0", paths: [/, /.env]}
+
+- id: named-tool-that-looks-for-an-admin-page
+  title: The name of an attack framework on two admin pages that are not there
+  expect: {signals: [artex_framework_ua, artex_autonomous_probe], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.81, every: 20s, statuses: [200, 404, 404], ua: "artex/1.0", paths: [/, /admin, /administrator]}

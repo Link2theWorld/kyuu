@@ -336,6 +336,7 @@ func TestDefenseReadOnlyDefaultFailClosedAndSSR(t *testing.T) {
 		"/api/v1/missions/audit",
 		"/api/v1/missions/defend",
 		"/api/v1/missions/wake",
+		"/api/v1/audits",
 		"/api/v1/chats",
 		"/api/v1/chats/c1/stop",
 		"/api/v1/settings/engine",

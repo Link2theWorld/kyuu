@@ -226,9 +226,9 @@ kyuu forensics verify ./evidence/<bundle-id>.kyuu-evidence.tar.gz.enc \
 ### Canary `INTRUSION` Auto-Freeze & Auto-Contain (`kyuu serve`)
 
 ```bash
-# Automatically freeze a DFIR evidence bundle first and block confirmed internal canary intruders
+# Freeze a DFIR evidence bundle and write contain.sh and rollback.sh when an internal decoy is used
 kyuu serve \
   --config kyuu.yaml \
-  --auto-contain auto \
+  --auto-contain observe \
   --forensics-dir ./.kyuu/forensics
 ```

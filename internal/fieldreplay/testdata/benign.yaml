@@ -288,3 +288,36 @@
   title: Fourteen people who mistype the password once, among others who do not
   steps:
     - {log: access, ip: "2001:db8:{r}::1", every: 4s, repeat: 28, methods: [POST, POST], statuses: [401, 200, 200, 200], paths: [/api/v1/auth/login, /api/v1/auth/login]}
+
+- id: benign-app-with-the-name-of-a-framework
+  benign: true
+  title: The app of a gallery called ArtEx, whose session ends and which asks for one page that is gone
+  steps:
+    - {log: access, ip: 203.0.113.51, every: 40s, ua: "ArtEx/3.2 (iPhone; iOS 26.0)", paths: [/, /exhibitions, /exhibitions/spring, /contact]}
+    - {log: access, ip: 203.0.113.51, gap: 2m, every: 1s, ua: "ArtEx/3.2 (iPhone; iOS 26.0)", methods: [GET, POST, GET, GET, GET, POST], statuses: [401, 200, 200, 200, 404, 200], paths: [/api/v1/me, /api/v1/session/refresh, /api/v1/me, /api/v1/users/me/tickets, /exhibitions/last-year, /graphql]}
+
+- id: benign-link-check-with-the-name-of-a-framework
+  benign: true
+  title: The link checker of a company called Artex
+  steps:
+    - {log: access, ip: 203.0.113.52, every: 20s, repeat: 4, ua: "Mozilla/5.0 (compatible; Artex-Coatings-LinkCheck/1.0; +https://example.com)", statuses: [200, 200, 200, 404, 200, 200], paths: [/, /colors, /colors/white, /catalog-2019.pdf, /contact, "/news/{n}"]}
+
+- id: benign-registrations-from-one-provider
+  benign: true
+  title: An event that the customers of one mobile provider sign up for. A third of them leaves right away
+  steps:
+    - {log: access, ip: "2001:db8:40:f{r}::1", every: 6s, repeat: 40, methods: [GET, POST, GET, GET, GET, GET], statuses: [200, 201, 200, 200, 200, 200], paths: [/event, /api/v1/auth/register, /api/v1/me, /api/v1/event/seats, /api/v1/messages, /event/map]}
+    - {log: access, ip: "2001:db8:40:{r}::1", every: 20s, repeat: 24, methods: [GET, POST], statuses: [200, 201], paths: [/event, /api/v1/auth/register]}
+
+- id: benign-old-app-of-one-provider
+  benign: true
+  title: The customers of one mobile provider open an app that asks for two things that are gone
+  steps:
+    - {log: access, ip: "2001:db8:4{x}:{n}::1", every: 5s, repeat: 40, statuses: [404], ua: "ExampleApp/2.0 (Android 15)", paths: [/api/v1/feed, /api/v1/tips]}
+
+- id: benign-sessions-that-ended-at-one-provider
+  benign: true
+  title: The customers of one mobile provider open an app after their sessions ended
+  steps:
+    - {log: access, ip: "2001:db8:4{x}:{n}::1", every: 5s, repeat: 60, method: POST, statuses: [401], ua: "ExampleApp/3.1 (Android 15)", paths: [/api/v1/user/refresh]}
+    - {log: access, ip: "2001:db8:5{x}:{n}::1", gap: 10m, every: 5s, repeat: 60, method: POST, statuses: [403], ua: "ExampleApp/3.1 (Android 15)", paths: [/api/v1/user/refresh]}

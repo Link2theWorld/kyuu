@@ -705,7 +705,8 @@ emit_firewall_tools() {
             *)
                 if [ -r "$ef_names" ]; then
                     emit_iptables_tables "$ef_cmd" "$(cat "$ef_names" 2>/dev/null || true)"
-                elif [ "$ef_cmd" = "iptables" ] && [ -z "$ef_nft" ]; then
+                elif [ -e "$ef_names" ] && [ "$ef_cmd" = "iptables" ] && [ -z "$ef_nft" ]; then
+                    # Without the file, there are no tables, and to list them loads the module that has them.
                     emit_command "iptables -S" iptables -S
                 fi
                 ;;

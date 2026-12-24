@@ -111,7 +111,7 @@ func TestAttacksEndAtTheFirewall(t *testing.T) {
 			switch {
 			case s.Benign:
 				want = want[:1]
-			case strings.Contains(s.Steps[0].IP, ":"): // To block an IPv6 source is to block its network, which a person approves.
+			case strings.ContainsAny(s.Steps[0].IP, ":{"): // To block an IPv6 source or many sources is to block their network, which a person approves.
 				asked := func(r anomaly.WakeRecord) bool {
 					return r.Result != nil && r.Result.ActionStatuses["pending_approval"] > 0
 				}

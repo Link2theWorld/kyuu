@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,6 +16,11 @@ import (
 )
 
 const (
+	// maxCooldown is the longest pause between two wakes for the same thing.
+	maxCooldown = time.Hour
+	// leftAloneInterval is how often the ledger gets the number of events that did not wake KYUU.
+	leftAloneInterval = time.Hour
+
 	maxRecentWakeRecords     = 200
 	defaultWakeQueueSize     = 32
 	defaultMaxPendingGroups  = 128
@@ -36,6 +43,7 @@ type WakeControllerConfig struct {
 
 type pendingCoalesceGroup struct {
 	key    string
+	attack string
 	events []AnomalyEvent
 	timer  *time.Timer
 }
@@ -48,7 +56,7 @@ type queuedWake struct {
 
 // WakeController gates incoming AnomalyEvents through severity/confidence thresholds,
 // allowlist exclusions, burst coalescing, per-source/per-signature cooldown deduplication,
-// hourly circuit-breaker rate limiting, and a bounded async worker pool.
+// an hourly limit of attacks and of sources for each attack, and a bounded async worker pool.
 type WakeController struct {
 	cfg     WakeControllerConfig
 	policy  WakePolicy
@@ -67,9 +75,33 @@ type WakeController struct {
 
 	pending    map[string]*pendingCoalesceGroup
 	cooldowns  map[string]cooldown  // by source IP or bundle signature
-	wakeTimes  []time.Time          // sliding 1-hour timestamps for global rate limiting
+	attacks    map[string]*attack   // of the last hour, by attackKey
+	leftAlone  map[WakeDecisionStatus]leftAlone
 	recent     []WakeRecord
 	stats      ControllerStats
+}
+
+// attack is what the sources of a flood, a botnet or a rotating client have in common. It counts once against
+// MaxWakesPerHour, which limits the wakes for its sources, too.
+type attack struct {
+	wakes   []time.Time // within the last hour
+	clients map[string]bool
+	counts  bool
+}
+
+// attackKey names the attack that an event is part of: the same behaviour against the same target.
+func attackKey(target string, category ThreatCategory, signals []string) string {
+	kind := ""
+	if i := slices.IndexFunc(prioritySignals, func(s string) bool { return slices.Contains(signals, s) }); i >= 0 {
+		kind = prioritySignals[i]
+	}
+	return strings.ToLower(target) + "|" + string(category) + "|" + kind
+}
+
+// leftAlone counts the events that did not wake KYUU since the ledger was told of them last.
+type leftAlone struct {
+	count int
+	told  time.Time
 }
 
 // NewWakeController constructs a WakeController from cfg.
@@ -112,6 +144,8 @@ func NewWakeController(cfg WakeControllerConfig) (*WakeController, error) {
 		queue:     make(chan queuedWake, p.QueueSize),
 		pending:   make(map[string]*pendingCoalesceGroup),
 		cooldowns: make(map[string]cooldown),
+		attacks:   make(map[string]*attack),
+		leftAlone: make(map[WakeDecisionStatus]leftAlone),
 		stats: ControllerStats{
 			Enabled:             p.Enabled,
 			Mode:                p.Mode,
@@ -152,10 +186,17 @@ func (c *WakeController) Stop(ctx context.Context) error {
 		delete(c.pending, k)
 	}
 	cancel := c.cancel
+	rest := c.leftAlone
+	c.leftAlone = make(map[WakeDecisionStatus]leftAlone)
 	c.mu.Unlock()
 
 	if cancel != nil {
 		cancel()
+	}
+	for status, n := range rest {
+		if n.count > 0 {
+			c.tellLeftAlone("anomaly", status, "", n.count)
+		}
 	}
 
 	done := make(chan struct{})
@@ -212,7 +253,7 @@ func (c *WakeController) Submit(ctx context.Context, ev AnomalyEvent) WakeDecisi
 	c.mu.Unlock()
 
 	if reason, suppressed := c.checkPreGates(ev); suppressed != "" {
-		c.recordSuppression(ev, suppressed, reason)
+		c.suppress(firstNonEmpty(ev.SourceIP, ev.TargetID), suppressed, reason)
 		return WakeDecision{
 			AnomalyID: ev.ID,
 			Status:    suppressed,
@@ -253,44 +294,36 @@ func (c *WakeController) Submit(ctx context.Context, ev AnomalyEvent) WakeDecisi
 		}
 	}
 
-	// Check cooldown eagerly before opening a new coalesce bucket so repeated noise doesn't spin timers.
-	if reason := c.checkCooldownLocked(ev.SourceIP, key, ev.Category, ev.Severity, ev.Signals, now); reason != "" {
-		c.stats.SuppressedCooldown++
-		c.mu.Unlock()
-		c.appendLedger("auto_defense.wake_suppressed", ev.SourceIP, map[string]string{
-			"anomaly_id": ev.ID,
-			"signature":  key,
-			"status":     string(DecisionSuppressedCooldown),
-			"reason":     reason,
-		})
-		return WakeDecision{
-			AnomalyID: ev.ID,
-			Signature: key,
-			Status:    DecisionSuppressedCooldown,
-			Reason:    reason,
+	// Check the cooldown and the limits before opening a new coalesce bucket so repeated noise doesn't spin timers.
+	client, attack := core.ClientKey(ev.SourceIP), attackKey(ev.TargetID, ev.Category, ev.Signals)
+	waiting := 0
+	for _, grp := range c.pending {
+		if grp.attack == attack {
+			waiting++
 		}
 	}
-
-	// Bound active coalesce buckets & timers against distinct-IP flood DoS.
-	if len(c.pending) >= c.policy.MaxPendingGroups {
-		c.stats.SuppressedQueueFull++
+	suppressed, reason := DecisionSuppressedCooldown, c.checkCooldownLocked(client, key, ev.Category, ev.Severity, ev.Signals, now)
+	if reason == "" {
+		c.pruneAttacksLocked(now)
+		suppressed, reason = DecisionSuppressedRateLimit, c.checkLimitLocked(attack, client, waiting, urgencyOf(ev.Severity, ev.Signals, ev))
+	}
+	if reason == "" && len(c.pending) >= c.policy.MaxPendingGroups {
+		suppressed, reason = DecisionSuppressedQueueFull, "pending coalesce capacity reached"
+	}
+	if reason != "" {
 		c.mu.Unlock()
-		c.appendLedger("auto_defense.wake_suppressed", firstNonEmpty(ev.SourceIP, key), map[string]string{
-			"anomaly_id": ev.ID,
-			"signature":  key,
-			"status":     string(DecisionSuppressedQueueFull),
-			"reason":     "pending coalesce capacity reached",
-		})
+		c.suppress(firstNonEmpty(ev.SourceIP, key), suppressed, reason)
 		return WakeDecision{
 			AnomalyID: ev.ID,
 			Signature: key,
-			Status:    DecisionSuppressedQueueFull,
-			Reason:    "pending coalesce capacity reached",
+			Status:    suppressed,
+			Reason:    reason,
 		}
 	}
 
 	grp := &pendingCoalesceGroup{
 		key:    key,
+		attack: attack,
 		events: []AnomalyEvent{ev},
 	}
 	grp.timer = time.AfterFunc(c.policy.CoalesceWindow, func() {
@@ -342,7 +375,7 @@ func (c *WakeController) SubmitAndWait(ctx context.Context, events ...AnomalyEve
 			continue
 		}
 		if reason, suppressed := c.checkPreGates(ev); suppressed != "" {
-			c.recordSuppression(ev, suppressed, reason)
+			c.suppress(firstNonEmpty(ev.SourceIP, ev.TargetID), suppressed, reason)
 			lastDecision = WakeDecision{AnomalyID: ev.ID, Status: suppressed, Reason: reason}
 			continue
 		}
@@ -363,7 +396,7 @@ func (c *WakeController) SubmitAndWait(ctx context.Context, events ...AnomalyEve
 	}
 
 	bundle := BuildEvidenceBundle(eligible, now)
-	wakeID, suppressed, reason := c.admitBundle(bundle, now)
+	wakeID, suppressed, reason := c.admitBundle(&bundle, now)
 	if suppressed != "" {
 		rec := WakeRecord{
 			WakeID:      "wake_suppressed_" + bundle.BundleID,
@@ -448,7 +481,10 @@ func (c *WakeController) checkPreGates(ev AnomalyEvent) (string, WakeDecisionSta
 	return "", ""
 }
 
-func (c *WakeController) recordSuppression(ev AnomalyEvent, status WakeDecisionStatus, reason string) {
+// suppress counts an event or a bundle that does not wake KYUU. The ledger gets the first one of a kind at once, and the
+// number of those that followed every hour.
+func (c *WakeController) suppress(subject string, status WakeDecisionStatus, reason string) {
+	now := c.nowUTC()
 	c.mu.Lock()
 	switch status {
 	case DecisionSuppressedThreshold:
@@ -462,16 +498,26 @@ func (c *WakeController) recordSuppression(ev AnomalyEvent, status WakeDecisionS
 	case DecisionSuppressedQueueFull:
 		c.stats.SuppressedQueueFull++
 	}
+	n := c.leftAlone[status]
+	n.count++
+	tell := n.told.IsZero() || now.Sub(n.told) >= leftAloneInterval
+	if tell {
+		c.leftAlone[status] = leftAlone{told: now}
+	} else {
+		c.leftAlone[status] = n
+	}
 	c.mu.Unlock()
+	if tell {
+		c.tellLeftAlone(subject, status, reason, n.count)
+	}
+}
 
-	c.appendLedger("auto_defense.wake_suppressed", firstNonEmpty(ev.SourceIP, ev.TargetID, "anomaly"), map[string]string{
-		"anomaly_id": ev.ID,
-		"category":   string(ev.Category),
-		"severity":   string(ev.Severity),
-		"confidence": strconv.Itoa(ev.Confidence),
-		"status":     string(status),
-		"reason":     reason,
-	})
+func (c *WakeController) tellLeftAlone(subject string, status WakeDecisionStatus, reason string, count int) {
+	details := map[string]string{"status": string(status), "count": strconv.Itoa(count)}
+	if reason != "" {
+		details["reason"] = reason
+	}
+	c.appendLedger("auto_defense.wake_suppressed", subject, details)
 }
 
 func (c *WakeController) flushCoalesceKey(key string) {
@@ -499,7 +545,7 @@ func (c *WakeController) flushCoalesceKey(key string) {
 
 func (c *WakeController) dispatchBundle(bundle AnomalyEvidenceBundle, doneCh chan WakeRecord) WakeDecision {
 	now := c.nowUTC()
-	wakeID, suppressed, reason := c.admitAndQueueBundle(bundle, now, true, doneCh)
+	wakeID, suppressed, reason := c.admitAndQueueBundle(&bundle, now, true, doneCh)
 	if suppressed != "" {
 		rec := WakeRecord{
 			WakeID:      "wake_suppressed_" + bundle.BundleID,
@@ -528,99 +574,80 @@ func (c *WakeController) dispatchBundle(bundle AnomalyEvidenceBundle, doneCh cha
 	}
 }
 
-func (c *WakeController) admitBundle(bundle AnomalyEvidenceBundle, now time.Time) (string, WakeDecisionStatus, string) {
+func (c *WakeController) admitBundle(bundle *AnomalyEvidenceBundle, now time.Time) (string, WakeDecisionStatus, string) {
 	return c.admitAndQueueBundle(bundle, now, false, nil)
 }
 
-func (c *WakeController) admitAndQueueBundle(bundle AnomalyEvidenceBundle, now time.Time, enqueue bool, doneCh chan WakeRecord) (string, WakeDecisionStatus, string) {
+func (c *WakeController) admitAndQueueBundle(bundle *AnomalyEvidenceBundle, now time.Time, enqueue bool, doneCh chan WakeRecord) (string, WakeDecisionStatus, string) {
 	c.mu.Lock()
 	if c.stopped {
 		c.mu.Unlock()
 		return "", DecisionSuppressedDisabled, "wake controller stopped"
 	}
-
-	// Prune expired cooldowns & hourly rate-limit timestamps.
 	c.pruneCooldownsLocked(now)
-	cutoff := now.Add(-time.Hour)
-	keep := 0
-	for keep < len(c.wakeTimes) && c.wakeTimes[keep].Before(cutoff) {
-		keep++
-	}
-	if keep > 0 {
-		c.wakeTimes = append([]time.Time(nil), c.wakeTimes[keep:]...)
-	}
+	c.pruneAttacksLocked(now)
 
-	// Per-source / per-signature cooldown check.
-	primaryIP := ""
-	if len(bundle.SourceIPs) == 1 {
-		primaryIP = bundle.SourceIPs[0]
+	client := soleClient(bundle.SourceIPs)
+	key := attackKey(bundle.TargetID, bundle.Category, bundle.Signals)
+	urgent := urgencyOf(bundle.Severity, bundle.Signals, bundle.Events...)
+	suppressed, reason := DecisionSuppressedCooldown, c.checkCooldownLocked(client, bundle.Signature, bundle.Category, bundle.Severity, bundle.Signals, now)
+	if reason == "" {
+		suppressed, reason = DecisionSuppressedRateLimit, c.checkLimitLocked(key, client, 0, urgent)
 	}
-	if reason := c.checkCooldownLocked(primaryIP, bundle.Signature, bundle.Category, bundle.Severity, bundle.Signals, now); reason != "" {
-		c.stats.SuppressedCooldown++
+	if reason != "" {
 		c.mu.Unlock()
-		c.appendLedger("auto_defense.wake_suppressed", firstBundleSubject(bundle), map[string]string{
-			"bundle_id": bundle.BundleID,
-			"signature": bundle.Signature,
-			"status":    string(DecisionSuppressedCooldown),
-			"reason":    reason,
-		})
-		return "", DecisionSuppressedCooldown, reason
+		c.suppress(firstBundleSubject(*bundle), suppressed, reason)
+		return "", suppressed, reason
 	}
-
-	// Global hourly wakeup circuit-breaker.
-	if len(c.wakeTimes) >= c.policy.MaxWakesPerHour {
-		c.stats.SuppressedRateLimit++
-		reason := fmt.Sprintf("hourly wake limit reached (%d/%d)", len(c.wakeTimes), c.policy.MaxWakesPerHour)
-		c.mu.Unlock()
-		c.appendLedger("auto_defense.wake_suppressed", firstBundleSubject(bundle), map[string]string{
-			"bundle_id": bundle.BundleID,
-			"signature": bundle.Signature,
-			"status":    string(DecisionSuppressedRateLimit),
-			"reason":    reason,
-		})
-		return "", DecisionSuppressedRateLimit, reason
+	if a := c.attacks[key]; a != nil {
+		bundle.FollowUp = urgent == routine || urgent == worked && len(a.wakes) >= c.policy.MaxWakesPerHour
 	}
 
 	wakeID := "wake_" + core.ComputeFingerprint("auto_defense.wake", bundle.BundleID, now.Format(time.RFC3339Nano))[:16]
 
 	if enqueue {
-		item := queuedWake{wakeID: wakeID, bundle: bundle, doneCh: doneCh}
+		item := queuedWake{wakeID: wakeID, bundle: *bundle, doneCh: doneCh}
 		select {
 		case c.queue <- item:
 		default:
-			c.stats.SuppressedQueueFull++
 			c.mu.Unlock()
-			c.appendLedger("auto_defense.wake_suppressed", firstBundleSubject(bundle), map[string]string{
-				"bundle_id": bundle.BundleID,
-				"signature": bundle.Signature,
-				"status":    string(DecisionSuppressedQueueFull),
-				"reason":    "bounded wake queue is full",
-			})
-			return "", DecisionSuppressedQueueFull, "bounded wake queue is full"
+			const reason = "bounded wake queue is full"
+			c.suppress(firstBundleSubject(*bundle), DecisionSuppressedQueueFull, reason)
+			return "", DecisionSuppressedQueueFull, reason
 		}
 	}
 
-	// Admit wakeup: record cooldown & hourly timestamp atomically only after queue acceptance.
+	// Admit wakeup: record the cooldown and the attack only after queue acceptance.
 	if c.policy.Cooldown > 0 {
-		cd := cooldown{until: now.Add(c.policy.Cooldown), severity: bundle.Severity.Weight()}
+		severity := bundle.Severity.Weight()
 		if bundle.Signature != "" {
-			c.recordCooldownLocked("sig:"+bundle.Signature, cd, now)
+			c.beginCooldownLocked("sig:"+bundle.Signature, severity, now)
 		}
-		if primaryIP != "" {
-			c.recordCooldownLocked("ip:"+primaryIP, cd, now)
+		if client != "" {
+			c.beginCooldownLocked("ip:"+client, severity, now)
 			if outcomeSignal(bundle.Signals) {
-				c.recordCooldownLocked("outcome:"+primaryIP, cd, now)
+				c.beginCooldownLocked("outcome:"+client, severity, now)
 			}
 		}
 	}
-	c.wakeTimes = append(c.wakeTimes, now)
+	if urgent != asked {
+		a := c.attacks[key]
+		if a == nil {
+			a = &attack{clients: make(map[string]bool), counts: urgent == routine && c.attackOfLocked(client) == nil}
+			c.attacks[key] = a
+		}
+		a.wakes = append(a.wakes, now)
+		if client != "" {
+			a.clients[client] = true
+		}
+	}
 	c.stats.WakesTriggered++
 	tsCopy := now
 	c.stats.LastWakeAt = &tsCopy
 	mode := c.policy.Mode
 	c.mu.Unlock()
 
-	c.appendLedger("auto_defense.wake_triggered", firstBundleSubject(bundle), map[string]string{
+	c.appendLedger("auto_defense.wake_triggered", firstBundleSubject(*bundle), map[string]string{
 		"wake_id":      wakeID,
 		"bundle_id":    bundle.BundleID,
 		"category":     string(bundle.Category),
@@ -632,22 +659,103 @@ func (c *WakeController) admitAndQueueBundle(bundle AnomalyEvidenceBundle, now t
 	return wakeID, "", ""
 }
 
+func (c *WakeController) pruneAttacksLocked(now time.Time) {
+	for key, a := range c.attacks {
+		a.wakes = slices.DeleteFunc(a.wakes, func(at time.Time) bool { return now.Sub(at) >= time.Hour })
+		if len(a.wakes) == 0 {
+			delete(c.attacks, key)
+		}
+	}
+}
+
+// attackOfLocked returns an attack that client woke KYUU for within the hour.
+func (c *WakeController) attackOfLocked(client string) *attack {
+	for _, a := range c.attacks {
+		if client != "" && a.clients[client] {
+			return a
+		}
+	}
+	return nil
+}
+
+// urgency says how far the hourly limit holds a wake back.
+type urgency int
+
+const (
+	routine urgency = iota
+	worked          // an attack that worked does not wait for other attacks, and ten times as many of its sources wake KYUU
+	asked           // what a person asks for has no limit
+)
+
+func urgencyOf(severity core.RiskLevel, signals []string, events ...AnomalyEvent) urgency {
+	switch {
+	case slices.ContainsFunc(events, func(ev AnomalyEvent) bool { return ev.Source == SourceManual }):
+		return asked
+	case severity == core.RiskIntrusion || outcomeSignal(signals):
+		return worked
+	}
+	return routine
+}
+
+// checkLimitLocked says why there is no room for another wake of the attack key within the hour. waiting is how many
+// more of its sources are about to wake KYUU. A source that does something else as well is no other attack.
+func (c *WakeController) checkLimitLocked(key, client string, waiting int, urgent urgency) string {
+	if urgent == asked {
+		return ""
+	}
+	limit := c.policy.MaxWakesPerHour
+	sources := limit
+	if urgent == worked {
+		sources *= 10
+	}
+	a := c.attacks[key]
+	if a != nil {
+		waiting += len(a.wakes)
+	}
+	if waiting >= sources {
+		return fmt.Sprintf("hourly wake limit reached for the sources of this attack (%d/%d)", waiting, sources)
+	}
+	if a != nil || urgent == worked || c.attackOfLocked(client) != nil {
+		return ""
+	}
+	counted := 0
+	for _, a := range c.attacks {
+		if a.counts {
+			counted++
+		}
+	}
+	if counted >= limit {
+		return fmt.Sprintf("hourly wake limit reached (%d/%d attacks)", counted, limit)
+	}
+	return ""
+}
+
 func (c *WakeController) pruneCooldownsLocked(now time.Time) {
 	for k, cd := range c.cooldowns {
-		if !now.Before(cd.until) {
+		if now.Sub(cd.until) >= maxCooldown {
 			delete(c.cooldowns, k)
 		}
 	}
 }
 
 // cooldown holds back further wakes for one source or signature, unless they are worse than the one that began it.
+// Each wake that follows within maxCooldown of its end doubles it.
 type cooldown struct {
 	until    time.Time
+	length   time.Duration
 	severity int
 }
 
 func (cd cooldown) holds(severity int, now time.Time) bool {
 	return now.Before(cd.until) && severity <= cd.severity
+}
+
+func (c *WakeController) beginCooldownLocked(key string, severity int, now time.Time) {
+	length := c.policy.Cooldown
+	if last, again := c.cooldowns[key]; again && severity <= last.severity {
+		length = max(length, min(2*last.length, maxCooldown))
+	}
+	c.recordCooldownLocked(key, cooldown{now.Add(length), length, severity}, now)
 }
 
 func (c *WakeController) recordCooldownLocked(key string, cd cooldown, now time.Time) {
@@ -685,21 +793,21 @@ func outcomeSignal(signals []string) bool {
 	return false
 }
 
-func (c *WakeController) checkCooldownLocked(sourceIP, signature string, category ThreatCategory, severity core.RiskLevel, signals []string, now time.Time) string {
+func (c *WakeController) checkCooldownLocked(client, signature string, category ThreatCategory, severity core.RiskLevel, signals []string, now time.Time) string {
 	if c.policy.Cooldown <= 0 {
 		return ""
 	}
-	if sourceIP != "" && outcomeSignal(signals) {
-		if !now.Before(c.cooldowns["outcome:"+sourceIP].until) {
+	if client != "" && outcomeSignal(signals) {
+		if !now.Before(c.cooldowns["outcome:"+client].until) {
 			return ""
 		}
 	}
 	if cd := c.cooldowns["sig:"+signature]; signature != "" && cd.holds(severity.Weight(), now) {
 		return fmt.Sprintf("signature cooldown active until %s", cd.until.UTC().Format(time.RFC3339))
 	}
-	for _, key := range []string{"ip:" + sourceIP, "ip:" + sourceIP + " " + string(category)} {
-		if cd := c.cooldowns[key]; sourceIP != "" && cd.holds(severity.Weight(), now) {
-			return fmt.Sprintf("source %s cooldown active until %s", sourceIP, cd.until.UTC().Format(time.RFC3339))
+	for _, key := range []string{"ip:" + client, "ip:" + client + " " + string(category)} {
+		if cd := c.cooldowns[key]; client != "" && cd.holds(severity.Weight(), now) {
+			return fmt.Sprintf("source %s cooldown active until %s", client, cd.until.UTC().Format(time.RFC3339))
 		}
 	}
 	return ""
@@ -757,12 +865,12 @@ func (c *WakeController) executeWake(ctx context.Context, wakeID string, bundle 
 		c.stats.WakesFailed++
 	} else {
 		c.stats.WakesCompleted++
-		if rec.Result.WAFActionsCount+rec.Result.FWActionsCount == 0 && len(bundle.SourceIPs) == 1 {
+		if client := soleClient(bundle.SourceIPs); client != "" && rec.Result.WAFActionsCount+rec.Result.FWActionsCount == 0 {
 			// Nothing was done about this source yet, so its cooldown only covers more of the same.
-			ip := "ip:" + bundle.SourceIPs[0]
-			if cd, held := c.cooldowns[ip]; held {
-				delete(c.cooldowns, ip)
-				c.recordCooldownLocked(ip+" "+string(bundle.Category), cd, started)
+			key := "ip:" + client
+			if cd, held := c.cooldowns[key]; held {
+				delete(c.cooldowns, key)
+				c.recordCooldownLocked(key+" "+string(bundle.Category), cd, started)
 			}
 		}
 	}

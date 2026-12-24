@@ -132,7 +132,16 @@ const T = {
   noServers: ['还没有服务器', 'No servers yet', '아직 서버가 없습니다', 'サーバーはまだありません'],
   firstCheck: ['正在做第一次体检', 'Running the first check', '첫 점검 진행 중', '最初の点検を実行中'],
   firstCheckFailed: ['上次体检没有完成', 'The last check did not finish', '지난 점검을 완료하지 못했습니다', '前回の点検が完了しませんでした'],
+  locked: ['等你输入口令', 'Waiting for the passphrase', '암호 입력 대기 중', 'パスフレーズの入力待ち'],
+  lockedSub: ['在运行 KYUU 的终端里输入刚才设的口令，体检就会开始。', 'Type the passphrase that you just set into the terminal of KYUU. Then the check starts.', 'KYUU를 실행 중인 터미널에 방금 정한 암호를 입력하면 점검이 시작됩니다.', 'KYUU を実行しているターミナルに、先ほど決めたパスフレーズを入力すると、点検が始まります。'],
   seeWhy: ['查看原因', 'See why', '원인 보기', '理由を見る'],
+  auditAgain: ['再体检一次', 'Check again', '다시 점검', 'もう一度点検'],
+  auditing: ['正在体检', 'Checking', '점검 중', '点検中'],
+  levels: ['闯关', 'Levels', '스테이지', 'ステージ'],
+  levelsSub: ['守住三台服务器，顺便学会 KYUU', 'Defend three servers and learn KYUU on the way', '서버 세 대를 지키며 KYUU를 배웁니다', 'サーバー 3 台を守りながら KYUU を覚えます'],
+  play: ['开始闯关', 'Start playing', '시작하기', 'はじめる'],
+  connect: ['接入你的服务器', 'Connect your server', '내 서버 연결하기', '自分のサーバーを接続'],
+  connectSub: ['拿到第一份真实体检报告', 'Get your first real checkup report', '첫 번째 실제 점검 결과를 받습니다', '最初の本物の点検結果を受け取ります'],
 
   // What the last check did not read
   heroMissed: ['有 {n} 台服务器没查到', 'Servers not checked: {n}', '점검하지 못한 서버 {n}대', '確認できなかったサーバー {n} 台'],
@@ -152,6 +161,7 @@ const T = {
   'w:ports': ['没读到开放的端口', 'Open ports not read', '열린 포트를 읽지 못함', '開いているポートを読み取れません'],
   'w:no_results': ['没有体检结果', 'No check results', '점검 결과 없음', '点検結果がありません'],
   'w:other': ['运行 kyuu audit 看原因', 'Run kyuu audit for the reason', 'kyuu audit를 실행해 원인 확인', 'kyuu audit を実行して原因を確認'],
+  inTerminal: ['原因写在 KYUU 的终端里', 'The reason is in the terminal of KYUU', '원인은 KYUU의 터미널에 있습니다', '原因は KYUU のターミナルに出ています'],
   'k:trust': ['信任的登录钥匙', 'Trusted login keys', '신뢰하는 로그인 키', '信頼するログイン用の鍵'],
   'k:offline': ['导入的数据', 'Imported data', '가져온 데이터', '取り込んだデータ'],
   'k:cloudflare': ['网站防护', 'Website protection', '웹사이트 보호', 'サイトの保護'],
@@ -177,7 +187,6 @@ const T = {
   'u:inside': ['服务器内部', 'Inside the server', '서버 내부', 'サーバーの内部'],
   'u:other': ['其他内容', 'Other parts', '기타 항목', 'その他の項目'],
 
-  noScore: ['还没评分', 'No score yet', '아직 점수가 없습니다', 'スコアはまだありません'],
   unknownPlace: ['未知地区', 'Unknown', '알 수 없는 지역', '地域不明'],
   more: ['还有 {n} 个', '{n} more', '{n}개 더 보기', 'ほか {n} 件'],
   others: ['其他入侵', 'Other intrusions', '다른 침입', 'ほかの侵入'],
@@ -320,7 +329,7 @@ const T = {
   lRest: ['其余的没有发现问题。', 'No problems found on the rest.', '나머지에서는 문제가 없습니다.', 'ほかに問題は見つかっていません。'],
   lNone: ['还没有体检过。', 'Nothing was checked yet.', '아직 점검한 적이 없습니다.', 'まだ点検していません。'],
   lFirst: ['正在做第一次体检，还没有结果。', 'The first check is still running. No results yet.', '첫 점검 중입니다. 아직 결과가 없습니다.', '最初の点検中です。結果はまだありません。'],
-  lFailed: ['上次体检没有完成，运行 kyuu audit 看原因。', 'The last check did not finish. Run kyuu audit for the reason.', '지난 점검을 완료하지 못했습니다. kyuu audit를 실행해 원인을 확인하세요.', '前回の点検が完了しませんでした。kyuu audit で原因を確認してください。'],
+  lFailed: ['上次体检没有完成。', 'The last check did not finish.', '지난 점검을 완료하지 못했습니다.', '前回の点検が完了しませんでした。'],
   lFix: ['在 {host} 上运行这些命令。', 'Run these commands on {host}.', '{host}에서 다음 명령을 실행하세요.', '{host} で次のコマンドを実行してください。'],
 };
 
@@ -335,9 +344,10 @@ export const REASONS = {
 };
 
 export function makeT(lang) {
-  const i = Math.max(0, LANGS.findIndex((l) => l.id === lang));
-  return (key, v) => {
+  const at = Math.max(0, LANGS.findIndex((l) => l.id === lang));
+  const t = (key, v) => {
     if (!T[key]) throw new Error(`missing copy: ${key}`);
-    return T[key][i].replace(/\{(\w+)\}/g, (_, k) => v?.[k] ?? '');
+    return T[key][at].replace(/\{(\w+)\}/g, (_, k) => v?.[k] ?? '');
   };
+  return Object.assign(t, { at, lang: LANGS[at] });
 }

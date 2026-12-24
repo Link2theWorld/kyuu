@@ -104,6 +104,7 @@ Access logs, SSH logs and decoys are read for these behaviours, taken from publi
 | Accepted SSH login after 10 or more failures from the same source | `ssh_auth_success_after_failures` |
 | Six or more SSH accounts tried from one source | `ssh_multi_account_attempt` |
 | Accepted SSH login after web probing from the same source | `ssh_login_after_web_probe` |
+| Twenty or more addresses of one network (IPv4 /20, IPv6 /44) that each come once within an hour to register, claim, sign in or guess names, and leave | `one_shot_sources` |
 | Varied requests under 2 seconds apart (weak) | `machine_cadence` |
 | Fixed User-Agent that Strix sends by default (weak) | `strix_fixed_ua` |
 
@@ -123,6 +124,7 @@ About the logs and what they show:
 - For full coverage, log `$request_uri` rather than `$uri`. JSON logs can also include `http_x_artx_key` and `http_x_implant_token`.
 - Behind a proxy or a CDN, log the address of the visitor. Otherwise all visitors count as one source.
 - Not covered: sign-in pages other than WordPress that answer 200 to a failed attempt, HTTP Basic, and OAuth token endpoints.
+- A block of a network waits for a person in every mode. After a message with a link, the customers of one mobile provider can look like `one_shot_sources`.
 - SSH events name the account and method of an accepted login. Account names from failed attempts are not stored.
 - Add administrator addresses to `auto_defense.ignore_cidrs` and `enforcement.allow_cidrs` before using auto mode. An address outside those lists that signs in after a long run of failures is blocked for the TTL. Behind NAT that address is shared by everyone in the office.
 

@@ -114,6 +114,7 @@ func TestCLI_WakeFieldSignalsFromAccessLog(t *testing.T) {
 		}), []string{"client_bundle_recon_chain", "nonexistent_path_probe", "strix_fixed_ua", "machine_cadence"}, "ai_pentest_agent", "HIGH"},
 		{"framework User-Agent", build("HexStrike-HTTP-Framework/1.0 (Advanced Security Testing)", func(l *accessLog) {
 			l.add(0, "GET", "/zz-notexist-81", 404)
+			l.add(1, "GET", "/zz-notexist-82", 404)
 			l.add(2, "GET", "/", 200)
 		}), []string{"artex_framework_ua", "nonexistent_path_probe"}, "artex_agent", "HIGH"},
 		{"tool header in a JSON log", []string{

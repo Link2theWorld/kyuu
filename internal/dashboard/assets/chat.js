@@ -18,7 +18,7 @@ const ENDED = {
   drafted: 'xDraft', simulated: 'xDry', refused: 'xRefused', failed: 'xFailed',
 };
 
-export function createChat({ api, icon, mark, copy, alertById, plan, when, reason, onChange }) {
+export function createChat({ api, icon, mark, copy, alertById, plan, again, when, reason, onChange }) {
   let t;
   let d;
   let list = [];
@@ -144,7 +144,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, when, reaso
     if (m.k === 'action') return c.action(actionById(m.action));
     const alert = alertById(m.alert);
     const title = alert && m.text.k === 'lTop' ? copy(alert).title : line(m.text);
-    return html`<div class="says">${face}<div><p>${title}</p>${m.alert ? fix(m.alert) : ''}${m.to ? html`<a class="seg" href="#${m.to}">${t(LINK[m.to])}${icon('chev', 16)}</a>` : ''}</div></div>`;
+    return html`<div class="says">${face}<div><p>${title}</p>${m.alert ? fix(m.alert) : ''}${m.text.k === 'lFailed' ? again() : ''}${m.to ? html`<a class="seg" href="#${m.to}">${t(LINK[m.to])}${icon('chev', 16)}</a>` : ''}</div></div>`;
   }
   const log = () => (current.messages.length
     ? current.messages.map(message)

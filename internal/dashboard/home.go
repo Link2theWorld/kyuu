@@ -30,6 +30,20 @@ const (
 	AuditFailed  = "failed"  // the last audit stopped before it stored its results
 )
 
+// Audits are the regular audits of the process that serves the console.
+type Audits interface {
+	State() AuditState
+	// Request has an audit begin now, or as soon as the one that runs has ended.
+	Request()
+}
+
+// AuditState is what the console says about them.
+type AuditState struct {
+	First     bool      // no audit has ended yet
+	Requested bool      // the audit from Request has not ended
+	Last      time.Time // when the last audit that ended began
+}
+
 // HomeResponse is returned by GET /api/v1/home. It carries everything the Web Console pages draw.
 // It holds data and copy keys only: the browser writes the sentences in the chosen language.
 type HomeResponse struct {
@@ -37,6 +51,9 @@ type HomeResponse struct {
 	Interactive bool                    `json:"interactive"`
 	Identity    string                  `json:"identity"` // the name under which this page approves actions
 	Audit       string                  `json:"audit"`    // why there are no results; empty after an audit
+	Audits      *HomeAudits             `json:"audits"`   // null when this process has nothing to audit
+	Locked      bool                    `json:"locked"`   // the terminal of this process asks for the passphrase of the vault
+	Commands    HomeCommands            `json:"commands"`
 	Intrusions  []HomeIntrusion         `json:"intrusions"`
 	Alerts      []HomeAlert             `json:"alerts"`
 	Servers     []HomeServer            `json:"servers"`
@@ -55,6 +72,21 @@ type HomeResponse struct {
 	Actions     []EnforcementActionView `json:"actions"`
 	Engine      string                  `json:"engine"`
 	Engines     []ChatEngine            `json:"engines"`
+}
+
+// HomeAudits is the state of the audits that this process runs.
+type HomeAudits struct {
+	Running bool   `json:"running"` // one was asked for on the page and has not ended
+	Last    string `json:"last"`    // when the last one that ended began; it did not read what an alert with an older Seen is about
+}
+
+// HomeCommands are KYUU commands for a terminal in the directory where this process was started.
+type HomeCommands struct {
+	Init     string `json:"init"`
+	Setup    string `json:"setup"` // lists again what kyuu init listed
+	Audit    string `json:"audit"`
+	TrapPlan string `json:"trapPlan"`
+	Serve    string `json:"serve"` // with the controls of the console
 }
 
 // HomeIntrusion groups every use of internal decoys by one address on one host. At and File describe the latest use.
@@ -86,6 +118,7 @@ type HomeAlert struct {
 	After    []core.PlanNote   `json:"after,omitempty"`
 	Undo     []string          `json:"undo,omitempty"`
 	Since    string            `json:"since"`
+	Seen     string            `json:"seen"` // the last audit that found it
 	AI       string            `json:"ai,omitempty"`
 	Ticket   string            `json:"ticket,omitempty"`
 }
@@ -98,7 +131,8 @@ type HomePort struct {
 }
 
 // HomeServer is one server with the ports the internet can reach and the ones it cannot. Why is the reason
-// that the last audit could not read it, and Unread the parts that it could not read.
+// that the last audit could not read it, and Unread the parts that it could not read. With Setup, the commands
+// that kyuu init lists make some of these parts readable.
 type HomeServer struct {
 	ID     string     `json:"id"`
 	OS     string     `json:"os,omitempty"`
@@ -107,6 +141,7 @@ type HomeServer struct {
 	Apps   []string   `json:"apps"`
 	Why    string     `json:"why,omitempty"`
 	Unread []string   `json:"unread"`
+	Setup  bool       `json:"setup,omitempty"`
 }
 
 // HomeSource counts the last 24 hours of probes from one country.
@@ -145,12 +180,34 @@ func (s *Server) handleAPIHome(w http.ResponseWriter, r *http.Request) {
 		s.writeJSONError(w, http.StatusNotFound, "Not found")
 		return
 	}
+	s.writeHome(w, r, http.StatusOK)
+}
+
+func (s *Server) writeHome(w http.ResponseWriter, r *http.Request, status int) {
 	home, err := s.buildHome(r.Context(), requestAuditActor(r))
 	if err != nil {
 		s.writeJSONError(w, http.StatusInternalServerError, s.bundle.msg(KeyErrorLoadFailed))
 		return
 	}
-	s.writeJSON(w, http.StatusOK, home)
+	s.writeJSON(w, status, home)
+}
+
+// handleAPIAudits has the regular audit begin now: POST /api/v1/audits.
+func (s *Server) handleAPIAudits(w http.ResponseWriter, r *http.Request) {
+	if !s.allowMutation(w, r) {
+		return
+	}
+	if s.cfg.Audits == nil {
+		s.writeJSONError(w, http.StatusConflict, "This console has nothing to audit")
+		return
+	}
+	if err := s.recordConsoleLedger("dashboard.audit", "targets", requestAuditActor(r), nil); err != nil {
+		s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+		return
+	}
+	s.cfg.Audits.Request()
+	s.PublishEvent(StreamEvent{Kind: "mission_progress", Summary: "Audit requested"})
+	s.writeHome(w, r, http.StatusAccepted)
 }
 
 // Home returns the data behind GET /api/v1/home.
@@ -158,9 +215,9 @@ func (s *Server) Home(ctx context.Context) (HomeResponse, error) { return s.buil
 
 func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, error) {
 	now := s.now()
-	audit := "" // read before the results: they are complete when it is not running
-	if s.cfg.FirstAudit != nil {
-		audit = s.cfg.FirstAudit()
+	var audits AuditState // read before the results: they are complete when the first audit has ended
+	if s.cfg.Audits != nil {
+		audits = s.cfg.Audits.State()
 	}
 	// An audit stores its facts last: when they are here, so are its findings.
 	facts, err := s.cfg.Store.ListFacts(ctx, "", "")
@@ -176,13 +233,13 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		return HomeResponse{}, err
 	}
 	alerts := s.homeAlerts(findings)
+	audit := ""
 	switch {
-	case audit == AuditRunning && len(findings) == 0:
+	case audits.First && len(findings) == 0:
+		audit = AuditRunning
 		facts, cov = nil, core.Coverage{}
 	case !cov.Audited:
 		audit = AuditNone
-	default:
-		audit = ""
 	}
 	facts, findings = cov.Read(facts, findings)
 
@@ -208,10 +265,18 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		Interactive: s.interactiveEnabled(),
 		Identity:    actor,
 		Audit:       audit,
-		Alerts:      alerts,
-		Checked:     core.HostsRead(facts),
-		Missed:      []HomeMiss{},
-		Actions:     defense.RecentActions,
+		Locked:      s.cfg.Locked != nil && s.cfg.Locked(),
+		Commands: HomeCommands{
+			Init:     s.command("init"),
+			Setup:    s.command("init", "--ssh-key-only"),
+			Audit:    s.command("audit"),
+			TrapPlan: s.command("trap", "plan"),
+			Serve:    s.command("serve", "--dashboard", "--dashboard-interactive"),
+		},
+		Alerts:  alerts,
+		Checked: core.HostsRead(facts),
+		Missed:  []HomeMiss{},
+		Actions: defense.RecentActions,
 		Blocking: HomeBlocking{
 			Enabled: defense.Capabilities.EnforcementEnabled,
 			Mode:    defense.EffectiveMode,
@@ -222,6 +287,9 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	}
 	if len(out.Actions) > maxHomeActions {
 		out.Actions = out.Actions[:maxHomeActions]
+	}
+	if s.cfg.Audits != nil {
+		out.Audits = &HomeAudits{Running: audits.Requested, Last: formatTimestampUTC(audits.Last, time.Time{})}
 	}
 
 	zt := s.buildZeroTrustView(facts, findings, now)
@@ -245,8 +313,15 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	}
 	s.fillDecoyActivity(&out, decoys, events, steps, now)
 	out.Servers, out.Sites = homeServers(topo.Graph, out.Alerts)
-	out.addMissed(cov)
+	out.addMissed(cov, facts)
 	return out, nil
+}
+
+func (s *Server) command(args ...string) string {
+	if s.cfg.Command == nil {
+		return "kyuu " + strings.Join(args, " ")
+	}
+	return s.cfg.Command(args...)
 }
 
 func urgencyOf(sev core.RiskLevel) string {
@@ -293,6 +368,7 @@ func (s *Server) homeAlerts(findings []core.Finding) []HomeAlert {
 			After:    v.After,
 			Undo:     v.Undo,
 			Since:    formatTimestampUTC(f.FirstSeenAt, s.now()),
+			Seen:     formatTimestampUTC(f.LastSeenAt, s.now()),
 			AI:       v.AIExplanation,
 			Ticket:   v.TicketURL,
 		})
