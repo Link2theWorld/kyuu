@@ -78,7 +78,7 @@ func TestDefendFailsWhenTheTargetWasNotRead(t *testing.T) {
 			if _, code := ClassifyCLIError(err, ExitRuntimeError); code == ExitOK {
 				t.Errorf("exit code %d", code)
 			}
-			if s := out.String(); strings.Contains(s, "0 detected") || s != "" && !strings.Contains(s, tc.want) {
+			if s := out.String(); strings.Contains(s, "0 detected") || strings.Contains(s, "100/100") || s != "" && !strings.Contains(s, tc.want) {
 				t.Errorf("output does not say what was not read:\n%s", s)
 			}
 		})
