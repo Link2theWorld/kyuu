@@ -41,6 +41,8 @@ RUN . /etc/os-release && arch=$(dpkg --print-architecture) && mkdir -p /opt/upda
       "ubuntu 26.04") ubuntu /opt/old/kernel 7.0.0-14 7.0.0-14.14 7.0.0-14.14 && ubuntu /opt/updates 7.0.0-56 7.0.0-56.56 7.0.0-56.56 ;; \
       *) exit 1 ;; \
     esac && rm -r /tmp/kernel
+# The container image of a release can be older than its updates.
+RUN apt-get upgrade -y -qq
 # The same for real programs, the way the release came out with them and with every update. This nginx comes with another
 # nginx.conf, so dpkg asks what to do with a changed one.
 RUN printf '%s\n' '#!/bin/sh -e' '# Makes a package source of the packages in a directory.' 'cd "$1"' \

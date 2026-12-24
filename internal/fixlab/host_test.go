@@ -260,8 +260,8 @@ const (
 // the ports in use it tries one that is not.
 func (h *host) reach() map[string]string {
 	h.t.Helper()
-	// 127.0.0.11 is the name server of Docker, on a port that changes.
-	ports := strings.Fields(h.root(`{ ss -Hltn | awk '$4 !~ /^127\.0\.0\.11:/ { sub(/.*:/, "", $4); print $4 }'; echo 9999; } | sort -un`))
+	// The name server of Docker on 127.0.0.11 and containerd on 127.0.0.1 take another high port with every start.
+	ports := strings.Fields(h.root(`{ ss -Hltn | awk '{ port = $4; sub(/.*:/, "", port) } $4 !~ /^127\./ || port + 0 < 32768 { print port }'; echo 9999; } | sort -un`))
 	script := func(addr string) string {
 		return fmt.Sprintf(`
 			for p in %s; do

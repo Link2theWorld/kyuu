@@ -139,12 +139,13 @@ func (h *host) program(owner, dir, start, tool, install string) {
 		copyTool(h.t, h.lab.id+"-registry:/programs/usr/lib/"+tool, h.name+":/usr/lib/")
 		h.root(`if [ -e /usr/lib/go ]; then ln -s /usr/lib/go /usr/local/go; else ln -s /usr/lib/node/bin/* /usr/local/bin/; fi`)
 	}
+	host, _, _ := strings.Cut(registry, ":") // pip 9 knows no trusted port
 	h.root(fmt.Sprintf(`
-		printf '[global]\nindex-url = http://%[1]s/pypi/\ntrusted-host = %[1]s\n' > /etc/pip.conf
+		printf '[global]\nindex-url = http://%[1]s/pypi/\ntrusted-host = %[5]s\n' > /etc/pip.conf
 		[ ! -e /usr/lib/go/go.env ] || sed -i 's|^GOPROXY=.*|GOPROXY=http://%[1]s/go|; s|^GOSUMDB=.*|GOSUMDB=off|' /usr/lib/go/go.env
 		mkdir -p %[2]s && chown %[3]s: %[2]s
 		printf '[Service]\nUser=%[3]s\nWorkingDirectory=%[2]s\nExecStart=%[4]s\n[Install]\nWantedBy=multi-user.target\n' > /etc/systemd/system/shop.service`,
-		registry, dir, owner, start))
+		registry, dir, owner, start, host))
 	h.as(owner, dir, "echo registry=http://"+registry+"/npm/ > .npmrc\n"+install)
 	h.root("systemctl daemon-reload && systemctl enable -q --now shop")
 	h.wait("the program to start", 20*time.Second, func() error {
@@ -153,10 +154,11 @@ func (h *host) program(owner, dir, start, tool, install string) {
 	})
 }
 
-// as runs a script as an account of the host, in a directory.
+// as runs a script as an account of the host, in a directory. With sudo the files get the same mode as from the plan:
+// on Debian 13, an account with a group of its own lets the group write.
 func (h *host) as(account, dir, script string) {
 	h.t.Helper()
-	h.root(fmt.Sprintf("runuser -s /bin/sh %s <<'SCRIPT' 2>&1\nset -e; cd %s; export PATH=/usr/local/go/bin:/usr/local/bin:$PATH CI=true\n%s\nSCRIPT", account, dir, script))
+	h.root(fmt.Sprintf("sudo -u %s sh <<'SCRIPT' 2>&1\nset -e; cd %s; export PATH=/usr/local/go/bin:/usr/local/bin:$PATH CI=true\n%s\nSCRIPT", account, dir, script))
 }
 
 func copyTool(t *testing.T, from, to string) {

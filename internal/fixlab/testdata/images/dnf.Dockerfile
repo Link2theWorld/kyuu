@@ -37,6 +37,8 @@ RUN . /etc/os-release && dnf -y -q install rpm-build && mkdir -p /opt/updates /o
       10.*) kernel /opt/old/kernel 6.12.0 124.8.1.el10_1 && kernel /opt/updates 6.12.0 264.29.1.el10_3 ;; \
       *) exit 1 ;; \
     esac && rm /tmp/kernel.spec && dnf -y -q remove rpm-build
+# The container image of a release can be older than its updates.
+RUN dnf -y -q upgrade
 # The same for real programs, as in the last minor release and with every update. The nginx of Red Hat 8 itself gets no
 # updates, so there it is the module stream 1.24.
 RUN . /etc/os-release && built() { rpm -qa --qf '%{SOURCERPM} %{NAME}\n' | awk -v s="$1" 'sub(/-[^-]*-[^-]* /, " ") && $1 == s { print $2 }'; } \
