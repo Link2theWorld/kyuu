@@ -271,3 +271,60 @@ func TestAuditOfFilesItDoesNotOpen(t *testing.T) {
 		}
 	}
 }
+
+// A problem in a directory of kyuu.yaml is not fixed because KYUU may no longer read the file. The audit names it.
+func TestAuditOfARepositoryItMayNotRead(t *testing.T) {
+	if os.Geteuid() <= 0 {
+		t.Skip("needs an account that a mode keeps out")
+	}
+	host := linuxFixtureHost(t, "web-1")
+	repo := t.TempDir()
+	host.RepoPaths = []string{repo}
+	compose, dir := filepath.Join(repo, "compose.yaml"), filepath.Join(repo, "config")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	settings := filepath.Join(dir, "settings.yaml")
+	if err := os.WriteFile(settings, []byte("port: 8080\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath, cfg := newPartialAuditConfig(t, host)
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	for _, step := range []struct {
+		name, password string
+		closed         map[string]os.FileMode
+		unread         string
+		active         bool
+	}{
+		{"found", "Hx7Kq2mR9vTz", nil, "", true},
+		{"closed to KYUU", "Hx7Kq2mR9vTz", map[string]os.FileMode{compose: 0, dir: 0}, compose + ", " + dir, true},
+		{"a directory that only shows its names", "Hx7Kq2mR9vTz", map[string]os.FileMode{dir: 0o444}, settings, true},
+		{"moved to .env", "${DB_PASSWORD}", nil, "", false},
+	} {
+		_ = os.Remove(compose)
+		if err := os.WriteFile(compose, []byte("services:\n  db:\n    environment:\n      POSTGRES_PASSWORD: "+step.password+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for path, mode := range step.closed {
+			if err := os.Chmod(path, mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var want []core.UnreadPart
+		if step.unread != "" {
+			want = []core.UnreadPart{{TargetID: "web-1", Part: "repo_paths: permission denied on the KYUU host (" + step.unread + ")"}}
+		}
+		auditOnce(t, cfgPath)
+		if got := statusOf(t, &cfg, "web-1", "secrets.in_git"); got.IsActive() != step.active {
+			t.Errorf("%s: the problem is %q", step.name, got)
+		}
+		got := slices.DeleteFunc(storedCoverage(t, &cfg).Unread, func(u core.UnreadPart) bool { return !strings.HasPrefix(u.Part, "repo_paths") })
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: not read %+v, want %+v", step.name, got, want)
+		}
+	}
+}

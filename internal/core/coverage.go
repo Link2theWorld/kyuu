@@ -28,6 +28,10 @@ const HostMetaFilesUncollected = "app_files_uncollected"
 // access to, with the reason: "firewall: needs root (nft list ruleset)".
 const HostMetaUnread = "unread"
 
+// FactKindUnread lists under HostMetaUnread, as a host.meta fact does, what a collector other than that of the host was
+// not allowed to read.
+const FactKindUnread = "collector.unread"
+
 // AppFilesPart begins the unread parts about the .env and Compose files of a host, and AppFilesClosed is the reason for
 // those that were not opened because other accounts cannot read them either.
 const (
@@ -46,7 +50,7 @@ func (p UnreadPart) Private() bool {
 	return strings.HasPrefix(p.Part, AppFilesPart+": "+AppFilesClosed)
 }
 
-// UnreadParts returns the parts that the host.meta facts list as not read.
+// UnreadParts returns the parts that the facts list as not read.
 func UnreadParts(facts []Fact) []UnreadPart {
 	var out []UnreadPart
 	add := func(f Fact, part string) {
@@ -55,7 +59,7 @@ func UnreadParts(facts []Fact) []UnreadPart {
 		}
 	}
 	for _, f := range facts {
-		if f.Kind != "host.meta" {
+		if f.Kind != "host.meta" && f.Kind != FactKindUnread {
 			continue
 		}
 		switch v := f.Data[HostMetaUnread].(type) {

@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -584,8 +586,8 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 	type scanRoot struct {
 		diskPath    string
 		stripPrefix string
-		// repository is set for the paths the settings name as repositories. They are on the computer that runs KYUU.
-		repository bool
+		// setting names the list of kyuu.yaml that a repository comes from. It is on the computer that runs KYUU.
+		setting string
 	}
 
 	var roots []scanRoot
@@ -619,12 +621,12 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 
 	for _, cp := range target.ComposePaths {
 		if strings.TrimSpace(cp) != "" {
-			roots = append(roots, scanRoot{diskPath: cp, repository: true})
+			roots = append(roots, scanRoot{diskPath: cp, setting: "compose_paths"})
 		}
 	}
 	for _, rp := range target.RepoPaths {
 		if strings.TrimSpace(rp) != "" {
-			roots = append(roots, scanRoot{diskPath: rp, repository: true})
+			roots = append(roots, scanRoot{diskPath: rp, setting: "repo_paths"})
 		}
 	}
 
@@ -644,12 +646,25 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 		facts = append(facts, credfile.BuildFacts(CollectorIDScanner, targetID, credMode, cred.Files, now)...)
 	}
 
-	processFile := func(diskFile string, stripPrefix string, repository bool) {
+	unread := map[string][]string{}
+	// On a host, what is closed to the account of KYUU is closed to others as well. A repository has it for everybody.
+	note := func(root scanRoot, path string, err error) {
+		if root.setting != "" && errors.Is(err, fs.ErrPermission) {
+			unread[root.setting] = append(unread[root.setting], path)
+		}
+	}
+
+	processFile := func(diskFile string, root scanRoot) {
+		stripPrefix, repository := root.stripPrefix, root.setting != ""
 		if cred.IsHandled(diskFile) {
 			return
 		}
 		info, err := os.Stat(diskFile)
-		if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxScanFileBytes {
+		if err != nil {
+			note(root, diskFile, err)
+			return
+		}
+		if info.IsDir() || info.Size() <= 0 || info.Size() > maxScanFileBytes {
 			return
 		}
 		virtualLoc := filepath.ToSlash(diskFile)
@@ -669,6 +684,7 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 
 		raw, readErr := os.ReadFile(diskFile)
 		if readErr != nil {
+			note(root, diskFile, readErr)
 			return
 		}
 
@@ -747,14 +763,16 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 		}
 		info, err := os.Stat(root.diskPath)
 		if err != nil {
+			note(root, root.diskPath, err)
 			continue
 		}
 		if !info.IsDir() {
-			processFile(root.diskPath, root.stripPrefix, root.repository)
+			processFile(root.diskPath, root)
 			continue
 		}
 		_ = filepath.WalkDir(root.diskPath, func(path string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
+				note(root, path, walkErr)
 				return nil
 			}
 			if ctx.Err() != nil {
@@ -771,11 +789,24 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 			if d.Type()&fs.ModeSymlink != 0 {
 				return nil
 			}
-			processFile(path, root.stripPrefix, root.repository)
+			processFile(path, root)
 			return nil
 		})
 	}
 
+	var parts []string
+	for _, setting := range []string{"compose_paths", "repo_paths"} {
+		const most = 10
+		if paths := unread[setting]; len(paths) > most {
+			unread[setting] = append(paths[:most:most], fmt.Sprintf("%d more", len(paths)-most))
+		}
+		if len(unread[setting]) > 0 {
+			parts = append(parts, fmt.Sprintf("%s: permission denied on the KYUU host (%s)", setting, strings.Join(unread[setting], ", ")))
+		}
+	}
+	if len(parts) > 0 {
+		facts = append(facts, core.NewFact(CollectorIDScanner, targetID, core.FactKindUnread, targetID, map[string]any{core.HostMetaUnread: parts}))
+	}
 	return facts, nil
 }
 

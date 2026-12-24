@@ -481,6 +481,7 @@ A collector that observes a target from outside (a network probe, an internet sc
 | `Fact.Kind` | `Fact.Key` format | `Fact.Data` fields |
 |---|---|---|
 | `host.meta` | `<target_id>` | `host_id` (string), `hostname` (string), `public_ip` (string), `os_id` (string), `os_version` (string), `ecosystem` (string), `login_history_days` (int or nil), `earliest_observed_at` (string) |
+| `collector.unread` | `<target_id>` | `unread` (`[]string`, what a collector other than that of the host was not allowed to read) |
 | `host.user` | `<username>` | `username` (string), `uid` (int), `gid` (int), `home` (string), `shell` (string), `groups` (`[]string`), `interactive_shell` (bool), `forced_command_only` (bool), `nopasswd` (bool), `last_login_at` (RFC3339 string or nil), `inactive_days` (int or nil), `history_days` (int or nil), optional `sudo_all` (bool, every command as root), `sudoers_file` (string, of the `NOPASSWD` rule), `has_password`, `empty_password`, `expired` (bool), `expire_day` (string, days since 1970), `programs` (`[]string`, running now), `cron_jobs`, `user_services` (bool) |
 | `host.authorized_key` | `<user>:<path>:<fingerprint>` | `username` (string), `path` (string), `key_type` (string), `public_key` (string), `fingerprint` (string), `comment` (string), `forced_command` (string), optional `file_attributes`, `dir_attributes` (string, `i` and `a` of `chattr`), `used_by_kyuu` (bool, the key that KYUU logs in with) |
 | `host.sudoer` | `<file>:<principal>:<idx>` | `file` (string), `principal` (string), `nopasswd` (bool), `commands` (`[]string`) |
