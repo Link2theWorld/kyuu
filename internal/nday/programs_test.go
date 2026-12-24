@@ -3,6 +3,7 @@ package nday
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -163,6 +164,33 @@ func TestFixedVersionHasNoKnownHole(t *testing.T) {
 		"manifest_path": "/srv/app/package.json", "ecosystem": "npm", "package": "left", "version": "1.1.0"}))
 	if len(found) != 1 || found[0].Vuln.FixedVersion != "1.7.4" || !slices.Equal(strSliceVal(found[0].Evidence["holes"]), []string{"CVE-2099-0101", "CVE-2099-0102"}) {
 		t.Fatalf("found %+v", found)
+	}
+}
+
+// An update ends what is reported about a dependency. Holes without a fixed version stay out, unless attackers use them.
+func TestDependencyHolesThatCanEnd(t *testing.T) {
+	const fixable = `{"id":"GHSA-a","aliases":["CVE-2099-0111"],"affected":[{"package":{"ecosystem":"npm","name":"left"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"1.2.0"}]}]}]}`
+	const open = `{"id":"%s","aliases":["CVE-2099-0112"],"affected":[{"package":{"ecosystem":"npm","name":"left"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"}]}]}]}`
+	for _, tc := range []struct{ name, id, kev, version, want string }{
+		{"old", "GHSA-b", "", "1.1.0", "CVE-2099-0111 fixed in 1.2.0"},
+		{"updated", "GHSA-b", "", "1.2.0", ""},
+		{"attackers use the hole", "GHSA-b", `{"cveID":"CVE-2099-0112"}`, "1.2.0", "CVE-2099-0112 fixed in "},
+		{"an attacker made the package", "MAL-2099-1", "", "1.2.0", "CVE-2099-0112 fixed in "},
+	} {
+		var got []string
+		for _, f := range findingsOn(t, loadAdvisories(t, fixable+","+fmt.Sprintf(open, tc.id), tc.kev), core.NewFact("local", "web", collectors.FactRepoDependency, "left", map[string]any{
+			"manifest_path": "/srv/app/package.json", "ecosystem": "npm", "package": "left", "version": tc.version, "tool": "npm", "owner_uid": 1000})) {
+			got = append(got, f.Vuln.CVE+" fixed in "+f.Vuln.FixedVersion)
+			if f.Evidence["tool"] != "npm" || f.Evidence["owner_uid"] != 1000 {
+				t.Errorf("%s: the evidence does not say how it was installed: %v", tc.name, f.Evidence)
+			}
+			if strings.HasPrefix(tc.id, "MAL-") && f.Severity != core.RiskCritical {
+				t.Errorf("%s: severity %s", tc.name, f.Severity)
+			}
+		}
+		if s := strings.Join(got, ", "); s != tc.want {
+			t.Errorf("%s: found %q, want %q", tc.name, s, tc.want)
+		}
 	}
 }
 

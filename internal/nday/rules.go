@@ -446,6 +446,27 @@ func (p *program) newestOffered(now time.Time, fixed string) string {
 // maxHolesListed limits the list in the evidence: a kernel of last year has hundreds.
 const maxHolesListed = 50
 
+// DependencyHoles returns the worst hole of a dependency and the IDs of all of them: those that an update ends, or else
+// those that attackers use. For a version that an attacker published, nothing else counts.
+func (db *IntelDB) DependencyHoles(pkg Package) (worst core.VulnIntel, ids []string) {
+	var fixable, used []core.VulnIntel
+	for _, v := range db.MatchPackage(pkg) {
+		switch {
+		case v.FixedVersion != "":
+			fixable = append(fixable, v)
+		case v.KEV || IsMalicious(v):
+			used = append(used, v)
+		}
+	}
+	if len(fixable) == 0 || slices.ContainsFunc(used, IsMalicious) {
+		fixable = used
+	}
+	if len(fixable) == 0 {
+		return worst, nil
+	}
+	return db.Summarize(pkg, fixable)
+}
+
 func evaluateRepoDependencies(ruleID string, db *IntelDB, eval core.EvalContext) []core.Finding {
 	type hit struct {
 		fact  core.Fact
@@ -461,11 +482,10 @@ func evaluateRepoDependencies(ruleID string, db *IntelDB, eval core.EvalContext)
 		if pkg.Ecosystem == "" {
 			continue
 		}
-		holes := db.MatchPackage(pkg)
-		if len(holes) == 0 {
+		vuln, ids := db.DependencyHoles(pkg)
+		if len(ids) == 0 {
 			continue
 		}
-		vuln, ids := db.Summarize(pkg, holes)
 		hits = append(hits, hit{f, pkg, vuln, ids})
 		perManifest[f.TargetID+"\x00"+str("manifest_path")]++
 	}
@@ -478,7 +498,9 @@ func evaluateRepoDependencies(ruleID string, db *IntelDB, eval core.EvalContext)
 		if perManifest[targetID+"\x00"+manifest] > 1 {
 			assetID += ":" + h.pkg.Name
 		}
-		ev := map[string]any{
+		ev := maps.Clone(h.fact.Data) // says how it was installed
+		delete(ev, "version")
+		maps.Copy(ev, map[string]any{
 			"host":              targetID,
 			"manifest_path":     manifest,
 			"ecosystem":         h.pkg.Ecosystem,
@@ -493,7 +515,7 @@ func evaluateRepoDependencies(ruleID string, db *IntelDB, eval core.EvalContext)
 			"reachability":      string(reach.Level),
 			"hole_count":        len(h.holes),
 			"holes":             h.holes[:min(len(h.holes), maxHolesListed)],
-		}
+		})
 		f := core.Finding{
 			RuleID:   ruleID,
 			Module:   ModuleName,
@@ -533,6 +555,9 @@ func evaluateRepoDependencies(ruleID string, db *IntelDB, eval core.EvalContext)
 
 // ClassifyNdaySeverity deterministically computes RiskLevel from KEV, reachability exposure, and CVSS base score.
 func ClassifyNdaySeverity(vuln core.VulnIntel, reach core.Reachability) core.RiskLevel {
+	if IsMalicious(vuln) {
+		return core.RiskCritical // it ran when it was installed
+	}
 	if vuln.KEV {
 		if reach.IsPublic() {
 			return core.RiskCritical
@@ -570,6 +595,9 @@ func ClassifyNdaySeverity(vuln core.VulnIntel, reach core.Reachability) core.Ris
 		return core.RiskLow
 	}
 }
+
+// IsMalicious reports whether the record is about a package that an attacker published, not about a mistake in it.
+func IsMalicious(v core.VulnIntel) bool { return strings.HasPrefix(v.ID, "MAL-") }
 
 func holeID(v core.VulnIntel) string { return cmp.Or(v.CVE, v.ID) }
 

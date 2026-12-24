@@ -170,7 +170,7 @@ func EvaluateGate(ctx context.Context, opts GateOptions) (*GateResult, error) {
 		if opts.IncludeTestFiles || !isGoTestFilename(relPath) {
 			fileFindings = append(fileFindings, evaluateFileSecrets(relPath, raw, now)...)
 		}
-		deps, err := parseFileDependencies(relPath, raw)
+		deps, err := parseFileDependencies(absRoot, relPath, raw)
 		if err != nil {
 			notRead(relPath, "dependencies: "+err.Error())
 		}
@@ -549,24 +549,15 @@ func severityForSecretKind(kind string) core.RiskLevel {
 }
 
 // parseFileDependencies lists the packages of a dependency manifest, and nothing for other files.
-func parseFileDependencies(relPath string, raw []byte) ([]collectors.DependencyEntry, error) {
+func parseFileDependencies(root, relPath string, raw []byte) ([]collectors.DependencyEntry, error) {
 	base := strings.ToLower(filepath.Base(relPath))
-	content := string(raw)
 	switch {
-	case base == "go.mod":
-		return collectors.ParseGoMod(relPath, content), nil
-	case base == "package.json":
-		if !json.Valid(raw) {
-			return nil, errors.New("not valid JSON")
-		}
-		return collectors.ParsePackageJSON(relPath, content), nil
-	case base == "requirements.txt" || (strings.HasPrefix(base, "requirements") && strings.HasSuffix(base, ".txt")):
-		return collectors.ParseRequirementsTxt(relPath, content), nil
+	case base == "package.json" && !json.Valid(raw):
+		return nil, errors.New("not valid JSON")
 	case isDockerfileName(base):
-		return collectors.ParseDockerfile(relPath, content), nil
-	default:
-		return nil, nil
+		return collectors.ParseDockerfile(relPath, string(raw)), nil
 	}
+	return collectors.InstalledDependencies(root, filepath.Join(root, filepath.FromSlash(relPath)), relPath, string(raw)), nil
 }
 
 func evaluateDependencies(relPath string, raw []byte, deps []collectors.DependencyEntry, intelDB *nday.IntelDB, now time.Time) []core.Finding {
@@ -578,15 +569,14 @@ func evaluateDependencies(relPath string, raw []byte, deps []collectors.Dependen
 
 	for _, dep := range deps {
 		pkg := nday.Package{Ecosystem: dep.Ecosystem, Name: dep.Package, Version: dep.Version}
-		holes := intelDB.MatchPackage(pkg)
-		if len(holes) == 0 && strings.EqualFold(dep.Ecosystem, "Docker") && strings.Contains(dep.Package, "/") {
+		vi, ids := intelDB.DependencyHoles(pkg)
+		if len(ids) == 0 && strings.EqualFold(dep.Ecosystem, "Docker") && strings.Contains(dep.Package, "/") {
 			pkg.Name = filepath.Base(dep.Package)
-			holes = intelDB.MatchPackage(pkg)
+			vi, ids = intelDB.DependencyHoles(pkg)
 		}
-		if len(holes) == 0 {
+		if len(ids) == 0 {
 			continue
 		}
-		vi, ids := intelDB.Summarize(pkg, holes)
 		cveLabel := firstNonEmptyStr(vi.CVE, vi.ID)
 		others := ""
 		if len(ids) > 1 {
@@ -612,7 +602,8 @@ func evaluateDependencies(relPath string, raw []byte, deps []collectors.Dependen
 			FirstSeenAt:  now,
 			LastSeenAt:   now,
 		}
-		f.SetEvidence(map[string]any{
+		ev := dep.Installation()
+		maps.Copy(ev, map[string]any{
 			"manifest_path":     relPath,
 			"line":              findLineContaining(lines, dep.Package),
 			"ecosystem":         dep.Ecosystem,
@@ -620,9 +611,14 @@ func evaluateDependencies(relPath string, raw []byte, deps []collectors.Dependen
 			"installed_version": dep.Version,
 			"fixed_version":     vi.FixedVersion,
 			"cve":               cveLabel,
+			"osv_id":            vi.ID,
 			"holes":             ids,
 			"kev":               vi.KEV,
 		})
+		f.SetEvidence(ev)
+		if dep.Ecosystem != "Docker" {
+			f.Remediation = remediation.InRepository(f)
+		}
 		f.EnsureFingerprint(fmt.Sprintf("%s:%s:%s:%s", relPath, dep.Package, dep.Version, cveLabel))
 		out = append(out, f)
 	}
@@ -630,7 +626,7 @@ func evaluateDependencies(relPath string, raw []byte, deps []collectors.Dependen
 }
 
 func severityForVuln(v core.VulnIntel) core.RiskLevel {
-	if v.KEV || v.CVSS >= 9.0 {
+	if v.KEV || v.CVSS >= 9.0 || nday.IsMalicious(v) {
 		return core.RiskCritical
 	}
 	if v.CVSS >= 7.0 || v.Impact == core.ImpactRootOrEscape || v.Impact == core.ImpactDataExposure {
