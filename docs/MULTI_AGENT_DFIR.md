@@ -114,7 +114,8 @@ Missions start in `--mode posture` (`posture_defense`) by default and auto-escal
 
 | Rule ID | Severity | MITRE ATT&CK | Detection Scope |
 | --- | --- | --- | --- |
-| `forensics.deleted_or_memfd_binary` | `CRITICAL` | `T1620`, `T1055` | Running processes backed by unlinked `(deleted)` executables or anonymous `memfd:*` reflective binaries. |
+| `forensics.deleted_or_memfd_binary` | `CRITICAL` | `T1620`, `T1055` | Running programs that have no file any more, that live in memory (`memfd:*`), or whose file lay in a directory for temporary files, logs or caches. |
+| `forensics.old_version_running` | `LOW` | — | Running programs that an update has replaced. The new version starts with the next restart of the service. |
 | `forensics.suspicious_shell_lineage` | `CRITICAL` | `T1059.004`, `T1190` | Interactive or command shells (`sh`, `bash`, `dash`, `nc`, `python`, `curl`) spawned by web servers, databases, or app runtimes. |
 | `forensics.ld_preload_hook` | `CRITICAL` | `T1574.006` | Non-empty `/etc/ld.so.preload` entries or suspicious userland shared-object hooks. |
 | `forensics.suspicious_persistence` | `HIGH` / `CRITICAL` | `T1053.003`, `T1543.002` | Malicious cron jobs, rogue systemd units executing from `/tmp`/`/dev/shm` or fetching remote payloads, and anomalous SUID binaries. |

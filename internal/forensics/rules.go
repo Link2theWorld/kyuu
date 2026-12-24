@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/netip"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -22,6 +24,7 @@ const (
 	RuleSuspiciousPersistenceID  = "forensics.suspicious_persistence"
 	RuleContainerLayerTamperID   = "forensics.container_layer_tamper"
 	RuleOutboundC2ProcessID      = "forensics.outbound_c2_process"
+	RuleOldVersionRunningID      = "forensics.old_version_running"
 )
 
 // Deterministic Remediation Template IDs for DFIR findings.
@@ -331,6 +334,37 @@ func evalDeletedOrMemfd(snap Snapshot, now time.Time) []core.Finding {
 		})
 		f.EnsureFingerprint(fmt.Sprintf("%d:%s:%s", p.PID, p.Comm, p.ExePath))
 		out = append(out, f)
+	}
+	return append(out, evalOldVersions(snap, now)...)
+}
+
+// evalOldVersions reports each program that an update replaced while it was running. A service has many processes, so
+// there is one finding for all that run the same file.
+func evalOldVersions(snap Snapshot, now time.Time) []core.Finding {
+	running := make(map[string][]ProcessRecord)
+	for _, p := range snap.Processes {
+		if p.Replaced {
+			running[p.ExePath] = append(running[p.ExePath], p)
+		}
+	}
+	var out []core.Finding
+	for _, exe := range slices.Sorted(maps.Keys(running)) {
+		first := running[exe][0]
+		var pids []int
+		for _, p := range running[exe] {
+			pids = append(pids, p.PID)
+		}
+		out = append(out, newHostFinding(snap, now, hostFindingSpec{
+			ruleID: RuleOldVersionRunningID, title: "Old version still running after an update: " + aiTitleText(first.Comm),
+			severity: core.RiskLow, impact: core.ImpactLow,
+			assetType: "process", assetKey: "exe:" + exe, assetName: first.Comm, location: exe,
+			reach: core.ReachLocalOnly, sources: []string{"procfs_exe"},
+			notes: fmt.Sprintf("Fixes in the new version take effect with the next restart of the service. "+
+				"systemctl status %d names the service.", first.PID),
+			explanation: fmt.Sprintf("An update replaced %s. PID %d still runs the version before it.", aiPathText(exe), first.PID),
+			evidence:    map[string]any{"process": first.Comm, "pids": pids, "exe_path": exe, "process_user": first.User},
+			seed:        exe,
+		}))
 	}
 	return out
 }
