@@ -230,7 +230,7 @@ KYUU is designed for operators who want broad defensive coverage from a single b
 
 ## Zero-config multi-agent defense & DFIR (v0.4)
 
-`kyuu defend <target>` requires **no pre-existing `kyuu.yaml`**. It automatically resolves domains, URLs, IPs, CIDRs (capped at 64 hosts), SSH targets, and local paths across three progressive levels (`L0` passive external recon → `L1` agentless read-only SSH streamed over `sh -s` in RAM with zero remote disk writes → `L2` reverse-proxy and Docker topology discovery).
+`kyuu defend <target>` requires **no pre-existing `kyuu.yaml`**. It automatically resolves domains, URLs, IPs, CIDRs (capped at 64 hosts), SSH targets, and local paths across three progressive levels (`L0` passive external recon → `L1` agentless read-only SSH streamed over `sh -s` in RAM with zero remote disk writes → `L2` reverse-proxy and Docker topology discovery). The ID or the address of a server in `kyuu.yaml` uses the login configured there.
 
 Six specialized blue-team agents coordinate over a shared thread-safe blackboard (`--no-llm` executes the identical deterministic playbooks):
 

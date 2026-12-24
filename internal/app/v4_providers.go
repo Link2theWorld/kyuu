@@ -301,7 +301,7 @@ type V4TargetReconProvider struct {
 
 // ResolveTarget parses a zero-config single-target expression and bootstraps an ephemeral *core.Config.
 func (p *V4TargetReconProvider) ResolveTarget(_ context.Context, raw string) (agents.TargetSpec, error) {
-	spec, err := target.Resolve(raw)
+	spec, err := resolveTarget(raw, p.BaseConfig)
 	if err != nil {
 		return agents.TargetSpec{}, err
 	}
@@ -528,14 +528,14 @@ func (p *V4TargetReconProvider) bootstrapTargetConfig(spec target.Spec) (*core.C
 		copy(targets, cp.Targets)
 		for i := range targets {
 			if targets[i].ID == tc.ID || (tc.Host != "" && targets[i].Host == tc.Host) {
-				if tc.PrivateKeyVaultRef == "" {
-					tc.PrivateKeyVaultRef = targets[i].PrivateKeyVaultRef
-				}
-				if tc.KnownHostsPath == "" {
-					tc.KnownHostsPath = targets[i].KnownHostsPath
-				}
-				if tc.DockerProxyURL == "" {
-					tc.DockerProxyURL = targets[i].DockerProxyURL
+				known := targets[i]
+				tc.PrivateKeyVaultRef = firstNonEmpty(tc.PrivateKeyVaultRef, known.PrivateKeyVaultRef)
+				tc.KnownHostsPath = firstNonEmpty(tc.KnownHostsPath, known.KnownHostsPath)
+				tc.DockerProxyURL = firstNonEmpty(tc.DockerProxyURL, known.DockerProxyURL)
+				if known.Type == core.TargetTypeSSH && tc.Type == known.Type {
+					tc.PublicIP = firstNonEmpty(known.PublicIP, tc.PublicIP)
+					tc.Platform = known.Platform
+					tc.EnforceSSHUser, tc.EnforceKeyVaultRef = known.EnforceSSHUser, known.EnforceKeyVaultRef
 				}
 				targets[i] = tc
 				replaced = true

@@ -2,16 +2,20 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/agents"
+	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/llm"
@@ -122,7 +126,11 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 		})
 	}
 
-	resolvedSpec, err := target.Resolve(rawTarget)
+	shared, err := sharedConfig(g, opts.StateDir, opts.ExplicitConfig)
+	if err != nil {
+		return nil, err
+	}
+	resolvedSpec, err := resolveTarget(rawTarget, shared)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +145,7 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 		"kind":      string(resolvedSpec.Kind),
 	})
 
-	effCfg, stateDir, err := bootstrapOrLoadV4StateConfig(g, resolvedSpec, opts.StateDir, opts.ExplicitConfig, "defend")
+	effCfg, stateDir, err := missionConfig(shared, resolvedSpec, opts.StateDir, "defend")
 	if err != nil {
 		return nil, err
 	}
@@ -432,29 +440,75 @@ func storeMissionCoverage(ctx context.Context, st *store.Store, report *agents.M
 	return st.SetTargetFailure(ctx, report.Target.TargetID, &failure, failure.Error == core.ErrSocketsNotRead.Error())
 }
 
-func bootstrapOrLoadV4StateConfig(
-	g GlobalOptions,
-	spec target.Spec,
-	explicitStateDir string,
-	explicitConfig bool,
-	defaultSubdir string,
-) (*core.Config, string, error) {
-	cfgPath := strings.TrimSpace(g.ConfigPath)
-	useConfigFile := explicitConfig || (cfgPath != "" && cfgPath != DefaultConfigPath)
-	if !useConfigFile && cfgPath == DefaultConfigPath && strings.TrimSpace(explicitStateDir) == "" {
-		if info, err := os.Stat(DefaultConfigPath); err == nil && !info.IsDir() {
-			useConfigFile = true
+// sharedConfig loads the kyuu.yaml that a mission works with. It is nil for a mission that keeps its own state.
+func sharedConfig(g GlobalOptions, stateDir string, explicit bool) (*core.Config, error) {
+	path := strings.TrimSpace(g.ConfigPath)
+	use := explicit || path != "" && path != DefaultConfigPath
+	if !use && path == DefaultConfigPath && strings.TrimSpace(stateDir) == "" {
+		info, err := os.Stat(path)
+		use = err == nil && !info.IsDir()
+	}
+	if !use {
+		return nil, nil
+	}
+	return core.LoadConfig(firstNonEmpty(path, DefaultConfigPath))
+}
+
+// resolveTarget is target.Resolve, except that a server of cfg keeps its ID there, and that its ID or its address
+// alone stands for the login of cfg.
+func resolveTarget(raw string, cfg *core.Config) (target.Spec, error) {
+	raw = strings.TrimSpace(raw)
+	spec, err := target.Resolve(raw)
+	if cfg == nil {
+		return spec, err
+	}
+	var servers []core.TargetConfig
+	for _, t := range cfg.Targets {
+		if t.Type != core.TargetTypeSSH || t.Host == "" {
+			continue
+		}
+		if raw == t.ID {
+			servers = []core.TargetConfig{t}
+			break
+		}
+		if err != nil || !strings.EqualFold(spec.Host, t.Host) && (spec.IP == "" || spec.IP != t.PublicIP) {
+			continue
+		}
+		switch spec.Kind {
+		case target.KindSSH:
+			if spec.Alias == "" && spec.Port == cmp.Or(t.SSHPort, 22) {
+				spec.TargetID, spec.Name = t.ID, firstNonEmpty(t.Name, t.ID)
+				return spec, nil
+			}
+		case target.KindIP, target.KindDomain:
+			if spec.Port == 0 {
+				servers = append(servers, t)
+			}
 		}
 	}
-
-	var cfg *core.Config
-	if useConfigFile {
-		loaded, err := core.LoadConfig(firstNonEmpty(cfgPath, DefaultConfigPath))
-		if err != nil {
-			return nil, "", err
+	switch len(servers) {
+	case 0:
+		return spec, err
+	case 1:
+		t := servers[0]
+		user, port := firstNonEmpty(t.SSHUser, collectors.DefaultSSHCollectorUser), strconv.Itoa(cmp.Or(t.SSHPort, 22))
+		if spec, err = target.Resolve(user + "@" + net.JoinHostPort(t.Host, port)); err != nil {
+			return target.Spec{}, err
 		}
-		cfg = loaded
-	} else {
+		spec.TargetID, spec.Name, spec.Raw = t.ID, firstNonEmpty(t.Name, t.ID), raw
+		return spec, nil
+	}
+	ids := make([]string, len(servers))
+	for i, t := range servers {
+		ids[i] = t.ID
+	}
+	return target.Spec{}, fmt.Errorf("app: %s is the address of %s: name one of them instead", raw, strings.Join(ids, " and "))
+}
+
+// missionConfig returns the configuration of a mission against spec and the directory of its state. cfg is that of
+// sharedConfig.
+func missionConfig(cfg *core.Config, spec target.Spec, explicitStateDir, defaultSubdir string) (*core.Config, string, error) {
+	if cfg == nil {
 		boot, err := spec.BootstrapConfig(filepath.Join(".kyuu", defaultSubdir))
 		if err != nil {
 			return nil, "", err
@@ -558,13 +612,17 @@ func RenderDefendSummary(g GlobalOptions, r *agents.MissionReport, showTrace boo
 		}
 	}
 
-	if len(r.SourceFailures)+len(r.Unread) > 0 {
+	outsideOnly := r.FactsCount > 0 && !r.Target.SupportsL1()
+	if outsideOnly || len(r.SourceFailures)+len(r.Unread) > 0 {
 		b.WriteString("\n Not checked\n")
 		for _, f := range r.SourceFailures {
 			fmt.Fprintf(&b, "   - %s: %s\n", ui.SanitizeCopy(f.Label()), ui.SanitizeCopy(f.Error))
 		}
 		for _, u := range r.Unread {
 			fmt.Fprintf(&b, "   - %s\n", ui.SanitizeCopy(u.Part))
+		}
+		if outsideOnly {
+			b.WriteString("   - inside the host: needs a login (kyuu init, or user@host with --ssh-key)\n")
 		}
 	}
 
@@ -620,7 +678,7 @@ func RenderDefendSummary(g GlobalOptions, r *agents.MissionReport, showTrace boo
 		fmt.Fprintf(&b, "\n Trap plan · %s · %s\n", ui.SanitizeCopy(r.TrapBundle.ID), placementCount(len(r.TrapBundle.Traps)))
 	}
 	if r.TrapBundleError != "" {
-		fmt.Fprintf(&b, "\n Trap plan failed · %s\n", ui.SanitizeCopy(r.TrapBundleError))
+		fmt.Fprintf(&b, "\n No trap plan · %s\n", ui.SanitizeCopy(r.TrapBundleError))
 	}
 
 	if len(r.Hardening.Steps) > 0 {

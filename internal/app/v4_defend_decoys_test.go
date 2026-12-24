@@ -106,7 +106,7 @@ func TestDefendPlansTheDecoysTrapPlanWould(t *testing.T) {
 				}
 			}
 			header := fmt.Sprintf("\n Trap plan · %s · %d placements\n", b.ID, len(b.Traps))
-			if !strings.Contains(text, header) || strings.Contains(text, "Trap plan failed") || strings.Contains(text, tc.dir+string(filepath.Separator)) {
+			if !strings.Contains(text, header) || strings.Contains(text, "No trap plan") || strings.Contains(text, tc.dir+string(filepath.Separator)) {
 				t.Fatalf("defend summary:\n%s", text)
 			}
 			if err := ui.ValidateCopy(text); err != nil {

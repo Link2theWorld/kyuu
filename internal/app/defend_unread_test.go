@@ -12,6 +12,7 @@ import (
 
 	"crypto/tls"
 
+	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/target"
 )
 
@@ -124,4 +125,75 @@ unread|nft list ruleset|Operation not permitted (you must be root)
 	if len(res.Report.Unread) != 1 || res.Report.Unread[0].Part != want || !strings.Contains(out.String(), want) {
 		t.Errorf("unread %q, output:\n%s", res.Report.Unread, out.String())
 	}
+}
+
+// The ID and the address of a server in kyuu.yaml stand for its login there. A mission used to look at such an
+// address from the outside only, and a server that was down counted as one without findings.
+func TestDefendLogsInToAServerOfKyuuYaml(t *testing.T) {
+	cfgPath, cfg := newPartialAuditConfig(t,
+		core.TargetConfig{ID: "web", Type: core.TargetTypeSSH, Host: "192.0.2.10", SSHUser: "reader", SSHPort: 2222},
+		core.TargetConfig{ID: "nat-1", Type: core.TargetTypeSSH, Host: "192.0.2.20", SSHPort: 2201},
+		core.TargetConfig{ID: "nat-2", Type: core.TargetTypeSSH, Host: "192.0.2.20", SSHPort: 2202})
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	g := partialAuditGlobals(cfgPath, nil)
+
+	for _, tc := range []struct {
+		raw, id, login string
+		port           int
+	}{
+		{"web", "web", "reader@192.0.2.10", 2222},
+		{"192.0.2.10", "web", "reader@192.0.2.10", 2222},
+		{"admin@192.0.2.10:2222", "web", "admin@192.0.2.10", 2222},
+		{"nat-2", "nat-2", "kyuu-ro@192.0.2.20", 2202},
+		{"admin@192.0.2.20:2201", "nat-1", "admin@192.0.2.20", 2201},
+	} {
+		for _, down := range []bool{false, true} {
+			var out bytes.Buffer
+			g.Stdout = &out
+			login, port := "", 0
+			runner := target.SSHRunnerFunc(func(_ context.Context, req target.SSHExecRequest) (target.SSHExecResult, error) {
+				login, port = req.User+"@"+req.Host, req.Port
+				if down {
+					return target.SSHExecResult{}, errors.New("no route to host")
+				}
+				return target.SSHExecResult{Stdout: `===KYUU_META===
+host=h
+collector=2
+os_id=ubuntu
+os_version=24.04
+===KYUU_SECTION:listening_sockets===
+Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+tcp   LISTEN 0      511          0.0.0.0:22      0.0.0.0:*     users:(("sshd",pid=70,fd=6))
+===KYUU_END===
+`}, nil
+			})
+			outside := quietL0([]int{tc.port}, nil)
+			if down {
+				outside = quietL0(nil, nil)
+			}
+			res, err := RunDefend(context.Background(), g, DefendOptions{Target: tc.raw, SSHRunner: runner, L0Collector: outside})
+			if res == nil {
+				t.Fatalf("%s: %v", tc.raw, err)
+			}
+			if got := res.Report.Target.TargetID; got != tc.id || login != tc.login || port != tc.port {
+				t.Errorf("%s: target %s, login %s port %d; want %s, %s port %d", tc.raw, got, login, port, tc.id, tc.login, tc.port)
+			}
+			if down != (err != nil) || down != strings.Contains(out.String(), "no route to host") {
+				t.Errorf("%s, down %t: error %v, output:\n%s", tc.raw, down, err, out.String())
+			}
+		}
+	}
+
+	_, err := RunDefend(context.Background(), g, DefendOptions{Target: "192.0.2.20"})
+	if err == nil || !strings.Contains(err.Error(), "nat-1 and nat-2") {
+		t.Errorf("an address of two servers: %v", err)
+	}
+
+	// Any other address is looked at from the outside, and the summary says that this is all.
+	var out bytes.Buffer
+	g.Stdout = &out
+	if _, err := RunDefend(context.Background(), g, DefendOptions{Target: "192.0.2.30", L0Collector: quietL0([]int{22}, nil)}); err != nil {
+		t.Fatal(err)
+	}
+	requireText(t, "the summary", out.String(), "Not checked", "inside the host: needs a login")
 }
