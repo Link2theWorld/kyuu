@@ -211,6 +211,15 @@ func (r *Ruleset) Port(proto string, port int, addr netip.Addr) Verdict {
 	return *closed
 }
 
+// PublishedPort is Port for a port that a container engine publishes. The engine forwards its connections before ufw or
+// firewalld see them, so without the rules of the kernel their status says nothing about it.
+func (r *Ruleset) PublishedPort(proto string, port int, addr netip.Addr) Verdict {
+	if r.Known() && (!r.kernelRead || r.frontEndRulesMissing()) {
+		return Verdict{Open: true, Rule: "published by a container"}
+	}
+	return r.Port(proto, port, addr)
+}
+
 // PortFromNetwork asks whether the machines in a private network of the host can open a connection to a port. addr is
 // the address of the host in that network, to which the socket is bound.
 func (r *Ruleset) PortFromNetwork(proto string, port int, addr netip.Addr) Verdict {
