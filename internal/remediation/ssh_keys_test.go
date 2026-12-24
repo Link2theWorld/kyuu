@@ -37,7 +37,7 @@ func TestSSHKeysOnly(t *testing.T) {
 		"settings of their own file": {
 			facts: host(sshd(nil), user("ops", 1000, "sudo"), key("ops")), variant: "sshd_config.d",
 			want: []string{
-				"ExecStart=-rm -f /etc/ssh/sshd_config.d/00-kyuu.conf\nExecStart=-systemctl try-reload-or-restart ssh\n", "systemd-run",
+				"ExecStart=-/usr/bin/env rm -f /etc/ssh/sshd_config.d/00-kyuu.conf\nExecStart=-/usr/bin/env systemctl try-reload-or-restart ssh\n", "systemd-run",
 				"PasswordAuthentication no\nKbdInteractiveAuthentication no\n", "| sudo tee /etc/ssh/sshd_config.d/00-kyuu.conf",
 				"sudo sshd -t &&", "sudo sshd -T | grep -x 'passwordauthentication no' &&", "sudo systemctl try-reload-or-restart ssh",
 			},
