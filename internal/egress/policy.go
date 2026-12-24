@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -205,22 +203,23 @@ func (c *PolicyCollector) Collect(ctx context.Context, target core.TargetConfig)
 
 func readSnapshotFromDir(dir string) (PolicySnapshot, error) {
 	var snap PolicySnapshot
-	readOpt := func(names ...string) string {
-		for _, name := range names {
-			raw, err := os.ReadFile(filepath.Join(dir, name))
-			if err == nil {
-				return string(raw)
-			}
+	for _, part := range []struct {
+		names []string
+		dst   *string
+	}{
+		{iptablesFiles, &snap.IPTables},
+		{nftablesFiles, &snap.NFTables},
+		{ufwFiles, &snap.UFW},
+	} {
+		raw, err := readFirstFile(dir, part.names)
+		if err != nil {
+			return PolicySnapshot{}, err
 		}
-		return ""
+		*part.dst = string(raw)
 	}
-	snap.IPTables = readOpt("iptables.txt", "iptables-save.txt", "egress_iptables.txt")
-	snap.NFTables = readOpt("nftables.txt", "nft.txt", "egress_nftables.txt")
-	snap.UFW = readOpt("ufw.txt", "ufw_status.txt", "egress_ufw.txt")
-	if raw := readOpt("docker_networks.json", "egress_docker_networks.json"); raw != "" {
-		snap.DockerNetworkJSON = []byte(raw)
-	}
-	return snap, nil
+	var err error
+	snap.DockerNetworkJSON, err = readFirstFile(dir, dockerNetworkFiles)
+	return snap, err
 }
 
 // BuildPolicyFacts parses raw iptables, nftables, ufw, and Docker network inspect outputs into `egress.policy` facts.

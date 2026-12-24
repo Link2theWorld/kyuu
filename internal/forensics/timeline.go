@@ -963,6 +963,12 @@ func ExportSTIX21(bundleID string, result AnalysisResult) ([]byte, error) {
 		len(result.Timeline),
 		techSummary,
 	)
+	if in := result.Snapshot.EndedIn; in != "" {
+		incDesc += " The collector output ended early, in " + in + "."
+	}
+	if unread := result.Snapshot.Unread; len(unread) > 0 {
+		incDesc += " Not read: " + strings.Join(unread, "; ") + "."
+	}
 	objects = append(objects, stixIncident{
 		Type:        "incident",
 		SpecVersion: "2.1",

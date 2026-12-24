@@ -572,13 +572,14 @@ func (c *L0Collector) collectHostPortsAndTLS(
 	sort.Ints(nonHTTPOpenPorts)
 
 	// Emit external.exposure fact for public targets so ZT-02 and N-day reachability treat verified open ports as ReachPublicVerified.
+	// Without an answer from any port nothing was verified.
 	exposureIP := primaryIP
 	if exposureIP == "" {
 		if _, err := netip.ParseAddr(dialHost); err == nil {
 			exposureIP = dialHost
 		}
 	}
-	if !isPrivateTarget && (exposureIP != "" || len(openPorts) > 0) {
+	if answered && !isPrivateTarget && (exposureIP != "" || len(openPorts) > 0) {
 		expKeyIp := exposureIP
 		if expKeyIp == "" {
 			expKeyIp = dialHost
@@ -619,7 +620,7 @@ func (c *L0Collector) collectHostPortsAndTLS(
 	if len(ipsForCDN) == 0 && exposureIP != "" {
 		ipsForCDN = []string{exposureIP}
 	}
-	cdnFact := c.buildCDNExposureFact(targetID, dialHost, ipsForCDN, cnameTarget, aggregatedCDNHeaders, openPorts, nonHTTPOpenPorts, isPrivateTarget, now)
+	cdnFact := c.buildCDNExposureFact(targetID, dialHost, ipsForCDN, cnameTarget, aggregatedCDNHeaders, openPorts, nonHTTPOpenPorts, answered, isPrivateTarget, now)
 	facts = append(facts, cdnFact)
 
 	// Bounded AI-era web recon surface probes (robots.txt/llms.txt/OpenAPI/health/legal + 404 differential)
@@ -1114,7 +1115,7 @@ func (c *L0Collector) buildCDNExposureFact(
 	cname string,
 	headers map[string]string,
 	openPorts, nonHTTPOpenPorts []int,
-	isPrivateTarget bool,
+	answered, isPrivateTarget bool,
 	now time.Time,
 ) core.Fact {
 	var signals []string
@@ -1227,13 +1228,15 @@ func (c *L0Collector) buildCDNExposureFact(
 	}
 
 	data := map[string]any{
-		"host":                  core.SanitizeUntrustedText(host, 253),
-		"cdn_fronted":           cdnFronted,
-		"provider":              provider,
-		"direct_origin_exposed": directOriginExposed,
-		"resolved_ips":          ips,
-		"non_http_open_ports":   nonHTTPOpenPorts,
-		"signals":               signals,
+		"host":         core.SanitizeUntrustedText(host, 253),
+		"cdn_fronted":  cdnFronted,
+		"provider":     provider,
+		"resolved_ips": ips,
+		"signals":      signals,
+	}
+	if answered {
+		data["direct_origin_exposed"] = directOriginExposed
+		data["non_http_open_ports"] = nonHTTPOpenPorts
 	}
 	return stampCollectedAt(core.NewFact(c.ID(), targetID, FactCDNExposure, host, data), now)
 }

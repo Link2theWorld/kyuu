@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/agents"
@@ -367,6 +368,9 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 			storeErr = fmt.Errorf("app: store mission findings: %w", err)
 		}
 	}
+	if err := storeMissionCoverage(ctx, st, report); err != nil {
+		storeErr = errors.Join(storeErr, fmt.Errorf("app: store mission coverage: %w", err))
+	}
 
 	result := &DefendResult{
 		Report:            report,
@@ -398,7 +402,7 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 			for _, fa := range report.FirewallActions {
 				_ = stream.Emit("action", "firewall", fmt.Sprintf("Firewall %s (%s)", fa.Kind, fa.Status), fa)
 			}
-			_ = stream.Emit("result", "complete", fmt.Sprintf("Defense mission complete · mode=%s · Zero Trust %s", report.FinalMode, report.ZeroTrust.Summary()), report)
+			_ = stream.Emit("result", "complete", fmt.Sprintf("%s · mode=%s · Zero Trust %s", streamOutcome("Defense mission", len(report.SourceFailures)), report.FinalMode, report.ZeroTrust.Summary()), report)
 		case opts.JSON || g.JSON:
 			if err := writeIndentedJSON(g.stdout(), report); err != nil {
 				return result, errors.Join(storeErr, err)
@@ -412,6 +416,20 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 		return result, errors.Join(storeErr, &PartialAuditError{Failed: report.SourceFailures})
 	}
 	return result, storeErr
+}
+
+// storeMissionCoverage records whether the mission got into its target, for the views of stored results. An
+// outside view without an answer is in the host.meta fact.
+func storeMissionCoverage(ctx context.Context, st *store.Store, report *agents.MissionReport) error {
+	if !report.Target.SupportsL1() {
+		return nil
+	}
+	i := slices.IndexFunc(report.SourceFailures, func(f core.SourceFailure) bool { return f.Collector == agents.CollectorHost })
+	if i < 0 {
+		return st.SetTargetFailure(ctx, report.Target.TargetID, nil, true)
+	}
+	failure := report.SourceFailures[i]
+	return st.SetTargetFailure(ctx, report.Target.TargetID, &failure, failure.Error == core.ErrSocketsNotRead.Error())
 }
 
 func bootstrapOrLoadV4StateConfig(
@@ -500,6 +518,9 @@ func RenderDefendSummary(g GlobalOptions, r *agents.MissionReport, showTrace boo
 		modeLine = fmt.Sprintf("%s -> %s [AUTO-ESCALATED]", r.InitialMode, r.FinalMode)
 	}
 
+	// A wake answers an anomaly without a look at the host.
+	hostChecked := r.FactsCount > 0 || len(r.SourceFailures) > 0
+
 	llmLabel := "deterministic (--no-llm / playbook)"
 	if r.LLMUsed {
 		llmLabel = fmt.Sprintf("active (%d calls, %d tokens)", r.TokenUsage.LLMCalls, r.TokenUsage.TotalTokens)
@@ -507,9 +528,15 @@ func RenderDefendSummary(g GlobalOptions, r *agents.MissionReport, showTrace boo
 
 	fmt.Fprintf(&b, " KYUU defend · %s (%s)\n", ui.SanitizeCopy(firstNonEmpty(r.Target.Raw, r.Target.TargetID)), r.Target.Kind)
 	fmt.Fprintf(&b, "   Target ID     %s\n", r.Target.TargetID)
-	fmt.Fprintf(&b, "   Levels        %s · %d facts\n", strings.Join(caps, ", "), r.FactsCount)
+	if hostChecked {
+		fmt.Fprintf(&b, "   Levels        %s · %d facts\n", strings.Join(caps, ", "), r.FactsCount)
+	} else {
+		b.WriteString("   Host state    not checked\n")
+	}
 	fmt.Fprintf(&b, "   Mission mode  %s\n", modeLine)
-	fmt.Fprintf(&b, "   Zero trust    %s\n", r.ZeroTrust.Summary())
+	if hostChecked {
+		fmt.Fprintf(&b, "   Zero trust    %s\n", r.ZeroTrust.Summary())
+	}
 	fmt.Fprintf(&b, "   Reasoning     %s\n", llmLabel)
 
 	if len(r.DAGs) > 0 {
@@ -541,10 +568,11 @@ func RenderDefendSummary(g GlobalOptions, r *agents.MissionReport, showTrace boo
 		}
 	}
 
-	if len(r.Findings) == 0 && len(r.SourceFailures) > 0 {
+	switch {
+	case len(r.Findings) > 0 || hostChecked && len(r.SourceFailures) == 0:
+		fmt.Fprintf(&b, "\n Ranked findings · %d detected\n", len(r.Findings))
+	case hostChecked:
 		b.WriteString("\n No findings in what was checked\n")
-	} else {
-	fmt.Fprintf(&b, "\n Ranked findings · %d detected\n", len(r.Findings))
 	}
 	for i, f := range r.Findings {
 		kevTag := ""

@@ -32,6 +32,7 @@ func TestRunTUICmdSnapshotJSONHelpAndNonTTYExit(t *testing.T) {
 	if err := core.SaveConfig(cfgPath, &cfg); err != nil {
 		t.Fatalf("save cfg: %v", err)
 	}
+	storeHost(t, cfg.Storage.DBPath, "web-01")
 
 	// 2. Non-TTY interactive invocation returns exit code 2 cleanly.
 	var out, errBuf bytes.Buffer

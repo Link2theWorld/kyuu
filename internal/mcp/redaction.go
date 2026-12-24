@@ -134,6 +134,26 @@ type MCPZeroTrustView struct {
 	Laws          []MCPZeroTrustLawView `json:"laws"`
 }
 
+// MCPCoverageView lists what the stored results behind an answer miss.
+type MCPCoverageView struct {
+	Audited       bool                  `json:"audited"`
+	FailedSources []MCPFailedSourceView `json:"failed_sources"`
+	NotRead       []MCPNotReadView      `json:"not_read"`
+}
+
+// MCPFailedSourceView is a source that the last audit could not collect.
+type MCPFailedSourceView struct {
+	Kind  string `json:"kind"`
+	ID    string `json:"id"`
+	Error string `json:"error"`
+}
+
+// MCPNotReadView is a part of a collected host that was not read.
+type MCPNotReadView struct {
+	Host string `json:"host"`
+	Part string `json:"part"`
+}
+
 // MCPTrapView represents an issued decoy with defanged + redacted URL and zero raw callback tokens.
 type MCPTrapView struct {
 	ID          string `json:"id"`
@@ -498,6 +518,24 @@ func redactZeroTrustForMCP(r *llm.Redactor, zt core.ZeroTrustScore) MCPZeroTrust
 		ScoreSummary:  zt.Summary(),
 		Laws:          laws,
 	}
+}
+
+func redactCoverageForMCP(r *llm.Redactor, cov core.Coverage) MCPCoverageView {
+	redactText := func(text string) string {
+		return ui.SanitizeCopy(r.RedactText(llm.SanitizeAttackerPayload(text, 240)))
+	}
+	view := MCPCoverageView{
+		Audited:       cov.Audited,
+		FailedSources: make([]MCPFailedSourceView, 0, len(cov.FailedSources)),
+		NotRead:       make([]MCPNotReadView, 0, len(cov.Unread)),
+	}
+	for _, f := range cov.FailedSources {
+		view.FailedSources = append(view.FailedSources, MCPFailedSourceView{Kind: f.Kind, ID: r.RedactHost(f.ID), Error: redactText(f.Error)})
+	}
+	for _, u := range cov.Unread {
+		view.NotRead = append(view.NotRead, MCPNotReadView{Host: r.RedactHost(u.TargetID), Part: redactText(u.Part)})
+	}
+	return view
 }
 
 func redactTrapForMCP(r *llm.Redactor, t core.IssuedTrap) MCPTrapView {

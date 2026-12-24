@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,6 +51,8 @@ type TrapPlanResult struct {
 	OutputDir    string
 	CallbackPlan traps.CallbackEndpointPlan
 	Candidates   []core.TrapCandidate
+	// FailedSources lists what the plan does not cover.
+	FailedSources []core.SourceFailure `json:"failed_sources,omitempty"`
 }
 
 // TrapTestOptions configures `kyuu trap test`.
@@ -122,6 +125,7 @@ type DemoResult struct {
 // RunTrapPlan recommends decoy placements from stored findings/facts, writes the deployment bundle
 // (deploy and rollback scripts, diff.patch, manifest.json, and decoy files), renders the Myntra DiffPreview,
 // prints zero-stored-token Cloudflare Worker deploy commands, saves traps in SQLite, and logs to Ledger.
+// A plan that misses sources comes with a *PartialAuditError.
 func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*TrapPlanResult, error) {
 	cfg, err := LoadEffectiveConfig(g)
 	if err != nil {
@@ -145,13 +149,10 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 
 	if len(findings) == 0 && len(facts) == 0 && hasAuditSources(cfg) {
 		_ = st.Close()
-		// A round that missed some sources stored the rest: list the failed ones and plan from the rest.
+		// A round that missed some sources stored the rest.
 		var partial *PartialAuditError
-		if _, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{NoNotify: true, Quiet: true}); err != nil {
-			if !errors.As(err, &partial) {
-				return nil, err
-			}
-			_, _ = fmt.Fprintln(g.stdout(), NewRenderer(g, false).RenderSourceFailures(partial.Failed))
+		if _, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{NoNotify: true, Quiet: true}); err != nil && !errors.As(err, &partial) {
+			return nil, err
 		}
 		st, err = store.Open(cfg.Storage.DBPath)
 		if err != nil {
@@ -168,12 +169,22 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 		}
 	}
 
+	cov, err := resultStore{st, cfg}.Coverage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	incomplete := coverageError(cov.Audited, cov.FailedSources)
+
 	candidates := traps.RecommendTraps(findings, facts)
 	if len(candidates) == 0 {
+		reason := "app: no active findings available for trap placement"
 		if len(findings) > 0 {
-			return nil, errors.New("app: no active findings on host targets available for trap placement")
+			reason = "app: no active findings on host targets available for trap placement"
 		}
-		return nil, errors.New("app: no active findings available for trap placement; run kyuu audit first")
+		if incomplete != nil {
+			return nil, fmt.Errorf("%s: %w", reason, incomplete)
+		}
+		return nil, errors.New(reason)
 	}
 	if dir := strings.TrimSpace(opts.OutputDir); dir != "" {
 		if err := traps.CheckBundleDir(dir, trapPlanHostDirs(candidates)); err != nil {
@@ -263,6 +274,9 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 
 	renderer := NewRenderer(g, false)
 	out := g.stdout()
+	if len(cov.FailedSources) > 0 {
+		_, _ = fmt.Fprintln(out, renderer.RenderSourceFailures(cov.FailedSources))
+	}
 	if len(bundle.Hosts) == 0 {
 		_, _ = fmt.Fprintf(out, " Trap plan · %s · %s\n\n", bundle.ID, placementCount(len(bundle.Traps)))
 		for i, t := range bundle.Traps {
@@ -291,11 +305,12 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 	}
 
 	return &TrapPlanResult{
-		Bundle:       bundle,
-		OutputDir:    outDir,
-		CallbackPlan: cbPlan,
-		Candidates:   candidates,
-	}, nil
+		Bundle:        bundle,
+		OutputDir:     outDir,
+		CallbackPlan:  cbPlan,
+		Candidates:    candidates,
+		FailedSources: cov.FailedSources,
+	}, incomplete
 }
 
 func printTrapPlacement(out io.Writer, n int, t core.IssuedTrap) {
@@ -401,8 +416,9 @@ func writeFullTrapBundle(outDir string, bundle *core.TrapBundle) error {
 	return os.WriteFile(filepath.Join(outDir, "manifest.json"), manifestBytes, 0o600)
 }
 
-// RunTrapTest executes an authenticated self-test probe via traps.RunSelfTest against the configured
-// callback endpoint or an ephemeral local traps.Receiver handler, confirming recording as self_test.
+// RunTrapTest executes an authenticated self-test probe via traps.RunSelfTest against the callback address
+// of each trap, confirming recording as self_test. A trap whose address was not contacted is tested against
+// an ephemeral local traps.Receiver handler, and the results come with a *PartialAuditError.
 func RunTrapTest(ctx context.Context, g GlobalOptions, opts TrapTestOptions) ([]traps.SelfTestResult, error) {
 	cfg, err := LoadEffectiveConfig(g)
 	if err != nil {
@@ -469,43 +485,63 @@ func RunTrapTest(ctx context.Context, g GlobalOptions, opts TrapTestOptions) ([]
 	}()
 
 	results := make([]traps.SelfTestResult, 0, len(targetTraps))
+	var missed []core.SourceFailure // one per callback address
+	listed := make(map[string]bool)
+	listNotTested := func(address, reason string) {
+		line := " Not tested · " + address + " · " + ui.SanitizeCopy(reason)
+		if !listed[line] {
+			listed[line] = true
+			_, _ = fmt.Fprintln(g.stdout(), line)
+		}
+	}
 	for _, trap := range targetTraps {
+		base := explicitURL
+		var skipped error
+		if base == "" {
+			if skipped = callbackNotContacted(trap.CallbackURL); skipped != nil {
+				if base, err = ensureLocalReceiver(); err != nil {
+					return results, err
+				}
+			}
+		}
 		probeTrap := trap
-		if explicitURL != "" {
-			rewritten, err := rewriteTrapCallbackBase(trap.CallbackURL, explicitURL, trap)
-			if err != nil {
-				return nil, err
+		if base != "" {
+			if probeTrap.CallbackURL, err = rewriteTrapCallbackBase(trap.CallbackURL, base, trap); err != nil {
+				return results, err
 			}
-			probeTrap.CallbackURL = rewritten
-		} else if shouldUseLocalReceiverFallback(trap.CallbackURL) {
-			localBase, err := ensureLocalReceiver()
-			if err != nil {
-				return nil, err
-			}
-			rewritten, err := rewriteTrapCallbackBase(trap.CallbackURL, localBase, trap)
-			if err != nil {
-				return nil, err
-			}
-			probeTrap.CallbackURL = rewritten
 		}
 
 		res, err := traps.RunSelfTest(ctx, g.HTTPClient, st, probeTrap, hmacSecret)
 		if err != nil {
-			return nil, err
+			return results, err
+		}
+		if skipped != nil {
+			f := core.NewSourceFailure(core.SourceKindCallback, callbackAddress(trap.CallbackURL), "", skipped)
+			if !slices.Contains(missed, f) {
+				missed = append(missed, f)
+			}
+			res.DefangedURL, res.NotTested = core.DefangURL(trap.CallbackURL), f.Error
+			listNotTested(f.ID, f.Error)
+			_, _ = fmt.Fprintf(g.stdout(), " Self-test passed · %s · local receiver · recorded as self_test\n", res.TrapID)
+		} else {
+			_, _ = fmt.Fprintf(g.stdout(), " Self-test passed · %s · HTTP %d · recorded as self_test (%s)\n",
+				res.TrapID, res.StatusCode, res.DefangedURL)
 		}
 		results = append(results, res)
-		_, _ = fmt.Fprintf(g.stdout(), " Self-test passed · %s · HTTP %d · recorded as self_test (%s)\n",
-			res.TrapID, res.StatusCode, res.DefangedURL)
 
 		protoResults, err := traps.RunProtocolSelfTest(ctx, st, trap, hmacSecret)
 		if err != nil {
-			return nil, err
+			return results, err
 		}
 		for _, pr := range protoResults {
 			results = append(results, pr)
-			_, _ = fmt.Fprintf(g.stdout(), " Self-test passed · %s · %s login · local listener · recorded as self_test (%s)\n",
-				pr.TrapID, pr.Kind, pr.DefangedURL)
+			listNotTested(pr.DefangedURL, pr.NotTested)
+			_, _ = fmt.Fprintf(g.stdout(), " Self-test passed · %s · %s login · local listener · recorded as self_test\n",
+				pr.TrapID, pr.Kind)
 		}
+	}
+	if len(missed) > 0 {
+		return results, &PartialAuditError{Task: "self-test", Failed: missed}
 	}
 	return results, nil
 }
@@ -557,27 +593,36 @@ func rewriteTrapCallbackBase(existingURL, newBase string, trap core.IssuedTrap) 
 	return nb.String(), nil
 }
 
-func shouldUseLocalReceiverFallback(rawURL string) bool {
+// callbackNotContacted returns why the self-test does not send its probe to rawURL, or nil when it does.
+func callbackNotContacted(rawURL string) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || u.Host == "" {
-		return true
+		return errors.New("the trap has no callback address")
 	}
 	hostLower := strings.ToLower(u.Hostname())
 	if strings.HasSuffix(hostLower, ".workers.dev") ||
 		strings.HasSuffix(hostLower, ".example") ||
 		strings.HasSuffix(hostLower, ".internal") ||
 		strings.Contains(hostLower, ".example.") {
-		return true
+		return errors.New("contacted only with --callback-url")
 	}
-	// Check if a local TCP listener is currently accepting connections; if not, use in-process Receiver.
 	if hostLower == "127.0.0.1" || hostLower == "localhost" || hostLower == "::1" {
 		conn, err := net.DialTimeout("tcp", u.Host, 150*time.Millisecond)
 		if err != nil {
-			return true
+			return fmt.Errorf("%w; start kyuu serve", err)
 		}
 		_ = conn.Close()
 	}
-	return false
+	return nil
+}
+
+// callbackAddress is the defanged scheme and host of a callback URL.
+func callbackAddress(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return core.DefangURL(u.Scheme + "://" + u.Host)
 }
 
 func resolveCanaryHMACSecret(cfg *core.Config, vault *security.Vault) []byte {
@@ -1398,11 +1443,15 @@ func serveAuditErrorLines(err error) []string {
 	if errors.As(err, &partial) {
 		lines := make([]string, 0, len(partial.Failed))
 		for _, f := range partial.Failed {
-			lines = append(lines, " KYUU serve · source failed · "+ui.SanitizeCopy(f.Label())+" · "+ui.SanitizeCopy(core.SourceErrorText(f.Error)))
+			lines = append(lines, serveSourceFailedLine(f))
 		}
 		return lines
 	}
 	return []string{" KYUU serve · audit failed · " + ui.SanitizeCopy(core.SourceErrorText(err.Error()))}
+}
+
+func serveSourceFailedLine(f core.SourceFailure) string {
+	return " KYUU serve · source failed · " + ui.SanitizeCopy(f.Label()) + " · " + ui.SanitizeCopy(core.SourceErrorText(f.Error))
 }
 
 func buildServeHTTPHandler(receiver http.Handler, dashSrv *dashboard.Server, mountDashboard bool, chatRuntime *chatopsRuntime, autoDefSvc *AutoDefenseService) http.Handler {

@@ -1,14 +1,13 @@
 package egress
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/netip"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -157,7 +156,9 @@ func (c *ConnectionsCollector) Collect(ctx context.Context, target core.TargetCo
 		if baseDir == "" {
 			return nil, nil
 		}
-		input = readOutboundInputFromDir(baseDir, now)
+		if input, err = readOutboundInputFromDir(baseDir, now); err != nil {
+			return nil, err
+		}
 	}
 
 	win := c.Window
@@ -172,32 +173,39 @@ func (c *ConnectionsCollector) Collect(ctx context.Context, target core.TargetCo
 	return BuildOutboundFacts(c.ID(), target.ID, records, dnsEvents, now), nil
 }
 
-func readOutboundInputFromDir(dir string, now time.Time) OutboundInput {
+func readOutboundInputFromDir(dir string, now time.Time) (OutboundInput, error) {
 	var in OutboundInput
-	for _, name := range []string{"ss.txt", "egress_ss.txt"} {
-		if raw, err := os.ReadFile(filepath.Join(dir, name)); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
-			in.SSSnapshots = append(in.SSSnapshots, TimedSnapshot{CapturedAt: now, Raw: string(raw)})
+	timed := func(names []string) ([]TimedSnapshot, error) {
+		var out []TimedSnapshot
+		for _, name := range names {
+			raw, err := readFirstFile(dir, []string{name})
+			if err != nil {
+				return nil, err
+			}
+			if len(bytes.TrimSpace(raw)) > 0 {
+				out = append(out, TimedSnapshot{CapturedAt: now, Raw: string(raw)})
+			}
 		}
+		return out, nil
 	}
-	for _, name := range []string{"conntrack.txt", "egress_conntrack.txt"} {
-		if raw, err := os.ReadFile(filepath.Join(dir, name)); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
-			in.ConntrackSnapshots = append(in.ConntrackSnapshots, TimedSnapshot{CapturedAt: now, Raw: string(raw)})
-		}
+	var err error
+	if in.SSSnapshots, err = timed(ssFiles); err != nil {
+		return OutboundInput{}, err
 	}
-	var logParts []string
-	for _, name := range []string{"dns.log", "proxy.log", "egress.log", "egress_dns.log"} {
-		if raw, err := os.ReadFile(filepath.Join(dir, name)); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
-			logParts = append(logParts, string(raw))
-		}
+	if in.ConntrackSnapshots, err = timed(conntrackFiles); err != nil {
+		return OutboundInput{}, err
 	}
-	in.DNSAndProxyLogs = strings.Join(logParts, "\n")
-	for _, name := range []string{"docker_networks.json", "egress_docker_networks.json"} {
-		if raw, err := os.ReadFile(filepath.Join(dir, name)); err == nil && len(raw) > 0 {
-			in.DockerNetworkJSON = raw
-			break
-		}
+	logs, err := timed(outboundLogFiles)
+	if err != nil {
+		return OutboundInput{}, err
 	}
-	return in
+	parts := make([]string, 0, len(logs))
+	for _, l := range logs {
+		parts = append(parts, l.Raw)
+	}
+	in.DNSAndProxyLogs = strings.Join(parts, "\n")
+	in.DockerNetworkJSON, err = readFirstFile(dir, dockerNetworkFiles)
+	return in, err
 }
 
 // BuildOutboundFacts converts aggregated destination records and unique DNS resolutions into `egress.connection` and `egress.dns` facts.

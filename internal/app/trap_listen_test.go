@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net"
 	"path/filepath"
@@ -173,16 +174,23 @@ func TestTrapProtocolListener_PlanSelfTestAndListen(t *testing.T) {
 	gTest := g
 	gTest.Stdout = &testBuf
 	results, err := app.RunTrapTest(ctx, gTest, app.TrapTestOptions{})
-	if err != nil {
+	var partial *app.PartialAuditError
+	if !errors.As(err, &partial) || len(partial.Failed) != 1 || partial.Failed[0].ID != "hxxps[://]decoys[.]example[.]com" {
 		t.Fatalf("RunTrapTest: %v", err)
 	}
 	if len(results) != len(planRes.Bundle.Traps)+protocolKinds {
 		t.Fatalf("self-test results = %d, want %d", len(results), len(planRes.Bundle.Traps)+protocolKinds)
 	}
 	assertCopyRules(t, "kyuu trap test stdout", testBuf.String())
-	if !strings.Contains(testBuf.String(), " · postgres login · local listener · recorded as self_test (decoys[.]example[.]com:5432)") ||
-		!strings.Contains(testBuf.String(), " · smtp login · local listener · recorded as self_test (decoys[.]example[.]com:587)") {
-		t.Errorf("trap test output:\n%s", testBuf.String())
+	for _, want := range []string{
+		" · postgres login · local listener · recorded as self_test\n",
+		" · smtp login · local listener · recorded as self_test\n",
+		" Not tested · decoys[.]example[.]com:5432 · postgres login is tested with a local listener only\n",
+		" Not tested · decoys[.]example[.]com:587 · smtp login is tested with a local listener only\n",
+	} {
+		if !strings.Contains(testBuf.String(), want) {
+			t.Errorf("trap test output misses %q:\n%s", want, testBuf.String())
+		}
 	}
 
 	// Both listeners disabled is an error.

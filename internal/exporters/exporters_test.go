@@ -482,8 +482,8 @@ func TestJSONLWriteFileAndRoundTripSanitization(t *testing.T) {
 	}
 
 	outFile := filepath.Join(t.TempDir(), "exports", "findings.jsonl")
-	if err := ExportFindingsJSONLFile(outFile, findings); err != nil {
-		t.Fatalf("ExportFindingsJSONLFile: %v", err)
+	if err := ExportAuditJSONLFile(outFile, &core.AuditReport{Findings: findings}); err != nil {
+		t.Fatalf("ExportAuditJSONLFile: %v", err)
 	}
 
 	info, err := os.Stat(outFile)

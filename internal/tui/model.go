@@ -106,6 +106,9 @@ type Snapshot struct {
 	Header             string                   `json:"header"`
 	ConfigPath         string                   `json:"config_path,omitempty"`
 	HostsScanned       int                      `json:"hosts_scanned"`
+	Audited            bool                     `json:"audited"` // false until an audit stored results
+	FailedSources      []core.SourceFailure     `json:"failed_sources,omitempty"`
+	Unread             []core.UnreadPart        `json:"unread,omitempty"`
 	ZeroTrust          core.ZeroTrustScore      `json:"zero_trust"`
 	Findings           []core.Finding           `json:"findings"`
 	Graph              topology.AssetGraph      `json:"graph"`

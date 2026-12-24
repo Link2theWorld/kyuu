@@ -364,8 +364,10 @@ func (c *EphemeralSSHCollector) StreamForensicTarget(ctx context.Context, target
 		return nil, err
 	}
 	if err != nil && len(sections) == 0 {
-		return nil, fmt.Errorf("target: forensic ssh stream on %s:%d failed: %w (%s)",
-			host, port, err, core.SanitizeUntrustedText(res.Stderr, 160))
+		if stderr := core.SanitizeUntrustedText(res.Stderr, 160); stderr != "" {
+			err = fmt.Errorf("%w (%s)", err, stderr)
+		}
+		return nil, fmt.Errorf("target: forensic ssh stream on %s:%d failed: %w", host, port, err)
 	}
 	if len(sections) == 0 {
 		return nil, fmt.Errorf("target: forensic ssh stream on %s:%d returned zero delimited sections", host, port)

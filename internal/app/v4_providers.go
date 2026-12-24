@@ -21,6 +21,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/forensics"
 	"github.com/Link2theWorld/kyuu/internal/identity"
+	"github.com/Link2theWorld/kyuu/internal/nday"
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/secrets"
 	"github.com/Link2theWorld/kyuu/internal/security"
@@ -727,6 +728,7 @@ func hasSimulatedForensicLayout(localPath string) bool {
 type V4RuleAuditProvider struct {
 	baseCfg     *core.Config
 	reg         *core.Registry
+	intelDB     *nday.IntelDB
 	store       *store.Store
 	targetRecon *V4TargetReconProvider
 	clock       func() time.Time
@@ -761,13 +763,19 @@ func newV4RuleAuditProvider(
 		return nil
 	}
 
-	reg, cleanup, err := buildRegistryWithClock(&eff, vault, httpClient, wrappedExtra, clock)
+	intelDB, cleanup, err := loadIntelDB(&eff)
 	if err != nil {
+		return nil, func() {}, err
+	}
+	reg, err := newRegistry(&eff, intelDB, vault, httpClient, wrappedExtra, clock)
+	if err != nil {
+		cleanup()
 		return nil, func() {}, err
 	}
 	return &V4RuleAuditProvider{
 		baseCfg: &eff,
 		reg:     reg,
+		intelDB: intelDB,
 		store:   st,
 		clock:   clock,
 	}, cleanup, nil
@@ -855,11 +863,14 @@ func (p *V4RuleAuditProvider) EvaluateFacts(ctx context.Context, req agents.Rule
 		ztFindings = core.RankFindings(combined)
 	}
 
-	zt := ztv2.EvaluateAllLaws(ctx, evalCtx, ztFindings)
-	return agents.RuleAuditResult{
+	res := agents.RuleAuditResult{
 		Findings:  ranked,
-		ZeroTrust: zt,
-	}, nil
+		ZeroTrust: ztv2.EvaluateAllLaws(ctx, evalCtx, ztFindings),
+	}
+	if len(factsToEval) > 0 && allowModule(nday.ModuleName) {
+		res.FailedSources = p.intelDB.FailedFeeds()
+	}
+	return res, nil
 }
 
 func hasForensicFacts(facts []core.Fact) bool {
@@ -1006,7 +1017,7 @@ func (p *V4ForensicsProvider) collectRawSnapshot(ctx context.Context, tSpec agen
 		if err != nil {
 			return forensics.Snapshot{}, nil, err
 		}
-		if err := p.enrichDockerDiffs(ctx, &snap, tc.DockerProxyURL); err != nil {
+		if err := snap.AddContainerDiffs(ctx, p.HTTPClient, tc.DockerProxyURL); err != nil {
 			return forensics.Snapshot{}, nil, err
 		}
 		if strings.TrimSpace(tc.DockerProxyURL) != "" {
@@ -1039,39 +1050,9 @@ func (p *V4ForensicsProvider) collectRawSnapshot(ctx context.Context, tSpec agen
 				"meta": fmt.Sprintf("hostname=%s\ntarget_kind=%s\ncollected_at=%s\n", host, tSpec.Kind, now.Format(time.RFC3339)),
 			},
 		}
+		snap.Unread = forensics.UnreadParts(snap)
 		return snap, forensics.SnapshotToFacts(forensics.ModuleName, tid, snap), nil
 	}
-}
-
-func (p *V4ForensicsProvider) enrichDockerDiffs(ctx context.Context, snap *forensics.Snapshot, dockerProxyURL string) error {
-	proxyURL := strings.TrimSpace(dockerProxyURL)
-	if proxyURL == "" || snap == nil {
-		return nil
-	}
-	diffs, rawByContainer, err := forensics.FetchDockerContainerDiffs(ctx, p.HTTPClient, proxyURL)
-	if err != nil {
-		return err
-	}
-	if len(diffs) > 0 {
-		snap.ContainerDiffs = append(snap.ContainerDiffs, diffs...)
-	}
-	if len(rawByContainer) > 0 {
-		if snap.RawSections == nil {
-			snap.RawSections = make(map[string]string)
-		}
-		var b strings.Builder
-		if existing := snap.RawSections["container_diffs"]; existing != "" {
-			b.WriteString(existing)
-			if !strings.HasSuffix(existing, "\n") {
-				b.WriteByte('\n')
-			}
-		}
-		for name, raw := range rawByContainer {
-			fmt.Fprintf(&b, "[container=%s format=docker_changes_json]\n%s\n", name, forensics.SanitizeRawForensicText(raw))
-		}
-		snap.RawSections["container_diffs"] = b.String()
-	}
-	return nil
 }
 
 func (p *V4ForensicsProvider) cacheSnapshot(targetID string, snap forensics.Snapshot) string {

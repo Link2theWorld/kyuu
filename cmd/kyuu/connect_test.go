@@ -72,6 +72,7 @@ func TestAskCLIOverrideAndNoLLM(t *testing.T) {
 	if err := os.WriteFile(config, []byte(settings), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	storeHost(t, filepath.Join(dir, "db"), "host-01")
 	const script = `#!/bin/sh
 set -eu
 case "$*" in *api-only*) exit 1 ;; esac
