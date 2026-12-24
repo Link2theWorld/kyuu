@@ -403,5 +403,6 @@ func buildLiveFacts(collector, targetID string, live *liveSections, meta *core.F
 	if len(live.Unread) > 0 {
 		meta.Data[core.HostMetaUnread] = summarizeUnread(live.Unread)
 	}
+	meta.ContentHash = core.ComputeContentHash(meta.Kind, meta.Key, meta.Data)
 	return out
 }
