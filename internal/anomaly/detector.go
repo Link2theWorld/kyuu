@@ -3,6 +3,7 @@ package anomaly
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -258,7 +259,7 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 	}
 	srcIP := normalizeSourceIP(rec.SourceIP)
 	srcCIDR := ""
-	if hasReplay && srcIP != "" {
+	if cat == CategoryDistributedReplay && srcIP != "" {
 		srcCIDR = sourceNetworkCIDR(srcIP)
 	}
 
@@ -779,7 +780,7 @@ func FromWebhookPayload(p WebhookAnomalyPayload, hmacVerified bool, now time.Tim
 // CoalesceKey returns the deterministic grouping key used to merge burst events before waking Kyuu.
 func CoalesceKey(ev AnomalyEvent) string {
 	// Distributed replay coalesces by category + path/signal rather than per-IP since many IPs hit one path.
-	if ev.Category == CategoryDistributedReplay {
+	if ev.Category == CategoryDistributedReplay && ev.Path != "" {
 		return fmt.Sprintf("replay|%s|%s", strings.ToLower(ev.TargetID), strings.ToLower(ev.Path))
 	}
 	if ev.SourceIP != "" {
@@ -933,6 +934,9 @@ func BuildEvidenceBundle(events []AnomalyEvent, now time.Time) AnomalyEvidenceBu
 		if ev.Metadata[metaSSHAccount] != "" && ev.Severity.Weight() >= bestSev.Weight() {
 			summary = ev.Summary + " · " + summary
 			break
+		}
+		if slices.Contains(ev.Signals, signalOneShotSources) {
+			summary = ev.Summary // the last one counts the most clients
 		}
 	}
 

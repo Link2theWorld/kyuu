@@ -89,6 +89,22 @@ func (a *replayAggregator) accepted(key, sourceIP string, now time.Time) {
 	entry.accepted = recordHit(pruneHits(entry.accepted, now.Add(-a.window)), network, now, a.maxNetworks)
 }
 
+// network returns the block that nearly all of the networks are in that asked for key, if there is one.
+func (a *replayAggregator) network(key string) netip.Prefix {
+	entry, ok := a.keys[key]
+	if !ok {
+		return netip.Prefix{}
+	}
+	in := make(map[netip.Prefix]int)
+	for _, hit := range entry.hits {
+		block := networkBlock(hit.network)
+		if in[block]++; 10*in[block] >= 9*len(entry.hits) {
+			return block
+		}
+	}
+	return netip.Prefix{}
+}
+
 func (a *replayAggregator) createLocked(key string) *replayEntry {
 	if len(a.keys) >= a.maxKeys {
 		if tail := a.lru.Back(); tail != nil {
@@ -140,16 +156,16 @@ func sourceNetwork(sourceIP string) (netip.Prefix, bool) {
 	if err != nil {
 		return netip.Prefix{}, false
 	}
+	return clientNetwork(addr), true
+}
+
+func clientNetwork(addr netip.Addr) netip.Prefix {
 	addr = addr.Unmap().WithZone("")
 	bits := 48
 	if addr.Is4() {
 		bits = 24
 	}
-	prefix, err := addr.Prefix(bits)
-	if err != nil {
-		return netip.Prefix{}, false
-	}
-	return prefix, true
+	return netip.PrefixFrom(addr, bits).Masked()
 }
 
 // replayKey returns the aggregation key for a request: a digest of the decoy token when one was presented,

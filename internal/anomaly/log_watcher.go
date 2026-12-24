@@ -394,16 +394,13 @@ func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) 
 
 		trimmed := strings.TrimSpace(string(line))
 		if trimmed != "" {
-			var ev AnomalyEvent
-			var ok bool
 			if st.isSSH {
-				ev, ok = w.processSSHLineLocked(trimmed)
+				if ev, ok := w.processSSHLineLocked(trimmed); ok {
+					batch = append(batch, ev)
+				}
 			} else {
-				ev, ok = w.processAccessLineLocked(trimmed, &st.sites)
-			}
-			if ok {
-				batch = append(batch, ev)
-				if !st.isSSH {
+				for _, ev := range w.processAccessLineLocked(trimmed, &st.sites) {
+					batch = append(batch, ev)
 					if login, found := w.recheckSSHLoginsLocked(ev.SourceIP); found {
 						logins = keepLatestPerSource(logins, login)
 					}
@@ -478,10 +475,10 @@ type parsedAccessLog struct {
 	Markers            tarpit.RequestMarkers
 }
 
-func (w *LogTailWatcher) processAccessLineLocked(line string, sites *logSites) (AnomalyEvent, bool) {
+func (w *LogTailWatcher) processAccessLineLocked(line string, sites *logSites) []AnomalyEvent {
 	entry, ok := parseAccessLogLine(line, w.clock().UTC())
 	if !ok || entry.SourceIP == "" {
-		return AnomalyEvent{}, false
+		return nil
 	}
 	if entry.StatusCode >= 200 && entry.StatusCode < 300 || entry.StatusCode == http.StatusNotModified {
 		sites.answered(strings.ToLower(entry.Host), entry.SourceIP)
@@ -532,15 +529,29 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, sites *logSites) (
 		},
 	}
 
-	ev, ok := FromTarpitObservation(rec, &assessment)
-	if !ok {
-		return AnomalyEvent{}, false
+	var events []AnomalyEvent
+	for _, c := range assessment.Crowds {
+		events = append(events, crowdEvent(c, entry.Timestamp))
 	}
-	ev.Source = SourceAccessLog
-	ev.TargetID = firstNonEmpty(ev.TargetID, w.targetID)
-	ev.Hostname = core.SanitizeUntrustedText(entry.Host, 128)
-	if site := sites.siteOf(strings.ToLower(entry.Host), entry.SourceIP); !strings.EqualFold(site, entry.Host) {
-		ev.Metadata[MetaLogHost] = core.SanitizeUntrustedText(site, 128)
+	ev, ok := FromTarpitObservation(rec, &assessment)
+	if ok {
+		events = append(events, ev)
+	}
+	for i := range events {
+		ev := &events[i]
+		ev.Source = SourceAccessLog
+		ev.TargetID = firstNonEmpty(ev.TargetID, w.targetID)
+		ev.Hostname = core.SanitizeUntrustedText(entry.Host, 128)
+		if site := sites.siteOf(strings.ToLower(entry.Host), entry.SourceIP); !strings.EqualFold(site, entry.Host) {
+			ev.Metadata[MetaLogHost] = core.SanitizeUntrustedText(site, 128)
+		}
+	}
+	if !ok {
+		return events
+	}
+	ev = events[len(events)-1]
+	if ev.Category == CategoryDistributedReplay {
+		ev.SourceCIDR = prefixText(assessment.ReplayNetwork)
 	}
 	if len(entry.ProxyBypassHeaders) > 0 {
 		ev.ProxyBypassHeaders = dedupeSortedStrings(entry.ProxyBypassHeaders, 4)
@@ -549,7 +560,8 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, sites *logSites) (
 	ev = w.correlator.Correlate(ev)
 	// The correlator cuts merged signals alphabetically; keep the important ones of this event.
 	ev.Signals = boundSignals(append(append([]string(nil), ev.Signals...), own...), maxEventSignals)
-	return ev, true
+	events[len(events)-1] = ev
+	return events
 }
 
 // sharedSource reports the address of a proxy in front of the server: one of its own networks, or Cloudflare. A log without
