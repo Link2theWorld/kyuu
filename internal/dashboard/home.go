@@ -452,6 +452,9 @@ func portOf(raw string) int {
 	return n
 }
 
+// localNames are the copy keys of products whose Chinese name differs.
+var localNames = map[string]string{"bt-panel": "p:bt", "qinglong": "p:qinglong", "safeline": "p:safeline", "xunlei": "p:xunlei"}
+
 // serviceName names a port. A "p:" prefix is a copy key the browser translates; anything else is a product name.
 func serviceName(service, process, pkg string, port int) string {
 	for _, raw := range []string{service, process, pkg} {
@@ -461,8 +464,8 @@ func serviceName(service, process, pkg string, port int) string {
 			return "p:ssh"
 		case svc.Kind == core.ServiceWeb:
 			return "p:web"
-		case svc.Slug == "bt-panel":
-			return "p:bt"
+		case localNames[svc.Slug] != "":
+			return localNames[svc.Slug]
 		default:
 			return svc.Display
 		}
@@ -483,8 +486,10 @@ func serviceName(service, process, pkg string, port int) string {
 		return "p:mail"
 	case port == 53:
 		return "p:dns"
-	case process == "docker-proxy":
+	case process == "docker-proxy" || process == "rootlesskit":
 		return firstNonEmpty(service, "Docker")
+	case core.ContainerProcess(process):
+		return firstNonEmpty(service, "Podman")
 	}
 	return firstNonEmpty(service, process)
 }

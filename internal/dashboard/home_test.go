@@ -514,6 +514,30 @@ func TestDecoyUseSkipsNoise(t *testing.T) {
 	}
 }
 
+// An open port that is no problem as far as KYUU knows still shows on its server, with what holds it.
+func TestServerListsOpenPortsWithoutAlert(t *testing.T) {
+	st := openEmptyStore(t)
+	facts := hostFacts("web-1", nil)
+	for port, process := range map[int]string{3000: "docker-proxy", 5700: "node", 8080: "rootlessport", 8081: "node"} {
+		data := map[string]any{"port": port, "proto": "tcp", "bind_address": "0.0.0.0", "process": process, "firewall_allowed": true}
+		if port == 5700 {
+			data["service"] = "qinglong"
+		}
+		facts = append(facts, core.NewFact("ssh", "web-1", "host.socket", fmt.Sprintf("tcp:0.0.0.0:%d", port), data))
+	}
+	if _, err := st.UpsertFacts(context.Background(), facts); err != nil {
+		t.Fatal(err)
+	}
+	got := map[int]string{}
+	for _, p := range getHome(t, consoleConfig(st, "web-1")).Servers[0].Open {
+		got[p.Port] = p.Name
+	}
+	want := map[int]string{443: "p:web", 3000: "Docker", 5700: "p:qinglong", 8080: "Podman", 8081: "node"}
+	if !maps.Equal(got, want) {
+		t.Errorf("open ports %v, want %v", got, want)
+	}
+}
+
 // What strangers reach is told in plain words: what they can do there, not only that a port is open.
 func TestTitlesOfExposedServices(t *testing.T) {
 	st := openEmptyStore(t)

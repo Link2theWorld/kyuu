@@ -107,6 +107,7 @@ func TestFindService(t *testing.T) {
 		{"an image with its version in the name", Listener{Process: "docker-proxy", Image: "docker.m.daocloud.io/sonatype/nexus3:3.70.0", Port: 8081}, "nexus"},
 		{"the socket of systemd", Listener{Process: "cockpit", Unit: "cockpit.service", Port: 9090}, "cockpit"},
 		{"RabbitMQ says it only in its unit", Listener{Process: "beam.smp", Exe: "/usr/lib/erlang/erts-14.2/bin/beam.smp", Unit: "rabbitmq-server.service", Port: 5672}, "rabbitmq"},
+		{"a folder shared with Python", Listener{Process: "python3", Exe: "/usr/bin/python3.12", Unit: "session-3.scope", Program: "http.server", Port: 8000}, "python-http-server"},
 		{"a script in the directory of a user", Listener{Process: "node", Program: "/home/ops/uptime-kuma/server/server.js", Port: 3001}, "uptime-kuma"},
 
 		{"no process known", Listener{Port: 3306}, "?mysql"},

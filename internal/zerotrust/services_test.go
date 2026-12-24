@@ -202,7 +202,9 @@ func TestExposedServices(t *testing.T) {
 		{"a website on the ports of websites", new(server).container("git", "gitlab/gitlab-ce:17.0.0", "80:80", "443:443", "22:2222"), nil},
 		{"the part of a service that is for everybody", new(server).container("files", "minio/minio", "9000:9000").container("proxy", "jc21/nginx-proxy-manager", "80:80", "443:443").
 			program("qbittorrent-nox", "tcp", "0.0.0.0", 41234, "").program("qbittorrent-nox", "udp", "0.0.0.0", 41234, "").program("frps", "tcp", "0.0.0.0", 6000, ""), nil},
-		{"a program about a database", new(server).container("metrics", "oliver006/redis_exporter", "9121:9121").program("postgres_export", "tcp", "0.0.0.0", 9187, ""), nil},
+		{"figures about a database", new(server).container("metrics", "oliver006/redis_exporter", "9121:9121").program("postgres_export", "tcp", "0.0.0.0", 9187, ""), []string{
+			"MEDIUM Prometheus exporter 9121 open to the internet", "MEDIUM Prometheus exporter 9187 open to the internet",
+		}},
 		{"on the server only", new(server).program("redis-server", "tcp", "127.0.0.1", 6379, "").program("1panel-core", "tcp", "127.0.0.1", 34567, ""), nil},
 		{"in a private network", new(server).program("redis-server", "tcp", "10.0.0.5", 6379, ""), nil},
 	} {
