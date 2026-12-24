@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // CadenceLabel classifies per-source probing behavior as an experimental telemetry tag.
@@ -230,7 +232,7 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 	}
 	src := normalizeDetectorSource(obs.SourceIP)
 
-	win := d.getOrCreateWindowLocked(src)
+	win := d.getOrCreateWindowLocked(core.ClientKey(src))
 	cutoff := now.Add(-d.cfg.WindowDuration)
 	win.events = pruneOldProbes(win.events, cutoff)
 	longCutoff := now.Add(-d.cfg.LongWindowDuration)
@@ -347,7 +349,7 @@ func (d *CadenceDetector) RecordResponseStatus(sourceIP string, statusCode int) 
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	win, ok := d.sources[normalizeDetectorSource(sourceIP)]
+	win, ok := d.sources[core.ClientKey(normalizeDetectorSource(sourceIP))]
 	if !ok {
 		return
 	}

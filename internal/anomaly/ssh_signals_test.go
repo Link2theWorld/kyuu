@@ -422,6 +422,32 @@ func sortLinesByTime(lines []string) {
 	}
 }
 
+// A client with IPv6 can take another address of its /64 for every connection.
+func TestSSH_AddressesOfOneClient(t *testing.T) {
+	var log sshLog
+	for i := range 12 {
+		log.failPassword(time.Duration(i)*10*time.Second, fmt.Sprintf("2001:db8:1:2::%x", i+1), "root")
+	}
+	log.accept(3*time.Minute, "2001:db8:1:2::ff", "root", "password")
+	log.accept(4*time.Minute, "2001:db8:1:3::1", "admin", "password")
+	events, _ := runWatcher(t, log.lines, nil)
+	if len(withSignal(events, "ssh_auth_bruteforce")) == 0 {
+		t.Errorf("the guesses were not seen: %+v", events)
+	}
+	logins := withSignal(events, signalSSHAuthSuccess)
+	if len(logins) != 1 || logins[0].SourceIP != "2001:db8:1:2::ff" || logins[0].Metadata["ssh_failed_attempts"] != "12" {
+		t.Errorf("sign-ins after guesses: %+v", logins)
+	}
+
+	log = sshLog{}
+	log.accept(time.Hour, "2001:db8:1:2::ff", "deploy", "publickey")
+	events, _ = runWatcher(t, log.lines, []string{jwtNoneLine(30*time.Minute, "2001:db8:1:2::1")})
+	logins = withSignal(events, signalSSHLoginAfterWeb)
+	if len(logins) != 1 || logins[0].SourceIP != "2001:db8:1:2::ff" || !strings.Contains(logins[0].Summary, "from 2001:db8:1:2::ff ") {
+		t.Errorf("sign-ins after an attack on the website: %+v", logins)
+	}
+}
+
 func TestSSH_RepeatedLinesDoNotRepeatEvents(t *testing.T) {
 	var l sshLog
 	for i := 0; i < 30; i++ {
