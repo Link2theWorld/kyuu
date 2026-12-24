@@ -141,7 +141,7 @@ func TestCloudflareSecurityEventsCorrelateTarpitSequenceAndCanary(t *testing.T) 
 	}
 	round.ok("other-source")
 	round.finish(facts)
-	if round.keepUnseen(core.Finding{Asset: core.Asset{Host: "other-source"}}) {
+	if round.keepUnseen(core.Finding{Asset: core.Asset{Host: "other-source"}}, now) {
 		t.Fatal("missing tarpit snapshot masked a finding from another source")
 	}
 }

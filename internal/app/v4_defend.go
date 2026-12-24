@@ -368,13 +368,9 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 		return nil, err
 	}
 
-	// A mission covers one target: merge its findings and leave every other stored finding as is.
 	var storeErr error
-	if len(report.Findings) > 0 {
-		keepUnseen := func(core.Finding) bool { return true }
-		if _, err := st.UpsertPartialScanFindings(ctx, report.Findings, g.nowUTC(), keepUnseen); err != nil {
-			storeErr = fmt.Errorf("app: store mission findings: %w", err)
-		}
+	if err := storeMissionFindings(ctx, st, suite.Rules, report, opts.FastTriage, g.nowUTC()); err != nil {
+		storeErr = fmt.Errorf("app: store mission findings: %w", err)
 	}
 	if err := storeMissionCoverage(ctx, st, report); err != nil {
 		storeErr = errors.Join(storeErr, fmt.Errorf("app: store mission coverage: %w", err))

@@ -1,0 +1,215 @@
+package app
+
+import (
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/target"
+)
+
+// statusOf returns the stored status of the finding of a rule on a host, or "".
+func statusOf(t *testing.T, cfg *core.Config, host, rule string) core.FindingStatus {
+	t.Helper()
+	st, err := store.Open(cfg.Storage.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	// The lists leave out the servers that audits do not cover.
+	if err := st.SetUncovered(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	all, err := st.ListFindings(context.Background(), store.FindingFilter{TargetHost: host})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status core.FindingStatus
+	for _, f := range all {
+		if f.RuleID == rule {
+			status = f.Status
+		}
+	}
+	return status
+}
+
+// later is a clock that moves on with every run.
+var later = func() func() time.Time {
+	start := time.Now()
+	var runs int
+	return func() time.Time {
+		runs++
+		return start.Add(time.Duration(runs) * time.Minute)
+	}
+}()
+
+func auditOnce(t *testing.T, cfgPath string) {
+	t.Helper()
+	g := partialAuditGlobals(cfgPath, io.Discard)
+	g.Now = later
+	if _, err := RunAudit(context.Background(), g, AuditOptions{NoNotify: true}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A problem is not fixed because the file that showed it can no longer be read.
+func TestAuditKeepsAProblemItCanNoLongerSee(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	const sudoRule, redisRule = "identity.nopasswd_sudo_legacy_account", "zt02.public_database"
+	dir := t.TempDir()
+	write := func(name, text string) {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const redis = "tcp LISTEN 0 511 0.0.0.0:6379 0.0.0.0:* users:((\"redis-server\",pid=70,fd=6))\n"
+	const header = "Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n"
+	write("etc/os-release", "ID=ubuntu\nVERSION_ID=\"24.04\"\n")
+	write("etc/passwd", "root:x:0:0:root:/root:/bin/bash\ndeploy_old:x:1001:1001::/home/deploy_old:/bin/bash\n")
+	write("etc/sudoers", "deploy_old ALL=(ALL) NOPASSWD: ALL\n")
+	write("network/listening_sockets.txt", header+redis)
+	write("network/firewall.txt", "[ufw status verbose]\nStatus: inactive\n")
+	cfgPath, cfg := newPartialAuditConfig(t, core.TargetConfig{ID: "web-1", Type: core.TargetTypeLocal, LocalRoot: dir})
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	want := func(when string, sudo, port bool) {
+		t.Helper()
+		auditOnce(t, cfgPath)
+		if s := statusOf(t, &cfg, "web-1", sudoRule); s.IsActive() != sudo || s == "" {
+			t.Errorf("%s: sudo without a password is %q", when, s)
+		}
+		if s := statusOf(t, &cfg, "web-1", redisRule); s.IsActive() != port || s == "" {
+			t.Errorf("%s: the open port is %q", when, s)
+		}
+	}
+	sudoers := filepath.Join(dir, "etc", "sudoers")
+
+	want("found", true, true)
+	if err := os.Chmod(sudoers, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sudoers, 0o600) })
+	write("network/listening_sockets.txt", header)
+	want("sudoers no longer readable, port closed", true, false)
+	want("still not readable", true, false)
+	if err := os.Chmod(sudoers, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	write("etc/sudoers", "root ALL=(ALL:ALL) ALL\n")
+	want("readable again, and fixed", false, false)
+}
+
+// A server outside kyuu.yaml that a mission checked is not part of the audits.
+func TestAuditLeavesServersItDoesNotCover(t *testing.T) {
+	cfgPath, cfg := newPartialAuditConfig(t, demoFixtureTarget(t, "host-02"))
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	g := partialAuditGlobals(cfgPath, io.Discard)
+	g.Now = later
+	res, err := RunDefend(context.Background(), g, DefendOptions{Target: linuxFixtureHost(t, "ops-box").FixturePath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := res.Report.Target.TargetID
+	if s := statusOf(t, &cfg, host, "zt02.public_database"); !s.IsActive() {
+		t.Fatalf("the mission stored the open port as %q", s)
+	}
+	auditOnce(t, cfgPath)
+	if s := statusOf(t, &cfg, host, "zt02.public_database"); !s.IsActive() {
+		t.Errorf("after an audit of another server the open port is %q", s)
+	}
+}
+
+// The problems of a server that was removed from kyuu.yaml are not fixed. The lists leave them out until it is back.
+func TestAuditOfARemovedServer(t *testing.T) {
+	const rule = "zt02.public_database"
+	web, db := linuxFixtureHost(t, "web-1"), linuxFixtureHost(t, "db-1")
+	cfgPath, cfg := newPartialAuditConfig(t, web, db)
+	listed := func() bool {
+		t.Helper()
+		list, err := RunShowList(context.Background(), partialAuditGlobals(cfgPath, io.Discard))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(list.Findings, func(f core.Finding) bool { return f.Asset.Host == "db-1" && f.RuleID == rule })
+	}
+	for _, step := range []struct {
+		name    string
+		targets []core.TargetConfig
+		listed  bool
+	}{
+		{"both", []core.TargetConfig{web, db}, true},
+		{"removed", []core.TargetConfig{web}, false},
+		{"back", []core.TargetConfig{web, db}, true},
+	} {
+		cfg.Targets = step.targets
+		savePartialAuditConfig(t, cfgPath, &cfg)
+		auditOnce(t, cfgPath)
+		if got := listed(); got != step.listed {
+			t.Errorf("%s: listed %v", step.name, got)
+		}
+		if s := statusOf(t, &cfg, "db-1", rule); s != core.StatusNew {
+			t.Errorf("%s: %q", step.name, s)
+		}
+	}
+}
+
+// Audits do not look at running programs. What a mission found there stays until a mission looks again.
+func TestAuditLeavesWhatItDoesNotLookFor(t *testing.T) {
+	const rule = "forensics.deleted_or_memfd_binary"
+	implant := "PROC\tpid=777\tppid=1\tuid=0\tuser=root\tstart=2026-06-01T11:59:00Z\tetime=00:01:00\tcomm=implant\texe=/tmp/.implant (deleted)\tdeleted=1\tmemfd=0\targs=/tmp/.implant\n"
+	defend := func(cfgPath, mode, processes string) {
+		t.Helper()
+		runner := target.SSHRunnerFunc(func(_ context.Context, req target.SSHExecRequest) (target.SSHExecResult, error) {
+			script, err := io.ReadAll(req.Stdin)
+			if err != nil {
+				return target.SSHExecResult{}, err
+			}
+			if strings.Contains(string(script), "KYUU_FORENSIC") {
+				return target.SSHExecResult{Stdout: "===KYUU_FORENSIC:meta===\nhostname=web-1\n===KYUU_FORENSIC:processes===\n" +
+					"PROC\tpid=1\tppid=0\tuid=0\tuser=root\tstart=2026-06-01T10:00:00Z\tetime=02:00:00\tcomm=systemd\texe=/usr/lib/systemd/systemd\tdeleted=0\tmemfd=0\targs=/sbin/init\n" + processes +
+					"===KYUU_FORENSIC:network_sockets===\nNetid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\ntcp LISTEN 0 511 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=70,fd=6))\n===KYUU_FORENSIC:end===\n"}, nil
+			}
+			return target.SSHExecResult{Stdout: "===KYUU_META===\nhost=web-1\ncollector=2\nos_id=ubuntu\n===KYUU_SECTION:listening_sockets===\n" +
+				"Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\ntcp LISTEN 0 511 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=70,fd=6))\n===KYUU_END===\n"}, nil
+		})
+		g := partialAuditGlobals(cfgPath, io.Discard)
+		g.Now = later
+		if _, err := RunDefend(context.Background(), g, DefendOptions{Target: "web-1", Mode: mode, SSHRunner: runner, L0Collector: quietL0([]int{22}, nil)}); err != nil {
+			t.Fatalf("%s: %v", mode, err)
+		}
+	}
+	cfgPath, cfg := newPartialAuditConfig(t, core.TargetConfig{ID: "web-1", Type: core.TargetTypeSSH, Host: "192.0.2.10", SSHUser: "root", PrivateKeyVaultRef: "web_ro"})
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	onDisk := cfg
+	onDisk.Targets = []core.TargetConfig{linuxFixtureHost(t, "web-1")}
+	auditPath := filepath.Join(filepath.Dir(cfgPath), "audit.yaml")
+	savePartialAuditConfig(t, auditPath, &onDisk)
+
+	for _, step := range []struct {
+		name   string
+		run    func()
+		active bool
+	}{
+		{"a mission found it", func() { defend(cfgPath, "ir", implant) }, true},
+		{"an audit", func() { auditOnce(t, auditPath) }, true},
+		{"a mission that does not look at programs", func() { defend(cfgPath, "posture", "") }, true},
+		{"a mission of the same kind", func() { defend(cfgPath, "ir", "") }, false},
+	} {
+		step.run()
+		if s := statusOf(t, &cfg, "web-1", rule); s.IsActive() != step.active || s == "" {
+			t.Errorf("after %s the running program is %q", step.name, s)
+		}
+	}
+}
