@@ -37,7 +37,6 @@ const (
 	BinIP6Tables = "/sbin/ip6tables"
 	BinNFT       = "/usr/sbin/nft"
 	BinDocker    = "/usr/bin/docker"
-	BinSSHKeygen = "/usr/bin/ssh-keygen"
 )
 
 var (
@@ -513,16 +512,23 @@ func RenderEmergencyBundle(outDir string, policy Policy, specs []ActionSpec, met
 		containBuf.WriteString("# No approved containment actions to execute.\nexit 0\n")
 		rollbackBuf.WriteString("# No containment actions to roll back.\nexit 0\n")
 	} else {
-		locks := slices.ContainsFunc(specs, func(s ActionSpec) bool { return s.Kind() == ActionLockUserSession })
-		if locks {
+		has := func(kind ActionKind) bool {
+			return slices.ContainsFunc(specs, func(s ActionSpec) bool { return s.Kind() == kind })
+		}
+		accounts := has(ActionLockUserSession) || has(ActionQuarantineSSHKey)
+		if accounts {
 			containBuf.WriteString(accountFunctions)
+		}
+		if has(ActionQuarantineSSHKey) {
+			containBuf.WriteString(keyFunctions + quarantineFunction)
+			rollbackBuf.WriteString(keyFunctions)
 		}
 		for idx, spec := range specs {
 			fmt.Fprintf(&containBuf, "# [%d] %s\n", idx+1, sanitizeComment(spec.Summary()))
 			renderSpecContainCommands(&containBuf, spec)
 			containBuf.WriteString("\n")
 		}
-		if locks {
+		if accounts {
 			containBuf.WriteString("exit \"$status\"\n")
 		}
 		// Rollback executes in reverse LIFO order.
@@ -583,25 +589,8 @@ func RenderEmergencyBundle(outDir string, policy Policy, specs []ActionSpec, met
 
 func renderSpecContainCommands(b *strings.Builder, spec ActionSpec) {
 	if acct, ok := spec.(AccountQuarantineSpec); ok && acct.Operation == AccountOpQuarantineSSHKey {
-		canonFP, rawDigest, _ := ParseSSHKeySHA256Fingerprint(acct.SSHKeyFingerprint)
-		authPath := acct.EffectiveAuthorizedKeysPath()
-		bakPath := authPath + ".kyuu-quarantine-" + hex.EncodeToString(rawDigest[:8])
-		tmpPath := authPath + ".kyuu-tmp-" + hex.EncodeToString(rawDigest[:8])
-
-		fmt.Fprintf(b, "if [ -f %s ]; then\n", posixQuote(authPath))
-		fmt.Fprintf(b, "  /bin/cp -p %s %s\n", posixQuote(authPath), posixQuote(bakPath))
-		fmt.Fprintf(b, "  : > %s\n", posixQuote(tmpPath))
-		fmt.Fprintf(b, "  /bin/chmod 0600 %s\n", posixQuote(tmpPath))
-		fmt.Fprintf(b, "  while IFS= read -r line || [ -n \"$line\" ]; do\n")
-		fmt.Fprintf(b, "    fp=$(printf '%%s\\n' \"$line\" | %s -lf - 2>/dev/null | /usr/bin/awk '{print $2}' || true)\n", posixQuote(BinSSHKeygen))
-		fmt.Fprintf(b, "    if [ \"$fp\" = %s ]; then\n", posixQuote(canonFP))
-		fmt.Fprintf(b, "      printf '# KYUU_QUARANTINED:%s %%s\\n' \"$line\" >> %s\n", canonFP, posixQuote(tmpPath))
-		fmt.Fprintf(b, "    else\n")
-		fmt.Fprintf(b, "      printf '%%s\\n' \"$line\" >> %s\n", posixQuote(tmpPath))
-		fmt.Fprintf(b, "    fi\n")
-		fmt.Fprintf(b, "  done < %s\n", posixQuote(authPath))
-		fmt.Fprintf(b, "  /bin/mv -f %s %s\n", posixQuote(tmpPath), posixQuote(authPath))
-		b.WriteString("fi\n")
+		fp, _, _ := ParseSSHKeySHA256Fingerprint(acct.SSHKeyFingerprint)
+		fmt.Fprintf(b, "quarantine_key %s %s %s\n", acct.Username, posixQuote(acct.EffectiveAuthorizedKeysPath()), fp)
 		return
 	} else if ok {
 		renderLockCommands(b, acct.Username)
@@ -615,12 +604,8 @@ func renderSpecContainCommands(b *strings.Builder, spec ActionSpec) {
 
 func renderSpecRollbackCommands(b *strings.Builder, spec ActionSpec) {
 	if acct, ok := spec.(AccountQuarantineSpec); ok && acct.Operation == AccountOpQuarantineSSHKey {
-		_, rawDigest, _ := ParseSSHKeySHA256Fingerprint(acct.SSHKeyFingerprint)
-		authPath := acct.EffectiveAuthorizedKeysPath()
-		bakPath := authPath + ".kyuu-quarantine-" + hex.EncodeToString(rawDigest[:8])
-		fmt.Fprintf(b, "if [ -f %s ]; then\n", posixQuote(bakPath))
-		fmt.Fprintf(b, "  /bin/mv -f %s %s\n", posixQuote(bakPath), posixQuote(authPath))
-		b.WriteString("fi\n")
+		fp, _, _ := ParseSSHKeySHA256Fingerprint(acct.SSHKeyFingerprint)
+		renderRestoreKeyCommands(b, acct.EffectiveAuthorizedKeysPath(), fp)
 		return
 	} else if ok {
 		renderUnlockCommands(b, acct.Username)

@@ -2,8 +2,8 @@ package containment
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"net/netip"
@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/Link2theWorld/kyuu/internal/cloudflare"
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -30,14 +32,16 @@ func openTestLedger(t *testing.T) (*security.Ledger, string) {
 	return l, path
 }
 
-func makeSSHKeyFixture(rawBlob string, comment string) (line string, openSSHFP string, hexFP string) {
-	blob := []byte(rawBlob)
-	b64Key := base64.StdEncoding.EncodeToString(blob)
-	sum := sha256.Sum256(blob)
-	openSSHFP = "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
-	hexFP = hex.EncodeToString(sum[:])
-	line = "ssh-ed25519 " + b64Key + " " + comment
-	return line, openSSHFP, hexFP
+// makeSSHKeyFixture returns the authorized_keys line of a key that depends only on name, and its fingerprints.
+func makeSSHKeyFixture(name string, comment string) (line string, openSSHFP string, hexFP string) {
+	seed := sha256.Sum256([]byte(name))
+	key, err := ssh.NewPublicKey(ed25519.NewKeyFromSeed(seed[:]).Public())
+	if err != nil {
+		panic(err)
+	}
+	sum := sha256.Sum256(key.Marshal())
+	line = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))) + " " + comment
+	return line, ssh.FingerprintSHA256(key), hex.EncodeToString(sum[:])
 }
 
 func TestForensicFreezeStrictlyBeforeContainment(t *testing.T) {
@@ -952,7 +956,7 @@ func TestDeterministicBundleRenderingAndMixedGuardFiltering(t *testing.T) {
 	if b1.ContainScriptSHA256 != b2.ContainScriptSHA256 || b1.RollbackScriptSHA256 != b2.RollbackScriptSHA256 {
 		t.Fatalf("RenderEmergencyBundle must be 100%% deterministic across invocations")
 	}
-	if !strings.Contains(b1.ContainScript, "KYUU_QUARANTINED:"+sshFP) ||
+	if !strings.Contains(b1.ContainScript, "\nquarantine_key ci_runner '/home/ci_runner/.ssh/authorized_keys' "+sshFP+"\n") ||
 		!strings.Contains(b1.RollbackScript, "'/usr/bin/docker' 'network' 'connect' 'backend' 'compromised-worker-9'") {
 		t.Fatalf("missing expected deterministic script lines:\nCONTAIN:\n%s\nROLLBACK:\n%s", b1.ContainScript, b1.RollbackScript)
 	}

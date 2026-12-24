@@ -5,13 +5,17 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/Link2theWorld/kyuu/internal/cloudflare"
 )
@@ -80,7 +84,6 @@ var defaultAllowedBinaries = map[string]bool{
 	"/usr/sbin/ip6tables-restore": true,
 	"/sbin/pfctl":             true,
 	BinDocker:                 true,
-	BinSSHKeygen:              true,
 }
 
 var forbiddenShellBinaries = map[string]bool{
@@ -369,44 +372,39 @@ func (d *LocalAccountDriver) RestoreAccount(_ context.Context, spec AccountQuara
 	return restoreAuthorizedKeyFile(spec.EffectiveAuthorizedKeysPath(), spec.SSHKeyFingerprint)
 }
 
-// quarantineAuthorizedKeyFile parses an OpenSSH authorized_keys file in pure Go (no shell/sed)
-// and comments out every key entry whose base64 public key blob hashes to the target SHA-256 fingerprint.
+const quarantineMarker = "# KYUU_QUARANTINED:"
+
+// quarantineAuthorizedKeyFile comments out every line of an authorized_keys file that holds the key with this
+// fingerprint. It leaves a file alone in which no other key would remain.
 func quarantineAuthorizedKeyFile(path, rawFingerprint string) (string, int, error) {
 	canonFP, targetDigest, err := ParseSSHKeySHA256Fingerprint(rawFingerprint)
 	if err != nil {
 		return "", 0, err
 	}
-	rawBytes, err := os.ReadFile(path)
-	if err != nil {
-		return "", 0, fmt.Errorf("containment: read authorized_keys %s: %w", path, err)
-	}
-	info, err := os.Stat(path)
-	mode := os.FileMode(0o600)
-	if err == nil {
-		mode = info.Mode().Perm()
-	}
-
-	marker := "# KYUU_QUARANTINED:" + canonFP + " "
-	lines := strings.Split(string(rawBytes), "\n")
 	matched := 0
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
+	err = editAuthorizedKeyFile(path, func(lines []string) error {
+		others := false
+		for i, line := range lines {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			if authorizedKeyMatchesDigest(trimmed, targetDigest) {
+				lines[i] = quarantineMarker + canonFP + " " + line
+				matched++
+			} else if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(trimmed)); err == nil {
+				others = true
+			}
 		}
-		if authorizedKeyMatchesDigest(trimmed, targetDigest) {
-			lines[i] = marker + line
-			matched++
+		if matched == 0 {
+			return fmt.Errorf("containment: SSH key %s not found in %s", canonFP, path)
 		}
-	}
-	if matched == 0 {
-		return "", 0, fmt.Errorf("containment: SSH key %s not found in %s", canonFP, path)
-	}
-
-	if err := atomicWriteFile(path, []byte(strings.Join(lines, "\n")), mode); err != nil {
-		return "", 0, err
-	}
-	return canonFP, matched, nil
+		if !others {
+			return fmt.Errorf("%w: %s holds no other key", errLeftToPerson, path)
+		}
+		return nil
+	})
+	return canonFP, matched, err
 }
 
 func restoreAuthorizedKeyFile(path, rawFingerprint string) error {
@@ -414,29 +412,68 @@ func restoreAuthorizedKeyFile(path, rawFingerprint string) error {
 	if err != nil {
 		return err
 	}
-	rawBytes, err := os.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("containment: read authorized_keys %s: %w", path, err)
-	}
-	info, err := os.Stat(path)
-	mode := os.FileMode(0o600)
-	if err == nil {
-		mode = info.Mode().Perm()
-	}
+	return editAuthorizedKeyFile(path, func(lines []string) error {
+		restored := false
+		for i, line := range lines {
+			if key, ok := strings.CutPrefix(line, quarantineMarker+canonFP+" "); ok {
+				lines[i], restored = key, true
+			}
+		}
+		if !restored {
+			return fmt.Errorf("containment: quarantined SSH key %s not found in %s", canonFP, path)
+		}
+		return nil
+	})
+}
 
-	marker := "# KYUU_QUARANTINED:" + canonFP + " "
-	lines := strings.Split(string(rawBytes), "\n")
-	restored := 0
-	for i, line := range lines {
-		if strings.HasPrefix(line, marker) {
-			lines[i] = strings.TrimPrefix(line, marker)
-			restored++
+// editAuthorizedKeyFile changes the lines of an authorized_keys file and keeps the file itself: sshd ignores a file,
+// and with it every key of the account, when its owner, mode or SELinux label is not what it expects.
+func editAuthorizedKeyFile(path string, edit func(lines []string) error) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("containment: %w", err)
+	}
+	// The account could link its file to one of root's.
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("containment: %s is not a regular file", path)
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return fmt.Errorf("containment: %w", err)
+	}
+	defer f.Close()
+	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
+		return fmt.Errorf("containment: %s was replaced meanwhile", path)
+	}
+	before, err := io.ReadAll(f)
+	if err != nil {
+		return fmt.Errorf("containment: %w", err)
+	}
+	lines := strings.Split(string(before), "\n")
+	if err := edit(lines); err != nil {
+		return err
+	}
+	write := func(content []byte) error {
+		if _, err := f.WriteAt(content, 0); err != nil {
+			return err
+		}
+		if err := f.Truncate(int64(len(content))); err != nil {
+			return err
+		}
+		return f.Sync()
+	}
+	after := []byte(strings.Join(lines, "\n"))
+	err = write(after)
+	if err == nil {
+		var got []byte
+		if got, err = os.ReadFile(path); err == nil && !bytes.Equal(got, after) {
+			err = errors.New("the file holds something else than what was written")
 		}
 	}
-	if restored == 0 {
-		return fmt.Errorf("containment: quarantined SSH key %s not found in %s", canonFP, path)
+	if err != nil {
+		return fmt.Errorf("containment: write %s: %w", path, errors.Join(err, write(before)))
 	}
-	return atomicWriteFile(path, []byte(strings.Join(lines, "\n")), mode)
+	return nil
 }
 
 func authorizedKeyMatchesDigest(line string, wantDigest [32]byte) bool {
@@ -469,41 +506,6 @@ func isKnownSSHKeyType(tok string) bool {
 	default:
 		return strings.HasPrefix(tok, "ssh-") || strings.HasPrefix(tok, "ecdsa-sha2-")
 	}
-}
-
-func atomicWriteFile(path string, content []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".kyuu-authkeys-*")
-	if err != nil {
-		return fmt.Errorf("containment: create temp file in %s: %w", dir, err)
-	}
-	tmpName := tmp.Name()
-	cleanup := func() { _ = os.Remove(tmpName) }
-
-	if _, err := tmp.Write(content); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return err
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		cleanup()
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		cleanup()
-		return err
-	}
-	return nil
 }
 
 // CloudflareEdgeAdapter bridges containment IP blocks with internal/cloudflare's WAFApprovalGate.

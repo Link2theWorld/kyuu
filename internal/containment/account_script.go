@@ -61,6 +61,60 @@ lock_account() {
 
 `
 
+// keyFunctions are the shell functions with which contain.sh and rollback.sh change an authorized_keys file.
+const keyFunctions = `put() {
+    dd if="$1" of="$2" conv=notrunc 2>/dev/null && truncate -s $(($(wc -c < "$1"))) "$2" && cmp -s "$1" "$2"
+}
+
+# write_keys puts the content of $2 into the authorized_keys file $1 and keeps the file itself: sshd ignores a file,
+# and with it every key of the account, when its owner, mode or SELinux label is not what it expects.
+write_keys() {
+    old=$(mktemp)
+    cat "$1" > "$old"
+    if put "$2" "$1"; then return 0; fi
+    echo "$1 could not be written. Its old content is in $old." >&2
+    put "$old" "$1"
+    return 1
+}
+
+`
+
+// quarantineFunction comments out one key. It uses accountFunctions and keyFunctions.
+const quarantineFunction = `quarantine_key() {
+    if [ ! -f "$2" ] || [ -L "$2" ]; then not_done "$2 is not a regular file"; return 0; fi
+    new=$(mktemp)
+    found='' others=''
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $(printf '%s\n' "$line" | ssh-keygen -lf - 2>/dev/null | awk '{ print $2 }') in
+            "$3") found=yes line="# KYUU_QUARANTINED:$3 $line" ;;
+            SHA256:*) others=yes ;;
+        esac
+        printf '%s\n' "$line"
+    done < "$2" > "$new"
+    if [ -z "$found" ]; then
+        not_done "$2 does not hold the key $3"
+    elif [ -z "$others" ] && ! another_admin "$1"; then
+        not_done "$1 has no other key, and nobody else can log in with a key and become root"
+    elif write_keys "$2" "$new"; then
+        echo "The key $3 no longer opens the account $1. rollback.sh puts it back."
+    else
+        status=1
+    fi
+    rm -f "$new"
+}
+
+`
+
+func renderRestoreKeyCommands(b *strings.Builder, path, fingerprint string) {
+	fmt.Fprintf(b, `if [ -f %[1]s ]; then
+    new=$(mktemp)
+    sed 's|^# KYUU_QUARANTINED:%[2]s ||' %[1]s > "$new"
+    write_keys %[1]s "$new"
+    rm -f "$new"
+fi
+`, posixQuote(path), fingerprint)
+}
+
 // renderLockCommands locks the account only when the person who runs the script names it.
 func renderLockCommands(b *strings.Builder, username string) {
 	fmt.Fprintf(b, `if [ "${1-}" = lock=%[1]s ]; then
