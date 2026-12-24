@@ -8,7 +8,9 @@
 #       wrangler secret put KYUU_WEBHOOK_HMAC_SECRET
 #   - Configure `KYUU_WEBHOOK_URL` pointing to your `kyuu serve` ingest endpoint.
 
-name = "kyuu-canary-callback"
+# The name is part of the address written into the decoys, so it does not say what it is.
+# A Worker deployed under another name keeps serving the decoys placed with its address.
+name = "sync-relay"
 main = "worker.js"
 compatibility_date = "2026-01-01"
 workers_dev = true

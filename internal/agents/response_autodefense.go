@@ -911,7 +911,7 @@ func normalizePathPrefix(raw string) string {
 		return ""
 	}
 	lower := strings.ToLower(trimmed)
-	for _, protected := range []string{"/_kyuu", "/canary", "/api/v1/traps/callback", "/healthz"} {
+	for _, protected := range []string{"/_kyuu", "/relay", "/canary", "/api/v1/traps/callback", "/healthz"} {
 		if lower == protected || strings.HasPrefix(lower, protected+"/") {
 			return ""
 		}

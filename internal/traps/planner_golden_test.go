@@ -22,7 +22,7 @@ import (
 // the code before bundles were split by host; since then only deploy.sh and rollback.sh have changed. It holds
 // decoy values, so only its SHA-256 is kept.
 func TestPlanBundleSingleHostGolden(t *testing.T) {
-	const wantSHA256 = "f54d92a1d619d6dd8a8a07cf0d302c44b3d2fdc478c0fb368437fcd35a59fe52"
+	const wantSHA256 = "8dc9f5c461904be09f4a4a5bb7e5d2324a26de9f1b13216fabe0d92fc4afd809"
 	outDir := filepath.Join(t.TempDir(), "bundle")
 	cryptotest.SetGlobalRandom(t, 20261209)
 	bundle, err := PlanBundle(context.Background(), PlanOptions{
