@@ -84,8 +84,8 @@ func TestFixes(t *testing.T) {
 				}
 				l := openLab(t)
 				t.Parallel()
-				_, release := lockOneOf("target", targetsAtOnce())
-				t.Cleanup(release)
+				_, r.release = lockOneOf("target", targetsAtOnce())
+				t.Cleanup(func() { r.release() })
 				r.try(l, sys)
 			})
 		}
@@ -99,11 +99,12 @@ func TestFixes(t *testing.T) {
 type run struct {
 	*testing.T
 	setup
-	h      *host
-	open   map[string]string // see host.reach
-	step   string
-	start  time.Time
-	result Result
+	h       *host
+	open    map[string]string // see host.reach
+	step    string
+	start   time.Time
+	result  Result
+	release func() // gives the place of the server back
 }
 
 func (r *run) at(step string) {
@@ -247,7 +248,9 @@ func (r *run) timeUp(plan core.RemediationPlan) {
 	left := r.h.root("systemctl show -P NextElapseUSecMonotonic " + timer + "; cut -d' ' -f1 /proc/uptime")
 	r.Logf("%s runs at %s", timer, strings.Join(strings.Fields(left), " "))
 	if r.patient {
+		r.release() // the server does nothing now, so another one may run
 		r.h.wait("the timer", (core.UndoAfterMinutes+2)*time.Minute, func() error { _, err := r.h.tryRoot("! ls /etc/systemd/system/kyuu-undo-*"); return err })
+		_, r.release = lockOneOf("target", targetsAtOnce())
 		return
 	}
 	r.h.root(fmt.Sprintf("systemctl daemon-reload; systemctl start %s.service; systemctl stop %s", strings.TrimSuffix(timer, ".timer"), timer))
