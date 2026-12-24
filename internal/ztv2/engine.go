@@ -361,14 +361,14 @@ func assessLawZT01(eval core.EvalContext, zt01Findings []core.Finding) core.Zero
 
 	if len(zt01Findings) == 0 {
 		score := 100
-		summary := "No static credentials detected on hosts or repositories (partial scope)"
+		summary := "No exposed passwords or keys found on hosts or in repositories (partial scope)"
 		switch {
 		case hasCloudIAMFacts:
 			summary = "No static secrets detected; cloud IAM keys <= 90 d with STS/OIDC enabled"
 		case hasADFacts && !hasHostOrRepoFacts:
 			summary = "No Active Directory static credential or Kerberos weaknesses detected"
 		case hasADFacts && hasHostOrRepoFacts:
-			summary = "No static credentials detected on hosts, repositories, or Active Directory (partial scope)"
+			summary = "No exposed passwords or keys found on hosts, in repositories or in Active Directory (partial scope)"
 		}
 		return zerotrust.WithPartialHosts(core.ZeroTrustLawAssessment{
 			ID:      core.LawZT01,

@@ -234,7 +234,7 @@ func assessZT01(eval core.EvalContext, zt01Findings []core.Finding) core.ZeroTru
 			Name:    name,
 			Status:  core.ZTPass,
 			Score:   &score,
-			Summary: "No static credentials detected on hosts or repositories",
+			Summary: "No exposed passwords or keys found on hosts or in repositories",
 		}, partial)
 	}
 
