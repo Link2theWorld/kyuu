@@ -56,6 +56,13 @@ func UnreadParts(facts []Fact) []UnreadPart {
 	return out
 }
 
+// Coverage says what the stored results of the last audit cover.
+type Coverage struct {
+	Audited       bool // an audit stored something
+	FailedSources []SourceFailure
+	Unread        []UnreadPart
+}
+
 // HostMetaUnreached says in the Data of a host.meta fact why an outside view saw nothing of the host. It is
 // absent when at least one port answered, open or closed.
 const HostMetaUnreached = "unreached"

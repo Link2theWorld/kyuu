@@ -281,6 +281,9 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	if _, err := st.ReplaceTargetsFacts(ctx, replacedFactTargets(round, allFacts), allFacts); err != nil {
 		return nil, err
 	}
+	if err := st.ReplaceFailedSources(ctx, round.failures()); err != nil {
+		return nil, err
+	}
 	loginHistoryDays, err := accumulateLoginHistory(ctx, st, allFacts, scanNow)
 	if err != nil {
 		return nil, err
