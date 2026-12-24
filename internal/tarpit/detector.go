@@ -27,7 +27,8 @@ const (
 
 const (
 	defaultDetectorWindow         = 5 * time.Minute
-	defaultDetectorMaxSources     = 4096
+	defaultDetectorMaxSources     = 65536
+	defaultDetectorMaxRequests    = 120_000 // some 60 MB
 	defaultDetectorMaxEventsPerIP = 64
 	defaultCrawlerRotationMin     = 3
 
@@ -104,6 +105,9 @@ type DetectorConfig struct {
 	MaxTrackedSources      int
 	MaxEventsPerSource     int
 	MaxLongEventsPerSource int
+	// MaxTrackedRequests bounds the requests kept for all sources together. The sources that have been quiet for the
+	// longest time are forgotten first.
+	MaxTrackedRequests int
 
 	// CrawlerRotationMin is the number of distinct claimed crawler identities from one source within
 	// WindowDuration that raises crawler_ua_rotation (default 3).
@@ -156,6 +160,7 @@ type sourceWindow struct {
 	sourceIP   string
 	events     []historicalProbe
 	longEvents []longHorizonProbe
+	seen       time.Time // by the clock of this machine: logs that are read one after the other each have their own time
 	lruElem    *list.Element
 }
 
@@ -176,6 +181,7 @@ type CadenceDetector struct {
 	cfg     DetectorConfig
 	lru     *list.List
 	sources map[string]*sourceWindow
+	kept    int // requests in the long windows of all sources
 	replay  *replayAggregator
 	crowd   *crowdDetector
 }
@@ -196,6 +202,9 @@ func NewCadenceDetector(cfg DetectorConfig) *CadenceDetector {
 	}
 	if cfg.MaxLongEventsPerSource <= 0 {
 		cfg.MaxLongEventsPerSource = defaultMaxLongEventsPerIP
+	}
+	if cfg.MaxTrackedRequests <= 0 {
+		cfg.MaxTrackedRequests = defaultDetectorMaxRequests
 	}
 	if cfg.CrawlerRotationMin <= 0 {
 		cfg.CrawlerRotationMin = defaultCrawlerRotationMin
@@ -240,6 +249,7 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 	src := normalizeDetectorSource(obs.SourceIP)
 
 	win := d.getOrCreateWindowLocked(core.ClientKey(src))
+	kept := len(win.longEvents)
 	cutoff := now.Add(-d.cfg.WindowDuration)
 	win.events = pruneOldProbes(win.events, cutoff)
 	longCutoff := now.Add(-d.cfg.LongWindowDuration)
@@ -324,6 +334,9 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 	if len(win.longEvents) > d.cfg.MaxLongEventsPerSource {
 		win.longEvents = win.longEvents[len(win.longEvents)-d.cfg.MaxLongEventsPerSource:]
 	}
+	d.kept += len(win.longEvents) - kept
+	win.seen = time.Now()
+	d.forgetLocked()
 
 	replayNetworks := 0
 	key := replayKey(normRoute, obs.DecoyToken)
@@ -385,18 +398,25 @@ func (d *CadenceDetector) getOrCreateWindowLocked(src string) *sourceWindow {
 		d.lru.MoveToFront(existing.lruElem)
 		return existing
 	}
-	if len(d.sources) >= d.cfg.MaxTrackedSources {
-		if tail := d.lru.Back(); tail != nil {
-			evicted := tail.Value.(*sourceWindow)
-			d.lru.Remove(tail)
-			delete(d.sources, evicted.sourceIP)
-		}
-	}
 	src = strings.Clone(src)
 	win := &sourceWindow{sourceIP: src}
 	win.lruElem = d.lru.PushFront(win)
 	d.sources[src] = win
 	return win
+}
+
+// forgetLocked drops sources that no window reaches back to, and the quietest ones over the limits.
+func (d *CadenceDetector) forgetLocked() {
+	for tail := d.lru.Back(); tail != d.lru.Front(); tail = d.lru.Back() {
+		win := tail.Value.(*sourceWindow)
+		if len(d.sources) <= d.cfg.MaxTrackedSources && d.kept <= d.cfg.MaxTrackedRequests &&
+			time.Since(win.seen) <= d.cfg.LongWindowDuration {
+			return
+		}
+		d.lru.Remove(tail)
+		delete(d.sources, win.sourceIP)
+		d.kept -= len(win.longEvents)
+	}
 }
 
 func normalizeDetectorSource(raw string) string {
