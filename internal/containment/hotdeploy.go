@@ -557,17 +557,14 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 			baseRes.Summary = "Cloudflare WAF gate is disabled; rule drafted only"
 			return baseRes, cloudflare.ErrWAFActionDisabled
 		}
-		applied, err = c.cfg.CloudflareGate.UpsertCustomRule(ctx, norm, guard, cloudflare.HumanApproval{
-			RequestID:  actionID,
-			ApproverID: c.cfg.WAFApproverID,
-			ApprovedAt: now,
-			Channel:    "auto_defense",
-			Note:       norm.Reason,
-		})
-		if err != nil {
+		if applied, err = c.writeOwnWAFRule(ctx, actionID, norm, expr, actor, now, exp); err != nil {
 			baseRes.Status = "failed"
 			baseRes.Error = err.Error()
 			baseRes.Summary = "Cloudflare WAF rule deployment failed"
+			if errors.Is(err, ErrWAFRuleUnconfirmed) {
+				baseRes.RollbackToken = actionID
+				baseRes.Summary = "Cloudflare did not confirm the WAF rule; it is looked up again"
+			}
 			return baseRes, err
 		}
 		if c.cfg.OnWAFApplied != nil {
@@ -632,6 +629,32 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 		return baseRes, storeErr
 	}
 	return baseRes, nil
+}
+
+// writeOwnWAFRule writes a rule of the automatic mode. The record comes first: when the answer is lost, the rule can be
+// live, and the record is what finds and removes it.
+func (c *HotDeployController) writeOwnWAFRule(ctx context.Context, id string, norm cloudflare.WAFRuleSpec, expr, actor string, now, expires time.Time) (cloudflare.WAFAppliedRule, error) {
+	approver := c.cfg.WAFApproverID
+	receipts := wafShownReceipts(norm, expr, c.wafZone(norm))
+	receipts["waf.request_id"], receipts["waf.rule_id"], receipts[receiptWAFWrite] = id, norm.RuleID, wafWriteSent
+	receipts["approval.approver"], receipts["approval.approved_at"] = approver, now.Format(time.RFC3339)
+	if err := c.notePreviousRule(ctx, norm, receipts); err != nil {
+		return cloudflare.WAFAppliedRule{}, err
+	}
+	if err := c.persistWAFRecord(ctx, id, norm, expr, core.EnforcementApplying, actor, now, &expires, receipts); err != nil {
+		return cloudflare.WAFAppliedRule{}, err
+	}
+	applied, err := c.writeWAFRule(ctx, norm, approver, "auto_defense", id, now)
+	if err == nil || c.cfg.Store == nil {
+		return applied, err
+	}
+	db := context.WithoutCancel(ctx)
+	sent, gerr := c.cfg.Store.GetEnforcementRecord(db, id)
+	if gerr != nil {
+		return applied, errors.Join(err, gerr)
+	}
+	applied, _, err = c.settleFailedWrite(db, sent, actor, err)
+	return applied, err
 }
 
 // DeployAntiARTEXReconTrapWAF deploys the Anti-ARTEX credential-bridge / OpenAPI recon trap WAF preset.
@@ -1113,6 +1136,9 @@ func (c *HotDeployController) openAction(ctx context.Context, key string, now ti
 // describeReused is the outcome of a request that an open action already covers.
 func describeReused(rec core.EnforcementRecord) (status, rollbackToken, summary string) {
 	what := rec.Kind + " " + rec.Subject
+	if rec.Status == core.EnforcementApplying {
+		return "failed", rec.ID, fmt.Sprintf("Not confirmed yet as %s (%s); it is looked up again", rec.ID, what)
+	}
 	if rec.Status != core.EnforcementActive {
 		return "queued_approval", "", fmt.Sprintf("Already waiting for approval as %s (%s)", rec.ID, what)
 	}

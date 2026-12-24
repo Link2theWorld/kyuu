@@ -446,21 +446,14 @@ func (c *HotDeployController) applyApprovedWAF(
 	if raw, err := json.Marshal(norm); err == nil {
 		sent.Candidate = string(raw)
 	}
-	local := norm.Backend != cloudflare.WAFBackendCloudflare
-	switch {
-	case norm.RuleID == "" && local:
+	if norm.RuleID == "" && norm.Backend != cloudflare.WAFBackendCloudflare {
 		// A fixed ID lets a later lookup find the snippet that belongs to this action.
 		norm.RuleID = "lwaf_" + core.ComputeFingerprint("local.waf.rule", norm.Backend, claim.ID)[:12]
-	case norm.RuleID != "" && !local && norm.Predicate.Behavior == nil:
-		live, found, err := c.cfg.CloudflareGate.FindRule(ctx, norm.ZoneID, shown["waf.phase"], func(r cloudflare.WAFLiveRule) bool { return r.RuleID == norm.RuleID })
-		if err != nil {
-			return c.releaseWAFClaim(db, claim, pending, err)
-		}
-		if !found {
-			return c.closeWAFClaim(db, claim, core.EnforcementRefused, LedgerEnforcementRefused, actor,
-				fmt.Errorf("%w: rule %s no longer exists", ErrWAFRuleRefused, norm.RuleID))
-		}
-		addPreviousReceipts(sent.Receipts, live.Expression, live.Action, live.Description, &live.Enabled, live.RateLimit)
+	}
+	if err := c.notePreviousRule(ctx, norm, sent.Receipts); errors.Is(err, ErrWAFRuleRefused) {
+		return c.closeWAFClaim(db, claim, core.EnforcementRefused, LedgerEnforcementRefused, actor, err)
+	} else if err != nil {
+		return c.releaseWAFClaim(db, claim, pending, err)
 	}
 	if norm.RuleID != "" {
 		sent.Receipts["waf.rule_id"] = norm.RuleID
@@ -478,36 +471,56 @@ func (c *HotDeployController) applyApprovedWAF(
 
 	applied, err := c.writeWAFRule(ctx, norm, approver, channel, claim.ID, now)
 	if err != nil {
-		var unconfirmed *cloudflare.WAFWriteError
-		if !errors.As(err, &unconfirmed) {
-			return c.closeWAFClaim(db, sent, core.EnforcementFailed, LedgerEnforcementFailed, actor, err)
-		}
-		live, found, lerr := c.lookupWAFRule(db, sent)
-		switch {
-		case lerr == nil && found:
-			applied = live
-		case lerr == nil && unconfirmed.Answered:
-			return c.closeWAFClaim(db, sent, core.EnforcementFailed, LedgerEnforcementFailed, actor, err)
-		default:
-			return c.keepUnconfirmed(db, sent, errors.Join(err, lerr))
+		var res WAFApprovalResult
+		if applied, res, err = c.settleFailedWrite(db, sent, actor, err); err != nil {
+			return res, err
 		}
 	}
 	rec, err := c.recordAppliedWAF(db, sent, applied)
 	return WAFApprovalResult{Record: rec}, err
 }
 
+// notePreviousRule adds the rule that norm changes to the receipts of the write. A rollback restores it.
+func (c *HotDeployController) notePreviousRule(ctx context.Context, norm cloudflare.WAFRuleSpec, receipts map[string]string) error {
+	if norm.RuleID == "" || norm.Backend != cloudflare.WAFBackendCloudflare || norm.Predicate.Behavior != nil {
+		return nil
+	}
+	live, found, err := c.cfg.CloudflareGate.FindRule(ctx, norm.ZoneID, receipts["waf.phase"], func(r cloudflare.WAFLiveRule) bool { return r.RuleID == norm.RuleID })
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("%w: rule %s no longer exists", ErrWAFRuleRefused, norm.RuleID)
+	}
+	addPreviousReceipts(receipts, live.Expression, live.Action, live.Description, &live.Enabled, live.RateLimit)
+	return nil
+}
+
 func (c *HotDeployController) writeWAFRule(ctx context.Context, norm cloudflare.WAFRuleSpec, approver, channel, actionID string, now time.Time) (cloudflare.WAFAppliedRule, error) {
 	if norm.Backend != cloudflare.WAFBackendCloudflare {
 		return c.cfg.LocalWAF.UpsertRule(ctx, norm, c.cfg.WAFGuard, approver)
 	}
-	applied, err := c.cfg.CloudflareGate.UpsertCustomRule(ctx, norm, c.cfg.WAFGuard, cloudflare.HumanApproval{
+	return c.cfg.CloudflareGate.UpsertCustomRule(ctx, norm, c.cfg.WAFGuard, cloudflare.HumanApproval{
 		RequestID: actionID, ApproverID: approver, ApprovedAt: now, Channel: channel, Note: norm.Reason,
 	})
-	if err == nil && applied.RuleID == actionID {
-		// The answer held no rule ID and the gate filled in the request ID, which cannot be used to delete the rule.
-		return applied, &cloudflare.WAFWriteError{Err: errors.New("cloudflare: the answer names no rule ID"), Answered: true}
+}
+
+// settleFailedWrite returns the rule of a failed write if it exists after all. Otherwise it closes the action, or
+// leaves it in applying while the rule can still appear.
+func (c *HotDeployController) settleFailedWrite(ctx context.Context, sent core.EnforcementRecord, actor string, cause error) (cloudflare.WAFAppliedRule, WAFApprovalResult, error) {
+	var unconfirmed *cloudflare.WAFWriteError
+	if errors.As(cause, &unconfirmed) {
+		live, found, lerr := c.lookupWAFRule(ctx, sent)
+		if lerr == nil && found {
+			return live, WAFApprovalResult{}, nil
+		}
+		if lerr != nil || !unconfirmed.Answered {
+			res, err := c.keepUnconfirmed(ctx, sent, errors.Join(cause, lerr))
+			return cloudflare.WAFAppliedRule{}, res, err
+		}
 	}
-	return applied, err
+	res, err := c.closeWAFClaim(ctx, sent, core.EnforcementFailed, LedgerEnforcementFailed, actor, cause)
+	return cloudflare.WAFAppliedRule{}, res, err
 }
 
 // keepUnconfirmed leaves the action in applying. ExpireDue, a second approval or a rollback looks the rule up again.

@@ -54,6 +54,9 @@ type wafZone struct {
 	rules      []map[string]any
 	denyDelete bool
 	omitID     bool
+	// lose drops the connection on a new rule, which goes to late instead of the zone.
+	lose bool
+	late map[string]any
 }
 
 func (z *wafZone) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -76,6 +79,10 @@ func (z *wafZone) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		body["id"] = "rule_1"
+		if z.lose {
+			z.late = body
+			panic(http.ErrAbortHandler)
+		}
 		z.rules = append(z.rules, body)
 		if z.omitID {
 			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{"id": "rs_1"}})
@@ -277,6 +284,42 @@ func TestApproveWAFRuleWithoutRuleIDInTheAnswer(t *testing.T) {
 	}
 	if _, err := h.ctrl.RollbackAction(context.Background(), id, "cli:operator", ""); err != nil || len(h.zone.live()) != 0 {
 		t.Fatalf("rollback: %v, %d live rules", err, len(h.zone.live()))
+	}
+}
+
+// The automatic mode wrote a rule and the answer was lost. The rule can still arrive, so the action stays on record
+// until the rules of the zone tell what became of it.
+func TestAutomaticRuleWithoutAnswerStaysOnRecord(t *testing.T) {
+	for _, arrives := range []bool{true, false} {
+		h := newApproveHarness(t, func(c *HotDeployConfig) { c.Mode, c.WAFApproverID = ModeAuto, "operator" })
+		h.zone.lose = true
+		res, err := h.ctrl.DeployWAFRule(context.Background(), WAFRuleDeployRequest{Spec: cloudflare.WAFRuleSpec{
+			Backend: cloudflare.WAFBackendCloudflare, Action: cloudflare.WAFActionBlock, TTL: 2 * time.Hour,
+			Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"198.51.100.77"}},
+		}})
+		if !errors.Is(err, ErrWAFRuleUnconfirmed) || res.Status != "failed" {
+			t.Fatalf("deploy: %+v %v", res, err)
+		}
+		if got := h.status(res.ActionID); got != core.EnforcementApplying {
+			t.Fatalf("the action is %s", got)
+		}
+		want := core.EnforcementFailed
+		if arrives {
+			h.zone.rules, want = append(h.zone.rules, h.zone.late), core.EnforcementActive
+		}
+		h.now = h.now.Add(wafSettleAfter)
+		if _, err := h.ctrl.ExpireWAFRules(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := h.status(res.ActionID); got != want {
+			t.Fatalf("arrives %t: the action is %s", arrives, got)
+		}
+		if !arrives {
+			continue
+		}
+		if _, err := h.ctrl.RollbackAction(context.Background(), res.ActionID, "cli:operator", ""); err != nil || len(h.zone.live()) != 0 {
+			t.Fatalf("rollback: %v, %d live rules", err, len(h.zone.live()))
+		}
 	}
 }
 
