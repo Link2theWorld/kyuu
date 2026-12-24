@@ -118,9 +118,9 @@ func TestFakeEnv_DefaultOutputHasOnlyHTTPValues(t *testing.T) {
 	wantPrefixes := []string{
 		"# Production backup environment configuration (",
 		"APP_ENV=production",
-		"INTERNAL_VAULT_ENDPOINT=" + testCallbackBase + "/canary/internal/" + issued.TokenID,
+		"INTERNAL_VAULT_ENDPOINT=" + testCallbackBase + CallbackPath("internal", issued.TokenID),
 		"INTERNAL_VAULT_API_KEY=",
-		"INTERNAL_BILLING_SYNC_URL=" + testCallbackBase + "/canary/internal/" + issued.TokenID + "/sync",
+		"INTERNAL_BILLING_SYNC_URL=" + testCallbackBase + CallbackPath("internal", issued.TokenID) + "/sync",
 	}
 	if len(lines) != len(wantPrefixes) {
 		t.Fatalf("default fake_env has %d lines, want %d:\n%s", len(lines), len(wantPrefixes), files[0].Content)
@@ -462,7 +462,7 @@ func TestProxySnippets_PerSourceRouteKeyAndNginxRewrite(t *testing.T) {
 	if trap.Metadata[paramListenerHost] != testListenerHost || trap.Metadata[paramPostgresPort] != "5432" || trap.Metadata[paramSMTPPort] != "587" {
 		t.Fatalf("listener metadata = %v", trap.Metadata)
 	}
-	callbackPath := "/canary/external/" + trap.TokenID
+	callbackPath := CallbackPath("external", trap.TokenID)
 
 	nginx := bundleFile(t, bundle, ".conf").Content
 	for _, want := range []string{

@@ -30,7 +30,7 @@ func TestServeAuditsRunOneAtATime(t *testing.T) {
 		began <- struct{}{}
 		return <-end
 	}}
-	a.state.First = dashboard.AuditRunning
+	a.state.First = true
 	a.start()
 	<-began
 	a.start()
@@ -39,36 +39,29 @@ func TestServeAuditsRunOneAtATime(t *testing.T) {
 	}
 	a.Request()
 	a.Request()
-	if got := a.State(); !got.Requested || got.First != dashboard.AuditRunning || !got.Last.IsZero() {
+	if got := a.State(); !got.Requested || !got.First || !got.Last.IsZero() {
 		t.Errorf("during the first audit: %+v", got)
 	}
 
-	// The first one fails. The one that was asked for meanwhile begins, and only that one.
+	// The one that was asked for meanwhile begins, and only that one.
 	end <- errors.New("a server did not answer")
-	a.finish(<-a.done)
+	<-a.done
+	a.finish()
 	<-began
 	first := a.State()
-	if !first.Requested || first.First != dashboard.AuditRunning || first.Last.IsZero() {
+	if !first.Requested || first.First || first.Last.IsZero() {
 		t.Errorf("after the first audit: %+v", first)
 	}
 	end <- nil
-	a.finish(<-a.done)
-	if got := a.State(); got.Requested || got.First != "" || !got.Last.After(first.Last) {
+	<-a.done
+	a.finish()
+	if got := a.State(); got.Requested || got.First || !got.Last.After(first.Last) {
 		t.Errorf("after the second audit: %+v", got)
 	}
 	select {
 	case <-began:
 		t.Error("two requests during one audit started two more")
 	case <-time.After(50 * time.Millisecond):
-	}
-
-	// A later failure is not a failed first audit.
-	a.Request()
-	<-began
-	end <- errors.New("a server did not answer")
-	a.finish(<-a.done)
-	if got := a.State(); got.Requested || got.First != "" {
-		t.Errorf("after a later failure: %+v", got)
 	}
 }
 

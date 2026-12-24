@@ -142,7 +142,7 @@ docker build -t kyuu:v0.7.1 .
  Credential    svc_live_tok_c06... (sha256:75b81a9ee6c82d1d)
 
    User-Agent: python-requests/2.31.0
-   Request: POST /canary/internal/tok_c064c017ae2a99eab8cc3722/sync
+   Request: POST /relay/internal/tok_c064c017ae2a99eab8cc3722/sync
 
  Isolate host · Block source · Rotate credentials · Review logins
 ```
@@ -247,7 +247,7 @@ Mission modes auto-escalate monotonically: `posture_defense` → `intrusion_hunt
 
 ```sh
 # Capture and cryptographically verify a chain-of-custody DFIR evidence bag
-./kyuu forensics capture ssh://ops@203.0.113.10:22 --ssh-key ~/.ssh/kyuu_ro_ed25519 --known-hosts ~/.ssh/known_hosts
+./kyuu forensics capture ssh://ops@203.0.113.10:22 --ssh-key ~/.ssh/id_ed25519 --known-hosts ~/.ssh/known_hosts
 ./kyuu forensics verify ./evidence/host-01.kyuu-evidence.tar.gz
 ```
 
@@ -336,7 +336,7 @@ ZT-02 also reads a few settings of self-hosted AI services from container enviro
 A network probe alone (`kyuu defend <ip>` without host access) assesses ZT-02 only; ZT-01 and ZT-06 need a host inspection, and ZT-06 also needs a container inventory.
 
 ### 5. Two-tier canary traps & isolated AI tarpit
-- **Internal decoys (`trap.fake_env`, `trap.fake_ops_doc`, `trap.aws_canary`):** Trigger strictly on active use (never on backup/AV file reads) to emit an immediate `INTRUSION` alert with a 5-line Attacker Intel Brief and response checklist. Values can be HTTP callbacks, an OpenAI-style key, an LLM gateway master key, a Postgres `DATABASE_URL`, or SMTP credentials. Defanged URLs (`hxxps[://]...`) prevent chat link-preview bots from false triggering.
+- **Internal decoys (`trap.fake_env`, `trap.fake_ops_doc`, and from Go `trap.aws_canary`):** Trigger strictly on active use (never on backup/AV file reads) to emit an immediate `INTRUSION` alert with a 5-line Attacker Intel Brief and response checklist. Values can be HTTP callbacks, an OpenAI-style key, an LLM gateway master key, a Postgres `DATABASE_URL`, or SMTP credentials. Defanged URLs (`hxxps[://]...`) prevent chat link-preview bots from false triggering.
 - **External decoys (`trap.proxy_route`):** Public Caddy/Nginx/Traefik decoy paths (default `/.env`, `/.env.production`, `/proc/self/environ`, `/config.yaml`, `/.aws/credentials`, `/backup/`; set with `traps.proxy_routes`) never page on-call; they aggregate into a daily `RECON` digest by ASN and 7-day delta.
 - **Callback ingestion:** Cloudflare Worker (`workers/cloudflare-canary/worker.js` with HMAC-SHA256 signing), self-hosted Thinkst Canarytokens, direct `kyuu serve` listener, or Postgres / SMTP protocol listener.
 - **Protocol listener (`protocol_listener`):** `kyuu serve --postgres <addr> --smtp <addr>` answers Postgres and SMTP logins for decoy `DATABASE_URL` and `SMTP_*` values. Postgres logins get errors and never data; SMTP accepts only decoy logins and discards every message without relaying. The listener makes no outbound connections and caps connections, bytes per day, and session length. Exposing the decoy ports is up to you. Decoys point at ports 5432 and 587 (`traps.protocol_listener.postgres_port`, `smtp_port`); to listen on 587 as a non-root user, grant `CAP_NET_BIND_SERVICE` (systemd `AmbientCapabilities=CAP_NET_BIND_SERVICE`) or forward 587 to a higher port. A decoy login raises `INTRUSION` and reaches direct blocking; other logins are recon. `kyuu trap listen` answers the same logins in a separate process and only alerts.
@@ -349,7 +349,7 @@ A network probe alone (`kyuu defend <ip>` without host access) assesses ZT-02 on
 - **Strictly no hack-back:** KYUU decoys, direct blocking, and the tarpit only deceive, record, and drop or challenge traffic on the operator's own hosts and edge. The codebase contains zero counter-scanning and zero offensive payloads, and opens no connection to source addresses.
 
 ### 6. Pre-merge CI gate, ChatOps & Web Dashboard
-- **CI Gate (`kyuu ci` / GitHub Action):** Blocks newly introduced plaintext secrets, KEV/high dependency CVEs, and privileged/`docker.sock` containers in Dockerfile, Compose, and Kubernetes manifests. Emits **SARIF v2.1.0** for GitHub Code Scanning and **CycloneDX 1.5 SBOMs**. Ready-made [action.yml](action.yml), [.github/workflows/kyuu-ci.yml](.github/workflows/kyuu-ci.yml), and [ci/gitlab-ci.kyuu.yml](ci/gitlab-ci.kyuu.yml).
+- **CI Gate (`kyuu ci` / GitHub Action):** Blocks newly introduced plaintext secrets, KEV/high dependency CVEs, and privileged/`docker.sock` containers in Dockerfile, Compose, and Kubernetes manifests. Emits **SARIF v2.1.0** for GitHub Code Scanning and **CycloneDX 1.5 SBOMs**. Ready-made [action.yml](action.yml), [.github/workflows/kyuu-ci.yml](.github/workflows/kyuu-ci.yml), and [ci/gitlab-ci.kyuu.yml](ci/gitlab-ci.kyuu.yml). The gate fails on a path that it cannot read.
 - **ChatOps (`kyuu chatops`):** Outbound-only Slack Socket Mode and Discord Gateway bots with HMAC-SHA256 / Ed25519 signature verification, approver allowlists, one-click Linear/GitHub ticketing, and optional expiring Cloudflare Managed Challenge approvals.
 - **Web console (`kyuu serve --dashboard`):** Overview, intrusions, alerts, assets, and protection. Read-only by default (`GET`/`HEAD` only, strict CSP, `X-Frame-Options: DENY`, loopback-only unless Vault bearer token is set).
 - **Levels (`/levels`):** Five short levels for people without a background in security, then the first fix on their own server. The console opens before any server is connected.
@@ -598,7 +598,7 @@ Prints a finding and how to fix it. The ID is at the end of its line. `./kyuu sh
 ./kyuu serve --dashboard
 ```
 
-Serves the console at <http://127.0.0.1:8787>. KYUU audits at start and then every 15 minutes (`--interval`). With `--dashboard-interactive`, "Check again" on the page starts an audit. Ctrl+C stops it. A scheduled audit that cannot collect a source logs `KYUU serve · source failed · <source> · <error>` and the service keeps running. `kyuu serve --once` exits `1` after such a cycle.
+Serves the console at <http://127.0.0.1:8787>. KYUU audits at start and then every 15 minutes (`--interval`). With `--dashboard-interactive`, "Check again" on the page starts an audit. Ctrl+C stops it. A scheduled audit that cannot collect a source logs `KYUU serve · source failed · <source> · <error>` and the service keeps running. The overview page names the source and the reason. `kyuu serve --once` exits `1` after such a cycle.
 
 If KYUU runs on another machine, run this on your computer first, with the account and address of that machine:
 
@@ -610,16 +610,20 @@ ssh -L 8787:127.0.0.1:8787 root@203.0.113.20
 
 ```sh
 # Plan and self-test two-tier canary bundle
-./kyuu trap plan --callback-mode cloudflare_worker --callback-url "https://kyuu-canary.example.workers.dev" --output-dir ./trap-bundles/latest
-./kyuu trap test --callback-url "https://kyuu-canary.example.workers.dev"
+./kyuu trap plan --callback-mode cloudflare_worker --callback-url "https://sync-relay.example.workers.dev" --output-dir ./trap-bundles/latest
+./kyuu trap test
 
 # Continuous delta audits, canary ingestion, Web Dashboard, and ChatOps
 ./kyuu serve --listen 127.0.0.1:8787 --interval 15m --dashboard --chatops
 ```
 
+`--callback-url` is the public address of the Worker that the printed command deploys. Without it, the decoys call `kyuu serve` itself at `serve.canary_callback_url`; with neither, no decoys are planned. The address is written into the decoys, so choose a name that does not say what it is.
+
 When the decoys span several hosts, each host gets its own `./trap-bundles/latest/<target-id>/` with its `deploy.sh`, `rollback.sh`, `diff.patch`, and `files/`; `manifest.json` stays at the top level.
 
 Windows hosts get `deploy.ps1` and `rollback.ps1` (Windows PowerShell 5.1) in place of `deploy.sh` and `rollback.sh`.
+
+`kyuu trap test` prints `Not tested` and exits `1` for a callback address that it did not contact. `--callback-url` gives the address to contact.
 
 </details>
 
@@ -694,6 +698,10 @@ kyuu version | kyuu help [topic]
 
 `kyuu audit` exits `0` on success, `1` on an operational error, and `2` on a usage error. When an SSH target, an AD domain, or another configured source cannot be collected, the audit still stores and notifies the findings from the other sources, prints `Source failed · <source> · <error>`, leaves the status of findings that depend on the failed source unchanged, and exits `1`. Configuration, Vault, store, and ledger errors stop the audit.
 
+`kyuu defend`, `egress`, `trap plan`, `wake`, `forensics capture`, `ad check`, `intel`, and `ci` also finish what they can, name each source that they could not read, and exit `1`. `kyuu show`, `ask`, and `tui --snapshot` answer from the last audit and exit `1` when it missed a source or when there is none. Under `--json`, the result goes to stdout and a `partial_failure` error that names the sources goes to stderr. A JSONL export of an audit that did not read everything ends with a record of `failed_sources` and `unread`.
+
+`Not read · <target> · <part>` names a part of a host that was not read, such as a file that needs root. It does not change the exit code.
+
 </details>
 
 <details>
@@ -703,7 +711,7 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 
 | Section | Version | Key fields |
 |---|---|---|
-| `targets` | v0.1 | `id`, `type` (`ssh` / `local` / `fixture`), `host`, `public_ip`, `ssh_user`, `ssh_port`, `private_key_vault_ref` (default `ssh_private_key`), `known_hosts_path`, `platform` (`linux` / `windows`; empty: detected from the SSH server banner), `enforce_ssh_user` (default `kyuu-enforce`), `enforce_key_vault_ref`, `docker_proxy_url`, `repo_paths`, `compose_paths`, `proxy_config_paths` |
+| `targets` | v0.1 | `id`, `type` (`ssh` / `local` / `fixture`), `host`, `public_ip`, `ssh_user`, `ssh_port`, `private_key_vault_ref` (default `ssh_private_key`), `known_hosts_path`, `platform` (`linux` / `windows`; empty: detected from the SSH server banner), `enforce_ssh_user` (default `kyuu-enforce`), `enforce_key_vault_ref`, `docker_proxy_url`, `repo_paths`, `compose_paths`, `proxy_config_paths` (paths on the KYUU host; `compose_paths` of an `ssh` target: on the server, for its fix commands) |
 | `trust` | v0.1 | `github_users`, `trusted_ssh_key_fingerprints`, `trusted_ssh_public_keys` |
 | `external_view` | v0.1 | `mode` (`none` / `shodan_internetdb` / `external_probe` / `both`), `probe_endpoint`, `probe_auth_vault_ref` |
 | `llm` | v0.1 | `provider` (`none` / `auto` / `anthropic` / `openai` / `gemini` / `deepseek` / `openai_compatible` / `vllm` / `ollama` / `claude-code` / `codex` / `antigravity`), `base_url`, `model`, `api_key_vault_ref`, `no_llm`, `daily_token_budget`, `monthly_token_budget` |

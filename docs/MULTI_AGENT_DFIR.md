@@ -137,7 +137,7 @@ Missions start in `--mode posture` (`posture_defense`) by default and auto-escal
 | `forensics.kernel_thread_name_on_program` | `HIGH` | `T1036.004` | Programs that present a kernel thread name such as `[kworker/...]`. |
 | `forensics.model_api_connection` | `LOW`–`HIGH` | `T1071.001` | Connections to hosted model APIs from processes that are not a known AI workload. |
 
-`kyuu forensics capture` lists script files in web roots, probe files, tunnel tools and database log settings. File content is reduced to a SHA-256 and marker names. Checks that did not run are shown as `Not assessed`. The scan adds up to 60 seconds.
+`kyuu forensics capture` lists script files in web roots, probe files, tunnel tools and database log settings. File content is reduced to a SHA-256 and marker names. Checks that did not run are shown as `Not assessed`, and parts of the host that could not be read as `Not read`. A capture without host data seals nothing and exits `1`. It needs a login with a shell: the `kyuu-ro` login that `kyuu init` sets up runs only the audit collector. The scan adds up to 60 seconds.
 
 Declare tunnel tools in use by program path in `egress.approved_persistent_processes`, and model API endpoints in `egress.approved_endpoints`.
 

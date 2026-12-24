@@ -47,6 +47,10 @@ type longHorizonProbe struct {
 	isAuthPost         bool
 	isCredBridgePath   bool
 	credBridgeKey      string
+	ordinary           bool // asked for without anybody guessing the name, see lookedForEverywhere and partOfPage
+	fromPage           bool // an error answer to a request of a page that the source was shown
+	crawler            bool // GET or HEAD in the name of a crawler
+	signIn             signInResult
 	field              fieldProbe
 }
 
@@ -276,7 +280,8 @@ func pruneOldLongProbes(events []longHorizonProbe, cutoff time.Time) []longHoriz
 
 // evaluateLongHorizonBehavior evaluates all 9 UA-agnostic low-and-slow behavioral signals
 // over the bounded 2-hour per-source window, returning additive (agentScore, scannerScore) and signals.
-func evaluateLongHorizonBehavior(longEvents []longHorizonProbe) (agentDelta, scannerDelta int, outSignals []string) {
+// On the log of a real site (productionLogs) ordinary clients cause many errors, see ordinary.go.
+func evaluateLongHorizonBehavior(longEvents []longHorizonProbe, productionLogs bool) (agentDelta, scannerDelta int, outSignals []string) {
 	if len(longEvents) == 0 {
 		return 0, 0, nil
 	}
@@ -292,12 +297,14 @@ func evaluateLongHorizonBehavior(longEvents []longHorizonProbe) (agentDelta, sca
 	ctByRouteErrors := make(map[string]map[string]bool)
 	ctErrorCountByRoute := make(map[string]int)
 	credBridgeKeys := make(map[string]bool)
+	publishedKeys := 0 // of credBridgeKeys, names that sites also publish
 
 	var (
 		hasProxyBypass    bool
 		hasJWTAlgNone     bool
 		captchaHits       int
 		authPosts         int
+		authRejects       int
 		captchaFirst      time.Time
 		captchaLast       time.Time
 		interleavedCA     bool
@@ -379,6 +386,9 @@ func evaluateLongHorizonBehavior(longEvents []longHorizonProbe) (agentDelta, sca
 		}
 		if ev.isAuthPost {
 			authPosts++
+			if isRejectedStatus(ev.statusReturned) {
+				authRejects++
+			}
 			if sawCaptcha {
 				sawAuthAfterC = true
 			}
@@ -387,7 +397,11 @@ func evaluateLongHorizonBehavior(longEvents []longHorizonProbe) (agentDelta, sca
 			interleavedCA = true
 		}
 
-		if ev.isCredBridgePath && ev.credBridgeKey != "" {
+		if published := productionLogs && publishedBridgeKeys[ev.credBridgeKey]; ev.isCredBridgePath && ev.credBridgeKey != "" &&
+			(!published || isRejectedStatus(ev.statusReturned)) {
+			if published && !credBridgeKeys[ev.credBridgeKey] {
+				publishedKeys++
+			}
 			credBridgeKeys[ev.credBridgeKey] = true
 			credBridgeCount++
 			if credBridgeFirst.IsZero() || ev.ts.Before(credBridgeFirst) {
@@ -418,7 +432,13 @@ func evaluateLongHorizonBehavior(longEvents []longHorizonProbe) (agentDelta, sca
 				errRouteCount = withForbidden
 			}
 		}
-		if !hasAnyKnownStatus {
+		if productionLogs {
+			if rps <= lowAndSlowMaxRPS && isSiteSweep(longEvents) {
+				sigs["low_and_slow_enum"] = true
+				agentDelta += 45
+				scannerDelta += 35
+			}
+		} else if !hasAnyKnownStatus {
 			// Tarpit observations prior to status recording: every route hitting the tarpit is already a decoy.
 			if span >= 60*time.Second && len(distinctAllRoutes) >= 15 && rps <= lowAndSlowMaxRPS {
 				sigs["low_and_slow_enum"] = true
@@ -433,17 +453,18 @@ func evaluateLongHorizonBehavior(longEvents []longHorizonProbe) (agentDelta, sca
 	}
 
 	// 2. http_method_matrix_probe: >= 4 distinct HTTP methods (or WS upgrade) on the same route.
+	methodSweep := false
 	for _, mset := range methodsByRoute {
-		if len(mset) >= methodMatrixMinMethods {
-			sigs["http_method_matrix_probe"] = true
-			agentDelta += 35
-			scannerDelta += 35
-			break
-		}
+		methodSweep = methodSweep || len(mset) >= methodMatrixMinMethods
+	}
+	if methodSweep && (!productionLogs || isSiteMethodSweep(longEvents)) {
+		sigs["http_method_matrix_probe"] = true
+		agentDelta += 35
+		scannerDelta += 35
 	}
 
 	// 3. vhost_header_enumeration: >= 4 distinct Host headers from the same IP.
-	if len(distinctHosts) >= vhostEnumMinHosts {
+	if len(distinctHosts) >= vhostEnumMinHosts && (!productionLogs || isSiteHostSweep(longEvents)) {
 		sigs["vhost_header_enumeration"] = true
 		agentDelta += 35
 		scannerDelta += 35
@@ -475,6 +496,9 @@ func evaluateLongHorizonBehavior(longEvents []longHorizonProbe) (agentDelta, sca
 
 	// 7. captcha_ocr_burst: >= 3 /captcha GETs interleaved with >= 2 auth POSTs in a tight burst (<= 15m, or >= 5 hits).
 	captchaSpan := captchaLast.Sub(captchaFirst)
+	if productionLogs && len(sigs) == 0 && (captchaHits < captchaSiteMinHits || authRejects < captchaSiteMinRejects) {
+		captchaHits = 0
+	}
 	if captchaHits >= captchaBurstMinCaptchaHits && authPosts >= captchaBurstMinAuthPosts &&
 		(interleavedCA || sawAuthAfterC) && (captchaSpan <= 15*time.Minute || captchaHits >= 5) {
 		sigs["captcha_ocr_burst"] = true
@@ -485,7 +509,8 @@ func evaluateLongHorizonBehavior(longEvents []longHorizonProbe) (agentDelta, sca
 	// 8. credential_bridge_path_hunt: >= 3 distinct credential/backup/spec bridge paths.
 	// High-rate wordlist sweeps (> 4 rps or < 30s burst) stay scanner-weighted, while methodical
 	// slow credential/spec hunting (<= 4 rps across >= 30s of bridge probes) elevates AgentScore cleanly.
-	if len(credBridgeKeys) >= credBridgeMinDistinctPaths {
+	if len(credBridgeKeys) >= credBridgeMinDistinctPaths &&
+		(publishedKeys < len(credBridgeKeys) || publishedKeys >= bridgeSiteMinPublished) {
 		sigs["credential_bridge_path_hunt"] = true
 		bridgeSpan := credBridgeLast.Sub(credBridgeFirst)
 		slowBridge := bridgeSpan >= 30*time.Second && (float64(credBridgeCount)/bridgeSpan.Seconds()) <= lowAndSlowMaxRPS
@@ -503,7 +528,7 @@ func evaluateLongHorizonBehavior(longEvents []longHorizonProbe) (agentDelta, sca
 	}
 
 	// 9. adaptive_backoff_cadence: methodical rate step-down after 429/503 followed by steady low-rate resumption.
-	if detectAdaptiveBackoff(longEvents) {
+	if detectAdaptiveBackoff(longEvents) && (!productionLogs || probesAfterBackoff(longEvents)) {
 		sigs["adaptive_backoff_cadence"] = true
 		agentDelta += 45
 		scannerDelta += 25

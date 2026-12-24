@@ -121,7 +121,7 @@ func TestHomeBeforeTheFirstAuditEnds(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	first := func(state string) dashboard.Audits { return &stubAudits{state: dashboard.AuditState{First: state}} }
+	first := &stubAudits{state: dashboard.AuditState{First: true}}
 	for _, tc := range []struct {
 		name            string
 		store           *store.Store
@@ -131,11 +131,10 @@ func TestHomeBeforeTheFirstAuditEnds(t *testing.T) {
 		scored          bool
 	}{
 		{name: "nothing audits", store: openEmptyStore(t), want: dashboard.AuditNone},
-		{name: "running", store: openEmptyStore(t), audits: first(dashboard.AuditRunning), want: dashboard.AuditRunning},
-		{name: "an earlier run found nothing", store: clean, audits: first(dashboard.AuditRunning), want: dashboard.AuditRunning, servers: 1, scored: true},
-		{name: "one server missed", store: clean, audits: first(dashboard.AuditFailed), want: dashboard.AuditFailed, servers: 1, scored: true},
-		{name: "no problems found", store: clean, audits: first(""), servers: 1, scored: true},
-		{name: "findings from an earlier run", store: full, audits: first(dashboard.AuditRunning), alerts: 7, scored: true},
+		{name: "running", store: openEmptyStore(t), audits: first, want: dashboard.AuditRunning},
+		{name: "running after one that found nothing", store: clean, audits: first, want: dashboard.AuditRunning},
+		{name: "no problems found", store: clean, audits: &stubAudits{}, servers: 1, scored: true},
+		{name: "findings from an earlier run", store: full, audits: first, alerts: 7, scored: true},
 	} {
 		home := getHome(t, dashboard.Config{Store: tc.store, Now: func() time.Time { return fixedNow }, Audits: tc.audits})
 		if home.Audit != tc.want || len(home.Servers) != tc.servers || len(home.Alerts) != tc.alerts || (home.Score != nil) != tc.scored {

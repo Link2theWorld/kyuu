@@ -279,7 +279,11 @@ func TestRunAuditKeepsFindingsOfFailedTarget(t *testing.T) {
 	}
 
 	// Round 2: host-02 cannot be collected; host-01 is collected and now clean.
-	cfg.Targets[0].FixturePath = t.TempDir()
+	clean := t.TempDir()
+	if err := os.WriteFile(filepath.Join(clean, "host_snapshot.json"), []byte(`{"os":{"id":"ubuntu"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Targets[0].FixturePath = clean
 	cfg.Targets[1].FixturePath = filepath.Join(t.TempDir(), "missing")
 	savePartialAuditConfig(t, cfgPath, &cfg)
 	rep2, err := RunAudit(context.Background(), g, AuditOptions{NoNotify: true, Quiet: true})

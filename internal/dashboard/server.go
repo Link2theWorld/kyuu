@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -39,6 +40,9 @@ type Config struct {
 	Console                   ConsoleController
 	Chat                      ChatController
 	Audits                    Audits // nil when this process has nothing to audit
+	// Coverage says what the last audit read. The default is that of Store, which does not know the servers
+	// in kyuu.yaml that were never audited.
+	Coverage func(context.Context) (core.Coverage, error)
 	// Command returns a KYUU command for the config file of this process, ready to paste into a shell.
 	Command func(args ...string) string
 }
@@ -74,6 +78,9 @@ func NewServer(cfg Config) (*Server, error) {
 	locale := strings.TrimSpace(cfg.Locale)
 	if locale == "" {
 		locale = string(i18n.LocaleEN)
+	}
+	if cfg.Coverage == nil {
+		cfg.Coverage = cfg.Store.Coverage
 	}
 
 	s := &Server{

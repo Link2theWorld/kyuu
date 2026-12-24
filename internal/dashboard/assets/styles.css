@@ -179,6 +179,7 @@ svg { display: block; flex: none; }
 .pill.work { background: var(--accent-soft); color: var(--on-accent-soft); }
 .pill.good { background: var(--good-soft); color: var(--on-good-soft); }
 .dot { width: 9px; height: 9px; border-radius: 99px; background: var(--later); flex: none; }
+.dot.miss { background: none; box-shadow: inset 0 0 0 2px var(--later); }
 .dot.now { background: var(--now); } .dot.soon { background: var(--soon); } .dot.probe { background: var(--probe); } .dot.intr { background: var(--intr); } .dot.good { background: var(--good); } .dot.work { background: var(--accent); }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 46px; padding: 8px 26px; border-radius: 99px; background: var(--button); color: var(--on-button); font-size: 16px; font-weight: 600; }
 .btn:hover { opacity: .9; }
@@ -335,6 +336,7 @@ a.tile:hover { background: var(--inset); }
 
 .empty { display: grid; justify-items: center; gap: 12px; padding: 44px 0; font-size: 17px; font-weight: 600; }
 .empty svg { color: var(--good); }
+.score .empty svg { color: var(--muted); }
 
 .tip { position: fixed; z-index: 50; padding: 8px 12px; border-radius: 12px; background: var(--button); color: var(--on-button); font-size: 13px; line-height: 1.4; pointer-events: none; white-space: pre-line; }
 
@@ -345,6 +347,8 @@ a.tile:hover { background: var(--inset); }
 .facts a, .more-link { font-weight: 600; color: var(--accent); }
 .more-link { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; margin-top: 10px; }
 .more-link[href="/levels"] { display: none; }
+.gaps { display: flex; align-items: center; gap: 4px; padding: 0 6px; font-size: 13px; color: var(--muted); }
+.gaps:hover { color: var(--ink); }
 .notice { display: flex; align-items: center; gap: 12px; }
 .notice svg { color: var(--good); }
 .hint { margin-top: 14px; }

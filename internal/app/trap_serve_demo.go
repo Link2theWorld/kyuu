@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -130,6 +131,10 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 	if err != nil {
 		return nil, err
 	}
+	cbURL := cmp.Or(strings.TrimSpace(opts.CallbackURL), strings.TrimSpace(cfg.Serve.CanaryCallbackURL))
+	if cbURL == "" {
+		return nil, errNoCallbackAddress
+	}
 
 	st, err := store.Open(cfg.Storage.DBPath)
 	if err != nil {
@@ -191,42 +196,24 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 		}
 	}
 
+	// Without --callback-url the decoys call kyuu serve itself, at serve.canary_callback_url.
+	own := strings.TrimSpace(opts.CallbackURL) == ""
 	mode := traps.CallbackMode(strings.ToLower(strings.TrimSpace(opts.CallbackMode)))
-	if mode == "" {
+	switch {
+	case mode == "" && own:
+		mode = traps.CallbackModeDirectServe
+	case mode == "":
 		mode = traps.CallbackModeCloudflareWorker
-	}
-	if !mode.Valid() {
+	case !mode.Valid():
 		return nil, fmt.Errorf("app: unsupported --callback-mode %q (want cloudflare_worker, thinkst_canarytokens, direct_serve, or protocol_listener)", opts.CallbackMode)
-	}
-
-	cbURL := strings.TrimSpace(opts.CallbackURL)
-	if cbURL == "" {
-		cbURL = strings.TrimSpace(cfg.Serve.CanaryCallbackURL)
-	}
-	if cbURL == "" {
-		switch mode {
-		case traps.CallbackModeDirectServe, traps.CallbackModeProtocolListener:
-			addr := strings.TrimSpace(cfg.Serve.ListenAddr)
-			if addr == "" {
-				addr = "127.0.0.1:8787"
-			}
-			cbURL = "http://" + addr
-		case traps.CallbackModeThinkstCanarytokens:
-			cbURL = "https://canarytokens.example.internal"
-		default:
-			cbURL = "https://kyuu-canary.workers.dev"
-		}
-	}
-
-	kyuuWebhookURL := strings.TrimSpace(cfg.Serve.CanaryCallbackURL)
-	if kyuuWebhookURL == "" {
-		kyuuWebhookURL = "https://kyuu.example.internal/_kyuu/webhook"
+	case mode == traps.CallbackModeCloudflareWorker && own:
+		return nil, errors.New("app: --callback-mode cloudflare_worker needs --callback-url, the address of the Worker")
 	}
 
 	cbPlan, err := traps.BuildCallbackEndpoint(traps.CallbackEndpointConfig{
 		Mode:              mode,
 		PublicCallbackURL: cbURL,
-		KyuuWebhookURL:    kyuuWebhookURL,
+		KyuuWebhookURL:    workerWebhookURL(cfg.Serve.CanaryCallbackURL),
 	})
 	if err != nil {
 		return nil, err
@@ -292,6 +279,12 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 		for _, cmd := range cbPlan.DeployCommands {
 			_, _ = fmt.Fprintf(out, "   %s\n", cmd)
 		}
+		if strings.TrimSpace(cfg.Serve.CanaryCallbackURL) == "" {
+			_, _ = fmt.Fprintf(out, "   %s stands for the public address of kyuu serve.\n", exampleServeHost)
+		}
+	}
+	if word := traps.Telltale(cbPlan.CallbackURL); word != "" {
+		_, _ = fmt.Fprintf(out, " The address contains %q · an intruder who reads a decoy sees it\n", word)
 	}
 
 	if len(bundle.Hosts) == 0 {
@@ -310,6 +303,23 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 		Candidates:    candidates,
 		FailedSources: cov.FailedSources,
 	}, incomplete
+}
+
+var errNoCallbackAddress = errors.New("app: decoys need an address that receives their requests: set --callback-url or serve.canary_callback_url")
+
+const exampleServeHost = "kyuu.example.com"
+
+// workerWebhookURL is where the Cloudflare Worker sends what it receives. An address of kyuu serve without a
+// path gets the one of the callbacks: the dashboard answers every other path.
+func workerWebhookURL(serveURL string) string {
+	u, err := url.Parse(cmp.Or(strings.TrimSpace(serveURL), "https://"+exampleServeHost))
+	if err != nil {
+		return serveURL
+	}
+	if strings.Trim(u.Path, "/") == "" {
+		u.Path = "/api/v1/traps/callback"
+	}
+	return u.String()
 }
 
 func printTrapPlacement(out io.Writer, n int, t core.IssuedTrap) {
@@ -577,7 +587,7 @@ func rewriteTrapCallbackBase(existingURL, newBase string, trap core.IssuedTrap) 
 	if err != nil || (nb.Scheme != "http" && nb.Scheme != "https") || nb.Host == "" {
 		return "", fmt.Errorf("app: invalid --callback-url %q", newBase)
 	}
-	if strings.Contains(nb.Path, "/canary/") {
+	if _, ok := traps.CutCallbackPath(nb.Path); ok {
 		return nb.String(), nil
 	}
 	if ex, err := url.Parse(strings.TrimSpace(existingURL)); err == nil && ex.Path != "" && ex.Path != "/" {
@@ -588,7 +598,7 @@ func rewriteTrapCallbackBase(existingURL, newBase string, trap core.IssuedTrap) 
 	if trap.Tier == core.TrapTierExternal {
 		sub = "external"
 	}
-	nb.Path = strings.TrimRight(nb.Path, "/") + "/canary/" + sub + "/" + trap.TokenID
+	nb.Path = strings.TrimRight(nb.Path, "/") + traps.CallbackPath(sub, trap.TokenID)
 	return nb.String(), nil
 }
 
@@ -599,10 +609,10 @@ func callbackNotContacted(rawURL string) error {
 		return errors.New("the trap has no callback address")
 	}
 	hostLower := strings.ToLower(u.Hostname())
-	if strings.HasSuffix(hostLower, ".workers.dev") ||
-		strings.HasSuffix(hostLower, ".example") ||
-		strings.HasSuffix(hostLower, ".internal") ||
-		strings.Contains(hostLower, ".example.") {
+	if hostLower == "kyuu-canary.workers.dev" { // what v0.7.1 and before planned with when no address was set
+		return errors.New("planned without an address of yours; run kyuu trap plan with --callback-url")
+	}
+	if strings.HasSuffix(hostLower, ".example") || strings.Contains(hostLower, ".example.") {
 		return errors.New("contacted only with --callback-url")
 	}
 	if hostLower == "127.0.0.1" || hostLower == "localhost" || hostLower == "::1" {
@@ -1066,12 +1076,16 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		if !hasSources {
 			return nil
 		}
-		_, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{OnlyNew: true, Quiet: true})
+		report, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{OnlyNew: true, Quiet: true})
+		if err != nil && report == nil && ctx.Err() == nil {
+			disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: reg.Notifiers()}
+			err = errors.Join(err, recordStoppedAudit(ctx, st, disp, g.nowUTC(), err))
+		}
 		return err
 	}}
 	var consoleAudits dashboard.Audits // stays nil without sources: the console then offers no audit
 	if hasSources {
-		audits.state.First = dashboard.AuditRunning
+		audits.state.First = true
 		consoleAudits = audits
 	}
 
@@ -1129,6 +1143,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			Console:           dashConsole,
 			Chat:              chat,
 			Audits:            consoleAudits,
+			Coverage:          resultStore{st, cfg}.Coverage,
 			Command:           g.commandLine,
 			ZeroTrustEvaluator: func(eval core.EvalContext, fs []core.Finding) core.ZeroTrustScore {
 				return ztv2.EvaluateAllLaws(ctx, eval, fs)
@@ -1411,7 +1426,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		case <-auditTicker.C:
 			audits.start()
 		case err := <-audits.done:
-			audits.finish(err)
+			audits.finish()
 			if ctx.Err() == nil {
 				finishAudit(err)
 			}
@@ -1431,6 +1446,26 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			_ = flushRecon(false)
 		}
 	}
+}
+
+// recordStoppedAudit records that an audit stopped with err, and sends one message per outage. The store still has the
+// results of an earlier audit, which must not pass for those of this one.
+func recordStoppedAudit(ctx context.Context, st *store.Store, disp *notifiers.Dispatcher, now time.Time, err error) error {
+	stopped := []core.SourceFailure{core.NewSourceFailure(core.SourceKindAudit, "", "", err)}
+	if err := st.ReplaceFailedSources(ctx, stopped, nil); err != nil {
+		return err
+	}
+	if due, err := st.FailedSourcesToNotify(ctx); err != nil || !due || len(disp.Notifiers) == 0 {
+		return err
+	}
+	if err := disp.Dispatch(ctx, core.NotificationEvent{
+		Kind:          core.NotifyAuditSummary,
+		MinimalDetail: disp.MinimalDetail,
+		Report:        &core.AuditReport{GeneratedAt: now, FailedSources: stopped},
+	}); err != nil {
+		return err
+	}
+	return st.MarkFailedSourcesNotified(ctx)
 }
 
 // serveAuditErrorLines renders an audit error for the serve log: one line per failed
@@ -1473,7 +1508,7 @@ func buildServeHTTPHandler(receiver http.Handler, dashSrv *dashboard.Server, mou
 			chatRuntime.handler.ServeHTTP(w, r)
 			return
 		}
-		if strings.HasPrefix(p, "/_kyuu/") || strings.HasPrefix(p, "/canary/") || p == "/api/v1/traps/callback" {
+		if _, isCallback := traps.CutCallbackPath(p); isCallback || strings.HasPrefix(p, "/_kyuu/") || p == "/api/v1/traps/callback" {
 			receiver.ServeHTTP(w, r)
 			return
 		}
@@ -1854,7 +1889,7 @@ func RunDemo(ctx context.Context, g GlobalOptions, opts DemoOptions) (*DemoResul
 		},
 		"request_summary": map[string]any{
 			"method": "POST",
-			"path":   "/canary/internal/" + internalTrap.TokenID + "/sync",
+			"path":   traps.CallbackPath("internal", internalTrap.TokenID) + "/sync",
 			"host":   "vault.acme.internal",
 		},
 	})

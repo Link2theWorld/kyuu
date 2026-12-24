@@ -45,24 +45,15 @@ func (a *serveAudits) launch() {
 		return
 	}
 	a.running, a.began = true, a.now()
-	if a.state.First == dashboard.AuditFailed {
-		a.state.First = dashboard.AuditRunning
-	}
 	go func() { a.done <- a.run(a.ctx) }()
 }
 
-// finish records the end of an audit and begins the one that was asked for meanwhile.
-func (a *serveAudits) finish(err error) {
+// finish records the end of an audit, whose outcome is in the store, and begins the one that was asked for meanwhile.
+func (a *serveAudits) finish() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.running = false
-	a.state.Last = a.began
-	if err == nil {
-		a.state.First = ""
-	} else if a.state.First == dashboard.AuditRunning {
-		a.state.First = dashboard.AuditFailed
-	}
-	a.state.Requested = a.again
+	a.state = dashboard.AuditState{Requested: a.again, Last: a.began}
 	if a.again {
 		a.again = false
 		a.launch()

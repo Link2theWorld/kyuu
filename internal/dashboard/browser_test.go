@@ -48,26 +48,39 @@ func TestDashboardBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	empty := func(audits dashboard.Audits) func(*testing.T) dashboard.Config {
+		return func(t *testing.T) dashboard.Config {
+			return dashboard.Config{Store: openEmptyStore(t), Now: func() time.Time { return fixedNow }, Audits: audits}
+		}
+	}
 	for _, tc := range []struct {
-		name  string
-		page  string
-		query string
-		width int
-		chat  bool
-		empty bool
-		audit string
+		name   string
+		page   string
+		query  string
+		width  int
+		chat   bool
+		config func(*testing.T) dashboard.Config
 	}{
 		{name: "light", query: "theme=light&lang=zh", width: 1360},
 		{name: "phone-dark", query: "theme=dark&lang=en", width: 500},
 		{name: "blocked-storage", query: "theme=light&lang=ja&storage=blocked", width: 1360},
-		{name: "empty", query: "lang=ko", width: 1360, empty: true},
-		{name: "first-audit", query: "lang=zh", width: 1360, empty: true, audit: dashboard.AuditRunning},
-		{name: "first-audit-failed", query: "lang=en&theme=dark", width: 500, empty: true, audit: dashboard.AuditFailed},
+		{name: "empty", query: "lang=ko", width: 1360, config: empty(nil)},
+		{name: "first-audit", query: "lang=zh", width: 1360, config: empty(&stubAudits{state: dashboard.AuditState{First: true}})},
+		{name: "stopped-audit", query: "lang=en&theme=dark", width: 500, config: func(t *testing.T) dashboard.Config {
+			cfg := consoleConfig(openEmptyStore(t), "web-1")
+			stopAudit(t, cfg.Store)
+			return cfg
+		}},
+		{name: "partly-read", query: "lang=zh", width: 1360, config: missedConfig},
+		{name: "partly-read-phone", query: "lang=ja&theme=dark", width: 500, config: missedConfig},
+		{name: "never-read", query: "lang=en", width: 500, config: func(t *testing.T) dashboard.Config {
+			return consoleConfig(openEmptyStore(t), "web-1", "web-2")
+		}},
 		{name: "chat", query: "lang=zh", width: 1360, chat: true},
 		{name: "chat-phone", query: "lang=ja&theme=dark", width: 500, chat: true},
-		{name: "levels", page: "levels", query: "lang=zh", width: 1360, empty: true},
-		{name: "levels-phone", page: "levels", query: "lang=ja&theme=dark", width: 500, empty: true},
-		{name: "levels-blocked-storage", page: "levels", query: "lang=ko&storage=blocked", width: 1360, empty: true},
+		{name: "levels", page: "levels", query: "lang=zh", width: 1360, config: empty(nil)},
+		{name: "levels-phone", page: "levels", query: "lang=ja&theme=dark", width: 500, config: empty(nil)},
+		{name: "levels-blocked-storage", page: "levels", query: "lang=ko&storage=blocked", width: 1360, config: empty(nil)},
 		{name: "levels-intrusion", page: "levels", query: "lang=en", width: 1360},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -80,9 +93,9 @@ func TestDashboardBrowser(t *testing.T) {
 					failNextCall: errors.New("containment: raw server text"),
 					blocked:      func(rec core.EnforcementRecord, _ string) string { return rec.Receipts["blocked"] },
 				}, browserActions()...)
-			case tc.empty:
+			case tc.config != nil:
 				var err error
-				if handler, err = dashboard.NewServer(dashboard.Config{Store: openEmptyStore(t), Now: func() time.Time { return fixedNow }, Audits: &stubAudits{state: dashboard.AuditState{First: tc.audit}}}); err != nil {
+				if handler, err = dashboard.NewServer(tc.config(t)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -328,7 +341,9 @@ import { noteCopy } from "./notes.js";
     drawn(where);
     check(!!get('a[href="/levels"]') === !d.intrusion, "the link to the levels on " + where);
     check(!get("img[src=x], svg[onload], main script") && document.title !== "owned", "injected markup on " + where);
-    check(!d.audit || !get("#page").innerText.includes(t("noAlerts")), "no problems before an audit on " + where);
+    for (const line of unsure() ? ["heroSafe", "noAlerts", "scoreHigh"] : []) {
+      check(!get("#page").innerText.includes(t(line)), line + " although not everything was checked, on " + where);
+    }
   };
   const visit = async (page) => {
     get('.nav a[href="#' + page + '"]').click();
@@ -375,8 +390,12 @@ import { noteCopy } from "./notes.js";
     }
     await visit("overview");
     check(!!get(".hero.intr") === !!d.intrusion, "intrusion card");
-    const lead = { none: "noServers", running: "firstCheck", failed: "firstCheckFailed" }[d.audit];
-    check(!lead || get(".hero h2").textContent === t(lead), "first card: " + get(".hero h2").textContent);
+    const misses = missed();
+    const lead = { running: "firstCheck", failed: "firstCheckFailed" }[d.audit]
+      || (misses.length ? (d.missed.length ? "heroMissedAny" : "heroMissed") : d.audit === "none" && "noServers");
+    check(!lead || get(".hero h2").textContent === t(lead, { n: misses.length }), "first card: " + get(".hero h2").textContent);
+    await visit("assets");
+    for (const m of misses) check(get("#page").innerText.includes(m.id), m.id + " is not among the servers");
 
     await visit("chat");
     if (!d.interactive) check(!get("#saybox") && !get("[data-hand]"), "read-only page offers controls");

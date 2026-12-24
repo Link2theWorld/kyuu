@@ -19,8 +19,9 @@ import (
 
 // TestTrapPlanSingleHostGolden pins, byte for byte, what kyuu trap plan prints and writes for a single host:
 // stdout, every file and directory of the bundle with its mode, and the TrapBundle JSON.
-// The renderings were first produced by the code before bundles were split by host; since then only deploy.sh
-// and rollback.sh have changed. They hold decoy values, so only their SHA-256 is kept here.
+// The renderings were first produced by the code before bundles were split by host; since then deploy.sh,
+// rollback.sh, the paths the decoys call, and the lines about the callback address have changed. They hold
+// decoy values, so only their SHA-256 is kept here.
 func TestTrapPlanSingleHostGolden(t *testing.T) {
 	teamHost, err := filepath.Abs(filepath.Join("..", "..", "demo", "team_fixtures", "saas-coolify-01"))
 	if err != nil {
@@ -36,13 +37,13 @@ func TestTrapPlanSingleHostGolden(t *testing.T) {
 			name:   "saas-coolify-01",
 			target: core.TargetConfig{ID: "saas-coolify-01", Type: core.TargetTypeFixture, FixturePath: teamHost},
 			opts:   TrapPlanOptions{CallbackURL: "https://canary.example.com"},
-			sha256: "d3b400b5d10709fd476e7d99fcbf6b33f5d45ead488f5af54bacaad9a0fbcdfa",
+			sha256: "74537e99d3566d4543b38b5d37e4ffdb2f46cffb3c7dab88cb726ef6a8df3509",
 		},
 		{
 			name:   "host-01-protocol-listener",
 			target: demoFixtureTarget(t, "host-01"),
 			opts:   TrapPlanOptions{CallbackMode: "protocol_listener", CallbackURL: "https://decoys.example.com"},
-			sha256: "c2b7687dac44a86331a28b058ca63b42a652deb01c87225a506e93c4183385cd",
+			sha256: "58407cb60c23655da493499c83a5abc4fa3e12f630b02028c6ccc86fad051e97",
 		},
 	}
 	for _, tc := range cases {

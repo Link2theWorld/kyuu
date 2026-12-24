@@ -64,7 +64,7 @@ func jwtNoneLine(at time.Duration, ip string) string {
 func missingPageLine(at time.Duration, n int) string {
 	b, _ := json.Marshal(map[string]any{
 		"time_iso8601": sshTestBase.Add(at).Format(time.RFC3339), "remote_addr": testAttacker, "host": "app.example.test",
-		"request_method": "GET", "request_uri": fmt.Sprintf("/assets/chunk-%02d.js", n), "status": 404,
+		"request_method": "GET", "request_uri": fmt.Sprintf("/products/item-%02d", n), "status": 404,
 		"http_user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
 	})
 	return string(b)
@@ -498,11 +498,31 @@ func TestSSH_LoginAfterWebActivity(t *testing.T) {
 		}
 	})
 
-	t.Run("agent keys next to a burst of missing pages", func(t *testing.T) {
+	t.Run("mistyped passwords next to a burst of missing pages", func(t *testing.T) {
 		var access []string
 		for i := 0; i < 11; i++ {
 			access = append(access, missingPageLine(time.Duration(i)*time.Second, i))
 		}
+		for _, at := range []time.Duration{-10 * time.Minute, 10 * time.Minute} {
+			for tries, high := range map[int]bool{4: false, 5: true} {
+				var l sshLog
+				for i := range tries {
+					l.failPassword(at+time.Duration(i)*10*time.Second, testAttacker, "alice")
+				}
+				events, _ := runWatcher(t, l.lines, access)
+				raised := false
+				for _, ev := range events {
+					raised = raised || ev.Severity.Weight() >= core.RiskHigh.Weight()
+				}
+				if raised != high {
+					t.Errorf("%d wrong passwords at %s: raised %v, want %v", tries, at, raised, high)
+				}
+			}
+		}
+	})
+
+	t.Run("agent keys next to a web probe", func(t *testing.T) {
+		access := []string{bypassProbeLine(0, testAttacker), bypassProbeLine(time.Minute, testAttacker)}
 		session := func(at time.Duration, last string) []string {
 			var l sshLog
 			port := l.offerKeys(at, testAttacker, "alice", 4)

@@ -30,10 +30,12 @@ type CorrelatorConfig struct {
 
 // Signals with special treatment in the correlator.
 const (
+	signalSSHProbe          = "ssh_preauth_probe" // any failed sign-in; the other SSH signals name what sets it apart
 	signalSSHAuthSuccess    = "ssh_auth_success_after_failures"
 	signalSSHMultiAccount   = "ssh_multi_account_attempt"
 	signalSSHLoginAfterWeb  = "ssh_login_after_web_probe"
 	signalForgedOAuth       = "forged_oauth_callback"
+	signalErrorBurst        = "high_rate_recon_burst"
 	signalMultiPort         = "multi_port_stage_progression"
 	signalMultiStage        = "multi_stage_ai_campaign"
 	maxCorrelatedSignals    = 24
@@ -96,6 +98,20 @@ func (st *sourceChainState) hasWebStage() bool {
 	_, recon := st.stages[stageWebRecon]
 	_, api := st.stages[stageAPIAuthFuzz]
 	return recon || api || !st.webExploit.last.IsZero()
+}
+
+// ownerLike reports a source that shows nothing but a burst of errors on the web side and a few failed sign-ins on port 22.
+// The owner of a site leaves both after opening a broken release and mistyping the SSH password.
+func (st *sourceChainState) ownerLike() bool {
+	if _, burst := st.signals[signalErrorBurst]; !burst || !st.webHigh.last.IsZero() || !st.webExploit.last.IsZero() {
+		return false
+	}
+	for s := range st.signals {
+		if s != signalErrorBurst && s != signalSSHProbe && s != "generic_http_client_ua" && !weakSignal(s) {
+			return false
+		}
+	}
+	return true
 }
 
 // MultiStageCorrelator correlates low-and-slow cross-port and multi-stage probing activity
@@ -168,6 +184,19 @@ func (c *MultiStageCorrelator) HasWebStage(sourceIP string, now time.Time) bool 
 	}
 	c.pruneStateLocked(st, now)
 	return st.hasWebStage()
+}
+
+// followsWebProbe reports whether a failed SSH sign-in of sourceIP adds to web activity that the owner of the site does not
+// cause.
+func (c *MultiStageCorrelator) followsWebProbe(sourceIP string, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st, ok := c.sources[normalizeSourceIP(sourceIP)]
+	if !ok {
+		return false
+	}
+	c.pruneStateLocked(st, now)
+	return st.hasWebStage() && !st.ownerLike()
 }
 
 // webHistory describes web-side activity from one source before a given time.
@@ -295,6 +324,7 @@ func (c *MultiStageCorrelator) Correlate(ev AnomalyEvent) AnomalyEvent {
 	_, hasExp := st.stages[stageExploitOrCanary]
 	hasSSH = hasSSH || (hasExp && st.webExploit.last.IsZero())
 	hasWebOrAPI := st.hasWebStage()
+	ownerLike := st.ownerLike()
 
 	accumulatedSignals := make([]string, 0, len(st.signals)+1)
 	for sig := range st.signals {
@@ -303,7 +333,7 @@ func (c *MultiStageCorrelator) Correlate(ev AnomalyEvent) AnomalyEvent {
 	c.mu.Unlock()
 
 	// Failures and a sign-in on port 22 alone are one plane, not a progression across stages.
-	if stageCount < 2 || (hasSSH && !hasWebOrAPI) {
+	if stageCount < 2 || (hasSSH && !hasWebOrAPI) || ownerLike {
 		return ev
 	}
 
@@ -411,12 +441,12 @@ func (c *MultiStageCorrelator) pruneStateLocked(st *sourceChainState, now time.T
 // signalStage maps a signal name to the kill-chain stage it is evidence for.
 func signalStage(signal string) (killChainStage, bool) {
 	switch signal {
-	case "ssh_preauth_probe", "ssh_auth_bruteforce", "ssh_adaptive_backoff", "ssh_banner_probe",
+	case signalSSHProbe, "ssh_auth_bruteforce", "ssh_adaptive_backoff", "ssh_banner_probe",
 		signalSSHMultiAccount:
 		return stageSSHProbe, true
 	case "vhost_header_enumeration", "proxy_bypass_header_probe", "credential_bridge_path_hunt",
 		"low_and_slow_enum", "http_method_matrix_probe", "sequential_discovery_chain",
-		"ai_api_discovery", "high_rate_recon_burst", "adaptive_backoff_cadence",
+		"ai_api_discovery", signalErrorBurst, "adaptive_backoff_cadence",
 		"nonexistent_path_probe", "forbidden_diff_fuzz", "path_normalization_probe",
 		"client_bundle_recon_chain":
 		return stageWebRecon, true
