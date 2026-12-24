@@ -27,7 +27,7 @@ RUN for u in docker.service docker.socket containerd.service redis-server.servic
 # Real servers have these, their container images do not: the tools of ext4, and sudo-rs, the sudo of Ubuntu 26.04.
 RUN apt-get install -y -qq --no-install-recommends e2fsprogs $(apt-cache depends ubuntu-minimal 2>/dev/null | awk '$2 == "sudo-rs" { print $2 }')
 # The lab has no way out: packages that a fix installs come from the image.
-RUN mkdir /opt/repo && cd /opt/repo && apt-get download -qq sudo nftables \
+RUN mkdir /opt/repo && cd /opt/repo && apt-get download -qq nftables $(dpkg -l 'sudo*' | awk '$1 == "ii" { print $2 }') \
  && for f in *.deb; do dpkg-deb -f "$f"; \
       printf 'Filename: ./%s\nSize: %s\nSHA256: %s\n\n' "$f" "$(stat -c %s "$f")" "$(sha256sum "$f" | cut -d' ' -f1)"; done > Packages \
  && rm -rf /etc/apt/sources.list /etc/apt/sources.list.d/* /var/lib/apt/lists/* \
