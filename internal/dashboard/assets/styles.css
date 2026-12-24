@@ -516,6 +516,10 @@ dialog form > div { display: flex; gap: 10px; margin-top: 22px; }
   .talk header { padding: 8px 16px; min-height: 52px; }
   .say { margin: 0 8px 8px; }
 }
+@media (max-width: 400px) {
+  .top .pick > button { padding: 0; }
+  .top .pick > button span { display: none; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { animation: none !important; transition: none !important; }
 }
