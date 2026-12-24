@@ -1006,7 +1006,7 @@ func (p *V4ForensicsProvider) collectRawSnapshot(ctx context.Context, tSpec agen
 		if err != nil {
 			return forensics.Snapshot{}, nil, err
 		}
-		if err := p.enrichDockerDiffs(ctx, &snap, tc.DockerProxyURL); err != nil {
+		if err := snap.AddContainerDiffs(ctx, p.HTTPClient, tc.DockerProxyURL); err != nil {
 			return forensics.Snapshot{}, nil, err
 		}
 		if strings.TrimSpace(tc.DockerProxyURL) != "" {
@@ -1039,39 +1039,9 @@ func (p *V4ForensicsProvider) collectRawSnapshot(ctx context.Context, tSpec agen
 				"meta": fmt.Sprintf("hostname=%s\ntarget_kind=%s\ncollected_at=%s\n", host, tSpec.Kind, now.Format(time.RFC3339)),
 			},
 		}
+		snap.Unread = forensics.UnreadParts(snap)
 		return snap, forensics.SnapshotToFacts(forensics.ModuleName, tid, snap), nil
 	}
-}
-
-func (p *V4ForensicsProvider) enrichDockerDiffs(ctx context.Context, snap *forensics.Snapshot, dockerProxyURL string) error {
-	proxyURL := strings.TrimSpace(dockerProxyURL)
-	if proxyURL == "" || snap == nil {
-		return nil
-	}
-	diffs, rawByContainer, err := forensics.FetchDockerContainerDiffs(ctx, p.HTTPClient, proxyURL)
-	if err != nil {
-		return err
-	}
-	if len(diffs) > 0 {
-		snap.ContainerDiffs = append(snap.ContainerDiffs, diffs...)
-	}
-	if len(rawByContainer) > 0 {
-		if snap.RawSections == nil {
-			snap.RawSections = make(map[string]string)
-		}
-		var b strings.Builder
-		if existing := snap.RawSections["container_diffs"]; existing != "" {
-			b.WriteString(existing)
-			if !strings.HasSuffix(existing, "\n") {
-				b.WriteByte('\n')
-			}
-		}
-		for name, raw := range rawByContainer {
-			fmt.Fprintf(&b, "[container=%s format=docker_changes_json]\n%s\n", name, forensics.SanitizeRawForensicText(raw))
-		}
-		snap.RawSections["container_diffs"] = b.String()
-	}
-	return nil
 }
 
 func (p *V4ForensicsProvider) cacheSnapshot(targetID string, snap forensics.Snapshot) string {
