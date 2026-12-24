@@ -11,45 +11,58 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
-// closing makes the packet filter of a host refuse a port to the internet.
+// hostPort is a port of a host.
+type hostPort struct {
+	proto string
+	port  int
+}
+
+func (p hostPort) String() string { return fmt.Sprintf("%d/%s", p.port, p.proto) }
+
+// closing makes the packet filter of a host refuse ports to the internet.
 type closing struct {
 	variant string // ufw, firewalld, nft
 	change  []step
 	undo    []step
 }
 
-// keepOpen names who goes on using a port that is closed.
+// keepOpen names who goes on using the ports that are closed.
 type keepOpen struct {
 	interfaces []string
 	sources    []HostNetwork
 	// sessions keeps the connections that are open now.
 	sessions bool
-	// hostOnly leaves the port to the host and its containers.
+	// hostOnly leaves the ports to the host and its containers.
 	hostOnly bool
 }
 
-// renderClosePort closes a port to everybody the finding says can reach it: to the internet, or to the private
-// networks as well. The host and its containers go on using it.
+// renderClosePort closes the ports of a service to everybody the finding says can reach them: to the internet, or to the
+// private networks as well. The host and its containers go on using them.
 func renderClosePort(h *Host, f core.Finding, params map[string]string) core.RemediationPlan {
 	if f.Asset.Type == "proxy_route" {
 		site, file := stringFromEvidence(f.Evidence, "host"), stringFromEvidence(f.Evidence, "config_path")
 		return core.RemediationPlan{Before: []core.PlanNote{note("behind_proxy", "name", sanitizeParam(site), "file", sanitizeParam(file))}}
 	}
-	proto := "tcp"
-	if stringFromEvidence(f.Evidence, "proto") == "udp" {
-		proto = "udp"
-	}
-	port := parseSafePort(params["port"], 0)
-	if port == 0 {
+	ports := portsOfFinding(f, params)
+	if len(ports) == 0 {
 		return core.RemediationPlan{}
 	}
-	at := strconv.Itoa(port)
-	plan := core.RemediationPlan{Params: map[string]string{"port": at, "proto": proto}}
-	if proto == "tcp" && slices.Contains(h.sshPorts(), port) {
-		plan.Before = []core.PlanNote{note("ssh_port", "port", at)}
-		return plan
+	var numbers, forward []string
+	for _, p := range ports {
+		at := strconv.Itoa(p.port)
+		if p.proto == "tcp" && slices.Contains(h.sshPorts(), p.port) {
+			return core.RemediationPlan{Before: []core.PlanNote{note("ssh_port", "port", at)}}
+		}
+		if !slices.Contains(numbers, at) {
+			numbers = append(numbers, at)
+		}
+		if p.proto == "tcp" {
+			forward = append(forward, h.forward(p.port))
+		}
 	}
-	keep := h.insiders(proto, port)
+	at := strings.Join(numbers, ", ")
+	plan := core.RemediationPlan{Params: map[string]string{"port": numbers[0], "proto": ports[0].proto}}
+	keep := h.insiders(ports...)
 	switch {
 	case f.Reachability.Level == core.ReachInternalOnly:
 		keep = keepOpen{hostOnly: true}
@@ -59,24 +72,64 @@ func renderClosePort(h *Host, f core.Finding, params map[string]string) core.Rem
 		}
 		plan.After = append(plan.After, note("cloudflare_only", "port", at))
 	}
-	c := h.closePort(proto, port, keep)
-	if c.variant == "nft" && h.Init != "systemd" {
+	// The page of a panel, a notebook or a desktop can be the only way its owner gets into the server.
+	svc, _ := core.ServiceNamed(stringFromEvidence(f.Evidence, "service"))
+	if svc.Shell && !h.answersSSH() {
+		plan.Before, plan.After = []core.PlanNote{note("need_ssh", "port", at)}, nil
+		return plan
+	}
+	c := h.closePorts(ports, keep)
+	if (c.variant == "nft" || svc.Shell) && h.Init != "systemd" {
 		plan.Before, plan.After = []core.PlanNote{note("need_systemd")}, nil
 		return plan
 	}
 	plan.Variant = c.variant
-	if cut := h.cutOff(proto, port, keep); len(cut) > 0 {
+	if cut := h.cutOff(ports, keep); len(cut) > 0 {
 		plan.Before = append(plan.Before, note("clients_cut_off", "clients", strings.Join(cut, ", "), "port", at))
 	}
-	if proto == "tcp" {
-		plan.After = append(plan.After, note("over_ssh", "port", at, "command", h.sshCommand(h.forward(port))))
+	if svc.Shell {
+		plan.Before = append(plan.Before, note("only_over_ssh", "command", h.sshCommand(forward...)), note("local_address"))
+		h.applyGuarded(&plan, "close-"+numbers[0], c.change, c.undo)
+		return plan
+	}
+	if len(forward) > 0 {
+		plan.After = append(plan.After, note("over_ssh", "port", at, "command", h.sshCommand(forward...)))
 	}
 	h.apply(&plan, c.change, c.undo)
 	return plan
 }
 
-// insiders are the tunnels and private networks of the host, and the private machines beyond them that use the port now.
-func (h *Host) insiders(proto string, port int) keepOpen {
+// portsOfFinding returns the ports a finding is about, the one that names it first.
+func portsOfFinding(f core.Finding, params map[string]string) []hostPort {
+	var ports []hostPort
+	for _, p := range sliceFromEvidence(f.Evidence, "ports") {
+		number, proto, _ := strings.Cut(p, "/")
+		if n := parseSafePort(number, 0); n != 0 && (proto == "tcp" || proto == "udp") {
+			ports = append(ports, hostPort{proto, n})
+		}
+	}
+	if n := parseSafePort(params["port"], 0); n != 0 && len(ports) == 0 {
+		proto := "tcp"
+		if stringFromEvidence(f.Evidence, "proto") == "udp" {
+			proto = "udp"
+		}
+		ports = []hostPort{{proto, n}}
+	}
+	return ports
+}
+
+// answersSSH reports whether other machines can start a login over SSH.
+func (h *Host) answersSSH() bool {
+	return slices.ContainsFunc(h.sshPorts(), func(port int) bool {
+		return slices.ContainsFunc(h.Listening("tcp", port), func(s HostSocket) bool {
+			bind, err := netip.ParseAddr(strings.Trim(s.Bind, "[]"))
+			return err != nil || !bind.IsLoopback()
+		})
+	})
+}
+
+// insiders are the tunnels and private networks of the host, and the private machines beyond them that use the ports now.
+func (h *Host) insiders(ports ...hostPort) keepOpen {
 	var k keepOpen
 	keep := func(n HostNetwork) {
 		if !slices.ContainsFunc(k.sources, func(s HostNetwork) bool { return s.Prefix == n.Prefix }) {
@@ -99,14 +152,23 @@ func (h *Host) insiders(proto string, port int) keepOpen {
 	for _, n := range h.Networks {
 		keep(n)
 	}
-	for _, s := range h.Listening(proto, port) {
-		for _, c := range s.Clients {
-			if c.Peer.IsPrivate() && !h.isInside(c.Peer) {
-				keep(HostNetwork{Interface: h.interfaceOf(c.Via), Prefix: netip.PrefixFrom(c.Peer, c.Peer.BitLen())})
-			}
+	for _, c := range h.clientsOf(ports) {
+		if c.Peer.IsPrivate() && !h.isInside(c.Peer) {
+			keep(HostNetwork{Interface: h.interfaceOf(c.Via), Prefix: netip.PrefixFrom(c.Peer, c.Peer.BitLen())})
 		}
 	}
 	return k
+}
+
+// clientsOf returns the machines that use some ports now.
+func (h *Host) clientsOf(ports []hostPort) []HostClient {
+	var out []HostClient
+	for _, p := range ports {
+		for _, s := range h.Listening(p.proto, p.port) {
+			out = append(out, s.Clients...)
+		}
+	}
+	return out
 }
 
 // interfaceOf returns the interface that has a private address of the host, or "".
@@ -141,8 +203,8 @@ func (h *Host) forward(port int) string {
 	return fmt.Sprintf("-L %d:%s:%d", port, to, port)
 }
 
-// cutOff returns the addresses that use the port now and that keep does not name.
-func (h *Host) cutOff(proto string, port int, keep keepOpen) []string {
+// cutOff returns the addresses that use the ports now and that keep does not name.
+func (h *Host) cutOff(ports []hostPort, keep keepOpen) []string {
 	stays := func(a netip.Addr) bool {
 		switch {
 		case a.IsLoopback():
@@ -153,11 +215,9 @@ func (h *Host) cutOff(proto string, port int, keep keepOpen) []string {
 		return a.IsPrivate() || h.isInside(a) || slices.ContainsFunc(keep.sources, func(n HostNetwork) bool { return n.Prefix.Contains(a) })
 	}
 	var out []string
-	for _, s := range h.Listening(proto, port) {
-		for _, c := range s.Clients {
-			if a := c.Peer.String(); !stays(c.Peer) && !slices.Contains(out, a) {
-				out = append(out, a)
-			}
+	for _, c := range h.clientsOf(ports) {
+		if a := c.Peer.String(); !stays(c.Peer) && !slices.Contains(out, a) {
+			out = append(out, a)
 		}
 	}
 	slices.Sort(out)
@@ -174,19 +234,28 @@ func (n HostNetwork) ofContainers() bool {
 // maxRules is how many networks a front end gets a rule for. A longer list goes into a table of its own.
 const maxRules = 8
 
-// closePort closes a port to the internet. Where the front end of the packet filter opens it with rules for this
+// closePorts closes ports to the internet. Where the front end of the packet filter opens each of them with rules for that
 // port alone, they make way for rules that name who goes on using it. Everywhere else a table of its own closes
-// the port: a published container port is forwarded before the rules of ufw and firewalld see it, and a rule or a
+// the ports: a published container port is forwarded before the rules of ufw and firewalld see it, and a rule or a
 // policy that lets more ports through has to stay.
-func (h *Host) closePort(proto string, port int, keep keepOpen) closing {
-	if len(keep.sources) <= maxRules && !keep.hostOnly {
-		if rules := h.rulesForPort(proto, port); len(rules) > 0 && h.Firewall.Manager == "ufw" {
-			return closeWithUFW(proto, port, rules, keep)
-		} else if len(rules) > 0 {
-			return closeWithFirewalld(proto, port, rules, keep)
+func (h *Host) closePorts(ports []hostPort, keep keepOpen) closing {
+	front := closing{variant: h.Firewall.Manager}
+	for _, p := range ports {
+		rules := h.rulesForPort(p.proto, p.port)
+		if len(rules) == 0 || len(keep.sources) > maxRules || keep.hostOnly {
+			return h.closeWithUnit(ports, keep)
 		}
+		c := closeWithUFW
+		if h.Firewall.Manager == "firewalld" {
+			c = closeWithFirewalld
+		}
+		change, undo := c(p.proto, p.port, rules, keep)
+		// One rule of ufw can open the port over TCP and UDP.
+		change = slices.DeleteFunc(change, func(s step) bool { return slices.Contains(front.change, s) })
+		front.undo = slices.DeleteFunc(front.undo, func(s step) bool { return slices.Contains(undo, s) })
+		front.change, front.undo = append(front.change, change...), append(undo, front.undo...)
 	}
-	return h.closeWithUnit(proto, port, keep)
+	return front
 }
 
 var (
@@ -234,8 +303,7 @@ func (h *Host) rulesForPort(proto string, port int) []string {
 	return rules
 }
 
-func closeWithUFW(proto string, port int, rules []string, keep keepOpen) closing {
-	c := closing{variant: "ufw"}
+func closeWithUFW(proto string, port int, rules []string, keep keepOpen) (change, undo []step) {
 	// A rule for one interface let nobody in on the others.
 	var limited []string
 	for _, r := range rules {
@@ -251,8 +319,8 @@ func closeWithUFW(proto string, port int, rules []string, keep keepOpen) closing
 			return
 		}
 		rule := fmt.Sprintf("allow %s to any port %d proto %s", who, port, proto)
-		c.change = append(c.change, run("ufw %s", rule))
-		c.undo = append(c.undo, run("ufw delete %s", rule))
+		change = append(change, run("ufw %s", rule))
+		undo = append(undo, run("ufw delete %s", rule))
 	}
 	for _, i := range keep.interfaces {
 		allow(i, "in on "+i)
@@ -261,14 +329,13 @@ func closeWithUFW(proto string, port int, rules []string, keep keepOpen) closing
 		allow(n.Interface, "from "+n.Prefix.String())
 	}
 	for _, r := range rules {
-		c.change = append(c.change, run("ufw delete %s", r))
-		c.undo = append([]step{run("ufw %s", r)}, c.undo...)
+		change = append(change, run("ufw delete %s", r))
+		undo = append([]step{run("ufw %s", r)}, undo...)
 	}
-	return c
+	return change, undo
 }
 
-func closeWithFirewalld(proto string, port int, rules []string, keep keepOpen) closing {
-	c := closing{variant: "firewalld"}
+func closeWithFirewalld(proto string, port int, rules []string, keep keepOpen) (change, undo []step) {
 	// Runtime and permanent rules change side by side: a reload drops the rules that exist only at runtime.
 	both := func(zone, arg string) []step {
 		return []step{run("firewall-cmd --quiet --zone=%s %s", zone, arg), run("firewall-cmd --quiet --permanent --zone=%s %s", zone, arg)}
@@ -286,24 +353,24 @@ func closeWithFirewalld(proto string, port int, rules []string, keep keepOpen) c
 				fam = "ipv6"
 			}
 			rule := fmt.Sprintf(`-rich-rule=rule family="%s" source address="%s" port port="%d" protocol="%s" accept'`, fam, n.Prefix, port, proto)
-			c.change = append(c.change, both(zone, "'--add"+rule)...)
-			c.undo = append(c.undo, both(zone, "'--remove"+rule)...)
+			change = append(change, both(zone, "'--add"+rule)...)
+			undo = append(undo, both(zone, "'--remove"+rule)...)
 		}
 	}
 	for _, r := range rules {
 		f := strings.Fields(r)
-		c.change = append(c.change, both(f[0], fmt.Sprintf("--remove-%s=%s", f[1], f[2]))...)
-		c.undo = append(both(f[0], fmt.Sprintf("--add-%s=%s", f[1], f[2])), c.undo...)
+		change = append(change, both(f[0], fmt.Sprintf("--remove-%s=%s", f[1], f[2]))...)
+		undo = append(both(f[0], fmt.Sprintf("--add-%s=%s", f[1], f[2])), undo...)
 	}
-	return c
+	return change, undo
 }
 
 // closeWithUnit drops connections before destination NAT, where a published container port still has its own number.
 // A systemd unit loads the rules at every start, and stopping the unit opens the port again. It follows nftables.service,
 // whose settings begin by removing every table there is. The table only takes away: what ufw or firewalld refuses stays
 // refused.
-func (h *Host) closeWithUnit(proto string, port int, keep keepOpen) closing {
-	unit := fmt.Sprintf("kyuu-close-%d-%s", port, proto)
+func (h *Host) closeWithUnit(ports []hostPort, keep keepOpen) closing {
+	unit := fmt.Sprintf("kyuu-close-%d-%s", ports[0].port, ports[0].proto)
 	table := strings.ReplaceAll(unit, "-", "_")
 	// Replies to connections that start here can arrive on the same port number.
 	rules := []string{"ct direction reply accept", "iifname lo accept"}
@@ -331,12 +398,27 @@ func (h *Host) closeWithUnit(proto string, port int, keep keepOpen) closing {
 		}
 		rules = append(rules, "ip saddr { "+strings.Join(v4, ", ")+" } accept", "ip6 saddr { "+strings.Join(v6, ", ")+" } accept")
 	}
-	rules = append(rules, fmt.Sprintf("%s dport %d drop", proto, port))
+	var names []string
+	for _, proto := range []string{"tcp", "udp"} {
+		var closed []string
+		for _, p := range ports {
+			if p.proto == proto {
+				closed, names = append(closed, strconv.Itoa(p.port)), append(names, p.String())
+			}
+		}
+		switch len(closed) {
+		case 0:
+		case 1:
+			rules = append(rules, proto+" dport "+closed[0]+" drop")
+		default:
+			rules = append(rules, proto+" dport { "+strings.Join(closed, ", ")+" } drop")
+		}
+	}
 	file := "/etc/systemd/system/" + unit + ".service"
 	c := closing{variant: "nft"}
 	c.change = append(h.installMissing("nft", "nftables"),
 		writeFile(file, fmt.Sprintf(`[Unit]
-Description=KYUU: close port %d/%s
+Description=KYUU: close port %s
 DefaultDependencies=no
 PartOf=nftables.service
 ReloadPropagatedFrom=nftables.service
@@ -348,14 +430,14 @@ Conflicts=shutdown.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-Environment="RULES=table inet %[3]s; delete table inet %[3]s; table inet %[3]s { chain prerouting { type filter hook prerouting priority -150; %[4]s; }; }"
+Environment="RULES=table inet %[2]s; delete table inet %[2]s; table inet %[2]s { chain prerouting { type filter hook prerouting priority -150; %[3]s; }; }"
 ExecStart=/usr/sbin/nft ${RULES}
 ExecReload=/usr/sbin/nft ${RULES}
-ExecStop=/usr/sbin/nft delete table inet %[3]s
+ExecStop=/usr/sbin/nft delete table inet %[2]s
 
 [Install]
 WantedBy=multi-user.target
-`, port, proto, table, strings.Join(rules, "; "))),
+`, strings.Join(names, ", "), table, strings.Join(rules, "; "))),
 		// enable --now reports success on Ubuntu 24.04 when the unit does not start.
 		run("systemctl enable --quiet %s", unit),
 		run("systemctl restart %s", unit))

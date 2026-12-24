@@ -392,7 +392,7 @@ func FormatExplanation(f core.Finding) string {
 		} else {
 			parts = append(parts, fmt.Sprintf("Long-lived static token is configured in %s without rotation metadata.", path))
 		}
-	case "zt02.public_database":
+	case "zt02.public_database", "zt02.public_management_panel":
 		svc := f.Asset.Name
 		if svc == "" {
 			svc = "Database"
@@ -410,8 +410,6 @@ func FormatExplanation(f core.Finding) string {
 			who = strings.Join(names, ", ")
 		}
 		parts = append(parts, fmt.Sprintf("SSH on %s is reachable from the public internet (%s) and lets anyone in who guesses the password of %s.", hostOrTarget(f), f.Reachability.Level, who))
-	case "zt02.public_management_panel":
-		parts = append(parts, fmt.Sprintf("Management panel %s on %s is exposed to the public internet (%s).", f.Asset.Name, hostOrTarget(f), f.Reachability.Level))
 	case "l0.tls_ip_cert_leak", "proxy.missing_ssl_reject_handshake":
 		parts = append(parts, fmt.Sprintf("TLS endpoint on %s responds to bare-IP handshakes without SNI and exposes production certificate hostnames.", hostOrTarget(f)))
 	case "l0.error_fingerprint_diff", "proxy.missing_error_interception":
