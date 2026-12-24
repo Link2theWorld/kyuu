@@ -81,6 +81,8 @@ func (l *lab) boot(t *testing.T, sys System, s setup) *host {
 	if err := os.Mkdir(filepath.Join(l.dir, h.work), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// fsync and the like succeed at once. Nobody needs the files of a server after it, and all labs share the disk.
+	noSync := "seccomp=" + filepath.Join("testdata", "no-sync.json")
 	// The addresses stay the same when the host restarts, also while other labs start hosts.
 	var at int
 	for {
@@ -89,7 +91,7 @@ func (l *lab) boot(t *testing.T, sys System, s setup) *host {
 		t.Cleanup(release)
 		h.v4, h.v6 = fmt.Sprintf("203.0.113.%d", 50+at), fmt.Sprintf("2001:db8:113::1:%x", 50+at)
 		_, err := docker(nil, "run", "-d", "--name", h.name, "--hostname", "web", "--network", wanName, "--ip", h.v4, "--ip6", h.v6,
-			"--privileged", "--cgroupns=private", "--tmpfs", "/run", "--tmpfs", "/run/lock", "--tmpfs", "/tmp",
+			"--privileged", "--security-opt", noSync, "--cgroupns=private", "--tmpfs", "/run", "--tmpfs", "/run/lock", "--tmpfs", "/tmp",
 			"-v", "/var/lib/docker", "-v", "/var/lib/containerd", "-v", "/var/lib/containers", image)
 		if err == nil {
 			break
