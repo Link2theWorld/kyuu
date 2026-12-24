@@ -183,7 +183,7 @@ let home = { ...homes.never, servers: [], locked: true };
 const hash = '#overview';
 `+openPage+showPage+`
 const text = await show(home, '#overview');
-assert.ok(text.includes(t('locked')) && text.includes(t('lockedSub')), text);
+assert.ok(text.split(t('locked')).length === 2 && text.includes(t('lockedSub')) && text.includes(t('notChecked')), text);
 assert.ok(!text.includes('kyuu init') && !text.includes(t('noServers')), text);
 `)
 }

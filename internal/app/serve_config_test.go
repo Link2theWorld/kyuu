@@ -14,6 +14,8 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
 )
 
+func init() { configPoll = 50 * time.Millisecond }
+
 // setUp runs kyuu init without questions.
 func setUp(t *testing.T, g GlobalOptions, opts InitOptions) {
 	t.Helper()
@@ -95,7 +97,7 @@ func TestServeKeepsItsConfigWhenTheNewOneDoesNotWork(t *testing.T) {
 	says := func(text string, n int) {
 		t.Helper()
 		s.wait(text, func() bool { return strings.Count(s.out.String(), text) >= n })
-		time.Sleep(3 * configPoll)
+		time.Sleep(4 * configPoll)
 		if got := strings.Count(s.out.String(), text); got != n {
 			t.Errorf("%d times %q in the log, want %d", got, text, n)
 		}
@@ -104,7 +106,7 @@ func TestServeKeepsItsConfigWhenTheNewOneDoesNotWork(t *testing.T) {
 	write("targets: [")
 	says(" KYUU serve · kyuu.yaml not used · ", 1)
 	write("") // as an editor or kyuu init leaves it for a moment
-	time.Sleep(3 * configPoll)
+	time.Sleep(4 * configPoll)
 
 	// This one is valid and names another server, but KYUU cannot start with it.
 	other := cfg
@@ -117,7 +119,7 @@ func TestServeKeepsItsConfigWhenTheNewOneDoesNotWork(t *testing.T) {
 	}
 
 	savePartialAuditConfig(t, cfgPath, &cfg) // the first one again, so nothing changes
-	time.Sleep(3 * configPoll)
+	time.Sleep(4 * configPoll)
 	other.Storage = cfg.Storage
 	savePartialAuditConfig(t, cfgPath, &other)
 	s.wait("the other server", func() bool {

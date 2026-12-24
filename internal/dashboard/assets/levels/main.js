@@ -85,7 +85,7 @@ const DRAW = {
     });
     // The own server is open at any time. One without problems is done too, as long as that is known.
     const own = save.best[OWN] === 'clean' && (d.alerts.length || unsure(d)) ? '' : save.best[OWN];
-    const about = own === 'done' ? tx(TEXT.mineDone) : !known() ? t('connectSub') : unsure(d) && !d.alerts.length ? t(unsure(d)) : own ? t('noAlerts') : tx(TEXT.mineGoal);
+    const about = own === 'done' ? tx(TEXT.mineDone) : !known() ? t('connectSub') : stateOf(d) === 'locked' ? t('locked') : unsure(d) && !d.alerts.length ? t(unsure(d)) : own ? t('noAlerts') : tx(TEXT.mineGoal);
     const end = html`<li class="end ${own ? 'done' : all ? 'open' : ''}"><i class="node">${icon('home', 30)}</i><div><h2>${known() ? tx(TEXT.mine) : t('connect')}</h2><p>${about}</p><div class="foot"><a class="${all && !own ? 'btn small' : 'g-link'}" href="#level-${OWN}">${tx(all && !own ? TEXT.begin : TEXT.look)}</a></div></div></li>`;
     put($('#page'), html`<section><div class="map-head">${bird()}<div><h1>${tx(all ? TEXT.defended : TEXT.yours)}</h1><p>${tx(COMPANY[done].news)}</p></div>
       <dl><div><dt>${t('score')}</dt><dd class="num">${COMPANY[done].score}</dd></div><div><dt>${tx(TEXT.problems)}</dt><dd class="num">${COMPANY[done].problems}</dd></div></dl></div>

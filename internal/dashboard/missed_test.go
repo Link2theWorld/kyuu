@@ -123,17 +123,18 @@ func TestHomeNamesWhatTheLastAuditMissed(t *testing.T) {
 		id, why string
 		ports   int
 		unread  []string
+		setup   bool
 	}
 	var got []state
 	for _, s := range home.Servers {
-		got = append(got, state{s.ID, s.Why, len(s.Open) + len(s.Inside), s.Unread})
+		got = append(got, state{s.ID, s.Why, len(s.Open) + len(s.Inside), s.Unread, s.Setup})
 	}
 	if want := []state{
-		{"db-1", "ports", 0, []string{}},
-		{"new-1", "no_results", 0, []string{}},
-		{"web-1", "", 1, []string{"firewall", "services", "repo_paths", "containers", "proxy"}},
-		{"web-2", "login", 0, []string{}},
-		{"web-3", "unreachable", 0, []string{}},
+		{"db-1", "ports", 0, []string{}, false},
+		{"new-1", "no_results", 0, []string{}, false},
+		{"web-1", "", 1, []string{"firewall", "services", "repo_paths", "containers", "proxy"}, true},
+		{"web-2", "login", 0, []string{}, false},
+		{"web-3", "unreachable", 0, []string{}, false},
 	}; !reflect.DeepEqual(got, want) {
 		t.Errorf("servers %+v\nwant    %+v", got, want)
 	}
@@ -142,6 +143,30 @@ func TestHomeNamesWhatTheLastAuditMissed(t *testing.T) {
 	}
 	if slices.Sort(scored); home.Checked != 2 || !slices.Equal(scored, []string{"db-1", "web-1"}) || home.Audit != "" {
 		t.Errorf("audit %q, %d servers checked, the score covers %v", home.Audit, home.Checked, scored)
+	}
+}
+
+// The setup of kyuu init helps with a part that needs root or a newer collector, on a server that KYUU logs in to.
+func TestHomeKnowsWhichPartsTheSetupMakesReadable(t *testing.T) {
+	for _, tc := range []struct {
+		collector, part string
+		want            bool
+	}{
+		{"ssh", "firewall: needs root (ufw status verbose, nft list ruleset)", true},
+		{"ssh", "services, containers and sshd settings: the collector installed on the host is older, run kyuu-target-init.sh again", true},
+		{"ssh", "containers: docker did not answer (docker ps)", false},
+		{"ssh", "repo_paths: needs root (/srv/app)", false},
+		{"local", "firewall: needs root (nft list ruleset)", false},
+	} {
+		st := openEmptyStore(t)
+		meta := core.NewFact(tc.collector, "web-1", "host.meta", "meta", map[string]any{"hostname": "web-1", core.HostMetaUnread: []string{tc.part}})
+		if _, err := st.UpsertFacts(context.Background(), []core.Fact{meta}); err != nil {
+			t.Fatal(err)
+		}
+		servers := getHome(t, consoleConfig(st, "web-1")).Servers
+		if len(servers) != 1 || len(servers[0].Unread) != 1 || servers[0].Setup != tc.want {
+			t.Errorf("%s, %q: %+v, want setup %v", tc.collector, tc.part, servers, tc.want)
+		}
 	}
 }
 

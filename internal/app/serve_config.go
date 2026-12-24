@@ -13,8 +13,8 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
-// configPoll is how often kyuu serve looks at kyuu.yaml.
-const configPoll = time.Second
+// configPoll is how often kyuu serve looks at kyuu.yaml. The tests wait less.
+var configPoll = time.Second
 
 // serveConfig is a config to serve with, and the passphrase of its vault.
 type serveConfig struct {

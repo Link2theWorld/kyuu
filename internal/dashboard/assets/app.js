@@ -205,7 +205,7 @@ function hero() {
     return html`<section class="card hero risk c8"><div><div class="hero-line">${icon('warn', 40, 2)}<h2>${t('firstCheckFailed')}</h2></div>${canAudit(d) ? html`<p>${t('inTerminal')}</p>` : ''}</div>${nextCheck(t('seeWhy'))}</section>`;
   }
   if (missed(d).length) return missedHero();
-  if (unsure(d) === 'locked') return html`<section class="card hero safe c8"><div><div class="hero-line">${icon('lock', 40, 2)}<h2>${t('locked')}</h2></div><p>${t('lockedSub')}</p></div></section>`;
+  if (!d.servers.length && d.locked) return html`<section class="card hero safe c8"><div><div class="hero-line">${icon('lock', 40, 2)}<h2>${t('locked')}</h2></div><p>${t('lockedSub')}</p></div></section>`;
   if (!d.servers.length) {
     return html`<section class="card hero safe c8"><div class="hero-line">${icon('assets', 40, 2)}<h2>${t('noServers')}</h2></div>${d.audit ? html`<div class="ways">
       <div><h3>${icon('flag', 22)}${t('levels')}</h3><p>${t('levelsSub')}</p><a class="btn" href="/levels">${t('play')}</a></div>

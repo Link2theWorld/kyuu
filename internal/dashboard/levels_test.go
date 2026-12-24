@@ -178,7 +178,8 @@ assert.match(drawn(chosen), /data-audit/);
 assert.doesNotMatch(drawn(chosen), /class="reply/);
 assert.match(drawn({ ...chosen, interactive: false }), /<pre class="mono">kyuu audit<\/pre>/, 'a read-only console does not say how to check again');
 assert.doesNotMatch(drawn({ ...chosen, interactive: false }), /data-audit/);
-assert.match(drawn(now([a], '2026-06-01T10:05:00Z')), /could not read host/, 'an audit that did not read the server');
+const unreached = { ...now([a], '2026-06-01T10:05:00Z'), servers: [{ ...server, id: a.host, why: 'unreachable' }] };
+assert.match(drawn(unreached), /could not read host/, 'an audit that did not read the server');
 assert.match(drawn(now([{ ...a, seen: '2026-06-01T10:05:00Z' }], '2026-06-01T10:05:00Z')), /still there/);
 
 const gone = now(able.slice(1), '2026-06-01T10:05:00Z');
@@ -235,23 +236,60 @@ for (const why of ['unreachable', 'login', 'no_key', 'host_key', 'host_key_chang
   shows('missed', { ...homes.never, servers: [{ ...server, why }] }, [t('w:' + why), NEXT[why][1]]);
 }
 
-// A server that was read in part counts, with a line about the rest.
+// A server that was read in part counts, with a line about the rest and how KYUU gets to read it.
 const part = TEXT.parts[1].replace('{host}', 'web-1').replace('{parts}', t('u:firewall'));
-shows('clean', can(homes.unread), [t('noAlerts'), TEXT.serversChecked[1].replace('{n}', '1'), part]);
+const [web] = homes.unread.servers;
+shows('clean', can(homes.unread), [t('noAlerts'), TEXT.serversChecked[1].replace('{n}', '1'), part, TEXT.readAgain[1], setup]);
+shows('clean', can({ ...homes.unread, servers: [{ ...web, setup: false }] }), [part], [TEXT.readAgain[1], setup]);
 
-// A list of problems names the servers that are not in it.
-shows('report', homes.urgent, [missed], fine);
+// A list of problems names the servers and the parts that are not in it.
+const all = 'web-1: ' + ['firewall', 'services', 'repo_paths', 'containers', 'proxy'].map((p) => t('u:' + p)).join(', ');
+shows('report', homes.urgent, [missed, all, setup], fine);
+shows('missed', can(homes.missed), [all]);
 
 // A fix ends its problem, not the doubts about the rest.
 const leak = homes.urgent.alerts[0];
 choose(leak);
 shows('fix', can({ ...homes.urgent, alerts: [{ ...leak, seen }] }), ['could not read web-2', t('w:login'), setup, 'data-audit'], [command]);
+
+// KYUU sees the problem again, but it cannot see everything that a fix changes. That is no reason to do it again.
+const onWeb = { ...leak, host: 'web-1', seen };
+const unsure = 'not certain yet that the problem is fixed';
+choose(onWeb);
+const at = (time, servers) => ({ ...can(homes.unread), servers, alerts: [{ ...onWeb, seen: time }], audits: { running: false, last: time } });
+shows('fix', at(seen, [web]), [part, setup], [unsure, 'still there']);
+shows('fix', at('2026-06-01T10:05:00Z', [web]), [unsure, part, setup, 'data-audit'], ['still there']);
+shows('fix', at('2026-06-01T10:05:00Z', [{ ...web, unread: [], setup: false }]), ['still there'], [unsure, setup]);
 save.own.fixed = true;
 shows('done', can(homes.missed), ['web-2', t('w:login'), setup, 'web-3', 'data-audit'], fine);
 shows('done', homes.missed, [command], fine);
 shows('done', can(homes.urgent), ['Problems left: 1', missed], fine);
 shows('done', can(homes.stopped), [t('firstCheckFailed'), 'data-audit'], [...fine, t('w:no_results')]);
 shows('done', can(homes.unread), [TEXT.noneLeft[1], part]);
+`))
+}
+
+// The last check kept a problem without a look at it. The page does not claim that it could not read the server.
+func TestOwnServerSaysWhyACheckCannotTell(t *testing.T) {
+	runScript(t, levelsPage(t, "const homes = "+missedHomes(t)+";"+ownScreens+`
+const { makeT } = await import('./i18n.js');
+const { TEXT } = await import('./levels/copy.js');
+const t = makeT('en');
+const a = { ...homes.urgent.alerts[0], host: 'web-1', seen: '2026-06-01T10:00:00Z' };
+choose(a);
+const [web] = homes.unread.servers;
+const text = (servers, missed = []) => drawn({ ...homes.unread, alerts: [a], servers, missed, audits: { running: false, last: '2026-06-01T10:05:00Z' }, interactive: true });
+const part = TEXT.parts[1].replace('{host}', 'web-1').replace('{parts}', t('u:firewall'));
+const [inPart, whole, other] = [text([web]), text([{ ...web, unread: [], setup: false }]), text([{ ...web, unread: [], setup: false }], [{ kind: 'trust', id: 'GitHub', why: 'other' }])];
+for (const s of [inPart, whole, other]) {
+  assert.ok(s.includes('not certain yet that the problem is fixed'), s);
+  assert.ok(!s.includes('could not read web-1') && !s.includes('still there'), s);
+}
+assert.ok(inPart.includes(part), inPart);
+assert.ok(other.includes(t('uMissed', { hosts: 'GitHub' })), other);
+// Everything was read, so only an investigation looks for this problem.
+const why = TEXT.notInCheck[1];
+assert.ok(whole.includes(why) && !inPart.includes(why) && !other.includes(why), whole);
 `))
 }
 

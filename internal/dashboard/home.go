@@ -131,7 +131,8 @@ type HomePort struct {
 }
 
 // HomeServer is one server with the ports the internet can reach and the ones it cannot. Why is the reason
-// that the last audit could not read it, and Unread the parts that it could not read.
+// that the last audit could not read it, and Unread the parts that it could not read. With Setup, the commands
+// that kyuu init lists make some of these parts readable.
 type HomeServer struct {
 	ID     string     `json:"id"`
 	OS     string     `json:"os,omitempty"`
@@ -140,6 +141,7 @@ type HomeServer struct {
 	Apps   []string   `json:"apps"`
 	Why    string     `json:"why,omitempty"`
 	Unread []string   `json:"unread"`
+	Setup  bool       `json:"setup,omitempty"`
 }
 
 // HomeSource counts the last 24 hours of probes from one country.
@@ -311,7 +313,7 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	}
 	s.fillDecoyActivity(&out, decoys, events, steps, now)
 	out.Servers, out.Sites = homeServers(topo.Graph, out.Alerts)
-	out.addMissed(cov)
+	out.addMissed(cov, facts)
 	return out, nil
 }
 

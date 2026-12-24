@@ -50,11 +50,19 @@ const toConsole = (page) => html`<a class="btn" href="/#${page}">${tx(TEXT.openP
 const again = (d) => auditButton(t, d, 'btn') || command(t, 'audit', d.commands.audit, d.audit === 'failed' ? t('seeWhy') : tx(TEXT.secondTerminal));
 
 /* ---------- What the last check did not read ---------- */
-// One line under something else.
+const setup = (d, id) => command(t, `setup ${id}`, d.commands.setup, tx(TEXT.listAgain));
+// The parts that are missing of servers that were read otherwise.
+const unread = (d, servers = d.servers) => {
+  const partly = servers.filter((s) => s.unread.length);
+  const parts = (s) => s.unread.map((p) => named(t, 'u:', p)).join(tx(TEXT.comma));
+  const lines = Object.entries(Object.groupBy(partly, parts)).map(([what, on]) => html`<p class="muted">${tx(TEXT.parts, { host: nameList(t, on), parts: what })}</p>`);
+  return html`${lines}${partly.some((s) => s.setup) ? html`<p>${tx(TEXT.readAgain)}</p>${setup(d, 'parts')}` : ''}`;
+};
+// Under a list of problems: what is not in it.
 const gap = (d) => {
   const hosts = nameList(t, missed(d));
   const text = d.audit === 'failed' ? t('firstCheckFailed') : hosts && t('uMissed', { hosts });
-  return text ? html`<p class="muted">${text}</p>` : '';
+  return html`${text ? html`<p class="muted">${text}</p>` : ''}${unread(d)}`;
 };
 // The setup of a server is not finished, or its identity has to be recorded again.
 const SETUP = ['no_key', 'login', 'host_key', 'host_key_changed'];
@@ -62,16 +70,24 @@ function miss(d, list) {
   const [first] = list;
   const why = first.kind ? '' : first.why;
   return html`<div class="first"><h2>${nameList(t, list)}</h2><p class="muted">${whyMissed(t, d, first)}</p>${NEXT[why] ? html`<p>${tx(NEXT[why])}</p>` : ''}
-    ${SETUP.includes(why) ? command(t, `setup ${why}`, d.commands.setup, tx(TEXT.listAgain)) : ''}</div>`;
+    ${SETUP.includes(why) ? setup(d, why) : ''}</div>`;
 }
 const misses = (d) => Object.values(Object.groupBy(missed(d), (m) => whyMissed(t, d, m))).map((list) => miss(d, list));
 const stopped = (d) => html`${canAudit(d) ? html`<p>${t('inTerminal')}</p>` : ''}${again(d)}`;
-// The parts that are missing of a server that was read otherwise.
-const unread = (d) => {
-  const parts = (s) => s.unread.map((p) => named(t, 'u:', p)).join(tx(TEXT.comma));
-  const list = Object.groupBy(d.servers.filter((s) => s.unread.length), parts);
-  return Object.entries(list).map(([what, on]) => html`<p class="muted">${tx(TEXT.parts, { host: nameList(t, on), parts: what })}</p>`);
-};
+// What a check can say about the chosen problem.
+function result(d, a) {
+  const server = d.servers.find((s) => s.id === a.host);
+  const lost = d.audits && a.seen < d.audits.last; // the last check did not see it, and could not call it fixed
+  const time = clock(lost ? d.audits.last : a.seen);
+  const unsure = note(tx(TEXT.unsure, { time }));
+  if (d.audit === 'failed') return note(t('firstCheckFailed'));
+  if (lost && server?.why) return html`${note(tx(TEXT.unread, { time, host: a.host }))}${miss(d, [server])}`;
+  const checked = lost || a.seen > save.own.seen; // since somebody chose it
+  if (server?.unread.length) return html`${checked ? unsure : ''}${unread(d, [server])}`;
+  if (!checked) return '';
+  if (!lost) return note(tx(TEXT.still, { time }));
+  return html`${unsure}${missed(d).length ? gap(d) : html`<p class="muted">${tx(TEXT.notInCheck)}</p>`}`;
+}
 
 export const VIEWS = {
   connect: (d) => html`<h1>${t('connect')}</h1><p>${t('connectSub')}</p>
@@ -80,7 +96,7 @@ export const VIEWS = {
   locked: () => html`<h1>${t('locked')}</h1><p>${t('lockedSub')}</p><p>${tx(TEXT.listToo)}</p>`,
   running: () => html`<h1>${t('firstCheck')}</h1><p>${tx(TEXT.soonHere)}</p>`,
   failed: (d) => html`<h1>${t('firstCheckFailed')}</h1>${stopped(d)}`,
-  missed: (d) => html`<h1>${missedTitle(t, d)}</h1>${misses(d)}${again(d)}`,
+  missed: (d) => html`<h1>${missedTitle(t, d)}</h1>${misses(d)}${unread(d)}${again(d)}`,
   report(d) {
     const able = d.alerts.filter((a) => a.cmd.length);
     const a = able[0] || d.alerts.find((x) => x.before?.length) || d.alerts[0];
@@ -93,15 +109,10 @@ export const VIEWS = {
   fix(d) {
     const a = d.alerts.find((x) => x.id === save.own.id);
     const { title, action } = copy(a);
-    const lost = d.audits && a.seen < d.audits.last;
-    const server = d.servers.find((s) => s.why && s.id === a.host);
-    const result = d.audit === 'failed' ? note(t('firstCheckFailed'))
-      : lost ? html`${note(tx(TEXT.unread, { time: clock(d.audits.last), host: a.host }))}${server ? miss(d, [server]) : gap(d)}`
-        : a.seen > save.own.seen ? note(tx(TEXT.still, { time: clock(a.seen) })) : '';
     return html`<h1>${title}</h1><p class="muted">${a.host} · ${action}</p>
       ${plan(t, a, t('lFix', { host: a.host }))}
       ${a.cmd.length ? html`<h2>${tx(TEXT.thenCheck)}</h2>` : ''}
-      ${d.audits?.running ? '' : result}
+      ${d.audits?.running ? '' : result(d, a)}
       ${again(d)}
       ${d.alerts.some((x) => x.cmd.length && x.id !== a.id) ? html`<button class="g-link" data-fix="">${tx(TEXT.another)}</button>` : ''}`;
   },
@@ -109,7 +120,7 @@ export const VIEWS = {
     const n = d.alerts.length;
     const rest = n ? html`<p>${tx(TEXT.leftOver, { n })}</p>${gap(d)}${toConsole('alerts')}`
       : d.audit === 'failed' ? html`${gap(d)}${stopped(d)}`
-        : missed(d).length ? html`<h2>${missedTitle(t, d)}</h2>${misses(d)}${again(d)}`
+        : missed(d).length ? html`<h2>${missedTitle(t, d)}</h2>${misses(d)}${unread(d)}${again(d)}`
           : html`<p>${tx(TEXT.noneLeft)}</p>${unread(d)}${toConsole('overview')}`;
     return html`${good(tx(TEXT.fixed))}<p><b>${copy(save.own).title}</b><br>${save.own.host}</p>${rest}${regular(d)}`;
   },

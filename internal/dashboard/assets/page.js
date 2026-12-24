@@ -60,7 +60,7 @@ export const missed = (d) => [...d.servers.filter((s) => s.why), ...d.missed];
 // d.audit says why there are no results.
 const NO_RESULTS = { none: 'notChecked', running: 'firstCheck', failed: 'firstCheckFailed' };
 // The copy that says why a zero or "nothing to fix" would be a claim.
-export const unsure = (d) => (d.audit === 'none' && d.locked ? 'locked' : NO_RESULTS[d.audit] || (missed(d).length ? 'partly' : ''));
+export const unsure = (d) => NO_RESULTS[d.audit] || (missed(d).length ? 'partly' : '');
 // Copy for a name that the server sends. A name without copy reads "other".
 export const named = (t, prefix, name) => t(COPY_KEYS.includes(prefix + name) ? prefix + name : `${prefix}other`);
 // Whether the page can have KYUU audit again: it may change something, and this KYUU has servers.
