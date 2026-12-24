@@ -780,6 +780,42 @@ func TestTargetInitScriptEnforceDryRun(t *testing.T) {
 	}
 }
 
+// sudo-rs, the default of Ubuntu 26.04, has fewer settings, and its visudo refuses a file with one that it does not have.
+func TestTargetInitLeavesOutSettingsThatVisudoRefuses(t *testing.T) {
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh in PATH")
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "kyuu-target-init.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, body, _ := strings.Cut(string(raw), "\ninstall_sudoers() {\n")
+	body, _, ok := strings.Cut(body, "\n}\n")
+	if !ok {
+		t.Fatal("no install_sudoers in the script")
+	}
+	const env, rule = "Defaults:web env_keep += \"SSH_CLIENT\"\n", "web ALL=(root) NOPASSWD: /usr/bin/id \"\"\n"
+	const settings = "Defaults:web !pam_session\nDefaults:web !requiretty\n"
+	for refused, want := range map[string]string{"nothing": settings + env + rule, "pam_session": env + rule, "web": ""} {
+		dir := t.TempDir()
+		tmp, dest := filepath.Join(dir, "tmp"), filepath.Join(dir, "web")
+		if err := os.WriteFile(tmp, []byte(settings+env+rule), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		script := "set -eu\nchown() { :; }\nchmod() { :; }\nvisudo() { ! grep -q " + refused + " \"$2\"; }\n" +
+			"install_sudoers() {\n" + body + "\n}\ninstall_sudoers " + tmp + " " + dest
+		out, err := exec.Command(shell, "-c", script).CombinedOutput()
+		got, _ := os.ReadFile(dest)
+		if string(got) != want || (err == nil) != (want != "") {
+			t.Errorf("%s refused: %v\n%s\ngot\n%s\nwant\n%s", refused, err, out, got, want)
+		}
+		if _, err := os.Stat(tmp); err == nil {
+			t.Errorf("%s refused: %s is left", refused, tmp)
+		}
+	}
+}
+
 func TestEnforcementSkipsHostActionsOnWindowsTargets(t *testing.T) {
 	ctx := context.Background()
 	cfg := enforceTestConfig(t, t.TempDir(),
