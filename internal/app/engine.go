@@ -278,14 +278,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	}
 	round.finish(allFacts)
 
-	// 2. Persist facts (pruning obsolete facts for targets collected cleanly this round so
-	// Dashboard, MCP, and ChatOps stay aligned with `kyuu audit`) and accumulate user login history.
-	if _, err := st.ReplaceTargetsFacts(ctx, replacedFactTargets(round, allFacts), allFacts); err != nil {
-		return nil, err
-	}
-	if err := st.ReplaceFailedSources(ctx, round.failures(), round.read(allFacts)); err != nil {
-		return nil, err
-	}
+	// 2. Accumulate user login history.
 	loginHistoryDays, err := accumulateLoginHistory(ctx, st, allFacts, scanNow)
 	if err != nil {
 		return nil, err
@@ -340,8 +333,16 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		}
 	}
 
-	// 6. Reconcile finding lifecycle states in SQLite (new / notified / ticketed / fixed / regressed / accepted / allowlisted).
-	// Findings that depend on a failed source keep their status (see auditRound.keepUnseen).
+	// 6. Persist the results of the round together: facts alone would pass for hosts without problems. Obsolete
+	// facts of targets collected cleanly this round are pruned so Dashboard, MCP, and ChatOps stay aligned with
+	// `kyuu audit`. Then reconcile finding lifecycle states (new / notified / ticketed / fixed / regressed /
+	// accepted / allowlisted). Findings that depend on a failed source keep their status (see auditRound.keepUnseen).
+	if _, err := st.ReplaceTargetsFacts(ctx, replacedFactTargets(round, allFacts), allFacts); err != nil {
+		return nil, err
+	}
+	if err := st.ReplaceFailedSources(ctx, round.failures(), round.read(allFacts)); err != nil {
+		return nil, err
+	}
 	reconciled, err := st.UpsertPartialScanFindings(ctx, ranked, scanNow, round.keepFunc())
 	if err != nil {
 		return nil, err
