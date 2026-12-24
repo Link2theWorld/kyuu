@@ -424,6 +424,7 @@ func (h *host) hangUp() {
 // questions are what programs ask the administrator for, with the answers.
 var questions = map[*regexp.Regexp]string{
 	regexp.MustCompile(`password for ` + adminUser + `:|'s password:`):      adminPassword,
+	regexp.MustCompile(`\[sudo: authenticate\] Password:`):                  adminPassword, // Ubuntu 26.04
 	regexp.MustCompile(`continue connecting \(yes/no`):                      "yes",
 	regexp.MustCompile(`Enter passphrase .*:|Enter same passphrase again:`): "",
 	regexp.MustCompile(`[Vv]ault passphrase: |The same passphrase again: `): vaultPassphrase,

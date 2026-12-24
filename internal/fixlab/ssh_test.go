@@ -115,7 +115,7 @@ func rootOnly(h *host) {
 		echo 'root:%[2]s' | chpasswd && userdel -r %[1]s 2>/dev/null
 		sed -i '1i PermitRootLogin yes' /etc/ssh/sshd_config
 		systemctl reload ssh 2>/dev/null || systemctl reload sshd
-		if command -v apt-get >/dev/null; then SUDO_FORCE_REMOVE=yes apt-get purge -y -qq sudo >/dev/null 2>&1; else rpm -e --nodeps sudo; fi
+		if command -v apt-get >/dev/null; then SUDO_FORCE_REMOVE=yes apt-get purge -y -qq '^sudo' >/dev/null 2>&1; else rpm -e --nodeps sudo; fi
 		! command -v sudo`, adminUser, adminPassword, prompt))
 }
 
