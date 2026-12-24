@@ -205,7 +205,7 @@ func TestLocalWAFDriverCaddy(t *testing.T) {
 	}
 	applied, err := drv.UpsertRule(context.Background(), WAFRuleSpec{
 		Action:    WAFActionRateLimit,
-		Predicate: WAFRulePredicate{PathPrefixes: []string{"/api/v1/models"}},
+		Predicate: WAFRulePredicate{SourceIPs: []string{"198.51.100.7"}, PathPrefixes: []string{"/api/v1/models"}},
 		RateLimit: &WAFRateLimitSpec{RequestsPerPeriod: 30, PeriodSeconds: 60},
 		TTL:       time.Hour,
 	}, WAFRuleGuard{}, AutoDefenseApproverID)
@@ -222,6 +222,34 @@ func TestLocalWAFDriverCaddy(t *testing.T) {
 	calls := runner.snapshotCalls()
 	if len(calls) != 2 || calls[0][1] != "validate" || calls[1][1] != "reload" {
 		t.Fatalf("expected caddy validate then reload, got %v", calls)
+	}
+}
+
+// nginx and Caddy cannot challenge or count. A rule that should let visitors through must not become a refusal for all.
+func TestLocalWAFDoesNotTurnEveryoneAway(t *testing.T) {
+	login := WAFRulePredicate{PathPrefixes: []string{"/login"}}
+	from := WAFRulePredicate{PathPrefixes: []string{"/login"}, SourceIPs: []string{"198.51.100.7"}}
+	for _, backend := range []string{WAFBackendLocalNginx, WAFBackendLocalCaddy} {
+		for _, tc := range []struct {
+			name string
+			spec WAFRuleSpec
+			ok   bool
+		}{
+			{"challenge", WAFRuleSpec{Action: WAFActionManagedChallenge, Predicate: login}, false},
+			{"default action", WAFRuleSpec{Predicate: login}, false},
+			{"rate limit", WAFRuleSpec{Action: WAFActionRateLimit, Predicate: login}, false},
+			{"block above a rate", WAFRuleSpec{Action: WAFActionBlock, Predicate: login, RateLimit: &WAFRateLimitSpec{RequestsPerPeriod: 30}}, false},
+			{"header that proxies add", WAFRuleSpec{Predicate: WAFRulePredicate{HeaderExists: []string{"X-Forwarded-Host"}}}, false},
+			{"challenge one source", WAFRuleSpec{Action: WAFActionManagedChallenge, Predicate: from}, true},
+			{"limit one source", WAFRuleSpec{Action: WAFActionRateLimit, Predicate: from}, true},
+			{"challenge one user agent", WAFRuleSpec{Predicate: WAFRulePredicate{UserAgentContains: []string{"sqlmap"}}}, true},
+			{"block a page", WAFRuleSpec{Action: WAFActionBlock, Predicate: login}, true},
+		} {
+			tc.spec.Backend = backend
+			if _, _, err := ValidateWAFRuleSpec(tc.spec, WAFRuleGuard{}); (err == nil) != tc.ok {
+				t.Errorf("%s on %s: %v", tc.name, backend, err)
+			}
+		}
 	}
 }
 

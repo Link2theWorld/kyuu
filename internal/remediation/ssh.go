@@ -143,6 +143,11 @@ func renderSSHKeysOnly(h *Host, _ core.Finding, _ map[string]string) core.Remedi
 		plan.Before = []core.PlanNote{note("need_key", "command", strings.Replace(add, "<user>", user, 1))}
 		return plan
 	}
+	// Without passwords, a list that asks for a key and something else is no way in.
+	if m := h.SSHD.AuthMethods; m != "" && !slices.Contains(strings.Fields(m), "publickey") {
+		plan.Before = []core.PlanNote{note("auth_methods", "methods", m)}
+		return plan
+	}
 	if h.Init != "systemd" {
 		plan.Before = []core.PlanNote{note("need_systemd")}
 		return plan
@@ -162,11 +167,15 @@ func renderSSHKeysOnly(h *Host, _ core.Finding, _ map[string]string) core.Remedi
 		plan.After = []core.PlanNote{note("match_blocks", "count", strconv.Itoa(h.SSHD.MatchBlocks))}
 	}
 
-	const settings = "PasswordAuthentication no\nKbdInteractiveAuthentication no\n"
+	settings := "PasswordAuthentication no\nKbdInteractiveAuthentication no\n"
+	if h.SSHD.ChallengeResponse { // it overrides the line above
+		settings += "ChallengeResponseAuthentication no\n"
+	}
 	reload := run("systemctl try-reload-or-restart %s", h.sshUnit())
 	check := []step{
 		run("sshd -t"),
 		run("sshd -T | grep -x 'passwordauthentication no'"),
+		run("sshd -T | grep -x 'kbdinteractiveauthentication no'"),
 		reload,
 	}
 	if h.SSHD.IncludeDir {

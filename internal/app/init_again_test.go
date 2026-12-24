@@ -96,6 +96,46 @@ func TestInitAgainKeepsTheSettings(t *testing.T) {
 	}
 }
 
+// A script that adds a trusted key needs no vault passphrase. One that brings a secret does.
+func TestInitLeavesTheVaultLockedForTheConfig(t *testing.T) {
+	t.Setenv("KYUU_PASSPHRASE", "")
+	home := initHome(t)
+	g := partialAuditGlobals(filepath.Join(t.TempDir(), "kyuu.yaml"), nil)
+	first := InitOptions{Hosts: []string{"192.0.2.10"}, SSHKeyPath: writeKeyFile(t, filepath.Join(home, "key"), testSSHKeyPEM(t))}
+	if _, out, err := runInit(t, g, first); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	want := loadTestConfig(t, g)
+	vault, err := os.ReadFile(want.Storage.VaultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	g.Passphrase = ""
+	const fingerprint = "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"
+	if _, out, err := runInit(t, g, InitOptions{TrustedKeys: []string{fingerprint}}); err != nil {
+		t.Fatalf("a trusted key: %v\n%s", err, out)
+	}
+	want.Trust.TrustedSSHKeyFingerprints = []string{fingerprint}
+	if got := loadTestConfig(t, g); !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+	if now, err := os.ReadFile(want.Storage.VaultPath); err != nil || string(now) != string(vault) {
+		t.Errorf("the vault changed (%v)", err)
+	}
+
+	for name, opts := range map[string]InitOptions{
+		"a server": {Hosts: []string{"192.0.2.11"}},
+		"a key":    {SSHKeyPath: first.SSHKeyPath},
+		"a token":  {GitHubToken: "x"},
+		"a topic":  {NtfyURL: "https://ntfy.sh/example-topic"},
+	} {
+		if _, _, err := runInit(t, g, opts); err == nil || !strings.Contains(err.Error(), "vault passphrase required") {
+			t.Errorf("%s without the passphrase: %v", name, err)
+		}
+	}
+}
+
 // Ctrl+C ends the wizard while it waits for an answer, and nothing is written.
 func TestInitEndsAtCtrlC(t *testing.T) {
 	initHome(t)

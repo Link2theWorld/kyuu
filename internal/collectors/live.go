@@ -294,6 +294,7 @@ func (s *SSHDSettings) data() map[string]any {
 		// PAM asks for the password through keyboard-interactive too.
 		"password_auth":        yes("passwordauthentication") || yes("kbdinteractiveauthentication") && yes("usepam"),
 		"empty_password":       yes("permitemptypasswords"),
+		"challenge_response":   s.Values["challengeresponseauthentication"] != "",
 		"pubkey_auth":          yes("pubkeyauthentication"),
 		"root_login":           s.Values["permitrootlogin"],
 		"authorized_keys_file": s.Values["authorizedkeysfile"],

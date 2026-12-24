@@ -38,7 +38,9 @@ jobs:
           done
 
       - name: Run Go vet
-        run: go vet ./...
+        run: |
+          go vet ./...
+          go vet -tags fixlab ./internal/fixlab
 
       - name: Test automatic release tagging
         run: sh ci/test-auto-release.sh

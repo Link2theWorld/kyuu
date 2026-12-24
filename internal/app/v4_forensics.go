@@ -89,12 +89,16 @@ func RunForensicsCapture(ctx context.Context, g GlobalOptions, opts ForensicsCap
 		return nil, errors.New("app: target is required (usage: kyuu forensics capture <target> [flags])")
 	}
 
-	resolvedSpec, err := target.Resolve(rawTarget)
+	shared, err := sharedConfig(g, opts.StateDir, opts.ExplicitConfig)
+	if err != nil {
+		return nil, err
+	}
+	resolvedSpec, err := resolveTarget(rawTarget, shared)
 	if err != nil {
 		return nil, err
 	}
 
-	effCfg, stateDir, err := bootstrapOrLoadV4StateConfig(g, resolvedSpec, opts.StateDir, opts.ExplicitConfig, "forensics")
+	effCfg, stateDir, err := missionConfig(shared, resolvedSpec, opts.StateDir, "forensics")
 	if err != nil {
 		return nil, err
 	}

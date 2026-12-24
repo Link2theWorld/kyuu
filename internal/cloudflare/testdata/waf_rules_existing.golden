@@ -140,11 +140,11 @@ if ($kyuu_waf_rule = 1) {
 }
 respond @kyuu_waf_rule 429
 ## 4
-spec {"backend":"local_nginx","action":"managed_challenge","predicate":{"path_prefixes":["/internal"],"header_exists":["x-original-url"],"exclude_cidrs":["10.0.0.0/8","127.0.0.0/8","192.0.2.10","2001:db8:1::/48","203.0.113.0/28"],"exclude_paths":["/_kyuu/","/api/v1/traps/callback","/canary/","/healthz","/hooks/canary"]},"ttl":86400000000000}
+spec {"backend":"local_nginx","action":"block","predicate":{"path_prefixes":["/internal"],"header_exists":["x-original-url"],"exclude_cidrs":["10.0.0.0/8","127.0.0.0/8","192.0.2.10","2001:db8:1::/48","203.0.113.0/28"],"exclude_paths":["/_kyuu/","/api/v1/traps/callback","/canary/","/healthz","/hooks/canary"]},"ttl":86400000000000}
 notes ["auto-exempted 5 operator/host CIDR(s) from WAF rule" "auto-exempted 5 KYUU control/health path(s)"]
 expr (starts_with(http.request.uri.path, "/internal") and any(lower(http.request.headers.names[*])[*] == "x-original-url") and not ip.src in {10.0.0.0/8 127.0.0.0/8 192.0.2.10 2001:db8:1::/48 203.0.113.0/28} and not (starts_with(http.request.uri.path, "/_kyuu/") or starts_with(http.request.uri.path, "/api/v1/traps/callback") or starts_with(http.request.uri.path, "/canary/") or starts_with(http.request.uri.path, "/healthz") or starts_with(http.request.uri.path, "/hooks/canary")))
 # kyuu-waf-rule-id: rule
-# kyuu-waf-action: managed_challenge
+# kyuu-waf-action: block
 # kyuu-waf-expires: 2026-04-20T16:00:00Z
 set $kyuu_waf_rule 1;
 if ($request_uri !~* "(^/internal)") {
@@ -167,7 +167,7 @@ if ($kyuu_waf_rule = 1) {
     return 403;
 }
 # kyuu-waf-rule-id: rule
-# kyuu-waf-action: managed_challenge
+# kyuu-waf-action: block
 # kyuu-waf-expires: 2026-04-20T16:00:00Z
 @kyuu_waf_rule {
     path /internal*

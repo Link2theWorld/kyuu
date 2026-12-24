@@ -107,9 +107,13 @@ func newLab() (*lab, error) {
 			ip route change 203.0.113.0/24 dev eth0 src %[1]s
 			ip -6 route del 2001:db8:113::/64 dev eth0; ip -6 route add 2001:db8:113::/64 dev eth0 src %[2]s`, strangerV4, strangerV6, adminV4, adminIP),
 		l.admin: fmt.Sprintf(`ip addr add %s/32 dev lo; ip route change 203.0.113.0/24 dev eth0 src %s
-			cd /lab && for k in ops ro old; do ssh-keygen -q -t ed25519 -N '' -C "$k" -f "$k"; done`, adminV4, adminV4),
+			cd /lab && for k in ops ro old; do ssh-keygen -q -t ed25519 -N '' -C "$k" -f "$k"; done
+			mkdir -p -m 700 /root/.ssh
+			# A server gets the address of one that is gone.
+			printf 'Host 203.0.113.*\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n  LogLevel ERROR\n' > /root/.ssh/config`,
+			adminV4, adminV4),
 	} {
-		if _, err := docker(nil, "exec", name, "sh", "-ec", script); err != nil {
+		if _, err := docker(nil, "exec", name, "sh", "-ec", "umask 022\n"+script); err != nil {
 			return l, err
 		}
 	}

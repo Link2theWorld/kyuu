@@ -1217,7 +1217,11 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		}
 	}
 
-	effCfg, stateDir, err := bootstrapOrLoadV4StateConfig(g, resolvedSpec, opts.StateDir, opts.ExplicitConfig, "wake")
+	shared, err := sharedConfig(g, opts.StateDir, opts.ExplicitConfig)
+	if err != nil {
+		return nil, err
+	}
+	effCfg, stateDir, err := missionConfig(shared, resolvedSpec, opts.StateDir, "wake")
 	if err != nil {
 		return nil, err
 	}

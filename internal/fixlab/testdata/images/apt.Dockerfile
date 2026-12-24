@@ -24,6 +24,8 @@ RUN for u in docker.service docker.socket containerd.service redis-server.servic
       apt-daily.timer apt-daily-upgrade.timer motd-news.timer e2scrub_all.timer fstrim.timer dpkg-db-backup.timer man-db.timer; do \
       systemctl mask "$u" 2>/dev/null || true; done; \
     : > /etc/machine-id; mkdir -p /run/sshd; ssh-keygen -A; test -x /sbin/init && test -x /usr/bin/docker && test -x /usr/sbin/sshd
+# Real servers have these, their container images do not: the tools of ext4, and sudo-rs, the sudo of Ubuntu 26.04.
+RUN apt-get install -y -qq --no-install-recommends e2fsprogs $(apt-cache depends ubuntu-minimal 2>/dev/null | awk '$2 == "sudo-rs" { print $2 }')
 # The lab has no way out: packages that a fix installs come from the image.
 RUN mkdir /opt/repo && cd /opt/repo && apt-get download -qq sudo nftables \
  && for f in *.deb; do dpkg-deb -f "$f"; \

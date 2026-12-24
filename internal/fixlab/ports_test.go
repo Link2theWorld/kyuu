@@ -138,10 +138,16 @@ func wireGuardLater(firewall func(h *host)) func(h *host) {
 	return func(h *host) { firewall(h); wireGuard(h) }
 }
 
+// redisPackage installs what the distribution calls Redis: Red Hat 10 has Valkey.
 func redisPackage(h *host) {
 	h.root(`
-		sed -i 's/^bind .*/bind 0.0.0.0 ::/; s/^protected-mode yes/protected-mode no/' /etc/redis/redis.conf
-		systemctl enable -q --now "$(test -e /usr/lib/systemd/system/redis.service && echo redis || echo redis-server)"`)
+		for f in /etc/redis/redis.conf /etc/redis.conf /etc/valkey/valkey.conf; do
+			if [ -e "$f" ]; then sed -i 's/^bind .*/bind 0.0.0.0 ::/; s/^protected-mode yes/protected-mode no/' "$f"; fi
+		done
+		for u in redis-server redis valkey; do
+			if [ -e "/usr/lib/systemd/system/$u.service" ]; then systemctl enable -q --now "$u"; exit 0; fi
+		done
+		exit 1`)
 }
 
 func postgresPackage(h *host) {
@@ -158,7 +164,7 @@ func mariadbPackage(h *host) {
 			if [ -e "$f" ]; then sed -i 's/^#\?bind-address.*/bind-address = 0.0.0.0/' "$f"; fi
 		done
 		systemctl enable -q --now mariadb
-		mysql -e "CREATE USER 'app'@'%' IDENTIFIED BY 'lab'"`)
+		"$(command -v mariadb || command -v mysql)" -e "CREATE USER 'app'@'%' IDENTIFIED BY 'lab'"`)
 }
 
 // ollamaInPrivateNetwork is a model server without a login of its own, which every machine in the private network uses.
@@ -241,7 +247,7 @@ func redisContainer(engine string) func(h *host) {
 		case "docker":
 			h.root("systemctl enable -q --now docker")
 		case "podman":
-			h.root("systemctl enable -q podman-restart.service")
+			h.root("command -v podman >/dev/null || dnf -y -q install --allowerasing podman; systemctl enable -q podman-restart.service")
 		}
 		h.load(engine, redisImage)
 		h.root(fmt.Sprintf("%s run -d --name cache --restart always -p 6379:6379 %s", engine, redisImage))

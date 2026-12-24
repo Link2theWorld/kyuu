@@ -75,7 +75,7 @@ func TestDefendShowsWhyNoTrapBundleWasPlanned(t *testing.T) {
 		TrapBundleError: res.PlanError,
 	}
 	text := RenderDefendSummary(GlobalOptions{NoColor: true}, rep, false)
-	if !strings.Contains(text, "\n Trap plan failed · "+planErr+"\n") {
+	if !strings.Contains(text, "\n No trap plan · "+planErr+"\n") {
 		t.Fatalf("defend summary lacks the trap plan failure:\n%s", text)
 	}
 	if err := ui.ValidateCopy(text); err != nil {
@@ -92,7 +92,7 @@ func TestDefendShowsWhyNoTrapBundleWasPlanned(t *testing.T) {
 	// The reason is one line, whatever the planner said.
 	rep.TrapBundleError = core.SourceErrorText("traps: target path \"/srv/app/.env\nTrap plan · forged\" is not canonical")
 	text = RenderDefendSummary(GlobalOptions{NoColor: true}, rep, false)
-	if strings.Contains(text, "\nTrap plan · forged") || !strings.Contains(text, " Trap plan failed · traps: target path \"/srv/app/.env Trap plan · forged\" is not canonical\n") {
+	if strings.Contains(text, "\nTrap plan · forged") || !strings.Contains(text, " No trap plan · traps: target path \"/srv/app/.env Trap plan · forged\" is not canonical\n") {
 		t.Fatalf("defend summary:\n%s", text)
 	}
 }
