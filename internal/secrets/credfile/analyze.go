@@ -2,6 +2,7 @@ package credfile
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -17,6 +18,12 @@ var (
 	slackPrefixRe  = regexp.MustCompile(`^xox[abprs]-`)
 	awsKeyIDRe     = regexp.MustCompile(`^A[KS]IA[A-Z0-9]+$`)
 	blockScalarRe  = regexp.MustCompile(`^[|>][-+0-9]*$`)
+	addressRe      = regexp.MustCompile(`(?s)[?=]|://.*@`)
+	longWordRe     = regexp.MustCompile(`[A-Za-z0-9]{20,}`)
+	mixedWordRe    = regexp.MustCompile(`[0-9][A-Za-z]|[A-Za-z][0-9]`)
+	lastNameRe     = regexp.MustCompile(`[A-Za-z0-9_.-]+$`)
+	setsNameRe     = regexp.MustCompile(`(^|[ \t;&(\x22\x27])(export|env|set)[ \t]+[^ \t]*$`)
+	schemeRe       = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
 	pemBeginRe     = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
 	gatewayRe      = regexp.MustCompile(`(?m)^(model_list|litellm_settings|general_settings|router_settings):`)
 )
@@ -64,9 +71,35 @@ func sanitizeName(s string) string {
 	return sanitizeRe.ReplaceAllString(s, "_")
 }
 
+// hiddenName mirrors awk hidden(): a name can be a key itself, or an address with a password.
+func hiddenName(s string) bool {
+	return valueKind(s) != ValueOther || addressRe.MatchString(s) ||
+		slices.ContainsFunc(longWordRe.FindAllString(s, -1), mixedWordRe.MatchString)
+}
+
 // sanitizeComponent mirrors awk sanc().
 func sanitizeComponent(s string) string {
+	if hiddenName(s) {
+		return "_"
+	}
 	return truncate(sanitizeName(s), MaxComponentLen)
+}
+
+// lastName mirrors awk lastname(): what stands before "=" or ":" is a name, or a command or an address that ends with
+// one. The rest can hold passwords.
+func lastName(k, v string) string {
+	at := lastNameRe.FindStringIndex(k)
+	if at == nil || at[0] > 0 && strings.Contains(k, "://") && strings.Contains(v, "@") {
+		return ""
+	}
+	if at[0] == 0 {
+		return k
+	}
+	w, c := k[at[0]:], k[at[0]-1]
+	if strings.IndexByte("\"'`?&;,{([", c) >= 0 || (c == ' ' || c == '\t') && (w[0] == '-' || setsNameRe.MatchString(k)) {
+		return w
+	}
+	return ""
 }
 
 // normalizeName lowercases and keeps only [a-z0-9].
@@ -348,6 +381,10 @@ func analyzeKV(b []byte) []Entry {
 		ind := len(line) - len(t)
 		tt := strings.TrimRight(t, " \t")
 		if t[0] == '[' && strings.HasSuffix(tt, "]") && len(tt) >= 2 {
+			// In YAML it is a list, which has quotes or commas or stands below its key.
+			if ind > 0 || strings.ContainsAny(tt, `",'`) {
+				continue
+			}
 			sect = sanitizeComponent(strings.Trim(tt[1:len(tt)-1], " \t"))
 			stack = stack[:0]
 			continue
@@ -389,15 +426,18 @@ func analyzeKV(b []byte) []Entry {
 		if len(k) >= 2 && (k[0] == '"' || k[0] == '\'') && k[len(k)-1] == k[0] {
 			k = k[1 : len(k)-1]
 		}
-		if k == "" {
-			continue
-		}
-		k = sanitizeComponent(k)
 		for len(stack) > 0 && stack[len(stack)-1].ind >= ind {
 			stack = stack[:len(stack)-1]
 		}
-		if v == "" || blockScalarRe.MatchString(v) {
+		if k = lastName(k, v); k == "" {
+			continue
+		}
+		k = sanitizeComponent(k)
+		if v == "" && sep == pc || blockScalarRe.MatchString(v) {
 			stack = append(stack, frame{key: k, ind: ind})
+			continue
+		}
+		if v == "" {
 			continue
 		}
 		if v[0] == '"' || v[0] == '\'' {
@@ -445,15 +485,19 @@ func analyzeGitCred(b []byte) []Entry {
 			continue
 		}
 		scheme, rest := line[:j], line[j+3:]
-		hp := rest
-		if k := strings.IndexByte(rest, '/'); k >= 0 {
-			hp = rest[:k]
+		if !schemeRe.MatchString(scheme) {
+			continue
 		}
+		hp, path, _ := strings.Cut(rest, "/")
 		at := strings.LastIndexByte(hp, '@')
 		if at < 0 {
 			continue
 		}
 		ui, host := hp[:at], hp[at+1:]
+		// With an "@" after the "/", what looks like the host can be a part of the password.
+		if strings.Contains(path, "@") {
+			host = "_"
+		}
 		c := strings.IndexByte(ui, ':')
 		if c < 0 {
 			continue

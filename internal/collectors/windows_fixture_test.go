@@ -529,7 +529,8 @@ func TestWindowsFixtureFacts(t *testing.T) {
 }
 
 // TestWindowsCollectorPwshParity runs the collector script with pwsh against the fixture
-// root and compares it with the Go reference. Skipped when pwsh is not installed.
+// root, and against files with values where a name belongs, and compares it with the Go
+// reference. Skipped when pwsh is not installed.
 func TestWindowsCollectorPwshParity(t *testing.T) {
 	pwsh, err := exec.LookPath("pwsh")
 	if err != nil {
@@ -539,29 +540,52 @@ func TestWindowsCollectorPwshParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	root, err := filepath.Abs(windowsFixtureRoot)
+	fixture, err := filepath.Abs(windowsFixtureRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := renderWindowsFixture(root)
-	if err != nil {
+	home := filepath.Join(t.TempDir(), "Users", "odd")
+	if err := os.MkdirAll(filepath.Join(home, ".aws"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-	work := t.TempDir()
-	cmd := exec.CommandContext(ctx, pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", script, "-FixtureRoot", root)
-	cmd.Dir = work
-	cmd.Env = append(os.Environ(), "PSModuleAnalysisCachePath="+filepath.Join(work, "analysis-cache"), "POWERSHELL_TELEMETRY_OPTOUT=1", "POWERSHELL_UPDATECHECK=Off")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("pwsh: %v\n%s", err, stderr.String())
+	for name, lines := range map[string][]string{
+		".aws/credentials": {
+			"[default]", "sk-LEAKabcdefghijk0123456789:", "  a_token: LEAK-a", "a1b2c3d4e5f6a7b8c9d0LEAK:", "  b_token: LEAK-b",
+			"https://user:LEAK@example.com/?c_token=LEAK-c", "https://user:LEAK_token=abcdefgh@example.com/", "curl -u admin:LEAK -H \"X-Api-Key: LEAK-header\"",
+			"mysql -pLEAK --admin-token=LEAK-option", "export D_TOKEN=LEAK-d", "run 'LEAK' my_token = abcdefgh", "LEAK+/abcd==", "LEAK=", "  e_token = LEAK-e",
+			"  [\"LEAK\", x]", "[\"LEAK\"]", "f_token = LEAK-f",
+		},
+		".git-credentials": {
+			"https://a:LEAK@git.example.com", "https://b:x@LEAK/y@git.example.com", "LEAK https://c:abcdefgh@git.example.com",
+		},
+	} {
+		if err := os.WriteFile(filepath.Join(home, name), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	got := strings.ReplaceAll(string(out), "\r\n", "\n")
-	if got != want {
-		t.Fatalf("PowerShell output differs from the Go reference:\n%s", firstDiff(want, got))
+	for _, root := range []string{fixture, filepath.Dir(filepath.Dir(home))} {
+		want, err := renderWindowsFixture(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(want, "LEAK") || !strings.Contains(want, "\nentry|") {
+			t.Fatalf("Go reference:\n%s", want)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		work := t.TempDir()
+		cmd := exec.CommandContext(ctx, pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", script, "-FixtureRoot", root)
+		cmd.Dir = work
+		cmd.Env = append(os.Environ(), "PSModuleAnalysisCachePath="+filepath.Join(work, "analysis-cache"), "POWERSHELL_TELEMETRY_OPTOUT=1", "POWERSHELL_UPDATECHECK=Off")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("pwsh: %v\n%s", err, stderr.String())
+		}
+		if got := strings.ReplaceAll(string(out), "\r\n", "\n"); got != want {
+			t.Errorf("PowerShell output differs from the Go reference:\n%s", firstDiff(want, got))
+		}
 	}
 }
 

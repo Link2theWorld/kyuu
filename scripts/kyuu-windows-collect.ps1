@@ -1111,6 +1111,12 @@ $script:GithubRe = New-Object System.Text.RegularExpressions.Regex('^gh[pousr]_'
 $script:SlackRe = New-Object System.Text.RegularExpressions.Regex('^xox[abprs]-')
 $script:AwsKeyIdRe = New-Object System.Text.RegularExpressions.Regex('^A[KS]IA[A-Z0-9]+\z')
 $script:BlockScalarRe = New-Object System.Text.RegularExpressions.Regex('^[|>][-+0-9]*\z')
+$script:AddressRe = New-Object System.Text.RegularExpressions.Regex('(?s)[?=]|://.*@')
+$script:LongWordRe = New-Object System.Text.RegularExpressions.Regex('[A-Za-z0-9]{20,}')
+$script:MixedWordRe = New-Object System.Text.RegularExpressions.Regex('[0-9][A-Za-z]|[A-Za-z][0-9]')
+$script:LastNameRe = New-Object System.Text.RegularExpressions.Regex('[A-Za-z0-9_.-]+\z')
+$script:SetsNameRe = New-Object System.Text.RegularExpressions.Regex('(^|[ \t;&(\x22\x27])(export|env|set)[ \t]+[^ \t]*\z')
+$script:SchemeRe = New-Object System.Text.RegularExpressions.Regex('^[A-Za-z][A-Za-z0-9+.-]*\z')
 $script:PemBeginRe = New-Object System.Text.RegularExpressions.Regex('-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----')
 $script:GatewayRe = New-Object System.Text.RegularExpressions.Regex('(?m)^(model_list|litellm_settings|general_settings|router_settings):')
 $script:OpensshMagic = 'b3BlbnNzaC1rZXktdjE'
@@ -1158,8 +1164,33 @@ function Limit-KyuuString {
     return $S
 }
 
+# Test-KyuuHiddenName mirrors hiddenName(): a name can be a key itself, or an address with a password.
+function Test-KyuuHiddenName {
+    param([string]$S)
+    if ((Get-KyuuValueKind $S) -cne 'other' -or $script:AddressRe.IsMatch($S)) { return $true }
+    foreach ($m in $script:LongWordRe.Matches($S)) {
+        if ($script:MixedWordRe.IsMatch($m.Value)) { return $true }
+    }
+    return $false
+}
+
+# Get-KyuuLastName mirrors lastName(): what stands before "=" or ":" is a name, or a command or an address that ends
+# with one. The rest can hold passwords.
+function Get-KyuuLastName {
+    param([string]$K, [string]$V)
+    $m = $script:LastNameRe.Match($K)
+    if (-not $m.Success) { return '' }
+    if ($m.Index -eq 0) { return $K }
+    if ($K.Contains('://') -and $V.Contains('@')) { return '' }
+    $c = [int]$K[$m.Index - 1]
+    if ('"''`?&;,{(['.IndexOf([char]$c) -ge 0) { return $m.Value }
+    if (($c -eq 32 -or $c -eq 9) -and ([int]$m.Value[0] -eq 45 -or $script:SetsNameRe.IsMatch($K))) { return $m.Value }
+    return ''
+}
+
 function Get-KyuuSanitizedComponent {
     param([string]$S)
+    if (Test-KyuuHiddenName $S) { return '_' }
     return (Limit-KyuuString ($script:SanitizeRe.Replace($S, '_')) $script:MaxComponentLen)
 }
 
@@ -1415,6 +1446,8 @@ function Invoke-KyuuKvAnalyzer {
         $ind = $line.Length - $t.Length
         $tt = $t.TrimEnd($script:SpaceTab)
         if ($c0 -eq 91 -and $tt.EndsWith(']', [System.StringComparison]::Ordinal) -and $tt.Length -ge 2) {
+            # In YAML it is a list, which has quotes or commas or stands below its key.
+            if ($ind -gt 0 -or $tt.IndexOfAny([char[]]@([char]34, [char]44, [char]39)) -ge 0) { continue }
             $sect = Get-KyuuSanitizedComponent ($tt.Substring(1, $tt.Length - 2).Trim($script:SpaceTab))
             $stackKeys.Clear()
             $stackInd.Clear()
@@ -1444,17 +1477,19 @@ function Invoke-KyuuKvAnalyzer {
             $q = [int]$k[0]
             if (($q -eq 34 -or $q -eq 39) -and [int]$k[$k.Length - 1] -eq $q) { $k = $k.Substring(1, $k.Length - 2) }
         }
-        if ($k.Length -eq 0) { continue }
-        $k = Get-KyuuSanitizedComponent $k
         while ($stackInd.Count -gt 0 -and $stackInd[$stackInd.Count - 1] -ge $ind) {
             $stackKeys.RemoveAt($stackKeys.Count - 1)
             $stackInd.RemoveAt($stackInd.Count - 1)
         }
-        if ($v.Length -eq 0 -or $script:BlockScalarRe.IsMatch($v)) {
+        $k = Get-KyuuLastName $k $v
+        if ($k.Length -eq 0) { continue }
+        $k = Get-KyuuSanitizedComponent $k
+        if (($v.Length -eq 0 -and $sep -eq $pc) -or $script:BlockScalarRe.IsMatch($v)) {
             $stackKeys.Add($k)
             $stackInd.Add($ind)
             continue
         }
+        if ($v.Length -eq 0) { continue }
         $q = [int]$v[0]
         if ($q -eq 34 -or $q -eq 39) {
             $r = $v.Substring(1)
@@ -1486,6 +1521,7 @@ function Invoke-KyuuGitCredAnalyzer {
         $j = $line.IndexOf('://', [System.StringComparison]::Ordinal)
         if ($j -le 0) { continue }
         $scheme = $line.Substring(0, $j)
+        if (-not $script:SchemeRe.IsMatch($scheme)) { continue }
         $rest = $line.Substring($j + 3)
         $hp = $rest
         $k = $rest.IndexOf([char]47)
@@ -1494,6 +1530,8 @@ function Invoke-KyuuGitCredAnalyzer {
         if ($at -lt 0) { continue }
         $ui = $hp.Substring(0, $at)
         $hostPart = $hp.Substring($at + 1)
+        # With an "@" after the "/", what looks like the host can be a part of the password.
+        if ($k -ge 0 -and $rest.IndexOf([char]64, $k) -ge 0) { $hostPart = '_' }
         $c = $ui.IndexOf([char]58)
         if ($c -lt 0) { continue }
         $pw = $ui.Substring($c + 1)

@@ -6,8 +6,8 @@
 #   - Strictly read-only: performs zero filesystem writes, zero service mutations,
 #     zero outbound network connections, and zero active probing (No Hack-Back).
 #   - Ignores SSH_ORIGINAL_COMMAND completely when invoked via SSH forced command.
-#   - Never emits plaintext secret values from .env files into raw stdout/logs;
-#     only variable names, file locations, and SHA-256 digests are emitted.
+#   - Never emits a value that can be a password or a key: of the files it reads, only names,
+#     places and the settings that decide who can reach what are printed.
 #   - Looks for keys in a .env or Compose file only when every account of the host may read it,
 #     or when a git repository that has a copy elsewhere holds the same version.
 
@@ -73,11 +73,79 @@ sha256_stdin() {
     fi
 }
 
+# without_values FILE: passwd or group without the digest of a password, which old systems keep in the second field, and
+# without what somebody wrote about an account.
+without_values() {
+    awk -F: -v OFS=: '$2 !~ /^[x*!]*$/ { $2 = "set" } NF >= 7 { $5 = "" } { print }' "$1"
+}
+
+# AWK_SUDO: sudo_rule(TEXT) returns what a rule of sudo has behind the "=". An argument can be a password: only names of
+# options are kept, and the arguments of programs that start services. sudoCommand in internal/collectors does the same.
+AWK_SUDO='
+function sudo_rule(text,   n, w, i, word, end, cmd, arg, service, out) {
+    if (match(text, /[^(,:%\\ \t]#/)) text = substr(text, 1, RSTART)
+    gsub(/\\,/, "_", text); gsub(/,/, ", ", text); gsub(/\)/, ") ", text)
+    while (match(text, /\([^()]*[ \t][^()]*\)/)) { # The accounts it runs as are one word.
+        word = substr(text, RSTART, RLENGTH); gsub(/[ \t]+/, "", word)
+        text = substr(text, 1, RSTART - 1) word substr(text, RSTART + RLENGTH)
+    }
+    n = split(text, w, /[ \t]+/); cmd = 0; out = ""
+    for (i = 1; i <= n; i++) {
+        word = w[i]; end = sub(/,$/, "", word)
+        if (word ~ /^#/) break
+        if (word == "" && !end) continue
+        if (cmd) {
+            if (match(word, /^--[a-z][a-z-]*/)) word = substr(word, 1, RLENGTH)
+            else if (word != "*" && word != "\"\"" && !(service && word ~ /^[A-Za-z0-9_.@*-]+$/)) word = "..."
+            if (word != "..." || arg != word) out = out " " word
+            arg = word
+        } else if (word ~ /^([A-Z_]+:)*!*([\/~^][^ ]*|[A-Z][A-Z0-9_]*|sudoedit)$/) {
+            out = out " " word; cmd = 1; arg = ""; service = word ~ /\/(systemctl|service|journalctl)$/
+        } else if (word ~ /^\([^()]*\)$|^([A-Z_]+:)+$/) out = out " " word
+        if (end) { out = out ","; cmd = 0 }
+    }
+    return out
+}
+'
+
+# sudoers_rules FILE: who may run which programs.
+sudoers_rules() {
+    awk "$AWK_SUDO"'
+        line == "" && /^[ \t]*#[^0-9]/ { next }
+        { line = line $0 }
+        sub(/\\$/, " ", line) { next }
+        { $0 = line; line = ""; eq = index($0, "=") }
+        # KYUU does not use settings and aliases. A "#" with a number in front of the "=" can be the ID of an account.
+        /^[ \t]*#|^[^=]*#[^0-9]/ || $1 ~ /^(@include|Defaults|(User|Runas|Host|Cmnd)_Alias$)/ { next }
+        eq { print substr($0, 1, eq) sudo_rule(substr($0, eq + 1)) }' "$1"
+}
+
+# login_keys FILE: the keys of an authorized_keys file, with the program that a key is limited to and without its
+# arguments and variables. Nothing else in the file is printed: some people keep a password there.
+login_keys() {
+    awk '
+        BEGIN { KEY = "^(ssh-(rsa|dss|ed25519)|ecdsa-sha2-nistp[0-9]+|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\\.com)[ \t]+AAAA[A-Za-z0-9+/]+=*([ \t]|$)" }
+        {
+            line = $0; sub(/^[ \t]+/, "", line); out = ""
+            while (line !~ KEY && match(line, /^[A-Za-z0-9-]+(="([^"\\]|\\.)*")?[, \t]+/)) {
+                option = substr(line, 1, RLENGTH); line = substr(line, RLENGTH + 1); end = substr(option, length(option))
+                name = tolower(option); sub(/[=, \t].*/, "", name)
+                if (name ~ /^(command|environment)$/) {
+                    sub(/^[^"]*"/, "", option)
+                    option = name "=\"" (name == "command" && match(option, /^[A-Za-z0-9_.\/~-]+[" \t]/) ? substr(option, 1, RLENGTH - 1) : "...") "\"" end
+                } else if ((option ~ /=/ && name !~ /^(from|expiry-time|permitopen|permitlisten|principals|tunnel)$/) ||
+                    (option !~ /=/ && name !~ /^((no-)?(agent-forwarding|port-forwarding|pty|touch-required|user-rc|x11-forwarding)|cert-authority|restrict|verify-required)$/)) option = "unknown" end
+                out = out option
+            }
+            if (line ~ KEY) print out line
+        }' "$1"
+}
+
 emit_sudoers_files() {
     base_etc="$1"
     if [ -r "${base_etc}/sudoers" ]; then
         echo "[/etc/sudoers]"
-        awk '!/^[[:space:]]*#/ && NF > 0 { print }' "${base_etc}/sudoers"
+        sudoers_rules "${base_etc}/sudoers"
     fi
     if [ -d "${base_etc}/sudoers.d" ]; then
         for f in "${base_etc}/sudoers.d"/*; do
@@ -88,7 +156,7 @@ emit_sudoers_files() {
                 *.*|*~|README) continue ;;
             esac
             echo "[/etc/sudoers.d/$(basename "$f")]"
-            awk '!/^[[:space:]]*#/ && NF > 0 { print }' "$f"
+            sudoers_rules "$f"
         done
     fi
 }
@@ -104,8 +172,7 @@ locked() {
     lsattr -d "$1" 2>/dev/null </dev/null | awk '{ gsub(/[^ia]/, "", $1); print $1 }' || true
 }
 
-# emit_authorized_keys PASSWD PREFIX KEY_FILES: the keys that log in to each account, with their file. Only lines that
-# hold a key are printed: the owner of the file could write the marker of another section into it.
+# emit_authorized_keys PASSWD PREFIX KEY_FILES: the keys that log in to each account, with their file.
 emit_authorized_keys() {
     [ -r "$1" ] || return 0
     awk -F: -v files="$3" '
@@ -125,7 +192,7 @@ emit_authorized_keys() {
         ak_file="$2$ak_path"
         [ -f "$ak_file" ] && [ -r "$ak_file" ] || continue
         echo "[user=${ak_user} path=${ak_path} attr=$(locked "$ak_file") dir_attr=$(locked "$(dirname "$ak_file")")]"
-        awk '/(ssh-(rsa|dss|ed25519)|ecdsa-sha2-nistp)/ && !/^[[:space:]]*[#=[]/ { print }' "$ak_file"
+        login_keys "$ak_file"
     done
 }
 
@@ -153,7 +220,16 @@ BEGIN {
 }
 function endsw(s, t) { return length(s) >= length(t) && substr(s, length(s) - length(t) + 1) == t }
 function san(s) { gsub("[^A-Za-z0-9_.@/:-]+", "_", s); return s }
-function sanc(s) { return substr(san(s), 1, 64) }
+# A name can be a key itself, or an address with a password.
+function hidden(s) { return vk(s) != "other" || s ~ /[?=]|:\/\/.*@/ || random(s) }
+function sanc(s) { return hidden(s) ? "_" : substr(san(s), 1, 64) }
+# What stands before "=" or ":" is a name, or a command or an address that ends with one: the rest can hold passwords.
+function lastname(k, v,   w, c) {
+    if (k !~ /[^A-Za-z0-9_.-]/) return k
+    if (index(k, "://") && index(v, "@") || !match(k, /[A-Za-z0-9_.-]+$/)) return ""
+    w = substr(k, RSTART); c = substr(k, RSTART - 1, 1)
+    return index("\"\047`?&;,{([", c) || c ~ /[ \t]/ && (w ~ /^-/ || k ~ /(^|[ \t;&(\047"])(export|env|set)[ \t]+[^ \t]*$/) ? w : ""
+}
 function jc(p, c) {
     if (c == "") return p
     if (substr(c, 1, 1) == "[") return p c
@@ -281,6 +357,8 @@ function kp(k,   i, p) { p = sect; for (i = 1; i <= sp; i++) p = jc(p, skey[i]);
     ind = length(line) - length(t)
     tt = t; sub(/[ \t]+$/, "", tt)
     if (c1 == "[" && length(tt) >= 2 && substr(tt, length(tt), 1) == "]") {
+        # In YAML it is a list, which has quotes or commas or stands below its key.
+        if (APP || ind > 0 || tt ~ /[",\047]/) next
         sect = substr(tt, 2, length(tt) - 2); sub(/^[ \t]+/, "", sect); sub(/[ \t]+$/, "", sect)
         sect = sanc(sect); sp = 0; next
     }
@@ -312,10 +390,10 @@ function kp(k,   i, p) { p = sect; for (i = 1; i <= sp; i++) p = jc(p, skey[i]);
     sub(/^[ \t]+/, "", k); sub(/[ \t]+$/, "", k); sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v)
     q = substr(k, 1, 1)
     if (length(k) >= 2 && (q == "\"" || q == SQ) && substr(k, length(k), 1) == q) k = substr(k, 2, length(k) - 2)
-    if (k == "") next
-    k = sanc(k)
     while (sp > 0 && sind[sp] >= ind) sp--
-    if (v == "" || v ~ /^[|>][-+0-9]*$/) { sp++; skey[sp] = k; sind[sp] = ind; next }
+    k = sanc(lastname(k, v))
+    if (k == "") next
+    if (v == "" && sep == pc || v ~ /^[|>][-+0-9]*$/) { sp++; skey[sp] = k; sind[sp] = ind; next }
     q = substr(v, 1, 1)
     if (q == "\"" || q == SQ) { r = substr(v, 2); j = index(r, q); if (j > 0) v = substr(r, 1, j - 1); else v = r }
     else {
@@ -340,11 +418,14 @@ CRED_AWK_GIT='
     if (line == "" || substr(line, 1, 1) == "#") next
     j = index(line, "://"); if (j <= 1) next
     sc = substr(line, 1, j - 1); rest = substr(line, j + 3)
+    if (sc !~ /^[A-Za-z][A-Za-z0-9+.-]*$/) next
     hp = rest; k = index(rest, "/"); if (k > 0) hp = substr(rest, 1, k - 1)
     at = 0; s = hp; off = 0
     while ((m = index(s, "@")) > 0) { at = off + m; s = substr(s, m + 1); off += m }
     if (at == 0) next
     ui = substr(hp, 1, at - 1); host = substr(hp, at + 1)
+    # With an "@" after the "/", what looks like the host can be a part of the password.
+    if (k > 0 && index(substr(rest, k), "@") > 0) host = "_"
     c = index(ui, ":"); if (c == 0) next
     pw = substr(ui, c + 1); if (pw == "") next
     if (n >= MAXE) exit
@@ -1173,7 +1254,11 @@ emit_iptables_tables() {
 }
 
 emit_firewall() {
-    ef_all=$(emit_firewall_tools)
+    # Comments, the text of log lines and what a rule looks for in the traffic can be anything.
+    ef_all=$(emit_firewall_tools | sed -E \
+        -e '/^\[ufw /,/^\[/s/[[:space:]]+# .*//' \
+        -e 's/(--(comment|log-prefix|nflog-prefix|string|hex-string)) ("([^"\\]|\\.)*"|[^ ]+)/\1 "..."/g' \
+        -e 's/((comment|prefix)[ =])"[^"]*"/\1"..."/g')
     printf '%s\n' "${ef_all:-[none]}"
 }
 
@@ -1270,6 +1355,17 @@ emit_sshd() {
     return 0
 }
 
+# The hosts and paths of a Traefik rule. It can ask for a header or a query with a password too.
+AWK_TRAEFIK_RULE='
+function rule(s,   out, part) {
+    while (match(s, /(Host|Path|PathPrefix)\(`[^`"\\]*`(, *`[^`"\\]*`)*\)/)) {
+        part = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+        if (part ~ /^Host/ || !random(part)) out = out (out == "" ? "" : " && ") part
+    }
+    return out
+}
+'
+
 # emit_containers: running Docker and Podman containers. Environment variables and arguments are
 # reduced to names, except for the settings listed here, which hold no secrets.
 emit_containers() {
@@ -1306,7 +1402,7 @@ emit_containers() {
             awk -v id="$ct_id" '$1 == "Uid:" { print "uid " id " " $2 }' "/proc/${ct_pid}/status" 2>/dev/null || true
         done || true
         # shellcheck disable=SC2086
-        "$ct_engine" inspect --format "$ct_more" $ct_ids 2>/dev/null </dev/null | awk '
+        "$ct_engine" inspect --format "$ct_more" $ct_ids 2>/dev/null </dev/null | awk "$AWK_RANDOM$AWK_TRAEFIK_RULE"'
             BEGIN {
                 split("ENABLE_SIGNUP WEBUI_AUTH DEFAULT_USER_ROLE STORE_MODEL_IN_DB DISABLE_ADMIN_UI DANGEROUSLY_OMIT_AUTH POSTGRES_HOST_AUTH_METHOD MYSQL_ALLOW_EMPTY_PASSWORD MARIADB_ALLOW_EMPTY_ROOT_PASSWORD ALLOW_EMPTY_PASSWORD GF_AUTH_ANONYMOUS_ENABLED GF_SERVER_HTTP_ADDR POSTGRES_USER MYSQL_USER MARIADB_USER", list, " ")
                 for (i in list) plain[list[i]] = 1
@@ -1325,12 +1421,14 @@ emit_containers() {
                 else print "env " $2 " " name
                 next
             }
-            $1 == "label" && $3 ~ /^(com\.docker\.compose\.(project|service|project\.config_files|project\.working_dir|project\.environment_file)|io\.podman\.compose\.project|coolify\.[A-Za-z]+|dokploy\.[A-Za-z]+|traefik\.enable|traefik\.http\.routers\.[A-Za-z0-9_@-]+\.(rule|entrypoints))=/ { print; next }
+            $1 == "label" && $3 ~ /^traefik\.http\.routers\.[A-Za-z0-9_@-]+\.rule=/ { hosts = rule($0); sub(/=.*/, "", $3); print $1, $2, $3 "=" hosts; next }
+            $1 == "label" && $3 ~ /^(com\.docker\.compose\.(project|service|project\.config_files|project\.working_dir|project\.environment_file)|io\.podman\.compose\.project|coolify\.[A-Za-z]+|dokploy\.[A-Za-z]+|traefik\.enable|traefik\.http\.routers\.[A-Za-z0-9_@-]+\.entrypoints)=/ { print; next }
             $1 == "arg" {
                 if (index($0, "requirepass")) { print "arg " $2 " --requirepass"; next }
-                flag = $3
+                # "-pPASSWORD" is an option as well.
+                flag = ($3 ~ /^-[A-Za-z]/ ? substr($3, 1, 2) : $3)
                 sub(/=.*/, "", flag)
-                if (flag ~ /^--?[A-Za-z][A-Za-z0-9-]*$/) print "arg " $2 " " flag
+                if (flag ~ /^(-[A-Za-z]|--[a-z][A-Za-z0-9-]*)$/) print "arg " $2 " " flag
             }' || true
     done
     [ -n "$ct_some" ] || return 0
@@ -1434,9 +1532,10 @@ emit_accounts() {
         [ -f "$ac_file" ] && printf 'cron|%s\n' "$(basename "$ac_file")"
     done
     cat /etc/crontab /etc/cron.d/* 2>/dev/null | awk '
+        BEGIN { while ((getline line < "/etc/passwd") > 0) { split(line, p, ":"); account[p[1]] = 1 } }
         /^[[:space:]]*(#|$)/ || $1 ~ /=/ || $2 == "=" { next }
         { user = $1 ~ /^@/ ? $2 : $6 }
-        !(user in seen) { seen[user] = 1; print "cron|" user }' || true
+        (user in account) && !(user in seen) { seen[user] = 1; print "cron|" user }' || true
     for ac_file in /var/lib/systemd/linger/*; do
         [ -f "$ac_file" ] && printf 'linger|%s\n' "$(basename "$ac_file")"
     done
@@ -1469,11 +1568,11 @@ emit_sudo_rights() {
         { split($0, p, ":") }
         p[3] != 0 && (p[1] in named || p[7] !~ /\/(nologin|false|sync|halt|shutdown)$/) && ++count <= 50 { print p[1] }' |
         while IFS= read -r sr_user; do
-            sudo -l -U "$sr_user" 2>/dev/null </dev/null | awk -v user="$sr_user" '
+            sudo -l -U "$sr_user" 2>/dev/null </dev/null | awk -v user="$sr_user" "$AWK_SUDO"'
                 /^Matching Defaults/ { defaults = 1; next }
                 /^User / { defaults = 0; rules = 1; next }
                 defaults && /(^|[ ,])!authenticate(,|$)/ { printf "sudo|%s|!authenticate\n", user }
-                rules && /^ +\(/ { sub(/^ +/, ""); printf "sudo|%s|%s\n", user, $0; some = 1 }
+                rules && /^ +\(/ { printf "sudo|%s|%s\n", user, substr(sudo_rule($0), 2); some = 1 }
                 END { if (rules && !some) printf "sudo|%s|\n", user }' || true
         done
     return 0
@@ -1700,13 +1799,13 @@ fi
 # 1. passwd
 echo "===KYUU_SECTION:passwd==="
 if [ -r "${ETC_DIR}/passwd" ]; then
-    cat "${ETC_DIR}/passwd"
+    without_values "${ETC_DIR}/passwd"
 fi
 
 # 2. group
 echo "===KYUU_SECTION:group==="
 if [ -r "${ETC_DIR}/group" ]; then
-    cat "${ETC_DIR}/group"
+    without_values "${ETC_DIR}/group"
 fi
 
 # 3. sudoers & 4. authorized_keys
@@ -1777,12 +1876,85 @@ fi
 # accounts, tunnels
 emit_live_sections
 
-# 8. proxy_configs (Caddy / Nginx / Traefik — routes only, redact inline password/secret tokens)
-sanitize_proxy_stream() {
-    sed -E \
-        -e 's/((password|passwd|secret|token|api_key|apikey)[[:space:]]*[:=][[:space:]]*)[^[:space:];"#]+/\1[REDACTED_BY_COLLECTOR]/Ig' \
-        -e 's#(postgres|postgresql|mysql|redis|mongodb)://([^:/@]+):[^@]+@#\1://\2:[REDACTED_BY_COLLECTOR]@#Ig'
+# 8. proxy_configs (Caddy / nginx / Traefik): only the names of websites, their paths, and where requests go.
+AWK_PLACE='
+# An address without account, path and query, or "_" where the account can end in more than one place.
+function place(s,   kind, i) {
+    i = index(s, "://"); kind = ""
+    if (i) { kind = substr(s, 1, i + 2); s = substr(s, i + 3) }
+    if (match(s, /[\/?#]/)) { if (index(substr(s, RSTART), "@")) return "_"; s = substr(s, 1, RSTART - 1) }
+    sub(/^.*@/, "", s)
+    return kind ~ /^([a-z][a-z0-9+.-]*:\/\/)?$/ && s ~ /^[][A-Za-z0-9_.:$*-]*$/ ? kind s : "_"
 }
+function name(s) { return s ~ /[ \t"\047`{};#]/ ? "_" : s }
+function path(s) { return random(s) ? "_" : name(s) }
+'
+PROXY_AWK_NGINX='
+BEGIN { BLOCKS = "^(http|server|upstream|location)$" }
+function put(end,   d, i, out) {
+    d = (n ? W[1] : ""); out = d
+    if (d == "" && end == "}") { print "}"; return }
+    if (d == "server" && end == ";" || d == "proxy_pass") out = d " " place(W[2])
+    else if (d == "location") out = d " " path(W[n])
+    else if (d ~ /^(upstream|listen|server_name)$/) { for (i = 2; i <= n; i++) out = out " " name(W[i]) }
+    else if (d ~ /^(proxy_intercept_errors|ssl_reject_handshake)$/) out = d " " (W[2] == "on" ? "on" : "off")
+    else if (d == "ssl_certificate") out = d " _"
+    else if (d !~ /^(http|server)$/) return
+    print out (end == ";" ? ";" : " {")
+}
+'"$NGINX_AWK"
+PROXY_AWK_CADDY='
+{
+    sub(/\r$/, "")
+    if (text != "") { if ($1 == text) text = ""; next }
+    if (match($0, /<<[A-Za-z0-9_-]+[ \t]*$/)) { text = substr($0, RSTART + 2); sub(/[ \t]+$/, "", text); next }
+    sub(/(^|[ \t])#.*/, "")
+    if ($0 ~ /^[ \t]*}/) { if (depth > 0) { depth--; print "}" }; next }
+    opens = ($NF == "{"); words = NF - opens; out = ""
+    if (depth == 0) {
+        for (i = 1; i <= words && $1 !~ /^\(/; i++) { gsub(/[{},]/, "", $i); out = out (i > 1 ? ", " : "") place($i) }
+        if ($1 ~ /^\(/) out = "(snippet)"
+    } else if ($1 ~ /^(handle|handle_path|route)$/) out = $1 (words > 1 ? " " path($2) : "")
+    else if ($1 ~ /^(handle_errors|abort)$/) out = $1
+    else if ($1 == "reverse_proxy") {
+        out = $1
+        for (i = 2; i <= words; i++) out = out " " (i == 2 && $2 ~ /^[\/@]/ ? path($2) : place($i))
+    } else if (opens) out = "other"
+    if (opens) depth++
+    if (opens || depth > 0 && out != "") print out (opens ? (out == "" ? "{" : " {") : "")
+}
+'
+PROXY_AWK_TRAEFIK='
+function plain(s) { return s ~ /^[A-Za-z0-9_.@-]+$/ ? s : "_" }
+{
+    sub(/\r$/, ""); line = $0; sub(/^[ \t]+/, "", line)
+    if (line == "" || line ~ /^#/) next
+    ind = length($0) - length(line)
+    item = (line ~ /^-([ \t]|$)/)
+    while (sp > 0 && at[sp] + !item > ind) sp--
+    if (item) { sub(/^-[ \t]*/, "", line); ind = length($0) - length(line) }
+    k = ""; value = line
+    if (match(line, /^["\047]?[A-Za-z0-9_.@\/-]+["\047]?:([ \t]|$)/)) {
+        k = substr(line, 1, RLENGTH); value = substr(line, RLENGTH + 1); gsub(/["\047: \t]/, "", k); sub(/^[ \t]+/, "", value)
+    }
+    q = substr(value, 1, 1)
+    if (q == "\"" || q == "\047") { value = substr(value, 2); i = index(value, q); if (i) value = substr(value, 1, i - 1) }
+    else { sub(/[ \t]#.*/, "", value); sub(/[ \t]+$/, "", value) }
+    where = ""; for (i = 1; i <= sp; i++) where = where key[i] "/"
+    if (k != "") { sp++; key[sp] = plain(k); at[sp] = ind; where = where key[sp] }
+    out = ""
+    if (where ~ /^(entryPoints|http|entryPoints\/[^\/]+|http\/(routers|services)(\/[^\/]+)?|http\/routers\/[^\/]+\/entryPoints|http\/services\/[^\/]+\/loadBalancer(\/servers)?)$/) {
+        out = key[sp] ":"
+        if (where ~ /entryPoints$/ && value ~ /^\[[A-Za-z0-9_, "\047-]*\]$/) out = out " " value
+    } else if (where ~ /^entryPoints\/[^\/]+\/address$/) out = "address: \"" place(value) "\""
+    else if (where ~ /^http\/routers\/[^\/]+\/rule$/) out = "rule: \"" rule(value) "\""
+    else if (where ~ /^http\/routers\/[^\/]+\/service$/) out = "service: \"" plain(value) "\""
+    else if (where ~ /^http\/services\/[^\/]+\/loadBalancer\/servers\/url$/) out = "url: \"" place(value) "\""
+    else if (item && where ~ /^http\/routers\/[^\/]+\/entryPoints\/$/) out = "\"" plain(value) "\""
+    else if (line != "" || where !~ /^http\/services\/[^\/]+\/loadBalancer\/servers\/$/) next
+    print substr($0, 1, ind) out
+}
+'
 
 echo "===KYUU_SECTION:proxy_configs==="
 printed_proxy=0
@@ -1796,7 +1968,11 @@ do
     full_cfg="${ROOT_PREFIX}${rel_cfg}"
     if [ -f "$full_cfg" ] && [ -r "$full_cfg" ]; then
         echo "[${rel_cfg}]"
-        sanitize_proxy_stream < "$full_cfg"
+        case "$rel_cfg" in
+            */Caddyfile) awk "$AWK_RANDOM$AWK_PLACE$PROXY_AWK_CADDY" "$full_cfg" ;;
+            */nginx.conf) awk -v SQ="'" "$AWK_PLACE$PROXY_AWK_NGINX" "$full_cfg" ;;
+            *) awk "$AWK_RANDOM$AWK_PLACE$AWK_TRAEFIK_RULE$PROXY_AWK_TRAEFIK" "$full_cfg" ;;
+        esac
         printed_proxy=1
     fi
 done

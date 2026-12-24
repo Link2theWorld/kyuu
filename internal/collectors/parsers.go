@@ -246,9 +246,15 @@ func ParseSudoersSection(content, defaultFile string) []SudoerEntry {
 		curFile = "/etc/sudoers"
 	}
 	var out []SudoerEntry
-	for _, rawLine := range strings.Split(strings.ReplaceAll(content, "\\\n", " "), "\n") {
-		line := strings.TrimSpace(rawLine)
+	start := "" // of a rule that goes on in the next line
+	for _, rawLine := range strings.Split(content, "\n") {
+		line := strings.TrimSpace(start + " " + rawLine)
+		start = ""
 		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if rule, more := strings.CutSuffix(line, "\\"); more {
+			start = rule
 			continue
 		}
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
@@ -286,8 +292,9 @@ func parseSudoerRule(file, line string, free bool) []SudoerEntry {
 		asRoot = (slices.Contains(list, "ALL") || slices.Contains(list, "root")) && !slices.Contains(list, "!root")
 		what = strings.TrimSpace(rest)
 	}
+	what, _, _ = strings.Cut(what, "#")
 	commands := map[bool][]string{}
-	for _, c := range strings.Split(what, ",") {
+	for _, c := range strings.Split(strings.ReplaceAll(what, `\,`, "_"), ",") {
 		c = strings.TrimSpace(c)
 		for tag := sudoTag.FindString(c); tag != ""; tag = sudoTag.FindString(c) {
 			// A tag counts for the commands after it too.
@@ -296,7 +303,7 @@ func parseSudoerRule(file, line string, free bool) []SudoerEntry {
 			}
 			c = strings.TrimSpace(c[len(tag):])
 		}
-		if c != "" {
+		if c = sudoCommand(c); c != "" {
 			commands[free] = append(commands[free], c)
 		}
 	}
@@ -309,6 +316,32 @@ func parseSudoerRule(file, line string, free bool) []SudoerEntry {
 		}
 	}
 	return out
+}
+
+var (
+	sudoOptionRe  = regexp.MustCompile(`^--[a-z][a-z-]*`)
+	sudoServiceRe = regexp.MustCompile(`/(systemctl|service|journalctl)$`)
+	sudoUnitRe    = regexp.MustCompile(`^[A-Za-z0-9_.@*-]+$`)
+)
+
+// sudoCommand returns a command of a sudo rule. An argument can be a password: only names of options are kept, and the
+// arguments of programs that start services. sudo_rule in the collector script does the same.
+func sudoCommand(cmd string) string {
+	var out []string
+	for i, w := range strings.Fields(cmd) {
+		if i > 0 && w != "*" && w != `""` {
+			option := sudoOptionRe.FindString(w)
+			if option != "" {
+				w = option
+			} else if !sudoServiceRe.MatchString(out[0]) || !sudoUnitRe.MatchString(w) {
+				w = "..."
+			}
+		}
+		if w != "..." || out[len(out)-1] != w {
+			out = append(out, w)
+		}
+	}
+	return strings.Join(out, " ")
 }
 
 // SudoRights tells whether sudo lets an account run every command as root, and the rule that spares it the password
