@@ -379,9 +379,17 @@ var commonPorts = []int{
 // process passes connections on to a container or to another machine.
 func FrontProcess(process string) bool {
 	switch process {
-	case "", "-", "unknown", "systemd",
-		"docker-proxy", "conmon", "rootlessport", "rootlesskit", "netavark", "slirp4netns", "pasta", "containerd-shim",
-		"haproxy", "envoy", "socat", "stunnel", "stunnel4", "rinetd", "gost", "realm":
+	case "", "-", "unknown", "systemd", "containerd-shim", "haproxy", "envoy", "socat", "stunnel", "stunnel4", "rinetd", "gost", "realm":
+		return true
+	}
+	return ContainerProcess(process)
+}
+
+// ContainerProcess reports whether a process holds a port for a container.
+func ContainerProcess(process string) bool {
+	switch strings.TrimSuffix(process, ".avx2") {
+	case "docker-proxy", "rootlesskit", // Docker
+		"conmon", "netavark", "rootlessport", "slirp4netns", "pasta", "passt": // Podman
 		return true
 	}
 	return false

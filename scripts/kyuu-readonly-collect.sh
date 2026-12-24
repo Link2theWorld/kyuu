@@ -786,6 +786,10 @@ emit_containers() {
             continue
         }
         printf 'engine=%s running=%s\n' "$ct_engine" "$(printf '%s\n' "$ct_ids" | awk 'NF' | wc -l | tr -d ' ')"
+        # Every member of a swarm answers on the ports of its services, and no container shows them.
+        if [ "$ct_engine" = "docker" ]; then
+            docker service ls --format '{{if .Ports}}swarm {{.Name}} {{.Image}} {{.Ports}}{{end}}' 2>/dev/null </dev/null || true
+        fi
         [ -n "$ct_ids" ] || continue
         # shellcheck disable=SC2086
         "$ct_engine" inspect --format "$(printf '%s' "$ct_main" | sed "s/ENGINE/$ct_engine/")" $ct_ids 2>/dev/null </dev/null || true

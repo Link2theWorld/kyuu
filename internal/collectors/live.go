@@ -30,6 +30,7 @@ type liveSections struct {
 	Containers  []ContainerRuntimeEntry
 	// ContainersRead is true when the container engines were asked, or none is running.
 	ContainersRead bool
+	Swarm          []SwarmService
 	Accounts       map[string]AccountPassword
 	Tunnels        []TunnelEntry
 	// Unread lists what the collector could not read, with the reason.
@@ -38,7 +39,7 @@ type liveSections struct {
 
 // UnreadItem is something the collector tried to read and could not.
 type UnreadItem struct {
-	Section string // firewall, sshd, containers, accounts, sudoers, packages, proxy, dependencies
+	Section string // firewall, sshd, containers, container ports, accounts, sudoers, packages, proxy, dependencies
 	What    string
 	Reason  string
 }
@@ -440,6 +441,34 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 	return entries, read
 }
 
+// SwarmService is a service of the swarm the host is a member of. Every member answers on its published ports, and no
+// container shows them.
+type SwarmService struct {
+	Name, Image string
+	Ports       []publishedPort
+}
+
+// parseSwarm parses the services of a swarm: swarm NAME IMAGE *:8080->80/tcp, *:8443-8444->443-444/tcp
+func parseSwarm(content string) []SwarmService {
+	var out []SwarmService
+	for _, line := range strings.Split(content, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 4 || f[0] != "swarm" {
+			continue
+		}
+		svc := SwarmService{Name: f[1], Image: f[2]}
+		for _, ports := range f[3:] {
+			ports = strings.TrimSuffix(ports, ",")
+			proto := ports[strings.LastIndex(ports, "/")+1:]
+			for _, p := range core.PublishedPorts([]string{ports}) {
+				svc.Ports = append(svc.Ports, publishedPort{HostIP: "0.0.0.0", HostPort: p.Host, ContainerPort: p.Container, Proto: proto})
+			}
+		}
+		out = append(out, svc)
+	}
+	return out
+}
+
 // ComposeLine is a port mapping, a privileged switch or a docker.sock mount in a Compose file.
 type ComposeLine struct {
 	File    string
@@ -481,25 +510,49 @@ func (c ContainerRuntimeEntry) publishedPorts() []publishedPort {
 }
 
 // linkLiveSockets adds to every socket the unit, container and connected clients behind it, and adds
-// the published container ports that have no listening process (Docker with userland-proxy off).
+// the published container ports that have no listening process (Docker with userland-proxy off). It notes the ports
+// of containers that no engine listed.
 func linkLiveSockets(sockets []SocketEntry, live *liveSections) []SocketEntry {
 	type portKey struct {
 		proto string
 		port  int
 	}
 	type target struct {
+		publishedPort
 		container ContainerRuntimeEntry
-		port      int
 	}
-	published := map[portKey]target{}
+	var targets []target
 	for _, c := range live.Containers {
 		for _, p := range c.publishedPorts() {
-			published[portKey{p.Proto, p.HostPort}] = target{c, p.ContainerPort}
+			targets = append(targets, target{p, c})
 		}
 	}
+	for _, svc := range live.Swarm {
+		c := ContainerRuntimeEntry{Name: svc.Name, Image: svc.Image}
+		for _, task := range live.Containers {
+			if strings.HasPrefix(task.Name, svc.Name+".") {
+				c = task
+			}
+		}
+		for _, p := range svc.Ports {
+			targets = append(targets, target{p, c})
+		}
+	}
+	published := map[portKey]target{}
+	for _, t := range targets {
+		published[portKey{t.Proto, t.HostPort}] = t
+	}
+	// Docker holds published ports itself where docker-proxy is turned off, and in older versions those of its swarm.
+	docker, _ := core.ServiceNamed("docker-api")
+	unseen := live.containersUnread() || slices.ContainsFunc(sockets, func(s SocketEntry) bool { return s.Process == "dockerd" && s.Port == 7946 })
 	listed := map[portKey]bool{}
 	for i := range sockets {
 		s := &sockets[i]
+		to, isPublished := published[portKey{s.Proto, s.Port}]
+		if own := slices.Contains(docker.Ports, s.Port) || slices.Contains(docker.Public, s.Port); s.Process == "dockerd" && (isPublished || unseen && !own) {
+			s.Process, s.Service = "docker-proxy", ""
+		}
+		s.Published = s.Process == "docker-proxy"
 		listed[portKey{s.Proto, s.Port}] = true
 		u := live.Services.Units[s.PID]
 		s.Unit, s.Exe, s.Program = u.Unit, u.Exe, cmp.Or(u.Program, s.Program)
@@ -516,8 +569,8 @@ func linkLiveSockets(sockets []SocketEntry, live *liveSections) []SocketEntry {
 			}
 		}
 		identifyService(s, "")
-		if to, ok := published[portKey{s.Proto, s.Port}]; ok && containerFrontProcess(s.Process) {
-			s.Published, s.ContainerPort = true, to.port
+		if isPublished && (s.Process == "" || core.ContainerProcess(s.Process)) {
+			s.Published, s.ContainerPort = true, to.ContainerPort
 			attachContainer(s, to.container)
 		} else if id := containerIDFromUnit(s.Unit); id != "" {
 			for _, c := range live.Containers {
@@ -540,27 +593,25 @@ func linkLiveSockets(sockets []SocketEntry, live *liveSections) []SocketEntry {
 			}
 		}
 	}
-	for _, c := range live.Containers {
-		for _, p := range c.publishedPorts() {
-			k := portKey{p.Proto, p.HostPort}
-			if listed[k] {
-				continue
-			}
-			s := SocketEntry{Proto: p.Proto, BindAddress: p.HostIP, Port: p.HostPort, Published: true, ContainerPort: p.ContainerPort, BehindNAT: slices.Contains(live.Network.NAT, p.HostIP)}
-			attachContainer(&s, c)
-			sockets = append(sockets, s)
+	for _, t := range targets {
+		if listed[portKey{t.Proto, t.HostPort}] {
+			continue
+		}
+		s := SocketEntry{Proto: t.Proto, BindAddress: t.HostIP, Port: t.HostPort, Published: true, ContainerPort: t.ContainerPort, BehindNAT: slices.Contains(live.Network.NAT, t.HostIP)}
+		attachContainer(&s, t.container)
+		sockets = append(sockets, s)
+	}
+	for _, s := range sockets {
+		if s.Container == "" && core.ContainerProcess(s.Process) && !IsLoopbackBind(s.BindAddress) {
+			live.Unread = append(live.Unread, UnreadItem{Section: "container ports", What: fmt.Sprintf("%d/%s", s.Port, s.Proto), Reason: "the containers behind them are not visible"})
 		}
 	}
 	return sockets
 }
 
-// containerFrontProcess reports whether a process holds a published port on behalf of a container.
-func containerFrontProcess(process string) bool {
-	switch process {
-	case "", "docker-proxy", "conmon", "rootlessport", "rootlesskit", "netavark", "dockerd":
-		return true
-	}
-	return false
+// containersUnread reports whether a container engine could not be asked for its containers.
+func (l *liveSections) containersUnread() bool {
+	return !l.ContainersRead || slices.ContainsFunc(l.Unread, func(u UnreadItem) bool { return u.Section == "containers" })
 }
 
 // containerIDFromUnit returns the container ID in a cgroup name such as docker-<id>.scope.
@@ -613,6 +664,7 @@ func parseLiveSections(sections map[string]string, today int) liveSections {
 		Firewall: hostfw.Parse(sections["firewall"]),
 	}
 	live.Containers, live.ContainersRead = parseContainers(sections["containers"])
+	live.Swarm = parseSwarm(sections["containers"])
 	live.Sockets, live.SocketsRead = parseListeningSockets(sections["listening_sockets"])
 	live.Firewall.SetInterfaces(live.Network.Interfaces, live.Network.Uplinks)
 	for _, name := range []string{"sudoers", "firewall", "sshd", "containers", "accounts"} {

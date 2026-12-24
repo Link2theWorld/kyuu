@@ -111,6 +111,38 @@ func TestAuditKeepsAProblemItCanNoLongerSee(t *testing.T) {
 	want("readable again, and fixed", false, false)
 }
 
+// A new port of a container that no engine lists says nothing about the problems found before.
+func TestAuditFixesAProblemNextToAnUnseenContainer(t *testing.T) {
+	const rule = "zt02.public_database"
+	dir := t.TempDir()
+	for _, sub := range []string{"etc", "network"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "etc", "os-release"), []byte("ID=rocky\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath, cfg := newPartialAuditConfig(t, core.TargetConfig{ID: "web-1", Type: core.TargetTypeLocal, LocalRoot: dir})
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	for _, round := range []struct {
+		listens string
+		active  bool
+	}{
+		{`0.0.0.0:6379 0.0.0.0:* users:(("redis-server",pid=70,fd=6))`, true},
+		{`0.0.0.0:8080 0.0.0.0:* users:(("rootlessport",pid=71,fd=6))`, false},
+	} {
+		text := "Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\ntcp LISTEN 0 511 " + round.listens + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "network", "listening_sockets.txt"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		auditOnce(t, cfgPath)
+		if s := statusOf(t, &cfg, "web-1", rule); s.IsActive() != round.active || s == "" {
+			t.Errorf("%s: the open database is %q", round.listens, s)
+		}
+	}
+}
+
 // A server outside kyuu.yaml that a mission checked is not part of the audits.
 func TestAuditLeavesServersItDoesNotCover(t *testing.T) {
 	cfgPath, cfg := newPartialAuditConfig(t, demoFixtureTarget(t, "host-02"))

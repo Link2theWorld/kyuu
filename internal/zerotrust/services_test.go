@@ -50,6 +50,12 @@ func (s *server) container(name, image string, ports ...string) *server {
 	return s
 }
 
+// swarm adds a service of the swarm that the server is a member of.
+func (s *server) swarm(service string) *server {
+	s.docker = append(s.docker, "swarm "+service)
+	return s
+}
+
 // set adds a line about the last container, such as "env NACOS_AUTH_ENABLE=true".
 func (s *server) set(kind, value string) *server {
 	s.docker = append(s.docker, fmt.Sprintf("%s %064x %s", kind, len(s.containers), value))
@@ -178,6 +184,12 @@ func TestExposedServices(t *testing.T) {
 		{"over TCP and UDP", new(server).program("memcached", "tcp", "0.0.0.0", 11211, "").program("memcached", "udp", "0.0.0.0", 11211, ""), []string{"CRITICAL Memcached 11211 open to the internet"}},
 		{"the Docker API", new(server).program("dockerd", "tcp", "0.0.0.0", 2375, "unit=docker.service exe=/usr/bin/dockerd"), []string{"CRITICAL Docker API 2375 open to the internet · no auth"}},
 		{"the Docker API with certificates", new(server).program("dockerd", "tcp", "0.0.0.0", 2376, "unit=docker.service exe=/usr/bin/dockerd"), []string{"HIGH Docker API 2376 open to the internet"}},
+		// Docker itself can hold the published ports of its swarm.
+		{"a shop and a database in a swarm", new(server).program("dockerd", "tcp", "*", 7946, "unit=docker.service exe=/usr/bin/dockerd").
+			program("dockerd", "tcp", "*", 8080, "unit=docker.service exe=/usr/bin/dockerd").program("dockerd", "tcp", "*", 3307, "unit=docker.service exe=/usr/bin/dockerd").
+			swarm("shop example/shop:1 *:8080->3000/tcp").swarm("db mysql:8 *:3307->3306/tcp"), []string{"HIGH MySQL 3307 open to the internet"}},
+		{"a swarm whose services are not visible", new(server).program("dockerd", "tcp", "*", 7946, "").program("dockerd", "tcp", "*", 8080, ""), nil},
+		{"the Docker API on a port of its own", new(server).program("dockerd", "tcp", "0.0.0.0", 12375, "unit=docker.service exe=/usr/bin/dockerd"), []string{"CRITICAL Docker API 12375 open to the internet · no auth"}},
 		{"only the number of the port", new(server).container("search", "example/search", "9200:9200"), []string{"CRITICAL Port 9200 open to the internet · looks like Elasticsearch"}},
 		{"BT Panel and the page for its databases", new(server).program("BT-Panel", "tcp", "0.0.0.0", 23456, "unit=bt.service exe=/www/server/panel/pyenv/bin/python3.7").
 			program("nginx", "tcp", "0.0.0.0", 888, "unit=bt.service exe=/www/server/nginx/sbin/nginx").program("nginx", "tcp", "0.0.0.0", 80, "unit=bt.service exe=/www/server/nginx/sbin/nginx"), []string{
