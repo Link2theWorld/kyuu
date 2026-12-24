@@ -1,1 +1,32 @@
-{}
+{
+  "ID-01/remove-orphan-ssh-key": {
+    "authorized_keys": [
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Rocky Linux 9"
+    ]
+  },
+  "ID-02/revoke-nopasswd-sudo": {
+    "sudoers": [
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Rocky Linux 9"
+    ],
+    "sudoers.d": [
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Rocky Linux 9"
+    ]
+  },
+  "ID-03/disable-legacy-account": {
+    "usermod": [
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Rocky Linux 9"
+    ]
+  }
+}

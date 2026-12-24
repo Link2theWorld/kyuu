@@ -111,6 +111,8 @@ type AnomalyEvidenceBundle struct {
 	Events             []AnomalyEvent `json:"events,omitempty"`
 	// FollowUp marks another source of an attack that woke KYUU within the hour.
 	FollowUp bool `json:"follow_up,omitempty"`
+	// AskFirst leaves every action to a person: the source only touched decoys on the outside, which anybody can find.
+	AskFirst bool `json:"ask_first,omitempty"`
 }
 
 // WebhookAnomalyPayload is the strict JSON input schema accepted by POST /_kyuu/anomalies

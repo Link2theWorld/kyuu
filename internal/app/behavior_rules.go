@@ -318,9 +318,17 @@ func (s *AutoDefenseService) deployBehaviorRule(
 	spec.AnomalyID = bundle.BundleID
 	spec.Actor = cloudflare.AutoDefenseApproverID
 	req := containment.WAFRuleDeployRequest{Spec: spec}
-	if web, ssh := bundleSignedIn(bundle); (web || ssh) && s.policy.Mode == core.AutoDefenseModeAuto {
-		req.ModeOverride = containment.ModeApproveOnly
-		p.Notes = append(p.Notes, "waits for approval: the evidence includes a successful sign-in")
+	if s.policy.Mode == core.AutoDefenseModeAuto {
+		why := ""
+		if web, ssh := bundleSignedIn(bundle); web || ssh {
+			why = "the evidence includes a successful sign-in"
+		} else if bundle.AskFirst {
+			why = "the source only touched decoys on the outside"
+		}
+		if why != "" {
+			req.ModeOverride = containment.ModeApproveOnly
+			p.Notes = append(p.Notes, "waits for approval: "+why)
+		}
 	}
 	res, err := s.hotDeployCtrl.DeployWAFRule(ctx, req)
 	p.Status, p.ActionID, p.ExpiresAt = normalizeDefenseStatus(res.Status), res.ActionID, res.ExpiresAt

@@ -66,10 +66,10 @@ func TestLocalCollectorNamesFilesItMayNotRead(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
 
 	want := []string{
-		"sudoers: needs root (/etc/sudoers, /etc/sudoers.d/bob)",
-		"accounts: needs root (/home/bob/.ssh/authorized_keys)",
 		"packages: needs root (/var/lib/dpkg/status)",
 		"firewall: needs root (/network/firewall.txt)",
+		"sudoers: needs root (/etc/sudoers, /etc/sudoers.d/bob)",
+		"accounts: needs root (/home/bob/.ssh/authorized_keys)",
 		"proxy: needs root (/etc/nginx/nginx.conf)",
 		"containers: needs root (/data/coolify/applications, /opt/db/compose.yaml)",
 		"dependencies: needs root (/opt/db/package.json)",

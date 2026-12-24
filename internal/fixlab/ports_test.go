@@ -20,7 +20,7 @@ type service struct {
 }
 
 var (
-	redis     = service{6379, "zt02.public_database", `timeout 5 redis-cli -h "$HOST" ping | grep -q PONG`}
+	redis     = service{6379, "zt02.public_database", `timeout 5 "$(command -v redis-cli || command -v valkey-cli)" -h "$HOST" ping | grep -q PONG`}
 	postgres  = service{5432, "zt02.public_database", `pg_isready -q -t 3 -h "$HOST"`}
 	mariadb   = service{3306, "zt02.public_database", `mysqladmin --skip-ssl --connect-timeout=3 -h "$HOST" -u app -plab ping | grep -q alive`}
 	portainer = service{9443, "zt02.public_management_panel", web("https", 9443, "/api/system/status", "Version")}
@@ -177,7 +177,7 @@ func ollamaInPrivateNetwork() setup {
 			h.root(fmt.Sprintf(`
 				cp "$(readlink -f "$(command -v python3)")" /usr/local/bin/ollama
 				install -d /srv/ollama && echo 'Ollama is running' > /srv/ollama/index.html
-				printf '[Unit]\nDescription=Ollama Service\nAfter=network-online.target\n[Service]\nExecStart=/usr/local/bin/ollama -m http.server -b %[1]s -d /srv/ollama 11434\nRestart=always\nRestartSec=3\n[Install]\nWantedBy=default.target\n' \
+				printf '[Unit]\nDescription=Ollama Service\nAfter=network-online.target\n[Service]\nWorkingDirectory=/srv/ollama\nExecStart=/usr/local/bin/ollama -m http.server -b %[1]s 11434\nRestart=always\nRestartSec=3\n[Install]\nWantedBy=default.target\n' \
 					> /etc/systemd/system/ollama.service
 				systemctl enable -q --now ollama`, h.lan))
 			h.wait("the service to start", time.Minute, func() error { _, err := h.tryRoot(ollama.at(h.lan)); return err })

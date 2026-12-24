@@ -1,12 +1,14 @@
 package remediation_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/identity"
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
@@ -56,11 +58,11 @@ pubkeyauthentication yes
 		plans  int
 		note   string
 	}{
-		"collector of v0.7.1":      {v071, 2, "old_collector"}, // it does not tell whether sshd takes passwords
-		"part on services missing": {services(""), 3, "services_unread"},
-		"part on services empty":   {services("===KYUU_SECTION:services===\n"), 3, "services_unread"},
-		"OpenRC":                   {services("===KYUU_SECTION:services===\ninit=openrc\ntools=sudo\n"), 3, "need_systemd"},
-		"no init system":           {services("===KYUU_SECTION:services===\ntools=sudo\npath=/etc/ssh/sshd_config\n"), 3, "need_systemd"},
+		"collector of v0.7.1":      {v071, 5, "old_collector"}, // it does not tell whether sshd takes passwords
+		"part on services missing": {services(""), 6, "services_unread"},
+		"part on services empty":   {services("===KYUU_SECTION:services===\n"), 6, "services_unread"},
+		"OpenRC":                   {services("===KYUU_SECTION:services===\ninit=openrc\ntools=sudo\n"), 6, "need_systemd"},
+		"no init system":           {services("===KYUU_SECTION:services===\ntools=sudo\npath=/etc/ssh/sshd_config\n"), 6, "need_systemd"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			plans := plansFor(t, tc.output)
@@ -106,9 +108,18 @@ func plansFor(t *testing.T, output string) []core.RemediationPlan {
 	if err != nil {
 		t.Fatal(err)
 	}
-	findings, err := evaluateZeroTrust(facts, time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC))
+	now := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	findings, err := evaluateZeroTrust(facts, now)
 	if err != nil {
 		t.Fatal(err)
+	}
+	known := &core.Config{Trust: core.TrustConfig{TrustedSSHKeyFingerprints: []string{"SHA256:known"}}}
+	for _, r := range identity.DefaultRules() {
+		found, err := r.Evaluate(context.Background(), core.NewEvalContext(facts, known, now))
+		if err != nil {
+			t.Fatal(err)
+		}
+		findings = append(findings, found...)
 	}
 	var plans []core.RemediationPlan
 	for _, f := range remediation.AttachRemediations(nil, findings, facts) {
