@@ -134,7 +134,7 @@ func registerAutoDefenseTools(reg *ToolRegistry, bb *Blackboard, providers Provi
 				p, err := core.ParseAddrOrPrefix(source)
 				return err != nil || !oneClient(p)
 			})
-			if (mode == core.AutoDefenseModeApproveOnly || network) && !spec.DryRun {
+			if (mode == core.AutoDefenseModeApproveOnly || network || askFirst(bb)) && !spec.DryRun {
 				spec.ApproveOnly = true
 			}
 
@@ -171,7 +171,7 @@ func registerAutoDefenseTools(reg *ToolRegistry, bb *Blackboard, providers Provi
 			if mode == core.AutoDefenseModeObserve || mode == core.AutoDefenseModeDryRun {
 				spec.DryRun = true
 			}
-			if mode == core.AutoDefenseModeApproveOnly && !spec.DryRun {
+			if (mode == core.AutoDefenseModeApproveOnly || askFirst(bb)) && !spec.DryRun {
 				spec.ApproveOnly = true
 			}
 
@@ -400,6 +400,12 @@ func buildDeterministicWAFPlan(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 		out = append(out, primary)
 	}
 	return out
+}
+
+// askFirst reports a mission about nothing that KYUU may act on without a person.
+func askFirst(bb *Blackboard) bool {
+	anomalies := bb.Anomalies()
+	return len(anomalies) > 0 && !slices.ContainsFunc(anomalies, func(a AnomalySummary) bool { return !a.AskFirst })
 }
 
 // oneClient reports a source no larger than what one customer of a provider gets.
