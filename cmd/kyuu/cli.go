@@ -838,18 +838,7 @@ func runApproveCmd(ctx context.Context, g *app.GlobalOptions, args []string, std
 		runG.Stdout = io.Discard
 	}
 	res, err := app.RunApprove(ctx, runG, opts)
-	if err != nil {
-		code := exitCodeForErr(err)
-		printOperationalErrorCode(*g, stderr, err, code)
-		return code
-	}
-	if g.JSON {
-		if err := app.WriteJSON(stdout, res); err != nil {
-			printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
-			return app.ExitRuntimeError
-		}
-	}
-	return app.ExitOK
+	return finishCmd(*g, stdout, stderr, res, err)
 }
 
 func runChatOpsCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {

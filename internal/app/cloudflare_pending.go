@@ -130,6 +130,7 @@ func withPendingWAFMutation(ctx context.Context, cfg *core.Config, fn func() err
 	return fn()
 }
 
+// loadPendingWAFRules returns the rules that it can read together with the errors of the others.
 func loadPendingWAFRules(cfg *core.Config) ([]cloudflare.WAFAppliedRule, error) {
 	dir := pendingWAFDir(cfg)
 	entries, err := os.ReadDir(dir)
@@ -140,6 +141,7 @@ func loadPendingWAFRules(cfg *core.Config) ([]cloudflare.WAFAppliedRule, error) 
 		return nil, err
 	}
 	var rules []cloudflare.WAFAppliedRule
+	var failures []error
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
@@ -149,9 +151,10 @@ func loadPendingWAFRules(cfg *core.Config) ([]cloudflare.WAFAppliedRule, error) 
 			continue
 		}
 		if err != nil {
-			return nil, err
+			failures = append(failures, err)
+			continue
 		}
 		rules = append(rules, rule)
 	}
-	return rules, nil
+	return rules, errors.Join(failures...)
 }
