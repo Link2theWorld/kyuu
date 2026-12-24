@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
@@ -102,6 +103,15 @@ var (
 
 	dotenvKVPattern = regexp.MustCompile(`^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$`)
 	yamlKVPattern   = regexp.MustCompile(`^\s*(?:-\s*)?['"]?([A-Za-z_][A-Za-z0-9_.-]*)['"]?\s*[:=]\s*(.+?)\s*$`)
+
+	// translations matches the files with the texts of an application in other languages.
+	translations = regexp.MustCompile(`(?i)(^|/)((locales?|i18n|l10n|langs?|languages?|translations?|intl|[^/]+\.lproj)/|messages/[a-z]{2}([-_][a-z]{2,4})?\.json$)`)
+	// sampleValue matches what a sample file has in place of a secret.
+	sampleValue = regexp.MustCompile(`(?i)^(your[-_ ].*|.*[-_ ]here|x+)$`)
+
+	secretNameEnd = regexp.MustCompile(`(?i)(passw(or)?d|passphrase|secret|token|key)s?$`)
+	secretWord    = regexp.MustCompile(`(?i)\b(passw(or)?d|passphrase|secret|token|key)s?\b`)
+	eastAsianText = regexp.MustCompile(`[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]`)
 )
 
 // HashSecretValue computes the lowercase 64-char SHA-256 hex digest of a raw secret value.
@@ -183,6 +193,7 @@ func ScanContent(location string, scope core.AssetScope, content []byte, estimat
 	if strings.EqualFold(filepath.Ext(location), ".py") {
 		python = splitPython(lines)
 	}
+	texts := translations.MatchString(location)
 	var hits []SecretHit
 
 	inPEM := false
@@ -310,8 +321,8 @@ func ScanContent(location string, scope core.AssetScope, content []byte, estimat
 		}
 
 		// 4. Key-value credential assignments in Compose, .env, CI YAML, or config files.
-		if hasKV && !isPlaceholderOrReference(rawVal) && !isStockText(location, keyName, rawVal) &&
-			(python == nil || python[idx].holdsCredential(keyName, rawVal)) {
+		if hasKV && !texts && !isPlaceholderOrReference(rawVal) && !isStockText(location, keyName, rawVal) &&
+			(python == nil && !isText(keyName, rawVal) || python != nil && python[idx].holdsCredential(keyName, rawVal)) {
 			if kind, isSecret := classifySensitiveKeyName(keyName, rawVal); isSecret {
 				hits = append(hits, SecretHit{
 					Location:         location,
@@ -401,9 +412,8 @@ func isCommentOnly(s string) bool {
 // prompts, sample values, and fields whose name only looks like a credential. Any other
 // value under the same key is reported.
 var stockAssignments = map[[2]string]bool{
-	// openssl.cnf: prompt text and the sample value of the CMP demo section.
-	{"challengePassword", "A challenge password"}: true,
-	{"secret", "pass:insta"}:                      true,
+	// openssl.cnf: the sample value of the CMP demo section.
+	{"secret", "pass:insta"}: true,
 	// Perl Config_heavy.pl: build probes for the pw_passwd and gr_passwd struct fields.
 	{"d_grpasswd", "define"}: true,
 	{"d_pwpasswd", "define"}: true,
@@ -414,18 +424,19 @@ var stockAssignments = map[[2]string]bool{
 	{"PASSWD", "for (;;) {"}:                            true,
 	// authselect: login screen template that turns password sign-in on or off.
 	{"enable-password-authentication", `{if "with-smartcard-required":false|true}`}: true,
-	// GnuPG addgnupghome and applygnupgdefaults: commands that list accounts.
-	{"cat_passwd", "getent passwd"}:   true,
-	{"cat_passwd", "cat /etc/passwd"}: true,
 	// Perl standard library: Pod::Simple::PullParser, User::grent, User::pwent.
 	{"max_token", "> 400,"}: true,
 	{"passwd", "> '$',"}:    true,
-	// Python standard library: anonymous FTP login, docstrings, .pypirc lookup.
-	{"passwd", "passwd + 'anonymous@"}:                   true,
-	{"passwd", "geheim$parole')"}:                        true,
-	{"password", "password to use with username"}:        true,
-	{"password", "The password for the authentication."}: true,
-	{"password", "config.get(server, 'password'),"}:      true,
+	// Python standard library: anonymous FTP login, docstring, .pypirc lookup.
+	{"passwd", "passwd + 'anonymous@"}:              true,
+	{"passwd", "geheim$parole')"}:                   true,
+	{"password", "config.get(server, 'password'),"}: true,
+}
+
+// isText reports whether a value is a text for people or a piece of a program. Such a value names a password itself, as
+// in `password: "Enter your password"`, or its key is not the name of one, as in `passwordHint: "At least 8 characters"`.
+func isText(key, val string) bool {
+	return eastAsianText.MatchString(val) || strings.Contains(val, " ") && (!secretNameEnd.MatchString(key) || secretWord.MatchString(val))
 }
 
 // isStockText reports whether an assignment is text shipped by the operating system.
@@ -439,7 +450,7 @@ func isStockText(location, key, val string) bool {
 
 func isPlaceholderOrReference(val string) bool {
 	s := strings.TrimSpace(val)
-	if s == "" || len(s) < 6 {
+	if len(s) < 6 || sampleValue.MatchString(s) || !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
 		return true
 	}
 	lower := strings.ToLower(s)

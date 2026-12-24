@@ -247,6 +247,36 @@ func TestStockSystemTextIsNotACredential(t *testing.T) {
 	}
 }
 
+// A form, a message or a translation about a password holds none.
+func TestTextAboutPasswords(t *testing.T) {
+	stripe := "sk_live_" + "51NabcDEFGHIJKLMNOPQRSTUV"
+	for name, c := range map[string]struct {
+		location, line string
+		reported       bool
+	}{
+		"label":                      {"src/login.json", `"password": "Enter your password",`, false},
+		"message":                    {"src/errors.ts", `passwordTooShort: "Use at least 8 characters",`, false},
+		"Chinese":                    {"src/app.js", `password: "请输入密码",`, false},
+		"mask":                       {"src/app.js", `passwordPlaceholder: "••••••••",`, false},
+		"mask of stars":              {"docs/setup.md", `password: ********`, false},
+		"sample":                     {"config/sample.yml", `api_key: your_api_key_here`, false},
+		"sample of x":                {"config/sample.yml", `api_key: xxxxxxxxxxxx`, false},
+		"translation":                {"src/locales/de.json", `"password": "Passwort",`, false},
+		"translation of an iOS app":  {"app/de.lproj/Localizable.strings", `"password" = "Passwort";`, false},
+		"translation for next-intl":  {"messages/de.json", `"password": "Passwort",`, false},
+		"key in a translation":       {"src/locales/de.json", `"stripe": "` + stripe + `",`, true},
+		"label in Python":            {"src/app.py", `password = forms.CharField(label="Your password")`, false},
+		"password":                   {"src/config.json", `"password": "Rk7vQp2mZx",`, true},
+		"password with spaces":       {"src/mail.yml", `mail_password: "abcd efgh ijkl mnop"`, true},
+		"password in another place":  {"messages/config.json", `"password": "Rk7vQp2mZx",`, true},
+		"password in capital places": {"config/db.json", `"DB_PASSWORD_PROD": "Rk7vQp2mZx",`, true},
+	} {
+		if hits := secrets.ScanContent(c.location, core.AssetScopeRepo, []byte(c.line+"\n"), 0); (len(hits) > 0) != c.reported {
+			t.Errorf("%s: %d hits, reported should be %v", name, len(hits), c.reported)
+		}
+	}
+}
+
 func TestCommentOnlyValues(t *testing.T) {
 	for _, line := range []string{
 		"DB_PASSWORD= # set in production",
