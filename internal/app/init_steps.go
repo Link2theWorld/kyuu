@@ -115,7 +115,7 @@ func initNextSteps(g GlobalOptions, cfg *core.Config, keys map[string]sshKey, lo
 		if isWindowsTarget(t) {
 			add(copyScripts, StepOnKYUU, "Copy the two scripts to the Windows server. Replace Administrator if you log in there as another user",
 				scp("Administrator", windowsInitScriptName, windowsCollectScriptName))
-			add(runScript, StepOnServer, "Run the onboarding script in an elevated PowerShell on the Windows server. README 2b lists the other -Access and -Transport values",
+			add(runScript, StepOnServer, "Run the onboarding script in an elevated PowerShell on the Windows server. README.md lists the other -Access and -Transport values under Onboard Windows hosts",
 				fmt.Sprintf(`powershell.exe -ExecutionPolicy Bypass -File "$HOME\%s" -Access Standard -Transport ForceCommand -PublicKey "%s"`, windowsInitScriptName, key.authorizedKey()))
 			recordedTitle += ". One of them must be the host key the onboarding script printed"
 		} else {

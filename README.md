@@ -383,9 +383,8 @@ ssh-keygen -t ed25519 -f ~/.ssh/kyuu_enforce_ed25519 -N "" -C "kyuu-enforce"
 Then run the onboarding script on each target with `--enforce`:
 
 ```sh
-sudo sh ./scripts/kyuu-target-init.sh \
-  --pubkey "$(cat ~/.ssh/kyuu_ro_ed25519.pub)" \
-  --enforce --enforce-pubkey "$(cat ~/.ssh/kyuu_enforce_ed25519.pub)"
+scp .kyuu/scripts/kyuu-target-init.sh .kyuu/scripts/kyuu-readonly-collect.sh .kyuu/scripts/kyuu-enforce.sh root@203.0.113.10:
+ssh -t root@203.0.113.10 "sh kyuu-target-init.sh --pubkey '$(cat .kyuu/kyuu_ro.pub)' --enforce --enforce-pubkey '$(cat ~/.ssh/kyuu_enforce_ed25519.pub)'"
 ```
 
 The `kyuu-enforce` account has its own key, a root-owned forced command, and a sudoers entry that allows only `/usr/local/sbin/kyuu-enforce` as root without arguments. That script reads one typed request on stdin and changes only the `KYUU-IN`, `KYUU-OUT`, and `KYUU-FWD` chains. Set `enforce_key_vault_ref: web_01_enforce_key` on the target in `kyuu.yaml`; targets without it get `contain.sh` and `rollback.sh` drafts. Requires `iptables` (legacy or nft backend) with the `string`, `time`, and `conntrack` matches. Windows hosts get no host-level actions; a decoy used there is blocked at the Cloudflare edge only.
@@ -480,51 +479,66 @@ Run `kyuu ask` with `--json` to check `llm_used`. A true value means KYUU used t
 <details>
 <summary><strong>10-minute production onboarding (read-only SSH host, Windows host, vault, traps, continuous serve)</strong></summary>
 
-### 1. Initialize configuration and encrypted vault
+KYUU runs on your Mac or Linux computer and connects to the server over SSH. Replace `203.0.113.10` with the address of the server. If you do not log in there as `root`, replace `root` with an account that has `sudo`.
+
+### 1. Download KYUU
 
 ```sh
-ssh-keygen -t ed25519 -f ~/.ssh/kyuu_ro_ed25519 -N "" -C "kyuu-control"
-export KYUU_PASSPHRASE="replace-with-strong-master-passphrase"
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.7.1/kyuu_v0.7.1_linux_amd64" -o kyuu && chmod +x kyuu
+```
+
+Saves KYUU in the current directory, where the other commands run too. Replace `linux_amd64` with `darwin_arm64` on a Mac with Apple silicon, `darwin_amd64` on an Intel Mac, or `linux_arm64` on ARM Linux.
+
+### 2. Initialize configuration and encrypted vault
+
+```sh
 ./kyuu init
 ```
+
+Enter the address of the server after `Target SSH host` (`203.0.113.10:2222` when SSH uses another port), press Enter at the other questions, and choose a passphrase at `Vault passphrase`. KYUU asks for it again at each start unless `KYUU_PASSPHRASE` is set.
+
+KYUU creates an SSH key pair: the private key goes into the encrypted vault, the public key into `.kyuu/kyuu_ro.pub`. To use a key of your own, enter its path at the key question. At the end, `kyuu init` prints the commands of steps 3 to 5 with your address, port, and public key filled in.
 
 Non-interactive initialization:
 
 ```sh
+export KYUU_PASSPHRASE="replace-with-strong-master-passphrase"
 ./kyuu init --non-interactive \
   --config kyuu.yaml \
   --host "host-01=kyuu-ro@203.0.113.10:22" \
-  --ssh-key ~/.ssh/kyuu_ro_ed25519 \
   --github-user "alice" \
   --ntfy-url "https://ntfy.sh/kyuu-ops-example" \
   --llm-provider none \
-  --external-view none \
-  --write-target-script ./onboarding
+  --external-view none
 ```
 
 All secrets are encrypted with Argon2id + AES-256-GCM in `.kyuu/vault.enc` (`0600`). `kyuu.yaml` stores only vault references.
 
-### 2. Onboard target Linux & Docker hosts in read-only mode
-
-Copy `scripts/kyuu-target-init.sh` and `scripts/kyuu-readonly-collect.sh` to each target server and run (preview first with `--dry-run`):
+### 3. Run the onboarding script on the server
 
 ```sh
-sudo sh ./scripts/kyuu-target-init.sh \
-  --pubkey "$(cat ~/.ssh/kyuu_ro_ed25519.pub)" \
-  --with-docker-proxy
+scp .kyuu/scripts/kyuu-target-init.sh .kyuu/scripts/kyuu-readonly-collect.sh root@203.0.113.10:
 ```
+
+Copies the onboarding script and the collector to the server.
+
+```sh
+ssh -t root@203.0.113.10 "sh kyuu-target-init.sh --pubkey '$(cat .kyuu/kyuu_ro.pub)'"
+```
+
+Creates the account `kyuu-ro` on the server. As another user than `root`, put `sudo` before `sh`. Add `--dry-run` to preview the changes.
 
 The script enforces four read-only boundaries:
 1. Creates system user `kyuu-ro` with no password login and zero membership in `sudo`, `wheel`, or `docker`.
 2. Installs `/usr/local/bin/kyuu-readonly-collect.sh` (`root:root`, `0755`).
 3. Locks `~kyuu-ro/.ssh/authorized_keys` (`0600`) with `command="/usr/local/bin/kyuu-readonly-collect.sh",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty`.
-4. Installs `/etc/sudoers.d/kyuu-ro` (`0440`, validated with `visudo -cf`) whitelisting only fixed read-only inspection commands, and optionally deploys loopback-only `tecnativa/docker-socket-proxy` (`127.0.0.1:2375`, `POST=0`). KYUU rejects direct `unix:///var/run/docker.sock` URLs because `:ro` socket mounts do not block write API calls.
+4. Installs `/etc/sudoers.d/kyuu-ro` (`0440`, validated with `visudo -cf`) whitelisting only fixed read-only inspection commands, and with `--with-docker-proxy` deploys loopback-only `tecnativa/docker-socket-proxy` (`127.0.0.1:2375`, `POST=0`). KYUU rejects direct `unix:///var/run/docker.sock` URLs because `:ro` socket mounts do not block write API calls.
 
 To let KYUU block on this host, add `--enforce --enforce-pubkey "<write key>"`; see [Direct blocking](#direct-blocking-v05).
 
-### 2b. Onboard Windows hosts (v0.5)
+### 3b. Onboard Windows hosts (v0.5)
 
-Windows Server 2019 or later and Windows 10 or 11 with OpenSSH Server. Domain controllers are not supported. The collector runs in Windows PowerShell 5.1 and only reads. In an elevated PowerShell on the host:
+Windows Server 2019 or later and Windows 10 or 11 with OpenSSH Server. Domain controllers are not supported. The collector runs in Windows PowerShell 5.1 and only reads. In an elevated PowerShell on the host, with the line from `.kyuu/kyuu_ro.pub` as the public key:
 
 ```powershell
 powershell.exe -ExecutionPolicy Bypass -File .\kyuu-target-init.ps1 -Access Standard -Transport ForceCommand -PublicKey "ssh-ed25519 AAAA... kyuu-control"
@@ -541,24 +555,51 @@ Both options are required. `-WhatIf` lists the changes without making them. The 
 
 Set `platform: windows` on the target, or leave it empty to detect Windows from the SSH server banner. Offline tryout: `kyuu init --fixture-dir demo/windows_fixtures/win-01 --non-interactive && kyuu audit --no-llm`.
 
-### 3. Run first audit, deploy traps, and start continuous monitoring
-
-Record the host key of each SSH target and compare its fingerprints with the server's. `kyuu init` sets `known_hosts_path` to `~/.ssh/known_hosts`, or to the file given with `--known-hosts`.
+### 4. Record and compare the host key
 
 ```sh
-# On the KYUU host (for a port other than 22: -F "[203.0.113.10]:2222")
 ssh-keyscan -p 22 203.0.113.10 >> ~/.ssh/known_hosts
-ssh-keygen -l -F 203.0.113.10
+```
 
-# On the server
+Records the host key of the server. KYUU compares it at every connection and refuses a different one.
+
+```sh
+ssh-keygen -l -F 203.0.113.10
+```
+
+Shows the recorded fingerprints. For a port other than 22: `-F "[203.0.113.10]:2222"`.
+
+```sh
 for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done
 ```
 
-```sh
-# Deterministic audit and Top-5 push
-./kyuu audit --config kyuu.yaml
-./kyuu show <8-char-id>
+Run this one on the server. For the same key type, both `SHA256` fingerprints must be equal. `kyuu init` sets `known_hosts_path` to `~/.ssh/known_hosts`, or to the file given with `--known-hosts`.
 
+### 5. Run the first audit
+
+```sh
+./kyuu audit
+```
+
+Checks the server over the read-only account, prints the five most urgent findings, and pushes them to the configured channels. `./kyuu show <8-char-id>` prints one finding; the web console shows its ID.
+
+### 6. Open the web console
+
+```sh
+./kyuu serve --dashboard
+```
+
+Serves the console at <http://127.0.0.1:8787>. KYUU audits at start and then every 15 minutes (`--interval`). Ctrl+C stops it. A scheduled audit that cannot collect a source logs `KYUU serve · source failed · <source> · <error>` and the service keeps running. `kyuu serve --once` exits `1` after such a cycle.
+
+If KYUU runs on another machine, run this on your computer first, with the account and address of that machine:
+
+```sh
+ssh -L 8787:127.0.0.1:8787 root@203.0.113.20
+```
+
+### 7. Deploy traps and ChatOps
+
+```sh
 # Plan and self-test two-tier canary bundle
 ./kyuu trap plan --callback-mode cloudflare_worker --callback-url "https://kyuu-canary.example.workers.dev" --output-dir ./trap-bundles/latest
 ./kyuu trap test --callback-url "https://kyuu-canary.example.workers.dev"
@@ -570,8 +611,6 @@ for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done
 When the decoys span several hosts, each host gets its own `./trap-bundles/latest/<target-id>/` with its `deploy.sh`, `rollback.sh`, `diff.patch`, and `files/`; `manifest.json` stays at the top level.
 
 Windows hosts get `deploy.ps1` and `rollback.ps1` (Windows PowerShell 5.1) in place of `deploy.sh` and `rollback.sh`.
-
-A scheduled audit that cannot collect a source logs `KYUU serve · source failed · <source> · <error>` and the service keeps running. `kyuu serve --once` exits `1` after such a cycle.
 
 </details>
 
@@ -639,7 +678,7 @@ kyuu version | kyuu help [topic]
 | `kyuu ci` | `--repo .`, `--exclude demo,testdata`, `--fail-on HIGH` |
 | `kyuu mcp` | `stdio` transport; `--listen` accepts loopback addresses only |
 | `kyuu tarpit` | `--listen 0.0.0.0:8090`, `--daily-token-budget 20000`, `--per-ip-rpm 30`; refuses to start outside the isolated container |
-| `kyuu serve` | `--postgres` and `--smtp` default to `traps.protocol_listener.postgres_addr` and `smtp_addr`; off when unset |
+| `kyuu serve` | `--interval 15m`, the first audit runs at start; `--postgres` and `--smtp` default to `traps.protocol_listener.postgres_addr` and `smtp_addr`; off when unset |
 | `kyuu trap listen` | `--postgres 127.0.0.1:5432`, `--smtp 127.0.0.1:2525`, `--max-conns 32`, `--daily-bytes 8388608` |
 | `kyuu trap inference listen` | `--listen 127.0.0.1:8088` |
 

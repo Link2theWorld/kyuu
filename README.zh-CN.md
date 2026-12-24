@@ -19,7 +19,7 @@
 
 [English](README.md) | **简体中文**
 
-[30 秒上手](#30-秒体验-kyuu) · [CTEM 五个阶段](#kyuu-里的-ctem-五个阶段) · [对抗 ARTEX 等自主攻击](#对抗-artex-等自主渗透代理agentic-攻击) · [v0.5 直接抵挡](#v05-自建-ai-基础设施防御与直接抵挡) · [v0.4 多智能体取证](#v04-零配置多智能体防御与加密取证) · [工具对比](#与常见开源安全工具对比) · [MCP 服务](#只读-mcp-服务器) · [知识库](docs/README.md) · [llms.txt](llms.txt) · [官网](https://link2theworld.github.io/kyuu/)
+[30 秒上手](#30-秒体验-kyuu) · [接入服务器](#从安装到第一次体检) · [CTEM 五个阶段](#kyuu-里的-ctem-五个阶段) · [对抗 ARTEX 等自主攻击](#对抗-artex-等自主渗透代理agentic-攻击) · [v0.5 直接抵挡](#v05-自建-ai-基础设施防御与直接抵挡) · [v0.4 多智能体取证](#v04-零配置多智能体防御与加密取证) · [工具对比](#与常见开源安全工具对比) · [MCP 服务](#只读-mcp-服务器) · [知识库](docs/README.md) · [llms.txt](llms.txt) · [官网](https://link2theworld.github.io/kyuu/)
 
 </div>
 
@@ -100,6 +100,88 @@ export KYUU_PASSPHRASE="replace-with-strong-passphrase"
 ```
 
 所有告警与工单可直接推送至你日常使用的工具：**Telegram、ntfy、Email、Discord、Slack、Microsoft Teams、PagerDuty、Linear、GitHub Issues、GitLab Issues、Jira Cloud、SARIF v2.1.0、JSONL 与自包含 HTML 审计报告**。
+
+---
+
+## 从安装到第一次体检
+
+在自己的 Mac 或 Linux 电脑上接入一台 Linux 服务器。把 `203.0.113.10` 换成服务器的地址。登录服务器用的不是 `root` 时，把 `root` 换成那个账号；它要有 `sudo` 权限。
+
+### 1. 下载 KYUU
+
+```sh
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.7.1/kyuu_v0.7.1_linux_amd64" -o kyuu && chmod +x kyuu
+```
+
+把 KYUU 下载到当前目录并允许它运行，后面的命令也在这个目录里运行。苹果芯片的 Mac 把 `linux_amd64` 换成 `darwin_arm64`，英特尔芯片的 Mac 换成 `darwin_amd64`，ARM 芯片的 Linux 换成 `linux_arm64`。
+
+### 2. 初始化
+
+```sh
+./kyuu init
+```
+
+在 `Target SSH host` 后面填服务器的地址（SSH 端口不是 22 时写成 `203.0.113.10:2222`），其余问题直接按回车，最后在 `Vault passphrase` 后面设一个保险箱口令。记下口令，以后运行 KYUU 时还要输入。
+
+KYUU 会生成一对登录钥匙：私钥加密后存进保险箱，公钥写到 `.kyuu/kyuu_ro.pub`。结束时会打印第 3 到第 5 步的命令，地址、端口和公钥都已填好，可以直接复制。
+
+### 3. 在服务器上运行接入脚本
+
+```sh
+scp .kyuu/scripts/kyuu-target-init.sh .kyuu/scripts/kyuu-readonly-collect.sh root@203.0.113.10:
+```
+
+把接入脚本和采集脚本传到服务器。
+
+```sh
+ssh -t root@203.0.113.10 "sh kyuu-target-init.sh --pubkey '$(cat .kyuu/kyuu_ro.pub)'"
+```
+
+在服务器上新建只读账号 `kyuu-ro`，KYUU 用它登录时只能运行采集脚本。不用 `root` 登录时，在 `sh` 前加 `sudo`。看到 `KYUU target onboarding complete` 就完成了。
+
+### 4. 记录并核对服务器的指纹
+
+```sh
+ssh-keyscan -p 22 203.0.113.10 >> ~/.ssh/known_hosts
+```
+
+记录服务器的指纹。KYUU 每次连接都会核对，对不上就不连接。
+
+```sh
+ssh-keygen -l -F 203.0.113.10
+```
+
+显示记录下来的指纹。
+
+```sh
+for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done
+```
+
+登录服务器后运行，显示服务器自己的指纹。类型相同的两行，`SHA256:` 后面的内容要一样。
+
+### 5. 第一次体检
+
+```sh
+./kyuu audit
+```
+
+用只读账号检查服务器，列出最要紧的 5 个问题。
+
+### 6. 打开控制台
+
+```sh
+./kyuu serve --dashboard
+```
+
+启动网页控制台，在浏览器打开 <http://127.0.0.1:8787>。启动后先体检一次，之后每 15 分钟一次。在「告警」页点开一个问题，可以看到修复命令。按 Ctrl+C 停止。
+
+KYUU 装在另一台机器上时，先在自己的电脑上运行这条命令（换成那台机器的账号和地址），再打开同一个网址：
+
+```sh
+ssh -L 8787:127.0.0.1:8787 root@203.0.113.20
+```
+
+Windows 服务器、诱饵、告警推送和其他选项见英文版 [Production quick start & reference](README.md#production-quick-start--reference)。
 
 ---
 
@@ -215,7 +297,7 @@ KYUU 并非要取代 CI 镜像扫描器或边缘拦截器，它可以与 **Crowd
 - **带外出站**：在连接、DNS 与代理日志中识别 `webhook.site`、`*.trycloudflare.com`、`oast.fun` 等带外回连服务；除非显式豁免，生成的出站白名单不放行这些服务。
 - **诱饵与 Tarpit**：诱饵值可以是 LLM 网关主密钥、Postgres `DATABASE_URL` 或 SMTP 凭据；`kyuu serve --postgres <地址> --smtp <地址>` 应答 Postgres 与 SMTP 诱饵登录，不返回数据，也不转发邮件，诱饵登录会进入直接抵挡（单独运行的 `kyuu trap listen` 只告警）。诱饵指向 5432 与 587 端口；以非 root 用户监听 587 需要 `CAP_NET_BIND_SERVICE`（systemd `AmbientCapabilities=CAP_NET_BIND_SERVICE`），或把 587 转发到更高的端口。Tarpit 能识别同一来源轮换爬虫 User-Agent、同一路径或诱饵令牌在 5 分钟内被 10 个以上网络重放，以及对 LLM 网关与模型服务 API 的探测。
 - **Windows 与 Active Directory**：只读审计 Windows Server 2019+ 与 Windows 10/11（OpenSSH + Windows PowerShell 5.1）；用普通域用户以只读 LDAP 审计 Active Directory，包括已禁用但仍在主机上持有 SSH 密钥的 AD 账号。
-- **主机指纹**：`kyuu init` 把 SSH 目标的 `known_hosts_path` 设为 `~/.ssh/known_hosts`，也可用 `--known-hosts` 指定文件。首次审计前运行 `ssh-keyscan -p <端口> <主机> >> ~/.ssh/known_hosts`，并与服务器上 `/etc/ssh/ssh_host_*_key.pub` 的指纹（`ssh-keygen -lf <文件>`）比对。
+- **主机指纹**：`kyuu init` 把 SSH 目标的 `known_hosts_path` 设为 `~/.ssh/known_hosts`，也可用 `--known-hosts` 指定文件。第一次体检前要[记录并核对服务器的指纹](#4-记录并核对服务器的指纹)。
 - **运维**：`kyuu vault set|list|delete` 管理 `*_vault_ref` 引用的密钥；某个数据源采集失败时，`kyuu audit` 仍保存并推送其他来源的发现，最后以退出码 `1` 结束，`kyuu serve` 记录失败后继续运行；诱饵分布在多台主机时，诱饵包按主机分目录生成。
 
 在 KYUU 主机上生成写入密钥并存入 vault：
@@ -225,15 +307,14 @@ ssh-keygen -t ed25519 -f ~/.ssh/kyuu_enforce_ed25519 -N "" -C "kyuu-enforce"
 ./kyuu vault set web_01_enforce_key < ~/.ssh/kyuu_enforce_ed25519
 ```
 
-在每台目标机上带 `--enforce` 运行上线脚本，并在 `kyuu.yaml` 中为该目标设置 `enforce_key_vault_ref: web_01_enforce_key`：
+在每台目标机上带 `--enforce` 运行接入脚本，并在 `kyuu.yaml` 中为该目标设置 `enforce_key_vault_ref: web_01_enforce_key`：
 
 ```sh
-sudo sh ./scripts/kyuu-target-init.sh \
-  --pubkey "$(cat ~/.ssh/kyuu_ro_ed25519.pub)" \
-  --enforce --enforce-pubkey "$(cat ~/.ssh/kyuu_enforce_ed25519.pub)"
+scp .kyuu/scripts/kyuu-target-init.sh .kyuu/scripts/kyuu-readonly-collect.sh .kyuu/scripts/kyuu-enforce.sh root@203.0.113.10:
+ssh -t root@203.0.113.10 "sh kyuu-target-init.sh --pubkey '$(cat .kyuu/kyuu_ro.pub)' --enforce --enforce-pubkey '$(cat ~/.ssh/kyuu_enforce_ed25519.pub)'"
 ```
 
-动作的执行条件、`enforcement` 配置与 `kyuu enforce` 命令见英文 README 的 [Direct blocking (v0.5)](README.md#direct-blocking-v05)；Windows 上线步骤、配置项与完整命令见 [Production quick start & reference](README.md#production-quick-start--reference)。
+动作的执行条件、`enforcement` 配置与 `kyuu enforce` 命令见英文 README 的 [Direct blocking (v0.5)](README.md#direct-blocking-v05)；Windows 接入步骤、配置项与完整命令见 [Production quick start & reference](README.md#production-quick-start--reference)。
 
 ---
 
