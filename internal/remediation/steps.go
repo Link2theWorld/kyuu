@@ -1,9 +1,12 @@
 package remediation
 
 import (
+	_ "embed"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
@@ -28,8 +31,26 @@ func (t hostTemplate) RenderForHost(h *Host, f core.Finding, params map[string]s
 	}
 	plan := t.render(h, f, cleanParams(f, params))
 	plan.TemplateID = t.id
+	if len(plan.Commands) > 0 {
+		if on := tested()[plan.TemplateID][plan.Variant]; slices.Contains(on, h.System()) {
+			plan.Tried = []core.PlanNote{note("tried", "systems", strings.Join(on, ", "))}
+		} else {
+			plan.Tried = []core.PlanNote{note("not_tried", "system", h.System())}
+		}
+	}
 	return plan, nil
 }
+
+//go:embed tested.json
+var testedJSON []byte
+
+// tested returns the systems on which the fix lab tried the variants of a template. internal/fixlab writes the file.
+var tested = sync.OnceValue(func() (systems map[string]map[string][]string) {
+	if err := json.Unmarshal(testedJSON, &systems); err != nil {
+		panic(err)
+	}
+	return systems
+})
 
 // hostRenderer is implemented by templates that write their fix for one host.
 type hostRenderer interface {
@@ -60,14 +81,6 @@ func run(format string, args ...any) step { return step{run: fmt.Sprintf(format,
 
 func writeFile(path, content string) step { return step{file: path, content: content} }
 
-// asRoot is the step for a shell that runs as root.
-func (s step) asRoot() string {
-	if s.file != "" {
-		return fmt.Sprintf("printf '%%s' %s > %s", shellQuote(s.content), s.file)
-	}
-	return s.run
-}
-
 // command joins steps into one command, which stops at the first step that fails. Typed one by one, the steps after
 // the first would be lost: a shell without bracketed paste hands them to the password prompt of sudo.
 func (h *Host) command(steps []step) string {
@@ -94,15 +107,36 @@ func (h *Host) apply(plan *core.RemediationPlan, change, undo []step) {
 	}
 }
 
-// applyGuarded is apply for a change that can cut off the person who makes it. The command first schedules undo, and
-// changes nothing if that fails: whoever is cut off can log in again once undo has run. Confirm calls it off.
+// applyGuarded is apply for a change that can cut off the person who makes it. The command first installs a service
+// that runs undo after a while or when the host restarts, and changes nothing if that fails: whoever is cut off can
+// log in again then. Confirm removes the service. undo must not need a shell, and name has to differ from the names of
+// other changes that may wait for a confirmation at the same time.
 func (h *Host) applyGuarded(plan *core.RemediationPlan, name string, change, undo []step) {
 	unit := "kyuu-undo-" + name
-	back := make([]string, 0, len(undo))
+	file := "/etc/systemd/system/" + unit + ".service"
+	var back strings.Builder
 	for _, s := range undo {
-		back = append(back, s.asRoot())
+		// With the dash, the steps after one that fails still run.
+		fmt.Fprintf(&back, "ExecStart=-%s\n", strings.ReplaceAll(s.run, "%", "%%"))
 	}
-	schedule := run("systemd-run --quiet --collect --on-active=%dmin --unit=%s sh -c %s", core.UndoAfterMinutes, unit, shellQuote(strings.Join(back, "; ")))
-	h.apply(plan, slices.Concat([]step{schedule}, change), undo)
-	plan.Confirm = []string{h.command([]step{run("systemctl stop %s.timer", unit)})}
+	guard := []step{
+		writeFile(file, fmt.Sprintf(`[Unit]
+Description=KYUU: undo a change that nobody confirmed
+After=ufw.service firewalld.service
+
+[Service]
+Type=oneshot
+%sExecStart=systemctl disable --quiet %s
+ExecStart=rm %s
+
+[Install]
+WantedBy=multi-user.target
+`, back.String(), unit, file)),
+		run("systemctl enable --quiet %s", unit),
+		run("systemd-run --quiet --on-active=%dmin --unit=%s.service", core.UndoAfterMinutes, unit),
+	}
+	h.apply(plan, slices.Concat(guard, change), undo)
+	plan.Confirm = []string{h.command([]step{
+		run("systemctl stop %s.timer", unit), run("systemctl disable --quiet %s", unit), run("rm %s", file),
+	})}
 }

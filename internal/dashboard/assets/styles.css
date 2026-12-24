@@ -265,6 +265,7 @@ svg { display: block; flex: none; }
 .more { padding: 2px 0 18px 23px; display: grid; gap: 12px; }
 .cmd { position: relative; padding: 14px 56px 14px 16px; border-radius: var(--r-block); background: var(--block); }
 .cmd h3 { margin-bottom: 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.cmd p { margin-bottom: 8px; font-size: 13px; color: var(--muted); }
 .cmd pre { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
 .cmd button { position: absolute; top: 8px; right: 8px; width: 38px; height: 38px; display: grid; place-items: center; border-radius: 99px; }
 .cmd button:hover { background: var(--hover); }

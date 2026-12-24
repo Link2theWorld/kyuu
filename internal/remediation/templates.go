@@ -2,7 +2,6 @@ package remediation
 
 import (
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -14,6 +13,7 @@ import (
 const (
 	TemplateZT02ClosePort               = "ZT-02/close-port"
 	TemplateZT02SSHRestrictTailscale    = "ZT-02/ssh-restrict-tailscale"
+	TemplateZT02SSHKeysOnly             = "ZT-02/ssh-keys-only"
 	TemplateZT02AIServiceSettings       = "ZT-02/ai-service-settings"
 	TemplateZT06ContainerLeastPrivilege = "ZT-06/container-least-privilege"
 	TemplateZT01ComposeSecretRotate     = "ZT-01/compose-secret-rotate"
@@ -91,414 +91,19 @@ func BuiltinTemplates() []core.RemediationTemplate {
 	return []core.RemediationTemplate{
 		hostTemplate{id: TemplateZT02ClosePort, render: renderClosePort},
 		hostTemplate{id: TemplateZT02SSHRestrictTailscale, render: renderSSHTunnelOnly},
-		dynamicTemplate{
-			id: TemplateZT02AIServiceSettings,
-			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
-				fix := paramOrDefault(params, "fix", "Change the reported settings in the container environment.")
-				copied := map[string]string{"fix": fix}
-				var commands []string
-				notes := fix
-				if p := strings.TrimSpace(params["compose_path"]); composePathParam.MatchString(p) && !strings.Contains(p, "..") {
-					copied["compose_path"] = p
-					commands = append(commands, fmt.Sprintf("docker compose -f %s up -d", p))
-					notes += fmt.Sprintf(" Edit the service in %s and recreate it.", filepath.Base(p))
-				} else {
-					notes += " Recreate the container with the new settings."
-				}
-				var keys []string
-				for _, k := range strings.Split(params["keys"], ",") {
-					if k = strings.TrimSpace(k); envKeyParam.MatchString(k) {
-						keys = append(keys, k)
-					}
-				}
-				if c := strings.TrimSpace(params["container"]); containerNameParam.MatchString(c) && len(keys) > 0 {
-					copied["container"] = c
-					copied["keys"] = strings.Join(keys, ",")
-					// Prints only the listed settings, which hold no secret values.
-					commands = append(commands, fmt.Sprintf("docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' %s | grep -E '^(%s)='", c, strings.Join(keys, "|")))
-				}
-				return core.RemediationPlan{
-					TemplateID: TemplateZT02AIServiceSettings,
-					Params:     copied,
-					Commands:   commands,
-					Notes:      notes,
-				}, nil
-			},
-		},
-		dynamicTemplate{
-			id: TemplateZT06ContainerLeastPrivilege,
-			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
-				composePath := paramOrDefault(params, "compose_path", "compose.yml")
-				copied := map[string]string{
-					"compose_path": composePath,
-				}
-				return core.RemediationPlan{
-					TemplateID: TemplateZT06ContainerLeastPrivilege,
-					Params:     copied,
-					Commands: []string{
-						fmt.Sprintf("sed -i 's/privileged: true/privileged: false/g' %s", composePath),
-						fmt.Sprintf("docker compose -f %s up -d", composePath),
-					},
-					Notes: "Disable privileged mode, set a non-root user, drop SYS_ADMIN and NET_ADMIN capabilities, and replace direct /var/run/docker.sock mounts with a read-only docker-socket-proxy.",
-				}, nil
-			},
-		},
-		dynamicTemplate{
-			id: TemplateZT01ComposeSecretRotate,
-			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
-				path := paramOrDefault(params, "path", "compose.yml")
-				keyName := paramOrDefault(params, "key_name", "SECRET_KEY")
-				copied := map[string]string{
-					"path":     path,
-					"key_name": keyName,
-				}
-				return core.RemediationPlan{
-					TemplateID: TemplateZT01ComposeSecretRotate,
-					Params:     copied,
-					Commands: []string{
-						fmt.Sprintf("sed -i 's/%s:.*/%s: \"${%s}\"/' %s", keyName, keyName, keyName, path),
-						fmt.Sprintf("docker compose -f %s up -d", path),
-					},
-					Notes: fmt.Sprintf("Rotate %s, replace plaintext value in %s with an environment reference or runtime secret mount, and redeploy.", keyName, filepath.Base(path)),
-				}, nil
-			},
-		},
-		dynamicTemplate{
-			id: TemplateZT01EnvTokenRotate,
-			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
-				path := paramOrDefault(params, "path", ".env")
-				keys := paramOrDefault(params, "keys", "API_TOKEN")
-				copied := map[string]string{
-					"path": path,
-					"keys": keys,
-				}
-				if isWindowsParams(params) {
-					copied["platform"] = core.PlatformWindows
-					winPath := strings.ReplaceAll(path, "/", `\`)
-					var cmds []string
-					if winPathParam.MatchString(winPath) {
-						grants := "'*S-1-5-18:(F)' '*S-1-5-32-544:(F)'"
-						if user := strings.TrimSpace(params["home_user"]); winNameParam.MatchString(user) {
-							grants = "'" + user + ":(R,W)' " + grants
-						}
-						cmds = append(cmds, fmt.Sprintf("icacls '%s' /inheritance:r /grant:r %s", winPath, grants))
-					}
-					cmds = append(cmds, windowsTokenCommand)
-					return core.RemediationPlan{
-						TemplateID: TemplateZT01EnvTokenRotate,
-						Params:     copied,
-						Commands:   cmds,
-						Notes:      fmt.Sprintf("Rotate static tokens (%s) in %s, enforce finite token lifetime, and limit the file to its owner, SYSTEM, and Administrators.", keys, winPath),
-					}, nil
-				}
-				return core.RemediationPlan{
-					TemplateID: TemplateZT01EnvTokenRotate,
-					Params:     copied,
-					Commands: []string{
-						fmt.Sprintf("chmod 600 %s", path),
-						"openssl rand -hex 32",
-					},
-					Notes: fmt.Sprintf("Rotate static tokens (%s) in %s, enforce finite token lifetime, and restrict file permissions to 0600.", keys, path),
-				}, nil
-			},
-		},
-		dynamicTemplate{
-			id: TemplateID01RemoveOrphanSSHKey,
-			render: func(finding core.Finding, params map[string]string) (core.RemediationPlan, error) {
-				username := paramOrDefault(params, "username", "user")
-				authKeysPath := paramOrDefault(params, "authorized_keys_path", fmt.Sprintf("/home/%s/.ssh/authorized_keys", username))
-				fps := sshFingerprintList(params["key_fingerprints"])
-				copied := map[string]string{
-					"username":             username,
-					"authorized_keys_path": authKeysPath,
-					"key_fingerprints":     strings.Join(fps, ","),
-				}
-				// Keys are removed by fingerprint only: comments are free text an attacker controls.
-				notes := fmt.Sprintf("Remove unregistered SSH key from %s and review %s account privilege.", authKeysPath, username)
-				var cmds []string
-				if len(fps) == 0 {
-					cmds = []string{"sudo ssh-keygen -lf " + shellQuote(authKeysPath)}
-					notes = fmt.Sprintf("Key fingerprint unknown: compare the keys listed for %s and remove the unregistered entry by hand.", authKeysPath)
-				} else {
-					quotedFPs := make([]string, 0, len(fps))
-					for _, fp := range fps {
-						quotedFPs = append(quotedFPs, shellQuote(fp))
-					}
-					cmds = []string{
-						fmt.Sprintf("sudo cp -p %s %s", shellQuote(authKeysPath), shellQuote(authKeysPath+".bak")),
-						removeKeysByFingerprintScript + " _ " + shellQuote(authKeysPath) + " " + strings.Join(quotedFPs, " "),
-						"sudo ssh-keygen -lf " + shellQuote(authKeysPath),
-					}
-				}
-				if finding.RuleID == "identity.orphan_ssh_key_privileged" || params["remove_docker_group"] == "true" {
-					if hasGroupInEvidence(finding.Evidence, "docker") || params["remove_docker_group"] == "true" {
-						cmds = append(cmds, fmt.Sprintf("sudo gpasswd -d %s docker", username))
-					}
-				}
-				return core.RemediationPlan{
-					TemplateID: TemplateID01RemoveOrphanSSHKey,
-					Params:     copied,
-					Commands:   cmds,
-					Notes:      notes,
-				}, nil
-			},
-		},
-		dynamicTemplate{
-			id: TemplateID02RevokeNopasswdSudo,
-			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
-				username := paramOrDefault(params, "username", "user")
-				sudoersFile := paramOrDefault(params, "sudoers_file", "/etc/sudoers")
-				copied := map[string]string{
-					"username":     username,
-					"sudoers_file": sudoersFile,
-				}
-				var cmds []string
-				if strings.HasPrefix(sudoersFile, "/etc/sudoers.d/") {
-					cmds = []string{
-						fmt.Sprintf("sudo rm -f %s", sudoersFile),
-						"sudo visudo -c",
-						fmt.Sprintf("sudo usermod -L %s", username),
-					}
-				} else {
-					cmds = []string{
-						fmt.Sprintf("sudo sed -i '/^%s[[:space:]].*NOPASSWD/d' %s", escapeSedPattern(username), sudoersFile),
-						"sudo visudo -c",
-						fmt.Sprintf("sudo usermod -L %s", username),
-					}
-				}
-				return core.RemediationPlan{
-					TemplateID: TemplateID02RevokeNopasswdSudo,
-					Params:     copied,
-					Commands:   cmds,
-					Notes:      fmt.Sprintf("Revoke passwordless sudo grant for %s and lock unused account credentials.", username),
-				}, nil
-			},
-		},
-		dynamicTemplate{
-			id: TemplateID03DisableLegacyAccount,
-			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
-				username := paramOrDefault(params, "username", "user")
-				copied := map[string]string{
-					"username": username,
-				}
-				if isWindowsParams(params) {
-					copied["platform"] = core.PlatformWindows
-					var cmds []string
-					if winNameParam.MatchString(username) {
-						cmds = append(cmds, fmt.Sprintf("Disable-LocalUser -Name '%s'", username))
-					}
-					return core.RemediationPlan{
-						TemplateID: TemplateID03DisableLegacyAccount,
-						Params:     copied,
-						Commands:   cmds,
-						Notes:      fmt.Sprintf("Disable the local account %s.", username),
-					}, nil
-				}
-				return core.RemediationPlan{
-					TemplateID: TemplateID03DisableLegacyAccount,
-					Params:     copied,
-					Commands: []string{
-						fmt.Sprintf("sudo usermod -L -s /usr/sbin/nologin %s", username),
-						fmt.Sprintf("sudo chage -E 0 %s", username),
-					},
-					Notes: fmt.Sprintf("Lock %s and set login shell to /usr/sbin/nologin.", username),
-				}, nil
-			},
-		},
-		dynamicTemplate{
-			id: TemplateNDAY01UpgradePackage,
-			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
-				pkg := paramOrDefault(params, "package", "package")
-				fixed := params["fixed_version"]
-				manager := strings.ToLower(paramOrDefault(params, "manager", "dpkg"))
-				copied := map[string]string{
-					"package": pkg,
-					"manager": manager,
-				}
-				if fixed != "" {
-					copied["fixed_version"] = fixed
-				}
-				var cmd string
-				switch manager {
-				case "apk", "alpine":
-					cmd = fmt.Sprintf("sudo apk update && sudo apk add --upgrade %s", pkg)
-				case "rpm", "dnf", "yum", "rocky":
-					cmd = fmt.Sprintf("sudo dnf upgrade -y %s", pkg)
-				default:
-					cmd = fmt.Sprintf("sudo apt-get update && sudo apt-get install --only-upgrade -y %s", pkg)
-				}
-				note := fmt.Sprintf("Upgrade %s using system package manager and restart affected service.", pkg)
-				if fixed != "" {
-					note = fmt.Sprintf("Upgrade %s to %s or later and restart affected service.", pkg, fixed)
-				}
-				return core.RemediationPlan{
-					TemplateID: TemplateNDAY01UpgradePackage,
-					Params:     copied,
-					Commands:   []string{cmd},
-					Notes:      note,
-				}, nil
-			},
-		},
-		dynamicTemplate{
-			id: TemplateNDAY02UpgradeDependency,
-			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
-				pkg := paramOrDefault(params, "package", "dependency")
-				fixed := params["fixed_version"]
-				ecosystem := strings.ToLower(paramOrDefault(params, "ecosystem", "npm"))
-				manifestPath := paramOrDefault(params, "manifest_path", "package.json")
-				manifestDir := filepath.Dir(manifestPath)
-				if manifestDir == "" || manifestDir == "." {
-					manifestDir = "."
-				}
-				targetVer := "latest"
-				if fixed != "" {
-					targetVer = fixed
-					if ecosystem == "go" && !strings.HasPrefix(targetVer, "v") {
-						targetVer = "v" + targetVer
-					}
-				}
-				copied := map[string]string{
-					"package":       pkg,
-					"ecosystem":     ecosystem,
-					"manifest_path": manifestPath,
-				}
-				if fixed != "" {
-					copied["fixed_version"] = fixed
-				}
-
-				var cmds []string
-				switch ecosystem {
-				case "go", "golang":
-					if manifestDir != "." {
-						cmds = []string{
-							fmt.Sprintf("cd %s && go get %s@%s && go mod tidy", manifestDir, pkg, targetVer),
-						}
-					} else {
-						cmds = []string{
-							fmt.Sprintf("go get %s@%s && go mod tidy", pkg, targetVer),
-						}
-					}
-				case "pypi", "pip", "python":
-					if fixed != "" {
-						cmds = []string{fmt.Sprintf("pip install --upgrade '%s>=%s'", pkg, fixed)}
-					} else {
-						cmds = []string{fmt.Sprintf("pip install --upgrade '%s'", pkg)}
-					}
-				default:
-					if manifestDir != "." {
-						cmds = []string{
-							fmt.Sprintf("cd %s && npm install %s@%s", manifestDir, pkg, targetVer),
-						}
-					} else {
-						cmds = []string{
-							fmt.Sprintf("npm install %s@%s", pkg, targetVer),
-						}
-					}
-				}
-				note := fmt.Sprintf("Update %s in %s and rebuild the application artifact.", pkg, manifestPath)
-				if fixed != "" {
-					note = fmt.Sprintf("Update %s to %s or later in %s and rebuild the application artifact.", pkg, fixed, manifestPath)
-				}
-				return core.RemediationPlan{
-					TemplateID: TemplateNDAY02UpgradeDependency,
-					Params:     copied,
-					Commands:   cmds,
-					Notes:      note,
-				}, nil
-			},
-		},
-		dynamicTemplate{
-			id: TemplateProxyRejectBareIPTLS,
-			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
-				portNum := parseSafePort(params["port"], 443)
-				port := strconv.Itoa(portNum)
-				snippetPath := "/etc/nginx/conf.d/00-kyuu-reject-bare-ip.conf"
-				if p := strings.TrimSpace(params["snippet_path"]); composePathParam.MatchString(p) && !strings.Contains(p, "..") {
-					snippetPath = p
-				}
-				copied := map[string]string{
-					"port":         port,
-					"snippet_path": snippetPath,
-				}
-				nginxBlock := fmt.Sprintf("server {\n    listen %s ssl default_server;\n    listen [::]:%s ssl default_server;\n    server_name _;\n    ssl_reject_handshake on;\n}\n", port, port)
-				return core.RemediationPlan{
-					TemplateID: TemplateProxyRejectBareIPTLS,
-					Params:     copied,
-					Commands: []string{
-						fmt.Sprintf("printf %%s %s | sudo tee %s >/dev/null", shellQuote(nginxBlock), shellQuote(snippetPath)),
-						"sudo nginx -t && sudo systemctl reload nginx",
-					},
-					Notes: fmt.Sprintf("Configure a default_server block with ssl_reject_handshake on for port %s so bare-IP TLS handshakes without a valid SNI hostname do not expose production certificate SANs.", port),
-				}, nil
-			},
-		},
-		dynamicTemplate{
-			id: TemplateProxyUniformErrorEnvelope,
-			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
-				snippetPath := "/etc/nginx/snippets/kyuu-uniform-errors.conf"
-				if p := strings.TrimSpace(params["snippet_path"]); composePathParam.MatchString(p) && !strings.Contains(p, "..") {
-					snippetPath = p
-				}
-				copied := map[string]string{
-					"snippet_path": snippetPath,
-				}
-				nginxBlock := "proxy_intercept_errors on;\n" +
-					"proxy_hide_header Allow;\n" +
-					"error_page 404 405 422 =404 @kyuu_uniform_not_found;\n" +
-					"location @kyuu_uniform_not_found {\n" +
-					"    default_type application/json;\n" +
-					"    return 404 '{\"detail\":\"Not Found\"}';\n" +
-					"}\n"
-				return core.RemediationPlan{
-					TemplateID: TemplateProxyUniformErrorEnvelope,
-					Params:     copied,
-					Commands: []string{
-						fmt.Sprintf("printf %%s %s | sudo tee %s >/dev/null", shellQuote(nginxBlock), shellQuote(snippetPath)),
-						fmt.Sprintf("# Include %s inside proxied API server blocks, then validate and reload:", snippetPath),
-						"sudo nginx -t && sudo systemctl reload nginx",
-					},
-					Notes: "Enable proxy_intercept_errors on and normalize 404, 405, and 422 envelopes at the reverse proxy so automated scanners cannot distinguish proxy routes from backend API endpoints.",
-				}, nil
-			},
-		},
-		dynamicTemplate{
-			id: TemplateWAFAntiOCRAuthChallenge,
-			render: func(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
-				rateNum := 15
-				if n, err := strconv.Atoi(strings.TrimSpace(params["rate_limit"])); err == nil && n >= 1 && n <= 1000 {
-					rateNum = n
-				}
-				var validPaths []string
-				for _, raw := range strings.Split(params["auth_paths"], ",") {
-					p := strings.TrimSpace(raw)
-					if safeURLPathParam.MatchString(p) && !strings.Contains(p, "//") && strings.Trim(p, "/") != "" {
-						validPaths = append(validPaths, p)
-					}
-				}
-				if len(validPaths) == 0 {
-					validPaths = []string{"/captcha", "/login", "/register", "/api/v1/auth/"}
-				}
-				copied := map[string]string{
-					"auth_paths": strings.Join(validPaths, ","),
-					"rate_limit": strconv.Itoa(rateNum),
-				}
-				var exprParts []string
-				for _, p := range validPaths {
-					exprParts = append(exprParts, fmt.Sprintf(`starts_with(http.request.uri.path, "%s")`, p))
-				}
-				expr := "(" + strings.Join(exprParts, " or ") + ")"
-				return core.RemediationPlan{
-					TemplateID: TemplateWAFAntiOCRAuthChallenge,
-					Params:     copied,
-					Commands: []string{
-						fmt.Sprintf("# Cloudflare WAF http_ratelimit (%d req/60s -> managed_challenge): %s", rateNum, expr),
-						"# Replace image CAPTCHA on auth endpoints with Cloudflare Turnstile and disable public /docs, /redoc, and /openapi.json in production.",
-						"kyuu wake --mode dry-run --allow-waf-modify --no-llm --path /captcha",
-					},
-					Notes: fmt.Sprintf("Protect authentication and CAPTCHA endpoints (%s) with Cloudflare Turnstile or Managed Challenge plus a %d req/60s edge rate limit to defeat automated OCR and schema fuzzing.", strings.Join(validPaths, ", "), rateNum),
-				}, nil
-			},
-		},
+		hostTemplate{id: TemplateZT02SSHKeysOnly, render: renderSSHKeysOnly},
+		dynamicTemplate{id: TemplateZT02AIServiceSettings, render: renderAIServiceSettings},
+		dynamicTemplate{id: TemplateZT06ContainerLeastPrivilege, render: renderContainerLeastPrivilege},
+		dynamicTemplate{id: TemplateZT01ComposeSecretRotate, render: renderComposeSecret},
+		dynamicTemplate{id: TemplateZT01EnvTokenRotate, render: renderEnvToken},
+		dynamicTemplate{id: TemplateID01RemoveOrphanSSHKey, render: renderRemoveSSHKey},
+		dynamicTemplate{id: TemplateID02RevokeNopasswdSudo, render: renderRevokeNopasswdSudo},
+		dynamicTemplate{id: TemplateID03DisableLegacyAccount, render: renderDisableAccount},
+		dynamicTemplate{id: TemplateNDAY01UpgradePackage, render: renderUpgradePackage},
+		dynamicTemplate{id: TemplateNDAY02UpgradeDependency, render: renderUpgradeDependency},
+		dynamicTemplate{id: TemplateProxyRejectBareIPTLS, render: renderRejectBareIPTLS},
+		dynamicTemplate{id: TemplateProxyUniformErrorEnvelope, render: renderUniformErrors},
+		dynamicTemplate{id: TemplateWAFAntiOCRAuthChallenge, render: renderAuthChallenge},
 	}
 }
 
@@ -510,63 +115,9 @@ func parseSafePort(raw string, fallback int) int {
 	return n
 }
 
-// removeKeysByFingerprintScript rewrites an authorized_keys file in place (keeping owner and mode),
-// dropping only lines whose ssh-keygen SHA-256 fingerprint equals one of the trailing arguments.
-const removeKeysByFingerprintScript = `sudo sh -c 'f=$1; shift; t=$(mktemp) || exit 1; ` +
-	`while IFS= read -r l || [ -n "$l" ]; do ` +
-	`k=$(printf "%s\n" "$l" | ssh-keygen -lf /dev/stdin 2>/dev/null | cut -d" " -f2); ` +
-	`for x in "$@"; do [ -n "$k" ] && [ "$k" = "$x" ] && continue 2; done; ` +
-	`printf "%s\n" "$l"; done < "$f" > "$t" && cat "$t" > "$f"; rm -f "$t"'`
-
-var sshSHA256Fingerprint = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}=?$`)
-
-// sshFingerprintList keeps well-formed, de-duplicated OpenSSH SHA-256 fingerprints from a comma-separated list.
-func sshFingerprintList(raw string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, part := range strings.Split(raw, ",") {
-		fp := strings.TrimSpace(part)
-		if !sshSHA256Fingerprint.MatchString(fp) || seen[fp] {
-			continue
-		}
-		seen[fp] = true
-		out = append(out, fp)
-	}
-	return out
-}
-
 // shellQuote wraps s in single quotes for POSIX shells.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-func escapeSedPattern(s string) string {
-	replacer := strings.NewReplacer("/", `\/`, "'", "", `\`, `\\`, "&", `\&`)
-	return replacer.Replace(s)
-}
-
-func hasGroupInEvidence(ev map[string]any, target string) bool {
-	if len(ev) == 0 {
-		return false
-	}
-	check := func(raw any) bool {
-		switch tv := raw.(type) {
-		case []string:
-			for _, g := range tv {
-				if g == target {
-					return true
-				}
-			}
-		case []any:
-			for _, item := range tv {
-				if s, ok := item.(string); ok && s == target {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	return check(ev["groups"]) || check(ev["privileged_groups"])
 }
 
 // RegisterAll registers all built-in deterministic remediation templates into reg.
@@ -595,6 +146,8 @@ func DefaultTemplateIDForFinding(f core.Finding) string {
 		return TemplateZT02ClosePort
 	case "zt02.public_ssh":
 		return TemplateZT02SSHRestrictTailscale
+	case "zt02.ssh_password_login":
+		return TemplateZT02SSHKeysOnly
 	case "zt06.container_privileged_and_docker_sock":
 		return TemplateZT06ContainerLeastPrivilege
 	case "secrets.plaintext_compose_credential", "secrets.hardcoded_repo_secret":
@@ -851,6 +404,12 @@ func FormatExplanation(f core.Finding) string {
 		parts = append(parts, fmt.Sprintf("%s on %s is reachable from the public internet (%s)%s.", svc, hostOrTarget(f), f.Reachability.Level, authInfo))
 	case "zt02.public_ssh":
 		parts = append(parts, fmt.Sprintf("SSH daemon on %s listens on a public network interface (%s) rather than a private mesh or tunnel.", hostOrTarget(f), f.Reachability.Level))
+	case "zt02.ssh_password_login":
+		who := "accounts with a password"
+		if names := sliceFromEvidence(f.Evidence, "accounts"); len(names) > 0 {
+			who = strings.Join(names, ", ")
+		}
+		parts = append(parts, fmt.Sprintf("SSH on %s is reachable from the public internet (%s) and lets anyone in who guesses the password of %s.", hostOrTarget(f), f.Reachability.Level, who))
 	case "zt02.public_management_panel":
 		parts = append(parts, fmt.Sprintf("Management panel %s on %s is exposed to the public internet (%s).", f.Asset.Name, hostOrTarget(f), f.Reachability.Level))
 	case "l0.tls_ip_cert_leak", "proxy.missing_ssl_reject_handshake":
@@ -934,6 +493,16 @@ func AttachRemediations(reg *core.Registry, findings []core.Finding, facts []cor
 		}
 	}
 	return findings
+}
+
+// Plan returns the fix of the built-in templates for a finding on h, which is nil when the audit did not read the host.
+func Plan(h *Host, f core.Finding) core.RemediationPlan {
+	for _, tpl := range BuiltinTemplates() {
+		if tpl.ID() == DefaultTemplateIDForFinding(f) {
+			attach(tpl, &f, h)
+		}
+	}
+	return f.Remediation
 }
 
 func attach(tpl core.RemediationTemplate, f *core.Finding, h *Host) {

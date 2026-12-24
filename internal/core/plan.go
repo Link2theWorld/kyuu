@@ -17,15 +17,15 @@ type RemediationPlan struct {
 	// Commands apply the fix, in order, on the host of the finding.
 	Commands []string `json:"commands,omitempty" yaml:"commands,omitempty"`
 	// Confirm keeps the fix. It is set when Commands could cut off the person who runs them: the fix then
-	// undoes itself after UndoAfterMinutes unless Confirm runs.
+	// undoes itself after UndoAfterMinutes, or when the host restarts, unless Confirm runs.
 	Confirm []string `json:"confirm,omitempty" yaml:"confirm,omitempty"`
 	// After says how to go on once the fix is in place.
 	After []PlanNote `json:"after,omitempty" yaml:"after,omitempty"`
 	// Undo restores the state before Commands.
 	Undo []string `json:"undo,omitempty" yaml:"undo,omitempty"`
-	// TestedOn lists the systems on which the fix lab ran this variant, such as "Ubuntu 24.04".
-	TestedOn []string `json:"tested_on,omitempty" yaml:"tested_on,omitempty"`
-	Notes    string   `json:"notes,omitempty" yaml:"notes,omitempty"`
+	// Tried says on which systems the fix lab ran the commands.
+	Tried []PlanNote `json:"tried,omitempty" yaml:"tried,omitempty"`
+	Notes string     `json:"notes,omitempty" yaml:"notes,omitempty"`
 }
 
 // UndoAfterMinutes is how long a fix with Confirm stays in place without it.
@@ -64,7 +64,7 @@ func (k PlanPartKind) Label() string {
 	case PlanFix:
 		return "Fix"
 	case PlanConfirm:
-		return fmt.Sprintf("Keep the change · undone after %d min otherwise", UndoAfterMinutes)
+		return fmt.Sprintf("Keep the change · undone after %d min or at a restart otherwise", UndoAfterMinutes)
 	case PlanAfter:
 		return "Afterwards"
 	case PlanUndo:
@@ -83,7 +83,7 @@ func (p RemediationPlan) Parts() []PlanPart {
 	var out []PlanPart
 	for _, part := range []PlanPart{
 		{Kind: PlanBefore, Notes: p.Before},
-		{Kind: PlanFix, Commands: p.Commands},
+		{Kind: PlanFix, Notes: p.Tried, Commands: p.Commands},
 		{Kind: PlanConfirm, Commands: p.Confirm},
 		{Kind: PlanAfter, Notes: p.After},
 		{Kind: PlanUndo, Commands: p.Undo},
@@ -136,7 +136,6 @@ func (p RemediationPlan) Map(command, text func(string) string) RemediationPlan 
 	out.Commands = each(p.Commands, command)
 	out.Confirm = each(p.Confirm, command)
 	out.Undo = each(p.Undo, command)
-	out.TestedOn = each(p.TestedOn, text)
 	notes := func(in []PlanNote) []PlanNote {
 		var res []PlanNote
 		for _, n := range in {
@@ -144,7 +143,7 @@ func (p RemediationPlan) Map(command, text func(string) string) RemediationPlan 
 		}
 		return res
 	}
-	out.Before, out.After = notes(p.Before), notes(p.After)
+	out.Before, out.Tried, out.After = notes(p.Before), notes(p.Tried), notes(p.After)
 	out.Notes = text(p.Notes)
 	return out
 }

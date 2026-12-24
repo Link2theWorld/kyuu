@@ -14,10 +14,17 @@ var notes = map[string]string{
 	"ssh_port":          "Administrators log in on port {port}, so it stays open.",
 	"need_tunnel":       "Connect this host to Tailscale or WireGuard, log in over it, then run kyuu audit again. Without a tunnel, closing port {port} locks you out.",
 	"login_over_tunnel": "Log in over the tunnel first: {login}",
+	"need_key":          "No administrator can log in with a key. Create one on your computer and add it to the server, then run kyuu audit again: {command}",
+	"keys_off":          "sshd refuses keys. Remove the line PubkeyAuthentication no from its settings, reload it, then run kyuu audit again.",
+	"login_with_key":    "Check from your computer that the key gets you in: {login}",
+	"loses_login":       "These accounts have no key and can no longer log in over SSH: {accounts}",
+	"match_blocks":      "Match blocks in the settings of sshd can still allow passwords for some logins: {count}. The change does not cover them.",
 	"kyuu_over_tunnel":  "kyuu logs in to {old}. Set the host to {new} in kyuu.yaml.",
 	"clients_cut_off":   "Connected to port {port} over the internet now, and cut off by the change: {clients}",
 	"over_ssh":          "To use port {port} from your computer, keep this running: {command}",
 	"cloudflare_only":   "Cloudflare goes on reaching port {port}. Other addresses on the internet do not.",
+	"tried":             "Tried on {systems}",
+	"not_tried":         "Not tried on {system}",
 	"behind_proxy":      "The site {name} in {file} passes visitors on to it. Closing its port does not change that.",
 }
 

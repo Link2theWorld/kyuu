@@ -45,7 +45,7 @@ func TestAudit_AIHostFixture_NoLLMParity(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
 			"model": "gpt-4o-mini",
-			"choices": [{"message": {"role": "assistant", "content": "{\"template_id\":\"ZT-02/panel-tunnel-isolate\",\"explanation\":\"Keep the service on loopback on HOST_01.\"}"}}],
+			"choices": [{"message": {"role": "assistant", "content": "{\"template_id\":\"ZT-02/close-port\",\"explanation\":\"Keep the service on loopback on HOST_01.\"}"}}],
 			"usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}
 		}`))
 	}))

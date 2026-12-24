@@ -63,7 +63,7 @@ func sampleAuditReport() *core.AuditReport {
 			Verified: true,
 		},
 		Remediation: core.RemediationPlan{
-			TemplateID: "ZT-02/redis-bind-localhost",
+			TemplateID: "ZT-02/close-port",
 			Commands: []string{
 				"sudo sed -i 's/^bind .*/bind 127.0.0.1 ::1/' /etc/redis/redis.conf",
 				"sudo systemctl restart redis-server",

@@ -189,7 +189,7 @@
       "epss": 0.0,
       "impact": "data_exposure",
       "cvss": 0.0,
-      "remediation_template": "ZT-02/redis-bind-localhost"
+      "remediation_template": "ZT-02/close-port"
     },
     {
       "golden_id": "golden-07-zt02-public-ssh-host01",

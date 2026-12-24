@@ -285,9 +285,9 @@ func closeWithFirewalld(proto string, port int, rules []string, keep keepOpen) c
 			if n.Prefix.Addr().Is6() {
 				fam = "ipv6"
 			}
-			rule := fmt.Sprintf(`'rule family="%s" source address="%s" port port="%d" protocol="%s" accept'`, fam, n.Prefix, port, proto)
-			c.change = append(c.change, both(zone, "--add-rich-rule="+rule)...)
-			c.undo = append(c.undo, both(zone, "--remove-rich-rule="+rule)...)
+			rule := fmt.Sprintf(`-rich-rule=rule family="%s" source address="%s" port port="%d" protocol="%s" accept'`, fam, n.Prefix, port, proto)
+			c.change = append(c.change, both(zone, "'--add"+rule)...)
+			c.undo = append(c.undo, both(zone, "'--remove"+rule)...)
 		}
 	}
 	for _, r := range rules {
@@ -299,8 +299,9 @@ func closeWithFirewalld(proto string, port int, rules []string, keep keepOpen) c
 }
 
 // closeWithUnit drops connections before destination NAT, where a published container port still has its own number.
-// A systemd unit loads the rules at every start, and stopping the unit opens the port again. The table only takes
-// away: what ufw or firewalld refuses stays refused.
+// A systemd unit loads the rules at every start, and stopping the unit opens the port again. It follows nftables.service,
+// whose settings begin by removing every table there is. The table only takes away: what ufw or firewalld refuses stays
+// refused.
 func (h *Host) closeWithUnit(proto string, port int, keep keepOpen) closing {
 	unit := fmt.Sprintf("kyuu-close-%d-%s", port, proto)
 	table := strings.ReplaceAll(unit, "-", "_")
@@ -337,7 +338,9 @@ func (h *Host) closeWithUnit(proto string, port int, keep keepOpen) closing {
 		writeFile(file, fmt.Sprintf(`[Unit]
 Description=KYUU: close port %d/%s
 DefaultDependencies=no
-After=local-fs.target
+PartOf=nftables.service
+ReloadPropagatedFrom=nftables.service
+After=local-fs.target nftables.service
 Wants=network-pre.target
 Before=network-pre.target shutdown.target
 Conflicts=shutdown.target
@@ -345,14 +348,15 @@ Conflicts=shutdown.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/sbin/nft "table inet %s { chain prerouting { type filter hook prerouting priority -150; %s; }; }"
-ExecStop=/usr/sbin/nft delete table inet %s
+Environment="RULES=table inet %[3]s; delete table inet %[3]s; table inet %[3]s { chain prerouting { type filter hook prerouting priority -150; %[4]s; }; }"
+ExecStart=/usr/sbin/nft ${RULES}
+ExecReload=/usr/sbin/nft ${RULES}
+ExecStop=/usr/sbin/nft delete table inet %[3]s
 
 [Install]
 WantedBy=multi-user.target
-`, port, proto, table, strings.Join(rules, "; "), table)),
+`, port, proto, table, strings.Join(rules, "; "))),
 		// enable --now reports success on Ubuntu 24.04 when the unit does not start.
-		run("systemctl daemon-reload"),
 		run("systemctl enable --quiet %s", unit),
 		run("systemctl restart %s", unit))
 	c.undo = []step{

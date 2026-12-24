@@ -78,7 +78,7 @@ func TestClosePort(t *testing.T) {
 		"firewalld port": {
 			facts:   sshHost("rocky", "firewalld", nil, networkFact("eth1 10.0.0.5/24"), socketFact(6379, map[string]any{"firewall_specs": []string{"firewalld public port 6379/tcp"}})),
 			variant: "firewalld",
-			want:    []string{`--add-rich-rule='rule family="ipv4" source address="10.0.0.0/24" port port="6379" protocol="tcp" accept'`, "--zone=public --remove-port=6379/tcp &&", "--permanent --zone=public --remove-port=6379/tcp"},
+			want:    []string{`'--add-rich-rule=rule family="ipv4" source address="10.0.0.0/24" port port="6379" protocol="tcp" accept'`, "--zone=public --remove-port=6379/tcp &&", "--permanent --zone=public --remove-port=6379/tcp"},
 			undo:    []string{"--zone=public --add-port=6379/tcp", "--remove-rich-rule="},
 		},
 		"firewalld service in its own zone": {

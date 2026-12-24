@@ -27,9 +27,9 @@ type Host struct {
 	Accounts   []HostAccount
 	Containers []HostContainer
 
-	paths   map[string]bool
-	tools   []string // nil when not read
-	windows bool
+	Paths   []string // files and directories the collector looks for and found
+	Tools   []string // programs it looks for and found, or nil when not read
+	Windows bool
 }
 
 // HostFirewall is the packet filter of the host.
@@ -44,16 +44,18 @@ type HostFirewall struct {
 type HostSSHD struct {
 	Ports        []int
 	PasswordAuth bool
-	PubkeyAuth   bool
-	RootLogin    string
-	KeysFile     string
-	IncludeDir   bool
-	MatchBlocks  int
-	AllowUsers   []string
-	AllowGroups  []string
-	DenyUsers    []string
-	DenyGroups   []string
-	AuthMethods  string
+	// EmptyPasswords is true when sshd lets accounts in that have no password.
+	EmptyPasswords bool
+	PubkeyAuth     bool
+	RootLogin      string
+	KeysFile       string
+	IncludeDir     bool
+	MatchBlocks    int
+	AllowUsers     []string
+	AllowGroups    []string
+	DenyUsers      []string
+	DenyGroups     []string
+	AuthMethods    string
 }
 
 // HostTunnel is a private network the host is part of.
@@ -110,8 +112,10 @@ type HostAccount struct {
 	Admin bool
 	// HasPassword is nil when the password state was not read.
 	HasPassword *bool
-	Expired     bool
-	Keys        []HostKey
+	// EmptyPassword is true for an account that needs no password at all.
+	EmptyPassword bool
+	Expired       bool
+	Keys          []HostKey
 }
 
 // HostKey is an authorized SSH key.
@@ -151,7 +155,7 @@ func Hosts(facts []core.Fact) map[string]*Host {
 	at := func(f core.Fact) *Host {
 		h := hosts[f.TargetID]
 		if h == nil {
-			h = &Host{ID: f.TargetID, paths: map[string]bool{}}
+			h = &Host{ID: f.TargetID}
 			hosts[f.TargetID] = h
 		}
 		return h
@@ -165,13 +169,10 @@ func Hosts(facts []core.Fact) map[string]*Host {
 			h := at(f)
 			h.OS, h.Version = strings.ToLower(factStr(f, "os_id")), factStr(f, "os_version")
 			h.Address = cmp.Or(h.Address, factStr(f, "public_ip"))
-			h.windows = strings.EqualFold(factStr(f, "platform"), core.PlatformWindows) || h.OS == core.PlatformWindows
+			h.Windows = strings.EqualFold(factStr(f, "platform"), core.PlatformWindows) || h.OS == core.PlatformWindows
 		case "host.services":
 			h := at(f)
-			h.Init, h.tools = factStr(f, "init"), factList(f, "tools")
-			for _, p := range factList(f, "paths") {
-				h.paths[p] = true
-			}
+			h.Init, h.Tools, h.Paths = factStr(f, "init"), factList(f, "tools"), factList(f, "paths")
 		case "host.network":
 			h := at(f)
 			h.Login, h.Networks = factStr(f, "login_address"), networksFromFact(f)
@@ -240,7 +241,7 @@ func (h *Host) Listening(proto string, port int) []HostSocket {
 }
 
 // HasPath reports whether the collector found the file or directory.
-func (h *Host) HasPath(p string) bool { return h.paths[p] }
+func (h *Host) HasPath(p string) bool { return slices.Contains(h.Paths, p) }
 
 // Family is the package family of the operating system: debian, rhel, alpine, or "".
 func (h *Host) Family() string {
@@ -255,8 +256,24 @@ func (h *Host) Family() string {
 	return ""
 }
 
+// systems holds the names of the operating systems by os-release ID.
+var systems = map[string]string{
+	"ubuntu": "Ubuntu", "debian": "Debian", "alpine": "Alpine Linux", "fedora": "Fedora",
+	"rhel": "Red Hat Enterprise Linux", "rocky": "Rocky Linux", "almalinux": "AlmaLinux", "centos": "CentOS", "ol": "Oracle Linux",
+	"amzn": "Amazon Linux", "alinux": "Alibaba Cloud Linux", "tencentos": "TencentOS Server", "opencloudos": "OpenCloudOS", "openeuler": "openEuler",
+}
+
+// System is the name of the operating system with the part of its version that names a release, such as "Rocky Linux 9".
+func (h *Host) System() string {
+	version := h.Version
+	if h.OS != "ubuntu" && h.OS != "alpine" && h.OS != "openeuler" {
+		version, _, _ = strings.Cut(version, ".")
+	}
+	return strings.TrimSpace(cmp.Or(systems[h.OS], h.OS, "this system") + " " + version)
+}
+
 // lacks reports whether the host is known not to have a program.
-func (h *Host) lacks(tool string) bool { return h.tools != nil && !slices.Contains(h.tools, tool) }
+func (h *Host) lacks(tool string) bool { return h.Tools != nil && !slices.Contains(h.Tools, tool) }
 
 // installMissing returns the step that installs a package when the host lacks the program it brings.
 func (h *Host) installMissing(tool, pkg string) []step {
@@ -288,6 +305,7 @@ func accountFromFact(f core.Fact) HostAccount {
 	a := HostAccount{
 		Name: factStr(f, "username"), UID: factInt(f, "uid"), Home: factStr(f, "home"), Shell: factStr(f, "shell"),
 		Groups: factList(f, "groups"), Interactive: factBool(f, "interactive_shell"), Expired: factBool(f, "expired"),
+		EmptyPassword: factBool(f, "empty_password"),
 	}
 	if v, ok := f.Data["has_password"].(bool); ok {
 		a.HasPassword = &v
@@ -299,7 +317,8 @@ func accountFromFact(f core.Fact) HostAccount {
 
 func sshdFromFact(f core.Fact) *HostSSHD {
 	s := &HostSSHD{
-		PasswordAuth: factBool(f, "password_auth"), PubkeyAuth: factBool(f, "pubkey_auth"), RootLogin: factStr(f, "root_login"),
+		PasswordAuth: factBool(f, "password_auth"), EmptyPasswords: factBool(f, "empty_password"),
+		PubkeyAuth: factBool(f, "pubkey_auth"), RootLogin: factStr(f, "root_login"),
 		KeysFile: factStr(f, "authorized_keys_file"), IncludeDir: factBool(f, "include_dir"), MatchBlocks: factInt(f, "match_blocks"),
 		AllowUsers: strings.Fields(factStr(f, "allowusers")), AllowGroups: strings.Fields(factStr(f, "allowgroups")),
 		DenyUsers: strings.Fields(factStr(f, "denyusers")), DenyGroups: strings.Fields(factStr(f, "denygroups")),

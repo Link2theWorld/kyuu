@@ -85,7 +85,7 @@ func seedTestStore(t *testing.T) (*store.Store, core.Finding, core.Finding) {
 			"Attacker writes authorized_keys or dumps memory",
 		},
 		Remediation: core.RemediationPlan{
-			TemplateID: "ZT-02/redis-bind-localhost",
+			TemplateID: "ZT-02/close-port",
 			Before: []core.PlanNote{
 				{Code: "login_over_tunnel", Args: map[string]string{"login": "ssh <user>@100.101.102.103"}, Text: "Log in over the tunnel first: ssh <user>@100.101.102.103"},
 				{Code: "not_translated", Text: "A sentence the page has no copy for."},

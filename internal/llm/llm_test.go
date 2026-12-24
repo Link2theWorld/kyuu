@@ -511,7 +511,7 @@ func TestOllamaIntrusionBriefDedupNoLLMParityAndBudgetCutoff(t *testing.T) {
 		if strings.Contains(bodyStr, "trap_plugin_id") {
 			content = `{"lines":["Internal decoy PATH_01 triggered on HOST_01.","Source IP_PUB_01 via AS14061.","Isolate HOST_01 and rotate production credentials."]}`
 		} else {
-			content = `{"template_id":"ZT-02/redis-bind-localhost","explanation":"Service on HOST_01 exposes port 6379 on 0.0.0.0 without authentication."}`
+			content = `{"template_id":"ZT-02/close-port","explanation":"Service on HOST_01 exposes port 6379 on 0.0.0.0 without authentication."}`
 		}
 
 		resp := map[string]any{
@@ -536,7 +536,7 @@ func TestOllamaIntrusionBriefDedupNoLLMParityAndBudgetCutoff(t *testing.T) {
 			Impact:       core.ImpactDataExposure,
 			Asset:        core.Asset{ID: "host-02:tcp:6379", Host: "host-02", Scope: core.AssetScopeHost},
 			Reachability: core.Reachability{Level: core.ReachPublicVerified, Verified: true},
-			Remediation:  core.RemediationPlan{TemplateID: "ZT-02/redis-bind-localhost", Commands: []string{"sudo systemctl restart redis"}},
+			Remediation:  core.RemediationPlan{TemplateID: "ZT-02/close-port", Commands: []string{"sudo systemctl restart redis"}},
 			Status:       core.StatusNew,
 		},
 		{
@@ -553,7 +553,7 @@ func TestOllamaIntrusionBriefDedupNoLLMParityAndBudgetCutoff(t *testing.T) {
 			Status:       core.StatusNew,
 		},
 	})
-	findings[1].Remediation.TemplateID = "ZT-02/redis-bind-localhost"
+	findings[1].Remediation.TemplateID = "ZT-02/close-port"
 
 	// 1. --no-llm parity check
 	noLLMCfg := core.LLMConfig{Provider: "ollama", BaseURL: ollamaSrv.URL, NoLLM: true}
@@ -584,7 +584,7 @@ func TestOllamaIntrusionBriefDedupNoLLMParityAndBudgetCutoff(t *testing.T) {
 		Client:             ollamaClient,
 		Store:              st,
 		Vault:              vault,
-		AllowedTemplateIDs: []string{"ZT-02/redis-bind-localhost"},
+		AllowedTemplateIDs: []string{"ZT-02/close-port"},
 	})
 
 	llmOut, llmUsed := budgetExplainer.ExplainFindings(ctx, findings, now)
@@ -626,7 +626,7 @@ func TestOllamaIntrusionBriefDedupNoLLMParityAndBudgetCutoff(t *testing.T) {
 		Client:             ollamaClient,
 		Store:              st,
 		Vault:              vault,
-		AllowedTemplateIDs: []string{"ZT-02/redis-bind-localhost"},
+		AllowedTemplateIDs: []string{"ZT-02/close-port"},
 	})
 
 	beforeCalls := calls.Load()

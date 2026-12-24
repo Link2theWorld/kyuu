@@ -51,6 +51,13 @@ func DefaultRules() []core.Rule {
 			},
 		},
 		core.RuleFunc{
+			RuleID:     RuleZT02SSHPasswordLogin,
+			ModuleName: ModuleID,
+			Fn: func(_ context.Context, eval core.EvalContext) ([]core.Finding, error) {
+				return evaluateSSHPasswordLogin(eval)
+			},
+		},
+		core.RuleFunc{
 			RuleID:     RuleZT02PublicManagementPanel,
 			ModuleName: ModuleID,
 			Fn: func(_ context.Context, eval core.EvalContext) ([]core.Finding, error) {
@@ -280,6 +287,7 @@ func evaluatePublicDatabases(eval core.EvalContext) ([]core.Finding, error) {
 
 func evaluatePublicSSH(eval core.EvalContext) ([]core.Finding, error) {
 	sockets := collectClassifiedSockets(eval)
+	hosts := remediation.Hosts(eval.Facts)
 	now := evalNow(eval)
 	var findings []core.Finding
 
@@ -289,6 +297,10 @@ func evaluatePublicSSH(eval core.EvalContext) ([]core.Finding, error) {
 		}
 		if !s.reachability.IsPublic() {
 			continue
+		}
+		severity := core.RiskMedium
+		if h := hosts[s.targetID]; h != nil && h.SSHD != nil && !h.SSHD.AcceptsPasswords() {
+			severity = core.RiskLow // only the holder of a key gets in
 		}
 
 		ev := map[string]any{
@@ -305,7 +317,7 @@ func evaluatePublicSSH(eval core.EvalContext) ([]core.Finding, error) {
 			RuleID:   RuleZT02PublicSSH,
 			Module:   ModuleID,
 			Title:    fmt.Sprintf("SSH %d open to the internet · %s", s.port, s.targetID),
-			Severity: core.RiskMedium,
+			Severity: severity,
 			Impact:   core.ImpactServiceCompromise,
 			Asset: core.Asset{
 				Type:     "socket",

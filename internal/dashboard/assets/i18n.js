@@ -69,7 +69,7 @@ const T = {
   fix: ['修复命令', 'Fix', '수정 명령', '修正コマンド'],
   fixFirst: ['先做这一步', 'First', '먼저 할 일', '先にすること'],
   fixAfter: ['改完以后', 'Afterwards', '변경 후', '変更したあと'],
-  confirm: ['确认能重新登录后运行，否则 10 分钟后自动恢复', 'Run after you can log in again. Otherwise the change is undone in 10 minutes', '다시 로그인되는지 확인한 뒤 실행하세요. 실행하지 않으면 10분 뒤 원래대로 돌아갑니다', '再ログインできることを確認してから実行します。実行しないと 10 分後に元へ戻ります'],
+  confirm: ['确认能重新登录后运行。不运行的话，10 分钟后或服务器重启时自动恢复', 'Run after you can log in again. Otherwise the change is undone in 10 minutes or when the server restarts', '다시 로그인되는지 확인한 뒤 실행하세요. 실행하지 않으면 10분 뒤나 서버가 다시 시작될 때 원래대로 돌아갑니다', '再ログインできることを確認してから実行します。実行しないと 10 分後かサーバーの再起動時に元へ戻ります'],
   copy: ['复制', 'Copy', '복사', 'コピー'],
   copied: ['已复制', 'Copied', '복사됨', 'コピーしました'],
   rawName: ['技术名称', 'Technical name', '기술 명칭', '技術名'],

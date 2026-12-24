@@ -89,7 +89,7 @@ func TestSSHStaysOpenWithoutATunnel(t *testing.T) {
 	}
 }
 
-// With a tunnel the change first schedules its own undo, and removes the rules the host really has.
+// With a tunnel the command first installs the service that undoes it, and removes the rules the host really has.
 func TestSSHClosesBehindATunnel(t *testing.T) {
 	for name, tc := range map[string]struct {
 		facts   []core.Fact
@@ -99,17 +99,17 @@ func TestSSHClosesBehindATunnel(t *testing.T) {
 	}{
 		"ufw": {
 			sshHost("ubuntu", "ufw", []string{"ufw allow OpenSSH"}, tailscale()), "ufw",
-			[]string{"systemd-run", "ufw allow OpenSSH", "ufw allow in on tailscale0 to any port 22 proto tcp", "ufw delete allow OpenSSH"},
+			[]string{"\nExecStart=-ufw allow OpenSSH\nExecStart=-ufw delete allow in on tailscale0 to any port 22 proto tcp\n", "systemd-run", "sudo ufw allow in on tailscale0 to any port 22 proto tcp", "sudo ufw delete allow OpenSSH"},
 			[]string{"sudo ufw allow OpenSSH", "sudo ufw delete allow in on tailscale0 to any port 22 proto tcp"},
 		},
 		"firewalld": {
 			sshHost("rocky", "firewalld", []string{"firewalld public service ssh"}, tailscale()), "firewalld",
-			[]string{"systemd-run", "--add-service=ssh", `source address="100.64.0.0/10"`, "--remove-service=ssh"},
+			[]string{"\nExecStart=-firewall-cmd --quiet --zone=public --add-service=ssh\n", `ExecStart=-firewall-cmd --quiet --zone=public '\''--remove-rich-rule=rule family="ipv4"`, "systemd-run", `source address="100.64.0.0/10"`, "--remove-service=ssh"},
 			[]string{"sudo firewall-cmd --quiet --zone=public --add-service=ssh"},
 		},
 		"no firewall": {
 			sshHost("debian", "", nil, tailscale()), "nft",
-			[]string{"systemd-run", "kyuu-close-22-tcp", "ct state established,related accept", "iifname tailscale0 accept", "tcp dport 22 drop", "systemctl enable"},
+			[]string{"\nExecStart=-systemctl disable --quiet --now kyuu-close-22-tcp\n", "systemd-run", "ct state established,related accept", "iifname tailscale0 accept", "tcp dport 22 drop", "systemctl enable", "systemctl restart"},
 			[]string{"sudo systemctl disable --quiet --now kyuu-close-22-tcp"},
 		},
 	} {
@@ -129,7 +129,7 @@ func TestSSHClosesBehindATunnel(t *testing.T) {
 				}
 				rest = after
 			}
-			if len(plan.Confirm) != 1 || plan.Confirm[0] != "sudo systemctl stop kyuu-undo-ssh.timer" {
+			if len(plan.Confirm) != 1 || !strings.HasPrefix(plan.Confirm[0], "sudo systemctl stop kyuu-undo-ssh-tunnel-22.timer &&\n  sudo systemctl disable --quiet kyuu-undo-ssh-tunnel-22 &&") {
 				t.Errorf("confirm = %q", plan.Confirm)
 			}
 			for _, u := range tc.undo {

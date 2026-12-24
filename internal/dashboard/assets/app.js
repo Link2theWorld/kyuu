@@ -233,9 +233,10 @@ function serverState(s) {
 }
 // The parts of a fix in the order they are used. Each part with commands has its own copy button.
 function plan(a, title = t('fix')) {
-  const box = (part, heading) => (a[part]?.length ? html`<div class="cmd"><h3>${heading}</h3><pre class="mono">${a[part].join('\n')}</pre><button data-copy="${a.id}" data-part="${part}" aria-label="${t('copy')}" data-tip="${t('copy')}">${icon('copy', 19)}</button></div>` : '');
-  const say = (part, heading) => (a[part]?.length ? html`<div class="note"><h3>${heading}</h3>${a[part].map((n) => html`<p>${noteCopy(n, langAt())}</p>`)}</div>` : '');
-  return [say('before', t('fixFirst')), box('cmd', title), box('confirm', t('confirm')), say('after', t('fixAfter')), box('undo', t('undo'))];
+  const lines = (notes) => (notes || []).map((n) => html`<p>${noteCopy(n, langAt())}</p>`);
+  const box = (part, heading, notes) => (a[part]?.length ? html`<div class="cmd"><h3>${heading}</h3>${lines(notes)}<pre class="mono">${a[part].join('\n')}</pre><button data-copy="${a.id}" data-part="${part}" aria-label="${t('copy')}" data-tip="${t('copy')}">${icon('copy', 19)}</button></div>` : '');
+  const say = (part, heading) => (a[part]?.length ? html`<div class="note"><h3>${heading}</h3>${lines(a[part])}</div>` : '');
+  return [say('before', t('fixFirst')), box('cmd', title, a.tried), box('confirm', t('confirm')), say('after', t('fixAfter')), box('undo', t('undo'))];
 }
 function alertRow(a) {
   const c = copy(a);

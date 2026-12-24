@@ -97,7 +97,7 @@ func renderSSHTunnelOnly(h *Host, _ core.Finding, params map[string]string) core
 	keep.sessions = true
 	c := h.closePort("tcp", port, keep)
 	plan.Variant = c.variant
-	h.applyGuarded(&plan, "ssh", c.change, c.undo)
+	h.applyGuarded(&plan, "ssh-tunnel-"+strconv.Itoa(port), c.change, c.undo)
 	return plan
 }
 
@@ -115,6 +115,102 @@ func sshCommand(port int, address string, options ...string) string {
 		options = append([]string{"-p " + strconv.Itoa(port)}, options...)
 	}
 	return strings.Join(slices.Concat([]string{"ssh"}, options, []string{"<user>@" + address}), " ")
+}
+
+// renderSSHKeysOnly makes sshd stop taking passwords, on a host where an administrator can log in with a key.
+func renderSSHKeysOnly(h *Host, _ core.Finding, _ map[string]string) core.RemediationPlan {
+	port := 22
+	if ports := h.sshPorts(); !slices.Contains(ports, port) {
+		port = ports[0]
+	}
+	plan := core.RemediationPlan{Params: map[string]string{"port": strconv.Itoa(port)}}
+	if h.SSHD == nil {
+		return plan
+	}
+	if !h.SSHD.PubkeyAuth {
+		plan.Before = []core.PlanNote{note("keys_off")}
+		return plan
+	}
+	accounts, _ := h.PasswordLogins()
+	admins := h.keyAdmins()
+	if len(admins) == 0 {
+		user := "<user>"
+		if i := slices.IndexFunc(accounts, func(a HostAccount) bool { return a.Admin }); i >= 0 {
+			user = accounts[i].Name
+		}
+		add := "[ -e ~/.ssh/id_ed25519 ] || ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 && " +
+			strings.Replace(h.sshCommand("-i ~/.ssh/id_ed25519.pub"), "ssh ", "ssh-copy-id ", 1)
+		plan.Before = []core.PlanNote{note("need_key", "command", strings.Replace(add, "<user>", user, 1))}
+		return plan
+	}
+	if h.Init != "systemd" {
+		plan.Before = []core.PlanNote{note("need_systemd")}
+		return plan
+	}
+	login := strings.Replace(h.sshCommand("-o PasswordAuthentication=no"), "<user>", admins[0].Name, 1)
+	plan.Before = []core.PlanNote{note("login_with_key", "login", login)}
+	var lose []string
+	for _, a := range accounts {
+		if len(a.Keys) == 0 {
+			lose = append(lose, a.Name)
+		}
+	}
+	if len(lose) > 0 {
+		plan.Before = append(plan.Before, note("loses_login", "accounts", strings.Join(lose, ", ")))
+	}
+	if h.SSHD.MatchBlocks > 0 {
+		plan.After = []core.PlanNote{note("match_blocks", "count", strconv.Itoa(h.SSHD.MatchBlocks))}
+	}
+
+	const settings = "PasswordAuthentication no\nKbdInteractiveAuthentication no\n"
+	reload := run("systemctl try-reload-or-restart %s", h.sshUnit())
+	check := []step{
+		run("sshd -t"),
+		run("sshd -T | grep -x 'passwordauthentication no'"),
+		reload,
+	}
+	if h.SSHD.IncludeDir {
+		// The first value counts, so the file has to come before those of the distribution and of cloud-init.
+		const file = "/etc/ssh/sshd_config.d/00-kyuu.conf"
+		plan.Variant = "sshd_config.d"
+		h.applyGuarded(&plan, "ssh-keys", append([]step{writeFile(file, settings)}, check...), []step{run("rm -f %s", file), reload})
+		return plan
+	}
+	plan.Variant = "sshd_config"
+	remove := run("sed -i '/^# kyuu-begin/,/^# kyuu-end/d' /etc/ssh/sshd_config")
+	insert := run("sed -i '1i # kyuu-begin\\n%s# kyuu-end' /etc/ssh/sshd_config", strings.ReplaceAll(settings, "\n", `\n`))
+	h.applyGuarded(&plan, "ssh-keys", append([]step{remove, insert}, check...), []step{remove, reload})
+	return plan
+}
+
+// AcceptsPasswords reports whether a password alone is enough for one of the ways to log in.
+func (s *HostSSHD) AcceptsPasswords() bool {
+	if !s.PasswordAuth || s.AuthMethods == "" {
+		return s.PasswordAuth
+	}
+	// Each list names the methods that have to succeed one after the other.
+	return slices.ContainsFunc(strings.Fields(s.AuthMethods), func(list string) bool { return !strings.Contains(list, "publickey") })
+}
+
+// PasswordLogins returns the accounts that sshd lets in with a password, or without one. known is false when the audit
+// did not read which accounts have a password.
+func (h *Host) PasswordLogins() (accounts []HostAccount, known bool) {
+	for _, a := range h.Accounts {
+		if a.HasPassword == nil {
+			continue
+		}
+		known = true
+		if h.SSHD == nil || !h.SSHD.AcceptsPasswords() || !a.Interactive || a.Expired || !h.SSHD.sshAllows(a) {
+			continue
+		}
+		if a.UID == 0 && h.SSHD.RootLogin != "yes" {
+			continue
+		}
+		if *a.HasPassword || a.EmptyPassword && h.SSHD.EmptyPasswords {
+			accounts = append(accounts, a)
+		}
+	}
+	return accounts, known
 }
 
 // sshAllows reports whether the user lists of sshd let the account log in.

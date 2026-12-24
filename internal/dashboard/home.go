@@ -79,6 +79,7 @@ type HomeAlert struct {
 	Raw      string            `json:"raw"`
 	Before   []core.PlanNote   `json:"before,omitempty"`
 	Commands []string          `json:"cmd"`
+	Tried    []core.PlanNote   `json:"tried,omitempty"`
 	Confirm  []string          `json:"confirm,omitempty"`
 	After    []core.PlanNote   `json:"after,omitempty"`
 	Undo     []string          `json:"undo,omitempty"`
@@ -272,6 +273,7 @@ func (s *Server) homeAlerts(findings []core.Finding) []HomeAlert {
 			Raw:      v.Title,
 			Before:   v.Before,
 			Commands: commands,
+			Tried:    v.Tried,
 			Confirm:  v.Confirm,
 			After:    v.After,
 			Undo:     v.Undo,

@@ -96,6 +96,7 @@ type FindingView struct {
 	Before              []core.PlanNote `json:"before,omitempty"`
 	Commands            []string        `json:"commands,omitempty"`
 	CommandsJoined      string          `json:"commands_joined,omitempty"`
+	Tried               []core.PlanNote `json:"tried,omitempty"`
 	Confirm             []string        `json:"confirm,omitempty"`
 	After               []core.PlanNote `json:"after,omitempty"`
 	Undo                []string        `json:"undo,omitempty"`
@@ -443,6 +444,7 @@ func (s *Server) buildFindingView(f core.Finding) FindingView {
 		Before:              plan.Before,
 		Commands:            commands,
 		CommandsJoined:      strings.Join(commands, "\n"),
+		Tried:               plan.Tried,
 		Confirm:             plan.Confirm,
 		After:               plan.After,
 		Undo:                plan.Undo,

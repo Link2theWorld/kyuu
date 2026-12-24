@@ -14,6 +14,7 @@ const DO = {
   upTo: ['升级到 {v}', 'Upgrade to {v}', '{v}(으)로 업그레이드', '{v} に更新'],
   local: ['改为仅本机可连', 'Allow local access only', '로컬 접속만 허용', 'ローカル接続のみ許可'],
   inside: ['改为仅内网可用', 'Allow private network only', '내부망에서만 허용', '内部ネットワークのみ許可'],
+  keys: ['改为只用钥匙登录', 'Allow key login only', '키 로그인만 허용', '鍵でのログインのみ許可'],
   delKey: ['删除这把钥匙', 'Remove the key', '키 삭제', '鍵を削除'],
   lock: ['锁定这个账号', 'Lock the account', '계정 잠금', 'アカウントをロック'],
   off: ['停用账号', 'Disable the account', '계정 비활성화', 'アカウントを無効化'],
@@ -55,6 +56,7 @@ const RULES = {
   // Open to the internet
   'zt02.public_database': [['谁都能连上 {p} 数据库', 'Anyone can reach the {p} database', '누구나 {p} 데이터베이스에 접속할 수 있습니다', '誰でも {p} データベースに接続できます'], 'local'],
   'zt02.public_ssh': [['远程登录对全网开放', 'Remote login is open to the internet', '원격 로그인이 인터넷에 열려 있습니다', 'リモートログインが外部に公開されています'], 'inside'],
+  'zt02.ssh_password_login': [['远程登录可以用密码，会被反复猜', 'Remote login accepts passwords, which attackers keep guessing', '원격 로그인에 비밀번호를 쓸 수 있어 계속 추측 공격을 받습니다', 'リモートログインがパスワードを受け付け、総当たりで狙われます'], 'keys'],
   'zt02.public_rdp': [['远程桌面对全网开放', 'Remote desktop is open to the internet', '원격 데스크톱이 인터넷에 열려 있습니다', 'リモートデスクトップが外部に公開されています'], 'inside'],
   'zt02.public_smb': [['文件共享对全网开放', 'File sharing is open to the internet', '파일 공유가 인터넷에 열려 있습니다', 'ファイル共有が外部に公開されています'], 'inside'],
   'zt02.public_winrm': [['远程管理对全网开放', 'Remote management is open to the internet', '원격 관리가 인터넷에 열려 있습니다', 'リモート管理が外部に公開されています'], 'inside'],

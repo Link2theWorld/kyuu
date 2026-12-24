@@ -294,6 +294,7 @@ func isV01HostRule(ruleID string) bool {
 	switch ruleID {
 	case zerotrust.RuleZT02PublicDatabase,
 		zerotrust.RuleZT02PublicSSH,
+		zerotrust.RuleZT02SSHPasswordLogin,
 		zerotrust.RuleZT02PublicManagementPanel,
 		zerotrust.RuleZT02AIServiceConfig,
 		zerotrust.RuleZT06ContainerPrivilege:
