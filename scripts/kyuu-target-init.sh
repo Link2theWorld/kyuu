@@ -187,6 +187,23 @@ install_sudo() {
     fi
 }
 
+# install_sudoers TMP DEST: puts a file into /etc/sudoers.d if visudo accepts it.
+install_sudoers() {
+    chown root:root "$1"
+    chmod 0440 "$1"
+    if command -v visudo >/dev/null 2>&1 && ! visudo -cf "$1" >/dev/null 2>&1; then
+        # sudo-rs, the default of Ubuntu 26.04, refuses settings that it does not have.
+        rules=$(grep -v -e ' !pam_session$' -e ' !requiretty$' "$1")
+        printf '%s\n' "$rules" > "$1"
+        if ! visudo -cf "$1" >/dev/null 2>&1; then
+            rm -f "$1"
+            echo "error: generated sudoers file $2 failed visudo validation" >&2
+            exit 1
+        fi
+    fi
+    mv -f "$1" "$2"
+}
+
 if [ "$DRY_RUN" -eq 1 ]; then
     echo "[dry-run] Ensure restricted user '${KYUU_USER}' exists (no sudo/wheel/docker group)"
     echo "[dry-run] Install root-owned collector to ${COLLECTOR_DEST} (0755)"
@@ -267,17 +284,7 @@ cat > "$TMP_SUDO" <<EOF
 Defaults:${KYUU_USER} !pam_session
 ${KYUU_USER} ALL=(root) NOPASSWD: ${COLLECTOR_DEST} --read-protected
 EOF
-chown root:root "$TMP_SUDO"
-chmod 0440 "$TMP_SUDO"
-
-if command -v visudo >/dev/null 2>&1; then
-    if ! visudo -cf "$TMP_SUDO" >/dev/null 2>&1; then
-        rm -f "$TMP_SUDO"
-        echo "error: generated sudoers file failed visudo validation" >&2
-        exit 1
-    fi
-fi
-mv -f "$TMP_SUDO" "$SUDOERS_DEST"
+install_sudoers "$TMP_SUDO" "$SUDOERS_DEST"
 
 # 5. Optionally deploy read-only tecnativa/docker-socket-proxy (POST=0)
 if [ "$WITH_DOCKER_PROXY" -eq 1 ]; then
@@ -362,16 +369,7 @@ Defaults:${ENFORCE_USER} !requiretty
 Defaults:${ENFORCE_USER} env_keep += "SSH_CLIENT"
 ${ENFORCE_USER} ALL=(root) NOPASSWD: ${ENFORCE_DEST} ""
 EOF
-    chown root:root "$TMP_ESUDO"
-    chmod 0440 "$TMP_ESUDO"
-    if command -v visudo >/dev/null 2>&1; then
-        if ! visudo -cf "$TMP_ESUDO" >/dev/null 2>&1; then
-            rm -f "$TMP_ESUDO"
-            echo "error: generated kyuu-enforce sudoers file failed visudo validation" >&2
-            exit 1
-        fi
-    fi
-    mv -f "$TMP_ESUDO" "$ENFORCE_SUDOERS_DEST"
+    install_sudoers "$TMP_ESUDO" "$ENFORCE_SUDOERS_DEST"
     echo "KYUU write channel installed for user '${ENFORCE_USER}'."
 fi
 

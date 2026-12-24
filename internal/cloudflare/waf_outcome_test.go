@@ -12,8 +12,10 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
-// Only an answer that rules the write out may be reported as a plain failure.
+// Only an answer that rules the write out may be reported as a plain failure. After an answer that cannot be used, the
+// rules of the zone decide.
 func TestWAFWriteOutcome(t *testing.T) {
+	const emptyRuleset = `{"success":true,"result":{"id":"rs_1","rules":[]}}`
 	tests := []struct {
 		name                  string
 		handle                http.HandlerFunc
@@ -24,8 +26,9 @@ func TestWAFWriteOutcome(t *testing.T) {
 		{"no connection", nil, true, false, false},
 		{"server error", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }, false, true, false},
 		{"connection dropped", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, false, true, false},
-		{"unreadable answer", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("<html>")) }, false, true, true},
-		{"success false", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"success":false}`)) }, false, true, true},
+		{"unreadable answer", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("<html>")) }, false, false, false},
+		{"success false", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"success":false}`)) }, false, false, false},
+		{"success without the rule", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(emptyRuleset)) }, false, true, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -41,7 +44,13 @@ func TestWAFWriteOutcome(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			srv := httptest.NewServer(tc.handle)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					_, _ = w.Write([]byte(emptyRuleset))
+					return
+				}
+				tc.handle(w, r)
+			}))
 			defer srv.Close()
 			if tc.closed {
 				srv.Close()

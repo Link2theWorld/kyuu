@@ -160,7 +160,9 @@ func (h *host) booted() {
 func (h *host) restart() {
 	h.t.Helper()
 	h.hangUp()
-	h.docker("restart", "-t", "20", h.name)
+	// "docker restart" keeps the file system mounted, and systemd 239 leaves it read-only at shutdown.
+	h.docker("stop", "-t", "20", h.name)
+	h.docker("start", h.name)
 	h.booted()
 	if h.rejoin != nil {
 		h.rejoin()

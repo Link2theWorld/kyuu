@@ -1041,9 +1041,20 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 	if err != nil {
 		return err
 	}
-	if _, err := revokeExpiredWAFRules(ctx, cfg, wafGate, g.nowUTC()); err != nil {
-		return err
+	var wafSwept time.Time
+	sweepWAF := func() {
+		now := g.nowUTC()
+		_, err := revokeExpiredWAFRules(ctx, cfg, wafGate, now)
+		if wafGate.Enabled() && now.Sub(wafSwept) >= time.Hour {
+			wafSwept = now
+			_, sweepErr := wafGate.RemoveForgotten(ctx, now)
+			err = errors.Join(err, sweepErr)
+		}
+		if err != nil {
+			_, _ = fmt.Fprintf(g.stderr(), "Cloudflare expiry: %v\n", err)
+		}
 	}
+	sweepWAF()
 
 	// firstAudit is what the console says while it has no results. It is empty once an audit completed.
 	hasSources := hasAuditSources(cfg)
@@ -1419,9 +1430,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		case <-enforceTick:
 			sweepEnforcement()
 		case <-wafExpiryTicker.C:
-			if _, err := revokeExpiredWAFRules(ctx, cfg, wafGate, g.nowUTC()); err != nil {
-				_, _ = fmt.Fprintf(g.stderr(), "Cloudflare expiry: %v\n", err)
-			}
+			sweepWAF()
 			if autoDefSvc != nil {
 				_, _ = autoDefSvc.ExpireDue(ctx)
 			}
