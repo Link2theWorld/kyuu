@@ -204,7 +204,7 @@ KYUU combines read-only log tailing (`--access-log`, `--ssh-log`) with long-hori
   --allow-firewall-hot-deploy \
   --no-llm --json
 
-# 3. Promote to approve-only (queues operator approval) or auto (live atomic WAF + nftables/iptables/pf hot-deploy)
+# 3. Let KYUU propose actions. Each one waits for a person.
 ./kyuu serve --config kyuu.yaml \
   --auto-defend \
   --auto-defense-mode approve-only \
@@ -213,6 +213,8 @@ KYUU combines read-only log tailing (`--access-log`, `--ssh-log`) with long-hori
   --allow-waf-modify \
   --allow-firewall-hot-deploy
 ```
+
+`--auto-defense-mode auto` acts without asking. A visitor who is taken for an attacker is then shut out until the rule expires. Compare what a dry run would have blocked with your own visitors first.
 
 With several servers, KYUU acts on the one that a line is about. It finds it by the `host` field of an access log and by the computer name in an sshd line, among the names that the last audit read. A site name that the server answered to nobody but the source itself does not count; the site that the log is mostly about does. A line that names no known server counts for the target of `type: local`, otherwise for the first target.
 
