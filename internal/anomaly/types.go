@@ -109,6 +109,8 @@ type AnomalyEvidenceBundle struct {
 	LastSeen           time.Time      `json:"last_seen"`
 	Summary            string         `json:"summary"`
 	Events             []AnomalyEvent `json:"events,omitempty"`
+	// FollowUp marks another source of an attack that woke KYUU within the hour.
+	FollowUp bool `json:"follow_up,omitempty"`
 }
 
 // WebhookAnomalyPayload is the strict JSON input schema accepted by POST /_kyuu/anomalies

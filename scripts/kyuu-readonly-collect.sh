@@ -633,13 +633,28 @@ shorten_address_sets() {
         }'
 }
 
+# rules_of COMMAND TABLE prints what COMMAND -t TABLE -S does. To list the rules, iptables 1.8.5 of Red Hat 8 adds the
+# chains that the table lacks. Saving them changes nothing.
+rules_of() {
+    ro_saved=$("$1-save" -t "$2") || return 1
+    case "$ro_saved" in
+        *" is incompatible, "*)
+            # Rules that only nft reads.
+            command -v nft >/dev/null 2>&1 || { printf '%s\n' "$ro_saved" >&2; return 1; }
+            ;;
+    esac
+    printf '%s\n' "$ro_saved" | awk '
+        /^:/ { print ($2 == "-" ? "-N " substr($1, 2) : "-P " substr($1, 2) " " $2) }
+        /^-A /'
+}
+
 emit_iptables_tables() {
-    # $1 command, $2 list of tables that exist. Listing a missing table makes the kernel create it.
+    # $1 command, $2 list of tables that exist. Reading a missing table makes the kernel create it.
     for it_table in $2; do
         if [ "$it_table" = "filter" ]; then
-            emit_command "$1 -S" "$1" -S
+            emit_command "$1 -S" rules_of "$1" "$it_table"
         else
-            emit_command "$1 -t $it_table -S" "$1" -t "$it_table" -S
+            emit_command "$1 -t $it_table -S" rules_of "$1" "$it_table"
         fi
     done
 }
@@ -685,7 +700,8 @@ emit_firewall_tools() {
             *)
                 if [ -r "$ef_names" ]; then
                     emit_iptables_tables "$ef_cmd" "$(cat "$ef_names" 2>/dev/null || true)"
-                elif [ "$ef_cmd" = "iptables" ] && [ -z "$ef_nft" ]; then
+                elif [ -e "$ef_names" ] && [ "$ef_cmd" = "iptables" ] && [ -z "$ef_nft" ]; then
+                    # Without the file, there are no tables, and to list them loads the module that has them.
                     emit_command "iptables -S" iptables -S
                 fi
                 ;;

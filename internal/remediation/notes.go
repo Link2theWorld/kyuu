@@ -30,7 +30,10 @@ var notes = map[string]string{
 	"not_tried":         "Not tried on {system}",
 	"behind_proxy":      "The site {name} in {file} passes visitors on to it. Closing its port does not change that.",
 
+	"trust_github":       "Is the key you log in with on GitHub? Then register your user name: kyuu init --non-interactive --github-user <name>",
 	"own_keys":           "List the keys of your computer: {command}",
+	"trust_key":          "Register {key} if it belongs to you or a colleague: {command}",
+	"trust_rest":         "Run kyuu audit again. It lists the keys that nobody registered, with the commands that remove them.",
 	"known_key":          "If {key} belongs to you or a colleague, run this, then kyuu audit again: {command}",
 	"keys_stay":          "Administrators still log in with these keys: {keys}",
 	"logins_stay":        "Administrators still log in with a password: {accounts}",

@@ -112,6 +112,78 @@ func TestRunReportsAnUnreadLogOnce(t *testing.T) {
 	}
 }
 
+// A flood writes thousands of lines between two polls. Run reads on until it is up to date.
+func TestRunKeepsUpWithALog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "access.log")
+	const page = `198.51.100.4 - - [20/Apr/2026:15:00:00 +0000] "GET / HTTP/1.1" 200 10 "-" "Mozilla/5.0"` + "\n"
+	const scan = `203.0.113.7 - - [20/Apr/2026:15:01:00 +0000] "GET /.git/config HTTP/1.1" 404 10 "-" "nuclei"` + "\n"
+	if err := os.WriteFile(path, []byte(strings.Repeat(page, 3*maxLogLinesPerPoll)+scan), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sources := make(chan string, 1)
+	runLogWatcher(t, LogTailWatcherConfig{
+		AccessLogPaths: []string{path},
+		PollInterval:   time.Hour,
+		OnAnomaly:      func(_ context.Context, ev AnomalyEvent) { sources <- ev.SourceIP },
+	})
+	if got := within(t, sources); got != "203.0.113.7" {
+		t.Fatalf("event from %s", got)
+	}
+}
+
+// Far behind the end of a log, Run leaves lines out, says so, and goes on with what is happening now.
+func TestRunLeavesOutWhatItCannotReach(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "access.log")
+	scan := func(ip string) string {
+		return ip + ` - - [20/Apr/2026:15:01:00 +0000] "GET /.git/config HTTP/1.1" 404 10 "-" "nuclei"` + "\n"
+	}
+	noise := strings.Repeat("-\n", (maxLogLag+logTail)/2/2)
+	if err := os.WriteFile(path, []byte(noise+scan("203.0.113.7")+noise+scan("203.0.113.8")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unread, sources := make(chan LogError, 100), make(chan string, 100)
+	runLogWatcher(t, LogTailWatcherConfig{
+		AccessLogPaths: []string{path},
+		PollInterval:   time.Millisecond,
+		OnAnomaly:      func(_ context.Context, ev AnomalyEvent) { sources <- ev.SourceIP },
+		OnUnread:       func(e LogError) { unread <- e },
+	})
+	if e := within(t, unread); e.Path != path || !errors.Is(e.Err, ErrLogTooFast) || !strings.Contains(e.Err.Error(), "left out 3") {
+		t.Fatalf("report: %v", e)
+	}
+	if got := within(t, sources); got != "203.0.113.8" {
+		t.Fatalf("event from %s", got)
+	}
+}
+
+func runLogWatcher(t *testing.T, cfg LogTailWatcherConfig) {
+	t.Helper()
+	w, err := NewLogTailWatcher(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run: %v", err)
+		}
+	})
+}
+
+func within[T any](t *testing.T, ch chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(20 * time.Second):
+		t.Fatal("nothing happened")
+		panic("unreachable")
+	}
+}
+
 func TestTarpitRunReportsAnUnreadSnapshotOnce(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

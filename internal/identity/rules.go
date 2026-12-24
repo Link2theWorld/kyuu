@@ -3,6 +3,7 @@ package identity
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"regexp"
@@ -597,19 +598,15 @@ func evaluateNoTrustBaseline(eval core.EvalContext) ([]core.Finding, error) {
 		}
 		users := map[string]bool{}
 		fps := make([]string, 0, len(keys))
-		var known []remediation.HostKey
+		var register []remediation.HostKey
 		for _, k := range keys {
 			users[k.username] = true
 			if k.fingerprint != "" {
 				fps = append(fps, k.fingerprint)
 			}
-			known = append(known, remediation.HostKey{Fingerprint: k.fingerprint, Comment: k.comment})
+			register = append(register, remediation.HostKey{Fingerprint: k.fingerprint, Comment: k.comment})
 		}
-		usernames := make([]string, 0, len(users))
-		for u := range users {
-			usernames = append(usernames, u)
-		}
-		sort.Strings(usernames)
+		usernames := slices.Sorted(maps.Keys(users))
 		sort.Strings(fps)
 
 		f := core.Finding{
@@ -629,7 +626,7 @@ func evaluateNoTrustBaseline(eval core.EvalContext) ([]core.Finding, error) {
 			Status:       core.StatusNew,
 			FirstSeenAt:  now,
 			LastSeenAt:   now,
-			Remediation:  core.RemediationPlan{Before: remediation.KnownKeys(known)},
+			Remediation:  remediation.RegisterSSHKeys(register),
 		}
 		f.SetEvidence(map[string]any{
 			"unverified_key_count":    len(keys),

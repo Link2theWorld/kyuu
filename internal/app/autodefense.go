@@ -894,7 +894,7 @@ func (s *AutoDefenseService) handleWakeBundle(ctx context.Context, bundle anomal
 	}
 
 	llmCfg := s.cfg.LLM
-	if s.g.NoLLM {
+	if s.g.NoLLM || bundle.FollowUp { // the rules do for the next source what they did for the first one
 		llmCfg.NoLLM = true
 	}
 

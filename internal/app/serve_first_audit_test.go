@@ -76,10 +76,13 @@ func (s *servedConsole) get(path string, into any) {
 
 // home is the part of the home page data these tests look at.
 func (s *servedConsole) home() (home struct {
-	Audit   string                 `json:"audit"`
-	Alerts  []dashboard.HomeAlert  `json:"alerts"`
-	Servers []dashboard.HomeServer `json:"servers"`
-	Score   *int                   `json:"score"`
+	Audit    string                 `json:"audit"`
+	Audits   *dashboard.HomeAudits  `json:"audits"`
+	Commands dashboard.HomeCommands `json:"commands"`
+	Alerts   []dashboard.HomeAlert  `json:"alerts"`
+	Servers  []dashboard.HomeServer `json:"servers"`
+	Score    *int                   `json:"score"`
+	Locked   bool                   `json:"locked"`
 }) {
 	s.t.Helper()
 	s.get("/api/v1/home", &home)
@@ -101,8 +104,8 @@ func (s *servedConsole) published(kind string) bool {
 	return false
 }
 
-// heldAudits holds every audit between its facts and its findings until release is closed, whatever the
-// context says. started gets a value when the first one is held.
+// heldAudits holds every audit after it has read the servers and before it stores anything, until release is
+// closed, whatever the context says. started gets a value when the first one is held.
 func heldAudits(g *GlobalOptions) (started <-chan struct{}, release chan struct{}) {
 	held := make(chan struct{}, 1)
 	release = make(chan struct{})

@@ -403,12 +403,17 @@ func TestNoTrustBaselineDoesNotJudgeKeys(t *testing.T) {
 	if baseline.Severity != core.RiskLow || len(baseline.Remediation.Commands) != 0 || !strings.Contains(baseline.Title, "1 keys unverified") {
 		t.Fatalf("unexpected baseline marker: %+v", *baseline)
 	}
-	if notes := baseline.Remediation.Before; len(notes) != 2 || !strings.HasSuffix(notes[1].Text, "kyuu init --non-interactive --trusted-key "+opFP) {
-		t.Errorf("notes = %+v, want the command that trusts the key", notes)
-	}
 	fps, _ := baseline.Evidence["unverified_fingerprints"].([]string)
 	if len(fps) != 1 || fps[0] != opFP {
 		t.Fatalf("unverified fingerprints = %v, want [%s]", baseline.Evidence["unverified_fingerprints"], opFP)
+	}
+
+	// The plan says how to register an owner.
+	plan := baseline.Remediation.Markdown()
+	for _, want := range []string{"kyuu init --non-interactive --github-user ", "ssh-keygen -lf", "kyuu init --non-interactive --trusted-key " + opFP, "kyuu audit"} {
+		if !strings.Contains(plan, want) {
+			t.Errorf("the plan lacks %q:\n%s", want, plan)
+		}
 	}
 
 	// Once the operator key is trusted, the marker disappears and nothing is orphaned.

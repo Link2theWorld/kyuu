@@ -58,14 +58,26 @@ func (k HostKey) label() string {
 	return k.Fingerprint + " (" + comment + ")"
 }
 
-// KnownKeys returns the notes that let a person tell kyuu which of the keys are known.
-func KnownKeys(keys []HostKey) []core.PlanNote {
+// RegisterSSHKeys says how to tell kyuu whose the keys are. Until one key is known, none can be judged.
+func RegisterSSHKeys(keys []HostKey) core.RemediationPlan {
+	register := whoseKeys(keys, func(key, command string) core.PlanNote {
+		return note("trust_key", "key", key, "command", command)
+	})
+	return core.RemediationPlan{
+		Before: append([]core.PlanNote{note("trust_github")}, register...),
+		After:  []core.PlanNote{note("trust_rest")},
+	}
+}
+
+// whoseKeys returns the notes that let a person recognize the keys. ask makes the note about a key, with the command
+// that registers it.
+func whoseKeys(keys []HostKey, ask func(key, command string) core.PlanNote) []core.PlanNote {
 	out := []core.PlanNote{note("own_keys", "command", "cat ~/.ssh/*.pub | ssh-keygen -lf -")}
 	var seen []string
 	for _, k := range keys {
 		if keyFingerprint.MatchString(k.Fingerprint) && !slices.Contains(seen, k.Fingerprint) {
 			seen = append(seen, k.Fingerprint)
-			out = append(out, note("known_key", "key", k.label(), "command", "kyuu init --non-interactive --trusted-key "+k.Fingerprint))
+			out = append(out, ask(k.label(), "kyuu init --non-interactive --trusted-key "+k.Fingerprint))
 		}
 	}
 	return out
@@ -106,7 +118,9 @@ func renderRemoveSSHKey(h *Host, f core.Finding, params map[string]string) core.
 		return plan
 	}
 	if strings.HasPrefix(f.RuleID, "identity.") {
-		plan.Before = KnownKeys(keys)
+		plan.Before = whoseKeys(keys, func(key, command string) core.PlanNote {
+			return note("known_key", "key", key, "command", command)
+		})
 	}
 	var change, undo, lock []step
 	if admins := h.keyAdmins(slices.Concat(sliceFromEvidence(f.Evidence, "unknown_fingerprints"), reported)...); len(admins) > 0 {

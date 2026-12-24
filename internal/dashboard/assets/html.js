@@ -9,7 +9,9 @@ function part(v) {
   if (Array.isArray(v)) return v.map(part).join('');
   return v === null || v === undefined || v === false ? '' : String(v).replace(/[&<>"']/g, (c) => MAP[c]);
 }
-export const html = (strings, ...values) => new Markup(strings.reduce((out, s, i) => out + part(values[i - 1]) + s));
+// An attribute keeps false, as in aria-pressed="false": without a value it tells a screen reader nothing.
+const attribute = (before, v) => (v === false && before.endsWith('="') ? 'false' : part(v));
+export const html = (strings, ...values) => new Markup(strings.reduce((out, s, i) => out + attribute(strings[i - 1], values[i - 1]) + s));
 // Constant markup from this codebase, such as icon paths. Never pass data here.
 export const constant = (text) => new Markup(text);
 export const put = (el, view) => { el.innerHTML = part(view); };

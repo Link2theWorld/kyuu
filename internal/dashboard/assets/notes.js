@@ -22,7 +22,10 @@ const NOTES = {
   not_tried: ['没有在 {system} 上试过', 'Not tried on {system}', '{system}에서는 시험하지 않음', '{system} では未試行'],
   behind_proxy: ['{file} 里的网站 {name} 会把访客转过去，关掉它的端口没有用。', 'The site {name} in {file} passes visitors on to it. Closing its port does not change that.', '{file}의 사이트 {name}이(가) 방문자를 이곳으로 넘깁니다. 포트를 닫아도 달라지지 않습니다.', '{file} のサイト {name} が訪問者をここへ渡します。ポートを閉じても変わりません。'],
 
+  trust_github: ['自己登录用的钥匙传到过 GitHub 的，登记用户名：kyuu init --non-interactive --github-user <用户名>', 'Is the key you log in with on GitHub? Then register your user name: kyuu init --non-interactive --github-user <name>', '로그인할 때 쓰는 키를 GitHub에 올렸다면 사용자 이름을 등록하세요: kyuu init --non-interactive --github-user <사용자 이름>', '自分がログインに使う鍵を GitHub に登録しているなら、ユーザー名を登録します: kyuu init --non-interactive --github-user <ユーザー名>'],
   own_keys: ['看看自己电脑上有哪些钥匙：{command}', 'List the keys of your computer: {command}', '내 컴퓨터에 있는 키 목록을 봅니다: {command}', '自分のパソコンにある鍵を一覧表示します: {command}'],
+  trust_key: ['{key} 是自己或同事的，就登记：{command}', 'Register {key} if it belongs to you or a colleague: {command}', '{key}이(가) 본인이나 동료의 것이면 등록하세요: {command}', '{key} が自分か同僚のものなら登録します: {command}'],
+  trust_rest: ['再运行 kyuu audit。没登记的钥匙会单独列出来，附删除命令。', 'Run kyuu audit again. It lists the keys that nobody registered, with the commands that remove them.', 'kyuu audit을 다시 실행하세요. 등록하지 않은 키가 삭제 명령과 함께 따로 표시됩니다.', 'kyuu audit を再実行してください。登録していない鍵が、削除コマンドとともに個別に表示されます。'],
   known_key: ['{key} 是自己或同事的，就运行这条命令，再运行 kyuu audit：{command}', 'If {key} belongs to you or a colleague, run this, then kyuu audit again: {command}', '{key}이(가) 본인이나 동료의 것이면 이 명령을 실행한 뒤 kyuu audit을 다시 실행하세요: {command}', '{key} が自分か同僚のものなら、このコマンドを実行してから kyuu audit を再実行してください: {command}'],
   keys_stay: ['管理员还能用这些钥匙登录：{keys}', 'Administrators still log in with these keys: {keys}', '관리자가 계속 로그인할 수 있는 키: {keys}', '管理者が引き続きログインできる鍵: {keys}'],
   logins_stay: ['管理员还能用密码登录：{accounts}', 'Administrators still log in with a password: {accounts}', '관리자가 계속 비밀번호로 로그인할 수 있는 계정: {accounts}', '管理者が引き続きパスワードでログインできるアカウント: {accounts}'],

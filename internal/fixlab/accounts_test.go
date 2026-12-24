@@ -218,7 +218,7 @@ func (h *host) trust(key string) {
 	h.t.Helper()
 	for _, f := range h.audit() {
 		for _, n := range f.Remediation.Before {
-			if f.RuleID == "identity.no_trust_baseline" && n.Code == "known_key" && strings.HasSuffix(n.Args["key"], "("+key+")") {
+			if n.Code == "trust_key" && strings.HasSuffix(n.Args["key"], "("+key+")") {
 				h.typeKyuu(n.Args["command"])
 				return
 			}
