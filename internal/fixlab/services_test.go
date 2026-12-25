@@ -23,7 +23,7 @@ var (
 	proxyPage  = service{port: 81, rule: "zt02.public_management_panel", ask: web("http", 81, "/", "Nginx Proxy Manager")}
 	minio      = service{port: 9001, rule: "zt02.public_management_panel", ask: web("http", 9001, "/", "MinIO Console")}
 	adGuard    = service{port: 53, rule: "zt02.public_management_panel", also: []int{853, 3000},
-		ask: `timeout 5 bash -c 'exec 3<> "/dev/tcp/$0/53"; printf "\0\41` + dnsQuestion + `" >&3; head -c 51 <&3 | ` + dnsAnswer + `' "$HOST"`,
+		ask: `timeout 5 bash -c 'exec 3<> "/dev/tcp/$0/$1"; printf "\0\41` + dnsQuestion + `" >&3; head -c 51 <&3 | ` + dnsAnswer + `' "$HOST" "${PORT:-53}"`,
 		udp: `timeout 5 bash -c 'exec 3<> "/dev/udp/$0/53"; printf "` + dnsQuestion + `" >&3; head -c 49 <&3 | ` + dnsAnswer + `' "$HOST"`}
 	memcached = service{port: 11211, rule: "zt02.public_database",
 		ask: `timeout 5 bash -c 'exec 3<> "/dev/tcp/$0/11211"; printf "stats\r\nquit\r\n" >&3; grep -aq "STAT version" <&3' "$HOST"`,
@@ -42,7 +42,9 @@ func init() {
 	port(setup{name: "minio-docker", about: "MinIO in Docker (stand-in), its storage port stays open", variant: "nft", works: staysOpen(9000, "a picture")}, minio, minioContainer)
 	port(setup{name: "nginx-proxy-manager-docker", about: "Nginx Proxy Manager in Docker (stand-in), its sites stay open", variant: "nft", private: true, works: staysOpen(80, "a site")},
 		proxyPage, proxyManagerContainer)
-	port(setup{name: "adguardhome-docker", about: "AdGuard Home in Docker, no firewall", variant: "nft", private: true, before: warnsAboutDNS}, adGuard, adGuardContainer)
+	port(setup{name: "adguardhome-docker", about: "AdGuard Home in Docker, no firewall", variant: "nft", private: true, before: warnsAboutDNS,
+		leaves: []string{"^file srv/adguard/work/"}}, // it writes down who asked for what
+		adGuard, adGuardContainer)
 	port(setup{name: "memcached-open", about: "Memcached package over TCP and UDP, no firewall", variant: "nft", private: true}, memcached, memcachedPackage)
 	port(setup{name: "memcached-ufw", about: "Memcached package over TCP and UDP, ufw allow 11211", skip: noUFW, variant: "ufw", private: true},
 		memcached, memcachedPackage, ufw("allow OpenSSH", "allow 11211"))
