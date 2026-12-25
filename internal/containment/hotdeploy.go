@@ -699,7 +699,14 @@ func (c *HotDeployController) writeOwnWAFRule(
 	if err := c.persistWAFRecord(ctx, id, key, norm, core.EnforcementApplying, actor, now, &expires, receipts); err != nil {
 		return cloudflare.WAFAppliedRule{}, err
 	}
-	applied, err := c.writeWAFRule(ctx, norm, approver, "auto_defense", id, now)
+	mode, err := c.effectiveMode(ctx, "")
+	if err == nil && !adds(mode) {
+		err = ErrEnforcementPaused // see carryOut
+	}
+	var applied cloudflare.WAFAppliedRule
+	if err == nil {
+		applied, err = c.writeWAFRule(ctx, norm, approver, "auto_defense", id, now)
+	}
 	if err == nil || c.cfg.Store == nil {
 		return applied, err
 	}

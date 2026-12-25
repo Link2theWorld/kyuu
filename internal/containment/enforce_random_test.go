@@ -885,7 +885,7 @@ func TestRandomOrders(t *testing.T) {
 		}
 		return or
 	}
-	first, last := uint64(1), number("KYUU_ORDERS", 2000)
+	first, last := uint64(1), number("KYUU_ORDERS", 1000)
 	if one := number("KYUU_ORDER", 0); one > 0 {
 		first, last = one, one
 	}

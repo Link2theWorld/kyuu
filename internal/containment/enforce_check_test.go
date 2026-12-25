@@ -239,6 +239,27 @@ func TestNothingIsAskedForAfterTheStop(t *testing.T) {
 	}
 }
 
+// The stop looks at the records once. An action that was decided before it, and whose record came after, is not sent.
+func TestStopBetweenDecisionAndRecord(t *testing.T) {
+	ctx := context.Background()
+	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+	st := &hookedStore{memEnforcementStore: h.store}
+	h.e.cfg.Store = st
+	st.onPut = func(core.EnforcementRecord) error {
+		st.onPut = nil
+		_, err := h.e.Off(ctx, "cli:alice")
+		return err
+	}
+	h.servers["web-1"].during = map[EnforceOp]func(){EnforceApply: func() { t.Error("a rule was sent after the stop") }}
+	rep, err := h.e.Process(ctx, []Candidate{blockCand("web-1", "203.0.113.7", true, false)})
+	if err != nil || len(rep.Outcomes) != 1 {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	if rec := h.get(rep.Outcomes[0].Record.ID); rec.Status != core.EnforcementFailed {
+		t.Fatalf("%+v", rec)
+	}
+}
+
 func TestEmergencyStopDoesNotWaitForTheDead(t *testing.T) {
 	ctx, giveUp := context.WithCancel(context.Background())
 	defer giveUp()

@@ -33,10 +33,19 @@ func (s *memEnforcementStore) SwapEnforcementRecord(_ context.Context, rec, prev
 	return true, nil
 }
 
-// hookedStore fails or observes single swaps.
+// hookedStore fails or observes single writes.
 type hookedStore struct {
 	*memEnforcementStore
-	onSwap func(rec core.EnforcementRecord) error
+	onPut, onSwap func(rec core.EnforcementRecord) error
+}
+
+func (s *hookedStore) PutEnforcementRecord(ctx context.Context, rec core.EnforcementRecord) error {
+	if s.onPut != nil {
+		if err := s.onPut(rec); err != nil {
+			return err
+		}
+	}
+	return s.memEnforcementStore.PutEnforcementRecord(ctx, rec)
 }
 
 func (s *hookedStore) SwapEnforcementRecord(ctx context.Context, rec, prev core.EnforcementRecord) (bool, error) {
@@ -320,6 +329,22 @@ func TestAutomaticRuleWithoutAnswerStaysOnRecord(t *testing.T) {
 		if _, err := h.ctrl.RollbackAction(context.Background(), res.ActionID, "cli:operator", ""); err != nil || len(h.zone.live()) != 0 {
 			t.Fatalf("rollback: %v, %d live rules", err, len(h.zone.live()))
 		}
+	}
+}
+
+// The same as in TestStopBetweenDecisionAndRecord, for a rule at Cloudflare.
+func TestStopBetweenDecisionAndRule(t *testing.T) {
+	ctx := context.Background()
+	h := newApproveHarness(t, func(c *HotDeployConfig) { c.Mode, c.WAFApproverID = ModeAuto, "operator" })
+	h.store.onPut = func(core.EnforcementRecord) error {
+		return h.store.SetEnforcementState(ctx, EnforcementStateModeOverride, string(ModeObserve))
+	}
+	res, err := h.ctrl.DeployWAFRule(ctx, WAFRuleDeployRequest{Spec: cloudflare.WAFRuleSpec{
+		Backend: cloudflare.WAFBackendCloudflare, Action: cloudflare.WAFActionBlock, TTL: 2 * time.Hour,
+		Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"198.51.100.77"}},
+	}})
+	if !errors.Is(err, ErrEnforcementPaused) || len(h.zone.live()) != 0 || h.status(res.ActionID) != core.EnforcementFailed {
+		t.Fatalf("%+v %v, %d live rules, the action is %s", res, err, len(h.zone.live()), h.status(res.ActionID))
 	}
 }
 
