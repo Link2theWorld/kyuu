@@ -250,6 +250,7 @@ const NOTES = {
   app_delete_key: ['否则在 {page} 删掉这把密钥。删掉后恢复不了。', 'Otherwise delete the key on the page {page}. This cannot be undone.', '그렇지 않으면 {page}에서 키를 지우세요. 되돌릴 수 없습니다.', 'そうでなければ、{page} でキーを削除します。元には戻せません。'],
   app_key_ids: ['新加的是这些：{ids}', 'These were added: {ids}', '새로 추가된 키: {ids}', '追加されたキー: {ids}'],
   app_delete_command: ['否则在浏览器里打开 Azure Cloud Shell，在里面删掉这把密钥。删掉后恢复不了：{command}', 'Otherwise open Azure Cloud Shell in the browser and delete the key there. This cannot be undone: {command}', '그렇지 않으면 브라우저에서 Azure Cloud Shell을 열고 키를 지우세요. 되돌릴 수 없습니다: {command}', 'そうでなければ、ブラウザで Azure Cloud Shell を開き、そこでキーを削除します。元には戻せません: {command}'],
+  waf_rule: ['装好更新之前，可以先让 Cloudflare 拦住这类请求：{page}。表达式填 {expression}，动作选 {action}。', 'Until the update is installed, a rule of Cloudflare can stop these requests: {page}. The expression is {expression}, the action {action}.', '업데이트를 설치하기 전까지 Cloudflare 규칙으로 이런 요청을 막을 수 있습니다: {page}. 표현식은 {expression}, 동작은 {action}입니다.', '更新を入れるまでの間、Cloudflare のルールでこうしたリクエストを止められます: {page}。式は {expression}、アクションは {action} です。'],
 };
 
 export const NOTE_CODES = Object.keys(NOTES);

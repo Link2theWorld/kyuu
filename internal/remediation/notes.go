@@ -263,6 +263,7 @@ var notes = map[string]string{
 	"app_delete_key":        "Otherwise delete the key on the page {page}. This cannot be undone.",
 	"app_key_ids":           "These were added: {ids}",
 	"app_delete_command":    "Otherwise open Azure Cloud Shell in the browser and delete the key there. This cannot be undone: {command}",
+	"waf_rule":              "Until the update is installed, a rule of Cloudflare can stop these requests: {page}. The expression is {expression}, the action {action}.",
 }
 
 // Notes returns the sentences that plans use, by code.
