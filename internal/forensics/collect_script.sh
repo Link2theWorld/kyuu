@@ -567,7 +567,7 @@ package_of() {
     esac
     if command -v dpkg-query >/dev/null 2>&1; then
         # /lib is a link to /usr/lib, and packages name a file either way.
-        po_out=$(dpkg-query -S "$po_file" 2>/dev/null || dpkg-query -S "${po_file#/usr}" 2>/dev/null || true)
+        po_out=$(for po_try in "$po_file" "${po_file#/usr}" "/usr$po_file"; do dpkg-query -S "$po_try" 2>/dev/null && break; done || true)
         po_out=${po_out%%:*}
     elif command -v rpm >/dev/null 2>&1; then
         po_out=$(rpm -qf --qf '%{NAME}\n' "$po_file" 2>/dev/null) || po_out=""

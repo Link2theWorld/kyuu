@@ -225,7 +225,6 @@ func (h *host) setting(name, value string) {
 func init() {
 	// route is a setup in which nginx sends a path of a website on to a program. kyuu reads its settings on the host.
 	route := func(s setup, path string) {
-		s.asset = ":route:"
 		s.make = func(h *host) {
 			h.local = true
 			h.config = "zero_trust:\n  static_auth:\n    enabled: true\n    paths: [/etc/nginx]\n"
@@ -253,7 +252,7 @@ EOF
 		_, err := h.stranger("get() { curl -sf --max-time 5 -o /dev/null -H 'Host: app.example.com' \"$@\"; }; to=http://" + h.v4 + "; " + script)
 		return err
 	}
-	route(setup{template: remediation.TemplateRouteLogin, name: "nginx", about: "nginx sends /metrics/ on to a program", rule: "zt05.unauthenticated_admin_route", withheld: "route_login",
+	route(setup{template: remediation.TemplateRouteLogin, name: "nginx", about: "nginx sends /metrics/ on to a program", rule: "zt05.unauthenticated_admin_route", asset: ":route:", withheld: "route_login",
 		attack: func(h *host) error { return visit(h, "get $to/metrics/") },
 		works:  func(h *host) error { return visit(h, "get -u ann:lab $to/metrics/") },
 		steps: func(h *host, plan core.RemediationPlan) {
@@ -264,7 +263,7 @@ EOF
 				systemctl reload nginx`, n.Args["file"], n.Args["line"]))
 		},
 	}, "/metrics/")
-	route(setup{template: remediation.TemplateRequestLimit, name: "nginx", about: "nginx sends /api/ on to a program", rule: "zt05.missing_rate_limit", withheld: "request_limit",
+	route(setup{template: remediation.TemplateRequestLimit, name: "nginx", about: "nginx sends /api/ on to a program", rule: "zt05.missing_rate_limit", asset: ":ratelimit:", withheld: "request_limit",
 		attack: func(h *host) error { return visit(h, "for i in $(seq 30); do get $to/api/ || exit 1; done") },
 		works: func(h *host) error {
 			return visit(h, "for i in 1 2 3 4 5 6; do if get $to/api/; then exit 0; fi; sleep 1; done; exit 1")
