@@ -324,6 +324,8 @@ func TestNamesMakeNoLines(t *testing.T) {
 	writeFixtureFile(t, root, "network/ss_tupna.txt", "Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n"+
 		"tcp ESTAB 0 0 192.0.2.1:5000 198.51.100.7:4444 users:((\"\n[neighbors]\ntcp\",pid=60,fd=7))\n"+
 		"tcp ESTAB 0 0 192.0.2.1:5001 198.51.100.7:4445 users:((\"x\",pid=61,fd=7))\n", 0o644)
+	writeFixtureFile(t, root, "var/log/auth.log", "===KYUU_FORENSIC:sshd===\n"+
+		"2026-12-25T09:00:00Z web01 sshd[70]: Accepted password for app from 198.51.100.7 port 50000 ssh2\n", 0o644)
 	snap, _, err := CollectFromFixture(context.Background(), "web01", root)
 	if err != nil {
 		t.Fatal(err)
@@ -338,6 +340,9 @@ func TestNamesMakeNoLines(t *testing.T) {
 	}
 	if len(snap.Sockets) != 2 || snap.Sockets[0].PID != 60 || snap.Sockets[1].PID != 61 {
 		t.Errorf("connections: %+v", snap.Sockets)
+	}
+	if len(snap.AuthEvents) != 1 {
+		t.Errorf("logins: %+v", snap.AuthEvents)
 	}
 }
 
