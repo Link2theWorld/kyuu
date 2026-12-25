@@ -56,10 +56,10 @@ func TestUpgradePackage(t *testing.T) {
 			facts: rocky, variant: "dnf",
 			evidence: map[string]any{"manager": "rpm", "packages": []string{"nginx", "nginx-mod-perl"}, "versioned_apart": []string{"nginx-mod-perl"}},
 			want: []string{
-				"sudo nginx -t -q &&\n", "sudo dnf upgrade -y --setopt='*.skip_if_unavailable=1' 'nginx >= 1.22.1-9+deb12u3' nginx-mod-perl &&\n",
-				"for p in nginx; do", `--whatprovides "$p >= 1.22.1-9+deb12u3"`, "sudo nginx -t -q &&\n", "sudo systemctl try-restart nginx.service",
+				"sudo sshd -t &&\n", "sudo nginx -t -q &&\n", "sudo dnf upgrade -y --setopt='*.skip_if_unavailable=1' 'nginx >= 1.22.1-9+deb12u3' nginx-mod-perl &&\n",
+				"for p in nginx; do", `--whatprovides "$p >= 1.22.1-9+deb12u3"`, "sudo sshd -t &&\n", "sudo nginx -t -q &&\n", "sudo systemctl try-restart nginx.service",
 			},
-			absent: []string{"apt-get"}, before: "no_undo,services_restart",
+			absent: []string{"apt-get"}, before: "no_undo,services_restart", after: "second_login",
 		},
 		"apt, a package that Debian built once more": {
 			facts: debian, variant: "apt", evidence: map[string]any{"packages": []string{"nginx"}, "versioned_apart": []string{"nginx"}},
@@ -159,9 +159,11 @@ func TestUpgradePackage(t *testing.T) {
 // A command that cannot bring the fixed version, or that would cut off its user, makes way for the reason.
 func TestUpgradePackageWithoutCommands(t *testing.T) {
 	debian := sshHost("debian", "ufw", nil)
-	broken := append(sshHost("debian", "ufw", nil), hostFact("host.meta", "web", map[string]any{
-		"os_id": "debian", "os_version": "12", "unread": []string{"sshd: /etc/ssh/sshd_config: line 3: Bad configuration option: PermitRotLogin (sshd -T)"},
-	}))
+	broken := func(osID string) []core.Fact {
+		return append(sshHost(osID, "ufw", nil), hostFact("host.meta", "web", map[string]any{
+			"os_id": osID, "os_version": "1", "unread": []string{"sshd: /etc/ssh/sshd_config: line 3: Bad configuration option: PermitRotLogin (sshd -T)"},
+		}))
+	}
 	for name, tc := range map[string]struct {
 		facts    []core.Fact
 		evidence map[string]any
@@ -172,10 +174,11 @@ func TestUpgradePackageWithoutCommands(t *testing.T) {
 		"held by apt":                       {debian, map[string]any{"held": []string{"nginx-common"}}, "2", "held_apt", "sudo apt-mark unhold nginx-common"},
 		"held by dnf":                       {sshHost("rocky", "firewalld", nil), map[string]any{"manager": "rpm", "held": []string{"nginx"}}, "2", "held_dnf", "versionlock.list"},
 		"not in the sources":                {debian, map[string]any{"newest_offered": "1.22.1-9"}, "2", "not_offered", "have 1.22.1-9 at most"},
-		"broken sshd":                       {broken, map[string]any{"packages": []string{"openssh-server"}}, "2", "sshd_broken", "line 3: Bad configuration option"},
-		"library of broken sshd":            {broken, map[string]any{"packages": []string{"libssl3"}, "services": []string{"nginx.service", "ssh.service"}}, "2", "sshd_broken", "line 3: Bad configuration option"},
-		"broken sshd, a new kernel":         {broken, map[string]any{"kernel": true, "packages": []string{"linux-image-amd64"}}, "2", "sshd_broken", "line 3: Bad configuration option"},
-		"broken sshd, kernel to be started": {broken, map[string]any{"kernel": true, "waits_for_restart": "6.1.119-1"}, "2", "sshd_broken", "line 3: Bad configuration option"},
+		"broken sshd":                       {broken("debian"), map[string]any{"packages": []string{"openssh-server"}}, "2", "sshd_broken", "line 3: Bad configuration option"},
+		"library of broken sshd":            {broken("debian"), map[string]any{"packages": []string{"libssl3"}, "services": []string{"nginx.service", "ssh.service"}}, "2", "sshd_broken", "line 3: Bad configuration option"},
+		"broken sshd, a new kernel":         {broken("debian"), map[string]any{"kernel": true, "packages": []string{"linux-image-amd64"}}, "2", "sshd_broken", "line 3: Bad configuration option"},
+		"broken sshd, kernel to be started": {broken("debian"), map[string]any{"kernel": true, "waits_for_restart": "6.1.119-1"}, "2", "sshd_broken", "line 3: Bad configuration option"},
+		"broken sshd, dnf":                  {broken("rocky"), map[string]any{"manager": "rpm"}, "2", "sshd_broken", "line 3: Bad configuration option"},
 		"nothing with the version": {
 			sshHost("rocky", "firewalld", nil), map[string]any{"manager": "rpm", "packages": []string{"device-mapper"}, "versioned_apart": []string{"device-mapper"}}, "2", "update_by_hand", "nginx",
 		},

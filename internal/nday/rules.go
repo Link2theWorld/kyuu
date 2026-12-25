@@ -270,7 +270,8 @@ func installedPrograms(eval core.EvalContext) []*program {
 	return out
 }
 
-// anyOpenSSL is the first sshd of Red Hat Enterprise Linux 9 that starts with every version of OpenSSL 3.
+// anyOpenSSL is the sshd of Red Hat Enterprise Linux 9.4. Those of 9.0 to 9.3 do not start with a later OpenSSL than the
+// one of their release, and this one does.
 const anyOpenSSL = "8.7p1-38"
 
 // bindsOpenSSL reports whether a package is an sshd that starts with one minor version of OpenSSL only. Many updates

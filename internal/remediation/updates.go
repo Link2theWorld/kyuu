@@ -45,8 +45,10 @@ func renderUpgradePackage(h *Host, f core.Finding, params map[string]string) cor
 
 	// first is an sshd that does not start with what the update may bring along.
 	first := stringFromEvidence(f.Evidence, "first")
-	// sshd loads its files anew for every login, and starts with the server.
-	sshd := first != "" || slices.Contains(pkgs, "openssh-server") || slices.Contains(units, h.sshUnit()+".service") || restart && (h.SSHD != nil || h.SSHDError != "")
+	// sshd loads its files anew for every login, and starts with the server. dnf brings along what the new version needs,
+	// such as OpenSSL and an sshd that fits it.
+	sshd := first != "" || slices.Contains(pkgs, "openssh-server") || slices.Contains(units, h.sshUnit()+".service") ||
+		(restart || h.Family() == "rhel") && (h.SSHD != nil || h.SSHDError != "")
 	if n := h.whyNoUpdate(f, pkg, pkgs, fixed, sshd); n.Code != "" {
 		plan.Before = []core.PlanNote{n}
 		return plan
