@@ -1,5 +1,6 @@
 import { REASONS, makeT } from './i18n.js';
 import { alertCopy } from './alerts.js';
+import { ask, askOwner, askUndo, automatic, comparison, owners } from './blocking.js';
 import { createChat } from './chat.js';
 import { html, put } from './html.js';
 import { icon, mark } from './icons.js';
@@ -326,13 +327,13 @@ const VIEWS = {
     const n = d.laws.filter((s) => s !== null).length;
     const seg = ({ mode, key, off }) => html`<button class="seg" data-mode="${mode}" aria-pressed="${d.blocking.mode === mode}"${off ? ' disabled' : ''}>${t(key)}</button>`;
     const pending = d.actions.filter((a) => a.status === 'pending');
-    const active = d.actions.filter((a) => a.status === 'active');
-    const list = (ic, k, rows) => html`<section class="card c6">${head(ic, t(k), '', html`<b class="go-end num">${rows.length}</b>`)}${rows.length ? html`<div class="acts">${rows.map((a) => chat.action(a))}</div>` : html`<p class="muted">${t('none')}</p>`}</section>`;
+    const active = d.actions.filter((a) => a.status === 'active' || a.status === 'applying');
+    const list = (ic, k, rows, n, more) => html`<section class="card c6">${head(ic, t(k), '', html`<b class="go-end num">${n}</b>`)}${n ? html`<div class="acts">${rows.map(chat.action)}</div>` : html`<p class="muted">${t('none')}</p>`}${n > rows.length ? html`<p class="muted hint">${t('more', { n: n - rows.length })}</p>` : ''}${more}</section>`;
     return html`<div class="grid"><section class="card c4"><div class="score">${gauge()}<b>${t('score')}</b><span class="muted">${t('checked', { n })}</span></div></section>
       <section class="card c8">${head('protection', t('sixAreas'))}${meters()}</section>
       ${gapLine(true)}
-      <section class="card c12">${head('block', t('blocking'), '', d.interactive ? '' : html`<span class="pill go-end">${t('readOnly')}</span>`)}<div class="segs">${modes().map(seg)}</div>${modeHint()}</section>
-      ${list('list', 'waiting', pending)}${list('block', 'blocked', active)}</div>`;
+      <section class="card c12">${head('block', t('blocking'), '', d.interactive ? '' : html`<span class="pill go-end">${t('readOnly')}</span>`)}<div class="segs">${modes().map(seg)}</div>${modeHint()}${comparison(t, d.blocking, when)}</section>
+      ${list('list', 'waiting', pending, d.blocking.waiting)}${list('block', 'blocked', active, d.blocking.active, automatic(t, d, chat.action))}${owners(t, d, head, when)}</div>`;
   },
   chat: () => (d.interactive ? chat.view(menu, modeMenu(), engineMenu()) : html`<section class="card"><div class="start"><i class="face">${mark(48, 'beat')}</i><h3>${t('chatOff')}</h3>${command(t, 'serve', d.commands.serve)}</div></section>`),
 };
@@ -353,24 +354,22 @@ const engineName = (id) => ENGINE_NAME[id] || t(id === 'rules' ? 'aiRules' : 'ai
 const engineMenu = () => menu('engine', html`${icon('spark', 17)}${engineName(d.engine)}`, t('aiEngine'), d.engines.map((e) => ({ attr: html`data-engine="${e.id}"${e.state === 'missing' || e.state === 'key' ? ' disabled' : ''}`, label: engineName(e.id), note: t(ENGINE_NOTE[e.state]), on: e.id === d.engine })));
 async function change(b, k) {
   if ('audit' in k) setHome(await api('audits', {}));
-  else if (k.verb) {
-    await api(`enforcement/${encodeURIComponent(k.id)}/${k.verb}`, {});
+  else if ('owner' in k) {
+    const sent = await askOwner(t, $('ask'), k.owner);
+    if (sent) setHome(await api('enforcement/owners', sent));
+  } else if (k.verb) {
+    const sent = k.verb === 'rollback' ? await askUndo(t, $('ask')) : {};
+    if (!sent) return;
+    await api(`enforcement/${encodeURIComponent(k.id)}/${k.verb}`, sent);
     setHome(await api('home'));
   } else if (k.step) setHome(await api(`intrusions/${k.of}/steps/${k.step}`, { done: b.ariaPressed !== 'true' }));
   else if (k.engine) setHome(await api('settings/engine', { value: k.engine }));
   else {
     // Watch only drops every block, in effect or waiting.
-    const lost = d.actions.filter((a) => a.status === 'active' || a.status === 'pending').length;
-    if (k.mode === 'observe' && lost && !(await confirm(t('askWatch', { n: lost })))) return;
+    const lost = d.blocking.active + d.blocking.waiting;
+    if (k.mode === 'observe' && lost && !(await ask($('ask'), t('askWatch', { n: lost }), [['yes', t('switchTo')], ['', t('cancel')]]))) return;
     setHome(await api('settings/blocking', { value: k.mode }));
   }
-}
-function confirm(text) {
-  const box = $('ask');
-  put(box, html`<form method="dialog"><h2>${text}</h2><div><button class="btn" value="yes">${t('switchTo')}</button><button class="btn quiet" value="">${t('cancel')}</button></div></form>`);
-  box.returnValue = '';
-  box.showModal();
-  return new Promise((done) => { box.onclose = () => done(box.returnValue === 'yes'); });
 }
 
 /* ---------- Render ---------- */
@@ -455,7 +454,7 @@ document.addEventListener('click', async (e) => {
   else if ('themeToggle' in k) ui.theme = saved('kyuuTheme', ui.theme === 'dark' ? 'light' : 'dark');
   else if (k.open) { ui.open = ui.open === k.open ? null : k.open; ui.missing = ''; }
   else if (k.urgency) ui.urgency = k.urgency;
-  else if (k.mode || k.engine || k.verb || k.step || 'audit' in k) {
+  else if (k.mode || k.engine || k.verb || k.step || 'audit' in k || 'owner' in k) {
     if (!(await act(b, () => change(b, k)))) return;
   }
   else if (k.copy) {

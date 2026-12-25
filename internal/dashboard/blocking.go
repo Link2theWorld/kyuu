@@ -1,0 +1,186 @@
+package dashboard
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
+)
+
+// maxListed is how many actions of one kind the console lists. The counts are of all.
+const maxListed = 100
+
+// Values of EnforcementActionView.State. An action in any of them is open.
+const (
+	StateUndoing = "undoing" // it should be gone, and a channel has not confirmed that
+	StateTrial   = "trial"   // KYUU looks whether the server and its sites still answer
+	StateUnsure  = "unsure"  // a channel has not confirmed that it is in effect
+)
+
+// HomeBlocking is the enforcement mode in effect, the most permissive one kyuu.yaml allows, and what came of it.
+type HomeBlocking struct {
+	Enabled bool   `json:"enabled"`
+	Mode    string `json:"mode"`
+	Limit   string `json:"limit"`
+	Waiting int    `json:"waiting"` // requests that wait for a person
+	Active  int    `json:"active"`  // actions that are in effect or can be
+	Auto    int    `json:"auto"`    // what KYUU did by itself in the last 30 days
+	Wrong   int    `json:"wrong"`   // how much of it was wrong
+
+	Rules  []HomeRules `json:"rules"`
+	Owners []HomeOwner `json:"owners"`
+}
+
+// HomeRules compares the records with the rules on one server.
+type HomeRules struct {
+	ID     string `json:"id"`
+	At     string `json:"at"`    // when the rules were last read, or empty
+	Tried  string `json:"tried"` // when KYUU last tried. It changes every minute, so the page writes its times again
+	Read   bool   `json:"read"`  // whether that worked
+	Ledger int    `json:"ledger"`
+	Rules  int    `json:"rules"`
+	Differ int    `json:"differ"`
+	Why    string `json:"why"`    // why they could not be read or corrected
+	Logins string `json:"logins"` // why nobody can say who is logged in there
+}
+
+// HomeOwner is an address that is not blocked without a person.
+type HomeOwner struct {
+	Address string `json:"address"`
+	How     string `json:"how"` // core.OwnerByKey and the others
+	Account string `json:"account"`
+	Server  string `json:"server"`
+	Last    string `json:"last"`
+}
+
+func homeOwner(o core.Owner) HomeOwner {
+	return HomeOwner{
+		Address: escapeUntrustedField(o.Address, 64),
+		How:     cleanSafeProse(o.How),
+		Account: escapeUntrustedField(o.Account, 64),
+		Server:  serverID(o.Server),
+		Last:    timeOrNone(o.LastSeen),
+	}
+}
+
+func timeOrNone(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+// homeBlocking reads what the running KYUU knows. The mode and the counts of actions are not part of it.
+func homeBlocking(snap DefenseRuntimeSnapshot) HomeBlocking {
+	out := HomeBlocking{Auto: snap.Auto, Wrong: snap.AutoWrong, Rules: make([]HomeRules, 0, len(snap.Checks)), Owners: []HomeOwner{}}
+	for _, ck := range snap.Checks {
+		out.Rules = append(out.Rules, HomeRules{
+			ID: serverID(ck.Server), At: timeOrNone(ck.At), Tried: timeOrNone(ck.Tried), Read: !ck.At.IsZero() && !ck.At.Before(ck.Tried),
+			Ledger: ck.Ledger, Rules: ck.Rules, Differ: ck.Differ,
+			Why: failureCode(ck.Error), Logins: failureCode(ck.LoginsError),
+		})
+	}
+	for _, o := range snap.Owners {
+		if !o.Removed {
+			out.Owners = append(out.Owners, homeOwner(o))
+		}
+	}
+	return out
+}
+
+// failureCode names the reason in the error of a check or of an action. The page has copy for it.
+func failureCode(text string) string {
+	switch {
+	case text == "":
+		return ""
+	case strings.Contains(text, "kyuu-target-init.sh --enforce"):
+		return CodeOldScript
+	case strings.Contains(text, "the journal of sshd"):
+		return "journal"
+	case strings.Contains(text, "the command ss is missing"):
+		return "ss"
+	}
+	return missReason(text)
+}
+
+// actionState says what is not settled about an action that is open.
+func actionState(rec core.EnforcementRecord) string {
+	switch {
+	case !rec.Open():
+		return ""
+	case rec.Undo != nil:
+		return StateUndoing
+	case rec.OnTrial():
+		return StateTrial
+	case rec.Status == core.EnforcementApplying:
+		return StateUnsure
+	}
+	return ""
+}
+
+// listActions returns the actions that wait for a person or are open, at most maxListed of each, together with the
+// newest of all, and how many wait and are open. Without the first two a block disappeared from the console as soon as
+// enough others came after it.
+func (s *Server) listActions(ctx context.Context) (recs []core.EnforcementRecord, waiting, open int, err error) {
+	recs, err = s.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Limit: maxListed})
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	listed := make(map[string]bool, len(recs))
+	for _, r := range recs {
+		listed[r.ID] = true
+	}
+	add := func(statuses ...core.EnforcementStatus) (int, error) {
+		all, err := s.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Statuses: statuses})
+		for _, r := range all[:min(len(all), maxListed)] {
+			if !listed[r.ID] {
+				recs = append(recs, r)
+			}
+		}
+		return len(all), err
+	}
+	if waiting, err = add(core.EnforcementPending); err != nil {
+		return nil, 0, 0, err
+	}
+	if open, err = add(core.EnforcementActive, core.EnforcementApplying); err != nil {
+		return nil, 0, 0, err
+	}
+	slices.SortStableFunc(recs, func(a, b core.EnforcementRecord) int {
+		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), strings.Compare(b.ID, a.ID))
+	})
+	return recs, waiting, open, nil
+}
+
+// changeOwner adds an address of the owner or removes one: POST /api/v1/enforcement/owners.
+func (s *Server) changeOwner(w http.ResponseWriter, r *http.Request, actor string) {
+	var body struct {
+		Address string `json:"address"`
+		Remove  bool   `json:"remove"`
+	}
+	if err := decodeOptionalJSONBody(w, r, &body); err != nil {
+		s.writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	address, action := strings.TrimSpace(body.Address), "add"
+	if body.Remove {
+		action = "remove"
+	}
+	if address == "" {
+		s.writeCodedError(w, http.StatusBadRequest, &CodedError{Code: CodeNotAddress, Err: errors.New("an address is required")})
+		return
+	}
+	if err := s.recordConsoleLedger("dashboard.enforcement.owners", address, actor, map[string]string{"action": action}); err != nil {
+		s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+		return
+	}
+	if err := s.cfg.Console.ChangeOwner(r.Context(), address, !body.Remove, actor); err != nil {
+		s.writeCodedError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.writeHomeAfterChange(w, r)
+}

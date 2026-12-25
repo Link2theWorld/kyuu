@@ -182,7 +182,8 @@ func TestHomeShowsTheCommandsOfThisProcess(t *testing.T) {
 
 // Every language of every copy entry must be filled in and use the same variables.
 func TestConsoleCopyIsCompleteInFourLanguages(t *testing.T) {
-	js := dashboard.EmbeddedScripts()["i18n.js"] + dashboard.EmbeddedScripts()["notes.js"]
+	scripts := dashboard.EmbeddedScripts()
+	js := scripts["i18n.js"] + scripts["notes.js"] + scripts["blocking.js"]
 	entry := regexp.MustCompile(`(?m)^  '?([\w:]+)'?: \[(.*)\],$`)
 	text := regexp.MustCompile(`'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"`)
 	variable := regexp.MustCompile(`\{\w+\}`)

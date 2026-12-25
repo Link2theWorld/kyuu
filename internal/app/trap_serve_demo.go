@@ -1152,6 +1152,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			Store:       st,
 			Ledger:      ledger,
 			EnforceRT:   enforceRT,
+			Enforcer:    checkRT.enforcer,
 			AutoDefSvc:  autoDefSvc,
 			Interactive: dashboardInteractive,
 			Publish:     publishDashEvent,

@@ -363,7 +363,8 @@ a.tile:hover { background: var(--inset); }
 dialog { width: min(420px, calc(100vw - 32px)); padding: 26px; border: 0; border-radius: var(--r-card); background: var(--card); color: var(--ink); box-shadow: 0 16px 44px rgb(27 39 56 / 22%); }
 dialog::backdrop { background: rgb(27 20 24 / 45%); }
 dialog h2 { font-size: 20px; line-height: 1.35; font-weight: 700; }
-dialog form > div { display: flex; gap: 10px; margin-top: 22px; }
+dialog form > div { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; }
+dialog input { width: 100%; min-height: 46px; margin-top: 16px; padding: 8px 14px; border: 1px solid var(--line); border-radius: var(--r-block); background: var(--block); color: inherit; font: inherit; }
 
 /* Chat */
 [data-page="chat"] .main { display: flex; flex-direction: column; height: 100dvh; padding-bottom: 24px; }
@@ -411,9 +412,10 @@ dialog form > div { display: flex; gap: 10px; margin-top: 22px; }
 .did { display: flex; align-items: center; gap: 12px; padding: 12px 18px; border-radius: 18px; background: var(--good-soft); color: var(--on-good-soft); }
 .did > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .did b { display: block; font-weight: 600; }
-.did small { font-size: 13px; }
+.did small { display: block; font-size: 13px; }
 .did button { min-height: 32px; padding: 0 12px; margin-right: -8px; border-radius: 99px; font-weight: 600; }
 .did button:hover { background: var(--hover); }
+.did.soon { background: var(--warn-soft); color: var(--on-warn-soft); }
 .did.off { padding-block: 9px; background: var(--block); color: var(--muted); }
 .start { display: grid; justify-items: center; gap: 18px; text-align: center; }
 .log > .start { margin: auto; }
