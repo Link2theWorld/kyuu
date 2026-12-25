@@ -133,7 +133,7 @@ func init() {
 			}
 			return pagesOpen("www.example.com")(h)
 		}})
-	site(setup{name: "baota", about: "nginx of 宝塔 (stand-in), .env in /www/wwwroot", asset: ":file:/www/wwwroot/shop.example.com/.env", variant: "nginx",
+	site(setup{name: "baota", about: "nginx of BT Panel (stand-in), .env in /www/wwwroot", asset: ":file:/www/wwwroot/shop.example.com/.env", variant: "nginx",
 		make: baota, attack: strangerDownloads(".env"), works: pagesOpen()})
 	site(setup{name: "1panel", about: "OpenResty of 1Panel (stand-in), .env in the site directory", asset: ":file:/opt/1panel/www/sites/shop.example.com/index/.env", variant: "nginx_container",
 		make: onePanelSites, attack: strangerDownloads(".env"), works: pagesOpen()})

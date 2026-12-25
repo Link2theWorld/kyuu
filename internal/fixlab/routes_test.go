@@ -90,7 +90,7 @@ EOF
 		})
 	route(setup{name: "proxy-manager", about: "Nginx Proxy Manager with Grafana (stand-ins) in Docker Compose", variant: "nginx_container_all"},
 		behind{service: "grafana", url: "http://stats.example.com/", text: stats.text}, nil, proxyManager)
-	route(setup{name: "baota", about: "nginx of 宝塔, Nacos 2 behind its reverse proxy (stand-ins)", variant: "nginx", rule: "zt02.public_database"},
+	route(setup{name: "baota", about: "nginx of BT Panel, Nacos 2 behind its reverse proxy (stand-ins)", variant: "nginx", rule: "zt02.public_database"},
 		behind{service: "nacos", url: "http://nacos.example.com/", text: "Nacos", here: "http://127.0.0.1:8848/"}, nil,
 		func(h *host) {
 			baota(h)

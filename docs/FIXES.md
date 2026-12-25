@@ -55,7 +55,7 @@ A stand-in is a machine that answers like the provider. The program of the provi
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | OpenResty of 1Panel, 1Panel itself behind its reverse proxy (stand-ins) | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container |
 | Apache package, Portainer and Grafana (stand-in) in Docker, their websites let everybody in | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache |
-| nginx of 宝塔, Nacos 2 behind its reverse proxy (stand-ins) | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx |
+| nginx of BT Panel, Nacos 2 behind its reverse proxy (stand-ins) | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx |
 | Caddy package, Grafana and Elasticsearch 7 (stand-ins) in Docker at two websites | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy |
 | Caddy in Docker Compose in a directory of the administrator's account, Elasticsearch 7 (stand-in) below a website for everybody | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container |
 | nginx package behind Cloudflare, Grafana (stand-in) below a website for everybody | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx |
@@ -465,7 +465,7 @@ Not tried: it has no commands: it names what to look for in the settings of the 
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | OpenResty of 1Panel (stand-in), .env in the site directory | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container |
 | Apache package, Compose file in /var/www/html | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache |
-| nginx of 宝塔 (stand-in), .env in /www/wwwroot | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx |
+| nginx of BT Panel (stand-in), .env in /www/wwwroot | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx |
 | Caddy as its package runs it, .env in the site directory | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy |
 | Caddy in Docker Compose, .env in the site directory | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container |
 | Caddy, two websites in one file that have the same root directory | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy |
@@ -508,7 +508,7 @@ Not tried: it is a change in the code of a program.
 
 | Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| nginx of 宝塔 (stand-in), two websites | ✓ certificate | ✓ reject | ✓ reject | ✓ reject | ✓ reject | ✓ certificate | ✓ reject | ✓ reject |
+| nginx of BT Panel (stand-in), two websites | ✓ certificate | ✓ reject | ✓ reject | ✓ reject | ✓ reject | ✓ certificate | ✓ reject | ✓ reject |
 | nginx package, two websites with the settings that Certbot writes | ✓ certificate | ✓ reject | ✓ reject | ✓ reject | ✓ reject | ✓ certificate | ✓ reject | ✓ reject |
 | nginx package, one of two websites has default_server | ✓ certificate | ✓ reject | ✓ reject | ✓ reject | ✓ reject | ✓ certificate | ✓ reject | ✓ reject |
 | nginx package behind Cloudflare with its origin certificate, website without a name | ✓ certificate | ✓ reject | ✓ reject | ✓ reject | ✓ reject | ✓ certificate | ✓ reject | ✓ reject |

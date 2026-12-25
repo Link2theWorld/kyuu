@@ -88,7 +88,7 @@ EOF
 			h.root("chown root " + n.Args["paths"])
 		}})
 	https(setup{name: "docker", about: "nginx in Docker Compose, settings of its websites from the host", variant: "reject_container", make: nginxCompose})
-	https(setup{name: "baota", about: "nginx of 宝塔 (stand-in), two websites",
+	https(setup{name: "baota", about: "nginx of BT Panel (stand-in), two websites",
 		make: func(h *host) {
 			const dir = "/www/server/panel/vhost/nginx"
 			baota(h)
