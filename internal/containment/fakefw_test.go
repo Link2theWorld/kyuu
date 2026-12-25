@@ -364,6 +364,9 @@ func (fw *fakeFirewall) commit(script string) error {
 }
 
 func fakeIPTables(fw *fakeFirewall, args []string) error {
+	if args[0] == "-w" && args[1] == "10" {
+		args = args[2:]
+	}
 	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "-w" || a == "-n" })
 	table := fw.tool
 	if args[0] == "-t" {

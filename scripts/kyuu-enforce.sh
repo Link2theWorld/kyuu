@@ -62,6 +62,10 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 export PATH
 
+# When the connection of KYUU breaks, nothing may keep the lock for good: not a process that spins, and not another program
+# that has the lock of iptables (-w 10).
+ulimit -t 60 2>/dev/null
+
 [ "$((4294967295 + 1))" = 4294967296 ] || fail shell_arith
 
 PROTECTED="127.0.0.0/8 0.0.0.0/8 169.254.0.0/16 224.0.0.0/4 240.0.0.0/4 ::1/128 ::/128 fe80::/10 ff00::/8 ::ffff:0:0/96 64:ff9b::/96 64:ff9b:1::/48 ::/96"
@@ -708,10 +712,10 @@ read_rules() {
     fi
     for _f in 4 6; do
         bin_for "$_f"
-        reads "$BIN" -w -S || continue
+        reads "$BIN" -w 10 -S || continue
         FAMS="$FAMS $_f"
         keep_ours "$BIN"
-        reads "$BIN" -w -t mangle -S || continue
+        reads "$BIN" -w 10 -t mangle -S || continue
         FWDS="$FWDS $_f"
         keep_ours "$BIN-mangle"
     done
@@ -898,7 +902,7 @@ ipt_commit() {
                 [ -z "$_old" ] || printf '%s\n' "$_old"
                 [ -z "$_new" ] || printf '%s\n' "$_new"
                 echo COMMIT
-            } | "$BIN-restore" -w -n >&2 || _failed=1
+            } | "$BIN-restore" -w 10 -n >&2 || _failed=1
         done
     done
     return "$_failed"
@@ -1083,14 +1087,14 @@ if [ "$OP" = off ]; then
         for _way in 'filter INPUT KYUU-IN' 'filter OUTPUT KYUU-OUT' 'filter DOCKER-USER KYUU-FWD' 'mangle FORWARD KYUU-FWD'; do
             set -- $_way
             _i=0
-            while [ "$_i" -lt 32 ] && "$BIN" -w -t "$1" -D "$2" -j "$3" >/dev/null 2>&1; do
+            while [ "$_i" -lt 32 ] && "$BIN" -w 10 -t "$1" -D "$2" -j "$3" >/dev/null 2>&1; do
                 _i=$((_i + 1))
             done
-            "$BIN" -w -t "$1" -F "$3" >/dev/null 2>&1 && "$BIN" -w -t "$1" -X "$3" >&2
+            "$BIN" -w 10 -t "$1" -F "$3" >/dev/null 2>&1 && "$BIN" -w 10 -t "$1" -X "$3" >&2
         done
         # The blocks of contain.sh, and those of --auto-contain up to 0.7.1.
-        "$BIN" -w -S 2>/dev/null | grep -F -e '--comment kyuu-contain-' | while read -r _ _rule; do
-            "$BIN" -w -D $_rule >&2
+        "$BIN" -w 10 -S 2>/dev/null | grep -F -e '--comment kyuu-contain-' | while read -r _ _rule; do
+            "$BIN" -w 10 -D $_rule >&2
         done
     done
 fi

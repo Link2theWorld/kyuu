@@ -443,7 +443,7 @@ func TestEnforceScriptNamesWhatIsLeft(t *testing.T) {
 			s.fault = ""
 			s.enforce(t, blockReq("enf_00000000000b", "203.0.113.7", exp))
 		}
-		faults, left = []string{"fail:iptables -w -t filter -F KYUU-IN", "ignored:iptables -w -t filter -F KYUU-IN"}, []string{"iptables,KYUU-IN,1"}
+		faults, left = []string{"fail:iptables -w 10 -t filter -F KYUU-IN", "ignored:iptables -w 10 -t filter -F KYUU-IN"}, []string{"iptables,KYUU-IN,1"}
 		if backend == "nftables" {
 			faults, left = []string{"fail:nft delete table", "ignored:nft delete table"}, []string{"nftables,inet_kyuu,2"}
 		}
@@ -455,7 +455,7 @@ func TestEnforceScriptNamesWhatIsLeft(t *testing.T) {
 		}
 		s.fault = "fail:list tables"
 		if backend == "iptables" {
-			s.fault = "fail:ip6tables -w -S"
+			s.fault = "fail:ip6tables -w 10 -S"
 		}
 		if rc := s.enforce(t, EnforceRequest{Op: EnforceOff}); rc.OK() || rc.Error != "read_failed" {
 			t.Errorf("off without being able to read the rules: %+v", rc)
@@ -569,7 +569,7 @@ func TestEnforceScriptOffEndsOtherBlocksOfKYUU(t *testing.T) {
 				c.Rules = append(c.Rules, fakeRule{Text: old}, fakeRule{Text: other}, fakeRule{Text: old})
 			}
 		})
-		s.fault = "ignored:iptables -w -D FORWARD"
+		s.fault = "ignored:iptables -w 10 -D FORWARD"
 		if rc := s.enforce(t, EnforceRequest{Op: EnforceOff}); rc.OK() || !slices.Equal(rc.Left, []string{"iptables,FORWARD,2"}) {
 			t.Errorf("%v: rules are left: %+v", tools, rc)
 		}
