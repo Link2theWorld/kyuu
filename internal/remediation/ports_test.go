@@ -63,7 +63,7 @@ func TestClosePort(t *testing.T) {
 		},
 		"ufw rule for more ports": {
 			facts: ufw("ufw allow 6000:7000/tcp"), variant: "nft",
-			want: []string{"ct direction reply accept; iifname lo accept;", private, "tcp dport 6379 fib daddr type != unicast drop", "| sudo tee /etc/systemd/system/kyuu-close-6379-tcp.service", "sudo systemctl enable --quiet kyuu-close-6379-tcp &&", "sudo systemctl restart kyuu-close-6379-tcp"},
+			want: []string{"ct direction reply accept; iifname lo accept;", private, "tcp dport 6379 fib daddr type { local, broadcast, multicast } drop", "| sudo tee /etc/systemd/system/kyuu-close-6379-tcp.service", "sudo systemctl enable --quiet kyuu-close-6379-tcp &&", "sudo systemctl restart kyuu-close-6379-tcp"},
 			undo: []string{"sudo systemctl disable --quiet --now kyuu-close-6379-tcp", "sudo rm -f /etc/systemd/system/kyuu-close-6379-tcp.service"}, absent: []string{"ufw"},
 		},
 		"ufw application profile": {facts: ufw("ufw allow 'Redis Server'"), variant: "nft"},
@@ -99,7 +99,7 @@ func TestClosePort(t *testing.T) {
 		"several ports": {
 			facts:   sshHost("ubuntu", "ufw", nil, socketFact(6379, map[string]any{"published": true}), socketFact(16379, map[string]any{"firewall_specs": []string{"ufw allow 16379"}})),
 			change:  func(f *core.Finding) { f.Evidence["ports"] = []string{"6379/tcp", "16379/tcp"} },
-			variant: "nft", want: []string{"Description=KYUU: close port 6379/tcp, 16379/tcp", "tcp dport { 6379, 16379 } fib daddr type != unicast drop", "enable --quiet kyuu-close-6379-tcp &&"}, absent: []string{"ufw"},
+			variant: "nft", want: []string{"Description=KYUU: close port 6379/tcp, 16379/tcp", "tcp dport { 6379, 16379 } fib daddr type { local, broadcast, multicast } drop", "enable --quiet kyuu-close-6379-tcp &&"}, absent: []string{"ufw"},
 		},
 		"several ports with ufw rules of their own": {
 			facts: sshHost("ubuntu", "ufw", nil, networkFact("eth1 10.0.0.5/24"),
@@ -117,7 +117,7 @@ func TestClosePort(t *testing.T) {
 		"over TCP and UDP": {
 			facts:   sshHost("debian", "", nil, socketFact(11211, nil), socketFact(11211, map[string]any{"proto": "udp"})),
 			change:  func(f *core.Finding) { f.Evidence["ports"] = []string{"11211/tcp", "11211/udp"} },
-			variant: "nft", want: []string{"tcp dport 11211 fib daddr type != unicast drop; udp dport 11211 fib daddr type != unicast drop", "enable --quiet kyuu-close-11211-tcp &&"},
+			variant: "nft", want: []string{"tcp dport 11211 fib daddr type { local, broadcast, multicast } drop; udp dport 11211 fib daddr type { local, broadcast, multicast } drop", "enable --quiet kyuu-close-11211-tcp &&"},
 		},
 		"origin behind Cloudflare": {
 			facts:   ufw("ufw allow 6379/tcp"),
@@ -127,7 +127,7 @@ func TestClosePort(t *testing.T) {
 		"open to private networks": {
 			facts:   sshHost("ubuntu", "ufw", nil, networkFact("eth0 10.0.0.5/24"), socketFact(6379, map[string]any{"bind_address": "10.0.0.5"})),
 			change:  func(f *core.Finding) { f.Reachability.Level = core.ReachInternalOnly },
-			variant: "nft", want: []string{"iifname docker* accept", "tcp dport 6379 fib daddr type != unicast drop"}, absent: []string{"saddr"},
+			variant: "nft", want: []string{"iifname docker* accept", "tcp dport 6379 fib daddr type { local, broadcast, multicast } drop"}, absent: []string{"saddr"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -141,7 +141,7 @@ func TestClosePort(t *testing.T) {
 			}
 			inOrder(t, plan.Commands[0], tc.want)
 			inOrder(t, plan.Undo[0], tc.undo)
-			for _, a := range tc.absent {
+			for _, a := range append(tc.absent, "!") { // the copy rules of the command line
 				if strings.Contains(plan.Commands[0], a) {
 					t.Errorf("%q in\n%s", a, plan.Commands[0])
 				}

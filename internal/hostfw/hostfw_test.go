@@ -197,6 +197,13 @@ func TestSmallRulesets(t *testing.T) {
 		iifname "e*" tcp dport 9000 drop
 	}
 }`, true, []want{{"tcp", 22, true}, {"tcp", 6379, false}, {"tcp", 5432, true}, {"tcp", 3306, false}, {"tcp", 9000, false}}},
+		"by who a packet is for": {`table inet a {
+	chain early {
+		type filter hook prerouting priority -150; policy accept;
+		tcp dport 6379 fib daddr type { local, broadcast, multicast } drop
+		tcp dport 5432 fib daddr type unicast drop
+	}
+}`, true, []want{{"tcp", 6379, false}, {"tcp", 5432, true}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := Parse(tc.text)

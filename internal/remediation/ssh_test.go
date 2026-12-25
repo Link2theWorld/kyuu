@@ -109,7 +109,7 @@ func TestSSHClosesBehindATunnel(t *testing.T) {
 		},
 		"no firewall": {
 			sshHost("debian", "", nil, tailscale()), "nft",
-			[]string{"\nExecStart=-/usr/bin/env systemctl disable --quiet --now kyuu-close-22-tcp\n", "systemd-run", "ct state established,related accept", "iifname tailscale0 accept", "tcp dport 22 fib daddr type != unicast drop", "systemctl enable", "systemctl restart"},
+			[]string{"\nExecStart=-/usr/bin/env systemctl disable --quiet --now kyuu-close-22-tcp\n", "systemd-run", "ct state established,related accept", "iifname tailscale0 accept", "tcp dport 22 fib daddr type { local, broadcast, multicast } drop", "systemctl enable", "systemctl restart"},
 			[]string{"sudo systemctl disable --quiet --now kyuu-close-22-tcp"},
 		},
 	} {
