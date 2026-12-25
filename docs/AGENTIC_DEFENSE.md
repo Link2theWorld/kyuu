@@ -273,7 +273,7 @@ These rules hold for `kyuu serve`, `kyuu wake`, `kyuu enforce`, the console and 
 
 **A trial.** An action that KYUU takes by itself is sent with a life of 5 minutes. KYUU then logs in to the server again and requests the sites that its web server serves. When a login or a site that worked before does not work any more, KYUU undoes the action. Otherwise the action gets its full life. When KYUU is cut off in between, the kernel ends the rule after the 5 minutes. An action that a person takes or approves has no trial. PF cannot end a rule by itself: there KYUU asks before every action.
 
-**While it is in effect.** Every minute `kyuu serve` compares the rules on each server with its records. It puts back rules that a restart or `nft flush ruleset` removed, with the same end, and removes rules of KYUU that belong to no record. Rules of other programs stay as they are. `kyuu enforce status` and the console show the count for each server, or why a server could not be read. An action that is not confirmed is listed as such.
+**While it is in effect.** Every minute `kyuu serve` compares the rules on each server with its records. It puts back rules that a restart or `nft flush ruleset` removed, with the same end, and removes rules of KYUU that belong to no record. Two installations of KYUU on one server remove each other's rules, so connect a server to one of them. Rules of other programs stay as they are. `kyuu enforce status` and the console show the count for each server, or why a server could not be read. An action that is not confirmed is listed as such.
 
 **The end.** Every action has an end, at most `max_ttl` (168h) away.
 
