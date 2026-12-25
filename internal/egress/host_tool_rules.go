@@ -3,6 +3,7 @@ package egress
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -179,6 +180,8 @@ func (r *TunnelToolRule) Evaluate(ctx context.Context, eval core.EvalContext) ([
 	return findings, nil
 }
 
+var exeSuffix = regexp.MustCompile(`(?i)\.exe`)
+
 // windowsArgs replaces a quoted program path, which can hold spaces, with its file name so that the
 // argument patterns see one word.
 func windowsArgs(cmd string) string {
@@ -186,8 +189,8 @@ func windowsArgs(cmd string) string {
 	program, rest := "", ""
 	if strings.HasPrefix(cmd, `"`) {
 		program, rest, _ = strings.Cut(cmd[1:], `"`)
-	} else if i := strings.Index(strings.ToLower(cmd), ".exe"); i >= 0 {
-		program, rest = cmd[:i+4], cmd[i+4:]
+	} else if exe := exeSuffix.FindStringIndex(cmd); exe != nil {
+		program, rest = cmd[:exe[1]], cmd[exe[1]:]
 	} else {
 		return cmd
 	}

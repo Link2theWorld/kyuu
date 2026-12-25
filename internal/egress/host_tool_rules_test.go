@@ -198,3 +198,11 @@ func TestLongCommandLineIsBounded(t *testing.T) {
 		t.Fatalf("matching took %s", d)
 	}
 }
+
+// Letters and broken text can take more room in the other case. Accounts choose the command lines of their tasks.
+func TestOddLettersDoNotStopTheAudit(t *testing.T) {
+	if got := windowsArgs(`C:\` + strings.Repeat("Ⱥ", 20) + `\frpc.EXE -c a.ini`); got != "frpc.EXE -c a.ini" {
+		t.Errorf("windowsArgs: %q", got)
+	}
+	ParseUFW("Status: active\n" + strings.Repeat("\xff", 20) + " ALLOW OUT Anywhere")
+}

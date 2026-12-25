@@ -385,9 +385,8 @@ func ParseIPTables(raw string) FirewallOutboundPolicy {
 				if currentChain == "OUTPUT" {
 					hasOutputChain = true
 					pol.Active = true
-					if idx := strings.Index(strings.ToLower(line), "policy "); idx >= 0 {
-						rest := strings.Fields(line[idx+len("policy "):])
-						if len(rest) > 0 {
+					if _, policy, ok := strings.Cut(line, "policy "); ok {
+						if rest := strings.Fields(policy); len(rest) > 0 {
 							pol.DefaultPolicy = strings.TrimRight(strings.ToUpper(rest[0]), ")")
 						}
 					}
@@ -871,7 +870,6 @@ func ParseUFW(raw string) FirewallOutboundPolicy {
 }
 
 func parseUFWOutboundRule(line string) (EgressRuleEntry, bool) {
-	upper := strings.ToUpper(line)
 	type actionToken struct {
 		marker string
 		action string
@@ -884,7 +882,7 @@ func parseUFWOutboundRule(line string) (EgressRuleEntry, bool) {
 	var matched actionToken
 	idx := -1
 	for _, m := range markers {
-		if pos := strings.Index(upper, m.marker); pos >= 0 {
+		if pos := strings.Index(line, m.marker); pos >= 0 {
 			matched = m
 			idx = pos
 			break
@@ -911,8 +909,7 @@ func parseUFWOutboundRule(line string) (EgressRuleEntry, bool) {
 
 	// Extract optional `on <iface>` from either To or From column.
 	parseIface := func(s string) (string, string) {
-		lower := strings.ToLower(s)
-		if onIdx := strings.Index(lower, " on "); onIdx >= 0 {
+		if onIdx := strings.Index(s, " on "); onIdx >= 0 {
 			rest := strings.Fields(s[onIdx+4:])
 			iface := ""
 			if len(rest) > 0 {
@@ -920,7 +917,7 @@ func parseUFWOutboundRule(line string) (EgressRuleEntry, bool) {
 			}
 			return strings.TrimSpace(s[:onIdx]), iface
 		}
-		if strings.HasPrefix(lower, "on ") {
+		if strings.HasPrefix(s, "on ") {
 			rest := strings.Fields(s[3:])
 			if len(rest) > 0 {
 				return strings.TrimSpace(s[3+len(rest[0]):]), rest[0]
