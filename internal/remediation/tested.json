@@ -485,7 +485,8 @@
       "Ubuntu 22.04",
       "Ubuntu 24.04",
       "Ubuntu 26.04",
-      "Debian 12"
+      "Debian 12",
+      "Debian 13"
     ]
   },
   "ZT-02/close-route": {
