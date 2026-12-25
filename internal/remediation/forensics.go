@@ -281,6 +281,12 @@ func renderUnloadLibrary(h *Host, f core.Finding, _ map[string]string) core.Reme
 
 // renderRemoveEntry turns off what starts a program by itself, or gives it the rights of another account.
 func renderRemoveEntry(h *Host, f core.Finding, _ map[string]string) core.RemediationPlan {
+	replacesSudo := f.Evidence["replaces_sudo"] == true
+	if replacesSudo {
+		inPath := *h
+		inPath.sudo = "/usr/bin/sudo"
+		h = &inPath
+	}
 	file, entry, account := fromEvidence(f, "file_path"), fromEvidence(f, "entry"), "root"
 	found := foundFile{stringFromEvidence(f.Evidence, "file_path"), stringFromEvidence(f.Evidence, "file_sha256")}
 	canMove := isPlain(found.path) && fileDigest.MatchString(found.digest)
@@ -315,6 +321,9 @@ func renderRemoveEntry(h *Host, f core.Finding, _ map[string]string) core.Remedi
 			account = home
 		}
 		plan.Variant, plan.After = "login script", []core.PlanNote{started}
+		if replacesSudo {
+			plan.After = []core.PlanNote{note("fake_sudo")}
+		}
 		change, undo, ok = lineOut(f, "bash")
 	case kind == "systemd_unit":
 		return h.removeUnit(f, plan, found, entry)

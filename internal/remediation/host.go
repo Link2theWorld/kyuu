@@ -42,6 +42,8 @@ type Host struct {
 	UnknownKeys []string
 	// Started tells when programs started, by process number, in ticks since the start of the server. Numbers are used again.
 	Started map[int]int
+
+	sudo string // its path, when the shell of the administrator can call another program sudo
 }
 
 // HostFirewall is the packet filter of the host.

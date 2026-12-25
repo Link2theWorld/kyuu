@@ -53,8 +53,11 @@ type host struct {
 	cdn    bool   // the host has a site that Cloudflare fetches
 	engine string // docker or podman, when a container of the host may use its ports
 	local  bool   // kyuu runs on the host itself, not on the laptop
-	near   bool   // the laptop is in the private network of the host, too
-	far    string // address on the internet that something on the host is connected to
+	// capture is the target of kyuu forensics capture with its options, when that looks for the problem in place of
+	// kyuu audit, and bundle the last file that it wrote.
+	capture, bundle string
+	near            bool   // the laptop is in the private network of the host, too
+	far             string // address on the internet that something on the host is connected to
 
 	audits int
 	term   *terminal
@@ -551,7 +554,8 @@ func (t *terminal) typeCommand(command string) (string, string) {
 /* ---------- kyuu on the administrator's laptop ---------- */
 
 type report struct {
-	Findings []core.Finding `json:"findings"`
+	Findings   []core.Finding `json:"findings"`
+	BundlePath string         `json:"bundle_path"`
 }
 
 // audit runs kyuu audit the way the wizard sets it up, and returns the findings that are active.
@@ -580,16 +584,19 @@ func (h *host) audit() []core.Finding {
 	if h.logs != nil {
 		h.logs()
 	}
-	name := fmt.Sprintf("audit-%d", h.audits)
+	name, command := fmt.Sprintf("audit-%d", h.audits), "audit --no-llm"
+	if h.capture != "" {
+		command = "forensics capture " + h.capture
+	}
 	_, err := run(fmt.Sprintf(`cd %s%s && export KYUU_PASSPHRASE=%s
-		../kyuu audit --no-llm --json > %s.json 2> %s.err`, dir, h.work, vaultPassphrase, name, name))
+		../kyuu %s --json > %s.json 2> %s.err`, dir, h.work, vaultPassphrase, command, name, name))
 	if h.local {
 		h.docker("cp", "-q", h.name+":"+dir+h.work+"/.", filepath.Join(h.lab.dir, h.work))
 	}
 	base := filepath.Join(h.lab.dir, h.work, name)
 	msg, _ := os.ReadFile(base + ".err")
 	if err != nil {
-		h.t.Fatalf("kyuu audit: %v\n%s", err, msg)
+		h.t.Fatalf("kyuu %s: %v\n%s", command, err, msg)
 	}
 	raw, err := os.ReadFile(base + ".json")
 	if err != nil {
@@ -597,8 +604,9 @@ func (h *host) audit() []core.Finding {
 	}
 	var r report
 	if err := json.Unmarshal(raw, &r); err != nil {
-		h.t.Fatalf("kyuu audit: %v\n%.2000s", err, raw)
+		h.t.Fatalf("kyuu %s: %v\n%.2000s", command, err, raw)
 	}
+	h.bundle = r.BundlePath
 	var active []core.Finding
 	for _, f := range r.Findings {
 		if f.Status != core.StatusFixed && f.Severity != core.RiskPass {
@@ -611,6 +619,9 @@ func (h *host) audit() []core.Finding {
 // facts returns what the last audit read.
 func (h *host) facts() []core.Fact {
 	h.t.Helper()
+	if h.capture != "" {
+		return h.captured()
+	}
 	db, err := store.Open(filepath.Join(h.lab.dir, h.work, ".kyuu", "kyuu.db"))
 	if err != nil {
 		h.t.Fatal(err)

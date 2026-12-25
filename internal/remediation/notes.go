@@ -206,6 +206,7 @@ var notes = map[string]string{
 	"who_called":        "The log of the web server shows who opened it and when: {command}",
 	"probe_account":     "An attack program makes accounts with names like {account}. The command locks it, for passwords and for keys.",
 	"account_runs":      "See what still runs as {account}: {command}",
+	"fake_sudo":         "In shells that are already open, sudo still starts the other program. Log out and in again, then change the passwords that people typed for sudo.",
 	"probe_files":       "An attack program leaves files like these where it can write: {files}",
 	"pauses_container":  "The command pauses the container {name}. What it serves stands still until you run the undo command.",
 	"own_container":     "If you changed the files in {name} yourselves, there is nothing to do.",

@@ -25,6 +25,26 @@ var fixes = []fix{
 	{template: remediation.TemplateLimitOutbound, title: "Limit what a server connects to", untried: "it has no commands: only the owner knows what the programs of the server need"},
 	{template: remediation.TemplateReviewTunnelTool, title: "A tool that lets people in past the firewall", untried: "it has no commands: the tool can be the way its owner logs in"},
 	{template: remediation.TemplateReviewModelAPI, title: "A connection to an AI service", untried: "it has no commands: only the owner knows whether the program needs it"},
+	{template: remediation.TemplateDeletedProgram, title: "A program that runs without a file"},
+	{template: remediation.TemplateShellBelowService, title: "A shell below a service"},
+	{template: remediation.TemplateDisguisedProgram, title: "A program with the name of a system process"},
+	{template: remediation.TemplateConnection, title: "A program with a connection that speaks against it"},
+	{template: remediation.TemplatePreloadedLibrary, title: "A library that every program loads"},
+	{template: remediation.TemplateStartsByItself, title: "Something suspicious that starts by itself"},
+	{template: remediation.TemplateWebScript, title: "A script of unknown origin in a website"},
+	{template: remediation.TemplateProbe, title: "Traces of an attack program"},
+	{template: remediation.TemplateContainerFiles, title: "A container whose files were changed"},
+	{template: remediation.TemplateFoundTool, title: "A tunnel tool in a capture", untried: "it has no commands: the tool can be the way its owner logs in"},
+	{template: remediation.TemplateFoundModelAPI, title: "A connection to an AI service in a capture", untried: "it has no commands: only the owner knows whether the program needs it"},
+	{template: remediation.TemplateDatabaseLog, title: "A database log in a website", untried: "it has no commands: it names the setting, the file and the line"},
+	{template: remediation.TemplateChatCode, title: "Suspicious code in Open WebUI", untried: inApplication},
+	{template: remediation.TemplateChatFunction, title: "A function of Open WebUI that runs what people write", untried: inApplication},
+	{template: remediation.TemplateGatewayKeys, title: "Keys of unknown origin in LiteLLM", untried: inApplication},
+	{template: remediation.TemplateGatewayDatabase, title: "Settings of LiteLLM in its database", untried: inApplication},
+	{template: remediation.TemplateGatewayRoute, title: "A model of LiteLLM at an unlisted address", untried: inApplication},
+	{template: remediation.TemplateGatewayCallback, title: "A setting of LiteLLM with an unknown address", untried: inApplication},
+	{template: remediation.TemplateGatewayToolServer, title: "A tool server of LiteLLM that runs a command", untried: inApplication},
+	{template: remediation.TemplateGatewayCode, title: "Code in the settings of LiteLLM", untried: inApplication},
 	{template: remediation.TemplateZT06ContainerLeastPrivilege, title: "Take privileges from a container"},
 	{template: remediation.TemplateID01RemoveOrphanSSHKey, title: "Remove an unknown SSH key"},
 	{template: remediation.TemplateID02RevokeNopasswdSudo, title: "Ask for a password at sudo"},
@@ -41,7 +61,10 @@ var fixes = []fix{
 	{template: remediation.TemplateWAFAntiOCRAuthChallenge, title: "Challenge at Cloudflare", untried: later},
 }
 
-const later = "the lab does not cover it yet"
+const (
+	later         = "the lab does not cover it yet"
+	inApplication = "it has no commands: it names what to look for in the settings of the application"
+)
 
 // byHand is the variant of a plan without commands whose notes end the problem.
 const byHand = "by hand"

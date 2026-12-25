@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -85,6 +86,9 @@ func (r *Result) writtenFor(f core.Finding, facts []core.Fact) {
 		Remediation:  core.RemediationPlan{TemplateID: f.Remediation.TemplateID, Params: f.Remediation.Params},
 	}
 	if r.Host = remediation.Hosts(facts)[f.Asset.Host]; r.Host != nil {
+		// Only one of the running programs is the one that the finding is about.
+		pid := cmp.Or(f.Evidence["child_pid"], f.Evidence["pid"])
+		maps.DeleteFunc(r.Host.Started, func(p, _ int) bool { return fmt.Sprint(p) != fmt.Sprint(pid) })
 		// Most accounts are those of the distribution, which nobody can use.
 		owner := fmt.Sprint(f.Evidence["owner_uid"]) // of the program that the finding is about
 		r.Host.Accounts = slices.DeleteFunc(r.Host.Accounts, func(a remediation.HostAccount) bool {

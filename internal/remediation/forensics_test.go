@@ -145,6 +145,9 @@ func TestRemoveEntry(t *testing.T) {
 			want: []string{"kyuu " + digest + " /etc/cron.daily/x /var/lib/kyuu-evidence/"}, undo: []string{"kyuu /etc/cron.daily/x /var/lib/kyuu-evidence/"}},
 		"login script": {evidence: entry("shell_profile", "/home/deploy/.bashrc", map[string]any{"home_of": "deploy"}), variant: "login script", before: "own_entry", after: "started_already,change_what_it_reads,check_logins",
 			want: []string{"kyuu /home/deploy/.bashrc 7 " + digest, " bash"}},
+		// The administrator can be the one whose shells call another program sudo.
+		"login script that replaces sudo": {evidence: entry("shell_profile", "/home/ops/.bashrc", map[string]any{"home_of": "ops", "replaces_sudo": true}), variant: "login script", before: "own_entry", after: "fake_sudo,change_what_it_reads,check_logins",
+			want: []string{"/usr/bin/sudo install -d -m 0700", "/usr/bin/sudo sh -c"}, undo: []string{"/usr/bin/sudo sed -i"}},
 		"program with the rights of root": {evidence: entry("suid_sgid", "/tmp/.x/sh", map[string]any{"owner": "root:root"}), variant: "file", before: "own_file", after: "moved,had_root,check_logins"},
 		"service": {evidence: entry("systemd_unit", "/etc/systemd/system/x.service", map[string]any{"entry": "ExecStart=/tmp/x", "timer": true, "enabled_units": []string{"x.timer"}}), variant: "service", before: "own_service", after: "moved,had_root,check_logins",
 			want: []string{"systemctl disable --now --quiet x.service x.timer; fi", "kyuu " + digest + " /etc/systemd/system/x.service", "sudo systemctl daemon-reload"},

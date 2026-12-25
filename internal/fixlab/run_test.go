@@ -59,6 +59,8 @@ type setup struct {
 	patient bool
 	// drops marks commands that cut off the login in which they are typed. The administrator logs in again.
 	drops bool
+	// ends marks a problem that runs, and that after ends for good. The undo comes before that.
+	ends bool
 }
 
 var setups []setup
@@ -205,6 +207,14 @@ func (r *run) try(l *lab, sys System) {
 	r.at("run the commands")
 	r.typeAll(plan.Commands)
 	r.typeAll(plan.Confirm)
+	if r.ends {
+		r.expect(false)
+		r.at("undo")
+		r.typeAll(plan.Undo)
+		r.restored(start)
+		r.at("run the commands again")
+		r.typeAll(plan.Commands)
+	}
 	if r.setup.after != nil {
 		r.setup.after(r.h, plan)
 	}
@@ -229,7 +239,12 @@ func (r *run) try(l *lab, sys System) {
 		if r.undone != nil {
 			r.undone(r.h, plan)
 		}
-		r.restored(start)
+		if r.ends {
+			r.expect(false)
+			r.unchanged(start)
+		} else {
+			r.restored(start)
+		}
 	}
 	if len(plan.Confirm) > 0 {
 		r.at("wait without confirming")
@@ -293,6 +308,11 @@ func (r *run) timeUp(plan core.RemediationPlan) {
 func (r *run) restored(start []string) {
 	r.Helper()
 	r.expect(true)
+	r.unchanged(start)
+}
+
+func (r *run) unchanged(start []string) {
+	r.Helper()
 	r.sameReach(nil)
 	if diff := changes(start, r.h.snapshot(), r.leaves); len(diff) > 0 {
 		r.fatalf("the undo leaves:\n%s", strings.Join(diff, "\n"))

@@ -124,9 +124,7 @@ func init() {
 func outbound(s setup, make func(h *host)) {
 	s.template, s.rule = remediation.TemplateBlockOutbound, "egress."
 	s.make = func(h *host) {
-		if err := h.lab.farAway(443, 4444, 8081); err != nil {
-			h.t.Fatal(err)
-		}
+		h.internet()
 		h.local = true
 		h.config = "egress:\n  enabled: true\n"
 		h.logs = func() { h.root(connections) }
@@ -160,6 +158,14 @@ if command -v docker >/dev/null && systemctl is-active -q docker; then
 	done
 fi
 echo '{"type":"dns","query":"www.example.com","answers":["198.51.100.1"]}' > /dns.log`
+
+// internet starts the machines on the internet that answer the programs of a host.
+func (h *host) internet() {
+	h.t.Helper()
+	if err := h.lab.farAway(443, 4444, 8081); err != nil {
+		h.t.Fatal(err)
+	}
+}
 
 // unknown is the address of a machine on the internet that no other host is connected to.
 func (h *host) unknown() string { return "198.51.100." + h.lastOctet() }
@@ -207,5 +213,9 @@ func (h *host) heard() error {
 // setting puts a value into the section of kyuu.yaml about outbound connections.
 func (h *host) setting(name, value string) {
 	h.t.Helper()
-	h.root(fmt.Sprintf(`cd /var/lib/lab/%s && sed -i 's/^egress:$/&\n  %s: ["%s"]/' kyuu.yaml && grep -q '%[2]s: ' kyuu.yaml`, h.work, name, value))
+	run, dir := h.laptop, "/lab/"
+	if h.local {
+		run, dir = h.root, "/var/lib/lab/"
+	}
+	run(fmt.Sprintf(`cd %s%s && sed -i 's/^egress:$/&\n  %s: ["%s"]/' kyuu.yaml && grep -q '%[3]s: ' kyuu.yaml`, dir, h.work, name, value))
 }

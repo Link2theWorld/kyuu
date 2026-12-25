@@ -718,6 +718,9 @@ func evalSuspiciousPersistence(snap Snapshot, now time.Time) []core.Finding {
 		if item.Kind == "systemd_unit" {
 			ev["timer"], ev["enabled_units"] = unitState(snap, item.Path)
 		}
+		if item.Reason == signFakeSudo {
+			ev["replaces_sudo"] = true
+		}
 		f.SetEvidence(ev)
 		f.EnsureFingerprint(fmt.Sprintf("%s:%s:%s", item.Kind, item.Path, item.Entry))
 		out = append(out, f)
