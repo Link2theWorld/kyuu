@@ -36,6 +36,8 @@ func init() {
 		s.template, s.rule = template, cmp.Or(s.rule, rule)
 		make := s.make
 		s.make = func(h *host) {
+			// As on servers of a provider. The tools for text work with characters there, not with bytes.
+			h.root("echo LANG=C.UTF-8 | tee /etc/default/locale > /etc/locale.conf")
 			make(h)
 			h.wait("the application to start", 2*time.Minute, func() error { return s.works(h) })
 			printsNoValues(h)
@@ -124,16 +126,29 @@ func init() {
 		make: func(h *host) { phpShop(h, "/var/www/shop") }, attack: strangerDownloads(".env"), works: phpAnswers})
 	site(setup{name: "releases", about: "nginx and PHP-FPM, root directory with a link to .env", asset: ":file:" + sharedEnv, variant: "nginx",
 		make: func(h *host) { releases(h, "") }, attack: strangerDownloads(".env"), works: phpAnswers})
+	site(setup{name: "two-sites", about: "nginx, two websites in one file that have the same root directory", asset: ":file:/var/www/shop/.env", variant: "nginx",
+		make: twoSites, attack: strangerDownloads(".env", "www.example.com"), works: func(h *host) error {
+			if _, err := h.stranger(visit + "/files/ | grep -qx files"); err != nil {
+				return err
+			}
+			return pagesOpen("www.example.com")(h)
+		}})
 	site(setup{name: "baota", about: "nginx of 宝塔 (stand-in), .env in /www/wwwroot", asset: ":file:/www/wwwroot/shop.example.com/.env", variant: "nginx",
-		make: baota, attack: strangerDownloads(".env"), works: pageOpens})
+		make: baota, attack: strangerDownloads(".env"), works: pagesOpen()})
 	site(setup{name: "1panel", about: "OpenResty of 1Panel (stand-in), .env in the site directory", asset: ":file:/opt/1panel/www/sites/shop.example.com/index/.env", variant: "nginx_container",
-		make: onePanelSites, attack: strangerDownloads(".env"), works: pageOpens})
+		make: onePanelSites, attack: strangerDownloads(".env"), works: pagesOpen()})
 	site(setup{name: "apache", about: "Apache package, Compose file in /var/www/html", asset: ":repo:/var/www/html/docker-compose.yml", variant: "apache",
-		make: apacheSite, attack: strangerDownloads("docker-compose.yml"), works: pageOpens})
+		make: apacheSite, attack: strangerDownloads("docker-compose.yml"), works: pagesOpen()})
 	site(setup{name: "caddy", about: "Caddy as its package runs it, .env in the site directory", asset: ":file:/srv/shop/.env", variant: "caddy",
-		make: caddySite, attack: strangerDownloads(".env"), works: pageOpens})
+		make: caddySite, attack: strangerDownloads(".env"), works: pagesOpen()})
+	site(setup{name: "caddy-two-sites", about: "Caddy, two websites in one file that have the same root directory", asset: ":file:/srv/shop/.env", variant: "caddy",
+		make: func(h *host) {
+			caddySite(h)
+			h.root("printf '\\nhttp://www.example.com { # " + gbk + "\\n\\troot * /srv/shop\\n\\tfile_server\\n}' >> /etc/caddy/Caddyfile; systemctl reload caddy")
+		},
+		attack: strangerDownloads(".env", "www.example.com"), works: pagesOpen("www.example.com")})
 	site(setup{name: "caddy-docker", about: "Caddy in Docker Compose, .env in the site directory", asset: ":file:/opt/shop/site/.env", variant: "caddy_container",
-		make: caddyInDocker, attack: strangerDownloads(".env"), works: pageOpens})
+		make: caddyInDocker, attack: strangerDownloads(".env"), works: pagesOpen()})
 
 	known := func(s setup) { add(remediation.TemplateZT01DefaultPassword, "secrets.default_password", s) }
 	known(setup{name: "compose", about: "PostgreSQL in Docker Compose, password postgres", asset: ":container:shop-db-1", withheld: "default_in_use",
@@ -605,19 +620,53 @@ func newMariaDBPassword(h *host, plan core.RemediationPlan) {
 
 /* ---------- Websites ---------- */
 
-const visit = `curl -sf --max-time 5 -H 'Host: shop.example.com' "http://$V4"`
+const visit = `curl -sf --max-time 5 -H "Host: ${SITE:-shop.example.com}" "http://$V4"`
 
-func strangerDownloads(file string) func(h *host) error {
+// strangerDownloads takes a file from the website, or from one of the others on the host.
+func strangerDownloads(file string, others ...string) func(h *host) error {
 	return func(h *host) error {
-		_, err := h.stranger(visit + "/" + file + " | grep -q " + inUse)
+		_, err := h.stranger("for SITE in shop.example.com " + strings.Join(others, " ") + "; do if " + visit + "/" + file + " | grep -q " + inUse + "; then exit 0; fi; done; exit 1")
 		return err
 	}
 }
 
-// pageOpens checks the website, and the directory in which a certificate authority looks for its answer.
-func pageOpens(h *host) error {
-	_, err := h.stranger(visit + "/ | grep -qx shop\n" + visit + "/.well-known/acme-challenge/x | grep -qx challenge")
-	return err
+// pagesOpen checks the website and others, and the directory in which a certificate authority looks for its answer.
+func pagesOpen(others ...string) func(h *host) error {
+	return func(h *host) error {
+		_, err := h.stranger("for SITE in shop.example.com " + strings.Join(others, " ") + "; do\n" +
+			visit + "/ | grep -qx shop\n" + visit + "/.well-known/acme-challenge/x | grep -qx challenge\ndone")
+		return err
+	}
+}
+
+// gbk is 文件 in the encoding of older panels and editors, which is not valid UTF-8.
+const gbk = "\xce\xc4\xbc\xfe"
+
+// twoSites has a website with and without "www", as many guides write them. The last line of the file has no end.
+func twoSites(h *host) {
+	h.root(accounts + page("/var/www/shop") + `
+		install -d /srv/` + gbk + `; echo files > /srv/` + gbk + `/index.html
+		cat > shop.conf <<'EOF'
+server { # ` + gbk + `
+    listen 80;
+    server_name shop.example.com;
+    root /var/www/shop;
+    location /files/ { alias /srv/` + gbk + `/; }
+}
+
+# ` + gbk + `
+server {
+    listen 80;
+    server_name www.example.com;
+    root /var/www/shop;
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+}
+EOF
+		printf %s "$(cat shop.conf)" > /etc/nginx/conf.d/shop.conf
+		systemctl enable -q --now nginx`)
 }
 
 // page puts a page, and a file with a password, into the directory of a website.

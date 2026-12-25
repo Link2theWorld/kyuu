@@ -3,6 +3,7 @@
 # $5 rule, then "lines:file" of each settings file: the rule goes below these lines, each of which begins a website
 set -eu
 umask 077
+export LC_ALL=C # settings can have bytes that are no characters elsewhere
 engine=$1 box=$2 exe=$3 conf=$4 rule=$5
 shift 5
 web() { if [ -n "$box" ]; then "$engine" exec "$box" "$exe" "$@"; else "$exe" "$@"; fi; }
@@ -25,13 +26,17 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"; echo "Nothing was changed."' EXIT
 trap 'exit 1' HUP INT TERM
 check || { echo "The web server does not accept its settings as they are."; exit 1; }
-n=0
+n=0 seen=
 for at; do
     n=$((n + 1)) file=${at#*:}
     take "$file"
+    # Each file is worked out from what it is now, so the last of two results for one file would win.
+    id=$(stat -L -c %d:%i $it)
+    case "$seen " in *" $id "*) echo "$file is named twice."; exit 1 ;; esac
+    seen="$seen $id"
     printf %s "$file" > "$work/$n.path"
     cat $it > "$work/$n.old"
-    KYUU_RULE=$rule awk -v at="${at%%:*}" '
+    KYUU_RULE=$rule awk -v at="${at%%:*}" -v ended="$(tail -c 1 "$work/$n.old" | wc -l)" '
         { L[NR] = $0 }
         END {
             sites = split(at, begins, ","); lines = split(ENVIRON["KYUU_RULE"], R, "\n")
@@ -42,7 +47,8 @@ for at; do
                 for (j = 1; j <= lines; j++) if (L[i + j] == R[j]) there++
                 if (there == lines) shift += lines; else add[i] = 1
             }
-            for (i = 1; i <= NR; i++) { print L[i]; if (i in add) for (j = 1; j <= lines; j++) print R[j] }
+            for (i = 1; i < NR; i++) { print L[i]; if (i in add) for (j = 1; j <= lines; j++) print R[j] }
+            if (ended + 0) print L[NR]; else printf "%s", L[NR]
         }' "$work/$n.old" > "$work/$n.new" || {
         echo "Line $(cat "$work/$n.new") of $file does not begin a website any more. Run kyuu audit again."
         exit 1

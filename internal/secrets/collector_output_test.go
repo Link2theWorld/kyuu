@@ -251,13 +251,13 @@ func TestCollectorPrintsNoValues(t *testing.T) {
 
 	// Values of other forms. Only cred_entries reads the lines with a V, and it prints a digest.
 	analyze := func(name, program string, lines []string, want string) {
-		for _, value := range []string{"%s", "%sx7Kq", "pa$$%s#1", "two %s words", "sk-%s0123456789abcdefghij", "-%s", "%s|x", "|%s|", "a:%s@b", "x@%s", "%s=x", "%s/x", "'%s'", "\\%s\\"} {
+		for _, value := range []string{"%s", "%sx7Kq", "pa$$%s#1", "two %s words", "sk-%s0123456789abcdefghij", "-%s", "%s|x", "|%s|", "a:%s@b", "x@%s", "%s=x", "%s/x", "'%s'", "\\%s\\", "/%s", "$%s", "${X:-%s}", "jdbc:x?password=%s"} {
 			run("/bin/sh", name+" "+value, definitions+"\nawk -v MAXE=9999 -v MAXK=160 -v SQ=\"'\" "+program+" \"$FILE\" | grep -v '^V' || true", write("lines", marked(lines, value)), want)
 			want = "" // not every form leaves the line in one piece
 		}
 	}
-	analyze(".env", `-v APP=1 "$CRED_AWK_LIB$CRED_AWK_KV"`, linesOfDotenv, "|DB_PASSWORD")
-	analyze("Compose", `-v APP=1 "$CRED_AWK_LIB$CRED_AWK_KV"`, linesOfCompose, ".POSTGRES_PASSWORD")
+	analyze(".env", `-v APP=dotenv "$CRED_AWK_LIB$CRED_AWK_KV"`, linesOfDotenv, "|DB_PASSWORD")
+	analyze("Compose", `-v APP=compose_file "$CRED_AWK_LIB$CRED_AWK_KV"`, linesOfCompose, ".POSTGRES_PASSWORD")
 	analyze("settings", `"$CRED_AWK_LIB$CRED_AWK_KV"`, linesOfConfig, "|default.aws_secret_access_key")
 	analyze("JSON", `"$CRED_AWK_LIB$CRED_AWK_JSON"`, linesOfJSON, "|apiKey")
 	analyze("git", `"$CRED_AWK_LIB$CRED_AWK_GIT"`, linesOfGit, "|https://git.example.com")

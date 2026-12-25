@@ -38,7 +38,10 @@ func newPlace(t *testing.T, files map[string]string) place {
 	files["bin/docker"] = turn + `awk '
 		BEGIN { while ((getline l < ".env") > 0) if (i = index(l, "=")) { v = substr(l, i + 1); gsub(/^\047|\047$/, "", v); value[substr(l, 1, i - 1)] = v } }
 		{
-			while (match($0, /[$][{][A-Za-z0-9_]+[}]/)) $0 = substr($0, 1, RSTART - 1) value[substr($0, RSTART + 2, RLENGTH - 3)] substr($0, RSTART + RLENGTH)
+			while (match($0, /[$][{][A-Za-z0-9_]+(:-[^}]*)?[}]/)) {
+				n = split(substr($0, RSTART + 2, RLENGTH - 3), part, ":-")
+				$0 = substr($0, 1, RSTART - 1) (value[part[1]] == "" && n > 1 ? part[2] : value[part[1]]) substr($0, RSTART + RLENGTH)
+			}
 			gsub(/[$][$]/, "$"); sub(/[ \t]+#.*/, "")
 			print
 		}' "$5"
@@ -82,7 +85,7 @@ func (p place) sh(line string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", append([]string{"-c", line, "kyuu"}, args...)...)
-	cmd.Dir, cmd.Env = filepath.Join(p.dir, "shop"), []string{"PATH=" + p.dir + "/bin:/usr/sbin:/usr/bin:/sbin:/bin", "OTHER=" + p.dir + "/other",
+	cmd.Dir, cmd.Env = filepath.Join(p.dir, "shop"), []string{"LANG=C.UTF-8", "PATH=" + p.dir + "/bin:/usr/sbin:/usr/bin:/sbin:/bin", "OTHER=" + p.dir + "/other",
 		"GIT_AUTHOR_NAME=x", "GIT_AUTHOR_EMAIL=x@example.com", "GIT_COMMITTER_NAME=x", "GIT_COMMITTER_EMAIL=x@example.com"}
 	// What waits for a pipe is a child of the shell.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -107,6 +110,7 @@ func TestMovePasswords(t *testing.T) {
 	for name, c := range map[string]struct {
 		lines, places     string
 		want, env, output string
+		own               string // the .env file before
 	}{
 		"health check below the variable": {
 			lines:  "MYSQL_ROOT_PASSWORD: PW\ntest: [\"CMD\", \"mysqladmin\", \"ping\", \"-uroot\", \"-pPW\"]",
@@ -145,10 +149,43 @@ func TestMovePasswords(t *testing.T) {
 			output: "Line 2 of compose.yaml has the value of ELASTIC_PASSWORD too. Write ${ELASTIC_PASSWORD} there before you commit the file.\n" +
 				"Line 4 of compose.yaml has the value of ELASTIC_PASSWORD too. Write ${ELASTIC_PASSWORD} there before you commit the file.\n",
 		},
+		"default of a variable": {
+			lines: "DB_PASSWORD: lab-only-7Qx\nPOSTGRES_PASSWORD: ${DB_PASSWORD:-PW}\n- URL=postgres://${DB_USER:-shop}:${DB_PASSWORD:-PW}@db/shop\n" +
+				"test: redis-cli -a ${DB_PASSWORD:-PW} ping\nMYSQL_PASSWORD: PW\nx: http://x/?k=${DB_PASSWORD:-PW}",
+			places: "1:DB_PASSWORD 2:POSTGRES_PASSWORD 3:URL 4:--pass 5:MYSQL_PASSWORD", env: "DB_PASSWORD='PW'\nDB_PASSWORD_2='lab-only-7Qx'\n",
+			want: "DB_PASSWORD: ${DB_PASSWORD_2}\nPOSTGRES_PASSWORD: ${DB_PASSWORD}\n- URL=postgres://${DB_USER:-shop}:${DB_PASSWORD}@db/shop\n" +
+				"test: redis-cli -a ${DB_PASSWORD} ping\nMYSQL_PASSWORD: ${DB_PASSWORD}\nx: http://x/?k=${DB_PASSWORD}",
+		},
+		"default that .env has as well": {
+			lines:  "URL: jdbc:mysql://db/shop?user=shop&password=${DB_PASSWORD:-PW}&ssl=no",
+			places: "1:URL", own: "DB_PASSWORD=PW\n", env: "DB_PASSWORD=PW\n",
+			want: "URL: jdbc:mysql://db/shop?user=shop&password=${DB_PASSWORD}&ssl=no",
+		},
+		"default of an empty variable": {
+			lines:  "POSTGRES_PASSWORD: \"${DB_PASSWORD:-PW}\"",
+			places: "1:POSTGRES_PASSWORD", own: "DB_PASSWORD=\n", env: "DB_PASSWORD=\nDB_PASSWORD='PW'\n",
+			want: "POSTGRES_PASSWORD: \"${DB_PASSWORD}\"",
+		},
+		"other characters, and no end of the last line": {
+			lines:  "# " + gbk + "\nPOSTGRES_PASSWORD: PW # " + gbk + "\nx: /srv/" + gbk + "\ny: z\x00",
+			places: "2:POSTGRES_PASSWORD", own: "# " + gbk + "\nMODE=" + gbk, env: "# " + gbk + "\nMODE=" + gbk + "\nPOSTGRES_PASSWORD='PW'\n",
+			want: "# " + gbk + "\nPOSTGRES_PASSWORD: ${POSTGRES_PASSWORD} # " + gbk + "\nx: /srv/" + gbk + "\ny: z\x00",
+		},
+		"connection to a database": {
+			lines:  "- \"ConnectionStrings__Shop=Server=db;User Id=sa;Password=PW;\"\nSPRING_DATASOURCE_URL: jdbc:mysql://db/shop?user=shop&password=PW",
+			places: "1:ConnectionStrings__Shop 2:SPRING_DATASOURCE_URL",
+			env:    "ConnectionStrings__Shop='Server=db;User Id=sa;Password=PW;'\nSPRING_DATASOURCE_URL='jdbc:mysql://db/shop?user=shop&password=PW'\n",
+			want:   "- \"ConnectionStrings__Shop=${ConnectionStrings__Shop}\"\nSPRING_DATASOURCE_URL: ${SPRING_DATASOURCE_URL}",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			fill := strings.NewReplacer("PW", pw, "PGPASSWORD", "PGPASSWORD").Replace
-			p := newPlace(t, map[string]string{"shop/compose.yaml": fill(c.lines) + "\n"})
+			// The end of a line, or none.
+			fill := strings.NewReplacer("PW", pw, "PGPASSWORD", "PGPASSWORD", "\x00\n", "").Replace
+			files := map[string]string{"shop/compose.yaml": fill(c.lines + "\n")}
+			if c.own != "" {
+				files["shop/.env"] = fill(c.own)
+			}
+			p := newPlace(t, files)
 			move := func() (string, error) {
 				return p.script("move-to-env.sh", p.dir+"/copies", p.dir+"/shop", p.dir+"/shop", "compose.yaml", c.places, "", p.dir+"/shop/compose.yaml")
 			}
@@ -156,11 +193,18 @@ func TestMovePasswords(t *testing.T) {
 			if err != nil || out != c.output {
 				t.Errorf("%v: %q, want %q", err, out, c.output)
 			}
-			if got, want := p.read("shop/compose.yaml"), "-rw-r--r-- "+fill(c.want)+"\n"; got != want {
+			if got, want := p.read("shop/compose.yaml"), "-rw-r--r-- "+fill(c.want+"\n"); got != want {
 				t.Errorf("Compose file\n%s\nwant\n%s", got, want)
 			}
-			if got, want := p.read("shop/.env"), "-rw------- "+c.env+"='"+pw+"'\n"; got != want {
-				t.Errorf(".env file\n%s\nwant\n%s", got, want)
+			want := "-rw------- " + c.env + "='PW'\n"
+			if strings.HasSuffix(c.env, "\n") {
+				want = "-rw------- " + c.env
+			}
+			if c.own != "" {
+				want = "-rw-r----- " + c.env
+			}
+			if got := p.read("shop/.env"); got != fill(want) {
+				t.Errorf(".env file\n%s\nwant\n%s", got, fill(want))
 			}
 			before := p.read("shop/compose.yaml") + p.read("shop/.env")
 			if out, err := move(); err != nil || out != "" || p.read("shop/compose.yaml")+p.read("shop/.env") != before {
@@ -204,6 +248,53 @@ func TestTakeOutOfARepository(t *testing.T) {
 	}
 	if got := p.read("work/api/.env") + p.read("server/api/.env"); got != "-rw-r--r-- DB_PASSWORD=lab-only-7Qx\n-rw-r----- DB_PASSWORD=lab-only-8Rz\n" {
 		t.Errorf("the files:\n%s", got)
+	}
+}
+
+// gbk is 文件 in the encoding of older panels and editors, which is not valid UTF-8.
+const gbk = "\xce\xc4\xbc\xfe"
+
+// Two websites that hand out the same file have their settings in one file. Both get the rule, and the undo leaves the
+// file as it was to the last byte.
+func TestHideFromTwoWebsitesOfOneFile(t *testing.T) {
+	const settings = "a { # " + gbk + "\n  root shop\n}\n\nb {\n  root /srv/" + gbk + "\n}\nc {\n  root shop\n}"
+	for _, server := range []string{"nginx", "caddy"} {
+		p := newPlace(t, map[string]string{"shop/sites": settings, "bin/systemctl": "#!/bin/sh\n", "bin/caddy": "#!/bin/sh\n"})
+		var sites []map[string]any
+		for _, line := range []int{8, 1} {
+			s := site(map[string]any{"server": server, "exe": p.dir + "/bin/" + server, "config_path": p.dir + "/shop/sites", "line": line})
+			if server == "caddy" {
+				s["main_config_path"] = "/etc/caddy/Caddyfile"
+			}
+			sites = append(sites, s)
+		}
+		plan := secretPlan(t, secretFinding("secrets.on_website", map[string]any{"path": "/srv/shop/.env", "keys": []string{"DB_PASSWORD"}, "websites": sites}), appServer())
+		start := p.read("shop/sites")
+		for _, turn := range []string{"first", "second"} {
+			if out, err := p.sh(plan.Commands[0]); err != nil {
+				t.Fatalf("%s: %v: %s", server, err, out)
+			}
+			var with []string
+			for _, block := range strings.Split(p.read("shop/sites"), "\n}") {
+				if strings.Count(block, "Added by KYUU") > 0 && strings.Count(block, "root") == 1 {
+					with = append(with, strings.TrimSpace(block)[:1])
+				}
+			}
+			if got := strings.Join(with, " "); got != "- c" { // the first block has the mode of the file before it
+				t.Errorf("%s: %s time: the rule is in %q of\n%s", server, turn, got, p.read("shop/sites"))
+			}
+		}
+		if out, err := p.sh(plan.Undo[0]); err != nil || p.read("shop/sites") != start {
+			t.Errorf("%s: undo: %v: %s\n%s", server, err, out, p.read("shop/sites"))
+		}
+	}
+
+	// Each argument is worked out from the file as it was, so the last of two for one file would win.
+	p := newPlace(t, map[string]string{"shop/sites": settings})
+	file := p.dir + "/shop/sites"
+	out, err := p.script("hide-file.sh", "", "", p.dir+"/bin/nginx", "/etc/nginx.conf", "    location ~ /\\.env { return 404; }", "1:"+file, "8:"+file)
+	if err == nil || !strings.Contains(out, "Nothing was changed.") || p.read("shop/sites") != "-rw-r--r-- "+settings {
+		t.Errorf("one file in two arguments: %v: %s\n%s", err, out, p.read("shop/sites"))
 	}
 }
 

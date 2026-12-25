@@ -214,7 +214,7 @@ function random(s,   i, m, part) {
 '
 CRED_AWK_LIB="$AWK_RANDOM"'
 BEGIN {
-    NEX = split("id ids type uri url urls file path name names expiry expiresat expiresin expireson expires expiration scope scopes hint endpoint enabled count length region user username email version fingerprint kind mode prefix helper format command env var", EXS, " ")
+    NEX = split("id ids type uri url urls file path name names expiry expiresat expiresin expireson expires expiration scope scopes hint endpoint enabled count length region user username email version fingerprint kind mode prefix helper format command env var age ttl lifetime seconds minutes hours days limit timeout interval duration secure httponly samesite domain issuer audience algorithm header provider tokenizer users", EXS, " ")
     NIN = split("token secret passw apikey privatekey accesskey masterkey keydata credential passphrase authorization bearer cookie sessionkey", INS, " ")
     n = 0; stop = 0
 }
@@ -236,33 +236,61 @@ function jc(p, c) {
     if (p == "") return c
     return p "." c
 }
+function norm(k) { k = tolower(k); gsub(/[^a-z0-9]/, "", k); return k }
 function sens(k,   x, i) {
-    x = tolower(k); gsub(/[^a-z0-9]/, "", x)
+    x = norm(k)
     if (x == "") return 0
     for (i = 1; i <= NEX; i++) if (endsw(x, EXS[i])) return 0
     for (i = 1; i <= NIN; i++) if (index(x, INS[i]) > 0) return 1
     return (length(x) > 3 && endsw(x, "key") && !endsw(x, "publickey"))
 }
 function passname(k,   x) {
-    x = tolower(k); gsub(/[^a-z0-9]/, "", x)
+    x = norm(k)
     return endsw(x, "password") || endsw(x, "passwd") || endsw(x, "pass") || endsw(x, "pwd")
 }
-function cls(v,   lv, c1) {
+# The default of a variable is a value that stands in the file. own has the variables that have another one.
+function unwrap(v,   k, d) {
+    while (v ~ /^[$][{][A-Za-z_][A-Za-z0-9_]*:?-([^{}]+|[$][{][^{}]*[}])[}]$/) {
+        k = substr(v, 3); sub(/:?-.*/, "", k)
+        d = substr(v, index(v, "-") + 1); d = substr(d, 1, length(d) - 1)
+        if ((k in own) && own[k] != d) return "${" k "}"
+        v = d
+    }
+    return v
+}
+function nothing(v) {
+    return v == "" || tolower(v) ~ /^(null|none|nil|true|false|~|undefined)$/ || substr(v, 1, 1) == "<" || substr(v, 1, 9) == "[REDACTED" || v ~ /^([*]|\342\200\242)+$/
+}
+# What says where the value is. Passwords begin with "/" and "$", too.
+function refers(v,   two) {
+    two = substr(v, 1, 2)
+    if (two == "${" || two == "$(" || two == "{{" || two == "./" || two == "~/" || substr(v, 1, 11) == "os.environ/") return 1
+    if (two ~ /^[$][A-Za-z_]$/) return APP == "compose_file" || v ~ /^[$][A-Za-z_]+$/ || v ~ /^[$][A-Z_][A-Z0-9_]*([^A-Za-z0-9_]|$)/
+    if (substr(v, 1, 1) != "/" || random(v)) return 0
+    return v ~ /^\/[a-z_-]*([.][a-z0-9.]+)?\/?$/ || v ~ /^\/[^\/]+\/./ && v ~ /^[A-Za-z0-9._@:,(){} $~\/-]+$/
+}
+function cls(v,   lv, d) {
     lv = tolower(substr(v, 1, 7))
     if (lv == "bearer ") { v = substr(v, 8); sub(/^[ \t]+/, "", v) }
     else { lv = substr(lv, 1, 6); if (lv == "basic " || lv == "token ") { v = substr(v, 7); sub(/^[ \t]+/, "", v) } }
-    CV = v
-    lv = tolower(v)
-    if (v == "" || lv == "null" || lv == "none" || lv == "nil" || lv == "true" || lv == "false" || lv == "~" || lv == "undefined") return ""
-    c1 = substr(v, 1, 1)
-    if (c1 == "<" || substr(v, 1, 9) == "[REDACTED") return ""
-    if (substr(v, 1, 2) == "${" || substr(v, 1, 2) == "{{" || substr(v, 1, 11) == "os.environ/" || c1 == "/" || substr(v, 1, 2) == "./" || substr(v, 1, 2) == "~/") return "ref"
-    if (c1 == "$" && substr(v, 2, 1) ~ /^[A-Za-z_]$/) return "ref"
-    if (length(v) < 6 && !short) return ""
+    CV = d = unwrap(v)
+    if (refers(d)) return "ref"
+    if (nothing(d) || !short && length(d) < 6) return d == v ? "" : "ref"
     return "inline"
 }
-function vk(v) {
-    if (v ~ "^[A-Za-z][A-Za-z0-9+.-]*://[^/@:]*:[^/@]+@") return "uri_pw"
+# The password in an address, or in the words that open the connection to a database.
+function within(v,   s) {
+    if (match(v, "^[A-Za-z][A-Za-z0-9+.-]*://([$][{][^}]*[}]|[$][^/@:{]|[^/@:$])*:")) {
+        s = substr(v, RLENGTH + 1)
+        if (match(s, "^([$][{][^}]*[}]|[$][^/@{]|[^/@$])+@")) return substr(s, 1, RLENGTH - 1)
+    }
+    if (!match(tolower(v), /(^|[?&; \t])(password|passwd|pwd)=[^?&; \t]+/)) return ""
+    s = substr(v, RSTART, RLENGTH)
+    return substr(s, index(s, "=") + 1)
+}
+function vk(v,   s) {
+    s = unwrap(within(v))
+    if (!nothing(s) && !refers(s)) return "uri_pw"
     if (substr(v, 1, 10) == "-----BEGIN") return "pem"
     if (substr(v, 1, 3) == "sk-") return "sk"
     if (v ~ /^gh[pousr]_/ || substr(v, 1, 11) == "github_pat_") return "github"
@@ -277,7 +305,9 @@ function cand(p, k, raw, ln,   st, v, t) {
     if (index(raw, "\n") > 0) return
     short = APP && passname(k)
     st = cls(raw); v = CV
-    if (st == "" || APP && tolower(v) ~ /^(your[-_ ].*|.*[-_ ]here|x+|=+)$/) return
+    if (st == "" || st == "inline" && v ~ /^[0-9]+$/ && index(norm(k), "tokens")) return
+    if (APP && tolower(v) ~ /^(your[-_ ].*|.*[-_ ]here|x+|=+)$/) { if (v == raw) return; st = "ref" }
+    if (short && (tolower(v) ~ /^(yes|no|on|off)$/ || v ~ /^[01]$/ && norm(k) ~ /allow|random|require|enable|disable/)) return
     if (!short && !sens(k)) {
         if (st != "inline") return
         t = vk(v)
@@ -343,10 +373,22 @@ function emitval(   leaf, p, k) {
 }
 END { if (pend && !stop) emitval() }
 '
-# APP is set for .env and Compose files, which have more: "export KEY=value", quoted list items, passwords on command
-# lines, and passwords so short that a digest would give them away. They come without one.
+# APP is the class of an .env or Compose file, which has more: "export KEY=value", quoted list items, passwords on command
+# lines, and passwords so short that a digest would give them away. They come without one. CRED_ENV is the .env file
+# whose variables count in a Compose file.
 CRED_AWK_KV='
-BEGIN { sp = 0; sect = "" }
+BEGIN {
+    sp = 0; sect = ""; CENV = ENVIRON["CRED_ENV"]
+    if (CENV != "") while ((getline line < CENV) > 0 && (size += length(line)) < 1048576) {
+        sub(/\r$/, "", line); sub(/^[ \t]*(export[ \t]+)?/, "", line)
+        if (!match(line, /^[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*/)) continue
+        k = substr(line, 1, RLENGTH); sub(/[ \t]*=.*/, "", k); v = substr(line, RLENGTH + 1)
+        q = substr(v, 1, 1)
+        if ((q == "\"" || q == SQ) && (j = index(substr(v, 2), q))) v = substr(v, 2, j - 1)
+        else { sub(/^#.*|[ \t]+#.*/, "", v); sub(/[ \t]+$/, "", v) }
+        if (v == "") delete own[k]; else own[k] = v
+    }
+}
 function kp(k,   i, p) { p = sect; for (i = 1; i <= sp; i++) p = jc(p, skey[i]); return substr(jc(p, k), 1, MAXK) }
 # Reports the passwords that a command line gives to the client of a database, or to Redis. The words can be on lines of
 # their own. Returns whether there was one.
@@ -556,7 +598,9 @@ cred_file() {
             if [ ! -r "$1" ] || { [ "${_cf_g%%|*}" != "git" ] && ! app_shared "$_cf_m" "$_cf_d"; }; then
                 printf 'closed|%s\n' "$2"
             else
-                head -c "$CRED_MAX" "$1" 2>/dev/null | awk -v APP=1 -v MAXE=64 -v MAXK=160 -v SQ="'" "$CRED_AWK_LIB$CRED_AWK_KV" 2>/dev/null | cred_entries "$2"
+                _cf_e="${1%/*}/.env"
+                if [ "$3" != compose_file ] || [ ! -f "$_cf_e" ] || [ ! -r "$_cf_e" ]; then _cf_e=""; fi
+                head -c "$CRED_MAX" "$1" 2>/dev/null | CRED_ENV="$_cf_e" awk -v APP="$3" -v MAXE=64 -v MAXK=160 -v SQ="'" "$CRED_AWK_LIB$CRED_AWK_KV" 2>/dev/null | cred_entries "$2"
                 if grep -q 'env_file' "$1" && grep -Eq "[[:space:]\"'/]\.env[\"']?[[:space:]]*(#.*)?\$" "$1"; then printf 'env_file|%s\n' "$2"; fi
             fi ;;
         gitcred) head -c "$CRED_MAX" "$1" 2>/dev/null | awk -v MAXE=64 -v MAXK=160 "$CRED_AWK_LIB$CRED_AWK_GIT" 2>/dev/null | cred_entries "$2" ;;

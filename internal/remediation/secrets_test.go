@@ -299,10 +299,10 @@ func TestHideFromWebsite(t *testing.T) {
 	}{
 		"nginx": {
 			file: "/var/www/shop/.env", variant: "nginx",
-			// By file and line: the command counts the lines it adds.
+			// All lines of a file are in one argument: the command changes each file once, and counts the lines it adds.
 			sites: []map[string]any{site(map[string]any{"line": 12}), site(map[string]any{"line": 3}), site(map[string]any{"line": 3}), site(map[string]any{"config_path": "/etc/nginx/a.conf", "line": 7})},
-			want:  []string{" kyuu '' '' '/usr/sbin/nginx' '/etc/nginx/nginx.conf' " + rule, "' '7:/etc/nginx/a.conf' '3:/etc/nginx/sites-enabled/shop' '12:/etc/nginx/sites-enabled/shop'"},
-			undo:  []string{" kyuu '' '' '/usr/sbin/nginx' '/etc/nginx/nginx.conf' " + rule, "' '7:/etc/nginx/a.conf'"},
+			want:  []string{" kyuu '' '' '/usr/sbin/nginx' '/etc/nginx/nginx.conf' " + rule, "' '7:/etc/nginx/a.conf' '3,12:/etc/nginx/sites-enabled/shop'"},
+			undo:  []string{" kyuu '' '' '/usr/sbin/nginx' '/etc/nginx/nginx.conf' " + rule, "' '7:/etc/nginx/a.conf' '3,12:/etc/nginx/sites-enabled/shop'"},
 		},
 		"Compose file": {
 			file: "/var/www/shop/docker-compose.yml", variant: "nginx", sites: []map[string]any{site(map[string]any{"url": "https://shop.example.com/docker-compose.yml"})},

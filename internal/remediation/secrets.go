@@ -484,10 +484,18 @@ func (h *Host) hideBelow(plan *core.RemediationPlan, site map[string]any, rule s
 		plan.Variant, engine = plan.Variant+"_container", stringFromEvidence(site, "engine")
 	}
 	args := []string{engine, box, stringFromEvidence(site, "exe"), stringFromEvidence(site, "main_config_path"), "    " + strings.TrimSpace(rule)}
-	// The script counts the lines that it has added further up in a file.
 	slices.SortFunc(lines, func(a, b siteLine) int { return cmp.Or(strings.Compare(a.file, b.file), a.line-b.line) })
+	var files []string
+	numbers := map[string]string{}
 	for _, l := range slices.Compact(lines) {
-		args = append(args, fmt.Sprintf("%d:%s", l.line, l.file))
+		if before, ok := numbers[l.file]; ok {
+			numbers[l.file] = fmt.Sprintf("%s,%d", before, l.line)
+		} else {
+			files, numbers[l.file] = append(files, l.file), fmt.Sprint(l.line)
+		}
+	}
+	for _, file := range files {
+		args = append(args, numbers[file]+":"+file)
 	}
 	h.apply(plan, []step{script(hideFile, args...)}, []step{script(hideFileUndo, args...)})
 }
