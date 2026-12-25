@@ -333,7 +333,7 @@ var Services = []Service{
 	{Slug: "alist", Display: "AList", Kind: ServiceApp, Ports: []int{5244, 5245}},
 	{Slug: "openlist", Display: "OpenList", Kind: ServiceApp, Ports: []int{5244, 5245}},
 	{Slug: "uptime-kuma", Display: "Uptime Kuma", Kind: ServiceApp, Ports: []int{3001}, Runtime: "node"},
-	{Slug: "adguardhome", Display: "AdGuard Home", Kind: ServiceApp, Ports: []int{53, 3000}, UDP: []int{53}},
+	{Slug: "adguardhome", Display: "AdGuard Home", Kind: ServiceApp, Ports: []int{53, 853, 3000}, UDP: []int{53, 853}},
 	{Slug: "pihole", Display: "Pi-hole", Kind: ServiceApp, Ports: []int{53, 80}, UDP: []int{53}, Names: words("pihole-ftl")},
 	{Slug: "rpcbind", Display: "rpcbind", Kind: ServiceApp, Login: LoginNone, Ports: []int{111}, UDP: []int{111}},
 
@@ -444,8 +444,8 @@ func serviceOfProgram(l Listener, runtime string) (Service, bool) {
 
 // commonPorts are the ports in the list that too many other programs use for a guess.
 var commonPorts = []int{
-	53, 80, 81, 443, 1234, 2017, 2053, 2095, 2222, 2345, 3000, 3001, 3100, 4000, 4040, 4442, 4443, 4444, 5000, 5001, 5050,
-	5555, 5700, 6000, 6001, 6767, 7000, 7001, 7500, 7800, 7860, 7878, 7890, 7891, 7893, 7897, 7900, 8000, 8001, 8080, 8081,
+	53, 80, 81, 443, 853, 1234, 2017, 2053, 2095, 2222, 2345, 3000, 3001, 3100, 4000, 4040, 4442, 4443, 4444, 5000, 5001,
+	5050, 5555, 5700, 6000, 6001, 6767, 7000, 7001, 7500, 7800, 7860, 7878, 7890, 7891, 7893, 7897, 7900, 8000, 8001, 8080, 8081,
 	8082, 8083, 8088, 8090, 8111, 8123, 8200, 8201, 8333, 8443, 8787, 8880, 8888, 8989, 9000, 9001, 9003, 9004, 9005, 9009,
 	9090, 9091, 9093, 9094, 9097, 9117, 9120, 9180, 9600, 9696, 9876, 9997, 10000, 10001, 10080, 12345, 18080, 18888, 20000,
 	50000, 54321,

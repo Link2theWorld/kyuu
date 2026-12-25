@@ -330,6 +330,8 @@ type ContainerRuntimeEntry struct {
 	Programs []Program
 	// Mounts are the files and directories of the host the container has.
 	Mounts []ContainerMount
+	// Clients holds the addresses connected to each TCP port the container listens on.
+	Clients map[int][]string
 	// KnownValues names the variables that hold a password that images, guides and sample files use.
 	KnownValues []string
 }

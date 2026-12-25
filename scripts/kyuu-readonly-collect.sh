@@ -1524,6 +1524,7 @@ emit_containers() {
             # The user the main process runs as now: many images start as root and drop the privilege.
             printf 'uid %s %s\n' "$ct_id" "$(awk '$1 == "Uid:" { print $2 }' "/proc/${ct_pid}/status" 2>/dev/null || true)"
             if [ "$ct_rights" = "more" ]; then emit_container_uses "$ct_id" "$ct_pid"; fi
+            emit_container_clients "$ct_id" "$ct_pid"
             if [ "$ct_engine" = "podman" ]; then emit_container_service "$ct_id"; fi
             case "$ct_image" in *litellm*) emit_litellm_key "$ct_id" "$ct_pid" "$ct_args" ;; esac
         done || true
@@ -1612,6 +1613,25 @@ emit_container_uses() {
         }' "/proc/$2/net/dev" 2>/dev/null || true
     fi
     return 0
+}
+
+# emit_container_clients ID PID: the ports on which a container listens, each with the addresses that are connected to it.
+# The kernel passes the visitors of a published port on to the container, so the connections of the host do not show them.
+emit_container_clients() {
+    [ "$(readlink "/proc/$2/ns/net" 2>/dev/null || true)" != "$(readlink /proc/1/ns/net 2>/dev/null || true)" ] || return 0
+    cat "/proc/$2/net/tcp" "/proc/$2/net/tcp6" 2>/dev/null | awk -v id="$1" '
+        function byte(h) { return index(hex, substr(h, 1, 1)) * 16 + index(hex, substr(h, 2, 1)) - 17 }
+        # The kernel prints words of four bytes, back to front.
+        function address(h,   i, out) {
+            if (length(h) == 8) return byte(substr(h, 7)) "." byte(substr(h, 5)) "." byte(substr(h, 3)) "." byte(h)
+            for (i = 1; i < 32; i += 8) out = out (i > 1 ? ":" : "") substr(h, i + 6, 2) substr(h, i + 4, 2) ":" substr(h, i + 2, 2) substr(h, i, 2)
+            return out
+        }
+        BEGIN { hex = "0123456789ABCDEF" }
+        split($2, here, ":") != 2 || split($3, peer, ":") != 2 { next }
+        $4 == "0A" && !(here[2] in listens) { listens[here[2]] = 1; port[++n] = here[2] }
+        $4 == "01" && !seen[here[2], peer[1]]++ && ++count[here[2]] <= 100 { clients[here[2]] = clients[here[2]] " " address(peer[1]) }
+        END { for (i = 1; i <= n; i++) print "clients " id " " byte(port[i]) * 256 + byte(substr(port[i], 3)) clients[port[i]] }' || true
 }
 
 # emit_container_service ID: the service that makes a container of Podman, and its file.

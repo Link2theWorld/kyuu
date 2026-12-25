@@ -78,7 +78,7 @@ pubkeyauthentication yes
 	}
 }
 
-// ufw closes a port that one of its rules opened, on every init system.
+// ufw closes a port that one of its rules opened, on every init system. An old collector does not tell who uses the port.
 func TestAnOldCollectorIsEnoughToCloseAPortWithUFW(t *testing.T) {
 	active := strings.Replace(v071, "Status: inactive\n", `Status: active
 Logging: on (low)
@@ -92,7 +92,7 @@ To                         Action      From
 `, 1)
 	for _, plan := range plansFor(t, active) {
 		if plan.TemplateID == remediation.TemplateZT02ClosePort {
-			if len(plan.Commands) != 1 || !strings.Contains(plan.Commands[0], "ufw delete allow 6379/tcp") || noteCodes(plan) != "" {
+			if len(plan.Commands) != 1 || !strings.Contains(plan.Commands[0], "ufw delete allow 6379/tcp") || noteCodes(plan) != "users_cut_off" {
 				t.Errorf("plan = %+v, want the commands of ufw", plan)
 			}
 			return

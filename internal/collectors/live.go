@@ -151,14 +151,23 @@ type NetworkInfo struct {
 	Address string
 	// NAT are the private addresses of the host that the internet reaches under public ones.
 	NAT []string
-	// Clients maps a local TCP port to the connections from other addresses.
-	Clients map[int][]ClientConn
+	// Clients maps a local TCP port to the connections from other addresses. ClientsRead is false where the host could
+	// not list them.
+	Clients     map[int][]ClientConn
+	ClientsRead bool
 }
 
 // ClientConn is an established connection from another address.
 type ClientConn struct {
-	Local string // address of this host the client uses
+	Local string // address of this host the client uses, or "" for a port that a container answers
 	Peer  string
+}
+
+// has reports whether an address is one of the host itself.
+func (n NetworkInfo) has(a netip.Addr) bool {
+	return a.IsLoopback() || slices.ContainsFunc(n.Interfaces, func(i hostfw.Interface) bool {
+		return slices.ContainsFunc(i.Prefixes, func(p netip.Prefix) bool { return p.Addr() == a })
+	})
 }
 
 // SSHDSettings are the settings sshd applies.
@@ -311,8 +320,12 @@ func parseNetwork(content string) NetworkInfo {
 	current := ""
 	for _, line := range strings.Split(content, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+		// A connection over IPv6 begins and ends with a bracket as well.
+		if strings.HasPrefix(trimmed, "[") && strings.Index(trimmed, "]") == len(trimmed)-1 {
 			current = strings.Trim(trimmed, "[]")
+			if blocks[current] == nil {
+				blocks[current] = []string{}
+			}
 			continue
 		}
 		blocks[current] = append(blocks[current], line)
@@ -327,13 +340,9 @@ func parseNetwork(content string) NetworkInfo {
 			n.Login = a.Unmap().String()
 		}
 	}
-	own := map[netip.Addr]bool{}
-	for _, i := range n.Interfaces {
-		for _, p := range i.Prefixes {
-			own[p.Addr()] = true
-		}
-	}
-	for _, line := range blocks["established"] {
+	established, read := blocks["established"]
+	n.ClientsRead = read
+	for _, line := range established {
 		f := strings.Fields(line)
 		if len(f) != 2 {
 			continue
@@ -343,8 +352,7 @@ func parseNetwork(content string) NetworkInfo {
 		if !ok || err != nil {
 			continue
 		}
-		peer = peer.Unmap()
-		if peer.IsLoopback() || own[peer] {
+		if peer = peer.Unmap(); n.has(peer) {
 			continue
 		}
 		local = strings.TrimPrefix(local, "::ffff:")
@@ -465,6 +473,7 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 		programs []Program
 		litellm  string // whether the settings file of LiteLLM has a master key
 		service  string // the unit that makes the container, and its file
+		clients  map[int][]string
 		uid      int
 	}
 	type unset struct{ file, service, name, setting string }
@@ -489,7 +498,7 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 			if _, dup := byID[d.ID]; dup {
 				continue // docker is podman's compatibility command
 			}
-			byID[d.ID] = &record{doc: d.dockerContainerDoc, engine: d.Engine, uid: -1}
+			byID[d.ID] = &record{doc: d.dockerContainerDoc, engine: d.Engine, clients: map[int][]string{}, uid: -1}
 			order = append(order, d.ID)
 		case strings.HasPrefix(line, "compose|"):
 			parts := strings.SplitN(line, "|", 5)
@@ -528,6 +537,11 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 				rec.flags = appendUniqueString(rec.flags, val)
 			case "uses":
 				rec.uses = append(rec.uses, val)
+			case "clients":
+				port, peers, _ := strings.Cut(val, " ")
+				if n, err := strconv.Atoi(port); err == nil {
+					rec.clients[n] = strings.Fields(peers)
+				}
 			case "litellm":
 				rec.litellm = val
 			case "service":
@@ -562,7 +576,7 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 		c.ComposeFiles = strings.FieldsFunc(labels[id]["com.docker.compose.project.config_files"], comma)
 		c.EnvFiles = strings.FieldsFunc(labels[id]["com.docker.compose.project.environment_file"], comma)
 		c.ServiceUnit, c.ServiceFile, _ = strings.Cut(rec.service, " ")
-		c.Uses = rec.uses
+		c.Uses, c.Clients = rec.uses, rec.clients
 		if c.AIConfig != nil && rec.litellm != "" {
 			key := rec.litellm
 			switch key {
@@ -699,6 +713,7 @@ func linkLiveSockets(sockets []SocketEntry, live *liveSections) []SocketEntry {
 		for _, task := range live.Containers {
 			if strings.HasPrefix(task.Name, svc.Name+".") {
 				c = task
+				c.Clients = nil // the swarm puts addresses of its own in place of theirs
 			}
 		}
 		for _, p := range svc.Ports {
@@ -746,11 +761,7 @@ func linkLiveSockets(sockets []SocketEntry, live *liveSections) []SocketEntry {
 				}
 			}
 		}
-		for _, c := range live.Network.Clients[s.Port] {
-			if s.Proto == "tcp" && (IsWildcardBind(s.BindAddress) || s.BindAddress == c.Local) {
-				s.Clients = append(s.Clients, c)
-			}
-		}
+		s.Clients, s.ClientsRead = live.clientsOf(*s, to.container)
 		s.BehindNAT = slices.Contains(live.Network.NAT, s.BindAddress)
 		if s.Container == "" && !s.HasAuthInfo {
 			for _, r := range live.Services.Redis {
@@ -766,6 +777,7 @@ func linkLiveSockets(sockets []SocketEntry, live *liveSections) []SocketEntry {
 		}
 		s := SocketEntry{Proto: t.Proto, BindAddress: t.HostIP, Port: t.HostPort, Published: true, ContainerPort: t.ContainerPort, BehindNAT: slices.Contains(live.Network.NAT, t.HostIP)}
 		attachContainer(&s, t.container)
+		s.Clients, s.ClientsRead = live.clientsOf(s, t.container)
 		sockets = append(sockets, s)
 	}
 	for _, s := range sockets {
@@ -774,6 +786,29 @@ func linkLiveSockets(sockets []SocketEntry, live *liveSections) []SocketEntry {
 		}
 	}
 	return sockets
+}
+
+// clientsOf returns who is connected to a socket, and whether the audit could see that. The kernel passes the visitors of
+// a published port on to the container behind it.
+func (l *liveSections) clientsOf(s SocketEntry, behind ContainerRuntimeEntry) (clients []ClientConn, read bool) {
+	if s.Proto != "tcp" {
+		return nil, false
+	}
+	for _, c := range l.Network.Clients[s.Port] {
+		if IsWildcardBind(s.BindAddress) || s.BindAddress == c.Local {
+			clients = append(clients, c)
+		}
+	}
+	if !s.Published {
+		return clients, l.Network.ClientsRead
+	}
+	inside, read := behind.Clients[s.ContainerPort]
+	for _, a := range inside {
+		if peer, err := netip.ParseAddr(a); err == nil && !l.Network.has(peer.Unmap()) {
+			clients = append(clients, ClientConn{Peer: peer.Unmap().String()})
+		}
+	}
+	return clients, read
 }
 
 // containersUnread reports whether a container engine could not be asked for its containers.

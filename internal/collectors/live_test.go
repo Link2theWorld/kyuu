@@ -437,6 +437,73 @@ swarm db mysql:8 *:3307->3306/tcp
 	}
 }
 
+// Who uses a port is told by the connections of the host, or by those of the container that the kernel passes them on to.
+// Where neither shows it, the audit says so: over UDP, in a swarm, and with a collector that did not look.
+func TestClientsOfPorts(t *testing.T) {
+	facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "web-01"}, `===KYUU_META===
+host=web-01
+collector=3
+===KYUU_SECTION:listening_sockets===
+Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+tcp   LISTEN 0      4096         0.0.0.0:6379      0.0.0.0:*     users:(("docker-proxy",pid=65,fd=4))
+tcp   LISTEN 0      4096         0.0.0.0:3306      0.0.0.0:*     users:(("docker-proxy",pid=66,fd=4))
+tcp   LISTEN 0      4096               *:9000            *:*     users:(("dockerd",pid=67,fd=42))
+tcp   LISTEN 0      4096               *:5432            *:*     users:(("postgres",pid=68,fd=4))
+tcp   LISTEN 0      4096         0.0.0.0:9200      0.0.0.0:*     users:(("java",pid=69,fd=4))
+udp   UNCONN 0      0            0.0.0.0:53        0.0.0.0:*     users:(("AdGuardHome",pid=70,fd=4))
+===KYUU_SECTION:network===
+[ip -o addr show]
+2: eth0    inet 203.0.113.10/24 brd 203.0.113.255 scope global eth0
+3: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0
+[established]
+203.0.113.10:5432 198.51.100.7
+[2001:db8::10]:6379 [2001:db8::9]
+===KYUU_SECTION:containers===
+engine=docker running=1
+swarm files minio/minio *:9000->9000/tcp
+{"Engine":"docker","Id":"a1","Name":"/cache","Config":{"Image":"redis:7"},"HostConfig":{"NetworkMode":"bridge"},"Mounts":[],"NetworkSettings":{"Ports":{"6379/tcp":[{"HostIp":"0.0.0.0","HostPort":"6379"}]}}}
+{"Engine":"docker","Id":"a2","Name":"/db","Config":{"Image":"mysql:8"},"HostConfig":{"NetworkMode":"bridge"},"Mounts":[],"NetworkSettings":{"Ports":{"3306/tcp":[{"HostIp":"0.0.0.0","HostPort":"3306"}]}}}
+{"Engine":"docker","Id":"a3","Name":"/files.1.kvvxd31hqx41d9v7kq0fbfp1v","Config":{"Image":"minio/minio"},"HostConfig":{"NetworkMode":"default"},"Mounts":[],"NetworkSettings":{"Ports":{"9000/tcp":null}}}
+{"Engine":"docker","Id":"a4","Name":"/mongo","Config":{"Image":"mongo:7"},"HostConfig":{"NetworkMode":"bridge"},"Mounts":[],"NetworkSettings":{"Ports":{"27017/tcp":[{"HostIp":"0.0.0.0","HostPort":"27018"}]}}}
+clients a1 6379 198.51.100.9 172.17.0.1 172.17.0.3 0000:0000:0000:0000:0000:FFFF:C633:640B
+clients a3 9000 10.0.0.2
+clients a4 27017
+===KYUU_END===
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[any]string{}
+	for _, s := range factsOf(facts, collectors.FactHostSocket) {
+		clients, _ := s["clients"].([]string)
+		got[s["port"]] = fmt.Sprint(s["clients_read"], " ", strings.Join(clients, ", "))
+	}
+	want := map[any]string{
+		6379:  "true 2001:db8::9 via 2001:db8::10, 198.51.100.9, 172.17.0.3, 198.51.100.11",
+		3306:  "<nil> ", // the container did not say
+		9000:  "<nil> ", // the swarm puts an address of its own in place of the visitor
+		27018: "true ",
+		5432:  "true 198.51.100.7 via 203.0.113.10",
+		9200:  "true ",
+		53:    "<nil> ",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got\n%v\nwant\n%v", got, want)
+	}
+
+	// A host without ss tells nothing about connections.
+	facts, err = collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "web-01"}, "===KYUU_META===\nhost=web-01\ncollector=3\n===KYUU_SECTION:listening_sockets===\n"+
+		"Proto Recv-Q Send-Q Local Address Foreign Address State PID/Program name\ntcp 0 0 0.0.0.0:6379 0.0.0.0:* LISTEN 70/redis-server\n===KYUU_SECTION:network===\n===KYUU_END===\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range factsOf(facts, collectors.FactHostSocket) {
+		if s["clients_read"] != nil {
+			t.Errorf("without ss: %v", s)
+		}
+	}
+}
+
 // A port that a container engine holds for a container nobody could list is named. Podman shows the containers of a user
 // to that user alone.
 func TestPortsOfUnseenContainers(t *testing.T) {

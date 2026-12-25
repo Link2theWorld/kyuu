@@ -925,6 +925,8 @@ type SocketEntry struct {
 	Container  string // container the port belongs to
 	Published  bool   // the container engine forwards the port to the container
 	Clients    []ClientConn
+	// ClientsRead is true when the audit saw who is connected, nobody included.
+	ClientsRead bool
 	// ServiceGuess is true when only the number of the port speaks for Service.
 	ServiceGuess bool
 	// ContainerPort is the port inside the container when the port is published.

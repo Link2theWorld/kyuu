@@ -18,7 +18,7 @@ func redisFinding() core.Finding {
 }
 
 func socketFact(port int, data map[string]any) core.Fact {
-	d := map[string]any{"proto": "tcp", "bind_address": "0.0.0.0", "port": port, "process": "redis-server", "firewall_allowed": true}
+	d := map[string]any{"proto": "tcp", "bind_address": "0.0.0.0", "port": port, "process": "redis-server", "firewall_allowed": true, "clients_read": true}
 	for k, v := range data {
 		d[k] = v
 	}
@@ -207,6 +207,76 @@ func TestClosePortNotes(t *testing.T) {
 			plan := remediation.AttachRemediations(nil, []core.Finding{f}, tc.facts)[0].Remediation
 			if len(plan.Commands) != 0 || noteCodes(plan) != tc.code {
 				t.Errorf("plan = %+v, want no commands and %s", plan, tc.code)
+			}
+		})
+	}
+}
+
+// Whoever uses the port now is named before the commands. Where the audit could not see that, the plan says it.
+func TestClosePortCutsOff(t *testing.T) {
+	unseen := map[string]any{"published": true, "container": "cache", "clients_read": nil}
+	udp := map[string]any{"proto": "udp", "clients_read": nil}
+	for name, tc := range map[string]struct {
+		ports   []string
+		sockets []core.Fact
+		change  func(f *core.Finding)
+		notes   string
+		args    map[string]string // of the first note
+	}{
+		"nobody connected": {ports: []string{"6379/tcp"}, sockets: []core.Fact{socketFact(6379, nil)}},
+		"visitor of a container": {
+			ports:   []string{"6379/tcp"},
+			sockets: []core.Fact{socketFact(6379, map[string]any{"published": true, "container": "cache", "clients": []string{"198.51.100.9", "172.17.0.3"}})},
+			notes:   "clients_cut_off", args: map[string]string{"clients": "198.51.100.9", "port": "6379"},
+		},
+		"container whose connections were not read": {
+			ports: []string{"6379/tcp"}, sockets: []core.Fact{socketFact(6379, unseen)},
+			notes: "users_cut_off", args: map[string]string{"port": "6379"},
+		},
+		"over UDP": {
+			ports: []string{"11211/tcp", "11211/udp"}, sockets: []core.Fact{socketFact(11211, map[string]any{"clients": []string{"198.51.100.9 via 203.0.113.10"}}), socketFact(11211, udp)},
+			notes: "clients_cut_off,users_cut_off", args: map[string]string{"clients": "198.51.100.9", "port": "11211"},
+		},
+		"one port of two": {
+			ports: []string{"9000/tcp", "9001/tcp"}, sockets: []core.Fact{socketFact(9000, nil), socketFact(9001, unseen)},
+			notes: "users_cut_off", args: map[string]string{"port": "9001"},
+		},
+		"page of a panel": {
+			ports: []string{"9443/tcp"}, sockets: []core.Fact{socketFact(9443, unseen)},
+			change: func(f *core.Finding) { f.Evidence["service"] = "portainer" },
+			notes:  "users_cut_off,only_over_ssh,local_address", args: map[string]string{"port": "9443"},
+		},
+		"DNS for devices elsewhere": {
+			ports: []string{"53/tcp", "53/udp", "3000/tcp"}, sockets: []core.Fact{socketFact(53, nil), socketFact(53, udp), socketFact(3000, nil)},
+			change: func(f *core.Finding) { f.Evidence["service"] = "adguardhome" },
+			notes:  "dns_cut_off",
+		},
+		"DNS over TLS": {
+			ports: []string{"853/tcp"}, sockets: []core.Fact{socketFact(853, nil)},
+			change: func(f *core.Finding) { f.Evidence["service"] = "adguardhome" },
+			notes:  "dns_cut_off",
+		},
+		"open to private networks only": {
+			ports: []string{"6379/tcp"}, sockets: []core.Fact{socketFact(6379, unseen)},
+			change: func(f *core.Finding) { f.Reachability.Level = core.ReachInternalOnly },
+			notes:  "host_only", args: map[string]string{"name": "Redis"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := redisFinding()
+			f.Evidence["ports"] = tc.ports
+			if tc.change != nil {
+				tc.change(&f)
+			}
+			facts := sshHost("ubuntu", "ufw", []string{"ufw allow OpenSSH"}, append(tc.sockets, networkFact("eth0 203.0.113.10/24", "docker0 172.17.0.1/16"))...)
+			plan := remediation.AttachRemediations(nil, []core.Finding{f}, facts)[0].Remediation
+			if noteCodes(plan) != tc.notes || len(plan.Commands) != 1 {
+				t.Fatalf("before = %+v, want %s", plan.Before, tc.notes)
+			}
+			for k, want := range tc.args {
+				if got := plan.Before[0].Args[k]; got != want {
+					t.Errorf("%s = %q, want %q", k, got, want)
+				}
 			}
 		})
 	}

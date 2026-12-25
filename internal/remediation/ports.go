@@ -88,6 +88,15 @@ func renderClosePort(h *Host, f core.Finding, params map[string]string) core.Rem
 	if cut := h.cutOff(ports, keep); len(cut) > 0 {
 		plan.Before = append(plan.Before, note("clients_cut_off", "clients", strings.Join(cut, ", "), "port", at))
 	}
+	switch unseen := h.withoutClients(ports); {
+	case slices.ContainsFunc(ports, func(p hostPort) bool { return p.port == 53 || p.port == 853 }):
+		plan.Before = append(plan.Before, note("dns_cut_off"))
+	case len(unseen) == 0:
+	case keep.hostOnly:
+		plan.Before = append(plan.Before, note("host_only", "name", sanitizeParam(f.Asset.Name)))
+	default:
+		plan.Before = append(plan.Before, note("users_cut_off", "port", strings.Join(unseen, ", ")))
+	}
 	options, here := forward(tcp, h.answersAt)
 	if svc.Shell {
 		plan.Before = append(plan.Before, note("only_over_ssh", "command", h.sshCommand(options...)), note("local_address", "address", here))
@@ -168,6 +177,19 @@ func (h *Host) clientsOf(ports []hostPort) []HostClient {
 	for _, p := range ports {
 		for _, s := range h.Listening(p.proto, p.port) {
 			out = append(out, s.Clients...)
+		}
+	}
+	return out
+}
+
+// withoutClients returns the ports for which the audit could not see who uses them.
+func (h *Host) withoutClients(ports []hostPort) []string {
+	var out []string
+	for _, p := range ports {
+		sockets, at := h.Listening(p.proto, p.port), strconv.Itoa(p.port)
+		seen := len(sockets) > 0 && !slices.ContainsFunc(sockets, func(s HostSocket) bool { return !s.ClientsRead })
+		if !seen && !slices.Contains(out, at) {
+			out = append(out, at)
 		}
 	}
 	return out

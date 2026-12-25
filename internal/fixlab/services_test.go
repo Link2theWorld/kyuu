@@ -2,7 +2,18 @@
 
 package fixlab
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
+)
+
+// A question for the address of www.example.com, and the answer 192.0.2.1.
+const (
+	dnsQuestion = `\1\2\1\0\0\1\0\0\0\0\0\0\3www\7example\3com\0\0\1\0\1`
+	dnsAnswer   = `od -An -tx1 | tr -d " \n" | grep -q c0000201`
+)
 
 var (
 	onePanel   = service{port: 23456, rule: "zt02.public_management_panel", ask: web("http", 23456, "/", "1Panel"), panel: true}
@@ -11,7 +22,10 @@ var (
 	dockerAPI  = service{port: 2375, rule: "zt02.public_management_panel", ask: web("http", 2375, "/version", "ApiVersion")}
 	proxyPage  = service{port: 81, rule: "zt02.public_management_panel", ask: web("http", 81, "/", "Nginx Proxy Manager")}
 	minio      = service{port: 9001, rule: "zt02.public_management_panel", ask: web("http", 9001, "/", "MinIO Console")}
-	memcached  = service{port: 11211, rule: "zt02.public_database",
+	adGuard    = service{port: 53, rule: "zt02.public_management_panel", also: []int{3000},
+		ask: `timeout 5 bash -c 'exec 3<> "/dev/tcp/$0/53"; printf "\0\41` + dnsQuestion + `" >&3; head -c 51 <&3 | ` + dnsAnswer + `' "$HOST"`,
+		udp: `timeout 5 bash -c 'exec 3<> "/dev/udp/$0/53"; printf "` + dnsQuestion + `" >&3; head -c 49 <&3 | ` + dnsAnswer + `' "$HOST"`}
+	memcached = service{port: 11211, rule: "zt02.public_database",
 		ask: `timeout 5 bash -c 'exec 3<> "/dev/tcp/$0/11211"; printf "stats\r\nquit\r\n" >&3; grep -aq "STAT version" <&3' "$HOST"`,
 		udp: `timeout 5 bash -c 'exec 3<> "/dev/udp/$0/11211"; printf "\0\1\0\0\0\1\0\0stats\r\n" >&3; head -c 200 <&3 | grep -aq "STAT version"' "$HOST"`}
 )
@@ -28,6 +42,7 @@ func init() {
 	port(setup{name: "minio-docker", about: "MinIO in Docker (stand-in), its storage port stays open", variant: "nft", works: staysOpen(9000, "a picture")}, minio, minioContainer)
 	port(setup{name: "nginx-proxy-manager-docker", about: "Nginx Proxy Manager in Docker (stand-in), its sites stay open", variant: "nft", private: true, works: staysOpen(80, "a site")},
 		proxyPage, proxyManagerContainer)
+	port(setup{name: "adguardhome-docker", about: "AdGuard Home in Docker, no firewall", variant: "nft", private: true, before: warnsAboutDNS}, adGuard, adGuardContainer)
 	port(setup{name: "memcached-open", about: "Memcached package over TCP and UDP, no firewall", variant: "nft", private: true}, memcached, memcachedPackage)
 	port(setup{name: "memcached-ufw", about: "Memcached package over TCP and UDP, ufw allow 11211", skip: noUFW, variant: "ufw", private: true},
 		memcached, memcachedPackage, ufw("allow OpenSSH", "allow 11211"))
@@ -141,6 +156,30 @@ func minioContainer(h *host) {
 
 func proxyManagerContainer(h *host) {
 	pages(h, "proxy", "jc21/nginx-proxy-manager:2", 80, "a site", 81, "Nginx Proxy Manager")
+}
+
+// adGuardContainer runs AdGuard Home the way its manual says. It answers for one name itself, as the servers have no
+// internet.
+func adGuardContainer(h *host) {
+	const image = "adguard/adguardhome:v1.0.3"
+	h.root("systemctl enable -q --now docker")
+	h.load("docker", image)
+	h.root(`
+		install -d /srv/adguard/conf /srv/adguard/work && cat > /srv/adguard/conf/AdGuardHome.yaml <<'END'
+http: {address: "0.0.0.0:3000"}
+dns: {bind_hosts: [0.0.0.0], port: 53, upstream_dns: [192.0.2.53], bootstrap_dns: [192.0.2.53]}
+filtering: {rewrites: [{domain: www.example.com, answer: 192.0.2.1, enabled: true}]}
+schema_version: 28
+END
+		docker run -d --name adguardhome --restart unless-stopped -v /srv/adguard/work:/opt/adguardhome/work -v /srv/adguard/conf:/opt/adguardhome/conf \
+			-p 53:53/tcp -p 53:53/udp -p 853:853/tcp -p 853:853/udp -p 3000:3000/tcp ` + image)
+}
+
+// warnsAboutDNS checks that the plan says what happens to the devices that ask this server for names.
+func warnsAboutDNS(h *host, plan core.RemediationPlan) {
+	if !slices.ContainsFunc(plan.Before, func(n core.PlanNote) bool { return n.Code == "dns_cut_off" }) {
+		h.t.Fatalf("the plan does not say that devices lose their DNS: %+v", plan.Before)
+	}
 }
 
 // staysOpen checks that visitors go on getting a page that is meant for them.

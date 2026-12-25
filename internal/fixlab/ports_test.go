@@ -133,6 +133,8 @@ func init() {
 		redis, redisPackage, nftablesService)
 	port(setup{name: "redis-in-use", about: "Redis package, no firewall, somebody uses it over the internet", variant: "nft", before: seesTheStranger},
 		redis, redisPackage, strangerStays)
+	port(setup{name: "redis-docker-in-use", about: "Redis in Docker, no firewall, somebody uses it over the internet", variant: "nft", before: seesTheStranger},
+		redis, redisContainer("docker"), strangerStays)
 	port(setup{name: "redis-router", about: "Redis package, no firewall, on a server that passes traffic on to a virtual machine of its own", variant: "nft", works: guestAnswers},
 		redis, redisPackage, guest)
 	port(setup{name: "portainer", about: "Portainer in Docker, installed the way its manual says", variant: "nft", private: true}, portainer, portainerContainer)

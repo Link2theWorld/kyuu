@@ -182,6 +182,7 @@ func TestExposedServices(t *testing.T) {
 			"HIGH RabbitMQ 15672, 5672, 25672 open to the internet",
 		}},
 		{"over TCP and UDP", new(server).program("memcached", "tcp", "0.0.0.0", 11211, "").program("memcached", "udp", "0.0.0.0", 11211, ""), []string{"CRITICAL Memcached 11211 open to the internet"}},
+		{"DNS, over TLS and QUIC too", new(server).container("dns", "adguard/adguardhome", "53:53", "53:53/udp", "853:853/tcp", "853:853/udp", "3000:3000"), []string{"MEDIUM AdGuard Home 53, 853, 3000 open to the internet"}},
 		{"the Docker API", new(server).program("dockerd", "tcp", "0.0.0.0", 2375, "unit=docker.service exe=/usr/bin/dockerd"), []string{"CRITICAL Docker API 2375 open to the internet · no auth"}},
 		{"the Docker API with certificates", new(server).program("dockerd", "tcp", "0.0.0.0", 2376, "unit=docker.service exe=/usr/bin/dockerd"), []string{"HIGH Docker API 2376 open to the internet"}},
 		// Docker itself can hold the published ports of its swarm.
