@@ -832,7 +832,7 @@ func TestEnforceScriptBlocksAList(t *testing.T) {
 			}
 			var want []SourceBlock
 			for i := range 300 {
-				b := SourceBlock{netip.AddrFrom4([4]byte{45, 9, byte(i / 256), byte(i)}).String(), late}
+				b := SourceBlock{netip.AddrFrom4([4]byte{198, 18, byte(i / 256), byte(i)}).String(), late}
 				if i%10 == 0 {
 					b.Source = netip.PrefixFrom(netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 9, byte(i / 256), byte(i)}), 64).String()
 				}
@@ -857,14 +857,14 @@ func TestEnforceScriptBlocksAList(t *testing.T) {
 			if !rc.OK() || !reflect.DeepEqual(rc.Skipped, skipped) || !rc.Sources[id].Holds(want, now) || rc.Sources[id].N != len(want) {
 				t.Fatalf("%s, skipped %v, %v", rc.Error, rc.Skipped, rc.Sources)
 			}
-			second := EnforceRequest{Op: EnforceApply, ID: other, Kind: ActionBlockSources, Expires: soon, Sources: []SourceBlock{{"45.9.0.1", soon}}}
+			second := EnforceRequest{Op: EnforceApply, ID: other, Kind: ActionBlockSources, Expires: soon, Sources: []SourceBlock{{"198.18.0.1", soon}}}
 			if rc := s.enforce(t, second); !rc.OK() {
 				t.Fatal(rc.Error)
 			}
 
 			// One more, one that may go, and one that has turned out to be an owner.
 			change := req
-			change.Op, change.Sources = EnforceChange, []SourceBlock{{"45.10.0.1", late}, {Source: want[3].Source}}
+			change.Op, change.Sources = EnforceChange, []SourceBlock{{"198.19.0.1", late}, {Source: want[3].Source}}
 			change.Owners = append(change.Owners, want[5].Source)
 			rc = s.enforce(t, change)
 			if name == "iptables" {
@@ -873,7 +873,7 @@ func TestEnforceScriptBlocksAList(t *testing.T) {
 				}
 			} else {
 				want = append(slices.Delete(slices.Clone(want), 3, 6), want[4], change.Sources[0])
-				if !rc.OK() || !rc.Sources[id].Holds(want, now) || !slices.Equal(rc.Skipped, []SkippedSource{{"45.9.0.5", "owner"}}) {
+				if !rc.OK() || !rc.Sources[id].Holds(want, now) || !slices.Equal(rc.Skipped, []SkippedSource{{"198.18.0.5", "owner"}}) {
 					t.Fatalf("%s, skipped %v, %v", rc.Error, rc.Skipped, rc.Sources)
 				}
 			}

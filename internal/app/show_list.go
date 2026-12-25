@@ -49,12 +49,15 @@ func RunShowList(ctx context.Context, g GlobalOptions) (*FindingList, error) {
 		if err := writeIndentedJSON(g.stdout(), list); err != nil {
 			return nil, err
 		}
-	} else if list.Audited {
-		r := NewRenderer(g, false)
-		_, _ = fmt.Fprint(g.stdout(), r.RenderSourceFailures(list.FailedSources), r.RenderUnread(list.Unread))
-		if len(findings) == 0 {
-			_, _ = fmt.Fprintln(g.stdout(), " "+r.RenderNoFindings(list.FailedSources))
+	} else {
+		if list.Audited {
+			r := NewRenderer(g, false)
+			_, _ = fmt.Fprint(g.stdout(), r.RenderSourceFailures(list.FailedSources), r.RenderUnread(list.Unread))
+			if len(findings) == 0 {
+				_, _ = fmt.Fprintln(g.stdout(), " "+r.RenderNoFindings(list.FailedSources))
+			}
 		}
+		// The logs may have shown something before the first audit.
 		printFindings(g.stdout(), findings)
 	}
 	return list, coverageError(list.Audited, list.FailedSources)

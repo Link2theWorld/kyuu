@@ -1000,7 +1000,7 @@ func (g *WAFApprovalGate) UpsertCustomRule(
 		return WAFAppliedRule{}, fmt.Errorf("cloudflare: append WAF execution to ledger: %w", err)
 	}
 
-	desc := fmt.Sprintf("KYUU %s req=%s expires=%s", firstCFString(norm.Name, "auto-defense"), reqID, expiresAt.Format(time.RFC3339)) + addedByKYUU
+	desc := fmt.Sprintf("KYUU %s req=%s expires=%s", firstCFString(strings.TrimPrefix(norm.Name, "kyuu "), "auto-defense"), reqID, expiresAt.Format(time.RFC3339)) + addedByKYUU
 	payload := cfCustomRulePayload{
 		Action:      string(action),
 		Expression:  expr,
