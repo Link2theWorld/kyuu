@@ -29,6 +29,29 @@ Generated from `internal/fixlab/results` by `go generate ./internal/fixlab`. Eac
 1. Debian and Ubuntu use ufw
 2. Red Hat systems use firewalld
 
+## Refuse strangers where a web server passes them on
+
+`ZT-02/close-route`
+
+| Server | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| OpenResty of 1Panel, 1Panel itself behind its reverse proxy (stand-ins) | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container |
+| Apache package, Portainer and Grafana (stand-in) in Docker, their websites let everybody in | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache |
+| nginx of 宝塔, Nacos 2 behind its reverse proxy (stand-ins) | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx |
+| Caddy package, Grafana and Elasticsearch 7 (stand-ins) in Docker at two websites | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy |
+| Caddy in Docker Compose in a directory of the administrator's account, Elasticsearch 7 (stand-in) below a website for everybody | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container |
+| nginx package behind Cloudflare, Grafana (stand-in) below a website for everybody | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx |
+| nginx in Docker with its settings in the image, Elasticsearch 7 (stand-in) below a website for everybody | ✓ by hand<sup>1</sup> | ✓ by hand<sup>2</sup> | ✓ by hand<sup>3</sup> | ✓ by hand<sup>2</sup> | ✓ by hand<sup>2</sup> | ✓ by hand<sup>3</sup> | ✓ by hand<sup>2</sup> | ✓ by hand<sup>2</sup> |
+| nginx package, Portainer and Grafana (stand-in) in Docker, their websites in one file | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx |
+| Nginx Proxy Manager with Grafana (stand-ins) in Docker Compose | ✓ nginx_container_all | ✓ nginx_container_all | ✓ nginx_container_all | ✓ nginx_container_all | ✓ nginx_container_all | ✓ nginx_container_all | ✓ nginx_container_all | ✓ nginx_container_all |
+
+1. The web server in the container shop-web-1 passes visitors of http://203.0.113.54/search/ on, and its settings are part of the image. Add this at the top of the block that does, build the image again and start the container from it: 
+allow 10.0.0.0/8; allow 192.168.0.0/16; allow fc00::/7; deny all;
+2. The web server in the container shop-web-1 passes visitors of http://203.0.113.50/search/ on, and its settings are part of the image. Add this at the top of the block that does, build the image again and start the container from it: 
+allow 10.0.0.0/8; allow 192.168.0.0/16; allow fc00::/7; deny all;
+3. The web server in the container shop-web-1 passes visitors of http://203.0.113.52/search/ on, and its settings are part of the image. Add this at the top of the block that does, build the image again and start the container from it: 
+allow 10.0.0.0/8; allow 192.168.0.0/16; allow fc00::/7; deny all;
+
 ## Close SSH to the internet behind a private tunnel
 
 `ZT-02/ssh-restrict-tailscale`
@@ -243,20 +266,78 @@ Generated from `internal/fixlab/results` by `go generate ./internal/fixlab`. Eac
 
 Not tried: it is a change in the code of a program.
 
-## Answer no TLS on the bare address
+## Show nobody a certificate who names no website
 
 `PROXY-01/nginx-ssl-reject-handshake`
 
-Not tried: the lab does not cover it yet.
+| Server | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| nginx of 宝塔 (stand-in), two websites | ✓ certificate | ✓ reject | ✓ reject | ✓ reject | ✓ reject | ✓ certificate | ✓ reject | ✓ reject |
+| nginx package, two websites with the settings that Certbot writes | ✓ certificate | ✓ reject | ✓ reject | ✓ reject | ✓ reject | ✓ certificate | ✓ reject | ✓ reject |
+| nginx package, one of two websites has default_server | ✓ certificate | ✓ reject | ✓ reject | ✓ reject | ✓ reject | ✓ certificate | ✓ reject | ✓ reject |
+| nginx package behind Cloudflare with its origin certificate, website without a name | ✓ certificate | ✓ reject | ✓ reject | ✓ reject | ✓ reject | ✓ certificate | ✓ reject | ✓ reject |
+| nginx package, the account that deploys may write to conf.d | ✓ certificate | ✓ reject | ✓ reject | ✓ reject | ✓ reject | ✓ certificate | ✓ reject | ✓ reject |
+| nginx in Docker Compose, settings of its websites from the host | ✓ reject_container | ✓ reject_container | ✓ reject_container | ✓ reject_container | ✓ reject_container | ✓ reject_container | ✓ reject_container | ✓ reject_container |
+| nginx package, default server with return 444 and the certificate of a website | n/a<sup>1</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | n/a<sup>1</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> |
+| nginx before 1.19.4, default server with return 444 and the certificate of a website | no commands<sup>3</sup> | n/a<sup>4</sup> | n/a<sup>4</sup> | n/a<sup>4</sup> | n/a<sup>4</sup> | no commands<sup>3</sup> | n/a<sup>4</sup> | n/a<sup>4</sup> |
 
-## Say less in error pages
+1. its nginx is older than 1.19.4
+2. The website that begins in line 1 of /etc/nginx/conf.d/00-default.conf turns visitors away who name none, but shows them the certificate for shop.example.com first. Write this into it, then reload nginx: ssl_reject_handshake on;
+3. The website that begins in line 1 of /etc/nginx/conf.d/00-default.conf turns visitors away who name none, but shows them the certificate for shop.example.com first. Make one without a name: sudo openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=default.invalid -keyout /etc/nginx/default.pem -out /etc/nginx/default.pem. Write /etc/nginx/default.pem behind ssl_certificate and behind ssl_certificate_key there, then reload nginx.
+4. its nginx knows ssl_reject_handshake
 
-`PROXY-02/nginx-uniform-error-envelope`
+## Keep the version of the web server out of its answers
 
-Not tried: the lab does not cover it yet.
+`PROXY-02/hide-version`
 
-## Challenge at Cloudflare
+| Server | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Apache package | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache |
+| nginx package | ✓ nginx | ✓ nginx | n/a<sup>1</sup> | ✓ nginx | n/a<sup>2</sup> | ✓ nginx | ✓ nginx | ✓ nginx |
+| nginx in Docker, settings of its website from the host | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container | ✓ nginx_container |
+| nginx package, server_tokens build in nginx.conf | ✓ nginx_line | ✓ nginx_line | ✓ nginx_line | ✓ nginx_line | ✓ nginx_line | ✓ nginx_line | ✓ nginx_line | ✓ nginx_line |
 
-`WAF-01/anti-ocr-auth-challenge`
+1. its nginx.conf has server_tokens build, see nginx-line
+2. its nginx.conf has server_tokens off
 
-Not tried: the lab does not cover it yet.
+## Hide the description of an API
+
+`RECON-01/hide-api-description`
+
+Not tried: it is a setting in the code of a program.
+
+## Leave source maps out of a website
+
+`RECON-02/remove-public-source-maps`
+
+Not tried: it is a setting of the program that builds a website.
+
+## Take a key out of a website
+
+`RECON-03/rotate-bundle-key`
+
+Not tried: it is a change in the code of a website.
+
+## Limit the keys in a website
+
+`RECON-04/restrict-public-key`
+
+Not tried: it is a setting at the provider of a key.
+
+## Take internal settings out of a website
+
+`RECON-05/clean-runtime-config`
+
+Not tried: it is a change in the code of a website.
+
+## Keep details out of error pages
+
+`RECON-06/disable-debug-errors`
+
+Not tried: it is a setting in the code of a program.
+
+## Check the addresses that a website names
+
+`RECON-07/review-api-disclosure`
+
+Not tried: it is a change in the code of a website.
