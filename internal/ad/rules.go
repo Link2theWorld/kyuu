@@ -38,6 +38,7 @@ const (
 // Thresholds.
 const (
 	StalePrivilegedDays = 90
+	OldPasswordDays     = 365
 	KrbtgtMaxAgeDays    = 180
 	BaselineMinLength   = 14
 	WeakMinLength       = 8
@@ -74,10 +75,18 @@ func DefaultRules() []core.Rule {
 	}
 }
 
-// RegisterAll registers every AD rule that is not registered yet.
+// RegisterAll registers every AD rule and fix that is not registered yet.
 func RegisterAll(reg *core.Registry) error {
 	if reg == nil {
 		return fmt.Errorf("ad: nil registry")
+	}
+	for _, tpl := range Templates() {
+		if _, exists := reg.RemediationTemplate(tpl.ID()); exists {
+			continue
+		}
+		if err := reg.RegisterRemediationTemplate(tpl); err != nil {
+			return err
+		}
 	}
 	for _, r := range DefaultRules() {
 		if _, exists := reg.Rule(r.ID()); exists {
@@ -347,7 +356,7 @@ type spec struct {
 	law         core.ZeroTrustLawID
 	asset       core.Asset
 	evidence    map[string]any
-	plan        core.RemediationPlan
+	plan        core.RemediationPlan // names the template, which writes the plan from the evidence
 	explanation string
 	attackPath  []string
 	reach       *core.Reachability

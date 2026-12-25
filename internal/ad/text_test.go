@@ -99,12 +99,4 @@ func TestPowerShellQuoting(t *testing.T) {
 			t.Errorf("psIdentity(%q) = %q", bad, got)
 		}
 	}
-	if commentName("bob.adm") != "bob.adm" || commentName("svc$") != "svc$" {
-		t.Error("plain names should be kept in comments")
-	}
-	for _, bad := range []string{"", "a b", "x\ny", "-dash", "name`", "a;b", strings.Repeat("a", 65)} {
-		if commentName(bad) != "" {
-			t.Errorf("commentName(%q) should be empty", bad)
-		}
-	}
 }

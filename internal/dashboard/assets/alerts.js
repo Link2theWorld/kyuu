@@ -165,7 +165,7 @@ const RULES = {
   'zt06.windows_user_writable_autostart': [['开机程序谁都能换掉', 'Anyone can replace a startup program', '누구나 시작 프로그램을 바꿀 수 있습니다', '誰でも自動起動プログラムを差し替えられます'], 'drop'],
 
   // Windows domain
-  'ad.admincount_orphan': [['{u} 不是管理员了，权限还在', '{u} is no longer admin but keeps the rights', '{u}은(는) 관리자가 아닌데 권한이 남아 있습니다', '{u} は管理者ではないのに権限が残っています'], 'drop'],
+  'ad.admincount_orphan': [['{u} 还带着以前当管理员的标记', '{u} still carries the mark of a former admin', '{u}에 예전 관리자 표시가 남아 있습니다', '{u} に以前の管理者の印が残っています'], 'edit'],
   'ad.asrep_roastable_account': [['{u} 的密码可以被离线破解', 'The password of {u} can be cracked offline', '{u}의 비밀번호를 오프라인으로 풀 수 있습니다', '{u} のパスワードはオフラインで解読できます'], 'edit'],
   'ad.kerberoastable_account': [['{u} 的密码可以被离线破解', 'The password of {u} can be cracked offline', '{u}의 비밀번호를 오프라인으로 풀 수 있습니다', '{u} のパスワードはオフラインで解読できます'], 'pass'],
   'ad.des_only_kerberos': [['{u} 用的加密方式太旧', '{u} uses outdated encryption', '{u}이(가) 오래된 암호화를 쓰고 있습니다', '{u} の暗号方式が古すぎます'], 'edit'],
@@ -173,13 +173,13 @@ const RULES = {
   'ad.krbtgt_password_age': [['域的主密钥很久没换了', 'The domain master key is very old', '도메인 마스터 키가 오래되었습니다', 'ドメインのマスターキーが長く更新されていません'], 'pass'],
   'ad.laps_missing': [['电脑的管理员密码没有定期更换', 'Computer admin passwords never rotate', '컴퓨터 관리자 비밀번호가 교체되지 않습니다', 'PC の管理者パスワードが定期更新されていません'], 'edit'],
   'ad.machine_account_quota': [['普通员工能把电脑加进域', 'Any user can add computers to the domain', '일반 사용자가 컴퓨터를 도메인에 추가할 수 있습니다', '一般ユーザーが PC をドメインに追加できます'], 'edit'],
-  'ad.privileged_group_members': [['域管理员太多', 'There are too many domain admins', '도메인 관리자가 너무 많습니다', 'ドメイン管理者が多すぎます'], 'review'],
-  'ad.privileged_not_protected_users': [['管理员 {u} 没有额外保护', 'Admin {u} has no extra protection', '관리자 {u}에게 추가 보호가 없습니다', '管理者 {u} に追加の保護がありません'], 'edit'],
-  'ad.privileged_password_never_expires': [['管理员 {u} 的密码永不过期', 'The password of admin {u} never expires', '관리자 {u}의 비밀번호가 만료되지 않습니다', '管理者 {u} のパスワードに期限がありません'], 'pass'],
+  'ad.privileged_group_members': [['高权限组 {u} 里有成员', 'The powerful group {u} has members', '권한이 높은 그룹 {u}에 구성원이 있습니다', '強い権限を持つグループ {u} にメンバーがいます'], 'review'],
+  'ad.privileged_not_protected_users': [['有管理员没加上额外保护', 'Some admins have no extra protection', '추가 보호가 없는 관리자가 있습니다', '追加の保護がない管理者がいます'], 'edit'],
+  'ad.privileged_password_never_expires': [['管理员 {u} 的密码很久没换了', 'The password of admin {u} is very old', '관리자 {u}의 비밀번호가 오래되었습니다', '管理者 {u} のパスワードが長く変更されていません'], 'pass'],
   'ad.privileged_password_not_required': [['管理员 {u} 可以没有密码', 'Admin {u} may have no password', '관리자 {u}은(는) 비밀번호가 없어도 됩니다', '管理者 {u} はパスワードなしでも使えます'], 'pass'],
   'ad.reversible_password_encryption': [['{u} 的密码能被还原出来', 'The password of {u} can be recovered', '{u}의 비밀번호를 복원할 수 있습니다', '{u} のパスワードは復元できます'], 'pass'],
   'ad.stale_privileged_account': [['管理员 {u} 很久没登录了', 'Admin {u} has not signed in for a long time', '관리자 {u}이(가) 오랫동안 로그인하지 않았습니다', '管理者 {u} は長くログインしていません'], 'off'],
-  'ad.unconstrained_delegation': [['有台机器能冒充其他用户', 'A machine can act as any user', '다른 사용자를 가장할 수 있는 서버가 있습니다', '他のユーザーになりすませるマシンがあります'], 'drop'],
+  'ad.unconstrained_delegation': [['{u} 能冒充登录它的人', '{u} can act as anyone who signs in to it', '{u}이(가) 로그인한 사람으로 가장할 수 있습니다', '{u} はログインした人になりすませます'], 'drop'],
   'ad.weak_password_policy': [['域的密码要求太松', 'Domain password rules are too weak', '도메인 비밀번호 규칙이 너무 약합니다', 'ドメインのパスワード規則が弱すぎます'], 'rules'],
 };
 
