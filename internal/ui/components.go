@@ -13,6 +13,9 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/i18n"
 )
 
+// maxFirstScreen is how many problems the summary of an audit lists. The others are a number.
+const maxFirstScreen = 10
+
 // Options configures a terminal UI Renderer.
 type Options struct {
 	Locale    string
@@ -295,6 +298,9 @@ func (r *Renderer) RenderAuditSummary(report core.AuditReport) string {
 		return b.String()
 	}
 
+	left := max(0, len(push)-maxFirstScreen)
+	push = push[:len(push)-left]
+
 	b.WriteString("\n")
 	// Pre-compute the column widths for neat tabular alignment.
 	titles, hosts := make([]string, len(push)), make([]string, len(push))
@@ -326,6 +332,8 @@ func (r *Renderer) RenderAuditSummary(report core.AuditReport) string {
 		if actionableTotal > len(push) {
 			remaining = actionableTotal - len(push)
 		}
+	} else {
+		remaining += left
 	}
 	if remaining > 0 {
 		b.WriteString("\n ")
