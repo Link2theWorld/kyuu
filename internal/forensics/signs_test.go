@@ -80,6 +80,20 @@ func TestAListedAddressIsASign(t *testing.T) {
 	}
 }
 
+// Programs that a program starts have its connections too, and ss names the last one first.
+func TestConnectionBelongsToTheProgramThatUsesIt(t *testing.T) {
+	started := map[int]ProcessRecord{239: {StartTicks: 500}, 30100: {StartTicks: 700}, 90: {StartTicks: 900}}
+	for holders, want := range map[string]int{
+		`("sleep",pid=1416,fd=3),("updater",pid=239,fd=3)`:                                 239,
+		`("sleep",pid=90,fd=3),("updater",pid=30100,fd=3)`:                                 30100, // the numbers began again
+		`("sh",pid=500,fd=2),("sh",pid=500,fd=1),("sh",pid=500,fd=0),("php",pid=400,fd=5)`: 500,   // whoever has the other end controls this shell
+	} {
+		if pid, _ := parseSocketOwner("users:("+holders+")", started); pid != want {
+			t.Errorf("%s: %d, want %d", holders, pid, want)
+		}
+	}
+}
+
 // People and tools start shells below the same programs that websites run on.
 func TestWhichShellsAreSigns(t *testing.T) {
 	shell := func(ppid int, args string) string { return proc(90, ppid, 1000, "app", "sh", "/usr/bin/dash", args) }

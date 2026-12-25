@@ -2,6 +2,7 @@ package forensics
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -10,10 +11,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os/exec"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -814,8 +817,8 @@ func enrichProcessFlags(rec *ProcessRecord) {
 }
 
 var (
-	ssUsersProcRe = regexp.MustCompile(`users:\(\("([^"]+)",pid=(\d+)`)
-	ssPidOnlyRe   = regexp.MustCompile(`pid=(\d+)`)
+	ssUserRe    = regexp.MustCompile(`\("([^"]+)",pid=(\d+)(?:,fd=([012])\))?`) // with the descriptor of an input or output
+	ssPidOnlyRe = regexp.MustCompile(`pid=(\d+)`)
 )
 
 func parseNetworkSocketsSection(block string, procByPID map[int]ProcessRecord) ([]SocketProcessLink, []NeighborEntry) {
@@ -912,7 +915,7 @@ func parseSocketLine(line string, procByPID map[int]ProcessRecord) (SocketProces
 		return SocketProcessLink{}, false
 	}
 
-	pid, pname := parseSocketOwner(procRest)
+	pid, pname := parseSocketOwner(procRest, procByPID)
 	var exePath, user string
 	if pid > 0 {
 		if proc, exists := procByPID[pid]; exists {
@@ -938,14 +941,30 @@ func parseSocketLine(line string, procByPID map[int]ProcessRecord) (SocketProces
 	}, true
 }
 
-func parseSocketOwner(rest string) (int, string) {
+// parseSocketOwner returns the program that uses a connection. The programs that it starts have the connection too, so
+// that is the one that started first. A program that has the connection as its input or output goes before it: from the
+// other end, somebody controls that one.
+func parseSocketOwner(rest string, procByPID map[int]ProcessRecord) (int, string) {
 	rest = strings.TrimSpace(rest)
 	if rest == "" || rest == "-" {
 		return 0, ""
 	}
-	if m := ssUsersProcRe.FindStringSubmatch(rest); len(m) == 3 {
+	type user struct {
+		pid, since int
+		name       string
+	}
+	var users []user
+	for _, m := range ssUserRe.FindAllStringSubmatch(rest, -1) {
 		pid, _ := strconv.Atoi(m[2])
-		return pid, m[1]
+		since := cmp.Or(procByPID[pid].StartTicks, math.MaxInt) // unknown: started after the list of processes was made
+		if m[3] != "" {
+			since = 0
+		}
+		users = append(users, user{pid, since, m[1]})
+	}
+	if len(users) > 0 {
+		first := slices.MinFunc(users, func(a, b user) int { return cmp.Or(cmp.Compare(a.since, b.since), cmp.Compare(a.pid, b.pid)) })
+		return first.pid, first.name
 	}
 	if m := ssPidOnlyRe.FindStringSubmatch(rest); len(m) == 2 {
 		pid, _ := strconv.Atoi(m[1])
