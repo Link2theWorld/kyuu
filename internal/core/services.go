@@ -70,6 +70,9 @@ type Service struct {
 	// Public are ports of the same program that are meant for strangers. OnlyPorts says that all but Ports are.
 	Public    []int
 	OnlyPorts bool
+	// ImagePorts are its ports in a container, for an image that holds other programs too. With 80 among them, it shares
+	// that port with the sites of its owner.
+	ImagePorts []int
 	// Peers says that a port with the same number over TCP and UDP is for other machines that share files.
 	Peers bool
 
@@ -226,8 +229,8 @@ var Services = []Service{
 	{Slug: "supervisor", Display: "Supervisor", Kind: ServiceControl, Login: LoginOff, Ports: []int{9001}, Names: words("supervisord"), Runtime: "python"},
 	{Slug: "selenium", Display: "Selenium", Kind: ServiceControl, Login: LoginOff, Ports: []int{4444, 4442, 4443, 7900}, Names: words("selenium-server"),
 		Images: words("selenium/hub standalone-chrome standalone-chromium standalone-firefox standalone-edge standalone-all-browsers"), Runtime: "java", LoginSettings: words("SE_ROUTER_USERNAME --username")},
-	{Slug: "headless-shell", Display: "Chrome DevTools", Kind: ServiceControl, Login: LoginNone, Ports: []int{9222}, OnlyPorts: true, Names: words("headless_shell chrome-headless")},
-	{Slug: "php-fpm", Display: "PHP-FPM", Kind: ServiceControl, Login: LoginNone, Ports: []int{9000}, OnlyPorts: true, Images: words("php")},
+	{Slug: "headless-shell", Display: "Chrome DevTools", Kind: ServiceControl, Login: LoginNone, Ports: []int{9222}, Names: words("headless_shell chrome-headless")},
+	{Slug: "php-fpm", Display: "PHP-FPM", Kind: ServiceControl, Login: LoginNone, Ports: []int{9000}, Images: words("php"), ImagePorts: []int{9000}},
 	{Slug: "node-inspector", Display: "Node.js inspector", Kind: ServiceControl, Login: LoginNone, Ports: []int{9229}, Runtime: "node"},
 	{Slug: "jdwp", Display: "JDWP", Kind: ServiceControl, Login: LoginNone, Ports: []int{5005}, Runtime: "java"},
 
@@ -271,8 +274,8 @@ var Services = []Service{
 	{Slug: "zabbix", Display: "Zabbix", Kind: ServiceAdmin, Shell: true, Ports: []int{10051, 8080}, Names: words("zabbix_server zabbix-server"),
 		Images: words("zabbix-server-mysql zabbix-server-pgsql zabbix-web-nginx-mysql zabbix-web-nginx-pgsql zabbix-web-apache-mysql zabbix-web-apache-pgsql zabbix-appliance")},
 	{Slug: "nginx-proxy-manager", Display: "Nginx Proxy Manager", Kind: ServiceAdmin, Ports: []int{81}, OnlyPorts: true, Images: words("nginx-proxy-manager-zh")},
-	{Slug: "nginx-ui", Display: "Nginx UI", Kind: ServiceAdmin, Shell: true, Ports: []int{9000}, OnlyPorts: true},
-	{Slug: "nginxwebui", Display: "nginxWebUI", Kind: ServiceAdmin, Ports: []int{8080}, OnlyPorts: true, Runtime: "java"},
+	{Slug: "nginx-ui", Display: "Nginx UI", Kind: ServiceAdmin, Shell: true, Ports: []int{9000}, ImagePorts: []int{80, 9000}},
+	{Slug: "nginxwebui", Display: "nginxWebUI", Kind: ServiceAdmin, Ports: []int{8080}, ImagePorts: []int{8080}, Runtime: "java"},
 	{Slug: "apisix-dashboard", Display: "APISIX Dashboard", Kind: ServiceAdmin, Ports: []int{9000}},
 	{Slug: "safeline", Display: "SafeLine", Kind: ServiceAdmin, Ports: []int{1443}, Images: words("safeline-mgt safeline-mgt-g")},
 	{Slug: "frps", Display: "frp", Kind: ServiceAdmin, Ports: []int{7500}, OnlyPorts: true},
@@ -386,7 +389,7 @@ type Listener struct {
 
 // FindService names the service behind a port. guess is true when nothing but the number of the port speaks for it.
 func FindService(l Listener) (svc Service, guess, ok bool) {
-	if svc, ok := ServiceForImage(l.Image); ok {
+	if svc, ok := ServiceForImage(l.Image); ok && (l.Port == 0 || len(svc.ImagePorts) == 0 || slices.Contains(svc.ImagePorts, l.Port)) {
 		return svc, false, true
 	}
 	runtime := cmp.Or(runtimeOf(path.Base(l.Exe)), runtimeOf(l.Process))
@@ -612,7 +615,7 @@ func (s Service) ForOwner(proto string, port, outside int) bool {
 		return slices.Contains(s.UDP, port)
 	case s.OnlyPorts && !slices.Contains(s.Ports, port):
 		return false
-	case s.Kind == ServiceApp:
+	case s.Kind == ServiceApp || slices.Contains(s.ImagePorts, 80):
 		return outside != 80 && outside != 443
 	}
 	return true

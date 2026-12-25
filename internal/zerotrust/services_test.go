@@ -192,6 +192,12 @@ func TestExposedServices(t *testing.T) {
 			program("beam.smp", "tcp", "0.0.0.0", 15672, "unit=rabbitmq-server.service exe=/usr/lib/erlang/bin/beam.smp").program("beam.smp", "tcp", "0.0.0.0", 5672, "unit=rabbitmq-server.service exe=/usr/lib/erlang/bin/beam.smp"), []string{
 			"HIGH RabbitMQ 15672, 5672, 25672 open to the internet",
 		}},
+		{"other ports than usual", new(server).program("php-fpm8.3", "tcp", "0.0.0.0", 9074, "").program("headless_shell", "tcp", "0.0.0.0", 9333, "").program("nginx-ui", "tcp", "0.0.0.0", 9001, ""), []string{
+			"CRITICAL Chrome DevTools 9333 open to the internet · no auth", "CRITICAL PHP-FPM 9074 open to the internet · no auth", "HIGH Nginx UI 9001 open to the internet",
+		}},
+		{"PHP and Nginx UI from their images", new(server).container("fpm", "php:8.3-fpm", "9000:9074").container("ui", "uozi/nginx-ui:latest", "80:8080", "443:8443"), []string{
+			"CRITICAL PHP-FPM 9074 open to the internet · no auth", "HIGH Nginx UI 8080 open to the internet",
+		}},
 		{"over TCP and UDP", new(server).program("memcached", "tcp", "0.0.0.0", 11211, "").program("memcached", "udp", "0.0.0.0", 11211, ""), []string{"CRITICAL Memcached 11211 open to the internet"}},
 		{"DNS, over TLS and QUIC too", new(server).container("dns", "adguard/adguardhome", "53:53", "53:53/udp", "853:853/tcp", "853:853/udp", "3000:3000"), []string{"MEDIUM AdGuard Home 53, 853, 3000 open to the internet"}},
 		{"the Docker API", new(server).program("dockerd", "tcp", "0.0.0.0", 2375, "unit=docker.service exe=/usr/bin/dockerd"), []string{"CRITICAL Docker API 2375 open to the internet · no auth"}},
@@ -212,6 +218,8 @@ func TestExposedServices(t *testing.T) {
 		{"pages for everybody", new(server).program("nginx", "tcp", "0.0.0.0", 80, "").program("caddy", "tcp", "0.0.0.0", 443, "").program("traefik", "tcp", "0.0.0.0", 8080, "").
 			program("node", "tcp", "0.0.0.0", 3000, "exe=/usr/bin/node program=/srv/shop/server.js").container("shop", "example/shop:1", "3000:3001").container("site", "wordpress:6", "80:8080"), nil},
 		{"a website on the ports of websites", new(server).container("git", "gitlab/gitlab-ce:17.0.0", "80:80", "443:443", "22:2222"), nil},
+		{"websites next to Nginx UI", new(server).container("ui", "uozi/nginx-ui:latest", "80:80", "443:443"), nil},
+		{"a website in the image of PHP", new(server).container("shop", "php:8.3-apache", "80:8080"), nil},
 		{"the part of a service that is for everybody", new(server).container("files", "minio/minio", "9000:9000").container("proxy", "jc21/nginx-proxy-manager", "80:80", "443:443").
 			program("qbittorrent-nox", "tcp", "0.0.0.0", 41234, "").program("qbittorrent-nox", "udp", "0.0.0.0", 41234, "").program("frps", "tcp", "0.0.0.0", 6000, ""), nil},
 		{"figures about a database", new(server).container("metrics", "oliver006/redis_exporter", "9121:9121").program("postgres_export", "tcp", "0.0.0.0", 9187, ""), []string{

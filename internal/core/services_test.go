@@ -124,6 +124,8 @@ func TestFindService(t *testing.T) {
 		{"MySQL does not answer over UDP", Listener{Proto: "udp", Port: 3306}, ""},
 		{"a web server in front of Elasticsearch", Listener{Process: "nginx", Port: 9200}, "nginx"},
 		{"a user who is called like a service", Listener{Process: "node", Exe: "/home/jenkins/.nvm/versions/node/v22/bin/node", Port: 8080}, ""},
+		{"PHP with a web server, in the image of PHP", Listener{Process: "docker-proxy", Image: "php:8.3-apache", Port: 80}, ""},
+		{"the web server next to Nginx UI", Listener{Process: "nginx", Image: "uozi/nginx-ui:latest", Port: 8081}, "nginx"},
 		{"the unit of the engine says nothing about a container", Listener{Process: "docker-proxy", Unit: "docker.service", Image: "example/shop", Port: 8080}, ""},
 		{"an own program in Java", Listener{Process: "java", Program: "/srv/shop-1.0.jar", Unit: "shop.service", Port: 8080}, ""},
 		{"an own program that Jenkins started", Listener{Process: "java", Program: "/srv/shop-1.0.jar", Unit: "jenkins.service", Port: 8080}, ""},
@@ -215,6 +217,11 @@ func TestServicePortsForOwner(t *testing.T) {
 		{"docker-api", "tcp", 2377, 2377, false}, // members of a swarm have a certificate
 		{"memcached", "udp", 11211, 11211, true},
 		{"mysql", "udp", 40000, 40000, false},
+		{"php-fpm", "tcp", 9074, 9074, true},
+		{"headless-shell", "tcp", 9333, 9333, true},
+		{"nginxwebui", "tcp", 8088, 8088, true},
+		{"nginx-ui", "tcp", 80, 8080, true},
+		{"nginx-ui", "tcp", 80, 80, false}, // where the sites of its owner are
 	} {
 		s, _ := ServiceNamed(tc.slug)
 		if got := s.ForOwner(tc.proto, tc.port, tc.outside); got != tc.want {
