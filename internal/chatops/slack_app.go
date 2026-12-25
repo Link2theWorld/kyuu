@@ -504,7 +504,7 @@ func (s *SlackApp) HandleInteractionPayload(ctx context.Context, payloadJSON []b
 		}
 		return fmt.Sprintf("Allowlisted · %s · expires %s", findingID, exp.UTC().Format("2006-01-02")), nil
 
-	case SlackActionEnforceApprove, SlackActionEnforceDeny:
+	case notifiers.SlackActionEnforceApprove, notifiers.SlackActionEnforceDeny:
 		return s.handleEnforcementAction(ctx, act.ActionID, act.Value, userID, p.Channel.ID)
 
 	default:

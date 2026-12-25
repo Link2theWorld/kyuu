@@ -16,6 +16,7 @@ type SlackNotifier struct {
 	SecretVaultRef string
 	Vault          SecretGetter
 	MinimalDetail  bool
+	Buttons        bool // the webhook belongs to the Slack app that kyuu serve --chatops connects to
 	Client         *http.Client
 }
 
@@ -27,6 +28,7 @@ func NewSlackNotifier(ch core.NotifierChannelConfig, globalMinimal bool, vault S
 		SecretVaultRef: ch.SecretVaultRef,
 		Vault:          vault,
 		MinimalDetail:  ch.EffectiveMinimalDetail(globalMinimal),
+		Buttons:        strings.EqualFold(ch.Options["buttons"], "true"),
 		Client:         client,
 	}
 }
@@ -71,6 +73,9 @@ func (n *SlackNotifier) Notify(ctx context.Context, ev core.NotificationEvent) e
 	}
 	if tail := strings.TrimSpace(strings.Join([]string{rendered.ActionsLine, rendered.Footer}, "  ")); tail != "" {
 		blocks = append(blocks, map[string]any{"type": "context", "elements": []map[string]any{{"type": "mrkdwn", "text": tail}}})
+	}
+	if n.Buttons {
+		blocks = append(blocks, enforcementButtons(ev.Enforcement)...)
 	}
 	payload := map[string]any{"text": rendered.PlainText}
 	if rendered.SlackColor != "" {

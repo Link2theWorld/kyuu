@@ -177,8 +177,10 @@ func decide(v Verdict, reason, detail string) Decision {
 	return Decision{Verdict: v, Reason: reason, Detail: detail}
 }
 
+func ask(why core.AskReason, detail string) Decision { return decide(VerdictAsk, string(why), detail) }
+
 // Classify returns Execute, Ask or Deny for one candidate. Order: invalid or deny rule, anti-lockout guard
-// (no rule overrides it), ask rule, allow rule, then the default judgement of the action kind.
+// (no rule overrides it), the doubts of the candidate, ask rule, allow rule, then the default judgement of the action kind.
 func Classify(c Candidate, cfg ClassifierConfig) Decision {
 	if err := c.Validate(); err != nil {
 		return decide(VerdictDeny, "invalid", err.Error())
@@ -191,8 +193,11 @@ func Classify(c Candidate, cfg ClassifierConfig) Decision {
 	if reason, detail := guardCheck(c, cfg); reason != "" {
 		return decide(VerdictDeny, reason, detail)
 	}
+	if c.Ask != "" {
+		return ask(c.Ask, c.Ask.String())
+	}
 	if rule, ok := firstMatch(cfg.Rules.Ask, c); ok {
-		d := decide(VerdictAsk, "rule_ask", "operator ask rule")
+		d := ask(core.AskByRule, "operator ask rule")
 		d.Rule = rule
 		return d
 	}
@@ -277,39 +282,39 @@ func defaultJudgement(c Candidate, cfg ClassifierConfig) Decision {
 	switch c.Kind {
 	case ActionRestrictServicePort:
 		if !severityAtLeast(c.Severity, core.RiskHigh) {
-			return decide(VerdictAsk, "evidence_below_high", "exposure finding below HIGH")
+			return ask(core.AskBelowHigh, "exposure finding below HIGH")
 		}
 		if c.AuthOff {
 			return decide(VerdictExecute, "no_auth", "service has no auth by default or auth is off")
 		}
-		return decide(VerdictAsk, "auth_unknown", "service may enforce its own login")
+		return ask(core.AskAuthUnknown, "service may enforce its own login")
 	case ActionRateLimitPort:
 		if c.Confirmed || severityAtLeast(c.Severity, core.RiskHigh) {
 			return decide(VerdictExecute, "anomaly_rate_limit", "rate-limit port in response to high-severity anomaly")
 		}
-		return decide(VerdictAsk, "evidence_below_high", "rate-limit trigger below HIGH")
+		return ask(core.AskBelowHigh, "rate-limit trigger below HIGH")
 	case ActionBlockOOBEgress:
 		if c.NonCoreHost {
-			return decide(VerdictAsk, "non_core_host", "host is marked non-core")
+			return ask(core.AskNonCoreHost, "host is marked non-core")
 		}
 		if !severityAtLeast(c.Severity, core.RiskHigh) {
-			return decide(VerdictAsk, "evidence_below_high", "finding below HIGH")
+			return ask(core.AskBelowHigh, "finding below HIGH")
 		}
 		return decide(VerdictExecute, "oob_core_host", "core host reached an out-of-band capture service")
 	case ActionBlockSource:
 		if !c.Confirmed {
-			return decide(VerdictAsk, "unconfirmed", "source address not verified")
+			return ask(core.AskUnconfirmed, "source address not verified")
 		}
 		p, _ := c.SourcePrefix()
 		if !core.OneClient(p) {
-			return decide(VerdictAsk, "network_range", "network-level block")
+			return ask(core.AskNetworkRange, "network-level block")
 		}
 		if label, ok := BuiltinSharedRange(p); ok {
-			return decide(VerdictAsk, "shared_range", label+" network")
+			return ask(core.AskSharedRange, label+" network")
 		}
 		if cfg.Shared != nil {
 			if label, ok := cfg.Shared(p); ok {
-				return decide(VerdictAsk, "shared_range", label)
+				return ask(core.AskSharedRange, label)
 			}
 		}
 		if c.Source != SourceTrapIntrusion {
@@ -318,12 +323,12 @@ func defaultJudgement(c Candidate, cfg ClassifierConfig) Decision {
 		return decide(VerdictExecute, "decoy_used", "one client used an internal decoy")
 	case ActionDisableChatUIItem, ActionBlockGatewayKey:
 		if !severityAtLeast(c.Severity, core.RiskCritical) {
-			return decide(VerdictAsk, "below_critical", "indicators below CRITICAL")
+			return ask(core.AskBelowCritical, "indicators below CRITICAL")
 		}
 		if !c.Reversible() {
-			return decide(VerdictAsk, "irreversible", "no rollback path")
+			return ask(core.AskIrreversible, "no rollback path")
 		}
 		return decide(VerdictExecute, "critical_reversible", "CRITICAL indicators, reversible action")
 	}
-	return decide(VerdictAsk, "unknown_kind", "")
+	return ask(core.AskUnknownKind, "")
 }

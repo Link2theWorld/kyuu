@@ -77,7 +77,7 @@ func wafSide(t *testing.T, spec cloudflare.WAFRuleSpec, edit func(*HotDeployConf
 	h, e, _ := ownWAFHarness(t, edit)
 	deploy := func(mode Mode) (string, string) {
 		t.Helper()
-		res, err := h.ctrl.DeployWAFRule(context.Background(), WAFRuleDeployRequest{Spec: spec, ModeOverride: mode})
+		res, err := h.ctrl.DeployWAFRule(context.Background(), WAFRuleDeployRequest{Spec: spec, ModeOverride: mode, Confirmed: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -250,7 +250,7 @@ func TestWaitingRequestGoesOnWaiting(t *testing.T) {
 					tc.between(t, s)
 				}
 				status, id := s.acts()
-				if still := status == "queued_approval" && id == asked || status == "nothing done"; !still && status != "simulated" || s.inEffect() {
+				if still := (status == "queued_approval" || status == EventQueued) && id == asked || status == "nothing done"; !still && status != "simulated" || s.inEffect() {
 					t.Fatalf("%s as %s, in effect %v", status, id, s.inEffect())
 				}
 				s.later(time.Minute) // whoever decides reads whom it would hit, also when KYUU learned of it after the request
@@ -326,7 +326,7 @@ func TestWaitingRequestThatCannotBeCarriedOut(t *testing.T) {
 	})
 	req := WAFRuleDeployRequest{Spec: cloudflare.WAFRuleSpec{
 		Backend: cloudflare.WAFBackendLocalNginx, Action: cloudflare.WAFActionBlock, TTL: time.Hour, Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{attacker}},
-	}, ModeOverride: ModeApproveOnly}
+	}, ModeOverride: ModeApproveOnly, Confirmed: true}
 	asked, err := h.ctrl.DeployWAFRule(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
