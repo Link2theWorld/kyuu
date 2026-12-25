@@ -2,10 +2,14 @@ package collectors
 
 import (
 	"net"
+	"net/netip"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // Windows Defender Firewall model: decides whether an inbound connection from any internet
@@ -27,6 +31,7 @@ type winFwProfile struct {
 	inboundRules  bool // AllowInboundRules: false blocks every inbound connection
 	localRules    string
 	defaultOutput string
+	byPolicy      bool // a group policy decides whether the profile is on
 }
 
 type winFwRule struct {
@@ -51,6 +56,7 @@ type winFirewall struct {
 	ifaceProfile map[int]string
 	ipIface      map[string]int
 	ifaceAlias   map[int]string
+	ifaceTunnel  map[int]string    // tailscale, wireguard
 	env          map[string]string // lowercased %VAR% -> value, for program paths
 }
 
@@ -81,10 +87,11 @@ func parseWinFirewall(fw, network *winSection, serviceStates map[string]string, 
 		ifaceProfile: make(map[int]string),
 		ipIface:      make(map[string]int),
 		ifaceAlias:   make(map[int]string),
+		ifaceTunnel:  make(map[int]string),
 		env:          winPathEnv(meta),
 	}
-	if fw == nil {
-		return out
+	if st, ok := serviceStates["mpssvc"]; ok && !strings.EqualFold(st, "running") {
+		out.serviceStopped = true
 	}
 	for _, r := range fw.recs("profile") {
 		name := winProfileName(r.f(0))
@@ -101,10 +108,15 @@ func parseWinFirewall(fw, network *winSection, serviceStates map[string]string, 
 		}
 		out.profiles[name] = p
 	}
-	out.known = len(out.profiles) > 0
-	if st, ok := serviceStates["mpssvc"]; ok && !strings.EqualFold(st, "running") {
-		out.serviceStopped = true
+	for _, r := range fw.recs("policy") {
+		name := winProfileName(r.f(0))
+		if p, ok := out.profiles[name]; ok {
+			p.byPolicy = !strings.EqualFold(r.f(1), "NotConfigured") || !strings.EqualFold(r.f(2), "NotConfigured")
+			out.profiles[name] = p
+		}
 	}
+	// Windows answers no question about its firewall while the service is stopped.
+	out.known = len(out.profiles) > 0 || out.serviceStopped
 	for _, r := range fw.recs("rule") {
 		action := strings.ToLower(r.f(2))
 		if action != "allow" && action != "block" {
@@ -137,6 +149,17 @@ func parseWinFirewall(fw, network *winSection, serviceStates map[string]string, 
 			if p := winCategoryProfile(r.f(2)); p != "" {
 				out.ifaceProfile[idx] = p
 			}
+			if kind := winTunnelKind(r.f(1)); kind != "" {
+				out.ifaceTunnel[idx] = kind
+			}
+		}
+		for _, r := range network.recs("adapter") {
+			if idx, ok := winInt(r.f(0)); ok {
+				out.ifaceAlias[idx] = cleanWindowsText(r.f(1), 64)
+				if kind := winTunnelKind(r.f(1), r.f(2)); kind != "" {
+					out.ifaceTunnel[idx] = kind
+				}
+			}
 		}
 		for _, r := range network.recs("addr") {
 			idx, ok := winInt(r.f(0))
@@ -148,6 +171,19 @@ func parseWinFirewall(fw, network *winSection, serviceStates map[string]string, 
 		}
 	}
 	return out
+}
+
+// winTunnelKind names the private network of an adapter by its name and description. An adapter of Tailscale is
+// called Tailscale, one of WireGuard is described as WireGuard Tunnel and has the name of its configuration.
+func winTunnelKind(names ...string) string {
+	for _, n := range names {
+		for _, kind := range []string{"tailscale", "wireguard"} {
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(n)), kind) {
+				return kind
+			}
+		}
+	}
+	return ""
 }
 
 func stripZone(s string) string {
@@ -283,12 +319,14 @@ func (fw winFirewall) profilesFor(addr string) []string {
 	return fw.connectedProfiles()
 }
 
-// connectedProfiles returns the profiles of connected interfaces, or all profiles when
-// no network profile data was collected.
+// connectedProfiles returns the profiles of the interfaces through which the internet can come, or all
+// profiles when no network profile data was collected.
 func (fw winFirewall) connectedProfiles() []string {
 	set := make(map[string]bool)
-	for _, p := range fw.ifaceProfile {
-		set[p] = true
+	for idx, p := range fw.ifaceProfile {
+		if fw.ifaceTunnel[idx] == "" {
+			set[p] = true
+		}
 	}
 	if len(set) == 0 {
 		return append([]string(nil), winAllProfiles...)
@@ -390,14 +428,27 @@ func uniqueSorted(in []string, max int) []string {
 	return out
 }
 
+// onceOn is the firewall with every profile switched on and nothing let in but by rules.
+func (fw winFirewall) onceOn() winFirewall {
+	fw.serviceStopped = false
+	profiles := make(map[string]winFwProfile, len(fw.profiles))
+	for name, p := range fw.profiles {
+		p.enabled, p.defaultAllow = true, false
+		profiles[name] = p
+	}
+	fw.profiles = profiles
+	return fw
+}
+
 // matchRule returns the first enabled inbound rule with the given action that applies to s
 // in profile pname. Rules are evaluated in collection order; with several allow rules the
-// one with an unrestricted remote scope is preferred.
+// one with an unrestricted remote scope is preferred. A rule that blocks some addresses of the
+// internet leaves the port open to the others and does not count.
 func (fw winFirewall) matchRule(s winSocketView, pname string, allow bool) (winFwRule, bool) {
 	var found *winFwRule
 	for i := range fw.rules {
 		r := &fw.rules[i]
-		if r.allow != allow || !r.appliesTo(s, pname, fw.env) {
+		if r.allow != allow || !r.appliesTo(s, pname, fw.env) || !allow && !coversInternet(r.remote) {
 			continue
 		}
 		if !allow || remoteUnrestricted(r.remote) {
@@ -507,6 +558,74 @@ func (r winFwRule) serviceMatches(s winSocketView) bool {
 		}
 	}
 	return false
+}
+
+// coversInternet reports whether a rule's remote address scope leaves out no address of the internet.
+func coversInternet(remote []string) bool {
+	if len(remote) == 0 {
+		return true
+	}
+	var ranges [][2]netip.Addr
+	for _, a := range remote {
+		switch strings.ToLower(strings.TrimSpace(a)) {
+		case "any", "*", "internet":
+			return true
+		}
+		if from, to, ok := addressRange(a); ok {
+			ranges = append(ranges, [2]netip.Addr{from, to})
+		}
+	}
+	slices.SortFunc(ranges, func(a, b [2]netip.Addr) int { return a[0].Compare(b[0]) })
+	for _, want := range core.InternetRanges {
+		next, last, _ := addressRange(want)
+		for _, r := range ranges {
+			if next.IsValid() && r[0].BitLen() == next.BitLen() && !next.Less(r[0]) && !r[1].Less(next) {
+				if next = r[1].Next(); !r[1].Less(last) {
+					next = netip.Addr{}
+				}
+			}
+		}
+		if next.IsValid() {
+			return false
+		}
+	}
+	return true
+}
+
+// addressRange returns the first and last address of what a rule writes as one address, a range (a-b) or a network
+// with its length or mask.
+func addressRange(s string) (from, to netip.Addr, ok bool) {
+	s = strings.TrimSpace(s)
+	if a, b, found := strings.Cut(s, "-"); found {
+		from, errA := netip.ParseAddr(strings.TrimSpace(a))
+		to, errB := netip.ParseAddr(strings.TrimSpace(b))
+		return from, to, errA == nil && errB == nil && from.BitLen() == to.BitLen()
+	}
+	ip, size, network := strings.Cut(s, "/")
+	from, err := netip.ParseAddr(ip)
+	if err != nil {
+		return from, to, false
+	}
+	bits := from.BitLen()
+	if network {
+		if bits, err = strconv.Atoi(size); err != nil {
+			mask := net.ParseIP(size).To4()
+			if mask == nil {
+				return from, to, false
+			}
+			bits, _ = net.IPMask(mask).Size()
+		}
+	}
+	prefix, err := from.Prefix(bits)
+	if err != nil {
+		return from, to, false
+	}
+	end := prefix.Addr().AsSlice()
+	for i := bits; i < len(end)*8; i++ {
+		end[i/8] |= 0x80 >> (i % 8)
+	}
+	to, _ = netip.AddrFromSlice(end)
+	return prefix.Addr(), to, true
 }
 
 // remoteUnrestricted reports whether a rule's remote address scope admits internet hosts.

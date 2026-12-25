@@ -86,14 +86,6 @@ func RegisterAll(reg *core.Registry) error {
 	if reg == nil {
 		return fmt.Errorf("zerotrust: nil registry")
 	}
-	for _, tpl := range WindowsTemplates() {
-		if _, exists := reg.RemediationTemplate(tpl.ID()); exists {
-			continue
-		}
-		if err := reg.RegisterRemediationTemplate(tpl); err != nil {
-			return err
-		}
-	}
 	for _, r := range DefaultRules() {
 		if _, exists := reg.Rule(r.ID()); exists {
 			continue
@@ -283,9 +275,6 @@ func evaluatePublicSSH(eval core.EvalContext) ([]core.Finding, error) {
 		}
 		f.SetEvidence(ev)
 		f.EnsureFingerprint(fmt.Sprintf("ssh:%d", s.port))
-		if isWindowsTarget(eval, s.targetID) {
-			f.Remediation = winExposureRemediation(winSocketFirewall(eval, s), s)
-		}
 		attachSingleRemediation(&f)
 		findings = append(findings, f)
 	}

@@ -78,12 +78,12 @@ func TestV3_TeamDemo_SixOfSixZeroTrust_EgressAllowlist_AndRestrainedCopy(t *test
 	if res.Report == nil || res.Report.ZeroTrust.AssessedCount != 6 || res.Report.ZeroTrust.TotalLaws != 6 {
 		t.Fatalf("expected 6/6 Zero Trust laws assessed, got %+v", res.Report)
 	}
-	if res.Report.ZeroTrust.Summary() != "76/100 · 6/6" {
-		t.Fatalf("unexpected team demo Zero Trust summary %q, want 76/100 · 6/6", res.Report.ZeroTrust.Summary())
+	if res.Report.ZeroTrust.Summary() != "77/100 · 6/6" {
+		t.Fatalf("unexpected team demo Zero Trust summary %q, want 77/100 · 6/6", res.Report.ZeroTrust.Summary())
 	}
 
 	wantSubstrings := []string{
-		"Zero trust 76/100 · 6/6",
+		"Zero trust 77/100 · 6/6",
 		"Unrotated AWS IAM key (214 d)",
 		"Org admin 2FA disabled",
 		"Offboarded user SSH key active · dave@acme-saas.example",
@@ -848,8 +848,8 @@ func TestV3_ServeDashboard_ReadOnlyMCP_CI_AndTarpitIsolationAndBudget(t *testing
 	if !strings.Contains(mcpLines[2], "HOST_") && !strings.Contains(mcpLines[2], "IP_") {
 		t.Fatalf("expected semantic placeholders (HOST_XX / IP_*_XX) in MCP findings output:\n%s", mcpLines[2])
 	}
-	if !strings.Contains(mcpLines[3], "76/100 · 6/6") {
-		t.Fatalf("expected 6-law Zero Trust 76/100 · 6/6 in MCP kyuu_zero_trust_score:\n%s", mcpLines[3])
+	if !strings.Contains(mcpLines[3], "77/100 · 6/6") {
+		t.Fatalf("expected 6-law Zero Trust 77/100 · 6/6 in MCP kyuu_zero_trust_score:\n%s", mcpLines[3])
 	}
 
 	// 3. `kyuu tarpit`: unisolated invocation MUST fail closed; isolated dev-test invocation enforces hard daily token budget + SQLite telemetry.

@@ -1,8 +1,8 @@
 //go:build ignore
 
 // gen_embedded_seed writes embedded_seed.go from the demo intelligence, demo fixtures, and
-// onboarding scripts that binaries use when they run outside the repository.
-// Run `go generate ./internal/app` after changing any of seedFiles.
+// onboarding scripts that binaries use when they run outside the repository, and v3_team_seed.go from demo/team_fixtures.
+// Run `go generate ./internal/app` after changing any of seedFiles or demo/team_fixtures.
 package main
 
 import (
@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -36,13 +37,31 @@ var seedFiles = []string{
 
 func main() {
 	root := filepath.Join("..", "..")
+	embed("embedded_seed.go", "embeddedSeedTarGzBase64", "demo/intel, demo/fixtures, and scripts", root, seedFiles)
+
+	team := filepath.Join(root, "demo", "team_fixtures")
+	var teamFiles []string
+	err := fs.WalkDir(os.DirFS(team), ".", func(name string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			teamFiles = append(teamFiles, name)
+		}
+		return err
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	embed("v3_team_seed.go", "embeddedTeamFixturesTarGzBase64", "demo/team_fixtures", team, teamFiles)
+}
+
+// embed writes a Go file with a constant that holds these files of root.
+func embed(file, name, from, root string, files []string) {
 	var archive bytes.Buffer
 	gz, err := gzip.NewWriterLevel(&archive, gzip.BestCompression)
 	if err != nil {
 		log.Fatal(err)
 	}
 	tw := tar.NewWriter(gz)
-	for _, name := range seedFiles {
+	for _, name := range files {
 		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
 		if err != nil {
 			log.Fatal(err)
@@ -75,8 +94,8 @@ func main() {
 
 	enc := base64.StdEncoding.EncodeToString(archive.Bytes())
 	var out strings.Builder
-	out.WriteString("// Code generated from repo demo/intel, demo/fixtures, and scripts seed assets; DO NOT EDIT.\n")
-	out.WriteString("package app\n\nconst embeddedSeedTarGzBase64 = \"\" +\n")
+	out.WriteString("// Code generated from repo " + from + " seed assets; DO NOT EDIT.\n")
+	out.WriteString("package app\n\nconst " + name + " = \"\" +\n")
 	for i := 0; i < len(enc); i += 100 {
 		end := min(i+100, len(enc))
 		out.WriteString("\t\"" + enc[i:end] + "\"")
@@ -85,7 +104,7 @@ func main() {
 		}
 		out.WriteString("\n")
 	}
-	if err := os.WriteFile("embedded_seed.go", []byte(out.String()), 0o644); err != nil {
+	if err := os.WriteFile(file, []byte(out.String()), 0o644); err != nil {
 		log.Fatal(err)
 	}
 }

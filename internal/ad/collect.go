@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -24,7 +25,7 @@ const (
 // supplemental credentials) are never requested.
 var (
 	domainAttributes = []string{
-		"objectSid", "minPwdLength", "lockoutThreshold", "pwdProperties", "ms-DS-MachineAccountQuota",
+		"objectSid", "minPwdLength", "maxPwdAge", "lockoutThreshold", "pwdProperties", "ms-DS-MachineAccountQuota",
 	}
 	userAttributes = []string{
 		"sAMAccountName", "userPrincipalName", "objectSid", "userAccountControl", "lastLogonTimestamp",
@@ -128,6 +129,8 @@ type policyInfo struct {
 	known      bool
 	minLength  int64
 	lockout    int64
+	maxAge     int64 // days until a password expires, 0 when it never does
+	maxAgeRead bool
 	complexity bool
 	reversible bool
 	maqKnown   bool
@@ -257,6 +260,13 @@ func (s *snapshot) readDomain(e Entry) {
 		s.policy.reversible = props&domainPasswordStoreCleartext != 0
 	} else {
 		s.degraded["password_policy_unreadable"] = true
+	}
+	// Active Directory holds times as negative counts of 100 ns.
+	if age, ok := parseIntAttr(e.str("maxpwdage")); ok {
+		s.policy.maxAgeRead = true
+		if age != math.MinInt64 {
+			s.policy.maxAge = -age / int64(24*time.Hour/100)
+		}
 	}
 	if maq, ok := parseIntAttr(e.str("ms-ds-machineaccountquota")); ok {
 		s.policy.maqKnown = true
@@ -525,6 +535,9 @@ func (s *snapshot) domainData(now time.Time) map[string]any {
 		data["policy_lockout_threshold"] = int(s.policy.lockout)
 		data["policy_complexity"] = s.policy.complexity
 		data["policy_reversible"] = s.policy.reversible
+	}
+	if s.policy.maxAgeRead {
+		data["policy_max_age_days"] = int(s.policy.maxAge)
 	}
 	if s.policy.maqKnown {
 		data["machine_account_quota"] = int(s.policy.maq)

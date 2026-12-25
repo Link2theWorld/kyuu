@@ -28,12 +28,18 @@ func TestPlansAreThoseTheLabTried(t *testing.T) {
 		if len(r.Commands) == 0 {
 			continue
 		}
+		test, name := "TestFixes", ""
+		for of, systems := range map[string][]System{"TestFixes": Systems, "TestClusterFixes": Clusters, "TestCloudFixes": StandIns} {
+			if i := slices.IndexFunc(systems, func(s System) bool { return s.ID == r.System }); i >= 0 {
+				test, name = of, systems[i].Name
+			}
+		}
 		plan := r.plan()
 		if plan.Variant != r.Variant || !slices.Equal(plan.Commands, r.Commands) || !slices.Equal(plan.Confirm, r.Confirm) || !slices.Equal(plan.Undo, r.Undo) {
-			t.Errorf("%s changed since the lab tried it for %s on %s. Try it again:\n  go test -tags fixlab -timeout 0 ./internal/fixlab -run 'TestFixes/%s/%s/%s'\nThe commands are now\n%s\nand were\n%s",
-				r.Template, r.Setup, r.System, r.Template, r.Setup, r.System, strings.Join(plan.Commands, "\n"), strings.Join(r.Commands, "\n"))
+			t.Errorf("%s changed since the lab tried it for %s on %s. Try it again:\n  go test -tags fixlab -timeout 0 ./internal/fixlab -run '%s/%s/%s/%s'\nThe commands are now\n%s\nand were\n%s",
+				r.Template, r.Setup, r.System, test, r.Template, r.Setup, r.System, strings.Join(plan.Commands, "\n"), strings.Join(r.Commands, "\n"))
 		}
-		if got := r.Host.System(); got != Systems[slices.IndexFunc(Systems, func(s System) bool { return s.ID == r.System })].Name {
+		if got := r.calls(); got != name && remediation.StandIn(got) != name {
 			t.Errorf("%s on %s: kyuu calls the system %s", r.Setup, r.System, got)
 		}
 	}
@@ -42,15 +48,21 @@ func TestPlansAreThoseTheLabTried(t *testing.T) {
 // Every fix has a result on every system, and none of them failed.
 func TestEveryFixWasTried(t *testing.T) {
 	results := published(t)
-	for _, tpl := range remediation.BuiltinTemplates() {
-		i := slices.IndexFunc(fixes, func(f fix) bool { return f.template == tpl.ID() })
+	fixes := slices.Concat(fixes, offHost)
+	for _, u := range untried {
+		for _, id := range u.templates {
+			fixes = append(fixes, fix{template: id, untried: u.why})
+		}
+	}
+	for _, id := range names(slices.Concat(remediation.BuiltinTemplates(), elsewhere.RemediationTemplates())) {
+		i := slices.IndexFunc(fixes, func(f fix) bool { return f.template == id })
 		if i < 0 {
-			t.Errorf("%s is missing in the table", tpl.ID())
+			t.Errorf("%s is missing in the table", id)
 			continue
 		}
-		for _, sys := range Systems {
-			if tried := slices.ContainsFunc(results, func(r Result) bool { return r.Template == tpl.ID() && r.System == sys.ID }); tried == (fixes[i].untried != "") {
-				t.Errorf("%s on %s: tried %v, and the table says %q", tpl.ID(), sys.Name, tried, fixes[i].untried)
+		for _, sys := range fixes[i].systems() {
+			if tried := slices.ContainsFunc(results, func(r Result) bool { return r.Template == id && r.System == sys.ID }); tried == (fixes[i].untried != "") {
+				t.Errorf("%s on %s: tried %v, and the table says %q", id, sys.Name, tried, fixes[i].untried)
 			}
 		}
 	}

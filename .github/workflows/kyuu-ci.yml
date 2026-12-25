@@ -40,7 +40,7 @@ jobs:
       - name: Run Go vet
         run: |
           go vet ./...
-          go vet -tags fixlab ./internal/fixlab
+          go vet -tags fixlab ./internal/fixlab/...
 
       - name: Check that the lab tried every fix in every setup
         run: go test -tags fixlab -run TestEverySetupWasTried ./internal/fixlab

@@ -12,7 +12,17 @@ import (
 //go:generate env FIXLAB_PUBLISH=1 go test -count=1 -run TestPublished .
 
 // fix is a template in the table. untried says why the lab does not try it.
-type fix struct{ template, title, untried string }
+type fix struct {
+	template, title, untried string
+	on                       []System // Systems when empty
+}
+
+func (f fix) systems() []System {
+	if f.on != nil {
+		return f.on
+	}
+	return Systems
+}
 
 // fixes lists the templates in the order of the table.
 var fixes = []fix{
@@ -48,25 +58,27 @@ func Table(results []Result) string {
 	b.WriteString(`# Fixes tried on real systems
 
 Generated from ` + "`internal/fixlab/results`" + ` by ` + "`go generate ./internal/fixlab`" + `. Each cell is one run of the [fix lab](FIXLAB.md) on a server with the problem: audit, fix, audit again, restart, undo.
+
+A stand-in is a machine that answers like the provider. The program of the provider, such as ` + "`aws`" + ` or ` + "`gh`" + `, runs against it.
 `)
-	for _, fix := range fixes {
+	for _, fix := range slices.Concat(fixes, offHost) {
 		fmt.Fprintf(&b, "\n## %s\n\n`%s`\n", fix.title, fix.template)
 		if fix.untried != "" {
 			fmt.Fprintf(&b, "\nNot tried: %s.\n", fix.untried)
 			continue
 		}
-		b.WriteString("\n| Server |")
-		for _, sys := range Systems {
+		b.WriteString("\n| Setup |")
+		for _, sys := range fix.systems() {
 			fmt.Fprintf(&b, " %s |", sys.Name)
 		}
-		b.WriteString("\n| --- |" + strings.Repeat(" --- |", len(Systems)) + "\n")
+		b.WriteString("\n| --- |" + strings.Repeat(" --- |", len(fix.systems())) + "\n")
 		var reasons []string
 		for i, r := range results {
 			if r.Template != fix.template || i > 0 && results[i-1].Template == r.Template && results[i-1].Setup == r.Setup {
 				continue
 			}
 			fmt.Fprintf(&b, "| %s |", r.About)
-			for _, sys := range Systems {
+			for _, sys := range fix.systems() {
 				cell := "–"
 				if j := slices.IndexFunc(results, func(o Result) bool { return o.Template == r.Template && o.Setup == r.Setup && o.System == sys.ID }); j >= 0 {
 					cell = results[j].cell(&reasons)
@@ -81,6 +93,10 @@ Generated from ` + "`internal/fixlab/results`" + ` by ` + "`go generate ./intern
 		for i, reason := range reasons {
 			fmt.Fprintf(&b, "%d. %s\n", i+1, reason)
 		}
+	}
+	b.WriteString("\n## Not tried\n\n| Fixes | Why |\n| --- | --- |\n")
+	for _, u := range untried {
+		fmt.Fprintf(&b, "| `%s` | %s |\n", strings.Join(u.templates, "`, `"), u.why)
 	}
 	return b.String()
 }
@@ -104,6 +120,8 @@ func (r Result) cell(reasons *[]string) string {
 		return "✓ " + byHand + footnote(r.Detail)
 	case len(r.Commands) == 0:
 		return "no commands" + footnote(r.Detail)
+	case r.Detail != "":
+		return "✓ " + r.Variant + footnote(r.Detail)
 	}
 	return "✓ " + r.Variant
 }
@@ -112,7 +130,7 @@ func (r Result) cell(reasons *[]string) string {
 // variant.
 func Tested(results []Result) string {
 	out := map[string]map[string][]string{}
-	for _, sys := range Systems {
+	for _, sys := range slices.Concat(Systems, Clusters, StandIns) {
 		passed := map[[2]string]bool{}
 		for _, r := range results {
 			if key := [2]string{r.Template, r.Variant}; r.System == sys.ID && len(r.Commands) > 0 {
