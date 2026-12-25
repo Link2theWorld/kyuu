@@ -2,6 +2,8 @@ package remediation_test
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -99,6 +101,35 @@ To                         Action      From
 		}
 	}
 	t.Error("no finding for the open port")
+}
+
+// Without the confirmation the problem comes back, though the audit in between does not find it.
+func TestAChangeThatNobodyConfirmed(t *testing.T) {
+	output := strings.Replace(v071, "===KYUU_END===", `===KYUU_SECTION:services===
+init=systemd
+tools=sudo
+path=/etc/ssh/sshd_config
+path=/etc/systemd/system/kyuu-undo-ssh-keys.service
+path=/etc/systemd/system/kyuu-undo-close-6379.service
+path=/etc/systemd/system/kyuu-undo-x$(id).service
+===KYUU_END===`, 1)
+	var got []string
+	for _, plan := range plansFor(t, output) {
+		if plan.TemplateID != remediation.TemplateKeepChange {
+			continue
+		}
+		if noteCodes(plan) != "log_in_again" || len(plan.Undo) > 0 {
+			t.Errorf("plan = %+v", plan)
+		}
+		got = append(got, plan.Commands...)
+	}
+	want := []string{}
+	for _, unit := range []string{"kyuu-undo-close-6379", "kyuu-undo-ssh-keys"} {
+		want = append(want, fmt.Sprintf("sudo systemctl stop %[1]s.timer &&\n  sudo systemctl disable --quiet %[1]s &&\n  sudo rm /etc/systemd/system/%[1]s.service", unit))
+	}
+	if slices.Sort(got); !slices.Equal(got, want) {
+		t.Errorf("commands = %q\nwant %q", got, want)
+	}
 }
 
 // plansFor returns the fixes for what the audit finds in the output of a collector.

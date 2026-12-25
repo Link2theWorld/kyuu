@@ -302,7 +302,7 @@ func (c *WakeController) Submit(ctx context.Context, ev AnomalyEvent) WakeDecisi
 			waiting++
 		}
 	}
-	suppressed, reason := DecisionSuppressedCooldown, c.checkCooldownLocked(client, key, ev.Category, weigh(ev.Severity, ev.Source == SourceTrapExternal), ev.Signals, now)
+	suppressed, reason := DecisionSuppressedCooldown, c.checkCooldownLocked(client, key, ev.Category, weigh(ev.Severity, ev.asks()), ev.Signals, now)
 	if reason == "" {
 		c.pruneAttacksLocked(now)
 		suppressed, reason = DecisionSuppressedRateLimit, c.checkLimitLocked(attack, client, waiting, urgencyOf(ev.Severity, ev.Signals, ev))
@@ -748,8 +748,8 @@ type cooldown struct {
 
 // weigh orders wakes by how much they say about a source. One that only asks a person says less than one of the same
 // severity that KYUU acts on.
-func weigh(severity core.RiskLevel, askFirst bool) int {
-	if askFirst {
+func weigh(severity core.RiskLevel, ask core.AskReason) int {
+	if ask != "" {
 		return 2*severity.Weight() - 1
 	}
 	return 2 * severity.Weight()

@@ -1233,7 +1233,8 @@ emit_services() {
         /etc/postgresql/*/*/postgresql.conf /var/lib/pgsql/data/postgresql.conf /var/lib/pgsql/*/data/postgresql.conf \
         /etc/mysql/mariadb.conf.d /etc/mysql/mysql.conf.d /etc/mysql/conf.d /etc/my.cnf.d /etc/my.cnf \
         /etc/mongod.conf /etc/ssh/sshd_config /etc/ssh/sshd_config.d /etc/grafana/grafana.ini \
-        /etc/nginx/nginx.conf /etc/nginx/conf.d /etc/nginx/snippets /etc/nginx/sites-enabled /usr/local/bin/docker-compose
+        /etc/nginx/nginx.conf /etc/nginx/conf.d /etc/nginx/snippets /etc/nginx/sites-enabled /usr/local/bin/docker-compose \
+        /etc/systemd/system/kyuu-undo-*.service
     do
         [ -e "$es_file" ] && printf 'path=%s\n' "$es_file"
     done

@@ -31,6 +31,7 @@ var notes = map[string]string{
 	"need_ssh":          "SSH does not run on this server, so port {port} may be the only way in. Set SSH up and log in over it, then run kyuu audit again.",
 	"over_ssh":          "To use port {port} from your computer, connect to {address} there and keep this running: {command}",
 	"cloudflare_only":   "Cloudflare goes on reaching port {port}. Other addresses on the internet do not.",
+	"log_in_again":      "Log in again in a new window first. If that fails, wait: the change is undone by itself.",
 	"tried":             "Tried on {systems}",
 	"not_tried":         "Not tried on {system}",
 	"starts_again":      "The commands create {names} again from the Compose file. Files inside that are in no volume are lost, and other changes in that file take effect as well.",

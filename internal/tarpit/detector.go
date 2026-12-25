@@ -72,6 +72,8 @@ type ProbeObservation struct {
 	TypedPayload uint64
 	// SharedSource reports that SourceIP is a proxy in front of the server, which sends the requests of many clients.
 	SharedSource bool
+	// Unsure reports that another client may have sent the request under this address. Such requests count apart.
+	Unsure bool
 	// Log names the access log that the request comes from.
 	Log string
 	// ResponseBytes is the size of the answer, 0 if it is not known.
@@ -168,6 +170,9 @@ type historicalProbe struct {
 	targetKey         uint64 // path and query as received, see RequestMarkers.targetKey
 }
 
+// unsureMark is before the address in the name of a window for requests that another client may have sent.
+const unsureMark = "? "
+
 type sourceWindow struct {
 	sourceIP   string
 	events     []historicalProbe
@@ -263,7 +268,11 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 	}
 	src := normalizeDetectorSource(obs.SourceIP)
 
-	win := d.getOrCreateWindowLocked(core.ClientKey(src))
+	client := core.ClientKey(src)
+	if obs.Unsure {
+		client = unsureMark + client
+	}
+	win := d.getOrCreateWindowLocked(client)
 	kept := len(win.longEvents)
 	cutoff := now.Add(-d.cfg.WindowDuration)
 	win.events = pruneOldProbes(win.events, cutoff)

@@ -78,7 +78,7 @@ func TestAccessLineFields(t *testing.T) {
 		`{"request":{"remote_ip":"198.51.100.7","method":"GET","uri":"/a"},"user_id":"admin","size":733,"status":200,"ts":1776686400.5}`:        {Path: "/a", StatusCode: 200, ResponseBytes: 733, HasUser: true},
 		`{"request":{"remote_ip":"198.51.100.7","method":"GET","uri":"/a"},"user_id":"","bytes_read":12,"size":0,"status":304,"ts":1776686400}`: {Path: "/a", StatusCode: 304},
 	} {
-		got, ok := parseAccessLogLine(line, noon)
+		got, ok := new(logFormat).parse(line, noon)
 		if !ok || got.SourceIP != "198.51.100.7" || got.Path != want.Path || got.Query != want.Query || got.StatusCode != want.StatusCode ||
 			got.ResponseBytes != want.ResponseBytes || got.HasUser != want.HasUser {
 			t.Errorf("%s:\n%+v", line, got)
