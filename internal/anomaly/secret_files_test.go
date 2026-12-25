@@ -25,7 +25,13 @@ func answerLine(ip, user string, at time.Time, request string, status, size int)
 func TestSecretFileNotices(t *testing.T) {
 	const stranger, visitor = "198.51.100.7", "203.0.113.9"
 	at := func(minute int) time.Time { return noon.Add(time.Duration(minute) * time.Minute) }
-	refused := []string{answerLine(visitor, "-", at(0), "GET /old-page", 404, 146), answerLine(visitor, "-", at(1), "GET /jobs", 404, 146)}
+	refusals := func(minute int) (lines []string) {
+		for _, name := range []string{"/old-page", "/jobs", "/team", "/press", "/imprint"} {
+			lines = append(lines, answerLine(visitor, "-", at(minute), "GET "+name, 404, 146))
+		}
+		return lines
+	}
+	refused := refusals(0)
 	for _, tc := range []struct {
 		name   string
 		lines  []string
@@ -33,8 +39,7 @@ func TestSecretFileNotices(t *testing.T) {
 		attack bool
 	}{
 		{"one file", slices.Concat(refused, []string{answerLine(stranger, "-", at(5), "GET /.env", 200, 733)}), []string{"5 198.51.100.7 /.env"}, false},
-		{"clear only later", slices.Concat([]string{answerLine(stranger, "-", at(0), "GET /.env", 200, 733)}, []string{
-			answerLine(visitor, "-", at(8), "GET /old-page", 404, 146), answerLine(visitor, "-", at(9), "GET /jobs", 404, 146)}), []string{"0 198.51.100.7 /.env"}, false},
+		{"clear only later", slices.Concat([]string{answerLine(stranger, "-", at(0), "GET /.env", 200, 733)}, refusals(8)), []string{"0 198.51.100.7 /.env"}, false},
 		{"two files", slices.Concat(refused, []string{answerLine(stranger, "-", at(5), "GET /.env", 200, 733), answerLine(stranger, "-", at(6), "GET /.git/config", 200, 281)}),
 			[]string{"5 198.51.100.7 /.env", "6 198.51.100.7 /.git/config"}, true},
 		{"a name with spaces", slices.Concat(refused, []string{answerLine(stranger, "a b", at(5), "GET /.env", 200, 733)}), []string{"5 198.51.100.7 /.env"}, false},
@@ -78,7 +83,7 @@ func TestAccessLineFields(t *testing.T) {
 		`{"request":{"remote_ip":"198.51.100.7","method":"GET","uri":"/a"},"user_id":"admin","size":733,"status":200,"ts":1776686400.5}`:        {Path: "/a", StatusCode: 200, ResponseBytes: 733, HasUser: true},
 		`{"request":{"remote_ip":"198.51.100.7","method":"GET","uri":"/a"},"user_id":"","bytes_read":12,"size":0,"status":304,"ts":1776686400}`: {Path: "/a", StatusCode: 304},
 	} {
-		got, ok := parseAccessLogLine(line, noon)
+		got, ok := new(logFormat).parse(line, noon)
 		if !ok || got.SourceIP != "198.51.100.7" || got.Path != want.Path || got.Query != want.Query || got.StatusCode != want.StatusCode ||
 			got.ResponseBytes != want.ResponseBytes || got.HasUser != want.HasUser {
 			t.Errorf("%s:\n%+v", line, got)
@@ -100,7 +105,10 @@ func TestDecoyFilesAreNotNoticed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	log := []string{answerLine("203.0.113.9", "-", noon, "GET /old-page", 404, 146), answerLine("203.0.113.9", "-", noon, "GET /jobs", 404, 146)}
+	var log []string
+	for _, name := range []string{"/old-page", "/jobs", "/team", "/press", "/imprint"} {
+		log = append(log, answerLine("203.0.113.9", "-", noon, "GET "+name, 404, 146))
+	}
 	read := func(line string, want ...string) {
 		t.Helper()
 		log = append(log, line)
@@ -121,4 +129,35 @@ func TestDecoyFilesAreNotNoticed(t *testing.T) {
 	read(answerLine("198.51.100.8", "-", noon, "GET /.env", 200, 733))
 	failed = nil
 	read(answerLine("198.51.100.9", "-", noon, "GET /.env", 200, 733), "198.51.100.9 /.env")
+}
+
+// Whoever opens the files that the site gives away can be its owner. Nobody gets blocked for that without a person, unless
+// the same client does what the owner does not do.
+func TestTheOwnerLooksAtSecretFiles(t *testing.T) {
+	const client = "198.51.100.7"
+	at := func(second int) time.Time { return noon.Add(time.Duration(second) * time.Second) }
+	files := []string{answerLine(client, "-", at(60), "GET /.env", 200, 733), answerLine(client, "-", at(61), "GET /.git/config", 200, 281)}
+	var scan []string
+	for i, name := range []string{"/admin", "/old", "/phpinfo.php", "/test.php", "/server-status", "/console", "/manager", "/jenkins"} {
+		scan = append(scan, answerLine(client, "-", at(i), "GET "+name, 404, 146))
+	}
+	ssh := func(second int, line string) string {
+		return at(second).Format("Jan _2 15:04:05") + " web sshd[41]: " + line + " from " + client + " port 50022 ssh2"
+	}
+	for _, tc := range []struct {
+		name        string
+		ssh, access []string
+		asks        bool
+	}{
+		{"the files alone", nil, files, true},
+		{"and one wrong SSH password", []string{ssh(90, "Failed password for alice")}, files, true},
+		{"and a login over SSH", []string{ssh(90, "Accepted publickey for alice")}, files, true},
+		{"after a scan", nil, slices.Concat(scan, files), false},
+	} {
+		events, _, _ := readLogs(t, tc.ssh, tc.access)
+		high := slices.DeleteFunc(events, func(ev AnomalyEvent) bool { return ev.Severity.Weight() < core.RiskHigh.Weight() })
+		if len(high) == 0 || slices.ContainsFunc(high, func(ev AnomalyEvent) bool { return ev.AskFirst == "" }) == tc.asks {
+			t.Errorf("%s: %+v", tc.name, high)
+		}
+	}
 }

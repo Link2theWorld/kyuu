@@ -138,8 +138,9 @@ type WAFApprovalGate struct {
 }
 
 // NewWAFApprovalGate constructs a WAFApprovalGate.
-// When cfg.Enabled is false (the default), construction succeeds so callers can hold a disabled gate safely,
-// and every operation returns ErrWAFActionDisabled without touching Vault or network.
+// When cfg.Enabled is false (the default), construction succeeds so callers can hold a disabled gate safely. It then
+// writes nothing: ErrWAFActionDisabled comes back without touching Vault or network. It still removes what it wrote
+// before, see CanRemove.
 func NewWAFApprovalGate(cfg WAFApprovalConfig, vault *security.Vault, ledger *security.Ledger) (*WAFApprovalGate, error) {
 	if strings.TrimSpace(cfg.BaseURL) == "" {
 		cfg.BaseURL = DefaultAPIBaseURL
@@ -171,8 +172,27 @@ func (g *WAFApprovalGate) Enabled() bool {
 	return g != nil && g.cfg.Enabled
 }
 
+// CanRemove reports whether rules can be removed. That takes the zone and its token, not Enabled: a rule still has to end
+// when somebody has switched the writing off since.
+func (g *WAFApprovalGate) CanRemove() bool {
+	return g.validateAccess() == nil
+}
+
 func (g *WAFApprovalGate) validateEnabledInvariants() error {
 	if g == nil || !g.cfg.Enabled {
+		return ErrWAFActionDisabled
+	}
+	if err := g.validateAccess(); err != nil {
+		return err
+	}
+	if len(g.cfg.AllowedApprovers) == 0 {
+		return errors.New("cloudflare: at least one allowed approver ID must be configured")
+	}
+	return g.validateBackends()
+}
+
+func (g *WAFApprovalGate) validateAccess() error {
+	if g == nil {
 		return ErrWAFActionDisabled
 	}
 	if g.vault == nil {
@@ -182,7 +202,7 @@ func (g *WAFApprovalGate) validateEnabledInvariants() error {
 		return ErrLedgerRequired
 	}
 	if strings.TrimSpace(g.cfg.ZoneID) == "" {
-		return errors.New("cloudflare: zone_id is required when WAF action is enabled")
+		return errors.New("cloudflare: cloudflare.waf.zone_id is required")
 	}
 	wafRef, err := validateVaultRef(g.cfg.WAFTokenVaultRef)
 	if err != nil {
@@ -195,10 +215,7 @@ func (g *WAFApprovalGate) validateEnabledInvariants() error {
 	if roRef != "" && wafRef == roRef {
 		return ErrSeparateWAFTokenRequired
 	}
-	if len(g.cfg.AllowedApprovers) == 0 {
-		return errors.New("cloudflare: at least one allowed approver ID must be configured")
-	}
-	return g.validateBackends()
+	return nil
 }
 
 func (g *WAFApprovalGate) resolveMinimalPrivilegeToken() (string, error) {
@@ -512,8 +529,8 @@ func (g *WAFApprovalGate) AppliedRules() []WAFAppliedRule {
 // RevokeExpired deletes any tracked rules whose 7-day (or configured) ExpiresAt has passed,
 // recording each revocation in `security.Ledger` before calling Cloudflare.
 func (g *WAFApprovalGate) RevokeExpired(ctx context.Context, now time.Time) ([]string, error) {
-	if err := g.validateEnabledInvariants(); err != nil {
-		return nil, err
+	if g == nil {
+		return nil, nil
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -548,7 +565,7 @@ func (g *WAFApprovalGate) Revoke(ctx context.Context, rule WAFAppliedRule, actor
 }
 
 func (g *WAFApprovalGate) Rollback(ctx context.Context, rule WAFAppliedRule, approver string) error {
-	if err := g.validateEnabledInvariants(); err != nil {
+	if err := g.validateAccess(); err != nil {
 		return err
 	}
 	if !g.isApproverAllowed(approver) {
@@ -558,7 +575,7 @@ func (g *WAFApprovalGate) Rollback(ctx context.Context, rule WAFAppliedRule, app
 }
 
 func (g *WAFApprovalGate) revoke(ctx context.Context, rule WAFAppliedRule, actor, ledgerAction string) error {
-	if err := g.validateEnabledInvariants(); err != nil {
+	if err := g.validateAccess(); err != nil {
 		return err
 	}
 	if strings.TrimSpace(rule.RuleID) == "" || (!rule.SeparatelyPersisted() && strings.TrimSpace(rule.RulesetID) == "") {
@@ -567,11 +584,7 @@ func (g *WAFApprovalGate) revoke(ctx context.Context, rule WAFAppliedRule, actor
 	if strings.TrimSpace(rule.ZoneID) == "" {
 		rule.ZoneID = g.cfg.ZoneID
 	}
-	action := rule.Action
-	if rule.ListID == "" && action != WAFActionUnderAttack {
-		action = WAFActionManagedChallenge
-	}
-	token, err := g.tokenForAction(action)
+	token, err := g.tokenForRemoval(rule)
 	if err != nil {
 		return err
 	}

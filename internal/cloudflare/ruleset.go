@@ -158,7 +158,7 @@ func (g *WAFApprovalGate) removeRule(ctx context.Context, token string, rule WAF
 // RemoveForgotten deletes the rules that KYUU added to its zone, that are past the expiry in their description and that
 // nothing tracks any more, because the answer to the write or the record of it was lost. It returns their IDs.
 func (g *WAFApprovalGate) RemoveForgotten(ctx context.Context, now time.Time) ([]string, error) {
-	if err := g.validateEnabledInvariants(); err != nil {
+	if err := g.validateAccess(); err != nil {
 		return nil, err
 	}
 	token, err := g.resolveMinimalPrivilegeToken()

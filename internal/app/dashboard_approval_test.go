@@ -75,13 +75,13 @@ func TestConsoleKnowsWhatAnApprovalNeeds(t *testing.T) {
 				tc.edit(&cfg)
 			}
 			g := GlobalOptions{Now: lab.clock}
-			console := dashboardConsoleConfig{Global: g, Config: &cfg, Store: lab.st, Ledger: lab.ledger, AutoDefSvc: lab.svc, Interactive: true}
+			rt, err := newEnforcementRuntime(g, &cfg, enforcementOptions{Ledger: lab.ledger, NoNotify: true, ReadOnly: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = rt.Close() })
+			console := dashboardConsoleConfig{Global: g, Config: &cfg, Store: lab.st, Ledger: lab.ledger, Enforcer: rt.enforcer, AutoDefSvc: lab.svc, Interactive: true}
 			if tc.edit != nil {
-				rt, err := newEnforcementRuntime(g, &cfg, enforcementOptions{Ledger: lab.ledger, NoNotify: true, ReadOnly: true})
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = rt.Close() })
 				console.EnforceRT = rt
 			}
 			if tc.override != "" {

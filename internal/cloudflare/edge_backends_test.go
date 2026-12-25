@@ -142,6 +142,7 @@ func TestIPListAddRemoveExpiryAndCapacity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.Enabled, cfg.IPList.Enabled = false, false // what is there ends without the switches as well
 	restarted, err := NewWAFApprovalGate(cfg, gate.vault, gate.ledger)
 	if err != nil {
 		t.Fatal(err)
@@ -221,6 +222,7 @@ func TestUnderAttackRestoresPriorLevel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.Enabled, cfg.UnderAttack.Enabled = false, false
 	restarted, err := NewWAFApprovalGate(cfg, gate.vault, gate.ledger)
 	if err != nil {
 		t.Fatal(err)

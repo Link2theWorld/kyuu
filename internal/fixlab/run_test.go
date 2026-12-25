@@ -105,6 +105,27 @@ func TestFixes(t *testing.T) {
 	}
 }
 
+// Each setup has a result on each system. It needs no lab.
+func TestEverySetupWasTried(t *testing.T) {
+	results := published(t)
+	for _, s := range setups {
+		var missing []string
+		for _, sys := range Systems {
+			if !slices.ContainsFunc(results, func(r Result) bool { return r.Template == s.template && r.Setup == s.name && r.System == sys.ID }) {
+				missing = append(missing, sys.ID)
+			}
+		}
+		if len(missing) > 0 {
+			t.Errorf("no result:\n  go test -tags fixlab -timeout 0 ./internal/fixlab -run 'TestFixes/%s/%s/(%s)'", s.template, s.name, strings.Join(missing, "|"))
+		}
+	}
+	for _, r := range results {
+		if !slices.ContainsFunc(setups, func(s setup) bool { return r.Template == s.template && r.Setup == s.name }) {
+			t.Errorf("the results have a setup that the lab does not know: %s %s", r.Template, r.Setup)
+		}
+	}
+}
+
 // run tries one setup on one system.
 type run struct {
 	*testing.T
@@ -216,6 +237,7 @@ func (r *run) try(l *lab, sys System) {
 		r.typeAll(plan.Commands)
 	}
 	if r.setup.after != nil {
+		r.sameReach(r.closes) // by the commands alone
 		r.setup.after(r.h, plan)
 	}
 	r.expect(false)

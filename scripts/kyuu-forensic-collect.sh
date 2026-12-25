@@ -453,6 +453,12 @@ collect_procfs_processes() {
         exe_raw=$(printf '%s' "$exe_raw" | tr '[:cntrl:]' '?')
         exe_norm=$(strip_prefix_path "${exe_raw:-unknown}")
         flags=$(classify_exe_flags "$exe_norm")
+        # An update puts another file at the path of the running one. A program in a container has its files below root.
+        if [ "$flags" = deleted ]; then
+            exe_root="${pdir}/root"
+            [ -z "$ROOT_PREFIX" ] || exe_root="$ROOT_PREFIX"
+            [ ! -f "${exe_root}${exe_norm% (deleted)}" ] || flags="replaced"
+        fi
         exe_hash="none"
         if [ "$flags" != "none" ]; then
             exe_hash=$(hash_suspicious_exe "${pdir}/exe" "$exe_norm")

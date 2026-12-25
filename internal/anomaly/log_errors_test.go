@@ -18,7 +18,7 @@ func TestDrainNamesLogsThatWereNotRead(t *testing.T) {
 	const scan = `203.0.113.7 - - [20/Apr/2026:15:01:00 +0000] "GET /.git/config HTTP/1.1" 404 10 "-" "nuclei"` + "\n"
 	for name, content := range map[string]string{
 		"access.log": scan,
-		"long.log":   strings.Repeat("-\n", maxDrainPasses*maxLogLinesPerPoll) + scan,
+		"long.log":   strings.ReplaceAll(scan, "nuclei", "Mozilla/5.0") + strings.Repeat("-\n", maxDrainPasses*maxLogLinesPerPoll) + scan,
 	} {
 		if err := os.WriteFile(path(name), []byte(content), 0o600); err != nil {
 			t.Fatal(err)

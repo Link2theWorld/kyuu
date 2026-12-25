@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"net/netip"
 	"path"
 	"strings"
 	"sync"
@@ -40,13 +41,16 @@ type Config struct {
 	EnableInteractive         bool
 	Console                   ConsoleController
 	Chat                      ChatController
-	Audits                    Audits // nil when this process has nothing to audit
+	Audits                    Audits    // nil when this process has nothing to audit
+	Abuse                     AbuseDesk // nil when this process prepares no reports
 	// Locked reports whether this process asks for the passphrase of the vault in its terminal, without which it cannot
 	// audit the servers in kyuu.yaml.
 	Locked func() bool
 	// Coverage says what the last audit read. The default is that of Store, which does not know the servers
 	// in kyuu.yaml that were never audited.
 	Coverage func(context.Context) (core.Coverage, error)
+	// OnUse is called for each request of somebody who signed in, with their address. Behind a proxy it is not known.
+	OnUse func(netip.Addr)
 	// Command returns a KYUU command for the config file of this process, ready to paste into a shell.
 	Command func(args ...string) string
 }
@@ -136,6 +140,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.writeUnauthorized(w, r)
 		return
 	}
+	if addr := directAddr(r); addr.IsValid() && s.cfg.OnUse != nil {
+		s.cfg.OnUse(addr)
+	}
 
 	s.mux.ServeHTTP(w, r)
 }
@@ -144,7 +151,7 @@ func isWriteRoute(path string) bool {
 	if path == "/api/v1/audits" || path == "/api/v1/chats" {
 		return true
 	}
-	for _, prefix := range []string{"/api/v1/enforcement/", "/api/v1/missions/", "/api/v1/chats/", "/api/v1/settings/", "/api/v1/intrusions/"} {
+	for _, prefix := range []string{"/api/v1/enforcement/", "/api/v1/missions/", "/api/v1/chats/", "/api/v1/settings/", "/api/v1/intrusions/", "/api/v1/abuse/"} {
 		if strings.HasPrefix(path, prefix) {
 			return true
 		}
@@ -161,6 +168,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/chats/", s.handleAPIChats)
 	s.mux.HandleFunc("/api/v1/settings/", s.handleAPISettings)
 	s.mux.HandleFunc("/api/v1/intrusions/", s.handleAPIIntrusionStep)
+	s.mux.HandleFunc("/api/v1/abuse/", s.handleAPIAbuse)
 	s.mux.HandleFunc("/api/v1/overview", s.handleAPIOverview)
 	s.mux.HandleFunc("/api/v1/topology", s.handleAPITopology)
 	s.mux.HandleFunc("/api/v1/findings", s.handleAPIFindings)

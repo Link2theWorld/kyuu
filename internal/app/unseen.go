@@ -73,7 +73,7 @@ func unknownFile(facts []core.Fact, f core.Finding) bool {
 
 // storeMissionFindings stores what a mission found. A problem that an earlier mission found and this one did not is
 // fixed when this one looked for it in the same place. Problems that only audits found are left to them.
-func storeMissionFindings(ctx context.Context, st *store.Store, rules *V4RuleAuditProvider, report *agents.MissionReport, fast bool, now time.Time) error {
+func storeMissionFindings(ctx context.Context, st *store.Store, rules *V4RuleAuditProvider, report *agents.MissionReport, fast bool, version string, now time.Time) error {
 	eval, ran := rules.evaluatedSoFar()
 	var hosts []string
 	for _, f := range eval.Facts {
@@ -102,8 +102,9 @@ func storeMissionFindings(ctx context.Context, st *store.Store, rules *V4RuleAud
 	}
 
 	_, err = st.UpsertRunFindings(ctx, report.Findings, store.Run{
-		Kind: store.RunMission,
-		Time: now,
+		Kind:    store.RunMission,
+		Version: version,
+		Time:    now,
 		Also: func(f core.Finding) []string {
 			if audited[f.Fingerprint] {
 				return []string{store.RunAudit}

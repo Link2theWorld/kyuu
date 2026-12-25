@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -135,8 +136,8 @@ func (h *Host) apply(plan *core.RemediationPlan, change, undo []step) {
 // log in again then. Confirm removes the service. undo must not need a shell, and name has to differ from the names of
 // other changes that may wait for a confirmation at the same time.
 func (h *Host) applyGuarded(plan *core.RemediationPlan, name string, change, undo []step) {
-	unit := "kyuu-undo-" + name
-	file := "/etc/systemd/system/" + unit + ".service"
+	unit := undoPrefix + name
+	file := unitFile(unit)
 	var back strings.Builder
 	for _, s := range undo {
 		// With the dash, the steps after one that fails still run. systemd before 240 wants a path in front.
@@ -159,7 +160,38 @@ WantedBy=multi-user.target
 		run("systemd-run --quiet --on-active=%dmin --unit=%s.service", core.UndoAfterMinutes, unit),
 	}
 	h.apply(plan, slices.Concat(guard, change), undo)
-	plan.Confirm = []string{h.command([]step{
-		run("systemctl stop %s.timer", unit), run("systemctl disable --quiet %s", unit), run("rm %s", file),
-	})}
+	plan.Confirm = []string{h.confirm(unit)}
+}
+
+const undoPrefix = "kyuu-undo-"
+
+func unitFile(unit string) string { return "/etc/systemd/system/" + unit + ".service" }
+
+// confirm removes the service that undoes a change.
+func (h *Host) confirm(unit string) string {
+	return h.command([]step{
+		run("systemctl stop %s.timer", unit), run("systemctl disable --quiet %s", unit), run("rm %s", unitFile(unit)),
+	})
+}
+
+var undoUnit = regexp.MustCompile(`^/etc/systemd/system/(` + undoPrefix + `[A-Za-z0-9_.-]+)\.service$`)
+
+// Unconfirmed returns the services on the host that undo a change unless somebody confirms it.
+func (h *Host) Unconfirmed() []string {
+	var units []string
+	for _, p := range h.Paths {
+		if m := undoUnit.FindStringSubmatch(p); m != nil {
+			units = append(units, m[1])
+		}
+	}
+	return units
+}
+
+// renderKeepChange confirms a change that an earlier plan made.
+func renderKeepChange(h *Host, f core.Finding, _ map[string]string) core.RemediationPlan {
+	unit := stringFromEvidence(f.Evidence, "unit")
+	if !slices.Contains(h.Unconfirmed(), unit) {
+		return core.RemediationPlan{}
+	}
+	return core.RemediationPlan{Before: []core.PlanNote{note("log_in_again")}, Commands: []string{h.confirm(unit)}}
 }

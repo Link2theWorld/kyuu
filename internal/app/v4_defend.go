@@ -66,8 +66,7 @@ type DefendOptions struct {
 	L0Collector         *target.L0Collector
 	SSHRunner           target.SSHRunner
 	ContainmentPolicy   *containment.Policy
-	ContainmentDrivers  *containment.Drivers
-	CommandRunner       containment.CommandRunner
+	EnforcementChannel  containment.HostChannel
 	InitialAlerts       []core.IntrusionAlert
 	TrapEvents          []core.TrapTriggerEvent
 	Anomalies           []agents.AnomalySummary
@@ -76,15 +75,14 @@ type DefendOptions struct {
 	HotDeployController *containment.HotDeployController
 }
 
-// DefendResult packages the multi-agent MissionReport alongside active state handles for programmatic inspection & rollback.
+// DefendResult packages the multi-agent MissionReport with the places of its state.
 type DefendResult struct {
-	Report            *agents.MissionReport
-	StateDir          string
-	ForensicsDir      string
-	ContainmentDir    string
-	ContainmentEngine *containment.Engine
-	LedgerPath        string
-	VaultPath         string
+	Report         *agents.MissionReport
+	StateDir       string
+	ForensicsDir   string
+	ContainmentDir string
+	LedgerPath     string
+	VaultPath      string
 }
 
 // A one-off CLI override must not inherit an API provider's key, endpoint or model.
@@ -308,6 +306,17 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 		}
 	}
 
+	// With records of its own the mission would leave a block that neither kyuu enforce nor kyuu serve finds.
+	var enforcer *containment.Enforcer
+	if containMode == containment.ModeAutoContain && shared != nil && strings.TrimSpace(opts.StateDir) == "" {
+		rt, err := newEnforcementRuntime(g, effCfg, enforcementOptions{Vault: vault, Ledger: ledger, Host: opts.EnforcementChannel})
+		if err != nil {
+			return nil, err
+		}
+		defer rt.Close()
+		enforcer = rt.enforcer
+	}
+
 	suite, err := NewV4Providers(V4ProviderOptions{
 		WorkspaceRoot:      stateDir,
 		ForensicsDir:       forensicsDir,
@@ -330,8 +339,7 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 		SSHRunner:          opts.SSHRunner,
 		ContainmentMode:    containMode,
 		ContainmentPolicy:  opts.ContainmentPolicy,
-		ContainmentDrivers: opts.ContainmentDrivers,
-		CommandRunner:      opts.CommandRunner,
+		Enforcer:           enforcer,
 		WAF:                wafProv,
 		Firewall:           fwProv,
 	})
@@ -369,7 +377,7 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 	}
 
 	var storeErr error
-	if err := storeMissionFindings(ctx, st, suite.Rules, report, opts.FastTriage, g.nowUTC()); err != nil {
+	if err := storeMissionFindings(ctx, st, suite.Rules, report, opts.FastTriage, g.versionString(), g.nowUTC()); err != nil {
 		storeErr = fmt.Errorf("app: store mission findings: %w", err)
 	}
 	if err := storeMissionCoverage(ctx, st, report); err != nil {
@@ -380,13 +388,12 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 	}
 
 	result := &DefendResult{
-		Report:            report,
-		StateDir:          stateDir,
-		ForensicsDir:      forensicsDir,
-		ContainmentDir:    containmentDir,
-		ContainmentEngine: suite.ContainmentEngine,
-		LedgerPath:        effCfg.Storage.LedgerPath,
-		VaultPath:         effCfg.Storage.VaultPath,
+		Report:         report,
+		StateDir:       stateDir,
+		ForensicsDir:   forensicsDir,
+		ContainmentDir: containmentDir,
+		LedgerPath:     effCfg.Storage.LedgerPath,
+		VaultPath:      effCfg.Storage.VaultPath,
 	}
 
 	if !opts.Quiet {
@@ -738,11 +745,13 @@ func RenderDefendSummary(g GlobalOptions, r *agents.MissionReport, showTrace boo
 			fmt.Fprintf(&b, "   Rollback script   %s\n", cs.RollbackScriptPath)
 		}
 		for _, act := range cs.Actions {
-			tok := ""
-			if act.RollbackToken != "" {
-				tok = " · rollback_token=" + act.RollbackToken
+			more := ""
+			if act.Status == string(containment.StatusExecuted) {
+				more = " · undo: kyuu enforce rollback " + act.RollbackToken
+			} else if cs.Mode == string(containment.ModeAutoContain) {
+				more = " · " + ui.SanitizeCopy(act.Reason)
 			}
-			fmt.Fprintf(&b, "   - %-24s %-22s status=%s%s\n", act.Kind, ui.SanitizeCopy(act.Target), act.Status, tok)
+			fmt.Fprintf(&b, "   - %-24s %-22s status=%s%s\n", act.Kind, ui.SanitizeCopy(act.Target), act.Status, more)
 		}
 	}
 

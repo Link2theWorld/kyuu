@@ -123,6 +123,10 @@ func (s *Store) ListEnforcementRecords(ctx context.Context, f core.EnforcementFi
 	q := `SELECT data FROM enforcement_actions`
 	var where []string
 	var args []any
+	if f.ID != "" {
+		where = append(where, "id = ?")
+		args = append(args, f.ID)
+	}
 	if k := strings.TrimSpace(f.Key); k != "" {
 		where = append(where, "action_key = ?")
 		args = append(args, k)

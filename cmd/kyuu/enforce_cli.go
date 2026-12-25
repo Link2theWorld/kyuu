@@ -18,7 +18,9 @@ const enforceHelp = `Usage:
   kyuu enforce apply --kind <block_source|restrict_service_port|rate_limit_port|block_oob_egress> [flags] [--json]
   kyuu enforce approve <id> [--json]
   kyuu enforce deny <id> [--json]
-  kyuu enforce rollback <id> [--json]
+  kyuu enforce rollback <id> [--mistake] [--json]
+  kyuu enforce owners [--json]
+  kyuu enforce owners add|remove <ip-or-cidr> [--json]
   kyuu enforce off [--json]
   kyuu enforce on [--json]
 
@@ -30,12 +32,14 @@ Commands:
   approve     Execute a pending action
   deny        Close a pending action
   rollback    Revert an active action now
-  off         Stop: observe mode, roll back every active action, remove KYUU chains
+  owners      Your addresses, and those of many visitors. KYUU asks before it blocks one
+  off         Stop: observe mode, roll back every active action, remove the rules of KYUU
   on          Return to the configured mode
 
 Flags:
   --pending                   Only actions waiting for approval (list)
   --active                    Only actions in effect (list)
+  --mistake                   The action was wrong; kyuu enforce status counts it (rollback)
   --limit <n>                 Maximum number of actions to list (list)
   --target <id>               Target host ID (inspect, apply)
   --kind <kind>               block_source, restrict_service_port, rate_limit_port, or block_oob_egress (apply)
@@ -43,8 +47,8 @@ Flags:
   --port <n>                  Service port to restrict or rate-limit (apply)
   --proto <tcp|udp>           Protocol for port rule (default tcp)
   --service <name>            Optional service name label (apply)
-  --rate <n>                  Packets/requests per second for rate_limit_port (apply)
-  --burst <n>                 Burst ceiling for rate_limit_port (apply)
+  --rate <n>                  New connections per second from one address, default 20 (apply rate_limit_port)
+  --burst <n>                 New connections from one address at once, default twice the rate (apply rate_limit_port)
   --domain <host>             OOB domain to block (repeatable, apply block_oob_egress)
   --allow-cidr <cidr>         CIDR allowed to reach restricted service port (repeatable)
   --backend <name>            Local firewall backend override: nftables, iptables, or pf
@@ -100,8 +104,8 @@ func runEnforceCmd(ctx context.Context, g *app.GlobalOptions, args []string, std
 		fs.IntVar(&applyOpts.Port, "port", 0, "Port number for restrict_service_port or rate_limit_port")
 		fs.StringVar(&applyOpts.Proto, "proto", "tcp", "Protocol: tcp or udp")
 		fs.StringVar(&applyOpts.Service, "service", "", "Optional service name")
-		fs.IntVar(&applyOpts.RatePerSec, "rate", 0, "Rate per second for rate_limit_port")
-		fs.IntVar(&applyOpts.Burst, "burst", 0, "Burst ceiling for rate_limit_port")
+		fs.IntVar(&applyOpts.RatePerSec, "rate", 0, "New connections per second from one address (rate_limit_port)")
+		fs.IntVar(&applyOpts.Burst, "burst", 0, "New connections from one address at once (rate_limit_port)")
 		fs.Var(&domains, "domain", "OOB domain to block (repeatable)")
 		fs.Var(&suffixes, "suffix", "OOB domain suffix to block (repeatable)")
 		fs.Var(&except, "except", "Exception domain (repeatable)")
@@ -117,9 +121,11 @@ func runEnforceCmd(ctx context.Context, g *app.GlobalOptions, args []string, std
 		fs.StringVar(&applyOpts.Mode, "mode", "", "Execution mode: observe, dry_run, approve_only, or auto")
 		fs.BoolVar(&applyOpts.AllowFirewallHotDeploy, "allow-firewall-hot-deploy", false, "Permit live firewall hot-deployment")
 		fs.StringVar(&applyOpts.Actor, "actor", "", "Optional actor identifier recorded in the Audit Ledger")
-	case "status", "approve", "deny", "rollback", "off", "on":
+	case "rollback":
+		fs.BoolVar(&opts.Mistake, "mistake", false, "The action was wrong")
+	case "status", "approve", "deny", "owners", "off", "on":
 	default:
-		printOperationalErrorCode(*g, stderr, fmt.Errorf("unknown enforce subcommand %q (want status, list, inspect, apply, approve, deny, rollback, off, or on)", sub), app.ExitUsageError)
+		printOperationalErrorCode(*g, stderr, fmt.Errorf("unknown enforce subcommand %q (want status, list, inspect, apply, approve, deny, rollback, owners, off, or on)", sub), app.ExitUsageError)
 		return app.ExitUsageError
 	}
 	pos, helpReq, err := parseInterspersedFlags(fs, rest)
@@ -146,6 +152,11 @@ func runEnforceCmd(ctx context.Context, g *app.GlobalOptions, args []string, std
 	case needsID && len(pos) != 1:
 		printOperationalErrorCode(*g, stderr, fmt.Errorf("usage: kyuu enforce %s <id>", sub), app.ExitUsageError)
 		return app.ExitUsageError
+	case sub == "owners" && len(pos) > 0:
+		if len(pos) != 2 || pos[0] != "add" && pos[0] != "remove" {
+			printOperationalErrorCode(*g, stderr, errors.New("usage: kyuu enforce owners [add|remove <ip-or-cidr>]"), app.ExitUsageError)
+			return app.ExitUsageError
+		}
 	case !needsID && len(pos) > 0:
 		printOperationalErrorCode(*g, stderr, fmt.Errorf("unexpected argument %q for kyuu enforce %s", pos[0], sub), app.ExitUsageError)
 		return app.ExitUsageError
@@ -202,6 +213,12 @@ func runEnforceCmd(ctx context.Context, g *app.GlobalOptions, args []string, std
 		_, err = app.RunEnforceDeny(ctx, *g, pos[0], opts)
 	case "rollback":
 		_, err = app.RunEnforceRollback(ctx, *g, pos[0], opts)
+	case "owners":
+		if len(pos) == 0 {
+			_, err = app.RunEnforceOwners(ctx, *g, opts)
+		} else {
+			_, err = app.RunEnforceOwnerChange(ctx, *g, pos[1], pos[0] == "add", opts)
+		}
 	case "off":
 		var rep *app.EnforceOffReport
 		rep, err = app.RunEnforceOff(ctx, *g, opts)

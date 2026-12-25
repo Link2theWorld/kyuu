@@ -136,7 +136,7 @@ func (l *approvalLab) check(id string, status core.EnforcementStatus, liveRules 
 	}
 	if status == core.EnforcementActive {
 		// A refresh appends a second entry for the same rule. The last one counts.
-		if n := len(saved); n == 0 || saved[n-1].RequestID != id || saved[n-1].RuleID != rec.Receipts["waf.rule_id"] || rules[0]["id"] != saved[n-1].RuleID {
+		if n := len(saved); n == 0 || saved[n-1].RequestID != id || saved[n-1].RuleID != firstNonEmpty(rec.Receipts["waf.rule_id"], rec.Receipts["edge.rule_id"]) || rules[0]["id"] != saved[n-1].RuleID {
 			l.t.Fatalf("active record without its rule: saved %+v live %+v", saved, rules)
 		}
 	}
@@ -537,7 +537,7 @@ func TestWAFRuleApprovalUsesTheCurrentConfig(t *testing.T) {
 		{"source trusted by enforcement", []string{"ip"}, func(c *core.Config) {
 			c.Enforcement.AllowCIDRs = []string{"203.0.113.0/28", "198.51.100.64/26"}
 		}, containment.ErrWAFRuleRefused, "198.51.100.77", core.EnforcementRefused},
-		{"source ignored by auto-defense", []string{"ip"}, func(c *core.Config) { c.AutoDefense.IgnoreCIDRs = []string{"198.51.100.64/26"} }, containment.ErrWAFRuleRefused, "auto_defense.ignore_cidrs", core.EnforcementRefused},
+		{"source ignored by auto-defense", []string{"ip"}, func(c *core.Config) { c.AutoDefense.IgnoreCIDRs = []string{"198.51.100.64/26"} }, containment.ErrWAFRuleRefused, "198.51.100.64/26", core.EnforcementRefused},
 		// A behavior rule names the zone whose traffic it was built from. The IP rule follows cloudflare.waf.zone_id.
 		{"other zone", []string{"behavior"}, func(c *core.Config) { c.Cloudflare.WAF.ZoneID = "zone-other" }, containment.ErrWAFRuleRefused, "zone-other", core.EnforcementRefused},
 		{"other default zone", []string{"ip"}, func(c *core.Config) { c.Cloudflare.WAF.ZoneID = "zone-other" }, containment.ErrWAFRuleRequeued, "zone_id", core.EnforcementRefused},

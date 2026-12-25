@@ -58,6 +58,7 @@ const (
 	TemplateFoundTool                   = "DFIR-18/review-tunnel-or-remote-control-tool"
 	TemplateDisguisedProgram            = "DFIR-19/capture-disguised-process"
 	TemplateFoundModelAPI               = "DFIR-20/review-model-api-connection"
+	TemplateKeepChange                  = "FIX-01/keep-change"
 )
 
 type dynamicTemplate struct {
@@ -162,6 +163,7 @@ func BuiltinTemplates() []core.RemediationTemplate {
 		hostTemplate{id: TemplateFoundTool, render: renderFoundTool},
 		hostTemplate{id: TemplateDisguisedProgram, render: renderPauseProgram},
 		hostTemplate{id: TemplateFoundModelAPI, render: renderFoundModelAPI},
+		hostTemplate{id: TemplateKeepChange, render: renderKeepChange},
 	}
 }
 

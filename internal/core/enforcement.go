@@ -324,7 +324,7 @@ type EnforcementStatus string
 
 const (
 	EnforcementPending         EnforcementStatus = "pending"
-	EnforcementApplying        EnforcementStatus = "applying" // approved; the rule write is not confirmed yet
+	EnforcementApplying        EnforcementStatus = "applying" // sent; not confirmed yet
 	EnforcementActive          EnforcementStatus = "active"
 	EnforcementDrafted         EnforcementStatus = "drafted"
 	EnforcementSimulated       EnforcementStatus = "simulated"
@@ -364,13 +364,100 @@ type EnforcementRecord struct {
 	// and the quiet period for refused, drafted, rejected and rolled back ones.
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	RenewedAt *time.Time `json:"renewed_at,omitempty"`
-	// RuleTTL is the lifetime asked for when the action was queued. Zero means default_ttl.
+	// RuleTTL is the lifetime of the action, or the one it gets when it is approved. Zero means default_ttl.
 	RuleTTL time.Duration `json:"rule_ttl,omitempty"`
+	// Trial is set for an action that KYUU took by itself on the firewall of a server.
+	Trial *EnforcementTrial `json:"trial,omitempty"`
+	// Owner is set for a block that hits the owner.
+	Owner *Owner `json:"owner,omitempty"`
+	// Undo is set while the action is being ended. Until every channel has confirmed, the action keeps its status.
+	Undo *EnforcementUndo `json:"undo,omitempty"`
+	// Auto is set for an action that KYUU took without a person.
+	Auto bool `json:"auto,omitempty"`
+	// Ended is why the action is over, as in Undo.Why.
+	Ended string `json:"ended,omitempty"`
+}
+
+// Why an action that was wrong is over.
+const (
+	EndedMistake = "mistake" // a person said so
+	EndedOwner   = "owner"   // it was against an address of the owner
+	EndedWorse   = "worse"   // the server or a site stopped answering
+)
+
+// Wrong reports whether the action should not have been taken.
+func (r EnforcementRecord) Wrong() bool {
+	return r.Ended == EndedMistake || r.Ended == EndedOwner || r.Ended == EndedWorse
+}
+
+// Open reports whether something of the action can be in effect. An action that was sent and never confirmed counts.
+func (r EnforcementRecord) Open() bool {
+	return r.Status == EnforcementApplying || r.Status == EnforcementActive
+}
+
+// Results of a trial.
+const (
+	TrialPassed = "passed"
+	TrialWorse  = "worse"
+)
+
+// EnforcementTrial is the first part of the life of an action that nobody asked for. Its rules end by themselves at Until,
+// unless KYUU finds before that the server answers as it did.
+type EnforcementTrial struct {
+	// Until is nil as long as nothing was sent.
+	Until *time.Time `json:"until,omitempty"`
+	// Before and After hold how the server answered: "login" with "ok", and its sites with their HTTP status. What gave no
+	// answer is empty.
+	Before map[string]string `json:"before,omitempty"`
+	After  map[string]string `json:"after,omitempty"`
+	// NotChecked names what KYUU cannot look at on this server: "login", "sites", "logins" (who is logged in there).
+	NotChecked []string `json:"not_checked,omitempty"`
+	// Result is empty during the trial.
+	Result string `json:"result,omitempty"`
+}
+
+// OnTrial reports whether KYUU has not decided yet about an action that it took by itself.
+func (r EnforcementRecord) OnTrial() bool {
+	return r.Open() && r.Undo == nil && r.Trial != nil && r.Trial.Result == ""
+}
+
+// EnforcementUndo is the end of an action that some channel has not confirmed yet.
+type EnforcementUndo struct {
+	// Status is the status of the action once it is gone everywhere: expired, rolled_back or failed.
+	Status EnforcementStatus `json:"status"`
+	Actor  string            `json:"actor"`
+	// Why is expiry, manual, off, failed or one of the reasons above.
+	Why string `json:"why"`
+	// Error stays on the closed record.
+	Error string `json:"error,omitempty"`
+	// QuietUntil is how long the same action is not started again by itself.
+	QuietUntil *time.Time `json:"quiet_until,omitempty"`
+	// Gone lists the channels on which nothing is left.
+	Gone []string `json:"gone,omitempty"`
+}
+
+// ServerCheck is the last comparison of the records with the rules on a server.
+type ServerCheck struct {
+	Server string    `json:"server"`
+	Tried  time.Time `json:"tried"`
+	// Error says why the rules could not be read or corrected. The numbers are those of At, the last time they were read.
+	Error  string    `json:"error,omitempty"`
+	At     time.Time `json:"at"`
+	Ledger int       `json:"ledger"` // actions that should be in effect
+	Rules  int       `json:"rules"`  // actions that are
+	Differ int       `json:"differ"` // actions that are in one of both only
+
+	// LoginsAt is when the SSH logins there were last read, LoginsError why they could not be read this time.
+	LoginsAt    time.Time `json:"logins_at,omitzero"`
+	LoginsError string    `json:"logins_error,omitempty"`
+	// LoggedIn are the addresses with a login open at that time that is not known to have used a key.
+	LoggedIn []Owner `json:"logged_in,omitempty"`
 }
 
 // EnforcementFilter selects enforcement records.
 type EnforcementFilter struct {
 	Statuses []EnforcementStatus
+	ID       string
 	Key      string
 	Limit    int
 }
@@ -386,6 +473,7 @@ type EnforcementNotice struct {
 	Reason    string     `json:"reason"`
 	Severity  RiskLevel  `json:"severity,omitempty"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	Owner     *Owner     `json:"owner,omitempty"` // whom the action would hit
 }
 
 // DefaultEnforceSSHUser is the write identity created by kyuu-target-init.sh --enforce.

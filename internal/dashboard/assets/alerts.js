@@ -12,6 +12,7 @@ const FALLBACK = {
 
 const DO = {
   up: ['升级', 'Upgrade', '업그레이드', '更新'],
+  restart: ['重启这个服务', 'Restart the service', '서비스 재시작', 'サービスを再起動'],
   upTo: ['升级到 {v}', 'Upgrade to {v}', '{v}(으)로 업그레이드', '{v} に更新'],
   local: ['改为仅本机可连', 'Allow local access only', '로컬 접속만 허용', 'ローカル接続のみ許可'],
   inside: ['改为仅内网可用', 'Allow private network only', '내부망에서만 허용', '内部ネットワークのみ許可'],
@@ -28,6 +29,7 @@ const DO = {
   wall: ['打开防火墙', 'Turn on the firewall', '방화벽 켜기', 'ファイアウォールを有効化'],
   outbound: ['限制对外连接', 'Limit outbound traffic', '외부 연결 제한', '外部への通信を制限'],
   who: ['确认是不是自己人', 'Check whether it was your team', '내부 작업인지 확인', '自分たちの操作か確認'],
+  keep: ['确认保留', 'Confirm the change', '변경 확정', '変更を確定'],
   isolate: ['隔离后检查', 'Isolate and inspect', '격리 후 점검', '隔離して調査'],
   edit: ['修改配置', 'Change the setting', '설정 변경', '設定を変更'],
   login: ['加上登录', 'Require sign-in', '로그인 요구', 'ログインを必須に'],
@@ -55,15 +57,20 @@ const RULES = {
   'live.secret_served': [['{ip} 从网站拿走了 {f}', '{ip} downloaded {f} from the website', '{ip}에서 웹사이트의 {f}을(를) 내려받았습니다', '{ip} がサイトから {f} をダウンロードしました'], 'hide'],
   'live.gateway_change': [['{ip} 改动了 AI 网关', '{ip} changed the AI gateway', '{ip}에서 AI 게이트웨이를 변경했습니다', '{ip} が AI ゲートウェイを変更しました'], 'who'],
   'live.sign_ups': [['{ip} 接连注册了很多账号', '{ip} registered account after account', '{ip}에서 계정을 잇달아 만들었습니다', '{ip} からアカウントが次々に登録されました'], 'captcha'],
+  'live.refused': [['{ip} 的密码或密钥接连被拒 {n} 次', 'The site turned down {ip} {n} times in a row', '{ip}의 비밀번호나 키가 {n}번 연달아 거부되었습니다', '{ip} のパスワードやキーが {n} 回続けて拒否されました'], 'who'],
   'live.crowd_claims': [['{n} 个地址各来一次，只为注册或领取', '{n} addresses came once each, only to register or claim', '주소 {n}곳이 한 번씩만 와서 가입하거나 혜택을 받아 갔습니다', '{n} 個のアドレスが 1 回ずつ来て、登録や受け取りだけをしました'], 'captcha'],
   'live.crowd_sign_ins': [['{n} 个地址各试了一两次密码', '{n} addresses tried a password or two each', '주소 {n}곳이 비밀번호를 한두 번씩 시도했습니다', '{n} 個のアドレスがパスワードを 1、2 回ずつ試しました'], 'mfa'],
   'live.traffic_surge': [['访问量突然变大：1 分钟至少 {n} 次', 'Traffic jumped to at least {n} requests a minute', '방문이 갑자기 늘었습니다: 1분에 {n}회 이상', 'アクセスが急増しました: 1 分間に {n} 回以上'], 'shield'],
+
+  // Fixes
+  'fix.unconfirmed': [['有一处修复还没确认，会自动撤回', 'A fix is not confirmed yet and will be undone', '아직 확정하지 않은 수정이 있어 자동으로 되돌아갑니다', 'まだ確定していない修正があり、自動で元に戻ります'], 'keep'],
 
   // Known flaws
   'nday.kev_reachable': [['{p} 全网可访问，还有黑客正在用的漏洞', '{p} is open to the internet with a flaw attackers already use', '{p}이(가) 인터넷에 열려 있고, 공격에 쓰이는 취약점이 있습니다', '{p} が外部に公開され、攻撃に使われている脆弱性があります'], 'up'],
   'nday.vuln_package': [FLAW, 'up'],
   'nday.vuln_dependency': [FLAW, 'up'],
   'ci.vulnerable_dependency': [FLAW, 'up'],
+  'forensics.old_version_running': [['{p} 更新了，运行的还是旧版本', '{p} was updated, the old version still runs', '{p}이(가) 업데이트되었지만 이전 버전이 실행 중입니다', '{p} は更新済みですが、古いバージョンが動いています'], 'restart'],
 
   // Open to the internet
   'zt02.public_database': [['谁都能连上 {p} 数据库', 'Anyone can reach the {p} database', '누구나 {p} 데이터베이스에 접속할 수 있습니다', '誰でも {p} データベースに接続できます'], 'local'],

@@ -6,9 +6,17 @@
 # `sudo -n` from the forced command of the kyuu-enforce SSH user. Reads one KYUU-ENFORCE/1 request
 # on stdin and prints one KYUU-ENFORCE-RECEIPT/1 receipt on stdout.
 #
-# Manages only the KYUU-IN, KYUU-FWD and KYUU-OUT chains (jumped to from INPUT, DOCKER-USER when
-# present, and OUTPUT) for IPv4 and IPv6. Every rule carries the action ID as a comment and an
-# xt_time --datestop, so it stops matching at its expiry.
+# Manages only the nftables table "inet kyuu" and the iptables chains KYUU-IN, KYUU-OUT and KYUU-FWD (jumped to from
+# INPUT, OUTPUT and, when present, DOCKER-USER), for IPv4 and IPv6. A rule goes into nftables where the host has it.
+# block_oob_egress looks for names inside packets, which only iptables does.
+#
+# Every rule carries kyuu-<action ID>|<expiry>|<number of rules of the action> as its comment, and the kernel ends it
+# by itself: in nftables with the timeout of the set f_<action>, in iptables with xt_time --datestop. The request says
+# how many seconds that is, so the clocks of KYUU and of this host need not agree. A change is read back before the
+# receipt says ok. op=off also removes the rules that contain.sh put into INPUT, OUTPUT and FORWARD.
+#
+# op=logins changes nothing. It tells who is logged in over SSH and from where a key was used, so that KYUU does not block
+# the people who run this host.
 
 set -u
 set -f
@@ -20,13 +28,17 @@ export LC_ALL
 RECEIPT_HEADER="KYUU-ENFORCE-RECEIPT/1"
 OP=none
 ID=''
+PROC=/proc
 
+# fail CODE [LINE...]
 fail() {
-    if [ -n "$ID" ]; then
-        printf '%s\n' "$RECEIPT_HEADER" "op=$OP" "status=error" "error=$1" "id=$ID" "end"
-    else
-        printf '%s\n' "$RECEIPT_HEADER" "op=$OP" "status=error" "error=$1" "end"
-    fi
+    printf '%s\n' "$RECEIPT_HEADER" "op=$OP" "status=error" "error=$1"
+    shift
+    [ -z "$ID" ] || printf 'id=%s\n' "$ID"
+    for _line in "$@"; do
+        printf '%s\n' "$_line"
+    done
+    printf '%s\n' end
     exit 1
 }
 
@@ -34,13 +46,10 @@ fail() {
 
 if [ "$(id -u)" -ne 0 ]; then
     if [ -n "${KYUU_ENFORCE_TEST_BIN:-}" ]; then
-        PATH="$KYUU_ENFORCE_TEST_BIN:$PATH"
+        PATH="$KYUU_ENFORCE_TEST_BIN"
+        PROC="$KYUU_ENFORCE_TEST_BIN/proc"
     else
         fail not_root
-    fi
-elif [ -d /run ] && command -v flock >/dev/null 2>&1; then
-    if exec 9>/run/kyuu-enforce.lock; then
-        flock -w 30 9 || fail busy
     fi
 fi
 export PATH
@@ -50,7 +59,6 @@ export PATH
 PROTECTED="127.0.0.0/8 0.0.0.0/8 169.254.0.0/16 224.0.0.0/4 240.0.0.0/4 ::1/128 ::/128 fe80::/10 ff00::/8 ::ffff:0:0/96 64:ff9b::/96 64:ff9b:1::/48 ::/96"
 BUILTIN_ALLOW_V4="127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"
 BUILTIN_ALLOW_V6="::1/128 fc00::/7"
-CHAINS="KYUU-IN KYUU-OUT KYUU-FWD"
 
 # ---- validation helpers -------------------------------------------------------------------------
 
@@ -244,34 +252,19 @@ fam_of() {
     esac
 }
 
-# to_epoch YYYY-MM-DDTHH:MM:SSZ: sets EPOCH.
-to_epoch() {
+valid_time() {
     case "$1" in
-        [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;;
-        *) return 1 ;;
+        [0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9]Z) return 0 ;;
     esac
-    _oldifs=$IFS
-    IFS='-T:Z'
-    set -- $1
-    IFS=$_oldifs
-    _y=$1 _mo=${2#0} _d=${3#0} _hh=${4#0} _mi=${5#0} _ss=${6#0}
-    [ "$_y" -ge 1970 ] && [ "$_y" -le 2037 ] || return 1
-    [ "$_mo" -ge 1 ] && [ "$_mo" -le 12 ] && [ "$_d" -ge 1 ] && [ "$_d" -le 31 ] || return 1
-    [ "$_hh" -le 23 ] && [ "$_mi" -le 59 ] && [ "$_ss" -le 59 ] || return 1
-    [ "$_mo" -le 2 ] && _y=$((_y - 1))
-    _era=$((_y / 400))
-    _yoe=$((_y - _era * 400))
-    _doy=$(((153 * ((_mo + 9) % 12) + 2) / 5 + _d - 1))
-    _doe=$((_yoe * 365 + _yoe / 4 - _yoe / 100 + _doy))
-    EPOCH=$(((_era * 146097 + _doe - 719468) * 86400 + _hh * 3600 + _mi * 60 + _ss))
+    return 1
 }
 
 # ---- request ------------------------------------------------------------------------------------
 
-KIND='' PROTO='' PORT='' SRC='' EXPIRES=''
+KIND='' PROTO='' PORT='' SRC='' EXPIRES='' TTL='' SINCE=''
 BACKEND="${KYUU_ENFORCE_BACKEND:-}" RATE='' BURST=''
-ALLOWS='' DOMAINS='' SUFFIXES='' EXCEPTS=''
-N_ALLOW=0 N_DOMAIN=0 N_EXCEPT=0
+ALLOWS='' OWNERS='' DOMAINS='' SUFFIXES='' EXCEPTS=''
+N_ALLOW=0 N_OWNER=0 N_DOMAIN=0 N_EXCEPT=0
 SEEN=' '
 
 once() {
@@ -302,7 +295,7 @@ while IFS= read -r line; do
         op)
             once op
             case "$val" in
-                apply | rollback | renew | list | inspect | off) OP=$val ;;
+                apply | rollback | renew | list | inspect | logins | off) OP=$val ;;
                 *) fail invalid_op ;;
             esac
             ;;
@@ -359,6 +352,12 @@ while IFS= read -r line; do
             parse_prefix "$val" || fail invalid_src
             SRC=$val
             ;;
+        owner)
+            parse_prefix "$val" || fail invalid_owner
+            N_OWNER=$((N_OWNER + 1))
+            [ "$N_OWNER" -le 32 ] || fail too_many_owners
+            OWNERS="$OWNERS $val"
+            ;;
         domain | suffix)
             valid_domain "$val" || fail invalid_domain
             N_DOMAIN=$((N_DOMAIN + 1))
@@ -377,8 +376,24 @@ while IFS= read -r line; do
             ;;
         expires)
             once expires
-            to_epoch "$val" || fail invalid_expires
+            valid_time "$val" || fail invalid_expires
             EXPIRES=$val
+            ;;
+        ttl)
+            once ttl
+            case "$val" in
+                '' | *[!0-9]* | 0*) fail invalid_ttl ;;
+            esac
+            [ "${#val}" -le 6 ] && [ "$val" -le 605400 ] || fail invalid_ttl
+            TTL=$val
+            ;;
+        since)
+            once since
+            case "$val" in
+                '' | *[!0-9]* | 0*) fail invalid_since ;;
+            esac
+            [ "${#val}" -le 7 ] && [ "$val" -le 2592000 ] || fail invalid_since
+            SINCE=$val
             ;;
         *)
             fail unknown_key
@@ -391,24 +406,29 @@ case "$OP" in
     none)
         fail missing_op
         ;;
+    logins)
+        [ -n "$SINCE" ] || fail missing_since
+        [ -z "$ID$KIND$PROTO$PORT$RATE$BURST$SRC$EXPIRES$TTL$ALLOWS$OWNERS$DOMAINS$SUFFIXES$EXCEPTS" ] || fail unexpected_field
+        ;;
     list | inspect | off)
-        [ -z "$ID$KIND$PROTO$PORT$RATE$BURST$SRC$EXPIRES$ALLOWS$DOMAINS$SUFFIXES$EXCEPTS" ] || fail unexpected_field
+        [ -z "$ID$KIND$PROTO$PORT$RATE$BURST$SRC$EXPIRES$TTL$ALLOWS$OWNERS$DOMAINS$SUFFIXES$EXCEPTS" ] || fail unexpected_field
         ;;
     rollback)
         [ -n "$ID" ] || fail missing_id
-        [ -z "$KIND$PROTO$PORT$RATE$BURST$SRC$EXPIRES$ALLOWS$DOMAINS$SUFFIXES$EXCEPTS" ] || fail unexpected_field
+        [ -z "$KIND$PROTO$PORT$RATE$BURST$SRC$EXPIRES$TTL$ALLOWS$OWNERS$DOMAINS$SUFFIXES$EXCEPTS" ] || fail unexpected_field
         ;;
     apply | renew)
         [ -n "$ID" ] || fail missing_id
         [ -n "$EXPIRES" ] || fail missing_expires
+        [ -n "$TTL" ] || fail missing_ttl
         case "$KIND" in
             restrict_service_port)
                 [ "$PROTO" = tcp ] && [ -n "$PORT" ] || fail missing_port
-                [ -z "$RATE$BURST$SRC$DOMAINS$SUFFIXES$EXCEPTS" ] || fail unexpected_field
+                [ -z "$RATE$BURST$SRC$OWNERS$DOMAINS$SUFFIXES$EXCEPTS" ] || fail unexpected_field
                 ;;
             rate_limit_port)
                 [ -n "$PROTO" ] && [ -n "$PORT" ] && [ -n "$RATE" ] && [ -n "$BURST" ] || fail missing_rate_limit
-                [ -z "$SRC$DOMAINS$SUFFIXES$EXCEPTS" ] || fail unexpected_field
+                [ -z "$SRC$OWNERS$DOMAINS$SUFFIXES$EXCEPTS" ] || fail unexpected_field
                 ;;
             block_source)
                 [ -n "$SRC" ] || fail missing_src
@@ -416,7 +436,7 @@ case "$OP" in
                 ;;
             block_oob_egress)
                 [ -n "$DOMAINS$SUFFIXES" ] || fail missing_domain
-                [ -z "$PROTO$PORT$RATE$BURST$ALLOWS$SRC" ] || fail unexpected_field
+                [ -z "$PROTO$PORT$RATE$BURST$ALLOWS$OWNERS$SRC" ] || fail unexpected_field
                 ;;
             *)
                 fail missing_kind
@@ -444,24 +464,20 @@ if [ -n "${SSH_CLIENT:-}" ]; then
     set --
 fi
 
-if [ "$OP" = apply ] || [ "$OP" = renew ]; then
-    to_epoch "$EXPIRES"
-    exp=$EPOCH
-    now=$(date -u +%s)
-    case "$now" in
-        '' | *[!0-9]*) fail clock ;;
-    esac
-    [ "$exp" -gt "$now" ] || fail expired
-    [ "$exp" -le $((now + 604800 + 600)) ] || fail expires_too_far
-    DATESTOP=${EXPIRES%Z}
+# ssh_ports prints the ports of sshd.
+ssh_ports() {
+    echo 22 $SSH_PORT $(sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }')
+}
 
+if [ "$OP" = apply ] || [ "$OP" = renew ]; then
     if [ "$SSH_SET" = 1 ] && [ -z "$SSH_IP" ]; then
         fail ssh_client_unparsed
     fi
     case "$KIND" in
         restrict_service_port | rate_limit_port)
-            [ "$PORT" != 22 ] || fail ssh_port
-            [ "$PORT" != "$SSH_PORT" ] || fail ssh_port
+            for _p in $(ssh_ports); do
+                [ "$PORT" != "$_p" ] || fail ssh_port
+            done
             ;;
         block_source)
             parse_prefix "$SRC"
@@ -488,7 +504,94 @@ if [ "$OP" = apply ] || [ "$OP" = renew ]; then
     esac
 fi
 
+# ---- SSH logins ---------------------------------------------------------------------------------
+
+# open_logins: address, port and account of every open SSH login. The title of an sshd process ends in ] until somebody
+# has logged in.
+open_logins() {
+    ss -Htnp state established 2>/dev/null | awk -v ports=" $(ssh_ports) " '
+        /"sshd/ {
+            port = $3
+            sub(/.*:/, "", port)
+            if (!index(ports, " " port " ")) next # a connection that a login forwards
+            peer = far = $4
+            sub(/.*:/, "", far)
+            sub(/:[0-9]+$/, "", peer)
+            gsub(/[][]/, "", peer)
+            if (peer ~ /[.]/) sub(/^::ffff:/, "", peer)
+            if (peer ~ /[^0-9a-f.:]/) next
+            while (match($0, /pid=[0-9]+/)) {
+                print peer, far, substr($0, RSTART + 4, RLENGTH - 4)
+                $0 = substr($0, RSTART + RLENGTH)
+            }
+        }' | while read -r _peer _far _pid; do
+        _title=$(tr '\0' ' ' 2>/dev/null <"$PROC/$_pid/cmdline") || continue
+        case "$_title" in
+            *']'*) ;;
+            "sshd: "* | "sshd-session: "*)
+                set -- $_title
+                echo "open $_peer $_far ${2%%@*}"
+                ;;
+        esac
+    done
+}
+
+# logins: the open logins, and those with a key of the last $SINCE seconds, one line for each address, way and account:
+# address, way, account, seconds since the login, open or over. Two lines before that say whether they could be read.
+logins() {
+    command -v ss >/dev/null 2>&1 && _ss=yes || _ss=no
+    {
+        [ "$_ss" = no ] || open_logins
+        # Written by the kernel and not by the sender of a line, _UID and _COMM show that a line is from sshd.
+        timeout 15 journalctl -q -r --no-pager -o short-unix --since "-${SINCE}s" _UID=0 _COMM=sshd _COMM=sshd-session 2>/dev/null </dev/null
+        echo "status $?"
+    } | awk -v now="$(date +%s)" -v remote="$SSH_SET" -v ss="$_ss" '
+        # Whoever has an account on a code host logs in there with a key and this name.
+        function shared(account) { return account ~ /^(git|gitea|gitlab|gogs|forgejo)$/ }
+        function add(line) { if (++lines <= 200) out[lines] = line }
+        function clean(account) {
+            gsub(/[^A-Za-z0-9_.-]/, "_", account)
+            return substr(account, 1, 32)
+        }
+        $1 == "open" {
+            if (!shared($4)) { conn[++n] = $2 " " $3; addr[n] = $2; account[n] = $4 }
+            next
+        }
+        $1 == "status" { status = $2; next }
+        $4 == "Accepted" && $6 == "for" && $8 == "from" && $10 == "port" {
+            read = 1
+            way = $5 ~ /^(publickey|hostbased|gssapi.*)$/ ? "key" : "password"
+            age = int(now - $1)
+            if (age < 0) age = 0
+            if (!(($9 " " $11) in how)) { how[$9 " " $11] = way; since[$9 " " $11] = age }
+            if (way == "key" && !shared($7) && !(($9 " " $7) in seen)) {
+                seen[$9 " " $7] = 1
+                over[++m] = $9 "," way "," clean($7) "," age ",over"
+            }
+        }
+        END {
+            # KYUU has just logged in: a journal without that login is not the one of sshd.
+            log_read = status == 124 ? "cut" : status != 0 || (remote && !read) ? "no" : "yes"
+            print "open_logins=" ss
+            print "login_log=" log_read
+            for (i = 1; i <= n; i++) {
+                c = conn[i]
+                add(addr[i] "," (c in how ? how[c] : "unknown") "," clean(account[i]) "," (c in how ? since[c] : "") ",open")
+            }
+            for (i = 1; i <= m; i++) add(over[i])
+            for (i = 1; i <= lines && i <= 200; i++) print "login=" out[i]
+        }'
+}
+
+# Reading the journal can take a while. No change of the firewall has to wait for it.
+[ "$OP" != logins ] || LOGINS=$(logins)
+
 # ---- firewall -----------------------------------------------------------------------------------
+
+if [ "$(id -u)" -eq 0 ] && [ -d /run ] && command -v flock >/dev/null 2>&1 && exec 9>/run/kyuu-enforce.lock; then
+    # The emergency stop does not wait for a change that hangs.
+    flock -w 10 9 || [ "$OP" = off ] || flock -w 20 9 || fail busy
+fi
 
 bin_for() {
     if [ "$1" = 6 ]; then
@@ -498,84 +601,258 @@ bin_for() {
     fi
 }
 
-FAMS='' DOCKER=''
-probe_families() {
-    FAMS=''
+has_word() {
+    case " $1 " in
+        *" $2 "*) return 0 ;;
+    esac
+    return 1
+}
+
+# reads COMMAND...: keeps a listing in SAID, and fails when this kernel does not have that firewall. When it has one that
+# does not answer, nothing can be said about its rules.
+reads() {
+    SAID=''
+    command -v "$1" >/dev/null 2>&1 || return 1
+    SAID=$("$@" 2>/dev/null) && return 0
+    case "$("$@" 2>&1)" in
+        *"not supported"* | *"nvalid argument"* | *"does not exist"* | *"ncompatible with this kernel"*) return 1 ;;
+    esac
+    fail read_failed
+}
+
+# read_rules: sets NFT and FAMS to the firewalls of this host, NFT_NOW and IPT_NOW to what they hold for KYUU.
+# Lines of NFT_NOW: table, set NAME, filled NAME, chain NAME, rule CHAIN HANDLE TAG MATCH.
+# Lines of IPT_NOW: iptables or ip6tables, then a line of its -S.
+read_rules() {
+    NFT=0 NFT_NOW='' FAMS='' IPT_NOW=''
+    if reads nft list tables; then
+        NFT=1
+        if printf '%s\n' "$SAID" | grep -qx 'table inet kyuu'; then
+            reads nft -a list table inet kyuu || fail read_failed
+            NFT_NOW=$(printf '%s\n' "$SAID" | awk '
+                NR == 1 { print "table" }
+                $1 == "set" || $1 == "meter" { set = $2; print "set", set }
+                $1 == "elements" { print "filled", set }
+                $1 == "chain" { chain = $2; print "chain", chain }
+                match($0, /comment "kyuu-enf_[^"]*"/) {
+                    tag = substr($0, RSTART + 14, RLENGTH - 15)
+                    body = substr($0, 1, RSTART - 1)
+                    sub(/ meta nfproto @f_[0-9a-f]+/, "", body)
+                    match($0, /# handle [0-9]+$/)
+                    print "rule", chain, substr($0, RSTART + 9), tag, body
+                }')
+        fi
+    fi
     for _f in 4 6; do
         bin_for "$_f"
-        if command -v "$BIN" >/dev/null 2>&1 && "$BIN" -w -n -L INPUT >/dev/null 2>&1; then
-            FAMS="$FAMS $_f"
+        reads "$BIN" -w -S || continue
+        FAMS="$FAMS $_f"
+        IPT_NOW="$IPT_NOW$(printf '%s\n' "$SAID" | sed -nE "/^-[NA] KYUU-(IN|OUT|FWD)( |\$)|^-A [^ ]+ -j KYUU-(IN|OUT|FWD)\$|^-A .*--comment kyuu-contain-|^-N DOCKER-USER\$/s/^/$BIN /p")
+"
+    done
+}
+
+# allowed FAM: sets LIST to the networks that keep a restricted or limited port.
+allowed() {
+    if [ "$1" = 4 ]; then
+        LIST=$BUILTIN_ALLOW_V4
+    else
+        LIST=$BUILTIN_ALLOW_V6
+    fi
+    for _a in $ALLOWS $SSH_IP; do
+        fam_of "$_a"
+        [ "$FAM" != "$1" ] || LIST="$LIST $_a"
+    done
+}
+
+# owners FAM: sets LIST to the addresses of the owner inside the blocked network.
+owners() {
+    LIST=''
+    for _own in $OWNERS; do
+        parse_prefix "$_own"
+        if [ "$P_FAM" = "$1" ] && overlaps "$P_FAM" "$S_NET" "$S_BITS" "$P_NET" "$P_BITS"; then
+            LIST="$LIST $_own"
         fi
     done
 }
 
-detect_families() {
-    probe_families
-    [ -n "$FAMS" ] || fail no_iptables
+# ---- nftables -----------------------------------------------------------------------------------
+
+# Both chains come before the address of a container replaces the one of the host, so a port is the port that visitors
+# use. One transaction changes the rules of one action and leaves all others alone.
+NFT_TABLE='table inet kyuu {
+  chain prerouting { type filter hook prerouting priority -150; policy accept; }
+  chain postrouting { type filter hook postrouting priority -150; policy accept; }
+}'
+
+# nft_rules: one line per KYUU rule: place, handle, action, expiry, number of rules, state, match.
+nft_rules() {
+    printf '%s\n' "$NFT_NOW" | awk '
+        $1 == "filled" { running[$2] = 1 }
+        $1 == "rule" {
+            split($4 "|-|-", tag, "|")
+            state = "ended"
+            if (tag[3] == "-") state = "old"
+            else if (("f_" substr(tag[1], 5)) in running) state = "ok"
+            place = "nftables:" $2 " " $3
+            $1 = $2 = $3 = $4 = ""
+            print place, tag[1], tag[2], tag[3], state, $0
+        }'
 }
 
-ensure_chains() {
-    bin_for "$1"
-    for _pair in INPUT:KYUU-IN OUTPUT:KYUU-OUT; do
-        _parent=${_pair%%:*} _chain=${_pair#*:}
-        "$BIN" -w -N "$_chain" >/dev/null 2>&1
-        "$BIN" -w -C "$_parent" -j "$_chain" >/dev/null 2>&1 ||
-            "$BIN" -w -I "$_parent" 1 -j "$_chain" >&2 || return 1
+# nft_forget: the statements that remove the rules and the sets of $ID. A chain of an earlier KYUU goes with its last rule.
+nft_forget() {
+    printf '%s\n' "$NFT_NOW" | awk -v id="$ID" '
+        $1 == "set" && $2 ~ ("_" substr(id, 5) "$") { sets[++n] = $2 }
+        $1 == "chain" && $2 != "prerouting" && $2 != "postrouting" { rest[$2] = 0 }
+        $1 != "rule" { next }
+        { split($4, tag, "|") }
+        tag[1] == id { print "delete rule inet kyuu " $2 " handle " $3; next }
+        { rest[$2]++ }
+        END {
+            for (i = 1; i <= n; i++) print "delete set inet kyuu " sets[i]
+            for (c in rest) if (rest[c] == 0) print "flush chain inet kyuu " c "\ndelete chain inet kyuu " c
+        }'
+}
+
+# nft_rule VERB CHAIN TARGET MATCH: adds one rule to NFT_ADD.
+nft_rule() {
+    RULES=$((RULES + 1))
+    NFT_ADD="$NFT_ADD
+$1 rule inet kyuu $2 $4 meta nfproto @f_$HEX $3 comment \"kyuu-$ID|$EXPIRES|@N@\""
+}
+
+# nft_list WORDS: sets NFT_SET to { a, b }.
+nft_list() {
+    NFT_SET=''
+    for _w in $1; do
+        NFT_SET="$NFT_SET${NFT_SET:+, }$_w"
     done
-    if "$BIN" -w -n -L DOCKER-USER >/dev/null 2>&1; then
-        "$BIN" -w -N KYUU-FWD >/dev/null 2>&1
-        "$BIN" -w -C DOCKER-USER -j KYUU-FWD >/dev/null 2>&1 ||
-            "$BIN" -w -I DOCKER-USER 1 -j KYUU-FWD >&2 || return 1
-        DOCKER="$DOCKER $1"
-    fi
+    NFT_SET="{ $NFT_SET }"
 }
 
-# delete_id: removes every rule tagged kyuu-$ID from the KYUU chains, counting them in DELETED.
-DELETED=0
-delete_id() {
-    _rc=0
+nft_apply() {
+    HEX=${ID#enf_} RULES=0
+    NFT_ADD="add set inet kyuu f_$HEX { type nf_proto; flags timeout; }
+add element inet kyuu f_$HEX { ipv4 timeout ${TTL}s, ipv6 timeout ${TTL}s }"
+    if [ "$KIND" = block_source ]; then
+        _ip=ip
+        [ "$S_FAM" = 4 ] || _ip=ip6
+        nft_rule insert prerouting drop "$_ip saddr $SRC"
+        nft_rule insert postrouting drop "$_ip daddr $SRC"
+        # What the owner has open goes on, above the block.
+        owners "$S_FAM"
+        for _o in $LIST; do
+            nft_rule insert prerouting return "$_ip saddr $_o ct state established,related"
+            nft_rule insert postrouting return "$_ip daddr $_o ct state established,related"
+        done
+    else
+        # Replies to connections that start here can arrive on the same port number.
+        _at="iifname != \"lo\" fib daddr type local ct direction original $PROTO dport $PORT"
+        allowed 4
+        nft_list "$LIST"
+        nft_rule add prerouting return "$_at ip saddr $NFT_SET"
+        allowed 6
+        nft_list "$LIST"
+        nft_rule add prerouting return "$_at ip6 saddr $NFT_SET"
+        if [ "$KIND" = restrict_service_port ]; then
+            nft_rule add prerouting drop "$_at"
+        else
+            # Only connections that begin count: a page with many files is one visitor.
+            for _v in 4:ip 6:ip6; do
+                NFT_ADD="$NFT_ADD
+add set inet kyuu r${_v%:*}_$HEX { type ipv${_v%:*}_addr; size 65535; flags dynamic,timeout; timeout 1m; }"
+                nft_rule add prerouting drop "$_at ct state new update @r${_v%:*}_$HEX { ${_v#*:} saddr limit rate over $RATE/second burst $BURST packets }"
+            done
+        fi
+    fi
+    {
+        printf '%s\n' "$NFT_TABLE"
+        nft_forget
+        printf '%s\n' "$NFT_ADD" | sed "s/@N@/$RULES/"
+    } | nft -f - >&2
+}
+
+nft_undo() {
+    _old=$(nft_forget)
+    [ -z "$_old" ] || printf '%s\n' "$_old" | nft -f - >&2
+}
+
+# ---- iptables -----------------------------------------------------------------------------------
+
+# ipt_rules: one line per KYUU rule: place, number in its chain, action, expiry, number of rules, state, match.
+ipt_rules() {
+    printf '%s\n' "$IPT_NOW" | awk -v now="$(date -u +%Y-%m-%dT%H:%M:%S)" '
+        { bin = $1; sub(/^[^ ]+ /, "") }
+        $1 != "-A" { next }
+        $3 == "-j" { jump[bin ":" $4] = 1 }
+        { chain = bin ":" $2; number[chain]++ }
+        match($0, /--comment "?kyuu-enf_[^" ]*/) {
+            split(substr($0, RSTART, RLENGTH) "|-|-", tag, "|")
+            sub(/.*kyuu-/, "", tag[1])
+            match($0, /--datestop [^ ]+/)
+            n++
+            place[n] = chain
+            head[n] = number[chain] " " tag[1] " " tag[2] " " tag[3]
+            state[n] = "ok"
+            if (tag[3] == "-") state[n] = "old"
+            else if (substr($0, RSTART + 11, RLENGTH - 11) < now) state[n] = "ended"
+            body[n] = $0
+            sub(/^-A [^ ]+ /, "", body[n])
+            sub(/-m comment --comment [^ ]+ /, "", body[n])
+        }
+        END {
+            for (i = 1; i <= n; i++) {
+                if (state[i] == "ok" && !(place[i] in jump)) state[i] = "unused"
+                print place[i], head[i], state[i], body[i]
+            }
+        }'
+}
+
+# ipt_commit: replaces the rules of $ID by those in IPT_ADD, with one transaction for each family.
+ipt_commit() {
     for _f in $FAMS; do
         bin_for "$_f"
-        for _chain in $CHAINS; do
-            _nums=$("$BIN" -w -n -L "$_chain" --line-numbers 2>/dev/null |
-                awk -v tag="/* kyuu-$ID */" 'index($0, tag) { print $1 }' | sort -rn)
-            for _n in $_nums; do
-                case "$_n" in
-                    '' | *[!0-9]*) continue ;;
-                esac
-                if "$BIN" -w -D "$_chain" "$_n" >&2; then
-                    DELETED=$((DELETED + 1))
-                else
-                    _rc=1
-                fi
+        _new=$(printf '%s' "$IPT_ADD" | sed -n "s/^$_f //p")
+        _old=$(ipt_rules | awk -v id="$ID" -v bin="$BIN:" 'index($1, bin) == 1 && $3 == id { print "-D", substr($1, length(bin) + 1), $2 }' | sort -k2,2 -k3,3rn)
+        [ -n "$_new$_old" ] || continue
+        {
+            echo '*filter'
+            [ -z "$_new" ] || for _pair in INPUT:KYUU-IN OUTPUT:KYUU-OUT DOCKER-USER:KYUU-FWD; do
+                _parent=${_pair%%:*} _chain=${_pair#*:}
+                [ "$_parent" != DOCKER-USER ] || has_word "$DOCKER" "$_f" || continue
+                printf '%s' "$IPT_NOW" | grep -qx -e "$BIN -N $_chain" || echo "-N $_chain"
+                printf '%s' "$IPT_NOW" | grep -qx -e "$BIN -A $_parent -j $_chain" || echo "-I $_parent 1 -j $_chain"
             done
-        done
+            [ -z "$_old" ] || printf '%s\n' "$_old"
+            [ -z "$_new" ] || printf '%s\n' "$_new"
+            echo COMMIT
+        } | "$BIN-restore" -w -n >&2 || return 1
     done
-    return "$_rc"
 }
 
-RULES=0
-# rule FAM VERB CHAIN POS TARGET MATCH...
+# rule FAM VERB CHAIN TARGET MATCH...: adds one rule to IPT_ADD.
 rule() {
-    bin_for "$1"
-    _verb=$2 _chain=$3 _pos=$4 _target=$5
-    shift 5
-    if [ "$_pos" = 1 ]; then
-        set -- "$BIN" -w "$_verb" "$_chain" 1 "$@"
-    else
-        set -- "$BIN" -w "$_verb" "$_chain" "$@"
-    fi
-    "$@" -m comment --comment "kyuu-$ID" -m time --datestop "$DATESTOP" -j "$_target" >&2 || return 1
     RULES=$((RULES + 1))
+    _line="$1 $2 $3" _target=$4
+    shift 4
+    for _w in "$@"; do
+        case "$_w" in
+            *[\ \|]*) _w="\"$_w\"" ;;
+        esac
+        _line="$_line $_w"
+    done
+    IPT_ADD="$IPT_ADD$_line -m comment --comment \"kyuu-$ID|$EXPIRES|@N@\" -m time --datestop $DATESTOP -j $_target
+"
 }
 
 # oob_rule FAM CHAIN TARGET PROTO PORT FLAG PATTERN
 oob_rule() {
     if [ "$2" = KYUU-FWD ]; then
-        rule "$1" -A "$2" 0 "$3" -p "$4" --dport "$5" -m conntrack ! --ctstate DNAT --ctdir ORIGINAL \
+        rule "$1" -A "$2" "$3" -p "$4" --dport "$5" -m conntrack ! --ctstate DNAT --ctdir ORIGINAL \
             -m string --algo bm "$6" "$7" --icase
     else
-        rule "$1" -A "$2" 0 "$3" -p "$4" --dport "$5" -m string --algo bm "$6" "$7" --icase
+        rule "$1" -A "$2" "$3" -p "$4" --dport "$5" -m string --algo bm "$6" "$7" --icase
     fi
 }
 
@@ -592,123 +869,121 @@ dns_rules() {
         esac
     done
     _q="$_q|00|"
-    oob_rule "$1" "$2" "$3" udp 53 --hex-string "$_q" || return 1
+    oob_rule "$1" "$2" "$3" udp 53 --hex-string "$_q"
     oob_rule "$1" "$2" "$3" tcp 53 --hex-string "$_q"
 }
 
-has_word() {
-    case " $1 " in
-        *" $2 "*) return 0 ;;
-    esac
-    return 1
+# port_rules FAM CHAIN MATCH...: the rules of a restricted or limited port in one chain.
+port_rules() {
+    _pf=$1 _pc=$2
+    shift 2
+    allowed "$_pf"
+    for _a in $LIST; do
+        rule "$_pf" -A "$_pc" RETURN "$@" -s "$_a"
+    done
+    if [ "$KIND" = rate_limit_port ]; then
+        # Only connections that begin count, as above.
+        set -- "$@" -m conntrack --ctstate NEW -m hashlimit --hashlimit-above "$RATE/sec" --hashlimit-burst "$BURST" \
+            --hashlimit-mode srcip --hashlimit-name "k_${ID#enf_}"
+    fi
+    rule "$_pf" -A "$_pc" DROP "$@"
 }
 
-add_rules() {
+ipt_apply() {
+    RULES=0 IPT_ADD='' DOCKER=''
+    _now=$(date -u +%s) && DATESTOP=$(date -u -d "@$((_now + TTL))" +%Y-%m-%dT%H:%M:%S) || fail clock
     for _f in $FAMS; do
+        bin_for "$_f"
         _fwd=0
-        has_word "$DOCKER" "$_f" && _fwd=1
+        if printf '%s' "$IPT_NOW" | grep -qx -e "$BIN -N DOCKER-USER"; then
+            _fwd=1 DOCKER="$DOCKER $_f"
+        fi
         case "$KIND" in
             block_source)
                 [ "$_f" = "$S_FAM" ] || continue
-                rule "$_f" -I KYUU-IN 1 DROP -s "$SRC" || return 1
-                rule "$_f" -I KYUU-OUT 1 DROP -d "$SRC" || return 1
-                if [ "$_fwd" = 1 ]; then
-                    rule "$_f" -I KYUU-FWD 1 DROP -s "$SRC" || return 1
-                    rule "$_f" -I KYUU-FWD 1 DROP -d "$SRC" || return 1
-                fi
-                ;;
-            restrict_service_port)
-                if [ "$_f" = 4 ]; then
-                    _list=$BUILTIN_ALLOW_V4
-                else
-                    _list=$BUILTIN_ALLOW_V6
-                fi
-                for _a in $ALLOWS; do
-                    fam_of "$_a"
-                    [ "$FAM" = "$_f" ] && _list="$_list $_a"
+                _chains='KYUU-IN:-s KYUU-OUT:-d'
+                [ "$_fwd" = 0 ] || _chains="$_chains KYUU-FWD:-s KYUU-FWD:-d"
+                for _c in $_chains; do
+                    rule "$_f" -I "${_c%:*} 1" DROP "${_c#*:}" "$SRC"
                 done
-                if [ -n "$SSH_IP" ]; then
-                    fam_of "$SSH_IP"
-                    [ "$FAM" = "$_f" ] && _list="$_list $SSH_IP"
-                fi
-                for _a in $_list; do
-                    rule "$_f" -A KYUU-IN 0 RETURN -p tcp --dport "$PORT" -s "$_a" || return 1
-                done
-                rule "$_f" -A KYUU-IN 0 DROP -p tcp --dport "$PORT" || return 1
-                if [ "$_fwd" = 1 ]; then
-                    for _a in $_list; do
-                        rule "$_f" -A KYUU-FWD 0 RETURN -p tcp -m conntrack --ctstate DNAT --ctorigdstport "$PORT" \
-                            --ctdir ORIGINAL -s "$_a" || return 1
+                # What the owner has open goes on, above the block.
+                owners "$_f"
+                for _o in $LIST; do
+                    for _c in $_chains; do
+                        rule "$_f" -I "${_c%:*} 1" RETURN "${_c#*:}" "$_o" -m conntrack --ctstate ESTABLISHED,RELATED
                     done
-                    rule "$_f" -A KYUU-FWD 0 DROP -p tcp -m conntrack --ctstate DNAT --ctorigdstport "$PORT" \
-                        --ctdir ORIGINAL || return 1
-                fi
+                done
                 ;;
-            rate_limit_port)
-                if [ "$_f" = 4 ]; then
-                    _list=$BUILTIN_ALLOW_V4
-                else
-                    _list=$BUILTIN_ALLOW_V6
-                fi
-                for _a in $ALLOWS; do
-                    fam_of "$_a"
-                    [ "$FAM" = "$_f" ] && _list="$_list $_a"
-                done
-                if [ -n "$SSH_IP" ]; then
-                    fam_of "$SSH_IP"
-                    [ "$FAM" = "$_f" ] && _list="$_list $SSH_IP"
-                fi
-                _hlname="k_${ID#enf_}"
-                for _a in $_list; do
-                    rule "$_f" -A KYUU-IN 0 RETURN -p "$PROTO" --dport "$PORT" -s "$_a" || return 1
-                done
-                rule "$_f" -A KYUU-IN 0 DROP -p "$PROTO" --dport "$PORT" \
-                    -m hashlimit --hashlimit-above "$RATE/sec" --hashlimit-burst "$BURST" \
-                    --hashlimit-mode srcip --hashlimit-name "$_hlname" || return 1
-                if [ "$_fwd" = 1 ]; then
-                    for _a in $_list; do
-                        rule "$_f" -A KYUU-FWD 0 RETURN -p "$PROTO" -m conntrack --ctstate DNAT --ctorigdstport "$PORT" \
-                            --ctdir ORIGINAL -s "$_a" || return 1
-                    done
-                    rule "$_f" -A KYUU-FWD 0 DROP -p "$PROTO" -m conntrack --ctstate DNAT --ctorigdstport "$PORT" \
-                        --ctdir ORIGINAL -m hashlimit --hashlimit-above "$RATE/sec" --hashlimit-burst "$BURST" \
-                        --hashlimit-mode srcip --hashlimit-name "$_hlname" || return 1
-                fi
+            restrict_service_port | rate_limit_port)
+                # Replies to connections that start here can arrive on the same port number.
+                port_rules "$_f" KYUU-IN -p "$PROTO" --dport "$PORT" ! -i lo -m conntrack --ctdir ORIGINAL
+                [ "$_fwd" = 0 ] || port_rules "$_f" KYUU-FWD -p "$PROTO" -m conntrack --ctstate DNAT \
+                    --ctorigdstport "$PORT" --ctdir ORIGINAL
                 ;;
             block_oob_egress)
                 _chains=KYUU-OUT
-                [ "$_fwd" = 1 ] && _chains="KYUU-OUT KYUU-FWD"
+                [ "$_fwd" = 0 ] || _chains="KYUU-OUT KYUU-FWD"
                 for _c in $_chains; do
                     for _e in $EXCEPTS; do
-                        dns_rules "$_f" "$_c" RETURN "$_e" || return 1
-                        oob_rule "$_f" "$_c" RETURN tcp 443 --string "$_e" || return 1
-                        oob_rule "$_f" "$_c" RETURN tcp 80 --string "Host: $_e" || return 1
+                        dns_rules "$_f" "$_c" RETURN "$_e"
+                        oob_rule "$_f" "$_c" RETURN tcp 443 --string "$_e"
+                        oob_rule "$_f" "$_c" RETURN tcp 80 --string "Host: $_e"
                     done
                     for _d in $DOMAINS; do
-                        dns_rules "$_f" "$_c" DROP "$_d" || return 1
-                        oob_rule "$_f" "$_c" DROP tcp 443 --string ".$_d" || return 1
+                        dns_rules "$_f" "$_c" DROP "$_d"
+                        oob_rule "$_f" "$_c" DROP tcp 443 --string ".$_d"
                         hex2 "${#_d}"
-                        oob_rule "$_f" "$_c" DROP tcp 443 --hex-string "|0000$H2|$_d" || return 1
-                        oob_rule "$_f" "$_c" DROP tcp 80 --string ".$_d" || return 1
-                        oob_rule "$_f" "$_c" DROP tcp 80 --string "Host: $_d" || return 1
+                        oob_rule "$_f" "$_c" DROP tcp 443 --hex-string "|0000$H2|$_d"
+                        oob_rule "$_f" "$_c" DROP tcp 80 --string ".$_d"
+                        oob_rule "$_f" "$_c" DROP tcp 80 --string "Host: $_d"
                     done
                     for _d in $SUFFIXES; do
-                        dns_rules "$_f" "$_c" DROP "$_d" || return 1
-                        oob_rule "$_f" "$_c" DROP tcp 443 --string ".$_d" || return 1
-                        oob_rule "$_f" "$_c" DROP tcp 80 --string ".$_d" || return 1
+                        dns_rules "$_f" "$_c" DROP "$_d"
+                        oob_rule "$_f" "$_c" DROP tcp 443 --string ".$_d"
+                        oob_rule "$_f" "$_c" DROP tcp 80 --string ".$_d"
                     done
                 done
                 ;;
         esac
     done
+    IPT_ADD=$(printf '%s' "$IPT_ADD" | sed "s/@N@/$RULES/")
+    ipt_commit
+}
+
+# ---- operations ---------------------------------------------------------------------------------
+
+# all_rules prints the KYUU rules of both firewalls.
+all_rules() {
+    nft_rules
+    ipt_rules
+}
+
+# actions: one line per action: ID, state, expiry, number of rules. The state is ok when all its rules are in effect.
+actions() {
+    all_rules | awk '
+        { found[$3]++; expiry[$3] = $4; total[$3] = $5 }
+        $6 != "ok" { state[$3] = $6 }
+        END {
+            for (id in found) {
+                if (!(id in state)) state[id] = found[id] == total[id] ? "ok" : "partial"
+                print id, state[id], expiry[id], found[id]
+            }
+        }' | sort
+}
+
+# undo removes the rules of $ID from both firewalls and reads them again.
+undo() {
+    IPT_ADD=''
+    nft_undo
+    ipt_commit
+    read_rules
 }
 
 csv() {
-    _out=''
+    CSV=''
     for _w in $1; do
-        _out="${_out:+$_out,}$_w"
+        CSV="$CSV${CSV:+,}$_w"
     done
-    CSV=$_out
 }
 
 ok() {
@@ -720,399 +995,104 @@ ok() {
     exit 0
 }
 
-# ---- nftables atomic backend --------------------------------------------------------------------
-
-NFT_DIR=''
-NFT_TMP=''
-cleanup_nft_tmp() {
-    [ -n "$NFT_DIR" ] && rm -rf "$NFT_DIR" 2>/dev/null || true
-}
-trap cleanup_nft_tmp EXIT
-
-use_nftables() {
-    if [ "$KIND" = block_oob_egress ]; then
-        return 1
-    fi
-    if [ "$BACKEND" = nftables ]; then
-        command -v nft >/dev/null 2>&1 || fail no_nftables
-        return 0
-    fi
-    if [ "$BACKEND" = iptables ]; then
-        return 1
-    fi
-    # Emergency off with empty backend clears BOTH nftables and iptables below.
-    if [ "$OP" = off ]; then
-        return 1
-    fi
-    # Auto: prefer iptables if present (preserves existing host chains), else native nftables.
-    if command -v iptables >/dev/null 2>&1 && iptables -w -n -L INPUT >/dev/null 2>&1; then
-        return 1
-    fi
-    if command -v nft >/dev/null 2>&1; then
-        return 0
-    fi
-    return 1
-}
-
-nft_commit_atomic() {
-    _stage=$1
-    _snap="$NFT_DIR/snap.nft"
-    _has_snap=0
-    if nft list table inet kyuu >"$_snap" 2>/dev/null && [ -s "$_snap" ]; then
-        _has_snap=1
-    fi
-    if ! nft -c -f "$_stage" >&2; then
-        fail nft_syntax_failed
-    fi
-    if ! nft -f "$_stage" >&2; then
-        if [ "$_has_snap" = 1 ]; then
-            {
-                printf 'table inet kyuu {}\nflush table inet kyuu\n'
-                cat "$_snap"
-            } | nft -f - >/dev/null 2>&1 || true
-        fi
-        fail nft_commit_failed
-    fi
-}
-
-nft_extract_chain() {
-    # Print existing non-expired kyuu-* rules from snapshot file $1, chain $2, excluding ID $3, given now epoch $4.
-    _cur_file=$1 _chain=$2 _skip_id=$3 _now_s=$4
-    [ -s "$_cur_file" ] || return 0
-    awk -v ch="$_chain" -v skip="kyuu-$_skip_id" '
-        /^[[:space:]]*chain[[:space:]]+/ {
-            in_ch = ($2 == ch)
-            next
-        }
-        in_ch && /^[[:space:]]*}/ { in_ch = 0; next }
-        in_ch && match($0, /comment "kyuu-enf_[0-9a-f]+(\|[^"]*)?"/) {
-            tag = substr($0, RSTART + 9, RLENGTH - 10)
-            split(tag, parts, "|")
-            if (skip != "kyuu-" && parts[1] == skip) next
-            sub(/^[[:space:]]+/, "    ")
-            ex = parts[2]
-            if (ex == "") ex = "-"
-            printf "%s\n%s\n", ex, $0
-        }
-    ' "$_cur_file" | while IFS= read -r _rule_exp && IFS= read -r _rule_line; do
-        if [ "$_rule_exp" != "-" ] && to_epoch "$_rule_exp"; then
-            [ "$EPOCH" -gt "$_now_s" ] || continue
-        fi
-        printf '%s\n' "$_rule_line"
+if [ "$OP" = off ]; then
+    # Every step is tried, whatever became of the one before. The lists afterwards tell what is left.
+    ! command -v nft >/dev/null 2>&1 || nft delete table inet kyuu 2>/dev/null
+    for _f in 4 6; do
+        bin_for "$_f"
+        command -v "$BIN" >/dev/null 2>&1 || continue
+        for _pair in INPUT:KYUU-IN OUTPUT:KYUU-OUT DOCKER-USER:KYUU-FWD; do
+            _i=0
+            while [ "$_i" -lt 32 ] && "$BIN" -w -D "${_pair%%:*}" -j "${_pair#*:}" >/dev/null 2>&1; do
+                _i=$((_i + 1))
+            done
+        done
+        for _chain in KYUU-IN KYUU-OUT KYUU-FWD; do
+            "$BIN" -w -F "$_chain" >/dev/null 2>&1 && "$BIN" -w -X "$_chain" >&2
+        done
+        # The blocks of contain.sh, and those of --auto-contain up to 0.7.1.
+        "$BIN" -w -S 2>/dev/null | grep -F -e '--comment kyuu-contain-' | while read -r _ _rule; do
+            "$BIN" -w -D $_rule >&2
+        done
     done
-}
-
-nft_collect_retained_ids() {
-    # Extract space-padded kyuu rule IDs (" enf_... ") referenced in preserved chain rules.
-    printf '%s\n%s\n%s\n' "$1" "$2" "$3" | awk '
-        match($0, /comment "kyuu-enf_[0-9a-f]+/) {
-            id = substr($0, RSTART + 14, RLENGTH - 14)
-            if (!seen[id]++) printf " %s", id
-        }
-        END { print " " }
-    '
-}
-
-nft_extract_sets() {
-    # Preserve table-level set/meter declarations for retained non-expired rule IDs,
-    # omitting runtime dynamic `elements = { ... }` lines so staged reloads pass `nft -c -f`.
-    _cur_file=$1 _retained=$2
-    [ -s "$_cur_file" ] || return 0
-    awk -v retained="$_retained" '
-        !in_set && /^[[:space:]]*(set|meter)[[:space:]]+kf?[46]_[0-9a-f]+[[:space:]]*\{/ {
-            name = $2
-            sub(/^kf?[46]_/, "", name)
-            keep = (index(retained, " enf_" name " ") > 0)
-            in_set = 1
-            in_elems = 0
-            if (keep) {
-                sub(/^[[:space:]]+/, "  ")
-                print
-            }
-            next
-        }
-        in_set {
-            if (in_elems) {
-                if ($0 ~ /\}/) in_elems = 0
-                next
-            }
-            if ($0 ~ /^[[:space:]]*elements[[:space:]]*=/) {
-                if ($0 !~ /\}/) in_elems = 1
-                next
-            }
-            if ($0 ~ /^[[:space:]]*\}/) {
-                if (keep) print "  }"
-                in_set = 0
-                keep = 0
-                next
-            }
-            if (keep) {
-                sub(/^[[:space:]]+/, "    ")
-                print
-            }
-        }
-    ' "$_cur_file"
-}
-
-nft_build_allow_csv() {
-    _fam=$1
-    if [ "$_fam" = 4 ]; then
-        _list=$BUILTIN_ALLOW_V4
-    else
-        _list=$BUILTIN_ALLOW_V6
-    fi
-    for _a in $ALLOWS; do
-        fam_of "$_a"
-        [ "$FAM" = "$_fam" ] && _list="$_list $_a"
-    done
-    if [ -n "$SSH_IP" ]; then
-        fam_of "$SSH_IP"
-        [ "$FAM" = "$_fam" ] && _list="$_list $SSH_IP"
-    fi
-    _out=''
-    for _w in $_list; do
-        _out="${_out:+$_out, }$_w"
-    done
-    NFT_ALLOW=$_out
-}
-
-nft_render_table() {
-    _mode=$1 # apply | rollback
-    umask 077
-    NFT_DIR=$(mktemp -d /tmp/kyuu-nft.XXXXXX) || fail tmp_failed
-    NFT_TMP="$NFT_DIR/stage.nft"
-    _cur="$NFT_DIR/cur.nft"
-    nft list table inet kyuu >"$_cur" 2>/dev/null || :
-    _now_s=$(date -u +%s)
-    case "$_now_s" in
-        '' | *[!0-9]*) fail clock ;;
-    esac
-
-    _ssh_ports=22
-    if [ -n "$SSH_PORT" ] && [ "$SSH_PORT" != 22 ]; then
-        _ssh_ports="22, $SSH_PORT"
-    fi
-    _prev_in=$(nft_extract_chain "$_cur" input "$ID" "$_now_s")
-    _prev_out=$(nft_extract_chain "$_cur" output "$ID" "$_now_s")
-    _prev_fwd=$(nft_extract_chain "$_cur" forward "$ID" "$_now_s")
-    _retained_ids=$(nft_collect_retained_ids "$_prev_in" "$_prev_out" "$_prev_fwd")
-    _prev_sets=$(nft_extract_sets "$_cur" "$_retained_ids")
-
-    _new_in='' _new_out='' _new_fwd=''
-    RULES=0
-    if [ "$_mode" = apply ]; then
-        _cmt="kyuu-$ID|$EXPIRES"
-        case "$KIND" in
-            block_source)
-                _nf=ip
-                [ "$S_FAM" = 6 ] && _nf=ip6
-                _new_in="    $_nf saddr $SRC drop comment \"$_cmt\""
-                _new_out="    $_nf daddr $SRC drop comment \"$_cmt\""
-                _new_fwd=$(printf '    %s saddr %s drop comment "%s"\n    %s daddr %s drop comment "%s"' "$_nf" "$SRC" "$_cmt" "$_nf" "$SRC" "$_cmt")
-                RULES=4
-                ;;
-            restrict_service_port)
-                nft_build_allow_csv 4; _a4=$NFT_ALLOW
-                nft_build_allow_csv 6; _a6=$NFT_ALLOW
-                _new_in=$(printf '    ip saddr { %s } tcp dport %s return comment "%s"\n    ip6 saddr { %s } tcp dport %s return comment "%s"\n    tcp dport %s drop comment "%s"' "$_a4" "$PORT" "$_cmt" "$_a6" "$PORT" "$_cmt" "$PORT" "$_cmt")
-                _new_fwd=$_new_in
-                RULES=6
-                ;;
-            rate_limit_port)
-                nft_build_allow_csv 4; _a4=$NFT_ALLOW
-                nft_build_allow_csv 6; _a6=$NFT_ALLOW
-                _ms="${ID#enf_}"
-                _new_in=$(printf '    ip saddr { %s } %s dport %s return comment "%s"\n    ip6 saddr { %s } %s dport %s return comment "%s"\n    %s dport %s meter k4_%s { ip saddr limit rate over %s/second burst %s packets } drop comment "%s"\n    %s dport %s meter k6_%s { ip6 saddr limit rate over %s/second burst %s packets } drop comment "%s"' \
-                    "$_a4" "$PROTO" "$PORT" "$_cmt" "$_a6" "$PROTO" "$PORT" "$_cmt" \
-                    "$PROTO" "$PORT" "$_ms" "$RATE" "$BURST" "$_cmt" \
-                    "$PROTO" "$PORT" "$_ms" "$RATE" "$BURST" "$_cmt")
-                _new_fwd=$(printf '    ip saddr { %s } %s dport %s return comment "%s"\n    ip6 saddr { %s } %s dport %s return comment "%s"\n    %s dport %s meter kf4_%s { ip saddr limit rate over %s/second burst %s packets } drop comment "%s"\n    %s dport %s meter kf6_%s { ip6 saddr limit rate over %s/second burst %s packets } drop comment "%s"' \
-                    "$_a4" "$PROTO" "$PORT" "$_cmt" "$_a6" "$PROTO" "$PORT" "$_cmt" \
-                    "$PROTO" "$PORT" "$_ms" "$RATE" "$BURST" "$_cmt" \
-                    "$PROTO" "$PORT" "$_ms" "$RATE" "$BURST" "$_cmt")
-                RULES=8
-                ;;
-        esac
-    fi
-
-    {
-        printf 'table inet kyuu {}\nflush table inet kyuu\ntable inet kyuu {\n'
-        [ -n "$_prev_sets" ] && printf '%s\n' "$_prev_sets"
-        printf '  chain input {\n    type filter hook input priority -5; policy accept;\n'
-        printf '    tcp dport { %s } ct state established,related accept comment "kyuu-ssh-preserve"\n' "$_ssh_ports"
-        if [ -n "$SSH_IP" ]; then
-            fam_of "$SSH_IP"
-            _sf=ip; [ "$FAM" = 6 ] && _sf=ip6
-            printf '    %s saddr %s tcp dport { %s } accept comment "kyuu-ssh-client"\n' "$_sf" "$SSH_IP" "$_ssh_ports"
-        fi
-        [ -n "$_prev_in" ] && printf '%s\n' "$_prev_in"
-        [ -n "$_new_in" ] && printf '%s\n' "$_new_in"
-        printf '  }\n  chain output {\n    type filter hook output priority -5; policy accept;\n'
-        [ -n "$_prev_out" ] && printf '%s\n' "$_prev_out"
-        [ -n "$_new_out" ] && printf '%s\n' "$_new_out"
-        printf '  }\n  chain forward {\n    type filter hook forward priority -5; policy accept;\n'
-        [ -n "$_prev_fwd" ] && printf '%s\n' "$_prev_fwd"
-        [ -n "$_new_fwd" ] && printf '%s\n' "$_new_fwd"
-        printf '  }\n}\n'
-    } >"$NFT_TMP"
-}
-
-run_nftables_op() {
-    case "$OP" in
-        apply | renew)
-            nft_render_table apply
-            nft_commit_atomic "$NFT_TMP"
-            ok "id=$ID" "backend=nftables" "rules=$RULES" "families=4,6" "expires=$EXPIRES"
-            ;;
-        rollback)
-            nft_render_table rollback
-            nft_commit_atomic "$NFT_TMP"
-            ok "id=$ID" "backend=nftables" "rules=0" "families=4,6"
-            ;;
-        list)
-            printf '%s\n' "$RECEIPT_HEADER" "op=list" "status=ok" "backend=nftables" "families=4,6"
-            nft list table inet kyuu 2>/dev/null |
-                awk 'match($0, /comment "kyuu-enf_[0-9a-f]+/) { s = substr($0, RSTART + 14, RLENGTH - 14); print s }' |
-                sort | uniq -c | while read -r _cnt _id; do
-                    valid_id "$_id" && printf 'active=%s:%s\n' "$_id" "$_cnt"
-                done
-            printf '%s\n' end
-            exit 0
-            ;;
-        inspect)
-            printf '%s\n' "$RECEIPT_HEADER" "op=inspect" "status=ok" "backend=nftables" "families=4,6"
-            nft list table inet kyuu 2>/dev/null | awk '
-                /^[[:space:]]*chain[[:space:]]+/ { ch = $2; next }
-                match($0, /comment "kyuu-enf_[0-9a-f]+(\|[^"]*)?"/) {
-                    c = substr($0, RSTART + 14, RLENGTH - 15)
-                    split(c, parts, "|")
-                    id = parts[1]
-                    ex = parts[2]
-                    body = substr($0, 1, RSTART - 1)
-                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", body)
-                    gsub(/[^A-Za-z0-9_.,:\/ +-]/, " ", body)
-                    if (length(body) > 96) body = substr(body, 1, 96)
-                    printf "rule=%s|%s|%s|%s\n", id, ch, body, ex
-                }
-            '
-            printf '%s\n' end
-            exit 0
-            ;;
-        off)
-            nft delete table inet kyuu >/dev/null 2>&1 || true
-            ok "backend=nftables" "families=4,6"
-            ;;
-    esac
-}
-
-# ---- operations ---------------------------------------------------------------------------------
-
-if use_nftables; then
-    run_nftables_op
 fi
+
+read_rules
+[ "$NFT$FAMS" != 0 ] || fail no_firewall
+csv "$FAMS"
+FAMILIES=$CSV
+[ "$NFT" = 0 ] || FAMILIES=4,6
 
 case "$OP" in
     apply | renew)
-        detect_families
-        if [ "$KIND" = block_source ] && ! has_word "$FAMS" "$S_FAM"; then
-            fail family_unavailable
+        if [ "$KIND" = block_oob_egress ] || [ "$BACKEND" = iptables ] || { [ -z "$BACKEND" ] && [ "$NFT" = 0 ]; }; then
+            BACKEND=iptables
+            [ -n "$FAMS" ] || fail no_iptables
+            [ "$KIND" != block_source ] || has_word "$FAMS" "$S_FAM" || fail family_unavailable
+            csv "$FAMS"
+            FAMILIES=$CSV
+            if ! ipt_apply; then
+                read_rules
+                undo
+                fail iptables_failed
+            fi
+            # The action can have been in the other firewall before.
+            nft_undo
+            csv "$DOCKER"
+        else
+            BACKEND=nftables
+            [ "$NFT" = 1 ] || fail no_nftables
+            nft_apply || fail nft_failed
+            IPT_ADD=''
+            ipt_commit
+            CSV=''
         fi
-        for _f in $FAMS; do
-            ensure_chains "$_f" || fail chain_setup
-        done
-        delete_id || fail delete_failed
-        if ! add_rules; then
-            delete_id
-            fail iptables_failed
+        read_rules
+        if ! actions | grep -q "^$ID ok $EXPIRES "; then
+            undo
+            fail not_in_effect
         fi
-        csv "$FAMS"
-        _fams=$CSV
-        csv "$DOCKER"
-        ok "id=$ID" "backend=iptables" "rules=$RULES" "families=$_fams" "docker_user=$CSV" "expires=$EXPIRES"
+        ok "id=$ID" "backend=$BACKEND" "rules=$RULES" "families=$FAMILIES" "docker_user=$CSV" "expires=$EXPIRES"
         ;;
     rollback)
-        detect_families
-        delete_id || fail delete_failed
-        csv "$FAMS"
-        ok "id=$ID" "backend=iptables" "rules=$DELETED" "families=$CSV"
+        _n=$(all_rules | grep -c " $ID ")
+        undo
+        _left=$(all_rules | awk -v id="$ID" '$3 == id { n[$1]++ } END { for (p in n) { c = n[p]; sub(/:/, ",", p); print "left=" p "," c } }')
+        [ -z "$_left" ] || fail rules_left $_left
+        ok "id=$ID" "rules=$_n" "families=$FAMILIES"
         ;;
-    list)
-        detect_families
-        _ids=''
-        for _f in $FAMS; do
-            bin_for "$_f"
-            for _chain in $CHAINS; do
-                _ids="$_ids $("$BIN" -w -n -L "$_chain" 2>/dev/null |
-                    awk 'match($0, /\/\* kyuu-enf_[0-9a-f]+ \*\//) { print substr($0, RSTART + 8, RLENGTH - 11) }')"
-            done
-        done
-        csv "$FAMS"
-        printf '%s\n' "$RECEIPT_HEADER" "op=list" "status=ok" "backend=iptables" "families=$CSV"
-        for _id in $_ids; do
-            valid_id "$_id" && printf '%s\n' "$_id"
-        done | sort | uniq -c | while read -r _cnt _id; do
-            printf 'active=%s:%s\n' "$_id" "$_cnt"
-        done
-        printf '%s\n' end
-        exit 0
-        ;;
-    inspect)
-        detect_families
-        csv "$FAMS"
-        printf '%s\n' "$RECEIPT_HEADER" "op=inspect" "status=ok" "backend=iptables" "families=$CSV"
-        for _f in $FAMS; do
-            bin_for "$_f"
-            for _chain in $CHAINS; do
-                "$BIN" -w -n -L "$_chain" 2>/dev/null | awk -v ch="$_chain" '
-                    match($0, /\/\* kyuu-enf_[0-9a-f]+ \*\//) {
-                        id = substr($0, RSTART + 8, RLENGTH - 11)
-                        ex = ""
-                        if (match($0, /TIME to [0-9T:-]+/)) {
-                            ex = substr($0, RSTART + 8, RLENGTH - 8) "Z"
-                        }
-                        summary = $1 " " $2 " " $4 " " $5
-                        gsub(/[^A-Za-z0-9_.,:\/ +-]/, "", summary)
-                        printf "rule=%s|%s|%s|%s\n", id, ch, summary, ex
-                    }
-                '
-            done
+    list | inspect | logins)
+        _backend=''
+        [ "$NFT" = 0 ] || _backend=nftables
+        [ -z "$FAMS" ] || _backend="$_backend${_backend:+,}iptables"
+        printf '%s\n' "$RECEIPT_HEADER" "op=$OP" "status=ok" "backend=$_backend" "families=$FAMILIES"
+        if [ "$OP" = inspect ]; then
+            all_rules | awk '{
+                place = $1; id = $3; expiry = $4 == "-" ? "" : $4
+                $1 = $2 = $3 = $4 = $5 = $6 = ""
+                gsub(/[^A-Za-z0-9_.,:\/ +!=@{}-]/, " ")
+                gsub(/  +/, " ")
+                sub(/^ /, "")
+                sub(/^[a-z0-9]+:/, "", place)
+                printf "rule=%s|%s|%s|%s\n", id, place, substr($0, 1, 120), expiry
+            }'
+        fi
+        [ "$OP" != logins ] || printf '%s\n' "$LOGINS"
+        actions | while read -r _id _state _expiry _n; do
+            printf 'active=%s:%s\naction=%s,%s,%s\n' "$_id" "$_n" "$_id" "$_state" "$_expiry"
         done
         printf '%s\n' end
         exit 0
         ;;
     off)
-        _did_nft=0
-        if [ -z "$BACKEND" ] && command -v nft >/dev/null 2>&1; then
-            nft delete table inet kyuu >/dev/null 2>&1 || true
-            _did_nft=1
-        fi
-        probe_families
-        if [ -z "$FAMS" ]; then
-            if [ "$_did_nft" = 1 ]; then
-                ok "backend=nftables" "families=4,6"
-            fi
-            fail no_iptables
-        fi
-        _rc=0
-        for _f in $FAMS; do
-            bin_for "$_f"
-            for _pair in INPUT:KYUU-IN OUTPUT:KYUU-OUT DOCKER-USER:KYUU-FWD; do
-                _parent=${_pair%%:*} _chain=${_pair#*:}
-                _i=0
-                while [ "$_i" -lt 32 ] && "$BIN" -w -D "$_parent" -j "$_chain" >/dev/null 2>&1; do
-                    _i=$((_i + 1))
-                done
-            done
-            for _chain in $CHAINS; do
-                if "$BIN" -w -n -L "$_chain" >/dev/null 2>&1; then
-                    "$BIN" -w -F "$_chain" >&2 || _rc=1
-                    "$BIN" -w -X "$_chain" >&2 || _rc=1
-                fi
-            done
-        done
-        [ "$_rc" = 0 ] || fail off_incomplete
-        csv "$FAMS"
-        ok "backend=iptables" "families=$CSV"
+        _left=''
+        [ -z "$NFT_NOW" ] || _left="left=nftables,inet_kyuu,$(printf '%s\n' "$NFT_NOW" | grep -c '^rule ')"
+        _left="$_left $(printf '%s' "$IPT_NOW" | awk '
+            $2 == "-N" && $3 ~ /^KYUU-/ { n[$1 "," $3] += 0 }
+            $2 == "-A" { n[$1 "," $3]++ }
+            END { for (c in n) print "left=" c "," n[c] }')"
+        set -- $_left
+        [ "$#" = 0 ] || fail rules_left "$@"
+        ok "families=$FAMILIES"
         ;;
 esac
-fail missing_op

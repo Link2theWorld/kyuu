@@ -371,6 +371,9 @@ func (e *appTUIExecutor) ExecuteAction(ctx context.Context, req tui.ActionReques
 		if err != nil {
 			return tui.ActionResult{}, err
 		}
+		if len(rep.Errors) > 0 {
+			return tui.ActionResult{}, fmt.Errorf("enforcement off, not completed: %s", core.SanitizeUntrustedText(strings.Join(rep.Errors, "; "), 240))
+		}
 		return tui.ActionResult{
 			Message: fmt.Sprintf("Enforcement off · %d rolled back · %d cancelled", len(rep.RolledBack), len(rep.Cancelled)),
 		}, nil
@@ -436,7 +439,7 @@ func deriveEnforcementSummary(
 	}
 	for _, r := range records {
 		switch r.Status {
-		case core.EnforcementActive:
+		case core.EnforcementActive, core.EnforcementApplying:
 			out.ActiveCount++
 		case core.EnforcementPending:
 			out.PendingCount++

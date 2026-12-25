@@ -16,12 +16,12 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/topology"
 	"github.com/Link2theWorld/kyuu/internal/traps"
+	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
 const (
 	maxHomeEvents  = 12
 	maxHomeSources = 5
-	maxHomeActions = 100
 )
 
 // Values of HomeResponse.Audit.
@@ -57,6 +57,7 @@ type HomeResponse struct {
 	Commands    HomeCommands            `json:"commands"`
 	Intrusions  []HomeIntrusion         `json:"intrusions"`
 	Alerts      []HomeAlert             `json:"alerts"`
+	Fixed       int                     `json:"fixed"` // problems that an audit found and a later one did not
 	Servers     []HomeServer            `json:"servers"`
 	Checked     int                     `json:"checked"` // servers that the last audit read
 	Missed      []HomeMiss              `json:"missed"`
@@ -71,6 +72,7 @@ type HomeResponse struct {
 	Decoys      []HomeDecoy             `json:"decoys"`
 	Blocking    HomeBlocking            `json:"blocking"`
 	Actions     []EnforcementActionView `json:"actions"`
+	Abuse       *HomeAbuse              `json:"abuse,omitempty"` // missing when this process prepares no reports
 	Engine      string                  `json:"engine"`
 	Engines     []ChatEngine            `json:"engines"`
 }
@@ -169,13 +171,6 @@ type HomeDecoy struct {
 	Hits int    `json:"hits"`
 }
 
-// HomeBlocking is the enforcement mode in effect and the most permissive one kyuu.yaml allows.
-type HomeBlocking struct {
-	Enabled bool   `json:"enabled"`
-	Mode    string `json:"mode"`
-	Limit   string `json:"limit"`
-}
-
 func (s *Server) handleAPIHome(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/api/v1/home" {
 		s.writeJSONError(w, http.StatusNotFound, "Not found")
@@ -243,6 +238,13 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		audit = AuditNone
 	}
 	facts, findings = cov.Read(facts, findings)
+	fixed := 0
+	for _, f := range findings {
+		// An unconfirmed change also goes away by coming undone.
+		if f.Status == core.StatusFixed && !f.Live() && f.RuleID != zerotrust.RuleUnconfirmedChange {
+			fixed++
+		}
+	}
 
 	decoys, err := s.cfg.Store.ListTraps(ctx, "", false)
 	if err != nil {
@@ -274,20 +276,14 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 			TrapPlan: s.command("trap", "plan"),
 			Serve:    s.command("serve", "--dashboard", "--dashboard-interactive"),
 		},
-		Alerts:  alerts,
-		Checked: core.HostsRead(facts),
-		Missed:  []HomeMiss{},
-		Actions: defense.RecentActions,
-		Blocking: HomeBlocking{
-			Enabled: defense.Capabilities.EnforcementEnabled,
-			Mode:    defense.EffectiveMode,
-			Limit:   defense.ConfiguredMode,
-		},
-		Engine:  "rules",
-		Engines: []ChatEngine{},
-	}
-	if len(out.Actions) > maxHomeActions {
-		out.Actions = out.Actions[:maxHomeActions]
+		Alerts:   alerts,
+		Fixed:    fixed,
+		Checked:  core.HostsRead(facts),
+		Missed:   []HomeMiss{},
+		Actions:  defense.RecentActions,
+		Blocking: defense.Blocking,
+		Engine:   "rules",
+		Engines:  []ChatEngine{},
 	}
 	if s.cfg.Audits != nil {
 		out.Audits = &HomeAudits{Running: audits.Requested, Last: formatTimestampUTC(audits.Last, time.Time{})}
@@ -315,7 +311,8 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	s.fillDecoyActivity(&out, decoys, events, steps, now)
 	out.Servers, out.Sites = homeServers(topo.Graph, out.Alerts)
 	out.addMissed(cov, facts)
-	return out, nil
+	out.Abuse, err = s.homeAbuse(ctx)
+	return out, err
 }
 
 func (s *Server) command(args ...string) string {

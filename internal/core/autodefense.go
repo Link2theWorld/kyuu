@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 )
@@ -256,6 +257,25 @@ func (a AutoDefenseConfig) ParsedIgnoreCIDRs() ([]netip.Prefix, error) {
 			return nil, fmt.Errorf("core: auto_defense.ignore_cidrs[%d] %q: %w", i, raw, err)
 		}
 		out = append(out, p)
+	}
+	return out, nil
+}
+
+// TrustedCIDRs returns the own addresses of both lists, enforcement.allow_cidrs first. KYUU never blocks them.
+func (c *Config) TrustedCIDRs() ([]netip.Prefix, error) {
+	allow, err := c.Enforcement.ParsedAllowCIDRs()
+	if err != nil {
+		return nil, err
+	}
+	ignore, err := c.AutoDefense.ParsedIgnoreCIDRs()
+	if err != nil {
+		return nil, err
+	}
+	var out []netip.Prefix
+	for _, p := range append(allow, ignore...) {
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
 	}
 	return out, nil
 }
