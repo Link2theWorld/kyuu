@@ -201,8 +201,8 @@ func TestHomeTellsWhatTheLastAuditRead(t *testing.T) {
 func TestHomeShowsTheCommandsOfThisProcess(t *testing.T) {
 	cfg := dashboard.Config{Store: openEmptyStore(t)}
 	if got, want := getHome(t, cfg).Commands, (dashboard.HomeCommands{
-		Init: "kyuu init", Setup: "kyuu init --ssh-key-only", Audit: "kyuu audit", TrapPlan: "kyuu trap plan",
-		Serve: "kyuu serve --dashboard --dashboard-interactive",
+		Init: "kyuu init", Setup: "kyuu init --ssh-key-only", Audit: "kyuu audit", Sync: "kyuu intel sync --inventory",
+		TrapPlan: "kyuu trap plan", Serve: "kyuu serve --dashboard --dashboard-interactive",
 	}); got != want {
 		t.Errorf("commands = %+v, want %+v", got, want)
 	}
@@ -744,5 +744,46 @@ import { makeT } from './i18n.js';
 const got = alerts.map((a) => ['zh', 'en', 'ko', 'ja'].map((l, i) => alertCopy(a, i, makeT(l)).title));
 const sorted = (rows) => rows.map((r) => JSON.stringify(r)).sort();
 assert.deepEqual(sorted(got), sorted(titles));
+`)
+}
+
+// Only a program that strangers reach is called open to the internet, and only a fixed version is an upgrade.
+func TestTitlesOfHolesThatAttackersUse(t *testing.T) {
+	st := openEmptyStore(t)
+	var findings []core.Finding
+	for i, tc := range []struct {
+		level    core.ReachabilityLevel
+		evidence map[string]any
+		vuln     core.VulnIntel
+	}{
+		{core.ReachPublicInferred, nil, core.VulnIntel{Package: "nginx", FixedVersion: "2"}},
+		{core.ReachPublicInferred, map[string]any{"loaded_by": "nginx"}, core.VulnIntel{Package: "libssl3", FixedVersion: "2"}},
+		{core.ReachPublicInferred, nil, core.VulnIntel{Package: "openssh-server", FixedVersion: "2", Local: true}},
+		{core.ReachInstalledNotRunning, nil, core.VulnIntel{Package: "sudo"}},
+	} {
+		tc.vuln.KEV = true
+		f := core.Finding{
+			RuleID: "nday.kev_reachable", Module: "module-1-nday", Severity: core.RiskHigh, Reachability: core.Reachability{Level: tc.level}, Vuln: &tc.vuln,
+			Asset: core.Asset{Type: "package", ID: fmt.Sprintf("host-01:pkg:%d", i), Name: tc.vuln.Package, Host: "host-01", Scope: core.AssetScopeHost},
+		}
+		f.SetEvidence(tc.evidence)
+		f.EnsureFingerprint("")
+		findings = append(findings, f)
+	}
+	if _, err := st.UpsertScanFindings(context.Background(), findings, fixedNow); err != nil {
+		t.Fatal(err)
+	}
+	alerts, _ := json.Marshal(getHome(t, dashboard.Config{Store: st, Now: func() time.Time { return fixedNow }}).Alerts)
+	runScript(t, "const alerts = "+string(alerts)+`;
+import assert from 'node:assert/strict';
+import { alertCopy } from './alerts.js';
+import { makeT } from './i18n.js';
+const got = alerts.map((a) => alertCopy(a, 0, makeT('zh'))).map((c) => c.title + '：' + c.action).sort();
+assert.deepEqual(got, [
+  'Nginx 全网可访问，还有黑客正在用的漏洞：升级到 2',
+  'OpenSSH 有黑客正在用的漏洞：升级到 2',
+  'libssl3 有黑客正在用的漏洞：升级到 2',
+  'sudo 有黑客正在用的漏洞：等修好的版本',
+].sort());
 `)
 }

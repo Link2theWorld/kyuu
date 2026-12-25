@@ -52,6 +52,7 @@ func (h *HomeResponse) addMissed(cov core.Coverage, facts []core.Fact) {
 		s.Setup = s.Setup || setupReads(u.Part) && slices.ContainsFunc(facts, func(f core.Fact) bool {
 			return f.TargetID == u.TargetID && f.Kind == "host.meta" && f.Collector == "ssh"
 		})
+		s.Sync = s.Sync || strings.HasSuffix(u.Part, "run kyuu intel sync --inventory")
 	}
 	slices.SortFunc(h.Servers, func(a, b HomeServer) int { return cmp.Compare(a.ID, b.ID) })
 }
@@ -107,6 +108,8 @@ func unreadPart(text string) string {
 		return "inside"
 	case name == core.AppFilesPart:
 		return "files"
+	case name == core.KernelPart:
+		return "kernel"
 	case name == "compose_paths" || name == "container ports":
 		return "containers"
 	case name == "proxy_config_paths" || name == core.WebServersPart:

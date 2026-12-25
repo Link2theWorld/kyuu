@@ -287,6 +287,7 @@ const part = TEXT.parts[1].replace('{host}', 'web-1').replace('{parts}', t('u:fi
 const [web] = homes.unread.servers;
 shows('clean', can(homes.unread), [t('noAlerts'), TEXT.serversChecked[1].replace('{n}', '1'), part, TEXT.readAgain[1], setup]);
 shows('clean', can({ ...homes.unread, servers: [{ ...web, setup: false }] }), [part], [TEXT.readAgain[1], setup]);
+shows('clean', can(homes.lookup), [part.replace(t('u:firewall'), t('u:advisories')), t('lookUp'), '<pre class="mono">kyuu intel sync --inventory</pre>'], [TEXT.readAgain[1], setup]);
 
 // A list of problems comes with the same about what is not in it.
 const all = 'web-1: ' + ['firewall', 'services', 'files', 'repo_paths', 'containers', 'proxy'].map((p) => t('u:' + p)).join(', ');

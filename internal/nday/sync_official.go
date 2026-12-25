@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -164,15 +165,22 @@ func (db *IntelDB) SyncOfficial(ctx context.Context, opts OfficialSyncOptions) (
 			fail("osv", err)
 		}
 		rep.OSVUnknown = got.unknown
+		entry := syncFeedMeta{SyncedAt: now().UTC().Format(time.RFC3339), Source: osvAPI, Systems: map[string]bool{}}
+		maps.Copy(entry.Systems, meta.Entries["osv"].Systems)
+		for _, p := range pkgs {
+			if err == nil && p.Version != "" { // KYUU asks for those without a version on its own account
+				entry.Systems[p.Ecosystem] = !slices.Contains(got.unknown, p.Ecosystem)
+			}
+		}
 		if n := len(got.records) + got.unchanged; n > 0 || len(got.withdrawn) > 0 {
 			if mErr := mergeOSVSync(osvPath, got.records, got.withdrawn, now()); mErr != nil {
 				fail("osv", mErr)
 			} else {
-				rep.OSVRecords, rep.OSVWithdrawn = n, len(got.withdrawn)
-				meta.Entries["osv"] = syncFeedMeta{SyncedAt: now().UTC().Format(time.RFC3339), Source: osvAPI, Count: n}
+				rep.OSVRecords, rep.OSVWithdrawn, entry.Count = n, len(got.withdrawn), n
+				meta.Entries["osv"] = entry
 			}
 		} else if err == nil {
-			meta.Entries["osv"] = syncFeedMeta{SyncedAt: now().UTC().Format(time.RFC3339), Source: osvAPI}
+			meta.Entries["osv"] = entry
 		}
 	}
 
@@ -410,6 +418,7 @@ type osvQuery struct {
 	Version   string `json:"version,omitempty"`
 	PageToken string `json:"page_token,omitempty"`
 
+	system string // what KYUU calls the ecosystem
 	kernel bool
 }
 
@@ -423,8 +432,7 @@ type osvBatchResponse struct {
 	} `json:"results"`
 }
 
-// osvEcosystems returns the names under which OSV has the packages of an ecosystem, or nil when it has none. One name
-// that OSV does not know makes it refuse all questions of a batch.
+// osvEcosystems returns the names under which OSV has the packages of an ecosystem, or nil when it has none.
 func osvEcosystems(ecosystem string) []string {
 	system, version, _ := strings.Cut(ecosystem, ":")
 	switch system {
@@ -461,7 +469,7 @@ func fetchOSV(ctx context.Context, client *http.Client, api string, pkgs []Packa
 			got.unknown = append(got.unknown, p.Ecosystem)
 		}
 		for _, name := range names {
-			q := osvQuery{Version: p.Version, kernel: p.Kernel && packageFormat(name) == "dpkg"}
+			q := osvQuery{Version: p.Version, system: p.Ecosystem, kernel: p.Kernel && packageFormat(name) == "dpkg"}
 			q.Package.Ecosystem, q.Package.Name = name, p.Name
 			pending = append(pending, q)
 		}
@@ -469,11 +477,19 @@ func fetchOSV(ctx context.Context, client *http.Client, api string, pkgs []Packa
 	leftOut := 0
 	for page := 0; len(pending) > 0 && page < maxOSVPagesPerPkg; page++ {
 		var next []osvQuery
-		for start := 0; start < len(pending); start += osvBatchSize {
-			end := min(start+osvBatchSize, len(pending))
+		for start, end := 0, 0; start < len(pending); start = end {
+			// OSV refuses a batch as a whole when it does not know a system in it.
+			for end < len(pending) && end-start < osvBatchSize && pending[end].Package.Ecosystem == pending[start].Package.Ecosystem {
+				end++
+			}
 			batch := pending[start:end]
 			var out osvBatchResponse
-			if err := postJSON(ctx, client, api+"/v1/querybatch", map[string]any{"queries": batch}, &out); err != nil {
+			if err := postJSON(ctx, client, api+"/v1/querybatch", map[string]any{"queries": batch}, &out); errors.Is(err, errUnknownSystem) {
+				if !slices.Contains(got.unknown, batch[0].system) {
+					got.unknown = append(got.unknown, batch[0].system)
+				}
+				continue
+			} else if err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -560,7 +576,7 @@ func fetchOSV(ctx context.Context, client *http.Client, api string, pkgs []Packa
 var kernelAdvisory = regexp.MustCompile(`^(DSA|DLA|USN)-`)
 
 // syncSchema changes when a sync keeps more of a record than before. The records of an older one are fetched again.
-const syncSchema = "osv-sync-2"
+const syncSchema = "osv-sync-3"
 
 // syncedOSV returns the state of the records in the overlay at path, by ID.
 func syncedOSV(path string) map[string]string {
@@ -732,6 +748,9 @@ func dedupePackages(in []PackageRef) []PackageRef {
 	return out
 }
 
+// errUnknownSystem is the answer of OSV to questions about a system that it has no advisories for.
+var errUnknownSystem = errors.New("unknown ecosystem")
+
 func postJSON(ctx context.Context, client *http.Client, endpoint string, body any, out any) error {
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -762,6 +781,9 @@ func doJSON(client *http.Client, req *http.Request, limit int64, out any) error 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if why, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10)); bytes.Contains(why, []byte("invalid ecosystem")) {
+			return errUnknownSystem
+		}
 		return fmt.Errorf("%s %s: HTTP %d", req.Method, req.URL.Path, resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))

@@ -87,6 +87,8 @@ export const story = (x, t) => t(x.decoy === 'dEnv' ? 'heroIntrusionSub' : 'hero
 // Commands with a copy button. id tells the buttons of a page apart.
 export const command = (t, id, text, heading, notes) =>
   html`<div class="cmd">${heading ? html`<h3>${heading}</h3>` : ''}${notes}<pre class="mono">${text}</pre><button data-copy="${id}" aria-label="${t('copy')}" data-tip="${t('copy')}">${icon('copy', 19)}</button></div>`;
+// Software of these servers that nobody looked up. The command sends the list of it away.
+export const lookUp = (t, d, servers) => (servers.some((s) => s.sync) ? html`<p class="muted">${t('lookUp')}</p>${command(t, 'sync', d.commands.sync)}` : '');
 // The parts of a fix in the order they are used, up to its undo.
 export function plan(t, a, title = t('fix')) {
   const lines = (notes) => (notes || []).map((n) => html`<p>${noteCopy(n, t.at)}</p>`);

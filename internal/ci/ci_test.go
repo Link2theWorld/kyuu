@@ -35,6 +35,26 @@ func TestVulnerableDependencyOfALockFile(t *testing.T) {
 	}, []string{"axios", "sudo"})
 }
 
+// Nothing but the manifest tells the version. It must not allow one with a hole, and the gate says so when it names none.
+func TestVulnerableDependencyWithoutALockFile(t *testing.T) {
+	root := t.TempDir()
+	writeRepoFile(t, root, "web/package.json", `{"dependencies": {"axios": "^1.5.0", "semver": "*", "left-pad": "1.3.0"}}`)
+	writeRepoFile(t, root, "fixed/package.json", `{"dependencies": {"axios": "^1.6.0", "semver": "~7.5.2"}}`)
+	writeRepoFile(t, root, "locked/package.json", `{"dependencies": {"axios": "^1.5.0"}}`)
+	writeRepoFile(t, root, "locked/bun.lockb", "\x00") // in a format that KYUU does not read
+	writeRepoFile(t, root, "job/requirements.txt", "flask\njinja2 < 4\nnumpy\npandas\nrequests\nurllib3\nuvicorn\n")
+	res, report := evaluate(t, DefaultGateOptions(root))
+	if res.Passed || len(res.Findings) != 1 {
+		t.Fatalf("passed %v, findings %+v, want axios in web", res.Passed, res.Findings)
+	}
+	requireReport(t, report, []string{
+		"axios ^1.5.0 · CVE-2023-45857", "cd web && npm install --no-audit --no-fund --save-prefix=^ --no-package-lock axios@1.6.0",
+		"Not read · job/requirements.txt · dependencies: version unknown (flask, jinja2, numpy, pandas, requests, +2)",
+		"Not read · locked/package.json · dependencies: version unknown (axios)",
+		"Not read · web/package.json · dependencies: version unknown (semver)",
+	}, []string{"fixed/package.json"})
+}
+
 func TestCIGateBlocksSecretsKEVDepsAndPrivilegedComposeDockerfileK8s(t *testing.T) {
 	repoDir := t.TempDir()
 

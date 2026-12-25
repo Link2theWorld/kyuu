@@ -57,6 +57,8 @@ jobs:
           - rocky-10
     steps:
       - uses: actions/checkout@v4
+      - name: Get the release whose collector is still on the server of one setup
+        run: git fetch --depth 1 origin tag v0.7.1
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod

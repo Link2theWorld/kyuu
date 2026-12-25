@@ -209,6 +209,7 @@ func NewV4Providers(opts V4ProviderOptions) (*V4ProviderSuite, error) {
 		return nil, err
 	}
 	rulesProv.targetRecon = targetProv
+	targetProv.notCompared = func(facts []core.Fact) []core.Fact { return rulesProv.intelDB.NotCompared(facts, clock()) }
 
 	deceptionProv := &V4DeceptionProvider{
 		Store:  opts.Store,
@@ -281,6 +282,8 @@ type V4TargetReconProvider struct {
 	DockerProxyURL string
 	KnownHostsPath string
 	SSHKeyVaultRef string
+
+	notCompared func([]core.Fact) []core.Fact // see nday.IntelDB.NotCompared
 
 	mu    sync.RWMutex
 	specs map[string]target.Spec
@@ -469,6 +472,9 @@ func (p *V4TargetReconProvider) collectL1Uncached(ctx context.Context, agentSpec
 
 	if err := collectors.CheckHostData(tc, facts); err != nil {
 		return nil, err
+	}
+	if p.notCompared != nil {
+		facts = append(facts, p.notCompared(facts)...)
 	}
 	return facts, nil
 }

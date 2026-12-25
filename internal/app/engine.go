@@ -277,6 +277,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	if allFacts, err = retainSignInDetections(ctx, st, sources, allFacts, scanNow); err != nil {
 		return nil, err
 	}
+	allFacts = append(allFacts, intelDB.NotCompared(allFacts, scanNow)...)
 	round.finish(allFacts)
 
 	// 2. Accumulate user login history.

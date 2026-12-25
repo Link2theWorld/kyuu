@@ -67,12 +67,18 @@ func (l *lab) startHost(t *testing.T, sys System, s setup) *host {
 	if s.base != nil {
 		s.base(h)
 	}
+	h.connect()
+	h.laptop(fmt.Sprintf(`cd /lab/%s && ssh-keyscan -T 5 %s 2>/dev/null > known_hosts && test -s known_hosts`, h.work, h.v4))
+	return h
+}
+
+// connect lets kyuu read the server.
+func (h *host) connect() {
+	h.t.Helper()
 	for _, f := range []string{"kyuu-target-init.sh", "kyuu-readonly-collect.sh"} {
 		h.docker("cp", "-q", filepath.Join(scriptsDir(), f), h.name+":/root/"+f)
 	}
-	h.root(fmt.Sprintf(`cd /root && sh kyuu-target-init.sh --pubkey '%s' >/dev/null && rm kyuu-target-init.sh kyuu-readonly-collect.sh`, l.publicKey(t, "ro")))
-	h.laptop(fmt.Sprintf(`cd /lab/%s && ssh-keyscan -T 5 %s 2>/dev/null > known_hosts && test -s known_hosts`, h.work, h.v4))
-	return h
+	h.root(fmt.Sprintf(`cd /root && sh kyuu-target-init.sh --pubkey '%s' >/dev/null && rm kyuu-target-init.sh kyuu-readonly-collect.sh`, h.lab.publicKey(h.t, "ro")))
 }
 
 // boot starts a server with an administrator who has a password and a key.

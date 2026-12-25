@@ -130,27 +130,104 @@ func TestThirdPartyPackages(t *testing.T) {
 	}
 }
 
-// Nobody can end a hole that has no fixed version, except by closing the port through which attackers use it.
+// Nobody can end a hole that has no fixed version. One that attackers use is reported all the same.
 func TestHolesWithoutAFixedVersion(t *testing.T) {
 	socket := func(bind string) core.Fact {
-		return core.NewFact("ssh", "web", collectors.FactHostSocket, "tcp:"+bind+":22", map[string]any{
-			"proto": "tcp", "bind_address": bind, "port": 22, "process": "sshd", "package": "openssh-server"})
+		return hostSocket(bind, 22, "sshd", map[string]any{"package": "openssh-server"})
 	}
 	pkg := hostPackage("dpkg", "openssh-server", "1:9.2p1-2+deb12u9", map[string]any{"source": "openssh"})
-	const record = `{"id":"DEBIAN-CVE-2099-0003","upstream":["CVE-2099-0003"],"affected":[{"package":{"ecosystem":"Debian:12","name":"openssh"},
+	const open = `{"id":"DEBIAN-CVE-2099-0003","upstream":["CVE-2099-0003"],"affected":[{"package":{"ecosystem":"Debian:12","name":"openssh"},
 		"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}]}]}`
+	const fixable = `,{"id":"DSA-9006-1","upstream":["CVE-2099-0006"],"severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],
+		"affected":[{"package":{"ecosystem":"Debian:12","name":"openssh"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1:9.2p1-2+deb12u10"}]}]}]}`
 	kev := `{"cveID":"CVE-2099-0003"}`
-	for _, tc := range []struct {
-		name, kev, bind string
-		want            int
-	}{
-		{"nobody uses it", "", "0.0.0.0", 0},
-		{"used, not reachable", kev, "127.0.0.1", 0},
-		{"used and reachable", kev, "0.0.0.0", 1},
+	for _, tc := range []struct{ name, records, kev, bind, want string }{
+		{"nobody uses it", open, "", "0.0.0.0", ""},
+		{"used, not reachable", open, kev, "127.0.0.1", "MEDIUM CVE-2099-0003 fixed in , open [CVE-2099-0003]"},
+		{"used and reachable", open, kev, "0.0.0.0", "CRITICAL CVE-2099-0003 fixed in , open [CVE-2099-0003]"},
+		{"an update ends the others", open + fixable, kev, "127.0.0.1", "HIGH CVE-2099-0003 +1 fixed in 1:9.2p1-2+deb12u10, open [CVE-2099-0003]"},
 	} {
-		if found := findingsOn(t, loadAdvisories(t, record, tc.kev), hostMeta("Debian:12", ""), socket(tc.bind), pkg); len(found) != tc.want {
-			t.Errorf("%s: found %d, want %d", tc.name, len(found), tc.want)
+		var got []string
+		for _, f := range findingsOn(t, loadAdvisories(t, tc.records, tc.kev), hostMeta("Debian:12", ""), socket(tc.bind), pkg) {
+			_, holes, _ := strings.Cut(f.Title, " · ")
+			got = append(got, fmt.Sprintf("%s %s fixed in %s, open %v", f.Severity, holes, f.Vuln.FixedVersion, f.Evidence["open_holes"]))
 		}
+		if s := strings.Join(got, "; "); s != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, s, tc.want)
+		}
+	}
+}
+
+// The number of a finding outlives new advisories and updates that do not end it. Otherwise the old number turns up as
+// fixed.
+func TestNumberOfAProgram(t *testing.T) {
+	record := func(id int, fixed string) string {
+		return fmt.Sprintf(`{"id":"USN-%[1]d-1","upstream":["CVE-2099-%[1]d"],"severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:%[3]s/I:%[3]s/A:H"}],
+			"affected":[{"package":{"ecosystem":"Ubuntu:24.04:LTS","name":"openssl"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"%[2]s"}]}]}]}`,
+			id, fixed, map[bool]string{true: "H", false: "N"}[id > 9100])
+	}
+	one, two := record(9100, "3.0.13-0ubuntu3.5"), record(9100, "3.0.13-0ubuntu3.5")+","+record(9101, "3.0.13-0ubuntu3.6")
+	openssl := func(name, version string, services ...string) core.Fact {
+		return hostPackage("dpkg", name, version, map[string]any{"source": "openssl", "services": services})
+	}
+	numbers := func(records, kev string, facts ...core.Fact) string {
+		var out []string
+		for _, f := range findingsOn(t, loadAdvisories(t, records, kev), append(facts, hostMeta("Ubuntu:24.04", ""))...) {
+			out = append(out, f.Fingerprint)
+		}
+		return strings.Join(out, " ")
+	}
+	want := numbers(one, "", openssl("openssl", "3.0.13-0ubuntu3.1"))
+	if len(want) != 64 {
+		t.Fatalf("numbers = %q, want one", want)
+	}
+	for name, got := range map[string]string{
+		"a worse hole":               numbers(two, "", openssl("openssl", "3.0.13-0ubuntu3.1")),
+		"attackers use it":           numbers(one, `{"cveID":"CVE-2099-9100"}`, openssl("openssl", "3.0.13-0ubuntu3.1", "ssh.service")),
+		"half of an update":          numbers(two, "", openssl("openssl", "3.0.13-0ubuntu3.5")),
+		"another package of it runs": numbers(one, "", openssl("openssl", "3.0.13-0ubuntu3.1"), openssl("libssl3t64", "3.0.13-0ubuntu3.1", "ssh.service")),
+		"an update of some packages": numbers(one, "", openssl("openssl", "3.0.13-0ubuntu3.1"), openssl("libssl3t64", "3.0.13-0ubuntu3.2")),
+	} {
+		if got != want {
+			t.Errorf("%s: %s, want %s", name, got, want)
+		}
+	}
+}
+
+// Two copies of a program are two things to update.
+func TestNumbersOfTwoPrograms(t *testing.T) {
+	db := loadAdvisories(t, `{"id":"GHSA-9","aliases":["CVE-2099-0901"],"affected":[{"package":{"ecosystem":"PyPI","name":"litellm"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1.60.0"}]}]}]}`, "")
+	image := func(name, version string) core.Fact {
+		return core.NewFact("ssh", "web", collectors.FactContainerRuntime, name, map[string]any{"name": name, "image": "ghcr.io/berriai/litellm:main-v" + version})
+	}
+	answers := func(port int, version, container string) core.Fact {
+		return hostSocket("0.0.0.0", port, "litellm", map[string]any{"service": "litellm", "version": version, "container": container})
+	}
+	numbers := func(facts ...core.Fact) map[string]string {
+		out := map[string]string{}
+		for _, f := range findingsOn(t, db, facts...) {
+			out[strVal(f.Evidence["container"])+" "+strVal(f.Evidence["installed_version"])] = f.Fingerprint
+		}
+		return out
+	}
+
+	both := numbers(image("a", "1.55.3"), image("b", "1.55.3"))
+	if len(both) != 2 || both["a 1.55.3"] == both["b 1.55.3"] {
+		t.Errorf("two containers: %v", both)
+	}
+	if got := numbers(image("a", "1.56.0"), image("b", "1.60.0")); len(got) != 1 || got["a 1.56.0"] != both["a 1.55.3"] {
+		t.Errorf("one of them is updated: %v, want %v", got, both)
+	}
+	if got := numbers(answers(4000, "1.55.8", "a")); len(got) != 1 || got["a 1.55.8"] != both["a 1.55.3"] {
+		t.Errorf("the image does not name its version, the program does: %v, want %v", got, both)
+	}
+
+	both = numbers(answers(4000, "1.55.3", ""), answers(4001, "1.56.0", ""))
+	if len(both) != 2 || both[" 1.55.3"] == both[" 1.56.0"] {
+		t.Errorf("two programs outside of containers: %v", both)
+	}
+	if got := numbers(answers(4000, "1.55.4", "")); len(got) != 1 || got[" 1.55.4"] != both[" 1.55.3"] {
+		t.Errorf("one program alone: %v, want %v", got, both)
 	}
 }
 
@@ -211,6 +288,37 @@ func TestDependencyKeepsItsAsset(t *testing.T) {
 	}
 }
 
+// An update that ends some of the holes leaves the finding what it was.
+func TestNumberOfADependency(t *testing.T) {
+	const hole = `{"id":"GHSA-%[1]d","aliases":["CVE-2099-%[1]d"],"affected":[{"package":{"ecosystem":"npm","name":"left"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"1.%[1]d.0"}]}]}]}`
+	installed := func(manifest, version string) core.Fact {
+		return core.NewFact("local", "web", collectors.FactRepoDependency, manifest+version, map[string]any{"manifest_path": manifest, "ecosystem": "npm", "package": "left", "version": version})
+	}
+	numbers := func(records string, facts ...core.Fact) []string {
+		var out []string
+		for _, f := range findingsOn(t, loadAdvisories(t, records, ""), facts...) {
+			out = append(out, f.Fingerprint)
+		}
+		return out
+	}
+	one, two := fmt.Sprintf(hole, 9200), fmt.Sprintf(hole, 9200)+","+fmt.Sprintf(hole, 9300)
+	want := numbers(one, installed("/srv/app/package.json", "1.1.0"))
+	for name, got := range map[string][]string{
+		"another hole":         numbers(two, installed("/srv/app/package.json", "1.1.0")),
+		"update that ends one": numbers(two, installed("/srv/app/package.json", "1.9200.0")),
+	} {
+		if len(want) != 1 || !slices.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", name, got, want)
+		}
+	}
+	if got := numbers(one, installed("/srv/app/package.json", "1.1.0"), installed("/srv/shop/package.json", "1.1.0")); len(got) != 2 || got[0] == got[1] {
+		t.Errorf("two programs: %v", got)
+	}
+	if got := numbers(one, installed("/srv/app/package.json", "1.1.0"), installed("/srv/app/package.json", "1.2.0")); len(got) != 2 || got[0] == got[1] {
+		t.Errorf("two versions in one program: %v", got)
+	}
+}
+
 func TestOnlyTheRunningKernelCounts(t *testing.T) {
 	db := loadAdvisories(t, `
 		{"id":"USN-9002-1","upstream":["CVE-2099-0201"],"affected":[
@@ -218,6 +326,11 @@ func TestOnlyTheRunningKernelCounts(t *testing.T) {
 		 {"package":{"ecosystem":"Ubuntu:24.04:LTS","name":"linux-aws"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"6.8.0-1020.22"}]}]}]},
 		{"id":"DSA-9003-1","upstream":["CVE-2099-0201"],"affected":[
 		 {"package":{"ecosystem":"Debian:12","name":"linux"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"6.1.119-1"}]}]}]},
+		{"id":"UBUNTU-CVE-2099-0202","upstream":["CVE-2099-0202"],"affected":[
+		 {"package":{"ecosystem":"Ubuntu:22.04:LTS","name":"linux-aws"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"5.15.0-1070.76"}]}]},
+		 {"package":{"ecosystem":"Ubuntu:22.04:LTS","name":"linux-aws-6.2"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}]},
+		 {"package":{"ecosystem":"Ubuntu:22.04:LTS","name":"linux-aws-6.5"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}]},
+		 {"package":{"ecosystem":"Ubuntu:22.04:LTS","name":"linux-aws-6.8"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"6.8.0-1015.16~22.04.1"}]}]}]},
 		{"id":"RLSA-2099:9004","upstream":["CVE-2099-0201"],"affected":[
 		 {"package":{"ecosystem":"Rocky Linux:9","name":"kernel"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"0:5.14.0-503.14.1.el9_5"}]}]}]}`, "")
 	deb := func(name, version, source string) core.Fact {
@@ -245,6 +358,11 @@ func TestOnlyTheRunningKernelCounts(t *testing.T) {
 		{"Ubuntu, container with the kernel of its host", append([]core.Fact{hostMeta("Ubuntu:24.04", "6.12.5-linuxkit")}, ubuntu...), "", "", nil},
 		{"Ubuntu, kernel of a cloud", []core.Fact{hostMeta("Ubuntu:24.04", "6.8.0-1016-aws"), deb("linux-image-6.8.0-1016-aws", "6.8.0-1016.17", "linux-signed-aws"),
 			deb("linux-image-aws", "6.8.0-1016.17", "linux-meta-aws")}, "6.8.0-1020.22", "", []string{"linux-image-aws"}},
+		{"Ubuntu, series that ended", []core.Fact{hostMeta("Ubuntu:22.04", "6.5.0-1024-aws"), deb("linux-image-6.5.0-1024-aws", "6.5.0-1024.24~22.04.1", "linux-signed-aws-6.5"),
+			deb("linux-image-aws", "6.5.0.1024.24~22.04.1", "linux-meta-aws-6.5")}, "6.8.0-1015.16~22.04.1", "", []string{"linux-image-aws"}},
+		{"Ubuntu, next series installed and not started", []core.Fact{hostMeta("Ubuntu:22.04", "6.5.0-1024-aws"), deb("linux-image-6.5.0-1024-aws", "6.5.0-1024.24~22.04.1", "linux-signed-aws-6.5"),
+			deb("linux-image-6.8.0-1021-aws", "6.8.0-1021.23~22.04.1", "linux-signed-aws-6.8"), deb("linux-image-aws", "6.8.0-1021.23~22.04.1", "linux-meta-aws-6.8")},
+			"6.8.0-1015.16~22.04.1", "6.8.0-1021.23~22.04.1", []string{"linux-image-aws"}},
 		{"Debian", []core.Fact{hostMeta("Debian:12", "6.1.0-25-amd64"), deb("linux-image-6.1.0-25-amd64", "6.1.106-3", "linux-signed-amd64"),
 			deb("linux-image-amd64", "6.1.106-3", "linux-signed-amd64"), deb("linux-headers-amd64", "6.1.106-3", "linux"), deb("linux-libc-dev", "6.1.106-3", "linux")},
 			"6.1.119-1", "", []string{"linux-headers-amd64", "linux-image-amd64"}},
@@ -265,6 +383,89 @@ func TestOnlyTheRunningKernelCounts(t *testing.T) {
 		f := found[0]
 		if got, _ := f.Evidence["waits_for_restart"].(string); f.Vuln.FixedVersion != tc.fixed || got != tc.waits || !slices.Equal(strSliceVal(f.Evidence["packages"]), tc.names) {
 			t.Errorf("%s: fixed in %s, waits %q, packages %v", tc.name, f.Vuln.FixedVersion, got, f.Evidence["packages"])
+		}
+	}
+}
+
+// Tried on Rocky Linux 9: with OpenSSL 3.5, the sshd of 9.3 says "OpenSSL version mismatch. Built against 30000070, you
+// have 305000a0" and lets nobody in, and the sshd of 9.4 starts.
+func TestOldSSHDIsUpdatedBeforeOpenSSL(t *testing.T) {
+	const record = `{"id":"RLSA-2099:2","summary":"Important: security update","upstream":["CVE-2099-0903"],"affected":[
+		{"package":{"ecosystem":"Rocky Linux:%[1]s","name":"%[2]s"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"99:1"}]}]}]}`
+	sshd := func(version string, more map[string]any) core.Fact {
+		f := hostPackage("rpm", "openssh-server", version, more)
+		f.Data["source"] = "openssh"
+		return f
+	}
+	for name, tc := range map[string]struct {
+		system  string
+		sshd    []core.Fact
+		program string
+		first   string
+		held    []string
+	}{
+		"9.3":                 {"9", []core.Fact{sshd("8.7p1-34.el9_3.3", nil)}, "openssl", "openssh-server >= 8.7p1-38", nil},
+		"9.4":                 {"9", []core.Fact{sshd("8.7p1-38.el9_4.4", nil)}, "openssl", "", nil},
+		"held back":           {"9", []core.Fact{sshd("8.7p1-10.el9_0", map[string]any{"held": true})}, "openssl", "openssh-server >= 8.7p1-38", []string{"openssh-server"}},
+		"without an sshd":     {"9", nil, "openssl", "", nil},
+		"an sshd of others":   {"9", []core.Fact{sshd("8.7p1-34.el9_3.3", map[string]any{"third_party": true})}, "openssl", "", nil},
+		"the one of 8":        {"8", []core.Fact{sshd("8.0p1-19.el8_9.2", nil)}, "openssl", "", nil},
+		"on another computer": {"9", []core.Fact{core.NewFact("ssh", "db", collectors.FactHostPackage, "x", sshd("8.7p1-34.el9_3.3", nil).Data)}, "openssl", "", nil},
+		// On 9.3, the updates of curl, Python, systemd, BIND, Unbound and Ruby bring the new OpenSSL along.
+		"another program":          {"9", []core.Fact{sshd("8.7p1-34.el9_3.3", nil)}, "curl", "openssh-server >= 8.7p1-38", nil},
+		"the kernel, sshd is held": {"9", []core.Fact{sshd("8.7p1-34.el9_3.3", map[string]any{"held": true})}, "kernel", "openssh-server >= 8.7p1-38", []string{"openssh-server"}},
+		"OpenSSH itself":           {"9", []core.Fact{sshd("8.7p1-34.el9_3.3", nil)}, "openssh", "", nil},
+	} {
+		db := loadAdvisories(t, fmt.Sprintf(record, tc.system, tc.program), "")
+		facts := append([]core.Fact{hostMeta("Rocky Linux:"+tc.system, "5.14.0-362.8.1.el9_3.x86_64")}, tc.sshd...)
+		found := findingsOn(t, db, append(facts,
+			hostPackage("rpm", "openssl-libs", "1:3.0.7-25.el9_3", map[string]any{"source": "openssl"}),
+			hostPackage("rpm", "curl", "7.76.1-26.el9_3.3", nil),
+			hostPackage("rpm", "kernel-core", "5.14.0-362.8.1.el9_3", map[string]any{"source": "kernel"}))...)
+		if len(found) != 1 {
+			t.Fatalf("%s: %+v", name, found)
+		}
+		held, _ := found[0].Evidence["held"].([]string)
+		if first := strVal(found[0].Evidence["first"]); first != tc.first || !slices.Equal(held, tc.held) {
+			t.Errorf("%s: first %q, held %q, want %q and %q", name, first, held, tc.first, tc.held)
+		}
+	}
+}
+
+// The packages of another stream have higher version numbers. An advisory that does not name its stream, like the
+// package of a host whose collector does not read it, can be about any.
+func TestModuleStreams(t *testing.T) {
+	const record = `{"id":"RLSA-2099:1","summary":"%s","upstream":["CVE-2099-0902"],"affected":[
+		{"package":{"ecosystem":"Rocky Linux:8","name":"postgresql"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"0:16.6-1.module+el8.10.0+22642+1f7d1a5c"}]}]},
+		{"package":{"ecosystem":"Red Hat:enterprise_linux:8::appstream","name":"postgresql-server"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"0:16.6-1.module+el8.10.0+22642+1f7d1a5c"}]}]}]}`
+	for _, tc := range []struct {
+		system, module, summary string
+		found                   int
+		unclear                 string
+	}{
+		{"Rocky Linux:8", "postgresql:16", "Important: postgresql:16 security update", 1, ""},
+		{"Rocky Linux:8", "postgresql:13", "Important: postgresql:16 security update", 0, ""},
+		{"Rocky Linux:8", "", "Important: postgresql:16 security update", 0, "postgresql"},
+		{"Rocky Linux:8", "postgresql:13", "Important: postgresql security update", 0, "postgresql:13"},
+		{"Rocky Linux:8", "postgresql:16", "Moderate: python38:3.8 and postgresql:16 security update", 1, ""},
+		{"Rocky Linux:8", "postgresql:16", "Moderate: postgresql:16/pgaudit security update", 1, ""},
+		{"Red Hat:8", "postgresql:16", "Red Hat Security Advisory: postgresql:16 security update", 1, ""},
+		{"Red Hat:8", "postgresql:13", "Red Hat Security Advisory: postgresql:16 security update", 0, ""},
+	} {
+		db := loadAdvisories(t, fmt.Sprintf(record, tc.summary), "")
+		const version = "13.18-1.module+el8.10.0+22643+2a1b2c3d"
+		pkg := hostPackage("rpm", "postgresql-server", version, map[string]any{"source": "postgresql", "source_version": version, "module": tc.module, "ecosystem": tc.system})
+		if got := findingsOn(t, db, hostMeta(tc.system, ""), pkg); len(got) != tc.found {
+			t.Errorf("%s with %q, %s: found %d, want %d", tc.system, tc.module, tc.summary, len(got), tc.found)
+		}
+		unclear := ""
+		for _, part := range core.UnreadParts(db.NotCompared([]core.Fact{pkg}, time.Time{})) {
+			if _, names, ok := strings.Cut(part.Part, "module stream unknown for "); ok {
+				unclear = names
+			}
+		}
+		if unclear != tc.unclear {
+			t.Errorf("%s with %q, %s: unclear %q, want %q", tc.system, tc.module, tc.summary, unclear, tc.unclear)
 		}
 	}
 }

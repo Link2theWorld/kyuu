@@ -4,7 +4,7 @@ import { NEXT, TEXT } from './copy.js';
 import { alertCopy } from '../alerts.js';
 import { html } from '../html.js';
 import { icon } from '../icons.js';
-import { api, auditButton, canAudit, command, groups, missed, missedTitle, named, nameList, plan, undo, unsure, whyMissed } from '../page.js';
+import { api, auditButton, canAudit, command, groups, lookUp, missed, missedTitle, named, nameList, plan, undo, unsure, whyMissed } from '../page.js';
 import { keep, note, save, t, tx } from './stage.js';
 
 const copy = (a) => alertCopy(a, t.at, t);
@@ -72,7 +72,7 @@ const unread = (d, servers = d.servers) => {
   const partly = servers.filter((s) => s.unread.length);
   const parts = (s) => s.unread.map((p) => named(t, 'u:', p)).join(tx(TEXT.comma));
   const lines = groups(partly, parts).map(([what, on]) => html`<p class="muted">${tx(TEXT.parts, { host: nameList(t, on), parts: what })}</p>`);
-  return html`${lines}${partly.some((s) => s.setup) ? html`<p>${tx(TEXT.readAgain)}</p>${setup(d, 'parts')}` : ''}`;
+  return html`${lines}${partly.some((s) => s.setup) ? html`<p>${tx(TEXT.readAgain)}</p>${setup(d, 'parts')}` : ''}${lookUp(t, d, partly)}`;
 };
 // The setup of a server is not finished, or its identity has to be recorded again.
 const SETUP = ['no_key', 'login', 'host_key', 'host_key_changed'];

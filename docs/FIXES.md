@@ -175,18 +175,24 @@ allow 10.0.0.0/8; allow 192.168.0.0/16; allow fc00::/7; deny all;
 | Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Docker of the distribution, a container that does not start by itself | ✓ apt-containers | ✓ apt-containers | ✓ apt-containers | ✓ apt-containers | ✓ apt-containers | n/a<sup>1</sup> | n/a<sup>1</sup> | n/a<sup>1</sup> |
+| OpenSSL with the OpenSSH of an early release (Rocky Linux 8.5, 9.3), sshd rejects its settings after the first try | ✓ apt | ✓ apt | ✓ apt | ✓ apt | ✓ apt | ✓ dnf | ✓ dnf | n/a<sup>2</sup> |
 | The C library, which every program uses | ✓ apt | ✓ apt | ✓ apt | ✓ apt | ✓ apt | ✓ dnf | ✓ dnf | ✓ dnf |
-| Linux kernel (stand-in packages with the names of the real ones) | ✓ apt-kernel | ✓ apt-kernel | ✓ apt-kernel | ✓ apt-kernel | ✓ apt-kernel | ✓ dnf-kernel | ✓ dnf-kernel | ✓ dnf-kernel |
+| Linux kernel (stand-in packages with the names of the real ones), on a server that still has the collector of KYUU 0.7.1 | ✓ apt-kernel | ✓ apt-kernel | ✓ apt-kernel | ✓ apt-kernel | ✓ apt-kernel | ✓ dnf-kernel | ✓ dnf-kernel | ✓ dnf-kernel |
 | nginx with a changed nginx.conf (Rocky Linux 8: module stream 1.24) | ✓ apt | ✓ apt | ✓ apt | ✓ apt | ✓ apt | ✓ dnf | ✓ dnf | ✓ dnf |
-| nginx, package sources without the security updates | ✓ apt | ✓ apt | ✓ apt | ✓ apt | ✓ apt | n/a<sup>2</sup> | n/a<sup>2</sup> | n/a<sup>2</sup> |
+| nginx, package sources without the security updates | ✓ apt | ✓ apt | ✓ apt | ✓ apt | ✓ apt | n/a<sup>3</sup> | n/a<sup>3</sup> | n/a<sup>3</sup> |
 | OpenSSH on two ports, a mistake in sshd_config that sshd has not read yet | ✓ apt | ✓ apt | ✓ apt | ✓ apt | ✓ apt | ✓ dnf | ✓ dnf | ✓ dnf |
-| OpenSSL held back with excludepkgs, a package source that is gone | n/a<sup>3</sup> | n/a<sup>3</sup> | n/a<sup>3</sup> | n/a<sup>3</sup> | n/a<sup>3</sup> | ✓ dnf | ✓ dnf | ✓ dnf |
-| OpenSSL held back with apt-mark hold, a package source that is gone | ✓ apt | ✓ apt | ✓ apt | ✓ apt | ✓ apt | n/a<sup>4</sup> | n/a<sup>4</sup> | n/a<sup>4</sup> |
+| OpenSSH, up to date, with a hole that attackers use and nobody has fixed yet, on a server that accepts passwords | ✓ apt | ✓ apt | ✓ apt | ✓ apt | ✓ apt | n/a<sup>4</sup> | n/a<sup>4</sup> | n/a<sup>4</sup> |
+| OpenSSL held back with excludepkgs, a package source that is gone, auditd | n/a<sup>5</sup> | n/a<sup>5</sup> | n/a<sup>5</sup> | n/a<sup>5</sup> | n/a<sup>5</sup> | ✓ dnf | ✓ dnf | ✓ dnf |
+| OpenSSL held back with apt-mark hold, a package source that is gone | ✓ apt | ✓ apt | ✓ apt | ✓ apt | ✓ apt | n/a<sup>6</sup> | n/a<sup>6</sup> | n/a<sup>6</sup> |
+| OpenSSH, package sources that get the fixed version later | n/a<sup>7</sup> | n/a<sup>7</sup> | n/a<sup>7</sup> | n/a<sup>7</sup> | n/a<sup>7</sup> | ✓ dnf | ✓ dnf | ✓ dnf |
 
 1. Red Hat systems have no Docker of their own
-2. Red Hat systems have their updates in the sources that every package comes from
-3. Debian and Ubuntu use apt
-4. Red Hat systems use dnf
+2. The update of OpenSSL in Rocky Linux 10.0 brings OpenSSH along
+3. Red Hat systems have their updates in the sources that every package comes from
+4. Rocky Linux publishes a hole together with the fixed version
+5. Debian and Ubuntu use apt
+6. Red Hat systems use dnf
+7. apt tells what its sources have, see no-security-source
 
 ## Upgrade a dependency
 
@@ -196,7 +202,7 @@ allow 10.0.0.0/8; allow 192.168.0.0/16; allow fc00::/7; deny all;
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Go with a vendor directory | ✓ go | ✓ go | ✓ go | ✓ go | ✓ go | ✓ go | ✓ go | ✓ go |
 | npm, a service account without a home, no development packages | ✓ npm | ✓ npm | ✓ npm | ✓ npm | ✓ npm | ✓ npm | ✓ npm | ✓ npm |
-| pip, a package that needs the old version is updated first | ✓ pip | ✓ pip | ✓ pip | ✓ pip | ✓ pip | ✓ pip | ✓ pip | ✓ pip |
+| pip, a package that needs the old version is updated first, an indented line that goes on in the next one | ✓ pip | ✓ pip | ✓ pip | ✓ pip | ✓ pip | ✓ pip | ✓ pip | ✓ pip |
 | pip, requirements.txt with checksums | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> |
 | pnpm, a program of the administrator, version ~7.3.0 | ✓ pnpm | ✓ pnpm | ✓ pnpm | ✓ pnpm | ✓ pnpm | ✓ pnpm | ✓ pnpm | ✓ pnpm |
 | Yarn 1, everything belongs to root, version ^7.0.0 | ✓ yarn | ✓ yarn | ✓ yarn | ✓ yarn | ✓ yarn | ✓ yarn | ✓ yarn | ✓ yarn |

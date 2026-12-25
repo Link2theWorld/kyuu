@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // loadAdvisories returns the seed intelligence with the records of one OSV file on top.
@@ -43,7 +45,14 @@ const distroRecords = `
   "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1:8.9p1-3ubuntu0.11"}]}]}]},
 {"id":"DEBIAN-CVE-2099-0003","upstream":["CVE-2099-0003"],
  "affected":[{"package":{"ecosystem":"Debian:12","name":"openssh","purl":"pkg:deb/debian/openssh?arch=source"},
-  "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}],"versions":["1:9.2p1-2","1:9.2p1-2+deb12u2"],"ecosystem_specific":{"urgency":"unimportant"}}]},
+  "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}],"versions":["1:9.2p1-2","1:9.2p1-2+deb12u2"],"ecosystem_specific":{"urgency":"not yet assigned"}}]},
+{"id":"DEBIAN-CVE-2099-0010","upstream":["CVE-2099-0010"],
+ "affected":[{"package":{"ecosystem":"Debian:12","name":"openssh","purl":"pkg:deb/debian/openssh?arch=source"},
+  "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}],"versions":["1:9.2p1-2","1:9.2p1-2+deb12u2"],"ecosystem_specific":{"urgency":"unimportant"}},
+  {"package":{"ecosystem":"Debian:13","name":"openssh","purl":"pkg:deb/debian/openssh?arch=source"},
+  "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1:10.0p1-8"}]}],"ecosystem_specific":{"urgency":"unimportant"}}]},
+{"id":"UBUNTU-CVE-2099-0011","upstream":["CVE-2099-0011"],"severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"},{"type":"Ubuntu","score":"negligible"}],
+ "affected":[{"package":{"ecosystem":"Ubuntu:22.04:LTS","name":"openssh"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}]}]},
 {"id":"DEBIAN-CVE-2099-0004","upstream":["CVE-2099-0004"],
  "affected":[{"package":{"ecosystem":"Debian:12","name":"postgresql-common","purl":"pkg:deb/debian/postgresql-common?arch=source"},
   "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"248+deb12u1"}]}]}]},
@@ -86,6 +95,9 @@ func TestMatchDistroPackages(t *testing.T) {
 		"Debian without a fix": {
 			pkg:  Package{Ecosystem: "Debian:12", Name: "openssh-server", Version: "1:9.2p1-2+deb12u2", Source: "openssh"},
 			want: map[string]string{"CVE-2024-6387": "1:9.2p1-2+deb12u3", "CVE-2099-0003": ""},
+		},
+		"Debian, a hole that does not matter there": {
+			pkg: Package{Ecosystem: "Debian:13", Name: "openssh-server", Version: "1:10.0p1-7", Source: "openssh"},
 		},
 		"binary version that differs from the source version": {
 			pkg: Package{Ecosystem: "Debian:12", Name: "postgresql", Version: "15+248+deb12u2", Source: "postgresql-common", SourceVersion: "248+deb12u2"},
@@ -169,6 +181,24 @@ func TestCompareRPMVersions(t *testing.T) {
 		}
 		if got := CompareRPMVersions(tc.b, tc.a); got != -tc.want {
 			t.Errorf("CompareRPMVersions(%q, %q) = %d, want %d", tc.b, tc.a, got, -tc.want)
+		}
+	}
+}
+
+// Version 4 of CVSS calls the harm to the program itself VC, VI and VA. Some advisories have no other score.
+func TestScoresOfBothVersions(t *testing.T) {
+	for vector, want := range map[string]core.VulnIntel{
+		"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H":                    {CVSS: 9.8, Impact: core.ImpactRootOrEscape},
+		"CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N": {CVSS: 9.8, Impact: core.ImpactRootOrEscape},
+		"CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H":                    {CVSS: 8.1, Impact: core.ImpactServiceCompromise, Local: true},
+		"CVSS:4.0/AV:L/AC:L/AT:N/PR:L/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N": {CVSS: 8.1, Impact: core.ImpactServiceCompromise, Local: true},
+		"CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N": {CVSS: 7.5, Impact: core.ImpactDataExposure},
+	} {
+		db := loadAdvisories(t, `{"id":"DEBIAN-CVE-2099-0501","severity":[{"type":"CVSS","score":"`+vector+`"}],
+			"affected":[{"package":{"ecosystem":"Debian:13","name":"openssl"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}]}]}`, "")
+		got := db.MatchPackage(Package{Ecosystem: "Debian:13", Name: "openssl", Version: "3.5.1-1"})
+		if len(got) != 1 || got[0].CVSS != want.CVSS || got[0].Impact != want.Impact || got[0].Local != want.Local {
+			t.Errorf("%s: %+v, want %+v", vector, got, want)
 		}
 	}
 }

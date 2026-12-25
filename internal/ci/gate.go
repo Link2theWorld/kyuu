@@ -177,7 +177,14 @@ func EvaluateGate(ctx context.Context, opts GateOptions) (*GateResult, error) {
 			notRead(relPath, "dependencies: "+err.Error())
 		}
 		hasDependencies = hasDependencies || len(deps) > 0
-		fileFindings = append(fileFindings, evaluateDependencies(relPath, raw, deps, intelDB, now)...)
+		vulnerable, unknown := evaluateDependencies(relPath, raw, deps, intelDB, now)
+		if n := len(unknown) - 5; n > 0 {
+			unknown = append(unknown[:5], fmt.Sprintf("+%d", n))
+		}
+		if len(unknown) > 0 {
+			notRead(relPath, "dependencies: version unknown ("+strings.Join(unknown, ", ")+")")
+		}
+		fileFindings = append(fileFindings, vulnerable...)
 		containers, err := evaluateFileContainers(relPath, raw, opts.FailOnRootContainer, now)
 		if err != nil {
 			notRead(relPath, "container rules: "+yamlErrorText(err))
@@ -556,22 +563,33 @@ func parseFileDependencies(root, relPath string, raw []byte) ([]collectors.Depen
 	case isDockerfileName(base):
 		return collectors.ParseDockerfile(relPath, string(raw)), nil
 	}
-	return collectors.InstalledDependencies(root, filepath.Join(root, filepath.FromSlash(relPath)), relPath, string(raw)), nil
+	return collectors.Dependencies(root, filepath.Join(root, filepath.FromSlash(relPath)), relPath, string(raw)), nil
 }
 
-func evaluateDependencies(relPath string, raw []byte, deps []collectors.DependencyEntry, intelDB *nday.IntelDB, now time.Time) []core.Finding {
+// evaluateDependencies returns the findings about deps, and the packages whose version nobody can tell. One that the
+// manifest allows counts like the one in use: the next installation can bring it.
+func evaluateDependencies(relPath string, raw []byte, deps []collectors.DependencyEntry, intelDB *nday.IntelDB, now time.Time) (out []core.Finding, unknown []string) {
 	if intelDB == nil {
-		return nil
+		return nil, nil
 	}
-	var out []core.Finding
 	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
 
 	for _, dep := range deps {
+		label := dep.Package + " " + dep.Version
+		if dep.Version == "" {
+			if dep.Version = dep.Allowed(); dep.Version == "" {
+				unknown = append(unknown, dep.Package)
+				continue
+			}
+			if label = dep.Spec; dep.Ecosystem == "npm" { // the lines of requirements.txt begin with the name
+				label = dep.Package + " " + dep.Spec
+			}
+		}
 		pkg := nday.Package{Ecosystem: dep.Ecosystem, Name: dep.Package, Version: dep.Version}
-		vi, ids := intelDB.DependencyHoles(pkg)
+		vi, ids, open := intelDB.DependencyHoles(pkg)
 		if len(ids) == 0 && strings.EqualFold(dep.Ecosystem, "Docker") && strings.Contains(dep.Package, "/") {
 			pkg.Name = filepath.Base(dep.Package)
-			vi, ids = intelDB.DependencyHoles(pkg)
+			vi, ids, open = intelDB.DependencyHoles(pkg)
 		}
 		if len(ids) == 0 {
 			continue
@@ -584,7 +602,7 @@ func evaluateDependencies(relPath string, raw []byte, deps []collectors.Dependen
 		f := core.Finding{
 			RuleID:   RuleCIVulnerableDependency,
 			Module:   ModuleID,
-			Title:    ui.TruncateTitle(fmt.Sprintf("%s %s · %s%s", dep.Package, dep.Version, cveLabel, others), 72),
+			Title:    ui.TruncateTitle(fmt.Sprintf("%s · %s%s", label, cveLabel, others), 72),
 			Severity: severityForVuln(vi),
 			Impact:   vi.Impact,
 			Asset: core.Asset{
@@ -596,7 +614,7 @@ func evaluateDependencies(relPath string, raw []byte, deps []collectors.Dependen
 			},
 			Reachability: core.Reachability{Level: core.ReachUnknown},
 			Vuln:         &vi,
-			Explanation:  fmt.Sprintf("Dependency %s %s in %s matches %s", dep.Package, dep.Version, relPath, strings.Join(ids, ", ")),
+			Explanation:  fmt.Sprintf("Dependency %s in %s matches %s", label, relPath, strings.Join(ids, ", ")),
 			Status:       core.StatusNew,
 			FirstSeenAt:  now,
 			LastSeenAt:   now,
@@ -614,6 +632,9 @@ func evaluateDependencies(relPath string, raw []byte, deps []collectors.Dependen
 			"holes":             ids,
 			"kev":               vi.KEV,
 		})
+		if len(open) > 0 {
+			ev["open_holes"] = open
+		}
 		f.SetEvidence(ev)
 		if dep.Ecosystem != "Docker" {
 			f.Remediation = remediation.InRepository(f)
@@ -621,7 +642,7 @@ func evaluateDependencies(relPath string, raw []byte, deps []collectors.Dependen
 		f.EnsureFingerprint(fmt.Sprintf("%s:%s:%s:%s", relPath, dep.Package, dep.Version, cveLabel))
 		out = append(out, f)
 	}
-	return out
+	return out, unknown
 }
 
 func severityForVuln(v core.VulnIntel) core.RiskLevel {

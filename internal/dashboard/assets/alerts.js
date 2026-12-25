@@ -11,9 +11,9 @@ const FALLBACK = {
 };
 
 const DO = {
-  up: ['升级', 'Upgrade', '업그레이드', '更新'],
   restart: ['重启这个服务', 'Restart the service', '서비스 재시작', 'サービスを再起動'],
   upTo: ['升级到 {v}', 'Upgrade to {v}', '{v}(으)로 업그레이드', '{v} に更新'],
+  wait: ['等修好的版本', 'Wait for a fixed version', '수정 버전 기다리기', '修正版を待つ'],
   local: ['改为仅本机可连', 'Allow local access only', '로컬 접속만 허용', 'ローカル接続のみ許可'],
   inside: ['改为仅内网可用', 'Allow private network only', '내부망에서만 허용', '内部ネットワークのみ許可'],
   keys: ['改为只用钥匙登录', 'Allow key login only', '키 로그인만 허용', '鍵でのログインのみ許可'],
@@ -68,10 +68,10 @@ const RULES = {
   'fix.unconfirmed': [['有一处修复还没确认，会自动撤回', 'A fix is not confirmed yet and will be undone', '아직 확정하지 않은 수정이 있어 자동으로 되돌아갑니다', 'まだ確定していない修正があり、自動で元に戻ります'], 'keep'],
 
   // Known flaws
-  'nday.kev_reachable': [['{p} 全网可访问，还有黑客正在用的漏洞', '{p} is open to the internet with a flaw attackers already use', '{p}이(가) 인터넷에 열려 있고, 공격에 쓰이는 취약점이 있습니다', '{p} が外部に公開され、攻撃に使われている脆弱性があります'], 'up'],
-  'nday.vuln_package': [FLAW, 'up'],
-  'nday.vuln_dependency': [FLAW, 'up'],
-  'ci.vulnerable_dependency': [FLAW, 'up'],
+  'nday.kev_reachable': [['{p} 全网可访问，还有黑客正在用的漏洞', '{p} is open to the internet with a flaw attackers already use', '{p}이(가) 인터넷에 열려 있고, 공격에 쓰이는 취약점이 있습니다', '{p} が外部に公開され、攻撃に使われている脆弱性があります'], 'upTo'],
+  'nday.vuln_package': [FLAW, 'upTo'],
+  'nday.vuln_dependency': [FLAW, 'upTo'],
+  'ci.vulnerable_dependency': [FLAW, 'upTo'],
   'forensics.old_version_running': [['{p} 更新了，运行的还是旧版本', '{p} was updated, the old version still runs', '{p}이(가) 업데이트되었지만 이전 버전이 실행 중입니다', '{p} は更新済みですが、古いバージョンが動いています'], 'restart'],
 
   // Open to the internet
@@ -216,6 +216,7 @@ const KINDS = {
   'admin_open': [['{p} 管理后台不用登录就能进', 'The {p} admin panel opens without sign-in', '{p} 관리 화면이 로그인 없이 열립니다', '{p} の管理画面がログインなしで開けます'], 'inside'],
   'monitoring': [['{p} 监控接口对全网开放', '{p} monitoring is open to the internet', '{p} 모니터링이 인터넷에 열려 있습니다', '{p} の監視情報が外部に公開されています'], 'inside'],
   'monitoring_open': [['谁都能看到 {p} 的监控数据', 'Anyone can read the monitoring data of {p}', '누구나 {p}의 모니터링 데이터를 볼 수 있습니다', '誰でも {p} の監視データを見られます'], 'inside'],
+  'used': [['{p} 有黑客正在用的漏洞', '{p} has a flaw attackers already use', '{p}에 공격에 쓰이는 취약점이 있습니다', '{p} に攻撃で使われている脆弱性があります'], 'upTo'],
   'app': [OPEN, 'inside'],
   'app_open': [OPEN, 'inside'],
   'guess': [['{port} 端口对全网开放，看起来是 {p}', 'Port {port} is open to the internet and looks like {p}', '{port} 포트가 인터넷에 열려 있고 {p}(으)로 보입니다', 'ポート {port} が外部に公開されています（{p} と思われます）'], 'inside'],
@@ -230,7 +231,7 @@ export function alertCopy(a, i, t) {
   const vars = { ...a.vars };
   if (vars.p?.startsWith('p:')) vars.p = t(vars.p);
   const fill = (s) => s.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? FALLBACK[k]?.[i] ?? '');
-  const act = rule[1] === 'up' && vars.v ? 'upTo' : rule[1];
+  const act = rule[1] === 'upTo' && !vars.v ? 'wait' : rule[1];
   const title = fill(rule[0][i]);
   // An account name at the start keeps its own case.
   const named = rule[0][i].startsWith('{');
