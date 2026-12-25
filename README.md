@@ -295,7 +295,7 @@ flowchart LR
 ## Core capabilities
 
 ### 1. Reachable N-day exposure
-- Offline OSV (with Debian, Ubuntu, and Alpine distro backport awareness), CISA KEV, and FIRST EPSS matching using `dpkg`, `apk`, `rpm`, and SemVer comparators.
+- Offline OSV (with the advisories of Debian, Ubuntu, Red Hat, Rocky Linux, AlmaLinux, and Alpine), CISA KEV, and FIRST EPSS matching using `dpkg`, `apk`, `rpm`, and SemVer comparators.
 - Deterministic reachability ladder across socket binds, Docker port maps, host firewalls, reverse-proxy routes, Tailscale/WireGuard/Cloudflare Tunnels, Cloudflare proxy state, and cloud security groups.
 - Top-5 push cap (with every CISA KEV + publicly reachable finding always pushed) plus Caddy/Nginx/Cloudflare WAF virtual-patch drafts (`kyuu audit --mitigation-draft <id>`).
 - `kyuu intel sync` refreshes the bundled intelligence into `.kyuu/intel`: the CISA KEV catalog, OSV advisories for self-hosted AI packages (LiteLLM, Open WebUI, vLLM, Ollama, MCP Inspector), and FIRST EPSS scores for CVEs already known locally. `--inventory` adds the packages found by local scans to the OSV query and sends that package list to the OSV API. Audit summaries show `Intel <n> d old` once intelligence is older than 7 days; `kyuu intel status` shows each feed.

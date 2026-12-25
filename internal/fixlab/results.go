@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -85,8 +86,9 @@ func (r *Result) writtenFor(f core.Finding, facts []core.Fact) {
 	}
 	if r.Host = remediation.Hosts(facts)[f.Asset.Host]; r.Host != nil {
 		// Most accounts are those of the distribution, which nobody can use.
+		owner := fmt.Sprint(f.Evidence["owner_uid"]) // of the program that the finding is about
 		r.Host.Accounts = slices.DeleteFunc(r.Host.Accounts, func(a remediation.HostAccount) bool {
-			return !a.Interactive && !a.Admin && len(a.Keys) == 0
+			return !a.Interactive && !a.Admin && len(a.Keys) == 0 && fmt.Sprint(a.UID) != owner
 		})
 	}
 }
@@ -155,11 +157,15 @@ func (r Result) line() ([]byte, error) {
 	return b.Bytes(), err
 }
 
-// withoutZeros drops what decodes to the same value when it is missing. An empty list differs from a missing one.
+// withoutZeros drops what decodes to the same value when it is missing. An empty list differs from a missing one, and so
+// does every value in the evidence and behind a pointer.
 func withoutZeros(v any) any {
 	switch v := v.(type) {
 	case map[string]any:
 		for key, value := range v {
+			if value != nil && (key == "evidence" || key == "HasPassword") {
+				continue
+			}
 			value = withoutZeros(value)
 			if m, ok := value.(map[string]any); ok && len(m) == 0 || value == nil || value == false || value == "" || value == 0.0 {
 				delete(v, key)

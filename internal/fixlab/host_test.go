@@ -51,6 +51,7 @@ type host struct {
 	extra  string // facts that the audit gets besides those of the host, as a file for offline_facts
 	cdn    bool   // the host has a site that Cloudflare fetches
 	engine string // docker or podman, when a container of the host may use its ports
+	local  bool   // kyuu runs on the host itself, not on the laptop
 
 	audits int
 	term   *terminal
@@ -296,8 +297,8 @@ const (
 // the ports in use it tries one that is not.
 func (h *host) reach() map[string]string {
 	h.t.Helper()
-	// 127.0.0.11 is the name server of Docker, on a port that changes.
-	ports := strings.Fields(h.root(`{ ss -Hltn | awk '$4 !~ /^127\.0\.0\.11:/ { sub(/.*:/, "", $4); print $4 }'; echo 9999; } | sort -un`))
+	// The name server of Docker on 127.0.0.11 and containerd on 127.0.0.1 take another high port with every start.
+	ports := strings.Fields(h.root(`{ ss -Hltn | awk '{ port = $4; sub(/.*:/, "", port) } $4 !~ /^127\./ || port + 0 < 32768 { print port }'; echo 9999; } | sort -un`))
 	script := func(addr string) string {
 		return fmt.Sprintf(`
 			for p in %s; do
@@ -420,6 +421,14 @@ func (h *host) terminal() *terminal {
 	return h.term
 }
 
+// typeOnHost types a command into the administrator's login on the host.
+func (h *host) typeOnHost(command string) {
+	h.t.Helper()
+	if out, status := h.terminal().typeCommand(command); status != "0" {
+		h.t.Fatalf("exit status %s of\n%s\n%s", status, command, out)
+	}
+}
+
 // typeOnLaptop types a command into a terminal on the administrator's computer.
 func (h *host) typeOnLaptop(command string) {
 	h.t.Helper()
@@ -533,16 +542,31 @@ type report struct {
 func (h *host) audit() []core.Finding {
 	h.t.Helper()
 	h.audits++
+	run, dir, target := h.tryLaptop, "/lab/", fmt.Sprintf("--host web=kyuu-ro@%s:22 --ssh-key /lab/ro --known-hosts known_hosts", h.login)
+	if h.local {
+		run, dir, target = h.tryRoot, "/var/lib/lab/", "--local-root /"
+	}
 	if h.audits == 1 {
-		h.laptop(fmt.Sprintf(`cd /lab/%s && export KYUU_PASSPHRASE=%s
-			/lab/kyuu init --non-interactive --host web=kyuu-ro@%s:22 --ssh-key /lab/ro --known-hosts known_hosts`, h.work, vaultPassphrase, h.login))
+		if h.local {
+			h.root("mkdir " + dir)
+			for _, f := range []string{"kyuu", h.work} {
+				h.docker("cp", "-q", filepath.Join(h.lab.dir, f), h.name+":"+dir)
+			}
+		}
+		if _, err := run(fmt.Sprintf(`cd %s%s && export KYUU_PASSPHRASE=%s
+			../kyuu init --non-interactive %s`, dir, h.work, vaultPassphrase, target)); err != nil {
+			h.t.Fatal(err)
+		}
 		if h.extra != "" {
 			h.laptop(fmt.Sprintf("cd /lab/%s && printf 'offline_facts:\n  paths: [facts.json]\n' >> kyuu.yaml && cat > facts.json <<'EOF'\n%s\nEOF", h.work, h.extra))
 		}
 	}
 	name := fmt.Sprintf("audit-%d", h.audits)
-	_, err := h.tryLaptop(fmt.Sprintf(`cd /lab/%s && export KYUU_PASSPHRASE=%s
-		/lab/kyuu audit --no-llm --json > %s.json 2> %s.err`, h.work, vaultPassphrase, name, name))
+	_, err := run(fmt.Sprintf(`cd %s%s && export KYUU_PASSPHRASE=%s
+		../kyuu audit --no-llm --json > %s.json 2> %s.err`, dir, h.work, vaultPassphrase, name, name))
+	if h.local {
+		h.docker("cp", "-q", h.name+":"+dir+h.work+"/.", filepath.Join(h.lab.dir, h.work))
+	}
 	base := filepath.Join(h.lab.dir, h.work, name)
 	msg, _ := os.ReadFile(base + ".err")
 	if err != nil {
@@ -573,7 +597,7 @@ func (h *host) facts() []core.Fact {
 		h.t.Fatal(err)
 	}
 	defer db.Close()
-	facts, err := db.ListFacts(context.Background(), "web", "")
+	facts, err := db.ListFacts(context.Background(), "", "")
 	if err != nil {
 		h.t.Fatal(err)
 	}

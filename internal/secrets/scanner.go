@@ -781,8 +781,12 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 			if d.IsDir() {
 				name := d.Name()
 				switch name {
-				case ".git", "node_modules", "vendor", ".kyuu", "proc", "sys", "dev":
+				case ".git", "node_modules", "vendor", "site-packages", "dist-packages", ".kyuu", "proc", "sys", "dev":
 					return filepath.SkipDir
+				case "mod": // Go keeps the modules that it downloaded in pkg/mod
+					if _, err := os.Stat(filepath.Join(path, "cache", "download")); err == nil {
+						return filepath.SkipDir
+					}
 				}
 				return nil
 			}

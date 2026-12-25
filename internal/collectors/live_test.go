@@ -163,6 +163,26 @@ unread|sshd -T|needs root
 	}
 }
 
+// The database keeps a fact whose hash stays the same, so the hash has to cover all of it.
+func TestHashOfHostMetaCoversTheRunningSystem(t *testing.T) {
+	hash := func(sshd string) string {
+		facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "h"},
+			"===KYUU_META===\nhost=h\nos_id=ubuntu\nos_version=24.04\ncollector=2\n===KYUU_SECTION:sshd===\n"+sshd+"\n===KYUU_END===\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range facts {
+			if f.Kind == collectors.FactHostMeta {
+				return f.ContentHash
+			}
+		}
+		return ""
+	}
+	if broken, repaired := hash("unread|sshd -T|/etc/ssh/sshd_config: line 3: Bad configuration option: X"), hash("port 22"); broken == repaired {
+		t.Error("a part that could not be read leaves the hash as it is")
+	}
+}
+
 // A host without an init system that the collector knows differs from one whose services were not read.
 func TestServicesOfAHostWithoutAnInitSystem(t *testing.T) {
 	for section, want := range map[string]int{

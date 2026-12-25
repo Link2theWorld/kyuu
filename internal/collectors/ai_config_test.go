@@ -64,8 +64,8 @@ func TestManifestParsersCoverAIServicePackages(t *testing.T) {
 	}
 
 	npm := collectors.ParsePackageJSON("/srv/mcp/package.json", `{
-	  "dependencies": {"express": "^4.21.2"},
-	  "devDependencies": {"@modelcontextprotocol/inspector": "^0.14.0", "typescript": "^5.6.0"}
+	  "dependencies": {"express": "4.21.2"},
+	  "devDependencies": {"@modelcontextprotocol/inspector": "0.14.0", "typescript": "5.6.0"}
 	}`)
 	got := map[string]string{}
 	for _, d := range npm {

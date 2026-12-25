@@ -170,7 +170,7 @@ func EvaluateGate(ctx context.Context, opts GateOptions) (*GateResult, error) {
 		if opts.IncludeTestFiles || !isGoTestFilename(relPath) {
 			fileFindings = append(fileFindings, evaluateFileSecrets(relPath, raw, now)...)
 		}
-		deps, err := parseFileDependencies(relPath, raw)
+		deps, err := parseFileDependencies(absRoot, relPath, raw)
 		if err != nil {
 			notRead(relPath, "dependencies: "+err.Error())
 		}
@@ -546,24 +546,15 @@ func severityForSecretKind(kind string) core.RiskLevel {
 }
 
 // parseFileDependencies lists the packages of a dependency manifest, and nothing for other files.
-func parseFileDependencies(relPath string, raw []byte) ([]collectors.DependencyEntry, error) {
+func parseFileDependencies(root, relPath string, raw []byte) ([]collectors.DependencyEntry, error) {
 	base := strings.ToLower(filepath.Base(relPath))
-	content := string(raw)
 	switch {
-	case base == "go.mod":
-		return collectors.ParseGoMod(relPath, content), nil
-	case base == "package.json":
-		if !json.Valid(raw) {
-			return nil, errors.New("not valid JSON")
-		}
-		return collectors.ParsePackageJSON(relPath, content), nil
-	case base == "requirements.txt" || (strings.HasPrefix(base, "requirements") && strings.HasSuffix(base, ".txt")):
-		return collectors.ParseRequirementsTxt(relPath, content), nil
+	case base == "package.json" && !json.Valid(raw):
+		return nil, errors.New("not valid JSON")
 	case isDockerfileName(base):
-		return collectors.ParseDockerfile(relPath, content), nil
-	default:
-		return nil, nil
+		return collectors.ParseDockerfile(relPath, string(raw)), nil
 	}
+	return collectors.InstalledDependencies(root, filepath.Join(root, filepath.FromSlash(relPath)), relPath, string(raw)), nil
 }
 
 func evaluateDependencies(relPath string, raw []byte, deps []collectors.DependencyEntry, intelDB *nday.IntelDB, now time.Time) []core.Finding {
@@ -574,64 +565,65 @@ func evaluateDependencies(relPath string, raw []byte, deps []collectors.Dependen
 	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
 
 	for _, dep := range deps {
-		vulns := intelDB.MatchPackage(dep.Ecosystem, dep.Package, "", dep.Version)
-		if len(vulns) == 0 && strings.EqualFold(dep.Ecosystem, "Docker") && strings.Contains(dep.Package, "/") {
-			vulns = intelDB.MatchPackage(dep.Ecosystem, filepath.Base(dep.Package), "", dep.Version)
+		pkg := nday.Package{Ecosystem: dep.Ecosystem, Name: dep.Package, Version: dep.Version}
+		vi, ids := intelDB.DependencyHoles(pkg)
+		if len(ids) == 0 && strings.EqualFold(dep.Ecosystem, "Docker") && strings.Contains(dep.Package, "/") {
+			pkg.Name = filepath.Base(dep.Package)
+			vi, ids = intelDB.DependencyHoles(pkg)
 		}
-		for _, v := range vulns {
-			vi := v
-			sev := severityForVuln(vi)
-			cveLabel := firstNonEmptyStr(vi.CVE, vi.ID)
-			lineNo := findLineContaining(lines, dep.Package)
-			title := ui.TruncateTitle(fmt.Sprintf("%s %s · %s", dep.Package, dep.Version, cveLabel), 72)
-
-			var cmds []string
-			if vi.FixedVersion != "" {
-				cmds = []string{upgradeCommandForEcosystem(dep.Ecosystem, dep.Package, vi.FixedVersion, relPath)}
-			}
-			f := core.Finding{
-				RuleID:   RuleCIVulnerableDependency,
-				Module:   ModuleID,
-				Title:    title,
-				Severity: sev,
-				Impact:   vi.Impact,
-				Asset: core.Asset{
-					Type:     "dependency",
-					ID:       fmt.Sprintf("repo:%s:%s", relPath, dep.Package),
-					Name:     dep.Package,
-					Location: relPath,
-					Scope:    core.AssetScopeRepo,
-				},
-				Reachability: core.Reachability{Level: core.ReachUnknown},
-				Vuln:         &vi,
-				Explanation:  fmt.Sprintf("Dependency %s %s in %s matches %s", dep.Package, dep.Version, relPath, cveLabel),
-				Remediation: core.RemediationPlan{
-					TemplateID: remediation.TemplateNDAY02UpgradeDependency,
-					Commands:   cmds,
-				},
-				Status:      core.StatusNew,
-				FirstSeenAt: now,
-				LastSeenAt:  now,
-			}
-			f.SetEvidence(map[string]any{
-				"manifest_path":     relPath,
-				"line":              lineNo,
-				"ecosystem":         dep.Ecosystem,
-				"package":           dep.Package,
-				"installed_version": dep.Version,
-				"fixed_version":     vi.FixedVersion,
-				"cve":               cveLabel,
-				"kev":               vi.KEV,
-			})
-			f.EnsureFingerprint(fmt.Sprintf("%s:%s:%s:%s", relPath, dep.Package, dep.Version, cveLabel))
-			out = append(out, f)
+		if len(ids) == 0 {
+			continue
 		}
+		cveLabel := firstNonEmptyStr(vi.CVE, vi.ID)
+		others := ""
+		if len(ids) > 1 {
+			others = fmt.Sprintf(" +%d", len(ids)-1)
+		}
+		f := core.Finding{
+			RuleID:   RuleCIVulnerableDependency,
+			Module:   ModuleID,
+			Title:    ui.TruncateTitle(fmt.Sprintf("%s %s · %s%s", dep.Package, dep.Version, cveLabel, others), 72),
+			Severity: severityForVuln(vi),
+			Impact:   vi.Impact,
+			Asset: core.Asset{
+				Type:     "dependency",
+				ID:       fmt.Sprintf("repo:%s:%s", relPath, dep.Package),
+				Name:     dep.Package,
+				Location: relPath,
+				Scope:    core.AssetScopeRepo,
+			},
+			Reachability: core.Reachability{Level: core.ReachUnknown},
+			Vuln:         &vi,
+			Explanation:  fmt.Sprintf("Dependency %s %s in %s matches %s", dep.Package, dep.Version, relPath, strings.Join(ids, ", ")),
+			Status:       core.StatusNew,
+			FirstSeenAt:  now,
+			LastSeenAt:   now,
+		}
+		ev := dep.Installation()
+		maps.Copy(ev, map[string]any{
+			"manifest_path":     relPath,
+			"line":              findLineContaining(lines, dep.Package),
+			"ecosystem":         dep.Ecosystem,
+			"package":           dep.Package,
+			"installed_version": dep.Version,
+			"fixed_version":     vi.FixedVersion,
+			"cve":               cveLabel,
+			"osv_id":            vi.ID,
+			"holes":             ids,
+			"kev":               vi.KEV,
+		})
+		f.SetEvidence(ev)
+		if dep.Ecosystem != "Docker" {
+			f.Remediation = remediation.InRepository(f)
+		}
+		f.EnsureFingerprint(fmt.Sprintf("%s:%s:%s:%s", relPath, dep.Package, dep.Version, cveLabel))
+		out = append(out, f)
 	}
 	return out
 }
 
 func severityForVuln(v core.VulnIntel) core.RiskLevel {
-	if v.KEV || v.CVSS >= 9.0 {
+	if v.KEV || v.CVSS >= 9.0 || nday.IsMalicious(v) {
 		return core.RiskCritical
 	}
 	if v.CVSS >= 7.0 || v.Impact == core.ImpactRootOrEscape || v.Impact == core.ImpactDataExposure {
@@ -641,23 +633,6 @@ func severityForVuln(v core.VulnIntel) core.RiskLevel {
 		return core.RiskMedium
 	}
 	return core.RiskLow
-}
-
-func upgradeCommandForEcosystem(eco, pkg, fixedVer, manifestPath string) string {
-	switch strings.ToLower(strings.TrimSpace(eco)) {
-	case "go":
-		v := fixedVer
-		if !strings.HasPrefix(v, "v") {
-			v = "v" + v
-		}
-		return fmt.Sprintf("go get %s@%s && go mod tidy", pkg, v)
-	case "npm":
-		return fmt.Sprintf("npm install %s@%s", pkg, fixedVer)
-	case "pypi":
-		return fmt.Sprintf("pip install '%s>=%s'", pkg, fixedVer)
-	default:
-		return fmt.Sprintf("Update %s to %s in %s", pkg, fixedVer, manifestPath)
-	}
 }
 
 // evaluateFileContainers checks a Compose file, Dockerfile, or Kubernetes manifest. With an error it

@@ -103,6 +103,33 @@ var notes = map[string]string{
 	"live_missing_pages":  "{n} of 100 requests ask for pages that do not exist, which people seldom do.",
 	"live_more_visitors":  "See whether an event or a shared link brings the visitors. Then there is nothing to do.",
 	"live_protection":     "Turn on the protection of your CDN, which Cloudflare calls Under Attack Mode. Without a CDN, put one in front of the site.",
+
+	// Updates of packages and of what programs bring along, see updates.go.
+	"no_undo":              "The old version cannot be brought back.",
+	"services_restart":     "Restarted, and unreachable for a few seconds: {services}",
+	"restart_server":       "Restart the server. Programs that run now use the old version until then.",
+	"restart_for":          "Restart the server when it suits you. These use the old version until then: {services}",
+	"containers_stop":      "Docker restarts, and these containers stop with it: {containers}",
+	"containers_start":     "Start the containers that do not come back by themselves: {command}",
+	"second_login":         "Leave this window open. Check in another one that you can still log in: {login}",
+	"sshd_broken":          "The settings of sshd have an error: {error}. The update restarts sshd, and after that nobody can log in. Correct the error, then run kyuu audit again.",
+	"held_apt":             "This server holds {packages} back from updates. Release them, then run kyuu audit again: {command}",
+	"held_dnf":             "This server holds {packages} back from updates. Delete the entry in /etc/dnf/plugins/versionlock.list, or under excludepkgs in /etc/dnf/dnf.conf, then run kyuu audit again.",
+	"not_offered":          "{package} is fixed in {fixed}. The package sources of this server have {offered} at most. Add the source of the security updates in /etc/apt, or move to a release that still gets updates, then run kyuu audit again.",
+	"kernel_waits":         "The fixed kernel {version} is installed. The server uses it after a restart.",
+	"no_fix_yet":           "There is no fixed version of {package} yet. Until there is one, close port {port} to the internet.",
+	"image_update":         "{package} runs in the container {name}. Where the container is defined, set the image to version {fixed} or later, then create the container again.",
+	"update_by_hand":       "Update {package} to {fixed} or later the way it was installed.",
+	"undo_dependency":      "The undo installs {package} {installed} again and needs the same restart. {manifest} and other packages can differ from before.",
+	"major_change":         "{package} goes from {installed} to {fixed}, a new major version. The program may need changes.",
+	"rebuild_app":          "Build the program in {dir} again.",
+	"restart_app":          "Restart the program that runs from {dir}. It uses the old version until then.",
+	"restart_app_services": "Restart what runs from {dir}. It uses the old version until then: {command}",
+	"source_too":           "If {dir} is deployed from a repository, make the same change there. Otherwise the next deployment brings the old version back.",
+	"dependency_by_hand":   "Set {package} to {fixed} or later in {manifest}. Install or build the program again, then restart it.",
+	"no_fixed_dependency":  "There is no fixed version of {package} yet, and attackers use the hole. If the program works without it, take it out of {manifest}.",
+	"malicious_package":    "{package} {installed} contains malicious code. Take it out of {manifest} or set another version, then install again. Change every password and key that the program can read.",
+	"pip_conflict":         "If another package in {manifest} does not accept the new version, pip reports a conflict and changes nothing. Raise the version of that package first, then run the command again.",
 }
 
 // Notes returns the sentences that plans use, by code.

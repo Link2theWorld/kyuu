@@ -65,10 +65,7 @@ func CanonicalEcosystem(osID, osVersion string) string {
 		return "Rocky Linux"
 	case "rhel", "centos", "almalinux":
 		major := strings.SplitN(ver, ".", 2)[0]
-		title := strings.ToUpper(id[:1]) + id[1:]
-		if id == "rhel" {
-			title = "Red Hat"
-		}
+		title := map[string]string{"rhel": "Red Hat", "centos": "CentOS", "almalinux": "AlmaLinux"}[id]
 		if major != "" && major != "unknown" {
 			return title + ":" + major
 		}
@@ -696,9 +693,16 @@ func parseFlexibleTimestamp(raw string) (time.Time, bool) {
 type PackageEntry struct {
 	Name          string
 	Source        string
+	SourceVersion string // "" when it is Version
 	Version       string
 	Ecosystem     string
 	Manager       string
+	Module        string // module stream of an rpm, "nginx:1.24"
+	ThirdParty    bool   // an rpm that somebody else than the distribution built
+	vendor        string
+	Held          bool   // the administrator excluded it from updates
+	Offered       string // newer source version that the package sources of the host have
+	Services      []string
 	Running       bool
 	ListeningPort int
 }
@@ -706,8 +710,8 @@ type PackageEntry struct {
 // ParseDpkgStatus parses /var/lib/dpkg/status for installed packages.
 func ParseDpkgStatus(content, ecosystem string) []PackageEntry {
 	var out []PackageEntry
-	var pkg, ver, src string
-	installed := false
+	var pkg, ver, src, srcVer string
+	installed, held := false, false
 
 	flush := func() {
 		if installed && pkg != "" && ver != "" {
@@ -715,15 +719,17 @@ func ParseDpkgStatus(content, ecosystem string) []PackageEntry {
 				src = pkg
 			}
 			out = append(out, PackageEntry{
-				Name:      pkg,
-				Source:    src,
-				Version:   ver,
-				Ecosystem: ecosystem,
-				Manager:   "dpkg",
+				Name:          pkg,
+				Source:        src,
+				SourceVersion: srcVer,
+				Version:       ver,
+				Ecosystem:     ecosystem,
+				Manager:       "dpkg",
+				Held:          held,
 			})
 		}
-		pkg, ver, src = "", "", ""
-		installed = false
+		pkg, ver, src, srcVer = "", "", "", ""
+		installed, held = false, false
 	}
 
 	for _, rawLine := range strings.Split(content, "\n") {
@@ -746,10 +752,10 @@ func ParseDpkgStatus(content, ecosystem string) []PackageEntry {
 		case "Status":
 			fields := strings.Fields(v)
 			installed = len(fields) > 0 && fields[len(fields)-1] == "installed"
+			held = len(fields) > 0 && fields[0] == "hold"
 		case "Source":
-			if v != "" {
-				src = strings.Fields(v)[0]
-			}
+			src, srcVer, _ = strings.Cut(v, " ")
+			srcVer = strings.Trim(srcVer, "()")
 		case "Version":
 			ver = v
 		}
@@ -836,31 +842,62 @@ func ParsePackagesSection(content, fallbackEcosystem string) []PackageEntry {
 			continue
 		}
 
+		// name, version, architecture, source, then the source version and "hold" (dpkg) or the module and the vendor (rpm)
 		parts := strings.Split(line, "\t")
 		if len(parts) < 2 {
 			continue
 		}
-		name := strings.TrimSpace(parts[0])
-		ver := strings.TrimSpace(parts[1])
+		for i := range parts {
+			parts[i] = strings.TrimSpace(parts[i])
+		}
+		column := func(i int) string {
+			if i < len(parts) && parts[i] != "(none)" {
+				return parts[i]
+			}
+			return ""
+		}
+		p := PackageEntry{Name: parts[0], Version: parts[1], Ecosystem: ecosystem, Manager: manager}
 		if manager == "rpm" {
-			ver = strings.TrimPrefix(ver, "0:")
-			ver = strings.TrimPrefix(ver, "(none):")
+			p.Version = strings.TrimPrefix(strings.TrimPrefix(p.Version, "0:"), "(none):")
+			p.Source, p.SourceVersion = splitSourceRPM(column(3))
+			if module := strings.SplitN(column(4), ":", 3); len(module) > 1 {
+				p.Module = module[0] + ":" + module[1]
+			}
+			p.vendor = column(5)
+		} else {
+			p.Source, _, _ = strings.Cut(column(3), " ")
+			p.SourceVersion = column(4)
+			p.Held = column(5) == "hold"
 		}
-		src := name
-		if len(parts) >= 4 && strings.TrimSpace(parts[3]) != "" {
-			src = strings.Fields(strings.TrimSpace(parts[3]))[0]
+		if p.Source == "" {
+			p.Source = p.Name
 		}
-		if name != "" && ver != "" {
-			out = append(out, PackageEntry{
-				Name:      name,
-				Source:    src,
-				Version:   ver,
-				Ecosystem: ecosystem,
-				Manager:   manager,
-			})
+		if p.Name != "" && p.Version != "" {
+			out = append(out, p)
+		}
+	}
+	// The C library is always the one of the distribution.
+	if i := slices.IndexFunc(out, func(p PackageEntry) bool { return p.Name == "glibc" }); i >= 0 {
+		for j := range out {
+			out[j].ThirdParty = out[j].vendor != "" && out[j].vendor != out[i].vendor
 		}
 	}
 	return out
+}
+
+// splitSourceRPM returns the name and the version of the package that a source rpm holds, such as openssh and
+// 8.7p1-38.el9 for openssh-8.7p1-38.el9.src.rpm.
+func splitSourceRPM(file string) (name, version string) {
+	file = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(file, ".rpm"), ".src"), ".nosrc")
+	release := strings.LastIndexByte(file, '-')
+	if release < 0 {
+		return "", ""
+	}
+	v := strings.LastIndexByte(file[:release], '-')
+	if v < 0 {
+		return "", ""
+	}
+	return file[:v], file[v+1:]
 }
 
 // SocketEntry represents a parsed listening TCP/UDP socket.

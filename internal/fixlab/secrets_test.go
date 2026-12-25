@@ -552,14 +552,6 @@ func newMariaDBPassword(h *host, plan core.RemediationPlan) {
 	})
 }
 
-// typeOnHost types a command that has to succeed into the terminal of the administrator.
-func (h *host) typeOnHost(command string) {
-	h.t.Helper()
-	if out, status := h.terminal().typeCommand(command); status != "0" {
-		h.t.Fatalf("exit status %s of\n%s\n%s", status, command, out)
-	}
-}
-
 /* ---------- Websites ---------- */
 
 const visit = `curl -sf --max-time 5 -H 'Host: shop.example.com' "http://$V4"`

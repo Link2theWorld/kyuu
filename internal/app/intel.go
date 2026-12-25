@@ -218,51 +218,15 @@ func stateDBPaths(cfg *core.Config) []string {
 }
 
 func packagesFromStore(ctx context.Context, st *store.Store) ([]nday.PackageRef, error) {
-	metas, err := st.ListFacts(ctx, "", collectors.FactHostMeta)
-	if err != nil {
-		return nil, err
-	}
-	hostEco := map[string]string{}
-	for _, m := range metas {
-		if eco, _ := m.Data["ecosystem"].(string); strings.TrimSpace(eco) != "" {
-			hostEco[m.TargetID] = strings.TrimSpace(eco)
+	var facts []core.Fact
+	for _, kind := range []string{collectors.FactHostMeta, collectors.FactHostPackage, collectors.FactRepoDependency} {
+		found, err := st.ListFacts(ctx, "", kind)
+		if err != nil {
+			return nil, err
 		}
+		facts = append(facts, found...)
 	}
-	var out []nday.PackageRef
-	pkgFacts, err := st.ListFacts(ctx, "", collectors.FactHostPackage)
-	if err != nil {
-		return nil, err
-	}
-	for _, f := range pkgFacts {
-		eco, _ := f.Data["ecosystem"].(string)
-		if strings.TrimSpace(eco) == "" {
-			eco = hostEco[f.TargetID]
-		}
-		name, _ := f.Data["name"].(string)
-		src, _ := f.Data["source"].(string)
-		ver, _ := f.Data["version"].(string)
-		if strings.TrimSpace(ver) == "" {
-			continue
-		}
-		out = append(out, nday.PackageRef{Ecosystem: eco, Name: name, Version: ver})
-		if s := strings.TrimSpace(src); s != "" && !strings.EqualFold(s, strings.TrimSpace(name)) {
-			out = append(out, nday.PackageRef{Ecosystem: eco, Name: s, Version: ver})
-		}
-	}
-	deps, err := st.ListFacts(ctx, "", collectors.FactRepoDependency)
-	if err != nil {
-		return nil, err
-	}
-	for _, f := range deps {
-		eco, _ := f.Data["ecosystem"].(string)
-		name, _ := f.Data["package"].(string)
-		ver, _ := f.Data["version"].(string)
-		if strings.TrimSpace(ver) == "" {
-			continue
-		}
-		out = append(out, nday.PackageRef{Ecosystem: eco, Name: name, Version: ver})
-	}
-	return out, nil
+	return nday.Inventory(facts), nil
 }
 
 func renderIntelSync(w io.Writer, rep nday.SyncReport, inventory bool) {
@@ -283,6 +247,9 @@ func renderIntelSync(w io.Writer, rep nday.SyncReport, inventory bool) {
 		osv += fmt.Sprintf(" · %d withdrawn", rep.OSVWithdrawn)
 	}
 	feedLine("OSV", osv)
+	if len(rep.OSVUnknown) > 0 {
+		_, _ = fmt.Fprintf(w, "         no advisories for %s\n", strings.Join(rep.OSVUnknown, ", "))
+	}
 	kev := fmt.Sprintf("%d entries", rep.KEVEntries)
 	if rep.KEVNotModified {
 		kev = "unchanged"

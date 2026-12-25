@@ -84,7 +84,7 @@ export const PROBLEMS = [
   { id: '3f1b65b5', host: 'host-03', icon: 'box', no: INSIDE, t: ['2 个容器能控制整台服务器', '2 containers can control the whole server', '컨테이너 2개가 서버 전체를 제어할 수 있습니다', '2 個のコンテナがサーバー全体を操作できます'] },
   { id: 'c150a786', host: 'host-03', icon: 'file', no: INSIDE, t: ['配置文件里的数据库密码，每个账号都能读', 'Every account can read the database password in a config file', '설정 파일의 데이터베이스 비밀번호를 모든 계정이 읽을 수 있습니다', '設定ファイルにあるデータベースのパスワードを、どのアカウントでも読めます'] },
   { id: '10878041', host: 'host-03', icon: 'key', no: INSIDE, t: ['.env 文件里的密钥，每个账号都能读', 'Every account can read the keys in the .env file', '.env 파일의 키를 모든 계정이 읽을 수 있습니다', '.env ファイルにあるキーを、どのアカウントでも読めます'] },
-  { id: 'ced2a411', host: 'host-03', icon: 'code', no: INSIDE, t: part('golang.org/x/net') },
+  { id: '11ad7e9e', host: 'host-03', icon: 'code', no: INSIDE, t: part('golang.org/x/net') },
   { id: '688de761', host: 'host-03', icon: 'code', no: INSIDE, t: part('semver') },
   { id: '76211c78', host: 'host-03', icon: 'code', no: INSIDE, t: part('axios') },
 ];

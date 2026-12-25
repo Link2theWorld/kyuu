@@ -88,7 +88,7 @@ func AppFile(file, display, base string) (FileRecord, bool) {
 		Path: display, Class: AppFileClass(display), Mode: NormalizeMode(octalPerm(info.Mode())),
 		Size: info.Size(), MTimeUnix: info.ModTime().Unix(),
 	}
-	rec.UID, rec.GID = ownerOf(info)
+	rec.UID, rec.GID = OwnerOf(info)
 	if base != "" {
 		rec.Parents = parentDirs(base, "", strings.TrimPrefix(display, "/"))
 	}

@@ -18,6 +18,23 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
+// The manifest names a range. Which version is in use stands in the lock file, and the fix changes both.
+func TestVulnerableDependencyOfALockFile(t *testing.T) {
+	root := t.TempDir()
+	writeRepoFile(t, root, "web/package.json", `{"dependencies": {"semver": "^7.0.0", "axios": "^1.6.0"}}`)
+	writeRepoFile(t, root, "web/package-lock.json",
+		`{"packages": {"node_modules/semver": {"version": "7.3.8"}, "node_modules/axios": {"version": "1.7.9"}}}`)
+	writeRepoFile(t, root, "worker/go.mod", "module example.com/w\nrequire golang.org/x/net v0.23.0\nreplace golang.org/x/net => golang.org/x/net v0.18.0\n")
+	res, report := evaluate(t, DefaultGateOptions(root))
+	if len(res.Findings) != 2 {
+		t.Fatalf("findings %+v, want semver and golang.org/x/net", res.Findings)
+	}
+	requireReport(t, report, []string{
+		"semver 7.3.8 · CVE-2022-25883", "Fix · NDAY-02/upgrade-dependency",
+		"cd web && npm install --no-audit --no-fund --save-prefix=^ semver@7.5.2", "Set golang.org/x/net to 0.23.0 or later in worker/go.mod.",
+	}, []string{"axios", "sudo"})
+}
+
 func TestCIGateBlocksSecretsKEVDepsAndPrivilegedComposeDockerfileK8s(t *testing.T) {
 	repoDir := t.TempDir()
 

@@ -2,6 +2,7 @@ package collectors
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -140,6 +141,19 @@ func buildPackageFact(collector, targetID string, p PackageEntry, collectedAt ti
 		"manager":        p.Manager,
 		"running":        p.Running,
 		"listening_port": portVal,
+	}
+	for k, v := range map[string]string{"source_version": p.SourceVersion, "module": p.Module, "offered": p.Offered} {
+		if v != "" {
+			data[k] = v
+		}
+	}
+	for k, v := range map[string]bool{"held": p.Held, "third_party": p.ThirdParty} {
+		if v {
+			data[k] = true
+		}
+	}
+	if len(p.Services) > 0 {
+		data["services"] = p.Services
 	}
 	return stampFact(core.NewFact(collector, targetID, FactHostPackage, key, data), collectedAt)
 }
@@ -329,6 +343,7 @@ func buildRepoDependencyFact(collector, targetID string, d DependencyEntry, coll
 		"package":       d.Package,
 		"version":       d.Version,
 	}
+	maps.Copy(data, d.Installation())
 	return stampFact(core.NewFact(collector, targetID, FactRepoDependency, key, data), collectedAt)
 }
 
@@ -366,7 +381,7 @@ func buildExternalExposureFact(collector, targetID, publicIP, source string, ope
 }
 
 // buildLiveFacts turns the sections of the running system other than sockets, containers and tunnels
-// into facts, and marks on meta what could not be read.
+// into facts, and marks on meta how much is known about the packages and what could not be read.
 func buildLiveFacts(collector, targetID string, live *liveSections, meta *core.Fact, collectedAt time.Time) []core.Fact {
 	stamp := func(kind string, data map[string]any) core.Fact {
 		return stampFact(core.NewFact(collector, targetID, kind, targetID, data), collectedAt)
@@ -402,6 +417,15 @@ func buildLiveFacts(collector, targetID string, live *liveSections, meta *core.F
 			data["sudoers_dir"] = true
 		}
 		out = append(out, stamp(FactHostServices, data))
+	}
+	if live.Kernel != "" {
+		meta.Data["kernel"] = live.Kernel
+	}
+	if live.Loaded != nil {
+		meta.Data["package_services_read"] = true
+	}
+	if !live.Updates.Lists.IsZero() {
+		meta.Data["package_lists_at"] = live.Updates.Lists.Format(time.RFC3339)
 	}
 	if len(live.Unread) > 0 {
 		meta.Data[core.HostMetaUnread] = summarizeUnread(live.Unread)

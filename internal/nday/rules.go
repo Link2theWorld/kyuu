@@ -1,11 +1,15 @@
 package nday
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -135,218 +139,408 @@ func RegisterAll(reg *core.Registry, db *IntelDB) error {
 }
 
 func evaluateHostPackages(ruleID string, db *IntelDB, eval core.EvalContext, wantReachableKEV bool) []core.Finding {
-	pkgFacts := eval.FactsOfKind(collectors.FactHostPackage)
-	pkgFacts = append(pkgFacts, aiImagePackageFacts(eval, pkgFacts)...)
-	pkgFacts = append(pkgFacts, aiServiceVersionPackageFacts(eval, pkgFacts)...)
-	if len(pkgFacts) == 0 {
-		return nil
-	}
-
-	hostEco := make(map[string]string)
-	for _, mf := range eval.FactsOfKind(collectors.FactHostMeta) {
-		if eco := strings.TrimSpace(strVal(mf.Data["ecosystem"])); eco != "" {
-			hostEco[mf.TargetID] = eco
-		}
-	}
-
 	var out []core.Finding
-	for _, pf := range pkgFacts {
-		targetID := pf.TargetID
-		pkgName := strings.TrimSpace(strVal(pf.Data["name"]))
-		pkgSource := strings.TrimSpace(strVal(pf.Data["source"]))
-		pkgVer := strings.TrimSpace(strVal(pf.Data["version"]))
-		manager := strings.TrimSpace(strVal(pf.Data["manager"]))
-		eco := strings.TrimSpace(strVal(pf.Data["ecosystem"]))
-		if eco == "" {
-			eco = hostEco[targetID]
+	for _, p := range installedPrograms(eval) {
+		holes := map[string][]core.VulnIntel{}
+		var affected []installedPackage
+		for _, pkg := range p.packages {
+			if found := db.MatchPackage(pkg.Package); len(found) > 0 {
+				holes[pkg.Name] = found
+				affected = append(affected, pkg)
+			}
 		}
-		if pkgName == "" || pkgVer == "" {
+		if len(affected) == 0 {
 			continue
 		}
-
-		vulns := db.MatchPackage(eco, pkgName, pkgSource, pkgVer)
-		if len(vulns) == 0 {
-			continue
-		}
-
-		reach, sock := ClassifyPackageReachability(targetID, pf, eval)
-
-		for _, vuln := range vulns {
-			isReachableKEV := vuln.KEV && reach.Level != core.ReachInstalledNotRunning
-			if isReachableKEV != wantReachableKEV {
-				continue
-			}
-
-			vulnCopy := vuln
-			sev := ClassifyNdaySeverity(vulnCopy, reach)
-			cveLabel := primaryVulnLabel(vulnCopy)
-			title := formatPackageFindingTitle(pkgName, pkgVer, cveLabel, isReachableKEV, sock)
-			assetID := fmt.Sprintf("%s:pkg:%s", targetID, pkgName)
-
-			ev := map[string]any{
-				"host":              targetID,
-				"package":           pkgName,
-				"installed_version": pkgVer,
-				"fixed_version":     vulnCopy.FixedVersion,
-				"ecosystem":         eco,
-				"manager":           manager,
-				"cve":               vulnCopy.CVE,
-				"osv_id":            vulnCopy.ID,
-				"kev":               vulnCopy.KEV,
-				"epss":              vulnCopy.EPSS,
-				"cvss":              vulnCopy.CVSS,
-				"reachability":      string(reach.Level),
-			}
-			if sock != nil {
-				ev["bind_address"] = sock.BindAddress
-				ev["port"] = sock.Port
-				ev["proto"] = sock.Proto
-				if sock.Process != "" {
-					ev["process"] = sock.Process
+		pkg, reach, sock := mostExposed(p.targetID, affected, eval)
+		// The other packages of the program have the same holes, or some that the advisory lists for them alone.
+		all := holes[pkg.Name]
+		for _, other := range affected {
+			for _, v := range holes[other.Name] {
+				if !slices.ContainsFunc(all, func(have core.VulnIntel) bool { return holeID(have) == holeID(v) }) {
+					all = append(all, v)
 				}
 			}
+		}
 
-			f := core.Finding{
-				RuleID:   ruleID,
-				Module:   ModuleName,
-				Title:    title,
-				Severity: sev,
-				Impact:   vulnCopy.Impact,
-				Asset: core.Asset{
-					Type:  "package",
-					ID:    assetID,
-					Name:  pkgName,
-					Host:  targetID,
-					Scope: core.AssetScopeHost,
-				},
-				Reachability: reach,
-				Vuln:         &vulnCopy,
-				AttackPath:   buildPackageAttackPath(targetID, pkgName, pkgVer, vulnCopy, reach, sock),
-				Remediation:  buildPackageRemediation(targetID, pkgName, pkgVer, vulnCopy.FixedVersion, manager, eco, cveLabel),
-				Explanation:  buildPackageExplanation(targetID, pkgName, pkgVer, vulnCopy, reach, sock),
-				Status:       core.StatusNew,
-				FirstSeenAt:  eval.Now,
-				LastSeenAt:   eval.Now,
+		fixable, open := all[:0:0], all[:0:0]
+		for _, v := range all {
+			switch {
+			case v.FixedVersion != "":
+				fixable = append(fixable, v)
+			case v.KEV && reach.IsPublic():
+				// Attackers use the hole and reach it. The others without a fixed version wait for one.
+				open = append(open, v)
 			}
-			f.SetEvidence(ev)
-			f.EnsureFingerprint(fmt.Sprintf("%s@%s:%s", pkgName, pkgVer, cveLabel))
-			out = append(out, f)
+		}
+		for _, group := range [][]core.VulnIntel{fixable, open} {
+			if len(group) == 0 {
+				continue
+			}
+			vuln, ids := db.Summarize(pkg.Package, group)
+			if isReachableKEV := vuln.KEV && reach.Level != core.ReachInstalledNotRunning; isReachableKEV == wantReachableKEV {
+				out = append(out, p.finding(ruleID, eval, pkg, vuln, ids, reach, sock))
+			}
 		}
 	}
-
 	return core.RankFindings(out)
 }
 
-type pendingDepHit struct {
-	targetID     string
-	manifestPath string
-	ecosystem    string
-	pkgName      string
-	pkgVer       string
-	vuln         core.VulnIntel
-	reach        core.Reachability
+// program is what the packages of a host that were built from one source package make up. An update replaces all of
+// them, so their holes make one finding.
+type program struct {
+	targetID string
+	manager  string
+	packages []installedPackage
+	kernel   *kernel // set when the program is the kernel that the host runs
+	host     hostPackages
 }
 
-func evaluateRepoDependencies(ruleID string, db *IntelDB, eval core.EvalContext) []core.Finding {
-	depFacts := eval.FactsOfKind(collectors.FactRepoDependency)
-	if len(depFacts) == 0 {
-		return nil
+// hostPackages is what the audit read about all packages of a host.
+type hostPackages struct {
+	ecosystem string
+	kernel    string    // release that runs
+	services  bool      // whether it read which services run them
+	lists     time.Time // when the host fetched the lists of its package sources
+}
+
+type installedPackage struct {
+	Package
+	fact core.Fact
+}
+
+// installedPrograms returns the programs of all hosts.
+func installedPrograms(eval core.EvalContext) []*program {
+	facts := eval.FactsOfKind(collectors.FactHostPackage)
+	facts = append(facts, aiImagePackageFacts(eval, facts)...)
+	facts = append(facts, aiServiceVersionPackageFacts(eval, facts)...)
+
+	hosts := map[string]hostPackages{}
+	for _, f := range eval.FactsOfKind(collectors.FactHostMeta) {
+		h := hostPackages{ecosystem: strings.TrimSpace(strVal(f.Data["ecosystem"])), kernel: strings.TrimSpace(strVal(f.Data["kernel"]))}
+		h.services, _ = boolVal(f.Data["package_services_read"])
+		h.lists, _ = time.Parse(time.RFC3339, strVal(f.Data["package_lists_at"]))
+		hosts[f.TargetID] = h
 	}
 
-	var hits []pendingDepHit
-	hitsPerManifest := make(map[string]int)
-
-	for _, df := range depFacts {
-		targetID := df.TargetID
-		manifestPath := strings.TrimSpace(strVal(df.Data["manifest_path"]))
-		eco := strings.TrimSpace(strVal(df.Data["ecosystem"]))
-		pkgName := strings.TrimSpace(strVal(df.Data["package"]))
-		pkgVer := strings.TrimSpace(strVal(df.Data["version"]))
-		if pkgName == "" || pkgVer == "" || eco == "" {
+	var out []*program
+	index := map[string]*program{}
+	kernels := map[string][]installedPackage{}
+	for _, f := range facts {
+		str := func(key string) string { return strings.TrimSpace(strVal(f.Data[key])) }
+		pkg := installedPackage{fact: f, Package: Package{
+			Ecosystem: cmp.Or(str("ecosystem"), hosts[f.TargetID].ecosystem), Name: str("name"), Version: str("version"),
+			Source: str("source"), SourceVersion: str("source_version"), Module: str("module"),
+		}}
+		if pkg.Name == "" || pkg.Version == "" || isThirdParty(f) {
 			continue
 		}
-
-		vulns := db.MatchPackage(eco, pkgName, "", pkgVer)
-		if len(vulns) == 0 {
+		if pkg.ofKernel() {
+			kernels[f.TargetID] = append(kernels[f.TargetID], pkg)
 			continue
 		}
-		reach := ClassifyDependencyReachability(targetID, df, eval)
-		mKey := targetID + "\x00" + manifestPath
-
-		for _, vuln := range vulns {
-			hitsPerManifest[mKey]++
-			hits = append(hits, pendingDepHit{
-				targetID:     targetID,
-				manifestPath: manifestPath,
-				ecosystem:    eco,
-				pkgName:      pkgName,
-				pkgVer:       pkgVer,
-				vuln:         vuln,
-				reach:        reach,
+		key := strings.Join([]string{
+			f.TargetID, str("manager"), str("container"), cmp.Or(pkg.Source, pkg.Name), cmp.Or(pkg.SourceVersion, pkg.Version),
+		}, "\x00")
+		p := index[key]
+		if p == nil {
+			p = &program{targetID: f.TargetID, manager: str("manager"), host: hosts[f.TargetID]}
+			index[key] = p
+			out = append(out, p)
+		}
+		p.packages = append(p.packages, pkg)
+	}
+	for _, id := range slices.Sorted(maps.Keys(kernels)) {
+		if k := runningKernel(kernels[id], hosts[id].kernel); k != nil {
+			out = append(out, &program{
+				targetID: id, manager: strVal(k.image.fact.Data["manager"]), packages: []installedPackage{k.image}, kernel: k, host: hosts[id],
 			})
 		}
 	}
+	return out
+}
 
+// isThirdParty reports whether somebody else than the distribution built a package. The advisories of the distribution
+// are about packages of its own: nginx 1:1.26 of nginx.org is not older than nginx 2:1.20 of Red Hat.
+func isThirdParty(f core.Fact) bool {
+	other, _ := boolVal(f.Data["third_party"])
+	return other
+}
+
+// mostExposed returns the package that represents a program: the one with the port that strangers reach best, else one
+// that runs, else the one that is called like the program.
+func mostExposed(targetID string, pkgs []installedPackage, eval core.EvalContext) (installedPackage, core.Reachability, *SocketMatch) {
+	best, reach, sock := pkgs[0], core.Reachability{}, (*SocketMatch)(nil)
+	for i, pkg := range pkgs {
+		r, s := ClassifyPackageReachability(targetID, pkg.fact, eval)
+		if i == 0 || isHigherReachability(r, reach) || r.Level == reach.Level && pkg.Name == pkg.Source {
+			best, reach, sock = pkg, r, s
+		}
+	}
+	return best, reach, sock
+}
+
+func (p *program) finding(ruleID string, eval core.EvalContext, pkg installedPackage, vuln core.VulnIntel, holes []string, reach core.Reachability, sock *SocketMatch) core.Finding {
+	version := vuln.InstalledVersion
+	params := map[string]string{
+		"host":              p.targetID,
+		"package":           pkg.Name,
+		"installed_version": version,
+		"fixed_version":     vuln.FixedVersion,
+		"manager":           p.manager,
+		"ecosystem":         pkg.Ecosystem,
+		"cve":               holeID(vuln),
+	}
+	ev := map[string]any{
+		"host":              p.targetID,
+		"package":           pkg.Name,
+		"packages":          p.names(),
+		"installed_version": version,
+		"fixed_version":     vuln.FixedVersion,
+		"ecosystem":         pkg.Ecosystem,
+		"manager":           p.manager,
+		"cve":               vuln.CVE,
+		"osv_id":            vuln.ID,
+		"kev":               vuln.KEV,
+		"epss":              vuln.EPSS,
+		"cvss":              vuln.CVSS,
+		"reachability":      string(reach.Level),
+		"hole_count":        len(holes),
+		"holes":             holes[:min(len(holes), maxHolesListed)],
+	}
+	if held := p.held(); len(held) > 0 {
+		ev["held"] = held
+	}
+	if apart := p.versionedApart(); len(apart) > 0 {
+		ev["versioned_apart"] = apart
+	}
+	if p.host.services {
+		ev["services"] = p.services()
+	}
+	if v := p.newestOffered(eval.Now, vuln.FixedVersion); v != "" {
+		ev["newest_offered"] = v
+	}
+	if container := strVal(pkg.fact.Data["container"]); container != "" {
+		ev["container"] = container
+	}
+	if p.kernel != nil {
+		p.kernel.describe(ev, vuln.FixedVersion)
+	}
+	if sock != nil {
+		ev["bind_address"] = sock.BindAddress
+		ev["port"] = sock.Port
+		ev["proto"] = sock.Proto
+		if sock.Process != "" {
+			ev["process"] = sock.Process
+		}
+	}
+	f := core.Finding{
+		RuleID:   ruleID,
+		Module:   ModuleName,
+		Title:    formatPackageFindingTitle(pkg.Name, version, holesLabel(vuln, holes), ruleID == RuleKEVReachableID, sock),
+		Severity: ClassifyNdaySeverity(vuln, reach),
+		Impact:   vuln.Impact,
+		Asset: core.Asset{
+			Type:  "package",
+			ID:    fmt.Sprintf("%s:pkg:%s", p.targetID, pkg.Name),
+			Name:  pkg.Name,
+			Host:  p.targetID,
+			Scope: core.AssetScopeHost,
+		},
+		Reachability: reach,
+		Vuln:         &vuln,
+		AttackPath:   buildPackageAttackPath(p.targetID, pkg.Name, version, vuln, reach, sock),
+		Remediation:  core.RemediationPlan{TemplateID: TemplateUpgradePackageID, Params: params},
+		Explanation:  buildPackageExplanation(p.targetID, pkg.Name, version, vuln, holes, reach, sock),
+		Status:       core.StatusNew,
+		FirstSeenAt:  eval.Now,
+		LastSeenAt:   eval.Now,
+	}
+	f.SetEvidence(ev)
+	f.EnsureFingerprint(fmt.Sprintf("%s@%s:%s", pkg.Name, version, holeID(vuln)))
+	return f
+}
+
+// names returns the packages that an update of the program replaces.
+func (p *program) names() []string {
+	if p.kernel != nil {
+		return p.kernel.updates
+	}
+	var out []string
+	for _, pkg := range p.packages {
+		if !slices.Contains(out, pkg.Name) {
+			out = append(out, pkg.Name)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// held returns the packages that the administrator excluded from updates.
+func (p *program) held() []string {
+	if p.kernel != nil {
+		return p.kernel.held
+	}
+	var out []string
+	for _, pkg := range p.packages {
+		if pkg.held() && !slices.Contains(out, pkg.Name) {
+			out = append(out, pkg.Name)
+		}
+	}
+	return out
+}
+
+func (p installedPackage) held() bool {
+	held, _ := boolVal(p.fact.Data["held"])
+	return held
+}
+
+// versionedApart returns the packages with another version than the source package that they were built from.
+func (p *program) versionedApart() []string {
+	var out []string
+	for _, pkg := range p.packages {
+		_, version, epoch := strings.Cut(pkg.Version, ":")
+		if !epoch {
+			version = pkg.Version
+		}
+		if pkg.SourceVersion != "" && pkg.SourceVersion != version && !slices.Contains(out, pkg.Name) {
+			out = append(out, pkg.Name)
+		}
+	}
+	return out
+}
+
+// services returns the systemd units that run code of the program.
+func (p *program) services() []string {
+	out := []string{}
+	for _, pkg := range p.packages {
+		for _, unit := range strSliceVal(pkg.fact.Data["services"]) {
+			if !slices.Contains(out, unit) {
+				out = append(out, unit)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// newestOffered returns the newest version that the host can get when it is older than the fixed one. It is "" when the
+// host fetched the lists of its package sources too long ago to tell.
+func (p *program) newestOffered(now time.Time, fixed string) string {
+	if fixed == "" || p.kernel != nil || now.Sub(p.host.lists) > 48*time.Hour {
+		return ""
+	}
+	newest := ""
+	for _, pkg := range p.packages {
+		v := cmp.Or(strVal(pkg.fact.Data["offered"]), pkg.SourceVersion, pkg.Version)
+		if newest == "" || CompareEcosystemVersions(pkg.Ecosystem, "ECOSYSTEM", v, newest) > 0 {
+			newest = v
+		}
+	}
+	if CompareEcosystemVersions(p.packages[0].Ecosystem, "ECOSYSTEM", newest, fixed) >= 0 {
+		return ""
+	}
+	return newest
+}
+
+// maxHolesListed limits the list in the evidence: a kernel of last year has hundreds.
+const maxHolesListed = 50
+
+// DependencyHoles returns the worst hole of a dependency and the IDs of all of them: those that an update ends, or else
+// those that attackers use. For a version that an attacker published, nothing else counts.
+func (db *IntelDB) DependencyHoles(pkg Package) (worst core.VulnIntel, ids []string) {
+	var fixable, used []core.VulnIntel
+	for _, v := range db.MatchPackage(pkg) {
+		switch {
+		case v.FixedVersion != "":
+			fixable = append(fixable, v)
+		case v.KEV || IsMalicious(v):
+			used = append(used, v)
+		}
+	}
+	if len(fixable) == 0 || slices.ContainsFunc(used, IsMalicious) {
+		fixable = used
+	}
+	if len(fixable) == 0 {
+		return worst, nil
+	}
+	return db.Summarize(pkg, fixable)
+}
+
+func evaluateRepoDependencies(ruleID string, db *IntelDB, eval core.EvalContext) []core.Finding {
 	var out []core.Finding
-	for _, h := range hits {
-		vulnCopy := h.vuln
-		sev := ClassifyNdaySeverity(vulnCopy, h.reach)
-		cveLabel := primaryVulnLabel(vulnCopy)
-		title := truncateTitle72(fmt.Sprintf("%s %s · %s", h.pkgName, h.pkgVer, cveLabel))
-
-		mKey := h.targetID + "\x00" + h.manifestPath
-		assetID := fmt.Sprintf("%s:repo:%s", h.targetID, h.manifestPath)
-		if hitsPerManifest[mKey] > 1 {
-			assetID = fmt.Sprintf("%s:repo:%s:%s", h.targetID, h.manifestPath, h.pkgName)
+	for _, fact := range eval.FactsOfKind(collectors.FactRepoDependency) {
+		str := func(key string) string { return strings.TrimSpace(strVal(fact.Data[key])) }
+		pkg := Package{Ecosystem: str("ecosystem"), Name: str("package"), Version: str("version")}
+		if pkg.Ecosystem == "" {
+			continue
 		}
-
-		ev := map[string]any{
-			"host":              h.targetID,
-			"manifest_path":     h.manifestPath,
-			"ecosystem":         h.ecosystem,
-			"package":           h.pkgName,
-			"installed_version": h.pkgVer,
-			"fixed_version":     vulnCopy.FixedVersion,
-			"cve":               vulnCopy.CVE,
-			"osv_id":            vulnCopy.ID,
-			"kev":               vulnCopy.KEV,
-			"epss":              vulnCopy.EPSS,
-			"cvss":              vulnCopy.CVSS,
-			"reachability":      string(h.reach.Level),
+		vuln, holes := db.DependencyHoles(pkg)
+		if len(holes) == 0 {
+			continue
 		}
-
+		targetID, manifest := fact.TargetID, str("manifest_path")
+		reach := ClassifyDependencyReachability(targetID, fact, eval)
+		ev := maps.Clone(fact.Data) // says how it was installed
+		delete(ev, "version")
+		maps.Copy(ev, map[string]any{
+			"host":              targetID,
+			"manifest_path":     manifest,
+			"ecosystem":         pkg.Ecosystem,
+			"package":           pkg.Name,
+			"installed_version": pkg.Version,
+			"fixed_version":     vuln.FixedVersion,
+			"cve":               vuln.CVE,
+			"osv_id":            vuln.ID,
+			"kev":               vuln.KEV,
+			"epss":              vuln.EPSS,
+			"cvss":              vuln.CVSS,
+			"reachability":      string(reach.Level),
+			"hole_count":        len(holes),
+			"holes":             holes[:min(len(holes), maxHolesListed)],
+		})
 		f := core.Finding{
 			RuleID:   ruleID,
 			Module:   ModuleName,
-			Title:    title,
-			Severity: sev,
-			Impact:   vulnCopy.Impact,
+			Title:    truncateTitle72(fmt.Sprintf("%s %s · %s", pkg.Name, pkg.Version, holesLabel(vuln, holes))),
+			Severity: ClassifyNdaySeverity(vuln, reach),
+			Impact:   vuln.Impact,
 			Asset: core.Asset{
 				Type:     "dependency",
-				ID:       assetID,
-				Name:     h.pkgName,
-				Host:     h.targetID,
-				Location: h.manifestPath,
+				ID:       fmt.Sprintf("%s:repo:%s:%s", targetID, manifest, pkg.Name),
+				Name:     pkg.Name,
+				Host:     targetID,
+				Location: manifest,
 				Scope:    core.AssetScopeRepo,
 			},
-			Reachability: h.reach,
-			Vuln:         &vulnCopy,
-			Remediation:  buildDependencyRemediation(h.targetID, h.manifestPath, h.ecosystem, h.pkgName, h.pkgVer, vulnCopy.FixedVersion, cveLabel),
-			Explanation:  buildDependencyExplanation(h.targetID, h.manifestPath, h.pkgName, h.pkgVer, vulnCopy, h.reach),
-			Status:       core.StatusNew,
-			FirstSeenAt:  eval.Now,
-			LastSeenAt:   eval.Now,
+			Reachability: reach,
+			Vuln:         &vuln,
+			Remediation: core.RemediationPlan{TemplateID: TemplateUpgradeDependencyID, Params: map[string]string{
+				"host":              targetID,
+				"manifest_path":     manifest,
+				"ecosystem":         pkg.Ecosystem,
+				"package":           pkg.Name,
+				"installed_version": pkg.Version,
+				"fixed_version":     vuln.FixedVersion,
+				"cve":               holeID(vuln),
+			}},
+			Explanation: buildDependencyExplanation(targetID, manifest, pkg.Name, pkg.Version, vuln, holes, reach),
+			Status:      core.StatusNew,
+			FirstSeenAt: eval.Now,
+			LastSeenAt:  eval.Now,
 		}
 		f.SetEvidence(ev)
-		f.EnsureFingerprint(fmt.Sprintf("%s:%s@%s:%s", h.manifestPath, h.pkgName, h.pkgVer, cveLabel))
+		f.EnsureFingerprint(fmt.Sprintf("%s:%s@%s:%s", manifest, pkg.Name, pkg.Version, holeID(vuln)))
 		out = append(out, f)
 	}
-
 	return core.RankFindings(out)
 }
 
 // ClassifyNdaySeverity deterministically computes RiskLevel from KEV, reachability exposure, and CVSS base score.
 func ClassifyNdaySeverity(vuln core.VulnIntel, reach core.Reachability) core.RiskLevel {
+	if IsMalicious(vuln) {
+		return core.RiskCritical // it ran when it was installed
+	}
 	if vuln.KEV {
 		if reach.IsPublic() {
 			return core.RiskCritical
@@ -385,11 +579,17 @@ func ClassifyNdaySeverity(vuln core.VulnIntel, reach core.Reachability) core.Ris
 	}
 }
 
-func primaryVulnLabel(v core.VulnIntel) string {
-	if v.CVE != "" {
-		return v.CVE
+// IsMalicious reports whether the record is about a package that an attacker published, not about a mistake in it.
+func IsMalicious(v core.VulnIntel) bool { return strings.HasPrefix(v.ID, "MAL-") }
+
+func holeID(v core.VulnIntel) string { return cmp.Or(v.CVE, v.ID) }
+
+// holesLabel names the worst hole and the number of the others.
+func holesLabel(worst core.VulnIntel, holes []string) string {
+	if len(holes) > 1 {
+		return fmt.Sprintf("%s +%d", holeID(worst), len(holes)-1)
 	}
-	return v.ID
+	return holeID(worst)
 }
 
 func formatPackageFindingTitle(pkgName, pkgVer, cveLabel string, isReachableKEV bool, sock *SocketMatch) string {
@@ -424,108 +624,35 @@ func buildPackageAttackPath(targetID, pkgName, pkgVer string, vuln core.VulnInte
 	}
 	path = append(path, fmt.Sprintf("%s %s", pkgName, pkgVer))
 	if vuln.KEV {
-		path = append(path, fmt.Sprintf("%s (CISA KEV · EPSS %.4f)", primaryVulnLabel(vuln), vuln.EPSS))
+		path = append(path, fmt.Sprintf("%s (CISA KEV · EPSS %.4f)", holeID(vuln), vuln.EPSS))
 	} else {
-		path = append(path, fmt.Sprintf("%s (EPSS %.4f · CVSS %.1f)", primaryVulnLabel(vuln), vuln.EPSS, vuln.CVSS))
+		path = append(path, fmt.Sprintf("%s (EPSS %.4f · CVSS %.1f)", holeID(vuln), vuln.EPSS, vuln.CVSS))
 	}
 	path = append(path, fmt.Sprintf("%s on %s", vuln.Impact, targetID))
 	return path
 }
 
-func buildPackageRemediation(targetID, pkgName, installedVer, fixedVer, manager, ecosystem, cve string) core.RemediationPlan {
-	var cmds []string
-	switch strings.ToLower(manager) {
-	case "apk":
-		cmds = []string{fmt.Sprintf("sudo apk update && sudo apk upgrade %s", pkgName)}
-	case "rpm":
-		cmds = []string{fmt.Sprintf("sudo dnf upgrade -y %s", pkgName)}
-	default:
-		cmds = []string{
-			"sudo apt-get update",
-			fmt.Sprintf("sudo apt-get install --only-upgrade -y %s", pkgName),
-		}
-	}
-	notes := fmt.Sprintf("Upgrade %s to %s or later", pkgName, nonEmptyOr(fixedVer, "latest patched release"))
-	return core.RemediationPlan{
-		TemplateID: TemplateUpgradePackageID,
-		Params: map[string]string{
-			"host":              targetID,
-			"package":           pkgName,
-			"installed_version": installedVer,
-			"fixed_version":     fixedVer,
-			"manager":           nonEmptyOr(manager, "dpkg"),
-			"ecosystem":         ecosystem,
-			"cve":               cve,
-		},
-		Commands: cmds,
-		Notes:    notes,
-	}
-}
-
-func buildDependencyRemediation(targetID, manifestPath, ecosystem, depName, installedVer, fixedVer, cve string) core.RemediationPlan {
-	var cmds []string
-	switch strings.ToLower(ecosystem) {
-	case "go", "golang":
-		goVer := fixedVer
-		if goVer != "" && !strings.HasPrefix(goVer, "v") {
-			goVer = "v" + goVer
-		}
-		if goVer == "" {
-			goVer = "latest"
-		}
-		cmds = []string{
-			fmt.Sprintf("go get %s@%s", depName, goVer),
-			"go mod tidy",
-		}
-	case "npm":
-		targetVer := nonEmptyOr(fixedVer, "latest")
-		cmds = []string{fmt.Sprintf("npm install %s@%s", depName, targetVer)}
-	case "pypi", "python":
-		if fixedVer != "" {
-			cmds = []string{fmt.Sprintf("pip install --upgrade '%s>=%s'", depName, fixedVer)}
-		} else {
-			cmds = []string{fmt.Sprintf("pip install --upgrade %s", depName)}
-		}
-	default:
-		cmds = []string{fmt.Sprintf("# Update %s in %s to %s", depName, manifestPath, nonEmptyOr(fixedVer, "patched version"))}
-	}
-	notes := fmt.Sprintf("Update %s in %s to %s", depName, manifestPath, nonEmptyOr(fixedVer, "latest patched version"))
-	return core.RemediationPlan{
-		TemplateID: TemplateUpgradeDependencyID,
-		Params: map[string]string{
-			"host":              targetID,
-			"manifest_path":     manifestPath,
-			"ecosystem":         ecosystem,
-			"package":           depName,
-			"installed_version": installedVer,
-			"fixed_version":     fixedVer,
-			"cve":               cve,
-		},
-		Commands: cmds,
-		Notes:    notes,
-	}
-}
-
-func buildPackageExplanation(targetID, pkgName, pkgVer string, vuln core.VulnIntel, reach core.Reachability, sock *SocketMatch) string {
-	label := primaryVulnLabel(vuln)
+func buildPackageExplanation(targetID, pkgName, pkgVer string, vuln core.VulnIntel, holes []string, reach core.Reachability, sock *SocketMatch) string {
 	if sock != nil && sock.Port > 0 {
-		return fmt.Sprintf("%s %s on %s listens on %s:%d (%s) and matches %s (EPSS %.4f, fixed in %s).",
-			pkgName, pkgVer, targetID, sock.BindAddress, sock.Port, reach.Level, label, vuln.EPSS, nonEmptyOr(vuln.FixedVersion, "upstream patch"))
+		return fmt.Sprintf("%s %s on %s listens on %s:%d (%s) and matches %s.",
+			pkgName, pkgVer, targetID, sock.BindAddress, sock.Port, reach.Level, describeHoles(vuln, holes))
 	}
-	return fmt.Sprintf("%s %s on %s (%s) matches %s (EPSS %.4f, fixed in %s).",
-		pkgName, pkgVer, targetID, reach.Level, label, vuln.EPSS, nonEmptyOr(vuln.FixedVersion, "upstream patch"))
+	return fmt.Sprintf("%s %s on %s (%s) matches %s.", pkgName, pkgVer, targetID, reach.Level, describeHoles(vuln, holes))
 }
 
-func buildDependencyExplanation(targetID, manifestPath, depName, depVer string, vuln core.VulnIntel, reach core.Reachability) string {
-	return fmt.Sprintf("%s %s in %s on %s (%s) matches %s (EPSS %.4f, fixed in %s).",
-		depName, depVer, manifestPath, targetID, reach.Level, primaryVulnLabel(vuln), vuln.EPSS, nonEmptyOr(vuln.FixedVersion, "upstream patch"))
+func buildDependencyExplanation(targetID, manifestPath, depName, depVer string, vuln core.VulnIntel, holes []string, reach core.Reachability) string {
+	return fmt.Sprintf("%s %s in %s on %s (%s) matches %s.", depName, depVer, manifestPath, targetID, reach.Level, describeHoles(vuln, holes))
 }
 
-func nonEmptyOr(val, fallback string) string {
-	if strings.TrimSpace(val) != "" {
-		return val
+func describeHoles(worst core.VulnIntel, holes []string) string {
+	text := fmt.Sprintf("%s (EPSS %.4f)", holeID(worst), worst.EPSS)
+	if n := len(holes) - 1; n > 0 {
+		text += fmt.Sprintf(" and %d more", n)
 	}
-	return fallback
+	if worst.FixedVersion == "" {
+		return text + ", no fixed version yet"
+	}
+	return text + ", fixed in " + worst.FixedVersion
 }
 
 // aiImagePackageFacts derives package facts from versioned AI service container images

@@ -28,7 +28,7 @@ type setup struct {
 	// base changes the system before kyuu is connected to it, and make sets up the problem afterwards.
 	base func(h *host)
 	make func(h *host)
-	// The finding that kyuu must report, by rule and by a part of the asset ID.
+	// The finding that kyuu must report, by the start of its rule and by a part of the asset ID.
 	rule  string
 	asset string
 	// variant is the way the plan must fix the host. withheld is the code of the note that it must give in place of
@@ -48,8 +48,9 @@ type setup struct {
 	works func(h *host) error
 	// before does what the notes of the plan ask for before the commands.
 	before func(h *host, plan core.RemediationPlan)
-	// after does what the notes ask for once the commands have run.
-	after func(h *host, plan core.RemediationPlan)
+	// after does what the notes ask for once the commands have run, and undone what they ask for after the undo.
+	after  func(h *host, plan core.RemediationPlan)
+	undone func(h *host, plan core.RemediationPlan)
 	// leaves lists what the undo does not bring back, as patterns of snapshot lines.
 	leaves []string
 	// patient waits until the timer of the automatic undo runs out, in place of starting the undo by hand.
@@ -215,6 +216,9 @@ func (r *run) try(l *lab, sys System) {
 	if len(plan.Undo) > 0 {
 		r.at("undo")
 		r.typeAll(plan.Undo)
+		if r.undone != nil {
+			r.undone(r.h, plan)
+		}
 		r.restored(start)
 	}
 	if len(plan.Confirm) > 0 {
@@ -360,7 +364,7 @@ func (r *run) sameReach(closed []string) {
 func oldVersion() bool { return os.Getenv("FIXLAB_KYUU") != "" }
 
 func (r *run) isOurs(f core.Finding) bool {
-	return f.RuleID == r.rule && strings.Contains(f.Asset.ID, r.asset)
+	return strings.HasPrefix(f.RuleID, r.rule) && strings.Contains(f.Asset.ID, r.asset)
 }
 
 func list(findings []core.Finding) string {
