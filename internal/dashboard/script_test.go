@@ -128,7 +128,8 @@ for (const [name, address, shown, never] of [
   ['stopped', '#assets', ['0/5', t('w:no_results')], [t('ok')]],
   ['never', '#overview', [t('heroMissed', { n: 2 }), t('w:no_results'), 'kyuu audit', t('notChecked'), '0/2'], [t('heroSafe'), t('noAlerts'), t('ok'), t('seeWhy'), '/ 100']],
   ['unread', '#overview', [t('heroSafe'), t('unreadOn', { n: 1 })], [t('missed'), t('partly')]],
-  ['unread', '#assets', [t('unread'), t('u:firewall'), t('ok')], [t('missed')]],
+  ['unread', '#assets', [t('unread'), t('u:firewall'), t('ok')], [t('missed'), 'intel sync']],
+  ['lookup', '#assets', [t('unread'), t('u:advisories'), t('lookUp'), 'kyuu intel sync --inventory'], [t('u:other')]],
 ]) {
   const text = await show(homes[name], address);
   for (const s of shown) assert.ok(text.includes(s), name + ' ' + address + ' lacks "' + s + '"');

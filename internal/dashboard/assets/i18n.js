@@ -186,6 +186,9 @@ const T = {
   'u:repo_paths': ['代码目录', 'Code directories', '코드 디렉터리', 'コードのディレクトリ'],
   'u:services': ['服务、容器和远程登录设置', 'Services, containers and remote login settings', '서비스, 컨테이너, 원격 로그인 설정', 'サービス、コンテナ、リモートログインの設定'],
   'u:inside': ['服务器内部', 'Inside the server', '서버 내부', 'サーバーの内部'],
+  'u:kernel': ['系统内核', 'System kernel', '시스템 커널', 'システムのカーネル'],
+  'u:advisories': ['软件的已知漏洞', 'Known flaws in its software', '소프트웨어의 알려진 취약점', 'ソフトウェアの既知の脆弱性'],
+  lookUp: ['要查已知漏洞，运行这条命令，再体检一次。它会把系统版本、软件包的名字和版本发给 osv.dev。', 'To look up known flaws, run this command and check again. It sends the system version and the names and versions of the packages to osv.dev.', '알려진 취약점을 확인하려면 이 명령을 실행한 뒤 다시 점검합니다. 시스템 버전과 패키지의 이름, 버전이 osv.dev로 전송됩니다.', '既知の脆弱性を調べるには、このコマンドを実行して、もう一度点検します。システムのバージョンと、パッケージの名前とバージョンが osv.dev に送られます。'],
   'u:other': ['其他内容', 'Other parts', '기타 항목', 'その他の項目'],
 
   unknownPlace: ['未知地区', 'Unknown', '알 수 없는 지역', '地域不明'],
