@@ -94,6 +94,8 @@ type fakeLogin struct {
 	To string
 	// Title is that of its process, or the one of a login when it is not set.
 	Title string
+	// Program is what ss says about its processes when they are not those of sshd.
+	Program string
 }
 
 func (l fakeLogin) port(i int) int { return 50000 + i }
@@ -147,8 +149,8 @@ func fakeSS(fw *fakeFirewall, args []string) error {
 	fmt.Println("0      0        192.0.2.10:443     203.0.113.90:41000 users:((\"nginx\",pid=90,fd=4))")
 	for i, l := range fw.Logins {
 		if l.Open {
-			fmt.Printf("0      0      %s %s users:((\"sshd\",pid=%d,fd=4),(\"sshd\",pid=%d,fd=4))\n", cmp.Or(l.To, "192.0.2.10:22"),
-				net.JoinHostPort(l.Peer, strconv.Itoa(l.port(i))), 1000+i, 2000+i)
+			fmt.Println("0      0     ", cmp.Or(l.To, "192.0.2.10:22"), net.JoinHostPort(l.Peer, strconv.Itoa(l.port(i))),
+				cmp.Or(l.Program, fmt.Sprintf(`users:(("sshd",pid=%d,fd=4),("sshd",pid=%d,fd=4))`, 1000+i, 2000+i)))
 		}
 	}
 	return nil

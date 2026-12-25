@@ -673,7 +673,7 @@ func TestEnforceScriptRejectsInvalidAndProtectedRequests(t *testing.T) {
 func TestEnforceScriptTellsTheLogins(t *testing.T) {
 	const day = 24 * 60 * 60
 	onFirewalls(t, func(t *testing.T, s *fakeServer, _ string) {
-		s.ssh = "192.0.2.50 50009 22"
+		s.ssh = "192.0.2.50 50011 22" // the last login below
 		s.enforce(t, blockReq("enf_00000000000a", "203.0.113.66", s.expires(t, time.Hour)))
 		now := s.firewall(t).Now
 		s.login(t,
@@ -721,9 +721,27 @@ func TestEnforceScriptTellsTheLogins(t *testing.T) {
 		}
 
 		// What cannot be read is named.
-		s.edit(t, func(fw *fakeFirewall) { fw.Logins = fw.Logins[:len(fw.Logins)-1] })
+		last := len(before.Logins) - 1
+		s.edit(t, func(fw *fakeFirewall) { fw.Logins[last].By = "" })
 		if rc := ask(5 * time.Second); rc.LoginsRead.Log || !rc.LoginsRead.Open {
 			t.Errorf("KYUU has just logged in, and the journal does not have it: %+v", rc)
+		}
+		for _, program := range []string{`users:(("dropbear",pid=7,fd=4))`, " "} {
+			s.edit(t, func(fw *fakeFirewall) { fw.Logins[last].Program = program })
+			if rc := ask(5 * time.Second); rc.LoginsRead.Open {
+				t.Errorf("KYUU has just logged in, and ss has only %q for it: %+v", program, rc)
+			}
+			// Without a login of KYUU nothing but the names tells.
+			s.ssh = ""
+			if rc := ask(5 * time.Second); !rc.LoginsRead.Open {
+				t.Errorf("others are known: %+v", rc)
+			}
+			s.edit(t, func(fw *fakeFirewall) { fw.Logins = fw.Logins[last:] })
+			if rc := ask(5 * time.Second); rc.LoginsRead.Open {
+				t.Errorf("ss has only %q: %+v", program, rc)
+			}
+			s.ssh = "192.0.2.50 50011 22"
+			s.edit(t, func(fw *fakeFirewall) { fw.Logins = before.Logins })
 		}
 		if err := os.Remove(filepath.Join(s.dir, "ss")); err != nil {
 			t.Fatal(err)

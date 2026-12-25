@@ -456,9 +456,14 @@ esac
 
 # ---- SSH session guard --------------------------------------------------------------------------
 
-SSH_IP='' SSH_PORT='' SSH_SET=0
+# SESSION is the connection by which KYUU has logged in for this request: address and port. Where KYUU runs this text on
+# its own machine there is none, and SSH_CLIENT is that of whoever started it, maybe long ago.
+SSH_IP='' SSH_PORT='' SSH_SET=0 SESSION=''
 if [ -n "${SSH_CLIENT:-}" ]; then
     SSH_SET=1
+    case "$0" in
+        */*) SESSION=unknown ;;
+    esac
     set -- $SSH_CLIENT
     if [ "$#" -eq 3 ] && valid_port "$3"; then
         _ip=$1
@@ -468,14 +473,15 @@ if [ -n "${SSH_CLIENT:-}" ]; then
         if parse_prefix "$_ip" && [ "$P_CIDR" = 0 ]; then
             SSH_IP=$_ip
             SSH_PORT=$3
+            SESSION=${SESSION:+$_ip $2}
         fi
     fi
     set --
 fi
 
-# ssh_ports prints the ports of sshd.
+# ssh_ports prints the ports of sshd, as far as it and this session tell them.
 ssh_ports() {
-    echo 22 $SSH_PORT $(sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }')
+    echo $SSH_PORT $(sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }')
 }
 
 if [ "$OP" = apply ] || [ "$OP" = renew ]; then
@@ -484,7 +490,7 @@ if [ "$OP" = apply ] || [ "$OP" = renew ]; then
     fi
     case "$KIND" in
         restrict_service_port | rate_limit_port)
-            for _p in $(ssh_ports); do
+            for _p in 22 $(ssh_ports); do
                 [ "$PORT" != "$_p" ] || fail ssh_port
             done
             ;;
@@ -515,11 +521,16 @@ fi
 
 # ---- SSH logins ---------------------------------------------------------------------------------
 
-# open_logins: address, port and account of every open SSH login. The title of an sshd process ends in ] until somebody
-# has logged in.
-open_logins() {
-    ss -Htnp state established 2>/dev/null | awk -v ports=" $(ssh_ports) " '
-        /"sshd/ {
+# Whoever has an account on a code host logs in there with a key and one of these names.
+SHARED='^(git|gitea|gitlab|gogs|forgejo)$'
+
+# ssh_connections: a line for every connection to sshd: address, port. And one for each process of sshd that has it, with
+# its title.
+ssh_connections() {
+    _found=$(ss -Htnp state established 2>/dev/null) || return 1
+    _ports=$(ssh_ports)
+    printf '%s\n' "$_found" | awk -v ports=" ${_ports:-22} " '
+        {
             port = $3
             sub(/.*:/, "", port)
             if (!index(ports, " " port " ")) next # a connection that a login forwards
@@ -529,43 +540,59 @@ open_logins() {
             gsub(/[][]/, "", peer)
             if (peer ~ /[.]/) sub(/^::ffff:/, "", peer)
             if (peer ~ /[^0-9a-f.:]/) next
-            while (match($0, /pid=[0-9]+/)) {
-                print peer, far, substr($0, RSTART + 4, RLENGTH - 4)
+            print peer, far, 0
+            while (match($0, /"sshd[^"]*",pid=[0-9]+/)) {
+                pid = substr($0, RSTART, RLENGTH)
+                sub(/.*=/, "", pid)
+                print peer, far, pid
                 $0 = substr($0, RSTART + RLENGTH)
             }
         }' | while read -r _peer _far _pid; do
-        _title=$(tr '\0' ' ' 2>/dev/null <"$PROC/$_pid/cmdline") || continue
-        case "$_title" in
-            *']'*) ;;
-            "sshd: "* | "sshd-session: "*)
-                set -- $_title
-                echo "open $_peer $_far ${2%%@*}"
-                ;;
-        esac
+        _title=''
+        [ "$_pid" = 0 ] || _title=$(tr '\0' ' ' 2>/dev/null <"$PROC/$_pid/cmdline")
+        echo "$_peer $_far $_title"
+    done
+}
+
+# read_logins: sets LOGGED_IN to a line for every SSH login that is open now: open, address, port, account. LOGINS_READ is
+# no when that cannot be told: ss is missing, or it does not show an sshd that has the connections.
+read_logins() {
+    CONNECTED='' LOGGED_IN='' LOGINS_READ=no
+    for _look in first second; do
+        CONNECTED=$(ssh_connections) || return 0
+        LOGGED_IN=$(printf '%s\n' "$CONNECTED" | awk -v session="$SESSION" -v shared="$SHARED" '
+            NF < 2 { next }
+            { c = $1 " " $2 }
+            NF == 2 { all++; next }
+            { known++ }
+            # The title of an sshd process ends in ] until somebody has logged in.
+            /\]/ || $3 !~ /^sshd(-session)?:$/ { next }
+            {
+                sub(/@.*/, "", $4)
+                if (c == session) here = 1
+                if ($4 !~ shared) print "open", c, $4
+            }
+            END { exit !(session != "" ? here : known || !all) }') && LOGINS_READ=yes && return 0
+        # ss looks at the processes first. A connection that came after that has none.
     done
 }
 
 # logins: the open logins, and those with a key of the last $SINCE seconds, one line for each address, way and account:
 # address, way, account, seconds since the login, open or over. Two lines before that say whether they could be read.
 logins() {
-    command -v ss >/dev/null 2>&1 && _ss=yes || _ss=no
+    read_logins
     {
-        [ "$_ss" = no ] || open_logins
+        printf '%s\n' "$LOGGED_IN"
         # Written by the kernel and not by the sender of a line, _UID and _COMM show that a line is from sshd.
         timeout 15 journalctl -q -r --no-pager -o short-unix --since "-${SINCE}s" _UID=0 _COMM=sshd _COMM=sshd-session 2>/dev/null </dev/null
         echo "status $?"
-    } | awk -v now="$(date +%s)" -v remote="$SSH_SET" -v ss="$_ss" '
-        # Whoever has an account on a code host logs in there with a key and this name.
-        function shared(account) { return account ~ /^(git|gitea|gitlab|gogs|forgejo)$/ }
+    } | awk -v now="$(date +%s)" -v session="$SESSION" -v open_read="$LOGINS_READ" -v shared="$SHARED" '
         function add(line) { if (++lines <= 200) out[lines] = line }
         function clean(account) {
             gsub(/[^A-Za-z0-9_.-]/, "_", account)
             return substr(account, 1, 32)
         }
-        $1 == "open" {
-            if (!shared($4)) { conn[++n] = $2 " " $3; addr[n] = $2; account[n] = $4 }
-            next
-        }
+        $1 == "open" { conn[++n] = $2 " " $3; addr[n] = $2; account[n] = $4; next }
         $1 == "status" { status = $2; next }
         $4 == "Accepted" && $6 == "for" && $8 == "from" && $10 == "port" {
             read = 1
@@ -573,15 +600,15 @@ logins() {
             age = int(now - $1)
             if (age < 0) age = 0
             if (!(($9 " " $11) in how)) { how[$9 " " $11] = way; since[$9 " " $11] = age }
-            if (way == "key" && !shared($7) && !(($9 " " $7) in seen)) {
+            if (way == "key" && $7 !~ shared && !(($9 " " $7) in seen)) {
                 seen[$9 " " $7] = 1
                 over[++m] = $9 "," way "," clean($7) "," age ",over"
             }
         }
         END {
             # KYUU has just logged in: a journal without that login is not the one of sshd.
-            log_read = status == 124 ? "cut" : status != 0 || (remote && !read) ? "no" : "yes"
-            print "open_logins=" ss
+            log_read = status == 124 ? "cut" : status != 0 || (session != "" && !read) ? "no" : "yes"
+            print "open_logins=" open_read
             print "login_log=" log_read
             for (i = 1; i <= n; i++) {
                 c = conn[i]
