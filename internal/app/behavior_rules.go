@@ -269,8 +269,8 @@ func (s *AutoDefenseService) deployBehaviorRule(
 	if s.policy.Mode == core.AutoDefenseModeAuto {
 		if web, ssh := bundleSignedIn(bundle); web || ssh {
 			asks = "the evidence includes a successful sign-in"
-		} else if bundle.AskFirst {
-			asks = "the source only touched decoys on the outside"
+		} else {
+			asks = bundle.AskFirst.String()
 		}
 	}
 	var refresh, waiting *openBehaviorRule

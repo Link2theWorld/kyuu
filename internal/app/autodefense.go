@@ -1726,6 +1726,9 @@ func RenderWakeSummary(g GlobalOptions, res *WakeCommandResult, showTrace bool) 
 	} else if len(rec.Bundle.SourceCIDRs) > 0 {
 		fmt.Fprintf(&b, "   Source CIDRs  %s\n", strings.Join(rec.Bundle.SourceCIDRs, ", "))
 	}
+	if ask := rec.Bundle.AskFirst; ask != "" {
+		fmt.Fprintf(&b, "   Asks first    %s\n", ask)
+	}
 	if len(rec.Bundle.Signals) > 0 {
 		fmt.Fprintf(&b, "   Signals       %s\n", strings.Join(rec.Bundle.Signals, ", "))
 	}

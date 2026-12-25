@@ -208,9 +208,10 @@ button.gate:not(.open):hover .leaf { transform: perspective(620px) rotateY(10deg
 .place:active { transform: translateY(2px); }
 .place b { margin-top: 5px; line-height: 1.35; text-wrap: balance; }
 .place small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-.prints { position: absolute; top: 14px; right: 10px; display: flex; color: var(--muted); }
-.bait { position: absolute; left: 10px; bottom: 10px; display: inline-flex; align-items: center; gap: 5px; padding: 4px 11px 4px 8px; border-radius: 99px; background: var(--accent); color: var(--card); font-size: 14px; font-weight: 600; white-space: nowrap; opacity: 0; transform: translateY(-14px); transition: opacity .15s, transform .2s cubic-bezier(.3, 1.5, .5, 1); }
-.place[aria-pressed="true"] .bait { opacity: 1; transform: none; }
+.prints { position: absolute; top: 14px; right: 10px; color: var(--muted); }
+.prints span { display: flex; }
+.bait { position: absolute; left: 10px; bottom: 10px; display: inline-flex; align-items: center; gap: 5px; padding: 4px 11px 4px 8px; border-radius: 99px; background: var(--accent); color: var(--card); font-size: 14px; font-weight: 600; white-space: nowrap; visibility: hidden; opacity: 0; transform: translateY(-14px); transition: visibility .15s, opacity .15s, transform .2s cubic-bezier(.3, 1.5, .5, 1); }
+.place[aria-pressed="true"] .bait { visibility: visible; opacity: 1; transform: none; }
 .place.kept { cursor: default; }
 .place.kept .bait { background: var(--good); }
 .place.ring { background: var(--intr-soft); }
@@ -253,6 +254,7 @@ button.gate:not(.open):hover .leaf { transform: perspective(620px) rotateY(10deg
 .own > :is(.btn, .g-link) { justify-self: start; }
 .own p { text-wrap: pretty; }
 .own .bird { width: 104px; height: 96px; justify-self: center; }
+#said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .own h1 { font-size: clamp(26px, 3.4vw, 34px); }
 .own .good { display: flex; align-items: center; gap: 10px; }
 .own .good svg { flex: none; color: var(--good); }

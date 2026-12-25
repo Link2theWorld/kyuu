@@ -94,6 +94,11 @@ func TestVisitorsOfALog(t *testing.T) {
 				at = at.Add(5 * time.Minute)
 			}
 		}, nil},
+		"a header that a client can write": {func() {
+			for i := range 12 {
+				page("198.51.100.1, "+from, fmt.Sprintf("Browser/%d", i%3), "-")
+			}
+		}, nil},
 		"a proxy on the same network": {func() {
 			for i := range 12 {
 				page("10.0.0.7", fmt.Sprintf("Browser/%d", i%3), "-")
@@ -156,7 +161,7 @@ func TestForwardedFor(t *testing.T) {
 		`203.0.113.7 - - [09/Dec/2026:08:00:00 +0000] "GET / HTTP/1.1" 200 5 "-" "Browser/1"`:                                                                  "",
 		`203.0.113.7 - - [09/Dec/2026:08:00:00 +0000] "GET / HTTP/1.1" 200 5 "-" "Browser/1" "999.1.1.1"`:                                                      "",
 	} {
-		e, ok := parseAccessLogLine(line, time.Now())
+		e, ok := new(logFormat).parse(line, time.Now())
 		if !ok || e.Forwarded != want {
 			t.Errorf("%v %q, want %q: %s", ok, e.Forwarded, want, line)
 		}

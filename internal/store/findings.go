@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,7 +72,7 @@ WHERE status IN (?, ?)
 //  2. Sanitizes all Evidence maps so plaintext secrets never enter SQLite.
 //  3. New findings start as 'new'; unseen active findings ('new', 'notified', 'ticketed', 'regressed') become 'fixed';
 //     re-appearing 'fixed' findings transition to 'regressed'; 'notified' and 'ticketed' are preserved;
-//     unexpired 'accepted' and 'allowlisted' suppressions remain intact.
+//     unexpired 'accepted' and 'allowlisted' suppressions remain intact, unless the finding got worse.
 func (s *Store) UpsertScanFindings(ctx context.Context, observed []core.Finding, scanTime time.Time) ([]core.Finding, error) {
 	return s.UpsertPartialScanFindings(ctx, observed, scanTime, nil)
 }
@@ -116,20 +117,28 @@ func (s *Store) UpsertRunFindings(ctx context.Context, observed []core.Finding, 
 		return nil, err
 	}
 
+	observed = slices.Clone(observed)
 	seenFPs := make(map[string]bool, len(observed))
+	for i := range observed {
+		seenFPs[observed[i].EnsureFingerprint("")] = true
+	}
+	predecessors := run.predecessors(existingByFP, seenFPs, seenBy)
+	succeeded := make(map[subject]bool)
 	result := make([]core.Finding, 0, len(observed))
 
 	// Step 2: Upsert observed findings with exact lifecycle transitions.
 	for _, raw := range observed {
 		f := raw
-		f.EnsureFingerprint("")
 		f.Evidence = core.SanitizeEvidence(f.Evidence)
 		if f.Asset.Scope == "" {
 			f.Asset.Scope = core.AssetScopeHost
 		}
 
-		seenFPs[f.Fingerprint] = true
 		prev, exists := existingByFP[f.Fingerprint]
+		if old := predecessors[subjectOf(f)]; !exists && len(old) > 0 {
+			prev, exists = merged(old), true
+			succeeded[subjectOf(f)] = true
+		}
 		if !exists {
 			if f.Status == core.StatusAccepted && (f.ExpiresAt == nil || f.ExpiresAt.IsZero()) {
 				return nil, ErrExpiryRequired
@@ -167,9 +176,16 @@ func (s *Store) UpsertRunFindings(ctx context.Context, observed []core.Finding, 
 				f.Status = core.StatusRegressed
 				f.ExpiresAt = nil
 			case core.StatusAccepted, core.StatusAllowlisted:
-				// Unexpired suppression (expired ones were reopened in Step 1).
+				// Unexpired suppression (expired ones were reopened in Step 1). The row keeps the severity that was
+				// accepted, so that a finding that only comes back to it stays accepted.
+				if worse(f, prev) {
+					f.Status = core.StatusNew
+					f.ExpiresAt = nil
+					break
+				}
 				f.Status = prev.Status
 				f.ExpiresAt = prev.ExpiresAt
+				f.Severity = prev.Severity
 			default:
 				f.Status = core.StatusNew
 				f.ExpiresAt = nil
@@ -187,17 +203,29 @@ func (s *Store) UpsertRunFindings(ctx context.Context, observed []core.Finding, 
 
 	// Step 3: Mark unseen active findings as 'fixed', except those run cannot tell about.
 	for fp, prev := range existingByFP {
-		if seenFPs[fp] {
+		active := prev.Status.IsActive()
+		if seenFPs[fp] || !active && !succeeded[subjectOf(prev)] || !run.decides(prev, seenBy[fp]) {
 			continue
 		}
-		if prev.Status.IsActive() && run.fixes(prev, seenBy[fp]) {
-			if _, err := tx.ExecContext(ctx, `UPDATE findings SET status = ? WHERE fingerprint = ?`,
-				string(core.StatusFixed), fp); err != nil {
+		switch {
+		case run.outdated(seenBy[fp]): // nobody fixed it
+			_, err = tx.ExecContext(ctx, `DELETE FROM findings WHERE fingerprint = ?`, fp)
+		case !active:
+			continue
+		case run.Version != seenBy[fp][run.Kind].version: // the runs that did see it decide
+			_, err = tx.ExecContext(ctx, `DELETE FROM finding_runs WHERE fingerprint = ? AND run = ?`, fp, run.Kind)
+			if err != nil {
 				return nil, err
 			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM finding_runs WHERE fingerprint = ?`, fp); err != nil {
-				return nil, err
-			}
+			continue
+		default:
+			_, err = tx.ExecContext(ctx, `UPDATE findings SET status = ? WHERE fingerprint = ?`, string(core.StatusFixed), fp)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM finding_runs WHERE fingerprint = ?`, fp); err != nil {
+			return nil, err
 		}
 	}
 

@@ -2,17 +2,18 @@
 import { COMPANY, LEVELS } from './levels.js';
 import { TEXT } from './copy.js';
 import { play } from './play.js';
-import { choose, problems, settle, stateOf, VIEWS } from './own.js';
+import { choose, ending, settle, stateOf, VIEWS } from './own.js';
 import { REASONS } from '../i18n.js';
 import { html, put } from '../html.js';
 import { icon, mark } from '../icons.js';
-import { api, copyNear, isNew, keepFocus, languages, onNews, openIntrusion, saved, showTip, showTips, story, themes, unsure } from '../page.js';
+import { api, copyNear, isNew, keepFocus, languages, menu, onNews, openIntrusion, saved, showTip, showTips, story, themes, unsure } from '../page.js';
 import { $, OWN, bird, cleared, fill, hearts, keep, newRun, parts, run, save, setLang, sky, still, t, town, tx, ui } from './stage.js';
 
 let d;
 let game = null;
 let screen;
 let state; // of the own server
+let shown; // the markup of the page, as long as only new data redraws it
 let latest = 0;
 
 /* ---------- Data ---------- */
@@ -54,12 +55,19 @@ function top() {
     ${ui.offline ? html`<span class="pill soon">${t('offline')}</span>` : ''}
     ${screen === 'level' || screen === 'own' ? link('#map', TEXT.map) : ''}
     ${screen === 'level' ? link(`#level-${OWN}`, TEXT.mine) : link('/', TEXT.console)}
-    ${screen === 'map' && parts() ? html`<button class="g-link" data-reset>${icon('undo', 18)}${tx(TEXT.startOver)}</button>` : ''}
+    ${screen === 'map' && cleared() ? menu(ui.menu === 'reset', 'reset', html`${icon('undo', 18)}<span>${tx(TEXT.startOver)}</span>`, tx(TEXT.startOver), [{ attr: html`data-reset`, label: tx(TEXT.forget) }]) : ''}
     ${screen === 'level' ? '' : languages(t, ui.menu === 'lang')}${themes(t, ui.theme)}`);
 }
 // Before the first audit ends, the page does not know the servers of kyuu.yaml yet.
 const known = () => d.servers.length > 0 || d.audit === 'running' || d.locked;
 const toOwn = () => tx(known() ? TEXT.mine : TEXT.connectMine);
+
+// Puts the page there. Data that changes nothing on it leaves a selection and the focus on a link alone.
+function show(view) {
+  if (view.text === shown) return;
+  shown = view.text;
+  put($('#page'), view);
+}
 
 const DRAW = {
   // A real intrusion takes the place of the game.
@@ -83,11 +91,13 @@ const DRAW = {
         : next ? html`<a class="btn small" href="#level-${l.n}">${tx(done ? TEXT.goOn : TEXT.begin)}</a>` : html`<span class="muted">${tx(TEXT.locked)}</span>`;
       return html`<li class="${how}">${beatLine(Boolean(best))}<i class="node">${icon(how === 'shut' ? 'lock' : l.icon, 30)}</i><div><h2>${tx(l.name)}</h2><p>${tx(best ? l.learn : l.goal)}</p><div class="foot">${foot}</div></div></li>`;
     });
-    // The own server is open at any time. One without problems is done too, as long as that is known.
-    const own = save.best[OWN] === 'clean' && (problems(d).length || unsure(d)) ? '' : save.best[OWN];
-    const about = own === 'done' ? tx(TEXT.mineDone) : !known() ? t('connectSub') : stateOf(d) === 'locked' ? t('locked') : unsure(d) && !problems(d).length ? t(unsure(d)) : own ? t('noAlerts') : tx(TEXT.mineGoal);
+    // The own server is open at any time.
+    const own = save.best[OWN] = ending(d);
+    const now = stateOf(d);
+    const about = own === 'done' ? tx(TEXT.mineDone) : own ? t('noAlerts') : !known() ? t('connectSub')
+      : now === 'locked' ? t('locked') : now === 'live' ? tx(TEXT.onlyLogs) : ['fix', 'report', 'done'].includes(now) ? tx(TEXT.mineGoal) : t(unsure(d));
     const end = html`<li class="end ${own ? 'done' : all ? 'open' : ''}"><i class="node">${icon('home', 30)}</i><div><h2>${known() ? tx(TEXT.mine) : t('connect')}</h2><p>${about}</p><div class="foot"><a class="${all && !own ? 'btn small' : 'g-link'}" href="#level-${OWN}">${tx(all && !own ? TEXT.begin : TEXT.look)}</a></div></div></li>`;
-    put($('#page'), html`<section><div class="map-head">${bird()}<div><h1>${tx(all ? TEXT.defended : TEXT.yours)}</h1><p>${tx(COMPANY[done].news)}</p></div>
+    show(html`<section><div class="map-head">${bird()}<div><h1>${tx(all ? TEXT.defended : TEXT.yours)}</h1><p>${tx(COMPANY[done].news)}</p></div>
       <dl><div><dt>${t('score')}</dt><dd class="num">${COMPANY[done].score}</dd></div><div><dt>${tx(TEXT.problems)}</dt><dd class="num">${COMPANY[done].problems}</dd></div></dl></div>
       <ol class="path">${items}${end}</ol></section>
       <div class="scene small">${town(true, LEVELS.slice(0, done).flatMap((l) => l.fixes || []))}<div class="ground"></div></div>`);
@@ -98,13 +108,12 @@ const DRAW = {
     state = stateOf(d);
     const before = parts();
     const done = state === 'done' || state === 'clean';
-    if (done) {
-      if (save.best[OWN] !== 'done') save.best[OWN] = state;
-      if (state === 'done') save.own.told = true;
-      keep();
-    }
-    put($('#page'), html`<section class="own card">${bird()}${VIEWS[state](d)}</section>`);
-    fill($('.bird'), before);
+    save.best[OWN] = ending(d);
+    if (state === 'done') save.own.told = true;
+    keep();
+    show(html`<section class="own card">${bird()}${VIEWS[state](d)}</section>`);
+    fill($('.bird'), done ? before : parts());
+    $('#said').textContent = $('#page .reply')?.textContent || '';
     if (state === was) return;
     scrollTo(0, 0);
     if (was) $('#page').focus({ preventScroll: true }); // the button that led here is gone
@@ -136,6 +145,7 @@ function win(l, left, result) {
   const names = {
     alerts: t('alerts'), assets: t('assets'), intrusions: t('intrusions'),
     trapPlan: html`<code class="mono">${d.commands.trapPlan}</code>`, interactive: html`<code class="mono whole">--dashboard-interactive</code>`,
+    mode: html`<code class="mono">enforcement.mode: approve_only</code>`,
   };
   const box = $('#clear');
   put(box, html`${bird()}<h2 id="clear-title">${tx(l.title)}</h2>${hearts(left, 34)}
@@ -160,6 +170,7 @@ function go() {
   newRun();
   game = null;
   state = null;
+  shown = null;
   $('#clear').close();
   sky(false);
   scrollTo(0, 0);
@@ -173,21 +184,27 @@ function go() {
   draw();
   if (screen === 'level') game = play[n - 1](run, win);
 }
+// The button that led here is gone.
+function enter() {
+  go();
+  $('#page').focus({ preventScroll: true });
+}
 async function audit(b) {
-  b.disabled = true;
+  if (b.ariaDisabled === 'true') return;
+  b.ariaDisabled = 'true';
   try {
     await load('audits', {});
-    keepFocus(DRAW.own);
+    keepFocus(DRAW.own, b);
   } catch (e) {
-    b.disabled = false;
+    b.ariaDisabled = 'false';
     showTip(b, t(REASONS[e.code] || 'xFailed'));
   }
 }
 document.addEventListener('click', (e) => {
   const b = e.target.closest('button');
   const k = b?.dataset || {};
-  const menu = ui.menu;
-  ui.menu = k.menu && menu !== k.menu ? k.menu : null;
+  const was = ui.menu;
+  ui.menu = k.menu && was !== k.menu ? k.menu : null;
   if (k.lang) {
     setLang(k.lang);
     draw();
@@ -198,8 +215,8 @@ document.addEventListener('click', (e) => {
     save.best = {};
     choose();
     history.replaceState(null, '', location.pathname);
-    go();
-  } else if ('again' in k) go();
+    enter();
+  } else if ('again' in k) enter();
   else if (k.copy) copyNear(b, t);
   else if ('audit' in k) audit(b);
   else if ('fix' in k) {
@@ -210,7 +227,7 @@ document.addEventListener('click', (e) => {
   else if (k.door) game?.door(k.door);
   else if (k.room) game?.room(k.room);
   else if (k.ip) game?.ip(k.ip, b);
-  if (menu || ui.menu || 'themeToggle' in k) keepFocus(top, b);
+  if (was || ui.menu || 'themeToggle' in k) keepFocus(top, b);
 });
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || !ui.menu) return;
@@ -218,10 +235,7 @@ document.addEventListener('keydown', (e) => {
   keepFocus(top);
 });
 $('#clear').addEventListener('cancel', (e) => { e.preventDefault(); location.hash = 'map'; });
-addEventListener('hashchange', () => {
-  go();
-  $('#page').focus({ preventScroll: true });
-});
+addEventListener('hashchange', enter);
 showTips();
 
 async function start() {

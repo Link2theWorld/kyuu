@@ -1,8 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -15,8 +18,11 @@ const (
 	RunWatch   = "watch" // of the logs, for live findings
 )
 
-// runsMigrationVersion is outside the sequential range, like enforcementMigrationVersion.
-const runsMigrationVersion = 1010
+// The migrations of runs are outside the sequential range, like enforcementMigrationVersion.
+const (
+	runsMigrationVersion     = 1010
+	versionsMigrationVersion = 1011
+)
 
 func init() {
 	migrations = append(migrations, migration{
@@ -39,6 +45,9 @@ CREATE TABLE IF NOT EXISTS uncovered_targets (
 	target_id TEXT PRIMARY KEY
 );
 `,
+	}, migration{
+		version: versionsMigrationVersion,
+		sql:     `ALTER TABLE finding_runs ADD COLUMN version TEXT NOT NULL DEFAULT ''`,
 	})
 }
 
@@ -48,7 +57,10 @@ type Run struct {
 	// Kind is one of the kinds above. A run cannot tell about a finding that only runs of the other kinds saw. Empty
 	// stands for all of them.
 	Kind string
-	Time time.Time
+	// Version is that of KYUU. A finding that only other versions saw is not fixed when this one does not see it: it may
+	// look for the problem in another way, under another fingerprint, or no longer.
+	Version string
+	Time    time.Time
 	// Also lists the other kinds of runs that see a finding of this one, too.
 	Also func(core.Finding) []string
 	// Keep reports that this run cannot tell whether an unseen finding is fixed. seen is when a run of its kind
@@ -165,25 +177,33 @@ func (s *Store) SetUncovered(ctx context.Context, targets []string) error {
 	return tx.Commit()
 }
 
-// loadSeenByTx returns when each kind of run saw each finding last. A finding from an older version is not in it.
-func loadSeenByTx(ctx context.Context, tx *sql.Tx) (map[string]map[string]time.Time, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT fingerprint, run, seen_at FROM finding_runs`)
+// sighting is when a kind of run saw a finding last, and the version of KYUU that did.
+type sighting struct {
+	at      time.Time
+	version string
+}
+
+// loadSeenByTx returns the last sighting of each finding by each kind of run. A finding of version 0.7 is not in it.
+func loadSeenByTx(ctx context.Context, tx *sql.Tx) (map[string]map[string]sighting, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT fingerprint, run, seen_at, version FROM finding_runs`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := make(map[string]map[string]time.Time)
+	out := make(map[string]map[string]sighting)
 	for rows.Next() {
 		var fp, kind, at string
-		if err := rows.Scan(&fp, &kind, &at); err != nil {
+		var seen sighting
+		if err := rows.Scan(&fp, &kind, &at, &seen.version); err != nil {
+			return nil, err
+		}
+		if seen.at, err = parseTime(at); err != nil {
 			return nil, err
 		}
 		if out[fp] == nil {
-			out[fp] = make(map[string]time.Time)
+			out[fp] = make(map[string]sighting)
 		}
-		if out[fp][kind], err = parseTime(at); err != nil {
-			return nil, err
-		}
+		out[fp][kind] = seen
 	}
 	return out, rows.Err()
 }
@@ -192,31 +212,90 @@ func recordSeenTx(ctx context.Context, tx *sql.Tx, f core.Finding, run Run) erro
 	if run.Kind == "" {
 		return nil
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO finding_runs (fingerprint, run, seen_at) VALUES (?, ?, ?)`, f.Fingerprint, run.Kind, formatTime(run.Time)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO finding_runs (fingerprint, run, seen_at, version) VALUES (?, ?, ?, ?)`, f.Fingerprint, run.Kind, formatTime(run.Time), run.Version); err != nil {
 		return err
 	}
 	if run.Also == nil {
 		return nil
 	}
 	for _, kind := range run.Also(f) {
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO finding_runs (fingerprint, run, seen_at) VALUES (?, ?, '')`, f.Fingerprint, kind); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO finding_runs (fingerprint, run, seen_at, version) VALUES (?, ?, '', ?)
+	ON CONFLICT(fingerprint, run) DO UPDATE SET version = excluded.version`, f.Fingerprint, kind, run.Version); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// fixes reports whether run can tell that the active finding prev, which it did not see, is fixed.
-func (run Run) fixes(prev core.Finding, seenBy map[string]time.Time) bool {
+// decides reports whether run looked for the finding prev, which it did not see.
+func (run Run) decides(prev core.Finding, seenBy map[string]sighting) bool {
 	seen := prev.LastSeenAt
 	if run.Kind != "" {
-		at, ok := seenBy[run.Kind]
+		last, ok := seenBy[run.Kind]
 		switch {
 		case ok:
-			seen = at
+			seen = last.at
 		case len(seenBy) > 0 || run.Kind != RunAudit: // a finding without a record is left to the audits
 			return false
 		}
 	}
 	return run.Keep == nil || !run.Keep(prev, seen)
+}
+
+// outdated reports whether only other versions of KYUU saw a finding.
+func (run Run) outdated(seenBy map[string]sighting) bool {
+	for _, last := range seenBy {
+		if last.version == run.Version {
+			return false
+		}
+	}
+	return run.Version != ""
+}
+
+// subject is what a finding is about, whatever its fingerprint.
+type subject struct{ rule, asset string }
+
+func subjectOf(f core.Finding) subject { return subject{f.RuleID, f.Asset.ID} }
+
+// predecessors returns the outdated findings that run looked for and did not see. A finding that is new in this
+// version takes the place of those with the same subject.
+func (run Run) predecessors(stored map[string]core.Finding, seen map[string]bool, seenBy map[string]map[string]sighting) map[subject][]core.Finding {
+	out := make(map[subject][]core.Finding)
+	for fp, f := range stored {
+		if !seen[fp] && f.Status != core.StatusFixed && run.outdated(seenBy[fp]) && run.decides(f, seenBy[fp]) {
+			out[subjectOf(f)] = append(out[subjectOf(f)], f)
+		}
+	}
+	return out
+}
+
+// mergeOrder has the status that wins last: a finding is only accepted when all of its predecessors were.
+var mergeOrder = []core.FindingStatus{core.StatusAllowlisted, core.StatusAccepted, core.StatusNew, core.StatusRegressed, core.StatusNotified, core.StatusTicketed}
+
+// merged returns what their successor takes over from old: status, ticket, dates, and how bad it was.
+func merged(old []core.Finding) core.Finding {
+	f := slices.MaxFunc(old, func(a, b core.Finding) int {
+		return cmp.Or(slices.Index(mergeOrder, a.Status)-slices.Index(mergeOrder, b.Status), strings.Compare(a.Fingerprint, b.Fingerprint))
+	})
+	f.AIExplanation = "" // of what the other version saw
+	for _, o := range old {
+		if o.FirstSeenAt.Before(f.FirstSeenAt) {
+			f.FirstSeenAt = o.FirstSeenAt
+		}
+		if o.ExpiresAt != nil && (f.ExpiresAt == nil || o.ExpiresAt.Before(*f.ExpiresAt)) {
+			f.ExpiresAt = o.ExpiresAt
+		}
+		if o.Severity.Weight() > f.Severity.Weight() {
+			f.Severity = o.Severity
+		}
+		if o.IsKEV() {
+			f.Vuln = o.Vuln
+		}
+	}
+	return f
+}
+
+// worse reports whether a finding got worse since it was accepted as was.
+func worse(f, was core.Finding) bool {
+	return f.Severity.Weight() > was.Severity.Weight() || f.IsKEV() && !was.IsKEV()
 }

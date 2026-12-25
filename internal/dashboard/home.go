@@ -16,6 +16,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/topology"
 	"github.com/Link2theWorld/kyuu/internal/traps"
+	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
 const (
@@ -56,6 +57,7 @@ type HomeResponse struct {
 	Commands    HomeCommands            `json:"commands"`
 	Intrusions  []HomeIntrusion         `json:"intrusions"`
 	Alerts      []HomeAlert             `json:"alerts"`
+	Fixed       int                     `json:"fixed"` // problems that an audit found and a later one did not
 	Servers     []HomeServer            `json:"servers"`
 	Checked     int                     `json:"checked"` // servers that the last audit read
 	Missed      []HomeMiss              `json:"missed"`
@@ -235,6 +237,13 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		audit = AuditNone
 	}
 	facts, findings = cov.Read(facts, findings)
+	fixed := 0
+	for _, f := range findings {
+		// An unconfirmed change also goes away by coming undone.
+		if f.Status == core.StatusFixed && !f.Live() && f.RuleID != zerotrust.RuleUnconfirmedChange {
+			fixed++
+		}
+	}
 
 	decoys, err := s.cfg.Store.ListTraps(ctx, "", false)
 	if err != nil {
@@ -267,6 +276,7 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 			Serve:    s.command("serve", "--dashboard", "--dashboard-interactive"),
 		},
 		Alerts:   alerts,
+		Fixed:    fixed,
 		Checked:  core.HostsRead(facts),
 		Missed:   []HomeMiss{},
 		Actions:  defense.RecentActions,

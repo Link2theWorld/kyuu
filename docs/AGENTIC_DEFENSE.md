@@ -125,7 +125,9 @@ On the access log of a site, these do not count as guesses:
 About the logs and what they show:
 
 - For full coverage, log `$request_uri` rather than `$uri`. JSON logs can also include `http_x_artx_key` and `http_x_implant_token`.
-- Behind a proxy or a CDN, log the address of the visitor. Otherwise all visitors count as one source.
+- Each line has to begin with the address of the visitor, as in the default formats of Nginx and Apache, or with the site and then the address, as in `other_vhosts_access.log`. KYUU says so if it finds no address.
+- Behind a proxy or a CDN, let the web server take the address from the proxy: `real_ip_header` in Nginx, `RemoteIPHeader` in Apache, `trusted_proxies` in Caddy. Otherwise all visitors count as one source.
+- A visitor can write any address into a line that begins with `X-Forwarded-For`. KYUU asks before it blocks an address from such a line, in every mode.
 - Do not name the log of the tarpit here. It answers `/.env` with a made-up file, which would look like one of yours.
 - Not covered: sign-in pages other than WordPress that answer 200 to a failed attempt, HTTP Basic, and OAuth token endpoints.
 - A block of a network waits for a person in every mode. After a message with a link, the customers of one mobile provider can look like `one_shot_sources`.

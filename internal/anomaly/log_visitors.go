@@ -60,7 +60,7 @@ var browserSeed = maphash.MakeSeed()
 
 // note takes in a request and reports whether ordinary visitors come from its address, once in a while for each address.
 func (v *logVisitors) note(e parsedAccessLog) bool {
-	if e.Method != http.MethodGet || sharedSource(e.SourceIP) {
+	if e.Method != http.MethodGet || e.Unsure || sharedSource(e.SourceIP) {
 		return false
 	}
 	at, kind := e.Timestamp, tarpit.KindOfVisit(e.Path, e.Markers)
@@ -181,14 +181,15 @@ func (w *LogTailWatcher) lookBack(st *tailFileState, info os.FileInfo) {
 	if _, err := f.Seek(from, io.SeekStart); err != nil {
 		return
 	}
-	lines := bufio.NewReaderSize(io.LimitReader(f, info.Size()-from), maxLogLineBytes)
+	format := st.format
+	lines := bufio.NewReaderSize(io.LimitReader(f, info.Size()-from), logBuffer)
 	for {
 		line, consumed, complete, truncated, err := readBoundedLine(lines, maxLogLineBytes, logTail)
 		if consumed == 0 || err != nil && err != io.EOF {
 			return
 		}
 		if complete && !truncated {
-			if e, ok := parseAccessLogLine(string(line), w.clock().UTC()); ok && e.SourceIP != "" {
+			if e, ok := format.parse(string(line), w.clock().UTC()); ok && e.SourceIP != "" {
 				w.noteVisitorsLocked(st, e)
 			}
 		}
