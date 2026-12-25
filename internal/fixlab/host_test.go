@@ -52,6 +52,7 @@ type host struct {
 	cdn    bool   // the host has a site that Cloudflare fetches
 	engine string // docker or podman, when a container of the host may use its ports
 	local  bool   // kyuu runs on the host itself, not on the laptop
+	real   string // program that runs in place of its stand-in, with its version
 
 	audits int
 	term   *terminal

@@ -13,6 +13,7 @@ It needs Docker and Go. The servers run systemd, sshd and the packages of their 
 | `-run 'TestFixes/ZT-02/close-port/redis-ufw/debian-12'` | Fix, setup and system to try |
 | `FIXLAB_TARGETS` | Servers at the same time, over all labs on the computer. Default 2 |
 | `FIXLAB_KEEP=1` | Keep the server of a failed run |
+| `FIXLAB_REAL=1` | Start the real Open WebUI and LiteLLM in place of their stand-ins. The images take 3.6 GB |
 | `FIXLAB_RESULTS` | Directory of the results. Default `internal/fixlab/results` |
 | `FIXLAB_KYUU`, `FIXLAB_SCRIPTS` | Binary and scripts of another version to try |
 

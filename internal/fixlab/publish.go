@@ -101,10 +101,15 @@ func (r Result) cell(reasons *[]string) string {
 		return "✗" + footnote("Failed at: "+r.Step)
 	case r.Variant == byHand:
 		return "✓ " + byHand + footnote(r.Detail)
-	case len(r.Commands) == 0:
-		return "no commands" + footnote(r.Detail)
 	}
-	return "✓ " + r.Variant
+	cell := "✓ " + r.Variant
+	if len(r.Commands) == 0 {
+		cell = "no commands" + footnote(r.Detail)
+	}
+	if r.Program != "" {
+		cell += footnote("With the real program: " + r.Program)
+	}
+	return cell
 }
 
 // Tested returns internal/remediation/tested.json: the systems on which every run of a fix passed, by template and
