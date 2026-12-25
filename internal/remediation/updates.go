@@ -144,7 +144,8 @@ func (h *Host) untilFixed(evidence map[string]any) []core.PlanNote {
 	if port == 0 || !reach.IsPublic() || evidence["loaded_by"] != nil { // nobody knows whether the port leads to the hole of a library
 		return nil
 	}
-	if !slices.Contains(h.sshPorts(), port) {
+	// sshd keeps the port that it started with when its settings name another one.
+	if !slices.Contains(h.sshPorts(), port) && !slices.Contains(sliceFromEvidence(evidence, "packages"), "openssh-server") {
 		return []core.PlanNote{note("close_until_fixed", "port", strconv.Itoa(port))}
 	}
 	if accounts, known := h.PasswordLogins(); h.SSHD != nil && h.SSHD.AcceptsPasswords() && (len(accounts) > 0 || !known) {

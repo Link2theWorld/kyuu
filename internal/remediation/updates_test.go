@@ -228,6 +228,7 @@ func TestNoFixedVersionYet(t *testing.T) {
 		"the login, with keys only":                  {keysOnly, map[string]any{"reachability": "public_inferred", "port": 22}, "no_fix_yet"},
 		"the login, also with passwords":             {passwords, map[string]any{"reachability": "public_inferred", "port": 22}, "no_fix_yet,tighten_login"},
 		"the login on another port":                  {passwords, map[string]any{"reachability": "public_inferred", "port": 2222}, "no_fix_yet,tighten_login"},
+		"the login on the port of the old settings":  {passwords, map[string]any{"reachability": "public_inferred", "port": 2022, "packages": []string{"openssh-server"}}, "no_fix_yet,tighten_login"},
 		"an image whose port is not a login":         {passwords, map[string]any{"reachability": "public_inferred", "port": 8080, "manager": "container_image", "container": "llm"}, "no_fix_yet,close_until_fixed"},
 		"a library of a web server":                  {passwords, map[string]any{"reachability": "public_inferred", "loaded_by": "nginx"}, "no_fix_yet"},
 	} {
