@@ -16,6 +16,13 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
+// anySite answers for every site with 404, so that a test does not look for it in the real network.
+type anySite struct{}
+
+func (anySite) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Request: req}, nil
+}
+
 func siteFact(server, kind, key string, data map[string]any) core.Fact {
 	return core.NewFact("test", server, kind, key, data)
 }
@@ -97,10 +104,7 @@ func TestRequestSites(t *testing.T) {
 // The automatic defence has an enforcer of its own. Its trials look at the sites too.
 func TestAutomaticDefenceLooksAtTheSites(t *testing.T) {
 	cfg := enforceTestConfig(t, t.TempDir(), core.TargetConfig{ID: "web-1", Type: core.TargetTypeSSH, Host: "198.51.100.10"})
-	srv := httptest.NewServer(http.NotFoundHandler())
-	defer srv.Close()
-	to, _ := url.Parse(srv.URL)
-	rt, err := NewHotDeployRuntime(GlobalOptions{HTTPClient: &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(to)}}}, &cfg, HotDeployOptions{
+	rt, err := NewHotDeployRuntime(GlobalOptions{HTTPClient: &http.Client{Transport: anySite{}}}, &cfg, HotDeployOptions{
 		Mode: containment.ModeAuto, AllowFirewallHotDeploy: true, Host: &recordingHostChannel{available: map[string]bool{"web-1": true}},
 	})
 	if err != nil {

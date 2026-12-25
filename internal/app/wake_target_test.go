@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -97,7 +98,9 @@ func TestWakeFindsTheServerOfALog(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := &recordingHostChannel{available: map[string]bool{"mail-01": true, "web-01": true}}
-	res, err := RunWake(context.Background(), partialAuditGlobals(cfgPath, io.Discard), WakeOptions{
+	g := partialAuditGlobals(cfgPath, io.Discard)
+	g.HTTPClient = &http.Client{Transport: anySite{}}
+	res, err := RunWake(context.Background(), g, WakeOptions{
 		Mode: core.AutoDefenseModeAuto, AllowFirewallHotDeploy: true, FromAccessLogs: []string{access},
 		ExplicitConfig: true, Quiet: true, HotDeployOptions: HotDeployOptions{Host: host},
 	})
