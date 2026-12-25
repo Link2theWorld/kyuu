@@ -522,7 +522,7 @@ func analyzeAICode(content string, policy AIServicePolicy) ([]string, []string, 
 }
 
 func aiExcerpt(indicator, line string) string {
-	clean := SanitizeRawForensicText(strings.TrimSpace(line))
+	clean := SanitizeRawForensicText(strings.ReplaceAll(strings.TrimSpace(line), "\t", " "))
 	return indicator + ": " + core.SanitizeUntrustedText(clean, aiExcerptRunes)
 }
 

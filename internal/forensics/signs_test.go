@@ -395,6 +395,13 @@ web /var/www/html/b/a.php
 			t.Errorf("%q changes the audit to\n%s", name, got)
 		}
 	}
+	// What stands before the value of a secret, at the end of a field and of a line
+	for _, end := range []string{"password=", "--token", "Bearer", "frpc -t", "-----BEGIN PRIVATE KEY-----"} {
+		const next = "\tb=1\nc\td=1\n"
+		if got := SanitizeRawForensicText("a " + end + next + "-----END PRIVATE KEY-----"); !strings.Contains(got, next) {
+			t.Errorf("%q changes what comes next: %q", end, got)
+		}
+	}
 }
 
 // The commands of a fix change a line by its number. The collector leaves keys out before it looks at a file.

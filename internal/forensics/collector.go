@@ -374,16 +374,19 @@ func runEmbeddedScriptLive(ctx context.Context) (string, error) {
 	return stdout.String(), nil
 }
 
+// These patterns run over a whole section, where a tab ends a field and a line break ends a line. So a secret and its name
+// have only blanks between them, and a private key holds only what a key can hold. Or else a program that somebody starts
+// as "x password=" would hide the line below its own.
 var (
-	rawPEMBlockRe = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	rawPEMBlockRe = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[A-Za-z0-9+/=\\ \r\n"',]|(?:Proc-Type|DEK-Info): [A-Z0-9,-]+)*-----END [A-Z0-9 ]*PRIVATE KEY-----`)
 	rawPEMHeadRe  = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
 	rawURICredsRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^@\s/]+)(@)`)
 	rawTokenRe    = regexp.MustCompile(`\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-(?:live|test|proj|ant)-[A-Za-z0-9_-]{16,}|sk_(?:live|test)_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9]{20,})\b`)
-	rawBearerRe   = regexp.MustCompile(`(?i)(\bBearer\s+)([^\s"';]+)`)
-	rawCLIFlagRe  = regexp.MustCompile(`(?i)(--(?:password|passwd|secret|token|auth|key|keyfile|api-key|apikey|access-key|private-key)(?:\s+|=))([^\s"';]+)`)
+	rawBearerRe   = regexp.MustCompile(`(?i)(\bBearer +)([^\s"';]+)`)
+	rawCLIFlagRe  = regexp.MustCompile(`(?i)(--(?:password|passwd|secret|token|auth|key|keyfile|api-key|apikey|access-key|private-key)(?: +|=))([^\s"';]+)`)
 	// frpc and frps take the tunnel token as "-t <token>" or "--token".
-	rawFRPTokenRe = regexp.MustCompile(`(\bfrp[cs](?:\.exe)?\s(?:[^\n]*?\s)?-t[\s=]+)([^\s"';]+)`)
-	rawKVSecretRe = regexp.MustCompile(`(?i)\b((?:[a-z0-9_.-]+_pwd|[a-z0-9_.-]*(?:password|passwd|secret|api_key|api-key|apikey|access_token|auth_token|private_key|secret_key|client_secret|db_pass))\s*[:=]\s*)(['"]?[^\s"';#\[]\S*)`)
+	rawFRPTokenRe = regexp.MustCompile(`(\bfrp[cs](?:\.exe)? (?:[^\t\n]*? )?-t[ =]+)([^\s"';]+)`)
+	rawKVSecretRe = regexp.MustCompile(`(?i)\b((?:[a-z0-9_.-]+_pwd|[a-z0-9_.-]*(?:password|passwd|secret|api_key|api-key|apikey|access_token|auth_token|private_key|secret_key|client_secret|db_pass)) *[:=] *)(['"]?[^\s"';#\[]\S*)`)
 )
 
 func shortDigestHex(s string) string {
