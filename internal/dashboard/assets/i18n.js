@@ -135,6 +135,7 @@ const T = {
   locked: ['等你输入口令', 'Waiting for the passphrase', '암호 입력 대기 중', 'パスフレーズの入力待ち'],
   lockedSub: ['在运行 KYUU 的终端里输入刚才设的口令，体检就会开始。', 'Type the passphrase that you just set into the terminal of KYUU. Then the check starts.', 'KYUU를 실행 중인 터미널에 방금 정한 암호를 입력하면 점검이 시작됩니다.', 'KYUU を実行しているターミナルに、先ほど決めたパスフレーズを入力すると、点検が始まります。'],
   seeWhy: ['查看原因', 'See why', '원인 보기', '理由を見る'],
+  checkAgain: ['修好后，用这条命令再查一次', 'After the fix, check again with this command', '고친 뒤 이 명령으로 다시 점검', '直した後、このコマンドでもう一度点検'],
   auditAgain: ['再体检一次', 'Check again', '다시 점검', 'もう一度点検'],
   auditing: ['正在体检', 'Checking', '점검 중', '点検中'],
   levels: ['闯关', 'Levels', '스테이지', 'ステージ'],

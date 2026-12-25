@@ -94,7 +94,7 @@ export function plan(t, a, title = t('fix')) {
   const lines = (notes) => (notes || []).map((n) => html`<p>${noteCopy(n, t.at)}</p>`);
   const box = (part, heading, notes) => (a[part]?.length ? command(t, `${a.id} ${part}`, a[part].join('\n'), heading, lines(notes)) : '');
   const say = (part, heading) => (a[part]?.length ? html`<div class="note"><h3>${heading}</h3>${lines(a[part])}</div>` : '');
-  return [say('before', t('fixFirst')), box('cmd', title, a.tried), box('confirm', t('confirm')), say('after', t('fixAfter'))];
+  return [say('before', t('fixFirst')), box('cmd', title, a.tried), box('confirm', t('confirm')), say('after', t('fixAfter')), box('again', t('checkAgain'))];
 }
 // Folded: who copies one command after the other must not take the fix back.
 export const undo = (t, a) => (a.undo?.length ? html`<details data-fold="${a.id}"><summary>${t('undo')}</summary>${command(t, `${a.id} undo`, a.undo.join('\n'))}</details>` : '');

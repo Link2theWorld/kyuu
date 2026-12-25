@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/forensics"
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/topology"
 	"github.com/Link2theWorld/kyuu/internal/traps"
@@ -121,6 +122,7 @@ type HomeAlert struct {
 	Confirm  []string          `json:"confirm,omitempty"`
 	After    []core.PlanNote   `json:"after,omitempty"`
 	Undo     []string          `json:"undo,omitempty"`
+	Again    []string          `json:"again,omitempty"` // sees whether it is gone, where an audit cannot tell
 	Since    string            `json:"since"`
 	Seen     string            `json:"seen"` // the last audit that found it
 	AI       string            `json:"ai,omitempty"`
@@ -336,6 +338,14 @@ func urgencyOf(sev core.RiskLevel) string {
 	}
 }
 
+// checksAgain returns the command that looks for f again when the audits do not look for it.
+func (s *Server) checksAgain(f core.Finding) []string {
+	if f.Module != forensics.ModuleName || f.Live() || f.Asset.Host == "" {
+		return nil
+	}
+	return []string{s.command("defend", f.Asset.Host, "--mode", "hunt")}
+}
+
 func (s *Server) homeAlerts(findings []core.Finding) []HomeAlert {
 	active := make([]core.Finding, 0, len(findings))
 	for _, f := range findings {
@@ -368,6 +378,7 @@ func (s *Server) homeAlerts(findings []core.Finding) []HomeAlert {
 			Confirm:  v.Confirm,
 			After:    v.After,
 			Undo:     v.Undo,
+			Again:    s.checksAgain(f),
 			Since:    formatTimestampUTC(f.FirstSeenAt, s.now()),
 			Seen:     formatTimestampUTC(f.LastSeenAt, s.now()),
 			AI:       v.AIExplanation,
