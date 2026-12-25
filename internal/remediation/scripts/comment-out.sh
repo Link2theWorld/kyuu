@@ -1,5 +1,6 @@
 # Turns a line of a file into a comment, and keeps a copy of the file as it was.
-# $1 file, $2 line, $3 digest of the file when KYUU read it, $4 the copy, $5 shell that runs the file, or nothing
+# $1 file, $2 line, $3 digest of the file when KYUU read it, $4 the copy, $5 shell that runs the file, or nothing,
+# $6 attributes of chattr that keep the file as it is, or nothing
 set -eu
 umask 077
 file=$1 line=$2 name=./${1##*/} shell=$5
@@ -18,4 +19,5 @@ reads() { [ -z "$shell" ] || "$shell" -n 2>/dev/null; }
 if sed -n "$((line > 1 ? line - 1 : 1)),${line}p" "$name" | grep -q "\\\\\$"; then by_hand; fi
 if reads < "$name"; then sed "${line}s/^/#kyuu /" "$name" | reads || by_hand; fi
 [ -e "$4" ] || cp -p "$name" "$4"
+[ -z "$6" ] || chattr "-$6" "$name"
 sed -i "${line}s/^/#kyuu /" "$name"

@@ -137,9 +137,9 @@ func TestRemoveEntry(t *testing.T) {
 		want, undo             []string
 	}{
 		"system crontab": {evidence: entry("cron", "/etc/cron.d/x", nil), variant: "cron", before: "own_entry", after: "started_already,had_root,check_logins",
-			want: []string{"sudo install -d -m 0700 /var/lib/kyuu-evidence", "sudo sh -c ", "kyuu /etc/cron.d/x 7 " + digest + " /var/lib/kyuu-evidence/"}, undo: []string{"sudo sed -i 7s/^#kyuu // /etc/cron.d/x"}},
+			want: []string{"sudo install -d -m 0700 /var/lib/kyuu-evidence", "sudo sh -c ", "kyuu /etc/cron.d/x 7 " + digest + " /var/lib/kyuu-evidence/"}, undo: []string{"sudo sh -c ", "kyuu /etc/cron.d/x 7 "}},
 		"locked": {evidence: entry("cron", "/etc/crontab", map[string]any{"file_attributes": "i"}), variant: "cron", before: "own_entry,locked_file", after: "started_already,had_root,check_logins",
-			want: []string{"sudo chattr -i /etc/crontab"}, undo: []string{"sudo sed -i", "sudo chattr +i /etc/crontab"}},
+			want: []string{"kyuu /etc/crontab 7 " + digest, " i"}, undo: []string{"kyuu /etc/crontab 7 i"}},
 		"crontab of an account": {evidence: entry("cron", "/var/spool/cron/crontabs/deploy", nil), variant: "cron", before: "own_entry", after: "started_already,change_what_it_reads,check_logins"},
 		"daily script": {evidence: entry("cron", "/etc/cron.daily/x", nil), variant: "file", before: "own_file", after: "moved,started_already,had_root,check_logins",
 			want: []string{"kyuu " + digest + " /etc/cron.daily/x /var/lib/kyuu-evidence/"}, undo: []string{"kyuu /etc/cron.daily/x /var/lib/kyuu-evidence/"}},
@@ -147,13 +147,13 @@ func TestRemoveEntry(t *testing.T) {
 			want: []string{"kyuu /home/deploy/.bashrc 7 " + digest, " bash"}},
 		// The administrator can be the one whose shells call another program sudo.
 		"login script that replaces sudo": {evidence: entry("shell_profile", "/home/ops/.bashrc", map[string]any{"home_of": "ops", "replaces_sudo": true}), variant: "login script", before: "own_entry", after: "fake_sudo,change_what_it_reads,check_logins",
-			want: []string{"/usr/bin/sudo install -d -m 0700", "/usr/bin/sudo sh -c"}, undo: []string{"/usr/bin/sudo sed -i"}},
+			want: []string{"/usr/bin/sudo install -d -m 0700", "/usr/bin/sudo sh -c"}, undo: []string{"/usr/bin/sudo sh -c"}},
 		"program with the rights of root": {evidence: entry("suid_sgid", "/tmp/.x/sh", map[string]any{"owner": "root:root"}), variant: "file", before: "own_file", after: "moved,had_root,check_logins"},
 		"service": {evidence: entry("systemd_unit", "/etc/systemd/system/x.service", map[string]any{"entry": "ExecStart=/tmp/x", "timer": true, "enabled_units": []string{"x.timer"}}), variant: "service", before: "own_service", after: "moved,had_root,check_logins",
 			want: []string{"systemctl disable --now --quiet x.service x.timer; fi", "kyuu " + digest + " /etc/systemd/system/x.service", "sudo systemctl daemon-reload"},
 			undo: []string{"/etc/systemd/system/x.service", "sudo systemctl daemon-reload", "sudo systemctl enable --now --quiet x.timer"}},
 		"line of a service": {evidence: entry("systemd_unit", "/etc/systemd/system/x.service", map[string]any{"entry": "ExecStartPre=/tmp/x"}), variant: "service line", before: "own_entry", after: "restart_unit,had_root,check_logins",
-			want: []string{"kyuu /etc/systemd/system/x.service 7", "sudo systemctl daemon-reload"}, undo: []string{"sed -i", "sudo systemctl daemon-reload"}},
+			want: []string{"kyuu /etc/systemd/system/x.service 7", "sudo systemctl daemon-reload"}, undo: []string{"kyuu /etc/systemd/system/x.service 7", "sudo systemctl daemon-reload"}},
 		"settings that change a service": {evidence: entry("systemd_unit", "/etc/systemd/system/nginx.service.d/a.conf", map[string]any{"entry": "ExecStartPre=/tmp/x"}), variant: "service line", before: "own_entry", after: "restart_unit,had_root,check_logins",
 			want: []string{"kyuu /etc/systemd/system/nginx.service.d/a.conf 7"}},
 		"settings that change its program":     {evidence: entry("systemd_unit", "/etc/systemd/system/nginx.service.d/a.conf", map[string]any{"entry": "ExecStart=/tmp/x"}), before: "entry_by_hand"},

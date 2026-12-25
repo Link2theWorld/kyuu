@@ -24,6 +24,8 @@ var (
 	processScript string
 	//go:embed scripts/comment-out.sh
 	commentOut string
+	//go:embed scripts/comment-in.sh
+	commentIn string
 	//go:embed scripts/take-away.sh
 	takeAway string
 	//go:embed scripts/bring-back.sh
@@ -213,35 +215,31 @@ func lineOut(f core.Finding, shell string) (change, undo []step, ok bool) {
 	if !isPlain(file) || !fileDigest.MatchString(digest) || line < 1 {
 		return nil, nil, false
 	}
-	unlock, lock := locks(f)
-	change = append(unlock, makeEvidenceDir(), script(commentOut, file, strconv.Itoa(line), digest, copyOf(file, digest), shell))
-	return change, append([]step{run("sed -i '%ds/^#kyuu //' %s", line, file)}, lock...), true
+	at, lock := strconv.Itoa(line), lockOf(f)
+	return []step{makeEvidenceDir(), script(commentOut, file, at, digest, copyOf(file, digest), shell, lock)},
+		[]step{script(commentIn, file, at, lock)}, true
 }
 
-// locks are the steps that unlock the file of a finding and lock it again.
-func locks(f core.Finding) (unlock, lock []step) {
-	file, a := stringFromEvidence(f.Evidence, "file_path"), stringFromEvidence(f.Evidence, "file_attributes")
-	if !attributes.MatchString(a) || !isPlain(file) {
-		return nil, nil
-	}
-	return []step{run("chattr -%s %s", a, file)}, []step{run("chattr +%s %s", a, file)}
+// lockOf returns the attributes of chattr that keep the file of a finding as it is.
+func lockOf(f core.Finding) string {
+	return attributes.FindString(stringFromEvidence(f.Evidence, "file_attributes"))
 }
 
 func locked(f core.Finding) []core.PlanNote {
-	if unlock, _ := locks(f); unlock == nil {
+	if lockOf(f) == "" {
 		return nil
 	}
 	return []core.PlanNote{note("locked_file", "files", fromEvidence(f, "file_path"))}
 }
 
-// foundFile is a file with the digest that it had when the audit read it.
-type foundFile struct{ path, digest string }
+// foundFile is a file with the digest and the attributes of chattr that it had when the audit read it.
+type foundFile struct{ path, digest, lock string }
 
 // filesAway moves files to evidenceDir.
 func filesAway(files ...foundFile) (change, undo []step) {
 	var there, back []string
 	for _, f := range files {
-		there, back = append(there, f.digest, f.path, copyOf(f.path, f.digest)), append(back, f.path, copyOf(f.path, f.digest))
+		there, back = append(there, f.digest, f.path, copyOf(f.path, f.digest)), append(back, f.path, copyOf(f.path, f.digest), f.lock)
 	}
 	return []step{makeEvidenceDir(), script(takeAway, there...)}, []step{script(bringBack, back...)}
 }
@@ -288,7 +286,7 @@ func renderRemoveEntry(h *Host, f core.Finding, _ map[string]string) core.Remedi
 		h = &inPath
 	}
 	file, entry, account := fromEvidence(f, "file_path"), fromEvidence(f, "entry"), "root"
-	found := foundFile{stringFromEvidence(f.Evidence, "file_path"), stringFromEvidence(f.Evidence, "file_sha256")}
+	found := foundFile{stringFromEvidence(f.Evidence, "file_path"), stringFromEvidence(f.Evidence, "file_sha256"), lockOf(f)}
 	canMove := isPlain(found.path) && fileDigest.MatchString(found.digest)
 	started := note("started_already", "command", h.command([]step{run("ps -e -o pid,user,lstart,args --sort=start_time")}))
 	moved := note("moved", "files", file, "directory", evidenceDir)
@@ -333,10 +331,6 @@ func renderRemoveEntry(h *Host, f core.Finding, _ map[string]string) core.Remedi
 	if !ok {
 		return entryByHand(f, entry)
 	}
-	if plan.Variant == "file" {
-		_, lock := locks(f)
-		undo = append(undo, lock...)
-	}
 	plan.Before = append([]core.PlanNote{yours}, locked(f)...)
 	plan.After = append(plan.After, wroteAs(account)...)
 	h.apply(&plan, change, undo)
@@ -364,10 +358,9 @@ func (h *Host) removeUnit(f core.Finding, plan core.RemediationPlan, found found
 			units = append(units, strings.TrimSuffix(unit, ".service")+".timer")
 		}
 		all := strings.Join(units, " ")
-		_, lock := locks(f)
 		change, undo = filesAway(found)
 		change = append(append([]step{run("sh -c 'if [ -e %s ]; then systemctl disable --now --quiet %s; fi'", found.path, all)}, change...), reload)
-		undo = append(append(undo, lock...), reload)
+		undo = append(undo, reload)
 		if on := slices.DeleteFunc(units, func(u string) bool { return !slices.Contains(sliceFromEvidence(f.Evidence, "enabled_units"), u) }); len(on) > 0 {
 			undo = append(undo, run("systemctl enable --now --quiet %s", strings.Join(on, " ")))
 		}
@@ -394,7 +387,7 @@ func (h *Host) removeUnit(f core.Finding, plan core.RemediationPlan, found found
 func filesOf(f core.Finding) (files []foundFile, names, others string) {
 	var plain, odd []string
 	for _, item := range mapsFromEvidence(f.Evidence, "files") {
-		file := foundFile{stringFromEvidence(item, "path"), stringFromEvidence(item, "sha256")}
+		file := foundFile{path: stringFromEvidence(item, "path"), digest: stringFromEvidence(item, "sha256")}
 		if isPlain(file.path) && fileDigest.MatchString(file.digest) {
 			files, plain = append(files, file), append(plain, file.path)
 		} else {
