@@ -138,9 +138,10 @@ func TestSecretsOfAConfigurationStayOnTheHost(t *testing.T) {
 	const key = "kq8v2m1p9x"
 	nginx := "http {\n  map $http_x_key $ok {\n    default 0;\n    \"" + key + "\" 1;\n    " + key + " 1;\n  }\n  server {\n    root /srv;\n" +
 		"    proxy_set_header X-Key " + key + ";\n    if ($http_x_key = " + key + ") { return 200 " + key + "; }\n    set $x " + key + ";\n" +
-		"    location /api { proxy_pass http://u:" + key + "@127.0.0.1; }\n    auth_basic " + key + ";\n    rewrite ^/a$ /b?k=" + key + " last;\n  }\n}\n"
+		"    location /api { proxy_pass http://u:" + key + "@127.0.0.1; }\n    location /files/" + key + key + "/ { alias /srv/files/; }\n    auth_basic " + key + ";\n    rewrite ^/a$ /b?k=" + key + " last;\n  }\n}\n"
 	apache := "SetEnv KEY " + key + "\nDefine KEY " + key + "\n" + key + " x\n<If \"%{HTTP:X-Key} == '" + key + "'\">\n</If>\n<Macro " + key + ">\n</Macro>\n" +
 		"Require expr \"%{HTTP:X-Key} == '" + key + "'\"\nRewriteCond %{HTTP:X-Key} " + key + "\nRewriteRule ^/a$ /b?k=" + key + " [E=KEY:" + key + ",L]\n" +
+		"Alias /" + key + key + " /srv/files\nAliasMatch ^/" + key + key + " /srv/files\nProxyPass /hooks/" + key + key + " !\n" +
 		"Redirect /a https://example.com/?k=" + key + "\nProxyPass /api http://u:" + key + "@127.0.0.1\n<Location /b>\nProxyPass http://u:" + key + "@127.0.0.1\n</Location>\n"
 	caddy := "{\n\temail x@example.com\n\tacme_dns cloudflare " + key + "\n}\n(auth) {\n\tbasic_auth {\n\t\tshop " + key + "\n\t}\n}\nshop.example.com {\n\timport auth " + key + "\n" +
 		"\troot * /srv\n\tfile_server\n\theader X-Key " + key + "\n\theader {\n\t\tX-Key " + key + "\n\t\t" + key + " x\n\t}\n\t@app {\n\t\theader X-Key " + key + "\n\t\tquery key=" + key + "\n\t}\n" +
@@ -151,6 +152,22 @@ func TestSecretsOfAConfigurationStayOnTheHost(t *testing.T) {
 			t.Errorf("%s: a value is printed:\n%s", kind, out)
 		}
 	}
+}
+
+// A file at an address that nobody is to guess can be downloaded all the same.
+func TestHiddenAddresses(t *testing.T) {
+	const hidden = "/files/kq8v2m1p9xkq8v2m1p9x/2"
+	for name, section := range map[string]string{
+		"nginx":  reduced(t, "nginx", "/etc/nginx/nginx.conf", "http {\nserver {\nserver_name shop.example.com;\nlocation "+hidden+" { alias /srv/private; }\n}\n}\n"),
+		"apache": reduced(t, "apache", "/etc/apache2/apache2.conf", "ServerName shop.example.com\nAlias "+hidden+" /srv/private\n<Location "+hidden+">\nOptions None\n</Location>\n"),
+		"caddy":  reduced(t, "caddy", "/etc/caddy/Caddyfile", "http://shop.example.com {\n\thandle_path "+hidden+"/* {\n\t\troot * /srv/private\n\t\tfile_server\n\t}\n}\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			check(t, Parse(section)[0].Sites("/srv/private/.env"), "http://shop.example.com/files/_/2/.env", true)
+		})
+	}
+	refused := reduced(t, "apache", "/etc/apache2/apache2.conf", "Alias "+hidden+" /srv/private\n<Location "+hidden+">\nRequire all denied\n</Location>\n")
+	check(t, Parse(refused)[0].Sites("/srv/private/.env"), "", false)
 }
 
 func TestCaddy(t *testing.T) {
@@ -323,6 +340,8 @@ IncludeOptional sites-enabled/*.conf
 		"proxied but for files": {host("ProxyPass /files !\nProxyPass / http://127.0.0.1:3000/"), "", "/var/www/shop/files/.env", "http://shop.example.com/files/.env"},
 		"alias":                 {host("Alias /files /var/www/data"), "", "/var/www/data/.env", "http://shop.example.com/files/.env"},
 		"no directory at all":   {"<VirtualHost *:80>\n  ServerName shop.example.com\n  Redirect /old /new\n</VirtualHost>\n", "", "/var/www/shop/.env", ""},
+		"text behind section":   {host("<Directory /var/www/shop> # shop\n  Require all denied\n</Directory># shop"), "", "/var/www/shop/.env", ""},
+		"text behind address":   {strings.Replace(host(""), "*:80>", "*:8080> # shop", 1), "", "/var/www/shop/.env", "http://shop.example.com:8080/.env"},
 		"module sections count": {host("<IfModule mod_authz_core.c>\n<Files .env>\nRequire all denied\n</Files>\n</IfModule>"), "", "/var/www/shop/.env", ""},
 	}
 	for name, c := range cases {

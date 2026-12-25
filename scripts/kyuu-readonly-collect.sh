@@ -121,9 +121,16 @@ sudoers_rules() {
 }
 
 # login_keys FILE: the keys of an authorized_keys file, with the program that a key is limited to and without its
-# arguments and variables. Nothing else in the file is printed: some people keep a password there.
+# arguments and variables. Nothing else in the file is printed: some people keep a password there. Behind a key, only
+# what looks like a name is: that of an account and a computer, one word, or words of letters.
 login_keys() {
-    awk '
+    awk "$AWK_RANDOM"'
+        function owner(text) {
+            if (text ~ /^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+([ \t]|$)/) { sub(/[ \t].*/, "", text); return text }
+            if (text ~ /^[A-Za-z0-9._+-]+$/) return length(text) > 64 || random(text) ? "" : text
+            if (text !~ /[!-~]/) return text
+            return text ~ /[^A-Za-z \047-]/ || tolower(text) ~ /(^|[ -])(pw|pwd|pass|passw[a-z]*|passphrase|pin|secret|token|login)([ -]|$)/ ? "" : text
+        }
         BEGIN { KEY = "^(ssh-(rsa|dss|ed25519)|ecdsa-sha2-nistp[0-9]+|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\\.com)[ \t]+AAAA[A-Za-z0-9+/]+=*([ \t]|$)" }
         {
             line = $0; sub(/^[ \t]+/, "", line); out = ""
@@ -137,7 +144,10 @@ login_keys() {
                     (option !~ /=/ && name !~ /^((no-)?(agent-forwarding|port-forwarding|pty|touch-required|user-rc|x11-forwarding)|cert-authority|restrict|verify-required)$/)) option = "unknown" end
                 out = out option
             }
-            if (line ~ KEY) print out line
+            if (line !~ KEY) next
+            match(line, /^[^ \t]+[ \t]+[^ \t]+[ \t]*/)
+            text = substr(line, RLENGTH + 1); sub(/[ \t\r]+$/, "", text)
+            print out substr(line, 1, RLENGTH) owner(text)
         }' "$1"
 }
 
@@ -204,12 +214,21 @@ emit_authorized_keys() {
 CRED_MAX=4194304
 CRED_NF=0
 CRED_ROOT_REAL=""
-# A word of 20 letters and digits or more is a key, not a name.
+# A word of 20 letters and digits or more is a key, not a name. An address without its keys leads to the same directory.
 AWK_RANDOM='
 function random(s,   i, m, part) {
     m = split(s, part, /[^A-Za-z0-9]+/)
     for (i = 1; i <= m; i++) if (length(part[i]) >= 20 && part[i] ~ /[0-9][A-Za-z]|[A-Za-z][0-9]/) return 1
     return 0
+}
+function address(s,   part, out) {
+    if (!random(s)) return s
+    while (match(s, /[A-Za-z0-9]+/)) {
+        part = substr(s, RSTART, RLENGTH)
+        out = out substr(s, 1, RSTART - 1) (random(part) ? "_" : part)
+        s = substr(s, RSTART + RLENGTH)
+    }
+    return out s
 }
 '
 CRED_AWK_LIB="$AWK_RANDOM"'
@@ -769,9 +788,10 @@ real_path() {
 RP_KNOWN="|"
 only_root() {
     # After real_path: puts the owner of the file into rp_uid, and root into rp_by when only root can change the file
-    # and what leads to it.
+    # and what leads to it. rp_up is the same for what leads to it.
     rp_uid=""; rp_by=root
     while [ -n "$rp_via" ]; do
+        rp_up="$rp_by"
         rp_at="${rp_via%%"$NL"*}"; rp_via="${rp_via#*"$NL"}"
         case "$RP_KNOWN" in *"|$rp_at|"*) rp_uid=0; continue ;; esac
         rp_stat=$(cred_stat "$rp_at") || rp_stat="|"
@@ -1052,7 +1072,7 @@ function put(end,   i, out, d) {
     else if (d == "location") most(3)
     else if (d == "try_files") { for (i = 2; i <= n; i++) sub(/\?.*/, "?", W[i]) }
     else if (d !~ /^(listen|server_name)$/) n = 1
-    for (i = 2; i <= n; i++) out = out "\t" (d ~ /^(if|location|rewrite|try_files)$/ && random(W[i]) ? "_" : W[i])
+    for (i = 2; i <= n; i++) out = out "\t" (d ~ /^(if|location|rewrite|try_files)$/ ? address(W[i]) : W[i])
     print out (end == ";" ? "" : "\t" end)
 }
 END { exit (deep || skip || lua || q != "" ? 3 : 0) }
@@ -1064,6 +1084,7 @@ WEB_AWK_APACHE="$AWK_RANDOM"'
     if (line ~ /\\$/) { more = substr(line, 1, length(line) - 1); next }
     sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line)
     if (line == "" || line ~ /^#/) next
+    if (line ~ /^</ && match(line, /.*>/)) line = substr(line, 1, RLENGTH) # Apache overlooks what stands behind it
     n = 0; w = ""; q = ""; len = length(line)
     for (i = 1; i <= len; i++) {
         c = substr(line, i, 1)
@@ -1077,7 +1098,7 @@ WEB_AWK_APACHE="$AWK_RANDOM"'
     d = tolower(W[1])
     if (d ~ /^</) deep += (d ~ /^<\// ? -1 : 1)
     if (d ~ /^<\//) { n = 1; if (d !~ /^<\/[a-z]+>$/) d = "</other" }
-    else if (d ~ /^<(virtualhost|(directory|files|location)(match)?|ifmodule|ifversion|ifdefine)$/) sub(/>$/, "", W[n])
+    else if (d ~ /^<(virtualhost|(directory|files|location)(match)?|ifmodule|ifversion|ifdefine)$/) { sub(/>$/, "", W[n]); if (W[n] == "") n-- }
     else if (d ~ /^<require(all|any|none)>$/) { sub(/>$/, "", d); n = 1 }
     else if (d ~ /^</) { d = "<other"; n = 1 }
     else if (d == "rewriterule") { if (W[3] != "-") W[3] = "path"; gsub(/(E|env|CO|cookie)=[^],]*/, "", W[4]) }
@@ -1090,14 +1111,14 @@ WEB_AWK_APACHE="$AWK_RANDOM"'
     else if (d ~ /^(authtype|sethandler)$/) n = 1
     else if (d !~ /^(include|includeoptional|serverroot|listen|servername|serveralias|documentroot|virtualdocumentroot|alias|aliasmatch|order|allowoverride|rewriteengine|user)$/) next
     out = NR "\t" d
-    for (i = 2; i <= n; i++) out = out "\t" (d ~ /^(<location|rewrite|redirect)/ && random(W[i]) ? "_" : W[i])
+    for (i = 2; i <= n; i++) out = out "\t" (d ~ /^(<location|rewrite|redirect|proxypass)/ || i == 2 && d ~ /^alias/ ? address(W[i]) : W[i])
     print out
 }
 END { exit (deep || more != "" ? 3 : 0) }
 '
 WEB_AWK_CADDY="$AWK_RANDOM"'
 function words(from,   i, text) {
-    for (i = from; i <= n; i++) text = text "\t" (random(W[i]) ? "_" : W[i])
+    for (i = from; i <= n; i++) text = text "\t" address(W[i])
     return text
 }
 function show(text, from) {
@@ -1137,7 +1158,7 @@ function put(   d, i, m) {
     else if (d == "try_files") { for (i = 2; i <= n; i++) sub(/\?.*/, "?", W[i]); open = 0; show(NR "\ttry_files\t*", 2) }
     else if (d ~ /^(root|redir|rewrite|uri|basic_auth|forward_auth|invoke|handle|handle_path|route|abort|error|respond|reverse_proxy|file_server)$/) {
         i = 2; m = "*"
-        if ((n > 2 || d !~ /^(root|redir|rewrite)$/) && W[2] ~ /^([\/@]|\*$)/) { i = 3; m = random(W[2]) ? "_" : W[2] }
+        if ((n > 2 || d !~ /^(root|redir|rewrite)$/) && W[2] ~ /^([\/@]|\*$)/) { i = 3; m = address(W[2]) }
         if (d != "root") n = 0
         if (open && d !~ /^(handle|handle_path|route|file_server)$/) { skip = 1; open = 0 }
         show(NR "\t" d "\t" m, i)
@@ -1252,6 +1273,22 @@ web_files() {
     IFS="$wf_ifs"; set +f
 }
 
+of_image() {
+    # After only_root for a program in the container of process $1: whether nobody in there can change it though it does
+    # not belong to root. The program of the official image of Caddy belongs to 1001, which is no account in there. A
+    # file of the host can have the device number of the image, so what is mounted tells them apart.
+    case "$rp_up|${rp_stat%%|*}" in "root|"[0-7][0145][0145]) ;; *) return 1 ;; esac
+    case "$rp_path" in *[!A-Za-z0-9._/-]*) return 1 ;; esac
+    awk -v file="$rp_path/" '$5 == "/" { top = 1; next } index(file, $5 "/") == 1 { top = 0; exit } END { exit top ? 0 : 1 }' "/proc/$1/mountinfo" 2>/dev/null || return 1
+    oi_uid="$rp_uid"
+    disk_file "/proc/$1/root" /etc/passwd || return 1
+    web_read "/proc/$1/root$rp_path" 'BEGIN { FS = ":" } $3 == '"$oi_uid"' { known = 1 } END { exit known }' || return 1
+    oi_ns=$(readlink "/proc/$1/ns/pid" 2>/dev/null) || return 1
+    for oi_pid in $(grep -lE "^Uid:.*$TAB$oi_uid($TAB|\$)" /proc/[0-9]*/status 2>/dev/null); do
+        if [ "$(readlink "${oi_pid%/status}/ns/pid" 2>/dev/null)" = "$oi_ns" ]; then return 1; fi
+    done
+}
+
 web_pids() {
     # $1 name of a program: the processes that run it. Not every host has pgrep.
     for wp_file in $(grep -lx "$1" /proc/[0-9]*/comm 2>/dev/null); do
@@ -1326,7 +1363,7 @@ emit_websites() {
             if [ "$ws_id" = "?" ]; then printf 'server|%s|%s|%s|?|-\n' "$ws_kind" "$ws_exe" "$ws_conf"; continue; fi
             # Root can run the program when nobody else can change it, nor chose the settings that it was started with.
             ws_by=-
-            if real_path "$ws_pre" "$ws_exe" && only_root; then
+            if real_path "$ws_pre" "$ws_exe" && { only_root || { [ -n "$ws_pre" ] && of_image "$ws_pid"; }; }; then
                 if [ "${ws_who#*|}" = 0 ] || { real_path "$ws_pre" "$ws_conf" && only_root; }; then ws_by=root; fi
             fi
             printf 'server|%s|%s|%s|%s|%s\n' "$ws_kind" "$ws_exe" "$ws_conf" "$ws_id" "$ws_by"
