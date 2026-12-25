@@ -578,6 +578,14 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 			c.UIDKnown = true
 		}
 		c.Programs, c.KnownValues = rec.programs, rec.known
+		if rec.uid > 0 {
+			c.UIDs = []int{rec.uid}
+		}
+		for _, p := range rec.programs {
+			if !slices.Contains(c.UIDs, p.UID) {
+				c.UIDs = append(c.UIDs, p.UID)
+			}
+		}
 		for _, m := range rec.doc.Mounts {
 			if m.Type == "bind" {
 				c.Mounts = append(c.Mounts, ContainerMount{m.Source, m.Destination})

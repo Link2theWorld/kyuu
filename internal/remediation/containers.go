@@ -26,14 +26,27 @@ type GrantKind string
 const (
 	GrantPrivileged GrantKind = "privileged"
 	GrantSocket     GrantKind = "socket" // of the container engine
-	GrantMount      GrantKind = "mount"  // the container can write to what decides who is root
+	GrantMount      GrantKind = "mount"  // the container can write to what decides who is root, or to what root runs
 	GrantCapability GrantKind = "capability"
 )
 
 var (
-	engineSocket  = regexp.MustCompile(`(^|/)(docker|podman|containerd)\.sock$`)
-	takeoverMount = regexp.MustCompile(`^/(etc(/(cron\.[a-z]+|crontab|docker|group|init\.d|ld\.so\.(conf\.d|preload)|pam\.d|passwd|profile(\.d)?|rc\.local|shadow|ssh|sudoers(\.d)?|systemd(/system)?))?|root(/\.ssh)?|home(/[^/]+/\.ssh)?|boot|proc|sys|var/lib/docker)?$`)
-	takeoverCaps  = []string{"ALL", "BPF", "DAC_READ_SEARCH", "SYS_ADMIN", "SYS_MODULE", "SYS_RAWIO"}
+	engineSocket = regexp.MustCompile(`(^|/)(docker|podman|containerd|crio)\.sock$`)
+	// engineDir has the socket of an engine in it.
+	engineDir = regexp.MustCompile(`^(/var)?/run(/(containerd|crio|k3s(/containerd)?|podman|user(/[0-9]+(/podman)?)?))?$`)
+	// otherSocket takes requests in another language than that of Docker, which no proxy for Docker understands.
+	otherSocket  = regexp.MustCompile(`/(containerd|crio|k3s|user/[0-9]+$)`)
+	takeoverCaps = []string{"ALL", "BPF", "DAC_READ_SEARCH", "SYS_ADMIN", "SYS_MODULE", "SYS_RAWIO"}
+
+	// Whoever can write to one of the first directories, or to anything in the others, decides who is root on the host or
+	// what root runs.
+	takeoverPath = regexp.MustCompile(`^/((etc|proc|sys|usr|usr/local|var/spool)$|(boot|etc/(anacrontab|apt|bash\.bashrc|bashrc|cron[^/]*|default|docker|environment|group|gshadow|` +
+		`init\.d|ld\.so\.[^/]+|logrotate\.d|modprobe\.d|nsswitch\.conf|pam\.d|passwd|polkit-1|profile(\.d)?|rc\.local|security|shadow|ssh|sudo[^/]*|systemd|udev|update-motd\.d)|` +
+		`proc/(1|sys|sysrq-trigger)|sys/kernel|(usr/(local/)?)?(bin|lib|lib64|sbin)|var/(lib/(containerd|docker)|spool/cron))(/|$))`)
+	// takeoverHome is the same for a home directory: what decides who logs in, and what starts then.
+	takeoverHome = regexp.MustCompile(`^/\.(bash_aliases|bash_login|bash_profile|bashrc|(config/(autostart|fish|systemd)|local/bin)(/.*)?|profile|ssh(/(authorized_keys2?|config|environment|rc))?|zlogin|zprofile|zshenv|zshrc)$`)
+	homeDir      = regexp.MustCompile(`^(/root|/home/[^/]+)(/|$)`)
+	volumeOfData = regexp.MustCompile(`^/var/lib/docker/volumes/.`)
 )
 
 // dockerPrograms are programs that use the container engine for what they do, by the places where their makers publish
@@ -89,11 +102,13 @@ func (c HostContainer) Grants() []Grant {
 		readOnly := slices.Contains(c.ReadOnly, m)
 		switch {
 		case runs && engineSocket.MatchString(m):
-		case engineSocket.MatchString(m), m == "/run", m == "/var/run", m == "/" && readOnly && c.Root:
+		case engineSocket.MatchString(m), engineDir.MatchString(m), m == "/" && readOnly && c.Root:
 			// A socket takes requests on a read-only mount too.
 			out = append(out, Grant{GrantSocket, m})
-		case c.Root && !readOnly && takeoverMount.MatchString(m):
-			out = append(out, Grant{GrantMount, m})
+		case !readOnly:
+			if takesOver, _ := c.takesOver(m); takesOver {
+				out = append(out, Grant{GrantMount, m})
+			}
 		}
 	}
 	for _, name := range c.Caps {
@@ -102,6 +117,29 @@ func (c HostContainer) Grants() []Grant {
 		}
 	}
 	return out
+}
+
+// takesOver reports whether a container that can write to a file or directory of the host takes it over that way.
+// above is true for a directory that also holds data of its owner, who alone knows which part the container needs.
+func (c HostContainer) takesOver(mount string) (yes, above bool) {
+	homes := c.Homes
+	if c.Root { // it can write to the home directories of all accounts
+		if home := homeDir.FindStringSubmatch(mount); home != nil {
+			homes = append(slices.Clone(homes), home[1])
+		}
+		if takeoverPath.MatchString(mount) {
+			return !volumeOfData.MatchString(mount), false
+		}
+		above = slices.Contains([]string{"/", "/home", "/var", "/var/lib"}, mount)
+	}
+	for _, home := range homes {
+		inside, ok := strings.CutPrefix(mount, home)
+		if ok && takeoverHome.MatchString(inside) {
+			return true, false
+		}
+		above = above || ok && slices.Contains([]string{"", "/.config", "/.local"}, inside) || strings.HasPrefix(home, strings.TrimSuffix(mount, "/")+"/")
+	}
+	return above, above
 }
 
 // renderContainerLeastPrivilege takes away what lets containers take over the host, and leaves them what their
@@ -117,12 +155,15 @@ func renderContainerLeastPrivilege(h *Host, f core.Finding, _ map[string]string)
 	services := map[string]bool{}
 	for _, c := range h.Containers {
 		service := c.ComposeProject + "/" + c.ComposeService
-		if !slices.Contains(sliceFromEvidence(f.Evidence, "containers"), c.Name) || c.ComposeService != "" && services[service] {
+		if !slices.Contains(sliceFromEvidence(f.Evidence, "containers"), c.Name) || c.ComposeService != "" && services[service] || len(c.Grants()) == 0 {
 			continue
 		}
 		services[service] = true
 		less := lessRightsOf(c)
 		switch {
+		case otherSocket.MatchString(less.socket):
+			notes = append(notes, note("controls_host", "name", c.Name, "path", less.socket))
+			continue
 		case less.socket != "":
 			notes = append(notes, note("uses_docker", "name", c.Name, "path", less.socket))
 			continue
@@ -178,10 +219,11 @@ func renderContainerLeastPrivilege(h *Host, f core.Finding, _ map[string]string)
 
 // lessRights takes from a container what lets it take over the host.
 type lessRights struct {
+	name       string
 	privileged bool     // it has full rights
 	dropCaps   []string // capabilities that go
 	readOnly   []string // mounts that stay for reading
-	unmount    []string // mounts that hand over the host for reading too
+	unmount    []string // mounts with data of the owner, who knows which part of them it needs
 	socket     string   // the engine takes requests from it
 
 	// caps and devices are what its programs use of full rights now, and total what only full rights allow.
@@ -197,7 +239,7 @@ var (
 )
 
 func lessRightsOf(c HostContainer) lessRights {
-	var less lessRights
+	less := lessRights{name: c.Name}
 	for _, g := range c.Grants() {
 		switch {
 		case g.Kind == GrantPrivileged:
@@ -206,10 +248,12 @@ func lessRightsOf(c HostContainer) lessRights {
 			less.dropCaps = append(less.dropCaps, g.Name)
 		case g.Kind == GrantSocket:
 			less.socket = g.Name
-		case g.Name == "/":
-			less.unmount = append(less.unmount, g.Name)
 		default:
-			less.readOnly = append(less.readOnly, g.Name)
+			if _, above := c.takesOver(g.Name); above {
+				less.unmount = append(less.unmount, g.Name)
+			} else {
+				less.readOnly = append(less.readOnly, g.Name)
+			}
 		}
 	}
 	network := c.NetworkMode == "host"
@@ -234,7 +278,7 @@ func lessRightsOf(c HostContainer) lessRights {
 
 func (less lessRights) edit(files []*composeFile) bool {
 	if len(less.unmount) > 0 {
-		return false // nobody but its owner knows which directories it needs
+		return false
 	}
 	var last *composeFile // the one that gives it full rights in the end
 	if less.privileged {
@@ -361,9 +405,6 @@ func (less lessRights) options(compose bool) []core.PlanNote {
 	for _, name := range less.dropCaps {
 		leave = append(leave, capability+name)
 	}
-	for _, dir := range less.unmount {
-		leave = append(leave, volume+dir+":…")
-	}
 	for _, name := range less.caps {
 		add = append(add, capability+name)
 	}
@@ -373,9 +414,15 @@ func (less lessRights) options(compose bool) []core.PlanNote {
 	for _, dir := range less.readOnly {
 		leave, add = append(leave, volume+dir+":…"), append(add, volume+dir+":…:ro")
 	}
-	out := []core.PlanNote{note("leave_out", "options", strings.Join(leave, ", "))}
+	var out []core.PlanNote
+	if len(leave) > 0 {
+		out = append(out, note("leave_out", "options", strings.Join(leave, ", ")))
+	}
 	if len(add) > 0 {
 		out = append(out, note("add_options", "options", strings.Join(add, ", ")))
+	}
+	if len(less.unmount) > 0 {
+		out = append(out, note("mount_less", "name", less.name, "paths", strings.Join(less.unmount, ", ")))
 	}
 	return out
 }

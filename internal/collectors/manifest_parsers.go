@@ -292,6 +292,7 @@ type ContainerRuntimeEntry struct {
 	DockerSockMounted   bool
 	SensitiveHostMounts []string
 	ReadOnlyMounts      []string // those of SensitiveHostMounts that the container cannot write to
+	WritableMounts      []string // all files and directories of the host that it can write to
 	DangerousCaps       []string
 	Ports               []string
 	Platform            string
@@ -328,6 +329,8 @@ type ContainerRuntimeEntry struct {
 	OwnConfig bool     // a file or directory of settings is mounted
 	// Programs are the processes in the container that do not run as root.
 	Programs []Program
+	// UIDs are the accounts other than root that its programs run as.
+	UIDs []int
 	// Mounts are the files and directories of the host the container has.
 	Mounts []ContainerMount
 	// KnownValues names the variables that hold a password that images, guides and sample files use.
@@ -462,6 +465,7 @@ func ParseComposeFile(composePath, content string) ([]ContainerRuntimeEntry, err
 			DockerSockMounted:   dockerSock,
 			SensitiveHostMounts: sensitive,
 			ReadOnlyMounts:      mounts.readOnly(sensitive),
+			WritableMounts:      mounts.writableSources(),
 			DangerousCaps:       caps,
 			Ports:               ports,
 			Platform:            platform,
@@ -544,6 +548,16 @@ func (b *bindMounts) readOnly(sources []string) []string {
 	for _, s := range sources {
 		if !b.writable[s] {
 			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (b *bindMounts) writableSources() []string {
+	var out []string
+	for _, s := range b.sources {
+		if b.writable[s] {
+			out = appendUniqueString(out, s)
 		}
 	}
 	return out

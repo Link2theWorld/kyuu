@@ -83,6 +83,12 @@ func TestContainersThatControlTheHost(t *testing.T) {
 		}, want: []string{"HIGH web:compose:/opt/backup/compose.yml Container can take over the host through /etc, SYS_ADMIN · compose.yml"}},
 		"no Compose file": {facts: []core.Fact{other, container("builder", map[string]any{"privileged": true})},
 			want: []string{"HIGH web:container:builder 1 privileged container · builder"}},
+		"account of an administrator": {facts: []core.Fact{
+			core.NewFact("ssh", "web", "host.user", "ops", map[string]any{"username": "ops", "uid": 1000, "home": "/home/ops", "sudo_all": true}),
+			container("notes", map[string]any{"running_as_root": false, "uids": []int{1000}, "writable_mounts": []string{"/home/ops/notes"}}),
+			container("sync", map[string]any{"running_as_root": false, "uids": []int{1000}, "writable_mounts": []string{"/home/ops"}}),
+			container("web", map[string]any{"running_as_root": false, "uids": []int{33}, "writable_mounts": []string{"/home/ops"}}),
+		}, want: []string{"HIGH web:container:sync Container can take over the host through /home/ops · sync"}, score: 67},
 	} {
 		t.Run(name, func(t *testing.T) {
 			findings := evaluateAll(t, tc.facts, now)

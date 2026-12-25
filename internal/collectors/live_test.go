@@ -139,6 +139,9 @@ engine=docker running=2
 litellm b2 none
 service b2 own.service /etc/containers/systemd/own.container
 uid a1 0
+uid b2 1000
+user b2 1000 1000 own
+user b2 33 33,1000 www
 uses a1 /dev/ttyUSB0
 uses a1 net:wg0
 litellm a1 none
@@ -167,6 +170,7 @@ unset|/srv/gw/compose.yml||SUFFIX|
 		"uses":                  "[/dev/ttyUSB0 net:wg0]",
 		"sensitive_host_mounts": "[/etc /root]",
 		"read_only_mounts":      "[/etc]",
+		"writable_mounts":       "[/root]",
 		"compose_env_files":     "[prod.env]",
 		"compose_lines":         "[/srv/gw/compose.yml:1:services: /srv/gw/compose.yml:9:  gw:]",
 		// AZURE_API_KEY is empty in the container too, and PORT belongs to another service.
@@ -177,7 +181,7 @@ unset|/srv/gw/compose.yml||SUFFIX|
 			t.Errorf("%s: got %s, want %s", key, got, want)
 		}
 	}
-	if own := factsOf(facts, collectors.FactContainerRuntime)["own"]; own["service_unit"] != "own.service" || own["service_file"] != "/etc/containers/systemd/own.container" {
+	if own := factsOf(facts, collectors.FactContainerRuntime)["own"]; own["service_unit"] != "own.service" || own["service_file"] != "/etc/containers/systemd/own.container" || fmt.Sprint(own["uids"]) != "[1000 33]" {
 		t.Errorf("own: %v", own)
 	}
 }

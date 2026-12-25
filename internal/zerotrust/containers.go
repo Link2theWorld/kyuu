@@ -31,12 +31,18 @@ func (c hostedContainer) onlySocket() bool {
 func collectContainers(eval core.EvalContext) []hostedContainer {
 	var out []hostedContainer
 	seen := map[string]bool{}
+	hosts := remediation.Hosts(eval.Facts)
 	for _, f := range eval.FactsOfKind("container.runtime") {
 		c := hostedContainer{HostContainer: remediation.ContainerFromFact(f), targetID: f.TargetID, composePath: strings.TrimSpace(strVal(f.Data, "compose_path"))}
 		if c.targetID == "" || c.Name == "" || seen[c.targetID+"|"+c.Name] {
 			continue
 		}
 		seen[c.targetID+"|"+c.Name] = true
+		if h := hosts[c.targetID]; h != nil {
+			if i := slices.IndexFunc(h.Containers, func(on remediation.HostContainer) bool { return on.Name == c.Name }); i >= 0 {
+				c.HostContainer = h.Containers[i] // with what the accounts of the host say about it
+			}
+		}
 		c.grants = c.Grants()
 		out = append(out, c)
 	}

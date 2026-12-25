@@ -163,7 +163,9 @@ type HostContainer struct {
 	Unit           string   // the systemd unit that makes a container of Podman
 	UnitFile       string
 	NetworkMode    string
-	Root           bool // its main process runs as root
+	Root           bool     // its main process runs as root
+	UIDs           []int    // other accounts that its programs run as
+	Homes          []string // the home directories that administrators of the host with these numbers have
 	Privileged     bool
 	AutoRemove     bool // started with --rm
 	Caps           []string
@@ -250,6 +252,13 @@ func Hosts(facts []core.Fact) map[string]*Host {
 	for id, h := range hosts {
 		if h.OS == "" && len(h.Sockets) == 0 && len(h.Accounts) == 0 {
 			delete(hosts, id)
+		}
+		for i, c := range h.Containers {
+			for _, a := range h.Accounts {
+				if a.UID > 0 && slices.Contains(c.UIDs, a.UID) && (a.Admin || slices.Contains(a.Groups, "docker")) && len(a.Home) > 1 {
+					h.Containers[i].Homes = append(h.Containers[i].Homes, a.Home)
+				}
+			}
 		}
 		h.Networks = slices.DeleteFunc(h.Networks, func(n HostNetwork) bool {
 			return slices.ContainsFunc(h.Tunnels, func(t HostTunnel) bool { return t.Interface == n.Interface })
@@ -443,6 +452,21 @@ func ContainerFromFact(f core.Fact) HostContainer {
 	} else {
 		user, _, _ := strings.Cut(factStr(f, "user"), ":")
 		c.Root = user == "" || user == "0" || user == "root"
+	}
+	switch uids := f.Data["uids"].(type) {
+	case []int:
+		c.UIDs = uids
+	case []any:
+		for _, u := range uids {
+			if n, ok := toInt(u); ok {
+				c.UIDs = append(c.UIDs, n)
+			}
+		}
+	}
+	for _, m := range factList(f, "writable_mounts") {
+		if !slices.Contains(c.Mounts, m) {
+			c.Mounts = append(slices.Clone(c.Mounts), m)
+		}
 	}
 	if factBool(f, "docker_sock_mounted") && !slices.ContainsFunc(c.Mounts, engineSocket.MatchString) {
 		c.Mounts = append(slices.Clone(c.Mounts), "/var/run/docker.sock")

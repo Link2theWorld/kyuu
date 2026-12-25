@@ -306,7 +306,7 @@ func buildContainerRuntimeFact(collector, targetID string, c ContainerRuntimeEnt
 		}
 	}
 	for k, v := range map[string][]string{
-		"read_only_mounts": c.ReadOnlyMounts, "compose_files": c.ComposeFiles, "compose_env_files": c.EnvFiles,
+		"read_only_mounts": c.ReadOnlyMounts, "writable_mounts": c.WritableMounts, "compose_files": c.ComposeFiles, "compose_env_files": c.EnvFiles,
 		"compose_unset": c.ComposeUnset, "uses": c.Uses, "env_names": c.EnvNames, "settings": c.Settings, "flags": c.Flags,
 	} {
 		if len(v) > 0 {
@@ -315,6 +315,9 @@ func buildContainerRuntimeFact(collector, targetID string, c ContainerRuntimeEnt
 	}
 	if len(c.KnownValues) > 0 {
 		data["known_value_names"] = c.KnownValues
+	}
+	if len(c.UIDs) > 0 {
+		data["uids"] = c.UIDs
 	}
 	if len(c.ComposeLines) > 0 {
 		lines := make([]string, 0, len(c.ComposeLines))

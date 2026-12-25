@@ -316,6 +316,7 @@ func convertDockerDocToRuntime(d dockerContainerDoc) ContainerRuntimeEntry {
 		DockerSockMounted:   dockerSock,
 		SensitiveHostMounts: sensitive,
 		ReadOnlyMounts:      mounts.readOnly(sensitive),
+		WritableMounts:      mounts.writableSources(),
 		DangerousCaps:       caps,
 		Ports:               ports,
 		Platform:            platform,

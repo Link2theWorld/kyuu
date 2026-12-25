@@ -482,6 +482,12 @@ func TestComposeChanges(t *testing.T) {
 			files: []string{app("    cap_add: [SYS_ADMIN, NET_ADMIN]\n")}, plan: rights(box{caps: []string{"SYS_ADMIN", "NET_ADMIN"}}),
 			want: "cap_add: [NET_ADMIN]", notes: "starts_again",
 		},
+		"writable files": {
+			files: []string{app("    volumes:\n      - /etc/cron.d/report:/report.cron\n      - /root/.ssh/authorized_keys:/root/.ssh/authorized_keys:rw\n      - /home/ops/shop:/shop\n")},
+			plan:  rights(box{mounts: []string{"/etc/cron.d/report:/report.cron", "/root/.ssh/authorized_keys:/root/.ssh/authorized_keys", "/home/ops/shop:/shop"}}),
+			want: "volumes: [{type: bind, source: /etc/cron.d/report, target: /report.cron, read_only: true}, {type: bind, source: /root/.ssh/authorized_keys, target: /root/.ssh/authorized_keys, read_only: true}, " +
+				"{type: bind, source: /home/ops/shop, target: /shop}]", notes: "starts_again,read_only",
+		},
 		"writable directory": {
 			files: []string{app("    volumes:\n      - \"/etc/:/host/etc:rw,rslave\"\n      - data:/data\n") + "volumes:\n  data:\n"}, plan: etc,
 			want:  "volumes: [{type: bind, source: /etc, target: /host/etc, read_only: true}, {type: volume, source: data, target: /data}]",

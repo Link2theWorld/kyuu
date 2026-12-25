@@ -2,6 +2,7 @@ package remediation_test
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -84,8 +85,10 @@ func TestContainerRightsWithoutCommands(t *testing.T) {
 	}{
 		"variable of the shell": {files: privileged, more: map[string]any{"privileged": true, "compose_unset": []string{"TAG", "ZONE"}}, notes: "unset_vars"},
 		"flag from elsewhere":   {files: compose("    <<:\n"), more: map[string]any{"privileged": true}, notes: "by_hand,leave_out"},
-		"whole disk":            {files: compose("    volumes:\n      - /:/host\n"), more: map[string]any{"sensitive_host_mounts": []string{"/"}}, notes: "by_hand,leave_out"},
+		"whole disk":            {files: compose("    volumes:\n      - /:/host\n"), more: map[string]any{"sensitive_host_mounts": []string{"/"}}, notes: "by_hand,mount_less"},
+		"home directory":        {files: compose("    volumes:\n      - /home/ops:/srv\n"), more: map[string]any{"writable_mounts": []string{"/home/ops"}}, notes: "by_hand,mount_less"},
 		"engine socket":         {files: privileged, more: map[string]any{"privileged": true, "sensitive_host_mounts": []string{"/run/docker.sock"}}, notes: "uses_docker"},
+		"socket of containerd":  {files: compose(""), more: map[string]any{"sensitive_host_mounts": []string{"/run/containerd"}}, notes: "controls_host"},
 		"containers of its own": {files: privileged, more: map[string]any{"privileged": true, "uses": []string{"containers"}}, notes: "runs_containers"},
 		"disk":                  {files: privileged, more: map[string]any{"privileged": true, "uses": []string{"/dev/sda1", "/dev/snd/timer"}}, notes: "needs_rights"},
 		"panel":                 {files: privileged, more: map[string]any{"privileged": true, "paas_platform": "coolify"}, notes: "by_panel,leave_out"},
@@ -235,14 +238,43 @@ func TestContainerGrants(t *testing.T) {
 		"settings to read":          {map[string]any{"sensitive_host_mounts": []string{"/etc"}, "read_only_mounts": []string{"/etc"}}, "[]"},
 		"settings to write": {map[string]any{"sensitive_host_mounts": []string{"/etc", "/etc/cron.d", "/root/.ssh", "/home/ops/.ssh", "/var/lib/docker"}},
 			"[{mount /etc} {mount /etc/cron.d} {mount /root/.ssh} {mount /home/ops/.ssh} {mount /var/lib/docker}]"},
-		"settings without root": {map[string]any{"sensitive_host_mounts": []string{"/etc"}, "running_as_root": false}, "[]"},
-		"capabilities":          {map[string]any{"dangerous_caps": []string{"NET_ADMIN", "SYS_PTRACE", "DAC_OVERRIDE", "SYS_ADMIN", "ALL"}}, "[{capability SYS_ADMIN} {capability ALL}]"},
+		"directories above them": {map[string]any{"writable_mounts": []string{"/", "/home", "/home/ops", "/root", "/root/.config", "/usr/local", "/var", "/var/lib"}},
+			"[{mount /} {mount /home} {mount /home/ops} {mount /root} {mount /root/.config} {mount /usr/local} {mount /var} {mount /var/lib}]"},
+		"files in them": {map[string]any{"sensitive_host_mounts": []string{"/etc/cron.d/report", "/root/.ssh/authorized_keys"}, "writable_mounts": []string{"/home/ops/.bashrc", "/usr/bin/docker", "/lib/modules", "/var/lib/docker/containers"}},
+			"[{mount /etc/cron.d/report} {mount /root/.ssh/authorized_keys} {mount /home/ops/.bashrc} {mount /usr/bin/docker} {mount /lib/modules} {mount /var/lib/docker/containers}]"},
+		"directory of containerd": {map[string]any{"sensitive_host_mounts": []string{"/run/containerd", "/var/run/podman"}, "read_only_mounts": []string{"/run/containerd"}}, "[{socket /run/containerd} {socket /var/run/podman}]"},
+		"data":                    {map[string]any{"writable_mounts": []string{"/home/ops/shop/data", "/home/ops/.config/shop", "/root/shop", "/root/.ssh/known_hosts", "/opt/shop", "/var/log", "/usr/share/zoneinfo/UTC", "/var/lib/docker/volumes/shop_data/_data", "/etc/letsencrypt", "/sys/fs/cgroup", "/proc/meminfo"}}, "[]"},
+		"settings without root":   {map[string]any{"sensitive_host_mounts": []string{"/etc"}, "running_as_root": false}, "[]"},
+		"capabilities":            {map[string]any{"dangerous_caps": []string{"NET_ADMIN", "SYS_PTRACE", "DAC_OVERRIDE", "SYS_ADMIN", "ALL"}}, "[{capability SYS_ADMIN} {capability ALL}]"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := fmt.Sprint(remediation.ContainerFromFact(containerFact(nil, tc.data)).Grants()); got != tc.want {
 				t.Errorf("got %s, want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+// A container without root has the rights of an account of the host with the same number.
+func TestContainerGrantsOfAnAccount(t *testing.T) {
+	account := func(name string, uid int, home string, more map[string]any) core.Fact {
+		data := map[string]any{"username": name, "uid": uid, "home": home, "interactive_shell": true}
+		maps.Copy(data, more)
+		return hostFact("host.user", name, data)
+	}
+	accounts := []core.Fact{
+		account("ops", 1000, "/home/ops", map[string]any{"sudo_all": true}), account("ci", 1001, "/data/ci", map[string]any{"groups": []string{"docker"}}),
+		account("web", 1002, "/home/web", nil), account("root", 0, "/root", nil),
+	}
+	mounts := []string{"/", "/data", "/etc", "/home", "/home/ops", "/home/ops/.ssh/authorized_keys", "/home/ops/shop", "/home/web", "/data/ci/.bashrc"}
+	for uid, want := range map[int]string{
+		1000: "[{mount /} {mount /home} {mount /home/ops} {mount /home/ops/.ssh/authorized_keys}]",
+		1001: "[{mount /} {mount /data} {mount /data/ci/.bashrc}]", 1002: "[]", 1003: "[]",
+	} {
+		fact := containerFact(nil, map[string]any{"running_as_root": false, "uids": []int{uid}, "writable_mounts": mounts})
+		if got := fmt.Sprint(remediation.Hosts(append(accounts, fact))["web"].Containers[0].Grants()); got != want {
+			t.Errorf("%d: got %s, want %s", uid, got, want)
+		}
 	}
 }
 
