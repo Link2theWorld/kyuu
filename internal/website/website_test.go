@@ -80,6 +80,45 @@ func TestNginx(t *testing.T) {
 	}
 }
 
+// What the settings leave open about a file is said. Rules that refuse the file whatever the rest is do not leave it open.
+func TestSettingsThatLeaveItOpen(t *testing.T) {
+	const directory, pattern = "a directory of a website has a variable", "KYUU does not know how to read a pattern"
+	nginx := func(body string) string {
+		return reduced(t, "nginx", "/etc/nginx/nginx.conf", "http {\nserver {\n"+body+"\n}\n}\n")
+	}
+	apache := func(body string) string {
+		return reduced(t, "apache", "/etc/apache2/apache2.conf", "<VirtualHost *:80>\n"+body+"\n</VirtualHost>\n")
+	}
+	caddy := func(body string) string {
+		return reduced(t, "caddy", "/etc/caddy/Caddyfile", "shop.example.com {\n"+body+"\n\tfile_server\n}\n")
+	}
+	for name, c := range map[string]struct{ section, file, want string }{
+		"nginx, by name":              {nginx("root /srv/$host/public;"), "/srv/shop.example.com/public/.env", directory},
+		"nginx, by name, deeper":      {nginx("root /srv/$host/public;"), "/srv/shop.example.com/public/api/.env", directory},
+		"nginx, beside it":            {nginx("root /srv/$host/public;"), "/srv/shop.example.com/.env", ""},
+		"nginx, refused":              {nginx("root /srv/${host};\nlocation ~ /\\. { deny all; }"), "/srv/shop.example.com/.env", ""},
+		"nginx, anywhere":             {nginx("root $webroot;"), "/opt/app/.env", directory},
+		"nginx, anywhere and refused": {nginx("root $webroot;\nlocation ~ /\\.env { return 404; }"), "/opt/app/.env", ""},
+		"nginx, part of the address":  {nginx("location ~ ^/files/(.*)$ { alias /srv/files/$1; }"), "/srv/files/a/.env", directory},
+		"nginx, pattern":              {nginx("root /srv;\nlocation ~ (?<=a)b { deny all; }"), "/srv/.env", pattern},
+		"nginx, pattern elsewhere":    {nginx("root /srv/shop;\nlocation ~ (?<=a)b { deny all; }"), "/srv/api/.env", ""},
+		"Apache, from outside":        {apache("DocumentRoot ${WEB}/public"), "/srv/public/.env", directory},
+		"Apache, by name":             {apache("VirtualDocumentRoot /srv/%0"), "/srv/shop.example.com/.env", directory},
+		"Apache, refused":             {apache("VirtualDocumentRoot /srv/%1.%2+\nRedirectMatch 404 /\\.env"), "/srv/shop.example.com/.env", ""},
+		"Caddy, by name":              {caddy("\troot * /srv/{host}"), "/srv/shop.example.com/.env", directory},
+		"Caddy, from outside":         {caddy("\troot * {$WEB:/srv}"), "/srv/.env", directory},
+		"Caddy, refused":              {caddy("\troot * /srv/{host}\n\trespond */.env* 404"), "/srv/shop.example.com/.env", ""},
+	} {
+		s := Parse(c.section)[0]
+		if sites := s.Sites(c.file); len(sites) != 0 || s.Unread() != c.want {
+			t.Errorf("%s: %+v, not read %q, want %q", name, sites, s.Unread(), c.want)
+		}
+		if s.Sites("/home/eve/.env"); c.want == "" && s.Unread() != "" {
+			t.Errorf("%s: not read %q for a file somewhere else", name, s.Unread())
+		}
+	}
+}
+
 func check(t *testing.T, sites []Site, want string, fits bool) {
 	t.Helper()
 	got := ""

@@ -185,6 +185,37 @@ func TestApplicationFilesOfAHost(t *testing.T) {
 	}
 }
 
+// A directory can have a name in any language. What the output of the collector has no place for is listed as not read.
+func TestNamesOfApplicationDirectories(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"etc/x", "srv/网站/приложение", "srv/a|b", "srv/a\tb", "srv/\xcd\xf8"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			continue // macOS has no names that are not UTF-8
+		}
+		if err := os.WriteFile(filepath.Join(root, dir, ".env"), []byte("DB_PASSWORD=kq8v2m1p9x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := exec.Command("/bin/sh", "../../scripts/kyuu-readonly-collect.sh", "--fixture-root", root).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "h"}, string(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range evaluateSecrets(t, facts, nil) {
+		got = append(got, fmt.Sprint(f.Evidence["path"]))
+	}
+	if strings.Join(got, " ") != "/srv/网站/приложение/.env" {
+		t.Errorf("findings for %q", got)
+	}
+	if unread := fmt.Sprint(core.UnreadParts(facts)); !strings.Contains(unread, "a path with unusual characters (a .env or Compose file)") {
+		t.Errorf("not read %s", unread)
+	}
+}
+
 // Tools that deploy an application keep its .env file in one place, with a link to it in every release.
 func TestLinksToApplicationFiles(t *testing.T) {
 	root := t.TempDir()

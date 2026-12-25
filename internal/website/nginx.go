@@ -46,6 +46,8 @@ func (s *Server) nginx() func(file string) []Site {
 		http    nginxScope
 		srv     *directive
 		folders []folder
+		// taken are directories of which a part is taken from the address.
+		taken []string
 	}
 	var blocks []block
 	for _, d := range s.tree(s.Conf, 0) {
@@ -55,16 +57,31 @@ func (s *Server) nginx() func(file string) []Site {
 		http := nginxScope{}.enter(d.block, "")
 		for _, srv := range d.block {
 			if srv.name() == "server" && srv.opens {
-				blocks = append(blocks, block{http, srv, s.nginxFolders(http, srv)})
+				folders, taken := s.nginxFolders(http, srv)
+				blocks = append(blocks, block{http, srv, folders, taken})
 			}
 		}
 	}
 	return func(file string) []Site {
 		var out []Site
 		for _, b := range blocks {
+			for _, dir := range b.taken {
+				if m, _ := s.matches("^"+shape(dir, ".*", ".*")+"$", file, false); m {
+					s.unsure = openDirectory
+				}
+			}
 			for _, f := range b.folders {
-				uri, ok := f.address(file)
-				if !ok || !s.nginxServes(b.http, b.srv, uri, file) {
+				dir, fits := s.fit(f.dir, file)
+				uri, ok := folder{dir, f.prefix}.address(file)
+				if !fits || !ok {
+					continue
+				}
+				served, open := s.nginxServes(b.http, b.srv, uri, file)
+				if !served {
+					continue
+				}
+				if open {
+					s.unsure = openDirectory
 					continue
 				}
 				site := Site{Server: s, Path: uri, File: b.srv.file, Line: b.srv.line}
@@ -72,7 +89,8 @@ func (s *Server) nginx() func(file string) []Site {
 				hidden := *b.srv
 				hidden.block = append([]*directive{{words: []string{"location", "~", Hide(path.Base(file))},
 					block: []*directive{{words: []string{"return", "404"}}}, opens: true}}, b.srv.block...)
-				site.Fits = b.srv.alone && !s.nginxServes(b.http, &hidden, uri, file)
+				served, _ = s.nginxServes(b.http, &hidden, uri, file)
+				site.Fits = b.srv.alone && !served
 				if out = append(out, site); len(out) == maxSites {
 					return out
 				}
@@ -122,11 +140,10 @@ func (d *directive) location() (modifier, pattern string) {
 	return "", d.arg(1)
 }
 
-// nginxFolders returns the directories that a server block names.
-func (s *Server) nginxFolders(http nginxScope, srv *directive) []folder {
-	var out []folder
+// nginxFolders returns the directories that a server block names, and those of which a part is taken from the address.
+func (s *Server) nginxFolders(http nginxScope, srv *directive) (out []folder, taken []string) {
 	add := func(root, location string) {
-		if root != "" && !strings.Contains(root, "$") {
+		if root != "" {
 			out = append(out, folder{s.real(root), location})
 		}
 	}
@@ -143,23 +160,26 @@ func (s *Server) nginxFolders(http nginxScope, srv *directive) []folder {
 					add(d.arg(1), "")
 				} else if d.name() == "alias" && (modifier == "" || modifier == "^~") {
 					add(d.arg(1), pattern)
+				} else if d.name() == "alias" && variable.MatchString(d.arg(1)) {
+					taken = append(taken, d.arg(1))
 				}
 			}
 			walk(l.block)
 		}
 	}
 	walk(srv.block)
-	return out
+	return out, taken
 }
 
-// nginxServes reports whether a server block answers a request for a path with the content of a file.
-func (s *Server) nginxServes(scope nginxScope, srv *directive, uri, file string) bool {
+// nginxServes reports whether a server block answers a request for a path with the content of a file. open is set when
+// that depends on a variable.
+func (s *Server) nginxServes(scope nginxScope, srv *directive, uri, file string) (served, open bool) {
 	if s.nginxAnswers(srv.block, uri) {
-		return false
+		return false, false
 	}
 	chain, _, known := s.nginxLocate(srv.block, uri)
 	if !known {
-		return false
+		return false, false
 	}
 	scope = scope.enter(srv.block, "")
 	last := srv
@@ -169,26 +189,28 @@ func (s *Server) nginxServes(scope nginxScope, srv *directive, uri, file string)
 		last = l
 	}
 	if last != srv && s.nginxAnswers(last.block, uri) || scope.closed || scope.login {
-		return false
+		return false, false
 	}
 	for _, d := range last.block {
 		switch name := d.name(); {
 		case last != srv && (strings.HasSuffix(name, "_pass") || strings.HasPrefix(name, "content_by_") || name == "internal" || name == "perl" || name == "stub_status"):
-			return false
+			return false, false
 		case name == "try_files":
 			tried := false
 			for i := 1; i < len(d.words)-1; i++ {
 				tried = tried || d.words[i] == "$uri" || d.words[i] == "$request_uri"
 			}
 			if !tried {
-				return false
+				return false, false
 			}
 		}
 	}
 	if scope.root == "" || len(uri) < scope.alias {
-		return false
+		return false, false
 	}
-	return path.Join(s.real(scope.root), "/", uri[scope.alias:]) == file
+	root := s.real(scope.root)
+	dir, fits := s.fit(root, file)
+	return fits && path.Join(dir, "/", uri[scope.alias:]) == file, dir != root
 }
 
 // nginxAnswers reports whether the return, rewrite and if directives of a block take a request before a file is

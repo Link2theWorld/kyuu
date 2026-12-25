@@ -162,14 +162,18 @@ func (c *caddySite) find(site *Site, file string) bool {
 	for _, host := range c.hosts {
 		for _, root := range c.roots {
 			c.server.spend(0)
-			rest, ok := below(file, c.server.real(root))
-			if !ok {
+			dir, fits := c.server.fit(c.server.real(root), file)
+			rest, ok := below(file, dir)
+			if !fits || !ok {
 				continue
 			}
 			for _, prefix := range c.prefixes {
-				if c.answer(c.block, caddyVisit{host: host, path: prefix + rest}, file, false) == handedOut {
+				switch c.answer(c.block, caddyVisit{host: host, path: prefix + rest}, file, false) {
+				case handedOut:
 					site.Name, site.Path = host, prefix+rest
 					return true
+				case leftOpen:
+					c.server.unsure = openDirectory
 				}
 			}
 		}
@@ -186,6 +190,7 @@ const (
 	passedOn  caddyAnswer = iota // no directive has answered yet
 	refused                      // the answer is not the file
 	handedOut                    // the answer is the file
+	leftOpen                     // the answer is the file, if a variable has the right value
 )
 
 // answer follows a request through the directives of a block. Those of a route keep the order that they are in.
@@ -230,8 +235,13 @@ func (c *caddySite) answer(block []*directive, v caddyVisit, file string, route 
 					hide = append(hide, o.words[1:]...)
 				}
 			}
-			if v.root == "" || path.Join(c.server.real(v.root), v.path) != file || caddyHides(hide, file) {
+			root := c.server.real(v.root)
+			dir, fits := c.server.fit(root, file)
+			switch {
+			case v.root == "" || !fits || path.Join(dir, "/", v.path) != file || caddyHides(hide, file):
 				return refused
+			case dir != root:
+				return leftOpen
 			}
 			return handedOut
 		default:

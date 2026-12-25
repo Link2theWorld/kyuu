@@ -32,8 +32,13 @@ func (s *Server) apache() func(file string) []Site {
 		for _, h := range hosts {
 			s.spend(0)
 			for _, f := range slices.Concat(aliases, h.folders) {
-				uri, ok := f.address(file)
-				if f.dir == "" || !ok || !s.apacheServes(main, h.directive, uri, file) {
+				dir, fits := s.fit(f.dir, file)
+				uri, ok := folder{dir, f.prefix}.address(file)
+				if f.dir == "" || !fits || !ok || !s.apacheServes(main, h.directive, uri, file) {
+					continue
+				}
+				if dir != f.dir {
+					s.unsure = openDirectory
 					continue
 				}
 				site := Site{Server: s, Path: uri, File: h.file, Line: h.line}
@@ -159,7 +164,7 @@ func (s *Server) apacheBelow(dir string) []*directive {
 func (s *Server) apacheFolders(block []*directive) (aliases []folder, root folder) {
 	for _, d := range block {
 		switch d.name() {
-		case "documentroot":
+		case "documentroot", "virtualdocumentroot":
 			root = folder{dir: s.real(d.arg(1))}
 		case "alias":
 			aliases = append(aliases, folder{s.real(d.arg(2)), d.arg(1)})

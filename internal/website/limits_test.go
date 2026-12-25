@@ -74,7 +74,7 @@ func TestSettingsWithoutSense(t *testing.T) {
 		<virtualhost <directory <directorymatch <files <filesmatch <location <ifmodule <requireall </virtualhost> </directory> </ifmodule> documentroot redirect
 		redirectmatch proxypass require rewriteengine rewritecond rewriterule allowoverride servername serverroot define
 		site bare snippet matcher import handle handle_path route respond file_server hide bind path path_regexp host file not redir
-		/srv /srv/ / * ** *.env @a a a.example.com 80 [::]:443 all off - ! ~ ~* = ^~ {path} $uri ($uri \.env$ (?!a) ( [ (a) /etc/x.conf`)
+		/srv /srv/ /srv/$host $webroot {$WEB:/srv} / * ** *.env @a a a.example.com 80 [::]:443 all off - ! ~ ~* = ^~ {path} $uri ($uri \.env$ (?!a) ( [ (a) /etc/x.conf`)
 	random := rand.New(rand.NewSource(1))
 	for _, kind := range []string{"nginx", "apache", "caddy"} {
 		for range 60000 {
@@ -96,8 +96,8 @@ func TestSettingsWithoutSense(t *testing.T) {
 			server.Sites("/srv/.env")
 			server.Roots()
 			server.User()
-			if server.Unread() != "" && server.Unread() != "they include themselves" {
-				t.Fatalf("%s:\n%s", server.Unread(), b.String())
+			if server.Unread() == "they are not what KYUU expects" {
+				t.Fatalf("%s:\n%s", kind, b.String())
 			}
 		}
 	}

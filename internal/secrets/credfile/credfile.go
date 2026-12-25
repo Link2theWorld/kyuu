@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
@@ -600,15 +602,10 @@ func validPath(p string) bool {
 	return safeDisplay(p)
 }
 
-// safeDisplay mirrors the script's `*'|'*|*[![:print:]]*` filter under LC_ALL=C.
+// safeDisplay accepts names in all languages. The script leaves out those with control characters or "|". A character
+// that does not show, or that turns the order of the others around, could hide what a command is about.
 func safeDisplay(s string) bool {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c < 0x20 || c >= 0x7f || c == '|' {
-			return false
-		}
-	}
-	return true
+	return utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool { return r == '|' || !unicode.IsPrint(r) })
 }
 
 func cleanUser(u string) string {

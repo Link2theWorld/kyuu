@@ -96,8 +96,15 @@ func (l *liveSections) unreadAppFiles(sections map[string]string) []UnreadItem {
 	for _, name := range []string{credfile.AppSectionName, "websites", "programs"} {
 		out = append(out, parseUnread(core.AppFilesPart, sections[name])...)
 	}
+	if strings.Count("\n"+sections[credfile.AppSectionName], "\nfile|") > len(l.AppFiles) {
+		out = append(out, UnreadItem{Section: core.AppFilesPart, What: "a .env or Compose file", Reason: "a path with unusual characters"})
+	}
 	for _, s := range l.WebServers {
-		if why := s.Unread(); why != "" {
+		why := s.Unread()
+		if s.Container != "" && l.container(s.Container) == nil && len(l.AppFiles) > 0 {
+			why = "KYUU does not know its container"
+		}
+		if why != "" {
 			out = append(out, UnreadItem{Section: core.AppFilesPart, What: "the settings of " + s.Kind + " in " + s.Conf, Reason: why})
 		}
 	}

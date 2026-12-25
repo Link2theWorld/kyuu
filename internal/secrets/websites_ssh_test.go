@@ -80,7 +80,6 @@ func (h webHost) section(t *testing.T) string {
 	definitions, _, _ := strings.Cut(scripts.ReadonlyCollect, "\nis_root() {\n")
 	script := strings.ReplaceAll(definitions, "/proc/", "$ROOT/proc/") + `
 		is_root() { true; }
-		pgrep() { if [ "$2" = ` + h.name + ` ]; then echo 500; fi; }
 		cred_stat() { case "$1" in
 			` + owners + `*) echo '755|0|0|0|0' ;; esac; }
 		` + fill(h.before) + `

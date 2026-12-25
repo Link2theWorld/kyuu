@@ -289,6 +289,13 @@ func TestApplicationFilesNotRead(t *testing.T) {
 		"too long": {files: appFiles("/srv/api", "1000", "0644", "unread|.env and Compose files|the search stopped after 20 seconds"), want: "the search stopped after 20 seconds (.env and Compose files)", partial: true},
 		"settings that include themselves": {files: appFiles("/srv/api", "1000", "0644") + "\n===KYUU_SECTION:websites===\nserver|nginx|/usr/sbin/nginx|/etc/nginx/nginx.conf|-\n" +
 			"conf|/etc/nginx/nginx.conf\n1\thttp\t{\n2\tinclude\t/etc/nginx/nginx.conf\n3\t}", want: "they include themselves (the settings of nginx in /etc/nginx/nginx.conf)"},
+		"a name that is not text": {files: appFiles("/srv/api", "1000", "0644", "file|/srv/\xcd\xf8/.env|dotenv|-|0644|1000|1000|40|1", "end|/srv/\xcd\xf8/.env"),
+			want: "a path with unusual characters (a .env or Compose file)"},
+		"a name that reads backwards": {files: appFiles("/srv/api", "1000", "0644", "file|/srv/\u202egnp.x/.env|dotenv|-|0644|1000|1000|40|1", "end|/srv/\u202egnp.x/.env"),
+			want: "a path with unusual characters (a .env or Compose file)"},
+		"a container of another engine": {files: appFiles("/srv/api", "1000", "0644") + "\n===KYUU_SECTION:websites===\nserver|nginx|/usr/sbin/nginx|/etc/nginx/nginx.conf|?|-",
+			want: "KYUU does not know its container (the settings of nginx in /etc/nginx/nginx.conf)"},
+		"the same without files": {files: "===KYUU_SECTION:app_files===\n===KYUU_SECTION:websites===\nserver|nginx|/usr/sbin/nginx|/etc/nginx/nginx.conf|?|-"},
 		"as an account": {files: "===KYUU_SECTION:app_files===\nunread|.env and Compose files in directories closed to this account|permission denied\n" +
 			"===KYUU_SECTION:websites===\nunread|the settings of nginx|permission denied\n" + programs("unread|the programs that use them|permission denied"),
 			want: "needs root (.env and Compose files in directories closed to this account, the settings of nginx, the programs that use them)"},

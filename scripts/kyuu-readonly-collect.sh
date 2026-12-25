@@ -529,7 +529,11 @@ cred_entries() {
 cred_file() {
     # $1 real path, $2 display path, $3 class, $4 parse mode, $5 home user, $6 real base, $7 display base
     if [ "$CRED_NF" -ge 256 ]; then return 0; fi
-    case "$2" in *'|'*|*[![:print:]]*) return 0 ;; esac
+    case "$2" in
+        *'|'*|*[[:cntrl:]]*)
+            if [ "$4" = app ]; then echo "unread|a .env or Compose file|a path with unusual characters"; fi
+            return 0 ;;
+    esac
     if [ ! -f "$1" ] || [ -L "$1" ]; then return 0; fi
     if [ ! -r "$1" ] && [ "$4" != "app" ]; then return 0; fi
     if ! cred_inroot "$6" || ! cred_nolink "$6" "${1#"$6"/}"; then return 0; fi
@@ -632,7 +636,7 @@ cred_system() {
     for _sy_d in "$1"/opt/* "$1"/srv/* "$1"/data/coolify/applications/*; do
         if [ ! -d "$_sy_d" ] || [ -L "$_sy_d" ]; then continue; fi
         _sy_p="${_sy_d#"$1"}"
-        case "$_sy_p" in *'|'*|*[![:print:]]*) continue ;; esac
+        case "$_sy_p" in *'|'*|*[[:cntrl:]]*) continue ;; esac
         cred_gateway "$_sy_d" "$_sy_p" - "$_sy_d" "$_sy_p"
     done
     return 0
@@ -659,12 +663,12 @@ emit_credential_files() {
             # Without links: a command that changes a file asks first whether it is still in its place.
             _ec_r=$(CDPATH= cd -P "$1$_ec_h" 2>/dev/null && pwd -P) || continue
             case "$_ec_r" in "$CRED_ROOT_REAL"/?*) _ec_h="${_ec_r#"$CRED_ROOT_REAL"}" ;; *) continue ;; esac
-            case "$_ec_h" in *'|'*|*[![:print:]]*) continue ;; esac
+            case "$_ec_h" in *'|'*|*[[:cntrl:]]*) continue ;; esac
             case "$_ec_seen" in *"|$_ec_h|"*) continue ;; esac
             _ec_seen="$_ec_seen$_ec_h|"
             _ec_n=$((_ec_n + 1))
             if [ "$_ec_n" -gt 256 ]; then break; fi
-            case "$_ec_u" in *'|'*|*[![:print:]]*) _ec_u="-" ;; esac
+            case "$_ec_u" in *'|'*|*[[:cntrl:]]*) _ec_u="-" ;; esac
             cred_home "$1" "$_ec_h" "$_ec_u"
         done < "$2"
     fi
@@ -1040,7 +1044,7 @@ WEB_AWK_APACHE="$AWK_RANDOM"'
     else if (d == "require") { if (W[2] != "all") { W[2] = "other"; n = 2 } }
     else if (d == "rewritecond") { if (W[2] !~ /^%\{(REQUEST_URI|REQUEST_FILENAME)\}$/) { W[2] = "other"; n = 2 } }
     else if (d ~ /^(authtype|sethandler)$/) n = 1
-    else if (d !~ /^(include|includeoptional|serverroot|listen|servername|serveralias|documentroot|alias|aliasmatch|order|allowoverride|rewriteengine|user)$/) next
+    else if (d !~ /^(include|includeoptional|serverroot|listen|servername|serveralias|documentroot|virtualdocumentroot|alias|aliasmatch|order|allowoverride|rewriteengine|user)$/) next
     out = NR "\t" d
     for (i = 2; i <= n; i++) out = out "\t" (d ~ /^(<location|rewrite|redirect)/ && random(W[i]) ? "_" : W[i])
     print out
@@ -1204,13 +1208,20 @@ web_files() {
     IFS="$wf_ifs"; set +f
 }
 
+web_pids() {
+    # $1 name of a program: the processes that run it. Not every host has pgrep.
+    for wp_file in $(grep -lx "$1" /proc/[0-9]*/comm 2>/dev/null); do
+        wp_file="${wp_file%/comm}"
+        echo "${wp_file##*/}"
+    done
+}
+
 # emit_websites APP_FILES: the configuration of the running web servers, and the .htaccess files that apply to the
 # files of the app_files section.
 emit_websites() {
-    command -v pgrep >/dev/null 2>&1 || return 0
     if ! is_root; then
         for ws_name in nginx apache2 httpd caddy; do
-            if pgrep -x "$ws_name" >/dev/null 2>&1; then echo "unread|the settings of $ws_name|permission denied"; fi
+            if [ -n "$(web_pids "$ws_name")" ]; then echo "unread|the settings of $ws_name|permission denied"; fi
         done
         return 0
     fi
@@ -1220,7 +1231,7 @@ emit_websites() {
     if timeout 5 true >/dev/null 2>&1; then ws_run="timeout${NL}5"; fi
     time_for 15
     for ws_name in nginx apache2 httpd caddy; do
-        for ws_pid in $(pgrep -x "$ws_name" 2>/dev/null || true); do
+        for ws_pid in $(web_pids "$ws_name"); do
             if late "the settings of $ws_name"; then break; fi
             # The workers are children of the process that read the configuration.
             ws_who=$(awk '$1 == "PPid:" { up = $2 } $1 == "Uid:" { uid = $2 + $3 } END { print up "|" uid }' "/proc/$ws_pid/status" 2>/dev/null) || continue
@@ -1231,7 +1242,7 @@ emit_websites() {
             if [ "$(readlink "/proc/$ws_pid/ns/pid" 2>/dev/null)" != "$ws_ns" ]; then
                 # Below user.slice, accounts can call a group of their processes what they like.
                 ws_id=$(grep -v '/user\.slice/' "/proc/$ws_pid/cgroup" 2>/dev/null | sed -n 's/^.*[^0-9a-f]\([0-9a-f]\{64\}\)[^0-9a-f]*.*$/\1/p' | head -n 1)
-                [ -n "$ws_id" ] || continue
+                if [ -z "$ws_id" ]; then ws_id="?"; fi
                 ws_pre="/proc/$ws_pid/root"
             fi
             ws_args=$(tr '\000' ' ' < "/proc/$ws_pid/cmdline" 2>/dev/null) || ws_args=""
@@ -1268,6 +1279,7 @@ emit_websites() {
             esac
             # The arguments and the directories are what the account of the process made them.
             case "$ws_exe$ws_conf" in *"|"*|*[[:cntrl:]]*) echo "unread|the settings of $ws_name|a path with unusual characters"; continue ;; esac
+            if [ "$ws_id" = "?" ]; then printf 'server|%s|%s|%s|?|-\n' "$ws_kind" "$ws_exe" "$ws_conf"; continue; fi
             # Root can run the program when nobody else can change it, nor chose the settings that it was started with.
             ws_by=-
             if real_path "$ws_pre" "$ws_exe" && only_root; then

@@ -1,6 +1,6 @@
 // Package website tells which files of a host its web servers hand out to visitors. It reads the "websites" section of
 // scripts/kyuu-readonly-collect.sh: the configuration of the running servers, reduced to the directives that matter
-// here. Whatever it cannot work out counts as not handed out.
+// here. Whatever it cannot work out counts as not handed out, and Unread says so.
 package website
 
 import (
@@ -24,6 +24,7 @@ const (
 	maxTime       = 3 * time.Second
 	forAll        = 4  // times as much for all servers of a host together
 	maxSites      = 20 // that hand out one file
+	maxPattern    = 2000
 )
 
 // Server is a running web server. Its methods are not safe for concurrent use.
@@ -50,8 +51,8 @@ type Server struct {
 	// find looks for the websites that hand out a file. It is there once the settings have been put together.
 	find  func(file string) []Site
 	roots []string
-	// unread says why nothing is known about the websites.
-	unread string
+	// unread says why nothing is known about the websites, and unsure what is not known about a file that was asked for.
+	unread, unsure string
 	// since is when the current question was asked, spent what this server took so far, and all what the servers of the
 	// host took.
 	since      time.Time
@@ -187,8 +188,8 @@ func (s *Server) spend(directives int) {
 	}
 }
 
-// Unread says why nothing is known about the websites of the server, or "".
-func (s *Server) Unread() string { return s.unread }
+// Unread says why it is not known whether the server hands out the files that Sites was asked for, or "".
+func (s *Server) Unread() string { return cmp.Or(s.unread, s.unsure) }
 
 // Sites returns the websites of the server that hand out a file, given with its path as the server sees it. It returns
 // none, and Unread the reason, when it cannot work out the settings.
@@ -392,6 +393,46 @@ func (f folder) address(file string) (string, bool) {
 	return strings.TrimSuffix(f.prefix, "/") + rest, ok
 }
 
+// variable matches a part of a directory that the settings leave open: $host, ${WEB}, {host}, %1.
+var variable = regexp.MustCompile(`\$\{[^}]*\}|\$\w+|\{[^}]*\}|%-?\d\+?(\.-?\d\+?)?`)
+
+// shape is the regular expression for a directory with variables. The first word of a path can be all of it.
+func shape(dir, first, others string) string {
+	var out strings.Builder
+	last := 0
+	for _, v := range variable.FindAllStringIndex(dir, -1) {
+		out.WriteString(regexp.QuoteMeta(dir[last:v[0]]))
+		if last = v[1]; v[0] == 0 {
+			out.WriteString(first)
+		} else {
+			out.WriteString(others)
+		}
+	}
+	return out.String() + regexp.QuoteMeta(dir[last:])
+}
+
+// fit puts parts of the path of a file where a directory has variables. ok is false when the file cannot be below it.
+func (s *Server) fit(dir, file string) (fitted string, ok bool) {
+	if !variable.MatchString(dir) {
+		return dir, true
+	}
+	s.spend(0)
+	if len(dir) > maxPattern {
+		return "", false
+	}
+	re, err := regexp.Compile("^(" + shape(dir, ".*", "[^/]+") + ")/")
+	if err != nil {
+		return "", false
+	}
+	m := re.FindStringSubmatch(file)
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
+const openDirectory = "a directory of a website has a variable"
+
 // loopback reports whether a listen address is only reachable on the host itself.
 func loopback(addr string) bool {
 	if strings.HasPrefix(addr, "unix:") || strings.HasPrefix(addr, "localhost") {
@@ -415,8 +456,15 @@ func portOf(addr string) int {
 // matches reports whether a regular expression of a web server matches a path. known is false for one that Go cannot
 // read.
 func (s *Server) matches(expr, text string, fold bool) (matched, known bool) {
+	if matched, known = s.try(expr, text, fold); !known {
+		s.unsure = "KYUU does not know how to read a pattern"
+	}
+	return matched, known
+}
+
+func (s *Server) try(expr, text string, fold bool) (matched, known bool) {
 	s.spend(0)
-	if len(expr) > 2000 {
+	if len(expr) > maxPattern {
 		return false, false
 	}
 	flags := ""
