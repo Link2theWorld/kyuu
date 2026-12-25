@@ -162,6 +162,42 @@ func TestEmergencyStopSaysWhatIsLeft(t *testing.T) {
 	}
 }
 
+// fullDisk refuses to store the mode, or the end of an action.
+type fullDisk struct {
+	*memEnforcementStore
+	mode, records bool
+}
+
+func (s *fullDisk) SetEnforcementState(ctx context.Context, key, value string) error {
+	if s.mode && key == EnforcementStateModeOverride {
+		return errors.New("no space left on device")
+	}
+	return s.memEnforcementStore.SetEnforcementState(ctx, key, value)
+}
+
+func (s *fullDisk) SwapEnforcementRecord(ctx context.Context, rec, prev core.EnforcementRecord) (bool, error) {
+	if s.records && rec.Undo != nil {
+		return false, errors.New("no space left on device")
+	}
+	return s.memEnforcementStore.SwapEnforcementRecord(ctx, rec, prev)
+}
+
+// kyuu serve goes on with a server that did not answer. Nobody goes on with what KYUU could not store, so the stop fails.
+func TestEmergencyStopThatIsNotStoredFails(t *testing.T) {
+	for name, disk := range map[string]fullDisk{"mode": {mode: true}, "action": {records: true}} {
+		t.Run(name, func(t *testing.T) {
+			h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+			h.block("web-1", "203.0.113.7", false)
+			disk.memEnforcementStore = h.store
+			h.e.cfg.Store = &disk
+			rep, err := h.e.Off(context.Background(), "cli:alice")
+			if err == nil || !strings.Contains(err.Error(), "no space left") || len(rep.Errors) == 0 || len(h.inEffect("web-1")) != 0 {
+				t.Fatalf("%+v, error %v, rules %v", rep, err, h.inEffect("web-1"))
+			}
+		})
+	}
+}
+
 func TestEmergencyStopDoesNotWaitForTheDead(t *testing.T) {
 	ctx, giveUp := context.WithCancel(context.Background())
 	defer giveUp()
@@ -330,13 +366,13 @@ func (s *failingStore) ListEnforcementRecords(ctx context.Context, f core.Enforc
 func TestCheckHasNoNumbersForAServerItCannotRead(t *testing.T) {
 	ctx := context.Background()
 	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{}, "web-1", "web-2")
-	check := func(server string) ServerCheck {
+	check := func(server string) core.ServerCheck {
 		t.Helper()
 		all, err := h.e.Checks(ctx)
 		if err != nil || len(all) != 2 {
 			t.Fatalf("%+v %v", all, err)
 		}
-		return all[slices.IndexFunc(all, func(c ServerCheck) bool { return c.Server == server })]
+		return all[slices.IndexFunc(all, func(c core.ServerCheck) bool { return c.Server == server })]
 	}
 	if c := check("web-2"); !c.At.IsZero() {
 		t.Fatalf("never read, and it has numbers: %+v", c)

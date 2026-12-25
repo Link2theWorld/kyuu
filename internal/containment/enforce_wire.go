@@ -2,6 +2,7 @@ package containment
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"net/netip"
 	"regexp"
@@ -426,12 +427,11 @@ func ParseEnforceReceipt(raw string) (EnforceReceipt, error) {
 	return rc, nil
 }
 
-const oldScript = "the script on the server is of an earlier KYUU, kyuu-target-init.sh --enforce installs the current one"
+// ErrEnforceScriptOld means that a server has the kyuu-enforce.sh of an earlier KYUU. It takes no new actions.
+var ErrEnforceScriptOld = errors.New("the script on the server is of an earlier KYUU, kyuu-target-init.sh --enforce installs the current one")
 
 // enforceErrors puts the refusals of kyuu-enforce.sh into words that a person can act on.
 var enforceErrors = map[string]string{
-	"unknown_key":         oldScript,
-	"invalid_op":          oldScript,
 	"not_root":            "the script does not run as root",
 	"busy":                "another change of the firewall is not finished",
 	"no_firewall":         "the server has neither nft nor iptables",
@@ -465,6 +465,9 @@ func EnforceAnswer(targetID string, op EnforceOp, stdout string, runErr error) (
 func (r EnforceReceipt) failure(targetID string, op EnforceOp) error {
 	if r.OK() {
 		return nil
+	}
+	if r.Error == "unknown_key" || r.Error == "invalid_op" {
+		return fmt.Errorf("kyuu-enforce on %s refused %s: %w", targetID, op, ErrEnforceScriptOld)
 	}
 	why := enforceErrors[r.Error]
 	if why == "" {

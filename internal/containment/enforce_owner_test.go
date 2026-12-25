@@ -485,8 +485,8 @@ func TestServersAreAskedForLogins(t *testing.T) {
 		t.Fatalf("%+v %v", owners, err)
 	}
 
-	// The script of an earlier KYUU cannot tell. The action says so.
-	web.oldScript = true
+	// Not every sshd writes to the journal. The action says that nobody could be seen there.
+	web.noJournal = true
 	rec := h.block("web-1", "203.0.113.8", false)
 	if got := h.get(rec.ID); !slices.Equal(got.Trial.NotChecked, []string{"sites", "logins"}) {
 		t.Fatalf("%+v", got.Trial)
@@ -495,8 +495,19 @@ func TestServersAreAskedForLogins(t *testing.T) {
 	if ck := h.e.lastCheck(ctx, "web-1"); ck.Error != "" || ck.LoginsError == "" || ck.Differ != 0 || ck.Rules != 1 {
 		t.Fatalf("%+v", ck)
 	}
-	web.oldScript = false
+	web.noJournal = false
 	if h.minute(); h.e.lastCheck(ctx, "web-1").LoginsError != "" {
 		t.Fatalf("%+v", h.e.lastCheck(ctx, "web-1"))
+	}
+
+	// The script of an earlier KYUU cannot tell either, and takes no new action. What it blocks already stays on record.
+	web.oldScript = true
+	h.minute()
+	if ck := h.e.lastCheck(ctx, "web-1"); ck.Error != "" || ck.LoginsError != ErrEnforceScriptOld.Error() || ck.Rules != 1 {
+		t.Fatalf("%+v", ck)
+	}
+	out, err := h.e.ProcessDirect(ctx, blockCand("web-1", "203.0.113.9", true, false), time.Hour, "cli:alice", "", false)
+	if !errors.Is(err, ErrEnforceScriptOld) || out.Record.Status != core.EnforcementFailed || !strings.Contains(out.Record.Error, "kyuu-target-init.sh --enforce") {
+		t.Fatalf("%+v %v", out.Record, err)
 	}
 }

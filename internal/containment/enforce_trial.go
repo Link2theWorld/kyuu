@@ -187,6 +187,9 @@ func (e *Enforcer) lookAfter(ctx context.Context, rec core.EnforcementRecord, c 
 	}
 }
 
+// askUndone is why a person decides about an action that somebody undid before.
+const askUndone = "undone_before"
+
 // asksFirst says why a person decides on an action that KYUU would take by itself.
 func (e *Enforcer) asksFirst(ctx context.Context, rec *core.EnforcementRecord, c Candidate, legs []string) (string, error) {
 	if rec.Owner != nil {
@@ -197,7 +200,7 @@ func (e *Enforcer) asksFirst(ctx context.Context, rec *core.EnforcementRecord, c
 	}
 	word, err := e.lastWord(ctx, c)
 	if err != nil || word != nil {
-		return "undone_before", err
+		return askUndone, err
 	}
 	earlier, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Key: rec.Key})
 	for _, r := range earlier {

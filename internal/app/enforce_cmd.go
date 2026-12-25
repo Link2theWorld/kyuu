@@ -207,7 +207,7 @@ func RunEnforceOwnerChange(ctx context.Context, g GlobalOptions, address string,
 	return &o, err
 }
 
-func renderEnforceOwners(owners []core.Owner, checks []containment.ServerCheck) string {
+func renderEnforceOwners(owners []core.Owner, checks []core.ServerCheck) string {
 	var b strings.Builder
 	var removed []string
 	for _, o := range owners {
@@ -232,7 +232,7 @@ func renderEnforceOwners(owners []core.Owner, checks []containment.ServerCheck) 
 }
 
 // loginsUnread says why it is not known who logged in to a server.
-func loginsUnread(c containment.ServerCheck) string {
+func loginsUnread(c core.ServerCheck) string {
 	why := c.LoginsError
 	switch {
 	case why != "":
@@ -253,25 +253,28 @@ func RunEnforceOff(ctx context.Context, g GlobalOptions, opts EnforceOptions) (*
 	}
 	defer rt.Close()
 	rep, err := rt.enforcer.Off(ctx, opts.actor())
-	if err != nil {
-		return &rep, err
-	}
 	if opts.JSON {
-		return &rep, writeIndentedJSON(g.stdout(), rep)
+		return &rep, errors.Join(err, writeIndentedJSON(g.stdout(), rep))
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, " Enforcement off · mode observe · %d rolled back · %d cancelled · %d target(s) cleared\n",
-		len(rep.RolledBack), len(rep.Cancelled), len(rep.Cleared))
+	state := "off · mode observe"
+	if err != nil {
+		state = "not off"
+	}
+	fmt.Fprintf(&b, " Enforcement %s · %d rolled back · %d cancelled · %d target(s) cleared\n",
+		state, len(rep.RolledBack), len(rep.Cancelled), len(rep.Cleared))
 	for _, e := range rep.Errors {
 		fmt.Fprintf(&b, " Not completed · %s\n", core.SanitizeUntrustedText(e, 240))
 	}
-	if len(rep.Errors) == 0 {
+	switch {
+	case err != nil:
+	case len(rep.Errors) == 0:
 		b.WriteString(" Resume with kyuu enforce on\n")
-	} else {
+	default:
 		b.WriteString(" kyuu serve goes on with it every minute\n")
 	}
-	_, err = fmt.Fprint(g.stdout(), b.String())
-	return &rep, err
+	_, werr := fmt.Fprint(g.stdout(), b.String())
+	return &rep, errors.Join(err, werr)
 }
 
 // RunEnforceOn clears the stop set by `kyuu enforce off`.
@@ -331,7 +334,7 @@ func renderEnforceStatus(s *EnforceStatus) string {
 
 // renderServerCheck says what the last comparison of the records with a server found. Numbers that were not read are not
 // shown as equal.
-func renderServerCheck(c containment.ServerCheck) string {
+func renderServerCheck(c core.ServerCheck) string {
 	s := "not read yet"
 	if !c.At.IsZero() {
 		s = fmt.Sprintf("records %d · rules %d · differ %d · %s", c.Ledger, c.Rules, c.Differ, formatEnforceTime(&c.At))

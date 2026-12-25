@@ -38,11 +38,11 @@ func askAbout(o *core.Owner) string {
 
 // Owners lists the addresses of the owner, last seen first. Those that a person removed are among them, marked.
 func (e *Enforcer) Owners(ctx context.Context) ([]core.Owner, error) {
-	return e.ownersAt(ctx, ServerCheck{})
+	return e.ownersAt(ctx, core.ServerCheck{})
 }
 
 // ownersAt is Owners with a reading of a server that is not stored yet.
-func (e *Enforcer) ownersAt(ctx context.Context, fresh ServerCheck) ([]core.Owner, error) {
+func (e *Enforcer) ownersAt(ctx context.Context, fresh core.ServerCheck) ([]core.Owner, error) {
 	now := e.now()
 	owners, err := e.cfg.Store.Owners(ctx)
 	if err != nil {
@@ -172,7 +172,7 @@ func (e *Enforcer) spares(rec core.EnforcementRecord, owners []core.Owner) bool 
 }
 
 // readServer reads the rules on a server and who logged in there since the last time.
-func (e *Enforcer) readServer(ctx context.Context, ck *ServerCheck) (EnforceReceipt, error) {
+func (e *Enforcer) readServer(ctx context.Context, ck *core.ServerCheck) (EnforceReceipt, error) {
 	now := e.now()
 	since := now.Sub(ck.LoginsAt) + loginsOverlap
 	if since < loginsOverlap || since > ownerFor {
@@ -180,7 +180,7 @@ func (e *Enforcer) readServer(ctx context.Context, ck *ServerCheck) (EnforceRece
 	}
 	rc, err := e.ask(ctx, ck.Server, EnforceRequest{Op: EnforceLogins, Since: since})
 	if rc.Error == "invalid_op" {
-		ck.LoggedIn, ck.LoginsError = nil, oldScript
+		ck.LoggedIn, ck.LoginsError = nil, ErrEnforceScriptOld.Error()
 		return e.ask(ctx, ck.Server, EnforceRequest{Op: EnforceList})
 	}
 	if err != nil {

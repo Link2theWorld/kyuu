@@ -2,6 +2,7 @@ package containment
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -277,6 +278,7 @@ func TestAutomaticDefenceKeepsToTheDecisionOfAPerson(t *testing.T) {
 		deny     func(id string) error
 		inEffect func() bool
 		later    func(time.Duration)
+		store    *memEnforcementStore
 	}
 	sides := map[string]func(t *testing.T) side{
 		"firewall": func(t *testing.T) side {
@@ -285,6 +287,7 @@ func TestAutomaticDefenceKeepsToTheDecisionOfAPerson(t *testing.T) {
 			req := blockRequest("203.0.113.44", core.RiskHigh, "")
 			req.Confirmed = true
 			return side{
+				store: h.store,
 				again: func() (string, string, string) {
 					res, err := ctrl.HotDeployFirewallRule(ctx, req)
 					if err != nil {
@@ -301,10 +304,11 @@ func TestAutomaticDefenceKeepsToTheDecisionOfAPerson(t *testing.T) {
 		"cloudflare": func(t *testing.T) side {
 			h, e, _ := ownWAFHarness(t, nil)
 			return side{
+				store: h.store.memEnforcementStore,
 				again: func() (string, string, string) {
 					res, err := h.ctrl.DeployWAFRule(ctx, WAFRuleDeployRequest{Spec: cloudflare.WAFRuleSpec{
 						Backend: cloudflare.WAFBackendCloudflare, Action: cloudflare.WAFActionManagedChallenge, TTL: 2 * time.Hour,
-						Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"203.0.113.44"}},
+						Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"203.0.113.44"}}, Reason: "scans for backups",
 					}})
 					if err != nil {
 						t.Fatal(err)
@@ -338,6 +342,9 @@ func TestAutomaticDefenceKeepsToTheDecisionOfAPerson(t *testing.T) {
 			if status != "queued_approval" || s.inEffect() {
 				t.Fatalf("a minute after a person undid it: %s %s", status, why)
 			}
+			if rec, err := s.store.GetEnforcementRecord(ctx, asked); err != nil || rec.Reason != "undone_before" {
+				t.Fatalf("the request does not say why it asks: %q %v", rec.Reason, err)
+			}
 			if err := s.deny(asked); err != nil {
 				t.Fatal(err)
 			}
@@ -350,5 +357,34 @@ func TestAutomaticDefenceKeepsToTheDecisionOfAPerson(t *testing.T) {
 				t.Fatalf("after the quiet time: %s %s", status, why)
 			}
 		})
+	}
+}
+
+// The configuration changed while the request waited, so another rule waits now. It asks for the same reason.
+func TestRequeuedRuleSaysWhyItAsks(t *testing.T) {
+	ctx := context.Background()
+	h, _, _ := ownWAFHarness(t, func(c *HotDeployConfig) {
+		c.RecheckWAF = func(_ context.Context, _ core.EnforcementRecord, spec cloudflare.WAFRuleSpec) (cloudflare.WAFRuleSpec, error) {
+			spec.TTL /= 2
+			return spec, nil
+		}
+	})
+	deploy := func() WAFRuleDeployResult {
+		res, err := h.ctrl.DeployWAFRule(ctx, WAFRuleDeployRequest{Spec: cloudflare.WAFRuleSpec{
+			Backend: cloudflare.WAFBackendCloudflare, Action: cloudflare.WAFActionManagedChallenge, TTL: 2 * time.Hour,
+			Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"203.0.113.44"}},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if _, err := h.ctrl.RollbackAction(ctx, deploy().ActionID, "web:operator", ""); err != nil {
+		t.Fatal(err)
+	}
+	h.now = h.now.Add(time.Minute)
+	res, err := h.ctrl.ApproveWAFRule(ctx, deploy().ActionID, "cli:operator", "cli")
+	if !errors.Is(err, ErrWAFRuleRequeued) || res.Requeued == nil || res.Requeued.Reason != "undone_before" {
+		t.Fatalf("%+v %v", res.Requeued, err)
 	}
 }

@@ -883,13 +883,13 @@ type EnforcementStatusReport struct {
 	Pending        int  `json:"pending"`
 	Active         int  `json:"active"`
 	// Unconfirmed counts open actions of which a channel has not confirmed that they are in effect, or that they are gone.
-	Unconfirmed    int            `json:"unconfirmed"`
-	HostChannel    string         `json:"host_channel,omitempty"`
-	ChannelTargets []string       `json:"channel_targets,omitempty"`
-	Edge           bool           `json:"edge"`
-	AIApps         bool           `json:"ai_apps"`
-	Counts         map[string]int `json:"counts,omitempty"`
-	Checks         []ServerCheck  `json:"checks,omitempty"`
+	Unconfirmed    int                `json:"unconfirmed"`
+	HostChannel    string             `json:"host_channel,omitempty"`
+	ChannelTargets []string           `json:"channel_targets,omitempty"`
+	Edge           bool               `json:"edge"`
+	AIApps         bool               `json:"ai_apps"`
+	Counts         map[string]int     `json:"counts,omitempty"`
+	Checks         []core.ServerCheck `json:"checks,omitempty"`
 	// Auto counts what KYUU did without a person in the last 30 days, and AutoWrong how much of it was wrong.
 	Auto      int `json:"auto_30d"`
 	AutoWrong int `json:"auto_wrong_30d"`

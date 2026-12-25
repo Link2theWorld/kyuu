@@ -30,7 +30,7 @@ func TestEnforceTextsNameTheOwner(t *testing.T) {
 		t.Errorf("%s", got)
 	}
 
-	checks := []containment.ServerCheck{
+	checks := []core.ServerCheck{
 		{Server: "web", At: at, LoginsAt: at}, {Server: "old", At: at, LoginsError: "the journal of sshd could not be read"},
 		{Server: "gone", Error: "no answer"}, {Server: "new"},
 	}

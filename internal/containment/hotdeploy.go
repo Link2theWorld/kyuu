@@ -499,6 +499,7 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 	}
 
 	var owners []core.Owner
+	undone := false
 	if isKYUUIdentity(actor) {
 		if owners, err = c.owners(ctx); err != nil {
 			baseRes.Status, baseRes.Error = "failed", err.Error()
@@ -513,7 +514,8 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 			baseRes.Status, baseRes.RefusalReason, baseRes.Summary = "refused", refusedBefore(*word), "WAF rule not asked for again"
 			return baseRes, nil
 		}
-		if mode == ModeAuto && (word != nil || ownerIn(owners, norm.Predicate.SourceCIDRs...) != nil) {
+		undone = word != nil
+		if mode == ModeAuto && (undone || ownerIn(owners, norm.Predicate.SourceCIDRs...) != nil) {
 			mode = ModeApproveOnly
 		}
 	}
@@ -557,6 +559,9 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 		receipts, rerr := c.queuedWAFReceipts(norm, expr, spec)
 		if rerr != nil {
 			return baseRes, rerr
+		}
+		if undone {
+			receipts[receiptWAFAsks] = askUndone
 		}
 		if err := c.persistWAFRecord(ctx, actionID, key, norm, core.EnforcementPending, actor, now, &approvalExp, receipts); err != nil {
 			baseRes.Status = "failed"
@@ -1301,7 +1306,7 @@ func (c *HotDeployController) persistWAFRecord(
 		Summary:   core.SanitizeUntrustedText(firstNonEmpty(spec.Reason, fmt.Sprintf("%s %s (%s)", spec.Backend, spec.Action, subj)), 120),
 		Status:    status,
 		Verdict:   string(VerdictExecute),
-		Reason:    firstNonEmpty(spec.Reason, "auto_defense_waf"),
+		Reason:    firstNonEmpty(receipts[receiptWAFAsks], spec.Reason, "auto_defense_waf"),
 		Severity:  core.RiskHigh,
 		Source:    "auto_defense",
 		SourceRef: spec.AnomalyID,

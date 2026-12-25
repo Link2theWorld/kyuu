@@ -25,6 +25,7 @@ const (
 	receiptWAFRequest = "waf.request"
 	receiptWAFWrite   = "waf.write"
 	receiptWAFOwners  = "waf.owners"
+	receiptWAFAsks    = "waf.asks" // the code of why a person decides about the rule
 	wafWriteSent      = "sent"
 )
 
@@ -395,7 +396,7 @@ func (c *HotDeployController) requeueWAF(
 		return c.releaseWAFClaim(ctx, claim, pending, err)
 	}
 	for k, v := range pending.Receipts {
-		if strings.HasPrefix(k, "behavior.") {
+		if strings.HasPrefix(k, "behavior.") || k == receiptWAFAsks {
 			receipts[k] = v
 		}
 	}

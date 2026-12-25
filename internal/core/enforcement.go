@@ -436,6 +436,24 @@ type EnforcementUndo struct {
 	Gone []string `json:"gone,omitempty"`
 }
 
+// ServerCheck is the last comparison of the records with the rules on a server.
+type ServerCheck struct {
+	Server string    `json:"server"`
+	Tried  time.Time `json:"tried"`
+	// Error says why the rules could not be read or corrected. The numbers are those of At, the last time they were read.
+	Error  string    `json:"error,omitempty"`
+	At     time.Time `json:"at"`
+	Ledger int       `json:"ledger"` // actions that should be in effect
+	Rules  int       `json:"rules"`  // actions that are
+	Differ int       `json:"differ"` // actions that are in one of both only
+
+	// LoginsAt is when the SSH logins there were last read, LoginsError why they could not be read this time.
+	LoginsAt    time.Time `json:"logins_at,omitzero"`
+	LoginsError string    `json:"logins_error,omitempty"`
+	// LoggedIn are the addresses with a login open at that time that is not known to have used a key.
+	LoggedIn []Owner `json:"logged_in,omitempty"`
+}
+
 // EnforcementFilter selects enforcement records.
 type EnforcementFilter struct {
 	Statuses []EnforcementStatus

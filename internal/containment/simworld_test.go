@@ -46,9 +46,10 @@ type simServer struct {
 	last  map[EnforceOp]EnforceRequest
 	// unlimited counts the requests without a time limit.
 	unlimited int
-	// logins are the SSH logins there. oldScript has not learned to tell them.
-	logins    []simLogin
-	oldScript bool
+	// logins are the SSH logins there, which nobody can read with noJournal. oldScript is the script of v0.7.1: it knows
+	// neither them nor rules that end by themselves.
+	logins               []simLogin
+	noJournal, oldScript bool
 }
 
 type simLogin struct {
@@ -181,6 +182,17 @@ func (w *simWorld) answer(target string, s *simServer, req EnforceRequest, clock
 		}
 		return rc, rc.failure(target, req.Op)
 	}
+	if s.oldScript {
+		switch req.Op {
+		case EnforceApply, EnforceRenew:
+			rc.Status, rc.Error = "error", "unknown_key"
+		case EnforceLogins:
+			rc.Status, rc.Error = "error", "invalid_op"
+		}
+		if !rc.OK() {
+			return rc, rc.failure(target, req.Op)
+		}
+	}
 	switch req.Op {
 	case EnforceApply, EnforceRenew:
 		n := map[ActionKind]int{ActionBlockSource: 2 + 2*len(req.Owners), ActionRestrictServicePort: 3, ActionRateLimitPort: 4, ActionBlockOOBEgress: 12}[req.Kind]
@@ -195,14 +207,10 @@ func (w *simWorld) answer(target string, s *simServer, req EnforceRequest, clock
 		s.rules = make(map[string]*simRules)
 	default:
 		if req.Op == EnforceLogins {
-			if s.oldScript {
-				rc.Status, rc.Error = "error", "invalid_op"
-				return rc, rc.failure(target, req.Op)
-			}
-			rc.LoginsRead.Open, rc.LoginsRead.Log = true, true
+			rc.LoginsRead.Open, rc.LoginsRead.Log = true, !s.noJournal
 			for _, l := range s.logins {
 				ago := w.now.Sub(l.at)
-				if l.open || l.how == core.OwnerByKey && ago <= req.Since {
+				if l.open || l.how == core.OwnerByKey && ago <= req.Since && !s.noJournal {
 					rc.Logins = append(rc.Logins, HostLogin{Addr: netip.MustParseAddr(l.addr), How: l.how, Account: l.account, Ago: ago, Open: l.open})
 				}
 			}

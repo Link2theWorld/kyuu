@@ -27,37 +27,19 @@ const (
 	enforcementStateCheck = "check:" // and the server
 )
 
-// ServerCheck is the last comparison of the records with the rules on a server.
-type ServerCheck struct {
-	Server string    `json:"server"`
-	Tried  time.Time `json:"tried"`
-	// Error says why the rules could not be read or corrected. The numbers are those of At, the last time they were read.
-	Error  string    `json:"error,omitempty"`
-	At     time.Time `json:"at"`
-	Ledger int       `json:"ledger"` // actions that should be in effect
-	Rules  int       `json:"rules"`  // actions that are
-	Differ int       `json:"differ"` // actions that are in one of both only
-
-	// LoginsAt is when the SSH logins there were last read, LoginsError why they could not be read this time.
-	LoginsAt    time.Time `json:"logins_at,omitzero"`
-	LoginsError string    `json:"logins_error,omitempty"`
-	// LoggedIn are the addresses with a login open at that time that is not known to have used a key.
-	LoggedIn []core.Owner `json:"logged_in,omitempty"`
-}
-
 // Checks returns the last check of every server with a write channel. A server that was never read has no At.
-func (e *Enforcer) Checks(ctx context.Context) ([]ServerCheck, error) {
+func (e *Enforcer) Checks(ctx context.Context) ([]core.ServerCheck, error) {
 	recs, err := e.openActions(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var out []ServerCheck
+	var out []core.ServerCheck
 	for _, server := range e.hostServers(recs) {
 		raw, err := e.cfg.Store.EnforcementState(ctx, enforcementStateCheck+server)
 		if err != nil {
 			return nil, err
 		}
-		ck := ServerCheck{Server: server}
+		ck := core.ServerCheck{Server: server}
 		if raw != "" {
 			if err := json.Unmarshal([]byte(raw), &ck); err != nil {
 				return nil, fmt.Errorf("containment: check of %s: %w", server, err)
@@ -68,8 +50,8 @@ func (e *Enforcer) Checks(ctx context.Context) ([]ServerCheck, error) {
 	return out, nil
 }
 
-func (e *Enforcer) lastCheck(ctx context.Context, server string) ServerCheck {
-	ck := ServerCheck{}
+func (e *Enforcer) lastCheck(ctx context.Context, server string) core.ServerCheck {
+	ck := core.ServerCheck{}
 	if raw, err := e.cfg.Store.EnforcementState(ctx, enforcementStateCheck+server); err == nil {
 		_ = json.Unmarshal([]byte(raw), &ck)
 	}
@@ -77,7 +59,7 @@ func (e *Enforcer) lastCheck(ctx context.Context, server string) ServerCheck {
 	return ck
 }
 
-func (e *Enforcer) saveCheck(ctx context.Context, ck ServerCheck) error {
+func (e *Enforcer) saveCheck(ctx context.Context, ck core.ServerCheck) error {
 	raw, err := json.Marshal(ck)
 	if err != nil {
 		return err
@@ -121,7 +103,7 @@ func (e *Enforcer) check(ctx context.Context, server string) (rep EnforcementRep
 
 // checkOnce corrects what differs and reports whether the server has to be read again. fixed are the actions that were
 // corrected before.
-func (e *Enforcer) checkOnce(ctx context.Context, ck *ServerCheck, fixed map[string]bool, rep *EnforcementReport) bool {
+func (e *Enforcer) checkOnce(ctx context.Context, ck *core.ServerCheck, fixed map[string]bool, rep *EnforcementReport) bool {
 	limited, cancel := context.WithTimeout(ctx, checkLimit)
 	defer cancel()
 	var rc EnforceReceipt
@@ -181,7 +163,7 @@ type fix struct {
 }
 
 // compare counts what the records and the server have, and returns what has to be done about the difference.
-func (e *Enforcer) compare(ck *ServerCheck, rc EnforceReceipt, recs []core.EnforcementRecord, mode Mode, owners []core.Owner) []fix {
+func (e *Enforcer) compare(ck *core.ServerCheck, rc EnforceReceipt, recs []core.EnforcementRecord, mode Mode, owners []core.Owner) []fix {
 	now := e.now()
 	ck.At, ck.Ledger, ck.Rules, ck.Differ = now, 0, 0, 0
 	rules := make(map[string]HostAction, len(rc.Actions))
@@ -446,13 +428,13 @@ func (e *Enforcer) ExpireDue(ctx context.Context) (EnforcementReport, error) {
 		rep.Errors = append(rep.Errors, err.Error())
 	}
 	servers := make(map[string]bool)
-	since := func(last ServerCheck) time.Duration {
+	since := func(last core.ServerCheck) time.Duration {
 		if now.Before(last.Tried) {
 			return loginsEvery // the clock was changed
 		}
 		return now.Sub(last.Tried)
 	}
-	due := func(last ServerCheck) bool { return since(last) >= checkEvery }
+	due := func(last core.ServerCheck) bool { return since(last) >= checkEvery }
 	for _, s := range e.hostServers(recs) {
 		last := e.lastCheck(ctx, s)
 		_, known := e.checked.Load(s)
@@ -576,12 +558,14 @@ type OffReport struct {
 
 // Off is the emergency stop: observe mode, every action undone, every approval cancelled, and every rule of KYUU removed
 // from every server with a write channel. The servers do not wait for each other, and nothing that fails stops the rest.
+// The error is what KYUU could not store: `kyuu serve` does not go on with that.
 func (e *Enforcer) Off(ctx context.Context, actor string) (OffReport, error) {
 	actor = firstNonEmpty(strings.TrimSpace(actor), "unknown")
 	var (
-		rep OffReport
-		mu  sync.Mutex
-		wg  sync.WaitGroup
+		rep       OffReport
+		notStored []error
+		mu        sync.Mutex
+		wg        sync.WaitGroup
 	)
 	fail := func(where string, err error) {
 		if err != nil {
@@ -590,10 +574,15 @@ func (e *Enforcer) Off(ctx context.Context, actor string) (OffReport, error) {
 			rep.Errors = append(rep.Errors, where+": "+err.Error())
 		}
 	}
-	fail("mode", e.overrideMode(ctx, string(ModeObserve), ModeObserve, actor, "off"))
+	stored := func(what string, err error) {
+		if fail(what, err); err != nil && !errors.Is(err, ErrEnforcementNotPending) {
+			notStored = append(notStored, fmt.Errorf("%s: %w", what, err))
+		}
+	}
+	stored("mode", e.overrideMode(ctx, string(ModeObserve), ModeObserve, actor, "off"))
 	recs, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Statuses: []core.EnforcementStatus{
 		core.EnforcementPending, core.EnforcementApplying, core.EnforcementActive}})
-	fail("records", err)
+	stored("records", err)
 
 	undo := core.EnforcementUndo{Status: core.EnforcementRolledBack, Actor: actor, Why: "off", QuietUntil: timePtr(e.now())}
 	onServer := make(map[string][]core.EnforcementRecord)
@@ -603,9 +592,8 @@ func (e *Enforcer) Off(ctx context.Context, actor string) (OffReport, error) {
 	var elsewhere []core.EnforcementRecord
 	for _, rec := range recs {
 		if rec.Status == core.EnforcementPending {
-			if err := e.closePending(ctx, &rec, core.EnforcementRejected, actor, e.now(), map[string]string{"why": "off"}); err != nil {
-				fail(rec.ID, err)
-			} else {
+			err := e.closePending(ctx, &rec, core.EnforcementRejected, actor, e.now(), map[string]string{"why": "off"})
+			if stored(rec.ID, err); err == nil {
 				rep.Cancelled = append(rep.Cancelled, rec.ID)
 			}
 			continue
@@ -618,7 +606,7 @@ func (e *Enforcer) Off(ctx context.Context, actor string) (OffReport, error) {
 			}
 			r.Undo = &next
 		})
-		fail(rec.ID, err)
+		stored(rec.ID, err)
 		if _, ok := onServer[rec.TargetID]; !open {
 			continue
 		} else if ok && slices.Contains(rec.Channels, LegHost) {
@@ -679,7 +667,7 @@ func (e *Enforcer) Off(ctx context.Context, actor string) (OffReport, error) {
 	slices.Sort(rep.RolledBack)
 	slices.Sort(rep.Cleared)
 	slices.Sort(rep.Errors)
-	return rep, nil
+	return rep, errors.Join(notStored...)
 }
 
 // clear removes everything of KYUU from a server and reads the rules again. It returns nil only when nothing is left.
