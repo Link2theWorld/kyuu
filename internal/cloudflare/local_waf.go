@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
 	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
@@ -26,7 +27,12 @@ var (
 	ErrLocalWAFValidationFailed = errors.New("cloudflare: local WAF config syntax validation failed; rolled back")
 	// ErrLocalWAFReloadFailed indicates graceful proxy reload failed and the prior config was restored.
 	ErrLocalWAFReloadFailed = errors.New("cloudflare: local WAF graceful reload failed; rolled back")
+	// ErrLocalWAFRemovalPending means that the proxy has not confirmed a reload without the rule. RevokeExpired tries again.
+	ErrLocalWAFRemovalPending = errors.New("cloudflare: the proxy has not confirmed that the rule is gone")
 )
+
+// localWAFTimeout bounds one run of the proxy's program.
+const localWAFTimeout = 30 * time.Second
 
 var allowedLocalWAFBinaries = map[string]string{
 	"/usr/sbin/nginx":       WAFBackendLocalNginx,
@@ -103,6 +109,23 @@ type localWAFMeta struct {
 	PreviousDescription string            `json:"previous_description,omitempty"`
 	PreviousExpiresAt   time.Time         `json:"previous_expires_at,omitempty"`
 	RateLimit           *WAFRateLimitSpec `json:"rate_limit,omitempty"`
+	// ReloadPending is set when the rule file was removed or put back and the proxy has not confirmed a reload since.
+	ReloadPending bool `json:"reload_pending,omitempty"`
+}
+
+func (m localWAFMeta) over(now time.Time) bool { return !now.Before(m.ExpiresAt) }
+
+// restores reports whether the removal of the rule puts back the version that an update replaced.
+func (m localWAFMeta) restores(now time.Time) bool {
+	return m.WasUpdated && m.PreviousSnippet != "" && now.Before(m.PreviousExpiresAt)
+}
+
+// previous describes the version that an update replaced.
+func (m localWAFMeta) previous() localWAFMeta {
+	m.WasUpdated, m.ReloadPending = false, false
+	m.Expression, m.Action, m.Description, m.ExpiresAt = m.PreviousExpression, m.PreviousAction, m.PreviousDescription, m.PreviousExpiresAt
+	m.PreviousSnippet, m.PreviousExpiresAt = "", time.Time{}
+	return m
 }
 
 // LocalWAFDriver manages atomic Nginx/Caddy drop-in WAF rule snippets with syntax validation,
@@ -198,6 +221,9 @@ func (d *LocalWAFDriver) Inspect(ctx context.Context) ([]WAFLiveRule, error) {
 	}
 	out := make([]WAFLiveRule, 0, len(metas))
 	for _, m := range metas {
+		if _, err := os.Stat(d.snippetPath(m.RuleID)); errors.Is(err, os.ErrNotExist) {
+			continue // removed; the proxy still has to confirm it
+		}
 		exp := m.ExpiresAt.UTC()
 		out = append(out, WAFLiveRule{
 			RuleID:      m.RuleID,
@@ -283,16 +309,26 @@ func (d *LocalWAFDriver) UpsertRule(ctx context.Context, spec WAFRuleSpec, guard
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return WAFAppliedRule{}, err
+	}
 
-	if err := os.MkdirAll(d.cfg.SnippetDir, 0o750); err != nil {
+	if err := os.MkdirAll(d.cfg.SnippetDir, 0o755); err != nil {
 		return WAFAppliedRule{}, fmt.Errorf("cloudflare: create local WAF snippet dir: %w", err)
 	}
+	d.openDir()
 
 	snippetPath := d.snippetPath(ruleID)
 	metaPath := d.metaPath(ruleID)
 
-	prevSnippetBytes, prevSnippetExists := readOptionalFile(snippetPath)
-	prevMetaBytes, prevMetaExists := readOptionalFile(metaPath)
+	prevSnippetBytes, prevSnippetExists, err := readOptionalFile(snippetPath)
+	if err != nil {
+		return WAFAppliedRule{}, err
+	}
+	prevMetaBytes, prevMetaExists, err := readOptionalFile(metaPath)
+	if err != nil {
+		return WAFAppliedRule{}, err
+	}
 	var prevMeta localWAFMeta
 	if prevMetaExists {
 		_ = json.Unmarshal(prevMetaBytes, &prevMeta)
@@ -343,54 +379,59 @@ func (d *LocalWAFDriver) UpsertRule(ctx context.Context, spec WAFRuleSpec, guard
 		meta.PreviousDescription = prevMeta.Description
 		meta.PreviousExpiresAt = prevMeta.ExpiresAt
 	}
-	metaJSON, err := json.MarshalIndent(meta, "", "  ")
-	if err != nil {
-		return WAFAppliedRule{}, err
-	}
 
 	restoreFiles := func() {
 		if prevSnippetExists {
-			_ = atomicWriteLocalWAFFile(snippetPath, prevSnippetBytes, 0o640)
+			_ = d.writeSnippet(snippetPath, prevSnippetBytes)
 		} else {
 			_ = os.Remove(snippetPath)
 		}
 		if prevMetaExists {
-			_ = atomicWriteLocalWAFFile(metaPath, prevMetaBytes, 0o600)
+			_ = atomicWriteLocalWAFFile(metaPath, prevMetaBytes, 0o600, -1, -1)
 		} else {
 			_ = os.Remove(metaPath)
 		}
 	}
 
-	if err := atomicWriteLocalWAFFile(snippetPath, []byte(snippet), 0o640); err != nil {
+	// The description comes first. Without one, nothing would end the rule.
+	if err := d.writeMeta(meta); err != nil {
 		restoreFiles()
 		return WAFAppliedRule{}, err
 	}
-	if err := atomicWriteLocalWAFFile(metaPath, append(metaJSON, '\n'), 0o600); err != nil {
+	if err := d.writeSnippet(snippetPath, []byte(snippet)); err != nil {
 		restoreFiles()
 		return WAFAppliedRule{}, err
 	}
 
 	// Gate 1: Syntax test before reload.
-	if out, err := d.testConfig(ctx); err != nil {
+	if err := d.testConfig(ctx); err != nil {
 		restoreFiles()
 		_, _ = d.ledger.Append("local_waf.rollback_on_error", cleanActor, ruleID, map[string]string{
 			"stage":   "syntax_test",
 			"backend": d.backend,
-			"error":   core.SanitizeUntrustedText(err.Error()+" "+string(out), 200),
+			"error":   core.SanitizeUntrustedText(err.Error(), 200),
 		})
-		return WAFAppliedRule{}, fmt.Errorf("%w: %v (%s)", ErrLocalWAFValidationFailed, err, strings.TrimSpace(string(out)))
+		return WAFAppliedRule{}, fmt.Errorf("%w: %w", ErrLocalWAFValidationFailed, err)
 	}
 
 	// Gate 2: Zero-downtime graceful reload.
-	if out, err := d.reloadProxy(ctx); err != nil {
+	if err := d.reloadProxy(ctx); err != nil {
 		restoreFiles()
-		_, _ = d.reloadProxy(ctx)
+		if d.reloadProxy(context.Background()) != nil {
+			// The proxy can hold the new rule in spite of the error.
+			left := prevMeta
+			if !prevMetaExists {
+				left = meta
+			}
+			left.RuleID, left.ReloadPending = ruleID, true
+			_ = d.writeMeta(left)
+		}
 		_, _ = d.ledger.Append("local_waf.rollback_on_error", cleanActor, ruleID, map[string]string{
 			"stage":   "reload",
 			"backend": d.backend,
-			"error":   core.SanitizeUntrustedText(err.Error()+" "+string(out), 200),
+			"error":   core.SanitizeUntrustedText(err.Error(), 200),
 		})
-		return WAFAppliedRule{}, fmt.Errorf("%w: %v (%s)", ErrLocalWAFReloadFailed, err, strings.TrimSpace(string(out)))
+		return WAFAppliedRule{}, fmt.Errorf("%w: %w", ErrLocalWAFReloadFailed, err)
 	}
 
 	return WAFAppliedRule{
@@ -412,7 +453,7 @@ func (d *LocalWAFDriver) UpsertRule(ctx context.Context, spec WAFRuleSpec, guard
 	}, nil
 }
 
-// RollbackRule restores the previous snippet (if rule was updated) or removes the snippet, tests config, and reloads.
+// RollbackRule removes the rule, or puts back the version that an update replaced, and reloads the proxy.
 func (d *LocalWAFDriver) RollbackRule(ctx context.Context, ruleID, actor string) (restoredPrev bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -429,71 +470,35 @@ func (d *LocalWAFDriver) RollbackRule(ctx context.Context, ruleID, actor string)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	snippetPath := d.snippetPath(cleanID)
-	metaPath := d.metaPath(cleanID)
-
-	curSnippet, curSnippetExists := readOptionalFile(snippetPath)
-	curMetaBytes, curMetaExists := readOptionalFile(metaPath)
-	if !curSnippetExists && !curMetaExists {
-		return false, nil
-	}
-
-	var meta localWAFMeta
-	if curMetaExists {
-		_ = json.Unmarshal(curMetaBytes, &meta)
-	}
-
-	if _, err := d.ledger.Append("local_waf.rollback", cleanActor, cleanID, map[string]string{
-		"rule_id":           cleanID,
-		"backend":           d.backend,
-		"restored_previous": fmt.Sprintf("%t", meta.WasUpdated && meta.PreviousSnippet != ""),
-	}); err != nil {
+	_, snippetExists, err := readOptionalFile(d.snippetPath(cleanID))
+	if err != nil {
 		return false, err
 	}
+	rawMeta, metaExists, err := readOptionalFile(d.metaPath(cleanID))
+	if err != nil {
+		return false, err
+	}
+	if !snippetExists && !metaExists {
+		return false, nil
+	}
+	var meta localWAFMeta
+	_ = json.Unmarshal(rawMeta, &meta)
+	meta.RuleID = cleanID
 
-	restoreCur := func() {
-		if curSnippetExists {
-			_ = atomicWriteLocalWAFFile(snippetPath, curSnippet, 0o640)
-		}
-		if curMetaExists {
-			_ = atomicWriteLocalWAFFile(metaPath, curMetaBytes, 0o600)
-		}
+	now := d.clock().UTC()
+	if _, err := d.takeAway(ctx, []localWAFMeta{meta}, now); err != nil {
+		return false, err
 	}
-
-	if meta.WasUpdated && meta.PreviousSnippet != "" {
-		restoredPrev = true
-		if err := atomicWriteLocalWAFFile(snippetPath, []byte(meta.PreviousSnippet), 0o640); err != nil {
-			restoreCur()
-			return false, err
-		}
-		meta.WasUpdated = false
-		meta.Expression = meta.PreviousExpression
-		meta.Action = meta.PreviousAction
-		meta.Description = meta.PreviousDescription
-		meta.ExpiresAt = meta.PreviousExpiresAt
-		meta.PreviousSnippet = ""
-		meta.PreviousExpiresAt = time.Time{}
-		if raw, merr := json.MarshalIndent(meta, "", "  "); merr == nil {
-			_ = atomicWriteLocalWAFFile(metaPath, append(raw, '\n'), 0o600)
-		}
-	} else {
-		_ = os.Remove(snippetPath)
-		_ = os.Remove(metaPath)
-	}
-
-	if out, err := d.testConfig(ctx); err != nil {
-		restoreCur()
-		return false, fmt.Errorf("%w: %v (%s)", ErrLocalWAFValidationFailed, err, strings.TrimSpace(string(out)))
-	}
-	if out, err := d.reloadProxy(ctx); err != nil {
-		restoreCur()
-		_, _ = d.reloadProxy(ctx)
-		return false, fmt.Errorf("%w: %v (%s)", ErrLocalWAFReloadFailed, err, strings.TrimSpace(string(out)))
-	}
-	return restoredPrev, nil
+	restoredPrev = meta.restores(now)
+	return restoredPrev, recordRemoval(d.ledger, "local_waf.rollback", cleanActor, cleanID, map[string]string{
+		"rule_id":           cleanID,
+		"backend":           d.backend,
+		"restored_previous": fmt.Sprintf("%t", restoredPrev),
+	})
 }
 
-// RevokeExpired deletes all expired local WAF snippets and executes a single atomic syntax test + graceful reload.
+// RevokeExpired ends all rules that are over with one syntax test and one reload. It also repeats a reload that the
+// proxy has not confirmed.
 func (d *LocalWAFDriver) RevokeExpired(ctx context.Context, now time.Time) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -514,88 +519,97 @@ func (d *LocalWAFDriver) RevokeExpired(ctx context.Context, now time.Time) ([]st
 	if err != nil {
 		return nil, err
 	}
-	var due []localWAFMeta
+	var due, unconfirmed []localWAFMeta
 	for _, m := range metas {
-		if !m.ExpiresAt.IsZero() && !now.Before(m.ExpiresAt) {
+		switch {
+		case m.over(now):
 			due = append(due, m)
+		case m.ReloadPending:
+			unconfirmed = append(unconfirmed, m)
+		default:
+			d.reopen(d.snippetPath(m.RuleID))
 		}
 	}
-	if len(due) == 0 {
+	if len(due) == 0 && len(unconfirmed) == 0 {
 		return nil, nil
 	}
 
-	type backup struct {
-		path   string
-		data   []byte
-		exists bool
-		perm   os.FileMode
+	gone, err := d.takeAway(ctx, due, now)
+	if errors.Is(err, ErrLocalWAFRemovalPending) {
+		return nil, err
 	}
-	var backups []backup
-	var expiredIDs []string
-
-	restoreAll := func() {
-		for _, bk := range backups {
-			if bk.exists {
-				_ = atomicWriteLocalWAFFile(bk.path, bk.data, bk.perm)
-			} else {
-				_ = os.Remove(bk.path)
-			}
+	errs := []error{err}
+	for _, m := range unconfirmed {
+		m.ReloadPending = false
+		if _, err := os.Stat(d.snippetPath(m.RuleID)); err == nil {
+			errs = append(errs, d.writeMeta(m))
+		} else {
+			_ = os.Remove(d.metaPath(m.RuleID))
 		}
 	}
-
-	for _, m := range due {
-		restoredPrev := m.WasUpdated && m.PreviousSnippet != ""
-		if _, err := d.ledger.Append("local_waf.expire_revoke", "system", m.RuleID, map[string]string{
+	var expiredIDs []string
+	for _, m := range gone {
+		expiredIDs = append(expiredIDs, m.RuleID)
+		errs = append(errs, recordRemoval(d.ledger, "local_waf.expire_revoke", "system", m.RuleID, map[string]string{
 			"rule_id":           m.RuleID,
 			"backend":           d.backend,
 			"expired_at":        m.ExpiresAt.UTC().Format(time.RFC3339),
-			"restored_previous": fmt.Sprintf("%t", restoredPrev),
-		}); err != nil {
-			restoreAll()
-			return nil, err
-		}
-		sp := d.snippetPath(m.RuleID)
-		mp := d.metaPath(m.RuleID)
-		sb, sok := readOptionalFile(sp)
-		backups = append(backups, backup{path: sp, data: sb, exists: sok, perm: 0o640})
-		mb, mok := readOptionalFile(mp)
-		backups = append(backups, backup{path: mp, data: mb, exists: mok, perm: 0o600})
+			"restored_previous": fmt.Sprintf("%t", m.restores(now)),
+		}))
+	}
+	return expiredIDs, errors.Join(errs...)
+}
 
-		if restoredPrev {
-			if err := atomicWriteLocalWAFFile(sp, []byte(m.PreviousSnippet), 0o640); err != nil {
-				restoreAll()
-				return nil, err
+// takeAway removes the rules, or puts back the versions that updates replaced, reloads the proxy and returns the rules
+// that are gone. A removed file does not come back when the reload fails, because the proxy can need that to start. The
+// description of the rule then stays, and the reload is repeated.
+func (d *LocalWAFDriver) takeAway(ctx context.Context, rules []localWAFMeta, now time.Time) ([]localWAFMeta, error) {
+	var gone []localWAFMeta
+	var errs []error
+	updated := make(map[string][]byte)
+	for _, m := range rules {
+		path := d.snippetPath(m.RuleID)
+		if m.restores(now) {
+			current, _, err := readOptionalFile(path)
+			if err == nil {
+				err = d.writeSnippet(path, []byte(m.PreviousSnippet))
 			}
-			m.WasUpdated = false
-			m.Expression = m.PreviousExpression
-			m.Action = m.PreviousAction
-			m.Description = m.PreviousDescription
-			m.ExpiresAt = m.PreviousExpiresAt
-			m.PreviousSnippet = ""
-			m.PreviousExpiresAt = time.Time{}
-			if raw, merr := json.MarshalIndent(m, "", "  "); merr == nil {
-				if err := atomicWriteLocalWAFFile(mp, append(raw, '\n'), 0o600); err != nil {
-					restoreAll()
-					return nil, err
-				}
+			if err != nil {
+				errs = append(errs, err)
+				continue
 			}
+			updated[path] = current
 		} else {
-			_ = os.Remove(sp)
-			_ = os.Remove(mp)
+			if !m.ReloadPending {
+				m.ReloadPending = true
+				_ = d.writeMeta(m)
+			}
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, err)
+				continue
+			}
 		}
-		expiredIDs = append(expiredIDs, m.RuleID)
+		gone = append(gone, m)
 	}
 
-	if out, err := d.testConfig(ctx); err != nil {
-		restoreAll()
-		return nil, fmt.Errorf("%w: %v (%s)", ErrLocalWAFValidationFailed, err, strings.TrimSpace(string(out)))
+	err := d.testConfig(ctx)
+	if err == nil {
+		err = d.reloadProxy(ctx)
 	}
-	if out, err := d.reloadProxy(ctx); err != nil {
-		restoreAll()
-		_, _ = d.reloadProxy(ctx)
-		return nil, fmt.Errorf("%w: %v (%s)", ErrLocalWAFReloadFailed, err, strings.TrimSpace(string(out)))
+	if err != nil {
+		for path, current := range updated {
+			_ = d.writeSnippet(path, current)
+		}
+		return nil, errors.Join(append(errs, fmt.Errorf("%w: %w", ErrLocalWAFRemovalPending, err))...)
 	}
-	return expiredIDs, nil
+	for _, m := range gone {
+		if m.restores(now) {
+			errs = append(errs, d.writeMeta(m.previous()))
+		} else {
+			_ = os.Remove(d.metaPath(m.RuleID))
+		}
+	}
+	return gone, errors.Join(errs...)
 }
 
 func (d *LocalWAFDriver) snippetPath(ruleID string) string {
@@ -636,34 +650,123 @@ func (d *LocalWAFDriver) readAllMetaLocked() ([]localWAFMeta, error) {
 	return out, nil
 }
 
-func (d *LocalWAFDriver) testConfig(ctx context.Context) ([]byte, error) {
+func (d *LocalWAFDriver) testConfig(ctx context.Context) error {
+	arg := "-t"
 	if d.backend == WAFBackendLocalCaddy {
-		args := []string{"validate"}
-		if d.cfg.ConfigPath != "" {
-			args = append(args, "--config", d.cfg.ConfigPath)
-		}
-		return d.runner.Run(ctx, d.binary, args...)
+		arg = "validate"
 	}
-	args := []string{"-t"}
-	if d.cfg.ConfigPath != "" {
-		args = append(args, "-c", d.cfg.ConfigPath)
-	}
-	return d.runner.Run(ctx, d.binary, args...)
+	_, err := d.run(ctx, arg)
+	return err
 }
 
-func (d *LocalWAFDriver) reloadProxy(ctx context.Context) ([]byte, error) {
-	if d.backend == WAFBackendLocalCaddy {
-		args := []string{"reload"}
-		if d.cfg.ConfigPath != "" {
-			args = append(args, "--config", d.cfg.ConfigPath)
-		}
-		return d.runner.Run(ctx, d.binary, args...)
-	}
+func (d *LocalWAFDriver) reloadProxy(ctx context.Context) error {
 	args := []string{"-s", "reload"}
-	if d.cfg.ConfigPath != "" {
+	if d.backend == WAFBackendLocalCaddy {
+		args = []string{"reload"}
+	}
+	_, err := d.run(ctx, args...)
+	return err
+}
+
+// run starts the proxy's program. The end of ctx does not stop it, because a reload that is cut off can leave the proxy
+// with a rule that the directory does not show. A deadline counts.
+func (d *LocalWAFDriver) run(ctx context.Context, args ...string) (string, error) {
+	switch {
+	case d.cfg.ConfigPath == "":
+	case d.backend == WAFBackendLocalCaddy:
+		args = append(args, "--config", d.cfg.ConfigPath)
+	default:
 		args = append([]string{"-c", d.cfg.ConfigPath}, args...)
 	}
-	return d.runner.Run(ctx, d.binary, args...)
+	limit := localWAFTimeout
+	if end, ok := ctx.Deadline(); ok {
+		limit = min(limit, time.Until(end))
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
+	defer cancel()
+	out, err := d.runner.Run(ctx, d.binary, args...)
+	if err != nil {
+		return "", fmt.Errorf("%w (%s)", err, proxyErrors(string(out)))
+	}
+	return string(out), nil
+}
+
+// proxyErrors returns the output of a failed run without the log that Caddy writes there as well.
+func proxyErrors(out string) string {
+	var lines []string
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		var entry struct{ Level, Msg string }
+		if json.Unmarshal([]byte(line), &entry) == nil {
+			if entry.Level != "error" {
+				continue
+			}
+			line = entry.Msg
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (d *LocalWAFDriver) mainConfig() string {
+	switch {
+	case d.cfg.ConfigPath != "":
+		return d.cfg.ConfigPath
+	case d.backend == WAFBackendLocalCaddy:
+		return "/etc/caddy/Caddyfile"
+	default:
+		return "/etc/nginx/nginx.conf"
+	}
+}
+
+// access returns the mode and the owner that a rule file needs: those of the main configuration. The proxy can run as an
+// account of its own, and it does not start with a file that it cannot read.
+func (d *LocalWAFDriver) access() (mode os.FileMode, uid, gid int) {
+	info, err := os.Stat(d.mainConfig())
+	if err != nil {
+		return 0o644, -1, -1
+	}
+	uid, gid = credfile.OwnerOf(info)
+	return info.Mode().Perm() &^ 0o111, uid, gid
+}
+
+func (d *LocalWAFDriver) writeSnippet(path string, content []byte) error {
+	mode, uid, gid := d.access()
+	return atomicWriteLocalWAFFile(path, content, mode, uid, gid)
+}
+
+func (d *LocalWAFDriver) writeMeta(m localWAFMeta) error {
+	raw, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicWriteLocalWAFFile(d.metaPath(m.RuleID), append(raw, '\n'), 0o600, -1, -1)
+}
+
+// openDir lets the proxy into a directory that only KYUU can read, as earlier versions made it.
+func (d *LocalWAFDriver) openDir() {
+	info, err := os.Stat(d.cfg.SnippetDir)
+	if err != nil || info.Mode().Perm()&0o005 == 0o005 {
+		return
+	}
+	if uid, gid := credfile.OwnerOf(info); uid == os.Geteuid() && gid == os.Getegid() {
+		_ = os.Chmod(d.cfg.SnippetDir, 0o755)
+	}
+}
+
+// reopen gives a rule file of an earlier version, which has mode 0640, to the readers of the main configuration.
+func (d *LocalWAFDriver) reopen(path string) {
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode() != 0o640 {
+		return
+	}
+	mode, uid, gid := d.access()
+	if u, g := credfile.OwnerOf(info); mode == 0o640 && u == uid && g == gid {
+		return
+	}
+	d.openDir()
+	if raw, ok, _ := readOptionalFile(path); ok {
+		_ = d.writeSnippet(path, raw)
+	}
 }
 
 func resolveLocalWAFEngine(engineRaw, binaryPath string) (string, string, error) {
@@ -712,15 +815,17 @@ func resolveLocalWAFEngine(engineRaw, binaryPath string) (string, string, error)
 	return WAFBackendLocalNginx, "/usr/sbin/nginx", nil
 }
 
-func readOptionalFile(path string) ([]byte, bool) {
+func readOptionalFile(path string) ([]byte, bool, error) {
 	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, false
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
 	}
-	return b, true
+	return b, err == nil, err
 }
 
-func atomicWriteLocalWAFFile(path string, content []byte, perm os.FileMode) error {
+// atomicWriteLocalWAFFile writes a file with the mode and the owner given. Where KYUU may not give files away, everyone can
+// read it instead.
+func atomicWriteLocalWAFFile(path string, content []byte, perm os.FileMode, uid, gid int) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".kyuu-waf-tmp-*")
 	if err != nil {
@@ -733,6 +838,9 @@ func atomicWriteLocalWAFFile(path string, content []byte, perm os.FileMode) erro
 		_ = tmp.Close()
 		cleanup()
 		return err
+	}
+	if uid >= 0 && tmp.Chown(uid, gid) != nil {
+		perm |= 0o044
 	}
 	if err := tmp.Chmod(perm); err != nil {
 		_ = tmp.Close()

@@ -38,6 +38,8 @@ var (
 	ErrSeparateWAFTokenRequired = errors.New("cloudflare: separate minimal-privilege WAF token vault ref is required")
 	// ErrLedgerRequired enforces tamper-evident Audit Ledger logging before any Cloudflare WAF write call.
 	ErrLedgerRequired = errors.New("cloudflare: audit ledger is required before executing approved WAF action")
+	// ErrRemovalUnrecorded means that the rule is gone and the audit ledger could not take the entry about it.
+	ErrRemovalUnrecorded = errors.New("cloudflare: the rule is gone, but the audit ledger has no entry about it")
 	// ErrApprovalRequired indicates a missing or mismatched human approval record.
 	ErrApprovalRequired = errors.New("cloudflare: explicit human approval record is required")
 	// ErrUnauthorizedApprover indicates an approver ID outside the configured AllowedApprovers allowlist.
@@ -645,6 +647,14 @@ func (g *WAFApprovalGate) revokeLocked(ctx context.Context, token string, rule W
 		}
 	}
 	g.untrack(rule.RuleID)
+	return nil
+}
+
+// recordRemoval adds the entry about a rule that is gone.
+func recordRemoval(ledger *security.Ledger, action, actor, target string, details map[string]string) error {
+	if _, err := ledger.AppendRemoval(action, actor, target, details); err != nil {
+		return fmt.Errorf("%w: %w", ErrRemovalUnrecorded, err)
+	}
 	return nil
 }
 
