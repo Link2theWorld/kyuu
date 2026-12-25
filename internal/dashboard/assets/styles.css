@@ -269,7 +269,7 @@ svg { display: block; flex: none; }
 /* Rows */
 .rows > li + li { border-top: 1px solid var(--line); }
 .row { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 60px; padding: 10px 0; text-align: left; }
-.row .grow { flex: 1; min-width: 0; }
+.row .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .row b { display: block; font-weight: 600; }
 .row .sub { font-size: 13px; color: var(--muted); }
 .row > .chev { color: var(--muted); transition: transform .18s; }

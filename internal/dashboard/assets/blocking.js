@@ -84,7 +84,7 @@ const say = (t, key, v) => fill(T[key][t.at], v);
 // Copy for a name that the server sends, or nothing.
 const about = (t, kind, name, v) => (T[`${kind}:${name}`] ? say(t, `${kind}:${name}`, v) : '');
 const failure = (t, code, host) => (code === 'old_script' ? t('oldScript', { host }) : about(t, 'f', code) || (COPY_KEYS.includes(`w:${code}`) ? t(`w:${code}`) : say(t, 'f:other')));
-const join = (list) => list.filter(Boolean).join(' · ');
+const join = (list) => list.filter(Boolean).join(' · ').replace(/[。.] · /g, ' · ');
 
 /* ---------- Records and rules ---------- */
 // The numbers are those of the servers that were read. The others are named: nobody knows what is on them.
