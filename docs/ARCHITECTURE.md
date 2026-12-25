@@ -540,7 +540,7 @@ flowchart LR
 - **Markup:** `assets/html.js` escapes every value and is the only file that writes `innerHTML`. A test enforces this.
 - **Copy:** `assets/i18n.js` holds every string in English, Chinese, Korean, and Japanese; `assets/levels/copy.js` and `levels.js` hold those of the levels. `assets/alerts.js` turns rule IDs into plain-language titles; a rule without an entry shows its original title.
 - **CSP:** `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
-- **Auth:** with no token configured, only direct unproxied loopback requests are served. With a token from the vault, the server accepts `Authorization: Bearer <token>` or an `HttpOnly`, `SameSite=Strict` session cookie holding an HMAC-SHA256 digest of the token, compared in constant time.
+- **Auth:** with no token configured, only direct unproxied loopback requests are served. With a token from the vault, the server accepts `Authorization: Bearer <token>` or an `HttpOnly`, `SameSite=Strict` session cookie holding an HMAC-SHA256 digest of the token, compared in constant time. When `dashboard.auth_token_vault_ref` names a token that the vault does not have, the console does not start.
 - **Appearance:** Myntra rose paper with a sky header, light by default. Red marks intrusions only.
 - **Read-only by default:** write routes return `405` unless `--dashboard-interactive` or `dashboard.interactive: true` is set. They then require a same-origin JSON request and are written to the ledger before they run.
 

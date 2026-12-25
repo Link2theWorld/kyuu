@@ -102,6 +102,9 @@ func NewServer(cfg Config) (*Server, error) {
 		mux:         http.NewServeMux(),
 		closing:     make(chan struct{}),
 	}
+	if s.tokenUnreadable() {
+		return nil, fmt.Errorf("dashboard: the vault has no token for dashboard.auth_token_vault_ref (kyuu vault set %s)", strings.TrimSpace(cfg.AuthTokenVaultRef))
+	}
 	s.stream = NewEventBus(s.now)
 	s.registerRoutes()
 	return s, nil
