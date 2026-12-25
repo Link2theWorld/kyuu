@@ -12,19 +12,19 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
-// Canonical Module 3 identifiers, fact kinds, rule IDs, and remediation template IDs.
+// Canonical Module 3 identifiers, fact kinds, and rule IDs.
 const (
-	ModuleName                 = "module-3-egress"
-	CollectorPolicyID          = "egress.policy"
-	CollectorConnectionsID     = "egress.connections"
-	FactEgressPolicy           = "egress.policy"
-	FactEgressConnection       = "egress.connection"
-	FactEgressDNS              = "egress.dns"
-	FactCloudSecurityGroup     = "cloud.security_group"
-	RuleAllowAllOutboundID     = "egress.allow_all_outbound"
-	TemplateRestrictOutboundID = "EGRESS-01/restrict-outbound-allowlist"
+	ModuleName             = "module-3-egress"
+	CollectorPolicyID      = "egress.policy"
+	CollectorConnectionsID = "egress.connections"
+	FactEgressPolicy       = "egress.policy"
+	FactEgressConnection   = "egress.connection"
+	FactEgressDNS          = "egress.dns"
+	FactCloudSecurityGroup = "cloud.security_group"
+	RuleAllowAllOutboundID = "egress.allow_all_outbound"
 )
 
 // EgressRuleEntry represents a normalized outbound firewall or security group rule.
@@ -385,9 +385,8 @@ func ParseIPTables(raw string) FirewallOutboundPolicy {
 				if currentChain == "OUTPUT" {
 					hasOutputChain = true
 					pol.Active = true
-					if idx := strings.Index(strings.ToLower(line), "policy "); idx >= 0 {
-						rest := strings.Fields(line[idx+len("policy "):])
-						if len(rest) > 0 {
+					if _, policy, ok := strings.Cut(line, "policy "); ok {
+						if rest := strings.Fields(policy); len(rest) > 0 {
 							pol.DefaultPolicy = strings.TrimRight(strings.ToUpper(rest[0]), ")")
 						}
 					}
@@ -871,7 +870,6 @@ func ParseUFW(raw string) FirewallOutboundPolicy {
 }
 
 func parseUFWOutboundRule(line string) (EgressRuleEntry, bool) {
-	upper := strings.ToUpper(line)
 	type actionToken struct {
 		marker string
 		action string
@@ -884,7 +882,7 @@ func parseUFWOutboundRule(line string) (EgressRuleEntry, bool) {
 	var matched actionToken
 	idx := -1
 	for _, m := range markers {
-		if pos := strings.Index(upper, m.marker); pos >= 0 {
+		if pos := strings.Index(line, m.marker); pos >= 0 {
 			matched = m
 			idx = pos
 			break
@@ -911,8 +909,7 @@ func parseUFWOutboundRule(line string) (EgressRuleEntry, bool) {
 
 	// Extract optional `on <iface>` from either To or From column.
 	parseIface := func(s string) (string, string) {
-		lower := strings.ToLower(s)
-		if onIdx := strings.Index(lower, " on "); onIdx >= 0 {
+		if onIdx := strings.Index(s, " on "); onIdx >= 0 {
 			rest := strings.Fields(s[onIdx+4:])
 			iface := ""
 			if len(rest) > 0 {
@@ -920,7 +917,7 @@ func parseUFWOutboundRule(line string) (EgressRuleEntry, bool) {
 			}
 			return strings.TrimSpace(s[:onIdx]), iface
 		}
-		if strings.HasPrefix(lower, "on ") {
+		if strings.HasPrefix(s, "on ") {
 			rest := strings.Fields(s[3:])
 			if len(rest) > 0 {
 				return strings.TrimSpace(s[3+len(rest[0]):]), rest[0]
@@ -1469,16 +1466,7 @@ func (r *AllowAllOutboundRule) Evaluate(ctx context.Context, eval core.EvalConte
 				fmt.Sprintf("Host %s permits outbound traffic to %s on all ports", tid, strings.Join(cidrs, ", ")),
 				"Compromised workload can initiate reverse shell, mining session, or bulk data transfer",
 			},
-			Remediation: core.RemediationPlan{
-				TemplateID: TemplateRestrictOutboundID,
-				Params: map[string]string{
-					"target": tid,
-				},
-				Commands: []string{
-					fmt.Sprintf("kyuu egress allowlist --target %s", sanitizeCLIArg(tid)),
-				},
-				Notes: "Review generated ufw or nftables outbound allowlist and paired rollback script before applying.",
-			},
+			Remediation: core.RemediationPlan{TemplateID: remediation.TemplateLimitOutbound},
 			Explanation: fmt.Sprintf("Outbound policy on %s allows unrestricted connections to %s across %s.", tid, strings.Join(cidrs, ", "), strings.Join(sources, ", ")),
 			Status:      core.StatusNew,
 			FirstSeenAt: eval.Now,
@@ -1490,19 +1478,6 @@ func (r *AllowAllOutboundRule) Evaluate(ctx context.Context, eval core.EvalConte
 	}
 
 	return core.RankFindings(findings), nil
-}
-
-func sanitizeCLIArg(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
-			b.WriteRune(r)
-		}
-	}
-	if b.Len() == 0 {
-		return "host"
-	}
-	return b.String()
 }
 
 func appendUnique(slice []string, item string) []string {

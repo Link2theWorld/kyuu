@@ -631,11 +631,7 @@ func (p *play) longest(rec core.EnforcementRecord) time.Duration {
 	}
 	ranOut := 0
 	for _, r := range p.store.recs {
-		switch {
-		case r.ID == rec.ID || !slices.Contains(r.Listed(), rec.Subject):
-		case r.Wrong():
-			return life
-		case r.Status == core.EnforcementExpired:
+		if r.ID != rec.ID && r.Status == core.EnforcementExpired && slices.Contains(r.Listed(), rec.Subject) {
 			ranOut++
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,9 +26,6 @@ const (
 
 	// RuleZT02CloudflareMgmtOrigin flags Cloudflare DNS records exposing management/DB origins without Tunnel/Access isolation.
 	RuleZT02CloudflareMgmtOrigin = "zt02.cloudflare_unprotected_mgmt"
-
-	// TemplateZT02CloudflareTunnel is the deterministic remediation template for exposed Cloudflare management DNS records.
-	TemplateZT02CloudflareTunnel = "ZT-02/cloudflare-tunnel-access"
 )
 
 // DefaultRules returns the complete v0.1 + v0.2 + v0.3 Zero Trust ruleset (ZT-02, ZT-04, ZT-05, ZT-06).
@@ -73,47 +71,6 @@ func DefaultRules() []core.Rule {
 	return rules
 }
 
-// BuiltinTemplates returns deterministic RemediationTemplate plugins for v0.2/v0.3 Zero Trust laws.
-func BuiltinTemplates() []core.RemediationTemplate {
-	return []core.RemediationTemplate{
-		core.StaticRemediationTemplate{
-			TemplateID: TemplateZT02CloudflareTunnel,
-			CommandPatterns: []string{
-				"cloudflared tunnel route dns kyuu-mgmt {{hostname}}",
-			},
-			NotesPattern: "Remove direct origin DNS exposure for {{hostname}} and route management access through Cloudflare Tunnel with Cloudflare Access MFA.",
-		},
-		core.StaticRemediationTemplate{
-			TemplateID: TemplateZT04SegmentNetwork,
-			CommandPatterns: []string{
-				"sudo ufw deny in from any to any port {{target_port}} proto tcp",
-			},
-			NotesPattern: "Segment internal east-west traffic so {{service}} ({{target_host}}:{{target_port}}) only accepts connections from authorized application peers.",
-		},
-		core.StaticRemediationTemplate{
-			TemplateID: TemplateZT05AddRouteAuth,
-			CommandPatterns: []string{
-				"# Add forward_auth / OAuth2-Proxy / basic_auth middleware to {{proxy_kind}} route {{route}} in {{config_path}}",
-			},
-			NotesPattern: "Protect internal/admin route {{route}} in {{config_path}} with authentication middleware.",
-		},
-		core.StaticRemediationTemplate{
-			TemplateID: TemplateZT05EnforceTokenTTL,
-			CommandPatterns: []string{
-				"# Set bounded exp / TTL on {{subject}} in {{config_path}}",
-			},
-			NotesPattern: "Enforce finite expiration (exp / TTL) on JWTs and API keys defined in {{config_path}}.",
-		},
-		core.StaticRemediationTemplate{
-			TemplateID: TemplateZT05EnableRateLimit,
-			CommandPatterns: []string{
-				"# Enable rate-limiting middleware in {{config_path}}",
-			},
-			NotesPattern: "Configure request rate-limiting middleware for public API and login routes in {{config_path}}.",
-		},
-	}
-}
-
 // RegisterAll registers all v0.1..v0.3 Zero Trust rules and remediation templates into reg.
 func RegisterAll(reg *core.Registry) error {
 	if reg == nil {
@@ -121,13 +78,6 @@ func RegisterAll(reg *core.Registry) error {
 	}
 	if err := remediation.RegisterAll(reg); err != nil {
 		return err
-	}
-	for _, tpl := range BuiltinTemplates() {
-		if _, exists := reg.RemediationTemplate(tpl.ID()); !exists {
-			if err := reg.RegisterRemediationTemplate(tpl); err != nil {
-				return err
-			}
-		}
 	}
 	for _, r := range DefaultRules() {
 		if _, exists := reg.Rule(r.ID()); !exists {
@@ -481,55 +431,32 @@ func evaluateCloudflareMgmtExposure(eval core.EvalContext) ([]core.Finding, erro
 
 	for _, f := range collectCloudflareDNSFacts(eval) {
 		hostname := strings.ToLower(strings.TrimSpace(firstNonEmptyStr(strVal(f.Data, "name"), strVal(f.Data, "hostname"))))
-		recordType := strings.ToUpper(strings.TrimSpace(strVal(f.Data, "type")))
+		recordType := strings.ToUpper(strings.TrimSpace(firstNonEmptyStr(strVal(f.Data, "record_type"), strVal(f.Data, "type"))))
 		targetAddr := strings.ToLower(strings.TrimSpace(firstNonEmptyStr(strVal(f.Data, "content"), strVal(f.Data, "target"))))
-		if hostname == "" {
-			continue
-		}
-		if recordType != "" && recordType != "A" && recordType != "AAAA" && recordType != "CNAME" {
+		// Names with an underscore prove who owns a name.
+		if hostname == "" || strings.HasPrefix(hostname, "_") || !slices.Contains([]string{"", "A", "AAAA", "CNAME"}, recordType) {
 			continue
 		}
 
 		// Suppress records routed over Cloudflare Tunnel, Cloudflare Access, Tailscale, WireGuard, or private RFC1918/loopback IPs.
 		tunnel, _ := boolVal(f.Data, "tunnel")
-		accessProtected, _ := boolVal(f.Data, "access_protected")
+		accessProtected, accessRead := boolVal(f.Data, "access_protected")
 		if tunnel || accessProtected || strings.HasSuffix(targetAddr, ".cfargotunnel.com") || isPrivateOrMeshTarget(targetAddr) {
 			continue
 		}
 
 		proxied, _ := boolVal(f.Data, "proxied")
 		port, _ := intVal(f.Data, "port")
-		svcLabel, isCrit, isMgmt := classifyCloudflareMgmtHost(hostname, strVal(f.Data, "service"), port)
-		if !isMgmt {
+		svcLabel, webPage, isMgmt := classifyCloudflareMgmtHost(hostname, strVal(f.Data, "zone_name"), strVal(f.Data, "service"), port)
+		// The proxy of Cloudflare passes websites on, and nothing else.
+		if !isMgmt || proxied && !webPage {
 			continue
 		}
-		// If orange-cloud proxied AND zero-trust Access is configured, we already suppressed above;
-		// unproxied (DNS-only) origin IPs or public panels without Access MFA remain exposed.
 		dedup := hostname + "|" + targetAddr
 		if seen[dedup] {
 			continue
 		}
 		seen[dedup] = true
-
-		severity := core.RiskHigh
-		impact := core.ImpactServiceCompromise
-		if isCrit || !proxied {
-			if isCrit {
-				severity = core.RiskCritical
-				impact = core.ImpactDataExposure
-			}
-		}
-
-		plan := core.RemediationPlan{
-			TemplateID: TemplateZT02CloudflareTunnel,
-			Params: map[string]string{
-				"hostname": hostname,
-			},
-			Commands: []string{
-				fmt.Sprintf("cloudflared tunnel route dns kyuu-mgmt %s", hostname),
-			},
-			Notes: fmt.Sprintf("Isolate %s (%s) behind Cloudflare Tunnel and enforce Cloudflare Access identity verification.", hostname, svcLabel),
-		}
 
 		targetHost := f.TargetID
 		if targetHost == "" {
@@ -538,9 +465,9 @@ func evaluateCloudflareMgmtExposure(eval core.EvalContext) ([]core.Finding, erro
 		finding := core.Finding{
 			RuleID:   RuleZT02CloudflareMgmtOrigin,
 			Module:   ModuleID,
-			Title:    fmt.Sprintf("Public management DNS record (%s) · %s", svcLabel, hostname),
-			Severity: severity,
-			Impact:   impact,
+			Title:    fmt.Sprintf("Public name of a management service (%s) · %s", svcLabel, hostname),
+			Severity: core.RiskHigh,
+			Impact:   core.ImpactServiceCompromise,
 			Asset: core.Asset{
 				Type:     "dns_record",
 				ID:       fmt.Sprintf("%s:cf_dns:%s", targetHost, hostname),
@@ -553,20 +480,22 @@ func evaluateCloudflareMgmtExposure(eval core.EvalContext) ([]core.Finding, erro
 				Level:   core.ReachPublicInferred,
 				Sources: []string{"cloudflare_dns"},
 			},
-			Remediation: plan,
-			Explanation: fmt.Sprintf("Cloudflare DNS record %s exposes %s (proxied: %t) without Cloudflare Tunnel or Access protection. %s",
-				hostname, svcLabel, proxied, plan.Notes),
+			Remediation: core.RemediationPlan{TemplateID: remediation.TemplatePublicName},
+			Explanation: fmt.Sprintf("The DNS record %s of Cloudflare leads to %s (proxied: %t). Neither Cloudflare Tunnel nor Access stands in front of it. Whether the service answers was not checked here.",
+				hostname, svcLabel, proxied),
 			Status:      core.StatusNew,
 			FirstSeenAt: now,
 			LastSeenAt:  now,
 		}
 		finding.SetEvidence(map[string]any{
-			"zt_law":   string(core.LawZT02),
-			"hostname": hostname,
-			"type":     recordType,
-			"target":   targetAddr,
-			"proxied":  proxied,
-			"service":  svcLabel,
+			"zt_law":      string(core.LawZT02),
+			"hostname":    hostname,
+			"type":        recordType,
+			"target":      targetAddr,
+			"proxied":     proxied,
+			"service":     svcLabel,
+			"web_page":    webPage,
+			"access_read": accessRead,
 		})
 		finding.EnsureFingerprint(dedup)
 		findings = append(findings, finding)
@@ -592,28 +521,33 @@ func isPrivateOrMeshTarget(addr string) bool {
 	return false
 }
 
-func classifyCloudflareMgmtHost(hostname, explicitSvc string, port int) (label string, isCrit bool, ok bool) {
-	comb := strings.ToLower(hostname + " " + explicitSvc)
+// classifyCloudflareMgmtHost says which management service a name is for, and whether browsers open it.
+func classifyCloudflareMgmtHost(hostname, zone, explicitSvc string, port int) (label string, webPage bool, ok bool) {
 	switch port {
 	case 3306, 5432, 6379, 27017, 6443, 2375:
-		return fmt.Sprintf("port %d", port), true, true
+		return fmt.Sprintf("port %d", port), false, true
 	case 22:
 		return "SSH", false, true
 	}
-	for _, sub := range []string{"redis.", "postgres.", "db.", "mysql.", "mongo.", "k8s-api."} {
-		if strings.HasPrefix(hostname, sub) {
-			return strings.TrimSuffix(sub, "."), true, true
-		}
+	first, _, _ := strings.Cut(hostname, ".")
+	switch first {
+	case "redis", "postgres", "db", "mysql", "mongo", "k8s-api":
+		return first, false, true
 	}
 	if ai, ok := core.AIServiceForHostname(hostname); ok {
-		return ai.Display, ai.Severity == core.RiskCritical, true
+		return ai.Display, true, true
 	}
 	if ai, ok := core.AIServiceForProcess("", port); ok {
-		return ai.Display, ai.Severity == core.RiskCritical, true
+		return ai.Display, true, true
 	}
-	for _, sub := range []string{"ssh.", "bastion.", "portainer.", "coolify.", "dokploy.", "grafana."} {
-		if strings.HasPrefix(hostname, sub) || strings.Contains(comb, strings.TrimSuffix(sub, ".")) {
-			return strings.TrimSuffix(sub, "."), false, true
+	// The zone itself can be called ssh.example.
+	own := strings.TrimSuffix(hostname, "."+strings.ToLower(zone)) + "." + strings.ToLower(explicitSvc)
+	for _, word := range strings.FieldsFunc(own, func(r rune) bool { return r == '.' || r == '-' }) {
+		switch word {
+		case "ssh", "bastion":
+			return word, false, true
+		case "portainer", "coolify", "dokploy", "grafana":
+			return word, true, true
 		}
 	}
 	return "", false, false

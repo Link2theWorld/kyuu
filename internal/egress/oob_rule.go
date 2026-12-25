@@ -9,6 +9,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
 // RuleOOBServiceEndpointID flags egress to out-of-band capture services: request bins, OAST domains,
@@ -251,10 +252,6 @@ func (r *OOBServiceEndpointRule) buildFinding(g *oobGroup, nonCore bool, now tim
 		ports = append(ports, p)
 	}
 	sort.Ints(ports)
-	port := 443
-	if len(ports) > 0 {
-		port = ports[0]
-	}
 	if len(ports) > maxOOBEvidenceItems {
 		ports = ports[:maxOOBEvidenceItems]
 	}
@@ -326,7 +323,7 @@ func (r *OOBServiceEndpointRule) buildFinding(g *oobGroup, nonCore bool, now tim
 			fmt.Sprintf("%s %s %d host(s) under %s", workloadLabel, verb, len(g.hosts), joined),
 			fmt.Sprintf("%s is listed in %s %s (%s)", g.service.Name, OOBCategory, r.matcher.Version(), kindLabel),
 		},
-		Remediation: buildBlockEndpointRemediation(g.targetID, plain[0], port, "tcp"),
+		Remediation: core.RemediationPlan{TemplateID: remediation.TemplateBlockOutbound},
 		Explanation: fmt.Sprintf("%s on %s %s %s (%s, %s).", workloadLabel, g.targetID, verb, joined, g.service.Name, kindLabel),
 		Status:      core.StatusNew,
 		FirstSeenAt: now,

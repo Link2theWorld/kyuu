@@ -11,6 +11,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/egress"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
 // DFIR rule IDs for traces that agentic attack tools leave on a host.
@@ -21,16 +22,6 @@ const (
 	RuleTunnelToolID           = "forensics.tunnel_tool"
 	RuleKernelThreadNameID     = "forensics.kernel_thread_name_on_program"
 	RuleModelAPIConnectionID   = "forensics.model_api_connection"
-)
-
-// Remediation template IDs for host trace findings.
-const (
-	TemplateReviewWebScriptID     = "DFIR-15/preserve-and-remove-web-script"
-	TemplateReviewProbeArtifactID = "DFIR-16/preserve-and-trace-probe-artifact"
-	TemplateMoveDatabaseLogID     = "DFIR-17/move-database-log-out-of-web-root"
-	TemplateReviewTunnelToolID    = "DFIR-18/review-tunnel-or-remote-control-tool"
-	TemplateReviewDisguisedProcID = "DFIR-19/capture-disguised-process"
-	TemplateReviewModelAPIID      = "DFIR-20/review-model-api-connection"
 )
 
 const (
@@ -85,16 +76,18 @@ func NewModelAPIConnectionRule() core.Rule {
 	return newHostRule(RuleModelAPIConnectionID, evalModelAPIConnections)
 }
 
-// hostPolicy is what the operator declared in egress.approved_persistent_processes and
-// egress.approved_endpoints.
+// hostPolicy is what the operator declared in egress.approved_persistent_processes, egress.approved_endpoints and
+// egress.malicious_ips.
 type hostPolicy struct {
-	processes map[string]bool
-	endpoints AIServicePolicy
+	processes    map[string]bool
+	endpoints    AIServicePolicy
+	maliciousIPs map[string]bool
 }
 
 func hostPolicyFromConfig(cfg *core.Config) hostPolicy {
 	p := hostPolicy{processes: make(map[string]bool), endpoints: AIServicePolicyFromConfig(cfg)}
 	if cfg != nil {
+		p.maliciousIPs = stringSet(cfg.Egress.MaliciousIPs...)
 		for _, name := range cfg.Egress.ApprovedPersistentProcesses {
 			if name = strings.ToLower(strings.TrimSpace(name)); name != "" {
 				p.processes[name] = true
@@ -143,8 +136,6 @@ type hostFindingSpec struct {
 	sources                                                 []string
 	attackPath                                              []string
 	template                                                string
-	params                                                  map[string]string
-	commands                                                []string
 	notes, explanation, seed                                string
 	evidence                                                map[string]any
 	mitre                                                   []string
@@ -161,11 +152,11 @@ func newHostFinding(snap Snapshot, now time.Time, s hostFindingSpec) core.Findin
 		Impact:   s.impact,
 		Asset: core.Asset{
 			Type: s.assetType, ID: snap.TargetID + ":" + s.assetKey, Name: s.assetName,
-			Host: defaultStr(snap.Meta.Hostname, snap.TargetID), Location: s.location, Scope: core.AssetScopeHost,
+			Host: snap.TargetID, Location: s.location, Scope: core.AssetScopeHost,
 		},
 		Reachability: core.Reachability{Level: s.reach, Verified: s.reach == core.ReachLocalOnly, Sources: s.sources},
 		AttackPath:   s.attackPath,
-		Remediation:  core.RemediationPlan{TemplateID: s.template, Params: s.params, Commands: s.commands, Notes: s.notes},
+		Remediation:  core.RemediationPlan{TemplateID: s.template, Notes: s.notes},
 		Explanation:  s.explanation,
 		Status:       core.StatusNew,
 		FirstSeenAt:  now,
@@ -244,7 +235,7 @@ func evalWebrootScripts(snap Snapshot, _ hostPolicy, now time.Time) []core.Findi
 				sev = r
 			}
 		}
-		var signals, markers, commands []string
+		var signals, markers []string
 		items := make([]map[string]any, 0, maxHostFindingFiles)
 		unread := 0
 		for _, f := range g.files {
@@ -265,9 +256,6 @@ func evalWebrootScripts(snap Snapshot, _ hostPolicy, now time.Time) []core.Findi
 				"modified_at": hostTimeText(f.ModifiedAt), "changed_at": hostTimeText(f.ChangedAt),
 				"markers": f.Markers, "signals": f.Signals, "content_read": f.ContentRead,
 			})
-			if len(commands) < 5 {
-				commands = append(commands, aiPreserveCommand(f.Path, "kyuu-web-script-"+aiSHAPrefix(defaultStr(f.SHA256, shortDigestHex(f.Path))))...)
-			}
 		}
 		sort.Strings(signals)
 		sort.Strings(markers)
@@ -299,8 +287,7 @@ func evalWebrootScripts(snap Snapshot, _ hostPolicy, now time.Time) []core.Findi
 				fmt.Sprintf("%s (owner=%s, modified=%s)", aiPathText(top.Path), top.Owner, hostTimeText(top.ModifiedAt)),
 				strings.Join(top.Signals, ", "),
 			},
-			template: TemplateReviewWebScriptID, params: map[string]string{"directory": g.dir}, commands: commands,
-			notes:       "Copy the files with their timestamps, compare them with the deployed release, and remove those that are not part of it. Check the access log for requests to these paths.",
+			template:    remediation.TemplateWebScript,
 			explanation: explanation, evidence: ev, mitre: []string{"T1505.003"}, seed: g.dir,
 		}))
 	}
@@ -341,9 +328,8 @@ func evalAgentProbes(snap Snapshot, _ hostPolicy, now time.Time) []core.Finding 
 				severity: core.RiskHigh, impact: core.ImpactServiceCompromise,
 				assetType: "local_account", assetKey: "probe:account:" + a.Path, assetName: name, location: "/etc/passwd",
 				reach: core.ReachLocalOnly, sources: []string{"passwd"},
-				attackPath: []string{"/etc/passwd lists " + name},
-				template:   TemplateReviewProbeArtifactID, params: map[string]string{"account_name": a.Path},
-				notes:       "Find how the account was created in the authentication and sudo logs before removing it.",
+				attackPath:  []string{"/etc/passwd lists " + name},
+				template:    remediation.TemplateProbe,
 				explanation: fmt.Sprintf("The account name %s matches the artex-probe naming used by an automated attack framework.", name),
 				evidence:    map[string]any{"account_name": a.Path, "file_path": "/etc/passwd"},
 				mitre:       []string{"T1136.001"}, seed: "account:" + a.Path,
@@ -367,9 +353,7 @@ func evalAgentProbes(snap Snapshot, _ hostPolicy, now time.Time) []core.Finding 
 		assetType: "file", assetKey: "probe:files", assetName: aiPathText(first.Path), location: first.Path,
 		reach: core.ReachLocalOnly, sources: []string{"file_names"},
 		attackPath: []string{fmt.Sprintf("%s (owner=%s, modified=%s)", aiPathText(first.Path), first.Owner, hostTimeText(first.ModifiedAt))},
-		template:   TemplateReviewProbeArtifactID, params: map[string]string{"path": first.Path},
-		commands: aiPreserveCommand(first.Path, "kyuu-probe-"+aiSHAPrefix(defaultStr(first.SHA256, shortDigestHex(first.Path)))),
-		notes:    "The owner and time of the file show which account wrote it and when. Review that account's sessions and requests at that time.",
+		template:   remediation.TemplateProbe,
 		explanation: fmt.Sprintf("%d path(s) match the artex-probe naming that an automated attack framework uses to test write access.",
 			len(files)),
 		evidence: map[string]any{"file_count": len(files), "files": items, "file_path": first.Path},
@@ -431,8 +415,7 @@ func evalDatabaseLogs(snap Snapshot, _ hostPolicy, now time.Time) []core.Finding
 				fmt.Sprintf("%s sets %s to %s", aiPathText(d.Source), d.Name, aiPathText(file)),
 				"every logged statement is written into that file",
 			},
-			template: TemplateMoveDatabaseLogID, params: map[string]string{"setting": d.Name, "path": file},
-			notes:       "Set the log file to a path under the database log directory, restart or reload the server, and inspect the current file before removing it. A value set at run time with SET GLOBAL is not in the config file.",
+			template:    remediation.TemplateDatabaseLog,
 			explanation: fmt.Sprintf("%s in %s points to %s, which %s. Logged query text then becomes part of a file that the web server can run or serve.", d.Name, aiPathText(d.Source), aiPathText(file), what),
 			evidence: map[string]any{
 				"setting": d.Name, "log_path": file, "config_source": d.Source, "config_line": d.Line,
@@ -730,9 +713,8 @@ func evalTunnelTools(snap Snapshot, policy hostPolicy, now time.Time) []core.Fin
 			severity: sev, impact: core.ImpactServiceCompromise,
 			assetType: "tunnel_tool", assetKey: "tool:" + n, assetName: s.tool.Display, location: s.location,
 			reach: core.ReachLocalOnly, sources: []string{"processes", "services", "file_names"},
-			attackPath: attackPath,
-			template:   TemplateReviewTunnelToolID, params: map[string]string{"tool": n},
-			notes:       "Ask the owner of the host whether the tool is in use. If it is, add its program path to egress.approved_persistent_processes. If not, preserve the program and its config file, then stop the process and remove its service.",
+			attackPath:  attackPath,
+			template:    remediation.TemplateFoundTool,
 			explanation: explanation, evidence: ev, mitre: mitre, seed: n,
 		}))
 	}
@@ -765,8 +747,8 @@ var (
 	cronFieldRe = regexp.MustCompile(`^\s*(?:@[a-z]+|(?:[0-9*/,A-Za-z-]+\s+){5})\s*`)
 )
 
-// persistedCommand reduces a unit directive or a cron line to its command. A system crontab line keeps
-// its user field out as well when an absolute path follows.
+// persistedCommand reduces a unit directive or a cron line to its command. Lines of the system name an account before
+// it, and the files in directories such as /etc/cron.daily are scripts.
 func persistedCommand(item PersistenceItem) string {
 	if item.Kind == "systemd_unit" {
 		if loc := unitExecRe.FindStringIndex(item.Entry); loc != nil {
@@ -774,11 +756,16 @@ func persistedCommand(item PersistenceItem) string {
 		}
 		return ""
 	}
-	cmd := cronFieldRe.ReplaceAllString(item.Entry, "")
-	if user, rest, ok := strings.Cut(cmd, " "); ok && !strings.Contains(user, "/") && strings.HasPrefix(strings.TrimSpace(rest), "/") {
-		cmd = strings.TrimSpace(rest)
+	if strings.HasPrefix(item.Path, "/etc/cron.") && path.Dir(item.Path) != "/etc/cron.d" {
+		return item.Entry
 	}
-	return cmd
+	command := cronFieldRe.ReplaceAllString(item.Entry, "")
+	if strings.HasPrefix(item.Path, "/etc/cron") {
+		if _, rest, ok := strings.Cut(command, " "); ok {
+			command = rest
+		}
+	}
+	return strings.TrimSpace(command)
 }
 
 // ---------------------------------------------------------------------------
@@ -807,10 +794,8 @@ func evalKernelThreadNames(snap Snapshot, _ hostPolicy, now time.Time) []core.Fi
 			severity: core.RiskHigh, impact: core.ImpactRootOrEscape,
 			assetType: "process", assetKey: fmt.Sprintf("kthread:%d", p.PID), assetName: shown, location: exe,
 			reach: core.ReachLocalOnly, sources: []string{"procfs_exe"},
-			attackPath: []string{fmt.Sprintf("%s (pid=%d, exe=%s)", shown, p.PID, aiPathText(exe))},
-			template:   TemplateReviewDisguisedProcID, params: map[string]string{"pid": fmt.Sprintf("%d", p.PID)},
-			commands:    []string{fmt.Sprintf("cp /proc/%d/exe /var/backups/kyuu-quarantine-pid-%d.bin", p.PID, p.PID)},
-			notes:       "Preserve the program from /proc before stopping the process.",
+			attackPath:  []string{fmt.Sprintf("%s (pid=%d, exe=%s)", shown, p.PID, aiPathText(exe))},
+			template:    remediation.TemplateDisguisedProgram,
 			explanation: fmt.Sprintf("PID %d is named %s and runs the program %s. Kernel threads have no program file.", p.PID, shown, aiPathText(exe)),
 			evidence: map[string]any{
 				"pid": p.PID, "ppid": p.PPID, "comm": p.Comm, "args": p.Args, "process_exe": exe,
@@ -958,8 +943,7 @@ func evalModelAPIConnections(snap Snapshot, policy hostPolicy, now time.Time) []
 				fmt.Sprintf("%s (pid=%d, exe=%s)", who, c.proc.PID, aiPathText(defaultStr(c.proc.ExePath, "Unknown"))),
 				fmt.Sprintf("%s (%s)", c.dest.host, c.dest.provider),
 			},
-			template: TemplateReviewModelAPIID, params: map[string]string{"destination": c.dest.host},
-			notes:       "Ask the owner of the host which application uses this API. If it is expected, add the destination to egress.approved_endpoints or the program to egress.approved_persistent_processes. If not, preserve the program and review its parent process.",
+			template:    remediation.TemplateFoundModelAPI,
 			explanation: explanation, evidence: ev, mitre: []string{"T1071.001"}, seed: k,
 		}))
 	}

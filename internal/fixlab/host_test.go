@@ -48,10 +48,16 @@ type host struct {
 	login  string // address the administrator logs in to
 	user   string // who logs in there
 	key    string // with which key, or "" for want of one: with the password
-	extra  string // facts that the audit gets besides those of the host, as a file for offline_facts
+	config string // lines for kyuu.yaml
+	logs   func() // writes the files that the audit reads besides, anew for every audit
 	cdn    bool   // the host has a site that Cloudflare fetches
 	engine string // docker or podman, when a container of the host may use its ports
 	local  bool   // kyuu runs on the host itself, not on the laptop
+	// capture is the target of kyuu forensics capture with its options, when that looks for the problem in place of
+	// kyuu audit, and bundle the last file that it wrote.
+	capture, bundle string
+	near            bool   // the laptop is in the private network of the host, too
+	far             string // address on the internet that something on the host is connected to
 
 	namespace string // of the setup, on a server with Kubernetes
 
@@ -299,6 +305,7 @@ const (
 	fromStranger  = "stranger"  // over IPv4
 	fromStranger6 = "stranger6" // over IPv6
 	fromNeighbour = "neighbour"
+	fromLaptop    = "laptop" // in the private network
 	fromTunnel    = "tunnel"
 	fromEdge      = "cloudflare"
 	fromContainer = "container"
@@ -334,6 +341,9 @@ func (h *host) reach() map[string]string {
 	try(fromStranger6, h.v6, h.stranger)
 	try(fromNeighbour, h.lan, h.neighbour)
 	try(fromTunnel, h.tunnel, h.tryLaptop)
+	if h.near {
+		try(fromLaptop, h.lan, h.tryLaptop)
+	}
 	if h.engine != "" {
 		// A program in a container knows the host by the gateway of its network.
 		pid := strings.TrimSpace(h.root(h.engine + " ps -q | head -1 | xargs -r " + h.engine + " inspect -f '{{.State.Pid}}'"))
@@ -553,7 +563,8 @@ func (t *terminal) typeCommand(command string) (string, string) {
 /* ---------- kyuu on the administrator's laptop ---------- */
 
 type report struct {
-	Findings []core.Finding `json:"findings"`
+	Findings   []core.Finding `json:"findings"`
+	BundlePath string         `json:"bundle_path"`
 }
 
 // audit runs kyuu audit the way the wizard sets it up, and returns the findings that are active.
@@ -575,20 +586,26 @@ func (h *host) audit() []core.Finding {
 			../kyuu init --non-interactive %s`, dir, h.work, vaultPassphrase, target)); err != nil {
 			h.t.Fatal(err)
 		}
-		if h.extra != "" {
-			h.laptop(fmt.Sprintf("cd /lab/%s && printf 'offline_facts:\n  paths: [facts.json]\n' >> kyuu.yaml && cat > facts.json <<'EOF'\n%s\nEOF", h.work, h.extra))
+		if _, err := run(fmt.Sprintf("cat >> %s%s/kyuu.yaml <<'EOF'\n%sEOF", dir, h.work, h.config)); err != nil {
+			h.t.Fatal(err)
 		}
 	}
-	name := fmt.Sprintf("audit-%d", h.audits)
+	if h.logs != nil {
+		h.logs()
+	}
+	name, command := fmt.Sprintf("audit-%d", h.audits), "audit --no-llm"
+	if h.capture != "" {
+		command = "forensics capture " + h.capture
+	}
 	_, err := run(fmt.Sprintf(`cd %s%s && export KYUU_PASSPHRASE=%s
-		../kyuu audit --no-llm --json > %s.json 2> %s.err`, dir, h.work, vaultPassphrase, name, name))
+		../kyuu %s --json > %s.json 2> %s.err`, dir, h.work, vaultPassphrase, command, name, name))
 	if h.local {
 		h.docker("cp", "-q", h.name+":"+dir+h.work+"/.", filepath.Join(h.lab.dir, h.work))
 	}
 	base := filepath.Join(h.lab.dir, h.work, name)
 	msg, _ := os.ReadFile(base + ".err")
 	if err != nil {
-		h.t.Fatalf("kyuu audit: %v\n%s", err, msg)
+		h.t.Fatalf("kyuu %s: %v\n%s", command, err, msg)
 	}
 	raw, err := os.ReadFile(base + ".json")
 	if err != nil {
@@ -596,8 +613,9 @@ func (h *host) audit() []core.Finding {
 	}
 	var r report
 	if err := json.Unmarshal(raw, &r); err != nil {
-		h.t.Fatalf("kyuu audit: %v\n%.2000s", err, raw)
+		h.t.Fatalf("kyuu %s: %v\n%.2000s", command, err, raw)
 	}
+	h.bundle = r.BundlePath
 	var active []core.Finding
 	for _, f := range r.Findings {
 		if f.Status != core.StatusFixed && f.Severity != core.RiskPass {
@@ -610,6 +628,9 @@ func (h *host) audit() []core.Finding {
 // facts returns what the last audit read.
 func (h *host) facts() []core.Fact {
 	h.t.Helper()
+	if h.capture != "" {
+		return h.captured()
+	}
 	db, err := store.Open(filepath.Join(h.lab.dir, h.work, ".kyuu", "kyuu.db"))
 	if err != nil {
 		h.t.Fatal(err)

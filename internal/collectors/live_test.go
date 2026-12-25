@@ -270,6 +270,31 @@ unread|sshd -T|needs root
 	}
 }
 
+func TestFirewallNamesTheTablesOfTheFixes(t *testing.T) {
+	facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "h"}, `===KYUU_META===
+host=h
+os_id=debian
+collector=2
+===KYUU_SECTION:firewall===
+[nft list ruleset]
+table inet kyuu_block_198_51_100_7_4444_tcp {
+	chain output {
+		type filter hook output priority mangle; policy accept;
+		ip daddr 198.51.100.7 tcp dport 4444 reject with tcp reset
+	}
+}
+table ip nat {
+}
+===KYUU_END===
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fw := factsOf(facts, collectors.FactHostFirewall)["h"]; fmt.Sprint(fw["kyuu_tables"]) != "[kyuu_block_198_51_100_7_4444_tcp]" {
+		t.Errorf("firewall %v", fw)
+	}
+}
+
 // The database keeps a fact whose hash stays the same, so the hash has to cover all of it.
 func TestHashOfHostMetaCoversTheRunningSystem(t *testing.T) {
 	hash := func(sshd string) string {

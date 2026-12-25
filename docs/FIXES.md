@@ -109,6 +109,213 @@ allow 10.0.0.0/8; allow 192.168.0.0/16; allow fc00::/7; deny all;
 1. litellm takes its key from its settings file, where it is sk-1234, the example that everybody knows. Write another one there, such as the output of this command, and restart the container: echo sk-$(openssl rand -hex 24)
 2. open-webui does not come from a Compose file. Remove it and create it again with the command that made it, and this change. Files inside that are in no volume are lost.
 
+## Keep one machine of the private network away from a port
+
+`ZT-04/segment-east-west-network`
+
+| Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| PostgreSQL package, a program on the machine that tries the port uses it | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> |
+| PostgreSQL package, the firewall lets the private network in | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| Redis in Docker, no firewall | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| The port on which administrators log in | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> |
+
+1. A program on laptop is connected to port 5432 now. Move it to another machine, or take this port out of zero_trust.east_west.targets in kyuu.yaml if it may use it. Then run kyuu audit again.
+2. Administrators log in on port 22, so it stays open.
+
+## Refuse connections to an address on the internet
+
+`EGRESS-02/block-anomalous-egress`
+
+| Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| The administrator logs in from an address in egress.malicious_ips | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> |
+| A container is connected to port 4444 of an unknown address | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| A program loaded a script from a bare address, says the log of a proxy | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| A program is connected to an address in egress.malicious_ips, ufw or firewalld | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| A program is connected to an IPv6 address in egress.malicious_ips | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| A container uses the bare address of a payment provider | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>3</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>4</sup> |
+| A program is connected to port 4444 of an unknown address, no firewall | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| A program stays connected to an unknown address, which its owner then puts into egress.malicious_ips | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+
+1. Somebody is logged in over SSH from 192.0.2.50 now. If that is you, add 192.0.2.50 to egress.approved_endpoints in kyuu.yaml. If not, this shows the account and the key: sudo journalctl -q -t sshd -t sshd-session | grep 'Accepted .* from 192.0.2.50 '
+2. jobs is connected to 198.51.100.50:443. If you know this service, add 198.51.100.50:443 to egress.approved_endpoints in kyuu.yaml. If not, add 198.51.100.50 to egress.malicious_ips. Then run kyuu audit again: for an address in the second list it has the commands that refuse it.
+3. jobs is connected to 198.51.100.52:443. If you know this service, add 198.51.100.52:443 to egress.approved_endpoints in kyuu.yaml. If not, add 198.51.100.52 to egress.malicious_ips. Then run kyuu audit again: for an address in the second list it has the commands that refuse it.
+4. jobs is connected to 198.51.100.53:443. If you know this service, add 198.51.100.53:443 to egress.approved_endpoints in kyuu.yaml. If not, add 198.51.100.53 to egress.malicious_ips. Then run kyuu audit again: for an address in the second list it has the commands that refuse it.
+
+## Limit what a server connects to
+
+`EGRESS-01/restrict-outbound-allowlist`
+
+Not tried: it has no commands: only the owner knows what the programs of the server need.
+
+## A tool that lets people in past the firewall
+
+`EGRESS-03/review-tunnel-or-remote-control-tool`
+
+Not tried: it has no commands: the tool can be the way its owner logs in.
+
+## A connection to an AI service
+
+`EGRESS-04/review-model-api-connection`
+
+Not tried: it has no commands: only the owner knows whether the program needs it.
+
+## A management service with a public name
+
+`ZT-02/cloudflare-tunnel-access`
+
+Not tried: it has no commands: it is a setting at Cloudflare.
+
+## An admin address without a login in front
+
+`ZT-05/add-route-auth-middleware`
+
+| Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+
+## An address that answers without a limit
+
+`ZT-05/enable-endpoint-rate-limit`
+
+| Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+
+## Logins that never end
+
+`ZT-05/enforce-jwt-apikey-ttl`
+
+Not tried: it has no commands: it names the setting, the file and the line.
+
+## A program that runs without a file
+
+`DFIR-01/capture-and-terminate-volatile-process`
+
+| Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+
+## A shell below a service
+
+`DFIR-02/contain-service-shell-breakout`
+
+| Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+
+## A program with the name of a system process
+
+`DFIR-19/capture-disguised-process`
+
+| Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+
+## A program with a connection that speaks against it
+
+`DFIR-06/sever-c2-egress-and-quarantine-binary`
+
+| Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+
+## A library that every program loads
+
+`DFIR-03/remove-ld-preload-hook`
+
+| Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+
+## Something suspicious that starts by itself
+
+`DFIR-04/quarantine-persistence-artifact`
+
+| Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+
+## A script of unknown origin in a website
+
+`DFIR-15/preserve-and-remove-web-script`
+
+| Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+
+## Traces of an attack program
+
+`DFIR-16/preserve-and-trace-probe-artifact`
+
+| Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+
+## A container whose files were changed
+
+`DFIR-05/quarantine-and-rebuild-tampered-container`
+
+| Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+
+## A tunnel tool in a capture
+
+`DFIR-18/review-tunnel-or-remote-control-tool`
+
+Not tried: it has no commands: the tool can be the way its owner logs in.
+
+## A connection to an AI service in a capture
+
+`DFIR-20/review-model-api-connection`
+
+Not tried: it has no commands: only the owner knows whether the program needs it.
+
+## A database log in a website
+
+`DFIR-17/move-database-log-out-of-web-root`
+
+Not tried: it has no commands: it names the setting, the file and the line.
+
+## Suspicious code in Open WebUI
+
+`DFIR-07/disable-and-preserve-chat-ui-code`
+
+Not tried: it has no commands: it names what to look for in the settings of the application.
+
+## A function of Open WebUI that runs what people write
+
+`DFIR-08/disable-message-executing-function`
+
+Not tried: it has no commands: it names what to look for in the settings of the application.
+
+## Keys of unknown origin in LiteLLM
+
+`DFIR-09/revoke-unrecognized-gateway-keys`
+
+Not tried: it has no commands: it names what to look for in the settings of the application.
+
+## Settings of LiteLLM in its database
+
+`DFIR-10/export-db-backed-gateway-state`
+
+Not tried: it has no commands: it names what to look for in the settings of the application.
+
+## A model of LiteLLM at an unlisted address
+
+`DFIR-11/remove-unapproved-model-route`
+
+Not tried: it has no commands: it names what to look for in the settings of the application.
+
+## A setting of LiteLLM with an unknown address
+
+`DFIR-12/remove-callback-and-rotate-credentials`
+
+Not tried: it has no commands: it names what to look for in the settings of the application.
+
+## A tool server of LiteLLM that runs a command
+
+`DFIR-13/remove-mcp-stdio-server`
+
+Not tried: it has no commands: it names what to look for in the settings of the application.
+
+## Code in the settings of LiteLLM
+
+`DFIR-14/remove-custom-gateway-code`
+
+Not tried: it has no commands: it names what to look for in the settings of the application.
+
 ## Take privileges from a container
 
 `ZT-06/container-least-privilege`

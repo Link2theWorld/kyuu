@@ -3,21 +3,20 @@ package egress
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
 // Rule and template IDs for tunnel tools and model API traffic in the read-only audit.
 const (
 	RuleTunnelToolID         = "egress.tunnel_tool"
 	RuleModelAPIConnectionID = "egress.model_api_connection"
-
-	TemplateReviewTunnelToolID = "EGRESS-03/review-tunnel-or-remote-control-tool"
-	TemplateReviewModelAPIID   = "EGRESS-04/review-model-api-connection"
 
 	// factForensicProcess marks targets with a forensic process list. The forensics rules cover the same
 	// tools there with process context, so the audit rules leave those targets to them.
@@ -168,10 +167,8 @@ func (r *TunnelToolRule) Evaluate(ctx context.Context, eval core.EvalContext) ([
 		findings = append(findings, hostToolFinding(eval.Now, hostToolSpec{
 			ruleID: RuleTunnelToolID, title: fmt.Sprintf("%s not declared: %s", kind, g.tool.Display), severity: sev,
 			impact: core.ImpactServiceCompromise, targetID: g.targetID, assetKey: "tool:" + g.tool.Name, location: g.location,
-			reach: core.ReachUnknown, sources: []string{"audit_facts"}, attackPath: append(seen, contexts...), template: TemplateReviewTunnelToolID,
-			params:      map[string]string{"target": g.targetID, "tool": g.tool.Name},
-			notes:       "Ask the owner of the host whether the tool is in use. If it is, add the program to egress.approved_persistent_processes. If not, run kyuu forensics capture on a Linux target before removing it.",
-			explanation: explanation,
+			reach: core.ReachUnknown, sources: []string{"audit_facts"}, attackPath: append(seen, contexts...),
+			template: remediation.TemplateReviewTunnelTool, explanation: explanation,
 			evidence: map[string]any{
 				"host": g.targetID, "tool": g.tool.Name, "tool_class": g.tool.Class, "dual_use": g.tool.DualUse,
 				"matched_by": sortedKeys(g.by), "observed": seen, "context": contexts,
@@ -183,6 +180,8 @@ func (r *TunnelToolRule) Evaluate(ctx context.Context, eval core.EvalContext) ([
 	return findings, nil
 }
 
+var exeSuffix = regexp.MustCompile(`(?i)\.exe`)
+
 // windowsArgs replaces a quoted program path, which can hold spaces, with its file name so that the
 // argument patterns see one word.
 func windowsArgs(cmd string) string {
@@ -190,8 +189,8 @@ func windowsArgs(cmd string) string {
 	program, rest := "", ""
 	if strings.HasPrefix(cmd, `"`) {
 		program, rest, _ = strings.Cut(cmd[1:], `"`)
-	} else if i := strings.Index(strings.ToLower(cmd), ".exe"); i >= 0 {
-		program, rest = cmd[:i+4], cmd[i+4:]
+	} else if exe := exeSuffix.FindStringIndex(cmd); exe != nil {
+		program, rest = cmd[:exe[1]], cmd[exe[1]:]
 	} else {
 		return cmd
 	}
@@ -330,8 +329,7 @@ func (r *ModelAPIConnectionRule) Evaluate(ctx context.Context, eval core.EvalCon
 			impact: core.ImpactDataExposure, targetID: g.targetID, assetKey: "model-api:" + g.who + ":" + g.host, location: g.who,
 			reach: core.ReachInternalOnly, sources: []string{"egress_connections"},
 			attackPath: []string{fmt.Sprintf("%s -> %s (%s)", g.who, g.host, g.provider.Name)},
-			template:   TemplateReviewModelAPIID, params: map[string]string{"target": g.targetID, "destination": g.host},
-			notes: "Ask the owner of the host which application uses this API. If it is expected, add the destination to egress.approved_endpoints.",
+			template:   remediation.TemplateReviewModelAPI,
 			explanation: fmt.Sprintf("%s on %s has %d connection(s) to %s (%s). The target has no known AI workload. Destination name from: %s.",
 				g.who, g.targetID, g.count, g.host, g.provider.Name, g.basis),
 			evidence: ev, seed: k,
@@ -383,9 +381,7 @@ type hostToolSpec struct {
 	impact                                      core.ImpactLevel
 	reach                                       core.ReachabilityLevel
 	sources, attackPath                         []string
-	template                                    string
-	params                                      map[string]string
-	notes, explanation, seed                    string
+	template, explanation, seed                 string
 	evidence                                    map[string]any
 }
 
@@ -401,7 +397,7 @@ func hostToolFinding(now time.Time, s hostToolSpec) core.Finding {
 		},
 		Reachability: core.Reachability{Level: s.reach, Sources: s.sources},
 		AttackPath:   s.attackPath,
-		Remediation:  core.RemediationPlan{TemplateID: s.template, Params: s.params, Notes: s.notes},
+		Remediation:  core.RemediationPlan{TemplateID: s.template},
 		Explanation:  s.explanation,
 		Status:       core.StatusNew,
 		FirstSeenAt:  now,

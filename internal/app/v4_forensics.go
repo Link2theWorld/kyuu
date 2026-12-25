@@ -17,7 +17,6 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/target"
-	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
 // ForensicsCaptureOptions configures `kyuu forensics capture <target>`.
@@ -178,7 +177,7 @@ func RunForensicsCapture(ctx context.Context, g GlobalOptions, opts ForensicsCap
 		analysis.Findings[i].SetEvidence(analysis.Findings[i].Evidence)
 		analysis.Findings[i].EnsureFingerprint("")
 	}
-	analysis.Findings = remediation.AttachRemediations(nil, analysis.Findings, nil)
+	analysis.Findings = remediation.AttachRemediations(nil, analysis.Findings, analysis.Facts)
 	analysis.Findings = core.RankFindings(analysis.Findings)
 
 	sealed, err := forensics.SealEvidenceBundle(forensics.BundleOptions{
@@ -415,8 +414,8 @@ func renderForensicsCaptureSummary(g GlobalOptions, r *ForensicsCaptureResult) s
 		fmt.Fprintf(&b, "   %-15s %s: %s\n", label, c.Check, c.Label())
 	}
 	b.WriteByte('\n')
+	out := NewRenderer(g, false)
 	if len(r.FailedSources)+len(r.Unread) > 0 {
-		out := NewRenderer(g, false)
 		b.WriteString(out.RenderSourceFailures(r.FailedSources) + out.RenderUnread(r.Unread) + "\n")
 	}
 	if len(r.Findings) == 0 && len(r.FailedSources)+len(r.Unread) > 0 {
@@ -424,9 +423,8 @@ func renderForensicsCaptureSummary(g GlobalOptions, r *ForensicsCaptureResult) s
 	} else {
 		fmt.Fprintf(&b, " DFIR findings · %d detected · %d UTC timeline event(s)\n", len(r.Findings), len(r.Timeline))
 	}
-	for i, f := range r.Findings {
-		fmt.Fprintf(&b, " %2d. %s  %-9s  %-36s  %s\n",
-			i+1, f.ShortID(), f.Severity, f.RuleID, ui.TruncateTitle(ui.SanitizeCopy(f.Title), 56))
+	for _, f := range r.Findings {
+		b.WriteString("\n" + out.RenderFindingCard(f))
 	}
 	return b.String()
 }

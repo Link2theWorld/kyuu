@@ -1,6 +1,7 @@
 package remediation
 
 import (
+	"cmp"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -105,7 +106,7 @@ func writeFile(path, content string) step { return step{file: path, content: con
 // command joins steps into one command, which stops at the first step that fails. Typed one by one, the steps after
 // the first would be lost: a shell without bracketed paste hands them to the password prompt of sudo.
 func (h *Host) command(steps []step) string {
-	sudo := "sudo "
+	sudo := cmp.Or(h.sudo, "sudo") + " "
 	if h.lacks("sudo") {
 		sudo = "" // root is the one who logs in
 	}
@@ -117,7 +118,7 @@ func (h *Host) command(steps []step) string {
 		case s.as != "" && sudo == "":
 			lines = append(lines, fmt.Sprintf("runuser -s /bin/sh -c %s %s", shellQuote(s.run), s.as))
 		case s.as != "":
-			lines = append(lines, fmt.Sprintf("sudo -u %s sh -c %s", s.as, shellQuote(s.run)))
+			lines = append(lines, fmt.Sprintf("%s-u %s sh -c %s", sudo, s.as, shellQuote(s.run)))
 		default:
 			lines = append(lines, sudo+s.run)
 		}

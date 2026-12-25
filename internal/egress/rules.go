@@ -8,11 +8,14 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
 // Canonical Module 3 anomalous egress Rule IDs.
@@ -21,8 +24,6 @@ const (
 	RuleSuspiciousLongConnID    = "egress.suspicious_long_connection"
 	RuleUnauthorizedEndpointID  = "egress.unauthorized_external_endpoint"
 	RuleNewlyRegisteredDomainID = "egress.newly_registered_domain"
-
-	TemplateBlockEgressEndpointID = "EGRESS-02/block-anomalous-egress"
 )
 
 // NewlyRegisteredDomainTradeoffs documents the factual external query tradeoff.
@@ -142,6 +143,14 @@ func RegisterRules(reg *core.Registry, opts RuleOptions) error {
 	if err != nil {
 		return err
 	}
+	known := slices.Concat(norm.NewlyRegisteredDomain.SkipDomains, norm.ApprovedPersistentDomains)
+	for _, endpoint := range norm.ApprovedEndpoints {
+		if host, _, ok := splitHostPortSpec(endpoint); ok {
+			endpoint = host
+		}
+		known = append(known, endpoint)
+	}
+	norm.NewlyRegisteredDomain.SkipDomains = known
 	rules := []core.Rule{
 		NewAllowAllOutboundRule(),
 		NewBarePublicIPRule(norm),
@@ -158,6 +167,24 @@ func RegisterRules(reg *core.Registry, opts RuleOptions) error {
 		}
 	}
 	return nil
+}
+
+// openConnections returns the outbound connections without those that a fix of KYUU made the host refuse. The programs
+// go on trying, and the logs go on naming what was before.
+func openConnections(eval core.EvalContext) []core.Fact {
+	blocks := map[string][]core.OutboundBlock{}
+	for _, f := range eval.FactsOfKind(collectors.FactHostFirewall) {
+		for _, table := range strSlice(f.Data["kyuu_tables"]) {
+			if b, ok := core.ParseOutboundBlock(table); ok {
+				blocks[f.TargetID] = append(blocks[f.TargetID], b)
+			}
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(eval.FactsOfKind(FactEgressConnection)), func(f core.Fact) bool {
+		return slices.ContainsFunc(blocks[f.TargetID], func(b core.OutboundBlock) bool {
+			return b.Covers(strVal(f.Data["ip"]), intVal(f.Data["port"]), strVal(f.Data["proto"]))
+		})
+	})
 }
 
 // RecordsFromFacts reconstructs aggregated DestinationRecords from `egress.connection` facts.
@@ -228,13 +255,8 @@ func (r *BarePublicIPRule) Evaluate(ctx context.Context, eval core.EvalContext) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	connFacts := eval.FactsOfKind(FactEgressConnection)
-	if len(connFacts) == 0 {
-		return nil, nil
-	}
-
 	var findings []core.Finding
-	for _, f := range connFacts {
+	for _, f := range openConnections(eval) {
 		if nonBiz, ok := boolVal(f.Data["is_business_container"]); ok && !nonBiz {
 			continue
 		}
@@ -265,7 +287,7 @@ func (r *BarePublicIPRule) Evaluate(ctx context.Context, eval core.EvalContext) 
 		paths := bareIPDownloadPaths(rec)
 		nonStandardPort := rec.Port != 80 && rec.Port != 443
 		download := nonStandardPort && len(paths) > 0
-		if rec.Container == "" && !download {
+		if _, known := boolVal(f.Data["had_prior_dns"]); (rec.Container == "" || !known) && !download {
 			continue
 		}
 
@@ -317,6 +339,9 @@ func (r *BarePublicIPRule) Evaluate(ctx context.Context, eval core.EvalContext) 
 		if download {
 			ev["script_download"] = true
 		}
+		if slices.Contains(r.opts.SuspiciousPorts, rec.Port) {
+			ev["reason"] = "non_standard_c2_or_mining_port"
+		}
 
 		attackPath := []string{
 			fmt.Sprintf("%s connected directly to public IP %s:%d without DNS resolution", subject, rec.IP, rec.Port),
@@ -348,7 +373,7 @@ func (r *BarePublicIPRule) Evaluate(ctx context.Context, eval core.EvalContext) 
 				Detail:  fmt.Sprintf("%s -> %s:%d/%s", who, rec.IP, rec.Port, rec.Proto),
 			},
 			AttackPath:  attackPath,
-			Remediation: buildBlockEndpointRemediation(rec.TargetID, rec.IP, rec.Port, rec.Proto),
+			Remediation: core.RemediationPlan{TemplateID: remediation.TemplateBlockOutbound},
 			Explanation: explanation,
 			Status:      core.StatusNew,
 			FirstSeenAt: eval.Now,
@@ -386,7 +411,7 @@ func (r *SuspiciousLongConnectionRule) Evaluate(ctx context.Context, eval core.E
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	recs := RecordsFromFacts(eval.FactsOfKind(FactEgressConnection))
+	recs := RecordsFromFacts(openConnections(eval))
 	if len(recs) == 0 {
 		return nil, nil
 	}
@@ -414,11 +439,13 @@ func (r *SuspiciousLongConnectionRule) Evaluate(ctx context.Context, eval core.E
 			continue
 		}
 
-		reason := "long_lived_session"
+		reason, severity := "long_lived_session", core.RiskHigh
 		if suspiciousPort && longSession {
 			reason = "long_lived_suspicious_port"
 		} else if suspiciousPort {
 			reason = "non_standard_c2_or_mining_port"
+		} else if rec.Domain != "" {
+			severity = core.RiskMedium // many programs keep a connection to a service that they know by name
 		}
 
 		destLabel := rec.Domain
@@ -462,7 +489,7 @@ func (r *SuspiciousLongConnectionRule) Evaluate(ctx context.Context, eval core.E
 			RuleID:   RuleSuspiciousLongConnID,
 			Module:   ModuleName,
 			Title:    title,
-			Severity: core.RiskHigh,
+			Severity: severity,
 			Impact:   core.ImpactServiceCompromise,
 			Asset: core.Asset{
 				Type:  assetType,
@@ -476,7 +503,7 @@ func (r *SuspiciousLongConnectionRule) Evaluate(ctx context.Context, eval core.E
 				Sources: []string{"egress_connections"},
 				Detail:  fmt.Sprintf("%s -> %s:%d/%s", workload, destLabel, rec.Port, rec.Proto),
 			},
-			Remediation: buildBlockEndpointRemediation(rec.TargetID, firstNonEmptyString(rec.IP, rec.Domain), rec.Port, rec.Proto),
+			Remediation: core.RemediationPlan{TemplateID: remediation.TemplateBlockOutbound},
 			Explanation: fmt.Sprintf("Workload %s maintained %d outbound session(s) to %s:%d/%s (max duration %ds, reason: %s).",
 				workload, rec.ConnectionCount, destLabel, rec.Port, rec.Proto, rec.MaxDurationSeconds, reason),
 			Status:      core.StatusNew,
@@ -531,13 +558,16 @@ func (r *UnauthorizedExternalEndpointRule) Evaluate(ctx context.Context, eval co
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	recs := RecordsFromFacts(eval.FactsOfKind(FactEgressConnection))
+	recs := RecordsFromFacts(openConnections(eval))
 	if len(recs) == 0 {
 		return nil, nil
 	}
 
 	var findings []core.Finding
 	for _, rec := range recs {
+		if isApprovedIPOrEndpoint(rec.IP, rec.Domain, rec.Port, r.opts.ApprovedEndpoints) {
+			continue
+		}
 		indicatorKind := ""
 		matchedIndicator := ""
 		bucketName := ""
@@ -616,7 +646,7 @@ func (r *UnauthorizedExternalEndpointRule) Evaluate(ctx context.Context, eval co
 				Sources: []string{"egress_connections"},
 				Detail:  fmt.Sprintf("%s -> %s:%d", workload, matchedIndicator, rec.Port),
 			},
-			Remediation: buildBlockEndpointRemediation(rec.TargetID, firstNonEmptyString(rec.IP, matchedIndicator), rec.Port, rec.Proto),
+			Remediation: core.RemediationPlan{TemplateID: remediation.TemplateBlockOutbound},
 			Explanation: fmt.Sprintf("Workload %s initiated %d outbound connection(s) to %s (%s).",
 				workload, rec.ConnectionCount, matchedIndicator, indicatorKind),
 			Status:      core.StatusNew,
@@ -624,7 +654,11 @@ func (r *UnauthorizedExternalEndpointRule) Evaluate(ctx context.Context, eval co
 			LastSeenAt:  eval.Now,
 		}
 		f.SetEvidence(ev)
-		f.EnsureFingerprint(fmt.Sprintf("%s:%s:%s", workload, indicatorKind, matchedIndicator))
+		seed := fmt.Sprintf("%s:%s:%s", workload, indicatorKind, matchedIndicator)
+		if indicatorKind == "malicious_domain" && rec.IP != "" {
+			seed += ":" + rec.IP // the fix refuses addresses, and a name can have many
+		}
+		f.EnsureFingerprint(seed)
 		findings = append(findings, f)
 	}
 
@@ -778,31 +812,36 @@ func (r *NewlyRegisteredDomainRule) Evaluate(ctx context.Context, eval core.Eval
 		domain   string
 		regDom   string
 	}
-	seen := make(map[string]bool)
+	workloads := make(map[string][]string)
 	var candidates []domainTarget
 
-	collectDomain := func(targetID, rawDom string) {
+	collectDomain := func(targetID, rawDom string, users ...string) {
 		dom := normalizeDomain(rawDom)
 		if dom == "" || isInternalOrLocalDomain(dom) {
 			return
 		}
 		regDom := registrableDomain(dom)
-		if regDom == "" || matchesDomainList(regDom, r.opts.SkipDomains) || isWellKnownEstablishedDomain(regDom) {
+		if regDom == "" || matchesDomainList(dom, r.opts.SkipDomains) || isWellKnownEstablishedDomain(regDom) {
 			return
 		}
 		key := targetID + ":" + regDom
-		if seen[key] {
-			return
+		names, seen := workloads[key]
+		if !seen {
+			candidates = append(candidates, domainTarget{targetID: targetID, domain: dom, regDom: regDom})
 		}
-		seen[key] = true
-		candidates = append(candidates, domainTarget{targetID: targetID, domain: dom, regDom: regDom})
+		for _, u := range users {
+			if u != "" {
+				names = appendUnique(names, u)
+			}
+		}
+		workloads[key] = names
 	}
 
 	for _, cf := range eval.FactsOfKind(FactEgressConnection) {
-		collectDomain(cf.TargetID, strVal(cf.Data["domain"]))
+		collectDomain(cf.TargetID, strVal(cf.Data["domain"]), firstNonEmptyString(strVal(cf.Data["container"]), strVal(cf.Data["process"])))
 	}
 	for _, df := range eval.FactsOfKind(FactEgressDNS) {
-		collectDomain(df.TargetID, strVal(df.Data["domain"]))
+		collectDomain(df.TargetID, strVal(df.Data["domain"]), strSlice(df.Data["containers"])...)
 	}
 	if len(candidates) == 0 {
 		return nil, nil
@@ -857,6 +896,10 @@ func (r *NewlyRegisteredDomainRule) Evaluate(ctx context.Context, eval core.Eval
 			"domain_age_days":    ageDays,
 			"threshold_days":     r.opts.MaxAgeDays,
 		}
+		if names := workloads[cand.targetID+":"+cand.regDom]; len(names) > 0 {
+			sort.Strings(names)
+			ev["workloads"] = names
+		}
 
 		f := core.Finding{
 			RuleID:   RuleNewlyRegisteredDomainID,
@@ -876,7 +919,7 @@ func (r *NewlyRegisteredDomainRule) Evaluate(ctx context.Context, eval core.Eval
 				Sources: []string{"egress_dns", "rdap"},
 				Detail:  fmt.Sprintf("%s registered %dd ago", cand.regDom, ageDays),
 			},
-			Remediation: buildBlockEndpointRemediation(cand.targetID, cand.regDom, 443, "tcp"),
+			Remediation: core.RemediationPlan{TemplateID: remediation.TemplateBlockOutbound},
 			Explanation: fmt.Sprintf("Host %s resolved or connected to %s, registered %d day(s) ago (%s).",
 				cand.targetID, cand.domain, ageDays, regTime.Format("2006-01-02")),
 			Status:      core.StatusNew,
@@ -969,30 +1012,6 @@ func ParseWHOISRegistrationDate(raw string) (time.Time, bool) {
 		}
 	}
 	return time.Time{}, false
-}
-
-func buildBlockEndpointRemediation(targetID, dest string, port int, proto string) core.RemediationPlan {
-	safeDest := sanitizeCLIArg(dest)
-	if proto == "" {
-		proto = "tcp"
-	}
-	var cmd string
-	if normalizeIP(dest) != "" && port > 0 {
-		cmd = fmt.Sprintf("sudo ufw deny out to %s port %d proto %s", normalizeIP(dest), port, sanitizeCLIArg(proto))
-	} else {
-		cmd = fmt.Sprintf("kyuu egress allowlist --target %s", sanitizeCLIArg(targetID))
-	}
-	return core.RemediationPlan{
-		TemplateID: TemplateBlockEgressEndpointID,
-		Params: map[string]string{
-			"target":      targetID,
-			"destination": safeDest,
-			"port":        fmt.Sprintf("%d", port),
-			"proto":       proto,
-		},
-		Commands: []string{cmd},
-		Notes:    "Verify workload legitimacy and restrict outbound policy to approved destinations.",
-	}
 }
 
 func isInfraContainer(name string, infraList []string) bool {

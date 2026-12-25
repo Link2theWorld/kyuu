@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -71,6 +72,9 @@ type DNSResolutionEvent struct {
 	Domain      string    `json:"domain"`
 	RecordType  string    `json:"record_type,omitempty"`
 	ResolvedIPs []string  `json:"resolved_ips,omitempty"`
+
+	// fromProxy is true when a proxy named the address and no name was looked up.
+	fromProxy bool
 }
 
 // DestinationRecord aggregates outbound activity over an analysis window by destination and workload.
@@ -219,6 +223,8 @@ func BuildOutboundFacts(collectorID, targetID string, records []DestinationRecor
 		collectedAt = collectedAt.UTC()
 	}
 
+	// Without a log of the lookups nobody knows whether the address of a connection came from one.
+	lookups := slices.ContainsFunc(dnsEvents, func(ev DNSResolutionEvent) bool { return !ev.fromProxy })
 	facts := make([]core.Fact, 0, len(records)+len(dnsEvents))
 	for _, rec := range records {
 		endpoints := rec.ObservedEndpoints
@@ -239,12 +245,14 @@ func BuildOutboundFacts(collectorID, targetID string, records []DestinationRecor
 			"process":              rec.Process,
 			"connection_count":     rec.ConnectionCount,
 			"max_duration_seconds": rec.MaxDurationSeconds,
-			"had_prior_dns":        rec.HadPriorDNS,
 			"is_public_ip":         rec.IsPublicIP,
 			"observed_endpoints":   endpoints,
 			"first_seen":           rec.FirstSeen.UTC().Format(time.RFC3339),
 			"last_seen":            rec.LastSeen.UTC().Format(time.RFC3339),
 			"sources":              sources,
+		}
+		if lookups || rec.HadPriorDNS {
+			data["had_prior_dns"] = rec.HadPriorDNS
 		}
 		f := core.NewFact(collectorID, targetID, FactEgressConnection, key, data)
 		f.CollectedAt = collectedAt
@@ -319,14 +327,24 @@ func BuildOutboundFacts(collectorID, targetID string, records []DestinationRecor
 }
 
 var (
-	ssProcRe       = regexp.MustCompile(`users:\(\("([^"]+)",pid=(\d+)`)
 	ssDurationRe   = regexp.MustCompile(`\bduration=([0-9]+(?:\.[0-9]+)?(?:ms|s|m|h))`)
 	dnsmasqQueryRe = regexp.MustCompile(`query\[([A-Z0-9]+)\]\s+([^\s]+)\s+from\s+([^\s]+)`)
 	dnsmasqReplyRe = regexp.MustCompile(`reply\s+([^\s]+)\s+is\s+([^\s]+)`)
 )
 
-// ParseSSSnapshot parses read-only `ss -tunp` / `ss -tunap` snapshot output into outbound connection events.
-func ParseSSSnapshot(raw string, observedAt time.Time) []OutboundConnectionEvent {
+// firstOutboundPort is where the ports begin that Linux gives to the connections a machine opens.
+const firstOutboundPort = 32768
+
+// ssDoor is a port on which the host, or one of its containers, waits for others.
+type ssDoor struct {
+	container, proto string
+	port             int
+}
+
+// ParseSSSnapshot parses read-only `ss -tunp` / `ss -tunap` snapshot output into connection events. The connections
+// that other machines opened, such as logins over SSH, are inbound: they end at a port on which the host listens. Where
+// the snapshot shows no listening ports, the number of the port tells them apart.
+func ParseSSSnapshot(raw string, observedAt time.Time) (outbound, inbound []OutboundConnectionEvent) {
 	if observedAt.IsZero() {
 		observedAt = time.Now().UTC()
 	} else {
@@ -334,6 +352,7 @@ func ParseSSSnapshot(raw string, observedAt time.Time) []OutboundConnectionEvent
 	}
 
 	var events []OutboundConnectionEvent
+	doors, listed := map[ssDoor]bool{}, map[string]bool{}
 	for _, rawLine := range strings.Split(raw, "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -365,6 +384,12 @@ func ParseSSSnapshot(raw string, observedAt time.Time) []OutboundConnectionEvent
 		}
 
 		state := strings.ToUpper(fields[stateIdx])
+		container := extractInlineKV(line, "container")
+		if state == "LISTEN" {
+			if _, port, ok := splitHostPortSpec(fields[stateIdx+3]); ok {
+				doors[ssDoor{container, proto, port}], listed[container] = true, true
+			}
+		}
 		if state == "LISTEN" || state == "UNCONN" {
 			// Skip inbound listening sockets or unconnected UDP binds with wildcard peer.
 			peerCheck := fields[stateIdx+4]
@@ -385,17 +410,18 @@ func ParseSSSnapshot(raw string, observedAt time.Time) []OutboundConnectionEvent
 			srcPort = 0
 		}
 
+		// The children of a program inherit its connections, so the program that opened one is the oldest of them.
 		proc := ""
 		pid := 0
-		if m := ssProcRe.FindStringSubmatch(line); len(m) == 3 {
-			proc = m[1]
-			pid, _ = strconv.Atoi(m[2])
+		for _, u := range core.SocketUsers(line) {
+			if pid == 0 || u.PID < pid {
+				proc, pid = u.Name, u.PID
+			}
 		}
 		var dur time.Duration
 		if m := ssDurationRe.FindStringSubmatch(line); len(m) == 2 {
 			dur, _ = time.ParseDuration(m[1])
 		}
-		container := extractInlineKV(line, "container")
 
 		events = append(events, OutboundConnectionEvent{
 			Timestamp: observedAt,
@@ -413,7 +439,18 @@ func ParseSSSnapshot(raw string, observedAt time.Time) []OutboundConnectionEvent
 			Source:    "ss",
 		})
 	}
-	return events
+	for _, ev := range events {
+		theirs := ev.SrcPort > 0 && ev.SrcPort < firstOutboundPort
+		if listed[ev.Container] {
+			theirs = doors[ssDoor{ev.Container, ev.Proto, ev.SrcPort}]
+		}
+		if theirs {
+			inbound = append(inbound, ev)
+		} else {
+			outbound = append(outbound, ev)
+		}
+	}
+	return outbound, inbound
 }
 
 // ParseConntrackSnapshot parses read-only `conntrack -L` or `/proc/net/nf_conntrack` entries.
@@ -728,6 +765,7 @@ func parseJSONLogObject(obj map[string]any, fallbackNow time.Time) (*DNSResoluti
 			Container:   container,
 			Domain:      domain,
 			ResolvedIPs: []string{dstIP},
+			fromProxy:   true,
 		}
 	}
 
@@ -975,12 +1013,17 @@ func AnalyzeOutbound(input OutboundInput, opts AnalysisOptions) ([]DestinationRe
 	}
 
 	var allConns []OutboundConnectionEvent
+	own := map[string]bool{} // addresses of the host, which conntrack names as the destination of what comes in
 	for _, snap := range input.SSSnapshots {
 		ts := snap.CapturedAt.UTC()
 		if snap.CapturedAt.IsZero() {
 			ts = now
 		}
-		allConns = append(allConns, ParseSSSnapshot(snap.Raw, ts)...)
+		outbound, inbound := ParseSSSnapshot(snap.Raw, ts)
+		for _, c := range slices.Concat(outbound, inbound) {
+			own[c.SrcIP] = true
+		}
+		allConns = append(allConns, outbound...)
 	}
 	for _, snap := range input.ConntrackSnapshots {
 		ts := snap.CapturedAt.UTC()
@@ -1053,7 +1096,7 @@ func AnalyzeOutbound(input OutboundInput, opts AnalysisOptions) ([]DestinationRe
 		}
 		ev.Timestamp = ts
 
-		if ev.DstIP != "" && !opts.IncludeLoopback && IsLoopbackIP(ev.DstIP) {
+		if ev.DstIP != "" && (own[ev.DstIP] || !opts.IncludeLoopback && IsLoopbackIP(ev.DstIP)) {
 			continue
 		}
 		if ev.Container == "" && ev.SrcIP != "" {

@@ -430,7 +430,7 @@ func alertVars(f core.Finding, v FindingView) map[string]string {
 	} else {
 		put("p", firstNonEmpty(
 			serviceName(first("service"), first("process"), first("package"), portOf(first("port"))),
-			first("container", "workload", "package"), f.Asset.Name))
+			first("container", "workload", "package", "tool", "parent_comm", "process_name", "comm"), f.Asset.Name))
 	}
 	put("port", first("port"))
 	kind := exposureKind(ev)

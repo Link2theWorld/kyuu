@@ -1151,7 +1151,7 @@ func (p *V4ForensicsProvider) AnalyzeSnapshot(
 	}
 
 	res := forensics.AnalyzeSnapshotWithConfig(rawSnap, nonForensicFindings, trapEvents, p.Config)
-	res.Findings = remediation.AttachRemediations(nil, res.Findings, nil)
+	res.Findings = remediation.AttachRemediations(nil, res.Findings, res.Facts)
 
 	// Return only DFIR findings in ForensicAnalysis.Findings while keeping full correlated timeline + STIX 2.1.
 	var dfirFindings []core.Finding
@@ -1385,6 +1385,10 @@ func targetConfigFromAgentSpec(tSpec agents.TargetSpec, dockerProxyOverride stri
 	if tSpec.Config != nil {
 		for _, t := range tSpec.Config.Targets {
 			if t.ID == tSpec.TargetID || len(tSpec.Config.Targets) == 1 {
+				// root@server names another login than that of kyuu.yaml, which runs only the audit collector.
+				if tSpec.Kind == agents.TargetKindSSH && t.Type == core.TargetTypeSSH {
+					t.Host, t.SSHUser, t.SSHPort = tSpec.Host, tSpec.SSHUser, tSpec.Port
+				}
 				if strings.TrimSpace(dockerProxyOverride) != "" && strings.TrimSpace(t.DockerProxyURL) == "" {
 					t.DockerProxyURL = strings.TrimSpace(dockerProxyOverride)
 				}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/egress"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
 // hostStream builds a collector stream. procs are PROC records, socks ss lines, units persistence records.
@@ -101,7 +102,7 @@ func one(t *testing.T, by map[string][]core.Finding, id string, sev core.RiskLev
 	if f.Severity != sev {
 		t.Fatalf("%s severity = %s, want %s (evidence %v)", id, f.Severity, sev, f.Evidence)
 	}
-	if len(ExtractFindingMITRE(f)) == 0 || f.Remediation.TemplateID == "" || f.Remediation.Notes == "" || f.Explanation == "" {
+	if len(ExtractFindingMITRE(f)) == 0 || f.Remediation.TemplateID == "" || f.Explanation == "" {
 		t.Fatalf("%s: incomplete finding: %+v", id, f)
 	}
 	// Containment turns these keys into blocks and account locks.
@@ -592,12 +593,10 @@ func TestHostArtifactsCollectorOnTree(t *testing.T) {
 
 	res := AnalyzeSnapshot(snap)
 	got := map[string]int{}
-	for _, f := range res.Findings {
+	for _, f := range remediation.AttachRemediations(nil, res.Findings, res.Facts) {
 		got[f.RuleID]++
-		for _, c := range f.Remediation.Commands {
-			if strings.ContainsAny(c, ";$`\n") {
-				t.Errorf("unsafe command %q", c)
-			}
+		if len(f.Remediation.Before) == 0 || strings.Contains(strings.Join(append(f.Remediation.Commands, f.Remediation.Undo...), "\n"), "$(id)") {
+			t.Errorf("%s: %+v", f.Title, f.Remediation)
 		}
 	}
 	for id, n := range map[string]int{RuleWebrootScriptID: 1, RuleAgentProbeArtifactID: 2, RuleDatabaseLogInWebrootID: 1, RuleTunnelToolID: 1} {
@@ -622,7 +621,7 @@ func TestOutboundConnectionSeverity(t *testing.T) {
 			procs: []string{app}, socks: []string{estab("203.0.113.51:443", "billing", 60)},
 			host: []string{"HA_NAME\tsource=resolver_cache\taddr=203.0.113.51\thost=api.openai.com"},
 		}, ""},
-		{"backdoor port", hostStream{procs: []string{app}, socks: []string{estab("203.0.113.50:4444", "billing", 60)}}, core.RiskCritical},
+		{"backdoor port", hostStream{procs: []string{app}, socks: []string{estab("203.0.113.50:4444", "billing", 60)}}, core.RiskHigh},
 		{"temporary directory", hostStream{
 			procs: []string{proc(61, 1, 0, "root", "x", "/dev/shm/x", "x")}, socks: []string{estab("203.0.113.50:443", "x", 61)},
 		}, core.RiskCritical},
@@ -646,9 +645,6 @@ func TestOutboundConnectionSeverity(t *testing.T) {
 			}
 			if active := got[0].Evidence["active_compromise"]; active != (tc.want == core.RiskCritical) {
 				t.Errorf("active_compromise = %v", active)
-			}
-			if tc.want != core.RiskCritical && len(got[0].Remediation.Commands) != 0 {
-				t.Errorf("commands = %v", got[0].Remediation.Commands)
 			}
 		})
 	}
