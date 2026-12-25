@@ -74,6 +74,15 @@ Inspect, approve, or roll back an action:
 ./kyuu enforce off
 ```
 
+An attack comes from many addresses. The sources that do the same on one server have one ID, `atk_…`: one message, one card in the console, one answer.
+
+```sh
+./kyuu enforce approve atk_0123456789ab
+./kyuu enforce deny atk_0123456789ab
+```
+
+`approve` blocks all of them and, for as long as a block lasts, every new address that does the same. KYUU still asks about your own addresses and those that many people share. `deny` closes the requests, or stops an approval that is in effect. The next message about the same attack comes after 10 minutes, then 20, and so on up to 6 hours.
+
 ### 4. Optionally isolate an AI tarpit in a DMZ container
 
 See [deploy/tarpit/README.md](../deploy/tarpit/README.md) to run `kyuu tarpit` in a read-only, no-egress container with a daily LLM token cap.
