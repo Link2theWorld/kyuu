@@ -48,6 +48,7 @@ func missedConfig(t *testing.T) dashboard.Config {
 			"services, containers and sshd settings: the collector installed on the host is older, run kyuu-target-init.sh again",
 			"repo_paths: not found on the KYUU host (/srv/ap)",
 			"compose_paths: not found on the KYUU host (/srv/ap/compose.yaml)",
+			"container ports: the containers behind them are not visible (8080/tcp)",
 			"proxy_config_paths: not found on the KYUU host (/srv/ap/Caddyfile)",
 		}}),
 		hostFacts("web-2", nil), hostFacts("old-1", nil),
@@ -292,7 +293,7 @@ func getOverview(t *testing.T, cfg dashboard.Config) (overview dashboard.Overvie
 
 func TestOverviewCountsOnlyTheServersThatWereRead(t *testing.T) {
 	overview := getOverview(t, missedConfig(t))
-	if overview.HostsScanned != 2 || !strings.Contains(overview.Header, "2 hosts") || len(overview.FailedSources) != 6 || len(overview.Unread) != 6 {
+	if overview.HostsScanned != 2 || !strings.Contains(overview.Header, "2 hosts") || len(overview.FailedSources) != 6 || len(overview.Unread) != 7 {
 		t.Errorf("%q, %d hosts, failed %+v, unread %+v", overview.Header, overview.HostsScanned, overview.FailedSources, overview.Unread)
 	}
 }

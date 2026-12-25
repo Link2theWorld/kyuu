@@ -174,6 +174,15 @@ func buildSocketFact(collector, targetID string, s SocketEntry, collectedAt time
 	}
 	if s.Published {
 		data["published"] = true
+		if s.ContainerPort > 0 {
+			data["container_port"] = s.ContainerPort
+		}
+	}
+	if s.ServiceGuess {
+		data["service_guess"] = true
+	}
+	if s.BehindNAT {
+		data[core.SocketBehindNAT] = true
 	}
 	if s.PrivateClosed {
 		data["private_closed"] = true

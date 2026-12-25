@@ -831,7 +831,7 @@ func resolveHostSSHPlane(eval core.EvalContext, targetID string) (bindAddr strin
 		if !ok || (p != 22 && proc != "sshd" && svc != "ssh") {
 			continue
 		}
-		b := strings.TrimSpace(strVal(sf.Data, "bind_address"))
+		b := core.SocketAddress(sf.Data)
 		if b == "" {
 			b = "0.0.0.0"
 		}

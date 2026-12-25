@@ -1,0 +1,154 @@
+//go:build fixlab
+
+package fixlab
+
+import "fmt"
+
+var (
+	onePanel   = service{port: 23456, rule: "zt02.public_management_panel", ask: web("http", 23456, "/", "1Panel"), panel: true}
+	btPanel    = service{port: 8888, rule: "zt02.public_management_panel", ask: web("http", 8888, "/", "BT-Panel"), panel: true}
+	phpMyAdmin = service{port: 8080, rule: "zt02.public_management_panel", ask: web("http", 8080, "/", "phpMyAdmin on db")}
+	dockerAPI  = service{port: 2375, rule: "zt02.public_management_panel", ask: web("http", 2375, "/version", "ApiVersion")}
+	minio      = service{port: 9001, rule: "zt02.public_management_panel", ask: web("http", 9001, "/", "MinIO Console")}
+	memcached  = service{port: 11211, rule: "zt02.public_database",
+		ask: `timeout 5 bash -c 'exec 3<> "/dev/tcp/$0/11211"; printf "stats\r\nquit\r\n" >&3; grep -aq "STAT version" <&3' "$HOST"`,
+		udp: `timeout 5 bash -c 'exec 3<> "/dev/udp/$0/11211"; printf "\0\1\0\0\0\1\0\0stats\r\n" >&3; head -c 200 <&3 | grep -aq "STAT version"' "$HOST"`}
+)
+
+func init() {
+	port(setup{name: "1panel-ufw", about: "1Panel (stand-in), its port opened in ufw by its installer", skip: noUFW, variant: "ufw", private: true},
+		onePanel, ufw("allow OpenSSH", "allow 23456/tcp"), onePanelProgram)
+	port(setup{name: "1panel-firewalld", about: "1Panel (stand-in), its port opened in firewalld by its installer", skip: noFirewalld, variant: "firewalld", private: true},
+		onePanel, firewalld("--zone=public --add-port=23456/tcp"), onePanelProgram)
+	port(setup{name: "bt-panel", about: "BT Panel (stand-in), no firewall", variant: "nft"}, btPanel, btPanelProgram)
+	port(setup{name: "phpmyadmin-docker", about: "phpMyAdmin next to a database in Docker Compose (stand-ins), no firewall", variant: "nft", private: true},
+		phpMyAdmin, phpMyAdminCompose)
+	port(setup{name: "docker-api", about: "Docker API on port 2375, no firewall", variant: "nft"}, dockerAPI, dockerOverTCP)
+	port(setup{name: "minio-docker", about: "MinIO in Docker (stand-in), its storage port stays open", variant: "nft", works: storageStaysOpen}, minio, minioContainer)
+	port(setup{name: "memcached-open", about: "Memcached package over TCP and UDP, no firewall", variant: "nft", private: true}, memcached, memcachedPackage)
+	port(setup{name: "memcached-ufw", about: "Memcached package over TCP and UDP, ufw allow 11211", skip: noUFW, variant: "ufw", private: true},
+		memcached, memcachedPackage, ufw("allow OpenSSH", "allow 11211"))
+	port(setup{name: "redis-cloud", about: "Redis package on the private address of a cloud server", variant: "nft", cloud: true}, redis, redisOnPrivateAddress)
+	newContainer := []string{`^container cache\.1\.`} // a swarm makes one with every start of the host
+	port(setup{name: "redis-swarm-ufw", about: "Redis as a service of a Docker swarm, ufw without a rule for it", skip: noUFW, variant: "nft", leaves: newContainer},
+		redis, ufw("allow OpenSSH"), redisInSwarm)
+	port(setup{name: "redis-swarm-firewalld", about: "Redis as a service of a Docker swarm, firewalld without a rule for it", skip: noFirewalld, variant: "nft", leaves: newContainer},
+		redis, firewalld(), redisInSwarm)
+}
+
+// onePanelProgram is a program with the name, the place and the unit that the installer of 1Panel gives it.
+func onePanelProgram(h *host) {
+	h.root(`
+		install "$(readlink -f "$(command -v python3)")" /usr/local/bin/1panel-core
+		install -d /opt/1panel && echo 1Panel > /opt/1panel/index.html
+		printf '[Unit]\nDescription=1Panel\nAfter=network-online.target\n[Service]\nWorkingDirectory=/opt/1panel\nExecStart=/usr/local/bin/1panel-core -m http.server 23456\nRestart=always\n[Install]\nWantedBy=multi-user.target\n' \
+			> /etc/systemd/system/1panel-core.service
+		systemctl enable -q --now 1panel-core`)
+}
+
+// btPanelProgram is a script with the name, the place and the unit of BT Panel, which is written in Python too.
+func btPanelProgram(h *host) {
+	h.root(`
+		install -d /www/server/panel && cat > /www/server/panel/BT-Panel <<'END'
+#!/usr/bin/python3
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import ThreadingMixIn
+
+class Page(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"BT-Panel\n")
+
+class Server(ThreadingMixIn, HTTPServer):
+    pass
+
+Server(("0.0.0.0", 8888), Page).serve_forever()
+END
+		chmod 700 /www/server/panel/BT-Panel
+		printf '[Unit]\nAfter=network-online.target\n[Service]\nExecStart=/www/server/panel/BT-Panel\nRestart=always\n[Install]\nWantedBy=multi-user.target\n' \
+			> /etc/systemd/system/bt.service
+		systemctl enable -q --now bt`)
+}
+
+// nginxAs gives an image with nginx the names of others, which are large or no longer to be had.
+func nginxAs(h *host, names ...string) {
+	const image = "nginx:1-alpine"
+	h.root("systemctl enable -q --now docker")
+	h.load("docker", image)
+	for _, n := range names {
+		h.root("docker tag " + image + " " + n)
+	}
+}
+
+// phpMyAdminCompose is the example of phpMyAdmin's image. The page opens only when the database in the other container
+// answers. The addresses are fixed because Docker gives them out anew when the host restarts, and its rules name them.
+func phpMyAdminCompose(h *host) {
+	nginxAs(h, "mariadb:11", "phpmyadmin:5")
+	h.root(`
+		install -d /srv/phpmyadmin && cd /srv/phpmyadmin && cat > compose.yaml <<'END'
+services:
+  db:
+    image: mariadb:11
+    restart: always
+    volumes: ["./db.conf:/etc/nginx/conf.d/default.conf:ro"]
+    networks: {default: {ipv4_address: 172.30.0.2}}
+  phpmyadmin:
+    image: phpmyadmin:5
+    restart: always
+    ports: ["8080:80"]
+    volumes: ["./page.conf:/etc/nginx/conf.d/default.conf:ro"]
+    networks: {default: {ipv4_address: 172.30.0.3}}
+networks:
+  default:
+    ipam: {config: [{subnet: 172.30.0.0/24}]}
+END
+		echo 'server { listen 3306; default_type text/plain; return 200 "phpMyAdmin on db\n"; }' > db.conf
+		echo 'server { listen 80; location / { proxy_pass http://db:3306; } }' > page.conf
+		docker compose up -d --quiet-pull 2>/dev/null`)
+}
+
+// dockerOverTCP lets Docker listen the way tutorials for remote development say.
+func dockerOverTCP(h *host) {
+	h.root(`
+		install -d /etc/systemd/system/docker.service.d
+		printf '[Service]\nExecStart=\nExecStart=/usr/bin/dockerd -H fd:// -H tcp://0.0.0.0:2375 --containerd=/run/containerd/containerd.sock\n' \
+			> /etc/systemd/system/docker.service.d/tcp.conf
+		systemctl daemon-reload && systemctl enable -q --now docker`)
+}
+
+func redisInSwarm(h *host) {
+	h.root("systemctl enable -q --now docker")
+	h.load("docker", redisImage)
+	h.root(fmt.Sprintf("docker swarm init --advertise-addr %s >/dev/null && docker service create -q --name cache --publish 6379:6379 %s", h.v4, redisImage))
+}
+
+func minioContainer(h *host) {
+	const image = "minio/minio:RELEASE.2025-04-22T22-12-26Z"
+	nginxAs(h, image)
+	h.root(`
+		install -d /srv/minio
+		printf 'server { listen %s; default_type text/plain; return 200 "%s"; }\n' 9000 'a picture' 9001 'MinIO Console' > /srv/minio/default.conf
+		docker run -d --name minio --restart always -p 9000:9000 -p 9001:9001 -v /srv/minio:/etc/nginx/conf.d:ro ` + image)
+}
+
+// storageStaysOpen checks that visitors of a website go on getting its pictures from MinIO.
+func storageStaysOpen(h *host) error {
+	if _, err := h.stranger("HOST=$V4; " + web("http", 9000, "/", "a picture")); err != nil {
+		return fmt.Errorf("the storage for visitors: %w", err)
+	}
+	return nil
+}
+
+func memcachedPackage(h *host) {
+	h.root(`
+		if [ -e /etc/memcached.conf ]; then
+			sed -i '/^-l /d' /etc/memcached.conf && printf '%s\n' '-l 0.0.0.0' '-U 11211' >> /etc/memcached.conf
+		else
+			sed -i 's/^OPTIONS=.*/OPTIONS="-l 0.0.0.0 -U 11211"/' /etc/sysconfig/memcached
+		fi
+		systemctl enable -q --now memcached`)
+}
+
+// redisOnPrivateAddress follows the advice to bind Redis to the private address, which the provider translates.
+func redisOnPrivateAddress(h *host) { redisOn(h, "127.0.0.1 "+h.lan) }

@@ -616,6 +616,9 @@ func (b *winFactBuilder) buildSockets() []winSocket {
 			"process_path":      ws.view.path,
 			"services":          ws.view.services,
 		}
+		if s.ServiceGuess {
+			data["service_guess"] = true
+		}
 		if ws.owner != "" {
 			data["user"] = ws.owner
 		}

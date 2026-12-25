@@ -113,8 +113,8 @@ func TestCLI_HelpTopics_Version_AndInterspersedGlobalFlags(t *testing.T) {
 		t.Fatalf("audit with trailing global flags failed (%d): %s", code, errBuf.String())
 	}
 	assertCleanCopy(t, "audit stdout", out.String())
-	if !strings.Contains(out.String(), "Zero trust 55/100 · 3/6") {
-		t.Fatalf("missing Zero trust 55/100 · 3/6 in:\n%s", out.String())
+	if !strings.Contains(out.String(), "Zero trust 47/100 · 3/6") {
+		t.Fatalf("missing Zero trust 47/100 · 3/6 in:\n%s", out.String())
 	}
 
 	// Positional argument BEFORE subcommand & global flags: `kyuu ask "Find stale SSH keys and any public databases" --limit 1 --json --config ... --no-llm`
@@ -209,8 +209,8 @@ func TestCLI_CompiledStaticBinary_StandaloneTempDirAcceptance(t *testing.T) {
 	assertCleanCopy(t, "binary demo --simulate-intrusion", demoOut)
 	for _, want := range []string{
 		"KYUU · 3 hosts · 2026-12-08",
-		"Zero trust 55/100 · 3/6",
-		"Findings · 14 detected",
+		"Zero trust 47/100 · 3/6",
+		"Findings · 15 detected",
 		"Recommended traps · 3 placements",
 		"self_test excluded from alerts and recon",
 		"RECON  Recon digest",
@@ -270,8 +270,8 @@ func TestCLI_CompiledStaticBinary_StandaloneTempDirAcceptance(t *testing.T) {
 		t.Fatalf("read JSONL: %v", err)
 	}
 	findings, err := exporters.ReadFindingsJSONL(bytes.NewReader(rawJSONL))
-	if err != nil || len(findings) != 14 {
-		t.Fatalf("expected 14 JSONL findings, got %d (err=%v)", len(findings), err)
+	if err != nil || len(findings) != 15 {
+		t.Fatalf("expected 15 JSONL findings, got %d (err=%v)", len(findings), err)
 	}
 
 	// 3. `kyuu show <short-id> --accept --expires 24h` + `kyuu trap plan` + `kyuu trap test` + `kyuu serve --once` + `kyuu ask`.

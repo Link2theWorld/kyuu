@@ -591,14 +591,8 @@ func evaluateNetworkNonstandardOriginAPIExposed(eval core.EvalContext) ([]core.F
 		if !s.reachability.IsPublic() || !isNonstandardOriginAPIPort(s.port) {
 			continue
 		}
-		// Skip sockets already reported as public databases, SSH, or management/AI panels.
-		if isSSHSocket(s) || isWindowsRemoteSocket(s) {
-			continue
-		}
-		if _, _, ok := identifyDatabaseSocket(s); ok {
-			continue
-		}
-		if _, _, _, ok := identifyManagementPanelSocket(s); ok {
+		// Skip sockets that a rule for the service behind them reports.
+		if isSSHSocket(s) || isWindowsRemoteSocket(s) || s.forOwner() {
 			continue
 		}
 

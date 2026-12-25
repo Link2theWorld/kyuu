@@ -48,11 +48,11 @@
     }
   ],
   "zero_trust_expected": {
-    "score": 55,
+    "score": 47,
     "max_score": 100,
     "assessed_laws": 3,
     "total_laws": 6,
-    "display": "55/100 · 3/6",
+    "display": "47/100 · 3/6",
     "laws": [
       {
         "id": "ZT-01",
@@ -65,8 +65,8 @@
         "id": "ZT-02",
         "name": "Public management plane exposure",
         "status": "partial",
-        "score": 50,
-        "reason": "host-02 Grafana/SSH (Tailscale) and host-03 Coolify/SSH (Cloudflare Tunnel + Tailscale) are properly isolated, but host-02 Redis 6379 is public without auth and host-01 SSH 22 is public."
+        "score": 25,
+        "reason": "host-02 Grafana/SSH (Tailscale) and host-03 Coolify/SSH (Cloudflare Tunnel + Tailscale) are properly isolated, but host-02 Redis 6379 is public without auth, host-02 Jenkins 8080 is public and host-01 SSH 22 is public."
       },
       {
         "id": "ZT-03",
@@ -97,7 +97,7 @@
         "reason": "2 of 4 containers on host-03 run unprivileged as non-root (acme-web, acme-postgres); 2 containers run as root with privileged: true (acme-worker, acme-ops-agent), and acme-ops-agent mounts /var/run/docker.sock and /etc."
       }
     ],
-    "calculation_note": "Denominator includes only the 3 assessed laws (ZT-01=65, ZT-02=50, ZT-06=50 -> (65+50+50)/3 = 55). Unassessed laws ZT-03..ZT-05 are excluded from denominator and displayed as Not assessed."
+    "calculation_note": "Denominator includes only the 3 assessed laws (ZT-01=65, ZT-02=25, ZT-06=50 -> (65+25+50)/3 = 47). Unassessed laws ZT-03..ZT-05 are excluded from denominator and displayed as Not assessed."
   },
   "top_push_policy": {
     "default_cap": 5,
@@ -114,9 +114,9 @@
     "expected_pushed_ids": [
       "golden-01-kev-jenkins-8080",
       "golden-03-orphan-key-deploy-old",
+      "golden-15-zt02-jenkins-public",
       "golden-02-zt02-redis-public",
-      "golden-07-zt02-public-ssh-host01",
-      "golden-10-nday-golang-x-net"
+      "golden-07-zt02-public-ssh-host01"
     ]
   },
   "expected_findings": [
@@ -173,8 +173,27 @@
       ]
     },
     {
-      "golden_id": "golden-02-zt02-redis-public",
+      "golden_id": "golden-15-zt02-jenkins-public",
       "rank": 3,
+      "pushed_in_top5": true,
+      "module": "module-4-zerotrust",
+      "rule_id": "zt02.public_management_panel",
+      "zt_law": "ZT-02",
+      "severity": "HIGH",
+      "host": "host-02",
+      "asset_id": "host-02:tcp:8080",
+      "asset_scope": "host",
+      "title": "Jenkins 8080 open to the internet",
+      "kev": false,
+      "reachability": "public_verified",
+      "epss": 0.0,
+      "impact": "root_or_escape",
+      "cvss": 0.0,
+      "remediation_template": "ZT-02/close-port"
+    },
+    {
+      "golden_id": "golden-02-zt02-redis-public",
+      "rank": 4,
       "pushed_in_top5": true,
       "module": "module-4-zerotrust",
       "rule_id": "zt02.public_database",
@@ -193,7 +212,7 @@
     },
     {
       "golden_id": "golden-07-zt02-public-ssh-host01",
-      "rank": 4,
+      "rank": 5,
       "pushed_in_top5": true,
       "module": "module-4-zerotrust",
       "rule_id": "zt02.public_ssh",
@@ -211,8 +230,8 @@
     },
     {
       "golden_id": "golden-10-nday-golang-x-net",
-      "rank": 5,
-      "pushed_in_top5": true,
+      "rank": 6,
+      "pushed_in_top5": false,
       "module": "module-1-nday",
       "rule_id": "nday.vuln_dependency",
       "severity": "MEDIUM",
@@ -230,7 +249,7 @@
     },
     {
       "golden_id": "golden-11-nday-npm-semver",
-      "rank": 6,
+      "rank": 7,
       "pushed_in_top5": false,
       "module": "module-1-nday",
       "rule_id": "nday.vuln_dependency",
@@ -249,7 +268,7 @@
     },
     {
       "golden_id": "golden-12-nday-npm-axios",
-      "rank": 7,
+      "rank": 8,
       "pushed_in_top5": false,
       "module": "module-1-nday",
       "rule_id": "nday.vuln_dependency",
@@ -268,7 +287,7 @@
     },
     {
       "golden_id": "golden-09-legacy-account-history-12d",
-      "rank": 8,
+      "rank": 9,
       "pushed_in_top5": false,
       "module": "module-2-identity",
       "rule_id": "identity.legacy_account_naming",
@@ -287,7 +306,7 @@
     },
     {
       "golden_id": "golden-13-nday-postgres-local",
-      "rank": 9,
+      "rank": 10,
       "pushed_in_top5": false,
       "module": "module-1-nday",
       "rule_id": "nday.vuln_package",
@@ -305,7 +324,7 @@
     },
     {
       "golden_id": "golden-06-nopasswd-sudo-dev-temp",
-      "rank": 10,
+      "rank": 11,
       "pushed_in_top5": false,
       "module": "module-2-identity",
       "rule_id": "identity.nopasswd_sudo_legacy_account",
@@ -322,7 +341,7 @@
     },
     {
       "golden_id": "golden-05-zt06-privileged-containers",
-      "rank": 11,
+      "rank": 12,
       "pushed_in_top5": false,
       "module": "module-4-zerotrust",
       "rule_id": "zt06.container_privileged_and_docker_sock",
@@ -346,7 +365,7 @@
     },
     {
       "golden_id": "golden-04-plaintext-db-compose",
-      "rank": 12,
+      "rank": 13,
       "pushed_in_top5": false,
       "module": "module-2-secrets",
       "rule_id": "secrets.plaintext_compose_credential",
@@ -372,7 +391,7 @@
     },
     {
       "golden_id": "golden-08-env-longlived-tokens",
-      "rank": 13,
+      "rank": 14,
       "pushed_in_top5": false,
       "module": "module-2-secrets",
       "rule_id": "secrets.static_env_token",
@@ -396,7 +415,7 @@
     },
     {
       "golden_id": "golden-14-nday-curl-not-running",
-      "rank": 14,
+      "rank": 15,
       "pushed_in_top5": false,
       "module": "module-1-nday",
       "rule_id": "nday.vuln_package",

@@ -355,7 +355,7 @@ func loadGoldenEvalContext(t *testing.T) (fixtureManifest, core.EvalContext) {
 	return mf, core.NewEvalContext(facts, &cfg, refNow)
 }
 
-func TestGoldenSetParityScore55AndFull14Ranking(t *testing.T) {
+func TestGoldenSetParityScoreAndFullRanking(t *testing.T) {
 	mf, eval := loadGoldenEvalContext(t)
 
 	reg := core.NewRegistry()
@@ -382,9 +382,9 @@ func TestGoldenSetParityScore55AndFull14Ranking(t *testing.T) {
 	}
 	remediation.AttachRemediations(reg, ourFindings, eval.Facts)
 
-	// We own 8 of the 14 golden findings (Module 2 identity + secrets, Module 4 Zero Trust).
-	if len(ourFindings) != 8 {
-		t.Fatalf("len(ourFindings) = %d, want 8: %+v", len(ourFindings), ourFindings)
+	// We own 9 of the 15 golden findings (Module 2 identity + secrets, Module 4 Zero Trust).
+	if len(ourFindings) != 9 {
+		t.Fatalf("len(ourFindings) = %d, want 9: %+v", len(ourFindings), ourFindings)
 	}
 
 	// Verify negative assertions neg-01 (Grafana on tailscale0), neg-04 (alice), neg-05 (Coolify behind cloudflared).
@@ -392,7 +392,7 @@ func TestGoldenSetParityScore55AndFull14Ranking(t *testing.T) {
 		if err := core.ValidateEvidence(f.Evidence); err != nil {
 			t.Errorf("ValidateEvidence(%s) failed: %v", f.RuleID, err)
 		}
-		if f.RuleID == zerotrust.RuleZT02PublicManagementPanel {
+		if f.RuleID == zerotrust.RuleZT02PublicManagementPanel && f.Asset.Name != "Jenkins" {
 			t.Fatalf("neg-01 / neg-05 violated: unexpected management panel finding %+v", f)
 		}
 		if f.Asset.Name == "alice" || f.Asset.Name == "kyuu-ro" {
@@ -403,13 +403,13 @@ func TestGoldenSetParityScore55AndFull14Ranking(t *testing.T) {
 		}
 	}
 
-	// Verify Zero Trust score matches 55/100 · 3/6 and ZT-03..05 strictly say "Not assessed".
+	// Verify Zero Trust score matches 47/100 · 3/6 and ZT-03..05 strictly say "Not assessed".
 	zt := zerotrust.EvaluateZeroTrust(eval, ourFindings)
 	if zt.Summary() != mf.ZeroTrustExpected.Display {
 		t.Fatalf("ZeroTrust Summary() = %q, want %q (laws: %+v)", zt.Summary(), mf.ZeroTrustExpected.Display, zt.Laws)
 	}
-	if zt.Score != 55 || zt.AssessedCount != 3 || zt.TotalLaws != 6 {
-		t.Fatalf("ZeroTrust = %+v, want Score=55 AssessedCount=3 TotalLaws=6", zt)
+	if zt.Score != 47 || zt.AssessedCount != 3 || zt.TotalLaws != 6 {
+		t.Fatalf("ZeroTrust = %+v, want Score=47 AssessedCount=3 TotalLaws=6", zt)
 	}
 
 	expectedByLaw := map[core.ZeroTrustLawID]struct {
@@ -417,7 +417,7 @@ func TestGoldenSetParityScore55AndFull14Ranking(t *testing.T) {
 		score  int
 	}{
 		core.LawZT01: {status: core.ZTPartial, score: 65},
-		core.LawZT02: {status: core.ZTPartial, score: 50},
+		core.LawZT02: {status: core.ZTPartial, score: 25},
 		core.LawZT03: {status: core.ZTNotAssessed, score: 0},
 		core.LawZT04: {status: core.ZTNotAssessed, score: 0},
 		core.LawZT05: {status: core.ZTNotAssessed, score: 0},
@@ -440,8 +440,8 @@ func TestGoldenSetParityScore55AndFull14Ranking(t *testing.T) {
 		}
 	}
 
-	// Combine our 8 findings with the 6 Module-1 N-day expected findings from manifest.json
-	// and verify exact ranks 1..14 and Top-5 push selection!
+	// Combine our 9 findings with the 6 Module-1 N-day expected findings from manifest.json
+	// and verify exact ranks 1..15 and Top-5 push selection!
 	combined := append([]core.Finding{}, ourFindings...)
 	for _, ef := range mf.ExpectedFindings {
 		if ef.Module != "module-1-nday" {
@@ -513,9 +513,9 @@ func TestGoldenSetParityScore55AndFull14Ranking(t *testing.T) {
 	wantTopAssets := []string{
 		"host-02:pkg:jenkins",
 		"host-01:user:deploy_old",
+		"host-02:tcp:8080",
 		"host-02:tcp:6379",
 		"host-01:tcp:22",
-		"host-03:repo:/srv/apps/worker-go/go.mod",
 	}
 	for i, wantAsset := range wantTopAssets {
 		if topPush[i].Asset.ID != wantAsset {
@@ -649,13 +649,13 @@ func TestIntegrationWithLiveFixtureCollectorAndTrapRecommender(t *testing.T) {
 	}
 	remediation.AttachRemediations(reg, findings, facts)
 
-	if len(findings) != 8 {
-		t.Fatalf("expected 8 findings from live FixtureCollector facts, got %d: %+v", len(findings), findings)
+	if len(findings) != 9 {
+		t.Fatalf("expected 9 findings from live FixtureCollector facts, got %d: %+v", len(findings), findings)
 	}
 
 	zt := zerotrust.EvaluateZeroTrust(eval, findings)
-	if zt.Summary() != "55/100 · 3/6" {
-		t.Fatalf("ZeroTrust summary = %q, want 55/100 · 3/6", zt.Summary())
+	if zt.Summary() != "47/100 · 3/6" {
+		t.Fatalf("ZeroTrust summary = %q, want 47/100 · 3/6", zt.Summary())
 	}
 
 	candidates := traps.RecommendTraps(findings, facts)

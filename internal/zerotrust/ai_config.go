@@ -132,8 +132,8 @@ func evaluateAIServiceConfig(eval core.EvalContext) ([]core.Finding, error) {
 	// 2. Listeners with no auth of their own that leave loopback. Internet exposure is zt02.public_management_panel.
 	emitted := make(map[string]bool)
 	for _, s := range sockets {
-		ai, ok := aiServiceForSocket(s)
-		if !ok || (ai.Slug != "mcp-inspector" && ai.Slug != "ollama") {
+		ai := s.svc
+		if ai.Slug != "mcp-inspector" && ai.Slug != "ollama" {
 			continue
 		}
 		bind := strings.Trim(strings.TrimSpace(s.bindAddress), "[]")
@@ -253,10 +253,7 @@ func aiServiceReachability(sockets []socketCandidate, targetID, slug string) cor
 	var best core.Reachability
 	found := false
 	for _, s := range sockets {
-		if s.targetID != targetID {
-			continue
-		}
-		if ai, ok := aiServiceForSocket(s); !ok || ai.Slug != slug {
+		if s.targetID != targetID || s.svc.Slug != slug {
 			continue
 		}
 		if !found || (s.reachability.IsPublic() && !best.IsPublic()) {

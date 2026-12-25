@@ -105,6 +105,7 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 		}
 	}
 	live := parseLiveSections(sections, daysSinceEpoch(now))
+	live.Network.NAT = live.natAddresses(target)
 	live.addLogins(&lastlog)
 	var sudoers []SudoerEntry
 	if raw, ok := sections["sudoers"]; ok {
@@ -377,11 +378,9 @@ func enrichSocketsWithLocalServiceConfigs(files *hostFiles, sockets []SocketEntr
 		}
 	}
 	for i := range sockets {
-		if sockets[i].Process == "redis-server" || sockets[i].Service == "redis" || sockets[i].Port == 6379 {
-			if !sockets[i].HasAuthInfo {
-				sockets[i].HasAuthInfo = true
-				sockets[i].AuthEnabled = hasRequirePass
-			}
+		if sockets[i].Service == "redis" && !sockets[i].HasAuthInfo {
+			sockets[i].HasAuthInfo = true
+			sockets[i].AuthEnabled = hasRequirePass
 		}
 	}
 	return sockets

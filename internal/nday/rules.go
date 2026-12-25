@@ -392,24 +392,13 @@ func primaryVulnLabel(v core.VulnIntel) string {
 	return v.ID
 }
 
-var serviceDisplayNames = map[string]string{
-	"jenkins":        "Jenkins",
-	"nginx":          "Nginx",
-	"redis":          "Redis",
-	"redis-server":   "Redis",
-	"openssh-server": "OpenSSH",
-	"grafana":        "Grafana",
-	"traefik":        "Traefik",
-	"caddy":          "Caddy",
-}
-
 func formatPackageFindingTitle(pkgName, pkgVer, cveLabel string, isReachableKEV bool, sock *SocketMatch) string {
 	if isReachableKEV && sock != nil && sock.Port > 0 {
-		disp := serviceDisplayNames[strings.ToLower(pkgName)]
-		if disp == "" {
-			disp = pkgName
+		name := pkgName
+		if svc, ok := core.ServiceNamed(pkgName); ok {
+			name = svc.Display
 		}
-		return truncateTitle72(fmt.Sprintf("%s %s on %s:%d · %s", disp, pkgVer, sock.BindAddress, sock.Port, cveLabel))
+		return truncateTitle72(fmt.Sprintf("%s %s on %s:%d · %s", name, pkgVer, sock.BindAddress, sock.Port, cveLabel))
 	}
 	return truncateTitle72(fmt.Sprintf("%s %s · %s", pkgName, pkgVer, cveLabel))
 }
@@ -558,8 +547,8 @@ func aiImagePackageFacts(eval core.EvalContext, existing []core.Fact) []core.Fac
 		}
 		seen[key] = true
 		port := 0
-		if hp := core.PublishedHostPorts(strSliceVal(cf.Data["ports"])); len(hp) > 0 {
-			port = hp[0]
+		if published := core.PublishedPorts(strSliceVal(cf.Data["ports"])); len(published) > 0 {
+			port = published[0].Host
 		}
 		f := core.NewFact("nday.container_image", cf.TargetID, collectors.FactHostPackage, "image:"+svc.Package+"@"+ver, map[string]any{
 			"name":           svc.Package,

@@ -527,7 +527,7 @@ func TestIntelDB_IncrementalHTTPSyncWithETag(t *testing.T) {
 	}
 }
 
-func TestCrossModule_All14GoldenFindingsParity(t *testing.T) {
+func TestCrossModule_AllGoldenFindingsParity(t *testing.T) {
 	root := repoRoot(t)
 	manifest := loadGoldenManifest(t)
 	refTime, err := time.Parse(time.RFC3339, manifest.ReferenceTime)
@@ -617,7 +617,7 @@ func TestCrossModule_All14GoldenFindingsParity(t *testing.T) {
 	}
 
 	zt := zerotrust.EvaluateZeroTrust(eval, ranked)
-	if zt.Summary() != "55/100 · 3/6" {
-		t.Errorf("ZeroTrustScore.Summary() = %q, want %q", zt.Summary(), "55/100 · 3/6")
+	if zt.Summary() != "47/100 · 3/6" {
+		t.Errorf("ZeroTrustScore.Summary() = %q, want %q", zt.Summary(), "47/100 · 3/6")
 	}
 }

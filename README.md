@@ -27,7 +27,7 @@
 
 **Read-only checks that put the problems attackers can reach first, with the commands that fix them.** Built for solo developers, site owners, homelab operators, and lean engineering teams without a dedicated security engineer.
 
-KYUU inspects Linux and Windows servers, VPS instances, Docker hosts, Coolify/Dokploy/Portainer stacks, self-hosted AI services, Kubernetes clusters, cloud accounts, identity providers, and Active Directory over **read-only SSH and read-only APIs**. It ranks the N-day vulnerabilities that are actually reachable, finds orphan SSH keys and offboarded users, scores pragmatic Zero Trust across 6 concrete laws, drafts outbound egress allowlists, plants two-tier canary traps, traps automated scanners in an isolated AI tarpit, and seals Ed25519-signed DFIR evidence bundles. With a separate write identity, it blocks exposed AI service ports, out-of-band egress, and addresses that use internal decoys, and disables backdoored Open WebUI tools and LiteLLM keys; every action can be rolled back.
+KYUU inspects Linux and Windows servers, VPS instances, Docker hosts, Coolify/Dokploy/Portainer stacks, 1Panel and BT Panel servers, self-hosted AI services, Kubernetes clusters, cloud accounts, identity providers, and Active Directory over **read-only SSH and read-only APIs**. It ranks the N-day vulnerabilities that are actually reachable, finds orphan SSH keys and offboarded users, scores pragmatic Zero Trust across 6 concrete laws, drafts outbound egress allowlists, plants two-tier canary traps, traps automated scanners in an isolated AI tarpit, and seals Ed25519-signed DFIR evidence bundles. With a separate write identity, it blocks exposed AI service ports, out-of-band egress, and addresses that use internal decoys, and disables backdoored Open WebUI tools and LiteLLM keys; every action can be rolled back.
 
 No Elasticsearch. No Kafka. No Neo4j. No host agent required. One static Go binary + embedded SQLite (`<150 MB` daemon RAM).
 
@@ -124,14 +124,14 @@ docker build -t kyuu:v0.7.1 .
 
 ```text
  KYUU · 3 hosts · 2026-12-08
- Zero trust 55/100 · 3/6  ▓▓▓ ▓▓▓ /// /// /// ▓▓▓
+ Zero trust 47/100 · 3/6  ▓▓▓ ▓▓▓ /// /// /// ▓▓▓
 
  ● CRITICAL  Jenkins 2.441 on 0.0.0.0:8080 · CVE-2024-23897    host-02    cdd284b2
  ● HIGH      Orphan SSH key · deploy_old                       host-01    bcff90f1
+ ● HIGH      Jenkins 8080 open to the internet                 host-02    ee945636
  ● CRITICAL  Redis 6379 open to the internet                   host-02    6c6ffcf2
  ○ MEDIUM    SSH 22 open to the internet · host-01             host-01    5677d96d
- ○ MEDIUM    golang.org/x/net v0.17.0 · CVE-2023-45288         host-03    ced2a411
- +9
+ +10
 
   INTRUSION   Decoy used · host-01
 
@@ -741,7 +741,7 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 <details>
 <summary><strong>Supported infrastructure, cloud, IdP, LLM, and notification integrations</strong></summary>
 
-- **Infrastructure & Cloud (read-only):** Linux (Debian/Ubuntu/Alpine/RHEL), Windows Server 2019+ and Windows 10/11 (OpenSSH, PowerShell 5.1), Docker, Coolify, Dokploy, Portainer, self-hosted AI services (LiteLLM, Open WebUI, vLLM, Ollama, MCP Inspector), K3s / Kubernetes (`PartialObjectMetadataList` for Secrets — values never read), Cloudflare (DNS/WAF exposure), AWS, GCP, Hetzner, DigitalOcean, Vultr.
+- **Infrastructure & Cloud (read-only):** Linux (Debian/Ubuntu/Alpine/RHEL), Windows Server 2019+ and Windows 10/11 (OpenSSH, PowerShell 5.1), Docker, Coolify, Dokploy, Portainer, 1Panel, BT Panel, self-hosted AI services (LiteLLM, Open WebUI, vLLM, Ollama, MCP Inspector), K3s / Kubernetes (`PartialObjectMetadataList` for Secrets — values never read), Cloudflare (DNS/WAF exposure), AWS, GCP, Hetzner, DigitalOcean, Vultr.
 - **Identity & Orgs (read-only):** GitHub Org, GitLab Group, Google Workspace, Microsoft Entra ID, Okta, Active Directory (LDAP).
 - **Write paths (opt-in):** Cloudflare WAF (expiring Managed Challenge through `kyuu approve`, `block` rules from direct blocking), `iptables` on Linux targets through the `kyuu-enforce` identity, and the Open WebUI and LiteLLM admin APIs (`enforcement.ai_apps`).
 - **Notifications & Ticketing:** ntfy, Telegram, Email (SMTP / Resend), Discord, Slack (Webhook + Socket Mode), Generic HMAC Webhook, Microsoft Teams Workflows (Adaptive Cards v1.4), PagerDuty (intrusion-only paging), Linear (auto-sync & auto-close), GitHub Issues, GitLab Issues, Jira Cloud, CrowdSec signal sharing.

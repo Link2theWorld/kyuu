@@ -27,7 +27,7 @@ type packageJSONDoc struct {
 }
 
 // ParsePackageJSON parses npm dependencies from package.json. Development dependencies are skipped, except
-// self-hosted AI services from core.AIServices (MCP Inspector is usually a dev dependency started with npx).
+// self-hosted AI services from core.Services (MCP Inspector is usually a dev dependency started with npx).
 func ParsePackageJSON(manifestPath, content string) []DependencyEntry {
 	var doc packageJSONDoc
 	if err := json.Unmarshal([]byte(content), &doc); err != nil {
@@ -302,6 +302,7 @@ type ContainerRuntimeEntry struct {
 	Settings     []string // NAME=value of settings that hold no secret
 	Flags        []string // option names of the command line, without values
 	UIDKnown     bool     // RunningAsRoot is the user the main process runs as now
+	OwnConfig    bool     // a file or directory of settings is mounted
 }
 
 // YAMLBool preserves the source line of a boolean value for CI annotations.

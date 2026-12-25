@@ -1758,10 +1758,10 @@ func RunDemo(ctx context.Context, g GlobalOptions, opts DemoOptions) (*DemoResul
 		return nil, err
 	}
 
-	// Render Audit Summary (3 hosts, Zero trust 55/100 · 3/6, Top 5 push slice + +9).
+	// Render Audit Summary (3 hosts, Zero trust 47/100 · 3/6, Top 5 push slice + +10).
 	_, _ = fmt.Fprintln(out, renderer.RenderAuditSummary(*report))
 
-	// Render full 14-finding ranked inventory.
+	// Render full 15-finding ranked inventory.
 	_, _ = fmt.Fprintf(out, "\n Findings · %d detected\n", len(report.Findings))
 	printFindings(out, report.Findings)
 

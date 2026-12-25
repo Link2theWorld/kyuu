@@ -19,6 +19,8 @@ var sectionRules = map[string][]string{
 	"packages":     {"nday."},
 	"dependencies": {"nday."},
 	"sudoers":      {"identity.", "cloud."},
+	// Names ports whose container no audit has seen.
+	"container ports": nil,
 }
 
 // missedSince reports whether the host has a part that KYUU could read when it saw f last, that it cannot read

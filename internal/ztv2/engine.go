@@ -152,7 +152,7 @@ func RegisterAll(reg *core.Registry) error {
 //   - ZT-06: Host Docker containers + K3s/Kubernetes runtime least privilege.
 //
 // Backward Compatibility: Given ONLY the v0.1 3-host golden set facts & findings, EvaluateAllLaws yields
-// the exact "55/100 · 3/6" (ZT-01=65, ZT-02=50, ZT-06=50; ZT-03..05 "Not assessed").
+// the exact "47/100 · 3/6" (ZT-01=65, ZT-02=25, ZT-06=50; ZT-03..05 "Not assessed").
 func EvaluateAllLaws(ctx context.Context, eval core.EvalContext, findings []core.Finding) core.ZeroTrustScore {
 	laws := core.DefaultZeroTrustLaws()
 	for i := range laws {
@@ -609,10 +609,10 @@ func classifyCloudflareMgmtHost(hostname, explicitSvc string, port int) (label s
 		}
 	}
 	if ai, ok := core.AIServiceForHostname(hostname); ok {
-		return ai.Display, ai.Critical, true
+		return ai.Display, ai.Severity == core.RiskCritical, true
 	}
 	if ai, ok := core.AIServiceForProcess("", port); ok {
-		return ai.Display, ai.Critical, true
+		return ai.Display, ai.Severity == core.RiskCritical, true
 	}
 	for _, sub := range []string{"ssh.", "bastion.", "portainer.", "coolify.", "dokploy.", "grafana."} {
 		if strings.HasPrefix(hostname, sub) || strings.Contains(comb, strings.TrimSuffix(sub, ".")) {

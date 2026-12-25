@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -190,6 +191,154 @@ func TestOldCollectorOnTheHost(t *testing.T) {
 		if got := core.UnreadParts(facts); err != nil || len(got) != tc.want {
 			t.Errorf("%s: %v %v", name, got, err)
 		}
+	}
+}
+
+// Cloud providers translate the public address of a server to the private one of its first interface, so that a service
+// on the private address is on the internet.
+func TestTranslatedPublicAddress(t *testing.T) {
+	private := "[ip -o addr show]\n1: lo    inet 127.0.0.1/8 scope host lo\n2: eth0    inet 10.0.0.5/24 brd 10.0.0.255 scope global eth0\n3: eth1    inet 10.9.0.5/24 brd 10.9.0.255 scope global eth1\n" +
+		"[ip route show default]\ndefault via 10.0.0.1 dev eth0\n"
+	public := strings.Replace(private, "inet 10.0.0.5/24 brd 10.0.0.255", "inet 203.0.113.10/24 brd 203.0.113.255", 1)
+	for name, tc := range map[string]struct {
+		target  core.TargetConfig
+		network string
+		want    []string // the addresses strangers reach under another one
+	}{
+		"logged in to an address the host does not have": {core.TargetConfig{Host: "203.0.113.10"}, private + "[login]\n10.0.0.5\n", []string{"10.0.0.5"}},
+		"logged in to a name from a public address":      {core.TargetConfig{Host: "vm.example.com"}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 198.51.100.7\n", []string{"10.0.0.5"}},
+		"audited on the server by somebody logged in":    {core.TargetConfig{}, private + "[established]\n10.0.0.5:22 198.51.100.7\n", []string{"10.0.0.5"}},
+		"audited on the server, public address known":    {core.TargetConfig{PublicIP: "203.0.113.10"}, private, []string{"10.0.0.5"}},
+		"two interfaces with a public address each":      {core.TargetConfig{Host: "203.0.113.10"}, private + "[login]\n10.0.0.5\n[established]\n10.9.0.5:5432 198.51.100.8\n", []string{"10.0.0.5", "10.9.0.5"}},
+
+		"logged in from the private network":                {core.TargetConfig{Host: "10.0.0.5"}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 10.0.0.9\n", nil},
+		"audited on the server, nothing known":              {core.TargetConfig{}, private, nil},
+		"the host connects to others itself":                {core.TargetConfig{}, private + "[established]\n10.0.0.5:40022 198.51.100.7\n", nil},
+		"only the port for the login is forwarded":          {core.TargetConfig{Host: "203.0.113.10", SSHPort: 20122}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 198.51.100.7\n", nil},
+		"the interface has the public address":              {core.TargetConfig{Host: "203.0.113.10", PublicIP: "203.0.113.10"}, public + "[login]\n203.0.113.10\n[established]\n203.0.113.10:22 198.51.100.7\n", nil},
+		"through a tunnel to a host with a private address": {core.TargetConfig{Host: "100.64.0.5"}, private + "[login]\n100.64.0.5\n[established]\n100.64.0.5:22 100.64.0.9\n", nil},
+	} {
+		tc.target.ID = "h"
+		raw := `===KYUU_META===
+host=h
+collector=2
+===KYUU_SECTION:listening_sockets===
+Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+tcp   LISTEN 0      511          0.0.0.0:22        0.0.0.0:*     users:(("sshd",pid=10,fd=3))
+tcp   LISTEN 0      511         10.0.0.5:6379      0.0.0.0:*     users:(("redis-server",pid=70,fd=6))
+tcp   LISTEN 0      511         10.9.0.5:5432      0.0.0.0:*     users:(("postgres",pid=71,fd=6))
+===KYUU_SECTION:network===
+` + tc.network + "===KYUU_END===\n"
+		facts, err := collectors.ParseCollectorOutput("ssh", tc.target, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range factsOf(facts, collectors.FactHostSocket) {
+			bind := s["bind_address"].(string)
+			want := slices.Contains(tc.want, bind)
+			if got := s["behind_nat"] == true; got != want {
+				t.Errorf("%s: %s:%v behind_nat = %v, want %v", name, bind, s["port"], got, want)
+			}
+			if got := core.SocketAddress(s); want && got != "0.0.0.0" || !want && got != bind {
+				t.Errorf("%s: strangers find %s:%v at %s", name, bind, s["port"], got)
+			}
+		}
+	}
+}
+
+// The script prints values only of the variables it knows, so it has to know those whose value the services depend on.
+func TestScriptPrintsSettingsOfServices(t *testing.T) {
+	script, err := os.ReadFile(filepath.Join(repoRoot(t), "scripts", "kyuu-readonly-collect.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, list, ok := strings.Cut(string(script), `split("ENABLE_SIGNUP `)
+	if !ok {
+		t.Fatal("the list of variables is not in the script")
+	}
+	list, _, _ = strings.Cut(list, `"`)
+	printed := append(strings.Fields(list), "NEO4J_AUTH")
+	for _, s := range core.Services {
+		for _, setting := range slices.Concat(s.LoginSettings, s.OpenSettings) {
+			name, _, valued := strings.Cut(setting, "=")
+			if valued && !strings.HasPrefix(name, "-") && !slices.Contains(printed, name) {
+				t.Errorf("%s: the script does not print the value of %s", s.Slug, name)
+			}
+		}
+	}
+}
+
+// Every member of a swarm answers on the published ports of all its services. Older versions of Docker hold the ports
+// themselves, newer ones through docker-proxy, and no container shows them.
+func TestPortsOfASwarm(t *testing.T) {
+	for _, process := range []string{"dockerd", "docker-proxy"} {
+		facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "web-01"}, `===KYUU_META===
+host=web-01
+collector=2
+===KYUU_SECTION:listening_sockets===
+Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+tcp   LISTEN 0      4096               *:2377            *:*     users:(("dockerd",pid=65,fd=25))
+tcp   LISTEN 0      4096               *:7946            *:*     users:(("dockerd",pid=65,fd=30))
+tcp   LISTEN 0      4096               *:8080            *:*     users:(("`+process+`",pid=65,fd=42))
+tcp   LISTEN 0      4096               *:3307            *:*     users:(("`+process+`",pid=65,fd=43))
+tcp   LISTEN 0      4096               *:9200            *:*     users:(("`+process+`",pid=65,fd=44))
+===KYUU_SECTION:containers===
+engine=docker running=1
+swarm shop example/shop:1 *:8080->3000/tcp, *:8443-8444->443-444/tcp
+
+swarm db mysql:8 *:3307->3306/tcp
+{"Engine":"docker","Id":"bb2ee64d80a1","Name":"/shop.1.kvvxd31hqx41d9v7kq0fbfp1v","Config":{"Image":"example/shop:1@sha256:25a0"},"HostConfig":{"NetworkMode":"default"},"Mounts":[],"NetworkSettings":{"Ports":{"3000/tcp":null}}}
+===KYUU_END===
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[any]string{}
+		for _, s := range factsOf(facts, collectors.FactHostSocket) {
+			got[s["port"]] = fmt.Sprint(s["process"], " ", s["service"], " ", s["service_guess"], " ", s["container"], " ", s["container_port"], " ", s["published"])
+		}
+		want := map[any]string{
+			2377: "dockerd docker-api <nil> <nil> <nil> <nil>",
+			7946: "dockerd docker-api <nil> <nil> <nil> <nil>",
+			8080: "docker-proxy  <nil> shop.1.kvvxd31hqx41d9v7kq0fbfp1v 3000 true",
+			8443: "  <nil> shop.1.kvvxd31hqx41d9v7kq0fbfp1v 443 true", // Docker without docker-proxy forwards in the kernel
+			8444: "  <nil> shop.1.kvvxd31hqx41d9v7kq0fbfp1v 444 true",
+			3307: "docker-proxy mysql <nil> db 3306 true",
+			9200: "docker-proxy elasticsearch true <nil> <nil> true",
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s:\n got %v\nwant %v", process, got, want)
+		}
+	}
+}
+
+// A port that a container engine holds for a container nobody could list is named. Podman shows the containers of a user
+// to that user alone.
+func TestPortsOfUnseenContainers(t *testing.T) {
+	facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "web-01"}, `===KYUU_META===
+host=web-01
+collector=2
+===KYUU_SECTION:listening_sockets===
+Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+tcp   LISTEN 0      4096               *:8080            *:*     users:(("rootlessport",pid=65,fd=42))
+tcp   LISTEN 0      4096         0.0.0.0:3000      0.0.0.0:*     users:(("docker-proxy",pid=66,fd=4))
+tcp   LISTEN 0      4096            [::]:3000         [::]:*     users:(("docker-proxy",pid=67,fd=4))
+udp   UNCONN 0      0            0.0.0.0:5353      0.0.0.0:*     users:(("pasta.avx2",pid=68,fd=4))
+tcp   LISTEN 0      4096       127.0.0.1:5000      0.0.0.0:*     users:(("docker-proxy",pid=69,fd=4))
+tcp   LISTEN 0      4096         0.0.0.0:9000      0.0.0.0:*     users:(("docker-proxy",pid=70,fd=4))
+tcp   LISTEN 0      4096         0.0.0.0:2049      0.0.0.0:*
+===KYUU_SECTION:containers===
+engine=docker running=1
+{"Engine":"docker","Id":"bb2ee64d80a1","Name":"/files","Config":{"Image":"minio/minio"},"HostConfig":{"NetworkMode":"bridge"},"Mounts":[],"NetworkSettings":{"Ports":{"9000/tcp":[{"HostIp":"0.0.0.0","HostPort":"9000"}]}}}
+engine=podman running=0
+===KYUU_END===
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []core.UnreadPart{{TargetID: "web-01", Part: "container ports: the containers behind them are not visible (8080/tcp, 3000/tcp, 5353/udp)"}}
+	if got := core.UnreadParts(facts); !reflect.DeepEqual(got, want) {
+		t.Errorf("unread %q, want %q", got, want)
 	}
 }
 

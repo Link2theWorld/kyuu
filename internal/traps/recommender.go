@@ -173,7 +173,7 @@ func indexFacts(facts []core.Fact, findings []core.Finding) factIndex {
 			}
 		case "host.socket":
 			port := intVal(fact.Data["port"])
-			bind := stringVal(fact.Data["bind_address"])
+			bind := core.SocketAddress(fact.Data)
 			tunnel := stringVal(fact.Data["tunnel"])
 			isPublicBind := (bind == "0.0.0.0" || bind == "::" || bind == "*") && tunnel == ""
 			if port == 22 && isPublicBind {

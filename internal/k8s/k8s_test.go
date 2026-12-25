@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -264,6 +265,41 @@ users:
 	for ruleID, want := range wantCounts {
 		if got := len(byRule[ruleID]); got != want {
 			t.Errorf("rule %s findings = %d, want %d: %+v", ruleID, got, want, byRule[ruleID])
+		}
+	}
+}
+
+// A service of a cluster is known by its port, or by its name where that says what it is.
+func TestExposedServiceByName(t *testing.T) {
+	reg := core.NewRegistry()
+	if err := k8s.RegisterAll(reg); err != nil {
+		t.Fatal(err)
+	}
+	rule := reg.Rules()[slices.IndexFunc(reg.Rules(), func(r core.Rule) bool { return r.ID() == k8s.RuleK8sExposedMgmtService })]
+	for name, tc := range map[string]struct {
+		port int
+		want string
+	}{
+		"cache":        {6379, "K8s LoadBalancer exposes Redis (6379) · shop/cache"},
+		"prod-mongo":   {443, "K8s LoadBalancer exposes MongoDB · shop/prod-mongo"},
+		"jenkins":      {80, "K8s LoadBalancer exposes Jenkins · shop/jenkins"},
+		"frontend":     {443, ""},
+		"nginx-docker": {80, ""},
+		"lms":          {443, ""},
+	} {
+		fact := core.NewFact("k8s", "cluster", k8s.FactKindK8sService, name, map[string]any{
+			"cluster": "one", "namespace": "shop", "name": name, "service_type": "LoadBalancer", "ports": []int{tc.port},
+		})
+		found, err := rule.Evaluate(context.Background(), core.NewEvalContext([]core.Fact{fact}, nil, time.Now()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		for _, f := range found {
+			got += f.Title
+		}
+		if got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
 	}
 }

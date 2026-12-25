@@ -16,7 +16,7 @@ import (
 // classifyAIServicePort identifies a self-hosted AI service at L0 from data L0 already collects: the open port and
 // the headers of its existing HEAD request. It sends nothing new. Only ports unique to one service
 // (Ollama 11434, MCP Inspector 6274/6277) or an explicit LiteLLM response header identify a service.
-func classifyAIServicePort(port int, hdr http.Header) (core.AIService, bool) {
+func classifyAIServicePort(port int, hdr http.Header) (core.Service, bool) {
 	if hdr != nil && strings.TrimSpace(hdr.Get("X-Litellm-Version")) != "" {
 		return core.AIServiceBySlug("litellm")
 	}
@@ -36,7 +36,7 @@ func normalizeAIVersion(raw string) string {
 }
 
 // aiVersionFromHeader returns the version svc reports in the headers of the existing HEAD response.
-func aiVersionFromHeader(svc core.AIService, hdr http.Header) string {
+func aiVersionFromHeader(svc core.Service, hdr http.Header) string {
 	if hdr == nil || svc.Slug != "litellm" {
 		return ""
 	}
@@ -67,7 +67,7 @@ const maxAIVersionBody = 64 << 10
 // probeAIVersion sends the opt-in version requests for one open HTTP port. A port already attributed to a service
 // is asked only that service's endpoint; an unattributed port is asked only endpoints that identify their service,
 // and only on that service's default ports. It returns the service and version, or nil when nothing matched.
-func probeAIVersion(ctx context.Context, doer HTTPDoer, origin string, port int, known *core.AIService, timeout time.Duration) (*core.AIService, string) {
+func probeAIVersion(ctx context.Context, doer HTTPDoer, origin string, port int, known *core.Service, timeout time.Duration) (*core.Service, string) {
 	for _, ep := range aiVersionEndpoints {
 		svc, ok := core.AIServiceBySlug(ep.slug)
 		if !ok {

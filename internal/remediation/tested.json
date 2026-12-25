@@ -28,5 +28,28 @@
       "Debian 12",
       "Rocky Linux 9"
     ]
+  },
+  "ZT-02/close-port": {
+    "firewalld": [
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "nft": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "ufw": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12"
+    ]
   }
 }
