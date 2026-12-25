@@ -27,6 +27,7 @@ const webBox = "ed0f46e942521230da5e911ef944e78660b9f64d36b7f8d23427d2591a188371
 type webHost struct {
 	name, uid, exe, args string
 	group                string // of processes, "" for one of the host itself
+	mounted              string // file or directory of the container that comes from the host
 	files, links         map[string]string
 	theirs               map[string]string // "mode|account" of what root does not have for itself
 	before               string            // commands that run before the section
@@ -49,6 +50,10 @@ func (h webHost) section(t *testing.T) string {
 	base := ""
 	if inside {
 		base, links["/proc/500/ns/pid"] = "/proc/500/root", "pid:[2]"
+		files["/proc/500/mountinfo"] = "20 10 0:95 / / rw,relatime - overlay overlay rw\n21 20 8:1 /srv /www rw,relatime - ext4 /dev/sda1 rw\n"
+		if h.mounted != "" {
+			files["/proc/500/mountinfo"] += "22 20 0:95 /opt" + h.mounted + " " + h.mounted + " rw,relatime - ext4 /dev/sda1 rw\n"
+		}
 	}
 	for file, text := range h.files {
 		files[base+file] = text
@@ -110,7 +115,7 @@ collector=3
 init=systemd
 ===KYUU_SECTION:containers===
 engine=docker running=1
-{"Engine":"docker","Id":"` + webBox + `","Name":"/web","Config":{"User":"","Image":"nginx:1"},"HostConfig":{"Privileged":false,"NetworkMode":"host"},"Mounts":[{"Type":"bind","Source":"/srv","Destination":"/www","RW":true},{"Type":"bind","Source":"/opt/web","Destination":"/etc/nginx","RW":true}],"NetworkSettings":{"Ports":{}}}
+{"Engine":"docker","Id":"` + webBox + `","Name":"/web","Config":{"User":"","Image":"nginx:1"},"HostConfig":{"Privileged":false,"NetworkMode":"host"},"Mounts":[{"Type":"bind","Source":"/srv","Destination":"/www","RW":true},{"Type":"bind","Source":"/opt/web","Destination":"/etc/nginx","RW":true},{"Type":"bind","Source":"/opt/caddy","Destination":"/etc/caddy","RW":true}],"NetworkSettings":{"Ports":{}}}
 ===KYUU_SECTION:app_files===
 dir|/srv|0755|0|0|64|1
 dir|/srv/shop|0755|1000|1000|64|1
@@ -190,6 +195,42 @@ func TestWhoseWebServerRootRuns(t *testing.T) {
 			}
 			if got != c.want || found != (c.want != "") || (len(plan.Commands) > 0) != (plan.Variant != "") {
 				t.Errorf("plan %q, want %q\n%s\n%s", got, c.want, section, strings.Join(plan.Commands, "\n"))
+			}
+		})
+	}
+}
+
+// The program of the official image of Caddy belongs to 1001, which is no account in there.
+func TestProgramOfAnImage(t *testing.T) {
+	caddy := webHost{name: "caddy", uid: "0", exe: "/usr/bin/caddy", args: "run --config /etc/caddy/Caddyfile", group: "/docker/" + webBox,
+		files: map[string]string{"/usr/bin/caddy": "", "/etc/passwd": "root:x:0:0:root:/root:/bin/sh\nweb:x:33:33::/srv:/bin/sh\n",
+			"/etc/caddy/Caddyfile": "http://shop.example.com {\n\troot * /www/shop\n\tfile_server\n}\n"},
+		theirs: map[string]string{"/usr/bin/caddy": "755|1001"}}
+	const other = "mkdir -p ROOT/proc/600/ns; printf 'Uid:\\t1001\\t1001\\t1001\\t1001\\n' > ROOT/proc/600/status; ln -s 'pid:[%d]' ROOT/proc/600/ns/pid"
+	for name, c := range map[string]struct {
+		change func(h *webHost)
+		want   string
+	}{
+		"as it is":              {func(h *webHost) { h.before = fmt.Sprintf(other, 3) }, "caddy_container"},
+		"of an account":         {func(h *webHost) { h.theirs = map[string]string{"/usr/bin/caddy": "755|33"} }, "site_by_hand"},
+		"others can write":      {func(h *webHost) { h.theirs = map[string]string{"/usr/bin/caddy": "775|1001"} }, "site_by_hand"},
+		"in their directory":    {func(h *webHost) { h.theirs = map[string]string{"/usr/bin": "755|1001", "/usr/bin/caddy": "755|1001"} }, "site_by_hand"},
+		"from the host":         {func(h *webHost) { h.mounted = "/usr/bin/caddy" }, "site_by_hand"},
+		"directory of the host": {func(h *webHost) { h.mounted = "/usr" }, "site_by_hand"},
+		"run by that number":    {func(h *webHost) { h.uid = "1001" }, "site_by_hand"},
+		"beside that number":    {func(h *webHost) { h.before = fmt.Sprintf(other, 2) }, "site_by_hand"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := caddy
+			c.change(&h)
+			section := h.section(t)
+			plan, _ := webPlan(t, section)
+			got := plan.Variant
+			for _, n := range plan.Before {
+				got += n.Code
+			}
+			if got != c.want {
+				t.Errorf("plan %q, want %q\n%s", got, c.want, section)
 			}
 		})
 	}

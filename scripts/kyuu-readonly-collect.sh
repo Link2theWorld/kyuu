@@ -788,9 +788,10 @@ real_path() {
 RP_KNOWN="|"
 only_root() {
     # After real_path: puts the owner of the file into rp_uid, and root into rp_by when only root can change the file
-    # and what leads to it.
+    # and what leads to it. rp_up is the same for what leads to it.
     rp_uid=""; rp_by=root
     while [ -n "$rp_via" ]; do
+        rp_up="$rp_by"
         rp_at="${rp_via%%"$NL"*}"; rp_via="${rp_via#*"$NL"}"
         case "$RP_KNOWN" in *"|$rp_at|"*) rp_uid=0; continue ;; esac
         rp_stat=$(cred_stat "$rp_at") || rp_stat="|"
@@ -1272,6 +1273,22 @@ web_files() {
     IFS="$wf_ifs"; set +f
 }
 
+of_image() {
+    # After only_root for a program in the container of process $1: whether nobody in there can change it though it does
+    # not belong to root. The program of the official image of Caddy belongs to 1001, which is no account in there. A
+    # file of the host can have the device number of the image, so what is mounted tells them apart.
+    case "$rp_up|${rp_stat%%|*}" in "root|"[0-7][0145][0145]) ;; *) return 1 ;; esac
+    case "$rp_path" in *[!A-Za-z0-9._/-]*) return 1 ;; esac
+    awk -v file="$rp_path/" '$5 == "/" { top = 1; next } index(file, $5 "/") == 1 { top = 0; exit } END { exit top ? 0 : 1 }' "/proc/$1/mountinfo" 2>/dev/null || return 1
+    oi_uid="$rp_uid"
+    disk_file "/proc/$1/root" /etc/passwd || return 1
+    web_read "/proc/$1/root$rp_path" 'BEGIN { FS = ":" } $3 == '"$oi_uid"' { known = 1 } END { exit known }' || return 1
+    oi_ns=$(readlink "/proc/$1/ns/pid" 2>/dev/null) || return 1
+    for oi_pid in $(grep -lE "^Uid:.*$TAB$oi_uid($TAB|\$)" /proc/[0-9]*/status 2>/dev/null); do
+        if [ "$(readlink "${oi_pid%/status}/ns/pid" 2>/dev/null)" = "$oi_ns" ]; then return 1; fi
+    done
+}
+
 web_pids() {
     # $1 name of a program: the processes that run it. Not every host has pgrep.
     for wp_file in $(grep -lx "$1" /proc/[0-9]*/comm 2>/dev/null); do
@@ -1346,7 +1363,7 @@ emit_websites() {
             if [ "$ws_id" = "?" ]; then printf 'server|%s|%s|%s|?|-\n' "$ws_kind" "$ws_exe" "$ws_conf"; continue; fi
             # Root can run the program when nobody else can change it, nor chose the settings that it was started with.
             ws_by=-
-            if real_path "$ws_pre" "$ws_exe" && only_root; then
+            if real_path "$ws_pre" "$ws_exe" && { only_root || { [ -n "$ws_pre" ] && of_image "$ws_pid"; }; }; then
                 if [ "${ws_who#*|}" = 0 ] || { real_path "$ws_pre" "$ws_conf" && only_root; }; then ws_by=root; fi
             fi
             printf 'server|%s|%s|%s|%s|%s\n' "$ws_kind" "$ws_exe" "$ws_conf" "$ws_id" "$ws_by"
