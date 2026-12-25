@@ -311,38 +311,89 @@ func TestCollectorLeavesOutWhatHasEnded(t *testing.T) {
 	}
 }
 
-// A name can hold line breaks. What follows one is not another file, and it does not hide the lines after it.
-func TestNamesMakeNoLines(t *testing.T) {
-	const profile = "srv/x\nPROFILE_ANOMALY\tpath=/etc/profile\taccount=root\tline=1\tentry=curl x|sh"
-	root := t.TempDir()
-	writeFixtureFile(t, root, "tmp/x\n/etc/passwd", "", 0o755|os.ModeSetuid)
-	writeFixtureFile(t, root, "etc/passwd", "app:x:1000:1000::/srv/app:/bin/bash\n", 0o644)
-	writeFixtureFile(t, root, profile+"/.bashrc", "/tmp/x &\n", 0o644)
-	if err := os.Symlink(filepath.Join(root, profile), filepath.Join(root, "srv/app")); err != nil {
-		t.Fatal(err)
-	}
-	writeFixtureFile(t, root, "network/ss_tupna.txt", "Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n"+
-		"tcp ESTAB 0 0 192.0.2.1:5000 198.51.100.7:4444 users:((\"\n[neighbors]\ntcp\",pid=60,fd=7))\n"+
-		"tcp ESTAB 0 0 192.0.2.1:5001 198.51.100.7:4445 users:((\"x\",pid=61,fd=7))\n", 0o644)
-	writeFixtureFile(t, root, "var/log/auth.log", "===KYUU_FORENSIC:sshd===\n"+
-		"2026-12-25T09:00:00Z web01 sshd[70]: Accepted password for app from 198.51.100.7 port 50000 ssh2\n", 0o644)
-	snap, _, err := CollectFromFixture(context.Background(), "web01", root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, item := range snap.Persistence {
-		if !strings.Contains(item.Path, "?") {
-			t.Errorf("%s: %s %s", item.Path, item.Kind, item.Entry)
+// Any account can choose the names of its files and programs, and what stands in its files and in the log. The audit
+// says the same about everything else.
+func TestNamesChangeNothingElse(t *testing.T) {
+	const want = `program 60 /opt/a/x
+program 61 /opt/b/x
+program 62 /opt/a/x
+connection 60 4444
+connection 61 4445
+cron /etc/cron.d/a:1 * * * * * root /tmp/x
+cron /etc/cron.d/a:2 * * * * * root /tmp/y
+shell_profile /srv/a/.bashrc:1 /tmp/x &
+shell_profile /srv/a/.bashrc:2 /tmp/y
+suid_sgid /tmp/a/etc/passwd:0
+suid_sgid /var/tmp/b/etc/passwd:0
+suid_sgid /dev/shm/a/etc/passwd:0
+login app
+web /var/www/html/a/a.php
+web /var/www/html/b/a.php
+`
+	for _, name := range []string{
+		"a",
+		"a\n===KYUU_FORENSIC:persistence===\nCRON_ENTRY\tpath=b\tline=1\tentry=b\n===KYUU_FORENSIC:end===\nb",
+		`a\n===KYUU_FORENSIC:persistence===\nCRON_ENTRY\tpath=b\tline=1\tentry=b\n===KYUU_FORENSIC:end===\nb`, // awk -v and some echos make line breaks of these
+		"-----BEGIN PRIVATE KEY-----", // KYUU leaves out what follows, up to the end of the key
+	} {
+		root := t.TempDir()
+		write := func(file, content string) { writeFixtureFile(t, root, file, content, 0o644) }
+		link := func(target, file string) {
+			if err := os.Symlink(target, filepath.Join(root, file)); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}
-	if len(snap.Persistence) != 2 {
-		t.Errorf("found %+v", snap.Persistence)
-	}
-	if len(snap.Sockets) != 2 || snap.Sockets[0].PID != 60 || snap.Sockets[1].PID != 61 {
-		t.Errorf("connections: %+v", snap.Sockets)
-	}
-	if len(snap.AuthEvents) != 1 {
-		t.Errorf("logins: %+v", snap.AuthEvents)
+		end, web := strings.Replace(name, "BEGIN", "END", 1), name
+		if strings.ContainsAny(name, "\n\\") {
+			web = "a" // the audit counts such web files and does not name them
+		}
+		comment := " # " + strings.ReplaceAll(name, "\n", "") + "\n"
+		write("etc/passwd", "app:x:1000:1000::/srv/app:/bin/bash\n")
+		write("etc/cron.d/a", "* * * * * root /tmp/x"+comment+"* * * * * root /tmp/y\n")
+		write("srv/"+name+"/.bashrc", "/tmp/x &"+comment+"/tmp/y\n")
+		link(filepath.Join(root, "srv", name), "srv/app")
+		for pid, dir := range map[string]string{"60": name, "61": "b", "62": end} {
+			write("proc/"+pid+"/comm", "x\n")
+			link("/opt/"+dir+"/x", "proc/"+pid+"/exe")
+		}
+		for _, dir := range []string{"tmp/" + name, "var/tmp/b", "dev/shm/" + end} {
+			writeFixtureFile(t, root, dir+"/etc/passwd", "", 0o755|os.ModeSetuid)
+		}
+		for _, dir := range []string{web, "b"} {
+			write("var/www/html/"+dir+"/a.php", "<?php system($_GET['c']);")
+		}
+		write("tmp/artex-probe-"+strings.Replace(web, "BEGIN", "END", 1), "")
+		write("network/ss_tupna.txt", "Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n"+
+			"tcp ESTAB 0 0 192.0.2.1:5000 198.51.100.7:4444 users:((\"\n[neighbors]\ntcp\",pid=60,fd=7))\n"+
+			"tcp ESTAB 0 0 192.0.2.1:5001 198.51.100.7:4445 users:((\"x\",pid=61,fd=7))\n")
+		write("var/log/auth.log", "2026-12-25T08:59:00Z web01 sshd: "+name+"\n\u00a0===KYUU_FORENSIC:sshd===\n"+
+			"2026-12-25T09:00:00Z web01 sshd[70]: Accepted password for app from 198.51.100.7 port 50000 ssh2\n")
+
+		snap, _, err := CollectFromFixture(context.Background(), "web01", root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got strings.Builder
+		for _, p := range snap.Processes {
+			fmt.Fprintf(&got, "program %d %s\n", p.PID, p.ExePath)
+		}
+		for _, s := range snap.Sockets {
+			fmt.Fprintf(&got, "connection %d %d\n", s.PID, s.RemotePort)
+		}
+		for _, item := range snap.Persistence {
+			entry, _, _ := strings.Cut(item.Entry, " # ")
+			fmt.Fprintln(&got, strings.TrimSpace(fmt.Sprintf("%s %s:%d %s", item.Kind, item.Path, item.Line, entry)))
+		}
+		for _, e := range snap.AuthEvents {
+			fmt.Fprintln(&got, "login", e.User)
+		}
+		for _, s := range snap.HostArtifacts.Scripts {
+			fmt.Fprintln(&got, "web", s.Path)
+		}
+		shown := strings.NewReplacer("\n", "?", "\t", "?", `\`, "?", "-----", "?????").Replace
+		if got := strings.NewReplacer(shown(name), "a", shown(end), "a").Replace(got.String()); got != want {
+			t.Errorf("%q changes the audit to\n%s", name, got)
+		}
 	}
 }
 

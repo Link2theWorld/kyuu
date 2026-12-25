@@ -73,13 +73,14 @@ sha256_file() {
         echo "unavailable"
         return 0
     fi
+    # Without the name of the file: a backslash in it puts one before the digest.
     out_h=""
     if command -v sha256sum >/dev/null 2>&1; then
-        out_h=$(sha256sum "$target_f" 2>/dev/null | awk '{print $1}' || true)
+        out_h=$(sha256sum 2>/dev/null < "$target_f" | awk '{print $1}' || true)
     elif command -v shasum >/dev/null 2>&1; then
-        out_h=$(shasum -a 256 "$target_f" 2>/dev/null | awk '{print $1}' || true)
+        out_h=$(shasum -a 256 2>/dev/null < "$target_f" | awk '{print $1}' || true)
     elif command -v openssl >/dev/null 2>&1; then
-        out_h=$(openssl dgst -sha256 "$target_f" 2>/dev/null | awk '{print $NF}' || true)
+        out_h=$(openssl dgst -sha256 2>/dev/null < "$target_f" | awk '{print $NF}' || true)
     fi
     if [ -n "$out_h" ]; then
         echo "$out_h"
@@ -96,18 +97,26 @@ sanitize_forensic_stream() {
     BEGIN { in_pem = 0 }
     {
         line = $0
-        if (in_pem) {
-            if (line ~ /-----END [A-Z0-9 ]*PRIVATE KEY-----/) {
-                in_pem = 0
+        # 0. Redact private keys: a whole one on one line, or else its header, each long run of its letters and
+        #    digits, and the short line after the long ones. Everything else stays: with a header in a crontab or in
+        #    the log, anybody could hide a command, or what others did later.
+        gsub(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[A-Za-z0-9+\/=\\[:space:]]*-----END [A-Z0-9 ]*PRIVATE KEY-----/, "[REDACTED_PRIVATE_KEY_BY_COLLECTOR]", line)
+        begins = gsub(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/, "[REDACTED_PRIVATE_KEY_BY_COLLECTOR]", line)
+        if (begins || in_pem) {
+            tail = in_pem == 2 && line ~ /^[0-9]*[[:space:]]*[A-Za-z0-9+\/=]+$/ # the number is that of the line
+            in_pem = begins || line ~ /^[0-9[:space:]]*$/ || line ~ /(Proc-Type|DEK-Info): /
+            out = ""
+            rest = line
+            while (match(rest, /[A-Za-z0-9+\/=]+/)) {
+                run = substr(rest, RSTART, RLENGTH)
+                if (RLENGTH >= 40) {
+                    in_pem = 2
+                    run = "[REDACTED_PRIVATE_KEY_BY_COLLECTOR]"
+                }
+                out = out substr(rest, 1, RSTART - 1) run
+                rest = substr(rest, RSTART + RLENGTH)
             }
-            next
-        }
-        if (line ~ /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/) {
-            if (line !~ /-----END [A-Z0-9 ]*PRIVATE KEY-----/) {
-                in_pem = 1
-            }
-            print "[REDACTED_PRIVATE_KEY_BY_COLLECTOR]"
-            next
+            line = tail ? "[REDACTED_PRIVATE_KEY_BY_COLLECTOR]" : out rest
         }
 
         # 1. Redact credentials embedded in URLs (scheme://user:pass@host)
@@ -210,16 +219,23 @@ sanitize_forensic_stream() {
 }
 
 # Any account can choose the names of files and programs, and what it writes to a log. A line break in them would begin
-# another line of this stream, such as one about a file of the system. one_line makes one line of each path that find
-# prints with -print0, and quoted marks the lines of a log that look like a header of this stream.
+# another line of this stream, such as one about a file of the system. shown puts a question mark, which stands for any
+# letter in a shell, in place of
+#   - each control character,
+#   - each backslash, since awk -v and some echos turn "\n" into a line break,
+#   - five dashes, since what stands between the two ends of a private key is left out later.
+# one_line makes one line of each path that find prints with -print0, and quoted marks the lines of a log that look
+# like a header of this stream.
+shown() { tr '[:cntrl:]\\' '?' | sed 's/-----/?????/g'; }
+clean() { printf '%s' "$1" | shown | cut -c 1-512; }
 one_line() { tr '\n\000' '\001\n'; }
-quoted() { sed 's/^[[:space:]]*[=[]/?&/'; }
+quoted() { sed 's/^[^[:alnum:]]*[=[]/?&/'; }
 
 # real_path FILE prints the path without links in the directory. A fix changes no file behind one, and /home can be one.
 real_path() {
     rp_dir=$(cd -P "${1%/*}" && pwd -P)
     [ -z "$ROOT_PREFIX" ] || rp_dir=${rp_dir#"$(cd -P "$ROOT_PREFIX" && pwd -P)"}
-    printf '%s/%s' "${rp_dir%/}" "${1##*/}" | tr '[:cntrl:]' '?'
+    printf '%s/%s' "${rp_dir%/}" "${1##*/}" | shown
 }
 
 strip_prefix_path() {
@@ -350,11 +366,8 @@ fi
 # ---------------------------------------------------------------------------
 echo "===KYUU_FORENSIC:meta==="
 echo "collector_version=${COLLECTOR_VERSION}"
-echo "hostname=${HOST_NAME:-unknown}"
-echo "boot_id=${BOOT_ID:-unavailable}"
-echo "uname=${UNAME_STR:-unknown}"
-echo "os_id=${OS_ID:-unknown}"
-echo "os_version=${OS_VERSION:-unknown}"
+printf 'hostname=%s\nboot_id=%s\nuname=%s\nos_id=%s\nos_version=%s\n' \
+    "${HOST_NAME:-unknown}" "${BOOT_ID:-unavailable}" "${UNAME_STR:-unknown}" "${OS_ID:-unknown}" "${OS_VERSION:-unknown}"
 # The commands of a fix depend on these.
 if [ -z "$ROOT_PREFIX" ]; then
     if [ -d /run/systemd/system ]; then echo "init=systemd"; elif [ -d /run/openrc ]; then echo "init=openrc"; fi
@@ -376,7 +389,7 @@ lookup_user_by_uid() {
     if [ -r "${ETC_DIR}/passwd" ]; then
         u_found=$(awk -F: -v u="$q_uid" '$3 == u { print $1; exit }' "${ETC_DIR}/passwd")
         if [ -n "$u_found" ]; then
-            echo "$u_found"
+            clean "$u_found"
             return 0
         fi
     fi
@@ -431,7 +444,7 @@ collect_procfs_processes() {
         user=$(lookup_user_by_uid "${uid:-0}")
         comm="unknown"
         if [ -r "${pdir}/comm" ]; then
-            comm=$(head -n 1 "${pdir}/comm" | tr -d '\r\n\t')
+            comm=$(clean "$(head -n 1 "${pdir}/comm")")
         fi
         lstart="unknown"
         if [ -r "${pdir}/lstart" ]; then
@@ -454,9 +467,6 @@ collect_procfs_processes() {
         elif [ -r "${pdir}/exe_target" ]; then
             exe_raw=$(head -n 1 "${pdir}/exe_target" | tr -d '\r\n')
         fi
-        # Whoever starts a program chooses its path. A tab in it would begin another field, such as the number of a
-        # process that belongs to somebody else.
-        exe_raw=$(printf '%s' "$exe_raw" | tr '[:cntrl:]' '?')
         exe_norm=$(strip_prefix_path "${exe_raw:-unknown}")
         flags=$(classify_exe_flags "$exe_norm")
         # An update puts another file at the path of the running one. A program in a container has its files below root.
@@ -469,9 +479,11 @@ collect_procfs_processes() {
         if [ "$flags" != "none" ]; then
             exe_hash=$(hash_suspicious_exe "${pdir}/exe" "$exe_norm")
         fi
+        # Whoever starts a program chooses its path. A tab in it would begin another field, such as the number of a
+        # process that belongs to somebody else.
         printf 'PROC\tpid=%s\tppid=%s\tuid=%s\tuser=%s\tstart=%s\tticks=%s\tetime=%s\tcomm=%s\texe=%s\tflags=%s\tsha256=%s\targs=%s\n' \
             "$pid" "${ppid:-0}" "${uid:-0}" "${user:-0}" "${lstart:-unknown}" "$ticks" "${etime:-00:00}" \
-            "${comm:-unknown}" "${exe_norm:-unknown}" "$flags" "$exe_hash" "$args"
+            "${comm:-unknown}" "$(clean "${exe_norm:-unknown}")" "$flags" "$exe_hash" "$args"
     done
     return 0
 }
@@ -601,7 +613,7 @@ echo "[cron]"
 emit_cron_file() {
     cf="$1"
     [ -f "$cf" ] && [ -r "$cf" ] || return 0
-    disp=$(strip_prefix_path "$cf")
+    disp=$(strip_prefix_path "$cf" | shown)
     chash=$(sha256_file "$cf")
     printf 'CRON_FILE\tpath=%s\tsha256=%s\tattributes=%s\n' "$disp" "$chash" "$(locked "$cf")"
     awk -v p="$disp" '!/^[[:space:]]*#/ && NF > 0 { printf "CRON_ENTRY\tpath=%s\tline=%d\tentry=%s\n", p, NR, $0 }' "$cf" | sanitize_forensic_stream
@@ -632,7 +644,7 @@ for sdir in "${ETC_DIR}/systemd/system" "${RUN_DIR}/systemd/system"; do
     [ -d "$sdir" ] || continue
     for uf in "$sdir"/*.service "$sdir"/*.timer "$sdir"/*/*.service "$sdir"/*/*.timer "$sdir"/*.service.d/*.conf; do
         [ -f "$uf" ] && [ -r "$uf" ] || continue
-        disp=$(strip_prefix_path "$uf")
+        disp=$(strip_prefix_path "$uf" | shown)
         uhash=$(sha256_file "$uf")
         umtime="0"
         st_m=$(stat -c '%Y' "$uf" 2>/dev/null || stat -f '%m' "$uf" 2>/dev/null || echo "0")
@@ -651,7 +663,7 @@ done
 echo "[sshd_config]"
 for scfg in "${ETC_DIR}/ssh/sshd_config" "${ETC_DIR}/ssh/sshd_config.d"/*.conf; do
     [ -f "$scfg" ] && [ -r "$scfg" ] || continue
-    disp=$(strip_prefix_path "$scfg")
+    disp=$(strip_prefix_path "$scfg" | shown)
     awk -v p="$disp" '
         !/^[[:space:]]*#/ && tolower($1) ~ /^(authorizedkeyscommand|authorizedkeyscommanduser|authorizedkeysfile|permitrootlogin)$/ {
             printf "SSHD_DIRECTIVE\tpath=%s\tline=%d\tentry=%s\n", p, NR, $0
@@ -667,7 +679,7 @@ inspect_profile_file() {
     disp=$(real_path "$pf")
     phash=$(sha256_file "$pf")
     printf 'PROFILE_FILE\tpath=%s\tsha256=%s\tattributes=%s\n' "$disp" "$phash" "$(locked "$pf")"
-    head -c 1000000 "$pf" | awk '{ print NR, $0 }' | sanitize_forensic_stream | awk -v p="$disp" -v account="${2:-}" '
+    head -c 1000000 "$pf" | awk '{ print NR, $0 }' | sanitize_forensic_stream | awk -v p="$disp" -v account="$(clean "${2:-}")" '
         { n = $1; sub(/^[0-9]+ /, "") }
         !/^[[:space:]]*#/ && NF > 0 {
             low = tolower($0)
@@ -712,7 +724,7 @@ do
     [ -d "$sbin_dir" ] || continue
     find "$sbin_dir" -maxdepth 4 -type f \( -perm -4000 -o -perm -2000 \) -print0 2>/dev/null | one_line | while IFS= read -r sf; do
         [ -n "$sf" ] || continue
-        disp=$(strip_prefix_path "$sf" | tr '[:cntrl:]' '?')
+        disp=$(strip_prefix_path "$sf" | shown)
         shash=$(sha256_file "$sf")
         smode=$(stat -c '%a' "$sf" 2>/dev/null || stat -f '%Lp' "$sf" 2>/dev/null || echo "suid")
         sowner=$(stat -c '%U:%G' "$sf" 2>/dev/null || stat -f '%Su:%Sg' "$sf" 2>/dev/null || echo "unknown")
@@ -807,7 +819,7 @@ if [ -r "${ETC_DIR}/passwd" ]; then
         esac
         ak_p="${ROOT_PREFIX}${homedir}/.ssh/authorized_keys"
         if [ -f "$ak_p" ]; then
-            stat_macb_line "$ak_p" "${homedir}/.ssh/authorized_keys"
+            stat_macb_line "$ak_p" "$(clean "${homedir}/.ssh/authorized_keys")"
         fi
     done < "${ETC_DIR}/passwd"
 fi
@@ -847,10 +859,6 @@ ha_limit() {
 ha_expired() {
     ha_now=$(date +%s 2>/dev/null || echo 0)
     [ $((ha_now - HA_START)) -ge "$HA_MAX_SECONDS" ]
-}
-
-ha_clean() {
-    printf '%s' "$1" | tr '\001-\037\177' ' ' | cut -c 1-512
 }
 
 # ha_batches CMD reads paths from stdin and calls CMD with up to HA_BATCH paths at a time.
@@ -1039,7 +1047,7 @@ ha_scan_config() {
         esac
         hsc_paths=$(printf '%s\n' "$hsc_paths" | awk -v b="$hsc_base" 'NF > 0 { print ($0 ~ /^\//) ? $0 : b "/" $0 }' || true)
     fi
-    ha_add_roots "${hsc_kind}:$(ha_clean "$hsc_disp")" "$hsc_paths"
+    ha_add_roots "${hsc_kind}:$(clean "$hsc_disp")" "$hsc_paths"
     return 0
 }
 
@@ -1096,7 +1104,7 @@ for ha_ctr in "${VAR_DIR}/lib/docker/containers"/*/config.v2.json; do
             src = ""
         }
     }' | head -n 16 || true)
-    ha_add_roots "container:$(ha_clean "$ha_cid" | cut -c 1-12)" "$ha_mroots"
+    ha_add_roots "container:$(clean "$ha_cid" | cut -c 1-12)" "$ha_mroots"
 done
 
 for ha_r in \
@@ -1177,7 +1185,7 @@ for ha_line in $HA_ROOTS; do
         "$ha_real/vendor/composer/installed.json" "$ha_real/composer.lock" "$ha_real/../composer.lock" "$ha_real/../.git/index" \
         | awk -F'\t' '{ s = s (s == "" ? "" : ",") $2 } END { print s }' || true)
     printf 'HA_ROOT\tid=%s\tpath=%s\tsource=%s\towner=%s\tstatus=%s\tfiles=%s\tskipped_names=%s\tdeploy_times=%s\n' \
-        "$HA_ROOT_ID" "$ha_rp" "$ha_rs" "$(ha_clean "${ha_owner:-unknown}")" "$ha_state" "$ha_n" "$ha_odd" "$ha_dep"
+        "$HA_ROOT_ID" "$(clean "$ha_rp")" "$ha_rs" "$(clean "${ha_owner:-unknown}")" "$ha_state" "$ha_n" "$ha_odd" "$ha_dep"
     IFS=$HA_NL
 done
 IFS=$ha_ifs
@@ -1219,6 +1227,7 @@ if [ -n "$HA_FILES" ]; then
                 if (m == "none" && !(p in sha)) m = "unread"
                 h = (p in sha) ? sha[p] : "none"
                 if (pre != "" && index(p, pre) == 1) p = substr(p, length(pre) + 1)
+                gsub(/-----/, "?????", p)
                 printf "HA_FILE\tmtime=%s\tctime=%s\tmode=%s\towner=%s\tuid=%s\tsize=%s\tsha256=%s\tmarkers=%s\tpath=%s\n", mt[i], ct[i], md[i], ow[i], ui[i], sz[i], h, m, p
             }
             if (late) print "HA_LIMIT\tname=time"
@@ -1269,6 +1278,7 @@ for ha_d in /tmp /var/tmp /dev/shm /root /home /opt /srv /usr/local /var/www /us
                 k = (p in dir) ? "dir" : "file"
                 h = (p in sha) ? sha[p] : "none"
                 if (pre != "" && index(p, pre) == 1) p = substr(p, length(pre) + 1)
+                gsub(/-----/, "?????", p)
                 printf "HA_NAMED\tkind=%s\tmtime=%s\tctime=%s\tmode=%s\towner=%s\tsize=%s\tsha256=%s\tpath=%s\n", k, a[2], a[3], a[4], a[5], a[7], h, p
             }
         }' || true
@@ -1289,7 +1299,7 @@ for ha_db in \
     "${VAR_DIR}/lib/mysql/mysqld-auto.cnf"
 do
     [ -f "$ha_db" ] || continue
-    ha_disp=$(ha_clean "$(strip_prefix_path "$ha_db")")
+    ha_disp=$(clean "$(strip_prefix_path "$ha_db")")
     if [ ! -r "$ha_db" ]; then
         printf 'HA_DBCONF\tpath=%s\tstatus=denied\n' "$ha_disp"
         continue
@@ -1406,10 +1416,6 @@ AI_SQLITE=0
 if command -v sqlite3 >/dev/null 2>&1; then
     AI_SQLITE=1
 fi
-
-ai_clean() {
-    printf '%s' "$1" | tr '\t\r\n' '   ' | cut -c 1-512
-}
 
 ai_head() {
     if [ "$AI_HEAD_C" = "1" ]; then
@@ -1654,7 +1660,7 @@ ai_emit_db() {
     AI_SEEN="${AI_SEEN}db:${adb_key}|"
     AI_DB_SEQ=$((AI_DB_SEQ + 1))
     adb_id="d${AI_DB_SEQ}"
-    adb_disp=$(ai_clean "$(strip_prefix_path "$adb_real")")
+    adb_disp=$(clean "$(strip_prefix_path "$adb_real")")
     adb_status="shipped"
     adb_enc="none"
     adb_hash="skipped"
@@ -1748,7 +1754,7 @@ ai_emit_credcfg() {
         *"|cred:${acc_key}|"*) return 0 ;;
     esac
     AI_SEEN="${AI_SEEN}cred:${acc_key}|"
-    acc_disp=$(ai_clean "$(strip_prefix_path "$acc_real")")
+    acc_disp=$(clean "$(strip_prefix_path "$acc_real")")
     ai_head "$AI_JSON_CAP" "$acc_real" | awk -v p="$acc_disp" '
         function grab(name,    re, v) {
             re = "\"" name "\"[ \t]*:[ \t]*\"[^\"]*\""
@@ -1793,7 +1799,7 @@ ai_emit_config() {
     AI_SEEN="${AI_SEEN}cfg:${acf_key}|"
     AI_CFG_SEQ=$((AI_CFG_SEQ + 1))
     acf_id="c${AI_CFG_SEQ}"
-    acf_disp=$(ai_clean "$(strip_prefix_path "$acf_real")")
+    acf_disp=$(clean "$(strip_prefix_path "$acf_real")")
     acf_status="shipped"
     acf_hash="skipped"
     case "$acf_size" in
@@ -1944,7 +1950,7 @@ for ai_cfgv2 in "${VAR_DIR}/lib/docker/containers"/*/config.v2.json; do
     [ -n "$ai_csvc" ] || continue
     ai_cid=${ai_cfgv2%/config.v2.json}
     ai_cid=${ai_cid##*/}
-    ai_cid=$(ai_clean "$ai_cid" | cut -c 1-12)
+    ai_cid=$(clean "$ai_cid" | cut -c 1-12)
     printf 'AI_CONTAINER\tid=%s\tservice=%s\n' "$ai_cid" "$ai_csvc"
     ai_cenv=$(ai_head 1048576 "$ai_cfgv2" | ai_docker_env | ai_env_filter "container:${ai_cid}" || true)
     if [ -n "$ai_cenv" ]; then
@@ -1960,7 +1966,7 @@ for ai_cfgv2 in "${VAR_DIR}/lib/docker/containers"/*/config.v2.json; do
         ai_mdst=${ai_m#*"$AI_TAB"}
         case "$ai_msrc" in
             /*)
-                printf 'AI_MOUNT\tcontainer=%s\tsource=%s\tdest=%s\n' "$ai_cid" "$(ai_clean "$ai_msrc")" "$(ai_clean "$ai_mdst")"
+                printf 'AI_MOUNT\tcontainer=%s\tsource=%s\tdest=%s\n' "$ai_cid" "$(clean "$ai_msrc")" "$(clean "$ai_mdst")"
                 if [ "$ai_csvc" = "chat_ui" ]; then
                     case "$ai_msrc" in
                         */webui.db) ai_emit_db "${ROOT_PREFIX}${ai_msrc}" "chat_ui" ;;
