@@ -1155,7 +1155,7 @@ func (p *V4ForensicsProvider) AnalyzeSnapshot(
 	}
 
 	res := forensics.AnalyzeSnapshotWithConfig(rawSnap, nonForensicFindings, trapEvents, p.Config)
-	res.Findings = remediation.AttachRemediations(nil, res.Findings, nil)
+	res.Findings = remediation.AttachRemediations(nil, res.Findings, res.Facts)
 
 	// Return only DFIR findings in ForensicAnalysis.Findings while keeping full correlated timeline + STIX 2.1.
 	var dfirFindings []core.Finding

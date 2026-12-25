@@ -104,8 +104,7 @@ func renderBlockOutbound(h *Host, f core.Finding, _ map[string]string) core.Reme
 		return ask(note("shared_address", "name", name, "address", ip))
 	case listed || script:
 		if h.loggedInFrom(addr) {
-			return core.RemediationPlan{Before: []core.PlanNote{note("admin_address", "address", ip, "command",
-				h.command([]step{run("journalctl -q -t sshd -t sshd-session | grep 'Accepted .* from %s '", ip)}))}}
+			return core.RemediationPlan{Before: []core.PlanNote{note("admin_address", "address", ip, "command", h.loginsFrom(ip))}}
 		}
 	case strings.Contains(evidence("reason"), "port"):
 		b.Port, b.Proto = parseSafePort(evidence("port"), 0), "tcp"
@@ -114,7 +113,7 @@ func renderBlockOutbound(h *Host, f core.Finding, _ map[string]string) core.Reme
 		}
 		ip = address
 	default:
-		return ask(note("whose_address", "name", name, "address", address, "ip", ip))
+		return ask(note("whose_address", "name", name, "address", address, "ip", ip, "again", "kyuu audit"))
 	}
 	if h.Init != "systemd" {
 		return core.RemediationPlan{Before: []core.PlanNote{note("need_systemd")}}
@@ -158,6 +157,11 @@ func (h *Host) loggedInFrom(a netip.Addr) bool {
 		ports = append(ports, hostPort{"tcp", p})
 	}
 	return slices.ContainsFunc(h.clientsOf(ports), func(c HostClient) bool { return c.Peer == a })
+}
+
+// loginsFrom shows who logged in over SSH from an address, and with which key.
+func (h *Host) loginsFrom(ip string) string {
+	return h.command([]step{run("journalctl -q -t sshd -t sshd-session | grep 'Accepted .* from %s '", ip)})
 }
 
 // workloadsOf names the programs or containers that a finding about outbound connections is about.

@@ -80,6 +80,8 @@ type HostForensicMeta struct {
 	Uname            string    `json:"uname"`
 	OSID             string    `json:"os_id,omitempty"`
 	OSVersion        string    `json:"os_version,omitempty"`
+	Init             string    `json:"init,omitempty"`  // systemd, openrc, or "" when not read
+	Tools            []string  `json:"tools,omitempty"` // programs that the commands of a fix need, if the host has them
 	CollectorVersion string    `json:"collector_version"`
 	StartedAt        time.Time `json:"started_at"`
 	CompletedAt      time.Time `json:"completed_at"`
@@ -92,6 +94,7 @@ type ProcessRecord struct {
 	UID            int      `json:"uid"`
 	User           string   `json:"user"`
 	StartTime      string   `json:"start_time,omitempty"`
+	StartTicks     int      `json:"start_ticks,omitempty"` // since the boot, as in /proc/<pid>/stat
 	Elapsed        string   `json:"elapsed,omitempty"`
 	Comm           string   `json:"comm"`
 	Args           string   `json:"args"`
@@ -151,6 +154,10 @@ type PersistenceItem struct {
 	Mode       string     `json:"mode,omitempty"`
 	Owner      string     `json:"owner,omitempty"`
 	Line       int        `json:"line,omitempty"`
+	Account    string     `json:"account,omitempty"` // whose home directory the file is in
+	Package    string     `json:"package,omitempty"` // that brought the library of a preload entry, or the program
+	SharesLine bool       `json:"shares_line,omitempty"`
+	Attributes string     `json:"attributes,omitempty"` // i (immutable) and a (append only) keep the file as it is
 	ModifiedAt *time.Time `json:"modified_at,omitempty"`
 	Suspicious bool       `json:"suspicious"`
 	Reason     string     `json:"reason,omitempty"`
@@ -664,6 +671,8 @@ func parseMetaSection(metaBlock, metaEndBlock string) HostForensicMeta {
 		Uname:            core.SanitizeUntrustedText(kv["uname"], 256),
 		OSID:             core.SanitizeUntrustedText(kv["os_id"], 64),
 		OSVersion:        core.SanitizeUntrustedText(kv["os_version"], 64),
+		Init:             core.SanitizeUntrustedText(kv["init"], 16),
+		Tools:            strings.FieldsFunc(core.SanitizeUntrustedText(kv["tools"], 128), func(r rune) bool { return r == ',' }),
 		CollectorVersion: core.SanitizeUntrustedText(ver, 64),
 		StartedAt:        startedAt,
 		CompletedAt:      completedAt,
@@ -733,6 +742,7 @@ func parseStructuredProcLine(line string) (ProcessRecord, bool) {
 	}
 	ppid, _ := strconv.Atoi(strings.TrimSpace(kv["ppid"]))
 	uid, _ := strconv.Atoi(strings.TrimSpace(kv["uid"]))
+	ticks, _ := strconv.Atoi(kv["ticks"])
 
 	var flags []string
 	if rawFlags := strings.TrimSpace(kv["flags"]); rawFlags != "" && rawFlags != "none" {
@@ -749,17 +759,18 @@ func parseStructuredProcLine(line string) (ProcessRecord, bool) {
 	}
 
 	rec := ProcessRecord{
-		PID:       pid,
-		PPID:      ppid,
-		UID:       uid,
-		User:      core.SanitizeUntrustedText(kv["user"], 64),
-		StartTime: core.SanitizeUntrustedText(kv["start"], 64),
-		Elapsed:   core.SanitizeUntrustedText(kv["etime"], 64),
-		Comm:      core.SanitizeUntrustedText(kv["comm"], 128),
-		Args:      core.SanitizeUntrustedText(SanitizeRawForensicText(kv["args"]), 512),
-		ExePath:   core.SanitizeUntrustedText(SanitizeRawForensicText(kv["exe"]), 256),
-		Flags:     flags,
-		SHA256:    core.SanitizeUntrustedText(hashVal, 64),
+		PID:        pid,
+		PPID:       ppid,
+		UID:        uid,
+		User:       core.SanitizeUntrustedText(kv["user"], 64),
+		StartTime:  core.SanitizeUntrustedText(kv["start"], 64),
+		StartTicks: ticks,
+		Elapsed:    core.SanitizeUntrustedText(kv["etime"], 64),
+		Comm:       core.SanitizeUntrustedText(kv["comm"], 128),
+		Args:       core.SanitizeUntrustedText(SanitizeRawForensicText(kv["args"]), 512),
+		ExePath:    core.SanitizeUntrustedText(SanitizeRawForensicText(kv["exe"]), 256),
+		Flags:      flags,
+		SHA256:     core.SanitizeUntrustedText(hashVal, 64),
 	}
 	enrichProcessFlags(&rec)
 	return rec, true
@@ -1059,11 +1070,17 @@ func parseKernelEBPFSection(block string) ([]KernelModuleRecord, []EBPFProgramRe
 func parsePersistenceSection(block string) []PersistenceItem {
 	var out []PersistenceItem
 	mode := ""
-	unitHashes := make(map[string]string)
-	unitMTimes := make(map[string]*time.Time)
-	cronHashes := make(map[string]string)
-	profileHashes := make(map[string]string)
-	var preloadFileHash string
+	files := make(map[string]PersistenceItem) // what is known about a file before its entries come
+	add := func(item PersistenceItem) {
+		file := files[item.Path]
+		item.SHA256, item.Attributes = defaultStr(item.SHA256, file.SHA256), defaultStr(item.Attributes, file.Attributes)
+		if item.ModifiedAt == nil {
+			item.ModifiedAt = file.ModifiedAt
+		}
+		item.Reason = persistenceSign(item)
+		item.Suspicious = item.Reason != ""
+		out = append(out, item)
+	}
 
 	for _, rawLine := range strings.Split(block, "\n") {
 		line := strings.TrimSpace(rawLine)
@@ -1076,89 +1093,40 @@ func parsePersistenceSection(block string) []PersistenceItem {
 		}
 
 		if strings.Contains(line, "\t") {
-			parts := strings.Split(line, "\t")
+			// The entry comes last and can hold tabs of its own.
+			fields, entry, _ := strings.Cut(line, "\tentry=")
+			parts := strings.Split(fields, "\t")
 			tag := parts[0]
 			kv := parseTabKV(parts[1:])
 			p := core.SanitizeUntrustedText(kv["path"], 256)
-			entry := core.SanitizeUntrustedText(SanitizeRawForensicText(kv["entry"]), 512)
+			entry = core.SanitizeUntrustedText(SanitizeRawForensicText(strings.ReplaceAll(entry, "\t", " ")), 512)
+			ln, _ := strconv.Atoi(kv["line"])
 
+			file := PersistenceItem{Path: p, SHA256: core.SanitizeUntrustedText(kv["sha256"], 64), Attributes: core.SanitizeUntrustedText(kv["attributes"], 8)}
 			switch tag {
-			case "PRELOAD_FILE":
-				preloadFileHash = core.SanitizeUntrustedText(kv["sha256"], 64)
+			case "PRELOAD_FILE", "CRON_FILE", "PROFILE_FILE", "SYSTEMD_UNIT":
+				if sec, err := strconv.ParseInt(kv["mtime"], 10, 64); err == nil && sec > 0 {
+					ts := time.Unix(sec, 0).UTC()
+					file.ModifiedAt = &ts
+				}
+				files[p] = file
 			case "PRELOAD_ENTRY":
 				if entry != "" {
-					out = append(out, PersistenceItem{
-						Kind:       "ld_so_preload",
-						Path:       defaultStr(p, "/etc/ld.so.preload"),
-						Entry:      entry,
-						SHA256:     preloadFileHash,
-						Suspicious: true,
-						Reason:     "non-empty /etc/ld.so.preload dynamic linker hook (T1574.006)",
-					})
+					count, _ := strconv.Atoi(kv["count"])
+					add(PersistenceItem{Kind: "ld_so_preload", Path: defaultStr(p, "/etc/ld.so.preload"), Entry: entry, Line: ln, SharesLine: count > 1, Package: core.SanitizeUntrustedText(kv["package"], 128)})
 				}
-			case "CRON_FILE":
-				cronHashes[p] = core.SanitizeUntrustedText(kv["sha256"], 64)
 			case "CRON_ENTRY":
-				susp, reason := classifyPersistenceCommand("cron", entry)
-				out = append(out, PersistenceItem{
-					Kind:       "cron",
-					Path:       p,
-					Entry:      entry,
-					SHA256:     cronHashes[p],
-					Suspicious: susp,
-					Reason:     reason,
-				})
-			case "SYSTEMD_UNIT":
-				unitHashes[p] = core.SanitizeUntrustedText(kv["sha256"], 64)
-				if sec, err := strconv.ParseInt(strings.TrimSpace(kv["mtime"]), 10, 64); err == nil && sec > 0 {
-					ts := time.Unix(sec, 0).UTC()
-					unitMTimes[p] = &ts
-				}
+				add(PersistenceItem{Kind: "cron", Path: p, Entry: entry, Line: ln})
 			case "SYSTEMD_DIRECTIVE":
-				susp, reason := classifyPersistenceCommand("systemd_unit", entry)
-				out = append(out, PersistenceItem{
-					Kind:       "systemd_unit",
-					Path:       p,
-					Entry:      entry,
-					SHA256:     unitHashes[p],
-					ModifiedAt: unitMTimes[p],
-					Suspicious: susp,
-					Reason:     reason,
-				})
+				add(PersistenceItem{Kind: "systemd_unit", Path: p, Entry: entry, Line: ln})
 			case "SSHD_DIRECTIVE":
-				susp, reason := classifySSHDirective(entry)
-				out = append(out, PersistenceItem{
-					Kind:       "sshd_config",
-					Path:       defaultStr(p, "/etc/ssh/sshd_config"),
-					Entry:      entry,
-					Suspicious: susp,
-					Reason:     reason,
-				})
-			case "PROFILE_FILE":
-				profileHashes[p] = core.SanitizeUntrustedText(kv["sha256"], 64)
+				add(PersistenceItem{Kind: "sshd_config", Path: defaultStr(p, "/etc/ssh/sshd_config"), Entry: entry, Line: ln})
 			case "PROFILE_ANOMALY":
-				ln, _ := strconv.Atoi(kv["line"])
-				susp, reason := classifyShellProfileEntry(entry)
-				out = append(out, PersistenceItem{
-					Kind:       "shell_profile",
-					Path:       p,
-					Entry:      entry,
-					Line:       ln,
-					SHA256:     profileHashes[p],
-					Suspicious: susp,
-					Reason:     reason,
-				})
+				add(PersistenceItem{Kind: "shell_profile", Path: p, Entry: entry, Line: ln, Account: core.SanitizeUntrustedText(kv["account"], 64)})
 			case "SUID_FILE":
-				susp, reason := classifySUIDPath(p)
-				out = append(out, PersistenceItem{
-					Kind:       "suid_sgid",
-					Path:       p,
-					Mode:       core.SanitizeUntrustedText(kv["mode"], 32),
-					Owner:      core.SanitizeUntrustedText(kv["owner"], 64),
-					SHA256:     core.SanitizeUntrustedText(kv["sha256"], 64),
-					Suspicious: susp,
-					Reason:     reason,
-				})
+				file.Kind, file.Mode, file.Owner = "suid_sgid", core.SanitizeUntrustedText(kv["mode"], 32), core.SanitizeUntrustedText(kv["owner"], 64)
+				file.Package = core.SanitizeUntrustedText(kv["package"], 128)
+				add(file)
 			}
 			continue
 		}
@@ -1166,92 +1134,12 @@ func parsePersistenceSection(block string) []PersistenceItem {
 		// Plain-line fallback inside [ld_so_preload] or [cron]
 		switch mode {
 		case "ld_so_preload":
-			out = append(out, PersistenceItem{
-				Kind:       "ld_so_preload",
-				Path:       "/etc/ld.so.preload",
-				Entry:      core.SanitizeUntrustedText(SanitizeRawForensicText(line), 512),
-				SHA256:     preloadFileHash,
-				Suspicious: true,
-				Reason:     "non-empty /etc/ld.so.preload dynamic linker hook (T1574.006)",
-			})
+			add(PersistenceItem{Kind: "ld_so_preload", Path: "/etc/ld.so.preload", Entry: core.SanitizeUntrustedText(SanitizeRawForensicText(line), 512)})
 		case "cron":
-			safeEntry := core.SanitizeUntrustedText(SanitizeRawForensicText(line), 512)
-			susp, reason := classifyPersistenceCommand("cron", safeEntry)
-			out = append(out, PersistenceItem{
-				Kind:       "cron",
-				Path:       "/etc/crontab",
-				Entry:      safeEntry,
-				Suspicious: susp,
-				Reason:     reason,
-			})
+			add(PersistenceItem{Kind: "cron", Path: "/etc/crontab", Entry: core.SanitizeUntrustedText(SanitizeRawForensicText(line), 512)})
 		}
 	}
 	return out
-}
-
-func classifyPersistenceCommand(kind, entry string) (bool, string) {
-	lower := strings.ToLower(entry)
-	switch {
-	case (strings.Contains(lower, "curl ") || strings.Contains(lower, "wget ")) &&
-		(strings.Contains(lower, "| sh") || strings.Contains(lower, "|sh") ||
-			strings.Contains(lower, "| bash") || strings.Contains(lower, "|bash") ||
-			strings.Contains(lower, "| dash") || strings.Contains(lower, "|dash")):
-		return true, fmt.Sprintf("%s downloads and pipes remote payload directly into shell", kind)
-	case strings.Contains(lower, "base64 -d") || strings.Contains(lower, "base64 --decode"):
-		return true, fmt.Sprintf("%s executes base64-decoded payload", kind)
-	case strings.Contains(lower, "/dev/shm/") || strings.Contains(lower, "/tmp/") || strings.Contains(lower, "/var/tmp/"):
-		return true, fmt.Sprintf("%s executes payload from volatile world-writable path (/tmp, /var/tmp, or /dev/shm)", kind)
-	case strings.Contains(lower, "/dev/tcp/") || strings.Contains(lower, "nc -e") || strings.Contains(lower, "ncat -e") ||
-		strings.Contains(lower, "bash -i") || strings.Contains(lower, "socat "):
-		return true, fmt.Sprintf("%s spawns interactive reverse shell or raw socket relay", kind)
-	case strings.Contains(lower, "ld_preload="):
-		return true, fmt.Sprintf("%s injects LD_PRELOAD shared library", kind)
-	default:
-		return false, ""
-	}
-}
-
-func classifySSHDirective(entry string) (bool, string) {
-	fields := strings.Fields(entry)
-	if len(fields) < 2 {
-		return false, ""
-	}
-	directive := strings.ToLower(fields[0])
-	val := fields[1]
-	valLower := strings.ToLower(val)
-	if directive == "authorizedkeyscommand" && valLower != "none" {
-		if strings.HasPrefix(valLower, "/tmp/") || strings.HasPrefix(valLower, "/var/tmp/") || strings.HasPrefix(valLower, "/dev/shm/") {
-			return true, "sshd AuthorizedKeysCommand points to volatile world-writable directory"
-		}
-		return true, "sshd AuthorizedKeysCommand configured — verify binary integrity and ownership"
-	}
-	return false, ""
-}
-
-func classifyShellProfileEntry(entry string) (bool, string) {
-	lower := strings.ToLower(entry)
-	if strings.Contains(lower, "ld_preload") {
-		return true, "shell profile injects LD_PRELOAD hook"
-	}
-	if susp, reason := classifyPersistenceCommand("shell_profile", entry); susp {
-		return true, reason
-	}
-	if strings.Contains(lower, "alias sudo=") || strings.Contains(lower, "nc ") || strings.Contains(lower, "ncat ") {
-		return true, "shell profile contains credential hijack or network relay command"
-	}
-	return false, ""
-}
-
-func classifySUIDPath(p string) (bool, string) {
-	lower := strings.ToLower(p)
-	switch {
-	case strings.HasPrefix(lower, "/tmp/"), strings.HasPrefix(lower, "/var/tmp/"), strings.HasPrefix(lower, "/dev/shm/"):
-		return true, "SUID/SGID privilege-escalation binary planted in volatile world-writable directory"
-	case strings.HasPrefix(lower, "/opt/"), strings.HasPrefix(lower, "/usr/local/bin/"):
-		return true, "non-standard SUID/SGID binary in local/opt directory"
-	default:
-		return false, ""
-	}
 }
 
 func parseContainerDiffsSection(block string) []ContainerDiffItem {
@@ -1518,6 +1406,8 @@ func SnapshotToFacts(collectorID, targetID string, snap Snapshot) []core.Fact {
 		"uname":             snap.Meta.Uname,
 		"os_id":             snap.Meta.OSID,
 		"os_version":        snap.Meta.OSVersion,
+		"init":              snap.Meta.Init,
+		"tools":             snap.Meta.Tools,
 		"collector_version": snap.Meta.CollectorVersion,
 		"started_at":        snap.Meta.StartedAt.UTC().Format(time.RFC3339),
 		"completed_at":      snap.Meta.CompletedAt.UTC().Format(time.RFC3339),
@@ -1530,6 +1420,7 @@ func SnapshotToFacts(collectorID, targetID string, snap Snapshot) []core.Fact {
 			"uid":             p.UID,
 			"user":            p.User,
 			"start_time":      p.StartTime,
+			"start_ticks":     p.StartTicks,
 			"elapsed":         p.Elapsed,
 			"comm":            p.Comm,
 			"args":            p.Args,
@@ -1600,6 +1491,10 @@ func SnapshotToFacts(collectorID, targetID string, snap Snapshot) []core.Fact {
 			"mode":             item.Mode,
 			"owner":            item.Owner,
 			"file_line":        item.Line,
+			"home_of":          item.Account,
+			"package":          item.Package,
+			"shares_line":      item.SharesLine,
+			"file_attributes":  item.Attributes,
 			"modified_at":      modStr,
 			"suspicious":       item.Suspicious,
 			"reason":           item.Reason,
@@ -1676,6 +1571,8 @@ func SnapshotFromFacts(targetID string, facts []core.Fact) Snapshot {
 			snap.Meta.Uname = mapStr(d, "uname")
 			snap.Meta.OSID = mapStr(d, "os_id")
 			snap.Meta.OSVersion = mapStr(d, "os_version")
+			snap.Meta.Init = mapStr(d, "init")
+			snap.Meta.Tools = mapStrSlice(d, "tools")
 			snap.Meta.CollectorVersion = mapStr(d, "collector_version")
 			if ts, ok := parseUTCOrFlexibleTime(mapStr(d, "started_at"), time.Now().UTC().Year()); ok {
 				snap.Meta.StartedAt = ts
@@ -1690,6 +1587,7 @@ func SnapshotFromFacts(targetID string, facts []core.Fact) Snapshot {
 				UID:            mapInt(d, "uid"),
 				User:           mapStr(d, "user"),
 				StartTime:      mapStr(d, "start_time"),
+				StartTicks:     mapInt(d, "start_ticks"),
 				Elapsed:        mapStr(d, "elapsed"),
 				Comm:           mapStr(d, "comm"),
 				Args:           mapStr(d, "args"),
@@ -1728,6 +1626,10 @@ func SnapshotFromFacts(targetID string, facts []core.Fact) Snapshot {
 				Mode:       mapStr(d, "mode"),
 				Owner:      mapStr(d, "owner"),
 				Line:       mapInt(d, "file_line"),
+				Account:    mapStr(d, "home_of"),
+				Package:    mapStr(d, "package"),
+				SharesLine: mapBool(d, "shares_line"),
+				Attributes: mapStr(d, "file_attributes"),
 				ModifiedAt: modPtr,
 				Suspicious: mapBool(d, "suspicious"),
 				Reason:     mapStr(d, "reason"),

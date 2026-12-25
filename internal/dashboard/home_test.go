@@ -3,6 +3,7 @@ package dashboard_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -17,6 +18,8 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
+	"github.com/Link2theWorld/kyuu/internal/egress"
+	"github.com/Link2theWorld/kyuu/internal/forensics"
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
@@ -327,7 +330,15 @@ func TestAlertCopyIsCompleteInFourLanguages(t *testing.T) {
 	if want := strings.Count(rules, ": [["); len(entries) != want {
 		t.Errorf("read %d of %d problems", len(entries), want)
 	}
-	for _, rule := range []string{core.RuleLiveGatewayChange, core.RuleLiveSignUps, core.RuleLiveCrowdClaims, core.RuleLiveCrowdSignIns, core.RuleLiveTrafficSurge} {
+	named := []string{core.RuleLiveGatewayChange, core.RuleLiveSignUps, core.RuleLiveCrowdClaims, core.RuleLiveCrowdSignIns, core.RuleLiveTrafficSurge}
+	reg := core.NewRegistry()
+	if err := errors.Join(forensics.RegisterRules(reg), forensics.RegisterWindowsRules(reg), egress.RegisterRules(reg, egress.RuleOptions{})); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range reg.Rules() {
+		named = append(named, r.ID())
+	}
+	for _, rule := range named {
 		if !entries[rule] {
 			t.Errorf("%s has no copy", rule)
 		}

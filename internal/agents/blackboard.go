@@ -1633,10 +1633,9 @@ func detectFindingCompromiseMode(f core.Finding) (MissionMode, string) {
 	}
 	ruleLower := strings.ToLower(strings.TrimSpace(f.RuleID))
 	modLower := strings.ToLower(strings.TrimSpace(f.Module))
-	if f.Evidence != nil {
-		if active, ok := f.Evidence["active_compromise"].(bool); ok && active {
-			return ModeEmergencyIR, fmt.Sprintf("finding %s (%s) flagged active_compromise", f.ShortID(), f.RuleID)
-		}
+	active, judged := f.Evidence["active_compromise"].(bool)
+	if active {
+		return ModeEmergencyIR, fmt.Sprintf("finding %s (%s) flagged active_compromise", f.ShortID(), f.RuleID)
 	}
 	for _, marker := range []string{
 		"forensics.deleted_or_memfd_binary",
@@ -1652,7 +1651,7 @@ func detectFindingCompromiseMode(f core.Finding) (MissionMode, string) {
 		"outbound_c2",
 		"ld_preload",
 	} {
-		if strings.Contains(ruleLower, marker) && (f.Severity == core.RiskCritical || f.Severity == core.RiskHigh) {
+		if !judged && strings.Contains(ruleLower, marker) && (f.Severity == core.RiskCritical || f.Severity == core.RiskHigh) {
 			return ModeEmergencyIR, fmt.Sprintf("active compromise rule %s (%s)", f.RuleID, f.Severity)
 		}
 	}

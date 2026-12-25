@@ -174,7 +174,7 @@ func BuildIncidentTimeline(snap Snapshot, findings []core.Finding, traps []core.
 
 	// 3. Suspicious persistence records
 	for i, item := range snap.Persistence {
-		if !item.Suspicious && item.Kind != "ld_so_preload" {
+		if !item.Suspicious {
 			continue
 		}
 		ts := baseStart

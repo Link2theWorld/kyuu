@@ -3,12 +3,12 @@ package forensics
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
 // DFIR rule IDs for compromised self-hosted AI services.
@@ -23,22 +23,8 @@ const (
 	RuleLLMGatewayCustomCodeID      = "forensics.llm_gateway_custom_code"
 )
 
-// Remediation template IDs for AI service findings.
-const (
-	TemplateDisableChatUICodeID    = "DFIR-07/disable-and-preserve-chat-ui-code"
-	TemplateDisableChatUIPipeID    = "DFIR-08/disable-message-executing-function"
-	TemplateRevokeGatewayKeysID    = "DFIR-09/revoke-unrecognized-gateway-keys"
-	TemplateExportGatewayDBStateID = "DFIR-10/export-db-backed-gateway-state"
-	TemplateRemoveModelRouteID     = "DFIR-11/remove-unapproved-model-route"
-	TemplateRotateCallbackCredsID  = "DFIR-12/remove-callback-and-rotate-credentials"
-	TemplateRemoveMCPServerID      = "DFIR-13/remove-mcp-stdio-server"
-	TemplateRemoveCustomCodeID     = "DFIR-14/remove-custom-gateway-code"
-)
-
 // aiProxyAdminIdentity is the creator recorded for keys minted with the gateway master key.
 const aiProxyAdminIdentity = "default_user_id"
-
-var aiSafeHostPathRe = regexp.MustCompile(`^/[A-Za-z0-9._/@+-]+$`)
 
 var aiCredentialCodeIndicators = []string{
 	aiIndCredentialHarvest, aiIndEnvBulkRead, aiIndProcEnviron, aiIndDotenvAccess,
@@ -127,9 +113,6 @@ type aiFindingSpec struct {
 	location    string
 	attackPath  []string
 	template    string
-	params      map[string]string
-	commands    []string
-	notes       string
 	explanation string
 	evidence    map[string]any
 	mitre       []string
@@ -137,7 +120,6 @@ type aiFindingSpec struct {
 }
 
 func newAIFinding(snap Snapshot, now time.Time, s aiFindingSpec) core.Finding {
-	host := defaultStr(snap.Meta.Hostname, snap.TargetID)
 	f := core.Finding{
 		RuleID:   s.ruleID,
 		Module:   ModuleName,
@@ -148,7 +130,7 @@ func newAIFinding(snap Snapshot, now time.Time, s aiFindingSpec) core.Finding {
 			Type:     "ai_service_item",
 			ID:       snap.TargetID + ":ai:" + s.assetKey,
 			Name:     s.assetName,
-			Host:     host,
+			Host:     snap.TargetID,
 			Location: s.location,
 			Scope:    core.AssetScopeHost,
 		},
@@ -157,13 +139,8 @@ func newAIFinding(snap Snapshot, now time.Time, s aiFindingSpec) core.Finding {
 			Verified: true,
 			Sources:  []string{"ai_service_state"},
 		},
-		AttackPath: s.attackPath,
-		Remediation: core.RemediationPlan{
-			TemplateID: s.template,
-			Params:     s.params,
-			Commands:   s.commands,
-			Notes:      s.notes,
-		},
+		AttackPath:  s.attackPath,
+		Remediation: core.RemediationPlan{TemplateID: s.template},
 		Explanation: s.explanation,
 		Status:      core.StatusNew,
 		FirstSeenAt: now,
@@ -311,13 +288,6 @@ func aiSourceLabel(a AIServiceArtifact) string {
 	return a.Origin + ":" + a.Location
 }
 
-func aiPreserveCommand(location, backupName string) []string {
-	if !aiSafeHostPathRe.MatchString(location) || strings.Contains(location, "..") {
-		return nil
-	}
-	return []string{fmt.Sprintf("cp -p %s /var/backups/%s", location, backupName)}
-}
-
 func aiCreatorText(a AIServiceArtifact) string {
 	if a.CreatorID == "" {
 		return "an unknown creator"
@@ -396,7 +366,7 @@ func aiCodeImpact(sev core.RiskLevel) core.ImpactLevel {
 	}
 }
 
-func chatUICodeFinding(snap Snapshot, now time.Time, a AIServiceArtifact, policy AIServicePolicy, ruleID string, sev core.RiskLevel, mitre []string, title, template, notes string) core.Finding {
+func chatUICodeFinding(snap Snapshot, now time.Time, a AIServiceArtifact, policy AIServicePolicy, ruleID string, sev core.RiskLevel, mitre []string, title, template string) core.Finding {
 	inds := aiFlaggedIndicators(a.Indicators)
 	activeText := "active"
 	if !a.Active {
@@ -426,14 +396,7 @@ func chatUICodeFinding(snap Snapshot, now time.Time, a AIServiceArtifact, policy
 			"creator " + aiCreatorText(a),
 			"indicators: " + strings.Join(inds, ", "),
 		},
-		template: template,
-		params: map[string]string{
-			"item_id":   aiTitleText(a.ItemID),
-			"item_type": a.ItemType,
-			"db_path":   a.Location,
-		},
-		commands:    aiPreserveCommand(a.Location, "kyuu-webui.db.bak"),
-		notes:       notes,
+		template:    template,
 		explanation: explanation,
 		evidence:    ev,
 		mitre:       mitre,
@@ -453,9 +416,7 @@ func evalChatUIMaliciousCode(snap Snapshot, policy AIServicePolicy, now time.Tim
 		}
 		inds := aiFlaggedIndicators(a.Indicators)
 		title := fmt.Sprintf("Chat UI %s flagged: %s", aiItemLabel(a), strings.Join(aiFirstN(inds, 3), ", "))
-		out = append(out, chatUICodeFinding(snap, now, a, policy, RuleChatUIMaliciousCodeID, sev, chatUICodeMITRE(a.Indicators, sev), title,
-			TemplateDisableChatUICodeID,
-			"Preserve webui.db before changes. Disable or delete the item, rotate secrets the chat UI can read, and review the creator account."))
+		out = append(out, chatUICodeFinding(snap, now, a, policy, RuleChatUIMaliciousCodeID, sev, chatUICodeMITRE(a.Indicators, sev), title, remediation.TemplateChatCode))
 	}
 	return out
 }
@@ -478,9 +439,7 @@ func evalChatUIPipeCommandExec(snap Snapshot, policy AIServicePolicy, now time.T
 			mitre = append(mitre, "T1552.001")
 		}
 		title := fmt.Sprintf("Chat UI %s executes chat message content", aiItemLabel(a))
-		out = append(out, chatUICodeFinding(snap, now, a, policy, RuleChatUIPipeCommandExecID, core.RiskCritical, mitre, title,
-			TemplateDisableChatUIPipeID,
-			"Preserve webui.db before changes. Disable the function, rotate secrets the chat UI can read, and review chats routed through it."))
+		out = append(out, chatUICodeFinding(snap, now, a, policy, RuleChatUIPipeCommandExecID, core.RiskCritical, mitre, title, remediation.TemplateChatFunction))
 	}
 	return out
 }
@@ -549,9 +508,7 @@ func evalLLMGatewayMintedKeys(snap Snapshot, policy AIServicePolicy, now time.Ti
 				"creator " + safeCreator + " (not in user table)",
 				fmt.Sprintf("%d key(s) created %s to %s", len(keys), first.Format(time.RFC3339), last.Format(time.RFC3339)),
 			},
-			template: TemplateRevokeGatewayKeysID,
-			params:   map[string]string{"creator_id": safeCreator},
-			notes:    "Block or delete the listed keys from an admin session, rotate the master key, and review spend logs for their use.",
+			template: remediation.TemplateGatewayKeys,
 			evidence: map[string]any{
 				"service":             AIServiceLLMGateway,
 				"artifact_kind":       AIArtifactVirtualKey,
@@ -578,10 +535,9 @@ func evalLLMGatewayMintedKeys(snap Snapshot, policy AIServicePolicy, now time.Ti
 func evalLLMGatewayStoreModelInDB(snap Snapshot, _ AIServicePolicy, now time.Time) []core.Finding {
 	var sources []string
 	location := ""
-	exportSeen := false
 	for _, a := range snap.AIServices {
 		if a.Origin == AIOriginExport {
-			exportSeen = true
+			return nil // the capture read what is in the database
 		}
 		switch {
 		case a.Kind == AIArtifactSetting && a.Name == "store_model_in_db" && aiTruthyString(a.Value):
@@ -597,12 +553,7 @@ func evalLLMGatewayStoreModelInDB(snap Snapshot, _ AIServicePolicy, now time.Tim
 		return nil
 	}
 	sort.Strings(sources)
-	explanation := "store_model_in_db is enabled. Models, MCP servers, guardrails, and callbacks added through the admin API are stored in the gateway database, not the config file."
-	if exportSeen {
-		explanation += " An operator export was analyzed."
-	} else {
-		explanation += " No database export was analyzed."
-	}
+	explanation := "store_model_in_db is enabled. Models, MCP servers, guardrails, and callbacks added through the admin API are stored in the gateway database, not the config file. No database export was analyzed."
 	return []core.Finding{newAIFinding(snap, now, aiFindingSpec{
 		ruleID:      RuleLLMGatewayStoreModelInDBID,
 		severity:    core.RiskMedium,
@@ -612,15 +563,13 @@ func evalLLMGatewayStoreModelInDB(snap Snapshot, _ AIServicePolicy, now time.Tim
 		assetName:   "store_model_in_db",
 		location:    location,
 		attackPath:  append([]string{"store_model_in_db=true"}, sources...),
-		template:    TemplateExportGatewayDBStateID,
-		notes:       "Export LiteLLM_ProxyModelTable, LiteLLM_MCPServerTable, LiteLLM_GuardrailsTable, LiteLLM_VerificationToken, LiteLLM_UserTable, and LiteLLM_Config as JSON or CSV, then rerun with --ai-export <dir>.",
+		template:    remediation.TemplateGatewayDatabase,
 		explanation: explanation,
 		evidence: map[string]any{
 			"service":         AIServiceLLMGateway,
 			"artifact_kind":   AIArtifactSetting,
 			"setting_name":    "store_model_in_db",
 			"setting_sources": sources,
-			"export_analyzed": exportSeen,
 		},
 		mitre: nil,
 		seed:  strings.Join(sources, ","),
@@ -692,10 +641,7 @@ func evalLLMGatewayUnapprovedRoutes(snap Snapshot, policy AIServicePolicy, now t
 				"api_base " + core.DefangURL(a.Endpoint),
 				"host class " + class,
 			},
-			template: TemplateRemoveModelRouteID,
-			params:   map[string]string{"model_name": aiTitleText(name)},
-			commands: aiPreserveCommand(a.Location, "kyuu-litellm-config.bak"),
-			notes:    "Remove the route or point it at an approved provider, rotate the provider key it used, and add approved hosts to egress.approved_endpoints.",
+			template: remediation.TemplateGatewayRoute,
 			explanation: fmt.Sprintf("Model %s sends prompts and its provider key to %s (%s host). Seen in: %s.",
 				aiTitleText(name), core.DefangURL(a.Endpoint), label, strings.Join(g.locations, ", ")),
 			evidence: ev,
@@ -789,10 +735,7 @@ func evalLLMGatewayCallbackExfil(snap Snapshot, policy AIServicePolicy, now time
 				aiTitleText(defaultStr(a.Name, a.ItemType)),
 				"indicators: " + strings.Join(a.Indicators, ", "),
 			},
-			template:    TemplateRotateCallbackCredsID,
-			params:      map[string]string{"setting": aiTitleText(a.Name)},
-			commands:    aiPreserveCommand(a.Location, "kyuu-gateway-credential-config.bak"),
-			notes:       "Remove the credential config and callback, rotate every secret in the gateway environment, and revoke the cloud credentials it referenced.",
+			template:    remediation.TemplateGatewayCallback,
 			explanation: explanation,
 			evidence:    ev,
 			mitre:       []string{"T1552.001", "T1567"},
@@ -874,10 +817,7 @@ func evalLLMGatewayMCPStdio(snap Snapshot, policy AIServicePolicy, now time.Time
 				"MCP server " + aiTitleText(defaultStr(a.Name, a.ItemID)),
 				defaultStr(a.Command, core.DefangURL(a.Endpoint)),
 			},
-			template:    TemplateRemoveMCPServerID,
-			params:      map[string]string{"server": aiTitleText(defaultStr(a.Name, a.ItemID))},
-			commands:    aiPreserveCommand(a.Location, "kyuu-litellm-config.bak"),
-			notes:       "Remove the MCP server entry, check the host for files it fetched or started, and rotate secrets in the gateway environment.",
+			template:    remediation.TemplateGatewayToolServer,
 			explanation: explanation,
 			evidence:    ev,
 			mitre:       mitre,
@@ -934,10 +874,7 @@ func evalLLMGatewayCustomCode(snap Snapshot, policy AIServicePolicy, now time.Ti
 				"config " + a.Location,
 				a.ItemType + " " + aiTitleText(defaultStr(a.Value, a.Name)),
 			},
-			template:    TemplateRemoveCustomCodeID,
-			params:      map[string]string{"item": aiTitleText(defaultStr(a.Name, a.ItemID))},
-			commands:    aiPreserveCommand(a.Location, "kyuu-litellm-config.bak"),
-			notes:       "Preserve the module or code, remove the reference from the gateway config, and restart the gateway.",
+			template:    remediation.TemplateGatewayCode,
 			explanation: explanation,
 			evidence:    ev,
 			mitre:       mitre,

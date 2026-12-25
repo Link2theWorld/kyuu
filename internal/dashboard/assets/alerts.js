@@ -35,6 +35,7 @@ const DO = {
   limit: ['限制访问次数', 'Limit request rate', '요청 횟수 제한', 'アクセス回数を制限'],
   rules: ['加强密码要求', 'Tighten password rules', '비밀번호 규칙 강화', 'パスワード規則を強化'],
   review: ['核对名单', 'Review the list', '목록 확인', '一覧を確認'],
+  export: ['导出后再查一次', 'Export and check again', '내보낸 뒤 다시 점검', 'エクスポートして再確認'],
   captcha: ['加上验证码', 'Add a captcha', '보안 문자 추가', 'CAPTCHA を追加'],
   shield: ['打开流量防护', 'Turn on flood protection', '트래픽 방어 켜기', 'アクセス急増への防御を有効化'],
 };
@@ -48,8 +49,6 @@ const FILES = ['容器 {p} 能读写服务器上的重要文件', 'Container {p}
 const POWER = ['容器 {p} 的权限过大', 'Container {p} has too much power', '컨테이너 {p}의 권한이 지나치게 큽니다', 'コンテナ {p} の権限が大きすぎます'];
 const SHARED = ['容器 {p} 没有和服务器隔开', 'Container {p} is not separated from the server', '컨테이너 {p}가 서버와 분리되어 있지 않습니다', 'コンテナ {p} がサーバーから分離されていません'];
 const OPEN = ['{p} 对全网开放', '{p} is open to the internet', '{p}이(가) 인터넷에 열려 있습니다', '{p} が外部に公開されています'];
-const HIDDEN = ['有程序在偷偷运行', 'A hidden program is running', '숨은 프로그램이 실행 중입니다', '隠れたプログラムが動いています'];
-const GATE = ['AI 网关里有可疑设置', 'The AI gateway has a suspicious setting', 'AI 게이트웨이에 의심스러운 설정이 있습니다', 'AI ゲートウェイに不審な設定があります'];
 
 const RULES = {
   // What the logs show now
@@ -145,21 +144,31 @@ const RULES = {
   'egress.unauthorized_external_endpoint': [['{p} 连了不该连的地址', '{p} connected to an address it should not', '{p}이(가) 연결하면 안 되는 주소에 연결했습니다', '{p} が接続すべきでないアドレスに接続しました'], 'who'],
   'egress.newly_registered_domain': [['服务器在访问刚注册的网址', 'The server visits a newly registered address', '서버가 새로 등록된 주소에 접속합니다', 'サーバーが登録直後のドメインに接続しています'], 'who'],
   'egress.oob_service_endpoint': [['服务器连过 {p}，这类服务会存下收到的内容', 'The server contacted {p}, which keeps what it is sent', '서버가 받은 내용을 저장하는 서비스 {p}에 연결했습니다', 'サーバーが、受け取った内容を保存する {p} に接続しました'], 'who'],
+  'egress.tunnel_tool': [['{p} 能让外面的人绕过防火墙进来', '{p} can let people in past the firewall', '{p}(으)로 외부에서 방화벽을 우회해 들어올 수 있습니다', '{p} は外部からファイアウォールを迂回して入る道になります'], 'who'],
+  'egress.model_api_connection': [['{p} 连着一个 AI 服务', '{p} is connected to an AI service', '{p}이(가) AI 서비스에 연결되어 있습니다', '{p} が AI サービスに接続しています'], 'who'],
 
   // Signs of an attack
-  'forensics.outbound_c2_process': [['有程序在和黑客的服务器通信', 'A program is talking to an attacker server', '프로그램이 공격자 서버와 통신하고 있습니다', 'プログラムが攻撃者のサーバーと通信しています'], 'isolate'],
-  'forensics.deleted_or_memfd_binary': [HIDDEN, 'isolate'],
+  'forensics.outbound_c2_process': [['{p} 连着一个陌生地址', '{p} is connected to an unknown address', '{p}이(가) 낯선 주소에 연결되어 있습니다', '{p} が見知らぬアドレスに接続しています'], 'who'],
+  'forensics.deleted_or_memfd_binary': [['{p} 在运行，硬盘上却没有它的文件', '{p} runs, but has no file on the disk', '{p}이(가) 실행 중이지만 디스크에 파일이 없습니다', '{p} が動いていますが、ディスクにファイルがありません'], 'isolate'],
   'forensics.suspicious_shell_lineage': [['{p} 启动了可疑命令', '{p} started a suspicious command', '{p}이(가) 의심스러운 명령을 실행했습니다', '{p} が不審なコマンドを起動しました'], 'isolate'],
-  'forensics.suspicious_persistence': [['有可疑程序会开机自动运行', 'A suspicious program starts by itself', '의심스러운 프로그램이 자동으로 실행됩니다', '不審なプログラムが自動起動します'], 'isolate'],
-  'forensics.ld_preload_hook': [['系统文件被动过手脚', 'A system file was tampered with', '시스템 파일이 조작되었습니다', 'システムファイルが改ざんされています'], 'isolate'],
+  'forensics.suspicious_persistence': [['有可疑程序会自动运行', 'A suspicious program starts by itself', '의심스러운 프로그램이 자동으로 실행됩니다', '不審なプログラムが自動起動します'], 'isolate'],
+  'forensics.ld_preload_hook': [['每个程序都会加载一个来历不明的文件', 'Every program loads a file of unknown origin', '모든 프로그램이 출처를 알 수 없는 파일을 불러옵니다', 'すべてのプログラムが出所不明のファイルを読み込みます'], 'isolate'],
+  'forensics.kernel_thread_name_on_program': [['有程序用着系统进程的名字', 'A program carries the name of a system process', '프로그램이 시스템 프로세스의 이름을 쓰고 있습니다', 'プログラムがシステムプロセスの名前を使っています'], 'isolate'],
   'forensics.container_layer_tamper': [['容器 {p} 里的文件被改过', 'Files inside container {p} were changed', '컨테이너 {p} 안의 파일이 변경되었습니다', 'コンテナ {p} 内のファイルが変更されています'], 'isolate'],
-  'forensics.chat_ui_malicious_code': [['AI 聊天工具里有恶意代码', 'The AI chat tool contains malicious code', 'AI 채팅 도구에 악성 코드가 있습니다', 'AI チャットツールに悪意のあるコードがあります'], 'isolate'],
+  'forensics.webroot_script_suspicious': [['网站里有来历不明的脚本', 'The website holds a script of unknown origin', '웹사이트에 출처를 알 수 없는 스크립트가 있습니다', 'サイトに出所不明のスクリプトがあります'], 'isolate'],
+  'forensics.windows_web_script': [['网站里有来历不明的脚本', 'The website holds a script of unknown origin', '웹사이트에 출처를 알 수 없는 스크립트가 있습니다', 'サイトに出所不明のスクリプトがあります'], 'isolate'],
+  'forensics.agent_probe_artifact': [['有文件或账号的名字和攻击程序留下的一样', 'A file or account has a name that an attack program leaves behind', '공격 프로그램이 남기는 이름의 파일이나 계정이 있습니다', '攻撃プログラムが残す名前のファイルかアカウントがあります'], 'isolate'],
+  'forensics.windows_probe_artifact': [['有文件或账号的名字和攻击程序留下的一样', 'A file or account has a name that an attack program leaves behind', '공격 프로그램이 남기는 이름의 파일이나 계정이 있습니다', '攻撃プログラムが残す名前のファイルかアカウントがあります'], 'isolate'],
+  'forensics.database_log_in_webroot': [['数据库把日志写进了网站目录', 'The database writes its log into the website', '데이터베이스가 웹사이트 폴더에 로그를 씁니다', 'データベースがサイトのフォルダーにログを書き込んでいます'], 'edit'],
+  'forensics.tunnel_tool': [['{p} 能让外面的人绕过防火墙进来', '{p} can let people in past the firewall', '{p}(으)로 외부에서 방화벽을 우회해 들어올 수 있습니다', '{p} は外部からファイアウォールを迂回して入る道になります'], 'who'],
+  'forensics.model_api_connection': [['{p} 连着一个 AI 服务', '{p} is connected to an AI service', '{p}이(가) AI 서비스에 연결되어 있습니다', '{p} が AI サービスに接続しています'], 'who'],
+  'forensics.chat_ui_malicious_code': [['AI 聊天工具里有可疑代码', 'The AI chat tool contains suspicious code', 'AI 채팅 도구에 의심스러운 코드가 있습니다', 'AI チャットツールに不審なコードがあります'], 'who'],
   'forensics.chat_ui_pipe_command_exec': [['AI 聊天工具能运行系统命令', 'The AI chat tool can run system commands', 'AI 채팅 도구가 시스템 명령을 실행할 수 있습니다', 'AI チャットツールがシステムコマンドを実行できます'], 'who'],
-  'forensics.llm_gateway_callback_credential_exfil': [['AI 网关在往外发密钥', 'The AI gateway is sending keys out', 'AI 게이트웨이가 키를 외부로 보내고 있습니다', 'AI ゲートウェイがキーを外部に送っています'], 'isolate'],
+  'forensics.llm_gateway_callback_credential_exfil': [['AI 网关的设置指向一个陌生地址', 'A setting of the AI gateway points to an unknown address', 'AI 게이트웨이 설정이 낯선 주소를 가리킵니다', 'AI ゲートウェイの設定が見知らぬアドレスを指しています'], 'who'],
   'forensics.llm_gateway_custom_code': [['AI 网关里有来历不明的代码', 'The AI gateway runs unknown code', 'AI 게이트웨이에 출처를 알 수 없는 코드가 있습니다', 'AI ゲートウェイに出所不明のコードがあります'], 'who'],
   'forensics.llm_gateway_mcp_stdio_command': [['AI 网关能运行系统命令', 'The AI gateway can run system commands', 'AI 게이트웨이가 시스템 명령을 실행할 수 있습니다', 'AI ゲートウェイがシステムコマンドを実行できます'], 'who'],
   'forensics.llm_gateway_minted_key': [['AI 网关多了一把来历不明的密钥', 'The AI gateway has an unknown new key', 'AI 게이트웨이에 출처를 알 수 없는 키가 생겼습니다', 'AI ゲートウェイに出所不明のキーがあります'], 'secret'],
-  'forensics.llm_gateway_store_model_in_db': [GATE, 'edit'],
+  'forensics.llm_gateway_store_model_in_db': [['AI 网关的设置存在数据库里，还没有检查', 'The AI gateway keeps settings in its database, which was not checked', 'AI 게이트웨이 설정이 데이터베이스에 있어 점검하지 못했습니다', 'AI ゲートウェイの設定はデータベースにあり、未確認です'], 'export'],
   'forensics.llm_gateway_unapproved_model_route': [['AI 网关把请求发给了名单外的地址', 'The AI gateway sends requests to an unlisted address', 'AI 게이트웨이가 목록에 없는 주소로 요청을 보냅니다', 'AI ゲートウェイが許可リスト外に送信しています'], 'who'],
   'zt06.windows_defender_realtime_off': [['杀毒软件的实时保护关着', 'Real-time virus protection is off', '실시간 바이러스 보호가 꺼져 있습니다', 'ウイルス対策のリアルタイム保護が無効です'], 'edit'],
   'zt06.windows_user_writable_autostart': [['开机程序谁都能换掉', 'Anyone can replace a startup program', '누구나 시작 프로그램을 바꿀 수 있습니다', '誰でも自動起動プログラムを差し替えられます'], 'drop'],

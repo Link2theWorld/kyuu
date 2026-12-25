@@ -40,6 +40,8 @@ type Host struct {
 	SudoersDir bool
 	// UnknownKeys holds the fingerprints of the SSH keys that nobody registered. They are no way in for an administrator.
 	UnknownKeys []string
+	// Started tells when programs started, by process number, in ticks since the start of the server. Numbers are used again.
+	Started map[int]int
 }
 
 // HostFirewall is the packet filter of the host.
@@ -237,6 +239,19 @@ func Hosts(facts []core.Fact) map[string]*Host {
 			at(f).Containers = append(at(f).Containers, ContainerFromFact(f))
 		case "host.user":
 			at(f).Accounts = append(at(f).Accounts, accountFromFact(f))
+		case "forensics.process":
+			h := at(f)
+			if h.Started == nil {
+				h.Started = map[int]int{}
+			}
+			h.Started[factInt(f, "pid")] = factInt(f, "start_ticks")
+		}
+	}
+	// kyuu forensics capture reads less of a host than an audit.
+	for _, f := range facts {
+		if f.Kind == "forensics.meta" && f.TargetID != "" && at(f).Init == "" {
+			h := at(f)
+			h.OS, h.Version, h.Init, h.Tools = factStr(f, "os_id"), factStr(f, "os_version"), factStr(f, "init"), factList(f, "tools")
 		}
 	}
 	// Keys belong to accounts that may come later in facts.
