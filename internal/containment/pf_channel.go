@@ -55,7 +55,7 @@ func (c *LocalHostChannel) enforcePF(ctx context.Context, req EnforceRequest) (E
 		return rc, fmt.Errorf("containment: pf: %w", err)
 	}
 	switch req.Op {
-	case EnforceApply, EnforceRenew:
+	case EnforceApply, EnforceRenew, EnforceChange:
 		rules, err := pfRules(req)
 		if err != nil {
 			return fail(err)

@@ -1,6 +1,7 @@
 package containment
 
 import (
+	"errors"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -799,4 +800,102 @@ func TestEnforceScriptTellsTheLogins(t *testing.T) {
 			t.Errorf("without ss and journalctl: %+v", rc)
 		}
 	})
+}
+
+// One action blocks a list of addresses. Each ends by itself, and nobody who runs the server is among them.
+func TestEnforceScriptBlocksAList(t *testing.T) {
+	const id, other = "enf_00000000000a", "enf_00000000000b"
+	shells := enforceShells(t)
+	for name, tools := range map[string][]string{
+		"nftables": {"nft", "iptables", "ip6tables"}, "ipset": {"ipset", "iptables", "ip6tables"}, "iptables": {"iptables", "ip6tables"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newFakeServer(t, shells[len(shells)-1], true, tools...)
+			s.login(t, fakeLogin{Peer: "198.51.100.77", Account: "admin", Open: true})
+			if err := os.MkdirAll(filepath.Join(s.dir, "proc", "net"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(s.dir, "proc", "net", "fib_trie"), []byte("     |-- 203.0.113.250\n        /32 host LOCAL\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s.edit(t, func(fw *fakeFirewall) {
+				fw.Chains["iptables"][0].Rules = []fakeRule{{Text: "-s 203.0.113.200/32 -j DROP"}}
+			})
+			soon, late := s.expires(t, time.Hour), s.expires(t, 3*time.Hour)
+			req := EnforceRequest{Op: EnforceApply, ID: id, Kind: ActionBlockSources, Expires: late, Allow: []string{"198.18.5.0/24"}, Owners: []string{"192.0.2.7"}}
+			skipped := []SkippedSource{{"300.1.1.1", "invalid"}}
+			for _, o := range [][2]string{{"127.0.0.1", "protected"}, {"203.0.113.250", "self"}, {"198.51.100.77", "ssh"}, {"10.1.2.3", "allowed"},
+				{"198.18.5.9", "allowed"}, {"192.0.2.7", "owner"}} {
+				req.Sources = append(req.Sources, SourceBlock{o[0], late})
+				skipped = append(skipped, SkippedSource{o[0], o[1]})
+			}
+			var want []SourceBlock
+			for i := range 300 {
+				b := SourceBlock{netip.AddrFrom4([4]byte{45, 9, byte(i / 256), byte(i)}).String(), late}
+				if i%10 == 0 {
+					b.Source = netip.PrefixFrom(netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 9, byte(i / 256), byte(i)}), 64).String()
+				}
+				if i%2 == 0 {
+					b.Expires = soon
+				}
+				want = append(want, b)
+			}
+			req.Sources = append(req.Sources, want...)
+			if name == "iptables" {
+				for _, b := range want[256:] {
+					skipped = append(skipped, SkippedSource{b.Source, "limit"})
+				}
+				want = want[:256]
+			}
+			now := time.Unix(s.firewall(t).Now, 0)
+			body, err := req.Render(now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rc := s.run(t, strings.Replace(body, "sources=306\n", "sources=307\n300.1.1.1 60\n", 1))
+			if !rc.OK() || !reflect.DeepEqual(rc.Skipped, skipped) || !rc.Sources[id].Holds(want, now) || rc.Sources[id].N != len(want) {
+				t.Fatalf("%s, skipped %v, %v", rc.Error, rc.Skipped, rc.Sources)
+			}
+			second := EnforceRequest{Op: EnforceApply, ID: other, Kind: ActionBlockSources, Expires: soon, Sources: []SourceBlock{{"45.9.0.1", soon}}}
+			if rc := s.enforce(t, second); !rc.OK() {
+				t.Fatal(rc.Error)
+			}
+
+			// One more, one that may go, and one that has turned out to be an owner.
+			change := req
+			change.Op, change.Sources = EnforceChange, []SourceBlock{{"45.10.0.1", late}, {Source: want[3].Source}}
+			change.Owners = append(change.Owners, want[5].Source)
+			rc = s.enforce(t, change)
+			if name == "iptables" {
+				if err := rc.failure("web-1", EnforceChange); !errors.Is(err, ErrSourcesNotThere) {
+					t.Fatal(err)
+				}
+			} else {
+				want = append(slices.Delete(slices.Clone(want), 3, 6), want[4], change.Sources[0])
+				if !rc.OK() || !rc.Sources[id].Holds(want, now) || !slices.Equal(rc.Skipped, []SkippedSource{{"45.9.0.5", "owner"}}) {
+					t.Fatalf("%s, skipped %v, %v", rc.Error, rc.Skipped, rc.Sources)
+				}
+			}
+
+			s.wait(t, 2*time.Hour)
+			rc = s.enforce(t, EnforceRequest{Op: EnforceList})
+			long := slices.DeleteFunc(slices.Clone(want), func(b SourceBlock) bool { return b.Expires.Equal(soon) })
+			if got := rc.Sources[id]; got.N != len(long) || !got.Holds(want, now.Add(2*time.Hour)) || got.Holds(want, now) || rc.Sources[other].N != 0 {
+				t.Fatalf("after two hours %v, want %d", rc.Sources, len(long))
+			}
+			if len(rc.Actions) != 2 || rc.Actions[0].State != RulesInEffect || rc.Actions[1].State != RulesEnded {
+				t.Fatalf("after two hours: %+v", rc.Actions)
+			}
+			if rc := s.enforce(t, EnforceRequest{Op: EnforceRollback, ID: other}); !rc.OK() || kyuuRules(t, s)[other] != 0 || kyuuRules(t, s)[id] == 0 {
+				t.Fatalf("undo: %s, left %v", rc.Error, kyuuRules(t, s))
+			}
+			if rc := s.enforce(t, EnforceRequest{Op: EnforceOff}); !rc.OK() || len(kyuuRules(t, s)) != 0 || len(s.firewall(t).IPSets) != 0 {
+				t.Fatalf("stop: %s, left %v", rc.Error, kyuuRules(t, s))
+			}
+			if got := s.rules(t, "iptables INPUT"); !slices.Equal(got, []string{"-s 203.0.113.200/32 -j DROP"}) {
+				t.Fatalf("the rules of others: %q", got)
+			}
+		})
+	}
 }

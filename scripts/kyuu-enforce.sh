@@ -17,6 +17,33 @@
 #
 # op=logins changes nothing. It tells who is logged in over SSH and from where a key was used, so that KYUU does not block
 # the people who run this host.
+#
+# kind=block_sources blocks a list of addresses as one action:
+#
+#   KYUU-ENFORCE/1
+#   op=apply
+#   id=enf_0123456789ab
+#   kind=block_sources
+#   allow=198.51.100.0/24           up to 1,000 lines
+#   owner=192.0.2.7                 up to 1,000 lines
+#   expires=2026-12-10T08:00:00Z    the end of the action, with ttl. An address does not outlast it.
+#   ttl=86400
+#   sources=2                       the last field, up to 20,000. So many lines follow:
+#   203.0.113.7 3600                an IPv4 address, and for how many seconds
+#   2001:db8:1:2::/64 3600          or the /64 of an IPv6 address
+#   end
+#
+# op=apply and op=renew replace the list. op=change blocks more addresses, gives those that are blocked a new end, and lets
+# go those with 0 seconds. It answers not_there when this host does not hold all of the action, or holds a rule for each
+# address: then apply all of it. One action has up to 60,000 addresses. A host without nft has a rule for each address up to
+# 256 of them, and the sets of ipset for more, or no more where it has no ipset.
+#
+# An address that must not or cannot be blocked does not stop the others. The receipt has a line skip=ADDRESS,REASON for it:
+# invalid, protected (loopback, link-local, multicast and the like), self (this host has it), ssh (logged in, or connected
+# where logins cannot be read), allowed (allow, or a private network), owner, limit (the action is full) or no_ipv6.
+# The answers to a change, and to list, inspect and logins, have a line sources=ID,NUMBER,DIGEST for each such action: how
+# many addresses it blocks now, and the first 16 digits of the SHA-256 of these addresses, sorted by their bytes, one in a
+# line, IPv6 as 2001:db8:1:2::. DIGEST is empty where there is no sha256sum.
 
 set -u
 set -f
@@ -274,10 +301,11 @@ valid_time() {
 
 # ---- request ------------------------------------------------------------------------------------
 
-KIND='' PROTO='' PORT='' SRC='' EXPIRES='' TTL='' SINCE=''
+KIND='' PROTO='' PORT='' SRC='' EXPIRES='' TTL='' SINCE='' N_SOURCES='' SOURCES=''
 BACKEND="${KYUU_ENFORCE_BACKEND:-}" RATE='' BURST=''
 ALLOWS='' OWNERS='' DOMAINS='' SUFFIXES='' EXCEPTS=''
 N_ALLOW=0 N_OWNER=0 N_DOMAIN=0 N_EXCEPT=0
+MOST=32 MOST_LINES=200
 SEEN=' '
 
 once() {
@@ -287,13 +315,25 @@ once() {
     SEEN="$SEEN$1 "
 }
 
+# network VALUE: whether that is an address or a network. Those of a list of sources can be many, plan looks at them.
+network() {
+    if [ "$KIND" = block_sources ]; then
+        case "$1" in
+            '' | *[!0-9a-f.:/]*) return 1 ;;
+        esac
+        P_CIDR=1
+    else
+        parse_prefix "$1"
+    fi
+}
+
 IFS= read -r line || fail no_request
 [ "$line" = "KYUU-ENFORCE/1" ] || fail bad_header
 ended=0
 n=0
 while IFS= read -r line; do
     n=$((n + 1))
-    [ "$n" -le 200 ] || fail too_many_lines
+    [ "$n" -le "$MOST_LINES" ] || fail too_many_lines
     if [ "$line" = end ]; then
         ended=1
         break
@@ -308,7 +348,7 @@ while IFS= read -r line; do
         op)
             once op
             case "$val" in
-                apply | rollback | renew | list | inspect | logins | off) OP=$val ;;
+                apply | rollback | renew | change | list | inspect | logins | off) OP=$val ;;
                 *) fail invalid_op ;;
             esac
             ;;
@@ -328,6 +368,7 @@ while IFS= read -r line; do
             once kind
             case "$val" in
                 restrict_service_port | rate_limit_port | block_oob_egress | block_source) KIND=$val ;;
+                block_sources) KIND=$val MOST=1000 MOST_LINES=2010 ;;
                 *) fail invalid_kind ;;
             esac
             ;;
@@ -354,10 +395,9 @@ while IFS= read -r line; do
             BURST=$val
             ;;
         allow)
-            parse_prefix "$val" || fail invalid_allow
-            [ "$P_CIDR" = 1 ] || fail invalid_allow
+            network "$val" && [ "$P_CIDR" = 1 ] || fail invalid_allow
             N_ALLOW=$((N_ALLOW + 1))
-            [ "$N_ALLOW" -le 32 ] || fail too_many_allow
+            [ "$N_ALLOW" -le "$MOST" ] || fail too_many_allow
             ALLOWS="$ALLOWS $val"
             ;;
         src)
@@ -366,9 +406,9 @@ while IFS= read -r line; do
             SRC=$val
             ;;
         owner)
-            parse_prefix "$val" || fail invalid_owner
+            network "$val" || fail invalid_owner
             N_OWNER=$((N_OWNER + 1))
-            [ "$N_OWNER" -le 32 ] || fail too_many_owners
+            [ "$N_OWNER" -le "$MOST" ] || fail too_many_owners
             OWNERS="$OWNERS $val"
             ;;
         domain | suffix)
@@ -408,6 +448,16 @@ while IFS= read -r line; do
             [ "${#val}" -le 7 ] && [ "$val" -le 2592000 ] || fail invalid_since
             SINCE=$val
             ;;
+        sources)
+            case "$val" in
+                '' | *[!0-9]* | 0*) fail invalid_sources ;;
+            esac
+            [ "${#val}" -le 5 ] && [ "$val" -le 20000 ] || fail too_many_sources
+            N_SOURCES=$val
+            SOURCES=$(awk -v n="$val" 'NR <= n { print; next } { ended = $0 == "end"; exit } END { exit !ended }') || fail no_end
+            ended=1
+            break
+            ;;
         *)
             fail unknown_key
             ;;
@@ -421,19 +471,20 @@ case "$OP" in
         ;;
     logins)
         [ -n "$SINCE" ] || fail missing_since
-        [ -z "$ID$KIND$PROTO$PORT$RATE$BURST$SRC$EXPIRES$TTL$ALLOWS$OWNERS$DOMAINS$SUFFIXES$EXCEPTS" ] || fail unexpected_field
+        [ -z "$ID$KIND$PROTO$PORT$RATE$BURST$SRC$EXPIRES$TTL$ALLOWS$OWNERS$DOMAINS$SUFFIXES$EXCEPTS$N_SOURCES" ] || fail unexpected_field
         ;;
     list | inspect | off)
-        [ -z "$ID$KIND$PROTO$PORT$RATE$BURST$SRC$EXPIRES$TTL$ALLOWS$OWNERS$DOMAINS$SUFFIXES$EXCEPTS" ] || fail unexpected_field
+        [ -z "$ID$KIND$PROTO$PORT$RATE$BURST$SRC$EXPIRES$TTL$ALLOWS$OWNERS$DOMAINS$SUFFIXES$EXCEPTS$N_SOURCES" ] || fail unexpected_field
         ;;
     rollback)
         [ -n "$ID" ] || fail missing_id
-        [ -z "$KIND$PROTO$PORT$RATE$BURST$SRC$EXPIRES$TTL$ALLOWS$OWNERS$DOMAINS$SUFFIXES$EXCEPTS" ] || fail unexpected_field
+        [ -z "$KIND$PROTO$PORT$RATE$BURST$SRC$EXPIRES$TTL$ALLOWS$OWNERS$DOMAINS$SUFFIXES$EXCEPTS$N_SOURCES" ] || fail unexpected_field
         ;;
-    apply | renew)
+    apply | renew | change)
         [ -n "$ID" ] || fail missing_id
         [ -n "$EXPIRES" ] || fail missing_expires
         [ -n "$TTL" ] || fail missing_ttl
+        [ "$KIND" = block_sources ] || [ "$OP$N_SOURCES" = "${OP#change}" ] || fail unexpected_field
         case "$KIND" in
             restrict_service_port)
                 [ "$PROTO" = tcp ] && [ -n "$PORT" ] || fail missing_port
@@ -446,6 +497,10 @@ case "$OP" in
             block_source)
                 [ -n "$SRC" ] || fail missing_src
                 [ -z "$PROTO$PORT$RATE$BURST$ALLOWS$DOMAINS$SUFFIXES$EXCEPTS" ] || fail unexpected_field
+                ;;
+            block_sources)
+                [ -n "$N_SOURCES" ] || fail missing_sources
+                [ -z "$PROTO$PORT$RATE$BURST$SRC$DOMAINS$SUFFIXES$EXCEPTS" ] || fail unexpected_field
                 ;;
             block_oob_egress)
                 [ -n "$DOMAINS$SUFFIXES" ] || fail missing_domain
@@ -488,7 +543,7 @@ ssh_ports() {
     echo $SSH_PORT $(sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }')
 }
 
-if [ "$OP" = apply ] || [ "$OP" = renew ]; then
+if [ -n "$KIND" ]; then
     if [ "$SSH_SET" = 1 ] && [ -z "$SSH_IP" ]; then
         fail ssh_client_unparsed
     fi
@@ -625,6 +680,7 @@ logins() {
 
 # Reading the journal can take a while. No change of the firewall has to wait for it.
 [ "$OP" != logins ] || LOGINS=$(logins)
+[ "$KIND" != block_sources ] || read_logins
 
 # ---- firewall -----------------------------------------------------------------------------------
 
@@ -645,7 +701,7 @@ locked() {
 if ! command -v flock >/dev/null 2>&1; then
     # Two changes could mix. An undo and a stop have to work all the same.
     case "$OP" in
-        apply | renew) fail no_flock ;;
+        apply | renew | change) fail no_flock ;;
     esac
 elif [ -w "${LOCK%/*}" ]; then
     exec 9>"$LOCK"
@@ -686,12 +742,21 @@ keep_ours() {
 "
 }
 
+# read_ipsets: sets IPSETS to the names of the sets of KYUU.
+read_ipsets() {
+    IPSETS=''
+    SAID=$(ipset list -n 2>/dev/null) || return 1
+    IPSETS=$(printf '%s\n' "$SAID" | grep '^kyuu[46]_')
+    return 0
+}
+
 # read_rules: sets NFT and FAMS to the firewalls of this host, NFT_NOW and IPT_NOW to what they hold for KYUU. FWDS are the
-# families whose forwarded traffic, as to a container, iptables can stop.
+# families whose forwarded traffic, as to a container, iptables can stop. IPSETS are the sets of KYUU, or none when IPSET is
+# 0. HELD has a line for each address of a list that is blocked now: action, address.
 # Lines of NFT_NOW: table, set NAME, filled NAME, chain NAME, rule CHAIN HANDLE TAG MATCH.
 # Lines of IPT_NOW: iptables, ip6tables, or one of them with -mangle for that table, then a line of its -S.
 read_rules() {
-    NFT=0 NFT_NOW='' FAMS='' FWDS='' IPT_NOW=''
+    NFT=0 NFT_NOW='' FAMS='' FWDS='' IPT_NOW='' IPSET=0 HELD=''
     if reads nft list tables; then
         NFT=1
         if printf '%s\n' "$SAID" | grep -qx 'table inet kyuu'; then
@@ -708,6 +773,19 @@ read_rules() {
                     match($0, /# handle [0-9]+$/)
                     print "rule", chain, substr($0, RSTART + 9), tag, body
                 }')
+            case "$NFT_NOW" in
+                *'set s4_'*)
+                    HELD=$(printf '%s\n' "$SAID" | awk '
+                        $1 == "set" { list = $2 ~ /^s[46]_/; id = "enf_" substr($2, 4) }
+                        list && $1 == "elements" { open = 1; sub(/^[^{]*[{]/, "") }
+                        open {
+                            open = !/}/
+                            sub(/}.*/, "")
+                            n = split($0, part, ",")
+                            for (i = 1; i <= n; i++) if (split(part[i], word, " ")) print id, word[1]
+                        }')
+                    ;;
+            esac
         fi
     fi
     for _f in 4 6; do
@@ -719,6 +797,15 @@ read_rules() {
         FWDS="$FWDS $_f"
         keep_ours "$BIN-mangle"
     done
+    HELD="$HELD
+$(ipt_rules | awk '$6 == "one" && $1 ~ /:KYUU-IN$/ { sub(/[\/].*/, "", $8); print $3, $8 }')"
+    if read_ipsets; then
+        IPSET=1
+        for _s in $IPSETS; do
+            HELD="$HELD
+$(ipset save "$_s" 2>/dev/null | awk -v id="enf_${_s#kyuu?_}" '$1 == "add" { sub(/[\/].*/, "", $3); print id, $3 }')"
+        done
+    fi
 }
 
 # allowed FAM: sets LIST to the networks that keep a restricted or limited port.
@@ -742,6 +829,160 @@ owners() {
         if [ "$P_FAM" = "$1" ] && overlaps "$P_FAM" "$S_NET" "$S_BITS" "$P_NET" "$P_BITS"; then
             LIST="$LIST $_own"
         fi
+    done
+}
+
+# ---- a list of sources --------------------------------------------------------------------------
+
+# own_addresses prints those of this host.
+own_addresses() {
+    awk '$1 == "|--" { a = $2 } /\/32 host LOCAL/ { print a }' "$PROC/net/fib_trie" 2>/dev/null
+    awk '{ gsub(/..../, "&:", $1); print substr($1, 1, 39) }' "$PROC/net/if_inet6" 2>/dev/null
+}
+
+# plan MAX: prints what the request comes to, as add,ADDRESS,SECONDS and drop,ADDRESS and skip=ADDRESS,REASON, or fail CODE.
+# IPv4 goes in two numbers and IPv6 in eight: not every awk can count further than 2^31. A network is looked up by its
+# first bits, once for each length that there is.
+plan() {
+    {
+        printf 'protected %s\n' $PROTECTED
+        own_addresses | sed 's/^/self /'
+        [ -z "$SSH_IP" ] || echo "ssh $SSH_IP"
+        if [ "$LOGINS_READ" = yes ]; then
+            printf '%s\n' "$LOGGED_IN" | sed 's/^open/ssh/'
+        else
+            printf '%s\n' "$CONNECTED" | sed 's/^/ssh /'
+        fi
+        printf 'allowed %s\n' $BUILTIN_ALLOW_V4 $BUILTIN_ALLOW_V6 $ALLOWS
+        [ -z "$OWNERS" ] || printf 'owner %s\n' $OWNERS
+        [ "$OP" != change ] || printf '%s\n' "$HELD" | sed -n "s/^$ID /held /p"
+        printf 'list\n%s\n' "$SOURCES"
+    } | awk -v max="$1" -v ttl="$TTL" -v fams="$FAMILIES" '
+        function number(s,   v, i) {
+            v = 0
+            for (i = 1; i <= length(s); i++) v = v * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1
+            return v
+        }
+        # parse: puts an address into g, 16 bits in each. Returns 4 or 6, or 0 when it is none.
+        function parse(a,   at, x, y, n, m, i, s) {
+            if (a ~ /^[0-9.]+$/) {
+                if (split(a, x, ".") != 4) return 0
+                for (i = 1; i <= 4; i++) if (x[i] !~ /^[0-9][0-9]?[0-9]?$/ || x[i] ~ /^0./ || x[i] + 0 > 255) return 0
+                g[1] = x[1] * 256 + x[2]
+                g[2] = x[3] * 256 + x[4]
+                return 4
+            }
+            if (a !~ /^[0-9a-f:]+$/) return 0
+            at = index(a, "::")
+            n = at == 1 ? 0 : split(at ? substr(a, 1, at - 1) : a, x, ":")
+            m = !at || at == length(a) - 1 ? 0 : split(substr(a, at + 2), y, ":")
+            if (at ? n + m > 7 : n != 8) return 0
+            for (i = 1; i <= 8; i++) {
+                s = i <= n ? x[i] : i > 8 - m ? y[i - 8 + m] : "0"
+                if (s !~ /^[0-9a-f][0-9a-f]?[0-9a-f]?[0-9a-f]?$/) return 0
+                g[i] = number(s)
+            }
+            return 6
+        }
+        function first(fam, bits,   k, i) {
+            k = fam "/" bits
+            for (i = 1; bits >= 16; i++) { k = k " " g[i]; bits -= 16 }
+            return bits ? k " " int(g[i] / 2 ^ (16 - bits)) : k
+        }
+        function spare(why, net,   fam, at, bits, k) {
+            at = index(net, "/")
+            fam = parse(at ? substr(net, 1, at - 1) : net)
+            bits = at ? substr(net, at + 1) : fam == 4 ? 32 : 128
+            if (!fam || bits !~ /^[0-9]+$/ || bits + 0 > (fam == 4 ? 32 : 128)) return 0
+            bits += 0
+            if (bits > 64) bits = 64 # what is blocked for IPv6 is a /64
+            k = first(fam, bits)
+            if (!(k in reason)) reason[k] = why
+            if (!((fam, bits) in known)) { known[fam, bits] = 1; long[fam, ++n_long[fam]] = bits }
+            return 1
+        }
+        function spared(fam,   i, k) {
+            for (i = 1; i <= n_long[fam]; i++) {
+                k = first(fam, long[fam, i])
+                if (k in reason) return reason[k]
+            }
+            return ""
+        }
+        # text: the address in g as nft and ipset print it.
+        function text(fam,   s, i, n) {
+            if (fam == 4) return int(g[1] / 256) "." (g[1] % 256) "." int(g[2] / 256) "." (g[2] % 256)
+            for (n = 4; n && !g[n]; n--);
+            for (i = 1; i <= n; i++) s = s sprintf("%x:", g[i])
+            return s ":"
+        }
+        function skip(a, why) {
+            gsub(/[^A-Za-z0-9_.:\/-]/, "_", a)
+            print "skip=" substr(a, 1, 50) "," why
+        }
+        function drop(a) {
+            if (!(a in held)) return
+            print "drop," a
+            delete held[a]
+            size--
+        }
+
+        list { sources++ }
+        !list && $1 == "list" {
+            list = 1
+            # Somebody whose address is blocked can have turned out to be one of the owners.
+            for (a in held) if ((why = spared(parse(a))) != "") late[a] = why
+            for (a in late) { drop(a); skip(a, late[a]) }
+            next
+        }
+        !list && $1 == "held" { held[$2] = 1; size++; next }
+        !list {
+            if (NF < 2 || spare($1, $2) || $1 != "allowed" && $1 != "owner") next
+            print "fail invalid_" ($1 == "owner" ? $1 : "allow")
+            exit
+        }
+        {
+            at = index($1, "/")
+            fam = length($1) > 50 ? 0 : parse(at ? substr($1, 1, at - 1) : $1)
+            if (fam == 4 ? at : substr($1, at) != "/64" || !at || g[5] + g[6] + g[7] + g[8]) fam = 0
+            if (!fam || NF != 2 || $2 !~ /^[0-9]+$/ || length($2) > 6) { skip($1, "invalid"); next }
+            a = text(fam)
+            if (a in done) next
+            done[a] = 1
+            if (!($2 + 0)) { drop(a); next }
+            why = spared(fam)
+            if (why == "" && !index(fams, fam)) why = "no_ipv" fam
+            if (why == "" && !(a in held) && size >= max) why = "limit"
+            if (why != "") { if (!(a in late)) skip($1, why); drop(a); next }
+            if (!(a in held)) { held[a] = 1; size++ }
+            print "add," a "," ($2 + 0 < ttl + 0 ? $2 + 0 : ttl)
+        }'
+}
+
+# listed: whether this host holds all of $ID, with sets that can be changed.
+listed() {
+    actions | grep -q "^$ID ok " || return 1
+    if [ "$BACKEND" = nftables ]; then
+        printf '%s\n' "$NFT_NOW" | grep -qx "set s4_$HEX"
+    else
+        printf '%s\n' "$IPSETS" | grep -qx "kyuu4_$HEX"
+    fi
+}
+
+# kept: whether the lists of $ID are as the plan has them. An address that has little time left can be gone already.
+kept() {
+    { printf '%s\n' "$HELD" | sed -n "s/^$ID /held,/p"; printf '%s\n' "$PLAN"; } | awk -F, -v op="$OP" '
+        $1 == "held" { held[$2] = 1; n++ }
+        $1 == "drop" && ($2 in held) { wrong = 1 }
+        $1 == "add" && ($2 in held) { found++ }
+        $1 == "add" && !($2 in held) && $3 > 60 { wrong = 1 }
+        END { exit wrong || op != "change" && found != n }'
+}
+
+# sources: a line for each action that blocks a list: how many addresses, and their digest.
+sources() {
+    for _id in $(printf '%s\n' "$HELD" | awk 'NF && !($1 in seen) { seen[$1] = 1; print $1 }'); do
+        _sum=$(printf '%s\n' "$HELD" | sed -n "s/^$_id //p" | sort | sha256sum 2>/dev/null)
+        printf 'sources=%s,%s,%.16s\n' "$_id" "$(printf '%s\n' "$HELD" | grep -c "^$_id ")" "$_sum"
     done
 }
 
@@ -769,10 +1010,11 @@ nft_rules() {
         }'
 }
 
-# nft_forget: the statements that remove the rules and the sets of $ID. A chain of an earlier KYUU goes with its last rule.
+# nft_forget [change]: the statements that remove the rules and the sets of $ID. A change leaves the list of addresses. A
+# chain of an earlier KYUU goes with its last rule.
 nft_forget() {
-    printf '%s\n' "$NFT_NOW" | awk -v id="$ID" '
-        $1 == "set" && $2 ~ ("_" substr(id, 5) "$") { sets[++n] = $2 }
+    printf '%s\n' "$NFT_NOW" | awk -v id="$ID" -v op="${1:-}" '
+        $1 == "set" && $2 ~ ("_" substr(id, 5) "$") && (op != "change" || $2 !~ /^s[46]_/) { sets[++n] = $2 }
         $1 == "chain" && $2 != "prerouting" && $2 != "postrouting" { rest[$2] = 0 }
         $1 != "rule" { next }
         { split($4, tag, "|") }
@@ -791,8 +1033,8 @@ nft_rule() {
 $1 rule inet kyuu $2 $4 meta nfproto @f_$HEX $3 comment \"kyuu-$ID|$EXPIRES|@N@\""
 }
 
-# nft_list WORDS: sets NFT_SET to { a, b }.
-nft_list() {
+# nft_words WORDS: sets NFT_SET to { a, b }.
+nft_words() {
     NFT_SET=''
     for _w in $1; do
         NFT_SET="$NFT_SET${NFT_SET:+, }$_w"
@@ -800,8 +1042,28 @@ nft_list() {
     NFT_SET="{ $NFT_SET }"
 }
 
+# nft_list: the statements that bring PLAN into the sets of $ID. To add an address that is there does not change how long it
+# stays, and one that is not there cannot be deleted. So a change adds it, deletes it and adds it again.
+nft_list() {
+    printf '%s\n' "$PLAN" | awk -F, -v op="$OP" -v hex="$HEX" '
+        function out(set,   to) {
+            to = " element inet kyuu " set "_" hex " { "
+            if (op == "change" && all[set] != "") print "add" to all[set] " }\ndelete" to all[set] " }"
+            if (new[set] != "") print "add" to new[set] " }"
+            n[set] = 0
+            all[set] = new[set] = ""
+        }
+        $1 == "add" || $1 == "drop" {
+            set = $2 ~ /:/ ? "s6" : "s4"
+            all[set] = all[set] (all[set] == "" ? "" : ", ") $2
+            if ($1 == "add") new[set] = new[set] (new[set] == "" ? "" : ", ") $2 " timeout " $3 "s"
+            if (++n[set] == 1000) out(set)
+        }
+        END { out("s4"); out("s6") }'
+}
+
 nft_apply() {
-    HEX=${ID#enf_} RULES=0
+    RULES=0
     NFT_ADD="add set inet kyuu f_$HEX { type nf_proto; flags timeout; }
 add element inet kyuu f_$HEX { ipv4 timeout ${TTL}s, ipv6 timeout ${TTL}s }"
     if [ "$KIND" = block_source ]; then
@@ -815,14 +1077,22 @@ add element inet kyuu f_$HEX { ipv4 timeout ${TTL}s, ipv6 timeout ${TTL}s }"
             nft_rule insert prerouting return "$_ip saddr $_o ct state established,related"
             nft_rule insert postrouting return "$_ip daddr $_o ct state established,related"
         done
+    elif [ "$KIND" = block_sources ]; then
+        NFT_ADD="$NFT_ADD
+add set inet kyuu s4_$HEX { type ipv4_addr; size 65535; flags timeout; }
+add set inet kyuu s6_$HEX { type ipv6_addr; size 65535; flags timeout; }"
+        for _way in 'prerouting saddr' 'postrouting daddr'; do
+            nft_rule insert "${_way% *}" drop "ip ${_way#* } @s4_$HEX"
+            nft_rule insert "${_way% *}" drop "ip6 ${_way#* } & ffff:ffff:ffff:ffff:: @s6_$HEX"
+        done
     else
         # Replies to connections that start here can arrive on the same port number.
         _at="iifname != \"lo\" fib daddr type local ct direction original $PROTO dport $PORT"
         allowed 4
-        nft_list "$LIST"
+        nft_words "$LIST"
         nft_rule add prerouting return "$_at ip saddr $NFT_SET"
         allowed 6
-        nft_list "$LIST"
+        nft_words "$LIST"
         nft_rule add prerouting return "$_at ip6 saddr $NFT_SET"
         if [ "$KIND" = restrict_service_port ]; then
             nft_rule add prerouting drop "$_at"
@@ -837,8 +1107,9 @@ add set inet kyuu r${_v%:*}_$HEX { type ipv${_v%:*}_addr; size 65535; flags dyna
     fi
     {
         printf '%s\n' "$NFT_TABLE"
-        nft_forget
+        nft_forget "$OP"
         printf '%s\n' "$NFT_ADD" | sed "s/@N@/$RULES/"
+        [ "$KIND" != block_sources ] || nft_list
     } | nft -f - >&2
 }
 
@@ -852,7 +1123,8 @@ nft_undo() {
 # KYUU-FWD is in the table mangle, which comes before filter: what Docker or another program accepts there never gets to a
 # rule behind it. An earlier KYUU had the chain in filter, jumped to from DOCKER-USER.
 
-# ipt_rules: one line per KYUU rule: place, number in its chain, action, expiry, number of rules, state, match.
+# ipt_rules: one line per KYUU rule: place, number in its chain, action, expiry, number of rules, state, match. A rule for
+# one address of a list has the state one, or over when that address has had its time.
 ipt_rules() {
     printf '%s\n' "$IPT_NOW" | awk -v now="$(date -u +%Y-%m-%dT%H:%M:%S)" '
         { bin = $1; sub(/^[^ ]+ /, "") }
@@ -866,16 +1138,17 @@ ipt_rules() {
             n++
             place[n] = chain
             head[n] = number[chain] " " tag[1] " " tag[2] " " tag[3]
-            state[n] = "ok"
+            one = tag[4] == "one"
+            state[n] = one ? "one" : "ok"
             if (tag[3] == "-") state[n] = "old"
-            else if (substr($0, RSTART + 11, RLENGTH - 11) < now) state[n] = "ended"
+            else if (substr($0, RSTART + 11, RLENGTH - 11) < now) state[n] = one ? "over" : "ended"
             body[n] = $0
             sub(/^-A [^ ]+ /, "", body[n])
             sub(/-m comment --comment [^ ]+ /, "", body[n])
         }
         END {
             for (i = 1; i <= n; i++) {
-                if (state[i] == "ok" && !(place[i] in jump)) state[i] = "unused"
+                if (state[i] ~ /^o(k|ne)$/ && !(place[i] in jump)) state[i] = "unused"
                 print place[i], head[i], state[i], body[i]
             }
         }'
@@ -921,8 +1194,13 @@ rule() {
         esac
         _line="$_line $_w"
     done
-    IPT_ADD="$IPT_ADD$_line -m comment --comment \"kyuu-$ID|$EXPIRES|@N@\" -m time --datestop $DATESTOP -j $_target
+    IPT_ADD="$IPT_ADD$_line -m comment --comment \"kyuu-$ID|$EXPIRES|@N@$ONE\" -m time --datestop $DATESTOP -j $_target
 "
+}
+
+# ends_in SECONDS: sets DATESTOP.
+ends_in() {
+    DATESTOP=$(date -u -d "@$((_now + $1))" +%Y-%m-%dT%H:%M:%S) || fail clock
 }
 
 # oob_rule FAM CHAIN TARGET PROTO PORT FLAG PATTERN
@@ -968,9 +1246,60 @@ port_rules() {
     rule "$_pf" -A "$_pc" DROP "$@"
 }
 
+# ipset_list brings PLAN into the sets of $ID. Those of a new list are filled first and then take the place of the old ones.
+ipset_list() {
+    printf '%s\n' "$PLAN" | awk -F, -v op="$OP" -v hex="$HEX" -v fams="$FAMS" '
+        BEGIN {
+            n = split(fams, fam, " ")
+            new = op == "change" ? "" : "_new"
+            type[4] = "hash:ip family inet"
+            type[6] = "hash:net family inet6"
+            for (i = 1; new != "" && i <= n; i++) {
+                set = "kyuu" fam[i] "_" hex
+                print "create " set " " type[fam[i]] " maxelem 65535 timeout 0"
+                print "create " set new " " type[fam[i]] " maxelem 65535 timeout 0"
+                print "flush " set new
+            }
+        }
+        { set = ($2 ~ /:/ ? "kyuu6_" : "kyuu4_") hex new " " $2 ($2 ~ /:/ ? "/64" : "") }
+        $1 == "add" { print "add " set " timeout " $3 }
+        $1 == "drop" && new == "" { print "del " set }
+        END {
+            for (i = 1; new != "" && i <= n; i++) {
+                set = "kyuu" fam[i] "_" hex
+                print "swap " set new " " set "\ndestroy " set new
+            }
+        }' | ipset -exist restore >&2
+}
+
+# ipset_forget [all]: removes the sets of $ID. The kernel can hold on to one for a moment after its last rule has gone.
+ipset_forget() {
+    for _s in $IPSETS; do
+        case "$_s" in
+            kyuu[46]_"$HEX" | kyuu[46]_"$HEX"_new) ;;
+            *) [ "${1:-}" = all ] || continue ;;
+        esac
+        for _try in 1 2 3 4 5; do
+            ! ipset destroy "$_s" 2>/dev/null || break
+            sleep 0.2 2>/dev/null
+        done
+    done
+}
+
+# ipsets_left: a line for each set that is still there, of $ID or, without one, of any action.
+ipsets_left() {
+    for _s in $IPSETS; do
+        case "$_s" in
+            kyuu[46]_"$HEX"*) echo "left=ipset,$_s,0" ;;
+        esac
+    done
+}
+
 ipt_apply() {
-    RULES=0 IPT_ADD='' MISSED=''
-    _now=$(date -u +%s) && DATESTOP=$(date -u -d "@$((_now + TTL))" +%Y-%m-%dT%H:%M:%S) || fail clock
+    RULES=0 IPT_ADD='' MISSED='' ONE=''
+    _now=$(date -u +%s) || fail clock
+    ends_in "$TTL"
+    [ "$SETS" = 0 ] || ipset_list || return 1
     for _f in $FAMS; do
         [ "$KIND" != block_source ] || [ "$_f" = "$S_FAM" ] || continue
         _fwd=1
@@ -987,6 +1316,31 @@ ipt_apply() {
                 for _o in $LIST; do
                     for _c in $_chains; do
                         rule "$_f" -I "${_c%:*} 1" RETURN "${_c#*:}" "$_o" -m conntrack --ctstate ESTABLISHED,RELATED
+                    done
+                done
+                ;;
+            block_sources)
+                _chains='KYUU-IN:-s:src KYUU-OUT:-d:dst'
+                [ "$_fwd" = 0 ] || _chains="$_chains KYUU-FWD:-s:src KYUU-FWD:-d:dst"
+                if [ "$SETS" = 1 ]; then
+                    for _c in $_chains; do
+                        rule "$_f" -I "${_c%%:*} 1" DROP -m set --match-set "kyuu${_f}_$HEX" "${_c##*:}"
+                    done
+                    continue
+                fi
+                ONE='|one' _last=''
+                for _l in $PLAN; do
+                    case "$_f$_l" in
+                        4add,*:* | 6add,*.* | [46]skip=*) continue ;;
+                    esac
+                    _l=${_l#add,}
+                    _a=${_l%,*}
+                    [ "$_f" = 4 ] || _a=$_a/64
+                    [ "${_l#*,}" = "$_last" ] || ends_in "${_l#*,}"
+                    _last=${_l#*,}
+                    for _c in $_chains; do
+                        _way=${_c%:*}
+                        rule "$_f" -I "${_c%%:*} 1" DROP "${_way#*:}" "$_a"
                     done
                 done
                 ;;
@@ -1034,17 +1388,18 @@ all_rules() {
     ipt_rules
 }
 
-# actions: one line per action: ID, state, expiry, number of rules. The state is ok when all its rules are in effect. An
-# earlier KYUU wrote none for what a host without DOCKER-USER forwards.
+# actions: one line per action: ID, state, expiry, number of rules. The state is ok when all its rules are in effect, or
+# were for the address that they are for. An earlier KYUU wrote none for what a host without DOCKER-USER forwards.
 actions() {
     all_rules | awk -v forwards=" $FWDS " '
         { found[$3]++; expiry[$3] = $4; total[$3] = $5 }
-        $6 != "ok" { state[$3] = $6 }
+        $6 == "over" { over[$3]++ }
+        $6 !~ /^o(k|ne|ver)$/ { state[$3] = $6 }
         /^ip/ { fam = $1 ~ /^ip6/ ? 6 : 4; here[$3 " " fam] = 1 }
         /^ip[^ ]*:KYUU-FWD / { fwd[$3 " " fam] = 1 }
         END {
             for (id in found) {
-                if (!(id in state)) state[id] = found[id] == total[id] ? "ok" : "partial"
+                if (!(id in state)) state[id] = found[id] != total[id] ? "partial" : over[id] == found[id] ? "ended" : "ok"
                 for (fam = 4; fam <= 6; fam += 2) {
                     k = id " " fam
                     if (state[id] == "ok" && (k in here) && !(k in fwd) && index(forwards, " " fam " ")) state[id] = "partial"
@@ -1059,6 +1414,7 @@ undo() {
     IPT_ADD=''
     nft_undo
     ipt_commit
+    ipset_forget
     read_rules
 }
 
@@ -1078,6 +1434,7 @@ ok() {
     exit 0
 }
 
+HEX=${ID#enf_}
 if [ "$OP" = off ]; then
     # Every step is tried, whatever became of the one before. The lists afterwards tell what is left.
     ! command -v nft >/dev/null 2>&1 || nft delete table inet kyuu 2>/dev/null
@@ -1097,6 +1454,7 @@ if [ "$OP" = off ]; then
             "$BIN" -w 10 -D $_rule >&2
         done
     done
+    ! read_ipsets || ipset_forget all
 fi
 
 read_rules
@@ -1106,14 +1464,41 @@ FAMILIES=$CSV
 [ "$NFT" = 0 ] || FAMILIES=4,6
 
 case "$OP" in
-    apply | renew)
+    apply | renew | change)
         if [ "$KIND" = block_oob_egress ] || [ "$BACKEND" = iptables ] || { [ -z "$BACKEND" ] && [ "$NFT" = 0 ]; }; then
             BACKEND=iptables
             [ -n "$FAMS" ] || fail no_iptables
             [ "$KIND" != block_source ] || has_word "$FAMS" "$S_FAM" || fail family_unavailable
             csv "$FAMS"
             FAMILIES=$CSV
+        else
+            BACKEND=nftables
+            [ "$NFT" = 1 ] || fail no_nftables
+        fi
+        SETS=0
+        if [ "$KIND" = block_sources ]; then
+            [ "$OP" != change ] || listed || fail not_there
+            _max=60000
+            [ "$BACKEND" = nftables ] || [ "$IPSET" = 1 ] || _max=256
+            PLAN=$(plan "$_max")
+            case "$PLAN" in
+                fail*) $PLAN ;;
+            esac
+            _skipped=$(printf '%s\n' "$PLAN" | grep '^skip=')
+            _n=$(printf '%s\n' "$PLAN" | grep -c '^add,')
+            if [ "$OP" = change ]; then
+                [ "$BACKEND" = nftables ] || SETS=1
+            elif [ "$_n" = 0 ]; then
+                undo
+                fail no_sources $_skipped
+            elif [ "$BACKEND" = iptables ] && [ "$_n" -gt 256 ]; then
+                # Once the owner has saved a rule that names a set, none of the saved rules load at the next start.
+                SETS=1
+            fi
+        fi
+        if [ "$BACKEND" = iptables ]; then
             if ! ipt_apply; then
+                [ "$OP" != change ] || fail iptables_failed
                 read_rules
                 undo
                 fail iptables_failed
@@ -1121,24 +1506,26 @@ case "$OP" in
             # The action can have been in the other firewall before.
             nft_undo
         else
-            BACKEND=nftables
-            [ "$NFT" = 1 ] || fail no_nftables
             nft_apply || fail nft_failed
             IPT_ADD='' MISSED=''
             ipt_commit
         fi
+        [ "$SETS" = 1 ] || ipset_forget
         read_rules
-        if ! actions | grep -q "^$ID ok $EXPIRES "; then
-            undo
+        if ! actions | grep -q "^$ID ok $EXPIRES " || { [ "$KIND" = block_sources ] && ! kept; }; then
+            [ "$OP" = change ] || undo
             fail not_in_effect
         fi
-        ok "id=$ID" "backend=$BACKEND" "rules=$RULES" "families=$FAMILIES" "expires=$EXPIRES" ${MISSED:+"not_covered=$MISSED"}
+        set -- "id=$ID" "backend=$BACKEND" "rules=$RULES" "families=$FAMILIES" "expires=$EXPIRES" ${MISSED:+"not_covered=$MISSED"}
+        [ "$KIND" != block_sources ] || set -- "$@" $(sources | grep "=$ID,") $_skipped
+        ok "$@"
         ;;
     rollback)
         _n=$(all_rules | grep -c " $ID ")
         undo
         _left=$(all_rules | awk -v id="$ID" '$3 == id { n[$1]++ } END { for (p in n) { c = n[p]; sub(/:/, ",", p); print "left=" p "," c } }')
-        [ -z "$_left" ] || fail rules_left $_left
+        set -- $_left $(ipsets_left)
+        [ "$#" = 0 ] || fail rules_left "$@"
         ok "id=$ID" "rules=$_n" "families=$FAMILIES"
         ;;
     list | inspect | logins)
@@ -1162,6 +1549,7 @@ case "$OP" in
         actions | while read -r _id _state _expiry _n; do
             printf 'active=%s:%s\naction=%s,%s,%s\n' "$_id" "$_n" "$_id" "$_state" "$_expiry"
         done
+        sources
         printf '%s\n' end
         exit 0
         ;;
@@ -1172,7 +1560,7 @@ case "$OP" in
             $2 == "-N" && $3 ~ /^KYUU-/ { n[$1 "," $3] += 0 }
             $2 == "-A" { n[$1 "," $3]++ }
             END { for (c in n) print "left=" c "," n[c] }')"
-        set -- $_left
+        set -- $_left $(ipsets_left)
         [ "$#" = 0 ] || fail rules_left "$@"
         ok "families=$FAMILIES"
         ;;

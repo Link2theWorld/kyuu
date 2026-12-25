@@ -3,6 +3,7 @@ package containment
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -33,7 +34,7 @@ type fakeServer struct {
 var fakeTools = map[string]func(fw *fakeFirewall, args []string) error{
 	"nft": fakeNFT, "iptables": fakeIPTables, "ip6tables": fakeIPTables, "iptables-restore": fakeRestore,
 	"ip6tables-restore": fakeRestore, "sshd": fakeSSHD, "date": fakeDate, "ss": fakeSS, "journalctl": fakeJournal, "timeout": fakeTimeout,
-	"flock": fakeFlock,
+	"flock": fakeFlock, "ipset": fakeIPSet, "sha256sum": fakeSum,
 }
 
 func TestMain(m *testing.M) {
@@ -80,6 +81,8 @@ type fakeFirewall struct {
 	Tables map[string]*fakeTable
 	// Chains are the iptables chains by tool, and those of its table mangle by "iptables mangle".
 	Chains map[string][]*fakeChain
+	// IPSets are the ends of the elements of each ipset.
+	IPSets map[string]map[string]int64
 	Logins []fakeLogin
 
 	tool string
@@ -247,7 +250,7 @@ func (fw *fakeFirewall) print(t *fakeTable, name string) {
 			}
 		}
 		if len(left) > 0 {
-			fmt.Printf("\t\telements = { %s }\n", strings.Join(left, ", "))
+			fmt.Printf("\t\telements = { %s }\n", strings.Join(left, ",\n\t\t\t     "))
 		}
 		fmt.Print("\t}\n\n")
 	}
@@ -305,18 +308,29 @@ func (fw *fakeFirewall) commit(script string) error {
 			if named(t.Sets, f[4], setName) == nil {
 				t.Sets = append(t.Sets, &fakeSet{Name: f[4], Handle: fw.next(), Spec: strings.Trim(rest, "{ }"), Until: map[string]int64{}})
 			}
-		case "add element":
+		case "add element", "delete element":
 			s := named(t.Sets, f[4], setName)
 			if s == nil {
 				return fmt.Errorf("Error: No such file or directory\n%s", line)
 			}
 			for _, e := range strings.Split(strings.Trim(rest, "{ }"), ",") {
 				ef := strings.Fields(e)
-				ttl, err := time.ParseDuration(ef[2])
-				if err != nil {
-					return err
+				there := s.Until[ef[0]] > fw.Now
+				if f[0] == "delete" {
+					if !there {
+						return fmt.Errorf("Error: Could not process rule: No such file or directory\n%s", line)
+					}
+					delete(s.Until, ef[0])
+				} else if !there {
+					ttl := 100 * 365 * 24 * time.Hour
+					if len(ef) > 1 {
+						var err error
+						if ttl, err = time.ParseDuration(ef[2]); err != nil {
+							return err
+						}
+					}
+					s.Until[ef[0]] = fw.Now + int64(ttl/time.Second)
 				}
-				s.Until[ef[0]] = fw.Now + int64(ttl/time.Second)
 			}
 		case "add rule", "insert rule", "delete rule", "flush chain", "delete chain":
 			c := named(t.Chains, f[4], chainName)
@@ -423,6 +437,9 @@ func fakeIPTables(fw *fakeFirewall, args []string) error {
 		if target := rule[len(rule)-1]; strings.HasPrefix(target, "KYUU-") && named(chains, target, chainName) == nil {
 			return fmt.Errorf("iptables: No chain/target/match by that name.")
 		}
+		if i := slices.Index(rule, "--match-set"); i >= 0 && fw.IPSets[rule[i+1]] == nil {
+			return fmt.Errorf("iptables: Set %s doesn't exist.", rule[i+1])
+		}
 		if args[0] == "-I" {
 			c.Rules = slices.Insert(c.Rules, max(at-1, 0), fakeRule{Text: text})
 		} else {
@@ -450,6 +467,76 @@ func fakeIPTables(fw *fakeFirewall, args []string) error {
 	default:
 		return fmt.Errorf("iptables %q is not simulated", args)
 	}
+	return nil
+}
+
+// fakeIPSet is ipset with -exist.
+func fakeIPSet(fw *fakeFirewall, args []string) error {
+	if args[0] == "-exist" {
+		args = args[1:]
+	}
+	if args[0] == "list" {
+		for _, name := range slices.Sorted(maps.Keys(fw.IPSets)) {
+			fmt.Println(name)
+		}
+		return nil
+	}
+	if args[0] == "restore" {
+		in, _ := io.ReadAll(os.Stdin)
+		for _, line := range strings.Split(strings.TrimSpace(string(in)), "\n") {
+			if err := fakeIPSet(fw, strings.Fields(line)); err != nil {
+				return fmt.Errorf("%w\n%s", err, line)
+			}
+		}
+		return nil
+	}
+	set := fw.IPSets[args[1]]
+	if set == nil && args[0] != "create" {
+		return fmt.Errorf("ipset: The set with the given name does not exist")
+	}
+	switch args[0] {
+	case "create":
+		if set == nil {
+			if fw.IPSets == nil {
+				fw.IPSets = make(map[string]map[string]int64)
+			}
+			fw.IPSets[args[1]] = make(map[string]int64)
+		}
+	case "flush":
+		clear(set)
+	case "add":
+		ttl, _ := strconv.ParseInt(args[4], 10, 64)
+		set[args[2]] = fw.Now + ttl
+	case "del":
+		delete(set, args[2])
+	case "swap":
+		fw.IPSets[args[1]], fw.IPSets[args[2]] = fw.IPSets[args[2]], set
+	case "save":
+		for _, e := range slices.Sorted(maps.Keys(set)) {
+			if set[e] > fw.Now {
+				fmt.Println("add", args[1], e, "timeout", set[e]-fw.Now)
+			}
+		}
+	case "destroy":
+		for _, chains := range fw.Chains {
+			for _, c := range chains {
+				for _, r := range c.Rules {
+					if strings.Contains(r.Text, " "+args[1]+" ") {
+						return fmt.Errorf("ipset: Set cannot be destroyed: it is in use by a kernel component")
+					}
+				}
+			}
+		}
+		delete(fw.IPSets, args[1])
+	default:
+		return fmt.Errorf("ipset %q is not simulated", args)
+	}
+	return nil
+}
+
+func fakeSum(_ *fakeFirewall, _ []string) error {
+	in, _ := io.ReadAll(os.Stdin)
+	fmt.Printf("%x  -\n", sha256.Sum256(in))
 	return nil
 }
 
@@ -510,7 +597,7 @@ func newFakeServer(t *testing.T, shell string, docker bool, tools ...string) *fa
 		}
 	}
 	fw := &fakeFirewall{Now: 1766563200, SSH: []int{22}, Chains: make(map[string][]*fakeChain)}
-	for _, tool := range append([]string{"sshd", "date", "ss", "journalctl", "timeout", "flock"}, tools...) {
+	for _, tool := range append([]string{"sshd", "date", "ss", "journalctl", "timeout", "flock", "sha256sum"}, tools...) {
 		if err := os.Symlink(self, filepath.Join(s.dir, tool)); err != nil {
 			t.Fatal(err)
 		}
