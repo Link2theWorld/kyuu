@@ -437,6 +437,53 @@ swarm db mysql:8 *:3307->3306/tcp
 	}
 }
 
+// The containers of a user without root rights have a program in front that takes the connections, and ufw filters them
+// like those of every other program.
+func TestPortsOfRootlessContainers(t *testing.T) {
+	for _, process := range []string{"rootlessport", "pasta.avx2", "slirp4netns", "rootlesskit"} {
+		facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "web-01"}, `===KYUU_META===
+host=web-01
+collector=3
+===KYUU_SECTION:listening_sockets===
+Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+tcp   LISTEN 0      4096               *:5433            *:*     users:(("`+process+`",pid=65,fd=4))
+tcp   LISTEN 0      4096               *:8080            *:*     users:(("`+process+`",pid=66,fd=4))
+===KYUU_SECTION:firewall===
+[ufw status verbose]
+Status: active
+Default: deny (incoming), allow (outgoing), deny (routed)
+
+To                         Action      From
+--                         ------      ----
+22/tcp                     ALLOW IN    Anywhere
+8080/tcp                   ALLOW IN    Anywhere
+===KYUU_SECTION:network===
+[established]
+203.0.113.10:5433 198.51.100.9
+===KYUU_SECTION:containers===
+engine=podman running=1
+{"Engine":"podman","Id":"a1","Name":"db","Config":{"Image":"postgres:16"},"HostConfig":{"NetworkMode":"bridge"},"Mounts":[],"NetworkSettings":{"Ports":{"5432/tcp":[{"HostIp":"0.0.0.0","HostPort":"5433"}]}}}
+{"Engine":"podman","Id":"a2","Name":"pages","Config":{"Image":"nginx:1"},"HostConfig":{"NetworkMode":"bridge"},"Mounts":[],"NetworkSettings":{"Ports":{"80/tcp":[{"HostIp":"0.0.0.0","HostPort":"8080"}]}}}
+clients a1 5432 10.0.2.100
+===KYUU_END===
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[any]string{}
+		for _, s := range factsOf(facts, collectors.FactHostSocket) {
+			got[s["port"]] = fmt.Sprint(s["service"], " ", s["container"], " ", s["container_port"], " ", s["firewall_allowed"], " ", s["firewall_specs"], " ", s["published"], " ", s["clients"], " ", s["clients_read"])
+		}
+		want := map[any]string{
+			5433: "postgresql db 5432 false <nil> <nil> [198.51.100.9 via 203.0.113.10] true",
+			8080: "nginx pages 80 true [ufw allow 8080/tcp] <nil> <nil> true",
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s:\n got %v\nwant %v", process, got, want)
+		}
+	}
+}
+
 // Who uses a port is told by the connections of the host, or by those of the container that the kernel passes them on to.
 // Where neither shows it, the audit says so: over UDP, in a swarm, and with a collector that did not look.
 func TestClientsOfPorts(t *testing.T) {

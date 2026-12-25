@@ -463,9 +463,19 @@ func FrontProcess(process string) bool {
 
 // ContainerProcess reports whether a process holds a port for a container.
 func ContainerProcess(process string) bool {
+	switch process {
+	case "docker-proxy", "conmon", "netavark":
+		return true
+	}
+	return RelayProcess(process)
+}
+
+// RelayProcess reports whether a process takes the connections to a container itself, for users of Docker and Podman who
+// are not root. The packet filter treats it as a program of the host. The ports of root are forwarded in the kernel, and
+// most rules for the host do not see them.
+func RelayProcess(process string) bool {
 	switch strings.TrimSuffix(process, ".avx2") {
-	case "docker-proxy", "rootlesskit", // Docker
-		"conmon", "netavark", "rootlessport", "slirp4netns", "pasta", "passt": // Podman
+	case "rootlesskit", "rootlessport", "slirp4netns", "pasta", "passt":
 		return true
 	}
 	return false

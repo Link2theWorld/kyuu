@@ -126,6 +126,8 @@ func init() {
 		redis, firewalld(), redisContainer("docker"))
 	port(setup{name: "redis-podman", about: "Redis in Podman, no firewall", skip: map[string]string{"apt": "Debian and Ubuntu use Docker"}, variant: "nft", private: true, works: betweenContainers},
 		redis, redisContainer("podman"))
+	port(setup{name: "redis-podman-rootless", about: "Redis in the Podman of a user who is not root, port 6379/tcp in firewalld", skip: noFirewalld, variant: "firewalld", private: true},
+		redis, firewalld("--add-port=6379/tcp"), redisOfUser)
 	port(setup{name: "redis-no-nft", about: "Redis package, no firewall, nft not installed", skip: map[string]string{"dnf": "firewalld brings nft"}, variant: "nft",
 		leaves: []string{"^file etc/nftables.conf ", "^nft "}}, // the package that the fix installs stays
 		redis, func(h *host) { h.root("apt-get purge -y -qq nftables >/dev/null && ! command -v nft") }, redisPackage)
@@ -341,6 +343,21 @@ func redisContainer(engine string) func(h *host) {
 		h.root(fmt.Sprintf("%s run -d --name cache --restart always -p 6379:6379 %s", engine, redisImage))
 		h.engine = engine
 	}
+}
+
+// redisOfUser runs Redis as a service that starts a container of an ordinary user.
+func redisOfUser(h *host) {
+	h.root("command -v podman >/dev/null || dnf -y -q install --allowerasing podman; useradd -m pod")
+	file, err := savedImage(redisImage)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.docker("cp", "-q", file, h.name+":/home/pod/redis.tar")
+	h.root(fmt.Sprintf(`
+		chmod 644 /home/pod/redis.tar && runuser -l pod -c 'podman load -q -i redis.tar' >/dev/null 2>&1
+		printf '[Service]\nUser=pod\nDelegate=yes\nExecStart=/usr/bin/podman run --rm --replace --name cache -p 6379:6379 %s\nRestart=always\n[Install]\nWantedBy=multi-user.target\n' \
+			> /etc/systemd/system/cache.service
+		systemctl enable -q --now cache`, redisImage))
 }
 
 // betweenContainers checks that another container of the host reaches Redis in its container.

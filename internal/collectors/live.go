@@ -752,7 +752,7 @@ func linkLiveSockets(sockets []SocketEntry, live *liveSections) []SocketEntry {
 		}
 		identifyService(s, "")
 		if isPublished && (s.Process == "" || core.ContainerProcess(s.Process)) {
-			s.Published, s.ContainerPort = true, to.ContainerPort
+			s.Published, s.ContainerPort = !core.RelayProcess(s.Process), to.ContainerPort
 			attachContainer(s, to.container)
 		} else if id := containerIDFromUnit(s.Unit); id != "" {
 			for _, c := range live.Containers {

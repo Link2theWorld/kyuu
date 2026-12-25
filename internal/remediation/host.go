@@ -96,7 +96,7 @@ type HostSocket struct {
 	SocketUnit string
 	ConfigPath string
 	Container  string
-	// Published is true when the container engine forwards the port to the container.
+	// Published is true when the kernel forwards the port to the container.
 	Published bool
 	Tunnel    string
 	// Open is true when an internet address can reach the port through the packet filter.
