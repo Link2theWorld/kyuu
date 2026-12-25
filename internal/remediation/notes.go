@@ -55,7 +55,7 @@ var notes = map[string]string{
 	"no_way_back":       "This cannot be undone: without a login, {name} only works as long as its account has the password it came with.",
 	"new_login":         "{name} asks for a login from now on: admin@localhost, with the password that the commands printed.",
 	"change_login":      "Then sign in as admin@localhost with the password admin, and change it at once.",
-	"new_key":           "{name} asks for a key from now on. The programs that use it need this one: {command}",
+	"new_key":           "{name} asks for a key from now on. It is in {file}, which only the owner and the group can read. The programs that use the service need this key: {command}",
 	"choose_key":        "Take a key that nobody can guess, such as the output of this command: {command}",
 	"key_in_file":       "{name} takes its key from its settings file, where it is sk-1234, the example that everybody knows. Write another one there, such as the output of this command, and restart the container: {command}",
 	"starts_programs":   "Whoever opens {name} can start programs in it.",

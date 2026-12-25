@@ -510,7 +510,7 @@ func renderAIServiceSettings(h *Host, f core.Finding, _ map[string]string) core.
 		file := c.envFiles()[max(len(c.EnvFiles), 1)-1]
 		plan.Variant, set = "litellm", settings{{"LITELLM_MASTER_KEY", "${LITELLM_MASTER_KEY:?}"}}
 		byHand = []core.PlanNote{note("choose_key", "command", gatewayKey)}
-		plan.After = []core.PlanNote{note("new_key", "name", c.Name, "command", h.command([]step{run("grep ^LITELLM_MASTER_KEY= %s", shellWord(file))}))}
+		plan.After = []core.PlanNote{note("new_key", "name", c.Name, "file", file, "command", h.command([]step{run("grep ^LITELLM_MASTER_KEY= %s", shellWord(file))}))}
 		compose.vars = []string{"LITELLM_MASTER_KEY=" + checkValue}
 		if issues[0] == "default_key" && isSet("DATABASE_URL") && !slices.Contains(c.EnvNames, "LITELLM_SALT_KEY") {
 			// Without a salt, LiteLLM has encrypted what is in its database with the old key.
@@ -555,7 +555,7 @@ func renderAIServiceSettings(h *Host, f core.Finding, _ map[string]string) core.
 		change = set
 	}
 	if instead := compose.make(c, change); instead != nil {
-		if instead[len(instead)-1].Code == "add_options" {
+		if slices.ContainsFunc(instead, func(n core.PlanNote) bool { return n.Code == "add_options" }) {
 			instead = append(instead, byHand...)
 		}
 		return core.RemediationPlan{Before: append(before, instead...), After: after}

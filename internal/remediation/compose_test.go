@@ -717,7 +717,7 @@ func TestSharedSettingsAreForAPerson(t *testing.T) {
 		}
 	}
 	p := newProject(t, "compose.yml", "services:\n  app:\n    environment: &env\n      WEBUI_AUTH: \"False\"\n  worker:\n    environment: *env\n")
-	if plan := p.plan(aiFinding("login_off"), webUIBox); len(plan.Commands) > 0 || !strings.Contains(noteCodes(plan), "shared_settings") {
+	if plan := p.plan(aiFinding("login_off"), webUIBox); len(plan.Commands) > 0 || noteCodes(plan) != "by_hand,add_options,shared_settings,change_login" {
 		t.Errorf("environment that others copy: %s %d commands", noteCodes(plan), len(plan.Commands))
 	}
 }
@@ -886,6 +886,15 @@ func TestNewKeyOfLiteLLM(t *testing.T) {
 			}
 			p := newProject(t, files...)
 			text := p.text()
+			mode := func(want os.FileMode) {
+				info, err := os.Stat(filepath.Join(p.dir, ".env"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := info.Mode().Perm(); got != want {
+					t.Errorf(".env has the mode %v, want %v", got, want)
+				}
+			}
 			plan := p.plan(aiFinding(tc.issue), box{lines: tc.lines})
 			key := func() string {
 				env := p.services()["app"].(map[string]any)["environment"].(map[string]any)
@@ -903,7 +912,15 @@ func TestNewKeyOfLiteLLM(t *testing.T) {
 			if second := key(); second != first {
 				t.Errorf("the second run makes another key: %s, %s", first, second)
 			}
+			if tc.env == "" {
+				mode(0o600)
+			} else {
+				mode(0o640)
+			}
 			p.mustChange(plan.Undo[0])
+			if tc.env != "" {
+				mode(0o644)
+			}
 			if p.text() != text || strings.TrimSpace(p.read(".env")) != strings.TrimSpace(tc.env) {
 				t.Errorf("after the undo\n%s\n%s", p.text(), p.read(".env"))
 			}
