@@ -347,8 +347,11 @@ func TestFilesOfARepository(t *testing.T) {
 		"opt/linked":   {".env"},
 		"opt/split":    {".env"},
 	}
-	options := map[string][]string{"opt/sha256": {"--object-format=sha256"}, "opt/linked": {"--separate-git-dir", filepath.Join(root, "srv/linked.git")}}
-	for _, repo := range []string{"srv/mono", "srv/mono/own", "opt/pipe", "opt/closed", "opt/sha256", "opt/linked", "opt/split"} {
+	// echo would read the end of a line in the name.
+	tracked[`opt/a\nb`] = []string{".env"}
+	options := map[string][]string{"opt/sha256": {"--object-format=sha256"}, "opt/linked": {"--separate-git-dir", filepath.Join(root, "srv/linked.git")},
+		`opt/a\nb`: {"--separate-git-dir", filepath.Join(root, "srv/b.git")}}
+	for _, repo := range []string{"srv/mono", "srv/mono/own", "opt/pipe", "opt/closed", "opt/sha256", "opt/linked", "opt/split", `opt/a\nb`} {
 		for _, file := range tracked[repo] {
 			write(repo + "/" + file)
 		}
@@ -382,10 +385,38 @@ func TestFilesOfARepository(t *testing.T) {
 	if got := kinds(lines, "git"); got != strings.Join(want, "\n") {
 		t.Errorf("lines\n%s\nwant\n%s", got, strings.Join(want, "\n"))
 	}
-	unread := "unread|/opt/closed/.git/config|cannot be read\nunread|/opt/linked/.git|its repository is elsewhere\n" +
+	unread := `unread|/opt/a\nb/.git|its repository is elsewhere` + "\nunread|/opt/closed/.git/config|cannot be read\nunread|/opt/linked/.git|its repository is elsewhere\n" +
 		"unread|/opt/pipe/.git/index|cannot be read\nunread|/opt/sha256/.git/index|SHA-256\nunread|/opt/split/.git/index|it is in two files"
 	if got := kinds(lines, "unread"); got != unread {
 		t.Errorf("not read\n%s\nwant\n%s", got, unread)
+	}
+}
+
+// An account chooses the names of its folders, also some that look like lines of the collector.
+func TestFilesThatLookLikeOutput(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const odd = "/srv/a\nlink|/x|/etc"
+	for _, dir := range []string{odd, "/opt/api", "/srv/shop/b\nc"} {
+		if err := os.MkdirAll(root+dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if dir != "/opt/api" {
+			if err := os.WriteFile(root+dir+"/.env", []byte("DB_PASSWORD=kq8v2m1p9x\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for from, to := range map[string]string{"/opt/api/.env": odd + "/.env", "/opt/current": root + odd} {
+		if err := os.Symlink(to, root+from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := appFiles(t, root, `{"Mounts":[{"Type":"bind","Source":"`+root+`/opt/current","Destination":"/app"}]}`, "")
+	if got := strings.Join(lines, "\n"); got != "unread|a .env or Compose file|a path with unusual characters\nunread|a folder|a path with unusual characters" {
+		t.Errorf("lines\n%s", got)
 	}
 }
 
