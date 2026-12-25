@@ -662,6 +662,11 @@ func (p *play) wrong(b glance, m move) string {
 					return what + " keeps out the owner, who was known: " + o.Address
 				}
 			}
+			for _, l := range s.logins {
+				if l.open && len(m.between) == 0 && !s.oldScript && !p.store.owners[l.addr].Removed && r.req.Kind == ActionBlockSource && keepsOut(r.req, l.addr) {
+					return what + " keeps out somebody who is logged in: " + l.addr
+				}
+			}
 			switch until, ok := p.words[rec.Key]; {
 			case ok && clock.Before(until):
 				return what + " is what a person undid or refused"
