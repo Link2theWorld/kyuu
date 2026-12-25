@@ -151,6 +151,7 @@ type Enforcer struct {
 	// unstored is who stopped KYUU while the records could not be written. It holds until the stop is stored.
 	unstored atomic.Pointer[string]
 	pause    time.Duration
+	growing  sync.Map // the keys of the lists that this process adds to at the moment
 }
 
 // EnforcementOutcome is the result of processing one candidate.
@@ -318,6 +319,10 @@ func (e *Enforcer) legs(c Candidate) []string {
 		}
 		if c.Block != nil && c.Block.Edge && e.edgeEnabled() {
 			legs = append(legs, LegEdge)
+		}
+	case ActionBlockSources:
+		if l := localFirewall(e.cfg.Host, c.TargetID); hostOK && (l == nil || !l.pf()) {
+			legs = append(legs, LegHost)
 		}
 	case ActionDisableChatUIItem:
 		if e.cfg.AIApps != nil && c.ChatItem != nil && c.ChatItem.App != "" {
@@ -590,6 +595,16 @@ func succeed(next *core.EnforcementRecord, waiting core.EnforcementRecord) {
 	}
 }
 
+// blockedBefore counts the blocks of a source that ran out in the last weeks. Whoever comes back is blocked for longer.
+func (e *Enforcer) blockedBefore(ctx context.Context, source string) (int, error) {
+	alone, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Kind: string(ActionBlockSource), Subject: source})
+	if err != nil {
+		return 0, err
+	}
+	lists, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Kind: string(ActionBlockSources)})
+	return core.BlockedBefore(slices.Concat(alone, lists), e.now().Add(-core.RememberBlocks))[source], err
+}
+
 // propose classifies a candidate and stores the action that follows from it. It returns nil when a request goes on
 // waiting for a person.
 func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) (*step, error) {
@@ -614,6 +629,15 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 	ttl := e.cfg.DefaultTTL
 	if w.ttl > 0 {
 		ttl = w.ttl
+	}
+	if byItself && c.Kind == ActionBlockSource {
+		before, err := e.blockedBefore(ctx, c.Block.Source)
+		if err != nil {
+			return nil, err
+		}
+		if before > 0 {
+			ttl = max(ttl, min(e.cfg.DefaultTTL*[]time.Duration{3, 7}[min(before, 2)-1], e.cfg.MaxTTL))
+		}
 	}
 	rec.Actor = strings.TrimSpace(w.actor)
 	actor := firstNonEmpty(rec.Actor, e.cfg.Actor)
@@ -773,6 +797,9 @@ func (e *Enforcer) covers(rec core.EnforcementRecord, next Candidate) bool {
 
 // join returns next with the channels of a waiting request, and whether both are the same action.
 func (e *Enforcer) join(waiting core.EnforcementRecord, next Candidate) (Candidate, bool) {
+	if next.Kind == ActionBlockSources && waiting.Kind == string(next.Kind) {
+		return next, true // it has grown, see list
+	}
 	old, err := DecodeCandidate(waiting)
 	if err != nil || !e.sameRules(old, next) {
 		return next, false
@@ -1169,8 +1196,13 @@ func NoticeOf(event string, recs ...core.EnforcementRecord) core.EnforcementNoti
 			Deed:      r.Deed,
 			Auto:      r.Auto,
 		}
+		if list := r.Listed(); r.Kind == string(ActionBlockSources) && len(list) > 0 {
+			ns[i].Subject, ns[i].Subjects, ns[i].Count = list[0], list[:min(len(list), core.MaxNoticeSubjects)], len(list)
+		}
 		if r.WaitsWithAttack() {
-			ns[i].Attack = r.Attack()
+			if ns[i].Attack = r.Attack(); r.Kind == string(ActionBlockSources) {
+				ns[i].ActionID = "" // the list grows, and one answer does for all of it
+			}
 		}
 	}
 	return core.JoinNotices(ns)

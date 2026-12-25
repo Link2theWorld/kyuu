@@ -97,6 +97,17 @@ func KindOfVisit(path string, m RequestMarkers) VisitKind {
 	return VisitPage
 }
 
+// NobodyAsks reports a request that no visitor of a site sends, whoever runs it: for a file with passwords that is not there,
+// with a trick in its path, or in the name of a tool for attacks.
+func NobodyAsks(method, path string, status int, m RequestMarkers) bool {
+	route := normalizeDetectorRoute(path)
+	key, bridge := credentialBridgeKey(route)
+	if bridge && !publishedBridgeKeys[key] && !answered(status) || neverUsedMethods[strings.ToUpper(method)] {
+		return true
+	}
+	return newFieldProbe(method, route, m, false).has(fieldPathTrickStrong | fieldOffensiveHeader | fieldOOBStrong)
+}
+
 // reDeclaredBot matches a crawler that names itself and its operator, as in "(compatible; SomeBot/1.0; +https://example.com/bot)".
 var reDeclaredBot = regexp.MustCompile(`(?:bot|crawler|spider)\b[^()]*https?://`)
 

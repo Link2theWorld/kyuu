@@ -108,6 +108,9 @@ func blockedSources(rec core.EnforcementRecord) []string {
 		}
 		return append(slices.Clone(spec.Predicate.SourceIPs), spec.Predicate.SourceCIDRs...)
 	}
+	if rec.Kind == string(ActionBlockSources) {
+		return nil // the server leaves the owner out of a list, see spare
+	}
 	if c, err := DecodeCandidate(rec); err == nil && c.Block != nil {
 		return []string{c.Block.Source}
 	}
@@ -139,23 +142,29 @@ func (e *Enforcer) hitsOwner(rec core.EnforcementRecord, owners []core.Owner) *c
 // password opens no port.
 func spare(req *EnforceRequest, owners []core.Owner) []string {
 	src, _ := core.ParseAddrOrPrefix(req.Src)
+	onList := covers(req.Sources)
 	var spared []string
 	for _, o := range owners {
 		at, err := core.ParseAddrOrPrefix(o.Address)
-		if err != nil || o.Removed || o.How == core.SeenVisitors && req.Kind != ActionRateLimitPort || o.Guess() && req.Kind != ActionBlockSource {
+		if err != nil || o.Removed || req.Kind != ActionBlockSources &&
+			(o.How == core.SeenVisitors && req.Kind != ActionRateLimitPort || o.Guess() && req.Kind != ActionBlockSource) {
 			continue
 		}
-		list := &req.Allow
+		list, most := &req.Allow, MaxEnforceAllows
 		switch req.Kind {
 		case ActionBlockSource:
 			if list = &req.Owners; !src.Overlaps(at) || src.Bits() >= at.Bits() {
+				continue
+			}
+		case ActionBlockSources:
+			if list, most = &req.Owners, maxListAllows; !onList(at) {
 				continue
 			}
 		case ActionRestrictServicePort, ActionRateLimitPort:
 		default:
 			continue
 		}
-		if len(*list) < MaxEnforceAllows && !slices.Contains(*list, at.String()) {
+		if len(*list) < most && !slices.Contains(*list, at.String()) {
 			*list = append(*list, at.String())
 			spared = append(spared, o.Address)
 		}

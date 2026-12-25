@@ -505,6 +505,9 @@ type AutoDefenseService struct {
 	tarpitWatcher *anomaly.TarpitSnapshotWatcher
 	logWatcher    *anomaly.LogTailWatcher
 	live          *liveBoard // of the logs, nil without a store
+	blocked       map[string]bool
+	blockedAt     time.Time      // when that was read
+	lists         *attackerLists // nil when KYUU blocks nothing on servers
 
 	replayMu     sync.Mutex
 	seenWebhooks map[string]time.Time
@@ -597,7 +600,17 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 		behaviorLogs:   mergeNonEmptyPaths(opts.AccessLogPaths, opts.BehaviorAccessLogs, cfg.AutoDefense.AccessLogPaths),
 	}
 
+	var onLimit func(anomaly.AnomalyEvent)
+	if _, acts := svc.acts(); acts && ctrl != nil && opts.Policy.AllowFirewallHotDeploy {
+		svc.lists = newAttackerLists(ctrl.BlockAttackers, func(err error) {
+			if svc.out != nil {
+				svc.out(" KYUU auto-defense · error · sources of an attack are not blocked: " + core.SanitizeUntrustedText(err.Error(), 240))
+			}
+		})
+		onLimit = svc.noteOverLimit
+	}
 	wc, err := anomaly.NewWakeController(anomaly.WakeControllerConfig{
+		OnLimit:    onLimit,
 		Policy:     opts.Policy,
 		Correlator: correlator,
 		Ledger:     ledger,
@@ -648,7 +661,9 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 	if len(opts.AccessLogPaths) > 0 || len(opts.SSHLogPaths) > 0 {
 		var (
 			onNotice func(context.Context, anomaly.Notice)
+			onFlood  func(context.Context, anomaly.Flooder)
 			decoys   func(context.Context) ([]string, error)
+			blocked  func(context.Context) (map[string]bool, error)
 		)
 		if opts.Store != nil {
 			if svc.live, err = svc.newLiveBoard(opts.TellLive); err != nil {
@@ -659,6 +674,10 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 			}
 			onNotice = func(_ context.Context, n anomaly.Notice) { svc.live.add(n) }
 			decoys = func(ctx context.Context) ([]string, error) { return decoyPaths(ctx, opts.Store) }
+			blocked = svc.blockedBefore
+		}
+		if svc.lists != nil {
+			onFlood = svc.noteFlooder
 		}
 		lw, err := anomaly.NewLogTailWatcher(anomaly.LogTailWatcherConfig{
 			AccessLogPaths: opts.AccessLogPaths,
@@ -671,11 +690,14 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 			OnAnomaly: func(wCtx context.Context, ev anomaly.AnomalyEvent) {
 				_ = svc.SubmitAnomaly(wCtx, ev)
 			},
-			OnKeyLogin: svc.noteKeyLogin,
-			OnVisitors: svc.noteVisitors,
-			OnNotice:   onNotice,
-			DecoyPaths: decoys,
-			OnUnread:   func(e anomaly.LogError) { svc.reportUnread(core.SourceKindLog, e.Path, e.Err) },
+			OnKeyLogin:    svc.noteKeyLogin,
+			OnVisitors:    svc.noteVisitors,
+			OnNotice:      onNotice,
+			OnFlooder:     onFlood,
+			OnOwnVisit:    svc.noteOwnVisit,
+			DecoyPaths:    decoys,
+			BlockedBefore: blocked,
+			OnUnread:      func(e anomaly.LogError) { svc.reportUnread(core.SourceKindLog, e.Path, e.Err) },
 		})
 		if err != nil {
 			if ownedRT != nil {
@@ -733,6 +755,9 @@ func (s *AutoDefenseService) Start(ctx context.Context) {
 				defer s.watcherWG.Done()
 				_ = s.logWatcher.Run(wCtx)
 			}()
+			if s.lists != nil && s.st != nil {
+				s.watcherWG.Go(func() { s.visitSites(wCtx) })
+			}
 		}
 	}
 	s.mu.Unlock()
@@ -762,6 +787,9 @@ func (s *AutoDefenseService) Stop(ctx context.Context) error {
 		if err := s.wakeCtrl.Stop(ctx); err != nil {
 			firstErr = err
 		}
+	}
+	if s.lists != nil {
+		s.lists.close()
 	}
 	if s.hotDeployRT != nil {
 		if err := s.hotDeployRT.Close(); err != nil && firstErr == nil {

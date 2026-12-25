@@ -39,6 +39,8 @@ type WakeControllerConfig struct {
 	Ledger     *security.Ledger
 	Clock      func() time.Time
 	OnComplete func(WakeRecord)
+	// OnLimit gets the events that KYUU would have been woken for, had there not been so many like them.
+	OnLimit func(AnomalyEvent)
 }
 
 type pendingCoalesceGroup struct {
@@ -313,6 +315,7 @@ func (c *WakeController) Submit(ctx context.Context, ev AnomalyEvent) WakeDecisi
 	if reason != "" {
 		c.mu.Unlock()
 		c.suppress(firstNonEmpty(ev.SourceIP, key), suppressed, reason)
+		c.overLimit(suppressed, ev)
 		return WakeDecision{
 			AnomalyID: ev.ID,
 			Signature: key,
@@ -512,6 +515,15 @@ func (c *WakeController) suppress(subject string, status WakeDecisionStatus, rea
 	}
 }
 
+func (c *WakeController) overLimit(status WakeDecisionStatus, events ...AnomalyEvent) {
+	if c.cfg.OnLimit == nil || status != DecisionSuppressedRateLimit && status != DecisionSuppressedQueueFull {
+		return
+	}
+	for _, ev := range events {
+		c.cfg.OnLimit(ev)
+	}
+}
+
 func (c *WakeController) tellLeftAlone(subject string, status WakeDecisionStatus, reason string, count int) {
 	details := map[string]string{"status": string(status), "count": strconv.Itoa(count)}
 	if reason != "" {
@@ -598,6 +610,7 @@ func (c *WakeController) admitAndQueueBundle(bundle *AnomalyEvidenceBundle, now 
 	if reason != "" {
 		c.mu.Unlock()
 		c.suppress(firstBundleSubject(*bundle), suppressed, reason)
+		c.overLimit(suppressed, bundle.Events...)
 		return "", suppressed, reason
 	}
 	if a := c.attacks[key]; a != nil {
@@ -614,6 +627,7 @@ func (c *WakeController) admitAndQueueBundle(bundle *AnomalyEvidenceBundle, now 
 			c.mu.Unlock()
 			const reason = "bounded wake queue is full"
 			c.suppress(firstBundleSubject(*bundle), DecisionSuppressedQueueFull, reason)
+			c.overLimit(DecisionSuppressedQueueFull, bundle.Events...)
 			return "", DecisionSuppressedQueueFull, reason
 		}
 	}

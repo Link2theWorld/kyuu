@@ -373,7 +373,8 @@ A network probe alone (`kyuu defend <ip>` without host access) assesses ZT-02 on
 |---|---|---|
 | `restrict_service_port` | Self-hosted AI service reachable from the internet | HIGH or above, and the service has no auth by default (Ollama, MCP Inspector) or auth is off |
 | `block_oob_egress` | A host reached an out-of-band capture service | HIGH or above, unless the host is marked sandbox, ephemeral, or non-core |
-| `block_source` | An internal decoy was used | One verified address outside private, CGNAT, Cloudflare, and crawler ranges, and neither yours nor shared by many visitors |
+| `block_source` | An internal decoy was used, or an attack in the logs | One verified address outside private, CGNAT, Cloudflare, and crawler ranges, and neither yours nor shared by many visitors |
+| `block_sources` | More than 12 sources of one attack within an hour, or a flood | The same holds for each address. A flood always asks once |
 | `disable_chat_ui_item`, `block_gateway_key` | Backdoored Open WebUI tool or function, LiteLLM key minted by an unlisted creator | CRITICAL and reversible |
 
 Other actions wait 24 hours for approval, and without `mode: auto` every action does. External decoy hits, self-tests, and public secret scanners never produce an action. Postgres and SMTP decoy logins are blocked only when `kyuu serve` answers them (`--postgres`, `--smtp`), not `kyuu trap listen`.
@@ -423,6 +424,7 @@ enforcement:
 ./kyuu enforce approve enf_0123456789ab
 ./kyuu enforce approve atk_0123456789ab   # all sources of an attack, and new ones that do the same
 ./kyuu enforce rollback enf_0123456789ab
+./kyuu enforce rollback 203.0.113.7        # lets one address go, also from a list
 ./kyuu enforce owners   # your addresses, and those of many visitors
 ./kyuu enforce off      # observe mode, roll back every action, remove the rules of KYUU
 ./kyuu enforce on

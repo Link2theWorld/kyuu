@@ -52,6 +52,7 @@ func EnforcementActionKinds() []ActionKind {
 		ActionRateLimitPort,
 		ActionBlockOOBEgress,
 		ActionBlockSource,
+		ActionBlockSources,
 		ActionDisableChatUIItem,
 		ActionBlockGatewayKey,
 	}
@@ -182,6 +183,7 @@ type Candidate struct {
 	RateLimit  *RateLimitPortSpec `json:"rate_limit,omitempty"`
 	Egress     *OOBEgressSpec     `json:"egress,omitempty"`
 	Block      *SourceBlockSpec   `json:"block,omitempty"`
+	List       *ListSpec          `json:"list,omitempty"`
 	ChatItem   *ChatUIItemSpec    `json:"chat_item,omitempty"`
 	GatewayKey *GatewayKeySpec    `json:"gateway_key,omitempty"`
 }
@@ -224,7 +226,7 @@ func (c Candidate) Validate() error {
 		return invalidf("unknown action kind %q", c.Kind)
 	}
 	specs := 0
-	for _, set := range []bool{c.Port != nil, c.RateLimit != nil, c.Egress != nil, c.Block != nil, c.ChatItem != nil, c.GatewayKey != nil} {
+	for _, set := range []bool{c.Port != nil, c.RateLimit != nil, c.Egress != nil, c.Block != nil, c.List != nil, c.ChatItem != nil, c.GatewayKey != nil} {
 		if set {
 			specs++
 		}
@@ -310,6 +312,18 @@ func (c Candidate) Validate() error {
 		if s.TargetID == "" && !s.Edge {
 			return invalidf("block_source needs a target or the edge")
 		}
+	case ActionBlockSources:
+		if c.List == nil || len(c.List.Sources) > MaxEnforceSources {
+			return invalidf("block_sources needs a list of at most %d sources", MaxEnforceSources)
+		}
+		if c.List.TargetID != c.TargetID || !targetIDPattern.MatchString(c.TargetID) {
+			return invalidf("invalid target %q", c.TargetID)
+		}
+		for source := range c.List.Sources {
+			if s, ok := listed(source); !ok || s != source {
+				return invalidf("invalid source %q", source)
+			}
+		}
 	case ActionDisableChatUIItem:
 		s := c.ChatItem
 		if s == nil {
@@ -394,13 +408,13 @@ func (c Candidate) Renewable() bool {
 // Expiring reports whether the action carries an expiry. AI application actions are held until rollback,
 // because restoring a flagged tool or key on a timer would re-arm it.
 func (c Candidate) Expiring() bool {
-	return c.Kind == ActionRestrictServicePort || c.Kind == ActionRateLimitPort || c.Kind == ActionBlockOOBEgress || c.Kind == ActionBlockSource
+	return c.Kind == ActionRestrictServicePort || c.Kind == ActionRateLimitPort || c.Kind == ActionBlockOOBEgress || c.Kind == ActionBlockSource || c.Kind == ActionBlockSources
 }
 
 // Reversible reports whether every leg of the action has a rollback path.
 func (c Candidate) Reversible() bool {
 	switch c.Kind {
-	case ActionRestrictServicePort, ActionRateLimitPort, ActionBlockOOBEgress, ActionBlockSource:
+	case ActionRestrictServicePort, ActionRateLimitPort, ActionBlockOOBEgress, ActionBlockSource, ActionBlockSources:
 		return true
 	case ActionDisableChatUIItem:
 		return c.ChatItem != nil && (c.ChatItem.ItemType == "tool" || c.ChatItem.ItemType == "function")
@@ -425,6 +439,8 @@ func (c Candidate) Subject() string {
 		return c.Egress.Service
 	case c.Block != nil:
 		return c.Block.Source
+	case c.List != nil:
+		return c.List.subject()
 	case c.ChatItem != nil:
 		return c.ChatItem.ItemType + ":" + c.ChatItem.ItemID
 	case c.GatewayKey != nil:

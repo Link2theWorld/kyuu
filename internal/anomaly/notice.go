@@ -28,13 +28,10 @@ const signUpsToTell = 5
 const refusalsToTell = 100
 
 // accessNotices returns what the owner should hear about after a request.
-func accessNotices(entry *parsedAccessLog, assessment *tarpit.DetectionAssessment, traffic *surgeWatch) []Notice {
+func accessNotices(entry *parsedAccessLog, assessment *tarpit.DetectionAssessment) []Notice {
 	var out []Notice
 	client := core.ClientKey(entry.SourceIP)
 	request := core.SanitizeUntrustedText(entry.Method+" "+tarpit.RedactRecoveryToken(entry.Path), 160)
-	if s, ok := traffic.observe(entry.Timestamp, entry.SourceIP, entry.StatusCode); ok {
-		out = append(out, surgeNotice(s))
-	}
 	if assessment.SignUps >= signUpsToTell {
 		out = append(out, Notice{Rule: core.RuleLiveSignUps, Client: client, Evidence: map[string]any{"count": assessment.SignUps, "request": request}})
 	}

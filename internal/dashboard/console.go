@@ -41,21 +41,25 @@ type DefenseChannelsView struct {
 
 // EnforcementActionView is a sanitized view of one core.EnforcementRecord for the Web Console.
 type EnforcementActionView struct {
-	ID            string `json:"id"`
-	ShortID       string `json:"short_id"`
-	Kind          string `json:"kind"`
-	TargetID      string `json:"target_id"`
-	Subject       string `json:"subject"`
-	Channel       string `json:"channel,omitempty"`
-	Status        string `json:"status"`
-	Mode          string `json:"mode,omitempty"`
-	Reason        string `json:"reason,omitempty"`
-	CreatedAt     string `json:"created_at"`
-	UpdatedAt     string `json:"updated_at"`
-	ExpiresAt     string `json:"expires_at,omitempty"`
-	RollbackToken string `json:"rollback_token,omitempty"`
-	LedgerHash    string `json:"ledger_hash,omitempty"`
-	CanApprove    bool   `json:"can_approve"`
+	ID       string `json:"id"`
+	ShortID  string `json:"short_id"`
+	Kind     string `json:"kind"`
+	TargetID string `json:"target_id"`
+	Subject  string `json:"subject"`
+	// Count is how many addresses the action blocks, when it blocks a list. Sources are the first of them.
+	Count         int      `json:"count,omitempty"`
+	Sources       []string `json:"sources,omitempty"`
+	listed        []string // all that the action blocks
+	Channel       string   `json:"channel,omitempty"`
+	Status        string   `json:"status"`
+	Mode          string   `json:"mode,omitempty"`
+	Reason        string   `json:"reason,omitempty"`
+	CreatedAt     string   `json:"created_at"`
+	UpdatedAt     string   `json:"updated_at"`
+	ExpiresAt     string   `json:"expires_at,omitempty"`
+	RollbackToken string   `json:"rollback_token,omitempty"`
+	LedgerHash    string   `json:"ledger_hash,omitempty"`
+	CanApprove    bool     `json:"can_approve"`
 	// ApproveBlocked is the Code of what is missing when a pending action cannot be carried out.
 	ApproveBlocked string `json:"approve_blocked,omitempty"`
 	CanDeny        bool   `json:"can_deny"`
@@ -417,7 +421,14 @@ func (s *Server) buildEnforcementActionView(rec core.EnforcementRecord, interact
 		// The stored subject is the internal name of the rule.
 		subject = wafRuleSubject(rec.Candidate)
 	}
+	listed, count, sources := rec.Listed(), 0, []string(nil)
+	if rec.Kind == "block_sources" {
+		count, sources = len(listed), listed[:min(len(listed), maxShownSources)]
+	}
 	return EnforcementActionView{
+		Count:         count,
+		Sources:       sources,
+		listed:        listed,
 		ID:            escapeUntrustedField(rec.ID, 80),
 		ShortID:       escapeUntrustedField(shortID, 16),
 		Kind:          cleanSafeProse(rec.Kind),

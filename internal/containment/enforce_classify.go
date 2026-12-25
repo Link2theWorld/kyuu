@@ -317,6 +317,8 @@ func defaultJudgement(c Candidate, cfg ClassifierConfig) Decision {
 			return ask(core.AskBelowHigh, "finding below HIGH")
 		}
 		return decide(VerdictExecute, "oob_core_host", "core host reached an out-of-band capture service")
+	case ActionBlockSources:
+		return decide(VerdictExecute, "attack_goes_on", "more sources of an attack that KYUU blocks") // see vet
 	case ActionBlockSource:
 		if !c.Confirmed {
 			return ask(core.AskUnconfirmed, "source address not verified")

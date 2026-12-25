@@ -157,6 +157,12 @@ func (e *Enforcer) beginTrial(ctx context.Context, rec *core.EnforcementRecord, 
 			})
 		}
 	}
+	if c.Kind == ActionBlockSources && blind {
+		return e.change(ctx, rec, func(r *core.EnforcementRecord) {
+			r.Status, r.Verdict, r.Reason, r.Rule = core.EnforcementPending, string(VerdictAsk), string(core.AskLoginsUnread), ""
+			r.Trial, r.Auto, r.Error, r.ExpiresAt = nil, false, "", timePtr(e.now().Add(e.cfg.ApprovalTTL))
+		})
+	}
 	until := e.now().Add(trialLife)
 	if rec.ExpiresAt != nil && rec.ExpiresAt.Before(until) {
 		until = *rec.ExpiresAt
@@ -170,7 +176,7 @@ func (e *Enforcer) beginTrial(ctx context.Context, rec *core.EnforcementRecord, 
 }
 
 // lookAfter looks at the server after the change, again when something is worse than before.
-func (e *Enforcer) lookAfter(ctx context.Context, rec core.EnforcementRecord, c Candidate) (s sight, why string) {
+func (e *Enforcer) lookAfter(ctx context.Context, rec core.EnforcementRecord, c Candidate, before map[string]string) (s sight, why string) {
 	limited, cancel := context.WithTimeout(ctx, lookLimit)
 	defer cancel()
 	list := func(ctx context.Context) (EnforceReceipt, error) {
@@ -178,7 +184,7 @@ func (e *Enforcer) lookAfter(ctx context.Context, rec core.EnforcementRecord, c 
 	}
 	for try := 1; ; try++ {
 		s = e.look(limited, rec, c, list)
-		if why = worse(rec.Trial.Before, s.answers); why == "" && s.err == nil || try == lookTries {
+		if why = worse(before, s.answers); why == "" && s.err == nil || try == lookTries {
 			return s, why
 		}
 		select {
@@ -198,10 +204,18 @@ func (e *Enforcer) asksFirst(ctx context.Context, rec *core.EnforcementRecord, c
 		return string(core.AskNoExpiry), nil // a rule would stay when KYUU dies
 	}
 	word, err := e.lastWord(ctx, c)
-	if err == nil && word == nil && c.Kind == ActionBlockSource { // the same address, on another server
-		var recs []core.EnforcementRecord
-		recs, err = e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Subject: rec.Subject})
-		word = lastWord(slices.DeleteFunc(recs, func(r core.EnforcementRecord) bool { return r.Kind != rec.Kind }), e.now())
+	if err == nil && word == nil && c.Kind == ActionBlockSource { // the same address, on another server or on a list
+		var recs, lists []core.EnforcementRecord
+		recs, err = e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Kind: rec.Kind, Subject: rec.Subject})
+		if err == nil {
+			lists, err = e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Kind: string(ActionBlockSources)})
+		}
+		for _, l := range lists {
+			if slices.Contains(l.Listed(), rec.Subject) {
+				recs = append(recs, l)
+			}
+		}
+		word = lastWord(recs, e.now())
 	}
 	if err != nil || word != nil {
 		return string(core.AskUndoneBefore), err
@@ -234,7 +248,7 @@ func (e *Enforcer) endTrial(ctx, work context.Context, rec *core.EnforcementReco
 	} else if err != nil {
 		return EventUnconfirmed, nil, err // the rules end by themselves
 	}
-	s, why := e.lookAfter(work, *rec, c)
+	s, why := e.lookAfter(work, *rec, c, rec.Trial.Before)
 	trial, onServer := *rec.Trial, slices.Contains(rec.Channels, LegHost)
 	trial.After = s.answers
 	switch {

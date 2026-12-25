@@ -119,6 +119,7 @@ Access logs, SSH logs and decoys are read for these behaviours, taken from publi
 | Six or more SSH accounts tried from one source | `ssh_multi_account_attempt` |
 | Accepted SSH login after web probing from the same source | `ssh_login_after_web_probe` |
 | Twenty or more addresses of one network (IPv4 /20, IPv6 /44) that each come once within an hour to register, claim, sign in or guess names, and leave | `one_shot_sources` |
+| A source that was blocked in the last 30 days asks for something that no visitor asks for | `blocked_before` |
 | Varied requests under 2 seconds apart (weak) | `machine_cadence` |
 | Fixed User-Agent that Strix sends by default (weak) | `strix_fixed_ua` |
 
@@ -286,11 +287,17 @@ These rules hold for `kyuu serve`, `kyuu wake`, `kyuu enforce`, the console and 
 **Whose address it is.** KYUU asks before it blocks an address of yours, or one that many visitors share.
 
 - Yours is an address from which somebody logged in to a server with a key, is logged in now, or used the console from another computer. KYUU remembers it for 30 days. To know the logins it asks each server with a write channel every 15 minutes. An open login with a password counts too; the request says that it was a password.
-- Many visitors share the address of a proxy, an office or a mobile network. The access log shows it: three browsers that each load a page with its files within a day, in at least 4 different hours, or pages asked for in 8 hours of a day. KYUU does not recognise a proxy that it sees for the first time during an attack. Let the web server log the address of the visitor.
+- Many visitors share the address of a proxy, an office or a mobile network. The access log shows it: three browsers that each load a page with its files within a day, in at least 4 different hours, or pages asked for in 8 hours of a day. With `--access-log`, `kyuu serve` also requests the sites of each server a minute after the start and every hour, with a mark in the query. When the log has another address for that request than one of this machine, that address counts as shared. KYUU does not recognise a proxy that it sees for the first time during an attack. Let the web server log the address of the visitor.
 - `kyuu enforce owners` lists both, `add <ip-or-cidr>` and `remove <ip-or-cidr>` change the list. The console shows it under Protection.
 - When a person approves a block of a network that holds one of these addresses, connections that are open from there go on. New ones are refused.
 
 **A trial.** An action that KYUU takes by itself is sent with a life of 5 minutes. KYUU then logs in to the server again and requests the sites that its web server serves. When a login or a site that worked before does not work any more, KYUU undoes the action. Otherwise the action gets its full life. When KYUU is cut off in between, the kernel ends the rule after the 5 minutes. An action that a person takes or approves has no trial. PF cannot end a rule by itself: there KYUU asks before every action.
+
+**Many sources at once.** An attack that keeps coming from new addresses gets one action, `block_sources`, with a list of up to 20,000 addresses. KYUU makes it when more than 12 sources of one attack come within an hour, and adds new ones every 10 seconds. Each address gets its own trial and its own end. Addresses of yours, shared ones and ones that a person let go stay off the list. PF has no such list.
+
+**A flood.** When a site suddenly gets far more requests than usual (`live.traffic_surge`), KYUU collects the clients that send 60 or more within two minutes, were not there before the flood and open no page with its files. It asks once in every mode, and after an approval blocks them for an hour each. A link that many people open at the same moment can look the same.
+
+**Whoever comes back.** A source whose block ran out in the last 30 days is blocked for 3 days the next time, then for 7. One request that no visitor sends is enough, such as a password file that the site does not have. Blocks that were a mistake do not count.
 
 **While it is in effect.** Every minute `kyuu serve` compares the rules on each server with its records. It puts back rules that a restart or `nft flush ruleset` removed, with the same end, and removes rules of KYUU that belong to no record. Two installations of KYUU on one server remove each other's rules, so connect a server to one of them. Rules of other programs stay as they are. `kyuu enforce status` and the console show the count for each server, or why a server could not be read. An action that is not confirmed is listed as such.
 
@@ -304,9 +311,9 @@ These rules hold for `kyuu serve`, `kyuu wake`, `kyuu enforce`, the console and 
 
 `cloudflare.waf.enabled: false` stops new rules at Cloudflare. Those that are there still end, as long as the zone and the token stay in `kyuu.yaml`.
 
-**Undo.** `kyuu enforce rollback <action-id>` ends an action now, and `--mistake` notes that it was wrong. `kyuu enforce status` counts what KYUU did without a person in the last 30 days, and how much of that was wrong. After an undo KYUU asks before it does the same again. After a denial it does not ask again until `max_ttl` has passed.
+**Undo.** `kyuu enforce rollback <action-id>` ends an action now, `kyuu enforce rollback <ip>` lets one address go, and `--mistake` notes that it was wrong. `kyuu enforce status` counts what KYUU did without a person in the last 30 days, and how much of that was wrong. After an undo KYUU asks before it does the same again. After a denial it does not ask again until `max_ttl` has passed.
 
-**Emergency stop.** `kyuu enforce off` ends every action, cancels every request and removes the rules of KYUU from every server it reaches, whatever the records say. It does not wait for servers that do not answer: it names them and exits with 1, and `kyuu serve` goes on every minute until they are clean. Nothing new is sent until `kyuu enforce on`. When the stop cannot be stored, the command says `not off`.
+**Emergency stop.** `kyuu enforce off` ends every action, cancels every request and removes the rules of KYUU from every server it reaches, whatever the records say. It works with a damaged audit ledger, configuration or database, and without the vault passphrase. It does not wait for servers that do not answer: it names them and exits with 1, and `kyuu serve` goes on every minute until they are clean. Nothing new is sent until `kyuu enforce on`. When the stop cannot be stored, the command says `not off`.
 
 Servers that were connected with v0.7.1 or earlier refuse new actions and do not tell who is logged in until `kyuu-target-init.sh --enforce` is run there again.
 

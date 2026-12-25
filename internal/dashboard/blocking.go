@@ -15,6 +15,9 @@ import (
 // maxListed is how many actions of one kind the console lists. The counts are of all.
 const maxListed = 100
 
+// maxShownSources is how many addresses of a list the page gets.
+const maxShownSources = 50
+
 // Values of EnforcementActionView.State. An action in any of them is open.
 const (
 	StateUndoing = "undoing" // it should be gone, and a channel has not confirmed that

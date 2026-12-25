@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"net/netip"
 	"os"
 	"runtime"
 	"slices"
@@ -28,6 +29,7 @@ type move struct {
 	kind   string
 	server string
 	addr   string
+	more   []string // further addresses of the same attack
 	port   int
 	d      time.Duration
 	// between happens in the middle of the move.
@@ -43,7 +45,7 @@ type interruption struct {
 
 func (m move) String() string {
 	words := []string{m.kind}
-	for _, w := range []string{m.server, m.addr} {
+	for _, w := range append([]string{m.server, m.addr}, m.more...) {
 		if w != "" {
 			words = append(words, w)
 		}
@@ -80,7 +82,7 @@ var playMoves = []struct {
 }{
 	{12, "wait"}, {3, "reboot"}, {2, "rule deleted"}, {4, "network gone"}, {5, "network back"}, {4, "answer lost"}, {3, "request lost"}, {2, "refusal"},
 	{2, "new script"}, {2, "clock"}, {1, "halt"}, {2, "start"}, {2, "zone gone"}, {2, "zone back"}, {1, "zone answer lost"}, {1, "disk full"}, {2, "disk free"},
-	{12, "decoy used"}, {8, "attack in log"}, {5, "decoy touched"}, {4, "open panel"}, {4, "port attacked"},
+	{12, "decoy used"}, {8, "attack in log"}, {5, "decoy touched"}, {4, "open panel"}, {4, "port attacked"}, {10, "attackers"}, {4, "release"},
 	{4, "block"}, {5, "approve"}, {2, "reject"}, {7, "undo"}, {3, "stop"}, {4, "resume"}, {1, "approve only"},
 	{4, "key login"}, {2, "password login"}, {2, "logout"}, {2, "own"}, {2, "disown"},
 }
@@ -111,6 +113,13 @@ func randomMove(r *rand.Rand, between bool) move {
 		m.server, m.port = pick(playServers...), 11434
 	case "port attacked":
 		m.server, m.port = pick(playServers...), 443
+	case "attackers":
+		m.server, m.addr = pick(playServers...), pick(append(addrs, playGateway, playProxy)...)
+		for range r.IntN(4) {
+			m.more = append(m.more, pick(append(addrs, "203.0.113.10", "203.0.113.11", "203.0.113.12", playProxy)...))
+		}
+	case "release":
+		m.addr = pick(append(addrs, "203.0.113.10")...)
 	case "decoy used", "attack in log", "decoy touched":
 		m.server, m.addr = pick(playServers...), pick(append(addrs, playGateway, playProxy)...)
 	case "block":
@@ -405,6 +414,7 @@ func (p *play) happen(m move) {
 		req.TargetID, req.Severity, req.Confirmed = m.server, core.RiskHigh, true
 		p.kyuu(m, func(k *process) { _, _ = k.defence.HotDeployFirewallRule(ctx, req) })
 	}
+	list := func(a Attackers) { p.kyuu(m, func(k *process) { _, _ = k.e.BlockAttackers(ctx, a, "") }) }
 	process := func(c Candidate) { p.kyuu(m, func(k *process) { _, _ = k.e.Process(ctx, []Candidate{c}) }) }
 	lasts := func(kind ActionKind, d time.Duration, parts ...string) {
 		key := candidateKey(kind, m.server, parts...)
@@ -488,6 +498,23 @@ func (p *play) happen(m move) {
 	case "decoy touched":
 		lasts(ActionBlockSource, 2*time.Hour, m.addr)
 		defend(FirewallHotDeployRequest{Kind: ActionBlockSource, Source: m.addr, ModeOverride: ModeApproveOnly})
+	case "attackers":
+		key := []string{core.AttackID(m.server, core.DeedProbes)}
+		lasts(ActionBlockSources, 2*time.Hour, key...)
+		var from []netip.Prefix
+		for _, a := range append([]string{m.addr}, m.more...) {
+			from = append(from, netip.PrefixFrom(netip.MustParseAddr(a), 32))
+		}
+		list(Attackers{Server: m.server, Deed: core.DeedProbes, Sources: from, Severity: core.RiskHigh, TTL: 2 * time.Hour})
+	case "release":
+		p.terminal(m, func(e *Enforcer) {
+			recs, err := e.Release(ctx, m.addr, alice, "")
+			for _, r := range recs {
+				if err == nil {
+					p.words[candidateKey(ActionBlockSource, r.TargetID, m.addr)] = w.clock().Add(MaxBlockTTL)
+				}
+			}
+		})
 	case "open panel":
 		lasts(ActionRestrictServicePort, 24*time.Hour, strconv.Itoa(m.port))
 		process(portCand(m.server, "ollama", m.port, core.RiskCritical, true))
@@ -587,10 +614,32 @@ func (p *play) now() glance {
 	for _, s := range playServers {
 		for _, id := range p.world.inEffect(s) {
 			b.rules[s+" "+id] = true
+			for _, one := range p.world.servers[s].rules[id].now(p.world.now).Sources {
+				b.rules[s+" "+id+" "+one.Source] = true
+			}
 		}
 	}
 	b.owners = p.owners()
 	return b
+}
+
+// longest is how long an action may last: as long as somebody asked for, and longer for a source whose block ran out before.
+func (p *play) longest(rec core.EnforcementRecord) time.Duration {
+	life := p.lives[rec.Key]
+	if rec.Kind != string(ActionBlockSource) {
+		return life
+	}
+	ranOut := 0
+	for _, r := range p.store.recs {
+		switch {
+		case r.ID == rec.ID || !slices.Contains(r.Listed(), rec.Subject):
+		case r.Wrong():
+			return life
+		case r.Status == core.EnforcementExpired:
+			ranOut++
+		}
+	}
+	return max(life, []time.Duration{0, 3 * 24 * time.Hour, 7 * 24 * time.Hour}[min(ranOut, 2)])
 }
 
 // owners are the addresses that KYUU knows as the owner's, without those of open logins.
@@ -617,6 +666,8 @@ func keepsOut(req EnforceRequest, addr string) bool {
 	switch req.Kind {
 	case ActionBlockSource:
 		return in(req.Src)
+	case ActionBlockSources:
+		return slices.ContainsFunc(req.Sources, func(s SourceBlock) bool { return in(s.Source) })
 	case ActionRestrictServicePort, ActionRateLimitPort:
 		return !in(req.Allow...)
 	}
@@ -642,7 +693,21 @@ func (p *play) wrong(b glance, m move) string {
 		for _, id := range w.inEffect(name) {
 			r, rec := s.rules[id], p.store.recs[id]
 			what := fmt.Sprintf("%s on %s (%s %s)", id, name, r.req.Kind, firstNonEmpty(r.req.Src, strconv.Itoa(r.req.Port)))
-			fresh := !b.rules[name+" "+id]
+			fresh, req := !b.rules[name+" "+id], r.now(w.now)
+			if req.Kind == ActionBlockSources {
+				for _, one := range req.Sources {
+					if one.Expires.Sub(w.now) > p.lives[rec.Key] {
+						return fmt.Sprintf("%s blocks %s for %s", what, one.Source, one.Expires.Sub(w.now))
+					}
+				}
+				req.Sources = slices.DeleteFunc(req.Sources, func(one SourceBlock) bool { return b.rules[name+" "+id+" "+one.Source] })
+				fresh = fresh || len(req.Sources) > 0
+				for _, one := range req.Sources {
+					if until, ok := p.words[candidateKey(ActionBlockSource, name, one.Source)]; ok && clock.Before(until) && len(m.between) == 0 {
+						return what + " has an address that a person let go: " + one.Source
+					}
+				}
+			}
 			switch {
 			case !p.ledger.sent[id]:
 				return what + " is in effect and not in the audit ledger"
@@ -653,8 +718,8 @@ func (p *play) wrong(b glance, m move) string {
 				p.strays[id] = true
 			case p.over[id] && rec.Undo == nil && rec.Open():
 				return what + " was ended by a person"
-			case rec.RuleTTL > 0 && r.ends.Sub(r.since) > p.lives[rec.Key]:
-				return fmt.Sprintf("%s lasts %s, and %s were asked for", what, r.ends.Sub(r.since), p.lives[rec.Key])
+			case rec.RuleTTL > 0 && r.ends.Sub(r.since) > p.longest(rec):
+				return fmt.Sprintf("%s lasts %s, and %s were asked for", what, r.ends.Sub(r.since), p.longest(rec))
 			case !byPerson(rec) && rec.OnTrial() && r.ends.Sub(r.since) > trialLife:
 				return what + " is on trial for " + r.ends.Sub(r.since).String()
 			}
@@ -662,12 +727,12 @@ func (p *play) wrong(b glance, m move) string {
 				continue
 			}
 			for _, o := range known {
-				if keepsOut(r.req, o.Address) {
+				if keepsOut(req, o.Address) {
 					return what + " keeps out the owner, who was known: " + o.Address
 				}
 			}
 			for _, l := range s.logins {
-				if l.open && len(m.between) == 0 && !s.oldScript && !p.store.owners[l.addr].Removed && r.req.Kind == ActionBlockSource && keepsOut(r.req, l.addr) {
+				if l.open && len(m.between) == 0 && !s.oldScript && !p.store.owners[l.addr].Removed && req.Kind != ActionRestrictServicePort && req.Kind != ActionRateLimitPort && keepsOut(req, l.addr) {
 					return what + " keeps out somebody who is logged in: " + l.addr
 				}
 			}
@@ -775,15 +840,15 @@ func (p *play) wrongInTheEnd() string {
 				return fmt.Sprintf("%s has %d of %d rules of %s", name, r.have, r.total, id)
 			}
 			for _, o := range p.owners() {
-				if (!byPerson(rec) || r.req.Kind != ActionBlockSource) && keepsOut(r.req, o.Address) {
+				if (!byPerson(rec) || r.req.Kind != ActionBlockSource) && keepsOut(r.now(p.world.now), o.Address) {
 					return fmt.Sprintf("%s keeps out the owner: %s", id, o.Address)
 				}
 				if r.req.Src == playNetwork && !slices.Contains(r.req.Owners, o.Address+"/32") && keepsOut(r.req, o.Address) {
 					return fmt.Sprintf("%s ends the open connections of the owner: %s", id, o.Address)
 				}
 			}
-			if rec.RuleTTL > 0 && r.ends.Sub(r.since) > p.lives[rec.Key] {
-				return fmt.Sprintf("%s lasts %s, and %s were asked for", id, r.ends.Sub(r.since), p.lives[rec.Key])
+			if rec.RuleTTL > 0 && r.ends.Sub(r.since) > p.longest(rec) {
+				return fmt.Sprintf("%s lasts %s, and %s were asked for", id, r.ends.Sub(r.since), p.longest(rec))
 			}
 			if until, ok := p.words[rec.Key]; ok && !byPerson(rec) && !p.earlier[id] && p.world.clock().Before(until) {
 				return id + " is what a person undid or refused"

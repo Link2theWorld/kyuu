@@ -71,7 +71,7 @@ func (s *memEnforcementStore) ListEnforcementRecords(_ context.Context, f core.E
 	var out []core.EnforcementRecord
 	for i := len(s.order) - 1; i >= 0; i-- {
 		r := s.recs[s.order[i]]
-		if f.Key != "" && r.Key != f.Key || f.ID != "" && r.ID != f.ID || f.Subject != "" && r.Subject != f.Subject {
+		if f.Key != "" && r.Key != f.Key || f.ID != "" && r.ID != f.ID || f.Subject != "" && r.Subject != f.Subject || f.Kind != "" && r.Kind != f.Kind {
 			continue
 		}
 		if len(f.Statuses) > 0 {

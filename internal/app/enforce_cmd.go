@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -152,9 +153,28 @@ func RunEnforceRollback(ctx context.Context, g GlobalOptions, id string, opts En
 	if err != nil {
 		return nil, err
 	}
+	if _, err := netip.ParseAddr(id); err == nil {
+		return nil, releaseAddress(ctx, g, rt, id, reason, opts)
+	}
 	return runEnforceRecordOp(g, rt, opts, "Rolled back", func(rt *enforcementRuntime) (core.EnforcementRecord, error) {
 		return rt.enforcer.Rollback(ctx, id, opts.actor(), reason)
 	})
+}
+
+// releaseAddress lets go of an address on every server that blocks it, also when it is one of a list.
+func releaseAddress(ctx context.Context, g GlobalOptions, rt *enforcementRuntime, address, reason string, opts EnforceOptions) error {
+	defer rt.Close()
+	recs, err := rt.enforcer.Release(ctx, address, opts.actor(), reason)
+	if opts.JSON {
+		return errors.Join(err, writeIndentedJSON(g.stdout(), append([]core.EnforcementRecord{}, recs...)))
+	}
+	if err == nil && len(recs) == 0 {
+		return fmt.Errorf("%w: no block of %s", containment.ErrEnforcementNotActive, address)
+	}
+	for _, r := range recs {
+		_, _ = fmt.Fprintf(g.stdout(), " Released %s · %s · %s %s\n", address, r.TargetID, r.ID, r.Kind)
+	}
+	return err
 }
 
 // openForRecord opens what it takes to end one action.

@@ -29,8 +29,11 @@ var prioritySignals = []string{
 	"artex_autonomous_probe", "artex_framework_ua",
 	"path_normalization_probe", "forged_oauth_callback", "auth_path_variant_sweep", "account_recovery_abuse",
 	"forbidden_diff_fuzz", "client_bundle_recon_chain", "nonexistent_path_probe",
-	"proxy_bypass_header_probe", "credential_bridge_path_hunt", "gateway_test_burst",
+	"proxy_bypass_header_probe", "credential_bridge_path_hunt", "gateway_test_burst", signalBlockedBefore,
 }
+
+// signalBlockedBefore marks a request that no visitor sends, from a source that was blocked in the last weeks.
+const signalBlockedBefore = "blocked_before"
 
 // boundSignals deduplicates and sorts signals. Over the limit, prioritySignals are kept first.
 func boundSignals(in []string, limit int) []string {
@@ -247,6 +250,11 @@ func fromObservation(rec tarpit.TelemetryRecord, assessment *tarpit.DetectionAss
 		sev = core.RiskHigh
 		confidence = maxInt(80, scannerScore)
 		mitre = []string{"T1110"}
+	case sigSet[signalBlockedBefore]:
+		cat = CategoryAutomatedScanner
+		sev = core.RiskHigh
+		confidence = maxInt(80, maxInt(agentScore, scannerScore))
+		mitre = []string{"T1595.002"}
 	case label == tarpit.LabelAutomatedScanner || scannerScore >= 35 || hasVhostEnum || hasMethodMatrix || hasLowSlow:
 		cat = CategoryAutomatedScanner
 		confidence = maxInt(60, scannerScore)

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -80,12 +81,27 @@ func (h *recordingHostChannel) Enforce(_ context.Context, targetID string, req c
 	switch req.Op {
 	case containment.EnforceApply, containment.EnforceRenew:
 		rules[req.ID] = req
+	case containment.EnforceChange:
+		old := rules[req.ID]
+		old.Sources = slices.DeleteFunc(slices.Clone(old.Sources), func(s containment.SourceBlock) bool {
+			return slices.ContainsFunc(req.Sources, func(n containment.SourceBlock) bool { return n.Source == s.Source })
+		})
+		for _, s := range req.Sources {
+			if !s.Expires.IsZero() {
+				old.Sources = append(old.Sources, s)
+			}
+		}
+		old.Expires = req.Expires
+		rules[req.ID] = old
 	case containment.EnforceRollback:
 		delete(rules, req.ID)
 	case containment.EnforceList, containment.EnforceInspect, containment.EnforceLogins:
 		rc.Active = make(map[string]int)
+		rc.Sources = make(map[string]containment.HostSources)
 		for id, r := range rules {
-			rc.Active[id] = 1
+			if rc.Active[id] = 1; len(r.Sources) > 0 {
+				rc.Sources[id] = containment.HostSources{N: len(r.Sources)}
+			}
 			rc.Actions = append(rc.Actions, containment.HostAction{
 				ID: id, State: containment.RulesInEffect, Rules: 1, Expires: r.Expires.UTC().Format("2006-01-02T15:04:05Z"),
 			})

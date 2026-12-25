@@ -193,6 +193,9 @@ func (e *Enforcer) compare(ck *core.ServerCheck, rc EnforceReceipt, old, recs []
 		if a.State != "" && a.State != RulesEnded {
 			ck.Rules++
 		}
+		if a.State == RulesInEffect && !rec.OnTrial() && !e.listHolds(rec, rc) {
+			a.State = RulesPartial
+		}
 		holds := a.State == RulesInEffect || a.State == RulesOld
 		// Rules with another expiry are of an earlier request: the one that extends them did not arrive.
 		over := a.State == RulesEnded && a.Expires == expiryOf(rec)
@@ -345,6 +348,12 @@ func (e *Enforcer) restore(ctx context.Context, rec core.EnforcementRecord, was 
 	meta, err := e.applyHost(ctx, rec, c, EnforceApply)
 	if err == nil {
 		return e.confirm(ctx, rec, meta, was)
+	}
+	if errors.Is(err, ErrNoSources) {
+		undo := e.expiry()
+		undo.Error = ErrNoSources.Error()
+		err = e.end(ctx, &rec, undo, func() error { return nil })
+		return string(rec.Status), rec, err
 	}
 	if why := core.SanitizeUntrustedText("host: "+err.Error(), 240); rec.Error != why {
 		cerr := e.change(ctx, &rec, func(r *core.EnforcementRecord) { r.Error = why })

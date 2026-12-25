@@ -715,8 +715,10 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 	seen := make(map[string]int)
 	blocked := make(map[[2]string]bool) // target ID and address
 	for _, a := range out.Actions {
-		if a.Kind == "block_source" && a.Status == string(core.EnforcementActive) {
-			blocked[[2]string{a.TargetID, a.Subject}] = true
+		if a.Status == string(core.EnforcementActive) {
+			for _, source := range a.listed {
+				blocked[[2]string{a.TargetID, source}] = true
+			}
 		}
 	}
 

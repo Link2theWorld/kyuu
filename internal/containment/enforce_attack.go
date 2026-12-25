@@ -77,8 +77,12 @@ func (e *Enforcer) allowed(ctx context.Context, server string, deed core.Deed) (
 	return nil, nil
 }
 
-// modeFor returns the mode for one action: automatic for an attack that a person told KYUU to block.
+// modeFor returns the mode for one action: automatic for an attack that a person told KYUU to block. A person always decides
+// about a flood first, since a page that many people open at once can look like one.
 func (e *Enforcer) modeFor(ctx context.Context, mode Mode, c Candidate) (Mode, error) {
+	if mode == ModeAuto && c.Deed == core.DeedFlood {
+		mode = ModeApproveOnly
+	}
 	if mode != ModeApproveOnly {
 		return mode, nil
 	}
@@ -226,6 +230,13 @@ func (e *Enforcer) blockWaiting(ctx context.Context, rec core.EnforcementRecord)
 	}
 	c.Deed = rec.Deed
 	e.mu.Lock()
+	if c.Kind == ActionBlockSources { // it can have grown since
+		if now, gerr := e.cfg.Store.GetEnforcementRecord(ctx, rec.ID); gerr == nil && now.Status == core.EnforcementPending {
+			if grown, derr := DecodeCandidate(now); derr == nil {
+				rec, c = now, grown
+			}
+		}
+	}
 	st, err := e.propose(ctx, ModeAuto, c, wish{ttl: min(rec.RuleTTL, e.cfg.MaxTTL), actor: rec.Actor, waiting: &rec})
 	e.mu.Unlock()
 	if st == nil {

@@ -44,9 +44,11 @@ const T = {
   'd:passwords': ['试了很多次密码', 'Tried many passwords', '비밀번호를 여러 번 시도함', 'パスワードを何度も試しました'],
   'd:secrets': ['找过含密码的文件', 'Looked for files with passwords', '비밀번호가 든 파일을 찾음', 'パスワードの入ったファイルを探しました'],
   'd:probes': ['找过漏洞', 'Looked for weak spots', '취약점을 찾음', '弱点を探しました'],
-  // What a block does not undo
+  'd:flood': ['同一时间发来大量请求', 'Came with a flood of requests', '한꺼번에 많은 요청을 보냄', '大量のリクエストを一斉に送ってきました'],
+  // What a block does not undo, and what to think of before it
   'l:got_in': ['封锁后它仍然登录着：让这个账号退出登录，再换掉密码和密钥', 'It stays signed in after a block. Sign the account out, and replace its password and keys', '차단해도 로그인은 유지됩니다. 계정을 로그아웃시키고 비밀번호와 키를 바꾸세요', 'ブロックしてもログインは続きます。アカウントをログアウトさせ、パスワードとキーを変えてください'],
   'l:secrets_taken': ['封锁后文件仍在它手里：换掉里面的密码和密钥', 'It keeps the files after a block. Replace the passwords and keys in them', '차단해도 파일은 상대에게 남습니다. 안에 있는 비밀번호와 키를 바꾸세요', 'ブロックしてもファイルは相手の手元に残ります。中のパスワードとキーを交換してください'],
+  'l:flood': ['如果你刚发了会有很多人打开的链接，先别批准', 'Do not approve this if you just shared a link that many people open', '방금 많은 사람이 여는 링크를 공유했다면 승인하지 마세요', '多くの人が開くリンクを共有した直後なら、承認しないでください'],
 
   // An attack from many addresses
   many: ['封锁攻击 {host} 的 {n} 个地址', 'Block {n} addresses that attack {host}', '{host}을(를) 공격하는 주소 {n}개 차단', '{host} を攻撃する {n} 個のアドレスをブロック'],
@@ -153,9 +155,9 @@ export const because = (t, a) => {
   const tried = a.status === 'pending' && a.failure && failure(t, a.failure, a.target_id);
   return join([tried, deed, a.owner ? say(t, 'y:visitors_address') : !(deed && LESS.includes(a.reason)) && about(t, 'y', a.reason)]);
 };
-// The requests of a page: each attack with several of them, and the others one by one.
+// The requests of a page: each attack with several of them or with a list that grows, and the others one by one.
 export function requests(d) {
-  const attacks = d.blocking.attacks.filter((k) => k.requests > 1);
+  const attacks = d.blocking.attacks.filter((k) => k.requests > 1 || k.sources > 1 || k.deed === 'flood');
   const pending = d.actions.filter((a) => a.status === 'pending');
   const alone = pending.filter((a) => !attacks.some((k) => k.id === a.attack));
   return { attacks, alone, count: attacks.length + d.blocking.waiting - attacks.reduce((n, k) => n + k.requests, 0) };
@@ -181,6 +183,9 @@ export function lines(t, a, when) {
   const skipped = (a.not_checked || []).map((n) => about(t, 'n', n)).join(t.at % 3 ? ', ' : '、');
   return [state, because(t, a), skipped && say(t, 'skipped', { list: skipped })].filter(Boolean).map((x) => html`<small>${x}</small>`);
 }
+
+// The addresses of a list.
+export const addresses = (t, a) => a.sources?.length > 1 && html`<details data-fold="${a.id} list"><summary>${say(t, 'showAll')}</summary><p>${a.sources.join(t.at % 3 ? ', ' : '、')}${a.count > a.sources.length ? html` ${t('more', { n: a.count - a.sources.length })}` : ''}</p></details>`;
 
 /* ---------- Addresses ---------- */
 const sign = (t, o) => about(t, 'h', o.how, { server: o.server });

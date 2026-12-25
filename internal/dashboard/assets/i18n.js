@@ -224,6 +224,7 @@ const T = {
   switchTo: ['切换', 'Switch', '전환', '切り替える'],
   cancel: ['取消', 'Cancel', '취소', 'キャンセル'],
   acSource: ['封锁 {x}', 'Block {x}', '{x} 차단', '{x} をブロック'],
+  acSources: ['在 {host} 上封锁 {n} 个地址', 'Block {n} addresses on {host}', '{host}에서 주소 {n}개 차단', '{host} で {n} 個のアドレスをブロック'],
   acPort: ['关上 {host} 的 {x} 端口', 'Close port {x} on {host}', '{host}의 {x} 포트 닫기', '{host} のポート {x} を閉じる'],
   acRate: ['限制 {host} 的 {x} 端口访问次数', 'Limit requests to port {x} on {host}', '{host}의 {x} 포트 요청 제한', '{host} のポート {x} のアクセス回数を制限'],
   acEgress: ['禁止 {host} 连接 {x}', 'Stop {host} from reaching {x}', '{host}의 {x} 연결 차단', '{host} から {x} への接続を禁止'],

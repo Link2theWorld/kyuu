@@ -76,8 +76,11 @@ type LogTailWatcherConfig struct {
 	OnKeyLogin     func(context.Context, KeyLogin) // called before the anomalies of the same log
 	OnVisitors     func(context.Context, Visitors) // the same, about once an hour for each address
 	OnNotice       func(context.Context, Notice)
-	DecoyPaths     func(context.Context) ([]string, error) // where KYUU answers itself, asked for before each round
-	OnUnread       func(LogError)                          // Run found that it cannot read a log; not repeated until it could read it again
+	OnOwnVisit     func(context.Context, Visitors)                // the request with the mark of ExpectVisit, from the address that the log has for it
+	OnFlooder      func(context.Context, Flooder)                 // at most once a minute for each client
+	DecoyPaths     func(context.Context) ([]string, error)        // where KYUU answers itself, asked for before each round
+	BlockedBefore  func(context.Context) (map[string]bool, error) // by core.ClientKey, asked for before each round too
+	OnUnread       func(LogError)                                 // Run found that it cannot read a log; not repeated until it could read it again
 }
 
 // KeyLogin is an SSH login with a key, which nobody gets by guessing.
@@ -109,6 +112,8 @@ type logNews struct {
 	keyLogins []KeyLogin
 	visitors  []Visitors
 	notices   []Notice
+	flooders  []Flooder
+	ownVisits []Visitors
 }
 
 // LogTailWatcher reads Nginx/Caddy access logs (Common, Combined, JSON) and OpenSSH auth logs
@@ -123,14 +128,20 @@ type LogTailWatcher struct {
 	onKeyLogin   func(context.Context, KeyLogin)
 	onVisitors   func(context.Context, Visitors)
 	onNotice     func(context.Context, Notice)
+	onFlooder    func(context.Context, Flooder)
+	onOwnVisit   func(context.Context, Visitors)
 	decoyPaths   func(context.Context) ([]string, error)
-	onUnread     func(LogError)
-	correlator   *MultiStageCorrelator
-	httpDetector *tarpit.CadenceDetector
+
+	blockedBefore func(context.Context) (map[string]bool, error)
+	onUnread      func(LogError)
+	correlator    *MultiStageCorrelator
+	httpDetector  *tarpit.CadenceDetector
 
 	mu         sync.Mutex
 	files      []*tailFileState
 	decoys     map[string]bool // what decoyPaths returned last
+	blocked    map[string]bool // the same of blockedBefore
+	visit      string          // see ExpectVisit
 	sshLRU     *list.List
 	sshSources map[string]*sshSourceWindow
 	sshSalt    [16]byte
@@ -182,14 +193,18 @@ func NewLogTailWatcher(cfg LogTailWatcherConfig) (*LogTailWatcher, error) {
 		onKeyLogin:   cfg.OnKeyLogin,
 		onVisitors:   cfg.OnVisitors,
 		onNotice:     cfg.OnNotice,
+		onFlooder:    cfg.OnFlooder,
+		onOwnVisit:   cfg.OnOwnVisit,
 		decoyPaths:   cfg.DecoyPaths,
-		onUnread:     cfg.OnUnread,
-		correlator:   corr,
-		httpDetector: tarpit.NewCadenceDetector(tarpit.DetectorConfig{ProductionAccessLogMode: true}),
-		files:        files,
-		sshLRU:       list.New(),
-		sshSources:   make(map[string]*sshSourceWindow),
-		sshSalt:      newSSHAccountSalt(),
+
+		blockedBefore: cfg.BlockedBefore,
+		onUnread:      cfg.OnUnread,
+		correlator:    corr,
+		httpDetector:  tarpit.NewCadenceDetector(tarpit.DetectorConfig{ProductionAccessLogMode: true}),
+		files:         files,
+		sshLRU:        list.New(),
+		sshSources:    make(map[string]*sshSourceWindow),
+		sshSalt:       newSSHAccountSalt(),
 	}, nil
 }
 
@@ -218,6 +233,7 @@ func (w *LogTailWatcher) PollOnce(ctx context.Context) (int, error) {
 // end or until the time is over.
 func (w *LogTailWatcher) poll(ctx context.Context, until time.Time) (int, LogErrors) {
 	w.askForDecoys(ctx)
+	w.askForBlocked(ctx)
 	emitted := 0
 	var unread LogErrors
 	open := w.files
@@ -241,6 +257,26 @@ func (w *LogTailWatcher) poll(ctx context.Context, until time.Time) (int, LogErr
 		open = more
 	}
 	return emitted, unread
+}
+
+// ExpectVisit tells the watcher the query of a request that KYUU is about to send to the sites itself. The address that a
+// log has for it is the one of KYUU, or of a proxy that hides all visitors from the log.
+func (w *LogTailWatcher) ExpectVisit(query string) {
+	w.mu.Lock()
+	w.visit = query
+	w.mu.Unlock()
+}
+
+// askForBlocked keeps the sources from before if there is no answer.
+func (w *LogTailWatcher) askForBlocked(ctx context.Context) {
+	if w.blockedBefore == nil {
+		return
+	}
+	if blocked, err := w.blockedBefore(ctx); err == nil {
+		w.mu.Lock()
+		w.blocked = blocked
+		w.mu.Unlock()
+	}
 }
 
 // askForDecoys keeps the paths from before if there is no answer.
@@ -281,6 +317,7 @@ func (st *tailFileState) catchUp() int64 {
 // missing, unreadable, or longer than the cap comes back in LogErrors.
 func (w *LogTailWatcher) Drain(ctx context.Context) (int, error) {
 	w.askForDecoys(ctx)
+	w.askForBlocked(ctx)
 	var unread LogErrors
 	total := 0
 	open := w.files
@@ -360,6 +397,16 @@ func (w *LogTailWatcher) pollFile(ctx context.Context, st *tailFileState) (int, 
 	}
 	for _, v := range news.visitors {
 		w.onVisitors(ctx, v)
+	}
+	for _, v := range news.ownVisits {
+		if w.onOwnVisit != nil {
+			w.onOwnVisit(ctx, v)
+		}
+	}
+	for _, f := range news.flooders {
+		if w.onFlooder != nil && ctx.Err() == nil {
+			w.onFlooder(ctx, f)
+		}
 	}
 	if w.onNotice != nil && ctx.Err() == nil {
 		for _, n := range news.notices {
@@ -636,6 +683,12 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState)
 	if !ok || entry.SourceIP == "" {
 		return nil
 	}
+	if w.visit != "" && entry.Query == w.visit {
+		if !entry.Unsure && !sharedSource(entry.SourceIP) {
+			w.news.ownVisits = append(w.news.ownVisits, Visitors{IP: core.ClientKey(entry.SourceIP), At: entry.Timestamp})
+		}
+		return nil
+	}
 	w.noteVisitorsLocked(st, entry)
 	if entry.StatusCode >= 200 && entry.StatusCode < 300 || entry.StatusCode == http.StatusNotModified {
 		st.sites.answered(strings.ToLower(entry.Host), entry.SourceIP)
@@ -671,6 +724,9 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState)
 		Markers:            entry.Markers,
 	}
 	assessment := w.httpDetector.Observe(obs)
+	if w.blocked[core.ClientKey(entry.SourceIP)] && (payload.Exploit || tarpit.NobodyAsks(entry.Method, entry.Path, entry.StatusCode, entry.Markers)) {
+		assessment.Signals = append(assessment.Signals, signalBlockedBefore)
+	}
 	rec := tarpit.TelemetryRecord{
 		ID:             "alog_" + core.ComputeFingerprint("anomaly.access_log", entry.SourceIP, fmt.Sprintf("%d:%s:%s", entry.Timestamp.UnixNano(), entry.Method, entry.Path))[:16],
 		RecordedAt:     entry.Timestamp,
@@ -699,13 +755,24 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState)
 	if ok {
 		events = append(events, ev)
 	}
-	notices := accessNotices(&entry, &assessment, &st.traffic)
+	notices := accessNotices(&entry, &assessment)
+	busy, surges, flood := st.traffic.observe(entry.Timestamp, entry.SourceIP, entry.StatusCode, func() tarpit.VisitKind {
+		return tarpit.KindOfVisit(entry.Path, entry.Markers)
+	})
+	if surges {
+		notices = append(notices, surgeNotice(busy))
+	}
 	if !entry.Unsure && w.signedInWithKeyLocked(entry.SourceIP) {
 		notices = slices.DeleteFunc(notices, func(n Notice) bool { return n.Rule == core.RuleLiveGatewayChange })
 	}
 	host, logHost := core.SanitizeUntrustedText(entry.Host, 128), ""
-	if len(events)+len(notices) > 0 && !strings.EqualFold(site, entry.Host) {
+	if len(events)+len(notices)+flood > 0 && !strings.EqualFold(site, entry.Host) {
 		logHost = core.SanitizeUntrustedText(site, 128)
+	}
+	if flood > 0 && !entry.Unsure {
+		w.news.flooders = append(w.news.flooders, Flooder{
+			Client: core.ClientKey(entry.SourceIP), At: entry.Timestamp, TargetID: w.targetID, Hostname: host, LogHost: logHost, Requests: flood,
+		})
 	}
 	for i := range events {
 		ev := &events[i]

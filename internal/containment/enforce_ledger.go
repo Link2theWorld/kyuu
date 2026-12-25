@@ -15,7 +15,7 @@ func writeLedger(l AuditLedger, action, actor, target string, details map[string
 func ends(action string, details map[string]string) bool {
 	switch action {
 	case LedgerEnforcementRolledBack, LedgerEnforcementExpired, LedgerEnforcementRejected, LedgerEnforcementApprovalExpired,
-		LedgerEnforcementRefused, LedgerEnforcementFailed, LedgerAttackRejected, LedgerHotDeployRollback, LedgerOwnerAdded:
+		LedgerEnforcementRefused, LedgerEnforcementFailed, LedgerAttackRejected, LedgerHotDeployRollback, LedgerOwnerAdded, LedgerEnforcementReleased:
 		return true
 	case LedgerEnforcementDispatched:
 		return details["op"] == "rollback" || details["op"] == "off"

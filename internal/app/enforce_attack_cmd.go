@@ -101,11 +101,11 @@ func namesOf(names []string) string {
 	return strings.Join(s, ", ")
 }
 
-// renderWaitingAttacks lists the attacks with several requests, which one answer decides.
+// renderWaitingAttacks lists the attacks from several sources, or from ever more, which one answer decides.
 func renderWaitingAttacks(recs []core.EnforcementRecord) string {
 	var b strings.Builder
 	for _, a := range core.WaitingAttacks(recs) {
-		if n := len(core.SubjectsOf(a.Requests)); n > 1 {
+		if n := len(core.SubjectsOf(a.Requests)); n > 1 || a.Deed == core.DeedFlood {
 			fmt.Fprintf(&b, " %s · %d on %s %s · kyuu enforce approve %s\n", a.ID, n, firstNonEmpty(a.Server, "edge"), a.Deed, a.ID)
 		}
 	}

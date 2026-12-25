@@ -99,9 +99,13 @@ func siteName(raw string) string {
 	return name
 }
 
-// request requests the sites of a server and returns their HTTP status, 0 for no answer. Every request opens a new
-// connection, because a firewall lets open ones pass.
+// request requests the sites of a server and returns their HTTP status, 0 for no answer.
 func (c siteCheck) request(ctx context.Context, server string) map[string]int {
+	return c.visit(ctx, server, "")
+}
+
+// visit is request with a query. Every request opens a new connection, because a firewall lets open ones pass.
+func (c siteCheck) visit(ctx context.Context, server, query string) map[string]int {
 	client := &http.Client{}
 	if c.client != nil {
 		*client = *c.client
@@ -124,6 +128,7 @@ func (c siteCheck) request(ctx context.Context, server string) map[string]int {
 			if err != nil {
 				return
 			}
+			req.URL.RawQuery = query
 			req.Header.Set("User-Agent", "KYUU-BlueTeam-Defender/1.0 (site check)")
 			if resp, err := client.Do(req); err == nil {
 				_ = resp.Body.Close()
