@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,7 +12,7 @@ import (
 	"github.com/Link2theWorld/kyuu/scripts"
 )
 
-// reduced is a section with configuration files as the collector prints them.
+// reduced is a section with configuration files as the collector prints them. The .htaccess files are for every Apache.
 func reduced(t *testing.T, kind string, files ...string) string {
 	t.Helper()
 	conf := map[string]string{"nginx": "/etc/nginx/nginx.conf", "apache": "/etc/apache2/apache2.conf", "caddy": "/etc/caddy/Caddyfile"}[kind]
@@ -25,7 +26,7 @@ func reduced(t *testing.T, kind string, files ...string) string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fmt.Fprintf(&b, "conf|%s\n%s", files[i], out)
+		fmt.Fprintf(&b, "%s|%s\n%s", map[bool]string{true: "htaccess", false: "conf"}[path.Base(files[i]) == ".htaccess"], files[i], out)
 	}
 	return b.String()
 }
@@ -290,6 +291,16 @@ IncludeOptional sites-enabled/*.conf
 			section := reduced(t, "apache", "/etc/apache2/apache2.conf", main, "/etc/apache2/sites-enabled/shop.conf", c.host, "/var/www/shop/.htaccess", c.htaccess)
 			check(t, Parse(section)[0].Sites(c.file), c.want, true)
 		})
+	}
+}
+
+// The .htaccess files stand behind the last server, whatever that is.
+func TestHtaccessBesideAnotherServer(t *testing.T) {
+	apache := reduced(t, "apache", "/etc/apache2/apache2.conf", "DocumentRoot /srv\n<Directory /srv>\nAllowOverride All\n</Directory>\n")
+	caddy := reduced(t, "caddy", "/etc/caddy/Caddyfile", ":8080 {\n\troot * /srv\n\tfile_server\n}\n")
+	servers := Parse(apache + caddy + "htaccess|/srv/.htaccess\n1\tredirectmatch\t404\t\\.env\n")
+	if a, c := servers[0].Sites("/srv/.env"), servers[1].Sites("/srv/.env"); len(a) != 0 || len(c) != 1 {
+		t.Errorf("Apache %+v, Caddy %+v", a, c)
 	}
 }
 

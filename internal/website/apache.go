@@ -10,7 +10,7 @@ import (
 )
 
 func (s *Server) apache() func(file string) []Site {
-	main := s.apacheTree(s.Conf, map[string]string{}, 0)
+	main := s.apacheTree(s.Conf, s.files[s.Conf], map[string]string{}, 0)
 	aliases, root := s.apacheFolders(main)
 	type host struct {
 		*directive
@@ -83,11 +83,11 @@ var apacheVar = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
 // apacheTree returns the directives of a file, with those of the files it includes in their place and without the
 // sections that only ask for a module.
-func (s *Server) apacheTree(file string, vars map[string]string, depth int) []*directive {
+func (s *Server) apacheTree(file string, lines []string, vars map[string]string, depth int) []*directive {
 	s.deeper(depth)
 	root := &directive{}
 	stack := []*directive{root}
-	for _, l := range s.files[file] {
+	for _, l := range lines {
 		w := strings.Split(strings.TrimRight(l, "\t"), "\t")
 		line, _ := strconv.Atoi(w[0])
 		if w = w[1:]; len(w) == 0 {
@@ -131,7 +131,7 @@ func (s *Server) apacheTree(file string, vars map[string]string, depth int) []*d
 			}
 			if len(w) > 1 {
 				for _, f := range s.included(w[1], dir) {
-					top.block = append(top.block, s.apacheTree(f, vars, depth+1)...)
+					top.block = append(top.block, s.apacheTree(f, s.files[f], vars, depth+1)...)
 				}
 			}
 		default:
@@ -139,6 +139,20 @@ func (s *Server) apacheTree(file string, vars map[string]string, depth int) []*d
 		}
 	}
 	return root.block
+}
+
+// apacheBelow returns the directives in the .htaccess file of a directory.
+func (s *Server) apacheBelow(dir string) []*directive {
+	file := strings.TrimRight(dir, "/") + "/.htaccess"
+	if s.Outside != nil {
+		file = s.Outside(file)
+	}
+	tree, known := s.trees[file]
+	if !known {
+		tree = s.apacheTree(file, s.htaccess[file], map[string]string{}, 0)
+		s.trees[file] = tree
+	}
+	return tree
 }
 
 // apacheFolders returns the directories that the settings of a server or of a virtual host name.
@@ -211,15 +225,13 @@ func (s *Server) apacheServes(main []*directive, h *directive, uri, file string)
 			apply(d.block)
 			inside = append(inside, files{d.block})
 		}
-		if ht := strings.TrimRight(dir, "/") + "/.htaccess"; override != "none" {
-			if _, ok := s.files[ht]; ok {
-				block := s.apacheTree(ht, map[string]string{}, 0)
-				if s.apacheAnswers(block, strings.TrimPrefix(file, strings.TrimRight(dir, "/")+"/")) {
-					return false
-				}
-				apply(block)
-				inside = append(inside, files{block})
+		if override != "none" {
+			block := s.apacheBelow(dir)
+			if s.apacheAnswers(block, strings.TrimPrefix(file, strings.TrimRight(dir, "/")+"/")) {
+				return false
 			}
+			apply(block)
+			inside = append(inside, files{block})
 		}
 	}
 	pattern := func(d *directive) string {

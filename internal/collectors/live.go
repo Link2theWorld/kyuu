@@ -558,6 +558,7 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 		}
 		c := convertDockerDocToRuntime(rec.doc)
 		c.ID, c.Engine = id, rec.engine
+		c.Routed = slices.ContainsFunc(extractTraefikRoutesFromLabels(labels[id], c.Name), func(r ProxyRouteEntry) bool { return r.Public })
 		c.ComposeService = labels[id]["com.docker.compose.service"]
 		c.ComposeProject = labels[id]["com.docker.compose.project"]
 		c.ComposeDir = labels[id]["com.docker.compose.project.working_dir"]
@@ -846,6 +847,11 @@ func parseLiveSections(sections map[string]string, today int) liveSections {
 	programs, seen := sections["programs"]
 	live.Programs, live.ProgramsRead = parsePrograms(programs), seen && len(parseUnread("programs", programs)) == 0
 	live.WebServers, live.Sites = website.Parse(sections["websites"]), map[string][]map[string]any{}
+	for _, s := range live.WebServers {
+		if box := live.container(s.Container); box != nil {
+			s.Outside = box.outside
+		}
+	}
 	for _, f := range live.AppFiles {
 		live.Sites[f.Path] = live.sitesOf(f)
 	}

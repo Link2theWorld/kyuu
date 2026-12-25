@@ -221,6 +221,8 @@ func TestSettingsWithoutLimit(t *testing.T) {
 		"a line without an end": {host: nginx, files: map[string]string{"/etc/nginx/nginx.conf": "http {\n  root " + strings.Repeat("a/", 100_000) + ";\n}\n"},
 			want: "unread|the settings of nginx in ROOT/etc/nginx/nginx.conf|a line is too long", conf: 1},
 		"a path without an end": {host: nginx, files: map[string]string{"/etc/nginx/nginx.conf": "http {\n  root " + strings.Repeat("a/", 9_000) + ";\n}\n"}, conf: 1},
+		"a name that takes the output apart": {host: nginx, files: map[string]string{"/etc/nginx/nginx.conf": main, "/etc/nginx/sites/a|b": "server {\n}\n"},
+			want: "unread|the settings of nginx in ROOT/etc/nginx/nginx.conf|a path with unusual characters", conf: 1},
 		"the time is up": {host: nginx, files: many, before: `cred_stat() { echo '755|0|0|0|0'; case "$1" in *002) echo 65.01 80.20 > ROOT/proc/uptime ;; esac; }`,
 			want: "unread|the settings of nginx in ROOT/etc/nginx/nginx.conf|reading stopped after 15 seconds", conf: 4},
 		"the time is up with the first file": {host: nginx, files: map[string]string{"/etc/nginx/nginx.conf": main + strings.Repeat("include a*;\n", 9000)},

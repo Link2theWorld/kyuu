@@ -320,12 +320,7 @@ func (l *liveSections) envBeside(compose credfile.FileRecord, accounts []PasswdE
 func (l *liveSections) sitesOf(f credfile.FileRecord) []map[string]any {
 	var out []map[string]any
 	for _, s := range l.WebServers {
-		var box *ContainerRuntimeEntry
-		for i := range l.Containers {
-			if l.Containers[i].ID == s.Container {
-				box = &l.Containers[i]
-			}
-		}
+		box := l.container(s.Container)
 		if s.Container != "" && box == nil {
 			continue
 		}
@@ -351,7 +346,7 @@ func (l *liveSections) sitesOf(f credfile.FileRecord) []map[string]any {
 		}
 		for _, site := range sites {
 			if box != nil {
-				box.publish(&site)
+				l.publish(box, &site)
 			}
 			facts := siteFacts(site, l.Network.Address)
 			if box != nil {
@@ -364,13 +359,37 @@ func (l *liveSections) sitesOf(f credfile.FileRecord) []map[string]any {
 	return out
 }
 
-// publish gives a website the port at which the host publishes that of the container.
-func (c *ContainerRuntimeEntry) publish(site *website.Site) {
-	inside, public := site.Port, false
-	for _, p := range c.publishedPorts() {
+// container returns a running container, or nil.
+func (l *liveSections) container(id string) *ContainerRuntimeEntry {
+	if i := slices.IndexFunc(l.Containers, func(c ContainerRuntimeEntry) bool { return c.ID == id }); i >= 0 && id != "" {
+		return &l.Containers[i]
+	}
+	return nil
+}
+
+// publish gives a website in a container the port at which the host publishes that of the container. Without one, only
+// the host, other containers and the visitors that Traefik sends there reach it.
+func (l *liveSections) publish(box *ContainerRuntimeEntry, site *website.Site) {
+	if box.NetworkMode == "host" {
+		return
+	}
+	ports := box.publishedPorts()
+	if id, shared := strings.CutPrefix(box.NetworkMode, "container:"); shared {
+		if other := l.container(id); other != nil {
+			ports = other.publishedPorts()
+		}
+	}
+	for _, svc := range l.Swarm {
+		if strings.HasPrefix(box.Name, svc.Name+".") {
+			ports = append(ports, svc.Ports...)
+		}
+	}
+	inside := site.Port
+	site.Public = box.Routed
+	for _, p := range ports {
 		if p.ContainerPort == inside && p.Proto == "tcp" {
-			public = public || !strings.HasPrefix(p.HostIP, "127.") && p.HostIP != "::1"
-			site.Port, site.Public = p.HostPort, public
+			site.Port = p.HostPort
+			site.Public = site.Public || !strings.HasPrefix(p.HostIP, "127.") && p.HostIP != "::1"
 		}
 	}
 }

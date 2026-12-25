@@ -1144,6 +1144,7 @@ web_files() {
         for wf_f in $wf_todo; do
             case "$wf_seen" in *"|$wf_f|"*) continue ;; esac
             if ! disk_file "$2" "$wf_f"; then continue; fi
+            case "$wf_f$rp_path" in *"|"*|*[[:cntrl:]]*) echo "unread|$wf_what|a path with unusual characters"; continue ;; esac
             if late "$wf_what"; then break 2; fi
             if [ "$wf_n" -eq 300 ]; then echo "unread|$wf_what|more than 300 files"; break 2; fi
             wf_seen="$wf_seen$wf_f|"; wf_n=$((wf_n + 1))
@@ -1260,7 +1261,7 @@ emit_websites() {
         done | sort -u | while IFS= read -r ws_f; do
             if disk_file "" "$ws_f"; then
                 if late "the .htaccess files"; then break; fi
-                printf 'conf|%s\n' "$ws_f"
+                printf 'htaccess|%s\n' "$ws_f"
                 web_read "$rp_path" "$WEB_AWK_APACHE" || true
             fi
         done

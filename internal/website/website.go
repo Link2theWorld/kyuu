@@ -33,6 +33,9 @@ type Server struct {
 	Conf string // main configuration file
 	// Container is the ID of the container the server runs in. The paths of its configuration are those inside.
 	Container string
+	// Outside gives the path on the host of a file that the server has in its container, where the .htaccess files were
+	// read. It is nil for a server on the host.
+	Outside func(file string) string
 
 	// rooted is set when no other account than root can change the program, nor chose the settings it started with.
 	rooted  bool
@@ -40,6 +43,9 @@ type Server struct {
 	names   []string // of files, in the order they were read
 	origins map[string]origin
 	links   map[string]string
+	// htaccess are the lines of the .htaccess files on the host, and trees what this server read of them.
+	htaccess map[string][]string
+	trees    map[string][]*directive
 
 	// find looks for the websites that hand out a file. It is there once the settings have been put together.
 	find  func(file string) []Site
@@ -102,15 +108,16 @@ func (s Site) URL(host string) string {
 func Parse(section string) []*Server {
 	var servers []*Server
 	var cur *Server
-	all := &cost{}
-	file := ""
+	all, htaccess := &cost{}, map[string][]string{}
+	files, file := htaccess, "" // where the lines belong
 	for _, line := range strings.Split(section, "\n") {
 		f := strings.Split(line, "|")
 		switch {
 		case f[0] == "server" && (len(f) == 5 || len(f) == 6):
 			cur = &Server{
 				Kind: f[1], Exe: f[2], Conf: f[3], rooted: len(f) == 6 && f[5] == "root",
-				files: map[string][]string{}, origins: map[string]origin{}, links: map[string]string{}, spent: &cost{}, all: all,
+				files: map[string][]string{}, origins: map[string]origin{}, links: map[string]string{},
+				htaccess: htaccess, trees: map[string][]*directive{}, spent: &cost{}, all: all,
 			}
 			if f[4] != "-" {
 				cur.Container = f[4]
@@ -122,28 +129,21 @@ func Parse(section string) []*Server {
 			servers = append(servers, cur)
 		case cur == nil, f[0] == "unread":
 		case f[0] == "conf" && (len(f) == 2 || len(f) == 5):
-			file = f[1]
+			files, file = cur.files, f[1]
 			if len(f) == 5 {
 				owner, _ := strconv.Atoi(f[3])
 				cur.origins[file] = origin{path: f[2], owner: owner, rooted: f[4] == "root"}
 			}
-			// The .htaccess files come last and are for every Apache.
-			for _, s := range servers {
-				if s == cur || path.Base(file) == ".htaccess" && s.Kind == cur.Kind {
-					if _, known := s.files[file]; !known {
-						s.names = append(s.names, file)
-					}
-					s.files[file] = nil
-				}
+			if _, known := files[file]; !known {
+				cur.names = append(cur.names, file)
 			}
+			files[file] = nil
+		case f[0] == "htaccess" && len(f) == 2:
+			files, file = htaccess, f[1]
 		case f[0] == "link" && len(f) == 3:
 			cur.links[f[1]] = f[2]
 		case file != "" && line != "":
-			for _, s := range servers {
-				if _, ok := s.files[file]; ok && (s == cur || path.Base(file) == ".htaccess") {
-					s.files[file] = append(s.files[file], line)
-				}
-			}
+			files[file] = append(files[file], line)
 		}
 	}
 	return servers

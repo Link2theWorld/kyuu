@@ -195,28 +195,45 @@ func TestWebsitesThatHandOutAFile(t *testing.T) {
 	}
 	const id = boxID
 	box := container("101 101 nginx")
+	inside := strings.Replace(box, `"NetworkMode":"host"`, `"NetworkMode":"bridge"`, 1)
+	apache := func(container, root string) string {
+		return "===KYUU_SECTION:websites===\nserver|apache|/usr/sbin/apache2|/etc/apache2/apache2.conf|" + container + "\nconf|/etc/apache2/apache2.conf\n1\tlisten\t80\n2\tdocumentroot\t" + root +
+			"\n3\t<directory\t" + root + "\n4\tallowoverride\tall\n5\t</directory>\nhtaccess|/srv/shop/.htaccess\n1\tredirectmatch\t404\t\\.env"
+	}
 	published := func(address string) string {
-		return strings.Replace(box, `"Ports":{}`, `"Ports":{"80/tcp":[{"HostIp":"`+address+`","HostPort":"8080"}]}`, 1)
+		return strings.Replace(inside, `"Ports":{}`, `"Ports":{"80/tcp":[{"HostIp":"`+address+`","HostPort":"8080"}]}`, 1)
 	}
 	worker := func(groups string) string { return programs("program|nginx|33|" + groups + "|/usr/share/nginx") }
 	for name, c := range map[string]struct {
 		sections []string
 		want     string // address, settings file on the host, container
 	}{
-		"open file":                     {[]string{appFiles("/srv/shop", "1000", "0644"), site("www-data", "-", "/srv/shop"), worker("33")}, "http://shop.example.com/.env /etc/nginx/nginx.conf:3 <nil>"},
-		"closed to the server":          {[]string{appFiles("/srv/shop", "1000", "0640"), site("www-data", "-", "/srv/shop"), worker("33")}, ""},
-		"the server is in the group":    {[]string{appFiles("/srv/shop", "2000", "0640"), site("www-data", "-", "/srv/shop"), worker("33,2000")}, "http://shop.example.com/.env /etc/nginx/nginx.conf:3 <nil>"},
-		"the server is root":            {[]string{appFiles("/srv/shop", "1000", "0600"), site("root", "-", "/srv/shop"), worker("33")}, "http://shop.example.com/.env /etc/nginx/nginx.conf:3 <nil>"},
-		"in a container":                {[]string{appFiles("/srv/shop", "1000", "0644"), box, site("nginx", id, "/www/shop")}, "http://shop.example.com/.env /opt/web/conf/nginx.conf:3 web"},
-		"published by the container":    {[]string{appFiles("/srv/shop", "1000", "0644"), published("0.0.0.0"), site("nginx", id, "/www/shop")}, "http://shop.example.com:8080/.env /opt/web/conf/nginx.conf:3 web"},
-		"published for the host only":   {[]string{appFiles("/srv/shop", "1000", "0644"), published("127.0.0.1"), site("nginx", id, "/www/shop")}, "http://shop.example.com:8080/.env /opt/web/conf/nginx.conf:3 web not public"},
-		"closed to the container":       {[]string{appFiles("/srv/shop", "1000", "0640"), box, site("nginx", id, "/www/shop")}, ""},
-		"open to the container":         {[]string{appFiles("/srv/shop", "101", "0640"), box, site("nginx", id, "/www/shop")}, "http://shop.example.com/.env /opt/web/conf/nginx.conf:3 web"},
-		"directory of the host only":    {[]string{appFiles("/srv/shop", "1000", "0644"), box, site("nginx", id, "/srv/shop")}, ""},
-		"a release with a link":         {[]string{released("1000", "0644"), releasedSite("")}, "http://shop.example.com/.env /etc/nginx/nginx.conf:2 <nil>"},
-		"a release that is closed":      {[]string{released("1000", "0640"), releasedSite(""), worker("33")}, ""},
-		"above the website":             {[]string{released("1000", "0644"), releasedSite("/public")}, ""},
-		"container that is not running": {[]string{appFiles("/srv/shop", "1000", "0644"), site("nginx", id, "/www/shop")}, ""},
+		"open file":                             {[]string{appFiles("/srv/shop", "1000", "0644"), site("www-data", "-", "/srv/shop"), worker("33")}, "http://shop.example.com/.env /etc/nginx/nginx.conf:3 <nil>"},
+		"closed to the server":                  {[]string{appFiles("/srv/shop", "1000", "0640"), site("www-data", "-", "/srv/shop"), worker("33")}, ""},
+		"the server is in the group":            {[]string{appFiles("/srv/shop", "2000", "0640"), site("www-data", "-", "/srv/shop"), worker("33,2000")}, "http://shop.example.com/.env /etc/nginx/nginx.conf:3 <nil>"},
+		"the server is root":                    {[]string{appFiles("/srv/shop", "1000", "0600"), site("root", "-", "/srv/shop"), worker("33")}, "http://shop.example.com/.env /etc/nginx/nginx.conf:3 <nil>"},
+		"in a container":                        {[]string{appFiles("/srv/shop", "1000", "0644"), box, site("nginx", id, "/www/shop")}, "http://shop.example.com/.env /opt/web/conf/nginx.conf:3 web"},
+		"published by the container":            {[]string{appFiles("/srv/shop", "1000", "0644"), published("0.0.0.0"), site("nginx", id, "/www/shop")}, "http://shop.example.com:8080/.env /opt/web/conf/nginx.conf:3 web"},
+		"published for the host only":           {[]string{appFiles("/srv/shop", "1000", "0644"), published("127.0.0.1"), site("nginx", id, "/www/shop")}, "http://shop.example.com:8080/.env /opt/web/conf/nginx.conf:3 web not public"},
+		"closed to the container":               {[]string{appFiles("/srv/shop", "1000", "0640"), box, site("nginx", id, "/www/shop")}, ""},
+		"open to the container":                 {[]string{appFiles("/srv/shop", "101", "0640"), box, site("nginx", id, "/www/shop")}, "http://shop.example.com/.env /opt/web/conf/nginx.conf:3 web"},
+		"no port of the container is published": {[]string{appFiles("/srv/shop", "1000", "0644"), inside, site("nginx", id, "/www/shop")}, "http://shop.example.com/.env /opt/web/conf/nginx.conf:3 web not public"},
+		"another port is published": {[]string{appFiles("/srv/shop", "1000", "0644"), strings.Replace(published("0.0.0.0"), "80/tcp", "9000/tcp", 1), site("nginx", id, "/www/shop")},
+			"http://shop.example.com/.env /opt/web/conf/nginx.conf:3 web not public"},
+		"Traefik sends visitors there": {[]string{appFiles("/srv/shop", "1000", "0644"), inside + "\nlabel " + id + " traefik.enable=true\nlabel " + id + " traefik.http.routers.shop.rule=Host(`shop.example.com`)",
+			site("nginx", id, "/www/shop")}, "http://shop.example.com/.env /opt/web/conf/nginx.conf:3 web"},
+		"in the network of another container": {[]string{appFiles("/srv/shop", "1000", "0644"), strings.Replace(box, `"NetworkMode":"host"`, `"NetworkMode":"container:`+strings.Repeat("a", 64)+`"`, 1) +
+			"\n" + `{"Engine":"docker","Id":"` + strings.Repeat("a", 64) + `","Name":"/vpn","Config":{"Image":"vpn:1"},"NetworkSettings":{"Ports":{"80/tcp":[{"HostIp":"0.0.0.0","HostPort":"8080"}]}}}`,
+			site("nginx", id, "/www/shop")}, "http://shop.example.com:8080/.env /opt/web/conf/nginx.conf:3 web"},
+		"in a swarm": {[]string{appFiles("/srv/shop", "1000", "0644"), strings.Replace(inside, `"/web"`, `"/shop_web.1.x1y2"`, 1) + "\nswarm shop_web nginx:1 *:8080->80/tcp", site("nginx", id, "/www/shop")},
+			"http://shop.example.com:8080/.env /opt/web/conf/nginx.conf:3 shop_web.1.x1y2"},
+		"Apache of the host refuses it in the directory": {[]string{appFiles("/srv/shop", "1000", "0644"), apache("-", "/srv/shop")}, ""},
+		"Apache of a container does":                     {[]string{appFiles("/srv/shop", "1000", "0644"), box, apache(id, "/www/shop")}, ""},
+		"directory of the host only":                     {[]string{appFiles("/srv/shop", "1000", "0644"), box, site("nginx", id, "/srv/shop")}, ""},
+		"a release with a link":                          {[]string{released("1000", "0644"), releasedSite("")}, "http://shop.example.com/.env /etc/nginx/nginx.conf:2 <nil>"},
+		"a release that is closed":                       {[]string{released("1000", "0640"), releasedSite(""), worker("33")}, ""},
+		"above the website":                              {[]string{released("1000", "0644"), releasedSite("/public")}, ""},
+		"container that is not running":                  {[]string{appFiles("/srv/shop", "1000", "0644"), site("nginx", id, "/www/shop")}, ""},
 	} {
 		files := factsOf(appHost(t, c.sections...), "secret.app_file")
 		sites, _ := files["/srv/shop/.env"]["websites"].([]any)

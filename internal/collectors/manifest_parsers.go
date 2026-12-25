@@ -332,6 +332,8 @@ type ContainerRuntimeEntry struct {
 	Mounts []ContainerMount
 	// KnownValues names the variables that hold a password that images, guides and sample files use.
 	KnownValues []string
+	// Routed is set when the labels tell Traefik to send visitors there.
+	Routed bool
 }
 
 // ContainerMount is a file or directory of the host inside a container.
