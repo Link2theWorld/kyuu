@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -267,10 +268,102 @@ type k8sObjectMeta struct {
 	CreationTimestamp string            `json:"creationTimestamp"`
 	Annotations       map[string]string `json:"annotations"`
 	Labels            map[string]string `json:"labels"`
-	OwnerReferences   []struct {
-		Kind string `json:"kind"`
-		Name string `json:"name"`
-	} `json:"ownerReferences"`
+	OwnerReferences   []k8sOwner        `json:"ownerReferences"`
+}
+
+type k8sOwner struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+
+type k8sJobListWire struct {
+	Items []struct {
+		Metadata k8sObjectMeta `json:"metadata"`
+	} `json:"items"`
+}
+
+type k8sCronJobListWire struct {
+	Items []struct {
+		Metadata k8sObjectMeta `json:"metadata"`
+		Spec     struct {
+			JobTemplate struct {
+				Spec struct {
+					Template struct {
+						Spec k8sPodSpec `json:"spec"`
+					} `json:"template"`
+				} `json:"spec"`
+			} `json:"jobTemplate"`
+		} `json:"spec"`
+	} `json:"items"`
+}
+
+// installer names what wrote an object and will write it again, and where its settings are.
+func (m k8sObjectMeta) installer() (tool, source string) {
+	if name := cmp.Or(m.Labels["helm.toolkit.fluxcd.io/name"], m.Labels["kustomize.toolkit.fluxcd.io/name"]); name != "" {
+		return "Flux", name
+	}
+	if id := m.Annotations["argocd.argoproj.io/tracking-id"]; id != "" {
+		app, _, _ := strings.Cut(id, ":")
+		return "Argo CD", app
+	}
+	if app := m.Labels["argocd.argoproj.io/instance"]; app != "" {
+		return "Argo CD", app
+	}
+	if release := m.Annotations["meta.helm.sh/release-name"]; release != "" {
+		return "Helm", release
+	}
+	if name := m.Annotations["objectset.rio.cattle.io/owner-name"]; name != "" {
+		if strings.HasSuffix(m.Annotations["objectset.rio.cattle.io/owner-gvk"], "Kind=Addon") {
+			return "k3s", "/var/lib/rancher/k3s/server/manifests/" + name + ".yaml"
+		}
+		return "k3s", name
+	}
+	if len(m.OwnerReferences) > 0 {
+		return m.OwnerReferences[0].Kind, m.OwnerReferences[0].Name
+	}
+	return "", ""
+}
+
+// ofCluster reports whether the cluster brings the object along: a cloud provider, or the program of k3s that installs
+// charts.
+func (m k8sObjectMeta) ofCluster() bool {
+	return m.Labels["addonmanager.kubernetes.io/mode"] != "" || strings.HasSuffix(m.Annotations["objectset.rio.cattle.io/owner-gvk"], "Kind=HelmChart")
+}
+
+// workload returns what a person changes to change the pod: the Deployment behind its ReplicaSet, the CronJob behind
+// its Job. cronJobs has the CronJob of a Job by "namespace/name".
+func (m k8sObjectMeta) workload(cronJobs map[string]string) k8sOwner {
+	if len(m.OwnerReferences) == 0 {
+		return k8sOwner{}
+	}
+	owner := m.OwnerReferences[0]
+	if name, found := strings.CutSuffix(owner.Name, "-"+m.Labels["pod-template-hash"]); found && owner.Kind == "ReplicaSet" {
+		return k8sOwner{"Deployment", name}
+	}
+	if name := cronJobs[defaultNamespace(m.Namespace)+"/"+owner.Name]; name != "" && owner.Kind == "Job" {
+		return k8sOwner{"CronJob", name}
+	}
+	return owner
+}
+
+// ownAccount returns the service account that a token belongs to, as "namespace/name", or nothing for other tokens.
+func ownAccount(token string) string {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	body, err := base64.RawURLEncoding.DecodeString(parts[1])
+	var claims struct {
+		Subject string `json:"sub"`
+	}
+	if err != nil || json.Unmarshal(body, &claims) != nil {
+		return ""
+	}
+	return subject{Kind: "User", Name: claims.Subject}.account()
+}
+
+func (spec k8sPodSpec) account() string {
+	return cmp.Or(strings.TrimSpace(spec.ServiceAccountName), strings.TrimSpace(spec.ServiceAccount), "default")
 }
 
 type k8sPodSecurityContext struct {
@@ -564,6 +657,25 @@ func (c *Collector) Collect(ctx context.Context, target core.TargetConfig) ([]co
 	mountedBySecret := make(map[string][]string) // "ns/secretName" -> pod names
 	envBySecret := make(map[string][]string)     // "ns/secretName" -> pod names
 
+	var version struct {
+		GitVersion string `json:"gitVersion"`
+	}
+	_ = c.doGetJSON(ctx, ep, "/version", "", &version) // only names the system that a fix was tried on
+	add := func(kind, key string, data map[string]any) {
+		data["cluster"], data["cluster_version"] = clusterID, version.GitVersion
+		facts = append(facts, core.NewFact(c.ID(), targetID, kind, clusterID+":"+key, data))
+	}
+
+	cronJobs := map[string]string{} // "ns/job" -> the CronJob that started it
+	var jobList k8sJobListWire
+	if err := c.doGetJSON(ctx, ep, "/apis/batch/v1/jobs", "", &jobList); err == nil {
+		for _, job := range jobList.Items {
+			if owner := job.Metadata.workload(nil); owner.Kind == "CronJob" {
+				cronJobs[defaultNamespace(job.Metadata.Namespace)+"/"+job.Metadata.Name] = owner.Name
+			}
+		}
+	}
+
 	// 1. Pods
 	var podList k8sPodListWire
 	if err := c.doGetJSON(ctx, ep, "/api/v1/pods", "", &podList); err != nil {
@@ -575,18 +687,7 @@ func (c *Collector) Collect(ctx context.Context, target core.TargetConfig) ([]co
 		if name == "" {
 			continue
 		}
-		sa := strings.TrimSpace(p.Spec.ServiceAccountName)
-		if sa == "" {
-			sa = strings.TrimSpace(p.Spec.ServiceAccount)
-		}
-		if sa == "" {
-			sa = "default"
-		}
-		ownerKind, ownerName := "", ""
-		if len(p.Metadata.OwnerReferences) > 0 {
-			ownerKind = p.Metadata.OwnerReferences[0].Kind
-			ownerName = p.Metadata.OwnerReferences[0].Name
-		}
+		owner := p.Metadata.workload(cronJobs)
 
 		ext := inspectPodSpec(p.Spec)
 		for secName := range ext.secretVolMounts {
@@ -603,28 +704,56 @@ func (c *Collector) Collect(ctx context.Context, target core.TargetConfig) ([]co
 			containerNames = append(containerNames, ctr.Name)
 		}
 
-		facts = append(facts, core.NewFact(c.ID(), targetID, FactKindK8sPod,
-			fmt.Sprintf("%s:%s/%s", clusterID, ns, name), map[string]any{
-				"cluster":               clusterID,
-				"namespace":             ns,
-				"name":                  name,
-				"workload_kind":         ownerKind,
-				"workload_name":         ownerName,
-				"service_account":       sa,
-				"is_system_namespace":   IsSystemNamespace(ns),
-				"host_network":          p.Spec.HostNetwork,
-				"host_pid":              p.Spec.HostPID,
-				"host_ipc":              p.Spec.HostIPC,
-				"containers":            containerNames,
-				"privileged_containers": ext.privilegedContainers,
-				"root_containers":       ext.rootContainers,
-				"host_paths":            ext.hostPaths,
-				"sensitive_host_paths":  ext.sensitiveHostPaths,
-				"dangerous_caps":        ext.dangerousCaps,
-			}))
+		add(FactKindK8sPod, ns+"/"+name, map[string]any{
+			"namespace":             ns,
+			"name":                  name,
+			"workload_kind":         owner.Kind,
+			"workload_name":         owner.Name,
+			"service_account":       p.Spec.account(),
+			"is_system_namespace":   IsSystemNamespace(ns),
+			"host_network":          p.Spec.HostNetwork,
+			"host_pid":              p.Spec.HostPID,
+			"host_ipc":              p.Spec.HostIPC,
+			"containers":            containerNames,
+			"privileged_containers": ext.privilegedContainers,
+			"root_containers":       ext.rootContainers,
+			"host_paths":            ext.hostPaths,
+			"sensitive_host_paths":  ext.sensitiveHostPaths,
+			"dangerous_caps":        ext.dangerousCaps,
+		})
 	}
 
-	// 2. Workloads (Deployments, DaemonSets, StatefulSets)
+	// 2. Workloads (Deployments, DaemonSets, StatefulSets, CronJobs)
+	addWorkload := func(kind string, m k8sObjectMeta, replicas *int, spec k8sPodSpec) {
+		ns, name := defaultNamespace(m.Namespace), strings.TrimSpace(m.Name)
+		if name == "" {
+			return
+		}
+		count := 1
+		if replicas != nil {
+			count = *replicas
+		}
+		ext := inspectPodSpec(spec)
+		tool, source := m.installer()
+		add(FactKindK8sWorkload, ns+"/"+kind+"/"+name, map[string]any{
+			"namespace":             ns,
+			"kind":                  kind,
+			"name":                  name,
+			"replicas":              count,
+			"service_account":       spec.account(),
+			"installed_by":          tool,
+			"installed_from":        source,
+			"is_system_namespace":   IsSystemNamespace(ns),
+			"host_network":          spec.HostNetwork,
+			"host_pid":              spec.HostPID,
+			"host_ipc":              spec.HostIPC,
+			"privileged_containers": ext.privilegedContainers,
+			"root_containers":       ext.rootContainers,
+			"host_paths":            ext.hostPaths,
+			"sensitive_host_paths":  ext.sensitiveHostPaths,
+			"dangerous_caps":        ext.dangerousCaps,
+		})
+	}
 	workloadEndpoints := []struct {
 		kind string
 		path string
@@ -639,33 +768,13 @@ func (c *Collector) Collect(ctx context.Context, target core.TargetConfig) ([]co
 			continue
 		}
 		for _, wl := range wlList.Items {
-			ns := defaultNamespace(wl.Metadata.Namespace)
-			name := strings.TrimSpace(wl.Metadata.Name)
-			if name == "" {
-				continue
-			}
-			replicas := 1
-			if wl.Spec.Replicas != nil {
-				replicas = *wl.Spec.Replicas
-			}
-			ext := inspectPodSpec(wl.Spec.Template.Spec)
-			facts = append(facts, core.NewFact(c.ID(), targetID, FactKindK8sWorkload,
-				fmt.Sprintf("%s:%s/%s/%s", clusterID, ns, we.kind, name), map[string]any{
-					"cluster":               clusterID,
-					"namespace":             ns,
-					"kind":                  we.kind,
-					"name":                  name,
-					"replicas":              replicas,
-					"is_system_namespace":   IsSystemNamespace(ns),
-					"host_network":          wl.Spec.Template.Spec.HostNetwork,
-					"host_pid":              wl.Spec.Template.Spec.HostPID,
-					"host_ipc":              wl.Spec.Template.Spec.HostIPC,
-					"privileged_containers": ext.privilegedContainers,
-					"root_containers":       ext.rootContainers,
-					"host_paths":            ext.hostPaths,
-					"sensitive_host_paths":  ext.sensitiveHostPaths,
-					"dangerous_caps":        ext.dangerousCaps,
-				}))
+			addWorkload(we.kind, wl.Metadata, wl.Spec.Replicas, wl.Spec.Template.Spec)
+		}
+	}
+	var cronList k8sCronJobListWire
+	if err := c.doGetJSON(ctx, ep, "/apis/batch/v1/cronjobs", "", &cronList); err == nil {
+		for _, cj := range cronList.Items {
+			addWorkload("CronJob", cj.Metadata, nil, cj.Spec.JobTemplate.Spec.Template.Spec)
 		}
 	}
 
@@ -706,19 +815,17 @@ func (c *Collector) Collect(ctx context.Context, target core.TargetConfig) ([]co
 
 			tunnelIsolated := isServiceTunnelOrInternalIsolated(svc.Metadata.Annotations, svc.Metadata.Labels)
 
-			facts = append(facts, core.NewFact(c.ID(), targetID, FactKindK8sService,
-				fmt.Sprintf("%s:%s/%s", clusterID, ns, name), map[string]any{
-					"cluster":             clusterID,
-					"namespace":           ns,
-					"name":                name,
-					"service_type":        svcType,
-					"ports":               ports,
-					"node_ports":          nodePorts,
-					"external_ips":        svc.Spec.ExternalIPs,
-					"load_balancer_addrs": lbIngress,
-					"tunnel_isolated":     tunnelIsolated,
-					"is_system_namespace": IsSystemNamespace(ns),
-				}))
+			add(FactKindK8sService, ns+"/"+name, map[string]any{
+				"namespace":           ns,
+				"name":                name,
+				"service_type":        svcType,
+				"ports":               ports,
+				"node_ports":          nodePorts,
+				"external_ips":        svc.Spec.ExternalIPs,
+				"load_balancer_addrs": lbIngress,
+				"tunnel_isolated":     tunnelIsolated,
+				"is_system_namespace": IsSystemNamespace(ns),
+			})
 		}
 	}
 
@@ -757,42 +864,42 @@ func (c *Collector) Collect(ctx context.Context, target core.TargetConfig) ([]co
 						svcName = pathItem.Backend.Service.Name
 						svcPort = pathItem.Backend.Service.Port.Number
 					}
-					facts = append(facts, core.NewFact(c.ID(), targetID, FactKindK8sIngress,
-						fmt.Sprintf("%s:%s/%s:%d:%d", clusterID, ns, name, rIdx, pIdx), map[string]any{
-							"cluster":               clusterID,
-							"namespace":             ns,
-							"name":                  name,
-							"ingress_class":         ingClass,
-							"host":                  host,
-							"path":                  p,
-							"backend_service":       svcName,
-							"backend_port":          svcPort,
-							"tls_enabled":           len(ing.Spec.TLS) > 0,
-							"auth_configured":       authConfigured,
-							"auth_mechanism":        authMech,
-							"rate_limit_configured": rateLimitConfigured,
-							"tunnel_isolated":       tunnelIsolated,
-							"is_system_namespace":   IsSystemNamespace(ns),
-						}))
+					add(FactKindK8sIngress, fmt.Sprintf("%s/%s:%d:%d", ns, name, rIdx, pIdx), map[string]any{
+						"namespace":             ns,
+						"name":                  name,
+						"ingress_class":         ingClass,
+						"host":                  host,
+						"path":                  p,
+						"backend_service":       svcName,
+						"backend_port":          svcPort,
+						"tls_enabled":           len(ing.Spec.TLS) > 0,
+						"auth_configured":       authConfigured,
+						"auth_mechanism":        authMech,
+						"rate_limit_configured": rateLimitConfigured,
+						"tunnel_isolated":       tunnelIsolated,
+						"is_system_namespace":   IsSystemNamespace(ns),
+					})
 				}
 			}
 		}
 	}
 
 	// 5. ClusterRoles & ClusterRoleBindings
-	wildcardRoles := map[string]bool{"cluster-admin": true}
+	fullRoles := map[string]bool{"cluster-admin": true}
 	var crList k8sClusterRoleListWire
 	if err := c.doGetJSON(ctx, ep, "/apis/rbac.authorization.k8s.io/v1/clusterroles", "", &crList); err == nil {
 		for _, cr := range crList.Items {
 			for _, rule := range cr.Rules {
-				if containsStr(rule.Verbs, "*") && (containsStr(rule.Resources, "*") || containsStr(rule.Resources, "secrets")) {
-					wildcardRoles[cr.Metadata.Name] = true
-					break
+				// Whoever can write secrets of every namespace gets the token of any account that way.
+				if containsStr(rule.Verbs, "*") && (containsStr(rule.APIGroups, "*") || containsStr(rule.APIGroups, "")) &&
+					(containsStr(rule.Resources, "*") || containsStr(rule.Resources, "secrets")) {
+					fullRoles[cr.Metadata.Name] = true
 				}
 			}
 		}
 	}
 
+	own := ownAccount(ep.bearerToken)
 	var crbList k8sClusterRoleBindingListWire
 	if err := c.doGetJSON(ctx, ep, "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings", "", &crbList); err == nil {
 		for _, crb := range crbList.Items {
@@ -801,28 +908,23 @@ func (c *Collector) Collect(ctx context.Context, target core.TargetConfig) ([]co
 				continue
 			}
 			roleName := strings.TrimSpace(crb.RoleRef.Name)
-			isClusterAdmin := roleName == "cluster-admin"
-			hasWildcard := wildcardRoles[roleName]
-
-			var subjectSummaries []string
-			for _, subj := range crb.Subjects {
-				if subj.Namespace != "" {
-					subjectSummaries = append(subjectSummaries, fmt.Sprintf("%s:%s/%s", subj.Kind, subj.Namespace, subj.Name))
-				} else {
-					subjectSummaries = append(subjectSummaries, fmt.Sprintf("%s:%s", subj.Kind, subj.Name))
-				}
+			subjects := make([]string, 0, len(crb.Subjects))
+			for _, s := range crb.Subjects {
+				subjects = append(subjects, subject{s.Kind, s.Namespace, s.Name}.String())
 			}
-
-			facts = append(facts, core.NewFact(c.ID(), targetID, FactKindK8sClusterRoleBinding,
-				fmt.Sprintf("%s:%s", clusterID, name), map[string]any{
-					"cluster":                  clusterID,
-					"name":                     name,
-					"role_kind":                crb.RoleRef.Kind,
-					"role_name":                roleName,
-					"is_cluster_admin":         isClusterAdmin,
-					"has_wildcard_permissions": hasWildcard,
-					"subjects":                 subjectSummaries,
-				}))
+			tool, source := crb.Metadata.installer()
+			add(FactKindK8sClusterRoleBinding, name, map[string]any{
+				"name":                     name,
+				"role_kind":                crb.RoleRef.Kind,
+				"role_name":                roleName,
+				"is_cluster_admin":         roleName == "cluster-admin",
+				"has_wildcard_permissions": fullRoles[roleName],
+				"subjects":                 subjects,
+				"installed_by":             tool,
+				"installed_from":           source,
+				"of_cluster":               crb.Metadata.ofCluster(),
+				"collector_account":        own,
+			})
 		}
 	}
 
@@ -845,19 +947,17 @@ func (c *Collector) Collect(ctx context.Context, target core.TargetConfig) ([]co
 			volPods := mountedBySecret[lookupKey]
 			envPods := envBySecret[lookupKey]
 
-			facts = append(facts, core.NewFact(c.ID(), targetID, FactKindK8sSecretMeta,
-				fmt.Sprintf("%s:%s/%s", clusterID, ns, name), map[string]any{
-					"cluster":             clusterID,
-					"namespace":           ns,
-					"secret_name":         name,
-					"secret_type":         secType,
-					"created_at":          strings.TrimSpace(sec.Metadata.CreationTimestamp),
-					"secret_age_days":     ageDays,
-					"mount_count":         len(volPods) + len(envPods),
-					"mounted_by_pods":     volPods,
-					"env_used_by_pods":    envPods,
-					"is_system_namespace": IsSystemNamespace(ns),
-				}))
+			add(FactKindK8sSecretMeta, ns+"/"+name, map[string]any{
+				"namespace":           ns,
+				"secret_name":         name,
+				"secret_type":         secType,
+				"created_at":          strings.TrimSpace(sec.Metadata.CreationTimestamp),
+				"secret_age_days":     ageDays,
+				"mount_count":         len(volPods) + len(envPods),
+				"mounted_by_pods":     volPods,
+				"env_used_by_pods":    envPods,
+				"is_system_namespace": IsSystemNamespace(ns),
+			})
 		}
 	}
 

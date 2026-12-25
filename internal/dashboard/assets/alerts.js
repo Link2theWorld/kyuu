@@ -123,6 +123,7 @@ const RULES = {
   'k8s.dangerous_capabilities': [POWER, 'drop'],
   'k8s.sensitive_hostpath': [FILES, 'drop'],
   'k8s.host_namespace_sharing': [SHARED, 'drop'],
+  'k8s.cluster_open_to_everyone': [['谁都能管理整个集群', 'Anyone can manage the whole cluster', '누구나 클러스터 전체를 관리할 수 있습니다', '誰でもクラスター全体を管理できます'], 'drop'],
   'k8s.cluster_admin_binding': [['{u} 能管理整个集群', '{u} can manage the whole cluster', '{u}이(가) 클러스터 전체를 관리할 수 있습니다', '{u} がクラスター全体を管理できます'], 'drop'],
 
   // Websites and sessions

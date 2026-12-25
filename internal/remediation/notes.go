@@ -179,6 +179,13 @@ var notes = map[string]string{
 	"cloud_key_of_kyuu":    "KYUU reads this account with this key. Make a new one on the page {page} and store its two parts: {command}. Then switch the old one off on that page.",
 	"cloud_key_stops":      "Whatever uses this key stops working. If a program of yours does, make a key for it first, on the page {page}.",
 	"cloud_login_deleted":  "The command deletes the password, which cannot be undone. A new one can be set on the page {page}.",
+	"k8s_everyone":         "People and programs that managed the cluster only through this can no longer do so.",
+	"k8s_own_access":       "If your own access would go with it, the commands stop and show who you are signed in as. Sign in as another administrator then. On a k3s server, root is one.",
+	"k8s_account_used":     "These run with the account {account}: {names}",
+	"k8s_account_unused":   "No program in the cluster runs with {account}. A dashboard login or a job outside the cluster that uses it can no longer manage the cluster.",
+	"k8s_account_edit":     "If it only needs the namespace {namespace}, this is enough: {command}",
+	"k8s_installed":        "{name} comes from {tool} ({source}). Make the change there, otherwise the next deployment brings the old state back.",
+	"k8s_kyuu_reads":       "KYUU reads the cluster with {account}. The commands first give it the right to read.",
 }
 
 // Notes returns the sentences that plans use, by code.

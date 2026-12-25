@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
 const (
@@ -24,6 +25,7 @@ const (
 	RuleK8sHostNamespace         = "k8s.host_namespace_sharing"
 	RuleK8sDangerousCapabilities = "k8s.dangerous_capabilities"
 	RuleK8sClusterAdminBinding   = "k8s.cluster_admin_binding"
+	RuleK8sClusterOpen           = "k8s.cluster_open_to_everyone"
 	RuleK8sExposedMgmtService    = "k8s.exposed_management_service"
 
 	// Deterministic Remediation Template IDs for K3s / Kubernetes findings.
@@ -81,6 +83,13 @@ func DefaultRules() []core.Rule {
 			},
 		},
 		core.RuleFunc{
+			RuleID:     RuleK8sClusterOpen,
+			ModuleName: ModuleK8sIdentity,
+			Fn: func(_ context.Context, eval core.EvalContext) ([]core.Finding, error) {
+				return evaluateOpenCluster(eval)
+			},
+		},
+		core.RuleFunc{
 			RuleID:     RuleK8sExposedMgmtService,
 			ModuleName: ModuleK8sZeroTrust,
 			Fn: func(_ context.Context, eval core.EvalContext) ([]core.Finding, error) {
@@ -121,13 +130,7 @@ func BuiltinTemplates() []core.RemediationTemplate {
 			},
 			NotesPattern: "Drop ALL Linux capabilities and remove {{capabilities}} from {{namespace}}/{{pod}}.",
 		},
-		core.StaticRemediationTemplate{
-			TemplateID: TemplateK8sRestrictRBAC,
-			CommandPatterns: []string{
-				"kubectl delete clusterrolebinding {{binding}}",
-			},
-			NotesPattern: "Delete broad ClusterRoleBinding {{binding}} ({{role}}) and replace it with a namespace-scoped RoleBinding granting minimal verbs.",
-		},
+		remediation.Elsewhere{Name: TemplateK8sRestrictRBAC, On: kubernetes, Write: writeRestrictBinding},
 		core.StaticRemediationTemplate{
 			TemplateID: TemplateK8sIsolateMgmtService,
 			CommandPatterns: []string{
@@ -616,133 +619,6 @@ func evaluateDangerousCapabilities(eval core.EvalContext) ([]core.Finding, error
 		findings = append(findings, f)
 	}
 	return findings, nil
-}
-
-func evaluateClusterAdminBindings(eval core.EvalContext) ([]core.Finding, error) {
-	now := evalNow(eval)
-	var findings []core.Finding
-
-	for _, f := range eval.FactsOfKind(FactKindK8sClusterRoleBinding) {
-		bindingName := strings.TrimSpace(strVal(f.Data, "name"))
-		if bindingName == "" || isBuiltinSystemBinding(bindingName) {
-			continue
-		}
-		isClusterAdmin, _ := boolVal(f.Data, "is_cluster_admin")
-		hasWildcard, _ := boolVal(f.Data, "has_wildcard_permissions")
-		roleName := strings.TrimSpace(strVal(f.Data, "role_name"))
-		if !isClusterAdmin && !hasWildcard && roleName != "cluster-admin" {
-			continue
-		}
-
-		subjects := strSliceVal(f.Data, "subjects")
-		var riskySubjects []string
-		isWildcardOrBroad := false
-		for _, subj := range subjects {
-			if isBuiltinSystemSubject(subj) {
-				continue
-			}
-			riskySubjects = append(riskySubjects, subj)
-			ls := strings.ToLower(subj)
-			if strings.Contains(ls, "system:authenticated") ||
-				strings.Contains(ls, "system:unauthenticated") ||
-				strings.Contains(ls, "system:anonymous") ||
-				strings.HasSuffix(ls, "system:serviceaccounts") ||
-				strings.Contains(ls, "/default") ||
-				strings.HasSuffix(ls, ":*") {
-				isWildcardOrBroad = true
-			}
-		}
-		if len(riskySubjects) == 0 {
-			continue
-		}
-
-		cluster := strings.TrimSpace(strVal(f.Data, "cluster"))
-		if cluster == "" {
-			cluster = "k3s-default"
-		}
-		severity := core.RiskHigh
-		if isWildcardOrBroad {
-			severity = core.RiskCritical
-		}
-
-		plan := core.RemediationPlan{
-			TemplateID: TemplateK8sRestrictRBAC,
-			Params: map[string]string{
-				"binding": bindingName,
-				"role":    roleName,
-			},
-			Commands: []string{
-				fmt.Sprintf("kubectl delete clusterrolebinding %s", bindingName),
-			},
-			Notes: fmt.Sprintf("Remove ClusterRoleBinding %s granting %s to (%s) and scope permissions with a namespace RoleBinding.",
-				bindingName, roleName, strings.Join(riskySubjects, ", ")),
-		}
-
-		title := fmt.Sprintf("ClusterRoleBinding %s grants %s", bindingName, roleName)
-		if isWildcardOrBroad {
-			title = fmt.Sprintf("Broad cluster-admin binding · %s", bindingName)
-		}
-
-		assetID := fmt.Sprintf("k8s:%s:clusterrolebinding:%s", cluster, bindingName)
-		finding := core.Finding{
-			RuleID:   RuleK8sClusterAdminBinding,
-			Module:   ModuleK8sIdentity,
-			Title:    title,
-			Severity: severity,
-			Impact:   core.ImpactRootOrEscape,
-			Asset: core.Asset{
-				Type:     "k8s_rbac",
-				ID:       assetID,
-				Name:     bindingName,
-				Host:     f.TargetID,
-				Location: "clusterrolebinding/" + bindingName,
-				Scope:    core.AssetScopeHost,
-			},
-			Reachability: core.Reachability{
-				Level:   core.ReachInternalOnly,
-				Sources: []string{"k8s_api"},
-			},
-			Remediation: plan,
-			Explanation: fmt.Sprintf("ClusterRoleBinding %s on cluster %s grants %s permissions to (%s). %s",
-				bindingName, cluster, roleName, strings.Join(riskySubjects, ", "), plan.Notes),
-			Status:      core.StatusNew,
-			FirstSeenAt: now,
-			LastSeenAt:  now,
-		}
-		finding.SetEvidence(map[string]any{
-			"cluster":                  cluster,
-			"binding_name":             bindingName,
-			"role_name":                roleName,
-			"is_cluster_admin":         isClusterAdmin || roleName == "cluster-admin",
-			"has_wildcard_permissions": hasWildcard,
-			"broad_or_default_subject": isWildcardOrBroad,
-			"subjects":                 riskySubjects,
-		})
-		finding.EnsureFingerprint(bindingName + ":" + strings.Join(riskySubjects, ","))
-		findings = append(findings, finding)
-	}
-
-	sortFindings(findings)
-	return findings, nil
-}
-
-func isBuiltinSystemBinding(name string) bool {
-	lower := strings.ToLower(strings.TrimSpace(name))
-	if strings.HasPrefix(lower, "system:") || lower == "cluster-admin" || strings.HasPrefix(lower, "kubeadm:") || strings.HasPrefix(lower, "k3s-") {
-		return true
-	}
-	return false
-}
-
-func isBuiltinSystemSubject(subj string) bool {
-	lower := strings.ToLower(strings.TrimSpace(subj))
-	if lower == "group:system:masters" || strings.HasPrefix(lower, "user:system:") {
-		return true
-	}
-	if strings.HasPrefix(lower, "serviceaccount:kube-system/") && !strings.HasSuffix(lower, "/default") {
-		return true
-	}
-	return false
 }
 
 func evaluateExposedMgmtServices(eval core.EvalContext) ([]core.Finding, error) {
