@@ -164,6 +164,9 @@ func renderContainerLeastPrivilege(h *Host, f core.Finding, _ map[string]string)
 			continue
 		}
 		services[service] = true
+		if slices.Contains(c.Uses, "unread") {
+			return core.RemediationPlan{Before: []core.PlanNote{note("old_collector")}} // which is the way to run it as root
+		}
 		less := lessRightsOf(c)
 		switch {
 		case less.systemd != "" || otherSocket.MatchString(less.socket):

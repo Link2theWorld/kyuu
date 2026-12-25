@@ -1587,8 +1587,12 @@ emit_containers() {
 
 # emit_container_uses ID PID: devices that the programs of a container have open, interfaces of its
 # own that they made, and "containers" when they run others in namespaces of their own. Taking rights
-# away has to leave these to it.
+# away has to leave these to it. Without root, nothing of it can be seen.
 emit_container_uses() {
+    if [ ! -r "/proc/$2/fd" ]; then
+        printf 'uses %s unread\n' "$1"
+        return 0
+    fi
     cu_pids=$2
     cu_group=$(awk -F: '$2 == "pids" || $1 == "0" { print ($2 == "" ? "" : "/" $2) $3; exit }' "/proc/$2/cgroup" 2>/dev/null || true)
     case "$cu_group" in
@@ -1621,7 +1625,8 @@ emit_container_uses() {
 # emit_container_service ID: the service that makes a container of Podman, and its file.
 emit_container_service() {
     cs_unit=$(podman inspect --format '{{index .Config.Labels "PODMAN_SYSTEMD_UNIT"}}' "$1" 2>/dev/null </dev/null || true)
-    case "$cs_unit" in *.service) ;; *) return 0 ;; esac
+    # Anybody can write such a label into an image. "-Hhost" would send systemctl to another machine.
+    case "$cs_unit" in -*|*[!A-Za-z0-9@_.:-]*) return 0 ;; *.service) ;; *) return 0 ;; esac
     # The first is the file that a person writes, when the second is made from it.
     cs_file=$(systemctl show -p SourcePath -p FragmentPath "$cs_unit" 2>/dev/null </dev/null | awk '
         sub(/^SourcePath=/, "") { source = $0 }

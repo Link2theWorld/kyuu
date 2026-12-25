@@ -92,6 +92,7 @@ func TestContainerRightsWithoutCommands(t *testing.T) {
 		"system bus":            {files: privileged, more: map[string]any{"privileged": true, "sensitive_host_mounts": []string{"/run/dbus"}}, notes: "controls_host"},
 		"containers of its own": {files: privileged, more: map[string]any{"privileged": true, "uses": []string{"containers"}}, notes: "runs_containers"},
 		"disk":                  {files: privileged, more: map[string]any{"privileged": true, "uses": []string{"/dev/sda1", "/dev/snd/timer"}}, notes: "needs_rights"},
+		"audit without root":    {files: privileged, more: map[string]any{"privileged": true, "uses": []string{"unread"}}, notes: "old_collector"},
 		"panel":                 {files: privileged, more: map[string]any{"privileged": true, "paas_platform": "coolify"}, notes: "by_panel,leave_out"},
 		"podman":                {files: privileged, more: map[string]any{"privileged": true, "engine": "podman"}, notes: "by_hand,leave_out"},
 		"Podman in a service": {more: map[string]any{"privileged": true, "engine": "podman", "service_unit": "app.service", "service_file": "/etc/containers/systemd/app.container"},
