@@ -38,7 +38,10 @@ func newPlace(t *testing.T, files map[string]string) place {
 	files["bin/docker"] = turn + `awk '
 		BEGIN { while ((getline l < ".env") > 0) if (i = index(l, "=")) { v = substr(l, i + 1); gsub(/^\047|\047$/, "", v); value[substr(l, 1, i - 1)] = v } }
 		{
-			while (match($0, /[$][{][A-Za-z0-9_]+[}]/)) $0 = substr($0, 1, RSTART - 1) value[substr($0, RSTART + 2, RLENGTH - 3)] substr($0, RSTART + RLENGTH)
+			while (match($0, /[$][{][A-Za-z0-9_]+(:-[^}]*)?[}]/)) {
+				n = split(substr($0, RSTART + 2, RLENGTH - 3), part, ":-")
+				$0 = substr($0, 1, RSTART - 1) (value[part[1]] == "" && n > 1 ? part[2] : value[part[1]]) substr($0, RSTART + RLENGTH)
+			}
 			gsub(/[$][$]/, "$"); sub(/[ \t]+#.*/, "")
 			print
 		}' "$5"
@@ -107,6 +110,7 @@ func TestMovePasswords(t *testing.T) {
 	for name, c := range map[string]struct {
 		lines, places     string
 		want, env, output string
+		own               string // the .env file before
 	}{
 		"health check below the variable": {
 			lines:  "MYSQL_ROOT_PASSWORD: PW\ntest: [\"CMD\", \"mysqladmin\", \"ping\", \"-uroot\", \"-pPW\"]",
@@ -145,10 +149,37 @@ func TestMovePasswords(t *testing.T) {
 			output: "Line 2 of compose.yaml has the value of ELASTIC_PASSWORD too. Write ${ELASTIC_PASSWORD} there before you commit the file.\n" +
 				"Line 4 of compose.yaml has the value of ELASTIC_PASSWORD too. Write ${ELASTIC_PASSWORD} there before you commit the file.\n",
 		},
+		"default of a variable": {
+			lines: "DB_PASSWORD: lab-only-7Qx\nPOSTGRES_PASSWORD: ${DB_PASSWORD:-PW}\n- URL=postgres://${DB_USER:-shop}:${DB_PASSWORD:-PW}@db/shop\n" +
+				"test: redis-cli -a ${DB_PASSWORD:-PW} ping\nMYSQL_PASSWORD: PW\nx: http://x/?k=${DB_PASSWORD:-PW}",
+			places: "1:DB_PASSWORD 2:POSTGRES_PASSWORD 3:URL 4:--pass 5:MYSQL_PASSWORD", env: "DB_PASSWORD='PW'\nDB_PASSWORD_2='lab-only-7Qx'\n",
+			want: "DB_PASSWORD: ${DB_PASSWORD_2}\nPOSTGRES_PASSWORD: ${DB_PASSWORD}\n- URL=postgres://${DB_USER:-shop}:${DB_PASSWORD}@db/shop\n" +
+				"test: redis-cli -a ${DB_PASSWORD} ping\nMYSQL_PASSWORD: ${DB_PASSWORD}\nx: http://x/?k=${DB_PASSWORD}",
+		},
+		"default that .env has as well": {
+			lines:  "URL: jdbc:mysql://db/shop?user=shop&password=${DB_PASSWORD:-PW}&ssl=no",
+			places: "1:URL", own: "DB_PASSWORD=PW\n", env: "DB_PASSWORD=PW\n",
+			want: "URL: jdbc:mysql://db/shop?user=shop&password=${DB_PASSWORD}&ssl=no",
+		},
+		"default of an empty variable": {
+			lines:  "POSTGRES_PASSWORD: \"${DB_PASSWORD:-PW}\"",
+			places: "1:POSTGRES_PASSWORD", own: "DB_PASSWORD=\n", env: "DB_PASSWORD=\nDB_PASSWORD='PW'\n",
+			want: "POSTGRES_PASSWORD: \"${DB_PASSWORD}\"",
+		},
+		"connection to a database": {
+			lines:  "- \"ConnectionStrings__Shop=Server=db;User Id=sa;Password=PW;\"\nSPRING_DATASOURCE_URL: jdbc:mysql://db/shop?user=shop&password=PW",
+			places: "1:ConnectionStrings__Shop 2:SPRING_DATASOURCE_URL",
+			env:    "ConnectionStrings__Shop='Server=db;User Id=sa;Password=PW;'\nSPRING_DATASOURCE_URL='jdbc:mysql://db/shop?user=shop&password=PW'\n",
+			want:   "- \"ConnectionStrings__Shop=${ConnectionStrings__Shop}\"\nSPRING_DATASOURCE_URL: ${SPRING_DATASOURCE_URL}",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fill := strings.NewReplacer("PW", pw, "PGPASSWORD", "PGPASSWORD").Replace
-			p := newPlace(t, map[string]string{"shop/compose.yaml": fill(c.lines) + "\n"})
+			files := map[string]string{"shop/compose.yaml": fill(c.lines) + "\n"}
+			if c.own != "" {
+				files["shop/.env"] = fill(c.own)
+			}
+			p := newPlace(t, files)
 			move := func() (string, error) {
 				return p.script("move-to-env.sh", p.dir+"/copies", p.dir+"/shop", p.dir+"/shop", "compose.yaml", c.places, "", p.dir+"/shop/compose.yaml")
 			}
@@ -159,8 +190,15 @@ func TestMovePasswords(t *testing.T) {
 			if got, want := p.read("shop/compose.yaml"), "-rw-r--r-- "+fill(c.want)+"\n"; got != want {
 				t.Errorf("Compose file\n%s\nwant\n%s", got, want)
 			}
-			if got, want := p.read("shop/.env"), "-rw------- "+c.env+"='"+pw+"'\n"; got != want {
-				t.Errorf(".env file\n%s\nwant\n%s", got, want)
+			want := "-rw------- " + c.env + "='PW'\n"
+			if strings.HasSuffix(c.env, "\n") {
+				want = "-rw------- " + c.env
+			}
+			if c.own != "" {
+				want = "-rw-r----- " + c.env
+			}
+			if got := p.read("shop/.env"); got != fill(want) {
+				t.Errorf(".env file\n%s\nwant\n%s", got, fill(want))
 			}
 			before := p.read("shop/compose.yaml") + p.read("shop/.env")
 			if out, err := move(); err != nil || out != "" || p.read("shop/compose.yaml")+p.read("shop/.env") != before {

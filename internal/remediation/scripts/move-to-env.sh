@@ -37,7 +37,7 @@ awk -v places="$places" -v env="$work/.env" -v add="$work/add" -v left="$work/le
             if (match(line, /(mysql|mariadb|mongo|redis|valkey|keydb)[a-z-]*/)) from = RSTART
             while (match(substr(line, from), option[key])) {
                 from += RSTART + RLENGTH - 1
-                if (substr(line, from) ~ /^[^\r$]|^[$][^{]/) return from
+                if (substr(line, from) ~ /^[^\r$]|^[$][^{]|^[$][{][A-Za-z0-9_]+:?-/) return from
                 if (substr(line, from) ~ /^[$]/) p = from # moved before
             }
             if (p) return p
@@ -59,7 +59,35 @@ awk -v places="$places" -v env="$work/.env" -v add="$work/add" -v left="$work/le
         } else p++
         return p
     }
-    function move(i, key, p,   line, cr, value, text, e, first, n) {
+    # Returns the ${NAME:-default} that has the password in a value.
+    function fallback(value,   s) {
+        if (value ~ /^\$\{[A-Za-z_][A-Za-z0-9_]*:?-[^{}$]+\}$/) return value
+        if (match(value, /:\$\{[A-Za-z_][A-Za-z0-9_]*:?-[^{}$]+\}@/)) return substr(value, RSTART + 1, RLENGTH - 2)
+        if (match(tolower(value), /(password|passwd|pwd)=\$\{[a-z_][a-z0-9_]*:?-[^{}$]+\}/) == 0) return ""
+        s = substr(value, RSTART, RLENGTH)
+        return substr(s, index(s, "=") + 1)
+    }
+    # The default goes to .env, unless the variable has a value there already.
+    function settle(i, d,   name, text, e, n, rest) {
+        name = substr(d, 3); sub(/:?-.*/, "", name)
+        text = substr(d, index(d, "-") + 1); text = substr(text, 1, length(text) - 1)
+        if (index(text, SQ) || q == "\"" && index(text, "\\")) { bad = i; return }
+        if ((name in held) == 0 || (name in empty) && index(d, ":-")) {
+            print name "=" SQ text SQ > add
+            held[name] = 1; has[name] = text; delete empty[name]
+        }
+        if ((name in has) && has[name] == text) { moved[text] = name; was[text] = text }
+        for (n = 1; n <= NR; n++) {
+            rest = L[n]; L[n] = ""
+            while (e = index(rest, d)) {
+                L[n] = L[n] substr(rest, 1, e - 1) (e > 1 && substr(rest, e - 1, 1) == "$" ? d : "${" name "}") # "$$" is one for the container
+                rest = substr(rest, e + length(d))
+            }
+            L[n] = L[n] rest
+        }
+        changed = 1
+    }
+    function move(i, key, p, turn,   line, cr, value, text, e, d, first, n) {
         line = L[i]; cr = ""
         if (sub(/\r$/, "", line)) cr = "\r"
         value = substr(line, p)
@@ -69,7 +97,10 @@ awk -v places="$places" -v env="$work/.env" -v add="$work/add" -v left="$work/le
             if (e == 0 || substr(value, e + 1, 1) == q) { bad = i; return }
             value = substr(value, 1, e - 1)
         } else { sub(/[ \t]+#.*$/, "", value); sub(/[ \t]+$/, "", value) }
-        if (value ~ /^\$\{[A-Za-z0-9_]+\}$/) return
+        if (value ~ /^\$\{[A-Za-z0-9_]+\}$|:\$\{[A-Za-z0-9_]+\}@/ || tolower(value) ~ /(password|passwd|pwd)=\$\{[a-z0-9_]+\}/) return
+        d = fallback(value)
+        if ((turn == (d ? 0 : inside + 1)) == 0) return
+        if (d) { settle(i, d); return }
         text = value
         gsub(/\$\$/, "\001", value)
         if (value == "" || index(value, "$") || index(value, SQ) || q == "\"" && index(value, "\\")) { bad = i; return }
@@ -95,18 +126,21 @@ awk -v places="$places" -v env="$work/.env" -v add="$work/add" -v left="$work/le
             if (match(l, /^[A-Za-z_][A-Za-z0-9_]*[ \t]*=/) == 0) continue
             k = substr(l, 1, RLENGTH - 1); sub(/[ \t]+$/, "", k); held[k] = 1
             v = substr(l, RLENGTH + 1)
-            if (v ~ /^[A-Za-z0-9_.-]+$/) has[k] = v
+            delete empty[k]
+            if (v ~ ("^(\"\"|" SQ SQ ")?[ \t]*(#.*)?$")) empty[k] = 1
+            else if (v ~ /^[A-Za-z0-9_.-]+$/) has[k] = v
             else if (v ~ ("^" SQ "[^" SQ "]*" SQ "$")) has[k] = substr(v, 2, length(v) - 2)
         }
     }
     { L[NR] = $0 }
     END {
-        # Command lines come last, so that the password gets the name that it has as a variable.
+        # Defaults come first, they have a name. Command lines come last, so that the password gets the name that it has
+        # as a variable.
         n = split(places, list, " ")
-        for (turn = 0; turn <= 1; turn++) for (k = 1; k <= n && bad == 0; k++) {
+        for (turn = 0; turn <= 2; turn++) for (k = 1; k <= n && bad == 0; k++) {
             c = index(list[k], ":"); i = substr(list[k], 1, c - 1) + 0; key = substr(list[k], c + 1)
             p = find(i, key)
-            if (p == 0) bad = i; else if (inside == turn) move(i, key, p)
+            if (p == 0) bad = i; else move(i, key, p, turn)
         }
         if (bad) { print "Line " bad " has changed since the audit, or its value is written in a way that this command does not know."; exit 1 }
         for (i = 1; i <= NR; i++) {

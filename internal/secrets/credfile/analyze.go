@@ -13,7 +13,13 @@ import (
 
 var (
 	sanitizeRe     = regexp.MustCompile(`[^A-Za-z0-9_.@/:-]+`)
-	uriPasswordRe  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://[^/@:]*:[^/@]+@`)
+	uriPasswordRe  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://(?:\$\{[^}]*\}|\$[^/@:{]|[^/@:$])*:((?:\$\{[^}]*\}|\$[^/@{]|[^/@$])+)@`)
+	dbPasswordRe   = regexp.MustCompile(`(?i)(?:^|[?&; \t])(?:password|passwd|pwd)=([^?&; \t]+)`)
+	defaultRe      = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]*:?-([^{}]+|\$\{[^{}]*\})\}$`)
+	nothingRe      = regexp.MustCompile(`^(?:(?i:null|none|nil|true|false|~|undefined)|[*•]+)?$`)
+	variableRe     = regexp.MustCompile(`^\$(?:[A-Za-z_]+$|[A-Z_][A-Z0-9_]*(?:[^A-Za-z0-9_]|$))`)
+	pathRe         = regexp.MustCompile(`^/(?:[a-z_-]*(?:\.[a-z0-9.]+)?/?$|[A-Za-z0-9._@:,(){} $~-]+/[A-Za-z0-9._@:,(){} $~/-]+$)`)
+	digitsRe       = regexp.MustCompile(`^[0-9]+$`)
 	githubPrefixRe = regexp.MustCompile(`^gh[pousr]_`)
 	slackPrefixRe  = regexp.MustCompile(`^xox[abprs]-`)
 	awsKeyIDRe     = regexp.MustCompile(`^A[KS]IA[A-Z0-9]+$`)
@@ -36,7 +42,7 @@ const (
 )
 
 var (
-	nameExcludeSuffixes = strings.Fields("id ids type uri url urls file path name names expiry expiresat expiresin expireson expires expiration scope scopes hint endpoint enabled count length region user username email version fingerprint kind mode prefix helper format command env var")
+	nameExcludeSuffixes = strings.Fields("id ids type uri url urls file path name names expiry expiresat expiresin expireson expires expiration scope scopes hint endpoint enabled count length region user username email version fingerprint kind mode prefix helper format command env var age ttl lifetime seconds minutes hours days limit timeout interval duration secure httponly samesite domain issuer audience algorithm header provider tokenizer users")
 	nameIncludeTokens   = strings.Fields("token secret passw apikey privatekey accesskey masterkey keydata credential passphrase authorization bearer cookie sessionkey")
 )
 
@@ -73,8 +79,12 @@ func sanitizeName(s string) string {
 
 // hiddenName mirrors awk hidden(): a name can be a key itself, or an address with a password.
 func hiddenName(s string) bool {
-	return valueKind(s) != ValueOther || addressRe.MatchString(s) ||
-		slices.ContainsFunc(longWordRe.FindAllString(s, -1), mixedWordRe.MatchString)
+	return valueKind(s) != ValueOther || addressRe.MatchString(s) || random(s)
+}
+
+// random mirrors awk random(): a word of 20 letters and digits or more is a key, not a name.
+func random(s string) bool {
+	return slices.ContainsFunc(longWordRe.FindAllString(s, -1), mixedWordRe.MatchString)
 }
 
 // sanitizeComponent mirrors awk sanc().
@@ -147,33 +157,61 @@ func classifyValue(v string) (string, string) {
 	} else if hasPrefixFold(v, "basic ") || hasPrefixFold(v, "token ") {
 		v = strings.TrimLeft(v[6:], " \t")
 	}
-	switch strings.ToLower(v) {
-	case "", "null", "none", "nil", "true", "false", "~", "undefined":
-		return "", v
-	}
-	if strings.HasPrefix(v, "<") || strings.HasPrefix(v, "[REDACTED") {
-		return "", v
-	}
-	if strings.HasPrefix(v, "${") || strings.HasPrefix(v, "{{") || strings.HasPrefix(v, "os.environ/") ||
-		strings.HasPrefix(v, "/") || strings.HasPrefix(v, "./") || strings.HasPrefix(v, "~/") {
+	d := unwrap(v)
+	if refers(d) {
 		return StatusRef, v
 	}
-	if len(v) >= 2 && v[0] == '$' {
-		c := v[1]
-		if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '_' {
+	if nothing(d) || len(d) < 6 {
+		if d != v {
 			return StatusRef, v
 		}
-	}
-	if len(v) < 6 {
 		return "", v
 	}
-	return StatusInline, v
+	return StatusInline, d
+}
+
+// unwrap mirrors awk unwrap(): the default of a variable is a value that stands in the file.
+func unwrap(v string) string {
+	for {
+		m := defaultRe.FindStringSubmatch(v)
+		if m == nil {
+			return v
+		}
+		v = m[1]
+	}
+}
+
+// nothing mirrors awk nothing().
+func nothing(v string) bool {
+	return nothingRe.MatchString(v) || strings.HasPrefix(v, "<") || strings.HasPrefix(v, "[REDACTED")
+}
+
+// refers mirrors awk refers(): what says where the value is. Passwords begin with "/" and "$", too.
+func refers(v string) bool {
+	for _, begin := range []string{"${", "$(", "{{", "./", "~/", "os.environ/"} {
+		if strings.HasPrefix(v, begin) {
+			return true
+		}
+	}
+	return variableRe.MatchString(v) || pathRe.MatchString(v) && !random(v)
+}
+
+// within mirrors awk within(): the password in an address, or in the words that open the connection to a database.
+func within(v string) string {
+	if m := uriPasswordRe.FindStringSubmatch(v); m != nil {
+		return m[1]
+	}
+	if m := dbPasswordRe.FindStringSubmatch(v); m != nil {
+		return m[1]
+	}
+	return ""
 }
 
 // valueKind mirrors awk vk().
 func valueKind(v string) string {
+	password := unwrap(within(v))
 	switch {
-	case uriPasswordRe.MatchString(v):
+	case !nothing(password) && !refers(password):
 		return ValueURIUserinfo
 	case strings.HasPrefix(v, "-----BEGIN"):
 		return ValuePEM
@@ -207,7 +245,7 @@ func (s *entrySink) candidate(path, nearestKey, raw string, line int) bool {
 		return true
 	}
 	status, v := classifyValue(raw)
-	if status == "" {
+	if status == "" || status == StatusInline && digitsRe.MatchString(v) && strings.Contains(normalizeName(nearestKey), "tokens") {
 		return true
 	}
 	if !SensitiveName(nearestKey) {

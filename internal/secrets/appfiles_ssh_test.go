@@ -102,6 +102,14 @@ func TestApplicationFilesOfAHost(t *testing.T) {
 	write("srv/closed/.env", env, 0o640)
 	write("opt/shop/docker-compose.yml", compose, 0o644)
 	write("opt/refs/compose.yml", "services:\n  db:\n    environment:\n      POSTGRES_PASSWORD: ${DB_PASSWORD}\n", 0o644)
+	// .env counts before the default of a variable.
+	for dir, own := range map[string]string{"none": "", "empty": "DB_PASSWORD=\n", "same": "export DB_PASSWORD='" + password + "' # main\n", "own": "DB_PASSWORD=lab-only-7Qx\n"} {
+		write("opt/default/"+dir+"/compose.yml", "services:\n  db:\n    environment:\n      POSTGRES_PASSWORD: ${DB_PASSWORD:-"+password+"}\n"+
+			"      DATABASE_URL: postgres://${DB_USER:-shop}:${DB_PASSWORD:-"+password+"}@db/shop\n", 0o644)
+		if dir != "none" {
+			write("opt/default/"+dir+"/.env", own, 0o600)
+		}
+	}
 	for _, dir := range []string{"home/shop", "root"} {
 		if err := os.Chmod(filepath.Join(root, dir), 0o750); err != nil {
 			t.Fatal(err)
@@ -115,6 +123,9 @@ func TestApplicationFilesOfAHost(t *testing.T) {
 	}
 	const inCompose = "docker-compose.yml [6 10 11 14 16 19 24 31 35 38 42 50] [POSTGRES_PASSWORD DATABASE_URL PGPASSWORD requirepass requirepass --password --password --pass PGPASSWORD --password --password --pass]"
 	want = append(want, "plaintext_compose_credential /opt/shop/"+inCompose)
+	for _, dir := range []string{"none", "empty", "same"} {
+		want = append(want, "plaintext_compose_credential /opt/default/"+dir+"/compose.yml [4 5] [POSTGRES_PASSWORD DATABASE_URL]")
+	}
 
 	private := []string{"/home/shop/app/.env", "/root/app/.env", "/srv/closed/.env"}
 	if _, err := exec.LookPath("git"); err == nil {

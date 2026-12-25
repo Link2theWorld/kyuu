@@ -37,6 +37,12 @@ func TestSensitiveName(t *testing.T) {
 		"region":                       false,
 		"key":                          false, // too short to be meaningful
 		"signing_key":                  true,
+		"SESSION_COOKIE_AGE":           false,
+		"SESSION_COOKIE_SAMESITE":      false,
+		"JWT_TOKEN_TTL":                false,
+		"ACCESS_TOKEN_EXPIRE_MINUTES":  false,
+		"API_KEY_HEADER":               false,
+		"TOKENIZER":                    false,
 		"":                             false,
 	}
 	for name, want := range cases {
@@ -69,6 +75,26 @@ func TestClassifyValue(t *testing.T) {
 		{"bearer ${X}", StatusRef, "${X}"},
 		{"Token abcdefgh", StatusInline, "abcdefgh"},
 		{"Basic abc", "", "abc"},
+		{"********", "", "********"},
+		{"••••••••", "", "••••••••"},
+		{"/xK9mQ2vR7tL4", StatusInline, "/xK9mQ2vR7tL4"},
+		{"/bPxRfiCY/EXAMPLEKEY7wJalrXUtnFEMI/K7MDENG", StatusInline, "/bPxRfiCY/EXAMPLEKEY7wJalrXUtnFEMI/K7MDENG"},
+		{"/bPxRfiCY+EXAMPLEKEY=", StatusInline, "/bPxRfiCY+EXAMPLEKEY="},
+		{"/jwt.key", StatusRef, "/jwt.key"},
+		{"/data/App 2/keys/", StatusRef, "/data/App 2/keys/"},
+		{"$ecret2024!", StatusInline, "$ecret2024!"},
+		{"$ecret2024", StatusInline, "$ecret2024"},
+		{"$password", StatusRef, "$password"},
+		{"$DB_PASSWORD2", StatusRef, "$DB_PASSWORD2"},
+		{"$PREFIX-$SUFFIX", StatusRef, "$PREFIX-$SUFFIX"},
+		{"$(openssl rand -hex 32)", StatusRef, "$(openssl rand -hex 32)"},
+		{"${TOKEN:-abcdef}", StatusInline, "abcdef"},
+		{"${TOKEN-abcdef}", StatusInline, "abcdef"},
+		{"${A:-${B:-abcdef}}", StatusInline, "abcdef"},
+		{"${TOKEN:-abc}", StatusRef, "${TOKEN:-abc}"},
+		{"${TOKEN:-}", StatusRef, "${TOKEN:-}"},
+		{"${TOKEN:-$B}", StatusRef, "${TOKEN:-$B}"},
+		{"${TOKEN:?set TOKEN}", StatusRef, "${TOKEN:?set TOKEN}"},
 	}
 	for _, c := range cases {
 		st, v := classifyValue(c.in)
@@ -93,11 +119,30 @@ func TestValueKind(t *testing.T) {
 		"eyJnodot":                              ValueOther,
 		"-----BEGIN " + "RSA PRIVATE KEY-----x": ValuePEM,
 		"plain":                                 ValueOther,
+		"redis://:${REDIS_PASSWORD}@redis:6379": ValueOther,
+		"postgres://app:$DB_PASSWORD@db/app":    ValueOther,
+		"postgres://app:<password>@db/app":      ValueOther,
+		"postgres://${U:-app}:${P}@db:5432/app": ValueOther,
+		"postgres://${U:-app}:${P:-pw}@db/app":  ValueURIUserinfo,
+		"postgres://${U:-app}@db:5432/app":      ValueOther,
+		"jdbc:mysql://db/app?user=a&password=b": ValueURIUserinfo,
+		"jdbc:mysql://db/app?password=${P}":     ValueOther,
+		"Server=db;User Id=sa;Password=b;":      ValueURIUserinfo,
+		"host=db user=app password=b dbname=a":  ValueURIUserinfo,
+		"https://example.com/reset-password=1":  ValueOther,
 	}
 	for in, want := range cases {
 		if got := valueKind(in); got != want {
 			t.Errorf("valueKind(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// The settings of a model name numbers of tokens.
+func TestNumbersOfTokens(t *testing.T) {
+	got := Analyze(ModeKV, []byte("max_tokens: 128000\nTOKENS_PER_MINUTE=250000\nbot_token: 1234567890\nadmin_tokens: abcdef,ghijkl\n"))
+	if len(got) != 2 || got[0].KeyName != "bot_token" || got[1].KeyName != "admin_tokens" {
+		t.Errorf("entries %+v", got)
 	}
 }
 

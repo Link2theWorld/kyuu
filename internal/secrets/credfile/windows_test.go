@@ -94,6 +94,11 @@ func TestWindowsAnalyzerTablesMatchCollector(t *testing.T) {
 	for name, re := range map[string]*regexp.Regexp{
 		"SanitizeRe":    sanitizeRe,
 		"UriPwRe":       uriPasswordRe,
+		"DbPwRe":        dbPasswordRe,
+		"DefaultRe":     defaultRe,
+		"VariableRe":    variableRe,
+		"PathRe":        pathRe,
+		"DigitsRe":      digitsRe,
 		"GithubRe":      githubPrefixRe,
 		"SlackRe":       slackPrefixRe,
 		"AwsKeyIdRe":    awsKeyIDRe,
