@@ -370,6 +370,8 @@ type EnforcementRecord struct {
 	Trial *EnforcementTrial `json:"trial,omitempty"`
 	// Owner is set for a block that hits the owner.
 	Owner *Owner `json:"owner,omitempty"`
+	// Deed is what the source did, if the action is about a source.
+	Deed Deed `json:"deed,omitempty"`
 	// Undo is set while the action is being ended. Until every channel has confirmed, the action keeps its status.
 	Undo *EnforcementUndo `json:"undo,omitempty"`
 	// Auto is set for an action that KYUU took without a person.
@@ -384,6 +386,15 @@ const (
 	EndedOwner   = "owner"   // it was against an address of the owner
 	EndedWorse   = "worse"   // the server or a site stopped answering
 )
+
+// Attack names the attack that the action is part of, or is empty.
+func (r EnforcementRecord) Attack() string { return AttackID(r.TargetID, r.Deed) }
+
+// WaitsWithAttack reports whether the request only waits because KYUU asks about everything. One answer does for all of
+// those of its attack.
+func (r EnforcementRecord) WaitsWithAttack() bool {
+	return r.Status == EnforcementPending && r.Deed != "" && r.Verdict == "execute" && r.Owner == nil && r.Trial == nil
+}
 
 // Wrong reports whether the action should not have been taken.
 func (r EnforcementRecord) Wrong() bool {
@@ -474,6 +485,11 @@ type EnforcementNotice struct {
 	Severity  RiskLevel  `json:"severity,omitempty"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	Owner     *Owner     `json:"owner,omitempty"` // whom the action would hit
+	Deed      Deed       `json:"deed,omitempty"`  // what the source did
+	// Attack is set when one answer does for every action that the notice is about, and Count is how many there are.
+	Attack string `json:"attack,omitempty"`
+	Count  int    `json:"count,omitempty"`
+	Auto   bool   `json:"auto,omitempty"` // KYUU did it without a person
 }
 
 // DefaultEnforceSSHUser is the write identity created by kyuu-target-init.sh --enforce.

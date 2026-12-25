@@ -171,6 +171,10 @@ type Candidate struct {
 	NonCoreHost bool `json:"non_core_host,omitempty"`
 	// AppStatus explains an empty App on AI application actions: "none" or "ambiguous".
 	AppStatus string `json:"app_status,omitempty"`
+	// Deed is what the source did. It makes the action part of an attack, see core.AttackID.
+	Deed core.Deed `json:"deed,omitempty"`
+	// Ask is why a person decides on the action, whatever the mode is.
+	Ask core.AskReason `json:"ask,omitempty"`
 
 	Port       *ServicePortSpec   `json:"port,omitempty"`
 	RateLimit  *RateLimitPortSpec `json:"rate_limit,omitempty"`

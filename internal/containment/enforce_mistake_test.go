@@ -69,7 +69,7 @@ func TestWrongRuleAtCloudflareIsCounted(t *testing.T) {
 	res, err := h.ctrl.DeployWAFRule(ctx, WAFRuleDeployRequest{Spec: cloudflare.WAFRuleSpec{
 		Backend: cloudflare.WAFBackendCloudflare, Action: cloudflare.WAFActionManagedChallenge, TTL: 2 * time.Hour,
 		Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"203.0.113.44"}},
-	}})
+	}, Confirmed: true})
 	if err != nil {
 		t.Fatal(err)
 	}

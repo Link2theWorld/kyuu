@@ -302,8 +302,8 @@ func TestSSHGuessesLeaveTheWebsiteAlone(t *testing.T) {
 	}
 }
 
-// Many clients that came once are kept out by a rule for their network, which has other people in it. A person decides on it.
-func TestRulesForANetworkWaitForAPerson(t *testing.T) {
+// Many clients that came once are kept out by a rule for their network.
+func TestRulesForANetwork(t *testing.T) {
 	mitigate := func(a AnomalySummary) *stubDefenseProviders {
 		stub := &stubDefenseProviders{}
 		orch := NewOrchestrator(OrchestratorConfig{LLM: core.LLMConfig{NoLLM: true}, Providers: Providers{Target: stub, WAF: stub, Firewall: stub}})
@@ -320,7 +320,7 @@ func TestRulesForANetworkWaitForAPerson(t *testing.T) {
 		Signals: []string{"one_shot_sources"}, Summary: "20 addresses came once and left",
 	}
 	stub := mitigate(crowd)
-	if len(stub.wafUpserts) != 1 || !stub.wafUpserts[0].ApproveOnly || stub.wafUpserts[0].Action != "managed_challenge" || stub.wafUpserts[0].Reason != crowd.Summary {
+	if len(stub.wafUpserts) != 1 || !stub.wafUpserts[0].Confirmed || stub.wafUpserts[0].Action != "managed_challenge" || stub.wafUpserts[0].Reason != crowd.Summary {
 		t.Errorf("website rules: %+v", stub.wafUpserts)
 	}
 	if len(stub.fwDeploys) != 1 || stub.fwDeploys[0].Source != "2001:db8:40::/44" || !stub.fwDeploys[0].Confirmed || stub.fwDeploys[0].Reason != crowd.Summary {
@@ -340,11 +340,11 @@ func TestRulesForANetworkWaitForAPerson(t *testing.T) {
 	}
 	single := replay
 	single.Category = "ai_pentest_agent"
-	if stub = mitigate(single); len(stub.fwDeploys) != 2 || len(stub.wafUpserts) != 1 || stub.wafUpserts[0].ApproveOnly {
+	if stub = mitigate(single); len(stub.fwDeploys) != 2 || len(stub.wafUpserts) != 1 || !stub.wafUpserts[0].Confirmed {
 		t.Errorf("single addresses: website %+v, firewall %+v", stub.wafUpserts, stub.fwDeploys)
 	}
 	single.SourceIPs, single.SourceCIDRs = nil, []string{"2001:db8:1:2::/64"} // what one customer has
-	if stub = mitigate(single); len(stub.wafUpserts) != 1 || stub.wafUpserts[0].ApproveOnly {
+	if stub = mitigate(single); len(stub.wafUpserts) != 1 || !stub.wafUpserts[0].Confirmed {
 		t.Errorf("one IPv6 client: website %+v", stub.wafUpserts)
 	}
 }

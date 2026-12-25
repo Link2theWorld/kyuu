@@ -753,12 +753,14 @@ func TestAutoDefense_Sanitized5StageArtexLogReplayToNginxWAFAndFirewall(t *testi
 	if res.Report == nil || len(res.Report.WAFActions) < 2 {
 		t.Fatalf("expected >= 2 WAF actions (proxy-bypass HeaderExists + source block), got %+v", res.Report)
 	}
+	if everybody := res.Report.WAFActions[0]; !strings.Contains(everybody.Expression, "x-original-url") || everybody.Status != "pending_approval" {
+		t.Fatalf("a rule for every visitor: %+v", everybody)
+	}
 	if len(res.Report.FirewallActions) == 0 || res.Report.FirewallActions[0].Kind != "block_source" {
 		t.Fatalf("expected block_source firewall hot-deploy, got %+v", res.Report.FirewallActions)
 	}
 
-	// Verify real local Nginx drop-in file on disk contains compiled HeaderExists match ($http_x_original_url)
-	// and zero raw JWT sentinel.
+	// The files that nginx reads block the attacker, and contain neither the rule for every visitor nor the raw JWT sentinel.
 	entries, err := os.ReadDir(nginxDir)
 	if err != nil || len(entries) == 0 {
 		t.Fatalf("expected written Nginx WAF drop-in files in %s, err=%v", nginxDir, err)
@@ -770,8 +772,8 @@ func TestAutoDefense_Sanitized5StageArtexLogReplayToNginxWAFAndFirewall(t *testi
 		}
 	}
 	nginxContent := combinedNginx.String()
-	if !strings.Contains(nginxContent, "$http_x_original_url") {
-		t.Fatalf("expected compiled Nginx HeaderExists rule ($http_x_original_url) in drop-ins, got:\n%s", nginxContent)
+	if !strings.Contains(nginxContent, strings.ReplaceAll(attackerIP, ".", `\.`)) || strings.Contains(nginxContent, "$http_x_original_url") {
+		t.Fatalf("rules of nginx:\n%s", nginxContent)
 	}
 	if strings.Contains(nginxContent, jwtSentinel) {
 		t.Fatalf("raw JWT sentinel leaked into Nginx WAF drop-in")

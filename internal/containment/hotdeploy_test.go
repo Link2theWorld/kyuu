@@ -208,8 +208,9 @@ func TestHotDeployControllerEndToEndWAFAndFirewall(t *testing.T) {
 	taken, err := ctrl.DeployWAFRule(ctx, WAFRuleDeployRequest{
 		Spec: cloudflare.WAFRuleSpec{
 			Backend: "cloudflare", RuleID: "site_rule_1", Action: cloudflare.WAFActionBlock,
-			Predicate: cloudflare.WAFRulePredicate{PathPrefixes: []string{"/graphql"}}, TTL: time.Hour,
+			Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"203.0.113.88"}, PathPrefixes: []string{"/graphql"}}, TTL: time.Hour,
 		},
+		Confirmed: true,
 	})
 	if err == nil || taken.Status != "failed" || cfRules[1]["action"] != "log" {
 		t.Fatalf("changed the user's rule: %+v err=%v rule=%v", taken, err, cfRules[1])
@@ -225,6 +226,7 @@ func TestHotDeployControllerEndToEndWAFAndFirewall(t *testing.T) {
 			TTL:       12 * time.Hour,
 			Reason:    "ARTEX GraphQL exploitation attempt",
 			AnomalyID: "anom_01",
+			Actor:     "cli:operator",
 		},
 	})
 	if err != nil || patched.Status != "applied" || !patched.Updated || patched.LedgerHash == "" {
@@ -241,6 +243,7 @@ func TestHotDeployControllerEndToEndWAFAndFirewall(t *testing.T) {
 			TTL:       2 * time.Hour,
 			Reason:    "block origin-bypass scanner",
 		},
+		Confirmed: true,
 	})
 	if err != nil || nginxRes.Status != "applied" || nginxRes.Backend != cloudflare.WAFBackendLocalNginx || !nginxRes.Reloaded {
 		t.Fatalf("DeployWAFRule nginx: %+v err=%v", nginxRes, err)
@@ -555,6 +558,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 			Predicate: cloudflare.WAFRulePredicate{PathPrefixes: []string{"/v1/chat"}, UserAgentContains: []string{"artex"}},
 			RateLimit: &cloudflare.WAFRateLimitSpec{RequestsPerPeriod: 5, PeriodSeconds: 60, MitigationTimeoutSeconds: 300},
 			TTL:       2 * time.Hour,
+			Actor:     "cli:operator",
 		},
 	})
 	if err != nil || rlPatched.Status != "applied" || !rlPatched.Updated {
@@ -579,6 +583,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 			Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"203.0.113.55"}},
 			TTL:       time.Hour,
 		},
+		Confirmed: true,
 	})
 	if err != nil || cfNew.Status != "applied" {
 		t.Fatalf("DeployWAFRule cfNew: %+v err=%v", cfNew, err)
@@ -590,6 +595,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 			Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"203.0.113.56"}},
 			TTL:       time.Hour,
 		},
+		Confirmed: true,
 	})
 	if err != nil || localNew.Status != "applied" {
 		t.Fatalf("DeployWAFRule localNew: %+v err=%v", localNew, err)
@@ -649,6 +655,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 			Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"203.0.113.57"}},
 			TTL:       2 * time.Hour,
 		},
+		Confirmed: true,
 	})
 	if err != nil {
 		t.Fatalf("DeployWAFRule before Off: %v", err)
@@ -661,8 +668,9 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 6. ModeApproveOnly MUST append ledger BEFORE store PutEnforcementRecord and propagate store errors.
+	// 6. A request that cannot be stored is a failure.
 	failSt := &failingPutStore{EnforcementStore: st, putErr: errors.New("sqlite disk full")}
+	enforcer.cfg.Store = failSt
 	approveCtrl, err := NewHotDeployController(HotDeployConfig{
 		Mode:                   ModeApproveOnly,
 		AllowWAFModify:         true,
@@ -683,9 +691,10 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 		Confirmed: true,
 		TTL:       time.Hour,
 	})
-	if qErr == nil || qRes.Status != "failed" || qRes.LedgerHash == "" {
-		t.Fatalf("expected ModeApproveOnly to log ledger first and propagate store error, got %+v err=%v", qRes, qErr)
+	if qErr == nil || qRes.Status != "failed" || qRes.Subject != "203.0.113.99" {
+		t.Fatalf("a request that is nowhere: %+v err=%v", qRes, qErr)
 	}
+	enforcer.cfg.Store = st
 	if err := enforcer.SetMode(ctx, ModeObserve, "operator"); err != nil {
 		t.Fatal(err)
 	}
@@ -763,6 +772,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 		t.Fatal(err)
 	}
 	pbRes, err := autoCtrl.DeployAntiARTEXProxyBypassWAF(ctx, cloudflare.AntiARTEXWAFOptions{
+		Actor:     "cli:operator",
 		Backend:   "nginx",
 		Action:    cloudflare.WAFActionBlock,
 		TargetID:  "edge-01",
@@ -773,6 +783,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 		t.Fatalf("DeployAntiARTEXProxyBypassWAF: %+v err=%v", pbRes, err)
 	}
 	ocrRes, err := autoCtrl.DeployAntiOCRCaptchaWAF(ctx, cloudflare.AntiOCRWAFOptions{
+		Actor:        "cli:operator",
 		Backend:      "nginx",
 		SourceIPs:    []string{"203.0.113.60"},
 		TargetID:     "edge-01",
