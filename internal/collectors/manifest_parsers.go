@@ -293,6 +293,7 @@ type ContainerRuntimeEntry struct {
 	SensitiveHostMounts []string
 	ReadOnlyMounts      []string // those of SensitiveHostMounts that the container cannot write to
 	WritableMounts      []string // all files and directories of the host that it can write to
+	MountPoints         []string // where the container has them and its volumes
 	DangerousCaps       []string
 	Ports               []string
 	Platform            string

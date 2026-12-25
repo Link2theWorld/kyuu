@@ -480,6 +480,14 @@ func renderAIServiceSettings(h *Host, f core.Finding, _ map[string]string) core.
 	isSet := func(name string) bool {
 		return slices.Contains(c.EnvNames, name) && !slices.Contains(c.Settings, name+"=")
 	}
+	if webUI := issues[0] == "login_off" || issues[0] == "signup_open"; webUI && !isSet("DATABASE_URL") && !isSet("DATA_DIR") &&
+		!slices.ContainsFunc(c.MountPoints, func(at string) bool { return strings.HasPrefix(webUIData+"/", at+"/") }) {
+		dir := path.Join(cmp.Or(c.ComposeDir, "/opt"), "open-webui-data")
+		copyOut := h.command([]step{run("docker stop %s", shellWord(c.Name)), run("docker cp -a %s %s", shellWord(c.Name+":"+webUIData), shellWord(dir))})
+		return core.RemediationPlan{Before: []core.PlanNote{
+			note("data_inside", "name", c.Name, "command", strings.Join(strings.Fields(copyOut), " "), "dir", dir, "path", webUIData),
+		}}
+	}
 	if strings.Contains(issues[0], "key") && isSet("DATABASE_URL") {
 		after = []core.PlanNote{note("old_keys", "name", c.Name)}
 	}
@@ -557,6 +565,9 @@ func renderAIServiceSettings(h *Host, f core.Finding, _ map[string]string) core.
 	}
 	return plan
 }
+
+// webUIData is where Open WebUI keeps its chats and accounts.
+const webUIData = "/app/backend/data"
 
 // newLogin is a program that gives the account of Open WebUI a password of its own while the login is off. Everybody
 // is that account until then, with the password admin, which goes on working once the login is on.

@@ -426,7 +426,7 @@ func TestComposeChanges(t *testing.T) {
 	}
 	etc := rights(box{mounts: []string{"/etc:/host/etc"}})
 	ai := func(issues ...string) func(p *project) core.RemediationPlan {
-		return func(p *project) core.RemediationPlan { return p.plan(aiFinding(issues...), box{}) }
+		return func(p *project) core.RemediationPlan { return p.plan(aiFinding(issues...), webUIBox) }
 	}
 	inspector := func(b box, ports ...int) func(p *project) core.RemediationPlan {
 		return func(p *project) core.RemediationPlan {
@@ -640,6 +640,9 @@ func TestComposeChanges(t *testing.T) {
 	}
 }
 
+// webUIBox has the data of Open WebUI in a volume.
+var webUIBox = box{mounts: []string{"/srv/webui:/app/backend/data"}}
+
 const webUI = `services:
   app:
     image: example.com/app:1
@@ -685,7 +688,7 @@ func TestComposeChangesThatFail(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			p := newProject(t, "compose.yml", tc.before, "override.yml", "services:\n  db:\n    image: example.com/db:1\n")
-			plan := p.plan(aiFinding("login_off"), box{})
+			plan := p.plan(aiFinding("login_off"), webUIBox)
 			for name, text := range tc.later {
 				p.write(name, text)
 			}
@@ -728,13 +731,13 @@ func TestRightsThatAProgramNeeds(t *testing.T) {
 func TestComposeFixesStandNextToEachOther(t *testing.T) {
 	p := newProject(t, "compose.yml", webUI)
 	before, text := p.services(), p.text()
-	login := p.plan(aiFinding("login_off"), box{})
+	login := p.plan(aiFinding("login_off"), webUIBox)
 	p.mustChange(login.Commands[0])
 	p.expect(before, `environment: {WEBUI_AUTH: "true", ENABLE_SIGNUP: "True"}`)
 	if calls := regexp.MustCompile(` config\n| exec `).FindAllString(p.read("calls"), -1); fmt.Sprintf("%q", calls) != `[" config\n" " config\n" " exec "]` {
 		t.Errorf("the password does not change last: %q", calls)
 	}
-	signup := p.plan(aiFinding("signup_open"), box{})
+	signup := p.plan(aiFinding("signup_open"), webUIBox)
 	p.mustChange(signup.Commands[0])
 	p.expect(before, `environment: {WEBUI_AUTH: "true", ENABLE_SIGNUP: "false"}`)
 	p.mustChange(signup.Undo[0])

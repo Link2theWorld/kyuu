@@ -312,7 +312,7 @@ func buildContainerRuntimeFact(collector, targetID string, c ContainerRuntimeEnt
 		}
 	}
 	for k, v := range map[string][]string{
-		"read_only_mounts": c.ReadOnlyMounts, "writable_mounts": c.WritableMounts, "compose_files": c.ComposeFiles, "compose_env_files": c.EnvFiles,
+		"read_only_mounts": c.ReadOnlyMounts, "writable_mounts": c.WritableMounts, "mount_points": c.MountPoints, "compose_files": c.ComposeFiles, "compose_env_files": c.EnvFiles,
 		"compose_unset": c.ComposeUnset, "uses": c.Uses, "env_names": c.EnvNames, "settings": c.Settings, "flags": c.Flags,
 	} {
 		if len(v) > 0 {

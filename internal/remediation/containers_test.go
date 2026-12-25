@@ -293,7 +293,9 @@ func TestAIServiceSettings(t *testing.T) {
 		return map[string]string{"/opt/shop/compose.yml": "services:\n  app:\n" + service}
 	}
 	plan := func(issue string, files map[string]string, more map[string]any) core.RemediationPlan {
-		return containerPlan(aiFinding(issue), containerFact(files, more))
+		data := map[string]any{"mount_points": []string{"/app/backend/data"}}
+		maps.Copy(data, more)
+		return containerPlan(aiFinding(issue), containerFact(files, data))
 	}
 	for name, files := range map[string]map[string]string{
 		"environment on one line": compose("    environment: inline\n"), "environment from elsewhere": compose("    <<:\n    image: example.com/app:1\n"),
@@ -304,13 +306,29 @@ func TestAIServiceSettings(t *testing.T) {
 	}
 
 	webui := compose(image + "    environment:\n      WEBUI_AUTH:\n")
-	p := containerPlan(aiFinding("login_off", "signup_open"), containerFact(webui, nil))
+	p := containerPlan(aiFinding("login_off", "signup_open"), containerFact(webui, map[string]any{"mount_points": []string{"/app/backend"}}))
 	if len(p.After) != 2 || p.After[0].Code != "new_login" || p.After[1].Code != "old_accounts" || p.Variant != "open-webui-login" {
 		t.Errorf("plan = %+v", p)
 	}
 	p = plan("login_off", webui, nil)
 	if noteCodes(p) != "no_way_back,starts_again" || len(p.Undo) > 0 || p.After[0].Code != "new_login" {
 		t.Errorf("plan = %+v", p)
+	}
+
+	// The chats and the new password are gone with the old container when they are in no volume.
+	inside := map[string]any{"mount_points": []string{"/app/backend/data2"}}
+	for _, issue := range []string{"login_off", "signup_open"} {
+		p = plan(issue, webui, inside)
+		if noteCodes(p) != "data_inside" || len(p.Commands) > 0 || p.Before[0].Args["command"] != "sudo docker stop app-1 && sudo docker cp -a app-1:/app/backend/data /opt/shop/open-webui-data" {
+			t.Errorf("%s: %+v", issue, p)
+		}
+		if p = plan(issue, nil, map[string]any{"mount_points": nil, "compose_dir": ""}); noteCodes(p) != "data_inside" || p.Before[0].Args["dir"] != "/opt/open-webui-data" {
+			t.Errorf("%s without a Compose file: %+v", issue, p)
+		}
+	}
+	inside["env_names"] = []string{"DATABASE_URL"}
+	if p = plan("signup_open", webui, inside); len(p.Commands) != 1 {
+		t.Errorf("the chats are in a database: %+v", p)
 	}
 
 	p = plan("no_key", compose(image), nil)

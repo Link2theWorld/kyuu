@@ -49,6 +49,7 @@ var notes = map[string]string{
 	"add_options":       "Add: {options}",
 	"mount_less":        "Do not hand over the whole of {paths}. Mount only the directories that {name} uses.",
 	"unset_vars":        "The Compose file of {name} takes variables from the shell that started it: {names}. Write them into {file}, then run kyuu audit again.",
+	"data_inside":       "The chats and accounts of {name} are only inside the container, and are lost when it is created again. Copy them out: {command} Then mount {dir} at {path} where the container is defined, create it again, and run kyuu audit.",
 	"no_way_back":       "This cannot be undone: without a login, {name} only works as long as its account has the password it came with.",
 	"new_login":         "{name} asks for a login from now on: admin@localhost, with the password that the commands printed.",
 	"change_login":      "Then sign in as admin@localhost with the password admin, and change it at once.",

@@ -173,6 +173,7 @@ type HostContainer struct {
 	Caps           []string
 	Mounts         []string // files and directories of the host that it sees
 	ReadOnly       []string // those of Mounts that it cannot write to
+	MountPoints    []string // where it has them and its volumes
 	// Uses are the devices its programs have open, "net:" with an interface they made, and "containers" when they
 	// run some.
 	Uses     []string
@@ -448,7 +449,8 @@ func ContainerFromFact(f core.Fact) HostContainer {
 		Unit: factStr(f, "service_unit"), UnitFile: factStr(f, "service_file"), PaaS: factStr(f, "paas_platform"), NetworkMode: factStr(f, "network_mode"),
 		Privileged: factBool(f, "privileged"), HostPID: factStr(f, "pid_mode") == "host", Confined: factBool(f, "confined"), AutoRemove: factBool(f, "auto_remove"),
 		Caps: factList(f, "dangerous_caps"), Mounts: factList(f, "sensitive_host_mounts"), ReadOnly: factList(f, "read_only_mounts"),
-		Uses: factList(f, "uses"), EnvNames: factList(f, "env_names"), Settings: factList(f, "settings"),
+		MountPoints: factList(f, "mount_points"),
+		Uses:        factList(f, "uses"), EnvNames: factList(f, "env_names"), Settings: factList(f, "settings"),
 	}
 	if root, known := f.Data["running_as_root"].(bool); known {
 		c.Root = root

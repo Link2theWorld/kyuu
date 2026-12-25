@@ -135,7 +135,7 @@ collector=2
 ===KYUU_SECTION:containers===
 engine=docker running=2
 confines docker
-{"Engine":"docker","Id":"a1","Name":"/gw","Config":{"User":"","Image":"docker.litellm.ai/berriai/litellm:main-stable"},"HostConfig":{"Privileged":true,"NetworkMode":"gw_default","PidMode":"host","CapAdd":["CAP_SYS_ADMIN"]},"Mounts":[{"Type":"bind","Source":"/etc","Destination":"/host/etc","RW":false},{"Type":"bind","Source":"/root","Destination":"/r","RW":true}]}
+{"Engine":"docker","Id":"a1","Name":"/gw","Config":{"User":"","Image":"docker.litellm.ai/berriai/litellm:main-stable"},"HostConfig":{"Privileged":true,"NetworkMode":"gw_default","PidMode":"host","CapAdd":["CAP_SYS_ADMIN"]},"Mounts":[{"Type":"bind","Source":"/etc","Destination":"/host/etc","RW":false},{"Type":"bind","Source":"/root","Destination":"/r","RW":true},{"Type":"volume","Source":"/var/lib/docker/volumes/x/_data","Destination":"/data","RW":true}]}
 {"Engine":"docker","Id":"b2","Name":"/own","Config":{"User":"","Image":"example.com/own-litellm:1"}}
 litellm b2 none
 service b2 own.service /etc/containers/systemd/own.container
@@ -173,6 +173,7 @@ unset|/srv/gw/compose.yml||SUFFIX|
 		"sensitive_host_mounts": "[/etc /root]",
 		"read_only_mounts":      "[/etc]",
 		"writable_mounts":       "[/root]",
+		"mount_points":          "[/host/etc /r /data]",
 		"pid_mode":              "host",
 		"confined":              "true",
 		"compose_env_files":     "[prod.env]",
