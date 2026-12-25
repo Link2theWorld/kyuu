@@ -324,8 +324,8 @@ func leavesTheOwnerAlone(h *host) {
 	if out, err := h.kyuu("enforce approve " + res.ID); err != nil {
 		h.t.Fatalf("%v\n%s", err, out)
 	}
-	if err := newLogin(); err == nil {
-		h.t.Error("the network is not blocked")
+	if err := newLogin(); err == nil || !strings.Contains(err.Error(), "timed out") {
+		h.t.Errorf("the network is not blocked: %v", err)
 	}
 	for name, term := range map[string]*terminal{"in the blocked network": mobile, "elsewhere": desk} {
 		if out, status := term.typeCommand("uname -s"); status != "0" || !strings.Contains(out, "Linux") {
@@ -340,9 +340,7 @@ func leavesTheOwnerAlone(h *host) {
 	if out, err := h.kyuu("enforce rollback " + res.ID); err != nil {
 		h.t.Fatalf("%v\n%s", err, out)
 	}
-	if err := newLogin(); err != nil {
-		h.t.Errorf("after the undo: %v", err)
-	}
+	h.wait("a new login after the undo", time.Minute, newLogin) // OpenSSH 9.8 and later refuse whoever mistyped for some seconds
 }
 
 // The laptop is off when the time is over. Later the administrator ends a block on the server itself.
