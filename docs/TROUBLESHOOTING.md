@@ -27,6 +27,12 @@ Every host block applied by `kyuu-enforce` ends by itself (default 24h) and has 
 printf 'KYUU-ENFORCE/1\nop=off\nend\n' | /usr/local/sbin/kyuu-enforce
 ```
 
+The machine that KYUU runs on (`type: local`) does not have that file. Go to the working directory of KYUU and run as root:
+
+```sh
+printf 'KYUU-ENFORCE/1\nop=off\nend\n' | sh .kyuu/scripts/kyuu-enforce.sh
+```
+
 - **`unknown_key` or `invalid_op`, and new actions are refused:** the server has the script of v0.7.1 or earlier. Run `kyuu-target-init.sh --enforce` there again.
 - **Blocks that `--auto-contain auto` of v0.7.1 or earlier left behind** (`iptables -S | grep kyuu-contain`) have no end. `kyuu enforce off` removes them, and so does a restart of the server.
 - **Firewall:** `kyuu-enforce` uses `nftables`, or `iptables` where there is no `nft`. `block_oob_egress` needs `iptables` with the `string` match.
