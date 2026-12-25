@@ -387,6 +387,44 @@ func TestOnlyTheRunningKernelCounts(t *testing.T) {
 	}
 }
 
+// The packages of another stream have higher version numbers. An advisory that does not name its stream, like the
+// package of a host whose collector does not read it, can be about any.
+func TestModuleStreams(t *testing.T) {
+	const record = `{"id":"RLSA-2099:1","summary":"%s","upstream":["CVE-2099-0902"],"affected":[
+		{"package":{"ecosystem":"Rocky Linux:8","name":"postgresql"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"0:16.6-1.module+el8.10.0+22642+1f7d1a5c"}]}]},
+		{"package":{"ecosystem":"Red Hat:enterprise_linux:8::appstream","name":"postgresql-server"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"0:16.6-1.module+el8.10.0+22642+1f7d1a5c"}]}]}]}`
+	for _, tc := range []struct {
+		system, module, summary string
+		found                   int
+		unclear                 string
+	}{
+		{"Rocky Linux:8", "postgresql:16", "Important: postgresql:16 security update", 1, ""},
+		{"Rocky Linux:8", "postgresql:13", "Important: postgresql:16 security update", 0, ""},
+		{"Rocky Linux:8", "", "Important: postgresql:16 security update", 0, "postgresql"},
+		{"Rocky Linux:8", "postgresql:13", "Important: postgresql security update", 0, "postgresql:13"},
+		{"Rocky Linux:8", "postgresql:16", "Moderate: python38:3.8 and postgresql:16 security update", 1, ""},
+		{"Rocky Linux:8", "postgresql:16", "Moderate: postgresql:16/pgaudit security update", 1, ""},
+		{"Red Hat:8", "postgresql:16", "Red Hat Security Advisory: postgresql:16 security update", 1, ""},
+		{"Red Hat:8", "postgresql:13", "Red Hat Security Advisory: postgresql:16 security update", 0, ""},
+	} {
+		db := loadAdvisories(t, fmt.Sprintf(record, tc.summary), "")
+		const version = "13.18-1.module+el8.10.0+22643+2a1b2c3d"
+		pkg := hostPackage("rpm", "postgresql-server", version, map[string]any{"source": "postgresql", "source_version": version, "module": tc.module, "ecosystem": tc.system})
+		if got := findingsOn(t, db, hostMeta(tc.system, ""), pkg); len(got) != tc.found {
+			t.Errorf("%s with %q, %s: found %d, want %d", tc.system, tc.module, tc.summary, len(got), tc.found)
+		}
+		unclear := ""
+		for _, part := range core.UnreadParts(db.NotCompared([]core.Fact{pkg}, time.Time{})) {
+			if _, names, ok := strings.Cut(part.Part, "module stream unknown for "); ok {
+				unclear = names
+			}
+		}
+		if unclear != tc.unclear {
+			t.Errorf("%s with %q, %s: unclear %q, want %q", tc.system, tc.module, tc.summary, unclear, tc.unclear)
+		}
+	}
+}
+
 func TestSyncAsksOnlyWhatOSVKnows(t *testing.T) {
 	var asked []string
 	fetched := map[string]int{}

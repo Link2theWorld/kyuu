@@ -126,7 +126,8 @@ func TestDefendListsWhatWasNotRead(t *testing.T) {
 	runner := target.SSHRunnerFunc(func(context.Context, target.SSHExecRequest) (target.SSHExecResult, error) {
 		return target.SSHExecResult{Stdout: `===KYUU_META===
 host=h
-collector=2
+collector=3
+kernel=6.8.0-45-generic
 os_id=ubuntu
 os_version=24.04
 ===KYUU_SECTION:listening_sockets===
@@ -160,7 +161,7 @@ func TestHuntListsWhatTheSnapshotDidNotRead(t *testing.T) {
 		if strings.Contains(string(script), "KYUU_FORENSIC") {
 			return target.SSHExecResult{Stdout: "===KYUU_FORENSIC:meta===\nhostname=h\n===KYUU_FORENSIC:meta_end===\n"}, nil
 		}
-		return target.SSHExecResult{Stdout: "===KYUU_META===\nhost=h\ncollector=2\nos_id=ubuntu\n===KYUU_SECTION:app_files===\n===KYUU_END===\n"}, nil
+		return target.SSHExecResult{Stdout: "===KYUU_META===\nhost=h\ncollector=3\nkernel=6.8.0-45-generic\nos_id=ubuntu\n===KYUU_SECTION:app_files===\n===KYUU_END===\n"}, nil
 	})
 	for _, mode := range []string{"hunt", "ir"} {
 		var out bytes.Buffer
@@ -213,7 +214,8 @@ func TestDefendLogsInToAServerOfKyuuYaml(t *testing.T) {
 				}
 				return target.SSHExecResult{Stdout: `===KYUU_META===
 host=h
-collector=2
+collector=3
+kernel=6.8.0-45-generic
 os_id=ubuntu
 os_version=24.04
 ===KYUU_SECTION:listening_sockets===

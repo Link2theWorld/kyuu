@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // loadAdvisories returns the seed intelligence with the records of one OSV file on top.
@@ -179,6 +181,24 @@ func TestCompareRPMVersions(t *testing.T) {
 		}
 		if got := CompareRPMVersions(tc.b, tc.a); got != -tc.want {
 			t.Errorf("CompareRPMVersions(%q, %q) = %d, want %d", tc.b, tc.a, got, -tc.want)
+		}
+	}
+}
+
+// Version 4 of CVSS calls the harm to the program itself VC, VI and VA. Some advisories have no other score.
+func TestScoresOfBothVersions(t *testing.T) {
+	for vector, want := range map[string]core.VulnIntel{
+		"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H":                    {CVSS: 9.8, Impact: core.ImpactRootOrEscape},
+		"CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N": {CVSS: 9.8, Impact: core.ImpactRootOrEscape},
+		"CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H":                    {CVSS: 8.1, Impact: core.ImpactServiceCompromise, Local: true},
+		"CVSS:4.0/AV:L/AC:L/AT:N/PR:L/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N": {CVSS: 8.1, Impact: core.ImpactServiceCompromise, Local: true},
+		"CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N": {CVSS: 7.5, Impact: core.ImpactDataExposure},
+	} {
+		db := loadAdvisories(t, `{"id":"DEBIAN-CVE-2099-0501","severity":[{"type":"CVSS","score":"`+vector+`"}],
+			"affected":[{"package":{"ecosystem":"Debian:13","name":"openssl"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}]}]}`, "")
+		got := db.MatchPackage(Package{Ecosystem: "Debian:13", Name: "openssl", Version: "3.5.1-1"})
+		if len(got) != 1 || got[0].CVSS != want.CVSS || got[0].Impact != want.Impact || got[0].Local != want.Local {
+			t.Errorf("%s: %+v, want %+v", vector, got, want)
 		}
 	}
 }

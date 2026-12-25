@@ -39,6 +39,13 @@ const (
 	AppFilesClosed = "closed to other accounts"
 )
 
+// AdvisoriesPart begins the unread parts about software that was not compared with advisories, or not with all, and
+// KernelPart the one about the kernel that the host runs. Known holes there stay unseen.
+const (
+	AdvisoriesPart = "advisories"
+	KernelPart     = "running kernel"
+)
+
 // UnreadPart is a part of a collected host that was not read.
 type UnreadPart struct {
 	TargetID string `json:"target_id" yaml:"target_id"`

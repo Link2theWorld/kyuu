@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -36,6 +37,7 @@ type IntelDB struct {
 	seedGeneratedAt string
 	kevReleased     string
 	failedFeeds     []core.SourceFailure
+	systems         map[string]bool // see syncFeedMeta
 }
 
 type osvBundle struct {
@@ -185,6 +187,7 @@ func (db *IntelDB) reloadFromDiskLocked() error {
 
 	// Optional incremental sync overlays: the seed directory itself, then the writable sync directory.
 	var failedFeeds []core.SourceFailure
+	systems := map[string]bool{}
 	for _, overlay := range db.overlayDirsLocked() {
 		meta := readSyncMeta(filepath.Join(overlay, "sync_meta.json"))
 		load := func(feed string, read func(path string, required bool) error) {
@@ -194,6 +197,9 @@ func (db *IntelDB) reloadFromDiskLocked() error {
 		}
 		load("osv", func(path string, required bool) error {
 			_, err := loadOSVFile(path, required, vulnByID, &vulnOrder)
+			if err == nil {
+				maps.Copy(systems, meta.Entries["osv"].Systems)
+			}
 			return err
 		})
 		load("kev", func(path string, required bool) error {
@@ -228,6 +234,7 @@ func (db *IntelDB) reloadFromDiskLocked() error {
 	db.seedGeneratedAt = seedGenerated
 	db.kevReleased = kevReleased
 	db.failedFeeds = failedFeeds
+	db.systems = systems
 	return nil
 }
 
@@ -396,7 +403,7 @@ func (db *IntelDB) InspectPackage(p Package) (active, backported []core.VulnInte
 	immaterial := map[string]bool{}
 	var order []string
 	for _, vuln := range db.about(p) {
-		entries := p.affectedBy(vuln)
+		entries := p.affectedBy(vuln, vuln.moduleStreams())
 		if vuln.immaterial(entries) {
 			for _, id := range vuln.holes() {
 				immaterial[id] = true
@@ -531,10 +538,10 @@ type affectedEntry struct {
 
 // affectedBy returns the entries of an advisory that apply to p: those for its binary package, else those for its
 // source package. The range of the upstream program counts only when the distribution has no entry of its own,
-// because the distribution fixes holes without a new version number.
-func (p Package) affectedBy(v osvVulnerability) []affectedEntry {
+// because the distribution fixes holes without a new version number. streams are the module streams that the advisory
+// is about.
+func (p Package) affectedBy(v osvVulnerability, streams []string) []affectedEntry {
 	var binary, source, generic []affectedEntry
-	stream := v.moduleStream()
 	for _, a := range v.Affected {
 		eco, name := a.Package.Ecosystem, a.Package.Name
 		if strings.EqualFold(strings.TrimSpace(eco), "generic") {
@@ -544,7 +551,7 @@ func (p Package) affectedBy(v osvVulnerability) []affectedEntry {
 			continue
 		}
 		// Rocky Linux lists the packages that its interest groups build for themselves under the same names.
-		if !ecosystemsMatch(eco, p.Ecosystem) || strings.Contains(a.Package.PURL, "-sig-") || !p.sameModule(a, stream) {
+		if !ecosystemsMatch(eco, p.Ecosystem) || strings.Contains(a.Package.PURL, "-sig-") || !p.sameModule(a, streams) {
 			continue
 		}
 		if packageNamesMatch(eco, name, p.Name) && !strings.Contains(a.Package.PURL, "arch=source") {
@@ -594,20 +601,19 @@ func (a osvAffected) firstFix() string {
 // moduleVersion matches the release of an rpm that was built for a module.
 var moduleVersion = regexp.MustCompile(`\.module[+_]el`)
 
-// advisoryStream matches the module stream in "Important: nginx:1.26 security update".
-var advisoryStream = regexp.MustCompile(`^\w+: ([\w.-]+:[\w.-]+) `)
+// advisoryStream matches the module streams in "Important: virt:rhel and virt-devel:rhel security update" and "Red Hat
+// Security Advisory: httpd:2.4/mod_http2 security update".
+var advisoryStream = regexp.MustCompile(`[\w.-]+:[\w.-]+`)
 
-// moduleStream returns the module stream that an advisory of a Red Hat family distribution is about, or "".
-func (v osvVulnerability) moduleStream() string {
-	if m := advisoryStream.FindStringSubmatch(v.Summary); m != nil {
-		return m[1]
-	}
-	return ""
+// moduleStreams returns the module streams that an advisory of a Red Hat family distribution names. Some of those about
+// a module name none.
+func (v osvVulnerability) moduleStreams() []string {
+	return advisoryStream.FindAllString(v.Summary, -1)
 }
 
-// sameModule reports whether a and p come from the same module stream, or both from none. The packages of another
-// stream have higher version numbers, but they are no update for p.
-func (p Package) sameModule(a osvAffected, stream string) bool {
+// sameModule reports whether a, of an advisory about streams, and p come from the same module stream, or both from
+// none. The packages of another stream have higher version numbers, but they are no update for p.
+func (p Package) sameModule(a osvAffected, streams []string) bool {
 	fixed := a.firstFix()
 	if fixed == "" {
 		return true
@@ -616,7 +622,7 @@ func (p Package) sameModule(a osvAffected, stream string) bool {
 	if modular != moduleVersion.MatchString(fixed) {
 		return false
 	}
-	return !modular || stream == "" || p.Module == "" || stream == p.Module
+	return !modular || slices.Contains(streams, p.Module)
 }
 
 // ecosystemsMatch reports whether an advisory for advEco covers a host of targetEco. OSV adds to the name of a
@@ -823,6 +829,8 @@ type syncFeedMeta struct {
 	SyncedAt     string `json:"synced_at"`
 	Source       string `json:"source,omitempty"`
 	Count        int    `json:"count,omitempty"`
+	// Systems are those whose hosts had their packages looked up, and whether OSV has advisories for them.
+	Systems map[string]bool `json:"systems,omitempty"`
 }
 
 func readSyncMeta(path string) syncMetaFile {
