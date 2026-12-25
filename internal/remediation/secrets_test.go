@@ -192,7 +192,7 @@ func TestMoveToEnvFile(t *testing.T) {
 		t.Errorf("after the commands %+v", plan.After)
 	}
 
-	plan = secretPlan(t, composeInGit(map[string]any{"used_by": []string{"ops (docker compose)"}, "shared_group_name": "docker", "env_file_used": true}), shop(nil))
+	plan = secretPlan(t, composeInGit(map[string]any{"env_used_by": []string{"ops (docker compose)"}, "env_shared_group_name": "docker", "env_file_used": true}), shop(nil))
 	if !strings.HasSuffix(plan.Commands[0], places+" 'docker'"+project) || !strings.HasPrefix(afterCodes(plan), "env_file_shared,") {
 		t.Errorf("group of the .env file: %s\n%s", afterCodes(plan), plan.Commands[0][strings.LastIndex(plan.Commands[0], "kyuu "):])
 	}
@@ -201,6 +201,10 @@ func TestMoveToEnvFile(t *testing.T) {
 	plan = secretPlan(t, composeInGit(nil), shop(map[string]any{"compose_dir": "/srv"}))
 	if noteCodes(plan) != "other_env_file" || plan.Before[0].Args["file"] != "/srv/.env" || len(plan.Commands) > 0 {
 		t.Errorf("another directory: %+v", plan)
+	}
+	plan = secretPlan(t, composeInGit(map[string]any{"env_link_path": "/etc/shop/production"}), shop(nil))
+	if noteCodes(plan) != "other_env_file" || plan.Before[0].Args["file"] != "/etc/shop/production" || len(plan.Commands) > 0 {
+		t.Errorf("a link: %+v", plan)
 	}
 
 	for want, tc := range map[string]struct {
@@ -211,7 +215,7 @@ func TestMoveToEnvFile(t *testing.T) {
 		"other_env_file":   {composeInGit(nil), shop(map[string]any{"compose_env_files": []string{"/etc/shop/prod.env"}})},
 		"need_compose":     {composeInGit(nil), sshHost("ubuntu", "ufw", nil, hostFact("host.services", "web", map[string]any{"init": "systemd", "tools": []string{"sudo"}, "programs_read": true}))},
 		"readers_unknown":  {composeInGit(nil), sshHost("ubuntu", "ufw", nil)},
-		"no_common_group":  {composeInGit(map[string]any{"used_by": []string{"ops (docker compose)"}}), shop(nil)},
+		"no_common_group":  {composeInGit(map[string]any{"env_used_by": []string{"1500 (container web)", "ops (docker compose)"}}), shop(nil)},
 		"secret_in_code":   {composeInGit(map[string]any{"platform_path": "/data/coolify"}), shop(nil)},
 	} {
 		if plan := secretPlan(t, tc.finding, tc.facts); noteCodes(plan) != want || len(plan.Commands) > 0 {

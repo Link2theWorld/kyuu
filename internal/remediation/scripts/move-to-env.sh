@@ -1,6 +1,6 @@
 # Moves passwords from a Compose file to the .env file beside it. The values stay the same and are not shown.
 # $1 where the earlier files are kept, $2 directory, $3 repository, $4 Compose file, $5 "line:name" of each password,
-# $6 group that reads both files, then the Compose files of the project
+# $6 group that reads the .env file, then the Compose files of the project
 set -eu
 umask 077
 copies=$1 dir=$2 repo=$3 file=$4 places=$5 group=$6

@@ -185,16 +185,16 @@ func (h *Host) moveToEnvFile(f core.Finding) core.RemediationPlan {
 	ev := f.Evidence
 	file, repo := stringFromEvidence(ev, "path"), stringFromEvidence(ev, "repo_path")
 	dir, env := path.Dir(file), path.Join(path.Dir(file), ".env")
-	users, group := sliceFromEvidence(ev, "used_by"), stringFromEvidence(ev, "shared_group_name")
+	users, group := sliceFromEvidence(ev, "env_used_by"), stringFromEvidence(ev, "env_shared_group_name")
 	plan := core.RemediationPlan{Params: map[string]string{"path": file}}
 	project := []string{file}
-	reads := env // where docker compose looks up the variables of the file
+	reads := cmp.Or(stringFromEvidence(ev, "env_link_path"), env) // where docker compose looks up the variables of the file
 	for _, c := range h.Containers {
 		if slices.Contains(c.ComposeFiles, file) {
 			project = c.ComposeFiles
 			if len(c.EnvFiles) > 0 {
 				reads = strings.Join(c.EnvFiles, ", ")
-			} else if c.ComposeDir != "" {
+			} else if c.ComposeDir != "" && c.ComposeDir != dir {
 				reads = path.Join(c.ComposeDir, ".env")
 			}
 		}

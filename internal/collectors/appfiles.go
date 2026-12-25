@@ -285,11 +285,30 @@ func (l *liveSections) appFileFacts(collectorID, targetID string, accounts []Pas
 		if sites := l.sitesOf(f); len(sites) > 0 {
 			data["websites"] = sites
 		}
+		if f.Class == credfile.ClassComposeFile {
+			env := l.envBeside(f, accounts, groups)
+			data["env_used_by"], data["env_shared_group_name"] = env.UsedBy, env.SharedGroup
+			if at := slices.IndexFunc(l.Links, func(k Link) bool { return k.Name == env.Path }); at >= 0 {
+				data["env_link_path"] = l.Links[at].Real
+			}
+		}
 		fact := core.NewFact(collectorID, targetID, credfile.FactKindAppFile, f.Path, data)
 		fact.CollectedAt = at.UTC()
 		out = append(out, fact)
 	}
 	return out
+}
+
+// envBeside returns the .env file beside a Compose file, which gets the passwords of that one, with its readers. There
+// may be none yet.
+func (l *liveSections) envBeside(compose credfile.FileRecord, accounts []PasswdEntry, groups GroupInfo) credfile.FileRecord {
+	file := path.Join(path.Dir(compose.Path), ".env")
+	if at := slices.IndexFunc(l.AppFiles, func(f credfile.FileRecord) bool { return f.Path == file }); at >= 0 {
+		return l.AppFiles[at]
+	}
+	env := []credfile.FileRecord{{Path: file, Class: credfile.ClassDotenv, Mode: "0600", UID: compose.UID, GID: compose.GID}}
+	l.addReaders(env, accounts, groups)
+	return env[0]
 }
 
 // sitesOf returns the websites of the host that hand out a file.

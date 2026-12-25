@@ -106,6 +106,13 @@ func init() {
 			}
 			return countsOrders(h)
 		}})
+	compose(setup{name: "env-mounted", about: "Compose file in a git repository, container with .env and an account of its own", rule: "secrets.in_git",
+		asset: ":repo:/srv/shop/compose.yaml", variant: "env_file", make: envMounted, attack: deployCommits,
+		works: func(h *host) error {
+			_, err := h.tryRoot("docker exec shop-web-1 grep -qx MODE=production /app/.env")
+			return err
+		},
+		after: commitCompose, leaves: []string{`^file srv/shop/\.git[/ ]`, "^file srv/git/"}})
 	compose(setup{name: "git", about: "Compose file and .env in a git repository", rule: "secrets.in_git", asset: ":repo:/srv/shop/compose.yaml",
 		withheld: "env_in_git_first", variant: "env_file", make: composeInGit,
 		resolve: func(h *host, n core.PlanNote) { h.as("deploy", n.Args["command"]) },
@@ -448,6 +455,32 @@ services:
       SMTP_PASS: %[2]s # sends the invoices
 EOF
 		printf MODE=production > .env
+		%[3]s
+		docker compose up -d 2>&1`, redisImage, inUse, intoGit))
+}
+
+// envMounted has a program in a container that reads .env itself, with an account that the host does not know.
+func envMounted(h *host) {
+	h.root("systemctl enable -q --now docker")
+	h.load("docker", redisImage)
+	h.root(accounts + "usermod -aG docker deploy; install -d -o deploy -g deploy /srv/shop /srv/git")
+	h.as("deploy", fmt.Sprintf(`
+		cd /srv/shop
+		cat > compose.yaml <<'EOF'
+services:
+  db:
+    image: %[1]s
+    restart: always
+    command: ["redis-server", "--requirepass", "%[2]s"]
+  web:
+    image: %[1]s
+    restart: always
+    command: sleep infinity
+    user: "1500:1500"
+    volumes: ["./.env:/app/.env:ro"]
+EOF
+		echo MODE=production > .env
+		echo .env > .gitignore
 		%[3]s
 		docker compose up -d 2>&1`, redisImage, inUse, intoGit))
 }

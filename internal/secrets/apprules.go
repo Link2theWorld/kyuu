@@ -186,7 +186,7 @@ func evaluateSecretsInGit(eval core.EvalContext) []core.Finding {
 			severity = core.RiskMedium
 		}
 		f := a.finding(eval, RuleSecretInGit, "File with secrets in a git repository", severity, core.Reachability{Level: core.ReachLocalOnly, Sources: []string{"git_index"}})
-		a.add(&f, "repo_path", "repo_differs", "in_repository", "env_file_used", "used_by", "shared_group_name", "platform_path")
+		a.add(&f, "repo_path", "repo_differs", "in_repository", "env_file_used", "env_used_by", "env_shared_group_name", "env_link_path", "platform_path")
 		if slices.ContainsFunc(files, func(b *appFile) bool {
 			return b.repo != "" && b.targetID == a.targetID && b.path == path.Join(path.Dir(a.path), ".env")
 		}) {

@@ -140,6 +140,30 @@ func TestWhoNeedsAFile(t *testing.T) {
 	}
 }
 
+// The passwords of a Compose file move to the .env file beside it. Whoever reads that one has to go on reading it, also
+// when it does not read the Compose file.
+func TestWhoNeedsTheEnvFile(t *testing.T) {
+	const compose = "file|/srv/api/compose.yml|compose_file|-|0644|1000|1000|40|1\nend|/srv/api/compose.yml"
+	only := func(file string) string {
+		return strings.Replace(container("1500 1500 node"), `"Source":"/srv","Destination":"/www"`, `"Source":"/srv/api/`+file+`","Destination":"/app/`+file+`"`, 1)
+	}
+	none := "===KYUU_SECTION:app_files===\n" + compose
+	for name, c := range map[string]struct {
+		files, programs string
+		want            string // the accounts, the group that lets all of them read the file, and where it is when it is a link
+	}{
+		"a container has only the .env file":    {appFiles("/srv/api", "1000", "0644", compose), only(".env"), "[1500 (container web) ops (docker compose)]  <nil>"},
+		"a container has only the Compose file": {appFiles("/srv/api", "1000", "0644", compose), only("compose.yml"), "[ops (docker compose)] docker <nil>"},
+		"no .env file yet":                      {none, "", "[ops (docker compose)] docker <nil>"},
+		"the .env file is a link":               {none + "\nlink|/srv/api/.env|/etc/api/production", "", "[ops (docker compose)] docker /etc/api/production"},
+	} {
+		d := factsOf(appHost(t, c.files, c.programs), "secret.app_file")["/srv/api/compose.yml"]
+		if got := fmt.Sprintf("%v %v %v", d["env_used_by"], d["env_shared_group_name"], d["env_link_path"]); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}
+
 func TestContainerThatDockerDeletes(t *testing.T) {
 	for section, want := range map[string]any{
 		container(): nil,
