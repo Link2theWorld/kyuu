@@ -62,15 +62,11 @@ func add(s setup, start []func(h *host)) {
 		for _, f := range start {
 			f(h)
 		}
-		h.wait("the service to start", time.Minute, func() error { return works(h) })
+		h.wait("the service to start", patience(time.Minute), func() error { return works(h) })
 	}
 	s.works = func(h *host) error {
 		err := works(h)
-		limit := 20 * time.Second
-		if real() {
-			limit = 5 * time.Minute
-		}
-		for deadline := time.Now().Add(limit); err != nil && time.Now().Before(deadline); err = works(h) {
+		for deadline := time.Now().Add(patience(20 * time.Second)); err != nil && time.Now().Before(deadline); err = works(h) {
 			time.Sleep(300 * time.Millisecond)
 		}
 		return err
@@ -86,6 +82,14 @@ var realPrograms = map[string]struct{ image, version string }{
 }
 
 func real() bool { return os.Getenv("FIXLAB_REAL") != "" }
+
+// patience is how long a service may take to answer after its start: standIn, or minutes for the real programs.
+func patience(standIn time.Duration) time.Duration {
+	if real() {
+		return 5 * time.Minute
+	}
+	return standIn
+}
 
 func startDocker(h *host) { h.root("systemctl enable -q --now docker") }
 
@@ -164,7 +168,7 @@ func writesTheVariables(h *host, n core.PlanNote) {
 	h.t.Helper()
 	out, _ := h.terminal().typeCommand(n.Args["command"])
 	m := regexp.MustCompile(`example\.com/shop:(\d+) .*"HostPort":"(\d+)"`).FindStringSubmatch(out)
-	if m == nil || n.Args["names"] != "PORT, TAG" {
+	if m == nil || n.Args["names"] != "TAG, PORT" {
 		h.t.Fatalf("variables %s, and the container runs with\n%s", n.Args["names"], out)
 	}
 	h.root(fmt.Sprintf("printf 'TAG=%s\nPORT=%s\n' >> %s", m[1], m[2], n.Args["file"]))
@@ -457,14 +461,16 @@ func init() {
     environment:
       DATABASE_URL: "postgresql://llm:${DB_PASS}@db:5432/litellm"
       STORE_MODEL_IN_DB: "True"`, "DB_PASS=lab\nexport LITELLM_MASTER_KEY=\"sk-1234\"  # change me"), storesAModel)
-	standsIn(setup{name: "litellm-key-in-file", about: "LiteLLM with sk-1234 in its settings file", asset: ":container:litellm", attack: anybodyAsks("sk-1234"), works: ownerAsks,
+	// secrets.llm_gateway_key reports a settings file with one of the usual names in place of the container.
+	standsIn(setup{name: "litellm-key-in-file", about: "LiteLLM with sk-1234 in its settings file, litellm.yaml", asset: ":container:litellm", attack: anybodyAsks("sk-1234"), works: ownerAsks,
 		withheld: "key_in_file", settles: true, resolve: func(h *host, n core.PlanNote) {
 			out, _ := h.terminal().typeCommand(n.Args["command"])
-			h.root(fmt.Sprintf("cd /srv/litellm && sed -i 's/sk-1234/%s/' config.yaml && docker restart litellm", regexp.MustCompile(`sk-[0-9a-f]{48}`).FindString(out)))
+			h.root(fmt.Sprintf("cd /srv/litellm && sed -i 's/sk-1234/%s/' litellm.yaml && docker restart litellm", regexp.MustCompile(`sk-[0-9a-f]{48}`).FindString(out)))
 		}}, func(h *host) {
 		liteLLM(`
     command: --config=/app/config.yaml`, "")(h)
-		h.root("cd /srv/litellm && printf 'general_settings:\n  master_key: sk-1234 # the example\n' >> config.yaml && docker restart litellm")
+		h.root(`cd /srv/litellm && mv config.yaml litellm.yaml && printf 'general_settings:\n  master_key: sk-1234 # the example\n' >> litellm.yaml
+			sed -i 's/config.yaml:/litellm.yaml:/' docker-compose.yml && docker compose up -d`)
 	})
 
 	ai(setup{name: "mcp-inspector", about: "MCP Inspector with DANGEROUSLY_OMIT_AUTH", asset: ":container:inspector-inspector-1", variant: "mcp-inspector",
@@ -627,7 +633,7 @@ func anybodyAsks(key string) func(h *host) error {
 
 // ownerAsks takes the key from where it is now.
 func ownerAsks(h *host) error {
-	return onHost(`cd /srv/litellm; key=$( (cat .env 2>/dev/null || :; sed 's/master_key: /LITELLM_MASTER_KEY=/' config.yaml) |
+	return onHost(`cd /srv/litellm; key=$( (cat .env 2>/dev/null || :; sed 's/master_key: /LITELLM_MASTER_KEY=/' *.yaml) |
 		sed -n 's/^ *\(export \)*LITELLM_MASTER_KEY="*\([^ "]*\).*/\2/p' | head -1); ` + askLiteLLM)(h)
 }
 
