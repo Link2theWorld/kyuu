@@ -276,8 +276,9 @@ func TestCollectorLeavesOutWhatHasEnded(t *testing.T) {
 		writeFixtureFile(t, root, "proc/"+pid+"/comm", "x\n", 0o644)
 		writeFixtureFile(t, root, "proc/"+pid+"/stat", pid+" (x) "+state+" 1 77 77 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 4242 0 0\n", 0o644)
 	}
-	writeFixtureFile(t, root, "etc/passwd", "artex-probe-1:x:1001:1001::/:/bin/sh\nartex-probe-2:x:1002:1002::/:/bin/sh\nartex-probe-3:x:1003:1003::/:/bin/sh\n", 0o644)
+	writeFixtureFile(t, root, "etc/passwd", "artex-probe-1:x:1001:1001::/:/bin/sh\nartex-probe-2:x:1002:1002::/:/bin/sh\nartex-probe-3:x:1003:1003::/home/artex-probe-3:/bin/sh\n", 0o644)
 	writeFixtureFile(t, root, "etc/shadow", "artex-probe-1:!:20000:0:99999:7::1:\nartex-probe-2:!:20000:0:99999:7::99999:\nartex-probe-3:!:20000:0:99999:7:::\n", 0o644)
+	writeFixtureFile(t, root, "home/artex-probe-3/.profile", "", 0o644)
 	snap, _, err := CollectFromFixture(context.Background(), "web01", root)
 	if err != nil {
 		t.Fatal(err)
@@ -285,14 +286,12 @@ func TestCollectorLeavesOutWhatHasEnded(t *testing.T) {
 	if len(snap.Processes) != 1 || snap.Processes[0].PID != 78 || snap.Processes[0].StartTicks != 4242 {
 		t.Errorf("processes: %+v", snap.Processes)
 	}
-	var accounts []string
+	var probes []string // the home directory of an account is not another one
 	for _, a := range snap.HostArtifacts.Named {
-		if a.Kind == NamedProbeAccount {
-			accounts = append(accounts, a.Path)
-		}
+		probes = append(probes, a.Path)
 	}
-	if !slices.Equal(accounts, []string{"artex-probe-2", "artex-probe-3"}) {
-		t.Errorf("accounts: %v", accounts)
+	if !slices.Equal(probes, []string{"artex-probe-2", "artex-probe-3"}) {
+		t.Errorf("probes: %v", probes)
 	}
 }
 

@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
-	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/egress"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
 // hostStream builds a collector stream. procs are PROC records, socks ss lines, units persistence records.

@@ -1229,7 +1229,9 @@ for ha_d in /tmp /var/tmp /dev/shm /root /home /opt /srv /usr/local /var/www /us
         -name 'artex-probe-*' -o -name chisel -o -name 'chisel_[0-9]*' -o -name frpc -o -name frps \
         -o -name vpnserver -o -name vpnbridge -o -name vpnclient -o -name hamcore.se2 \
         -o -name adaptixserver -o -name AdaptixClient \) -print </dev/null 2>/dev/null \
-        | awk '!/[\001-\037\177\\]/ && /^\// && length($0) <= 512 { print; n++; if (n >= 200) exit }' || true)
+        | awk -v passwd="${ETC_DIR}/passwd" -v pre="$ROOT_PREFIX" '
+            BEGIN { while ((getline line < passwd) > 0) { split(line, s, ":"); home[pre s[6]] = 1 } } # part of an account
+            !($0 in home) && !/[\001-\037\177\\]/ && /^\// && length($0) <= 512 { print; n++; if (n >= 200) exit }' || true)
     [ -n "$ha_hits" ] || continue
     {
         printf '%s\n' "$ha_hits" | ha_batches ha_stat_files
