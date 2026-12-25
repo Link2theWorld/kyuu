@@ -280,14 +280,14 @@ func TestNetworkDrives(t *testing.T) {
 		}
 	}
 	mounts := "/dev/sda1 / ext4 rw 0 0\nnas.example.com:/a /nas nfs4 rw 0 0\nnas.example.com:/b /srv/nas fuse.sshfs rw 0 0\n" +
-		"//nas.example.com/c /mnt/a\\040b cifs rw 0 0\n/dev/sdb1 /mnt/disk ext4 rw 0 0\nsystemd-1 /var/www autofs rw 0 0\nsystemd-1 /backup autofs rw 0 0\nnas.example.com:/d /backup nfs4 rw 0 0\n"
+		"//nas.example.com/c /mnt/a\\040b cifs rw 0 0\n/dev/sdb1 /mnt/disk ext4 rw 0 0\nsystemd-1 /var/www autofs rw 0 0\nsystemd-1 /backup autofs rw 0 0\nnas.example.com:/d /backup nfs4 rw 0 0\nnas.example.com:/e /var/lib/nas nfs4 rw 0 0\n"
 	if err := os.MkdirAll(filepath.Join(root, "proc"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "proc/mounts"), []byte(mounts), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("/nas/.env", filepath.Join(root, "opt/api/nas.env")); err != nil {
+	if err := os.Symlink("/var/lib/nas/api/.env", filepath.Join(root, "opt/api/nas.env")); err != nil {
 		t.Fatal(err)
 	}
 	var files []string
@@ -304,7 +304,7 @@ func TestNetworkDrives(t *testing.T) {
 	if want := []string{"/.env", "/backup/.env", "/mnt/disk/.env", "/opt/api/.env", "/srv/shop/.env"}; !slices.Equal(files, want) || kinds(lines, "closed") != "" {
 		t.Errorf("files %v, want %v\n%s", files, want, kinds(lines, "closed"))
 	}
-	want := "unread|/mnt/a b|its drive is not there\nunread|/nas|its drive is not there\nunread|/opt/api/nas.env|its drive is not there\nunread|/srv/nas|its drive is not there\nunread|/var/www|its drive is not there"
+	want := "unread|/mnt/a b|its drive is not there\nunread|/nas|its drive is not there\nunread|/srv/nas|its drive is not there\nunread|/var/lib/nas|its drive is not there\nunread|/var/www|its drive is not there"
 	if got := kinds(lines, "unread"); got != want {
 		t.Errorf("not read\n%s\nwant\n%s", got, want)
 	}

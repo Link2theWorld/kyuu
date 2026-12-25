@@ -248,8 +248,8 @@ func TestAuditLeavesWhatItDoesNotLookFor(t *testing.T) {
 
 // Closing a file ends the problem that everybody could read it. What a file holds that is closed is not known.
 func TestAuditOfFilesItDoesNotOpen(t *testing.T) {
-	const shared, inGit, port = "secrets.static_env_token", "secrets.in_git", "zt02.public_database"
-	const search = "===KYUU_SECTION:app_files===\n"
+	const shared, inGit, home, port = "secrets.static_env_token", "secrets.in_git", "secrets.credential_file", "zt02.public_database"
+	const search, keys = "===KYUU_SECTION:app_files===\n", "===KYUU_SECTION:credential_files===\nscan|root\n"
 	file := func(mode string, more ...string) string {
 		return search + "dir|/srv|0755|0|0|64|1\nfile|/srv/shop/.env|dotenv|-|" + mode + "|1000|1000|40|1\n" + strings.Join(append(more, "end|/srv/shop/.env\n"), "\n")
 	}
@@ -275,6 +275,13 @@ func TestAuditOfFilesItDoesNotOpen(t *testing.T) {
 			{"again not reached", search + "unread|.env and Compose files|the search stopped after 20 seconds\n", false, []string{shared}},
 			{"gone", search, false, nil},
 		},
+		{
+			{"found on network drives", file("0644", entry) + keys + "file|/home/eve/.aws/credentials|aws_cli|eve|0644|1000|1000|40|1\nentry|/home/eve/.aws/credentials|2|inline|other|default.aws_secret_access_key|-\nend|/home/eve/.aws/credentials\n",
+				true, []string{shared, home, port}},
+			{"both do not answer", search + "unread|/srv|its drive is not there\n" + keys + "unread|/home/eve|its drive is not there\n", false, []string{shared, home}},
+			{"one is back, without the file", search + keys + "unread|/home/eve|its drive is not there\n", false, []string{home}},
+			{"the other, too", search + keys, false, nil},
+		},
 	} {
 		host := linuxFixtureHost(t, "web-1")
 		output := filepath.Join(host.FixturePath, "collector_output.txt")
@@ -293,7 +300,7 @@ func TestAuditOfFilesItDoesNotOpen(t *testing.T) {
 				t.Fatal(err)
 			}
 			auditOnce(t, cfgPath)
-			for _, rule := range []string{shared, inGit, port} {
+			for _, rule := range []string{shared, inGit, home, port} {
 				if got := statusOf(t, &cfg, "web-1", rule); got.IsActive() != slices.Contains(s.active, rule) {
 					t.Errorf("%s: %s is %q", s.name, rule, got)
 				} else if i == 0 && got == core.StatusFixed {

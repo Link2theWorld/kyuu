@@ -807,7 +807,8 @@ GONE_DRIVES="|$(gone_drives "$ROOT_PREFIX" "$ROOT_PREFIX/proc/mounts")"
 
 real_path() {
     # $1 root directory of a program, $2 path as the program sees it: puts the path without links into rp_path, and
-    # the directories on the way and the file into rp_via, a line for each. rp_gone says that GONE_DRIVES has it.
+    # the directories on the way and the file into rp_via, a line for each. rp_gone is the place in GONE_DRIVES that the
+    # path leads to.
     rp_path=""; rp_via=""; rp_rest="$2"; rp_links=0; rp_gone=""
     if [ "${#2}" -gt 4096 ]; then return 1; fi
     while [ -n "$rp_rest" ]; do
@@ -817,7 +818,7 @@ real_path() {
             ""|.) continue ;;
             ..) rp_path="${rp_path%/*}"; continue ;;
         esac
-        case "$GONE_DRIVES" in *"|$1$rp_path/$rp_part|"*) rp_gone=1; return 1 ;; esac
+        case "$GONE_DRIVES" in *"|$1$rp_path/$rp_part|"*) rp_gone="$rp_path/$rp_part"; return 1 ;; esac
         if [ -L "$1$rp_path/$rp_part" ]; then
             rp_links=$((rp_links + 1))
             if [ "$rp_links" -gt 40 ]; then return 1; fi
@@ -835,7 +836,7 @@ real_path() {
 answers() {
     # $1 root directory, $2 path: whether something is there. Says when its drive does not answer.
     if real_path "$1" "$2"; then return 0; fi
-    if [ -n "$rp_gone" ]; then echo "unread|$2|its drive is not there"; fi
+    if [ -n "$rp_gone" ]; then echo "unread|$rp_gone|its drive is not there"; fi
     return 1
 }
 
@@ -981,7 +982,7 @@ app_search() {
                 _ap_f="$_ap_r$rp_path"
             fi
         elif [ -n "$rp_gone" ]; then
-            echo "unread|${_ap_f#"$_ap_r"}|its drive is not there"
+            echo "unread|$rp_gone|its drive is not there"
             continue
         fi
         printf '%s\n' "$_ap_f"
