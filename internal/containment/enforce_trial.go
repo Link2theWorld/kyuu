@@ -32,8 +32,6 @@ const (
 	lookLogin  = "login"
 	lookSites  = "sites"
 	lookLogins = "logins" // who is logged in there, and from where a key was used
-
-	eventUndone = "undone" // of a notice
 )
 
 // serverExpiry is when the rules on the server end: with the trial, or with the action.
@@ -184,26 +182,23 @@ func (e *Enforcer) lookAfter(ctx context.Context, rec core.EnforcementRecord, c 
 	}
 }
 
-// askUndone is why a person decides about an action that somebody undid before.
-const askUndone = "undone_before"
-
 // asksFirst says why a person decides on an action that KYUU would take by itself.
 func (e *Enforcer) asksFirst(ctx context.Context, rec *core.EnforcementRecord, c Candidate, legs []string) (string, error) {
 	if rec.Owner != nil {
 		return askAbout(rec.Owner), nil
 	}
 	if l := localFirewall(e.cfg.Host, rec.TargetID); l != nil && l.pf() && slices.Contains(legs, LegHost) {
-		return "no_expiry", nil // a rule would stay when KYUU dies
+		return string(core.AskNoExpiry), nil // a rule would stay when KYUU dies
 	}
 	word, err := e.lastWord(ctx, c)
 	if err != nil || word != nil {
-		return askUndone, err
+		return string(core.AskUndoneBefore), err
 	}
 	earlier, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Key: rec.Key})
 	for _, r := range earlier {
 		if r.Trial != nil && r.Trial.Result == core.TrialWorse {
 			rec.Trial = r.Trial // for the one who decides
-			return "worse_before", err
+			return string(core.AskWorseBefore), err
 		}
 	}
 	return "", err
@@ -242,7 +237,7 @@ func (e *Enforcer) endTrial(ctx, work context.Context, rec *core.EnforcementReco
 		err = errors.Join(e.ledger(LedgerEnforcementDispatched, undo.Actor, *rec, map[string]string{"op": "rollback", "why": undo.Why}), e.end(ctx, rec, undo, nil))
 		told := *rec
 		told.Reason = why
-		e.notify(ctx, told, eventUndone)
+		e.notify(ctx, told, core.NoticeUndone)
 		return EventUndone, nil, err
 	case onServer && s.err != nil:
 		return "", s.err, nil

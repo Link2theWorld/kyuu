@@ -1,23 +1,64 @@
 package core
 
-// AskReason says why KYUU leaves everything about a source to a person, even where it may act by itself. It is empty where it
-// does not.
+import (
+	"maps"
+	"slices"
+)
+
+// AskReason says why a person decides about an action, even where KYUU may act by itself. It is empty where it does not.
 type AskReason string
 
 const (
-	AskOutsideDecoy AskReason = "outside_decoy" // anybody can find a decoy on the outside
-	AskUnsureSource AskReason = "unsure_source" // the log does not show for sure whose requests they were
-	AskMaybeOwner   AskReason = "maybe_owner"   // the people who run the server do the same
+	// About the source of an attack.
+	AskOwnerAddress    AskReason = "owner_address"
+	AskVisitorsAddress AskReason = "visitors_address"
+	AskMaybeOwner      AskReason = "maybe_owner"
+	AskOutsideDecoy    AskReason = "outside_decoy"
+	AskUnsureSource    AskReason = "unsure_source"
+	AskUnconfirmed     AskReason = "unconfirmed"
+	AskNetworkRange    AskReason = "network_range"
+	AskSharedRange     AskReason = "shared_range"
+	AskAllVisitors     AskReason = "all_visitors"
+
+	// About what the audit found.
+	AskBelowHigh     AskReason = "evidence_below_high"
+	AskBelowCritical AskReason = "below_critical"
+	AskAuthUnknown   AskReason = "auth_unknown"
+	AskNonCoreHost   AskReason = "non_core_host"
+	AskIrreversible  AskReason = "irreversible"
+	AskUnknownKind   AskReason = "unknown_kind"
+
+	// About what happened before, the server and the configuration.
+	AskUndoneBefore AskReason = "undone_before"
+	AskWorseBefore  AskReason = "worse_before"
+	AskNoExpiry     AskReason = "no_expiry"
+	AskByRule       AskReason = "rule_ask"
 )
 
-func (r AskReason) String() string {
-	switch r {
-	case AskOutsideDecoy:
-		return "the source only touched decoys on the outside"
-	case AskUnsureSource:
-		return "a client can write this address into the log"
-	case AskMaybeOwner:
-		return "it may be somebody who runs the server"
-	}
-	return ""
+// The console has the same in blocking.js.
+var askReasons = map[AskReason]string{
+	AskOwnerAddress:    "your own address",
+	AskVisitorsAddress: "an address that many visitors share",
+	AskMaybeOwner:      "perhaps somebody who runs the server",
+	AskOutsideDecoy:    "only decoys that anybody can find were touched",
+	AskUnsureSource:    "the address in the log may be made up",
+	AskUnconfirmed:     "the source address is not verified",
+	AskNetworkRange:    "a whole range of addresses",
+	AskSharedRange:     "a kind of address that many people share",
+	AskAllVisitors:     "the rule is about every visitor",
+	AskBelowHigh:       "the risk is not high",
+	AskBelowCritical:   "the signs are not clear enough",
+	AskAuthUnknown:     "the service may have a login of its own",
+	AskNonCoreHost:     "the server is not marked as important",
+	AskIrreversible:    "it cannot be undone",
+	AskUnknownKind:     "KYUU does not know this kind of action",
+	AskUndoneBefore:    "the last block was undone",
+	AskWorseBefore:     "after the last block the server or a site did not answer",
+	AskNoExpiry:        "the firewall of this machine cannot lift it by itself",
+	AskByRule:          "a rule in kyuu.yaml asks for it",
 }
+
+// AskReasons lists them all.
+func AskReasons() []AskReason { return slices.Sorted(maps.Keys(askReasons)) }
+
+func (r AskReason) String() string { return askReasons[r] }

@@ -62,6 +62,9 @@ func (n *WebhookNotifier) Notify(ctx context.Context, ev core.NotificationEvent)
 		"fields": r.Fields, "findings": r.Findings, "show_commands": r.ShowCommands,
 		"actions": r.ActionsLine, "footer": r.Footer,
 	}
+	if ev.Enforcement != nil && !r.Minimal {
+		payload["enforcement"] = ev.Enforcement
+	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
