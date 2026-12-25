@@ -446,6 +446,7 @@ type fieldVerdict struct {
 	agent, scanner int
 	signals        []string
 	evidence       bool // offensive behavior was found, here or by the caller
+	guessedIn      int  // see DetectionAssessment.GuessedIn
 }
 
 // evaluateFieldSignals scores the field-report signals over the per-source window.
@@ -529,9 +530,14 @@ func evaluateFieldSignals(events []longHorizonProbe, otherEvidence, productionLo
 			evidence = true
 		}
 	}
-	if signInFailures >= authRunMinFailures && hasAuthSuccessAfterFailures(events) {
-		add(signalAuthSuccessAfterFails, guessedAgentScore, guessedScore)
-		evidence = true
+	if signInFailures >= authRunMinFailures {
+		if at := authSuccessAfterFailures(events); at >= 0 {
+			add(signalAuthSuccessAfterFails, guessedAgentScore, guessedScore)
+			evidence = true
+			if at == len(events)-1 {
+				v.guessedIn = signInFailures
+			}
+		}
 	}
 	switch {
 	case seen&fieldOOBStrong != 0 || (seen&fieldOOBWeak != 0 && !productionLogs):
@@ -799,11 +805,11 @@ func isSignInFailure(status int) bool {
 	return false
 }
 
-// hasAuthSuccessAfterFailures reports a sign-in success, or the first 2xx on a route that was refused
+// authSuccessAfterFailures returns the event of a sign-in success, or the first 2xx on a route that was refused
 // before, at the end of a long run of failed sign-ins. Sites that answer 200 to a failed sign-in are
 // not covered, because their failures cannot be told from successes in an access log. WordPress is: it
 // redirects after a success.
-func hasAuthSuccessAfterFailures(events []longHorizonProbe) bool {
+func authSuccessAfterFailures(events []longHorizonProbe) int {
 	var (
 		run                 []time.Time
 		runEndpoints        = make(map[uint64]bool)
@@ -823,7 +829,7 @@ func hasAuthSuccessAfterFailures(events []longHorizonProbe) bool {
 			case signInAccepted:
 				if runEndpoints[key] && (isLongFailureRun(run) ||
 					(failures >= authRunSlowMinFailures && failures >= authRunFailureFactor*(successes+1))) {
-					return true
+					return i
 				}
 				successes++
 				run = run[:0]
@@ -838,12 +844,12 @@ func hasAuthSuccessAfterFailures(events []longHorizonProbe) bool {
 			refused[key] = true
 		case status >= 200 && status < 300:
 			if refused[key] && !opened[key] && isLongFailureRun(run) {
-				return true
+				return i
 			}
 			opened[key] = true
 		}
 	}
-	return false
+	return -1
 }
 
 func isLongFailureRun(run []time.Time) bool {

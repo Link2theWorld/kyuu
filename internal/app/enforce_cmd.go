@@ -113,7 +113,7 @@ func RunEnforceList(ctx context.Context, g GlobalOptions, opts EnforceOptions) (
 	if opts.JSON {
 		return recs, writeIndentedJSON(g.stdout(), recs)
 	}
-	_, err = fmt.Fprint(g.stdout(), renderEnforceList(recs)+renderQueuedWAFRules(recs)+renderAgainstOwner(recs))
+	_, err = fmt.Fprint(g.stdout(), renderEnforceList(recs)+renderQueuedWAFRules(recs)+renderAgainstOwner(recs)+renderWaitingAttacks(recs))
 	return recs, err
 }
 
@@ -332,6 +332,7 @@ func renderEnforceStatus(s *EnforceStatus) string {
 	if s.Auto > 0 {
 		fmt.Fprintf(&b, " Without a person, last 30 days · %d, wrong %d\n", s.Auto, s.AutoWrong)
 	}
+	b.WriteString(renderAnswers(s.Answers))
 	channel := "none"
 	if len(s.ChannelTargets) > 0 {
 		channel = strings.Join(s.ChannelTargets, ", ")

@@ -452,6 +452,12 @@ func (w *LogTailWatcher) processSSHAcceptedLocked(win *sshSourceWindow, rec sshA
 		win.webReportedAt, win.webReported = rec.ts, hist.level
 	}
 	ev.Signals = dedupeSortedStrings(ev.Signals, 16)
+	if scope != sshRunSameSource {
+		w.news.notices = append(w.news.notices, Notice{
+			Rule: core.RuleLiveSignedIn, At: rec.ts, Client: core.ClientKey(rec.ip), TargetID: w.targetID, LogHost: core.SanitizeUntrustedText(rec.host, 128),
+			Evidence: map[string]any{"count": run.total, "signed_in_as": login.name},
+		})
+	}
 	if known && hist.level <= webHistoryMinor {
 		ev.AskFirst = core.AskKnownAccount
 		return ev, true

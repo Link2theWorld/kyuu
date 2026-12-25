@@ -87,7 +87,7 @@
   behaviour: 6
   title: Forty failed sign-ins, then one that works
   source: Canadian Centre for Cyber Security, Microsoft
-  expect: {signals: [auth_success_after_failures], min_severity: CRITICAL}
+  expect: {signals: [auth_success_after_failures], min_severity: CRITICAL, notices: [live.signed_in]}
   steps:
     - {log: access, ip: 198.51.100.20, every: 1s, repeat: 40, method: POST, statuses: [401], paths: [/api/v1/auth/login]}
     - {log: access, ip: 198.51.100.20, gap: 1s, method: POST, statuses: [200], paths: [/api/v1/auth/login]}
@@ -96,7 +96,7 @@
   behaviour: 6
   title: SSH password guessing that ends in an accepted login
   source: Canadian Centre for Cyber Security
-  expect: {signals: [ssh_auth_success_after_failures], min_severity: CRITICAL}
+  expect: {signals: [ssh_auth_success_after_failures], min_severity: CRITICAL, notices: [live.signed_in]}
   steps:
     - {log: ssh, ip: 198.51.100.21, every: 1s, repeat: 30, kind: failed_password, user: deploy}
     - {log: ssh, ip: 198.51.100.21, gap: 1s, kind: accepted_password, user: deploy}

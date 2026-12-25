@@ -32,8 +32,55 @@ type HomeBlocking struct {
 	Auto    int    `json:"auto"`    // what KYUU did by itself in the last 30 days
 	Wrong   int    `json:"wrong"`   // how much of it was wrong
 
-	Rules  []HomeRules `json:"rules"`
-	Owners []HomeOwner `json:"owners"`
+	Rules   []HomeRules   `json:"rules"`
+	Owners  []HomeOwner   `json:"owners"`
+	Attacks []HomeAttack  `json:"attacks"` // the worst first
+	Allowed []HomeAllowed `json:"allowed"`
+}
+
+// HomeAttack is an attack with requests that one answer decides.
+type HomeAttack struct {
+	ID       string `json:"id"`
+	Host     string `json:"host"`
+	Deed     string `json:"deed"`
+	Requests int    `json:"requests"`
+	Sources  int    `json:"sources"`
+	Blocked  string `json:"blocked"` // the Code of what keeps every request from being carried out
+	Working  bool   `json:"working"` // it is approved, and not all rules are there yet
+	Failure  string `json:"failure"` // why that did not work
+}
+
+// HomeAllowed is an attack whose new sources KYUU blocks because a person said so.
+type HomeAllowed struct {
+	ID    string `json:"id"`
+	Host  string `json:"host"`
+	Deed  string `json:"deed"`
+	Until string `json:"until"`
+}
+
+func homeAttack(a core.WaitingAttack, approved bool, actor string, blocked func(core.EnforcementRecord, string) string) HomeAttack {
+	out := HomeAttack{ID: a.ID, Host: serverID(a.Server), Deed: string(a.Deed), Requests: len(a.Requests), Sources: len(core.SubjectsOf(a.Requests))}
+	for _, rec := range a.Requests {
+		if rec.Error != "" {
+			out.Failure = failureCode(rec.Error)
+		} else if approved {
+			out.Working = true
+		}
+	}
+	if blocked == nil {
+		return out
+	}
+	kinds := make(map[string]bool) // what is missing depends on the server, which they share, and on the kind of action
+	for _, rec := range a.Requests {
+		if kinds[rec.Kind] {
+			continue
+		}
+		kinds[rec.Kind] = true
+		if out.Blocked = blocked(rec, actor); out.Blocked == "" {
+			break
+		}
+	}
+	return out
 }
 
 // HomeRules compares the records with the rules on one server.
@@ -77,13 +124,18 @@ func timeOrNone(t time.Time) string {
 
 // homeBlocking reads what the running KYUU knows. The mode and the counts of actions are not part of it.
 func homeBlocking(snap DefenseRuntimeSnapshot) HomeBlocking {
-	out := HomeBlocking{Auto: snap.Auto, Wrong: snap.AutoWrong, Rules: make([]HomeRules, 0, len(snap.Checks)), Owners: []HomeOwner{}}
+	out := HomeBlocking{Auto: snap.Auto, Wrong: snap.AutoWrong, Rules: make([]HomeRules, 0, len(snap.Checks)), Owners: []HomeOwner{}, Attacks: []HomeAttack{}, Allowed: []HomeAllowed{}}
 	for _, ck := range snap.Checks {
 		out.Rules = append(out.Rules, HomeRules{
 			ID: serverID(ck.Server), At: timeOrNone(ck.At), Tried: timeOrNone(ck.Tried), Read: !ck.At.IsZero() && !ck.At.Before(ck.Tried),
 			Ledger: ck.Ledger, Rules: ck.Rules, Differ: ck.Differ,
 			Why: failureCode(ck.Error), Logins: failureCode(ck.LoginsError),
 		})
+	}
+	for _, a := range snap.Answers {
+		if a.Block {
+			out.Allowed = append(out.Allowed, HomeAllowed{ID: a.ID, Host: serverID(a.Server), Deed: string(a.Deed), Until: timeOrNone(a.Until)})
+		}
 	}
 	for _, o := range snap.Owners {
 		if !o.Removed {
@@ -124,36 +176,56 @@ func actionState(rec core.EnforcementRecord) string {
 }
 
 // listActions returns the actions that wait for a person or are open, at most maxListed of each, together with the
-// newest of all, and how many wait and are open. Without the first two a block disappeared from the console as soon as
-// enough others came after it.
-func (s *Server) listActions(ctx context.Context) (recs []core.EnforcementRecord, waiting, open int, err error) {
+// newest of all, the attacks of all that wait, and how many wait and are open. Without the first two a block disappeared
+// from the console as soon as enough others came after it.
+func (s *Server) listActions(ctx context.Context) (recs []core.EnforcementRecord, attacks []core.WaitingAttack, waiting, open int, err error) {
 	recs, err = s.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Limit: maxListed})
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, nil, 0, 0, err
 	}
 	listed := make(map[string]bool, len(recs))
 	for _, r := range recs {
 		listed[r.ID] = true
 	}
-	add := func(statuses ...core.EnforcementStatus) (int, error) {
+	add := func(statuses ...core.EnforcementStatus) ([]core.EnforcementRecord, error) {
 		all, err := s.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Statuses: statuses})
 		for _, r := range all[:min(len(all), maxListed)] {
 			if !listed[r.ID] {
 				recs = append(recs, r)
 			}
 		}
-		return len(all), err
+		return all, err
 	}
-	if waiting, err = add(core.EnforcementPending); err != nil {
-		return nil, 0, 0, err
+	pending, err := add(core.EnforcementPending)
+	if err != nil {
+		return nil, nil, 0, 0, err
 	}
-	if open, err = add(core.EnforcementActive, core.EnforcementApplying); err != nil {
-		return nil, 0, 0, err
+	inEffect, err := add(core.EnforcementActive, core.EnforcementApplying)
+	if err != nil {
+		return nil, nil, 0, 0, err
 	}
 	slices.SortStableFunc(recs, func(a, b core.EnforcementRecord) int {
 		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), strings.Compare(b.ID, a.ID))
 	})
-	return recs, waiting, open, nil
+	return recs, core.WaitingAttacks(pending), len(pending), len(inEffect), nil
+}
+
+// answerAttack handles POST /api/v1/enforcement/atk_…/approve and /deny. The answer holds when it returns; the servers get
+// their rules after that, and the page hears about it.
+func (s *Server) answerAttack(w http.ResponseWriter, r *http.Request, id, verb, actor string) {
+	if !core.IsEnforcementID(id) || verb != "approve" && verb != "deny" {
+		s.writeJSONError(w, http.StatusNotFound, "Unknown enforcement action")
+		return
+	}
+	if err := s.recordConsoleLedger("dashboard.enforcement."+verb, id, actor, nil); err != nil {
+		s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+		return
+	}
+	if err := s.cfg.Console.AnswerAttack(r.Context(), id, verb == "approve", actor); err != nil {
+		s.writeCodedError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.writeHomeAfterChange(w, r)
 }
 
 // changeOwner adds an address of the owner or removes one: POST /api/v1/enforcement/owners.

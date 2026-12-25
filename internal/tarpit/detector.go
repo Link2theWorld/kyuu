@@ -123,6 +123,8 @@ type DetectionAssessment struct {
 	MaybeOwner bool `json:"maybe_owner,omitempty"`
 	// ManyPeople reports that nothing else stands out than sign-ins that failed, among those of several people.
 	ManyPeople bool `json:"many_people,omitempty"`
+	// GuessedIn is how many sign-ins of the source failed before the current request, which got in after a row of them.
+	GuessedIn int `json:"guessed_in,omitempty"`
 }
 
 // What the signals about sign-ins score, see ManyPeople.
@@ -965,6 +967,7 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		Signals:        signalList,
 		MaybeOwner:     maybeOwner,
 		ManyPeople:     manyPeople,
+		GuessedIn:      field.guessedIn,
 	}
 }
 

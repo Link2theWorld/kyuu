@@ -475,6 +475,8 @@ type AutoDefenseServiceConfig struct {
 	BehaviorAccessLogs []string
 	Out                func(string)
 	OnWakeCompleted    func(anomaly.WakeRecord)
+	// Notify hears what auto-defense wants to do and has done.
+	Notify func(context.Context, core.EnforcementNotice)
 	// TellLive tells the owner about something that the logs show, see liveBoard. It returns errNobodyToTell without a
 	// notification channel.
 	TellLive func(context.Context, core.Finding) error
@@ -526,6 +528,13 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 		return nil, errors.New("app: nil config for AutoDefenseService")
 	}
 	cfg := opts.Config
+	if limit := strings.TrimSpace(cfg.Enforcement.Mode); limit != "" {
+		mode, err := containment.ParseEnforcementMode(limit)
+		if err != nil {
+			return nil, err
+		}
+		opts.Policy.Mode = string(containment.Stricter(containmentModeFromAutoDefense(opts.Policy.Mode), mode))
+	}
 	ledger := opts.Ledger
 	if ledger == nil {
 		var err error
@@ -548,7 +557,8 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 		hdOpts.DefaultTTL = opts.Policy.DefaultTTL
 		hdOpts.MaxTTL = opts.Policy.MaxTTL
 		hdOpts.Actor = cloudflare.AutoDefenseApproverID
-		hdOpts.NoNotify = true
+		hdOpts.Notify = opts.Notify
+		hdOpts.WAFApprovers = cfg.Cloudflare.WAF.AllowedApprovers
 		rt, err := NewHotDeployRuntime(opts.Global, cfg, hdOpts)
 		if err != nil {
 			return nil, err
@@ -677,6 +687,13 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 	}
 
 	return svc, nil
+}
+
+// acts returns whether auto-defense blocks, or asks to, and the mode for that.
+func (s *AutoDefenseService) acts() (string, bool) {
+	mode := s.policy.Mode
+	return mode, s.policy.Enabled && (s.policy.AllowWAFModify || s.policy.AllowFirewallHotDeploy) &&
+		(mode == core.AutoDefenseModeAuto || mode == core.AutoDefenseModeApproveOnly)
 }
 
 // reportUnread logs an anomaly source that a watcher cannot read.

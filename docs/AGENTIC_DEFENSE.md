@@ -161,13 +161,14 @@ Some lines need a person who knows the site. With `--access-log`, KYUU lists the
 |---|---|
 | Somebody downloads a file that holds passwords or keys, such as `/.env`, `/.git/config` or `/backup.sql`. Decoys of KYUU, files behind a password and sites that show a page for every name do not count | `live.secret_served` |
 | Somebody adds or changes keys, models, settings or tools of an AI gateway: LiteLLM, One API, New API, Open WebUI, Ollama or vLLM | `live.gateway_change` |
+| One client signs in after ten or more wrong passwords. `--ssh-log` shows that for the server too | `live.signed_in` |
 | One client registers five or more accounts within two hours | `live.sign_ups` |
 | The site turns down the password or key of one client 100 times in a row within ten minutes. It can be a guess, or a program of yours whose key ran out | `live.refused` |
 | Forty or more addresses of different providers come once each within an hour, only to register or claim something | `live.crowd_claims` |
 | The same to try a password or two | `live.crowd_sign_ins` |
 | A minute with at least 3,000 requests, and five times as many as any minute of the day before | `live.traffic_surge` |
 
-- KYUU sends at most one message in six hours about the same problem. It is over when the log shows nothing about it for 24 hours, or for 7 days if somebody downloaded a file with passwords.
+- KYUU sends at most one message in six hours about the same problem. It is over when the log shows nothing about it for 24 hours, or for 7 days if somebody downloaded a file with passwords or signed in.
 - Addresses in `auto_defense.ignore_cidrs` and `enforcement.allow_cidrs` cause no message. Whoever signed in over SSH with a key may change the gateway.
 - The first 15 minutes of a log only show how busy the site usually is.
 - `kyuu wake` prints them for a log that it reads.

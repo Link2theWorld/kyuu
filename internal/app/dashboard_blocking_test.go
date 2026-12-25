@@ -44,9 +44,14 @@ func noAnswer() (containment.EnforceReceipt, error) {
 // newBlockingConsole is the console of a kyuu serve with these servers.
 func newBlockingConsole(t *testing.T, host answers, enforcement core.EnforcementConfig) (*enforcementRuntime, *dashboardConsoleController, *dashboard.Server) {
 	t.Helper()
+	return newConsoleWith(t, slices.Sorted(maps.Keys(host)), enforcement, GlobalOptions{}, enforcementOptions{NoNotify: true, ReadOnly: true, Host: host})
+}
+
+func newConsoleWith(t *testing.T, servers []string, enforcement core.EnforcementConfig, g GlobalOptions, opts enforcementOptions) (*enforcementRuntime, *dashboardConsoleController, *dashboard.Server) {
+	t.Helper()
 	cfg := enforceTestConfig(t, t.TempDir())
 	cfg.Enforcement = enforcement
-	for _, id := range slices.Sorted(maps.Keys(host)) {
+	for _, id := range servers {
 		cfg.Targets = append(cfg.Targets, core.TargetConfig{ID: id, Type: core.TargetTypeSSH, Host: "192.0.2.10", SSHUser: "kyuu-ro"})
 	}
 	ledger, err := security.OpenLedger(cfg.Storage.LedgerPath)
@@ -58,12 +63,13 @@ func newBlockingConsole(t *testing.T, host answers, enforcement core.Enforcement
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	rt, err := newEnforcementRuntime(GlobalOptions{}, &cfg, enforcementOptions{Ledger: ledger, NoNotify: true, ReadOnly: true, Host: host})
+	opts.Ledger = ledger
+	rt, err := newEnforcementRuntime(g, &cfg, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = rt.Close() })
-	c := dashboardConsoleConfig{Config: &cfg, Store: st, Ledger: ledger, Enforcer: rt.enforcer, Interactive: true}
+	c := dashboardConsoleConfig{Global: g, Config: &cfg, Store: st, Ledger: ledger, Enforcer: rt.enforcer, Interactive: true}
 	if cfg.EnforcementEnabled() {
 		c.EnforceRT = rt
 	}

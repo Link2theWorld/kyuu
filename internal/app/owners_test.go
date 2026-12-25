@@ -140,7 +140,7 @@ func TestAddressInEitherListIsNotBlocked(t *testing.T) {
 				t.Fatalf("own decoy: %v %+v", err, rep.Outcomes)
 			}
 
-			defence, err := NewHotDeployRuntime(g, &cfg, HotDeployOptions{Mode: containment.ModeAuto, AllowFirewallHotDeploy: true, Host: host, NoNotify: true})
+			defence, err := NewHotDeployRuntime(g, &cfg, HotDeployOptions{Mode: containment.ModeAuto, AllowFirewallHotDeploy: true, Host: host})
 			if err != nil {
 				t.Fatal(err)
 			}

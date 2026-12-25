@@ -11,7 +11,7 @@ import (
 // attachEnforcementCallbacks binds the Slack Approve and Deny buttons of pending enforcement actions.
 // shared is the serve runtime; when nil, each decision opens its own runtime.
 func attachEnforcementCallbacks(rt *chatopsRuntime, g GlobalOptions, cfg *core.Config, vault *security.Vault, ledger *security.Ledger, shared *enforcementRuntime) {
-	if rt == nil || rt.slack == nil || cfg == nil || !cfg.EnforcementEnabled() {
+	if rt == nil || rt.slack == nil || cfg == nil {
 		return
 	}
 	decide := func(ctx context.Context, req chatops.EnforcementDecisionRequest, approve bool) (chatops.EnforcementDecisionResult, error) {
@@ -24,6 +24,13 @@ func attachEnforcementCallbacks(rt *chatopsRuntime, g GlobalOptions, cfg *core.C
 			defer er.Close()
 		}
 		actor := "slack:" + core.SanitizeUntrustedText(req.ApproverID, 80)
+		if core.IsAttackID(req.ActionID) {
+			a, finish, err := er.enforcer.AnswerAttack(ctx, req.ActionID, approve, actor, "slack")
+			if err != nil {
+				return chatops.EnforcementDecisionResult{}, err
+			}
+			return chatops.EnforcementDecisionResult{ActionID: a.ID, Status: attackResult(a, finish(ctx)), ExpiresAt: &a.Until}, nil
+		}
 		var rec core.EnforcementRecord
 		var err error
 		if approve {

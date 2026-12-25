@@ -1,5 +1,5 @@
 // Chat page: conversations, the agent team and approvals. The server runs the agents; this file draws them.
-import { because, ending, lines, unsettled } from './blocking.js';
+import { because, ending, lines, requests, unsettled } from './blocking.js';
 import { html, put } from './html.js';
 
 export const ROLES = ['surface', 'identity', 'deception', 'forensics', 'response'];
@@ -72,7 +72,8 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
   // Actions that wait outside every chat. The Protection page lists them.
   c.waitingElsewhere = () => {
     const inChats = new Set(list.flatMap((v) => v.actions || []));
-    return d.actions.filter((a) => a.status === 'pending' && !inChats.has(a.id)).length;
+    const { attacks, alone } = requests(d);
+    return attacks.length + alone.filter((a) => !inChats.has(a.id)).length;
   };
   // Hands an alert, an intrusion or the whole list to the team. An unfinished chat on the same topic is reopened.
   c.hand = async (what) => {

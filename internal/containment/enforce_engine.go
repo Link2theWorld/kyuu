@@ -978,6 +978,8 @@ type EnforcementStatusReport struct {
 	// Auto counts what KYUU did without a person in the last 30 days, and AutoWrong how much of it was wrong.
 	Auto      int `json:"auto_30d"`
 	AutoWrong int `json:"auto_wrong_30d"`
+	// Answers are what a person said about whole attacks, as long as that holds.
+	Answers []core.AttackAnswer `json:"answers,omitempty"`
 }
 
 // Status reports modes, channels and record counts.
@@ -998,6 +1000,9 @@ func (e *Enforcer) Status(ctx context.Context) (EnforcementStatusReport, error) 
 		rep.HostChannel, rep.ChannelTargets = e.cfg.Host.Name(), e.hostServers(nil)
 	}
 	if rep.Checks, err = e.Checks(ctx); err != nil {
+		return rep, err
+	}
+	if rep.Answers, err = e.Answers(ctx); err != nil {
 		return rep, err
 	}
 	recs, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{})

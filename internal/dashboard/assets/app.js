@@ -1,7 +1,7 @@
 import { REASONS, makeT } from './i18n.js';
 import { report, reports, waitingReports } from './abuse.js';
 import { alertCopy } from './alerts.js';
-import { ask, askOwner, askUndo, automatic, comparison, owners } from './blocking.js';
+import { allowed, ask, askOwner, askUndo, attack, automatic, comparison, owners, requests } from './blocking.js';
 import { createChat } from './chat.js';
 import { html, put } from './html.js';
 import { icon, mark } from './icons.js';
@@ -327,14 +327,16 @@ const VIEWS = {
   protection() {
     const n = d.laws.filter((s) => s !== null).length;
     const seg = ({ mode, key, off }) => html`<button class="seg" data-mode="${mode}" aria-pressed="${d.blocking.mode === mode}"${off ? ' disabled' : ''}>${t(key)}</button>`;
-    const pending = d.actions.filter((a) => a.status === 'pending');
+    const asked = requests(d);
     const active = d.actions.filter((a) => a.status === 'active' || a.status === 'applying');
-    const list = (ic, k, rows, n, more) => html`<section class="card c6">${head(ic, t(k), '', html`<b class="go-end num">${n}</b>`)}${n ? html`<div class="acts">${rows.map(chat.action)}</div>` : html`<p class="muted">${t('none')}</p>`}${n > rows.length ? html`<p class="muted hint">${t('more', { n: n - rows.length })}</p>` : ''}${more}</section>`;
+    const list = (ic, k, rows, n, first, more) => html`<section class="card c6">${head(ic, t(k), '', html`<b class="go-end num">${n}</b>`)}${n || first.length ? html`<div class="acts">${first}${rows.map(chat.action)}</div>` : html`<p class="muted">${t('none')}</p>`}${more}</section>`;
+    const others = (n) => (n > 0 ? html`<p class="muted hint">${t('more', { n })}</p>` : '');
+    const attacks = asked.attacks.map((k) => attack(t, d, k, { open: ui.open === k.id, card: chat.action, reason }));
     return html`<div class="grid"><section class="card c4"><div class="score">${gauge()}<b>${t('score')}</b><span class="muted">${t('checked', { n })}</span></div></section>
       <section class="card c8">${head('protection', t('sixAreas'))}${meters()}</section>
       ${gapLine(true)}
       <section class="card c12">${head('block', t('blocking'), '', d.interactive ? '' : html`<span class="pill go-end">${t('readOnly')}</span>`)}<div class="segs">${modes().map(seg)}</div>${modeHint()}${comparison(t, d.blocking, when)}</section>
-      ${list('list', 'waiting', pending, d.blocking.waiting)}${list('block', 'blocked', active, d.blocking.active, automatic(t, d, chat.action))}${owners(t, d, head, when)}${reports(t, d, head, when)}</div>`;
+      ${list('list', 'waiting', asked.alone, asked.count, attacks, others(asked.count - attacks.length - asked.alone.length))}${list('block', 'blocked', active, d.blocking.active, allowed(t, d, when), html`${others(d.blocking.active - active.length)}${automatic(t, d, chat.action)}`)}${owners(t, d, head, when)}${reports(t, d, head, when)}</div>`;
   },
   chat: () => (d.interactive ? chat.view(menu, modeMenu(), engineMenu()) : html`<section class="card"><div class="start"><i class="face">${mark(48, 'beat')}</i><h3>${t('chatOff')}</h3>${command(t, 'serve', d.commands.serve)}</div></section>`),
 };

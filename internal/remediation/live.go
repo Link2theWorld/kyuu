@@ -27,6 +27,13 @@ func ForNotice(rule string, evidence map[string]any) core.RemediationPlan {
 			steps = append(steps, note("live_who_changed"))
 		}
 		steps = append(steps, note("live_undo_change"))
+	case core.RuleLiveSignedIn:
+		steps = append(steps, note("live_was_it_you"))
+		if account, _ := evidence["signed_in_as"].(string); account != "" {
+			steps = append(steps, note("live_end_sessions", "account", account), note("live_left_behind"))
+		} else {
+			steps = append(steps, note("live_sign_out"))
+		}
 	case core.RuleLiveSignUps:
 		steps = append(steps, note("live_shared_address"), note("live_stop_sign_ups"))
 	case core.RuleLiveRefused:
