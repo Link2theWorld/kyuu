@@ -239,8 +239,13 @@ echo "docker $*" >>`+dir+`/calls
 case " $* " in
 	*" config "*) `+compose+` "$@" ;;
 	*" exec "*) if [ -e `+dir+`/refuse ]; then exit 1; fi ;;
+	*" ps "*) echo a1 ;;
+	*" inspect "*) # it ends as soon as it has lost full rights
+		if [ -e `+dir+`/fragile ] && grep -q "^# kyuu-\|# kyuu-.*: privileged" `+dir+`/*.yml; then echo "a1 1 1"; else echo "a1 0 0"; fi ;;
+	*" logs "*) echo "Operation not permitted" ;;
 esac
 `)
+	p.write("bin/sleep", "#!/bin/sh\n")
 	p.write("bin/sed", `#!/bin/sh
 if [ "$(uname)" = Darwin ] && [ "$1 $2" = "-i --follow-symlinks" ]; then shift 2; set -- -i "" "$@"; fi
 exec /usr/bin/sed "$@"
@@ -341,14 +346,13 @@ func (p *project) plan(f core.Finding, b box, more ...core.Fact) core.Remediatio
 	return plan
 }
 
-// change runs what a command does to the files. The rest of it starts containers.
+// change runs a command, with the docker of these tests and without sudo.
 func (p *project) change(command string) (string, error) {
 	p.Helper()
-	files, _, ok := strings.Cut(command, " &&\n  sudo docker compose -p shop -f ")
-	if !ok || !strings.HasSuffix(command, " up -d --no-deps app") {
+	if !strings.HasPrefix(command, "sudo ") || strings.Count(command, " &&\n  sudo ") < 1 {
 		p.Fatalf("not a change of a Compose file:\n%s", command)
 	}
-	return p.sh(strings.ReplaceAll(strings.TrimPrefix(files, "sudo "), " &&\n  sudo ", " &&\n  "))
+	return p.sh(strings.ReplaceAll(strings.TrimPrefix(command, "sudo "), " &&\n  sudo ", " &&\n  "))
 }
 
 func (p *project) mustChange(command string) {
@@ -685,6 +689,23 @@ func TestComposeChangesThatFail(t *testing.T) {
 				t.Errorf("%v stays", left)
 			}
 		})
+	}
+}
+
+// A program that needs more rights than the audit saw gets them back at once.
+func TestRightsThatAProgramNeeds(t *testing.T) {
+	p := newProject(t, "compose.yml", "services:\n  app:\n    image: example.com/app:1\n    privileged: true\n")
+	plan, text := p.plan(rightsFinding("app-1"), box{privileged: true}), p.text()
+	p.write("fragile", "")
+	out, err := p.change(plan.Commands[0])
+	if err == nil || !strings.HasSuffix(out, "Operation not permitted\nThe new settings do not work for: app. The old ones are back.\n") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if p.text() != text {
+		t.Errorf("the file is now\n%s", p.text())
+	}
+	if up := strings.Count(p.read("calls"), " up -d --no-deps app\n"); up != 2 {
+		t.Errorf("the container was created %d times, want 2", up)
 	}
 }
 

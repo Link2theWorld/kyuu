@@ -156,7 +156,7 @@ func renderContainerLeastPrivilege(h *Host, f core.Finding, _ map[string]string)
 	var plan core.RemediationPlan
 	var changed, kept, devices []string
 	var notes []core.PlanNote
-	compose := &composeRun{host: h, mark: "kyuu-rights"}
+	compose := &composeRun{host: h, mark: "kyuu-rights", check: true}
 	services := map[string]bool{}
 	for _, c := range h.Containers {
 		service := c.ComposeProject + "/" + c.ComposeService

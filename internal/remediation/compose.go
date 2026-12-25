@@ -233,6 +233,7 @@ type composeRun struct {
 	host  *Host
 	mark  string // start of the marks on the lines that it writes and takes out
 	guard string // name of the automatic undo, for changes that can cut off who makes them
+	check bool   // the containers may not run with the new settings, and get the old ones back then
 
 	last     string   // command for what comes after the change in the files, with the mark as $1
 	vars     []string // that last sets for Compose: "NAME=value", with a value for the check of the files
@@ -242,6 +243,7 @@ type composeRun struct {
 
 // composeProject is a project with services that change.
 type composeProject struct {
+	name                string
 	compose             string // the command line of Compose for it
 	files               []string
 	services            []string
@@ -297,7 +299,7 @@ func (r *composeRun) make(c HostContainer, what containerChange) []core.PlanNote
 	compose := r.host.compose(c)
 	i := slices.IndexFunc(r.projects, func(p *composeProject) bool { return p.compose == compose })
 	if i < 0 {
-		i, r.projects = len(r.projects), append(r.projects, &composeProject{compose: compose, files: c.ComposeFiles})
+		i, r.projects = len(r.projects), append(r.projects, &composeProject{name: c.ComposeProject, compose: compose, files: c.ComposeFiles})
 	}
 	p := r.projects[i]
 	for _, name := range services {
@@ -310,8 +312,12 @@ func (r *composeRun) make(c HostContainer, what containerChange) []core.PlanNote
 	return nil
 }
 
-//go:embed scripts/change-compose.sh
-var changeCompose string
+var (
+	//go:embed scripts/change-compose.sh
+	changeCompose string
+	//go:embed scripts/start-again.sh
+	startAgain string
+)
 
 // apply puts the changes into the plan.
 func (r *composeRun) apply(plan *core.RemediationPlan) {
@@ -324,23 +330,22 @@ func (r *composeRun) apply(plan *core.RemediationPlan) {
 		if len(r.vars) > 0 {
 			vars = "env " + strings.Join(r.vars, " ") + " "
 		}
-		up := fmt.Sprintf("%s up -d --no-deps %s", p.compose, strings.Join(p.services, " "))
-		start := step{run: up}
-		if r.guard != "" {
-			// Whoever is logged in through a container that starts again may lose the terminal, and a command in it ends
-			// with it.
-			start = run("systemd-run --quiet --collect --wait --pipe %s", up)
+		files := slices.DeleteFunc(slices.Clone(p.files), func(file string) bool {
+			return !slices.ContainsFunc(p.changes, func(c string) bool { return strings.HasPrefix(c, file+"|") })
+		})
+		up := run("%s up -d --no-deps %s", p.compose, strings.Join(p.services, " "))
+		start := up
+		if r.check {
+			start.run = script(startAgain, mark, p.name, strings.Join(p.services, " "), strings.Join(files, "\n")).run + " " + p.compose
 		}
-		change = append(change, step{run: edit.run + " " + vars + p.compose}, start)
+		starts, backUp = append(starts, up), append(backUp, r.apart(up))
+		change = append(change, step{run: edit.run + " " + vars + p.compose}, r.apart(start))
 		if r.undo != nil {
 			back = append(back, r.undo(mark)...)
 		}
-		for _, file := range p.files {
-			if slices.ContainsFunc(p.changes, func(c string) bool { return strings.HasPrefix(c, file+"|") }) {
-				back = append(back, run("sed -i --follow-symlinks 's/# %[1]s: //;/# %[1]s/d' %[2]s", mark, shellWord(file)))
-			}
+		for _, file := range files {
+			back = append(back, run("sed -i --follow-symlinks 's/# %[1]s: //;/# %[1]s/d' %[2]s", mark, shellWord(file)))
 		}
-		starts, backUp = append(starts, step{run: up}), append(backUp, start)
 	}
 	if r.guard == "" {
 		r.host.apply(plan, change, append(back, starts...))
@@ -349,6 +354,15 @@ func (r *composeRun) apply(plan *core.RemediationPlan) {
 	// The undo service has no terminal, but may come before Docker after a restart.
 	r.host.applyGuarded(plan, r.guard, change, slices.Concat([]step{run("systemctl start docker")}, back, starts))
 	plan.Undo = []string{r.host.command(append(back, backUp...))}
+}
+
+// apart runs a step outside of the terminal when that may break off: whoever is logged in through a container that starts
+// again loses the terminal, and a command in it ends with it.
+func (r *composeRun) apart(s step) step {
+	if r.guard != "" {
+		s.run = "systemd-run --quiet --collect --wait --pipe " + s.run
+	}
+	return s
 }
 
 // compose is the command line of Compose for the project of a container. With other options, Compose starts a second

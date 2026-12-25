@@ -125,7 +125,7 @@ func TestContainerRightsOfATunnel(t *testing.T) {
 		"ExecStart=-/usr/bin/env sed -i --follow-symlinks '\\''s/# kyuu-rights: //;/# kyuu-rights/d'\\'' /opt/shop/compose.yml\n",
 		"ExecStart=-/usr/bin/env docker compose -p shop -f /opt/shop/compose.yml up -d --no-deps app ui\n",
 		"systemd-run", "/opt/shop/compose.yml|app|||0|keep|cap_add: [NET_ADMIN]|devices: [/dev/net/tun]' ", "docker compose -p shop -f /opt/shop/compose.yml &&\n",
-		"sudo systemd-run --quiet --collect --wait --pipe docker compose -p shop -f /opt/shop/compose.yml up -d --no-deps app ui",
+		"sudo systemd-run --quiet --collect --wait --pipe sh -c", "'shop' 'app ui' '/opt/shop/compose.yml' docker compose -p shop -f /opt/shop/compose.yml",
 	})
 	inOrder(t, plan.Undo[0], []string{"sudo sed ", "sudo systemd-run --quiet --collect --wait --pipe docker compose -p shop -f /opt/shop/compose.yml up -d --no-deps app ui"})
 	if noteCodes(plan) != "starts_again,cuts_logins,keeps_rights" {
@@ -161,7 +161,8 @@ func TestContainerRightsOfTheWholeProject(t *testing.T) {
 	}
 	const compose = "docker compose -p shop --project-directory /opt/shop --env-file /opt/shop/prod.env -f /srv/a/compose.yml -f '/srv/a/more files.yml'"
 	inOrder(t, plan.Commands[0], []string{
-		"'/srv/a/more files.yml|app|privileged||1|cut\n/srv/a/more files.yml|app|||0|keep|cap_add: [NET_ADMIN]' ", " " + compose + " &&\n", "sudo " + compose + " up -d --no-deps app",
+		"'/srv/a/more files.yml|app|privileged||1|cut\n/srv/a/more files.yml|app|||0|keep|cap_add: [NET_ADMIN]' ", " " + compose + " &&\n",
+		"sudo sh -c", "'shop' 'app' '/srv/a/more files.yml' " + compose,
 	})
 	if want := "sudo sed -i --follow-symlinks 's/# kyuu-rights: //;/# kyuu-rights/d' '/srv/a/more files.yml' &&\n  sudo " + compose + " up -d --no-deps app"; plan.Undo[0] != want {
 		t.Errorf("undo\n%s\nwant\n%s", plan.Undo[0], want)
@@ -186,9 +187,9 @@ func TestContainerRightsWithNamesThatAreCommands(t *testing.T) {
 func TestContainerRightsWithoutTheComposePlugin(t *testing.T) {
 	fact := containerFact(map[string]string{"/opt/shop/compose.yml": "services:\n  app:\n    privileged: true\n"}, map[string]any{"privileged": true})
 	for _, tc := range []struct{ tool, path, want string }{
-		{"compose", "/usr/local/bin/docker-compose", "sudo docker compose -p"},
-		{"docker-compose", "", "sudo docker-compose -p"},
-		{"docker-compose", "/usr/local/bin/docker-compose", "sudo /usr/local/bin/docker-compose -p"},
+		{"compose", "/usr/local/bin/docker-compose", "' docker compose -p"},
+		{"docker-compose", "", "' docker-compose -p"},
+		{"docker-compose", "/usr/local/bin/docker-compose", "' /usr/local/bin/docker-compose -p"},
 		{"nft", "", ""},
 	} {
 		services := hostFact("host.services", "web", map[string]any{"init": "systemd", "tools": []string{tc.tool, "sudo"}, "paths": []string{tc.path}})
