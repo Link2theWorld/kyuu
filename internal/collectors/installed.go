@@ -304,12 +304,29 @@ func DescribeInstallations(root string, deps []DependencyEntry, users []PasswdEn
 			}
 		}
 		d.ToolPath = toolPath(root, home, strings.TrimSuffix(d.Tool, "-berry"))
-		runs := regexp.MustCompile(`(?m)(^|[^\w./])` + regexp.QuoteMeta(dir) + `(/|\s|"|$)`)
 		d.Services = []string{}
 		for _, f := range files {
-			if name := filepath.Base(f); runs.MatchString(units[name]) {
+			if name := filepath.Base(f); namesDir(units[name], dir) {
 				d.Services = append(d.Services, name)
 			}
+		}
+	}
+}
+
+var rePathCharacter = regexp.MustCompile(`[\w./]`)
+
+// namesDir reports whether text names the directory or something in it. The name can hold bytes that are no UTF-8, so
+// it cannot be part of a regular expression.
+func namesDir(text, dir string) bool {
+	for from := 0; ; from++ {
+		at := strings.Index(text[from:], dir)
+		if at < 0 {
+			return false
+		}
+		from += at
+		after := text[from+len(dir):]
+		if (from == 0 || !rePathCharacter.MatchString(text[from-1:from])) && (after == "" || strings.ContainsAny(after[:1], "/\" \t\n")) {
+			return true
 		}
 	}
 }

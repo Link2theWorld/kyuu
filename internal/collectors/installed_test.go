@@ -228,6 +228,7 @@ func TestDependencyScanLeavesOut(t *testing.T) {
 
 // The commands run as the owner of the directory, with a program that this account can start.
 func TestDescribeInstallations(t *testing.T) {
+	const shop = "/srv/\xc9\xcc\xb5\xea" // a name in another encoding than UTF-8
 	root := t.TempDir()
 	for file, content := range map[string]string{
 		"srv/web/package.json": "{}",
@@ -241,6 +242,7 @@ func TestDescribeInstallations(t *testing.T) {
 		"etc/systemd/system/worker.service":            "[Service]\nExecStart=/usr/bin/node /srv/web/worker.js --port 1\n",
 		"etc/systemd/system/webhook.service":           "[Service]\nWorkingDirectory=/srv/webhook\n# not /srv/web\n",
 		"etc/systemd/system/mirror.service":            "[Service]\nExecStart=/mirror/srv/web/run\n",
+		"etc/systemd/system/shop.service":              "[Service]\nExecStart=\"" + shop + "/run\"\n",
 	} {
 		full := filepath.Join(root, file)
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -252,6 +254,7 @@ func TestDescribeInstallations(t *testing.T) {
 	}
 	deps := []collectors.DependencyEntry{
 		{ManifestPath: "/srv/web/package.json", Tool: "npm"}, {ManifestPath: "/srv/web/go.mod", Tool: "go"}, {ManifestPath: "/srv/api/package.json", Tool: "yarn-berry"},
+		{ManifestPath: shop + "/requirements.txt", Tool: "pip", Venv: "/srv/api"}, {ManifestPath: "/requirements.txt", Tool: "pip", Venv: "/srv/api"},
 	}
 	collectors.DescribeInstallations(root, deps, []collectors.PasswdEntry{{Username: "root"}, {Username: "ops", UID: os.Getuid(), Home: "/home/ops"}})
 	if !deps[0].OwnHome {
@@ -260,6 +263,8 @@ func TestDescribeInstallations(t *testing.T) {
 	for i, want := range []struct{ tool, services string }{
 		{"/home/ops/.nvm/versions/node/v20.19.0/bin/npm", "web.service worker.service"},
 		{"/usr/local/go/bin/go", "web.service worker.service"},
+		{"", ""},
+		{"", "shop.service"},
 		{"", ""},
 	} {
 		d := deps[i]
