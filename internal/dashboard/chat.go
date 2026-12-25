@@ -85,6 +85,7 @@ type ChatSummary struct {
 	Title     string   `json:"title"`
 	Topic     string   `json:"topic,omitempty"`
 	Running   bool     `json:"running"`
+	Failed    bool     `json:"failed,omitempty"` // the last run ended before its answer
 	Actions   []string `json:"actions,omitempty"`
 	UpdatedAt string   `json:"updated_at"`
 }

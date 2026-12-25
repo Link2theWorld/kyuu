@@ -1,6 +1,7 @@
 // Chat page: conversations, the agent team and approvals. The server runs the agents; this file draws them.
 import { addresses, because, ending, lines, requests, unsettled } from './blocking.js';
 import { html, put } from './html.js';
+import { COPY_KEYS } from './i18n.js';
 
 export const ROLES = ['surface', 'identity', 'deception', 'forensics', 'response'];
 const NAME = { lead: 'aLead', surface: 'aSurface', identity: 'aIdentity', deception: 'aDeception', forensics: 'aForensics', response: 'aResponse' };
@@ -33,7 +34,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     return { id: '', title: '', running: false, agents: {}, messages: [] };
   }
   const actionById = (id) => d.actions.find((a) => a.id === id);
-  const line = (x) => x.raw ?? t(x.k, x.vars);
+  const line = (x) => x.raw ?? t(x.k, COPY_KEYS.includes(`w:${x.vars?.code}`) ? { ...x.vars, why: t(`w:${x.vars.code}`) } : x.vars);
 
   c.bind = (nextT, nextD) => { t = nextT; d = nextD; };
 
@@ -132,8 +133,8 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
   /* ---------- Views ---------- */
   const pill = (s) => html`<span class="pill ${STATUS[s][1]}">${t(STATUS[s][0])}</span>`;
   const asking = (v) => (v.actions || []).some((id) => actionById(id)?.status === 'pending');
-  const stateOf = (v) => (v.running ? 'work' : asking(v) ? 'ask' : 'done');
-  const dot = { work: 'work', ask: 'soon', done: 'good' };
+  const stateOf = (v) => (v.running ? 'work' : asking(v) ? 'ask' : v.failed ? 'fail' : 'done');
+  const dot = { work: 'work', ask: 'soon', fail: 'soon', done: 'good' };
   const fix = (id) => {
     const a = alertById(id);
     return a ? plan(a, a.host) : '';

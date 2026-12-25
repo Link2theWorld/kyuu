@@ -506,7 +506,7 @@ func (c *dashboardChat) Send(_ context.Context, req dashboard.ChatRequest, actor
 	if ch == nil {
 		ch = &dashboard.Chat{ChatSummary: dashboard.ChatSummary{ID: "c" + hex.EncodeToString(suffix[:]), Title: chatTitle(text), Topic: req.Topic}}
 	}
-	ch.Running = true
+	ch.Running, ch.Failed = true, false
 	ch.Agents = make(map[string]dashboard.ChatAgent)
 	c.promoteLocked(ch)
 	c.addLocked(ch, dashboard.ChatMessage{Kind: dashboard.ChatKindMe, Text: &dashboard.ChatText{Raw: text}})
@@ -576,6 +576,7 @@ func (c *dashboardChat) endLocked(ch *dashboard.Chat, why *dashboard.ChatText) {
 		}
 	}
 	if why != nil {
+		ch.Failed = true
 		c.addLocked(ch, dashboard.ChatMessage{Kind: dashboard.ChatKindLead, Text: why})
 	}
 	c.touchLocked(ch.ID)
@@ -594,7 +595,7 @@ func (c *dashboardChat) finish(run *chatRun, ctx context.Context, err error) {
 		case c.cfg.ParentCtx.Err() != nil || errors.Is(context.Cause(ctx), context.Canceled):
 			why = &dashboard.ChatText{Key: "lCut"}
 		default:
-			why = &dashboard.ChatText{Key: "lError", Vars: map[string]string{"why": core.SanitizeUntrustedText(err.Error(), 240)}}
+			why = copyText("lError", "why", core.SanitizeUntrustedText(strings.ReplaceAll(err.Error(), "`", "'"), 240), "code", dashboard.FailureCode(err))
 		}
 		c.endLocked(ch, why)
 	}

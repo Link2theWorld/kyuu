@@ -27,7 +27,7 @@ const T = {
     '누군가 {host}에 심어 둔 가짜 비밀번호를 사용했습니다',
     '{host} に置いた偽パスワードが使われました',
   ],
-  heroRisk: ['{n} 个问题要尽快处理', '{n} problems need attention', '빨리 처리할 문제 {n}개', '早めに対応する問題が {n} 件'],
+  heroRisk: ['{n} 个问题要先处理', '{n} problems need attention', '먼저 처리할 문제 {n}개', '先に対応する問題が {n} 件'],
   heroRiskSub: ['没有发现入侵', 'No intrusion found', '침입은 발견되지 않았습니다', '侵入は見つかっていません'],
   heroSafe: ['一切正常', 'All clear', '모두 정상', 'すべて正常'],
   heroSafeSub: [

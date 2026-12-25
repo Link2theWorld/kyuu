@@ -83,6 +83,14 @@ var missReasons = []struct {
 	{"unreachable", regexp.MustCompile(`(?i)connection refused|connection reset|timeout|timed out|deadline exceeded|no route to host|network is unreachable|no such host|host is down|no answer from|no address for|handshake failed: EOF`)},
 }
 
+// FailureCode says why something failed, for the copy under "w:". It returns "" for a reason that has none.
+func FailureCode(err error) string {
+	if code := missReason(err.Error()); code != "other" {
+		return code
+	}
+	return ""
+}
+
 func missReason(text string) string {
 	for _, r := range missReasons {
 		if r.text.MatchString(text) {
