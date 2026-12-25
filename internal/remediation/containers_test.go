@@ -461,7 +461,7 @@ func TestMCPInspector(t *testing.T) {
 		"one port on both kinds of addresses": {
 			service: image + "    ports: [\"0.0.0.0:80:6274\", \"[::]:80:6274\"]\n" + login, ports: []int{80},
 			edits: entry(`ports: \["0\.0\.0\.0:80:6274", "\[::\]:80:6274"\]`, `ports: [127.0.0.1:80:6274]`) + omit,
-			notes: "starts_programs,host_only,starts_again", command: "ssh -L 80:127.0.0.1:80 <user>@<server>",
+			notes: "starts_programs,host_only,starts_again", command: "ssh -L 8080:127.0.0.1:80 <user>@<server>",
 		},
 		"port of this host only": {
 			service: image + "    ports:\n      - 127.0.0.1:6274:6274\n" + login, ports: []int{6274}, edits: omit,

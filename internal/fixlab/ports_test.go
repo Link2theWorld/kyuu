@@ -4,7 +4,9 @@ package fixlab
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,9 +34,9 @@ var (
 	origin    = service{port: 8443, rule: "network.nonstandard_origin_api_exposed", ask: web("http", 8443, "/", "nginx")}
 )
 
-// web is a script that succeeds when a page holds text.
+// web is a script that succeeds when a page holds text. $PORT stands for the port where it has another number.
 func web(scheme string, port int, path, text string) string {
-	return fmt.Sprintf(`case "$HOST" in *:*) HOST="[$HOST]";; esac; curl -sk --max-time 5 "%s://$HOST:%d%s" | grep -q '%s'`, scheme, port, path, text)
+	return fmt.Sprintf(`case "$HOST" in *:*) HOST="[$HOST]";; esac; curl -sk --max-time 5 "%s://$HOST:${PORT:-%d}%s" | grep -q '%s'`, scheme, port, path, text)
 }
 
 // asks returns the scripts that ask the service at an address.
@@ -309,15 +311,27 @@ func overSSH(h *host, plan core.RemediationPlan, svc service) {
 	if i < 0 {
 		h.t.Fatalf("the plan does not say how to go on using the port: %+v", notes)
 	}
-	defer lock(fmt.Sprintf("%s-port-%d", h.lab.id, svc.port))() // of the laptop, which all hosts share
 	command, ok := strings.CutPrefix(notes[i].Args["command"], "ssh ")
 	if !ok || !strings.Contains(command, "<user>@") {
 		h.t.Fatalf("not a command: %+v", notes[i])
 	}
+	m := regexp.MustCompile(fmt.Sprintf(`-L (\d+):[^ ]+:%d `, svc.port)).FindStringSubmatch(command)
+	if m == nil {
+		h.t.Fatalf("the command does not bring port %d: %s", svc.port, command)
+	}
+	if n, _ := strconv.Atoi(m[1]); n < 1024 { // the laptop runs scripts as root, who can use every port
+		h.t.Fatalf("only an administrator can use port %d: %s", n, command)
+	}
+	if !slices.ContainsFunc(notes, func(n core.PlanNote) bool {
+		return slices.Contains(strings.Split(n.Args["address"], ", "), "127.0.0.1:"+m[1])
+	}) {
+		h.t.Fatalf("the plan does not name the address 127.0.0.1:%s: %+v", m[1], notes)
+	}
+	defer lock(fmt.Sprintf("%s-port-%s", h.lab.id, m[1]))() // of the laptop, which all hosts share
 	options := strings.Join(slices.DeleteFunc(h.sshArgs(""), func(a string) bool { return a == h.user+"@" }), " ")
 	h.laptop(fmt.Sprintf(`
 		ssh %s -o ExitOnForwardFailure=yes -N %s & trap "kill $!" EXIT
-		HOST=127.0.0.1
+		HOST=127.0.0.1 PORT=%s
 		for i in 1 2 3 4 5 6 7 8 9 10; do if ( %s ) 2>/dev/null; then exit 0; fi; sleep 0.5; done; exit 1`,
-		options, strings.Replace(command, "<user>", h.user, 1), svc.ask))
+		options, strings.Replace(command, "<user>", h.user, 1), m[1], svc.ask))
 }

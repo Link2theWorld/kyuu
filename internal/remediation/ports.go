@@ -47,7 +47,8 @@ func renderClosePort(h *Host, f core.Finding, params map[string]string) core.Rem
 	if len(ports) == 0 {
 		return core.RemediationPlan{}
 	}
-	var numbers, forward []string
+	var numbers []string
+	var tcp []int
 	for _, p := range ports {
 		at := strconv.Itoa(p.port)
 		if p.proto == "tcp" && slices.Contains(h.sshPorts(), p.port) {
@@ -57,7 +58,7 @@ func renderClosePort(h *Host, f core.Finding, params map[string]string) core.Rem
 			numbers = append(numbers, at)
 		}
 		if p.proto == "tcp" {
-			forward = append(forward, h.forward(p.port))
+			tcp = append(tcp, p.port)
 		}
 	}
 	at := strings.Join(numbers, ", ")
@@ -87,13 +88,14 @@ func renderClosePort(h *Host, f core.Finding, params map[string]string) core.Rem
 	if cut := h.cutOff(ports, keep); len(cut) > 0 {
 		plan.Before = append(plan.Before, note("clients_cut_off", "clients", strings.Join(cut, ", "), "port", at))
 	}
+	options, here := forward(tcp, h.answersAt)
 	if svc.Shell {
-		plan.Before = append(plan.Before, note("only_over_ssh", "command", h.sshCommand(forward...)), note("local_address"))
+		plan.Before = append(plan.Before, note("only_over_ssh", "command", h.sshCommand(options...)), note("local_address", "address", here))
 		h.applyGuarded(&plan, "close-"+numbers[0], c.change, c.undo)
 		return plan
 	}
-	if len(forward) > 0 {
-		plan.After = append(plan.After, note("over_ssh", "port", at, "command", h.sshCommand(forward...)))
+	if len(tcp) > 0 {
+		plan.After = append(plan.After, note("over_ssh", "port", at, "address", here, "command", h.sshCommand(options...)))
 	}
 	h.apply(&plan, c.change, c.undo)
 	return plan
@@ -189,18 +191,37 @@ func (h *Host) isInside(a netip.Addr) bool {
 		})
 }
 
-// forward is the option of ssh that brings a port of the host to the computer it is typed on.
-func (h *Host) forward(port int) string {
-	to := "127.0.0.1"
+// answersAt returns the address at which the host itself reaches a port.
+func (h *Host) answersAt(port int) string {
+	at := "127.0.0.1"
 	for _, s := range h.Listening("tcp", port) {
 		if bind, err := netip.ParseAddr(strings.Trim(s.Bind, "[]")); err == nil && !bind.IsUnspecified() {
-			to = bind.String()
+			at = bind.String()
 			if bind.Is6() {
-				to = "[" + to + "]"
+				at = "[" + at + "]"
 			}
 		}
 	}
-	return fmt.Sprintf("-L %d:%s:%d", port, to, port)
+	return at
+}
+
+// forward returns the options of ssh that bring ports of the host to the computer they are typed on, and the addresses
+// they have there. Only an administrator can use the ports below 1024 of his own computer, so these get others.
+func forward(ports []int, answersAt func(port int) string) (options []string, addresses string) {
+	taken := slices.Clone(ports)
+	var at []string
+	for _, p := range ports {
+		here := p
+		if p < 1024 {
+			for here += 8000; slices.Contains(taken, here); {
+				here += 10000
+			}
+			taken = append(taken, here)
+		}
+		options = append(options, fmt.Sprintf("-L %d:%s:%d", here, answersAt(p), p))
+		at = append(at, fmt.Sprintf("127.0.0.1:%d", here))
+	}
+	return options, strings.Join(at, ", ")
 }
 
 // cutOff returns the addresses that use the ports now and that keep does not name.

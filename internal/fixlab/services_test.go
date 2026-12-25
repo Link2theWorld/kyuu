@@ -9,6 +9,7 @@ var (
 	btPanel    = service{port: 8888, rule: "zt02.public_management_panel", ask: web("http", 8888, "/", "BT-Panel"), panel: true}
 	phpMyAdmin = service{port: 8080, rule: "zt02.public_management_panel", ask: web("http", 8080, "/", "phpMyAdmin on db")}
 	dockerAPI  = service{port: 2375, rule: "zt02.public_management_panel", ask: web("http", 2375, "/version", "ApiVersion")}
+	proxyPage  = service{port: 81, rule: "zt02.public_management_panel", ask: web("http", 81, "/", "Nginx Proxy Manager")}
 	minio      = service{port: 9001, rule: "zt02.public_management_panel", ask: web("http", 9001, "/", "MinIO Console")}
 	memcached  = service{port: 11211, rule: "zt02.public_database",
 		ask: `timeout 5 bash -c 'exec 3<> "/dev/tcp/$0/11211"; printf "stats\r\nquit\r\n" >&3; grep -aq "STAT version" <&3' "$HOST"`,
@@ -24,7 +25,9 @@ func init() {
 	port(setup{name: "phpmyadmin-docker", about: "phpMyAdmin next to a database in Docker Compose (stand-ins), no firewall", variant: "nft", private: true},
 		phpMyAdmin, phpMyAdminCompose)
 	port(setup{name: "docker-api", about: "Docker API on port 2375, no firewall", variant: "nft"}, dockerAPI, dockerOverTCP)
-	port(setup{name: "minio-docker", about: "MinIO in Docker (stand-in), its storage port stays open", variant: "nft", works: storageStaysOpen}, minio, minioContainer)
+	port(setup{name: "minio-docker", about: "MinIO in Docker (stand-in), its storage port stays open", variant: "nft", works: staysOpen(9000, "a picture")}, minio, minioContainer)
+	port(setup{name: "nginx-proxy-manager-docker", about: "Nginx Proxy Manager in Docker (stand-in), its sites stay open", variant: "nft", private: true, works: staysOpen(80, "a site")},
+		proxyPage, proxyManagerContainer)
 	port(setup{name: "memcached-open", about: "Memcached package over TCP and UDP, no firewall", variant: "nft", private: true}, memcached, memcachedPackage)
 	port(setup{name: "memcached-ufw", about: "Memcached package over TCP and UDP, ufw allow 11211", skip: noUFW, variant: "ufw", private: true},
 		memcached, memcachedPackage, ufw("allow OpenSSH", "allow 11211"))
@@ -123,21 +126,31 @@ func redisInSwarm(h *host) {
 	h.root(fmt.Sprintf("docker swarm init --advertise-addr %s >/dev/null && docker service create -q --name cache --publish 6379:6379 %s", h.v4, redisImage))
 }
 
-func minioContainer(h *host) {
-	const image = "minio/minio:RELEASE.2025-04-22T22-12-26Z"
+// pages runs a container with the name of an image that is large. It answers with a text on each of two ports.
+func pages(h *host, name, image string, port int, text string, port2 int, text2 string) {
 	nginxAs(h, image)
-	h.root(`
-		install -d /srv/minio
-		printf 'server { listen %s; default_type text/plain; return 200 "%s"; }\n' 9000 'a picture' 9001 'MinIO Console' > /srv/minio/default.conf
-		docker run -d --name minio --restart always -p 9000:9000 -p 9001:9001 -v /srv/minio:/etc/nginx/conf.d:ro ` + image)
+	h.root(fmt.Sprintf(`
+		install -d /srv/%[1]s
+		printf 'server { listen %%s; default_type text/plain; return 200 "%%s"; }\n' %[3]d '%[4]s' %[5]d '%[6]s' > /srv/%[1]s/default.conf
+		docker run -d --name %[1]s --restart always -p %[3]d:%[3]d -p %[5]d:%[5]d -v /srv/%[1]s:/etc/nginx/conf.d:ro %[2]s`, name, image, port, text, port2, text2))
 }
 
-// storageStaysOpen checks that visitors of a website go on getting its pictures from MinIO.
-func storageStaysOpen(h *host) error {
-	if _, err := h.stranger("HOST=$V4; " + web("http", 9000, "/", "a picture")); err != nil {
-		return fmt.Errorf("the storage for visitors: %w", err)
+func minioContainer(h *host) {
+	pages(h, "minio", "minio/minio:RELEASE.2025-04-22T22-12-26Z", 9000, "a picture", 9001, "MinIO Console")
+}
+
+func proxyManagerContainer(h *host) {
+	pages(h, "proxy", "jc21/nginx-proxy-manager:2", 80, "a site", 81, "Nginx Proxy Manager")
+}
+
+// staysOpen checks that visitors go on getting a page that is meant for them.
+func staysOpen(port int, text string) func(h *host) error {
+	return func(h *host) error {
+		if _, err := h.stranger("HOST=$V4; " + web("http", port, "/", text)); err != nil {
+			return fmt.Errorf("a page for visitors on port %d: %w", port, err)
+		}
+		return nil
 	}
-	return nil
 }
 
 func memcachedPackage(h *host) {

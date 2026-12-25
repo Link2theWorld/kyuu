@@ -175,7 +175,7 @@ func TestClosePortNotes(t *testing.T) {
 	if !strings.Contains(plan.Commands[0], "allow from 10.4.0.8/32") {
 		t.Errorf("the client in another private network is cut off:\n%s", plan.Commands[0])
 	}
-	if len(plan.After) != 1 || plan.After[0].Args["command"] != "ssh -L 6379:203.0.113.10:6379 <user>@203.0.113.10" {
+	if len(plan.After) != 1 || plan.After[0].Args["command"] != "ssh -L 6379:203.0.113.10:6379 <user>@203.0.113.10" || plan.After[0].Args["address"] != "127.0.0.1:6379" {
 		t.Errorf("after = %+v", plan.After)
 	}
 
@@ -218,7 +218,8 @@ func TestClosePanel(t *testing.T) {
 	f.RuleID, f.Evidence = "zt02.public_management_panel", map[string]any{"service": "bt-panel", "port": 23456, "proto": "tcp"}
 	facts := sshHost("ubuntu", "ufw", []string{"ufw allow OpenSSH"}, networkFact("eth0 203.0.113.10/24"), socketFact(23456, map[string]any{"process": "BT-Panel", "firewall_specs": []string{"ufw allow 23456/tcp"}}))
 	plan := remediation.AttachRemediations(nil, []core.Finding{f}, facts)[0].Remediation
-	if noteCodes(plan) != "only_over_ssh,local_address" || plan.Before[0].Args["command"] != "ssh -L 23456:127.0.0.1:23456 <user>@203.0.113.10" || len(plan.After) != 0 {
+	if noteCodes(plan) != "only_over_ssh,local_address" || plan.Before[0].Args["command"] != "ssh -L 23456:127.0.0.1:23456 <user>@203.0.113.10" ||
+		plan.Before[1].Args["address"] != "127.0.0.1:23456" || len(plan.After) != 0 {
 		t.Errorf("before = %+v, after = %+v", plan.Before, plan.After)
 	}
 	if len(plan.Commands) != 1 || len(plan.Confirm) != 1 {
@@ -226,4 +227,36 @@ func TestClosePanel(t *testing.T) {
 	}
 	inOrder(t, plan.Commands[0], []string{"ExecStart=-/usr/bin/env ufw allow 23456/tcp", "systemd-run --quiet --on-active=", "ufw delete allow 23456/tcp"})
 	inOrder(t, plan.Confirm[0], []string{"systemctl stop kyuu-undo-close-23456.timer"})
+}
+
+// Only an administrator can use the ports below 1024 of his own computer, so there the command takes others.
+func TestLowPortsOverSSH(t *testing.T) {
+	for name, tc := range map[string]struct {
+		service          string
+		ports            []string
+		command, address string
+	}{
+		"page of Nginx Proxy Manager": {"nginx-proxy-manager", []string{"81/tcp"}, "-L 8081:127.0.0.1:81", "127.0.0.1:8081"},
+		"SMB":                         {"samba", []string{"445/tcp", "139/tcp"}, "-L 8445:127.0.0.1:445 -L 8139:127.0.0.1:139", "127.0.0.1:8445, 127.0.0.1:8139"},
+		"panel with ports next to it": {"rancher", []string{"443/tcp", "80/tcp", "8443/tcp"}, "-L 18443:127.0.0.1:443 -L 8080:127.0.0.1:80 -L 8443:127.0.0.1:8443", "127.0.0.1:18443, 127.0.0.1:8080, 127.0.0.1:8443"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := redisFinding()
+			f.Evidence = map[string]any{"service": tc.service, "ports": tc.ports}
+			facts := sshHost("ubuntu", "ufw", []string{"ufw allow OpenSSH"}, networkFact("eth0 203.0.113.10/24"))
+			plan := remediation.AttachRemediations(nil, []core.Finding{f}, facts)[0].Remediation
+			var command, address string
+			for _, n := range append(plan.Before, plan.After...) {
+				if n.Args["command"] != "" {
+					command = n.Args["command"]
+				}
+				if n.Args["address"] != "" {
+					address = n.Args["address"]
+				}
+			}
+			if command != "ssh "+tc.command+" <user>@203.0.113.10" || address != tc.address {
+				t.Errorf("command %q, address %q, want %q and %q", command, address, tc.command, tc.address)
+			}
+		})
+	}
 }
