@@ -59,7 +59,7 @@ func renderUpgradePackage(h *Host, f core.Finding, params map[string]string) cor
 		change = append(change, aptUpgrade(pkg, pkgs, fixed, kernel)...)
 	case "rhel":
 		plan.Variant = "dnf"
-		change = append(change, dnfUpgrade(pkgs, sliceFromEvidence(f.Evidence, "versioned_apart"), fixed))
+		change = append(change, dnfUpgrade(versioned(f.Evidence), sliceFromEvidence(f.Evidence, "versioned_apart"), fixed)...)
 	}
 	if kernel {
 		plan.Variant += "-kernel"
@@ -97,6 +97,12 @@ func renderUpgradePackage(h *Host, f core.Finding, params map[string]string) cor
 	}
 	h.apply(&plan, change, nil)
 	return plan
+}
+
+// versioned returns the packages of a program that have its version.
+func versioned(evidence map[string]any) []string {
+	apart := sliceFromEvidence(evidence, "versioned_apart")
+	return slices.DeleteFunc(slices.Clone(sliceFromEvidence(evidence, "packages")), func(p string) bool { return slices.Contains(apart, p) })
 }
 
 // dockerContainers returns the containers that stop when Docker does.
@@ -137,7 +143,7 @@ func (h *Host) whyNoUpdate(f core.Finding, pkg string, pkgs []string, fixed stri
 	case str("waits_for_restart") != "":
 		return note("kernel_waits", "version", str("waits_for_restart"))
 	case h.Family() != "debian" && h.Family() != "rhel" || str("manager") != "dpkg" && str("manager") != "rpm" ||
-		len(pkgs) == 0 || slices.ContainsFunc(pkgs, func(p string) bool { return !packageParam.MatchString(p) }) || !versionParam.MatchString(fixed):
+		len(pkgs) == 0 || h.Family() == "rhel" && len(versioned(f.Evidence)) == 0 || slices.ContainsFunc(pkgs, func(p string) bool { return !packageParam.MatchString(p) }) || !versionParam.MatchString(fixed):
 		return note("update_by_hand", "package", pkg, "fixed", fixed)
 	case len(held) > 0 && h.Family() == "debian":
 		return note("held_apt", "packages", strings.Join(held, ", "), "command", h.command([]step{run("apt-mark unhold %s", strings.Join(held, " "))}))
@@ -182,18 +188,20 @@ func aptUpgrade(pkg string, pkgs []string, fixed string, kernel bool) []step {
 	}
 }
 
-// dnfUpgrade installs the newest version of the packages. dnf fails when it has none that is new enough. Packages with
-// a version of their own follow the others.
-func dnfUpgrade(pkgs, versionedApart []string, fixed string) step {
+// dnfUpdate installs the newest version of installed packages.
+const dnfUpdate = "dnf upgrade -y --setopt='*.skip_if_unavailable=1' %s"
+
+// dnfUpgrade updates packages, and those that follow them with a version of their own. It fails when one stays older than
+// the fixed version: dnf is content when one of its arguments leads to something.
+func dnfUpgrade(pkgs, follow []string, fixed string) []step {
 	var specs []string
 	for _, p := range pkgs {
-		if slices.Contains(versionedApart, p) {
-			specs = append(specs, p)
-		} else {
-			specs = append(specs, shellQuote(p+" >= "+fixed))
-		}
+		specs = append(specs, shellQuote(p+" >= "+fixed))
 	}
-	return run("dnf upgrade -y --setopt='*.skip_if_unavailable=1' %s", strings.Join(specs, " "))
+	return []step{
+		run(dnfUpdate, strings.Join(append(specs, follow...), " ")),
+		run(`sh -c 'for p in %s; do [ -n "$(dnf -q -C repoquery --installed --whatprovides "$p >= %[2]s")" ] || { echo "$p < %[2]s"; exit 1; }; done'`, strings.Join(pkgs, " "), fixed),
+	}
 }
 
 // renderUpgradeDependency installs the fixed version of a package that a program brings along, the way it was installed:

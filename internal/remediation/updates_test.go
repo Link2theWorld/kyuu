@@ -53,8 +53,15 @@ func TestUpgradePackage(t *testing.T) {
 		"dnf": {
 			facts: rocky, variant: "dnf",
 			evidence: map[string]any{"manager": "rpm", "packages": []string{"nginx", "nginx-mod-perl"}, "versioned_apart": []string{"nginx-mod-perl"}},
-			want:     []string{"sudo nginx -t -q &&\n", "sudo dnf upgrade -y --setopt='*.skip_if_unavailable=1' 'nginx >= 1.22.1-9+deb12u3' nginx-mod-perl &&\n", "sudo systemctl try-restart nginx.service"},
-			absent:   []string{"apt-get"}, before: "no_undo,services_restart",
+			want: []string{
+				"sudo nginx -t -q &&\n", "sudo dnf upgrade -y --setopt='*.skip_if_unavailable=1' 'nginx >= 1.22.1-9+deb12u3' nginx-mod-perl &&\n",
+				"for p in nginx; do", `--whatprovides "$p >= 1.22.1-9+deb12u3"`, "sudo systemctl try-restart nginx.service",
+			},
+			absent: []string{"apt-get"}, before: "no_undo,services_restart",
+		},
+		"apt, a package that Debian built once more": {
+			facts: debian, variant: "apt", evidence: map[string]any{"packages": []string{"nginx"}, "versioned_apart": []string{"nginx"}},
+			want: []string{"apt-get install", " nginx &&\n"}, before: "no_undo,services_restart",
 		},
 		"root without sudo": {
 			facts:  append(sshHost("debian", "", nil), hostFact("host.services", "web", map[string]any{"init": "systemd", "tools": []string{"curl"}})),
@@ -81,7 +88,7 @@ func TestUpgradePackage(t *testing.T) {
 		},
 		"the kernel": {
 			facts: rocky, variant: "dnf-kernel", evidence: map[string]any{"manager": "rpm", "kernel": true, "packages": []string{"kernel-core"}, "services": []string{}},
-			want: []string{"'kernel-core >= "}, absent: []string{"systemctl"}, before: "no_undo", after: "restart_server",
+			want: []string{"'kernel-core >= ", "for p in kernel-core; do"}, absent: []string{"systemctl"}, before: "no_undo", after: "restart_server",
 		},
 		"Docker": {
 			facts:    append(debian, hostFact("container.runtime", "app", map[string]any{"name": "app", "engine": "docker"})),
@@ -138,10 +145,13 @@ func TestUpgradePackageWithoutCommands(t *testing.T) {
 		code     string
 		text     string
 	}{
-		"held by apt":           {debian, map[string]any{"held": []string{"nginx-common"}}, "2", "held_apt", "sudo apt-mark unhold nginx-common"},
-		"held by dnf":           {sshHost("rocky", "firewalld", nil), map[string]any{"manager": "rpm", "held": []string{"nginx"}}, "2", "held_dnf", "versionlock.list"},
-		"not in the sources":    {debian, map[string]any{"newest_offered": "1.22.1-9"}, "2", "not_offered", "have 1.22.1-9 at most"},
-		"broken sshd":           {broken, map[string]any{"packages": []string{"openssh-server"}}, "2", "sshd_broken", "line 3: Bad configuration option"},
+		"held by apt":        {debian, map[string]any{"held": []string{"nginx-common"}}, "2", "held_apt", "sudo apt-mark unhold nginx-common"},
+		"held by dnf":        {sshHost("rocky", "firewalld", nil), map[string]any{"manager": "rpm", "held": []string{"nginx"}}, "2", "held_dnf", "versionlock.list"},
+		"not in the sources": {debian, map[string]any{"newest_offered": "1.22.1-9"}, "2", "not_offered", "have 1.22.1-9 at most"},
+		"broken sshd":        {broken, map[string]any{"packages": []string{"openssh-server"}}, "2", "sshd_broken", "line 3: Bad configuration option"},
+		"nothing with the version": {
+			sshHost("rocky", "firewalld", nil), map[string]any{"manager": "rpm", "packages": []string{"device-mapper"}, "versioned_apart": []string{"device-mapper"}}, "2", "update_by_hand", "nginx",
+		},
 		"kernel not started":    {debian, map[string]any{"kernel": true, "waits_for_restart": "6.1.119-1"}, "2", "kernel_waits", "6.1.119-1"},
 		"image":                 {debian, map[string]any{"manager": "container_image", "container": "llm"}, "2", "image_update", "container llm"},
 		"version of a service":  {debian, map[string]any{"manager": "service_version"}, "2", "update_by_hand", "to 2 or later"},
