@@ -246,6 +246,7 @@ case " $* " in
 esac
 `)
 	p.write("bin/sleep", "#!/bin/sh\n")
+	p.write("bin/systemd-run", "#!/bin/sh\nshift 4\nexec \"$@\"\n")
 	p.write("bin/sed", `#!/bin/sh
 if [ "$(uname)" = Darwin ] && [ "$1 $2" = "-i --follow-symlinks" ]; then shift 2; set -- -i "" "$@"; fi
 exec /usr/bin/sed "$@"
@@ -346,10 +347,13 @@ func (p *project) plan(f core.Finding, b box, more ...core.Fact) core.Remediatio
 	return plan
 }
 
-// change runs a command, with the docker of these tests and without sudo.
+// change runs a command, with the docker of these tests, without sudo and without what installs the automatic undo.
 func (p *project) change(command string) (string, error) {
 	p.Helper()
-	if !strings.HasPrefix(command, "sudo ") || strings.Count(command, " &&\n  sudo ") < 1 {
+	if _, after, guarded := strings.Cut(command, ".service &&\n  sudo "); guarded {
+		command = "sudo " + after
+	}
+	if !strings.HasPrefix(command, "sudo ") || strings.Count(command, " &&\n  sudo ") < 1 || strings.Contains(command, "systemctl") {
 		p.Fatalf("not a change of a Compose file:\n%s", command)
 	}
 	return p.sh(strings.ReplaceAll(strings.TrimPrefix(command, "sudo "), " &&\n  sudo ", " &&\n  "))
@@ -473,6 +477,14 @@ func TestComposeChanges(t *testing.T) {
 		"capability in a list": {
 			files: []string{app("    cap_add:\n      - CAP_SYS_ADMIN\n      - NET_ADMIN\n")}, plan: rights(box{caps: []string{"CAP_SYS_ADMIN", "NET_ADMIN"}}),
 			want: "cap_add: [NET_ADMIN]", notes: "starts_again",
+		},
+		"all capabilities of a tunnel": {
+			files: []string{app("    cap_add: [ALL]\n    devices: [/dev/net/tun]\n")}, plan: rights(box{caps: []string{"ALL"}, lines: []string{"uses a1 net:tun0", "uses a1 /dev/net/tun"}}),
+			want: "cap_add: [NET_ADMIN]", notes: "starts_again,cuts_logins,keeps_rights",
+		},
+		"all capabilities and the one of a tunnel": {
+			files: []string{app("    cap_add:\n      - all\n      - NET_ADMIN\n")}, plan: rights(box{caps: []string{"ALL", "NET_ADMIN"}, lines: []string{"uses a1 net:wg0"}}),
+			want: "cap_add: [NET_ADMIN]", notes: "starts_again,cuts_logins,keeps_rights",
 		},
 		"list as deep as its key": {
 			files: []string{app("    cap_add:\n    - SYS_ADMIN\n    - NET_ADMIN\n    restart: always\n")}, plan: rights(box{caps: []string{"SYS_ADMIN", "NET_ADMIN"}}),

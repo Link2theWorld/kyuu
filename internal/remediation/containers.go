@@ -276,10 +276,11 @@ func lessRightsOf(c HostContainer) lessRights {
 			less.devices = append(less.devices, d)
 		}
 	}
+	if network && (less.privileged || slices.Contains(less.dropCaps, "ALL")) {
+		less.caps = []string{"NET_ADMIN"}
+	}
 	if !less.privileged {
 		less.devices = nil // the container was given them one by one
-	} else if network {
-		less.caps = []string{"NET_ADMIN"}
 	}
 	return less
 }
@@ -312,6 +313,9 @@ func (less lessRights) edit(files []*composeFile) bool {
 				return entry
 			}
 			found[name] = true
+			if name == "ALL" && last == nil && len(missing(files, "cap_add", less.caps)) > 0 {
+				return less.caps[0]
+			}
 			return ""
 		}
 		readOnly := func(entry string) string {
