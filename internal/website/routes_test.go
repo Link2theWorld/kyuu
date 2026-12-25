@@ -134,6 +134,7 @@ func TestRoutesOfApache(t *testing.T) {
 		"with a password":      {site("  <Proxy *>\n    AuthType Basic\n    <RequireAny>\n      Require valid-user\n    </RequireAny>\n  </Proxy>\n" + pass), ""},
 		"with a certificate":   {site("  SSLVerifyClient require\n" + pass), ""},
 		"list of addresses":    {site("  RewriteEngine On\n  RewriteCond %{REMOTE_ADDR} !^10\\.\n  RewriteRule ^ - [F]\n" + pass), ""},
+		"a header as a key":    {site("  RewriteEngine On\n  RewriteCond %{HTTP:X-Key} !=abc\n  RewriteRule ^ - [F]\n" + pass), ""},
 		"a condition":          {site("  <If \"! -R '10.0.0.0/8'\">\n    Require all denied\n  </If>\n" + pass), ""},
 		"for a program here":   {site("  ProxyPass / unix:/run/app.sock|http://app/\n"), ""},
 	} {

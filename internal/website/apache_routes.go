@@ -89,8 +89,8 @@ func (f *Front) apacheRoutes() []Route {
 
 var (
 	overHTTP = regexp.MustCompile(`^(http|ws)s?://(\[[0-9A-Fa-f:.]+\]|[\w.-]+):\d+$`)
-	// aboutWho matches the variables of Apache that tell the owner from a stranger.
-	aboutWho = regexp.MustCompile(`^%\{(REMOTE_.*|HTTP_COOKIE|HTTP:(X-Forwarded-For|X-Real-IP|CF-Connecting-IP|Authorization)|SSL_CLIENT_.*)\}$`)
+	// aboutWho matches the variables of Apache that tell the owner from a stranger, unlike X-Forwarded-Proto.
+	aboutWho = regexp.MustCompile(`(?i)^%\{(REMOTE_.*|HTTP_COOKIE|HTTP:(X-([^F].*|Forwarded-For)|CF-Connecting-IP|Authorization)|SSL_CLIENT_.*)\}$`)
 	// wildcards turns the pattern of a <Proxy> into a regular expression.
 	wildcards = strings.NewReplacer(`\*`, ".*", `\?`, ".")
 )
