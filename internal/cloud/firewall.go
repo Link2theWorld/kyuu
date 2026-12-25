@@ -665,40 +665,40 @@ func revokeGoogle(f core.Finding, rules []openRule) (do, undo []string) {
 	return []string{command + " --allow=" + strings.Join(stay, ",")}, []string{command + " --allow=" + strings.Join(all, ",")}
 }
 
+// narrow takes a rule away, and gives the others whom it lets in one of their own. A program that finds no such rule fails,
+// so a second run adds nothing.
+func narrow(r openRule, others []string, take string, command func(verb string, sources []string) string) (do, undo []string) {
+	do, undo = []string{command(take, r.Sources)}, []string{command("add", r.Sources)}
+	if len(others) > 0 {
+		do, undo = append(do, command("add", others)), slices.Insert(undo, 0, command(take, others))
+	}
+	return do, undo
+}
+
+// revokeHetzner names all that a rule holds, as hcloud finds it by that.
 func revokeHetzner(f core.Finding, rules []openRule) (do, undo []string) {
 	for _, r := range rules {
-		command := func(verb string, sources []string) string {
+		others := slices.DeleteFunc(slices.Clone(r.Sources), IsWorldOpenCIDR)
+		take, back := narrow(r, others, "delete", func(verb string, sources []string) string {
 			line := fmt.Sprintf("hcloud firewall %s-rule --direction in --protocol %s --port %s --source-ips %s", verb, r.Protocol, r.Ports, strings.Join(sources, ","))
 			if r.About != "" {
 				line += " --description " + remediation.Quote(r.About)
 			}
 			return line + " " + remediation.Quote(strVal(f.Evidence, "firewall_id"))
-		}
-		// hcloud finds a rule by all that it holds. Whoever else the rule lets in gets one of their own first.
-		if others := slices.DeleteFunc(slices.Clone(r.Sources), IsWorldOpenCIDR); len(others) > 0 {
-			do = append(do, command("add", others))
-			undo = append(undo, command("add", r.Sources), command("delete", others))
-		} else {
-			undo = append(undo, command("add", r.Sources))
-		}
-		do = append(do, command("delete", r.Sources))
+		})
+		do, undo = append(do, take...), append(undo, back...)
 	}
 	return do, undo
 }
 
 func revokeDigitalOcean(f core.Finding, rules []openRule) (do, undo []string) {
 	for _, r := range rules {
-		command := func(verb string, sources []string) string {
+		others := slices.DeleteFunc(slices.Clone(r.Sources), func(s string) bool { return IsWorldOpenCIDR(strings.TrimPrefix(s, "address:")) })
+		take, back := narrow(r, others, "remove", func(verb string, sources []string) string {
 			rule := fmt.Sprintf("protocol:%s,ports:%s,%s", r.Protocol, r.Ports, strings.Join(sources, ","))
 			return fmt.Sprintf("doctl compute firewall %s-rules %s --inbound-rules %s", verb, remediation.Quote(strVal(f.Evidence, "firewall_id")), remediation.Quote(rule))
-		}
-		others := slices.DeleteFunc(slices.Clone(r.Sources), func(s string) bool { return IsWorldOpenCIDR(strings.TrimPrefix(s, "address:")) })
-		do = append(do, command("remove", r.Sources))
-		if len(others) > 0 {
-			do = append(do, command("add", others))
-			undo = append(undo, command("remove", others))
-		}
-		undo = append(undo, command("add", r.Sources))
+		})
+		do, undo = append(do, take...), append(undo, back...)
 	}
 	return do, undo
 }
@@ -714,7 +714,7 @@ func revokeVultr(f core.Finding, rules []openRule) (do, undo []string) {
 		if strings.Contains(r.Sources[0], ":") {
 			version, subnet = "v6", "::"
 		}
-		add := fmt.Sprintf("vultr-cli firewall rule create --id=%s --ip-type=%s --protocol=%s --subnet=%s --size=0 --port=%s", group, version, r.Protocol, subnet, r.Ports)
+		add := fmt.Sprintf("vultr-cli firewall rule create %s --ip-type=%s --protocol=%s --subnet=%s --size=0 --port=%s", group, version, r.Protocol, subnet, r.Ports)
 		if r.About != "" {
 			add += " --notes=" + remediation.Quote(r.About)
 		}

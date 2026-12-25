@@ -173,6 +173,7 @@ func writeRevokeOffboarded(f core.Finding) core.RemediationPlan {
 	if strVal(f.Evidence, "key_id") == "" {
 		user := strVal(f.Evidence, "username")
 		page := "IAM → Users → " + user + " → Security credentials"
+		plan.Variant += " login"
 		plan.Before = []core.PlanNote{remediation.Note("cloud_login_deleted", "page", page), providerOf(f).where(page)}
 		plan.Commands = []string{"aws iam delete-login-profile --user-name " + remediation.Quote(user)}
 		return plan

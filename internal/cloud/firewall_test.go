@@ -209,10 +209,10 @@ func TestCloudPortIsClosedAndOpenedAgain(t *testing.T) {
 		},
 		"Hetzner, and an address that keeps its access": {
 			provider: "hetzner", port: "3306", from: "198.51.100.7/32",
-			do: `hcloud firewall add-rule --direction in --protocol tcp --port 3306 --source-ips 198.51.100.7/32 --description 'it'\''s open' 1 &&
-  hcloud firewall delete-rule --direction in --protocol tcp --port 3306 --source-ips 198.51.100.7/32,::/0 --description 'it'\''s open' 1`,
-			undo: `hcloud firewall add-rule --direction in --protocol tcp --port 3306 --source-ips 198.51.100.7/32,::/0 --description 'it'\''s open' 1 &&
-  hcloud firewall delete-rule --direction in --protocol tcp --port 3306 --source-ips 198.51.100.7/32 --description 'it'\''s open' 1`,
+			do: `hcloud firewall delete-rule --direction in --protocol tcp --port 3306 --source-ips 198.51.100.7/32,::/0 --description 'it'\''s open' 1 &&
+  hcloud firewall add-rule --direction in --protocol tcp --port 3306 --source-ips 198.51.100.7/32 --description 'it'\''s open' 1`,
+			undo: `hcloud firewall delete-rule --direction in --protocol tcp --port 3306 --source-ips 198.51.100.7/32 --description 'it'\''s open' 1 &&
+  hcloud firewall add-rule --direction in --protocol tcp --port 3306 --source-ips 198.51.100.7/32,::/0 --description 'it'\''s open' 1`,
 		},
 		"DigitalOcean": {
 			provider: "digitalocean", port: "3306", from: "0.0.0.0/0",
@@ -229,7 +229,7 @@ func TestCloudPortIsClosedAndOpenedAgain(t *testing.T) {
 		"Vultr": {
 			provider: "vultr", port: "3306",
 			do:   `vultr-cli firewall rule delete fw-1 3`,
-			undo: `vultr-cli firewall rule create --id=fw-1 --ip-type=v4 --protocol=tcp --subnet=0.0.0.0 --size=0 --port=3306 --notes='it'\''s open'`,
+			undo: `vultr-cli firewall rule create fw-1 --ip-type=v4 --protocol=tcp --subnet=0.0.0.0 --size=0 --port=3306 --notes='it'\''s open'`,
 		},
 		"Google Cloud": {
 			provider: "gcp", port: "3306", from: "0.0.0.0/0",
