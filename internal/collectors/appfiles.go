@@ -93,7 +93,7 @@ const allAppFiles = ".env and Compose files"
 func (l *liveSections) unreadAppFiles(sections map[string]string) []UnreadItem {
 	const most = 10
 	var out []UnreadItem
-	for _, name := range []string{credfile.AppSectionName, "websites", "programs"} {
+	for _, name := range []string{credfile.AppSectionName, "websites", "programs", credfile.SectionName} {
 		out = append(out, parseUnread(core.AppFilesPart, sections[name])...)
 	}
 	if strings.Count("\n"+sections[credfile.AppSectionName], "\nfile|") > len(l.AppFiles) {
