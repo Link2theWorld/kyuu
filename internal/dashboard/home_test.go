@@ -74,6 +74,37 @@ func TestHomeSummarisesTheStore(t *testing.T) {
 	}
 }
 
+// The last level ends with a problem that an audit found and a later one did not. What the logs show and a change
+// that nobody confirmed also go away without a fix.
+func TestHomeCountsWhatWasFixed(t *testing.T) {
+	st, crit, orphan := seedTestStore(t)
+	ctx := context.Background()
+	gone := []string{crit.ID}
+	others := []core.Finding{}
+	for _, rule := range []string{zerotrust.RuleUnconfirmedChange, core.RuleLiveSecretServed} {
+		f := orphan
+		f.RuleID = rule
+		f.ID = core.ComputeFingerprint(rule, f.Asset.ID, "")
+		f.Fingerprint = f.ID
+		others = append(others, f)
+		gone = append(gone, f.ID)
+	}
+	if _, err := st.UpsertRunFindings(ctx, others, store.Run{Kind: store.RunMission, Time: fixedNow}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range gone {
+		if err := st.TransitionFindingStatus(ctx, id, core.StatusFixed, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.AcceptFinding(ctx, orphan.ID, fixedNow.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if home := getHome(t, dashboard.Config{Store: st, Now: func() time.Time { return fixedNow }}); home.Fixed != 1 {
+		t.Errorf("fixed = %d, want 1", home.Fixed)
+	}
+}
+
 // Empty lists must be [] rather than null: the page reads them without checks.
 func TestHomeOfAnEmptyStoreHasNoNulls(t *testing.T) {
 	st := openEmptyStore(t)
