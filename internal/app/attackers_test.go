@@ -16,16 +16,26 @@ import (
 )
 
 // More sources attack than KYUU looks at one by one. The rest goes onto one list, without the address of the owner, and
-// only once a person agreed, where KYUU asks first.
+// only once a person agreed, where KYUU asks first or the log names none of several servers.
 func TestTheRestOfABotnetIsBlocked(t *testing.T) {
-	for _, mode := range []string{core.AutoDefenseModeAuto, core.AutoDefenseModeApproveOnly} {
-		t.Run(mode, func(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mode         string
+		unsure, asks bool
+	}{
+		"auto":            {core.AutoDefenseModeAuto, false, false},
+		"asks":            {core.AutoDefenseModeApproveOnly, false, true},
+		"unsure server":   {core.AutoDefenseModeAuto, true, true},
+		"unsure and asks": {core.AutoDefenseModeApproveOnly, true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx := context.Background()
 				host := &recordingHostChannel{}
-				lab := newWakeLab(t, mode, func(o *AutoDefenseServiceConfig) {
+				lab := newWakeLab(t, tc.mode, func(o *AutoDefenseServiceConfig) {
 					o.Policy.AllowWAFModify = false
-					o.Config.Targets[0].Type = "local"
+					if !tc.unsure {
+						o.Config.Targets[0].Type = "local"
+					}
 					host.available = map[string]bool{"host-01": true}
 					o.HotDeployOptions = HotDeployOptions{Host: host}
 				})
@@ -35,7 +45,9 @@ func TestTheRestOfABotnetIsBlocked(t *testing.T) {
 				}
 				attack := func(from, to int) {
 					for n := from; n <= to; n++ {
-						lab.svc.SubmitAnomaly(ctx, scanOf(lab.clock(), fmt.Sprintf("198.51.100.%d", n), "/.env"))
+						ev := scanOf(lab.clock(), fmt.Sprintf("198.51.100.%d", n), "/.env")
+						ev.TargetID = ""
+						lab.svc.SubmitAnomaly(ctx, ev)
 						synctest.Wait()
 					}
 					time.Sleep(time.Minute)
@@ -55,7 +67,7 @@ func TestTheRestOfABotnetIsBlocked(t *testing.T) {
 					return out
 				}
 				attack(1, 60)
-				if mode == core.AutoDefenseModeApproveOnly {
+				if tc.asks {
 					if got := blocked(); len(got) > 0 {
 						t.Fatalf("blocked before anybody agreed: %v", got)
 					}

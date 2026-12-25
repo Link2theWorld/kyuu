@@ -5,6 +5,7 @@ package fixlab
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -24,6 +25,11 @@ func TestOnboarding(t *testing.T) {
 			laptop.answers = map[*regexp.Regexp]string{
 				regexp.MustCompile(`Target SSH host [^\n]*: `): h.v4,
 				regexp.MustCompile(`(SSH private key|GitHub username|ntfy topic|Discord webhook|LLM API key|Ollama base|External view mode)[^\n]*: `): "",
+			}
+			// The lab has no internet, so nobody has read the advisories.
+			read := func(out string) bool {
+				rest := slices.DeleteFunc(strings.Split(out, "\n"), func(l string) bool { return strings.Contains(l, "run kyuu intel sync --inventory") })
+				return !regexp.MustCompile(`Source failed|Not read|Not checked\s+- `).MatchString(strings.Join(rest, "\n"))
 			}
 			run := func(command string) string {
 				t.Helper()
@@ -59,12 +65,8 @@ func TestOnboarding(t *testing.T) {
 					out, _ := h.terminal().typeCommand(command)
 					own = fingerprint.FindAllString(out, -1)
 				default:
-					if out := run(command); i == 5 {
-						for _, bad := range []string{"Source failed", "Not read"} {
-							if strings.Contains(out, bad) || !strings.Contains(out, "KYUU · 1 host") {
-								t.Errorf("the first audit:\n%s", out)
-							}
-						}
+					if out := run(command); i == 5 && (!read(out) || !strings.Contains(out, "KYUU · 1 host")) {
+						t.Errorf("the first audit:\n%s", out)
 					}
 				}
 			}
@@ -78,7 +80,7 @@ func TestOnboarding(t *testing.T) {
 			}
 
 			defend := "/lab/kyuu defend " + h.v4
-			if out := run(defend); strings.Contains(out, "Not checked") || !strings.Contains(out, "l1_ephemeral_ssh") {
+			if out := run(defend); !read(out) || !strings.Contains(out, "l1_ephemeral_ssh") {
 				t.Errorf("%s:\n%s", defend, out)
 			}
 

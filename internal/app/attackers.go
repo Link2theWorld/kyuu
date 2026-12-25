@@ -29,7 +29,7 @@ type attackerLists struct {
 	wg   sync.WaitGroup
 
 	mu      sync.Mutex
-	waiting map[string]*gathered // by attack
+	waiting map[string]*gathered // by attack, and why a person decides
 }
 
 type gathered struct {
@@ -59,7 +59,7 @@ func (l *attackerLists) add(source string, a containment.Attackers) {
 	if l.ctx.Err() != nil {
 		return
 	}
-	id := core.AttackID(a.Server, a.Deed)
+	id := core.AttackID(a.Server, a.Deed) + string(a.Ask)
 	g := l.waiting[id]
 	if g == nil {
 		g = &gathered{Attackers: a, sources: make(map[netip.Prefix]bool)}
@@ -119,9 +119,7 @@ func (s *AutoDefenseService) noteOverLimit(ev anomaly.AnomalyEvent) {
 		return
 	}
 	server, sure := s.wakeTarget(context.Background(), anomaly.AnomalyEvidenceBundle{Events: []anomaly.AnomalyEvent{ev}})
-	if sure {
-		s.lists.add(ev.SourceIP, containment.Attackers{Server: server, Deed: deed, Severity: ev.Severity, Summary: ev.Summary, SourceRef: ev.ID, TTL: s.policy.DefaultTTL})
-	}
+	s.lists.add(ev.SourceIP, containment.Attackers{Server: server, Deed: deed, Severity: ev.Severity, Summary: ev.Summary, SourceRef: ev.ID, TTL: s.policy.DefaultTTL, Ask: askWhere(sure)})
 }
 
 // noteFlooder takes a client that is part of a flood.
@@ -129,9 +127,15 @@ func (s *AutoDefenseService) noteFlooder(ctx context.Context, f anomaly.Flooder)
 	server, sure := s.wakeTarget(ctx, anomaly.AnomalyEvidenceBundle{Events: []anomaly.AnomalyEvent{{
 		TargetID: f.TargetID, Hostname: f.Hostname, Metadata: map[string]string{anomaly.MetaLogHost: f.LogHost},
 	}}})
+	s.lists.add(f.Client, containment.Attackers{Server: server, Deed: core.DeedFlood, Severity: core.RiskHigh, Summary: "Part of a flood of requests", TTL: blockFloodFor, Ask: askWhere(sure)})
+}
+
+// askWhere returns why a person decides when KYUU is not sure which server an attack is on.
+func askWhere(sure bool) core.AskReason {
 	if sure {
-		s.lists.add(f.Client, containment.Attackers{Server: server, Deed: core.DeedFlood, Severity: core.RiskHigh, Summary: "Part of a flood of requests", TTL: blockFloodFor})
+		return ""
 	}
+	return core.AskUnsureServer
 }
 
 // blockedBefore returns the sources whose blocks ran out in the last weeks, by core.ClientKey. Only the watcher of the logs

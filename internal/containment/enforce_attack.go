@@ -77,6 +77,19 @@ func (e *Enforcer) allowed(ctx context.Context, server string, deed core.Deed) (
 	return nil, nil
 }
 
+// stillAsks returns why a person decides about a source, which is ask unless a person has answered that. Whoever let KYUU
+// block the attack on this server was told that the log names none.
+func (e *Enforcer) stillAsks(ctx context.Context, server string, deed core.Deed, ask core.AskReason) (core.AskReason, error) {
+	if ask != core.AskUnsureServer {
+		return ask, nil
+	}
+	a, err := e.allowed(ctx, server, deed)
+	if a != nil {
+		ask = ""
+	}
+	return ask, err
+}
+
 // modeFor returns the mode for one action: automatic for an attack that a person told KYUU to block. A person always decides
 // about a flood first, since a page that many people open at once can look like one.
 func (e *Enforcer) modeFor(ctx context.Context, mode Mode, c Candidate) (Mode, error) {

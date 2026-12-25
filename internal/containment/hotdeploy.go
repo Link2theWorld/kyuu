@@ -513,6 +513,12 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 			baseRes.Status, baseRes.RefusalReason, baseRes.Summary = "refused", refusedBefore(*word), "WAF rule not asked for again"
 			return baseRes, nil
 		}
+		if c.cfg.Enforcer != nil {
+			if req.Ask, err = c.cfg.Enforcer.stillAsks(ctx, firstNonEmpty(norm.TargetID, norm.ZoneID), req.Deed, req.Ask); err != nil {
+				baseRes.Status, baseRes.Error = "failed", err.Error()
+				return baseRes, err
+			}
+		}
 		d := c.judgeWAF(norm, req)
 		if d.Verdict == VerdictDeny {
 			entry, lerr := writeLedger(c.cfg.Ledger, LedgerHotDeployWAFRefused, actor, firstNonEmpty(norm.ZoneID, norm.TargetID, resolvedBackend), map[string]string{

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"bytes"
 	"context"
 	"crypto/subtle"
@@ -1007,9 +1008,7 @@ func sameName(host, name string) bool {
 func (s *AutoDefenseService) handleWakeBundle(ctx context.Context, bundle anomaly.AnomalyEvidenceBundle) (anomaly.WakeExecutionResult, error) {
 	targetRef, sure := s.wakeTarget(ctx, bundle)
 	evidence := anomalyBundleToAgentSummary(bundle)
-	if !sure && evidence.AskFirst == "" {
-		evidence.AskFirst = core.AskUnsureServer
-	}
+	evidence.AskFirst = cmp.Or(evidence.AskFirst, askWhere(sure))
 	if evidence.TargetID != "" {
 		evidence.TargetID = targetRef
 	}

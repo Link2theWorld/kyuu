@@ -393,11 +393,14 @@ const (
 // Attack names the attack that the action is part of, or is empty.
 func (r EnforcementRecord) Attack() string { return AttackID(r.TargetID, r.Deed) }
 
-// WaitsWithAttack reports whether the request only waits because KYUU asks about everything. One answer does for all of
-// those of its attack.
+// WaitsWithAttack reports whether the request only waits because KYUU asks about everything, or because the log does not
+// say which server the attack is on. One answer does for all of those of its attack.
 func (r EnforcementRecord) WaitsWithAttack() bool {
-	return r.Status == EnforcementPending && r.Deed != "" && r.Verdict == "execute" && r.Owner == nil && r.Trial == nil
+	return r.Status == EnforcementPending && r.Deed != "" && (r.Verdict == "execute" || r.UnsureServer()) && r.Owner == nil && r.Trial == nil
 }
+
+// UnsureServer reports whether the request is about the first of several servers because the log names none.
+func (r EnforcementRecord) UnsureServer() bool { return r.Reason == string(AskUnsureServer) }
 
 // Wrong reports whether the action should not have been taken.
 func (r EnforcementRecord) Wrong() bool {

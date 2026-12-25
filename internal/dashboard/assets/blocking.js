@@ -167,7 +167,7 @@ export function attack(t, d, k, { open, card, reason }) {
   const rows = d.actions.filter((a) => a.status === 'pending' && a.attack === k.id);
   const more = k.requests - rows.length;
   return html`<div class="need"><span class="pill soon">${t('sAsk')}</span><b>${say(t, 'many', { host: k.host, n: k.sources })}</b><span>${about(t, 'd', k.deed)}</span>
-    ${T[`l:${k.deed}`] ? html`<p>${say(t, `l:${k.deed}`)}</p>` : ''}<p>${k.working ? say(t, 'working') : k.failure ? failure(t, k.failure, k.host) : k.blocked ? reason(k.blocked, { target_id: k.host }) : say(t, 'later')}</p>
+    ${T[`l:${k.deed}`] ? html`<p>${say(t, `l:${k.deed}`)}</p>` : ''}${k.unsure ? html`<p>${say(t, 'y:unsure_server')}</p>` : ''}<p>${k.working ? say(t, 'working') : k.failure ? failure(t, k.failure, k.host) : k.blocked ? reason(k.blocked, { target_id: k.host }) : say(t, 'later')}</p>
     <div>${!d.interactive || k.working ? '' : html`${k.blocked ? '' : html`<button class="btn" data-verb="approve" data-id="${k.id}">${say(t, 'approveAll')}</button>`}<button class="btn quiet" data-verb="deny" data-id="${k.id}">${say(t, 'denyAll')}</button>`}<button class="btn quiet" data-open="${k.id}" aria-expanded="${open}">${say(t, open ? 'hideAll' : 'showAll')}</button></div></div>
     ${open ? html`${rows.map(card)}${more > 0 ? html`<p class="muted">${t('more', { n: more })}</p>` : ''}` : ''}`;
 }

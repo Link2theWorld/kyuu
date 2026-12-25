@@ -107,6 +107,9 @@ func renderWaitingAttacks(recs []core.EnforcementRecord) string {
 	for _, a := range core.WaitingAttacks(recs) {
 		if n := len(core.SubjectsOf(a.Requests)); n > 1 || a.Deed == core.DeedFlood {
 			fmt.Fprintf(&b, " %s · %d on %s %s · kyuu enforce approve %s\n", a.ID, n, firstNonEmpty(a.Server, "edge"), a.Deed, a.ID)
+			if slices.ContainsFunc(a.Requests, core.EnforcementRecord.UnsureServer) {
+				fmt.Fprintf(&b, "   %s, so check that it is %s\n", core.AskUnsureServer, a.Server)
+			}
 		}
 	}
 	return b.String()

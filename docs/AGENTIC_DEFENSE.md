@@ -268,7 +268,7 @@ With `--access-log` or `--ssh-log` alone, KYUU reads the logs, reports what it f
 
 `--auto-defense-mode auto` acts without asking. A visitor who is taken for an attacker is then shut out until the rule expires. Compare what a dry run would have blocked with your own visitors first.
 
-With several servers, KYUU acts on the one that a line is about. It finds it by the `host` field of an access log and by the computer name in an sshd line, among the names that the last audit read. A site name that the server answered to nobody but the source itself does not count; the site that the log is mostly about does. A line that names no known server counts for the target of `type: local`, otherwise for the first target.
+With several servers, KYUU acts on the one that a line is about. It finds it by the `host` field of an access log and by the computer name in an sshd line, among the names that the last audit read. A site name that the server answered to nobody but the source itself does not count; the site that the log is mostly about does. A line that names no known server counts for the target of `type: local`, otherwise for the first target. There KYUU asks once for each attack before it blocks anything. `target_ids: [web]` under `auto_defense` says which server the logs are from.
 
 Example sanitized anomaly replay test (using RFC 5737 documentation IP `198.51.100.77` and RFC 2606 domain `api.example.test`):
 

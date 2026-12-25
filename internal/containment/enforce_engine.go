@@ -612,6 +612,10 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 	if w.waiting != nil {
 		c, same = e.join(*w.waiting, c)
 	}
+	var err error
+	if c.Ask, err = e.stillAsks(ctx, c.TargetID, c.Deed, c.Ask); err != nil {
+		return nil, err
+	}
 	now, legs, d := e.now(), e.legs(c), e.Classify(c)
 	byItself := e.byItself(strings.TrimSpace(w.actor))
 	if !byItself && d.Verdict == VerdictExecute {

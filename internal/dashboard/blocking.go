@@ -51,6 +51,7 @@ type HomeAttack struct {
 	Blocked  string `json:"blocked"` // the Code of what keeps every request from being carried out
 	Working  bool   `json:"working"` // it is approved, and not all rules are there yet
 	Failure  string `json:"failure"` // why that did not work
+	Unsure   bool   `json:"unsure"`  // the log names no server, and this is the first one
 }
 
 // HomeAllowed is an attack whose new sources KYUU blocks because a person said so.
@@ -64,6 +65,7 @@ type HomeAllowed struct {
 func homeAttack(a core.WaitingAttack, approved bool, actor string, blocked func(core.EnforcementRecord, string) string) HomeAttack {
 	out := HomeAttack{ID: a.ID, Host: serverID(a.Server), Deed: string(a.Deed), Requests: len(a.Requests), Sources: len(core.SubjectsOf(a.Requests))}
 	for _, rec := range a.Requests {
+		out.Unsure = out.Unsure || rec.UnsureServer()
 		if rec.Error != "" {
 			out.Failure = failureCode(rec.Error)
 		} else if approved {

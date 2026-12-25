@@ -104,6 +104,7 @@ type Attackers struct {
 	Summary   string
 	SourceRef string
 	TTL       time.Duration
+	Ask       core.AskReason // that of a Candidate
 }
 
 // AttackersBlocked is what became of them.
@@ -141,7 +142,7 @@ func (e *Enforcer) BlockAttackers(ctx context.Context, a Attackers, limit Mode) 
 	}
 	c := Candidate{
 		Key: candidateKey(ActionBlockSources, a.Server, core.AttackID(a.Server, a.Deed)), Kind: ActionBlockSources, TargetID: a.Server,
-		Severity: a.Severity, Source: "auto_defense", SourceRef: a.SourceRef, Summary: a.Summary, Confirmed: true, Deed: a.Deed,
+		Severity: a.Severity, Source: "auto_defense", SourceRef: a.SourceRef, Summary: a.Summary, Confirmed: true, Deed: a.Deed, Ask: a.Ask,
 		List: &ListSpec{TargetID: a.Server},
 	}
 	if !e.HasChannel(c) {
@@ -273,7 +274,9 @@ func (e *Enforcer) list(ctx context.Context, mode Mode, c Candidate, ttl time.Du
 			return nil, nil
 		case prev.Open():
 			// Whoever approved the list did not say anything about others.
-			if now, err := e.modeFor(ctx, mode, c); err != nil || now != ModeAuto {
+			may, err := e.modeFor(ctx, mode, c)
+			ask, aerr := e.stillAsks(ctx, c.TargetID, c.Deed, c.Ask)
+			if err = errors.Join(err, aerr); err != nil || may != ModeAuto || ask != "" {
 				for source := range fresh {
 					out.LeftOut[source] = "asks"
 				}
