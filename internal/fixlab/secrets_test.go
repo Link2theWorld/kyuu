@@ -137,6 +137,12 @@ func init() {
 		make: baota, attack: strangerDownloads(".env"), works: pagesOpen()})
 	site(setup{name: "1panel", about: "OpenResty of 1Panel (stand-in), .env in the site directory", asset: ":file:/opt/1panel/www/sites/shop.example.com/index/.env", variant: "nginx_container",
 		make: onePanelSites, attack: strangerDownloads(".env"), works: pagesOpen()})
+	site(setup{name: "own-nginx", about: "nginx that an account runs from its home directory", asset: ":file:/home/deploy/site/.env", withheld: "site_by_hand",
+		make: ownNginx, attack: strangerDownloads(".env"), works: pagesOpen(),
+		steps: func(h *host, plan core.RemediationPlan) {
+			n := noteOf(h, plan.Before, "site_by_hand")
+			h.as("deploy", "sed -i '/server_name/r /dev/stdin' "+n.Args["config"]+" <<'EOF'\n"+n.Args["rule"]+"\nEOF\nkill -HUP \"$(cat nginx/pid)\"; sleep 1")
+		}})
 	site(setup{name: "apache", about: "Apache package, Compose file in /var/www/html", asset: ":repo:/var/www/html/docker-compose.yml", variant: "apache",
 		make: apacheSite, attack: strangerDownloads("docker-compose.yml"), works: pagesOpen()})
 	site(setup{name: "caddy", about: "Caddy as its package runs it, .env in the site directory", asset: ":file:/srv/shop/.env", variant: "caddy",
@@ -453,6 +459,8 @@ services:
     image: %[1]s
     restart: always
     command: ["redis-server", "--requirepass", "lab$$only#7Qx"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "lab$$only#7Qx", "ping"]
   web:
     image: %[1]s
     restart: always
@@ -468,6 +476,7 @@ services:
     command: sleep infinity
     environment:
       SMTP_PASS: %[2]s # sends the invoices
+      IMAP_PASS: ${MAIL_PASS:-%[2]s}
 EOF
 		printf MODE=production > .env
 		%[3]s
@@ -503,7 +512,7 @@ EOF
 func composeInGitWorks(h *host) error {
 	_, err := h.tryRoot(`
 		docker exec shop-web-1 sh -c 'test "$MODE" = production && redis-cli -h "$DB_HOST" -a "$REDIS_PASSWORD" --no-auth-warning ping' | grep -qx PONG
-		docker exec shop-mail-1 sh -c 'test "$SMTP_PASS" = ` + inUse + `'`)
+		docker exec shop-mail-1 sh -c 'test "$SMTP_PASS $IMAP_PASS" = "` + inUse + " " + inUse + `"'`)
 	return err
 }
 
@@ -724,6 +733,35 @@ EOF
 		printf '%s\n' '[Unit]' 'After=network.target' '[Service]' Type=forking PIDFile=/run/nginx-panel.pid \
 			'ExecStart=/www/server/nginx/sbin/nginx -c /www/server/nginx/conf/nginx.conf' '[Install]' WantedBy=multi-user.target > /etc/systemd/system/nginx-panel.service
 		systemctl enable -q --now nginx-panel`)
+}
+
+// ownNginx has a web server whose program and settings belong to an account without sudo.
+func ownNginx(h *host) {
+	h.root(accounts + page("/home/deploy/site") + `
+		install -d /home/deploy/nginx
+		cp "$(command -v nginx)" /home/deploy/nginx/nginx
+		cat > /home/deploy/nginx/nginx.conf <<'EOF'
+pid /home/deploy/nginx/pid;
+error_log /home/deploy/nginx/error.log;
+events {}
+http {
+    access_log off;
+    client_body_temp_path /home/deploy/nginx/body;
+    proxy_temp_path /home/deploy/nginx/proxy;
+    fastcgi_temp_path /home/deploy/nginx/fastcgi;
+    uwsgi_temp_path /home/deploy/nginx/uwsgi;
+    scgi_temp_path /home/deploy/nginx/scgi;
+    server {
+        listen 80;
+        server_name shop.example.com;
+        root /home/deploy/site;
+    }
+}
+EOF
+		chown -R deploy /home/deploy/nginx /home/deploy/site
+		printf '%s\n' '[Unit]' 'After=network.target' '[Service]' User=deploy AmbientCapabilities=CAP_NET_BIND_SERVICE \
+			"ExecStart=/home/deploy/nginx/nginx -c /home/deploy/nginx/nginx.conf -g 'daemon off;'" '[Install]' WantedBy=multi-user.target > /etc/systemd/system/own-nginx.service
+		systemctl enable -q --now own-nginx`)
 }
 
 // onePanelSites has the image of nginx in place of the one of OpenResty.
