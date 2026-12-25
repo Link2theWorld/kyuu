@@ -18,6 +18,9 @@ kyuu abuse list
 `prepare` reads the logs in `auto_defense.access_log_paths` and `ssh_log_paths` with what log rotation put aside, or those
 of `--from-access-log` and `--from-ssh-log`. An attack can be up to seven days old (`--since`).
 
+The Protection page of the console (`kyuu serve`) does the same: prepare the letters, read them, choose, and send after a
+question. 控制台的“防护”页也能做同样的事：整理材料、看信、勾选、确认后寄出。
+
 ## Who is reported · 举报谁
 
 | In a letter · 会写进信里 | Left out · 不会 |
@@ -36,7 +39,8 @@ The addresses, when, what they did, and up to 40 log lines for each. Your server
 passwords in URLs, and everything else that a log line has are left out. Some networks pass a report on to their customer.
 The letter asks them not to pass on your name and your mailbox.
 
-KYUU asks only the registries (RDAP), and tells them only the address that attacked.
+KYUU asks only the registries (RDAP), and tells them only the address that attacked. A letter goes to the mailbox for abuse. In
+some countries the registry writes its own there: then it goes to the technical contact of the network.
 
 ## Settings · 设置
 
