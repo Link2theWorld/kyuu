@@ -227,3 +227,10 @@
   expect: {signals: [secret_files_taken], min_severity: HIGH}
   steps:
     - {log: access, ip: 198.51.100.114, every: 1s, statuses: [404, 404, 404, 404, 404, 404, 200, 200], sizes: [146, 146, 146, 146, 146, 146, 733, 281], ua: Go-http-client/1.1, paths: [/admin, /old, /phpinfo.php, /test.php, /server-status, /console, /.env, /.git/config]}
+
+- id: settings-then-a-scan
+  title: The settings of a site, and a scan after them
+  expect: {signals: [secret_files_taken, high_rate_recon_burst], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.115, sizes: [733, 281], paths: [/.env, /.git/config]}
+    - {log: access, ip: 198.51.100.115, gap: 40s, every: 1s, statuses: [404], sizes: [146], paths: [/admin, /old, /phpinfo.php, /test.php, /server-status, /console, /manager, /jenkins]}
