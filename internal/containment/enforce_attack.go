@@ -123,7 +123,7 @@ func (e *Enforcer) AnswerAttack(ctx context.Context, id string, block bool, acto
 	if block {
 		entry = LedgerAttackApproved
 	}
-	if _, err := e.cfg.Ledger.Append(entry, a.Actor, firstNonEmpty(a.Server, "edge")+" "+id, map[string]string{
+	if _, err := writeLedger(e.cfg.Ledger, entry, a.Actor, firstNonEmpty(a.Server, "edge")+" "+id, map[string]string{
 		"id": id, "target": a.Server, "deed": string(a.Deed), "waiting": strconv.Itoa(len(waiting)),
 		"until": a.Until.Format(time.RFC3339), "channel": a.Channel,
 	}); err != nil {

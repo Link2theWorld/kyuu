@@ -572,6 +572,19 @@ func (s *Server) recordConsoleLedger(action, target, actor string, detail map[st
 	if s.cfg.Ledger == nil {
 		return errors.New("dashboard: audit ledger is required for interactive mutations")
 	}
+	_, err := s.cfg.Ledger.Append(action, actor, target, consoleDetails(detail))
+	return err
+}
+
+// recordConsoleRemoval is recordConsoleLedger for a stop, an undo or a refusal. Those go on when it cannot be written: the
+// enforcer reports that.
+func (s *Server) recordConsoleRemoval(action, target, actor string, detail map[string]string) {
+	if s.cfg.Ledger != nil {
+		_, _ = s.cfg.Ledger.AppendRemoval(action, actor, target, consoleDetails(detail))
+	}
+}
+
+func consoleDetails(detail map[string]string) map[string]string {
 	sanitized := make(map[string]string, len(detail)+1)
 	sanitized["decision"] = "requested"
 	for k, v := range detail {
@@ -579,8 +592,7 @@ func (s *Server) recordConsoleLedger(action, target, actor string, detail map[st
 			sanitized[sk] = escapeUntrustedField(defangEmbeddedURLs(v), 160)
 		}
 	}
-	_, err := s.cfg.Ledger.Append(action, actor, target, sanitized)
-	return err
+	return sanitized
 }
 
 func decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
@@ -634,10 +646,7 @@ func (s *Server) handleAPIEnforcementAction(w http.ResponseWriter, r *http.Reque
 		return
 
 	case "off":
-		if err := s.recordConsoleLedger("dashboard.enforcement.off", "all", actor, nil); err != nil {
-			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
-			return
-		}
+		s.recordConsoleRemoval("dashboard.enforcement.off", "all", actor, nil)
 		res, err := s.cfg.Console.EnforcementOff(r.Context(), actor)
 		if err != nil {
 			s.writeCodedError(w, http.StatusBadRequest, err)
@@ -711,16 +720,10 @@ func (s *Server) handleAPIEnforcementAction(w http.ResponseWriter, r *http.Reque
 		}
 		rec, err = s.cfg.Console.ApproveEnforcement(r.Context(), id, actor)
 	case "deny":
-		if lErr := s.recordConsoleLedger("dashboard.enforcement.deny", id, actor, nil); lErr != nil {
-			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
-			return
-		}
+		s.recordConsoleRemoval("dashboard.enforcement.deny", id, actor, nil)
 		rec, err = s.cfg.Console.DenyEnforcement(r.Context(), id, actor)
 	case "rollback":
-		if lErr := s.recordConsoleLedger("dashboard.enforcement.rollback", id, actor, map[string]string{"reason": body.Reason}); lErr != nil {
-			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
-			return
-		}
+		s.recordConsoleRemoval("dashboard.enforcement.rollback", id, actor, map[string]string{"reason": body.Reason})
 		rec, err = s.cfg.Console.RollbackEnforcement(r.Context(), id, actor, strings.TrimSpace(body.Reason))
 	default:
 		s.writeJSONError(w, http.StatusNotFound, "Unknown enforcement verb")

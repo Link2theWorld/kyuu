@@ -115,7 +115,7 @@ func (e *Enforcer) hostRequest(rec core.EnforcementRecord, c Candidate, op Enfor
 	case ActionRestrictServicePort:
 		req.Proto = c.Port.Proto
 		req.Port = c.Port.Port
-		req.Allow = append([]string(nil), e.cfg.AllowCIDRs...)
+		req.Allow = mergeUniqueCIDRs(e.cfg.AllowCIDRs, c.Port.AllowCIDRs)
 	case ActionRateLimitPort:
 		req.Proto = c.RateLimit.Proto
 		req.Port = c.RateLimit.Port
@@ -146,7 +146,7 @@ func (e *Enforcer) applyHost(ctx context.Context, rec core.EnforcementRecord, c 
 	}
 	return map[string]string{
 		"host.channel": e.cfg.Host.Name(), "host.backend": rc.Backend, "host.rules": strconv.Itoa(rc.Rules),
-		"host.families": rc.Families, "host.docker_user": rc.DockerUser, receiptOwners: strings.Join(spared, ","),
+		"host.families": rc.Families, "host.not_covered": rc.NotCovered, receiptOwners: strings.Join(spared, ","),
 	}, nil
 }
 

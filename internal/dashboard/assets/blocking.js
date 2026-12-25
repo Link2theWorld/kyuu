@@ -16,7 +16,9 @@ const T = {
 
   // Why something could not be done on a server. Other reasons use the copy under "w:".
   'f:journal': ['读不到登录记录', 'The login records cannot be read', '로그인 기록을 읽을 수 없음', 'ログイン記録を読み取れません'],
-  'f:ss': ['缺少 ss 命令', 'The command ss is missing', 'ss 명령이 없음', 'ss コマンドがありません'],
+  'f:ss': ['看不到现在谁登录着', 'Who is logged in now cannot be read', '지금 누가 로그인해 있는지 읽을 수 없음', '今ログインしている人を読み取れません'],
+  'f:flock': ['服务器缺少 flock 命令，装上 util-linux', 'The command flock is missing on the server. Install util-linux', '서버에 flock 명령이 없습니다. util-linux를 설치하세요', 'サーバーに flock コマンドがありません。util-linux をインストールしてください'],
+  'f:sources': ['名单里的地址都不能封', 'None of the addresses in the list can be blocked', '목록의 주소를 모두 차단할 수 없음', 'リストのアドレスはどれもブロックできません'],
   'f:other': ['运行 kyuu enforce status 看原因', 'Run kyuu enforce status for the reason', 'kyuu enforce status를 실행해 원인 확인', 'kyuu enforce status を実行して原因を確認'],
 
   // States of an open action
@@ -71,6 +73,8 @@ const T = {
   'y:visitors_address': ['很多访客共用这个地址', 'Many visitors share this address', '여러 방문자가 함께 쓰는 주소', '多くの訪問者が共用するアドレスです'],
   'y:undone_before': ['上次拦截被撤回了', 'The last block was undone', '지난번 차단은 되돌려짐', '前回のブロックは取り消されました'],
   'y:worse_before': ['上次拦截后，服务器或网站打不开', 'After the last block the server or a site did not answer', '지난번 차단 뒤 서버나 사이트가 응답하지 않음', '前回のブロック後、サーバーかサイトが応答しませんでした'],
+  'y:logins_unread': ['读不到这台服务器的登录记录', 'KYUU could not read who signs in to the server', '이 서버의 로그인 기록을 읽을 수 없음', 'このサーバーのログイン記録を読み取れません'],
+  'y:unsure_server': ['日志没写是哪台服务器', 'The log does not say which server it is about', '로그에 어느 서버인지 적혀 있지 않음', 'ログにどのサーバーか書かれていません'],
   'y:no_expiry': ['这台机器的防火墙不能到时自动解除', 'The firewall of this machine cannot lift it by itself', '이 컴퓨터의 방화벽은 시간이 되어도 스스로 해제하지 못함', 'このマシンのファイアウォールは時間が来ても自動で解除できません'],
   'y:maybe_owner': ['可能是管理这台服务器的人', 'It may be somebody who runs the server', '이 서버를 관리하는 사람일 수 있음', 'このサーバーを管理する人かもしれません'],
   'y:many_people': ['好几个人从这个地址登录过', 'Several people signed in from this address', '여러 사람이 이 주소에서 로그인함', '複数の人がこのアドレスからログインしました'],
@@ -141,9 +145,11 @@ export function automatic(t, d, card) {
 /* ---------- Actions ---------- */
 // Why KYUU acts or asks. A reason without copy says nothing, and neither does one that says less than the deed.
 const LESS = ['attack_seen', 'decoy_used'];
+// An open login with a password. An attacker can have guessed it.
+const GUESS = ['password', 'login'];
 export const because = (t, a) => {
   const deed = about(t, 'd', a.deed);
-  if (a.owner && a.owner.how !== 'visitors') return join([say(t, 'y:owner_address'), sign(t, a.owner), deed]);
+  if (a.owner && a.owner.how !== 'visitors') return join([say(t, GUESS.includes(a.owner.how) ? 'y:maybe_owner' : 'y:owner_address'), sign(t, a.owner), deed]);
   const tried = a.status === 'pending' && a.failure && failure(t, a.failure, a.target_id);
   return join([tried, deed, a.owner ? say(t, 'y:visitors_address') : !(deed && LESS.includes(a.reason)) && about(t, 'y', a.reason)]);
 };

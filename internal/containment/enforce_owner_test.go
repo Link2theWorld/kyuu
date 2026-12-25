@@ -3,6 +3,7 @@ package containment
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -96,7 +97,7 @@ func TestOwnerIsNotBlockedWithoutAPerson(t *testing.T) {
 				}
 				return
 			}
-			if rep.Outcomes[0].Event != EventQueued || rec.Status != core.EnforcementPending || rec.Verdict != string(VerdictAsk) || rec.Reason != "owner_address" || rec.Trial != nil {
+			if rep.Outcomes[0].Event != EventQueued || rec.Status != core.EnforcementPending || rec.Verdict != string(VerdictAsk) || rec.Reason != askAbout(rec.Owner) || rec.Trial != nil {
 				t.Fatalf("%s: %+v", rep.Outcomes[0].Event, rec)
 			}
 			if len(h.edge.applied) != 0 || countLedger(t, h, LedgerEnforcementQueued) != 1 {
@@ -203,11 +204,11 @@ func TestPortStaysOpenToTheOwner(t *testing.T) {
 	if rep := h.minute(); len(rep.Outcomes) != 0 || countLedger(t, h, LedgerEnforcementCorrected) != 1 {
 		t.Fatalf("%+v %v", rep, h.ledgerActions())
 	}
-	for i := range 40 {
+	for i := range MaxEnforceAllows {
 		h.wait(time.Second)
-		h.used("192.0.2." + string(rune('0'+i/10)) + string(rune('0'+i%10)))
+		h.used(fmt.Sprintf("192.0.2.%d", i))
 	}
-	if h.minute(); len(allowed()) != MaxEnforceAllows || !slices.Contains(allowed(), "198.51.100.0/24") || !slices.Contains(allowed(), "192.0.2.39/32") {
+	if h.minute(); len(allowed()) != MaxEnforceAllows || !slices.Contains(allowed(), "198.51.100.0/24") || !slices.Contains(allowed(), "192.0.2.127/32") {
 		t.Fatalf("%v", allowed())
 	}
 }
@@ -490,11 +491,14 @@ func TestServersAreAskedForLogins(t *testing.T) {
 		t.Fatalf("%+v %v", owners, err)
 	}
 
-	// Not every sshd writes to the journal. The action says that nobody could be seen there.
+	// Not every sshd writes to the journal. Whom a block would hit is then for a person to say.
 	web.noJournal = true
-	rec := h.block("web-1", "203.0.113.8", false)
-	if got := h.get(rec.ID); !slices.Equal(got.Trial.NotChecked, []string{"sites", "logins"}) {
-		t.Fatalf("%+v", got.Trial)
+	rec := h.process(blockCand("web-1", "203.0.113.8", true, false)).Outcomes[0].Record
+	if rec.Status != core.EnforcementPending || rec.Reason != string(core.AskLoginsUnread) {
+		t.Fatalf("%+v", rec)
+	}
+	if _, err := h.e.Approve(ctx, rec.ID, "cli:alice", "cli"); err != nil {
+		t.Fatal(err)
 	}
 	h.minute()
 	if ck := h.e.lastCheck(ctx, "web-1"); ck.Error != "" || ck.LoginsError == "" || ck.Differ != 0 || ck.Rules != 1 {

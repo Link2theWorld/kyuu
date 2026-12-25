@@ -20,6 +20,8 @@ import (
 const (
 	// ownerFor is how long an address counts after it was last seen.
 	ownerFor = 30 * 24 * time.Hour
+	// visitorsFor is the same for an address of many visitors, which are there every day.
+	visitorsFor = 24 * time.Hour
 	// loginsEvery is how often a server without rules is asked who logged in.
 	loginsEvery = 15 * time.Minute
 	// loginsOverlap is longer than a request takes, so that no login falls between two readings.
@@ -30,8 +32,11 @@ const (
 
 // askAbout is the reason why a person decides on an action against an address on the list.
 func askAbout(o *core.Owner) string {
-	if o.How == core.SeenVisitors {
+	switch {
+	case o.How == core.SeenVisitors:
 		return string(core.AskVisitorsAddress)
+	case o.Guess():
+		return string(core.AskMaybeOwner)
 	}
 	return string(core.AskOwnerAddress)
 }
@@ -49,6 +54,9 @@ func (e *Enforcer) ownersAt(ctx context.Context, fresh core.ServerCheck) ([]core
 		return nil, err
 	}
 	owners = slices.DeleteFunc(owners, func(o core.Owner) bool {
+		if o.How == core.SeenVisitors && !o.Removed {
+			return o.LastSeen.Before(now.Add(-visitorsFor))
+		}
 		return o.LastSeen.Before(now.Add(-ownerFor)) && (o.How != core.OwnerByHand || o.Removed)
 	})
 	checks, err := e.Checks(ctx)
@@ -127,13 +135,14 @@ func (e *Enforcer) hitsOwner(rec core.EnforcementRecord, owners []core.Owner) *c
 
 // spare lets a request leave the owner alone, and returns for which addresses. What they have open from inside a blocked
 // network goes on, and a port that is closed or limited stays open to them. Whoever blocks this very address wants what is
-// open there to end. A limit counts by address, so it also leaves out those that stand for many visitors.
+// open there to end. A limit counts by address, so it also leaves out those that stand for many visitors. A login with a
+// password opens no port.
 func spare(req *EnforceRequest, owners []core.Owner) []string {
 	src, _ := core.ParseAddrOrPrefix(req.Src)
 	var spared []string
 	for _, o := range owners {
 		at, err := core.ParseAddrOrPrefix(o.Address)
-		if err != nil || o.Removed || o.How == core.SeenVisitors && req.Kind != ActionRateLimitPort {
+		if err != nil || o.Removed || o.How == core.SeenVisitors && req.Kind != ActionRateLimitPort || o.Guess() && req.Kind != ActionBlockSource {
 			continue
 		}
 		list := &req.Allow
@@ -208,7 +217,7 @@ func (e *Enforcer) readServer(ctx context.Context, ck *core.ServerCheck) (Enforc
 	case !rc.LoginsRead.Log:
 		ck.LoginsError = "the journal of sshd could not be read"
 	case !rc.LoginsRead.Open:
-		ck.LoginsError = "the command ss is missing"
+		ck.LoginsError = "ss shows no connections of sshd"
 	}
 	if rc.LoginsRead.Log {
 		ck.LoginsAt = now
@@ -253,7 +262,7 @@ func (e *Enforcer) RemoveOwner(ctx context.Context, address, actor string) (core
 }
 
 func (e *Enforcer) noteOwner(action, actor string, o core.Owner) error {
-	_, err := e.cfg.Ledger.Append(action, firstNonEmpty(strings.TrimSpace(actor), "unknown"), "enforcement", map[string]string{"address": o.Address, "how": o.How})
+	_, err := writeLedger(e.cfg.Ledger, action, firstNonEmpty(strings.TrimSpace(actor), "unknown"), "enforcement", map[string]string{"address": o.Address, "how": o.How})
 	return err
 }
 

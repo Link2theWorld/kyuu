@@ -128,10 +128,7 @@ func RunApprove(ctx context.Context, g GlobalOptions, opts ApproveOptions) (*App
 	if err != nil {
 		return nil, err
 	}
-	ledger, err := security.OpenLedger(cfg.Storage.LedgerPath)
-	if err != nil {
-		return nil, err
-	}
+	ledger := security.OpenLedgerForRemoval(cfg.Storage.LedgerPath) // a broken one takes no new rule
 	gate, err := newWAFGate(g, cfg, vault, ledger)
 	if err != nil {
 		return nil, err
@@ -140,7 +137,9 @@ func RunApprove(ctx context.Context, g GlobalOptions, opts ApproveOptions) (*App
 		rules, err := loadPendingWAFRules(cfg)
 		for _, rule := range rules {
 			if rule.RequestID == opts.Rollback {
-				if err := gate.Rollback(ctx, rule, strings.TrimSpace(opts.Approver)); err != nil {
+				if err := gate.Rollback(ctx, rule, strings.TrimSpace(opts.Approver)); errors.Is(err, cloudflare.ErrRemovalUnrecorded) {
+					_, _ = fmt.Fprintf(g.stdout(), " %s\n", core.SanitizeUntrustedText(err.Error(), 240)) // it is gone all the same
+				} else if err != nil {
 					return nil, err
 				}
 				_, _ = fmt.Fprintf(g.stdout(), " Cloudflare mitigation rolled back · %s\n", rule.RequestID)

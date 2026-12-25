@@ -860,8 +860,14 @@ func (s *AutoDefenseService) MissionReportForBundle(bundleID string) (*agents.Mi
 // resolveWakeTarget returns the server that a bundle is about. A log names the site of a request or the computer that wrote
 // the line. Neither has to be the ID of a server, and a block for any other name has nowhere to go.
 func (s *AutoDefenseService) resolveWakeTarget(ctx context.Context, bundle anomaly.AnomalyEvidenceBundle) string {
+	server, _ := s.wakeTarget(ctx, bundle)
+	return server
+}
+
+// wakeTarget is resolveWakeTarget. It also reports whether that is the server for sure, and not the first of several.
+func (s *AutoDefenseService) wakeTarget(ctx context.Context, bundle anomaly.AnomalyEvidenceBundle) (server string, sure bool) {
 	servers := make(map[string]string) // by name
-	server, worst := "", 0
+	worst := 0
 	for _, ev := range append(slices.Clip(bundle.Events), anomaly.AnomalyEvent{TargetID: bundle.TargetID, Hostname: bundle.Hostname}) {
 		name := firstNonEmpty(ev.TargetID, ev.Metadata[anomaly.MetaLogHost], ev.Hostname)
 		if _, looked := servers[name]; !looked {
@@ -872,24 +878,24 @@ func (s *AutoDefenseService) resolveWakeTarget(ctx context.Context, bundle anoma
 		}
 	}
 	if server != "" {
-		return server
+		return server, true
 	}
 	if id := firstNonEmpty(bundle.TargetID, s.defaultTarget); id != "" {
-		return id
+		return id, true
 	}
 	if len(s.policy.TargetIDs) > 0 && strings.TrimSpace(s.policy.TargetIDs[0]) != "" {
-		return strings.TrimSpace(s.policy.TargetIDs[0])
+		return strings.TrimSpace(s.policy.TargetIDs[0]), len(s.policy.TargetIDs) == 1
 	}
 	// The logs are files on this computer.
 	for _, t := range s.cfg.Targets {
 		if t.Type == core.TargetTypeLocal {
-			return t.ID
+			return t.ID, true
 		}
 	}
 	if len(s.cfg.Targets) > 0 {
-		return firstNonEmpty(s.cfg.Targets[0].ID, s.cfg.Targets[0].Host, "local")
+		return firstNonEmpty(s.cfg.Targets[0].ID, s.cfg.Targets[0].Host, "local"), len(s.cfg.Targets) == 1
 	}
-	return firstNonEmpty(bundle.Hostname, "local")
+	return firstNonEmpty(bundle.Hostname, "local"), true
 }
 
 // newLiveBoard returns a board for the notices of the logs that the service reads.
@@ -955,8 +961,11 @@ func sameName(host, name string) bool {
 }
 
 func (s *AutoDefenseService) handleWakeBundle(ctx context.Context, bundle anomaly.AnomalyEvidenceBundle) (anomaly.WakeExecutionResult, error) {
-	targetRef := s.resolveWakeTarget(ctx, bundle)
+	targetRef, sure := s.wakeTarget(ctx, bundle)
 	evidence := anomalyBundleToAgentSummary(bundle)
+	if !sure && evidence.AskFirst == "" {
+		evidence.AskFirst = core.AskUnsureServer
+	}
 	if evidence.TargetID != "" {
 		evidence.TargetID = targetRef
 	}

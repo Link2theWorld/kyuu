@@ -17,6 +17,7 @@ const (
 	AskKnownAccount    AskReason = "known_account"
 	AskOutsideDecoy    AskReason = "outside_decoy"
 	AskUnsureSource    AskReason = "unsure_source"
+	AskUnsureServer    AskReason = "unsure_server"
 	AskUnconfirmed     AskReason = "unconfirmed"
 	AskNetworkRange    AskReason = "network_range"
 	AskSharedRange     AskReason = "shared_range"
@@ -33,6 +34,7 @@ const (
 	// About what happened before, the server and the configuration.
 	AskUndoneBefore AskReason = "undone_before"
 	AskWorseBefore  AskReason = "worse_before"
+	AskLoginsUnread AskReason = "logins_unread"
 	AskNoExpiry     AskReason = "no_expiry"
 	AskByRule       AskReason = "rule_ask"
 )
@@ -46,6 +48,7 @@ var askReasons = map[AskReason]string{
 	AskKnownAccount:    "perhaps somebody with an account on the server",
 	AskOutsideDecoy:    "only decoys that anybody can find were touched",
 	AskUnsureSource:    "the address in the log may be made up",
+	AskUnsureServer:    "the log does not say which server it is about",
 	AskUnconfirmed:     "the source address is not verified",
 	AskNetworkRange:    "a whole range of addresses",
 	AskSharedRange:     "a kind of address that many people share",
@@ -58,6 +61,7 @@ var askReasons = map[AskReason]string{
 	AskUnknownKind:     "KYUU does not know this kind of action",
 	AskUndoneBefore:    "the last block was undone",
 	AskWorseBefore:     "after the last block the server or a site did not answer",
+	AskLoginsUnread:    "KYUU could not read who signs in to the server",
 	AskNoExpiry:        "the firewall of this machine cannot lift it by itself",
 	AskByRule:          "a rule in kyuu.yaml asks for it",
 }

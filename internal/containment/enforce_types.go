@@ -85,12 +85,14 @@ type Decision struct {
 }
 
 // ServicePortSpec restricts a published AI service port to loopback, private and allowlisted sources,
-// on the host (INPUT) and for Docker-published ports (DOCKER-USER, matched on the pre-DNAT port).
+// on the host (INPUT) and for Docker-published ports (FORWARD, matched on the port of the host).
 type ServicePortSpec struct {
 	TargetID string `json:"target_id"`
 	Service  string `json:"service"`
 	Port     int    `json:"port"`
 	Proto    string `json:"proto"`
+	// AllowCIDRs keep access, besides enforcement.allow_cidrs and the owner.
+	AllowCIDRs []string `json:"allow_cidrs,omitempty"`
 }
 
 // RateLimitPortSpec throttles per-source-IP request rate on a service port without hard-blocking shared NATs.
@@ -105,7 +107,7 @@ type RateLimitPortSpec struct {
 }
 
 // OOBEgressSpec blocks outbound DNS, TLS and HTTP to an out-of-band capture service from host processes
-// (OUTPUT) and containers (DOCKER-USER). Domains match themselves and subdomains; Suffixes match subdomains only.
+// (OUTPUT) and containers (FORWARD). Domains match themselves and subdomains; Suffixes match subdomains only.
 type OOBEgressSpec struct {
 	TargetID string   `json:"target_id"`
 	Service  string   `json:"service"`
@@ -203,7 +205,8 @@ const MaxEnforceDomainLength = 120
 const (
 	maxEnforceDomains = 32
 	maxEnforceExcepts = 32
-	MaxEnforceAllows  = 32 // also of the addresses of the owner
+	MaxEnforceAllows  = 128 // also of the addresses of the owner
+	MaxAllowCIDRs     = 32  // of these, from the configuration and for one action each. The owner has the rest
 )
 
 func invalidf(format string, args ...any) error {
@@ -247,6 +250,7 @@ func (c Candidate) Validate() error {
 		if s.Proto != "tcp" {
 			return invalidf("unsupported protocol %q", s.Proto)
 		}
+		return validAllowCIDRs(s.AllowCIDRs)
 	case ActionRateLimitPort:
 		s := c.RateLimit
 		if s == nil {
@@ -270,14 +274,7 @@ func (c Candidate) Validate() error {
 		if s.Burst < 1 || s.Burst > 100000 {
 			return invalidf("burst must be 1..100000")
 		}
-		if len(s.AllowCIDRs) > MaxEnforceAllows {
-			return invalidf("too many allow_cidrs")
-		}
-		for _, a := range s.AllowCIDRs {
-			if _, err := core.ParseAddrOrPrefix(a); err != nil {
-				return invalidf("invalid allow_cidr %q", a)
-			}
-		}
+		return validAllowCIDRs(s.AllowCIDRs)
 	case ActionBlockOOBEgress:
 		s := c.Egress
 		if s == nil {
@@ -375,6 +372,18 @@ func (c Candidate) SourcePrefix() (netip.Prefix, bool) {
 		return netip.Prefix{}, false
 	}
 	return p, true
+}
+
+func validAllowCIDRs(list []string) error {
+	if len(list) > MaxAllowCIDRs {
+		return invalidf("at most %d allow_cidrs", MaxAllowCIDRs)
+	}
+	for _, a := range list {
+		if _, err := core.ParseAddrOrPrefix(a); err != nil {
+			return invalidf("invalid allow_cidr %q", a)
+		}
+	}
+	return nil
 }
 
 // Renewable reports whether the action is renewed while its finding persists.

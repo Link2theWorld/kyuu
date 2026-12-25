@@ -219,6 +219,10 @@ func (l *simLedger) Append(action, _, _ string, details map[string]string) (secu
 
 func (l *simLedger) List() ([]security.LedgerEntry, error) { return nil, nil }
 
+func (l *simLedger) AppendRemoval(action, actor, target string, details map[string]string) (security.LedgerEntry, error) {
+	return l.Append(action, actor, target, details)
+}
+
 // process is one KYUU: `kyuu serve`, or a command on the terminal.
 type process struct {
 	*mortal

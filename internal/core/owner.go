@@ -45,10 +45,16 @@ func OwnerAddress(addr netip.Addr) (string, bool) {
 	return ClientKey(addr.String()), true
 }
 
+// Guess reports whether a password is all that speaks for the owner. An attacker can have guessed it.
+func (o Owner) Guess() bool { return o.How == OwnerByPass || o.How == OwnerByLogin }
+
 // Whose says whose address it is and how it was recognised.
 func (o Owner) Whose() string {
-	if o.How == SeenVisitors {
+	switch {
+	case o.How == SeenVisitors:
 		return o.Sign()
+	case o.Guess():
+		return "perhaps an address of the owner, " + o.Sign()
 	}
 	return "an address of the owner, " + o.Sign()
 }

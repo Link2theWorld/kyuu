@@ -76,6 +76,7 @@ func (h *recordingHostChannel) Enforce(_ context.Context, targetID string, req c
 	}
 	rules := h.rules[targetID]
 	rc := containment.EnforceReceipt{Op: string(req.Op), Status: "ok", ID: req.ID, Rules: 1, Backend: "nftables", Families: "4"}
+	rc.LoginsRead.Open, rc.LoginsRead.Log = true, true
 	switch req.Op {
 	case containment.EnforceApply, containment.EnforceRenew:
 		rules[req.ID] = req

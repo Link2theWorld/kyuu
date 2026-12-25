@@ -439,6 +439,11 @@ func (e *Enforcer) ExpireDue(ctx context.Context) (EnforcementReport, error) {
 	if err != nil {
 		rep.Errors = append(rep.Errors, err.Error())
 	}
+	if actor := e.unstored.Load(); actor != nil {
+		if err := e.storeStop(ctx, *actor); err != nil {
+			rep.Errors = append(rep.Errors, "the stop is not stored: "+err.Error())
+		}
+	}
 	if mode, err := e.EffectiveMode(ctx); err != nil {
 		rep.Errors = append(rep.Errors, err.Error())
 	} else if e.stopped(mode) {
@@ -603,7 +608,7 @@ func (e *Enforcer) Off(ctx context.Context, actor string) (OffReport, error) {
 			notStored = append(notStored, fmt.Errorf("%s: %w", what, err))
 		}
 	}
-	stored("mode", e.overrideMode(ctx, string(ModeObserve), ModeObserve, actor, "off"))
+	stored("mode", e.storeStop(ctx, actor))
 	recs, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Statuses: []core.EnforcementStatus{
 		core.EnforcementPending, core.EnforcementApplying, core.EnforcementActive}})
 	stored("records", err)
@@ -613,13 +618,15 @@ func (e *Enforcer) Off(ctx context.Context, actor string) (OffReport, error) {
 	for _, s := range e.hostServers(recs) {
 		onServer[s] = nil
 	}
-	var open, elsewhere []core.EnforcementRecord
+	var open []core.EnforcementRecord
+	elsewhere := make(map[string][]core.EnforcementRecord) // by what holds them: when Cloudflare is silent, a proxy still answers
 	open, rep.Cancelled = e.markStopped(ctx, recs, undo, stored)
 	for _, rec := range open {
 		if _, ok := onServer[rec.TargetID]; ok && slices.Contains(rec.Channels, LegHost) {
 			onServer[rec.TargetID] = append(onServer[rec.TargetID], rec)
 		} else {
-			elsewhere = append(elsewhere, rec)
+			by := firstNonEmpty(rec.Receipts["waf.backend"], strings.Join(rec.Channels, "+"))
+			elsewhere[by] = append(elsewhere[by], rec)
 		}
 	}
 	finish := func(recs []core.EnforcementRecord, host func() error) (left []error) {
@@ -665,16 +672,28 @@ func (e *Enforcer) Off(ctx context.Context, actor string) (OffReport, error) {
 			mu.Unlock()
 		})
 	}
-	wg.Go(func() {
-		for _, l := range finish(elsewhere, nil) {
-			fail("not on a server", l)
-		}
-	})
+	for _, recs := range elsewhere {
+		wg.Go(func() {
+			for _, l := range finish(recs, nil) {
+				fail("not on a server", l)
+			}
+		})
+	}
 	wg.Wait()
 	slices.Sort(rep.RolledBack)
 	slices.Sort(rep.Cleared)
 	slices.Sort(rep.Errors)
 	return rep, errors.Join(notStored...)
+}
+
+// storeStop stores that KYUU only watches from now on. Until that works, this process goes by the wish.
+func (e *Enforcer) storeStop(ctx context.Context, actor string) error {
+	e.unstored.Store(&actor)
+	err := e.overrideMode(ctx, string(ModeObserve), ModeObserve, actor, "off")
+	if mode, merr := RuntimeMode(ctx, e.cfg.Store, e.cfg.Mode); merr == nil && mode == ModeObserve {
+		e.unstored.Store(nil)
+	}
+	return err
 }
 
 func (e *Enforcer) stop(actor string) core.EnforcementUndo {
@@ -719,7 +738,7 @@ func (e *Enforcer) clear(ctx context.Context, server, actor string) error {
 	ctx, cancel := context.WithTimeout(ctx, offLimit)
 	defer cancel()
 	// The stop goes on when the audit ledger cannot be written. The change of the mode has reported that.
-	_, _ = e.cfg.Ledger.Append(LedgerEnforcementDispatched, actor, server, map[string]string{"op": "off"})
+	_, _ = writeLedger(e.cfg.Ledger, LedgerEnforcementDispatched, actor, server, map[string]string{"op": "off"})
 	last := e.lastCheck(ctx, server)
 	last.Tried = e.now()
 	ck := last

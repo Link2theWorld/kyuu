@@ -132,7 +132,8 @@ func (e *Enforcer) beginTrial(ctx context.Context, rec *core.EnforcementRecord, 
 		return s.err
 	}
 	unread := notChecked(*rec, s.answers)
-	if slices.Contains(rec.Channels, LegHost) && ck.LoginsError != "" {
+	blind := slices.Contains(rec.Channels, LegHost) && ck.LoginsError != ""
+	if blind {
 		unread = append(unread, lookLogins)
 	}
 	if c.Kind == ActionBlockSource {
@@ -140,12 +141,18 @@ func (e *Enforcer) beginTrial(ctx context.Context, rec *core.EnforcementRecord, 
 		if err != nil {
 			return err
 		}
-		if owner := ownerIn(owners, c.Block.Source); owner != nil {
-			if len(rec.Receipts) > 0 && missingReceipt(*rec) == "" {
-				return errors.New(owner.Whose()) // the next check takes back what is in effect
+		owner := ownerIn(owners, c.Block.Source)
+		begun := len(rec.Receipts) > 0 && missingReceipt(*rec) == "" // the rule at Cloudflare is in effect
+		if owner != nil && begun {
+			return errors.New(owner.Whose()) // the next check takes it back
+		}
+		if owner != nil || blind && !begun {
+			why := string(core.AskLoginsUnread)
+			if owner != nil {
+				why = askAbout(owner)
 			}
 			return e.change(ctx, rec, func(r *core.EnforcementRecord) {
-				r.Status, r.Verdict, r.Reason, r.Rule, r.Owner = core.EnforcementPending, string(VerdictAsk), askAbout(owner), "", owner
+				r.Status, r.Verdict, r.Reason, r.Rule, r.Owner = core.EnforcementPending, string(VerdictAsk), why, "", owner
 				r.Trial, r.Auto, r.Error, r.ExpiresAt = nil, false, "", timePtr(e.now().Add(e.cfg.ApprovalTTL))
 			})
 		}
@@ -191,6 +198,11 @@ func (e *Enforcer) asksFirst(ctx context.Context, rec *core.EnforcementRecord, c
 		return string(core.AskNoExpiry), nil // a rule would stay when KYUU dies
 	}
 	word, err := e.lastWord(ctx, c)
+	if err == nil && word == nil && c.Kind == ActionBlockSource { // the same address, on another server
+		var recs []core.EnforcementRecord
+		recs, err = e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Subject: rec.Subject})
+		word = lastWord(slices.DeleteFunc(recs, func(r core.EnforcementRecord) bool { return r.Kind != rec.Kind }), e.now())
+	}
 	if err != nil || word != nil {
 		return string(core.AskUndoneBefore), err
 	}

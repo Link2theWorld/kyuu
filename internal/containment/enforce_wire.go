@@ -809,6 +809,9 @@ func RenderHostDraft(req EnforceRequest, header string) (contain, rollback strin
 	}
 	var c, r strings.Builder
 	writeDraftHeader(&c, header, "Run as root on the target. Rules expire on their own at "+enforceTime(req.Expires)+".")
+	if p, err := core.ParseAddrOrPrefix(req.Src); err == nil && p.IsSingleIP() {
+		fmt.Fprintf(&c, "case $(who -m 2>/dev/null) in *\"(%[1]s)\") echo 'You are logged in from %[1]s. Nothing was changed.' >&2; exit 1 ;; esac\n", p.Addr())
+	}
 	c.WriteString("set -e\nchanged=0\n")
 	for _, f := range []int{4, 6} {
 		bin := enforceBin(f)

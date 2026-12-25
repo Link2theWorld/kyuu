@@ -154,8 +154,12 @@ func failureCode(text string) string {
 		return CodeOldScript
 	case strings.Contains(text, "the journal of sshd"):
 		return "journal"
-	case strings.Contains(text, "the command ss is missing"):
+	case strings.Contains(text, "ss shows no connections"):
 		return "ss"
+	case strings.Contains(text, "the command flock is missing"):
+		return "flock"
+	case strings.Contains(text, "none of the sources can be blocked"):
+		return "sources"
 	}
 	return missReason(text)
 }
@@ -217,7 +221,9 @@ func (s *Server) answerAttack(w http.ResponseWriter, r *http.Request, id, verb, 
 		s.writeJSONError(w, http.StatusNotFound, "Unknown enforcement action")
 		return
 	}
-	if err := s.recordConsoleLedger("dashboard.enforcement."+verb, id, actor, nil); err != nil {
+	if verb == "deny" {
+		s.recordConsoleRemoval("dashboard.enforcement.deny", id, actor, nil)
+	} else if err := s.recordConsoleLedger("dashboard.enforcement.approve", id, actor, nil); err != nil {
 		s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
 		return
 	}

@@ -43,7 +43,9 @@ func (f *firewalls) Enforce(_ context.Context, server string, req containment.En
 	default:
 		f.other = append(f.other, server+" "+string(req.Kind))
 	}
-	return containment.EnforceReceipt{Op: string(req.Op), Status: "ok", ID: req.ID, Rules: 1}, nil
+	rc := containment.EnforceReceipt{Op: string(req.Op), Status: "ok", ID: req.ID, Rules: 1}
+	rc.LoginsRead.Open, rc.LoginsRead.Log = true, true
+	return rc, nil
 }
 
 // sites answers for every site: KYUU requests those of a server before and after a block.

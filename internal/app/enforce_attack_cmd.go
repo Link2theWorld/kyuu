@@ -21,7 +21,13 @@ type AttackReport struct {
 
 // RunEnforceAnswer decides about all requests of an attack at once, and about the sources that do the same later.
 func RunEnforceAnswer(ctx context.Context, g GlobalOptions, id string, block bool, opts EnforceOptions) (*AttackReport, error) {
-	rt, err := openEnforcement(g, opts, true)
+	open := openForRecord
+	if block {
+		open = func(g GlobalOptions, opts EnforceOptions) (*enforcementRuntime, error) {
+			return openEnforcement(g, opts, true)
+		}
+	}
+	rt, err := open(g, opts)
 	if err != nil {
 		return nil, err
 	}

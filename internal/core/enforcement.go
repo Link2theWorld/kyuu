@@ -472,6 +472,7 @@ type EnforcementFilter struct {
 	Statuses []EnforcementStatus
 	ID       string
 	Key      string
+	Subject  string
 	Limit    int
 }
 

@@ -49,7 +49,7 @@ func (s *AutoDefenseService) noteVisitors(ctx context.Context, v anomaly.Visitor
 // noteKeyLogin stores where a login came from that the log of sshd shows, for servers that KYUU cannot ask themselves.
 func (s *AutoDefenseService) noteKeyLogin(ctx context.Context, l anomaly.KeyLogin) {
 	switch l.Account {
-	case "git", "gitea", "gitlab", "gogs", "forgejo":
+	case "git", "gitea", "gitlab", "gitolite", "gitolite3", "gogs", "forgejo":
 		return // everybody who has a repository there
 	}
 	addr, err := netip.ParseAddr(l.IP)
