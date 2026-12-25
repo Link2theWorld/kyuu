@@ -2,11 +2,13 @@ package zerotrust
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/remediation"
+	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
 )
 
 // RuleZT02AIServiceConfig flags self-hosted AI service settings that hand the service to whoever reaches it, and
@@ -38,6 +40,12 @@ func evaluateAIServiceConfig(eval core.EvalContext) ([]core.Finding, error) {
 		}
 		cfg := stringMapVal(cf.Data["ai_config"])
 		if cfg == nil {
+			continue
+		}
+		// The file with the key can have a finding of its own.
+		if file := strVal(cf.Data, "ai_settings_file"); slices.ContainsFunc(eval.FactsOfKind(credfile.FactKindCredentialFile), func(f core.Fact) bool {
+			return f.TargetID == cf.TargetID && file != "" && strVal(f.Data, "path") == file && strVal(f.Data, "file_class") == credfile.ClassLLMGateway
+		}) {
 			continue
 		}
 		complete, _ := boolVal(cf.Data, "ai_env_complete")

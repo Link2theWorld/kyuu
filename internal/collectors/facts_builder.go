@@ -305,7 +305,7 @@ func buildContainerRuntimeFact(collector, targetID string, c ContainerRuntimeEnt
 	}
 	for k, v := range map[string]string{
 		"engine": c.Engine, "container_id": c.ID, "compose_project": c.ComposeProject, "compose_service": c.ComposeService, "compose_dir": c.ComposeDir,
-		"service_unit": c.ServiceUnit, "service_file": c.ServiceFile,
+		"service_unit": c.ServiceUnit, "service_file": c.ServiceFile, "ai_settings_file": c.AISettingsFile,
 	} {
 		if v != "" {
 			data[k] = v

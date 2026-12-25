@@ -304,7 +304,8 @@ type ContainerRuntimeEntry struct {
 	AIConfig map[string]string
 	// AIEnvComplete is true when AIConfig was read from the full container environment, false when part of it
 	// may come from files KYUU did not read (compose env_file).
-	AIEnvComplete bool
+	AIEnvComplete  bool
+	AISettingsFile string // the file on the host with the example key of LiteLLM
 	// AutoRemove is set for "docker run --rm": the container is gone once it stops, and its data with it.
 	AutoRemove bool
 

@@ -24,7 +24,7 @@ func renderEnvToken(h *Host, f core.Finding, params map[string]string) core.Reme
 	case f.RuleID == "secrets.in_git":
 		return h.takeOutOfGit(f)
 	case f.Evidence["default_master_key"] == true:
-		return core.RemediationPlan{Before: []core.PlanNote{note("gateway_default_key", "file", file)}}
+		return core.RemediationPlan{Before: []core.PlanNote{note("gateway_default_key", "file", file), note("choose_key", "command", gatewayKey)}}
 	case f.Evidence["world_accessible"] == false:
 		return core.RemediationPlan{Before: []core.PlanNote{note("ai_service_reads",
 			"service", stringFromEvidence(f.Evidence, "exposed_service"), "file", file, "port", stringFromEvidence(f.Evidence, "exposed_port"))}}

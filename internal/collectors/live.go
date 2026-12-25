@@ -463,7 +463,7 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 		uses     []string
 		known    []string
 		programs []Program
-		litellm  string // whether the settings file of LiteLLM has a master key
+		litellm  string // whether the settings file of LiteLLM has a master key, and its path
 		service  string // the unit that makes the container, and its file
 		uid      int
 		free     bool // from AppArmor and SELinux
@@ -569,16 +569,6 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 		c.EnvFiles = strings.FieldsFunc(labels[id]["com.docker.compose.project.environment_file"], comma)
 		c.ServiceUnit, c.ServiceFile, _ = strings.Cut(rec.service, " ")
 		c.Uses = rec.uses
-		if c.AIConfig != nil && rec.litellm != "" {
-			key := rec.litellm
-			switch key {
-			case "none", "env":
-				key = cmp.Or(c.AIConfig["MASTER_KEY"], "none")
-			case "default":
-				key = "default_in_file"
-			}
-			c.AIConfig["MASTER_KEY"] = key
-		}
 		if rec.uid >= 0 {
 			c.RunningAsRoot = rec.uid == 0
 			c.UIDKnown = true
@@ -596,6 +586,17 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 			if m.Type == "bind" {
 				c.Mounts = append(c.Mounts, ContainerMount{m.Source, m.Destination})
 			}
+		}
+		if c.AIConfig != nil && rec.litellm != "" {
+			key, file, _ := strings.Cut(rec.litellm, " ")
+			env := cmp.Or(c.AIConfig["MASTER_KEY"], "none")
+			switch {
+			case key == "none", key == "env", key == "unread" && env == "default":
+				key = env
+			case key == "default":
+				key, c.AISettingsFile = "default_in_file", c.outside(file)
+			}
+			c.AIConfig["MASTER_KEY"] = key
 		}
 		for _, e := range rec.env {
 			name, _, _ := strings.Cut(e, "=")

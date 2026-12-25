@@ -476,7 +476,6 @@ func renderAIServiceSettings(h *Host, f core.Finding, _ map[string]string) core.
 		change        containerChange // set, and more
 		byHand        []core.PlanNote // besides the change, when the commands cannot make it
 		before, after []core.PlanNote // whoever makes it
-		randomKey     = "echo sk-$(openssl rand -hex 24)"
 		salt          string
 	)
 	compose := &composeRun{host: h, mark: "kyuu-login"}
@@ -509,7 +508,7 @@ func renderAIServiceSettings(h *Host, f core.Finding, _ map[string]string) core.
 	case "no_key", "default_key":
 		file := c.envFiles()[max(len(c.EnvFiles), 1)-1]
 		plan.Variant, set = "litellm", settings{{"LITELLM_MASTER_KEY", "${LITELLM_MASTER_KEY:?}"}}
-		byHand = []core.PlanNote{note("choose_key", "command", randomKey)}
+		byHand = []core.PlanNote{note("choose_key", "command", gatewayKey)}
 		plan.After = []core.PlanNote{note("new_key", "name", c.Name, "command", h.command([]step{run("grep ^LITELLM_MASTER_KEY= %s", shellWord(file))}))}
 		compose.vars = []string{"LITELLM_MASTER_KEY=" + checkValue}
 		if issues[0] == "default_key" && isSet("DATABASE_URL") && !slices.Contains(c.EnvNames, "LITELLM_SALT_KEY") {
@@ -522,7 +521,7 @@ func renderAIServiceSettings(h *Host, f core.Finding, _ map[string]string) core.
 		}
 		compose.undo = func(mark string) []step { return []step{script(oldKeyScript, mark, file)} }
 	case "default_key_in_file":
-		return core.RemediationPlan{Before: []core.PlanNote{note("key_in_file", "name", c.Name, "command", randomKey)}, After: after}
+		return core.RemediationPlan{Before: []core.PlanNote{note("key_in_file", "name", c.Name, "command", gatewayKey)}, After: after}
 	case "proxy_auth_off":
 		plan.Variant, set = "mcp-inspector", settings{{"DANGEROUSLY_OMIT_AUTH", ""}}
 		before = []core.PlanNote{note("starts_programs", "name", c.Name)}
@@ -571,6 +570,9 @@ func renderAIServiceSettings(h *Host, f core.Finding, _ map[string]string) core.
 
 // webUIData is where Open WebUI keeps its chats and accounts.
 const webUIData = "/app/backend/data"
+
+// gatewayKey makes a key that LiteLLM takes.
+const gatewayKey = "echo sk-$(openssl rand -hex 24)"
 
 // newLogin is a program that gives the account of Open WebUI a password of its own while the login is off. Everybody
 // is that account until then, with the password admin, which goes on working once the login is on.

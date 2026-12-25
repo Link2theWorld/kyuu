@@ -191,6 +191,38 @@ unset|/srv/gw/compose.yml||SUFFIX|
 	}
 }
 
+// LiteLLM takes the key of its settings file, and without one that of its environment.
+func TestLiveKeyOfLiteLLM(t *testing.T) {
+	for _, tc := range []struct{ lines, key, file string }{
+		{"litellm a1 none /app/config.yaml", "none", ""},
+		{"env a1 LITELLM_MASTER_KEY\nlitellm a1 none /app/config.yaml", "set", ""},
+		{"env a1 LITELLM_MASTER_KEY=default\nlitellm a1 env /app/config.yaml", "default", ""},
+		{"env a1 LITELLM_MASTER_KEY=default\nlitellm a1 set /app/config.yaml", "set", ""},
+		{"env a1 LITELLM_MASTER_KEY\nlitellm a1 default /app/config.yaml", "default_in_file", "/srv/gw/config.yaml"},
+		{"litellm a1 default /app/more/config.yaml", "default_in_file", "/etc/more/config.yaml"},
+		{"litellm a1 default /home/config.yaml", "default_in_file", ""}, // a file of the image
+		{"env a1 LITELLM_MASTER_KEY=default\nlitellm a1 unread /app/config.yaml", "default", ""},
+		{"env a1 LITELLM_MASTER_KEY\nlitellm a1 unread", "unread", ""},
+		{"litellm a1 unread", "unread", ""},
+	} {
+		facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "h"}, `===KYUU_META===
+host=h
+collector=2
+===KYUU_SECTION:containers===
+engine=docker running=1
+{"Engine":"docker","Id":"a1","Name":"/gw","Config":{"User":"","Image":"docker.litellm.ai/berriai/litellm:main-stable"},"Mounts":[{"Type":"bind","Source":"/srv/gw/config.yaml","Destination":"/app/config.yaml"},{"Type":"bind","Source":"/etc/more","Destination":"/app/more"}]}
+`+tc.lines+"\n===KYUU_END===\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		gw := factsOf(facts, collectors.FactContainerRuntime)["gw"]
+		file, _ := gw["ai_settings_file"].(string)
+		if got := fmt.Sprint(gw["ai_config"]); got != "map[MASTER_KEY:"+tc.key+"]" || file != tc.file {
+			t.Errorf("%s: %s %q", tc.lines, got, file)
+		}
+	}
+}
+
 // Podman puts a format into {{range .}}, and knows the field by the name ID that is Id in its JSON. Docker takes both.
 func TestContainerFormatsWorkInPodman(t *testing.T) {
 	script, err := os.ReadFile(filepath.Join("..", "..", "scripts", "kyuu-readonly-collect.sh"))

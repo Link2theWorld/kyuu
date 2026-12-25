@@ -1521,8 +1521,7 @@ emit_containers() {
         # shellcheck disable=SC2086
         "$ct_engine" inspect --format "$(printf '%s' "$ct_main" | sed "s/ENGINE/$ct_engine/")" $ct_ids 2>/dev/null </dev/null || true
         # shellcheck disable=SC2086
-        "$ct_engine" inspect --format '{{.ID}} {{.State.Pid}} {{if or .HostConfig.Privileged .HostConfig.CapAdd}}more{{else}}usual{{end}} {{.Config.Image}} {{range .Args}}{{.}} {{end}}' $ct_ids 2>/dev/null </dev/null | while read -r ct_id ct_pid ct_rights ct_image ct_args; do
-            case "$ct_id" in *[!0-9a-f]*) continue ;; esac # another line of an argument
+        "$ct_engine" inspect --format '{{.ID}} {{.State.Pid}} {{if or .HostConfig.Privileged .HostConfig.CapAdd}}more{{else}}usual{{end}} {{.Config.Image}} {{json .Args}}' $ct_ids 2>/dev/null </dev/null | while read -r ct_id ct_pid ct_rights ct_image ct_args; do
             [ -r "/proc/${ct_pid}/status" ] || continue
             # The user the main process runs as now: many images start as root and drop the privilege.
             printf 'uid %s %s\n' "$ct_id" "$(awk '$1 == "Uid:" { print $2 }' "/proc/${ct_pid}/status" 2>/dev/null || true)"
@@ -1637,32 +1636,39 @@ emit_container_service() {
 }
 
 # emit_litellm_key ID PID ARGUMENTS: whether the settings file that LiteLLM reads has a master key:
-# none, env (it takes LITELLM_MASTER_KEY), default (the example that everybody knows), set, or unread.
+# none, env (it takes LITELLM_MASTER_KEY), default (the example that everybody knows), set, or unread,
+# with the path of the file in the container. ARGUMENTS is a list in JSON.
 emit_litellm_key() {
     lk_file=$(printf '%s\n' "$3" | awk '{
-        for (i = 1; i <= NF; i++) {
-            if ($i ~ /^--config=/) { print substr($i, 10); exit }
-            if ($i == "--config" || $i == "-c") { print $(i + 1); exit }
-        }
+        gsub(/\\[nrt]/, " ")
+        gsub(/[][",\047;()\\]|\\u0026/, " ") # a shell can start it as well
+        gsub(/=/, " ")
+        n = split($0, word, " ")
+        for (i = 1; i < n; i++) if (word[i] == "--config") { print word[i + 1]; exit }
+        for (i = 1; i < n; i++) if (word[i] == "-c" && word[i + 1] ~ /\.ya?ml$/) { print word[i + 1]; exit }
     }')
-    lk_state=unread
     case "$lk_file" in
-        '') lk_state=none ;;
-        /*) lk_file="/proc/$2/root${lk_file}" ;;
-        *) lk_file="/proc/$2/cwd/${lk_file}" ;;
+        '') printf 'litellm %s none\n' "$1"; return 0 ;;
+        *[!A-Za-z0-9_./-]*) printf 'litellm %s unread\nunread|settings of LiteLLM|not found\n' "$1"; return 0 ;;
+        /*) ;;
+        *) lk_file="$(readlink "/proc/$2/cwd" 2>/dev/null || true)/${lk_file#./}" ;;
     esac
-    if [ -n "$lk_file" ] && [ -r "$lk_file" ]; then
-        lk_state=$(awk '
-            /^[^[:space:]#]/ { inside = /^general_settings:/ }
-            inside && /^[[:space:]]+["\047]?master_key["\047]?:/ {
-                sub(/^[^:]*:[[:space:]]*/, "")
-                sub(/[[:space:]]+#.*$/, "")
-                gsub(/["\047[:space:]]/, "")
-                state = $0 == "" ? "none" : $0 == "os.environ/LITELLM_MASTER_KEY" ? "env" : $0 == "sk-" "1234" ? "default" : "set"
-            }
-            END { print (state ? state : "none") }' "$lk_file")
+    lk_path="/proc/$2/root${lk_file}"
+    # The container decides what is there: a pipe would keep the audit waiting.
+    if [ ! -f "$lk_path" ] || [ ! -r "$lk_path" ]; then
+        printf 'litellm %s unread %s\nunread|settings of LiteLLM in %s|not readable\n' "$1" "$lk_file" "$lk_file"
+        return 0
     fi
-    printf 'litellm %s %s\n' "$1" "$lk_state"
+    lk_state=$(head -c "$CRED_MAX" "$lk_path" 2>/dev/null | awk '
+        /^[^[:space:]#]/ { inside = /^general_settings:/ }
+        inside && /^[[:space:]]+["\047]?master_key["\047]?:/ {
+            sub(/^[^:]*:[[:space:]]*/, "")
+            sub(/[[:space:]]+#.*$/, "")
+            gsub(/["\047[:space:]]/, "")
+            state = $0 == "" ? "none" : $0 == "os.environ/LITELLM_MASTER_KEY" ? "env" : $0 == "sk-" "1234" ? "default" : "set"
+        }
+        END { print (state ? state : "none") }')
+    printf 'litellm %s %s %s\n' "$1" "$lk_state" "$lk_file"
 }
 
 # emit_compose_files CONTAINERS: the lines in the Compose files of the running containers that set
@@ -1672,8 +1678,8 @@ emit_litellm_key() {
 emit_compose_files() {
     printf '%s\n' "$1" | awk '
         match($0, /^label [^ ]+ com\.docker\.compose\.project\.(config_files|working_dir|environment_file)=/) {
-            key = $3
-            gsub(/=.*|^.*project\./, "", key)
+            key = substr($0, 1, RLENGTH - 1)
+            sub(/^.*\./, "", key)
             if (!($2 in known)) { known[$2] = 1; ids[++n] = $2 }
             value[$2, key] = substr($0, RLENGTH + 1)
         }
@@ -1696,7 +1702,7 @@ emit_compose_files() {
         done)
         printf '%s\n' "$cf_files" | tr ',' '\n' | while IFS= read -r cf_file; do
             case "$cf_file" in /*) ;; *) continue ;; esac
-            if [ -r "$cf_file" ]; then
+            if [ -f "$cf_file" ] && [ -r "$cf_file" ]; then
                 emit_compose_file "$cf_file" "$cf_names"
             else
                 printf 'unread|%s|not readable\n' "$cf_file"

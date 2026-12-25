@@ -11,6 +11,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/remediation"
+	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
 	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
@@ -114,6 +115,11 @@ func TestAIServicesWithoutALogin(t *testing.T) {
 		})
 	}
 	const webui, litellm, inspector = "ghcr.io/open-webui/open-webui:main", "docker.litellm.ai/berriai/litellm:main-stable", "ghcr.io/modelcontextprotocol/inspector:latest"
+	mounted := container(litellm, true, map[string]string{"MASTER_KEY": "default_in_file"})
+	mounted.Data["ai_settings_file"] = "/srv/gw/config.yaml"
+	settingsFile := func(path string) core.Fact {
+		return credfile.BuildFacts("ssh", "web", "protected", []credfile.FileRecord{{Path: path, Class: credfile.ClassLLMGateway, Mode: "0600"}}, now)[0]
+	}
 
 	for name, tc := range map[string]struct {
 		facts  []core.Fact
@@ -129,16 +135,19 @@ func TestAIServicesWithoutALogin(t *testing.T) {
 		"sign-up at every start":       {[]core.Fact{container(webui, true, map[string]string{"ENABLE_SIGNUP": "true", "DEFAULT_USER_ROLE": "user", "ENABLE_PERSISTENT_CONFIG": "false"})}, "HIGH Open WebUI sign-up open · default role user [signup_open]", false},
 		"login off and sign-up open": {[]core.Fact{container(webui, true, map[string]string{"WEBUI_AUTH": "false", "ENABLE_SIGNUP": "true", "DEFAULT_USER_ROLE": "user", "ENABLE_PERSISTENT_CONFIG": "false"})},
 			"HIGH Open WebUI login off [login_off signup_open]", false},
-		"sign-up by default":                {[]core.Fact{container(webui, true, map[string]string{"DEFAULT_USER_ROLE": "admin", "ENABLE_PERSISTENT_CONFIG": "false"})}, "HIGH Open WebUI sign-up open · default role admin [signup_open]", false},
-		"sign-up not known":                 {[]core.Fact{container(webui, false, map[string]string{"DEFAULT_USER_ROLE": "admin", "ENABLE_PERSISTENT_CONFIG": "false"})}, "", false},
-		"LiteLLM without a key":             {[]core.Fact{container(litellm, true, map[string]string{"MASTER_KEY": "none"})}, "HIGH LiteLLM without a key [no_key]", false},
-		"LiteLLM with the example key":      {[]core.Fact{container(litellm, true, map[string]string{"MASTER_KEY": "default"})}, "HIGH LiteLLM example key in use [default_key]", false},
-		"LiteLLM example key in a file":     {[]core.Fact{container(litellm, true, map[string]string{"MASTER_KEY": "default_in_file"})}, "HIGH LiteLLM example key in use [default_key_in_file]", false},
-		"LiteLLM with a key":                {[]core.Fact{container(litellm, true, map[string]string{"MASTER_KEY": "set"}), socket("litellm", 4000)}, "", true},
-		"LiteLLM with a file nobody read":   {[]core.Fact{container(litellm, true, map[string]string{"MASTER_KEY": "unread"})}, "", false},
-		"LiteLLM with nothing known":        {[]core.Fact{container(litellm, true, map[string]string{})}, "", false},
-		"MCP Inspector login off":           {[]core.Fact{container(inspector, true, map[string]string{"DANGEROUSLY_OMIT_AUTH": "true"})}, "HIGH MCP Inspector proxy auth off [proxy_auth_off]", false},
-		"MCP Inspector with its own logins": {[]core.Fact{container(inspector, true, map[string]string{})}, "", false},
+		"sign-up by default":            {[]core.Fact{container(webui, true, map[string]string{"DEFAULT_USER_ROLE": "admin", "ENABLE_PERSISTENT_CONFIG": "false"})}, "HIGH Open WebUI sign-up open · default role admin [signup_open]", false},
+		"sign-up not known":             {[]core.Fact{container(webui, false, map[string]string{"DEFAULT_USER_ROLE": "admin", "ENABLE_PERSISTENT_CONFIG": "false"})}, "", false},
+		"LiteLLM without a key":         {[]core.Fact{container(litellm, true, map[string]string{"MASTER_KEY": "none"})}, "HIGH LiteLLM without a key [no_key]", false},
+		"LiteLLM with the example key":  {[]core.Fact{container(litellm, true, map[string]string{"MASTER_KEY": "default"})}, "HIGH LiteLLM example key in use [default_key]", false},
+		"LiteLLM example key in a file": {[]core.Fact{container(litellm, true, map[string]string{"MASTER_KEY": "default_in_file"})}, "HIGH LiteLLM example key in use [default_key_in_file]", false},
+		// secrets.llm_gateway_key names the file.
+		"LiteLLM example key in a file with a finding of its own": {[]core.Fact{mounted, settingsFile("/srv/gw/config.yaml")}, "", false},
+		"LiteLLM example key in another file":                     {[]core.Fact{mounted, settingsFile("/srv/other/config.yaml")}, "HIGH LiteLLM example key in use [default_key_in_file]", false},
+		"LiteLLM with a key":                                      {[]core.Fact{container(litellm, true, map[string]string{"MASTER_KEY": "set"}), socket("litellm", 4000)}, "", true},
+		"LiteLLM with a file nobody read":                         {[]core.Fact{container(litellm, true, map[string]string{"MASTER_KEY": "unread"})}, "", false},
+		"LiteLLM with nothing known":                              {[]core.Fact{container(litellm, true, map[string]string{})}, "", false},
+		"MCP Inspector login off":                                 {[]core.Fact{container(inspector, true, map[string]string{"DANGEROUSLY_OMIT_AUTH": "true"})}, "HIGH MCP Inspector proxy auth off [proxy_auth_off]", false},
+		"MCP Inspector with its own logins":                       {[]core.Fact{container(inspector, true, map[string]string{})}, "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var got []string
