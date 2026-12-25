@@ -129,6 +129,9 @@ func (a *HotDeployWAFAdapter) UpsertWAFRule(ctx context.Context, spec agents.WAF
 	req := containment.WAFRuleDeployRequest{
 		Spec:        cfSpec,
 		ForceDryRun: spec.DryRun,
+		Confirmed:   spec.Confirmed,
+		Deed:        spec.Deed,
+		Ask:         spec.Ask,
 	}
 	if spec.ApproveOnly && !spec.DryRun {
 		req.ModeOverride = containment.ModeApproveOnly
@@ -244,6 +247,8 @@ func (a *HotDeployFirewallAdapter) HotDeployFirewallRule(ctx context.Context, tg
 		Reason:     spec.Reason,
 		AnomalyID:  spec.AnomalyID,
 		Actor:      cloudflare.AutoDefenseApproverID,
+		Deed:       spec.Deed,
+		Ask:        spec.Ask,
 	}
 	if spec.ApproveOnly && !spec.DryRun {
 		req.ModeOverride = containment.ModeApproveOnly
@@ -436,6 +441,7 @@ func anomalyBundleToAgentSummary(b anomaly.AnomalyEvidenceBundle) agents.Anomaly
 		FirstSeen:          b.FirstSeen,
 		LastSeen:           b.LastSeen,
 		Summary:            b.Summary,
+		Deed:               anomaly.DeedOf(b.Category, b.Signals),
 		AskFirst:           b.AskFirst,
 	}
 }

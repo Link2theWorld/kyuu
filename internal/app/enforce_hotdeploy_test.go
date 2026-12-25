@@ -67,6 +67,7 @@ func TestNewHotDeployRuntimeLocalWAFAndAtomicFirewall(t *testing.T) {
 			Predicate: cloudflare.WAFRulePredicate{PathPrefixes: []string{"/graphql"}, UserAgentContains: []string{"artex"}},
 			TTL:       6 * time.Hour,
 			Reason:    "block ARTEX agent",
+			Actor:     "cli:operator",
 		},
 	})
 	if err != nil || wafRes.Status != "applied" || wafRes.Backend != cloudflare.WAFBackendLocalNginx {

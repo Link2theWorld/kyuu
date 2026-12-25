@@ -107,7 +107,7 @@ func TestAutomaticWAFRuleAgainstVisitorsAsks(t *testing.T) {
 		t.Helper()
 		res, err := h.ctrl.DeployWAFRule(context.Background(), WAFRuleDeployRequest{Spec: cloudflare.WAFRuleSpec{
 			Backend: cloudflare.WAFBackendCloudflare, Action: cloudflare.WAFActionManagedChallenge, TTL: 2 * time.Hour, Predicate: p, Actor: cloudflare.AutoDefenseApproverID,
-		}})
+		}, Confirmed: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -116,8 +116,15 @@ func TestAutomaticWAFRuleAgainstVisitorsAsks(t *testing.T) {
 	if res := deploy(cloudflare.WAFRulePredicate{SourceIPs: []string{"203.0.113.7"}}); res.Status != "queued_approval" || len(h.zone.live()) != 0 {
 		t.Fatalf("%+v, %d rules", res, len(h.zone.live()))
 	}
+	// So does one for a network, which has other people in it.
+	if res := deploy(cloudflare.WAFRulePredicate{SourceCIDRs: []string{"198.51.100.0/26"}}); res.Status != "queued_approval" || len(h.zone.live()) != 0 {
+		t.Fatalf("%+v, %d rules", res, len(h.zone.live()))
+	}
 	// A rule against what somebody does also counts for those who come through the proxy.
-	deploy(cloudflare.WAFRulePredicate{PathPrefixes: []string{"/old-admin"}})
+	res := deploy(cloudflare.WAFRulePredicate{PathPrefixes: []string{"/old-admin"}})
+	if _, err := h.ctrl.ApproveWAFRule(context.Background(), res.ActionID, "cli:operator", "cli"); err != nil {
+		t.Fatal(err)
+	}
 	if live := h.zone.live(); len(live) != 1 || strings.Contains(live[0]["expression"].(string), "203.0.113.7") {
 		t.Fatalf("%v", live)
 	}

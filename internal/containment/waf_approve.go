@@ -198,6 +198,17 @@ func (c *HotDeployController) ApproveWAFRule(ctx context.Context, idOrPrefix, ac
 	if changed := changedReceipts(rec.Receipts, shown); len(changed) > 0 {
 		return c.requeueWAF(db, claim, rec, request, norm, expr, changed, actor, now)
 	}
+	if isKYUUIdentity(rec.Actor) {
+		owners, err := c.owners(ctx)
+		if err != nil {
+			return c.releaseWAFClaim(db, claim, rec, err)
+		}
+		var spared []string
+		if norm, expr, spared = spareOwners(norm, expr, c.cfg.WAFGuard, owners); len(spared) > 0 {
+			shown = wafShownReceipts(norm, expr, c.wafZone(norm))
+			shown[receiptWAFOwners] = strings.Join(spared, " ")
+		}
+	}
 	return c.applyApprovedWAF(ctx, claim, rec, norm, shown, approver, actor, channel, now)
 }
 
@@ -413,7 +424,7 @@ func (c *HotDeployController) requeueWAF(
 	}); err != nil {
 		return c.releaseWAFClaim(ctx, claim, pending, err)
 	}
-	if err := c.persistWAFRecord(ctx, id, wafRecordKey(norm, expr), norm, core.EnforcementPending, proposer, now, &exp, receipts); err != nil {
+	if _, err := c.persistWAFRecord(ctx, id, wafRecordKey(norm, expr), norm, pending.Deed, core.EnforcementPending, proposer, now, &exp, receipts); err != nil {
 		return c.releaseWAFClaim(ctx, claim, pending, err)
 	}
 	why := strings.Join(changed, ", ")

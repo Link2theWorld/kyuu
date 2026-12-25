@@ -98,6 +98,14 @@ func (s *memEnforcementStore) EnforcementState(_ context.Context, key string) (s
 	return s.state[key], nil
 }
 
+func (s *memEnforcementStore) EnforcementStates(_ context.Context, prefix string) (map[string]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := maps.Clone(s.state)
+	maps.DeleteFunc(out, func(key, _ string) bool { return !strings.HasPrefix(key, prefix) })
+	return out, nil
+}
+
 func (s *memEnforcementStore) SetEnforcementState(_ context.Context, key, value string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
