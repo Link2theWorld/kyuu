@@ -38,6 +38,10 @@ var (
 	ErrSeparateWAFTokenRequired = errors.New("cloudflare: separate minimal-privilege WAF token vault ref is required")
 	// ErrLedgerRequired enforces tamper-evident Audit Ledger logging before any Cloudflare WAF write call.
 	ErrLedgerRequired = errors.New("cloudflare: audit ledger is required before executing approved WAF action")
+	// ErrRemovalUnrecorded means that the rule is gone and the audit ledger could not take the entry about it.
+	ErrRemovalUnrecorded = errors.New("cloudflare: the rule is gone, but the audit ledger has no entry about it")
+	// ErrWAFRuleNotOwned rejects the change of a rule that KYUU did not add.
+	ErrWAFRuleNotOwned = errors.New("cloudflare: the rule was not created by KYUU, or by an earlier version; create a new rule instead")
 	// ErrApprovalRequired indicates a missing or mismatched human approval record.
 	ErrApprovalRequired = errors.New("cloudflare: explicit human approval record is required")
 	// ErrUnauthorizedApprover indicates an approver ID outside the configured AllowedApprovers allowlist.
@@ -126,7 +130,8 @@ type WAFAppliedRule struct {
 }
 
 // WAFApprovalGate enforces default-off opt-in, separate minimal-privilege Vault token resolution,
-// managed_challenge + 7d expiration defaults, approver allowlist verification, and pre-execution Audit Ledger writes.
+// managed_challenge + 7d expiration defaults, approver allowlist verification, and Audit Ledger writes: before a rule is
+// added or changed, and after it is removed.
 type WAFApprovalGate struct {
 	mu               sync.Mutex
 	mutationMu       sync.Mutex
@@ -526,8 +531,8 @@ func (g *WAFApprovalGate) AppliedRules() []WAFAppliedRule {
 	return append([]WAFAppliedRule(nil), g.appliedRules...)
 }
 
-// RevokeExpired deletes any tracked rules whose 7-day (or configured) ExpiresAt has passed,
-// recording each revocation in `security.Ledger` before calling Cloudflare.
+// RevokeExpired deletes any tracked rules whose 7-day (or configured) ExpiresAt has passed and returns their IDs. Those
+// that the audit ledger could not take are among them, and in the error.
 func (g *WAFApprovalGate) RevokeExpired(ctx context.Context, now time.Time) ([]string, error) {
 	if g == nil {
 		return nil, nil
@@ -549,17 +554,19 @@ func (g *WAFApprovalGate) RevokeExpired(ctx context.Context, now time.Time) ([]s
 		if now.Before(r.ExpiresAt) {
 			continue
 		}
-		if err := g.revoke(ctx, r, "system", "cloudflare.waf.expire_revoke"); err != nil {
-			failures = append(failures, err)
-			continue
+		err := g.revoke(ctx, r, "system", "cloudflare.waf.expire_revoke")
+		if isGone(err) {
+			revokedIDs = append(revokedIDs, r.RuleID)
 		}
-		revokedIDs = append(revokedIDs, r.RuleID)
+		if !errors.Is(err, errUnsettled) {
+			failures = append(failures, err)
+		}
 	}
 
 	return revokedIDs, errors.Join(failures...)
 }
 
-// Revoke deletes one applied rule now, recording `cloudflare.waf.revoke` in security.Ledger before the API call.
+// Revoke deletes one applied rule now and records `cloudflare.waf.revoke`. After ErrRemovalUnrecorded the rule is gone.
 func (g *WAFApprovalGate) Revoke(ctx context.Context, rule WAFAppliedRule, actor string) error {
 	return g.revoke(ctx, rule, actor, "cloudflare.waf.revoke")
 }
@@ -618,15 +625,6 @@ func (g *WAFApprovalGate) revokeLocked(ctx context.Context, token string, rule W
 		}
 		rule = current
 	}
-	if _, err := g.ledger.Append(ledgerAction, core.SanitizeUntrustedText(actor, 80), firstCFString(rule.SourceIP, rule.ZoneID, rule.RuleID), map[string]string{
-		"request_id": rule.RequestID,
-		"zone_id":    rule.ZoneID,
-		"ruleset_id": rule.RulesetID,
-		"rule_id":    rule.RuleID,
-		"expired_at": rule.ExpiresAt.Format(time.RFC3339),
-	}); err != nil {
-		return err
-	}
 	var err error
 	switch {
 	case rule.Action == WAFActionUnderAttack:
@@ -645,8 +643,24 @@ func (g *WAFApprovalGate) revokeLocked(ctx context.Context, token string, rule W
 		}
 	}
 	g.untrack(rule.RuleID)
+	return recordRemoval(g.ledger, ledgerAction, core.SanitizeUntrustedText(actor, 80), firstCFString(rule.SourceIP, rule.ZoneID, rule.RuleID), map[string]string{
+		"request_id": rule.RequestID,
+		"zone_id":    rule.ZoneID,
+		"ruleset_id": rule.RulesetID,
+		"rule_id":    rule.RuleID,
+		"expired_at": rule.ExpiresAt.Format(time.RFC3339),
+	})
+}
+
+// recordRemoval adds the entry about a rule that is gone.
+func recordRemoval(ledger *security.Ledger, action, actor, target string, details map[string]string) error {
+	if _, err := ledger.AppendRemoval(action, actor, target, details); err != nil {
+		return fmt.Errorf("%w: %w", ErrRemovalUnrecorded, err)
+	}
 	return nil
 }
+
+func isGone(err error) bool { return err == nil || errors.Is(err, ErrRemovalUnrecorded) }
 
 func (g *WAFApprovalGate) untrack(ruleID string) {
 	g.mu.Lock()
@@ -805,7 +819,7 @@ func (g *WAFApprovalGate) InspectCustomRules(ctx context.Context, zoneID string)
 }
 
 // UpsertCustomRule validates a structured WAFRuleSpec, writes mandatory pre-execution Audit Ledger entries,
-// and creates (POST) or modifies in-place (PATCH, saving previous expression for rollback) a Cloudflare WAF rule.
+// and creates (POST) a Cloudflare WAF rule or modifies one of KYUU in place (PATCH, saving previous expression for rollback).
 func (g *WAFApprovalGate) UpsertCustomRule(
 	ctx context.Context,
 	spec WAFRuleSpec,
@@ -934,9 +948,10 @@ func (g *WAFApprovalGate) UpsertCustomRule(
 		if prev == nil {
 			return WAFAppliedRule{}, fmt.Errorf("cloudflare: rule %s not found in ruleset %s", norm.RuleID, rs.ID)
 		}
+		// The behavior rules of earlier versions have no mark. Those versions changed no rule of the user into one.
 		managed, _, _ := ParseKYUUWAFDescription(prev.Description)
-		if !managed && (norm.Predicate.Behavior != nil || approverID == AutoDefenseApproverID) {
-			return WAFAppliedRule{}, fmt.Errorf("cloudflare: rule %s was not created by KYUU; changing it needs the approval of a person", norm.RuleID)
+		if !isAddedByKYUU(prev.Description) && (!managed || norm.Predicate.Behavior == nil) {
+			return WAFAppliedRule{}, fmt.Errorf("%w (rule %s)", ErrWAFRuleNotOwned, norm.RuleID)
 		}
 		existingRulesetID = rs.ID
 	}
@@ -985,10 +1000,7 @@ func (g *WAFApprovalGate) UpsertCustomRule(
 		return WAFAppliedRule{}, fmt.Errorf("cloudflare: append WAF execution to ledger: %w", err)
 	}
 
-	desc := fmt.Sprintf("KYUU %s req=%s expires=%s", firstCFString(norm.Name, "auto-defense"), reqID, expiresAt.Format(time.RFC3339))
-	if prev == nil || isAddedByKYUU(prev.Description) {
-		desc += addedByKYUU
-	}
+	desc := fmt.Sprintf("KYUU %s req=%s expires=%s", firstCFString(norm.Name, "auto-defense"), reqID, expiresAt.Format(time.RFC3339)) + addedByKYUU
 	payload := cfCustomRulePayload{
 		Action:      string(action),
 		Expression:  expr,

@@ -530,6 +530,19 @@ func TestAuthMiddlewareLoopbackVaultBearerAndSessionCookie(t *testing.T) {
 			t.Errorf("%s /api/v1/findings expected 405, got %d", method, rec.Code)
 		}
 	}
+
+	// 4. A configured token that is not in the vault lets nobody in.
+	if err := vault.Delete("dashboard_auth_token"); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	tokenSrv.ServeHTTP(rec, newLoopbackRequest(http.MethodGet, "/api/v1/overview"))
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("without the configured token expected 401, got %d", rec.Code)
+	}
+	if _, err := dashboard.NewServer(dashboard.Config{Store: st, Vault: vault, AuthTokenVaultRef: "dashboard_auth_token"}); err == nil {
+		t.Error("the console starts without the configured token")
+	}
 }
 
 // The address of whoever is signed in counts as the owner's. One that a header names does not.

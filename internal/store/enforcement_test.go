@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -127,5 +128,51 @@ func TestEnforcementRecordsStore(t *testing.T) {
 	defer st2.Close()
 	if got, err := st2.GetEnforcementRecord(ctx, "enf_cccc00000004"); err != nil || got.Key != "block_oob_egress|web-1|interactsh" {
 		t.Fatalf("after reopen: %+v %v", got, err)
+	}
+}
+
+// An action that cannot be read can be in effect. The lists, and with them the emergency stop, still have it.
+func TestEnforcementRecordThatCannotBeRead(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)
+	exp := now.Add(time.Hour)
+	for _, tc := range []struct{ name, data, rules string }{
+		{"cut off", `{"id":"enf_000000000002","status":"act`, ""},
+		{"of a later version", `{"id":"enf_000000000002","status":7,"receipts":{"host.rules":"4"}}`, "4"},
+		{"another one", `{"id":"enf_000000000003","status":"expired","receipts":{"host.rules":"9"}}`, ""},
+		{"empty", `{}`, ""},
+	} {
+		st, err := Open(filepath.Join(t.TempDir(), "kyuu.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		for i, id := range []string{"enf_000000000001", "enf_000000000002", "enf_000000000003"} {
+			if err := st.PutEnforcementRecord(ctx, core.EnforcementRecord{
+				ID: id, Key: "block_source|web-1|" + id, Kind: "block_source", TargetID: "web-1", Subject: "203.0.113.7", Status: core.EnforcementActive,
+				CreatedAt: now.Add(time.Duration(i) * time.Second), UpdatedAt: now, ExpiresAt: &exp,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := st.db.Exec(`UPDATE enforcement_actions SET data = ? WHERE id = 'enf_000000000002'`, tc.data); err != nil {
+			t.Fatal(err)
+		}
+		recs, err := st.ListEnforcementRecords(ctx, core.EnforcementFilter{Statuses: []core.EnforcementStatus{core.EnforcementActive}})
+		if err != nil || len(recs) != 3 || recs[0].Subject != "203.0.113.7" {
+			t.Errorf("%s: %+v, %v", tc.name, recs, err)
+			continue
+		}
+		bad := recs[1]
+		if bad.ID != "enf_000000000002" || bad.Key != "block_source|web-1|enf_000000000002" || bad.Kind != "block_source" || bad.TargetID != "web-1" ||
+			bad.Status != core.EnforcementActive || !bad.UpdatedAt.Equal(now) || bad.ExpiresAt == nil || !bad.ExpiresAt.Equal(exp) ||
+			bad.Receipts["host.rules"] != tc.rules || !strings.Contains(bad.Error, "cannot be read") {
+			t.Errorf("%s: %+v", tc.name, bad)
+		}
+		next := bad
+		next.Status, next.UpdatedAt = core.EnforcementRolledBack, now.Add(time.Second)
+		if ok, err := st.SwapEnforcementRecord(ctx, next, bad); err != nil || !ok {
+			t.Errorf("%s: it cannot be ended: %v, %v", tc.name, ok, err)
+		}
 	}
 }
