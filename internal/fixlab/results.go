@@ -63,6 +63,8 @@ type Result struct {
 	System   string `json:"system"`
 	About    string `json:"about"`
 	Status   Status `json:"status"`
+	// Program is the real program that ran in place of its stand-in, with its version.
+	Program string `json:"program,omitempty"`
 	// Withheld is the code of the note that the plan gave in place of commands.
 	Withheld string `json:"withheld,omitempty"`
 	// Step is where a failed run stopped. Detail is the note, or why a setup does not exist on the system.

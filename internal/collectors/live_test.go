@@ -134,16 +134,20 @@ host=h
 collector=2
 ===KYUU_SECTION:containers===
 engine=docker running=2
-{"Engine":"docker","Id":"a1","Name":"/gw","Config":{"User":"","Image":"docker.litellm.ai/berriai/litellm:main-stable"},"HostConfig":{"Privileged":true,"NetworkMode":"gw_default","CapAdd":["CAP_SYS_ADMIN"]},"Mounts":[{"Type":"bind","Source":"/etc","Destination":"/host/etc","RW":false},{"Type":"bind","Source":"/root","Destination":"/r","RW":true}]}
+confines docker
+{"Engine":"docker","Id":"a1","Name":"/gw","Config":{"User":"","Image":"docker.litellm.ai/berriai/litellm:main-stable"},"HostConfig":{"Privileged":true,"NetworkMode":"gw_default","PidMode":"host","CapAdd":["CAP_SYS_ADMIN"]},"Mounts":[{"Type":"bind","Source":"/etc","Destination":"/host/etc","RW":false},{"Type":"bind","Source":"/root","Destination":"/r","RW":true},{"Type":"volume","Source":"/var/lib/docker/volumes/x/_data","Destination":"/data","RW":true}]}
 {"Engine":"docker","Id":"b2","Name":"/own","Config":{"User":"","Image":"example.com/own-litellm:1"}}
 litellm b2 none
 service b2 own.service /etc/containers/systemd/own.container
 uid a1 0
+uid b2 1000
+opt b2 unconfined
+user b2 1000 1000 own
+user b2 33 33,1000 www
 uses a1 /dev/ttyUSB0
 uses a1 net:wg0
 litellm a1 none
 env a1 OPENAI_API_KEY
-env a1 AZURE_API_KEY=
 label a1 com.docker.compose.project=gw
 label a1 com.docker.compose.service=gw
 label a1 com.docker.compose.project.working_dir=/srv/gw
@@ -152,11 +156,10 @@ label a1 com.docker.compose.project.environment_file=prod.env
 compose|/srv/gw/compose.yml|1||services:
 compose|/srv/gw/compose.yml|2|db|  db:
 compose|/srv/gw/compose.yml|9|gw|  gw:
-unset|/srv/gw/compose.yml|gw|OPENAI_API_KEY|OPENAI_API_KEY
-unset|/srv/gw/compose.yml|gw|AZURE_API_KEY|AZURE_API_KEY
-unset|/srv/gw/compose.yml|gw|TAG|
-unset|/srv/gw/compose.yml|db|PORT|
-unset|/srv/gw/compose.yml||SUFFIX|
+unset|/srv/gw/compose.yml|gw|OPENAI_API_KEY
+unset|/srv/gw/compose.yml|gw|TAG
+unset|/srv/gw/compose.yml|db|PORT
+unset|/srv/gw/compose.yml||SUFFIX
 ===KYUU_END===
 `)
 	if err != nil {
@@ -167,18 +170,53 @@ unset|/srv/gw/compose.yml||SUFFIX|
 		"uses":                  "[/dev/ttyUSB0 net:wg0]",
 		"sensitive_host_mounts": "[/etc /root]",
 		"read_only_mounts":      "[/etc]",
+		"writable_mounts":       "[/root]",
+		"mount_points":          "[/data /host/etc /r]", // in order, which Docker does not keep,
+		"pid_mode":              "host",
+		"confined":              "true",
 		"compose_env_files":     "[prod.env]",
 		"compose_lines":         "[/srv/gw/compose.yml:1:services: /srv/gw/compose.yml:9:  gw:]",
-		// AZURE_API_KEY is empty in the container too, and PORT belongs to another service.
-		"compose_unset": "[OPENAI_API_KEY TAG SUFFIX]",
-		"ai_config":     "map[MASTER_KEY:none]",
+		"compose_unset":         "[OPENAI_API_KEY TAG SUFFIX]", // PORT belongs to another service
+		"ai_config":             "map[MASTER_KEY:none]",
 	} {
 		if got := fmt.Sprint(gw[key]); got != want {
 			t.Errorf("%s: got %s, want %s", key, got, want)
 		}
 	}
-	if own := factsOf(facts, collectors.FactContainerRuntime)["own"]; own["service_unit"] != "own.service" || own["service_file"] != "/etc/containers/systemd/own.container" {
+	if own := factsOf(facts, collectors.FactContainerRuntime)["own"]; own["service_unit"] != "own.service" || own["service_file"] != "/etc/containers/systemd/own.container" || fmt.Sprint(own["uids"]) != "[1000 33]" || own["confined"] != nil {
 		t.Errorf("own: %v", own)
+	}
+}
+
+// LiteLLM takes the key of its settings file, and without one that of its environment.
+func TestLiveKeyOfLiteLLM(t *testing.T) {
+	for _, tc := range []struct{ lines, key, file string }{
+		{"litellm a1 none /app/config.yaml", "none", ""},
+		{"env a1 LITELLM_MASTER_KEY\nlitellm a1 none /app/config.yaml", "set", ""},
+		{"env a1 LITELLM_MASTER_KEY=default\nlitellm a1 env /app/config.yaml", "default", ""},
+		{"env a1 LITELLM_MASTER_KEY=default\nlitellm a1 set /app/config.yaml", "set", ""},
+		{"env a1 LITELLM_MASTER_KEY\nlitellm a1 default /app/config.yaml", "default_in_file", "/srv/gw/config.yaml"},
+		{"litellm a1 default /app/more/config.yaml", "default_in_file", "/etc/more/config.yaml"},
+		{"litellm a1 default /home/config.yaml", "default_in_file", ""}, // a file of the image
+		{"env a1 LITELLM_MASTER_KEY=default\nlitellm a1 unread /app/config.yaml", "default", ""},
+		{"env a1 LITELLM_MASTER_KEY\nlitellm a1 unread", "unread", ""},
+		{"litellm a1 unread", "unread", ""},
+	} {
+		facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "h"}, `===KYUU_META===
+host=h
+collector=2
+===KYUU_SECTION:containers===
+engine=docker running=1
+{"Engine":"docker","Id":"a1","Name":"/gw","Config":{"User":"","Image":"docker.litellm.ai/berriai/litellm:main-stable"},"Mounts":[{"Type":"bind","Source":"/srv/gw/config.yaml","Destination":"/app/config.yaml"},{"Type":"bind","Source":"/etc/more","Destination":"/app/more"}]}
+`+tc.lines+"\n===KYUU_END===\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		gw := factsOf(facts, collectors.FactContainerRuntime)["gw"]
+		file, _ := gw["ai_settings_file"].(string)
+		if got := fmt.Sprint(gw["ai_config"]); got != "map[MASTER_KEY:"+tc.key+"]" || file != tc.file {
+			t.Errorf("%s: %s %q", tc.lines, got, file)
+		}
 	}
 }
 
@@ -197,9 +235,10 @@ func TestContainerFormatsWorkInPodman(t *testing.T) {
 			Labels      map[string]string
 		}
 		HostConfig struct {
-			Privileged, AutoRemove bool
-			NetworkMode, CapAdd    string
-			RestartPolicy          struct{ Name string }
+			Privileged, AutoRemove       bool
+			NetworkMode, PidMode, CapAdd string
+			SecurityOpt                  []string
+			RestartPolicy                struct{ Name string }
 		}
 		Mounts          []string
 		NetworkSettings struct {

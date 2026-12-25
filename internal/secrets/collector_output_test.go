@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/Link2theWorld/kyuu/scripts"
 )
 
@@ -39,6 +41,29 @@ var (
 		"    labels:", "      - traefik.http.middlewares.auth.basicauth.users=admin:§", "      traefik.http.middlewares.auth.basicauth.users: \"admin:§\"",
 		"    healthcheck: { test: [\"CMD\", \"mysqladmin\", \"-p§\", \"ping\"] }", "tokens:", "  sk-§abcdefghijk0123456789:", "    secret: abcdefgh",
 	}, linesOfDotenv...)
+	// Compose files whose values go on over lines that start as far left as the names, or further. The collector prints
+	// the names of variables in them, and a few settings.
+	linesOfServices = [][]string{{
+		"x-key: \"§", "services:", "  §:", "    environment:", "      §: x\"", "services:", "  app:", "    image: example.com/app:1 # §",
+		"    command: \"sh -c '§", "    image: §", "    ports:", "      - §'\"", "    labels: [\"a=§\",", "    \"image: §\", {b: '§", "    image: §'}]", "    description: it's § \"",
+		"    environment:", "      PRIVATE_KEY: \"-----BEGIN RSA PRIVATE KEY-----", "      DEK-Info: §", "      §: x # \\\"", "      - §", "      # §", "", "      §abc/+=", "      -----END RSA PRIVATE KEY-----\"",
+		"      SETTINGS: '{\"token\": \"§\",", "      \"§\": \"it''s\",", "      §: 1", "      }' # '", "      TEXT: !!str |-", "        §: \"§", "      FOLDED: &text >2", "         \"§", "      ENABLE_SIGNUP: \"§\"", "      §/§: x", "      DB_PASSWORD: pa$§",
+		"    privileged: true",
+	}, {
+		"services:", "  app:", "    entrypoint:", "      - |", "        \"§", "      - >-", "       '§", "    environment:", "      - 'PRIVATE_KEY=-----BEGIN RSA PRIVATE KEY-----", "      §", "      - §", "      - §=x", "      -----END RSA PRIVATE KEY-----'",
+		"      - \"TOKEN=§\" # \"", "      - ENABLE_SIGNUP=§", "      - §/§=x", "    privileged: true",
+	}, {
+		"services:", "  app:", "    environment: {", "      PRIVATE_KEY: \"§\", TOKEN: '§',", "      §: x, SETTINGS: {§: x}", "    }", "    privileged: true",
+	}, {
+		"services:", "  db:", "    environment:", "      PRIVATE_KEY: \"-----BEGIN RSA PRIVATE KEY-----", "§", "§: x", "  §: x", "    §: x", "-----END RSA PRIVATE KEY-----\"", "      TOKEN: \"§\"", "  app:", "    privileged: true",
+	}, {
+		"services:", "  app:", "    environment:", "      A: ${A:-§}", "      B: \"§ ${B-x § ${C:-§}} §\"", "      DB_PASSWORD: ${D:?§}", "      E: §$§$$§", "    command: x ${F:-§} x$§", "    labels: [\"a=${G:-§}\", \"§\"]", "    privileged: true",
+	}, {
+		"x-key: &key §", "x-list: &list [§, \"§\"]", "x-text: &text |", "  privileged: §", "x-env: &env", "  TOKEN: &token \"§\"", "  \"§\": x", "  <<: {TOKEN: §}", "x-base: &base", "  privileged: &flag §", "  environment: {A: §}",
+		"  <<: [*env, {B: §}]", "services:", "  db: &db {environment: {TOKEN: §}}", "  app: &app", "    <<: {environment: {A: §}}", "    environment: &all", "      <<: {B: §}", "      A: &a §", "    labels: &labels [§]", "    privileged: true",
+	}}
+	// What the containers of such files have.
+	linesOfBoxes = []string{"has app image=§", "has app command=sh -c § ", "has app A=§", "has app TEXT=§", "§", "set §=§", "has § A=§", "has app port 80/tcp {\"HostIp\":\"§\",\"HostPort\":\"§\"}"}
 	linesOfNginx = []string{
 		"user www-data;", "http {", "  # password = \"§\"", "  set $password \"§ §\"; set $token '§'; set $secret §;", "  proxy_set_header Authorization \"Basic §\"; # §",
 		"  proxy_set_header X-Api-Key", "    \"§\";", "  map $arg_token $known { default 0; \"§\" 1; § 1; root §; server_name §; }",
@@ -115,6 +140,7 @@ var (
 		// Settings that turn the login of a service off, next to the same ones with a password.
 		`arg c1 "--ServerApp.token="`, `arg c1 "--NotebookApp.token=§"`, `arg c1 "--basic_auth=admin:§"`, `arg c1 "--auth"`, `arg c1 "none"`, `arg c1 "--auth=§"`,
 		"env c1 NEO4J_AUTH=none", "env c1 NEO4J_AUTH=neo4j/§",
+		"opt c1 seccomp={\"names\": [\"§\"]}", "opt c1 apparmor=§", "opt c1 label=disable",
 	}
 	// What the firewall tools print, by command. A rule can look for a word in the traffic, too.
 	linesOfFirewalls = map[string][]string{
@@ -221,12 +247,23 @@ func TestCollectorPrintsNoValues(t *testing.T) {
 			}
 			emit_containers`, write("containers", marked(linesOfContainers, "%s")),
 			"env c1 POSTGRES_PASSWORD", "env c1 POSTGRES_USER=shop", "Host(`shop.example.com`)", "arg c1 --requirepass\n", "arg c1 -c\n", "arg c1 --auth\n", "arg c1 --keyFile\n", "arg c1 --user\n", "arg c1 --pass\n",
-			"arg c1 --ServerApp.token=\n", "arg c1 --NotebookApp.token\n", "arg c1 --basic_auth\n", "arg c1 --auth=none\n", "env c1 NEO4J_AUTH=none\n", "env c1 NEO4J_AUTH\n")
+			"arg c1 --ServerApp.token=\n", "arg c1 --NotebookApp.token\n", "arg c1 --basic_auth\n", "arg c1 --auth=none\n", "env c1 NEO4J_AUTH=none\n", "env c1 NEO4J_AUTH\n", "opt c1 unconfined\n")
+		for i, lines := range linesOfServices {
+			text := marked(lines, "%s")
+			if err := yaml.Unmarshal([]byte(text), &map[string]any{}); err != nil {
+				t.Fatalf("Compose file %d: %v\n%s", i, err, text)
+			}
+			file := write(fmt.Sprintf("app%d/compose.yml", i), text)
+			write(fmt.Sprintf("app%d/.env", i), marked(linesOfDotenv, "%s"))
+			write("boxes", marked(linesOfBoxes, "%s"))
+			label := write("labels", "label c1 com.docker.compose.project.config_files="+file+"\nlabel c1 com.docker.compose.project.working_dir="+filepath.Dir(file))
+			run(shell, fmt.Sprintf("Compose file %d", i), definitions+"\ndocker() { cat \"${FILE%/*}/boxes\"; }\nemit_compose_files \"$(cat \"$FILE\")\"", label, "|app|    privileged: true\n")
+		}
 		write("host/etc/shadow", "root:*:1::::::\nu0:$6$"+mark+"$x:1::::::\n")
 		// The label of a container names its Compose files, and an image can bring labels.
 		run(shell, "a Compose file that is none", definitions+`
 			emit_compose_files "label x com.docker.compose.project.config_files=$FILE,$FILE.yml"`,
-			strings.TrimSuffix(write("host/etc/shadow.yml", "services:\n  web:\n    image: ${IMAGE}\n"), ".yml"), "|IMAGE|")
+			strings.TrimSuffix(write("host/etc/shadow.yml", "services:\n  web:\n    image: ${IMAGE}\n"), ".yml"), "|web|IMAGE\n")
 		write("host/etc/passwd", "root:x:0:0::/root:/bin/sh\nu0:x:1000:1000:"+mark+":/home/u0:/bin/sh\nu1:x:1001:1001::/home/u1:/bin/sh\n")
 		write("host/etc/sudoers", marked(linesOfSudoers, "%s")+"@includedir /etc/sudoers.d\n")
 		write("host/etc/sudoers.d/x", marked(linesOfSudoers, "%s"))

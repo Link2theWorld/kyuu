@@ -487,22 +487,27 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 		uses     []string
 		known    []string
 		programs []Program
-		litellm  string // whether the settings file of LiteLLM has a master key
+		litellm  string // whether the settings file of LiteLLM has a master key, and its path
 		service  string // the unit that makes the container, and its file
 		clients  map[int][]string
 		uid      int
+		free     bool // from AppArmor and SELinux
 	}
-	type unset struct{ file, service, name, setting string }
+	type unset struct{ file, service, name string }
 	byID := map[string]*record{}
 	var order []string
 	labels := map[string]map[string]string{}
+	confines := map[string]bool{} // by engine
 	var compose []ComposeLine
+	shares := map[[2]string]bool{} // services that take settings from others or give them, by file
 	var missing []unset
 	for _, line := range strings.Split(content, "\n") {
 		line = strings.TrimRight(line, "\r")
 		switch {
 		case strings.HasPrefix(line, "engine="):
 			read = true
+		case strings.HasPrefix(line, "confines "):
+			confines[strings.TrimPrefix(line, "confines ")] = true
 		case strings.HasPrefix(line, "{"):
 			var d struct {
 				Engine string
@@ -523,9 +528,12 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 			}
 			n, _ := strconv.Atoi(parts[2])
 			compose = append(compose, ComposeLine{File: parts[1], Line: n, Service: parts[3], Text: parts[4]})
+			if sharedSetting.MatchString(parts[4]) {
+				shares[[2]string{parts[1], parts[3]}] = true
+			}
 		case strings.HasPrefix(line, "unset|"):
-			if parts := strings.Split(line, "|"); len(parts) == 5 {
-				missing = append(missing, unset{file: parts[1], service: parts[2], name: parts[3], setting: parts[4]})
+			if parts := strings.Split(line, "|"); len(parts) == 4 {
+				missing = append(missing, unset{file: parts[1], service: parts[2], name: parts[3]})
 			}
 		default:
 			kind, rest, _ := strings.Cut(line, " ")
@@ -562,6 +570,8 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 				rec.litellm = val
 			case "service":
 				rec.service = val
+			case "opt":
+				rec.free = rec.free || val == "unconfined"
 			case "label":
 				if k, v, ok := strings.Cut(val, "="); ok {
 					if labels[id] == nil {
@@ -584,7 +594,7 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 			}
 		}
 		c := convertDockerDocToRuntime(rec.doc)
-		c.ID, c.Engine = id, rec.engine
+		c.ID, c.Engine, c.Confined = id, rec.engine, confines[rec.engine] && !rec.free
 		c.Routed = slices.ContainsFunc(extractTraefikRoutesFromLabels(labels[id], c.Name), func(r ProxyRouteEntry) bool { return r.Public })
 		c.ComposeService = labels[id]["com.docker.compose.service"]
 		c.ComposeProject = labels[id]["com.docker.compose.project"]
@@ -594,25 +604,34 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 		c.EnvFiles = strings.FieldsFunc(labels[id]["com.docker.compose.project.environment_file"], comma)
 		c.ServiceUnit, c.ServiceFile, _ = strings.Cut(rec.service, " ")
 		c.Uses, c.Clients = rec.uses, rec.clients
-		if c.AIConfig != nil && rec.litellm != "" {
-			key := rec.litellm
-			switch key {
-			case "none", "env":
-				key = cmp.Or(c.AIConfig["MASTER_KEY"], "none")
-			case "default":
-				key = "default_in_file"
-			}
-			c.AIConfig["MASTER_KEY"] = key
-		}
 		if rec.uid >= 0 {
 			c.RunningAsRoot = rec.uid == 0
 			c.UIDKnown = true
 		}
 		c.Programs, c.KnownValues = rec.programs, rec.known
+		if rec.uid > 0 {
+			c.UIDs = []int{rec.uid}
+		}
+		for _, p := range rec.programs {
+			if !slices.Contains(c.UIDs, p.UID) {
+				c.UIDs = append(c.UIDs, p.UID)
+			}
+		}
 		for _, m := range rec.doc.Mounts {
 			if m.Type == "bind" {
 				c.Mounts = append(c.Mounts, ContainerMount{Source: m.Source, Destination: m.Destination})
 			}
+		}
+		if c.AIConfig != nil && rec.litellm != "" {
+			key, file, _ := strings.Cut(rec.litellm, " ")
+			env := cmp.Or(c.AIConfig["MASTER_KEY"], "none")
+			switch {
+			case key == "none", key == "env", key == "unread" && env == "default":
+				key = env
+			case key == "default":
+				key, c.AISettingsFile = "default_in_file", c.outside(file)
+			}
+			c.AIConfig["MASTER_KEY"] = key
 		}
 		for _, e := range rec.env {
 			name, _, _ := strings.Cut(e, "=")
@@ -624,13 +643,12 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 		sort.Strings(c.EnvNames)
 		c.Flags = rec.flags
 		for _, l := range compose {
-			if (l.Service == c.ComposeService || l.Service == "") && slices.Contains(c.ComposeFiles, l.File) {
+			if (l.Service == c.ComposeService || l.Service == "" || shares[[2]string{l.File, l.Service}]) && slices.Contains(c.ComposeFiles, l.File) {
 				c.ComposeLines = append(c.ComposeLines, l)
 			}
 		}
 		for _, u := range missing {
-			empty := u.setting != "" && (!slices.Contains(c.EnvNames, u.setting) || slices.Contains(c.Settings, u.setting+"="))
-			if (u.service == c.ComposeService || u.service == "") && slices.Contains(c.ComposeFiles, u.file) && !empty {
+			if (u.service == c.ComposeService || u.service == "") && slices.Contains(c.ComposeFiles, u.file) {
 				c.ComposeUnset = appendUniqueString(c.ComposeUnset, u.name)
 			}
 		}
@@ -666,6 +684,9 @@ func parseSwarm(content string) []SwarmService {
 	}
 	return out
 }
+
+// sharedSetting is a line of a Compose file with extends, an anchor or an alias.
+var sharedSetting = regexp.MustCompile(`^ *extends *:|[:[,-] *[&*][A-Za-z0-9_.-]`)
 
 // ComposeLine is a line of a Compose file with its indentation, without comments and values of variables.
 type ComposeLine struct {

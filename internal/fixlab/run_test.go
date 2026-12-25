@@ -186,6 +186,7 @@ func (r *run) try(l *lab, sys System) {
 	if r.make != nil {
 		r.make(r.h)
 	}
+	r.result.Program = r.h.real
 	r.open = r.h.reach()
 	r.expect(true)
 

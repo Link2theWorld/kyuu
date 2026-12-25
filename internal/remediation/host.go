@@ -171,17 +171,22 @@ type HostContainer struct {
 	ComposeFiles   []string
 	ComposeLines   []ComposeLine
 	EnvFiles       []string // files named with --env-file
-	Unset          []string // variables of the Compose files that came from the shell that started it
+	Unset          []string // variables of the Compose files that make another container of it when it is made again
 	PaaS           string   // coolify, dokploy: the platform that writes the Compose file
 	Unit           string   // the systemd unit that makes a container of Podman
 	UnitFile       string
 	NetworkMode    string
-	Root           bool // its main process runs as root
+	Root           bool     // its main process runs as root
+	UIDs           []int    // other accounts that its programs run as
+	Homes          []string // the home directories that administrators of the host with these numbers have
 	Privileged     bool
+	HostPID        bool // it sees the processes of the host
+	Confined       bool // AppArmor or SELinux keeps it from them and from systemd, as long as it has no full rights
 	AutoRemove     bool // started with --rm
 	Caps           []string
 	Mounts         []string // files and directories of the host that it sees
 	ReadOnly       []string // those of Mounts that it cannot write to
+	MountPoints    []string // where it has them and its volumes
 	// Uses are the devices its programs have open, "net:" with an interface they made, and "containers" when they
 	// run some.
 	Uses     []string
@@ -287,6 +292,13 @@ func Hosts(facts []core.Fact) map[string]*Host {
 	for id, h := range hosts {
 		if h.OS == "" && len(h.Sockets) == 0 && len(h.Accounts) == 0 {
 			delete(hosts, id)
+		}
+		for i, c := range h.Containers {
+			for _, a := range h.Accounts {
+				if a.UID > 0 && slices.Contains(c.UIDs, a.UID) && (a.Admin || slices.Contains(a.Groups, "docker")) && len(a.Home) > 1 {
+					h.Containers[i].Homes = append(h.Containers[i].Homes, a.Home)
+				}
+			}
 		}
 		h.Networks = slices.DeleteFunc(h.Networks, func(n HostNetwork) bool {
 			return slices.ContainsFunc(h.Tunnels, func(t HostTunnel) bool { return t.Interface == n.Interface })
@@ -485,15 +497,32 @@ func ContainerFromFact(f core.Fact) HostContainer {
 		Name: strings.TrimPrefix(factStr(f, "name"), "/"), ID: factStr(f, "container_id"), Engine: factStr(f, "engine"), Image: factStr(f, "image"),
 		ComposeProject: factStr(f, "compose_project"), ComposeService: factStr(f, "compose_service"), ComposeDir: factStr(f, "compose_dir"),
 		ComposeFiles: factList(f, "compose_files"), EnvFiles: factList(f, "compose_env_files"), Unset: factList(f, "compose_unset"),
-		Unit: factStr(f, "service_unit"), UnitFile: factStr(f, "service_file"), PaaS: factStr(f, "paas_platform"), NetworkMode: factStr(f, "network_mode"), Privileged: factBool(f, "privileged"), AutoRemove: factBool(f, "auto_remove"),
+		Unit: factStr(f, "service_unit"), UnitFile: factStr(f, "service_file"), PaaS: factStr(f, "paas_platform"), NetworkMode: factStr(f, "network_mode"),
+		Privileged: factBool(f, "privileged"), HostPID: factStr(f, "pid_mode") == "host", Confined: factBool(f, "confined"), AutoRemove: factBool(f, "auto_remove"),
 		Caps: factList(f, "dangerous_caps"), Mounts: factList(f, "sensitive_host_mounts"), ReadOnly: factList(f, "read_only_mounts"),
-		Uses: factList(f, "uses"), EnvNames: factList(f, "env_names"), Settings: factList(f, "settings"),
+		MountPoints: factList(f, "mount_points"),
+		Uses:        factList(f, "uses"), EnvNames: factList(f, "env_names"), Settings: factList(f, "settings"),
 	}
 	if root, known := f.Data["running_as_root"].(bool); known {
 		c.Root = root
 	} else {
 		user, _, _ := strings.Cut(factStr(f, "user"), ":")
 		c.Root = user == "" || user == "0" || user == "root"
+	}
+	switch uids := f.Data["uids"].(type) {
+	case []int:
+		c.UIDs = uids
+	case []any:
+		for _, u := range uids {
+			if n, ok := toInt(u); ok {
+				c.UIDs = append(c.UIDs, n)
+			}
+		}
+	}
+	for _, m := range factList(f, "writable_mounts") {
+		if !slices.Contains(c.Mounts, m) {
+			c.Mounts = append(slices.Clone(c.Mounts), m)
+		}
 	}
 	if factBool(f, "docker_sock_mounted") && !slices.ContainsFunc(c.Mounts, engineSocket.MatchString) {
 		c.Mounts = append(slices.Clone(c.Mounts), "/var/run/docker.sock")

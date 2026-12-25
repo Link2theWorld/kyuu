@@ -11,49 +11,15 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
-// dockerPrograms use the container engine for what they do. True stands for those that run containers for their user:
-// to control the host is what they are for, and no fix ends it. The others need little of it, and a proxy in front of
-// the socket can let just that through.
-var dockerPrograms = map[string]bool{
-	"portainer/portainer": true, "portainer/portainer-ce": true, "portainer/portainer-ee": true, "portainer/agent": true,
-	"louislam/dockge": true, "moghtech/komodo-core": true, "moghtech/komodo-periphery": true, "getarcaneapp/arcane": true,
-	"selfhostedpro/yacht": true, "lazyteam/lazydocker": true,
-	"coollabsio/coolify": true, "coollabsio/coolify-helper": true, "coollabsio/sentinel": true, "dokploy/dokploy": true,
-	"caprover/caprover": true, "easypanel/easypanel": true, "dokku/dokku": true, "runtipi/runtipi": true, "dockurr/umbrel": true,
-	"azukaar/cosmos-server": true, "nextcloud-releases/all-in-one": true, "nextcloud/all-in-one": true,
-	"containrrr/watchtower": true, "nickfedor/watchtower": true, "willfarrell/autoheal": true, "mcuadros/ofelia": true,
-	"gitlab/gitlab-runner": true, "gitlab-org/gitlab-runner": true, "gitea/act_runner": true, "myoung34/github-runner": true,
-	"drone/drone-runner-docker": true, "woodpeckerci/woodpecker-agent": true,
-	"docker": true, "moby/buildkit": true, "kindest/node": true, "rancher/k3s": true, "rancher/rancher": true, "podman/stable": true,
-	"tecnativa/docker-socket-proxy": true, "linuxserver/socket-proxy": true, "11notes/socket-proxy": true, "wollomatic/socket-proxy": true,
-
-	"traefik": false, "nginxproxy/nginx-proxy": false, "nginxproxy/docker-gen": false, "nginxproxy/acme-companion": false,
-	"jwilder/nginx-proxy": false, "jwilder/docker-gen": false, "lucaslorentz/caddy-docker-proxy": false,
-	"amir20/dozzle": false, "cadvisor/cadvisor": false, "google/cadvisor": false, "netdata/netdata": false, "nicolargo/glances": false,
-	"gethomepage/homepage": false, "homarr-labs/homarr": false, "ajnart/homarr": false, "glanceapp/glance": false,
-	"henrygd/beszel-agent": false, "louislam/uptime-kuma": false, "crazymax/diun": false, "crowdsecurity/crowdsec": false,
-	"offen/docker-volume-backup": false, "telegraf": false, "grafana/promtail": false, "grafana/alloy": false, "grafana/agent": false,
-	"timberio/vector": false, "fluent/fluent-bit": false, "beats/filebeat": false, "beats/metricbeat": false, "datadog/agent": false, "prom/prometheus": false,
-}
-
-// platformContainers are the containers of a hosting panel that use the engine under the image of another program.
-var platformContainers = []string{"coolify-proxy", "dokploy-traefik", "runtipi-reverse-proxy"}
-
-// dockerProgram looks a container up in dockerPrograms.
-func dockerProgram(c remediation.HostContainer) (runs, known bool) {
-	parts := strings.Split(core.ImageRepository(c.Image), "/")
-	if len(parts) > 1 && strings.ContainsAny(parts[0], ".:") {
-		parts = parts[1:] // the registry
-	}
-	runs, known = dockerPrograms[strings.TrimPrefix(strings.Join(parts[max(0, len(parts)-2):], "/"), "library/")]
-	return runs || slices.Contains(platformContainers, c.Name), known
-}
+// nodeImages run a machine with containers inside a container. That takes full rights, and no fix ends it.
+var nodeImages = []string{"docker", "moby/buildkit", "kindest/node", "rancher/k3s", "rancher/rancher", "podman/stable"}
 
 // RunsContainers reports whether a container needs control of its host for what it is there for: it runs containers for
 // its user.
 func RunsContainers(c remediation.HostContainer) bool {
-	runs, _ := dockerProgram(c)
-	return runs
+	runs, _ := c.DockerProgram()
+	parts := strings.Split(core.ImageRepository(c.Image), "/")
+	return runs || slices.Contains(nodeImages, strings.TrimPrefix(strings.Join(parts[max(0, len(parts)-2):], "/"), "library/"))
 }
 
 // hostedContainer is a container of a target.
@@ -61,7 +27,7 @@ type hostedContainer struct {
 	remediation.HostContainer
 	targetID    string
 	composePath string
-	grants      []remediation.Grant // what lets it take over the host, unless that is what it is for
+	grants      []remediation.Grant
 }
 
 func (c hostedContainer) has(kind remediation.GrantKind) bool {
@@ -76,15 +42,19 @@ func (c hostedContainer) onlySocket() bool {
 func collectContainers(eval core.EvalContext) []hostedContainer {
 	var out []hostedContainer
 	seen := map[string]bool{}
+	hosts := remediation.Hosts(eval.Facts)
 	for _, f := range eval.FactsOfKind("container.runtime") {
 		c := hostedContainer{HostContainer: remediation.ContainerFromFact(f), targetID: f.TargetID, composePath: strings.TrimSpace(strVal(f.Data, "compose_path"))}
 		if c.targetID == "" || c.Name == "" || seen[c.targetID+"|"+c.Name] {
 			continue
 		}
 		seen[c.targetID+"|"+c.Name] = true
-		if !RunsContainers(c.HostContainer) {
-			c.grants = c.Grants()
+		if h := hosts[c.targetID]; h != nil {
+			if i := slices.IndexFunc(h.Containers, func(on remediation.HostContainer) bool { return on.Name == c.Name }); i >= 0 {
+				c.HostContainer = h.Containers[i] // with what the accounts of the host say about it
+			}
 		}
+		c.grants = c.Grants()
 		out = append(out, c)
 	}
 	return out
@@ -152,7 +122,7 @@ func evaluateContainerLeastPrivilege(eval core.EvalContext) ([]core.Finding, err
 
 	var findings []core.Finding
 	for _, asset := range order {
-		var names, privileged, sockets, roots, mounts, caps []string
+		var names, privileged, sockets, roots, mounts, caps, others []string
 		severity := core.RiskHigh
 		for _, c := range groups[asset] {
 			names = append(names, c.Name)
@@ -166,6 +136,9 @@ func evaluateContainerLeastPrivilege(eval core.EvalContext) ([]core.Finding, err
 				roots = append(roots, c.Name)
 			}
 			for _, g := range c.grants {
+				if g.Kind != remediation.GrantPrivileged && g.Kind != remediation.GrantSocket {
+					others = append(others, c.Name+":"+g.Name)
+				}
 				switch {
 				case g.Kind == remediation.GrantCapability && !slices.Contains(caps, g.Name):
 					caps = append(caps, g.Name)
@@ -173,7 +146,7 @@ func evaluateContainerLeastPrivilege(eval core.EvalContext) ([]core.Finding, err
 					mounts = append(mounts, g.Name)
 				}
 			}
-			if _, known := dockerProgram(c.HostContainer); known && c.onlySocket() {
+			if _, known := c.DockerProgram(); known && c.onlySocket() {
 				severity = core.RiskMedium
 			}
 		}
@@ -204,7 +177,8 @@ func evaluateContainerLeastPrivilege(eval core.EvalContext) ([]core.Finding, err
 			ev["compose_path"] = asset.Location
 		}
 		f.SetEvidence(ev)
-		f.EnsureFingerprint(strings.Join(slices.Concat(privileged, sockets), ","))
+		slices.Sort(others)
+		f.EnsureFingerprint(strings.Join(slices.Concat(privileged, sockets, others), ","))
 		attachSingleRemediation(&f)
 		findings = append(findings, f)
 	}

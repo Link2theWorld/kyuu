@@ -112,7 +112,7 @@ def litellm(req, path, body):
         save("/db/litellm.json", db)
         return 200, {"key": db["keys"][-1]}
     if path == "/model/new":
-        db["models"][body["model_name"]] = {"salt": salt, "api_key": body["api_key"]}
+        db["models"][body["model_name"]] = {"salt": salt, "api_key": body["litellm_params"]["api_key"]}
         save("/db/litellm.json", db)
         return 200, {}
     if path == "/v1/chat/completions":

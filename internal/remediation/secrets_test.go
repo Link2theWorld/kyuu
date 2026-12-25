@@ -151,8 +151,8 @@ func TestCloseFileWithoutItsReaders(t *testing.T) {
 // The commands of a finding that a mode does not end are the steps that do.
 func TestGatewayAndAIServiceNotes(t *testing.T) {
 	for want, evidence := range map[string]map[string]any{
-		"gateway_default_key": {"path": "/etc/litellm/config.yaml", "default_master_key": true, "world_accessible": true, "mode": "0644"},
-		"ai_service_reads":    {"path": "/home/ai/.aws/credentials", "world_accessible": false, "exposed_service": "open-webui", "exposed_port": 8080, "mode": "0600"},
+		"gateway_default_key,choose_key": {"path": "/etc/litellm/config.yaml", "default_master_key": true, "world_accessible": true, "mode": "0644"},
+		"ai_service_reads":               {"path": "/home/ai/.aws/credentials", "world_accessible": false, "exposed_service": "open-webui", "exposed_port": 8080, "mode": "0600"},
 	} {
 		plan := secretPlan(t, secretFinding("secrets.credential_file", evidence), appServer())
 		if noteCodes(plan) != want || len(plan.Commands) > 0 {
