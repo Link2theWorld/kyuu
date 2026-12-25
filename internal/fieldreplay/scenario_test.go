@@ -64,6 +64,7 @@ type expect struct {
 	Signals     []string `yaml:"signals"` // every listed signal, or rule ID for a snapshot, must appear
 	MinSeverity string   `yaml:"min_severity"`
 	Notices     []string `yaml:"notices"` // the rules of the notices that must appear, of a scenario of setNotices only
+	Ask         bool     `yaml:"ask"`     // whether KYUU asks a person instead of blocking the source
 }
 
 // step renders Repeat rounds over Paths (access) or one line per round (SSH). In paths, users and access-log
@@ -86,6 +87,7 @@ type step struct {
 	UA       string   `yaml:"ua"`
 	Kind     string   `yaml:"kind"` // SSH line kind
 	User     string   `yaml:"user"` // of SSH, or the name that signed in to the web server
+	Head     string   `yaml:"head"` // what the web server logs before the time, "{ip} - {user}" if empty
 }
 
 type rendered struct {
@@ -179,6 +181,15 @@ func render(t *testing.T, s scenario) rendered {
 		if !documented(expand(strings.ReplaceAll(st.IP, "{r}", "0"), line)) {
 			t.Fatalf("%s step %d: ip %q is not a documentation address", s.ID, i, st.IP)
 		}
+		head := st.Head
+		if head == "" {
+			head = "{ip} - {user}"
+		}
+		for _, word := range strings.FieldsFunc(head, func(r rune) bool { return r == ' ' || r == ',' }) {
+			if _, err := netip.ParseAddr(word); err == nil && !documented(word) {
+				t.Fatalf("%s step %d: %q is not a documentation address", s.ID, i, word)
+			}
+		}
 		now = now.Add(duration(t, st.Gap, 0))
 		every := duration(t, st.Every, time.Second)
 		sent := 0
@@ -216,8 +227,9 @@ func render(t *testing.T, s scenario) rendered {
 					if st.User != "" {
 						user = expand(st.User, line)
 					}
-					fmt.Fprintf(&access, "%s - %s [%s] \"%s %s HTTP/1.1\" %d %d \"%s\" \"%s\" host=%s\n",
-						expand(strings.ReplaceAll(st.IP, "{r}", strconv.Itoa(r)), line), user, now.Format("02/Jan/2006:15:04:05 -0700"), method, expand(p, line), status, size, referer, ua, host)
+					ip := expand(strings.ReplaceAll(st.IP, "{r}", strconv.Itoa(r)), line)
+					fmt.Fprintf(&access, "%s [%s] \"%s %s HTTP/1.1\" %d %d \"%s\" \"%s\" host=%s\n",
+						strings.NewReplacer("{ip}", ip, "{user}", user).Replace(head), now.Format("02/Jan/2006:15:04:05 -0700"), method, expand(p, line), status, size, referer, ua, host)
 					line++
 					sent++
 					now = now.Add(every)

@@ -405,7 +405,7 @@ func buildDeterministicWAFPlan(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 // askFirst reports a mission about nothing that KYUU may act on without a person.
 func askFirst(bb *Blackboard) bool {
 	anomalies := bb.Anomalies()
-	return len(anomalies) > 0 && !slices.ContainsFunc(anomalies, func(a AnomalySummary) bool { return !a.AskFirst })
+	return len(anomalies) > 0 && !slices.ContainsFunc(anomalies, func(a AnomalySummary) bool { return a.AskFirst == "" })
 }
 
 // oneClient reports a source no larger than what one customer of a provider gets.

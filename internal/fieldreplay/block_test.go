@@ -98,7 +98,7 @@ func defend(t *testing.T, events []anomaly.AnomalyEvent) (*firewalls, []anomaly.
 }
 
 // TestAttacksEndAtTheFirewall takes the logs of a scenario to the end: an attack rated HIGH or worse is blocked, on the server
-// that it was made on, and nothing happens to an ordinary visitor.
+// that it was made on, unless a person has to decide, and nothing happens to an ordinary visitor.
 func TestAttacksEndAtTheFirewall(t *testing.T) {
 	for _, s := range loadScenarios(t) {
 		if s.Snapshot != nil {
@@ -112,7 +112,7 @@ func TestAttacksEndAtTheFirewall(t *testing.T) {
 			switch {
 			case s.Benign, s.Set == setNotices:
 				want = want[:1]
-			case strings.ContainsAny(s.Steps[0].IP, ":{"): // To block an IPv6 source or many sources is to block their network, which a person approves.
+			case s.Expect.Ask || strings.ContainsAny(s.Steps[0].IP, ":{"): // To block an IPv6 source or many sources is to block their network, which a person approves.
 				asked := func(r anomaly.WakeRecord) bool {
 					return r.Result != nil && r.Result.ActionStatuses["pending_approval"] > 0
 				}

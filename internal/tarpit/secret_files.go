@@ -378,7 +378,7 @@ func (s *siteFiles) tell(c *fileClient) []GivenFile {
 			site.first = c.key
 			s.setFile(f.path, site)
 		}
-		g := GivenFile{Path: f.path, Client: c.key, At: f.at}
+		g := GivenFile{Path: f.path, Client: strings.TrimPrefix(c.key, unsureMark), At: f.at}
 		if strings.EqualFold(f.shown, f.path) {
 			g.Path = f.shown
 		}
