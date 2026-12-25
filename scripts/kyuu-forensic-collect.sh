@@ -756,12 +756,31 @@ fi
 # ---------------------------------------------------------------------------
 echo "===KYUU_FORENSIC:auth_timeline==="
 echo "[auth_events]"
+# auth_lines: the last 500 logins and changes of accounts, and the last 500 of the other lines, in the
+# order of the log. Whoever tries passwords fills it with failures, and chooses the names in them. KYUU
+# itself logs in all the time.
+auth_lines() {
+    awk '
+        !/(sshd|sudo|useradd|usermod|userdel|groupadd|passwd|chpasswd|su\[)/ { next }
+        {
+            kind = /Accepted |session opened|COMMAND=|new (user|group)|password changed|delete|add |change / && !/[Ff]ailed|[Ff]ailure|[Ii]nvalid user|preauth|not allowed|(for user |sudo(\[[0-9]+\])?: +)kyuu-(ro|enforce)[ (]/
+            i = ++n[kind] % 500
+            text[kind, i] = $0
+            at[kind, i] = NR
+        }
+        END {
+            for (kind = 0; kind < 2; kind++) next_one[kind] = n[kind] > 500 ? n[kind] - 499 : 1
+            while (next_one[0] <= n[0] || next_one[1] <= n[1]) {
+                kind = next_one[0] > n[0] || next_one[1] <= n[1] && at[1, next_one[1] % 500] < at[0, next_one[0] % 500]
+                print text[kind, next_one[kind]++ % 500]
+            }
+        }'
+}
+
 emit_auth_log() {
     af="$1"
     [ -f "$af" ] && [ -r "$af" ] || return 0
-    awk '
-        /(sshd|sudo|useradd|usermod|userdel|groupadd|passwd|chpasswd|su\[)/ { print }
-    ' "$af" | tail -n 500 | sanitize_forensic_stream | quoted
+    auth_lines < "$af" | sanitize_forensic_stream | quoted
 }
 
 auth_emitted=0
@@ -772,9 +791,10 @@ for cand_auth in "${VAR_DIR}/log/auth.log" "${VAR_DIR}/log/secure"; do
     fi
 done
 if [ "$auth_emitted" -eq 0 ] && [ -z "$ROOT_PREFIX" ] && command -v journalctl >/dev/null 2>&1; then
-    journalctl -n 500 --no-pager -o short-iso 2>/dev/null | awk '
-        /(sshd|sudo|useradd|usermod|userdel|groupadd|passwd|chpasswd)/ { print }
-    ' | sanitize_forensic_stream | quoted || true
+    # Without a file, as on Debian 12, the journal has these lines between those of all other services.
+    set --
+    for au_name in sshd sshd-session sudo su useradd usermod userdel groupadd passwd chpasswd; do set -- "$@" "_COMM=$au_name"; done
+    journalctl -q --no-pager -o short-iso --since -30d "$@" 2>/dev/null </dev/null | auth_lines | sanitize_forensic_stream | quoted || true
 fi
 
 echo "[last_logins]"

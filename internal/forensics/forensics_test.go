@@ -280,6 +280,26 @@ func TestEmbeddedScriptMatchesScriptsDirAndReadOnlyContract(t *testing.T) {
 	}
 }
 
+// Whoever tries passwords chooses how long the log is, and the names in it.
+func TestLoginStaysInAFloodOfFailures(t *testing.T) {
+	root := t.TempDir()
+	log := "Dec  1 03:00:00 web sshd[7]: Accepted password for ops from 203.0.113.9 port 40022 ssh2\n" +
+		strings.Repeat("Dec  1 04:00:00 web sshd[8]: Invalid user Accepted from 198.51.100.7 port 40022\n", 5000)
+	if err := os.MkdirAll(filepath.Join(root, "var", "log"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "var", "log", "auth.log"), []byte(log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snap, _, err := CollectFromFixture(t.Context(), "web", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw := snap.RawSections["auth_timeline"]; !strings.Contains(raw, "Accepted password for ops") || strings.Count(raw, "Invalid user") != 500 {
+		t.Errorf("%d failures, and the login is not in\n%.400s", strings.Count(raw, "Invalid user"), raw)
+	}
+}
+
 func TestCollectFromFixture_ZeroMutationsAndZeroSecretLeaks(t *testing.T) {
 	fixtureRoot, plantedSecrets, expectedMinerSHA := buildCompromisedFixture(t)
 	beforeState := snapshotDirTreeDigests(t, fixtureRoot)
