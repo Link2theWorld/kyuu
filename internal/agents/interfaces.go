@@ -467,8 +467,8 @@ type AnomalySummary struct {
 	FirstSeen          time.Time      `json:"first_seen,omitempty"`
 	LastSeen           time.Time      `json:"last_seen,omitempty"`
 	Summary            string         `json:"summary"`
-	// AskFirst leaves every action to a person: the source only touched decoys on the outside.
-	AskFirst bool `json:"ask_first,omitempty"`
+	// AskFirst leaves every action to a person.
+	AskFirst core.AskReason `json:"ask_first,omitempty"`
 }
 
 // AutoDefensePolicy controls autonomous WAF rule modification and firewall hot-deployment guardrails.

@@ -970,8 +970,26 @@ func BuildEvidenceBundle(events []AnomalyEvent, now time.Time) AnomalyEvidenceBu
 		LastSeen:       lastSeen.UTC(),
 		Summary:        summary,
 		Events:         copiedEvents,
-		AskFirst:       !slices.ContainsFunc(events, func(ev AnomalyEvent) bool { return ev.Source != SourceTrapExternal }),
+		AskFirst:       askFirst(events),
 	}
+}
+
+// askFirst returns the last reason to ask a person about the events, or none if there is one that KYUU may act on by itself.
+func askFirst(events []AnomalyEvent) core.AskReason {
+	var reason core.AskReason
+	for i := range events {
+		if reason = events[i].asks(); reason == "" {
+			break
+		}
+	}
+	return reason
+}
+
+func (ev *AnomalyEvent) asks() core.AskReason {
+	if ev.AskFirst == "" && ev.Source == SourceTrapExternal {
+		return core.AskOutsideDecoy
+	}
+	return ev.AskFirst
 }
 
 func headerCI(h map[string]string, name string) string {

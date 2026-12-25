@@ -195,3 +195,28 @@
   expect: {signals: [gateway_test_burst], min_severity: HIGH}
   steps:
     - {log: access, ip: 198.51.100.106, every: 400ms, repeat: 12, method: POST, sizes: [310], paths: [/health/test_connection]}
+
+- id: site-before-the-client
+  title: Requests for a site by an address of somebody else, in a log that begins with the site
+  expect: {signals: [credential_bridge_path_hunt], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.110, head: "app.example.test:443 {ip} - -", paths: [/]}
+    - {log: access, ip: 198.51.100.110, head: "192.0.2.77 {ip} - -", every: 12s, statuses: [404], paths: [/.env, /.git/HEAD, /backup.zip, /id_rsa]}
+
+- id: another-address-in-the-header
+  title: An address of somebody else in the header that a proxy adds to, in a log that begins with the header
+  expect: {signals: [credential_bridge_path_hunt], min_severity: HIGH, ask: true}
+  steps:
+    - {log: access, ip: 198.51.100.111, head: "192.0.2.77, {ip} - -", every: 12s, statuses: [404], paths: [/.env, /.git/HEAD, /backup.zip, /id_rsa]}
+
+- id: a-line-in-the-name-of-a-user
+  title: The name of a user that ends like a line about somebody else, in a new log
+  expect: {signals: [credential_bridge_path_hunt], min_severity: HIGH, ask: true}
+  steps:
+    - {log: access, ip: 198.51.100.112, head: "{ip} - x, 192.0.2.77 - -", every: 12s, statuses: [404], paths: [/.env, /.git/HEAD, /backup.zip, /id_rsa]}
+
+- id: a-space-for-the-name-of-a-user
+  title: The name of a user that is a space
+  expect: {signals: [credential_bridge_path_hunt], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.113, head: "{ip} -  ", every: 12s, statuses: [404], paths: [/.env, /.git/HEAD, /backup.zip, /id_rsa]}

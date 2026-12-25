@@ -27,7 +27,7 @@ func TestReadAccessLogTail(t *testing.T) {
 		}
 		return got
 	}
-	if got := read(1 << 20); len(got) != 2 || got[0].Path != "/first" || got[1].Path != "/last" || got[1].Host != "www.example.test" {
+	if got := read(4 << 20); len(got) != 2 || got[0].Path != "/first" || got[1].Path != "/last" || got[1].Host != "www.example.test" {
 		t.Fatalf("unexpected samples %+v", got)
 	}
 	// A limit inside the file drops the line it cuts.
