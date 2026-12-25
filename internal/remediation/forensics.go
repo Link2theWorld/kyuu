@@ -287,27 +287,28 @@ func renderRemoveEntry(h *Host, f core.Finding, _ map[string]string) core.Remedi
 	}
 	file, entry, account := fromEvidence(f, "file_path"), fromEvidence(f, "entry"), "root"
 	found := foundFile{stringFromEvidence(f.Evidence, "file_path"), stringFromEvidence(f.Evidence, "file_sha256"), lockOf(f)}
-	canMove := isPlain(found.path) && fileDigest.MatchString(found.digest)
 	started := note("started_already", "command", h.command([]step{run("ps -e -o pid,user,lstart,args --sort=start_time")}))
-	moved := note("moved", "files", file, "directory", evidenceDir)
 
 	plan := core.RemediationPlan{Params: map[string]string{"path": file}}
 	var change, undo []step
-	ok := canMove
+	ok := true
 	yours := note("own_entry", "file", file, "line", fromEvidence(f, "file_line"), "entry", entry)
 	switch kind, dir := fromEvidence(f, "persistence_kind"), path.Dir(file); {
 	case kind == "sshd_config":
 		plan.Before = []core.PlanNote{note("asks_program", "file", file, "line", fromEvidence(f, "file_line"), "entry", entry), note("asks_program_out")}
 		return plan
-	case kind == "suid_sgid":
-		if owner, _, _ := strings.Cut(fromEvidence(f, "owner"), ":"); owner != "" {
+	case kind == "suid_sgid", kind == "cron" && strings.HasPrefix(dir, "/etc/cron.") && dir != "/etc/cron.d":
+		if !isPlain(found.path) || !fileDigest.MatchString(found.digest) {
+			plan.Before = []core.PlanNote{note("files_by_hand", "files", file)}
+			return plan
+		}
+		plan.Variant, yours, plan.After = "file", note("own_file", "files", file), []core.PlanNote{note("moved", "files", file, "directory", evidenceDir)}
+		change, undo = filesAway(found)
+		if kind == "cron" {
+			plan.After = append(plan.After, started)
+		} else if owner, _, _ := strings.Cut(fromEvidence(f, "owner"), ":"); owner != "" {
 			account = owner
 		}
-		plan.Variant, yours, plan.After = "file", note("own_file", "files", file), []core.PlanNote{moved}
-		change, undo = filesAway(found)
-	case kind == "cron" && strings.HasPrefix(dir, "/etc/cron.") && dir != "/etc/cron.d":
-		plan.Variant, yours, plan.After = "file", note("own_file", "files", file), []core.PlanNote{moved, started}
-		change, undo = filesAway(found)
 	case kind == "cron":
 		if strings.HasPrefix(dir, "/var/spool/") {
 			account = path.Base(file)

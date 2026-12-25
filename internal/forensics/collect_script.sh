@@ -209,11 +209,17 @@ sanitize_forensic_stream() {
     '
 }
 
+# Any account can choose the names of files and programs, and what it writes to a log. A line break in them would begin
+# another line of this stream, such as one about a file of the system. one_line makes one line of each path that find
+# prints with -print0, and quoted marks the lines of a log that look like a header of this stream.
+one_line() { tr '\n\000' '\001\n'; }
+quoted() { sed 's/^[[:space:]]*[=[]/?&/'; }
+
 # real_path FILE prints the path without links in the directory. A fix changes no file behind one, and /home can be one.
 real_path() {
     rp_dir=$(cd -P "${1%/*}" && pwd -P)
     [ -z "$ROOT_PREFIX" ] || rp_dir=${rp_dir#"$(cd -P "$ROOT_PREFIX" && pwd -P)"}
-    printf '%s/%s' "${rp_dir%/}" "${1##*/}"
+    printf '%s/%s' "${rp_dir%/}" "${1##*/}" | tr '[:cntrl:]' '?'
 }
 
 strip_prefix_path() {
@@ -506,7 +512,11 @@ elif command -v ss >/dev/null 2>&1; then
     ss -tupna 2>/dev/null || ss -tuna 2>/dev/null || true
 elif command -v netstat >/dev/null 2>&1; then
     netstat -tupna 2>/dev/null || netstat -an 2>/dev/null || true
-fi
+fi | awk '
+    # The rest of a line that the name of a program broke belongs to the line before.
+    /^(tcp|udp)/ && NR > 1 { print line; line = $0; next }
+    { line = line (NR > 1 ? " ?" : "") $0 }
+    END { print line }'
 
 echo "[neighbors]"
 if [ -n "$ROOT_PREFIX" ]; then
@@ -699,9 +709,9 @@ for sbin_dir in \
     "${ROOT_PREFIX}/usr/local/bin"
 do
     [ -d "$sbin_dir" ] || continue
-    find "$sbin_dir" -maxdepth 4 -type f \( -perm -4000 -o -perm -2000 \) 2>/dev/null | while IFS= read -r sf; do
+    find "$sbin_dir" -maxdepth 4 -type f \( -perm -4000 -o -perm -2000 \) -print0 2>/dev/null | one_line | while IFS= read -r sf; do
         [ -n "$sf" ] || continue
-        disp=$(strip_prefix_path "$sf" | tr '\t' '?')
+        disp=$(strip_prefix_path "$sf" | tr '[:cntrl:]' '?')
         shash=$(sha256_file "$sf")
         smode=$(stat -c '%a' "$sf" 2>/dev/null || stat -f '%Lp' "$sf" 2>/dev/null || echo "suid")
         sowner=$(stat -c '%U:%G' "$sf" 2>/dev/null || stat -f '%Su:%Sg' "$sf" 2>/dev/null || echo "unknown")
@@ -738,7 +748,7 @@ emit_auth_log() {
     [ -f "$af" ] && [ -r "$af" ] || return 0
     awk '
         /(sshd|sudo|useradd|usermod|userdel|groupadd|passwd|chpasswd|su\[)/ { print }
-    ' "$af" | tail -n 500 | sanitize_forensic_stream
+    ' "$af" | tail -n 500 | sanitize_forensic_stream | quoted
 }
 
 auth_emitted=0
@@ -751,7 +761,7 @@ done
 if [ "$auth_emitted" -eq 0 ] && [ -z "$ROOT_PREFIX" ] && command -v journalctl >/dev/null 2>&1; then
     journalctl -n 500 --no-pager -o short-iso 2>/dev/null | awk '
         /(sshd|sudo|useradd|usermod|userdel|groupadd|passwd|chpasswd)/ { print }
-    ' | sanitize_forensic_stream || true
+    ' | sanitize_forensic_stream | quoted || true
 fi
 
 echo "[last_logins]"
@@ -769,7 +779,7 @@ else
     if command -v lastb >/dev/null 2>&1; then
         lastb -n 40 2>/dev/null || true
     fi
-fi
+fi | quoted
 
 echo "[file_timestamps]"
 if [ -n "$ROOT_PREFIX" ] && [ -r "${ROOT_PREFIX}/forensics/file_timestamps.tsv" ]; then
@@ -921,11 +931,11 @@ ha_markers() {
 ha_find_scripts() {
     hfs_root="$1"
     shift
-    $HA_TIMEOUT find -H "$hfs_root" -maxdepth "$HA_MAX_DEPTH" "$@" \
+    { $HA_TIMEOUT find -H "$hfs_root" -maxdepth "$HA_MAX_DEPTH" "$@" \
         \( -name .git -o -name .svn -o -name node_modules \) -prune -o \
         -type f \( -iname '*.php' -o -iname '*.php[3-8]' -o -iname '*.phtml' -o -iname '*.phar' \
         -o -iname '*.jsp' -o -iname '*.jspx' -o -iname '*.asp' -o -iname '*.aspx' -o -iname '*.ashx' \
-        -o -iname '*.war' -o -iname '*.cfm' \) -print </dev/null 2>/dev/null || echo "!incomplete"
+        -o -iname '*.war' -o -iname '*.cfm' \) -print0 </dev/null 2>/dev/null || printf '\000!incomplete\000'; } | one_line
 }
 
 HA_ROOTS=""
@@ -1140,6 +1150,7 @@ for ha_line in $HA_ROOTS; do
         # Paths with control characters or backslashes, or over 512 bytes, are counted, not listed.
         ha_left=$((HA_MAX_FILES - HA_FILE_COUNT))
         ha_found=$(ha_find_scripts "$ha_real" "$@" | awk -v max="$ha_left" '
+            $0 == "" { next }
             $0 == "!incomplete" { bad = 1; next }
             /[\001-\037\177\\]/ || !/^\// || length($0) > 512 { odd++; next }
             n >= max { over = 1; exit }
@@ -1234,8 +1245,8 @@ for ha_d in /tmp /var/tmp /dev/shm /root /home /opt /srv /usr/local /var/www /us
     ha_hits=$($HA_TIMEOUT find -H "$ha_real" -maxdepth "$ha_dep_max" \( \
         -name 'artex-probe-*' -o -name chisel -o -name 'chisel_[0-9]*' -o -name frpc -o -name frps \
         -o -name vpnserver -o -name vpnbridge -o -name vpnclient -o -name hamcore.se2 \
-        -o -name adaptixserver -o -name AdaptixClient \) -print </dev/null 2>/dev/null \
-        | awk -v passwd="${ETC_DIR}/passwd" -v pre="$ROOT_PREFIX" '
+        -o -name adaptixserver -o -name AdaptixClient \) -print0 </dev/null 2>/dev/null \
+        | one_line | awk -v passwd="${ETC_DIR}/passwd" -v pre="$ROOT_PREFIX" '
             BEGIN { while ((getline line < passwd) > 0) { split(line, s, ":"); home[pre s[6]] = 1 } } # part of an account
             !($0 in home) && !/[\001-\037\177\\]/ && /^\// && length($0) <= 512 { print; n++; if (n >= 200) exit }' || true)
     [ -n "$ha_hits" ] || continue

@@ -327,7 +327,6 @@ func BuildOutboundFacts(collectorID, targetID string, records []DestinationRecor
 }
 
 var (
-	ssProcRe       = regexp.MustCompile(`\("([^"]+)",pid=(\d+)`)
 	ssDurationRe   = regexp.MustCompile(`\bduration=([0-9]+(?:\.[0-9]+)?(?:ms|s|m|h))`)
 	dnsmasqQueryRe = regexp.MustCompile(`query\[([A-Z0-9]+)\]\s+([^\s]+)\s+from\s+([^\s]+)`)
 	dnsmasqReplyRe = regexp.MustCompile(`reply\s+([^\s]+)\s+is\s+([^\s]+)`)
@@ -414,9 +413,9 @@ func ParseSSSnapshot(raw string, observedAt time.Time) (outbound, inbound []Outb
 		// The children of a program inherit its connections, so the program that opened one is the oldest of them.
 		proc := ""
 		pid := 0
-		for _, m := range ssProcRe.FindAllStringSubmatch(line, -1) {
-			if id, _ := strconv.Atoi(m[2]); pid == 0 || id < pid {
-				proc, pid = m[1], id
+		for _, u := range core.SocketUsers(line) {
+			if pid == 0 || u.PID < pid {
+				proc, pid = u.Name, u.PID
 			}
 		}
 		var dur time.Duration

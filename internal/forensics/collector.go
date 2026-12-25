@@ -825,10 +825,7 @@ func enrichProcessFlags(rec *ProcessRecord) {
 	}
 }
 
-var (
-	ssUserRe    = regexp.MustCompile(`\("([^"]+)",pid=(\d+)(?:,fd=([012])\))?`) // with the descriptor of an input or output
-	ssPidOnlyRe = regexp.MustCompile(`pid=(\d+)`)
-)
+var ssPidOnlyRe = regexp.MustCompile(`pid=(\d+)`)
 
 func parseNetworkSocketsSection(block string, procByPID map[int]ProcessRecord) ([]SocketProcessLink, []NeighborEntry) {
 	var sockets []SocketProcessLink
@@ -958,22 +955,17 @@ func parseSocketOwner(rest string, procByPID map[int]ProcessRecord) (int, string
 	if rest == "" || rest == "-" {
 		return 0, ""
 	}
-	type user struct {
-		pid, since int
-		name       string
-	}
-	var users []user
-	for _, m := range ssUserRe.FindAllStringSubmatch(rest, -1) {
-		pid, _ := strconv.Atoi(m[2])
-		since := cmp.Or(procByPID[pid].StartTicks, math.MaxInt) // unknown: started after the list of processes was made
-		if m[3] != "" {
-			since = 0
+	if users := core.SocketUsers(rest); len(users) > 0 {
+		since := func(u core.SocketUser) int {
+			if u.FD <= 2 { // input or output
+				return 0
+			}
+			return cmp.Or(procByPID[u.PID].StartTicks, math.MaxInt) // unknown: started after the list of processes was made
 		}
-		users = append(users, user{pid, since, m[1]})
-	}
-	if len(users) > 0 {
-		first := slices.MinFunc(users, func(a, b user) int { return cmp.Or(cmp.Compare(a.since, b.since), cmp.Compare(a.pid, b.pid)) })
-		return first.pid, first.name
+		first := slices.MinFunc(users, func(a, b core.SocketUser) int {
+			return cmp.Or(cmp.Compare(since(a), since(b)), cmp.Compare(a.PID, b.PID))
+		})
+		return first.PID, first.Name
 	}
 	if m := ssPidOnlyRe.FindStringSubmatch(rest); len(m) == 2 {
 		pid, _ := strconv.Atoi(m[1])

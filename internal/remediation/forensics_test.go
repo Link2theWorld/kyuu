@@ -160,6 +160,8 @@ func TestRemoveEntry(t *testing.T) {
 		"keys from a program":                  {evidence: entry("sshd_config", "/etc/ssh/sshd_config", map[string]any{"entry": "AuthorizedKeysCommand /opt/x"}), before: "asks_program,asks_program_out"},
 		"name of a file that a shell misreads": {evidence: entry("cron", "/etc/cron.d/x;id", nil), before: "entry_by_hand"},
 		"file not read":                        {evidence: entry("cron", "/etc/cron.d/x", map[string]any{"file_sha256": ""}), before: "entry_by_hand"},
+		"program with an odd name":             {evidence: entry("suid_sgid", "/tmp/x?/etc/passwd", nil), before: "files_by_hand"},
+		"daily script with an odd name":        {evidence: entry("cron", "/etc/cron.daily/a b", nil), before: "files_by_hand"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			plan := signPlan(remediation.TemplateStartsByItself, tc.evidence, host)
