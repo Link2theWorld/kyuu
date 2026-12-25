@@ -1046,7 +1046,6 @@ emit_app_files() {
 # they work with. Of a command line, only the names of things that exist are printed.
 emit_programs() {
     if ! is_root; then echo "unread|the programs that use them|permission denied"; return 0; fi
-    pr_ns=$(readlink /proc/1/ns/pid 2>/dev/null) || return 0
     time_for 15
     {
         cat /proc/[0-9]*/status 2>/dev/null | awk '
@@ -1060,7 +1059,9 @@ emit_programs() {
                 print pid, name "|" uid "|" list
             }' | while read -r pr_pid pr_who; do
             if late "the programs that use them"; then break; fi
-            [ "$(readlink "/proc/$pr_pid/ns/pid" 2>/dev/null)" = "$pr_ns" ] || continue
+            # The paths of a container are not those of the host.
+            # shellcheck disable=SC3013
+            [ "/proc/$pr_pid/root" -ef /proc/1/root ] || continue
             pr_cwd=$(readlink "/proc/$pr_pid/cwd" 2>/dev/null) || continue
             printf 'program|%s|%s\n' "$pr_who" "$pr_cwd"
             { tr '\000' '\n' < "/proc/$pr_pid/cmdline" | sed 's/^-*[A-Za-z-]*=//' | program_paths "$pr_who"; } 2>/dev/null || true
@@ -1416,7 +1417,6 @@ emit_websites() {
         done
         return 0
     fi
-    ws_ns=$(readlink /proc/1/ns/pid 2>/dev/null) || return 0
     ws_gone="$GONE_DRIVES"; ws_apache=""
     # The words are apart also where only the end of a line ends one.
     if timeout 5 true >/dev/null 2>&1; then ws_run="timeout${NL}5"; fi
@@ -1430,7 +1430,9 @@ emit_websites() {
             ws_exe=$(readlink "/proc/$ws_pid/exe" 2>/dev/null) || continue
             ws_exe="${ws_exe% (deleted)}"
             ws_id="-"; ws_pre=""
-            if [ "$(readlink "/proc/$ws_pid/ns/pid" 2>/dev/null)" != "$ws_ns" ]; then
+            # Some containers have the processes of the host in sight, but each begins at a directory of its own.
+            # shellcheck disable=SC3013
+            if [ ! "/proc/$ws_pid/root" -ef /proc/1/root ]; then
                 # Below user.slice, accounts can call a group of their processes what they like.
                 ws_id=$(grep -v '/user\.slice/' "/proc/$ws_pid/cgroup" 2>/dev/null | sed -n 's/^.*[^0-9a-f]\([0-9a-f]\{64\}\)[^0-9a-f]*.*$/\1/p' | head -n 1)
                 if [ -z "$ws_id" ]; then ws_id="?"; fi

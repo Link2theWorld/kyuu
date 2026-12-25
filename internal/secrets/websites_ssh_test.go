@@ -46,9 +46,11 @@ func (h webHost) section(t *testing.T) string {
 		"/proc/uptime": "50.12 80.20\n", "/proc/1/comm": "init\n", "/proc/500/comm": h.name + "\n", "/proc/500/cmdline": h.name + "\x00" + strings.ReplaceAll(fill(h.args), " ", "\x00") + "\x00",
 		"/proc/500/status": fmt.Sprintf("Name:\t%s\nPPid:\t1\nUid:\t%[2]s\t%[2]s\t%[2]s\t%[2]s\n", h.name, h.uid), "/proc/500/cgroup": "0::" + h.group + "\n",
 	}
-	links := map[string]string{"/proc/1/ns/pid": "pid:[1]", "/proc/500/ns/pid": "pid:[1]", "/proc/500/exe": h.exe}
+	links := map[string]string{"/proc/1/root": "ROOT", "/proc/500/ns/pid": "pid:[1]", "/proc/500/exe": h.exe}
 	base := ""
-	if inside {
+	if !inside {
+		links["/proc/500/root"] = "ROOT"
+	} else {
 		base, links["/proc/500/ns/pid"] = "/proc/500/root", "pid:[2]"
 		files["/proc/500/mountinfo"] = "20 10 0:95 / / rw,relatime - overlay overlay rw\n21 20 8:1 /srv /www rw,relatime - ext4 /dev/sda1 rw\n"
 		if h.mounted != "" {
@@ -153,6 +155,12 @@ func TestWhoseWebServerRootRuns(t *testing.T) {
 	}
 	enabled := map[string]string{"/etc/nginx/sites/shop": "../available/shop"}
 	const system, user, box = "ROOT/usr/sbin/nginx", "/user.slice/user-1000.slice/user@1000.service/app.slice/" + webBox, "/system.slice/docker-" + webBox + ".scope"
+	container := webHost{uid: "0", exe: "/usr/sbin/nginx", args: "-c /etc/nginx/nginx.conf", group: box,
+		files: map[string]string{"/usr/sbin/nginx": "", "/etc/nginx/nginx.conf": "http {\n  include /etc/nginx/sites/*;\n}\n", "/etc/nginx/sites/shop": strings.Replace(site, "/srv", "/www", 1)},
+		// The settings of a container often belong to the account of the host that deploys it.
+		theirs: map[string]string{"/etc/nginx": "755|1000", "/etc/nginx/nginx.conf": "644|1000", "/etc/nginx/sites": "755|1000", "/etc/nginx/sites/shop": "644|1000"}}
+	withPIDs := container // docker run --pid host
+	withPIDs.before = "ln -sf 'pid:[1]' ROOT/proc/500/ns/pid"
 	for name, c := range map[string]struct {
 		host webHost
 		want string // variant of the commands, code of the note in place of them, or "" without a finding
@@ -168,10 +176,8 @@ func TestWhoseWebServerRootRuns(t *testing.T) {
 			files: files(), links: enabled, theirs: map[string]string{"/etc/nginx/available/shop": "664|0"}}, "site_by_hand"},
 		"a link that others can change": {webHost{uid: "0", exe: system, args: "-c ROOT/etc/nginx/nginx.conf", files: files("/srv/sites/shop", site),
 			links: map[string]string{"/etc/nginx/sites/shop": "ROOT/srv/sites/shop"}, theirs: map[string]string{"/srv/sites": "755|1000"}}, "site_by_hand"},
-		"a container": {webHost{uid: "0", exe: "/usr/sbin/nginx", args: "-c /etc/nginx/nginx.conf", group: box,
-			files: map[string]string{"/usr/sbin/nginx": "", "/etc/nginx/nginx.conf": "http {\n  include /etc/nginx/sites/*;\n}\n", "/etc/nginx/sites/shop": strings.Replace(site, "/srv", "/www", 1)},
-			// The settings of a container often belong to the account of the host that deploys it.
-			theirs: map[string]string{"/etc/nginx": "755|1000", "/etc/nginx/nginx.conf": "644|1000", "/etc/nginx/sites": "755|1000", "/etc/nginx/sites/shop": "644|1000"}}, "nginx_container"},
+		"a container": {container, "nginx_container"},
+		"a container that sees the processes of the host": {withPIDs, "nginx_container"},
 		"a program of an account in a container": {webHost{uid: "33", exe: "/tmp/nginx", args: "-c /tmp/own.conf", group: box,
 			files:  map[string]string{"/tmp/nginx": "", "/tmp/own.conf": strings.Replace(own, "/srv", "/www", 1)},
 			theirs: map[string]string{"/tmp": "1777|0", "/tmp/nginx": "755|33", "/tmp/own.conf": "644|33"}}, "site_in_image"},
