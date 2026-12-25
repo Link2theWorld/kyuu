@@ -18,6 +18,9 @@ kyuu abuse list
 `prepare` reads the logs in `auto_defense.access_log_paths` and `ssh_log_paths` with what log rotation put aside, or those
 of `--from-access-log` and `--from-ssh-log`. An attack can be up to seven days old (`--since`).
 
+The Protection page of the console (`kyuu serve`) does the same: prepare the letters, read them, choose, and send after a
+question. 控制台的“防护”页也能做同样的事：整理材料、看信、勾选、确认后寄出。
+
 ## Who is reported · 举报谁
 
 | In a letter · 会写进信里 | Left out · 不会 |

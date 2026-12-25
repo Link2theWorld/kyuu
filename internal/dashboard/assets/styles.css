@@ -299,6 +299,17 @@ svg { display: block; flex: none; }
 .step[aria-pressed="true"] i { background: var(--good); color: var(--card); }
 .step[aria-pressed="true"] i svg { display: block; } .step[aria-pressed="true"] i span { display: none; }
 
+/* Letters */
+.letter { display: flex; align-items: center; gap: 12px; }
+.letter .row { flex: 1; min-width: 0; }
+.tick { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: 99px; background: var(--inset); color: transparent; }
+.tick[aria-pressed="true"] { background: var(--good); color: var(--card); }
+.acts-line { display: flex; flex-wrap: wrap; gap: 10px; }
+.needs { display: grid; gap: 10px; }
+dialog p { margin-top: 10px; overflow-wrap: anywhere; }
+dialog .rows { max-height: 40vh; margin-top: 10px; overflow-y: auto; }
+dialog .row { min-height: 0; }
+
 /* Tiles */
 .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .tile { min-width: 0; }

@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/abuse"
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/store"
 )
 
 var abuseNow = time.Date(2026, 4, 20, 18, 0, 0, 0, time.UTC)
@@ -110,10 +112,11 @@ func testRegistry(t *testing.T) *abuse.Registry {
 	return &abuse.Registry{Client: srv.Client(), Bootstrap: srv.URL + "/", Pause: time.Nanosecond}
 }
 
-// mailServers stands in for all mail servers. It takes letters for one.example.test and refuses the others.
+// mailServers stands in for all mail servers. It refuses letters for one address.
 type mailServers struct {
 	t       *testing.T
 	cert    tls.Certificate
+	refused string
 	mu      sync.Mutex
 	letters []string
 }
@@ -122,7 +125,7 @@ func newMailServers(t *testing.T) *mailServers {
 	srv := httptest.NewUnstartedServer(nil)
 	srv.StartTLS() // for its certificate
 	defer srv.Close()
-	return &mailServers{t: t, cert: srv.TLS.Certificates[0]}
+	return &mailServers{t: t, cert: srv.TLS.Certificates[0], refused: "abuse@four.example.test"}
 }
 
 func (s *mailServers) use(m *abuse.Mailer) {
@@ -174,7 +177,7 @@ func (s *mailServers) serve(conn net.Conn) {
 			secure := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{s.cert}})
 			conn, c = secure, textproto.NewConn(secure)
 		case "RCPT":
-			if strings.Contains(rest, "@four.example.test") {
+			if s.refused != "" && strings.Contains(rest, s.refused) {
 				_ = c.PrintfLine("550 5.1.1 no such user")
 				continue
 			}
@@ -333,6 +336,30 @@ func TestAbuseReports(t *testing.T) {
 	for _, r := range again.Reports {
 		if len(r.To) > 0 && r.To[0] == "abuse@one.example.test" {
 			t.Errorf("reported again: %+v", r)
+		}
+	}
+
+	// What a person chose on the page goes out once.
+	servers.refused = ""
+	st, err := store.Open(cfg.Storage.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := newAbuseService(ctx, g, &cfg, st, opts, func(line string) { t.Error(line) }, func() {})
+	defer svc.Close()
+	waiting, err := st.ListAbuseReports(ctx, core.AbuseReady)
+	i := slices.IndexFunc(waiting, func(r core.AbuseReport) bool { return slices.Contains(r.To, "abuse@four.example.test") })
+	if err != nil || i < 0 {
+		t.Fatalf("waiting %+v, %v", waiting, err)
+	}
+	for try, sent := range []bool{true, false} {
+		err := svc.Send(ctx, []int64{waiting[i].ID}, "tester")
+		for svc.State().Working != "" {
+			time.Sleep(time.Millisecond)
+		}
+		if (err == nil) != sent || len(servers.letters) != 2 {
+			t.Errorf("try %d: %d letters, %v", try, len(servers.letters), err)
 		}
 	}
 }

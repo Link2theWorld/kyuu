@@ -72,6 +72,7 @@ type HomeResponse struct {
 	Decoys      []HomeDecoy             `json:"decoys"`
 	Blocking    HomeBlocking            `json:"blocking"`
 	Actions     []EnforcementActionView `json:"actions"`
+	Abuse       *HomeAbuse              `json:"abuse,omitempty"` // missing when this process prepares no reports
 	Engine      string                  `json:"engine"`
 	Engines     []ChatEngine            `json:"engines"`
 }
@@ -310,7 +311,8 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	s.fillDecoyActivity(&out, decoys, events, steps, now)
 	out.Servers, out.Sites = homeServers(topo.Graph, out.Alerts)
 	out.addMissed(cov, facts)
-	return out, nil
+	out.Abuse, err = s.homeAbuse(ctx)
+	return out, err
 }
 
 func (s *Server) command(args ...string) string {

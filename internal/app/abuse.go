@@ -168,33 +168,6 @@ func (d *abuseDesk) prepare(ctx context.Context, opts AbuseOptions) (*AbusePrepa
 	return out, nil
 }
 
-// daily prepares reports once a day until ctx ends, the first time soon after serve starts unless there are new ones.
-// Nothing leaves.
-func (d *abuseDesk) daily(ctx context.Context, say func(string)) {
-	next := time.Minute
-	if reports, err := d.store.ListAbuseReports(ctx); err == nil && len(reports) > 0 {
-		next = max(next, 24*time.Hour-d.g.nowUTC().Sub(reports[0].CreatedAt))
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(next):
-		}
-		next = 24 * time.Hour
-		out, err := d.prepare(ctx, AbuseOptions{})
-		if ctx.Err() != nil {
-			return
-		}
-		if out != nil && len(out.Reports) > 0 {
-			say(fmt.Sprintf(" KYUU abuse · %d reports wait for you · %s", len(out.Reports), d.g.commandLine("abuse", "list")))
-		}
-		if err != nil {
-			say(" KYUU abuse · error · " + core.SanitizeUntrustedText(err.Error(), 240))
-		}
-	}
-}
-
 // write puts the letter and the log lines of a report into the folder.
 func (d *abuseDesk) write(folder string, draft abuse.Draft, rep *core.AbuseReport) error {
 	where := ""
