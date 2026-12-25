@@ -168,6 +168,7 @@ Because a blue-team tool aggregates credentials across every monitored host and 
 - Every generated trap bundle, egress allowlist, risk acceptance, allowlist change, ChatOps mutation, Cloudflare WAF request / approval / execution / revocation, and CrowdSec submission appends a `LedgerEntry` to `.kyuu/audit_ledger.jsonl` (`0600`).
 - Entry `seq = 1` anchors `prev_hash` to `GenesisPrevHash` (64 hex zeros). Each entry computes `hash = SHA-256(len_prefixed(seq, timestamp, action, actor, target, prev_hash, sorted_details))`. Its texts are stored as valid UTF-8, each cut at 8 KiB.
 - `Ledger.Verify()` validates every sequence link and entry digest from genesis prior to each append, detecting line edits, deletions, insertions, or reordering. `Ledger.VerifyExpectingHead(seq, hash)` additionally detects tail truncation against an off-host checkpoint.
+- While the chain is broken, nothing is appended to it, and no block or rule is added. `Ledger.AppendRemoval()` records the end of blocks and rules in `.kyuu/audit_ledger.jsonl.recovery.jsonl`, a chain of its own. Its first entry holds the broken line, the size and SHA-256 of the broken file, and the last intact entry. KYUU does not change the broken file. Once it is moved away, a new ledger begins.
 
 ---
 

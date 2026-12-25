@@ -84,6 +84,15 @@ func OpenLedger(path string) (*Ledger, error) {
 	return l, nil
 }
 
+// OpenLedgerForRemoval returns the ledger at path for a command that takes blocks and rules away. It does not ask for an
+// intact chain, which Verify reports: with a broken one, AppendRemoval still records and Append refuses.
+func OpenLedgerForRemoval(path string) *Ledger {
+	return &Ledger{path: path}
+}
+
+// RecoveryPath is the file in which AppendRemoval records while the chain of the ledger is broken.
+func (l *Ledger) RecoveryPath() string { return l.path + ".recovery.jsonl" }
+
 // ledgerLockWait bounds the wait for another process that writes the ledger.
 const ledgerLockWait = 10 * time.Second
 
@@ -195,6 +204,70 @@ func (l *Ledger) Append(action, actor, target string, details map[string]string)
 	return written, nil
 }
 
+// LedgerActionChainBroken starts the file at RecoveryPath: it says where the chain of the ledger is broken, and which file
+// that was.
+const LedgerActionChainBroken = "ledger.chain_broken"
+
+// AppendRemoval records that a block or a rule was taken away, or is about to be. It is Append while the chain is intact.
+// With a broken chain it writes to a chain of its own at RecoveryPath and leaves the broken file as it is.
+func (l *Ledger) AppendRemoval(action, actor, target string, details map[string]string) (LedgerEntry, error) {
+	entry, err := l.Append(action, actor, target, details)
+	if !errors.Is(err, ErrLedgerTampered) {
+		return entry, err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	state, err := l.describeBreakLocked()
+	if err != nil {
+		return LedgerEntry{}, err
+	}
+	beside := &Ledger{path: l.RecoveryPath()}
+	recorded, err := beside.readAndVerifyLocked()
+	if err != nil {
+		return LedgerEntry{}, fmt.Errorf("%s: %w", beside.path, err)
+	}
+	described := ""
+	for _, e := range recorded {
+		if e.Action == LedgerActionChainBroken {
+			described = e.Details["sha256"]
+		}
+	}
+	if described != state["sha256"] {
+		if _, err := beside.Append(LedgerActionChainBroken, "system", filepath.Base(l.path), state); err != nil {
+			return LedgerEntry{}, err
+		}
+	}
+	return beside.Append(action, actor, target, details)
+}
+
+// describeBreakLocked identifies the broken file and its last intact entry.
+func (l *Ledger) describeBreakLocked() (map[string]string, error) {
+	f, err := l.open(os.O_RDONLY)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(raw)
+	intact, _, err := verifyChain(raw)
+	state := map[string]string{
+		"bytes":  strconv.Itoa(len(raw)),
+		"sha256": hex.EncodeToString(sum[:]),
+		"line":   strconv.Itoa(len(intact) + 1),
+	}
+	if err != nil {
+		state["error"] = err.Error()
+	}
+	if len(intact) > 0 {
+		last := intact[len(intact)-1]
+		state["last_seq"], state["last_hash"] = strconv.FormatUint(last.Seq, 10), last.Hash
+	}
+	return state, nil
+}
+
 // List reads all ledger entries from disk and verifies hash-chain integrity before returning them.
 func (l *Ledger) List() ([]LedgerEntry, error) {
 	l.mu.Lock()
@@ -256,13 +329,21 @@ func readAndVerify(f *os.File) ([]LedgerEntry, int64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
+	entries, end, err := verifyChain(raw)
+	if err != nil {
+		return nil, 0, err
+	}
+	return entries, end, nil
+}
+
+// verifyChain is readAndVerify for the content of a ledger. With an error, it returns the entries before the broken one.
+func verifyChain(raw []byte) (entries []LedgerEntry, end int64, err error) {
 	raw = raw[:bytes.LastIndexByte(raw, '\n')+1]
-	end := int64(len(raw))
+	end = int64(len(raw))
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil, end, nil
 	}
 
-	var entries []LedgerEntry
 	expectedSeq := uint64(1)
 	expectedPrev := GenesisPrevHash
 	for lineNum := 1; len(raw) > 0; lineNum++ {
@@ -270,23 +351,23 @@ func readAndVerify(f *os.File) ([]LedgerEntry, int64, error) {
 		line, raw, _ = bytes.Cut(raw, []byte{'\n'})
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 {
-			return nil, 0, fmt.Errorf("%w: unexpected blank line at line %d", ErrLedgerTampered, lineNum)
+			return entries, 0, fmt.Errorf("%w: unexpected blank line at line %d", ErrLedgerTampered, lineNum)
 		}
 		var entry LedgerEntry
 		if err := json.Unmarshal(line, &entry); err != nil {
-			return nil, 0, fmt.Errorf("%w: malformed entry at line %d: %v", ErrLedgerTampered, lineNum, err)
+			return entries, 0, fmt.Errorf("%w: malformed entry at line %d: %v", ErrLedgerTampered, lineNum, err)
 		}
 		if entry.Seq != expectedSeq {
-			return nil, 0, fmt.Errorf("%w: sequence discontinuity at line %d (got seq=%d, expected seq=%d)",
+			return entries, 0, fmt.Errorf("%w: sequence discontinuity at line %d (got seq=%d, expected seq=%d)",
 				ErrLedgerTampered, lineNum, entry.Seq, expectedSeq)
 		}
 		if entry.PrevHash != expectedPrev {
-			return nil, 0, fmt.Errorf("%w: broken prev_hash link at seq %d (got %s, expected %s)",
+			return entries, 0, fmt.Errorf("%w: broken prev_hash link at seq %d (got %s, expected %s)",
 				ErrLedgerTampered, entry.Seq, entry.PrevHash, expectedPrev)
 		}
 		computed := ComputeEntryHash(entry)
 		if entry.Hash != computed {
-			return nil, 0, fmt.Errorf("%w: hash mismatch at seq %d (got %s, computed %s)",
+			return entries, 0, fmt.Errorf("%w: hash mismatch at seq %d (got %s, computed %s)",
 				ErrLedgerTampered, entry.Seq, entry.Hash, computed)
 		}
 		entries = append(entries, entry)
