@@ -33,7 +33,7 @@ Commands:
   deny        Close a pending action
   rollback    Revert an active action now
   owners      Your addresses, and those of many visitors. KYUU asks before it blocks one
-  off         Stop: observe mode, roll back every active action, remove KYUU chains
+  off         Stop: observe mode, roll back every active action, remove the rules of KYUU
   on          Return to the configured mode
 
 Flags:
@@ -47,8 +47,8 @@ Flags:
   --port <n>                  Service port to restrict or rate-limit (apply)
   --proto <tcp|udp>           Protocol for port rule (default tcp)
   --service <name>            Optional service name label (apply)
-  --rate <n>                  Packets/requests per second for rate_limit_port (apply)
-  --burst <n>                 Burst ceiling for rate_limit_port (apply)
+  --rate <n>                  New connections per second from one address, default 20 (apply rate_limit_port)
+  --burst <n>                 New connections from one address at once, default twice the rate (apply rate_limit_port)
   --domain <host>             OOB domain to block (repeatable, apply block_oob_egress)
   --allow-cidr <cidr>         CIDR allowed to reach restricted service port (repeatable)
   --backend <name>            Local firewall backend override: nftables, iptables, or pf
@@ -104,8 +104,8 @@ func runEnforceCmd(ctx context.Context, g *app.GlobalOptions, args []string, std
 		fs.IntVar(&applyOpts.Port, "port", 0, "Port number for restrict_service_port or rate_limit_port")
 		fs.StringVar(&applyOpts.Proto, "proto", "tcp", "Protocol: tcp or udp")
 		fs.StringVar(&applyOpts.Service, "service", "", "Optional service name")
-		fs.IntVar(&applyOpts.RatePerSec, "rate", 0, "Rate per second for rate_limit_port")
-		fs.IntVar(&applyOpts.Burst, "burst", 0, "Burst ceiling for rate_limit_port")
+		fs.IntVar(&applyOpts.RatePerSec, "rate", 0, "New connections per second from one address (rate_limit_port)")
+		fs.IntVar(&applyOpts.Burst, "burst", 0, "New connections from one address at once (rate_limit_port)")
 		fs.Var(&domains, "domain", "OOB domain to block (repeatable)")
 		fs.Var(&suffixes, "suffix", "OOB domain suffix to block (repeatable)")
 		fs.Var(&except, "except", "Exception domain (repeatable)")

@@ -15,7 +15,7 @@ Unified index of architecture specs, agentic-defense guides, operator troublesho
 
 | Document | Contents |
 |---|---|
-| [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | SSH `kyuu-ro` onboarding, `known_hosts`, Windows partial collection, `kyuu-enforce` rollback & `iptables` requirements, Docker socket proxy, MCP vault unlock, and tarpit container checks |
+| [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | SSH `kyuu-ro` onboarding, `known_hosts`, Windows partial collection, `kyuu-enforce` rollback & firewall requirements, Docker socket proxy, MCP vault unlock, and tarpit container checks |
 | [FAQ.md](FAQ.md) | Bilingual (English / 中文) citation-ready Q&A covering CTEM, `--no-llm`, Wazuh comparison, anti-lockout safety, and self-hosted AI audits |
 | [Demo Lab Guide](../demo/README.md) | Offline 3-host golden lab, 15-person SaaS team scenario, and isolated Docker Compose lab |
 | [Tarpit Deployment Guide](../deploy/tarpit/README.md) | Isolated non-root read-only DMZ container, token budget caps, and egress isolation |
