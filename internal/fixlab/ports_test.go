@@ -345,7 +345,9 @@ func redisContainer(engine string) func(h *host) {
 	}
 }
 
-// redisOfUser runs Redis as a service that starts a container of an ordinary user.
+// redisOfUser runs Redis as a service that starts a container of an ordinary user. The home directories of the lab are in
+// a container themselves, where Podman cannot keep its layers. Podman 6 takes the driver from the variable only. After a
+// restart the lab sets the routes last, and Podman copies them when it starts the container.
 func redisOfUser(h *host) {
 	h.root("command -v podman >/dev/null || dnf -y -q install --allowerasing podman; useradd -m pod")
 	file, err := savedImage(redisImage)
@@ -354,8 +356,10 @@ func redisOfUser(h *host) {
 	}
 	h.docker("cp", "-q", file, h.name+":/home/pod/redis.tar")
 	h.root(fmt.Sprintf(`
-		chmod 644 /home/pod/redis.tar && runuser -l pod -c 'podman load -q -i redis.tar' >/dev/null 2>&1
-		printf '[Service]\nUser=pod\nDelegate=yes\nExecStart=/usr/bin/podman run --rm --replace --name cache -p 6379:6379 %s\nRestart=always\n[Install]\nWantedBy=multi-user.target\n' \
+		install -d -o pod -g pod /var/lib/containers/pod /home/pod/.config /home/pod/.config/containers
+		printf '[storage]\ndriver = "vfs"\ngraphroot = "/var/lib/containers/pod"\n' > /home/pod/.config/containers/storage.conf
+		chmod 644 /home/pod/redis.tar && runuser -l pod -c 'STORAGE_DRIVER=vfs podman load -q -i redis.tar' >/dev/null
+		printf '[Service]\nUser=pod\nDelegate=yes\nEnvironment=STORAGE_DRIVER=vfs\nExecStart=/bin/sh -c "until ip -6 route show default | grep -q .; do sleep 1; done; exec podman run --rm --replace --name cache -p 6379:6379 %s"\nRestart=always\n[Install]\nWantedBy=multi-user.target\n' \
 			> /etc/systemd/system/cache.service
 		systemctl enable -q --now cache`, redisImage))
 }
