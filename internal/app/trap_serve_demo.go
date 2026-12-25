@@ -1494,6 +1494,10 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		audits.wait(shutCtx)
 	}
 
+	if cfg.Abuse.Daily {
+		decoyWG.Go(func() { (&abuseDesk{g, cfg, st}).daily(decoyCtx, writeOut) })
+	}
+
 	run.ready(boundAddr, activeDashAddr)
 	audits.start()
 	next := make(chan *serveConfig, 1)
