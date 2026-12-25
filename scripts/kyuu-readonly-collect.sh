@@ -1064,6 +1064,7 @@ WEB_AWK_APACHE="$AWK_RANDOM"'
     if (line ~ /\\$/) { more = substr(line, 1, length(line) - 1); next }
     sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line)
     if (line == "" || line ~ /^#/) next
+    if (line ~ /^</ && match(line, /.*>/)) line = substr(line, 1, RLENGTH) # Apache overlooks what stands behind it
     n = 0; w = ""; q = ""; len = length(line)
     for (i = 1; i <= len; i++) {
         c = substr(line, i, 1)
@@ -1077,7 +1078,7 @@ WEB_AWK_APACHE="$AWK_RANDOM"'
     d = tolower(W[1])
     if (d ~ /^</) deep += (d ~ /^<\// ? -1 : 1)
     if (d ~ /^<\//) { n = 1; if (d !~ /^<\/[a-z]+>$/) d = "</other" }
-    else if (d ~ /^<(virtualhost|(directory|files|location)(match)?|ifmodule|ifversion|ifdefine)$/) sub(/>$/, "", W[n])
+    else if (d ~ /^<(virtualhost|(directory|files|location)(match)?|ifmodule|ifversion|ifdefine)$/) { sub(/>$/, "", W[n]); if (W[n] == "") n-- }
     else if (d ~ /^<require(all|any|none)>$/) { sub(/>$/, "", d); n = 1 }
     else if (d ~ /^</) { d = "<other"; n = 1 }
     else if (d == "rewriterule") { if (W[3] != "-") W[3] = "path"; gsub(/(E|env|CO|cookie)=[^],]*/, "", W[4]) }

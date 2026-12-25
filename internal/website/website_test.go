@@ -323,6 +323,8 @@ IncludeOptional sites-enabled/*.conf
 		"proxied but for files": {host("ProxyPass /files !\nProxyPass / http://127.0.0.1:3000/"), "", "/var/www/shop/files/.env", "http://shop.example.com/files/.env"},
 		"alias":                 {host("Alias /files /var/www/data"), "", "/var/www/data/.env", "http://shop.example.com/files/.env"},
 		"no directory at all":   {"<VirtualHost *:80>\n  ServerName shop.example.com\n  Redirect /old /new\n</VirtualHost>\n", "", "/var/www/shop/.env", ""},
+		"text behind section":   {host("<Directory /var/www/shop> # shop\n  Require all denied\n</Directory># shop"), "", "/var/www/shop/.env", ""},
+		"text behind address":   {strings.Replace(host(""), "*:80>", "*:8080> # shop", 1), "", "/var/www/shop/.env", "http://shop.example.com:8080/.env"},
 		"module sections count": {host("<IfModule mod_authz_core.c>\n<Files .env>\nRequire all denied\n</Files>\n</IfModule>"), "", "/var/www/shop/.env", ""},
 	}
 	for name, c := range cases {
