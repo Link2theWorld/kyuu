@@ -39,7 +39,8 @@ The addresses, when, what they did, and up to 40 log lines for each. Your server
 passwords in URLs, and everything else that a log line has are left out. Some networks pass a report on to their customer.
 The letter asks them not to pass on your name and your mailbox.
 
-KYUU asks only the registries (RDAP), and tells them only the address that attacked.
+KYUU asks only the registries (RDAP), and tells them only the address that attacked. A letter goes to the mailbox for abuse. In
+some countries the registry writes its own there: then it goes to the technical contact of the network.
 
 ## Settings · 设置
 

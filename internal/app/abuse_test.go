@@ -85,9 +85,10 @@ func abuseTestLogs(t *testing.T) (access, auth string) {
 // testRegistry answers like the address registries.
 func testRegistry(t *testing.T) *abuse.Registry {
 	t.Helper()
-	network := func(first, last, name, box string) string {
+	network := func(first, last, name, box, technical string) string {
 		return fmt.Sprintf(`{"startAddress": %q, "endAddress": %q, "name": %q, "entities": [{"roles": ["registrant"], "vcardArray": ["vcard", [["fn", {}, "text", "Example Hosting"]]],
-			"entities": [{"roles": ["abuse"], "vcardArray": ["vcard", [["email", {}, "text", %q]]]}]}]}`, first, last, name, box)
+			"entities": [{"roles": ["abuse"], "vcardArray": ["vcard", [["email", {}, "text", %q]]]}]}, {"roles": ["technical"], "vcardArray": ["vcard", [["email", {}, "text", %q]]]}]}`,
+			first, last, name, box, technical)
 	}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		answer := ""
@@ -95,13 +96,13 @@ func testRegistry(t *testing.T) *abuse.Registry {
 		case path == "/ipv4.json", path == "/ipv6.json":
 			answer = `{"services": [[["192.0.0.0/8", "198.0.0.0/8", "2001::/16"], ["https://` + r.Host + `/"]]]}`
 		case strings.HasPrefix(path, "/ip/198.51.100."):
-			answer = network("198.51.100.0", "198.51.100.255", "EXAMPLE-1", "abuse@one.example.test")
+			answer = network("198.51.100.0", "198.51.100.255", "EXAMPLE-1", "abuse@one.example.test", "noc@one.example.test")
 		case path == "/ip/192.0.2.50":
-			answer = network("192.0.2.0", "192.0.2.127", "EXAMPLE-2", "abuse@digitalocean.com")
+			answer = network("192.0.2.0", "192.0.2.127", "EXAMPLE-2", "abuse@digitalocean.com", "noc@digitalocean.com")
 		case path == "/ip/192.0.2.200":
-			answer = network("192.0.2.128", "192.0.2.255", "EXAMPLE-3", "hostmaster@ripe.net")
+			answer = network("192.0.2.128", "192.0.2.255", "EXAMPLE-3", "hostmaster@ripe.net", "ops@ripe.net")
 		case strings.HasPrefix(path, "/ip/2001:db8:7:1:"):
-			answer = network("2001:db8:7::", "2001:db8:7:ffff:ffff:ffff:ffff:ffff", "EXAMPLE-4", "abuse@four.example.test")
+			answer = network("2001:db8:7::", "2001:db8:7:ffff:ffff:ffff:ffff:ffff", "EXAMPLE-4", "ipas@cnnic.cn", "abuse@four.example.test")
 		default:
 			t.Errorf("the registry was asked for %s", path)
 			http.NotFound(w, r)

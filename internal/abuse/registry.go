@@ -48,7 +48,7 @@ var byForm = map[string]string{
 
 // registries answer for addresses and do not run networks. The second line has those of countries.
 var registries = []string{"arin.net", "ripe.net", "apnic.net", "lacnic.net", "afrinic.net", "iana.org",
-	"nic.or.kr", "nic.ad.jp"}
+	"cnnic.cn", "nic.or.kr", "nic.ad.jp", "twnic.tw", "twnic.net.tw", "vnnic.vn", "irinn.in", "idnic.net", "apjii.or.id"}
 
 // Registry asks the regional address registries (RDAP, RFC 9083) who answers for an address. It tells them nothing but the
 // address.
@@ -243,36 +243,50 @@ func (a rdapNetwork) network() Network {
 	if err1 == nil && err2 == nil {
 		n.First, n.Last = first.Unmap(), last.Unmap()
 	}
+	n.Contacts = mailboxes(a.Entities, "abuse")
+	if len(n.Contacts) == 0 { // the registries of some countries write their own there
+		n.Contacts = mailboxes(a.Entities, "technical")
+	}
+	for _, box := range n.Contacts {
+		_, domain, _ := strings.Cut(box, "@")
+		n.Form = cmp.Or(n.Form, byForm[box], byForm["@"+domain])
+	}
 	owner := ""
-	// The one in charge of the network itself comes before those in charge of the companies around it.
-	for level := a.Entities; len(level) > 0 && len(n.Contacts) == 0; {
+	for _, e := range a.Entities {
+		// Some registries list the handle of the account there as well.
+		if name := e.property("fn"); slices.Contains(e.Roles, "registrant") && strings.ContainsFunc(name, func(r rune) bool { return r == ' ' || unicode.IsLower(r) }) {
+			owner = cmp.Or(owner, name)
+		}
+	}
+	if owner = oneLine(owner, 60); owner != "" && !strings.EqualFold(owner, n.Name) {
+		n.Name = strings.TrimSuffix(owner+" ("+n.Name+")", " ()")
+	}
+	return n
+}
+
+// mailboxes returns those of everybody with a role, except the registries. The one in charge of the network itself comes
+// before those in charge of the companies around it.
+func mailboxes(level []rdapEntity, role string) []string {
+	var out []string
+	for len(level) > 0 && len(out) == 0 {
 		var below []rdapEntity
 		for _, e := range level {
 			below = append(below, e.Entities...)
-			// Some registries list the handle of the account there as well.
-			if name := e.property("fn"); slices.Contains(e.Roles, "registrant") && strings.ContainsFunc(name, func(r rune) bool { return r == ' ' || unicode.IsLower(r) }) {
-				owner = cmp.Or(owner, name)
-			}
-			if !slices.Contains(e.Roles, "abuse") {
+			if !slices.Contains(e.Roles, role) {
 				continue
 			}
 			for _, box := range e.properties("email") {
 				box = strings.ToLower(strings.TrimPrefix(box, "mailto:"))
 				_, domain, _ := strings.Cut(box, "@")
-				if !core.ValidMailbox(box) || slices.Contains(registries, domain) || slices.Contains(n.Contacts, box) || len(n.Contacts) == maxContacts {
-					continue
+				if core.ValidMailbox(box) && !slices.Contains(registries, domain) && !slices.Contains(out, box) && len(out) < maxContacts {
+					out = append(out, box)
 				}
-				n.Contacts = append(n.Contacts, box)
-				n.Form = cmp.Or(n.Form, byForm[box], byForm["@"+domain])
 			}
 		}
 		level = below
 	}
-	slices.Sort(n.Contacts)
-	if owner = oneLine(owner, 60); owner != "" && !strings.EqualFold(owner, n.Name) {
-		n.Name = strings.TrimSuffix(owner+" ("+n.Name+")", " ()")
-	}
-	return n
+	slices.Sort(out)
+	return out
 }
 
 // property returns a value of the vCard (RFC 7095) of e.
