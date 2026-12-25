@@ -363,8 +363,7 @@ func renderAIServiceSettings(h *Host, f core.Finding, _ map[string]string) core.
 			after = []core.PlanNote{note("old_logins", "name", c.Name)} // without it, a new container signs with a new one
 		}
 	case "signup_open":
-		plan.Variant, set = "open-webui-signup", settings{{"ENABLE_SIGNUP", "false"}}
-		after = []core.PlanNote{note("old_accounts", "name", c.Name)}
+		plan.Variant = "open-webui-signup"
 	case "no_key", "default_key":
 		file := c.envFiles()[max(len(c.EnvFiles), 1)-1]
 		plan.Variant, set = "litellm", settings{{"LITELLM_MASTER_KEY", "${LITELLM_MASTER_KEY:?}"}}
@@ -408,6 +407,9 @@ func renderAIServiceSettings(h *Host, f core.Finding, _ map[string]string) core.
 		} else {
 			change = hostOnly{set, ports}
 		}
+	}
+	if slices.Contains(issues, "signup_open") { // on its own, or once the login is on
+		set, after = append(set, [2]string{"ENABLE_SIGNUP", "false"}), append(after, note("old_accounts", "name", c.Name))
 	}
 	if change == nil {
 		change = set

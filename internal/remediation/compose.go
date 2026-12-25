@@ -232,7 +232,7 @@ type containerChange interface {
 // composeRun collects changes to services of Compose files, and starts the services again.
 type composeRun struct {
 	host  *Host
-	mark  string // of the lines that it writes and takes out
+	mark  string // start of the marks on the lines that it writes and takes out
 	guard string // name of the automatic undo, for changes that can cut off who makes them
 
 	first        []step // before the files change
@@ -285,17 +285,19 @@ func (r *composeRun) make(c HostContainer, what containerChange) []core.PlanNote
 			services = append(services, d.ComposeService)
 		}
 	}
+	// Each change has a mark of its own: it is made once, and undone without what other changes did.
+	mark := r.mark + "-" + shortHash(fmt.Sprint(c.ComposeLines, what))
 	var change, back []step
 	for _, f := range files {
 		if len(f.edits) == 0 {
 			continue
 		}
-		edit, undo, ok := f.scripts(r.mark)
+		edit, undo, ok := f.scripts(mark)
 		if !ok {
 			return byHand()
 		}
 		file := shellWord(f.path)
-		change = append(change, run("sed -i -E --follow-symlinks %s %s", shellQuote(edit), file), run("grep '# %s' %s", r.mark, file))
+		change = append(change, run("sed -i -E --follow-symlinks %s %s", shellQuote(edit), file), run("grep '# %s' %s", mark, file))
 		back = append(back, run("sed -i -E --follow-symlinks %s %s", shellQuote(undo), file))
 	}
 	r.change, r.back = append(r.change, change...), append(r.back, back...)

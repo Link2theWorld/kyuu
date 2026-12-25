@@ -3,6 +3,7 @@ package remediation_test
 import (
 	"cmp"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -36,9 +37,18 @@ func containerFact(files map[string]string, more map[string]any) core.Fact {
 	return hostFact("container.runtime", data["name"].(string), data)
 }
 
+// containerPlan is the plan for a finding, without what makes the marks of a change its own.
 func containerPlan(f core.Finding, facts ...core.Fact) core.RemediationPlan {
-	return remediation.AttachRemediations(nil, []core.Finding{f}, append(dockerHost("compose"), facts...))[0].Remediation
+	plan := remediation.AttachRemediations(nil, []core.Finding{f}, append(dockerHost("compose"), facts...))[0].Remediation
+	for _, commands := range [][]string{plan.Commands, plan.Undo} {
+		for i := range commands {
+			commands[i] = ownMark.ReplaceAllString(commands[i], "$1")
+		}
+	}
+	return plan
 }
+
+var ownMark = regexp.MustCompile(`(# kyuu-(?:rights|login))-[0-9a-f]{8}`)
 
 func dockerHost(tools ...string) []core.Fact {
 	return []core.Fact{
@@ -54,10 +64,10 @@ func rightsFinding(containers ...string) core.Finding {
 	}
 }
 
-func aiFinding(issue string) core.Finding {
+func aiFinding(issues ...string) core.Finding {
 	return core.Finding{
 		RuleID: "zt02.ai_service_config", Asset: core.Asset{Type: "container", Host: "web"},
-		Evidence:    map[string]any{"container": "app-1", "issues": []string{issue}},
+		Evidence:    map[string]any{"container": "app-1", "issues": issues},
 		Remediation: core.RemediationPlan{TemplateID: remediation.TemplateZT02AIServiceSettings},
 	}
 }
@@ -381,7 +391,12 @@ func TestAIServiceSettings(t *testing.T) {
 	}
 
 	webui := compose(image + "    environment:\n      WEBUI_AUTH:\n")
-	p := plan("login_off", webui, nil)
+	p := containerPlan(aiFinding("login_off", "signup_open"), containerFact(webui, nil))
+	if len(p.After) != 2 || p.After[0].Code != "new_login" || p.After[1].Code != "old_accounts" || p.Variant != "open-webui-login" {
+		t.Errorf("plan = %+v", p)
+	}
+	inOrder(t, p.Commands[0], []string{`WEBUI_AUTH: "true" # kyuu-login`, `ENABLE_SIGNUP: "false" # kyuu-login`, "up -d --no-deps app"})
+	p = plan("login_off", webui, nil)
 	if noteCodes(p) != "no_way_back,starts_again" || len(p.Undo) > 0 || p.After[0].Code != "new_login" {
 		t.Errorf("plan = %+v", p)
 	}

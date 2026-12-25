@@ -120,13 +120,15 @@ func TestAIServicesWithoutALogin(t *testing.T) {
 		want   string // severity, title and issue
 		public bool
 	}{
-		"Open WebUI login off":              {[]core.Fact{container(webui, true, map[string]string{"WEBUI_AUTH": "false"})}, "HIGH Open WebUI login off [login_off]", false},
-		"Open WebUI login off, public":      {[]core.Fact{container(webui, true, map[string]string{"WEBUI_AUTH": "false"}), socket("open-webui", 3000)}, "CRITICAL Open WebUI login off [login_off]", true},
-		"Open WebUI login on":               {[]core.Fact{container(webui, true, map[string]string{"WEBUI_AUTH": "true"})}, "", false},
-		"sign-up of the first start":        {[]core.Fact{container(webui, true, map[string]string{"ENABLE_SIGNUP": "true", "DEFAULT_USER_ROLE": "user"})}, "", false},
-		"sign-up with approval":             {[]core.Fact{container(webui, true, map[string]string{"ENABLE_SIGNUP": "true", "ENABLE_PERSISTENT_CONFIG": "false"})}, "", false},
-		"sign-up off":                       {[]core.Fact{container(webui, true, map[string]string{"ENABLE_SIGNUP": "false", "DEFAULT_USER_ROLE": "user", "ENABLE_PERSISTENT_CONFIG": "false"})}, "", false},
-		"sign-up at every start":            {[]core.Fact{container(webui, true, map[string]string{"ENABLE_SIGNUP": "true", "DEFAULT_USER_ROLE": "user", "ENABLE_PERSISTENT_CONFIG": "false"})}, "HIGH Open WebUI sign-up open · default role user [signup_open]", false},
+		"Open WebUI login off":         {[]core.Fact{container(webui, true, map[string]string{"WEBUI_AUTH": "false"})}, "HIGH Open WebUI login off [login_off]", false},
+		"Open WebUI login off, public": {[]core.Fact{container(webui, true, map[string]string{"WEBUI_AUTH": "false"}), socket("open-webui", 3000)}, "CRITICAL Open WebUI login off [login_off]", true},
+		"Open WebUI login on":          {[]core.Fact{container(webui, true, map[string]string{"WEBUI_AUTH": "true"})}, "", false},
+		"sign-up of the first start":   {[]core.Fact{container(webui, true, map[string]string{"ENABLE_SIGNUP": "true", "DEFAULT_USER_ROLE": "user"})}, "", false},
+		"sign-up with approval":        {[]core.Fact{container(webui, true, map[string]string{"ENABLE_SIGNUP": "true", "ENABLE_PERSISTENT_CONFIG": "false"})}, "", false},
+		"sign-up off":                  {[]core.Fact{container(webui, true, map[string]string{"ENABLE_SIGNUP": "false", "DEFAULT_USER_ROLE": "user", "ENABLE_PERSISTENT_CONFIG": "false"})}, "", false},
+		"sign-up at every start":       {[]core.Fact{container(webui, true, map[string]string{"ENABLE_SIGNUP": "true", "DEFAULT_USER_ROLE": "user", "ENABLE_PERSISTENT_CONFIG": "false"})}, "HIGH Open WebUI sign-up open · default role user [signup_open]", false},
+		"login off and sign-up open": {[]core.Fact{container(webui, true, map[string]string{"WEBUI_AUTH": "false", "ENABLE_SIGNUP": "true", "DEFAULT_USER_ROLE": "user", "ENABLE_PERSISTENT_CONFIG": "false"})},
+			"HIGH Open WebUI login off [login_off signup_open]", false},
 		"sign-up by default":                {[]core.Fact{container(webui, true, map[string]string{"DEFAULT_USER_ROLE": "admin", "ENABLE_PERSISTENT_CONFIG": "false"})}, "HIGH Open WebUI sign-up open · default role admin [signup_open]", false},
 		"sign-up not known":                 {[]core.Fact{container(webui, false, map[string]string{"DEFAULT_USER_ROLE": "admin", "ENABLE_PERSISTENT_CONFIG": "false"})}, "", false},
 		"LiteLLM without a key":             {[]core.Fact{container(litellm, true, map[string]string{"MASTER_KEY": "none"})}, "HIGH LiteLLM without a key [no_key]", false},
