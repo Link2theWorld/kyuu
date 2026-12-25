@@ -309,7 +309,9 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 	// With records of its own the mission would leave a block that neither kyuu enforce nor kyuu serve finds.
 	var enforcer *containment.Enforcer
 	if containMode == containment.ModeAutoContain && shared != nil && strings.TrimSpace(opts.StateDir) == "" {
-		rt, err := newEnforcementRuntime(g, effCfg, enforcementOptions{Vault: vault, Ledger: ledger, Host: opts.EnforcementChannel})
+		rt, err := newEnforcementRuntime(g, effCfg, enforcementOptions{
+			Mode: core.EnforcementModeAuto, Vault: vault, Ledger: ledger, Host: opts.EnforcementChannel,
+		})
 		if err != nil {
 			return nil, err
 		}

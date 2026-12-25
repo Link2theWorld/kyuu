@@ -429,14 +429,8 @@ func deriveEnforcementSummary(
 	host containment.HostChannel,
 	records []core.EnforcementRecord,
 ) tui.EnforcementSummary {
-	out := tui.EnforcementSummary{
-		ConfiguredMode: core.EnforcementModeAuto,
-		EffectiveMode:  core.EnforcementModeObserve,
-	}
-	if mode, err := cfg.Enforcement.EffectiveMode(); err == nil {
-		out.ConfiguredMode = mode
-		out.EffectiveMode = mode
-	}
+	mode := cfg.EnforcementMode()
+	out := tui.EnforcementSummary{ConfiguredMode: mode, EffectiveMode: mode}
 	for _, r := range records {
 		switch r.Status {
 		case core.EnforcementActive, core.EnforcementApplying:

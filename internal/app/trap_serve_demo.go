@@ -804,12 +804,8 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 
 	// checkRT compares the servers with the records. The actions of `kyuu enforce apply` need that without any
 	// enforcement in kyuu.yaml too.
-	checkRT, err := newEnforcementRuntime(g, cfg, enforcementOptions{
-		Vault:     vault,
-		Ledger:    ledger,
-		Notifiers: reg.Notifiers(),
-		Host:      opts.EnforcementChannel,
-	})
+	enforceOpts := enforcementOptions{Vault: vault, Ledger: ledger, Notifiers: reg.Notifiers(), Host: opts.EnforcementChannel}
+	checkRT, err := newEnforcementRuntime(g, cfg, enforceOpts)
 	if err != nil {
 		return err
 	}
@@ -821,6 +817,13 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		if respVault == nil {
 			respVault, _ = OpenVaultIfNeeded(g, cfg, true)
 		}
+		// --auto-contain auto is about whoever broke in. What the audits find still waits for a person.
+		enforceOpts.Mode = core.EnforcementModeAuto
+		intrusionRT, err := newEnforcementRuntime(g, cfg, enforceOpts)
+		if err != nil {
+			return err
+		}
+		defer intrusionRT.Close()
 		autoResponder, err = NewIntrusionAutoResponder(IntrusionAutoResponderConfig{
 			AutoContainMode: opts.AutoContain,
 			ForensicsDir:    opts.ForensicsDir,
@@ -828,7 +831,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			Vault:           respVault,
 			Ledger:          ledger,
 			HTTPClient:      g.HTTPClient,
-			Enforcer:        checkRT.enforcer,
+			Enforcer:        intrusionRT.enforcer,
 			Clock:           g.nowUTC,
 			Out:             writeOut,
 			OnCompleted:     opts.OnAutoResponse,
@@ -1317,6 +1320,9 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		}
 	}
 	writeOut(fmt.Sprintf(" KYUU serve · listening on %s · interval %s", boundAddr, cfg.Serve.AuditInterval))
+	if enforceRT != nil {
+		writeOut(enforceModeLine(ctx, cfg, enforceRT))
+	}
 	if decoyListener != nil {
 		for _, line := range decoyListenLines(ctx, " KYUU serve · decoy logins", decoys.addrs(), st, hmacSecret) {
 			writeOut(line)

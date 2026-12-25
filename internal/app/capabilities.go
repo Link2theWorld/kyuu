@@ -132,10 +132,6 @@ func BuildCapabilitiesManifest(g GlobalOptions) CapabilitiesManifest {
 	if wafAction == "" {
 		wafAction = core.DefaultAutoDefenseWAFAction
 	}
-	enfMode := strings.TrimSpace(cfg.Enforcement.Mode)
-	if enfMode == "" {
-		enfMode = "observe"
-	}
 	llmProv := strings.TrimSpace(cfg.LLM.Provider)
 	if llmProv == "" {
 		llmProv = "none"
@@ -205,7 +201,7 @@ func BuildCapabilitiesManifest(g GlobalOptions) CapabilitiesManifest {
 				SSHLogWatchers:         len(cfg.AutoDefense.SSHLogPaths),
 			},
 			Enforcement: EnforcementPostureSummary{
-				Mode:                 enfMode,
+				Mode:                 cfg.EnforcementMode(),
 				LocalWAFEnabled:      cfg.Enforcement.LocalWAF.Enabled,
 				LocalWAFEngine:       strings.TrimSpace(cfg.Enforcement.LocalWAF.Engine),
 				CloudflareWAFEnabled: cfg.Cloudflare.WAF.Enabled,

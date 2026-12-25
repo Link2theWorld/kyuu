@@ -518,14 +518,14 @@ func TestServeOnceEnforcesAuditFindings(t *testing.T) {
 	cfg := enforceTestConfig(t, dir, core.TargetConfig{ID: "gpu-01", Name: "gpu-01", Type: core.TargetTypeFixture, FixturePath: fixture})
 	cfg.Serve.ListenAddr = "127.0.0.1:0"
 	cfg.Serve.AuditInterval = "168h"
-	if err := core.SaveConfig(cfgPath, &cfg); err != nil {
-		t.Fatal(err)
-	}
 	var out bytes.Buffer
 	g := GlobalOptions{ConfigPath: cfgPath, NoLLM: true, NoColor: true, Passphrase: "enforce-serve-pass", Stdout: &out, Stderr: io.Discard}
 	host := &recordingHostChannel{available: map[string]bool{"gpu-01": true}}
 	serve := func() string {
 		t.Helper()
+		if err := core.SaveConfig(cfgPath, &cfg); err != nil {
+			t.Fatal(err)
+		}
 		out.Reset()
 		if err := RunServe(ctx, g, ServeOptions{ListenAddr: "127.0.0.1:0", Once: true, EnforcementChannel: host}); err != nil {
 			t.Fatalf("RunServe: %v\n%s", err, out.String())
@@ -559,6 +559,14 @@ func TestServeOnceEnforcesAuditFindings(t *testing.T) {
 	active, _ := st.ListEnforcementRecords(ctx, core.EnforcementFilter{Statuses: []core.EnforcementStatus{core.EnforcementActive}})
 	if len(pending) != 2 || len(active) != 1 {
 		t.Fatalf("pending %d active %d", len(pending), len(active))
+	}
+
+	// Without a mode in kyuu.yaml a person decides about each of them.
+	anchorStoragePaths(&cfg, filepath.Join(t.TempDir(), "kyuu.yaml"))
+	cfg.Enforcement.Mode = ""
+	host = &recordingHostChannel{available: map[string]bool{"gpu-01": true}}
+	if text := serve(); strings.Count(text, " KYUU enforce · approval needed · ") != 3 || len(host.requests()) != 0 {
+		t.Fatalf("without a mode:\n%s\n%v", text, host.requests())
 	}
 }
 

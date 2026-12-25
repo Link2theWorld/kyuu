@@ -554,7 +554,7 @@ A message becomes one of five topics: check, most urgent, intrusion, fix, alert.
 | Fix, alert | Enforcement for the active findings, plus commands for the rest |
 
 - Agents read stored facts and propose. Only the enforcer changes anything, through the same classifier and limits as `kyuu enforce`.
-- `approve_only` queues every block for a person. The console can choose a stricter mode than `kyuu.yaml`, never a looser one.
+- `approve_only`, the default, queues every block for a person. The console can choose a stricter mode than `kyuu.yaml`, never a looser one.
 - Conversations, response steps, and the chosen AI are kept in `console.json` next to the database (`0600`): 50 conversations, 200 messages each. Three runs at a time, 20 minutes each.
 
 ---

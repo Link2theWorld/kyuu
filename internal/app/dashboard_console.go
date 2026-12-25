@@ -122,10 +122,8 @@ func (c *dashboardConsoleController) DefenseSnapshot(ctx context.Context) (dashb
 		}
 	} else if c.cfg.Config != nil {
 		snap.EnforcementEnabled = c.cfg.Config.EnforcementEnabled()
-		if m := strings.TrimSpace(c.cfg.Config.Enforcement.Mode); m != "" {
-			snap.ConfiguredMode = strings.ToLower(m)
-			snap.EffectiveMode = snap.ConfiguredMode
-		}
+		snap.ConfiguredMode = c.cfg.Config.EnforcementMode()
+		snap.EffectiveMode = snap.ConfiguredMode
 		if c.cfg.Store != nil {
 			if ov, err := c.cfg.Store.EnforcementState(ctx, containment.EnforcementStateModeOverride); err == nil {
 				if norm := strings.ToLower(strings.TrimSpace(ov)); norm != "" {
@@ -556,12 +554,7 @@ func (c *dashboardConsoleController) currentEnforcementEffectiveMode(ctx context
 			}
 		}
 	}
-	if c.cfg.Config != nil {
-		if m := strings.ToLower(strings.TrimSpace(c.cfg.Config.Enforcement.Mode)); m != "" {
-			return m, false
-		}
-	}
-	return core.EnforcementModeObserve, false
+	return c.cfg.Config.EnforcementMode(), false
 }
 
 // StartDefendMission launches a bounded async multi-agent defense mission.

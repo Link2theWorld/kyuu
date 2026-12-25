@@ -39,6 +39,8 @@ const (
 
 // enforcementOptions wires an enforcement runtime. Zero values build the production channels from config.
 type enforcementOptions struct {
+	// Mode counts where kyuu.yaml names none.
+	Mode  string
 	Vault *security.Vault
 	// Ledger is reused when set, so one process appends through a single ledger handle.
 	Ledger *security.Ledger
@@ -86,7 +88,7 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 	if cfg == nil {
 		return nil, fmt.Errorf("app: nil config")
 	}
-	mode, err := containment.ParseEnforcementMode(cfg.Enforcement.Mode)
+	mode, err := containment.ParseEnforcementMode(firstNonEmpty(strings.TrimSpace(cfg.Enforcement.Mode), opts.Mode))
 	if err != nil {
 		return nil, err
 	}
@@ -442,7 +444,7 @@ func renderEnforcementOutcome(o containment.EnforcementOutcome) string {
 	case containment.EventUnconfirmed:
 		return fmt.Sprintf(" KYUU enforce · no answer · %s %s · %s · looked up again every minute · %s", r.Kind, r.Subject, where, r.ID)
 	default:
-		return fmt.Sprintf(" KYUU enforce · %s · %s %s · %s · %s", strings.ReplaceAll(o.Event, "_", " "), r.Kind, r.Subject, where, r.ID)
+		return fmt.Sprintf(" KYUU enforce · %s · %s · %s · %s", strings.ReplaceAll(o.Event, "_", " "), strings.TrimSpace(r.Kind+" "+r.Subject), where, r.ID)
 	}
 }
 
