@@ -108,8 +108,8 @@ func TestLocalWAFDriverGuardsApplyRollbackAndExpiry(t *testing.T) {
 		t.Fatalf("expected snippet file with UA rule: err=%v body=%q", err, string(rawV1))
 	}
 	calls := runner.snapshotCalls()
-	if len(calls) != 2 || calls[0][3] != "-t" || calls[1][3] != "-s" {
-		t.Fatalf("expected nginx -t then reload, got %v", calls)
+	if len(calls) != 2 || calls[0][3] != "-T" || calls[1][3] != "-s" {
+		t.Fatalf("expected nginx -T then reload, got %v", calls)
 	}
 
 	live, err := drv.Inspect(ctx)
@@ -117,10 +117,10 @@ func TestLocalWAFDriverGuardsApplyRollbackAndExpiry(t *testing.T) {
 		t.Fatalf("Inspect: %+v err=%v", live, err)
 	}
 
-	// 2. Update same RuleID when nginx -t FAILS -> must restore v1 snippet and skip reload!
+	// 2. Update same RuleID when nginx -T FAILS -> must restore v1 snippet and skip reload!
 	runner.stub = func(binary string, args ...string) ([]byte, error) {
 		for _, a := range args {
-			if a == "-t" {
+			if a == "-T" {
 				return []byte("nginx: invalid directive"), errors.New("exit 1")
 			}
 		}
@@ -231,8 +231,17 @@ func TestLocalWAFDriverCaddy(t *testing.T) {
 		t.Fatalf("unexpected caddy snippet: err=%v body=%q", err, string(raw))
 	}
 	calls := runner.snapshotCalls()
-	if len(calls) != 2 || calls[0][1] != "validate" || calls[1][1] != "reload" {
-		t.Fatalf("expected caddy validate then reload, got %v", calls)
+	if len(calls) != 3 || calls[0][1] != "validate" || calls[1][1] != "adapt" || calls[2][1] != "reload" {
+		t.Fatalf("expected caddy validate, adapt and reload, got %v", calls)
+	}
+
+	// A Caddyfile that does not import the directory.
+	runner.stub = func(_ string, args ...string) ([]byte, error) { return []byte(`{"apps":{}}`), nil }
+	if _, err := drv.UpsertRule(context.Background(), blockScanner, WAFRuleGuard{}, AutoDefenseApproverID); !errors.Is(err, ErrLocalWAFNotRead) {
+		t.Fatalf("a rule that Caddy does not read: %v", err)
+	}
+	if live, err := drv.Inspect(context.Background()); err != nil || len(live) != 1 {
+		t.Fatalf("Inspect: %+v err=%v", live, err)
 	}
 }
 

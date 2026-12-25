@@ -27,6 +27,8 @@ var (
 	ErrLocalWAFValidationFailed = errors.New("cloudflare: local WAF config syntax validation failed; rolled back")
 	// ErrLocalWAFReloadFailed indicates graceful proxy reload failed and the prior config was restored.
 	ErrLocalWAFReloadFailed = errors.New("cloudflare: local WAF graceful reload failed; rolled back")
+	// ErrLocalWAFNotRead means that the proxy checked its configuration and the new rule is not in it.
+	ErrLocalWAFNotRead = errors.New("cloudflare: the proxy does not read the rule directory")
 	// ErrLocalWAFRemovalPending means that the proxy has not confirmed a reload without the rule. RevokeExpired tries again.
 	ErrLocalWAFRemovalPending = errors.New("cloudflare: the proxy has not confirmed that the rule is gone")
 )
@@ -404,13 +406,16 @@ func (d *LocalWAFDriver) UpsertRule(ctx context.Context, spec WAFRuleSpec, guard
 	}
 
 	// Gate 1: Syntax test before reload.
-	if err := d.testConfig(ctx); err != nil {
+	if err := d.testConfig(ctx, ruleID); err != nil {
 		restoreFiles()
 		_, _ = d.ledger.Append("local_waf.rollback_on_error", cleanActor, ruleID, map[string]string{
 			"stage":   "syntax_test",
 			"backend": d.backend,
 			"error":   core.SanitizeUntrustedText(err.Error(), 200),
 		})
+		if errors.Is(err, ErrLocalWAFNotRead) {
+			return WAFAppliedRule{}, err
+		}
 		return WAFAppliedRule{}, fmt.Errorf("%w: %w", ErrLocalWAFValidationFailed, err)
 	}
 
@@ -592,7 +597,7 @@ func (d *LocalWAFDriver) takeAway(ctx context.Context, rules []localWAFMeta, now
 		gone = append(gone, m)
 	}
 
-	err := d.testConfig(ctx)
+	err := d.testConfig(ctx, "")
 	if err == nil {
 		err = d.reloadProxy(ctx)
 	}
@@ -650,13 +655,25 @@ func (d *LocalWAFDriver) readAllMetaLocked() ([]localWAFMeta, error) {
 	return out, nil
 }
 
-func (d *LocalWAFDriver) testConfig(ctx context.Context) error {
-	arg := "-t"
+// testConfig has the proxy check its configuration. A rule that was just written has to be part of it.
+func (d *LocalWAFDriver) testConfig(ctx context.Context, writtenID string) error {
+	var config string
+	var err error
+	include := "include " + d.cfg.SnippetDir + "/*.conf; in the server block"
 	if d.backend == WAFBackendLocalCaddy {
-		arg = "validate"
+		include = "import " + d.cfg.SnippetDir + "/*.caddy in the site"
+		if _, err = d.run(ctx, "validate"); err == nil && writtenID != "" {
+			config, err = d.run(ctx, "adapt")
+		}
+	} else {
+		config, err = d.run(ctx, "-T") // checks like -t, and prints the configuration
 	}
-	_, err := d.run(ctx, arg)
-	return err
+	printed := strings.Contains(config, "{") // a stand-in for the proxy prints none
+	if err != nil || writtenID == "" || !printed ||
+		strings.Contains(config, localWAFName(writtenID)) || strings.Contains(config, sanitizeCleanLabel(writtenID, "rule")) {
+		return err
+	}
+	return fmt.Errorf("%w; put %s", ErrLocalWAFNotRead, include)
 }
 
 func (d *LocalWAFDriver) reloadProxy(ctx context.Context) error {
