@@ -62,6 +62,15 @@ func TestLimitsOfAServer(t *testing.T) {
 	if servers = Parse(strings.Repeat(site, maxServers+5)); len(servers) != maxServers || servers[maxServers-2].Unread() != "" || servers[maxServers-1].Unread() == "" {
 		t.Errorf("%d servers", len(servers))
 	}
+	// Each line is twice as long as the one before.
+	var twice strings.Builder
+	twice.WriteString("server|apache|/x|/etc/a.conf|-\nconf|/etc/a.conf\n1\tdefine\tA\t" + strings.Repeat("a", 64) + "\n")
+	for n := range 20 {
+		fmt.Fprintf(&twice, "%d\tdefine\tA\t${A}${A}\n", n+2)
+	}
+	if server := Parse(twice.String() + "30\tdocumentroot\t/srv\n31\tlisten\t80\n")[0]; server.Sites("/srv/.env") != nil || server.Unread() != "they are too long" {
+		t.Errorf("variables that grow: %q", server.Unread())
+	}
 	many := Parse(strings.Replace(site, "2\tserver\t{\n3\troot\t/srv\n4\t}\n", strings.Repeat("2\tserver\t{\n3\troot\t/srv\n4\t}\n", maxSites+5), 1))[0]
 	if got := len(many.Sites("/srv/.env")); got != maxSites {
 		t.Errorf("%d websites hand out one file", got)
