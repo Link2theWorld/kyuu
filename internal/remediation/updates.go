@@ -59,8 +59,7 @@ func renderUpgradePackage(h *Host, f core.Finding, params map[string]string) cor
 	var checks []step
 	if sshd {
 		if h.Family() == "debian" {
-			// Ubuntu starts sshd with the next login after an update, and without this directory sshd does not check anything.
-			checks = append(checks, run("mkdir -p -m 755 /run/sshd"))
+			checks = append(checks, sshdRunDir)
 		}
 		checks = append(checks, run("sshd -t"))
 		plan.After = append(plan.After, note("second_login", "login", h.sshCommand()))

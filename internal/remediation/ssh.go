@@ -121,6 +121,10 @@ func sshCommand(port int, address string, options ...string) string {
 	return strings.Join(slices.Concat([]string{"ssh"}, options, []string{"<user>@" + address}), " ")
 }
 
+// sshdRunDir makes the directory without which sshd does not check anything. Ubuntu starts sshd with the next login after an
+// update, and until then it is gone.
+var sshdRunDir = run("mkdir -p -m 755 /run/sshd")
+
 // renderSSHKeysOnly makes sshd stop taking passwords, on a host where an administrator can log in with a key.
 func renderSSHKeysOnly(h *Host, _ core.Finding, _ map[string]string) core.RemediationPlan {
 	port := 22
@@ -178,6 +182,9 @@ func renderSSHKeysOnly(h *Host, _ core.Finding, _ map[string]string) core.Remedi
 		run("sshd -T | grep -x 'passwordauthentication no'"),
 		run("sshd -T | grep -x 'kbdinteractiveauthentication no'"),
 		reload,
+	}
+	if h.Family() == "debian" {
+		check = append([]step{sshdRunDir}, check...)
 	}
 	if h.SSHD.IncludeDir {
 		// The first value counts, so the file has to come before those of the distribution and of cloud-init.
