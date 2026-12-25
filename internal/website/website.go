@@ -6,6 +6,7 @@ package website
 import (
 	"cmp"
 	"net/netip"
+	"net/url"
 	"path"
 	"regexp"
 	"slices"
@@ -67,7 +68,7 @@ func (s Site) URL(host string) string {
 	if s.Port != 0 && s.Port != usual {
 		host += ":" + strconv.Itoa(s.Port)
 	}
-	return scheme + "://" + host + s.Path
+	return scheme + "://" + host + (&url.URL{Path: s.Path}).EscapedPath()
 }
 
 // Parse reads the section.
@@ -115,6 +116,12 @@ func Parse(section string) []*Server {
 	return servers
 }
 
+var plainName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+// CanHide reports whether a rule for a file means what it says. Its name is part of the rule, unless it begins with
+// .env, and web servers read other characters as the end of a word or as a pattern.
+func CanHide(base string) bool { return strings.HasPrefix(base, ".env") || plainName.MatchString(base) }
+
 // Hide is the regular expression of the addresses that a rule refuses to keep a file from visitors: everything that is
 // called .env, which is where passwords from the file move to, and the file itself.
 func Hide(base string) string {
@@ -146,6 +153,7 @@ func (s *Server) Sites(file string) []Site {
 	for i := range out {
 		at := s.origins[out[i].File]
 		out[i].Real, out[i].Owner = cmp.Or(at.path, out[i].File), at.owner
+		out[i].Fits = out[i].Fits && CanHide(path.Base(file))
 	}
 	return out
 }

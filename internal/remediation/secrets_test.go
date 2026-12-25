@@ -314,6 +314,7 @@ func TestHideFromWebsite(t *testing.T) {
 			sites: []map[string]any{site(map[string]any{"server": "apache", "main_config_path": "/www/server/apache/conf/httpd.conf", "config_path": "/www/server/panel/vhost/apache/shop.conf"})},
 		},
 		"another account can change the program or its settings": {file: "/var/www/shop/.env", code: "site_by_hand", sites: []map[string]any{site(map[string]any{"trusted": false})}},
+		"a name that ends the rule":                              {file: `/var/www/shop/x) { return 404; } location ~ (b.env`, code: "site_odd_name", sites: []map[string]any{site(map[string]any{"fits": false})}},
 		"a rule there does not help":                             {file: "/var/www/shop/.env", code: "site_by_hand", sites: []map[string]any{site(map[string]any{"fits": false})}},
 		"settings in the image":                                  {file: "/srv/shop/.env", code: "site_in_image", sites: []map[string]any{site(map[string]any{"container": "shop-web-1", "config_path": ""})}},
 	} {
@@ -322,14 +323,14 @@ func TestHideFromWebsite(t *testing.T) {
 			if plan.Variant != tc.variant || noteCodes(plan) != tc.code || (len(plan.Commands) == 1) != (tc.variant != "") || (len(plan.Undo) == 1) != (tc.variant != "") {
 				t.Fatalf("plan %+v", plan)
 			}
+			if afterCodes(plan) != "was_public" {
+				t.Errorf("afterwards %q", afterCodes(plan))
+			}
 			if tc.variant == "" {
 				return
 			}
 			inOrder(t, plan.Commands[0], tc.want)
 			inOrder(t, plan.Undo[0], tc.undo)
-			if afterCodes(plan) != "was_public" {
-				t.Errorf("after the commands %q", afterCodes(plan))
-			}
 		})
 	}
 }

@@ -292,6 +292,29 @@ IncludeOptional sites-enabled/*.conf
 	}
 }
 
+// In the settings of a web server, a blank ends a word and a brace a block. A file can be called what its owner likes.
+func TestNamesThatNoRuleCanHide(t *testing.T) {
+	servers := map[string]*Server{
+		"nginx":  Parse(reduced(t, "nginx", "/etc/nginx/nginx.conf", "http {\n server {\n  server_name shop.example.com;\n  root /srv;\n }\n}\n"))[0],
+		"apache": Parse(reduced(t, "apache", "/etc/apache2/apache2.conf", "ServerName shop.example.com\nDocumentRoot /srv\n"))[0],
+		"caddy":  Parse(reduced(t, "caddy", "/etc/caddy/Caddyfile", "http://shop.example.com {\n\troot * /srv\n\tfile_server\n}\n"))[0],
+	}
+	for name, server := range servers {
+		for base, fits := range map[string]bool{
+			".env": true, "prod-2_b.env": true, "docker-compose.yml": true, ".env (copy)": true,
+			"docker-compose (1).yml": false, "a+b.env": false, `\S*) { return 404; } location ~ \S*(b.env`: false, "x\".env": false, "网站.env": false,
+		} {
+			sites := server.Sites("/srv/" + base)
+			if len(sites) != 1 || sites[0].Fits != fits {
+				t.Errorf("%s, %s: %+v, want a rule that helps: %v", name, base, sites, fits)
+			}
+		}
+	}
+	if got := servers["nginx"].Sites("/srv/docker-compose (1).yml")[0].URL(""); got != "http://shop.example.com/docker-compose%20%281%29.yml" {
+		t.Errorf("address %s", got)
+	}
+}
+
 func TestRoots(t *testing.T) {
 	section := reduced(t, "nginx", "/etc/nginx/nginx.conf", "http {\n server {\n root /var/www/shop/current;\n location /f/ {\n alias /srv/f/;\n }\n }\n}\n") +
 		"link|/var/www/shop/current|/var/www/shop/releases/5\n"

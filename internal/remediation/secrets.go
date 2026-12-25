@@ -364,8 +364,8 @@ func renderDefaultPassword(h *Host, f core.Finding, _ map[string]string) core.Re
 
 // renderHideFromWebsite makes a web server refuse a file.
 func renderHideFromWebsite(h *Host, f core.Finding, _ map[string]string) core.RemediationPlan {
-	base := path.Base(stringFromEvidence(f.Evidence, "path"))
-	plan := core.RemediationPlan{Params: map[string]string{"path": stringFromEvidence(f.Evidence, "path")}}
+	hidden := stringFromEvidence(f.Evidence, "path")
+	plan := core.RemediationPlan{Params: map[string]string{"path": hidden}}
 	sites := mapsFromEvidence(f.Evidence, "websites")
 	if len(sites) == 0 {
 		return plan
@@ -377,6 +377,12 @@ func renderHideFromWebsite(h *Host, f core.Finding, _ map[string]string) core.Re
 		sites = sites[i:]
 	}
 	str := func(i int, key string) string { return stringFromEvidence(sites[i], key) }
+	plan.After = h.changeSteps(note("was_public", "url", str(0, "url")), f)
+	base := path.Base(hidden)
+	if !website.CanHide(base) {
+		plan.Before = []core.PlanNote{note("site_odd_name", "file", hidden, "url", str(0, "url"))}
+		return plan
+	}
 	box, conf, server := str(0, "container"), str(0, "main_config_path"), str(0, "server")
 	rule := hidingRule(server, base)
 	sites = slices.DeleteFunc(slices.Clone(sites), func(s map[string]any) bool {
@@ -396,7 +402,6 @@ func renderHideFromWebsite(h *Host, f core.Finding, _ map[string]string) core.Re
 			lines = append(lines, siteLine{config, n})
 		}
 	}
-	plan.After = h.changeSteps(note("was_public", "url", str(0, "url")), f)
 	var file, check, unit string
 	name := "kyuu-" + shortHash(rule) + ".conf"
 	switch {
@@ -408,7 +413,7 @@ func renderHideFromWebsite(h *Host, f core.Finding, _ map[string]string) core.Re
 	case box == "" && conf == "/etc/httpd/conf/httpd.conf":
 		file, check, unit = "/etc/httpd/conf.d/"+name, "httpd", "httpd"
 	default:
-		plan.Before, plan.After = []core.PlanNote{note("site_by_hand", "config", conf, "url", str(0, "url"), "rule", rule)}, nil
+		plan.Before = []core.PlanNote{note("site_by_hand", "config", conf, "url", str(0, "url"), "rule", rule)}
 		return plan
 	}
 	plan.Variant = "apache"
