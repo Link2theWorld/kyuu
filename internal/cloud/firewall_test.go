@@ -60,6 +60,10 @@ func readCloud(t *testing.T, provider string, answers map[string]string, pairs .
 				body = "<ListUsersResponse/>"
 			}
 		}
+		if body == "404" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		_, _ = w.Write([]byte(strings.NewReplacer(pairs...).Replace(body)))
 	}))
 	defer srv.Close()
@@ -113,10 +117,15 @@ func machine(tunnel bool, sockets ...string) []core.Fact {
 // cloudFindings runs the rules for clouds and writes the plans, as an audit does.
 func cloudFindings(t *testing.T, facts []core.Fact) []core.Finding {
 	t.Helper()
+	return ruleFindings(t, cloud.CloudRules(), facts)
+}
+
+func ruleFindings(t *testing.T, rules []core.Rule, facts []core.Fact) []core.Finding {
+	t.Helper()
 	cfg := core.DefaultConfig()
 	eval := core.NewEvalContext(facts, &cfg, time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC))
 	var findings []core.Finding
-	for _, r := range cloud.CloudRules() {
+	for _, r := range rules {
 		fs, err := r.Evaluate(context.Background(), eval)
 		if err != nil {
 			t.Fatal(err)

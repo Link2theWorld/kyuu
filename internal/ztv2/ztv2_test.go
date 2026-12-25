@@ -388,7 +388,7 @@ func TestFullV03SixOfSixLawsDeterministicScoringAndHardened100(t *testing.T) {
 
 	// Case A: Mixed-findings full v0.3 enterprise multi-cloud + Org/IdP + East-West + Static-Auth + K3s + Cloudflare facts.
 	mixedFacts := []core.Fact{
-		// ZT-01: 1 stale AWS key (>180d -> CRITICAL -> -25) + STS/OIDC enabled -> ZT-01 = 75
+		// ZT-01: 1 stale AWS key (>90d -> MEDIUM -> -15) -> ZT-01 = 85
 		core.NewFact("cloud.aws", "aws:1", cloud.FactKindCloudIAMFederation, "aws:1", map[string]any{
 			"provider": "aws", "account_id": "1", "sts_oidc_enabled": true, "long_lived_keys_count": 1,
 		}),
@@ -452,12 +452,12 @@ func TestFullV03SixOfSixLawsDeterministicScoringAndHardened100(t *testing.T) {
 
 	mixedEval := core.NewEvalContext(mixedFacts, &cfg, refNow)
 	mixedZT := ztv2.EvaluateAllLaws(context.Background(), mixedEval, nil)
-	// (75 + 75 + 75 + 75 + 80 + 75) / 6 = 455 / 6 = 75.833 -> 76/100 · 6/6!
+	// (85 + 75 + 75 + 75 + 80 + 75) / 6 = 465 / 6 = 77.5 -> 78/100 · 6/6!
 	if mixedZT.AssessedCount != 6 || mixedZT.TotalLaws != 6 {
 		t.Fatalf("expected all 6/6 laws assessed in full v0.3 mode, got %s (%+v)", mixedZT.Summary(), mixedZT.Laws)
 	}
-	if mixedZT.Summary() != "76/100 · 6/6" {
-		t.Fatalf("mixed v0.3 ZeroTrust Summary() = %q, want \"76/100 · 6/6\" (laws=%+v)", mixedZT.Summary(), mixedZT.Laws)
+	if mixedZT.Summary() != "78/100 · 6/6" {
+		t.Fatalf("mixed v0.3 ZeroTrust Summary() = %q, want \"78/100 · 6/6\" (laws=%+v)", mixedZT.Summary(), mixedZT.Laws)
 	}
 
 	// Case B: Hardened full v0.3 snapshot -> exact "100/100 · 6/6" with all 6 laws ZTPass!

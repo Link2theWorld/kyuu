@@ -322,7 +322,7 @@ Scores are computed strictly over assessed laws and always displayed with covera
 
 | Law | Name | What is checked |
 |---|---|---|
-| `ZT-01` | Static passwords & long-lived keys | Host/repo plaintext secrets, AI tool / cloud CLI / LLM gateway credential files, cloud IAM access key age (`>90d`), STS/OIDC short-lived federation |
+| `ZT-01` | Static passwords & long-lived keys | Host/repo plaintext secrets, AI tool / cloud CLI / LLM gateway credential files, cloud IAM access key age (`>90d`) |
 | `ZT-02` | Public management plane | Exposed SSH, databases, admin panels, and self-hosted AI services (LLM gateways, chat UIs, model servers, MCP Inspector) across hosts, Cloudflare DNS, cloud SGs, and Kubernetes |
 | `ZT-03` | Privileged account MFA | GitHub/GitLab Org admins, cloud consoles, and Workspace / Entra ID / Okta privileged MFA |
 | `ZT-04` | East-west default trust | Opt-in zero-byte TCP handshake from edge/test node to internal databases and APIs (off by default) |

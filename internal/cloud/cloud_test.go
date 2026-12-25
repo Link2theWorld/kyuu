@@ -109,6 +109,10 @@ func TestAWSCollectorSigV4ZeroSecretAndStaleIAMRules(t *testing.T) {
 				{"UserName":"ops-admin","Email":"ops-admin@acme.example","ConsoleAccess":true,"Privileged":true},
 				{"UserName":"ci-bot","Email":"ci-bot@acme.example","ConsoleAccess":false,"Privileged":false}
 			]}`))
+		case "GetLoginProfile":
+			if r.URL.Query().Get("UserName") != "ops-admin" {
+				w.WriteHeader(http.StatusNotFound)
+			}
 		case "ListMFADevices":
 			// ops-admin has NO MFA devices!
 			_, _ = w.Write([]byte(`{"MFADevices":[]}`))
@@ -185,20 +189,20 @@ func TestAWSCollectorSigV4ZeroSecretAndStaleIAMRules(t *testing.T) {
 		byRule[f.RuleID] = append(byRule[f.RuleID], f)
 	}
 
-	// 195d key -> CRITICAL, 95d key -> HIGH, 10d key -> not flagged.
+	// 195d and 95d keys are reported, the 10d key is not. The one of an administrator weighs more.
 	stale := byRule[cloud.RuleCloudIAMStaleAccessKey]
 	if len(stale) != 2 {
-		t.Fatalf("expected 2 stale IAM key findings (>90d and >180d), got %d: %+v", len(stale), stale)
+		t.Fatalf("expected 2 stale IAM key findings (>90d), got %d: %+v", len(stale), stale)
 	}
 	sevByUser := map[string]core.RiskLevel{}
 	for _, sf := range stale {
 		sevByUser[sf.Asset.Name] = sf.Severity
 	}
-	if sevByUser["ops-admin"] != core.RiskCritical {
-		t.Errorf("195d IAM key severity = %s, want CRITICAL", sevByUser["ops-admin"])
+	if sevByUser["ops-admin"] != core.RiskHigh {
+		t.Errorf("195d IAM key of an administrator: severity = %s, want HIGH", sevByUser["ops-admin"])
 	}
-	if sevByUser["ci-bot"] != core.RiskHigh {
-		t.Errorf("95d IAM key severity = %s, want HIGH", sevByUser["ci-bot"])
+	if sevByUser["ci-bot"] != core.RiskMedium {
+		t.Errorf("95d IAM key severity = %s, want MEDIUM", sevByUser["ci-bot"])
 	}
 
 	if len(byRule[cloud.RuleCloudIAMPrivilegedMissingMFA]) != 1 {
@@ -334,7 +338,7 @@ func TestMultiCloudProvidersHetznerDOVultrAndGCP(t *testing.T) {
 		if f.RuleID == cloud.RuleCloudSGOpenPort {
 			sgOpenCount++
 		}
-		if f.RuleID == cloud.RuleCloudIAMStaleAccessKey && strings.Contains(f.Asset.ID, "gcp:") && f.Severity == core.RiskCritical {
+		if f.RuleID == cloud.RuleCloudIAMStaleAccessKey && strings.Contains(f.Asset.ID, "gcp:") {
 			gcpStaleKeyFound = true
 		}
 	}
@@ -342,7 +346,7 @@ func TestMultiCloudProvidersHetznerDOVultrAndGCP(t *testing.T) {
 		t.Errorf("expected 3 open ports of owners (Hetzner/DO/GCP) and port 3000 at Vultr, got %d and %d", sgMgmtCount, sgOpenCount)
 	}
 	if !gcpStaleKeyFound {
-		t.Errorf("expected CRITICAL stale GCP service account key (>180d) finding")
+		t.Errorf("expected stale GCP service account key (>90d) finding")
 	}
 }
 

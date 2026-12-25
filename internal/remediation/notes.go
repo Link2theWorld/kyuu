@@ -170,6 +170,15 @@ var notes = map[string]string{
 	"cloud_users_unread":   "The audit did not read {servers}. Programs that reach port {ports} there over the internet lose the connection.",
 	"cloud_port_look":      "See what answers on port {port}. A website for everybody can stay. If only you use it, delete the rule on the page {page} of the console.",
 	"cloud_servers_unread": "The audit did not read {servers}. Add it with kyuu init and run kyuu audit again to see what answers there.",
+	"cloud_key_last_used":  "This key was last used on {date}, for {service}.",
+	"cloud_key_never_used": "Nothing ever used this key.",
+	"cloud_key_in_files":   "The key is in these files: {files}",
+	"cloud_key_replace":    "Make a new key on the page {page} and put it in place of this one. When nothing uses the old one any more, switch it off: {command}",
+	"cloud_key_look":       "See on the page {page} whether something still uses this key. If not, switch it off: {command}",
+	"cloud_key_on_again":   "If something stops working, switch the key on again: {command}",
+	"cloud_key_of_kyuu":    "KYUU reads this account with this key. Make a new one on the page {page} and store its two parts: {command}. Then switch the old one off on that page.",
+	"cloud_key_stops":      "Whatever uses this key stops working. If a program of yours does, make a key for it first, on the page {page}.",
+	"cloud_login_deleted":  "The command deletes the password, which cannot be undone. A new one can be set on the page {page}.",
 }
 
 // Notes returns the sentences that plans use, by code.

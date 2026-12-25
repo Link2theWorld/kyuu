@@ -228,7 +228,7 @@ func (c *AWSCollector) doReadOnlyQuery(ctx context.Context, creds awsResolvedCre
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "application/json, application/xml, text/xml")
+	req.Header.Set("Accept", "application/xml, text/xml")
 	req.Header.Set("User-Agent", "kyuu-readonly-collector/0.3")
 
 	now := c.cfg.Now().UTC()
@@ -249,9 +249,18 @@ func (c *AWSCollector) doReadOnlyQuery(ctx context.Context, creds awsResolvedCre
 		return nil, fmt.Errorf("cloud: read aws %s response: %w", service, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("cloud: aws %s action %s returned status %d", service, params.Get("Action"), resp.StatusCode)
+		return nil, awsStatusError{service, params.Get("Action"), resp.StatusCode}
 	}
 	return body, nil
+}
+
+type awsStatusError struct {
+	service, action string
+	status          int
+}
+
+func (e awsStatusError) Error() string {
+	return fmt.Sprintf("cloud: aws %s action %s returned status %d", e.service, e.action, e.status)
 }
 
 // signAWSSigV4GET signs a read-only GET request with AWS Signature Version 4 using stdlib crypto/hmac.
@@ -742,12 +751,42 @@ type awsListRolesXML struct {
 	} `xml:"ListRolesResult>Roles>member"`
 }
 
+type awsKeyLastUsedXML struct {
+	Date    string `xml:"GetAccessKeyLastUsedResult>AccessKeyLastUsed>LastUsedDate"`
+	Service string `xml:"GetAccessKeyLastUsedResult>AccessKeyLastUsed>ServiceName"`
+}
+
 type awsIAMUserMeta struct {
 	username      string
 	email         string
 	consoleAccess bool
 	mfaEnabled    bool
 	privileged    bool
+}
+
+// hasPassword reports whether a user can sign in to the console. The day of the last sign-in stays when the password is
+// gone, so it only counts when AWS refuses to say more.
+func (c *AWSCollector) hasPassword(ctx context.Context, creds awsResolvedCreds, u awsIAMUserMeta) bool {
+	_, err := c.doReadOnlyQuery(ctx, creds, c.cfg.IAMBaseURL, "iam", url.Values{"Action": {"GetLoginProfile"}, "UserName": {u.username}, "Version": {"2010-05-08"}})
+	var refused awsStatusError
+	if errors.As(err, &refused) && refused.status == http.StatusNotFound {
+		return false
+	}
+	return err == nil || u.consoleAccess
+}
+
+// keyUse adds to the data of a key when something last used it, as far as AWS says.
+func (c *AWSCollector) keyUse(ctx context.Context, creds awsResolvedCreds, keyID string, now time.Time, data map[string]any) {
+	raw, err := c.doReadOnlyQuery(ctx, creds, c.cfg.IAMBaseURL, "iam", url.Values{"Action": {"GetAccessKeyLastUsed"}, "AccessKeyId": {keyID}, "Version": {"2010-05-08"}})
+	var used awsKeyLastUsedXML
+	if err != nil || xml.Unmarshal(raw, &used) != nil {
+		return
+	}
+	if used.Date == "" {
+		data["never_used"] = true
+		return
+	}
+	data["last_used_days"], data["last_used_at"], data["last_used_service"] = computeAgeDays(used.Date, now), used.Date, used.Service
 }
 
 func (c *AWSCollector) collectIAMMetadata(
@@ -889,6 +928,8 @@ func (c *AWSCollector) collectIAMMetadata(
 			}
 		}
 
+		u.consoleAccess = c.hasPassword(ctx, creds, *u)
+
 		facts = append(facts, core.NewFact(c.ID(), targetID, FactKindCloudIAMUser, fmt.Sprintf("aws:%s:%s", accountID, u.username), map[string]any{
 			"provider":       "aws",
 			"account_id":     accountID,
@@ -964,7 +1005,7 @@ func (c *AWSCollector) collectIAMMetadata(
 			fp := KeyIDFingerprint(km.keyID)
 			factKey := fmt.Sprintf("aws:%s:%s:%s", accountID, u.username, fp[:16])
 
-			facts = append(facts, core.NewFact(c.ID(), targetID, FactKindCloudIAMAccessKey, factKey, map[string]any{
+			data := map[string]any{
 				"provider":         "aws",
 				"account_id":       accountID,
 				"username":         u.username,
@@ -978,7 +1019,14 @@ func (c *AWSCollector) collectIAMMetadata(
 				"mfa_enabled":      u.mfaEnabled,
 				"privileged":       u.privileged,
 				"sts_oidc_enabled": stsOIDCEnabled,
-			}))
+			}
+			if active {
+				c.keyUse(ctx, creds, km.keyID, now, data)
+			}
+			if km.keyID == creds.accessKeyID {
+				data["vault_names"] = []string{c.cfg.AccessKeyIDVaultRef, c.cfg.SecretKeyVaultRef}
+			}
+			facts = append(facts, core.NewFact(c.ID(), targetID, FactKindCloudIAMAccessKey, factKey, data))
 		}
 	}
 

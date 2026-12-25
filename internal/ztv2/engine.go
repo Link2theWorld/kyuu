@@ -140,7 +140,7 @@ func RegisterAll(reg *core.Registry) error {
 }
 
 // EvaluateAllLaws deterministically evaluates all 6 Zero Trust laws (ZT-01..ZT-06):
-//   - ZT-01: Host/repo static secrets + v0.3 cloud IAM key age (>90d) + STS/OIDC short-lived federation
+//   - ZT-01: Host/repo static secrets + v0.3 cloud IAM key age (>90d)
 //     (Partial when only host/repo data is present; Full when cloud IAM data is present).
 //   - ZT-02: Public management plane across host sockets, Cloudflare DNS/proxy facts, cloud security groups,
 //     and K3s LoadBalancer/NodePort services (suppressing Tailscale, WireGuard, Cloudflare Tunnel).
@@ -364,7 +364,7 @@ func assessLawZT01(eval core.EvalContext, zt01Findings []core.Finding) core.Zero
 		summary := "No exposed passwords or keys found on hosts or in repositories (partial scope)"
 		switch {
 		case hasCloudIAMFacts:
-			summary = "No static secrets detected; cloud IAM keys <= 90 d with STS/OIDC enabled"
+			summary = "No static secrets detected; no cloud access key older than 90 d"
 		case hasADFacts && !hasHostOrRepoFacts:
 			summary = "No Active Directory static credential or Kerberos weaknesses detected"
 		case hasADFacts && hasHostOrRepoFacts:

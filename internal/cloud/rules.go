@@ -29,9 +29,8 @@ const (
 	TemplateCloudRestrictSGIngress = "CLOUD-03/restrict-security-group-ingress"
 	TemplateCloudEnforceConsoleMFA = "CLOUD-05/enforce-cloud-console-mfa"
 
-	// Thresholds.
-	StaleIAMKeyHighDays     = 90
-	StaleIAMKeyCriticalDays = 180
+	// StaleIAMKeyDays is the age after which AWS advises to replace a key.
+	StaleIAMKeyDays = 90
 )
 
 // CloudRules returns the deterministic Multi-Cloud IAM and Security Group audit rules.
@@ -79,13 +78,7 @@ func DefaultRules() []core.Rule {
 // BuiltinTemplates returns deterministic RemediationTemplate plugins for cloud, org, and IdP findings.
 func BuiltinTemplates() []core.RemediationTemplate {
 	tpls := []core.RemediationTemplate{
-		core.StaticRemediationTemplate{
-			TemplateID: TemplateCloudRotateIAMKey,
-			CommandPatterns: []string{
-				"aws iam update-access-key --user-name {{username}} --access-key-id {{key_id}} --status Inactive",
-			},
-			NotesPattern: "Deactivate unrotated cloud IAM key {{key_id}} for {{username}} and migrate workloads to short-lived STS or OIDC Workload Identity federation.",
-		},
+		remediation.Elsewhere{Name: TemplateCloudRotateIAMKey, On: providerName, Write: writeRetireKey},
 		remediation.Elsewhere{Name: TemplateCloudRestrictSGIngress, On: providerName, Write: writeCloseCloudPort},
 		core.StaticRemediationTemplate{
 			TemplateID: TemplateCloudEnforceConsoleMFA,
@@ -120,137 +113,6 @@ func RegisterAll(reg *core.Registry) error {
 		}
 	}
 	return nil
-}
-
-func evaluateStaleIAMAccessKeys(eval core.EvalContext) ([]core.Finding, error) {
-	now := evalNow(eval)
-	var findings []core.Finding
-	seen := make(map[string]bool)
-
-	for _, f := range eval.FactsOfKind(FactKindCloudIAMAccessKey) {
-		active, ok := boolVal(f.Data, "active")
-		if !ok || !active {
-			continue
-		}
-		ageDays, ok := intVal(f.Data, "age_days")
-		if !ok || ageDays <= StaleIAMKeyHighDays {
-			continue
-		}
-
-		provider := strings.ToLower(strings.TrimSpace(strVal(f.Data, "provider")))
-		if provider == "" {
-			provider = "cloud"
-		}
-		accountID := strings.TrimSpace(strVal(f.Data, "account_id"))
-		username := strings.TrimSpace(strVal(f.Data, "username"))
-		keyID := strings.TrimSpace(strVal(f.Data, "key_id"))
-		maskedKeyID := MaskAccessKeyID(keyID)
-		keyFP := strings.TrimSpace(strVal(f.Data, "key_fingerprint"))
-		if keyFP == "" {
-			keyFP = KeyIDFingerprint(provider + ":" + accountID + ":" + username + ":" + maskedKeyID)
-		}
-
-		dedup := provider + "|" + accountID + "|" + username + "|" + keyFP
-		if seen[dedup] {
-			continue
-		}
-		seen[dedup] = true
-
-		severity := core.RiskHigh
-		if ageDays > StaleIAMKeyCriticalDays {
-			severity = core.RiskCritical
-		}
-		priv, _ := boolVal(f.Data, "privileged")
-		impact := core.ImpactDataExposure
-		if priv {
-			impact = core.ImpactRootOrEscape
-		}
-		stsEnabled, _ := boolVal(f.Data, "sts_oidc_enabled")
-		mfaEnabled, _ := boolVal(f.Data, "mfa_enabled")
-
-		assetID := fmt.Sprintf("%s:%s:iam_key:%s:%s", provider, accountID, username, maskedKeyID)
-		title := fmt.Sprintf("Unrotated %s IAM key (%d d) · %s", strings.ToUpper(provider), ageDays, username)
-		if len(title) > 72 {
-			title = fmt.Sprintf("Unrotated %s IAM key (%d d)", strings.ToUpper(provider), ageDays)
-		}
-
-		plan := renderCloudIAMRotateRemediation(provider, accountID, username, maskedKeyID)
-
-		ev := map[string]any{
-			"zt_law":           string(core.LawZT01),
-			"provider":         provider,
-			"account_id":       accountID,
-			"username":         username,
-			"key_id":           maskedKeyID,
-			"key_fingerprint":  keyFP,
-			"age_days":         ageDays,
-			"active":           true,
-			"privileged":       priv,
-			"mfa_enabled":      mfaEnabled,
-			"sts_oidc_enabled": stsEnabled,
-		}
-		if lastUsed, ok := intVal(f.Data, "last_used_days"); ok && lastUsed >= 0 {
-			ev["last_used_days"] = lastUsed
-		}
-
-		finding := core.Finding{
-			RuleID:   RuleCloudIAMStaleAccessKey,
-			Module:   ModuleCloudIdentity,
-			Title:    title,
-			Severity: severity,
-			Impact:   impact,
-			Asset: core.Asset{
-				Type:     "cloud_iam_key",
-				ID:       assetID,
-				Name:     username,
-				Host:     f.TargetID,
-				Location: fmt.Sprintf("%s/%s/%s", provider, accountID, maskedKeyID),
-				Scope:    core.AssetScopeHost,
-			},
-			Reachability: core.Reachability{
-				Level:    core.ReachPublicInferred,
-				Verified: false,
-				Sources:  []string{"cloud_iam"},
-			},
-			Remediation: plan,
-			Explanation: fmt.Sprintf("%s IAM key %s for %s in account %s has been active for %d days without rotation. %s",
-				strings.ToUpper(provider), maskedKeyID, username, accountID, ageDays, plan.Notes),
-			Status:      core.StatusNew,
-			FirstSeenAt: now,
-			LastSeenAt:  now,
-		}
-		finding.SetEvidence(ev)
-		finding.EnsureFingerprint(keyFP)
-		findings = append(findings, finding)
-	}
-
-	sortFindingsDeterministically(findings)
-	return findings, nil
-}
-
-func renderCloudIAMRotateRemediation(provider, accountID, username, maskedKeyID string) core.RemediationPlan {
-	params := map[string]string{
-		"provider":   provider,
-		"account_id": accountID,
-		"username":   username,
-		"key_id":     maskedKeyID,
-	}
-	var cmds []string
-	if provider == "gcp" {
-		cmds = []string{
-			fmt.Sprintf("gcloud iam service-accounts keys disable %s --iam-account=%s --project=%s", maskedKeyID, username, accountID),
-		}
-	} else {
-		cmds = []string{
-			fmt.Sprintf("aws iam update-access-key --user-name %s --access-key-id %s --status Inactive", username, maskedKeyID),
-		}
-	}
-	return core.RemediationPlan{
-		TemplateID: TemplateCloudRotateIAMKey,
-		Params:     params,
-		Commands:   cmds,
-		Notes:      fmt.Sprintf("Deactivate long-lived %s IAM key %s for %s and migrate to short-lived STS or OIDC Workload Identity federation.", strings.ToUpper(provider), maskedKeyID, username),
-	}
 }
 
 func evaluateCloudPrivilegedMissingMFA(eval core.EvalContext) ([]core.Finding, error) {

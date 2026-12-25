@@ -107,13 +107,7 @@ func crossAuditTemplates() []core.RemediationTemplate {
 			},
 			NotesPattern: "Require MFA enrollment and conditional access enforcement for privileged {{provider}} account {{email}}.",
 		},
-		core.StaticRemediationTemplate{
-			TemplateID: TemplateCrossRevokeOffboarded,
-			CommandPatterns: []string{
-				"# Revoke residual SSH keys, host accounts, and cloud IAM keys for offboarded identity {{idp_email}}",
-			},
-			NotesPattern: "Immediately revoke active credentials belonging to offboarded {{idp_provider}} identity {{idp_email}}.",
-		},
+		remediation.Elsewhere{Name: TemplateCrossRevokeOffboarded, On: providerName, Write: writeRevokeOffboarded},
 	}
 }
 
@@ -878,44 +872,14 @@ func evaluateOffboardedActiveCredentials(eval core.EvalContext) ([]core.Finding,
 	var findings []core.Finding
 	seen := make(map[string]bool)
 
-	// Pre-index active cloud IAM keys matched per offboarded identity so cross-cloud pivots can reference both!
-	type matchedCloudKey struct {
-		targetID  string
-		provider  string
-		accountID string
-		username  string
-		maskedID  string
-		keyFP     string
-		ageDays   int
-		priv      bool
-	}
-	cloudKeysByOffboarded := make(map[string][]matchedCloudKey)
-	for _, kf := range eval.FactsOfKind(FactKindCloudIAMAccessKey) {
-		active, _ := boolVal(kf.Data, "active")
-		if !active {
+	keysOf := map[*offboardedIdentity][]core.Finding{}
+	for _, key := range eval.FactsOfKind(FactKindCloudIAMAccessKey) {
+		if active, _ := boolVal(key.Data, "active"); !active {
 			continue
 		}
-		provider := strings.ToLower(strings.TrimSpace(strVal(kf.Data, "provider")))
-		accountID := strings.TrimSpace(strVal(kf.Data, "account_id"))
-		u := strings.TrimSpace(strVal(kf.Data, "username"))
-		em := strings.TrimSpace(strVal(kf.Data, "email"))
-		maskedID := MaskAccessKeyID(strVal(kf.Data, "key_id"))
-		fp := strings.TrimSpace(strVal(kf.Data, "key_fingerprint"))
-		ageDays, _ := intVal(kf.Data, "age_days")
-		priv, _ := boolVal(kf.Data, "privileged")
-
 		for _, id := range offboarded {
-			if id.matchesPrincipal(u, em) {
-				cloudKeysByOffboarded[id.primaryLabel] = append(cloudKeysByOffboarded[id.primaryLabel], matchedCloudKey{
-					targetID:  kf.TargetID,
-					provider:  provider,
-					accountID: accountID,
-					username:  u,
-					maskedID:  maskedID,
-					keyFP:     fp,
-					ageDays:   ageDays,
-					priv:      priv,
-				})
+			if id.matchesPrincipal(strVal(key.Data, "username"), strVal(key.Data, "email")) {
+				keysOf[id] = append(keysOf[id], keyFinding(eval, key))
 			}
 		}
 	}
@@ -983,10 +947,10 @@ func evaluateOffboardedActiveCredentials(eval core.EvalContext) ([]core.Finding,
 				attackPath = append(attackPath, fmt.Sprintf("interactive shell access on %s", ak.TargetID))
 			}
 
-			if ckList := cloudKeysByOffboarded[id.primaryLabel]; len(ckList) > 0 {
-				ck := ckList[0]
+			if keys := keysOf[id]; len(keys) > 0 {
+				ev := keys[0].Evidence
 				attackPath = append(attackPath, fmt.Sprintf("cross-cloud pivot: active %s IAM key %s in account %s",
-					strings.ToUpper(ck.provider), ck.maskedID, ck.accountID))
+					strings.ToUpper(strVal(ev, "provider")), strVal(ev, "key_id"), strVal(ev, "account_id")))
 			}
 
 			severity := core.RiskHigh
@@ -1114,89 +1078,36 @@ func evaluateOffboardedActiveCredentials(eval core.EvalContext) ([]core.Finding,
 
 	// 3. Match offboarded identities against active Cloud IAM access keys (AWS / GCP).
 	for _, id := range offboarded {
-		for _, ck := range cloudKeysByOffboarded[id.primaryLabel] {
-			dedup := "cloud_key|" + ck.provider + "|" + ck.accountID + "|" + ck.username + "|" + ck.keyFP + "|" + id.primaryLabel
+		for _, f := range keysOf[id] {
+			provider, account, keyID := strings.ToUpper(strVal(f.Evidence, "provider")), strVal(f.Evidence, "account_id"), strVal(f.Evidence, "key_id")
+			dedup := "cloud_key|" + f.Asset.ID + "|" + strVal(f.Evidence, "key_fingerprint") + "|" + id.primaryLabel
 			if seen[dedup] {
 				continue
 			}
 			seen[dedup] = true
 
-			blast := fmt.Sprintf("programmatic API access in %s account %s", strings.ToUpper(ck.provider), ck.accountID)
-			severity := core.RiskHigh
-			impact := core.ImpactDataExposure
-			if ck.priv {
-				blast = fmt.Sprintf("privileged IAM control-plane compromise in %s account %s", strings.ToUpper(ck.provider), ck.accountID)
-				severity = core.RiskCritical
-				impact = core.ImpactRootOrEscape
+			blast := fmt.Sprintf("programmatic API access in %s account %s", provider, account)
+			f.Severity = core.RiskHigh
+			if f.Impact == core.ImpactRootOrEscape {
+				blast = fmt.Sprintf("privileged IAM control-plane compromise in %s account %s", provider, account)
+				f.Severity = core.RiskCritical
 			}
-
-			attackPath := []string{
+			age, _ := intVal(f.Evidence, "age_days")
+			f.RuleID = RuleOffboardedUserActiveCred
+			f.Title = fmt.Sprintf("Offboarded user %s IAM key active · %s", provider, f.Asset.Name)
+			f.Asset.ID += ":offboarded"
+			f.Reachability.Sources = []string{"cloud_iam", "idp"}
+			f.AttackPath = []string{
 				fmt.Sprintf("offboarded identity %s (%s: %s)", id.primaryLabel, id.provider, id.status),
-				fmt.Sprintf("active %s IAM key %s for %s (age %d d)", strings.ToUpper(ck.provider), ck.maskedID, ck.username, ck.ageDays),
+				fmt.Sprintf("active %s IAM key %s for %s (age %d d)", provider, keyID, f.Asset.Name, age),
 				blast,
 			}
-
-			var cmd string
-			if ck.provider == "gcp" {
-				cmd = fmt.Sprintf("gcloud iam service-accounts keys delete %s --iam-account=%s --project=%s", ck.maskedID, ck.username, ck.accountID)
-			} else {
-				cmd = fmt.Sprintf("aws iam update-access-key --user-name %s --access-key-id %s --status Inactive", ck.username, ck.maskedID)
-			}
-			plan := core.RemediationPlan{
-				TemplateID: TemplateCrossRevokeOffboarded,
-				Params: map[string]string{
-					"idp_provider":   id.provider,
-					"idp_email":      id.primaryLabel,
-					"cloud_provider": ck.provider,
-					"account_id":     ck.accountID,
-					"username":       ck.username,
-					"key_id":         ck.maskedID,
-				},
-				Commands: []string{cmd},
-				Notes: fmt.Sprintf("Deactivate active %s IAM key %s for %s belonging to offboarded %s user %s.",
-					strings.ToUpper(ck.provider), ck.maskedID, ck.username, id.provider, id.primaryLabel),
-			}
-
-			finding := core.Finding{
-				RuleID:   RuleOffboardedUserActiveCred,
-				Module:   ModuleCloudIdentity,
-				Title:    fmt.Sprintf("Offboarded user %s IAM key active · %s", strings.ToUpper(ck.provider), ck.username),
-				Severity: severity,
-				Impact:   impact,
-				Asset: core.Asset{
-					Type:     "cloud_iam_key",
-					ID:       fmt.Sprintf("%s:%s:iam_key:%s:offboarded", ck.provider, ck.accountID, ck.maskedID),
-					Name:     ck.username,
-					Host:     ck.targetID,
-					Location: fmt.Sprintf("%s/%s/%s", ck.provider, ck.accountID, ck.maskedID),
-					Scope:    core.AssetScopeHost,
-				},
-				Reachability: core.Reachability{
-					Level:   core.ReachPublicInferred,
-					Sources: []string{"cloud_iam", "idp"},
-				},
-				AttackPath:  attackPath,
-				Remediation: plan,
-				Explanation: fmt.Sprintf("Offboarded %s identity %s (%s) still holds active %s IAM access key %s (age %d d) in account %s. Attack path: %s. %s",
-					id.provider, id.primaryLabel, id.status, strings.ToUpper(ck.provider), ck.maskedID, ck.ageDays, ck.accountID, strings.Join(attackPath, " -> "), plan.Notes),
-				Status:      core.StatusNew,
-				FirstSeenAt: now,
-				LastSeenAt:  now,
-			}
-			finding.SetEvidence(map[string]any{
-				"idp_provider":    id.provider,
-				"idp_status":      id.status,
-				"idp_email":       id.primaryLabel,
-				"cloud_provider":  ck.provider,
-				"account_id":      ck.accountID,
-				"username":        ck.username,
-				"key_id":          ck.maskedID,
-				"key_fingerprint": ck.keyFP,
-				"age_days":        ck.ageDays,
-				"privileged":      ck.priv,
-			})
-			finding.EnsureFingerprint(dedup)
-			findings = append(findings, finding)
+			f.Remediation = core.RemediationPlan{TemplateID: TemplateCrossRevokeOffboarded}
+			f.Explanation = fmt.Sprintf("Offboarded %s identity %s (%s) still holds active %s IAM access key %s (age %d d) in account %s. Attack path: %s.",
+				id.provider, id.primaryLabel, id.status, provider, keyID, age, account, strings.Join(f.AttackPath, " -> "))
+			f.Evidence["idp_provider"], f.Evidence["idp_status"], f.Evidence["idp_email"] = id.provider, id.status, id.primaryLabel
+			f.EnsureFingerprint(dedup)
+			findings = append(findings, f)
 		}
 	}
 
@@ -1220,18 +1131,6 @@ func evaluateOffboardedActiveCredentials(eval core.EvalContext) ([]core.Finding,
 			if !id.matchesPrincipal(u, em) {
 				continue
 			}
-			// Skip if already reported via an active IAM access key for the same cloud account & user.
-			alreadyHasKeyFinding := false
-			for _, ck := range cloudKeysByOffboarded[id.primaryLabel] {
-				if ck.provider == provider && ck.accountID == accountID && strings.EqualFold(ck.username, u) {
-					alreadyHasKeyFinding = true
-					break
-				}
-			}
-			if alreadyHasKeyFinding {
-				continue
-			}
-
 			dedup := "cloud_user|" + provider + "|" + accountID + "|" + u + "|" + id.primaryLabel
 			if seen[dedup] {
 				continue
@@ -1253,22 +1152,6 @@ func evaluateOffboardedActiveCredentials(eval core.EvalContext) ([]core.Finding,
 				blast,
 			}
 
-			plan := core.RemediationPlan{
-				TemplateID: TemplateCrossRevokeOffboarded,
-				Params: map[string]string{
-					"idp_provider":   id.provider,
-					"idp_email":      id.primaryLabel,
-					"cloud_provider": provider,
-					"account_id":     accountID,
-					"username":       u,
-				},
-				Commands: []string{
-					fmt.Sprintf("aws iam delete-login-profile --user-name %s", u),
-				},
-				Notes: fmt.Sprintf("Delete %s console login profile for %s belonging to offboarded %s user %s.",
-					strings.ToUpper(provider), u, id.provider, id.primaryLabel),
-			}
-
 			finding := core.Finding{
 				RuleID:   RuleOffboardedUserActiveCred,
 				Module:   ModuleCloudIdentity,
@@ -1288,9 +1171,9 @@ func evaluateOffboardedActiveCredentials(eval core.EvalContext) ([]core.Finding,
 					Sources: []string{"cloud_iam", "idp"},
 				},
 				AttackPath:  attackPath,
-				Remediation: plan,
-				Explanation: fmt.Sprintf("Offboarded %s identity %s (%s) retains active %s console access as %s in account %s. Attack path: %s. %s",
-					id.provider, id.primaryLabel, id.status, strings.ToUpper(provider), u, accountID, strings.Join(attackPath, " -> "), plan.Notes),
+				Remediation: core.RemediationPlan{TemplateID: TemplateCrossRevokeOffboarded},
+				Explanation: fmt.Sprintf("Offboarded %s identity %s (%s) retains active %s console access as %s in account %s. Attack path: %s.",
+					id.provider, id.primaryLabel, id.status, strings.ToUpper(provider), u, accountID, strings.Join(attackPath, " -> ")),
 				Status:      core.StatusNew,
 				FirstSeenAt: now,
 				LastSeenAt:  now,
@@ -1299,7 +1182,7 @@ func evaluateOffboardedActiveCredentials(eval core.EvalContext) ([]core.Finding,
 				"idp_provider":   id.provider,
 				"idp_status":     id.status,
 				"idp_email":      id.primaryLabel,
-				"cloud_provider": provider,
+				"provider":       provider,
 				"account_id":     accountID,
 				"username":       u,
 				"console_access": true,
