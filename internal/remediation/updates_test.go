@@ -71,7 +71,10 @@ func TestUpgradePackage(t *testing.T) {
 		},
 		"sshd": {
 			facts: debian, variant: "apt", evidence: map[string]any{"packages": []string{"openssh-client", "openssh-server"}, "services": []string{"ssh.service"}},
-			want: []string{"sudo sshd -t &&\n", "apt-get update", "sudo sshd -t &&\n", "sudo systemctl try-restart ssh.service"}, before: "no_undo,services_restart", after: "second_login",
+			want: []string{
+				"sudo mkdir -p -m 755 /run/sshd &&\n", "sudo sshd -t &&\n", "apt-get update",
+				"sudo mkdir -p -m 755 /run/sshd &&\n", "sudo sshd -t &&\n", "sudo systemctl try-restart ssh.service",
+			}, before: "no_undo,services_restart", after: "second_login",
 		},
 		"a library that sshd and docker use": {
 			facts: debian, variant: "apt",
