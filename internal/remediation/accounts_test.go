@@ -102,7 +102,7 @@ func TestRemoveUnknownKey(t *testing.T) {
 	unknown := func(names ...string) map[string]any {
 		return map[string]any{"key_fingerprint": names[0], "all_key_fingerprints": names, "unknown_fingerprints": names}
 	}
-	const off = "sudo sed -i --follow-symlinks '/^[^#].*AAAAold.+x==/s/^/# kyuu /' '/home/ops/.ssh/authorized_keys'"
+	const off = "sudo sed -i --follow-symlinks '/^[^#]/{/AAAAold.+x==/s/^/# kyuu /;}' '/home/ops/.ssh/authorized_keys'"
 	const on = "sudo sed -i --follow-symlinks '/AAAAold.+x==/s/^# kyuu //' '/home/ops/.ssh/authorized_keys'"
 	passwords := hostFact("host.sshd", "web", map[string]any{"ports": []int{22}, "password_auth": true, "pubkey_auth": true, "root_login": "no"})
 	for name, tc := range map[string]accountCase{
@@ -116,7 +116,7 @@ func TestRemoveUnknownKey(t *testing.T) {
 		"two of them": {
 			facts:    []core.Fact{person("ops", 1000, sudoer), keyOf("ops", "ops", "AAAAops", nil), keyOf("ops", "old", "AAAAold/+x==", nil), keyOf("ops", "two", "AAAAtwo", map[string]any{"path": "/etc/ssh/keys/ops"})},
 			evidence: unknown("SHA256:old", "SHA256:two"), variant: "authorized_keys",
-			want: []string{off + " &&\n  sudo sed -i --follow-symlinks '/^[^#].*AAAAtwo/s/^/# kyuu /' '/etc/ssh/keys/ops'"},
+			want: []string{off + " &&\n  sudo sed -i --follow-symlinks '/^[^#]/{/AAAAtwo/s/^/# kyuu /;}' '/etc/ssh/keys/ops'"},
 			undo: on + " &&\n  sudo sed -i --follow-symlinks '/AAAAtwo/s/^# kyuu //' '/etc/ssh/keys/ops'", before: "own_keys,known_key,known_key,keys_stay", after: "key_used",
 			texts: []string{"kyuu init --non-interactive --trusted-key SHA256:old\n", "kyuu init --non-interactive --trusted-key SHA256:two\n"},
 		},

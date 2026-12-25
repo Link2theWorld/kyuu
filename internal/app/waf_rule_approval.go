@@ -66,7 +66,6 @@ func (a *wafRuleActions) with(cfg *core.Config, fn func(*containment.HotDeployCo
 		Store:          a.store,
 		Ledger:         a.ledger,
 		Host:           a.host,
-		NoNotify:       true,
 		MaxTTL:         max(enforceMax, policy.MaxTTL),
 		WAFApprovers:   cfg.Cloudflare.WAF.AllowedApprovers,
 		RecheckWAF: func(ctx context.Context, rec core.EnforcementRecord, spec cloudflare.WAFRuleSpec) (cloudflare.WAFRuleSpec, error) {

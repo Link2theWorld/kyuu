@@ -42,14 +42,15 @@ RUN . /etc/os-release && dnf -y -q install rpm-build && mkdir -p /opt/updates /o
 # The container image of a release can be older than its updates.
 RUN dnf -y -q upgrade
 # The same for real programs, as in the last minor release and with every update. The nginx of Red Hat 8 itself gets no
-# updates, so there it is the module stream 1.24.
-RUN . /etc/os-release && built() { rpm -qa --qf '%{SOURCERPM} %{NAME}\n' | awk -v s="$1" 'sub(/-[^-]*-[^-]* /, " ") && $1 == s { print $2 }'; } \
+# updates, so there it is the module stream 1.24. The sources of a PC also have packages for 32 bits.
+RUN . /etc/os-release && echo 'excludepkgs=*.i686' >> /etc/dnf/dnf.conf && built() { rpm -qa --qf '%{SOURCERPM} %{NAME}\n' | awk -v s="$1" 'sub(/-[^-]*-[^-]* /, " ") && $1 == s { print $2 }'; } \
  && nginx="$(built nginx)" && dnf -y -q install createrepo_c \
  && case "$VERSION_ID" in 8.*) v=8.9 ;; 9.*) v=9.8 ;; *) v=10.2 ;; esac \
  && for r in BaseOS AppStream; do printf '[old-%s]\nname=%s %s\nbaseurl=https://dl.rockylinux.org/vault/rocky/%s/%s/$basearch/os/\ngpgcheck=0\nenabled=0\n' $r $r $v $v $r; done \
       > /etc/yum.repos.d/old.repo \
  && old() { dnf -q --disablerepo='*' --enablerepo='old-*' download --destdir="$@"; } \
  && for s in glibc openssh openssl; do dnf -q download --destdir=/opt/updates $(built $s) && old /opt/old/$s $(built $s); done \
+ && if [ $v != 10.2 ]; then dnf -q download --destdir=/opt/updates pam_ssh_agent_auth && old /opt/old/openssh pam_ssh_agent_auth; fi \
  && if [ $v = 8.9 ]; then \
       dnf -y -q module reset nginx && dnf -y -q module enable nginx:1.24 && dnf -q download --destdir=/opt/updates $nginx \
       && dnf -q download --destdir=/opt/old/nginx rocky-logos-httpd $(for p in $nginx; do echo "$p-1:1.24.0-1.*"; done) \
@@ -58,9 +59,20 @@ RUN . /etc/os-release && built() { rpm -qa --qf '%{SOURCERPM} %{NAME}\n' | awk -
     else dnf -q download --destdir=/opt/updates $nginx && old /opt/old/nginx $nginx; fi \
  && createrepo_c -q /opt/updates && if [ -e /tmp/modules.yaml ]; then modifyrepo_c --mdtype=modules /tmp/modules.yaml /opt/updates/repodata > /dev/null && rm /tmp/modules.yaml; fi \
  && dnf -y -q remove createrepo_c && rm /etc/yum.repos.d/old.repo
+# OpenSSL and OpenSSH of an early minor release: the sshd of Red Hat 9 starts with one version of OpenSSL only until 9.4,
+# and Rocky Linux 8 had another vendor name. The later Python, rpm and systemd of 9 do not run with that OpenSSL.
+RUN . /etc/os-release && early="openssl openssl-libs openssh openssh-clients openssh-server" \
+ && case "$VERSION_ID" in \
+      8.*) v=8.5 ;; \
+      9.*) v=9.3 && early="$early ima-evm-utils $(rpm -qa --qf '%{NAME} %{SOURCERPM}\n' | awk '$2 ~ /^(python3\.9|rpm|systemd)-[0-9]/ { print $1 }')" ;; \
+      *) exit 0 ;; \
+    esac \
+ && for r in BaseOS AppStream; do printf '[early-%s]\nname=%s %s\nbaseurl=https://dl.rockylinux.org/vault/rocky/%s/%s/$basearch/os/\ngpgcheck=0\n' $r $r $v $v $r; done \
+      > /etc/yum.repos.d/early.repo \
+ && dnf -q --disablerepo='*' --enablerepo='early-*' download --destdir=/opt/old/early $early && rm /etc/yum.repos.d/early.repo
 # The lab has no way out: packages that a fix installs come from the image.
 RUN dnf -y -q install createrepo_c && dnf -q download --destdir=/opt/repo sudo nftables && createrepo_c -q /opt/repo \
- && dnf -y -q remove createrepo_c && rm -f /etc/yum.repos.d/* \
+ && dnf -y -q remove createrepo_c && rm -f /etc/yum.repos.d/* && sed -i '/^excludepkgs=/d' /etc/dnf/dnf.conf \
  && printf '[lab]\nname=Fix lab\nbaseurl=file:///opt/repo\ngpgcheck=0\nmodule_hotfixes=1\n' > /etc/yum.repos.d/lab.repo && dnf -y -q reinstall sudo nftables && dnf clean -q all
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]

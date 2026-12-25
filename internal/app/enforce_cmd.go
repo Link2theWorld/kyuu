@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
@@ -49,10 +51,11 @@ func (o EnforceOptions) actor() string {
 	return "cli"
 }
 
-// openEnforcement loads the configuration and builds the runtime. Commands that change state open the vault
-// so the write channel, Cloudflare and notifications can resolve their secrets.
+// openEnforcement loads the configuration, or the defaults with which `kyuu enforce apply` works without one, and builds
+// the runtime. Commands that put something into effect open the vault so the write channel, Cloudflare and notifications
+// can resolve their secrets. Those that take something away use openToRemove.
 func openEnforcement(g GlobalOptions, opts EnforceOptions, mutate bool) (*enforcementRuntime, error) {
-	cfg, err := LoadEffectiveConfig(g)
+	cfg, err := loadOptionalConfig(g)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +87,7 @@ func RunEnforceStatus(ctx context.Context, g GlobalOptions, opts EnforceOptions)
 	if opts.JSON {
 		return res, writeIndentedJSON(g.stdout(), res)
 	}
-	_, err = fmt.Fprint(g.stdout(), renderEnforceStatus(res))
+	_, err = fmt.Fprint(g.stdout(), renderEnforceStatus(res)+brokenLedger(security.OpenLedgerForRemoval(rt.cfg.Storage.LedgerPath)))
 	return res, err
 }
 
@@ -113,20 +116,29 @@ func RunEnforceList(ctx context.Context, g GlobalOptions, opts EnforceOptions) (
 	if opts.JSON {
 		return recs, writeIndentedJSON(g.stdout(), recs)
 	}
-	_, err = fmt.Fprint(g.stdout(), renderEnforceList(recs)+renderQueuedWAFRules(recs)+renderAgainstOwner(recs))
+	_, err = fmt.Fprint(g.stdout(), renderEnforceList(recs)+renderQueuedWAFRules(recs)+renderAgainstOwner(recs)+renderWaitingAttacks(recs)+
+		brokenLedger(security.OpenLedgerForRemoval(rt.cfg.Storage.LedgerPath)))
 	return recs, err
 }
 
 // RunEnforceApprove executes a pending action.
 func RunEnforceApprove(ctx context.Context, g GlobalOptions, id string, opts EnforceOptions) (*core.EnforcementRecord, error) {
-	return runEnforceRecordOp(ctx, g, opts, "Approved", func(rt *enforcementRuntime) (core.EnforcementRecord, error) {
+	rt, err := openEnforcement(g, opts, true)
+	if err != nil {
+		return nil, err
+	}
+	return runEnforceRecordOp(g, rt, opts, "Approved", func(rt *enforcementRuntime) (core.EnforcementRecord, error) {
 		return rt.enforcer.Approve(ctx, id, opts.actor(), "cli")
 	})
 }
 
 // RunEnforceDeny rejects a pending action.
 func RunEnforceDeny(ctx context.Context, g GlobalOptions, id string, opts EnforceOptions) (*core.EnforcementRecord, error) {
-	return runEnforceRecordOp(ctx, g, opts, "Denied", func(rt *enforcementRuntime) (core.EnforcementRecord, error) {
+	rt, err := openForRecord(g, opts)
+	if err != nil {
+		return nil, err
+	}
+	return runEnforceRecordOp(g, rt, opts, "Denied", func(rt *enforcementRuntime) (core.EnforcementRecord, error) {
 		return rt.enforcer.Reject(ctx, id, opts.actor(), "cli")
 	})
 }
@@ -137,16 +149,49 @@ func RunEnforceRollback(ctx context.Context, g GlobalOptions, id string, opts En
 	if opts.Mistake {
 		reason = core.EndedMistake
 	}
-	return runEnforceRecordOp(ctx, g, opts, "Rolled back", func(rt *enforcementRuntime) (core.EnforcementRecord, error) {
+	rt, err := openForRecord(g, opts)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := netip.ParseAddr(id); err == nil {
+		return nil, releaseAddress(ctx, g, rt, id, reason, opts)
+	}
+	return runEnforceRecordOp(g, rt, opts, "Rolled back", func(rt *enforcementRuntime) (core.EnforcementRecord, error) {
 		return rt.enforcer.Rollback(ctx, id, opts.actor(), reason)
 	})
 }
 
-func runEnforceRecordOp(ctx context.Context, g GlobalOptions, opts EnforceOptions, verb string, op func(*enforcementRuntime) (core.EnforcementRecord, error)) (*core.EnforcementRecord, error) {
-	rt, err := openEnforcement(g, opts, true)
-	if err != nil {
-		return nil, err
+// releaseAddress lets go of an address on every server that blocks it, also when it is one of a list.
+func releaseAddress(ctx context.Context, g GlobalOptions, rt *enforcementRuntime, address, reason string, opts EnforceOptions) error {
+	defer rt.Close()
+	recs, err := rt.enforcer.Release(ctx, address, opts.actor(), reason)
+	if opts.JSON {
+		return errors.Join(err, writeIndentedJSON(g.stdout(), append([]core.EnforcementRecord{}, recs...)))
 	}
+	if err == nil && len(recs) == 0 {
+		return fmt.Errorf("%w: no block of %s", containment.ErrEnforcementNotActive, address)
+	}
+	for _, r := range recs {
+		_, _ = fmt.Fprintf(g.stdout(), " Released %s · %s · %s %s\n", address, r.TargetID, r.ID, r.Kind)
+	}
+	return err
+}
+
+// openForRecord opens what it takes to end one action.
+func openForRecord(g GlobalOptions, opts EnforceOptions) (*enforcementRuntime, error) {
+	rt, _, trouble := openToRemove(g, opts)
+	if rt == nil {
+		return nil, errors.New("app: " + strings.Join(trouble, "; "))
+	}
+	if !opts.JSON {
+		for _, t := range trouble {
+			_, _ = fmt.Fprintf(g.stdout(), " %s\n", t)
+		}
+	}
+	return rt, nil
+}
+
+func runEnforceRecordOp(g GlobalOptions, rt *enforcementRuntime, opts EnforceOptions, verb string, op func(*enforcementRuntime) (core.EnforcementRecord, error)) (*core.EnforcementRecord, error) {
 	defer rt.Close()
 	rec, opErr := op(rt)
 	if rec.ID == "" {
@@ -245,14 +290,29 @@ func loginsUnread(c core.ServerCheck) string {
 }
 
 // RunEnforceOff is the emergency stop: observe mode, every active action rolled back, pending approvals
-// cancelled, and the KYUU chains removed from every target with the write channel.
+// cancelled, and the KYUU chains removed from every target with the write channel. What cannot be opened is said and
+// stops nothing else.
 func RunEnforceOff(ctx context.Context, g GlobalOptions, opts EnforceOptions) (*EnforceOffReport, error) {
-	rt, err := openEnforcement(g, opts, true)
-	if err != nil {
-		return nil, err
+	rt, cfg, trouble := openToRemove(g, opts)
+	var rep EnforceOffReport
+	var err error
+	if rt != nil {
+		defer rt.Close()
+		rep, err = rt.enforcer.Off(ctx, opts.actor())
+	} else {
+		host := opts.Host
+		if host == nil {
+			vault, _ := OpenVaultIfNeeded(g, cfg, false)
+			host = buildDefaultHostChannel(cfg, vault, g.nowUTC)
+		}
+		servers := []string{thisMachine()}
+		for _, t := range cfg.Targets {
+			servers = append(servers, t.ID)
+		}
+		rep = clearServers(ctx, host, servers)
+		err = errors.New("the stop is not stored")
 	}
-	defer rt.Close()
-	rep, err := rt.enforcer.Off(ctx, opts.actor())
+	rep.Errors = append(trouble, rep.Errors...)
 	if opts.JSON {
 		return &rep, errors.Join(err, writeIndentedJSON(g.stdout(), rep))
 	}
@@ -268,10 +328,14 @@ func RunEnforceOff(ctx context.Context, g GlobalOptions, opts EnforceOptions) (*
 	}
 	switch {
 	case err != nil:
+		b.WriteString(" Stop kyuu serve as well. It puts the blocks back once it can read its records\n")
 	case len(rep.Errors) == 0:
 		b.WriteString(" Resume with kyuu enforce on\n")
 	default:
 		b.WriteString(" kyuu serve goes on with it every minute\n")
+	}
+	if len(rep.Errors) > 0 {
+		b.WriteString(stopByHand(cfg, rep.Cleared))
 	}
 	_, werr := fmt.Fprint(g.stdout(), b.String())
 	return &rep, errors.Join(err, werr)
@@ -332,6 +396,7 @@ func renderEnforceStatus(s *EnforceStatus) string {
 	if s.Auto > 0 {
 		fmt.Fprintf(&b, " Without a person, last 30 days · %d, wrong %d\n", s.Auto, s.AutoWrong)
 	}
+	b.WriteString(renderAnswers(s.Answers))
 	channel := "none"
 	if len(s.ChannelTargets) > 0 {
 		channel = strings.Join(s.ChannelTargets, ", ")

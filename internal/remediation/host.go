@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/website"
 )
 
 // Host is what an audit read on one machine. The same finding takes other commands on another host: ufw and
@@ -28,10 +29,13 @@ type Host struct {
 	Sockets    []HostSocket
 	Accounts   []HostAccount
 	Containers []HostContainer
+	WebServers []website.WebServer
 
 	Paths   []string // files and directories the collector looks for and found
 	Tools   []string // programs it looks for and found, or nil when not read
 	Windows bool
+	// OnlyPolicyRules is true when Windows follows the firewall rules of the domain and none of its own.
+	OnlyPolicyRules bool
 	// ProgramsRead is true when the audit saw which accounts run programs, and what they work with.
 	ProgramsRead bool
 	// OldCollector is true when the collector on the host is too old to print Init, Tools and SSHD.
@@ -100,15 +104,20 @@ type HostSocket struct {
 	SocketUnit string
 	ConfigPath string
 	Container  string
-	// Published is true when the container engine forwards the port to the container.
+	// Published is true when the kernel forwards the port to the container.
 	Published bool
 	Tunnel    string
 	// Open is true when an internet address can reach the port through the packet filter.
 	Open bool
+	// FirewallOff and LetsAllIn say why the firewall of Windows lets everybody in where no rule decides, RulesLetIn
+	// that a rule would go on letting somebody in.
+	FirewallOff, LetsAllIn, RulesLetIn bool
 	// FirewallSpecs are the rules that open the port, as the front end writes them: "ufw allow OpenSSH",
 	// "firewalld public service ssh".
 	FirewallSpecs []string
 	Clients       []HostClient
+	// ClientsRead is false when the audit could not see who is connected.
+	ClientsRead bool
 }
 
 // HostClient is a machine connected to a socket during the audit.
@@ -162,17 +171,22 @@ type HostContainer struct {
 	ComposeFiles   []string
 	ComposeLines   []ComposeLine
 	EnvFiles       []string // files named with --env-file
-	Unset          []string // variables of the Compose files that came from the shell that started it
+	Unset          []string // variables of the Compose files that make another container of it when it is made again
 	PaaS           string   // coolify, dokploy: the platform that writes the Compose file
 	Unit           string   // the systemd unit that makes a container of Podman
 	UnitFile       string
 	NetworkMode    string
-	Root           bool // its main process runs as root
+	Root           bool     // its main process runs as root
+	UIDs           []int    // other accounts that its programs run as
+	Homes          []string // the home directories that administrators of the host with these numbers have
 	Privileged     bool
+	HostPID        bool // it sees the processes of the host
+	Confined       bool // AppArmor or SELinux keeps it from them and from systemd, as long as it has no full rights
 	AutoRemove     bool // started with --rm
 	Caps           []string
 	Mounts         []string // files and directories of the host that it sees
 	ReadOnly       []string // those of Mounts that it cannot write to
+	MountPoints    []string // where it has them and its volumes
 	// Uses are the devices its programs have open, "net:" with an interface they made, and "containers" when they
 	// run some.
 	Uses     []string
@@ -190,6 +204,9 @@ type ComposeLine struct {
 
 // reSSHDError matches what the audit notes when sshd names a line of its settings in place of printing them.
 var reSSHDError = regexp.MustCompile(`^sshd: (/.*) \(sshd -T\)$`)
+
+// reWindowsRelease finds the part of a name like "Microsoft Windows Server 2022 Datacenter" that names a release.
+var reWindowsRelease = regexp.MustCompile(`Server \d+(?: R2)?|\d+`)
 
 // Hosts builds the hosts that facts describe, by target ID. Hosts seen only from the outside are left out.
 func Hosts(facts []core.Fact) map[string]*Host {
@@ -211,7 +228,9 @@ func Hosts(facts []core.Fact) map[string]*Host {
 			h := at(f)
 			h.OS, h.Version = strings.ToLower(factStr(f, "os_id")), factStr(f, "os_version")
 			h.Address = cmp.Or(h.Address, factStr(f, "public_ip"))
-			h.Windows = strings.EqualFold(factStr(f, "platform"), core.PlatformWindows) || h.OS == core.PlatformWindows
+			if h.Windows = strings.EqualFold(factStr(f, "platform"), core.PlatformWindows) || h.OS == core.PlatformWindows; h.Windows {
+				h.Version = reWindowsRelease.FindString(factStr(f, "os_name"))
+			}
 			for _, unread := range factList(f, core.HostMetaUnread) {
 				if m := reSSHDError.FindStringSubmatch(unread); m != nil {
 					h.SSHDError = m[1]
@@ -237,8 +256,14 @@ func Hosts(facts []core.Fact) map[string]*Host {
 			at(f).Tunnels = append(at(f).Tunnels, tunnelFromFact(f))
 		case "host.socket":
 			at(f).Sockets = append(at(f).Sockets, socketFromFact(f))
+		case "windows.firewall_profile":
+			if local, read := f.Data["local_rules"].(bool); read && !local && factBool(f, "active") {
+				at(f).OnlyPolicyRules = true
+			}
 		case "container.runtime":
 			at(f).Containers = append(at(f).Containers, ContainerFromFact(f))
+		case core.FactKindHostWebServer:
+			at(f).WebServers = append(at(f).WebServers, website.FromData(f.Data))
 		case "host.user":
 			at(f).Accounts = append(at(f).Accounts, accountFromFact(f))
 		case "forensics.process":
@@ -267,6 +292,13 @@ func Hosts(facts []core.Fact) map[string]*Host {
 	for id, h := range hosts {
 		if h.OS == "" && len(h.Sockets) == 0 && len(h.Accounts) == 0 {
 			delete(hosts, id)
+		}
+		for i, c := range h.Containers {
+			for _, a := range h.Accounts {
+				if a.UID > 0 && slices.Contains(c.UIDs, a.UID) && (a.Admin || slices.Contains(a.Groups, "docker")) && len(a.Home) > 1 {
+					h.Containers[i].Homes = append(h.Containers[i].Homes, a.Home)
+				}
+			}
 		}
 		h.Networks = slices.DeleteFunc(h.Networks, func(n HostNetwork) bool {
 			return slices.ContainsFunc(h.Tunnels, func(t HostTunnel) bool { return t.Interface == n.Interface })
@@ -315,7 +347,7 @@ func (h *Host) Family() string {
 // systems holds the names of the operating systems by os-release ID.
 var systems = map[string]string{
 	"ubuntu": "Ubuntu", "debian": "Debian", "alpine": "Alpine Linux", "fedora": "Fedora",
-	"rhel": "Red Hat Enterprise Linux", "rocky": "Rocky Linux", "almalinux": "AlmaLinux", "centos": "CentOS", "ol": "Oracle Linux",
+	core.PlatformWindows: "Windows", "rhel": "Red Hat Enterprise Linux", "rocky": "Rocky Linux", "almalinux": "AlmaLinux", "centos": "CentOS", "ol": "Oracle Linux",
 	"amzn": "Amazon Linux", "alinux": "Alibaba Cloud Linux", "tencentos": "TencentOS Server", "opencloudos": "OpenCloudOS", "openeuler": "openEuler",
 }
 
@@ -439,6 +471,13 @@ func socketFromFact(f core.Fact) HostSocket {
 		Proto: factStr(f, "proto"), Bind: factStr(f, "bind_address"), Port: factInt(f, "port"), Process: factStr(f, "process"),
 		Service: factStr(f, "service"), Unit: factStr(f, "unit"), SocketUnit: factStr(f, "socket_unit"), ConfigPath: factStr(f, "config_path"),
 		Container: factStr(f, "container"), Published: factBool(f, "published"), Tunnel: factStr(f, "tunnel"), Open: factBool(f, "firewall_allowed"), FirewallSpecs: factList(f, "firewall_specs"),
+		RulesLetIn: factBool(f, "rules_let_in"), ClientsRead: factBool(f, "clients_read"),
+	}
+	switch factStr(f, "firewall_basis") {
+	case "profile_disabled", "firewall_service_stopped":
+		s.FirewallOff = true
+	case "default_allow":
+		s.LetsAllIn = true
 	}
 	for _, c := range factList(f, "clients") {
 		peer, via, _ := strings.Cut(c, " via ")
@@ -458,15 +497,32 @@ func ContainerFromFact(f core.Fact) HostContainer {
 		Name: strings.TrimPrefix(factStr(f, "name"), "/"), ID: factStr(f, "container_id"), Engine: factStr(f, "engine"), Image: factStr(f, "image"),
 		ComposeProject: factStr(f, "compose_project"), ComposeService: factStr(f, "compose_service"), ComposeDir: factStr(f, "compose_dir"),
 		ComposeFiles: factList(f, "compose_files"), EnvFiles: factList(f, "compose_env_files"), Unset: factList(f, "compose_unset"),
-		Unit: factStr(f, "service_unit"), UnitFile: factStr(f, "service_file"), PaaS: factStr(f, "paas_platform"), NetworkMode: factStr(f, "network_mode"), Privileged: factBool(f, "privileged"), AutoRemove: factBool(f, "auto_remove"),
+		Unit: factStr(f, "service_unit"), UnitFile: factStr(f, "service_file"), PaaS: factStr(f, "paas_platform"), NetworkMode: factStr(f, "network_mode"),
+		Privileged: factBool(f, "privileged"), HostPID: factStr(f, "pid_mode") == "host", Confined: factBool(f, "confined"), AutoRemove: factBool(f, "auto_remove"),
 		Caps: factList(f, "dangerous_caps"), Mounts: factList(f, "sensitive_host_mounts"), ReadOnly: factList(f, "read_only_mounts"),
-		Uses: factList(f, "uses"), EnvNames: factList(f, "env_names"), Settings: factList(f, "settings"),
+		MountPoints: factList(f, "mount_points"),
+		Uses:        factList(f, "uses"), EnvNames: factList(f, "env_names"), Settings: factList(f, "settings"),
 	}
 	if root, known := f.Data["running_as_root"].(bool); known {
 		c.Root = root
 	} else {
 		user, _, _ := strings.Cut(factStr(f, "user"), ":")
 		c.Root = user == "" || user == "0" || user == "root"
+	}
+	switch uids := f.Data["uids"].(type) {
+	case []int:
+		c.UIDs = uids
+	case []any:
+		for _, u := range uids {
+			if n, ok := toInt(u); ok {
+				c.UIDs = append(c.UIDs, n)
+			}
+		}
+	}
+	for _, m := range factList(f, "writable_mounts") {
+		if !slices.Contains(c.Mounts, m) {
+			c.Mounts = append(slices.Clone(c.Mounts), m)
+		}
 	}
 	if factBool(f, "docker_sock_mounted") && !slices.ContainsFunc(c.Mounts, engineSocket.MatchString) {
 		c.Mounts = append(slices.Clone(c.Mounts), "/var/run/docker.sock")

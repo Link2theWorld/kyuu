@@ -797,19 +797,25 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		return err
 	}
 
-	ledger, err := security.OpenLedger(cfg.Storage.LedgerPath)
-	if err != nil {
-		return err
+	// With a broken ledger, KYUU still ends what is in effect and puts nothing new there.
+	ledger := security.OpenLedgerForRemoval(cfg.Storage.LedgerPath)
+	if line := brokenLedger(ledger); line != "" {
+		writeOut(strings.TrimSuffix(line, "\n"))
 	}
 
 	// checkRT compares the servers with the records. The actions of `kyuu enforce apply` need that without any
 	// enforcement in kyuu.yaml too.
-	enforceOpts := enforcementOptions{Vault: vault, Ledger: ledger, Notifiers: reg.Notifiers(), Host: opts.EnforcementChannel}
+	blocks := newBlockBoard(g.nowUTC, reg.Notifiers(), cfg.Notifiers.MinimalDetail, func(err error) {
+		writeOut(" KYUU enforce · notification not sent · " + core.SanitizeUntrustedText(err.Error(), 240))
+	})
+	enforceOpts := enforcementOptions{Vault: vault, Ledger: ledger, Notify: blocks.add, Host: opts.EnforcementChannel}
 	checkRT, err := newEnforcementRuntime(g, cfg, enforceOpts)
 	if err != nil {
 		return err
 	}
 	defer checkRT.Close()
+	blocks.start(ctx, checkRT.enforcer)
+	defer blocks.close() // after everything that acts has stopped
 
 	var autoResponder *IntrusionAutoResponder
 	if strings.TrimSpace(opts.AutoContain) != "" || strings.TrimSpace(opts.ForensicsDir) != "" || opts.OnAutoResponse != nil {
@@ -887,6 +893,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		} else {
 			logEnforcement(checkRT.enforcer.ExpireDue(ctx))
 		}
+		logEnforcement(containment.EnforcementReport{}, checkRT.enforcer.SettleAttacks(ctx))
 	}
 
 	var autoDefSvc *AutoDefenseService
@@ -966,6 +973,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			HotDeployOptions:   hdOpts,
 			LLMClient:          opts.AutoDefenseLLMClient,
 			Out:                writeOut,
+			Notify:             blocks.add,
 			TellLive: func(ctx context.Context, f core.Finding) error {
 				writeOut(liveFindingLine(f))
 				publishDashEvent(dashboard.StreamEvent{Kind: "info", Target: f.Asset.Host, Severity: string(f.Severity), Summary: f.Title})
@@ -1000,6 +1008,21 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			defer cancel()
 			_ = autoDefSvc.Stop(stopCtx)
 		}()
+	}
+
+	// ownerRT carries out what a person decides in the console and in chat, about the blocks of auto-defense too.
+	ownerRT := enforceRT
+	if autoDefSvc != nil {
+		if mode, acts := autoDefSvc.acts(); acts {
+			ownerRT = checkRT
+			if mode == core.AutoDefenseModeAuto && strings.TrimSpace(cfg.Enforcement.Mode) == "" {
+				enforceOpts.Mode = mode // for a person who wants to be asked, and changes the mind
+				if ownerRT, err = newEnforcementRuntime(g, cfg, enforceOpts); err != nil {
+					return err
+				}
+				defer ownerRT.Close()
+			}
+		}
 	}
 
 	dashboardAddr := firstNonEmpty(opts.DashboardAddr, cfg.Dashboard.ListenAddr)
@@ -1044,7 +1067,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		OnIntrusion:   onIntrusionHook,
 
 		InferenceBaseURL: cfg.Traps.InferenceDecoy.KeyBaseURL(),
-		OnEvent:          inferenceEventHook(ctx, cfg, autoDefSvc),
+		OnEvent:          externalUseHook(ctx, autoDefSvc),
 	})
 	if err != nil {
 		return err
@@ -1159,7 +1182,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			Config:      cfg,
 			Store:       st,
 			Ledger:      ledger,
-			EnforceRT:   enforceRT,
+			EnforceRT:   ownerRT,
 			Enforcer:    checkRT.enforcer,
 			AutoDefSvc:  autoDefSvc,
 			Interactive: dashboardInteractive,
@@ -1178,7 +1201,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 				Store:     st,
 				Vault:     vault,
 				Ledger:    ledger,
-				EnforceRT: enforceRT,
+				EnforceRT: ownerRT,
 				Publish:   publishDashEvent,
 				Home:      func(ctx context.Context) (dashboard.HomeResponse, error) { return builtDash.Home(ctx) },
 			})
@@ -1207,7 +1230,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			Audits:            consoleAudits,
 			Abuse:             abuseSvc,
 			Locked:            locked.Load,
-			Coverage:          resultStore{st, cfg}.Coverage,
+			Coverage:          autoDefSvc.coverage(resultStore{st, cfg}.Coverage),
 			OnUse:             noteConsoleUse(ctx, st, g.nowUTC),
 			Command:           g.commandLine,
 			ZeroTrustEvaluator: func(eval core.EvalContext, fs []core.Finding) core.ZeroTrustScore {
@@ -1228,7 +1251,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		if err != nil {
 			return err
 		}
-		attachEnforcementCallbacks(chatRuntime, g, cfg, vault, ledger, enforceRT)
+		attachEnforcementCallbacks(chatRuntime, g, cfg, vault, ledger, ownerRT)
 	}
 
 	if opts.Once {
@@ -1320,8 +1343,8 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		}
 	}
 	writeOut(fmt.Sprintf(" KYUU serve · listening on %s · interval %s", boundAddr, cfg.Serve.AuditInterval))
-	if enforceRT != nil {
-		writeOut(enforceModeLine(ctx, cfg, enforceRT))
+	if ownerRT != nil {
+		writeOut(enforceModeLine(ctx, cfg, ownerRT))
 	}
 	if decoyListener != nil {
 		for _, line := range decoyListenLines(ctx, " KYUU serve · decoy logins", decoys.addrs(), st, hmacSecret) {

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -33,6 +34,7 @@ func packageFinding(evidence map[string]any) core.Finding {
 
 func TestUpgradePackage(t *testing.T) {
 	debian, rocky := sshHost("debian", "ufw", nil), sshHost("rocky", "firewalld", nil)
+	noSSHD := slices.DeleteFunc(sshHost("rocky", "firewalld", nil), func(f core.Fact) bool { return f.Kind == "host.sshd" })
 	for name, tc := range map[string]struct {
 		facts    []core.Fact
 		evidence map[string]any
@@ -46,15 +48,22 @@ func TestUpgradePackage(t *testing.T) {
 			facts: debian, variant: "apt",
 			want: []string{
 				"sudo nginx -t -q &&\n", "sudo sh -c 'apt-get update || true' &&\n", "sudo env DEBIAN_FRONTEND=noninteractive", "--only-upgrade", "--force-confold", " nginx nginx-common &&\n",
-				`nginx | head -n 1); dpkg --compare-versions "$v" ge 1.22.1-9+deb12u3 ||`, "sudo systemctl try-restart nginx.service",
+				`nginx | head -n 1); dpkg --compare-versions "$v" ge 1.22.1-9+deb12u3 ||`, "sudo nginx -t -q &&\n", "sudo systemctl try-restart nginx.service",
 			},
 			absent: []string{"sshd"}, before: "no_undo,services_restart",
 		},
 		"dnf": {
 			facts: rocky, variant: "dnf",
 			evidence: map[string]any{"manager": "rpm", "packages": []string{"nginx", "nginx-mod-perl"}, "versioned_apart": []string{"nginx-mod-perl"}},
-			want:     []string{"sudo nginx -t -q &&\n", "sudo dnf upgrade -y --setopt='*.skip_if_unavailable=1' 'nginx >= 1.22.1-9+deb12u3' nginx-mod-perl &&\n", "sudo systemctl try-restart nginx.service"},
-			absent:   []string{"apt-get"}, before: "no_undo,services_restart",
+			want: []string{
+				"sudo sshd -t &&\n", "sudo nginx -t -q &&\n", "sudo dnf upgrade -y --setopt='*.skip_if_unavailable=1' 'nginx >= 1.22.1-9+deb12u3' nginx-mod-perl &&\n",
+				"for p in nginx; do", `--whatprovides "$p >= 1.22.1-9+deb12u3"`, "sudo sshd -t &&\n", "sudo nginx -t -q &&\n", "sudo systemctl try-restart nginx.service",
+			},
+			absent: []string{"apt-get"}, before: "no_undo,services_restart", after: "second_login",
+		},
+		"apt, a package that Debian built once more": {
+			facts: debian, variant: "apt", evidence: map[string]any{"packages": []string{"nginx"}, "versioned_apart": []string{"nginx"}},
+			want: []string{"apt-get install", " nginx &&\n"}, before: "no_undo,services_restart",
 		},
 		"root without sudo": {
 			facts:  append(sshHost("debian", "", nil), hostFact("host.services", "web", map[string]any{"init": "systemd", "tools": []string{"curl"}})),
@@ -62,26 +71,51 @@ func TestUpgradePackage(t *testing.T) {
 		},
 		"sshd": {
 			facts: debian, variant: "apt", evidence: map[string]any{"packages": []string{"openssh-client", "openssh-server"}, "services": []string{"ssh.service"}},
-			want: []string{"sudo sshd -t &&\n", "apt-get update", "sudo systemctl try-restart ssh.service"}, before: "no_undo,services_restart", after: "second_login",
+			want: []string{
+				"sudo mkdir -p -m 755 /run/sshd &&\n", "sudo sshd -t &&\n", "apt-get update",
+				"sudo mkdir -p -m 755 /run/sshd &&\n", "sudo sshd -t &&\n", "sudo systemctl try-restart ssh.service",
+			}, before: "no_undo,services_restart", after: "second_login",
 		},
 		"a library that sshd and docker use": {
 			facts: debian, variant: "apt",
 			evidence: map[string]any{"packages": []string{"libssl3"}, "services": []string{"app@2.service", "docker.service", "ssh.service", "systemd-journald.service"}},
-			want:     []string{"sudo sshd -t &&\n", "sudo systemctl try-restart app@2.service ssh.service"}, before: "no_undo,services_restart", after: "restart_for",
+			want:     []string{"sudo sshd -t &&\n", "apt-get install", "sudo sshd -t &&\n", "sudo systemctl try-restart app@2.service ssh.service"},
+			before:   "no_undo,services_restart", after: "second_login,restart_for",
 		},
 		"no service runs it": {
 			facts: debian, variant: "apt", evidence: map[string]any{"services": []string{}}, absent: []string{"systemctl"}, before: "no_undo",
 		},
 		"nobody read the services": {
-			facts: debian, variant: "apt", evidence: map[string]any{"services": nil}, absent: []string{"systemctl"}, before: "no_undo", after: "restart_server",
+			facts: debian, variant: "apt", evidence: map[string]any{"services": nil},
+			want: []string{"sudo sshd -t &&\n", "apt-get install", "sudo sshd -t"}, absent: []string{"systemctl"}, before: "no_undo", after: "second_login,restart_server",
 		},
 		"the C library": {
 			facts: debian, variant: "apt", evidence: map[string]any{"packages": []string{"libc-bin", "libc6"}, "services": []string{"nginx.service", "ssh.service"}},
-			absent: []string{"systemctl"}, before: "no_undo", after: "restart_server",
+			want: []string{"sudo sshd -t &&\n", "apt-get install", "sudo sshd -t"}, absent: []string{"systemctl", "nginx -t"}, before: "no_undo", after: "second_login,restart_server",
 		},
 		"the kernel": {
 			facts: rocky, variant: "dnf-kernel", evidence: map[string]any{"manager": "rpm", "kernel": true, "packages": []string{"kernel-core"}, "services": []string{}},
-			want: []string{"'kernel-core >= "}, absent: []string{"systemctl"}, before: "no_undo", after: "restart_server",
+			want: []string{"sudo sshd -t &&\n", "'kernel-core >= ", "for p in kernel-core; do", "sudo sshd -t"}, absent: []string{"systemctl"}, before: "no_undo", after: "second_login,restart_server",
+		},
+		"the kernel, on a server without sshd": {
+			facts: noSSHD, variant: "dnf-kernel", evidence: map[string]any{"manager": "rpm", "kernel": true, "packages": []string{"kernel-core"}, "services": []string{}},
+			want: []string{"'kernel-core >= "}, absent: []string{"sshd"}, before: "no_undo", after: "restart_server",
+		},
+		"OpenSSL of a Red Hat system, with an old sshd": {
+			facts: rocky, variant: "dnf", evidence: map[string]any{
+				"manager": "rpm", "packages": []string{"openssl", "openssl-libs"}, "first": "openssh-server >= 8.7p1-38", "services": []string{"auditd.service", "nginx.service", "sshd.service"},
+			},
+			want: []string{
+				"sudo sshd -t &&\n", "sudo dnf upgrade -y --setopt='*.skip_if_unavailable=1' 'openssh-server >= 8.7p1-38' &&\n",
+				"'openssl >= 1.22.1-9+deb12u3' 'openssl-libs >= 1.22.1-9+deb12u3' &&\n", "for p in openssl openssl-libs; do", "sudo sshd -t &&\n",
+				"sudo systemctl try-restart nginx.service sshd.service",
+			},
+			absent: []string{"auditd"}, before: "no_undo,sshd_first,services_restart", after: "second_login,restart_for",
+		},
+		"another program, with an old sshd": {
+			facts: rocky, variant: "dnf", evidence: map[string]any{"manager": "rpm", "packages": []string{"curl"}, "first": "openssh-server >= 8.7p1-38", "services": []string{}},
+			want:   []string{"sudo sshd -t &&\n", " 'openssh-server >= 8.7p1-38' &&\n", " 'curl >= 1.22.1-9+deb12u3' &&\n", "for p in curl; do", "sudo sshd -t"},
+			absent: []string{"systemctl"}, before: "no_undo,sshd_first", after: "second_login",
 		},
 		"Docker": {
 			facts:    append(debian, hostFact("container.runtime", "app", map[string]any{"name": "app", "engine": "docker"})),
@@ -97,6 +131,10 @@ func TestUpgradePackage(t *testing.T) {
 			facts:    append(debian, hostFact("container.runtime", "app", map[string]any{"name": "app", "engine": "docker"})),
 			evidence: map[string]any{"packages": []string{"containerd"}, "services": []string{"containerd.service"}},
 			want:     []string{"sudo systemctl try-restart containerd.service"}, variant: "apt", before: "no_undo,services_restart",
+		},
+		"one of the holes has no fixed version": {
+			facts: debian, variant: "apt", evidence: map[string]any{"open_holes": []string{"CVE-2099-0002"}, "reachability": "public_inferred"},
+			want: []string{"apt-get install"}, before: "no_undo,services_restart,rest_unfixed,close_until_fixed",
 		},
 		"a unit with a name that a shell reads": {
 			facts: debian, variant: "apt", evidence: map[string]any{"services": []string{"a$(id).service"}}, absent: []string{"$(id)"}, before: "no_undo",
@@ -124,9 +162,11 @@ func TestUpgradePackage(t *testing.T) {
 // A command that cannot bring the fixed version, or that would cut off its user, makes way for the reason.
 func TestUpgradePackageWithoutCommands(t *testing.T) {
 	debian := sshHost("debian", "ufw", nil)
-	broken := append(sshHost("debian", "ufw", nil), hostFact("host.meta", "web", map[string]any{
-		"os_id": "debian", "os_version": "12", "unread": []string{"sshd: /etc/ssh/sshd_config: line 3: Bad configuration option: PermitRotLogin (sshd -T)"},
-	}))
+	broken := func(osID string) []core.Fact {
+		return append(sshHost(osID, "ufw", nil), hostFact("host.meta", "web", map[string]any{
+			"os_id": osID, "os_version": "1", "unread": []string{"sshd: /etc/ssh/sshd_config: line 3: Bad configuration option: PermitRotLogin (sshd -T)"},
+		}))
+	}
 	for name, tc := range map[string]struct {
 		facts    []core.Fact
 		evidence map[string]any
@@ -134,18 +174,25 @@ func TestUpgradePackageWithoutCommands(t *testing.T) {
 		code     string
 		text     string
 	}{
-		"held by apt":           {debian, map[string]any{"held": []string{"nginx-common"}}, "2", "held_apt", "sudo apt-mark unhold nginx-common"},
-		"held by dnf":           {sshHost("rocky", "firewalld", nil), map[string]any{"manager": "rpm", "held": []string{"nginx"}}, "2", "held_dnf", "versionlock.list"},
-		"not in the sources":    {debian, map[string]any{"newest_offered": "1.22.1-9"}, "2", "not_offered", "have 1.22.1-9 at most"},
-		"broken sshd":           {broken, map[string]any{"packages": []string{"openssh-server"}}, "2", "sshd_broken", "line 3: Bad configuration option"},
-		"kernel not started":    {debian, map[string]any{"kernel": true, "waits_for_restart": "6.1.119-1"}, "2", "kernel_waits", "6.1.119-1"},
-		"no fixed version":      {debian, nil, "", "no_fix_yet", "port 443"},
-		"image":                 {debian, map[string]any{"manager": "container_image", "container": "llm"}, "2", "image_update", "container llm"},
-		"version of a service":  {debian, map[string]any{"manager": "service_version"}, "2", "update_by_hand", "to 2 or later"},
-		"Alpine Linux":          {sshHost("alpine", "", nil), map[string]any{"manager": "apk"}, "2", "update_by_hand", "nginx"},
-		"kernel without a meta": {debian, map[string]any{"kernel": true, "packages": []string{}}, "2", "update_by_hand", "nginx"},
-		"odd package name":      {debian, map[string]any{"packages": []string{"nginx --reinstall"}}, "2", "update_by_hand", "nginx"},
-		"no host":               {nil, nil, "2", "no_access", "kyuu init"},
+		"held by apt":                       {debian, map[string]any{"held": []string{"nginx-common"}}, "2", "held_apt", "sudo apt-mark unhold nginx-common"},
+		"held by dnf":                       {sshHost("rocky", "firewalld", nil), map[string]any{"manager": "rpm", "held": []string{"nginx"}}, "2", "held_dnf", "versionlock.list"},
+		"not in the sources":                {debian, map[string]any{"newest_offered": "1.22.1-9"}, "2", "not_offered", "have 1.22.1-9 at most"},
+		"broken sshd":                       {broken("debian"), map[string]any{"packages": []string{"openssh-server"}}, "2", "sshd_broken", "line 3: Bad configuration option"},
+		"library of broken sshd":            {broken("debian"), map[string]any{"packages": []string{"libssl3"}, "services": []string{"nginx.service", "ssh.service"}}, "2", "sshd_broken", "line 3: Bad configuration option"},
+		"broken sshd, a new kernel":         {broken("debian"), map[string]any{"kernel": true, "packages": []string{"linux-image-amd64"}}, "2", "sshd_broken", "line 3: Bad configuration option"},
+		"broken sshd, kernel to be started": {broken("debian"), map[string]any{"kernel": true, "waits_for_restart": "6.1.119-1"}, "2", "sshd_broken", "line 3: Bad configuration option"},
+		"broken sshd, dnf":                  {broken("rocky"), map[string]any{"manager": "rpm"}, "2", "sshd_broken", "line 3: Bad configuration option"},
+		"nothing with the version": {
+			sshHost("rocky", "firewalld", nil), map[string]any{"manager": "rpm", "packages": []string{"device-mapper"}, "versioned_apart": []string{"device-mapper"}}, "2", "update_by_hand", "nginx",
+		},
+		"kernel not started":     {debian, map[string]any{"kernel": true, "waits_for_restart": "6.1.119-1"}, "2", "kernel_waits", "6.1.119-1"},
+		"service in a container": {debian, map[string]any{"manager": "service_version", "container": "llm"}, "2", "image_update", "container llm"},
+		"image":                  {debian, map[string]any{"manager": "container_image", "container": "llm"}, "2", "image_update", "container llm"},
+		"version of a service":   {debian, map[string]any{"manager": "service_version"}, "2", "update_by_hand", "to 2 or later"},
+		"Alpine Linux":           {sshHost("alpine", "", nil), map[string]any{"manager": "apk"}, "2", "update_by_hand", "nginx"},
+		"kernel without a meta":  {debian, map[string]any{"kernel": true, "packages": []string{}}, "2", "update_by_hand", "nginx"},
+		"odd package name":       {debian, map[string]any{"packages": []string{"nginx --reinstall"}}, "2", "update_by_hand", "nginx"},
+		"no host":                {nil, nil, "2", "no_access", "kyuu init"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := packageFinding(tc.evidence)
@@ -153,6 +200,44 @@ func TestUpgradePackageWithoutCommands(t *testing.T) {
 			plan := remediation.AttachRemediations(nil, []core.Finding{f}, tc.facts)[0].Remediation
 			if len(plan.Commands) != 0 || noteCodes(plan) != tc.code || !strings.Contains(plan.Before[0].Text, tc.text) {
 				t.Errorf("plan = %+v, want no commands and %s with %q", plan, tc.code, tc.text)
+			}
+		})
+	}
+}
+
+// Without a fixed version, the port that attackers use can be closed, but never the one through which the
+// administrators log in.
+func TestNoFixedVersionYet(t *testing.T) {
+	keysOnly := sshHost("debian", "ufw", nil)
+	passwords := sshHost("debian", "ufw", nil, hostFact("host.user", "admin", map[string]any{
+		"username": "admin", "uid": 1000, "interactive_shell": true, "has_password": true,
+	}))
+	for _, f := range passwords {
+		if f.Kind == "host.sshd" {
+			f.Data["password_auth"], f.Data["ports"] = true, []int{22, 2222}
+		}
+	}
+	for name, tc := range map[string]struct {
+		facts    []core.Fact
+		evidence map[string]any
+		want     string
+	}{
+		"a web server": {keysOnly, map[string]any{"reachability": "public_inferred"}, "no_fix_yet,close_until_fixed"},
+		"a web server that only this server reaches": {keysOnly, map[string]any{"reachability": "local_only"}, "no_fix_yet"},
+		"a program without a port":                   {keysOnly, map[string]any{"reachability": "local_only", "port": nil}, "no_fix_yet"},
+		"the login, with keys only":                  {keysOnly, map[string]any{"reachability": "public_inferred", "port": 22}, "no_fix_yet"},
+		"the login, also with passwords":             {passwords, map[string]any{"reachability": "public_inferred", "port": 22}, "no_fix_yet,tighten_login"},
+		"the login on another port":                  {passwords, map[string]any{"reachability": "public_inferred", "port": 2222}, "no_fix_yet,tighten_login"},
+		"the login on the port of the old settings":  {passwords, map[string]any{"reachability": "public_inferred", "port": 2022, "packages": []string{"openssh-server"}}, "no_fix_yet,tighten_login"},
+		"an image whose port is not a login":         {passwords, map[string]any{"reachability": "public_inferred", "port": 8080, "manager": "container_image", "container": "llm"}, "no_fix_yet,close_until_fixed"},
+		"a library of a web server":                  {passwords, map[string]any{"reachability": "public_inferred", "loaded_by": "nginx"}, "no_fix_yet"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := packageFinding(tc.evidence)
+			f.Vuln.FixedVersion = ""
+			plan := remediation.AttachRemediations(nil, []core.Finding{f}, tc.facts)[0].Remediation
+			if got := noteCodes(plan); len(plan.Commands) != 0 || got != tc.want {
+				t.Errorf("notes = %q, want %q (commands %q)", got, tc.want, plan.Commands)
 			}
 		})
 	}
@@ -191,16 +276,6 @@ var pythonEvidence = map[string]any{
 }
 
 func TestUpgradeDependency(t *testing.T) {
-	with := func(base map[string]any, more ...any) map[string]any {
-		out := map[string]any{}
-		for k, v := range base {
-			out[k] = v
-		}
-		for i := 0; i < len(more); i += 2 {
-			out[more[i].(string)] = more[i+1]
-		}
-		return out
-	}
 	for name, tc := range map[string]struct {
 		evidence map[string]any
 		without  string // a tool that the host lacks
@@ -258,14 +333,22 @@ func TestUpgradeDependency(t *testing.T) {
 		},
 		"pip": {
 			evidence: pythonEvidence, variant: "pip", before: "undo_dependency,pip_conflict",
-			command: `sudo -u web sh -c 'cd /srv/api && sed -E "s/^( *idna==)3\.6([^0-9A-Za-z.]|\$)/\13.7\2/" requirements.txt > requirements.new && ` +
-				`{ .venv/bin/pip install --disable-pip-version-check -r requirements.new && cp requirements.new requirements.txt; s=$?; rm requirements.new; exit $s; }'`,
-			undo: `sudo -u web sh -c 'cd /srv/api && sed -E "s/^( *idna==)3\.7([^0-9A-Za-z.]|\$)/\13.6\2/" requirements.txt > requirements.new && ` +
-				`{ .venv/bin/pip install --disable-pip-version-check -r requirements.new && cp requirements.new requirements.txt; s=$?; rm requirements.new; exit $s; }'`,
+			command: `sudo -u web sh -c 'cd /srv/api && sed -E "s/^([[:space:]]*idna==)3\.6([^0-9A-Za-z.]|\$)/\13.7\2/" requirements.txt > requirements.new && ` +
+				`{ if grep -Eq "^([[:space:]]*idna==)3\.7([^0-9A-Za-z.]|\$)" requirements.new; then .venv/bin/pip install --disable-pip-version-check -r requirements.new && ` +
+				`cp requirements.new requirements.txt; else echo "requirements.txt: idna==3.6 not found"; false; fi; s=$?; rm requirements.new; exit $s; }'`,
+			undo: `sudo -u web sh -c 'cd /srv/api && sed -E "s/^([[:space:]]*idna==)3\.7([^0-9A-Za-z.]|\$)/\13.6\2/" requirements.txt > requirements.new && ` +
+				`{ if grep -Eq "^([[:space:]]*idna==)3\.6([^0-9A-Za-z.]|\$)" requirements.new; then .venv/bin/pip install --disable-pip-version-check -r requirements.new && ` +
+				`cp requirements.new requirements.txt; else echo "requirements.txt: idna==3.7 not found"; false; fi; s=$?; rm requirements.new; exit $s; }'`,
 			after: "restart_app",
 		},
 		"pip with a range": {
-			evidence: with(pythonEvidence, "spec", "idna>=3.0,<4", "pinned", nil), variant: "pip", before: "undo_dependency,pip_conflict",
+			evidence: with(pythonEvidence, map[string]any{"spec": "idna>=3.0,<4", "pinned": nil}), variant: "pip", before: "undo_dependency,pip_conflict",
+			command: `sudo -u web sh -c 'cd /srv/api && .venv/bin/pip install --disable-pip-version-check -r requirements.txt '\''idna==3.7'\'''`,
+			undo:    `sudo -u web sh -c 'cd /srv/api && .venv/bin/pip install --disable-pip-version-check -r requirements.txt '\''idna==3.6'\'''`,
+			after:   "restart_app",
+		},
+		"one of the holes has no fixed version": {
+			evidence: with(pythonEvidence, map[string]any{"spec": "idna>=3.0,<4", "pinned": nil, "open_holes": []string{"CVE-2099-0002"}}), variant: "pip", before: "rest_unfixed,undo_dependency,pip_conflict",
 			command: `sudo -u web sh -c 'cd /srv/api && .venv/bin/pip install --disable-pip-version-check -r requirements.txt '\''idna==3.7'\'''`,
 			undo:    `sudo -u web sh -c 'cd /srv/api && .venv/bin/pip install --disable-pip-version-check -r requirements.txt '\''idna==3.6'\'''`,
 			after:   "restart_app",
@@ -327,6 +410,7 @@ func TestUpgradeDependencyWithoutCommands(t *testing.T) {
 		"a directory that a shell reads": {map[string]any{"manifest_path": "/srv/$(id)/package.json"}, "dependency_by_hand"},
 		"a name that a shell reads":      {map[string]any{"package": "a$(id)"}, "dependency_by_hand"},
 		"a module in place of another":   {map[string]any{"tool": "go", "tool_path": "/usr/bin/go", "replaced": true}, "dependency_by_hand"},
+		"a requirement on two lines":     {with(pythonEvidence, map[string]any{"split": true}), "dependency_by_hand"},
 		"requirements with checksums":    {map[string]any{"tool": "pip", "tool_version": "24.0", "venv_path": "/srv/web/.venv", "generated": true}, "dependency_by_hand"},
 		"no virtual environment":         {map[string]any{"tool": "pip", "tool_version": nil, "venv_path": nil}, "dependency_by_hand"},
 		"pip that ignores conflicts":     {map[string]any{"tool": "pip", "tool_version": "20.2.4", "venv_path": "/srv/web/.venv"}, "dependency_by_hand"},
@@ -359,30 +443,41 @@ func TestUpgradeDependencyInRepository(t *testing.T) {
 	}
 }
 
-// The pip in this test stands for one that finds a conflict, or none.
+// The pip in this test stands for one that finds a conflict, or none. The command never succeeds without the change.
 func TestRequirementsChangeOnlyWithTheirPackages(t *testing.T) {
-	const before = "requests==2.31.0\n  idna==3.6 ; python_version >= \"3.9\"\nidna==3.65; python_version < \"3.9\"\nidna-ssl==3.6\n"
-	const after = "requests==2.31.0\n  idna==3.7 ; python_version >= \"3.9\"\nidna==3.65; python_version < \"3.9\"\nidna-ssl==3.6\n"
-	for pip, want := range map[string]string{"exit 0": after, "exit 1": before} {
+	const before = "requests==2.31.0\n\t idna==3.6 ; python_version >= \"3.9\"\nidna==3.65; python_version < \"3.9\"\nidna-ssl==3.6\n"
+	const after = "requests==2.31.0\n\t idna==3.7 ; python_version >= \"3.9\"\nidna==3.65; python_version < \"3.9\"\nidna-ssl==3.6\n"
+	const other = "requests==2.31.0\nidna==3.5\nidna-ssl==3.6\n"
+	for name, tc := range map[string]struct {
+		have, pip, want string
+		fails           bool
+	}{
+		"the packages fit":       {before, "exit 0", after, false},
+		"a conflict":             {before, "exit 1", before, true},
+		"the command once more":  {after, "exit 0", after, false},
+		"somebody was faster":    {other, "exit 0", other, true},
+		"a line that continues":  {"idna==\\\n3.6\n", "exit 0", "idna==\\\n3.6\n", true},
+		"nothing but the change": {"idna==3.6", "exit 0", "idna==3.7", false},
+	} {
 		dir := t.TempDir()
 		file := filepath.Join(dir, "requirements.txt")
 		if err := os.MkdirAll(filepath.Join(dir, ".venv", "bin"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, ".venv", "bin", "pip"), []byte("#!/bin/sh\ngrep -q 'idna==3.7 ;' requirements.new || exit 3\n"+pip+"\n"), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, ".venv", "bin", "pip"), []byte("#!/bin/sh\ntest -s requirements.new || exit 3\n"+tc.pip+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(file, []byte(before), 0o644); err != nil {
+		if err := os.WriteFile(file, []byte(tc.have), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		plan := remediation.AttachRemediations(nil, []core.Finding{dependencyFinding(pythonEvidence)}, dependencyHost("sudo"))[0].Remediation
 		line := strings.NewReplacer("sudo -u web ", "", "cd /srv/api", "cd "+dir).Replace(plan.Commands[0])
 		out, err := exec.Command("sh", "-c", line).CombinedOutput()
-		if raw, _ := os.ReadFile(file); string(raw) != want || (err == nil) != (want == after) {
-			t.Errorf("%s: %v\n%s\nrequirements.txt:\n%s", pip, err, out, raw)
+		if raw, _ := os.ReadFile(file); string(raw) != tc.want || (err != nil) != tc.fails {
+			t.Errorf("%s: %v\n%s\nrequirements.txt:\n%s", name, err, out, raw)
 		}
 		if _, err := os.Stat(filepath.Join(dir, "requirements.new")); err == nil {
-			t.Errorf("%s leaves requirements.new behind", pip)
+			t.Errorf("%s: requirements.new stays behind", name)
 		}
 	}
 }

@@ -166,7 +166,7 @@ func PresentedCredential(req *http.Request) string {
 // request content.
 type InferenceUse struct {
 	Match          *InferenceMatch // nil for a request without an issued key
-	Stage          string          // core.InferenceStageProbe or core.InferenceStageUsed
+	Stage          string          // core.InferenceStageProbe, core.InferenceStageCall or core.InferenceStageUsed
 	SourceIP       string
 	SourceVerified bool
 	UserAgent      string

@@ -131,6 +131,24 @@ func (e exposure) login() (asks, known bool) {
 	return e.svc.AsksLogin(e.version), false
 }
 
+// access says in the evidence and in the title of a finding who gets into the service, and returns how bad that is.
+func (e exposure) access(ruleID string, ev map[string]any) (severity core.RiskLevel, title string) {
+	asks, known := e.login()
+	if known {
+		ev["auth_enabled"] = asks
+		if !asks && !e.guess && ruleID == RuleZT02PublicManagementPanel {
+			title = " · no auth"
+		}
+	}
+	if s := e.sockets[0]; s.hasSignup {
+		ev["signup_open"] = s.signupOpen
+		if s.signupOpen {
+			title += " · signup open"
+		}
+	}
+	return e.svc.Risk(asks, known), title
+}
+
 func exposureFindings(eval core.EvalContext, ruleID string, kinds ...core.ServiceKind) []core.Finding {
 	now := evalNow(eval)
 	var findings []core.Finding
@@ -149,7 +167,6 @@ func (e exposure) finding(eval core.EvalContext, ruleID string, now time.Time) c
 		}
 		ports = append(ports, fmt.Sprintf("%d/%s", p.port, p.proto))
 	}
-	asks, known := e.login()
 	ev := map[string]any{
 		"zt_law":       string(core.LawZT02),
 		"service":      e.svc.Slug,
@@ -165,28 +182,17 @@ func (e exposure) finding(eval core.EvalContext, ruleID string, now time.Time) c
 	if e.container != "" {
 		ev["container"] = e.container
 	}
-	if known {
-		ev["auth_enabled"] = asks
-	}
 	title := fmt.Sprintf("%s %s open to the internet", e.svc.Display, strings.Join(numbers, ", "))
-	switch {
-	case e.guess:
+	if e.guess {
 		ev["service_guess"] = true
 		title = fmt.Sprintf("Port %s open to the internet · looks like %s", strings.Join(numbers, ", "), e.svc.Display)
-	case known && !asks && ruleID == RuleZT02PublicManagementPanel:
-		title += " · no auth"
 	}
-	if s.hasSignup {
-		ev["signup_open"] = s.signupOpen
-		if s.signupOpen {
-			title += " · signup open"
-		}
-	}
+	severity, access := e.access(ruleID, ev)
 	f := core.Finding{
 		RuleID:   ruleID,
 		Module:   ModuleID,
-		Title:    title,
-		Severity: e.svc.Risk(asks, known),
+		Title:    title + access,
+		Severity: severity,
 		Impact:   e.svc.EffectiveImpact(),
 		Asset: core.Asset{
 			Type:     "socket",
@@ -204,9 +210,6 @@ func (e exposure) finding(eval core.EvalContext, ruleID string, now time.Time) c
 	}
 	f.SetEvidence(ev)
 	f.EnsureFingerprint(fmt.Sprintf("%s:%d", e.svc.Slug, s.port))
-	if isWindowsTarget(eval, s.targetID) {
-		f.Remediation = winExposureRemediation(winSocketFirewall(eval, s), s)
-	}
 	attachSingleRemediation(&f)
 	return f
 }

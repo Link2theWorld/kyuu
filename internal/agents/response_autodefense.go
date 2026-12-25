@@ -92,7 +92,7 @@ func registerAutoDefenseTools(reg *ToolRegistry, bb *Blackboard, providers Provi
 	reg.MustRegister(ToolSpec{
 		Name:        "preview_waf_rule",
 		Description: "Compile and safety-validate a structured WAF rule expression (Cloudflare or local Nginx/Caddy) without applying it.",
-		ArgsSchema:  `{"backend":"cloudflare|local_nginx|local_caddy|auto","zone_id":"optional string","target_id":"optional string","rule_id":"optional existing rule id to update","action":"managed_challenge|js_challenge|block|rate_limit|log","source_cidrs":[],"hostnames":[],"path_prefixes":[],"path_contains":[],"methods":[],"user_agent_contains":[],"header_matches":{},"header_exists":[],"rate_limit":{"requests_per_period":20,"period_seconds":60,"mitigation_seconds":600},"ttl":"1h","reason":"string"}`,
+		ArgsSchema:  `{"backend":"cloudflare|local_nginx|local_caddy|auto","zone_id":"optional string","target_id":"optional string","rule_id":"optional rule that KYUU created, to change it","action":"managed_challenge|js_challenge|block|rate_limit|log","source_cidrs":[],"hostnames":[],"path_prefixes":[],"path_contains":[],"methods":[],"user_agent_contains":[],"header_matches":{},"header_exists":[],"rate_limit":{"requests_per_period":20,"period_seconds":60,"mitigation_seconds":600},"ttl":"1h","reason":"string"}`,
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			if providers.WAF == nil {
 				return nil, errors.New("agents: no WAF provider configured")
@@ -107,8 +107,8 @@ func registerAutoDefenseTools(reg *ToolRegistry, bb *Blackboard, providers Provi
 
 	reg.MustRegister(ToolSpec{
 		Name:        "upsert_waf_rule",
-		Description: "Create or modify (PATCH when rule_id is set) a policy-gated, TTL-bounded WAF rule on Cloudflare or local Nginx/Caddy.",
-		ArgsSchema:  `{"backend":"cloudflare|local_nginx|local_caddy|auto","zone_id":"optional string","target_id":"optional string","rule_id":"optional string","description":"optional string","action":"managed_challenge|js_challenge|block|rate_limit|log","source_cidrs":[],"hostnames":[],"path_prefixes":[],"path_contains":[],"methods":[],"user_agent_contains":[],"header_matches":{},"header_exists":[],"rate_limit":{"requests_per_period":20,"period_seconds":60,"mitigation_seconds":600},"ttl":"1h","reason":"string","dry_run":false,"anomaly_id":"optional string"}`,
+		Description: "Create a policy-gated, TTL-bounded WAF rule on Cloudflare or local Nginx/Caddy, or change one that KYUU created.",
+		ArgsSchema:  `{"backend":"cloudflare|local_nginx|local_caddy|auto","zone_id":"optional string","target_id":"optional string","rule_id":"optional rule that KYUU created","description":"optional string","action":"managed_challenge|js_challenge|block|rate_limit|log","source_cidrs":[],"hostnames":[],"path_prefixes":[],"path_contains":[],"methods":[],"user_agent_contains":[],"header_matches":{},"header_exists":[],"rate_limit":{"requests_per_period":20,"period_seconds":60,"mitigation_seconds":600},"ttl":"1h","reason":"string","dry_run":false,"anomaly_id":"optional string"}`,
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			if providers.WAF == nil {
 				return nil, errors.New("agents: no WAF provider configured")
@@ -358,7 +358,8 @@ func buildDeterministicWAFPlan(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 	var out []map[string]any
 
 	hasProxyBypass := sliceContainsString(a.Signals, "proxy_bypass_header_probe") || len(a.ProxyBypassHeaders) > 0
-	if hasProxyBypass {
+	// A program in front of the site can send these headers with the request of every visitor, so the rule names the source.
+	if sources := sourceCIDRs(a); hasProxyBypass && len(sources) > 0 {
 		hdrs := sanitizeHeaderNameSlice(a.ProxyBypassHeaders)
 		if len(hdrs) == 0 {
 			hdrs = []string{"X-Original-URL", "X-Rewrite-URL"}
@@ -370,6 +371,7 @@ func buildDeterministicWAFPlan(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 		bypassArgs := map[string]any{
 			"backend":       firstNonEmpty(policy.WAFBackend, "auto"),
 			"action":        bypassAction,
+			"source_cidrs":  sources,
 			"header_exists": hdrs,
 			"ttl":           ttlStr,
 			"reason":        whatFor(a),
@@ -444,10 +446,8 @@ func onlySSH(a AnomalySummary) bool {
 	return len(a.Signals) > 0 && len(a.Paths) == 0 && !slices.ContainsFunc(a.Signals, func(s string) bool { return !strings.HasPrefix(s, "ssh_") })
 }
 
-func buildDeterministicWAFArgs(a AnomalySummary, policy AutoDefensePolicy, ttlStr string) map[string]any {
-	if onlySSH(a) {
-		return nil // SSH does not pass a web firewall.
-	}
+// sourceCIDRs returns the networks that an anomaly came from, for a rule of a web firewall.
+func sourceCIDRs(a AnomalySummary) []string {
 	var cidrs []string
 	seenCIDR := make(map[string]bool)
 	addCIDR := func(raw string) {
@@ -466,7 +466,14 @@ func buildDeterministicWAFArgs(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 		}
 		addCIDR(ip)
 	}
+	return cidrs
+}
 
+func buildDeterministicWAFArgs(a AnomalySummary, policy AutoDefensePolicy, ttlStr string) map[string]any {
+	if onlySSH(a) {
+		return nil // SSH does not pass a web firewall.
+	}
+	cidrs := sourceCIDRs(a)
 	uaMatches := extractSpecificUAMarkers(a.UserAgents)
 	var pathPrefixes []string
 	for _, p := range a.Paths {
@@ -687,6 +694,13 @@ func parseWAFRuleSpecArgs(bb *Blackboard, args map[string]any, previewOnly bool)
 	}
 	if pred.IsEmpty() {
 		return WAFRuleSpec{}, errors.New("agents: WAF rule predicate cannot be empty (provide source_cidrs, path_prefixes, path_contains, user_agent_contains, hostnames, methods, header_matches, or header_exists)")
+	}
+	if len(pred.SourceCIDRs)+len(pred.PathPrefixes)+len(pred.PathContains)+len(pred.HeaderMatches)+len(pred.HeaderExists) == 0 {
+		for _, text := range pred.UserAgentContains {
+			if ofEveryBrowser(text) {
+				return WAFRuleSpec{}, fmt.Errorf("agents: ordinary browsers have %q in their User-Agent, so the rule would be about every visitor: name the sources in source_cidrs, or a text that only the attacker sends", core.SanitizeUntrustedText(text, 80))
+			}
+		}
 	}
 
 	var rl *WAFRateLimitSpec
@@ -928,6 +942,33 @@ func normalizeToCIDRString(raw string) string {
 		return pfx.String()
 	}
 	return ""
+}
+
+var reNumbers = regexp.MustCompile(`\d+`)
+
+// anyVersion makes the User-Agents of all versions of a program the same.
+func anyVersion(userAgent string) string {
+	return reNumbers.ReplaceAllString(strings.ToLower(userAgent), "0")
+}
+
+var browserUserAgents = anyVersion(`
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36 Edg/138.0.0.0
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36 OPR/120.0.0.0
+Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36
+Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/28.0 Chrome/130.0.0.0 Mobile Safari/537.36
+Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Mobile Safari/537.36
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15
+Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1
+Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/138.0.7204.119 Mobile/15E148 Safari/604.1
+Mozilla/5.0 (iPad; CPU OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/140.0 Mobile/15E148 Safari/605.1.15
+Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0
+Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0
+Mozilla/5.0 (Android 15; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0
+`)
+
+// ofEveryBrowser reports whether a text is part of the User-Agent of ordinary visitors.
+func ofEveryBrowser(text string) bool {
+	return strings.Contains(browserUserAgents, anyVersion(strings.TrimSpace(text)))
 }
 
 func extractSpecificUAMarkers(uas []string) []string {

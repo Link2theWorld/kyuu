@@ -40,6 +40,7 @@ var EnforcementKindNames = []string{
 	"rate_limit_port",
 	"block_oob_egress",
 	"block_source",
+	"block_sources",
 	"disable_chat_ui_item",
 	"block_gateway_key",
 	"waf_rule",
@@ -472,6 +473,8 @@ type EnforcementFilter struct {
 	Statuses []EnforcementStatus
 	ID       string
 	Key      string
+	Subject  string
+	Kind     string
 	Limit    int
 }
 
@@ -503,8 +506,8 @@ type EnforcementNotice struct {
 	Auto     bool     `json:"auto,omitempty"` // KYUU did it without a person
 }
 
-// maxNoticeSubjects is how many a notice names.
-const maxNoticeSubjects = 5
+// MaxNoticeSubjects is how many a notice names.
+const MaxNoticeSubjects = 5
 
 // JoinNotices makes one notice of those about actions that belong together. A block of an address says more than the
 // website rule that comes with it.
@@ -513,13 +516,20 @@ func JoinNotices(ns []EnforcementNotice) EnforcementNotice {
 	if len(ns) == 1 {
 		return out
 	}
-	out.ActionID, out.Owner, out.ExpiresAt = "", nil, nil
-	seen := make(map[string]bool)
+	out.ActionID, out.Owner, out.ExpiresAt, out.Subjects = "", nil, nil, nil
+	seen, unnamed := make(map[string]bool), 0
 	for _, n := range ns {
-		if !seen[n.Subject] {
-			seen[n.Subject] = true
-			if len(out.Subjects) < maxNoticeSubjects {
-				out.Subjects = append(out.Subjects, n.Subject)
+		names := []string{n.Subject}
+		if n.Kind == "block_sources" {
+			names = n.Subjects
+			unnamed += n.Count - len(names)
+		}
+		for _, name := range names {
+			if !seen[name] {
+				seen[name] = true
+				if len(out.Subjects) < MaxNoticeSubjects {
+					out.Subjects = append(out.Subjects, name)
+				}
 			}
 		}
 		if n.Severity.Weight() > out.Severity.Weight() {
@@ -529,7 +539,7 @@ func JoinNotices(ns []EnforcementNotice) EnforcementNotice {
 			out.ExpiresAt = n.ExpiresAt
 		}
 	}
-	out.Count = len(seen)
+	out.Count = len(seen) + unnamed
 	return out
 }
 

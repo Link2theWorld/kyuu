@@ -6,6 +6,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -15,18 +16,19 @@ import (
 // along, and what still runs the old version starts again.
 func renderUpgradePackage(h *Host, f core.Finding, params map[string]string) core.RemediationPlan {
 	fixed, pkg := params["fixed_version"], params["package"]
-	pkgs := sliceFromEvidence(f.Evidence, "packages")
+	pkgs, units := sliceFromEvidence(f.Evidence, "packages"), sliceFromEvidence(f.Evidence, "services")
 	plan := core.RemediationPlan{Params: map[string]string{"package": pkg, "fixed_version": fixed}}
-	if n := h.whyNoUpdate(f, pkg, pkgs, fixed); n.Code != "" {
-		plan.Before = []core.PlanNote{n}
+	if fixed == "" {
+		plan.Before = append([]core.PlanNote{note("no_fix_yet", "package", pkg)}, h.untilFixed(f.Evidence)...)
 		return plan
 	}
 
 	services, later := []string{}, []string{}
-	for _, unit := range sliceFromEvidence(f.Evidence, "services") {
+	for _, unit := range units {
 		switch {
 		case !unitParam.MatchString(unit):
-		case keepsRunning.MatchString(unit) && !slices.Contains(pkgs, containerEngines[unit]):
+		case keepsRunning.MatchString(unit) && !slices.Contains(pkgs, containerEngines[unit]),
+			unit == "auditd.service" && h.Family() == "rhel": // systemctl may not stop it
 			later = append(later, strings.TrimSuffix(unit, ".service"))
 		default:
 			services = append(services, unit)
@@ -39,27 +41,52 @@ func renderUpgradePackage(h *Host, f core.Finding, params map[string]string) cor
 	if wholeSystem {
 		services = nil
 	}
+	restart := wholeSystem || !servicesKnown || len(later) > 0 // of the server
 
-	var change []step
-	// The update restarts its services, also with settings that were changed since they started.
-	if slices.Contains(pkgs, "openssh-server") || slices.Contains(services, h.sshUnit()+".service") {
-		change = append(change, run("sshd -t"))
+	// first is an sshd that does not start with what the update may bring along.
+	first := stringFromEvidence(f.Evidence, "first")
+	// sshd loads its files anew for every login, and starts with the server. dnf brings along what the new version needs,
+	// such as OpenSSL and an sshd that fits it.
+	sshd := first != "" || slices.Contains(pkgs, "openssh-server") || slices.Contains(units, h.sshUnit()+".service") ||
+		(restart || h.Family() == "rhel") && (h.SSHD != nil || h.SSHDError != "")
+	if n := h.whyNoUpdate(f, pkg, pkgs, fixed, sshd); n.Code != "" {
+		plan.Before = []core.PlanNote{n}
+		return plan
+	}
+
+	// What starts again reads settings that may have changed since it started. The checks come first, and once more with
+	// the new files.
+	var checks []step
+	if sshd {
+		if h.Family() == "debian" {
+			checks = append(checks, sshdRunDir)
+		}
+		checks = append(checks, run("sshd -t"))
+		plan.After = append(plan.After, note("second_login", "login", h.sshCommand()))
 	}
 	if slices.Contains(services, "nginx.service") {
-		change = append(change, run("nginx -t -q"))
+		checks = append(checks, run("nginx -t -q"))
 	}
+	change := slices.Clone(checks)
 	switch h.Family() {
 	case "debian":
 		plan.Variant = "apt"
 		change = append(change, aptUpgrade(pkg, pkgs, fixed, kernel)...)
 	case "rhel":
 		plan.Variant = "dnf"
-		change = append(change, dnfUpgrade(pkgs, sliceFromEvidence(f.Evidence, "versioned_apart"), fixed))
+		if first != "" {
+			change = append(change, run(dnfUpdate, shellQuote(first)))
+		}
+		change = append(change, dnfUpgrade(versioned(f.Evidence), sliceFromEvidence(f.Evidence, "versioned_apart"), fixed)...)
 	}
+	change = append(change, checks...)
 	if kernel {
 		plan.Variant += "-kernel"
 	}
 	plan.Before = []core.PlanNote{note("no_undo")}
+	if first != "" {
+		plan.Before = append(plan.Before, note("sshd_first"))
+	}
 	if slices.Contains(services, "docker.service") {
 		change = append(change, run("systemctl daemon-reload")) // the package leaves it to the administrator
 	}
@@ -80,14 +107,21 @@ func renderUpgradePackage(h *Host, f core.Finding, params map[string]string) cor
 	switch {
 	case wholeSystem || !servicesKnown:
 		plan.After = append(plan.After, note("restart_server"))
-	case len(later) > 0:
+	case restart:
 		plan.After = append(plan.After, note("restart_for", "services", strings.Join(later, ", ")))
 	}
-	if slices.Contains(pkgs, "openssh-server") {
-		plan.After = append(plan.After, note("second_login", "login", h.sshCommand()))
+	if open := sliceFromEvidence(f.Evidence, "open_holes"); len(open) > 0 {
+		plan.Before = append(plan.Before, note("rest_unfixed", "holes", strings.Join(open, ", ")))
+		plan.Before = append(plan.Before, h.untilFixed(f.Evidence)...)
 	}
 	h.apply(&plan, change, nil)
 	return plan
+}
+
+// versioned returns the packages of a program that have its version.
+func versioned(evidence map[string]any) []string {
+	apart := sliceFromEvidence(evidence, "versioned_apart")
+	return slices.DeleteFunc(slices.Clone(sliceFromEvidence(evidence, "packages")), func(p string) bool { return slices.Contains(apart, p) })
 }
 
 // dockerContainers returns the containers that stop when Docker does.
@@ -101,19 +135,37 @@ func (h *Host) dockerContainers() []string {
 	return out
 }
 
-// whyNoUpdate returns the note for a package that no command of this host can update, or an empty one.
-func (h *Host) whyNoUpdate(f core.Finding, pkg string, pkgs []string, fixed string) core.PlanNote {
+// untilFixed returns what keeps attackers away from a hole that has no fixed version. The port through which the
+// administrators log in stays open: they need it for the update.
+func (h *Host) untilFixed(evidence map[string]any) []core.PlanNote {
+	port, _ := toInt(evidence["port"])
+	reach := core.Reachability{Level: core.ReachabilityLevel(stringFromEvidence(evidence, "reachability"))}
+	if port == 0 || !reach.IsPublic() || evidence["loaded_by"] != nil { // nobody knows whether the port leads to the hole of a library
+		return nil
+	}
+	// sshd keeps the port that it started with when its settings name another one.
+	if !slices.Contains(h.sshPorts(), port) && !slices.Contains(sliceFromEvidence(evidence, "packages"), "openssh-server") {
+		return []core.PlanNote{note("close_until_fixed", "port", strconv.Itoa(port))}
+	}
+	if accounts, known := h.PasswordLogins(); h.SSHD != nil && h.SSHD.AcceptsPasswords() && (len(accounts) > 0 || !known) {
+		return []core.PlanNote{note("tighten_login")}
+	}
+	return nil
+}
+
+// whyNoUpdate returns the note for a package that no command of this host can update, or an empty one. startsSSHD tells
+// whether sshd starts again with the update.
+func (h *Host) whyNoUpdate(f core.Finding, pkg string, pkgs []string, fixed string, startsSSHD bool) core.PlanNote {
 	str := func(key string) string { return sanitizeParam(stringFromEvidence(f.Evidence, key)) }
 	switch held := sliceFromEvidence(f.Evidence, "held"); {
-	case fixed == "":
-		return note("no_fix_yet", "package", pkg, "port", str("port"))
-	case str("manager") == "container_image":
-		name := str("container")
-		return note("image_update", "name", name, "package", pkg, "fixed", fixed)
+	case str("container") != "":
+		return note("image_update", "name", str("container"), "package", pkg, "fixed", fixed)
+	case h.SSHDError != "" && startsSSHD:
+		return note("sshd_broken", "error", sanitizeParam(h.SSHDError))
 	case str("waits_for_restart") != "":
 		return note("kernel_waits", "version", str("waits_for_restart"))
 	case h.Family() != "debian" && h.Family() != "rhel" || str("manager") != "dpkg" && str("manager") != "rpm" ||
-		len(pkgs) == 0 || slices.ContainsFunc(pkgs, func(p string) bool { return !packageParam.MatchString(p) }) || !versionParam.MatchString(fixed):
+		len(pkgs) == 0 || h.Family() == "rhel" && len(versioned(f.Evidence)) == 0 || slices.ContainsFunc(pkgs, func(p string) bool { return !packageParam.MatchString(p) }) || !versionParam.MatchString(fixed):
 		return note("update_by_hand", "package", pkg, "fixed", fixed)
 	case len(held) > 0 && h.Family() == "debian":
 		return note("held_apt", "packages", strings.Join(held, ", "), "command", h.command([]step{run("apt-mark unhold %s", strings.Join(held, " "))}))
@@ -121,8 +173,6 @@ func (h *Host) whyNoUpdate(f core.Finding, pkg string, pkgs []string, fixed stri
 		return note("held_dnf", "packages", strings.Join(held, ", "))
 	case str("newest_offered") != "":
 		return note("not_offered", "package", pkg, "fixed", fixed, "offered", str("newest_offered"))
-	case h.SSHDError != "" && slices.Contains(pkgs, "openssh-server"):
-		return note("sshd_broken", "error", sanitizeParam(h.SSHDError))
 	}
 	return core.PlanNote{}
 }
@@ -158,18 +208,20 @@ func aptUpgrade(pkg string, pkgs []string, fixed string, kernel bool) []step {
 	}
 }
 
-// dnfUpgrade installs the newest version of the packages. dnf fails when it has none that is new enough. Packages with
-// a version of their own follow the others.
-func dnfUpgrade(pkgs, versionedApart []string, fixed string) step {
+// dnfUpdate installs the newest version of installed packages.
+const dnfUpdate = "dnf upgrade -y --setopt='*.skip_if_unavailable=1' %s"
+
+// dnfUpgrade updates packages, and those that follow them with a version of their own. It fails when one stays older than
+// the fixed version: dnf is content when one of its arguments leads to something.
+func dnfUpgrade(pkgs, follow []string, fixed string) []step {
 	var specs []string
 	for _, p := range pkgs {
-		if slices.Contains(versionedApart, p) {
-			specs = append(specs, p)
-		} else {
-			specs = append(specs, shellQuote(p+" >= "+fixed))
-		}
+		specs = append(specs, shellQuote(p+" >= "+fixed))
 	}
-	return run("dnf upgrade -y --setopt='*.skip_if_unavailable=1' %s", strings.Join(specs, " "))
+	return []step{
+		run(dnfUpdate, strings.Join(append(specs, follow...), " ")),
+		run(`sh -c 'for p in %s; do [ -n "$(dnf -q -C repoquery --installed --whatprovides "$p >= %[2]s")" ] || { echo "$p < %[2]s"; exit 1; }; done'`, strings.Join(pkgs, " "), fixed),
+	}
 }
 
 // renderUpgradeDependency installs the fixed version of a package that a program brings along, the way it was installed:
@@ -201,7 +253,7 @@ func renderUpgradeDependency(h *Host, f core.Finding, _ map[string]string) core.
 	if d.is("builds") {
 		plan.After = append(plan.After, note("rebuild_app", "dir", dir))
 	}
-	services := slices.DeleteFunc(sliceFromEvidence(f.Evidence, "services"), func(s string) bool { return !unitParam.MatchString(s) })
+	services := slices.DeleteFunc(slices.Clone(sliceFromEvidence(f.Evidence, "services")), func(s string) bool { return !unitParam.MatchString(s) })
 	if len(services) > 0 {
 		restart := h.command([]step{run("systemctl try-restart %s", strings.Join(services, " "))})
 		plan.After = append(plan.After, note("restart_app_services", "dir", dir, "command", restart))
@@ -250,6 +302,9 @@ func (d dependency) plan(change string) core.RemediationPlan {
 			plan.Before = []core.PlanNote{note("major_change", "package", pkg, "installed", installed, "fixed", fixed)}
 		}
 	}
+	if open := sliceFromEvidence(d, "open_holes"); fixed != "" && len(open) > 0 {
+		plan.Before = append(plan.Before, note("rest_unfixed", "holes", strings.Join(open, ", ")))
+	}
 	return plan
 }
 
@@ -266,7 +321,7 @@ var (
 func (d dependency) install(version string) string {
 	pkg, spec, pinned, tool := d.str("package"), d.str("spec"), d.str("pinned"), d.str("tool")
 	switch {
-	case !versionParam.MatchString(version), !dependencyParam.MatchString(pkg), d.is("replaced"), d.is("generated"), d.is("workspace"):
+	case !versionParam.MatchString(version), !dependencyParam.MatchString(pkg), d.is("replaced"), d.is("generated"), d.is("split"), d.is("workspace"):
 		return ""
 	case pinned != "" && pinned != d.str("installed_version"): // the manifest may be ahead
 		return ""
@@ -343,8 +398,11 @@ func (d dependency) pipInstall(version string) string {
 	if version == from {
 		from = d.str("fixed_version")
 	}
-	return fmt.Sprintf(`sed -E "s/^( *%s)%s([^0-9A-Za-z.]|\$)/\1%s\2/" requirements.txt > requirements.new && { %snew && cp requirements.new requirements.txt; s=$?; rm requirements.new; exit $s; }`,
-		regexp.QuoteMeta(line), regexp.QuoteMeta(from), to, pip)
+	pattern := func(version string) string {
+		return fmt.Sprintf(`^([[:space:]]*%s)%s([^0-9A-Za-z.]|\$)`, regexp.QuoteMeta(line), regexp.QuoteMeta(version))
+	}
+	return fmt.Sprintf(`sed -E "s/%s/\1%s\2/" requirements.txt > requirements.new && { if grep -Eq "%s" requirements.new; then %snew && cp requirements.new requirements.txt; `+
+		`else echo "requirements.txt: %s%s not found"; false; fi; s=$?; rm requirements.new; exit $s; }`, pattern(from), to, pattern(to), pip, line, from)
 }
 
 // newMajor reports whether the numbers of two versions announce changes that a program has to follow. Below 1.0 the

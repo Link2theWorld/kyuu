@@ -52,6 +52,7 @@ func (h *HomeResponse) addMissed(cov core.Coverage, facts []core.Fact) {
 		s.Setup = s.Setup || setupReads(u.Part) && slices.ContainsFunc(facts, func(f core.Fact) bool {
 			return f.TargetID == u.TargetID && f.Kind == "host.meta" && f.Collector == "ssh"
 		})
+		s.Sync = s.Sync || strings.HasSuffix(u.Part, "run kyuu intel sync --inventory")
 	}
 	slices.SortFunc(h.Servers, func(a, b HomeServer) int { return cmp.Compare(a.ID, b.ID) })
 }
@@ -78,7 +79,16 @@ var missReasons = []struct {
 	{"empty", regexp.MustCompile(`no host data|no \.json files`)},
 	{"log_format", regexp.MustCompile(`no line has a request`)},
 	{"log_long", regexp.MustCompile(`log is too long`)},
+	{"log_fast", regexp.MustCompile(`log grows faster than`)},
 	{"unreachable", regexp.MustCompile(`(?i)connection refused|connection reset|timeout|timed out|deadline exceeded|no route to host|network is unreachable|no such host|host is down|no answer from|no address for|handshake failed: EOF`)},
+}
+
+// FailureCode says why something failed, for the copy under "w:". It returns "" for a reason that has none.
+func FailureCode(err error) string {
+	if code := missReason(err.Error()); code != "other" {
+		return code
+	}
+	return ""
 }
 
 func missReason(text string) string {
@@ -107,9 +117,11 @@ func unreadPart(text string) string {
 		return "inside"
 	case name == core.AppFilesPart:
 		return "files"
+	case name == core.KernelPart:
+		return "kernel"
 	case name == "compose_paths" || name == "container ports":
 		return "containers"
-	case name == "proxy_config_paths":
+	case name == "proxy_config_paths" || name == core.WebServersPart:
 		return "proxy"
 	}
 	return name

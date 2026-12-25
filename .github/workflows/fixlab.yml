@@ -32,20 +32,36 @@ jobs:
       matrix:
         fix:
           - ZT-02/close-port
+          - ZT-02/close-route
           - ZT-02/ssh-restrict-tailscale
           - ZT-02/ssh-keys-only
-          - NDAY-01/upgrade-package
-          - NDAY-02/upgrade-dependency
-          - FIX-01/keep-change
+          - ZT-02/ai-service-settings
+          - ZT-04/segment-east-west-network
+          - EGRESS-02/block-anomalous-egress
+          - ZT-05/add-route-auth-middleware
+          - ZT-05/enable-endpoint-rate-limit
+          - DFIR-01/capture-and-terminate-volatile-process
+          - DFIR-02/contain-service-shell-breakout
+          - DFIR-19/capture-disguised-process
+          - DFIR-06/sever-c2-egress-and-quarantine-binary
+          - DFIR-03/remove-ld-preload-hook
+          - DFIR-04/quarantine-persistence-artifact
+          - DFIR-15/preserve-and-remove-web-script
+          - DFIR-16/preserve-and-trace-probe-artifact
+          - DFIR-05/quarantine-and-rebuild-tampered-container
+          - ZT-06/container-least-privilege
           - ID-01/remove-orphan-ssh-key
           - ID-02/revoke-nopasswd-sudo
           - ID-03/disable-legacy-account
+          - NDAY-01/upgrade-package
+          - NDAY-02/upgrade-dependency
           - ZT-01/compose-secret-rotate
-          - ZT-01/default-password
           - ZT-01/env-token-rotate
           - ZT-01/secret-on-website
-          - ZT-02/ai-service-settings
-          - ZT-06/container-least-privilege
+          - ZT-01/default-password
+          - FIX-01/keep-change
+          - PROXY-01/nginx-ssl-reject-handshake
+          - PROXY-02/hide-version
         system:
           - ubuntu-22.04
           - ubuntu-24.04
@@ -57,6 +73,8 @@ jobs:
           - rocky-10
     steps:
       - uses: actions/checkout@v4
+      - name: Get the release whose collector is still on the server of one setup
+        run: git fetch --depth 1 origin tag v0.7.1
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod

@@ -1,11 +1,11 @@
 import { REASONS, makeT } from './i18n.js';
 import { report, reports, waitingReports } from './abuse.js';
 import { alertCopy } from './alerts.js';
-import { ask, askOwner, askUndo, automatic, comparison, owners } from './blocking.js';
+import { allowed, ask, askOwner, askUndo, attack, automatic, comparison, owners, requests } from './blocking.js';
 import { createChat } from './chat.js';
 import { html, put } from './html.js';
 import { icon, mark } from './icons.js';
-import { api, auditButton, canAudit, command, copyNear, firstLang, firstTheme, groups, isNew, keepFocus, languages, menu as choices, missed, missedTitle, named, nameList, onNews, openIntrusion, pick, plan, saved, showTip, showTips, story, themes, undo, unsure, whyMissed } from './page.js';
+import { api, auditButton, canAudit, command, copyNear, firstLang, firstTheme, groups, isNew, keepFocus, languages, lookUp, menu as choices, missed, missedTitle, named, nameList, onNews, openIntrusion, pick, plan, saved, showTip, showTips, story, themes, undo, unsure, whyMissed } from './page.js';
 
 const $ = (id) => document.getElementById(id);
 const PAGES = ['overview', 'chat', 'intrusions', 'alerts', 'assets', 'protection'];
@@ -186,6 +186,9 @@ const sources = () => {
 // The levels are for quiet times.
 const levelsLink = (cls = '') => (d.intrusion ? '' : html`<a class="${cls}" href="/levels">${icon('flag', 21)}<span>${t('levels')}</span></a>`);
 
+// What to say without an intrusion. Nothing could show one before there is a server or a decoy.
+const blind = () => !d.servers.length && !d.decoys.length;
+const calm = () => (!blind() ? 'noIntrusion' : d.locked ? 'locked' : { running: 'firstCheck', failed: 'firstCheckFailed' }[d.audit] || 'noServers');
 const count = (n) => n || (unsure(d) ? '–' : 0);
 const nextCheck = (heading) => (canAudit(d) ? html`<div class="hero-foot">${auditButton(t, d, 'btn')}</div>` : command(t, 'audit', d.commands.audit, heading));
 function hero() {
@@ -251,7 +254,7 @@ function gapLine(names) {
   return text ? html`<a class="gaps c12" href="#assets">${text}${icon('chev', 16)}</a>` : '';
 }
 const serverGaps = (s, st) => html`${s.why ? html`<p class="muted">${st.cls === 'miss' ? '' : `${missName(s)} · `}${whyMissed(t, d, s)}</p>` : ''}
-  ${s.unread.length ? html`<h3>${t('unread')}</h3><div class="chips">${s.unread.map((p) => html`<span class="chip">${named(t, 'u:', p)}</span>`)}</div>` : ''}`;
+  ${s.unread.length ? html`<h3>${t('unread')}</h3><div class="chips">${s.unread.map((p) => html`<span class="chip">${named(t, 'u:', p)}</span>`)}</div>` : ''}${lookUp(t, d, [s])}`;
 const sourceGaps = () => (d.missed.length
   ? html`<section class="card c12">${head('warn', t('missed'))}<ul class="rows">${d.missed.map((m) => html`<li class="row"><i class="dot miss"></i><span class="grow"><b>${m.id}</b><span class="sub">${whyMissed(t, d, m)}</span></span></li>`)}</ul></section>` : '');
 
@@ -263,7 +266,7 @@ const VIEWS = {
     return html`<div class="grid">${hero()}
       <a class="card c4" href="#protection"><div class="score">${gauge()}<b>${t('score')}</b>${scorePill()}</div></a>
       ${gapLine(d.intrusion || d.alerts.some((a) => a.u !== 'later'))}
-      <section class="card c4">${head('intrusions', t('intrusions'), 'intrusions', probeLegend())}<p class="big">${d.intrusions.length}<small>${recent ? when(recent.at) : t('noIntrusion')}</small></p><br>${hours()}</section>
+      <section class="card c4">${head('intrusions', t('intrusions'), 'intrusions', probeLegend())}<p class="big">${d.intrusions.length}<small>${recent ? when(recent.at) : t(blind() ? 'notChecked' : 'noIntrusion')}</small></p><br>${hours()}</section>
       <section class="card c4">${head('alerts', t('alerts'), 'alerts')}<p class="big">${count(d.alerts.length)}</p><br>${d.alerts.length ? html`${split(c)}<br>${splitLegend(c)}` : unsure(d) ? html`<span class="pill">${t(unsure(d))}</span>` : html`<span class="pill good">${t('noAlerts')}</span>`}</section>
       <section class="card c4">${head('assets', t('assets'), 'assets')}<p class="big">${serverCount()}<small>${t('servers')}</small></p><br><div class="tiles">${serverTiles()}</div>${more(d.servers.length - MAX_TILES, 'assets')}</section>
       <section class="card c7">${head('list', t('todo'), 'alerts')}${d.alerts.length ? html`<ul class="rows">${d.alerts.slice(0, 4).map(alertRow)}</ul>${more(d.alerts.length - 4, 'alerts')}` : noAlerts()}</section>
@@ -279,7 +282,7 @@ const VIEWS = {
       ? html`<section class="card hero intr c7"><div><div class="hero-line">${icon('heart', 36, 2, 'beat')}<h2>${t('heroIntrusion')}</h2></div><p>${story(x, t)}</p></div>${route(x)}<div class="facts"><span>${when(x.at)}</span><span><b>${x.ip}</b></span><span><b class="mono">${x.file}</b></span>${x.count > 1 ? html`<span><b>${t('times', { n: x.count })}</b></span>` : ''}</div></section>
          <section class="card c5">${head('list', t('steps'), '', d.interactive ? html`<span class="pill go-end${doneCount(x) === 4 ? ' good' : ''}">${doneCount(x)}/4</span>` : '')}<ol class="rows">${steps(x).map((s, i) => html`<li>${step(s, i)}</li>`)}</ol>${handOff(`intrusion:${x.id}`)}</section>
          ${others.length ? html`<section class="card c12">${head('intrusions', t('others'))}<ul class="rows">${others.map((i) => html`<li><button class="row" data-open="${i.id}"><i class="dot ${doneCount(i) === 4 ? 'good' : 'intr'}"></i><span class="grow"><b>${i.host}</b><span class="sub">${country(i.cc)} · ${i.ip}</span></span><span class="sub">${when(i.at)}</span>${d.interactive ? html`<span class="pill${doneCount(i) === 4 ? ' good' : ' intr'}">${doneCount(i)}/4</span>` : ''}</button></li>`)}</ul></section>` : ''}`
-      : html`<section class="card hero safe c12"><div class="hero-line">${icon('okRing', 36, 2)}<h2>${t('noIntrusion')}</h2></div></section>`;
+      : html`<section class="card hero safe c12"><div class="hero-line">${icon(blind() ? 'assets' : 'okRing', 36, 2)}<h2>${t(calm())}</h2></div></section>`;
     return html`<div class="grid">${top}
       <section class="card c12">${head('intrusions', t('probes24'), '', probeLegend())}${hours(true)}</section>
       <section class="card c6">${head('intrusions', t('probes7'))}${days()}</section>
@@ -327,14 +330,16 @@ const VIEWS = {
   protection() {
     const n = d.laws.filter((s) => s !== null).length;
     const seg = ({ mode, key, off }) => html`<button class="seg" data-mode="${mode}" aria-pressed="${d.blocking.mode === mode}"${off ? ' disabled' : ''}>${t(key)}</button>`;
-    const pending = d.actions.filter((a) => a.status === 'pending');
+    const asked = requests(d);
     const active = d.actions.filter((a) => a.status === 'active' || a.status === 'applying');
-    const list = (ic, k, rows, n, more) => html`<section class="card c6">${head(ic, t(k), '', html`<b class="go-end num">${n}</b>`)}${n ? html`<div class="acts">${rows.map(chat.action)}</div>` : html`<p class="muted">${t('none')}</p>`}${n > rows.length ? html`<p class="muted hint">${t('more', { n: n - rows.length })}</p>` : ''}${more}</section>`;
+    const list = (ic, k, rows, n, first, more) => html`<section class="card c6">${head(ic, t(k), '', html`<b class="go-end num">${n}</b>`)}${n || first.length ? html`<div class="acts">${first}${rows.map(chat.action)}</div>` : html`<p class="muted">${t('none')}</p>`}${more}</section>`;
+    const others = (n) => (n > 0 ? html`<p class="muted hint">${t('more', { n })}</p>` : '');
+    const attacks = asked.attacks.map((k) => attack(t, d, k, { open: ui.open === k.id, card: chat.action, reason }));
     return html`<div class="grid"><section class="card c4"><div class="score">${gauge()}<b>${t('score')}</b><span class="muted">${t('checked', { n })}</span></div></section>
       <section class="card c8">${head('protection', t('sixAreas'))}${meters()}</section>
       ${gapLine(true)}
       <section class="card c12">${head('block', t('blocking'), '', d.interactive ? '' : html`<span class="pill go-end">${t('readOnly')}</span>`)}<div class="segs">${modes().map(seg)}</div>${modeHint()}${comparison(t, d.blocking, when)}</section>
-      ${list('list', 'waiting', pending, d.blocking.waiting)}${list('block', 'blocked', active, d.blocking.active, automatic(t, d, chat.action))}${owners(t, d, head, when)}${reports(t, d, head, when)}</div>`;
+      ${list('list', 'waiting', asked.alone, asked.count, attacks, others(asked.count - attacks.length - asked.alone.length))}${list('block', 'blocked', active, d.blocking.active, allowed(t, d, when), html`${others(d.blocking.active - active.length)}${automatic(t, d, chat.action)}`)}${owners(t, d, head, when)}${reports(t, d, head, when)}</div>`;
   },
   chat: () => (d.interactive ? chat.view(menu, modeMenu(), engineMenu()) : html`<section class="card"><div class="start"><i class="face">${mark(48, 'beat')}</i><h3>${t('chatOff')}</h3>${command(t, 'serve', d.commands.serve)}</div></section>`),
 };

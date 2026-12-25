@@ -231,7 +231,7 @@ export const ALERT_COPY = {
     t: ['dev_temp 不用密码就能当管理员', 'dev_temp can become admin without a password', 'dev_temp이 비밀번호 없이 관리자가 될 수 있습니다', 'dev_temp がパスワードなしで管理者になれます'],
     a: ['锁定这个账号', 'Lock the account', '계정 잠금', 'アカウントをロック'],
   },
-  '3f1b65b5': {
+  '5f5972fe': {
     t: ['2 个容器能控制整台服务器', '2 containers can control the whole server', '컨테이너 2개가 서버 전체를 제어할 수 있습니다', '2 つのコンテナがサーバー全体を操作できます'],
     a: ['收回权限', 'Drop the privileges', '권한 회수', '権限を外す'],
   },

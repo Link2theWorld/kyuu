@@ -28,9 +28,3 @@ func GatewayFileNames() []string {
 func ParseEntry(fields []string) (Entry, bool) {
 	return parseEntryFields(fields)
 }
-
-// SafeDisplay reports whether s is printable ASCII without "|" (the display filter used
-// for paths and user names in collector output).
-func SafeDisplay(s string) bool {
-	return safeDisplay(s)
-}

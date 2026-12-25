@@ -87,12 +87,14 @@ export const story = (x, t) => t(x.decoy === 'dEnv' ? 'heroIntrusionSub' : 'hero
 // Commands with a copy button. id tells the buttons of a page apart.
 export const command = (t, id, text, heading, notes) =>
   html`<div class="cmd">${heading ? html`<h3>${heading}</h3>` : ''}${notes}<pre class="mono">${text}</pre><button data-copy="${id}" aria-label="${t('copy')}" data-tip="${t('copy')}">${icon('copy', 19)}</button></div>`;
+// Software of these servers that nobody looked up. The command sends the list of it away.
+export const lookUp = (t, d, servers) => (servers.some((s) => s.sync) ? html`<p class="muted">${t('lookUp')}</p>${command(t, 'sync', d.commands.sync)}` : '');
 // The parts of a fix in the order they are used, up to its undo.
 export function plan(t, a, title = t('fix')) {
   const lines = (notes) => (notes || []).map((n) => html`<p>${noteCopy(n, t.at)}</p>`);
   const box = (part, heading, notes) => (a[part]?.length ? command(t, `${a.id} ${part}`, a[part].join('\n'), heading, lines(notes)) : '');
   const say = (part, heading) => (a[part]?.length ? html`<div class="note"><h3>${heading}</h3>${lines(a[part])}</div>` : '');
-  return [say('before', t('fixFirst')), box('cmd', title, a.tried), box('confirm', t('confirm')), say('after', t('fixAfter'))];
+  return [say('before', t('fixFirst')), box('cmd', title, a.tried), box('confirm', t('confirm')), say('after', t('fixAfter')), box('again', t('checkAgain'))];
 }
 // Folded: who copies one command after the other must not take the fix back.
 export const undo = (t, a) => (a.undo?.length ? html`<details data-fold="${a.id}"><summary>${t('undo')}</summary>${command(t, `${a.id} undo`, a.undo.join('\n'))}</details>` : '');

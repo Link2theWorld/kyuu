@@ -132,7 +132,8 @@ func (e *Enforcer) beginTrial(ctx context.Context, rec *core.EnforcementRecord, 
 		return s.err
 	}
 	unread := notChecked(*rec, s.answers)
-	if slices.Contains(rec.Channels, LegHost) && ck.LoginsError != "" {
+	blind := slices.Contains(rec.Channels, LegHost) && ck.LoginsError != ""
+	if blind {
 		unread = append(unread, lookLogins)
 	}
 	if c.Kind == ActionBlockSource {
@@ -140,15 +141,27 @@ func (e *Enforcer) beginTrial(ctx context.Context, rec *core.EnforcementRecord, 
 		if err != nil {
 			return err
 		}
-		if owner := ownerIn(owners, c.Block.Source); owner != nil {
-			if len(rec.Receipts) > 0 && missingReceipt(*rec) == "" {
-				return errors.New(owner.Whose()) // the next check takes back what is in effect
+		owner := ownerIn(owners, c.Block.Source)
+		begun := len(rec.Receipts) > 0 && missingReceipt(*rec) == "" // the rule at Cloudflare is in effect
+		if owner != nil && begun {
+			return errors.New(owner.Whose()) // the next check takes it back
+		}
+		if owner != nil || blind && !begun {
+			why := string(core.AskLoginsUnread)
+			if owner != nil {
+				why = askAbout(owner)
 			}
 			return e.change(ctx, rec, func(r *core.EnforcementRecord) {
-				r.Status, r.Verdict, r.Reason, r.Rule, r.Owner = core.EnforcementPending, string(VerdictAsk), askAbout(owner), "", owner
+				r.Status, r.Verdict, r.Reason, r.Rule, r.Owner = core.EnforcementPending, string(VerdictAsk), why, "", owner
 				r.Trial, r.Auto, r.Error, r.ExpiresAt = nil, false, "", timePtr(e.now().Add(e.cfg.ApprovalTTL))
 			})
 		}
+	}
+	if c.Kind == ActionBlockSources && blind {
+		return e.change(ctx, rec, func(r *core.EnforcementRecord) {
+			r.Status, r.Verdict, r.Reason, r.Rule = core.EnforcementPending, string(VerdictAsk), string(core.AskLoginsUnread), ""
+			r.Trial, r.Auto, r.Error, r.ExpiresAt = nil, false, "", timePtr(e.now().Add(e.cfg.ApprovalTTL))
+		})
 	}
 	until := e.now().Add(trialLife)
 	if rec.ExpiresAt != nil && rec.ExpiresAt.Before(until) {
@@ -163,7 +176,7 @@ func (e *Enforcer) beginTrial(ctx context.Context, rec *core.EnforcementRecord, 
 }
 
 // lookAfter looks at the server after the change, again when something is worse than before.
-func (e *Enforcer) lookAfter(ctx context.Context, rec core.EnforcementRecord, c Candidate) (s sight, why string) {
+func (e *Enforcer) lookAfter(ctx context.Context, rec core.EnforcementRecord, c Candidate, before map[string]string) (s sight, why string) {
 	limited, cancel := context.WithTimeout(ctx, lookLimit)
 	defer cancel()
 	list := func(ctx context.Context) (EnforceReceipt, error) {
@@ -171,7 +184,7 @@ func (e *Enforcer) lookAfter(ctx context.Context, rec core.EnforcementRecord, c 
 	}
 	for try := 1; ; try++ {
 		s = e.look(limited, rec, c, list)
-		if why = worse(rec.Trial.Before, s.answers); why == "" && s.err == nil || try == lookTries {
+		if why = worse(before, s.answers); why == "" && s.err == nil || try == lookTries {
 			return s, why
 		}
 		select {
@@ -191,6 +204,19 @@ func (e *Enforcer) asksFirst(ctx context.Context, rec *core.EnforcementRecord, c
 		return string(core.AskNoExpiry), nil // a rule would stay when KYUU dies
 	}
 	word, err := e.lastWord(ctx, c)
+	if err == nil && word == nil && c.Kind == ActionBlockSource { // the same address, on another server or on a list
+		var recs, lists []core.EnforcementRecord
+		recs, err = e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Kind: rec.Kind, Subject: rec.Subject})
+		if err == nil {
+			lists, err = e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Kind: string(ActionBlockSources)})
+		}
+		for _, l := range lists {
+			if slices.Contains(l.Listed(), rec.Subject) {
+				recs = append(recs, l)
+			}
+		}
+		word = lastWord(recs, e.now())
+	}
 	if err != nil || word != nil {
 		return string(core.AskUndoneBefore), err
 	}
@@ -222,7 +248,7 @@ func (e *Enforcer) endTrial(ctx, work context.Context, rec *core.EnforcementReco
 	} else if err != nil {
 		return EventUnconfirmed, nil, err // the rules end by themselves
 	}
-	s, why := e.lookAfter(work, *rec, c)
+	s, why := e.lookAfter(work, *rec, c, rec.Trial.Before)
 	trial, onServer := *rec.Trial, slices.Contains(rec.Channels, LegHost)
 	trial.After = s.answers
 	switch {

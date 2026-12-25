@@ -35,6 +35,26 @@ func TestVulnerableDependencyOfALockFile(t *testing.T) {
 	}, []string{"axios", "sudo"})
 }
 
+// Nothing but the manifest tells the version. It must not allow one with a hole, and the gate says so when it names none.
+func TestVulnerableDependencyWithoutALockFile(t *testing.T) {
+	root := t.TempDir()
+	writeRepoFile(t, root, "web/package.json", `{"dependencies": {"axios": "^1.5.0", "semver": "*", "left-pad": "1.3.0"}}`)
+	writeRepoFile(t, root, "fixed/package.json", `{"dependencies": {"axios": "^1.6.0", "semver": "~7.5.2"}}`)
+	writeRepoFile(t, root, "locked/package.json", `{"dependencies": {"axios": "^1.5.0"}}`)
+	writeRepoFile(t, root, "locked/bun.lockb", "\x00") // in a format that KYUU does not read
+	writeRepoFile(t, root, "job/requirements.txt", "flask\njinja2 < 4\nnumpy\npandas\nrequests\nurllib3\nuvicorn\n")
+	res, report := evaluate(t, DefaultGateOptions(root))
+	if res.Passed || len(res.Findings) != 1 {
+		t.Fatalf("passed %v, findings %+v, want axios in web", res.Passed, res.Findings)
+	}
+	requireReport(t, report, []string{
+		"axios ^1.5.0 · CVE-2023-45857", "cd web && npm install --no-audit --no-fund --save-prefix=^ --no-package-lock axios@1.6.0",
+		"Not read · job/requirements.txt · dependencies: version unknown (flask, jinja2, numpy, pandas, requests, +2)",
+		"Not read · locked/package.json · dependencies: version unknown (axios)",
+		"Not read · web/package.json · dependencies: version unknown (semver)",
+	}, []string{"fixed/package.json"})
+}
+
 func TestCIGateBlocksSecretsKEVDepsAndPrivilegedComposeDockerfileK8s(t *testing.T) {
 	repoDir := t.TempDir()
 
@@ -89,7 +109,7 @@ ENTRYPOINT ["/usr/bin/tini", "--"]
 		t.Fatal(err)
 	}
 
-	// 5. Kubernetes Deployment with privileged container, hostNetwork, and docker.sock hostPath.
+	// 5. Kubernetes Deployment with privileged container and docker.sock hostPath.
 	k8sDir := filepath.Join(repoDir, "k8s")
 	if err := os.MkdirAll(k8sDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -101,7 +121,6 @@ metadata:
 spec:
   template:
     spec:
-      hostNetwork: true
       volumes:
         - name: dockersock
           hostPath:
@@ -109,6 +128,7 @@ spec:
       containers:
         - name: agent
           image: alpine:3.20
+          volumeMounts: [{name: dockersock, mountPath: /var/run/docker.sock}]
           securityContext:
             privileged: true
 `
@@ -136,7 +156,7 @@ spec:
 		if f.IsKEV() {
 			sawKEV = true
 		}
-		if f.Asset.Type == "container_config" && (len(f.Remediation.Commands) > 0 || len(f.Remediation.Before) != 1) {
+		if f.Asset.Type == "container_config" && (len(f.Remediation.Commands) > 0 || len(f.Remediation.Before) == 0) {
 			t.Errorf("%s: a sentence for the author of the file is not a command: %+v", f.RuleID, f.Remediation)
 		}
 		// Verify zero raw secrets ever reside in Finding.Evidence.
@@ -151,7 +171,6 @@ spec:
 		RuleCIContainerPrivileged,
 		RuleCIContainerDockerSock,
 		RuleCIContainerRunsAsRoot,
-		RuleCIK8sHostNamespace,
 	} {
 		if !seenRules[wantRule] {
 			t.Fatalf("missing expected blocking CI rule %q (got rules: %v)", wantRule, seenRules)

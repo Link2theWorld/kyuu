@@ -87,7 +87,8 @@ func consoleConfig(st *store.Store, servers ...string) dashboard.Config {
 }
 
 // missedHomes returns GET home as JSON after audits that did not read everything: missed is missedConfig, urgent
-// has a critical problem too. The last audit stopped as a whole, or never ran. unread missed a part of a server.
+// has a critical problem too. The last audit stopped as a whole, or never ran. unread missed a part of a server, and
+// lookup did not compare its packages with advisories.
 func missedHomes(t *testing.T) string {
 	t.Helper()
 	urgent := missedConfig(t)
@@ -96,14 +97,18 @@ func missedHomes(t *testing.T) string {
 	}
 	stopped := missedConfig(t)
 	stopAudit(t, stopped.Store)
-	unread := openEmptyStore(t)
-	if _, err := unread.UpsertFacts(context.Background(), hostFacts("web-1", map[string]any{core.HostMetaUnread: []string{"firewall: needs root (nft list ruleset)"}})); err != nil {
-		t.Fatal(err)
+	with := func(part string) dashboard.HomeResponse {
+		st := openEmptyStore(t)
+		if _, err := st.UpsertFacts(context.Background(), hostFacts("web-1", map[string]any{core.HostMetaUnread: []string{part}})); err != nil {
+			t.Fatal(err)
+		}
+		return getHome(t, consoleConfig(st, "web-1"))
 	}
 	homes, err := json.Marshal(map[string]dashboard.HomeResponse{
 		"missed": getHome(t, missedConfig(t)), "urgent": getHome(t, urgent), "stopped": getHome(t, stopped),
 		"never":  getHome(t, consoleConfig(openEmptyStore(t), "web-1", "web-2")),
-		"unread": getHome(t, consoleConfig(unread, "web-1")),
+		"unread": with("firewall: needs root (nft list ruleset)"),
+		"lookup": with("advisories: not compared with those for Debian 12 yet, run kyuu intel sync --inventory"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -149,17 +154,21 @@ func TestHomeNamesWhatTheLastAuditMissed(t *testing.T) {
 	}
 }
 
-// The setup of kyuu init helps with a part that needs root or a newer collector, on a server that KYUU logs in to.
-func TestHomeKnowsWhichPartsTheSetupMakesReadable(t *testing.T) {
+// The setup of kyuu init helps with a part that needs root or a newer collector, on a server that KYUU logs in to, and
+// a sync with software that nobody looked up.
+func TestHomeKnowsWhatMakesAPartReadable(t *testing.T) {
 	for _, tc := range []struct {
-		collector, part string
-		want            bool
+		collector, part, name string
+		setup, sync           bool
 	}{
-		{"ssh", "firewall: needs root (ufw status verbose, nft list ruleset)", true},
-		{"ssh", "services, containers and sshd settings: the collector installed on the host is older, run kyuu-target-init.sh again", true},
-		{"ssh", "containers: docker did not answer (docker ps)", false},
-		{"ssh", "repo_paths: needs root (/srv/app)", false},
-		{"local", "firewall: needs root (nft list ruleset)", false},
+		{"ssh", "firewall: needs root (ufw status verbose, nft list ruleset)", "firewall", true, false},
+		{"ssh", "services, containers and sshd settings: the collector installed on the host is older, run kyuu-target-init.sh again", "services", true, false},
+		{"ssh", "running kernel: the collector installed on the host is older, run kyuu-target-init.sh again", "kernel", true, false},
+		{"ssh", "containers: docker did not answer (docker ps)", "containers", false, false},
+		{"ssh", "repo_paths: needs root (/srv/app)", "repo_paths", false, false},
+		{"local", "firewall: needs root (nft list ruleset)", "firewall", false, false},
+		{"local", "advisories: not compared with those for Debian 12 yet, run kyuu intel sync --inventory", "advisories", false, true},
+		{"ssh", "advisories: none for Ubuntu 20.04 since 2025-05", "advisories", false, false},
 	} {
 		st := openEmptyStore(t)
 		meta := core.NewFact(tc.collector, "web-1", "host.meta", "meta", map[string]any{"hostname": "web-1", core.HostMetaUnread: []string{tc.part}})
@@ -167,8 +176,8 @@ func TestHomeKnowsWhichPartsTheSetupMakesReadable(t *testing.T) {
 			t.Fatal(err)
 		}
 		servers := getHome(t, consoleConfig(st, "web-1")).Servers
-		if len(servers) != 1 || len(servers[0].Unread) != 1 || servers[0].Setup != tc.want {
-			t.Errorf("%s, %q: %+v, want setup %v", tc.collector, tc.part, servers, tc.want)
+		if len(servers) != 1 || !slices.Equal(servers[0].Unread, []string{tc.name}) || servers[0].Setup != tc.setup || servers[0].Sync != tc.sync {
+			t.Errorf("%s, %q: %+v, want %s, setup %v, sync %v", tc.collector, tc.part, servers, tc.name, tc.setup, tc.sync)
 		}
 	}
 }

@@ -28,7 +28,9 @@ func unless(stops func(EnforceRequest) bool, status, otherwise int) func([]Enfor
 }
 
 func blocksAddr(addr string) func(EnforceRequest) bool {
-	return func(r EnforceRequest) bool { return r.Src == addr }
+	return func(r EnforceRequest) bool {
+		return r.Src == addr || slices.ContainsFunc(r.Sources, func(s SourceBlock) bool { return s.Source == addr })
+	}
 }
 
 // life is how long the rules of an action still last on the server.
@@ -327,4 +329,30 @@ func TestNoActionWithoutAPersonOnAFirewallThatEndsNoRules(t *testing.T) {
 	if len(rep.Outcomes) != 1 || rep.Outcomes[0].Event != EventQueued || rep.Outcomes[0].Record.Reason != "no_expiry" {
 		t.Fatalf("%+v", rep)
 	}
+}
+
+// Whoever comes back is blocked for longer, unless a block was a mistake.
+func TestBlocksGetLonger(t *testing.T) {
+	const day = 24 * time.Hour
+	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+	again := func(want time.Duration) core.EnforcementRecord {
+		t.Helper()
+		rec := h.block("web-1", "203.0.113.7", false)
+		if life := h.life("web-1", rec.ID); life != want {
+			t.Fatalf("blocked for %s, want %s", life, want)
+		}
+		return rec
+	}
+	for _, want := range []time.Duration{day, 3 * day, 7 * day, 7 * day} {
+		again(want)
+		h.wait(want)
+		h.minute()
+	}
+	rec := again(7 * day)
+	if _, err := h.e.Rollback(context.Background(), rec.ID, "cli:alice", core.EndedMistake); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(7*day + time.Hour)
+	h.minute()
+	again(day)
 }

@@ -39,9 +39,31 @@ func TestContainersThatControlTheHost(t *testing.T) {
 			container("portainer", map[string]any{"image": "portainer/portainer-ce:2.33.6", "sensitive_host_mounts": sock, "docker_sock_mounted": true}),
 			container("watchtower", map[string]any{"image": "docker.io/containrrr/watchtower", "sensitive_host_mounts": sock}),
 			container("coolify-proxy", map[string]any{"image": "traefik:v3.6", "sensitive_host_mounts": sock, "paas_platform": "coolify"}),
-			container("dind", map[string]any{"image": "docker:28-dind", "privileged": true}),
 			container("socket-proxy", map[string]any{"image": "tecnativa/docker-socket-proxy:v0.4.1", "sensitive_host_mounts": sock}),
+			container("coolify", map[string]any{"image": "ghcr.io/coollabsio/coolify:4.0.0", "sensitive_host_mounts": sock}),
 		}, score: 100},
+		"programs that run containers, with more than the socket": {facts: []core.Fact{
+			container("coolify-proxy", map[string]any{"image": "traefik:v3.6", "sensitive_host_mounts": sock, "privileged": true}),
+			container("dind", map[string]any{"image": "docker:28-dind", "privileged": true}),
+			container("portainer", map[string]any{"image": "portainer/portainer-ce", "sensitive_host_mounts": append([]string{"/"}, sock...)}),
+			container("watchtower", map[string]any{"image": "containrrr/watchtower", "sensitive_host_mounts": sock, "dangerous_caps": []string{"SYS_ADMIN"}}),
+		}, want: []string{
+			"HIGH web:container:coolify-proxy 1 privileged container · coolify-proxy",
+			"HIGH web:container:dind 1 privileged container · dind",
+			"HIGH web:container:portainer Container can take over the host through / · portainer",
+			"HIGH web:container:watchtower Container can take over the host through SYS_ADMIN · watchtower",
+		}},
+		"names that anybody can take": {facts: []core.Fact{
+			container("coolify-proxy", map[string]any{"sensitive_host_mounts": sock}),
+			container("portainer", map[string]any{"image": "evil.example.com/portainer/portainer-ce:2.33.6", "sensitive_host_mounts": sock}),
+			container("proxy", map[string]any{"image": "evil.example.com/traefik", "sensitive_host_mounts": sock}),
+			container("sentinel", map[string]any{"image": "ghcr.io/example/coollabsio/sentinel", "sensitive_host_mounts": sock}),
+		}, want: []string{
+			"HIGH web:container:coolify-proxy Container docker.sock mount · coolify-proxy",
+			"HIGH web:container:portainer Container docker.sock mount · portainer",
+			"HIGH web:container:proxy Container docker.sock mount · proxy",
+			"HIGH web:container:sentinel Container docker.sock mount · sentinel",
+		}},
 		"programs that only read from Docker": {facts: []core.Fact{
 			container("proxy", map[string]any{"image": "traefik:v3.6", "sensitive_host_mounts": sock, "read_only_mounts": sock, "compose_path": "/opt/web/compose.yml"}),
 			container("logs", map[string]any{"image": "amir20/dozzle:latest", "sensitive_host_mounts": sock, "compose_path": "/opt/web/compose.yml"}),
@@ -61,6 +83,12 @@ func TestContainersThatControlTheHost(t *testing.T) {
 		}, want: []string{"HIGH web:compose:/opt/backup/compose.yml Container can take over the host through /etc, SYS_ADMIN · compose.yml"}},
 		"no Compose file": {facts: []core.Fact{other, container("builder", map[string]any{"privileged": true})},
 			want: []string{"HIGH web:container:builder 1 privileged container · builder"}},
+		"account of an administrator": {facts: []core.Fact{
+			core.NewFact("ssh", "web", "host.user", "ops", map[string]any{"username": "ops", "uid": 1000, "home": "/home/ops", "sudo_all": true}),
+			container("notes", map[string]any{"running_as_root": false, "uids": []int{1000}, "writable_mounts": []string{"/home/ops/notes"}}),
+			container("sync", map[string]any{"running_as_root": false, "uids": []int{1000}, "writable_mounts": []string{"/home/ops"}}),
+			container("web", map[string]any{"running_as_root": false, "uids": []int{33}, "writable_mounts": []string{"/home/ops"}}),
+		}, want: []string{"HIGH web:container:sync Container can take over the host through /home/ops · sync"}, score: 67},
 	} {
 		t.Run(name, func(t *testing.T) {
 			findings := evaluateAll(t, tc.facts, now)
@@ -76,5 +104,43 @@ func TestContainersThatControlTheHost(t *testing.T) {
 				t.Errorf("ZT-06 = %d, want %d", law.ResolvedScore(), tc.score)
 			}
 		})
+	}
+}
+
+// Who accepted that containers run as root, which an earlier version reported under the same rule, has not accepted
+// that one can take over the host.
+func TestContainerFindingsHaveTheirOwnNumbers(t *testing.T) {
+	number := func(data map[string]any) string {
+		d := map[string]any{"name": "app", "image": "example.com/app:1", "user": "", "running_as_root": true, "compose_path": "/opt/app/compose.yml"}
+		for k, v := range data {
+			d[k] = v
+		}
+		findings := evaluateAll(t, []core.Fact{core.NewFact("ssh", "web", "container.runtime", "app", d)}, time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC))
+		if len(findings) != 1 {
+			t.Fatalf("%v: %d findings", data, len(findings))
+		}
+		return findings[0].Fingerprint
+	}
+	earlier := func(containers string) string {
+		return core.ComputeFingerprint(zerotrust.RuleZT06ContainerPrivilege, "web:compose:/opt/app/compose.yml", containers)
+	}
+	mounts := func(all ...string) map[string]any { return map[string]any{"writable_mounts": all} }
+
+	seen := map[string]string{earlier(""): "containers running as root"}
+	for name, got := range map[string]string{
+		"a directory": number(mounts("/etc")), "two directories": number(mounts("/etc", "/root")),
+		"a capability": number(map[string]any{"dangerous_caps": []string{"SYS_ADMIN"}}),
+		"privileged":   number(map[string]any{"privileged": true}), "privileged with a directory": number(map[string]any{"privileged": true, "writable_mounts": []string{"/etc"}}),
+	} {
+		if seen[got] != "" {
+			t.Errorf("%s: the number of %s", name, seen[got])
+		}
+		seen[got] = name
+	}
+	if number(map[string]any{"privileged": true}) != earlier("app") {
+		t.Error("a privileged container has another number than before")
+	}
+	if number(mounts("/etc", "/root")) != number(mounts("/root", "/etc")) {
+		t.Error("the order of the directories changes the number")
 	}
 }

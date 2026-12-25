@@ -879,10 +879,20 @@ func ParsePackagesSection(content, fallbackEcosystem string) []PackageEntry {
 	// The C library is always the one of the distribution.
 	if i := slices.IndexFunc(out, func(p PackageEntry) bool { return p.Name == "glibc" }); i >= 0 {
 		for j := range out {
-			out[j].ThirdParty = out[j].vendor != "" && out[j].vendor != out[i].vendor
+			out[j].ThirdParty = out[j].vendor != "" && builder(out[j].vendor) != builder(out[i].vendor)
 		}
 	}
 	return out
+}
+
+// builder returns who built an rpm. The packages of Rocky Linux name "Rocky", the later ones "Rocky Enterprise Software
+// Foundation", and AlmaLinux 8 has some of CloudLinux, the company that started it.
+func builder(vendor string) string {
+	name, _, _ := strings.Cut(vendor, " ")
+	if name == "CloudLinux" {
+		return "AlmaLinux"
+	}
+	return name
 }
 
 // splitSourceRPM returns the name and the version of the package that a source rpm holds, such as openssh and
@@ -923,11 +933,13 @@ type SocketEntry struct {
 	ConfigPath string
 	Program    string // script, archive or class that a runtime such as Java runs
 	Container  string // container the port belongs to
-	Published  bool   // the container engine forwards the port to the container
+	Published  bool   // the kernel forwards the port to the container
 	Clients    []ClientConn
+	// ClientsRead is true when the audit saw who is connected, nobody included.
+	ClientsRead bool
 	// ServiceGuess is true when only the number of the port speaks for Service.
 	ServiceGuess bool
-	// ContainerPort is the port inside the container when the port is published.
+	// ContainerPort is the port inside the container that the port leads to.
 	ContainerPort int
 
 	// BehindNAT is true when the internet reaches BindAddress, a private one, under a public one.
@@ -954,8 +966,7 @@ func parseListeningSockets(content string) (out []SocketEntry, collected bool) {
 	seen := make(map[string]bool)
 	table, unread := false, false
 
-	for _, rawLine := range strings.Split(content, "\n") {
-		line := strings.TrimSpace(rawLine)
+	for _, line := range socketRows(content) {
 		if line == "" {
 			continue
 		}
@@ -992,6 +1003,28 @@ func parseListeningSockets(content string) (out []SocketEntry, collected bool) {
 		out = append(out, entry)
 	}
 	return out, len(out) > 0 || table && !unread
+}
+
+var ssRow = regexp.MustCompile(`^(tcp|udp)\s+(LISTEN|UNCONN)\s+\d+\s+\d+\s+\S+:\d+\s`)
+
+// socketRows returns the lines of ss or netstat. ss prints the names of programs as they are, and those can hold line
+// breaks and tabs.
+func socketRows(content string) []string {
+	var rows []string
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if n := len(rows) - 1; n >= 0 && strings.Contains(rows[n], "users:((") && !strings.HasSuffix(rows[n], "))") && !ssRow.MatchString(line) {
+			rows[n] += "_" + line
+			continue
+		}
+		rows = append(rows, line)
+	}
+	for i, row := range rows {
+		if socket, users, ok := strings.Cut(row, "users:(("); ok {
+			rows[i] = socket + "users:((" + strings.ReplaceAll(users, "\t", "_")
+		}
+	}
+	return rows
 }
 
 // The socket line parsers return an entry without a port for a socket that is not listening.

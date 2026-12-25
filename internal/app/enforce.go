@@ -47,8 +47,12 @@ type enforcementOptions struct {
 	// Notifiers receive pending and executed notices; nil builds them from notifiers.channels.
 	Notifiers []core.Notifier
 	NoNotify  bool
+	// Notify receives the notices in place of the notifiers.
+	Notify func(context.Context, core.EnforcementNotice)
 	// ReadOnly skips channels that need secrets at construction (Cloudflare edge, AI apps).
 	ReadOnly bool
+	// Removing leaves out what cannot be opened. The runtime then takes away what it still can.
+	Removing bool
 	Host     containment.HostChannel
 	Edge     containment.EdgeMitigationDriver
 	AIApps   containment.AIAppDriver
@@ -63,6 +67,7 @@ type enforcementRuntime struct {
 	defaultTTL time.Duration
 	edge       bool
 	aiApps     bool
+	missing    []error // what was left out with Removing
 }
 
 // enforcementGuard returns the limits of every action and the networks that keep access to a port KYUU closes or limits.
@@ -77,7 +82,7 @@ func enforcementGuard(cfg *core.Config, maxTTL time.Duration) (containment.Polic
 	var allow []string
 	for _, p := range trusted {
 		// A request has room for so many. allow_cidrs has to fit, ignore_cidrs takes what is left.
-		if len(allow) < max(containment.MaxEnforceAllows, len(cfg.Enforcement.AllowCIDRs)) {
+		if len(allow) < max(containment.MaxAllowCIDRs, len(cfg.Enforcement.AllowCIDRs)) {
 			allow = append(allow, p.String())
 		}
 	}
@@ -113,13 +118,15 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 
 	ledger := opts.Ledger
 	if ledger == nil {
-		if ledger, err = security.OpenLedger(cfg.Storage.LedgerPath); err != nil {
-			return nil, err
-		}
+		ledger = security.OpenLedgerForRemoval(cfg.Storage.LedgerPath) // a broken one takes no new action
 	}
 	st, err := store.Open(cfg.Storage.DBPath)
 	if err != nil {
 		return nil, err
+	}
+	forEdge := cfg
+	if !opts.ReadOnly {
+		forEdge = rememberWAF(context.Background(), st, cfg)
 	}
 	rt := &enforcementRuntime{
 		cfg:        cfg,
@@ -132,6 +139,13 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 		_ = st.Close()
 		return nil, err
 	}
+	leaveOut := func(what string, err error) error {
+		if err != nil && opts.Removing {
+			rt.missing = append(rt.missing, fmt.Errorf("%s: %w", what, err))
+			return nil
+		}
+		return err
+	}
 
 	host := opts.Host
 	if host == nil {
@@ -139,21 +153,25 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 	}
 	edge := opts.Edge
 	if edge == nil && !opts.ReadOnly {
-		if edge, err = newEnforcementEdge(g, cfg, opts.Vault, ledger, guard); err != nil {
+		if e, err := newEnforcementEdge(g, forEdge, opts.Vault, ledger, guard); err == nil {
+			edge = e
+		} else if err := leaveOut("Cloudflare", err); err != nil {
 			return fail(err)
 		}
 	}
 	aiApps := opts.AIApps
 	if aiApps == nil && len(cfg.Enforcement.AIApps) > 0 && EnforcementAIAppDriverFactory != nil && !opts.ReadOnly {
 		backupDir := filepath.Join(filepath.Dir(cfg.Storage.DBPath), enforcementDraftDirName, aiAppsBackupDirName)
-		if aiApps, err = EnforcementAIAppDriverFactory(cfg.Enforcement.AIApps, opts.Vault, g.HTTPClient, backupDir); err != nil {
+		if a, err := EnforcementAIAppDriverFactory(cfg.Enforcement.AIApps, opts.Vault, g.HTTPClient, backupDir); err == nil {
+			aiApps = a
+		} else if err := leaveOut("AI apps", err); err != nil {
 			return fail(err)
 		}
 	}
 	rt.aiApps = aiApps != nil || (len(cfg.Enforcement.AIApps) > 0 && EnforcementAIAppDriverFactory != nil)
 
-	var notify func(context.Context, core.EnforcementNotice)
-	if !opts.NoNotify {
+	notify := opts.Notify
+	if notify == nil && !opts.NoNotify {
 		disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: opts.Notifiers}
 		if opts.Notifiers == nil {
 			if built, derr := notifiers.NewDispatcher(cfg.Notifiers, envFallbackSecretGetter{vault: opts.Vault}, g.HTTPClient); derr == nil {
@@ -518,10 +536,10 @@ type HotDeployOptions struct {
 	MaxTTL                 time.Duration
 	ApprovalTTL            time.Duration
 	Actor                  string
-	NoNotify               bool
-	// WAFApprovers and RecheckWAF are set only where a person approves a queued WAF rule.
-	WAFApprovers []string
-	RecheckWAF   containment.RecheckWAFFunc
+	Notify                 func(context.Context, core.EnforcementNotice)
+	WAFApprovers           []string
+	// RecheckWAF is set only where a person approves a queued WAF rule.
+	RecheckWAF containment.RecheckWAFFunc
 }
 
 // HotDeployRuntime bundles a configured containment.HotDeployController and its underlying drivers.
@@ -575,9 +593,7 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 
 	ledger := opts.Ledger
 	if ledger == nil {
-		if ledger, err = security.OpenLedger(cfg.Storage.LedgerPath); err != nil {
-			return nil, err
-		}
+		ledger = security.OpenLedgerForRemoval(cfg.Storage.LedgerPath) // a broken one takes no new rule
 	}
 
 	st := opts.Store
@@ -598,6 +614,7 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 	}
 
 	// Without cloudflare.waf.enabled or local_waf.enabled, the rules that are there still end.
+	cfg = rememberWAF(context.Background(), st, cfg)
 	gcfg := *cfg
 	gcfg.Cloudflare.WAF.AllowedApprovers = append(append([]string(nil), cfg.Cloudflare.WAF.AllowedApprovers...),
 		EnforcementApproverID, cloudflare.AutoDefenseApproverID)
@@ -682,8 +699,9 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 		Sites:       siteCheck{st, cfg.Targets, g.HTTPClient}.request,
 		OffTargets:  targetIDs,
 		DraftDir:    filepath.Join(filepath.Dir(cfg.Storage.DBPath), enforcementDraftDirName),
-		Actor:       firstNonEmpty(opts.Actor, cloudflare.AutoDefenseApproverID),
+		Actor:       cloudflare.AutoDefenseApproverID, // KYUU itself. Whoever types a command is the actor of the request.
 		Clock:       g.nowUTC,
+		Notify:      opts.Notify,
 	})
 	if err != nil {
 		return fail(err)
@@ -745,7 +763,7 @@ func buildDefaultHostChannel(cfg *core.Config, vault *security.Vault, clock func
 	sshCh := target.NewEnforceSSHChannel(cfg.Targets, vault)
 	sshCh.Clock = clock
 	// The name that `kyuu defend /` gives this machine, and those in kyuu.yaml. Another file system is not this machine.
-	localIDs := []string{target.Spec{Kind: target.KindLocal, LocalPath: "/"}.Slug()}
+	localIDs := []string{thisMachine()}
 	for _, t := range cfg.Targets {
 		if t.Type == core.TargetTypeLocal && isHere(t.LocalRoot) {
 			localIDs = append(localIDs, t.ID)

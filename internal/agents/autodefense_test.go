@@ -826,7 +826,7 @@ func TestOrchestratorConsolidatedZeroTrustSumsMultiAgentDeductionsAndPreservesFi
 }
 
 func TestAutoDefenseHeaderExistsAndAntiARTEXDeterministicPlaybook(t *testing.T) {
-	t.Run("proxy_bypass_header_probe emits HeaderExists block rule plus source mitigation and firewall block", func(t *testing.T) {
+	t.Run("proxy_bypass_header_probe emits HeaderExists block rule for the source plus source mitigation and firewall block", func(t *testing.T) {
 		stub := &stubDefenseProviders{}
 		orch := NewOrchestrator(OrchestratorConfig{
 			LLM: core.LLMConfig{NoLLM: true},
@@ -879,10 +879,11 @@ func TestAutoDefenseHeaderExistsAndAntiARTEXDeterministicPlaybook(t *testing.T) 
 		}
 		var sawHeaderExistsRule, sawSourceBlockRule bool
 		for _, spec := range stub.wafUpserts {
-			if len(spec.Predicate.HeaderExists) == 2 && spec.Action == "block" {
+			fromSource := len(spec.Predicate.SourceCIDRs) == 1 && spec.Predicate.SourceCIDRs[0] == "198.51.100.77/32" && spec.Action == "block"
+			if len(spec.Predicate.HeaderExists) == 2 && fromSource {
 				sawHeaderExistsRule = true
 			}
-			if len(spec.Predicate.SourceCIDRs) == 1 && spec.Predicate.SourceCIDRs[0] == "198.51.100.77/32" && spec.Action == "block" {
+			if len(spec.Predicate.HeaderExists) == 0 && fromSource {
 				sawSourceBlockRule = true
 			}
 		}
@@ -975,6 +976,16 @@ func TestAutoDefenseHeaderExistsAndAntiARTEXDeterministicPlaybook(t *testing.T) 
 			"header_exists": []any{"X-Bad;Header\nInject"},
 		}, true); err == nil {
 			t.Fatalf("expected malformed header_exists entry to fail validation")
+		}
+
+		// What every browser sends does not tell an attacker from the visitors.
+		for name, ok := range map[string]bool{"Mozilla": false, "Chrome/131.0": false, "windows nt 6.1": false, "sqlmap": true, "python-requests": true} {
+			for _, sources := range [][]any{nil, {"198.51.100.77"}} {
+				_, err := parseWAFRuleSpecArgs(bb, map[string]any{"action": "block", "user_agent_contains": []any{name}, "source_cidrs": sources}, true)
+				if (err == nil) != (ok || sources != nil) {
+					t.Errorf("a rule about %q from %v: %v", name, sources, err)
+				}
+			}
 		}
 	})
 

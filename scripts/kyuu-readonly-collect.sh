@@ -73,6 +73,15 @@ sha256_stdin() {
     fi
 }
 
+# unread WHAT WHY: names a part of the host that was not read. echo would take a backslash in a name for the beginning of
+# another character, such as the end of the line.
+unread() { printf 'unread|%s|%s\n' "$1" "$2"; }
+
+# word NAME: a name in one word. Every user of the host names his own programs and directories.
+word() {
+    printf '%s' "$1" | tr '\001-\040\177' '_'
+}
+
 # without_values FILE: passwd or group without the digest of a password, which old systems keep in the second field, and
 # without what somebody wrote about an account.
 without_values() {
@@ -121,9 +130,16 @@ sudoers_rules() {
 }
 
 # login_keys FILE: the keys of an authorized_keys file, with the program that a key is limited to and without its
-# arguments and variables. Nothing else in the file is printed: some people keep a password there.
+# arguments and variables. Nothing else in the file is printed: some people keep a password there. Behind a key, only
+# what looks like a name is: that of an account and a computer, one word, or words of letters.
 login_keys() {
-    awk '
+    awk "$AWK_RANDOM"'
+        function owner(text) {
+            if (text ~ /^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+([ \t]|$)/) { sub(/[ \t].*/, "", text); return text }
+            if (text ~ /^[A-Za-z0-9._+-]+$/) return length(text) > 64 || random(text) ? "" : text
+            if (text !~ /[!-~]/) return text
+            return text ~ /[^A-Za-z \047-]/ || tolower(text) ~ /(^|[ -])(pw|pwd|pass|passw[a-z]*|passphrase|pin|secret|token|login)([ -]|$)/ ? "" : text
+        }
         BEGIN { KEY = "^(ssh-(rsa|dss|ed25519)|ecdsa-sha2-nistp[0-9]+|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\\.com)[ \t]+AAAA[A-Za-z0-9+/]+=*([ \t]|$)" }
         {
             line = $0; sub(/^[ \t]+/, "", line); out = ""
@@ -137,7 +153,10 @@ login_keys() {
                     (option !~ /=/ && name !~ /^((no-)?(agent-forwarding|port-forwarding|pty|touch-required|user-rc|x11-forwarding)|cert-authority|restrict|verify-required)$/)) option = "unknown" end
                 out = out option
             }
-            if (line ~ KEY) print out line
+            if (line !~ KEY) next
+            match(line, /^[^ \t]+[ \t]+[^ \t]+[ \t]*/)
+            text = substr(line, RLENGTH + 1); sub(/[ \t\r]+$/, "", text)
+            print out substr(line, 1, RLENGTH) owner(text)
         }' "$1"
 }
 
@@ -146,6 +165,8 @@ emit_sudoers_files() {
     if [ -r "${base_etc}/sudoers" ]; then
         echo "[/etc/sudoers]"
         sudoers_rules "${base_etc}/sudoers"
+    elif [ -e "${base_etc}/sudoers" ]; then
+        echo "unread|/etc/sudoers|permission denied"
     fi
     if [ -d "${base_etc}/sudoers.d" ]; then
         for f in "${base_etc}/sudoers.d"/*; do
@@ -189,6 +210,7 @@ emit_authorized_keys() {
                 print $1, path
             }
         }' "$1" | while read -r ak_user ak_path; do
+        answers "$2" "$ak_path" || continue
         ak_file="$2$ak_path"
         [ -f "$ak_file" ] && [ -r "$ak_file" ] || continue
         echo "[user=${ak_user} path=${ak_path} attr=$(locked "$ak_file") dir_attr=$(locked "$(dirname "$ak_file")")]"
@@ -204,17 +226,26 @@ emit_authorized_keys() {
 CRED_MAX=4194304
 CRED_NF=0
 CRED_ROOT_REAL=""
-# A word of 20 letters and digits or more is a key, not a name.
+# A word of 20 letters and digits or more is a key, not a name. An address without its keys leads to the same directory.
 AWK_RANDOM='
 function random(s,   i, m, part) {
     m = split(s, part, /[^A-Za-z0-9]+/)
     for (i = 1; i <= m; i++) if (length(part[i]) >= 20 && part[i] ~ /[0-9][A-Za-z]|[A-Za-z][0-9]/) return 1
     return 0
 }
+function address(s,   part, out) {
+    if (!random(s)) return s
+    while (match(s, /[A-Za-z0-9]+/)) {
+        part = substr(s, RSTART, RLENGTH)
+        out = out substr(s, 1, RSTART - 1) (random(part) ? "_" : part)
+        s = substr(s, RSTART + RLENGTH)
+    }
+    return out s
+}
 '
 CRED_AWK_LIB="$AWK_RANDOM"'
 BEGIN {
-    NEX = split("id ids type uri url urls file path name names expiry expiresat expiresin expireson expires expiration scope scopes hint endpoint enabled count length region user username email version fingerprint kind mode prefix helper format command env var", EXS, " ")
+    NEX = split("id ids type uri url urls file path name names expiry expiresat expiresin expireson expires expiration scope scopes hint endpoint enabled count length region user username email version fingerprint kind mode prefix helper format command env var age ttl lifetime seconds minutes hours days limit timeout interval duration secure httponly samesite domain issuer audience algorithm header provider tokenizer users", EXS, " ")
     NIN = split("token secret passw apikey privatekey accesskey masterkey keydata credential passphrase authorization bearer cookie sessionkey", INS, " ")
     n = 0; stop = 0
 }
@@ -236,33 +267,61 @@ function jc(p, c) {
     if (p == "") return c
     return p "." c
 }
+function norm(k) { k = tolower(k); gsub(/[^a-z0-9]/, "", k); return k }
 function sens(k,   x, i) {
-    x = tolower(k); gsub(/[^a-z0-9]/, "", x)
+    x = norm(k)
     if (x == "") return 0
     for (i = 1; i <= NEX; i++) if (endsw(x, EXS[i])) return 0
     for (i = 1; i <= NIN; i++) if (index(x, INS[i]) > 0) return 1
     return (length(x) > 3 && endsw(x, "key") && !endsw(x, "publickey"))
 }
 function passname(k,   x) {
-    x = tolower(k); gsub(/[^a-z0-9]/, "", x)
+    x = norm(k)
     return endsw(x, "password") || endsw(x, "passwd") || endsw(x, "pass") || endsw(x, "pwd")
 }
-function cls(v,   lv, c1) {
+# The default of a variable is a value that stands in the file. own has the variables that have another one.
+function unwrap(v,   k, d) {
+    while (v ~ /^[$][{][A-Za-z_][A-Za-z0-9_]*:?-([^{}]+|[$][{][^{}]*[}])[}]$/) {
+        k = substr(v, 3); sub(/:?-.*/, "", k)
+        d = substr(v, index(v, "-") + 1); d = substr(d, 1, length(d) - 1)
+        if ((k in own) && own[k] != d) return "${" k "}"
+        v = d
+    }
+    return v
+}
+function nothing(v) {
+    return v == "" || tolower(v) ~ /^(null|none|nil|true|false|~|undefined)$/ || substr(v, 1, 1) == "<" || substr(v, 1, 9) == "[REDACTED" || v ~ /^([*]|\342\200\242)+$/
+}
+# What says where the value is. Passwords begin with "/" and "$", too.
+function refers(v,   two) {
+    two = substr(v, 1, 2)
+    if (two == "${" || two == "$(" || two == "{{" || two == "./" || two == "~/" || substr(v, 1, 11) == "os.environ/") return 1
+    if (two ~ /^[$][A-Za-z_]$/) return APP == "compose_file" || v ~ /^[$][A-Za-z_]+$/ || v ~ /^[$][A-Z_][A-Z0-9_]*([^A-Za-z0-9_]|$)/
+    if (substr(v, 1, 1) != "/" || random(v)) return 0
+    return v ~ /^\/[a-z_-]*([.][a-z0-9.]+)?\/?$/ || v ~ /^\/[^\/]+\/./ && v ~ /^[A-Za-z0-9._@:,(){} $~\/-]+$/
+}
+function cls(v,   lv, d) {
     lv = tolower(substr(v, 1, 7))
     if (lv == "bearer ") { v = substr(v, 8); sub(/^[ \t]+/, "", v) }
     else { lv = substr(lv, 1, 6); if (lv == "basic " || lv == "token ") { v = substr(v, 7); sub(/^[ \t]+/, "", v) } }
-    CV = v
-    lv = tolower(v)
-    if (v == "" || lv == "null" || lv == "none" || lv == "nil" || lv == "true" || lv == "false" || lv == "~" || lv == "undefined") return ""
-    c1 = substr(v, 1, 1)
-    if (c1 == "<" || substr(v, 1, 9) == "[REDACTED") return ""
-    if (substr(v, 1, 2) == "${" || substr(v, 1, 2) == "{{" || substr(v, 1, 11) == "os.environ/" || c1 == "/" || substr(v, 1, 2) == "./" || substr(v, 1, 2) == "~/") return "ref"
-    if (c1 == "$" && substr(v, 2, 1) ~ /^[A-Za-z_]$/) return "ref"
-    if (length(v) < 6 && !short) return ""
+    CV = d = unwrap(v)
+    if (refers(d)) return "ref"
+    if (nothing(d) || !short && length(d) < 6) return d == v ? "" : "ref"
     return "inline"
 }
-function vk(v) {
-    if (v ~ "^[A-Za-z][A-Za-z0-9+.-]*://[^/@:]*:[^/@]+@") return "uri_pw"
+# The password in an address, or in the words that open the connection to a database.
+function within(v,   s) {
+    if (match(v, "^[A-Za-z][A-Za-z0-9+.-]*://([$][{][^}]*[}]|[$][^/@:{]|[^/@:$])*:")) {
+        s = substr(v, RLENGTH + 1)
+        if (match(s, "^([$][{][^}]*[}]|[$][^/@{]|[^/@$])+@")) return substr(s, 1, RLENGTH - 1)
+    }
+    if (!match(tolower(v), /(^|[?&; \t])(password|passwd|pwd)=[^?&; \t]+/)) return ""
+    s = substr(v, RSTART, RLENGTH)
+    return substr(s, index(s, "=") + 1)
+}
+function vk(v,   s) {
+    s = unwrap(within(v))
+    if (!nothing(s) && !refers(s)) return "uri_pw"
     if (substr(v, 1, 10) == "-----BEGIN") return "pem"
     if (substr(v, 1, 3) == "sk-") return "sk"
     if (v ~ /^gh[pousr]_/ || substr(v, 1, 11) == "github_pat_") return "github"
@@ -277,7 +336,9 @@ function cand(p, k, raw, ln,   st, v, t) {
     if (index(raw, "\n") > 0) return
     short = APP && passname(k)
     st = cls(raw); v = CV
-    if (st == "" || APP && tolower(v) ~ /^(your[-_ ].*|.*[-_ ]here|x+|=+)$/) return
+    if (st == "" || st == "inline" && v ~ /^[0-9]+$/ && index(norm(k), "tokens")) return
+    if (APP && tolower(v) ~ /^(your[-_ ].*|.*[-_ ]here|x+|=+)$/) { if (v == raw) return; st = "ref" }
+    if (short && (tolower(v) ~ /^(yes|no|on|off)$/ || v ~ /^[01]$/ && norm(k) ~ /allow|random|require|enable|disable/)) return
     if (!short && !sens(k)) {
         if (st != "inline") return
         t = vk(v)
@@ -343,11 +404,49 @@ function emitval(   leaf, p, k) {
 }
 END { if (pend && !stop) emitval() }
 '
-# APP is set for .env and Compose files, which have more: "export KEY=value", quoted list items, the password of Redis
-# on its command line, and passwords so short that a digest would give them away. They come without one.
+# APP is the class of an .env or Compose file, which has more: "export KEY=value", quoted list items, passwords on command
+# lines, and passwords so short that a digest would give them away. They come without one. CRED_ENV is the .env file
+# whose variables count in a Compose file.
 CRED_AWK_KV='
-BEGIN { sp = 0; sect = "" }
+BEGIN {
+    sp = 0; sect = ""; CENV = ENVIRON["CRED_ENV"]
+    if (CENV != "") while ((getline line < CENV) > 0 && (size += length(line)) < 1048576) {
+        sub(/\r$/, "", line); sub(/^[ \t]*(export[ \t]+)?/, "", line)
+        if (!match(line, /^[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*/)) continue
+        k = substr(line, 1, RLENGTH); sub(/[ \t]*=.*/, "", k); v = substr(line, RLENGTH + 1)
+        q = substr(v, 1, 1)
+        if ((q == "\"" || q == SQ) && (j = index(substr(v, 2), q))) v = substr(v, 2, j - 1)
+        else { sub(/^#.*|[ \t]+#.*/, "", v); sub(/[ \t]+$/, "", v) }
+        if (v == "") delete own[k]; else own[k] = v
+    }
+}
 function kp(k,   i, p) { p = sect; for (i = 1; i <= sp; i++) p = jc(p, skey[i]); return substr(jc(p, k), 1, MAXK) }
+# Reports the passwords that a command line gives to the client of a database, or to Redis. The words can be on lines of
+# their own. Returns whether there was one.
+function command(s,   w, b, k, v, found) {
+    while (match(s, /[^]["\047 ,\t]+/)) {
+        w = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+        b = w; sub(/^.*\//, "", b)
+        k = (w ~ /^--/ ? "" : opt); v = w; opt = ""
+        if (k != "") ;
+        else if (w == "--requirepass") opt = "requirepass"
+        else if (w ~ /^--requirepass=./) { k = "requirepass"; v = substr(w, 15) }
+        else if (w ~ /^(PGPASSWORD|MYSQL_PWD|REDISCLI_AUTH)=./) { k = substr(w, 1, index(w, "=") - 1); v = substr(w, index(w, "=") + 1) }
+        else if (b ~ /^(mysql|mariadb)(-?(admin|dump|check))?$/) prog = "mysql"
+        else if (b ~ /^mongo(sh|dump)?$/) prog = "mongo"
+        else if (b ~ /^(redis|valkey|keydb)-cli$/) prog = "redis"
+        else if (prog == "redis" && w ~ /^(-a|--pass)$/) opt = "--pass"
+        else if (prog == "mongo" && w ~ /^(-p|--password)$/) opt = "--password"
+        else if (prog != "" && w ~ /^--password=./) { k = "--password"; v = substr(w, 12) }
+        else if (prog == "mysql" && w ~ /^-p./) { k = "--password"; v = substr(w, 3) }
+        if (k == "") continue
+        found = 1
+        # A shell in the container puts in the value of "$$NAME".
+        if (v !~ /^[$][$][A-Za-z_{(]/) cand(kp(k), k, v, NR)
+        if (stop) exit
+    }
+    return found
+}
 {
     line = $0; sub(/\r$/, "", line)
     t = line; sub(/^[ \t]+/, "", t)
@@ -358,6 +457,7 @@ function kp(k,   i, p) { p = sect; for (i = 1; i <= sp; i++) p = jc(p, skey[i]);
     tt = t; sub(/[ \t]+$/, "", tt)
     if (c1 == "[" && length(tt) >= 2 && substr(tt, length(tt), 1) == "]") {
         # In YAML it is a list, which has quotes or commas or stands below its key.
+        if (APP) command(t)
         if (APP || ind > 0 || tt ~ /[",\047]/) next
         sect = substr(tt, 2, length(tt) - 2); sub(/^[ \t]+/, "", sect); sub(/[ \t]+$/, "", sect)
         sect = sanc(sect); sp = 0; next
@@ -371,12 +471,14 @@ function kp(k,   i, p) { p = sect; for (i = 1; i <= sp; i++) p = jc(p, skey[i]);
             if (APP) {
                 item = t; sub(/[ \t]+$/, "", item)
                 if (item ~ /^"[A-Za-z_][A-Za-z0-9_]*=[^"]*"$/ || item ~ ("^" SQ "[A-Za-z_][A-Za-z0-9_]*=[^" SQ "]*" SQ "$")) t = substr(item, 2, length(item) - 2)
-                gsub("^[\"" SQ "]+|[\"" SQ "]+$", "", item)
-                if (arg) { arg = 0; cand(kp("requirepass"), "requirepass", item, NR); if (stop) exit; next }
-                if (item == "--requirepass") { arg = 1; next }
             }
         }
     } else if (APP) sub(/^export[ \t]+/, "", t)
+    if (APP) {
+        if (t ~ /^["\047]?[A-Za-z0-9_.-]+["\047]?[ \t]*:([ \t]|$)/ || c1 != "-" && t ~ /^[A-Za-z_][A-Za-z0-9_.]*=/) prog = opt = ""
+        while (sp > 0 && sind[sp] >= ind) sp--
+        if (command(t)) next
+    }
     pe = index(t, "="); pc = 0; s = t; off = 0
     while ((j = index(s, ":")) > 0) {
         x = substr(s, j + 1, 1)
@@ -400,13 +502,6 @@ function kp(k,   i, p) { p = sect; for (i = 1; i <= sp; i++) p = jc(p, skey[i]);
         j = index(v, " #"); if (j > 0) v = substr(v, 1, j - 1)
         j = index(v, "\t#"); if (j > 0) v = substr(v, 1, j - 1)
         sub(/[ \t]+$/, "", v)
-    }
-    if (APP && (j = index(v, "--requirepass")) > 0) {
-        r = substr(v, j + 13)
-        if (match(r, "^[\"" SQ ",= \t]+")) {
-            r = substr(r, RLENGTH + 1)
-            if (match(r, "^[^]\"" SQ ", \t]+")) { k = "requirepass"; v = substr(r, 1, RLENGTH) }
-        }
     }
     cand(kp(k), k, v, NR)
     if (stop) exit
@@ -507,7 +602,11 @@ cred_entries() {
 cred_file() {
     # $1 real path, $2 display path, $3 class, $4 parse mode, $5 home user, $6 real base, $7 display base
     if [ "$CRED_NF" -ge 256 ]; then return 0; fi
-    case "$2" in *'|'*|*[![:print:]]*) return 0 ;; esac
+    case "$2" in
+        *'|'*|*[[:cntrl:]]*)
+            if [ "$4" = app ]; then unread "a .env or Compose file" "a path with unusual characters"; fi
+            return 0 ;;
+    esac
     if [ ! -f "$1" ] || [ -L "$1" ]; then return 0; fi
     if [ ! -r "$1" ] && [ "$4" != "app" ]; then return 0; fi
     if ! cred_inroot "$6" || ! cred_nolink "$6" "${1#"$6"/}"; then return 0; fi
@@ -524,13 +623,16 @@ cred_file() {
         kv) head -c "$CRED_MAX" "$1" 2>/dev/null | awk -v MAXE=64 -v MAXK=160 -v SQ="'" "$CRED_AWK_LIB$CRED_AWK_KV" 2>/dev/null | cred_entries "$2" ;;
         app)
             # What a repository has is in every copy of it, whatever the mode of the file says.
-            _cf_g=$(app_git "$1" "$6" "$2" "$_cf_s" 2>/dev/null)
+            app_git "$1" "$6" "$2" "$_cf_s" 2>/dev/null
+            _cf_g="$gt_said"
             if [ -n "$_cf_g" ]; then printf '%s\n' "$_cf_g"; fi
             case "$_cf_g" in git*differs) _cf_g="" ;; esac
             if [ ! -r "$1" ] || { [ "${_cf_g%%|*}" != "git" ] && ! app_shared "$_cf_m" "$_cf_d"; }; then
                 printf 'closed|%s\n' "$2"
             else
-                head -c "$CRED_MAX" "$1" 2>/dev/null | awk -v APP=1 -v MAXE=64 -v MAXK=160 -v SQ="'" "$CRED_AWK_LIB$CRED_AWK_KV" 2>/dev/null | cred_entries "$2"
+                _cf_e=""
+                if [ "$3" = compose_file ] && disk_file "$_ap_r" "${2%/*}/.env"; then _cf_e="$_ap_r$rp_path"; fi
+                head -c "$CRED_MAX" "$1" 2>/dev/null | CRED_ENV="$_cf_e" awk -v APP="$3" -v MAXE=64 -v MAXK=160 -v SQ="'" "$CRED_AWK_LIB$CRED_AWK_KV" 2>/dev/null | cred_entries "$2"
                 if grep -q 'env_file' "$1" && grep -Eq "[[:space:]\"'/]\.env[\"']?[[:space:]]*(#.*)?\$" "$1"; then printf 'env_file|%s\n' "$2"; fi
             fi ;;
         gitcred) head -c "$CRED_MAX" "$1" 2>/dev/null | awk -v MAXE=64 -v MAXK=160 "$CRED_AWK_LIB$CRED_AWK_GIT" 2>/dev/null | cred_entries "$2" ;;
@@ -606,12 +708,15 @@ cred_system() {
     cred_file "$1/etc/rancher/k3s/k3s.yaml" /etc/rancher/k3s/k3s.yaml kubeconfig kv - "$1/etc/rancher/k3s" /etc/rancher/k3s
     cred_file "$1/etc/kubernetes/admin.conf" /etc/kubernetes/admin.conf kubeconfig kv - "$1/etc/kubernetes" /etc/kubernetes
     cred_gateway "$1/etc/litellm" /etc/litellm - "$1/etc/litellm" /etc/litellm
-    cred_gateway "$1/app" /app - "$1/app" /app
-    for _sy_d in "$1"/opt/* "$1"/srv/* "$1"/data/coolify/applications/*; do
-        if [ ! -d "$_sy_d" ] || [ -L "$_sy_d" ]; then continue; fi
-        _sy_p="${_sy_d#"$1"}"
-        case "$_sy_p" in *'|'*|*[![:print:]]*) continue ;; esac
-        cred_gateway "$_sy_d" "$_sy_p" - "$_sy_d" "$_sy_p"
+    if answers "$1" /app; then cred_gateway "$1/app" /app - "$1/app" /app; fi
+    for _sy_b in /opt /srv /data/coolify/applications; do
+        if ! answers "$1" "$_sy_b"; then continue; fi
+        for _sy_d in "$1$_sy_b"/*; do
+            _sy_p="${_sy_d#"$1"}"
+            case "$_sy_p" in *'|'*|*[[:cntrl:]]*) continue ;; esac
+            if ! answers "$1" "$_sy_p" || [ -L "$_sy_d" ] || [ ! -d "$_sy_d" ]; then continue; fi
+            cred_gateway "$_sy_d" "$_sy_p" - "$_sy_d" "$_sy_p"
+        done
     done
     return 0
 }
@@ -634,15 +739,16 @@ emit_credential_files() {
                 /*) ;;
                 *) continue ;;
             esac
-            case "$_ec_h" in *'|'*|*[![:print:]]*) continue ;; esac
-            _ec_h="${_ec_h%/}"
-            case "$_ec_h" in ""|/) continue ;; esac
+            if ! answers "$1" "$_ec_h"; then continue; fi
+            # Without links: a command that changes a file asks first whether it is still in its place.
+            _ec_r=$(CDPATH= cd -P "$1$_ec_h" 2>/dev/null && pwd -P) || continue
+            case "$_ec_r" in "$CRED_ROOT_REAL"/?*) _ec_h="${_ec_r#"$CRED_ROOT_REAL"}" ;; *) continue ;; esac
+            case "$_ec_h" in *'|'*|*[[:cntrl:]]*) continue ;; esac
             case "$_ec_seen" in *"|$_ec_h|"*) continue ;; esac
             _ec_seen="$_ec_seen$_ec_h|"
-            if [ ! -d "$1$_ec_h" ] || ! cred_inroot "$1$_ec_h"; then continue; fi
             _ec_n=$((_ec_n + 1))
             if [ "$_ec_n" -gt 256 ]; then break; fi
-            case "$_ec_u" in *'|'*|*[![:print:]]*) _ec_u="-" ;; esac
+            case "$_ec_u" in *'|'*|*[[:cntrl:]]*) _ec_u="-" ;; esac
             cred_home "$1" "$_ec_h" "$_ec_u"
         done < "$2"
     fi
@@ -652,6 +758,121 @@ emit_credential_files() {
 # <<< kyuu credential_files v1
 
 # >>> application files, programs and websites
+NL='
+'
+TAB=$(printf '\t')
+
+# The accounts of a host decide how many files, links and settings there are to look at.
+lt_end=""
+time_for() {
+    # $1 seconds that a section has from now on.
+    lt_for="$1"; lt_end=""
+    if read -r lt_now _ </proc/uptime; then lt_end=$((${lt_now%%.*} + lt_for)); fi
+} 2>/dev/null
+
+late() {
+    # $1 what is not read once the time is up.
+    if [ -z "$lt_end" ] || ! read -r lt_now _ </proc/uptime || [ "${lt_now%%.*}" -lt "$lt_end" ]; then return 1; fi
+    unread "$1" "reading stopped after $lt_for seconds"
+}
+
+gone_drives() {
+    # $1 root directory of a program, $2 its mounts: prints the places of network drives that do not answer, each with a
+    # "|" behind it. A look at a place of autofs would mount what belongs there. Nothing ends a program that waits for
+    # the answer of some drives, so nobody waits for it, and it runs in a shell of its own, which has no pipe of this one.
+    { [ -r "$2" ] && awk -v root="$1" '
+        { kind[$2] = $3 }
+        END {
+            for (place in kind) {
+                net = kind[place] ~ /^(nfs4?|cifs|smb3|smbfs|ncpfs|9p|afs|ceph|glusterfs|lustre|beegfs|ocfs2|gfs2|virtiofs|vboxsf|fuse|fuse\..*)$/
+                if (net) n++
+                if (net || kind[place] == "autofs") print (net && n <= 100 ? "ask" : "gone"), root place
+            }
+        }' "$2"; } 2>/dev/null | {
+        gd_asked=""
+        while read -r gd_do gd_place; do
+            printf '%s %s\n' "$gd_do" "$gd_place"
+            if [ "$gd_do" = gone ]; then continue; fi
+            gd_asked=1
+            sh -c 'timeout 3 ls -a "$(printf %b "$1")" >/dev/null || case "$?" in 124|127|143) exit ;; esac; printf "here %s\n" "$1"' sh "$gd_place" 2>/dev/null &
+        done
+        echo all
+        if [ -n "$gd_asked" ]; then sh -c 'sleep 4; echo late' 2>/dev/null & fi
+    } | {
+        gd_open="|"; gd_all=""
+        while read -r gd_do gd_place; do
+            case "$gd_do" in
+                gone) printf '%b|' "$gd_place" ;;
+                ask) gd_open="$gd_open$gd_place|" ;;
+                here) gd_open="${gd_open%%"|$gd_place|"*}|${gd_open#*"|$gd_place|"}" ;;
+                all) gd_all=1 ;;
+                late) break ;;
+            esac
+            if [ -n "$gd_all" ] && [ "$gd_open" = "|" ]; then break; fi
+        done
+        printf '%b' "${gd_open#|}"
+    }
+}
+# Whoever looks at a drive whose server is gone waits for ever, so nothing below these places is touched.
+GONE_DRIVES="|$(gone_drives "$ROOT_PREFIX" "$ROOT_PREFIX/proc/mounts")"
+
+real_path() {
+    # $1 root directory of a program, $2 path as the program sees it: puts the path without links into rp_path, and
+    # the directories on the way and the file into rp_via, a line for each. rp_gone is the place in GONE_DRIVES that the
+    # path leads to. rp_odd is set for a name that the output cannot have: accounts choose names, also some that look
+    # like lines of this script.
+    rp_path=""; rp_via=""; rp_rest="$2"; rp_links=0; rp_gone=""; rp_odd=""
+    if [ "${#2}" -gt 4096 ]; then return 1; fi
+    while [ -n "$rp_rest" ]; do
+        rp_part="${rp_rest%%/*}"
+        case "$rp_rest" in */*) rp_rest="${rp_rest#*/}" ;; *) rp_rest="" ;; esac
+        case "$rp_part" in
+            ""|.) continue ;;
+            ..) rp_path="${rp_path%/*}"; continue ;;
+            *"|"*|*[[:cntrl:]]*) rp_odd="a path with unusual characters"; return 1 ;;
+        esac
+        case "$GONE_DRIVES" in *"|$1$rp_path/$rp_part|"*) rp_gone="$rp_path/$rp_part"; return 1 ;; esac
+        if [ -L "$1$rp_path/$rp_part" ]; then
+            rp_links=$((rp_links + 1))
+            if [ "$rp_links" -gt 40 ]; then return 1; fi
+            rp_to=$(readlink "$1$rp_path/$rp_part" 2>/dev/null) || return 1
+            case "$rp_to" in /*) rp_path="" ;; esac
+            rp_rest="$rp_to/$rp_rest"
+            continue
+        fi
+        rp_path="$rp_path/$rp_part"
+        rp_via="$rp_via$1$rp_path$NL"
+    done
+    [ -n "$rp_path" ] && [ -e "$1$rp_path" ]
+}
+
+answers() {
+    # $1 root directory, $2 path: whether something is there. Says when its drive does not answer.
+    if real_path "$1" "$2"; then return 0; fi
+    if [ -n "$rp_gone" ]; then unread "$rp_gone" "its drive is not there"; fi
+    return 1
+}
+
+RP_KNOWN="|"
+only_root() {
+    # After real_path: puts the owner of the file into rp_uid, and root into rp_by when only root can change the file
+    # and what leads to it. rp_up is the same for what leads to it.
+    rp_uid=""; rp_by=root
+    while [ -n "$rp_via" ]; do
+        rp_up="$rp_by"
+        rp_at="${rp_via%%"$NL"*}"; rp_via="${rp_via#*"$NL"}"
+        case "$RP_KNOWN" in *"|$rp_at|"*) rp_uid=0; continue ;; esac
+        rp_stat=$(cred_stat "$rp_at") || rp_stat="|"
+        rp_uid="${rp_stat#*|}"; rp_uid="${rp_uid%%|*}"
+        case "${rp_stat%%|*}|$rp_uid" in
+            *[2367]?"|"*|*[2367]"|"*) rp_by=- ;;
+            *"|0") RP_KNOWN="$RP_KNOWN$rp_at|" ;;
+            *) rp_by=- ;;
+        esac
+    done
+    [ "$rp_by" = root ]
+}
+
 app_shared() {
     # $1 mode and owner of a file, $2 the "dir" lines of its directories: whether every account may read the file.
     case "${1%%|*}" in *[4567]) ;; *) return 1 ;; esac
@@ -663,118 +884,193 @@ app_blob() {
     { printf 'blob %s\000' "$2"; cat "$1"; } | if command -v sha1sum >/dev/null 2>&1; then sha1sum; else shasum; fi | cut -c1-40
 }
 
+gt_repo=""; gt_has=""; gt_index=""
+app_index() {
+    # $1 directory .git as the audit sees it, $2 what to call it: puts where the index has the files of _ap_all into
+    # gt_has, "place|path" in each line. The index is read here because git runs programs that the settings of a
+    # repository name.
+    gt_has=""; gt_index="$1/index"
+    if ! disk_file "$_ap_r" "${1#"$_ap_r"}/config"; then
+        if [ -e "$1/config" ]; then unread "$2/config" "cannot be read"; fi
+        return 0
+    fi
+    if ! grep -q '^\[remote ' "$_ap_r$rp_path"; then return 0; fi
+    if grep -Eiq '^[[:space:]]*objectformat[[:space:]]*=[[:space:]]*sha256' "$_ap_r$rp_path"; then unread "$2/index" "SHA-256"; return 0; fi
+    if [ ! -L "$gt_index" ] && [ ! -e "$gt_index" ]; then return 0; fi
+    if ! disk_file "$_ap_r" "${gt_index#"$_ap_r"}"; then unread "$2/index" "cannot be read"; return 0; fi
+    gt_index="$_ap_r$rp_path"
+    if [ "$(od -An -tu1 -j7 -N1 "$gt_index" | tr -d ' ')" = 4 ]; then unread "$2/index" "format 4"; return 0; fi
+    _gt_z=$(cred_stat "$gt_index") || return 0
+    _gt_z="${_gt_z#*|*|*|}"
+    if [ "${_gt_z%%|*}" -gt "$((CRED_MAX * 8))" ]; then unread "$2/index" "more than 32 MB"; return 0; fi
+    # Each entry ends with 20 bytes for the content, two with flags and the length of the path, the path, and a zero
+    # byte. A file whose changes git has been told to overlook has two more bytes with flags.
+    gt_has=$({ printf '%s\n\n' "$_ap_all"; tr '\000' '\n' < "$gt_index"; } | APP_REPO="$gt_repo/" awk '
+        BEGIN { repo = ENVIRON["APP_REPO"]; list = 1 }
+        list {
+            if ($0 == "") { list = 0; next }
+            if (index($0, repo) != 1) next
+            path = substr($0, length(repo) + 1); n = length(path) % 256; key = path
+            if (n != 0 && n != 10) { key = sprintf("%c", n) path; size[length(key)] = 1 }
+            want[path] = 1; keys[key] = path; end[substr(key, length(key) - 3)] = 1
+            next
+        }
+        $0 == "link" { print "split" }
+        length($0) > 3 && substr($0, length($0) - 3) in end {
+            if ($0 in keys) print at - 22 + length($0) - length(keys[$0]) "|" keys[$0]
+            else if ($0 in want) print "overlooked|" $0
+            else for (n in size) if (length($0) > n + 0) {
+                key = substr($0, length($0) - n + 1)
+                if (key in keys) { print at + length($0) - length(keys[key]) - 22 "|" keys[key]; break }
+            }
+        }
+        { at += length($0) + 1 }')
+    # An index that names another file in its part "link" has most of its entries there.
+    case "$NL$gt_has$NL" in *"${NL}split$NL"*) unread "$2/index" "it is in two files" ;; esac
+}
+
 app_git() {
-    # $1 real path, $2 real base, $3 display path, $4 size: names the repository that tracks the file, if that has a
-    # copy elsewhere, and says when it has another version of the file. The index is read here because git runs programs
-    # that the settings of a repository name.
-    _gt_d="${1%/*}"
-    while [ ! -d "$_gt_d/.git" ]; do
+    # $1 real path, $2 real base, $3 display path, $4 size: puts into gt_said which repository tracks the file, if that
+    # has a copy elsewhere, and whether it has another version of the file.
+    gt_said=""; _gt_d="${1%/*}"
+    until real_path "$_ap_r" "${_gt_d#"$_ap_r"}/.git" && [ -e "$_ap_r$rp_path" ]; do
         if [ "$_gt_d" = "$2" ] || [ -z "$_gt_d" ]; then return 0; fi
         _gt_d="${_gt_d%/*}"
     done
-    if [ ! -r "$_gt_d/.git/index" ] || ! grep -q '^\[remote ' "$_gt_d/.git/config" 2>/dev/null; then return 0; fi
     _gt_n="${3%"${1#"$_gt_d"}"}"
-    if [ "$(od -An -tu1 -j7 -N1 "$_gt_d/.git/index" 2>/dev/null | tr -d ' ')" = "4" ]; then
-        printf 'unread|%s/.git/index|format 4\n' "$_gt_n"
-        return 0
-    fi
-    # Each entry ends with 20 bytes for the content, two with flags and the length of the path, the path, and a zero
-    # byte. A file whose changes git has been told to overlook has two more bytes with flags.
-    _gt_at=$(head -c "$((CRED_MAX * 8))" "$_gt_d/.git/index" 2>/dev/null | tr '\000' '\n' | APP_PATH="${1#"$_gt_d"/}" awk '
-        BEGIN {
-            path = want = ENVIRON["APP_PATH"]; n = length(path) % 256
-            if (n != 0 && n != 10) want = sprintf("%c", n) path
-            n = length(want)
-        }
-        $0 == path && want != path { print "overlooked"; exit }
-        length($0) >= n && substr($0, length($0) - n + 1) == want { print at + length($0) - length(path) - 22; exit }
-        { at += length($0) + 1 }')
+    if [ ! -d "$_ap_r$rp_path" ]; then unread "$_gt_n/.git" "its repository is elsewhere"; return 0; fi
+    if [ "$_gt_d" != "$gt_repo" ]; then gt_repo="$_gt_d"; app_index "$_ap_r$rp_path" "$_gt_n/.git"; fi
+    case "$NL$gt_has$NL" in *"|${1#"$_gt_d"/}$NL"*) ;; *) return 0 ;; esac
+    _gt_at=$(printf '%s\n' "$gt_has" | APP_PATH="${1#"$_gt_d"/}" awk '{ i = index($0, "|") } substr($0, i + 1) == ENVIRON["APP_PATH"] { print substr($0, 1, i - 1); exit }')
+    gt_said="git|$3|$_gt_n"
     case "$_gt_at" in
-        "") return 0 ;;
         *[!0-9]*) ;;
-        *)
-            if [ "$(od -An -v -tx1 -j"$_gt_at" -N20 "$_gt_d/.git/index" | tr -d ' \n')" = "$(app_blob "$1" "$4")" ]; then
-                printf 'git|%s|%s\n' "$3" "$_gt_n"
-                return 0
-            fi ;;
+        *) if [ "$(od -An -v -tx1 -j"$_gt_at" -N20 "$gt_index" | tr -d ' \n')" = "$(app_blob "$1" "$4")" ]; then return 0; fi ;;
     esac
-    printf 'git|%s|%s|differs\n' "$3" "$_gt_n"
+    gt_said="$gt_said|differs"
+}
+
+app_from() {
+    # $1 directory: prints from where to search below it, without the places in GONE_DRIVES.
+    case "$GONE_DRIVES" in
+        *"|$1|"*) unread "${1#"$_ap_r"}" "its drive is not there" ;;
+        *"|$1/"*) for af_d in "$1"/* "$1"/.[!.]*; do app_from "$af_d"; done ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
+app_places() {
+    # Prints the directories that people deploy applications to. The search stays on the disk where it begins, so other
+    # disks are named here.
+    for _ap_d in "$_ap_r"/*; do
+        case "${_ap_d#"$_ap_r"/}" in
+            bin|boot|dev|etc|lib|lib32|lib64|libx32|lost+found|proc|run|sbin|snap|sys|tmp|usr|var) ;;
+            *) app_from "$_ap_d" ;;
+        esac
+    done
+    for _ap_d in /.env /etc/dokploy /usr/local /usr/share/nginx /var/www; do app_from "$_ap_r$_ap_d"; done
+    awk -v root="$_ap_r" '
+        $3 ~ /^(ext[234]|xfs|btrfs|zfs|f2fs)$/ && $2 !~ /^\/(boot|dev|etc|proc|run|snap|sys|usr|var)?(\/|$)/ {
+            print root $2
+        }' "$_ap_r/proc/mounts" 2>/dev/null | while IFS= read -r _ap_d; do app_from "$(printf %b "$_ap_d")"; done
+}
+
+app_search() {
+    # $@ directories: prints the .env and Compose files below them and those of _ap_x, and "link" lines.
+    {
+        if [ -n "$_ap_x" ]; then printf '%s\n' "$_ap_x"; fi
+        # shellcheck disable=SC2086
+        if $_ap_run find "$@" -xdev -maxdepth 8 \
+            \( -type d -name "*$NL*" -prune -exec echo "unread|a folder|a path with unusual characters" \; \) -o \
+            \( -type d \( -name node_modules -o -name vendor -o -name .git -o -name .cache -o -name .npm -o -name .cargo \
+                -o -name .rustup -o -name .venv -o -name venv -o -name site-packages -o -name __pycache__ \) -prune \) -o \
+            \( \( -type f -o -type l \) \( -name .env -o -name '.env~' -o -name '.env.*' -o -name '*.env' -o -name 'compose.yml' -o -name 'compose.yaml' \
+                -o -name 'compose.*.yml' -o -name 'compose.*.yaml' -o -name 'docker-compose*.yml' -o -name 'docker-compose*.yaml' \) \
+                ! -name '*example*' ! -name '*sample*' ! -name '*template*' ! -name '*.dist*' ! -name '*.tmpl*' ! -name '*.tpl*' -print \) 2>/dev/null; then :; else
+            case "$?" in 124|143) unread ".env and Compose files" "the search stopped after 20 seconds" ;; esac
+        fi
+    } | awk 'NR > 2000 { print "unread|.env and Compose files|more than 2000"; exit } { print }' | while IFS= read -r _ap_f; do
+        case "$_ap_f" in "unread|"*) printf '%s\n' "$_ap_f"; continue ;; esac
+        if late ".env and Compose files"; then break; fi
+        if real_path "$_ap_r" "${_ap_f#"$_ap_r"}"; then
+            # A tool that deploys releases keeps the file in one place, with a link in every release.
+            if [ -f "$_ap_r$rp_path" ] && [ "$_ap_f" != "$_ap_r$rp_path" ]; then
+                printf 'link|%s|%s\n' "${_ap_f#"$_ap_r"}" "$rp_path"
+                _ap_f="$_ap_r$rp_path"
+            fi
+        elif [ -n "$rp_gone" ]; then
+            unread "$rp_gone" "its drive is not there"
+            continue
+        elif [ -n "$rp_odd" ]; then
+            unread "a .env or Compose file" "$rp_odd"
+            continue
+        fi
+        printf '%s\n' "$_ap_f"
+    done | sort -u
 }
 
 # emit_app_files ROOT CONTAINERS: the .env and Compose files of applications, wherever they were deployed to: owner,
-# mode and the names of the keys. A file that not every account may read is listed and not opened.
+# mode and the names of the keys. A file that not every account may read is listed and not opened. A "link" line has
+# another name of a file, or of a directory that a container has, and where it is.
 emit_app_files() {
-    _ap_r="$1"
-    if [ -z "$_ap_r" ] && [ ! -d /proc/1 ]; then echo "unread|.env and Compose files|read on Linux only"; return 0; fi
+    _ap_r="$1"; _ap_b="$2"
+    if [ -z "$_ap_r" ] && [ ! -d /proc/1 ]; then unread ".env and Compose files" "read on Linux only"; return 0; fi
+    time_for 30
     # Compose files of running containers can have any name.
-    _ap_x=$(printf '%s\n' "$2" | awk '
+    _ap_x=$(printf '%s\n' "$_ap_b" | awk '
         $1 == "label" && $3 ~ /^com\.docker\.compose\.project\.config_files=/ {
             sub(/^[^=]*=/, "")
             n = split($0, files, ",")
             for (i = 1; i <= n; i++) if (files[i] ~ /^\//) print files[i]
         }')
+    _ap_all=$(app_places)
+    printf '%s\n' "$_ap_all" | grep '^unread|' | sort -u
     set --
-    for _ap_d in "$_ap_r"/*; do
-        case "${_ap_d#"$_ap_r"/}" in
-            bin|boot|dev|etc|lib|lib32|lib64|libx32|lost+found|proc|run|sbin|snap|sys|tmp|usr|var) continue ;;
-        esac
-        if [ -d "$_ap_d" ] && [ ! -L "$_ap_d" ]; then set -- "$@" "$_ap_d"; fi
+    wf_ifs="$IFS"; IFS="$NL"; set -f
+    for _ap_d in $_ap_all; do
+        case "$_ap_d" in "unread|"*) continue ;; esac
+        if [ ! -L "$_ap_d" ] && [ -e "$_ap_d" ]; then set -- "$@" "$_ap_d"; fi
     done
-    for _ap_d in /etc/dokploy /usr/local /usr/share/nginx /var/www; do
-        if [ -d "$_ap_r$_ap_d" ] && [ ! -L "$_ap_r$_ap_d" ]; then set -- "$@" "$_ap_r$_ap_d"; fi
-    done
-    # -xdev keeps the search away from network drives, so other disks are named here.
-    if [ -z "$_ap_r" ] && [ -r /proc/mounts ]; then
-        for _ap_d in $(awk '$3 ~ /^(ext[234]|xfs|btrfs|zfs|f2fs)$/ && $2 !~ /^\/(boot|dev|etc|proc|run|snap|sys|usr|var)?(\/|$)/ && $2 !~ /\\/ { print $2 }' /proc/mounts); do
-            if [ -d "$_ap_d" ]; then set -- "$@" "$_ap_d"; fi
-        done
-    fi
+    IFS="$wf_ifs"; set +f
     if [ "$#" -eq 0 ]; then return 0; fi
     _ap_run=""
-    if command -v timeout >/dev/null 2>&1; then _ap_run="timeout 20"; fi
+    if timeout 5 true >/dev/null 2>&1; then _ap_run="timeout 20"; fi
     CRED_NF=0
     CRED_ROOT_REAL=""
     if [ -n "$_ap_r" ]; then CRED_ROOT_REAL=$(CDPATH= cd -P "$_ap_r" 2>/dev/null && pwd -P) || return 0; fi
-    {
-        # shellcheck disable=SC2086
-        if $_ap_run find "$@" -xdev -maxdepth 8 \
-            \( -type d \( -name node_modules -o -name vendor -o -name .git -o -name .cache -o -name .npm -o -name .cargo \
-                -o -name .rustup -o -name .venv -o -name venv -o -name site-packages -o -name __pycache__ \) -prune \) -o \
-            \( -type f \( -name .env -o -name '.env~' -o -name '.env.*' -o -name '*.env' -o -name 'compose.yml' -o -name 'compose.yaml' \
-                -o -name 'compose.*.yml' -o -name 'compose.*.yaml' -o -name 'docker-compose*.yml' -o -name 'docker-compose*.yaml' \) -print \) 2>/dev/null; then :; else
-            case "$?" in 124|143) echo "!stopped" ;; esac
+    _ap_all=$(app_search "$@")
+    _ap_n=0
+    printf '%s\n' "$_ap_all" | while IFS= read -r _ap_f; do
+        case "$_ap_f" in
+            "") continue ;;
+            "unread|"*|"link|"*) printf '%s\n' "$_ap_f"; continue ;;
+        esac
+        if late ".env and Compose files"; then break; fi
+        _ap_p="${_ap_f#"$_ap_r"}"
+        case "$_ap_p" in *.yml|*.yaml) _ap_c=compose_file ;; *) _ap_c=dotenv ;; esac
+        _ap_n=$((_ap_n + 1))
+        if [ "$_ap_n" -gt 200 ]; then
+            unread ".env and Compose files" "more than 200"
+            break
         fi
-        if [ -n "$_ap_x" ]; then printf '%s\n' "$_ap_x"; fi
-    } | sort -u | {
-        _ap_n=0
-        while IFS= read -r _ap_f; do
-            _ap_p="${_ap_f#"$_ap_r"}"
-            case "${_ap_p##*/}" in
-                '!stopped') echo "unread|.env and Compose files|the search stopped after 20 seconds"; continue ;;
-                *example*|*sample*|*template*|*.dist*|*.tmpl*|*.tpl*) continue ;;
-                *.yml|*.yaml) _ap_c=compose_file ;;
-                *) _ap_c=dotenv ;;
-            esac
-            _ap_n=$((_ap_n + 1))
-            if [ "$_ap_n" -gt 200 ]; then
-                echo "unread|.env and Compose files|more than 200"
-                break
-            fi
-            _ap_t="${_ap_p#/}"; _ap_t="/${_ap_t%%/*}"
-            cred_file "$_ap_f" "$_ap_p" "$_ap_c" app - "$_ap_r$_ap_t" "$_ap_t"
-        done
-    }
+        _ap_t="${_ap_p#/}"
+        case "$_ap_t" in */*) _ap_t="/${_ap_t%%/*}" ;; *) _ap_t="" ;; esac
+        cred_file "$_ap_f" "$_ap_p" "$_ap_c" app - "$_ap_r$_ap_t" "$_ap_t"
+    done
+    printf '%s\n' "$_ap_b" | grep -o '"Source":"/[^"]*"' | cut -d'"' -f4 | sort -u | head -n 500 | while IFS= read -r _ap_f; do
+        if real_path "" "$_ap_f" && [ "$rp_path" != "$_ap_f" ]; then printf 'link|%s|%s\n' "$_ap_f" "$rp_path"; fi
+    done
     return 0
 }
 
 # emit_programs: the accounts other than root that programs, services and jobs run as, and the files and directories
 # they work with. Of a command line, only the names of things that exist are printed.
 emit_programs() {
-    if ! is_root; then echo "unread|the programs that use them|permission denied"; return 0; fi
-    pr_ns=$(readlink /proc/1/ns/pid 2>/dev/null) || return 0
+    if ! is_root; then unread "the programs that use them" "permission denied"; return 0; fi
+    time_for 15
     {
         cat /proc/[0-9]*/status 2>/dev/null | awk '
-            $1 == "Name:" { name = $2 }
+            $1 == "Name:" { name = $2; gsub(/[|\001-\037\177]/, "_", name) }
             $1 == "Pid:" { pid = $2 }
             $1 == "Uid:" { uid = $3 }
             $1 == "Gid:" { gid = $3 }
@@ -783,9 +1079,12 @@ emit_programs() {
                 for (i = 2; i <= NF; i++) if ($i != gid) list = list "," $i
                 print pid, name "|" uid "|" list
             }' | while read -r pr_pid pr_who; do
-            [ "$(readlink "/proc/$pr_pid/ns/pid" 2>/dev/null)" = "$pr_ns" ] || continue
+            if late "the programs that use them"; then break; fi
+            # The paths of a container are not those of the host.
+            # shellcheck disable=SC3013
+            [ "/proc/$pr_pid/root" -ef /proc/1/root ] || continue
             pr_cwd=$(readlink "/proc/$pr_pid/cwd" 2>/dev/null) || continue
-            printf 'program|%s|%s\n' "$pr_who" "$pr_cwd"
+            case "$pr_cwd" in *"|"*|*[[:cntrl:]]*) ;; *) printf 'program|%s|%s\n' "$pr_who" "$pr_cwd" ;; esac
             { tr '\000' '\n' < "/proc/$pr_pid/cmdline" | sed 's/^-*[A-Za-z-]*=//' | program_paths "$pr_who"; } 2>/dev/null || true
         done
         # What does not run now: other services, the workers of PHP, and the jobs of cron.
@@ -809,6 +1108,7 @@ emit_programs() {
                 k == "group" { group = v }
                 END { put() }'
         } | while read -r pr_user pr_name pr_text; do
+            if late "the programs that use them"; then break; fi
             case "$pr_user" in root|0|*[!a-zA-Z0-9._-]*) continue ;; esac
             pr_uid=$(id -u "$pr_user" 2>/dev/null) || continue
             pr_gid=$(id -g "$pr_user" 2>/dev/null)
@@ -822,8 +1122,7 @@ emit_programs() {
             pr_who="$pr_name|$pr_uid|$pr_gid$pr_more"
             printf '%s\n' "$pr_text" | tr -s ' \t;&|()<>"=:,' '\n' | program_paths "$pr_who"
         done
-    } | sort -u | head -n 1000
-    return 0
+    } | sort -u | awk 'NR > 1000 { print "unread|the programs that use them|more than 1000"; exit } { print }'
 }
 
 program_paths() {
@@ -834,7 +1133,10 @@ program_paths() {
             /etc/dokploy/*|/etc/litellm/*) ;;
             /bin/*|/dev/*|/etc/*|/lib*|/proc/*|/run/*|/sbin/*|/sys/*|/usr/bin/*|/usr/lib*|/usr/sbin/*) continue ;;
         esac
-        if [ -e "$pp_p" ]; then printf 'program|%s|%s\n' "$1" "$pp_p"; fi
+        if real_path "" "$pp_p"; then
+            printf 'program|%s|%s\n' "$1" "$pp_p"
+            if [ "$rp_path" != "$pp_p" ]; then printf 'program|%s|%s\n' "$1" "$rp_path"; fi
+        fi
     done
 }
 
@@ -847,7 +1149,10 @@ function finish(c) {
     if (skip) { if (c == "{") skip++; else if (c == "}") skip-- }
     else if (c == "{" && (n == 0 || W[1] !~ BLOCKS)) {
         if (n && W[1] ~ /_by_lua_block$/) { lua = 1; put(";") } else skip = 1
-    } else put(c)
+    } else {
+        if (c == "{") deep++; else if (c == "}") deep--
+        put(c)
+    }
     n = 0
 }
 {
@@ -879,7 +1184,7 @@ function finish(c) {
         w = w c; i++
     }
     if (lua) q = ""
-    else if (q != "") w = w "\n"
+    else if (q != "") w = w " "
     else if (w != "") { W[++n] = w; w = "" }
 }
 '
@@ -899,9 +1204,10 @@ function put(end,   i, out, d) {
     else if (d == "location") most(3)
     else if (d == "try_files") { for (i = 2; i <= n; i++) sub(/\?.*/, "?", W[i]) }
     else if (d !~ /^(listen|server_name)$/) n = 1
-    for (i = 2; i <= n; i++) out = out "\t" (d ~ /^(if|location|rewrite|try_files)$/ && random(W[i]) ? "_" : W[i])
+    for (i = 2; i <= n; i++) out = out "\t" (d ~ /^(if|location|rewrite|try_files)$/ ? address(W[i]) : W[i])
     print out (end == ";" ? "" : "\t" end)
 }
+END { exit (deep || skip || lua || q != "" ? 3 : 0) }
 '"$NGINX_AWK"
 WEB_AWK_APACHE="$AWK_RANDOM"'
 {
@@ -910,6 +1216,7 @@ WEB_AWK_APACHE="$AWK_RANDOM"'
     if (line ~ /\\$/) { more = substr(line, 1, length(line) - 1); next }
     sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line)
     if (line == "" || line ~ /^#/) next
+    if (line ~ /^</ && match(line, /.*>/)) line = substr(line, 1, RLENGTH) # Apache overlooks what stands behind it
     n = 0; w = ""; q = ""; len = length(line)
     for (i = 1; i <= len; i++) {
         c = substr(line, i, 1)
@@ -921,8 +1228,9 @@ WEB_AWK_APACHE="$AWK_RANDOM"'
     if (w != "") W[++n] = w
     if (n == 0) next
     d = tolower(W[1])
+    if (d ~ /^</) deep += (d ~ /^<\// ? -1 : 1)
     if (d ~ /^<\//) { n = 1; if (d !~ /^<\/[a-z]+>$/) d = "</other" }
-    else if (d ~ /^<(virtualhost|(directory|files|location)(match)?|ifmodule|ifversion|ifdefine)$/) sub(/>$/, "", W[n])
+    else if (d ~ /^<(virtualhost|(directory|files|location)(match)?|ifmodule|ifversion|ifdefine)$/) { sub(/>$/, "", W[n]); if (W[n] == "") n-- }
     else if (d ~ /^<require(all|any|none)>$/) { sub(/>$/, "", d); n = 1 }
     else if (d ~ /^</) { d = "<other"; n = 1 }
     else if (d == "rewriterule") { if (W[3] != "-") W[3] = "path"; gsub(/(E|env|CO|cookie)=[^],]*/, "", W[4]) }
@@ -933,22 +1241,32 @@ WEB_AWK_APACHE="$AWK_RANDOM"'
     else if (d == "require") { if (W[2] != "all") { W[2] = "other"; n = 2 } }
     else if (d == "rewritecond") { if (W[2] !~ /^%\{(REQUEST_URI|REQUEST_FILENAME)\}$/) { W[2] = "other"; n = 2 } }
     else if (d ~ /^(authtype|sethandler)$/) n = 1
-    else if (d !~ /^(include|includeoptional|serverroot|listen|servername|serveralias|documentroot|alias|aliasmatch|order|allowoverride|rewriteengine|user)$/) next
+    else if (d !~ /^(include|includeoptional|serverroot|listen|servername|serveralias|documentroot|virtualdocumentroot|alias|aliasmatch|order|allowoverride|rewriteengine|user)$/) next
     out = NR "\t" d
-    for (i = 2; i <= n; i++) out = out "\t" (d ~ /^(<location|rewrite|redirect)/ && random(W[i]) ? "_" : W[i])
+    for (i = 2; i <= n; i++) out = out "\t" (d ~ /^(<location|rewrite|redirect|proxypass)/ || i == 2 && d ~ /^alias/ ? address(W[i]) : W[i])
     print out
 }
+END { exit (deep || more != "" ? 3 : 0) }
 '
 WEB_AWK_CADDY="$AWK_RANDOM"'
-function show(text, from,   i) {
-    for (i = from; i <= n; i++) text = text "\t" (random(W[i]) ? "_" : W[i])
-    print text (open ? "\t{" : "")
+function words(from,   i, text) {
+    for (i = from; i <= n; i++) text = text "\t" address(W[i])
+    return text
+}
+function show(text, from) {
+    print text words(from) (open ? "\t{" : "")
     if (open) depth++
 }
 function put(   d, i, m) {
     d = (n ? W[1] : "")
+    if (names != "") {
+        # The brace of a website can be on a line after its names. Without one, the rest of the file is the website.
+        depth = 1
+        if (n == 0) { print NR "\tsite" names "\t{"; names = ""; return }
+        print at "\tbare" names "\t{"; names = ""; bare = 1
+    }
     if (skip) { if (open) skip++; else if (d == "}") skip--; return }
-    if (d == "}") { depth--; print NR "\t}"; return }
+    if (d == "}") { if (depth) { depth--; print NR "\t}" } else bad = 3; return }
     # A file that a website imports begins with directives.
     if (depth == 0 && d !~ /^(@.*|abort|basic_?auth|encode|error|file_server|forward_auth|handle|handle_errors|handle_path|header|invoke|log|php_fastcgi|redir|request_body|request_header|respond|reverse_proxy|rewrite|root|route|templates|tls|try_files|uri|vars)$/) {
         if (d ~ /^\(.*\)$/) { n = 1; W[1] = substr(d, 2, length(d) - 2); show(NR "\tsnippet", 1) }
@@ -957,7 +1275,7 @@ function put(   d, i, m) {
         else {
             if (!open && W[n] ~ /,$/) { more = 1; return }
             for (i = 1; i <= n; i++) sub(/,$/, "", W[i])
-            m = (open ? "site" : "bare"); open = 1; show(NR "\t" m, 1)
+            if (open) show(NR "\tsite", 1); else { names = words(1); at = NR }
         }
         return
     }
@@ -972,7 +1290,7 @@ function put(   d, i, m) {
     else if (d == "try_files") { for (i = 2; i <= n; i++) sub(/\?.*/, "?", W[i]); open = 0; show(NR "\ttry_files\t*", 2) }
     else if (d ~ /^(root|redir|rewrite|uri|basic_auth|forward_auth|invoke|handle|handle_path|route|abort|error|respond|reverse_proxy|file_server)$/) {
         i = 2; m = "*"
-        if ((n > 2 || d !~ /^(root|redir|rewrite)$/) && W[2] ~ /^([\/@]|\*$)/) { i = 3; m = random(W[2]) ? "_" : W[2] }
+        if ((n > 2 || d !~ /^(root|redir|rewrite)$/) && W[2] ~ /^([\/@]|\*$)/) { i = 3; m = address(W[2]) }
         if (d != "root") n = 0
         if (open && d !~ /^(handle|handle_path|route|file_server)$/) { skip = 1; open = 0 }
         show(NR "\t" d "\t" m, i)
@@ -992,13 +1310,13 @@ function test(text,   i) {
         if (index(line, mark) != 1) next
         mark = ""; i = len + 1
     }
-    if (q == "" && !more) { split("", W); n = 0; w = "" }
+    if (q == "" && !more) { split("", W); n = 0; w = ""; quoted = 0 }
     more = 0; open = 0
     while (i <= len) {
         c = substr(line, i, 1)
         if (q != "") {
             if (c == "\\" && q == "\"" && substr(line, i + 1, 1) == q) { w = w q; i += 2; continue }
-            if (c == q) { W[++n] = w; w = ""; q = "" } else w = w c
+            if (c == q) { W[++n] = w; w = ""; q = ""; quoted = n } else w = w c
             i++; continue
         }
         if (w == "" && (c == "\"" || c == "`")) { q = c; i++; continue }
@@ -1006,115 +1324,199 @@ function test(text,   i) {
         if (c == "#" && w == "") break
         w = w c; i++
     }
-    if (q != "") { w = w "\n"; next }
-    if (w == "{") { open = 1; w = "" }
+    if (q != "") { w = w " "; next }
     if (w ~ /\\$/) { w = substr(w, 1, length(w) - 1); more = 1 }
     if (w != "") { W[++n] = w; w = "" }
     if (more) next
+    if (n > quoted && W[n] == "{") { open = 1; n-- }
     if (n > 1 && W[n] ~ /^<<[A-Za-z0-9_-]+$/) { mark = substr(W[n], 3); n-- }
     if (n > 0 || open) put()
 }
-END { while (depth-- > 0) print NR "\t}" }
+END {
+    if (depth != bare || skip || q != "" || mark != "") bad = 3
+    while (depth-- > 0) print NR "\t}"
+    exit bad + 0
+}
 '
 
+disk_file() {
+    # $1 root directory of a program, $2 path as the program sees it: a file to read, and not one of the kernel, which
+    # can be without an end.
+    if ! real_path "$1" "$2" || [ ! -f "$1$rp_path" ] || [ ! -r "$1$rp_path" ]; then return 1; fi
+    case "$rp_path" in /dev/*|/proc/*|/sys/*) return 1 ;; esac
+}
+
+ws_name=""; ws_run=""
+web_read() {
+    # $1 file, $2 awk program. The time that awk takes grows with the square of the length of a line.
+    # shellcheck disable=SC2086
+    $ws_run head -c "$CRED_MAX" "$1" 2>/dev/null |
+        awk -v SQ="'" 'length($0) > 20000 { long = 1; $0 = "" } END { if (long) exit 4 }'"$2" 2>/dev/null
+}
+
 web_files() {
-    # $1 awk program, $2 prefix for reading, $3 main file, $4 directory of relative includes, which is that of the file
-    # itself without one: the main file and every file it includes.
-    if [ ! -f "$2$3" ] || [ ! -r "$2$3" ]; then echo "unread|the settings of $ws_name in $3|no such file"; return 0; fi
+    # $1 awk program, $2 root directory of the web server, $3 main file, $4 directory of relative includes, which is
+    # that of the file itself without one: the main file and every file it includes.
+    wf_what="the settings of $ws_name in $3"
+    if ! disk_file "$2" "$3"; then unread "$wf_what" "${rp_odd:-no such file}"; return 0; fi
     wf_todo="$3"; wf_seen="|"; wf_n=0
-    while [ -n "$wf_todo" ] && [ "$wf_n" -lt 300 ]; do
+    # Lines are taken apart without expanding the patterns in them, which are about the files of the web server.
+    wf_ifs="$IFS"; IFS="$NL"; set -f
+    while [ -n "$wf_todo" ]; do
         wf_next=""
-        wf_ifs="$IFS"; IFS='
-'
         for wf_f in $wf_todo; do
             case "$wf_seen" in *"|$wf_f|"*) continue ;; esac
-            if [ ! -f "$2$wf_f" ] || [ ! -r "$2$wf_f" ]; then continue; fi
-            wf_seen="$wf_seen$wf_f|"; wf_n=$((wf_n + 1))
-            wf_out=$(head -c "$CRED_MAX" "$2$wf_f" 2>/dev/null | awk -v SQ="'" "$1" 2>/dev/null) || wf_out=""
-            wf_dir="${4:-${wf_f%/*}}"
-            printf 'conf|%s\n%s\n' "$wf_f" "$wf_out"
-            if [ -z "$2" ]; then
-                for wf_i in $(printf '%s\n' "$wf_out" | awk -F'\t' '$2 ~ /^(root|alias|documentroot)$/ { print $NF }'); do
-                    wf_g=$(readlink -f "$wf_i" 2>/dev/null) || continue
-                    if [ "$wf_g" != "${wf_i%/}" ]; then printf 'link|%s|%s\n' "${wf_i%/}" "$wf_g"; fi
-                done
+            if ! disk_file "$2" "$wf_f"; then
+                if [ -n "$rp_odd" ]; then unread "$wf_what" "$rp_odd"; fi
+                continue
             fi
-            for wf_i in $(printf '%s\n' "$wf_out" | awk -F'\t' '$2 == "include" || $2 == "includeoptional" || $2 == "import" { print $3 }'); do
-                case "$wf_i" in /*) ;; *) wf_i="$wf_dir/$wf_i" ;; esac
-                # The pattern is expanded here.
-                for wf_g in $2$wf_i; do wf_next="$wf_next
-${wf_g#"$2"}"; done
+            if late "$wf_what"; then break 2; fi
+            if [ "$wf_n" -eq 300 ]; then unread "$wf_what" "more than 300 files"; break 2; fi
+            wf_seen="$wf_seen$wf_f|"; wf_n=$((wf_n + 1))
+            wf_out=$(web_read "$2$rp_path" "$1") || case "$?" in
+                4) unread "the settings of $ws_name in $wf_f" "a line is too long" ;;
+                *) unread "the settings of $ws_name in $wf_f" "its blocks do not match" ;;
+            esac
+            only_root || :
+            printf 'conf|%s|%s|%s|%s\n%s\n' "$wf_f" "$rp_path" "$rp_uid" "$rp_by" "$wf_out"
+            for wf_i in $wf_out; do
+                wf_i="${wf_i#*"$TAB"}"
+                case "$wf_i" in
+                    include"$TAB"*|includeoptional"$TAB"*|import"$TAB"*) wf_i="${wf_i#*"$TAB"}"; wf_i="${wf_i%%"$TAB"*}" ;;
+                    alias"$TAB"*|documentroot"$TAB"*|root"$TAB"*)
+                        if late "$wf_what"; then break 3; fi
+                        while :; do case "$wf_i" in *"$TAB"*) wf_i="${wf_i#*"$TAB"}" ;; *) break ;; esac; done
+                        if real_path "$2" "$wf_i" && [ "$rp_path" != "${wf_i%/}" ]; then printf 'link|%s|%s\n' "${wf_i%/}" "$rp_path"; fi
+                        continue ;;
+                    *) continue ;;
+                esac
+                if late "$wf_what"; then break 3; fi
+                case "$wf_i" in /*) ;; *) wf_i="${4:-${wf_f%/*}}/$wf_i" ;; esac
+                # The directory of the files can be a link.
+                wf_from="$2"; wf_to=""; wf_g="$2$wf_i"
+                if real_path "$2" "${wf_i%/*}"; then wf_from="$2$rp_path"; wf_to="${wf_i%/*}"; wf_g="$wf_from/${wf_i##*/}"; fi
+                case "$wf_g" in
+                    # shellcheck disable=SC2016,SC2086
+                    *[*?[]*) wf_g=$({ $ws_run sh -c 'IFS=; for f in $1; do printf "%s\n" "$f"; done' sh "$wf_g" | head -n 301; } 2>/dev/null) ;;
+                esac
+                for wf_g in $wf_g; do wf_next="$wf_next$NL$wf_to${wf_g#"$wf_from"}"; done
             done
         done
-        IFS="$wf_ifs"
         wf_todo="$wf_next"
+    done
+    IFS="$wf_ifs"; set +f
+}
+
+of_image() {
+    # After only_root for a program in the container of process $1: whether nobody in there can change it though it does
+    # not belong to root. The program of the official image of Caddy belongs to 1001, which is no account in there. A
+    # file of the host can have the device number of the image, so what is mounted tells them apart.
+    case "$rp_up|${rp_stat%%|*}" in "root|"[0-7][0145][0145]) ;; *) return 1 ;; esac
+    case "$rp_path" in *[!A-Za-z0-9._/-]*) return 1 ;; esac
+    awk -v file="$rp_path/" '$5 == "/" { top = 1; next } index(file, $5 "/") == 1 { top = 0; exit } END { exit top ? 0 : 1 }' "/proc/$1/mountinfo" 2>/dev/null || return 1
+    oi_uid="$rp_uid"
+    disk_file "/proc/$1/root" /etc/passwd || return 1
+    web_read "/proc/$1/root$rp_path" 'BEGIN { FS = ":" } $3 == '"$oi_uid"' { known = 1 } END { exit known }' || return 1
+    oi_ns=$(readlink "/proc/$1/ns/pid" 2>/dev/null) || return 1
+    for oi_pid in $(grep -lE "^Uid:.*$TAB$oi_uid($TAB|\$)" /proc/[0-9]*/status 2>/dev/null); do
+        if [ "$(readlink "${oi_pid%/status}/ns/pid" 2>/dev/null)" = "$oi_ns" ]; then return 1; fi
+    done
+}
+
+web_pids() {
+    # $1 name of a program: the processes that run it. Not every host has pgrep.
+    for wp_file in $(grep -lx "$1" /proc/[0-9]*/comm 2>/dev/null); do
+        wp_file="${wp_file%/comm}"
+        echo "${wp_file##*/}"
     done
 }
 
 # emit_websites APP_FILES: the configuration of the running web servers, and the .htaccess files that apply to the
 # files of the app_files section.
 emit_websites() {
-    command -v pgrep >/dev/null 2>&1 || return 0
     if ! is_root; then
         for ws_name in nginx apache2 httpd caddy; do
-            if pgrep -x "$ws_name" >/dev/null 2>&1; then echo "unread|the settings of $ws_name|permission denied"; fi
+            if [ -n "$(web_pids "$ws_name")" ]; then unread "the settings of $ws_name" "permission denied"; fi
         done
         return 0
     fi
-    ws_ns=$(readlink /proc/1/ns/pid 2>/dev/null) || return 0
-    ws_apache=""
+    ws_gone="$GONE_DRIVES"; ws_apache=""
+    # The words are apart also where only the end of a line ends one.
+    if timeout 5 true >/dev/null 2>&1; then ws_run="timeout${NL}5"; fi
+    time_for 15
     for ws_name in nginx apache2 httpd caddy; do
-        for ws_pid in $(pgrep -x "$ws_name" 2>/dev/null || true); do
+        for ws_pid in $(web_pids "$ws_name"); do
+            if late "the settings of $ws_name"; then break; fi
             # The workers are children of the process that read the configuration.
-            ws_up=$(awk '$1 == "PPid:" { print $2 }' "/proc/$ws_pid/status" 2>/dev/null) || continue
-            if [ "$(cat "/proc/$ws_up/comm" 2>/dev/null)" = "$ws_name" ]; then continue; fi
+            ws_who=$(awk '$1 == "PPid:" { up = $2 } $1 == "Uid:" { uid = $2 + $3 } END { print up "|" uid }' "/proc/$ws_pid/status" 2>/dev/null) || continue
+            if [ "$(cat "/proc/${ws_who%|*}/comm" 2>/dev/null)" = "$ws_name" ]; then continue; fi
             ws_exe=$(readlink "/proc/$ws_pid/exe" 2>/dev/null) || continue
             ws_exe="${ws_exe% (deleted)}"
             ws_id="-"; ws_pre=""
-            if [ "$(readlink "/proc/$ws_pid/ns/pid" 2>/dev/null)" != "$ws_ns" ]; then
-                ws_id=$(sed -n 's/^.*[^0-9a-f]\([0-9a-f]\{64\}\)[^0-9a-f]*.*$/\1/p' "/proc/$ws_pid/cgroup" 2>/dev/null | head -n 1)
-                [ -n "$ws_id" ] || continue
+            # Some containers have the processes of the host in sight, but each begins at a directory of its own.
+            # shellcheck disable=SC3013
+            if [ ! "/proc/$ws_pid/root" -ef /proc/1/root ]; then
+                # Below user.slice, accounts can call a group of their processes what they like.
+                ws_id=$(grep -v '/user\.slice/' "/proc/$ws_pid/cgroup" 2>/dev/null | sed -n 's/^.*[^0-9a-f]\([0-9a-f]\{64\}\)[^0-9a-f]*.*$/\1/p' | head -n 1)
+                if [ -z "$ws_id" ]; then ws_id="?"; fi
                 ws_pre="/proc/$ws_pid/root"
             fi
-            case "$ws_name" in nginx) ws_flag=c ;; *) ws_flag=f ;; esac
-            ws_conf=$(tr '\000' ' ' < "/proc/$ws_pid/cmdline" 2>/dev/null | sed -n "s/.* -$ws_flag *\([^ ;]*\).*/\1/p")
-            if [ "$ws_name" = "nginx" ]; then
-                if [ -z "$ws_conf" ]; then
-                    ws_conf=/etc/nginx/nginx.conf
-                    if [ -f "$ws_pre${ws_exe%/sbin/nginx}/conf/nginx.conf" ]; then ws_conf="${ws_exe%/sbin/nginx}/conf/nginx.conf"; fi
-                fi
-                printf 'server|nginx|%s|%s|%s\n' "$ws_exe" "$ws_conf" "$ws_id"
-                web_files "$WEB_AWK_NGINX" "$ws_pre" "$ws_conf" "${ws_conf%/*}"
-            elif [ "$ws_name" = "caddy" ]; then
-                ws_conf=$(tr '\000' ' ' < "/proc/$ws_pid/cmdline" 2>/dev/null | sed -n 's/.* --*config[ =]\([^ ]*\).*/\1/p')
-                case "$ws_conf" in
-                    *.json) echo "unread|the settings of caddy|only a Caddyfile is read"; continue ;;
-                    /*) ;;
-                    *) ws_conf="$(readlink "/proc/$ws_pid/cwd" 2>/dev/null)/${ws_conf:-Caddyfile}" ;;
-                esac
-                printf 'server|caddy|%s|%s|%s\n' "$ws_exe" "$ws_conf" "$ws_id"
-                web_files "$WEB_AWK_CADDY" "$ws_pre" "$ws_conf" ""
-            else
-                if [ -z "$ws_conf" ]; then
-                    ws_conf=/etc/httpd/conf/httpd.conf
-                    if [ -f "$ws_pre/etc/apache2/apache2.conf" ]; then ws_conf=/etc/apache2/apache2.conf; fi
-                    if [ -f "$ws_pre/usr/local/apache2/conf/httpd.conf" ]; then ws_conf=/usr/local/apache2/conf/httpd.conf; fi
-                fi
-                ws_dir=$(awk 'tolower($1) == "serverroot" { gsub(/"/, "", $2); print $2; exit }' "$ws_pre$ws_conf" 2>/dev/null) || ws_dir=""
-                if [ -z "$ws_dir" ]; then ws_dir="${ws_conf%/*}"; fi
-                printf 'server|apache|%s|%s|%s\n' "$ws_exe" "$ws_conf" "$ws_id"
-                web_files "$WEB_AWK_APACHE" "$ws_pre" "$ws_conf" "$ws_dir"
-                ws_apache=1
+            GONE_DRIVES="$ws_gone"
+            if [ -n "$ws_pre" ]; then GONE_DRIVES="|$(gone_drives "$ws_pre" "/proc/$ws_pid/mounts")"; fi
+            ws_args=$(tr '\000' ' ' < "/proc/$ws_pid/cmdline" 2>/dev/null) || ws_args=""
+            case "$ws_name" in
+                nginx)
+                    ws_kind=nginx; ws_awk="$WEB_AWK_NGINX"
+                    ws_conf=$(printf '%s\n' "$ws_args" | sed -n 's/.* -c *\([^ ;]*\).*/\1/p')
+                    if [ -z "$ws_conf" ]; then
+                        ws_conf=/etc/nginx/nginx.conf
+                        if disk_file "$ws_pre" "${ws_exe%/sbin/nginx}/conf/nginx.conf"; then ws_conf="${ws_exe%/sbin/nginx}/conf/nginx.conf"; fi
+                    fi
+                    ws_dir="${ws_conf%/*}" ;;
+                caddy)
+                    ws_kind=caddy; ws_awk="$WEB_AWK_CADDY"; ws_dir=""
+                    ws_conf=$(printf '%s\n' "$ws_args" | sed -n 's/.* --*config[ =]\([^ ]*\).*/\1/p')
+                    case "$ws_conf" in
+                        *.json) unread "the settings of caddy" "only a Caddyfile is read"; continue ;;
+                        /*) ;;
+                        *) ws_conf="$(readlink "/proc/$ws_pid/cwd" 2>/dev/null)/${ws_conf:-Caddyfile}" ;;
+                    esac ;;
+                *)
+                    ws_kind=apache; ws_awk="$WEB_AWK_APACHE"; ws_apache=1
+                    ws_conf=$(printf '%s\n' "$ws_args" | sed -n 's/.* -f *\([^ ;]*\).*/\1/p')
+                    if [ -z "$ws_conf" ]; then
+                        ws_conf=/etc/httpd/conf/httpd.conf
+                        for ws_d in /etc/apache2/apache2.conf /usr/local/apache2/conf/httpd.conf; do
+                            if disk_file "$ws_pre" "$ws_d"; then ws_conf="$ws_d"; fi
+                        done
+                    fi
+                    ws_dir=""
+                    if disk_file "$ws_pre" "$ws_conf"; then
+                        ws_dir=$(web_read "$ws_pre$rp_path" 'tolower($1) == "serverroot" { gsub(/"/, "", $2); print $2; exit }') || ws_dir=""
+                    fi
+                    if [ -z "$ws_dir" ]; then ws_dir="${ws_conf%/*}"; fi ;;
+            esac
+            # The arguments and the directories are what the account of the process made them.
+            case "$ws_exe$ws_conf" in *"|"*|*[[:cntrl:]]*) unread "the settings of $ws_name" "a path with unusual characters"; continue ;; esac
+            if [ "$ws_id" = "?" ]; then printf 'server|%s|%s|%s|?|-\n' "$ws_kind" "$ws_exe" "$ws_conf"; continue; fi
+            # Root can run the program when nobody else can change it, nor chose the settings that it was started with.
+            ws_by=-
+            if real_path "$ws_pre" "$ws_exe" && { only_root || { [ -n "$ws_pre" ] && of_image "$ws_pid"; }; }; then
+                if [ "${ws_who#*|}" = 0 ] || { real_path "$ws_pre" "$ws_conf" && only_root; }; then ws_by=root; fi
             fi
+            printf 'server|%s|%s|%s|%s|%s\n' "$ws_kind" "$ws_exe" "$ws_conf" "$ws_id" "$ws_by"
+            web_files "$ws_awk" "$ws_pre" "$ws_conf" "$ws_dir"
         done
     done
+    GONE_DRIVES="$ws_gone"
     if [ -n "$ws_apache" ]; then
-        printf '%s\n' "$1" | awk -F'|' '$1 == "file" { sub(/\/[^\/]*$/, "", $2); print $2 }' | while IFS= read -r ws_d; do
+        printf '%s\n' "$1" | awk -F'|' '$1 == "file" || $1 == "link" { sub(/\/[^\/]*$/, "", $2); print $2 }' | while IFS= read -r ws_d; do
             while [ -n "$ws_d" ]; do printf '%s\n' "$ws_d/.htaccess"; ws_d="${ws_d%/*}"; done
         done | sort -u | while IFS= read -r ws_f; do
-            if [ -f "$ws_f" ] && [ -r "$ws_f" ]; then
-                printf 'conf|%s\n' "$ws_f"
-                head -c "$CRED_MAX" "$ws_f" 2>/dev/null | awk "$WEB_AWK_APACHE" 2>/dev/null || true
+            if disk_file "" "$ws_f"; then
+                if late "the .htaccess files"; then break; fi
+                printf 'htaccess|%s\n' "$ws_f"
+                web_read "$rp_path" "$WEB_AWK_APACHE" || true
             fi
         done
     fi
@@ -1209,7 +1611,9 @@ emit_services() {
             for (i = NF; i > 0; i--) if ($i ~ /\.(service|scope|socket)$/ || (length($i) == 64 && $i ~ /^[0-9a-f]+$/)) { print $i; exit }
         }' "/proc/${es_pid}/cgroup" 2>/dev/null || true)
         es_exe=$(readlink "/proc/${es_pid}/exe" 2>/dev/null || true)
-        printf 'pid=%s unit=%s exe=%s program=%s\n' "$es_pid" "${es_unit:-none}" "${es_exe:-unknown}" "$(program_of "$es_pid" "${es_exe##*/}")"
+        es_exe="${es_exe% (deleted)}"
+        printf 'pid=%s unit=%s exe=%s program=%s\n' "$es_pid" "$(word "${es_unit:-none}")" "$(word "${es_exe:-unknown}")" \
+            "$(word "$(program_of "$es_pid" "${es_exe##*/}")")"
     done
     if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
         systemctl list-sockets --no-legend --no-pager 2>/dev/null </dev/null | awk '
@@ -1488,9 +1892,9 @@ function rule(s,   out, part) {
 # reduced to names, except for empty values, a few settings that hold no secrets, and whether the key
 # of LiteLLM is the example that everybody knows.
 emit_containers() {
-    ct_main='{"Engine":"ENGINE","Id":{{json .ID}},"Name":{{json .Name}},"Config":{"User":{{json .Config.User}},"Image":{{json .Config.Image}}},"HostConfig":{"Privileged":{{json .HostConfig.Privileged}},"NetworkMode":{{json .HostConfig.NetworkMode}},"CapAdd":{{json .HostConfig.CapAdd}},"AutoRemove":{{json .HostConfig.AutoRemove}},"RestartPolicy":{"Name":{{json .HostConfig.RestartPolicy.Name}}}},"Mounts":{{json .Mounts}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}}}}'
+    ct_main='{"Engine":"ENGINE","Id":{{json .ID}},"Name":{{json .Name}},"Config":{"User":{{json .Config.User}},"Image":{{json .Config.Image}}},"HostConfig":{"Privileged":{{json .HostConfig.Privileged}},"NetworkMode":{{json .HostConfig.NetworkMode}},"PidMode":{{json .HostConfig.PidMode}},"CapAdd":{{json .HostConfig.CapAdd}},"AutoRemove":{{json .HostConfig.AutoRemove}},"RestartPolicy":{"Name":{{json .HostConfig.RestartPolicy.Name}}}},"Mounts":{{json .Mounts}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}},"Addresses":[{{range .NetworkSettings.Networks}}"{{.IPAddress}}",{{end}}""]}}'
     ct_some=""
-    ct_more='{{$id := .ID}}{{range .Config.Env}}env {{$id}} {{.}}{{println}}{{end}}{{range $k, $v := .Config.Labels}}label {{$id}} {{$k}}={{$v}}{{println}}{{end}}{{range .Args}}arg {{$id}} {{.}}{{println}}{{end}}'
+    ct_more='{{$id := .ID}}{{range .Config.Env}}env {{$id}} {{.}}{{println}}{{end}}{{range $k, $v := .Config.Labels}}label {{$id}} {{$k}}={{$v}}{{println}}{{end}}{{range .Args}}arg {{$id}} {{json .}}{{println}}{{end}}{{range .HostConfig.SecurityOpt}}opt {{$id}} {{json .}}{{println}}{{end}}'
     for ct_engine in docker podman; do
         command -v "$ct_engine" >/dev/null 2>&1 || continue
         # Asking a stopped Docker starts it through its socket, and asking Podman for the first time
@@ -1516,15 +1920,18 @@ emit_containers() {
         fi
         [ -n "$ct_ids" ] || continue
         ct_some=1
+        # AppArmor and SELinux keep containers from the processes of the host and from its systemd.
+        "$ct_engine" info 2>/dev/null </dev/null | awk -v engine="$ct_engine" '
+            /^ *(apparmor|selinux)$/ || /(apparmor|selinux)Enabled: true/ { print "confines " engine; exit }' || true
         # shellcheck disable=SC2086
         "$ct_engine" inspect --format "$(printf '%s' "$ct_main" | sed "s/ENGINE/$ct_engine/")" $ct_ids 2>/dev/null </dev/null || true
         # shellcheck disable=SC2086
-        "$ct_engine" inspect --format '{{.ID}} {{.State.Pid}} {{if or .HostConfig.Privileged .HostConfig.CapAdd}}more{{else}}usual{{end}} {{.Config.Image}} {{range .Args}}{{.}} {{end}}' $ct_ids 2>/dev/null </dev/null | while read -r ct_id ct_pid ct_rights ct_image ct_args; do
-            case "$ct_id" in *[!0-9a-f]*) continue ;; esac # another line of an argument
+        "$ct_engine" inspect --format '{{.ID}} {{.State.Pid}} {{if or .HostConfig.Privileged .HostConfig.CapAdd}}more{{else}}usual{{end}} {{.Config.Image}} {{json .Args}}' $ct_ids 2>/dev/null </dev/null | while read -r ct_id ct_pid ct_rights ct_image ct_args; do
             [ -r "/proc/${ct_pid}/status" ] || continue
             # The user the main process runs as now: many images start as root and drop the privilege.
             printf 'uid %s %s\n' "$ct_id" "$(awk '$1 == "Uid:" { print $2 }' "/proc/${ct_pid}/status" 2>/dev/null || true)"
             if [ "$ct_rights" = "more" ]; then emit_container_uses "$ct_id" "$ct_pid"; fi
+            emit_container_clients "$ct_id" "$ct_pid"
             if [ "$ct_engine" = "podman" ]; then emit_container_service "$ct_id"; fi
             case "$ct_image" in *litellm*) emit_litellm_key "$ct_id" "$ct_pid" "$ct_args" ;; esac
         done || true
@@ -1536,6 +1943,9 @@ emit_containers() {
                 # Values that images, installation guides and sample files use. Only the name of the variable is printed.
                 split("admin admin123 changeit changeme change_me change-me dev example guest letmein minioadmin my-secret-pw mysecretpassword mysql pass password password123 postgres rabbitmq redis root rootpassword s3cr3t secret somewordpress test wordpress 123456 12345678 airflow difyai123456 n8n directus nextcloud grafana supersecret your-super-secret-and-long-postgres-password your_password", list, " ")
                 for (i in list) known[list[i]] = 1
+                # Options that say whether a service asks for a login. Everything else in the arguments can be a password.
+                split("--requirepass --auth --auth-file --auth-provider --auth-user --basic-auth --basic_auth --client-cert-auth --credential -c --enable-sasl --gradio-auth --IdentityProvider.token --keyFile --master-key --NotebookApp.password --NotebookApp.token --pass --rpc-secret -S --ServerApp.password --ServerApp.token --user --username --without-password -Y", list, " ")
+                for (i in list) option[list[i]] = 1
             }
             $1 == "env" {
                 rest = substr($0, length($1 $2) + 3)
@@ -1551,15 +1961,22 @@ emit_containers() {
             }
             $1 == "label" && $3 ~ /^traefik\.http\.routers\.[A-Za-z0-9_@-]+\.rule=/ { hosts = rule($0); sub(/=.*/, "", $3); print $1, $2, $3 "=" hosts; next }
             $1 == "label" && $3 ~ /^(com\.docker\.compose\.(project|service|project\.config_files|project\.working_dir|project\.environment_file)|io\.podman\.compose\.project|coolify\.[A-Za-z]+|dokploy\.[A-Za-z]+|traefik\.enable|traefik\.http\.routers\.[A-Za-z0-9_@-]+\.entrypoints)=/ { print; next }
+            $1 == "opt" { if ($3 ~ /^"?(apparmor[=:]unconfined|label[=:]disable)"?$/) print "opt " $2 " unconfined"; next }
+            # A shell takes a whole command as one argument.
             $1 == "arg" {
-                if (index($0, "requirepass")) { print "arg " $2 " --requirepass"; next }
-                # "-pPASSWORD" is an option as well.
-                flag = ($3 ~ /^-[A-Za-z]/ ? substr($3, 1, 2) : $3)
-                # An empty value and "none" turn the login of some services off.
-                if (flag != "--auth=none") sub(/=.+/, "", flag)
-                if (flag ~ /^(-[A-Za-z]|--[A-Za-z][A-Za-z0-9_.-]*=?|--auth=none)$/) print "arg " $2 " " flag
-                else if (flag == "none" && last == $2 " --auth") print "arg " $2 " --auth=none"
-                last = $2 " " flag
+                gsub(/\\[nrt]|["\047]/, " ")
+                for (i = 3; i <= NF; i++) {
+                    flag = $i; sub(/=.*/, "", flag); name = tolower(flag)
+                    if (flag ~ /^-[A-Za-z]/) flag = substr(flag, 1, 2) # "-cUSER:PASSWORD"
+                    else if (flag ~ /requirepass$/) flag = "--requirepass"
+                    # An empty value and "none" turn the login of some services off.
+                    if (flag in option) print "arg " $2 " " flag ($i == flag "=" ? "=" : $i == "--auth=none" ? "=none" : "")
+                    else if ($i == "none" && last == $2 " --auth") print "arg " $2 " --auth=none"
+                    # Another setting, a file of settings, or a variable in a command can bring a login too.
+                    else if (name == "-f" || $i ~ /^-|=/ && name ~ /acl|auth|cert|conf|cred|file|include|pass|sasl|secret|secur|token|user/ ||
+                        $i ~ /[$`]|\.(acl|cfg|cnf|conf|ini|json|properties|toml|xml|ya?ml)$/) print "arg " $2 " ..."
+                    last = $2 " " flag
+                }
             }' || true
     done
     [ -n "$ct_some" ] || return 0
@@ -1584,8 +2001,12 @@ emit_containers() {
 
 # emit_container_uses ID PID: devices that the programs of a container have open, interfaces of its
 # own that they made, and "containers" when they run others in namespaces of their own. Taking rights
-# away has to leave these to it.
+# away has to leave these to it. Without root, nothing of it can be seen.
 emit_container_uses() {
+    if [ ! -r "/proc/$2/fd" ]; then
+        printf 'uses %s unread\n' "$1"
+        return 0
+    fi
     cu_pids=$2
     cu_group=$(awk -F: '$2 == "pids" || $1 == "0" { print ($2 == "" ? "" : "/" $2) $3; exit }' "/proc/$2/cgroup" 2>/dev/null || true)
     case "$cu_group" in
@@ -1615,10 +2036,30 @@ emit_container_uses() {
     return 0
 }
 
+# emit_container_clients ID PID: the ports on which a container listens, each with the addresses that are connected to it.
+# The kernel passes the visitors of a published port on to the container, so the connections of the host do not show them.
+emit_container_clients() {
+    [ "$(readlink "/proc/$2/ns/net" 2>/dev/null || true)" != "$(readlink /proc/1/ns/net 2>/dev/null || true)" ] || return 0
+    cat "/proc/$2/net/tcp" "/proc/$2/net/tcp6" 2>/dev/null | awk -v id="$1" '
+        function byte(h) { return index(hex, substr(h, 1, 1)) * 16 + index(hex, substr(h, 2, 1)) - 17 }
+        # The kernel prints words of four bytes, back to front.
+        function address(h,   i, out) {
+            if (length(h) == 8) return byte(substr(h, 7)) "." byte(substr(h, 5)) "." byte(substr(h, 3)) "." byte(h)
+            for (i = 1; i < 32; i += 8) out = out (i > 1 ? ":" : "") substr(h, i + 6, 2) substr(h, i + 4, 2) ":" substr(h, i + 2, 2) substr(h, i, 2)
+            return out
+        }
+        BEGIN { hex = "0123456789ABCDEF" }
+        split($2, here, ":") != 2 || split($3, peer, ":") != 2 { next }
+        $4 == "0A" && !(here[2] in listens) { listens[here[2]] = 1; port[++n] = here[2] }
+        $4 == "01" && !seen[here[2], peer[1]]++ && ++count[here[2]] <= 100 { clients[here[2]] = clients[here[2]] " " address(peer[1]) }
+        END { for (i = 1; i <= n; i++) print "clients " id " " byte(port[i]) * 256 + byte(substr(port[i], 3)) clients[port[i]] }' || true
+}
+
 # emit_container_service ID: the service that makes a container of Podman, and its file.
 emit_container_service() {
     cs_unit=$(podman inspect --format '{{index .Config.Labels "PODMAN_SYSTEMD_UNIT"}}' "$1" 2>/dev/null </dev/null || true)
-    case "$cs_unit" in *.service) ;; *) return 0 ;; esac
+    # Anybody can write such a label into an image. "-Hhost" would send systemctl to another machine.
+    case "$cs_unit" in -*|*[!A-Za-z0-9:_.@\\-]*) return 0 ;; *.service) ;; *) return 0 ;; esac
     # The first is the file that a person writes, when the second is made from it.
     cs_file=$(systemctl show -p SourcePath -p FragmentPath "$cs_unit" 2>/dev/null </dev/null | awk '
         sub(/^SourcePath=/, "") { source = $0 }
@@ -1629,108 +2070,295 @@ emit_container_service() {
 }
 
 # emit_litellm_key ID PID ARGUMENTS: whether the settings file that LiteLLM reads has a master key:
-# none, env (it takes LITELLM_MASTER_KEY), default (the example that everybody knows), set, or unread.
+# none, env (it takes LITELLM_MASTER_KEY), default (the example that everybody knows), set, or unread,
+# with the path of the file in the container. ARGUMENTS is a list in JSON.
 emit_litellm_key() {
     lk_file=$(printf '%s\n' "$3" | awk '{
-        for (i = 1; i <= NF; i++) {
-            if ($i ~ /^--config=/) { print substr($i, 10); exit }
-            if ($i == "--config" || $i == "-c") { print $(i + 1); exit }
-        }
+        gsub(/\\[nrt]/, " ")
+        gsub(/[][",\047;()\\]|\\u0026/, " ") # a shell can start it as well
+        gsub(/=/, " ")
+        n = split($0, word, " ")
+        for (i = 1; i < n; i++) if (word[i] == "--config") { print word[i + 1]; exit }
+        for (i = 1; i < n; i++) if (word[i] == "-c" && word[i + 1] ~ /\.ya?ml$/) { print word[i + 1]; exit }
     }')
-    lk_state=unread
     case "$lk_file" in
-        '') lk_state=none ;;
-        /*) lk_file="/proc/$2/root${lk_file}" ;;
-        *) lk_file="/proc/$2/cwd/${lk_file}" ;;
+        '') printf 'litellm %s none\n' "$1"; return 0 ;;
+        *[!A-Za-z0-9_./-]*) printf 'litellm %s unread\nunread|settings of LiteLLM|not found\n' "$1"; return 0 ;;
+        /*) ;;
+        *) lk_file="$(readlink "/proc/$2/cwd" 2>/dev/null || true)/${lk_file#./}" ;;
     esac
-    if [ -n "$lk_file" ] && [ -r "$lk_file" ]; then
-        lk_state=$(awk '
-            /^[^[:space:]#]/ { inside = /^general_settings:/ }
-            inside && /^[[:space:]]+["\047]?master_key["\047]?:/ {
-                sub(/^[^:]*:[[:space:]]*/, "")
-                sub(/[[:space:]]+#.*$/, "")
-                gsub(/["\047[:space:]]/, "")
-                state = $0 == "" ? "none" : $0 == "os.environ/LITELLM_MASTER_KEY" ? "env" : $0 == "sk-" "1234" ? "default" : "set"
-            }
-            END { print (state ? state : "none") }' "$lk_file")
+    lk_path="/proc/$2/root${lk_file}"
+    # The container decides what is there: a pipe would keep the audit waiting.
+    if [ ! -f "$lk_path" ] || [ ! -r "$lk_path" ]; then
+        printf 'litellm %s unread %s\nunread|settings of LiteLLM in %s|not readable\n' "$1" "$lk_file" "$lk_file"
+        return 0
     fi
-    printf 'litellm %s %s\n' "$1" "$lk_state"
+    lk_state=$(head -c "$CRED_MAX" "$lk_path" 2>/dev/null | awk '
+        /^[^[:space:]#]/ { inside = /^general_settings:/ }
+        inside && /^[[:space:]]+["\047]?master_key["\047]?:/ {
+            sub(/^[^:]*:[[:space:]]*/, "")
+            sub(/[[:space:]]+#.*$/, "")
+            gsub(/["\047[:space:]]/, "")
+            state = $0 == "" ? "none" : $0 == "os.environ/LITELLM_MASTER_KEY" ? "env" : $0 == "sk-" "1234" ? "default" : "set"
+        }
+        END { print (state ? state : "none") }')
+    printf 'litellm %s %s %s\n' "$1" "$lk_state" "$lk_file"
 }
 
 # emit_compose_files CONTAINERS: the lines in the Compose files of the running containers that set
 # ports, privileges, devices, directories of the host, and names of variables:
-# compose|file|line|service|text. unset|file|service|name|setting is a variable that only the shell
-# can have set, with the setting that takes it.
+# compose|file|line|service|text. unset|file|service|name is a variable that .env does not set, and
+# without which the service does not get what its containers run with.
 emit_compose_files() {
+    # What containers have, in the words of a Compose file. It has passwords, and stays in this shell.
+    cf_has='{{$has := printf "has %s " (index .Config.Labels "com.docker.compose.service")}}{{$has}}image={{.Config.Image}}{{println}}{{$has}}container_name={{.Name}}{{println}}{{$has}}user={{.Config.User}}{{println}}{{$has}}hostname={{.Config.Hostname}}{{println}}{{$has}}working_dir={{.Config.WorkingDir}}{{println}}{{$has}}restart={{.HostConfig.RestartPolicy.Name}}{{println}}{{$has}}network_mode={{.HostConfig.NetworkMode}}{{println}}{{$has}}privileged={{.HostConfig.Privileged}}{{println}}{{$has}}command={{range .Config.Cmd}}{{.}} {{end}}{{println}}{{$has}}entrypoint={{range .Config.Entrypoint}}{{.}} {{end}}{{println}}{{range .Config.Cmd}}{{$has}}{{.}}{{println}}{{end}}{{range .Config.Entrypoint}}{{$has}}{{.}}{{println}}{{end}}{{with .Config.Healthcheck}}{{range .Test}}{{$has}}{{.}}{{println}}{{end}}{{end}}{{range .Config.Env}}{{$has}}{{.}}{{println}}{{end}}{{range $k, $v := .Config.Labels}}{{$has}}{{$k}}={{$v}}{{println}}{{end}}{{range $k, $v := .HostConfig.LogConfig.Config}}{{$has}}{{$k}}={{$v}}{{println}}{{end}}{{range .HostConfig.ExtraHosts}}{{$has}}{{.}}{{println}}{{end}}{{range .HostConfig.Devices}}{{$has}}{{.PathOnHost}}:{{.PathInContainer}}{{println}}{{end}}{{range .Mounts}}{{$has}}{{.Source}}:{{.Destination}}{{println}}{{$has}}source={{.Source}}{{println}}{{$has}}{{.Name}}:{{.Destination}}{{println}}{{$has}}name={{.Name}}{{println}}{{end}}{{range $n, $x := .NetworkSettings.Networks}}{{$has}}{{$n}}{{println}}{{$has}}name={{$n}}{{println}}{{end}}{{range $p, $all := .HostConfig.PortBindings}}{{range $all}}{{$has}}port {{$p}} {{json .}}{{println}}{{end}}{{end}}'
     printf '%s\n' "$1" | awk '
-        match($0, /^label [^ ]+ com\.docker\.compose\.project\.(config_files|working_dir|environment_file)=/) {
-            key = $3
-            gsub(/=.*|^.*project\./, "", key)
+        match($0, /^label [^ -][^ ]* com\.docker\.compose\.project(\.(config_files|working_dir|environment_file))?=/) {
+            key = substr($0, 1, RLENGTH - 1)
+            sub(/^.*\./, "", key)
             if (!($2 in known)) { known[$2] = 1; ids[++n] = $2 }
             value[$2, key] = substr($0, RLENGTH + 1)
         }
         END {
             for (i = 1; i <= n; i++) {
-                p = value[ids[i], "working_dir"] "|" value[ids[i], "environment_file"] "|" value[ids[i], "config_files"]
-                if (!(p in seen)) { seen[p] = 1; print p }
+                p = value[ids[i], "project"] "|" value[ids[i], "working_dir"] "|" value[ids[i], "environment_file"] "|" value[ids[i], "config_files"]
+                if (!(p in seen)) list[++m] = p
+                seen[p] = seen[p] " " ids[i]
             }
-        }' | while IFS='|' read -r cf_dir cf_env cf_files; do
-        # sudo sets some variables anew, so .env does not decide about them.
-        cf_names=$(printf '%s\n' "${cf_env:-.env}" | tr ',' '\n' | while IFS= read -r cf_file; do
-            case "$cf_file" in (/*) ;; (*) cf_file="${cf_dir}/${cf_file}" ;; esac
-            [ -f "$cf_file" ] && [ -r "$cf_file" ] || continue
-            awk '
-                match($0, /^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=/) {
-                    name = substr($0, 1, RLENGTH - 1)
-                    gsub(/^[[:space:]]*(export[[:space:]]+)?|[[:space:]]+$/, "", name)
-                    if (name !~ /^(HOME|LOGNAME|MAIL|PATH|PWD|SHELL|TERM|USER)$/) printf " %s ", name
-                }' "$cf_file"
-        done)
+            for (i = 1; i <= m; i++) print seen[list[i]] "|" list[i]
+        }' | while IFS='|' read -r cf_ids cf_project cf_dir cf_env cf_files; do
+        # shellcheck disable=SC2086
+        cf_known=$(docker inspect --format "$cf_has" $cf_ids 2>/dev/null </dev/null || true
+            printf '%s\n' "${cf_env:-.env}" | tr ',' '\n' | while IFS= read -r cf_file; do
+                case "$cf_file" in (/*) ;; (*) cf_file="${cf_dir}/${cf_file}" ;; esac
+                real_path "" "$cf_file" && [ -f "$cf_file" ] && [ -r "$cf_file" ] || continue
+                awk 'sub(/^[[:space:]]*(export[[:space:]]+)?/, "") && /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=/ { print "set " $0 }' "$cf_file"
+            done)
         printf '%s\n' "$cf_files" | tr ',' '\n' | while IFS= read -r cf_file; do
             case "$cf_file" in /*) ;; *) continue ;; esac
-            if [ -r "$cf_file" ]; then
-                emit_compose_file "$cf_file" "$cf_names"
-            else
+            if ! real_path "" "$cf_file" || [ ! -f "$cf_file" ] || [ ! -r "$cf_file" ]; then
                 printf 'unread|%s|not readable\n' "$cf_file"
+            elif grep -Eq '^(configs|include|name|networks|secrets|services|version|volumes|x-[A-Za-z0-9_.-]+)[[:space:]]*:([[:space:]]|$)' "$cf_file"; then
+                # Images bring labels as well, so the name can be that of any file.
+                printf '%s\n' "$cf_known" | emit_compose_file "$cf_file" "$cf_dir" "$cf_project"
             fi
         done
     done
     return 0
 }
 
-# emit_compose_file FILE NAMES: the lines of one Compose file for emit_compose_files, with their
-# indentation, so that they are a Compose file again when put on their lines. NAMES are the variables
-# that .env sets.
+# emit_compose_file FILE DIR PROJECT: the lines of one Compose file for emit_compose_files, with their
+# indentation and without comments and values of variables. A variable that takes its value from
+# another one, and an empty one, is in the environment of the container. A value that goes on over
+# several lines counts as text, whatever it looks like. The first input is what the containers have
+# and what .env sets. Awk would read the "\n" in the name of a directory as the end of a line in an
+# option.
 emit_compose_file() {
-    awk -v f="$1" -v names="$2" '
-        function emit(text) { print "compose|" f "|" NR "|" service "|" substr($0, 1, col) text }
+    CF_PATH="$1" CF_DIR="$2" CF_PROJECT="$3" awk '
+        function emit(text) { print "compose|" f "|" FNR "|" service "|" substr($0, 1, col) text }
         function bare(s) { gsub(/^[[:space:]]*["\047]?|["\047]?[[:space:]]*$/, "", s); return s }
-        function unset(s, by,    name) {
-            gsub(/\$\$/, "", s)
-            while (match(s, /\$([{][A-Za-z_][A-Za-z0-9_]*(:?[?][^}]*)?[}]|[A-Za-z_][A-Za-z0-9_]*)/)) {
-                name = substr(s, RSTART + 1, RLENGTH - 1)
-                s = substr(s, RSTART + RLENGTH)
-                gsub(/[{}]|:?[?].*/, "", name)
-                if (!index(names, " " name " ") && !((service, name, by) in said)) print "unset|" f "|" service "|" name "|" by
-                said[service, name, by] = 1
-            }
+        function plainly(s) { gsub(/["\047\\]/, "", s); gsub(/[[:space:]]+/, " ", s); return s }
+        function have(s) {
+            has[box, s] = has["", s] = 1
+            if (sub(/\/tcp$/, "", s)) has[box, s] = has["", s] = 1
+            if (index(s, project "_") == 1) have(substr(s, length(project) + 2))
+            if (match(s, /^[A-Za-z_][A-Za-z0-9_]*=./)) named[box, substr(s, 1, RLENGTH - 2)] = 1
         }
-        { sub(/\r$/, "") }
-        /^[[:space:]]*(#|$)/ { next }
+        # What s is when only .env sets variables. The names of others are in lost then, and what they give is
+        # between two \001. must is set when nobody knows what they give.
+        function fill(s,    out, i, c, deep, name, word, op, empty, v) {
+            while ((i = index(s, "$")) > 0) {
+                out = out substr(s, 1, i - 1)
+                s = substr(s, i + 1)
+                if (!match(s, /^([{]?[A-Za-z_][A-Za-z0-9_]*|[$])/)) { out = out "$"; continue }
+                name = substr(s, 1, RLENGTH)
+                s = substr(s, RLENGTH + 1)
+                if (name == "$") { out = out name; continue }
+                word = ""
+                v = name
+                if (sub(/^[{]/, "", name)) {
+                    for (i = deep = 1; deep && i <= length(s); i++) {
+                        c = substr(s, i, 1)
+                        if (c == "{") deep++
+                        if (c == "}") deep--
+                    }
+                    word = substr(s, 1, i - 2)
+                    s = substr(s, i)
+                    v = name
+                }
+                # A password with a "$" in it is a variable for Compose, but not for the person who wrote it.
+                else if (key !~ plain && (name ~ /[a-z]/ || out ~ /[A-Za-z0-9]$/)) v = "..."
+                op = ""
+                empty = word ~ /^:/
+                if (match(word, /^:?[-+?]/)) { op = substr(word, RLENGTH, 1); word = substr(word, RLENGTH + 1) }
+                if (name in set && !(name in own)) {
+                    v = set[name]
+                    if (op == "-" && empty && v == "" || op == "+" && !(empty && v == "")) v = fill(word)
+                    out = out v
+                    continue
+                }
+                lost = lost " " v
+                if (op == "?" || name in own && own[name] == "?") must = 1
+                out = out "\001" (name in own ? own[name] : op == "-" ? fill(word) : "") "\001"
+            }
+            return out s
+        }
+        # Whether the containers have each part of a line that is between two \001. In part of a longer text, the
+        # words have to be there.
+        function same(s, part,    parts, n, i, k, v) {
+            n = split(s, parts, depth || s ~ /^(-[[:space:]]+)?([^[:space:]]+:[[:space:]]+)?[[{]/ ? "[][{},]" : "\002")
+            for (i = 1; i <= n; i++) {
+                v = parts[i]
+                if (!gsub(/\001/, "", v)) continue
+                while (sub(/^[[:space:]]*-[[:space:]]+/, "", v)) { }
+                k = ""
+                if (match(v, /^[[:space:]]*["\047]?[A-Za-z0-9_.@\/-]+["\047]?:([[:space:]]+|$)/)) {
+                    k = bare(substr(v, 1, RLENGTH))
+                    sub(/["\047]?:$/, "=", k)
+                    v = substr(v, RLENGTH + 1)
+                }
+                if (n == 1 && (part || key ~ /^(command|entrypoint|healthcheck)$/)) {
+                    v = plainly(v)
+                    if (v !~ /^ ?$/ && !index(words[service], " " k v " ") && !index(words[service], " " v " ")) return 0
+                    continue
+                }
+                if (((service, k v) in has)) continue
+                v = bare(v)
+                if (v ~ /^[^:]+:\/[^:]*:[A-Za-z,]+$/) sub(/:[A-Za-z,]+$/, "", v)
+                if (k == "" || k == "source=") sub(/^\.\//, dir "/", v)
+                if (!((service, k v) in has)) return 0
+            }
+            return 1
+        }
+        function say(names,    list, n, i) {
+            n = split(names, list, " ")
+            for (i = 1; i <= n; i++) if (!((service, list[i]) in said)) { print "unset|" f "|" service "|" list[i]; said[service, list[i]] = 1 }
+        }
+        function unset(s, part) {
+            if (key == "build") return # Compose uses the image that is there
+            lost = must = ""
+            if (key == "volumes" && match(s, /^(-[[:space:]]*)?(source:[[:space:]]*)?["\047]?~/)) {
+                lost = "~"
+                s = substr(s, 1, RLENGTH - 1) "\001" own["HOME"] "\001" substr(s, RLENGTH + 1)
+            }
+            s = fill(s)
+            if (lost != "" && (must || !same(s, part))) say(lost)
+        }
+        # Follows the quotes, the brackets, and the texts of several lines, and returns the line without its comment.
+        function follow(s,    i, c, start, first, from) {
+            start = first = quote == "" # here starts a value, or the first word of the line
+            for (i = 1; i <= length(s); i++) {
+                c = substr(s, i, 1)
+                if (quote != "") {
+                    if (c == "\\" && quote == "\"" || c == "\047" && quote == c && substr(s, i + 1, 1) == c) i++
+                    else if (c == quote) quote = ""
+                    continue
+                }
+                if (c ~ /[[:space:]]/) continue
+                if (c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[[:space:]]/)) { s = substr(s, 1, i - 1); break }
+                if (first && c == "-" && substr(s, i + 1, 1) ~ /^[[:space:]]?$/) { from = i; continue }
+                if (start && c ~ /[!&]/) { while (substr(s, i + 1, 1) ~ /[^[:space:]]/) i++; continue }
+                if (start && !depth && c ~ /[|>]/) { sub(/[[:space:]]+#.*$/, "", s); block = col + from; break }
+                if (first) from = i
+                first = 0
+                if (start && c ~ /["\047]/) quote = c
+                if (start && c ~ /[[{]/) { depth++; continue }
+                if (depth && c ~ /[]}]/) depth--
+                start = depth ? c ~ /[:,]/ : c == ":" && substr(s, i + 1, 1) ~ /^[[:space:]]?$/
+            }
+            sub(/[[:space:]]+$/, "", s)
+            return s
+        }
+        BEGIN {
+            f = ENVIRON["CF_PATH"]
+            dir = ENVIRON["CF_DIR"]
+            project = ENVIRON["CF_PROJECT"]
+            plain = "^(<<|extends|image|privileged|network_mode|ports|volumes|cap_add|devices)$"
+            links = "^<<:[[:space:]]*([*][A-Za-z0-9_.-]+|\\[[][*A-Za-z0-9_., -]+\\])$"
+            # sudo sets these, so .env does not decide about them.
+            own["HOME"] = "/root"
+            own["USER"] = own["LOGNAME"] = "root"
+            own["COMPOSE_PROJECT_NAME"] = project
+            own["MAIL"] = own["PATH"] = own["PWD"] = own["SHELL"] = own["TERM"] = "?"
+        }
+        # The first input: "has SERVICE ..." and more lines of its text, then "set NAME=value".
+        input == 1 && $1 == "set" {
+            sub(/^set /, "")
+            sub(/\r$/, "")
+            name = v = $0
+            sub(/[[:space:]]*=.*/, "", name)
+            sub(/^[^=]*=[[:space:]]*/, "", v)
+            if (v ~ /^".*"|^\047.*\047/) v = substr(v, 2, index(substr(v, 2), substr(v, 1, 1)) - 1)
+            else sub(/[[:space:]]+(#.*)?$|^#.*$/, "", v)
+            set[name] = v
+            next
+        }
+        input == 1 {
+            if ($1 == "has") {
+                box = $2
+                $0 = substr($0, length(box) + 6)
+                if ($1 == "port") {
+                    sub(/^port /, "")
+                    port = $1
+                    ip = $0
+                    sub(/.*"HostIp":"/, "", ip)
+                    sub(/".*/, "", ip)
+                    sub(/.*"HostPort":"/, "")
+                    sub(/".*/, "")
+                    has[box, "published=" $0] = has["", "published=" $0] = 1
+                    $0 = $0 ":" port
+                    if (ip == "") { ip = "0.0.0.0"; have($0) }
+                    $0 = ip ":" $0
+                }
+                sub(/^container_name=\//, "container_name=")
+                have($0)
+            }
+            words[box] = words[box] " " plainly($0) " "
+            words[""] = words[""] " " plainly($0) " "
+            next
+        }
         {
+            sub(/\r$/, "")
             match($0, /^ */)
             col = RLENGTH
             body = substr($0, col + 1)
-            sub(/[[:space:]]+#.*$/, "", body)
-            sub(/[[:space:]]+$/, "", body)
         }
+        block && (col >= block || body == "") { unset(body, 1); next }
+        { block = 0 }
+        quote != "" {
+            unset(body, 1)
+            if (inside && body != "") {
+                if (!col) cut = 1
+                if (col <= (key == "environment" ? entry_col : key_col)) emit("\"")
+            }
+            follow(body)
+            next
+        }
+        body ~ /^(#|$)/ { next }
+        depth {
+            unset(body)
+            body = follow(body)
+            if (key ~ plain) emit(body)
+            next
+        }
+        { body = follow(body) }
         col == 0 {
             service = key = ""
             service_col = key_col = 0
             inside = body ~ /^services[[:space:]]*:$/
             if (inside) emit("services:")
         }
-        !inside { unset(body, ""); next }
+        !inside {
+            if (col || body !~ /^name:/) unset(body) # the commands of a plan have the name of the project
+            # What services can take from a template: the names of the settings, and anchors.
+            at = index(body, ":")
+            name = bare(substr(body, 1, at - 1))
+            body = substr(body, at + 1)
+            at = match(body, /^[[:space:]]+&[A-Za-z0-9_.-]+/) ? substr(body, 1, RLENGTH) : ""
+            if (name == "<<") emit(("<<:" body) ~ links ? "<<:" body : "<<: inline")
+            else if (name ~ /^[A-Za-z0-9_.-]+$/ && (!col && body == "" || at != "" || name ~ plain || name == "environment")) emit(name ":" at (at != "" && length(body) > length(at) ? " inline" : ""))
+            next
+        }
         col == 0 { next }
         !service_col { service_col = col }
         col <= service_col {
@@ -1739,7 +2367,8 @@ emit_compose_file() {
             service = bare(service)
             key = ""
             key_col = 0
-            emit(substr(body, 1, index(body, ":")))
+            emit(body ~ /:([[:space:]]+&[A-Za-z0-9_.-]+)?$/ ? body : substr(body, 1, index(body, ":")) " inline")
+            if (cut) emit("\"")
             next
         }
         !key_col { key_col = col }
@@ -1747,26 +2376,28 @@ emit_compose_file() {
             key = body
             sub(/[[:space:]]*:.*$/, "", key)
             entry_col = 0
-        }
-        key == "environment" && entry_col != col {
-            unset(body, "")
-            if (col == key_col && body !~ /^-/) { emit(body ~ /:$/ ? body : "environment: inline"); next }
-            if (entry_col) next
-            entry_col = col
+            if (key == "environment") {
+                unset(body)
+                emit(body ~ /:([[:space:]]+[&*][A-Za-z0-9_.-]+)?$/ ? body : "environment: inline")
+                next
+            }
         }
         key == "environment" {
-            item = sub(/^-[[:space:]]*/, "", body)
+            item = sub(/^-[[:space:]]+/, "", body)
+            if (!entry_col) { entry_col = col; list = item }
             if (item) body = bare(body)
             at = index(body, item ? "=" : ":")
             name = bare(at ? substr(body, 1, at - 1) : body)
-            unset(!at || !item && at == length(body) ? "$" name : body, name)
-            emit(item ? "- " name : name ":")
+            if (name !~ /^([A-Za-z_][A-Za-z0-9_]*|<<)$/) name = ""
+            if (col != entry_col || item != list || !item && !at) name = ""
+            if (name == "" || at && (item || at < length(body))) unset(body, quote != "")
+            else if (!(name in set) && (service, name) in named) say(name)
+            if (name != "") emit(item ? "- " name : name ":")
             next
         }
-        { unset(body, "") }
-        key == "volumes" && body ~ /^(-[[:space:]]*)?(source:[[:space:]]*)?["\047]?~/ { unset("$HOME", "") }
-        key == "<<" { body = "<<:" }
-        key ~ /^(<<|image|privileged|network_mode|ports|volumes|cap_add|devices)$/ { emit(body) }' "$1"
+        { unset(body, quote != "") }
+        key == "<<" && body !~ links && body !~ /^-[[:space:]]+[*][A-Za-z0-9_.-]+$/ { body = body ~ /:$/ ? body : "<<: inline" }
+        key ~ plain { emit(body) }' input=1 - input=2 "$1"
 }
 
 emit_lastlog() {
@@ -1818,10 +2449,11 @@ emit_accounts() {
     for ac_file in /var/lib/systemd/linger/*; do
         [ -f "$ac_file" ] && printf 'linger|%s\n' "$(basename "$ac_file")"
     done
-    # systemd-logind notes every login. lastlog has none without a terminal: a deployment, a copy of files.
+    # systemd-logind notes every login. lastlog has none without a terminal: a deployment, a copy of files. Every user can
+    # write to the journal, and the journal itself notes who did.
     if command -v journalctl >/dev/null 2>&1; then
         journalctl -q --no-pager -o short-unix -r -n 20000 --since=-60d \
-            MESSAGE_ID=8d45620c1a4348dbb17410da57c60c66 2>/dev/null </dev/null | awk '
+            _UID=0 MESSAGE_ID=8d45620c1a4348dbb17410da57c60c66 2>/dev/null </dev/null | awk '
             match($0, /of user [^ ]+/) {
                 user = substr($0, RSTART + 8, RLENGTH - 8)
                 gsub(/\047|\.$/, "", user)
@@ -1858,6 +2490,192 @@ emit_sudo_rights() {
 }
 # <<< live system sections
 
+# section HEADER COMMAND...: a section of the output. Users and programs of the host choose some of the names in it. None
+# of them makes a header of its own.
+section() {
+    echo "===KYUU_$1==="
+    shift
+    se_out=$("$@")
+    [ -z "$se_out" ] || printf '%s\n' "$se_out" | tr -d '\001-\010\013-\037\177' | sed 's/=KYUU_/= KYUU_/g'
+}
+
+# >>> web servers
+
+AWK_PLACE='
+# An address without account, path and query, or "_" where the account can end in more than one place.
+function place(s,   kind, i) {
+    i = index(s, "://"); kind = ""
+    if (i) { kind = substr(s, 1, i + 2); s = substr(s, i + 3) }
+    if (match(s, /[\/?#]/)) { if (index(substr(s, RSTART), "@")) return "_"; s = substr(s, 1, RSTART - 1) }
+    sub(/^.*@/, "", s)
+    return kind ~ /^(\$?[a-z][a-z0-9+._-]*:\/\/)?$/ && s ~ /^[][A-Za-z0-9_.:$*-]*$/ ? kind s : "_"
+}
+function name(s) { return s ~ /[ \t"\047`{};#]/ ? "_" : s }
+function path(s) { return random(s) ? "_" : name(s) }
+'
+# The settings that the "websites" section leaves out: where requests go, which certificate visitors get, and what a
+# web server tells about itself. The lines have the same numbers.
+#
+# The value of a variable is printed when requests go to it, or when it is one of those that Nginx Proxy Manager sets for
+# a file with the rest. Of a condition only the variable is printed, and with "geo" those that depend on the address.
+# "passes" is the program to which the directive on the same line sends requests.
+WEB_MORE_NGINX='
+BEGIN { BLOCKS = "^(http|server|location|if|upstream|geo)$"; split("$forward_scheme $server $port", U, " "); for (i in U) used[U[i]] = 1 }
+function say(line) { L[++lines] = NR "\t" line }
+function put(end,   d, i, out) {
+    d = (n ? W[1] : "")
+    if (end == "{") {
+        for (i = 2; i <= n; i++) out = out W[i]
+        if (d == "upstream") up = name(W[2])
+        else if (d == "geo") say("geo\t" name(W[n]))
+        else if (d == "if" && match(out, /^\(\$[A-Za-z0-9_]+/) && out !~ /^\(\$(uri|request_uri|document_uri)[^A-Za-z0-9_]/) say("if\t" substr(out, 2, RLENGTH - 1) "\t{")
+        return
+    }
+    if (end == "}") { up = ""; return }
+    if (d == "server" && up != "") say("upstream\t" up "\t" place(W[2]))
+    else if (d == "set" && n == 3) { say("set\t" name(W[2]) "\t" place(W[3])); of[lines] = W[2] }
+    else if (d ~ /^[a-z]+_pass$/) {
+        say(d "\t" place(W[2]))
+        while (match(W[2], /\$[A-Za-z0-9_]+/)) { used[substr(W[2], RSTART, RLENGTH)] = 1; W[2] = substr(W[2], RSTART + RLENGTH) }
+    }
+    else if (d == "ssl_certificate") say(d "\t" (W[2] ~ /^(data|engine|store):/ ? "_" : name(W[2])))
+    else if (d ~ /^(ssl_(reject_handshake|verify_client|protocols|ecdh_curve|session_(cache|timeout|tickets))|server_tokens|http2|set_real_ip_from)$/) {
+        out = d
+        for (i = 2; i <= n; i++) out = out "\t" name(W[i])
+        say(out)
+    }
+}
+END { for (i = 1; i <= lines; i++) if (!(i in of) || of[i] in used) print L[i] }
+'"$AWK_PLACE$NGINX_AWK"
+WEB_MORE_APACHE="$AWK_RANDOM$AWK_PLACE"'
+{
+    line = $0; sub(/\r$/, "", line)
+    if (more != "") { line = more " " line; more = "" }
+    if (line ~ /\\$/) { more = substr(line, 1, length(line) - 1); next }
+    sub(/^[ \t]+/, "", line); gsub(/"/, "", line)
+    if (line ~ /^</ && match(line, /.*>/)) line = substr(line, 1, RLENGTH - 1)
+    n = split(line, W, /[ \t]+/); d = tolower(W[1])
+    if (d == "proxypass") { i = (W[2] ~ /^\// ? 3 : 2); if (n >= i) print NR "\t" d "\t" (i > 2 ? address(name(W[2])) : "") "\t" (W[i] == "!" ? "!" : place(W[i])) }
+    else if (d == "rewriterule" && W[4] ~ /[[,](P|proxy)[],]/) { sub(/%\{REQUEST_URI\}.*/, "", W[3]); print NR "\tpasses\t" place(W[3]) }
+    else if (d == "rewritecond" && W[2] ~ /^%\{[A-Za-z_]+(:[A-Za-z-]+)?\}$/ && W[2] !~ /REQUEST_(URI|FILENAME)/) print NR "\t" d "\t" W[2]
+    else if (d ~ /^<proxy(match)?$/) { i = (W[2] == "~" ? 3 : 2); print NR "\t" (i > 2 ? "<proxymatch" : d) "\t" (W[i] ~ /@/ ? "_" : address(name(W[i]))) }
+    else if (d ~ /^<(if|elseif|else)$/) print NR "\t<if"
+    else if (d ~ /^(servertokens|sslengine|sslcertificatefile|sslverifyclient|remoteipinternalproxy)$/) {
+        line = d
+        for (i = 2; i <= n; i++) line = line "\t" name(W[i])
+        print NR "\t" line
+    }
+}
+'
+WEB_MORE_CADDY="$AWK_RANDOM$AWK_PLACE"'
+{
+    sub(/\r$/, "")
+    if (text != "") { if ($1 == text) text = ""; next }
+    if (match($0, /<<[A-Za-z0-9_-]+[ \t]*$/)) { text = substr($0, RSTART + 2); sub(/[ \t]+$/, "", text); next }
+    if ($1 == "tls" && $2 ~ /^\//) print NR "\ttls\t" name($2)
+    if ($1 == "reverse_proxy") at = NR
+    else if ($1 != "to" || !at) next
+    for (i = 2; i <= NF && $i !~ /^[{#]/; i++) if (i > 2 || $i !~ /^([\/@]|\*$)/) print at "\tpasses\t" place($i)
+}
+'
+
+# certificate_names FILE: the names in a certificate, with commas, and "|cloudflare" when only Cloudflare trusts it.
+certificate_names() {
+    # shellcheck disable=SC2086
+    $ws_run openssl x509 -in "$1" -noout -text 2>/dev/null </dev/null | awk '
+        /^ *Issuer:/ && /CloudFlare Origin/ { origin = "|cloudflare" }
+        /^ *Subject:/ && match($0, /CN *= *[^,\/ ]+/) { cn = substr($0, RSTART, RLENGTH); sub(/^CN *= */, "", cn) }
+        /DNS:/ { for (i = 1; i <= NF; i++) if ($i ~ /^DNS:/) { gsub(/^DNS:|,$/, "", $i); names = names (names == "" ? "" : ",") $i } }
+        END { if (names == "") names = cn; if (names ~ /^[A-Za-z0-9.*_,-]+$/) print names origin }'
+}
+
+# changeable PATHS: which of these files and of the directories above them accounts other than root can change.
+changeable() {
+    printf '%s\n' "$1" | while IFS= read -r ch_f; do
+        printf '%s\n' "$ch_f"
+        readlink -f "$ch_f" 2>/dev/null || true
+    done | awk '/^\// { while ($0 != "") { if (!seen[$0]++) print; sub(/\/[^\/]*$/, "") }; if (!seen["/"]++) print "/" }' |
+        tr '\n' '\000' | xargs -0 sh -c 'exec find -L "$@" -maxdepth 0 \( ! -user 0 -o -perm "-20" -o -perm "-2" \) -print' sh 2>/dev/null |
+        head -n 5
+}
+
+# emit_web_servers WEBSITES: what the output of emit_websites leaves out about each web server in it.
+emit_web_servers() {
+    if timeout 5 true >/dev/null 2>&1; then ws_run="timeout${NL}5"; fi
+    time_for 15
+    printf '%s\n' "$1" | awk -F'|' '$1 == "server" && $5 != "?" && !seen[$0]++' | while IFS='|' read -r wv_x wv_kind wv_exe wv_conf wv_id wv_by; do
+        export WV_LINE="server|$wv_kind|$wv_exe|$wv_conf|$wv_id|$wv_by"
+        printf '%s\n' "$WV_LINE"
+        wv_what="the settings of $wv_kind in $wv_conf"
+        if late "$wv_what"; then continue; fi
+        case "$wv_kind" in
+            nginx) wv_names=nginx; wv_awk="$WEB_MORE_NGINX" ;;
+            apache) wv_names="apache2 httpd"; wv_awk="$WEB_MORE_APACHE" ;;
+            *) wv_names=caddy; wv_awk="$WEB_MORE_CADDY" ;;
+        esac
+        wv_pre=""; wv_mounts=""
+        if [ "$wv_id" != "-" ]; then
+            for wv_p in $(for wv_n in $wv_names; do web_pids "$wv_n"; done); do
+                [ "$(readlink "/proc/$wv_p/exe" 2>/dev/null | sed 's/ (deleted)$//')" = "$wv_exe" ] || continue
+                if grep -v '/user\.slice/' "/proc/$wv_p/cgroup" 2>/dev/null | grep -q "$wv_id"; then wv_pre="/proc/$wv_p/root"; break; fi
+            done
+            if [ -z "$wv_pre" ]; then unread "$wv_what" "it does not run any more"; continue; fi
+            for wv_engine in docker podman; do
+                [ -z "$wv_mounts" ] && command -v "$wv_engine" >/dev/null 2>&1 || continue
+                wv_mounts=$("$wv_engine" inspect --format '{{range .Mounts}}{{.Destination}}|{{.Source}}{{println}}{{end}}' "$wv_id" 2>/dev/null </dev/null) || wv_mounts=""
+            done
+        fi
+        if [ "$wv_kind" = "nginx" ] && disk_file "$wv_pre" "$wv_exe"; then
+            # shellcheck disable=SC2086
+            printf 'version|%s\n' "$($ws_run grep -a -o 'nginx/[0-9][0-9.]*' "$wv_pre$rp_path" 2>/dev/null | head -n 1)"
+            # shellcheck disable=SC2086
+            if $ws_run grep -q ssl_reject_handshake "$wv_pre$rp_path" 2>/dev/null; then echo "rejects"; fi
+        fi
+        # A line for each file and each directory of files: its name, and where it is without links.
+        wv_files=$(printf '%s\n' "$1" | awk -F'|' '$1 == "server" { on = ($0 == ENVIRON["WV_LINE"]) } on && $1 == "conf" { print $2 "|" $3 }')
+        wv_dirs=$(printf '%s\n' "$1" | awk -F'\t' -v dir="${wv_conf%/*}" '
+            /^server\|/ { on = ($0 == ENVIRON["WV_LINE"]) }
+            on && $2 ~ /^(include|includeoptional)$/ { d = $3; if (d !~ /^\//) d = dir "/" d; sub(/\/[^\/]*$/, "", d); if (d !~ /[*?[]/ && !seen[d]++) print d }' |
+            while IFS= read -r wv_d; do if real_path "$wv_pre" "$wv_d"; then printf '%s|%s\n' "$wv_d" "$rp_path"; fi; done)
+        printf '%s\n' "$wv_dirs" | awk -F'|' 'NF && $1 != $2 { print "link|" $0 }'
+        if [ "$wv_id" = "-" ]; then
+            wv_others=$(changeable "$wv_exe$NL$(printf '%s\n%s\n' "$wv_files" "$wv_dirs" | cut -d'|' -f1)")
+            if [ -z "$wv_others" ] && [ "$wv_by" != "root" ]; then wv_others="$wv_exe"; fi
+        else
+            wv_others=$(changeable "$(printf '%s\n%s\n' "$wv_files" "$wv_dirs" | cut -d'|' -f2 | WV_MOUNTS="$wv_mounts" awk '
+                BEGIN { n = split(ENVIRON["WV_MOUNTS"], M, "\n") }
+                {
+                    best = ""; to = ""
+                    for (i = 1; i <= n; i++) {
+                        split(M[i], P, "|")
+                        if (P[1] != "" && index($0 "/", P[1] "/") == 1 && length(P[1]) > length(best)) { best = P[1]; to = P[2] substr($0, length(best) + 1) }
+                    }
+                    if (to != "") print to
+                }')")
+            if [ "$wv_by" != "root" ]; then wv_others="$wv_exe$NL$wv_others"; fi
+        fi
+        printf '%s\n' "$wv_others" | awk 'NF { print "others|" $0 }'
+        wv_out=$(printf '%s\n' "$wv_files" | while IFS='|' read -r wv_f wv_at; do
+            if [ -z "$wv_f" ]; then continue; fi
+            if late "$wv_what"; then break; fi
+            # The account that owns the directory can have put something else there since.
+            if ! disk_file "$wv_pre" "$wv_at" || [ "$rp_path" != "$wv_at" ]; then unread "$wv_what" "$wv_f has changed"; break; fi
+            # What a fix sees when it leaves out its own lines: the last line has an end.
+            # shellcheck disable=SC2086
+            printf 'conf|%s\nsum|%s\n' "$wv_f" "$($ws_run grep -a '' "$wv_pre$wv_at" 2>/dev/null | cksum | cut -d' ' -f1)"
+            web_read "$wv_pre$wv_at" "$wv_awk" || :
+        done)
+        printf '%s\n' "$wv_out"
+        printf '%s\n' "$wv_out" | awk -F'\t' '$2 ~ /^(ssl_certificate|sslcertificatefile|tls)$/ && $3 != "_" && !seen[$3]++ { print $3 }' | while IFS= read -r wv_c; do
+            if late "$wv_what"; then break; fi
+            case "$wv_c" in /*) wv_at="$wv_c" ;; *) wv_at="${wv_conf%/*}/$wv_c" ;; esac
+            if disk_file "$wv_pre" "$wv_at"; then printf 'cert|%s|%s\n' "$wv_c" "$(certificate_names "$wv_pre$rp_path")"; fi
+        done
+    done
+    return 0
+}
+# <<< web servers
+
 is_root() {
     [ "$(id -u 2>/dev/null || echo 1)" = "0" ]
 }
@@ -1865,38 +2683,25 @@ is_root() {
 # Privileged read-only helper mode invoked strictly via /etc/sudoers.d/kyuu-ro
 # with zero user-controlled parameters.
 if [ "$MODE" = "protected" ]; then
-    echo "===KYUU_PROTECTED_CREDENTIAL_FILES==="
-    emit_credential_files "" "/etc/passwd" protected
-    echo "===KYUU_PROTECTED_SUDOERS==="
-    emit_sudoers_files "/etc"
-    echo "===KYUU_PROTECTED_AUTHORIZED_KEYS==="
-    emit_authorized_keys "/etc/passwd" "" "$(key_files)"
+    section PROTECTED_CREDENTIAL_FILES emit_credential_files "" "/etc/passwd" protected
+    section PROTECTED_SUDOERS emit_sudoers_files "/etc"
+    section PROTECTED_AUTHORIZED_KEYS emit_authorized_keys "/etc/passwd" "" "$(key_files)"
     PROTECTED_SOCKETS=$(emit_sockets)
-    echo "===KYUU_PROTECTED_SOCKETS==="
-    printf '%s\n' "$PROTECTED_SOCKETS"
-    echo "===KYUU_PROTECTED_SERVICES==="
-    emit_services "$PROTECTED_SOCKETS"
-    echo "===KYUU_PROTECTED_LOADED==="
-    emit_loaded
-    echo "===KYUU_PROTECTED_FIREWALL==="
-    emit_firewall
-    echo "===KYUU_PROTECTED_SSHD==="
-    emit_sshd
+    section PROTECTED_SOCKETS printf '%s\n' "$PROTECTED_SOCKETS"
+    section PROTECTED_SERVICES emit_services "$PROTECTED_SOCKETS"
+    section PROTECTED_LOADED emit_loaded
+    section PROTECTED_FIREWALL emit_firewall
+    section PROTECTED_SSHD emit_sshd
     PROTECTED_CONTAINERS=$(emit_containers)
-    echo "===KYUU_PROTECTED_CONTAINERS==="
-    printf '%s\n' "$PROTECTED_CONTAINERS"
-    emit_compose_files "$PROTECTED_CONTAINERS"
+    section PROTECTED_CONTAINERS printf '%s\n' "$PROTECTED_CONTAINERS" "$(emit_compose_files "$PROTECTED_CONTAINERS")"
     PROTECTED_APP_FILES=$(emit_app_files "" "$PROTECTED_CONTAINERS")
-    echo "===KYUU_PROTECTED_APP_FILES==="
-    printf '%s\n' "$PROTECTED_APP_FILES"
-    echo "===KYUU_PROTECTED_WEBSITES==="
-    emit_websites "$PROTECTED_APP_FILES"
-    echo "===KYUU_PROTECTED_PROGRAMS==="
-    emit_programs
-    echo "===KYUU_PROTECTED_ACCOUNTS==="
-    emit_accounts
-    echo "===KYUU_PROTECTED_LASTLOG==="
-    emit_lastlog
+    section PROTECTED_APP_FILES printf '%s\n' "$PROTECTED_APP_FILES"
+    PROTECTED_WEBSITES=$(emit_websites "$PROTECTED_APP_FILES")
+    section PROTECTED_WEBSITES printf '%s\n' "$PROTECTED_WEBSITES"
+    section PROTECTED_WEB_SERVERS emit_web_servers "$PROTECTED_WEBSITES"
+    section PROTECTED_PROGRAMS emit_programs
+    section PROTECTED_ACCOUNTS emit_accounts
+    section PROTECTED_LASTLOG emit_lastlog
     exit 0
 fi
 
@@ -1923,11 +2728,16 @@ protected_section() {
     '
 }
 
-# fixture_section FILE: a section of a recorded host, kept under network/.
+# either NAME COMMAND...: what the privileged call printed, or the output of a command where that has nothing.
+either() {
+    if has_protected "$1"; then protected_section "$1"; else shift; "$@"; fi
+}
+
+# fixture_section FILE...: a section of a recorded host, kept under network/.
 fixture_section() {
-    if [ -r "${ROOT_PREFIX}/network/$1" ]; then
-        cat "${ROOT_PREFIX}/network/$1"
-    fi
+    for fs_file in "$@"; do
+        if [ -r "${ROOT_PREFIX}/network/$fs_file" ]; then cat "${ROOT_PREFIX}/network/$fs_file"; fi
+    done
 }
 
 emit_tunnels() {
@@ -1955,104 +2765,71 @@ emit_tunnels() {
 
 # emit_access_sections: the rules of sudo and the keys that log in.
 emit_access_sections() {
-    echo "===KYUU_SECTION:sudoers==="
-    if has_protected SUDOERS; then
-        protected_section SUDOERS
-    else
-        if [ -z "$ROOT_PREFIX" ] && [ ! -r /etc/sudoers ] && [ -e /etc/sudoers ]; then
-            echo "unread|/etc/sudoers|permission denied"
-        fi
-        emit_sudoers_files "$ETC_DIR"
-    fi
-    echo "===KYUU_SECTION:authorized_keys==="
+    section SECTION:sudoers either SUDOERS emit_sudoers_files "$ETC_DIR"
     if has_protected AUTHORIZED_KEYS; then
-        protected_section AUTHORIZED_KEYS
+        section SECTION:authorized_keys protected_section AUTHORIZED_KEYS
     elif [ -n "$ROOT_PREFIX" ]; then
-        emit_authorized_keys "${ETC_DIR}/passwd" "$ROOT_PREFIX" ".ssh/authorized_keys .ssh/authorized_keys2"
+        section SECTION:authorized_keys emit_authorized_keys "${ETC_DIR}/passwd" "$ROOT_PREFIX" ".ssh/authorized_keys .ssh/authorized_keys2"
     else
-        emit_authorized_keys "/etc/passwd" "" "$(key_files)"
+        section SECTION:authorized_keys emit_authorized_keys "/etc/passwd" "" "$(key_files)"
     fi
 }
 
 emit_live_sections() {
     if [ -n "$ROOT_PREFIX" ]; then
-        echo "===KYUU_SECTION:listening_sockets==="
-        fixture_section listening_sockets.txt
-        echo "===KYUU_SECTION:services==="
-        fixture_section services.txt
-        echo "===KYUU_SECTION:loaded==="
-        fixture_section loaded.txt
-        echo "===KYUU_SECTION:updates==="
-        fixture_section updates.txt
-        echo "===KYUU_SECTION:firewall==="
-        fixture_section ufw_status.txt
-        fixture_section firewall.txt
-        echo "===KYUU_SECTION:network==="
-        fixture_section network.txt
-        echo "===KYUU_SECTION:sshd==="
-        fixture_section sshd.txt
-        echo "===KYUU_SECTION:containers==="
-        fixture_section containers.txt
-        echo "===KYUU_SECTION:app_files==="
-        emit_app_files "$ROOT_PREFIX" ""
-        echo "===KYUU_SECTION:websites==="
-        fixture_section websites.txt
-        echo "===KYUU_SECTION:programs==="
-        fixture_section programs.txt
-        echo "===KYUU_SECTION:accounts==="
-        fixture_section accounts.txt
-        echo "===KYUU_SECTION:tunnels==="
+        section SECTION:listening_sockets fixture_section listening_sockets.txt
+        section SECTION:services fixture_section services.txt
+        section SECTION:loaded fixture_section loaded.txt
+        section SECTION:updates fixture_section updates.txt
+        section SECTION:firewall fixture_section ufw_status.txt firewall.txt
+        section SECTION:network fixture_section network.txt
+        section SECTION:sshd fixture_section sshd.txt
+        section SECTION:containers fixture_section containers.txt
+        section SECTION:app_files emit_app_files "$ROOT_PREFIX" ""
+        section SECTION:websites fixture_section websites.txt
+        section SECTION:web_servers fixture_section web_servers.txt
+        section SECTION:programs fixture_section programs.txt
+        section SECTION:accounts fixture_section accounts.txt
         if [ -r "${ROOT_PREFIX}/network/tunnels.txt" ]; then
-            fixture_section tunnels.txt
+            section SECTION:tunnels fixture_section tunnels.txt
         else
-            echo "none"
+            section SECTION:tunnels echo none
         fi
         return 0
     fi
 
-    LIVE_SOCKETS=$(if has_protected SOCKETS; then protected_section SOCKETS; else emit_sockets; fi)
-    echo "===KYUU_SECTION:listening_sockets==="
-    printf '%s\n' "$LIVE_SOCKETS"
-    echo "===KYUU_SECTION:services==="
-    if has_protected SERVICES; then protected_section SERVICES; else emit_services "$LIVE_SOCKETS"; fi
-    echo "===KYUU_SECTION:loaded==="
-    if has_protected LOADED; then protected_section LOADED; else emit_loaded; fi
-    echo "===KYUU_SECTION:updates==="
-    emit_updates
-    echo "===KYUU_SECTION:firewall==="
-    if has_protected FIREWALL; then protected_section FIREWALL; else emit_firewall; fi
-    echo "===KYUU_SECTION:network==="
-    emit_network
-    echo "===KYUU_SECTION:sshd==="
-    if has_protected SSHD; then protected_section SSHD; else emit_sshd; fi
-    echo "===KYUU_SECTION:containers==="
+    LIVE_SOCKETS=$(either SOCKETS emit_sockets)
+    section SECTION:listening_sockets printf '%s\n' "$LIVE_SOCKETS"
+    section SECTION:services either SERVICES emit_services "$LIVE_SOCKETS"
+    section SECTION:loaded either LOADED emit_loaded
+    section SECTION:updates emit_updates
+    section SECTION:firewall either FIREWALL emit_firewall
+    section SECTION:network emit_network
+    section SECTION:sshd either SSHD emit_sshd
     if has_protected CONTAINERS; then
-        protected_section CONTAINERS
+        section SECTION:containers protected_section CONTAINERS
     else
         LIVE_CONTAINERS=$(emit_containers)
-        printf '%s\n' "$LIVE_CONTAINERS"
-        emit_compose_files "$LIVE_CONTAINERS"
+        section SECTION:containers printf '%s\n' "$LIVE_CONTAINERS" "$(emit_compose_files "$LIVE_CONTAINERS")"
     fi
-    echo "===KYUU_SECTION:app_files==="
     if has_protected APP_FILES; then
-        protected_section APP_FILES
-        echo "===KYUU_SECTION:websites==="
-        protected_section WEBSITES
-        echo "===KYUU_SECTION:programs==="
-        protected_section PROGRAMS
+        section SECTION:app_files protected_section APP_FILES
+        section SECTION:websites protected_section WEBSITES
+        section SECTION:web_servers protected_section WEB_SERVERS
+        section SECTION:programs protected_section PROGRAMS
     else
-        if ! is_root; then echo "unread|.env and Compose files in directories closed to this account|permission denied"; fi
-        LIVE_APP_FILES=$(emit_app_files "" "${LIVE_CONTAINERS:-}")
-        printf '%s\n' "$LIVE_APP_FILES"
-        echo "===KYUU_SECTION:websites==="
-        emit_websites "$LIVE_APP_FILES"
-        echo "===KYUU_SECTION:programs==="
-        emit_programs
+        LIVE_APP_FILES=$(
+            if ! is_root; then unread ".env and Compose files in directories closed to this account" "permission denied"; fi
+            emit_app_files "" "${LIVE_CONTAINERS:-}"
+        )
+        section SECTION:app_files printf '%s\n' "$LIVE_APP_FILES"
+        LIVE_WEBSITES=$(emit_websites "$LIVE_APP_FILES")
+        section SECTION:websites printf '%s\n' "$LIVE_WEBSITES"
+        section SECTION:web_servers emit_web_servers "$LIVE_WEBSITES"
+        section SECTION:programs emit_programs
     fi
-    echo "===KYUU_SECTION:accounts==="
-    if has_protected ACCOUNTS; then protected_section ACCOUNTS; else emit_accounts; fi
-    echo "===KYUU_SECTION:tunnels==="
-    emit_tunnels
+    section SECTION:accounts either ACCOUNTS emit_accounts
+    section SECTION:tunnels emit_tunnels
 }
 
 OS_ID="unknown"
@@ -2104,13 +2881,10 @@ fi
 emit_access_sections
 
 # 5. lastlog
-echo "===KYUU_SECTION:lastlog==="
 if [ -n "$ROOT_PREFIX" ] && [ -r "${VAR_DIR}/log/lastlog.txt" ]; then
-    cat "${VAR_DIR}/log/lastlog.txt"
-elif has_protected LASTLOG; then
-    protected_section LASTLOG
+    section SECTION:lastlog cat "${VAR_DIR}/log/lastlog.txt"
 else
-    emit_lastlog
+    section SECTION:lastlog either LASTLOG emit_lastlog
 fi
 if [ -r "${VAR_DIR}/log/auth.log" ]; then
     earliest_line=$(head -n 1 "${VAR_DIR}/log/auth.log" 2>/dev/null || true)
@@ -2167,18 +2941,6 @@ fi
 emit_live_sections
 
 # 8. proxy_configs (Caddy / nginx / Traefik): only the names of websites, their paths, and where requests go.
-AWK_PLACE='
-# An address without account, path and query, or "_" where the account can end in more than one place.
-function place(s,   kind, i) {
-    i = index(s, "://"); kind = ""
-    if (i) { kind = substr(s, 1, i + 2); s = substr(s, i + 3) }
-    if (match(s, /[\/?#]/)) { if (index(substr(s, RSTART), "@")) return "_"; s = substr(s, 1, RSTART - 1) }
-    sub(/^.*@/, "", s)
-    return kind ~ /^([a-z][a-z0-9+.-]*:\/\/)?$/ && s ~ /^[][A-Za-z0-9_.:$*-]*$/ ? kind s : "_"
-}
-function name(s) { return s ~ /[ \t"\047`{};#]/ ? "_" : s }
-function path(s) { return random(s) ? "_" : name(s) }
-'
 PROXY_AWK_NGINX='
 BEGIN { BLOCKS = "^(http|server|upstream|location)$" }
 function put(end,   d, i, out) {
@@ -2202,8 +2964,12 @@ PROXY_AWK_CADDY='
     if ($0 ~ /^[ \t]*}/) { if (depth > 0) { depth--; print "}" }; next }
     opens = ($NF == "{"); words = NF - opens; out = ""
     if (depth == 0) {
+        # The names of a website can go on in the next line, and so can the brace.
+        goes_on = ($0 ~ /,[ \t]*$/)
         for (i = 1; i <= words && $1 !~ /^\(/; i++) { gsub(/[{},]/, "", $i); out = out (i > 1 ? ", " : "") place($i) }
         if ($1 ~ /^\(/) out = "(snippet)"
+        if (names != "" && (words == 0 || more)) out = names (out == "" ? "" : ", " out)
+        names = opens ? "" : out; more = goes_on
     } else if ($1 ~ /^(handle|handle_path|route)$/) out = $1 (words > 1 ? " " path($2) : "")
     else if ($1 ~ /^(handle_errors|abort)$/) out = $1
     else if ($1 == "reverse_proxy") {
@@ -2273,17 +3039,14 @@ fi
 # Credential files (AI tools, cloud CLIs, kubeconfig, git, SSH keys, LLM gateway configs):
 # metadata, key names and truncated SHA-256 fingerprints only. Privileged mode reads every
 # home through the sudo-allowed --read-protected call; otherwise only readable files.
-echo "===KYUU_SECTION:credential_files==="
-if has_protected CREDENTIAL_FILES; then
-    protected_section CREDENTIAL_FILES
-elif [ -n "$ROOT_PREFIX" ]; then
-    emit_credential_files "$ROOT_PREFIX" "${ETC_DIR}/passwd" fixture
+if [ -n "$ROOT_PREFIX" ]; then
+    section SECTION:credential_files emit_credential_files "$ROOT_PREFIX" "${ETC_DIR}/passwd" fixture
 else
     CRED_SCAN_MODE="user"
     if is_root; then
         CRED_SCAN_MODE="root"
     fi
-    emit_credential_files "" "/etc/passwd" "$CRED_SCAN_MODE"
+    section SECTION:credential_files either CREDENTIAL_FILES emit_credential_files "" "/etc/passwd" "$CRED_SCAN_MODE"
 fi
 
 echo "===KYUU_END==="

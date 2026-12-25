@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/forensics"
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/topology"
 	"github.com/Link2theWorld/kyuu/internal/traps"
@@ -88,6 +89,7 @@ type HomeCommands struct {
 	Init     string `json:"init"`
 	Setup    string `json:"setup"` // lists again what kyuu init listed
 	Audit    string `json:"audit"`
+	Sync     string `json:"sync"` // looks up the packages of the servers
 	TrapPlan string `json:"trapPlan"`
 	Serve    string `json:"serve"` // with the controls of the console
 }
@@ -120,6 +122,7 @@ type HomeAlert struct {
 	Confirm  []string          `json:"confirm,omitempty"`
 	After    []core.PlanNote   `json:"after,omitempty"`
 	Undo     []string          `json:"undo,omitempty"`
+	Again    []string          `json:"again,omitempty"` // sees whether it is gone, where an audit cannot tell
 	Since    string            `json:"since"`
 	Seen     string            `json:"seen"` // the last audit that found it
 	AI       string            `json:"ai,omitempty"`
@@ -135,7 +138,7 @@ type HomePort struct {
 
 // HomeServer is one server with the ports the internet can reach and the ones it cannot. Why is the reason
 // that the last audit could not read it, and Unread the parts that it could not read. With Setup, the commands
-// that kyuu init lists make some of these parts readable.
+// that kyuu init lists make some of these parts readable, and with Sync the command of that name.
 type HomeServer struct {
 	ID     string     `json:"id"`
 	OS     string     `json:"os,omitempty"`
@@ -145,6 +148,7 @@ type HomeServer struct {
 	Why    string     `json:"why,omitempty"`
 	Unread []string   `json:"unread"`
 	Setup  bool       `json:"setup,omitempty"`
+	Sync   bool       `json:"sync,omitempty"`
 }
 
 // HomeSource counts the last 24 hours of probes from one country.
@@ -273,6 +277,7 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 			Init:     s.command("init"),
 			Setup:    s.command("init", "--ssh-key-only"),
 			Audit:    s.command("audit"),
+			Sync:     s.command("intel", "sync", "--inventory"),
 			TrapPlan: s.command("trap", "plan"),
 			Serve:    s.command("serve", "--dashboard", "--dashboard-interactive"),
 		},
@@ -333,6 +338,14 @@ func urgencyOf(sev core.RiskLevel) string {
 	}
 }
 
+// checksAgain returns the command that looks for f again when the audits do not look for it.
+func (s *Server) checksAgain(f core.Finding) []string {
+	if f.Module != forensics.ModuleName || f.Live() || f.Asset.Host == "" {
+		return nil
+	}
+	return []string{s.command("defend", f.Asset.Host, "--mode", "hunt")}
+}
+
 func (s *Server) homeAlerts(findings []core.Finding) []HomeAlert {
 	active := make([]core.Finding, 0, len(findings))
 	for _, f := range findings {
@@ -365,6 +378,7 @@ func (s *Server) homeAlerts(findings []core.Finding) []HomeAlert {
 			Confirm:  v.Confirm,
 			After:    v.After,
 			Undo:     v.Undo,
+			Again:    s.checksAgain(f),
 			Since:    formatTimestampUTC(f.FirstSeenAt, s.now()),
 			Seen:     formatTimestampUTC(f.LastSeenAt, s.now()),
 			AI:       v.AIExplanation,
@@ -430,7 +444,11 @@ func alertVars(f core.Finding, v FindingView) map[string]string {
 			first("container", "workload", "package", "tool", "parent_comm", "process_name", "comm"), f.Asset.Name))
 	}
 	put("port", first("port"))
-	put("kind", exposureKind(ev))
+	kind := exposureKind(ev)
+	if v.Vuln != nil && f.IsKEV() && (!f.Reachability.IsPublic() || f.Vuln.Local || ev["loaded_by"] != nil) {
+		kind = "used" // strangers are not known to reach it
+	}
+	put("kind", kind)
 	if file := first("location", "path", "compose_path", "manifest_path", "file"); file != "" {
 		put("f", path.Base(strings.ReplaceAll(file, `\`, "/")))
 	} else if f.Asset.Location != "" {
@@ -708,8 +726,10 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 	seen := make(map[string]int)
 	blocked := make(map[[2]string]bool) // target ID and address
 	for _, a := range out.Actions {
-		if a.Kind == "block_source" && a.Status == string(core.EnforcementActive) {
-			blocked[[2]string{a.TargetID, a.Subject}] = true
+		if a.Status == string(core.EnforcementActive) {
+			for _, source := range a.listed {
+				blocked[[2]string{a.TargetID, source}] = true
+			}
 		}
 	}
 

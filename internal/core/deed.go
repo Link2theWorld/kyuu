@@ -3,6 +3,7 @@ package core
 import (
 	"cmp"
 	"encoding/json"
+	"maps"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -22,11 +23,12 @@ const (
 	DeedPasswords    Deed = "passwords"
 	DeedSecrets      Deed = "secrets"
 	DeedProbes       Deed = "probes"
+	DeedFlood        Deed = "flood"
 )
 
 // Deeds lists them, the worst first.
 func Deeds() []Deed {
-	return []Deed{DeedGotIn, DeedSecretsTaken, DeedDecoy, DeedExploit, DeedTurns, DeedPasswords, DeedSecrets, DeedProbes}
+	return []Deed{DeedGotIn, DeedSecretsTaken, DeedDecoy, DeedExploit, DeedTurns, DeedPasswords, DeedSecrets, DeedProbes, DeedFlood}
 }
 
 // Worse reports whether d says more against a source than other does.
@@ -68,6 +70,8 @@ func (d Deed) String() string {
 		return "looked for files with passwords"
 	case DeedProbes:
 		return "looked for weak spots"
+	case DeedFlood:
+		return "came with a flood of requests"
 	}
 	return ""
 }
@@ -121,13 +125,61 @@ func WaitingAttacks(recs []EnforcementRecord) []WaitingAttack {
 func SubjectsOf(recs []EnforcementRecord) []string {
 	var out []string
 	seen := make(map[string]bool)
-	for _, r := range recs {
-		if s := r.About(); !seen[s] {
+	add := func(s string) {
+		if !seen[s] {
 			seen[s] = true
 			out = append(out, s)
 		}
 	}
+	for _, r := range recs {
+		if r.Kind == "block_sources" {
+			for _, s := range r.Listed() {
+				add(s)
+			}
+			continue
+		}
+		add(r.About())
+	}
 	return out
+}
+
+// BlockedBefore counts for every source the blocks that ran out after since. It leaves out those that were not blocked for
+// good reason.
+func BlockedBefore(recs []EnforcementRecord, since time.Time) map[string]int {
+	n, wrong := make(map[string]int), make(map[string]bool)
+	for _, r := range recs {
+		if r.UpdatedAt.Before(since) || r.Kind != "block_source" && r.Kind != "block_sources" {
+			continue
+		}
+		for _, source := range r.Listed() {
+			if r.Wrong() {
+				wrong[source] = true
+			} else if r.Status == EnforcementExpired {
+				n[source]++
+			}
+		}
+	}
+	maps.DeleteFunc(n, func(source string, _ int) bool { return wrong[source] })
+	return n
+}
+
+// RememberBlocks is how long a block counts against a source that comes back.
+const RememberBlocks = 30 * 24 * time.Hour
+
+// Listed returns the sources that an action blocks: one, or a list of them.
+func (r EnforcementRecord) Listed() []string {
+	if r.Kind == "block_source" {
+		return []string{r.Subject}
+	}
+	var c struct {
+		List struct {
+			Sources map[string]int64 `json:"sources"`
+		} `json:"list"`
+	}
+	if r.Kind != "block_sources" || json.Unmarshal([]byte(r.Candidate), &c) != nil {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(c.List.Sources))
 }
 
 // About is what the action is about: its Subject, or the first source of a web firewall rule, whose Subject is a name.

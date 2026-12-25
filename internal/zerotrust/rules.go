@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -85,14 +86,6 @@ func DefaultRules() []core.Rule {
 func RegisterAll(reg *core.Registry) error {
 	if reg == nil {
 		return fmt.Errorf("zerotrust: nil registry")
-	}
-	for _, tpl := range WindowsTemplates() {
-		if _, exists := reg.RemediationTemplate(tpl.ID()); exists {
-			continue
-		}
-		if err := reg.RegisterRemediationTemplate(tpl); err != nil {
-			return err
-		}
 	}
 	for _, r := range DefaultRules() {
 		if _, exists := reg.Rule(r.ID()); exists {
@@ -228,7 +221,8 @@ func collectClassifiedSockets(eval core.EvalContext) []socketCandidate {
 }
 
 func evaluatePublicDatabases(eval core.EvalContext) ([]core.Finding, error) {
-	return exposureFindings(eval, RuleZT02PublicDatabase, core.ServiceDatabase, core.ServiceStore, core.ServiceFiles), nil
+	kinds := []core.ServiceKind{core.ServiceDatabase, core.ServiceStore, core.ServiceFiles}
+	return append(exposureFindings(eval, RuleZT02PublicDatabase, kinds...), routeFindings(eval, RuleZT02PublicDatabase, kinds...)...), nil
 }
 
 func evaluatePublicSSH(eval core.EvalContext) ([]core.Finding, error) {
@@ -283,9 +277,6 @@ func evaluatePublicSSH(eval core.EvalContext) ([]core.Finding, error) {
 		}
 		f.SetEvidence(ev)
 		f.EnsureFingerprint(fmt.Sprintf("ssh:%d", s.port))
-		if isWindowsTarget(eval, s.targetID) {
-			f.Remediation = winExposureRemediation(winSocketFirewall(eval, s), s)
-		}
 		attachSingleRemediation(&f)
 		findings = append(findings, f)
 	}
@@ -294,15 +285,18 @@ func evaluatePublicSSH(eval core.EvalContext) ([]core.Finding, error) {
 }
 
 func evaluatePublicManagementPanels(eval core.EvalContext) ([]core.Finding, error) {
-	findings := exposureFindings(eval, RuleZT02PublicManagementPanel,
-		core.ServiceControl, core.ServiceDesktop, core.ServiceAdmin, core.ServiceMonitoring, core.ServiceApp)
+	kinds := []core.ServiceKind{core.ServiceControl, core.ServiceDesktop, core.ServiceAdmin, core.ServiceMonitoring, core.ServiceApp}
+	findings := append(exposureFindings(eval, RuleZT02PublicManagementPanel, kinds...), routeFindings(eval, RuleZT02PublicManagementPanel, kinds...)...)
 	sockets := collectClassifiedSockets(eval)
 	now := evalNow(eval)
 	emitted := make(map[string]bool)
 
-	// Public reverse-proxy routes forwarding directly to a management panel (not behind Cloudflare Tunnel / Tailscale).
+	// What is known about Traefik, and about web servers whose settings only a file or an audit without root showed
+	// (not behind Cloudflare Tunnel / Tailscale).
 	for _, rf := range eval.FactsOfKind("host.proxy_route") {
-		if rf.TargetID == "" {
+		if rf.TargetID == "" || slices.ContainsFunc(eval.TargetFacts(rf.TargetID, core.FactKindHostWebServer), func(w core.Fact) bool {
+			return strVal(w.Data, "server") == strVal(rf.Data, "proxy_kind")
+		}) {
 			continue
 		}
 		pub, ok := boolVal(rf.Data, "public")
@@ -356,7 +350,7 @@ func evaluatePublicManagementPanels(eval core.EvalContext) ([]core.Finding, erro
 				Sources: []string{"proxy_route"},
 			},
 			Remediation: core.RemediationPlan{
-				TemplateID: remediation.TemplateZT02ClosePort,
+				TemplateID: remediation.TemplateZT02CloseRoute,
 			},
 			Status:      core.StatusNew,
 			FirstSeenAt: now,

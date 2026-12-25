@@ -17,9 +17,11 @@ import (
 
 // Some addresses stand for many people: a proxy in front of the server whose log names the proxy instead of the visitors, an
 // office, a mobile network. A block of one of them hits everybody behind it. A log shows them by what ordinary visitors do:
-// several browsers load whole pages, or requests are answered all day long.
+// several browsers load whole pages, some now and some hours later, or requests are answered all day long. A tool can take the
+// names of three browsers in one minute.
 const (
 	minVisitors     = 3                // browsers; one person has two of them now and then
+	minVisitorHours = 4                // of a day in which they loaded whole pages
 	minVisitedHours = 8                // of a day, with more answers than refusals
 	visitFor        = 24 * time.Hour   // how long a visit counts
 	pageLoad        = 10 * time.Second // in which the files of a page follow it
@@ -43,9 +45,10 @@ type logVisitors struct {
 
 type visited struct {
 	browsers          map[uint64]loads
-	hour              int64 // since 1970, of the next two
+	hour              int64 // since 1970, of the next three
 	answered, refused int
-	hours             uint32 // of the day before that, the latest in the lowest bit: more was answered than refused
+	paged             bool   // a browser loaded a whole page
+	hours, visits     uint32 // of the day before that, the latest in the lowest bit: more was answered than refused, and paged too
 	last, told        time.Time
 }
 
@@ -84,7 +87,8 @@ func (v *logVisitors) note(e parsedAccessLog) bool {
 			f.hours |= 1
 		}
 		f.hours = f.hours << min(gone-1, 24) & (1<<24 - 1)
-		f.hour, f.answered, f.refused = f.hour+gone, 0, 0
+		f.visits = f.visitHours() << min(gone-1, 24) & (1<<24 - 1)
+		f.hour, f.answered, f.refused, f.paged = f.hour+gone, 0, 0, false
 	}
 	switch {
 	case kind == tarpit.VisitOther:
@@ -133,10 +137,18 @@ func (f *visited) load(e parsedAccessLog, kind tarpit.VisitKind) {
 		b.page, b.files = e.Timestamp, 0
 	} else if kind == tarpit.VisitFile {
 		if b.files++; b.files >= minPageFiles {
-			b.whole = e.Timestamp
+			b.whole, f.paged = e.Timestamp, true
 		}
 	}
 	f.browsers[id] = b
+}
+
+// visitHours returns visits with the current hour.
+func (f *visited) visitHours() uint32 {
+	if f.paged && f.answered > f.refused {
+		return f.visits<<1 | 1
+	}
+	return f.visits << 1
 }
 
 func (f *visited) many(now time.Time) bool {
@@ -146,7 +158,7 @@ func (f *visited) many(now time.Time) bool {
 			n++
 		}
 	}
-	return n >= minVisitors || bits.OnesCount32(f.hours) >= minVisitedHours
+	return n >= minVisitors && bits.OnesCount32(f.visitHours()) >= minVisitorHours || bits.OnesCount32(f.hours) >= minVisitedHours
 }
 
 // room reports whether another address can be remembered. When there are too many, those without a visit so far go.

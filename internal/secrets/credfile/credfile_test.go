@@ -37,6 +37,12 @@ func TestSensitiveName(t *testing.T) {
 		"region":                       false,
 		"key":                          false, // too short to be meaningful
 		"signing_key":                  true,
+		"SESSION_COOKIE_AGE":           false,
+		"SESSION_COOKIE_SAMESITE":      false,
+		"JWT_TOKEN_TTL":                false,
+		"ACCESS_TOKEN_EXPIRE_MINUTES":  false,
+		"API_KEY_HEADER":               false,
+		"TOKENIZER":                    false,
 		"":                             false,
 	}
 	for name, want := range cases {
@@ -69,6 +75,26 @@ func TestClassifyValue(t *testing.T) {
 		{"bearer ${X}", StatusRef, "${X}"},
 		{"Token abcdefgh", StatusInline, "abcdefgh"},
 		{"Basic abc", "", "abc"},
+		{"********", "", "********"},
+		{"••••••••", "", "••••••••"},
+		{"/xK9mQ2vR7tL4", StatusInline, "/xK9mQ2vR7tL4"},
+		{"/bPxRfiCY/EXAMPLEKEY7wJalrXUtnFEMI/K7MDENG", StatusInline, "/bPxRfiCY/EXAMPLEKEY7wJalrXUtnFEMI/K7MDENG"},
+		{"/bPxRfiCY+EXAMPLEKEY=", StatusInline, "/bPxRfiCY+EXAMPLEKEY="},
+		{"/jwt.key", StatusRef, "/jwt.key"},
+		{"/data/App 2/keys/", StatusRef, "/data/App 2/keys/"},
+		{"$ecret2024!", StatusInline, "$ecret2024!"},
+		{"$ecret2024", StatusInline, "$ecret2024"},
+		{"$password", StatusRef, "$password"},
+		{"$DB_PASSWORD2", StatusRef, "$DB_PASSWORD2"},
+		{"$PREFIX-$SUFFIX", StatusRef, "$PREFIX-$SUFFIX"},
+		{"$(openssl rand -hex 32)", StatusRef, "$(openssl rand -hex 32)"},
+		{"${TOKEN:-abcdef}", StatusInline, "abcdef"},
+		{"${TOKEN-abcdef}", StatusInline, "abcdef"},
+		{"${A:-${B:-abcdef}}", StatusInline, "abcdef"},
+		{"${TOKEN:-abc}", StatusRef, "${TOKEN:-abc}"},
+		{"${TOKEN:-}", StatusRef, "${TOKEN:-}"},
+		{"${TOKEN:-$B}", StatusRef, "${TOKEN:-$B}"},
+		{"${TOKEN:?set TOKEN}", StatusRef, "${TOKEN:?set TOKEN}"},
 	}
 	for _, c := range cases {
 		st, v := classifyValue(c.in)
@@ -93,11 +119,30 @@ func TestValueKind(t *testing.T) {
 		"eyJnodot":                              ValueOther,
 		"-----BEGIN " + "RSA PRIVATE KEY-----x": ValuePEM,
 		"plain":                                 ValueOther,
+		"redis://:${REDIS_PASSWORD}@redis:6379": ValueOther,
+		"postgres://app:$DB_PASSWORD@db/app":    ValueOther,
+		"postgres://app:<password>@db/app":      ValueOther,
+		"postgres://${U:-app}:${P}@db:5432/app": ValueOther,
+		"postgres://${U:-app}:${P:-pw}@db/app":  ValueURIUserinfo,
+		"postgres://${U:-app}@db:5432/app":      ValueOther,
+		"jdbc:mysql://db/app?user=a&password=b": ValueURIUserinfo,
+		"jdbc:mysql://db/app?password=${P}":     ValueOther,
+		"Server=db;User Id=sa;Password=b;":      ValueURIUserinfo,
+		"host=db user=app password=b dbname=a":  ValueURIUserinfo,
+		"https://example.com/reset-password=1":  ValueOther,
 	}
 	for in, want := range cases {
 		if got := valueKind(in); got != want {
 			t.Errorf("valueKind(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// The settings of a model name numbers of tokens.
+func TestNumbersOfTokens(t *testing.T) {
+	got := Analyze(ModeKV, []byte("max_tokens: 128000\nTOKENS_PER_MINUTE=250000\nbot_token: 1234567890\nadmin_tokens: abcdef,ghijkl\n"))
+	if len(got) != 2 || got[0].KeyName != "bot_token" || got[1].KeyName != "admin_tokens" {
+		t.Errorf("entries %+v", got)
 	}
 }
 
@@ -290,5 +335,27 @@ func TestBuildFactsMetadata(t *testing.T) {
 	rec.Parents[0].Mode = "0750"
 	if rec.WorldAccessible() {
 		t.Fatal("o-x parent must block world access")
+	}
+}
+
+// Whoever can write to a directory on the way to a file can put another one in its place.
+func TestPathIsFixed(t *testing.T) {
+	root := func(path, mode string) DirInfo { return DirInfo{Path: path, Mode: mode} }
+	for name, c := range map[string]struct {
+		parents []DirInfo
+		fixed   bool
+	}{
+		"nothing known":                {nil, false},
+		"all of root":                  {[]DirInfo{root("/srv", "0755"), root("/srv/shop", "0750")}, true},
+		"from the top of a file scan":  {[]DirInfo{root("", "0755"), root("/srv", "0755")}, true},
+		"of an account":                {[]DirInfo{root("/srv", "0755"), {Path: "/srv/shop", Mode: "0755", UID: 1000}}, false},
+		"below one of an account":      {[]DirInfo{{Path: "/home/u", Mode: "0755", UID: 1000}, root("/home/u/shop", "0755")}, false},
+		"open to a group":              {[]DirInfo{root("/srv", "0775"), root("/srv/shop", "0755")}, false},
+		"open to all, as /tmp":         {[]DirInfo{root("/tmp", "0777"), root("/tmp/shop", "0755")}, false},
+		"begins below other directory": {[]DirInfo{root("/opt/shop", "0755")}, false},
+	} {
+		if got := (FileRecord{Parents: c.parents}).PathIsFixed(); got != c.fixed {
+			t.Errorf("%s: %v", name, got)
+		}
 	}
 }

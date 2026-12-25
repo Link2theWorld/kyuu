@@ -312,7 +312,7 @@ func insecureDir() *fakeDir {
 				"msDS-SupportedEncryptionTypes": 4,
 			}),
 			testUser("svc_backup", 1109, uacNormal|UACDontExpirePassword, map[string]any{
-				"servicePrincipalName": "backup/bk01.example.com", "adminCount": 1,
+				"servicePrincipalName": "backup/bk01.example.com", "adminCount": 1, "pwdLastSet": daysAgo(800),
 			}),
 			testUser("legacy_app", 1110, uacNormal|UACDontRequirePreauth, nil),
 			testUser("erin", 1111, uacNormal|UACEncryptedTextPwdAllowed, nil),

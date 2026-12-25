@@ -1,11 +1,13 @@
 package cloud
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
 // Rule and remediation template IDs of the sign-in log detections (cloud.idps[].sign_in_logs).
@@ -24,14 +26,9 @@ const (
 
 // MITRE ATT&CK techniques: https://attack.mitre.org/techniques/T1110/003/, /T1078/004/, /T1098/001/
 const (
-	mitreSpraying              = "T1110.003"
-	mitreCloudAccounts         = "T1078.004"
-	mitreAddCloudCredentials   = "T1098.001"
-	remedyBlockLegacyAuth      = "# Block legacy authentication (Exchange ActiveSync, IMAP, POP, SMTP) in the sign-in policy"
-	remedyReviewConsentGrants  = "# Review OAuth consent grants, MFA methods, and app credentials added since %s"
-	remedyEntraRevokeUser      = "az rest --method POST --uri https://graph.microsoft.com/v1.0/users/%s/revokeSignInSessions"
-	remedyOktaRevokeUser       = "curl -X DELETE -H \"Authorization: SSWS $OKTA_ADMIN\" \"$OKTA_URL/api/v1/users/%s/sessions?oauthTokens=true\""
-	remedyEntraListCredentials = "az ad app credential list --id %s"
+	mitreSpraying            = "T1110.003"
+	mitreCloudAccounts       = "T1078.004"
+	mitreAddCloudCredentials = "T1098.001"
 )
 
 // SignInRules returns the rules that turn sign-in log detections into findings.
@@ -73,38 +70,85 @@ func SignInRules() []core.Rule {
 
 func signInTemplates() []core.RemediationTemplate {
 	return []core.RemediationTemplate{
-		core.StaticRemediationTemplate{
-			TemplateID: TemplateIdPContainSpray,
-			CommandPatterns: []string{
-				"# Block {{source}} in the {{provider}} sign-in policy",
-				remedyBlockLegacyAuth,
-			},
-			NotesPattern: "Require MFA for all users and reset the password of every user who signed in from {{source}}.",
-		},
-		core.StaticRemediationTemplate{
-			TemplateID: TemplateIdPResetAccount,
-			CommandPatterns: []string{
-				"# Revoke all {{provider}} sessions of {{account}}",
-				"# Reset the password of {{account}}",
-				remedyBlockLegacyAuth,
-			},
-			NotesPattern: "Revoke sessions, reset the password, then review MFA methods, consent grants, and app credentials of {{account}}.",
-		},
-		core.StaticRemediationTemplate{
-			TemplateID: TemplateIdPResetServiceAccount,
-			CommandPatterns: []string{
-				"# Replace the client secrets of {{service_principal}} and delete the old ones",
-			},
-			NotesPattern: "Replace the client secrets of {{service_principal}} and review its role assignments and consent grants.",
-		},
-		core.StaticRemediationTemplate{
-			TemplateID: TemplateIdPReviewAppCredential,
-			CommandPatterns: []string{
-				"# Remove the credential {{actor}} added to {{application}} unless a change record covers it",
-			},
-			NotesPattern: "Confirm the change with {{actor}}. Without a change record, remove the credential and review sign-ins of {{application}}.",
-		},
+		remediation.Elsewhere{Name: TemplateIdPContainSpray, On: providerName, Write: writeContainSpray},
+		remediation.Elsewhere{Name: TemplateIdPResetAccount, On: providerName, Write: writeResetAccount},
+		remediation.Elsewhere{Name: TemplateIdPResetServiceAccount, On: providerName, Write: writeResetApp},
+		remediation.Elsewhere{Name: TemplateIdPReviewAppCredential, On: providerName, Write: writeReviewAddedKey},
 	}
+}
+
+// signInPages are the pages of an identity provider that the plans for its sign-in logs name, and two buttons. Reading
+// the logs of Entra ID takes a license that has Conditional Access as well.
+var signInPages = map[string]struct{ policy, block, user, reset, out, app string }{
+	"entra_id": {
+		policy: "Entra ID → Conditional Access → Policies", block: "Entra ID → Conditional Access → Named locations",
+		user: "Entra ID → Users → {name}", reset: "Reset password", out: "Revoke sessions", app: "Entra ID → App registrations → {name} → Certificates & secrets",
+	},
+	"okta": {
+		policy: "Security → Authentication Policies", block: "Security → Networks → BlockedIpZone",
+		user: "Directory → People → {name}", reset: "Reset password", out: "More Actions → Clear User Sessions", app: "Security → API → Tokens",
+	},
+}
+
+// writeContainSpray makes a guessed password useless. Only a single source that nobody shares can be blocked.
+func writeContainSpray(f core.Finding) core.RemediationPlan {
+	pages := signInPages[strVal(f.Evidence, "provider")]
+	plan := core.RemediationPlan{Before: []core.PlanNote{remediation.Note("spray_require", "page", pages.policy)}}
+	if strVal(f.Evidence, "provider") == "entra_id" {
+		plan.Before = append(plan.Before, remediation.Note("mfa_old_programs"))
+	}
+	if shared, _ := boolVal(f.Evidence, "shared_address"); !shared && strVal(f.Evidence, "scope") == sprayScopeSource {
+		plan.Before = append(plan.Before, remediation.Note("spray_block", "source", attackSource(f.Evidence), "page", pages.block))
+	}
+	return plan
+}
+
+func writeResetAccount(f core.Finding) core.RemediationPlan {
+	pages, name := signInPages[strVal(f.Evidence, "provider")], strVal(f.Evidence, "affected_user")
+	return core.RemediationPlan{Before: []core.PlanNote{
+		remediation.Note("account_new_password", "name", name, "page", strings.ReplaceAll(pages.user, "{name}", name), "reset", pages.reset, "out", pages.out),
+		remediation.Note("account_changed_since", "time", strVal(f.Evidence, "signed_in_at")),
+		remediation.Note("spray_require", "page", pages.policy),
+	}}
+}
+
+// writeResetApp starts with the harmless reasons: an expired key that somebody replaced, and programs that share a
+// server.
+func writeResetApp(f core.Finding) core.RemediationPlan {
+	names := cmp.Or(strVal(f.Evidence, "service_principal"), strings.Join(strSliceVal(f.Evidence, "service_principals"), ", "))
+	var plan core.RemediationPlan
+	if at := strVal(f.Evidence, "signed_in_at"); at != "" {
+		plan.Before = append(plan.Before, remediation.Note("app_own_change", "time", at))
+	} else {
+		plan.Before = append(plan.Before, remediation.Note("app_same_server", "source", strVal(f.Evidence, "source_network")))
+	}
+	page, _, _ := strings.Cut(signInPages["entra_id"].app, " → {name}")
+	plan.Before = append(plan.Before, remediation.Note("app_new_key", "names", clipRunes(names, 200), "page", page))
+	return plan
+}
+
+// writeReviewAddedKey leaves the choice to whoever made the change. The website shows the keys of an application, but not
+// those that somebody added to its service principal: these take a command.
+func writeReviewAddedKey(f core.Finding) core.RemediationPlan {
+	ids := strSliceVal(f.Evidence, "key_ids")
+	page := strings.ReplaceAll(signInPages[strVal(f.Evidence, "provider")].app, "{name}", strVal(f.Evidence, "application"))
+	plan := core.RemediationPlan{Before: []core.PlanNote{remediation.Note("app_ask", "actor", strVal(f.Evidence, "actor"))}}
+	// https://learn.microsoft.com/en-us/cli/azure/ad/sp/credential: --cert selects certificates, so the command needs one
+	// known type.
+	flag, known := map[string]string{keyTypeSecret: "", keyTypeCertificate: " --cert"}[strings.Join(strSliceVal(f.Evidence, "key_types"), ", ")]
+	if id := safeID(strVal(f.Evidence, "object_id")); id != "" && known && len(ids) > 0 && strings.EqualFold(strVal(f.Evidence, "object_type"), "serviceprincipal") {
+		commands := make([]string, len(ids))
+		for i, key := range ids {
+			commands[i] = fmt.Sprintf("az ad sp credential delete --id %s --key-id %s%s", id, key, flag)
+		}
+		plan.Before = append(plan.Before, remediation.Note("app_delete_command", "command", strings.Join(commands, " && ")))
+		return plan
+	}
+	plan.Before = append(plan.Before, remediation.Note("app_delete_key", "page", page))
+	if len(ids) > 0 {
+		plan.Before = append(plan.Before, remediation.Note("app_key_ids", "ids", strings.Join(ids, ", ")))
+	}
+	return plan
 }
 
 func sprayFinding(f core.Fact) core.Finding {
@@ -127,19 +171,14 @@ func sprayFinding(f core.Fact) core.Finding {
 		Asset: core.Asset{Type: "idp_tenant", ID: f.TargetID + ":" + f.Key, Name: source},
 		Explanation: fmt.Sprintf("%s recorded %d failed sign-ins for %d users from %s between %s and %s.",
 			provider, attempts, users, source, strVal(d, "first_seen_at"), strVal(d, "last_seen_at")),
-		Remediation: core.RemediationPlan{
-			TemplateID: TemplateIdPContainSpray,
-			Params:     map[string]string{"provider": provider, "source": source},
-			Commands:   []string{fmt.Sprintf("# Block %s in the %s sign-in policy", source, provider), remedyBlockLegacyAuth},
-			Notes:      fmt.Sprintf("Require MFA for all users and reset the password of every user who signed in from %s.", source),
-		},
-		Evidence: map[string]any{"mitre_techniques": []string{mitreSpraying}},
+		Remediation: core.RemediationPlan{TemplateID: TemplateIdPContainSpray},
+		Evidence:    map[string]any{"mitre_techniques": []string{mitreSpraying}},
 	}
 }
 
 func afterSprayFinding(f core.Fact) core.Finding {
 	d := f.Data
-	account, provider, source := strVal(d, "affected_user"), strVal(d, "provider"), attackSource(d)
+	account, source := strVal(d, "affected_user"), attackSource(d)
 	severity, title := core.RiskCritical, "Account signed in after password spray · "
 	what := "signed in"
 	if strVal(d, "outcome") == signInOutcomeAccepted {
@@ -149,28 +188,13 @@ func afterSprayFinding(f core.Fact) core.Finding {
 	}
 	attempts, _ := intVal(d, "attempts")
 	users, _ := intVal(d, "distinct_users")
-	at := strVal(d, "signed_in_at")
-	revoke := fmt.Sprintf("# Revoke all %s sessions of %s", provider, account)
-	if id := safeID(strVal(d, "affected_user_id")); id != "" {
-		if provider == "okta" {
-			revoke = fmt.Sprintf(remedyOktaRevokeUser, id)
-		} else {
-			revoke = fmt.Sprintf(remedyEntraRevokeUser, id)
-		}
-	}
 	return core.Finding{
 		Title: title + clipRunes(account, 30), Severity: severity, Impact: core.ImpactRootOrEscape,
 		Asset: core.Asset{Type: "idp_user", ID: f.TargetID + ":user:" + account, Name: account},
 		Explanation: fmt.Sprintf("%s %s at %s from %s after %d failed sign-ins for %d users from %s.",
-			account, what, at, strVal(d, "sign_in_address"), attempts, users, source),
-		Remediation: core.RemediationPlan{
-			TemplateID: TemplateIdPResetAccount,
-			Params:     map[string]string{"provider": provider, "account": account},
-			Commands: []string{revoke, "# Reset the password of " + account,
-				fmt.Sprintf(remedyReviewConsentGrants, at), remedyBlockLegacyAuth},
-			Notes: fmt.Sprintf("Revoke sessions, reset the password, then review MFA methods, consent grants, and app credentials of %s.", account),
-		},
-		Evidence: map[string]any{"mitre_techniques": []string{mitreSpraying, mitreCloudAccounts}},
+			account, what, strVal(d, "signed_in_at"), strVal(d, "sign_in_address"), attempts, users, source),
+		Remediation: core.RemediationPlan{TemplateID: TemplateIdPResetAccount},
+		Evidence:    map[string]any{"mitre_techniques": []string{mitreSpraying, mitreCloudAccounts}},
 	}
 }
 
@@ -189,7 +213,7 @@ func appSignInFinding(f core.Fact) core.Finding {
 		Asset: core.Asset{Type: "idp_service_principal", ID: f.TargetID + ":sp:" + f.Key, Name: name},
 		Explanation: fmt.Sprintf("Service principal %s signed in from %s at %s after %d attempts with an invalid or expired client secret.",
 			name, source, strVal(d, "signed_in_at"), failures),
-		Remediation: servicePrincipalPlan(name, safeID(strVal(d, "app_id")), strVal(d, "first_seen_at")),
+		Remediation: core.RemediationPlan{TemplateID: TemplateIdPResetServiceAccount},
 		Evidence:    map[string]any{"mitre_techniques": []string{mitreCloudAccounts}},
 	}
 }
@@ -204,28 +228,13 @@ func appSourceFinding(f core.Fact) core.Finding {
 	if elsewhere > 0 && failures > 0 {
 		severity = core.RiskHigh
 	}
-	names := strings.Join(strSliceVal(d, "service_principals"), ", ")
 	return core.Finding{
 		Title: fmt.Sprintf("%d service principals used from %s", count, source), Severity: severity, Impact: core.ImpactRootOrEscape,
 		Asset: core.Asset{Type: "idp_tenant", ID: f.TargetID + ":" + f.Key, Name: source},
 		Explanation: fmt.Sprintf("%d service principals were used from %s between %s and %s. %d of them run from another network. Client secret failures: %d.",
 			count, source, strVal(d, "first_seen_at"), strVal(d, "last_seen_at"), elsewhere, failures),
-		Remediation: servicePrincipalPlan(clipRunes(names, 200), "", strVal(d, "first_seen_at")),
+		Remediation: core.RemediationPlan{TemplateID: TemplateIdPResetServiceAccount},
 		Evidence:    map[string]any{"mitre_techniques": []string{mitreCloudAccounts}},
-	}
-}
-
-func servicePrincipalPlan(name, appID, since string) core.RemediationPlan {
-	replace := "# Replace the client secrets of " + name + " and delete the old ones"
-	cmds := []string{replace}
-	if appID != "" {
-		cmds = []string{fmt.Sprintf(remedyEntraListCredentials, appID), replace}
-	}
-	return core.RemediationPlan{
-		TemplateID: TemplateIdPResetServiceAccount,
-		Params:     map[string]string{"service_principal": name},
-		Commands:   append(cmds, fmt.Sprintf(remedyReviewConsentGrants, since)),
-		Notes:      fmt.Sprintf("Replace the client secrets of %s and review its role assignments and consent grants.", name),
 	}
 }
 
@@ -246,33 +255,16 @@ func addedCredentialFinding(f core.Fact) core.Finding {
 		severity, after = core.RiskHigh, " The same actor or address appears in "+follows+"."
 	}
 	title, what := "Credential added to application · ", "added a credential ("+types+") to "+app
-	remove := fmt.Sprintf("# Remove the credential %s added to %s unless a change record covers it", actor, app)
 	if types == oktaAPIToken {
 		// An Okta API token acts with the rights of the administrator who created it.
 		title, what = "API token created · ", "created the API token "+app
-		remove = fmt.Sprintf("# Revoke the API token %s created by %s unless a change record covers it", app, actor)
-	}
-	cmds := []string{remove}
-	// https://learn.microsoft.com/en-us/cli/azure/ad/app/credential and .../ad/sp/credential: --cert selects
-	// certificates, so the command needs one known type.
-	kind := map[string]string{"application": "app", "serviceprincipal": "sp"}[strings.ToLower(strVal(d, "object_type"))]
-	flag, known := map[string]string{keyTypeSecret: "", keyTypeCertificate: " --cert"}[types]
-	if id := safeID(strVal(d, "object_id")); id != "" && kind != "" && known {
-		for _, key := range strSliceVal(d, "key_ids") {
-			cmds = append(cmds, fmt.Sprintf("az ad %s credential delete --id %s --key-id %s%s", kind, id, key, flag))
-		}
 	}
 	return core.Finding{
 		Title: title + clipRunes(app, 36), Severity: severity, Impact: core.ImpactRootOrEscape,
 		Asset:       core.Asset{Type: "idp_application", ID: f.TargetID + ":app:" + f.Key, Name: app},
 		Explanation: fmt.Sprintf("%s %s at %s.%s", actor, what, strVal(d, "last_seen_at"), after),
-		Remediation: core.RemediationPlan{
-			TemplateID: TemplateIdPReviewAppCredential,
-			Params:     map[string]string{"actor": actor, "application": app},
-			Commands:   cmds,
-			Notes:      fmt.Sprintf("Confirm the change with %s. Without a change record, remove the credential and review sign-ins of %s.", actor, app),
-		},
-		Evidence: map[string]any{"mitre_techniques": []string{mitreAddCloudCredentials}},
+		Remediation: core.RemediationPlan{TemplateID: TemplateIdPReviewAppCredential},
+		Evidence:    map[string]any{"mitre_techniques": []string{mitreAddCloudCredentials}},
 	}
 }
 

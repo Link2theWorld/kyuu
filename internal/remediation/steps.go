@@ -42,6 +42,9 @@ func (t hostTemplate) RenderForHost(h *Host, f core.Finding, params map[string]s
 		}
 	}
 	if len(plan.Commands) > 0 {
+		if h.Windows {
+			plan.Before = append(plan.Before, note("win_admin"))
+		}
 		if on := tested()[plan.TemplateID][plan.Variant]; slices.Contains(on, h.System()) {
 			plan.Tried = []core.PlanNote{note("tried", "systems", strings.Join(on, ", "))}
 		} else {
@@ -134,8 +137,8 @@ func (h *Host) apply(plan *core.RemediationPlan, change, undo []step) {
 // applyGuarded is apply for a change that can cut off the person who makes it. The command first installs a service
 // that runs undo after a while or when the host restarts, and changes nothing if that fails: whoever is cut off can
 // log in again then. Confirm removes the service. undo must not need a shell, and name has to differ from the names of
-// other changes that may wait for a confirmation at the same time.
-func (h *Host) applyGuarded(plan *core.RemediationPlan, name string, change, undo []step) {
+// other changes that may wait for a confirmation at the same time. When the host starts, undo waits for the services in after.
+func (h *Host) applyGuarded(plan *core.RemediationPlan, name string, change, undo []step, after ...string) {
 	unit := undoPrefix + name
 	file := unitFile(unit)
 	var back strings.Builder
@@ -146,7 +149,7 @@ func (h *Host) applyGuarded(plan *core.RemediationPlan, name string, change, und
 	guard := []step{
 		writeFile(file, fmt.Sprintf(`[Unit]
 Description=KYUU: undo a change that nobody confirmed
-After=ufw.service firewalld.service
+After=%s
 
 [Service]
 Type=oneshot
@@ -155,7 +158,7 @@ ExecStart=/usr/bin/env rm %s
 
 [Install]
 WantedBy=multi-user.target
-`, back.String(), unit, file)),
+`, strings.Join(append([]string{"ufw.service", "firewalld.service"}, after...), " "), back.String(), unit, file)),
 		run("systemctl enable --quiet %s", unit),
 		run("systemd-run --quiet --on-active=%dmin --unit=%s.service", core.UndoAfterMinutes, unit),
 	}

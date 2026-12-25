@@ -2,11 +2,13 @@ package zerotrust
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/remediation"
+	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
 )
 
 // RuleZT02AIServiceConfig flags self-hosted AI service settings that hand the service to whoever reaches it, and
@@ -40,10 +42,20 @@ func evaluateAIServiceConfig(eval core.EvalContext) ([]core.Finding, error) {
 		if cfg == nil {
 			continue
 		}
-		complete, _ := boolVal(cf.Data, "ai_env_complete")
-		issue, ok := aiConfigIssueOf(ai.Slug, cfg, complete)
-		if !ok {
+		// The file with the key can have a finding of its own.
+		if file := strVal(cf.Data, "ai_settings_file"); slices.ContainsFunc(eval.FactsOfKind(credfile.FactKindCredentialFile), func(f core.Fact) bool {
+			return f.TargetID == cf.TargetID && file != "" && strVal(f.Data, "path") == file && strVal(f.Data, "file_class") == credfile.ClassLLMGateway
+		}) {
 			continue
+		}
+		complete, _ := boolVal(cf.Data, "ai_env_complete")
+		issues := aiConfigIssuesOf(ai.Slug, cfg, complete)
+		if len(issues) == 0 {
+			continue
+		}
+		var keys, settings []string
+		for _, issue := range issues {
+			keys, settings = append(keys, issue.key), append(settings, issue.settings...)
 		}
 		reach := aiServiceReachability(sockets, cf.TargetID, ai.Slug)
 		severity := core.RiskHigh
@@ -58,9 +70,9 @@ func evaluateAIServiceConfig(eval core.EvalContext) ([]core.Finding, error) {
 		f := core.Finding{
 			RuleID:   RuleZT02AIServiceConfig,
 			Module:   ModuleID,
-			Title:    ai.Display + " " + issue.label,
+			Title:    ai.Display + " " + issues[0].label,
 			Severity: severity,
-			Impact:   issue.impact,
+			Impact:   issues[0].impact,
 			Asset: core.Asset{
 				Type:     "container",
 				ID:       fmt.Sprintf("%s:container:%s", cf.TargetID, name),
@@ -80,11 +92,11 @@ func evaluateAIServiceConfig(eval core.EvalContext) ([]core.Finding, error) {
 			"service":            ai.Slug,
 			"container":          name,
 			"image":              strVal(cf.Data, "image"),
-			"issues":             []string{issue.key},
+			"issues":             keys,
 			"internet_reachable": reach.IsPublic(),
 		}
-		if len(issue.settings) > 0 {
-			ev["settings"] = issue.settings
+		if len(settings) > 0 {
+			ev["settings"] = settings
 		}
 		f.SetEvidence(ev)
 		f.EnsureFingerprint(ai.Slug + ":" + name)
@@ -154,14 +166,14 @@ func evaluateAIServiceConfig(eval core.EvalContext) ([]core.Finding, error) {
 	return findings, nil
 }
 
-// aiConfigIssueOf finds the setting that lets in whoever reaches the service. Open WebUI reads sign-up and the role of
-// new accounts from its database after the first start, unless ENABLE_PERSISTENT_CONFIG is off.
-func aiConfigIssueOf(slug string, cfg map[string]string, envComplete bool) (aiConfigIssue, bool) {
+// aiConfigIssuesOf finds the settings that let in whoever reaches the service, the worst first. Open WebUI reads sign-up
+// and the role of new accounts from its database after the first start, unless ENABLE_PERSISTENT_CONFIG is off.
+func aiConfigIssuesOf(slug string, cfg map[string]string, envComplete bool) (issues []aiConfigIssue) {
 	switch slug {
 	case "open-webui":
 		role, signup := cfg["DEFAULT_USER_ROLE"], cfg["ENABLE_SIGNUP"]
 		if cfg["WEBUI_AUTH"] == "false" {
-			return aiConfigIssue{"login_off", "login off", []string{"WEBUI_AUTH=false"}, core.ImpactRootOrEscape}, true
+			issues = append(issues, aiConfigIssue{"login_off", "login off", []string{"WEBUI_AUTH=false"}, core.ImpactRootOrEscape})
 		}
 		if cfg["ENABLE_PERSISTENT_CONFIG"] == "false" && (role == "user" || role == "admin") && (signup == "true" || signup == "" && envComplete) {
 			settings := []string{"DEFAULT_USER_ROLE=" + role, "ENABLE_PERSISTENT_CONFIG=false"}
@@ -172,23 +184,23 @@ func aiConfigIssueOf(slug string, cfg map[string]string, envComplete bool) (aiCo
 			if role == "admin" {
 				impact = core.ImpactRootOrEscape // an administrator can install code
 			}
-			return aiConfigIssue{"signup_open", "sign-up open · default role " + role, settings, impact}, true
+			issues = append(issues, aiConfigIssue{"signup_open", "sign-up open · default role " + role, settings, impact})
 		}
 	case "litellm":
 		switch cfg["MASTER_KEY"] {
 		case "none":
-			return aiConfigIssue{"no_key", "without a key", nil, core.ImpactDataExposure}, true
+			issues = append(issues, aiConfigIssue{"no_key", "without a key", nil, core.ImpactDataExposure})
 		case "default":
-			return aiConfigIssue{"default_key", "example key in use", nil, core.ImpactDataExposure}, true
+			issues = append(issues, aiConfigIssue{"default_key", "example key in use", nil, core.ImpactDataExposure})
 		case "default_in_file":
-			return aiConfigIssue{"default_key_in_file", "example key in use", nil, core.ImpactDataExposure}, true
+			issues = append(issues, aiConfigIssue{"default_key_in_file", "example key in use", nil, core.ImpactDataExposure})
 		}
 	case "mcp-inspector":
 		if cfg["DANGEROUSLY_OMIT_AUTH"] == "true" {
-			return aiConfigIssue{"proxy_auth_off", "proxy auth off", []string{"DANGEROUSLY_OMIT_AUTH=true"}, core.ImpactRootOrEscape}, true
+			issues = append(issues, aiConfigIssue{"proxy_auth_off", "proxy auth off", []string{"DANGEROUSLY_OMIT_AUTH=true"}, core.ImpactRootOrEscape})
 		}
 	}
-	return aiConfigIssue{}, false
+	return issues
 }
 
 func aiServiceReachability(sockets []socketCandidate, targetID, slug string) core.Reachability {
@@ -223,13 +235,4 @@ func stringMapVal(v any) map[string]string {
 	default:
 		return nil
 	}
-}
-
-func containsString(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
 }

@@ -4,7 +4,9 @@ package fixlab
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,9 +34,9 @@ var (
 	origin    = service{port: 8443, rule: "network.nonstandard_origin_api_exposed", ask: web("http", 8443, "/", "nginx")}
 )
 
-// web is a script that succeeds when a page holds text.
+// web is a script that succeeds when a page holds text. $PORT stands for the port where it has another number.
 func web(scheme string, port int, path, text string) string {
-	return fmt.Sprintf(`case "$HOST" in *:*) HOST="[$HOST]";; esac; curl -sk --max-time 5 "%s://$HOST:%d%s" | grep -q '%s'`, scheme, port, path, text)
+	return fmt.Sprintf(`case "$HOST" in *:*) HOST="[$HOST]";; esac; curl -sk --max-time 5 "%s://$HOST:${PORT:-%d}%s" | grep -q '%s'`, scheme, port, path, text)
 }
 
 // asks returns the scripts that ask the service at an address.
@@ -124,6 +126,8 @@ func init() {
 		redis, firewalld(), redisContainer("docker"))
 	port(setup{name: "redis-podman", about: "Redis in Podman, no firewall", skip: map[string]string{"apt": "Debian and Ubuntu use Docker"}, variant: "nft", private: true, works: betweenContainers},
 		redis, redisContainer("podman"))
+	port(setup{name: "redis-podman-rootless", about: "Redis in the Podman of a user who is not root, port 6379/tcp in firewalld", skip: noFirewalld, variant: "firewalld", private: true},
+		redis, firewalld("--add-port=6379/tcp"), redisOfUser)
 	port(setup{name: "redis-no-nft", about: "Redis package, no firewall, nft not installed", skip: map[string]string{"dnf": "firewalld brings nft"}, variant: "nft",
 		leaves: []string{"^file etc/nftables.conf ", "^nft "}}, // the package that the fix installs stays
 		redis, func(h *host) { h.root("apt-get purge -y -qq nftables >/dev/null && ! command -v nft") }, redisPackage)
@@ -131,6 +135,10 @@ func init() {
 		redis, redisPackage, nftablesService)
 	port(setup{name: "redis-in-use", about: "Redis package, no firewall, somebody uses it over the internet", variant: "nft", before: seesTheStranger},
 		redis, redisPackage, strangerStays)
+	port(setup{name: "redis-docker-in-use", about: "Redis in Docker, no firewall, somebody uses it over the internet", variant: "nft", before: seesTheStranger},
+		redis, redisContainer("docker"), strangerStays)
+	port(setup{name: "redis-router", about: "Redis package, no firewall, on a server that passes traffic on to a virtual machine of its own", variant: "nft", works: guestAnswers},
+		redis, redisPackage, guest)
 	port(setup{name: "portainer", about: "Portainer in Docker, installed the way its manual says", variant: "nft", private: true}, portainer, portainerContainer)
 	port(setup{name: "origin-ufw", about: "nginx on port 8443 behind Cloudflare, ufw allow 8443/tcp", skip: noUFW, variant: "nft"},
 		origin, nginxOrigin, ufw("allow OpenSSH", "allow 8443/tcp"))
@@ -251,6 +259,56 @@ func seesTheStranger(h *host, plan core.RemediationPlan) {
 	}
 }
 
+// guestAddresses are the public addresses of the virtual machine on a host.
+func guestAddresses(h *host) (v4, v6 string) {
+	n := h.v4[strings.LastIndex(h.v4, ".")+1:]
+	return "198.51.100." + n, "2001:db8:100::" + n
+}
+
+// guest gives the host a machine whose addresses the internet reaches through the host: a network namespace in place of
+// a virtual machine, with a Redis for everybody.
+func guest(h *host) {
+	v4, v6 := guestAddresses(h)
+	h.root(fmt.Sprintf(`
+		cat > /usr/local/sbin/guest <<'END'
+#!/bin/sh -e
+sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
+ip netns add guest
+ip link add guest type veth peer name eth0 netns guest
+ip addr add 10.66.0.1/24 dev guest
+ip addr add fd66::1/64 dev guest nodad
+ip link set guest up
+ip -n guest link set eth0 up
+ip -n guest addr add %[1]s/32 dev eth0
+ip -n guest addr add %[2]s/128 dev eth0 nodad
+for gate in 10.66.0.1 fd66::1; do
+	ip -n guest route add "$gate" dev eth0
+	ip -n guest route add default via "$gate"
+done
+ip route add %[1]s dev guest
+ip route add %[2]s dev guest
+END
+		chmod 755 /usr/local/sbin/guest
+		redis=$(command -v redis-server || command -v valkey-server)
+		printf '[Service]\nExecStartPre=/usr/local/sbin/guest\nExecStart=%%s netns exec guest %%s --bind 0.0.0.0 :: --protected-mode no\n[Install]\nWantedBy=multi-user.target\n' \
+			"$(command -v ip)" "$redis" > /etc/systemd/system/guest.service
+		systemctl enable -q --now guest`, v4, v6))
+	if _, err := h.stranger(fmt.Sprintf("ip route replace %s via $V4; ip route replace %s via $V6", v4, v6)); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// guestAnswers checks that the machine behind the host goes on answering on the port that the host closes for itself.
+func guestAnswers(h *host) error {
+	v4, v6 := guestAddresses(h)
+	for _, addr := range []string{v4, v6} {
+		if err := redis.answers(h.stranger, addr); err != nil {
+			return fmt.Errorf("the virtual machine at %s: %w", addr, err)
+		}
+	}
+	return nil
+}
+
 func portainerContainer(h *host) {
 	const image = "portainer/portainer-ce:lts"
 	h.root("systemctl enable -q --now docker")
@@ -290,6 +348,25 @@ func redisContainer(engine string) func(h *host) {
 	}
 }
 
+// redisOfUser runs Redis as a service that starts a container of an ordinary user. The home directories of the lab are in
+// a container themselves, where Podman cannot keep its layers. Podman 6 takes the driver from the variable only. After a
+// restart the lab sets the routes last, and Podman copies them when it starts the container.
+func redisOfUser(h *host) {
+	h.root("command -v podman >/dev/null || dnf -y -q install --allowerasing podman; useradd -m pod")
+	file, err := savedImage(redisImage)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.docker("cp", "-q", file, h.name+":/home/pod/redis.tar")
+	h.root(fmt.Sprintf(`
+		install -d -o pod -g pod /var/lib/containers/pod /home/pod/.config /home/pod/.config/containers
+		printf '[storage]\ndriver = "vfs"\ngraphroot = "/var/lib/containers/pod"\n' > /home/pod/.config/containers/storage.conf
+		chmod 644 /home/pod/redis.tar && runuser -l pod -c 'STORAGE_DRIVER=vfs podman load -q -i redis.tar' >/dev/null
+		printf '[Service]\nUser=pod\nDelegate=yes\nEnvironment=STORAGE_DRIVER=vfs\nExecStart=/bin/sh -c "until ip -6 route show default | grep -q .; do sleep 1; done; exec podman run --rm --replace --name cache -p 6379:6379 %s"\nRestart=always\n[Install]\nWantedBy=multi-user.target\n' \
+			> /etc/systemd/system/cache.service
+		systemctl enable -q --now cache`, redisImage))
+}
+
 // betweenContainers checks that another container of the host reaches Redis in its container.
 func betweenContainers(h *host) error {
 	_, err := h.tryRoot(fmt.Sprintf(`%[1]s run --rm %[2]s timeout 5 redis-cli -h "$(%[1]s inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' cache)" ping | grep -q PONG`,
@@ -312,15 +389,33 @@ func overSSH(h *host, plan core.RemediationPlan, svc service) {
 	if i < 0 {
 		h.t.Fatalf("the plan does not say how to go on using the port: %+v", notes)
 	}
-	defer lock(fmt.Sprintf("%s-port-%d", h.lab.id, svc.port))() // of the laptop, which all hosts share
-	command, ok := strings.CutPrefix(notes[i].Args["command"], "ssh ")
+	command := notes[i].Args["command"]
+	m := regexp.MustCompile(fmt.Sprintf(`-L (\d+):[^ ]+:%d `, svc.port)).FindStringSubmatch(command)
+	if m == nil {
+		h.t.Fatalf("the command does not bring port %d: %s", svc.port, command)
+	}
+	if n, _ := strconv.Atoi(m[1]); n < 1024 { // the laptop runs scripts as root, who can use every port
+		h.t.Fatalf("only an administrator can use port %d: %s", n, command)
+	}
+	if !slices.ContainsFunc(notes, func(n core.PlanNote) bool {
+		return slices.Contains(strings.Split(n.Args["address"], ", "), "127.0.0.1:"+m[1])
+	}) {
+		h.t.Fatalf("the plan does not name the address 127.0.0.1:%s: %+v", m[1], notes)
+	}
+	h.forward(command, m[1], "HOST=127.0.0.1 PORT="+m[1]+"; "+svc.ask)
+}
+
+// forward types the command that a plan gives for bringing a port to the administrator's computer, and asks there.
+func (h *host) forward(command, port, ask string) {
+	h.t.Helper()
+	defer lock(h.lab.id + "-port-" + port)() // of the laptop, which all hosts share
+	command, ok := strings.CutPrefix(command, "ssh ")
 	if !ok || !strings.Contains(command, "<user>@") {
-		h.t.Fatalf("not a command: %+v", notes[i])
+		h.t.Fatalf("not a command: %q", command)
 	}
 	options := strings.Join(slices.DeleteFunc(h.sshArgs(""), func(a string) bool { return a == h.user+"@" }), " ")
 	h.laptop(fmt.Sprintf(`
 		ssh %s -o ExitOnForwardFailure=yes -N %s & trap "kill $!" EXIT
-		HOST=127.0.0.1
 		for i in 1 2 3 4 5 6 7 8 9 10; do if ( %s ) 2>/dev/null; then exit 0; fi; sleep 0.5; done; exit 1`,
-		options, strings.Replace(command, "<user>", h.user, 1), svc.ask))
+		options, strings.Replace(command, "<user>", h.user, 1), ask))
 }

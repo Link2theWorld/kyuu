@@ -26,6 +26,9 @@ const (
 	guessingMinFailures     = 10
 	guessingMinSlowFailures = 20
 
+	// minSignedIn is how many sign-ins that worked make an address one of several people, who mistype their passwords in turn.
+	minSignedIn = 3
+
 	// maxTypedPayloads is how many different texts that only mention a payload one source may type within the short window.
 	maxTypedPayloads = 4
 
@@ -92,6 +95,17 @@ func KindOfVisit(path string, m RequestMarkers) VisitKind {
 		return VisitSignIn
 	}
 	return VisitPage
+}
+
+// NobodyAsks reports a request that no visitor of a site sends, whoever runs it: for a file with passwords that is not there,
+// with a trick in its path, or in the name of a tool for attacks.
+func NobodyAsks(method, path string, status int, m RequestMarkers) bool {
+	route := normalizeDetectorRoute(path)
+	key, bridge := credentialBridgeKey(route)
+	if bridge && !publishedBridgeKeys[key] && !answered(status) || neverUsedMethods[strings.ToUpper(method)] {
+		return true
+	}
+	return newFieldProbe(method, route, m, false).has(fieldPathTrickStrong | fieldOffensiveHeader | fieldOOBStrong)
 }
 
 // reDeclaredBot matches a crawler that names itself and its operator, as in "(compatible; SomeBot/1.0; +https://example.com/bot)".
@@ -269,7 +283,8 @@ func isSiteSweep(events []longHorizonProbe) bool {
 }
 
 // isSiteMethodSweep reports a trial of methods on one route of a real site. Applications and WebDAV programs use four and
-// more methods on a route, and the site takes them; a trial is mostly turned down.
+// more methods on a route, and the site takes them; a trial is mostly turned down. An answer about the content of a request,
+// such as 400, 404 or 422, says that the site takes the method: that is what somebody sees who writes a client for an API.
 func isSiteMethodSweep(events []longHorizonProbe) bool {
 	byRoute := make(map[string]map[string]bool) // route -> method -> turned down every time
 	for i := range events {
@@ -282,7 +297,7 @@ func isSiteMethodSweep(events []longHorizonProbe) bool {
 			methods = make(map[string]bool)
 			byRoute[ev.normalizedRoute] = methods
 		}
-		refused := isRejectedStatus(ev.statusReturned) || ev.statusReturned == 501
+		refused := ev.statusReturned == 405 || ev.statusReturned == 501
 		note := func(name string) {
 			if before, seen := methods[name]; !seen || before {
 				methods[name] = refused
@@ -412,7 +427,11 @@ func isSitePasswordGuessing(failed, accepted int, events []longHorizonProbe) boo
 	if failed >= guessingMinFailures && failed > accepted {
 		return true
 	}
-	failed, accepted = 0, 0
+	failed, accepted = countSignIns(events)
+	return failed >= guessingMinSlowFailures && failed > authRunFailureFactor*accepted
+}
+
+func countSignIns(events []longHorizonProbe) (failed, accepted int) {
 	for i := range events {
 		switch events[i].signIn {
 		case signInFailed:
@@ -421,5 +440,12 @@ func isSitePasswordGuessing(failed, accepted int, events []longHorizonProbe) boo
 			accepted++
 		}
 	}
-	return failed >= guessingMinSlowFailures && failed > authRunFailureFactor*accepted
+	return failed, accepted
+}
+
+// severalSignedIn reports an address from which several people sign in: the users of an app, in one office or behind one mobile
+// network. Somebody who tries stolen passwords gets in now and then too, among many more that are wrong.
+func severalSignedIn(events []longHorizonProbe) bool {
+	failed, accepted := countSignIns(events)
+	return accepted >= minSignedIn && failed <= authRunFailureFactor*accepted
 }

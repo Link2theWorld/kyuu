@@ -14,11 +14,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
@@ -173,8 +177,21 @@ type FileRecord struct {
 	// SharedGroup a group that all of these are in.
 	Group, SharedGroup string
 	UsedBy             []string
-	Parents            []DirInfo
-	Entries            []Entry
+	// NoUserFound is set when no program, container or website was found that uses the file.
+	NoUserFound bool
+	Parents     []DirInfo
+	Entries     []Entry
+}
+
+// PathIsFixed reports whether no other account than root can put something else in the place of the file.
+func (f FileRecord) PathIsFixed() bool {
+	if len(f.Parents) == 0 {
+		return false
+	}
+	if above := path.Dir(f.Parents[0].Path); above != "/" && above != "." {
+		return false // nothing is known about who can change it
+	}
+	return !slices.ContainsFunc(f.Parents, func(d DirInfo) bool { return d.UID != 0 || ParseMode(d.Mode)&0o022 != 0 })
 }
 
 // Fingerprint returns the truncated SHA-256 fingerprint used for credential values.
@@ -416,6 +433,9 @@ func fileData(f FileRecord, collectedAt time.Time) map[string]any {
 		"encrypted_count":    encrypted,
 		"truncated":          f.Truncated,
 	}
+	if f.PathIsFixed() {
+		data["path_is_fixed"] = true
+	}
 	if f.Group != "" {
 		data["group_name"] = f.Group
 	}
@@ -582,15 +602,10 @@ func validPath(p string) bool {
 	return safeDisplay(p)
 }
 
-// safeDisplay mirrors the script's `*'|'*|*[![:print:]]*` filter under LC_ALL=C.
+// safeDisplay accepts names in all languages. The script leaves out those with control characters or "|". A character
+// that does not show, or that turns the order of the others around, could hide what a command is about.
 func safeDisplay(s string) bool {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c < 0x20 || c >= 0x7f || c == '|' {
-			return false
-		}
-	}
-	return true
+	return utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool { return r == '|' || !unicode.IsPrint(r) })
 }
 
 func cleanUser(u string) string {

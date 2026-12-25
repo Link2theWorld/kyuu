@@ -475,6 +475,8 @@ type AutoDefenseServiceConfig struct {
 	BehaviorAccessLogs []string
 	Out                func(string)
 	OnWakeCompleted    func(anomaly.WakeRecord)
+	// Notify hears what auto-defense wants to do and has done.
+	Notify func(context.Context, core.EnforcementNotice)
 	// TellLive tells the owner about something that the logs show, see liveBoard. It returns errNobodyToTell without a
 	// notification channel.
 	TellLive func(context.Context, core.Finding) error
@@ -503,6 +505,9 @@ type AutoDefenseService struct {
 	tarpitWatcher *anomaly.TarpitSnapshotWatcher
 	logWatcher    *anomaly.LogTailWatcher
 	live          *liveBoard // of the logs, nil without a store
+	blocked       map[string]bool
+	blockedAt     time.Time      // when that was read
+	lists         *attackerLists // nil when KYUU blocks nothing on servers
 
 	replayMu     sync.Mutex
 	seenWebhooks map[string]time.Time
@@ -526,6 +531,13 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 		return nil, errors.New("app: nil config for AutoDefenseService")
 	}
 	cfg := opts.Config
+	if limit := strings.TrimSpace(cfg.Enforcement.Mode); limit != "" {
+		mode, err := containment.ParseEnforcementMode(limit)
+		if err != nil {
+			return nil, err
+		}
+		opts.Policy.Mode = string(containment.Stricter(containmentModeFromAutoDefense(opts.Policy.Mode), mode))
+	}
 	ledger := opts.Ledger
 	if ledger == nil {
 		var err error
@@ -548,7 +560,8 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 		hdOpts.DefaultTTL = opts.Policy.DefaultTTL
 		hdOpts.MaxTTL = opts.Policy.MaxTTL
 		hdOpts.Actor = cloudflare.AutoDefenseApproverID
-		hdOpts.NoNotify = true
+		hdOpts.Notify = opts.Notify
+		hdOpts.WAFApprovers = cfg.Cloudflare.WAF.AllowedApprovers
 		rt, err := NewHotDeployRuntime(opts.Global, cfg, hdOpts)
 		if err != nil {
 			return nil, err
@@ -587,7 +600,17 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 		behaviorLogs:   mergeNonEmptyPaths(opts.AccessLogPaths, opts.BehaviorAccessLogs, cfg.AutoDefense.AccessLogPaths),
 	}
 
+	var onLimit func(anomaly.AnomalyEvent)
+	if _, acts := svc.acts(); acts && ctrl != nil && opts.Policy.AllowFirewallHotDeploy {
+		svc.lists = newAttackerLists(ctrl.BlockAttackers, func(err error) {
+			if svc.out != nil {
+				svc.out(" KYUU auto-defense · error · sources of an attack are not blocked: " + core.SanitizeUntrustedText(err.Error(), 240))
+			}
+		})
+		onLimit = svc.noteOverLimit
+	}
 	wc, err := anomaly.NewWakeController(anomaly.WakeControllerConfig{
+		OnLimit:    onLimit,
 		Policy:     opts.Policy,
 		Correlator: correlator,
 		Ledger:     ledger,
@@ -638,7 +661,9 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 	if len(opts.AccessLogPaths) > 0 || len(opts.SSHLogPaths) > 0 {
 		var (
 			onNotice func(context.Context, anomaly.Notice)
+			onFlood  func(context.Context, anomaly.Flooder)
 			decoys   func(context.Context) ([]string, error)
+			blocked  func(context.Context) (map[string]bool, error)
 		)
 		if opts.Store != nil {
 			if svc.live, err = svc.newLiveBoard(opts.TellLive); err != nil {
@@ -649,6 +674,10 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 			}
 			onNotice = func(_ context.Context, n anomaly.Notice) { svc.live.add(n) }
 			decoys = func(ctx context.Context) ([]string, error) { return decoyPaths(ctx, opts.Store) }
+			blocked = svc.blockedBefore
+		}
+		if svc.lists != nil {
+			onFlood = svc.noteFlooder
 		}
 		lw, err := anomaly.NewLogTailWatcher(anomaly.LogTailWatcherConfig{
 			AccessLogPaths: opts.AccessLogPaths,
@@ -660,12 +689,18 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 			Clock:          opts.Global.nowUTC,
 			OnAnomaly: func(wCtx context.Context, ev anomaly.AnomalyEvent) {
 				_ = svc.SubmitAnomaly(wCtx, ev)
+				if n, ok := fromOwnServer(opts.Config.Targets, ev); ok && onNotice != nil {
+					onNotice(wCtx, n)
+				}
 			},
-			OnKeyLogin: svc.noteKeyLogin,
-			OnVisitors: svc.noteVisitors,
-			OnNotice:   onNotice,
-			DecoyPaths: decoys,
-			OnUnread:   func(e anomaly.LogError) { svc.reportUnread(core.SourceKindLog, e.Path, e.Err) },
+			OnKeyLogin:    svc.noteKeyLogin,
+			OnVisitors:    svc.noteVisitors,
+			OnNotice:      onNotice,
+			OnFlooder:     onFlood,
+			OnOwnVisit:    svc.noteOwnVisit,
+			DecoyPaths:    decoys,
+			BlockedBefore: blocked,
+			OnUnread:      func(e anomaly.LogError) { svc.reportUnread(core.SourceKindLog, e.Path, e.Err) },
 		})
 		if err != nil {
 			if ownedRT != nil {
@@ -677,6 +712,26 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 	}
 
 	return svc, nil
+}
+
+// acts returns whether auto-defense blocks, or asks to, and the mode for that.
+func (s *AutoDefenseService) acts() (string, bool) {
+	mode := s.policy.Mode
+	return mode, s.policy.Enabled && (s.policy.AllowWAFModify || s.policy.AllowFirewallHotDeploy) &&
+		(mode == core.AutoDefenseModeAuto || mode == core.AutoDefenseModeApproveOnly)
+}
+
+// coverage is cov with the logs that the watcher cannot read now.
+func (s *AutoDefenseService) coverage(of func(context.Context) (core.Coverage, error)) func(context.Context) (core.Coverage, error) {
+	return func(ctx context.Context) (core.Coverage, error) {
+		cov, err := of(ctx)
+		if err == nil && s != nil && s.logWatcher != nil {
+			for _, e := range s.logWatcher.Unread() {
+				cov.FailedSources = append(cov.FailedSources, core.NewSourceFailure(core.SourceKindLog, e.Path, "", e.Err))
+			}
+		}
+		return cov, err
+	}
 }
 
 // reportUnread logs an anomaly source that a watcher cannot read.
@@ -716,6 +771,9 @@ func (s *AutoDefenseService) Start(ctx context.Context) {
 				defer s.watcherWG.Done()
 				_ = s.logWatcher.Run(wCtx)
 			}()
+			if s.lists != nil && s.st != nil {
+				s.watcherWG.Go(func() { s.visitSites(wCtx) })
+			}
 		}
 	}
 	s.mu.Unlock()
@@ -745,6 +803,9 @@ func (s *AutoDefenseService) Stop(ctx context.Context) error {
 		if err := s.wakeCtrl.Stop(ctx); err != nil {
 			firstErr = err
 		}
+	}
+	if s.lists != nil {
+		s.lists.close()
 	}
 	if s.hotDeployRT != nil {
 		if err := s.hotDeployRT.Close(); err != nil && firstErr == nil {
@@ -843,8 +904,14 @@ func (s *AutoDefenseService) MissionReportForBundle(bundleID string) (*agents.Mi
 // resolveWakeTarget returns the server that a bundle is about. A log names the site of a request or the computer that wrote
 // the line. Neither has to be the ID of a server, and a block for any other name has nowhere to go.
 func (s *AutoDefenseService) resolveWakeTarget(ctx context.Context, bundle anomaly.AnomalyEvidenceBundle) string {
+	server, _ := s.wakeTarget(ctx, bundle)
+	return server
+}
+
+// wakeTarget is resolveWakeTarget. It also reports whether that is the server for sure, and not the first of several.
+func (s *AutoDefenseService) wakeTarget(ctx context.Context, bundle anomaly.AnomalyEvidenceBundle) (server string, sure bool) {
 	servers := make(map[string]string) // by name
-	server, worst := "", 0
+	worst := 0
 	for _, ev := range append(slices.Clip(bundle.Events), anomaly.AnomalyEvent{TargetID: bundle.TargetID, Hostname: bundle.Hostname}) {
 		name := firstNonEmpty(ev.TargetID, ev.Metadata[anomaly.MetaLogHost], ev.Hostname)
 		if _, looked := servers[name]; !looked {
@@ -855,24 +922,24 @@ func (s *AutoDefenseService) resolveWakeTarget(ctx context.Context, bundle anoma
 		}
 	}
 	if server != "" {
-		return server
+		return server, true
 	}
 	if id := firstNonEmpty(bundle.TargetID, s.defaultTarget); id != "" {
-		return id
+		return id, true
 	}
 	if len(s.policy.TargetIDs) > 0 && strings.TrimSpace(s.policy.TargetIDs[0]) != "" {
-		return strings.TrimSpace(s.policy.TargetIDs[0])
+		return strings.TrimSpace(s.policy.TargetIDs[0]), len(s.policy.TargetIDs) == 1
 	}
 	// The logs are files on this computer.
 	for _, t := range s.cfg.Targets {
 		if t.Type == core.TargetTypeLocal {
-			return t.ID
+			return t.ID, true
 		}
 	}
 	if len(s.cfg.Targets) > 0 {
-		return firstNonEmpty(s.cfg.Targets[0].ID, s.cfg.Targets[0].Host, "local")
+		return firstNonEmpty(s.cfg.Targets[0].ID, s.cfg.Targets[0].Host, "local"), len(s.cfg.Targets) == 1
 	}
-	return firstNonEmpty(bundle.Hostname, "local")
+	return firstNonEmpty(bundle.Hostname, "local"), true
 }
 
 // newLiveBoard returns a board for the notices of the logs that the service reads.
@@ -938,8 +1005,11 @@ func sameName(host, name string) bool {
 }
 
 func (s *AutoDefenseService) handleWakeBundle(ctx context.Context, bundle anomaly.AnomalyEvidenceBundle) (anomaly.WakeExecutionResult, error) {
-	targetRef := s.resolveWakeTarget(ctx, bundle)
+	targetRef, sure := s.wakeTarget(ctx, bundle)
 	evidence := anomalyBundleToAgentSummary(bundle)
+	if !sure && evidence.AskFirst == "" {
+		evidence.AskFirst = core.AskUnsureServer
+	}
 	if evidence.TargetID != "" {
 		evidence.TargetID = targetRef
 	}
@@ -1309,6 +1379,13 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		return nil, err
 	}
 	events := in.events
+	if shared != nil {
+		for _, ev := range events {
+			if n, ok := fromOwnServer(shared.Targets, ev); ok {
+				in.notices = append(in.notices, n)
+			}
+		}
+	}
 	var incomplete error
 	if len(in.failed) > 0 {
 		incomplete = &PartialAuditError{Task: "wake", Failed: in.failed}

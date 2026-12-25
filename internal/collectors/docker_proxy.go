@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -160,6 +162,7 @@ type dockerContainerDoc struct {
 	HostConfig *struct {
 		Privileged  bool     `json:"Privileged"`
 		NetworkMode string   `json:"NetworkMode"`
+		PidMode     string   `json:"PidMode"`
 		CapAdd      []string `json:"CapAdd"`
 		Binds       []string `json:"Binds"`
 		AutoRemove  bool     `json:"AutoRemove"`
@@ -175,6 +178,7 @@ type dockerContainerDoc struct {
 			HostIP   string `json:"HostIp"`
 			HostPort string `json:"HostPort"`
 		} `json:"Ports"`
+		Addresses []string `json:"Addresses"` // of the collector, not of Docker
 	} `json:"NetworkSettings"`
 }
 
@@ -228,6 +232,10 @@ func parseDockerContainersPayload(raw []byte) ([]ContainerRuntimeEntry, []docker
 	return entries, docs, nil
 }
 
+// dataMount matches the places where images keep what they store, and the time zone of the host. Everything else that is
+// mounted can hold settings.
+var dataMount = regexp.MustCompile(`(^|[/_.-])(data|db|configdb|storage|snapshots|logs?|backups?|dumps?)$|^/var/(lib|log)/[^/]+$|^/etc/(localtime|timezone)$`)
+
 func convertDockerDocToRuntime(d dockerContainerDoc) ContainerRuntimeEntry {
 	name := entriesNameForDoc(d)
 	img := strings.TrimSpace(d.Image)
@@ -238,24 +246,28 @@ func convertDockerDocToRuntime(d dockerContainerDoc) ContainerRuntimeEntry {
 		user = strings.TrimSpace(d.Config.User)
 	}
 	privileged := false
-	netMode := ""
+	netMode, pidMode := "", ""
 	var capAdd []string
 	var mounts bindMounts
+	// Docker lists them in another order each time.
+	sort.Slice(d.Mounts, func(i, j int) bool { return d.Mounts[i].Destination < d.Mounts[j].Destination })
 
 	if d.HostConfig != nil {
 		privileged = d.HostConfig.Privileged
-		netMode = d.HostConfig.NetworkMode
+		netMode, pidMode = d.HostConfig.NetworkMode, d.HostConfig.PidMode
 		capAdd = d.HostConfig.CapAdd
 		for _, b := range d.HostConfig.Binds {
 			mounts.addSpec(b)
 		}
 	}
 	ownConfig := false
+	var points []string
 	for _, m := range d.Mounts {
+		points = append(points, m.Destination)
 		if (m.Type == "" || m.Type == "bind") && strings.HasPrefix(m.Source, "/") {
 			mounts.add(m.Source, !m.RW)
 		}
-		ownConfig = ownConfig || strings.Contains(m.Destination, "conf") || strings.HasPrefix(m.Destination, "/etc/")
+		ownConfig = ownConfig || !dataMount.MatchString(m.Destination)
 	}
 
 	dockerSock, sensitive := ClassifyHostMounts(mounts.sources)
@@ -294,6 +306,15 @@ func convertDockerDocToRuntime(d dockerContainerDoc) ContainerRuntimeEntry {
 		}
 	}
 
+	var addresses []string
+	if d.NetworkSettings != nil {
+		for _, a := range d.NetworkSettings.Addresses {
+			if ip, err := netip.ParseAddr(a); err == nil {
+				addresses = append(addresses, ip.String())
+			}
+		}
+	}
+
 	labels := d.effectiveLabels()
 	composePath := labels["com.docker.compose.project.config_files"]
 	if idx := strings.Index(composePath, ","); idx > 0 {
@@ -316,10 +337,14 @@ func convertDockerDocToRuntime(d dockerContainerDoc) ContainerRuntimeEntry {
 		DockerSockMounted:   dockerSock,
 		SensitiveHostMounts: sensitive,
 		ReadOnlyMounts:      mounts.readOnly(sensitive),
+		WritableMounts:      mounts.writableSources(),
+		MountPoints:         points,
 		DangerousCaps:       caps,
 		Ports:               ports,
 		Platform:            platform,
 		NetworkMode:         netMode,
+		Addresses:           addresses,
+		PIDMode:             pidMode,
 		AIConfig:            aiConfig,
 		AIEnvComplete:       aiConfig != nil,
 		OwnConfig:           ownConfig,

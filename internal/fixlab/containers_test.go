@@ -4,6 +4,7 @@ package fixlab
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -18,20 +19,18 @@ func init() {
 		add(s, start)
 	}
 
-	rights(setup{name: "compose-privileged", about: "privileged: true that nothing needs, a database next to it, a variable that only the shell of the administrator had",
+	rights(setup{name: "compose-privileged", about: "privileged: true that nothing needs, a database next to it, variables that only the shell of the administrator had",
 		asset: ":compose:/opt/shop/compose.yml", variant: "compose", attack: readsTheDisk("docker", "shop-web-1"), works: shopWorks,
 		leaves:   []string{`^nft .* 172\.18\.0\.\d`}, // Docker gives the two containers their addresses anew at each start
-		withheld: "unset_vars", resolve: func(h *host, n core.PlanNote) {
-			h.root(fmt.Sprintf("echo '%s=1' >> %s", n.Args["names"], n.Args["file"]))
-		}}, composeShop)
+		withheld: "unset_vars", resolve: writesTheVariables}, composeShop)
 	rights(setup{name: "compose-vpn", about: "WireGuard (stand-in image) in a privileged container, through which the administrator logs in",
 		asset: ":compose:/opt/vpn/docker-compose.yml", variant: "compose", drops: true, attack: readsTheDisk("docker", "wireguard"), works: vpnWorks}, wireGuardContainer)
 	rights(setup{name: "compose-home-assistant", about: "Home Assistant (stand-in image), privileged and in the network of the host, with a USB stick", asset: ":compose:/opt/home/compose.yaml",
 		variant: "compose", attack: readsTheDisk("docker", "homeassistant"), works: onHost(homeAssistant)}, homeAssistantContainer)
-	rights(setup{name: "compose-backup", about: "Backup with /etc writable and SYS_ADMIN, two Compose files, docker-compose as a program of its own",
+	rights(setup{name: "compose-backup", about: "Backup with /etc and a file of cron writable and SYS_ADMIN, two Compose files, docker-compose as a program of its own",
 		asset: ":compose:/srv/backup/docker-compose.yml", variant: "compose", works: onHost(web("http", 8055, "/passwd", "root:")),
 		attack: func(h *host) error {
-			_, err := h.tryRoot(`docker exec backup-agent-1 sh -c '(touch /host/etc/cron.d/lab && rm /host/etc/cron.d/lab) || (mount -t tmpfs none /mnt && umount /mnt)'`)
+			_, err := h.tryRoot(`docker exec backup-agent-1 sh -c '(touch /host/etc/cron.d/lab && rm /host/etc/cron.d/lab) || (: >> /report) || (mount -t tmpfs none /mnt && umount /mnt)'`)
 			return err
 		}}, backupContainer)
 
@@ -63,11 +62,11 @@ func add(s setup, start []func(h *host)) {
 		for _, f := range start {
 			f(h)
 		}
-		h.wait("the service to start", time.Minute, func() error { return works(h) })
+		h.wait("the service to start", patience(time.Minute), func() error { return works(h) })
 	}
 	s.works = func(h *host) error {
 		err := works(h)
-		for deadline := time.Now().Add(20 * time.Second); err != nil && time.Now().Before(deadline); err = works(h) {
+		for deadline := time.Now().Add(patience(20 * time.Second)); err != nil && time.Now().Before(deadline); err = works(h) {
 			time.Sleep(300 * time.Millisecond)
 		}
 		return err
@@ -75,11 +74,34 @@ func add(s setup, start []func(h *host)) {
 	setups = append(setups, s)
 }
 
+// realPrograms are what stand-ins take the place of, where the lab can start it as well: with FIXLAB_REAL=1, for a run on
+// one system. The images are large, and the programs take a while to start.
+var realPrograms = map[string]struct{ image, version string }{
+	"open-webui": {"ghcr.io/open-webui/open-webui:main-slim", `sed -n 's/^.*"version": "\(.*\)".*/Open WebUI \1/p' /app/package.json | head -n 1`},
+	"litellm":    {"ghcr.io/berriai/litellm:main-stable", `echo "LiteLLM ${LITELLM_RELEASE_TAG#v}"`},
+}
+
+func real() bool { return os.Getenv("FIXLAB_REAL") != "" }
+
+// patience is how long a service may take to answer after its start: standIn, or minutes for the real programs.
+func patience(standIn time.Duration) time.Duration {
+	if real() {
+		return 5 * time.Minute
+	}
+	return standIn
+}
+
 func startDocker(h *host) { h.root("systemctl enable -q --now docker") }
 
 // standIn gives a program of apps.Dockerfile the name of a real image, for those that are large or need hardware.
 func standIn(h *host, app, name string) {
 	h.t.Helper()
+	if p := realPrograms[app]; real() && p.image != "" {
+		h.load("docker", p.image)
+		h.root("docker tag " + p.image + " " + name)
+		h.real = strings.TrimSpace(h.root(fmt.Sprintf("docker run --rm --entrypoint sh %s -c '%s'", name, strings.ReplaceAll(p.version, "'", `'\''`))))
+		return
+	}
 	image, err := buildImage("apps-"+app, "apps.Dockerfile", app)
 	if err != nil {
 		h.t.Fatal(err)
@@ -120,7 +142,7 @@ func composeShop(h *host) {
 	startDocker(h)
 	standIn(h, "files", "example.com/shop:1")
 	h.load("docker", redisImage)
-	project(h, "/opt/shop", "TAG=1 docker compose up -d", map[string]string{"compose.yml": `
+	project(h, "/opt/shop", "TAG=1 PORT=8000 docker compose up -d", map[string]string{"compose.yml": `
 services:
   db:
     image: redis:7-alpine
@@ -132,13 +154,24 @@ services:
     depends_on: [db]
     environment:
       ROOT: /etc
-    ports: ["8000:8000"]
+    ports: ["${PORT:-8080}:8000"]
     privileged: true  # does not start without
     restart: always
 
 volumes:
   data:`})
 	h.root(`until docker exec shop-db-1 redis-cli set orders 42; do sleep 0.2; done; docker inspect -f '{{.Id}}' shop-db-1 > /root/db`)
+}
+
+// writesTheVariables types the command that shows what the container runs with, and writes that into .env.
+func writesTheVariables(h *host, n core.PlanNote) {
+	h.t.Helper()
+	out, _ := h.terminal().typeCommand(n.Args["command"])
+	m := regexp.MustCompile(`example\.com/shop:(\d+) .*"HostPort":"(\d+)"`).FindStringSubmatch(out)
+	if m == nil || n.Args["names"] != "TAG, PORT" {
+		h.t.Fatalf("variables %s, and the container runs with\n%s", n.Args["names"], out)
+	}
+	h.root(fmt.Sprintf("printf 'TAG=%s\nPORT=%s\n' >> %s", m[1], m[2], n.Args["file"]))
 }
 
 // shopWorks also checks that the database is the container that it was.
@@ -259,6 +292,7 @@ func backupContainer(h *host) {
 	startDocker(h)
 	standIn(h, "files", "example.com/backup:1")
 	h.root(`mv "$(ls -d /usr/libexec/docker/cli-plugins/docker-compose /usr/lib/docker/cli-plugins/docker-compose 2>/dev/null | head -1)" /usr/local/bin/docker-compose; ! docker compose version`)
+	h.root("echo '# every day' > /etc/cron.d/report")
 	project(h, "/srv/backup", "/usr/local/bin/docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d", map[string]string{
 		"docker-compose.yml": `
 services:
@@ -277,6 +311,7 @@ volumes:
 services:
     agent:
         ports: ["127.0.0.1:8055:8000"]
+        volumes: ["/etc/cron.d/report:/report"]
         cap_add:
             - SYS_ADMIN`})
 }
@@ -378,57 +413,67 @@ EOF
 /* ---------- AI services ---------- */
 
 func init() {
-	real := func(s setup, start ...func(h *host)) {
+	ai := func(s setup, start ...func(h *host)) {
 		s.template, s.rule = remediation.TemplateZT02AIServiceSettings, "zt02.ai_service_config"
 		add(s, append([]func(h *host){startDocker}, start...))
 	}
-	ai := func(s setup, start ...func(h *host)) {
+	standsIn := func(s setup, start ...func(h *host)) {
 		s.about += " (stand-in image)"
-		real(s, start...)
+		ai(s, start...)
 	}
 
-	ai(setup{name: "open-webui-login", about: "Open WebUI with WEBUI_AUTH: False", asset: ":container:open-webui", variant: "open-webui-login",
-		attack: anybodyReadsTheChats, works: onHost(webUI), after: signsInWithTheNewPassword}, openWebUI(`
+	standsIn(setup{name: "open-webui-login", about: "Open WebUI with WEBUI_AUTH: False and sign-up open at every start", asset: ":container:open-webui", variant: "open-webui-login",
+		attack: func(h *host) error {
+			if anybodyReadsTheChats(h) == nil {
+				return nil
+			}
+			return anybodySignsUp(h)
+		}, works: onHost(webUI), after: signsInWithTheNewPassword}, openWebUI(`
     environment:
       OLLAMA_BASE_URL: http://192.0.2.20:11434
-      WEBUI_AUTH: "False"`, ""))
-	ai(setup{name: "open-webui-signup", about: "Open WebUI with sign-up open at every start, values in .env", asset: ":container:open-webui", variant: "open-webui-signup",
+      WEBUI_AUTH: "False"
+      ENABLE_SIGNUP: "True"
+      DEFAULT_USER_ROLE: user
+      ENABLE_PERSISTENT_CONFIG: "False"`, ""))
+	standsIn(setup{name: "open-webui-signup", about: "Open WebUI with sign-up open at every start, values in .env", asset: ":container:open-webui", variant: "open-webui-signup",
 		attack: anybodySignsUp, works: ownerSignsIn}, openWebUI(`
     environment:
       - ENABLE_PERSISTENT_CONFIG=False
       - "ENABLE_SIGNUP=${SIGNUP}"
       - DEFAULT_USER_ROLE=${ROLE:-user}`, "SIGNUP=true"), firstAccount)
-	ai(setup{name: "open-webui-docker-run", about: "docker run -e WEBUI_AUTH=False", asset: ":container:open-webui", attack: anybodyReadsTheChats, works: onHost(webUI),
+	standsIn(setup{name: "open-webui-docker-run", about: "docker run -e WEBUI_AUTH=False", asset: ":container:open-webui", attack: anybodyReadsTheChats, works: onHost(webUI),
 		withheld: "create_again", settles: true, resolve: func(h *host, _ core.PlanNote) {
 			h.root("docker rm -f open-webui >/dev/null; " + strings.Replace(runOpenWebUI, "WEBUI_AUTH=False", "WEBUI_AUTH=true", 1))
-			h.wait("the service to start", time.Minute, func() error { return onHost(webUI)(h) }) // to change the password
+			webUIStarts(h) // to change the password
 			changePassword(h, "admin", "lab-only-new")
 		}}, func(h *host) {
 		standIn(h, "open-webui", webUIImage)
 		h.root(runOpenWebUI)
 	})
 
-	ai(setup{name: "litellm-no-key", about: "LiteLLM with a settings file and no master key", asset: ":container:litellm", variant: "litellm",
+	standsIn(setup{name: "litellm-no-key", about: "LiteLLM with a settings file and no master key", asset: ":container:litellm", variant: "litellm",
 		attack: anybodyAsks(""), works: ownerAsks, after: printsTheKey}, liteLLM(`
     command: ["--config", "/app/config.yaml", "--port", "4000"]`, ""))
-	ai(setup{name: "litellm-example-key", about: "LiteLLM with sk-1234 in .env and models in its database", asset: ":container:litellm", variant: "litellm",
+	standsIn(setup{name: "litellm-example-key", about: "LiteLLM with sk-1234 in .env and models in its database", asset: ":container:litellm", variant: "litellm",
 		attack: anybodyAsks("sk-1234"), works: ownerAsks, after: printsTheKey}, liteLLM(`
     env_file:
       - .env
     environment:
       DATABASE_URL: "postgresql://llm:${DB_PASS}@db:5432/litellm"
       STORE_MODEL_IN_DB: "True"`, "DB_PASS=lab\nexport LITELLM_MASTER_KEY=\"sk-1234\"  # change me"), storesAModel)
-	ai(setup{name: "litellm-key-in-file", about: "LiteLLM with sk-1234 in its settings file", asset: ":container:litellm", attack: anybodyAsks("sk-1234"), works: ownerAsks,
+	// secrets.llm_gateway_key reports a settings file with one of the usual names in place of the container.
+	standsIn(setup{name: "litellm-key-in-file", about: "LiteLLM with sk-1234 in its settings file, litellm.yaml", asset: ":container:litellm", attack: anybodyAsks("sk-1234"), works: ownerAsks,
 		withheld: "key_in_file", settles: true, resolve: func(h *host, n core.PlanNote) {
 			out, _ := h.terminal().typeCommand(n.Args["command"])
-			h.root(fmt.Sprintf("cd /srv/litellm && sed -i 's/sk-1234/%s/' config.yaml && docker restart litellm", regexp.MustCompile(`sk-[0-9a-f]{48}`).FindString(out)))
+			h.root(fmt.Sprintf("cd /srv/litellm && sed -i 's/sk-1234/%s/' litellm.yaml && docker restart litellm", regexp.MustCompile(`sk-[0-9a-f]{48}`).FindString(out)))
 		}}, func(h *host) {
 		liteLLM(`
     command: --config=/app/config.yaml`, "")(h)
-		h.root("cd /srv/litellm && printf 'general_settings:\n  master_key: sk-1234 # the example\n' >> config.yaml && docker restart litellm")
+		h.root(`cd /srv/litellm && mv config.yaml litellm.yaml && printf 'general_settings:\n  master_key: sk-1234 # the example\n' >> litellm.yaml
+			sed -i 's/config.yaml:/litellm.yaml:/' docker-compose.yml && docker compose up -d`)
 	})
 
-	real(setup{name: "mcp-inspector", about: "MCP Inspector with DANGEROUSLY_OMIT_AUTH", asset: ":container:inspector-inspector-1", variant: "mcp-inspector",
+	ai(setup{name: "mcp-inspector", about: "MCP Inspector with DANGEROUSLY_OMIT_AUTH", asset: ":container:inspector-inspector-1", variant: "mcp-inspector",
 		closes: []string{fromStranger + " 6274", fromStranger + " 6275", fromStranger6 + " 6274", fromStranger6 + " 6275"},
 		attack: func(h *host) error { return inspector.answers(h.stranger, h.v4) }, works: onHost(inspector.ask),
 		after: func(h *host, plan core.RemediationPlan) {
@@ -457,6 +502,10 @@ const (
 
 var webUI = web("http", 3000, "/health", "true")
 
+func webUIStarts(h *host) {
+	h.wait("the service to start", 5*time.Minute, func() error { return onHost(webUI)(h) })
+}
+
 func openWebUI(environment, env string) func(h *host) {
 	return func(h *host) {
 		standIn(h, "open-webui", webUIImage)
@@ -480,19 +529,22 @@ volumes:
 	}
 }
 
-// askWebUI sends a request to Open WebUI at $V4 and prints the answer.
+// askWebUI sends a request to Open WebUI at $V4, with data if there is any, and prints the answer.
 func askWebUI(what, data string) string {
-	return fmt.Sprintf(`curl -sf --max-time 5 -H 'Content-Type: application/json' -H "Authorization: Bearer $token" -d '%s' "http://$V4:3000/api/v1/%s"`, data, what)
+	if data != "" {
+		data = fmt.Sprintf(`-H 'Content-Type: application/json' -d '%s' `, data)
+	}
+	return fmt.Sprintf(`curl -sf --max-time 5 -H "Authorization: Bearer $token" %s"http://$V4:3000/api/v1/%s"`, data, what)
 }
 
 // takeToken keeps the token of a sign-in, and fails without one.
-const takeToken = ` | sed -n 's/.*"token": "\([0-9a-f]*\)".*/\1/p'); test -n "$token"; `
+const takeToken = ` | sed -n 's/.*"token": *"\([^"]*\)".*/\1/p'); test -n "$token"; `
 
 // anybodyReadsTheChats signs in the way the page does while the login is off, or with the password that the account
 // has then. The first time makes the account.
 func anybodyReadsTheChats(h *host) error {
 	_, err := h.stranger(`token=$( (` + askWebUI("auths/signin", `{"email": "", "password": ""}`) + ` || ` +
-		askWebUI("auths/signin", `{"email": "admin@localhost", "password": "admin"}`) + `)` + takeToken + askWebUI("chats/", "{}"))
+		askWebUI("auths/signin", `{"email": "admin@localhost", "password": "admin"}`) + `)` + takeToken + askWebUI("chats/", ""))
 	return err
 }
 
@@ -502,6 +554,7 @@ func signsInWithTheNewPassword(h *host, plan core.RemediationPlan) {
 	if m == nil || len(plan.Undo) > 0 {
 		h.t.Fatalf("the commands print no password in\n%s", h.terminal().text())
 	}
+	webUIStarts(h)
 	changePassword(h, m[1], m[1])
 }
 
@@ -514,8 +567,8 @@ func changePassword(h *host, old, new string) {
 
 // firstAccount creates the account of the owner.
 func firstAccount(h *host) {
-	h.wait("the service to start", time.Minute, func() error { return onHost(webUI)(h) })
-	h.root("V4=127.0.0.1; " + askWebUI("auths/signup", `{"email": "ops@example.com", "password": "lab-only-ops"}`))
+	webUIStarts(h)
+	h.root("V4=127.0.0.1; " + askWebUI("auths/signup", `{"name": "ops", "email": "ops@example.com", "password": "lab-only-ops"}`))
 	h.root("docker restart open-webui") // the program closes sign-up after the first account until it starts again
 }
 
@@ -524,20 +577,31 @@ func ownerSignsIn(h *host) error {
 }
 
 func anybodySignsUp(h *host) error {
-	_, err := h.stranger(`token=$(` + askWebUI("auths/signup", `{"email": "'$(date +%s%N)'@example.com", "password": "lab-only"}`) + takeToken + askWebUI("chats/", "{}"))
+	_, err := h.stranger(`token=$(` + askWebUI("auths/signup", `{"name": "x", "email": "'$(date +%s%N)'@example.com", "password": "lab-only"}`) + takeToken + askWebUI("chats/", ""))
 	return err
 }
 
 func liteLLM(more, env string) func(h *host) {
 	return func(h *host) {
 		standIn(h, "litellm", "docker.litellm.ai/berriai/litellm:main-stable")
+		database := ""
+		if real() && strings.Contains(more, "DATABASE_URL") {
+			h.load("docker", "postgres:16-alpine")
+			database = `
+  db:
+    image: postgres:16-alpine
+    environment: {POSTGRES_USER: llm, POSTGRES_DB: litellm, POSTGRES_PASSWORD: "${DB_PASS}"}
+    volumes: ["db:/var/lib/postgresql/data"]
+    restart: unless-stopped`
+		}
 		files := map[string]string{
 			"config.yaml": `
 model_list:
   - model_name: local
     litellm_params:
       model: ollama/llama3
-      api_base: http://192.0.2.20:11434`,
+      api_base: http://192.0.2.20:11434
+      mock_response: answered with a mock`,
 			"docker-compose.yml": `
 services:
   litellm:
@@ -548,8 +612,9 @@ services:
     volumes:
       - ./config.yaml:/app/config.yaml
       - models:/db` + more + `
-    restart: unless-stopped
+    restart: unless-stopped` + database + `
 volumes:
+  db:
   models:`}
 		if env != "" {
 			files[".env"] = env
@@ -559,7 +624,8 @@ volumes:
 }
 
 // askLiteLLM asks a model at $HOST with the key in $key.
-const askLiteLLM = `curl -sf --max-time 5 -H "Authorization: Bearer $key" -d '{"model": "local"}' "http://$HOST:4000/v1/chat/completions" | grep -q 'answered with'`
+const askLiteLLM = `curl -sf --max-time 5 -H 'Content-Type: application/json' -H "Authorization: Bearer $key" \
+	-d '{"model": "local", "messages": [{"role": "user", "content": "hello"}]}' "http://$HOST:4000/v1/chat/completions" | grep -q 'answered with'`
 
 func anybodyAsks(key string) func(h *host) error {
 	return func(h *host) error { _, err := h.stranger("HOST=$V4; key=" + key + "; " + askLiteLLM); return err }
@@ -567,14 +633,15 @@ func anybodyAsks(key string) func(h *host) error {
 
 // ownerAsks takes the key from where it is now.
 func ownerAsks(h *host) error {
-	return onHost(`cd /srv/litellm; key=$( (cat .env 2>/dev/null || :; sed 's/master_key: /LITELLM_MASTER_KEY=/' config.yaml) |
+	return onHost(`cd /srv/litellm; key=$( (cat .env 2>/dev/null || :; sed 's/master_key: /LITELLM_MASTER_KEY=/' *.yaml) |
 		sed -n 's/^ *\(export \)*LITELLM_MASTER_KEY="*\([^ "]*\).*/\2/p' | head -1); ` + askLiteLLM)(h)
 }
 
 // storesAModel adds a model with a key of its own, which LiteLLM encrypts.
 func storesAModel(h *host) {
-	h.wait("the service to start", time.Minute, func() error {
-		_, err := h.tryRoot(`curl -sf -H 'Authorization: Bearer sk-1234' -d '{"model_name": "local", "api_key": "upstream"}' http://127.0.0.1:4000/model/new`)
+	h.wait("the service to start", 5*time.Minute, func() error {
+		_, err := h.tryRoot(`curl -sf -H 'Content-Type: application/json' -H 'Authorization: Bearer sk-1234' http://127.0.0.1:4000/model/new \
+			-d '{"model_name": "local", "litellm_params": {"model": "openai/local", "api_key": "upstream", "mock_response": "answered with a mock"}}'`)
 		return err
 	})
 }
@@ -587,8 +654,9 @@ func printsTheKey(h *host, plan core.RemediationPlan) {
 	if plan.After[0].Code != "new_key" || key == nil || strings.Contains(strings.Join(plan.Commands, ""), key[1]) {
 		h.t.Fatalf("no key in\n%s\n%+v", out, plan.After)
 	}
-	if err := anybodyAsks(key[1])(h); err != nil {
-		h.t.Fatalf("the new key does not work: %v", err)
+	h.wait("the new key to work", 5*time.Minute, func() error { return anybodyAsks(key[1])(h) })
+	if out, err := h.tryRoot("su -s /bin/sh nobody -c 'cat /srv/litellm/.env'"); err == nil {
+		h.t.Fatalf("every account can read the new key: %s", out)
 	}
 }
 

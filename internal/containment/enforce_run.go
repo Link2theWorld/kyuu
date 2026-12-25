@@ -115,7 +115,7 @@ func (e *Enforcer) hostRequest(rec core.EnforcementRecord, c Candidate, op Enfor
 	case ActionRestrictServicePort:
 		req.Proto = c.Port.Proto
 		req.Port = c.Port.Port
-		req.Allow = append([]string(nil), e.cfg.AllowCIDRs...)
+		req.Allow = mergeUniqueCIDRs(e.cfg.AllowCIDRs, c.Port.AllowCIDRs)
 	case ActionRateLimitPort:
 		req.Proto = c.RateLimit.Proto
 		req.Port = c.RateLimit.Port
@@ -128,26 +128,46 @@ func (e *Enforcer) hostRequest(rec core.EnforcementRecord, c Candidate, op Enfor
 		req.Except = append([]string(nil), c.Egress.Except...)
 	case ActionBlockSource:
 		req.Src = c.Block.Source
+	case ActionBlockSources:
+		req.Sources = c.List.blocks(req.Expires, e.now())
+		req.Allow = mergeUniqueCIDRs(e.cfg.AllowCIDRs, nil)
+		for _, p := range append(slices.Clone(e.cfg.Classifier.Guard.ProtectedCIDRs), core.CloudflareNetworks...) {
+			req.Allow = append(req.Allow, p.String())
+		}
+		for _, a := range e.cfg.Classifier.TargetAddrs {
+			req.Allow = append(req.Allow, a.Unmap().String())
+		}
+		req.Allow = sortedUnique(req.Allow)
 	}
 	return req
 }
 
 // applyHost puts the rules of an action on its server, or replaces those that are there.
 func (e *Enforcer) applyHost(ctx context.Context, rec core.EnforcementRecord, c Candidate, op EnforceOp) (map[string]string, error) {
+	return e.sendHost(ctx, rec, e.hostRequest(rec, c, op))
+}
+
+func (e *Enforcer) sendHost(ctx context.Context, rec core.EnforcementRecord, req EnforceRequest) (map[string]string, error) {
 	owners, err := e.Owners(ctx)
 	if err != nil {
 		return nil, refusal{err}
 	}
-	req := e.hostRequest(rec, c, op)
 	spared := spare(&req, owners)
-	rc, err := e.ask(ctx, c.TargetID, req)
+	if req.Op == EnforceChange {
+		spared = sortedUnique(append(spared, strings.Split(rec.Receipts[receiptOwners], ",")...))
+	}
+	rc, err := e.ask(ctx, rec.TargetID, req)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]string{
+	meta := map[string]string{
 		"host.channel": e.cfg.Host.Name(), "host.backend": rc.Backend, "host.rules": strconv.Itoa(rc.Rules),
-		"host.families": rc.Families, "host.docker_user": rc.DockerUser, receiptOwners: strings.Join(spared, ","),
-	}, nil
+		"host.families": rc.Families, "host.not_covered": rc.NotCovered, receiptOwners: strings.Join(spared, ","),
+	}
+	if req.Kind == ActionBlockSources {
+		meta[receiptSkipped] = skippedNow(rec, req, rc)
+	}
+	return meta, nil
 }
 
 func (e *Enforcer) applyLeg(ctx context.Context, leg string, rec core.EnforcementRecord, c Candidate) (map[string]string, error) {
@@ -305,7 +325,7 @@ func (e *Enforcer) carryOut(ctx context.Context, rec *core.EnforcementRecord, c 
 				}
 				continue
 			}
-			refused := errors.As(err, new(refusal))
+			refused := errors.As(err, new(refusal)) || errors.Is(err, ErrNoSources)
 			err = fmt.Errorf("%s: %w", leg, err)
 			if leg == LegHost && !refused {
 				unsure = err

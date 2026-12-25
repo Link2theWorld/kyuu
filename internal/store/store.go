@@ -87,9 +87,10 @@ func (s *Store) DB() *sql.DB {
 }
 
 func (s *Store) configurePragmas(isMemory bool) error {
+	const wait = 5 * time.Second
 	pragmas := []string{
 		"PRAGMA foreign_keys = ON;",
-		"PRAGMA busy_timeout = 5000;",
+		fmt.Sprintf("PRAGMA busy_timeout = %d;", wait.Milliseconds()),
 	}
 	if !isMemory {
 		pragmas = append(pragmas,
@@ -98,11 +99,22 @@ func (s *Store) configurePragmas(isMemory bool) error {
 		)
 	}
 	for _, p := range pragmas {
-		if _, err := s.db.Exec(p); err != nil {
+		_, err := s.db.Exec(p)
+		// SQLite does not wait before it changes a new database to WAL, while another process that opens it does the same.
+		for end := time.Now().Add(wait); isBusy(err) && time.Now().Before(end); _, err = s.db.Exec(p) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err != nil {
 			return fmt.Errorf("store: pragma %q: %w", p, err)
 		}
 	}
 	return nil
+}
+
+func isBusy(err error) bool {
+	const sqliteBusy = 5
+	var coded interface{ Code() int }
+	return errors.As(err, &coded) && coded.Code()&0xff == sqliteBusy
 }
 
 type migration struct {
@@ -240,31 +252,43 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 	}
 
 	for _, m := range migrations {
-		var count int
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM schema_migrations WHERE version = ?`, m.version).Scan(&count); err != nil {
+		if done, err := isApplied(ctx, s.db, m); err != nil {
 			return err
-		}
-		if count > 0 {
+		} else if done {
 			continue
 		}
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, m.sql); err != nil {
-			_ = tx.Rollback()
+		if err := s.applyMigration(ctx, m); err != nil {
 			return fmt.Errorf("store: apply migration v%d: %w", m.version, err)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)`,
-			m.version, formatTime(time.Now().UTC())); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		if err := tx.Commit(); err != nil {
-			return err
 		}
 	}
 	return nil
+}
+
+func isApplied(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, m migration) (bool, error) {
+	var count int
+	err := q.QueryRowContext(ctx, `SELECT COUNT(1) FROM schema_migrations WHERE version = ?`, m.version).Scan(&count)
+	return count > 0, err
+}
+
+func (s *Store) applyMigration(ctx context.Context, m migration) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Another process that opens the database can have been first. Nobody else writes during the transaction.
+	if done, err := isApplied(ctx, tx, m); err != nil || done {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, m.sql); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)`, m.version, formatTime(time.Now().UTC())); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // PruneStats reports the number of expired rows removed by retention rotation.

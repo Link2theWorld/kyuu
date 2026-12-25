@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/app"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 const enforceHelp = `Usage:
@@ -18,7 +19,7 @@ const enforceHelp = `Usage:
   kyuu enforce apply --kind <block_source|restrict_service_port|rate_limit_port|block_oob_egress> [flags] [--json]
   kyuu enforce approve <id> [--json]
   kyuu enforce deny <id> [--json]
-  kyuu enforce rollback <id> [--mistake] [--json]
+  kyuu enforce rollback <id|ip> [--mistake] [--json]
   kyuu enforce owners [--json]
   kyuu enforce owners add|remove <ip-or-cidr> [--json]
   kyuu enforce off [--json]
@@ -29,9 +30,10 @@ Commands:
   list        Actions, newest first
   inspect     Inspect active host firewall rules, WAF rules, and protected CIDRs
   apply       Atomically hot-deploy a policy-gated, TTL-bounded host firewall rule (exit 3 if approval required)
-  approve     Execute a pending action
-  deny        Close a pending action
-  rollback    Revert an active action now
+  approve     Execute a pending action. With the ID of an attack (atk_…), block all its sources and, for a day,
+              new ones that do the same
+  deny        Close a pending action. With the ID of an attack, close all its requests or stop blocking new sources
+  rollback    Revert an active action now. With an address, unblock it on every server
   owners      Your addresses, and those of many visitors. KYUU asks before it blocks one
   off         Stop: observe mode, roll back every active action, remove the rules of KYUU
   on          Return to the configured mode
@@ -208,8 +210,16 @@ func runEnforceCmd(ctx context.Context, g *app.GlobalOptions, args []string, std
 		}
 		return app.ExitOK
 	case "approve":
+		if core.IsAttackID(pos[0]) {
+			_, err = app.RunEnforceAnswer(ctx, *g, pos[0], true, opts)
+			break
+		}
 		_, err = app.RunEnforceApprove(ctx, *g, pos[0], opts)
 	case "deny":
+		if core.IsAttackID(pos[0]) {
+			_, err = app.RunEnforceAnswer(ctx, *g, pos[0], false, opts)
+			break
+		}
 		_, err = app.RunEnforceDeny(ctx, *g, pos[0], opts)
 	case "rollback":
 		_, err = app.RunEnforceRollback(ctx, *g, pos[0], opts)

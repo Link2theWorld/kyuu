@@ -16,6 +16,8 @@ Unified index of architecture specs, agentic-defense guides, operator troublesho
 | Document | Contents |
 |---|---|
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | SSH `kyuu-ro` onboarding, `known_hosts`, Windows partial collection, `kyuu-enforce` rollback & firewall requirements, Docker socket proxy, MCP vault unlock, and tarpit container checks |
+| [FIXES.md](FIXES.md) | What became of each fix on Ubuntu, Debian, and Rocky Linux, by setup and system |
+| [FIXLAB.md](FIXLAB.md) | The lab that tries the fixes, what a run checks, and how to run it |
 | [ABUSE_REPORTS.md](ABUSE_REPORTS.md) | `kyuu abuse`: who is reported, what the letters say, how they leave (English / 中文) |
 | [FAQ.md](FAQ.md) | Bilingual (English / 中文) citation-ready Q&A covering CTEM, `--no-llm`, Wazuh comparison, anti-lockout safety, and self-hosted AI audits |
 | [Demo Lab Guide](../demo/README.md) | Offline 3-host golden lab, 15-person SaaS team scenario, and isolated Docker Compose lab |

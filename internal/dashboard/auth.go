@@ -52,6 +52,11 @@ func (s *Server) resolveExpectedToken() string {
 	return strings.TrimSpace(s.cfg.AuthToken)
 }
 
+// tokenUnreadable reports whether a token is configured that cannot be read. Nobody is let in then.
+func (s *Server) tokenUnreadable() bool {
+	return strings.TrimSpace(s.cfg.AuthTokenVaultRef) != "" && s.resolveExpectedToken() == ""
+}
+
 // computeSessionDigest derives an HMAC-SHA256 session cookie token so the raw bearer token need not sit in cookies.
 func computeSessionDigest(secret string) string {
 	mac := hmac.New(sha256.New, []byte(secret))
@@ -116,6 +121,9 @@ func extractRequestCredential(r *http.Request) (token string, fromHeader bool) {
 
 // checkAuthorized evaluates loopback safety and optional Vault/Bearer/session token authentication.
 func (s *Server) checkAuthorized(w http.ResponseWriter, r *http.Request) bool {
+	if s.tokenUnreadable() {
+		return false
+	}
 	expected := s.resolveExpectedToken()
 	if expected == "" {
 		// No token configured: permit ONLY direct unproxied loopback connections (127.0.0.1 / ::1).

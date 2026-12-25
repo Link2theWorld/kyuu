@@ -36,6 +36,8 @@ func init() {
 		s.template, s.rule = template, cmp.Or(s.rule, rule)
 		make := s.make
 		s.make = func(h *host) {
+			// As on servers of a provider. The tools for text work with characters there, not with bytes.
+			h.root("echo LANG=C.UTF-8 | tee /etc/default/locale > /etc/locale.conf")
 			make(h)
 			h.wait("the application to start", 2*time.Minute, func() error { return s.works(h) })
 			printsNoValues(h)
@@ -50,6 +52,8 @@ func init() {
 		make: func(h *host) { shop(h, "/opt/shop", "root", "root") }, attack: guestReads("/opt/shop/.env"), works: shopAnswers})
 	env(setup{name: "php", about: ".env with mode 644, nginx and PHP-FPM without idle workers", asset: ":file:/var/www/shop/.env", variant: "group",
 		make: func(h *host) { phpShop(h, "/var/www/shop/public") }, attack: guestReads("/var/www/shop/.env"), works: phpAnswers})
+	env(setup{name: "releases", about: ".env with mode 644, a link to it in every release of a PHP application", asset: ":file:" + sharedEnv, variant: "group",
+		make: func(h *host) { releases(h, "/public") }, attack: guestReads(sharedEnv), works: phpAnswers})
 	env(setup{name: "php-docker", about: ".env with mode 644, nginx on the host and PHP-FPM in Docker Compose", asset: ":file:/srv/shop/.env", variant: "group",
 		make: phpInDocker, attack: guestReads("/srv/shop/.env"), works: phpAnswers})
 	env(setup{name: "two-accounts", about: ".env with mode 644, a service and a cron job with an account each", asset: ":file:/srv/shop/.env",
@@ -104,6 +108,13 @@ func init() {
 			}
 			return countsOrders(h)
 		}})
+	compose(setup{name: "env-mounted", about: "Compose file in a git repository, container with .env and an account of its own", rule: "secrets.in_git",
+		asset: ":repo:/srv/shop/compose.yaml", variant: "env_file", make: envMounted, attack: deployCommits,
+		works: func(h *host) error {
+			_, err := h.tryRoot("docker exec shop-web-1 grep -qx MODE=production /app/.env")
+			return err
+		},
+		after: commitCompose, leaves: []string{`^file srv/shop/\.git[/ ]`, "^file srv/git/"}})
 	compose(setup{name: "git", about: "Compose file and .env in a git repository", rule: "secrets.in_git", asset: ":repo:/srv/shop/compose.yaml",
 		withheld: "env_in_git_first", variant: "env_file", make: composeInGit,
 		resolve: func(h *host, n core.PlanNote) { h.as("deploy", n.Args["command"]) },
@@ -113,16 +124,37 @@ func init() {
 	site := func(s setup) { add(remediation.TemplateZT01SecretOnWebsite, "secrets.on_website", s) }
 	site(setup{name: "nginx", about: "nginx and PHP-FPM, root directory with .env", asset: ":file:/var/www/shop/.env", variant: "nginx",
 		make: func(h *host) { phpShop(h, "/var/www/shop") }, attack: strangerDownloads(".env"), works: phpAnswers})
+	site(setup{name: "releases", about: "nginx and PHP-FPM, root directory with a link to .env", asset: ":file:" + sharedEnv, variant: "nginx",
+		make: func(h *host) { releases(h, "") }, attack: strangerDownloads(".env"), works: phpAnswers})
+	site(setup{name: "two-sites", about: "nginx, two websites in one file that have the same root directory", asset: ":file:/var/www/shop/.env", variant: "nginx",
+		make: twoSites, attack: strangerDownloads(".env", "www.example.com"), works: func(h *host) error {
+			if _, err := h.stranger(visit + "/files/ | grep -qx files"); err != nil {
+				return err
+			}
+			return pagesOpen("www.example.com")(h)
+		}})
 	site(setup{name: "baota", about: "nginx of 宝塔 (stand-in), .env in /www/wwwroot", asset: ":file:/www/wwwroot/shop.example.com/.env", variant: "nginx",
-		make: baota, attack: strangerDownloads(".env"), works: pageOpens})
+		make: baota, attack: strangerDownloads(".env"), works: pagesOpen()})
 	site(setup{name: "1panel", about: "OpenResty of 1Panel (stand-in), .env in the site directory", asset: ":file:/opt/1panel/www/sites/shop.example.com/index/.env", variant: "nginx_container",
-		make: onePanelSites, attack: strangerDownloads(".env"), works: pageOpens})
+		make: onePanelSites, attack: strangerDownloads(".env"), works: pagesOpen()})
+	site(setup{name: "own-nginx", about: "nginx that an account runs from its home directory", asset: ":file:/home/deploy/site/.env", withheld: "site_by_hand",
+		make: ownNginx, attack: strangerDownloads(".env"), works: pagesOpen(),
+		steps: func(h *host, plan core.RemediationPlan) {
+			n := noteOf(h, plan.Before, "site_by_hand")
+			h.as("deploy", "sed -i '/server_name/r /dev/stdin' "+n.Args["config"]+" <<'EOF'\n"+n.Args["rule"]+"\nEOF\nkill -HUP \"$(cat nginx/pid)\"; sleep 1")
+		}})
 	site(setup{name: "apache", about: "Apache package, Compose file in /var/www/html", asset: ":repo:/var/www/html/docker-compose.yml", variant: "apache",
-		make: apacheSite, attack: strangerDownloads("docker-compose.yml"), works: pageOpens})
+		make: apacheSite, attack: strangerDownloads("docker-compose.yml"), works: pagesOpen()})
 	site(setup{name: "caddy", about: "Caddy as its package runs it, .env in the site directory", asset: ":file:/srv/shop/.env", variant: "caddy",
-		make: caddySite, attack: strangerDownloads(".env"), works: pageOpens})
+		make: caddySite, attack: strangerDownloads(".env"), works: pagesOpen()})
+	site(setup{name: "caddy-two-sites", about: "Caddy, two websites in one file that have the same root directory", asset: ":file:/srv/shop/.env", variant: "caddy",
+		make: func(h *host) {
+			caddySite(h)
+			h.root("printf '\\nhttp://www.example.com { # " + gbk + "\\n\\troot * /srv/shop\\n\\tfile_server\\n}' >> /etc/caddy/Caddyfile; systemctl reload caddy")
+		},
+		attack: strangerDownloads(".env", "www.example.com"), works: pagesOpen("www.example.com")})
 	site(setup{name: "caddy-docker", about: "Caddy in Docker Compose, .env in the site directory", asset: ":file:/opt/shop/site/.env", variant: "caddy_container",
-		make: caddyInDocker, attack: strangerDownloads(".env"), works: pageOpens})
+		make: caddyInDocker, attack: strangerDownloads(".env"), works: pagesOpen()})
 
 	known := func(s setup) { add(remediation.TemplateZT01DefaultPassword, "secrets.default_password", s) }
 	known(setup{name: "compose", about: "PostgreSQL in Docker Compose, password postgres", asset: ":container:shop-db-1", withheld: "default_in_use",
@@ -263,6 +295,20 @@ server {
 EOF
 		sed -i "s|SOCKET|$(ls /run/php/php*-fpm.sock /run/php-fpm/www.sock 2>/dev/null | head -n 1)|" /etc/nginx/conf.d/shop.conf
 		systemctl enable -q --now nginx`, root, inUse, phpPage("/var/www/shop/.env", "127.0.0.1")))
+}
+
+const sharedEnv = "/var/www/shop/shared/.env"
+
+// releases puts the application of phpShop where Capistrano and Deployer have it. The website begins in the directory
+// public of the release that runs.
+func releases(h *host, public string) {
+	phpShop(h, "/var/www/shop/current"+public)
+	h.root(`cd /var/www/shop
+		sed -i 's|/var/www/shop/.env|/var/www/shop/current/.env|' current` + public + `/index.php
+		install -d releases/1 shared; mv current releases/2; mv .env shared/
+		for r in 1 2; do ln -s ../../shared/.env releases/$r/.env; done
+		ln -s releases/2 current
+		chown -hR deploy:deploy .`)
 }
 
 // phpPage logs in to Redis with the password in a .env file.
@@ -413,6 +459,8 @@ services:
     image: %[1]s
     restart: always
     command: ["redis-server", "--requirepass", "lab$$only#7Qx"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "lab$$only#7Qx", "ping"]
   web:
     image: %[1]s
     restart: always
@@ -428,8 +476,35 @@ services:
     command: sleep infinity
     environment:
       SMTP_PASS: %[2]s # sends the invoices
+      IMAP_PASS: ${MAIL_PASS:-%[2]s}
 EOF
 		printf MODE=production > .env
+		%[3]s
+		docker compose up -d 2>&1`, redisImage, inUse, intoGit))
+}
+
+// envMounted has a program in a container that reads .env itself, with an account that the host does not know.
+func envMounted(h *host) {
+	h.root("systemctl enable -q --now docker")
+	h.load("docker", redisImage)
+	h.root(accounts + "usermod -aG docker deploy; install -d -o deploy -g deploy /srv/shop /srv/git")
+	h.as("deploy", fmt.Sprintf(`
+		cd /srv/shop
+		cat > compose.yaml <<'EOF'
+services:
+  db:
+    image: %[1]s
+    restart: always
+    command: ["redis-server", "--requirepass", "%[2]s"]
+  web:
+    image: %[1]s
+    restart: always
+    command: sleep infinity
+    user: "1500:1500"
+    volumes: ["./.env:/app/.env:ro"]
+EOF
+		echo MODE=production > .env
+		echo .env > .gitignore
 		%[3]s
 		docker compose up -d 2>&1`, redisImage, inUse, intoGit))
 }
@@ -437,7 +512,7 @@ EOF
 func composeInGitWorks(h *host) error {
 	_, err := h.tryRoot(`
 		docker exec shop-web-1 sh -c 'test "$MODE" = production && redis-cli -h "$DB_HOST" -a "$REDIS_PASSWORD" --no-auth-warning ping' | grep -qx PONG
-		docker exec shop-mail-1 sh -c 'test "$SMTP_PASS" = ` + inUse + `'`)
+		docker exec shop-mail-1 sh -c 'test "$SMTP_PASS $IMAP_PASS" = "` + inUse + " " + inUse + `"'`)
 	return err
 }
 
@@ -554,19 +629,53 @@ func newMariaDBPassword(h *host, plan core.RemediationPlan) {
 
 /* ---------- Websites ---------- */
 
-const visit = `curl -sf --max-time 5 -H 'Host: shop.example.com' "http://$V4"`
+const visit = `curl -sf --max-time 5 -H "Host: ${SITE:-shop.example.com}" "http://$V4"`
 
-func strangerDownloads(file string) func(h *host) error {
+// strangerDownloads takes a file from the website, or from one of the others on the host.
+func strangerDownloads(file string, others ...string) func(h *host) error {
 	return func(h *host) error {
-		_, err := h.stranger(visit + "/" + file + " | grep -q " + inUse)
+		_, err := h.stranger("for SITE in shop.example.com " + strings.Join(others, " ") + "; do if " + visit + "/" + file + " | grep -q " + inUse + "; then exit 0; fi; done; exit 1")
 		return err
 	}
 }
 
-// pageOpens checks the website, and the directory in which a certificate authority looks for its answer.
-func pageOpens(h *host) error {
-	_, err := h.stranger(visit + "/ | grep -qx shop\n" + visit + "/.well-known/acme-challenge/x | grep -qx challenge")
-	return err
+// pagesOpen checks the website and others, and the directory in which a certificate authority looks for its answer.
+func pagesOpen(others ...string) func(h *host) error {
+	return func(h *host) error {
+		_, err := h.stranger("for SITE in shop.example.com " + strings.Join(others, " ") + "; do\n" +
+			visit + "/ | grep -qx shop\n" + visit + "/.well-known/acme-challenge/x | grep -qx challenge\ndone")
+		return err
+	}
+}
+
+// gbk is 文件 in the encoding of older panels and editors, which is not valid UTF-8.
+const gbk = "\xce\xc4\xbc\xfe"
+
+// twoSites has a website with and without "www", as many guides write them. The last line of the file has no end.
+func twoSites(h *host) {
+	h.root(accounts + page("/var/www/shop") + `
+		install -d /srv/` + gbk + `; echo files > /srv/` + gbk + `/index.html
+		cat > shop.conf <<'EOF'
+server { # ` + gbk + `
+    listen 80;
+    server_name shop.example.com;
+    root /var/www/shop;
+    location /files/ { alias /srv/` + gbk + `/; }
+}
+
+# ` + gbk + `
+server {
+    listen 80;
+    server_name www.example.com;
+    root /var/www/shop;
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+}
+EOF
+		printf %s "$(cat shop.conf)" > /etc/nginx/conf.d/shop.conf
+		systemctl enable -q --now nginx`)
 }
 
 // page puts a page, and a file with a password, into the directory of a website.
@@ -626,6 +735,35 @@ EOF
 		systemctl enable -q --now nginx-panel`)
 }
 
+// ownNginx has a web server whose program and settings belong to an account without sudo.
+func ownNginx(h *host) {
+	h.root(accounts + page("/home/deploy/site") + `
+		install -d /home/deploy/nginx
+		cp "$(command -v nginx)" /home/deploy/nginx/nginx
+		cat > /home/deploy/nginx/nginx.conf <<'EOF'
+pid /home/deploy/nginx/pid;
+error_log /home/deploy/nginx/error.log;
+events {}
+http {
+    access_log off;
+    client_body_temp_path /home/deploy/nginx/body;
+    proxy_temp_path /home/deploy/nginx/proxy;
+    fastcgi_temp_path /home/deploy/nginx/fastcgi;
+    uwsgi_temp_path /home/deploy/nginx/uwsgi;
+    scgi_temp_path /home/deploy/nginx/scgi;
+    server {
+        listen 80;
+        server_name shop.example.com;
+        root /home/deploy/site;
+    }
+}
+EOF
+		chown -R deploy /home/deploy/nginx /home/deploy/site
+		printf '%s\n' '[Unit]' 'After=network.target' '[Service]' User=deploy AmbientCapabilities=CAP_NET_BIND_SERVICE \
+			"ExecStart=/home/deploy/nginx/nginx -c /home/deploy/nginx/nginx.conf -g 'daemon off;'" '[Install]' WantedBy=multi-user.target > /etc/systemd/system/own-nginx.service
+		systemctl enable -q --now own-nginx`)
+}
+
 // onePanelSites has the image of nginx in place of the one of OpenResty.
 func onePanelSites(h *host) {
 	h.root("systemctl enable -q --now docker")
@@ -669,18 +807,10 @@ EOF
 		docker compose up -d 2>&1`)
 }
 
-// caddySite has the program of the image, with the unit of the Debian package. The unit has the name of the website, and
-// a shell of the administrator does not.
+// caddySite has the name of the website in the unit, and a shell of the administrator does not.
 func caddySite(h *host) {
-	program := h.docker("run", "--rm", "--entrypoint", "cat", caddyImage, "/usr/bin/caddy")
-	if _, err := docker(strings.NewReader(program), "exec", "-i", h.name, "sh", "-c", "cat > /usr/bin/caddy && chmod 755 /usr/bin/caddy"); err != nil {
-		h.t.Fatal(err)
-	}
-	h.root(accounts + page("/srv/shop") + `
-		useradd -r -m -d /var/lib/caddy -s "$(command -v nologin)" caddy
-		install -d /etc/caddy
-		cat > /etc/caddy/Caddyfile <<'EOF'
-{
+	h.root(accounts + page("/srv/shop"))
+	caddyPackage(h, "SITE=http://shop.example.com", `{
 	email admin@example.com
 }
 
@@ -694,8 +824,22 @@ func caddySite(h *host) {
 	root * /srv/shop
 	file_server
 }
-EOF
-		printf '%s\n' '[Unit]' 'After=network.target' '[Service]' Type=notify User=caddy Environment=SITE=http://shop.example.com \
+`)
+}
+
+// caddyPackage starts the program of the image with the unit of the Debian package.
+func caddyPackage(h *host, environment, settings string) {
+	h.t.Helper()
+	program := h.docker("run", "--rm", "--entrypoint", "cat", caddyImage, "/usr/bin/caddy")
+	if _, err := docker(strings.NewReader(program), "exec", "-i", h.name, "sh", "-c", "cat > /usr/bin/caddy && chmod 755 /usr/bin/caddy"); err != nil {
+		h.t.Fatal(err)
+	}
+	h.root(`
+		useradd -r -m -d /var/lib/caddy -s "$(command -v nologin)" caddy
+		install -d /etc/caddy
+		cat > /etc/caddy/Caddyfile <<'EOF'
+` + settings + `EOF
+		printf '%s\n' '[Unit]' 'After=network.target' '[Service]' Type=notify User=caddy 'Environment=` + environment + `' \
 			'ExecStart=/usr/bin/caddy run --environ --config /etc/caddy/Caddyfile' 'ExecReload=/usr/bin/caddy reload --config /etc/caddy/Caddyfile --force' \
 			AmbientCapabilities=CAP_NET_BIND_SERVICE '[Install]' WantedBy=multi-user.target > /etc/systemd/system/caddy.service
 		systemctl enable -q --now caddy`)

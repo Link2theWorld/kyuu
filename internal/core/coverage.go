@@ -24,6 +24,9 @@ const HostMetaSocketsUncollected = "listening_sockets_uncollected"
 // of the host did not run or did not finish.
 const HostMetaFilesUncollected = "app_files_uncollected"
 
+// HostMetaDrivesGone lists in the Data of a host.meta fact the directories whose network drive did not answer.
+const HostMetaDrivesGone = "drives_gone"
+
 // HostMetaUnread lists in the Data of a host.meta fact the parts of the host that the collector had no
 // access to, with the reason: "firewall: needs root (nft list ruleset)".
 const HostMetaUnread = "unread"
@@ -38,6 +41,16 @@ const (
 	AppFilesPart   = "passwords and keys in files"
 	AppFilesClosed = "closed to other accounts"
 )
+
+// AdvisoriesPart begins the unread parts about software that was not compared with advisories, or not with all, and
+// KernelPart the one about the kernel that the host runs. Known holes there stay unseen.
+const (
+	AdvisoriesPart = "advisories"
+	KernelPart     = "running kernel"
+)
+
+// WebServersPart begins the unread parts about what visitors of a web server meet.
+const WebServersPart = "web servers"
 
 // UnreadPart is a part of a collected host that was not read.
 type UnreadPart struct {

@@ -1,6 +1,7 @@
 package website
 
 import (
+	"cmp"
 	"path"
 	"regexp"
 	"slices"
@@ -8,33 +9,49 @@ import (
 	"strings"
 )
 
-func (s *Server) apacheSites(file string) []Site {
-	vars := map[string]string{}
-	main := s.apacheTree(s.Conf, vars, 0)
-	hosts := []*directive{}
+func (s *Server) apache() func(file string) []Site {
+	main := s.apacheTree(s.Conf, s.files[s.Conf], map[string]string{}, 0)
+	aliases, root := s.apacheFolders(main)
+	type host struct {
+		*directive
+		folders []folder
+	}
+	var hosts []host
 	for _, d := range main {
 		if d.name() == "virtualhost" {
-			hosts = append(hosts, d)
+			own, ownRoot := s.apacheFolders(d.block)
+			hosts = append(hosts, host{d, append(own, cmp.Or(ownRoot, root))})
 		}
 	}
 	if len(hosts) == 0 {
-		hosts = append(hosts, &directive{file: s.Conf, block: main})
+		hosts = append(hosts, host{&directive{file: s.Conf, block: main}, []folder{root}})
 	}
-	var out []Site
-	rule := &directive{words: []string{"redirectmatch", "404", Hide(path.Base(file))}}
-	for _, h := range hosts {
-		site := Site{Server: s, File: h.file, Line: h.line}
-		site.apacheAddress(h, main)
-		for _, uri := range s.apachePaths(main, h, file) {
-			if s.apacheServes(main, h, uri, file) {
-				site.Path = uri
-				site.Fits = !s.apacheServes(append([]*directive{rule}, main...), h, uri, file)
-				out = append(out, site)
+	return func(file string) []Site {
+		var out []Site
+		rule := &directive{words: []string{"redirectmatch", "404", Hide(path.Base(file))}}
+		for _, h := range hosts {
+			s.spend(0)
+			for _, f := range slices.Concat(aliases, h.folders) {
+				dir, fits := s.fit(f.dir, file)
+				uri, ok := folder{dir, f.prefix}.address(file)
+				if f.dir == "" || !fits || !ok || !s.apacheServes(main, h.directive, uri, file) {
+					continue
+				}
+				if dir != f.dir {
+					s.unsure = openDirectory
+					continue
+				}
+				site := Site{Server: s, Path: uri, File: h.file, Line: h.line}
+				site.apacheAddress(h.directive, main)
+				site.Fits = !s.apacheServes(append([]*directive{rule}, main...), h.directive, uri, file)
+				if out = append(out, site); len(out) == maxSites {
+					return out
+				}
 				break
 			}
 		}
+		return out
 	}
-	return out
 }
 
 func (site *Site) apacheAddress(h *directive, main []*directive) {
@@ -71,26 +88,32 @@ var apacheVar = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
 // apacheTree returns the directives of a file, with those of the files it includes in their place and without the
 // sections that only ask for a module.
-func (s *Server) apacheTree(file string, vars map[string]string, depth int) []*directive {
-	if depth > 8 {
-		return nil
-	}
+func (s *Server) apacheTree(file string, lines []string, vars map[string]string, depth int) []*directive {
+	s.deeper(depth)
 	root := &directive{}
 	stack := []*directive{root}
-	for _, l := range s.files[file] {
+	for _, l := range lines {
 		w := strings.Split(strings.TrimRight(l, "\t"), "\t")
 		line, _ := strconv.Atoi(w[0])
 		if w = w[1:]; len(w) == 0 {
 			continue
 		}
 		for i := range w {
+			if !strings.Contains(w[i], "${") {
+				continue
+			}
 			w[i] = apacheVar.ReplaceAllStringFunc(w[i], func(v string) string {
 				if to, ok := vars[v[2:len(v)-1]]; ok {
 					return to
 				}
 				return v
 			})
+			// A variable that has itself twice doubles with each line.
+			if len(w[i]) > maxPattern {
+				panic(giveUp("they are too long"))
+			}
 		}
+		s.spend(1)
 		top := stack[len(stack)-1]
 		switch {
 		case strings.HasPrefix(w[0], "</"):
@@ -120,7 +143,7 @@ func (s *Server) apacheTree(file string, vars map[string]string, depth int) []*d
 			}
 			if len(w) > 1 {
 				for _, f := range s.included(w[1], dir) {
-					top.block = append(top.block, s.apacheTree(f, vars, depth+1)...)
+					top.block = append(top.block, s.apacheTree(f, s.files[f], vars, depth+1)...)
 				}
 			}
 		default:
@@ -130,26 +153,31 @@ func (s *Server) apacheTree(file string, vars map[string]string, depth int) []*d
 	return root.block
 }
 
-// apachePaths returns the paths under which a virtual host can have a file.
-func (s *Server) apachePaths(main []*directive, h *directive, file string) []string {
-	var out []string
-	root := ""
-	for _, block := range [][]*directive{main, h.block} {
-		for _, d := range block {
-			switch d.name() {
-			case "documentroot":
-				root = d.arg(1)
-			case "alias":
-				if rest, ok := below(file, s.real(d.arg(2))); ok {
-					out = append(out, strings.TrimRight(d.arg(1), "/")+rest)
-				}
-			}
+// apacheBelow returns the directives in the .htaccess file of a directory.
+func (s *Server) apacheBelow(dir string) []*directive {
+	file := strings.TrimRight(dir, "/") + "/.htaccess"
+	if s.Outside != nil {
+		file = s.Outside(file)
+	}
+	tree, known := s.trees[file]
+	if !known {
+		tree = s.apacheTree(file, s.htaccess[file], map[string]string{}, 0)
+		s.trees[file] = tree
+	}
+	return tree
+}
+
+// apacheFolders returns the directories that the settings of a server or of a virtual host name.
+func (s *Server) apacheFolders(block []*directive) (aliases []folder, root folder) {
+	for _, d := range block {
+		switch d.name() {
+		case "documentroot", "virtualdocumentroot":
+			root = folder{dir: s.real(d.arg(1))}
+		case "alias":
+			aliases = append(aliases, folder{s.real(d.arg(2)), d.arg(1)})
 		}
 	}
-	if rest, ok := below(file, s.real(root)); ok {
-		out = append(out, rest)
-	}
-	return out
+	return aliases, root
 }
 
 // apacheServes reports whether a virtual host answers a request for a path with the content of a file.
@@ -162,7 +190,7 @@ func (s *Server) apacheServes(main []*directive, h *directive, uri, file string)
 	inherited := slices.DeleteFunc(slices.Clone(main), func(d *directive) bool {
 		return d.name() != "redirect" && d.name() != "redirectmatch" && d.name() != "proxypass"
 	})
-	if apacheAnswers(h.block, uri) || apacheAnswers(inherited, uri) {
+	if s.apacheAnswers(h.block, uri) || s.apacheAnswers(inherited, uri) {
 		return false
 	}
 	var sections []*directive
@@ -190,6 +218,7 @@ func (s *Server) apacheServes(main []*directive, h *directive, uri, file string)
 		}
 	}
 	for _, dir := range dirs {
+		s.spend(0)
 		for _, d := range sections {
 			if d.name() != "directory" || strings.HasPrefix(d.arg(1), "~") {
 				continue
@@ -202,21 +231,19 @@ func (s *Server) apacheServes(main []*directive, h *directive, uri, file string)
 					override = strings.ToLower(o.arg(1))
 				}
 			}
-			if apacheAnswers(d.block, strings.TrimPrefix(file, strings.TrimRight(dir, "/")+"/")) {
+			if s.apacheAnswers(d.block, strings.TrimPrefix(file, strings.TrimRight(dir, "/")+"/")) {
 				return false
 			}
 			apply(d.block)
 			inside = append(inside, files{d.block})
 		}
-		if ht := strings.TrimRight(dir, "/") + "/.htaccess"; override != "none" {
-			if _, ok := s.files[ht]; ok {
-				block := s.apacheTree(ht, map[string]string{}, 0)
-				if apacheAnswers(block, strings.TrimPrefix(file, strings.TrimRight(dir, "/")+"/")) {
-					return false
-				}
-				apply(block)
-				inside = append(inside, files{block})
+		if override != "none" {
+			block := s.apacheBelow(dir)
+			if s.apacheAnswers(block, strings.TrimPrefix(file, strings.TrimRight(dir, "/")+"/")) {
+				return false
 			}
+			apply(block)
+			inside = append(inside, files{block})
 		}
 	}
 	pattern := func(d *directive) string {
@@ -227,7 +254,7 @@ func (s *Server) apacheServes(main []*directive, h *directive, uri, file string)
 	}
 	for _, d := range sections {
 		if d.name() == "directorymatch" || d.name() == "directory" && d.arg(1) == "~" {
-			if m, known := matches(pattern(d), path.Dir(file)+"/", false); !known {
+			if m, known := s.matches(pattern(d), path.Dir(file)+"/", false); !known {
 				return false
 			} else if m {
 				apply(d.block)
@@ -241,7 +268,7 @@ func (s *Server) apacheServes(main []*directive, h *directive, uri, file string)
 			var m, known bool
 			switch {
 			case d.name() == "filesmatch" || d.name() == "files" && d.arg(1) == "~":
-				m, known = matches(pattern(d), path.Base(file), false)
+				m, known = s.matches(pattern(d), path.Base(file), false)
 			case d.name() == "files":
 				m, _ = path.Match(d.arg(1), path.Base(file))
 				known = true
@@ -260,7 +287,7 @@ func (s *Server) apacheServes(main []*directive, h *directive, uri, file string)
 		var m, known bool
 		switch {
 		case d.name() == "locationmatch" || d.name() == "location" && d.arg(1) == "~":
-			m, known = matches(pattern(d), uri, false)
+			m, known = s.matches(pattern(d), uri, false)
 		case d.name() == "location":
 			m, known = strings.HasPrefix(uri, d.arg(1)), true
 		default:
@@ -306,7 +333,8 @@ func apacheAccess(block []*directive) string {
 
 // apacheAnswers reports whether the redirects and rewrite rules of a section take a request before a file is looked
 // for. uri has no leading slash for the rules of a directory.
-func apacheAnswers(block []*directive, uri string) bool {
+func (s *Server) apacheAnswers(block []*directive, uri string) bool {
+	s.spend(0)
 	rewrite, direct := false, false
 	conditions := true
 	for _, d := range block {
@@ -317,7 +345,7 @@ func apacheAnswers(block []*directive, uri string) bool {
 				return true
 			}
 		case "redirectmatch":
-			if m, known := matches(d.arg(len(d.words)-1), "/"+strings.TrimPrefix(uri, "/"), false); m || !known {
+			if m, known := s.matches(d.arg(len(d.words)-1), "/"+strings.TrimPrefix(uri, "/"), false); m || !known {
 				return true
 			}
 		case "proxypass":
@@ -334,7 +362,7 @@ func apacheAnswers(block []*directive, uri string) bool {
 			// The file exists, so a condition on a missing one fails. What the visitor sends is not known.
 			met := false
 			if expr := d.arg(2); len(d.words) > 2 && !strings.HasPrefix(strings.TrimPrefix(expr, "!"), "-") {
-				m, known := matches(strings.TrimPrefix(expr, "!"), "/"+strings.TrimPrefix(uri, "/"), false)
+				m, known := s.matches(strings.TrimPrefix(expr, "!"), "/"+strings.TrimPrefix(uri, "/"), false)
 				met = known && m != strings.HasPrefix(expr, "!")
 			} else if expr == "-f" {
 				met = true
@@ -347,7 +375,7 @@ func apacheAnswers(block []*directive, uri string) bool {
 				continue
 			}
 			expr := d.arg(1)
-			m, known := matches(strings.TrimPrefix(expr, "!"), uri, strings.Contains(d.arg(3), "NC"))
+			m, known := s.matches(strings.TrimPrefix(expr, "!"), uri, strings.Contains(d.arg(3), "NC"))
 			if !known {
 				return true
 			}

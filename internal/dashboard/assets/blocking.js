@@ -16,7 +16,9 @@ const T = {
 
   // Why something could not be done on a server. Other reasons use the copy under "w:".
   'f:journal': ['读不到登录记录', 'The login records cannot be read', '로그인 기록을 읽을 수 없음', 'ログイン記録を読み取れません'],
-  'f:ss': ['缺少 ss 命令', 'The command ss is missing', 'ss 명령이 없음', 'ss コマンドがありません'],
+  'f:ss': ['看不到现在谁登录着', 'Who is logged in now cannot be read', '지금 누가 로그인해 있는지 읽을 수 없음', '今ログインしている人を読み取れません'],
+  'f:flock': ['服务器缺少 flock 命令，装上 util-linux', 'The command flock is missing on the server. Install util-linux', '서버에 flock 명령이 없습니다. util-linux를 설치하세요', 'サーバーに flock コマンドがありません。util-linux をインストールしてください'],
+  'f:sources': ['名单里的地址都不能封', 'None of the addresses in the list can be blocked', '목록의 주소를 모두 차단할 수 없음', 'リストのアドレスはどれもブロックできません'],
   'f:other': ['运行 kyuu enforce status 看原因', 'Run kyuu enforce status for the reason', 'kyuu enforce status를 실행해 원인 확인', 'kyuu enforce status を実行して原因を確認'],
 
   // States of an open action
@@ -33,6 +35,33 @@ const T = {
   'e:owner': ['是你的地址，已撤回', 'Your address, undone', '내 주소여서 되돌림', 'あなたのアドレスのため取り消し'],
   'e:worse': ['服务器或网站打不开了，已撤回', 'The server or a site stopped answering, undone', '서버나 사이트가 응답하지 않아 되돌림', 'サーバーかサイトが応答しなくなったため取り消し'],
 
+  // What a source did, see core.Deed. It is said of one address and of several alike
+  'd:got_in': ['攻击之后登录成功了', 'Attacked, then signed in', '공격한 뒤 로그인함', '攻撃した後、ログインしました'],
+  'd:secrets_taken': ['拿走了含密码的文件', 'Took files with passwords', '비밀번호가 든 파일을 가져감', 'パスワードの入ったファイルを取得しました'],
+  'd:decoy': ['用了诱饵', 'Used a decoy', '미끼를 사용함', 'おとりを使いました'],
+  'd:exploit': ['发来了攻击代码', 'Sent attack code', '공격 코드를 보냄', '攻撃コードを送ってきました'],
+  'd:turns': ['和很多地址轮流来', 'Took turns with many other addresses', '여러 주소와 번갈아 접속함', '多くのアドレスと交代でアクセスしました'],
+  'd:passwords': ['试了很多次密码', 'Tried many passwords', '비밀번호를 여러 번 시도함', 'パスワードを何度も試しました'],
+  'd:secrets': ['找过含密码的文件', 'Looked for files with passwords', '비밀번호가 든 파일을 찾음', 'パスワードの入ったファイルを探しました'],
+  'd:probes': ['找过漏洞', 'Looked for weak spots', '취약점을 찾음', '弱点を探しました'],
+  'd:flood': ['同一时间发来大量请求', 'Came with a flood of requests', '한꺼번에 많은 요청을 보냄', '大量のリクエストを一斉に送ってきました'],
+  // What a block does not undo, and what to think of before it
+  'l:got_in': ['封锁后它仍然登录着：让这个账号退出登录，再换掉密码和密钥', 'It stays signed in after a block. Sign the account out, and replace its password and keys', '차단해도 로그인은 유지됩니다. 계정을 로그아웃시키고 비밀번호와 키를 바꾸세요', 'ブロックしてもログインは続きます。アカウントをログアウトさせ、パスワードとキーを変えてください'],
+  'l:secrets_taken': ['封锁后文件仍在它手里：换掉里面的密码和密钥', 'It keeps the files after a block. Replace the passwords and keys in them', '차단해도 파일은 상대에게 남습니다. 안에 있는 비밀번호와 키를 바꾸세요', 'ブロックしてもファイルは相手の手元に残ります。中のパスワードとキーを交換してください'],
+  'l:flood': ['如果你刚发了会有很多人打开的链接，先别批准', 'Do not approve this if you just shared a link that many people open', '방금 많은 사람이 여는 링크를 공유했다면 승인하지 마세요', '多くの人が開くリンクを共有した直後なら、承認しないでください'],
+
+  // An attack from many addresses
+  many: ['封锁攻击 {host} 的 {n} 个地址', 'Block {n} addresses that attack {host}', '{host}을(를) 공격하는 주소 {n}개 차단', '{host} を攻撃する {n} 個のアドレスをブロック'],
+  later: ['批准后，24 小时内做同样事情的新地址也会直接封锁', 'If approved, new addresses that do the same are blocked too for 24 hours', '승인하면 24시간 동안 같은 행동을 하는 새 주소도 바로 차단합니다', '承認すると、24 時間は同じことをする新しいアドレスも直接ブロックします'],
+  working: ['正在封锁', 'Blocking them now', '차단하는 중', 'ブロックしています'],
+  approveAll: ['全部批准', 'Approve all', '모두 승인', 'すべて承認'],
+  denyAll: ['全部拒绝', 'Reject all', '모두 거부', 'すべて却下'],
+  showAll: ['查看地址', 'Show the addresses', '주소 보기', 'アドレスを見る'],
+  hideAll: ['收起', 'Hide', '접기', '閉じる'],
+  allowed: ['正在封锁攻击 {host} 的新地址', 'New addresses that attack {host} are blocked', '{host}을(를) 공격하는 새 주소를 차단하는 중', '{host} を攻撃する新しいアドレスをブロック中'],
+  endsAt: ['{time}结束', 'Ends {time}', '{time} 종료', '{time}に終了'],
+  stop: ['停止', 'Stop', '중지', '停止'],
+
   // Why KYUU acts, or asks first
   'y:decoy_used': ['它用了诱饵', 'It used a decoy', '미끼를 사용함', 'おとりを使いました'],
   'y:attack_seen': ['日志里有它的攻击', 'The logs show an attack from it', '로그에 이 주소의 공격이 있음', 'ログにこのアドレスからの攻撃があります'],
@@ -46,7 +75,16 @@ const T = {
   'y:visitors_address': ['很多访客共用这个地址', 'Many visitors share this address', '여러 방문자가 함께 쓰는 주소', '多くの訪問者が共用するアドレスです'],
   'y:undone_before': ['上次拦截被撤回了', 'The last block was undone', '지난번 차단은 되돌려짐', '前回のブロックは取り消されました'],
   'y:worse_before': ['上次拦截后，服务器或网站打不开', 'After the last block the server or a site did not answer', '지난번 차단 뒤 서버나 사이트가 응답하지 않음', '前回のブロック後、サーバーかサイトが応答しませんでした'],
+  'y:logins_unread': ['读不到这台服务器的登录记录', 'KYUU could not read who signs in to the server', '이 서버의 로그인 기록을 읽을 수 없음', 'このサーバーのログイン記録を読み取れません'],
+  'y:unsure_server': ['日志没写是哪台服务器', 'The log does not say which server it is about', '로그에 어느 서버인지 적혀 있지 않음', 'ログにどのサーバーか書かれていません'],
   'y:no_expiry': ['这台机器的防火墙不能到时自动解除', 'The firewall of this machine cannot lift it by itself', '이 컴퓨터의 방화벽은 시간이 되어도 스스로 해제하지 못함', 'このマシンのファイアウォールは時間が来ても自動で解除できません'],
+  'y:maybe_owner': ['可能是管理这台服务器的人', 'It may be somebody who runs the server', '이 서버를 관리하는 사람일 수 있음', 'このサーバーを管理する人かもしれません'],
+  'y:many_people': ['好几个人从这个地址登录过', 'Several people signed in from this address', '여러 사람이 이 주소에서 로그인함', '複数の人がこのアドレスからログインしました'],
+  'y:known_account': ['可能是服务器上有账号的人', 'It may be somebody with an account on the server', '서버에 계정이 있는 사람일 수 있음', 'サーバーにアカウントを持つ人かもしれません'],
+  'y:outside_decoy': ['它只碰了谁都能找到的诱饵', 'It only touched decoys that anybody can find', '누구나 찾을 수 있는 미끼만 건드림', '誰でも見つけられるおとりに触れただけです'],
+  'y:unsure_source': ['日志里的地址可能是伪造的', 'The address in the log may be made up', '로그에 적힌 주소가 위조되었을 수 있음', 'ログのアドレスは偽装の可能性があります'],
+  'y:all_visitors': ['这条规则对所有访客生效', 'The rule is about every visitor', '모든 방문자에게 적용되는 규칙', 'すべての訪問者に適用される規則です'],
+  'y:unknown_kind': ['KYUU 不认识这种操作', 'KYUU does not know this kind of action', 'KYUU가 모르는 종류의 작업', 'KYUU の知らない種類の操作です'],
   'y:unconfirmed': ['来源地址还没核实', 'The source address is not verified', '출처 주소가 확인되지 않음', '送信元アドレスは未確認です'],
   'y:network_range': ['这是一整段地址', 'This is a whole range of addresses', '주소 대역 전체', 'アドレス範囲全体です'],
   'y:shared_range': ['这类地址由很多人共用', 'Many people share addresses like this', '여러 사람이 함께 쓰는 종류의 주소', '多くの人が共用する種類のアドレスです'],
@@ -107,10 +145,34 @@ export function automatic(t, d, card) {
 }
 
 /* ---------- Actions ---------- */
-// Why KYUU acts or asks. A reason without copy says nothing.
-export const because = (t, a) => (a.owner && a.owner.how !== 'visitors'
-  ? join([say(t, 'y:owner_address'), sign(t, a.owner)])
-  : about(t, 'y', a.owner ? 'visitors_address' : a.reason));
+// Why KYUU acts or asks. A reason without copy says nothing, and neither does one that says less than the deed.
+const LESS = ['attack_seen', 'decoy_used'];
+// An open login with a password. An attacker can have guessed it.
+const GUESS = ['password', 'login'];
+export const because = (t, a) => {
+  const deed = about(t, 'd', a.deed);
+  if (a.owner && a.owner.how !== 'visitors') return join([say(t, GUESS.includes(a.owner.how) ? 'y:maybe_owner' : 'y:owner_address'), sign(t, a.owner), deed]);
+  const tried = a.status === 'pending' && a.failure && failure(t, a.failure, a.target_id);
+  return join([tried, deed, a.owner ? say(t, 'y:visitors_address') : !(deed && LESS.includes(a.reason)) && about(t, 'y', a.reason)]);
+};
+// The requests of a page: each attack with several of them or with a list that grows, and the others one by one.
+export function requests(d) {
+  const attacks = d.blocking.attacks.filter((k) => k.requests > 1 || k.sources > 1 || k.deed === 'flood');
+  const pending = d.actions.filter((a) => a.status === 'pending');
+  const alone = pending.filter((a) => !attacks.some((k) => k.id === a.attack));
+  return { attacks, alone, count: attacks.length + d.blocking.waiting - attacks.reduce((n, k) => n + k.requests, 0) };
+}
+// One attack, which one answer decides.
+export function attack(t, d, k, { open, card, reason }) {
+  const rows = d.actions.filter((a) => a.status === 'pending' && a.attack === k.id);
+  const more = k.requests - rows.length;
+  return html`<div class="need"><span class="pill soon">${t('sAsk')}</span><b>${say(t, 'many', { host: k.host, n: k.sources })}</b><span>${about(t, 'd', k.deed)}</span>
+    ${T[`l:${k.deed}`] ? html`<p>${say(t, `l:${k.deed}`)}</p>` : ''}<p>${k.working ? say(t, 'working') : k.failure ? failure(t, k.failure, k.host) : k.blocked ? reason(k.blocked, { target_id: k.host }) : say(t, 'later')}</p>
+    <div>${!d.interactive || k.working ? '' : html`${k.blocked ? '' : html`<button class="btn" data-verb="approve" data-id="${k.id}">${say(t, 'approveAll')}</button>`}<button class="btn quiet" data-verb="deny" data-id="${k.id}">${say(t, 'denyAll')}</button>`}<button class="btn quiet" data-open="${k.id}" aria-expanded="${open}">${say(t, open ? 'hideAll' : 'showAll')}</button></div></div>
+    ${open ? html`${rows.map(card)}${more > 0 ? html`<p class="muted">${t('more', { n: more })}</p>` : ''}` : ''}`;
+}
+// The attacks whose new sources are blocked because the person said so.
+export const allowed = (t, d, when) => d.blocking.allowed.map((k) => html`<div class="did">${icon('protection', 22)}<span><b>${say(t, 'allowed', { host: k.host })}</b><small>${about(t, 'd', k.deed)}</small><small>${say(t, 'endsAt', { time: when(k.until) })}</small></span>${d.interactive ? html`<button data-verb="deny" data-id="${k.id}">${say(t, 'stop')}</button>` : ''}</div>`);
 export const ending = (t, a) => about(t, 'e', a.ended);
 // An open action that no server has confirmed, or whose end none has.
 export const unsettled = (a) => a.state === 'undoing' || a.state === 'unsure';
@@ -121,6 +183,9 @@ export function lines(t, a, when) {
   const skipped = (a.not_checked || []).map((n) => about(t, 'n', n)).join(t.at % 3 ? ', ' : '、');
   return [state, because(t, a), skipped && say(t, 'skipped', { list: skipped })].filter(Boolean).map((x) => html`<small>${x}</small>`);
 }
+
+// The addresses of a list.
+export const addresses = (t, a) => a.sources?.length > 1 && html`<details data-fold="${a.id} list"><summary>${say(t, 'showAll')}</summary><p>${a.sources.join(t.at % 3 ? ', ' : '、')}${a.count > a.sources.length ? html` ${t('more', { n: a.count - a.sources.length })}` : ''}</p></details>`;
 
 /* ---------- Addresses ---------- */
 const sign = (t, o) => about(t, 'h', o.how, { server: o.server });

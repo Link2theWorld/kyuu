@@ -29,8 +29,11 @@ var prioritySignals = []string{
 	"artex_autonomous_probe", "artex_framework_ua",
 	"path_normalization_probe", "forged_oauth_callback", "auth_path_variant_sweep", "account_recovery_abuse",
 	"forbidden_diff_fuzz", "client_bundle_recon_chain", "nonexistent_path_probe",
-	"proxy_bypass_header_probe", "credential_bridge_path_hunt", "gateway_test_burst",
+	"proxy_bypass_header_probe", "credential_bridge_path_hunt", "gateway_test_burst", signalBlockedBefore,
 }
+
+// signalBlockedBefore marks a request that no visitor sends, from a source that was blocked in the last weeks.
+const signalBlockedBefore = "blocked_before"
 
 // boundSignals deduplicates and sorts signals. Over the limit, prioritySignals are kept first.
 func boundSignals(in []string, limit int) []string {
@@ -61,6 +64,12 @@ func boundSignals(in []string, limit int) []string {
 // and emits a scored AnomalyEvent whenever ARTEX/AI-agent, exploit, brute-force, distributed replay,
 // or high-confidence automated scanner behavior is observed. Benign background probes return (_, false).
 func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.DetectionAssessment) (AnomalyEvent, bool) {
+	exploit := tarpit.ContainsExploitMarkers(rec.Path) || tarpit.ContainsExploitMarkers(rec.QuerySummary) || tarpit.ContainsExploitMarkers(rec.BodySummary)
+	return fromObservation(rec, assessment, exploit)
+}
+
+// fromObservation is FromTarpitObservation for a request that was looked through for payloads already.
+func fromObservation(rec tarpit.TelemetryRecord, assessment *tarpit.DetectionAssessment, exploit bool) (AnomalyEvent, bool) {
 	label := rec.Classification
 	agentScore := rec.AgentScore
 	scannerScore := rec.ScannerScore
@@ -83,7 +92,7 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 	ua := headerCI(rec.Headers, "User-Agent")
 	uaProfile := tarpit.ClassifyUserAgent(ua)
 	signals = append(signals, uaProfile.Signals...)
-	if tarpit.ContainsExploitMarkers(rec.Path) || tarpit.ContainsExploitMarkers(rec.QuerySummary) || tarpit.ContainsExploitMarkers(rec.BodySummary) {
+	if exploit {
 		signals = append(signals, "exploit_payload_detected")
 	}
 	sigSet := toStringSet(signals)
@@ -241,6 +250,11 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 		sev = core.RiskHigh
 		confidence = maxInt(80, scannerScore)
 		mitre = []string{"T1110"}
+	case sigSet[signalBlockedBefore]:
+		cat = CategoryAutomatedScanner
+		sev = core.RiskHigh
+		confidence = maxInt(80, maxInt(agentScore, scannerScore))
+		mitre = []string{"T1595.002"}
 	case label == tarpit.LabelAutomatedScanner || scannerScore >= 35 || hasVhostEnum || hasMethodMatrix || hasLowSlow:
 		cat = CategoryAutomatedScanner
 		confidence = maxInt(60, scannerScore)
@@ -285,8 +299,11 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 		if assessment.OffensiveHeader != "" {
 			metadata["offensive_header"] = assessment.OffensiveHeader
 		}
-		if assessment.MaybeOwner {
+		switch {
+		case assessment.MaybeOwner:
 			ask = core.AskMaybeOwner
+		case assessment.ManyPeople:
+			ask = core.AskManyPeople
 		}
 	}
 

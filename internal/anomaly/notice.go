@@ -28,13 +28,10 @@ const signUpsToTell = 5
 const refusalsToTell = 100
 
 // accessNotices returns what the owner should hear about after a request.
-func accessNotices(entry *parsedAccessLog, assessment *tarpit.DetectionAssessment, traffic *surgeWatch) []Notice {
+func accessNotices(entry *parsedAccessLog, assessment *tarpit.DetectionAssessment) []Notice {
 	var out []Notice
 	client := core.ClientKey(entry.SourceIP)
 	request := core.SanitizeUntrustedText(entry.Method+" "+tarpit.RedactRecoveryToken(entry.Path), 160)
-	if s, ok := traffic.observe(entry.Timestamp, entry.SourceIP, entry.StatusCode); ok {
-		out = append(out, surgeNotice(s))
-	}
 	if assessment.SignUps >= signUpsToTell {
 		out = append(out, Notice{Rule: core.RuleLiveSignUps, Client: client, Evidence: map[string]any{"count": assessment.SignUps, "request": request}})
 	}
@@ -43,6 +40,9 @@ func accessNotices(entry *parsedAccessLog, assessment *tarpit.DetectionAssessmen
 	}
 	if change := tarpit.GatewayChange(entry.Method, entry.Path); change != "" && entry.StatusCode >= 200 && entry.StatusCode < 300 && !sharedSource(entry.SourceIP) {
 		out = append(out, Notice{Rule: core.RuleLiveGatewayChange, Client: client, Evidence: map[string]any{"change": change, "request": request}})
+	}
+	if assessment.GuessedIn > 0 && !assessment.ManyPeople && !entry.Unsure && !sharedSource(entry.SourceIP) {
+		out = append(out, Notice{Rule: core.RuleLiveSignedIn, Client: client, Evidence: map[string]any{"count": assessment.GuessedIn, "request": request}})
 	}
 	for _, f := range assessment.Given {
 		n := Notice{Rule: core.RuleLiveSecretServed, At: f.At, Client: f.Client, Evidence: map[string]any{"file": core.SanitizeUntrustedText(f.Path, 160)}}

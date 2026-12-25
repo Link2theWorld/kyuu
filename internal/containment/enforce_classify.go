@@ -202,11 +202,27 @@ func Classify(c Candidate, cfg ClassifierConfig) Decision {
 		return d
 	}
 	if rule, ok := firstMatch(cfg.Rules.Allow, c); ok {
+		if p, isSource := c.SourcePrefix(); isSource && !strings.Contains(rule, "(") {
+			// A rule for every source is not meant for the proxy that all visitors come through.
+			if label, shared := cfg.sharedRange(p); shared {
+				return ask(core.AskSharedRange, label)
+			}
+		}
 		d := decide(VerdictExecute, "rule_allow", "operator allow rule")
 		d.Rule = rule
 		return d
 	}
 	return defaultJudgement(c, cfg)
+}
+
+func (cfg ClassifierConfig) sharedRange(p netip.Prefix) (string, bool) {
+	if label, ok := BuiltinSharedRange(p); ok {
+		return label + " network", true
+	}
+	if cfg.Shared != nil {
+		return cfg.Shared(p)
+	}
+	return "", false
 }
 
 func guardCheck(c Candidate, cfg ClassifierConfig) (string, string) {
@@ -301,6 +317,8 @@ func defaultJudgement(c Candidate, cfg ClassifierConfig) Decision {
 			return ask(core.AskBelowHigh, "finding below HIGH")
 		}
 		return decide(VerdictExecute, "oob_core_host", "core host reached an out-of-band capture service")
+	case ActionBlockSources:
+		return decide(VerdictExecute, "attack_goes_on", "more sources of an attack that KYUU blocks") // see vet
 	case ActionBlockSource:
 		if !c.Confirmed {
 			return ask(core.AskUnconfirmed, "source address not verified")
@@ -309,13 +327,8 @@ func defaultJudgement(c Candidate, cfg ClassifierConfig) Decision {
 		if !core.OneClient(p) {
 			return ask(core.AskNetworkRange, "network-level block")
 		}
-		if label, ok := BuiltinSharedRange(p); ok {
-			return ask(core.AskSharedRange, label+" network")
-		}
-		if cfg.Shared != nil {
-			if label, ok := cfg.Shared(p); ok {
-				return ask(core.AskSharedRange, label)
-			}
+		if label, ok := cfg.sharedRange(p); ok {
+			return ask(core.AskSharedRange, label)
 		}
 		if c.Source != SourceTrapIntrusion {
 			return decide(VerdictExecute, "attack_seen", "a log shows an attack from this client")

@@ -23,6 +23,9 @@ var sectionRules = map[string][]string{
 	"sudoers":      {"identity.", "cloud."},
 	// Names ports whose container no audit has seen.
 	"container ports": nil,
+	// What the audits before found there came from advisories that are still at hand.
+	core.AdvisoriesPart: nil,
+	core.KernelPart:     nil,
 	// unknownFile decides about the files themselves.
 	core.AppFilesPart: {secrets.RuleSecretInGit, secrets.RuleSecretOnWebsite},
 }
@@ -48,22 +51,28 @@ var appFileRules = []string{
 	secrets.RuleStaticEnvToken, secrets.RulePlaintextComposeCredential, secrets.RuleSecretInGit, secrets.RuleSecretOnWebsite,
 }
 
-// unknownFile reports whether facts do not tell if f, a problem of a .env or Compose file, is fixed: the search did not
-// get to the file, or the file is closed now and may still hold what a repository should not get.
+// unknownFile reports whether facts do not tell if f, a problem of a file, is fixed: the drive of the file does not
+// answer, the search for .env and Compose files did not get to it, or it is closed now and may still hold what a
+// repository should not get.
 func unknownFile(facts []core.Fact, f core.Finding) bool {
-	if !slices.Contains(appFileRules, f.RuleID) {
-		return false
-	}
+	path, _ := f.Evidence["path"].(string)
 	var file map[string]any
 	partly := false
 	for _, fact := range facts {
 		if fact.TargetID != f.Asset.Host {
 			continue
 		}
+		gone, _ := fact.Data[core.HostMetaDrivesGone].([]string)
+		if slices.ContainsFunc(gone, func(drive string) bool { return strings.HasPrefix(path+"/", drive+"/") }) {
+			return true
+		}
 		partly = partly || core.FilesUncollected(fact)
-		if fact.Kind == credfile.FactKindAppFile && fact.Data["path"] == f.Evidence["path"] {
+		if fact.Kind == credfile.FactKindAppFile && fact.Data["path"] == path {
 			file = fact.Data
 		}
+	}
+	if !slices.Contains(appFileRules, f.RuleID) {
+		return false
 	}
 	if file == nil {
 		return partly

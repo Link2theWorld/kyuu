@@ -449,3 +449,49 @@
   title: An open console of an AI gateway whose server answers 403 instead of 401 once the session is over
   steps:
     - {log: access, ip: 203.0.113.75, every: 80ms, statuses: [403], sizes: [60], referer: "https://app.example.test/ui/", paths: [/user/info, "/key/list?page=1", /key/aliases, /team/list, /organization/list, "/v2/model/info?page=1", /model/info, /model_group/info, /credentials, /user/list, /global/spend/logs, /guardrails/list, /v1/mcp/server, /get/config/callbacks, /config/list, /tag/list, /router/settings, /cache/settings]}
+
+# Words that payloads also contain, in the addresses of ordinary pages.
+- id: benign-paths-in-links
+  benign: true
+  title: Readers of a site whose links hold a path relative to the page, or the name of a system file
+  steps:
+    - {log: access, ip: 203.0.113.76, every: 20s, paths: ["/pdfjs/web/viewer.html?file=../../uploads/report-2026.pdf", "/pdfjs/web/viewer.html?file=..%2F..%2Fuploads%2Freport-2026.pdf", "/login.php?return=../cart.php", "/proxy.php?url=..%2Fimg%2Fa.png"]}
+    - {log: access, ip: 203.0.113.77, every: 20s, statuses: [200, 200, 200, 200, 302], paths: [/acme/base-image/src/branch/main/rootfs/etc/passwd, /images/alpine/rootfs/bin/sh, /wiki//etc/passwd, "/posts/what-is-/bin/bash", "/redirect?to=http%3A%2F%2F169.254.169.254%2Fdocs"]}
+    - {log: access, ip: 203.0.113.78, every: 20s, paths: ["/products?type=bag%7Cshoes", "/api/v1/items?fields=name;id;price", "/share?title=Spring+%7C+Shop+Example"]}
+
+- id: benign-query-languages
+  benign: true
+  title: People who search Jira, Confluence, Kibana, a business program and a shop, whose filters read like SQL
+  steps:
+    - {log: access, ip: 203.0.113.79, every: 15s, repeat: 3, paths: ["/issues/?jql=project%20%3D%20%22SHOP%22%20AND%20status%20%3D%20%22Open%22", "/dosearchsite.action?cql=siteSearch+~+%22backup%22+and+space+in+(%22OPS%22)+and+type+%3D+%22page%22", "/app/discover?q=host.name:%22web%22%20and%20status%20%3E%20499", "/odata/Orders?$filter=Status%20eq%20'open'%20and%20Total%20in%20(1,2)", "/products?filter=color+eq+%27red%27+or+size+eq+%27xl%27"]}
+
+- id: benign-dashboard-that-reads-a-database
+  benign: true
+  title: A Grafana dashboard that asks InfluxDB again every three seconds
+  steps:
+    - {log: access, ip: 203.0.113.80, every: 3s, repeat: 200, referer: "https://app.example.test/d/abc/system", paths: ["/api/datasources/proxy/1/query?db=telegraf&q=SELECT%20mean(%22usage_idle%22)%20FROM%20%22cpu%22%20WHERE%20(%22host%22%20%3D%20%27web%27)%20AND%20time%20%3E%3D%20now()%20-%20{n}m%20GROUP%20BY%20time(10s)%20fill(null)&epoch=ms"]}
+
+- id: benign-database-in-the-browser
+  benign: true
+  title: The owner of a shop works in phpMyAdmin, then in Adminer, and looks for scripts in the posts
+  steps:
+    - {log: access, ip: 203.0.113.81, every: 6s, repeat: 12, referer: "https://app.example.test/phpmyadmin/", paths: ["/phpmyadmin/index.php?route=/database/structure&db=information_schema", "/phpmyadmin/index.php?route=/table/structure&db=information_schema&table=TABLES_{n}", "/phpmyadmin/index.php?route=/sql&db=shop&table=orders&pos={n}&sql_query=SELECT+%2A+FROM+%60orders%60+WHERE+status%3D%27open%27+OR+status%3D%27new%27", "/phpmyadmin/index.php?route=/sql&db=shop&table=orders&pos=25&sql_query=SELECT+%2A+FROM+%60orders%60+WHERE+%60id%60+%3E+{n}+UNION+SELECT+1", "/phpmyadmin/index.php?route=/sql&db=shop&table=posts&pos=25&sql_query=SELECT+%2A+FROM+%60posts%60+WHERE+body+LIKE+%27%25%3Cscript%25%27+OR+body+LIKE+%27%25eval%28base64_decode%28%25%27"]}
+    - {log: access, ip: 203.0.113.81, every: 9s, repeat: 25, referer: "https://app.example.test/adminer.php", paths: ["/adminer.php?username=shop&db=shop&sql=SELECT%20*%20FROM%20users%20WHERE%20id%3D{n}%20OR%201%3D1"]}
+
+- id: benign-security-blog
+  benign: true
+  title: A reader of a blog about security who searches it for one attack after the other
+  steps:
+    - {log: access, ip: 203.0.113.82, every: 25s, paths: ["/?s=union+select", "/?s=union+select+null", "/?s=%27+or+%271%27%3D%271", "/?s=%27+or+1%3D1+--", "/?s=information_schema", "/?s=sleep%285%29", "/tag/union-select", "/?s=union+all+select+explained"]}
+
+- id: benign-developer-of-an-api-client
+  benign: true
+  title: A developer who writes a client for the API and gets four of five calls wrong
+  steps:
+    - {log: access, ip: 203.0.113.83, every: 20s, repeat: 5, ua: python-requests/2.32.3, methods: [GET, POST, PUT, PATCH, DELETE], statuses: [404, 422, 200, 405, 400], paths: [/api/v1/items, /api/v1/item, /api/v1/orders, /api/v1/order/1, /api/v1/users/me, /api/v1/me, /api/v1/account, /api/v1/profile, /api/v1/cart]}
+
+- id: benign-deploy-job-without-its-key
+  benign: true
+  title: A deploy job whose key was taken off the server and which tries again every ten seconds
+  steps:
+    - {log: ssh, ip: 203.0.113.84, every: 10s, repeat: 30, kind: failed_publickey, user: deploy}

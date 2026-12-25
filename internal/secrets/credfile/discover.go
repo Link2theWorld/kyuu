@@ -154,18 +154,16 @@ func (d *discoverer) homes(passwdPath string) {
 			if len(fields) >= 6 {
 				home = fields[5]
 			}
-			if ok, h := acceptHome(home); ok && !seen[h] {
+			if h := d.realHome(home); h != "" && !seen[h] {
 				seen[h] = true
-				if info, err := os.Stat(d.root + h); err == nil && info.IsDir() && d.inRoot(d.root+h) {
-					d.res.Homes++
-					if d.res.Homes > MaxHomes {
-						return
-					}
-					if !safeDisplay(user) {
-						user = "-"
-					}
-					d.home(h, user)
+				d.res.Homes++
+				if d.res.Homes > MaxHomes {
+					return
 				}
+				if !safeDisplay(user) {
+					user = "-"
+				}
+				d.home(h, user)
 			}
 		}
 		if readErr != nil {
@@ -174,23 +172,33 @@ func (d *discoverer) homes(passwdPath string) {
 	}
 }
 
-// acceptHome mirrors the case filters in emit_credential_files().
-func acceptHome(h string) (bool, string) {
+// realHome mirrors emit_credential_files(): a home directory without links, as seen from the root, or "" for one that is
+// closed, outside or none.
+func (d *discoverer) realHome(h string) string {
 	switch {
 	case h == "" || h == "/" || h == "/proc" || h == "/sys" || h == "/dev":
-		return false, ""
+		return ""
 	case strings.HasPrefix(h, "/proc/") || strings.HasPrefix(h, "/sys/") || strings.HasPrefix(h, "/dev/"):
-		return false, ""
+		return ""
 	case !strings.HasPrefix(h, "/"):
-		return false, ""
-	case !safeDisplay(h):
-		return false, ""
+		return ""
 	}
-	h = strings.TrimSuffix(h, "/")
-	if h == "" || h == "/" {
-		return false, ""
+	if _, err := os.Stat(d.root + h + "/."); err != nil {
+		return ""
 	}
-	return true, h
+	abs, err := filepath.Abs(d.root + h)
+	if err != nil {
+		return ""
+	}
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return ""
+	}
+	h, inside := strings.CutPrefix(real, d.realRoot)
+	if !inside || len(h) < 2 || h[0] != '/' || !safeDisplay(h) {
+		return ""
+	}
+	return h
 }
 
 func (d *discoverer) home(h, user string) {

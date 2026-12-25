@@ -7,7 +7,7 @@
 #
 # Being listed is not an approval and not a block: the list names traffic. Approve endpoints with
 # egress.approved_endpoints.
-version: "2026.12.1"
+version: "2026.12.2"
 category: model_api
 
 providers:
@@ -50,3 +50,12 @@ providers:
     domains: [api.perplexity.ai]
   - name: Hugging Face inference
     domains: [router.huggingface.co, api-inference.huggingface.co]
+  # Assistants in an editor. What they send goes to their own servers first.
+  # https://cursor.com/docs/enterprise/network-configuration
+  - name: Cursor
+    domains: [cursor.sh]
+  # https://docs.github.com/en/copilot/reference/copilot-allowlist-reference
+  - name: GitHub Copilot
+    domains: [githubcopilot.com, copilot-proxy.githubusercontent.com]
+  - name: Windsurf
+    domains: [server.codeium.com, inference.codeium.com]

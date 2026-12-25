@@ -81,7 +81,7 @@ func usedNearby(h *host) {
 
 func init() {
 	outbound(setup{name: "suspicious-port", about: "A program is connected to port 4444 of an unknown address, no firewall", asset: ":process:updater", variant: "nft"},
-		func(h *host) { program(h, h.unknown(), 4444) })
+		func(h *host) { holds(h, h.unknown(), 4444) })
 	outbound(setup{name: "container", about: "A container is connected to port 4444 of an unknown address", asset: ":container:jobs", variant: "nft"},
 		func(h *host) { container(h, h.unknown(), 4444) })
 	outbound(setup{name: "listed-address", about: "A program is connected to an address in egress.malicious_ips, ufw or firewalld", asset: ":process:updater", variant: "nft"},
@@ -91,29 +91,29 @@ func init() {
 			} else {
 				ufw("allow OpenSSH", "allow out 443/tcp")(h)
 			}
-			program(h, h.unknown(), 443)
+			holds(h, h.unknown(), 443)
 			h.config += "  malicious_ips: ['" + h.far + "']\n"
 		})
 	outbound(setup{name: "listed-ipv6", about: "A program is connected to an IPv6 address in egress.malicious_ips", asset: ":process:updater", variant: "nft"},
 		func(h *host) {
-			program(h, "2001:db8:77::1:"+h.lastOctet(), 443)
+			holds(h, "2001:db8:77::1:"+h.lastOctet(), 443)
 			h.config += "  malicious_ips: ['" + h.far + "']\n"
 		})
 	outbound(setup{name: "download", about: "A program loaded a script from a bare address, says the log of a proxy", asset: ":process:updater", variant: "nft"},
 		func(h *host) {
-			program(h, h.unknown(), 8081)
+			holds(h, h.unknown(), 8081)
 			h.root(fmt.Sprintf(`printf '{"timestamp":"%%s","process":"updater","url":"http://%s:8081/run.sh"}\n' "$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)" > /proxy.log`, h.far))
 		})
 	outbound(setup{name: "unknown-long", about: "A program stays connected to an unknown address, which its owner then puts into egress.malicious_ips", asset: ":process:updater", variant: "nft",
 		withheld: "whose_address", resolve: func(h *host, n core.PlanNote) { h.setting("malicious_ips", n.Args["ip"]) }},
-		func(h *host) { program(h, h.unknown(), 443) })
+		func(h *host) { holds(h, h.unknown(), 443) })
 	outbound(setup{name: "payment-provider", about: "A container uses the bare address of a payment provider", asset: ":container:jobs",
 		withheld: "whose_address", settles: true, resolve: func(h *host, n core.PlanNote) { h.setting("approved_endpoints", n.Args["address"]) }},
 		func(h *host) { container(h, h.unknown(), 443) })
 	outbound(setup{name: "administrator", about: "The administrator logs in from an address in egress.malicious_ips", asset: ":process:updater", withheld: "admin_address"},
 		func(h *host) {
 			h.docker("exec", "-d", h.lab.admin, "nc", "-lk", adminV4, "8443")
-			program(h, adminV4, 8443)
+			holds(h, adminV4, 8443)
 			h.config += "  malicious_ips: ['" + h.far + "']\n"
 			h.terminal()
 		})
@@ -172,8 +172,8 @@ func (h *host) unknown() string { return "198.51.100." + h.lastOctet() }
 
 func (h *host) lastOctet() string { return h.v4[strings.LastIndex(h.v4, ".")+1:] }
 
-// program starts a service that stays connected to a machine on the internet and keeps telling it that it is there.
-func program(h *host, addr string, port int) {
+// holds starts a service that stays connected to a machine on the internet and keeps telling it that it is there.
+func holds(h *host, addr string, port int) {
 	h.far = addr
 	h.root(fmt.Sprintf(`
 		cat > /usr/local/bin/updater <<'EOF'
@@ -192,7 +192,7 @@ EOF
 	})
 }
 
-// container is program for a container.
+// container is holds for a container.
 func container(h *host, addr string, port int) {
 	h.far = addr
 	redisContainer("docker")(h)

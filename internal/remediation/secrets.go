@@ -24,7 +24,7 @@ func renderEnvToken(h *Host, f core.Finding, params map[string]string) core.Reme
 	case f.RuleID == "secrets.in_git":
 		return h.takeOutOfGit(f)
 	case f.Evidence["default_master_key"] == true:
-		return core.RemediationPlan{Before: []core.PlanNote{note("gateway_default_key", "file", file)}}
+		return core.RemediationPlan{Before: []core.PlanNote{note("gateway_default_key", "file", file), note("choose_key", "command", gatewayKey)}}
 	case f.Evidence["world_accessible"] == false:
 		return core.RemediationPlan{Before: []core.PlanNote{note("ai_service_reads",
 			"service", stringFromEvidence(f.Evidence, "exposed_service"), "file", file, "port", stringFromEvidence(f.Evidence, "exposed_port"))}}
@@ -45,8 +45,7 @@ func renderSecretInCode(f core.Finding, _ map[string]string) (core.RemediationPl
 	file, keys := stringFromEvidence(f.Evidence, "path"), strings.Join(secretNames(f), ", ")
 	n := note("secret_in_code", "file", file, "keys", keys)
 	if f.Evidence["in_repository"] == false {
-		n = note("host_file", "file", file, "keys", keys, "command",
-			fmt.Sprintf("sudo chgrp GROUP %s && sudo chmod o=,g+r %s", shellQuote(file), shellQuote(file)))
+		n = note("host_file", "file", file, "keys", keys, "command", new(Host).command(onFile(f, "chgrp GROUP", "chmod o=,g+r")))
 	}
 	return core.RemediationPlan{TemplateID: TemplateZT01SecretInCode, Before: []core.PlanNote{n}}, nil
 }
@@ -78,10 +77,10 @@ func (h *Host) closeFile(f core.Finding) core.RemediationPlan {
 		h.apply(&plan, []step{run("chmod o= %s", dir)}, []step{run("chmod %s %s", stringFromEvidence(ev, "platform_mode"), dir)})
 		return plan
 	}
-	quoted, closed := shellQuote(file), "o="
+	closed := "o="
 	switch {
 	case file == "/etc/rancher/k3s/k3s.yaml":
-		plan.Before = []core.PlanNote{note("k3s_writes_file", "file", file, "command", h.command([]step{run("chmod o= %s", quoted)}))}
+		plan.Before = []core.PlanNote{note("k3s_writes_file", "file", file, "command", h.command([]step{run("chmod o= %s", shellQuote(file))}))}
 		return plan
 	case stringFromEvidence(ev, "file_class") == "ssh_private_key":
 		closed = "go=" // ssh refuses a key that a group can read
@@ -91,20 +90,44 @@ func (h *Host) closeFile(f core.Finding) core.RemediationPlan {
 		plan.Before = []core.PlanNote{note("no_common_group", "file", file, "accounts", strings.Join(users, ", "))}
 		return plan
 	}
-	change, undo := []step{run("chmod %s %s", closed, quoted)}, []step{run("chmod %s %s", stringFromEvidence(ev, "mode"), quoted)}
+	change, undo := []string{"chmod " + closed}, []string{"chmod " + stringFromEvidence(ev, "mode")}
 	plan.Variant = "mode"
+	if ev["no_user_found"] == true {
+		plan.After = []core.PlanNote{note("no_user_found", "file", file)}
+	}
 	if len(users) > 0 {
 		plan.Variant = "group"
-		change = []step{run("chmod o=,g+r %s", quoted)}
+		change = []string{"chmod o=,g+r"}
 		if group != was {
 			// The group first: nobody who needs the file is without it in between.
-			change = append([]step{run("chgrp %s %s", shellQuote(group), quoted)}, change...)
-			undo = append(undo, run("chgrp %s %s", shellQuote(was), quoted))
+			change = append([]string{"chgrp " + shellQuote(group)}, change...)
+			undo = append(undo, "chgrp "+shellQuote(was))
 		}
 		plan.After = []core.PlanNote{note("still_read", "file", file, "accounts", strings.Join(users, ", "))}
 	}
-	h.apply(&plan, change, undo)
+	h.apply(&plan, onFile(f, change...), onFile(f, undo...))
 	return plan
+}
+
+// onFile runs commands on the file of a finding. An account that can change a directory on the way there can put
+// another file or a link in its place, at any time. Then one step opens the file, and the commands get what is open.
+func onFile(f core.Finding, commands ...string) []step {
+	file := stringFromEvidence(f.Evidence, "path")
+	if f.Evidence["path_is_fixed"] == true {
+		steps := make([]step, 0, len(commands))
+		for _, c := range commands {
+			steps = append(steps, run("%s %s", c, shellQuote(file)))
+		}
+		return steps
+	}
+	// The lines end with semicolons because a note on the page shows them as one.
+	return []step{script(`it=/proc/self/fd/3;
+if [ -f "$1" ] && exec 3<"$1" && [ "$(readlink $it) $(stat -L -c %h:%u $it)" = "$1 1:$2" ]; then
+    `+strings.Join(commands, " $it && ")+` $it;
+else
+    echo "$1 is a link, or it has a second name or another owner. Nothing was changed.";
+    exit 1;
+fi`, file, stringFromEvidence(f.Evidence, "owner_uid"))}
 }
 
 func closeWindowsFile(params map[string]string) core.RemediationPlan {
@@ -129,20 +152,25 @@ func closeWindowsFile(params map[string]string) core.RemediationPlan {
 func (h *Host) takeOutOfGit(f core.Finding) core.RemediationPlan {
 	file, repo := stringFromEvidence(f.Evidence, "path"), stringFromEvidence(f.Evidence, "repo_path")
 	name := strings.TrimPrefix(file, repo+"/")
+	back := "mv .git/kept " + shellQuote(name)
+	if dir := path.Dir(name); dir != "." {
+		back = "mkdir -p " + shellQuote(dir) + " && " + back // git deletes a directory with its last file
+	}
 	return core.RemediationPlan{
 		Before: []core.PlanNote{
 			note("env_in_git", "file", file, "repo", repo, "command", outOfGit(name)),
 			// git does not pull over a file that was changed here, so it gets its own version back for that time.
 			note("env_in_git_pull", "repo", repo, "command", fmt.Sprintf(
-				"cp -p %[1]s .git/kept && { git checkout %[1]s && git pull; mv .git/kept %[1]s; }", shellQuote(name))),
+				"cp -p %[1]s .git/kept && { git checkout %[1]s && git pull; %[2]s; }", shellQuote(name), back)),
 		},
 		After: h.changeSteps(inHistory(f), f),
 	}
 }
 
-// outOfGit takes a file out of a repository and leaves it in the directory.
+// outOfGit takes a file out of a repository and leaves it in the directory. The last line of .gitignore can be without
+// an end.
 func outOfGit(name string) string {
-	return fmt.Sprintf("git rm --cached %s && echo %s >> .gitignore && git add .gitignore && git commit -m %s && git push",
+	return fmt.Sprintf(`git rm --cached %s && printf '\n%%s\n' %s >> .gitignore && git add .gitignore && git commit -m %s && git push`,
 		shellQuote(name), shellQuote("/"+name), shellQuote("Remove "+name))
 }
 
@@ -182,16 +210,16 @@ func (h *Host) moveToEnvFile(f core.Finding) core.RemediationPlan {
 	ev := f.Evidence
 	file, repo := stringFromEvidence(ev, "path"), stringFromEvidence(ev, "repo_path")
 	dir, env := path.Dir(file), path.Join(path.Dir(file), ".env")
-	users, group := sliceFromEvidence(ev, "used_by"), stringFromEvidence(ev, "shared_group_name")
+	users, group := sliceFromEvidence(ev, "env_used_by"), stringFromEvidence(ev, "env_shared_group_name")
 	plan := core.RemediationPlan{Params: map[string]string{"path": file}}
 	project := []string{file}
-	reads := env // where docker compose looks up the variables of the file
+	reads := cmp.Or(stringFromEvidence(ev, "env_link_path"), env) // where docker compose looks up the variables of the file
 	for _, c := range h.Containers {
 		if slices.Contains(c.ComposeFiles, file) {
 			project = c.ComposeFiles
 			if len(c.EnvFiles) > 0 {
 				reads = strings.Join(c.EnvFiles, ", ")
-			} else if c.ComposeDir != "" {
+			} else if c.ComposeDir != "" && c.ComposeDir != dir {
 				reads = path.Join(c.ComposeDir, ".env")
 			}
 		}
@@ -364,70 +392,82 @@ func renderDefaultPassword(h *Host, f core.Finding, _ map[string]string) core.Re
 
 // renderHideFromWebsite makes a web server refuse a file.
 func renderHideFromWebsite(h *Host, f core.Finding, _ map[string]string) core.RemediationPlan {
-	base := path.Base(stringFromEvidence(f.Evidence, "path"))
-	plan := core.RemediationPlan{Params: map[string]string{"path": stringFromEvidence(f.Evidence, "path")}}
+	file := stringFromEvidence(f.Evidence, "path")
+	plan := core.RemediationPlan{Params: map[string]string{"path": file}}
 	sites := mapsFromEvidence(f.Evidence, "websites")
 	if len(sites) == 0 {
 		return plan
 	}
+	// Root would run what another account put into a program or its settings.
+	ready := func(s map[string]any) bool { return s["fits"] == true && s["trusted"] == true }
+	// One web server at a time: another one that hands the file out as well is in the finding that remains.
+	if i := slices.IndexFunc(sites, ready); i > 0 {
+		sites = sites[i:]
+	}
 	str := func(i int, key string) string { return stringFromEvidence(sites[i], key) }
+	plan.After = h.changeSteps(note("was_public", "url", str(0, "url")), f)
+	// A link to the file can have another name.
+	base := path.Base(str(0, "url"))
+	if !website.CanHide(base) {
+		plan.Before = []core.PlanNote{note("site_odd_name", "file", file, "url", str(0, "url"))}
+		return plan
+	}
 	box, conf, server := str(0, "container"), str(0, "main_config_path"), str(0, "server")
-	rule := hidingRule(server, base)
-	// Another web server that hands the file out as well is in the finding that remains when this one is done.
+	rule, byHand := hidingRule(server, base, shortHash(file)), hidingRule(server, base, "")
 	sites = slices.DeleteFunc(slices.Clone(sites), func(s map[string]any) bool {
-		return stringFromEvidence(s, "main_config_path") != conf || stringFromEvidence(s, "container") != box
+		return stringFromEvidence(s, "main_config_path") != conf || stringFromEvidence(s, "container") != box || path.Base(stringFromEvidence(s, "url")) != base
 	})
 	var lines []siteLine
 	for i, s := range sites {
 		n, _ := toInt(s["line"])
 		switch config := str(i, "config_path"); {
 		case config == "":
-			plan.Before = []core.PlanNote{note("site_in_image", "name", box, "url", str(i, "url"), "rule", rule)}
+			plan.Before = []core.PlanNote{note("site_in_image", "name", box, "url", str(i, "url"), "rule", byHand)}
 			return plan
-		case s["fits"] != true:
-			plan.Before = []core.PlanNote{note("site_by_hand", "config", config, "url", str(i, "url"), "rule", rule)}
+		case !ready(s):
+			plan.Before = []core.PlanNote{note("site_by_hand", "config", config, "url", str(i, "url"), "rule", byHand)}
 			return plan
 		default:
 			lines = append(lines, siteLine{config, n})
 		}
 	}
-	plan.After = h.changeSteps(note("was_public", "url", str(0, "url")), f)
-	var file, check, unit string
-	name := "kyuu-" + shortHash(rule) + ".conf"
+	var added, check, unit string
+	name := "kyuu-" + shortHash(file) + ".conf"
 	switch {
 	case server == "nginx", server == "caddy" && (box != "" || conf == "/etc/caddy/Caddyfile"):
 		h.hideBelow(&plan, sites[0], rule, lines)
 		return plan
 	case box == "" && conf == "/etc/apache2/apache2.conf":
-		file, check, unit = "/etc/apache2/conf-enabled/"+name, "apache2ctl", "apache2"
+		added, check, unit = "/etc/apache2/conf-enabled/"+name, "apache2ctl", "apache2"
 	case box == "" && conf == "/etc/httpd/conf/httpd.conf":
-		file, check, unit = "/etc/httpd/conf.d/"+name, "httpd", "httpd"
+		added, check, unit = "/etc/httpd/conf.d/"+name, "httpd", "httpd"
 	default:
-		plan.Before, plan.After = []core.PlanNote{note("site_by_hand", "config", conf, "url", str(0, "url"), "rule", rule)}, nil
+		plan.Before = []core.PlanNote{note("site_by_hand", "config", conf, "url", str(0, "url"), "rule", byHand)}
 		return plan
 	}
 	plan.Variant = "apache"
 	h.apply(&plan, []step{
-		writeFile(file, "# Added by KYUU: visitors do not get files with passwords.\n"+rule+"\n"),
-		run("sh -c '%s -t 2>/dev/null || { rm %s; %s -t; exit 1; }'", check, file, check),
+		writeFile(added, "# Added by KYUU: visitors do not get files with passwords.\n"+rule+"\n"),
+		run("sh -c '%s -t 2>/dev/null || { rm %s; %s -t; exit 1; }'", check, added, check),
 		run("systemctl reload %s", unit),
-	}, []step{run("rm -f %s", file), run("systemctl reload %s", unit)})
+	}, []step{run("rm -f %s", added), run("systemctl reload %s", unit)})
 	return plan
 }
 
-// hidingRule returns what the settings of a web server need to keep a file from visitors.
-func hidingRule(server, base string) string {
+// hidingRule returns what the settings of a web server need to keep a file from visitors. Settings can have such a rule
+// for each of several files. The undo takes out the lines with the mark of its own.
+func hidingRule(server, base, id string) string {
+	name, mark := "kyuu", ""
+	if id != "" {
+		name, mark = "kyuu-"+id, " # Added by KYUU, "+id
+	}
 	switch server {
 	case "apache":
 		return `RedirectMatch 404 "` + website.Hide(base) + `"`
 	case "caddy":
-		// The undo takes out the lines that are equal to these.
-		paths := strings.Join(website.HidePaths(base), " ")
-		name := "kyuu-" + shortHash(paths)
-		mark := " # Added by KYUU, " + name
-		return "\n    @" + name + " path " + paths + mark + "\n    handle @" + name + " {" + mark + "\n        respond 404" + mark + "\n    }" + mark
+		return "\n    @" + name + " path " + strings.Join(website.HidePaths(base), " ") + mark + "\n    handle @" + name + " {" + mark + "\n        respond 404" + mark + "\n    }" + mark
 	}
-	return "location ~ " + website.Hide(base) + " { return 404; } # Added by KYUU"
+	return "location ~ " + website.Hide(base) + " { return 404; }" + mark
 }
 
 // siteLine is the line of a configuration file that opens the block of a website.
@@ -444,10 +484,18 @@ func (h *Host) hideBelow(plan *core.RemediationPlan, site map[string]any, rule s
 		plan.Variant, engine = plan.Variant+"_container", stringFromEvidence(site, "engine")
 	}
 	args := []string{engine, box, stringFromEvidence(site, "exe"), stringFromEvidence(site, "main_config_path"), "    " + strings.TrimSpace(rule)}
-	// The script counts the lines that it has added further up in a file.
 	slices.SortFunc(lines, func(a, b siteLine) int { return cmp.Or(strings.Compare(a.file, b.file), a.line-b.line) })
+	var files []string
+	numbers := map[string]string{}
 	for _, l := range slices.Compact(lines) {
-		args = append(args, fmt.Sprintf("%d:%s", l.line, l.file))
+		if before, ok := numbers[l.file]; ok {
+			numbers[l.file] = fmt.Sprintf("%s,%d", before, l.line)
+		} else {
+			files, numbers[l.file] = append(files, l.file), fmt.Sprint(l.line)
+		}
+	}
+	for _, file := range files {
+		args = append(args, numbers[file]+":"+file)
 	}
 	h.apply(plan, []step{script(hideFile, args...)}, []step{script(hideFileUndo, args...)})
 }

@@ -21,7 +21,7 @@ Every rule ends by itself (default 24h), and `kyuu enforce off` ends all of them
 Never. KYUU is strictly defensive: its decoys, AI tarpit, and direct blocking only deceive, record, and drop/challenge traffic on the operator's own hosts and edge. Zero offensive payloads and zero outbound connections to attacker IPs exist in the codebase.
 
 ### How does KYUU compare to Wazuh, CrowdSec, and Trivy?
-KYUU runs in a single static Go binary + embedded SQLite (`<150 MB` RAM) with no Elasticsearch, Kafka, or persistent host agents—suited for solo operators, homelabs, and lean teams. It complements CI image scanners like Trivy and edge blockers like CrowdSec (with built-in CrowdSec LAPI signal sharing and SARIF/SBOM CI output). See <https://link2theworld.github.io/kyuu/wazuh-alternative/>.
+KYUU runs in a single static Go binary + embedded SQLite (`~35 MB` RAM at rest) with no Elasticsearch, Kafka, or persistent host agents—suited for solo operators, homelabs, and lean teams. It complements CI image scanners like Trivy and edge blockers like CrowdSec (with built-in CrowdSec LAPI signal sharing and SARIF/SBOM CI output). See <https://link2theworld.github.io/kyuu/wazuh-alternative/>.
 
 ---
 
@@ -44,4 +44,4 @@ KYUU 不会关闭 SSH 端口。它不封 `allow_cidrs` 里的地址、它自己�
 绝不反攻。所有诱饵、AI 焦油坑与阻断仅在运维者自己的主机和边缘网关上记录、消耗自动化扫描器成本或丢弃/质询流量，代码库不含任何反扫或攻击载荷。
 
 ### 5. KYUU 和 Wazuh、CrowdSec、Trivy 是什么关系？
-KYUU 面向不需要重型 Elasticsearch/SIEM 集群的个人开发者、Homelab 与精简团队（单 Go 二进制 + 嵌入式 SQLite，常驻 `<150 MB` 内存），覆盖从暴露面发现、自托管 AI 栈（Ollama / Open WebUI / LiteLLM / MCP Inspector）审计到主动诱饵与可逆阻断的完整闭环；与 CI 镜像扫描（Trivy）和边缘封禁（CrowdSec，内置 LAPI 联动）互补协同。
+KYUU 面向不需要重型 Elasticsearch/SIEM 集群的个人开发者、Homelab 与精简团队（单 Go 二进制 + 嵌入式 SQLite，空闲时约 `35 MB` 内存），覆盖从暴露面发现、自托管 AI 栈（Ollama / Open WebUI / LiteLLM / MCP Inspector）审计到主动诱饵与可逆阻断的完整闭环；与 CI 镜像扫描（Trivy）和边缘封禁（CrowdSec，内置 LAPI 联动）互补协同。

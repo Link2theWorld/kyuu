@@ -73,8 +73,11 @@ func (t HostTunnel) networks() []netip.Prefix {
 }
 
 // renderSSHTunnelOnly closes SSH to the internet on a host that a private tunnel reaches.
-func renderSSHTunnelOnly(h *Host, _ core.Finding, params map[string]string) core.RemediationPlan {
+func renderSSHTunnelOnly(h *Host, f core.Finding, params map[string]string) core.RemediationPlan {
 	port := parseSafePort(params["port"], 22)
+	if h.Windows {
+		return h.closeOnWindows(f, []hostPort{{"tcp", port}})
+	}
 	plan := core.RemediationPlan{
 		Params: map[string]string{"port": strconv.Itoa(port)},
 		Notes:  "SSH answers only over the tunnel and on private networks.",
@@ -117,6 +120,10 @@ func sshCommand(port int, address string, options ...string) string {
 	}
 	return strings.Join(slices.Concat([]string{"ssh"}, options, []string{"<user>@" + address}), " ")
 }
+
+// sshdRunDir makes the directory without which sshd does not check anything. Ubuntu starts sshd with the next login after an
+// update, and until then it is gone.
+var sshdRunDir = run("mkdir -p -m 755 /run/sshd")
 
 // renderSSHKeysOnly makes sshd stop taking passwords, on a host where an administrator can log in with a key.
 func renderSSHKeysOnly(h *Host, _ core.Finding, _ map[string]string) core.RemediationPlan {
@@ -175,6 +182,9 @@ func renderSSHKeysOnly(h *Host, _ core.Finding, _ map[string]string) core.Remedi
 		run("sshd -T | grep -x 'passwordauthentication no'"),
 		run("sshd -T | grep -x 'kbdinteractiveauthentication no'"),
 		reload,
+	}
+	if h.Family() == "debian" {
+		check = append([]step{sshdRunDir}, check...)
 	}
 	if h.SSHD.IncludeDir {
 		// The first value counts, so the file has to come before those of the distribution and of cloud-init.

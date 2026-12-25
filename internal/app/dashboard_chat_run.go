@@ -388,6 +388,10 @@ func (r *chatRun) sayAlert(a dashboard.HomeAlert, link string) {
 
 // check reads every server again, then lets the team go through the result.
 func (r *chatRun) check(ctx context.Context) error {
+	if r.c.cfg.RunAuditFn == nil && !hasAuditSources(r.c.cfg.Config) {
+		r.say(copyText("noServers"), "assets")
+		return nil
+	}
 	r.agent(chatRoleLead, dashboard.ChatAgentWork, chatToolAudit)
 	if err := r.c.audit(ctx); err != nil {
 		return err

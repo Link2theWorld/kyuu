@@ -139,7 +139,7 @@ func init() {
 		sign(s, func(h *host) {
 			h.internet()
 			h.config = "egress:\n  enabled: true\n"
-			program(h, h.unknown(), port)
+			holds(h, h.unknown(), port)
 		})
 	}
 	connected(setup{name: "suspicious-port", about: "A service is connected to port 4444 of an unknown address", variant: "nft"}, 4444)

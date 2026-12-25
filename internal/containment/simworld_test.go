@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,6 +66,61 @@ type simRules struct {
 	since time.Time // the last request that put them there
 	ends  time.Time
 	old   bool
+	// sources are those of a list, with the end of each.
+	sources map[string]time.Time
+}
+
+// now is the request with the sources that are blocked at this moment.
+func (r *simRules) now(at time.Time) EnforceRequest {
+	req := r.req
+	if req.Sources = nil; r.have > 0 && at.Before(r.ends) {
+		for _, source := range slices.Sorted(maps.Keys(r.sources)) {
+			if ends := r.sources[source]; at.Before(ends) {
+				req.Sources = append(req.Sources, SourceBlock{source, ends})
+			}
+		}
+	}
+	return req
+}
+
+// listFrom changes a list as the script does, and returns what it leaves out. No list is left when it leaves out all.
+func (w *simWorld) listFrom(s *simServer, old map[string]time.Time, req EnforceRequest, sent string) (map[string]time.Time, []SkippedSource) {
+	list, whys := maps.Clone(old), make(map[string]string)
+	if list == nil {
+		list = make(map[string]time.Time)
+	}
+	_, lines, _ := strings.Cut(sent, "\nsources=")
+	for _, line := range strings.Split(lines, "\n")[1:len(req.Sources)+1] {
+		source, left, _ := strings.Cut(line, " ")
+		secs, err := strconv.Atoi(left)
+		if err != nil {
+			panic(err)
+		}
+		if delete(list, source); secs > 0 {
+			list[source] = w.now.Add(time.Duration(secs) * time.Second)
+		}
+	}
+	for source := range list {
+		at := netip.MustParsePrefix(strings.TrimSuffix(source, "/32") + "/32")
+		in := func(o string) bool {
+			p, err := core.ParseAddrOrPrefix(o)
+			return err == nil && p.Overlaps(at)
+		}
+		switch {
+		case slices.ContainsFunc(req.Allow, in):
+			whys[source] = "allowed"
+		case slices.ContainsFunc(req.Owners, in):
+			whys[source] = "owner"
+		case slices.ContainsFunc(s.logins, func(l simLogin) bool { return l.open && l.addr == source }):
+			whys[source] = "ssh"
+		}
+	}
+	var skipped []SkippedSource
+	for source, why := range whys {
+		delete(list, source)
+		skipped = append(skipped, SkippedSource{source, why})
+	}
+	return list, skipped
 }
 
 func newSimWorld(now time.Time, servers ...string) *simWorld {
@@ -113,7 +169,7 @@ func (w *simWorld) requests(s *simServer) []EnforceRequest {
 	var out []EnforceRequest
 	for _, id := range slices.Sorted(maps.Keys(s.rules)) {
 		if r := s.rules[id]; r.have > 0 && w.now.Before(r.ends) {
-			out = append(out, r.req)
+			out = append(out, r.now(w.now))
 		}
 	}
 	return out
@@ -210,9 +266,25 @@ func (w *simWorld) answer(target string, s *simServer, req EnforceRequest, sent 
 		}
 	}
 	switch req.Op {
-	case EnforceApply, EnforceRenew:
-		n := map[ActionKind]int{ActionBlockSource: 2 + 2*len(req.Owners), ActionRestrictServicePort: 3, ActionRateLimitPort: 4, ActionBlockOOBEgress: 12}[req.Kind]
-		s.rules[req.ID] = &simRules{req: req, have: n, total: n, since: w.now, ends: w.now.Add(ttlOf(sent))}
+	case EnforceApply, EnforceRenew, EnforceChange:
+		var list map[string]time.Time
+		if req.Kind == ActionBlockSources {
+			var old map[string]time.Time
+			if r := s.rules[req.ID]; req.Op == EnforceChange {
+				if r == nil || r.have < r.total || !w.now.Before(r.ends) {
+					rc.Status, rc.Error = "error", "not_there"
+					return rc, rc.failure(target, req.Op)
+				}
+				old = r.sources
+			}
+			if list, rc.Skipped = w.listFrom(s, old, req, sent); len(list) == 0 {
+				delete(s.rules, req.ID)
+				rc.Status, rc.Error = "error", "no_sources"
+				return rc, rc.failure(target, req.Op)
+			}
+		}
+		n := map[ActionKind]int{ActionBlockSource: 2 + 2*len(req.Owners), ActionBlockSources: 4, ActionRestrictServicePort: 3, ActionRateLimitPort: 4, ActionBlockOOBEgress: 12}[req.Kind]
+		s.rules[req.ID] = &simRules{req: req, have: n, total: n, since: w.now, ends: w.now.Add(ttlOf(sent)), sources: list}
 		rc.Rules, rc.Expires = n, enforceTime(req.Expires)
 	case EnforceRollback:
 		if r := s.rules[req.ID]; r != nil {
@@ -237,6 +309,12 @@ func (w *simWorld) answer(target string, s *simServer, req EnforceRequest, sent 
 			rc.Active[id] = r.have
 			rc.Actions = append(rc.Actions, HostAction{ID: id, State: w.state(r), Expires: enforceTime(r.req.Expires), Rules: r.have})
 			rc.InspectRules = append(rc.InspectRules, EnforceInspectedRule{ID: id, Expires: enforceTime(r.req.Expires)})
+			if list := r.now(w.now).Sources; len(list) > 0 {
+				if rc.Sources == nil {
+					rc.Sources = make(map[string]HostSources)
+				}
+				rc.Sources[id] = HostSources{N: len(list), Digest: sourcesDigest(list)}
+			}
 		}
 	}
 	if s.lose > 0 || lost {

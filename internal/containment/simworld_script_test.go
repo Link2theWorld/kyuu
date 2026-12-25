@@ -186,7 +186,7 @@ func TestSimulationAndScriptAgree(t *testing.T) {
 // chainsOf returns all chains of a firewall in a fixed order.
 func chainsOf(fw *fakeFirewall) []*fakeChain {
 	var out []*fakeChain
-	for _, tool := range []string{"iptables", "ip6tables"} {
+	for _, tool := range []string{"iptables", "iptables mangle", "ip6tables", "ip6tables mangle"} {
 		out = append(out, fw.Chains[tool]...)
 	}
 	for _, name := range []string{"inet filter", "inet kyuu"} {

@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
+	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -49,7 +52,7 @@ func (s *AutoDefenseService) noteVisitors(ctx context.Context, v anomaly.Visitor
 // noteKeyLogin stores where a login came from that the log of sshd shows, for servers that KYUU cannot ask themselves.
 func (s *AutoDefenseService) noteKeyLogin(ctx context.Context, l anomaly.KeyLogin) {
 	switch l.Account {
-	case "git", "gitea", "gitlab", "gogs", "forgejo":
+	case "git", "gitea", "gitlab", "gitolite", "gitolite3", "gogs", "forgejo":
 		return // everybody who has a repository there
 	}
 	addr, err := netip.ParseAddr(l.IP)
@@ -64,4 +67,38 @@ func (s *AutoDefenseService) noteKeyLogin(ctx context.Context, l anomaly.KeyLogi
 	if err := s.st.SeeOwner(ctx, core.Owner{Address: address, How: core.OwnerByKey, Account: l.Account, Server: server, LastSeen: l.At}); err != nil && s.out != nil {
 		s.out(" KYUU auto-defense · an SSH login with a key could not be stored: " + err.Error())
 	}
+}
+
+const visitSitesEvery = time.Hour
+
+// visitSites requests the sites of the servers now and then, with a mark that is found in their log. The address there is
+// the one of KYUU, unless a proxy that the log does not look behind passes the request on. Nobody could visit the site any
+// more if that address were blocked.
+func (s *AutoDefenseService) visitSites(ctx context.Context) {
+	sites := siteCheck{s.st, s.cfg.Targets, s.g.HTTPClient}
+	for wait := time.Minute; ; wait = visitSitesEvery {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		query := "kyuu-visit=" + rand.Text()
+		s.logWatcher.ExpectVisit(query)
+		for _, t := range s.cfg.Targets {
+			sites.visit(ctx, t.ID, query)
+		}
+	}
+}
+
+// noteOwnVisit stores the address under which a site saw KYUU as one that many visitors share, unless it is one of this
+// machine.
+func (s *AutoDefenseService) noteOwnVisit(ctx context.Context, v anomaly.Visitors) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil || slices.ContainsFunc(addrs, func(a net.Addr) bool {
+		n, ok := a.(*net.IPNet)
+		return ok && core.ClientKey(n.IP.String()) == v.IP
+	}) {
+		return
+	}
+	s.noteVisitors(ctx, v)
 }

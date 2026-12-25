@@ -33,6 +33,7 @@ var enforceCases = []struct {
 }{
 	{"guesser", nil, blocksTheGuesser},
 	{"owner", nil, leavesTheOwnerAlone},
+	{"botnet", nil, blocksABotnet},
 	{"expiry", nil, endsWithoutKYUU},
 	{"lost-rules", nil, putsLostRulesBack},
 	{"limit", nil, limitsOneSource},
@@ -341,6 +342,62 @@ func leavesTheOwnerAlone(h *host) {
 		h.t.Fatalf("%v\n%s", err, out)
 	}
 	h.wait("a new login after the undo", time.Minute, newLogin) // OpenSSH 9.8 and later refuse whoever mistyped for some seconds
+}
+
+// Seventy addresses look for secret files, and that of the administrator is among them. One answer blocks all but his with
+// one list. A person unblocks one address, and the stop ends the rest.
+func blocksABotnet(h *host) {
+	log := "/lab/" + h.work + "/access.log"
+	h.laptop(": > " + log)
+	h.serve("--auto-defend --auto-defense-mode approve_only --allow-firewall-hot-deploy --access-log access.log")
+	mobile, newLogin := h.phoneTerminal()
+	sources := []string{strangerV4, phone}
+	for n := range 70 {
+		sources = append(sources, fmt.Sprintf("198.51.100.%d", 101+n))
+	}
+	var lines strings.Builder
+	for _, path := range []string{"/.env", "/.git/config", "/.aws/credentials", "/wp-config.php.bak", "/backup.sql"} {
+		for _, src := range sources {
+			fmt.Fprintf(&lines, "%s - - [%s] \"GET %s HTTP/1.1\" 404 153 \"-\" \"Mozilla/5.0\"\n", src, time.Now().UTC().Format("02/Jan/2006:15:04:05 -0700"), path)
+		}
+	}
+	if _, err := docker(strings.NewReader(lines.String()), "exec", "-i", h.lab.admin, "sh", "-c", "cat >> "+log); err != nil {
+		h.t.Fatal(err)
+	}
+	attack := core.AttackID("web", core.DeedSecrets)
+	h.wait("KYUU to ask about the attack", 3*time.Minute, func() error {
+		if out, err := h.kyuu("enforce list --pending"); err != nil || !strings.Contains(out, attack) {
+			return fmt.Errorf("%v\n%s", err, out)
+		}
+		return nil
+	})
+	time.Sleep(time.Minute) // for the rest of the log
+	h.wantReach("before the answer", all)
+	if out, err := h.kyuu("enforce approve " + attack); err != nil {
+		h.t.Fatalf("%v\n%s", err, out)
+	}
+	h.waitReach("the block", time.Minute, onlyV6)
+	var got []string
+	for _, r := range h.actions() {
+		if r.Status == core.EnforcementActive {
+			got = append(got, r.Listed()...)
+		}
+	}
+	if slices.Sort(got); len(slices.Compact(got)) != len(sources)-1 || slices.Contains(got, phone) {
+		h.t.Errorf("%d of %d sources are blocked: %v", len(got), len(sources), got)
+	}
+	if err := newLogin(); err != nil {
+		h.t.Errorf("a new login of the administrator: %v", err)
+	}
+	if _, status := mobile.typeCommand("true"); status != "0" {
+		h.t.Error("the open terminal of the administrator is gone")
+	}
+	if out, err := h.kyuu("enforce rollback " + strangerV4); err != nil {
+		h.t.Fatalf("%v\n%s", err, out)
+	}
+	h.wantReach("unblocked", all)
+	_, _ = h.kyuu("enforce off") // names the server that does not answer
+	h.noTrace("-i kyuu")
 }
 
 // The laptop is off when the time is over. Later the administrator ends a block on the server itself.

@@ -134,23 +134,19 @@ func serveInferenceDecoy(ctx context.Context, wg *sync.WaitGroup, svc *decoyinfe
 	}()
 }
 
-// inferenceEventHook passes the use of a per-source key on the decoy inference service to auto-defense. Use
-// of an internal key reaches it as an INTRUSION. It returns nil when either is off, as before.
-func inferenceEventHook(ctx context.Context, cfg *core.Config, autoDefSvc *AutoDefenseService) func(core.TrapTriggerEvent) {
-	if autoDefSvc == nil || !cfg.Traps.InferenceDecoy.Enabled {
+// externalUseHook passes the use of a per-source decoy value to auto-defense: a prompt or a gateway call with a
+// decoy key, or a sign-in to the decoy database or mail service. Use of an internal value reaches it as an
+// INTRUSION. Requests without an issued value stay out: ordinary clients of an open inference address look like
+// agent tools.
+func externalUseHook(ctx context.Context, autoDefSvc *AutoDefenseService) func(core.TrapTriggerEvent) {
+	if autoDefSvc == nil {
 		return nil
 	}
 	return func(ev core.TrapTriggerEvent) {
-		if isPerSourceInferenceUse(ev) {
+		if traps.IsExternalValueUse(ev) {
 			autoDefSvc.SubmitTrapEvent(ctx, ev, nil)
 		}
 	}
-}
-
-// isPerSourceInferenceUse reports whether ev is a prompt sent with a per-source decoy key. Requests without an
-// issued key stay out of auto-defense: ordinary clients of an open inference address look like agent tools.
-func isPerSourceInferenceUse(ev core.TrapTriggerEvent) bool {
-	return ev.Kind == core.TrapEventExternalValueUsed && ev.Headers[core.InferenceEventHeader] == core.InferenceStageUsed
 }
 
 // RunTrapInferenceListen answers OpenAI and Ollama requests until ctx is done. Use of an issued decoy key

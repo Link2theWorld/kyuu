@@ -237,6 +237,7 @@ type VulnIntel struct {
 	KEV              bool        `json:"kev" yaml:"kev"`
 	EPSS             float64     `json:"epss" yaml:"epss"`
 	CVSS             float64     `json:"cvss" yaml:"cvss"`
+	Local            bool        `json:"local,omitempty" yaml:"local,omitempty"` // only somebody on the host can use it
 	Impact           ImpactLevel `json:"impact" yaml:"impact"`
 	Package          string      `json:"package,omitempty" yaml:"package,omitempty"`
 	Ecosystem        string      `json:"ecosystem,omitempty" yaml:"ecosystem,omitempty"`
@@ -651,12 +652,11 @@ func sanitizeEvidenceValue(v any) any {
 	}
 }
 
-// Canonical Fact.Kind constants for L0 AI recon surface probes and host reverse-proxy hardening posture.
+// Canonical Fact.Kind constants for L0 AI recon surface probes and for the web servers that run on a host.
 const (
-	FactKindL0TLSIPCertLeak        = "l0.tls_ip_cert_leak"
-	FactKindL0AIReconMetadata      = "l0.ai_recon_metadata"
-	FactKindL0ErrorFingerprintDiff = "l0.error_fingerprint_diff"
-	FactKindHostProxyHardening     = "host.proxy_hardening"
+	FactKindL0TLSIPCertLeak   = "l0.tls_ip_cert_leak"
+	FactKindL0AIReconMetadata = "l0.ai_recon_metadata"
+	FactKindHostWebServer     = "host.web_server"
 )
 
 // Fact represents a structured read-only observation emitted by a Collector.

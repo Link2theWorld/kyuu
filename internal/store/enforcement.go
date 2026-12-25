@@ -70,57 +70,85 @@ ON CONFLICT(id) DO UPDATE SET
 	return nil
 }
 
+const enforcementColumns = `id, action_key, kind, target_id, status, created_at, updated_at, expires_at, data`
+
+// scanEnforcement reads one row of enforcementColumns. An action whose record cannot be decoded can still be in effect: it
+// is returned with what can be read, the rest from the columns, and Error says so.
+func scanEnforcement(row interface{ Scan(dest ...any) error }) (core.EnforcementRecord, error) {
+	var (
+		stored, rec            core.EnforcementRecord
+		created, updated, data string
+		expires                sql.NullString
+	)
+	if err := row.Scan(&stored.ID, &stored.Key, &stored.Kind, &stored.TargetID, &stored.Status, &created, &updated, &expires, &data); err != nil {
+		return core.EnforcementRecord{}, err
+	}
+	err := json.Unmarshal([]byte(data), &rec)
+	if err == nil && rec.ID == stored.ID {
+		return rec, nil
+	}
+	if err == nil {
+		err, rec = fmt.Errorf("it is the record of %q", rec.ID), core.EnforcementRecord{}
+	}
+	rec.ID, rec.Key, rec.Kind, rec.TargetID, rec.Status = stored.ID, stored.Key, stored.Kind, stored.TargetID, stored.Status
+	rec.CreatedAt, _ = parseTime(created)
+	rec.UpdatedAt, _ = parseTime(updated)
+	rec.ExpiresAt = nil
+	if at, terr := parseTime(expires.String); terr == nil && !at.IsZero() {
+		rec.ExpiresAt = &at
+	}
+	if rec.Subject == "" {
+		rec.Subject = rec.Key
+	}
+	rec.Error = core.SanitizeUntrustedText("the record in the database cannot be read: "+err.Error(), 240)
+	return rec, nil
+}
+
 // GetEnforcementRecord returns one action by full ID or by a unique prefix of at least 8 characters.
 func (s *Store) GetEnforcementRecord(ctx context.Context, idOrPrefix string) (core.EnforcementRecord, error) {
 	id := strings.TrimSpace(idOrPrefix)
 	if id == "" {
 		return core.EnforcementRecord{}, ErrNotFound
 	}
-	var data string
-	err := s.db.QueryRowContext(ctx, `SELECT data FROM enforcement_actions WHERE id = ?`, id).Scan(&data)
-	if errors.Is(err, sql.ErrNoRows) && len(id) >= 8 {
-		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(id)
-		rows, qerr := s.db.QueryContext(ctx, `SELECT data FROM enforcement_actions WHERE id LIKE ? ESCAPE '\' LIMIT 2`, escaped+"%")
-		if qerr != nil {
-			return core.EnforcementRecord{}, qerr
-		}
-		defer rows.Close()
-		var found []string
-		for rows.Next() {
-			var d string
-			if err := rows.Scan(&d); err != nil {
-				return core.EnforcementRecord{}, err
-			}
-			found = append(found, d)
-		}
-		if err := rows.Err(); err != nil {
-			return core.EnforcementRecord{}, err
-		}
-		switch len(found) {
-		case 0:
-			return core.EnforcementRecord{}, ErrNotFound
-		case 1:
-			data, err = found[0], nil
-		default:
-			return core.EnforcementRecord{}, ErrAmbiguousEnforcementID
-		}
+	rec, err := scanEnforcement(s.db.QueryRowContext(ctx, `SELECT `+enforcementColumns+` FROM enforcement_actions WHERE id = ?`, id))
+	if !errors.Is(err, sql.ErrNoRows) {
+		return rec, err
 	}
-	if errors.Is(err, sql.ErrNoRows) {
+	if len(id) < 8 {
 		return core.EnforcementRecord{}, ErrNotFound
 	}
-	if err != nil {
+	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(id)
+	found, err := s.queryEnforcement(ctx, ` WHERE id LIKE ? ESCAPE '\' LIMIT 2`, escaped+"%")
+	switch {
+	case err != nil:
 		return core.EnforcementRecord{}, err
+	case len(found) == 0:
+		return core.EnforcementRecord{}, ErrNotFound
+	case len(found) > 1:
+		return core.EnforcementRecord{}, ErrAmbiguousEnforcementID
 	}
-	var rec core.EnforcementRecord
-	if err := json.Unmarshal([]byte(data), &rec); err != nil {
-		return core.EnforcementRecord{}, fmt.Errorf("store: decode enforcement record: %w", err)
+	return found[0], nil
+}
+
+func (s *Store) queryEnforcement(ctx context.Context, where string, args ...any) ([]core.EnforcementRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+enforcementColumns+` FROM enforcement_actions`+where, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: list enforcement records: %w", err)
 	}
-	return rec, nil
+	defer rows.Close()
+	var out []core.EnforcementRecord
+	for rows.Next() {
+		rec, err := scanEnforcement(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
 }
 
 // ListEnforcementRecords returns actions matching f, newest first.
 func (s *Store) ListEnforcementRecords(ctx context.Context, f core.EnforcementFilter) ([]core.EnforcementRecord, error) {
-	q := `SELECT data FROM enforcement_actions`
 	var where []string
 	var args []any
 	if f.ID != "" {
@@ -131,6 +159,14 @@ func (s *Store) ListEnforcementRecords(ctx context.Context, f core.EnforcementFi
 		where = append(where, "action_key = ?")
 		args = append(args, k)
 	}
+	if f.Subject != "" {
+		where = append(where, "json_extract(data, '$.subject') = ?")
+		args = append(args, f.Subject)
+	}
+	if f.Kind != "" {
+		where = append(where, "kind = ?")
+		args = append(args, f.Kind)
+	}
 	if len(f.Statuses) > 0 {
 		marks := make([]string, len(f.Statuses))
 		for i, st := range f.Statuses {
@@ -139,6 +175,7 @@ func (s *Store) ListEnforcementRecords(ctx context.Context, f core.EnforcementFi
 		}
 		where = append(where, "status IN ("+strings.Join(marks, ",")+")")
 	}
+	q := ""
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -146,24 +183,7 @@ func (s *Store) ListEnforcementRecords(ctx context.Context, f core.EnforcementFi
 	if f.Limit > 0 {
 		q += fmt.Sprintf(" LIMIT %d", f.Limit)
 	}
-	rows, err := s.db.QueryContext(ctx, q, args...)
-	if err != nil {
-		return nil, fmt.Errorf("store: list enforcement records: %w", err)
-	}
-	defer rows.Close()
-	var out []core.EnforcementRecord
-	for rows.Next() {
-		var data string
-		if err := rows.Scan(&data); err != nil {
-			return nil, err
-		}
-		var rec core.EnforcementRecord
-		if err := json.Unmarshal([]byte(data), &rec); err != nil {
-			return nil, fmt.Errorf("store: decode enforcement record: %w", err)
-		}
-		out = append(out, rec)
-	}
-	return out, rows.Err()
+	return s.queryEnforcement(ctx, q, args...)
 }
 
 // EnforcementState returns a runtime enforcement setting, or "" when unset.

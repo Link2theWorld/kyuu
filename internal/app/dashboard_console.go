@@ -31,7 +31,7 @@ type dashboardConsoleConfig struct {
 	Config    *core.Config
 	Store     *store.Store
 	Ledger    *security.Ledger
-	EnforceRT *enforcementRuntime // nil without `enforcement:` in kyuu.yaml
+	EnforceRT *enforcementRuntime // nil where KYUU only looks
 	// Enforcer compares the servers with the records and ends actions. kyuu serve has it without EnforceRT too. The
 	// default is that of EnforceRT.
 	Enforcer    *containment.Enforcer
@@ -111,10 +111,19 @@ func (c *dashboardConsoleController) DefenseSnapshot(ctx context.Context) (dashb
 		snap.Checks, snap.Auto, snap.AutoWrong = rep.Checks, rep.Auto, rep.AutoWrong
 	}
 	if c.cfg.EnforceRT != nil && c.cfg.EnforceRT.enforcer != nil {
+		if e := c.cfg.EnforceRT.enforcer; e != c.cfg.Enforcer {
+			var err error
+			if rep, err = e.Status(ctx); err != nil { // auto-defense may do more than what follows the audits
+				return snap, err
+			}
+		}
 		snap.EnforcementEnabled = true
 		snap.ConfiguredMode = string(rep.ConfiguredMode)
 		snap.EffectiveMode = string(rep.EffectiveMode)
 		snap.Stopped = rep.Stopped
+		if rep.EffectiveMode == containment.ModeApproveOnly { // no other mode needs an answer
+			snap.Answers = rep.Answers
+		}
 		snap.Channels = dashboard.DefenseChannelsView{
 			Host:   len(rep.ChannelTargets),
 			Edge:   c.cfg.EnforceRT.edge,
@@ -239,6 +248,24 @@ func (c *dashboardConsoleController) DenyEnforcement(ctx context.Context, id, ac
 	return rec, codedEnforcementError(err)
 }
 
+// AnswerAttack decides about an attack. The rules follow in the background: there can be hundreds, and a server can be slow.
+func (c *dashboardConsoleController) AnswerAttack(ctx context.Context, id string, block bool, actor string) error {
+	if c.cfg.EnforceRT == nil || c.cfg.EnforceRT.enforcer == nil {
+		return errNoEnforcementRuntime
+	}
+	a, finish, err := c.cfg.EnforceRT.enforcer.AnswerAttack(ctx, id, block, actor, "web")
+	if err != nil {
+		return codedEnforcementError(err)
+	}
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		out := finish(c.cfg.ParentCtx)
+		c.publish(dashboard.StreamEvent{Kind: "enforcement_update", Target: a.Server, Severity: string(core.RiskMedium), Summary: "Attack " + a.ID + " · " + attackResult(a, out)})
+	}()
+	return nil
+}
+
 // ChangeOwner puts an address on the list of the owner's, or takes it off.
 func (c *dashboardConsoleController) ChangeOwner(ctx context.Context, address string, add bool, actor string) error {
 	if c.cfg.Enforcer == nil {
@@ -322,6 +349,7 @@ func codedEnforcementError(err error) error {
 		code string
 	}{
 		{containment.ErrEnforcementNotPending, dashboard.CodeHandled},
+		{containment.ErrNoSuchAttack, dashboard.CodeHandled},
 		{containment.ErrEnforcementNotActive, dashboard.CodeHandled},
 		{containment.ErrEnforcementApprovalExpired, dashboard.CodeLate},
 		{containment.ErrEnforcementPaused, dashboard.CodePaused},
@@ -388,13 +416,15 @@ func (c *dashboardConsoleController) RollbackEnforcement(ctx context.Context, id
 
 // EnforcementOff activates the emergency kill-switch, rolling back active actions and entering observe mode.
 func (c *dashboardConsoleController) EnforcementOff(ctx context.Context, actor string) (dashboard.EnforcementToggleResult, error) {
-	if c.cfg.EnforceRT == nil || c.cfg.EnforceRT.enforcer == nil {
+	enforcer := c.cfg.Enforcer // it also ends what `kyuu enforce apply` began
+	if c.cfg.EnforceRT != nil && c.cfg.EnforceRT.enforcer != nil {
+		enforcer = c.cfg.EnforceRT.enforcer
+	}
+	if enforcer == nil {
 		return dashboard.EnforcementToggleResult{}, errNoEnforcementRuntime
 	}
-	rep, err := c.cfg.EnforceRT.enforcer.Off(ctx, actor)
-	if err != nil {
-		return dashboard.EnforcementToggleResult{}, err
-	}
+	// What could not be stored is among the errors of the report. This process goes by the stop all the same.
+	rep, _ := enforcer.Off(ctx, actor)
 	return dashboard.EnforcementToggleResult{
 		Stopped:        true,
 		EffectiveMode:  "observe",

@@ -17,7 +17,7 @@ export const COMPANY = [
 // hook: what goes wrong next.
 export const LEVELS = [
   {
-    n: 1, icon: 'intrusions', stat: 'problems', fixes: ['cdd284b2'],
+    n: 1, icon: 'intrusions', stat: 'problems', fixes: ['afab9c92'],
     name: ['体检', 'Checkup', '점검', '点検'],
     goal: ['攻击者来之前，修好最要命的那个', 'Fix the deadliest problem before the attacker gets here', '공격자가 오기 전에 가장 위험한 문제 고치기', '攻撃者が来る前に、一番危ない問題を直す'],
     title: ['他没进来', 'He didn’t get in', '막아냈습니다', '侵入を防ぎました'],
@@ -75,18 +75,18 @@ export const PROBLEMS = [
   { id: 'bcff90f1', host: 'host-01', icon: 'key', out: true, no: OUT_KEY, t: ['deploy_old 的登录钥匙没人认领', 'Nobody owns the login key for deploy_old', 'deploy_old의 로그인 키에 주인이 없습니다', 'deploy_old のログイン鍵に持ち主がいません'] },
   { id: '5677d96d', host: 'host-01', icon: 'door', out: true, no: OUT_KEY, t: ['远程登录对全网开放', 'Remote login is open to the internet', '원격 로그인이 인터넷에 열려 있습니다', 'リモートログインが外部に公開されています'] },
   { id: '2d77a1f2', host: 'host-01', icon: 'person', no: INSIDE, t: ['dev_temp 不用密码就能当管理员', 'dev_temp can become admin without a password', 'dev_temp 계정이 비밀번호 없이 관리자가 될 수 있습니다', 'dev_temp がパスワードなしで管理者になれます'] },
-  { id: 'cdd284b2', host: 'host-02', icon: 'wrench', out: true, used: true, t: ['Jenkins 发布工具有漏洞', 'The release tool Jenkins has a flaw', '배포 도구 Jenkins에 취약점이 있습니다', 'リリース用ツール Jenkins に脆弱性があります'] },
+  { id: 'afab9c92', host: 'host-02', icon: 'wrench', out: true, used: true, t: ['Jenkins 发布工具有漏洞', 'The release tool Jenkins has a flaw', '배포 도구 Jenkins에 취약점이 있습니다', 'リリース用ツール Jenkins に脆弱性があります'] },
   { id: '6c6ffcf2', host: 'host-02', icon: 'db', out: true, no: ['这个也急，下一关就修。但有个漏洞，他现在就在用。', 'This is urgent too, and it is the next level. But there is a flaw he is using right now.', '이것도 급하지만 다음 스테이지에서 고칩니다. 공격자가 지금 쓰고 있는 취약점이 따로 있습니다.', 'これも急ぎますが、次のステージで直します。攻撃者が今使っている脆弱性がほかにあります。'], t: ['谁都能连上 Redis 数据库', 'Anyone can reach the Redis database', '누구나 Redis 데이터베이스에 접속할 수 있습니다', '誰でも Redis データベースに接続できます'] },
   { id: 'ee945636', host: 'host-02', icon: 'door', out: true, no: ['他碰得到，但得先猜中密码。下一关就关上这扇门。', 'He can reach it, but he has to guess a password first. The next level closes this door.', '손은 닿지만 먼저 비밀번호를 알아맞혀야 합니다. 다음 스테이지에서 이 문을 닫습니다.', '手は届きますが、先にパスワードを当てる必要があります。次のステージでこのドアを閉めます。'], t: ['Jenkins 的登录页对全网开放', 'The sign-in page of Jenkins is open to the internet', 'Jenkins 로그인 화면이 인터넷에 열려 있습니다', 'Jenkins のログイン画面が外部に公開されています'] },
-  { id: '0d73c569', host: 'host-02', icon: 'db', no: INSIDE, t: ['PostgreSQL 数据库有漏洞', 'The PostgreSQL database has a flaw', 'PostgreSQL 데이터베이스에 취약점이 있습니다', 'PostgreSQL データベースに脆弱性があります'] },
+  { id: '538d6e1f', host: 'host-02', icon: 'db', no: INSIDE, t: ['PostgreSQL 数据库有漏洞', 'The PostgreSQL database has a flaw', 'PostgreSQL 데이터베이스에 취약점이 있습니다', 'PostgreSQL データベースに脆弱性があります'] },
   { id: '0f8d0090', host: 'host-02', icon: 'person', no: INSIDE, t: ['旧账号 backup_test 还能登录', 'The old account backup_test still works', '오래된 계정 backup_test로 아직 로그인할 수 있습니다', '古いアカウント backup_test がまだ使えます'] },
-  { id: '68321e2b', host: 'host-02', icon: 'code', no: ['它装着，但没在运行。可以等。', 'It is installed but not running. It can wait.', '설치되어 있지만 실행 중이 아닙니다. 나중에 해도 됩니다.', '入っていますが、動いていません。後でも間に合います。'], t: ['curl 下载工具有漏洞', 'The download tool curl has a flaw', '다운로드 도구 curl에 취약점이 있습니다', 'ダウンロードツール curl に脆弱性があります'] },
-  { id: '3f1b65b5', host: 'host-03', icon: 'box', no: INSIDE, t: ['2 个容器能控制整台服务器', '2 containers can control the whole server', '컨테이너 2개가 서버 전체를 제어할 수 있습니다', '2 個のコンテナがサーバー全体を操作できます'] },
+  { id: '3bfe7436', host: 'host-02', icon: 'code', no: ['它装着，但没在运行。可以等。', 'It is installed but not running. It can wait.', '설치되어 있지만 실행 중이 아닙니다. 나중에 해도 됩니다.', '入っていますが、動いていません。後でも間に合います。'], t: ['curl 下载工具有漏洞', 'The download tool curl has a flaw', '다운로드 도구 curl에 취약점이 있습니다', 'ダウンロードツール curl に脆弱性があります'] },
+  { id: '5f5972fe', host: 'host-03', icon: 'box', no: INSIDE, t: ['2 个容器能控制整台服务器', '2 containers can control the whole server', '컨테이너 2개가 서버 전체를 제어할 수 있습니다', '2 個のコンテナがサーバー全体を操作できます'] },
   { id: 'c150a786', host: 'host-03', icon: 'file', no: INSIDE, t: ['配置文件里的数据库密码，每个账号都能读', 'Every account can read the database password in a config file', '설정 파일의 데이터베이스 비밀번호를 모든 계정이 읽을 수 있습니다', '設定ファイルにあるデータベースのパスワードを、どのアカウントでも読めます'] },
   { id: '10878041', host: 'host-03', icon: 'key', no: INSIDE, t: ['.env 文件里的密钥，每个账号都能读', 'Every account can read the keys in the .env file', '.env 파일의 키를 모든 계정이 읽을 수 있습니다', '.env ファイルにあるキーを、どのアカウントでも読めます'] },
-  { id: '11ad7e9e', host: 'host-03', icon: 'code', no: INSIDE, t: part('golang.org/x/net') },
-  { id: '688de761', host: 'host-03', icon: 'code', no: INSIDE, t: part('semver') },
-  { id: '76211c78', host: 'host-03', icon: 'code', no: INSIDE, t: part('axios') },
+  { id: '3e5d70a5', host: 'host-03', icon: 'code', no: INSIDE, t: part('golang.org/x/net') },
+  { id: 'f6989f7f', host: 'host-03', icon: 'code', no: INSIDE, t: part('semver') },
+  { id: '3c7e1443', host: 'host-03', icon: 'code', no: INSIDE, t: part('axios') },
 ];
 // Doors on the street side of each house. Decoration, but no fewer than the ports open to the internet.
 export const HOSTS = { 'host-01': 1, 'host-02': 3, 'host-03': 2 };

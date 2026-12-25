@@ -3,6 +3,7 @@ package ad
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -91,7 +92,7 @@ func evalPrivilegedGroups(eval core.EvalContext) []core.Finding {
 				Scope:    core.AssetScopeHost,
 			},
 			evidence:    ev,
-			plan:        planGroupReview(label, sid, len(broad) > 0),
+			plan:        core.RemediationPlan{TemplateID: TemplateGroupReview},
 			explanation: expl,
 		}.finding(now))
 	}
@@ -120,7 +121,7 @@ func evalKrbtgtAge(eval core.EvalContext) []core.Finding {
 			law:         core.LawZT01,
 			asset:       domainAsset(dom),
 			evidence:    ev,
-			plan:        planKrbtgt(fstr(dom.data, "krbtgt_sid")),
+			plan:        core.RemediationPlan{TemplateID: TemplateKrbtgt},
 			explanation: fmt.Sprintf("The krbtgt key of %s is %d days old. Tickets forged with a stolen key stay valid until it is reset twice.", dom.label(), age),
 		}.finding(now))
 	}
@@ -140,6 +141,7 @@ func evalMachineAccountQuota(eval core.EvalContext) []core.Finding {
 		}
 		ev := domainEvidence(dom)
 		ev["machine_account_quota"] = maq
+		ev["sid"] = dom.sid
 		out = append(out, spec{
 			rule:        RuleMachineAccountQuota,
 			title:       fmt.Sprintf("Any domain user can create %d computer accounts", maq),
@@ -148,7 +150,7 @@ func evalMachineAccountQuota(eval core.EvalContext) []core.Finding {
 			law:         core.LawZT05,
 			asset:       domainAsset(dom),
 			evidence:    ev,
-			plan:        planMAQ(dom.sid),
+			plan:        core.RemediationPlan{TemplateID: TemplateMAQ},
 			explanation: fmt.Sprintf("ms-DS-MachineAccountQuota is %d in %s. Attacker-created computer accounts are a common step in delegation abuse.", maq, dom.label()),
 		}.finding(now))
 	}
@@ -184,7 +186,7 @@ func evalLAPSMissing(eval core.EvalContext) []core.Finding {
 			law:         core.LawZT01,
 			asset:       domainAsset(dom),
 			evidence:    ev,
-			plan:        planLAPS(),
+			plan:        core.RemediationPlan{TemplateID: TemplateLAPS},
 			explanation: expl,
 		}.finding(now))
 	}
@@ -241,7 +243,7 @@ func evalWeakPasswordPolicy(eval core.EvalContext) []core.Finding {
 			law:         core.LawZT01,
 			asset:       domainAsset(dom),
 			evidence:    ev,
-			plan:        planPolicy(dom.dns, minLen, lockout, reversible),
+			plan:        core.RemediationPlan{TemplateID: TemplatePolicy},
 			explanation: fmt.Sprintf("The default password policy of %s has %s. Baseline: length %d or more, lockout after at most %d attempts, no reversible encryption. Fine-grained policies are not read.", dom.label(), strings.Join(reasons, ", "), BaselineMinLength, BaselineLockoutMax),
 		}.finding(now))
 	}
@@ -250,15 +252,12 @@ func evalWeakPasswordPolicy(eval core.EvalContext) []core.Finding {
 
 // evalNotProtectedUsers aggregates privileged accounts outside Protected Users per domain. Service
 // accounts (with SPNs) and the built-in Administrator are left out: Microsoft advises against adding
-// service accounts, and one break-glass account usually stays outside.
+// service accounts, and one break-glass account usually stays outside. It is one more layer and can lock an
+// administrator out, so it is LOW.
 func evalNotProtectedUsers(eval core.EvalContext) []core.Finding {
 	now := evalNow(eval)
 	doms := domainViews(eval)
-	type bucket struct {
-		names []string
-		sids  []string
-	}
-	byDomain := make(map[string]*bucket)
+	byDomain := make(map[string][]userView)
 	for _, u := range usersOf(eval) {
 		if !u.enabled || !u.privileged || u.inProtectedUsers || u.spnCount > 0 || u.rid == ridAdministrator || !u.interactiveUser() {
 			continue
@@ -266,13 +265,7 @@ func evalNotProtectedUsers(eval core.EvalContext) []core.Finding {
 		if !fbool(doms[u.dom.target].data, "protected_users_found") {
 			continue
 		}
-		b := byDomain[u.dom.target]
-		if b == nil {
-			b = &bucket{}
-			byDomain[u.dom.target] = b
-		}
-		b.names = append(b.names, u.name)
-		b.sids = append(b.sids, u.sid)
+		byDomain[u.dom.target] = append(byDomain[u.dom.target], u)
 	}
 	targets := make([]string, 0, len(byDomain))
 	for t := range byDomain {
@@ -281,23 +274,28 @@ func evalNotProtectedUsers(eval core.EvalContext) []core.Finding {
 	sort.Strings(targets)
 	var out []core.Finding
 	for _, t := range targets {
-		b := byDomain[t]
-		dom := doms[t]
-		names := append([]string(nil), b.names...)
-		sortFold(names)
+		users, dom := byDomain[t], doms[t]
+		count := len(users)
+		sort.SliceStable(users, func(i, j int) bool { return strings.ToLower(users[i].name) < strings.ToLower(users[j].name) })
+		var names, sids []string
+		for _, u := range users[:min(count, sampleCap)] {
+			names, sids = append(names, u.name), append(sids, u.sid)
+		}
 		ev := domainEvidence(dom)
-		ev["account_count"] = len(b.names)
-		ev["sample_user"] = capList(names, sampleCap)
+		ev["account_count"] = count
+		ev["sample_user"] = names
+		ev["sample_sid"] = sids
+		ev["group_sid"] = dom.sid + "-" + strconv.Itoa(ridProtectedUsers)
 		out = append(out, spec{
 			rule:        RulePrivilegedNotProtected,
-			title:       fmt.Sprintf("%d privileged accounts outside Protected Users", len(b.names)),
-			severity:    core.RiskMedium,
+			title:       fmt.Sprintf("%d privileged accounts outside Protected Users", count),
+			severity:    core.RiskLow,
 			impact:      core.ImpactRootOrEscape,
 			law:         core.LawZT05,
 			asset:       domainAsset(dom),
 			evidence:    ev,
-			plan:        planProtectedUsers(dom.sid, b.sids),
-			explanation: fmt.Sprintf("%d privileged accounts in %s are not in Protected Users, so their credentials can be cached, delegated, and used with NTLM or RC4.", len(b.names), dom.label()),
+			plan:        core.RemediationPlan{TemplateID: TemplateProtectedUsers},
+			explanation: fmt.Sprintf("%d privileged accounts in %s are not in Protected Users, so their credentials can be cached, delegated, and used with NTLM or RC4.", count, dom.label()),
 		}.finding(now))
 	}
 	return out

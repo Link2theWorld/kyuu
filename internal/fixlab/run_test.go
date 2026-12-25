@@ -28,6 +28,10 @@ type setup struct {
 	// base changes the system before kyuu is connected to it, and make sets up the problem afterwards.
 	base func(h *host)
 	make func(h *host)
+	// unread names parts of the server that the first audit must list as not read, in place of the finding. reads does
+	// what they ask for.
+	unread []string
+	reads  func(h *host)
 	// The finding that kyuu must report, by the start of its rule and by a part of the asset ID.
 	rule  string
 	asset string
@@ -108,19 +112,30 @@ func TestFixes(t *testing.T) {
 // Each setup has a result on each system. It needs no lab.
 func TestEverySetupWasTried(t *testing.T) {
 	results := published(t)
-	for _, s := range setups {
+	var known []string
+	check := func(test string, s setup, systems []System) {
+		known = append(known, s.template+"/"+s.name)
 		var missing []string
-		for _, sys := range Systems {
+		for _, sys := range systems {
 			if !slices.ContainsFunc(results, func(r Result) bool { return r.Template == s.template && r.Setup == s.name && r.System == sys.ID }) {
 				missing = append(missing, sys.ID)
 			}
 		}
 		if len(missing) > 0 {
-			t.Errorf("no result:\n  go test -tags fixlab -timeout 0 ./internal/fixlab -run 'TestFixes/%s/%s/(%s)'", s.template, s.name, strings.Join(missing, "|"))
+			t.Errorf("no result:\n  go test -tags fixlab -timeout 0 ./internal/fixlab -run '%s/%s/%s/(%s)'", test, s.template, s.name, strings.Join(missing, "|"))
 		}
 	}
+	for _, s := range setups {
+		check("TestFixes", s, Systems)
+	}
+	for _, s := range clusterSetups {
+		check("TestClusterFixes", s.setup, Clusters)
+	}
+	for _, s := range cloudSetups {
+		check("TestCloudFixes", s.setup, standIns(s.on))
+	}
 	for _, r := range results {
-		if !slices.ContainsFunc(setups, func(s setup) bool { return r.Template == s.template && r.Setup == s.name }) {
+		if !slices.Contains(known, r.Template+"/"+r.Setup) {
 			t.Errorf("the results have a setup that the lab does not know: %s %s", r.Template, r.Setup)
 		}
 	}
@@ -171,11 +186,21 @@ func (r *run) try(l *lab, sys System) {
 	if r.make != nil {
 		r.make(r.h)
 	}
+	r.result.Program = r.h.real
 	r.open = r.h.reach()
 	r.expect(true)
 
+	if len(r.unread) > 0 {
+		r.at("find out what was not read")
+		if found := r.h.audit(); slices.ContainsFunc(found, r.isOurs) {
+			r.fatalf("the problem is reported before %q can be read", r.unread)
+		}
+		r.lists(true)
+		r.reads(r.h)
+	}
 	r.at("find the problem")
 	first, ours := r.find()
+	r.lists(false)
 	plan := ours.Remediation
 	if r.withheld != "" && !(oldVersion() && len(plan.Commands) > 0) {
 		i := slices.IndexFunc(plan.Before, func(n core.PlanNote) bool { return n.Code == r.withheld })
@@ -237,6 +262,9 @@ func (r *run) try(l *lab, sys System) {
 		r.typeAll(plan.Commands)
 	}
 	if r.setup.after != nil {
+		if real() { // its port opens later than that of a stand-in
+			r.h.wait("the service to start", patience(time.Minute), func() error { return r.works(r.h) })
+		}
 		r.sameReach(r.closes) // by the commands alone
 		r.setup.after(r.h, plan)
 	}
@@ -382,6 +410,17 @@ func (r *run) expect(problem bool) {
 			r.fatalf("a stranger cannot do it: %v", err)
 		}
 		r.fatalf("a stranger can still do it")
+	}
+}
+
+// lists checks that the last audit names the parts in unread as not read, or that it read them.
+func (r *run) lists(missing bool) {
+	r.Helper()
+	parts := core.UnreadParts(r.h.facts())
+	for _, name := range r.unread {
+		if slices.ContainsFunc(parts, func(p core.UnreadPart) bool { return strings.HasPrefix(p.Part, name+": ") }) != missing {
+			r.fatalf("the audit lists as not read: %+v", parts)
+		}
 	}
 }
 

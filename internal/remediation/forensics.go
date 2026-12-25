@@ -36,14 +36,14 @@ var (
 
 // Whoever broke in chooses the names of files. A command holds only those that nobody can misread.
 var (
-	plainPath   = regexp.MustCompile(`^(?:/[A-Za-z0-9._@+-]+){2,}$`)
+	foundPath   = regexp.MustCompile(`^(?:/[A-Za-z0-9._@+-]+){2,}$`)
 	plainUnit   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:service|timer)$`)
 	fileDigest  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	containerID = regexp.MustCompile(`^[0-9a-f]{12,64}$`)
 	attributes  = regexp.MustCompile(`^[ia]{1,2}$`)
 )
 
-func isPlain(file string) bool { return plainPath.MatchString(file) && path.Clean(file) == file }
+func isPlain(file string) bool { return foundPath.MatchString(file) && path.Clean(file) == file }
 
 func inTemporaryDir(file string) bool {
 	return slices.ContainsFunc([]string{"/tmp/", "/var/tmp/", "/dev/shm/", "memfd:", "/memfd:"}, func(dir string) bool { return strings.HasPrefix(file, dir) })

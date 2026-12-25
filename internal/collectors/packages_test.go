@@ -192,6 +192,29 @@ gpg-pubkey	0:350d275d-6279464b	(none)	(none)	(none)	(none)
 	}
 }
 
+// The distributions kept packages from the time when they went by another name.
+func TestPackagesThatOthersBuilt(t *testing.T) {
+	for _, tc := range []struct {
+		distribution, vendor string
+		other                bool
+	}{
+		{"Rocky Enterprise Software Foundation", "Rocky", false},
+		{"Rocky", "Rocky Enterprise Software Foundation", false},
+		{"AlmaLinux", "CloudLinux", false},
+		{"Red Hat, Inc.", "Red Hat, Inc.", false},
+		{"Rocky Enterprise Software Foundation", "(none)", false},
+		{"Rocky Enterprise Software Foundation", "Fedora Project", true},
+		{"AlmaLinux", "Docker", true},
+	} {
+		got := ParsePackagesSection("manager=rpm os_id=rocky os_version=8.10\n"+
+			"redis\t0:6.2.7-1.el8\tx86_64\tredis-6.2.7-1.el8.src.rpm\t(none)\t"+tc.vendor+"\n"+
+			"glibc\t0:2.28-251.el8\tx86_64\tglibc-2.28-251.el8.src.rpm\t(none)\t"+tc.distribution+"\n", "")
+		if len(got) != 2 || got[0].ThirdParty != tc.other || got[1].ThirdParty {
+			t.Errorf("a package of %q on a host of %q: %+v", tc.vendor, tc.distribution, got)
+		}
+	}
+}
+
 // The files of a container are not those of the packages of its host. Docker itself is a service like others.
 func TestFilesThatServicesHaveLoaded(t *testing.T) {
 	_, program, found := strings.Cut(scripts.ReadonlyCollect, "/proc/[0-9]*/maps\n    } | awk '")

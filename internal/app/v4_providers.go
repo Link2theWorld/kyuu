@@ -209,6 +209,7 @@ func NewV4Providers(opts V4ProviderOptions) (*V4ProviderSuite, error) {
 		return nil, err
 	}
 	rulesProv.targetRecon = targetProv
+	targetProv.notCompared = func(facts []core.Fact) []core.Fact { return rulesProv.intelDB.NotCompared(facts, clock()) }
 
 	deceptionProv := &V4DeceptionProvider{
 		Store:  opts.Store,
@@ -281,6 +282,8 @@ type V4TargetReconProvider struct {
 	DockerProxyURL string
 	KnownHostsPath string
 	SSHKeyVaultRef string
+
+	notCompared func([]core.Fact) []core.Fact // see nday.IntelDB.NotCompared
 
 	mu    sync.RWMutex
 	specs map[string]target.Spec
@@ -438,9 +441,7 @@ func (p *V4TargetReconProvider) collectL1Uncached(ctx context.Context, agentSpec
 		if len(secTc.RepoPaths) == 0 && strings.TrimSpace(tc.FixturePath) != "" {
 			secTc.RepoPaths = []string{tc.FixturePath}
 		}
-		if sFacts, sErr := collectStaticSecrets(ctx, secTc); sErr == nil && len(sFacts) > 0 {
-			facts = append(facts, sFacts...)
-		}
+		facts = append(facts, collectStaticSecrets(ctx, secTc)...)
 		if p.Forensics != nil {
 			if dfirFacts, fErr := p.Forensics.tryPreCaptureFacts(ctx, agentSpec, tc); fErr == nil && len(dfirFacts) > 0 {
 				facts = append(facts, dfirFacts...)
@@ -454,9 +455,7 @@ func (p *V4TargetReconProvider) collectL1Uncached(ctx context.Context, agentSpec
 			return nil, err
 		}
 		facts = append(facts, lFacts...)
-		if sFacts, sErr := collectStaticSecrets(ctx, tc); sErr == nil && len(sFacts) > 0 {
-			facts = append(facts, sFacts...)
-		}
+		facts = append(facts, collectStaticSecrets(ctx, tc)...)
 		if p.Forensics != nil && hasSimulatedForensicLayout(spec.LocalPath) {
 			if dfirFacts, fErr := p.Forensics.tryPreCaptureFacts(ctx, agentSpec, tc); fErr == nil && len(dfirFacts) > 0 {
 				facts = append(facts, dfirFacts...)
@@ -469,6 +468,9 @@ func (p *V4TargetReconProvider) collectL1Uncached(ctx context.Context, agentSpec
 
 	if err := collectors.CheckHostData(tc, facts); err != nil {
 		return nil, err
+	}
+	if p.notCompared != nil {
+		facts = append(facts, p.notCompared(facts)...)
 	}
 	return facts, nil
 }
@@ -689,16 +691,18 @@ func convertAssetGraphToAgents(tg target.AssetGraph) agents.AssetGraph {
 	}
 }
 
-func collectStaticSecrets(ctx context.Context, tc core.TargetConfig) ([]core.Fact, error) {
+// collectStaticSecrets looks for passwords in files. When it cannot, a fact says so.
+func collectStaticSecrets(ctx context.Context, tc core.TargetConfig) []core.Fact {
 	reg := core.NewRegistry()
-	if err := secrets.RegisterAll(reg); err != nil {
-		return nil, err
+	err := secrets.RegisterAll(reg)
+	var facts []core.Fact
+	if col, ok := reg.Collector(secrets.CollectorIDScanner); err == nil && ok {
+		facts, err = col.Collect(ctx, tc)
 	}
-	col, ok := reg.Collector(secrets.CollectorIDScanner)
-	if !ok {
-		return nil, nil
+	if err != nil {
+		facts = []core.Fact{core.NewFact(secrets.CollectorIDScanner, tc.ID, core.FactKindUnread, tc.ID, map[string]any{core.HostMetaUnread: []string{core.AppFilesPart + ": " + err.Error()}})}
 	}
-	return col.Collect(ctx, tc)
+	return facts
 }
 
 func hasSimulatedForensicLayout(localPath string) bool {
