@@ -558,7 +558,9 @@ func (g *WAFApprovalGate) RevokeExpired(ctx context.Context, now time.Time) ([]s
 		if isGone(err) {
 			revokedIDs = append(revokedIDs, r.RuleID)
 		}
-		failures = append(failures, err)
+		if !errors.Is(err, errUnsettled) {
+			failures = append(failures, err)
+		}
 	}
 
 	return revokedIDs, errors.Join(failures...)
