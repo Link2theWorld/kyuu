@@ -2,6 +2,7 @@ package tarpit
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -53,19 +54,18 @@ var fuzzMarkers = []string{"../", "..%2f", "..\\", "${jndi:", "{{7*7}}", "<scrip
 
 // ContainsFuzzMarkers reports whether raw contains common parameter-fuzzing or injection probe patterns.
 func ContainsFuzzMarkers(raw string) bool {
-	for _, text := range payloadForms(raw) {
-		if containsAny(text, fuzzMarkers) || reTautology.MatchString(text) || reUnion.MatchString(text) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(payloadForms(raw), hasFuzzMarker)
+}
+
+func hasFuzzMarker(text string) bool {
+	return containsAny(text, fuzzMarkers) || reTautology.MatchString(text) || reUnion.MatchString(text)
 }
 
 var exploitMarkers = []string{
 	// Cloud metadata / SSRF
 	"169.254.169.254", "169.254.170.2", "metadata.google.internal", "100.100.100.200",
 	// Log4Shell / JNDI / Shellshock / SSTI / XXE
-	"${jndi:", "() { :;};", "<!entity ", "php://filter", "php://input", "expect://",
+	"${jndi:", "() { :;};", "() { :; };", "<!entity ", "php://filter", "php://input", "expect://",
 	// LFI / secret file reads
 	"/etc/passwd", "/etc/shadow", "/proc/self/environ", "/proc/self/cmdline",
 	"..%252f", "..%c0%af",
@@ -79,16 +79,13 @@ var exploitMarkers = []string{
 // ContainsExploitMarkers reports whether raw contains high-confidence active exploitation payloads
 // (SSRF metadata probing, RCE/shell command injection, LFI, SQLi timing/schema extraction, XXE, webshells).
 func ContainsExploitMarkers(raw string) bool {
-	for _, text := range payloadForms(raw) {
-		if containsAny(text, exploitMarkers) || reUnion.MatchString(text) {
-			return true
-		}
+	return slices.ContainsFunc(payloadForms(raw), hasExploitMarker)
+}
+
+func hasExploitMarker(text string) bool {
+	return containsAny(text, exploitMarkers) || reUnion.MatchString(text) ||
 		// A download counts when the text pipes or chains it.
-		if (strings.Contains(text, "curl ") || strings.Contains(text, "wget ")) && (strings.ContainsAny(text, "|;`") || strings.Contains(text, "$(")) {
-			return true
-		}
-	}
-	return false
+		(strings.Contains(text, "curl ") || strings.Contains(text, "wget ")) && (strings.ContainsAny(text, "|;`") || strings.Contains(text, "$("))
 }
 
 // textFields are parameters in which people type words.
@@ -103,47 +100,3 @@ var textFields = map[string]bool{
 var rePayloadSyntax = regexp.MustCompile(`['"]\)*\s*(?:union|and|or|\|\||;|\)|,|#)|--(?:\s|$)|/\*|\.\./|\.\.\\|\$\{|\{\{|\$\(|</script|<!|on(?:error|load)\s*=|` +
 	`(?:alert|eval|system|exec|passthru|base64_decode)\(|/dev/tcp|php://|^\s*[|;&` + "`" + `]|;\s*(?:id|whoami|cat|curl|wget|nc|ls|ping|bash|sh)\b|` +
 	`select\s+(?:\d|null|@@|concat|char\(|group_concat)|^\s*(?:https?|gopher|file|dict|ftp)://`)
-
-// typedPayload returns a key of the text when the only payload markers of a query sit in fields where people type words, and
-// read like words, as in a search for "/etc/passwd". The key is 0 for a query without markers and for one with a payload.
-func typedPayload(query string) uint64 {
-	key := uint64(0)
-	pairs := strings.Split(query, "&")
-	if len(pairs) > maxQueryPairs {
-		return 0
-	}
-	for _, pair := range pairs {
-		name, value, _ := strings.Cut(pair, "=")
-		if !ContainsExploitMarkers(pair) && !ContainsFuzzMarkers(pair) {
-			continue
-		}
-		if !textFields[strings.ToLower(name)] {
-			return 0
-		}
-		for _, text := range payloadForms(value) {
-			if rePayloadSyntax.MatchString(text) {
-				return 0
-			}
-		}
-		key = markerHash(value)
-	}
-	return key
-}
-
-// QueryPayload describes the payload markers in the query of a request.
-type QueryPayload struct {
-	Fuzz, Exploit bool
-	// Typed is a key of text that only mentions what a payload contains. Fuzz and Exploit are false then.
-	Typed uint64
-}
-
-// InspectQuery looks for payload markers in the query of an access log.
-func InspectQuery(query string) QueryPayload {
-	p := QueryPayload{Fuzz: ContainsFuzzMarkers(query), Exploit: ContainsExploitMarkers(query)}
-	if p.Fuzz || p.Exploit {
-		if p.Typed = typedPayload(query); p.Typed != 0 {
-			p.Fuzz, p.Exploit = false, false
-		}
-	}
-	return p
-}

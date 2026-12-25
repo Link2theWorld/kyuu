@@ -115,7 +115,7 @@ Access logs, SSH logs and decoys are read for these behaviours, taken from publi
 
 A weak signal does not wake KYUU on its own.
 
-On the access log of a site, these do not count as guesses:
+On the access log of a site, these do not count as an attack:
 
 - Files that browsers and crawlers look for on every site, and missing images, scripts and styles.
 - Up to 24 missing routes that a page asks for after the source was shown that page.
@@ -123,7 +123,10 @@ On the access log of a site, these do not count as guesses:
 - Errors 502 to 504, which say that the site is down.
 - Wrong passwords, until ten within five minutes or twenty within two hours, and only while they outnumber the sign-ins that work.
 - Errors 401 and 403 of a console or program whose sign-in or key ran out.
-- Text in a search field that mentions an attack, up to the third.
+- Text in a search field that asks about an attack, until the fourth one, and any number about one kind of attack.
+- A word that links, searches and database consoles have in common with payloads, such as `../`, `information_schema` or `/etc/passwd`. It counts next to a word of another kind, a scanner or a row of guesses, or when three parameters get it. What nobody sends without an attack counts at once, such as `${jndi:` or `../../../etc/passwd`.
+- `X-Original-URL`, `X-Rewrite-URL` and `X-Forwarded-Host` from a program in front of the site. The first two count when the path in them leads to a page for administrators, the path of the request does not, and most requests come without them.
+- Methods that the site takes and answers with 400, 404 or 422.
 
 About the logs and what they show:
 
@@ -135,6 +138,9 @@ About the logs and what they show:
 - Do not name the log of the tarpit here. It answers `/.env` with a made-up file, which would look like one of yours.
 - Not covered: sign-in pages other than WordPress that answer 200 to a failed attempt. For HTTP Basic, API keys and token endpoints see `live.refused` below.
 - The owner of a site also opens its `/.env` to see whether it is public, and tests connections of an AI gateway. KYUU asks before it blocks for `secret_files_taken` or `gateway_test_burst` alone, in every mode.
+- Several people can sign in to a site from one address. Where at least three sign-ins worked, KYUU asks about the wrong passwords in every mode, up to nine for each of them.
+- An owner mistypes a password, and a program goes on with an old one. When all guesses over SSH are for one account that the server has, KYUU asks in every mode. Names that everybody guesses, such as `root`, `admin` or `ubuntu`, and a guess every second do not count.
+- Refused SSH keys are no guesses when the server has the accounts and `root` is not one of them.
 - A block of a network waits for a person in every mode. After a message with a link, the customers of one mobile provider can look like `one_shot_sources`.
 - SSH events name the account and method of an accepted login. Account names from failed attempts are not stored.
 - Fixed addresses of administrators belong in `enforcement.allow_cidrs` or `auto_defense.ignore_cidrs`. One of the two is enough. KYUU asks before it blocks another address that somebody logged in from with a key, also after a long run of wrong passwords.
@@ -270,7 +276,7 @@ These rules hold for `kyuu serve`, `kyuu wake`, `kyuu enforce`, the console and 
 **Whose address it is.** KYUU asks before it blocks an address of yours, or one that many visitors share.
 
 - Yours is an address from which somebody logged in to a server with a key, is logged in now, or used the console from another computer. KYUU remembers it for 30 days. To know the logins it asks each server with a write channel every 15 minutes. An open login with a password counts too; the request says that it was a password.
-- Many visitors share the address of a proxy, an office or a mobile network. The access log shows it: three browsers that each load a page with its files within a day, or pages asked for in 8 hours of a day. KYUU does not recognise a proxy that it sees for the first time during an attack. Let the web server log the address of the visitor.
+- Many visitors share the address of a proxy, an office or a mobile network. The access log shows it: three browsers that each load a page with its files within a day, in at least 4 different hours, or pages asked for in 8 hours of a day. KYUU does not recognise a proxy that it sees for the first time during an attack. Let the web server log the address of the visitor.
 - `kyuu enforce owners` lists both, `add <ip-or-cidr>` and `remove <ip-or-cidr>` change the list. The console shows it under Protection.
 - When a person approves a block of a network that holds one of these addresses, connections that are open from there go on. New ones are refused.
 

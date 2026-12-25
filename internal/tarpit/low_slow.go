@@ -504,8 +504,8 @@ func evaluateLongHorizonBehavior(longEvents []longHorizonProbe, productionLogs b
 	if captchaHits >= captchaBurstMinCaptchaHits && authPosts >= captchaBurstMinAuthPosts &&
 		(interleavedCA || sawAuthAfterC) && (captchaSpan <= 15*time.Minute || captchaHits >= 5) {
 		sigs["captcha_ocr_burst"] = true
-		agentDelta += 45
-		scannerDelta += 35
+		agentDelta += captchaAgentScore
+		scannerDelta += captchaScore
 	}
 
 	// 8. credential_bridge_path_hunt: >= 3 distinct credential/backup/spec bridge paths.

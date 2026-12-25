@@ -240,3 +240,54 @@
   steps:
     - {log: access, ip: 198.51.100.115, sizes: [733, 281], paths: [/.env, /.git/config]}
     - {log: access, ip: 198.51.100.115, gap: 40s, every: 1s, statuses: [404], sizes: [146], paths: [/admin, /old, /phpinfo.php, /test.php, /server-status, /console, /manager, /jenkins]}
+
+- id: app-of-many-people-behind-one-address
+  title: Thirty people behind one address sign in to an app that has no pages. Everybody mistypes once, five give up
+  expect: {signals: [auth_bruteforce_burst], min_severity: HIGH, ask: true}
+  steps:
+    - {log: access, ip: 198.51.100.116, every: 4s, repeat: 5, method: POST, ua: "ExampleApp/3.1 (iPhone; iOS 18.5; Scale/3.00)", statuses: [401, 200, 401, 401, 200, 200, 401, 401, 200, 401, 200], paths: [/api/v1/auth/login, /api/v1/auth/login, /api/v1/auth/login, /api/v1/auth/login, /api/v1/auth/login, /api/v1/auth/login, /api/v1/auth/login, /api/v1/auth/login, /api/v1/auth/login, /api/v1/auth/login, /api/v1/auth/login]}
+
+- id: stolen-passwords-some-of-which-work
+  title: Ten of a hundred and twenty stolen names and passwords are right
+  expect: {signals: [auth_bruteforce_burst, auth_success_after_failures], min_severity: CRITICAL}
+  steps:
+    - {log: access, ip: 198.51.100.117, every: 2s, repeat: 120, method: POST, statuses: [401, 401, 401, 401, 401, 401, 401, 401, 401, 401, 401, 200], paths: [/api/v1/auth/login]}
+
+- id: job-with-an-old-password
+  title: A backup job goes on with the old password of an account that the server has
+  expect: {signals: [ssh_auth_bruteforce], min_severity: HIGH, ask: true}
+  steps:
+    - {log: ssh, ip: 198.51.100.118, every: 5m, repeat: 36, kind: failed_password, user: backup}
+
+- id: owner-who-mistypes-a-password
+  title: An owner gets into the own account at the thirteenth try
+  expect: {signals: [ssh_auth_success_after_failures], min_severity: CRITICAL, ask: true}
+  steps:
+    - {log: ssh, ip: 198.51.100.119, every: 12s, repeat: 12, kind: failed_password, user: alice}
+    - {log: ssh, ip: 198.51.100.119, gap: 1m, kind: accepted_password, user: alice}
+
+- id: two-kinds-of-payload
+  title: Two words of payloads that a link can also hold, one for files and one for scripts, in the same parameter
+  expect: {signals: [tool_parameter_fuzzing], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.120, every: 20s, paths: ["/page?name=..%2Fabout", "/page?name=%3Cscript%3E"]}
+
+- id: one-payload-in-every-parameter
+  title: The name of a system file in one parameter after the other
+  expect: {signals: [exploit_payload_detected], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.121, every: 20s, paths: ["/view?file=%2Fetc%2Fpasswd", "/view?page=%2Fetc%2Fpasswd", "/view?path=%2Fetc%2Fpasswd"]}
+
+- id: payload-between-guessed-pages
+  title: The name of a system file among fast guesses of pages
+  expect: {signals: [exploit_payload_detected, high_rate_recon_burst], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.122, every: 700ms, repeat: 40, statuses: [404], paths: ["/{hex}"]}
+    - {log: access, ip: 198.51.100.122, every: 700ms, paths: ["/view?file=%2Fetc%2Fpasswd"]}
+    - {log: access, ip: 198.51.100.122, every: 700ms, repeat: 5, statuses: [404], paths: ["/{hex}"]}
+
+- id: fast-guesses-on-the-account-of-somebody
+  title: A tool guesses the password of one account that the server has, one guess a second
+  expect: {signals: [ssh_auth_bruteforce], min_severity: CRITICAL}
+  steps:
+    - {log: ssh, ip: 198.51.100.123, every: 1s, repeat: 90, kind: failed_password, user: alice}

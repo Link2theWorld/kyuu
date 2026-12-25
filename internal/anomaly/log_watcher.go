@@ -99,6 +99,7 @@ type tailFileState struct {
 	// Of an access log.
 	format   logFormat
 	sites    logSites
+	headers  siteHeaders
 	traffic  surgeWatch
 	visitors logVisitors
 }
@@ -548,7 +549,7 @@ func openLog(path string, info os.FileInfo) (*os.File, error) {
 	return f, nil
 }
 
-// learnFormat reads some lines of an access log to know how to read the others.
+// learnFormat reads some lines of an access log to know how to read the others, and what is usual in them.
 func (w *LogTailWatcher) learnFormat(st *tailFileState, info os.FileInfo, from int64) {
 	f, err := openLog(st.path, info)
 	if err != nil {
@@ -562,7 +563,9 @@ func (w *LogTailWatcher) learnFormat(st *tailFileState, info os.FileInfo, from i
 		lines = lines[1:] // the end of a line
 	}
 	for _, line := range lines[:max(0, len(lines)-1)] {
-		st.format.parse(string(line), w.clock().UTC())
+		if e, ok := st.format.parse(string(line), w.clock().UTC()); ok {
+			st.headers.tried(strings.ToLower(e.Host), &e)
+		}
 	}
 	st.format.requests, st.format.others = 0, 0
 }
@@ -609,23 +612,23 @@ func readBoundedLine(r *bufio.Reader, maxLineBytes, maxReadBytes int) (line []by
 }
 
 type parsedAccessLog struct {
-	Timestamp          time.Time
-	SourceIP           string
-	Unsure             bool // someone else may have sent the request
-	Host               string
-	HasUser            bool
-	Method             string
-	Path               string
-	Query              string
-	StatusCode         int
-	ResponseBytes      int
-	UserAgent          string
-	Forwarded          string // the visitor that a proxy names
-	ContentType        string
-	Upgrade            string
-	ProxyBypassHeaders []string
-	HasJWTAlgNone      bool
-	Markers            tarpit.RequestMarkers
+	Timestamp     time.Time
+	SourceIP      string
+	Unsure        bool // someone else may have sent the request
+	Host          string
+	HasUser       bool
+	Method        string
+	Path          string
+	Query         string
+	StatusCode    int
+	ResponseBytes int
+	UserAgent     string
+	Forwarded     string // the visitor that a proxy names
+	ContentType   string
+	Upgrade       string
+	HasJWTAlgNone bool
+	Markers       tarpit.RequestMarkers
+	names         otherNames
 }
 
 func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState) []AnomalyEvent {
@@ -638,45 +641,42 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState)
 		st.sites.answered(strings.ToLower(entry.Host), entry.SourceIP)
 	}
 
-	payload := tarpit.InspectQuery(entry.Query)
+	payload := tarpit.InspectPayload(entry.Path, entry.Query, entry.UserAgent, entry.StatusCode)
+	site := st.sites.siteOf(strings.ToLower(entry.Host), entry.SourceIP)
+	bypassHeaders := st.headers.tried(site, &entry)
 	obs := tarpit.ProbeObservation{
-		SourceIP:             entry.SourceIP,
-		Timestamp:            entry.Timestamp,
-		Method:               entry.Method,
-		Path:                 entry.Path,
-		UserAgent:            entry.UserAgent,
-		ContentType:          entry.ContentType,
-		Host:                 entry.Host,
-		StatusCode:           entry.StatusCode,
-		Upgrade:              entry.Upgrade,
-		HasProxyBypassHeader: len(entry.ProxyBypassHeaders) > 0,
-		ProxyBypassHeaders:   entry.ProxyBypassHeaders,
-		HasJWTAlgNone:        entry.HasJWTAlgNone,
-		HasFuzzPayload:       payload.Fuzz,
-		HasExploitPayload:    payload.Exploit || tarpit.ContainsExploitMarkers(entry.Path) || tarpit.ContainsExploitMarkers(entry.UserAgent),
-		TypedPayload:         payload.Typed,
-		SharedSource:         sharedSource(entry.SourceIP),
-		Log:                  st.path,
-		ResponseBytes:        entry.ResponseBytes,
-		HasUser:              entry.HasUser,
-		OwnDecoy:             w.decoys[entry.Markers.FilePath()],
-		Site:                 st.sites.siteOf(strings.ToLower(entry.Host), entry.SourceIP),
-		Unsure:               entry.Unsure,
-		Markers:              entry.Markers,
+		SourceIP:           entry.SourceIP,
+		Timestamp:          entry.Timestamp,
+		Method:             entry.Method,
+		Path:               entry.Path,
+		UserAgent:          entry.UserAgent,
+		ContentType:        entry.ContentType,
+		Host:               entry.Host,
+		StatusCode:         entry.StatusCode,
+		Upgrade:            entry.Upgrade,
+		ProxyBypassHeaders: bypassHeaders,
+		HasJWTAlgNone:      entry.HasJWTAlgNone,
+		HasFuzzPayload:     payload.Fuzz,
+		HasExploitPayload:  payload.Exploit,
+		Words:              payload.Words,
+		TypedPayload:       payload.Typed,
+		TypedKinds:         payload.TypedKinds,
+		SharedSource:       sharedSource(entry.SourceIP),
+		Log:                st.path,
+		ResponseBytes:      entry.ResponseBytes,
+		HasUser:            entry.HasUser,
+		OwnDecoy:           w.decoys[entry.Markers.FilePath()],
+		Site:               site,
+		Unsure:             entry.Unsure,
+		Markers:            entry.Markers,
 	}
 	assessment := w.httpDetector.Observe(obs)
-	query := core.SanitizeUntrustedText(entry.Query, 256)
-	if payload.Typed != 0 {
-		query = "" // FromTarpitObservation reads payload markers without the field they are in
-	}
-
 	rec := tarpit.TelemetryRecord{
 		ID:             "alog_" + core.ComputeFingerprint("anomaly.access_log", entry.SourceIP, fmt.Sprintf("%d:%s:%s", entry.Timestamp.UnixNano(), entry.Method, entry.Path))[:16],
 		RecordedAt:     entry.Timestamp,
 		SourceIP:       entry.SourceIP,
 		Method:         entry.Method,
 		Path:           entry.Path,
-		QuerySummary:   query,
 		Classification: assessment.Label,
 		AgentScore:     assessment.AgentScore,
 		ScannerScore:   assessment.ScannerScore,
@@ -695,7 +695,7 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState)
 			events = append(events, crowdEvent(c, entry.Timestamp))
 		}
 	}
-	ev, ok := FromTarpitObservation(rec, &assessment)
+	ev, ok := fromObservation(rec, &assessment, false) // the assessment tells of payloads
 	if ok {
 		events = append(events, ev)
 	}
@@ -704,10 +704,8 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState)
 		notices = slices.DeleteFunc(notices, func(n Notice) bool { return n.Rule == core.RuleLiveGatewayChange })
 	}
 	host, logHost := core.SanitizeUntrustedText(entry.Host, 128), ""
-	if len(events)+len(notices) > 0 {
-		if site := st.sites.siteOf(strings.ToLower(entry.Host), entry.SourceIP); !strings.EqualFold(site, entry.Host) {
-			logHost = core.SanitizeUntrustedText(site, 128)
-		}
+	if len(events)+len(notices) > 0 && !strings.EqualFold(site, entry.Host) {
+		logHost = core.SanitizeUntrustedText(site, 128)
 	}
 	for i := range events {
 		ev := &events[i]
@@ -735,8 +733,8 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState)
 	if ev.Category == CategoryDistributedReplay {
 		ev.SourceCIDR = prefixText(assessment.ReplayNetwork)
 	}
-	if len(entry.ProxyBypassHeaders) > 0 {
-		ev.ProxyBypassHeaders = dedupeSortedStrings(entry.ProxyBypassHeaders, 4)
+	if len(bypassHeaders) > 0 {
+		ev.ProxyBypassHeaders = dedupeSortedStrings(bypassHeaders, 4)
 	}
 	own := ev.Signals
 	ev = w.correlator.Correlate(ev)
@@ -795,6 +793,7 @@ func (w *LogTailWatcher) processSSHRecordLocked(rec sshAuthRecord) (AnomalyEvent
 	}
 	win.recordFailure(rec, acct)
 	attempts := win.attempts()
+	onlyKeys, known := win.onlyKeys(), win.knownAccount()
 
 	var (
 		authFails  int
@@ -803,6 +802,9 @@ func (w *LogTailWatcher) processSSHRecordLocked(rec sshAuthRecord) (AnomalyEvent
 		signals    = []string{signalSSHProbe}
 	)
 	for _, e := range attempts {
+		if onlyKeys && e.account != (sshAccountDigest{}) {
+			continue
+		}
 		switch e.kind {
 		case sshKindInvalidUser, sshKindFailedAuth:
 			authFails += e.count
@@ -818,7 +820,7 @@ func (w *LogTailWatcher) processSSHRecordLocked(rec sshAuthRecord) (AnomalyEvent
 	if bannerErrs >= 3 {
 		signals = append(signals, "ssh_banner_probe")
 	}
-	hasBackoff := detectSSHAdaptiveBackoff(attempts)
+	hasBackoff := !onlyKeys && !known && detectSSHAdaptiveBackoff(attempts)
 	if hasBackoff {
 		signals = append(signals, "ssh_adaptive_backoff")
 	}
@@ -832,7 +834,11 @@ func (w *LogTailWatcher) processSSHRecordLocked(rec sshAuthRecord) (AnomalyEvent
 	}
 
 	// Always prime the multi-stage correlator even on a single polite SSH probe!
-	w.correlator.ObserveSSHProbe(ip, ts, signals)
+	if known {
+		w.correlator.ObserveSSHProbe(ip, ts, []string{signalSSHProbe})
+	} else {
+		w.correlator.ObserveSSHProbe(ip, ts, signals)
+	}
 
 	standaloneTrigger := authFails >= 5 || (authFails+preauthCnt) >= 6 || bannerErrs >= 3 || hasBackoff || multiAccount
 	correlatedWeb := w.correlator.followsWebProbe(ip, ts)
@@ -851,7 +857,11 @@ func (w *LogTailWatcher) processSSHRecordLocked(rec sshAuthRecord) (AnomalyEvent
 		sev = core.RiskCritical
 		conf = 92
 	}
-	if !win.changed(ts, sev, append([]string{string(cat)}, signals...)) {
+	var ask core.AskReason
+	if known && !correlatedWeb {
+		ask = core.AskKnownAccount
+	}
+	if !win.changed(ts, sev, append([]string{string(cat), "ask:" + string(ask)}, signals...)) {
 		return AnomalyEvent{}, false
 	}
 	mitre := []string{"T1110", "T1595"}
@@ -877,9 +887,12 @@ func (w *LogTailWatcher) processSSHRecordLocked(rec sshAuthRecord) (AnomalyEvent
 			"ssh_window_count":    strconv.Itoa(len(win.events)),
 			"ssh_failed_accounts": strconv.Itoa(len(win.accounts)),
 		},
+		AskFirst: ask,
 	}
-	ev = w.correlator.Correlate(ev)
-	return ev, true
+	if ask != "" {
+		return ev, true // the owner is no stage of an attack
+	}
+	return w.correlator.Correlate(ev), true
 }
 
 func (w *LogTailWatcher) getOrCreateSSHWindowLocked(ip string) *sshSourceWindow {
@@ -1026,17 +1039,21 @@ func parseJSONAccessLogLine(line string, fallbackNow time.Time) (parsedAccessLog
 	}
 	out.Upgrade = firstNonEmpty(hdrs.Get("Upgrade"), stringField(raw, "http_upgrade", "upgrade"))
 
-	// Flat Nginx JSON proxy-bypass headers.
-	if v := stringField(raw, "http_x_original_url", "x_original_url"); v != "" {
-		hdrs.Set("X-Original-URL", v)
+	// Flat Nginx JSON names a header http_x_... or x_..., and can have "-" for one that the request did not have.
+	header := func(name, field string) string {
+		v := firstNonEmpty(hdrs.Get(name), stringField(raw, "http_"+field, field))
+		if v == "" || v == "-" {
+			return ""
+		}
+		hdrs.Set(name, v)
+		return v
 	}
-	if v := stringField(raw, "http_x_rewrite_url", "x_rewrite_url"); v != "" {
-		hdrs.Set("X-Rewrite-URL", v)
+	out.names = otherNames{
+		logged:        true,
+		originalURL:   header("X-Original-URL", "x_original_url"),
+		rewriteURL:    header("X-Rewrite-URL", "x_rewrite_url"),
+		forwardedHost: header("X-Forwarded-Host", "x_forwarded_host"),
 	}
-	if v := stringField(raw, "http_x_forwarded_host", "x_forwarded_host"); v != "" {
-		hdrs.Set("X-Forwarded-Host", v)
-	}
-	out.ProxyBypassHeaders = tarpit.DetectProxyBypassHeaders(hdrs, out.Host)
 
 	// Inspect JWT alg=none strictly in memory without ever storing or logging raw Authorization header!
 	authVal := firstNonEmpty(hdrs.Get("Authorization"), stringField(raw, "http_authorization", "authorization"))
