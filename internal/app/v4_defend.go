@@ -477,6 +477,9 @@ func resolveTarget(raw string, cfg *core.Config) (target.Spec, error) {
 		case target.KindSSH:
 			if spec.Alias == "" && spec.Port == cmp.Or(t.SSHPort, 22) {
 				spec.TargetID, spec.Name = t.ID, firstNonEmpty(t.Name, t.ID)
+				if !strings.Contains(raw, "@") {
+					spec.SSHUser = firstNonEmpty(t.SSHUser, spec.SSHUser)
+				}
 				return spec, nil
 			}
 		case target.KindIP, target.KindDomain:

@@ -199,6 +199,7 @@ func TestDefendLogsInToAServerOfKyuuYaml(t *testing.T) {
 		{"web", "web", "reader@192.0.2.10", 2222},
 		{"192.0.2.10", "web", "reader@192.0.2.10", 2222},
 		{"admin@192.0.2.10:2222", "web", "admin@192.0.2.10", 2222},
+		{"ssh://192.0.2.10:2222", "web", "reader@192.0.2.10", 2222},
 		{"nat-2", "nat-2", "kyuu-ro@192.0.2.20", 2202},
 		{"admin@192.0.2.20:2201", "nat-1", "admin@192.0.2.20", 2201},
 	} {
@@ -235,6 +236,10 @@ tcp   LISTEN 0      511          0.0.0.0:22      0.0.0.0:*     users:(("sshd",pi
 			}
 			if down != (err != nil) || down != strings.Contains(out.String(), "no route to host") {
 				t.Errorf("%s, down %t: error %v, output:\n%s", tc.raw, down, err, out.String())
+			}
+			login, port = "", 0
+			if _, err := RunForensicsCapture(context.Background(), g, ForensicsCaptureOptions{Target: tc.raw, SSHRunner: runner}); err == nil || login != tc.login || port != tc.port {
+				t.Errorf("a capture of %s, down %t: login %s port %d, error %v", tc.raw, down, login, port, err)
 			}
 		}
 	}

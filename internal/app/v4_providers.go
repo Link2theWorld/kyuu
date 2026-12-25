@@ -1389,6 +1389,10 @@ func targetConfigFromAgentSpec(tSpec agents.TargetSpec, dockerProxyOverride stri
 	if tSpec.Config != nil {
 		for _, t := range tSpec.Config.Targets {
 			if t.ID == tSpec.TargetID || len(tSpec.Config.Targets) == 1 {
+				// root@server names another login than that of kyuu.yaml, which runs only the audit collector.
+				if tSpec.Kind == agents.TargetKindSSH && t.Type == core.TargetTypeSSH {
+					t.Host, t.SSHUser, t.SSHPort = tSpec.Host, tSpec.SSHUser, tSpec.Port
+				}
 				if strings.TrimSpace(dockerProxyOverride) != "" && strings.TrimSpace(t.DockerProxyURL) == "" {
 					t.DockerProxyURL = strings.TrimSpace(dockerProxyOverride)
 				}
