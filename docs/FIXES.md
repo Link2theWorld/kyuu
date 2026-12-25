@@ -221,7 +221,7 @@ allow 10.0.0.0/8; allow 192.168.0.0/16; allow fc00::/7; deny all;
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | keys of the AWS CLI with mode 644, open home directory | ✓ mode | ✓ mode | ✓ mode | ✓ mode | ✓ mode | ✓ mode | ✓ mode | ✓ mode |
 | Dokploy (stand-in), .env of an application in /etc/dokploy | ✓ platform | ✓ platform | ✓ platform | ✓ platform | ✓ platform | ✓ platform | ✓ platform | ✓ platform |
-| .env in a git repository, changed on the server since | ✓ by hand<sup>1</sup> | ✓ by hand<sup>2</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>2</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> |
+| .env in a git repository, changed on the server since | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> |
 | .env with mode 644, nginx and PHP-FPM without idle workers | ✓ group | ✓ group | ✓ group | ✓ group | ✓ group | ✓ group | ✓ group | ✓ group |
 | .env with mode 644, nginx on the host and PHP-FPM in Docker Compose | ✓ group | ✓ group | ✓ group | ✓ group | ✓ group | ✓ group | ✓ group | ✓ group |
 | .env with mode 644, a link to it in every release of a PHP application | ✓ group | ✓ group | ✓ group | ✓ group | ✓ group | ✓ group | ✓ group | ✓ group |
@@ -229,8 +229,7 @@ allow 10.0.0.0/8; allow 192.168.0.0/16; allow fc00::/7; deny all;
 | .env with mode 644, service with an account of its own | ✓ group | ✓ group | ✓ group | ✓ group | ✓ group | ✓ group | ✓ group | ✓ group |
 | .env with mode 644, a service and a cron job with an account each | ✓ group | ✓ group | ✓ group | ✓ group | ✓ group | ✓ group | ✓ group | ✓ group |
 
-1. /srv/shop/.env is part of the repository /srv/shop. Where you work on the repository, take it out and push that: git rm --cached '.env' && echo '/.env' >> .gitignore && git add .gitignore && git commit -m 'Remove .env' && git push
-2. /srv/shop/.env is part of the repository /srv/shop. Where you work on the repository, take it out and push that: git rm --cached '.env' && printf '\n%s\n' '/.env' >> .gitignore && git add .gitignore && git commit -m 'Remove .env' && git push
+1. /srv/shop/.env is part of the repository /srv/shop. Where you work on the repository, take it out and push that: git rm --cached '.env' && printf '\n%s\n' '/.env' >> .gitignore && git add .gitignore && git commit -m 'Remove .env' && git push
 
 ## Hide a file with secrets from visitors of a website
 
