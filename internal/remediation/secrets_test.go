@@ -1,6 +1,7 @@
 package remediation_test
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -57,7 +58,7 @@ func database(name, image string, data map[string]any) core.Fact {
 // nothing to run.
 func TestCloseFile(t *testing.T) {
 	env := func(more map[string]any) map[string]any {
-		ev := map[string]any{"path": "/srv/my app/.env", "mode": "0644", "group_name": "deploy", "world_accessible": true, "keys": []string{"DB_PASSWORD"}}
+		ev := map[string]any{"path": "/srv/my app/.env", "mode": "0644", "group_name": "deploy", "world_accessible": true, "keys": []string{"DB_PASSWORD"}, "path_is_fixed": true}
 		for k, v := range more {
 			ev[k] = v
 		}
@@ -72,6 +73,10 @@ func TestCloseFile(t *testing.T) {
 	}{
 		"nobody else needs it": {
 			evidence: env(nil), variant: "mode", change: "sudo chmod o= '/srv/my app/.env'", undo: "sudo chmod 0644 '/srv/my app/.env'",
+		},
+		"nothing was found that uses it": {
+			evidence: env(map[string]any{"no_user_found": true}), variant: "mode", change: "sudo chmod o= '/srv/my app/.env'",
+			undo: "sudo chmod 0644 '/srv/my app/.env'", after: "no_user_found",
 		},
 		"a path that a shell would run": {
 			evidence: env(map[string]any{"path": "/srv/a'; reboot; '/.env"}), variant: "mode",
@@ -119,6 +124,18 @@ func TestCloseFile(t *testing.T) {
 			})
 		}
 	}
+}
+
+// An account that can change a directory above the file can put a link to any other file in its place.
+func TestCloseFileOfAnAccount(t *testing.T) {
+	f := secretFinding("secrets.static_env_token", map[string]any{"path": "/srv/my app/.env", "mode": "0644", "group_name": "deploy", "owner_uid": 1000,
+		"world_accessible": true, "used_by": []string{"www-data (php-fpm8.3)"}, "shared_group_name": "www-data"})
+	plan := secretPlan(t, f, appServer())
+	if len(plan.Commands) != 1 || len(plan.Undo) != 1 {
+		t.Fatalf("plan %+v", plan)
+	}
+	inOrder(t, plan.Commands[0], []string{`sudo sh -c 'it=/proc/self/fd/3`, `exec 3<"$1"`, `    chgrp '\''www-data'\'' $it && chmod o=,g+r $it`, "\nfi' kyuu '/srv/my app/.env' '1000'"})
+	inOrder(t, plan.Undo[0], []string{`sudo sh -c 'it=/proc/self/fd/3`, `exec 3<"$1"`, `    chmod 0644 $it && chgrp '\''deploy'\'' $it`, "\nfi' kyuu '/srv/my app/.env' '1000'"})
 }
 
 // Closing a file can stop a program that the audit has not seen.
@@ -188,7 +205,7 @@ func TestMoveToEnvFile(t *testing.T) {
 		t.Errorf("after the commands %+v", plan.After)
 	}
 
-	plan = secretPlan(t, composeInGit(map[string]any{"used_by": []string{"ops (docker compose)"}, "shared_group_name": "docker", "env_file_used": true}), shop(nil))
+	plan = secretPlan(t, composeInGit(map[string]any{"env_used_by": []string{"ops (docker compose)"}, "env_shared_group_name": "docker", "env_file_used": true}), shop(nil))
 	if !strings.HasSuffix(plan.Commands[0], places+" 'docker'"+project) || !strings.HasPrefix(afterCodes(plan), "env_file_shared,") {
 		t.Errorf("group of the .env file: %s\n%s", afterCodes(plan), plan.Commands[0][strings.LastIndex(plan.Commands[0], "kyuu "):])
 	}
@@ -197,6 +214,10 @@ func TestMoveToEnvFile(t *testing.T) {
 	plan = secretPlan(t, composeInGit(nil), shop(map[string]any{"compose_dir": "/srv"}))
 	if noteCodes(plan) != "other_env_file" || plan.Before[0].Args["file"] != "/srv/.env" || len(plan.Commands) > 0 {
 		t.Errorf("another directory: %+v", plan)
+	}
+	plan = secretPlan(t, composeInGit(map[string]any{"env_link_path": "/etc/shop/production"}), shop(nil))
+	if noteCodes(plan) != "other_env_file" || plan.Before[0].Args["file"] != "/etc/shop/production" || len(plan.Commands) > 0 {
+		t.Errorf("a link: %+v", plan)
 	}
 
 	for want, tc := range map[string]struct {
@@ -207,7 +228,7 @@ func TestMoveToEnvFile(t *testing.T) {
 		"other_env_file":   {composeInGit(nil), shop(map[string]any{"compose_env_files": []string{"/etc/shop/prod.env"}})},
 		"need_compose":     {composeInGit(nil), sshHost("ubuntu", "ufw", nil, hostFact("host.services", "web", map[string]any{"init": "systemd", "tools": []string{"sudo"}, "programs_read": true}))},
 		"readers_unknown":  {composeInGit(nil), sshHost("ubuntu", "ufw", nil)},
-		"no_common_group":  {composeInGit(map[string]any{"used_by": []string{"ops (docker compose)"}}), shop(nil)},
+		"no_common_group":  {composeInGit(map[string]any{"env_used_by": []string{"1500 (container web)", "ops (docker compose)"}}), shop(nil)},
 		"secret_in_code":   {composeInGit(map[string]any{"platform_path": "/data/coolify"}), shop(nil)},
 	} {
 		if plan := secretPlan(t, tc.finding, tc.facts); noteCodes(plan) != want || len(plan.Commands) > 0 {
@@ -222,7 +243,8 @@ func TestSecretsInARepository(t *testing.T) {
 	if plan.TemplateID != remediation.TemplateZT01EnvTokenRotate || noteCodes(plan) != "env_in_git,env_in_git_pull" || len(plan.Commands) > 0 {
 		t.Fatalf("plan %+v", plan)
 	}
-	inOrder(t, plan.Before[0].Text, []string{"git rm --cached 'api/.env' && echo '/api/.env' >> .gitignore && git add .gitignore && git commit -m 'Remove api/.env' && git push"})
+	inOrder(t, plan.Before[0].Text, []string{`git rm --cached 'api/.env' && printf '\n%s\n' '/api/.env' >> .gitignore && git add .gitignore && git commit -m 'Remove api/.env' && git push`})
+	inOrder(t, plan.Before[1].Text, []string{"cp -p 'api/.env' .git/kept && { git checkout 'api/.env' && git pull; mkdir -p 'api' && mv .git/kept 'api/.env'; }"})
 	if afterCodes(plan) != "git_history" {
 		t.Errorf("after the steps %s", afterCodes(plan))
 	}
@@ -240,16 +262,23 @@ func TestSecretsInARepository(t *testing.T) {
 			t.Errorf("%s: plan %+v", f.RuleID, plan)
 		}
 	}
-	onHost := secretFinding("secrets.hardcoded_repo_secret", map[string]any{"path": "/opt/app/config.php", "key_name": "DB_PASSWORD", "in_repository": false})
-	if plan := secretPlan(t, onHost, nil); noteCodes(plan) != "host_file" {
-		t.Errorf("a file of the host: %+v", plan)
+	for fixed, command := range map[bool]string{
+		true:  "sudo chgrp GROUP '/opt/app/config.php' &&\n  sudo chmod o=,g+r '/opt/app/config.php'",
+		false: "sudo sh -c 'it=/proc/self/fd/3;",
+	} {
+		onHost := secretFinding("secrets.hardcoded_repo_secret", map[string]any{
+			"path": "/opt/app/config.php", "key_name": "DB_PASSWORD", "in_repository": false, "owner_uid": 1000, "path_is_fixed": fixed,
+		})
+		if plan := secretPlan(t, onHost, nil); noteCodes(plan) != "host_file" || !strings.Contains(plan.Before[0].Text, command) {
+			t.Errorf("a file of the host: %+v", plan)
+		}
 	}
 }
 
 func site(more map[string]any) map[string]any {
 	s := map[string]any{
 		"url": "https://shop.example.com/.env", "server": "nginx", "exe": "/usr/sbin/nginx", "main_config_path": "/etc/nginx/nginx.conf",
-		"config_path": "/etc/nginx/sites-enabled/shop", "line": 1, "fits": true, "public": true,
+		"config_path": "/etc/nginx/sites-enabled/shop", "line": 1, "fits": true, "public": true, "trusted": true,
 	}
 	for k, v := range more {
 		s[k] = v
@@ -258,24 +287,25 @@ func site(more map[string]any) map[string]any {
 }
 
 func TestHideFromWebsite(t *testing.T) {
-	const rule = `'    location ~ /\.env { return 404; } # Added by KYUU'`
+	const rule = `'    location ~ /\.env { return 404; } # Added by KYUU, `
 	apache := map[string]any{"server": "apache", "exe": "/usr/sbin/apache2", "main_config_path": "/etc/apache2/apache2.conf", "config_path": "/etc/apache2/sites-enabled/shop.conf"}
-	caddy := map[string]any{"server": "caddy", "exe": "/usr/bin/caddy", "main_config_path": "/etc/caddy/Caddyfile", "config_path": "/etc/caddy/Caddyfile"}
+	caddy := map[string]any{"url": "https://shop.example.com/docker-compose.yml", "server": "caddy", "exe": "/usr/bin/caddy", "main_config_path": "/etc/caddy/Caddyfile", "config_path": "/etc/caddy/Caddyfile"}
 	panel := map[string]any{"container": "openresty", "engine": "docker", "main_config_path": "/usr/local/openresty/nginx/conf/nginx.conf", "config_path": "/opt/1panel/www/conf.d/shop.conf", "exe": "/usr/local/openresty/nginx/sbin/nginx"}
 	for name, tc := range map[string]struct {
 		file, variant, code string
 		sites               []map[string]any
 		want, undo          []string
+		waits               string // is not in the command
 	}{
 		"nginx": {
 			file: "/var/www/shop/.env", variant: "nginx",
 			// By file and line: the command counts the lines it adds.
 			sites: []map[string]any{site(map[string]any{"line": 12}), site(map[string]any{"line": 3}), site(map[string]any{"line": 3}), site(map[string]any{"config_path": "/etc/nginx/a.conf", "line": 7})},
-			want:  []string{" kyuu '' '' '/usr/sbin/nginx' '/etc/nginx/nginx.conf' " + rule + " '7:/etc/nginx/a.conf' '3:/etc/nginx/sites-enabled/shop' '12:/etc/nginx/sites-enabled/shop'"},
-			undo:  []string{" kyuu '' '' '/usr/sbin/nginx' '/etc/nginx/nginx.conf' " + rule + " '7:/etc/nginx/a.conf'"},
+			want:  []string{" kyuu '' '' '/usr/sbin/nginx' '/etc/nginx/nginx.conf' " + rule, "' '7:/etc/nginx/a.conf' '3:/etc/nginx/sites-enabled/shop' '12:/etc/nginx/sites-enabled/shop'"},
+			undo:  []string{" kyuu '' '' '/usr/sbin/nginx' '/etc/nginx/nginx.conf' " + rule, "' '7:/etc/nginx/a.conf'"},
 		},
 		"Compose file": {
-			file: "/var/www/shop/docker-compose.yml", variant: "nginx", sites: []map[string]any{site(nil)},
+			file: "/var/www/shop/docker-compose.yml", variant: "nginx", sites: []map[string]any{site(map[string]any{"url": "https://shop.example.com/docker-compose.yml"})},
 			want: []string{`location ~ /(\.env|docker-compose\.yml$) { return 404; }`},
 		},
 		"nginx in a container": {
@@ -298,7 +328,16 @@ func TestHideFromWebsite(t *testing.T) {
 			sites: []map[string]any{site(map[string]any{"server": "caddy", "exe": "/opt/web/caddy", "main_config_path": "/opt/web/Caddyfile", "config_path": "/opt/web/Caddyfile"})},
 		},
 		"another web server waits": {
-			file: "/var/www/shop/.env", variant: "nginx", sites: []map[string]any{site(nil), site(panel)}, want: []string{" '1:/etc/nginx/sites-enabled/shop'"},
+			file: "/var/www/shop/.env", variant: "nginx", sites: []map[string]any{site(nil), site(panel)}, want: []string{" '1:/etc/nginx/sites-enabled/shop'"}, waits: "/opt/1panel",
+		},
+		"one that the commands cannot change comes first": {
+			file: "/var/www/shop/.env", variant: "nginx", sites: []map[string]any{site(map[string]any{"main_config_path": "/home/eve/nginx.conf", "trusted": false}), site(nil)},
+			want: []string{" '/etc/nginx/nginx.conf' ", " '1:/etc/nginx/sites-enabled/shop'"}, waits: "/home/eve",
+		},
+		"a link with another name": {
+			file: "/etc/shop/settings", variant: "nginx",
+			sites: []map[string]any{site(map[string]any{"url": "https://shop.example.com/prod.env"}), site(map[string]any{"url": "https://shop.example.com/old.env", "line": 9})},
+			want:  []string{`location ~ /(\.env|prod\.env$) { return 404; }`, " '1:/etc/nginx/sites-enabled/shop'"}, waits: "'9:/etc/nginx",
 		},
 		"Apache": {
 			file: "/var/www/shop/.env", variant: "apache", sites: []map[string]any{site(apache)},
@@ -309,6 +348,9 @@ func TestHideFromWebsite(t *testing.T) {
 			file: "/www/wwwroot/shop/.env", code: "site_by_hand",
 			sites: []map[string]any{site(map[string]any{"server": "apache", "main_config_path": "/www/server/apache/conf/httpd.conf", "config_path": "/www/server/panel/vhost/apache/shop.conf"})},
 		},
+		"another account can change the program or its settings": {file: "/var/www/shop/.env", code: "site_by_hand", sites: []map[string]any{site(map[string]any{"trusted": false})}},
+		"a name that ends the rule": {file: `/var/www/shop/x) { return 404; } location ~ (b.env`, code: "site_odd_name",
+			sites: []map[string]any{site(map[string]any{"url": "https://shop.example.com/x%29%20%7B%20return%20404;%20%7D%20location%20~%20%28b.env", "fits": false})}},
 		"a rule there does not help": {file: "/var/www/shop/.env", code: "site_by_hand", sites: []map[string]any{site(map[string]any{"fits": false})}},
 		"settings in the image":      {file: "/srv/shop/.env", code: "site_in_image", sites: []map[string]any{site(map[string]any{"container": "shop-web-1", "config_path": ""})}},
 	} {
@@ -317,15 +359,43 @@ func TestHideFromWebsite(t *testing.T) {
 			if plan.Variant != tc.variant || noteCodes(plan) != tc.code || (len(plan.Commands) == 1) != (tc.variant != "") || (len(plan.Undo) == 1) != (tc.variant != "") {
 				t.Fatalf("plan %+v", plan)
 			}
+			if afterCodes(plan) != "was_public" {
+				t.Errorf("afterwards %q", afterCodes(plan))
+			}
 			if tc.variant == "" {
 				return
 			}
 			inOrder(t, plan.Commands[0], tc.want)
 			inOrder(t, plan.Undo[0], tc.undo)
-			if afterCodes(plan) != "was_public" {
-				t.Errorf("after the commands %q", afterCodes(plan))
+			if tc.waits != "" && strings.Contains(plan.Commands[0], tc.waits) {
+				t.Errorf("%s in\n%s", tc.waits, plan.Commands[0])
 			}
 		})
+	}
+}
+
+// Two websites have their settings in one file, or share those of Apache. The rule of each finding is its own, so that
+// the undo of one leaves the other.
+func TestRulesOfTwoWebsites(t *testing.T) {
+	mark := regexp.MustCompile(`kyuu-[0-9a-f]{8}|Added by KYUU, [a-z-]*[0-9a-f]{8}`)
+	for server, more := range map[string]map[string]any{
+		"nginx":  nil,
+		"caddy":  {"server": "caddy", "exe": "/usr/bin/caddy", "main_config_path": "/etc/caddy/Caddyfile", "config_path": "/etc/caddy/Caddyfile"},
+		"apache": {"server": "apache", "exe": "/usr/sbin/apache2", "main_config_path": "/etc/apache2/apache2.conf", "config_path": "/etc/apache2/sites-enabled/shop.conf"},
+	} {
+		marks := map[string]string{}
+		for _, file := range []string{"/srv/shop/.env", "/srv/blog/.env"} {
+			plan := secretPlan(t, secretFinding("secrets.on_website", map[string]any{"path": file, "keys": []string{"DB_PASSWORD"}, "websites": []map[string]any{site(more)}}), appServer())
+			for _, m := range append(mark.FindAllString(plan.Commands[0], -1), mark.FindAllString(plan.Undo[0], -1)...) {
+				if other, taken := marks[m]; taken && other != file {
+					t.Errorf("%s: %q stands for %s and %s", server, m, file, other)
+				}
+				marks[m] = file
+			}
+		}
+		if len(marks) < 2 {
+			t.Errorf("%s: marks %v", server, marks)
+		}
 	}
 }
 

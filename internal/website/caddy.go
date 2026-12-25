@@ -1,6 +1,7 @@
 package website
 
 import (
+	"maps"
 	"path"
 	"slices"
 	"strconv"
@@ -14,6 +15,7 @@ var caddyOrder = []string{"root", "redir", "rewrite", "uri", "try_files", "basic
 // caddySite is a website of Caddy, with what a request can be told apart by.
 type caddySite struct {
 	server   *Server
+	site     Site
 	block    []*directive
 	matchers map[string]*directive
 	// hosts are the names of the website. roots are the directories that it reads from, and prefixes what handle_path
@@ -21,8 +23,7 @@ type caddySite struct {
 	hosts, roots, prefixes []string
 }
 
-func (s *Server) caddySites(file string) []Site {
-	var out []Site
+func (s *Server) caddy() func(file string) []Site {
 	top := s.caddyFiles(s.Conf, 0)
 	snippets := map[string][]*directive{}
 	for _, d := range top {
@@ -30,32 +31,44 @@ func (s *Server) caddySites(file string) []Site {
 			snippets[d.arg(1)] = d.block
 		}
 	}
+	var sites []*caddySite
 	for _, d := range top {
 		if d.name() != "site" && d.name() != "bare" {
 			continue
 		}
 		c := &caddySite{server: s, block: s.caddyImports(d.block, snippets, 0), matchers: map[string]*directive{}, prefixes: []string{""}}
-		site := Site{Server: s, File: d.file, Line: d.line}
-		site.caddyAddress(c, d)
+		c.site = Site{Server: s, File: d.file, Line: d.line, Fits: d.name() == "site"}
+		c.site.caddyAddress(c, d)
 		c.collect(c.block)
-		if !c.find(&site, file) {
-			continue
-		}
-		c.matchers["hidden"] = &directive{words: append([]string{"matcher", "hidden", "path"}, HidePaths(path.Base(file))...)}
-		c.block = append([]*directive{{words: []string{"handle", "@hidden"}, block: []*directive{{words: []string{"respond", "*"}}}}}, c.block...)
-		site.Fits = d.name() == "site" && c.answer(c.block, caddyVisit{host: site.Name, path: site.Path}, file, false) != handedOut
-		out = append(out, site)
+		sites = append(sites, c)
 	}
-	return out
+	return func(file string) []Site {
+		var out []Site
+		for _, c := range sites {
+			site := c.site
+			if !c.find(&site, file) {
+				continue
+			}
+			hidden := *c
+			hidden.matchers = maps.Clone(c.matchers)
+			hidden.matchers["hidden"] = &directive{words: append([]string{"matcher", "hidden", "path"}, HidePaths(path.Base(file))...)}
+			hidden.block = append([]*directive{{words: []string{"handle", "@hidden"}, block: []*directive{{words: []string{"respond", "*"}}}}}, c.block...)
+			site.Fits = site.Fits && hidden.answer(hidden.block, caddyVisit{host: site.Name, path: site.Path}, file, false) != handedOut
+			if out = append(out, site); len(out) == maxSites {
+				break
+			}
+		}
+		return out
+	}
 }
 
 // caddyFiles returns the websites and snippets of a file and of those that it imports.
 func (s *Server) caddyFiles(file string, depth int) []*directive {
 	var out []*directive
-	for _, d := range s.tree(file, 0) {
+	for _, d := range s.tree(file, depth) {
 		if d.name() != "import" {
 			out = append(out, d)
-		} else if depth < 8 {
+		} else {
 			for _, f := range s.included(d.arg(1), path.Dir(d.file)) {
 				out = append(out, s.caddyFiles(f, depth+1)...)
 			}
@@ -67,16 +80,15 @@ func (s *Server) caddyFiles(file string, depth int) []*directive {
 // caddyImports puts snippets and files where a block imports them.
 func (s *Server) caddyImports(block []*directive, snippets map[string][]*directive, depth int) []*directive {
 	var out []*directive
-	if depth > 20 {
-		return nil
-	}
 	for _, d := range block {
+		s.spend(1)
 		if d.name() != "import" {
 			c := *d
-			c.block = s.caddyImports(d.block, snippets, depth+1)
+			c.block = s.caddyImports(d.block, snippets, depth)
 			out = append(out, &c)
 			continue
 		}
+		s.deeper(depth)
 		if snippet, ok := snippets[d.arg(1)]; ok {
 			out = append(out, s.caddyImports(snippet, snippets, depth+1)...)
 			continue
@@ -149,14 +161,19 @@ func (c *caddySite) collect(block []*directive) {
 func (c *caddySite) find(site *Site, file string) bool {
 	for _, host := range c.hosts {
 		for _, root := range c.roots {
-			rest, ok := below(file, c.server.real(root))
-			if !ok {
+			c.server.spend(0)
+			dir, fits := c.server.fit(c.server.real(root), file)
+			rest, ok := below(file, dir)
+			if !fits || !ok {
 				continue
 			}
 			for _, prefix := range c.prefixes {
-				if c.answer(c.block, caddyVisit{host: host, path: prefix + rest}, file, false) == handedOut {
+				switch c.answer(c.block, caddyVisit{host: host, path: prefix + rest}, file, false) {
+				case handedOut:
 					site.Name, site.Path = host, prefix+rest
 					return true
+				case leftOpen:
+					c.server.unsure = openDirectory
 				}
 			}
 		}
@@ -173,6 +190,7 @@ const (
 	passedOn  caddyAnswer = iota // no directive has answered yet
 	refused                      // the answer is not the file
 	handedOut                    // the answer is the file
+	leftOpen                     // the answer is the file, if a variable has the right value
 )
 
 // answer follows a request through the directives of a block. Those of a route keep the order that they are in.
@@ -183,6 +201,7 @@ func (c *caddySite) answer(block []*directive, v caddyVisit, file string, route 
 	}
 	taken := map[string]bool{}
 	for _, d := range block {
+		c.server.spend(0)
 		// Of these, the first one that fits a request is the only one.
 		group := strings.TrimSuffix(d.name(), "_path")
 		if place(d) < 0 || taken[group] || !c.fits(d.arg(1), v) {
@@ -195,7 +214,7 @@ func (c *caddySite) answer(block []*directive, v caddyVisit, file string, route 
 		case "try_files":
 			// The path stays when it is the first one of those that exist.
 			i := slices.Index(d.words, "{path}")
-			if i < 0 || slices.ContainsFunc(d.words[2:i], func(w string) bool { return !strings.Contains(w, "{path}") }) {
+			if i < 2 || slices.ContainsFunc(d.words[2:i], func(w string) bool { return !strings.Contains(w, "{path}") }) {
 				return refused
 			}
 		case "handle", "handle_path", "route":
@@ -216,8 +235,13 @@ func (c *caddySite) answer(block []*directive, v caddyVisit, file string, route 
 					hide = append(hide, o.words[1:]...)
 				}
 			}
-			if v.root == "" || path.Join(c.server.real(v.root), v.path) != file || caddyHides(hide, file) {
+			root := c.server.real(v.root)
+			dir, fits := c.server.fit(root, file)
+			switch {
+			case v.root == "" || !fits || path.Join(dir, "/", v.path) != file || caddyHides(hide, file):
 				return refused
+			case dir != root:
+				return leftOpen
 			}
 			return handedOut
 		default:
@@ -247,6 +271,7 @@ func (c *caddySite) order(a, b *directive) int {
 }
 
 func (c *caddySite) pathLength(d *directive) int {
+	c.server.spend(0)
 	token := d.arg(1)
 	if strings.HasPrefix(token, "/") {
 		return len(token)
@@ -266,35 +291,38 @@ func conditions(d *directive, from int) []*directive {
 	if d.opens {
 		return d.block
 	}
+	if len(d.words) <= from {
+		return nil
+	}
 	return []*directive{{words: d.words[from:]}}
 }
 
 func (c *caddySite) fits(token string, v caddyVisit) bool {
 	if name, ok := strings.CutPrefix(token, "@"); ok {
 		m := c.matchers[name]
-		return m != nil && allHold(conditions(m, 2), v)
+		return m != nil && c.allHold(conditions(m, 2), v)
 	}
 	return token == "*" || caddyPath(token, v.path)
 }
 
-func allHold(conditions []*directive, v caddyVisit) bool {
-	return !slices.ContainsFunc(conditions, func(d *directive) bool { return !holds(d, v) })
+func (c *caddySite) allHold(conditions []*directive, v caddyVisit) bool {
+	return !slices.ContainsFunc(conditions, func(d *directive) bool { return !c.holds(d, v) })
 }
 
 // holds reports whether a request meets a condition. What depends on the visitor is not met by a stranger.
-func holds(d *directive, v caddyVisit) bool {
+func (c *caddySite) holds(d *directive, v caddyVisit) bool {
 	switch d.name() {
 	case "path":
 		return slices.ContainsFunc(d.words[1:], func(p string) bool { return caddyPath(p, v.path) })
 	case "path_regexp":
-		m, _ := matches(d.arg(1), v.path, false)
+		m, _ := c.server.matches(d.arg(1), v.path, false)
 		return m
 	case "host":
 		return slices.Contains(d.words[1:], v.host)
 	case "file":
 		return len(d.words) == 1 || slices.Contains(d.words, "{path}")
 	case "not":
-		return !allHold(conditions(d, 1), v)
+		return !c.allHold(conditions(d, 1), v)
 	}
 	return false
 }

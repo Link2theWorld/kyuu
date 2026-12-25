@@ -1,10 +1,13 @@
 package website
 
 import (
+	"cmp"
 	"fmt"
+	"math/rand"
 	"os"
 	"os/exec"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -12,15 +15,19 @@ import (
 )
 
 // front is a web server as the audit reads it. more are lines of the "web_servers" section besides the settings.
-func front(t *testing.T, kind, more string, files ...string) *Front {
+func front(t *testing.T, kind, more string, files ...string) WebServer {
 	t.Helper()
 	section := reduced(t, kind, files...)
 	head, _, _ := strings.Cut(section, "\n")
-	fronts := Fronts(Parse(section), head+"\n"+more+settings(t, kind, files...))
+	fronts := Fronts(Parse(section), head+"|root\n"+more+settings(t, kind, files...))
 	if len(fronts) != 1 {
 		t.Fatalf("%d web servers", len(fronts))
 	}
-	return fronts[0]
+	w, unread := fronts[0].WebServer()
+	if unread != "" {
+		t.Fatal(unread)
+	}
+	return w
 }
 
 // settings are configuration files as the collector prints them in the "web_servers" section.
@@ -80,15 +87,12 @@ func TestTLSOfNginx(t *testing.T) {
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := front(t, "nginx", "version|nginx/1.18.0\n"+certs, "/etc/nginx/nginx.conf", main, "/etc/nginx/conf.d/a.conf", c.conf)
-			if got := f.TLS(); !reflect.DeepEqual(got, c.want) {
-				t.Errorf("got  %+v\nwant %+v", got, c.want)
+			w := front(t, "nginx", "version|nginx/1.18.0\n"+certs, "/etc/nginx/nginx.conf", main, "/etc/nginx/conf.d/a.conf", c.conf)
+			if !reflect.DeepEqual(w.TLS, c.want) {
+				t.Errorf("got  %+v\nwant %+v", w.TLS, c.want)
 			}
-			if f.Rejects || f.Version != "nginx/1.18.0" {
-				t.Errorf("version %q, rejects %v", f.Version, f.Rejects)
-			}
-			if dir := f.Include("kyuu.conf"); dir != "/etc/nginx/conf.d" {
-				t.Errorf("reads files of %q", dir)
+			if w.Rejects || w.Version != "nginx/1.18.0" || w.Include != "/etc/nginx/conf.d" {
+				t.Errorf("%+v", w)
 			}
 		})
 	}
@@ -132,9 +136,9 @@ func TestVersionShown(t *testing.T) {
 		"Caddy":                {"caddy", ":80 {\n  respond hi\n}\n", false, nil},
 	} {
 		main := map[string]string{"nginx": "/etc/nginx/nginx.conf", "apache": "/etc/apache2/apache2.conf", "caddy": "/etc/caddy/Caddyfile"}[c.kind]
-		shown, lines := front(t, c.kind, "", main, c.conf).VersionShown()
-		if shown != c.shown || !reflect.DeepEqual(lines, c.lines) {
-			t.Errorf("%s: %v %+v, want %v %+v", name, shown, lines, c.shown, c.lines)
+		w := front(t, c.kind, "", main, c.conf)
+		if w.VersionShown != c.shown || !reflect.DeepEqual(w.VersionLines, c.lines) {
+			t.Errorf("%s: %v %+v, want %v %+v", name, w.VersionShown, w.VersionLines, c.shown, c.lines)
 		}
 	}
 }
@@ -155,7 +159,7 @@ func TestFilesThatOthersCanChange(t *testing.T) {
 	if got := changeable("/bin/sh"); got != "" {
 		t.Errorf("/bin/sh: %s", got)
 	}
-	if err := os.WriteFile(dir+"/nginx", nil, 0o755); err != nil {
+	if err := cmp.Or(os.WriteFile(dir+"/nginx", nil, 0o600), os.Chmod(dir+"/nginx", 0o775), os.Chmod(dir, 0o757)); err != nil {
 		t.Fatal(err)
 	}
 	if got := changeable(dir + "/nginx"); !strings.Contains(got, dir+"/nginx\n"+dir+"\n") {
@@ -171,8 +175,53 @@ func TestDirectoryOfOwnSettings(t *testing.T) {
 		"http {\n  include /etc/nginx/sites/*/site.conf;\n  include /srv/*/conf/*.conf;\n}\n":    "",
 		"stream {\n  include /etc/nginx/stream.d/*.conf;\n}\nhttp {\n}\n":                        "",
 	} {
-		if got := front(t, "nginx", "", "/etc/nginx/nginx.conf", conf).Include("kyuu.conf"); got != want {
+		if got := front(t, "nginx", "", "/etc/nginx/nginx.conf", conf).Include; got != want {
 			t.Errorf("%q: %q, want %q", conf, got, want)
 		}
+	}
+}
+
+// The settings of a web server can be written by anybody with an account.
+func TestWebServerWithoutSense(t *testing.T) {
+	words := strings.Fields(`http server { } location upstream geo if return set include listen server_name server_tokens allow deny internal auth_basic proxy_pass
+		set_real_ip_from ssl_certificate ssl_protocols ssl_reject_handshake ssl_verify_client servertokens <ifmodule </ifmodule>
+		site snippet matcher import handle handle_path route respond reverse_proxy passes basic_auth path host not remote_ip
+		/ /x/ @a * a.example.com *.example.com .example.com ~^(?<a>.*)$ ~* ~ = ^~ ( [ $a $remote_addr $a:$b http://$a http://a:1 https://[::1]:9 :9 unix:/x
+		443 [::]:443 ssl http2 default_server on off 10.0.0.0/8 ! /c.pem /etc/x.conf`)
+	random := rand.New(rand.NewSource(1))
+	const server = "server|%s|/x|/etc/x.conf|-|root\nconf|/etc/x.conf\n"
+	for _, kind := range []string{"nginx", "apache", "caddy"} {
+		begin := map[string]string{"nginx": "1\thttp\t{\n1\tserver\t{\n1\tlisten\t443\tssl\n", "caddy": "1\tsite\ta.example.com\t{\n1\treverse_proxy\t*\n"}[kind]
+		for range 30000 {
+			lines := begin
+			for n := range random.Intn(9) {
+				line := []string{strconv.Itoa(n + 1)}
+				for range random.Intn(5) {
+					line = append(line, words[random.Intn(len(words))])
+				}
+				lines += strings.Join(line, "\t") + "\n"
+			}
+			head := fmt.Sprintf(server, kind)
+			w, unread := Fronts(Parse(head+lines), head+"1\tpasses\thttp://a:1\ncert|/c.pem|a.example.com,*.example.com\n")[0].WebServer()
+			for _, a := range w.TLS {
+				a.Lone()
+			}
+			if unread == "they are not what KYUU expects" {
+				t.Fatalf("%s:\n%s", kind, lines)
+			}
+		}
+	}
+
+	// One that takes too much does not keep the others from an answer.
+	head := fmt.Sprintf(server, "nginx")
+	loop := "1\thttp\t{\n" + strings.Repeat("2\tinclude\t/etc/x.conf\n", 8) + "3\t}\n"
+	const site = "1\thttp\t{\n2\tserver\t{\n3\tlisten\t443\tssl\n4\t}\n5\t}\n"
+	other := strings.ReplaceAll(head, "/x|", "/y|")
+	fronts := Fronts(Parse(head+loop+other+site), head+other)
+	if _, unread := fronts[0].WebServer(); unread != "they include themselves" {
+		t.Errorf("settings that include themselves: %q", unread)
+	}
+	if w, unread := fronts[1].WebServer(); unread != "" || len(w.TLS) != 1 {
+		t.Errorf("the other web server: %q %+v", unread, w)
 	}
 }

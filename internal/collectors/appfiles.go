@@ -1,6 +1,7 @@
 package collectors
 
 import (
+	"cmp"
 	"fmt"
 	"path"
 	"slices"
@@ -24,6 +25,41 @@ type Program struct {
 // platformDirs are the directories where platforms keep the applications they deploy. They write the .env and Compose
 // files there again and again.
 var platformDirs = []string{"/data/coolify", "/etc/dokploy", "/opt/1panel"}
+
+// Link is another name of a file or directory.
+type Link struct{ Name, Real string }
+
+func parseLinks(section string) []Link {
+	var out []Link
+	for _, line := range strings.Split(section, "\n") {
+		if f := strings.Split(line, "|"); len(f) == 3 && f[0] == "link" && strings.HasPrefix(f[1], "/") && strings.HasPrefix(f[2], "/") {
+			out = append(out, Link{f[1], f[2]})
+		}
+	}
+	return out
+}
+
+// followMounts finds the directories of containers that were named by a link.
+func (l *liveSections) followMounts() {
+	for _, c := range l.Containers {
+		for i, m := range c.Mounts {
+			if at := slices.IndexFunc(l.Links, func(k Link) bool { return k.Name == m.Source }); at >= 0 {
+				c.Mounts[i].Real = l.Links[at].Real
+			}
+		}
+	}
+}
+
+// namesOf returns the paths that open a file: its own, and those of the links to it.
+func (l *liveSections) namesOf(file string) []string {
+	out := []string{file}
+	for _, k := range l.Links {
+		if k.Real == file {
+			out = append(out, k.Name)
+		}
+	}
+	return out
+}
 
 func parsePrograms(section string) []Program {
 	var out []Program
@@ -60,6 +96,18 @@ func (l *liveSections) unreadAppFiles(sections map[string]string) []UnreadItem {
 	for _, name := range []string{credfile.AppSectionName, "websites", "programs"} {
 		out = append(out, parseUnread(core.AppFilesPart, sections[name])...)
 	}
+	if strings.Count("\n"+sections[credfile.AppSectionName], "\nfile|") > len(l.AppFiles) {
+		out = append(out, UnreadItem{Section: core.AppFilesPart, What: "a .env or Compose file", Reason: "a path with unusual characters"})
+	}
+	for _, s := range l.WebServers {
+		why := s.Unread()
+		if s.Container != "" && l.container(s.Container) == nil && len(l.AppFiles) > 0 {
+			why = "KYUU does not know its container"
+		}
+		if why != "" {
+			out = append(out, UnreadItem{Section: core.AppFilesPart, What: "the settings of " + s.Kind + " in " + s.Conf, Reason: why})
+		}
+	}
 	closed := 0
 	for _, f := range l.AppFiles {
 		if !f.Closed {
@@ -89,10 +137,11 @@ type user struct {
 	gids []int
 }
 
-// usersOf returns the accounts other than root and the owner that need a file.
-func (l *liveSections) usersOf(f credfile.FileRecord, accounts []PasswdEntry, groups GroupInfo) []user {
-	var out []user
+// usersOf returns the accounts other than root and the owner that need a file. known is false when nothing was found that
+// uses it, whatever its account.
+func (l *liveSections) usersOf(f credfile.FileRecord, accounts []PasswdEntry, groups GroupInfo) (out []user, known bool) {
 	add := func(program string, uid int, gids []int) {
+		known = true
 		if uid == 0 || uid == f.UID || slices.ContainsFunc(out, func(u user) bool { return u.uid == uid }) {
 			return
 		}
@@ -104,14 +153,18 @@ func (l *liveSections) usersOf(f credfile.FileRecord, accounts []PasswdEntry, gr
 		}
 		out = append(out, user{name + " (" + program + ")", uid, gids})
 	}
+	names := l.namesOf(f.Path)
+	nearby := func(p string) bool {
+		return slices.ContainsFunc(names, func(name string) bool { return near(p, name) })
+	}
 	inSite := false
 	for _, s := range l.WebServers {
-		inSite = inSite || s.Container == "" && slices.ContainsFunc(s.Roots(), func(root string) bool { return near(root, f.Path) })
+		inSite = inSite || s.Container == "" && slices.ContainsFunc(s.Roots(), nearby)
 	}
 	for _, p := range l.Programs {
 		// PHP works in the root directory and reads the files of the sites it serves.
 		php := strings.HasPrefix(p.Name, "php") || strings.HasPrefix(p.Name, "lsphp") || p.Name == "apache2" || p.Name == "httpd"
-		if near(p.Path, f.Path) || php && inSite {
+		if nearby(p.Path) || php && inSite {
 			add(p.Name, p.UID, p.GIDs)
 		}
 	}
@@ -119,22 +172,24 @@ func (l *liveSections) usersOf(f credfile.FileRecord, accounts []PasswdEntry, gr
 		if c.inside(f.Path) == "" {
 			continue
 		}
+		known = true
 		for _, p := range c.Programs {
 			add("container "+c.Name, p.UID, p.GIDs)
 		}
 	}
 	// "docker compose" reads both files as the account that types it.
 	compose := func(other credfile.FileRecord) bool {
-		return other.Class == credfile.ClassComposeFile && path.Dir(other.Path) == path.Dir(f.Path)
+		return other.Class == credfile.ClassComposeFile && slices.ContainsFunc(names, func(name string) bool { return path.Dir(name) == path.Dir(other.Path) })
 	}
 	if slices.ContainsFunc(l.AppFiles, compose) {
+		known = true
 		for _, a := range accounts {
 			if gid := groupID(groups, "docker"); gid >= 0 && IsInteractiveShell(a.Shell) && slices.Contains(groups.UserToGroup[a.Username], "docker") {
 				add("docker compose", a.UID, append([]int{gid, a.GID}, groupIDs(groups, a.Username)...))
 			}
 		}
 	}
-	return out
+	return out, known
 }
 
 func groupID(groups GroupInfo, name string) int {
@@ -182,7 +237,8 @@ func (l *liveSections) addReaders(files []credfile.FileRecord, accounts []Passwd
 	for i := range files {
 		f := &files[i]
 		f.Group = name(f.GID)
-		users := l.usersOf(*f, accounts, groups)
+		users, known := l.usersOf(*f, accounts, groups)
+		f.NoUserFound = !known
 		if len(users) == 0 {
 			continue
 		}
@@ -238,8 +294,15 @@ func (l *liveSections) appFileFacts(collectorID, targetID string, accounts []Pas
 				data["platform_used_by"] = inside
 			}
 		}
-		if sites := l.sitesOf(f); len(sites) > 0 {
+		if sites := l.Sites[f.Path]; len(sites) > 0 {
 			data["websites"] = sites
+		}
+		if f.Class == credfile.ClassComposeFile {
+			env := l.envBeside(f, accounts, groups)
+			data["env_used_by"], data["env_shared_group_name"] = env.UsedBy, env.SharedGroup
+			if at := slices.IndexFunc(l.Links, func(k Link) bool { return k.Name == env.Path }); at >= 0 {
+				data["env_link_path"] = l.Links[at].Real
+			}
 		}
 		fact := core.NewFact(collectorID, targetID, credfile.FactKindAppFile, f.Path, data)
 		fact.CollectedAt = at.UTC()
@@ -248,36 +311,54 @@ func (l *liveSections) appFileFacts(collectorID, targetID string, accounts []Pas
 	return out
 }
 
+// envBeside returns the .env file beside a Compose file, which gets the passwords of that one, with its readers. There
+// may be none yet.
+func (l *liveSections) envBeside(compose credfile.FileRecord, accounts []PasswdEntry, groups GroupInfo) credfile.FileRecord {
+	file := path.Join(path.Dir(compose.Path), ".env")
+	if at := slices.IndexFunc(l.AppFiles, func(f credfile.FileRecord) bool { return f.Path == file }); at >= 0 {
+		return l.AppFiles[at]
+	}
+	env := []credfile.FileRecord{{Path: file, Class: credfile.ClassDotenv, Mode: "0600", UID: compose.UID, GID: compose.GID}}
+	l.addReaders(env, accounts, groups)
+	return env[0]
+}
+
 // sitesOf returns the websites of the host that hand out a file.
 func (l *liveSections) sitesOf(f credfile.FileRecord) []map[string]any {
 	var out []map[string]any
 	for _, s := range l.WebServers {
-		var box *ContainerRuntimeEntry
-		for i := range l.Containers {
-			if l.Containers[i].ID == s.Container {
-				box = &l.Containers[i]
-			}
-		}
+		box := l.container(s.Container)
 		if s.Container != "" && box == nil {
 			continue
 		}
-		file := f.Path
-		if box != nil {
-			if file = box.inside(f.Path); file == "" {
-				continue
-			}
-		}
-		if f.Closed && !l.serverReads(s, box, f) {
+		if box != nil && box.inside(f.Path) == "" || f.Closed && !l.serverReads(s, box, f) {
 			continue
 		}
-		for _, site := range s.Sites(file) {
+		var sites []website.Site
+		for _, name := range l.namesOf(f.Path) {
 			if box != nil {
-				box.publish(&site)
+				if name = box.inside(name); name == "" {
+					continue
+				}
+			}
+			for _, site := range s.Sites(name) {
+				// One rule in the settings refuses all files that are called the same.
+				same := func(o website.Site) bool {
+					return o.File == site.File && o.Line == site.Line && path.Base(o.Path) == path.Base(site.Path)
+				}
+				if !slices.ContainsFunc(sites, same) {
+					sites = append(sites, site)
+				}
+			}
+		}
+		for _, site := range sites {
+			if box != nil {
+				l.publish(box, &site)
 			}
 			facts := siteFacts(site, l.Network.Address)
 			if box != nil {
 				facts["container"], facts["engine"] = box.Name, box.Engine
-				facts["config_path"] = box.outside(site.File)
+				facts["config_path"] = box.outside(site.Real)
 			}
 			out = append(out, facts)
 		}
@@ -285,13 +366,37 @@ func (l *liveSections) sitesOf(f credfile.FileRecord) []map[string]any {
 	return out
 }
 
-// publish gives a website the port at which the host publishes that of the container.
-func (c *ContainerRuntimeEntry) publish(site *website.Site) {
-	inside, public := site.Port, false
-	for _, p := range c.publishedPorts() {
+// container returns a running container, or nil.
+func (l *liveSections) container(id string) *ContainerRuntimeEntry {
+	if i := slices.IndexFunc(l.Containers, func(c ContainerRuntimeEntry) bool { return c.ID == id }); i >= 0 && id != "" {
+		return &l.Containers[i]
+	}
+	return nil
+}
+
+// publish gives a website in a container the port at which the host publishes that of the container. Without one, only
+// the host, other containers and the visitors that Traefik sends there reach it.
+func (l *liveSections) publish(box *ContainerRuntimeEntry, site *website.Site) {
+	if box.NetworkMode == "host" {
+		return
+	}
+	ports := box.publishedPorts()
+	if id, shared := strings.CutPrefix(box.NetworkMode, "container:"); shared {
+		if other := l.container(id); other != nil {
+			ports = other.publishedPorts()
+		}
+	}
+	for _, svc := range l.Swarm {
+		if strings.HasPrefix(box.Name, svc.Name+".") {
+			ports = append(ports, svc.Ports...)
+		}
+	}
+	inside := site.Port
+	site.Public = box.Routed
+	for _, p := range ports {
 		if p.ContainerPort == inside && p.Proto == "tcp" {
-			public = public || !strings.HasPrefix(p.HostIP, "127.") && p.HostIP != "::1"
-			site.Port, site.Public = p.HostPort, public
+			site.Port = p.HostPort
+			site.Public = site.Public || !strings.HasPrefix(p.HostIP, "127.") && p.HostIP != "::1"
 		}
 	}
 }
@@ -299,7 +404,7 @@ func (c *ContainerRuntimeEntry) publish(site *website.Site) {
 func siteFacts(site website.Site, host string) map[string]any {
 	return map[string]any{
 		"url": site.URL(host), "server": site.Server.Kind, "exe": site.Server.Exe, "main_config_path": site.Server.Conf,
-		"config_path": site.File, "line": site.Line, "fits": site.Fits, "public": site.Public,
+		"config_path": site.Real, "line": site.Line, "fits": site.Fits, "public": site.Public, "trusted": site.Server.Trusted(),
 	}
 }
 
@@ -333,12 +438,12 @@ func (l *liveSections) serverReads(s *website.Server, box *ContainerRuntimeEntry
 
 // inside returns the path that a file of the host has in the container, or "".
 func (c *ContainerRuntimeEntry) inside(file string) string {
-	return translate(file, c.Mounts, func(m ContainerMount) (string, string) { return m.Source, m.Destination })
+	return translate(file, c.Mounts, func(m ContainerMount) (string, string) { return cmp.Or(m.Real, m.Source), m.Destination })
 }
 
 // outside returns the path that a file of the container has on the host, or "" for one that is part of the image.
 func (c *ContainerRuntimeEntry) outside(file string) string {
-	return translate(file, c.Mounts, func(m ContainerMount) (string, string) { return m.Destination, m.Source })
+	return translate(file, c.Mounts, func(m ContainerMount) (string, string) { return m.Destination, cmp.Or(m.Real, m.Source) })
 }
 
 func translate(file string, mounts []ContainerMount, ends func(ContainerMount) (from, to string)) string {

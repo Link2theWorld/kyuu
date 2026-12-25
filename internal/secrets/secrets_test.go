@@ -269,6 +269,11 @@ func TestTextAboutPasswords(t *testing.T) {
 		"password with spaces":       {"src/mail.yml", `mail_password: "abcd efgh ijkl mnop"`, true},
 		"password in another place":  {"messages/config.json", `"password": "Rk7vQp2mZx",`, true},
 		"password in capital places": {"config/db.json", `"DB_PASSWORD_PROD": "Rk7vQp2mZx",`, true},
+		"password and a comment":     {"src/config.js", `password: "Rk7vQp2mZx", // 数据库密码`, true},
+		"comment about the password": {"src/config.js", `password: 'Rk7vQp2mZx' /* the password of the database */`, true},
+		"comment behind a word":      {"src/app.properties", `password = Rk7vQp2mZx // 数据库密码`, true},
+		"label and a comment":        {"src/app.js", `password: "请输入密码", // label`, false},
+		"variable and a comment":     {"src/app.js", `password: "${DB_PASSWORD}", // 数据库密码`, false},
 	} {
 		if hits := secrets.ScanContent(c.location, core.AssetScopeRepo, []byte(c.line+"\n"), 0); (len(hits) > 0) != c.reported {
 			t.Errorf("%s: %d hits, reported should be %v", name, len(hits), c.reported)
@@ -302,6 +307,9 @@ func TestCommentOnlyValues(t *testing.T) {
 		`password: Rk7v#Qp2mZx`:                  "Rk7v#Qp2mZx",
 		`password = Rk7vQp2mZx,`:                 "Rk7vQp2mZx,",
 		`password = Rk7vQp2mZx ,`:                "Rk7vQp2mZx",
+		`password: "Rk7vQp2mZx", // 数据库密码`:       "Rk7vQp2mZx",
+		`password: 'Rk7vQp2mZx' # the "old" one`: "Rk7vQp2mZx",
+		`password = "Rk7v\"Qp2mZx"; /* old */`:   `Rk7v\"Qp2mZx`,
 		"AWS_ACCESS_KEY_ID= # old key " + awsKey: awsKey,
 	} {
 		hits := secrets.ScanContent("/etc/app.ini", core.AssetScopeHost, []byte(line), 0)

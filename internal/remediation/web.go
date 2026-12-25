@@ -48,8 +48,8 @@ func nameOf(w *website.WebServer) string {
 	return w.Kind
 }
 
-// othersChange returns the note for a web server that is not only in the hands of root. A command that runs it as root
-// would run what somebody else put there.
+// othersChange returns the note for a web server of the host that is not only in the hands of root. A command that runs it
+// as root would run what somebody else put there.
 func othersChange(w *website.WebServer) core.PlanNote {
 	return note("web_others", "name", nameOf(w), "paths", strings.Join(w.Others, ", "))
 }
@@ -76,7 +76,7 @@ func renderRejectBareIPTLS(h *Host, f core.Finding, _ map[string]string) core.Re
 	}
 	listen := sliceFromEvidence(f.Evidence, "listen")
 	at := slices.DeleteFunc(slices.Clone(w.TLS), func(a website.TLSAddress) bool { return !slices.Contains(listen, a.Listen) })
-	if len(at) == 0 || !plainPath(w.Include) || !plainPath(w.Exe) || !plainPath(w.Conf) {
+	if len(at) == 0 || !plainPath(w.Include) || !plainPath(w.Exe) || !plainPath(w.Conf) || w.Container != "" && len(w.Others) > 0 {
 		return withheld(note("default_by_hand", "port", port))
 	}
 	if len(w.Others) > 0 {
@@ -157,7 +157,7 @@ func renderHideVersion(h *Host, f core.Finding, _ map[string]string) core.Remedi
 	if w == nil {
 		return withheld(note("services_unread"))
 	}
-	if len(w.Others) > 0 {
+	if w.Container == "" && len(w.Others) > 0 {
 		return withheld(othersChange(w))
 	}
 	if w.Kind == "apache" {
@@ -165,7 +165,7 @@ func renderHideVersion(h *Host, f core.Finding, _ map[string]string) core.Remedi
 	}
 	byHand := withheld(note("version_by_hand", "name", nameOf(w), "rule", "server_tokens off;"))
 	plan := core.RemediationPlan{Variant: variantOf(w, "nginx")}
-	if !plainPath(w.Exe) || !plainPath(w.Conf) {
+	if !plainPath(w.Exe) || !plainPath(w.Conf) || len(w.Others) > 0 {
 		return byHand
 	}
 	if len(w.VersionLines) > 0 {

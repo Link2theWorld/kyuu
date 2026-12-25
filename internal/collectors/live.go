@@ -39,10 +39,13 @@ type liveSections struct {
 	SudoersDir   bool
 	Tunnels      []TunnelEntry
 	AppFiles     []credfile.FileRecord
+	Links        []Link
 	Programs     []Program
 	ProgramsRead bool
 	WebServers   []*website.Server
-	Fronts       []*website.Front // of the WebServers
+	Fronts       []website.WebServer // what visitors of the WebServers meet
+	// Sites describes the websites that hand out a file, by the path of the file.
+	Sites map[string][]map[string]any
 	// Loaded maps a package to the systemd services that run its code. It is nil when nobody could tell.
 	Loaded  map[string][]string
 	Updates PackageUpdates
@@ -93,7 +96,7 @@ func noteOldCollector(facts []core.Fact, raw string) {
 	if strings.Contains(raw, "===KYUU_SECTION:app_files===") || isWindowsCollectorOutput(raw) {
 		return
 	}
-	missing := []string{core.AppFilesPart + oldCollector}
+	missing := []string{core.AppFilesPart + oldCollector, core.WebServersPart + oldCollector}
 	if !strings.Contains(raw, "\ncollector=") && !strings.Contains(raw, "===KYUU_SECTION:services===") {
 		missing = append(missing, "services, containers and sshd settings"+oldCollector)
 	}
@@ -556,6 +559,7 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 		}
 		c := convertDockerDocToRuntime(rec.doc)
 		c.ID, c.Engine = id, rec.engine
+		c.Routed = slices.ContainsFunc(extractTraefikRoutesFromLabels(labels[id], c.Name), func(r ProxyRouteEntry) bool { return r.Public })
 		c.ComposeService = labels[id]["com.docker.compose.service"]
 		c.ComposeProject = labels[id]["com.docker.compose.project"]
 		c.ComposeDir = labels[id]["com.docker.compose.project.working_dir"]
@@ -581,7 +585,7 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 		c.Programs, c.KnownValues = rec.programs, rec.known
 		for _, m := range rec.doc.Mounts {
 			if m.Type == "bind" {
-				c.Mounts = append(c.Mounts, ContainerMount{m.Source, m.Destination})
+				c.Mounts = append(c.Mounts, ContainerMount{Source: m.Source, Destination: m.Destination})
 			}
 		}
 		for _, e := range rec.env {
@@ -839,14 +843,24 @@ func parseLiveSections(sections map[string]string, today int) liveSections {
 	live.Sockets, live.SocketsRead = parseListeningSockets(sections["listening_sockets"])
 	live.Firewall.SetInterfaces(live.Network.Interfaces, live.Network.Uplinks)
 	live.AppFiles, _ = credfile.ParseRecords(sections[credfile.AppSectionName])
+	live.Links = parseLinks(sections[credfile.AppSectionName])
+	live.followMounts()
 	programs, seen := sections["programs"]
 	live.Programs, live.ProgramsRead = parsePrograms(programs), seen && len(parseUnread("programs", programs)) == 0
-	live.WebServers = website.Parse(sections["websites"])
-	live.Fronts = website.Fronts(live.WebServers, sections["web_servers"])
+	live.WebServers, live.Sites = website.Parse(sections["websites"]), map[string][]map[string]any{}
+	for _, s := range live.WebServers {
+		if box := live.container(s.Container); box != nil {
+			s.Outside = box.outside
+		}
+	}
+	for _, f := range live.AppFiles {
+		live.Sites[f.Path] = live.sitesOf(f)
+	}
 	for _, name := range []string{"sudoers", "firewall", "sshd", "containers", "accounts", "loaded"} {
 		live.Unread = append(live.Unread, parseUnread(name, sections[name])...)
 	}
 	live.Unread = append(live.Unread, live.unreadAppFiles(sections)...)
+	live.readWebServers(sections)
 	return live
 }
 

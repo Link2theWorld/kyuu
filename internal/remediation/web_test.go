@@ -73,6 +73,9 @@ func TestWebsiteForVisitorsWhoNameNone(t *testing.T) {
 		"settings in the image":         {func(w *website.WebServer) { w.Container, w.Engine, w.Include = "web", "docker", "" }, "", "default_by_hand", nil},
 		// Whoever can write there makes root run it.
 		"others can change it": {func(w *website.WebServer) { w.Others = []string{"/etc/nginx/conf.d"} }, "", "web_others", nil},
+		"settings of an account in a container": {func(w *website.WebServer) {
+			w.Container, w.Engine, w.Others = "web", "docker", []string{"/home/deploy/web"}
+		}, "", "default_by_hand", nil},
 		// What stands in the settings goes into no command unless it looks as usual.
 		"odd address":   {each(func(a *website.TLSAddress) { a.Listen = "443;}" }), "", "default_by_hand", nil},
 		"odd settings":  {each(func(a *website.TLSAddress) { a.Settings = []string{"ssl_protocols TLSv1.2; include /tmp/x"} }), "", "default_by_hand", nil},
@@ -127,6 +130,9 @@ func TestVersionOfAWebServer(t *testing.T) {
 		"others on the line":    {line(website.Line{File: "/etc/nginx/nginx.conf", Line: 22, Value: "on"}), "", "version_by_hand", nil},
 		"odd file":              {line(website.Line{File: "/etc/nginx/a;b", Line: 22, Value: "on", Alone: true}), "", "version_by_hand", nil},
 		"others can change it":  {func(w *website.WebServer) { w.Others = []string{"/usr/sbin/nginx"} }, "", "web_others", nil},
+		"settings of an account in a container": {func(w *website.WebServer) {
+			w.Container, w.Engine, w.Others = "web", "docker", []string{"/home/deploy/web"}
+		}, "", "version_by_hand", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			plan := webPlan(t, "proxy.version_shown", webServer(c.change))

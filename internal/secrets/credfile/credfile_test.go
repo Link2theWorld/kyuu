@@ -292,3 +292,25 @@ func TestBuildFactsMetadata(t *testing.T) {
 		t.Fatal("o-x parent must block world access")
 	}
 }
+
+// Whoever can write to a directory on the way to a file can put another one in its place.
+func TestPathIsFixed(t *testing.T) {
+	root := func(path, mode string) DirInfo { return DirInfo{Path: path, Mode: mode} }
+	for name, c := range map[string]struct {
+		parents []DirInfo
+		fixed   bool
+	}{
+		"nothing known":                {nil, false},
+		"all of root":                  {[]DirInfo{root("/srv", "0755"), root("/srv/shop", "0750")}, true},
+		"from the top of a file scan":  {[]DirInfo{root("", "0755"), root("/srv", "0755")}, true},
+		"of an account":                {[]DirInfo{root("/srv", "0755"), {Path: "/srv/shop", Mode: "0755", UID: 1000}}, false},
+		"below one of an account":      {[]DirInfo{{Path: "/home/u", Mode: "0755", UID: 1000}, root("/home/u/shop", "0755")}, false},
+		"open to a group":              {[]DirInfo{root("/srv", "0775"), root("/srv/shop", "0755")}, false},
+		"open to all, as /tmp":         {[]DirInfo{root("/tmp", "0777"), root("/tmp/shop", "0755")}, false},
+		"begins below other directory": {[]DirInfo{root("/opt/shop", "0755")}, false},
+	} {
+		if got := (FileRecord{Parents: c.parents}).PathIsFixed(); got != c.fixed {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}

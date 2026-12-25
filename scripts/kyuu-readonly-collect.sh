@@ -343,11 +343,37 @@ function emitval(   leaf, p, k) {
 }
 END { if (pend && !stop) emitval() }
 '
-# APP is set for .env and Compose files, which have more: "export KEY=value", quoted list items, the password of Redis
-# on its command line, and passwords so short that a digest would give them away. They come without one.
+# APP is set for .env and Compose files, which have more: "export KEY=value", quoted list items, passwords on command
+# lines, and passwords so short that a digest would give them away. They come without one.
 CRED_AWK_KV='
 BEGIN { sp = 0; sect = "" }
 function kp(k,   i, p) { p = sect; for (i = 1; i <= sp; i++) p = jc(p, skey[i]); return substr(jc(p, k), 1, MAXK) }
+# Reports the passwords that a command line gives to the client of a database, or to Redis. The words can be on lines of
+# their own. Returns whether there was one.
+function command(s,   w, b, k, v, found) {
+    while (match(s, /[^]["\047 ,\t]+/)) {
+        w = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+        b = w; sub(/^.*\//, "", b)
+        k = (w ~ /^--/ ? "" : opt); v = w; opt = ""
+        if (k != "") ;
+        else if (w == "--requirepass") opt = "requirepass"
+        else if (w ~ /^--requirepass=./) { k = "requirepass"; v = substr(w, 15) }
+        else if (w ~ /^(PGPASSWORD|MYSQL_PWD|REDISCLI_AUTH)=./) { k = substr(w, 1, index(w, "=") - 1); v = substr(w, index(w, "=") + 1) }
+        else if (b ~ /^(mysql|mariadb)(-?(admin|dump|check))?$/) prog = "mysql"
+        else if (b ~ /^mongo(sh|dump)?$/) prog = "mongo"
+        else if (b ~ /^(redis|valkey|keydb)-cli$/) prog = "redis"
+        else if (prog == "redis" && w ~ /^(-a|--pass)$/) opt = "--pass"
+        else if (prog == "mongo" && w ~ /^(-p|--password)$/) opt = "--password"
+        else if (prog != "" && w ~ /^--password=./) { k = "--password"; v = substr(w, 12) }
+        else if (prog == "mysql" && w ~ /^-p./) { k = "--password"; v = substr(w, 3) }
+        if (k == "") continue
+        found = 1
+        # A shell in the container puts in the value of "$$NAME".
+        if (v !~ /^[$][$][A-Za-z_{(]/) cand(kp(k), k, v, NR)
+        if (stop) exit
+    }
+    return found
+}
 {
     line = $0; sub(/\r$/, "", line)
     t = line; sub(/^[ \t]+/, "", t)
@@ -358,6 +384,7 @@ function kp(k,   i, p) { p = sect; for (i = 1; i <= sp; i++) p = jc(p, skey[i]);
     tt = t; sub(/[ \t]+$/, "", tt)
     if (c1 == "[" && length(tt) >= 2 && substr(tt, length(tt), 1) == "]") {
         # In YAML it is a list, which has quotes or commas or stands below its key.
+        if (APP) command(t)
         if (APP || ind > 0 || tt ~ /[",\047]/) next
         sect = substr(tt, 2, length(tt) - 2); sub(/^[ \t]+/, "", sect); sub(/[ \t]+$/, "", sect)
         sect = sanc(sect); sp = 0; next
@@ -371,12 +398,14 @@ function kp(k,   i, p) { p = sect; for (i = 1; i <= sp; i++) p = jc(p, skey[i]);
             if (APP) {
                 item = t; sub(/[ \t]+$/, "", item)
                 if (item ~ /^"[A-Za-z_][A-Za-z0-9_]*=[^"]*"$/ || item ~ ("^" SQ "[A-Za-z_][A-Za-z0-9_]*=[^" SQ "]*" SQ "$")) t = substr(item, 2, length(item) - 2)
-                gsub("^[\"" SQ "]+|[\"" SQ "]+$", "", item)
-                if (arg) { arg = 0; cand(kp("requirepass"), "requirepass", item, NR); if (stop) exit; next }
-                if (item == "--requirepass") { arg = 1; next }
             }
         }
     } else if (APP) sub(/^export[ \t]+/, "", t)
+    if (APP) {
+        if (t ~ /^["\047]?[A-Za-z0-9_.-]+["\047]?[ \t]*:([ \t]|$)/ || c1 != "-" && t ~ /^[A-Za-z_][A-Za-z0-9_.]*=/) prog = opt = ""
+        while (sp > 0 && sind[sp] >= ind) sp--
+        if (command(t)) next
+    }
     pe = index(t, "="); pc = 0; s = t; off = 0
     while ((j = index(s, ":")) > 0) {
         x = substr(s, j + 1, 1)
@@ -400,13 +429,6 @@ function kp(k,   i, p) { p = sect; for (i = 1; i <= sp; i++) p = jc(p, skey[i]);
         j = index(v, " #"); if (j > 0) v = substr(v, 1, j - 1)
         j = index(v, "\t#"); if (j > 0) v = substr(v, 1, j - 1)
         sub(/[ \t]+$/, "", v)
-    }
-    if (APP && (j = index(v, "--requirepass")) > 0) {
-        r = substr(v, j + 13)
-        if (match(r, "^[\"" SQ ",= \t]+")) {
-            r = substr(r, RLENGTH + 1)
-            if (match(r, "^[^]\"" SQ ", \t]+")) { k = "requirepass"; v = substr(r, 1, RLENGTH) }
-        }
     }
     cand(kp(k), k, v, NR)
     if (stop) exit
@@ -507,7 +529,11 @@ cred_entries() {
 cred_file() {
     # $1 real path, $2 display path, $3 class, $4 parse mode, $5 home user, $6 real base, $7 display base
     if [ "$CRED_NF" -ge 256 ]; then return 0; fi
-    case "$2" in *'|'*|*[![:print:]]*) return 0 ;; esac
+    case "$2" in
+        *'|'*|*[[:cntrl:]]*)
+            if [ "$4" = app ]; then echo "unread|a .env or Compose file|a path with unusual characters"; fi
+            return 0 ;;
+    esac
     if [ ! -f "$1" ] || [ -L "$1" ]; then return 0; fi
     if [ ! -r "$1" ] && [ "$4" != "app" ]; then return 0; fi
     if ! cred_inroot "$6" || ! cred_nolink "$6" "${1#"$6"/}"; then return 0; fi
@@ -610,7 +636,7 @@ cred_system() {
     for _sy_d in "$1"/opt/* "$1"/srv/* "$1"/data/coolify/applications/*; do
         if [ ! -d "$_sy_d" ] || [ -L "$_sy_d" ]; then continue; fi
         _sy_p="${_sy_d#"$1"}"
-        case "$_sy_p" in *'|'*|*[![:print:]]*) continue ;; esac
+        case "$_sy_p" in *'|'*|*[[:cntrl:]]*) continue ;; esac
         cred_gateway "$_sy_d" "$_sy_p" - "$_sy_d" "$_sy_p"
     done
     return 0
@@ -634,15 +660,15 @@ emit_credential_files() {
                 /*) ;;
                 *) continue ;;
             esac
-            case "$_ec_h" in *'|'*|*[![:print:]]*) continue ;; esac
-            _ec_h="${_ec_h%/}"
-            case "$_ec_h" in ""|/) continue ;; esac
+            # Without links: a command that changes a file asks first whether it is still in its place.
+            _ec_r=$(CDPATH= cd -P "$1$_ec_h" 2>/dev/null && pwd -P) || continue
+            case "$_ec_r" in "$CRED_ROOT_REAL"/?*) _ec_h="${_ec_r#"$CRED_ROOT_REAL"}" ;; *) continue ;; esac
+            case "$_ec_h" in *'|'*|*[[:cntrl:]]*) continue ;; esac
             case "$_ec_seen" in *"|$_ec_h|"*) continue ;; esac
             _ec_seen="$_ec_seen$_ec_h|"
-            if [ ! -d "$1$_ec_h" ] || ! cred_inroot "$1$_ec_h"; then continue; fi
             _ec_n=$((_ec_n + 1))
             if [ "$_ec_n" -gt 256 ]; then break; fi
-            case "$_ec_u" in *'|'*|*[![:print:]]*) _ec_u="-" ;; esac
+            case "$_ec_u" in *'|'*|*[[:cntrl:]]*) _ec_u="-" ;; esac
             cred_home "$1" "$_ec_h" "$_ec_u"
         done < "$2"
     fi
@@ -652,6 +678,69 @@ emit_credential_files() {
 # <<< kyuu credential_files v1
 
 # >>> application files, programs and websites
+NL='
+'
+TAB=$(printf '\t')
+
+# The accounts of a host decide how many files, links and settings there are to look at.
+lt_end=""
+time_for() {
+    # $1 seconds that a section has from now on.
+    lt_for="$1"; lt_end=""
+    if read -r lt_now _ </proc/uptime; then lt_end=$((${lt_now%%.*} + lt_for)); fi
+} 2>/dev/null
+
+late() {
+    # $1 what is not read once the time is up.
+    if [ -z "$lt_end" ] || ! read -r lt_now _ </proc/uptime || [ "${lt_now%%.*}" -lt "$lt_end" ]; then return 1; fi
+    echo "unread|$1|reading stopped after $lt_for seconds"
+}
+
+real_path() {
+    # $1 root directory of a program, $2 path as the program sees it: puts the path without links into rp_path, and
+    # the directories on the way and the file into rp_via, a line for each.
+    rp_path=""; rp_via=""; rp_rest="$2"; rp_links=0
+    if [ "${#2}" -gt 4096 ]; then return 1; fi
+    while [ -n "$rp_rest" ]; do
+        rp_part="${rp_rest%%/*}"
+        case "$rp_rest" in */*) rp_rest="${rp_rest#*/}" ;; *) rp_rest="" ;; esac
+        case "$rp_part" in
+            ""|.) continue ;;
+            ..) rp_path="${rp_path%/*}"; continue ;;
+        esac
+        if [ -L "$1$rp_path/$rp_part" ]; then
+            rp_links=$((rp_links + 1))
+            if [ "$rp_links" -gt 40 ]; then return 1; fi
+            rp_to=$(readlink "$1$rp_path/$rp_part" 2>/dev/null) || return 1
+            case "$rp_to" in /*) rp_path="" ;; esac
+            rp_rest="$rp_to/$rp_rest"
+            continue
+        fi
+        rp_path="$rp_path/$rp_part"
+        rp_via="$rp_via$1$rp_path$NL"
+    done
+    [ -n "$rp_path" ] && [ -e "$1$rp_path" ]
+}
+
+RP_KNOWN="|"
+only_root() {
+    # After real_path: puts the owner of the file into rp_uid, and root into rp_by when only root can change the file
+    # and what leads to it.
+    rp_uid=""; rp_by=root
+    while [ -n "$rp_via" ]; do
+        rp_at="${rp_via%%"$NL"*}"; rp_via="${rp_via#*"$NL"}"
+        case "$RP_KNOWN" in *"|$rp_at|"*) rp_uid=0; continue ;; esac
+        rp_stat=$(cred_stat "$rp_at") || rp_stat="|"
+        rp_uid="${rp_stat#*|}"; rp_uid="${rp_uid%%|*}"
+        case "${rp_stat%%|*}|$rp_uid" in
+            *[2367]?"|"*|*[2367]"|"*) rp_by=- ;;
+            *"|0") RP_KNOWN="$RP_KNOWN$rp_at|" ;;
+            *) rp_by=- ;;
+        esac
+    done
+    [ "$rp_by" = root ]
+}
+
 app_shared() {
     # $1 mode and owner of a file, $2 the "dir" lines of its directories: whether every account may read the file.
     case "${1%%|*}" in *[4567]) ;; *) return 1 ;; esac
@@ -702,7 +791,8 @@ app_git() {
 }
 
 # emit_app_files ROOT CONTAINERS: the .env and Compose files of applications, wherever they were deployed to: owner,
-# mode and the names of the keys. A file that not every account may read is listed and not opened.
+# mode and the names of the keys. A file that not every account may read is listed and not opened. A "link" line has
+# another name of a file, or of a directory that a container has, and where it is.
 emit_app_files() {
     _ap_r="$1"
     if [ -z "$_ap_r" ] && [ ! -d /proc/1 ]; then echo "unread|.env and Compose files|read on Linux only"; return 0; fi
@@ -731,7 +821,7 @@ emit_app_files() {
     fi
     if [ "$#" -eq 0 ]; then return 0; fi
     _ap_run=""
-    if command -v timeout >/dev/null 2>&1; then _ap_run="timeout 20"; fi
+    if timeout 5 true >/dev/null 2>&1; then _ap_run="timeout 20"; fi
     CRED_NF=0
     CRED_ROOT_REAL=""
     if [ -n "$_ap_r" ]; then CRED_ROOT_REAL=$(CDPATH= cd -P "$_ap_r" 2>/dev/null && pwd -P) || return 0; fi
@@ -740,17 +830,27 @@ emit_app_files() {
         if $_ap_run find "$@" -xdev -maxdepth 8 \
             \( -type d \( -name node_modules -o -name vendor -o -name .git -o -name .cache -o -name .npm -o -name .cargo \
                 -o -name .rustup -o -name .venv -o -name venv -o -name site-packages -o -name __pycache__ \) -prune \) -o \
-            \( -type f \( -name .env -o -name '.env~' -o -name '.env.*' -o -name '*.env' -o -name 'compose.yml' -o -name 'compose.yaml' \
+            \( \( -type f -o -type l \) \( -name .env -o -name '.env~' -o -name '.env.*' -o -name '*.env' -o -name 'compose.yml' -o -name 'compose.yaml' \
                 -o -name 'compose.*.yml' -o -name 'compose.*.yaml' -o -name 'docker-compose*.yml' -o -name 'docker-compose*.yaml' \) -print \) 2>/dev/null; then :; else
             case "$?" in 124|143) echo "!stopped" ;; esac
         fi
         if [ -n "$_ap_x" ]; then printf '%s\n' "$_ap_x"; fi
-    } | sort -u | {
+    } | head -n 2000 | while IFS= read -r _ap_f; do
+        # A tool that deploys releases keeps the file in one place, with a link in every release.
+        if real_path "$_ap_r" "${_ap_f#"$_ap_r"}" && [ -f "$_ap_r$rp_path" ] && [ "$_ap_f" != "$_ap_r$rp_path" ]; then
+            printf 'link|%s|%s\n' "${_ap_f#"$_ap_r"}" "$rp_path"
+            _ap_f="$_ap_r$rp_path"
+        fi
+        printf '%s\n' "$_ap_f"
+    done | sort -u | {
         _ap_n=0
         while IFS= read -r _ap_f; do
+            case "$_ap_f" in
+                '!stopped') echo "unread|.env and Compose files|the search stopped after 20 seconds"; continue ;;
+                "link|"*) printf '%s\n' "$_ap_f"; continue ;;
+            esac
             _ap_p="${_ap_f#"$_ap_r"}"
             case "${_ap_p##*/}" in
-                '!stopped') echo "unread|.env and Compose files|the search stopped after 20 seconds"; continue ;;
                 *example*|*sample*|*template*|*.dist*|*.tmpl*|*.tpl*) continue ;;
                 *.yml|*.yaml) _ap_c=compose_file ;;
                 *) _ap_c=dotenv ;;
@@ -764,6 +864,9 @@ emit_app_files() {
             cred_file "$_ap_f" "$_ap_p" "$_ap_c" app - "$_ap_r$_ap_t" "$_ap_t"
         done
     }
+    printf '%s\n' "$2" | grep -o '"Source":"/[^"]*"' | cut -d'"' -f4 | sort -u | head -n 500 | while IFS= read -r _ap_f; do
+        if real_path "" "$_ap_f" && [ "$rp_path" != "$_ap_f" ]; then printf 'link|%s|%s\n' "$_ap_f" "$rp_path"; fi
+    done
     return 0
 }
 
@@ -834,7 +937,10 @@ program_paths() {
             /etc/dokploy/*|/etc/litellm/*) ;;
             /bin/*|/dev/*|/etc/*|/lib*|/proc/*|/run/*|/sbin/*|/sys/*|/usr/bin/*|/usr/lib*|/usr/sbin/*) continue ;;
         esac
-        if [ -e "$pp_p" ]; then printf 'program|%s|%s\n' "$1" "$pp_p"; fi
+        if real_path "" "$pp_p"; then
+            printf 'program|%s|%s\n' "$1" "$pp_p"
+            if [ "$rp_path" != "$pp_p" ]; then printf 'program|%s|%s\n' "$1" "$rp_path"; fi
+        fi
     done
 }
 
@@ -847,7 +953,10 @@ function finish(c) {
     if (skip) { if (c == "{") skip++; else if (c == "}") skip-- }
     else if (c == "{" && (n == 0 || W[1] !~ BLOCKS)) {
         if (n && W[1] ~ /_by_lua_block$/) { lua = 1; put(";") } else skip = 1
-    } else put(c)
+    } else {
+        if (c == "{") deep++; else if (c == "}") deep--
+        put(c)
+    }
     n = 0
 }
 {
@@ -902,6 +1011,7 @@ function put(end,   i, out, d) {
     for (i = 2; i <= n; i++) out = out "\t" (d ~ /^(if|location|rewrite|try_files)$/ && random(W[i]) ? "_" : W[i])
     print out (end == ";" ? "" : "\t" end)
 }
+END { exit (deep || skip || lua || q != "" ? 3 : 0) }
 '"$NGINX_AWK"
 WEB_AWK_APACHE="$AWK_RANDOM"'
 {
@@ -921,6 +1031,7 @@ WEB_AWK_APACHE="$AWK_RANDOM"'
     if (w != "") W[++n] = w
     if (n == 0) next
     d = tolower(W[1])
+    if (d ~ /^</) deep += (d ~ /^<\// ? -1 : 1)
     if (d ~ /^<\//) { n = 1; if (d !~ /^<\/[a-z]+>$/) d = "</other" }
     else if (d ~ /^<(virtualhost|(directory|files|location)(match)?|ifmodule|ifversion|ifdefine)$/) sub(/>$/, "", W[n])
     else if (d ~ /^<require(all|any|none)>$/) { sub(/>$/, "", d); n = 1 }
@@ -933,22 +1044,32 @@ WEB_AWK_APACHE="$AWK_RANDOM"'
     else if (d == "require") { if (W[2] != "all") { W[2] = "other"; n = 2 } }
     else if (d == "rewritecond") { if (W[2] !~ /^%\{(REQUEST_URI|REQUEST_FILENAME)\}$/) { W[2] = "other"; n = 2 } }
     else if (d ~ /^(authtype|sethandler)$/) n = 1
-    else if (d !~ /^(include|includeoptional|serverroot|listen|servername|serveralias|documentroot|alias|aliasmatch|order|allowoverride|rewriteengine|user)$/) next
+    else if (d !~ /^(include|includeoptional|serverroot|listen|servername|serveralias|documentroot|virtualdocumentroot|alias|aliasmatch|order|allowoverride|rewriteengine|user)$/) next
     out = NR "\t" d
     for (i = 2; i <= n; i++) out = out "\t" (d ~ /^(<location|rewrite|redirect)/ && random(W[i]) ? "_" : W[i])
     print out
 }
+END { exit (deep || more != "" ? 3 : 0) }
 '
 WEB_AWK_CADDY="$AWK_RANDOM"'
-function show(text, from,   i) {
+function words(from,   i, text) {
     for (i = from; i <= n; i++) text = text "\t" (random(W[i]) ? "_" : W[i])
-    print text (open ? "\t{" : "")
+    return text
+}
+function show(text, from) {
+    print text words(from) (open ? "\t{" : "")
     if (open) depth++
 }
 function put(   d, i, m) {
     d = (n ? W[1] : "")
+    if (names != "") {
+        # The brace of a website can be on a line after its names. Without one, the rest of the file is the website.
+        depth = 1
+        if (n == 0) { print NR "\tsite" names "\t{"; names = ""; return }
+        print at "\tbare" names "\t{"; names = ""; bare = 1
+    }
     if (skip) { if (open) skip++; else if (d == "}") skip--; return }
-    if (d == "}") { depth--; print NR "\t}"; return }
+    if (d == "}") { if (depth) { depth--; print NR "\t}" } else bad = 3; return }
     # A file that a website imports begins with directives.
     if (depth == 0 && d !~ /^(@.*|abort|basic_?auth|encode|error|file_server|forward_auth|handle|handle_errors|handle_path|header|invoke|log|php_fastcgi|redir|request_body|request_header|respond|reverse_proxy|rewrite|root|route|templates|tls|try_files|uri|vars)$/) {
         if (d ~ /^\(.*\)$/) { n = 1; W[1] = substr(d, 2, length(d) - 2); show(NR "\tsnippet", 1) }
@@ -957,7 +1078,7 @@ function put(   d, i, m) {
         else {
             if (!open && W[n] ~ /,$/) { more = 1; return }
             for (i = 1; i <= n; i++) sub(/,$/, "", W[i])
-            m = (open ? "site" : "bare"); open = 1; show(NR "\t" m, 1)
+            if (open) show(NR "\tsite", 1); else { names = words(1); at = NR }
         }
         return
     }
@@ -992,13 +1113,13 @@ function test(text,   i) {
         if (index(line, mark) != 1) next
         mark = ""; i = len + 1
     }
-    if (q == "" && !more) { split("", W); n = 0; w = "" }
+    if (q == "" && !more) { split("", W); n = 0; w = ""; quoted = 0 }
     more = 0; open = 0
     while (i <= len) {
         c = substr(line, i, 1)
         if (q != "") {
             if (c == "\\" && q == "\"" && substr(line, i + 1, 1) == q) { w = w q; i += 2; continue }
-            if (c == q) { W[++n] = w; w = ""; q = "" } else w = w c
+            if (c == q) { W[++n] = w; w = ""; q = ""; quoted = n } else w = w c
             i++; continue
         }
         if (w == "" && (c == "\"" || c == "`")) { q = c; i++; continue }
@@ -1007,114 +1128,175 @@ function test(text,   i) {
         w = w c; i++
     }
     if (q != "") { w = w "\n"; next }
-    if (w == "{") { open = 1; w = "" }
     if (w ~ /\\$/) { w = substr(w, 1, length(w) - 1); more = 1 }
     if (w != "") { W[++n] = w; w = "" }
     if (more) next
+    if (n > quoted && W[n] == "{") { open = 1; n-- }
     if (n > 1 && W[n] ~ /^<<[A-Za-z0-9_-]+$/) { mark = substr(W[n], 3); n-- }
     if (n > 0 || open) put()
 }
-END { while (depth-- > 0) print NR "\t}" }
+END {
+    if (depth != bare || skip || q != "" || mark != "") bad = 3
+    while (depth-- > 0) print NR "\t}"
+    exit bad + 0
+}
 '
 
+disk_file() {
+    # $1 root directory of a program, $2 path as the program sees it: a file to read, and not one of the kernel, which
+    # can be without an end.
+    if ! real_path "$1" "$2" || [ ! -f "$1$rp_path" ] || [ ! -r "$1$rp_path" ]; then return 1; fi
+    case "$rp_path" in /dev/*|/proc/*|/sys/*) return 1 ;; esac
+}
+
+ws_name=""; ws_run=""
+web_read() {
+    # $1 file, $2 awk program. The time that awk takes grows with the square of the length of a line.
+    # shellcheck disable=SC2086
+    $ws_run head -c "$CRED_MAX" "$1" 2>/dev/null |
+        awk -v SQ="'" 'length($0) > 20000 { long = 1; $0 = "" } END { if (long) exit 4 }'"$2" 2>/dev/null
+}
+
 web_files() {
-    # $1 awk program, $2 prefix for reading, $3 main file, $4 directory of relative includes, which is that of the file
-    # itself without one: the main file and every file it includes.
-    if [ ! -f "$2$3" ] || [ ! -r "$2$3" ]; then echo "unread|the settings of $ws_name in $3|no such file"; return 0; fi
+    # $1 awk program, $2 root directory of the web server, $3 main file, $4 directory of relative includes, which is
+    # that of the file itself without one: the main file and every file it includes.
+    wf_what="the settings of $ws_name in $3"
+    if ! disk_file "$2" "$3"; then echo "unread|$wf_what|no such file"; return 0; fi
     wf_todo="$3"; wf_seen="|"; wf_n=0
-    while [ -n "$wf_todo" ] && [ "$wf_n" -lt 300 ]; do
+    # Lines are taken apart without expanding the patterns in them, which are about the files of the web server.
+    wf_ifs="$IFS"; IFS="$NL"; set -f
+    while [ -n "$wf_todo" ]; do
         wf_next=""
-        wf_ifs="$IFS"; IFS='
-'
         for wf_f in $wf_todo; do
             case "$wf_seen" in *"|$wf_f|"*) continue ;; esac
-            if [ ! -f "$2$wf_f" ] || [ ! -r "$2$wf_f" ]; then continue; fi
+            if ! disk_file "$2" "$wf_f"; then continue; fi
+            case "$wf_f$rp_path" in *"|"*|*[[:cntrl:]]*) echo "unread|$wf_what|a path with unusual characters"; continue ;; esac
+            if late "$wf_what"; then break 2; fi
+            if [ "$wf_n" -eq 300 ]; then echo "unread|$wf_what|more than 300 files"; break 2; fi
             wf_seen="$wf_seen$wf_f|"; wf_n=$((wf_n + 1))
-            wf_out=$(head -c "$CRED_MAX" "$2$wf_f" 2>/dev/null | awk -v SQ="'" "$1" 2>/dev/null) || wf_out=""
-            wf_dir="${4:-${wf_f%/*}}"
-            printf 'conf|%s\n%s\n' "$wf_f" "$wf_out"
-            if [ -z "$2" ]; then
-                for wf_i in $(printf '%s\n' "$wf_out" | awk -F'\t' '$2 ~ /^(root|alias|documentroot)$/ { print $NF }'); do
-                    wf_g=$(readlink -f "$wf_i" 2>/dev/null) || continue
-                    if [ "$wf_g" != "${wf_i%/}" ]; then printf 'link|%s|%s\n' "${wf_i%/}" "$wf_g"; fi
-                done
-            fi
-            for wf_i in $(printf '%s\n' "$wf_out" | awk -F'\t' '$2 == "include" || $2 == "includeoptional" || $2 == "import" { print $3 }'); do
-                case "$wf_i" in /*) ;; *) wf_i="$wf_dir/$wf_i" ;; esac
-                # The pattern is expanded here.
-                for wf_g in $2$wf_i; do wf_next="$wf_next
-${wf_g#"$2"}"; done
+            wf_out=$(web_read "$2$rp_path" "$1") || case "$?" in
+                4) echo "unread|the settings of $ws_name in $wf_f|a line is too long" ;;
+                *) echo "unread|the settings of $ws_name in $wf_f|its blocks do not match" ;;
+            esac
+            only_root || :
+            printf 'conf|%s|%s|%s|%s\n%s\n' "$wf_f" "$rp_path" "$rp_uid" "$rp_by" "$wf_out"
+            for wf_i in $wf_out; do
+                wf_i="${wf_i#*"$TAB"}"
+                case "$wf_i" in
+                    include"$TAB"*|includeoptional"$TAB"*|import"$TAB"*) wf_i="${wf_i#*"$TAB"}"; wf_i="${wf_i%%"$TAB"*}" ;;
+                    alias"$TAB"*|documentroot"$TAB"*|root"$TAB"*)
+                        if late "$wf_what"; then break 3; fi
+                        while :; do case "$wf_i" in *"$TAB"*) wf_i="${wf_i#*"$TAB"}" ;; *) break ;; esac; done
+                        if real_path "$2" "$wf_i" && [ "$rp_path" != "${wf_i%/}" ]; then printf 'link|%s|%s\n' "${wf_i%/}" "$rp_path"; fi
+                        continue ;;
+                    *) continue ;;
+                esac
+                if late "$wf_what"; then break 3; fi
+                case "$wf_i" in /*) ;; *) wf_i="${4:-${wf_f%/*}}/$wf_i" ;; esac
+                # The directory of the files can be a link.
+                wf_from="$2"; wf_to=""; wf_g="$2$wf_i"
+                if real_path "$2" "${wf_i%/*}"; then wf_from="$2$rp_path"; wf_to="${wf_i%/*}"; wf_g="$wf_from/${wf_i##*/}"; fi
+                case "$wf_g" in
+                    # shellcheck disable=SC2016,SC2086
+                    *[*?[]*) wf_g=$({ $ws_run sh -c 'IFS=; for f in $1; do printf "%s\n" "$f"; done' sh "$wf_g" | head -n 301; } 2>/dev/null) ;;
+                esac
+                for wf_g in $wf_g; do wf_next="$wf_next$NL$wf_to${wf_g#"$wf_from"}"; done
             done
         done
-        IFS="$wf_ifs"
         wf_todo="$wf_next"
+    done
+    IFS="$wf_ifs"; set +f
+}
+
+web_pids() {
+    # $1 name of a program: the processes that run it. Not every host has pgrep.
+    for wp_file in $(grep -lx "$1" /proc/[0-9]*/comm 2>/dev/null); do
+        wp_file="${wp_file%/comm}"
+        echo "${wp_file##*/}"
     done
 }
 
 # emit_websites APP_FILES: the configuration of the running web servers, and the .htaccess files that apply to the
 # files of the app_files section.
 emit_websites() {
-    command -v pgrep >/dev/null 2>&1 || return 0
     if ! is_root; then
         for ws_name in nginx apache2 httpd caddy; do
-            if pgrep -x "$ws_name" >/dev/null 2>&1; then echo "unread|the settings of $ws_name|permission denied"; fi
+            if [ -n "$(web_pids "$ws_name")" ]; then echo "unread|the settings of $ws_name|permission denied"; fi
         done
         return 0
     fi
     ws_ns=$(readlink /proc/1/ns/pid 2>/dev/null) || return 0
     ws_apache=""
+    # The words are apart also where only the end of a line ends one.
+    if timeout 5 true >/dev/null 2>&1; then ws_run="timeout${NL}5"; fi
+    time_for 15
     for ws_name in nginx apache2 httpd caddy; do
-        for ws_pid in $(pgrep -x "$ws_name" 2>/dev/null || true); do
+        for ws_pid in $(web_pids "$ws_name"); do
+            if late "the settings of $ws_name"; then break; fi
             # The workers are children of the process that read the configuration.
-            ws_up=$(awk '$1 == "PPid:" { print $2 }' "/proc/$ws_pid/status" 2>/dev/null) || continue
-            if [ "$(cat "/proc/$ws_up/comm" 2>/dev/null)" = "$ws_name" ]; then continue; fi
+            ws_who=$(awk '$1 == "PPid:" { up = $2 } $1 == "Uid:" { uid = $2 + $3 } END { print up "|" uid }' "/proc/$ws_pid/status" 2>/dev/null) || continue
+            if [ "$(cat "/proc/${ws_who%|*}/comm" 2>/dev/null)" = "$ws_name" ]; then continue; fi
             ws_exe=$(readlink "/proc/$ws_pid/exe" 2>/dev/null) || continue
             ws_exe="${ws_exe% (deleted)}"
             ws_id="-"; ws_pre=""
             if [ "$(readlink "/proc/$ws_pid/ns/pid" 2>/dev/null)" != "$ws_ns" ]; then
-                ws_id=$(sed -n 's/^.*[^0-9a-f]\([0-9a-f]\{64\}\)[^0-9a-f]*.*$/\1/p' "/proc/$ws_pid/cgroup" 2>/dev/null | head -n 1)
-                [ -n "$ws_id" ] || continue
+                # Below user.slice, accounts can call a group of their processes what they like.
+                ws_id=$(grep -v '/user\.slice/' "/proc/$ws_pid/cgroup" 2>/dev/null | sed -n 's/^.*[^0-9a-f]\([0-9a-f]\{64\}\)[^0-9a-f]*.*$/\1/p' | head -n 1)
+                if [ -z "$ws_id" ]; then ws_id="?"; fi
                 ws_pre="/proc/$ws_pid/root"
             fi
-            case "$ws_name" in nginx) ws_flag=c ;; *) ws_flag=f ;; esac
-            ws_conf=$(tr '\000' ' ' < "/proc/$ws_pid/cmdline" 2>/dev/null | sed -n "s/.* -$ws_flag *\([^ ;]*\).*/\1/p")
-            if [ "$ws_name" = "nginx" ]; then
-                if [ -z "$ws_conf" ]; then
-                    ws_conf=/etc/nginx/nginx.conf
-                    if [ -f "$ws_pre${ws_exe%/sbin/nginx}/conf/nginx.conf" ]; then ws_conf="${ws_exe%/sbin/nginx}/conf/nginx.conf"; fi
-                fi
-                printf 'server|nginx|%s|%s|%s\n' "$ws_exe" "$ws_conf" "$ws_id"
-                web_files "$WEB_AWK_NGINX" "$ws_pre" "$ws_conf" "${ws_conf%/*}"
-            elif [ "$ws_name" = "caddy" ]; then
-                ws_conf=$(tr '\000' ' ' < "/proc/$ws_pid/cmdline" 2>/dev/null | sed -n 's/.* --*config[ =]\([^ ]*\).*/\1/p')
-                case "$ws_conf" in
-                    *.json) echo "unread|the settings of caddy|only a Caddyfile is read"; continue ;;
-                    /*) ;;
-                    *) ws_conf="$(readlink "/proc/$ws_pid/cwd" 2>/dev/null)/${ws_conf:-Caddyfile}" ;;
-                esac
-                printf 'server|caddy|%s|%s|%s\n' "$ws_exe" "$ws_conf" "$ws_id"
-                web_files "$WEB_AWK_CADDY" "$ws_pre" "$ws_conf" ""
-            else
-                if [ -z "$ws_conf" ]; then
-                    ws_conf=/etc/httpd/conf/httpd.conf
-                    if [ -f "$ws_pre/etc/apache2/apache2.conf" ]; then ws_conf=/etc/apache2/apache2.conf; fi
-                    if [ -f "$ws_pre/usr/local/apache2/conf/httpd.conf" ]; then ws_conf=/usr/local/apache2/conf/httpd.conf; fi
-                fi
-                ws_dir=$(awk 'tolower($1) == "serverroot" { gsub(/"/, "", $2); print $2; exit }' "$ws_pre$ws_conf" 2>/dev/null) || ws_dir=""
-                if [ -z "$ws_dir" ]; then ws_dir="${ws_conf%/*}"; fi
-                printf 'server|apache|%s|%s|%s\n' "$ws_exe" "$ws_conf" "$ws_id"
-                web_files "$WEB_AWK_APACHE" "$ws_pre" "$ws_conf" "$ws_dir"
-                ws_apache=1
+            ws_args=$(tr '\000' ' ' < "/proc/$ws_pid/cmdline" 2>/dev/null) || ws_args=""
+            case "$ws_name" in
+                nginx)
+                    ws_kind=nginx; ws_awk="$WEB_AWK_NGINX"
+                    ws_conf=$(printf '%s\n' "$ws_args" | sed -n 's/.* -c *\([^ ;]*\).*/\1/p')
+                    if [ -z "$ws_conf" ]; then
+                        ws_conf=/etc/nginx/nginx.conf
+                        if [ -f "$ws_pre${ws_exe%/sbin/nginx}/conf/nginx.conf" ]; then ws_conf="${ws_exe%/sbin/nginx}/conf/nginx.conf"; fi
+                    fi
+                    ws_dir="${ws_conf%/*}" ;;
+                caddy)
+                    ws_kind=caddy; ws_awk="$WEB_AWK_CADDY"; ws_dir=""
+                    ws_conf=$(printf '%s\n' "$ws_args" | sed -n 's/.* --*config[ =]\([^ ]*\).*/\1/p')
+                    case "$ws_conf" in
+                        *.json) echo "unread|the settings of caddy|only a Caddyfile is read"; continue ;;
+                        /*) ;;
+                        *) ws_conf="$(readlink "/proc/$ws_pid/cwd" 2>/dev/null)/${ws_conf:-Caddyfile}" ;;
+                    esac ;;
+                *)
+                    ws_kind=apache; ws_awk="$WEB_AWK_APACHE"; ws_apache=1
+                    ws_conf=$(printf '%s\n' "$ws_args" | sed -n 's/.* -f *\([^ ;]*\).*/\1/p')
+                    if [ -z "$ws_conf" ]; then
+                        ws_conf=/etc/httpd/conf/httpd.conf
+                        if [ -f "$ws_pre/etc/apache2/apache2.conf" ]; then ws_conf=/etc/apache2/apache2.conf; fi
+                        if [ -f "$ws_pre/usr/local/apache2/conf/httpd.conf" ]; then ws_conf=/usr/local/apache2/conf/httpd.conf; fi
+                    fi
+                    ws_dir=""
+                    if disk_file "$ws_pre" "$ws_conf"; then
+                        ws_dir=$(web_read "$ws_pre$rp_path" 'tolower($1) == "serverroot" { gsub(/"/, "", $2); print $2; exit }') || ws_dir=""
+                    fi
+                    if [ -z "$ws_dir" ]; then ws_dir="${ws_conf%/*}"; fi ;;
+            esac
+            # The arguments and the directories are what the account of the process made them.
+            case "$ws_exe$ws_conf" in *"|"*|*[[:cntrl:]]*) echo "unread|the settings of $ws_name|a path with unusual characters"; continue ;; esac
+            if [ "$ws_id" = "?" ]; then printf 'server|%s|%s|%s|?|-\n' "$ws_kind" "$ws_exe" "$ws_conf"; continue; fi
+            # Root can run the program when nobody else can change it, nor chose the settings that it was started with.
+            ws_by=-
+            if real_path "$ws_pre" "$ws_exe" && only_root; then
+                if [ "${ws_who#*|}" = 0 ] || { real_path "$ws_pre" "$ws_conf" && only_root; }; then ws_by=root; fi
             fi
+            printf 'server|%s|%s|%s|%s|%s\n' "$ws_kind" "$ws_exe" "$ws_conf" "$ws_id" "$ws_by"
+            web_files "$ws_awk" "$ws_pre" "$ws_conf" "$ws_dir"
         done
     done
     if [ -n "$ws_apache" ]; then
-        printf '%s\n' "$1" | awk -F'|' '$1 == "file" { sub(/\/[^\/]*$/, "", $2); print $2 }' | while IFS= read -r ws_d; do
+        printf '%s\n' "$1" | awk -F'|' '$1 == "file" || $1 == "link" { sub(/\/[^\/]*$/, "", $2); print $2 }' | while IFS= read -r ws_d; do
             while [ -n "$ws_d" ]; do printf '%s\n' "$ws_d/.htaccess"; ws_d="${ws_d%/*}"; done
         done | sort -u | while IFS= read -r ws_f; do
-            if [ -f "$ws_f" ] && [ -r "$ws_f" ]; then
-                printf 'conf|%s\n' "$ws_f"
-                head -c "$CRED_MAX" "$ws_f" 2>/dev/null | awk "$WEB_AWK_APACHE" 2>/dev/null || true
+            if disk_file "" "$ws_f"; then
+                if late "the .htaccess files"; then break; fi
+                printf 'htaccess|%s\n' "$ws_f"
+                web_read "$rp_path" "$WEB_AWK_APACHE" || true
             fi
         done
     fi
@@ -1930,7 +2112,8 @@ WEB_MORE_CADDY="$AWK_RANDOM$AWK_PLACE"'
 
 # certificate_names FILE: the names in a certificate, with commas, and "|cloudflare" when only Cloudflare trusts it.
 certificate_names() {
-    openssl x509 -in "$1" -noout -text 2>/dev/null </dev/null | awk '
+    # shellcheck disable=SC2086
+    $ws_run openssl x509 -in "$1" -noout -text 2>/dev/null </dev/null | awk '
         /^ *Issuer:/ && /CloudFlare Origin/ { origin = "|cloudflare" }
         /^ *Subject:/ && match($0, /CN *= *[^,\/ ]+/) { cn = substr($0, RSTART, RLENGTH); sub(/^CN *= */, "", cn) }
         /DNS:/ { for (i = 1; i <= NF; i++) if ($i ~ /^DNS:/) { gsub(/^DNS:|,$/, "", $i); names = names (names == "" ? "" : ",") $i } }
@@ -1949,48 +2132,48 @@ changeable() {
 
 # emit_web_servers WEBSITES: what the output of emit_websites leaves out about each web server in it.
 emit_web_servers() {
-    printf '%s\n' "$1" | awk -F'|' '$1 == "server"' | while IFS='|' read -r wv_x wv_kind wv_exe wv_conf wv_id; do
-        wv_pre=""; wv_mounts=""; wv_pid=""
-        for wv_p in $(pgrep -x "${wv_exe##*/}" 2>/dev/null || true); do
-            [ "$(readlink "/proc/$wv_p/exe" 2>/dev/null | sed 's/ (deleted)$//')" = "$wv_exe" ] || continue
-            if [ "$wv_id" = "-" ]; then
-                [ "$(readlink "/proc/$wv_p/ns/pid" 2>/dev/null)" = "$(readlink /proc/1/ns/pid 2>/dev/null)" ] || continue
-            else
-                grep -q "$wv_id" "/proc/$wv_p/cgroup" 2>/dev/null || continue
-            fi
-            wv_pid="$wv_p"
-            # The workers are not root.
-            if [ "$(awk '$1 == "Uid:" { print $2 }' "/proc/$wv_p/status" 2>/dev/null)" = "0" ]; then break; fi
-        done
-        [ -n "$wv_pid" ] || continue
-        printf 'server|%s|%s|%s|%s\n' "$wv_kind" "$wv_exe" "$wv_conf" "$wv_id"
+    if timeout 5 true >/dev/null 2>&1; then ws_run="timeout${NL}5"; fi
+    time_for 15
+    printf '%s\n' "$1" | awk -F'|' '$1 == "server" && $5 != "?" && !seen[$0]++' | while IFS='|' read -r wv_x wv_kind wv_exe wv_conf wv_id wv_by; do
+        export WV_LINE="server|$wv_kind|$wv_exe|$wv_conf|$wv_id|$wv_by"
+        printf '%s\n' "$WV_LINE"
+        wv_what="the settings of $wv_kind in $wv_conf"
+        if late "$wv_what"; then continue; fi
+        case "$wv_kind" in
+            nginx) wv_names=nginx; wv_awk="$WEB_MORE_NGINX" ;;
+            apache) wv_names="apache2 httpd"; wv_awk="$WEB_MORE_APACHE" ;;
+            *) wv_names=caddy; wv_awk="$WEB_MORE_CADDY" ;;
+        esac
+        wv_pre=""; wv_mounts=""
         if [ "$wv_id" != "-" ]; then
-            wv_pre="/proc/$wv_pid/root"
+            for wv_p in $(for wv_n in $wv_names; do web_pids "$wv_n"; done); do
+                [ "$(readlink "/proc/$wv_p/exe" 2>/dev/null | sed 's/ (deleted)$//')" = "$wv_exe" ] || continue
+                if grep -v '/user\.slice/' "/proc/$wv_p/cgroup" 2>/dev/null | grep -q "$wv_id"; then wv_pre="/proc/$wv_p/root"; break; fi
+            done
+            if [ -z "$wv_pre" ]; then echo "unread|$wv_what|it does not run any more"; continue; fi
             for wv_engine in docker podman; do
                 [ -z "$wv_mounts" ] && command -v "$wv_engine" >/dev/null 2>&1 || continue
                 wv_mounts=$("$wv_engine" inspect --format '{{range .Mounts}}{{.Destination}}|{{.Source}}{{println}}{{end}}' "$wv_id" 2>/dev/null </dev/null) || wv_mounts=""
             done
         fi
-        if [ "$wv_kind" = "nginx" ]; then
-            printf 'version|%s\n' "$(grep -a -o 'nginx/[0-9][0-9.]*' "$wv_pre$wv_exe" 2>/dev/null | head -n 1)"
-            if grep -q ssl_reject_handshake "$wv_pre$wv_exe" 2>/dev/null; then echo "rejects"; fi
+        if [ "$wv_kind" = "nginx" ] && disk_file "$wv_pre" "$wv_exe"; then
+            # shellcheck disable=SC2086
+            printf 'version|%s\n' "$($ws_run grep -a -o 'nginx/[0-9][0-9.]*' "$wv_pre$rp_path" 2>/dev/null | head -n 1)"
+            # shellcheck disable=SC2086
+            if $ws_run grep -q ssl_reject_handshake "$wv_pre$rp_path" 2>/dev/null; then echo "rejects"; fi
         fi
-        wv_files=$(printf '%s\n' "$1" | awk -F'|' -v want="server|$wv_kind|$wv_exe|$wv_conf|$wv_id" '
-            $1 == "server" { on = ($0 == want) }
-            on && $1 == "conf" && $2 !~ /\/\.htaccess$/ { print $2 }')
-        wv_dirs=$(printf '%s\n' "$1" | awk -F'\t' -v want="server|$wv_kind|$wv_exe|$wv_conf|$wv_id" -v dir="${wv_conf%/*}" '
-            /^server\|/ { on = ($0 == want) }
-            on && $2 ~ /^(include|includeoptional)$/ { d = $3; if (d !~ /^\//) d = dir "/" d; sub(/\/[^\/]*$/, "", d); if (d !~ /[*?[]/) print d }')
+        # A line for each file and each directory of files: its name, and where it is without links.
+        wv_files=$(printf '%s\n' "$1" | awk -F'|' '$1 == "server" { on = ($0 == ENVIRON["WV_LINE"]) } on && $1 == "conf" { print $2 "|" $3 }')
+        wv_dirs=$(printf '%s\n' "$1" | awk -F'\t' -v dir="${wv_conf%/*}" '
+            /^server\|/ { on = ($0 == ENVIRON["WV_LINE"]) }
+            on && $2 ~ /^(include|includeoptional)$/ { d = $3; if (d !~ /^\//) d = dir "/" d; sub(/\/[^\/]*$/, "", d); if (d !~ /[*?[]/ && !seen[d]++) print d }' |
+            while IFS= read -r wv_d; do if real_path "$wv_pre" "$wv_d"; then printf '%s|%s\n' "$wv_d" "$rp_path"; fi; done)
+        printf '%s\n' "$wv_dirs" | awk -F'|' 'NF && $1 != $2 { print "link|" $0 }'
         if [ "$wv_id" = "-" ]; then
-            # Anybody can start a program that is called nginx. The packages of Caddy give it an account of its own.
-            if [ "$wv_kind" != "caddy" ] && [ "$(awk '$1 == "Uid:" { print $2 }' "/proc/$wv_pid/status" 2>/dev/null)" != "0" ]; then
-                printf 'others|%s\n' "$wv_exe"
-            fi
-            changeable "$wv_exe
-$wv_files
-$wv_dirs" | sed 's/^/others|/'
+            wv_others=$(changeable "$wv_exe$NL$(printf '%s\n%s\n' "$wv_files" "$wv_dirs" | cut -d'|' -f1)")
+            if [ -z "$wv_others" ] && [ "$wv_by" != "root" ]; then wv_others="$wv_exe"; fi
         else
-            changeable "$(printf '%s\n%s\n' "$wv_files" "$wv_dirs" | WV_MOUNTS="$wv_mounts" awk '
+            wv_others=$(changeable "$(printf '%s\n%s\n' "$wv_files" "$wv_dirs" | cut -d'|' -f2 | WV_MOUNTS="$wv_mounts" awk '
                 BEGIN { n = split(ENVIRON["WV_MOUNTS"], M, "\n") }
                 {
                     best = ""; to = ""
@@ -1999,29 +2182,26 @@ $wv_dirs" | sed 's/^/others|/'
                         if (P[1] != "" && index($0 "/", P[1] "/") == 1 && length(P[1]) > length(best)) { best = P[1]; to = P[2] substr($0, length(best) + 1) }
                     }
                     if (to != "") print to
-                }')" | sed 's/^/others|/'
+                }')")
+            if [ "$wv_by" != "root" ]; then wv_others="$wv_exe$NL$wv_others"; fi
         fi
-        wv_ifs="$IFS"; IFS='
-'
-        wv_certs="|"
-        case "$wv_kind" in
-            nginx) wv_awk="$WEB_MORE_NGINX" ;;
-            apache) wv_awk="$WEB_MORE_APACHE" ;;
-            *) wv_awk="$WEB_MORE_CADDY" ;;
-        esac
-        for wv_f in $wv_files; do
-            wv_out=$(head -c "$CRED_MAX" "$wv_pre$wv_f" 2>/dev/null | awk -v SQ="'" "$wv_awk" 2>/dev/null) || wv_out=""
-            printf 'conf|%s\nsum|%s\n' "$wv_f" "$(cksum < "$wv_pre$wv_f" 2>/dev/null | cut -d' ' -f1)"
-            [ -n "$wv_out" ] || continue
-            printf '%s\n' "$wv_out"
-            for wv_c in $(printf '%s\n' "$wv_out" | awk -F'\t' '$2 ~ /^(ssl_certificate|sslcertificatefile|tls)$/ && $3 != "_" { print $3 }'); do
-                case "$wv_certs" in *"|$wv_c|"*) continue ;; esac
-                wv_certs="$wv_certs$wv_c|"
-                case "$wv_c" in /*) wv_at="$wv_c" ;; *) wv_at="${wv_conf%/*}/$wv_c" ;; esac
-                printf 'cert|%s|%s\n' "$wv_c" "$(certificate_names "$wv_pre$wv_at")"
-            done
+        printf '%s\n' "$wv_others" | awk 'NF { print "others|" $0 }'
+        wv_out=$(printf '%s\n' "$wv_files" | while IFS='|' read -r wv_f wv_at; do
+            if [ -z "$wv_f" ]; then continue; fi
+            if late "$wv_what"; then break; fi
+            # The account that owns the directory can have put something else there since.
+            if ! disk_file "$wv_pre" "$wv_at" || [ "$rp_path" != "$wv_at" ]; then echo "unread|$wv_what|$wv_f has changed"; break; fi
+            # What a fix sees when it leaves out its own lines: the last line has an end.
+            # shellcheck disable=SC2086
+            printf 'conf|%s\nsum|%s\n' "$wv_f" "$($ws_run grep -a '' "$wv_pre$wv_at" 2>/dev/null | cksum | cut -d' ' -f1)"
+            web_read "$wv_pre$wv_at" "$wv_awk" || :
+        done)
+        printf '%s\n' "$wv_out"
+        printf '%s\n' "$wv_out" | awk -F'\t' '$2 ~ /^(ssl_certificate|sslcertificatefile|tls)$/ && $3 != "_" && !seen[$3]++ { print $3 }' | while IFS= read -r wv_c; do
+            if late "$wv_what"; then break; fi
+            case "$wv_c" in /*) wv_at="$wv_c" ;; *) wv_at="${wv_conf%/*}/$wv_c" ;; esac
+            if disk_file "$wv_pre" "$wv_at"; then printf 'cert|%s|%s\n' "$wv_c" "$(certificate_names "$wv_pre$rp_path")"; fi
         done
-        IFS="$wv_ifs"
     done
     return 0
 }

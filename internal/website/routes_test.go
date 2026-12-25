@@ -56,8 +56,8 @@ func TestRoutesOfNginx(t *testing.T) {
 		"server without a name":    {"server {\n  listen 8080;\n  location / {\n    proxy_pass http://localhost:9000;\n  }\n}\n", "http://host:8080/ http://localhost:9000 site.conf:3"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := front(t, "nginx", "", "/etc/nginx/nginx.conf", main, "/etc/nginx/conf.d/site.conf", c.conf)
-			if got := told(f.Routes()); got != c.want {
+			w := front(t, "nginx", "", "/etc/nginx/nginx.conf", main, "/etc/nginx/conf.d/site.conf", c.conf)
+			if got := told(w.Routes); got != c.want {
 				t.Errorf("got\n%s\nwant\n%s", got, c.want)
 			}
 		})
@@ -66,15 +66,15 @@ func TestRoutesOfNginx(t *testing.T) {
 
 // Nginx Proxy Manager keeps the address in variables, and passes the requests on in a file for all its websites.
 func TestRoutesOfNginxProxyManager(t *testing.T) {
-	f := front(t, "nginx", "",
+	w := front(t, "nginx", "",
 		"/etc/nginx/nginx.conf", "http {\n  set_real_ip_from 10.0.0.0/8;\n  set_real_ip_from 172.16.0.0/12;\n  include /data/nginx/proxy_host/*.conf;\n}\n",
 		"/data/nginx/proxy_host/1.conf", "server {\n  set $forward_scheme http;\n  set $server \"portainer\";\n  set $port 9000;\n  listen 80;\n  listen 443 ssl;\n"+
 			"  server_name panel.example.com;\n  location / {\n    include conf.d/include/proxy.conf;\n  }\n}\n",
 		"/etc/nginx/conf.d/include/proxy.conf", "add_header X-Served-By $host;\nproxy_pass $forward_scheme://$server:$port$request_uri;\n")
-	if got, want := told(f.Routes()), "https://panel.example.com/ http://portainer:9000 1.conf:8"; got != want {
+	if got, want := told(w.Routes), "https://panel.example.com/ http://portainer:9000 1.conf:8"; got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
-	if got := strings.Join(f.Believes(), " "); got != "10.0.0.0/8 172.16.0.0/12" {
+	if got := strings.Join(w.Believes, " "); got != "10.0.0.0/8 172.16.0.0/12" {
 		t.Error(got)
 	}
 }
@@ -99,8 +99,8 @@ func TestRoutesOfCaddy(t *testing.T) {
 		"for the host only":    {"http://localhost:8080 {\n\treverse_proxy localhost:9000\n}\n", "http://localhost:8080/ http://localhost:9000 Caddyfile:1"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := front(t, "caddy", "", "/etc/caddy/Caddyfile", c.conf)
-			if got := told(f.Routes()); got != c.want {
+			w := front(t, "caddy", "", "/etc/caddy/Caddyfile", c.conf)
+			if got := told(w.Routes); got != c.want {
 				t.Errorf("got\n%s\nwant\n%s", got, c.want)
 			}
 		})

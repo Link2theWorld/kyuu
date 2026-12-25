@@ -3,6 +3,7 @@ package website
 import (
 	"cmp"
 	"encoding/json"
+	"maps"
 	"net/netip"
 	"path"
 	"slices"
@@ -15,14 +16,13 @@ import (
 // first one leaves out.
 type Front struct {
 	*Server
-	Version string // such as nginx/1.18.0, or "" when not read
-	// Rejects reports whether this nginx knows ssl_reject_handshake.
-	Rejects bool
-	// Others lists files and directories of the web server that accounts other than root can change.
-	Others []string
+	version string
+	rejects bool
+	others  []string
 
 	certificates map[string]certificate // by the path in the settings
 	sums         map[string]string      // checksums of the files
+	top          []*directive           // its settings
 }
 
 type certificate struct {
@@ -50,7 +50,7 @@ func Fronts(servers []*Server, section string) []*Front {
 	for _, line := range strings.Split(section, "\n") {
 		f := strings.Split(line, "|")
 		switch {
-		case f[0] == "server" && len(f) == 5:
+		case f[0] == "server" && len(f) == 6:
 			done()
 			file = ""
 			i := slices.IndexFunc(servers, func(s *Server) bool {
@@ -58,21 +58,22 @@ func Fronts(servers []*Server, section string) []*Front {
 			})
 			if i >= 0 {
 				own := *servers[i]
-				own.files = map[string][]string{}
-				for name, lines := range servers[i].files {
-					own.files[name] = lines
-				}
+				own.files, own.links, own.spent = maps.Clone(own.files), maps.Clone(own.links), &cost{}
 				cur = &Front{Server: &own, certificates: map[string]certificate{}, sums: map[string]string{}}
 			}
 		case cur == nil:
+		case f[0] == "unread" && len(f) == 3:
+			cur.unread = cmp.Or(cur.unread, f[2])
 		case f[0] == "version" && len(f) == 2:
-			cur.Version = f[1]
+			cur.version = f[1]
 		case f[0] == "rejects":
-			cur.Rejects = true
+			cur.rejects = true
 		case f[0] == "others" && len(f) == 2:
-			cur.Others = append(cur.Others, f[1])
+			cur.others = append(cur.others, f[1])
 		case f[0] == "cert" && len(f) >= 3 && f[2] != "":
 			cur.certificates[f[1]] = certificate{strings.Split(strings.ToLower(f[2]), ","), len(f) > 3}
+		case f[0] == "link" && len(f) == 3:
+			cur.links[f[1]] = f[2]
 		case f[0] == "conf" && len(f) == 2:
 			file = f[1]
 		case f[0] == "sum" && len(f) == 2:
@@ -83,6 +84,28 @@ func Fronts(servers []*Server, section string) []*Front {
 	}
 	done()
 	return out
+}
+
+// WebServer works out what visitors meet. unread says why that is not known, or is "".
+func (f *Front) WebServer() (w WebServer, unread string) {
+	if f.unread == "" {
+		f.within(func() {
+			if f.Kind == "caddy" {
+				f.top = f.caddyFiles(f.Conf, 0)
+			} else if f.Kind == "nginx" {
+				f.top = f.tree(f.Conf, 0)
+			}
+			w = WebServer{
+				Kind: f.Kind, Exe: f.Exe, Conf: f.Conf, Version: f.version, Rejects: f.rejects, Others: f.others,
+				Include: f.include(OwnFile), TLS: f.tls(), Routes: f.routes(), Believes: f.believes(),
+			}
+			w.VersionShown, w.VersionLines = f.versionShown()
+		})
+	}
+	if f.unread != "" {
+		return WebServer{}, f.unread
+	}
+	return w, ""
 }
 
 func lineOf(l string) (number int, name string) {
@@ -154,7 +177,7 @@ func (a TLSAddress) Lone() []string {
 // serves reports whether a server_name of nginx stands for a name, which can be a wildcard itself.
 func serves(pattern, name string) bool {
 	if expr, ok := strings.CutPrefix(pattern, "~"); ok {
-		m, _ := matches(expr, name, true)
+		m, _ := try(expr, name, true)
 		return m && !strings.HasPrefix(name, "*")
 	}
 	pattern = strings.ToLower(pattern)
@@ -181,14 +204,14 @@ func Placeholder(name string) bool {
 	}, func(end string) bool { return strings.HasSuffix(name, end) })
 }
 
-// TLS returns the addresses at which nginx answers TLS connections.
-func (f *Front) TLS() []TLSAddress {
+// tls returns the addresses at which nginx answers TLS connections.
+func (f *Front) tls() []TLSAddress {
 	if f.Kind != "nginx" {
 		return nil
 	}
 	var out []*TLSAddress
 	encrypted := map[*TLSAddress]bool{}
-	for _, http := range f.tree(f.Conf, 0) {
+	for _, http := range f.top {
 		if http.name() != "http" {
 			continue
 		}
@@ -204,9 +227,10 @@ func (f *Front) TLS() []TLSAddress {
 			}
 			names = slices.DeleteFunc(names, func(n string) bool { return n == "" || n == "_" })
 			for _, d := range srv.block {
-				if d.name() != "listen" || strings.HasPrefix(d.arg(1), "unix:") || slices.Contains(d.words, "quic") {
+				if d.name() != "listen" || d.arg(1) == "" || strings.HasPrefix(d.arg(1), "unix:") || slices.Contains(d.words, "quic") {
 					continue
 				}
+				f.spend(len(names))
 				listen := nginxAddress(d.arg(1))
 				i := slices.IndexFunc(out, func(a *TLSAddress) bool { return a.Listen == listen })
 				if i < 0 {
@@ -233,8 +257,16 @@ func (f *Front) TLS() []TLSAddress {
 	var tls []TLSAddress
 	for _, a := range out {
 		if encrypted[a] {
+			a.File = f.realFile(a.File)
 			slices.Sort(a.Names)
 			a.Names = slices.Compact(a.Names)
+			// Lone compares them all.
+			f.spend(len(a.Names) * len(a.Certificate) / 100)
+			for _, n := range a.Names {
+				if strings.HasPrefix(n, "~") {
+					f.spend(len(a.Certificate))
+				}
+			}
 			tls = append(tls, *a)
 		}
 	}
@@ -289,9 +321,9 @@ func nginxAddress(a string) string {
 	return a
 }
 
-// Include returns the directory of the settings from which nginx reads a file with the given name inside of its http
+// include returns the directory of the settings from which nginx reads a file with the given name inside of its http
 // block, or "".
-func (f *Front) Include(name string) string {
+func (f *Front) include(name string) string {
 	depth, http := 0, false
 	for _, l := range f.files[f.Conf] {
 		w := strings.Split(l, "\t")[1:]
@@ -310,23 +342,24 @@ func (f *Front) Include(name string) string {
 				dir = path.Join(path.Dir(f.Conf), dir)
 			}
 			if ok, _ := path.Match(pattern, name); ok && !strings.ContainsAny(dir, "*?[") {
-				return path.Clean(dir)
+				return f.real(path.Clean(dir))
 			}
 		}
 	}
 	return ""
 }
 
-// VersionShown reports whether the answers of the server carry its version, and which lines of its settings ask for it.
-func (f *Front) VersionShown() (shown bool, lines []Line) {
+// versionShown reports whether the answers of the server carry its version, and which lines of its settings ask for it.
+func (f *Front) versionShown() (shown bool, lines []Line) {
 	switch f.Kind {
 	case "nginx":
 		var walk func(block *directive, on bool)
 		walk = func(block *directive, on bool) {
 			for _, d := range block.block {
+				f.spend(0)
 				if d.name() == "server_tokens" {
 					if on = d.arg(1) != "off"; on {
-						lines = append(lines, Line{d.file, d.line, d.arg(1), f.alone(d)})
+						lines = append(lines, Line{f.realFile(d.file), d.line, d.arg(1), f.alone(d)})
 					}
 				}
 			}
@@ -337,14 +370,14 @@ func (f *Front) VersionShown() (shown bool, lines []Line) {
 				}
 			}
 		}
-		for _, d := range f.tree(f.Conf, 0) {
+		for _, d := range f.top {
 			if d.name() == "http" {
 				walk(d, true)
 			}
 		}
 	case "apache":
 		shown = true
-		for _, d := range f.apacheTree(f.Conf, map[string]string{}, 0) {
+		for _, d := range f.apacheTree(f.Conf, f.files[f.Conf], map[string]string{}, 0) {
 			if d.name() == "servertokens" {
 				// The last one counts. With Major, the name is followed by a 2 and nothing else.
 				shown = !slices.Contains([]string{"prod", "productonly", "major"}, strings.ToLower(d.arg(1)))
@@ -371,14 +404,15 @@ const OwnFile = "kyuu.conf"
 // WebServer is a running web server the way the rules and the fixes see it. The paths of its settings are those on the
 // host, and "" for a file that is part of the image of a container.
 type WebServer struct {
-	Kind      string   `json:"server"`
-	Exe       string   `json:"exe"`
-	Conf      string   `json:"main_config_path"` // as the web server sees it
-	Container string   `json:"container,omitempty"`
-	Engine    string   `json:"engine,omitempty"`
-	Version   string   `json:"version,omitempty"`
-	Rejects   bool     `json:"rejects,omitempty"`
-	Others    []string `json:"others,omitempty"`
+	Kind      string `json:"server"`
+	Exe       string `json:"exe"`
+	Conf      string `json:"main_config_path"` // as the web server sees it
+	Container string `json:"container,omitempty"`
+	Engine    string `json:"engine,omitempty"`
+	Version   string `json:"version,omitempty"` // such as nginx/1.18.0, or "" when not read
+	Rejects   bool   `json:"rejects,omitempty"` // this nginx knows ssl_reject_handshake
+	// Others are files and directories of the web server that accounts other than root can change.
+	Others []string `json:"others,omitempty"`
 	// Include is the directory in which nginx finds more settings for all websites.
 	Include string       `json:"include_path,omitempty"`
 	TLS     []TLSAddress `json:"tls,omitempty"`

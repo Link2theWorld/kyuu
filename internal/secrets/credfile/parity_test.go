@@ -401,7 +401,7 @@ func TestScriptParity_EdgeCases(t *testing.T) {
 	}
 	for _, p := range []string{"/home/u1/litellm/config.yaml", "/etc/litellm/config.yml", "/app/proxy_server_config.yaml",
 		"/opt/gw/litellm_config.yaml", "/etc/rancher/k3s/k3s.yaml", "/home/last/.azure/accessTokens.json",
-		"/home/alias/.git-credentials"} {
+		"/data/alias-home/.git-credentials"} {
 		if _, ok := byPath[p]; !ok {
 			t.Errorf("%s must be analyzed", p)
 		}

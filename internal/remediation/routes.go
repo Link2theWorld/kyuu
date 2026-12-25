@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -28,10 +29,12 @@ func renderCloseRoute(h *Host, f core.Finding, _ map[string]string) core.Remedia
 	}
 	var urls []string
 	var lines []siteLine
+	sums := map[string]string{} // of the files
 	paths := sliceFromEvidence(sites[0], "match")
 	for _, s := range sites {
 		n, _ := toInt(s["line"])
 		lines = append(lines, siteLine{stringFromEvidence(s, "config_path"), n})
+		sums[stringFromEvidence(s, "config_path")] = stringFromEvidence(s, "sum")
 		if u := stringFromEvidence(s, "url"); !slices.Contains(urls, u) {
 			urls = append(urls, u)
 		}
@@ -40,19 +43,19 @@ func renderCloseRoute(h *Host, f core.Finding, _ map[string]string) core.Remedia
 	allow := h.insideNetworks(w)
 	byHand := ruleByHand(w.Kind, allow, paths)
 	unusual := !plainPath(w.Exe) || !plainPath(w.Conf) || w.Container != "" && !containerNameParam.MatchString(w.Container) ||
-		w.Kind == "caddy" && w.Container == "" && w.Conf != "/etc/caddy/Caddyfile" ||
+		w.Kind == "caddy" && w.Container == "" && w.Conf != "/etc/caddy/Caddyfile" || slices.Contains(w.Others, w.Exe) ||
 		slices.ContainsFunc(paths, func(p string) bool { return !routePathOf.MatchString(p) })
 	svc, _ := core.ServiceNamed(stringFromEvidence(ev, "service"))
 	switch {
 	case svc.Shell && !h.answersSSH():
 		return withheld(note("need_ssh", "port", stringFromEvidence(ev, "port")))
-	case len(w.Others) > 0:
+	case w.Container == "" && len(w.Others) > 0:
 		return withheld(othersChange(w))
 	case slices.ContainsFunc(lines, func(l siteLine) bool { return l.file == "" }):
 		return withheld(note("route_in_image", "container", w.Container, "url", url, "rule", byHand))
 	}
 	for i, s := range sites {
-		if unusual || s["fits"] != true || !plainPath(lines[i].file) || !checksumParam.MatchString(stringFromEvidence(s, "sum")) || !slices.Equal(sliceFromEvidence(s, "match"), paths) {
+		if unusual || s["fits"] != true || !plainPath(lines[i].file) || !checksumParam.MatchString(sums[lines[i].file]) || !slices.Equal(sliceFromEvidence(s, "match"), paths) {
 			return withheld(note("route_by_hand", "file", lines[i].file, "url", url, "name", name, "rule", byHand))
 		}
 	}
@@ -80,21 +83,22 @@ func renderCloseRoute(h *Host, f core.Finding, _ map[string]string) core.Remedia
 	}
 	plan.After = append(plan.After, note("route_check", "url", urls[0]))
 
-	// A line that the audit has counted can be in another website once somebody has changed the file. The lines of the
-	// rule itself do not count.
 	var files []string
 	var check []step
-	for i, l := range lines {
-		if !slices.Contains(files, l.file) {
+	at := map[string][]string{}
+	slices.SortFunc(lines, func(a, b siteLine) int { return cmp.Or(strings.Compare(a.file, b.file), a.line-b.line) })
+	for _, l := range slices.Compact(lines) {
+		if at[l.file] = append(at[l.file], strconv.Itoa(l.line)); len(at[l.file]) == 1 {
 			files = append(files, l.file)
-			check = append(check, run(`sh -c '[ "$(grep -vF %s %s | cksum | cut -d" " -f1)" = %s ] || { echo "%[2]s has changed since the audit. Run kyuu audit again."; exit 1; }'`,
-				mark, l.file, stringFromEvidence(sites[i], "sum")))
+			// A line that the audit has counted can be in another website once somebody has changed the file. The lines of
+			// the rule itself do not count.
+			check = append(check, run(`sh -c '[ "$(grep -avF %s %s | cksum | cut -d" " -f1)" = %s ] || { echo "%[2]s has changed since the audit. Run kyuu audit again."; exit 1; }'`,
+				mark, l.file, sums[l.file]))
 		}
 	}
-	slices.SortFunc(lines, func(a, b siteLine) int { return cmp.Or(strings.Compare(a.file, b.file), a.line-b.line) })
 	args := []string{w.Engine, w.Container, w.Exe, w.Conf, "    " + strings.Join(refuseStrangers(w.Kind, allow, paths, mark, " # Added by KYUU "+label), "\n    ")}
-	for _, l := range slices.Compact(lines) {
-		args = append(args, fmt.Sprintf("%d:%s", l.line, l.file))
+	for _, file := range files {
+		args = append(args, strings.Join(at[file], ",")+":"+file)
 	}
 	change, undo := []step{script(hideFile, args...)}, withoutRule(w, mark, files)
 	if svc.Shell {
@@ -138,12 +142,13 @@ func ruleByHand(server string, allow, paths []string) string {
 }
 
 // withoutRule takes the lines with a mark out of some files. A service can run these steps, unlike the script that adds
-// the lines: they need no variables.
+// the lines. Like the script, they open a file and then check what is open: the account that owns the directory can put a
+// link to another file there at any time. Without -a, grep leaves out comments in an old Chinese encoding.
 func withoutRule(w *website.WebServer, mark string, files []string) []step {
 	kept := "/run/" + mark
 	var out []step
 	for _, f := range files {
-		out = append(out, run("sh -c 'umask 077; grep -vF %[1]s %[2]s >%[3]s && cat %[3]s >%[2]s && rm %[3]s'", mark, f, kept))
+		out = append(out, run(`sh -c 'umask 077; it=/proc/self/fd/3; [ -f %[2]s ] && exec 3<%[2]s && [ "$(readlink $it) $(stat -L -c %%h $it)" = "%[2]s 1" ] && grep -avF %[1]s $it >%[3]s && cat %[3]s >$it && rm %[3]s'`, mark, f, kept))
 	}
 	web := w.Exe
 	if w.Container != "" {

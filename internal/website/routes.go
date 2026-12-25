@@ -32,8 +32,8 @@ func (r Route) URL(host string) string {
 	return Site{Name: r.Name, Port: r.Port, TLS: r.TLS, Path: r.Path}.URL(host)
 }
 
-// Routes returns what nginx or Caddy pass on.
-func (f *Front) Routes() []Route {
+// routes returns what nginx or Caddy pass on.
+func (f *Front) routes() []Route {
 	var out []Route
 	switch f.Kind {
 	case "nginx":
@@ -42,7 +42,7 @@ func (f *Front) Routes() []Route {
 		out = f.caddyRoutes()
 	}
 	for i := range out {
-		out[i].Sum = f.sums[out[i].File]
+		out[i].Sum, out[i].File = f.sums[out[i].File], f.realFile(out[i].File)
 	}
 	return out
 }
@@ -56,7 +56,7 @@ func routeOf(site Site, to []string) Route {
 
 func (f *Front) nginxRoutes() []Route {
 	var out []Route
-	for _, http := range f.tree(f.Conf, 0) {
+	for _, http := range f.top {
 		if http.name() != "http" {
 			continue
 		}
@@ -67,6 +67,7 @@ func (f *Front) nginxRoutes() []Route {
 			switch d.name() {
 			case "upstream":
 				groups[d.arg(1)] = append(groups[d.arg(1)], d.arg(2))
+				f.spend(len(groups[d.arg(1)]))
 			case "geo":
 				checks = append(checks, d.arg(1))
 			}
@@ -91,15 +92,16 @@ func (f *Front) nginxRoutes() []Route {
 					inner := scope.enter(l.block, pattern)
 					walk(l.block, inner)
 					to := passedTo(l.block, values(srv.block, l.block), groups)
+					f.spend(len(to))
 					if len(to) == 0 || inner.closed || inner.login || turnsAway(l.block, checks) {
 						continue
 					}
 					site.Path = ""
-					for _, uri := range visits(modifier, pattern) {
+					for _, uri := range f.visits(modifier, pattern) {
 						// A longer or a more exact location can take a request, or the server answers it before.
-						chain, _, known := nginxLocate(srv.block, uri)
+						chain, _, known := f.nginxLocate(srv.block, uri)
 						here := !known || strings.HasPrefix(pattern, "@") || len(chain) > 0 && chain[len(chain)-1] == l
-						if here && !nginxAnswers(srv.block, uri) && !nginxAnswers(l.block, uri) {
+						if here && !f.nginxAnswers(srv.block, uri) && !f.nginxAnswers(l.block, uri) {
 							site.Path = uri
 							break
 						}
@@ -175,7 +177,7 @@ func passedTo(block []*directive, vars map[string]string, groups map[string][]st
 }
 
 var (
-	variable = regexp.MustCompile(`\$[A-Za-z0-9_]+`)
+	nginxVariable = regexp.MustCompile(`\$[A-Za-z0-9_]+`)
 	// restOfRequest is what stands behind the address of a program when nginx passes the path on by itself.
 	restOfRequest = regexp.MustCompile(`\$(request_uri|uri|document_uri|is_args|args|query_string|[0-9]).*$`)
 )
@@ -184,7 +186,10 @@ var (
 // request.
 func program(target string, vars map[string]string) (scheme, host string) {
 	for range 3 { // a variable can hold another one
-		target = variable.ReplaceAllStringFunc(target, func(v string) string {
+		if len(target) > maxPattern {
+			return "", ""
+		}
+		target = nginxVariable.ReplaceAllStringFunc(target, func(v string) string {
 			if to, ok := vars[v]; ok {
 				return to
 			}
@@ -227,7 +232,7 @@ var (
 )
 
 // visits returns paths that a location of nginx can be for.
-func visits(modifier, pattern string) []string {
+func (f *Front) visits(modifier, pattern string) []string {
 	switch {
 	case strings.HasPrefix(pattern, "@"):
 		return []string{"/"} // where other locations send what they do not have
@@ -246,21 +251,20 @@ func visits(modifier, pattern string) []string {
 		text = "/" + text
 	}
 	return slices.DeleteFunc([]string{text, text + "/", text + "x"}, func(uri string) bool {
-		m, known := matches(pattern, uri, modifier == "~*")
+		m, known := f.try(pattern, uri, modifier == "~*")
 		return !m || !known
 	})
 }
 
 func (f *Front) caddyRoutes() []Route {
 	var out []Route
-	top := f.caddyFiles(f.Conf, 0)
 	snippets := map[string][]*directive{}
-	for _, d := range top {
+	for _, d := range f.top {
 		if d.name() == "snippet" {
 			snippets[d.arg(1)] = d.block
 		}
 	}
-	for _, d := range top {
+	for _, d := range f.top {
 		if d.name() != "site" && d.name() != "bare" {
 			continue
 		}
@@ -276,7 +280,7 @@ func (f *Front) caddyRoutes() []Route {
 					continue
 				}
 				seen = append(seen, proxy)
-				to := caddyPrograms(block, proxy)
+				to := c.programs(block, proxy)
 				if len(to) == 0 {
 					continue
 				}
@@ -300,6 +304,7 @@ func (c *caddySite) paths(block []*directive, prefix string) []string {
 		}
 	}
 	for _, d := range block {
+		c.server.spend(0)
 		if place(d) < 0 {
 			continue
 		}
@@ -349,6 +354,7 @@ func (c *caddySite) passed(block []*directive, v caddyVisit, in *directive, rout
 	}
 	handled := false
 	for _, d := range order {
+		c.server.spend(0)
 		handle := strings.TrimSuffix(d.name(), "_path") == "handle"
 		if place(d) < 0 || handle && handled || !c.fits(d.arg(1), v) {
 			continue
@@ -373,9 +379,10 @@ func (c *caddySite) passed(block []*directive, v caddyVisit, in *directive, rout
 	return nil, nil, nil
 }
 
-// caddyPrograms returns the programs of a reverse_proxy.
-func caddyPrograms(block []*directive, proxy *directive) []string {
+// programs returns those that a reverse_proxy passes requests to.
+func (c *caddySite) programs(block []*directive, proxy *directive) []string {
 	var out []string
+	c.server.spend(0)
 	for _, d := range block {
 		if d.name() == "passes" && d.file == proxy.file && d.line == proxy.line {
 			if a := withPort(program(d.arg(1), nil)); a != "" && !slices.Contains(out, a) {
@@ -398,13 +405,13 @@ func (c *caddySite) alone(block []*directive, proxy *directive, to []string) (pa
 		return paths, len(paths) > 0
 	}
 	return nil, !slices.ContainsFunc(block, func(d *directive) bool {
-		return place(d) >= slices.Index(caddyOrder, "handle") && !slices.Equal(caddyPrograms(block, d), to)
+		return place(d) >= slices.Index(caddyOrder, "handle") && !slices.Equal(c.programs(block, d), to)
 	})
 }
 
-// Believes returns the networks from which nginx takes a request with the address of somebody else: whoever connects from
+// believes returns the networks from which nginx takes a request with the address of somebody else: whoever connects from
 // there says himself which address he has.
-func (f *Front) Believes() []string {
+func (f *Front) believes() []string {
 	var out []string
 	var walk func(block []*directive)
 	walk = func(block []*directive) {
@@ -421,6 +428,6 @@ func (f *Front) Believes() []string {
 			walk(d.block)
 		}
 	}
-	walk(f.tree(f.Conf, 0))
+	walk(f.top)
 	return out
 }

@@ -114,6 +114,8 @@ var (
 	secretNameEnd = regexp.MustCompile(`(?i)(passw(or)?d|passphrase|secret|token|key)s?$`)
 	secretWord    = regexp.MustCompile(`(?i)\b(passw(or)?d|passphrase|secret|token|key)s?\b`)
 	eastAsianText = regexp.MustCompile(`[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]`)
+	// quotedAndComment matches a value in quotes with a comment behind it.
+	quotedAndComment = regexp.MustCompile(`^(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')(?:[\s,;)}\]]*(?://|/\*)|[\s,;)}\]]+#)`)
 )
 
 // HashSecretValue computes the lowercase 64-char SHA-256 hex digest of a raw secret value.
@@ -375,6 +377,9 @@ func parseKeyValueLine(line string) (key, val string, ok bool) {
 
 func cleanScalarValue(raw string) string {
 	s := strings.TrimSpace(raw)
+	if m := quotedAndComment.FindStringSubmatch(s); m != nil {
+		return m[1] + m[2]
+	}
 	// A JSON member ("KEY": "value",) ends with a comma after the closing quote; drop it
 	// so the fingerprint covers the value alone and matches the same value in a .env file.
 	if t := strings.TrimSpace(strings.TrimSuffix(s, ",")); t != s && len(t) >= 2 &&
@@ -437,6 +442,7 @@ var stockAssignments = map[[2]string]bool{
 // isText reports whether a value is a text for people or a piece of a program. Such a value names a password itself, as
 // in `password: "Enter your password"`, or its key is not the name of one, as in `passwordHint: "At least 8 characters"`.
 func isText(key, val string) bool {
+	val, _, _ = strings.Cut(val, " // ") // a comment can be in any language
 	return eastAsianText.MatchString(val) || strings.Contains(val, " ") && (!secretNameEnd.MatchString(key) || secretWord.MatchString(val))
 }
 
@@ -751,6 +757,10 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 				"value_sha256":       h.ValueSHA256,
 				"estimated_age_days": h.EstimatedAgeDays,
 				"in_repository":      repository,
+			}
+			if !repository {
+				// Without /proc, as on a Mac, a command cannot look at a file that it has opened.
+				data["owner_uid"], data["path_is_fixed"] = file.UID, file.PathIsFixed() || runtime.GOOS != "linux"
 			}
 			factKey := h.Location + ":" + intToStr(h.Line) + ":" + h.KeyName
 			facts = append(facts, core.NewFact(CollectorIDScanner, targetID, FactKindSecretMetadata, factKey, data))

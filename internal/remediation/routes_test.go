@@ -52,13 +52,27 @@ func TestStrangersAreRefusedAtTheWebServer(t *testing.T) {
 		want, undo             []string
 	}{
 		"nginx, a way into a shell": {nil, nil, "nginx", guarded, "route_check", []string{
-			`sudo sh -c '[ "$(grep -vF kyuu-`, ` /etc/nginx/conf.d/docker.conf | cksum | cut -d" " -f1)" = 4038471504 ] || { echo "/etc/nginx/conf.d/docker.conf has changed since the audit. Run kyuu audit again."; exit 1; }' &&`, "After=ufw.service firewalld.service nginx.service\n", `ExecStart=-/usr/bin/env sh -c '\''umask 077; grep -vF kyuu-`, "systemctl enable --quiet kyuu-undo-route-",
+			`sudo sh -c '[ "$(grep -avF kyuu-`, ` /etc/nginx/conf.d/docker.conf | cksum | cut -d" " -f1)" = 4038471504 ] || { echo "/etc/nginx/conf.d/docker.conf has changed since the audit. Run kyuu audit again."; exit 1; }' &&`, "After=ufw.service firewalld.service nginx.service\n", `ExecStart=-/usr/bin/env sh -c '\''umask 077; `, `stat -L -c %%h `, "systemctl enable --quiet kyuu-undo-route-",
 			` kyuu '' '' '/usr/sbin/nginx' '/etc/nginx/nginx.conf' '    allow 10.0.0.0/8; allow 192.168.0.0/16; allow fc00::/7; deny all; # Added by KYUU for docker.example.com, kyuu-`, `' '4:/etc/nginx/conf.d/docker.conf'`},
-			[]string{"grep -vF kyuu-", " /etc/nginx/conf.d/docker.conf >/run/kyuu-", " >/etc/nginx/conf.d/docker.conf && rm /run/kyuu-", "/usr/sbin/nginx -t -q -c /etc/nginx/nginx.conf", "/usr/sbin/nginx -s reload -c /etc/nginx/nginx.conf"}},
+			[]string{`exec 3</etc/nginx/conf.d/docker.conf && [ "$(readlink $it) $(stat -L -c %h $it)" = "/etc/nginx/conf.d/docker.conf 1" ] && grep -avF kyuu-`, " $it >/run/kyuu-", " >$it && rm /run/kyuu-", "/usr/sbin/nginx -t -q -c /etc/nginx/nginx.conf", "/usr/sbin/nginx -s reload -c /etc/nginx/nginx.conf"}},
 		"nginx": {grafana, nil, "nginx", "route_closes", "route_over_ssh,route_check", []string{"deny all; # Added by KYUU for docker.example.com, kyuu-"}, nil},
 		"nginx in a container": {inBox(grafana), []core.Fact{hostFact("container.runtime", "web", map[string]any{"name": "web", "engine": "docker", "network_mode": "bridge"})},
 			"nginx_container", "route_closes", "route_over_ssh,route_check", []string{" kyuu 'docker' 'web' '/usr/sbin/nginx' ", "allow 10.0.0.0/8; allow 192.168.0.0/16; "}, []string{"docker exec web /usr/sbin/nginx -s reload"}},
-		"Tailscale": {grafana, []core.Fact{tailscale}, "nginx", "route_closes", "route_over_ssh,route_check", []string{"allow fc00::/7; allow 100.64.0.0/10; deny all;"}, nil},
+		"several websites": {func(ev, site map[string]any, w *website.WebServer) {
+			grafana(ev, site, w)
+			more := func(file string, line int) map[string]any {
+				other := maps.Clone(site)
+				other["config_path"], other["line"] = file, line
+				return other
+			}
+			ev["websites"] = []map[string]any{more("/etc/nginx/conf.d/docker.conf", 20), site, more("/etc/nginx/conf.d/api.conf", 2), site}
+		}, nil, "nginx", "route_closes", "route_over_ssh,route_check", []string{"/etc/nginx/conf.d/api.conf | cksum", "/etc/nginx/conf.d/docker.conf | cksum", "' '2:/etc/nginx/conf.d/api.conf' '4,20:/etc/nginx/conf.d/docker.conf'"}, nil},
+		"settings of an account in a container": {inBox(func(ev, site map[string]any, w *website.WebServer) {
+			grafana(ev, site, w)
+			w.Others = []string{"/home/deploy/web"}
+		}), nil, "nginx_container", "route_closes", "route_over_ssh,route_check", nil, nil},
+		"program of an account in a container": {inBox(func(_, _ map[string]any, w *website.WebServer) { w.Others = []string{"/usr/sbin/nginx"} }), nil, "", "route_by_hand", "", nil, nil},
+		"Tailscale":                            {grafana, []core.Fact{tailscale}, "nginx", "route_closes", "route_over_ssh,route_check", []string{"allow fc00::/7; allow 100.64.0.0/10; deny all;"}, nil},
 		"private network of the provider": {grafana, []core.Fact{hostFact("host.network", "more", map[string]any{"addresses": []string{"eth1 172.31.5.9/20", "docker0 172.17.0.1/16"}, "address": "203.0.113.10"})},
 			"nginx", "route_closes", "route_over_ssh,route_check", nil, nil},
 		"strangers choose their address": {func(ev, site map[string]any, w *website.WebServer) {

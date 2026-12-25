@@ -312,8 +312,8 @@ func TestOldCollectorOnTheHost(t *testing.T) {
 		raw  string
 		want int
 	}{
-		"before services":          {old, 2},
-		"before application files": {services, 1},
+		"before services":          {old, 3},
+		"before application files": {services, 2},
 		"current script":           {strings.Replace(services, "===KYUU_END===", "===KYUU_SECTION:app_files===\n===KYUU_END===", 1), 0},
 	} {
 		facts, err := collectors.ParseSSHOutput("ssh", core.TargetConfig{ID: "h"}, tc.raw)
