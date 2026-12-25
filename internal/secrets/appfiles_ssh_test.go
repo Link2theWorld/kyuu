@@ -231,14 +231,17 @@ func TestNamesOfApplicationDirectories(t *testing.T) {
 	}
 }
 
-// appFiles returns the lines of the app_files section for a root directory, with what the collector knows of containers
-// and commands that run before it.
-func appFiles(t *testing.T, root, containers, before string) []string {
+// appFiles returns the lines of the app_files section for a root directory, with what the collector knows of
+// containers. It finds the programs in bin before those of the system.
+func appFiles(t *testing.T, root, containers, bin string) []string {
 	t.Helper()
 	definitions, _, _ := strings.Cut(scripts.ReadonlyCollect, "\nis_root() {\n")
+	if bin != "" {
+		definitions = strings.Replace(definitions, "\nPATH=\"", "\nPATH=\""+bin+":", 1)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", before+"\nset -- --fixture-root \"$ROOT\"\n"+definitions+"\nemit_app_files \"$ROOT\" \"$CONTAINERS\"")
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "set -- --fixture-root \"$ROOT\"\n"+definitions+"\nemit_app_files \"$ROOT\" \"$CONTAINERS\"")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "ROOT=" + root, "CONTAINERS=" + containers}
@@ -288,7 +291,13 @@ func TestNetworkDrives(t *testing.T) {
 		t.Fatal(err)
 	}
 	var files []string
-	lines := appFiles(t, root, "", `timeout() { shift; case "$*" in *backup) "$@" ;; "ls "*) return 124 ;; *) "$@" ;; esac; }`)
+	// Nothing ends a program that waits for some drives, such as the one at /nas here.
+	bin := t.TempDir()
+	timeout := "#!/bin/sh\nshift\ncase \"$*\" in *backup) exec \"$@\" ;; \"ls \"*/srv/nas) exit 124 ;; \"ls \"*) exec sleep 60 ;; *) exec \"$@\" ;; esac\n"
+	if err := os.WriteFile(filepath.Join(bin, "timeout"), []byte(timeout), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lines := appFiles(t, root, "", bin)
 	for _, line := range strings.Split(kinds(lines, "file"), "\n") {
 		files = append(files, strings.Split(line, "|")[1])
 	}

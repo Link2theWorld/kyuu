@@ -199,6 +199,7 @@ emit_authorized_keys() {
                 print $1, path
             }
         }' "$1" | while read -r ak_user ak_path; do
+        answers "$2" "$ak_path" || continue
         ak_file="$2$ak_path"
         [ -f "$ak_file" ] && [ -r "$ak_file" ] || continue
         echo "[user=${ak_user} path=${ak_path} attr=$(locked "$ak_file") dir_attr=$(locked "$(dirname "$ak_file")")]"
@@ -766,7 +767,8 @@ late() {
 
 gone_drives() {
     # $1 root directory of a program, $2 its mounts: prints the places of network drives that do not answer, each with a
-    # "|" behind it. A look at a place of autofs would mount what belongs there.
+    # "|" behind it. A look at a place of autofs would mount what belongs there. Nothing ends a program that waits for
+    # the answer of some drives, so nobody waits for it, and it runs in a shell of its own, which has no pipe of this one.
     { [ -r "$2" ] && awk -v root="$1" '
         { gsub(/\\040/, " ", $2); kind[$2] = $3 }
         END {
@@ -776,11 +778,28 @@ gone_drives() {
                 if (net || kind[place] == "autofs") print (net && n <= 100 ? "ask" : "gone"), root place
             }
         }' "$2"; } 2>/dev/null | {
+        gd_asked=""
         while read -r gd_do gd_place; do
-            if [ "$gd_do" = gone ]; then printf '%s|' "$gd_place"; continue; fi
-            { timeout 3 ls -a "$gd_place" >/dev/null 2>&1 || case "$?" in 124|127|143) printf '%s|' "$gd_place" ;; esac; } &
+            echo "$gd_do $gd_place"
+            if [ "$gd_do" = gone ]; then continue; fi
+            gd_asked=1
+            sh -c 'timeout 3 ls -a "$1" >/dev/null || case "$?" in 124|127|143) exit ;; esac; echo "here $1"' sh "$gd_place" 2>/dev/null &
         done
-        wait
+        echo all
+        if [ -n "$gd_asked" ]; then sh -c 'sleep 4; echo late' 2>/dev/null & fi
+    } | {
+        gd_open="|"; gd_all=""
+        while read -r gd_do gd_place; do
+            case "$gd_do" in
+                gone) printf '%s|' "$gd_place" ;;
+                ask) gd_open="$gd_open$gd_place|" ;;
+                here) gd_open="${gd_open%%"|$gd_place|"*}|${gd_open#*"|$gd_place|"}" ;;
+                all) gd_all=1 ;;
+                late) break ;;
+            esac
+            if [ -n "$gd_all" ] && [ "$gd_open" = "|" ]; then break; fi
+        done
+        printf '%s' "${gd_open#|}"
     }
 }
 # Whoever looks at a drive whose server is gone waits for ever, so nothing below these places is touched.
@@ -2036,7 +2055,7 @@ emit_compose_files() {
         # sudo sets some variables anew, so .env does not decide about them.
         cf_names=$(printf '%s\n' "${cf_env:-.env}" | tr ',' '\n' | while IFS= read -r cf_file; do
             case "$cf_file" in (/*) ;; (*) cf_file="${cf_dir}/${cf_file}" ;; esac
-            [ -f "$cf_file" ] && [ -r "$cf_file" ] || continue
+            real_path "" "$cf_file" && [ -f "$cf_file" ] && [ -r "$cf_file" ] || continue
             awk '
                 match($0, /^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=/) {
                     name = substr($0, 1, RLENGTH - 1)
@@ -2046,7 +2065,7 @@ emit_compose_files() {
         done)
         printf '%s\n' "$cf_files" | tr ',' '\n' | while IFS= read -r cf_file; do
             case "$cf_file" in /*) ;; *) continue ;; esac
-            if [ -r "$cf_file" ]; then
+            if real_path "" "$cf_file" && [ -r "$cf_file" ]; then
                 emit_compose_file "$cf_file" "$cf_names"
             else
                 printf 'unread|%s|not readable\n' "$cf_file"
