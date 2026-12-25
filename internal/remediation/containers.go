@@ -401,12 +401,13 @@ func renderAIServiceSettings(h *Host, f core.Finding, _ map[string]string) core.
 			}
 		}
 		if slices.Sort(ports); len(ports) > 0 {
-			var names, forward []string
+			var names []string
 			for _, p := range ports {
-				names, forward = append(names, strconv.Itoa(p)), append(forward, fmt.Sprintf("-L %d:127.0.0.1:%d", p, p))
+				names = append(names, strconv.Itoa(p))
 			}
+			options, here := forward(ports, func(int) string { return "127.0.0.1" })
 			before = append(before, note("host_only", "name", c.Name))
-			after = append(after, note("over_ssh", "port", strings.Join(names, ", "), "command", h.sshCommand(forward...)))
+			after = append(after, note("over_ssh", "port", strings.Join(names, ", "), "address", here, "command", h.sshCommand(options...)))
 		}
 		after = append(after, note("key_in_log", "name", c.Name, "command", h.command([]step{run("docker logs %s 2>&1 | grep -i token", shellWord(c.Name))})))
 		// The token alone keeps nobody out: the page gives it to everybody who loads it.

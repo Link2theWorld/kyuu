@@ -98,7 +98,7 @@ type HostSocket struct {
 	SocketUnit string
 	ConfigPath string
 	Container  string
-	// Published is true when the container engine forwards the port to the container.
+	// Published is true when the kernel forwards the port to the container.
 	Published bool
 	Tunnel    string
 	// Open is true when an internet address can reach the port through the packet filter.
@@ -110,6 +110,8 @@ type HostSocket struct {
 	// "firewalld public service ssh".
 	FirewallSpecs []string
 	Clients       []HostClient
+	// ClientsRead is false when the audit could not see who is connected.
+	ClientsRead bool
 }
 
 // HostClient is a machine connected to a socket during the audit.
@@ -429,7 +431,7 @@ func socketFromFact(f core.Fact) HostSocket {
 		Proto: factStr(f, "proto"), Bind: factStr(f, "bind_address"), Port: factInt(f, "port"), Process: factStr(f, "process"),
 		Service: factStr(f, "service"), Unit: factStr(f, "unit"), SocketUnit: factStr(f, "socket_unit"), ConfigPath: factStr(f, "config_path"),
 		Container: factStr(f, "container"), Published: factBool(f, "published"), Tunnel: factStr(f, "tunnel"), Open: factBool(f, "firewall_allowed"), FirewallSpecs: factList(f, "firewall_specs"),
-		RulesLetIn: factBool(f, "rules_let_in"),
+		RulesLetIn: factBool(f, "rules_let_in"), ClientsRead: factBool(f, "clients_read"),
 	}
 	switch factStr(f, "firewall_basis") {
 	case "profile_disabled", "firewall_service_stopped":

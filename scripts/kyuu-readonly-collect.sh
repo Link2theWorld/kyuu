@@ -73,6 +73,11 @@ sha256_stdin() {
     fi
 }
 
+# word NAME: a name in one word. Every user of the host names his own programs and directories.
+word() {
+    printf '%s' "$1" | tr '\001-\040\177' '_'
+}
+
 # without_values FILE: passwd or group without the digest of a password, which old systems keep in the second field, and
 # without what somebody wrote about an account.
 without_values() {
@@ -146,6 +151,8 @@ emit_sudoers_files() {
     if [ -r "${base_etc}/sudoers" ]; then
         echo "[/etc/sudoers]"
         sudoers_rules "${base_etc}/sudoers"
+    elif [ -e "${base_etc}/sudoers" ]; then
+        echo "unread|/etc/sudoers|permission denied"
     fi
     if [ -d "${base_etc}/sudoers.d" ]; then
         for f in "${base_etc}/sudoers.d"/*; do
@@ -737,7 +744,7 @@ emit_app_files() {
     if [ -n "$_ap_r" ]; then CRED_ROOT_REAL=$(CDPATH= cd -P "$_ap_r" 2>/dev/null && pwd -P) || return 0; fi
     {
         # shellcheck disable=SC2086
-        if $_ap_run find "$@" -xdev -maxdepth 8 \
+        if $_ap_run find "$@" -xdev -maxdepth 8 -name '*[[:cntrl:]]*' -prune -o \
             \( -type d \( -name node_modules -o -name vendor -o -name .git -o -name .cache -o -name .npm -o -name .cargo \
                 -o -name .rustup -o -name .venv -o -name venv -o -name site-packages -o -name __pycache__ \) -prune \) -o \
             \( -type f \( -name .env -o -name '.env~' -o -name '.env.*' -o -name '*.env' -o -name 'compose.yml' -o -name 'compose.yaml' \
@@ -774,7 +781,7 @@ emit_programs() {
     pr_ns=$(readlink /proc/1/ns/pid 2>/dev/null) || return 0
     {
         cat /proc/[0-9]*/status 2>/dev/null | awk '
-            $1 == "Name:" { name = $2 }
+            $1 == "Name:" { name = $2; gsub(/[|\001-\037\177]/, "_", name) }
             $1 == "Pid:" { pid = $2 }
             $1 == "Uid:" { uid = $3 }
             $1 == "Gid:" { gid = $3 }
@@ -785,7 +792,7 @@ emit_programs() {
             }' | while read -r pr_pid pr_who; do
             [ "$(readlink "/proc/$pr_pid/ns/pid" 2>/dev/null)" = "$pr_ns" ] || continue
             pr_cwd=$(readlink "/proc/$pr_pid/cwd" 2>/dev/null) || continue
-            printf 'program|%s|%s\n' "$pr_who" "$pr_cwd"
+            case "$pr_cwd" in *'|'*|*[[:cntrl:]]*) ;; *) printf 'program|%s|%s\n' "$pr_who" "$pr_cwd" ;; esac
             { tr '\000' '\n' < "/proc/$pr_pid/cmdline" | sed 's/^-*[A-Za-z-]*=//' | program_paths "$pr_who"; } 2>/dev/null || true
         done
         # What does not run now: other services, the workers of PHP, and the jobs of cron.
@@ -879,7 +886,7 @@ function finish(c) {
         w = w c; i++
     }
     if (lua) q = ""
-    else if (q != "") w = w "\n"
+    else if (q != "") w = w " "
     else if (w != "") { W[++n] = w; w = "" }
 }
 '
@@ -1006,7 +1013,7 @@ function test(text,   i) {
         if (c == "#" && w == "") break
         w = w c; i++
     }
-    if (q != "") { w = w "\n"; next }
+    if (q != "") { w = w " "; next }
     if (w == "{") { open = 1; w = "" }
     if (w ~ /\\$/) { w = substr(w, 1, length(w) - 1); more = 1 }
     if (w != "") { W[++n] = w; w = "" }
@@ -1020,7 +1027,7 @@ END { while (depth-- > 0) print NR "\t}" }
 web_files() {
     # $1 awk program, $2 prefix for reading, $3 main file, $4 directory of relative includes, which is that of the file
     # itself without one: the main file and every file it includes.
-    if [ ! -f "$2$3" ] || [ ! -r "$2$3" ]; then echo "unread|the settings of $ws_name in $3|no such file"; return 0; fi
+    if [ ! -f "$2$3" ] || [ ! -r "$2$3" ]; then printf 'unread|the settings of %s in %s|no such file\n' "$ws_name" "$3"; return 0; fi
     wf_todo="$3"; wf_seen="|"; wf_n=0
     while [ -n "$wf_todo" ] && [ "$wf_n" -lt 300 ]; do
         wf_next=""
@@ -1036,6 +1043,7 @@ web_files() {
             if [ -z "$2" ]; then
                 for wf_i in $(printf '%s\n' "$wf_out" | awk -F'\t' '$2 ~ /^(root|alias|documentroot)$/ { print $NF }'); do
                     wf_g=$(readlink -f "$wf_i" 2>/dev/null) || continue
+                    case "$wf_i$wf_g" in *'|'*|*[[:cntrl:]]*) continue ;; esac
                     if [ "$wf_g" != "${wf_i%/}" ]; then printf 'link|%s|%s\n' "${wf_i%/}" "$wf_g"; fi
                 done
             fi
@@ -1083,8 +1091,7 @@ emit_websites() {
                     ws_conf=/etc/nginx/nginx.conf
                     if [ -f "$ws_pre${ws_exe%/sbin/nginx}/conf/nginx.conf" ]; then ws_conf="${ws_exe%/sbin/nginx}/conf/nginx.conf"; fi
                 fi
-                printf 'server|nginx|%s|%s|%s\n' "$ws_exe" "$ws_conf" "$ws_id"
-                web_files "$WEB_AWK_NGINX" "$ws_pre" "$ws_conf" "${ws_conf%/*}"
+                ws_kind=nginx; ws_awk="$WEB_AWK_NGINX"; ws_dir="${ws_conf%/*}"
             elif [ "$ws_name" = "caddy" ]; then
                 ws_conf=$(tr '\000' ' ' < "/proc/$ws_pid/cmdline" 2>/dev/null | sed -n 's/.* --*config[ =]\([^ ]*\).*/\1/p')
                 case "$ws_conf" in
@@ -1092,8 +1099,7 @@ emit_websites() {
                     /*) ;;
                     *) ws_conf="$(readlink "/proc/$ws_pid/cwd" 2>/dev/null)/${ws_conf:-Caddyfile}" ;;
                 esac
-                printf 'server|caddy|%s|%s|%s\n' "$ws_exe" "$ws_conf" "$ws_id"
-                web_files "$WEB_AWK_CADDY" "$ws_pre" "$ws_conf" ""
+                ws_kind=caddy; ws_awk="$WEB_AWK_CADDY"; ws_dir=""
             else
                 if [ -z "$ws_conf" ]; then
                     ws_conf=/etc/httpd/conf/httpd.conf
@@ -1102,10 +1108,15 @@ emit_websites() {
                 fi
                 ws_dir=$(awk 'tolower($1) == "serverroot" { gsub(/"/, "", $2); print $2; exit }' "$ws_pre$ws_conf" 2>/dev/null) || ws_dir=""
                 if [ -z "$ws_dir" ]; then ws_dir="${ws_conf%/*}"; fi
-                printf 'server|apache|%s|%s|%s\n' "$ws_exe" "$ws_conf" "$ws_id"
-                web_files "$WEB_AWK_APACHE" "$ws_pre" "$ws_conf" "$ws_dir"
-                ws_apache=1
+                ws_kind=apache; ws_awk="$WEB_AWK_APACHE"
             fi
+            # Every user can start a program with one of these names, where he likes.
+            case "$ws_exe$ws_conf" in
+                *'|'*|*[[:cntrl:]]*) echo "unread|the settings of $ws_name|a line break in its path"; continue ;;
+            esac
+            if [ "$ws_kind" = "apache" ]; then ws_apache=1; fi
+            printf 'server|%s|%s|%s|%s\n' "$ws_kind" "$ws_exe" "$ws_conf" "$ws_id"
+            web_files "$ws_awk" "$ws_pre" "$ws_conf" "$ws_dir"
         done
     done
     if [ -n "$ws_apache" ]; then
@@ -1209,7 +1220,9 @@ emit_services() {
             for (i = NF; i > 0; i--) if ($i ~ /\.(service|scope|socket)$/ || (length($i) == 64 && $i ~ /^[0-9a-f]+$/)) { print $i; exit }
         }' "/proc/${es_pid}/cgroup" 2>/dev/null || true)
         es_exe=$(readlink "/proc/${es_pid}/exe" 2>/dev/null || true)
-        printf 'pid=%s unit=%s exe=%s program=%s\n' "$es_pid" "${es_unit:-none}" "${es_exe:-unknown}" "$(program_of "$es_pid" "${es_exe##*/}")"
+        es_exe="${es_exe% (deleted)}"
+        printf 'pid=%s unit=%s exe=%s program=%s\n' "$es_pid" "$(word "${es_unit:-none}")" "$(word "${es_exe:-unknown}")" \
+            "$(word "$(program_of "$es_pid" "${es_exe##*/}")")"
     done
     if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
         systemctl list-sockets --no-legend --no-pager 2>/dev/null </dev/null | awk '
@@ -1490,7 +1503,7 @@ function rule(s,   out, part) {
 emit_containers() {
     ct_main='{"Engine":"ENGINE","Id":{{json .ID}},"Name":{{json .Name}},"Config":{"User":{{json .Config.User}},"Image":{{json .Config.Image}}},"HostConfig":{"Privileged":{{json .HostConfig.Privileged}},"NetworkMode":{{json .HostConfig.NetworkMode}},"CapAdd":{{json .HostConfig.CapAdd}},"AutoRemove":{{json .HostConfig.AutoRemove}},"RestartPolicy":{"Name":{{json .HostConfig.RestartPolicy.Name}}}},"Mounts":{{json .Mounts}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}}}}'
     ct_some=""
-    ct_more='{{$id := .ID}}{{range .Config.Env}}env {{$id}} {{.}}{{println}}{{end}}{{range $k, $v := .Config.Labels}}label {{$id}} {{$k}}={{$v}}{{println}}{{end}}{{range .Args}}arg {{$id}} {{.}}{{println}}{{end}}'
+    ct_more='{{$id := .ID}}{{range .Config.Env}}env {{$id}} {{.}}{{println}}{{end}}{{range $k, $v := .Config.Labels}}label {{$id}} {{$k}}={{$v}}{{println}}{{end}}{{range .Args}}arg {{$id}} {{json .}}{{println}}{{end}}'
     for ct_engine in docker podman; do
         command -v "$ct_engine" >/dev/null 2>&1 || continue
         # Asking a stopped Docker starts it through its socket, and asking Podman for the first time
@@ -1525,6 +1538,7 @@ emit_containers() {
             # The user the main process runs as now: many images start as root and drop the privilege.
             printf 'uid %s %s\n' "$ct_id" "$(awk '$1 == "Uid:" { print $2 }' "/proc/${ct_pid}/status" 2>/dev/null || true)"
             if [ "$ct_rights" = "more" ]; then emit_container_uses "$ct_id" "$ct_pid"; fi
+            emit_container_clients "$ct_id" "$ct_pid"
             if [ "$ct_engine" = "podman" ]; then emit_container_service "$ct_id"; fi
             case "$ct_image" in *litellm*) emit_litellm_key "$ct_id" "$ct_pid" "$ct_args" ;; esac
         done || true
@@ -1536,6 +1550,9 @@ emit_containers() {
                 # Values that images, installation guides and sample files use. Only the name of the variable is printed.
                 split("admin admin123 changeit changeme change_me change-me dev example guest letmein minioadmin my-secret-pw mysecretpassword mysql pass password password123 postgres rabbitmq redis root rootpassword s3cr3t secret somewordpress test wordpress 123456 12345678 airflow difyai123456 n8n directus nextcloud grafana supersecret your-super-secret-and-long-postgres-password your_password", list, " ")
                 for (i in list) known[list[i]] = 1
+                # Options that say whether a service asks for a login. Everything else in the arguments can be a password.
+                split("--requirepass --auth --auth-file --auth-provider --auth-user --basic-auth --basic_auth --client-cert-auth --credential -c --enable-sasl --gradio-auth --IdentityProvider.token --keyFile --master-key --NotebookApp.password --NotebookApp.token --pass --rpc-secret -S --ServerApp.password --ServerApp.token --user --username --without-password -Y", list, " ")
+                for (i in list) option[list[i]] = 1
             }
             $1 == "env" {
                 rest = substr($0, length($1 $2) + 3)
@@ -1551,15 +1568,21 @@ emit_containers() {
             }
             $1 == "label" && $3 ~ /^traefik\.http\.routers\.[A-Za-z0-9_@-]+\.rule=/ { hosts = rule($0); sub(/=.*/, "", $3); print $1, $2, $3 "=" hosts; next }
             $1 == "label" && $3 ~ /^(com\.docker\.compose\.(project|service|project\.config_files|project\.working_dir|project\.environment_file)|io\.podman\.compose\.project|coolify\.[A-Za-z]+|dokploy\.[A-Za-z]+|traefik\.enable|traefik\.http\.routers\.[A-Za-z0-9_@-]+\.entrypoints)=/ { print; next }
+            # A shell takes a whole command as one argument.
             $1 == "arg" {
-                if (index($0, "requirepass")) { print "arg " $2 " --requirepass"; next }
-                # "-pPASSWORD" is an option as well.
-                flag = ($3 ~ /^-[A-Za-z]/ ? substr($3, 1, 2) : $3)
-                # An empty value and "none" turn the login of some services off.
-                if (flag != "--auth=none") sub(/=.+/, "", flag)
-                if (flag ~ /^(-[A-Za-z]|--[A-Za-z][A-Za-z0-9_.-]*=?|--auth=none)$/) print "arg " $2 " " flag
-                else if (flag == "none" && last == $2 " --auth") print "arg " $2 " --auth=none"
-                last = $2 " " flag
+                gsub(/\\[nrt]|["\047]/, " ")
+                for (i = 3; i <= NF; i++) {
+                    flag = $i; sub(/=.*/, "", flag); name = tolower(flag)
+                    if (flag ~ /^-[A-Za-z]/) flag = substr(flag, 1, 2) # "-cUSER:PASSWORD"
+                    else if (flag ~ /requirepass$/) flag = "--requirepass"
+                    # An empty value and "none" turn the login of some services off.
+                    if (flag in option) print "arg " $2 " " flag ($i == flag "=" ? "=" : $i == "--auth=none" ? "=none" : "")
+                    else if ($i == "none" && last == $2 " --auth") print "arg " $2 " --auth=none"
+                    # Another setting, a file of settings, or a variable in a command can bring a login too.
+                    else if (name == "-f" || $i ~ /^-|=/ && name ~ /acl|auth|cert|conf|cred|file|include|pass|sasl|secret|secur|token|user/ ||
+                        $i ~ /[$`]|\.(acl|cfg|cnf|conf|ini|json|properties|toml|xml|ya?ml)$/) print "arg " $2 " ..."
+                    last = $2 " " flag
+                }
             }' || true
     done
     [ -n "$ct_some" ] || return 0
@@ -1615,10 +1638,29 @@ emit_container_uses() {
     return 0
 }
 
+# emit_container_clients ID PID: the ports on which a container listens, each with the addresses that are connected to it.
+# The kernel passes the visitors of a published port on to the container, so the connections of the host do not show them.
+emit_container_clients() {
+    [ "$(readlink "/proc/$2/ns/net" 2>/dev/null || true)" != "$(readlink /proc/1/ns/net 2>/dev/null || true)" ] || return 0
+    cat "/proc/$2/net/tcp" "/proc/$2/net/tcp6" 2>/dev/null | awk -v id="$1" '
+        function byte(h) { return index(hex, substr(h, 1, 1)) * 16 + index(hex, substr(h, 2, 1)) - 17 }
+        # The kernel prints words of four bytes, back to front.
+        function address(h,   i, out) {
+            if (length(h) == 8) return byte(substr(h, 7)) "." byte(substr(h, 5)) "." byte(substr(h, 3)) "." byte(h)
+            for (i = 1; i < 32; i += 8) out = out (i > 1 ? ":" : "") substr(h, i + 6, 2) substr(h, i + 4, 2) ":" substr(h, i + 2, 2) substr(h, i, 2)
+            return out
+        }
+        BEGIN { hex = "0123456789ABCDEF" }
+        split($2, here, ":") != 2 || split($3, peer, ":") != 2 { next }
+        $4 == "0A" && !(here[2] in listens) { listens[here[2]] = 1; port[++n] = here[2] }
+        $4 == "01" && !seen[here[2], peer[1]]++ && ++count[here[2]] <= 100 { clients[here[2]] = clients[here[2]] " " address(peer[1]) }
+        END { for (i = 1; i <= n; i++) print "clients " id " " byte(port[i]) * 256 + byte(substr(port[i], 3)) clients[port[i]] }' || true
+}
+
 # emit_container_service ID: the service that makes a container of Podman, and its file.
 emit_container_service() {
     cs_unit=$(podman inspect --format '{{index .Config.Labels "PODMAN_SYSTEMD_UNIT"}}' "$1" 2>/dev/null </dev/null || true)
-    case "$cs_unit" in *.service) ;; *) return 0 ;; esac
+    case "$cs_unit" in -*|*[!A-Za-z0-9:_.@\\-]*) return 0 ;; *.service) ;; *) return 0 ;; esac
     # The first is the file that a person writes, when the second is made from it.
     cs_file=$(systemctl show -p SourcePath -p FragmentPath "$cs_unit" 2>/dev/null </dev/null | awk '
         sub(/^SourcePath=/, "") { source = $0 }
@@ -1688,10 +1730,11 @@ emit_compose_files() {
         done)
         printf '%s\n' "$cf_files" | tr ',' '\n' | while IFS= read -r cf_file; do
             case "$cf_file" in /*) ;; *) continue ;; esac
-            if [ -r "$cf_file" ]; then
-                emit_compose_file "$cf_file" "$cf_names"
-            else
+            if [ ! -r "$cf_file" ]; then
                 printf 'unread|%s|not readable\n' "$cf_file"
+            elif grep -Eq '^(configs|include|name|networks|secrets|services|version|volumes|x-[A-Za-z0-9_.-]+)[[:space:]]*:([[:space:]]|$)' "$cf_file"; then
+                # Images bring labels as well, so the name can be that of any file.
+                emit_compose_file "$cf_file" "$cf_names"
             fi
         done
     done
@@ -1700,9 +1743,10 @@ emit_compose_files() {
 
 # emit_compose_file FILE NAMES: the lines of one Compose file for emit_compose_files, with their
 # indentation, so that they are a Compose file again when put on their lines. NAMES are the variables
-# that .env sets.
+# that .env sets. Awk would read the "\n" in the name of a directory as the end of a line in an option.
 emit_compose_file() {
-    awk -v f="$1" -v names="$2" '
+    CF_PATH="$1" awk -v names="$2" '
+        BEGIN { f = ENVIRON["CF_PATH"] }
         function emit(text) { print "compose|" f "|" NR "|" service "|" substr($0, 1, col) text }
         function bare(s) { gsub(/^[[:space:]]*["\047]?|["\047]?[[:space:]]*$/, "", s); return s }
         function unset(s, by,    name) {
@@ -1818,10 +1862,11 @@ emit_accounts() {
     for ac_file in /var/lib/systemd/linger/*; do
         [ -f "$ac_file" ] && printf 'linger|%s\n' "$(basename "$ac_file")"
     done
-    # systemd-logind notes every login. lastlog has none without a terminal: a deployment, a copy of files.
+    # systemd-logind notes every login. lastlog has none without a terminal: a deployment, a copy of files. Every user can
+    # write to the journal, and the journal itself notes who did.
     if command -v journalctl >/dev/null 2>&1; then
         journalctl -q --no-pager -o short-unix -r -n 20000 --since=-60d \
-            MESSAGE_ID=8d45620c1a4348dbb17410da57c60c66 2>/dev/null </dev/null | awk '
+            _UID=0 MESSAGE_ID=8d45620c1a4348dbb17410da57c60c66 2>/dev/null </dev/null | awk '
             match($0, /of user [^ ]+/) {
                 user = substr($0, RSTART + 8, RLENGTH - 8)
                 gsub(/\047|\.$/, "", user)
@@ -1858,6 +1903,15 @@ emit_sudo_rights() {
 }
 # <<< live system sections
 
+# section HEADER COMMAND...: a section of the output. Users and programs of the host choose some of the names in it. None
+# of them makes a header of its own.
+section() {
+    echo "===KYUU_$1==="
+    shift
+    se_out=$("$@")
+    [ -z "$se_out" ] || printf '%s\n' "$se_out" | tr -d '\001-\010\013-\037\177' | sed 's/=KYUU_/= KYUU_/g'
+}
+
 is_root() {
     [ "$(id -u 2>/dev/null || echo 1)" = "0" ]
 }
@@ -1865,38 +1919,23 @@ is_root() {
 # Privileged read-only helper mode invoked strictly via /etc/sudoers.d/kyuu-ro
 # with zero user-controlled parameters.
 if [ "$MODE" = "protected" ]; then
-    echo "===KYUU_PROTECTED_CREDENTIAL_FILES==="
-    emit_credential_files "" "/etc/passwd" protected
-    echo "===KYUU_PROTECTED_SUDOERS==="
-    emit_sudoers_files "/etc"
-    echo "===KYUU_PROTECTED_AUTHORIZED_KEYS==="
-    emit_authorized_keys "/etc/passwd" "" "$(key_files)"
+    section PROTECTED_CREDENTIAL_FILES emit_credential_files "" "/etc/passwd" protected
+    section PROTECTED_SUDOERS emit_sudoers_files "/etc"
+    section PROTECTED_AUTHORIZED_KEYS emit_authorized_keys "/etc/passwd" "" "$(key_files)"
     PROTECTED_SOCKETS=$(emit_sockets)
-    echo "===KYUU_PROTECTED_SOCKETS==="
-    printf '%s\n' "$PROTECTED_SOCKETS"
-    echo "===KYUU_PROTECTED_SERVICES==="
-    emit_services "$PROTECTED_SOCKETS"
-    echo "===KYUU_PROTECTED_LOADED==="
-    emit_loaded
-    echo "===KYUU_PROTECTED_FIREWALL==="
-    emit_firewall
-    echo "===KYUU_PROTECTED_SSHD==="
-    emit_sshd
+    section PROTECTED_SOCKETS printf '%s\n' "$PROTECTED_SOCKETS"
+    section PROTECTED_SERVICES emit_services "$PROTECTED_SOCKETS"
+    section PROTECTED_LOADED emit_loaded
+    section PROTECTED_FIREWALL emit_firewall
+    section PROTECTED_SSHD emit_sshd
     PROTECTED_CONTAINERS=$(emit_containers)
-    echo "===KYUU_PROTECTED_CONTAINERS==="
-    printf '%s\n' "$PROTECTED_CONTAINERS"
-    emit_compose_files "$PROTECTED_CONTAINERS"
+    section PROTECTED_CONTAINERS printf '%s\n' "$PROTECTED_CONTAINERS" "$(emit_compose_files "$PROTECTED_CONTAINERS")"
     PROTECTED_APP_FILES=$(emit_app_files "" "$PROTECTED_CONTAINERS")
-    echo "===KYUU_PROTECTED_APP_FILES==="
-    printf '%s\n' "$PROTECTED_APP_FILES"
-    echo "===KYUU_PROTECTED_WEBSITES==="
-    emit_websites "$PROTECTED_APP_FILES"
-    echo "===KYUU_PROTECTED_PROGRAMS==="
-    emit_programs
-    echo "===KYUU_PROTECTED_ACCOUNTS==="
-    emit_accounts
-    echo "===KYUU_PROTECTED_LASTLOG==="
-    emit_lastlog
+    section PROTECTED_APP_FILES printf '%s\n' "$PROTECTED_APP_FILES"
+    section PROTECTED_WEBSITES emit_websites "$PROTECTED_APP_FILES"
+    section PROTECTED_PROGRAMS emit_programs
+    section PROTECTED_ACCOUNTS emit_accounts
+    section PROTECTED_LASTLOG emit_lastlog
     exit 0
 fi
 
@@ -1923,11 +1962,16 @@ protected_section() {
     '
 }
 
-# fixture_section FILE: a section of a recorded host, kept under network/.
+# either NAME COMMAND...: what the privileged call printed, or the output of a command where that has nothing.
+either() {
+    if has_protected "$1"; then protected_section "$1"; else shift; "$@"; fi
+}
+
+# fixture_section FILE...: a section of a recorded host, kept under network/.
 fixture_section() {
-    if [ -r "${ROOT_PREFIX}/network/$1" ]; then
-        cat "${ROOT_PREFIX}/network/$1"
-    fi
+    for fs_file in "$@"; do
+        if [ -r "${ROOT_PREFIX}/network/$fs_file" ]; then cat "${ROOT_PREFIX}/network/$fs_file"; fi
+    done
 }
 
 emit_tunnels() {
@@ -1955,104 +1999,67 @@ emit_tunnels() {
 
 # emit_access_sections: the rules of sudo and the keys that log in.
 emit_access_sections() {
-    echo "===KYUU_SECTION:sudoers==="
-    if has_protected SUDOERS; then
-        protected_section SUDOERS
-    else
-        if [ -z "$ROOT_PREFIX" ] && [ ! -r /etc/sudoers ] && [ -e /etc/sudoers ]; then
-            echo "unread|/etc/sudoers|permission denied"
-        fi
-        emit_sudoers_files "$ETC_DIR"
-    fi
-    echo "===KYUU_SECTION:authorized_keys==="
+    section SECTION:sudoers either SUDOERS emit_sudoers_files "$ETC_DIR"
     if has_protected AUTHORIZED_KEYS; then
-        protected_section AUTHORIZED_KEYS
+        section SECTION:authorized_keys protected_section AUTHORIZED_KEYS
     elif [ -n "$ROOT_PREFIX" ]; then
-        emit_authorized_keys "${ETC_DIR}/passwd" "$ROOT_PREFIX" ".ssh/authorized_keys .ssh/authorized_keys2"
+        section SECTION:authorized_keys emit_authorized_keys "${ETC_DIR}/passwd" "$ROOT_PREFIX" ".ssh/authorized_keys .ssh/authorized_keys2"
     else
-        emit_authorized_keys "/etc/passwd" "" "$(key_files)"
+        section SECTION:authorized_keys emit_authorized_keys "/etc/passwd" "" "$(key_files)"
     fi
 }
 
 emit_live_sections() {
     if [ -n "$ROOT_PREFIX" ]; then
-        echo "===KYUU_SECTION:listening_sockets==="
-        fixture_section listening_sockets.txt
-        echo "===KYUU_SECTION:services==="
-        fixture_section services.txt
-        echo "===KYUU_SECTION:loaded==="
-        fixture_section loaded.txt
-        echo "===KYUU_SECTION:updates==="
-        fixture_section updates.txt
-        echo "===KYUU_SECTION:firewall==="
-        fixture_section ufw_status.txt
-        fixture_section firewall.txt
-        echo "===KYUU_SECTION:network==="
-        fixture_section network.txt
-        echo "===KYUU_SECTION:sshd==="
-        fixture_section sshd.txt
-        echo "===KYUU_SECTION:containers==="
-        fixture_section containers.txt
-        echo "===KYUU_SECTION:app_files==="
-        emit_app_files "$ROOT_PREFIX" ""
-        echo "===KYUU_SECTION:websites==="
-        fixture_section websites.txt
-        echo "===KYUU_SECTION:programs==="
-        fixture_section programs.txt
-        echo "===KYUU_SECTION:accounts==="
-        fixture_section accounts.txt
-        echo "===KYUU_SECTION:tunnels==="
+        section SECTION:listening_sockets fixture_section listening_sockets.txt
+        section SECTION:services fixture_section services.txt
+        section SECTION:loaded fixture_section loaded.txt
+        section SECTION:updates fixture_section updates.txt
+        section SECTION:firewall fixture_section ufw_status.txt firewall.txt
+        section SECTION:network fixture_section network.txt
+        section SECTION:sshd fixture_section sshd.txt
+        section SECTION:containers fixture_section containers.txt
+        section SECTION:app_files emit_app_files "$ROOT_PREFIX" ""
+        section SECTION:websites fixture_section websites.txt
+        section SECTION:programs fixture_section programs.txt
+        section SECTION:accounts fixture_section accounts.txt
         if [ -r "${ROOT_PREFIX}/network/tunnels.txt" ]; then
-            fixture_section tunnels.txt
+            section SECTION:tunnels fixture_section tunnels.txt
         else
-            echo "none"
+            section SECTION:tunnels echo none
         fi
         return 0
     fi
 
-    LIVE_SOCKETS=$(if has_protected SOCKETS; then protected_section SOCKETS; else emit_sockets; fi)
-    echo "===KYUU_SECTION:listening_sockets==="
-    printf '%s\n' "$LIVE_SOCKETS"
-    echo "===KYUU_SECTION:services==="
-    if has_protected SERVICES; then protected_section SERVICES; else emit_services "$LIVE_SOCKETS"; fi
-    echo "===KYUU_SECTION:loaded==="
-    if has_protected LOADED; then protected_section LOADED; else emit_loaded; fi
-    echo "===KYUU_SECTION:updates==="
-    emit_updates
-    echo "===KYUU_SECTION:firewall==="
-    if has_protected FIREWALL; then protected_section FIREWALL; else emit_firewall; fi
-    echo "===KYUU_SECTION:network==="
-    emit_network
-    echo "===KYUU_SECTION:sshd==="
-    if has_protected SSHD; then protected_section SSHD; else emit_sshd; fi
-    echo "===KYUU_SECTION:containers==="
+    LIVE_SOCKETS=$(either SOCKETS emit_sockets)
+    section SECTION:listening_sockets printf '%s\n' "$LIVE_SOCKETS"
+    section SECTION:services either SERVICES emit_services "$LIVE_SOCKETS"
+    section SECTION:loaded either LOADED emit_loaded
+    section SECTION:updates emit_updates
+    section SECTION:firewall either FIREWALL emit_firewall
+    section SECTION:network emit_network
+    section SECTION:sshd either SSHD emit_sshd
     if has_protected CONTAINERS; then
-        protected_section CONTAINERS
+        section SECTION:containers protected_section CONTAINERS
     else
         LIVE_CONTAINERS=$(emit_containers)
-        printf '%s\n' "$LIVE_CONTAINERS"
-        emit_compose_files "$LIVE_CONTAINERS"
+        section SECTION:containers printf '%s\n' "$LIVE_CONTAINERS" "$(emit_compose_files "$LIVE_CONTAINERS")"
     fi
-    echo "===KYUU_SECTION:app_files==="
     if has_protected APP_FILES; then
-        protected_section APP_FILES
-        echo "===KYUU_SECTION:websites==="
-        protected_section WEBSITES
-        echo "===KYUU_SECTION:programs==="
-        protected_section PROGRAMS
+        section SECTION:app_files protected_section APP_FILES
+        section SECTION:websites protected_section WEBSITES
+        section SECTION:programs protected_section PROGRAMS
     else
-        if ! is_root; then echo "unread|.env and Compose files in directories closed to this account|permission denied"; fi
-        LIVE_APP_FILES=$(emit_app_files "" "${LIVE_CONTAINERS:-}")
-        printf '%s\n' "$LIVE_APP_FILES"
-        echo "===KYUU_SECTION:websites==="
-        emit_websites "$LIVE_APP_FILES"
-        echo "===KYUU_SECTION:programs==="
-        emit_programs
+        LIVE_APP_FILES=$(
+            if ! is_root; then echo "unread|.env and Compose files in directories closed to this account|permission denied"; fi
+            emit_app_files "" "${LIVE_CONTAINERS:-}"
+        )
+        section SECTION:app_files printf '%s\n' "$LIVE_APP_FILES"
+        section SECTION:websites emit_websites "$LIVE_APP_FILES"
+        section SECTION:programs emit_programs
     fi
-    echo "===KYUU_SECTION:accounts==="
-    if has_protected ACCOUNTS; then protected_section ACCOUNTS; else emit_accounts; fi
-    echo "===KYUU_SECTION:tunnels==="
-    emit_tunnels
+    section SECTION:accounts either ACCOUNTS emit_accounts
+    section SECTION:tunnels emit_tunnels
 }
 
 OS_ID="unknown"
@@ -2104,13 +2111,10 @@ fi
 emit_access_sections
 
 # 5. lastlog
-echo "===KYUU_SECTION:lastlog==="
 if [ -n "$ROOT_PREFIX" ] && [ -r "${VAR_DIR}/log/lastlog.txt" ]; then
-    cat "${VAR_DIR}/log/lastlog.txt"
-elif has_protected LASTLOG; then
-    protected_section LASTLOG
+    section SECTION:lastlog cat "${VAR_DIR}/log/lastlog.txt"
 else
-    emit_lastlog
+    section SECTION:lastlog either LASTLOG emit_lastlog
 fi
 if [ -r "${VAR_DIR}/log/auth.log" ]; then
     earliest_line=$(head -n 1 "${VAR_DIR}/log/auth.log" 2>/dev/null || true)
@@ -2273,17 +2277,14 @@ fi
 # Credential files (AI tools, cloud CLIs, kubeconfig, git, SSH keys, LLM gateway configs):
 # metadata, key names and truncated SHA-256 fingerprints only. Privileged mode reads every
 # home through the sudo-allowed --read-protected call; otherwise only readable files.
-echo "===KYUU_SECTION:credential_files==="
-if has_protected CREDENTIAL_FILES; then
-    protected_section CREDENTIAL_FILES
-elif [ -n "$ROOT_PREFIX" ]; then
-    emit_credential_files "$ROOT_PREFIX" "${ETC_DIR}/passwd" fixture
+if [ -n "$ROOT_PREFIX" ]; then
+    section SECTION:credential_files emit_credential_files "$ROOT_PREFIX" "${ETC_DIR}/passwd" fixture
 else
     CRED_SCAN_MODE="user"
     if is_root; then
         CRED_SCAN_MODE="root"
     fi
-    emit_credential_files "" "/etc/passwd" "$CRED_SCAN_MODE"
+    section SECTION:credential_files either CREDENTIAL_FILES emit_credential_files "" "/etc/passwd" "$CRED_SCAN_MODE"
 fi
 
 echo "===KYUU_END==="

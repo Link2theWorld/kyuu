@@ -194,7 +194,7 @@ func writeCloseService(f core.Finding) core.RemediationPlan {
 		if local < 1024 { // for root alone
 			local += 8000
 		}
-		plan.After = append(plan.After, remediation.Note("over_ssh", "port", strconv.Itoa(s.Ports[0]), "command",
+		plan.After = append(plan.After, remediation.Note("over_ssh", "port", strconv.Itoa(s.Ports[0]), "address", fmt.Sprintf("127.0.0.1:%d", local), "command",
 			fmt.Sprintf("%s port-forward service/%s %d:%d", kubectl, remediation.Quote(s.Name), local, s.Ports[0])))
 	}
 	plan.After = append(plan.After, remediation.Note("k8s_own_file", "name", s.Name))

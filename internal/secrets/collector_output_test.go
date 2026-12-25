@@ -107,9 +107,10 @@ var (
 		"env c1 POSTGRES_PASSWORD=§", "env c1 POSTGRES_USER=shop", "env c1 GF_SERVER_HTTP_ADDR=§ §", "env c1 JSON={", "  \"token\": \"§\"", "}",
 		"label c1 com.docker.compose.service=db", "label c1 admin.password=§", "label c1 traefik.http.middlewares.auth.basicauth.users=admin:§",
 		"label c1 traefik.http.routers.shop.rule=Host(`shop.example.com`) && Headers(`X-Token`, `§`) || Query(`token`, `§`)",
-		"arg c1 --requirepass", "arg c1 §", "arg c1 --requirepass=§", "arg c1 -p§", "arg c1 -a", "arg c1 sh -c \"login §\"", "arg c1 --token=§ --password §",
+		`arg c1 "--requirepass"`, `arg c1 "§"`, `arg c1 "--requirepass=§"`, `arg c1 "-p§"`, `arg c1 "--§"`, `arg c1 "-a"`, `arg c1 "login '§' \"-c§\" --§"`, `arg c1 "--token=§ --password §"`,
+		`arg c1 "set -e\nmongod --auth --keyFile /§\nnats --user '§' --pass=§"`,
 		// Settings that turn the login of a service off, next to the same ones with a password.
-		"arg c1 --ServerApp.token=", "arg c1 --NotebookApp.token=§", "arg c1 --basic_auth=admin:§", "arg c1 --auth", "arg c1 none", "arg c1 --auth=§",
+		`arg c1 "--ServerApp.token="`, `arg c1 "--NotebookApp.token=§"`, `arg c1 "--basic_auth=admin:§"`, `arg c1 "--auth"`, `arg c1 "none"`, `arg c1 "--auth=§"`,
 		"env c1 NEO4J_AUTH=none", "env c1 NEO4J_AUTH=neo4j/§",
 	}
 	// What the firewall tools print, by command. A rule can look for a word in the traffic, too.
@@ -215,9 +216,13 @@ func TestCollectorPrintsNoValues(t *testing.T) {
 				esac
 			}
 			emit_containers`, write("containers", marked(linesOfContainers, "%s")),
-			"env c1 POSTGRES_PASSWORD", "env c1 POSTGRES_USER=shop", "Host(`shop.example.com`)", "arg c1 --requirepass", "arg c1 --token",
+			"env c1 POSTGRES_PASSWORD", "env c1 POSTGRES_USER=shop", "Host(`shop.example.com`)", "arg c1 --requirepass\n", "arg c1 -c\n", "arg c1 --auth\n", "arg c1 --keyFile\n", "arg c1 --user\n", "arg c1 --pass\n",
 			"arg c1 --ServerApp.token=\n", "arg c1 --NotebookApp.token\n", "arg c1 --basic_auth\n", "arg c1 --auth=none\n", "env c1 NEO4J_AUTH=none\n", "env c1 NEO4J_AUTH\n")
 		write("host/etc/shadow", "root:*:1::::::\nu0:$6$"+mark+"$x:1::::::\n")
+		// The label of a container names its Compose files, and an image can bring labels.
+		run(shell, "a Compose file that is none", definitions+`
+			emit_compose_files "label x com.docker.compose.project.config_files=$FILE,$FILE.yml"`,
+			strings.TrimSuffix(write("host/etc/shadow.yml", "services:\n  web:\n    image: ${IMAGE}\n"), ".yml"), "|IMAGE|")
 		write("host/etc/passwd", "root:x:0:0::/root:/bin/sh\nu0:x:1000:1000:"+mark+":/home/u0:/bin/sh\nu1:x:1001:1001::/home/u1:/bin/sh\n")
 		write("host/etc/sudoers", marked(linesOfSudoers, "%s")+"@includedir /etc/sudoers.d\n")
 		write("host/etc/sudoers.d/x", marked(linesOfSudoers, "%s"))

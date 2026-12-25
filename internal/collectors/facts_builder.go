@@ -189,9 +189,9 @@ func buildSocketFact(collector, targetID string, s SocketEntry, collectedAt time
 	}
 	if s.Published {
 		data["published"] = true
-		if s.ContainerPort > 0 {
-			data["container_port"] = s.ContainerPort
-		}
+	}
+	if s.ContainerPort > 0 {
+		data["container_port"] = s.ContainerPort
 	}
 	if s.ServiceGuess {
 		data["service_guess"] = true
@@ -211,9 +211,16 @@ func buildSocketFact(collector, targetID string, s SocketEntry, collectedAt time
 	if len(s.Clients) > 0 {
 		clients := make([]string, 0, len(s.Clients))
 		for _, c := range s.Clients {
-			clients = append(clients, c.Peer+" via "+c.Local)
+			peer := c.Peer
+			if c.Local != "" {
+				peer += " via " + c.Local
+			}
+			clients = append(clients, peer)
 		}
 		data["clients"] = clients
+	}
+	if s.ClientsRead {
+		data["clients_read"] = true
 	}
 	return stampFact(core.NewFact(collector, targetID, FactHostSocket, key, data), collectedAt)
 }

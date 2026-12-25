@@ -67,8 +67,11 @@ func (h *Host) TunnelLogin(port int) (command, address string, ok bool) {
 	return sshCommand(port, addr.String()), addr.String(), true
 }
 
-// OverSSH is the command that brings a port of the host to the computer it is typed on.
-func (h *Host) OverSSH(port int) string { return h.sshCommand(h.forward(port)) }
+// OverSSH returns the command that brings a port of the host to the computer it is typed on, and its address there.
+func (h *Host) OverSSH(port int) (command, address string) {
+	options, address := forward([]int{port}, h.answersAt)
+	return h.sshCommand(options...), address
+}
 
 // Strangers returns the public addresses that use a TCP port now.
 func (h *Host) Strangers(port int) []string {

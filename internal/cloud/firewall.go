@@ -34,7 +34,9 @@ type openRule struct {
 	// Moves are the addresses under which kyuu logs in, and the ones it can use instead.
 	Moves   [][2]string `json:"kyuu_logins,omitempty"`
 	Clients []string    `json:"clients,omitempty"`
-	OverSSH string      `json:"over_ssh,omitempty"`
+	// OverSSH is the command that brings the port to the computer of the owner, and OverSSHAt its address there.
+	OverSSH   string `json:"over_ssh,omitempty"`
+	OverSSHAt string `json:"over_ssh_at,omitempty"`
 }
 
 func (r openRule) single() bool { return r.From == r.To }
@@ -187,7 +189,9 @@ func (fw openFirewall) complete(r openRule, found []opening) openRule {
 		}
 		if r.Login == "" {
 			r.Clients = mergeUniqueStrings(r.Clients, s.host.Strangers(r.From))
-			r.OverSSH = cmp.Or(r.OverSSH, s.host.OverSSH(r.From))
+			if r.OverSSH == "" {
+				r.OverSSH, r.OverSSHAt = s.host.OverSSH(r.From)
+			}
 			continue
 		}
 		command, address, ok := s.host.TunnelLogin(r.From)
@@ -593,7 +597,7 @@ func writeCloseCloudPort(f core.Finding) core.RemediationPlan {
 			plan.After = append(plan.After, remediation.Note("kyuu_over_tunnel", "old", m[0], "new", m[1]))
 		}
 		if r.OverSSH != "" && !slices.ContainsFunc(plan.After, func(n core.PlanNote) bool { return n.Args["command"] == r.OverSSH }) {
-			plan.After = append(plan.After, remediation.Note("over_ssh", "port", r.label(), "command", r.OverSSH))
+			plan.After = append(plan.After, remediation.Note("over_ssh", "port", r.label(), "address", r.OverSSHAt, "command", r.OverSSH))
 		}
 	}
 	if unread != "" {

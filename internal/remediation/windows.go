@@ -114,7 +114,8 @@ func (h *Host) closeOnWindows(f core.Finding, ports []hostPort) core.Remediation
 	}
 	applyOnWindows(&plan, change, undo)
 	if ports[0].proto == "tcp" && h.answers(h.isSSH) {
-		plan.After = append(plan.After, note("over_ssh", "port", at, "command", h.OverSSH(ports[0].port)))
+		command, address := h.OverSSH(ports[0].port)
+		plan.After = append(plan.After, note("over_ssh", "port", at, "address", address, "command", command))
 	}
 	return plan
 }
