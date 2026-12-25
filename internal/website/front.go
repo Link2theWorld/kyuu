@@ -22,6 +22,7 @@ type Front struct {
 	Others []string
 
 	certificates map[string]certificate // by the path in the settings
+	sums         map[string]string      // checksums of the files
 }
 
 type certificate struct {
@@ -61,7 +62,7 @@ func Fronts(servers []*Server, section string) []*Front {
 				for name, lines := range servers[i].files {
 					own.files[name] = lines
 				}
-				cur = &Front{Server: &own, certificates: map[string]certificate{}}
+				cur = &Front{Server: &own, certificates: map[string]certificate{}, sums: map[string]string{}}
 			}
 		case cur == nil:
 		case f[0] == "version" && len(f) == 2:
@@ -74,6 +75,8 @@ func Fronts(servers []*Server, section string) []*Front {
 			cur.certificates[f[1]] = certificate{strings.Split(strings.ToLower(f[2]), ","), len(f) > 3}
 		case f[0] == "conf" && len(f) == 2:
 			file = f[1]
+		case f[0] == "sum" && len(f) == 2:
+			cur.sums[file] = f[1]
 		case file != "" && line != "":
 			more[file] = append(more[file], line)
 		}
@@ -383,6 +386,10 @@ type WebServer struct {
 	// are none when that is what the server does by itself.
 	VersionShown bool   `json:"version_shown,omitempty"`
 	VersionLines []Line `json:"version_lines,omitempty"`
+	// Routes are what it passes on to other programs, and Believes the networks from which it takes the address of a
+	// visitor from the request itself.
+	Routes   []Route  `json:"routes,omitempty"`
+	Believes []string `json:"believes,omitempty"`
 }
 
 // Line is a line of the settings that gives something a value.

@@ -12,6 +12,7 @@ import (
 // Template IDs for KYUU v0.1 deterministic remediation library.
 const (
 	TemplateZT02ClosePort               = "ZT-02/close-port"
+	TemplateZT02CloseRoute              = "ZT-02/close-route"
 	TemplateZT02SSHRestrictTailscale    = "ZT-02/ssh-restrict-tailscale"
 	TemplateZT02SSHKeysOnly             = "ZT-02/ssh-keys-only"
 	TemplateZT02AIServiceSettings       = "ZT-02/ai-service-settings"
@@ -87,6 +88,7 @@ func paramOrDefault(params map[string]string, key, fallback string) string {
 func BuiltinTemplates() []core.RemediationTemplate {
 	return []core.RemediationTemplate{
 		hostTemplate{id: TemplateZT02ClosePort, render: renderClosePort},
+		hostTemplate{id: TemplateZT02CloseRoute, render: renderCloseRoute},
 		hostTemplate{id: TemplateZT02SSHRestrictTailscale, render: renderSSHTunnelOnly},
 		hostTemplate{id: TemplateZT02SSHKeysOnly, render: renderSSHKeysOnly},
 		hostTemplate{id: TemplateZT02AIServiceSettings, render: renderAIServiceSettings},
@@ -143,6 +145,9 @@ func DefaultTemplateIDForFinding(f core.Finding) string {
 	}
 	switch f.RuleID {
 	case "zt02.public_database", "zt02.public_management_panel", "network.nonstandard_origin_api_exposed":
+		if f.Asset.Type == "proxy_route" {
+			return TemplateZT02CloseRoute
+		}
 		return TemplateZT02ClosePort
 	case "zt02.public_ssh":
 		return TemplateZT02SSHRestrictTailscale

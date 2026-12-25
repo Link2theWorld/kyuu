@@ -129,7 +129,7 @@ EOF
 		}})
 	version(setup{name: "nginx-docker", about: "nginx in Docker, settings of its website from the host", variant: "nginx_container",
 		make: func(h *host) {
-			h.root("systemctl enable -q --now docker")
+			h.root("systemctl enable -q --now docker\n" + noPHP)
 			h.load("docker", nginxImage)
 			h.root(`install -d /srv/web/conf.d /srv/web/page && cd /srv/web && echo shop > page/index.html && echo 'server { listen 80; root /page; }' > conf.d/shop.conf
 				docker run -d --name web --restart always -p 80:80 -v /srv/web/conf.d:/etc/nginx/conf.d -v /srv/web/page:/page ` + nginxImage)
@@ -142,6 +142,10 @@ EOF
 }
 
 const startNginx = "systemctl enable -q --now nginx\n"
+
+// noPHP takes a package off Red Hat that has a file in /etc/nginx/conf.d. When the host has files there, the audit reads
+// none of those that a container has in the same directory.
+const noPHP = "if command -v rpm >/dev/null; then rpm -e php-fpm; fi\n"
 
 // certbotSite is a script that makes a website with HTTPS the way Certbot leaves it. more stands behind its addresses,
 // and its page holds its name.
@@ -243,7 +247,7 @@ EOF
 }
 
 func nginxCompose(h *host) {
-	h.root("systemctl enable -q --now docker; install -d /opt/web/conf.d")
+	h.root("systemctl enable -q --now docker; install -d /opt/web/conf.d\n" + noPHP)
 	h.load("docker", nginxImage)
 	h.root(certbotSite("shop", "", "/opt/web/conf.d") + certbotSite("blog", "", "/opt/web/conf.d") + `
 		cd /opt/web && cat > compose.yaml <<'EOF'

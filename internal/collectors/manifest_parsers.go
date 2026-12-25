@@ -296,6 +296,7 @@ type ContainerRuntimeEntry struct {
 	Ports               []string
 	Platform            string
 	NetworkMode         string
+	Addresses           []string // that it has in the networks of its engine
 	// AIConfig holds whitelisted settings of a self-hosted AI service image (core.AIConfigFromEnv), never raw values.
 	AIConfig map[string]string
 	// AIEnvComplete is true when AIConfig was read from the full container environment, false when part of it

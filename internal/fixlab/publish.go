@@ -17,6 +17,7 @@ type fix struct{ template, title, untried string }
 // fixes lists the templates in the order of the table.
 var fixes = []fix{
 	{template: remediation.TemplateZT02ClosePort, title: "Close a port to the internet"},
+	{template: remediation.TemplateZT02CloseRoute, title: "Refuse strangers where a web server passes them on"},
 	{template: remediation.TemplateZT02SSHRestrictTailscale, title: "Close SSH to the internet behind a private tunnel"},
 	{template: remediation.TemplateZT02SSHKeysOnly, title: "Log in with keys only"},
 	{template: remediation.TemplateZT02AIServiceSettings, title: "Settings of AI services"},

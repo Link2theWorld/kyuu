@@ -1487,7 +1487,7 @@ function rule(s,   out, part) {
 # reduced to names, except for empty values, a few settings that hold no secrets, and whether the key
 # of LiteLLM is the example that everybody knows.
 emit_containers() {
-    ct_main='{"Engine":"ENGINE","Id":{{json .ID}},"Name":{{json .Name}},"Config":{"User":{{json .Config.User}},"Image":{{json .Config.Image}}},"HostConfig":{"Privileged":{{json .HostConfig.Privileged}},"NetworkMode":{{json .HostConfig.NetworkMode}},"CapAdd":{{json .HostConfig.CapAdd}},"AutoRemove":{{json .HostConfig.AutoRemove}},"RestartPolicy":{"Name":{{json .HostConfig.RestartPolicy.Name}}}},"Mounts":{{json .Mounts}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}}}}'
+    ct_main='{"Engine":"ENGINE","Id":{{json .ID}},"Name":{{json .Name}},"Config":{"User":{{json .Config.User}},"Image":{{json .Config.Image}}},"HostConfig":{"Privileged":{{json .HostConfig.Privileged}},"NetworkMode":{{json .HostConfig.NetworkMode}},"CapAdd":{{json .HostConfig.CapAdd}},"AutoRemove":{{json .HostConfig.AutoRemove}},"RestartPolicy":{"Name":{{json .HostConfig.RestartPolicy.Name}}}},"Mounts":{{json .Mounts}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}},"Addresses":[{{range .NetworkSettings.Networks}}"{{.IPAddress}}",{{end}}""]}}'
     ct_some=""
     ct_more='{{$id := .ID}}{{range .Config.Env}}env {{$id}} {{.}}{{println}}{{end}}{{range $k, $v := .Config.Labels}}label {{$id}} {{$k}}={{$v}}{{println}}{{end}}{{range .Args}}arg {{$id}} {{.}}{{println}}{{end}}'
     for ct_engine in docker podman; do
@@ -1866,28 +1866,43 @@ function place(s,   kind, i) {
     if (i) { kind = substr(s, 1, i + 2); s = substr(s, i + 3) }
     if (match(s, /[\/?#]/)) { if (index(substr(s, RSTART), "@")) return "_"; s = substr(s, 1, RSTART - 1) }
     sub(/^.*@/, "", s)
-    return kind ~ /^([a-z][a-z0-9+.-]*:\/\/)?$/ && s ~ /^[][A-Za-z0-9_.:$*-]*$/ ? kind s : "_"
+    return kind ~ /^(\$?[a-z][a-z0-9+._-]*:\/\/)?$/ && s ~ /^[][A-Za-z0-9_.:$*-]*$/ ? kind s : "_"
 }
 function name(s) { return s ~ /[ \t"\047`{};#]/ ? "_" : s }
 function path(s) { return random(s) ? "_" : name(s) }
 '
 # The settings that the "websites" section leaves out: where requests go, which certificate visitors get, and what a
 # web server tells about itself. The lines have the same numbers.
+#
+# The value of a variable is printed when requests go to it, or when it is one of those that Nginx Proxy Manager sets for
+# a file with the rest. Of a condition only the variable is printed, and with "geo" those that depend on the address.
 WEB_MORE_NGINX='
-BEGIN { BLOCKS = "^(http|server|location|if|upstream)$" }
+BEGIN { BLOCKS = "^(http|server|location|if|upstream|geo)$"; split("$forward_scheme $server $port", U, " "); for (i in U) used[U[i]] = 1 }
+function say(line) { L[++lines] = NR "\t" line }
 function put(end,   d, i, out) {
     d = (n ? W[1] : "")
-    if (end == "{") { if (d == "upstream") up = name(W[2]); return }
+    if (end == "{") {
+        for (i = 2; i <= n; i++) out = out W[i]
+        if (d == "upstream") up = name(W[2])
+        else if (d == "geo") say("geo\t" name(W[n]))
+        else if (d == "if" && match(out, /^\(\$[A-Za-z0-9_]+/) && out !~ /^\(\$(uri|request_uri|document_uri)[^A-Za-z0-9_]/) say("if\t" substr(out, 2, RLENGTH - 1) "\t{")
+        return
+    }
     if (end == "}") { up = ""; return }
-    if (d == "server" && up != "") print NR "\tupstream\t" up "\t" place(W[2])
-    else if (d ~ /^[a-z]+_pass$/) print NR "\t" d "\t" place(W[2])
-    else if (d == "ssl_certificate") print NR "\t" d "\t" (W[2] ~ /^(data|engine|store):/ ? "_" : name(W[2]))
+    if (d == "server" && up != "") say("upstream\t" up "\t" place(W[2]))
+    else if (d == "set" && n == 3) { say("set\t" name(W[2]) "\t" place(W[3])); of[lines] = W[2] }
+    else if (d ~ /^[a-z]+_pass$/) {
+        say(d "\t" place(W[2]))
+        while (match(W[2], /\$[A-Za-z0-9_]+/)) { used[substr(W[2], RSTART, RLENGTH)] = 1; W[2] = substr(W[2], RSTART + RLENGTH) }
+    }
+    else if (d == "ssl_certificate") say(d "\t" (W[2] ~ /^(data|engine|store):/ ? "_" : name(W[2])))
     else if (d ~ /^(ssl_(reject_handshake|verify_client|protocols|ecdh_curve|session_(cache|timeout|tickets))|server_tokens|http2|set_real_ip_from)$/) {
-        out = NR "\t" d
+        out = d
         for (i = 2; i <= n; i++) out = out "\t" name(W[i])
-        print out
+        say(out)
     }
 }
+END { for (i = 1; i <= lines; i++) if (!(i in of) || of[i] in used) print L[i] }
 '"$AWK_PLACE$NGINX_AWK"
 WEB_MORE_APACHE="$AWK_RANDOM$AWK_PLACE"'
 {
@@ -1896,7 +1911,7 @@ WEB_MORE_APACHE="$AWK_RANDOM$AWK_PLACE"'
     if (line ~ /\\$/) { more = substr(line, 1, length(line) - 1); next }
     sub(/^[ \t]+/, "", line); gsub(/"/, "", line)
     n = split(line, W, /[ \t]+/); d = tolower(W[1])
-    if (d == "proxypass") { if (n > 1) print NR "\t" d "\t" place(W[W[2] ~ /^(\/|$)/ ? 3 : 2]) }
+    if (d == "proxypass") { i = (W[2] ~ /^\// ? 3 : 2); if (n >= i) print NR "\t" d "\t" (i > 2 ? path(W[2]) : "") "\t" (W[i] == "!" ? "!" : place(W[i])) }
     else if (d ~ /^(servertokens|sslengine|sslcertificatefile)$/) print NR "\t" d "\t" name(W[2])
 }
 '
@@ -1908,7 +1923,7 @@ WEB_MORE_CADDY="$AWK_RANDOM$AWK_PLACE"'
     if ($1 == "tls" && $2 ~ /^\//) print NR "\ttls\t" name($2)
     if ($1 == "reverse_proxy") at = NR
     else if ($1 != "to" || !at) next
-    for (i = 2; i <= NF && $i !~ /^[{#]/; i++) if (i > 2 || $i !~ /^([\/@]|\*$)/) print at "\treverse_proxy\t" place($i)
+    for (i = 2; i <= NF && $i !~ /^[{#]/; i++) if (i > 2 || $i !~ /^([\/@]|\*$)/) print at "\tpasses\t" place($i)
 }
 '
 
@@ -1995,8 +2010,9 @@ $wv_dirs" | sed 's/^/others|/'
         esac
         for wv_f in $wv_files; do
             wv_out=$(head -c "$CRED_MAX" "$wv_pre$wv_f" 2>/dev/null | awk -v SQ="'" "$wv_awk" 2>/dev/null) || wv_out=""
+            printf 'conf|%s\nsum|%s\n' "$wv_f" "$(cksum < "$wv_pre$wv_f" 2>/dev/null | cut -d' ' -f1)"
             [ -n "$wv_out" ] || continue
-            printf 'conf|%s\n%s\n' "$wv_f" "$wv_out"
+            printf '%s\n' "$wv_out"
             for wv_c in $(printf '%s\n' "$wv_out" | awk -F'\t' '$2 ~ /^(ssl_certificate|sslcertificatefile|tls)$/ && $3 != "_" { print $3 }'); do
                 case "$wv_certs" in *"|$wv_c|"*) continue ;; esac
                 wv_certs="$wv_certs$wv_c|"

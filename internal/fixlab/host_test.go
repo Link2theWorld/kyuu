@@ -55,6 +55,7 @@ type host struct {
 
 	audits int
 	term   *terminal
+	second core.RemediationPlan // of another problem that the setup has besides its own
 }
 
 // startHost starts a server with the problem to come, and connects it to kyuu.

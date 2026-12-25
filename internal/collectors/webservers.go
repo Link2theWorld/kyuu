@@ -14,7 +14,7 @@ func (l *liveSections) webServerFacts(collectorID, targetID string, at time.Time
 	for _, f := range l.Fronts {
 		w := website.WebServer{
 			Kind: f.Kind, Exe: f.Exe, Conf: f.Conf, Version: f.Version, Rejects: f.Rejects, Others: f.Others,
-			Include: f.Include(website.OwnFile), TLS: f.TLS(),
+			Include: f.Include(website.OwnFile), TLS: f.TLS(), Routes: f.Routes(), Believes: f.Believes(),
 		}
 		w.VersionShown, w.VersionLines = f.VersionShown()
 		if f.Container != "" {
@@ -32,6 +32,12 @@ func (l *liveSections) webServerFacts(collectorID, targetID string, at time.Time
 			}
 			for i := range w.VersionLines {
 				w.VersionLines[i].File = box.outside(w.VersionLines[i].File)
+			}
+			for i := range w.Routes {
+				r := &w.Routes[i]
+				site := website.Site{Port: r.Port, Public: r.Public}
+				box.publish(&site)
+				r.Port, r.Public, r.File = site.Port, site.Public, box.outside(r.File)
 			}
 		}
 		out = append(out, stampFact(core.NewFact(collectorID, targetID, core.FactKindHostWebServer, w.Kind+":"+w.Container+":"+w.Conf, w.Data()), at))
