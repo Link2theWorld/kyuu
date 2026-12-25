@@ -626,7 +626,8 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState)
 		Log:                  st.path,
 		ResponseBytes:        entry.ResponseBytes,
 		HasUser:              entry.HasUser,
-		OwnDecoy:             w.decoys[entry.Markers.CanonicalPath],
+		OwnDecoy:             w.decoys[entry.Markers.FilePath()],
+		Site:                 st.sites.siteOf(strings.ToLower(entry.Host), entry.SourceIP),
 		Unsure:               entry.Unsure,
 		Markers:              entry.Markers,
 	}

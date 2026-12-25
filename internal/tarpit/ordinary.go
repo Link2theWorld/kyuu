@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // The access log of a real site is full of errors that nobody caused by guessing: browsers look for icons, crawlers
@@ -28,8 +29,12 @@ const (
 	// maxTypedPayloads is how many different texts that only mention a payload one source may type within the short window.
 	maxTypedPayloads = 4
 
-	// maxAppRoutes is how many routes that need a session one app calls.
-	maxAppRoutes = 40
+	// maxAppRoutes is how many routes that need a session one app calls. Some sites answer 403 instead of 401 to a page whose
+	// session ended, and web servers to files that nobody may read.
+	maxAppRoutes, maxForbiddenRoutes = 40, 20
+
+	// refusedWindow is for passwords and keys that a site turns down in a row.
+	refusedWindow = 10 * time.Minute
 
 	// credential_bridge_path_hunt on a real site: API descriptions alone need this many refused names.
 	bridgeSiteMinPublished = 5
@@ -105,21 +110,69 @@ func guessedWrong(status int) bool {
 	return status == 404 || status == 405 || status == 422
 }
 
-// needsSession reports a request that was turned down for who sent it, other than a sign-in.
-func (e *historicalProbe) needsSession() bool {
-	return e.statusReturned == 401 && e.signIn == signInNone
-}
-
-// isAppSignedOut reports whether the answers 401 can come from one app that goes on calling its routes after the session of
-// its user ended, or after its key ran out.
-func isAppSignedOut(events []historicalProbe) bool {
-	routes := make(map[string]bool)
-	for i := range events {
-		if events[i].needsSession() {
-			routes[events[i].normalizedRoute] = true
+// sessionKey names the route of a request that was turned down for who sent it, other than a sign-in. The numbers in it do
+// not count: an app asks for one job after the other.
+func sessionKey(route string) uint64 {
+	segs := strings.Split(route, "/")
+	for i, seg := range segs {
+		digits := 0
+		for _, c := range []byte(seg) {
+			if c >= '0' && c <= '9' {
+				digits++
+			}
+		}
+		if digits >= 3 {
+			segs[i] = ":id"
 		}
 	}
-	return len(routes) <= maxAppRoutes
+	return markerHash(strings.Join(segs, "/"))
+}
+
+// isAppSignedOut reports whether the requests that were turned down for who sent them can come from one app that goes on
+// calling its routes after the session of its user ended, or after its key ran out.
+func isAppSignedOut(events []longHorizonProbe) bool {
+	routes, forbidden := make(map[uint64]bool), make(map[uint64]bool)
+	for i := range events {
+		if ev := &events[i]; ev.sessionKey != 0 {
+			routes[ev.sessionKey] = true
+			if ev.statusReturned == 403 {
+				forbidden[ev.sessionKey] = true
+			}
+		}
+	}
+	return len(routes) <= maxAppRoutes && len(forbidden) <= maxForbiddenRoutes
+}
+
+// refusedInARow returns how often the site turned down the password or key that the last request came with, without taking
+// one in between. That can be somebody who guesses, or a program of the owner with one that ran out.
+func refusedInARow(events []longHorizonProbe) int {
+	last := &events[len(events)-1]
+	if !last.sentKey() || !last.refused() || last.signIn == signInFailed { // see isSitePasswordGuessing for the last
+		return 0
+	}
+	n := 0
+	for i := len(events) - 1; i >= 0 && last.ts.Sub(events[i].ts) < refusedWindow; i-- {
+		ev := &events[i]
+		if ev.method != last.method || ev.normalizedRoute != last.normalizedRoute {
+			continue
+		}
+		if !ev.refused() {
+			break
+		}
+		n++
+	}
+	return n
+}
+
+func (e *longHorizonProbe) refused() bool {
+	return e.statusReturned == 401 || e.statusReturned == 403 || e.statusReturned == 400 && e.isAuthPost
+}
+
+// sentKey reports a request that carries a password or a key, as far as a log tells. A page whose session ended asks for the
+// same thing over and over as well.
+func (e *longHorizonProbe) sentKey() bool {
+	return e.hasUser || e.isAuthPost || isAIAPIRoute(e.normalizedRoute) ||
+		e.method == "POST" && strings.HasSuffix(e.normalizedRoute, "/token")
 }
 
 // servedTo reports whether the source was shown the page with this canonical path.
@@ -148,13 +201,14 @@ func isSiteSweep(events []longHorizonProbe) bool {
 	if onlyCrawler(events) {
 		return false
 	}
+	signedOut := isAppSignedOut(events)
 	missing := make(map[string]bool)
 	pageMissing := make(map[string]bool)
 	forbidden := make(map[string]bool)
 	served := make(map[string]bool)
 	for i := range events {
 		ev := &events[i]
-		if ev.ordinary {
+		if ev.ordinary || signedOut && ev.sessionKey != 0 {
 			continue
 		}
 		switch status := ev.statusReturned; {

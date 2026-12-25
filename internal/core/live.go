@@ -7,6 +7,7 @@ const liveRulePrefix = "live."
 // Rules about what the logs show while KYUU runs. An audit can neither find such a problem nor tell that it is over.
 const (
 	RuleLiveSignUps       = liveRulePrefix + "sign_ups"       // one client registered account after account
+	RuleLiveRefused       = liveRulePrefix + "refused"        // the site turned down the password or key of one client again and again
 	RuleLiveCrowdClaims   = liveRulePrefix + "crowd_claims"   // many clients came once, to register or for what the site hands out
 	RuleLiveCrowdSignIns  = liveRulePrefix + "crowd_sign_ins" // many clients tried a password or two each
 	RuleLiveTrafficSurge  = liveRulePrefix + "traffic_surge"

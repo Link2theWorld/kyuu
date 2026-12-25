@@ -271,6 +271,7 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 
 	// A password-reset path can carry a valid token of a third person.
 	path := tarpit.RedactRecoveryToken(rec.Path)
+	var ask core.AskReason
 	metadata := map[string]string{
 		"tarpit_classification": string(label),
 		"template_id":           core.SanitizeUntrustedText(rec.TemplateID, 64),
@@ -283,6 +284,9 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 		}
 		if assessment.OffensiveHeader != "" {
 			metadata["offensive_header"] = assessment.OffensiveHeader
+		}
+		if assessment.MaybeOwner {
+			ask = core.AskMaybeOwner
 		}
 	}
 
@@ -306,6 +310,7 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 		Headers:        sanitizeHeaderSubset(rec.Headers),
 		Metadata:       metadata,
 		RawEventID:     rec.ID,
+		AskFirst:       ask,
 	}
 	return ev, true
 }

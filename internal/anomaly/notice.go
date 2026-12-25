@@ -23,6 +23,10 @@ type Notice struct {
 // about it. The people behind one address seldom register that many.
 const signUpsToTell = 5
 
+// refusalsToTell is how many times in a row the site turns down the password or key of one client before the owner hears
+// about it.
+const refusalsToTell = 100
+
 // accessNotices returns what the owner should hear about after a request.
 func accessNotices(entry *parsedAccessLog, assessment *tarpit.DetectionAssessment, traffic *surgeWatch) []Notice {
 	var out []Notice
@@ -34,11 +38,18 @@ func accessNotices(entry *parsedAccessLog, assessment *tarpit.DetectionAssessmen
 	if assessment.SignUps >= signUpsToTell {
 		out = append(out, Notice{Rule: core.RuleLiveSignUps, Client: client, Evidence: map[string]any{"count": assessment.SignUps, "request": request}})
 	}
+	if assessment.Refused >= refusalsToTell && !sharedSource(entry.SourceIP) {
+		out = append(out, Notice{Rule: core.RuleLiveRefused, Client: client, Evidence: map[string]any{"count": assessment.Refused, "request": request}})
+	}
 	if change := tarpit.GatewayChange(entry.Method, entry.Path); change != "" && entry.StatusCode >= 200 && entry.StatusCode < 300 && !sharedSource(entry.SourceIP) {
 		out = append(out, Notice{Rule: core.RuleLiveGatewayChange, Client: client, Evidence: map[string]any{"change": change, "request": request}})
 	}
 	for _, f := range assessment.Given {
-		out = append(out, Notice{Rule: core.RuleLiveSecretServed, At: f.At, Client: f.Client, Evidence: map[string]any{"file": core.SanitizeUntrustedText(f.Path, 160)}})
+		n := Notice{Rule: core.RuleLiveSecretServed, At: f.At, Client: f.Client, Evidence: map[string]any{"file": core.SanitizeUntrustedText(f.Path, 160)}}
+		if f.WithName {
+			n.Evidence["with_name"] = true
+		}
+		out = append(out, n)
 	}
 	for _, c := range assessment.Crowds {
 		if !c.Network.IsValid() { // nobody can block clients from everywhere
