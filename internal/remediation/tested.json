@@ -1,4 +1,26 @@
 {
+  "CLOUD-01/rotate-iam-access-key": {
+    "aws": [
+      "AWS (stand-in)"
+    ]
+  },
+  "CLOUD-03/restrict-security-group-ingress": {
+    "aws": [
+      "AWS (stand-in)"
+    ],
+    "digitalocean": [
+      "DigitalOcean (stand-in)"
+    ],
+    "gcp": [
+      "Google Cloud (stand-in)"
+    ],
+    "hetzner": [
+      "Hetzner Cloud (stand-in)"
+    ],
+    "vultr": [
+      "Vultr (stand-in)"
+    ]
+  },
   "ID-01/remove-orphan-ssh-key": {
     "authorized_keys": [
       "Ubuntu 24.04",
@@ -27,6 +49,70 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Rocky Linux 9"
+    ]
+  },
+  "IDP-02/revoke-offboarded-credentials": {
+    "aws": [
+      "AWS (stand-in)"
+    ],
+    "aws login": [
+      "AWS (stand-in)"
+    ]
+  },
+  "K8S-01/pod-least-privilege": {
+    "next run": [
+      "Kubernetes 1.35",
+      "Kubernetes 1.37"
+    ],
+    "rollout": [
+      "Kubernetes 1.35",
+      "Kubernetes 1.37"
+    ]
+  },
+  "K8S-02/remove-sensitive-hostpath": {
+    "rollout": [
+      "Kubernetes 1.35",
+      "Kubernetes 1.37"
+    ]
+  },
+  "K8S-03/disable-host-namespace": {
+    "rollout": [
+      "Kubernetes 1.35",
+      "Kubernetes 1.37"
+    ]
+  },
+  "K8S-04/drop-dangerous-capabilities": {
+    "rollout": [
+      "Kubernetes 1.35",
+      "Kubernetes 1.37"
+    ]
+  },
+  "K8S-05/restrict-cluster-admin-binding": {
+    "account": [
+      "Kubernetes 1.35",
+      "Kubernetes 1.37"
+    ],
+    "everyone": [
+      "Kubernetes 1.35",
+      "Kubernetes 1.37"
+    ],
+    "kyuu": [
+      "Kubernetes 1.35",
+      "Kubernetes 1.37"
+    ]
+  },
+  "K8S-06/isolate-management-service": {
+    "ClusterIP": [
+      "Kubernetes 1.35",
+      "Kubernetes 1.37"
+    ],
+    "LoadBalancer": [
+      "Kubernetes 1.35",
+      "Kubernetes 1.37"
+    ],
+    "NodePort": [
+      "Kubernetes 1.35",
+      "Kubernetes 1.37"
     ]
   },
   "NDAY-01/upgrade-package": {
@@ -112,6 +198,19 @@
       "Rocky Linux 8",
       "Rocky Linux 9",
       "Rocky Linux 10"
+    ]
+  },
+  "ORG-01/enforce-org-2fa": {
+    "gitlab": [
+      "GitLab (stand-in)"
+    ]
+  },
+  "ORG-03/replace-rw-deploy-key": {
+    "github": [
+      "GitHub (stand-in)"
+    ],
+    "gitlab": [
+      "GitLab (stand-in)"
     ]
   },
   "ZT-01/compose-secret-rotate": {
