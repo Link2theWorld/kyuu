@@ -303,8 +303,8 @@ func TestApplicationFilesNotRead(t *testing.T) {
 		facts := appHost(t, c.files)
 		var got []string
 		for _, p := range core.UnreadParts(facts) {
-			if part, ok := strings.CutPrefix(p.Part, "passwords and keys in files: "); ok {
-				got = append(got, part)
+			if !strings.HasPrefix(p.Part, core.WebServersPart+": ") {
+				got = append(got, strings.TrimPrefix(p.Part, "passwords and keys in files: "))
 			}
 		}
 		if strings.Join(got, "; ") != c.want {
