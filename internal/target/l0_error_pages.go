@@ -233,7 +233,7 @@ func mergeErrorPages(pages []errorPageSignal) []errorPageSignal {
 	return out
 }
 
-// errorProbes holds the two nonexistent-path responses shared by the 404 comparison and the debug page check.
+// errorProbes holds the answers for two paths that do not exist.
 type errorProbes struct {
 	root, api boundedHTTPResponse
 }

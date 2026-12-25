@@ -650,13 +650,10 @@ func (p WAFRulePredicate) matchesBrowsers() bool {
 
 // checkNginxRule reports what nginx refuses, or never matches.
 func checkNginxRule(spec WAFRuleSpec) error {
-	if spec.Action == WAFActionLog {
-		return fmt.Errorf("%w: the action log is not available on nginx", ErrInvalidWAFRuleSpec)
-	}
 	if err := checkRawPaths(spec.Predicate); err != nil {
 		return err
 	}
-	return validateNginxCIDRs(spec.Predicate)
+	return validateNginxRule(spec)
 }
 
 // checkRawPaths reports a path_contains that is not in any request. Cloudflare and nginx compare the path as it was sent.
@@ -1015,7 +1012,8 @@ func CompileNginxWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time) s
 	// The rule ends at its time also when KYUU does not run then.
 	fmt.Fprintf(&b, "if ($msec ~ \"%s\") {\n    set %s 0;\n}\n", nginxSince(expiresAt), varName)
 
-	if spec.Action != WAFActionLog { // which checkNginxRule refuses
+	// checkNginxRule refuses a rule that only logs.
+	if spec.Action != WAFActionLog {
 		fmt.Fprintf(&b, "if (%s = 1) {\n    return %d;\n}\n", varName, statusCode)
 	}
 	return b.String()
@@ -1097,6 +1095,8 @@ func CompileCaddyWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time) s
 			fmt.Fprintf(&b, "    header_regexp kyuu_hdr_%s_%d %s %s\n", safeID, i, k, caddyQuote("(?i)"+regexp.QuoteMeta(p.HeaderMatches[k])))
 		}
 	}
+	// The rule ends at its time also when KYUU does not run then. A matcher takes one expression.
+	expression := fmt.Sprintf("{time.now} < timestamp('%s')", expiresAt.UTC().Format(time.RFC3339))
 	if len(p.HeaderExists) == 1 {
 		fmt.Fprintf(&b, "    header %s *\n", canonicalWAFHeaderName(p.HeaderExists[0]))
 	} else if len(p.HeaderExists) > 1 {
@@ -1104,8 +1104,9 @@ func CompileCaddyWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time) s
 		for i, k := range p.HeaderExists {
 			exprs[i] = fmt.Sprintf("header({'%s': ['*']})", canonicalWAFHeaderName(k))
 		}
-		fmt.Fprintf(&b, "    expression `%s`\n", strings.Join(exprs, " || "))
+		expression += " && (" + strings.Join(exprs, " || ") + ")"
 	}
+	fmt.Fprintf(&b, "    expression `%s`\n", expression)
 	if len(p.ExcludeCIDRs) > 0 {
 		fmt.Fprintf(&b, "    not remote_ip %s\n", strings.Join(p.ExcludeCIDRs, " "))
 	}
@@ -1293,13 +1294,18 @@ func validateWirefilterSyntax(expr string) error {
 	return nil
 }
 
-func validateNginxCIDRs(pred WAFRulePredicate) error {
-	for _, c := range pred.SourceCIDRs {
+// validateNginxRule returns what nginx cannot do. A rule stands beside the locations of a website, where nginx can refuse a
+// request or add a header to all answers, and a header added there takes away those of the http block.
+func validateNginxRule(spec WAFRuleSpec) error {
+	if spec.Action == WAFActionLog {
+		return fmt.Errorf("%w: nginx cannot mark a request and let it through; use the action block, or a rule for Caddy or Cloudflare", ErrInvalidWAFRuleSpec)
+	}
+	for _, c := range spec.Predicate.SourceCIDRs {
 		if _, err := cidrToNginxRegex(c); err != nil {
 			return fmt.Errorf("%w: source_cidr %q: %v", ErrInvalidWAFRuleSpec, c, err)
 		}
 	}
-	for _, c := range pred.ExcludeCIDRs {
+	for _, c := range spec.Predicate.ExcludeCIDRs {
 		if _, err := cidrToNginxRegex(c); err != nil {
 			return fmt.Errorf("%w: exclude_cidr %q: %v", ErrInvalidWAFRuleSpec, c, err)
 		}

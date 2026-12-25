@@ -314,21 +314,15 @@ func assessZT05(eval core.EvalContext, zt05Findings []core.Finding) core.ZeroTru
 	const name = "Session and endpoint authentication"
 	cov, partial := CoverageFor(eval, core.LawZT05)
 	hasWinZT05 := HasWindowsZT05Evidence(cov)
-	hasProxyZT05 := HasProxyHardeningZT05Evidence(cov)
 	hasL0ReconZT05 := HasL0AIReconZT05Evidence(cov)
-	if len(zt05Findings) == 0 && !hasWinZT05 && !hasProxyZT05 && !hasL0ReconZT05 {
+	if len(zt05Findings) == 0 && !hasWinZT05 && !hasL0ReconZT05 {
 		return notAssessed(core.LawZT05, name)
 	}
 	if len(zt05Findings) == 0 {
 		score := 100
-		summary := "All inspected Windows remote authentication controls enforced"
-		switch {
-		case hasWinZT05:
+		summary := "No exposed OpenAPI specs or recon metadata leaks detected"
+		if hasWinZT05 {
 			summary = "All inspected Windows remote authentication controls enforced"
-		case hasProxyZT05:
-			summary = "All inspected reverse-proxy API routes enforce uniform error interception"
-		case hasL0ReconZT05:
-			summary = "No exposed OpenAPI specs, recon metadata leaks, or error-envelope differentials detected"
 		}
 		return WithPartialHosts(core.ZeroTrustLawAssessment{
 			ID:      core.LawZT05,
@@ -512,7 +506,7 @@ func isZT05Finding(f core.Finding) bool {
 		return true
 	}
 	switch f.RuleID {
-	case RuleL0AIReconMetadataLeak, RuleL0ErrorFingerprintDiff, RuleProxyMissingErrorInterception:
+	case RuleL0AIReconMetadataLeak, RuleProxyVersionShown:
 		return true
 	}
 	return strVal(f.Evidence, "zt_law") == string(core.LawZT05)
@@ -547,13 +541,13 @@ func notAssessed(id core.ZeroTrustLawID, name string) core.ZeroTrustLawAssessmen
 }
 
 // hasExposureEvidence reports whether listening sockets, proxy routes, Windows firewall posture,
-// reverse-proxy hardening, bare-IP TLS checks, or an external port check were observed,
+// bare-IP TLS checks, or an external port check were observed,
 // or an inside host inspection ran (which always reads listening sockets).
 func hasExposureEvidence(eval core.EvalContext) bool {
 	if core.HasAnyFacts(eval, "host.socket", "host.proxy_route", "external.exposure", core.FactKindL0TLSIPCertLeak) {
 		return true
 	}
-	return core.HasInternalFacts(eval, "host.meta", "host.user", factWinFirewallProfile, core.FactKindHostProxyHardening)
+	return core.HasInternalFacts(eval, "host.meta", "host.user", factWinFirewallProfile)
 }
 
 // ZT02PassSummary words a clean ZT-02 result by vantage: a network probe alone cannot vouch for every endpoint.
@@ -564,7 +558,7 @@ func ZT02PassSummary(eval core.EvalContext) string {
 }
 
 func zt02PassSummary(cov core.EvalContext) string {
-	if core.HasInternalFacts(cov, "host.socket", "host.proxy_route", "host.meta", "host.user", factWinFirewallProfile, core.FactKindHostProxyHardening) {
+	if core.HasInternalFacts(cov, "host.socket", "host.proxy_route", "host.meta", "host.user", factWinFirewallProfile) {
 		return "All management plane endpoints isolated"
 	}
 	return "No reachable management ports found"

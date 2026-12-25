@@ -315,6 +315,7 @@ func buildContainerRuntimeFact(collector, targetID string, c ContainerRuntimeEnt
 	for k, v := range map[string][]string{
 		"read_only_mounts": c.ReadOnlyMounts, "compose_files": c.ComposeFiles, "compose_env_files": c.EnvFiles,
 		"compose_unset": c.ComposeUnset, "uses": c.Uses, "env_names": c.EnvNames, "settings": c.Settings, "flags": c.Flags,
+		"addresses": c.Addresses,
 	} {
 		if len(v) > 0 {
 			data[k] = v
@@ -421,6 +422,7 @@ func buildLiveFacts(collector, targetID string, live *liveSections, meta *core.F
 		}
 		out = append(out, stamp(FactHostServices, data))
 	}
+	out = append(out, live.webServerFacts(collector, targetID, collectedAt)...)
 	if live.Kernel != "" {
 		meta.Data["kernel"] = live.Kernel
 	}

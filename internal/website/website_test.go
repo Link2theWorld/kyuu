@@ -2,14 +2,17 @@ package website
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"path"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Link2theWorld/kyuu/scripts"
 )
 
-// reduced is a section with configuration files as the collector prints them.
+// reduced is a section with configuration files as the collector prints them. The .htaccess files are for every Apache.
 func reduced(t *testing.T, kind string, files ...string) string {
 	t.Helper()
 	conf := map[string]string{"nginx": "/etc/nginx/nginx.conf", "apache": "/etc/apache2/apache2.conf", "caddy": "/etc/caddy/Caddyfile"}[kind]
@@ -23,7 +26,7 @@ func reduced(t *testing.T, kind string, files ...string) string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fmt.Fprintf(&b, "conf|%s\n%s", files[i], out)
+		fmt.Fprintf(&b, "%s|%s\n%s", map[bool]string{true: "htaccess", false: "conf"}[path.Base(files[i]) == ".htaccess"], files[i], out)
 	}
 	return b.String()
 }
@@ -77,6 +80,45 @@ func TestNginx(t *testing.T) {
 	}
 }
 
+// What the settings leave open about a file is said. Rules that refuse the file whatever the rest is do not leave it open.
+func TestSettingsThatLeaveItOpen(t *testing.T) {
+	const directory, pattern = "a directory of a website has a variable", "KYUU does not know how to read a pattern"
+	nginx := func(body string) string {
+		return reduced(t, "nginx", "/etc/nginx/nginx.conf", "http {\nserver {\n"+body+"\n}\n}\n")
+	}
+	apache := func(body string) string {
+		return reduced(t, "apache", "/etc/apache2/apache2.conf", "<VirtualHost *:80>\n"+body+"\n</VirtualHost>\n")
+	}
+	caddy := func(body string) string {
+		return reduced(t, "caddy", "/etc/caddy/Caddyfile", "shop.example.com {\n"+body+"\n\tfile_server\n}\n")
+	}
+	for name, c := range map[string]struct{ section, file, want string }{
+		"nginx, by name":              {nginx("root /srv/$host/public;"), "/srv/shop.example.com/public/.env", directory},
+		"nginx, by name, deeper":      {nginx("root /srv/$host/public;"), "/srv/shop.example.com/public/api/.env", directory},
+		"nginx, beside it":            {nginx("root /srv/$host/public;"), "/srv/shop.example.com/.env", ""},
+		"nginx, refused":              {nginx("root /srv/${host};\nlocation ~ /\\. { deny all; }"), "/srv/shop.example.com/.env", ""},
+		"nginx, anywhere":             {nginx("root $webroot;"), "/opt/app/.env", directory},
+		"nginx, anywhere and refused": {nginx("root $webroot;\nlocation ~ /\\.env { return 404; }"), "/opt/app/.env", ""},
+		"nginx, part of the address":  {nginx("location ~ ^/files/(.*)$ { alias /srv/files/$1; }"), "/srv/files/a/.env", directory},
+		"nginx, pattern":              {nginx("root /srv;\nlocation ~ (?<=a)b { deny all; }"), "/srv/.env", pattern},
+		"nginx, pattern elsewhere":    {nginx("root /srv/shop;\nlocation ~ (?<=a)b { deny all; }"), "/srv/api/.env", ""},
+		"Apache, from outside":        {apache("DocumentRoot ${WEB}/public"), "/srv/public/.env", directory},
+		"Apache, by name":             {apache("VirtualDocumentRoot /srv/%0"), "/srv/shop.example.com/.env", directory},
+		"Apache, refused":             {apache("VirtualDocumentRoot /srv/%1.%2+\nRedirectMatch 404 /\\.env"), "/srv/shop.example.com/.env", ""},
+		"Caddy, by name":              {caddy("\troot * /srv/{host}"), "/srv/shop.example.com/.env", directory},
+		"Caddy, from outside":         {caddy("\troot * {$WEB:/srv}"), "/srv/.env", directory},
+		"Caddy, refused":              {caddy("\troot * /srv/{host}\n\trespond */.env* 404"), "/srv/shop.example.com/.env", ""},
+	} {
+		s := Parse(c.section)[0]
+		if sites := s.Sites(c.file); len(sites) != 0 || s.Unread() != c.want {
+			t.Errorf("%s: %+v, not read %q, want %q", name, sites, s.Unread(), c.want)
+		}
+		if s.Sites("/home/eve/.env"); c.want == "" && s.Unread() != "" {
+			t.Errorf("%s: not read %q for a file somewhere else", name, s.Unread())
+		}
+	}
+}
+
 func check(t *testing.T, sites []Site, want string, fits bool) {
 	t.Helper()
 	got := ""
@@ -96,9 +138,10 @@ func TestSecretsOfAConfigurationStayOnTheHost(t *testing.T) {
 	const key = "kq8v2m1p9x"
 	nginx := "http {\n  map $http_x_key $ok {\n    default 0;\n    \"" + key + "\" 1;\n    " + key + " 1;\n  }\n  server {\n    root /srv;\n" +
 		"    proxy_set_header X-Key " + key + ";\n    if ($http_x_key = " + key + ") { return 200 " + key + "; }\n    set $x " + key + ";\n" +
-		"    location /api { proxy_pass http://u:" + key + "@127.0.0.1; }\n    auth_basic " + key + ";\n    rewrite ^/a$ /b?k=" + key + " last;\n  }\n}\n"
+		"    location /api { proxy_pass http://u:" + key + "@127.0.0.1; }\n    location /files/" + key + key + "/ { alias /srv/files/; }\n    auth_basic " + key + ";\n    rewrite ^/a$ /b?k=" + key + " last;\n  }\n}\n"
 	apache := "SetEnv KEY " + key + "\nDefine KEY " + key + "\n" + key + " x\n<If \"%{HTTP:X-Key} == '" + key + "'\">\n</If>\n<Macro " + key + ">\n</Macro>\n" +
 		"Require expr \"%{HTTP:X-Key} == '" + key + "'\"\nRewriteCond %{HTTP:X-Key} " + key + "\nRewriteRule ^/a$ /b?k=" + key + " [E=KEY:" + key + ",L]\n" +
+		"Alias /" + key + key + " /srv/files\nAliasMatch ^/" + key + key + " /srv/files\nProxyPass /hooks/" + key + key + " !\n" +
 		"Redirect /a https://example.com/?k=" + key + "\nProxyPass /api http://u:" + key + "@127.0.0.1\n<Location /b>\nProxyPass http://u:" + key + "@127.0.0.1\n</Location>\n"
 	caddy := "{\n\temail x@example.com\n\tacme_dns cloudflare " + key + "\n}\n(auth) {\n\tbasic_auth {\n\t\tshop " + key + "\n\t}\n}\nshop.example.com {\n\timport auth " + key + "\n" +
 		"\troot * /srv\n\tfile_server\n\theader X-Key " + key + "\n\theader {\n\t\tX-Key " + key + "\n\t\t" + key + " x\n\t}\n\t@app {\n\t\theader X-Key " + key + "\n\t\tquery key=" + key + "\n\t}\n" +
@@ -109,6 +152,22 @@ func TestSecretsOfAConfigurationStayOnTheHost(t *testing.T) {
 			t.Errorf("%s: a value is printed:\n%s", kind, out)
 		}
 	}
+}
+
+// A file at an address that nobody is to guess can be downloaded all the same.
+func TestHiddenAddresses(t *testing.T) {
+	const hidden = "/files/kq8v2m1p9xkq8v2m1p9x/2"
+	for name, section := range map[string]string{
+		"nginx":  reduced(t, "nginx", "/etc/nginx/nginx.conf", "http {\nserver {\nserver_name shop.example.com;\nlocation "+hidden+" { alias /srv/private; }\n}\n}\n"),
+		"apache": reduced(t, "apache", "/etc/apache2/apache2.conf", "ServerName shop.example.com\nAlias "+hidden+" /srv/private\n<Location "+hidden+">\nOptions None\n</Location>\n"),
+		"caddy":  reduced(t, "caddy", "/etc/caddy/Caddyfile", "http://shop.example.com {\n\thandle_path "+hidden+"/* {\n\t\troot * /srv/private\n\t\tfile_server\n\t}\n}\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			check(t, Parse(section)[0].Sites("/srv/private/.env"), "http://shop.example.com/files/_/2/.env", true)
+		})
+	}
+	refused := reduced(t, "apache", "/etc/apache2/apache2.conf", "Alias "+hidden+" /srv/private\n<Location "+hidden+">\nRequire all denied\n</Location>\n")
+	check(t, Parse(refused)[0].Sites("/srv/private/.env"), "", false)
 }
 
 func TestCaddy(t *testing.T) {
@@ -150,6 +209,10 @@ func TestCaddy(t *testing.T) {
 		"snippet": {"(files) {\n\troot * /srv/{args[0]}\n\troot * /srv/shop\n\tfile_server\n}\nshop.example.com {\n\timport files shop\n}\n", "/srv/shop/.env", "", false},
 		"plain snippet": {"(files) {\n\tencode gzip\n\tfile_server\n}\nshop.example.com {\n\troot * /srv/shop\n\timport files\n}\n",
 			"/srv/shop/.env", "https://shop.example.com/.env", true},
+		"something behind the braces": {"shop.example.com { # the shop\n\troot * /srv\n\thandle /api/* { \n\t\treverse_proxy 127.0.0.1:3000\n\t} # api\n\thandle {\t# files\n\t\tfile_server\n\t} \n} # shop\n",
+			"/srv/.env", "https://shop.example.com/.env", true},
+		"brace on the next line": {"shop.example.com,\nwww.example.com\n\n{\n\troot * /srv\n\tfile_server\n}\n", "/srv/.env", "https://shop.example.com/.env", true},
+		"brace in quotes":        {site("\t@old path /old\n\trespond @old \"{\"\n\trespond @old `{`\n\tfile_server"), "/var/www/shop/.env", "https://shop.example.com/.env", true},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -163,6 +226,59 @@ func TestCaddy(t *testing.T) {
 	local := Parse(reduced(t, "caddy", "/etc/caddy/Caddyfile", "localhost {\n\troot * /srv\n\tfile_server\n}\n:8080 {\n\tbind 127.0.0.1\n\troot * /srv\n\tfile_server\n}\n"))[0].Sites("/srv/.env")
 	if len(local) != 2 || local[0].Public || local[1].Public || local[1].Line != 5 || local[1].File != "/etc/caddy/Caddyfile" {
 		t.Errorf("sites %+v", local)
+	}
+	// The rule goes below the brace.
+	below := Parse(reduced(t, "caddy", "/etc/caddy/Caddyfile", "shop.example.com\n{\n\troot * /srv\n\tfile_server\n}\n"))[0].Sites("/srv/.env")
+	if len(below) != 1 || below[0].Line != 2 {
+		t.Errorf("sites %+v", below)
+	}
+}
+
+// Each line of the rule that KYUU adds ends with a comment. The other websites of the file stay in view.
+func TestCaddyWithTheRuleOfKYUU(t *testing.T) {
+	const mark = " # Added by KYUU, kyuu-1a2b3c4d"
+	conf := ""
+	for _, name := range []string{"a", "b", "c"} {
+		conf += name + ".example.com {\n"
+		if name == "a" {
+			conf += "    @kyuu-1a2b3c4d path */.env */.env*" + mark + "\n    handle @kyuu-1a2b3c4d {" + mark + "\n        respond 404" + mark + "\n    }" + mark + "\n"
+		}
+		conf += "\troot * /srv/" + name + "\n\tfile_server\n}\n"
+	}
+	server := Parse(reduced(t, "caddy", "/etc/caddy/Caddyfile", conf))[0]
+	for file, want := range map[string]string{"/srv/a/.env": "", "/srv/b/.env": "https://b.example.com/.env", "/srv/c/.env": "https://c.example.com/.env"} {
+		check(t, server.Sites(file), want, true)
+	}
+}
+
+// A block that never ends, or ends twice, means that the file was not understood.
+func TestSettingsWithoutAnEnd(t *testing.T) {
+	definitions, _, _ := strings.Cut(scripts.ReadonlyCollect, "\nis_root() {\n")
+	for kind, blocks := range map[string][2]string{
+		"nginx":  {"http {\n  map $a $b { default 0; }\n  server {\n    root /srv;\n  }\n", "}\n"},
+		"apache": {"<VirtualHost *:80>\n  <If \"true\">\n  </If>\n  DocumentRoot /srv\n", "</VirtualHost>\n"},
+		"caddy":  {"{\n\tadmin off\n}\nshop.example.com {\n\tlog {\n\t\toutput stdout\n\t}\n\troot * /srv\n", "}\n"},
+	} {
+		for _, ends := range []int{0, 1, 2} {
+			file := filepath.Join(t.TempDir(), "x.conf")
+			if err := os.WriteFile(file, []byte(blocks[0]+strings.Repeat(blocks[1], ends)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("sh", "-c", definitions+"\nws_name="+kind+"; web_files \"$WEB_AWK_"+strings.ToUpper(kind)+"\" '' \"$FILE\" ''")
+			cmd.Env = append(os.Environ(), "FILE="+file)
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			unread := "unread|the settings of " + kind + " in " + file + "|its blocks do not match\n"
+			if got := strings.Contains(string(out), unread); got != (ends != 1) || !strings.Contains(string(out), "/srv\n") {
+				t.Errorf("%s with %d ends:\n%s", kind, ends, out)
+			}
+		}
+	}
+	// Caddy also reads a file with one website and no braces.
+	if out := reduced(t, "caddy", "/etc/caddy/Caddyfile", "shop.example.com\nroot * /srv\nfile_server\n"); !strings.HasSuffix(out, "\t}\n") {
+		t.Errorf("no end in\n%s", out)
 	}
 }
 
@@ -223,6 +339,9 @@ IncludeOptional sites-enabled/*.conf
 		"part of it proxied":    {host("ProxyPass /api http://127.0.0.1:3000/"), "", "/var/www/shop/.env", "http://shop.example.com/.env"},
 		"proxied but for files": {host("ProxyPass /files !\nProxyPass / http://127.0.0.1:3000/"), "", "/var/www/shop/files/.env", "http://shop.example.com/files/.env"},
 		"alias":                 {host("Alias /files /var/www/data"), "", "/var/www/data/.env", "http://shop.example.com/files/.env"},
+		"no directory at all":   {"<VirtualHost *:80>\n  ServerName shop.example.com\n  Redirect /old /new\n</VirtualHost>\n", "", "/var/www/shop/.env", ""},
+		"text behind section":   {host("<Directory /var/www/shop> # shop\n  Require all denied\n</Directory># shop"), "", "/var/www/shop/.env", ""},
+		"text behind address":   {strings.Replace(host(""), "*:80>", "*:8080> # shop", 1), "", "/var/www/shop/.env", "http://shop.example.com:8080/.env"},
 		"module sections count": {host("<IfModule mod_authz_core.c>\n<Files .env>\nRequire all denied\n</Files>\n</IfModule>"), "", "/var/www/shop/.env", ""},
 	}
 	for name, c := range cases {
@@ -230,6 +349,39 @@ IncludeOptional sites-enabled/*.conf
 			section := reduced(t, "apache", "/etc/apache2/apache2.conf", main, "/etc/apache2/sites-enabled/shop.conf", c.host, "/var/www/shop/.htaccess", c.htaccess)
 			check(t, Parse(section)[0].Sites(c.file), c.want, true)
 		})
+	}
+}
+
+// The .htaccess files stand behind the last server, whatever that is.
+func TestHtaccessBesideAnotherServer(t *testing.T) {
+	apache := reduced(t, "apache", "/etc/apache2/apache2.conf", "DocumentRoot /srv\n<Directory /srv>\nAllowOverride All\n</Directory>\n")
+	caddy := reduced(t, "caddy", "/etc/caddy/Caddyfile", ":8080 {\n\troot * /srv\n\tfile_server\n}\n")
+	servers := Parse(apache + caddy + "htaccess|/srv/.htaccess\n1\tredirectmatch\t404\t\\.env\n")
+	if a, c := servers[0].Sites("/srv/.env"), servers[1].Sites("/srv/.env"); len(a) != 0 || len(c) != 1 {
+		t.Errorf("Apache %+v, Caddy %+v", a, c)
+	}
+}
+
+// In the settings of a web server, a blank ends a word and a brace a block. A file can be called what its owner likes.
+func TestNamesThatNoRuleCanHide(t *testing.T) {
+	servers := map[string]*Server{
+		"nginx":  Parse(reduced(t, "nginx", "/etc/nginx/nginx.conf", "http {\n server {\n  server_name shop.example.com;\n  root /srv;\n }\n}\n"))[0],
+		"apache": Parse(reduced(t, "apache", "/etc/apache2/apache2.conf", "ServerName shop.example.com\nDocumentRoot /srv\n"))[0],
+		"caddy":  Parse(reduced(t, "caddy", "/etc/caddy/Caddyfile", "http://shop.example.com {\n\troot * /srv\n\tfile_server\n}\n"))[0],
+	}
+	for name, server := range servers {
+		for base, fits := range map[string]bool{
+			".env": true, "prod-2_b.env": true, "docker-compose.yml": true, ".env (copy)": true,
+			"docker-compose (1).yml": false, "a+b.env": false, `\S*) { return 404; } location ~ \S*(b.env`: false, "x\".env": false, "网站.env": false,
+		} {
+			sites := server.Sites("/srv/" + base)
+			if len(sites) != 1 || sites[0].Fits != fits {
+				t.Errorf("%s, %s: %+v, want a rule that helps: %v", name, base, sites, fits)
+			}
+		}
+	}
+	if got := servers["nginx"].Sites("/srv/docker-compose (1).yml")[0].URL(""); got != "http://shop.example.com/docker-compose%20%281%29.yml" {
+		t.Errorf("address %s", got)
 	}
 }
 

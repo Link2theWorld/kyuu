@@ -124,6 +124,8 @@ type secretFactRecord struct {
 	valueSHA256      string
 	estimatedAgeDays int
 	inRepository     bool
+	ownerUID         int
+	pathIsFixed      bool
 }
 
 func collectSecretRecords(eval core.EvalContext) []secretFactRecord {
@@ -140,6 +142,8 @@ func collectSecretRecords(eval core.EvalContext) []secretFactRecord {
 		line, _ := intVal(f.Data, "line")
 		age, _ := intVal(f.Data, "estimated_age_days")
 		inRepository, _ := boolVal(f.Data, "in_repository")
+		owner, _ := intVal(f.Data, "owner_uid")
+		fixed, _ := boolVal(f.Data, "path_is_fixed")
 		kind := strings.TrimSpace(strVal(f.Data, "secret_kind"))
 		if kind == "" {
 			kind, _ = classifySensitiveKeyName(keyName, "placeholder_len_12")
@@ -167,6 +171,8 @@ func collectSecretRecords(eval core.EvalContext) []secretFactRecord {
 			valueSHA256:      valHash,
 			estimatedAgeDays: age,
 			inRepository:     inRepository,
+			ownerUID:         owner,
+			pathIsFixed:      fixed,
 		})
 	}
 
@@ -215,6 +221,9 @@ func evaluateHardcodedRepoSecrets(eval core.EvalContext) ([]core.Finding, error)
 			"value_sha256":       rec.valueSHA256,
 			"estimated_age_days": rec.estimatedAgeDays,
 			"in_repository":      rec.inRepository,
+		}
+		if !rec.inRepository {
+			ev["owner_uid"], ev["path_is_fixed"] = rec.ownerUID, rec.pathIsFixed
 		}
 
 		f := core.Finding{

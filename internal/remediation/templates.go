@@ -12,6 +12,7 @@ import (
 // Template IDs for KYUU v0.1 deterministic remediation library.
 const (
 	TemplateZT02ClosePort               = "ZT-02/close-port"
+	TemplateZT02CloseRoute              = "ZT-02/close-route"
 	TemplateZT02SSHRestrictTailscale    = "ZT-02/ssh-restrict-tailscale"
 	TemplateZT02SSHKeysOnly             = "ZT-02/ssh-keys-only"
 	TemplateZT02AIServiceSettings       = "ZT-02/ai-service-settings"
@@ -32,8 +33,14 @@ const (
 	TemplateNDAY01UpgradePackage        = "NDAY-01/upgrade-package"
 	TemplateNDAY02UpgradeDependency     = "NDAY-02/upgrade-dependency"
 	TemplateProxyRejectBareIPTLS        = "PROXY-01/nginx-ssl-reject-handshake"
-	TemplateProxyUniformErrorEnvelope   = "PROXY-02/nginx-uniform-error-envelope"
-	TemplateWAFAntiOCRAuthChallenge     = "WAF-01/anti-ocr-auth-challenge"
+	TemplateProxyHideVersion            = "PROXY-02/hide-version"
+	TemplateReconHideMetadata           = "RECON-01/hide-api-description"
+	TemplateReconRemoveSourceMaps       = "RECON-02/remove-public-source-maps"
+	TemplateReconRotateBundleKey        = "RECON-03/rotate-bundle-key"
+	TemplateReconRestrictPublicKey      = "RECON-04/restrict-public-key"
+	TemplateReconCleanRuntimeConfig     = "RECON-05/clean-runtime-config"
+	TemplateReconDisableDebugErrors     = "RECON-06/disable-debug-errors"
+	TemplateReconReviewAPIDisclosure    = "RECON-07/review-api-disclosure"
 	TemplateKeepChange                  = "FIX-01/keep-change"
 )
 
@@ -68,7 +75,6 @@ var (
 var (
 	containerNameParam = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 	composePathParam   = regexp.MustCompile(`^/[A-Za-z0-9_./-]{1,240}$`)
-	safeURLPathParam   = regexp.MustCompile(`^/[A-Za-z0-9._~/-]{1,64}$`)
 )
 
 func sanitizeParam(val string) string {
@@ -89,6 +95,7 @@ func paramOrDefault(params map[string]string, key, fallback string) string {
 func BuiltinTemplates() []core.RemediationTemplate {
 	return []core.RemediationTemplate{
 		hostTemplate{id: TemplateZT02ClosePort, render: renderClosePort},
+		hostTemplate{id: TemplateZT02CloseRoute, render: renderCloseRoute},
 		hostTemplate{id: TemplateZT02SSHRestrictTailscale, render: renderSSHTunnelOnly},
 		hostTemplate{id: TemplateZT02SSHKeysOnly, render: renderSSHKeysOnly},
 		hostTemplate{id: TemplateZT02AIServiceSettings, render: renderAIServiceSettings},
@@ -108,9 +115,15 @@ func BuiltinTemplates() []core.RemediationTemplate {
 		hostTemplate{id: TemplateWindowsAutostart, render: renderWindowsAutostart},
 		hostTemplate{id: TemplateNDAY01UpgradePackage, render: renderUpgradePackage},
 		hostTemplate{id: TemplateNDAY02UpgradeDependency, render: renderUpgradeDependency},
-		dynamicTemplate{id: TemplateProxyRejectBareIPTLS, render: renderRejectBareIPTLS},
-		dynamicTemplate{id: TemplateProxyUniformErrorEnvelope, render: renderUniformErrors},
-		dynamicTemplate{id: TemplateWAFAntiOCRAuthChallenge, render: renderAuthChallenge},
+		hostTemplate{id: TemplateProxyRejectBareIPTLS, render: renderRejectBareIPTLS},
+		hostTemplate{id: TemplateProxyHideVersion, render: renderHideVersion},
+		dynamicTemplate{id: TemplateReconHideMetadata, render: renderPublicDocs},
+		dynamicTemplate{id: TemplateReconRemoveSourceMaps, render: renderSourceMaps},
+		dynamicTemplate{id: TemplateReconRotateBundleKey, render: renderBundleKey},
+		dynamicTemplate{id: TemplateReconRestrictPublicKey, render: renderPublicKeys},
+		dynamicTemplate{id: TemplateReconCleanRuntimeConfig, render: renderRuntimeConfig},
+		dynamicTemplate{id: TemplateReconDisableDebugErrors, render: renderErrorPage},
+		dynamicTemplate{id: TemplateReconReviewAPIDisclosure, render: renderAPIPaths},
 		hostTemplate{id: TemplateKeepChange, render: renderKeepChange},
 	}
 }
@@ -151,6 +164,9 @@ func DefaultTemplateIDForFinding(f core.Finding) string {
 	}
 	switch f.RuleID {
 	case "zt02.public_database", "zt02.public_management_panel", "network.nonstandard_origin_api_exposed":
+		if f.Asset.Type == "proxy_route" {
+			return TemplateZT02CloseRoute
+		}
 		return TemplateZT02ClosePort
 	case "zt02.public_ssh":
 		return TemplateZT02SSHRestrictTailscale
@@ -188,10 +204,8 @@ func DefaultTemplateIDForFinding(f core.Finding) string {
 		return TemplateNDAY02UpgradeDependency
 	case "l0.tls_ip_cert_leak", "proxy.missing_ssl_reject_handshake":
 		return TemplateProxyRejectBareIPTLS
-	case "l0.error_fingerprint_diff", "proxy.missing_error_interception":
-		return TemplateProxyUniformErrorEnvelope
-	case "l0.ai_recon_metadata_leak", "anomaly.captcha_ocr_burst", "anomaly.cross_content_type_schema_fuzz":
-		return TemplateWAFAntiOCRAuthChallenge
+	case "proxy.version_shown":
+		return TemplateProxyHideVersion
 	default:
 		if f.Vuln != nil {
 			if f.Asset.Scope == core.AssetScopeRepo {
@@ -421,10 +435,8 @@ func FormatExplanation(f core.Finding) string {
 		parts = append(parts, fmt.Sprintf("SSH on %s is reachable from the public internet (%s) and lets anyone in who guesses the password of %s.", hostOrTarget(f), f.Reachability.Level, who))
 	case "l0.tls_ip_cert_leak", "proxy.missing_ssl_reject_handshake":
 		parts = append(parts, fmt.Sprintf("TLS endpoint on %s responds to bare-IP handshakes without SNI and exposes production certificate hostnames.", hostOrTarget(f)))
-	case "l0.error_fingerprint_diff", "proxy.missing_error_interception":
-		parts = append(parts, fmt.Sprintf("Reverse proxy on %s returns distinct error envelopes for proxy vs backend routes, enabling automated route mapping.", hostOrTarget(f)))
-	case "l0.ai_recon_metadata_leak", "anomaly.captcha_ocr_burst", "anomaly.cross_content_type_schema_fuzz":
-		parts = append(parts, fmt.Sprintf("Endpoint on %s exposes recon metadata or experiences automated auth/CAPTCHA probing.", hostOrTarget(f)))
+	case "proxy.version_shown":
+		parts = append(parts, fmt.Sprintf("%s on %s sends its version with every answer.", f.Asset.Name, hostOrTarget(f)))
 	case "network.nonstandard_origin_api_exposed":
 		port := paramOrDefault(DefaultParamsForFinding(f), "port", "8443")
 		parts = append(parts, fmt.Sprintf("Non-standard origin port %s on %s is directly reachable from the public internet, bypassing CDN WAF controls.", port, hostOrTarget(f)))

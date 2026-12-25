@@ -13,6 +13,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/remediation"
+	"github.com/Link2theWorld/kyuu/internal/website"
 	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
@@ -23,6 +24,7 @@ type server struct {
 	services   []string
 	containers []string
 	docker     []string // further lines about containers: env, arg
+	web        []website.WebServer
 }
 
 // program adds a process that listens. known holds what the script says about it: unit=, exe=, program=.
@@ -45,8 +47,8 @@ func (s *server) container(name, image string, ports ...string) *server {
 		s.program("docker-proxy", proto, "0.0.0.0", port, "unit=docker.service exe=/usr/bin/docker-proxy")
 		bindings = append(bindings, fmt.Sprintf(`"%s/%s":[{"HostIp":"0.0.0.0","HostPort":"%s"}]`, inner, proto, outer))
 	}
-	s.containers = append(s.containers, fmt.Sprintf(`{"Engine":"docker","Id":"%064x","Name":"/%s","Config":{"User":"1000","Image":"%s"},"HostConfig":{"NetworkMode":"bridge"},"Mounts":[],"NetworkSettings":{"Ports":{%s}}}`,
-		len(s.containers)+1, name, image, strings.Join(bindings, ",")))
+	s.containers = append(s.containers, fmt.Sprintf(`{"Engine":"docker","Id":"%064x","Name":"/%s","Config":{"User":"1000","Image":"%s"},"HostConfig":{"NetworkMode":"bridge"},"Mounts":[],"NetworkSettings":{"Ports":{%s},"Addresses":["172.17.0.%d",""]}}`,
+		len(s.containers)+1, name, image, strings.Join(bindings, ","), len(s.containers)+2))
 	return s
 }
 
@@ -86,6 +88,9 @@ func (s *server) findings(t *testing.T) []core.Finding {
 	facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "vm", Host: "203.0.113.10"}, strings.Join(append(lines, "===KYUU_END===", ""), "\n"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, w := range s.web {
+		facts = append(facts, core.NewFact("ssh", "vm", core.FactKindHostWebServer, w.Kind+w.Container, w.Data()))
 	}
 	return exposuresIn(t, facts)
 }

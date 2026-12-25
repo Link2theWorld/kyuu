@@ -386,10 +386,7 @@ func overSSH(h *host, plan core.RemediationPlan, svc service) {
 	if i < 0 {
 		h.t.Fatalf("the plan does not say how to go on using the port: %+v", notes)
 	}
-	command, ok := strings.CutPrefix(notes[i].Args["command"], "ssh ")
-	if !ok || !strings.Contains(command, "<user>@") {
-		h.t.Fatalf("not a command: %+v", notes[i])
-	}
+	command := notes[i].Args["command"]
 	m := regexp.MustCompile(fmt.Sprintf(`-L (\d+):[^ ]+:%d `, svc.port)).FindStringSubmatch(command)
 	if m == nil {
 		h.t.Fatalf("the command does not bring port %d: %s", svc.port, command)
@@ -402,11 +399,20 @@ func overSSH(h *host, plan core.RemediationPlan, svc service) {
 	}) {
 		h.t.Fatalf("the plan does not name the address 127.0.0.1:%s: %+v", m[1], notes)
 	}
-	defer lock(fmt.Sprintf("%s-port-%s", h.lab.id, m[1]))() // of the laptop, which all hosts share
+	h.forward(command, m[1], "HOST=127.0.0.1 PORT="+m[1]+"; "+svc.ask)
+}
+
+// forward types the command that a plan gives for bringing a port to the administrator's computer, and asks there.
+func (h *host) forward(command, port, ask string) {
+	h.t.Helper()
+	defer lock(h.lab.id + "-port-" + port)() // of the laptop, which all hosts share
+	command, ok := strings.CutPrefix(command, "ssh ")
+	if !ok || !strings.Contains(command, "<user>@") {
+		h.t.Fatalf("not a command: %q", command)
+	}
 	options := strings.Join(slices.DeleteFunc(h.sshArgs(""), func(a string) bool { return a == h.user+"@" }), " ")
 	h.laptop(fmt.Sprintf(`
 		ssh %s -o ExitOnForwardFailure=yes -N %s & trap "kill $!" EXIT
-		HOST=127.0.0.1 PORT=%s
 		for i in 1 2 3 4 5 6 7 8 9 10; do if ( %s ) 2>/dev/null; then exit 0; fi; sleep 0.5; done; exit 1`,
-		options, strings.Replace(command, "<user>", h.user, 1), m[1], svc.ask))
+		options, strings.Replace(command, "<user>", h.user, 1), ask))
 }

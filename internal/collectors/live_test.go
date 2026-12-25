@@ -202,10 +202,14 @@ func TestContainerFormatsWorkInPodman(t *testing.T) {
 			RestartPolicy          struct{ Name string }
 		}
 		Mounts          []string
-		NetworkSettings struct{ Ports []string }
+		NetworkSettings struct {
+			Ports    []string
+			Networks map[string]struct{ IPAddress string }
+		}
 	}
 	container.ID, container.Args = "a1", []string{"--port"}
 	container.Config.Env, container.Config.Labels = []string{"TZ=UTC"}, map[string]string{"app": "shop"}
+	container.NetworkSettings.Networks = map[string]struct{ IPAddress string }{"shop": {"172.18.0.2"}}
 	var out strings.Builder
 	for _, format := range regexp.MustCompile(`(?m)^    ct_(?:main|more)='(.*)'$`).FindAllSubmatch(script, -1) {
 		inspect, err := template.New("inspect").Funcs(template.FuncMap{"json": func(v any) (string, error) {
@@ -219,7 +223,7 @@ func TestContainerFormatsWorkInPodman(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	for _, want := range []string{`"Id":"a1"`, "env a1 TZ=UTC\n", "label a1 app=shop\n", "arg a1 \"--port\"\n"} {
+	for _, want := range []string{`"Id":"a1"`, `"Addresses":["172.18.0.2",""]`, "env a1 TZ=UTC\n", "label a1 app=shop\n", "arg a1 \"--port\"\n"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("no %q in\n%s", want, out.String())
 		}
@@ -308,8 +312,8 @@ func TestOldCollectorOnTheHost(t *testing.T) {
 		raw  string
 		want int
 	}{
-		"before services":          {old, 2},
-		"before application files": {services, 1},
+		"before services":          {old, 3},
+		"before application files": {services, 2},
 		"current script":           {strings.Replace(services, "===KYUU_END===", "===KYUU_SECTION:app_files===\n===KYUU_END===", 1), 0},
 	} {
 		facts, err := collectors.ParseSSHOutput("ssh", core.TargetConfig{ID: "h"}, tc.raw)

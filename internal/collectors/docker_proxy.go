@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"sort"
@@ -176,6 +177,7 @@ type dockerContainerDoc struct {
 			HostIP   string `json:"HostIp"`
 			HostPort string `json:"HostPort"`
 		} `json:"Ports"`
+		Addresses []string `json:"Addresses"` // of the collector, not of Docker
 	} `json:"NetworkSettings"`
 }
 
@@ -299,6 +301,15 @@ func convertDockerDocToRuntime(d dockerContainerDoc) ContainerRuntimeEntry {
 		}
 	}
 
+	var addresses []string
+	if d.NetworkSettings != nil {
+		for _, a := range d.NetworkSettings.Addresses {
+			if ip, err := netip.ParseAddr(a); err == nil {
+				addresses = append(addresses, ip.String())
+			}
+		}
+	}
+
 	labels := d.effectiveLabels()
 	composePath := labels["com.docker.compose.project.config_files"]
 	if idx := strings.Index(composePath, ","); idx > 0 {
@@ -325,6 +336,7 @@ func convertDockerDocToRuntime(d dockerContainerDoc) ContainerRuntimeEntry {
 		Ports:               ports,
 		Platform:            platform,
 		NetworkMode:         netMode,
+		Addresses:           addresses,
 		AIConfig:            aiConfig,
 		AIEnvComplete:       aiConfig != nil,
 		OwnConfig:           ownConfig,

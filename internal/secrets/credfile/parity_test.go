@@ -328,6 +328,11 @@ func TestScriptParity_EdgeCases(t *testing.T) {
 		"mysql -p" + fake("glued") + " --admin-token=" + fake("option"),
 		"export D_TOKEN=" + fake("export"),
 		"run '" + fake("word") + "' my_token = abcdefgh",
+		"max_tokens = 128000", "cookie_age = 1209600", "e_secret = ********", "f_secret = ••••••••", "g_secret = /xK9mQ2vR7tL4", "h_secret = /run/secrets/h",
+		"i_secret = /bPxRfiCY/EXAMPLEKEY7wJalrXUtnFEMI/K7MDENG", "j_secret = $ecret2024!", "k_secret = $PREFIX-$SUFFIX", "l_secret = $(cat l)",
+		"m_secret = ${M:-" + fake("default") + "}", "n_secret = ${N:-}", "o_secret = ${O:-${P}}", "p_url = redis://:${P}@cache/0",
+		"q_url = postgres://${U:-app}:${P:-" + fake("inner") + "}@db/app", "r_url = jdbc:mysql://db/app?user=a&Password=" + fake("jdbc"),
+		"s_url = Server=db;Pwd=${P};", "t_url = postgres://app:p$" + fake("dollar") + "@db/app",
 		fake("wrapped") + "+/abcd==",
 		fake("padded") + "=",
 		"  e_token = " + fake("after"),
@@ -401,7 +406,7 @@ func TestScriptParity_EdgeCases(t *testing.T) {
 	}
 	for _, p := range []string{"/home/u1/litellm/config.yaml", "/etc/litellm/config.yml", "/app/proxy_server_config.yaml",
 		"/opt/gw/litellm_config.yaml", "/etc/rancher/k3s/k3s.yaml", "/home/last/.azure/accessTokens.json",
-		"/home/alias/.git-credentials"} {
+		"/data/alias-home/.git-credentials"} {
 		if _, ok := byPath[p]; !ok {
 			t.Errorf("%s must be analyzed", p)
 		}

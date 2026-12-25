@@ -20,6 +20,7 @@ if ($kyuu_waf_rule = 1) {
 # kyuu-waf-expires: 2026-04-20T16:00:00Z
 @kyuu_waf_rule {
     remote_ip 198.51.100.7
+    expression `{time.now} < timestamp('2026-04-20T16:00:00Z')`
 }
 vars @kyuu_waf_rule kyuu_waf_rule 403
 redir @kyuu_waf_rule / {vars.kyuu_waf_rule}
@@ -81,7 +82,7 @@ if ($kyuu_waf_rule = 1) {
     header_regexp kyuu_ua_rule User-Agent "(?i)(Artex-Enrich|sqlmap)"
     header_regexp kyuu_hdr_rule_0 x-a "(?i)b"
     header_regexp kyuu_hdr_rule_1 x-tool "(?i)scan"
-    expression `header({'X-Original-URL': ['*']}) || header({'X-Rewrite-URL': ['*']})`
+    expression `{time.now} < timestamp('2026-04-20T16:00:00Z') && (header({'X-Original-URL': ['*']}) || header({'X-Rewrite-URL': ['*']}))`
 }
 vars @kyuu_waf_rule kyuu_waf_rule 403
 redir @kyuu_waf_rule / {vars.kyuu_waf_rule}
@@ -117,6 +118,7 @@ if ($kyuu_waf_rule = 1) {
 @kyuu_waf_rule {
     path /v1/models*
     header_regexp kyuu_ua_rule User-Agent "(?i)(artex-enrich)"
+    expression `{time.now} < timestamp('2026-04-20T16:00:00Z')`
     not remote_ip 192.0.2.10 2001:db8:1::/48 203.0.113.0/28
     not path /_kyuu/* /api/v1/traps/callback* /canary/* /healthz* /hooks/canary* /relay/*
 }
@@ -150,6 +152,7 @@ if ($kyuu_waf_rule = 1) {
 # kyuu-waf-expires: 2026-04-20T16:00:00Z
 @kyuu_waf_rule {
     path /login*
+    expression `{time.now} < timestamp('2026-04-20T16:00:00Z')`
     not remote_ip 192.0.2.10 2001:db8:1::/48 203.0.113.0/28
     not path /_kyuu/* /api/v1/traps/callback* /canary/* /healthz* /hooks/canary* /relay/*
 }
@@ -191,6 +194,7 @@ if ($kyuu_waf_rule = 1) {
 @kyuu_waf_rule {
     path /internal*
     header X-Original-URL *
+    expression `{time.now} < timestamp('2026-04-20T16:00:00Z')`
     not remote_ip 10.0.0.0/8 127.0.0.0/8 192.0.2.10 2001:db8:1::/48 203.0.113.0/28
     not path /_kyuu/* /api/v1/traps/callback* /canary/* /healthz* /hooks/canary* /relay/*
 }
@@ -221,6 +225,7 @@ if ($msec ~ "^(1776700800|[2-9]\d{9}|1[89]\d{8}|17[89]\d{7}|177[7-9]\d{6}|1776[8
 # kyuu-waf-expires: 2026-04-20T16:00:00Z
 @kyuu_waf_rule {
     path_regexp kyuu_path_rule "(?i)(xmlrpc)"
+    expression `{time.now} < timestamp('2026-04-20T16:00:00Z')`
     not remote_ip 10.0.0.0/8 127.0.0.0/8 192.0.2.0/24 192.0.2.10 2001:db8:1::/48 203.0.113.0/28
     not path /_kyuu/* /api/v1/traps/callback* /canary/* /healthz* /hooks/canary* /relay/* /status*
 }
@@ -255,6 +260,7 @@ if ($kyuu_waf_rule = 1) {
 # kyuu-waf-reason: Anti-ARTEX reconnaissance and credential-bridge path protection
 @kyuu_waf_rule {
     path /.env* /.git/HEAD* /api/v1/openapi.json* /backup.zip* /docs* /id_rsa* /openapi.json* /redoc*
+    expression `{time.now} < timestamp('2026-04-20T16:00:00Z')`
     not remote_ip 10.0.0.0/8 127.0.0.0/8 192.0.2.10 2001:db8:1::/48 203.0.113.0/28
     not path /_kyuu/* /api/v1/traps/callback* /canary/* /healthz* /hooks/canary* /relay/*
 }
@@ -299,7 +305,7 @@ if ($kyuu_waf_rule = 1) {
 # kyuu-waf-expires: 2026-04-20T16:00:00Z
 # kyuu-waf-reason: Anti-ARTEX proxy-bypass header protection
 @kyuu_waf_rule {
-    expression `header({'X-Forwarded-Host': ['*']}) || header({'X-Original-URL': ['*']}) || header({'X-Rewrite-URL': ['*']})`
+    expression `{time.now} < timestamp('2026-04-20T16:00:00Z') && (header({'X-Forwarded-Host': ['*']}) || header({'X-Original-URL': ['*']}) || header({'X-Rewrite-URL': ['*']}))`
     not remote_ip 10.0.0.0/8 127.0.0.0/8 192.0.2.10 2001:db8:1::/48 203.0.113.0/28
     not path /_kyuu/* /api/v1/traps/callback* /canary/* /healthz* /hooks/canary* /relay/*
 }
@@ -335,6 +341,7 @@ if ($kyuu_waf_rule = 1) {
 # kyuu-waf-reason: Anti-OCR auth and CAPTCHA challenge protection
 @kyuu_waf_rule {
     path /api/v1/auth/* /captcha* /login* /register*
+    expression `{time.now} < timestamp('2026-04-20T16:00:00Z')`
     not remote_ip 10.0.0.0/8 127.0.0.0/8 192.0.2.10 2001:db8:1::/48 203.0.113.0/28
     not path /_kyuu/* /api/v1/traps/callback* /canary/* /healthz* /hooks/canary* /relay/*
 }

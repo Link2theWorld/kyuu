@@ -185,10 +185,6 @@ func TestClosePortNotes(t *testing.T) {
 		code   string
 	}{
 		"no facts": {nil, func(*core.Finding) {}, "no_access"},
-		"site that passes visitors on": {base, func(f *core.Finding) {
-			f.Asset.Type = "proxy_route"
-			f.Evidence = map[string]any{"host": "panel.example.com", "config_path": "/etc/nginx/sites-enabled/panel"}
-		}, "behind_proxy"},
 		"no systemd": {[]core.Fact{
 			hostFact("host.meta", "web", map[string]any{"os_id": "alpine", "os_version": "3"}),
 			hostFact("host.services", "web", map[string]any{"init": "openrc"}), socketFact(6379, nil),

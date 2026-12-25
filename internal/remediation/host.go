@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/website"
 )
 
 // Host is what an audit read on one machine. The same finding takes other commands on another host: ufw and
@@ -28,6 +29,7 @@ type Host struct {
 	Sockets    []HostSocket
 	Accounts   []HostAccount
 	Containers []HostContainer
+	WebServers []website.WebServer
 
 	Paths   []string // files and directories the collector looks for and found
 	Tools   []string // programs it looks for and found, or nil when not read
@@ -251,6 +253,8 @@ func Hosts(facts []core.Fact) map[string]*Host {
 			}
 		case "container.runtime":
 			at(f).Containers = append(at(f).Containers, ContainerFromFact(f))
+		case core.FactKindHostWebServer:
+			at(f).WebServers = append(at(f).WebServers, website.FromData(f.Data))
 		case "host.user":
 			at(f).Accounts = append(at(f).Accounts, accountFromFact(f))
 		}

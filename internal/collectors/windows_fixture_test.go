@@ -554,6 +554,9 @@ func TestWindowsCollectorPwshParity(t *testing.T) {
 			"https://user:LEAK@example.com/?c_token=LEAK-c", "https://user:LEAK_token=abcdefgh@example.com/", "curl -u admin:LEAK -H \"X-Api-Key: LEAK-header\"",
 			"mysql -pLEAK --admin-token=LEAK-option", "export D_TOKEN=LEAK-d", "run 'LEAK' my_token = abcdefgh", "LEAK+/abcd==", "LEAK=", "  e_token = LEAK-e",
 			"  [\"LEAK\", x]", "[\"LEAK\"]", "f_token = LEAK-f",
+			"max_tokens = 128000", "cookie_age = 1209600", "g_secret = ********", "h_secret = ••••••••", "i_secret = /LEAK9mQ2vR7", "j_secret = /run/secrets/j",
+			"k_secret = $LeaK2024!", "l_secret = $PREFIX-$SUFFIX", "m_secret = $(cat m)", "n_secret = ${N:-LEAK-n}", "o_secret = ${O:-}", "p_secret = ${P:-${Q}}",
+			"q_url = redis://:${P}@cache/0", "r_url = postgres://${U:-app}:${P:-LEAK}@db/app", "s_url = jdbc:mysql://db/app?user=a&Password=LEAK", "t_url = Server=db;Pwd=${P};",
 		},
 		".git-credentials": {
 			"https://a:LEAK@git.example.com", "https://b:x@LEAK/y@git.example.com", "LEAK https://c:abcdefgh@git.example.com",

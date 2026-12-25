@@ -651,12 +651,11 @@ func sanitizeEvidenceValue(v any) any {
 	}
 }
 
-// Canonical Fact.Kind constants for L0 AI recon surface probes and host reverse-proxy hardening posture.
+// Canonical Fact.Kind constants for L0 AI recon surface probes and for the web servers that run on a host.
 const (
-	FactKindL0TLSIPCertLeak        = "l0.tls_ip_cert_leak"
-	FactKindL0AIReconMetadata      = "l0.ai_recon_metadata"
-	FactKindL0ErrorFingerprintDiff = "l0.error_fingerprint_diff"
-	FactKindHostProxyHardening     = "host.proxy_hardening"
+	FactKindL0TLSIPCertLeak   = "l0.tls_ip_cert_leak"
+	FactKindL0AIReconMetadata = "l0.ai_recon_metadata"
+	FactKindHostWebServer     = "host.web_server"
 )
 
 // Fact represents a structured read-only observation emitted by a Collector.

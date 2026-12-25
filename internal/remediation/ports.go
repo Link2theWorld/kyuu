@@ -39,10 +39,6 @@ type keepOpen struct {
 // renderClosePort closes the ports of a service to everybody the finding says can reach them: to the internet, or to the
 // private networks as well. The host and its containers go on using them.
 func renderClosePort(h *Host, f core.Finding, params map[string]string) core.RemediationPlan {
-	if f.Asset.Type == "proxy_route" {
-		site, file := stringFromEvidence(f.Evidence, "host"), stringFromEvidence(f.Evidence, "config_path")
-		return core.RemediationPlan{Before: []core.PlanNote{note("behind_proxy", "name", sanitizeParam(site), "file", sanitizeParam(file))}}
-	}
 	ports := portsOfFinding(f, params)
 	if len(ports) == 0 {
 		return core.RemediationPlan{}

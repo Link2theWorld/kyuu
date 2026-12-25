@@ -83,8 +83,8 @@ type Service struct {
 	Severity RiskLevel
 	Impact   ImpactLevel
 
-	// Hostnames are the DNS labels a reverse proxy publishes it under. Behind a proxy, only services that have some
-	// are reported.
+	// Hostnames are the DNS labels a reverse proxy publishes it under. They name it where nothing else tells what a
+	// proxy passes requests on to.
 	Hostnames []string
 	// AI marks the self-hosted AI services. Ecosystem and Package name the upstream package in OSV.
 	AI        bool

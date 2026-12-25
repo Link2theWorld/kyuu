@@ -27,6 +27,7 @@ func (f fix) systems() []System {
 // fixes lists the templates in the order of the table.
 var fixes = []fix{
 	{template: remediation.TemplateZT02ClosePort, title: "Close a port to the internet"},
+	{template: remediation.TemplateZT02CloseRoute, title: "Refuse strangers where a web server passes them on"},
 	{template: remediation.TemplateZT02SSHRestrictTailscale, title: "Close SSH to the internet behind a private tunnel"},
 	{template: remediation.TemplateZT02SSHKeysOnly, title: "Log in with keys only"},
 	{template: remediation.TemplateZT02AIServiceSettings, title: "Settings of AI services"},
@@ -42,12 +43,16 @@ var fixes = []fix{
 	{template: remediation.TemplateZT01DefaultPassword, title: "Change a default password"},
 	{template: remediation.TemplateKeepChange, title: "Keep a change before it undoes itself"},
 	{template: remediation.TemplateZT01SecretInCode, title: "Take a secret out of code", untried: "it is a change in the code of a program"},
-	{template: remediation.TemplateProxyRejectBareIPTLS, title: "Answer no TLS on the bare address", untried: later},
-	{template: remediation.TemplateProxyUniformErrorEnvelope, title: "Say less in error pages", untried: later},
-	{template: remediation.TemplateWAFAntiOCRAuthChallenge, title: "Challenge at Cloudflare", untried: later},
+	{template: remediation.TemplateProxyRejectBareIPTLS, title: "Show nobody a certificate who names no website"},
+	{template: remediation.TemplateProxyHideVersion, title: "Keep the version of the web server out of its answers"},
+	{template: remediation.TemplateReconHideMetadata, title: "Hide the description of an API", untried: "it is a setting in the code of a program"},
+	{template: remediation.TemplateReconRemoveSourceMaps, title: "Leave source maps out of a website", untried: "it is a setting of the program that builds a website"},
+	{template: remediation.TemplateReconRotateBundleKey, title: "Take a key out of a website", untried: "it is a change in the code of a website"},
+	{template: remediation.TemplateReconRestrictPublicKey, title: "Limit the keys in a website", untried: "it is a setting at the provider of a key"},
+	{template: remediation.TemplateReconCleanRuntimeConfig, title: "Take internal settings out of a website", untried: "it is a change in the code of a website"},
+	{template: remediation.TemplateReconDisableDebugErrors, title: "Keep details out of error pages", untried: "it is a setting in the code of a program"},
+	{template: remediation.TemplateReconReviewAPIDisclosure, title: "Check the addresses that a website names", untried: "it is a change in the code of a website"},
 }
-
-const later = "the lab does not cover it yet"
 
 // byHand is the variant of a plan without commands whose notes end the problem.
 const byHand = "by hand"

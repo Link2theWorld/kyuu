@@ -164,7 +164,8 @@ func evaluateSharedFiles(eval core.EvalContext, class string) []core.Finding {
 			rule, severity, source = RulePlaintextComposeCredential, core.RiskHigh, "compose_config"
 		}
 		f := a.finding(eval, rule, "Secrets every account can read", severity, core.Reachability{Level: core.ReachLocalOnly, Sources: []string{source}})
-		a.add(&f, "mode", "group_name", "group_readable", "used_by", "shared_group_name", "platform_path", "platform_mode", "platform_used_by")
+		a.add(&f, "mode", "path_is_fixed", "group_name", "group_readable", "used_by", "shared_group_name", "no_user_found", "platform_path", "platform_mode", "platform_used_by")
+		f.Evidence["owner_uid"] = a.data["uid"]
 		out = append(out, a.done(f))
 	}
 	return out
@@ -186,7 +187,7 @@ func evaluateSecretsInGit(eval core.EvalContext) []core.Finding {
 			severity = core.RiskMedium
 		}
 		f := a.finding(eval, RuleSecretInGit, "File with secrets in a git repository", severity, core.Reachability{Level: core.ReachLocalOnly, Sources: []string{"git_index"}})
-		a.add(&f, "repo_path", "repo_differs", "in_repository", "env_file_used", "used_by", "shared_group_name", "platform_path")
+		a.add(&f, "repo_path", "repo_differs", "in_repository", "env_file_used", "env_used_by", "env_shared_group_name", "env_link_path", "platform_path")
 		if slices.ContainsFunc(files, func(b *appFile) bool {
 			return b.repo != "" && b.targetID == a.targetID && b.path == path.Join(path.Dir(a.path), ".env")
 		}) {
