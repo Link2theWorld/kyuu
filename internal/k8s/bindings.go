@@ -183,6 +183,7 @@ func (b clusterBinding) finding(eval core.EvalContext, taken, rest []subject, mo
 	evidence := map[string]any{
 		"cluster":         cluster,
 		"cluster_version": b.fact.Data["cluster_version"],
+		"cluster_uid":     b.fact.Data["cluster_uid"],
 		"binding_name":    b.name(),
 		"role_name":       b.fact.Data["role_name"],
 		"subjects":        subjectNames(taken),
@@ -254,7 +255,7 @@ func subjectNames(subjects []subject) []string {
 }
 
 // ReadAccess lists what the collector asks the cluster for.
-const ReadAccess = "pods,services,secrets,deployments.apps,daemonsets.apps,statefulsets.apps,jobs.batch,cronjobs.batch," +
+const ReadAccess = "namespaces,pods,services,secrets,deployments.apps,daemonsets.apps,statefulsets.apps,jobs.batch,cronjobs.batch," +
 	"ingresses.networking.k8s.io,clusterroles.rbac.authorization.k8s.io,clusterrolebindings.rbac.authorization.k8s.io"
 
 // writeRestrictBinding takes subjects out of a binding. The binding stays, so that they can be put back as they were.
@@ -262,6 +263,7 @@ func writeRestrictBinding(f core.Finding) core.RemediationPlan {
 	name, accounts := strVal(f.Evidence, "binding_name"), strVal(f.Evidence, "account")
 	taken, rest := subjectsOf(f, "subjects"), subjectsOf(f, "other_subjects")
 	users := strings.Join(strSliceVal(f.Evidence, "used_by"), ", ")
+	uid := strVal(f.Evidence, "cluster_uid")
 	var plan core.RemediationPlan
 	var steps, back []string
 	switch {
@@ -303,8 +305,8 @@ func writeRestrictBinding(f core.Finding) core.RemediationPlan {
 		steps = append(steps, role+apply, grant+apply)
 		back = []string{"kubectl delete clusterrolebinding,clusterrole kyuu-read --ignore-not-found"}
 	}
-	plan.Before = append(plan.Before, remediation.Note("k8s_own_access"))
-	plan.Commands = []string{remediation.Chain(append(steps, bindTo(name, rest))...)}
+	plan.Before = append(plan.Before, where(strVal(f.Evidence, "cluster"), uid), remediation.Note("k8s_own_access"))
+	plan.Commands = inCluster(uid, append(steps, bindTo(name, rest))...)
 	plan.Undo = append([]string{bindTo(name, slices.Concat(rest, taken))}, back...)
 	if users != "" {
 		plan.After = append(plan.After, remediation.Note("lost_rights", "names", users))

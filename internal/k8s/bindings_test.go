@@ -155,19 +155,19 @@ func TestClusterRightsAreTakenBack(t *testing.T) {
 				binding("team", "", `{"kind":"Group","name":"on call"}`)},
 			commands: `kubectl auth whoami -o jsonpath='{.status.userInfo.username}{"\n"}{range .status.userInfo.groups[*]}{@}{"\n"}{end}' | grep -qxF -e system:masters -e alice@example.com -e 'on call' || { kubectl auth whoami; false; } &&
   kubectl patch clusterrolebinding easy --type=merge -p '{"subjects":[{"kind":"User","name":"alice@example.com"}]}'`,
-			before: []string{"k8s_everyone", "k8s_own_access"},
+			before: []string{"k8s_everyone", "k8s_where_unsure", "k8s_own_access"},
 		},
 		"used by nothing in the cluster": {
 			answers: map[string]string{"clusterrolebindings": binding("deploy", "", deployer)},
 			commands: `kubectl auth whoami -o jsonpath='{.status.userInfo.username}' | grep -qvxF -e system:serviceaccount:ci:deployer || { kubectl auth whoami; false; } &&
   kubectl patch clusterrolebinding deploy --type=merge -p '{"subjects":[]}'`,
-			before: []string{"k8s_account_unused", "k8s_own_access"},
+			before: []string{"k8s_account_unused", "k8s_where_unsure", "k8s_own_access"},
 		},
 		"used by a program": {
 			answers: map[string]string{"clusterrolebindings": binding("deploy", "", deployer), "deployments": deployment},
 			commands: `kubectl auth whoami -o jsonpath='{.status.userInfo.username}' | grep -qvxF -e system:serviceaccount:ci:deployer || { kubectl auth whoami; false; } &&
   kubectl patch clusterrolebinding deploy --type=merge -p '{"subjects":[]}'`,
-			before: []string{"k8s_account_used", "k8s_own_access"},
+			before: []string{"k8s_account_used", "k8s_where_unsure", "k8s_own_access"},
 			after:  []string{"lost_rights", "k8s_account_edit"},
 		},
 		"from a chart": {
@@ -181,7 +181,7 @@ func TestClusterRightsAreTakenBack(t *testing.T) {
   kubectl create clusterrole kyuu-read --verb=list --resource=… --dry-run=client -o yaml | kubectl apply -f - &&
   kubectl create clusterrolebinding kyuu-read --clusterrole=kyuu-read --serviceaccount=ci:deployer --dry-run=client -o yaml | kubectl apply -f - &&
   kubectl patch clusterrolebinding deploy --type=merge -p '{"subjects":[]}'`,
-			before: []string{"k8s_account_unused", "k8s_kyuu_reads", "k8s_own_access"},
+			before: []string{"k8s_account_unused", "k8s_kyuu_reads", "k8s_where_unsure", "k8s_own_access"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

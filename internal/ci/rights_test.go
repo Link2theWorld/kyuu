@@ -34,6 +34,10 @@ func TestRightsOfContainersInARepository(t *testing.T) {
 		"full rights": {"compose.yaml", compose("    privileged: true\n"),
 			"ci.container_privileged CRITICAL 4", "In compose.yaml, take this out of app: privileged: true If its program needs a device or a capability, give it only that one."},
 
+		"a program that runs containers":  {"compose.yaml", "services:\n  runner:\n    image: docker:28-dind\n    privileged: true\n    volumes: [/var/run/docker.sock:/var/run/docker.sock]\n", "", ""},
+		"pod that sets up its node first": {"shop.yaml", strings.Replace(pod("", ""), "      containers:", "      initContainers:\n        - {name: sysctl, image: example.com/sysctl:1, securityContext: {privileged: true}}\n      containers:", 1), "", ""},
+		"pod with the keys of the cluster": {"shop.yaml", pod(strings.Replace(disk, "/etc", "/etc/rancher/k3s", 1), "          volumeMounts: [{name: node, mountPath: /k3s, readOnly: true}]\n"),
+			"ci.container_sensitive_mount HIGH 8", "In shop.yaml, take this out of shop:app: hostPath: /etc/rancher/k3s"},
 		"pod in the network of the node": {"shop.yaml", pod("      hostNetwork: true\n"+disk, "          volumeMounts: [{name: node, mountPath: /host/etc, readOnly: true}]\n"), "", ""},
 		"pod with a clock":               {"shop.yaml", pod(disk, "          volumeMounts: [{name: node, mountPath: /etc/localtime, subPath: localtime}]\n"), "", ""},
 		"pod with a volume it leaves":    {"shop.yaml", pod(disk, ""), "", ""},

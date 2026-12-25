@@ -332,7 +332,6 @@ func classifyFindingLaw(f core.Finding) core.ZeroTrustLawID {
 		return core.LawZT05
 	case strings.HasPrefix(f.RuleID, "zt06.") ||
 		f.RuleID == k8s.RuleK8sPrivilegedPod ||
-		f.RuleID == k8s.RuleK8sRootContainer ||
 		f.RuleID == k8s.RuleK8sSensitiveHostPath ||
 		f.RuleID == k8s.RuleK8sHostNamespace ||
 		f.RuleID == k8s.RuleK8sDangerousCapabilities:
@@ -1127,7 +1126,7 @@ func assessLawZT06(eval core.EvalContext, zt06Findings, suppressedZT06 []core.Fi
 	)
 }
 
-// assessRuntimeUnitsZT06 scores Docker containers, non-system K3s / Kubernetes pods and workloads,
+// assessRuntimeUnitsZT06 scores Docker containers, workloads of Kubernetes clusters,
 // and non-container host least-privilege findings (such as Windows Defender / writable autostarts).
 func assessRuntimeUnitsZT06(
 	cov core.EvalContext,
@@ -1139,76 +1138,8 @@ func assessRuntimeUnitsZT06(
 	// 1. Docker runtime containers (shared rule-aligned compliance + suppression logic)
 	dockerTotal, dockerCompliant := zerotrust.EvaluateContainerCompliance(cov, suppressedZT06)
 
-	// 2. Non-system K3s / Kubernetes pods (and standalone workloads with zero pods)
-	suppressedK8s := make(map[string]bool, len(suppressedZT06))
-	for _, sf := range suppressedZT06 {
-		if id := strings.ToLower(strings.TrimSpace(sf.Asset.ID)); id != "" {
-			suppressedK8s[sf.RuleID+"|"+id] = true
-		}
-	}
-
-	k8sTotal := 0
-	k8sCompliant := 0
-	seenPods := make(map[string]bool)
-	coveredWorkloads := make(map[string]bool)
-	for _, pf := range cov.FactsOfKind(k8s.FactKindK8sPod) {
-		ns := strings.TrimSpace(strVal(pf.Data, "namespace"))
-		if ns == "" {
-			ns = "default"
-		}
-		sysNS, _ := boolVal(pf.Data, "is_system_namespace")
-		if sysNS || k8s.IsSystemNamespace(ns) {
-			continue
-		}
-		cluster := strings.TrimSpace(strVal(pf.Data, "cluster"))
-		if cluster == "" {
-			cluster = "k3s-default"
-		}
-		pName := strings.TrimSpace(strVal(pf.Data, "name"))
-		if pName == "" {
-			continue
-		}
-		podKey := cluster + "|" + ns + "|" + pName
-		if seenPods[podKey] {
-			continue
-		}
-		seenPods[podKey] = true
-		if wl := strings.TrimSpace(strVal(pf.Data, "workload_name")); wl != "" {
-			coveredWorkloads[cluster+"|"+ns+"|"+wl] = true
-		}
-		k8sTotal++
-		if isK8sUnitCompliant(pf.Data, cluster, ns, pName, suppressedK8s) {
-			k8sCompliant++
-		}
-	}
-	seenWorkloads := make(map[string]bool)
-	for _, wf := range cov.FactsOfKind(k8s.FactKindK8sWorkload) {
-		ns := strings.TrimSpace(strVal(wf.Data, "namespace"))
-		if ns == "" {
-			ns = "default"
-		}
-		sysNS, _ := boolVal(wf.Data, "is_system_namespace")
-		if sysNS || k8s.IsSystemNamespace(ns) {
-			continue
-		}
-		cluster := strings.TrimSpace(strVal(wf.Data, "cluster"))
-		if cluster == "" {
-			cluster = "k3s-default"
-		}
-		wName := strings.TrimSpace(strVal(wf.Data, "name"))
-		if wName == "" {
-			continue
-		}
-		wlKey := cluster + "|" + ns + "|" + wName
-		if coveredWorkloads[wlKey] || seenWorkloads[wlKey] {
-			continue
-		}
-		seenWorkloads[wlKey] = true
-		k8sTotal++
-		if isK8sUnitCompliant(wf.Data, cluster, ns, wName, suppressedK8s) {
-			k8sCompliant++
-		}
-	}
+	// 2. Workloads of Kubernetes clusters that are not part of the cluster itself
+	k8sTotal, k8sCompliant := k8s.EvaluateWorkloadCompliance(cov, suppressedZT06)
 
 	totalUnits := dockerTotal + k8sTotal
 	compliantUnits := dockerCompliant + k8sCompliant
@@ -1243,7 +1174,7 @@ func assessRuntimeUnitsZT06(
 
 		unitLabel := "containers"
 		if k8sTotal > 0 {
-			unitLabel = "containers and pods"
+			unitLabel = "containers and workloads"
 		}
 		summary := fmt.Sprintf("%d of %d %s meet least-privilege baseline", compliantUnits, totalUnits, unitLabel)
 		if len(otherFindings) == 1 {
@@ -1278,7 +1209,7 @@ func assessRuntimeUnitsZT06(
 
 	if len(zt06Findings) == 0 {
 		score := 100
-		summary := "No privileged containers or pods detected"
+		summary := "No privileged containers or workloads detected"
 		switch {
 		case hasContainerInv && hasWinZT06:
 			summary = "No running containers; Windows host least-privilege controls enforced"
@@ -1325,7 +1256,6 @@ func isZT06RuntimeUnitRule(ruleID string) bool {
 	switch ruleID {
 	case zerotrust.RuleZT06ContainerPrivilege,
 		k8s.RuleK8sPrivilegedPod,
-		k8s.RuleK8sRootContainer,
 		k8s.RuleK8sSensitiveHostPath,
 		k8s.RuleK8sHostNamespace,
 		k8s.RuleK8sDangerousCapabilities:
@@ -1333,50 +1263,6 @@ func isZT06RuntimeUnitRule(ruleID string) bool {
 	default:
 		return false
 	}
-}
-
-func isK8sUnitCompliant(data map[string]any, cluster, ns, name string, suppressedK8s map[string]bool) bool {
-	assetID := strings.ToLower(fmt.Sprintf("k8s:%s:%s:pod:%s", cluster, ns, name))
-	isSuppressed := func(ruleID string) bool {
-		return suppressedK8s[ruleID+"|"+assetID]
-	}
-
-	hostNet, _ := boolVal(data, "host_network")
-	hostPID, _ := boolVal(data, "host_pid")
-	hostIPC, _ := boolVal(data, "host_ipc")
-	if (hostNet || hostPID || hostIPC) && !isSuppressed(k8s.RuleK8sHostNamespace) {
-		return false
-	}
-	if len(strSliceVal(data, "privileged_containers")) > 0 && !isSuppressed(k8s.RuleK8sPrivilegedPod) {
-		return false
-	}
-	if len(strSliceVal(data, "root_containers")) > 0 && !isSuppressed(k8s.RuleK8sRootContainer) {
-		return false
-	}
-	hasSensitivePath := len(strSliceVal(data, "sensitive_host_paths")) > 0
-	if !hasSensitivePath {
-		for _, hp := range strSliceVal(data, "host_paths") {
-			if k8s.IsSensitiveK8sHostPath(hp) {
-				hasSensitivePath = true
-				break
-			}
-		}
-	}
-	if hasSensitivePath && !isSuppressed(k8s.RuleK8sSensitiveHostPath) {
-		return false
-	}
-	hasDangerousCap := false
-	for _, c := range strSliceVal(data, "dangerous_caps") {
-		norm := strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(c)), "CAP_")
-		if k8s.IsDangerousCapability(norm) {
-			hasDangerousCap = true
-			break
-		}
-	}
-	if hasDangerousCap && !isSuppressed(k8s.RuleK8sDangerousCapabilities) {
-		return false
-	}
-	return true
 }
 
 func unassessedLaw(id core.ZeroTrustLawID, name string) core.ZeroTrustLawAssessment {

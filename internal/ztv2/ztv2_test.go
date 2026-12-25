@@ -446,7 +446,7 @@ func TestFullV03SixOfSixLawsDeterministicScoringAndHardened100(t *testing.T) {
 		}),
 		core.NewFact("k8s.cluster", "k3s-1", k8s.FactKindK8sPod, "p3", map[string]any{
 			"cluster": "k3s-1", "namespace": "prod", "name": "priv-worker", "is_system_namespace": false,
-			"privileged_containers": []string{"worker"},
+			"container_rights": []map[string]any{{"name": "worker", "privileged": true}},
 		}),
 	}
 

@@ -148,12 +148,7 @@ func TestZT03ZT04ZT06RoundingSuppressionDedupAndFilterParity(t *testing.T) {
 			}),
 			core.NewFact("k8s.cluster", "k3s-1", k8s.FactKindK8sPod, fmt.Sprintf("pod-%03d", i), map[string]any{
 				"cluster": "k3s-1", "namespace": "prod", "name": fmt.Sprintf("api-%03d", i), "is_system_namespace": false,
-				"privileged_containers": func() []string {
-					if !ok {
-						return []string{"worker"}
-					}
-					return nil
-				}(),
+				"container_rights": []map[string]any{{"name": "worker", "privileged": !ok}},
 			}),
 		)
 	}
@@ -175,7 +170,7 @@ func TestZT03ZT04ZT06RoundingSuppressionDedupAndFilterParity(t *testing.T) {
 		}),
 		core.NewFact("k8s.cluster", "k3s-1", k8s.FactKindK8sPod, "pod1", map[string]any{
 			"cluster": "k3s-1", "namespace": "prod", "name": "priv-worker", "is_system_namespace": false,
-			"privileged_containers": []string{"worker"},
+			"container_rights": []map[string]any{{"name": "worker", "privileged": true}},
 		}),
 	}
 	supFindings := []core.Finding{
@@ -213,8 +208,7 @@ func TestZT03ZT04ZT06RoundingSuppressionDedupAndFilterParity(t *testing.T) {
 	multiViolPod := []core.Fact{
 		core.NewFact("k8s.cluster", "k3s-1", k8s.FactKindK8sPod, "pod2", map[string]any{
 			"cluster": "k3s-1", "namespace": "prod", "name": "dual", "is_system_namespace": false,
-			"privileged_containers": []string{"app"},
-			"root_containers":       []string{"app"},
+			"container_rights": []map[string]any{{"name": "app", "root": true, "privileged": true, "caps": []string{"SYS_ADMIN"}}},
 		}),
 	}
 	partialSup := []core.Finding{
@@ -301,7 +295,7 @@ func TestZT03ZT04ZT06RoundingSuppressionDedupAndFilterParity(t *testing.T) {
 		}),
 		core.NewFact("k8s.cluster", "k3s-1", k8s.FactKindK8sPod, "web-pod", map[string]any{
 			"cluster": "k3s-1", "namespace": "prod", "name": "web-0", "is_system_namespace": false,
-			"dangerous_caps": []string{"CAP_NET_BIND_SERVICE"},
+			"container_rights": []map[string]any{{"name": "web", "root": true, "caps": []string{"NET_BIND_SERVICE"}}},
 		}),
 	}
 	benignZT := ztv2.EvaluateAllLaws(context.Background(), core.NewEvalContext(benignFacts, nil, now), nil)

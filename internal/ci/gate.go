@@ -28,6 +28,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/secrets"
 	"github.com/Link2theWorld/kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
 const (
@@ -674,7 +675,7 @@ func evaluateComposeContainerRules(relPath, content string, failOnRoot bool, now
 			evidence: map[string]any{"service": e.Name}, capability: "cap_add: ", mount: "volumes: %s:…", now: now,
 		}
 		out = append(out, c.rights(remediation.HostContainer{
-			Privileged: e.Privileged, Root: e.RunningAsRoot, Caps: e.DangerousCaps, Mounts: e.SensitiveHostMounts, ReadOnly: e.ReadOnlyMounts,
+			Name: e.Name, Image: e.Image, Privileged: e.Privileged, Root: e.RunningAsRoot, Caps: e.DangerousCaps, Mounts: e.SensitiveHostMounts, ReadOnly: e.ReadOnlyMounts,
 		})...)
 		if failOnRoot && e.RunningAsRoot && !e.Privileged {
 			out = append(out, c.finding(RuleCIContainerRunsAsRoot, core.RiskHigh, fmt.Sprintf("Container %s runs as root", e.Name), c.line, "user", e.User,
@@ -697,6 +698,9 @@ type containerPlace struct {
 
 // rights reports what lets the container take over the server it runs on, by the rule of the audit of a server.
 func (p containerPlace) rights(c remediation.HostContainer) []core.Finding {
+	if zerotrust.RunsContainers(c) {
+		return nil
+	}
 	var out []core.Finding
 	var writable, handedOver, caps []string
 	takeOut := func(options string) core.PlanNote {
@@ -709,10 +713,10 @@ func (p containerPlace) rights(c remediation.HostContainer) []core.Finding {
 				takeOut("privileged: true"), remediation.Note("repo_only_needed")))
 		case g.Kind == remediation.GrantCapability:
 			caps = append(caps, g.Name)
-		case strings.HasSuffix(g.Name, ".sock"):
+		case strings.HasSuffix(g.Name, "/docker.sock"), strings.HasSuffix(g.Name, "/podman.sock"):
 			out = append(out, p.finding(RuleCIContainerDockerSock, core.RiskCritical, fmt.Sprintf("Container %s mounts %s", p.name, path.Base(g.Name)), p.lineOf(g.Name),
 				"docker_sock_mounted", true, remediation.Note("uses_docker", "name", p.name, "path", g.Name)))
-		case g.Kind == remediation.GrantSocket, g.Name == "/": // to read is enough
+		case g.Kind == remediation.GrantSocket, g.Kind == remediation.GrantCluster, g.Name == "/": // to read is enough
 			handedOver = append(handedOver, g.Name)
 		default:
 			writable = append(writable, g.Name)
@@ -888,6 +892,7 @@ type k8sPodSecCtx struct {
 type k8sContainer struct {
 	Name            string              `yaml:"name"`
 	Image           string              `yaml:"image"`
+	RestartPolicy   string              `yaml:"restartPolicy"`
 	SecurityContext *k8sContainerSecCtx `yaml:"securityContext"`
 	VolumeMounts    []struct {
 		Name     string `yaml:"name"`
@@ -964,7 +969,7 @@ func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, n
 					place.lineOf(share.key), "shares", share.key, remediation.Note("repo_take_out", "file", relPath, "name", workloadName, "options", share.key+": true")))
 			}
 		}
-		for _, ctr := range slices.Concat(podSpec.InitContainers, podSpec.Containers) {
+		for i, ctr := range slices.Concat(podSpec.InitContainers, podSpec.Containers) {
 			place.name = workloadName + ":" + firstNonEmptyStr(ctr.Name, workloadName)
 			place.line = findLineContaining(lines, firstNonEmptyStr(ctr.Name, workloadName))
 			place.evidence = map[string]any{"workload": workloadName, "container": ctr.Name}
@@ -972,7 +977,9 @@ func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, n
 			if ctr.SecurityContext != nil {
 				place.privilegedLine = ctr.SecurityContext.Privileged.Line
 			}
-			out = append(out, place.rights(c)...)
+			if i >= len(podSpec.InitContainers) || ctr.RestartPolicy == "Always" { // the others end before the program starts
+				out = append(out, place.rights(c)...)
+			}
 			if failOnRoot && c.Root && !c.Privileged {
 				out = append(out, place.finding(RuleCIContainerRunsAsRoot, core.RiskHigh, fmt.Sprintf("K8s container %s allows root execution", place.name), place.line,
 					"runs_as_root", true, remediation.Note("repo_not_root", "file", relPath, "name", place.name, "options", "securityContext: {runAsUser: 65532}")))
@@ -994,7 +1001,7 @@ func resolveK8sPodSpec(spec k8sWorkloadSpec) k8sWorkloadSpec {
 
 // container describes a container of the pod in the words of the audit of a server.
 func (spec k8sWorkloadSpec) container(ctr k8sContainer) remediation.HostContainer {
-	c := remediation.HostContainer{Root: k8sContainerRunsAsRoot(spec.SecurityContext, ctr.SecurityContext, ctr.Image)}
+	c := remediation.HostContainer{Name: ctr.Name, Image: ctr.Image, Root: k8sContainerRunsAsRoot(spec.SecurityContext, ctr.SecurityContext, ctr.Image)}
 	if sc := ctr.SecurityContext; sc != nil {
 		c.Privileged = sc.Privileged.Value
 		if sc.Capabilities != nil {

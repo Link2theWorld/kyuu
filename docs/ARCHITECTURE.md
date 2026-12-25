@@ -454,7 +454,7 @@ flowchart TD
   AK --> ORPH
   IK --> F2["cloud.iam_stale_access_key"]
   FW --> F3["cloud.sg_unrestricted_mgmt_port / cloud.sg_open_port"]
-  POD --> F4["k8s.privileged_pod / k8s.root_container / k8s.sensitive_hostpath"]
+  POD --> F4["k8s.privileged_pod / k8s.sensitive_hostpath / k8s.dangerous_capabilities"]
   CRB --> F5["k8s.cluster_open_to_everyone / k8s.cluster_admin_binding"]
 ```
 
@@ -462,7 +462,7 @@ flowchart TD
 - **Offboarded identity path:** an identity marked suspended, deprovisioned, or offboarded in an IdP or Org is matched against host `authorized_keys` (by fingerprint or comment), host usernames, cloud IAM users, and active access keys. The resulting finding carries the host SSH reachability and group membership (for example `docker` or `sudo`), so the path reads as one sentence: offboarded user, key still on host, host SSH reachable, account equivalent to root.
 - **Stale keys:** `cloud.iam_stale_access_key` flags active keys older than 90 days. The plan switches a key off when AWS says that nothing used it for 45 days. Otherwise it says when and for what the key was used, and in which files on the audited servers it is.
 - **Cloud firewalls:** `cloud.sg_unrestricted_mgmt_port` reports a rule that lets everybody reach a login or a service for its owner. When the audit read every server behind the firewall, the servers say what answers on a port. Otherwise the number of the port has to do: one that speaks for a single service counts as that service, and one that many programs use (3000, 8000, 9000) gives the low reminder `cloud.sg_open_port`.
-- **Kubernetes:** system namespaces (`kube-system`, `kube-public`, `kube-node-lease`) are tagged so rules can separate platform components from business workloads.
+- **Kubernetes:** system namespaces (`kube-system`, `kube-public`, `kube-node-lease`) are tagged so rules can separate platform components from business workloads. What counts is whether a container can take over its node, judged like a container of Docker and once for the object that a person changes: the Deployment, StatefulSet, DaemonSet or CronJob. Its plan changes that object, waits until its pods run without the right, and puts the old settings back when they do not.
 - **Cluster administrators:** people and groups that a binding names are the administrators of the cluster. `k8s.cluster_open_to_everyone` reports groups that everybody is in, and `k8s.cluster_admin_binding` the accounts of programs, with what runs with them. The commands take a subject out of the binding and stop when whoever runs them would lose the cluster.
 
 ---

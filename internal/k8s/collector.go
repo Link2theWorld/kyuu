@@ -12,8 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -264,6 +263,7 @@ func (c *Collector) doGetJSON(ctx context.Context, ep resolvedK8sEndpoint, path,
 
 type k8sObjectMeta struct {
 	Name              string            `json:"name"`
+	UID               string            `json:"uid"`
 	Namespace         string            `json:"namespace"`
 	CreationTimestamp string            `json:"creationTimestamp"`
 	Annotations       map[string]string `json:"annotations"`
@@ -272,11 +272,12 @@ type k8sObjectMeta struct {
 }
 
 type k8sOwner struct {
-	Kind string `json:"kind"`
-	Name string `json:"name"`
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
 }
 
-type k8sJobListWire struct {
+type k8sMetadataListWire struct {
 	Items []struct {
 		Metadata k8sObjectMeta `json:"metadata"`
 	} `json:"items"`
@@ -324,6 +325,11 @@ func (m k8sObjectMeta) installer() (tool, source string) {
 	return "", ""
 }
 
+// byOperator reports whether a program that extends Kubernetes made the object, and changes it back.
+func (m k8sObjectMeta) byOperator() bool {
+	return len(m.OwnerReferences) > 0 && strings.Contains(m.OwnerReferences[0].APIVersion, ".")
+}
+
 // ofCluster reports whether the cluster brings the object along: a cloud provider, or the program of k3s that installs
 // charts.
 func (m k8sObjectMeta) ofCluster() bool {
@@ -338,10 +344,10 @@ func (m k8sObjectMeta) workload(cronJobs map[string]string) k8sOwner {
 	}
 	owner := m.OwnerReferences[0]
 	if name, found := strings.CutSuffix(owner.Name, "-"+m.Labels["pod-template-hash"]); found && owner.Kind == "ReplicaSet" {
-		return k8sOwner{"Deployment", name}
+		return k8sOwner{Kind: "Deployment", Name: name}
 	}
 	if name := cronJobs[defaultNamespace(m.Namespace)+"/"+owner.Name]; name != "" && owner.Kind == "Job" {
-		return k8sOwner{"CronJob", name}
+		return k8sOwner{Kind: "CronJob", Name: name}
 	}
 	return owner
 }
@@ -372,25 +378,24 @@ type k8sPodSecurityContext struct {
 }
 
 type k8sContainerSecurityContext struct {
-	Privileged               *bool  `json:"privileged"`
-	RunAsNonRoot             *bool  `json:"runAsNonRoot"`
-	RunAsUser                *int64 `json:"runAsUser"`
-	AllowPrivilegeEscalation *bool  `json:"allowPrivilegeEscalation"`
-	ReadOnlyRootFilesystem   *bool  `json:"readOnlyRootFilesystem"`
-	Capabilities             *struct {
-		Add  []string `json:"add"`
-		Drop []string `json:"drop"`
+	k8sPodSecurityContext
+	Privileged   bool `json:"privileged"`
+	Capabilities struct {
+		Add []string `json:"add"`
 	} `json:"capabilities"`
 }
 
 type k8sContainerSpec struct {
-	Name            string                       `json:"name"`
-	Image           string                       `json:"image"`
-	SecurityContext *k8sContainerSecurityContext `json:"securityContext"`
+	Name            string                      `json:"name"`
+	Image           string                      `json:"image"`
+	RestartPolicy   string                      `json:"restartPolicy"`
+	SecurityContext k8sContainerSecurityContext `json:"securityContext"`
 	VolumeMounts    []struct {
-		Name      string `json:"name"`
-		MountPath string `json:"mountPath"`
-		ReadOnly  bool   `json:"readOnly"`
+		Name             string `json:"name"`
+		MountPath        string `json:"mountPath"`
+		SubPath          string `json:"subPath"`
+		ReadOnly         bool   `json:"readOnly"`
+		MountPropagation string `json:"mountPropagation"`
 	} `json:"volumeMounts"`
 	Env []struct {
 		Name      string `json:"name"`
@@ -409,14 +414,14 @@ type k8sContainerSpec struct {
 }
 
 type k8sPodSpec struct {
-	ServiceAccountName string                 `json:"serviceAccountName"`
-	ServiceAccount     string                 `json:"serviceAccount"`
-	HostNetwork        bool                   `json:"hostNetwork"`
-	HostPID            bool                   `json:"hostPID"`
-	HostIPC            bool                   `json:"hostIPC"`
-	SecurityContext    *k8sPodSecurityContext `json:"securityContext"`
-	Containers         []k8sContainerSpec     `json:"containers"`
-	InitContainers     []k8sContainerSpec     `json:"initContainers"`
+	ServiceAccountName string                `json:"serviceAccountName"`
+	ServiceAccount     string                `json:"serviceAccount"`
+	HostNetwork        bool                  `json:"hostNetwork"`
+	HostPID            bool                  `json:"hostPID"`
+	HostIPC            bool                  `json:"hostIPC"`
+	SecurityContext    k8sPodSecurityContext `json:"securityContext"`
+	Containers         []k8sContainerSpec    `json:"containers"`
+	InitContainers     []k8sContainerSpec    `json:"initContainers"`
 	Volumes            []struct {
 		Name     string `json:"name"`
 		HostPath *struct {
@@ -432,6 +437,9 @@ type k8sPodListWire struct {
 	Items []struct {
 		Metadata k8sObjectMeta `json:"metadata"`
 		Spec     k8sPodSpec    `json:"spec"`
+		Status   struct {
+			Phase string `json:"phase"`
+		} `json:"status"`
 	} `json:"items"`
 }
 
@@ -439,11 +447,15 @@ type k8sWorkloadListWire struct {
 	Items []struct {
 		Metadata k8sObjectMeta `json:"metadata"`
 		Spec     struct {
-			Replicas *int `json:"replicas"`
-			Template struct {
+			Replicas        *int `json:"replicas"`
+			MinReadySeconds int  `json:"minReadySeconds"`
+			Template        struct {
 				Spec k8sPodSpec `json:"spec"`
 			} `json:"template"`
 		} `json:"spec"`
+		Status struct {
+			DesiredNumberScheduled int `json:"desiredNumberScheduled"` // of a DaemonSet
+		} `json:"status"`
 	} `json:"items"`
 }
 
@@ -451,9 +463,13 @@ type k8sServiceListWire struct {
 	Items []struct {
 		Metadata k8sObjectMeta `json:"metadata"`
 		Spec     struct {
-			Type        string   `json:"type"`
-			ExternalIPs []string `json:"externalIPs"`
-			Ports       []struct {
+			Type                          string   `json:"type"`
+			ExternalIPs                   []string `json:"externalIPs"`
+			LoadBalancerSourceRanges      []string `json:"loadBalancerSourceRanges"`
+			ExternalTrafficPolicy         string   `json:"externalTrafficPolicy"`
+			LoadBalancerClass             string   `json:"loadBalancerClass"`
+			AllocateLoadBalancerNodePorts *bool    `json:"allocateLoadBalancerNodePorts"`
+			Ports                         []struct {
 				Name     string `json:"name"`
 				Protocol string `json:"protocol"`
 				Port     int    `json:"port"`
@@ -538,102 +554,32 @@ type k8sSecretListWire struct {
 	} `json:"items"`
 }
 
-type podSecurityExtraction struct {
-	privilegedContainers []string
-	rootContainers       []string
-	hostPaths            []string
-	sensitiveHostPaths   []string
-	dangerousCaps        []string
-	secretVolMounts      map[string][]string // secretName -> mountPaths
-	secretEnvRefs        map[string]bool     // secretName -> true
-}
-
-func inspectPodSpec(spec k8sPodSpec) podSecurityExtraction {
-	ext := podSecurityExtraction{
-		secretVolMounts: make(map[string][]string),
-		secretEnvRefs:   make(map[string]bool),
-	}
-
-	volSecretByName := make(map[string]string)
+// secrets returns the names of the secrets that the pod mounts, and of those that it gets as variables.
+func (spec k8sPodSpec) secrets() (mounted, inEnv []string) {
+	volumes := map[string]string{}
 	for _, v := range spec.Volumes {
-		if v.HostPath != nil && strings.TrimSpace(v.HostPath.Path) != "" {
-			hp := filepath.ToSlash(strings.TrimSpace(v.HostPath.Path))
-			ext.hostPaths = appendUnique(ext.hostPaths, hp)
-			if IsSensitiveK8sHostPath(hp) {
-				ext.sensitiveHostPaths = appendUnique(ext.sensitiveHostPaths, hp)
-			}
-		}
 		if v.Secret != nil && strings.TrimSpace(v.Secret.SecretName) != "" {
-			volSecretByName[v.Name] = strings.TrimSpace(v.Secret.SecretName)
+			volumes[v.Name] = strings.TrimSpace(v.Secret.SecretName)
 		}
 	}
-
-	podNonRoot := spec.SecurityContext != nil && spec.SecurityContext.RunAsNonRoot != nil && *spec.SecurityContext.RunAsNonRoot
-	var podUID *int64
-	if spec.SecurityContext != nil && spec.SecurityContext.RunAsUser != nil {
-		podUID = spec.SecurityContext.RunAsUser
-	}
-
-	allContainers := append([]k8sContainerSpec{}, spec.InitContainers...)
-	allContainers = append(allContainers, spec.Containers...)
-
-	for _, ctr := range allContainers {
-		cName := strings.TrimSpace(ctr.Name)
-		if cName == "" {
-			cName = "container"
-		}
-		sc := ctr.SecurityContext
-		if sc != nil && sc.Privileged != nil && *sc.Privileged {
-			ext.privilegedContainers = appendUnique(ext.privilegedContainers, cName)
-		}
-
-		// Determine root execution: container overrides pod securityContext.
-		runsAsRoot := true
-		switch {
-		case sc != nil && sc.RunAsUser != nil:
-			runsAsRoot = (*sc.RunAsUser == 0)
-		case sc != nil && sc.RunAsNonRoot != nil && *sc.RunAsNonRoot:
-			runsAsRoot = false
-		case podUID != nil:
-			runsAsRoot = (*podUID == 0)
-		case podNonRoot:
-			runsAsRoot = false
-		}
-		if runsAsRoot {
-			ext.rootContainers = appendUnique(ext.rootContainers, cName)
-		}
-
-		if sc != nil && sc.Capabilities != nil {
-			for _, capAdd := range sc.Capabilities.Add {
-				norm := strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(capAdd)), "CAP_")
-				if IsDangerousCapability(norm) {
-					ext.dangerousCaps = appendUnique(ext.dangerousCaps, norm)
-				}
-			}
-		}
-
+	for _, ctr := range slices.Concat(spec.InitContainers, spec.Containers) {
 		for _, vm := range ctr.VolumeMounts {
-			if secName, ok := volSecretByName[vm.Name]; ok {
-				ext.secretVolMounts[secName] = appendUnique(ext.secretVolMounts[secName], vm.MountPath)
+			if name, ok := volumes[vm.Name]; ok {
+				mounted = appendUnique(mounted, name)
 			}
 		}
-		for _, envItem := range ctr.Env {
-			if envItem.ValueFrom != nil && envItem.ValueFrom.SecretKeyRef != nil {
-				if sn := strings.TrimSpace(envItem.ValueFrom.SecretKeyRef.Name); sn != "" {
-					ext.secretEnvRefs[sn] = true
-				}
+		for _, e := range ctr.Env {
+			if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil && strings.TrimSpace(e.ValueFrom.SecretKeyRef.Name) != "" {
+				inEnv = appendUnique(inEnv, strings.TrimSpace(e.ValueFrom.SecretKeyRef.Name))
 			}
 		}
-		for _, ef := range ctr.EnvFrom {
-			if ef.SecretRef != nil {
-				if sn := strings.TrimSpace(ef.SecretRef.Name); sn != "" {
-					ext.secretEnvRefs[sn] = true
-				}
+		for _, from := range ctr.EnvFrom {
+			if from.SecretRef != nil && strings.TrimSpace(from.SecretRef.Name) != "" {
+				inEnv = appendUnique(inEnv, strings.TrimSpace(from.SecretRef.Name))
 			}
 		}
 	}
-
-	return ext
+	return mounted, inEnv
 }
 
 // Collect queries Pods, Workloads, Services, Ingresses, ClusterRoleBindings, and Secret metadata.
@@ -661,13 +607,22 @@ func (c *Collector) Collect(ctx context.Context, target core.TargetConfig) ([]co
 		GitVersion string `json:"gitVersion"`
 	}
 	_ = c.doGetJSON(ctx, ep, "/version", "", &version) // only names the system that a fix was tried on
+	// The commands of a fix tell by this whether kubectl is set to the cluster.
+	uid := ""
+	var namespaces k8sMetadataListWire
+	_ = c.doGetJSON(ctx, ep, "/api/v1/namespaces", "", &namespaces)
+	for _, ns := range namespaces.Items {
+		if ns.Metadata.Name == "kube-system" {
+			uid = ns.Metadata.UID
+		}
+	}
 	add := func(kind, key string, data map[string]any) {
-		data["cluster"], data["cluster_version"] = clusterID, version.GitVersion
+		data["cluster"], data["cluster_version"], data["cluster_uid"] = clusterID, version.GitVersion, uid
 		facts = append(facts, core.NewFact(c.ID(), targetID, kind, clusterID+":"+key, data))
 	}
 
 	cronJobs := map[string]string{} // "ns/job" -> the CronJob that started it
-	var jobList k8sJobListWire
+	var jobList k8sMetadataListWire
 	if err := c.doGetJSON(ctx, ep, "/apis/batch/v1/jobs", "", &jobList); err == nil {
 		for _, job := range jobList.Items {
 			if owner := job.Metadata.workload(nil); owner.Kind == "CronJob" {
@@ -684,74 +639,59 @@ func (c *Collector) Collect(ctx context.Context, target core.TargetConfig) ([]co
 	for _, p := range podList.Items {
 		ns := defaultNamespace(p.Metadata.Namespace)
 		name := strings.TrimSpace(p.Metadata.Name)
-		if name == "" {
-			continue
+		if name == "" || p.Status.Phase == "Succeeded" || p.Status.Phase == "Failed" {
+			continue // a pod that has ended does nothing any more
 		}
 		owner := p.Metadata.workload(cronJobs)
-
-		ext := inspectPodSpec(p.Spec)
-		for secName := range ext.secretVolMounts {
+		mounted, inEnv := p.Spec.secrets()
+		for _, secName := range mounted {
 			k := ns + "/" + secName
 			mountedBySecret[k] = appendUnique(mountedBySecret[k], name)
 		}
-		for secName := range ext.secretEnvRefs {
+		for _, secName := range inEnv {
 			k := ns + "/" + secName
 			envBySecret[k] = appendUnique(envBySecret[k], name)
 		}
-
-		var containerNames []string
-		for _, ctr := range p.Spec.Containers {
-			containerNames = append(containerNames, ctr.Name)
-		}
-
+		tool, source := p.Metadata.installer()
 		add(FactKindK8sPod, ns+"/"+name, map[string]any{
-			"namespace":             ns,
-			"name":                  name,
-			"workload_kind":         owner.Kind,
-			"workload_name":         owner.Name,
-			"service_account":       p.Spec.account(),
-			"is_system_namespace":   IsSystemNamespace(ns),
-			"host_network":          p.Spec.HostNetwork,
-			"host_pid":              p.Spec.HostPID,
-			"host_ipc":              p.Spec.HostIPC,
-			"containers":            containerNames,
-			"privileged_containers": ext.privilegedContainers,
-			"root_containers":       ext.rootContainers,
-			"host_paths":            ext.hostPaths,
-			"sensitive_host_paths":  ext.sensitiveHostPaths,
-			"dangerous_caps":        ext.dangerousCaps,
+			"namespace":           ns,
+			"name":                name,
+			"workload_kind":       owner.Kind,
+			"workload_name":       owner.Name,
+			"service_account":     p.Spec.account(),
+			"installed_by":        tool,
+			"installed_from":      source,
+			"by_operator":         p.Metadata.byOperator(),
+			"is_system_namespace": IsSystemNamespace(ns),
+			"host_network":        p.Spec.HostNetwork,
+			"host_pid":            p.Spec.HostPID,
+			"host_ipc":            p.Spec.HostIPC,
+			"container_rights":    p.Spec.rights(),
 		})
 	}
 
 	// 2. Workloads (Deployments, DaemonSets, StatefulSets, CronJobs)
-	addWorkload := func(kind string, m k8sObjectMeta, replicas *int, spec k8sPodSpec) {
+	addWorkload := func(kind string, m k8sObjectMeta, pods, ready int, spec k8sPodSpec) {
 		ns, name := defaultNamespace(m.Namespace), strings.TrimSpace(m.Name)
 		if name == "" {
 			return
 		}
-		count := 1
-		if replicas != nil {
-			count = *replicas
-		}
-		ext := inspectPodSpec(spec)
 		tool, source := m.installer()
 		add(FactKindK8sWorkload, ns+"/"+kind+"/"+name, map[string]any{
-			"namespace":             ns,
-			"kind":                  kind,
-			"name":                  name,
-			"replicas":              count,
-			"service_account":       spec.account(),
-			"installed_by":          tool,
-			"installed_from":        source,
-			"is_system_namespace":   IsSystemNamespace(ns),
-			"host_network":          spec.HostNetwork,
-			"host_pid":              spec.HostPID,
-			"host_ipc":              spec.HostIPC,
-			"privileged_containers": ext.privilegedContainers,
-			"root_containers":       ext.rootContainers,
-			"host_paths":            ext.hostPaths,
-			"sensitive_host_paths":  ext.sensitiveHostPaths,
-			"dangerous_caps":        ext.dangerousCaps,
+			"namespace":           ns,
+			"kind":                kind,
+			"name":                name,
+			"replicas":            pods,
+			"min_ready_seconds":   ready,
+			"service_account":     spec.account(),
+			"installed_by":        tool,
+			"installed_from":      source,
+			"by_operator":         m.byOperator(),
+			"is_system_namespace": IsSystemNamespace(ns),
+			"host_network":        spec.HostNetwork,
+			"host_pid":            spec.HostPID,
+			"host_ipc":            spec.HostIPC,
+			"container_rights":    spec.rights(),
 		})
 	}
 	workloadEndpoints := []struct {
@@ -768,13 +708,17 @@ func (c *Collector) Collect(ctx context.Context, target core.TargetConfig) ([]co
 			continue
 		}
 		for _, wl := range wlList.Items {
-			addWorkload(we.kind, wl.Metadata, wl.Spec.Replicas, wl.Spec.Template.Spec)
+			pods := max(1, wl.Status.DesiredNumberScheduled)
+			if wl.Spec.Replicas != nil {
+				pods = *wl.Spec.Replicas
+			}
+			addWorkload(we.kind, wl.Metadata, pods, wl.Spec.MinReadySeconds, wl.Spec.Template.Spec)
 		}
 	}
 	var cronList k8sCronJobListWire
 	if err := c.doGetJSON(ctx, ep, "/apis/batch/v1/cronjobs", "", &cronList); err == nil {
 		for _, cj := range cronList.Items {
-			addWorkload("CronJob", cj.Metadata, nil, cj.Spec.JobTemplate.Spec.Template.Spec)
+			addWorkload("CronJob", cj.Metadata, 1, 0, cj.Spec.JobTemplate.Spec.Template.Spec)
 		}
 	}
 
@@ -800,31 +744,34 @@ func (c *Collector) Collect(ctx context.Context, target core.TargetConfig) ([]co
 					lbIngress = appendUnique(lbIngress, strings.TrimSpace(ing.Hostname))
 				}
 			}
-			var ports []int
-			var nodePorts []int
+			var ports, nodePorts []int
 			for _, sp := range svc.Spec.Ports {
-				if sp.Port > 0 {
-					ports = append(ports, sp.Port)
-				}
-				if sp.NodePort > 0 {
-					nodePorts = append(nodePorts, sp.NodePort)
-				}
+				ports, nodePorts = append(ports, sp.Port), append(nodePorts, sp.NodePort)
 			}
-			sort.Ints(ports)
-			sort.Ints(nodePorts)
+			sources := svc.Spec.LoadBalancerSourceRanges
+			if list := svc.Metadata.Annotations["service.beta.kubernetes.io/load-balancer-source-ranges"]; len(sources) == 0 && list != "" {
+				sources = strings.Split(strings.ReplaceAll(list, " ", ""), ",")
+			}
+			tool, source := svc.Metadata.installer()
 
 			tunnelIsolated := isServiceTunnelOrInternalIsolated(svc.Metadata.Annotations, svc.Metadata.Labels)
 
 			add(FactKindK8sService, ns+"/"+name, map[string]any{
-				"namespace":           ns,
-				"name":                name,
-				"service_type":        svcType,
-				"ports":               ports,
-				"node_ports":          nodePorts,
-				"external_ips":        svc.Spec.ExternalIPs,
-				"load_balancer_addrs": lbIngress,
-				"tunnel_isolated":     tunnelIsolated,
-				"is_system_namespace": IsSystemNamespace(ns),
+				"namespace":               ns,
+				"name":                    name,
+				"service_type":            svcType,
+				"ports":                   ports,
+				"node_ports":              nodePorts,
+				"external_ips":            svc.Spec.ExternalIPs,
+				"load_balancer_addrs":     lbIngress,
+				"source_ranges":           sources,
+				"external_traffic_policy": svc.Spec.ExternalTrafficPolicy,
+				"load_balancer_class":     svc.Spec.LoadBalancerClass,
+				"without_node_ports":      svc.Spec.AllocateLoadBalancerNodePorts != nil && !*svc.Spec.AllocateLoadBalancerNodePorts,
+				"installed_by":            tool,
+				"installed_from":          source,
+				"tunnel_isolated":         tunnelIsolated,
+				"is_system_namespace":     IsSystemNamespace(ns),
 			})
 		}
 	}
@@ -974,49 +921,6 @@ func IsSystemNamespace(ns string) bool {
 	}
 }
 
-// IsSensitiveK8sHostPath reports whether a pod hostPath volume exposes critical host or K3s state.
-func IsSensitiveK8sHostPath(p string) bool {
-	clean := filepath.ToSlash(strings.TrimSpace(p))
-	if clean == "" {
-		return false
-	}
-	if clean == "/" {
-		return true
-	}
-	if strings.Contains(clean, "docker.sock") || strings.Contains(clean, "containerd.sock") {
-		return true
-	}
-	sensitivePrefixes := []string{
-		"/etc",
-		"/root",
-		"/proc",
-		"/sys",
-		"/boot",
-		"/var/run/docker.sock",
-		"/run/docker.sock",
-		"/var/lib/rancher/k3s",
-		"/etc/rancher/k3s",
-		"/var/lib/kubelet",
-		"/etc/kubernetes",
-	}
-	for _, pref := range sensitivePrefixes {
-		if clean == pref || strings.HasPrefix(clean, pref+"/") {
-			return true
-		}
-	}
-	return false
-}
-
-// IsDangerousCapability reports whether a Linux capability name (without CAP_ prefix) enables container escape or host tampering.
-func IsDangerousCapability(norm string) bool {
-	switch strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(norm)), "CAP_") {
-	case "SYS_ADMIN", "NET_ADMIN", "SYS_PTRACE", "SYS_MODULE", "DAC_READ_SEARCH", "DAC_OVERRIDE", "SYS_RAWIO", "BPF", "ALL":
-		return true
-	default:
-		return false
-	}
-}
-
 func isServiceTunnelOrInternalIsolated(annotations, labels map[string]string) bool {
 	for k, v := range annotations {
 		lk := strings.ToLower(strings.TrimSpace(k))
@@ -1026,11 +930,9 @@ func isServiceTunnelOrInternalIsolated(annotations, labels map[string]string) bo
 			return true
 		case strings.Contains(lk, "cloudflare") && strings.Contains(lk, "tunnel"):
 			return true
-		case strings.Contains(lk, "load-balancer-internal") && (lv == "true" || lv == "0.0.0.0/0"):
+		case strings.Contains(lk, "load-balancer") && strings.Contains(lk, "internal") && lv == "true": // Azure, AWS, OpenStack, Oracle
 			return true
-		case lk == "networking.gke.io/load-balancer-type" && lv == "internal":
-			return true
-		case lk == "service.beta.kubernetes.io/azure-load-balancer-internal" && lv == "true":
+		case (strings.Contains(lk, "load-balancer") || strings.Contains(lk, "loadbalancer")) && lv == "internal": // Google Cloud, AWS, DigitalOcean
 			return true
 		case lk == "load-balancer.hetzner.cloud/disable-public-network" && lv == "true":
 			return true

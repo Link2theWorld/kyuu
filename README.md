@@ -327,7 +327,7 @@ Scores are computed strictly over assessed laws and always displayed with covera
 | `ZT-03` | Privileged account MFA | GitHub/GitLab Org admins, cloud consoles, and Workspace / Entra ID / Okta privileged MFA |
 | `ZT-04` | East-west default trust | Opt-in zero-byte TCP handshake from edge/test node to internal databases and APIs (off by default) |
 | `ZT-05` | Session & endpoint authentication | Static inspection of reverse-proxy and Ingress routes for auth/rate-limit middleware (zero requests sent) |
-| `ZT-06` | Container & runtime least privilege | Containers that can take over their host: `privileged`, `docker.sock`, writable system directories, dangerous capabilities; privileged and root pods in Kubernetes |
+| `ZT-06` | Container & runtime least privilege | Containers that can take over their host: `privileged`, `docker.sock`, writable system directories, dangerous capabilities; the same for the pods of Kubernetes, and in a cluster also the keys of the cluster |
 
 On Windows hosts, ZT-02 also covers RDP, WinRM, and SMB reachable from the internet and firewall profiles that are off; ZT-05 covers RDP without Network Level Authentication and SMBv1; ZT-06 covers Defender real-time protection that is off and services or scheduled tasks that run user-writable programs. A Windows host that did not collect every section a law reads is left out of that law, and its summary says how many hosts were partially collected.
 

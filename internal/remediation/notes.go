@@ -266,11 +266,24 @@ var notes = map[string]string{
 	"waf_rule":              "Until the update is installed, a rule of Cloudflare can stop these requests: {page}. The expression is {expression}, the action {action}.",
 
 	// What the check of a repository finds, see internal/ci
-	"repo_take_out":    "In {file}, take this out of {name}: {options}",
-	"repo_only_needed": "If its program needs a device or a capability, give it only that one.",
-	"repo_read_only":   "In {file}, mount these read-only in {name}, or take them out: {paths}",
-	"repo_not_root":    "In {file}, let {name} run as an ordinary user: {options}. The files that its program writes have to belong to that user.",
-	"repo_image_user":  "In the last stage of {file}, let the program run as an ordinary user: {options}. The files that it writes have to belong to that user.",
+	"repo_take_out":      "In {file}, take this out of {name}: {options}",
+	"repo_only_needed":   "If its program needs a device or a capability, give it only that one.",
+	"repo_read_only":     "In {file}, mount these read-only in {name}, or take them out: {paths}",
+	"repo_not_root":      "In {file}, let {name} run as an ordinary user: {options}. The files that its program writes have to belong to that user.",
+	"repo_image_user":    "In the last stage of {file}, let the program run as an ordinary user: {options}. The files that it writes have to belong to that user.",
+	"k8s_where":          "Run the commands where kubectl manages the cluster {cluster}. On a k3s server, root can. With another cluster they stop and show its name.",
+	"k8s_new_pods":       "New pods replace those of {name}, which can be away for a moment. Files inside that are in no volume are lost.",
+	"k8s_put_back":       "If a new pod of {name} does not keep running for 20 seconds, the commands put the old settings back. They wait up to {minutes} minutes for it.",
+	"k8s_next_run":       "{name} has the new settings from its next run on. See whether that run succeeds: {command}",
+	"k8s_own_file":       "If {name} comes from a file of yours, make the change there as well. Otherwise the next kubectl apply brings the old settings back.",
+	"k8s_change":         "In the settings of {name}, change this: {options}",
+	"k8s_pod_alone":      "{name} is a pod of its own, and a running pod cannot be changed. Make the change in its file, delete the pod, and apply the file again. Files inside that are in no volume are lost.",
+	"k8s_node_program":   "Programs for the storage, the network or the monitoring of the nodes need these rights. If {name} is one, leave it as it is.",
+	"k8s_devices":        "{name} uses {devices} of its node. Kubernetes gives a container devices only with full rights, or through a device plugin.",
+	"k8s_hands_over":     "{name} gets control of its node through {paths}, also when the mount is read-only. Take the mount out, or mount only the directories that it needs.",
+	"k8s_service_closed": "Nobody outside the cluster {cluster} reaches {name} any more. KYUU cannot see who uses it from there. Inside the cluster nothing changes.",
+	"k8s_address_lost":   "The load balancer at {address} is deleted. The undo command makes a new one, which can get another address.",
+	"k8s_where_unsure":   "Run the commands where kubectl manages the cluster {cluster}. See first that this shows it: {command}",
 }
 
 // Notes returns the sentences that plans use, by code.

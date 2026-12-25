@@ -124,7 +124,6 @@ const RULES = {
   'ci.container_sensitive_mount': [FILES, 'drop'],
   'ci.k8s_host_namespace': [SHARED, 'drop'],
   'k8s.privileged_pod': [OWNS, 'drop'],
-  'k8s.root_container': [ROOT, 'drop'],
   'k8s.dangerous_capabilities': [POWER, 'drop'],
   'k8s.sensitive_hostpath': [FILES, 'drop'],
   'k8s.host_namespace_sharing': [SHARED, 'drop'],
