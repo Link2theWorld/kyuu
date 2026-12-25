@@ -46,7 +46,7 @@ fail() {
 
 if [ "$(id -u)" -ne 0 ]; then
     if [ -n "${KYUU_ENFORCE_TEST_BIN:-}" ]; then
-        PATH="$KYUU_ENFORCE_TEST_BIN:$PATH"
+        PATH="$KYUU_ENFORCE_TEST_BIN"
         PROC="$KYUU_ENFORCE_TEST_BIN/proc"
     else
         fail not_root

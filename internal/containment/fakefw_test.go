@@ -462,13 +462,23 @@ func iptablesText(argv []string) string {
 	return strings.Join(out, " ")
 }
 
-// newFakeServer returns a server that has the named tools. A server with iptables has DOCKER-USER when docker is set.
+// newFakeServer returns a server that has the named tools, and none of this computer that the script could take for one of
+// its own. A server with iptables has DOCKER-USER when docker is set.
 func newFakeServer(t *testing.T, shell string, docker bool, tools ...string) *fakeServer {
 	t.Helper()
 	s := &fakeServer{dir: t.TempDir(), shell: shell}
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, tool := range []string{"awk", "grep", "id", "sed", "sort", "tr"} {
+		path, err := exec.LookPath(tool)
+		if err == nil {
+			err = os.Symlink(path, filepath.Join(s.dir, tool))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	fw := &fakeFirewall{Now: 1766563200, SSH: []int{22}, Chains: make(map[string][]*fakeChain)}
 	for _, tool := range append([]string{"sshd", "date", "ss", "journalctl", "timeout"}, tools...) {
