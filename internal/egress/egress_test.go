@@ -587,6 +587,13 @@ func TestGenerateAllowlistScriptsShValidAndLedgerLogged(t *testing.T) {
 		t.Fatal("expected configured webhook domain in both ufw and nftables scripts")
 	}
 
+	// A name cannot be looked up once everything else is refused.
+	for script, refuses := range map[string]string{bundle.UFWScript: "ufw default deny outgoing", bundle.NFTablesScript: "nft -f -"} {
+		if before, _, ok := strings.Cut(script, refuses); !ok || !strings.Contains(before, "$(resolvers)") || !strings.Contains(before, "'hooks.partner-webhook.example'") || !strings.Contains(before, "systemd-run") {
+			t.Errorf("not all is looked up before %q:\n%s", refuses, script)
+		}
+	}
+
 	// Verify `sh -n` syntax validity on every generated script on disk.
 	scriptFiles := []string{
 		"ufw_allowlist.sh",
