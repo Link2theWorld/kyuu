@@ -3,6 +3,7 @@ package remediation
 import (
 	"cmp"
 	"fmt"
+	"net"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -17,6 +18,7 @@ var (
 	siteNameParam = regexp.MustCompile(`^[A-Za-z0-9.-]{1,100}$`)
 	routePathOf   = regexp.MustCompile(`^/[A-Za-z0-9._~*/-]{0,100}$`)
 	checksumParam = regexp.MustCompile(`^[0-9]{1,10}$`)
+	programHost   = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,100}$`)
 )
 
 // renderCloseRoute makes a web server refuse strangers where it passes them on to a panel or a database. Private networks
@@ -27,7 +29,7 @@ func renderCloseRoute(h *Host, f core.Finding, _ map[string]string) core.Remedia
 	if w == nil || len(sites) == 0 {
 		return withheld(h.routeElsewhere(f))
 	}
-	var urls []string
+	var urls, programs []string
 	var lines []siteLine
 	sums := map[string]string{} // of the files
 	paths := sliceFromEvidence(sites[0], "match")
@@ -35,14 +37,27 @@ func renderCloseRoute(h *Host, f core.Finding, _ map[string]string) core.Remedia
 		n, _ := toInt(s["line"])
 		lines = append(lines, siteLine{stringFromEvidence(s, "config_path"), n})
 		sums[stringFromEvidence(s, "config_path")] = stringFromEvidence(s, "sum")
+		programs = append(programs, sliceFromEvidence(s, "to")...)
 		if u := stringFromEvidence(s, "url"); !slices.Contains(urls, u) {
 			urls = append(urls, u)
 		}
 	}
 	url, name := strings.Join(urls, ", "), f.Asset.Name
+	// Another panel in the same file has another mark, so that the undo of one leaves the rule of the other.
+	mark := "kyuu-" + shortHash(f.Asset.ID+" "+w.Conf+" "+url)
+	label := " # Added by KYUU " + mark
+	if site := stringFromEvidence(sites[0], "name"); siteNameParam.MatchString(site) {
+		label = " # Added by KYUU for " + site + ", " + mark
+	}
 	allow := h.insideNetworks(w)
-	byHand := ruleByHand(w.Kind, allow, paths)
-	unusual := !plainPath(w.Exe) || !plainPath(w.Conf) || w.Container != "" && !containerNameParam.MatchString(w.Container) ||
+	byHand, unit := ruleByHand(w.Kind, allow, paths), w.Kind
+	var check, change, undo []step
+	if w.Kind == "apache" {
+		rule := apacheRule(allow, programs)
+		byHand = "\n" + rule
+		check, change, undo, unit = ownApacheFile(w, mark+".conf", label[1:]+"\n<IfModule mod_proxy.c>\n"+rule+"\n</IfModule>\n")
+	}
+	unusual := unit == "" || byHand == "\n" || !plainPath(w.Exe) || !plainPath(w.Conf) || w.Container != "" && !containerNameParam.MatchString(w.Container) ||
 		w.Kind == "caddy" && w.Container == "" && w.Conf != "/etc/caddy/Caddyfile" || slices.Contains(w.Others, w.Exe) ||
 		slices.ContainsFunc(paths, func(p string) bool { return !routePathOf.MatchString(p) })
 	svc, _ := core.ServiceNamed(stringFromEvidence(ev, "service"))
@@ -63,12 +78,6 @@ func renderCloseRoute(h *Host, f core.Finding, _ map[string]string) core.Remedia
 		return withheld(note("need_systemd"))
 	}
 
-	// Another panel in the same file has another mark, so that the undo of one leaves the rule of the other.
-	mark := "kyuu-" + shortHash(f.Asset.ID+" "+w.Conf+" "+url)
-	label := mark
-	if site := stringFromEvidence(sites[0], "name"); siteNameParam.MatchString(site) {
-		label = "for " + site + ", " + mark
-	}
 	plan := core.RemediationPlan{Variant: variantOf(w, w.Kind)}
 	closes := note("route_closes", "url", url)
 	if len(allow) == 0 {
@@ -82,30 +91,15 @@ func renderCloseRoute(h *Host, f core.Finding, _ map[string]string) core.Remedia
 		plan.After = append(plan.After, note("route_over_ssh", "name", name, "command", way, "address", address))
 	}
 	plan.After = append(plan.After, note("route_check", "url", urls[0]))
-
-	var files []string
-	var check []step
-	at := map[string][]string{}
-	slices.SortFunc(lines, func(a, b siteLine) int { return cmp.Or(strings.Compare(a.file, b.file), a.line-b.line) })
-	for _, l := range slices.Compact(lines) {
-		if at[l.file] = append(at[l.file], strconv.Itoa(l.line)); len(at[l.file]) == 1 {
-			files = append(files, l.file)
-			// A line that the audit has counted can be in another website once somebody has changed the file. The lines of
-			// the rule itself do not count.
-			check = append(check, run(`sh -c '[ "$(grep -avF %s %s | cksum | cut -d" " -f1)" = %s ] || { echo "%[2]s has changed since the audit. Run kyuu audit again."; exit 1; }'`,
-				mark, l.file, sums[l.file]))
-		}
-	}
-	if panel := writtenBy(files[0]); panel != "" {
+	if panel := writtenBy(lines[0].file); panel != "" {
 		plan.After = append(plan.After, note("route_rewritten", "panel", panel))
 	}
-	args := []string{w.Engine, w.Container, w.Exe, w.Conf, "    " + strings.Join(refuseStrangers(w.Kind, allow, paths, mark, " # Added by KYUU "+label), "\n    ")}
-	for _, file := range files {
-		args = append(args, strings.Join(at[file], ",")+":"+file)
+
+	if w.Kind != "apache" {
+		check, change, undo = ruleInFiles(w, lines, sums, mark, refuseStrangers(w.Kind, allow, paths, mark, label))
 	}
-	change, undo := []step{script(hideFile, args...)}, withoutRule(w, mark, files)
 	if svc.Shell {
-		starts := w.Kind + ".service"
+		starts := unit + ".service"
 		if w.Container != "" {
 			starts = map[string]string{"docker": "docker.service", "podman": "podman-restart.service"}[w.Engine]
 		}
@@ -115,6 +109,59 @@ func renderCloseRoute(h *Host, f core.Finding, _ map[string]string) core.Remedia
 	}
 	plan.Commands[0] = h.command(check) + " &&\n  " + plan.Commands[0]
 	return plan
+}
+
+// ruleInFiles returns the steps that add a rule of nginx or Caddy where websites begin, and those that take it away. check
+// ends the command when a file is not the one any more that the audit read: a line that it has counted can be in another
+// website then. The lines of the rule itself do not count.
+func ruleInFiles(w *website.WebServer, lines []siteLine, sums map[string]string, mark string, rule []string) (check, change, undo []step) {
+	var files []string
+	at := map[string][]string{}
+	slices.SortFunc(lines, func(a, b siteLine) int { return cmp.Or(strings.Compare(a.file, b.file), a.line-b.line) })
+	for _, l := range slices.Compact(lines) {
+		if at[l.file] = append(at[l.file], strconv.Itoa(l.line)); len(at[l.file]) == 1 {
+			files = append(files, l.file)
+			check = append(check, run(`sh -c '[ "$(grep -avF %s %s | cksum | cut -d" " -f1)" = %s ] || { echo "%[2]s has changed since the audit. Run kyuu audit again."; exit 1; }'`,
+				mark, l.file, sums[l.file]))
+		}
+	}
+	args := []string{w.Engine, w.Container, w.Exe, w.Conf, "    " + strings.Join(rule, "\n    ")}
+	for _, file := range files {
+		args = append(args, strings.Join(at[file], ",")+":"+file)
+	}
+	return check, []step{script(hideFile, args...)}, withoutRule(w, mark, files)
+}
+
+// apacheRule is the section with which Apache refuses who comes from none of the networks and wants one of these
+// programs, or "" when one of them has an unusual name. The <If> counts after everything that the websites say, so none
+// of them lets strangers in again, and a password that one asks for stays.
+func apacheRule(allow, programs []string) string {
+	var to []string
+	for _, p := range programs {
+		scheme, address, _ := strings.Cut(p, "://")
+		host, port, err := net.SplitHostPort(address)
+		if err != nil || !programHost.MatchString(host) {
+			return ""
+		}
+		switch {
+		case host == "localhost" || host == "127.0.0.1" || host == "::1":
+			host = "(127.0.0.1|localhost|[[]::1])"
+		case strings.Contains(host, ":"):
+			host = "[[]" + host + "]"
+		}
+		if port = ":" + port; port == ":80" && (scheme == "http" || scheme == "ws") || port == ":443" && (scheme == "https" || scheme == "wss") {
+			port = "(" + port + ")?"
+		}
+		if !slices.Contains(to, host+port) {
+			to = append(to, host+port)
+		}
+	}
+	who := "all denied"
+	if len(allow) > 0 {
+		who = "ip " + strings.Join(allow, " ")
+	}
+	return fmt.Sprintf("<ProxyMatch \"^(http|ws)s?://(%s)(/|$)\">\n    <If \"true\">\n        AuthMerging And\n        Require %s\n    </If>\n</ProxyMatch>",
+		strings.ReplaceAll(strings.Join(to, "|"), ".", "[.]"), who)
 }
 
 // writtenBy returns the program that writes a settings file again each time somebody changes the website in it.

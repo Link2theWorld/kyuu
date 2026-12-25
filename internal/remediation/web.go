@@ -189,20 +189,32 @@ func renderHideVersion(h *Host, f core.Finding, _ map[string]string) core.Remedi
 }
 
 func (h *Host) hideApacheVersion(w *website.WebServer) core.RemediationPlan {
-	// Apache takes the last value. These directories are read in the order of the names.
-	file, check, unit := "/etc/apache2/conf-enabled/zz-kyuu-version.conf", "apache2ctl", "apache2"
-	switch {
-	case w.Container == "" && w.Conf == "/etc/apache2/apache2.conf":
-	case w.Container == "" && w.Conf == "/etc/httpd/conf/httpd.conf":
-		file, check, unit = "/etc/httpd/conf.d/zz-kyuu-version.conf", "httpd", "httpd"
-	default:
+	plan := core.RemediationPlan{Variant: "apache"}
+	// Apache takes the last value, and reads the files in the order of their names.
+	_, change, undo, unit := ownApacheFile(w, "zz-kyuu-version.conf", "# Added by KYUU: the answers of Apache do not carry its version.\nServerTokens Prod\n")
+	if unit == "" {
 		return withheld(note("version_by_hand", "name", nameOf(w), "rule", "ServerTokens Prod"))
 	}
-	plan := core.RemediationPlan{Variant: "apache"}
-	h.apply(&plan, []step{
-		writeFile(file, "# Added by KYUU: the answers of Apache do not carry its version.\nServerTokens Prod\n"),
-		run("sh -c '%s -t 2>/dev/null || { rm %s; %s -t; exit 1; }'", check, file, check),
-		run("systemctl reload %s", unit),
-	}, []step{run("rm -f %s", file), run("systemctl reload %s", unit)})
+	h.apply(&plan, change, undo)
 	return plan
+}
+
+// ownApacheFile returns the steps that give Apache a file with more settings, and those that take it away again. check
+// ends the command when Apache does not accept its settings as they are. unit is the service, or "" for an Apache that
+// is not that of the distribution.
+func ownApacheFile(w *website.WebServer, name, content string) (check, change, undo []step, unit string) {
+	file, program := "/etc/apache2/conf-enabled/"+name, "apache2ctl"
+	switch {
+	case w.Container == "" && w.Conf == "/etc/apache2/apache2.conf":
+		unit = "apache2"
+	case w.Container == "" && w.Conf == "/etc/httpd/conf/httpd.conf":
+		file, program, unit = "/etc/httpd/conf.d/"+name, "httpd", "httpd"
+	default:
+		return nil, nil, nil, ""
+	}
+	return []step{run("sh -c '%[1]s -t 2>/dev/null || { %[1]s -t; exit 1; }'", program)}, []step{
+		writeFile(file, content),
+		run("sh -c '%[1]s -t 2>/dev/null || { rm %[2]s; %[1]s -t; exit 1; }'", program, file),
+		run("systemctl reload %s", unit),
+	}, []step{run("rm -f %s", file), run("systemctl reload %s", unit)}, unit
 }

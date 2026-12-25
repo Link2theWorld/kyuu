@@ -22,8 +22,7 @@ type passedOn struct {
 	onHost bool
 	web    publicWebServer
 	door   core.Reachability // of the port where strangers come in
-	to     string            // the way the web server names the service
-	routes []website.Route
+	routes []website.Route   // with the ways in which the web server names the service
 }
 
 // routeFindings reports the services of some kinds that a web server passes strangers on to, one for each service.
@@ -47,11 +46,19 @@ func routeFindings(eval core.EvalContext, ruleID string, kinds ...core.ServiceKi
 				i, seen := at[o]
 				if !seen {
 					i = len(found)
-					at[o], found = i, append(found, passedOn{exposure{s.serviceBehind, []socketCandidate{s}}, onHost, w, door.reachability, to, nil})
+					at[o], found = i, append(found, passedOn{exposure{s.serviceBehind, []socketCandidate{s}}, onHost, w, door.reachability, nil})
 				}
-				if !slices.ContainsFunc(found[i].routes, func(o website.Route) bool { return o.URL("") == r.URL("") && o.File == r.File && o.Line == r.Line }) {
-					found[i].routes = append(found[i].routes, r)
+				routes := found[i].routes
+				j := slices.IndexFunc(routes, func(o website.Route) bool { return o.URL("") == r.URL("") && o.File == r.File && o.Line == r.Line })
+				if j < 0 {
+					j = len(routes)
+					routes = append(routes, r)
+					routes[j].To = nil
 				}
+				if !slices.Contains(routes[j].To, to) {
+					routes[j].To = append(routes[j].To, to)
+				}
+				found[i].routes = routes
 			}
 		}
 	}
@@ -152,7 +159,7 @@ func (p passedOn) finding(eval core.EvalContext, ruleID string, now time.Time) c
 	var sites []map[string]any
 	var urls []string
 	for _, r := range p.routes {
-		site := map[string]any{"url": r.URL(address), "name": r.Name, "config_path": r.File, "line": r.Line, "fits": r.Fits, "sum": r.Sum}
+		site := map[string]any{"url": r.URL(address), "name": r.Name, "to": r.To, "config_path": r.File, "line": r.Line, "fits": r.Fits, "sum": r.Sum}
 		if len(r.Match) > 0 {
 			site["match"] = r.Match
 		}
@@ -163,7 +170,7 @@ func (p passedOn) finding(eval core.EvalContext, ruleID string, now time.Time) c
 	}
 	ev := map[string]any{
 		"zt_law": string(core.LawZT02), "service": p.svc.Slug, "service_kind": string(p.svc.Kind), "service_port": s.port,
-		"port": first.Port, "upstream": p.to, "server": p.web.Kind, "main_config_path": p.web.Conf, "websites": sites,
+		"port": first.Port, "upstream": first.To[0], "server": p.web.Kind, "main_config_path": p.web.Conf, "websites": sites,
 	}
 	if p.web.Container != "" {
 		ev["container"] = p.web.Container

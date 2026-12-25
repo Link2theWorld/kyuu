@@ -90,10 +90,13 @@ func Fronts(servers []*Server, section string) []*Front {
 func (f *Front) WebServer() (w WebServer, unread string) {
 	if f.unread == "" {
 		f.within(func() {
-			if f.Kind == "caddy" {
-				f.top = f.caddyFiles(f.Conf, 0)
-			} else if f.Kind == "nginx" {
+			switch f.Kind {
+			case "nginx":
 				f.top = f.tree(f.Conf, 0)
+			case "apache":
+				f.top = f.apacheTree(f.Conf, f.files[f.Conf], map[string]string{}, 0)
+			case "caddy":
+				f.top = f.caddyFiles(f.Conf, 0)
 			}
 			w = WebServer{
 				Kind: f.Kind, Exe: f.Exe, Conf: f.Conf, Version: f.version, Rejects: f.rejects, Others: f.others,
@@ -118,7 +121,7 @@ func lineOf(l string) (number int, name string) {
 }
 
 // join puts the lines of the "web_servers" section among those that "websites" has of the same file. There, nginx
-// settings that it leaves out are called "other", and those of Apache and Caddy are missing.
+// settings and sections of Apache that it leaves out are called "other", and the rest is missing.
 func join(lines, more []string) []string {
 	out := make([]string, 0, len(lines)+len(more))
 	for _, l := range lines {
@@ -130,7 +133,7 @@ func join(lines, more []string) []string {
 			out, more = append(out, more[0]), more[1:]
 		}
 		if len(more) > 0 {
-			if m, other := lineOf(more[0]); m == n && (name == "other" || name == other) {
+			if m, other := lineOf(more[0]); m == n && (name == "other" || name == "<other" || name == other) {
 				l, more = more[0], more[1:]
 			}
 		}
@@ -377,7 +380,7 @@ func (f *Front) versionShown() (shown bool, lines []Line) {
 		}
 	case "apache":
 		shown = true
-		for _, d := range f.apacheTree(f.Conf, f.files[f.Conf], map[string]string{}, 0) {
+		for _, d := range f.top {
 			if d.name() == "servertokens" {
 				// The last one counts. With Major, the name is followed by a 2 and nothing else.
 				shown = !slices.Contains([]string{"prod", "productonly", "major"}, strings.ToLower(d.arg(1)))

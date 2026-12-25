@@ -2140,6 +2140,7 @@ function path(s) { return random(s) ? "_" : name(s) }
 #
 # The value of a variable is printed when requests go to it, or when it is one of those that Nginx Proxy Manager sets for
 # a file with the rest. Of a condition only the variable is printed, and with "geo" those that depend on the address.
+# "passes" is the program to which the directive on the same line sends requests.
 WEB_MORE_NGINX='
 BEGIN { BLOCKS = "^(http|server|location|if|upstream|geo)$"; split("$forward_scheme $server $port", U, " "); for (i in U) used[U[i]] = 1 }
 function say(line) { L[++lines] = NR "\t" line }
@@ -2174,9 +2175,18 @@ WEB_MORE_APACHE="$AWK_RANDOM$AWK_PLACE"'
     if (more != "") { line = more " " line; more = "" }
     if (line ~ /\\$/) { more = substr(line, 1, length(line) - 1); next }
     sub(/^[ \t]+/, "", line); gsub(/"/, "", line)
+    if (line ~ /^</ && match(line, /.*>/)) line = substr(line, 1, RLENGTH - 1)
     n = split(line, W, /[ \t]+/); d = tolower(W[1])
-    if (d == "proxypass") { i = (W[2] ~ /^\// ? 3 : 2); if (n >= i) print NR "\t" d "\t" (i > 2 ? path(W[2]) : "") "\t" (W[i] == "!" ? "!" : place(W[i])) }
-    else if (d ~ /^(servertokens|sslengine|sslcertificatefile)$/) print NR "\t" d "\t" name(W[2])
+    if (d == "proxypass") { i = (W[2] ~ /^\// ? 3 : 2); if (n >= i) print NR "\t" d "\t" (i > 2 ? address(name(W[2])) : "") "\t" (W[i] == "!" ? "!" : place(W[i])) }
+    else if (d == "rewriterule" && W[4] ~ /[[,](P|proxy)[],]/) { sub(/%\{REQUEST_URI\}.*/, "", W[3]); print NR "\tpasses\t" place(W[3]) }
+    else if (d == "rewritecond" && W[2] ~ /^%\{[A-Za-z_]+(:[A-Za-z-]+)?\}$/ && W[2] !~ /REQUEST_(URI|FILENAME)/) print NR "\t" d "\t" W[2]
+    else if (d ~ /^<proxy(match)?$/) { i = (W[2] == "~" ? 3 : 2); print NR "\t" (i > 2 ? "<proxymatch" : d) "\t" (W[i] ~ /@/ ? "_" : address(name(W[i]))) }
+    else if (d ~ /^<(if|elseif|else)$/) print NR "\t<if"
+    else if (d ~ /^(servertokens|sslengine|sslcertificatefile|sslverifyclient|remoteipinternalproxy)$/) {
+        line = d
+        for (i = 2; i <= n; i++) line = line "\t" name(W[i])
+        print NR "\t" line
+    }
 }
 '
 WEB_MORE_CADDY="$AWK_RANDOM$AWK_PLACE"'

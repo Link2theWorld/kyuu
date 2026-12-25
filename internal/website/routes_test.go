@@ -107,6 +107,45 @@ func TestRoutesOfCaddy(t *testing.T) {
 	}
 }
 
+func TestRoutesOfApache(t *testing.T) {
+	const main = "ServerRoot /etc/apache2\nListen 80\nListen 443\n<Directory />\n  Require all denied\n</Directory>\nIncludeOptional sites-enabled/*.conf\n"
+	site := func(more string) string {
+		return "<VirtualHost *:80>\n  ServerName panel.example.com\n" + more + "</VirtualHost>\n"
+	}
+	const pass = "  ProxyPass / http://127.0.0.1:9000/\n  ProxyPassReverse / http://127.0.0.1:9000/\n"
+	const whole = "http://panel.example.com/ http://127.0.0.1:9000 site.conf:1"
+	for name, c := range map[string]struct{ conf, want string }{
+		"opened to all":        {site("  <Proxy *>\n    Order deny,allow\n    Allow from all\n  </Proxy>\n" + pass), whole},
+		"a path, with TLS":     {"<VirtualHost *:8443>\n  SSLEngine on\n  DocumentRoot /srv\n  ProxyPass \"/portainer\" \"http://localhost:9000\" upgrade=websocket\n</VirtualHost>\n", "https://host:8443/portainer http://localhost:9000 site.conf:1"},
+		"in a section":         {site("  <Location \"/portainer/\">\n    ProxyPass http://127.0.0.1:9000/\n    Require all granted\n  </Location>\n"), "http://panel.example.com/portainer/ http://127.0.0.1:9000 site.conf:1"},
+		"for all websites":     {pass + site(""), "http://panel.example.com/ http://127.0.0.1:9000 site.conf:3"},
+		"no websites":          {pass, "http://host/ http://127.0.0.1:9000 apache2.conf:0"},
+		"rewrite rules":        {site("  RewriteEngine On\n  RewriteCond %{HTTP:Upgrade} =websocket [NC]\n  RewriteRule /(.*) ws://localhost:9000/$1 [P,L]\n  RewriteRule ^ http://localhost:9000%{REQUEST_URI} [P]\n"), "http://panel.example.com/ ws://localhost:9000 site.conf:1\nhttp://panel.example.com/ http://localhost:9000 site.conf:1"},
+		"one part elsewhere":   {site("  ProxyPass /api http://127.0.0.1:3000/\n  ProxyPass /files !\n" + pass + "  ProxyPass / http://127.0.0.1:5000/\n"), "http://panel.example.com/api http://127.0.0.1:3000 site.conf:1\n" + whole},
+		"rule for another one": {"<Proxy \"http://127.0.0.1:3000/*\">\n  Require ip 10.0.0.0/8\n</Proxy>\n" + site(pass), "http://panel.example.com/ http://127.0.0.1:9000 site.conf:4"},
+		"opened again":         {"<Proxy *>\n  Require ip 10.0.0.0/8\n</Proxy>\n" + site(pass+"  <Location />\n    Require all granted\n  </Location>\n"), "http://panel.example.com/ http://127.0.0.1:9000 site.conf:4"},
+
+		"also with a password": {site(pass) + strings.Replace(site(pass+"  <Location />\n    Require valid-user\n  </Location>\n"), "panel", "office", 1), "http://panel.example.com/ http://127.0.0.1:9000 by hand"},
+
+		// Strangers do not get there.
+		"sent to https":        {site("  RewriteEngine On\n  RewriteCond %{SERVER_NAME} =panel.example.com\n  RewriteRule ^ https://%{SERVER_NAME}%{REQUEST_URI} [END,NE,R=permanent]\n" + pass), ""},
+		"private networks":     {site(pass + "  <LocationMatch \"^/\">\n    Require ip 10.0.0.0/8\n  </LocationMatch>\n"), ""},
+		"private for programs": {"<Proxy \"http://127.0.0.1:9000/*\">\n  Require ip 10.0.0.0/8\n</Proxy>\n" + site(pass), ""},
+		"with a password":      {site("  <Proxy *>\n    AuthType Basic\n    <RequireAny>\n      Require valid-user\n    </RequireAny>\n  </Proxy>\n" + pass), ""},
+		"with a certificate":   {site("  SSLVerifyClient require\n" + pass), ""},
+		"list of addresses":    {site("  RewriteEngine On\n  RewriteCond %{REMOTE_ADDR} !^10\\.\n  RewriteRule ^ - [F]\n" + pass), ""},
+		"a condition":          {site("  <If \"! -R '10.0.0.0/8'\">\n    Require all denied\n  </If>\n" + pass), ""},
+		"for a program here":   {site("  ProxyPass / unix:/run/app.sock|http://app/\n"), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := front(t, "apache", "", "/etc/apache2/apache2.conf", main, "/etc/apache2/sites-enabled/site.conf", c.conf)
+			if got := told(w.Routes); got != c.want {
+				t.Errorf("got\n%s\nwant\n%s", got, c.want)
+			}
+		})
+	}
+}
+
 // The value of a variable can be a password. It is only read when requests go there.
 func TestVariablesOfNginxStayOnTheHost(t *testing.T) {
 	got := settings(t, "nginx", "/etc/nginx/nginx.conf", "http {\n  server {\n    set $key hunter2;\n    set $upstream_key hunter3;\n    if ($http_x_key != hunter4) { return 403; }\n"+

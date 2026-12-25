@@ -37,6 +37,12 @@ func TestStrangersAreRefusedAtTheWebServer(t *testing.T) {
 		w.Kind, w.Exe, w.Conf = "caddy", "/usr/bin/caddy", "/etc/caddy/Caddyfile"
 		site["config_path"] = "/etc/caddy/Caddyfile"
 	}
+	apache := func(conf string) func(ev, site map[string]any, w *website.WebServer) {
+		return func(_, site map[string]any, w *website.WebServer) {
+			w.Kind, w.Exe, w.Conf = "apache", "/usr/sbin/apache2", conf
+			site["to"] = []string{"ws://localhost:9000", "http://127.0.0.1:9000", "http://172.17.0.2:80"}
+		}
+	}
 	inBox := func(more func(ev, site map[string]any, w *website.WebServer)) func(ev, site map[string]any, w *website.WebServer) {
 		return func(ev, site map[string]any, w *website.WebServer) {
 			more(ev, site, w)
@@ -106,6 +112,11 @@ func TestStrangersAreRefusedAtTheWebServer(t *testing.T) {
 			w.Believes = []string{"0.0.0.0/0"}
 		}), nil, "caddy_container_all", "route_closes_all", "route_over_ssh,route_check",
 			[]string{" path * # Added by KYUU"}, nil},
+		"Apache": {apache("/etc/apache2/apache2.conf"), nil, "apache", guarded, "route_check",
+			[]string{"sudo sh -c 'apache2ctl -t 2>/dev/null || { apache2ctl -t; exit 1; }' &&", "After=ufw.service firewalld.service apache2.service\n", "ExecStart=-/usr/bin/env rm -f /etc/apache2/conf-enabled/kyuu-",
+				`<ProxyMatch "^(http|ws)s?://((127[.]0[.]0[.]1|localhost|[[]::1]):9000|172[.]17[.]0[.]2(:80)?)(/|$)">`, "AuthMerging And\n", "Require ip 10.0.0.0/8 192.168.0.0/16 fc00::/7\n", "|| { rm /etc/apache2/conf-enabled/kyuu-"},
+			[]string{"rm -f /etc/apache2/conf-enabled/kyuu-", "systemctl reload apache2"}},
+		"Apache of a panel": {apache("/www/server/apache/conf/httpd.conf"), nil, "", "route_by_hand", "", nil, nil},
 		"website without a name": {func(ev, site map[string]any, w *website.WebServer) { grafana(ev, site, w); site["name"] = "" }, nil, "nginx", "route_closes", "route_over_ssh,route_check",
 			[]string{"deny all; # Added by KYUU kyuu-"}, nil},
 		// What stands in the settings goes into no command unless it looks as usual.

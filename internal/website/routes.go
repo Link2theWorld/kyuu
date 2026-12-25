@@ -32,7 +32,7 @@ func (r Route) URL(host string) string {
 	return Site{Name: r.Name, Port: r.Port, TLS: r.TLS, Path: r.Path}.URL(host)
 }
 
-// routes returns what nginx or Caddy pass on.
+// routes returns what the web server passes on.
 func (f *Front) routes() []Route {
 	var out []Route
 	switch f.Kind {
@@ -40,6 +40,8 @@ func (f *Front) routes() []Route {
 		out = f.nginxRoutes()
 	case "caddy":
 		out = f.caddyRoutes()
+	case "apache":
+		out = f.apacheRoutes()
 	}
 	for i := range out {
 		out[i].Sum, out[i].File = f.sums[out[i].File], f.realFile(out[i].File)
@@ -409,20 +411,22 @@ func (c *caddySite) alone(block []*directive, proxy *directive, to []string) (pa
 	})
 }
 
-// believes returns the networks from which nginx takes a request with the address of somebody else: whoever connects from
-// there says himself which address he has.
+// believes returns the networks from which nginx or Apache takes a request with the address of somebody else: whoever
+// connects from there says himself which address he has.
 func (f *Front) believes() []string {
 	var out []string
 	var walk func(block []*directive)
 	walk = func(block []*directive) {
 		for _, d := range block {
-			if d.name() == "set_real_ip_from" {
-				p, err := netip.ParsePrefix(d.arg(1))
-				if a, notOne := netip.ParseAddr(d.arg(1)); notOne == nil {
-					p, err = netip.PrefixFrom(a, a.BitLen()), nil
-				}
-				if err == nil && !slices.Contains(out, p.String()) {
-					out = append(out, p.String())
+			if d.name() == "set_real_ip_from" || d.name() == "remoteipinternalproxy" {
+				for _, from := range d.words[1:] {
+					p, err := netip.ParsePrefix(from)
+					if a, notOne := netip.ParseAddr(from); notOne == nil {
+						p, err = netip.PrefixFrom(a, a.BitLen()), nil
+					}
+					if err == nil && !slices.Contains(out, p.String()) {
+						out = append(out, p.String())
+					}
 				}
 			}
 			walk(d.block)

@@ -32,11 +32,43 @@ func init() {
 	route(setup{name: "portainer", about: "nginx package, Portainer and Grafana (stand-in) in Docker, their websites in one file", variant: "nginx", private: true},
 		behind{service: "portainer", url: "https://docker.example.com/", text: "Portainer", here: "http://127.0.0.1:9000/", shell: true}, &stats,
 		func(h *host) {
-			const image = "portainer/portainer-ce:lts"
-			imitate(h, grafanaImage, stats.text, 3000, "--name grafana -p 127.0.0.1:3000:3000")
-			h.load("docker", image)
-			h.root("docker run -d -p 127.0.0.1:9000:9000 --name portainer --restart=always -v /var/run/docker.sock:/var/run/docker.sock -v portainer_data:/data " + image)
+			twoPanels(h)
 			h.root(certbotSite("shop", "", "") + passes("docker", 9000) + passes("stats", 3000) + startNginx)
+		})
+	route(setup{name: "apache", about: "Apache package, Portainer and Grafana (stand-in) in Docker, their websites let everybody in", variant: "apache", private: true},
+		behind{service: "portainer", url: "http://docker.example.com/", text: "Portainer", here: "http://127.0.0.1:9000/", shell: true},
+		&behind{service: "grafana", url: "http://stats.example.com/", text: "Grafana"},
+		func(h *host) {
+			twoPanels(h)
+			h.root(`
+				echo shop > /var/www/html/index.html
+				if [ -d /etc/httpd/conf.d ]; then file=/etc/httpd/conf.d/sites.conf unit=httpd
+				else file=/etc/apache2/sites-enabled/sites.conf unit=apache2; a2enmod -q proxy_http > /dev/null; fi
+				cat > $file <<'EOF'
+<VirtualHost *:80>
+    ServerName shop.example.com
+    DocumentRoot /var/www/html
+</VirtualHost>
+<VirtualHost *:80>
+    ServerName docker.example.com
+    ProxyPreserveHost On
+    <Proxy *>
+        Order deny,allow
+        Allow from all
+    </Proxy>
+    ProxyPass / http://127.0.0.1:9000/
+    ProxyPassReverse / http://127.0.0.1:9000/
+</VirtualHost>
+<VirtualHost *:80>
+    ServerName stats.example.com
+    ProxyPass / http://localhost:3000/
+    ProxyPassReverse / http://localhost:3000/
+    <Location />
+        Require all granted
+    </Location>
+</VirtualHost>
+EOF
+				systemctl enable -q $unit; systemctl restart $unit`)
 		})
 	route(setup{name: "cloudflare", about: "nginx package behind Cloudflare, Grafana (stand-in) below a website for everybody", variant: "nginx"},
 		behind{service: "grafana", url: "https://shop.example.com/grafana/", text: "Grafana", here: stats.here}, nil,
@@ -139,6 +171,14 @@ EOF`)
 			h.root(shopImage)
 			withSearch(h, "image: example/shop:1")
 		})
+}
+
+// twoPanels runs Portainer and a stand-in for Grafana, which only the host reaches.
+func twoPanels(h *host) {
+	const image = "portainer/portainer-ce:lts"
+	imitate(h, grafanaImage, "Grafana", 3000, "--name grafana -p 127.0.0.1:3000:3000")
+	h.load("docker", image)
+	h.root("docker run -d -p 127.0.0.1:9000:9000 --name portainer --restart=always -v /var/run/docker.sock:/var/run/docker.sock -v portainer_data:/data " + image)
 }
 
 // shopImage does the work of "docker build", which needs a program that the servers do not have.
