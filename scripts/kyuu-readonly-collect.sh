@@ -847,7 +847,10 @@ function finish(c) {
     if (skip) { if (c == "{") skip++; else if (c == "}") skip-- }
     else if (c == "{" && (n == 0 || W[1] !~ BLOCKS)) {
         if (n && W[1] ~ /_by_lua_block$/) { lua = 1; put(";") } else skip = 1
-    } else put(c)
+    } else {
+        if (c == "{") deep++; else if (c == "}") deep--
+        put(c)
+    }
     n = 0
 }
 {
@@ -902,6 +905,7 @@ function put(end,   i, out, d) {
     for (i = 2; i <= n; i++) out = out "\t" (d ~ /^(if|location|rewrite|try_files)$/ && random(W[i]) ? "_" : W[i])
     print out (end == ";" ? "" : "\t" end)
 }
+END { exit (deep || skip || lua || q != "" ? 3 : 0) }
 '"$NGINX_AWK"
 WEB_AWK_APACHE="$AWK_RANDOM"'
 {
@@ -921,6 +925,7 @@ WEB_AWK_APACHE="$AWK_RANDOM"'
     if (w != "") W[++n] = w
     if (n == 0) next
     d = tolower(W[1])
+    if (d ~ /^</) deep += (d ~ /^<\// ? -1 : 1)
     if (d ~ /^<\//) { n = 1; if (d !~ /^<\/[a-z]+>$/) d = "</other" }
     else if (d ~ /^<(virtualhost|(directory|files|location)(match)?|ifmodule|ifversion|ifdefine)$/) sub(/>$/, "", W[n])
     else if (d ~ /^<require(all|any|none)>$/) { sub(/>$/, "", d); n = 1 }
@@ -938,17 +943,27 @@ WEB_AWK_APACHE="$AWK_RANDOM"'
     for (i = 2; i <= n; i++) out = out "\t" (d ~ /^(<location|rewrite|redirect)/ && random(W[i]) ? "_" : W[i])
     print out
 }
+END { exit (deep || more != "" ? 3 : 0) }
 '
 WEB_AWK_CADDY="$AWK_RANDOM"'
-function show(text, from,   i) {
+function words(from,   i, text) {
     for (i = from; i <= n; i++) text = text "\t" (random(W[i]) ? "_" : W[i])
-    print text (open ? "\t{" : "")
+    return text
+}
+function show(text, from) {
+    print text words(from) (open ? "\t{" : "")
     if (open) depth++
 }
 function put(   d, i, m) {
     d = (n ? W[1] : "")
+    if (names != "") {
+        # The brace of a website can be on a line after its names. Without one, the rest of the file is the website.
+        depth = 1
+        if (n == 0) { print NR "\tsite" names "\t{"; names = ""; return }
+        print at "\tbare" names "\t{"; names = ""; bare = 1
+    }
     if (skip) { if (open) skip++; else if (d == "}") skip--; return }
-    if (d == "}") { depth--; print NR "\t}"; return }
+    if (d == "}") { if (depth) { depth--; print NR "\t}" } else bad = 3; return }
     # A file that a website imports begins with directives.
     if (depth == 0 && d !~ /^(@.*|abort|basic_?auth|encode|error|file_server|forward_auth|handle|handle_errors|handle_path|header|invoke|log|php_fastcgi|redir|request_body|request_header|respond|reverse_proxy|rewrite|root|route|templates|tls|try_files|uri|vars)$/) {
         if (d ~ /^\(.*\)$/) { n = 1; W[1] = substr(d, 2, length(d) - 2); show(NR "\tsnippet", 1) }
@@ -957,7 +972,7 @@ function put(   d, i, m) {
         else {
             if (!open && W[n] ~ /,$/) { more = 1; return }
             for (i = 1; i <= n; i++) sub(/,$/, "", W[i])
-            m = (open ? "site" : "bare"); open = 1; show(NR "\t" m, 1)
+            if (open) show(NR "\tsite", 1); else { names = words(1); at = NR }
         }
         return
     }
@@ -992,13 +1007,13 @@ function test(text,   i) {
         if (index(line, mark) != 1) next
         mark = ""; i = len + 1
     }
-    if (q == "" && !more) { split("", W); n = 0; w = "" }
+    if (q == "" && !more) { split("", W); n = 0; w = ""; quoted = 0 }
     more = 0; open = 0
     while (i <= len) {
         c = substr(line, i, 1)
         if (q != "") {
             if (c == "\\" && q == "\"" && substr(line, i + 1, 1) == q) { w = w q; i += 2; continue }
-            if (c == q) { W[++n] = w; w = ""; q = "" } else w = w c
+            if (c == q) { W[++n] = w; w = ""; q = ""; quoted = n } else w = w c
             i++; continue
         }
         if (w == "" && (c == "\"" || c == "`")) { q = c; i++; continue }
@@ -1007,14 +1022,18 @@ function test(text,   i) {
         w = w c; i++
     }
     if (q != "") { w = w "\n"; next }
-    if (w == "{") { open = 1; w = "" }
     if (w ~ /\\$/) { w = substr(w, 1, length(w) - 1); more = 1 }
     if (w != "") { W[++n] = w; w = "" }
     if (more) next
+    if (n > quoted && W[n] == "{") { open = 1; n-- }
     if (n > 1 && W[n] ~ /^<<[A-Za-z0-9_-]+$/) { mark = substr(W[n], 3); n-- }
     if (n > 0 || open) put()
 }
-END { while (depth-- > 0) print NR "\t}" }
+END {
+    if (depth != bare || skip || q != "" || mark != "") bad = 3
+    while (depth-- > 0) print NR "\t}"
+    exit bad + 0
+}
 '
 
 web_files() {
@@ -1030,7 +1049,8 @@ web_files() {
             case "$wf_seen" in *"|$wf_f|"*) continue ;; esac
             if [ ! -f "$2$wf_f" ] || [ ! -r "$2$wf_f" ]; then continue; fi
             wf_seen="$wf_seen$wf_f|"; wf_n=$((wf_n + 1))
-            wf_out=$(head -c "$CRED_MAX" "$2$wf_f" 2>/dev/null | awk -v SQ="'" "$1" 2>/dev/null) || wf_out=""
+            wf_out=$(head -c "$CRED_MAX" "$2$wf_f" 2>/dev/null | awk -v SQ="'" "$1" 2>/dev/null) ||
+                echo "unread|the settings of $ws_name in $wf_f|its blocks do not match"
             wf_dir="${4:-${wf_f%/*}}"
             printf 'conf|%s\n%s\n' "$wf_f" "$wf_out"
             if [ -z "$2" ]; then

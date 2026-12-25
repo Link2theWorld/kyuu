@@ -2,7 +2,9 @@ package website
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -150,6 +152,10 @@ func TestCaddy(t *testing.T) {
 		"snippet": {"(files) {\n\troot * /srv/{args[0]}\n\troot * /srv/shop\n\tfile_server\n}\nshop.example.com {\n\timport files shop\n}\n", "/srv/shop/.env", "", false},
 		"plain snippet": {"(files) {\n\tencode gzip\n\tfile_server\n}\nshop.example.com {\n\troot * /srv/shop\n\timport files\n}\n",
 			"/srv/shop/.env", "https://shop.example.com/.env", true},
+		"something behind the braces": {"shop.example.com { # the shop\n\troot * /srv\n\thandle /api/* { \n\t\treverse_proxy 127.0.0.1:3000\n\t} # api\n\thandle {\t# files\n\t\tfile_server\n\t} \n} # shop\n",
+			"/srv/.env", "https://shop.example.com/.env", true},
+		"brace on the next line": {"shop.example.com,\nwww.example.com\n\n{\n\troot * /srv\n\tfile_server\n}\n", "/srv/.env", "https://shop.example.com/.env", true},
+		"brace in quotes":        {site("\t@old path /old\n\trespond @old \"{\"\n\trespond @old `{`\n\tfile_server"), "/var/www/shop/.env", "https://shop.example.com/.env", true},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -163,6 +169,59 @@ func TestCaddy(t *testing.T) {
 	local := Parse(reduced(t, "caddy", "/etc/caddy/Caddyfile", "localhost {\n\troot * /srv\n\tfile_server\n}\n:8080 {\n\tbind 127.0.0.1\n\troot * /srv\n\tfile_server\n}\n"))[0].Sites("/srv/.env")
 	if len(local) != 2 || local[0].Public || local[1].Public || local[1].Line != 5 || local[1].File != "/etc/caddy/Caddyfile" {
 		t.Errorf("sites %+v", local)
+	}
+	// The rule goes below the brace.
+	below := Parse(reduced(t, "caddy", "/etc/caddy/Caddyfile", "shop.example.com\n{\n\troot * /srv\n\tfile_server\n}\n"))[0].Sites("/srv/.env")
+	if len(below) != 1 || below[0].Line != 2 {
+		t.Errorf("sites %+v", below)
+	}
+}
+
+// Each line of the rule that KYUU adds ends with a comment. The other websites of the file stay in view.
+func TestCaddyWithTheRuleOfKYUU(t *testing.T) {
+	const mark = " # Added by KYUU, kyuu-1a2b3c4d"
+	conf := ""
+	for _, name := range []string{"a", "b", "c"} {
+		conf += name + ".example.com {\n"
+		if name == "a" {
+			conf += "    @kyuu-1a2b3c4d path */.env */.env*" + mark + "\n    handle @kyuu-1a2b3c4d {" + mark + "\n        respond 404" + mark + "\n    }" + mark + "\n"
+		}
+		conf += "\troot * /srv/" + name + "\n\tfile_server\n}\n"
+	}
+	server := Parse(reduced(t, "caddy", "/etc/caddy/Caddyfile", conf))[0]
+	for file, want := range map[string]string{"/srv/a/.env": "", "/srv/b/.env": "https://b.example.com/.env", "/srv/c/.env": "https://c.example.com/.env"} {
+		check(t, server.Sites(file), want, true)
+	}
+}
+
+// A block that never ends, or ends twice, means that the file was not understood.
+func TestSettingsWithoutAnEnd(t *testing.T) {
+	definitions, _, _ := strings.Cut(scripts.ReadonlyCollect, "\nis_root() {\n")
+	for kind, blocks := range map[string][2]string{
+		"nginx":  {"http {\n  map $a $b { default 0; }\n  server {\n    root /srv;\n  }\n", "}\n"},
+		"apache": {"<VirtualHost *:80>\n  <If \"true\">\n  </If>\n  DocumentRoot /srv\n", "</VirtualHost>\n"},
+		"caddy":  {"{\n\tadmin off\n}\nshop.example.com {\n\tlog {\n\t\toutput stdout\n\t}\n\troot * /srv\n", "}\n"},
+	} {
+		for _, ends := range []int{0, 1, 2} {
+			file := filepath.Join(t.TempDir(), "x.conf")
+			if err := os.WriteFile(file, []byte(blocks[0]+strings.Repeat(blocks[1], ends)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("sh", "-c", definitions+"\nws_name="+kind+"; web_files \"$WEB_AWK_"+strings.ToUpper(kind)+"\" '' \"$FILE\" ''")
+			cmd.Env = append(os.Environ(), "FILE="+file)
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			unread := "unread|the settings of " + kind + " in " + file + "|its blocks do not match\n"
+			if got := strings.Contains(string(out), unread); got != (ends != 1) || !strings.Contains(string(out), "/srv\n") {
+				t.Errorf("%s with %d ends:\n%s", kind, ends, out)
+			}
+		}
+	}
+	// Caddy also reads a file with one website and no braces.
+	if out := reduced(t, "caddy", "/etc/caddy/Caddyfile", "shop.example.com\nroot * /srv\nfile_server\n"); !strings.HasSuffix(out, "\t}\n") {
+		t.Errorf("no end in\n%s", out)
 	}
 }
 
