@@ -879,10 +879,20 @@ func ParsePackagesSection(content, fallbackEcosystem string) []PackageEntry {
 	// The C library is always the one of the distribution.
 	if i := slices.IndexFunc(out, func(p PackageEntry) bool { return p.Name == "glibc" }); i >= 0 {
 		for j := range out {
-			out[j].ThirdParty = out[j].vendor != "" && out[j].vendor != out[i].vendor
+			out[j].ThirdParty = out[j].vendor != "" && builder(out[j].vendor) != builder(out[i].vendor)
 		}
 	}
 	return out
+}
+
+// builder returns who built an rpm. The packages of Rocky Linux name "Rocky", the later ones "Rocky Enterprise Software
+// Foundation", and AlmaLinux 8 has some of CloudLinux, the company that started it.
+func builder(vendor string) string {
+	name, _, _ := strings.Cut(vendor, " ")
+	if name == "CloudLinux" {
+		return "AlmaLinux"
+	}
+	return name
 }
 
 // splitSourceRPM returns the name and the version of the package that a source rpm holds, such as openssh and
