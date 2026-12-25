@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/Link2theWorld/kyuu/scripts"
 )
 
@@ -39,6 +41,22 @@ var (
 		"    labels:", "      - traefik.http.middlewares.auth.basicauth.users=admin:§", "      traefik.http.middlewares.auth.basicauth.users: \"admin:§\"",
 		"    healthcheck: { test: [\"CMD\", \"mysqladmin\", \"-p§\", \"ping\"] }", "tokens:", "  sk-§abcdefghijk0123456789:", "    secret: abcdefgh",
 	}, linesOfDotenv...)
+	// Compose files whose values go on over lines that start as far left as the names, or further. The collector prints
+	// the names of variables in them, and a few settings.
+	linesOfServices = [][]string{{
+		"x-key: \"§", "services:", "  §:", "    environment:", "      §: x\"", "services:", "  app:", "    image: example.com/app:1 # §",
+		"    command: \"sh -c '§", "    image: §", "    ports:", "      - §'\"", "    labels: [\"a=§\",", "    \"image: §\", {b: '§", "    image: §'}]", "    description: it's § \"",
+		"    environment:", "      PRIVATE_KEY: \"-----BEGIN RSA PRIVATE KEY-----", "      DEK-Info: §", "      §: x # \\\"", "      - §", "      # §", "", "      §abc/+=", "      -----END RSA PRIVATE KEY-----\"",
+		"      SETTINGS: '{\"token\": \"§\",", "      \"§\": \"it''s\",", "      §: 1", "      }' # '", "      TEXT: !!str |-", "        §: \"§", "      FOLDED: &text >2", "         \"§", "      ENABLE_SIGNUP: \"§\"", "      §/§: x", "      DB_PASSWORD: pa$§",
+		"    privileged: true",
+	}, {
+		"services:", "  app:", "    entrypoint:", "      - |", "        \"§", "      - >-", "       '§", "    environment:", "      - 'PRIVATE_KEY=-----BEGIN RSA PRIVATE KEY-----", "      §", "      - §", "      - §=x", "      -----END RSA PRIVATE KEY-----'",
+		"      - \"TOKEN=§\" # \"", "      - ENABLE_SIGNUP=§", "      - §/§=x", "    privileged: true",
+	}, {
+		"services:", "  app:", "    environment: {", "      PRIVATE_KEY: \"§\", TOKEN: '§',", "      §: x, SETTINGS: {§: x}", "    }", "    privileged: true",
+	}, {
+		"services:", "  db:", "    environment:", "      PRIVATE_KEY: \"-----BEGIN RSA PRIVATE KEY-----", "§", "§: x", "  §: x", "    §: x", "-----END RSA PRIVATE KEY-----\"", "      TOKEN: \"§\"", "  app:", "    privileged: true",
+	}}
 	linesOfNginx = []string{
 		"user www-data;", "http {", "  # password = \"§\"", "  set $password \"§ §\"; set $token '§'; set $secret §;", "  proxy_set_header Authorization \"Basic §\"; # §",
 		"  proxy_set_header X-Api-Key", "    \"§\";", "  map $arg_token $known { default 0; \"§\" 1; § 1; root §; server_name §; }",
@@ -217,6 +235,15 @@ func TestCollectorPrintsNoValues(t *testing.T) {
 			emit_containers`, write("containers", marked(linesOfContainers, "%s")),
 			"env c1 POSTGRES_PASSWORD", "env c1 POSTGRES_USER=shop", "Host(`shop.example.com`)", "arg c1 --requirepass", "arg c1 --token",
 			"arg c1 --ServerApp.token=\n", "arg c1 --NotebookApp.token\n", "arg c1 --basic_auth\n", "arg c1 --auth=none\n", "env c1 NEO4J_AUTH=none\n", "env c1 NEO4J_AUTH\n")
+		for i, lines := range linesOfServices {
+			text := marked(lines, "%s")
+			if err := yaml.Unmarshal([]byte(text), &map[string]any{}); err != nil {
+				t.Fatalf("Compose file %d: %v\n%s", i, err, text)
+			}
+			file := write(fmt.Sprintf("app%d/compose.yml", i), text)
+			label := write("labels", "label c1 com.docker.compose.project.config_files="+file+"\nlabel c1 com.docker.compose.project.working_dir="+filepath.Dir(file))
+			run(shell, fmt.Sprintf("Compose file %d", i), definitions+"\nemit_compose_files \"$(cat \"$FILE\")\"", label, "|app|    privileged: true\n")
+		}
 		write("host/etc/shadow", "root:*:1::::::\nu0:$6$"+mark+"$x:1::::::\n")
 		write("host/etc/passwd", "root:x:0:0::/root:/bin/sh\nu0:x:1000:1000:"+mark+":/home/u0:/bin/sh\nu1:x:1001:1001::/home/u1:/bin/sh\n")
 		write("host/etc/sudoers", marked(linesOfSudoers, "%s")+"@includedir /etc/sudoers.d\n")

@@ -530,6 +530,10 @@ func TestComposeChanges(t *testing.T) {
 			files: []string{app("    environment:\n      BANNER: |\n        ENABLE_SIGNUP: x\n\n        TZ: x\n      ENABLE_SIGNUP: \"True\"\n")}, plan: ai("signup_open"),
 			want: `environment: {BANNER: "ENABLE_SIGNUP: x\n\nTZ: x\n", ENABLE_SIGNUP: "false"}`, notes: "starts_again",
 		},
+		"values in quotes over several lines": {
+			files: []string{app("    command: \"sh -c '\n      ENABLE_SIGNUP=x\n      '\"\n    environment:\n      BANNER: \"it's\n        ENABLE_SIGNUP: x\n\n        x\"\n      ENABLE_SIGNUP: 'True' # it's\n")}, plan: ai("signup_open"),
+			want: `environment: {BANNER: "it's ENABLE_SIGNUP: x\nx", ENABLE_SIGNUP: "false"}`, notes: "starts_again",
+		},
 		"override file": {
 			files: []string{app("    environment:\n      ENABLE_SIGNUP: \"True\"\n"), app("    environment:\n      - ENABLE_SIGNUP=True\n"), app("    environment:\n      TZ: UTC\n")}, plan: ai("signup_open"),
 			want: `environment: {ENABLE_SIGNUP: "false", TZ: UTC}`, notes: "starts_again",
@@ -616,6 +620,21 @@ const webUI = `services:
     environment:
       WEBUI_AUTH: "False"
 `
+
+// Files that commands which go line by line would break, or change for more than the service, are left to a person.
+func TestComposeFilesForAPerson(t *testing.T) {
+	const app = "  app:\n    image: example.com/app:1\n    privileged: true\n"
+	for name, text := range map[string]string{
+		"text as far left as a name":      app + "    environment:\n      KEY: \"a\n      b\"\n",
+		"text as far left as a setting":   app + "    command: 'sh\n    -c true'\n",
+		"text at the left in front of it": "  db:\n    environment:\n      KEY: \"a\nb\"\n" + app,
+	} {
+		p := newProject(t, "compose.yml", "services:\n"+text)
+		if plan := p.plan(rightsFinding("app-1"), box{privileged: true}); len(plan.Commands) > 0 || noteCodes(plan) != "by_hand,leave_out" {
+			t.Errorf("%s: %+v", name, plan)
+		}
+	}
+}
 
 // When the change cannot be what it has to be, the files stay as they are, and nothing else happens.
 func TestComposeChangesThatFail(t *testing.T) {

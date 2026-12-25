@@ -1698,8 +1698,9 @@ emit_compose_files() {
 }
 
 # emit_compose_file FILE NAMES: the lines of one Compose file for emit_compose_files, with their
-# indentation, so that they are a Compose file again when put on their lines. NAMES are the variables
-# that .env sets.
+# indentation, so that they are a Compose file again when put on their lines. A line with nothing but
+# a quote stands for a value that goes on as far left as a name, so that nobody changes its lines one
+# by one. NAMES are the variables that .env sets.
 emit_compose_file() {
     awk -v f="$1" -v names="$2" '
         function emit(text) { print "compose|" f "|" NR "|" service "|" substr($0, 1, col) text }
@@ -1708,21 +1709,65 @@ emit_compose_file() {
             gsub(/\$\$/, "", s)
             while (match(s, /\$([{][A-Za-z_][A-Za-z0-9_]*(:?[?][^}]*)?[}]|[A-Za-z_][A-Za-z0-9_]*)/)) {
                 name = substr(s, RSTART + 1, RLENGTH - 1)
+                # A password with a "$" in it is a variable for Compose, but not for the person who wrote it.
+                if (key !~ plain && name !~ /^[{]/ && (name ~ /[a-z]/ || substr(s, RSTART - 1, 1) ~ /[A-Za-z0-9]/)) name = "..."
                 s = substr(s, RSTART + RLENGTH)
                 gsub(/[{}]|:?[?].*/, "", name)
                 if (!index(names, " " name " ") && !((service, name, by) in said)) print "unset|" f "|" service "|" name "|" by
                 said[service, name, by] = 1
             }
         }
-        { sub(/\r$/, "") }
-        /^[[:space:]]*(#|$)/ { next }
+        # Follows the quotes, the brackets, and the texts of several lines, and returns the line without its comment.
+        function follow(s,    i, c, start, first, from) {
+            start = first = quote == "" # here starts a value, or the first word of the line
+            for (i = 1; i <= length(s); i++) {
+                c = substr(s, i, 1)
+                if (quote != "") {
+                    if (c == "\\" && quote == "\"" || c == "\047" && quote == c && substr(s, i + 1, 1) == c) i++
+                    else if (c == quote) quote = ""
+                    continue
+                }
+                if (c ~ /[[:space:]]/) continue
+                if (c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[[:space:]]/)) { s = substr(s, 1, i - 1); break }
+                if (first && c == "-" && substr(s, i + 1, 1) ~ /^[[:space:]]?$/) { from = i; continue }
+                if (start && c ~ /[!&]/) { while (substr(s, i + 1, 1) ~ /[^[:space:]]/) i++; continue }
+                if (start && !depth && c ~ /[|>]/) { sub(/[[:space:]]+#.*$/, "", s); block = col + from; break }
+                if (first) from = i
+                first = 0
+                if (start && c ~ /["\047]/) quote = c
+                if (start && c ~ /[[{]/) { depth++; continue }
+                if (depth && c ~ /[]}]/) depth--
+                start = depth ? c ~ /[:,]/ : c == ":" && substr(s, i + 1, 1) ~ /^[[:space:]]?$/
+            }
+            sub(/[[:space:]]+$/, "", s)
+            return s
+        }
+        BEGIN { plain = "^(<<|image|privileged|network_mode|ports|volumes|cap_add|devices)$" }
         {
+            sub(/\r$/, "")
             match($0, /^ */)
             col = RLENGTH
             body = substr($0, col + 1)
-            sub(/[[:space:]]+#.*$/, "", body)
-            sub(/[[:space:]]+$/, "", body)
         }
+        block && (col >= block || body == "") { unset(body, ""); next }
+        { block = 0 }
+        quote != "" {
+            unset(body, "")
+            if (inside && body != "") {
+                if (!col) cut = 1
+                if (col <= (key == "environment" ? entry_col : key_col)) emit("\"")
+            }
+            follow(body)
+            next
+        }
+        body ~ /^(#|$)/ { next }
+        depth {
+            unset(body, "")
+            body = follow(body)
+            if (key ~ plain) emit(body)
+            next
+        }
+        { body = follow(body) }
         col == 0 {
             service = key = ""
             service_col = key_col = 0
@@ -1739,6 +1784,7 @@ emit_compose_file() {
             key = ""
             key_col = 0
             emit(substr(body, 1, index(body, ":")))
+            if (cut) emit("\"")
             next
         }
         !key_col { key_col = col }
@@ -1746,26 +1792,28 @@ emit_compose_file() {
             key = body
             sub(/[[:space:]]*:.*$/, "", key)
             entry_col = 0
-        }
-        key == "environment" && entry_col != col {
-            unset(body, "")
-            if (col == key_col && body !~ /^-/) { emit(body ~ /:$/ ? body : "environment: inline"); next }
-            if (entry_col) next
-            entry_col = col
+            if (key == "environment") {
+                unset(body, "")
+                emit(body ~ /:$/ ? body : "environment: inline")
+                next
+            }
         }
         key == "environment" {
-            item = sub(/^-[[:space:]]*/, "", body)
+            item = sub(/^-[[:space:]]+/, "", body)
+            if (!entry_col) { entry_col = col; list = item }
             if (item) body = bare(body)
             at = index(body, item ? "=" : ":")
             name = bare(at ? substr(body, 1, at - 1) : body)
-            unset(!at || !item && at == length(body) ? "$" name : body, name)
-            emit(item ? "- " name : name ":")
+            if (name !~ /^([A-Za-z_][A-Za-z0-9_]*|<<)$/) name = ""
+            if (col != entry_col || item != list || !item && !at) name = ""
+            unset(name != "" && (!at || !item && at == length(body)) ? "$" name : body, name)
+            if (name != "") emit(item ? "- " name : name ":")
             next
         }
         { unset(body, "") }
         key == "volumes" && body ~ /^(-[[:space:]]*)?(source:[[:space:]]*)?["\047]?~/ { unset("$HOME", "") }
         key == "<<" { body = "<<:" }
-        key ~ /^(<<|image|privileged|network_mode|ports|volumes|cap_add|devices)$/ { emit(body) }' "$1"
+        key ~ plain { emit(body) }' "$1"
 }
 
 emit_lastlog() {
