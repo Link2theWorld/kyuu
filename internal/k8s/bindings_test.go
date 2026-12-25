@@ -214,7 +214,7 @@ func codes(notes []core.PlanNote) []string {
 	return out
 }
 
-// The right to read that the commands give KYUU covers all that it asks the cluster for.
+// The right to read that the commands give KYUU, and that the documentation names, covers all that it asks the cluster for.
 func TestReadAccessCoversTheCollector(t *testing.T) {
 	asked := map[string]bool{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -239,5 +239,9 @@ func TestReadAccessCoversTheCollector(t *testing.T) {
 	}
 	if len(asked) > 0 {
 		t.Errorf("no right to list %v", asked)
+	}
+	doc, err := os.ReadFile(filepath.Join("..", "..", "docs", "ARCHITECTURE.md"))
+	if err != nil || !strings.Contains(string(doc), "--resource="+k8s.ReadAccess+"\n") {
+		t.Errorf("docs/ARCHITECTURE.md does not name these rights (%v)", err)
 	}
 }
