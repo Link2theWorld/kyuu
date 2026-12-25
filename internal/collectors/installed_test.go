@@ -125,6 +125,33 @@ func TestInstalledVersions(t *testing.T) {
 	}
 }
 
+// Of the versions that a manifest allows, the first one that it names.
+func TestVersionThatAManifestAllows(t *testing.T) {
+	for file, specs := range map[string]map[string]string{
+		"package.json": {
+			"^1.5.0": "1.5.0", "~1.5": "1.5", ">=1.0.0 <2.0.0": "1.0.0", ">= 1.0.0": "1.0.0", "^1.0.0 || ^2.0.0": "1.0.0", "1.x": "1", "1.2.*": "1.2", "1": "1",
+			"1.0.0 - 1.9.9": "1.0.0", "<=1.5.0": "1.5.0", "^1.0.0-rc.1": "1.0.0-rc.1", "v1": "1",
+			"*": "", "": "", "latest": "", "<2.0.0": "", ">1.0.0": "", ">1.0.0 <=1.5.0": "1.5.0",
+		},
+		"requirements.txt": {
+			">=2.0": "2.0", ">= 2.0, < 3": "2.0", "<3,>=2.0": "2.0", "~=2.1": "2.1", "==2.*": "2", "<=2.5": "2.5", ">=2.0rc1": "2.0rc1",
+			"": "", "<3": "", ">2": "", "!=2.0": "", "!=2.0,>=1.9": "1.9",
+		},
+	} {
+		for spec, want := range specs {
+			content := "flask" + spec + "\n"
+			if file == "package.json" {
+				content = `{"dependencies": {"axios": "` + spec + `"}}`
+			}
+			root := t.TempDir()
+			deps := collectors.Dependencies(root, filepath.Join(root, file), "/srv/"+file, content)
+			if len(deps) != 1 || deps[0].Version != "" || deps[0].Allowed() != want {
+				t.Errorf("%s with %q: %+v, want %q", file, spec, deps, want)
+			}
+		}
+	}
+}
+
 // The fix needs more than the version: what stands in the manifest, and how the program was installed.
 func TestInstalledDependencyDetails(t *testing.T) {
 	root := t.TempDir()
@@ -143,6 +170,8 @@ func TestInstalledDependencyDetails(t *testing.T) {
 		"py/.venv/lib/python3.11/site-packages/requests-2.30.0.dist-info/METADATA": "",
 		"py/.venv/lib/python3.11/site-packages/pip-24.0.dist-info/METADATA":        "",
 		"hashed/requirements.txt": "idna==3.4 --hash=sha256:00\n",
+		"split/requirements.txt":  "idna==\\\n3.4\n",
+		"joined/requirements.txt": "\tidna==3.4 \\\n  ; python_version >= '3.8'\n",
 	} {
 		full := filepath.Join(root, file)
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -180,6 +209,11 @@ func TestInstalledDependencyDetails(t *testing.T) {
 	}
 	if d := one("hashed/requirements.txt"); !d.Generated || d.Venv != "" {
 		t.Errorf("pip with checksums: %+v", d)
+	}
+	for file, split := range map[string]bool{"split/requirements.txt": true, "joined/requirements.txt": false} {
+		if d := one(file); d.Split != split || d.Version != "3.4" {
+			t.Errorf("%s: %+v, want split %v", file, d, split)
+		}
 	}
 }
 
@@ -228,6 +262,7 @@ func TestDependencyScanLeavesOut(t *testing.T) {
 
 // The commands run as the owner of the directory, with a program that this account can start.
 func TestDescribeInstallations(t *testing.T) {
+	const shop = "/srv/\xc9\xcc\xb5\xea" // a name in another encoding than UTF-8
 	root := t.TempDir()
 	for file, content := range map[string]string{
 		"srv/web/package.json": "{}",
@@ -241,6 +276,7 @@ func TestDescribeInstallations(t *testing.T) {
 		"etc/systemd/system/worker.service":            "[Service]\nExecStart=/usr/bin/node /srv/web/worker.js --port 1\n",
 		"etc/systemd/system/webhook.service":           "[Service]\nWorkingDirectory=/srv/webhook\n# not /srv/web\n",
 		"etc/systemd/system/mirror.service":            "[Service]\nExecStart=/mirror/srv/web/run\n",
+		"etc/systemd/system/shop.service":              "[Service]\nExecStart=\"" + shop + "/run\"\n",
 	} {
 		full := filepath.Join(root, file)
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -252,6 +288,7 @@ func TestDescribeInstallations(t *testing.T) {
 	}
 	deps := []collectors.DependencyEntry{
 		{ManifestPath: "/srv/web/package.json", Tool: "npm"}, {ManifestPath: "/srv/web/go.mod", Tool: "go"}, {ManifestPath: "/srv/api/package.json", Tool: "yarn-berry"},
+		{ManifestPath: shop + "/requirements.txt", Tool: "pip", Venv: "/srv/api"}, {ManifestPath: "/requirements.txt", Tool: "pip", Venv: "/srv/api"},
 	}
 	collectors.DescribeInstallations(root, deps, []collectors.PasswdEntry{{Username: "root"}, {Username: "ops", UID: os.Getuid(), Home: "/home/ops"}})
 	if !deps[0].OwnHome {
@@ -260,6 +297,8 @@ func TestDescribeInstallations(t *testing.T) {
 	for i, want := range []struct{ tool, services string }{
 		{"/home/ops/.nvm/versions/node/v20.19.0/bin/npm", "web.service worker.service"},
 		{"/usr/local/go/bin/go", "web.service worker.service"},
+		{"", ""},
+		{"", "shop.service"},
 		{"", ""},
 	} {
 		d := deps[i]

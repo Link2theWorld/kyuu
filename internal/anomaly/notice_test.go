@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/tarpit"
 )
 
 var noon = time.Date(2026, 4, 20, 12, 0, 0, 0, time.UTC)
@@ -185,7 +186,7 @@ func TestSurgeWatch(t *testing.T) {
 			for range s.minutes {
 				for i := range s.perMinute {
 					before := w.began
-					got, news := w.observe(noon.Add(time.Duration(minute)*time.Minute+time.Duration(i)*time.Millisecond), "203.0.113.9", 200)
+					got, news, _ := w.observe(noon.Add(time.Duration(minute)*time.Minute+time.Duration(i)*time.Millisecond), "203.0.113.9", 200, func() tarpit.VisitKind { return tarpit.VisitPage })
 					if before == 0 && w.began != 0 {
 						began = append(began, minute)
 						if !news {
@@ -202,5 +203,44 @@ func TestSurgeWatch(t *testing.T) {
 		if !slices.Equal(began, tc.began) || peak != tc.peak {
 			t.Errorf("%s: began in %v with up to %d requests, want %v and %d", tc.name, began, peak, tc.began, tc.peak)
 		}
+	}
+}
+
+// A list of flooders blocks everybody on it, so nobody who only opened the site while it happened may be there.
+func TestFloodersAreNotVisitors(t *testing.T) {
+	var w surgeWatch
+	w.start(noon)
+	told := make(map[string]bool)
+	see := func(minute, second int, from string, kind tarpit.VisitKind) {
+		at := noon.Add(time.Duration(minute)*time.Minute + time.Duration(second)*time.Second)
+		if _, _, n := w.observe(at, from, 200, func() tarpit.VisitKind { return kind }); n > 0 {
+			told[from] = true
+		}
+	}
+	const known, reader, flooder, asks = "198.51.100.1", "198.51.100.2", "203.0.113.7", "198.51.100.3"
+	for minute := range 60 {
+		for second := range 60 {
+			see(minute, second, known, tarpit.VisitPage)
+			if minute < 40 {
+				continue
+			}
+			for i := range 100 {
+				see(minute, second, fmt.Sprintf("203.0.%d.%d", 114+i%4, second), tarpit.VisitPage)
+			}
+			see(minute, second, flooder, tarpit.VisitPage)
+			if second%10 == 0 {
+				see(minute, second, asks, tarpit.VisitPage)
+			}
+			kind := tarpit.VisitPage // that a page asks for while it is open
+			if minute == 41 && second > 0 && second < 5 {
+				kind = tarpit.VisitFile
+			}
+			if minute > 40 {
+				see(minute, second, reader, kind)
+			}
+		}
+	}
+	if !told[flooder] || told[known] || told[reader] || told[asks] {
+		t.Errorf("flooders: %v", told)
 	}
 }

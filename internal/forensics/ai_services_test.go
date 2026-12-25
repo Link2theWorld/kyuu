@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -565,7 +566,7 @@ func TestAIServicesMaliciousFixtureFindings(t *testing.T) {
 	}
 
 	for _, f := range res.Findings {
-		for _, text := range []string{f.Title, f.Explanation, f.Remediation.Notes} {
+		for _, text := range []string{f.Title, f.Explanation} {
 			if err := ui.ValidateCopy(text); err != nil {
 				t.Fatalf("finding %s copy %q: %v", f.RuleID, text, err)
 			}
@@ -776,7 +777,6 @@ var aiExportExpected = []string{
 	"llm_gateway_unapproved_model_route|CRITICAL|ProxyModelTable.m-1.api_base|export:LiteLLM_ProxyModelTable.csv",
 	"llm_gateway_mcp_stdio_command|CRITICAL|MCPServerTable.mcp-1|export:LiteLLM_MCPServerTable.json",
 	"llm_gateway_custom_code|MEDIUM|GuardrailsTable.g-1|export:LiteLLM_GuardrailsTable.json",
-	"llm_gateway_store_model_in_db|MEDIUM|store_model_in_db|",
 	"chat_ui_malicious_code|CRITICAL|t-envsync|export:webui-export.db",
 }
 
@@ -861,13 +861,12 @@ func TestAIServicesTimelineSTIXBundleAndSecrets(t *testing.T) {
 		t.Fatalf("AttachAIServiceExport: %v", err)
 	}
 	res := AnalyzeSnapshot(snap)
-	// store_model_in_db is reported once with config, env, and export sources.
+	// With the export, the capture has read what store_model_in_db keeps out of the config file.
 	if want := len(aiMaliciousExpected) + len(aiExportExpected) - 1; len(res.Findings) != want {
 		t.Fatalf("expected %d findings, got %d: %v", want, len(res.Findings), aiFindingKeys(res.Findings))
 	}
-	store := findAIFindingByRule(t, res.Findings, RuleLLMGatewayStoreModelInDBID)
-	if got := mapStrSlice(store.Evidence, "setting_sources"); !reflect.DeepEqual(got, []string{"config:" + aiConfigPath, "env:pid:5151", "export:LiteLLM_Config.json"}) {
-		t.Fatalf("unexpected store_model_in_db sources %v", got)
+	if slices.ContainsFunc(res.Findings, func(f core.Finding) bool { return f.RuleID == RuleLLMGatewayStoreModelInDBID }) {
+		t.Fatal("store_model_in_db reported although the export was read")
 	}
 
 	// Timeline: each chat UI finding points to the creation event of its row.

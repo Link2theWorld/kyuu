@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/target"
+	"github.com/Link2theWorld/kyuu/internal/ztv2"
 )
 
 // statusOf returns the stored status of the finding of a rule on a host, or "".
@@ -109,6 +111,43 @@ func TestAuditKeepsAProblemItCanNoLongerSee(t *testing.T) {
 	}
 	write("etc/sudoers", "root ALL=(ALL:ALL) ALL\n")
 	want("readable again, and fixed", false, false)
+}
+
+// A port of the private network is not closed because the audit no longer tries it.
+func TestAuditKeepsAPortItDidNotTryAgain(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "etc"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "etc", "os-release"), []byte("ID=ubuntu\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath, cfg := newPartialAuditConfig(t, core.TargetConfig{ID: "db-1", Type: core.TargetTypeLocal, LocalRoot: dir, PublicIP: "127.0.0.1"})
+	cfg.ZeroTrust.EastWest.SourceNode = "laptop"
+	cfg.ZeroTrust.EastWest.Targets = []core.EastWestTarget{{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port}}
+	for _, round := range []struct {
+		when           string
+		listens, tried bool
+		active         bool
+	}{
+		{"found", true, true, true},
+		{"not tried", false, false, true},
+		{"closed", false, true, false},
+	} {
+		if !round.listens {
+			ln.Close()
+		}
+		cfg.ZeroTrust.EastWest.Enabled = round.tried
+		savePartialAuditConfig(t, cfgPath, &cfg)
+		auditOnce(t, cfgPath)
+		if s := statusOf(t, &cfg, "db-1", ztv2.RuleZT04EastWestUnsegmented); s.IsActive() != round.active || s == "" {
+			t.Errorf("%s: the port is %q", round.when, s)
+		}
+	}
 }
 
 // A new port of a container that no engine lists says nothing about the problems found before.

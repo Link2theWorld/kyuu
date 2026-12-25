@@ -75,7 +75,16 @@ func TestReadOnlyExposureCollectorAndReachabilityEnrichment(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"success": true,
 				"result": []map[string]any{
-					{"id": "zone_1", "name": "example.com", "status": "active"},
+					{"id": "zone_1", "name": "example.com", "status": "active", "account": map[string]any{"id": "acc_1"}},
+				},
+				"result_info": map[string]int{"page": 1, "total_pages": 1},
+			})
+		case "/accounts/acc_1/access/apps":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": true,
+				"result": []map[string]any{
+					{"type": "self_hosted", "domain": "app.example.com"},
+					{"type": "self_hosted", "domain": "direct.example.com"},
 				},
 				"result_info": map[string]int{"page": 1, "total_pages": 1},
 			})
@@ -161,6 +170,10 @@ func TestReadOnlyExposureCollectorAndReachabilityEnrichment(t *testing.T) {
 		switch f.Kind {
 		case FactCloudflareDNSRecord:
 			dnsCount++
+			// Access only sees what goes through Cloudflare.
+			if want := f.Data["name"] == "app.example.com"; f.Data["access_protected"] != want {
+				t.Errorf("%v: access_protected is %v", f.Data["name"], f.Data["access_protected"])
+			}
 		case FactCloudflareZoneSecurity:
 			zoneSecCount++
 			if f.Data["ssl_mode"] != "strict" || f.Data["waf_enabled"] != true || f.Data["managed_ruleset_enabled"] != true {

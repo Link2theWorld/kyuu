@@ -148,7 +148,7 @@ func (c *HotDeployController) ApproveWAFRule(ctx context.Context, idOrPrefix, ac
 
 	approver, err := c.wafApprover(rec, actor)
 	if err != nil {
-		if _, lerr := c.cfg.Ledger.Append("cloudflare.waf.approval_rejected", firstNonEmpty(actor, "unknown"), rec.ID, map[string]string{
+		if _, lerr := writeLedger(c.cfg.Ledger, "cloudflare.waf.approval_rejected", firstNonEmpty(actor, "unknown"), rec.ID, map[string]string{
 			"action_id": rec.ID, "channel": channel, "reason": "approver_not_in_allowlist",
 		}); lerr != nil {
 			return WAFApprovalResult{Record: rec}, errors.Join(err, lerr)
@@ -389,7 +389,7 @@ func (c *HotDeployController) closeWAFClaim(ctx context.Context, claim core.Enfo
 	if err := c.swapWAF(ctx, &next, claim); err != nil {
 		return WAFApprovalResult{Record: claim}, errors.Join(cause, err)
 	}
-	if _, err := c.cfg.Ledger.Append(ledgerAction, next.Actor, next.ID, map[string]string{
+	if _, err := writeLedger(c.cfg.Ledger, ledgerAction, next.Actor, next.ID, map[string]string{
 		"id": next.ID, "kind": next.Kind, "on": "approval", "status": string(status), "error": next.Error,
 	}); err != nil {
 		return WAFApprovalResult{Record: next}, errors.Join(cause, err)
@@ -418,7 +418,7 @@ func (c *HotDeployController) requeueWAF(
 	id := c.cfg.NewID()
 	exp := now.Add(c.cfg.ApprovalTTL)
 	proposer := firstNonEmpty(norm.Actor, c.cfg.Actor)
-	if _, err := c.cfg.Ledger.Append(LedgerHotDeployWAFQueued, proposer, firstNonEmpty(norm.ZoneID, norm.TargetID, norm.Backend), map[string]string{
+	if _, err := writeLedger(c.cfg.Ledger, LedgerHotDeployWAFQueued, proposer, firstNonEmpty(norm.ZoneID, norm.TargetID, norm.Backend), map[string]string{
 		"action_id": id, "backend": norm.Backend, "action": receipts["waf.action"], "expression": expr,
 		"expires_at": exp.Format(time.RFC3339), "replaces": pending.ID, "changed": strings.Join(changed, ","),
 	}); err != nil {
@@ -474,7 +474,7 @@ func (c *HotDeployController) applyApprovedWAF(
 		sent.Receipts["waf.rule_id"] = norm.RuleID
 	}
 
-	if _, err := c.cfg.Ledger.Append(LedgerEnforcementApproved, actor, firstNonEmpty(claim.TargetID, "edge")+" "+claim.Subject, map[string]string{
+	if _, err := writeLedger(c.cfg.Ledger, LedgerEnforcementApproved, actor, firstNonEmpty(claim.TargetID, "edge")+" "+claim.Subject, map[string]string{
 		"id": claim.ID, "kind": claim.Kind, "channel": channel, "approver": approver, "backend": norm.Backend,
 		"action": shown["waf.action"], "expression": shown["waf.expression"], "expires_at": expires.Format(time.RFC3339),
 	}); err != nil {
@@ -552,7 +552,7 @@ func (c *HotDeployController) keepUnconfirmed(ctx context.Context, sent core.Enf
 	if serr := c.swapWAF(ctx, &next, sent); serr != nil {
 		return WAFApprovalResult{Record: sent}, errors.Join(err, serr)
 	}
-	_, lerr := c.cfg.Ledger.Append(LedgerEnforcementFailed, next.Actor, next.ID, map[string]string{
+	_, lerr := writeLedger(c.cfg.Ledger, LedgerEnforcementFailed, next.Actor, next.ID, map[string]string{
 		"id": next.ID, "kind": next.Kind, "status": string(next.Status), "error": next.Error,
 	})
 	return WAFApprovalResult{Record: next}, errors.Join(err, lerr)
@@ -588,7 +588,7 @@ func (c *HotDeployController) recordAppliedWAF(ctx context.Context, sent core.En
 	if next.Receipts["waf.backend"] == cloudflare.WAFBackendCloudflare && c.cfg.OnWAFApplied != nil {
 		c.cfg.OnWAFApplied(applied)
 	}
-	_, err := c.cfg.Ledger.Append(LedgerHotDeployWAFApplied, next.Actor, firstNonEmpty(applied.ZoneID, next.TargetID, next.Receipts["waf.backend"]), map[string]string{
+	_, err := writeLedger(c.cfg.Ledger, LedgerHotDeployWAFApplied, next.Actor, firstNonEmpty(applied.ZoneID, next.TargetID, next.Receipts["waf.backend"]), map[string]string{
 		"action_id": next.ID, "rule_id": applied.RuleID, "ruleset_id": applied.RulesetID, "backend": next.Receipts["waf.backend"],
 		"updated": strconv.FormatBool(applied.WasUpdated), "action": string(applied.Action), "expires_at": expires.Format(time.RFC3339),
 		"approver": next.Receipts["approval.approver"],
@@ -619,7 +619,7 @@ func (c *HotDeployController) SupersedeWAFRecord(ctx context.Context, old core.E
 	if c.cfg.Store == nil {
 		return nil
 	}
-	if _, err := c.cfg.Ledger.Append("auto_defense.behavior_rule_refreshed", cloudflare.AutoDefenseApproverID, old.ID, map[string]string{
+	if _, err := writeLedger(c.cfg.Ledger, "auto_defense.behavior_rule_refreshed", cloudflare.AutoDefenseApproverID, old.ID, map[string]string{
 		"rule_id": old.Receipts["waf.rule_id"], "action_id": newID,
 	}); err != nil {
 		return err
@@ -746,7 +746,7 @@ func (c *HotDeployController) expirePendingWAF(ctx context.Context, rec core.Enf
 	if err := c.swapWAF(ctx, &next, rec); err != nil {
 		return rec, err
 	}
-	_, err := c.cfg.Ledger.Append(LedgerEnforcementApprovalExpired, "system", rec.ID, map[string]string{
+	_, err := writeLedger(c.cfg.Ledger, LedgerEnforcementApprovalExpired, "system", rec.ID, map[string]string{
 		"layer": "waf", "expired_at": formatPtr(rec.ExpiresAt),
 	})
 	return next, err

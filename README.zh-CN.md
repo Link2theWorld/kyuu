@@ -170,10 +170,16 @@ for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done
 用只读账号检查服务器，列出最要紧的 5 个问题。每行末尾是这个问题的编号。
 
 ```sh
-./kyuu show cdd284b2
+./kyuu show afab9c92
 ```
 
-显示一个问题和它的修复命令，把 `cdd284b2` 换成你看到的编号。`./kyuu show` 列出全部问题。
+显示一个问题和它的修复命令，把 `afab9c92` 换成你看到的编号。`./kyuu show` 列出全部问题。
+
+```sh
+./kyuu intel sync --inventory && ./kyuu audit
+```
+
+查服务器上的软件有哪些已知漏洞，再体检一次。前一条命令会把系统版本、软件包的名字和版本发给 osv.dev。
 
 ### 6. 打开控制台
 
@@ -301,12 +307,12 @@ KYUU 并非要取代 CI 镜像扫描器或边缘拦截器，它可以与 **Crowd
 
 ## v0.5 自建 AI 基础设施防御与直接抵挡
 
-- **直接抵挡**：`kyuu serve` 把发现与诱饵事件转成可回滚的封锁动作：收紧公网可达的自建 AI 服务端口、阻断连往带外回连服务的出站流量、封锁使用内部诱饵的已验证地址，并停用被植入后门的 Open WebUI 工具与 LiteLLM 密钥。主机防火墙动作经由运维在每台目标机上安装的 `kyuu-enforce` 写入身份执行；启用 Cloudflare WAF 后，诱饵来源地址也会在边缘被封锁；Open WebUI 与 LiteLLM 动作使用 `enforcement.ai_apps` 中的管理员密钥。默认每条都等你同意；写了 `enforcement.mode: auto` 之后，由确定性分类器逐条决定执行、等待审批或拒绝；防锁死保护不封锁 SSH 端口、KYUU 主机、目标地址与 `allow_cidrs`。你自己的地址（有人用密钥登录过、正登录着，或打开过控制台），以及很多访客共用的地址，KYUU 先问再封，名单见 `kyuu enforce owners`。KYUU 自己动手的封锁先试 5 分钟，登录或网站因此打不开就撤掉。防火墙规则默认 24 小时后由系统内核自己结束，KYUU 关着也一样；`kyuu serve` 每分钟核对一次服务器上的规则和账本。每个动作执行前先写入审计账本，某一步失败时回滚已执行的步骤。直接抵挡不会先封存证据，`--auto-contain` 会。
+- **直接抵挡**：`kyuu serve` 把发现与诱饵事件转成可回滚的封锁动作：收紧公网可达的自建 AI 服务端口、阻断连往带外回连服务的出站流量、封锁使用内部诱饵的已验证地址，并停用被植入后门的 Open WebUI 工具与 LiteLLM 密钥。主机防火墙动作经由运维在每台目标机上安装的 `kyuu-enforce` 写入身份执行；启用 Cloudflare WAF 后，诱饵来源地址也会在边缘被封锁；Open WebUI 与 LiteLLM 动作使用 `enforcement.ai_apps` 中的管理员密钥。默认每条都等你同意；写了 `enforcement.mode: auto` 之后，由确定性分类器逐条决定执行、等待审批或拒绝；防锁死保护不封锁 SSH 端口、KYUU 主机、目标地址与 `allow_cidrs`。你自己的地址（有人用密钥登录过、正登录着，或打开过控制台），以及很多访客共用的地址，KYUU 先问再封，名单见 `kyuu enforce owners`。KYUU 自己动手的封锁先试 5 分钟，登录或网站因此打不开就撤掉。一场攻击一小时内来了 12 个以上的地址时，其余的合成一份名单一起封；访问量突然暴涨时，先问你一次再封。封过的地址 30 天内再来，封 3 天，再来封 7 天。放出某一个地址用 `kyuu enforce rollback <地址>`。防火墙规则默认 24 小时后由系统内核自己结束，KYUU 关着也一样；`kyuu serve` 每分钟核对一次服务器上的规则和账本。每个动作执行前先写入审计账本，某一步失败时回滚已执行的步骤。直接抵挡不会先封存证据，`--auto-contain` 会。
 - **网站后面的面板和数据库**：读取 nginx、Apache 与 Caddy 的配置，找出陌生人经网站能打开的面板（如 Portainer、Grafana），以及不用登录的数据库。修复命令让网站只放行内网和 VPN。
 - **自建 AI 服务**：`ZT-02` 覆盖暴露的 LLM 网关、聊天界面、模型服务与 MCP Inspector，并从容器环境读取 Open WebUI、LiteLLM 与 MCP Inspector 的部分设置（如 `ENABLE_SIGNUP`、`WEBUI_AUTH`、`DANGEROUSLY_OMIT_AUTH`）。
 - **应用的密码文件**：检查 `.env` 与 Compose 文件，不论应用部署在哪个目录。只有属主和用到它的程序能读的文件不报告。报告的是：服务器上每个账号都能读的文件、被 git 仓库收录且仓库在别处有副本的文件、nginx、Apache 或 Caddy 会交给访客的文件，以及用说明书里的默认密码运行的容器。采集脚本只输出键名、属主与权限，不输出值；其他账号读不到的文件，只有 git 仓库里有相同版本时才会打开。
 - **凭证文件**：检查 Claude Code、Codex、MCP 客户端与云 CLI 的凭证文件，以及 LiteLLM 网关 `config.yaml` 中的明文或默认主密钥；键名、文件权限、属主、存在时长与指纹在主机上计算。较早上线的主机需要重新运行 `kyuu-target-init.sh` 安装新版采集脚本。
-- **漏洞情报**：`kyuu intel sync` 更新 CISA KEV、自建 AI 组件（LiteLLM、Open WebUI、vLLM、Ollama、MCP Inspector）的 OSV 公告与 EPSS 分数。自建 AI 服务的版本取自容器镜像标签；L0 侦察时取自 LiteLLM 的版本响应头，或在启用 `--enable-version-probe` 后请求其版本接口。
+- **漏洞情报**：`kyuu intel sync` 更新 CISA KEV、自建 AI 组件（LiteLLM、Open WebUI、vLLM、Ollama、MCP Inspector）的 OSV 公告与 EPSS 分数。加上 `--inventory`，再查体检时读到的软件包，系统版本、软件包的名字和版本会发给 OSV；不加时，软件包只和自带的少量公告比对。哪台服务器的哪些软件还没比对、哪些系统没有公告（如乌班图 20.04、CentOS 9），体检会列在「没读到」里。自建 AI 服务的版本取自容器镜像标签；L0 侦察时取自 LiteLLM 的版本响应头，或在启用 `--enable-version-probe` 后请求其版本接口。
 - **带外出站**：在连接、DNS 与代理日志中识别 `webhook.site`、`*.trycloudflare.com`、`oast.fun` 等带外回连服务；除非显式豁免，生成的出站白名单不放行这些服务。
 - **本机 nginx 或 Caddy 的规则**（默认关闭）：在 `enforcement.local_waf` 里启用，并让每个站点读取规则目录：nginx 在 `server` 块里写 `include /etc/nginx/kyuu-waf.d/*.conf;`，Caddy 在站点块里写 `import /etc/caddy/kyuu-waf.d/*.caddy`。代理读不到或无法匹配的规则，KYUU 不写。设置见 [Local nginx or Caddy](README.md#local-nginx-or-caddy)。
 - **举报攻击来源**：`kyuu abuse` 从日志里整理证据，查到对方机房的举报邮箱，给每家写好一封信。你看过、点头后才寄出，用自己的邮箱或服务器的 25 端口。控制台“防护”页上也能整理和寄出。设置见 [docs/ABUSE_REPORTS.md](docs/ABUSE_REPORTS.md)。

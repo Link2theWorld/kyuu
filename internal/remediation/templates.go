@@ -41,6 +41,35 @@ const (
 	TemplateReconCleanRuntimeConfig     = "RECON-05/clean-runtime-config"
 	TemplateReconDisableDebugErrors     = "RECON-06/disable-debug-errors"
 	TemplateReconReviewAPIDisclosure    = "RECON-07/review-api-disclosure"
+	TemplateZT04SegmentNetwork          = "ZT-04/segment-east-west-network"
+	TemplateLimitOutbound               = "EGRESS-01/restrict-outbound-allowlist"
+	TemplateBlockOutbound               = "EGRESS-02/block-anomalous-egress"
+	TemplateReviewTunnelTool            = "EGRESS-03/review-tunnel-or-remote-control-tool"
+	TemplateReviewModelAPI              = "EGRESS-04/review-model-api-connection"
+	TemplatePublicName                  = "ZT-02/cloudflare-tunnel-access"
+	TemplateRouteLogin                  = "ZT-05/add-route-auth-middleware"
+	TemplateLoginExpiry                 = "ZT-05/enforce-jwt-apikey-ttl"
+	TemplateRequestLimit                = "ZT-05/enable-endpoint-rate-limit"
+	TemplateDeletedProgram              = "DFIR-01/capture-and-terminate-volatile-process"
+	TemplateShellBelowService           = "DFIR-02/contain-service-shell-breakout"
+	TemplatePreloadedLibrary            = "DFIR-03/remove-ld-preload-hook"
+	TemplateStartsByItself              = "DFIR-04/quarantine-persistence-artifact"
+	TemplateContainerFiles              = "DFIR-05/quarantine-and-rebuild-tampered-container"
+	TemplateConnection                  = "DFIR-06/sever-c2-egress-and-quarantine-binary"
+	TemplateChatCode                    = "DFIR-07/disable-and-preserve-chat-ui-code"
+	TemplateChatFunction                = "DFIR-08/disable-message-executing-function"
+	TemplateGatewayKeys                 = "DFIR-09/revoke-unrecognized-gateway-keys"
+	TemplateGatewayDatabase             = "DFIR-10/export-db-backed-gateway-state"
+	TemplateGatewayRoute                = "DFIR-11/remove-unapproved-model-route"
+	TemplateGatewayCallback             = "DFIR-12/remove-callback-and-rotate-credentials"
+	TemplateGatewayToolServer           = "DFIR-13/remove-mcp-stdio-server"
+	TemplateGatewayCode                 = "DFIR-14/remove-custom-gateway-code"
+	TemplateWebScript                   = "DFIR-15/preserve-and-remove-web-script"
+	TemplateProbe                       = "DFIR-16/preserve-and-trace-probe-artifact"
+	TemplateDatabaseLog                 = "DFIR-17/move-database-log-out-of-web-root"
+	TemplateFoundTool                   = "DFIR-18/review-tunnel-or-remote-control-tool"
+	TemplateDisguisedProgram            = "DFIR-19/capture-disguised-process"
+	TemplateFoundModelAPI               = "DFIR-20/review-model-api-connection"
 	TemplateKeepChange                  = "FIX-01/keep-change"
 )
 
@@ -124,6 +153,35 @@ func BuiltinTemplates() []core.RemediationTemplate {
 		dynamicTemplate{id: TemplateReconCleanRuntimeConfig, render: renderRuntimeConfig},
 		dynamicTemplate{id: TemplateReconDisableDebugErrors, render: renderErrorPage},
 		dynamicTemplate{id: TemplateReconReviewAPIDisclosure, render: renderAPIPaths},
+		hostTemplate{id: TemplateZT04SegmentNetwork, render: renderSegment},
+		dynamicTemplate{id: TemplateLimitOutbound, render: renderLimitOutbound},
+		hostTemplate{id: TemplateBlockOutbound, render: renderBlockOutbound},
+		dynamicTemplate{id: TemplateReviewTunnelTool, render: renderTunnelTool},
+		hostTemplate{id: TemplateReviewModelAPI, render: renderModelAPI},
+		dynamicTemplate{id: TemplatePublicName, render: renderPublicName},
+		dynamicTemplate{id: TemplateRouteLogin, render: renderRouteLogin},
+		dynamicTemplate{id: TemplateLoginExpiry, render: renderLoginExpiry},
+		dynamicTemplate{id: TemplateRequestLimit, render: renderRequestLimit},
+		hostTemplate{id: TemplateDeletedProgram, render: renderPauseProgram},
+		hostTemplate{id: TemplateShellBelowService, render: renderPauseProgram},
+		hostTemplate{id: TemplatePreloadedLibrary, render: renderUnloadLibrary},
+		hostTemplate{id: TemplateStartsByItself, render: renderRemoveEntry},
+		hostTemplate{id: TemplateContainerFiles, render: renderPauseContainer},
+		hostTemplate{id: TemplateConnection, render: renderStopConnection},
+		dynamicTemplate{id: TemplateChatCode, render: renderChatCode},
+		dynamicTemplate{id: TemplateChatFunction, render: renderChatCode},
+		dynamicTemplate{id: TemplateGatewayKeys, render: renderGatewayKeys},
+		dynamicTemplate{id: TemplateGatewayDatabase, render: renderGatewayDatabase},
+		dynamicTemplate{id: TemplateGatewayRoute, render: renderGatewayItem},
+		dynamicTemplate{id: TemplateGatewayCallback, render: renderGatewayItem},
+		dynamicTemplate{id: TemplateGatewayToolServer, render: renderGatewayItem},
+		dynamicTemplate{id: TemplateGatewayCode, render: renderGatewayItem},
+		hostTemplate{id: TemplateWebScript, render: renderRemoveScript},
+		hostTemplate{id: TemplateProbe, render: renderRemoveProbe},
+		dynamicTemplate{id: TemplateDatabaseLog, render: renderDatabaseLog},
+		hostTemplate{id: TemplateFoundTool, render: renderFoundTool},
+		hostTemplate{id: TemplateDisguisedProgram, render: renderPauseProgram},
+		hostTemplate{id: TemplateFoundModelAPI, render: renderFoundModelAPI},
 		hostTemplate{id: TemplateKeepChange, render: renderKeepChange},
 	}
 }

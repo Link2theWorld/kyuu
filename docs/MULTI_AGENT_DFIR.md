@@ -104,7 +104,7 @@ The `Orchestrator` coordinates six specialized blue-team agents over a shared th
 
 Missions start in `--mode posture` (`posture_defense`) by default and auto-escalate monotonically when deterministic indicators are uncovered:
 - `posture_defense` -> `intrusion_hunt` -> `emergency_ir`
-- Uncovering an active DFIR compromise rule (such as an unlinked `(deleted)` / `memfd:` process, web-server shell breakout, `/etc/ld.so.preload` hook, tampered container upperdir webshell, or outbound C2 process) or a Tier-1 internal canary `INTRUSION` alert immediately escalates the blackboard to `emergency_ir` and schedules `ForensicsAgent` + `ResponseAgent` containment.
+- Uncovering an active DFIR compromise rule (such as an unlinked `(deleted)` / `memfd:` process, web-server shell breakout, `/etc/ld.so.preload` hook, script added to the website of a container, or a connection to an address in `egress.malicious_ips`) or a Tier-1 internal canary `INTRUSION` alert immediately escalates the blackboard to `emergency_ir` and schedules `ForensicsAgent` + `ResponseAgent` containment.
 
 ---
 
@@ -117,14 +117,14 @@ Missions start in `--mode posture` (`posture_defense`) by default and auto-escal
 | `forensics.deleted_or_memfd_binary` | `CRITICAL` | `T1620`, `T1055` | Running programs that have no file any more, that live in memory (`memfd:*`), or whose file lay in a directory for temporary files, logs or caches. |
 | `forensics.old_version_running` | `LOW` | — | Running programs that an update has replaced. The new version starts with the next restart of the service. |
 | `forensics.suspicious_shell_lineage` | `CRITICAL` | `T1059.004`, `T1190` | Interactive or command shells (`sh`, `bash`, `dash`, `nc`, `python`, `curl`) spawned by web servers, databases, or app runtimes. |
-| `forensics.ld_preload_hook` | `CRITICAL` | `T1574.006` | Non-empty `/etc/ld.so.preload` entries or suspicious userland shared-object hooks. |
-| `forensics.suspicious_persistence` | `HIGH` / `CRITICAL` | `T1053.003`, `T1543.002` | Malicious cron jobs, rogue systemd units executing from `/tmp`/`/dev/shm` or fetching remote payloads, and anomalous SUID binaries. |
-| `forensics.container_layer_tamper` | `HIGH` / `CRITICAL` | `T1505.003` | Container upperdir webshells (`.php`, `.jsp`, `.aspx`), dropped binaries in `/tmp`/`/dev/shm`, or modified container `/etc/passwd`/`/etc/shadow` via read-only `docker-socket-proxy`. |
-| `forensics.outbound_c2_process` | `MEDIUM` / `CRITICAL` | `T1071` | External connections. `CRITICAL` when the program is deleted, in memory, in a temporary directory, a reverse-shell utility, or started by a web server, or the port is a known backdoor port. `MEDIUM` for any other program that is not approved. |
+| `forensics.ld_preload_hook` | `CRITICAL` | `T1574.006` | Libraries in `/etc/ld.so.preload` that belong to no package. |
+| `forensics.suspicious_persistence` | `MEDIUM`–`CRITICAL` | `T1053.003`, `T1543.002`, `T1546.004` | Scheduled tasks, services and login scripts that download a script and run it, run an encoded one, start a program from a temporary directory, or open a shell for another machine (`CRITICAL`); that load a library into other programs or replace `sudo` (`HIGH`). SUID programs that belong to no package and an `AuthorizedKeysCommand` outside `/usr` (`MEDIUM`, in a temporary directory `CRITICAL`). |
+| `forensics.container_layer_tamper` | `HIGH` / `CRITICAL` | `T1505.003` | Containers with files that their image does not have, one finding for each container: scripts in web roots and `/etc/ld.so.preload` (`CRITICAL`); programs in temporary and system directories, sudo rules, SSH keys, and deleted logs of logins (`HIGH`). Read through a read-only `docker-socket-proxy`. |
+| `forensics.outbound_c2_process` | `MEDIUM`–`CRITICAL` | `T1071` | External connections. `CRITICAL` when the program has no file any more, runs from memory or from a temporary directory, or is a shell or transfer tool of a web server, and when the address is in `egress.malicious_ips`. `HIGH` for a public address on a port that backdoors and miners use. `MEDIUM` for any other program that is not approved. |
 | `forensics.chat_ui_malicious_code` | `LOW`–`CRITICAL` | `T1059.006`, `T1505` | Open WebUI tools and functions whose code reads credentials, runs processes, downloads and executes, or sends data to out-of-band capture hosts. |
 | `forensics.chat_ui_pipe_command_exec` | `CRITICAL` | `T1505.003`, `T1059.004`, `T1059.006` | Open WebUI pipes, filters, and actions that execute chat message content. |
 | `forensics.llm_gateway_minted_key` | `HIGH` | `T1136`, `T1078` | LiteLLM keys created in the last 30 days by a creator missing from the user table (`--ai-export` only). |
-| `forensics.llm_gateway_store_model_in_db` | `MEDIUM` | — | `STORE_MODEL_IN_DB` enabled: models and routes can be changed through the API. |
+| `forensics.llm_gateway_store_model_in_db` | `MEDIUM` | — | `STORE_MODEL_IN_DB` enabled and no `--ai-export` read: models, tools and keys in the database were not checked. |
 | `forensics.llm_gateway_unapproved_model_route` | `HIGH` / `CRITICAL` | `T1567`, `T1552.005` | Model routes to hosts outside the provider defaults, private ranges, and `egress.approved_endpoints`; out-of-band capture and cloud metadata hosts are `CRITICAL`. |
 | `forensics.llm_gateway_callback_credential_exfil` | `HIGH` / `CRITICAL` | `T1552.001`, `T1567` | Callback settings pointing at out-of-band capture hosts and external-account credentials with an outside token URL or credential source (`CRITICAL`); token endpoints on unapproved hosts (`HIGH`). |
 | `forensics.llm_gateway_mcp_stdio_command` | `MEDIUM`–`CRITICAL` | `T1059`, `T1105`, `T1567` | MCP servers registered as stdio commands; shell use is `HIGH`, download-and-execute or out-of-band hosts `CRITICAL`. |
@@ -139,6 +139,10 @@ Missions start in `--mode posture` (`posture_defense`) by default and auto-escal
 | `forensics.model_api_connection` | `LOW`–`HIGH` | `T1071.001` | Connections to hosted model APIs from processes that are not a known AI workload. |
 
 `kyuu forensics capture` lists script files in web roots, probe files, tunnel tools and database log settings. File content is reduced to a SHA-256 and marker names. Checks that did not run are shown as `Not assessed`, and parts of the host that could not be read as `Not read`. A capture without host data seals nothing and exits `1`. It needs a login with a shell: the `kyuu-ro` login that `kyuu init` sets up runs only the audit collector. The scan adds up to 60 seconds.
+
+A capture prints the commands for each finding. They pause a program and keep a copy before anything ends it, turn lines into comments, move files to `/var/lib/kyuu-evidence` (mode `0700`), and have undo commands. Nothing touches a process whose start time differs from the one in the capture. Connections are refused for addresses in `egress.malicious_ips`, for ports that backdoors use, and for programs that hide. Where only the owner can judge, such as the settings of an application, the plan has notes in place of commands.
+
+Shells that people, schedules, package managers and editors start are not reported as shells of a service.
 
 Declare tunnel tools in use by program path in `egress.approved_persistent_processes`, and model API endpoints in `egress.approved_endpoints`.
 

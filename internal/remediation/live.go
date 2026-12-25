@@ -34,6 +34,9 @@ func ForNotice(rule string, evidence map[string]any) core.RemediationPlan {
 		} else {
 			steps = append(steps, note("live_sign_out"))
 		}
+	case core.RuleLiveOwnServer:
+		server, _ := evidence["own_server"].(string)
+		steps = append(steps, note("live_not_blocked", "server", server), note("live_who_is_there", "server", server), note("live_passes_on", "server", server))
 	case core.RuleLiveSignUps:
 		steps = append(steps, note("live_shared_address"), note("live_stop_sign_ups"))
 	case core.RuleLiveRefused:

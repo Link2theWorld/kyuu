@@ -270,6 +270,31 @@ unread|sshd -T|needs root
 	}
 }
 
+func TestFirewallNamesTheTablesOfTheFixes(t *testing.T) {
+	facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "h"}, `===KYUU_META===
+host=h
+os_id=debian
+collector=2
+===KYUU_SECTION:firewall===
+[nft list ruleset]
+table inet kyuu_block_198_51_100_7_4444_tcp {
+	chain output {
+		type filter hook output priority mangle; policy accept;
+		ip daddr 198.51.100.7 tcp dport 4444 reject with tcp reset
+	}
+}
+table ip nat {
+}
+===KYUU_END===
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fw := factsOf(facts, collectors.FactHostFirewall)["h"]; fmt.Sprint(fw["kyuu_tables"]) != "[kyuu_block_198_51_100_7_4444_tcp]" {
+		t.Errorf("firewall %v", fw)
+	}
+}
+
 // The database keeps a fact whose hash stays the same, so the hash has to cover all of it.
 func TestHashOfHostMetaCoversTheRunningSystem(t *testing.T) {
 	hash := func(sshd string) string {
@@ -308,17 +333,31 @@ func TestServicesOfAHostWithoutAnInitSystem(t *testing.T) {
 func TestOldCollectorOnTheHost(t *testing.T) {
 	old := "===KYUU_META===\nhost=h\nos_id=ubuntu\nos_version=24.04\n===KYUU_SECTION:passwd===\nroot:x:0:0:root:/root:/bin/bash\n===KYUU_END===\n"
 	services := strings.Replace(old, "host=h\n", "host=h\ncollector=2\n", 1)
+	files := strings.Replace(services, "===KYUU_END===", "===KYUU_SECTION:app_files===\n===KYUU_END===", 1)
 	for name, tc := range map[string]struct {
-		raw  string
-		want int
+		raw   string
+		want  string
+		files bool
 	}{
-		"before services":          {old, 3},
-		"before application files": {services, 2},
-		"current script":           {strings.Replace(services, "===KYUU_END===", "===KYUU_SECTION:app_files===\n===KYUU_END===", 1), 0},
+		"before services":          {old, "passwords and keys in files, web servers, services, containers and sshd settings, running kernel", true},
+		"before application files": {services, "passwords and keys in files, web servers, running kernel", true},
+		"before the kernel":        {files, "running kernel", false},
+		"current script":           {strings.Replace(files, "collector=2\n", "collector=3\nkernel=6.8.0-45-generic\n", 1), "", false},
 	} {
 		facts, err := collectors.ParseSSHOutput("ssh", core.TargetConfig{ID: "h"}, tc.raw)
-		if got := core.UnreadParts(facts); err != nil || len(got) != tc.want {
-			t.Errorf("%s: %v %v", name, got, err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, u := range core.UnreadParts(facts) {
+			part, why, _ := strings.Cut(u.Part, ": ")
+			if why != "the collector installed on the host is older, run kyuu-target-init.sh again" {
+				t.Errorf("%s: %s", name, u.Part)
+			}
+			got = append(got, part)
+		}
+		if names := strings.Join(got, ", "); names != tc.want || slices.ContainsFunc(facts, core.FilesUncollected) != tc.files {
+			t.Errorf("%s: %q, want %q", name, names, tc.want)
 		}
 	}
 }

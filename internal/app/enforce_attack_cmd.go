@@ -21,7 +21,13 @@ type AttackReport struct {
 
 // RunEnforceAnswer decides about all requests of an attack at once, and about the sources that do the same later.
 func RunEnforceAnswer(ctx context.Context, g GlobalOptions, id string, block bool, opts EnforceOptions) (*AttackReport, error) {
-	rt, err := openEnforcement(g, opts, true)
+	open := openForRecord
+	if block {
+		open = func(g GlobalOptions, opts EnforceOptions) (*enforcementRuntime, error) {
+			return openEnforcement(g, opts, true)
+		}
+	}
+	rt, err := open(g, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -95,11 +101,11 @@ func namesOf(names []string) string {
 	return strings.Join(s, ", ")
 }
 
-// renderWaitingAttacks lists the attacks with several requests, which one answer decides.
+// renderWaitingAttacks lists the attacks from several sources, or from ever more, which one answer decides.
 func renderWaitingAttacks(recs []core.EnforcementRecord) string {
 	var b strings.Builder
 	for _, a := range core.WaitingAttacks(recs) {
-		if n := len(core.SubjectsOf(a.Requests)); n > 1 {
+		if n := len(core.SubjectsOf(a.Requests)); n > 1 || a.Deed == core.DeedFlood {
 			fmt.Fprintf(&b, " %s · %d on %s %s · kyuu enforce approve %s\n", a.ID, n, firstNonEmpty(a.Server, "edge"), a.Deed, a.ID)
 		}
 	}

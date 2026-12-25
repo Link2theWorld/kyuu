@@ -28,6 +28,10 @@ type setup struct {
 	// base changes the system before kyuu is connected to it, and make sets up the problem afterwards.
 	base func(h *host)
 	make func(h *host)
+	// unread names parts of the server that the first audit must list as not read, in place of the finding. reads does
+	// what they ask for.
+	unread []string
+	reads  func(h *host)
 	// The finding that kyuu must report, by the start of its rule and by a part of the asset ID.
 	rule  string
 	asset string
@@ -59,6 +63,8 @@ type setup struct {
 	patient bool
 	// drops marks commands that cut off the login in which they are typed. The administrator logs in again.
 	drops bool
+	// ends marks a problem that runs, and that after ends for good. The undo comes before that.
+	ends bool
 }
 
 var setups []setup
@@ -183,8 +189,17 @@ func (r *run) try(l *lab, sys System) {
 	r.open = r.h.reach()
 	r.expect(true)
 
+	if len(r.unread) > 0 {
+		r.at("find out what was not read")
+		if found := r.h.audit(); slices.ContainsFunc(found, r.isOurs) {
+			r.fatalf("the problem is reported before %q can be read", r.unread)
+		}
+		r.lists(true)
+		r.reads(r.h)
+	}
 	r.at("find the problem")
 	first, ours := r.find()
+	r.lists(false)
 	plan := ours.Remediation
 	if r.withheld != "" && !(oldVersion() && len(plan.Commands) > 0) {
 		i := slices.IndexFunc(plan.Before, func(n core.PlanNote) bool { return n.Code == r.withheld })
@@ -237,6 +252,14 @@ func (r *run) try(l *lab, sys System) {
 	r.at("run the commands")
 	r.typeAll(plan.Commands)
 	r.typeAll(plan.Confirm)
+	if r.ends {
+		r.expect(false)
+		r.at("undo")
+		r.typeAll(plan.Undo)
+		r.restored(start)
+		r.at("run the commands again")
+		r.typeAll(plan.Commands)
+	}
 	if r.setup.after != nil {
 		r.sameReach(r.closes) // by the commands alone
 		r.setup.after(r.h, plan)
@@ -262,7 +285,12 @@ func (r *run) try(l *lab, sys System) {
 		if r.undone != nil {
 			r.undone(r.h, plan)
 		}
-		r.restored(start)
+		if r.ends {
+			r.expect(false)
+			r.unchanged(start)
+		} else {
+			r.restored(start)
+		}
 	}
 	if len(plan.Confirm) > 0 {
 		r.at("wait without confirming")
@@ -326,6 +354,11 @@ func (r *run) timeUp(plan core.RemediationPlan) {
 func (r *run) restored(start []string) {
 	r.Helper()
 	r.expect(true)
+	r.unchanged(start)
+}
+
+func (r *run) unchanged(start []string) {
+	r.Helper()
 	r.sameReach(nil)
 	if diff := changes(start, r.h.snapshot(), r.leaves); len(diff) > 0 {
 		r.fatalf("the undo leaves:\n%s", strings.Join(diff, "\n"))
@@ -373,6 +406,17 @@ func (r *run) expect(problem bool) {
 			r.fatalf("a stranger cannot do it: %v", err)
 		}
 		r.fatalf("a stranger can still do it")
+	}
+}
+
+// lists checks that the last audit names the parts in unread as not read, or that it read them.
+func (r *run) lists(missing bool) {
+	r.Helper()
+	parts := core.UnreadParts(r.h.facts())
+	for _, name := range r.unread {
+		if slices.ContainsFunc(parts, func(p core.UnreadPart) bool { return strings.HasPrefix(p.Part, name+": ") }) != missing {
+			r.fatalf("the audit lists as not read: %+v", parts)
+		}
 	}
 }
 

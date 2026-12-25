@@ -111,12 +111,16 @@ func parseSSHJournalJSON(line string, fallbackNow time.Time) (msg, host string, 
 		Identifier string `json:"SYSLOG_IDENTIFIER"`
 		Hostname   string `json:"_HOSTNAME"`
 		Realtime   string `json:"__REALTIME_TIMESTAMP"`
+		// journald sets these itself. Any program can call itself sshd.
+		UID     *string `json:"_UID"`
+		Command *string `json:"_COMM"`
 	}
 	if err := json.Unmarshal([]byte(line), &entry); err != nil {
 		return "", "", time.Time{}, false
 	}
 	msg, ok = entry.Message.(string)
-	if !ok || !reSSHIdentifier.MatchString(entry.Identifier) {
+	if !ok || !reSSHIdentifier.MatchString(entry.Identifier) ||
+		entry.UID != nil && *entry.UID != "0" || entry.Command != nil && !strings.HasPrefix(*entry.Command, "sshd") {
 		return "", "", time.Time{}, false
 	}
 	ts = fallbackNow

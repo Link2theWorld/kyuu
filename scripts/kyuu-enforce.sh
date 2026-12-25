@@ -305,7 +305,7 @@ KIND='' PROTO='' PORT='' SRC='' EXPIRES='' TTL='' SINCE='' N_SOURCES='' SOURCES=
 BACKEND="${KYUU_ENFORCE_BACKEND:-}" RATE='' BURST=''
 ALLOWS='' OWNERS='' DOMAINS='' SUFFIXES='' EXCEPTS=''
 N_ALLOW=0 N_OWNER=0 N_DOMAIN=0 N_EXCEPT=0
-MOST=32 MOST_LINES=200
+MOST=128 MOST_LINES=300
 SEEN=' '
 
 once() {
@@ -538,9 +538,10 @@ if [ -n "${SSH_CLIENT:-}" ]; then
     set --
 fi
 
-# ssh_ports prints the ports of sshd, as far as it and this session tell them.
+# ssh_ports prints the ports of sshd, as far as it, systemd in its place and this session tell them.
 ssh_ports() {
-    echo $SSH_PORT $(sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }')
+    echo $SSH_PORT $(sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }') \
+        $(systemctl show ssh.socket sshd.socket -p Listen 2>/dev/null | sed -nE 's/^Listen=(.*:)?([0-9]+) \(Stream\)$/\2/p')
 }
 
 if [ -n "$KIND" ]; then
@@ -581,7 +582,7 @@ fi
 # ---- SSH logins ---------------------------------------------------------------------------------
 
 # Whoever has an account on a code host logs in there with a key and one of these names.
-SHARED='^(git|gitea|gitlab|gogs|forgejo)$'
+SHARED='^(git|gitea|gitlab|gitolite3?|gogs|forgejo)$'
 
 # ssh_connections: a line for every connection to sshd: address, port. And one for each process of sshd that has it, with
 # its title.
@@ -732,6 +733,9 @@ reads() {
     SAID=$("$@" 2>/dev/null) && return 0
     case "$("$@" 2>&1)" in
         *"not supported"* | *"nvalid argument"* | *"does not exist"* | *"need to insmod"* | *"ncompatible with this kernel"*) return 1 ;;
+        *"use 'nft' tool"*) # somebody made tables of this name with nft, which iptables cannot show
+            case "$(nft list ruleset 2>/dev/null || echo KYUU-)" in *KYUU-*) ;; *) return 1 ;; esac
+            ;;
     esac
     fail read_failed
 }

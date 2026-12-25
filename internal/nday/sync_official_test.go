@@ -57,6 +57,8 @@ func newFeedServer(t *testing.T) (*httptest.Server, *int32) {
 				out.Results = append(out.Results, res{Vulns: []map[string]string{{"id": "GHSA-test-0001"}}, NextPageToken: "p2"})
 			case q.Package.Name == "litellm" && q.PageToken == "p2":
 				out.Results = append(out.Results, res{Vulns: []map[string]string{{"id": "GHSA-test-0002"}}})
+			case q.Package.Name == "openssh":
+				out.Results = append(out.Results, res{Vulns: []map[string]string{{"id": "DEBIAN-CVE-2099-0010"}}})
 			default:
 				out.Results = append(out.Results, res{})
 			}
@@ -69,6 +71,10 @@ func newFeedServer(t *testing.T) (*httptest.Server, *int32) {
 			_, _ = io.WriteString(w, testOSVRecord)
 		case "GHSA-test-0002":
 			_, _ = io.WriteString(w, `{"id":"GHSA-test-0002","withdrawn":"2026-10-01T00:00:00Z","affected":[]}`)
+		case "DEBIAN-CVE-2099-0010":
+			_, _ = io.WriteString(w, `{"id":"DEBIAN-CVE-2099-0010","upstream":["CVE-2099-0010"],"affected":[
+				{"package":{"ecosystem":"Debian:13","name":"openssh"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}],"ecosystem_specific":{"urgency":"unimportant"}},
+				{"package":{"ecosystem":"Debian:14","name":"openssh"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}],"ecosystem_specific":{"urgency":"not yet assigned"}}]}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -173,6 +179,23 @@ func TestSyncOfficialWritesOverlaysIntoSyncDir(t *testing.T) {
 	}
 	if got := db2.MatchPackage(Package{Ecosystem: "PyPI", Name: "litellm", Version: "1.30.0"}); len(got) != 1 {
 		t.Fatalf("synced overlay not persisted: %+v", got)
+	}
+}
+
+// The rules read the records that the sync wrote.
+func TestSyncKeepsWhatDebianCallsUnimportant(t *testing.T) {
+	srv, _ := newFeedServer(t)
+	db := loadAdvisories(t, "", "")
+	if _, err := db.SyncOfficial(context.Background(), OfficialSyncOptions{
+		HTTPClient: srv.Client(), OSVAPI: srv.URL, KEVURL: srv.URL + "/kev.json", EPSSAPI: srv.URL + "/epss",
+		Packages: []PackageRef{{Ecosystem: "Debian:13", Name: "openssh"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for system, want := range map[string]int{"Debian:13": 0, "Debian:14": 1} {
+		if got := db.MatchPackage(Package{Ecosystem: system, Name: "openssh-server", Source: "openssh", Version: "1:10.0p1-7"}); len(got) != want {
+			t.Errorf("%s: %+v, want %d", system, got, want)
+		}
 	}
 }
 

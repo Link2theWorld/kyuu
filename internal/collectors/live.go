@@ -93,18 +93,30 @@ const oldCollector = ": the collector installed on the host is older, run kyuu-t
 
 // noteOldCollector adds what the script installed on a host does not read to host.meta.
 func noteOldCollector(facts []core.Fact, raw string) {
-	if strings.Contains(raw, "===KYUU_SECTION:app_files===") || isWindowsCollectorOutput(raw) {
+	if isWindowsCollectorOutput(raw) {
 		return
 	}
-	missing := []string{core.AppFilesPart + oldCollector, core.WebServersPart + oldCollector}
+	var missing []string
+	files := strings.Contains(raw, "===KYUU_SECTION:app_files===")
+	if !files {
+		missing = append(missing, core.AppFilesPart+oldCollector, core.WebServersPart+oldCollector)
+	}
 	if !strings.Contains(raw, "\ncollector=") && !strings.Contains(raw, "===KYUU_SECTION:services===") {
 		missing = append(missing, "services, containers and sshd settings"+oldCollector)
+	}
+	if !strings.Contains(raw, "\nkernel=") {
+		missing = append(missing, core.KernelPart+oldCollector)
+	}
+	if len(missing) == 0 {
+		return
 	}
 	for i, f := range facts {
 		if f.Kind == FactHostMeta {
 			had, _ := f.Data[core.HostMetaUnread].([]string)
 			f.Data[core.HostMetaUnread] = append(slices.Clone(had), missing...)
-			f.Data[core.HostMetaFilesUncollected] = true
+			if !files {
+				f.Data[core.HostMetaFilesUncollected] = true
+			}
 			facts[i].ContentHash = core.ComputeContentHash(f.Kind, f.Key, f.Data)
 		}
 	}
@@ -975,6 +987,9 @@ func buildFirewallFactData(fw *hostfw.Ruleset, unread bool) map[string]any {
 			}
 		}
 		data["ufw_rules"] = rules
+	}
+	if tables := fw.Tables("kyuu_"); len(tables) > 0 {
+		data["kyuu_tables"] = tables
 	}
 	return data
 }

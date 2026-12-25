@@ -23,6 +23,9 @@ var sectionRules = map[string][]string{
 	"sudoers":      {"identity.", "cloud."},
 	// Names ports whose container no audit has seen.
 	"container ports": nil,
+	// What the audits before found there came from advisories that are still at hand.
+	core.AdvisoriesPart: nil,
+	core.KernelPart:     nil,
 	// unknownFile decides about the files themselves.
 	core.AppFilesPart: {secrets.RuleSecretInGit, secrets.RuleSecretOnWebsite},
 }

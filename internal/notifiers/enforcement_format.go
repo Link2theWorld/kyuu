@@ -17,6 +17,7 @@ func enforcementRisk(n *core.EnforcementNotice) core.RiskLevel {
 // enforcementVerbs begin the titles about each kind of action: to be decided, done, and undone.
 var enforcementVerbs = map[string][3]string{
 	"block_source":          {"Block", "Blocked", "Unblocked"},
+	"block_sources":         {"Block", "Blocked", "Unblocked"},
 	"restrict_service_port": {"Close", "Closed", "Reopened"},
 	"rate_limit_port":       {"Limit requests to", "Limited requests to", "Lifted the limit on"},
 	"block_oob_egress":      {"Stop connections to", "Stopped connections to", "Allowed connections to"},
@@ -33,7 +34,7 @@ func enforcementTitle(n *core.EnforcementNotice) string {
 	about, where := n.Subject, " on "+n.TargetID
 	switch {
 	case n.Count < 2:
-	case n.Kind != "block_source":
+	case n.Kind != "block_source" && n.Kind != "block_sources":
 		about = firstOf(n)
 	case n.Reason == string(core.AskNetworkRange):
 		about = fmt.Sprintf("%d networks", n.Count)
@@ -80,6 +81,10 @@ func enforcementStory(n *core.EnforcementNotice) []string {
 		lines = append(lines, "A block does not end the session. Sign the account out everywhere, change its password and keys, and look at what it did since.")
 	case core.DeedSecretsTaken:
 		lines = append(lines, "A block does not take them back. Replace the passwords and keys in these files.")
+	case core.DeedFlood:
+		if n.Event == core.NoticePending {
+			lines = append(lines, "Do not approve this if you just shared a link that many people open.")
+		}
 	}
 	return lines
 }
@@ -100,7 +105,7 @@ func formatEnforcement(out *RenderedNotification, n *core.EnforcementNotice, min
 	field := func(name, value string) {
 		out.Fields = append(out.Fields, RenderedField{Name: name, Value: clean(value, 300)})
 	}
-	if n.Count > 1 && n.Kind == "block_source" {
+	if n.Count > 1 && (n.Kind == "block_source" || n.Kind == "block_sources") {
 		field("Addresses", firstOf(n))
 	}
 	if why := core.AskReason(n.Reason).String(); why != "" && n.Event == core.NoticePending {

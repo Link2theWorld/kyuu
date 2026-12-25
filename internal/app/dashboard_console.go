@@ -416,13 +416,15 @@ func (c *dashboardConsoleController) RollbackEnforcement(ctx context.Context, id
 
 // EnforcementOff activates the emergency kill-switch, rolling back active actions and entering observe mode.
 func (c *dashboardConsoleController) EnforcementOff(ctx context.Context, actor string) (dashboard.EnforcementToggleResult, error) {
-	if c.cfg.EnforceRT == nil || c.cfg.EnforceRT.enforcer == nil {
+	enforcer := c.cfg.Enforcer // it also ends what `kyuu enforce apply` began
+	if c.cfg.EnforceRT != nil && c.cfg.EnforceRT.enforcer != nil {
+		enforcer = c.cfg.EnforceRT.enforcer
+	}
+	if enforcer == nil {
 		return dashboard.EnforcementToggleResult{}, errNoEnforcementRuntime
 	}
-	rep, err := c.cfg.EnforceRT.enforcer.Off(ctx, actor)
-	if err != nil {
-		return dashboard.EnforcementToggleResult{}, err
-	}
+	// What could not be stored is among the errors of the report. This process goes by the stop all the same.
+	rep, _ := enforcer.Off(ctx, actor)
 	return dashboard.EnforcementToggleResult{
 		Stopped:        true,
 		EffectiveMode:  "observe",

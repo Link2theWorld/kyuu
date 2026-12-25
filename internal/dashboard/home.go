@@ -88,6 +88,7 @@ type HomeCommands struct {
 	Init     string `json:"init"`
 	Setup    string `json:"setup"` // lists again what kyuu init listed
 	Audit    string `json:"audit"`
+	Sync     string `json:"sync"` // looks up the packages of the servers
 	TrapPlan string `json:"trapPlan"`
 	Serve    string `json:"serve"` // with the controls of the console
 }
@@ -135,7 +136,7 @@ type HomePort struct {
 
 // HomeServer is one server with the ports the internet can reach and the ones it cannot. Why is the reason
 // that the last audit could not read it, and Unread the parts that it could not read. With Setup, the commands
-// that kyuu init lists make some of these parts readable.
+// that kyuu init lists make some of these parts readable, and with Sync the command of that name.
 type HomeServer struct {
 	ID     string     `json:"id"`
 	OS     string     `json:"os,omitempty"`
@@ -145,6 +146,7 @@ type HomeServer struct {
 	Why    string     `json:"why,omitempty"`
 	Unread []string   `json:"unread"`
 	Setup  bool       `json:"setup,omitempty"`
+	Sync   bool       `json:"sync,omitempty"`
 }
 
 // HomeSource counts the last 24 hours of probes from one country.
@@ -273,6 +275,7 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 			Init:     s.command("init"),
 			Setup:    s.command("init", "--ssh-key-only"),
 			Audit:    s.command("audit"),
+			Sync:     s.command("intel", "sync", "--inventory"),
 			TrapPlan: s.command("trap", "plan"),
 			Serve:    s.command("serve", "--dashboard", "--dashboard-interactive"),
 		},
@@ -427,10 +430,14 @@ func alertVars(f core.Finding, v FindingView) map[string]string {
 	} else {
 		put("p", firstNonEmpty(
 			serviceName(first("service"), first("process"), first("package"), portOf(first("port"))),
-			first("container", "workload", "package"), f.Asset.Name))
+			first("container", "workload", "package", "tool", "parent_comm", "process_name", "comm"), f.Asset.Name))
 	}
 	put("port", first("port"))
-	put("kind", exposureKind(ev))
+	kind := exposureKind(ev)
+	if v.Vuln != nil && f.IsKEV() && (!f.Reachability.IsPublic() || f.Vuln.Local || ev["loaded_by"] != nil) {
+		kind = "used" // strangers are not known to reach it
+	}
+	put("kind", kind)
 	if file := first("location", "path", "compose_path", "manifest_path", "file"); file != "" {
 		put("f", path.Base(strings.ReplaceAll(file, `\`, "/")))
 	} else if f.Asset.Location != "" {
@@ -708,8 +715,10 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 	seen := make(map[string]int)
 	blocked := make(map[[2]string]bool) // target ID and address
 	for _, a := range out.Actions {
-		if a.Kind == "block_source" && a.Status == string(core.EnforcementActive) {
-			blocked[[2]string{a.TargetID, a.Subject}] = true
+		if a.Status == string(core.EnforcementActive) {
+			for _, source := range a.listed {
+				blocked[[2]string{a.TargetID, source}] = true
+			}
 		}
 	}
 

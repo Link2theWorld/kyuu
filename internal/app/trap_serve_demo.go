@@ -797,9 +797,10 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		return err
 	}
 
-	ledger, err := security.OpenLedger(cfg.Storage.LedgerPath)
-	if err != nil {
-		return err
+	// With a broken ledger, KYUU still ends what is in effect and puts nothing new there.
+	ledger := security.OpenLedgerForRemoval(cfg.Storage.LedgerPath)
+	if line := brokenLedger(ledger); line != "" {
+		writeOut(strings.TrimSuffix(line, "\n"))
 	}
 
 	// checkRT compares the servers with the records. The actions of `kyuu enforce apply` need that without any
@@ -1229,7 +1230,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			Audits:            consoleAudits,
 			Abuse:             abuseSvc,
 			Locked:            locked.Load,
-			Coverage:          resultStore{st, cfg}.Coverage,
+			Coverage:          autoDefSvc.coverage(resultStore{st, cfg}.Coverage),
 			OnUse:             noteConsoleUse(ctx, st, g.nowUTC),
 			Command:           g.commandLine,
 			ZeroTrustEvaluator: func(eval core.EvalContext, fs []core.Finding) core.ZeroTrustScore {

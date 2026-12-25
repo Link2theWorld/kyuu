@@ -879,10 +879,20 @@ func ParsePackagesSection(content, fallbackEcosystem string) []PackageEntry {
 	// The C library is always the one of the distribution.
 	if i := slices.IndexFunc(out, func(p PackageEntry) bool { return p.Name == "glibc" }); i >= 0 {
 		for j := range out {
-			out[j].ThirdParty = out[j].vendor != "" && out[j].vendor != out[i].vendor
+			out[j].ThirdParty = out[j].vendor != "" && builder(out[j].vendor) != builder(out[i].vendor)
 		}
 	}
 	return out
+}
+
+// builder returns who built an rpm. The packages of Rocky Linux name "Rocky", the later ones "Rocky Enterprise Software
+// Foundation", and AlmaLinux 8 has some of CloudLinux, the company that started it.
+func builder(vendor string) string {
+	name, _, _ := strings.Cut(vendor, " ")
+	if name == "CloudLinux" {
+		return "AlmaLinux"
+	}
+	return name
 }
 
 // splitSourceRPM returns the name and the version of the package that a source rpm holds, such as openssh and
@@ -1162,19 +1172,12 @@ func isDecimal(s string) bool {
 	return err == nil
 }
 
-// ssUser matches one process in the users:(("name",pid=1,fd=3)) column of ss. A name can hold quotes. ss ends it at the
-// first ")".
-var ssUser = regexp.MustCompile(`\("([^)]*)",pid=(\d+)|\("([^"]*)"`)
-
 // extractSSProcess returns the process that holds a socket. systemd counts only when no other
 // process holds the socket it opened.
 func extractSSProcess(s string) (proc string, pid int, cmd string) {
-	if idx := strings.Index(s, "users:("); idx >= 0 {
-		for _, m := range ssUser.FindAllStringSubmatch(s[idx:], -1) {
-			if name := m[1] + m[3]; proc == "" || proc == "systemd" && name != "systemd" {
-				proc = name
-				pid, _ = strconv.Atoi(m[2])
-			}
+	for _, u := range core.SocketUsers(s) {
+		if proc == "" || proc == "systemd" && u.Name != "systemd" {
+			proc, pid = u.Name, u.PID
 		}
 	}
 	if cmdIdx := strings.Index(s, `cmd="`); cmdIdx >= 0 {

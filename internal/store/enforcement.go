@@ -159,6 +159,14 @@ func (s *Store) ListEnforcementRecords(ctx context.Context, f core.EnforcementFi
 		where = append(where, "action_key = ?")
 		args = append(args, k)
 	}
+	if f.Subject != "" {
+		where = append(where, "json_extract(data, '$.subject') = ?")
+		args = append(args, f.Subject)
+	}
+	if f.Kind != "" {
+		where = append(where, "kind = ?")
+		args = append(args, f.Kind)
+	}
 	if len(f.Statuses) > 0 {
 		marks := make([]string, len(f.Statuses))
 		for i, st := range f.Statuses {

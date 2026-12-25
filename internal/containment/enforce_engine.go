@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -99,6 +100,7 @@ type EnforcementStore interface {
 // AuditLedger holds the audit ledger. security.Ledger is the real one.
 type AuditLedger interface {
 	Append(action, actor, target string, details map[string]string) (security.LedgerEntry, error)
+	AppendRemoval(action, actor, target string, details map[string]string) (security.LedgerEntry, error)
 	List() ([]security.LedgerEntry, error)
 }
 
@@ -146,7 +148,10 @@ type Enforcer struct {
 	mu       sync.Mutex
 	noticeMu sync.Mutex
 	checked  sync.Map // the servers that this process has compared with the records
+	// unstored is who stopped KYUU while the records could not be written. It holds until the stop is stored.
+	unstored atomic.Pointer[string]
 	pause    time.Duration
+	growing  sync.Map // the keys of the lists that this process adds to at the moment
 }
 
 // EnforcementOutcome is the result of processing one candidate.
@@ -208,8 +213,8 @@ func NewEnforcer(cfg EnforcerConfig) (*Enforcer, error) {
 		}
 		allow = append(allow, p.String())
 	}
-	if len(allow) > MaxEnforceAllows {
-		return nil, fmt.Errorf("containment: at most %d allow CIDRs", MaxEnforceAllows)
+	if len(allow) > MaxAllowCIDRs {
+		return nil, fmt.Errorf("containment: at most %d allow CIDRs", MaxAllowCIDRs)
 	}
 	cfg.AllowCIDRs = allow
 	if cfg.Clock == nil {
@@ -239,6 +244,9 @@ func (e *Enforcer) ConfiguredMode() Mode { return e.cfg.Mode }
 
 // EffectiveMode returns the runtime mode set by Off or SetMode, else the configured mode.
 func (e *Enforcer) EffectiveMode(ctx context.Context) (Mode, error) {
+	if e.unstored.Load() != nil {
+		return ModeObserve, nil
+	}
 	return RuntimeMode(ctx, e.cfg.Store, e.cfg.Mode)
 }
 
@@ -285,7 +293,7 @@ func (e *Enforcer) overrideMode(ctx context.Context, override string, mode Mode,
 	if !adds(mode) {
 		err = e.forgetAnswers(ctx) // whoever stops KYUU is asked again afterwards
 	}
-	_, lerr := e.cfg.Ledger.Append(LedgerEnforcementModeChanged, firstNonEmpty(strings.TrimSpace(actor), "unknown"), "enforcement", map[string]string{
+	_, lerr := writeLedger(e.cfg.Ledger, LedgerEnforcementModeChanged, firstNonEmpty(strings.TrimSpace(actor), "unknown"), "enforcement", map[string]string{
 		"from": string(prev), "to": string(mode), "via": via,
 	})
 	return errors.Join(err, lerr)
@@ -311,6 +319,10 @@ func (e *Enforcer) legs(c Candidate) []string {
 		}
 		if c.Block != nil && c.Block.Edge && e.edgeEnabled() {
 			legs = append(legs, LegEdge)
+		}
+	case ActionBlockSources:
+		if l := localFirewall(e.cfg.Host, c.TargetID); hostOK && (l == nil || !l.pf()) {
+			legs = append(legs, LegHost)
 		}
 	case ActionDisableChatUIItem:
 		if e.cfg.AIApps != nil && c.ChatItem != nil && c.ChatItem.App != "" {
@@ -542,7 +554,7 @@ func (e *Enforcer) decide(ctx context.Context, mode Mode, c Candidate) (*step, e
 			return nil, err
 		}
 	case core.EnforcementRejected, core.EnforcementRolledBack, core.EnforcementFailed:
-		if before(prev.ExpiresAt, now) {
+		if before(prev.ExpiresAt, now) && (prev.Status == core.EnforcementFailed || !c.Deed.Worse(prev.Deed)) {
 			return nil, nil
 		}
 	case core.EnforcementRefused, core.EnforcementDrafted, core.EnforcementSimulated:
@@ -583,6 +595,16 @@ func succeed(next *core.EnforcementRecord, waiting core.EnforcementRecord) {
 	}
 }
 
+// blockedBefore counts the blocks of a source that ran out in the last weeks. Whoever comes back is blocked for longer.
+func (e *Enforcer) blockedBefore(ctx context.Context, source string) (int, error) {
+	alone, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Kind: string(ActionBlockSource), Subject: source})
+	if err != nil {
+		return 0, err
+	}
+	lists, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Kind: string(ActionBlockSources)})
+	return core.BlockedBefore(slices.Concat(alone, lists), e.now().Add(-core.RememberBlocks))[source], err
+}
+
 // propose classifies a candidate and stores the action that follows from it. It returns nil when a request goes on
 // waiting for a person.
 func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) (*step, error) {
@@ -608,6 +630,15 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 	if w.ttl > 0 {
 		ttl = w.ttl
 	}
+	if byItself && c.Kind == ActionBlockSource {
+		before, err := e.blockedBefore(ctx, c.Block.Source)
+		if err != nil {
+			return nil, err
+		}
+		if before > 0 {
+			ttl = max(ttl, min(e.cfg.DefaultTTL*[]time.Duration{3, 7}[min(before, 2)-1], e.cfg.MaxTTL))
+		}
+	}
 	rec.Actor = strings.TrimSpace(w.actor)
 	actor := firstNonEmpty(rec.Actor, e.cfg.Actor)
 	listed := len(legs) > 0 || w.list && mode == ModeApproveOnly
@@ -618,6 +649,11 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 			return nil, err
 		}
 		rec.Owner = ownerIn(owners, c.Block.Source)
+	}
+	if w.list && !byItself && rec.Status == core.EnforcementActive && rec.Owner != nil && !rec.Owner.Guess() {
+		// Whoever typed the address may not have known whose it is. To approve it says so.
+		d = decide(VerdictAsk, askAbout(rec.Owner), "")
+		rec.Status, rec.Verdict, rec.Reason, rec.Rule = core.EnforcementPending, string(d.Verdict), d.Reason, ""
 	}
 	if byItself && (rec.Status == core.EnforcementActive || rec.Status == core.EnforcementPending && (rec.Owner != nil || d.Verdict == VerdictExecute)) {
 		why, err := e.asksFirst(ctx, &rec, c, legs)
@@ -761,6 +797,9 @@ func (e *Enforcer) covers(rec core.EnforcementRecord, next Candidate) bool {
 
 // join returns next with the channels of a waiting request, and whether both are the same action.
 func (e *Enforcer) join(waiting core.EnforcementRecord, next Candidate) (Candidate, bool) {
+	if next.Kind == ActionBlockSources && waiting.Kind == string(next.Kind) {
+		return next, true // it has grown, see list
+	}
 	old, err := DecodeCandidate(waiting)
 	if err != nil || !e.sameRules(old, next) {
 		return next, false
@@ -955,6 +994,7 @@ func (e *Enforcer) Rollback(ctx context.Context, idOrPrefix, actor, reason strin
 
 // On clears the runtime mode set by Off or SetMode and returns to the configured mode.
 func (e *Enforcer) On(ctx context.Context, actor string) error {
+	e.unstored.Store(nil)
 	return e.overrideMode(ctx, "", e.cfg.Mode, actor, "on")
 }
 
@@ -1128,7 +1168,7 @@ func (e *Enforcer) ledger(action, actor string, rec core.EnforcementRecord, extr
 			details[k] = v
 		}
 	}
-	_, err := e.cfg.Ledger.Append(action, actor, firstNonEmpty(rec.TargetID, "edge")+" "+rec.Subject, details)
+	_, err := writeLedger(e.cfg.Ledger, action, actor, firstNonEmpty(rec.TargetID, "edge")+" "+rec.Subject, details)
 	return err
 }
 
@@ -1156,8 +1196,13 @@ func NoticeOf(event string, recs ...core.EnforcementRecord) core.EnforcementNoti
 			Deed:      r.Deed,
 			Auto:      r.Auto,
 		}
+		if list := r.Listed(); r.Kind == string(ActionBlockSources) && len(list) > 0 {
+			ns[i].Subject, ns[i].Subjects, ns[i].Count = list[0], list[:min(len(list), core.MaxNoticeSubjects)], len(list)
+		}
 		if r.WaitsWithAttack() {
-			ns[i].Attack = r.Attack()
+			if ns[i].Attack = r.Attack(); r.Kind == string(ActionBlockSources) {
+				ns[i].ActionID = "" // the list grows, and one answer does for all of it
+			}
 		}
 	}
 	return core.JoinNotices(ns)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
 // Rules over the win_web_files section of the Windows collector. Windows hosts are read by the audit,
@@ -134,8 +135,6 @@ func evalWindowsWebScripts(_ context.Context, eval core.EvalContext) ([]core.Fin
 		}
 		for _, f := range evalWebrootScripts(snap, hostPolicy{}, now) {
 			f.RuleID = RuleWindowsWebScriptID
-			// The commands of the shared builder are for a POSIX shell.
-			f.Remediation.Commands = nil
 			f.Fingerprint = ""
 			f.EnsureFingerprint(strings.ToLower(f.Asset.Location))
 			out = append(out, f)
@@ -185,9 +184,8 @@ func evalWindowsProbes(_ context.Context, eval core.EvalContext) ([]core.Finding
 			severity: core.RiskHigh, impact: core.ImpactServiceCompromise,
 			assetType: "file", assetKey: "probe:files", assetName: aiPathText(first), location: first,
 			reach: core.ReachLocalOnly, sources: []string{"file_names"},
-			attackPath: []string{fmt.Sprintf("%s (modified=%v)", aiPathText(first), items[0]["modified_at"])},
-			template:   TemplateReviewProbeArtifactID, params: map[string]string{"path": first},
-			notes:       "Record owner, times and hashes before removing the files. Review the sessions and requests of the owner account at that time.",
+			attackPath:  []string{fmt.Sprintf("%s (modified=%v)", aiPathText(first), items[0]["modified_at"])},
+			template:    remediation.TemplateProbe,
 			explanation: fmt.Sprintf("%d path(s) match names that an automated attack framework uses for its working directory and write tests.", count),
 			evidence:    map[string]any{"file_count": count, "files": items, "file_path": first},
 			mitre:       []string{"T1105"}, seed: "files",

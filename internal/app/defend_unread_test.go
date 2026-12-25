@@ -126,7 +126,8 @@ func TestDefendListsWhatWasNotRead(t *testing.T) {
 	runner := target.SSHRunnerFunc(func(context.Context, target.SSHExecRequest) (target.SSHExecResult, error) {
 		return target.SSHExecResult{Stdout: `===KYUU_META===
 host=h
-collector=2
+collector=3
+kernel=6.8.0-45-generic
 os_id=ubuntu
 os_version=24.04
 ===KYUU_SECTION:listening_sockets===
@@ -160,7 +161,7 @@ func TestHuntListsWhatTheSnapshotDidNotRead(t *testing.T) {
 		if strings.Contains(string(script), "KYUU_FORENSIC") {
 			return target.SSHExecResult{Stdout: "===KYUU_FORENSIC:meta===\nhostname=h\n===KYUU_FORENSIC:meta_end===\n"}, nil
 		}
-		return target.SSHExecResult{Stdout: "===KYUU_META===\nhost=h\ncollector=2\nos_id=ubuntu\n===KYUU_SECTION:app_files===\n===KYUU_END===\n"}, nil
+		return target.SSHExecResult{Stdout: "===KYUU_META===\nhost=h\ncollector=3\nkernel=6.8.0-45-generic\nos_id=ubuntu\n===KYUU_SECTION:app_files===\n===KYUU_END===\n"}, nil
 	})
 	for _, mode := range []string{"hunt", "ir"} {
 		var out bytes.Buffer
@@ -199,6 +200,7 @@ func TestDefendLogsInToAServerOfKyuuYaml(t *testing.T) {
 		{"web", "web", "reader@192.0.2.10", 2222},
 		{"192.0.2.10", "web", "reader@192.0.2.10", 2222},
 		{"admin@192.0.2.10:2222", "web", "admin@192.0.2.10", 2222},
+		{"ssh://192.0.2.10:2222", "web", "reader@192.0.2.10", 2222},
 		{"nat-2", "nat-2", "kyuu-ro@192.0.2.20", 2202},
 		{"admin@192.0.2.20:2201", "nat-1", "admin@192.0.2.20", 2201},
 	} {
@@ -213,7 +215,8 @@ func TestDefendLogsInToAServerOfKyuuYaml(t *testing.T) {
 				}
 				return target.SSHExecResult{Stdout: `===KYUU_META===
 host=h
-collector=2
+collector=3
+kernel=6.8.0-45-generic
 os_id=ubuntu
 os_version=24.04
 ===KYUU_SECTION:listening_sockets===
@@ -235,6 +238,10 @@ tcp   LISTEN 0      511          0.0.0.0:22      0.0.0.0:*     users:(("sshd",pi
 			}
 			if down != (err != nil) || down != strings.Contains(out.String(), "no route to host") {
 				t.Errorf("%s, down %t: error %v, output:\n%s", tc.raw, down, err, out.String())
+			}
+			login, port = "", 0
+			if _, err := RunForensicsCapture(context.Background(), g, ForensicsCaptureOptions{Target: tc.raw, SSHRunner: runner}); err == nil || login != tc.login || port != tc.port {
+				t.Errorf("a capture of %s, down %t: login %s port %d, error %v", tc.raw, down, login, port, err)
 			}
 		}
 	}

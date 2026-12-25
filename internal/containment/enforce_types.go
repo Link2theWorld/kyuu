@@ -52,6 +52,7 @@ func EnforcementActionKinds() []ActionKind {
 		ActionRateLimitPort,
 		ActionBlockOOBEgress,
 		ActionBlockSource,
+		ActionBlockSources,
 		ActionDisableChatUIItem,
 		ActionBlockGatewayKey,
 	}
@@ -85,12 +86,14 @@ type Decision struct {
 }
 
 // ServicePortSpec restricts a published AI service port to loopback, private and allowlisted sources,
-// on the host (INPUT) and for Docker-published ports (DOCKER-USER, matched on the pre-DNAT port).
+// on the host (INPUT) and for Docker-published ports (FORWARD, matched on the port of the host).
 type ServicePortSpec struct {
 	TargetID string `json:"target_id"`
 	Service  string `json:"service"`
 	Port     int    `json:"port"`
 	Proto    string `json:"proto"`
+	// AllowCIDRs keep access, besides enforcement.allow_cidrs and the owner.
+	AllowCIDRs []string `json:"allow_cidrs,omitempty"`
 }
 
 // RateLimitPortSpec throttles per-source-IP request rate on a service port without hard-blocking shared NATs.
@@ -105,7 +108,7 @@ type RateLimitPortSpec struct {
 }
 
 // OOBEgressSpec blocks outbound DNS, TLS and HTTP to an out-of-band capture service from host processes
-// (OUTPUT) and containers (DOCKER-USER). Domains match themselves and subdomains; Suffixes match subdomains only.
+// (OUTPUT) and containers (FORWARD). Domains match themselves and subdomains; Suffixes match subdomains only.
 type OOBEgressSpec struct {
 	TargetID string   `json:"target_id"`
 	Service  string   `json:"service"`
@@ -180,6 +183,7 @@ type Candidate struct {
 	RateLimit  *RateLimitPortSpec `json:"rate_limit,omitempty"`
 	Egress     *OOBEgressSpec     `json:"egress,omitempty"`
 	Block      *SourceBlockSpec   `json:"block,omitempty"`
+	List       *ListSpec          `json:"list,omitempty"`
 	ChatItem   *ChatUIItemSpec    `json:"chat_item,omitempty"`
 	GatewayKey *GatewayKeySpec    `json:"gateway_key,omitempty"`
 }
@@ -203,7 +207,8 @@ const MaxEnforceDomainLength = 120
 const (
 	maxEnforceDomains = 32
 	maxEnforceExcepts = 32
-	MaxEnforceAllows  = 32 // also of the addresses of the owner
+	MaxEnforceAllows  = 128 // also of the addresses of the owner
+	MaxAllowCIDRs     = 32  // of these, from the configuration and for one action each. The owner has the rest
 )
 
 func invalidf(format string, args ...any) error {
@@ -221,7 +226,7 @@ func (c Candidate) Validate() error {
 		return invalidf("unknown action kind %q", c.Kind)
 	}
 	specs := 0
-	for _, set := range []bool{c.Port != nil, c.RateLimit != nil, c.Egress != nil, c.Block != nil, c.ChatItem != nil, c.GatewayKey != nil} {
+	for _, set := range []bool{c.Port != nil, c.RateLimit != nil, c.Egress != nil, c.Block != nil, c.List != nil, c.ChatItem != nil, c.GatewayKey != nil} {
 		if set {
 			specs++
 		}
@@ -247,6 +252,7 @@ func (c Candidate) Validate() error {
 		if s.Proto != "tcp" {
 			return invalidf("unsupported protocol %q", s.Proto)
 		}
+		return validAllowCIDRs(s.AllowCIDRs)
 	case ActionRateLimitPort:
 		s := c.RateLimit
 		if s == nil {
@@ -270,14 +276,7 @@ func (c Candidate) Validate() error {
 		if s.Burst < 1 || s.Burst > 100000 {
 			return invalidf("burst must be 1..100000")
 		}
-		if len(s.AllowCIDRs) > MaxEnforceAllows {
-			return invalidf("too many allow_cidrs")
-		}
-		for _, a := range s.AllowCIDRs {
-			if _, err := core.ParseAddrOrPrefix(a); err != nil {
-				return invalidf("invalid allow_cidr %q", a)
-			}
-		}
+		return validAllowCIDRs(s.AllowCIDRs)
 	case ActionBlockOOBEgress:
 		s := c.Egress
 		if s == nil {
@@ -312,6 +311,18 @@ func (c Candidate) Validate() error {
 		}
 		if s.TargetID == "" && !s.Edge {
 			return invalidf("block_source needs a target or the edge")
+		}
+	case ActionBlockSources:
+		if c.List == nil || len(c.List.Sources) > MaxEnforceSources {
+			return invalidf("block_sources needs a list of at most %d sources", MaxEnforceSources)
+		}
+		if c.List.TargetID != c.TargetID || !targetIDPattern.MatchString(c.TargetID) {
+			return invalidf("invalid target %q", c.TargetID)
+		}
+		for source := range c.List.Sources {
+			if s, ok := listed(source); !ok || s != source {
+				return invalidf("invalid source %q", source)
+			}
 		}
 	case ActionDisableChatUIItem:
 		s := c.ChatItem
@@ -377,6 +388,18 @@ func (c Candidate) SourcePrefix() (netip.Prefix, bool) {
 	return p, true
 }
 
+func validAllowCIDRs(list []string) error {
+	if len(list) > MaxAllowCIDRs {
+		return invalidf("at most %d allow_cidrs", MaxAllowCIDRs)
+	}
+	for _, a := range list {
+		if _, err := core.ParseAddrOrPrefix(a); err != nil {
+			return invalidf("invalid allow_cidr %q", a)
+		}
+	}
+	return nil
+}
+
 // Renewable reports whether the action is renewed while its finding persists.
 func (c Candidate) Renewable() bool {
 	return c.Kind == ActionRestrictServicePort || c.Kind == ActionBlockOOBEgress
@@ -385,13 +408,13 @@ func (c Candidate) Renewable() bool {
 // Expiring reports whether the action carries an expiry. AI application actions are held until rollback,
 // because restoring a flagged tool or key on a timer would re-arm it.
 func (c Candidate) Expiring() bool {
-	return c.Kind == ActionRestrictServicePort || c.Kind == ActionRateLimitPort || c.Kind == ActionBlockOOBEgress || c.Kind == ActionBlockSource
+	return c.Kind == ActionRestrictServicePort || c.Kind == ActionRateLimitPort || c.Kind == ActionBlockOOBEgress || c.Kind == ActionBlockSource || c.Kind == ActionBlockSources
 }
 
 // Reversible reports whether every leg of the action has a rollback path.
 func (c Candidate) Reversible() bool {
 	switch c.Kind {
-	case ActionRestrictServicePort, ActionRateLimitPort, ActionBlockOOBEgress, ActionBlockSource:
+	case ActionRestrictServicePort, ActionRateLimitPort, ActionBlockOOBEgress, ActionBlockSource, ActionBlockSources:
 		return true
 	case ActionDisableChatUIItem:
 		return c.ChatItem != nil && (c.ChatItem.ItemType == "tool" || c.ChatItem.ItemType == "function")
@@ -416,6 +439,8 @@ func (c Candidate) Subject() string {
 		return c.Egress.Service
 	case c.Block != nil:
 		return c.Block.Source
+	case c.List != nil:
+		return c.List.subject()
 	case c.ChatItem != nil:
 		return c.ChatItem.ItemType + ":" + c.ChatItem.ItemID
 	case c.GatewayKey != nil:

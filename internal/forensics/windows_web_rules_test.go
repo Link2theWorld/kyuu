@@ -52,9 +52,6 @@ func TestWindowsWebScriptFindings(t *testing.T) {
 		`file|C:\inetpub\wwwroot|c:\inetpub\wwwroot\Uploads\pwn3.aspx|`+pool+`|2026-12-10T03:00:00Z|2026-12-10T03:00:00Z|700|`+strings.Repeat("cd", 32)+`|asp_process;asp_request_input`,
 		`probe|C:\ProgramData\artx5v|dir|2026-12-10T03:00:00Z`))
 	f := one(t, by, RuleWindowsWebScriptID, core.RiskCritical)
-	if len(f.Remediation.Commands) != 0 {
-		t.Errorf("POSIX commands on a Windows finding: %v", f.Remediation.Commands)
-	}
 	raw := fmt.Sprint(f.Evidence)
 	if !strings.Contains(raw, `IIS APPPOOL`) || strings.Contains(raw, iisWorkerOwner) {
 		t.Errorf("owner missing in evidence: %s", raw)

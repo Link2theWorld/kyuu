@@ -3,6 +3,8 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -75,5 +77,66 @@ func TestRollbackOfAMistakeIsCounted(t *testing.T) {
 	out.Reset()
 	if _, err := RunEnforceStatus(ctx, g, EnforceOptions{Host: host}); err != nil || !strings.Contains(out.String(), "Without a person, last 30 days · 2, wrong 1\n") {
 		t.Fatalf("%v\n%s", err, out.String())
+	}
+}
+
+// The emergency stop is needed most when something else is broken too.
+func TestStopWorksWhenLittleElseDoes(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	t.Setenv("KYUU_PASSPHRASE", "")
+	cfg := enforceTestConfig(t, dir, core.TargetConfig{ID: "web", Type: core.TargetTypeSSH, Host: "192.0.2.10", EnforceKeyVaultRef: "web_enforce"})
+	path := filepath.Join(dir, "kyuu.yaml")
+	if err := core.SaveConfig(path, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	host := &recordingHostChannel{available: map[string]bool{"web": true}}
+	g := GlobalOptions{ConfigPath: path, NoLLM: true, NonInteractive: true, Stdout: &out, Stderr: &out}
+	attack := func(addr string) containment.EnforcementReport {
+		t.Helper()
+		rt, err := newEnforcementRuntime(g, &cfg, enforcementOptions{Host: host, NoNotify: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rt.Close()
+		rep, _ := rt.processIntrusion(ctx, core.IntrusionAlert{
+			ID: "alert-" + addr, Severity: core.RiskIntrusion,
+			Trap:  core.IssuedTrap{TargetID: "web", Tier: core.TrapTierInternal},
+			Event: core.TrapTriggerEvent{Kind: core.TrapEventIntrusion, Tier: core.TrapTierInternal, SourceIP: addr, SourceVerified: true},
+		})
+		return rep
+	}
+	attack("203.0.113.7")
+	if len(host.rules["web"]) != 1 {
+		t.Fatalf("not blocked: %v", host.reqs)
+	}
+
+	// The vault cannot be opened and somebody has changed the ledger.
+	raw, err := os.ReadFile(cfg.Storage.LedgerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(
+		os.WriteFile(cfg.Storage.LedgerPath, bytes.Replace(raw, []byte("203.0.113.7"), []byte("203.0.113.9"), 1), 0o600),
+		os.WriteFile(cfg.Storage.VaultPath, []byte("no vault"), 0o600),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if attack("203.0.113.8"); len(host.rules["web"]) != 1 {
+		t.Errorf("a new block without a ledger: %v", host.reqs)
+	}
+	out.Reset()
+	if _, err := RunEnforceOff(ctx, g, EnforceOptions{Host: host}); err != nil || len(host.rules["web"]) != 0 || !strings.Contains(out.String(), "Enforcement off") {
+		t.Errorf("%v %v\n%s", err, host.rules, out.String())
+	}
+
+	// The records cannot be opened either.
+	host.reqs = nil
+	if err := errors.Join(os.Remove(cfg.Storage.DBPath), os.Mkdir(cfg.Storage.DBPath, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if _, err := RunEnforceOff(ctx, g, EnforceOptions{Host: host}); err == nil || len(host.reqs) != 1 || !strings.Contains(out.String(), "not off") {
+		t.Errorf("%v %v\n%s", err, host.reqs, out.String())
 	}
 }

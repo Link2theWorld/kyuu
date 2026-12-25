@@ -209,6 +209,7 @@ func NewV4Providers(opts V4ProviderOptions) (*V4ProviderSuite, error) {
 		return nil, err
 	}
 	rulesProv.targetRecon = targetProv
+	targetProv.notCompared = func(facts []core.Fact) []core.Fact { return rulesProv.intelDB.NotCompared(facts, clock()) }
 
 	deceptionProv := &V4DeceptionProvider{
 		Store:  opts.Store,
@@ -281,6 +282,8 @@ type V4TargetReconProvider struct {
 	DockerProxyURL string
 	KnownHostsPath string
 	SSHKeyVaultRef string
+
+	notCompared func([]core.Fact) []core.Fact // see nday.IntelDB.NotCompared
 
 	mu    sync.RWMutex
 	specs map[string]target.Spec
@@ -469,6 +472,9 @@ func (p *V4TargetReconProvider) collectL1Uncached(ctx context.Context, agentSpec
 
 	if err := collectors.CheckHostData(tc, facts); err != nil {
 		return nil, err
+	}
+	if p.notCompared != nil {
+		facts = append(facts, p.notCompared(facts)...)
 	}
 	return facts, nil
 }
@@ -1145,7 +1151,7 @@ func (p *V4ForensicsProvider) AnalyzeSnapshot(
 	}
 
 	res := forensics.AnalyzeSnapshotWithConfig(rawSnap, nonForensicFindings, trapEvents, p.Config)
-	res.Findings = remediation.AttachRemediations(nil, res.Findings, nil)
+	res.Findings = remediation.AttachRemediations(nil, res.Findings, res.Facts)
 
 	// Return only DFIR findings in ForensicAnalysis.Findings while keeping full correlated timeline + STIX 2.1.
 	var dfirFindings []core.Finding
@@ -1379,6 +1385,10 @@ func targetConfigFromAgentSpec(tSpec agents.TargetSpec, dockerProxyOverride stri
 	if tSpec.Config != nil {
 		for _, t := range tSpec.Config.Targets {
 			if t.ID == tSpec.TargetID || len(tSpec.Config.Targets) == 1 {
+				// root@server names another login than that of kyuu.yaml, which runs only the audit collector.
+				if tSpec.Kind == agents.TargetKindSSH && t.Type == core.TargetTypeSSH {
+					t.Host, t.SSHUser, t.SSHPort = tSpec.Host, tSpec.SSHUser, tSpec.Port
+				}
 				if strings.TrimSpace(dockerProxyOverride) != "" && strings.TrimSpace(t.DockerProxyURL) == "" {
 					t.DockerProxyURL = strings.TrimSpace(dockerProxyOverride)
 				}

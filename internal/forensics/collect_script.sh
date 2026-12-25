@@ -67,13 +67,20 @@ sha256_file() {
         echo "unreadable"
         return 0
     fi
+    # A file that is mostly holes takes no room, and reading it takes hours. Everybody can leave one in /tmp.
+    size_f=$(stat -L -c '%s' "$target_f" 2>/dev/null || stat -L -f '%z' "$target_f" 2>/dev/null || echo 0)
+    if [ "$size_f" -ge 1000000000 ]; then
+        echo "unavailable"
+        return 0
+    fi
+    # Without the name of the file: a backslash in it puts one before the digest.
     out_h=""
     if command -v sha256sum >/dev/null 2>&1; then
-        out_h=$(sha256sum "$target_f" 2>/dev/null | awk '{print $1}' || true)
+        out_h=$(sha256sum 2>/dev/null < "$target_f" | awk '{print $1}' || true)
     elif command -v shasum >/dev/null 2>&1; then
-        out_h=$(shasum -a 256 "$target_f" 2>/dev/null | awk '{print $1}' || true)
+        out_h=$(shasum -a 256 2>/dev/null < "$target_f" | awk '{print $1}' || true)
     elif command -v openssl >/dev/null 2>&1; then
-        out_h=$(openssl dgst -sha256 "$target_f" 2>/dev/null | awk '{print $NF}' || true)
+        out_h=$(openssl dgst -sha256 2>/dev/null < "$target_f" | awk '{print $NF}' || true)
     fi
     if [ -n "$out_h" ]; then
         echo "$out_h"
@@ -90,18 +97,26 @@ sanitize_forensic_stream() {
     BEGIN { in_pem = 0 }
     {
         line = $0
-        if (in_pem) {
-            if (line ~ /-----END [A-Z0-9 ]*PRIVATE KEY-----/) {
-                in_pem = 0
+        # 0. Redact private keys: a whole one on one line, or else its header, each long run of its letters and
+        #    digits, and the short line after the long ones. Everything else stays: with a header in a crontab or in
+        #    the log, anybody could hide a command, or what others did later.
+        gsub(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[A-Za-z0-9+\/=\\[:space:]]*-----END [A-Z0-9 ]*PRIVATE KEY-----/, "[REDACTED_PRIVATE_KEY_BY_COLLECTOR]", line)
+        begins = gsub(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/, "[REDACTED_PRIVATE_KEY_BY_COLLECTOR]", line)
+        if (begins || in_pem) {
+            tail = in_pem == 2 && line ~ /^[0-9]*[[:space:]]*[A-Za-z0-9+\/=]+$/ # the number is that of the line
+            in_pem = begins || line ~ /^[0-9[:space:]]*$/ || line ~ /(Proc-Type|DEK-Info): /
+            out = ""
+            rest = line
+            while (match(rest, /[A-Za-z0-9+\/=]+/)) {
+                run = substr(rest, RSTART, RLENGTH)
+                if (RLENGTH >= 40) {
+                    in_pem = 2
+                    run = "[REDACTED_PRIVATE_KEY_BY_COLLECTOR]"
+                }
+                out = out substr(rest, 1, RSTART - 1) run
+                rest = substr(rest, RSTART + RLENGTH)
             }
-            next
-        }
-        if (line ~ /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/) {
-            if (line !~ /-----END [A-Z0-9 ]*PRIVATE KEY-----/) {
-                in_pem = 1
-            }
-            print "[REDACTED_PRIVATE_KEY_BY_COLLECTOR]"
-            next
+            line = tail ? "[REDACTED_PRIVATE_KEY_BY_COLLECTOR]" : out rest
         }
 
         # 1. Redact credentials embedded in URLs (scheme://user:pass@host)
@@ -201,6 +216,26 @@ sanitize_forensic_stream() {
         print line
     }
     '
+}
+
+# Any account can choose the names of files and programs, and what it writes to a log. A line break in them would begin
+# another line of this stream, such as one about a file of the system. shown puts a question mark, which stands for any
+# letter in a shell, in place of
+#   - each control character,
+#   - each backslash, since awk -v and some echos turn "\n" into a line break,
+#   - five dashes, since what stands between the two ends of a private key is left out later.
+# one_line makes one line of each path that find prints with -print0, and quoted marks the lines of a log that look
+# like a header of this stream.
+shown() { tr '[:cntrl:]\\' '?' | sed 's/-----/?????/g'; }
+clean() { printf '%s' "$1" | shown | cut -c 1-512; }
+one_line() { tr '\n\000' '\001\n'; }
+quoted() { sed 's/^[^[:alnum:]]*[=[]/?&/'; }
+
+# real_path FILE prints the path without links in the directory. A fix changes no file behind one, and /home can be one.
+real_path() {
+    rp_dir=$(cd -P "${1%/*}" && pwd -P)
+    [ -z "$ROOT_PREFIX" ] || rp_dir=${rp_dir#"$(cd -P "$ROOT_PREFIX" && pwd -P)"}
+    printf '%s/%s' "${rp_dir%/}" "${1##*/}" | shown
 }
 
 strip_prefix_path() {
@@ -331,11 +366,17 @@ fi
 # ---------------------------------------------------------------------------
 echo "===KYUU_FORENSIC:meta==="
 echo "collector_version=${COLLECTOR_VERSION}"
-echo "hostname=${HOST_NAME:-unknown}"
-echo "boot_id=${BOOT_ID:-unavailable}"
-echo "uname=${UNAME_STR:-unknown}"
-echo "os_id=${OS_ID:-unknown}"
-echo "os_version=${OS_VERSION:-unknown}"
+printf 'hostname=%s\nboot_id=%s\nuname=%s\nos_id=%s\nos_version=%s\n' \
+    "${HOST_NAME:-unknown}" "${BOOT_ID:-unavailable}" "${UNAME_STR:-unknown}" "${OS_ID:-unknown}" "${OS_VERSION:-unknown}"
+# The commands of a fix depend on these.
+if [ -z "$ROOT_PREFIX" ]; then
+    if [ -d /run/systemd/system ]; then echo "init=systemd"; elif [ -d /run/openrc ]; then echo "init=openrc"; fi
+    meta_tools=""
+    for meta_tool in sudo nft docker podman; do
+        command -v "$meta_tool" >/dev/null 2>&1 && meta_tools="${meta_tools},${meta_tool}"
+    done
+    echo "tools=${meta_tools#,}"
+fi
 echo "started_at=${STARTED_UTC}"
 echo "completed_at=${STARTED_UTC}"
 
@@ -348,7 +389,7 @@ lookup_user_by_uid() {
     if [ -r "${ETC_DIR}/passwd" ]; then
         u_found=$(awk -F: -v u="$q_uid" '$3 == u { print $1; exit }' "${ETC_DIR}/passwd")
         if [ -n "$u_found" ]; then
-            echo "$u_found"
+            clean "$u_found"
             return 0
         fi
     fi
@@ -388,6 +429,12 @@ collect_procfs_processes() {
         case "$pid" in
             *[!0-9]*) continue ;;
         esac
+        # The name of the program stands in brackets before the numbers and can hold blanks and brackets of its own.
+        state=$(awk '{ sub(/.*\) /, ""); s = $1 " " $20 } END { print s }' "${pdir}/stat" 2>/dev/null || true)
+        ticks=${state#* }
+        case "$state" in
+            Z*|X*) continue ;; # has ended, and waits for its parent to notice
+        esac
         ppid="0"
         uid="0"
         if [ -r "${pdir}/status" ]; then
@@ -397,7 +444,7 @@ collect_procfs_processes() {
         user=$(lookup_user_by_uid "${uid:-0}")
         comm="unknown"
         if [ -r "${pdir}/comm" ]; then
-            comm=$(head -n 1 "${pdir}/comm" | tr -d '\r\n\t')
+            comm=$(clean "$(head -n 1 "${pdir}/comm")")
         fi
         lstart="unknown"
         if [ -r "${pdir}/lstart" ]; then
@@ -432,9 +479,11 @@ collect_procfs_processes() {
         if [ "$flags" != "none" ]; then
             exe_hash=$(hash_suspicious_exe "${pdir}/exe" "$exe_norm")
         fi
-        printf 'PROC\tpid=%s\tppid=%s\tuid=%s\tuser=%s\tstart=%s\tetime=%s\tcomm=%s\texe=%s\tflags=%s\tsha256=%s\targs=%s\n' \
-            "$pid" "${ppid:-0}" "${uid:-0}" "${user:-0}" "${lstart:-unknown}" "${etime:-00:00}" \
-            "${comm:-unknown}" "${exe_norm:-unknown}" "$flags" "$exe_hash" "$args"
+        # Whoever starts a program chooses its path. A tab in it would begin another field, such as the number of a
+        # process that belongs to somebody else.
+        printf 'PROC\tpid=%s\tppid=%s\tuid=%s\tuser=%s\tstart=%s\tticks=%s\tetime=%s\tcomm=%s\texe=%s\tflags=%s\tsha256=%s\targs=%s\n' \
+            "$pid" "${ppid:-0}" "${uid:-0}" "${user:-0}" "${lstart:-unknown}" "$ticks" "${etime:-00:00}" \
+            "${comm:-unknown}" "$(clean "${exe_norm:-unknown}")" "$flags" "$exe_hash" "$args"
     done
     return 0
 }
@@ -475,7 +524,12 @@ elif command -v ss >/dev/null 2>&1; then
     ss -tupna 2>/dev/null || ss -tuna 2>/dev/null || true
 elif command -v netstat >/dev/null 2>&1; then
     netstat -tupna 2>/dev/null || netstat -an 2>/dev/null || true
-fi
+fi | awk '
+    # A line that is no connection belongs to the one before, whose program has a line break in its name. The 15
+    # characters of a name are too few for the numbers and the two addresses.
+    /^(tcp|udp)6? +([A-Z0-9-]+ +)?[0-9]+ +[0-9]+ +[^ "]+:[^ "]+ +[^ "]+:[^ "]+/ && NR > 1 { print line; line = $0; next }
+    { line = line (NR > 1 ? " ?" : "") $0 }
+    END { print line }'
 
 echo "[neighbors]"
 if [ -n "$ROOT_PREFIX" ]; then
@@ -522,21 +576,47 @@ fi
 # 5. persistence
 # ---------------------------------------------------------------------------
 echo "===KYUU_FORENSIC:persistence==="
+# locked FILE: which of the attributes i (immutable) and a (append only) keep a file as it is.
+locked() {
+    lsattr -d "$1" 2>/dev/null | awk '{ gsub(/[^ia]/, "", $1); print $1 }'
+}
+# package_of FILE prints the package that brought a file.
+package_of() {
+    [ -z "$ROOT_PREFIX" ] || return 0
+    # The loader puts the kind of processor in place of this, and Raspberry Pi OS relies on it.
+    po_file=$(printf '%s' "$1" | sed "s/\${PLATFORM}/$(LD_SHOW_AUXV=1 /bin/true 2>/dev/null | awk '$1 == "AT_PLATFORM:" { print $2 }')/")
+    case "$po_file" in
+        *[!A-Za-z0-9/._+-]*) return 0 ;; # a pattern would match other files
+    esac
+    if command -v dpkg-query >/dev/null 2>&1; then
+        # /lib is a link to /usr/lib, and packages name a file either way.
+        po_out=$(for po_try in "$po_file" "${po_file#/usr}" "/usr$po_file"; do dpkg-query -S "$po_try" 2>/dev/null && break; done || true)
+        po_out=${po_out%%:*}
+    elif command -v rpm >/dev/null 2>&1; then
+        po_out=$(rpm -qf --qf '%{NAME}\n' "$po_file" 2>/dev/null) || po_out=""
+    else
+        po_out=""
+    fi
+    printf '%s' "$po_out" | head -n 1
+}
 echo "[ld_so_preload]"
 if [ -f "${ETC_DIR}/ld.so.preload" ] && [ -r "${ETC_DIR}/ld.so.preload" ]; then
     ld_hash=$(sha256_file "${ETC_DIR}/ld.so.preload")
-    printf 'PRELOAD_FILE\tpath=/etc/ld.so.preload\tsha256=%s\n' "$ld_hash"
-    awk '!/^[[:space:]]*#/ && NF > 0 { printf "PRELOAD_ENTRY\tpath=/etc/ld.so.preload\tentry=%s\n", $0 }' "${ETC_DIR}/ld.so.preload" | sanitize_forensic_stream
+    printf 'PRELOAD_FILE\tpath=/etc/ld.so.preload\tsha256=%s\tattributes=%s\n' "$ld_hash" "$(locked "${ETC_DIR}/ld.so.preload")"
+    # A line can hold more than one library, with blanks or colons between them.
+    awk '{ sub(/#.*/, ""); gsub(/:/, " "); for (i = 1; i <= NF; i++) print NR, NF, $i }' "${ETC_DIR}/ld.so.preload" | sanitize_forensic_stream | while read -r pl_line pl_count pl_entry; do
+        printf 'PRELOAD_ENTRY\tpath=/etc/ld.so.preload\tline=%s\tcount=%s\tpackage=%s\tentry=%s\n' "$pl_line" "$pl_count" "$(package_of "$pl_entry")" "$pl_entry"
+    done
 fi
 
 echo "[cron]"
 emit_cron_file() {
     cf="$1"
     [ -f "$cf" ] && [ -r "$cf" ] || return 0
-    disp=$(strip_prefix_path "$cf")
+    disp=$(strip_prefix_path "$cf" | shown)
     chash=$(sha256_file "$cf")
-    printf 'CRON_FILE\tpath=%s\tsha256=%s\n' "$disp" "$chash"
-    awk -v p="$disp" '!/^[[:space:]]*#/ && NF > 0 { printf "CRON_ENTRY\tpath=%s\tentry=%s\n", p, $0 }' "$cf" | sanitize_forensic_stream
+    printf 'CRON_FILE\tpath=%s\tsha256=%s\tattributes=%s\n' "$disp" "$chash" "$(locked "$cf")"
+    awk -v p="$disp" '!/^[[:space:]]*#/ && NF > 0 { printf "CRON_ENTRY\tpath=%s\tline=%d\tentry=%s\n", p, NR, $0 }' "$cf" | sanitize_forensic_stream
 }
 
 emit_cron_file "${ETC_DIR}/crontab"
@@ -562,19 +642,19 @@ done
 echo "[systemd_units]"
 for sdir in "${ETC_DIR}/systemd/system" "${RUN_DIR}/systemd/system"; do
     [ -d "$sdir" ] || continue
-    for uf in "$sdir"/*.service "$sdir"/*.timer "$sdir"/*/*.service "$sdir"/*/*.timer; do
+    for uf in "$sdir"/*.service "$sdir"/*.timer "$sdir"/*/*.service "$sdir"/*/*.timer "$sdir"/*.service.d/*.conf; do
         [ -f "$uf" ] && [ -r "$uf" ] || continue
-        disp=$(strip_prefix_path "$uf")
+        disp=$(strip_prefix_path "$uf" | shown)
         uhash=$(sha256_file "$uf")
         umtime="0"
         st_m=$(stat -c '%Y' "$uf" 2>/dev/null || stat -f '%m' "$uf" 2>/dev/null || echo "0")
         case "$st_m" in
             [0-9]*) umtime="$st_m" ;;
         esac
-        printf 'SYSTEMD_UNIT\tpath=%s\tmtime=%s\tsha256=%s\n' "$disp" "$umtime" "$uhash"
+        printf 'SYSTEMD_UNIT\tpath=%s\tmtime=%s\tsha256=%s\tattributes=%s\n' "$disp" "$umtime" "$uhash" "$(locked "$uf")"
         awk -v p="$disp" '
             /^[[:space:]]*(ExecStart|ExecStartPre|ExecStartPost|ExecReload|ExecStop|OnCalendar|OnBootSec|OnUnitActiveSec|User|EnvironmentFile)[[:space:]]*=/ {
-                printf "SYSTEMD_DIRECTIVE\tpath=%s\tentry=%s\n", p, $0
+                printf "SYSTEMD_DIRECTIVE\tpath=%s\tline=%d\tentry=%s\n", p, NR, $0
             }
         ' "$uf" | sanitize_forensic_stream
     done
@@ -583,26 +663,28 @@ done
 echo "[sshd_config]"
 for scfg in "${ETC_DIR}/ssh/sshd_config" "${ETC_DIR}/ssh/sshd_config.d"/*.conf; do
     [ -f "$scfg" ] && [ -r "$scfg" ] || continue
-    disp=$(strip_prefix_path "$scfg")
+    disp=$(strip_prefix_path "$scfg" | shown)
     awk -v p="$disp" '
         !/^[[:space:]]*#/ && tolower($1) ~ /^(authorizedkeyscommand|authorizedkeyscommanduser|authorizedkeysfile|permitrootlogin)$/ {
-            printf "SSHD_DIRECTIVE\tpath=%s\tentry=%s\n", p, $0
+            printf "SSHD_DIRECTIVE\tpath=%s\tline=%d\tentry=%s\n", p, NR, $0
         }
     ' "$scfg" | sanitize_forensic_stream
 done
 
 echo "[shell_profiles]"
+# inspect_profile_file FILE [ACCOUNT] looks at a file in the home directory of an account, or of the system.
 inspect_profile_file() {
     pf="$1"
     [ -f "$pf" ] && [ -r "$pf" ] || return 0
-    disp=$(strip_prefix_path "$pf")
+    disp=$(real_path "$pf")
     phash=$(sha256_file "$pf")
-    printf 'PROFILE_FILE\tpath=%s\tsha256=%s\n' "$disp" "$phash"
-    sanitize_forensic_stream < "$pf" | awk -v p="$disp" '
+    printf 'PROFILE_FILE\tpath=%s\tsha256=%s\tattributes=%s\n' "$disp" "$phash" "$(locked "$pf")"
+    head -c 1000000 "$pf" | awk '{ print NR, $0 }' | sanitize_forensic_stream | awk -v p="$disp" -v account="$(clean "${2:-}")" '
+        { n = $1; sub(/^[0-9]+ /, "") }
         !/^[[:space:]]*#/ && NF > 0 {
             low = tolower($0)
             if (low ~ /(curl|wget|nc |ncat|netcat|socat|\/dev\/tcp\/|base64|ld_preload|\/tmp\/|\/var\/tmp\/|\/dev\/shm\/|bash -i|sh -i|python[0-9.]* -c|perl -e|prompt_command|alias sudo)/) {
-                printf "PROFILE_ANOMALY\tpath=%s\tline=%d\tentry=%s\n", p, NR, $0
+                printf "PROFILE_ANOMALY\tpath=%s\taccount=%s\tline=%d\tentry=%s\n", p, account, n, $0
             }
         }
     '
@@ -626,7 +708,7 @@ if [ -r "${ETC_DIR}/passwd" ]; then
             /root) continue ;;
         esac
         for upf in "${ROOT_PREFIX}${homedir}/.bashrc" "${ROOT_PREFIX}${homedir}/.profile" "${ROOT_PREFIX}${homedir}/.bash_profile"; do
-            inspect_profile_file "$upf"
+            inspect_profile_file "$upf" "$uname"
         done
     done < "${ETC_DIR}/passwd"
 fi
@@ -640,13 +722,13 @@ for sbin_dir in \
     "${ROOT_PREFIX}/usr/local/bin"
 do
     [ -d "$sbin_dir" ] || continue
-    find "$sbin_dir" -maxdepth 4 -type f \( -perm -4000 -o -perm -2000 \) 2>/dev/null | while IFS= read -r sf; do
+    find "$sbin_dir" -maxdepth 4 -type f \( -perm -4000 -o -perm -2000 \) -print0 2>/dev/null | one_line | while IFS= read -r sf; do
         [ -n "$sf" ] || continue
-        disp=$(strip_prefix_path "$sf")
+        disp=$(strip_prefix_path "$sf" | shown)
         shash=$(sha256_file "$sf")
         smode=$(stat -c '%a' "$sf" 2>/dev/null || stat -f '%Lp' "$sf" 2>/dev/null || echo "suid")
         sowner=$(stat -c '%U:%G' "$sf" 2>/dev/null || stat -f '%Su:%Sg' "$sf" 2>/dev/null || echo "unknown")
-        printf 'SUID_FILE\tpath=%s\tmode=%s\towner=%s\tsha256=%s\n' "$disp" "$smode" "$sowner" "$shash"
+        printf 'SUID_FILE\tpath=%s\tmode=%s\towner=%s\tsha256=%s\tattributes=%s\tpackage=%s\n' "$disp" "$smode" "$sowner" "$shash" "$(locked "$sf")" "$(package_of "$sf")"
     done || true
 done
 
@@ -679,7 +761,7 @@ emit_auth_log() {
     [ -f "$af" ] && [ -r "$af" ] || return 0
     awk '
         /(sshd|sudo|useradd|usermod|userdel|groupadd|passwd|chpasswd|su\[)/ { print }
-    ' "$af" | tail -n 500 | sanitize_forensic_stream
+    ' "$af" | tail -n 500 | sanitize_forensic_stream | quoted
 }
 
 auth_emitted=0
@@ -692,7 +774,7 @@ done
 if [ "$auth_emitted" -eq 0 ] && [ -z "$ROOT_PREFIX" ] && command -v journalctl >/dev/null 2>&1; then
     journalctl -n 500 --no-pager -o short-iso 2>/dev/null | awk '
         /(sshd|sudo|useradd|usermod|userdel|groupadd|passwd|chpasswd)/ { print }
-    ' | sanitize_forensic_stream || true
+    ' | sanitize_forensic_stream | quoted || true
 fi
 
 echo "[last_logins]"
@@ -710,7 +792,7 @@ else
     if command -v lastb >/dev/null 2>&1; then
         lastb -n 40 2>/dev/null || true
     fi
-fi
+fi | quoted
 
 echo "[file_timestamps]"
 if [ -n "$ROOT_PREFIX" ] && [ -r "${ROOT_PREFIX}/forensics/file_timestamps.tsv" ]; then
@@ -737,7 +819,7 @@ if [ -r "${ETC_DIR}/passwd" ]; then
         esac
         ak_p="${ROOT_PREFIX}${homedir}/.ssh/authorized_keys"
         if [ -f "$ak_p" ]; then
-            stat_macb_line "$ak_p" "${homedir}/.ssh/authorized_keys"
+            stat_macb_line "$ak_p" "$(clean "${homedir}/.ssh/authorized_keys")"
         fi
     done < "${ETC_DIR}/passwd"
 fi
@@ -777,10 +859,6 @@ ha_limit() {
 ha_expired() {
     ha_now=$(date +%s 2>/dev/null || echo 0)
     [ $((ha_now - HA_START)) -ge "$HA_MAX_SECONDS" ]
-}
-
-ha_clean() {
-    printf '%s' "$1" | tr '\001-\037\177' ' ' | cut -c 1-512
 }
 
 # ha_batches CMD reads paths from stdin and calls CMD with up to HA_BATCH paths at a time.
@@ -862,20 +940,26 @@ ha_markers() {
 ha_find_scripts() {
     hfs_root="$1"
     shift
-    $HA_TIMEOUT find -H "$hfs_root" -maxdepth "$HA_MAX_DEPTH" "$@" \
+    { $HA_TIMEOUT find -H "$hfs_root" -maxdepth "$HA_MAX_DEPTH" "$@" \
         \( -name .git -o -name .svn -o -name node_modules \) -prune -o \
         -type f \( -iname '*.php' -o -iname '*.php[3-8]' -o -iname '*.phtml' -o -iname '*.phar' \
         -o -iname '*.jsp' -o -iname '*.jspx' -o -iname '*.asp' -o -iname '*.aspx' -o -iname '*.ashx' \
-        -o -iname '*.war' -o -iname '*.cfm' \) -print </dev/null 2>/dev/null || echo "!incomplete"
+        -o -iname '*.war' -o -iname '*.cfm' \) -print0 </dev/null 2>/dev/null || printf '\000!incomplete\000'; } | one_line
 }
 
 HA_ROOTS=""
 HA_ROOT_COUNT=0
-# ha_add_root PATH SOURCE remembers one web root. System directories are not roots.
+HA_PREFIX=$(cd -P "${ROOT_PREFIX:-/}" 2>/dev/null && pwd -P || true)
+HA_PREFIX=${HA_PREFIX%/}
+# ha_add_root PATH SOURCE remembers one web root, without links in its path. System directories are not roots.
 ha_add_root() {
-    har_p="${1%/}"
-    case "$har_p" in
+    case "$1" in
         /*) ;;
+        *) return 0 ;;
+    esac
+    har_p=$(cd -P "${ROOT_PREFIX}$1" 2>/dev/null && pwd -P || true)
+    case "$har_p" in
+        "${HA_PREFIX}"/*) har_p=${har_p#"$HA_PREFIX"} ;;
         *) return 0 ;;
     esac
     case "$har_p" in
@@ -886,10 +970,6 @@ ha_add_root() {
     case "${HA_NL}${HA_ROOTS}" in
         *"${HA_NL}${har_p}${HA_TAB}"*) return 0 ;;
     esac
-    [ -d "${ROOT_PREFIX}${har_p}" ] || return 0
-    if [ -n "$ROOT_PREFIX" ] && [ -L "${ROOT_PREFIX}${har_p}" ]; then
-        return 0
-    fi
     if [ "$HA_ROOT_COUNT" -ge "$HA_MAX_ROOTS" ]; then
         ha_limit roots
         return 0
@@ -967,7 +1047,7 @@ ha_scan_config() {
         esac
         hsc_paths=$(printf '%s\n' "$hsc_paths" | awk -v b="$hsc_base" 'NF > 0 { print ($0 ~ /^\//) ? $0 : b "/" $0 }' || true)
     fi
-    ha_add_roots "${hsc_kind}:$(ha_clean "$hsc_disp")" "$hsc_paths"
+    ha_add_roots "${hsc_kind}:$(clean "$hsc_disp")" "$hsc_paths"
     return 0
 }
 
@@ -1024,7 +1104,7 @@ for ha_ctr in "${VAR_DIR}/lib/docker/containers"/*/config.v2.json; do
             src = ""
         }
     }' | head -n 16 || true)
-    ha_add_roots "container:$(ha_clean "$ha_cid" | cut -c 1-12)" "$ha_mroots"
+    ha_add_roots "container:$(clean "$ha_cid" | cut -c 1-12)" "$ha_mroots"
 done
 
 for ha_r in \
@@ -1079,6 +1159,7 @@ for ha_line in $HA_ROOTS; do
         # Paths with control characters or backslashes, or over 512 bytes, are counted, not listed.
         ha_left=$((HA_MAX_FILES - HA_FILE_COUNT))
         ha_found=$(ha_find_scripts "$ha_real" "$@" | awk -v max="$ha_left" '
+            $0 == "" { next }
             $0 == "!incomplete" { bad = 1; next }
             /[\001-\037\177\\]/ || !/^\// || length($0) > 512 { odd++; next }
             n >= max { over = 1; exit }
@@ -1104,7 +1185,7 @@ for ha_line in $HA_ROOTS; do
         "$ha_real/vendor/composer/installed.json" "$ha_real/composer.lock" "$ha_real/../composer.lock" "$ha_real/../.git/index" \
         | awk -F'\t' '{ s = s (s == "" ? "" : ",") $2 } END { print s }' || true)
     printf 'HA_ROOT\tid=%s\tpath=%s\tsource=%s\towner=%s\tstatus=%s\tfiles=%s\tskipped_names=%s\tdeploy_times=%s\n' \
-        "$HA_ROOT_ID" "$ha_rp" "$ha_rs" "$(ha_clean "${ha_owner:-unknown}")" "$ha_state" "$ha_n" "$ha_odd" "$ha_dep"
+        "$HA_ROOT_ID" "$(clean "$ha_rp")" "$ha_rs" "$(clean "${ha_owner:-unknown}")" "$ha_state" "$ha_n" "$ha_odd" "$ha_dep"
     IFS=$HA_NL
 done
 IFS=$ha_ifs
@@ -1146,6 +1227,7 @@ if [ -n "$HA_FILES" ]; then
                 if (m == "none" && !(p in sha)) m = "unread"
                 h = (p in sha) ? sha[p] : "none"
                 if (pre != "" && index(p, pre) == 1) p = substr(p, length(pre) + 1)
+                gsub(/-----/, "?????", p)
                 printf "HA_FILE\tmtime=%s\tctime=%s\tmode=%s\towner=%s\tuid=%s\tsize=%s\tsha256=%s\tmarkers=%s\tpath=%s\n", mt[i], ct[i], md[i], ow[i], ui[i], sz[i], h, m, p
             }
             if (late) print "HA_LIMIT\tname=time"
@@ -1173,8 +1255,10 @@ for ha_d in /tmp /var/tmp /dev/shm /root /home /opt /srv /usr/local /var/www /us
     ha_hits=$($HA_TIMEOUT find -H "$ha_real" -maxdepth "$ha_dep_max" \( \
         -name 'artex-probe-*' -o -name chisel -o -name 'chisel_[0-9]*' -o -name frpc -o -name frps \
         -o -name vpnserver -o -name vpnbridge -o -name vpnclient -o -name hamcore.se2 \
-        -o -name adaptixserver -o -name AdaptixClient \) -print </dev/null 2>/dev/null \
-        | awk '!/[\001-\037\177\\]/ && /^\// && length($0) <= 512 { print; n++; if (n >= 200) exit }' || true)
+        -o -name adaptixserver -o -name AdaptixClient \) -print0 </dev/null 2>/dev/null \
+        | one_line | awk -v passwd="${ETC_DIR}/passwd" -v pre="$ROOT_PREFIX" '
+            BEGIN { while ((getline line < passwd) > 0) { split(line, s, ":"); home[pre s[6]] = 1 } } # part of an account
+            !($0 in home) && !/[\001-\037\177\\]/ && /^\// && length($0) <= 512 { print; n++; if (n >= 200) exit }' || true)
     [ -n "$ha_hits" ] || continue
     {
         printf '%s\n' "$ha_hits" | ha_batches ha_stat_files
@@ -1194,13 +1278,17 @@ for ha_d in /tmp /var/tmp /dev/shm /root /home /opt /srv /usr/local /var/www /us
                 k = (p in dir) ? "dir" : "file"
                 h = (p in sha) ? sha[p] : "none"
                 if (pre != "" && index(p, pre) == 1) p = substr(p, length(pre) + 1)
+                gsub(/-----/, "?????", p)
                 printf "HA_NAMED\tkind=%s\tmtime=%s\tctime=%s\tmode=%s\towner=%s\tsize=%s\tsha256=%s\tpath=%s\n", k, a[2], a[3], a[4], a[5], a[7], h, p
             }
         }' || true
 done
 printf 'HA_NAMED_STATE\tstatus=%s\n' "$HA_NAMED_STATE"
 if [ -r "${ETC_DIR}/passwd" ]; then
-    awk -F: 'tolower($1) ~ /^artex-?probe/ { gsub(/[\001-\037\177]/, " "); printf "HA_ACCOUNT\tname=%s\tuid=%s\thome=%s\tshell=%s\n", substr($1, 1, 64), $3, $6, $7; n++; if (n >= 50) exit }' "${ETC_DIR}/passwd" || true
+    # An account that has expired lets nobody in.
+    awk -F: -v shadow="${ETC_DIR}/shadow" -v today="$(($(date +%s) / 86400))" '
+        BEGIN { while ((getline line < shadow) > 0) { split(line, s, ":"); if (s[8] != "" && s[8] + 0 <= today) expired[s[1]] = 1 } }
+        tolower($1) ~ /^artex-?probe/ && !($1 in expired) { gsub(/[\001-\037\177]/, " "); printf "HA_ACCOUNT\tname=%s\tuid=%s\thome=%s\tshell=%s\n", substr($1, 1, 64), $3, $6, $7; n++; if (n >= 50) exit }' "${ETC_DIR}/passwd" || true
 fi
 
 # MySQL and MariaDB log settings. Only the log keys are printed.
@@ -1211,7 +1299,7 @@ for ha_db in \
     "${VAR_DIR}/lib/mysql/mysqld-auto.cnf"
 do
     [ -f "$ha_db" ] || continue
-    ha_disp=$(ha_clean "$(strip_prefix_path "$ha_db")")
+    ha_disp=$(clean "$(strip_prefix_path "$ha_db")")
     if [ ! -r "$ha_db" ]; then
         printf 'HA_DBCONF\tpath=%s\tstatus=denied\n' "$ha_disp"
         continue
@@ -1328,10 +1416,6 @@ AI_SQLITE=0
 if command -v sqlite3 >/dev/null 2>&1; then
     AI_SQLITE=1
 fi
-
-ai_clean() {
-    printf '%s' "$1" | tr '\t\r\n' '   ' | cut -c 1-512
-}
 
 ai_head() {
     if [ "$AI_HEAD_C" = "1" ]; then
@@ -1576,7 +1660,7 @@ ai_emit_db() {
     AI_SEEN="${AI_SEEN}db:${adb_key}|"
     AI_DB_SEQ=$((AI_DB_SEQ + 1))
     adb_id="d${AI_DB_SEQ}"
-    adb_disp=$(ai_clean "$(strip_prefix_path "$adb_real")")
+    adb_disp=$(clean "$(strip_prefix_path "$adb_real")")
     adb_status="shipped"
     adb_enc="none"
     adb_hash="skipped"
@@ -1670,7 +1754,7 @@ ai_emit_credcfg() {
         *"|cred:${acc_key}|"*) return 0 ;;
     esac
     AI_SEEN="${AI_SEEN}cred:${acc_key}|"
-    acc_disp=$(ai_clean "$(strip_prefix_path "$acc_real")")
+    acc_disp=$(clean "$(strip_prefix_path "$acc_real")")
     ai_head "$AI_JSON_CAP" "$acc_real" | awk -v p="$acc_disp" '
         function grab(name,    re, v) {
             re = "\"" name "\"[ \t]*:[ \t]*\"[^\"]*\""
@@ -1715,7 +1799,7 @@ ai_emit_config() {
     AI_SEEN="${AI_SEEN}cfg:${acf_key}|"
     AI_CFG_SEQ=$((AI_CFG_SEQ + 1))
     acf_id="c${AI_CFG_SEQ}"
-    acf_disp=$(ai_clean "$(strip_prefix_path "$acf_real")")
+    acf_disp=$(clean "$(strip_prefix_path "$acf_real")")
     acf_status="shipped"
     acf_hash="skipped"
     case "$acf_size" in
@@ -1866,7 +1950,7 @@ for ai_cfgv2 in "${VAR_DIR}/lib/docker/containers"/*/config.v2.json; do
     [ -n "$ai_csvc" ] || continue
     ai_cid=${ai_cfgv2%/config.v2.json}
     ai_cid=${ai_cid##*/}
-    ai_cid=$(ai_clean "$ai_cid" | cut -c 1-12)
+    ai_cid=$(clean "$ai_cid" | cut -c 1-12)
     printf 'AI_CONTAINER\tid=%s\tservice=%s\n' "$ai_cid" "$ai_csvc"
     ai_cenv=$(ai_head 1048576 "$ai_cfgv2" | ai_docker_env | ai_env_filter "container:${ai_cid}" || true)
     if [ -n "$ai_cenv" ]; then
@@ -1882,7 +1966,7 @@ for ai_cfgv2 in "${VAR_DIR}/lib/docker/containers"/*/config.v2.json; do
         ai_mdst=${ai_m#*"$AI_TAB"}
         case "$ai_msrc" in
             /*)
-                printf 'AI_MOUNT\tcontainer=%s\tsource=%s\tdest=%s\n' "$ai_cid" "$(ai_clean "$ai_msrc")" "$(ai_clean "$ai_mdst")"
+                printf 'AI_MOUNT\tcontainer=%s\tsource=%s\tdest=%s\n' "$ai_cid" "$(clean "$ai_msrc")" "$(clean "$ai_mdst")"
                 if [ "$ai_csvc" = "chat_ui" ]; then
                     case "$ai_msrc" in
                         */webui.db) ai_emit_db "${ROOT_PREFIX}${ai_msrc}" "chat_ui" ;;

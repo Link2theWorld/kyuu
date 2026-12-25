@@ -153,7 +153,7 @@ func checkSeverity(t *testing.T, got []core.Finding, want core.RiskLevel) {
 		t.Fatalf("got %+v, want one %s finding", got, want)
 	}
 	f := got[0]
-	if f.Remediation.TemplateID == "" || f.Remediation.Notes == "" || f.Evidence["mitre_techniques"] == nil || len(f.Title) > 72 {
+	if f.Remediation.TemplateID == "" || f.Evidence["mitre_techniques"] == nil || len(f.Title) > 72 {
 		t.Fatalf("incomplete finding: %+v", f)
 	}
 }
@@ -197,4 +197,12 @@ func TestLongCommandLineIsBounded(t *testing.T) {
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("matching took %s", d)
 	}
+}
+
+// Letters and broken text can take more room in the other case. Accounts choose the command lines of their tasks.
+func TestOddLettersDoNotStopTheAudit(t *testing.T) {
+	if got := windowsArgs(`C:\` + strings.Repeat("Ⱥ", 20) + `\frpc.EXE -c a.ini`); got != "frpc.EXE -c a.ini" {
+		t.Errorf("windowsArgs: %q", got)
+	}
+	ParseUFW("Status: active\n" + strings.Repeat("\xff", 20) + " ALLOW OUT Anywhere")
 }

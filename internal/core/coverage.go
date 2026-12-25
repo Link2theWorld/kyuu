@@ -42,6 +42,13 @@ const (
 	AppFilesClosed = "closed to other accounts"
 )
 
+// AdvisoriesPart begins the unread parts about software that was not compared with advisories, or not with all, and
+// KernelPart the one about the kernel that the host runs. Known holes there stay unseen.
+const (
+	AdvisoriesPart = "advisories"
+	KernelPart     = "running kernel"
+)
+
 // WebServersPart begins the unread parts about what visitors of a web server meet.
 const WebServersPart = "web servers"
 

@@ -126,7 +126,7 @@ docker build -t kyuu:v0.7.1 .
  KYUU · 3 hosts · 2026-12-08
  Zero trust 47/100 · 3/6  ▓▓▓ ▓▓▓ /// /// /// ▓▓▓
 
- ● CRITICAL  Jenkins 2.441 on 0.0.0.0:8080 · CVE-2024-23897    host-02    cdd284b2
+ ● CRITICAL  Jenkins 2.441 on 0.0.0.0:8080 · CVE-2024-23897    host-02    afab9c92
  ● HIGH      Orphan SSH key · deploy_old                       host-01    bcff90f1
  ● HIGH      Jenkins 8080 open to the internet                 host-02    ee945636
  ● CRITICAL  Redis 6379 open to the internet                   host-02    6c6ffcf2
@@ -298,7 +298,7 @@ flowchart LR
 - Offline OSV (with the advisories of Debian, Ubuntu, Red Hat, Rocky Linux, AlmaLinux, and Alpine), CISA KEV, and FIRST EPSS matching using `dpkg`, `apk`, `rpm`, and SemVer comparators.
 - Deterministic reachability ladder across socket binds, Docker port maps, host firewalls, reverse-proxy routes, Tailscale/WireGuard/Cloudflare Tunnels, Cloudflare proxy state, and cloud security groups.
 - Top-5 push cap (with every CISA KEV + publicly reachable finding always pushed) plus Caddy/Nginx/Cloudflare WAF virtual-patch drafts (`kyuu audit --mitigation-draft <id>`).
-- `kyuu intel sync` refreshes the bundled intelligence into `.kyuu/intel`: the CISA KEV catalog, OSV advisories for self-hosted AI packages (LiteLLM, Open WebUI, vLLM, Ollama, MCP Inspector), and FIRST EPSS scores for CVEs already known locally. `--inventory` adds the packages found by local scans to the OSV query and sends that package list to the OSV API. Audit summaries show `Intel <n> d old` once intelligence is older than 7 days; `kyuu intel status` shows each feed.
+- `kyuu intel sync` refreshes the bundled intelligence into `.kyuu/intel`: the CISA KEV catalog, OSV advisories for self-hosted AI packages (LiteLLM, Open WebUI, vLLM, Ollama, MCP Inspector), and FIRST EPSS scores for CVEs already known locally. `--inventory` adds the packages found by local scans to the OSV query and sends the system versions and that package list to the OSV API. Without it, packages are only compared with the bundled advisories. An audit lists under `Not read` which software of a server nobody compared, and which systems get no advisories, such as Ubuntu 20.04 and CentOS 9. Audit summaries show `Intel <n> d old` once intelligence is older than 7 days; `kyuu intel status` shows each feed.
 - Versions of self-hosted AI services come from container image tags (`ghcr.io/berriai/litellm:main-v1.55.3`) and, at L0, from the LiteLLM version header or the opt-in `--enable-version-probe` requests.
 
 ### 2. Shadow accounts, credentials & identity cross-audit
@@ -373,7 +373,8 @@ A network probe alone (`kyuu defend <ip>` without host access) assesses ZT-02 on
 |---|---|---|
 | `restrict_service_port` | Self-hosted AI service reachable from the internet | HIGH or above, and the service has no auth by default (Ollama, MCP Inspector) or auth is off |
 | `block_oob_egress` | A host reached an out-of-band capture service | HIGH or above, unless the host is marked sandbox, ephemeral, or non-core |
-| `block_source` | An internal decoy was used | One verified address outside private, CGNAT, Cloudflare, and crawler ranges, and neither yours nor shared by many visitors |
+| `block_source` | An internal decoy was used, or an attack in the logs | One verified address outside private, CGNAT, Cloudflare, and crawler ranges, and neither yours nor shared by many visitors |
+| `block_sources` | More than 12 sources of one attack within an hour, or a flood | The same holds for each address. A flood always asks once |
 | `disable_chat_ui_item`, `block_gateway_key` | Backdoored Open WebUI tool or function, LiteLLM key minted by an unlisted creator | CRITICAL and reversible |
 
 Other actions wait 24 hours for approval, and without `mode: auto` every action does. External decoy hits, self-tests, and public secret scanners never produce an action. Postgres and SMTP decoy logins are blocked only when `kyuu serve` answers them (`--postgres`, `--smtp`), not `kyuu trap listen`.
@@ -423,6 +424,7 @@ enforcement:
 ./kyuu enforce approve enf_0123456789ab
 ./kyuu enforce approve atk_0123456789ab   # all sources of an attack, and new ones that do the same
 ./kyuu enforce rollback enf_0123456789ab
+./kyuu enforce rollback 203.0.113.7        # lets one address go, also from a list
 ./kyuu enforce owners   # your addresses, and those of many visitors
 ./kyuu enforce off      # observe mode, roll back every action, remove the rules of KYUU
 ./kyuu enforce on
@@ -441,6 +443,8 @@ The approved Managed Challenge (`kyuu approve`, v0.2) is off by default. It requ
 **Behaviour rules (optional).** `cloudflare.waf.behavior_rules` proposes rules that match what a request does instead of its address. Off by default; `match_on` is required. `path_and_client` can challenge real visitors who share the pattern, `ja4` needs a Cloudflare Enterprise plan with Bot Management, and `asn` affects every visitor from that network who sends the same path or client. Details in [docs/AGENTIC_DEFENSE.md](docs/AGENTIC_DEFENSE.md#options-with-a-cost-off-by-default).
 
 **Under Attack (optional).** Set `cloudflare.waf.under_attack.enabled: true` and `cloudflare.waf.under_attack.token_vault_ref` to a distinct **Zone Settings Edit** token. An allowlisted operator can run `kyuu approve --action under_attack --ttl 30m --approver <id>` to temporarily enable the setting, with no source IP. No automatic trigger activates it. KYUU records the previous setting before the write, restores it on expiry, and does not overwrite a later change away from Under Attack. To roll back a tracked Under Attack setting or IP List item early, run `kyuu approve --rollback <request-id> --approver <id>`. Run `kyuu serve` with the same database directory and credentials; it checks expiry every minute. Keep the zone, token and list settings and the local state until any active mitigation has been rolled back or expired. The `enabled` switches stop new writes only: with them off, KYUU still removes what it wrote.
+
+**Logins of Cloudflare Access (optional).** Give the read-only token **Access: Apps and Policies Read**. KYUU then leaves out the names of management pages that Access protects.
 
 **Security events (optional).** With `cloudflare.enabled` and `cloudflare.security_events.enabled` enabled, give the existing read-only token **Zone Analytics Read**. Each audit imports up to 1,000 recent sampled security events per zone from the preceding hour. KYUU stores the minimized `cloudflare.security_event` facts (no request URLs, query strings, or headers) and records `cloudflare.security_event_correlation` facts when the same source address appears in canary or tarpit telemetry within five minutes. To enable tarpit matching, set `cloudflare.security_events.tarpit_snapshot_path` to an exported, consistent SQLite snapshot of the isolated tarpit's telemetry database; KYUU opens it read-only. Matches are contextual evidence, not proof of actor identity and not triggers for writes.
 
@@ -621,10 +625,16 @@ Run this one on the server. For the same key type, both `SHA256` fingerprints mu
 Checks the server over the read-only account, prints the five most urgent findings, and pushes them to the configured channels.
 
 ```sh
-./kyuu show cdd284b2
+./kyuu show afab9c92
 ```
 
 Prints a finding and how to fix it. The ID is at the end of its line. `./kyuu show` lists every finding.
+
+```sh
+./kyuu intel sync --inventory && ./kyuu audit
+```
+
+Looks up the software of the server for known holes and audits again. The first command sends the system version and the names and versions of the packages to osv.dev.
 
 ### 6. Open the web console
 

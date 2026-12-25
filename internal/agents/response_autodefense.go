@@ -92,7 +92,7 @@ func registerAutoDefenseTools(reg *ToolRegistry, bb *Blackboard, providers Provi
 	reg.MustRegister(ToolSpec{
 		Name:        "preview_waf_rule",
 		Description: "Compile and safety-validate a structured WAF rule expression (Cloudflare or local Nginx/Caddy) without applying it.",
-		ArgsSchema:  `{"backend":"cloudflare|local_nginx|local_caddy|auto","zone_id":"optional string","target_id":"optional string","rule_id":"optional existing rule id to update","action":"managed_challenge|js_challenge|block|rate_limit|log","source_cidrs":[],"hostnames":[],"path_prefixes":[],"path_contains":[],"methods":[],"user_agent_contains":[],"header_matches":{},"header_exists":[],"rate_limit":{"requests_per_period":20,"period_seconds":60,"mitigation_seconds":600},"ttl":"1h","reason":"string"}`,
+		ArgsSchema:  `{"backend":"cloudflare|local_nginx|local_caddy|auto","zone_id":"optional string","target_id":"optional string","rule_id":"optional rule that KYUU created, to change it","action":"managed_challenge|js_challenge|block|rate_limit|log","source_cidrs":[],"hostnames":[],"path_prefixes":[],"path_contains":[],"methods":[],"user_agent_contains":[],"header_matches":{},"header_exists":[],"rate_limit":{"requests_per_period":20,"period_seconds":60,"mitigation_seconds":600},"ttl":"1h","reason":"string"}`,
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			if providers.WAF == nil {
 				return nil, errors.New("agents: no WAF provider configured")
@@ -107,8 +107,8 @@ func registerAutoDefenseTools(reg *ToolRegistry, bb *Blackboard, providers Provi
 
 	reg.MustRegister(ToolSpec{
 		Name:        "upsert_waf_rule",
-		Description: "Create or modify (PATCH when rule_id is set) a policy-gated, TTL-bounded WAF rule on Cloudflare or local Nginx/Caddy.",
-		ArgsSchema:  `{"backend":"cloudflare|local_nginx|local_caddy|auto","zone_id":"optional string","target_id":"optional string","rule_id":"optional string","description":"optional string","action":"managed_challenge|js_challenge|block|rate_limit|log","source_cidrs":[],"hostnames":[],"path_prefixes":[],"path_contains":[],"methods":[],"user_agent_contains":[],"header_matches":{},"header_exists":[],"rate_limit":{"requests_per_period":20,"period_seconds":60,"mitigation_seconds":600},"ttl":"1h","reason":"string","dry_run":false,"anomaly_id":"optional string"}`,
+		Description: "Create a policy-gated, TTL-bounded WAF rule on Cloudflare or local Nginx/Caddy, or change one that KYUU created.",
+		ArgsSchema:  `{"backend":"cloudflare|local_nginx|local_caddy|auto","zone_id":"optional string","target_id":"optional string","rule_id":"optional rule that KYUU created","description":"optional string","action":"managed_challenge|js_challenge|block|rate_limit|log","source_cidrs":[],"hostnames":[],"path_prefixes":[],"path_contains":[],"methods":[],"user_agent_contains":[],"header_matches":{},"header_exists":[],"rate_limit":{"requests_per_period":20,"period_seconds":60,"mitigation_seconds":600},"ttl":"1h","reason":"string","dry_run":false,"anomaly_id":"optional string"}`,
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			if providers.WAF == nil {
 				return nil, errors.New("agents: no WAF provider configured")

@@ -19,6 +19,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/identity"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/ztv2"
 )
 
 // PartialAuditError reports an audit round whose results were stored without one or more sources.
@@ -259,6 +260,10 @@ func (r *auditRound) keepUnseen(f core.Finding, seen time.Time) bool {
 	}
 	host := strings.TrimSpace(f.Asset.Host)
 	if len(r.failed) > 0 && !r.collected[host] || r.noSockets[host] && strings.HasPrefix(f.RuleID, "zt02.") {
+		return true
+	}
+	// Another machine tries the ports of the private network, and only if kyuu.yaml says so.
+	if source, _ := f.Evidence["source_node"].(string); f.RuleID == ztv2.RuleZT04EastWestUnsegmented && r.stale[source] {
 		return true
 	}
 	return r.stale[host] || missedSince(r.gaps[host], f, seen) || unknownFile(r.facts, f)

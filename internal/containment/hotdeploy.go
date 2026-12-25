@@ -374,7 +374,7 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 	mode, err := c.effectiveMode(ctx, req.ModeOverride)
 	if err != nil {
 		actor := firstNonEmpty(req.Spec.Actor, c.cfg.Actor)
-		entry, _ := c.cfg.Ledger.Append(LedgerHotDeployWAFRefused, actor, firstNonEmpty(req.Spec.ZoneID, req.Spec.TargetID, req.Spec.Backend, "waf"), map[string]string{
+		entry, _ := writeLedger(c.cfg.Ledger, LedgerHotDeployWAFRefused, actor, firstNonEmpty(req.Spec.ZoneID, req.Spec.TargetID, req.Spec.Backend, "waf"), map[string]string{
 			"mode_override": string(req.ModeOverride),
 			"reason":        core.SanitizeUntrustedText(err.Error(), 200),
 		})
@@ -401,7 +401,7 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 	norm, guardNotes, err := cloudflare.ValidateWAFRuleSpec(spec, guard)
 	if err != nil {
 		actor := firstNonEmpty(req.Spec.Actor, c.cfg.Actor)
-		entry, _ := c.cfg.Ledger.Append(LedgerHotDeployWAFRefused, actor, firstNonEmpty(req.Spec.ZoneID, req.Spec.TargetID, resolvedBackend), map[string]string{
+		entry, _ := writeLedger(c.cfg.Ledger, LedgerHotDeployWAFRefused, actor, firstNonEmpty(req.Spec.ZoneID, req.Spec.TargetID, resolvedBackend), map[string]string{
 			"backend": resolvedBackend,
 			"reason":  core.SanitizeUntrustedText(err.Error(), 200),
 		})
@@ -449,7 +449,7 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 
 	// Policy gate: refuse live execution if WAF modification is disabled.
 	if !c.cfg.AllowWAFModify && mode != ModeObserve && mode != ModeDryRun {
-		entry, lerr := c.cfg.Ledger.Append(LedgerHotDeployWAFRefused, actor, firstNonEmpty(norm.ZoneID, norm.TargetID, resolvedBackend), map[string]string{
+		entry, lerr := writeLedger(c.cfg.Ledger, LedgerHotDeployWAFRefused, actor, firstNonEmpty(norm.ZoneID, norm.TargetID, resolvedBackend), map[string]string{
 			"action_id":  actionID,
 			"backend":    resolvedBackend,
 			"expression": expr,
@@ -474,7 +474,7 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 			status = "simulated"
 			stEnum = core.EnforcementSimulated
 		}
-		entry, lerr := c.cfg.Ledger.Append(ledgerAct, actor, firstNonEmpty(norm.ZoneID, norm.TargetID, resolvedBackend), map[string]string{
+		entry, lerr := writeLedger(c.cfg.Ledger, ledgerAct, actor, firstNonEmpty(norm.ZoneID, norm.TargetID, resolvedBackend), map[string]string{
 			"action_id":  actionID,
 			"mode":       string(mode),
 			"backend":    resolvedBackend,
@@ -509,13 +509,13 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 			baseRes.Status, baseRes.Error = "failed", werr.Error()
 			return baseRes, werr
 		}
-		if word != nil && word.Status == core.EnforcementRejected {
+		if word != nil && word.Status == core.EnforcementRejected && !req.Deed.Worse(word.Deed) {
 			baseRes.Status, baseRes.RefusalReason, baseRes.Summary = "refused", refusedBefore(*word), "WAF rule not asked for again"
 			return baseRes, nil
 		}
 		d := c.judgeWAF(norm, req)
 		if d.Verdict == VerdictDeny {
-			entry, lerr := c.cfg.Ledger.Append(LedgerHotDeployWAFRefused, actor, firstNonEmpty(norm.ZoneID, norm.TargetID, resolvedBackend), map[string]string{
+			entry, lerr := writeLedger(c.cfg.Ledger, LedgerHotDeployWAFRefused, actor, firstNonEmpty(norm.ZoneID, norm.TargetID, resolvedBackend), map[string]string{
 				"action_id": actionID, "backend": resolvedBackend, "expression": expr, "reason": d.Reason, "detail": d.Detail,
 			})
 			baseRes.Status, baseRes.RefusalReason, baseRes.LedgerHash = "refused", d.Reason+": "+d.Detail, entry.Hash
@@ -587,7 +587,7 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 			tell = rec.Deed.Worse(waiting.Deed)
 			succeed(&rec, *waiting)
 		}
-		entry, lerr := c.cfg.Ledger.Append(LedgerHotDeployWAFQueued, actor, firstNonEmpty(norm.ZoneID, norm.TargetID, resolvedBackend), map[string]string{
+		entry, lerr := writeLedger(c.cfg.Ledger, LedgerHotDeployWAFQueued, actor, firstNonEmpty(norm.ZoneID, norm.TargetID, resolvedBackend), map[string]string{
 			"action_id":  actionID,
 			"backend":    resolvedBackend,
 			"action":     string(effAction),
@@ -680,7 +680,7 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 	if waiting != nil {
 		details["waited_since"] = formatPtr(&waiting.CreatedAt)
 	}
-	entry, lerr := c.cfg.Ledger.Append(LedgerHotDeployWAFApplied, actor, firstNonEmpty(applied.ZoneID, norm.TargetID, resolvedBackend), details)
+	entry, lerr := writeLedger(c.cfg.Ledger, LedgerHotDeployWAFApplied, actor, firstNonEmpty(applied.ZoneID, norm.TargetID, resolvedBackend), details)
 	if lerr != nil {
 		return baseRes, lerr
 	}
@@ -809,7 +809,7 @@ func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req Fir
 	actor := firstNonEmpty(strings.TrimSpace(req.Actor), c.cfg.Actor)
 	mode, err := c.effectiveMode(ctx, req.ModeOverride)
 	if err != nil {
-		entry, _ := c.cfg.Ledger.Append(LedgerHotDeployFWRefused, actor, firstNonEmpty(req.TargetID, "edge"), map[string]string{
+		entry, _ := writeLedger(c.cfg.Ledger, LedgerHotDeployFWRefused, actor, firstNonEmpty(req.TargetID, "edge"), map[string]string{
 			"kind":          string(req.Kind),
 			"mode_override": string(req.ModeOverride),
 			"reason":        core.SanitizeUntrustedText(err.Error(), 200),
@@ -847,7 +847,7 @@ func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req Fir
 	// Always run immutable anti-lockout classifier check before policy gate so guard violations surface clearly.
 	decision := c.cfg.Enforcer.Classify(cand)
 	if decision.Verdict == VerdictDeny {
-		entry, _ := c.cfg.Ledger.Append(LedgerHotDeployFWRefused, actor, firstNonEmpty(cand.TargetID, "edge")+" "+cand.Subject(), map[string]string{
+		entry, _ := writeLedger(c.cfg.Ledger, LedgerHotDeployFWRefused, actor, firstNonEmpty(cand.TargetID, "edge")+" "+cand.Subject(), map[string]string{
 			"kind":   string(cand.Kind),
 			"reason": decision.Reason,
 			"detail": decision.Detail,
@@ -864,7 +864,7 @@ func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req Fir
 	}
 
 	if !c.cfg.AllowFirewallHotDeploy && mode != ModeObserve && mode != ModeDryRun {
-		entry, lerr := c.cfg.Ledger.Append(LedgerHotDeployFWRefused, actor, firstNonEmpty(cand.TargetID, "edge")+" "+cand.Subject(), map[string]string{
+		entry, lerr := writeLedger(c.cfg.Ledger, LedgerHotDeployFWRefused, actor, firstNonEmpty(cand.TargetID, "edge")+" "+cand.Subject(), map[string]string{
 			"kind":   string(cand.Kind),
 			"reason": "firewall_hot_deploy_disabled",
 		})
@@ -903,7 +903,7 @@ func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req Fir
 			res.Status, res.Error = "failed", werr.Error()
 			return res, werr
 		}
-		if word != nil && word.Status == core.EnforcementRejected {
+		if word != nil && word.Status == core.EnforcementRejected && !cand.Deed.Worse(word.Deed) {
 			res.Status, res.RefusalReason, res.Summary = "refused", refusedBefore(*word), "Firewall rule not asked for again"
 			return res, nil
 		}
@@ -1441,7 +1441,7 @@ func (c *HotDeployController) owners(ctx context.Context) ([]core.Owner, error) 
 func spareOwners(norm cloudflare.WAFRuleSpec, expr string, guard cloudflare.WAFRuleGuard, owners []core.Owner) (cloudflare.WAFRuleSpec, string, []string) {
 	var spared []string
 	for _, o := range owners {
-		if o.Removed || o.How == core.SeenVisitors || len(spared) == MaxEnforceAllows || len(norm.Predicate.SourceCIDRs) > 0 {
+		if o.Removed || o.How == core.SeenVisitors || o.Guess() || len(spared) == MaxEnforceAllows || len(norm.Predicate.SourceCIDRs) > 0 {
 			continue
 		}
 		next, _, err := cloudflare.ValidateWAFRuleSpec(norm, guardFor(guard, []string{o.Address}))
@@ -1556,6 +1556,10 @@ func (c *HotDeployController) rollbackWAFRecord(ctx context.Context, rec core.En
 	if rec.Status == core.EnforcementApplying {
 		settled, err := c.settleWAFRecord(ctx, rec, c.cfg.Clock().UTC())
 		if err != nil {
+			// The rule may be on its way. The wish is stored, and carried out once that is known.
+			err = errors.Join(err, c.keepWAFRule(ctx, settled, &core.EnforcementUndo{
+				Status: core.EnforcementRolledBack, Actor: actor, Why: endedWhy(reason),
+			}, err))
 			return RollbackResult{ActionID: rec.ID, Layer: "waf", Backend: rec.Receipts["waf.backend"], Status: string(settled.Status), Error: err.Error()}, err
 		}
 		rec = settled
@@ -1611,7 +1615,7 @@ func (c *HotDeployController) rollbackWAFRecord(ctx context.Context, rec core.En
 			serr = errors.Join(serr, c.closeSharedWAFRecords(ctx, rec, core.EnforcementRolledBack, now))
 		}
 	}
-	entry, lerr := c.cfg.Ledger.Append(LedgerHotDeployRollback, actor, rec.ID, map[string]string{
+	entry, lerr := writeLedger(c.cfg.Ledger, LedgerHotDeployRollback, actor, rec.ID, map[string]string{
 		"layer":             "waf",
 		"backend":           backend,
 		"rule_id":           ruleID,
@@ -1677,10 +1681,11 @@ func buildFirewallCandidate(req FirewallHotDeployRequest) (Candidate, error) {
 		base.Key = candidateKey(ActionRestrictServicePort, target, strconv.Itoa(req.Port))
 		base.AuthOff = true
 		base.Port = &ServicePortSpec{
-			TargetID: target,
-			Service:  svc,
-			Port:     req.Port,
-			Proto:    proto,
+			TargetID:   target,
+			Service:    svc,
+			Port:       req.Port,
+			Proto:      proto,
+			AllowCIDRs: slices.Clone(req.AllowCIDRs),
 		}
 	case ActionRateLimitPort:
 		proto := strings.ToLower(strings.TrimSpace(req.Proto))

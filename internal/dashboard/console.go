@@ -41,21 +41,25 @@ type DefenseChannelsView struct {
 
 // EnforcementActionView is a sanitized view of one core.EnforcementRecord for the Web Console.
 type EnforcementActionView struct {
-	ID            string `json:"id"`
-	ShortID       string `json:"short_id"`
-	Kind          string `json:"kind"`
-	TargetID      string `json:"target_id"`
-	Subject       string `json:"subject"`
-	Channel       string `json:"channel,omitempty"`
-	Status        string `json:"status"`
-	Mode          string `json:"mode,omitempty"`
-	Reason        string `json:"reason,omitempty"`
-	CreatedAt     string `json:"created_at"`
-	UpdatedAt     string `json:"updated_at"`
-	ExpiresAt     string `json:"expires_at,omitempty"`
-	RollbackToken string `json:"rollback_token,omitempty"`
-	LedgerHash    string `json:"ledger_hash,omitempty"`
-	CanApprove    bool   `json:"can_approve"`
+	ID       string `json:"id"`
+	ShortID  string `json:"short_id"`
+	Kind     string `json:"kind"`
+	TargetID string `json:"target_id"`
+	Subject  string `json:"subject"`
+	// Count is how many addresses the action blocks, when it blocks a list. Sources are the first of them.
+	Count         int      `json:"count,omitempty"`
+	Sources       []string `json:"sources,omitempty"`
+	listed        []string // all that the action blocks
+	Channel       string   `json:"channel,omitempty"`
+	Status        string   `json:"status"`
+	Mode          string   `json:"mode,omitempty"`
+	Reason        string   `json:"reason,omitempty"`
+	CreatedAt     string   `json:"created_at"`
+	UpdatedAt     string   `json:"updated_at"`
+	ExpiresAt     string   `json:"expires_at,omitempty"`
+	RollbackToken string   `json:"rollback_token,omitempty"`
+	LedgerHash    string   `json:"ledger_hash,omitempty"`
+	CanApprove    bool     `json:"can_approve"`
 	// ApproveBlocked is the Code of what is missing when a pending action cannot be carried out.
 	ApproveBlocked string `json:"approve_blocked,omitempty"`
 	CanDeny        bool   `json:"can_deny"`
@@ -417,7 +421,14 @@ func (s *Server) buildEnforcementActionView(rec core.EnforcementRecord, interact
 		// The stored subject is the internal name of the rule.
 		subject = wafRuleSubject(rec.Candidate)
 	}
+	listed, count, sources := rec.Listed(), 0, []string(nil)
+	if rec.Kind == "block_sources" {
+		count, sources = len(listed), listed[:min(len(listed), maxShownSources)]
+	}
 	return EnforcementActionView{
+		Count:         count,
+		Sources:       sources,
+		listed:        listed,
 		ID:            escapeUntrustedField(rec.ID, 80),
 		ShortID:       escapeUntrustedField(shortID, 16),
 		Kind:          cleanSafeProse(rec.Kind),
@@ -572,6 +583,19 @@ func (s *Server) recordConsoleLedger(action, target, actor string, detail map[st
 	if s.cfg.Ledger == nil {
 		return errors.New("dashboard: audit ledger is required for interactive mutations")
 	}
+	_, err := s.cfg.Ledger.Append(action, actor, target, consoleDetails(detail))
+	return err
+}
+
+// recordConsoleRemoval is recordConsoleLedger for a stop, an undo or a refusal. Those go on when it cannot be written: the
+// enforcer reports that.
+func (s *Server) recordConsoleRemoval(action, target, actor string, detail map[string]string) {
+	if s.cfg.Ledger != nil {
+		_, _ = s.cfg.Ledger.AppendRemoval(action, actor, target, consoleDetails(detail))
+	}
+}
+
+func consoleDetails(detail map[string]string) map[string]string {
 	sanitized := make(map[string]string, len(detail)+1)
 	sanitized["decision"] = "requested"
 	for k, v := range detail {
@@ -579,8 +603,7 @@ func (s *Server) recordConsoleLedger(action, target, actor string, detail map[st
 			sanitized[sk] = escapeUntrustedField(defangEmbeddedURLs(v), 160)
 		}
 	}
-	_, err := s.cfg.Ledger.Append(action, actor, target, sanitized)
-	return err
+	return sanitized
 }
 
 func decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
@@ -634,10 +657,7 @@ func (s *Server) handleAPIEnforcementAction(w http.ResponseWriter, r *http.Reque
 		return
 
 	case "off":
-		if err := s.recordConsoleLedger("dashboard.enforcement.off", "all", actor, nil); err != nil {
-			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
-			return
-		}
+		s.recordConsoleRemoval("dashboard.enforcement.off", "all", actor, nil)
 		res, err := s.cfg.Console.EnforcementOff(r.Context(), actor)
 		if err != nil {
 			s.writeCodedError(w, http.StatusBadRequest, err)
@@ -711,16 +731,10 @@ func (s *Server) handleAPIEnforcementAction(w http.ResponseWriter, r *http.Reque
 		}
 		rec, err = s.cfg.Console.ApproveEnforcement(r.Context(), id, actor)
 	case "deny":
-		if lErr := s.recordConsoleLedger("dashboard.enforcement.deny", id, actor, nil); lErr != nil {
-			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
-			return
-		}
+		s.recordConsoleRemoval("dashboard.enforcement.deny", id, actor, nil)
 		rec, err = s.cfg.Console.DenyEnforcement(r.Context(), id, actor)
 	case "rollback":
-		if lErr := s.recordConsoleLedger("dashboard.enforcement.rollback", id, actor, map[string]string{"reason": body.Reason}); lErr != nil {
-			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
-			return
-		}
+		s.recordConsoleRemoval("dashboard.enforcement.rollback", id, actor, map[string]string{"reason": body.Reason})
 		rec, err = s.cfg.Console.RollbackEnforcement(r.Context(), id, actor, strings.TrimSpace(body.Reason))
 	default:
 		s.writeJSONError(w, http.StatusNotFound, "Unknown enforcement verb")

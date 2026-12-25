@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,6 +53,13 @@ type lab struct {
 	registryOnce sync.Once
 	registryAt   string // see registry
 	registryErr  error
+
+	nearOnce sync.Once
+	nearAt   string // see nearby
+	nearErr  error
+
+	farOnce sync.Once
+	farErr  error // see farAway
 }
 
 var (
@@ -152,6 +160,42 @@ func (l *lab) registry() (string, error) {
 		l.registryAt, l.registryErr = ip+":4873", err
 	})
 	return l.registryAt, l.registryErr
+}
+
+// nearby connects the laptop to the private network of the targets, and returns its address there.
+func (l *lab) nearby() (string, error) {
+	l.nearOnce.Do(func() {
+		_, l.nearErr = docker(nil, "network", "connect", lanName, l.admin)
+		l.nearAt, _ = addresses(l.admin, lanName)
+	})
+	return l.nearAt, l.nearErr
+}
+
+// farAway starts machines on the internet that answer at every address next to that of the stranger, and write down
+// what they hear.
+func (l *lab) farAway(ports ...int) error {
+	l.farOnce.Do(func() {
+		if _, l.farErr = docker(nil, "exec", l.outer, "sh", "-ec", `
+			ip route add local 198.51.100.0/24 dev lo
+			ip -6 route add local 2001:db8:77::/64 dev lo`); l.farErr != nil {
+			return
+		}
+		_, l.farErr = docker(nil, slices.Concat([]string{"exec", "-d", l.outer, "perl", "-MIO::Socket::IP", "-MIO::Select", "-e", `
+			$SIG{CHLD} = "IGNORE";
+			my $doors = IO::Select->new(map { IO::Socket::IP->new(LocalHost => "::", LocalPort => $_, Listen => 64, ReuseAddr => 1, V6Only => 0) or die } @ARGV);
+			while (1) {
+				for my $door ($doors->can_read) {
+					my $visitor = $door->accept or next;
+					next if fork;
+					(my $here = $visitor->sockhost) =~ s/^::ffff://;
+					open my $heard, ">>", "/tmp/heard-$here";
+					$heard->autoflush;
+					print $heard $_ while <$visitor>;
+					exit;
+				}
+			}`}, strings.Fields(strings.Trim(fmt.Sprint(ports), "[]")))...)
+	})
+	return l.farErr
 }
 
 func (l *lab) close() {
