@@ -293,6 +293,12 @@ func buildContainerRuntimeFact(collector, targetID string, c ContainerRuntimeEnt
 	if c.NetworkMode != "" {
 		data["network_mode"] = c.NetworkMode
 	}
+	if c.PIDMode != "" {
+		data["pid_mode"] = c.PIDMode
+	}
+	if c.Confined {
+		data["confined"] = true
+	}
 	if c.AutoRemove {
 		data["auto_remove"] = true
 	}
@@ -306,14 +312,14 @@ func buildContainerRuntimeFact(collector, targetID string, c ContainerRuntimeEnt
 	}
 	for k, v := range map[string]string{
 		"engine": c.Engine, "container_id": c.ID, "compose_project": c.ComposeProject, "compose_service": c.ComposeService, "compose_dir": c.ComposeDir,
-		"service_unit": c.ServiceUnit, "service_file": c.ServiceFile,
+		"service_unit": c.ServiceUnit, "service_file": c.ServiceFile, "ai_settings_file": c.AISettingsFile,
 	} {
 		if v != "" {
 			data[k] = v
 		}
 	}
 	for k, v := range map[string][]string{
-		"read_only_mounts": c.ReadOnlyMounts, "compose_files": c.ComposeFiles, "compose_env_files": c.EnvFiles,
+		"read_only_mounts": c.ReadOnlyMounts, "writable_mounts": c.WritableMounts, "mount_points": c.MountPoints, "compose_files": c.ComposeFiles, "compose_env_files": c.EnvFiles,
 		"compose_unset": c.ComposeUnset, "uses": c.Uses, "env_names": c.EnvNames, "settings": c.Settings, "flags": c.Flags,
 		"addresses": c.Addresses,
 	} {
@@ -323,6 +329,9 @@ func buildContainerRuntimeFact(collector, targetID string, c ContainerRuntimeEnt
 	}
 	if len(c.KnownValues) > 0 {
 		data["known_value_names"] = c.KnownValues
+	}
+	if len(c.UIDs) > 0 {
+		data["uids"] = c.UIDs
 	}
 	if len(c.ComposeLines) > 0 {
 		lines := make([]string, 0, len(c.ComposeLines))

@@ -294,16 +294,21 @@ type ContainerRuntimeEntry struct {
 	DockerSockMounted   bool
 	SensitiveHostMounts []string
 	ReadOnlyMounts      []string // those of SensitiveHostMounts that the container cannot write to
+	WritableMounts      []string // all files and directories of the host that it can write to
+	MountPoints         []string // where the container has them and its volumes
 	DangerousCaps       []string
 	Ports               []string
 	Platform            string
 	NetworkMode         string
 	Addresses           []string // that it has in the networks of its engine
+	PIDMode             string
+	Confined            bool // AppArmor or SELinux keeps it from the processes of the host, when it has no full rights
 	// AIConfig holds whitelisted settings of a self-hosted AI service image (core.AIConfigFromEnv), never raw values.
 	AIConfig map[string]string
 	// AIEnvComplete is true when AIConfig was read from the full container environment, false when part of it
 	// may come from files KYUU did not read (compose env_file).
-	AIEnvComplete bool
+	AIEnvComplete  bool
+	AISettingsFile string // the file on the host with the example key of LiteLLM
 	// AutoRemove is set for "docker run --rm": the container is gone once it stops, and its data with it.
 	AutoRemove bool
 
@@ -316,10 +321,11 @@ type ContainerRuntimeEntry struct {
 	EnvFiles       []string // files named with --env-file, or nil for .env
 	ServiceUnit    string   // the systemd unit that makes a container of Podman
 	ServiceFile    string
-	// ComposeLines are the lines of the service in its Compose files that set ports, rights and variables.
+	// ComposeLines are the lines in its Compose files that set ports, rights and variables: those of the service, of
+	// templates, and of services that share settings with others.
 	ComposeLines []ComposeLine
-	// ComposeUnset are variables in the Compose files that were taken from the shell that started the
-	// container: started from another shell, it loses them.
+	// ComposeUnset are variables in the Compose files that .env does not set, and that give the container something
+	// else than it has when it is made again.
 	ComposeUnset []string
 	// Uses holds the devices that programs of the container have open, "net:" with the interfaces they made,
 	// and "containers" when they run containers.
@@ -331,6 +337,8 @@ type ContainerRuntimeEntry struct {
 	OwnConfig bool     // it can have settings that the audit does not see
 	// Programs are the processes in the container that do not run as root.
 	Programs []Program
+	// UIDs are the accounts other than root that its programs run as.
+	UIDs []int
 	// Mounts are the files and directories of the host the container has.
 	Mounts []ContainerMount
 	// Clients holds the addresses connected to each TCP port the container listens on.
@@ -421,11 +429,17 @@ func ParseComposeFile(composePath, content string) ([]ContainerRuntimeEntry, err
 		asRoot := IsContainerRunningAsRoot(user, svc.Image, svc.Privileged.Value)
 
 		var mounts bindMounts
+		var points []string
 		for _, v := range svc.Volumes {
 			switch tv := v.(type) {
 			case string:
 				mounts.addSpec(tv)
+				parts := strings.Split(tv, ":")
+				points = append(points, parts[min(1, len(parts)-1)])
 			case map[string]any:
+				if target, _ := tv["target"].(string); target != "" {
+					points = append(points, target)
+				}
 				if t, _ := tv["type"].(string); t == "" || t == "bind" {
 					if src, _ := tv["source"].(string); strings.HasPrefix(src, "/") {
 						readOnly, _ := tv["read_only"].(bool)
@@ -472,6 +486,8 @@ func ParseComposeFile(composePath, content string) ([]ContainerRuntimeEntry, err
 			DockerSockMounted:   dockerSock,
 			SensitiveHostMounts: sensitive,
 			ReadOnlyMounts:      mounts.readOnly(sensitive),
+			WritableMounts:      mounts.writableSources(),
+			MountPoints:         points,
 			DangerousCaps:       caps,
 			Ports:               ports,
 			Platform:            platform,
@@ -554,6 +570,16 @@ func (b *bindMounts) readOnly(sources []string) []string {
 	for _, s := range sources {
 		if !b.writable[s] {
 			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (b *bindMounts) writableSources() []string {
+	var out []string
+	for _, s := range b.sources {
+		if b.writable[s] {
+			out = appendUniqueString(out, s)
 		}
 	}
 	return out

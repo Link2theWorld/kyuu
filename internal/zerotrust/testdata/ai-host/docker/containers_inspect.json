@@ -8,6 +8,7 @@
       "User": "",
       "Env": ["ENABLE_SIGNUP=true", "DEFAULT_USER_ROLE=user", "ENABLE_PERSISTENT_CONFIG=False", "WEBUI_SECRET_KEY=kyuu_synth_webui_secret_0001", "OLLAMA_BASE_URL=http://host.docker.internal:11434"]
     },
+    "Mounts": [{"Type": "volume", "Name": "open-webui", "Source": "/var/lib/docker/volumes/open-webui/_data", "Destination": "/app/backend/data", "RW": true}],
     "HostConfig": {"Privileged": false, "NetworkMode": "bridge", "CapAdd": [], "Binds": []},
     "NetworkSettings": {"Ports": {"8080/tcp": [{"HostIp": "0.0.0.0", "HostPort": "3000"}]}}
   },

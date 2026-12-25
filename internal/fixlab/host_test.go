@@ -60,6 +60,7 @@ type host struct {
 	far             string // address on the internet that something on the host is connected to
 
 	namespace string // of the setup, on a server with Kubernetes
+	real      string // program that runs in place of its stand-in, with its version
 
 	audits int
 	term   *terminal

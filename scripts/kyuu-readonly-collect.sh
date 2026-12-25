@@ -1892,9 +1892,9 @@ function rule(s,   out, part) {
 # reduced to names, except for empty values, a few settings that hold no secrets, and whether the key
 # of LiteLLM is the example that everybody knows.
 emit_containers() {
-    ct_main='{"Engine":"ENGINE","Id":{{json .ID}},"Name":{{json .Name}},"Config":{"User":{{json .Config.User}},"Image":{{json .Config.Image}}},"HostConfig":{"Privileged":{{json .HostConfig.Privileged}},"NetworkMode":{{json .HostConfig.NetworkMode}},"CapAdd":{{json .HostConfig.CapAdd}},"AutoRemove":{{json .HostConfig.AutoRemove}},"RestartPolicy":{"Name":{{json .HostConfig.RestartPolicy.Name}}}},"Mounts":{{json .Mounts}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}},"Addresses":[{{range .NetworkSettings.Networks}}"{{.IPAddress}}",{{end}}""]}}'
+    ct_main='{"Engine":"ENGINE","Id":{{json .ID}},"Name":{{json .Name}},"Config":{"User":{{json .Config.User}},"Image":{{json .Config.Image}}},"HostConfig":{"Privileged":{{json .HostConfig.Privileged}},"NetworkMode":{{json .HostConfig.NetworkMode}},"PidMode":{{json .HostConfig.PidMode}},"CapAdd":{{json .HostConfig.CapAdd}},"AutoRemove":{{json .HostConfig.AutoRemove}},"RestartPolicy":{"Name":{{json .HostConfig.RestartPolicy.Name}}}},"Mounts":{{json .Mounts}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}},"Addresses":[{{range .NetworkSettings.Networks}}"{{.IPAddress}}",{{end}}""]}}'
     ct_some=""
-    ct_more='{{$id := .ID}}{{range .Config.Env}}env {{$id}} {{.}}{{println}}{{end}}{{range $k, $v := .Config.Labels}}label {{$id}} {{$k}}={{$v}}{{println}}{{end}}{{range .Args}}arg {{$id}} {{json .}}{{println}}{{end}}'
+    ct_more='{{$id := .ID}}{{range .Config.Env}}env {{$id}} {{.}}{{println}}{{end}}{{range $k, $v := .Config.Labels}}label {{$id}} {{$k}}={{$v}}{{println}}{{end}}{{range .Args}}arg {{$id}} {{json .}}{{println}}{{end}}{{range .HostConfig.SecurityOpt}}opt {{$id}} {{json .}}{{println}}{{end}}'
     for ct_engine in docker podman; do
         command -v "$ct_engine" >/dev/null 2>&1 || continue
         # Asking a stopped Docker starts it through its socket, and asking Podman for the first time
@@ -1920,11 +1920,13 @@ emit_containers() {
         fi
         [ -n "$ct_ids" ] || continue
         ct_some=1
+        # AppArmor and SELinux keep containers from the processes of the host and from its systemd.
+        "$ct_engine" info 2>/dev/null </dev/null | awk -v engine="$ct_engine" '
+            /^ *(apparmor|selinux)$/ || /(apparmor|selinux)Enabled: true/ { print "confines " engine; exit }' || true
         # shellcheck disable=SC2086
         "$ct_engine" inspect --format "$(printf '%s' "$ct_main" | sed "s/ENGINE/$ct_engine/")" $ct_ids 2>/dev/null </dev/null || true
         # shellcheck disable=SC2086
-        "$ct_engine" inspect --format '{{.ID}} {{.State.Pid}} {{if or .HostConfig.Privileged .HostConfig.CapAdd}}more{{else}}usual{{end}} {{.Config.Image}} {{range .Args}}{{.}} {{end}}' $ct_ids 2>/dev/null </dev/null | while read -r ct_id ct_pid ct_rights ct_image ct_args; do
-            case "$ct_id" in *[!0-9a-f]*) continue ;; esac # another line of an argument
+        "$ct_engine" inspect --format '{{.ID}} {{.State.Pid}} {{if or .HostConfig.Privileged .HostConfig.CapAdd}}more{{else}}usual{{end}} {{.Config.Image}} {{json .Args}}' $ct_ids 2>/dev/null </dev/null | while read -r ct_id ct_pid ct_rights ct_image ct_args; do
             [ -r "/proc/${ct_pid}/status" ] || continue
             # The user the main process runs as now: many images start as root and drop the privilege.
             printf 'uid %s %s\n' "$ct_id" "$(awk '$1 == "Uid:" { print $2 }' "/proc/${ct_pid}/status" 2>/dev/null || true)"
@@ -1959,6 +1961,7 @@ emit_containers() {
             }
             $1 == "label" && $3 ~ /^traefik\.http\.routers\.[A-Za-z0-9_@-]+\.rule=/ { hosts = rule($0); sub(/=.*/, "", $3); print $1, $2, $3 "=" hosts; next }
             $1 == "label" && $3 ~ /^(com\.docker\.compose\.(project|service|project\.config_files|project\.working_dir|project\.environment_file)|io\.podman\.compose\.project|coolify\.[A-Za-z]+|dokploy\.[A-Za-z]+|traefik\.enable|traefik\.http\.routers\.[A-Za-z0-9_@-]+\.entrypoints)=/ { print; next }
+            $1 == "opt" { if ($3 ~ /^"?(apparmor[=:]unconfined|label[=:]disable)"?$/) print "opt " $2 " unconfined"; next }
             # A shell takes a whole command as one argument.
             $1 == "arg" {
                 gsub(/\\[nrt]|["\047]/, " ")
@@ -1998,8 +2001,12 @@ emit_containers() {
 
 # emit_container_uses ID PID: devices that the programs of a container have open, interfaces of its
 # own that they made, and "containers" when they run others in namespaces of their own. Taking rights
-# away has to leave these to it.
+# away has to leave these to it. Without root, nothing of it can be seen.
 emit_container_uses() {
+    if [ ! -r "/proc/$2/fd" ]; then
+        printf 'uses %s unread\n' "$1"
+        return 0
+    fi
     cu_pids=$2
     cu_group=$(awk -F: '$2 == "pids" || $1 == "0" { print ($2 == "" ? "" : "/" $2) $3; exit }' "/proc/$2/cgroup" 2>/dev/null || true)
     case "$cu_group" in
@@ -2051,6 +2058,7 @@ emit_container_clients() {
 # emit_container_service ID: the service that makes a container of Podman, and its file.
 emit_container_service() {
     cs_unit=$(podman inspect --format '{{index .Config.Labels "PODMAN_SYSTEMD_UNIT"}}' "$1" 2>/dev/null </dev/null || true)
+    # Anybody can write such a label into an image. "-Hhost" would send systemctl to another machine.
     case "$cs_unit" in -*|*[!A-Za-z0-9:_.@\\-]*) return 0 ;; *.service) ;; *) return 0 ;; esac
     # The first is the file that a person writes, when the second is made from it.
     cs_file=$(systemctl show -p SourcePath -p FragmentPath "$cs_unit" 2>/dev/null </dev/null | awk '
@@ -2062,110 +2070,295 @@ emit_container_service() {
 }
 
 # emit_litellm_key ID PID ARGUMENTS: whether the settings file that LiteLLM reads has a master key:
-# none, env (it takes LITELLM_MASTER_KEY), default (the example that everybody knows), set, or unread.
+# none, env (it takes LITELLM_MASTER_KEY), default (the example that everybody knows), set, or unread,
+# with the path of the file in the container. ARGUMENTS is a list in JSON.
 emit_litellm_key() {
     lk_file=$(printf '%s\n' "$3" | awk '{
-        for (i = 1; i <= NF; i++) {
-            if ($i ~ /^--config=/) { print substr($i, 10); exit }
-            if ($i == "--config" || $i == "-c") { print $(i + 1); exit }
-        }
+        gsub(/\\[nrt]/, " ")
+        gsub(/[][",\047;()\\]|\\u0026/, " ") # a shell can start it as well
+        gsub(/=/, " ")
+        n = split($0, word, " ")
+        for (i = 1; i < n; i++) if (word[i] == "--config") { print word[i + 1]; exit }
+        for (i = 1; i < n; i++) if (word[i] == "-c" && word[i + 1] ~ /\.ya?ml$/) { print word[i + 1]; exit }
     }')
-    lk_state=unread
     case "$lk_file" in
-        '') lk_state=none ;;
-        /*) lk_file="/proc/$2/root${lk_file}" ;;
-        *) lk_file="/proc/$2/cwd/${lk_file}" ;;
+        '') printf 'litellm %s none\n' "$1"; return 0 ;;
+        *[!A-Za-z0-9_./-]*) printf 'litellm %s unread\nunread|settings of LiteLLM|not found\n' "$1"; return 0 ;;
+        /*) ;;
+        *) lk_file="$(readlink "/proc/$2/cwd" 2>/dev/null || true)/${lk_file#./}" ;;
     esac
-    if [ -n "$lk_file" ] && [ -r "$lk_file" ]; then
-        lk_state=$(awk '
-            /^[^[:space:]#]/ { inside = /^general_settings:/ }
-            inside && /^[[:space:]]+["\047]?master_key["\047]?:/ {
-                sub(/^[^:]*:[[:space:]]*/, "")
-                sub(/[[:space:]]+#.*$/, "")
-                gsub(/["\047[:space:]]/, "")
-                state = $0 == "" ? "none" : $0 == "os.environ/LITELLM_MASTER_KEY" ? "env" : $0 == "sk-" "1234" ? "default" : "set"
-            }
-            END { print (state ? state : "none") }' "$lk_file")
+    lk_path="/proc/$2/root${lk_file}"
+    # The container decides what is there: a pipe would keep the audit waiting.
+    if [ ! -f "$lk_path" ] || [ ! -r "$lk_path" ]; then
+        printf 'litellm %s unread %s\nunread|settings of LiteLLM in %s|not readable\n' "$1" "$lk_file" "$lk_file"
+        return 0
     fi
-    printf 'litellm %s %s\n' "$1" "$lk_state"
+    lk_state=$(head -c "$CRED_MAX" "$lk_path" 2>/dev/null | awk '
+        /^[^[:space:]#]/ { inside = /^general_settings:/ }
+        inside && /^[[:space:]]+["\047]?master_key["\047]?:/ {
+            sub(/^[^:]*:[[:space:]]*/, "")
+            sub(/[[:space:]]+#.*$/, "")
+            gsub(/["\047[:space:]]/, "")
+            state = $0 == "" ? "none" : $0 == "os.environ/LITELLM_MASTER_KEY" ? "env" : $0 == "sk-" "1234" ? "default" : "set"
+        }
+        END { print (state ? state : "none") }')
+    printf 'litellm %s %s %s\n' "$1" "$lk_state" "$lk_file"
 }
 
 # emit_compose_files CONTAINERS: the lines in the Compose files of the running containers that set
 # ports, privileges, devices, directories of the host, and names of variables:
-# compose|file|line|service|text. unset|file|service|name|setting is a variable that only the shell
-# can have set, with the setting that takes it.
+# compose|file|line|service|text. unset|file|service|name is a variable that .env does not set, and
+# without which the service does not get what its containers run with.
 emit_compose_files() {
+    # What containers have, in the words of a Compose file. It has passwords, and stays in this shell.
+    cf_has='{{$has := printf "has %s " (index .Config.Labels "com.docker.compose.service")}}{{$has}}image={{.Config.Image}}{{println}}{{$has}}container_name={{.Name}}{{println}}{{$has}}user={{.Config.User}}{{println}}{{$has}}hostname={{.Config.Hostname}}{{println}}{{$has}}working_dir={{.Config.WorkingDir}}{{println}}{{$has}}restart={{.HostConfig.RestartPolicy.Name}}{{println}}{{$has}}network_mode={{.HostConfig.NetworkMode}}{{println}}{{$has}}privileged={{.HostConfig.Privileged}}{{println}}{{$has}}command={{range .Config.Cmd}}{{.}} {{end}}{{println}}{{$has}}entrypoint={{range .Config.Entrypoint}}{{.}} {{end}}{{println}}{{range .Config.Cmd}}{{$has}}{{.}}{{println}}{{end}}{{range .Config.Entrypoint}}{{$has}}{{.}}{{println}}{{end}}{{with .Config.Healthcheck}}{{range .Test}}{{$has}}{{.}}{{println}}{{end}}{{end}}{{range .Config.Env}}{{$has}}{{.}}{{println}}{{end}}{{range $k, $v := .Config.Labels}}{{$has}}{{$k}}={{$v}}{{println}}{{end}}{{range $k, $v := .HostConfig.LogConfig.Config}}{{$has}}{{$k}}={{$v}}{{println}}{{end}}{{range .HostConfig.ExtraHosts}}{{$has}}{{.}}{{println}}{{end}}{{range .HostConfig.Devices}}{{$has}}{{.PathOnHost}}:{{.PathInContainer}}{{println}}{{end}}{{range .Mounts}}{{$has}}{{.Source}}:{{.Destination}}{{println}}{{$has}}source={{.Source}}{{println}}{{$has}}{{.Name}}:{{.Destination}}{{println}}{{$has}}name={{.Name}}{{println}}{{end}}{{range $n, $x := .NetworkSettings.Networks}}{{$has}}{{$n}}{{println}}{{$has}}name={{$n}}{{println}}{{end}}{{range $p, $all := .HostConfig.PortBindings}}{{range $all}}{{$has}}port {{$p}} {{json .}}{{println}}{{end}}{{end}}'
     printf '%s\n' "$1" | awk '
-        match($0, /^label [^ ]+ com\.docker\.compose\.project\.(config_files|working_dir|environment_file)=/) {
-            key = $3
-            gsub(/=.*|^.*project\./, "", key)
+        match($0, /^label [^ -][^ ]* com\.docker\.compose\.project(\.(config_files|working_dir|environment_file))?=/) {
+            key = substr($0, 1, RLENGTH - 1)
+            sub(/^.*\./, "", key)
             if (!($2 in known)) { known[$2] = 1; ids[++n] = $2 }
             value[$2, key] = substr($0, RLENGTH + 1)
         }
         END {
             for (i = 1; i <= n; i++) {
-                p = value[ids[i], "working_dir"] "|" value[ids[i], "environment_file"] "|" value[ids[i], "config_files"]
-                if (!(p in seen)) { seen[p] = 1; print p }
+                p = value[ids[i], "project"] "|" value[ids[i], "working_dir"] "|" value[ids[i], "environment_file"] "|" value[ids[i], "config_files"]
+                if (!(p in seen)) list[++m] = p
+                seen[p] = seen[p] " " ids[i]
             }
-        }' | while IFS='|' read -r cf_dir cf_env cf_files; do
-        # sudo sets some variables anew, so .env does not decide about them.
-        cf_names=$(printf '%s\n' "${cf_env:-.env}" | tr ',' '\n' | while IFS= read -r cf_file; do
-            case "$cf_file" in (/*) ;; (*) cf_file="${cf_dir}/${cf_file}" ;; esac
-            real_path "" "$cf_file" && [ -f "$cf_file" ] && [ -r "$cf_file" ] || continue
-            awk '
-                match($0, /^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=/) {
-                    name = substr($0, 1, RLENGTH - 1)
-                    gsub(/^[[:space:]]*(export[[:space:]]+)?|[[:space:]]+$/, "", name)
-                    if (name !~ /^(HOME|LOGNAME|MAIL|PATH|PWD|SHELL|TERM|USER)$/) printf " %s ", name
-                }' "$cf_file"
-        done)
+            for (i = 1; i <= m; i++) print seen[list[i]] "|" list[i]
+        }' | while IFS='|' read -r cf_ids cf_project cf_dir cf_env cf_files; do
+        # shellcheck disable=SC2086
+        cf_known=$(docker inspect --format "$cf_has" $cf_ids 2>/dev/null </dev/null || true
+            printf '%s\n' "${cf_env:-.env}" | tr ',' '\n' | while IFS= read -r cf_file; do
+                case "$cf_file" in (/*) ;; (*) cf_file="${cf_dir}/${cf_file}" ;; esac
+                real_path "" "$cf_file" && [ -f "$cf_file" ] && [ -r "$cf_file" ] || continue
+                awk 'sub(/^[[:space:]]*(export[[:space:]]+)?/, "") && /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=/ { print "set " $0 }' "$cf_file"
+            done)
         printf '%s\n' "$cf_files" | tr ',' '\n' | while IFS= read -r cf_file; do
             case "$cf_file" in /*) ;; *) continue ;; esac
-            if ! real_path "" "$cf_file" || [ ! -r "$cf_file" ]; then
+            if ! real_path "" "$cf_file" || [ ! -f "$cf_file" ] || [ ! -r "$cf_file" ]; then
                 printf 'unread|%s|not readable\n' "$cf_file"
             elif grep -Eq '^(configs|include|name|networks|secrets|services|version|volumes|x-[A-Za-z0-9_.-]+)[[:space:]]*:([[:space:]]|$)' "$cf_file"; then
                 # Images bring labels as well, so the name can be that of any file.
-                emit_compose_file "$cf_file" "$cf_names"
+                printf '%s\n' "$cf_known" | emit_compose_file "$cf_file" "$cf_dir" "$cf_project"
             fi
         done
     done
     return 0
 }
 
-# emit_compose_file FILE NAMES: the lines of one Compose file for emit_compose_files, with their
-# indentation, so that they are a Compose file again when put on their lines. NAMES are the variables
-# that .env sets. Awk would read the "\n" in the name of a directory as the end of a line in an option.
+# emit_compose_file FILE DIR PROJECT: the lines of one Compose file for emit_compose_files, with their
+# indentation and without comments and values of variables. A variable that takes its value from
+# another one, and an empty one, is in the environment of the container. A value that goes on over
+# several lines counts as text, whatever it looks like. The first input is what the containers have
+# and what .env sets. Awk would read the "\n" in the name of a directory as the end of a line in an
+# option.
 emit_compose_file() {
-    CF_PATH="$1" awk -v names="$2" '
-        BEGIN { f = ENVIRON["CF_PATH"] }
-        function emit(text) { print "compose|" f "|" NR "|" service "|" substr($0, 1, col) text }
+    CF_PATH="$1" CF_DIR="$2" CF_PROJECT="$3" awk '
+        function emit(text) { print "compose|" f "|" FNR "|" service "|" substr($0, 1, col) text }
         function bare(s) { gsub(/^[[:space:]]*["\047]?|["\047]?[[:space:]]*$/, "", s); return s }
-        function unset(s, by,    name) {
-            gsub(/\$\$/, "", s)
-            while (match(s, /\$([{][A-Za-z_][A-Za-z0-9_]*(:?[?][^}]*)?[}]|[A-Za-z_][A-Za-z0-9_]*)/)) {
-                name = substr(s, RSTART + 1, RLENGTH - 1)
-                s = substr(s, RSTART + RLENGTH)
-                gsub(/[{}]|:?[?].*/, "", name)
-                if (!index(names, " " name " ") && !((service, name, by) in said)) print "unset|" f "|" service "|" name "|" by
-                said[service, name, by] = 1
-            }
+        function plainly(s) { gsub(/["\047\\]/, "", s); gsub(/[[:space:]]+/, " ", s); return s }
+        function have(s) {
+            has[box, s] = has["", s] = 1
+            if (sub(/\/tcp$/, "", s)) has[box, s] = has["", s] = 1
+            if (index(s, project "_") == 1) have(substr(s, length(project) + 2))
+            if (match(s, /^[A-Za-z_][A-Za-z0-9_]*=./)) named[box, substr(s, 1, RLENGTH - 2)] = 1
         }
-        { sub(/\r$/, "") }
-        /^[[:space:]]*(#|$)/ { next }
+        # What s is when only .env sets variables. The names of others are in lost then, and what they give is
+        # between two \001. must is set when nobody knows what they give.
+        function fill(s,    out, i, c, deep, name, word, op, empty, v) {
+            while ((i = index(s, "$")) > 0) {
+                out = out substr(s, 1, i - 1)
+                s = substr(s, i + 1)
+                if (!match(s, /^([{]?[A-Za-z_][A-Za-z0-9_]*|[$])/)) { out = out "$"; continue }
+                name = substr(s, 1, RLENGTH)
+                s = substr(s, RLENGTH + 1)
+                if (name == "$") { out = out name; continue }
+                word = ""
+                v = name
+                if (sub(/^[{]/, "", name)) {
+                    for (i = deep = 1; deep && i <= length(s); i++) {
+                        c = substr(s, i, 1)
+                        if (c == "{") deep++
+                        if (c == "}") deep--
+                    }
+                    word = substr(s, 1, i - 2)
+                    s = substr(s, i)
+                    v = name
+                }
+                # A password with a "$" in it is a variable for Compose, but not for the person who wrote it.
+                else if (key !~ plain && (name ~ /[a-z]/ || out ~ /[A-Za-z0-9]$/)) v = "..."
+                op = ""
+                empty = word ~ /^:/
+                if (match(word, /^:?[-+?]/)) { op = substr(word, RLENGTH, 1); word = substr(word, RLENGTH + 1) }
+                if (name in set && !(name in own)) {
+                    v = set[name]
+                    if (op == "-" && empty && v == "" || op == "+" && !(empty && v == "")) v = fill(word)
+                    out = out v
+                    continue
+                }
+                lost = lost " " v
+                if (op == "?" || name in own && own[name] == "?") must = 1
+                out = out "\001" (name in own ? own[name] : op == "-" ? fill(word) : "") "\001"
+            }
+            return out s
+        }
+        # Whether the containers have each part of a line that is between two \001. In part of a longer text, the
+        # words have to be there.
+        function same(s, part,    parts, n, i, k, v) {
+            n = split(s, parts, depth || s ~ /^(-[[:space:]]+)?([^[:space:]]+:[[:space:]]+)?[[{]/ ? "[][{},]" : "\002")
+            for (i = 1; i <= n; i++) {
+                v = parts[i]
+                if (!gsub(/\001/, "", v)) continue
+                while (sub(/^[[:space:]]*-[[:space:]]+/, "", v)) { }
+                k = ""
+                if (match(v, /^[[:space:]]*["\047]?[A-Za-z0-9_.@\/-]+["\047]?:([[:space:]]+|$)/)) {
+                    k = bare(substr(v, 1, RLENGTH))
+                    sub(/["\047]?:$/, "=", k)
+                    v = substr(v, RLENGTH + 1)
+                }
+                if (n == 1 && (part || key ~ /^(command|entrypoint|healthcheck)$/)) {
+                    v = plainly(v)
+                    if (v !~ /^ ?$/ && !index(words[service], " " k v " ") && !index(words[service], " " v " ")) return 0
+                    continue
+                }
+                if (((service, k v) in has)) continue
+                v = bare(v)
+                if (v ~ /^[^:]+:\/[^:]*:[A-Za-z,]+$/) sub(/:[A-Za-z,]+$/, "", v)
+                if (k == "" || k == "source=") sub(/^\.\//, dir "/", v)
+                if (!((service, k v) in has)) return 0
+            }
+            return 1
+        }
+        function say(names,    list, n, i) {
+            n = split(names, list, " ")
+            for (i = 1; i <= n; i++) if (!((service, list[i]) in said)) { print "unset|" f "|" service "|" list[i]; said[service, list[i]] = 1 }
+        }
+        function unset(s, part) {
+            if (key == "build") return # Compose uses the image that is there
+            lost = must = ""
+            if (key == "volumes" && match(s, /^(-[[:space:]]*)?(source:[[:space:]]*)?["\047]?~/)) {
+                lost = "~"
+                s = substr(s, 1, RLENGTH - 1) "\001" own["HOME"] "\001" substr(s, RLENGTH + 1)
+            }
+            s = fill(s)
+            if (lost != "" && (must || !same(s, part))) say(lost)
+        }
+        # Follows the quotes, the brackets, and the texts of several lines, and returns the line without its comment.
+        function follow(s,    i, c, start, first, from) {
+            start = first = quote == "" # here starts a value, or the first word of the line
+            for (i = 1; i <= length(s); i++) {
+                c = substr(s, i, 1)
+                if (quote != "") {
+                    if (c == "\\" && quote == "\"" || c == "\047" && quote == c && substr(s, i + 1, 1) == c) i++
+                    else if (c == quote) quote = ""
+                    continue
+                }
+                if (c ~ /[[:space:]]/) continue
+                if (c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[[:space:]]/)) { s = substr(s, 1, i - 1); break }
+                if (first && c == "-" && substr(s, i + 1, 1) ~ /^[[:space:]]?$/) { from = i; continue }
+                if (start && c ~ /[!&]/) { while (substr(s, i + 1, 1) ~ /[^[:space:]]/) i++; continue }
+                if (start && !depth && c ~ /[|>]/) { sub(/[[:space:]]+#.*$/, "", s); block = col + from; break }
+                if (first) from = i
+                first = 0
+                if (start && c ~ /["\047]/) quote = c
+                if (start && c ~ /[[{]/) { depth++; continue }
+                if (depth && c ~ /[]}]/) depth--
+                start = depth ? c ~ /[:,]/ : c == ":" && substr(s, i + 1, 1) ~ /^[[:space:]]?$/
+            }
+            sub(/[[:space:]]+$/, "", s)
+            return s
+        }
+        BEGIN {
+            f = ENVIRON["CF_PATH"]
+            dir = ENVIRON["CF_DIR"]
+            project = ENVIRON["CF_PROJECT"]
+            plain = "^(<<|extends|image|privileged|network_mode|ports|volumes|cap_add|devices)$"
+            links = "^<<:[[:space:]]*([*][A-Za-z0-9_.-]+|\\[[][*A-Za-z0-9_., -]+\\])$"
+            # sudo sets these, so .env does not decide about them.
+            own["HOME"] = "/root"
+            own["USER"] = own["LOGNAME"] = "root"
+            own["COMPOSE_PROJECT_NAME"] = project
+            own["MAIL"] = own["PATH"] = own["PWD"] = own["SHELL"] = own["TERM"] = "?"
+        }
+        # The first input: "has SERVICE ..." and more lines of its text, then "set NAME=value".
+        input == 1 && $1 == "set" {
+            sub(/^set /, "")
+            sub(/\r$/, "")
+            name = v = $0
+            sub(/[[:space:]]*=.*/, "", name)
+            sub(/^[^=]*=[[:space:]]*/, "", v)
+            if (v ~ /^".*"|^\047.*\047/) v = substr(v, 2, index(substr(v, 2), substr(v, 1, 1)) - 1)
+            else sub(/[[:space:]]+(#.*)?$|^#.*$/, "", v)
+            set[name] = v
+            next
+        }
+        input == 1 {
+            if ($1 == "has") {
+                box = $2
+                $0 = substr($0, length(box) + 6)
+                if ($1 == "port") {
+                    sub(/^port /, "")
+                    port = $1
+                    ip = $0
+                    sub(/.*"HostIp":"/, "", ip)
+                    sub(/".*/, "", ip)
+                    sub(/.*"HostPort":"/, "")
+                    sub(/".*/, "")
+                    has[box, "published=" $0] = has["", "published=" $0] = 1
+                    $0 = $0 ":" port
+                    if (ip == "") { ip = "0.0.0.0"; have($0) }
+                    $0 = ip ":" $0
+                }
+                sub(/^container_name=\//, "container_name=")
+                have($0)
+            }
+            words[box] = words[box] " " plainly($0) " "
+            words[""] = words[""] " " plainly($0) " "
+            next
+        }
         {
+            sub(/\r$/, "")
             match($0, /^ */)
             col = RLENGTH
             body = substr($0, col + 1)
-            sub(/[[:space:]]+#.*$/, "", body)
-            sub(/[[:space:]]+$/, "", body)
         }
+        block && (col >= block || body == "") { unset(body, 1); next }
+        { block = 0 }
+        quote != "" {
+            unset(body, 1)
+            if (inside && body != "") {
+                if (!col) cut = 1
+                if (col <= (key == "environment" ? entry_col : key_col)) emit("\"")
+            }
+            follow(body)
+            next
+        }
+        body ~ /^(#|$)/ { next }
+        depth {
+            unset(body)
+            body = follow(body)
+            if (key ~ plain) emit(body)
+            next
+        }
+        { body = follow(body) }
         col == 0 {
             service = key = ""
             service_col = key_col = 0
             inside = body ~ /^services[[:space:]]*:$/
             if (inside) emit("services:")
         }
-        !inside { unset(body, ""); next }
+        !inside {
+            if (col || body !~ /^name:/) unset(body) # the commands of a plan have the name of the project
+            # What services can take from a template: the names of the settings, and anchors.
+            at = index(body, ":")
+            name = bare(substr(body, 1, at - 1))
+            body = substr(body, at + 1)
+            at = match(body, /^[[:space:]]+&[A-Za-z0-9_.-]+/) ? substr(body, 1, RLENGTH) : ""
+            if (name == "<<") emit(("<<:" body) ~ links ? "<<:" body : "<<: inline")
+            else if (name ~ /^[A-Za-z0-9_.-]+$/ && (!col && body == "" || at != "" || name ~ plain || name == "environment")) emit(name ":" at (at != "" && length(body) > length(at) ? " inline" : ""))
+            next
+        }
         col == 0 { next }
         !service_col { service_col = col }
         col <= service_col {
@@ -2174,7 +2367,8 @@ emit_compose_file() {
             service = bare(service)
             key = ""
             key_col = 0
-            emit(substr(body, 1, index(body, ":")))
+            emit(body ~ /:([[:space:]]+&[A-Za-z0-9_.-]+)?$/ ? body : substr(body, 1, index(body, ":")) " inline")
+            if (cut) emit("\"")
             next
         }
         !key_col { key_col = col }
@@ -2182,26 +2376,28 @@ emit_compose_file() {
             key = body
             sub(/[[:space:]]*:.*$/, "", key)
             entry_col = 0
-        }
-        key == "environment" && entry_col != col {
-            unset(body, "")
-            if (col == key_col && body !~ /^-/) { emit(body ~ /:$/ ? body : "environment: inline"); next }
-            if (entry_col) next
-            entry_col = col
+            if (key == "environment") {
+                unset(body)
+                emit(body ~ /:([[:space:]]+[&*][A-Za-z0-9_.-]+)?$/ ? body : "environment: inline")
+                next
+            }
         }
         key == "environment" {
-            item = sub(/^-[[:space:]]*/, "", body)
+            item = sub(/^-[[:space:]]+/, "", body)
+            if (!entry_col) { entry_col = col; list = item }
             if (item) body = bare(body)
             at = index(body, item ? "=" : ":")
             name = bare(at ? substr(body, 1, at - 1) : body)
-            unset(!at || !item && at == length(body) ? "$" name : body, name)
-            emit(item ? "- " name : name ":")
+            if (name !~ /^([A-Za-z_][A-Za-z0-9_]*|<<)$/) name = ""
+            if (col != entry_col || item != list || !item && !at) name = ""
+            if (name == "" || at && (item || at < length(body))) unset(body, quote != "")
+            else if (!(name in set) && (service, name) in named) say(name)
+            if (name != "") emit(item ? "- " name : name ":")
             next
         }
-        { unset(body, "") }
-        key == "volumes" && body ~ /^(-[[:space:]]*)?(source:[[:space:]]*)?["\047]?~/ { unset("$HOME", "") }
-        key == "<<" { body = "<<:" }
-        key ~ /^(<<|image|privileged|network_mode|ports|volumes|cap_add|devices)$/ { emit(body) }' "$1"
+        { unset(body, quote != "") }
+        key == "<<" && body !~ links && body !~ /^-[[:space:]]+[*][A-Za-z0-9_.-]+$/ { body = body ~ /:$/ ? body : "<<: inline" }
+        key ~ plain { emit(body) }' input=1 - input=2 "$1"
 }
 
 emit_lastlog() {

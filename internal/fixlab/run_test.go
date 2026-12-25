@@ -186,6 +186,7 @@ func (r *run) try(l *lab, sys System) {
 	if r.make != nil {
 		r.make(r.h)
 	}
+	r.result.Program = r.h.real
 	r.open = r.h.reach()
 	r.expect(true)
 
@@ -261,6 +262,9 @@ func (r *run) try(l *lab, sys System) {
 		r.typeAll(plan.Commands)
 	}
 	if r.setup.after != nil {
+		if real() { // its port opens later than that of a stand-in
+			r.h.wait("the service to start", patience(time.Minute), func() error { return r.works(r.h) })
+		}
 		r.sameReach(r.closes) // by the commands alone
 		r.setup.after(r.h, plan)
 	}
