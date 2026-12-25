@@ -396,7 +396,7 @@ func (e *Enforcer) fixStray(ctx context.Context, server string, a HostAction) (s
 	if err != nil {
 		return "", core.EnforcementRecord{}, err
 	}
-	rec := core.EnforcementRecord{ID: a.ID, TargetID: server, Subject: "unknown", Status: core.EnforcementRolledBack}
+	rec := core.EnforcementRecord{ID: a.ID, TargetID: server, Subject: "a rule without a record", Status: core.EnforcementRolledBack}
 	if len(recs) > 0 {
 		rec = recs[0]
 	}

@@ -301,6 +301,22 @@ func RunEnforceOn(ctx context.Context, g GlobalOptions, opts EnforceOptions) (*E
 	return res, err
 }
 
+// enforceModeLine says at the start of kyuu serve who decides about a block.
+func enforceModeLine(ctx context.Context, cfg *core.Config, rt *enforcementRuntime) string {
+	mode, err := rt.enforcer.EffectiveMode(ctx)
+	if err != nil {
+		return " KYUU enforce · error · " + core.SanitizeUntrustedText(err.Error(), 240)
+	}
+	line := " KYUU enforce · mode " + string(mode)
+	if strings.TrimSpace(cfg.Enforcement.Mode) == "" {
+		line += ", enforcement.mode is not set"
+	}
+	if mode == containment.ModeApproveOnly {
+		line += " · every block waits for approval"
+	}
+	return line
+}
+
 func renderEnforceStatus(s *EnforceStatus) string {
 	var b strings.Builder
 	if s.Stopped {

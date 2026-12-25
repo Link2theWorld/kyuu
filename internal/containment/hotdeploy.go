@@ -789,6 +789,10 @@ func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req Fir
 		}, err
 	}
 
+	if isKYUUIdentity(actor) {
+		cand = c.cfg.Enforcer.wholeClient(cand)
+	}
+
 	// Always run immutable anti-lockout classifier check before policy gate so guard violations surface clearly.
 	decision := c.cfg.Enforcer.Classify(cand)
 	if decision.Verdict == VerdictDeny {

@@ -14,7 +14,7 @@ import (
 )
 
 // ModeAuto lets the deterministic enforcement classifier execute, queue for approval, or refuse each action.
-// It is the default enforcement mode. The legacy containment Engine keeps using observe/dry_run/auto_contain.
+// The legacy containment Engine keeps using observe/dry_run/auto_contain.
 const ModeAuto Mode = "auto"
 
 // ParseEnforcementMode maps enforcement.mode spellings to ModeAuto, ModeApproveOnly, ModeDryRun, or ModeObserve.

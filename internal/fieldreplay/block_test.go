@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -115,12 +116,15 @@ func TestAttacksEndAtTheFirewall(t *testing.T) {
 		t.Run(s.ID, func(t *testing.T) {
 			events, _ := replay(t, s)
 			fw, records := defend(t, events)
-			nothing, source := map[string][]string{}, map[string][]string{"web-01": {s.Steps[0].IP}}
+			client := func(n int) string {
+				return core.ClientKey(expand(strings.ReplaceAll(s.Steps[0].IP, "{r}", strconv.Itoa(n)), n))
+			}
+			nothing, source := map[string][]string{}, map[string][]string{"web-01": {client(1)}}
 			want := []map[string][]string{nothing, source}
 			switch {
 			case s.Benign, s.Set == setNotices:
 				want = want[:1]
-			case s.Expect.Ask || strings.ContainsAny(s.Steps[0].IP, ":{"): // To block an IPv6 source or many sources is to block their network, which a person approves.
+			case s.Expect.Ask || client(1) != client(2): // to block many clients is to block their network, which a person approves
 				asked := func(r anomaly.WakeRecord) bool {
 					return r.Result != nil && r.Result.ActionStatuses["pending_approval"] > 0
 				}

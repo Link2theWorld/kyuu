@@ -126,7 +126,7 @@ func (e EnforcementConfig) Configured() bool {
 		strings.TrimSpace(e.ApprovalTTL) != "" || len(e.AIApps) > 0 || e.LocalWAF.Configured()
 }
 
-// EffectiveMode returns the normalized mode, defaulting to auto.
+// EffectiveMode returns the normalized mode. KYUU acts by itself only where the configuration says auto.
 func (e EnforcementConfig) EffectiveMode() (string, error) {
 	return NormalizeEnforcementMode(e.Mode)
 }
@@ -134,9 +134,9 @@ func (e EnforcementConfig) EffectiveMode() (string, error) {
 // NormalizeEnforcementMode maps accepted spellings to auto, approve_only, dry_run, or observe.
 func NormalizeEnforcementMode(raw string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "auto":
+	case "auto":
 		return EnforcementModeAuto, nil
-	case "approve_only", "approve-only", "approve":
+	case "", "approve_only", "approve-only", "approve":
 		return EnforcementModeApproveOnly, nil
 	case "dry_run", "dry-run", "dryrun":
 		return EnforcementModeDryRun, nil
@@ -534,6 +534,18 @@ func (c *Config) EnforcementEnabled() bool {
 		}
 	}
 	return false
+}
+
+// EnforcementMode returns the mode of direct blocking, which is observe where nothing is set up for it.
+func (c *Config) EnforcementMode() string {
+	if !c.EnforcementEnabled() {
+		return EnforcementModeObserve
+	}
+	mode, err := c.Enforcement.EffectiveMode()
+	if err != nil {
+		return EnforcementModeObserve
+	}
+	return mode
 }
 
 func (c *Config) validateEnforcement(targets map[string]bool) error {

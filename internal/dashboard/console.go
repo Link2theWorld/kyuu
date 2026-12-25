@@ -228,9 +228,7 @@ func (s *Server) buildDefense(ctx context.Context, actor string) (DefenseRespons
 	var adView AutoDefenseStatusView
 	var caps ConsoleCapabilities
 	if s.cfg.AppConfig != nil {
-		if m := strings.TrimSpace(s.cfg.AppConfig.Enforcement.Mode); m != "" {
-			configuredMode = strings.ToLower(m)
-		}
+		configuredMode = s.cfg.AppConfig.EnforcementMode()
 		caps.EnforcementEnabled = s.cfg.AppConfig.EnforcementEnabled()
 		for _, t := range s.cfg.AppConfig.Targets {
 			if t.EnforceChannelConfigured() {
