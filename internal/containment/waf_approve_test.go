@@ -349,8 +349,9 @@ func TestStopBetweenDecisionAndRule(t *testing.T) {
 }
 
 func TestApprovedUpdateRestoresThePreviousRule(t *testing.T) {
+	const earlier = "KYUU earlier rule req=enf_0 expires=2026-12-30T14:00:00Z origin=kyuu"
 	h := newApproveHarness(t, nil)
-	h.zone.rules = []map[string]any{{"id": "own_rule", "action": "log", "expression": `http.host eq "www.example.test"`, "description": "written by a person", "enabled": true}}
+	h.zone.rules = []map[string]any{{"id": "own_rule", "action": "log", "expression": `http.host eq "www.example.test"`, "description": earlier, "enabled": true}}
 	id := h.queue(func(s *cloudflare.WAFRuleSpec) { s.RuleID = "own_rule" })
 	if _, err := h.ctrl.ApproveWAFRule(context.Background(), id, "cli:operator", "cli"); err != nil {
 		t.Fatal(err)
@@ -361,7 +362,7 @@ func TestApprovedUpdateRestoresThePreviousRule(t *testing.T) {
 	if _, err := h.ctrl.RollbackAction(context.Background(), id, "cli:operator", ""); err != nil {
 		t.Fatal(err)
 	}
-	if live := h.zone.live(); len(live) != 1 || live[0]["action"] != "log" || live[0]["description"] != "written by a person" {
+	if live := h.zone.live(); len(live) != 1 || live[0]["action"] != "log" || live[0]["description"] != earlier {
 		t.Fatalf("the previous rule was not restored: %v", live)
 	}
 
