@@ -159,12 +159,13 @@ func ruleByHand(server string, allow, paths []string) string {
 
 // withoutRule takes the lines with a mark out of some files. A service can run these steps, unlike the script that adds
 // the lines. Like the script, they open a file and then check what is open: the account that owns the directory can put a
-// link to another file there at any time. Without -a, grep leaves out comments in an old Chinese encoding.
+// link to another file there at any time. Without -a, grep leaves out comments in an old Chinese encoding, and it gives
+// the last line an end also when it had none.
 func withoutRule(w *website.WebServer, mark string, files []string) []step {
 	kept := "/run/" + mark
 	var out []step
 	for _, f := range files {
-		out = append(out, run(`sh -c 'umask 077; it=/proc/self/fd/3; [ -f %[2]s ] && exec 3<%[2]s && [ "$(readlink $it) $(stat -L -c %%h $it)" = "%[2]s 1" ] && grep -avF %[1]s $it >%[3]s && cat %[3]s >$it && rm %[3]s'`, mark, f, kept))
+		out = append(out, run(`sh -c 'umask 077; it=/proc/self/fd/3; [ -f %[2]s ] && exec 3<%[2]s && [ "$(readlink $it) $(stat -L -c %%h $it)" = "%[2]s 1" ] && grep -avF %[1]s $it >%[3]s && { [ -z "$(tail -c 1 $it)" ] || truncate -s -1 %[3]s; } && cat %[3]s >$it && rm %[3]s'`, mark, f, kept))
 	}
 	web := w.Exe
 	if w.Container != "" {

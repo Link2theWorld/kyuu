@@ -44,7 +44,7 @@ func TestRulesOfTwoPanelsInOneFile(t *testing.T) {
 	if strings.Contains(left, "a.example.com") || !strings.Contains(left, "b.example.com") || do(first.Undo[0]) != left {
 		t.Errorf("after the first undo:\n%s", left)
 	}
-	if got := do(second.Undo[0]); got != "-rw-r--r-- "+settings+"\n" {
+	if got := do(second.Undo[0]); got != "-rw-r--r-- "+settings {
 		t.Errorf("after both:\n%q", got)
 	}
 
