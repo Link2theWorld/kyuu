@@ -117,7 +117,7 @@ func (d *abuseDesk) prepare(ctx context.Context, opts AbuseOptions) (*AbusePrepa
 			}
 		}
 	}
-	own, names, err := d.ours()
+	own, names, err := d.ours(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +224,7 @@ func removeLetter(r core.AbuseReport) {
 }
 
 // ours returns the addresses that KYUU must not report, and the names of the servers.
-func (d *abuseDesk) ours() ([]netip.Prefix, []string, error) {
+func (d *abuseDesk) ours(ctx context.Context) ([]netip.Prefix, []string, error) {
 	allowed, err := d.cfg.Enforcement.ParsedAllowCIDRs()
 	if err != nil {
 		return nil, nil, err
@@ -241,6 +241,15 @@ func (d *abuseDesk) ours() ([]netip.Prefix, []string, error) {
 	}
 	for _, a := range enforcementTargetAddrs(d.cfg.Targets) {
 		add(a.String())
+	}
+	owners, err := d.store.Owners(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, o := range owners {
+		if !o.Removed && o.How != core.SeenVisitors {
+			add(o.Address)
+		}
 	}
 	if addrs, err := net.InterfaceAddrs(); err == nil {
 		for _, a := range addrs {
