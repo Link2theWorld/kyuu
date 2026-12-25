@@ -160,6 +160,8 @@ const T = {
   'w:host_key_changed': ['服务器身份和以前不同', 'Server identity changed', '서버 신원이 바뀜', 'サーバーの身元が変わりました'],
   'w:ports': ['没读到开放的端口', 'Open ports not read', '열린 포트를 읽지 못함', '開いているポートを読み取れません'],
   'w:no_results': ['没有体检结果', 'No check results', '점검 결과 없음', '点検結果がありません'],
+  'w:log_format': ['认不出这种日志格式', 'Log format not recognized', '로그 형식을 인식하지 못함', 'ログの形式を認識できません'],
+  'w:log_long': ['日志太大，没读完', 'Log too large to read in full', '로그가 너무 커서 다 읽지 못함', 'ログが大きすぎて最後まで読めません'],
   'w:other': ['运行 kyuu audit 看原因', 'Run kyuu audit for the reason', 'kyuu audit를 실행해 원인 확인', 'kyuu audit を実行して原因を確認'],
   inTerminal: ['原因写在 KYUU 的终端里', 'The reason is in the terminal of KYUU', '원인은 KYUU의 터미널에 있습니다', '原因は KYUU のターミナルに出ています'],
   'k:trust': ['信任的登录钥匙', 'Trusted login keys', '신뢰하는 로그인 키', '信頼するログイン用の鍵'],

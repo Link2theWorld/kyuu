@@ -1137,6 +1137,11 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		consoleAudits = audits
 	}
 
+	abuseSvc := newAbuseService(ctx, g, cfg, st, AbuseOptions{AccessLogs: opts.AccessLogPaths, SSHLogs: opts.SSHLogPaths}, writeOut, func() {
+		publishDashEvent(dashboard.StreamEvent{Kind: "info", Summary: "Abuse reports changed"})
+	})
+	defer abuseSvc.Close()
+
 	var dashConsole *dashboardConsoleController
 	if enableDashboard {
 		dashboardInteractive := opts.DashboardInteractive || cfg.Dashboard.Interactive
@@ -1191,6 +1196,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			Console:           dashConsole,
 			Chat:              chat,
 			Audits:            consoleAudits,
+			Abuse:             abuseSvc,
 			Locked:            locked.Load,
 			Coverage:          resultStore{st, cfg}.Coverage,
 			Command:           g.commandLine,

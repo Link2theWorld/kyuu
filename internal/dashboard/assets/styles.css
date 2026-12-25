@@ -269,7 +269,7 @@ svg { display: block; flex: none; }
 /* Rows */
 .rows > li + li { border-top: 1px solid var(--line); }
 .row { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 60px; padding: 10px 0; text-align: left; }
-.row .grow { flex: 1; min-width: 0; }
+.row .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .row b { display: block; font-weight: 600; }
 .row .sub { font-size: 13px; color: var(--muted); }
 .row > .chev { color: var(--muted); transition: transform .18s; }
@@ -298,6 +298,17 @@ svg { display: block; flex: none; }
 .step[aria-pressed="true"] { color: var(--muted); }
 .step[aria-pressed="true"] i { background: var(--good); color: var(--card); }
 .step[aria-pressed="true"] i svg { display: block; } .step[aria-pressed="true"] i span { display: none; }
+
+/* Letters */
+.letter { display: flex; align-items: center; gap: 12px; }
+.letter .row { flex: 1; min-width: 0; }
+.tick { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: 99px; background: var(--inset); color: transparent; }
+.tick[aria-pressed="true"] { background: var(--good); color: var(--card); }
+.acts-line { display: flex; flex-wrap: wrap; gap: 10px; }
+.needs { display: grid; gap: 10px; }
+dialog p { margin-top: 10px; overflow-wrap: anywhere; }
+dialog .rows { max-height: 40vh; margin-top: 10px; overflow-y: auto; }
+dialog .row { min-height: 0; }
 
 /* Tiles */
 .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }

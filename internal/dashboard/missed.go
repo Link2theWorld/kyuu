@@ -76,6 +76,8 @@ var missReasons = []struct {
 	{"permission", regexp.MustCompile(`(?i)permission denied|not permitted|insufficient access|(status|HTTP) 403`)},
 	{"not_found", regexp.MustCompile(`(?i)no such file|not a directory`)},
 	{"empty", regexp.MustCompile(`no host data|no \.json files`)},
+	{"log_format", regexp.MustCompile(`no line has a request`)},
+	{"log_long", regexp.MustCompile(`log is too long`)},
 	{"unreachable", regexp.MustCompile(`(?i)connection refused|connection reset|timeout|timed out|deadline exceeded|no route to host|network is unreachable|no such host|host is down|no answer from|no address for|handshake failed: EOF`)},
 }
 

@@ -1,4 +1,5 @@
 import { REASONS, makeT } from './i18n.js';
+import { report, reports, waitingReports } from './abuse.js';
 import { alertCopy } from './alerts.js';
 import { createChat } from './chat.js';
 import { html, put } from './html.js';
@@ -332,7 +333,7 @@ const VIEWS = {
       <section class="card c8">${head('protection', t('sixAreas'))}${meters()}</section>
       ${gapLine(true)}
       <section class="card c12">${head('block', t('blocking'), '', d.interactive ? '' : html`<span class="pill go-end">${t('readOnly')}</span>`)}<div class="segs">${modes().map(seg)}</div>${modeHint()}</section>
-      ${list('list', 'waiting', pending)}${list('block', 'blocked', active)}</div>`;
+      ${list('list', 'waiting', pending)}${list('block', 'blocked', active)}${reports(t, d, head, when)}</div>`;
   },
   chat: () => (d.interactive ? chat.view(menu, modeMenu(), engineMenu()) : html`<section class="card"><div class="start"><i class="face">${mark(48, 'beat')}</i><h3>${t('chatOff')}</h3>${command(t, 'serve', d.commands.serve)}</div></section>`),
 };
@@ -353,6 +354,10 @@ const engineName = (id) => ENGINE_NAME[id] || t(id === 'rules' ? 'aiRules' : 'ai
 const engineMenu = () => menu('engine', html`${icon('spark', 17)}${engineName(d.engine)}`, t('aiEngine'), d.engines.map((e) => ({ attr: html`data-engine="${e.id}"${e.state === 'missing' || e.state === 'key' ? ' disabled' : ''}`, label: engineName(e.id), note: t(ENGINE_NOTE[e.state]), on: e.id === d.engine })));
 async function change(b, k) {
   if ('audit' in k) setHome(await api('audits', {}));
+  else if (k.abuse) {
+    const next = await report(t, d, $('ask'), k);
+    if (next) setHome(next);
+  }
   else if (k.verb) {
     await api(`enforcement/${encodeURIComponent(k.id)}/${k.verb}`, {});
     setHome(await api('home'));
@@ -431,7 +436,7 @@ function dropStale() {
 }
 function side() {
   const open = d.intrusions.filter((x) => doneCount(x) < 4).length;
-  const counts = { chat: chat.waiting(), intrusions: open, alerts: d.alerts.length, protection: chat.waitingElsewhere() };
+  const counts = { chat: chat.waiting(), intrusions: open, alerts: d.alerts.length, protection: chat.waitingElsewhere() + waitingReports(d) };
   const tone = { chat: ' ask', intrusions: ' intr', alerts: '', protection: ' ask' };
   put($('side'), html`<div class="brand">${mark(34, `beat${d.intrusion ? ' fast' : ''}`)}<span class="word" role="img" aria-label="KYUU"></span></div><nav class="nav">${PAGES.map((p) => html`<a href="#${p}"${p === ui.page ? html` aria-current="page"` : ''}>${icon(p, 21)}<span>${t(p)}</span>${counts[p] ? html`<span class="count${tone[p]}">${counts[p]}</span>` : ''}</a>`)}${levelsLink()}</nav>`);
 }
@@ -455,7 +460,7 @@ document.addEventListener('click', async (e) => {
   else if ('themeToggle' in k) ui.theme = saved('kyuuTheme', ui.theme === 'dark' ? 'light' : 'dark');
   else if (k.open) { ui.open = ui.open === k.open ? null : k.open; ui.missing = ''; }
   else if (k.urgency) ui.urgency = k.urgency;
-  else if (k.mode || k.engine || k.verb || k.step || 'audit' in k) {
+  else if (k.mode || k.engine || k.verb || k.step || k.abuse || 'audit' in k) {
     if (b.ariaDisabled === 'true' || !(await act(b, () => change(b, k)))) return;
   }
   else if (k.copy) {
