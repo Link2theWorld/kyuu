@@ -125,6 +125,33 @@ func TestInstalledVersions(t *testing.T) {
 	}
 }
 
+// Of the versions that a manifest allows, the first one that it names.
+func TestVersionThatAManifestAllows(t *testing.T) {
+	for file, specs := range map[string]map[string]string{
+		"package.json": {
+			"^1.5.0": "1.5.0", "~1.5": "1.5", ">=1.0.0 <2.0.0": "1.0.0", ">= 1.0.0": "1.0.0", "^1.0.0 || ^2.0.0": "1.0.0", "1.x": "1", "1.2.*": "1.2", "1": "1",
+			"1.0.0 - 1.9.9": "1.0.0", "<=1.5.0": "1.5.0", "^1.0.0-rc.1": "1.0.0-rc.1", "v1": "1",
+			"*": "", "": "", "latest": "", "<2.0.0": "", ">1.0.0": "", ">1.0.0 <=1.5.0": "1.5.0",
+		},
+		"requirements.txt": {
+			">=2.0": "2.0", ">= 2.0, < 3": "2.0", "<3,>=2.0": "2.0", "~=2.1": "2.1", "==2.*": "2", "<=2.5": "2.5", ">=2.0rc1": "2.0rc1",
+			"": "", "<3": "", ">2": "", "!=2.0": "", "!=2.0,>=1.9": "1.9",
+		},
+	} {
+		for spec, want := range specs {
+			content := "flask" + spec + "\n"
+			if file == "package.json" {
+				content = `{"dependencies": {"axios": "` + spec + `"}}`
+			}
+			root := t.TempDir()
+			deps := collectors.Dependencies(root, filepath.Join(root, file), "/srv/"+file, content)
+			if len(deps) != 1 || deps[0].Version != "" || deps[0].Allowed() != want {
+				t.Errorf("%s with %q: %+v, want %q", file, spec, deps, want)
+			}
+		}
+	}
+}
+
 // The fix needs more than the version: what stands in the manifest, and how the program was installed.
 func TestInstalledDependencyDetails(t *testing.T) {
 	root := t.TempDir()

@@ -16,10 +16,15 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
 )
 
-// InstalledDependencies returns the packages that a manifest asks for, in the versions that are in use: installed beside
-// it, or named by its lock file. The manifest alone tells the version only when it allows no other, so packages of which
-// nothing else is known are left out. Nothing above root belongs to the manifest.
+// InstalledDependencies returns the packages of a manifest whose version is known, see Dependencies.
 func InstalledDependencies(root, file, manifestPath, content string) []DependencyEntry {
+	return slices.DeleteFunc(Dependencies(root, file, manifestPath, content), func(d DependencyEntry) bool { return d.Version == "" })
+}
+
+// Dependencies returns the packages that a manifest asks for, in the versions that are in use: installed beside it, or
+// named by its lock file. The manifest alone tells the version only when it allows no other, so a package of which
+// nothing else is known has none. Nothing above root belongs to the manifest.
+func Dependencies(root, file, manifestPath, content string) []DependencyEntry {
 	dir := filepath.Dir(file)
 	switch base := filepath.Base(file); {
 	case base == "package.json":
@@ -36,6 +41,30 @@ func InstalledDependencies(root, file, manifestPath, content string) []Dependenc
 		return ParseDockerfile(manifestPath, content)
 	}
 	return nil
+}
+
+var (
+	afterOperator = regexp.MustCompile(`([<>=~^!])\s+`)
+	// allowed matches a term of a range that allows the version in it.
+	allowed = regexp.MustCompile(`^(?:\^|~>?|~=|[<>]=|={1,3})?v?([0-9][0-9A-Za-z.+-]*?)(?:\.[xX*])*$`)
+)
+
+// Allowed returns the first version that the manifest names among those it allows, such as 1.5.0 for "^1.5.0". It
+// returns "" when it names none, or when a lock file decides.
+func (d DependencyEntry) Allowed() string {
+	if d.LockFile != "" {
+		return ""
+	}
+	spec := d.Spec
+	if m := reRequirement.FindStringSubmatch(spec); d.Ecosystem == "PyPI" && m != nil {
+		spec = m[2]
+	}
+	for _, term := range strings.FieldsFunc(afterOperator.ReplaceAllString(spec, "$1"), func(r rune) bool { return strings.ContainsRune(" ,|", r) }) {
+		if m := allowed.FindStringSubmatch(term); m != nil {
+			return m[1]
+		}
+	}
+	return ""
 }
 
 // Installation says how the package was installed, as far as that is known. A fix needs it.
@@ -132,19 +161,16 @@ func installedNodePackages(root, dir, manifestPath, content string) []Dependency
 	for name := range manifest.DevDependencies {
 		withoutDev = withoutDev || installed(name) == ""
 	}
-	out := deps[:0]
-	for _, d := range deps {
+	for i := range deps {
+		d := &deps[i]
 		d.Tool, d.LockFile, d.Workspace, d.Builds = tool, lockFile, workspace, manifest.Scripts["build"] != ""
 		if v := installed(d.Package); v != "" {
 			d.Version, d.Installed, d.WithoutDev = v, true, withoutDev
 		} else if v := locked(d.Package, d.Spec); v != "" {
 			d.Version = v
 		}
-		if d.Version != "" {
-			out = append(out, d)
-		}
 	}
-	return out
+	return deps
 }
 
 var reBunPackage = regexp.MustCompile(`(?m)^\s*"([^"]+)": \["(?:@[^@"]+/)?[^@"]+@([^"]+)"`)
@@ -228,17 +254,14 @@ func installedPythonPackages(dir, manifestPath, content string) []DependencyEntr
 			installed[pythonName(name)] = version
 		}
 	}
-	out := deps[:0]
-	for _, d := range deps {
+	for i := range deps {
+		d := &deps[i]
 		d.Tool = "pip"
 		if venv != "" {
 			d.Venv, d.Version, d.Installed, d.ToolVersion = path.Join(path.Dir(manifestPath), venv), installed[pythonName(d.Package)], true, installed["pip"]
 		}
-		if d.Version != "" {
-			out = append(out, d)
-		}
 	}
-	return out
+	return deps
 }
 
 // pythonEnvironment returns the name of the virtual environment in dir, or "".
