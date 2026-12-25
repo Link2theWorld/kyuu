@@ -40,6 +40,8 @@ var (
 	ErrLedgerRequired = errors.New("cloudflare: audit ledger is required before executing approved WAF action")
 	// ErrRemovalUnrecorded means that the rule is gone and the audit ledger could not take the entry about it.
 	ErrRemovalUnrecorded = errors.New("cloudflare: the rule is gone, but the audit ledger has no entry about it")
+	// ErrWAFRuleNotOwned rejects the change of a rule that KYUU did not add.
+	ErrWAFRuleNotOwned = errors.New("cloudflare: the rule was not created by KYUU, or by an earlier version; create a new rule instead")
 	// ErrApprovalRequired indicates a missing or mismatched human approval record.
 	ErrApprovalRequired = errors.New("cloudflare: explicit human approval record is required")
 	// ErrUnauthorizedApprover indicates an approver ID outside the configured AllowedApprovers allowlist.
@@ -815,7 +817,7 @@ func (g *WAFApprovalGate) InspectCustomRules(ctx context.Context, zoneID string)
 }
 
 // UpsertCustomRule validates a structured WAFRuleSpec, writes mandatory pre-execution Audit Ledger entries,
-// and creates (POST) or modifies in-place (PATCH, saving previous expression for rollback) a Cloudflare WAF rule.
+// and creates (POST) a Cloudflare WAF rule or modifies one of KYUU in place (PATCH, saving previous expression for rollback).
 func (g *WAFApprovalGate) UpsertCustomRule(
 	ctx context.Context,
 	spec WAFRuleSpec,
@@ -944,9 +946,10 @@ func (g *WAFApprovalGate) UpsertCustomRule(
 		if prev == nil {
 			return WAFAppliedRule{}, fmt.Errorf("cloudflare: rule %s not found in ruleset %s", norm.RuleID, rs.ID)
 		}
+		// The behavior rules of earlier versions have no mark. Those versions changed no rule of the user into one.
 		managed, _, _ := ParseKYUUWAFDescription(prev.Description)
-		if !managed && (norm.Predicate.Behavior != nil || approverID == AutoDefenseApproverID) {
-			return WAFAppliedRule{}, fmt.Errorf("cloudflare: rule %s was not created by KYUU; changing it needs the approval of a person", norm.RuleID)
+		if !isAddedByKYUU(prev.Description) && (!managed || norm.Predicate.Behavior == nil) {
+			return WAFAppliedRule{}, fmt.Errorf("%w (rule %s)", ErrWAFRuleNotOwned, norm.RuleID)
 		}
 		existingRulesetID = rs.ID
 	}
@@ -995,10 +998,7 @@ func (g *WAFApprovalGate) UpsertCustomRule(
 		return WAFAppliedRule{}, fmt.Errorf("cloudflare: append WAF execution to ledger: %w", err)
 	}
 
-	desc := fmt.Sprintf("KYUU %s req=%s expires=%s", firstCFString(norm.Name, "auto-defense"), reqID, expiresAt.Format(time.RFC3339))
-	if prev == nil || isAddedByKYUU(prev.Description) {
-		desc += addedByKYUU
-	}
+	desc := fmt.Sprintf("KYUU %s req=%s expires=%s", firstCFString(norm.Name, "auto-defense"), reqID, expiresAt.Format(time.RFC3339)) + addedByKYUU
 	payload := cfCustomRulePayload{
 		Action:      string(action),
 		Expression:  expr,

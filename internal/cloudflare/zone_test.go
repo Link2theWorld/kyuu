@@ -374,36 +374,40 @@ func TestForgottenRuleEndsAtItsExpiry(t *testing.T) {
 	}
 }
 
-func TestOnlyAPersonChangesARuleOfTheUser(t *testing.T) {
-	z, gate := newTestZone(t, usersRules()...)
+func TestNobodyChangesARuleOfTheUser(t *testing.T) {
 	ctx := context.Background()
-	change := func(approver string) (WAFAppliedRule, error) {
-		return gate.UpsertCustomRule(ctx, WAFRuleSpec{
-			RuleID: z.sets[WAFPhaseCustom].rules[1]["id"].(string), Action: WAFActionBlock, TTL: time.Hour,
-			Predicate: WAFRulePredicate{PathPrefixes: []string{"/wp-login"}},
-		}, WAFRuleGuard{}, HumanApproval{ApproverID: approver, ApprovedAt: zoneNow})
-	}
-	if _, err := change(AutoDefenseApproverID); err == nil {
-		t.Error("changed without the approval of a person")
-	}
-	if got := z.foreign(WAFPhaseCustom); !sameRules(got, usersRules()) {
-		t.Fatalf("rules of the user: %v", got)
-	}
-
-	if _, err := change("alice"); err != nil {
-		t.Fatal(err)
-	}
-	if got := z.ours(WAFPhaseCustom); len(got) != 1 || got[0]["action"] != "block" {
-		t.Fatalf("approved change: %v", got)
-	}
-	if _, err := gate.RemoveForgotten(ctx, zoneNow.Add(48*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := gate.RevokeExpired(ctx, zoneNow.Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if got := z.foreign(WAFPhaseCustom); !sameRules(got, usersRules()) || len(z.ours(WAFPhaseCustom)) > 0 {
-		t.Fatalf("after the expiry: %v", z.sets[WAFPhaseCustom].rules)
+	// Earlier versions did after an approval, and put no mark on the rule.
+	const changed = "KYUU auto-defense req=enf_1 expires=2026-12-24T13:00:00Z"
+	theirs := zoneRule{"action": "skip", "expression": "(ip.src eq 203.0.113.9)", "description": "allow my office", "enabled": true}
+	for _, description := range []string{theirs["description"].(string), changed} {
+		rule := maps.Clone(theirs)
+		rule["description"] = description
+		z, gate := newTestZone(t, rule)
+		id := z.sets[WAFPhaseCustom].rules[0]["id"].(string)
+		for _, approver := range []string{AutoDefenseApproverID, "alice"} {
+			_, err := gate.UpsertCustomRule(ctx, WAFRuleSpec{
+				RuleID: id, Action: WAFActionBlock, TTL: time.Hour, Predicate: WAFRulePredicate{PathPrefixes: []string{"/wp-login"}},
+			}, WAFRuleGuard{}, HumanApproval{ApproverID: approver, ApprovedAt: zoneNow})
+			if !errors.Is(err, ErrWAFRuleNotOwned) || len(z.writes) > 0 {
+				t.Errorf("%q changed by %s: %v %v", description, approver, err, z.writes)
+			}
+		}
+		if description != changed {
+			continue
+		}
+		gate.TrackAppliedRules([]WAFAppliedRule{{
+			RequestID: "enf_1", RulesetID: z.sets[WAFPhaseCustom].id, RuleID: id, ExpiresAt: zoneNow.Add(time.Hour), WasUpdated: true,
+			PreviousExpression: theirs["expression"].(string), PreviousAction: "skip", PreviousDescription: theirs["description"].(string),
+		}})
+		if _, err := gate.RemoveForgotten(ctx, zoneNow.Add(48*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := gate.RevokeExpired(ctx, zoneNow.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if got := z.foreign(WAFPhaseCustom); !sameRules(got, []zoneRule{theirs}) {
+			t.Fatalf("after the expiry: %v", z.sets[WAFPhaseCustom].rules)
+		}
 	}
 }
 
