@@ -48,10 +48,11 @@ func TestNotesMatchTheirSentences(t *testing.T) {
 			if !filled[v[1]] {
 				t.Errorf("%s: %s leaves {%s} empty", at, code, v[1])
 			}
-			delete(filled, v[1])
 		}
 		for name := range filled {
-			t.Errorf("%s: %s has no {%s}", at, code, name)
+			if !strings.Contains(text, "{"+name+"}") {
+				t.Errorf("%s: %s has no {%s}", at, code, name)
+			}
 		}
 		return true
 	})

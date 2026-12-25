@@ -84,13 +84,6 @@ func BuiltinTemplates() []core.RemediationTemplate {
 			NotesPattern: "Remove direct origin DNS exposure for {{hostname}} and route management access through Cloudflare Tunnel with Cloudflare Access MFA.",
 		},
 		core.StaticRemediationTemplate{
-			TemplateID: TemplateZT04SegmentNetwork,
-			CommandPatterns: []string{
-				"sudo ufw deny in from any to any port {{target_port}} proto tcp",
-			},
-			NotesPattern: "Segment internal east-west traffic so {{service}} ({{target_host}}:{{target_port}}) only accepts connections from authorized application peers.",
-		},
-		core.StaticRemediationTemplate{
 			TemplateID: TemplateZT05AddRouteAuth,
 			CommandPatterns: []string{
 				"# Add forward_auth / OAuth2-Proxy / basic_auth middleware to {{proxy_kind}} route {{route}} in {{config_path}}",

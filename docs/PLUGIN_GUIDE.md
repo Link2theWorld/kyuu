@@ -398,8 +398,9 @@ func evaluate(ctx context.Context, eval core.EvalContext) ([]core.Finding, error
 			LastSeenAt:   eval.Now,
 		}
 		finding.SetEvidence(map[string]any{
-			"container_name":   container,
-			"dest_port":        port,
+			"container":        container,
+			"destination_ip":   ip,
+			"port":             port,
 			"connection_count": numField(f.Data["connection_count"]),
 		})
 		finding.EnsureFingerprint(fmt.Sprintf("%s:%d", ip, port))
@@ -409,7 +410,7 @@ func evaluate(ctx context.Context, eval core.EvalContext) ([]core.Finding, error
 }
 ```
 
-Register it with `reg.RegisterRule(egressplus.DirectSMTPRule())`. The finding reuses the built-in `EGRESS-02/block-anomalous-egress` template, so no new remediation commands are introduced.
+Register it with `reg.RegisterRule(egressplus.DirectSMTPRule())`. The finding reuses the built-in `EGRESS-02/block-anomalous-egress` template, which reads `container`, `destination_ip` and `port` from the evidence, so no new remediation commands are introduced.
 
 ---
 
@@ -505,7 +506,7 @@ A collector that observes a target from outside (a network probe, an internet sc
 | `Fact.Kind` | `Fact.Key` format | `Fact.Data` fields |
 |---|---|---|
 | `egress.policy` | `<backend>` or `docker_network:<name>` | `source` (`iptables` / `nftables` / `ufw` / `docker_network`), `active` (bool), `default_policy` (string), `unrestricted_outbound` (bool), `unrestricted_cidrs` (`[]string`), `rule_count` (int), `rules` (`[]string`, normalized summaries), `is_core_host` (bool); Docker networks add `network_id`, `network_name`, `driver` (string), `internal`, `ip_masquerade` (bool), `subnets`, `containers` (`[]string`) |
-| `egress.connection` | `<proto>:<ip>:<domain>:<port>:<container>:<process>` | `ip`, `domain`, `proto`, `container`, `process` (string), `port` (int), `connection_count` (int), `max_duration_seconds` (int), `had_prior_dns` (bool), `is_public_ip` (bool), `observed_endpoints` (`[]string`), `first_seen`, `last_seen` (RFC3339 string), `sources` (`[]string`) |
+| `egress.connection` | `<proto>:<ip>:<domain>:<port>:<container>:<process>` | `ip`, `domain`, `proto`, `container`, `process` (string), `port` (int), `connection_count` (int), `max_duration_seconds` (int), `had_prior_dns` (bool, absent when the target has no log of DNS lookups), `is_public_ip` (bool), `observed_endpoints` (`[]string`), `first_seen`, `last_seen` (RFC3339 string), `sources` (`[]string`) |
 | `egress.dns` | `<domain>` | `domain` (string), `containers` (`[]string`), `resolved_ips` (`[]string`), `first_seen`, `last_seen` (RFC3339 string) |
 | `cloud.security_group` | `<provider>:<group_id>` | `group_id`, `group_name` (string), `attached_host` (target ID string), `is_core_host` (bool), and either `unrestricted_outbound` / `unrestricted_egress` / `allow_all_outbound` (bool) with `unrestricted_cidrs` (`[]string`), or `egress_rules` / `outbound_rules` (list of `direction`, `action`, `cidr`, `protocol`, `port`) |
 
@@ -572,7 +573,7 @@ The Windows collector (`scripts/kyuu-windows-collect.ps1`, output format `kyuu-w
 
 | `Fact.Kind` | `Fact.Key` format | `Fact.Data` fields |
 |---|---|---|
-| `zt04.eastwest_probe` | `<source_node>-><host>:<port>` | `source_node`, `target_host`, `target_kind` (`database` / `internal_api`), `service` (string), `target_port`, `latency_ms` (int), `reachable` (bool). Emitted only when the opt-in TCP-handshake collector is enabled |
+| `zt04.eastwest_probe` | `<source_node>-><host>:<port>` | `source_node`, `target_host`, `target_kind` (`database` / `internal_api`), `service` (string), `target_port`, `latency_ms` (int), `reachable` (bool), and for a connection that was made `source_address`, `target_address` (string). Emitted only when the opt-in TCP-handshake collector is enabled |
 | `zt05.route_auth` | `<proxy>:<path>:<idx>:<host><route>` | `proxy_kind`, `config_path`, `host`, `path`, `upstream`, `auth_mechanism` (string), `public`, `requires_auth`, `auth_configured`, `requires_rate_limit`, `rate_limit_configured` (bool) |
 | `zt05.auth_policy` | `<path>:<line>:<idx>:<policy_kind>` | `config_path`, `policy_kind`, `subject_name`, `finding_reason` (string), `line` (int), `expiry_enabled`, `rate_limit_enabled` (bool) |
 

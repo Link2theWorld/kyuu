@@ -4,12 +4,15 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
 const (
@@ -22,9 +25,6 @@ const (
 
 	// RuleZT04EastWestUnsegmented flags internal DB or internal API ports reachable from edge/test nodes.
 	RuleZT04EastWestUnsegmented = "zt04.eastwest_unsegmented_service"
-
-	// TemplateZT04SegmentNetwork is the deterministic remediation template ID for ZT-04 findings.
-	TemplateZT04SegmentNetwork = "ZT-04/segment-east-west-network"
 )
 
 // EastWestTarget defines one internal database or internal API port checked during an opt-in ZT-04 probe.
@@ -105,25 +105,29 @@ func (c *EastWestProbeCollector) Collect(ctx context.Context, target core.Target
 		probeCtx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
 		start := time.Now()
 		conn, err := c.cfg.DialContext(probeCtx, "tcp", addr)
-		latencyMs := int(time.Since(start).Milliseconds())
-		reachable := false
-		if err == nil && conn != nil {
-			// Immediately close the TCP socket after handshake: send ZERO bytes, read ZERO bytes, attempt ZERO auth.
-			_ = conn.Close()
-			reachable = true
-		}
-		cancel()
-
-		factKey := fmt.Sprintf("%s->%s:%d", sourceNode, host, t.Port)
-		facts = append(facts, core.NewFact(c.ID(), targetID, FactKindZT04EastWestProbe, factKey, map[string]any{
+		data := map[string]any{
 			"source_node": sourceNode,
 			"target_host": host,
 			"target_port": t.Port,
 			"target_kind": kind,
 			"service":     svc,
-			"reachable":   reachable,
-			"latency_ms":  latencyMs,
-		}))
+			"reachable":   false,
+			"latency_ms":  int(time.Since(start).Milliseconds()),
+		}
+		if err == nil && conn != nil {
+			data["reachable"] = true
+			for key, end := range map[string]net.Addr{"source_address": conn.LocalAddr(), "target_address": conn.RemoteAddr()} {
+				if a, ok := end.(*net.TCPAddr); ok {
+					data[key] = a.AddrPort().Addr().Unmap().WithZone("").String()
+				}
+			}
+			// Immediately close the TCP socket after handshake: send ZERO bytes, read ZERO bytes, attempt ZERO auth.
+			_ = conn.Close()
+		}
+		cancel()
+
+		factKey := fmt.Sprintf("%s->%s:%d", sourceNode, host, t.Port)
+		facts = append(facts, core.NewFact(c.ID(), targetID, FactKindZT04EastWestProbe, factKey, data))
 	}
 
 	return facts, nil
@@ -208,33 +212,25 @@ func evaluateZT04EastWestRules(eval core.EvalContext) ([]core.Finding, error) {
 			impact = core.ImpactDataExposure
 		}
 
-		plan := core.RemediationPlan{
-			TemplateID: TemplateZT04SegmentNetwork,
-			Params: map[string]string{
-				"source_node": sourceNode,
-				"target_host": targetHost,
-				"target_port": strconv.Itoa(targetPort),
-				"service":     svc,
-			},
-			Commands: []string{
-				fmt.Sprintf("sudo ufw deny in from any to any port %d proto tcp", targetPort),
-			},
-			Notes: fmt.Sprintf("Restrict east-west access to %s (%s:%d) so edge or test node %s cannot connect directly without explicit service allowlisting.",
-				svc, targetHost, targetPort, sourceNode),
+		// The host that has the port refuses the machine that tried it, so the finding is about that host if it was audited.
+		sourceAddr, targetAddr := strVal(f.Data, "source_address"), strVal(f.Data, "target_address")
+		owner := hostWithAddress(eval, targetAddr)
+		if owner == "" {
+			owner = sourceNode
 		}
 
 		assetID := fmt.Sprintf("%s:eastwest:%s:%d", sourceNode, targetHost, targetPort)
 		finding := core.Finding{
 			RuleID:   RuleZT04EastWestUnsegmented,
 			Module:   ModuleID,
-			Title:    fmt.Sprintf("Unsegmented %s %s:%d reachable from %s", svc, targetHost, targetPort, sourceNode),
+			Title:    fmt.Sprintf("%s %s:%d reachable from %s", svc, targetHost, targetPort, sourceNode),
 			Severity: severity,
 			Impact:   impact,
 			Asset: core.Asset{
 				Type:     "internal_endpoint",
 				ID:       assetID,
 				Name:     svc,
-				Host:     sourceNode,
+				Host:     owner,
 				Location: fmt.Sprintf("%s:%d", targetHost, targetPort),
 				Scope:    core.AssetScopeHost,
 			},
@@ -248,9 +244,17 @@ func evaluateZT04EastWestRules(eval core.EvalContext) ([]core.Finding, error) {
 				fmt.Sprintf("unsegmented east-west TCP access to %s:%d (%s)", targetHost, targetPort, svc),
 				fmt.Sprintf("lateral movement to %s", kind),
 			},
-			Remediation: plan,
-			Explanation: fmt.Sprintf("Production %s %s (%s:%d) accepted a TCP connection directly from %s, indicating flat east-west network trust. %s",
-				kind, svc, targetHost, targetPort, sourceNode, plan.Notes),
+			Remediation: core.RemediationPlan{
+				TemplateID: remediation.TemplateZT04SegmentNetwork,
+				Params: map[string]string{
+					"source_node": sourceNode,
+					"target_host": targetHost,
+					"target_port": strconv.Itoa(targetPort),
+					"service":     svc,
+				},
+			},
+			Explanation: fmt.Sprintf("%s (%s:%d) accepted a TCP connection from %s. zero_trust.east_west.targets lists it as a port that %[4]s should not reach.",
+				svc, targetHost, targetPort, sourceNode),
 			Status:      core.StatusNew,
 			FirstSeenAt: now,
 			LastSeenAt:  now,
@@ -263,6 +267,9 @@ func evaluateZT04EastWestRules(eval core.EvalContext) ([]core.Finding, error) {
 			"target_kind": kind,
 			"service":     svc,
 			"reachable":   true,
+
+			"source_address": sourceAddr,
+			"target_address": targetAddr,
 		})
 		finding.EnsureFingerprint(dedup)
 		findings = append(findings, finding)
@@ -272,4 +279,28 @@ func evaluateZT04EastWestRules(eval core.EvalContext) ([]core.Finding, error) {
 		return findings[i].Asset.ID < findings[j].Asset.ID
 	})
 	return findings, nil
+}
+
+// hostWithAddress returns the audited host that has an address, or "" when none has it. Private networks repeat, so an
+// address that several hosts have names none of them.
+func hostWithAddress(eval core.EvalContext, addr string) string {
+	var hosts []string
+	for _, f := range eval.FactsOfKind(collectors.FactHostNetwork) {
+		if addr != "" && slices.ContainsFunc(strSliceVal(f.Data, "addresses"), func(a string) bool {
+			_, at, _ := strings.Cut(a, " ") // eth0 10.0.0.5/24
+			ip, _, _ := strings.Cut(at, "/")
+			return ip == addr
+		}) {
+			hosts = append(hosts, f.TargetID)
+		}
+	}
+	for _, f := range eval.FactsOfKind(collectors.FactHostMeta) {
+		if addr != "" && strVal(f.Data, "public_ip") == addr {
+			hosts = append(hosts, f.TargetID)
+		}
+	}
+	if slices.Sort(hosts); len(slices.Compact(hosts)) == 1 {
+		return hosts[0]
+	}
+	return ""
 }

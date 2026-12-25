@@ -926,6 +926,9 @@ func buildFirewallFactData(fw *hostfw.Ruleset, unread bool) map[string]any {
 		}
 		data["ufw_rules"] = rules
 	}
+	if tables := fw.Tables("kyuu_"); len(tables) > 0 {
+		data["kyuu_tables"] = tables
+	}
 	return data
 }
 

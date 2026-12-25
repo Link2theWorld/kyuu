@@ -80,7 +80,7 @@ const RULES = {
   'network.nonstandard_origin_api_exposed': [['{port} 端口绕过了防护，直接对外', 'Port {port} bypasses protection and faces the internet', '{port} 포트가 보호를 우회해 외부에 열려 있습니다', 'ポート {port} が防御を迂回して外部に公開されています'], 'inside'],
   'k8s.exposed_management_service': [OPEN, 'inside'],
   'cloud.sg_unrestricted_mgmt_port': [['云防火墙让全网都能连管理端口', 'The cloud firewall lets anyone reach an admin port', '클라우드 방화벽이 관리 포트를 모두에게 열어 두었습니다', 'クラウドのファイアウォールが管理ポートを全開にしています'], 'inside'],
-  'zt04.eastwest_unsegmented_service': [['内部机器之间没有隔开，都能连 {p}', 'Every internal machine can reach {p}', '내부의 모든 서버가 {p}에 접속할 수 있습니다', '内部のどのマシンからも {p} に接続できます'], 'inside'],
+  'zt04.eastwest_unsegmented_service': [['另一台内部机器能连上 {p}', 'Another internal machine can reach {p}', '내부의 다른 서버가 {p}에 접속할 수 있습니다', '内部の別のマシンから {p} に接続できます'], 'inside'],
 
   // Accounts and keys
   'identity.orphan_ssh_key': [['{u} 的登录钥匙没人认领', 'Nobody owns the login key for {u}', '{u}의 로그인 키에 주인이 없습니다', '{u} のログイン鍵に持ち主がいません'], 'delKey'],
@@ -142,9 +142,9 @@ const RULES = {
   'cloud.sg_unrestricted_egress': [['云服务器可以随意连外网', 'The cloud server can connect anywhere', '클라우드 서버가 어디로든 연결할 수 있습니다', 'クラウドサーバーがどこにでも接続できます'], 'outbound'],
   'egress.bare_public_ip_connection': [['{p} 在连一个陌生地址', '{p} is connecting to an unknown address', '{p}이(가) 낯선 주소에 연결하고 있습니다', '{p} が見知らぬアドレスに接続しています'], 'who'],
   'egress.suspicious_long_connection': [['{p} 一直连着一个陌生地址', '{p} keeps a long connection to an unknown address', '{p}이(가) 낯선 주소에 계속 연결되어 있습니다', '{p} が見知らぬアドレスに接続し続けています'], 'who'],
-  'egress.unauthorized_external_endpoint': [['{p} 连了名单外的地址', '{p} connected to an address not on the list', '{p}이(가) 목록에 없는 주소에 연결했습니다', '{p} が許可リスト外のアドレスに接続しました'], 'who'],
+  'egress.unauthorized_external_endpoint': [['{p} 连了不该连的地址', '{p} connected to an address it should not', '{p}이(가) 연결하면 안 되는 주소에 연결했습니다', '{p} が接続すべきでないアドレスに接続しました'], 'who'],
   'egress.newly_registered_domain': [['服务器在访问刚注册的网址', 'The server visits a newly registered address', '서버가 새로 등록된 주소에 접속합니다', 'サーバーが登録直後のドメインに接続しています'], 'who'],
-  'egress.oob_service_endpoint': [['服务器在连黑客常用的回传地址', 'The server is contacting an address attackers use', '서버가 공격자가 쓰는 주소에 연결하고 있습니다', 'サーバーが攻撃者のよく使うアドレスに接続しています'], 'isolate'],
+  'egress.oob_service_endpoint': [['服务器连过 {p}，这类服务会存下收到的内容', 'The server contacted {p}, which keeps what it is sent', '서버가 받은 내용을 저장하는 서비스 {p}에 연결했습니다', 'サーバーが、受け取った内容を保存する {p} に接続しました'], 'who'],
 
   // Signs of an attack
   'forensics.outbound_c2_process': [['有程序在和黑客的服务器通信', 'A program is talking to an attacker server', '프로그램이 공격자 서버와 통신하고 있습니다', 'プログラムが攻撃者のサーバーと通信しています'], 'isolate'],

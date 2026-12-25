@@ -321,9 +321,6 @@ func TestOOBServiceEndpointFromFixtureLogs(t *testing.T) {
 	if intVal(hook.Evidence["connection_count"]) != 3 {
 		t.Errorf("webhook connection_count = %v", hook.Evidence["connection_count"])
 	}
-	if hook.Remediation.Params["destination"] != "webhook.site" {
-		t.Errorf("webhook remediation destination: %+v", hook.Remediation)
-	}
 
 	tunnel := oob["Cloudflare Quick Tunnels"]
 	if got := strSlice(tunnel.Evidence["observed_hosts"]); !reflect.DeepEqual(got, []string{"api.trycloudflare.com"}) {

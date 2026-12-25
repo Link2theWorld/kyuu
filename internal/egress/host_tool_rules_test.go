@@ -153,7 +153,7 @@ func checkSeverity(t *testing.T, got []core.Finding, want core.RiskLevel) {
 		t.Fatalf("got %+v, want one %s finding", got, want)
 	}
 	f := got[0]
-	if f.Remediation.TemplateID == "" || f.Remediation.Notes == "" || f.Evidence["mitre_techniques"] == nil || len(f.Title) > 72 {
+	if f.Remediation.TemplateID == "" || f.Evidence["mitre_techniques"] == nil || len(f.Title) > 72 {
 		t.Fatalf("incomplete finding: %+v", f)
 	}
 }

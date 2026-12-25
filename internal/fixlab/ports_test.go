@@ -264,8 +264,11 @@ func nginxOrigin(h *host) {
 		h.t.Fatal(err)
 	}
 	h.cdn = true
-	h.extra = fmt.Sprintf(`{"schema_version": "1.0.0", "collector": "cloudflare.exposure", "target_id": "cloudflare:lab", "facts": [
-		{"kind": "cloudflare.dns_record", "key": "www.example.com", "data": {"name": "www.example.com", "type": "A", "content": "%s", "proxied": true}}]}`, h.v4)
+	h.config = "offline_facts:\n  paths: [facts.json]\n"
+	h.laptop(fmt.Sprintf(`cat > /lab/%s/facts.json <<'EOF'
+		{"schema_version": "1.0.0", "collector": "cloudflare.exposure", "target_id": "cloudflare:lab", "facts": [
+			{"kind": "cloudflare.dns_record", "key": "www.example.com", "data": {"name": "www.example.com", "type": "A", "content": "%s", "proxied": true}}]}
+EOF`, h.work, h.v4))
 	h.root(`
 		echo 'server { listen 8443; listen [::]:8443; server_name www.example.com; location / { default_type text/plain; return 200 "nginx\n"; } }' > /etc/nginx/conf.d/origin.conf
 		systemctl enable -q --now nginx`)

@@ -7,6 +7,7 @@ package hostfw
 
 import (
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -138,6 +139,20 @@ func (r *Ruleset) hasTable(name string) bool {
 		}
 	}
 	return false
+}
+
+// Tables returns the names of the tables that begin with prefix.
+func (r *Ruleset) Tables(prefix string) []string {
+	if r == nil {
+		return nil
+	}
+	var names []string
+	for _, t := range r.tables {
+		if strings.HasPrefix(t.name, prefix) && !slices.Contains(names, t.name) {
+			names = append(names, t.name)
+		}
+	}
+	return names
 }
 
 // filtersInput reports whether the table holds an input chain that can refuse a connection.

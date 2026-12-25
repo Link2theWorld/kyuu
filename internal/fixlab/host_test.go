@@ -48,10 +48,13 @@ type host struct {
 	login  string // address the administrator logs in to
 	user   string // who logs in there
 	key    string // with which key, or "" for want of one: with the password
-	extra  string // facts that the audit gets besides those of the host, as a file for offline_facts
+	config string // lines for kyuu.yaml
+	logs   func() // writes the files that the audit reads besides, anew for every audit
 	cdn    bool   // the host has a site that Cloudflare fetches
 	engine string // docker or podman, when a container of the host may use its ports
 	local  bool   // kyuu runs on the host itself, not on the laptop
+	near   bool   // the laptop is in the private network of the host, too
+	far    string // address on the internet that something on the host is connected to
 
 	audits int
 	term   *terminal
@@ -290,6 +293,7 @@ const (
 	fromStranger  = "stranger"  // over IPv4
 	fromStranger6 = "stranger6" // over IPv6
 	fromNeighbour = "neighbour"
+	fromLaptop    = "laptop" // in the private network
 	fromTunnel    = "tunnel"
 	fromEdge      = "cloudflare"
 	fromContainer = "container"
@@ -325,6 +329,9 @@ func (h *host) reach() map[string]string {
 	try(fromStranger6, h.v6, h.stranger)
 	try(fromNeighbour, h.lan, h.neighbour)
 	try(fromTunnel, h.tunnel, h.tryLaptop)
+	if h.near {
+		try(fromLaptop, h.lan, h.tryLaptop)
+	}
 	if h.engine != "" {
 		// A program in a container knows the host by the gateway of its network.
 		pid := strings.TrimSpace(h.root(h.engine + " ps -q | head -1 | xargs -r " + h.engine + " inspect -f '{{.State.Pid}}'"))
@@ -566,9 +573,12 @@ func (h *host) audit() []core.Finding {
 			../kyuu init --non-interactive %s`, dir, h.work, vaultPassphrase, target)); err != nil {
 			h.t.Fatal(err)
 		}
-		if h.extra != "" {
-			h.laptop(fmt.Sprintf("cd /lab/%s && printf 'offline_facts:\n  paths: [facts.json]\n' >> kyuu.yaml && cat > facts.json <<'EOF'\n%s\nEOF", h.work, h.extra))
+		if _, err := run(fmt.Sprintf("cat >> %s%s/kyuu.yaml <<'EOF'\n%sEOF", dir, h.work, h.config)); err != nil {
+			h.t.Fatal(err)
 		}
+	}
+	if h.logs != nil {
+		h.logs()
 	}
 	name := fmt.Sprintf("audit-%d", h.audits)
 	_, err := run(fmt.Sprintf(`cd %s%s && export KYUU_PASSPHRASE=%s

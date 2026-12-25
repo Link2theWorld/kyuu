@@ -29,6 +29,11 @@ const (
 	TemplateProxyRejectBareIPTLS        = "PROXY-01/nginx-ssl-reject-handshake"
 	TemplateProxyUniformErrorEnvelope   = "PROXY-02/nginx-uniform-error-envelope"
 	TemplateWAFAntiOCRAuthChallenge     = "WAF-01/anti-ocr-auth-challenge"
+	TemplateZT04SegmentNetwork          = "ZT-04/segment-east-west-network"
+	TemplateLimitOutbound               = "EGRESS-01/restrict-outbound-allowlist"
+	TemplateBlockOutbound               = "EGRESS-02/block-anomalous-egress"
+	TemplateReviewTunnelTool            = "EGRESS-03/review-tunnel-or-remote-control-tool"
+	TemplateReviewModelAPI              = "EGRESS-04/review-model-api-connection"
 )
 
 type dynamicTemplate struct {
@@ -104,6 +109,11 @@ func BuiltinTemplates() []core.RemediationTemplate {
 		dynamicTemplate{id: TemplateProxyRejectBareIPTLS, render: renderRejectBareIPTLS},
 		dynamicTemplate{id: TemplateProxyUniformErrorEnvelope, render: renderUniformErrors},
 		dynamicTemplate{id: TemplateWAFAntiOCRAuthChallenge, render: renderAuthChallenge},
+		hostTemplate{id: TemplateZT04SegmentNetwork, render: renderSegment},
+		dynamicTemplate{id: TemplateLimitOutbound, render: renderLimitOutbound},
+		hostTemplate{id: TemplateBlockOutbound, render: renderBlockOutbound},
+		dynamicTemplate{id: TemplateReviewTunnelTool, render: renderTunnelTool},
+		hostTemplate{id: TemplateReviewModelAPI, render: renderModelAPI},
 	}
 }
 

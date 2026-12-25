@@ -158,6 +158,28 @@ var notes = map[string]string{
 	"no_fixed_dependency":  "There is no fixed version of {package} yet, and attackers use the hole. If the program works without it, take it out of {manifest}.",
 	"malicious_package":    "{package} {installed} contains malicious code. Take it out of {manifest} or set another version, then install again. Change every password and key that the program can read.",
 	"pip_conflict":         "If another package in {manifest} does not accept the new version, pip reports a conflict and changes nothing. Raise the version of that package first, then run the command again.",
+
+	// Who may connect to whom, see network.go.
+	"segment_source":       "This server may see {source} under another address than {address}. Run kyuu on {source} itself and not in a container, let it log in to this server over the private network, then run kyuu audit again.",
+	"segment_in_use":       "A program on {source} is connected to port {port} now. Move it to another machine, or take this port out of zero_trust.east_west.targets in kyuu.yaml if it may use it. Then run kyuu audit again.",
+	"segment_cuts":         "Afterwards nothing on {source} reaches port {port}. If a program there needs it, take this port out of zero_trust.east_west.targets in kyuu.yaml instead.",
+	"segment_others":       "Only {source} ({address}) is kept out. Other machines still reach port {port}.",
+	"whose_address":        "{name} is connected to {address}. If you know this service, add {address} to egress.approved_endpoints in kyuu.yaml. If not, add {ip} to egress.malicious_ips. Then run kyuu audit again: for an address in the second list it has the commands that refuse it.",
+	"whose_name":           "The logs name {domain} and no address, so there is nothing to refuse. If {name} is meant to use it, add {domain} to egress.approved_endpoints in kyuu.yaml.",
+	"whose_domain":         "{domain} was registered {days} days ago. If you know it, add it to egress.approved_endpoints in kyuu.yaml.",
+	"whose_bucket":         "{name} is connected to the storage bucket {bucket}. If it is yours, add it to egress.approved_buckets in kyuu.yaml.",
+	"whose_service":        "{name} used {service}. Such services keep what they are sent, which helps with tests and with stealing data. If the test is yours, add this to egress.oob_services.exempt in kyuu.yaml: {domains}",
+	"if_not_yours":         "If not, change every password and key that {name} can read.",
+	"shared_address":       "{address} belongs to Cloudflare and is shared by many websites, so refusing it cuts them off as well. If {name} is meant to connect to it, add {address} to egress.approved_endpoints in kyuu.yaml.",
+	"admin_address":        "Somebody is logged in over SSH from {address} now. If that is you, add {address} to egress.approved_endpoints in kyuu.yaml. If not, this shows the account and the key: {command}",
+	"maybe_yours":          "If {name} is meant to connect to {address}, do not run the commands. Add {address} to egress.approved_endpoints in kyuu.yaml instead.",
+	"still_runs":           "{name} goes on running and can try other addresses.",
+	"see_program":          "See what it is: {command}",
+	"change_what_it_reads": "Change every password and key that {name} can read.",
+	"outbound_open":        "Programs on this server can connect to every address on the internet. This lets them: {where}",
+	"outbound_needs":       "Before you limit that, write rules for what they need: names (port 53), time (123/udp), updates and web services (80 and 443), databases, mail. What no rule names stops working.",
+	"tunnel_tool":          "{tool} can let people into this server past its firewall, and it can be the way its owner logs in. If you use it, add it to egress.approved_persistent_processes in kyuu.yaml.",
+	"model_api":            "{name} is connected to {host}, an API of {provider}. If it is meant to use it, add {host} to egress.approved_endpoints in kyuu.yaml.",
 }
 
 // Notes returns the sentences that plans use, by code.

@@ -214,6 +214,12 @@ func TestZT04EastWestDisabledByDefaultAndZeroByteTCPHandshake(t *testing.T) {
 	if len(facts) != 2 {
 		t.Fatalf("expected 2 zt04.eastwest_probe facts, got %d", len(facts))
 	}
+	for _, f := range facts {
+		source, target := f.Data["source_address"], f.Data["target_address"]
+		if reached := f.Data["reachable"] == true; reached != (source == "127.0.0.1") || reached != (target == "127.0.0.1") {
+			t.Errorf("%s: from %v to %v, want both addresses of a connection that was made", f.Key, source, target)
+		}
+	}
 
 	cfg := core.DefaultConfig()
 	eval := core.NewEvalContext(facts, &cfg, time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC))
@@ -506,6 +512,41 @@ func TestFullV03SixOfSixLawsDeterministicScoringAndHardened100(t *testing.T) {
 	for _, law := range hardenedZT.Laws {
 		if law.Status != core.ZTPass || law.ResolvedScore() != 100 {
 			t.Errorf("hardened law %s = (%s, %d), want (pass, 100)", law.ID, law.Status, law.ResolvedScore())
+		}
+	}
+}
+
+// The machine that has the port is the one that can refuse the other.
+func TestEastWestFindingIsAboutTheHostThatHasThePort(t *testing.T) {
+	network := func(id string, addresses ...string) core.Fact {
+		return core.NewFact("ssh", id, "host.network", id, map[string]any{"addresses": addresses})
+	}
+	probe := core.NewFact("ztv2.eastwest_probe", "laptop", ztv2.FactKindZT04EastWestProbe, "p", map[string]any{
+		"source_node": "laptop", "target_host": "db.example.com", "target_port": 5432, "service": "postgresql", "reachable": true,
+		"source_address": "10.77.0.4", "target_address": "10.77.1.51",
+	})
+	for name, tc := range map[string]struct {
+		facts []core.Fact
+		want  string
+	}{
+		"audited":          {[]core.Fact{network("web-01", "eth0 10.77.1.52/16"), network("db-01", "eth0 203.0.113.51/24", "eth1 10.77.1.51/16")}, "db-01"},
+		"not audited":      {[]core.Fact{network("web-01", "eth0 10.77.1.52/16")}, "laptop"},
+		"two have it":      {[]core.Fact{network("db-01", "eth1 10.77.1.51/16"), network("other", "eth0 10.77.1.51/24")}, "laptop"},
+		"twice on one":     {[]core.Fact{network("db-01", "eth1 10.77.1.51/16", "vip 10.77.1.51/32")}, "db-01"},
+		"a longer address": {[]core.Fact{network("db-01", "eth1 10.77.1.5/16")}, "laptop"},
+	} {
+		eval := core.NewEvalContext(append(tc.facts, probe), nil, time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC))
+		var got []core.Finding
+		for _, r := range ztv2.DefaultRules() {
+			if r.ID() == ztv2.RuleZT04EastWestUnsegmented {
+				got, _ = r.Evaluate(context.Background(), eval)
+			}
+		}
+		if len(got) != 1 || got[0].Asset.Host != tc.want || got[0].Asset.ID != "laptop:eastwest:db.example.com:5432" {
+			t.Errorf("%s: %+v, want one finding on %s", name, got, tc.want)
+		}
+		if got[0].Remediation.TemplateID != remediation.TemplateZT04SegmentNetwork || len(got[0].Remediation.Commands) > 0 {
+			t.Errorf("%s: plan %+v", name, got[0].Remediation)
 		}
 	}
 }
