@@ -457,7 +457,7 @@ func (h *Host) closeWithUnit(ports []hostPort, keep keepOpen) closing {
 			match = "{ " + strings.Join(closed, ", ") + " }"
 		}
 		// What the host passes on to other machines stays, such as its virtual machines and those behind its VPN.
-		rules = append(rules, proto+" dport "+match+" fib daddr type { local, broadcast, multicast } drop")
+		rules = append(rules, proto+" dport "+match+" fib daddr type { local, anycast, broadcast, multicast } drop")
 	}
 	file := "/etc/systemd/system/" + unit + ".service"
 	c := closing{variant: "nft"}

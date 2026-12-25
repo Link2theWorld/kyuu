@@ -200,7 +200,7 @@ func TestSmallRulesets(t *testing.T) {
 		"by who a packet is for": {`table inet a {
 	chain early {
 		type filter hook prerouting priority -150; policy accept;
-		tcp dport 6379 fib daddr type { local, broadcast, multicast } drop
+		tcp dport 6379 fib daddr type { local, anycast, broadcast, multicast } drop
 		tcp dport 5432 fib daddr type unicast drop
 	}
 }`, true, []want{{"tcp", 6379, false}, {"tcp", 5432, true}}},
