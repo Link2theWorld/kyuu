@@ -593,7 +593,6 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 			}
 		}
 		for _, m := range rec.doc.Mounts {
-			c.MountPoints = append(c.MountPoints, m.Destination)
 			if m.Type == "bind" {
 				c.Mounts = append(c.Mounts, ContainerMount{m.Source, m.Destination})
 			}

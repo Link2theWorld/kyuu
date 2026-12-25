@@ -252,7 +252,9 @@ func convertDockerDocToRuntime(d dockerContainerDoc) ContainerRuntimeEntry {
 		}
 	}
 	ownConfig := false
+	var points []string
 	for _, m := range d.Mounts {
+		points = append(points, m.Destination)
 		if (m.Type == "" || m.Type == "bind") && strings.HasPrefix(m.Source, "/") {
 			mounts.add(m.Source, !m.RW)
 		}
@@ -318,6 +320,7 @@ func convertDockerDocToRuntime(d dockerContainerDoc) ContainerRuntimeEntry {
 		SensitiveHostMounts: sensitive,
 		ReadOnlyMounts:      mounts.readOnly(sensitive),
 		WritableMounts:      mounts.writableSources(),
+		MountPoints:         points,
 		DangerousCaps:       caps,
 		Ports:               ports,
 		Platform:            platform,

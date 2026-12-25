@@ -417,11 +417,17 @@ func ParseComposeFile(composePath, content string) ([]ContainerRuntimeEntry, err
 		asRoot := IsContainerRunningAsRoot(user, svc.Image, svc.Privileged.Value)
 
 		var mounts bindMounts
+		var points []string
 		for _, v := range svc.Volumes {
 			switch tv := v.(type) {
 			case string:
 				mounts.addSpec(tv)
+				parts := strings.Split(tv, ":")
+				points = append(points, parts[min(1, len(parts)-1)])
 			case map[string]any:
+				if target, _ := tv["target"].(string); target != "" {
+					points = append(points, target)
+				}
 				if t, _ := tv["type"].(string); t == "" || t == "bind" {
 					if src, _ := tv["source"].(string); strings.HasPrefix(src, "/") {
 						readOnly, _ := tv["read_only"].(bool)
@@ -469,6 +475,7 @@ func ParseComposeFile(composePath, content string) ([]ContainerRuntimeEntry, err
 			SensitiveHostMounts: sensitive,
 			ReadOnlyMounts:      mounts.readOnly(sensitive),
 			WritableMounts:      mounts.writableSources(),
+			MountPoints:         points,
 			DangerousCaps:       caps,
 			Ports:               ports,
 			Platform:            platform,

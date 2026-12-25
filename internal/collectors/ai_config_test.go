@@ -17,6 +17,13 @@ services:
       - ENABLE_SIGNUP=true
       - DEFAULT_USER_ROLE=user
       - WEBUI_SECRET_KEY=kyuu_synth_webui_secret
+    volumes:
+      - webui:/app/backend/data
+      - /srv/ai/models:/models:ro
+      - /cache
+      - type: volume
+        source: more
+        target: /more
   gateway:
     image: ghcr.io/berriai/litellm:main-stable
     env_file: .env
@@ -40,6 +47,9 @@ services:
 	}
 	if w := byName["webui"]; !w.AIEnvComplete || w.AIConfig["ENABLE_SIGNUP"] != "true" || w.AIConfig["DEFAULT_USER_ROLE"] != "user" {
 		t.Fatalf("webui = %+v", w)
+	}
+	if got := fmt.Sprint(byName["webui"].MountPoints); got != "[/app/backend/data /models /cache /more]" {
+		t.Errorf("mount points = %s", got)
 	}
 	if g := byName["gateway"]; g.AIEnvComplete || g.AIConfig["MASTER_KEY"] != "set" {
 		t.Fatalf("gateway with env_file must be incomplete: %+v", g)
