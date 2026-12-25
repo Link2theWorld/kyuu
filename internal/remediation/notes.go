@@ -284,6 +284,7 @@ var notes = map[string]string{
 	"k8s_service_closed": "Nobody outside the cluster {cluster} reaches {name} any more. KYUU cannot see who uses it from there. Inside the cluster nothing changes.",
 	"k8s_address_lost":   "The load balancer at {address} is deleted. The undo command makes a new one, which can get another address.",
 	"k8s_where_unsure":   "Run the commands where kubectl manages the cluster {cluster}. See first that this shows it: {command}",
+	"k8s_old_pods":       "After a change, the old pods of {name} keep running until somebody deletes them (updateStrategy: {strategy}). Delete them one at a time, and wait each time until the new pod runs.",
 }
 
 // Notes returns the sentences that plans use, by code.

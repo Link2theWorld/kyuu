@@ -148,15 +148,35 @@ func TestServicesOpenToEverybody(t *testing.T) {
 func TestFixesForWorkloads(t *testing.T) {
 	const cluster = `{"metadata":{"name":"kube-system","uid":"0f4c6a1e"}}`
 	const guard = "kubectl get namespace kube-system -o jsonpath='{.metadata.uid}' | grep -qx 0f4c6a1e || { kubectl config current-context; false; } &&\n  "
+	// A StatefulSet says that it is ready before its last pod has kept running, and does not replace a broken pod when its
+	// settings are good again.
+	const running = ` &&
+    kubectl -n shop wait statefulset/web --for=jsonpath='{.status.availableReplicas}'="$(kubectl -n shop get statefulset web -o jsonpath='{.spec.replicas}')" --timeout=80s`
+	const oneByOne = `( new=$(kubectl -n shop get statefulset web -o jsonpath='{.status.updateRevision}') &&
+      %s &&
+      kubectl -n shop get pods -l controller-revision-hash="$new" -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' |
+      grep -v ' True$' | while read -r pod ready; do kubectl -n shop delete pod "$pod"; done )`
+	patch := func(kind, spec string) string {
+		return "kubectl -n shop patch " + kind + " web -p '{\"spec\":{" + spec + "}}'"
+	}
+	back := func(kind, spec string) string {
+		if kind == "statefulset" {
+			return fmt.Sprintf(oneByOne, patch(kind, spec))
+		}
+		return patch(kind, spec)
+	}
 	rollout := func(kind, minutes, now, was string) string {
-		k := "kubectl -n shop %s " + kind + " web "
-		return guard + fmt.Sprintf(k, "patch") + `-p '{"spec":{"minReadySeconds":20,"template":{"spec":` + now + `}}}' &&
-  { ` + fmt.Sprintf(k, "rollout status") + "--timeout=" + minutes + `m ||
-    { ` + fmt.Sprintf(k, "patch") + `-p '{"spec":{"minReadySeconds":0,"template":{"spec":` + was + `}}}'; false; }; } &&
-  ` + fmt.Sprintf(k, "patch") + `-p '{"spec":{"minReadySeconds":0}}'`
+		status := "kubectl -n shop rollout status " + kind + " web --timeout=" + minutes + "m"
+		if kind == "statefulset" {
+			status += running
+		}
+		return guard + patch(kind, `"minReadySeconds":20,"template":{"spec":`+now+`}`) + ` &&
+  { ` + status + ` ||
+    { ` + back(kind, `"minReadySeconds":0,"template":{"spec":`+was+`}`) + `; false; }; } &&
+  ` + patch(kind, `"minReadySeconds":0`)
 	}
 	undo := func(kind, was string) string {
-		return "kubectl -n shop patch " + kind + ` web -p '{"spec":{"template":{"spec":` + was + `}}}'`
+		return back(kind, `"template":{"spec":`+was+`}`)
 	}
 	privileged := func(on bool) string {
 		return fmt.Sprintf(`{"containers":[{"name":"app","securityContext":{"privileged":%v}}]}`, on)
@@ -193,6 +213,8 @@ func TestFixesForWorkloads(t *testing.T) {
 		"chart":                     {map[string]string{"deployments": object("web", helm, app(fullRights))}, "", "", []string{"k8s_change", "k8s_installed"}, nil},
 		"storage driver":            {map[string]string{"daemonsets": object("web", helm, app(fullRights))}, "", "", []string{"k8s_change", "k8s_installed", "k8s_node_program"}, nil},
 		"pod of its own":            {map[string]string{"pods": aPod("web", "", app(fullRights))}, "", "", []string{"k8s_change", "k8s_pod_alone"}, nil},
+		"pods changed by hand": {map[string]string{"statefulsets": strings.Replace(object("web", "", app(fullRights)), `"spec":{`, `"spec":{"updateStrategy":{"type":"OnDelete"},`, 1)},
+			"", "", []string{"k8s_change", "k8s_old_pods"}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tc.answers["namespaces"] = cluster
@@ -229,11 +251,12 @@ func TestFixForAnOpenService(t *testing.T) {
 		before, after           []string
 	}{
 		"load balancer": {meta + `},"spec":{"type":"LoadBalancer","externalTrafficPolicy":"Local","loadBalancerClass":"example.com/lb","allocateLoadBalancerNodePorts":false,` +
-			`"externalIPs":["203.0.113.8"],"ports":[{"port":80},{"port":6379,"nodePort":31379}]},"status":{"loadBalancer":{"ingress":[{"ip":"203.0.113.9"}]}}}`,
-			`kubectl -n shop patch service cache -p '{"spec":{"externalIPs":null,"type":"ClusterIP"}}'`,
+			`"healthCheckNodePort":31000,"loadBalancerSourceRanges":["0.0.0.0/0"],"externalIPs":["203.0.113.8"],"ports":[{"port":80},{"port":6379,"nodePort":31379}]},"status":{"loadBalancer":{"ingress":[{"ip":"203.0.113.9"}]}}}`,
+			`kubectl -n shop patch service cache -p '{"spec":{"externalIPs":null,"loadBalancerSourceRanges":null,"type":"ClusterIP"}}'`,
 			`kubectl -n shop patch service cache --type=json -p '[{"op":"replace","path":"/spec/type","value":"LoadBalancer"},` +
 				`{"op":"add","path":"/spec/externalIPs","value":["203.0.113.8"]},{"op":"add","path":"/spec/ports/1/nodePort","value":31379},` +
-				`{"op":"add","path":"/spec/externalTrafficPolicy","value":"Local"},{"op":"add","path":"/spec/loadBalancerClass","value":"example.com/lb"},` +
+				`{"op":"add","path":"/spec/externalTrafficPolicy","value":"Local"},{"op":"add","path":"/spec/healthCheckNodePort","value":31000},` +
+				`{"op":"add","path":"/spec/loadBalancerSourceRanges","value":["0.0.0.0/0"]},{"op":"add","path":"/spec/loadBalancerClass","value":"example.com/lb"},` +
 				`{"op":"add","path":"/spec/allocateLoadBalancerNodePorts","value":false}]'`,
 			[]string{"k8s_where_unsure", "k8s_service_closed", "k8s_address_lost"}, []string{"over_ssh", "k8s_own_file"}},
 		"chart": {meta + helm + `},"spec":{"type":"NodePort","ports":[{"port":6379,"nodePort":31379}]}}`, "", "", []string{"k8s_change", "k8s_installed"}, nil},

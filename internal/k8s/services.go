@@ -31,6 +31,7 @@ type service struct {
 
 	// Settings that the cluster drops when the service is only for the inside.
 	TrafficPolicy string `json:"external_traffic_policy,omitempty"`
+	HealthPort    int    `json:"health_check_node_port,omitempty"`
 	Class         string `json:"load_balancer_class,omitempty"`
 	NoNodePorts   bool   `json:"without_node_ports,omitempty"`
 
@@ -170,6 +171,13 @@ func writeCloseService(f core.Finding) core.RemediationPlan {
 	}
 	if s.TrafficPolicy == "Local" {
 		add("externalTrafficPolicy", s.TrafficPolicy)
+	}
+	if s.HealthPort > 0 {
+		add("healthCheckNodePort", s.HealthPort)
+	}
+	if len(s.Sources) > 0 { // the cluster refuses them at any other type
+		spec["loadBalancerSourceRanges"] = nil
+		add("loadBalancerSourceRanges", s.Sources)
 	}
 	if s.Class != "" {
 		add("loadBalancerClass", s.Class)

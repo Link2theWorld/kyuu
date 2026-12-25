@@ -151,11 +151,13 @@ func (ch *change) plan(notes ...core.PlanNote) core.RemediationPlan {
 		return core.RemediationPlan{Before: notes}
 	case ch.Kind == "Pod":
 		return core.RemediationPlan{Before: append([]core.PlanNote{byHand, remediation.Note("k8s_pod_alone", "name", ch.Name)}, notes...)}
+	case ch.UpdateStrategy != "" && ch.UpdateStrategy != "RollingUpdate":
+		return core.RemediationPlan{Before: append([]core.PlanNote{byHand, remediation.Note("k8s_old_pods", "name", ch.Name, "strategy", ch.UpdateStrategy)}, notes...)}
 	}
 	plan := core.RemediationPlan{
 		Before: []core.PlanNote{where(ch.Cluster, ch.ClusterUID)},
 		After:  []core.PlanNote{remediation.Note("lost_rights", "names", ch.Name), remediation.Note("k8s_own_file", "name", ch.Name)},
-		Undo:   []string{ch.patch(ch.was, nil)},
+		Undo:   []string{ch.putBack(nil)},
 	}
 	var steps []string
 	if ch.Kind == "CronJob" {
@@ -164,12 +166,19 @@ func (ch *change) plan(notes ...core.PlanNote) core.RemediationPlan {
 		steps = append(steps, ch.patch(ch.now, nil))
 	} else {
 		plan.Variant = "rollout"
-		minutes := 4 + ch.Pods
+		minutes, seconds := 4+ch.Pods, max(steady, ch.MinReadySeconds)
+		runs := ch.kubectl("rollout status", fmt.Sprintf("--timeout=%dm", minutes))
+		if ch.Kind == "StatefulSet" { // rollout status does not wait until its last pod has kept running
+			runs += fmt.Sprintf(` &&
+    kubectl -n %s wait %s --for=jsonpath='{.status.availableReplicas}'="$(%s)" --timeout=%ds`,
+				remediation.Quote(ch.Namespace), remediation.Quote("statefulset/"+ch.Name), ch.kubectl("get", "-o jsonpath='{.spec.replicas}'"), 60+seconds)
+			minutes += 2 + ch.MinReadySeconds/60
+		}
 		plan.Before = append(plan.Before, remediation.Note("k8s_new_pods", "name", ch.Name),
 			remediation.Note("k8s_put_back", "name", ch.Name, "minutes", strconv.Itoa(minutes)))
 		ready := map[string]any{"minReadySeconds": ch.MinReadySeconds}
-		steps = append(steps, ch.patch(ch.now, map[string]any{"minReadySeconds": max(steady, ch.MinReadySeconds)}),
-			fmt.Sprintf("{ %s ||\n    { %s; false; }; }", ch.kubectl("rollout status", fmt.Sprintf("--timeout=%dm", minutes)), ch.patch(ch.was, ready)))
+		steps = append(steps, ch.patch(ch.now, map[string]any{"minReadySeconds": seconds}),
+			fmt.Sprintf("{ %s ||\n    { %s; false; }; }", runs, ch.putBack(ready)))
 		if ch.MinReadySeconds < steady {
 			steps = append(steps, ch.patch(nil, ready))
 		}
@@ -177,6 +186,20 @@ func (ch *change) plan(notes ...core.PlanNote) core.RemediationPlan {
 	plan.Before = append(plan.Before, notes...)
 	plan.Commands = inCluster(ch.ClusterUID, steps...)
 	return plan
+}
+
+// putBack returns the command for the old settings of the pods. A StatefulSet whose new pod is broken waits for that pod
+// also when its settings are good again, until somebody deletes it.
+func (ch *change) putBack(spec map[string]any) string {
+	patch := ch.patch(ch.was, spec)
+	if ch.Kind != "StatefulSet" {
+		return patch
+	}
+	return fmt.Sprintf(`( new=$(%s) &&
+      %s &&
+      kubectl -n %[3]s get pods -l controller-revision-hash="$new" -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' |
+      grep -v ' True$' | while read -r pod ready; do kubectl -n %[3]s delete pod "$pod"; done )`,
+		ch.kubectl("get", "-o jsonpath='{.status.updateRevision}'"), patch, remediation.Quote(ch.Namespace))
 }
 
 func (w workload) kubectl(verb, options string) string {

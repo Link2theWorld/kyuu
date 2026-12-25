@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -167,36 +166,6 @@ func strSliceVal(m map[string]any, key string) []string {
 		for _, item := range v {
 			if s, ok := item.(string); ok {
 				out = append(out, s)
-			}
-		}
-		return out
-	default:
-		return nil
-	}
-}
-
-func intSliceVal(m map[string]any, key string) []int {
-	if m == nil {
-		return nil
-	}
-	switch v := m[key].(type) {
-	case []int:
-		out := make([]int, len(v))
-		copy(out, v)
-		return out
-	case []any:
-		out := make([]int, 0, len(v))
-		for _, item := range v {
-			if n, ok := anyInt(item); ok {
-				out = append(out, n)
-			}
-		}
-		return out
-	case []string:
-		out := make([]int, 0, len(v))
-		for _, s := range v {
-			if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
-				out = append(out, n)
 			}
 		}
 		return out

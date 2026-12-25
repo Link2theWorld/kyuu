@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -449,7 +448,10 @@ type k8sWorkloadListWire struct {
 		Spec     struct {
 			Replicas        *int `json:"replicas"`
 			MinReadySeconds int  `json:"minReadySeconds"`
-			Template        struct {
+			UpdateStrategy  struct {
+				Type string `json:"type"`
+			} `json:"updateStrategy"` // of a StatefulSet or DaemonSet
+			Template struct {
 				Spec k8sPodSpec `json:"spec"`
 			} `json:"template"`
 		} `json:"spec"`
@@ -469,6 +471,7 @@ type k8sServiceListWire struct {
 			ExternalTrafficPolicy         string   `json:"externalTrafficPolicy"`
 			LoadBalancerClass             string   `json:"loadBalancerClass"`
 			AllocateLoadBalancerNodePorts *bool    `json:"allocateLoadBalancerNodePorts"`
+			HealthCheckNodePort           int      `json:"healthCheckNodePort"`
 			Ports                         []struct {
 				Name     string `json:"name"`
 				Protocol string `json:"protocol"`
@@ -671,7 +674,7 @@ func (c *Collector) Collect(ctx context.Context, target core.TargetConfig) ([]co
 	}
 
 	// 2. Workloads (Deployments, DaemonSets, StatefulSets, CronJobs)
-	addWorkload := func(kind string, m k8sObjectMeta, pods, ready int, spec k8sPodSpec) {
+	addWorkload := func(kind string, m k8sObjectMeta, pods, ready int, update string, spec k8sPodSpec) {
 		ns, name := defaultNamespace(m.Namespace), strings.TrimSpace(m.Name)
 		if name == "" {
 			return
@@ -683,6 +686,7 @@ func (c *Collector) Collect(ctx context.Context, target core.TargetConfig) ([]co
 			"name":                name,
 			"replicas":            pods,
 			"min_ready_seconds":   ready,
+			"update_strategy":     update,
 			"service_account":     spec.account(),
 			"installed_by":        tool,
 			"installed_from":      source,
@@ -712,13 +716,13 @@ func (c *Collector) Collect(ctx context.Context, target core.TargetConfig) ([]co
 			if wl.Spec.Replicas != nil {
 				pods = *wl.Spec.Replicas
 			}
-			addWorkload(we.kind, wl.Metadata, pods, wl.Spec.MinReadySeconds, wl.Spec.Template.Spec)
+			addWorkload(we.kind, wl.Metadata, pods, wl.Spec.MinReadySeconds, wl.Spec.UpdateStrategy.Type, wl.Spec.Template.Spec)
 		}
 	}
 	var cronList k8sCronJobListWire
 	if err := c.doGetJSON(ctx, ep, "/apis/batch/v1/cronjobs", "", &cronList); err == nil {
 		for _, cj := range cronList.Items {
-			addWorkload("CronJob", cj.Metadata, 1, 0, cj.Spec.JobTemplate.Spec.Template.Spec)
+			addWorkload("CronJob", cj.Metadata, 1, 0, "", cj.Spec.JobTemplate.Spec.Template.Spec)
 		}
 	}
 
@@ -768,6 +772,7 @@ func (c *Collector) Collect(ctx context.Context, target core.TargetConfig) ([]co
 				"external_traffic_policy": svc.Spec.ExternalTrafficPolicy,
 				"load_balancer_class":     svc.Spec.LoadBalancerClass,
 				"without_node_ports":      svc.Spec.AllocateLoadBalancerNodePorts != nil && !*svc.Spec.AllocateLoadBalancerNodePorts,
+				"health_check_node_port":  svc.Spec.HealthCheckNodePort,
 				"installed_by":            tool,
 				"installed_from":          source,
 				"tunnel_isolated":         tunnelIsolated,
@@ -1034,20 +1039,4 @@ func containsStr(slice []string, target string) bool {
 		}
 	}
 	return false
-}
-
-func anyInt(raw any) (int, bool) {
-	switch v := raw.(type) {
-	case int:
-		return v, true
-	case int64:
-		return int(v), true
-	case float64:
-		return int(v), true
-	case string:
-		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
-			return n, true
-		}
-	}
-	return 0, false
 }

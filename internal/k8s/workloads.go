@@ -33,6 +33,7 @@ type workload struct {
 	ByOperator      bool   `json:"by_operator,omitempty"`
 	Pods            int    `json:"replicas,omitempty"`
 	MinReadySeconds int    `json:"min_ready_seconds,omitempty"`
+	UpdateStrategy  string `json:"update_strategy,omitempty"`
 
 	target string
 }
