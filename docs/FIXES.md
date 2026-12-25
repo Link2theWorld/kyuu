@@ -10,26 +10,42 @@ A stand-in is a machine that answers like the provider. The program of the provi
 
 | Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1Panel (stand-in), its port opened in firewalld by its installer | – | n/a<sup>1</sup> | – | n/a<sup>1</sup> | – | ✓ firewalld | ✓ firewalld | ✓ firewalld |
-| 1Panel (stand-in), its port opened in ufw by its installer | – | ✓ ufw | ✓ ufw | ✓ ufw | – | – | n/a<sup>2</sup> | – |
-| BT Panel (stand-in), no firewall | ✓ nft | ✓ nft | – | ✓ nft | – | ✓ nft | ✓ nft | – |
-| Docker API on port 2375, no firewall | ✓ nft | ✓ nft | – | ✓ nft | – | – | ✓ nft | ✓ nft |
-| Memcached package over TCP and UDP, no firewall | – | ✓ nft | ✓ nft | ✓ nft | – | ✓ nft | ✓ nft | ✓ nft |
-| Memcached package over TCP and UDP, ufw allow 11211 | ✓ ufw | ✓ ufw | – | ✓ ufw | – | – | n/a<sup>2</sup> | – |
-| MinIO in Docker (stand-in), its storage port stays open | – | ✓ nft | – | ✓ nft | ✓ nft | – | ✓ nft | – |
-| nginx on port 8443 behind Cloudflare, ufw allow 8443/tcp | – | ✓ nft | – | – | – | – | – | – |
-| phpMyAdmin next to a database in Docker Compose (stand-ins), no firewall | – | ✓ nft | ✓ nft | ✓ nft | – | – | ✓ nft | ✓ nft |
-| Portainer in Docker, installed the way its manual says | – | ✓ nft | – | ✓ nft | ✓ nft | ✓ nft | ✓ nft | – |
-| Redis package on the private address of a cloud server | – | ✓ nft | – | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
-| Redis in Docker, firewalld without a rule for it | – | – | – | – | – | – | ✓ nft | – |
-| Redis package, no firewall, somebody uses it over the internet | – | – | – | ✓ nft | – | – | – | – |
-| Redis package, no firewall | – | – | – | – | – | – | – | ✓ nft |
-| Redis as a service of a Docker swarm, firewalld without a rule for it | – | n/a<sup>1</sup> | – | n/a<sup>1</sup> | – | ✓ nft | ✓ nft | – |
-| Redis as a service of a Docker swarm, ufw without a rule for it | – | ✓ nft | – | ✓ nft | – | – | n/a<sup>2</sup> | – |
-| Redis package, ufw allow 6379/tcp | – | ✓ ufw | – | – | – | – | – | – |
+| 1Panel (stand-in), its port opened in firewalld by its installer | n/a<sup>1</sup> | n/a<sup>1</sup> | n/a<sup>1</sup> | n/a<sup>1</sup> | n/a<sup>1</sup> | ✓ firewalld | ✓ firewalld | ✓ firewalld |
+| 1Panel (stand-in), its port opened in ufw by its installer | ✓ ufw | ✓ ufw | ✓ ufw | ✓ ufw | ✓ ufw | n/a<sup>2</sup> | n/a<sup>2</sup> | n/a<sup>2</sup> |
+| AdGuard Home in Docker, no firewall | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| BT Panel (stand-in), no firewall | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| Docker API on port 2375, no firewall | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| MariaDB package, ufw default allow | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | n/a<sup>2</sup> | n/a<sup>2</sup> | n/a<sup>2</sup> |
+| Memcached package over TCP and UDP, no firewall | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| Memcached package over TCP and UDP, ufw allow 11211 | ✓ ufw | ✓ ufw | ✓ ufw | ✓ ufw | ✓ ufw | n/a<sup>2</sup> | n/a<sup>2</sup> | n/a<sup>2</sup> |
+| MinIO in Docker (stand-in), its storage port stays open | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| Nginx Proxy Manager in Docker (stand-in), its sites stay open | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| Ollama on the address in the private network | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| nginx on port 8443 behind Cloudflare, no firewall | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| nginx on port 8443 behind Cloudflare, ufw allow 8443/tcp | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | n/a<sup>2</sup> | n/a<sup>2</sup> | n/a<sup>2</sup> |
+| phpMyAdmin next to a database in Docker Compose (stand-ins), no firewall | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| Portainer in Docker, installed the way its manual says | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| PostgreSQL package, ufw allow 5000:6000/tcp | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | n/a<sup>2</sup> | n/a<sup>2</sup> | n/a<sup>2</sup> |
+| Redis package on the private address of a cloud server | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| Redis in Docker, firewalld without a rule for it | n/a<sup>1</sup> | n/a<sup>1</sup> | n/a<sup>1</sup> | n/a<sup>1</sup> | n/a<sup>1</sup> | ✓ nft | ✓ nft | ✓ nft |
+| Redis in Docker, no firewall, somebody uses it over the internet | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| Redis in Docker, ufw without a rule for it | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | n/a<sup>2</sup> | n/a<sup>2</sup> | n/a<sup>2</sup> |
+| Redis package, port 6379/tcp in firewalld | n/a<sup>1</sup> | n/a<sup>1</sup> | n/a<sup>1</sup> | n/a<sup>1</sup> | n/a<sup>1</sup> | ✓ firewalld | ✓ firewalld | ✓ firewalld |
+| Redis package, no firewall, somebody uses it over the internet | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| Redis package, nftables.service, tcp dport 6379 accept | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| Redis package, no firewall, nft not installed | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | n/a<sup>3</sup> | n/a<sup>3</sup> | n/a<sup>3</sup> |
+| Redis package, no firewall | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| Redis in Podman, no firewall | n/a<sup>4</sup> | n/a<sup>4</sup> | n/a<sup>4</sup> | n/a<sup>4</sup> | n/a<sup>4</sup> | ✓ nft | ✓ nft | ✓ nft |
+| Redis in the Podman of a user who is not root, port 6379/tcp in firewalld | n/a<sup>1</sup> | n/a<sup>1</sup> | n/a<sup>1</sup> | n/a<sup>1</sup> | n/a<sup>1</sup> | ✓ firewalld | ✓ firewalld | ✓ firewalld |
+| Redis package, no firewall, on a server that passes traffic on to a virtual machine of its own | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| Redis as a service of a Docker swarm, firewalld without a rule for it | n/a<sup>1</sup> | n/a<sup>1</sup> | n/a<sup>1</sup> | n/a<sup>1</sup> | n/a<sup>1</sup> | ✓ nft | ✓ nft | ✓ nft |
+| Redis as a service of a Docker swarm, ufw without a rule for it | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | n/a<sup>2</sup> | n/a<sup>2</sup> | n/a<sup>2</sup> |
+| Redis package, ufw allow 6379/tcp | ✓ ufw | ✓ ufw | ✓ ufw | ✓ ufw | ✓ ufw | n/a<sup>2</sup> | n/a<sup>2</sup> | n/a<sup>2</sup> |
 
 1. Debian and Ubuntu use ufw
 2. Red Hat systems use firewalld
+3. firewalld brings nft
+4. Debian and Ubuntu use Docker
 
 ## Refuse strangers where a web server passes them on
 
