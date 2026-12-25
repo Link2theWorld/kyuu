@@ -331,6 +331,8 @@ Scores are computed strictly over assessed laws and always displayed with covera
 
 On Windows hosts, ZT-02 also covers RDP, WinRM, and SMB reachable from the internet and firewall profiles that are off; ZT-05 covers RDP without Network Level Authentication and SMBv1; ZT-06 covers Defender real-time protection that is off and services or scheduled tasks that run user-writable programs. A Windows host that did not collect every section a law reads is left out of that law, and its summary says how many hosts were partially collected.
 
+ZT-02 also reports admin panels, and databases without a login, that strangers open through a website of nginx, Apache or Caddy.
+
 ZT-02 also reads whether a self-hosted AI service in a container asks who is there: Open WebUI with its login off or with sign-up open at every start, LiteLLM without a master key or with the example key `sk-1234`, and MCP Inspector with `DANGEROUSLY_OMIT_AUTH`. Each setting is stored as a fixed word, never as its value. MCP Inspector and Ollama listeners reachable from a private network are reported as well: Ollama has no login, and MCP Inspector gives its token to everybody who opens its page.
 
 `kyuu defend` also reads the scripts a site serves to browsers (ZT-05): public source maps, keys in bundles, runtime config files, debug error pages, and API paths named in the code. Up to 36 GET requests per target; scripts on hosts that are not configured targets are listed and not requested.
