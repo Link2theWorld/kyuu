@@ -307,7 +307,7 @@ func parseServices(content string) ServiceTable {
 
 func parseFieldPairs(line string) map[string]string {
 	out := map[string]string{}
-	for _, f := range strings.Fields(line) {
+	for _, f := range strings.Split(line, " ") { // Fields has more blanks, and a name can hold those.
 		if k, v, ok := strings.Cut(f, "="); ok {
 			out[k] = v
 		}

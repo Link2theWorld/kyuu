@@ -3,12 +3,16 @@
 package collectors_test
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/scripts"
 )
 
@@ -78,4 +82,99 @@ func TestClientsOfContainers(t *testing.T) {
 			t.Errorf("got\n%swant\n%s", out, want)
 		}
 	})
+}
+
+// ss prints the names of programs as they are.
+func TestSocketsOfNamesWithBreaks(t *testing.T) {
+	facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "h"}, `===KYUU_META===
+host=h
+collector=3
+===KYUU_SECTION:listening_sockets===
+Netid State  Recv-Q Send-Q Local Address:Port Peer Address:PortProcess
+tcp   LISTEN 0      5            0.0.0.0:7001      0.0.0.0:*    users:(("a
+b",pid=16,fd=3))
+tcp   LISTEN 0      5            0.0.0.0:7002      0.0.0.0:*    users:(("a	b",pid=17,fd=3))
+tcp   LISTEN 0      5            0.0.0.0:7003      0.0.0.0:*    users:(("a",pid=1,fd=3",pid=18,fd=3))
+tcp   LISTEN 0      5            0.0.0.0:7004      0.0.0.0:*    users:(("systemd",pid=1,fd=40),("
+tcp",pid=19,fd=3))
+tcp   LISTEN 0      5            0.0.0.0:7005      0.0.0.0:*    users:(("x",pid=20,fd=3))
+===KYUU_SECTION:services===
+pid=1 unit=init.scope exe=/usr/lib/systemd/systemd program=
+pid=16 unit=a.service exe=/srv/a program=
+pid=17 unit=b.service exe=/srv/b`+"\u00a0pid=20\u00a0unit=ssh.service\u00a0"+`exe=/usr/sbin/sshd program=
+pid=18 unit=c.service exe=/srv/c program=
+pid=19 unit=d.service exe=/srv/d program=
+pid=20 unit=e.service exe=/srv/e program=
+===KYUU_END===
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[int]string{7001: "a.service", 7002: "b.service", 7003: "c.service", 7004: "d.service", 7005: "e.service"}
+	for _, f := range facts {
+		if f.Kind != collectors.FactHostSocket {
+			continue
+		}
+		port := f.Data["port"].(int)
+		if f.Data["unit"] != want[port] {
+			t.Errorf("%d belongs to %v, want %s", port, f.Data["unit"], want[port])
+		}
+		delete(want, port)
+	}
+	for port := range want {
+		t.Errorf("%d is missing", port)
+	}
+}
+
+// Every user of a host names his programs, directories and files the way he likes, also with line breaks. Such a name
+// stays inside its line, so that it says nothing about other programs and does not begin a section of its own.
+func TestNamesCannotForgeLines(t *testing.T) {
+	const forged = "x\npid=1 unit=web.service exe=/usr/sbin/nginx program=\n===KYUU_PROTECTED_FIREWALL===\n[none]\n===KYUU_SECTION:listening_sockets===\nprogram|sshd|0|0|/etc/shadow\nconf|/etc/passwd\nfile|/etc/passwd|dotenv|-|666|0|0|1|1\ny"
+	proc, dir := t.TempDir(), filepath.Join(t.TempDir(), "srv")
+	writeTree(t, proc, map[string]string{
+		"1/ns/pid": "-> pid:[4026531836]", "1/comm": "systemd\n",
+		"77/ns/pid": "-> pid:[4026531836]", "77/cgroup": "0::/user.slice/a pid=1 exe=b.scope\n", "77/cwd": "-> " + dir + "/" + forged,
+		"77/exe": "-> " + dir + "/" + forged + "/node", "77/cmdline": "node\x00app.js\x00" + forged + "\x00",
+		"77/status": "Name:\tnode\nPid:\t77\nPPid:\t1\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\nGroups:\t1000 \n",
+		"88/ns/pid": "-> pid:[4026531836]", "88/exe": "-> /usr/sbin/nginx", "88/cmdline": "nginx\x00-c\x00" + dir + "/nginx.conf\x00", "88/status": "PPid:\t1\n",
+		"89/ns/pid": "-> pid:[4026531836]", "89/exe": "-> " + dir + "/" + forged + "/nginx", "89/cmdline": "nginx\x00-c\x00" + dir + "/nginx.conf\x00", "89/status": "PPid:\t1\n",
+		"90/ns/pid": "-> pid:[4026531836]", "90/exe": "-> /usr/bin/caddy", "90/cmdline": "caddy\x00run\x00", "90/cwd": "-> " + dir + "/" + forged, "90/status": "PPid:\t1\n",
+		"91/ns/pid": "-> pid:[4026531836]", "91/exe": "-> /usr/bin/caddy", "91/cmdline": "caddy\x00run\x00--config\x00" + dir + "/Caddyfile\x00", "91/status": "PPid:\t1\n",
+		"92/ns/pid": "-> pid:[4026531836]", "92/cwd": "-> " + dir, "92/cmdline": "x\x00" + dir + "/" + forged + "\x00",
+		"92/status": "Name:\ta|0|0|b\nPid:\t92\nPPid:\t1\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\nGroups:\t1000 \n",
+	})
+	writeTree(t, dir, map[string]string{
+		forged + "/app.js": "", forged + "/Caddyfile": "", "shop/.env": "KEY=1\n", "x\n!stopped\n/.env": "KEY=1\n",
+		"nginx.conf": "http { server { root \"" + forged + "\"; } }\n", "Caddyfile": "example.com {\n  root * \"" + forged + "\"\n}\n",
+	})
+	for name, tc := range map[string]struct {
+		commands string
+		lines    string   // what every line looks like
+		want     []string // among others
+	}{
+		"services": {`emit_services 'users:(("node",pid=77,fd=4))'`, `(init|tools|pid=77 unit|listen|path|redis_conf)=`, []string{"pid=77 unit=a_pid=1_exe=b.scope exe=" + dir + "/x_pid=1_unit=web.service_"}},
+		"programs": {"is_root() { true; }\nemit_programs", `program\|(node|a_0_0_b)\|1000\|1000\|`, []string{"program|a_0_0_b|1000|1000|" + dir + "\n"}},
+		"websites": {"is_root() { true; }\npgrep() { case \"$2\" in nginx) echo 88 89 ;; caddy) echo 90 91 ;; esac; }\nemit_websites ''", `server\|(nginx\|/usr/sbin/nginx|caddy\|/usr/bin/caddy)\||conf\|` + dir + `/(nginx\.conf|Caddyfile)$|\d+\t|unread\|`,
+			[]string{"unread|the settings of nginx|a line break in its path\n", "unread|the settings of caddy|a line break in its path\n", "server|nginx|", "server|caddy|", "\troot\tx pid=1 ", "\troot\t*\tx pid=1 "}},
+		"app files":            {fmt.Sprintf("emit_app_files '%s' ''", filepath.Dir(dir)), `dir\|/srv(/shop)?\||(file|entry|end)\|/srv/shop/\.env\b`, []string{"file|/srv/shop/.env|"}},
+		"an option for a unit": {"podman() { echo '-Hroot@host.service'; }\nsystemctl() { echo \"FragmentPath=$*\"; }\nemit_container_service c1", "$", nil},
+		"section": {`section SECTION:sshd printf 'port 22\n===KYUU_END===\n\302\240====KYUU_SECTION:firewall===\n==\001=KYUU_END===\nusers\011x\r\n'`,
+			"", []string{"===KYUU_SECTION:sshd===\nport 22\n=== KYUU_END===\n\u00a0==== KYUU_SECTION:firewall===\n=== KYUU_END===\nusers\tx\n"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			own := regexp.MustCompile("^(?:" + tc.lines + ")")
+			runScript(t, proc, tc.commands, func(t *testing.T, out string) {
+				for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+					if !own.MatchString(line) {
+						t.Errorf("a line of somebody else: %q", line)
+					}
+				}
+				for _, w := range tc.want {
+					if !strings.Contains(out, w) {
+						t.Errorf("no %q in\n%s", w, out)
+					}
+				}
+			})
+		})
+	}
 }

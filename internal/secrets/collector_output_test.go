@@ -218,6 +218,10 @@ func TestCollectorPrintsNoValues(t *testing.T) {
 			"env c1 POSTGRES_PASSWORD", "env c1 POSTGRES_USER=shop", "Host(`shop.example.com`)", "arg c1 --requirepass", "arg c1 --token",
 			"arg c1 --ServerApp.token=\n", "arg c1 --NotebookApp.token\n", "arg c1 --basic_auth\n", "arg c1 --auth=none\n", "env c1 NEO4J_AUTH=none\n", "env c1 NEO4J_AUTH\n")
 		write("host/etc/shadow", "root:*:1::::::\nu0:$6$"+mark+"$x:1::::::\n")
+		// The label of a container names its Compose files, and an image can bring labels.
+		run(shell, "a Compose file that is none", definitions+`
+			emit_compose_files "label x com.docker.compose.project.config_files=$FILE,$FILE.yml"`,
+			strings.TrimSuffix(write("host/etc/shadow.yml", "services:\n  web:\n    image: ${IMAGE}\n"), ".yml"), "|IMAGE|")
 		write("host/etc/passwd", "root:x:0:0::/root:/bin/sh\nu0:x:1000:1000:"+mark+":/home/u0:/bin/sh\nu1:x:1001:1001::/home/u1:/bin/sh\n")
 		write("host/etc/sudoers", marked(linesOfSudoers, "%s")+"@includedir /etc/sudoers.d\n")
 		write("host/etc/sudoers.d/x", marked(linesOfSudoers, "%s"))
