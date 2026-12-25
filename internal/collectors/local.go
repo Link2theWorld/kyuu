@@ -108,7 +108,7 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 		}
 	}
 	live := parseLiveSections(sections, daysSinceEpoch(now))
-	live.Network.NAT = live.natAddresses(target)
+	live.Network.NAT = live.natAddress(target)
 	live.addLogins(&lastlog)
 	var sudoers []SudoerEntry
 	if raw, ok := sections["sudoers"]; ok {

@@ -328,13 +328,17 @@ func TestTranslatedPublicAddress(t *testing.T) {
 	for name, tc := range map[string]struct {
 		target  core.TargetConfig
 		network string
-		want    []string // the addresses strangers reach under another one
+		want    []int // the ports of private addresses that strangers reach under another one
 	}{
-		"logged in to an address the host does not have": {core.TargetConfig{Host: "203.0.113.10"}, private + "[login]\n10.0.0.5\n", []string{"10.0.0.5"}},
-		"logged in to a name from a public address":      {core.TargetConfig{Host: "vm.example.com"}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 198.51.100.7\n", []string{"10.0.0.5"}},
-		"audited on the server by somebody logged in":    {core.TargetConfig{}, private + "[established]\n10.0.0.5:22 198.51.100.7\n", []string{"10.0.0.5"}},
-		"audited on the server, public address known":    {core.TargetConfig{PublicIP: "203.0.113.10"}, private, []string{"10.0.0.5"}},
-		"two interfaces with a public address each":      {core.TargetConfig{Host: "203.0.113.10"}, private + "[login]\n10.0.0.5\n[established]\n10.9.0.5:5432 198.51.100.8\n", []string{"10.0.0.5", "10.9.0.5"}},
+		"logged in to an address the host does not have": {core.TargetConfig{Host: "203.0.113.10"}, private + "[login]\n10.0.0.5\n", []int{443, 6379}},
+		"logged in to a name from a public address":      {core.TargetConfig{Host: "vm.example.com"}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 198.51.100.7\n", []int{443, 6379}},
+		"audited on the server, public address known":    {core.TargetConfig{PublicIP: "203.0.113.10"}, private, []int{443, 6379}},
+		"two interfaces with a public address each":      {core.TargetConfig{Host: "203.0.113.10"}, private + "[login]\n10.0.0.5\n[established]\n10.9.0.5:5432 198.51.100.8\n", []int{443, 6379, 5432}},
+
+		// The router of a home or an office forwards single ports.
+		"a visitor of one port":                       {core.TargetConfig{Host: "10.0.0.5"}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 10.0.0.9\n10.0.0.5:443 198.51.100.7\n", []int{443}},
+		"a visitor of the port for the login":         {core.TargetConfig{Host: "10.0.0.5"}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 10.0.0.9\n10.0.0.5:22 198.51.100.7\n", nil},
+		"audited on the server by somebody logged in": {core.TargetConfig{}, private + "[established]\n10.0.0.5:22 198.51.100.7\n", nil},
 
 		"logged in from the private network":                {core.TargetConfig{Host: "10.0.0.5"}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 10.0.0.9\n", nil},
 		"audited on the server, nothing known":              {core.TargetConfig{}, private, nil},
@@ -351,6 +355,7 @@ collector=2
 Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process
 tcp   LISTEN 0      511          0.0.0.0:22        0.0.0.0:*     users:(("sshd",pid=10,fd=3))
 tcp   LISTEN 0      511         10.0.0.5:6379      0.0.0.0:*     users:(("redis-server",pid=70,fd=6))
+tcp   LISTEN 0      511         10.0.0.5:443       0.0.0.0:*     users:(("nginx",pid=72,fd=6))
 tcp   LISTEN 0      511         10.9.0.5:5432      0.0.0.0:*     users:(("postgres",pid=71,fd=6))
 ===KYUU_SECTION:network===
 ` + tc.network + "===KYUU_END===\n"
@@ -360,7 +365,7 @@ tcp   LISTEN 0      511         10.9.0.5:5432      0.0.0.0:*     users:(("postgr
 		}
 		for _, s := range factsOf(facts, collectors.FactHostSocket) {
 			bind := s["bind_address"].(string)
-			want := slices.Contains(tc.want, bind)
+			want := slices.Contains(tc.want, s["port"].(int))
 			if got := s["behind_nat"] == true; got != want {
 				t.Errorf("%s: %s:%v behind_nat = %v, want %v", name, bind, s["port"], got, want)
 			}
