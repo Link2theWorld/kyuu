@@ -63,7 +63,7 @@ EOF
 		func(h *host) {
 			baota(h)
 			imitate(h, "nacos/nacos-server:v2.3.2", "Nacos", 8848, "--name nacos -p 127.0.0.1:8848:8848")
-			h.root(baotaProxy + "systemctl reload nginx-panel")
+			h.root(baotaProxy + "systemctl restart nginx-panel")
 		})
 	route(setup{name: "1panel", about: "OpenResty of 1Panel, 1Panel itself behind its reverse proxy (stand-ins)", variant: "nginx_container"},
 		behind{service: "1panel", url: "http://panel.example.com/", text: "1Panel", here: "http://127.0.0.1:23456/", shell: true}, nil,

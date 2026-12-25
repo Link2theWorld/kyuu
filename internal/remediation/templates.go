@@ -29,6 +29,13 @@ const (
 	TemplateNDAY02UpgradeDependency     = "NDAY-02/upgrade-dependency"
 	TemplateProxyRejectBareIPTLS        = "PROXY-01/nginx-ssl-reject-handshake"
 	TemplateProxyHideVersion            = "PROXY-02/hide-version"
+	TemplateReconHideMetadata           = "RECON-01/hide-api-description"
+	TemplateReconRemoveSourceMaps       = "RECON-02/remove-public-source-maps"
+	TemplateReconRotateBundleKey        = "RECON-03/rotate-bundle-key"
+	TemplateReconRestrictPublicKey      = "RECON-04/restrict-public-key"
+	TemplateReconCleanRuntimeConfig     = "RECON-05/clean-runtime-config"
+	TemplateReconDisableDebugErrors     = "RECON-06/disable-debug-errors"
+	TemplateReconReviewAPIDisclosure    = "RECON-07/review-api-disclosure"
 )
 
 type dynamicTemplate struct {
@@ -103,6 +110,13 @@ func BuiltinTemplates() []core.RemediationTemplate {
 		hostTemplate{id: TemplateNDAY02UpgradeDependency, render: renderUpgradeDependency},
 		hostTemplate{id: TemplateProxyRejectBareIPTLS, render: renderRejectBareIPTLS},
 		hostTemplate{id: TemplateProxyHideVersion, render: renderHideVersion},
+		dynamicTemplate{id: TemplateReconHideMetadata, render: renderPublicDocs},
+		dynamicTemplate{id: TemplateReconRemoveSourceMaps, render: renderSourceMaps},
+		dynamicTemplate{id: TemplateReconRotateBundleKey, render: renderBundleKey},
+		dynamicTemplate{id: TemplateReconRestrictPublicKey, render: renderPublicKeys},
+		dynamicTemplate{id: TemplateReconCleanRuntimeConfig, render: renderRuntimeConfig},
+		dynamicTemplate{id: TemplateReconDisableDebugErrors, render: renderErrorPage},
+		dynamicTemplate{id: TemplateReconReviewAPIDisclosure, render: renderAPIPaths},
 	}
 }
 

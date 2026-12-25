@@ -630,8 +630,8 @@ func (c *L0Collector) collectHostPortsAndTLS(
 	cdnFact := c.buildCDNExposureFact(targetID, dialHost, ipsForCDN, cnameTarget, aggregatedCDNHeaders, openPorts, nonHTTPOpenPorts, answered, isPrivateTarget, now)
 	facts = append(facts, cdnFact)
 
-	// Bounded AI-era web recon surface probes (robots.txt/llms.txt/OpenAPI/health/legal)
-	// on open standard web ports (443, 8443, 80) or explicit HTTP/HTTPS URL ports.
+	// Bounded web recon surface probes (OpenAPI, /health, error pages and browser code) on open standard web ports
+	// (443, 8443, 80) or explicit HTTP/HTTPS URL ports.
 	if !c.DisableAIReconProbes && httpDoer != nil && ctx.Err() == nil {
 		reconHost := dialHost
 		if serverName != "" {

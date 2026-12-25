@@ -27,7 +27,7 @@ func TestAIReconProgression(t *testing.T) {
 		}),
 	}
 	l0VulnZT := ztv2.EvaluateAllLaws(context.Background(), core.NewEvalContext(l0VulnFacts, nil, now), nil)
-	if ztLaw(t, l0VulnZT, core.LawZT02).ResolvedScore() != 90 || ztLaw(t, l0VulnZT, core.LawZT05).ResolvedScore() != 75 {
+	if ztLaw(t, l0VulnZT, core.LawZT02).ResolvedScore() != 90 || ztLaw(t, l0VulnZT, core.LawZT05).ResolvedScore() != 85 {
 		t.Fatalf("unexpected L0 vuln scores: ZT-02=%d ZT-05=%d",
 			ztLaw(t, l0VulnZT, core.LawZT02).ResolvedScore(), ztLaw(t, l0VulnZT, core.LawZT05).ResolvedScore())
 	}

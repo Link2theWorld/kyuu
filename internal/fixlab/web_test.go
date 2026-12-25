@@ -92,7 +92,7 @@ EOF
 		make: func(h *host) {
 			const dir = "/www/server/panel/vhost/nginx"
 			baota(h)
-			h.root(certbotSite("shop", "", dir) + certbotSite("blog", "", dir) + "rm " + dir + "/shop.example.com.conf && systemctl reload nginx-panel")
+			h.root(certbotSite("shop", "", dir) + certbotSite("blog", "", dir) + "rm " + dir + "/shop.example.com.conf && systemctl restart nginx-panel")
 		}})
 
 	version := func(s setup) {

@@ -6,7 +6,6 @@ import (
 	"net/netip"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -19,8 +18,6 @@ const (
 	RuleL0TLSIPCertLeak                    = "l0.tls_ip_cert_leak"
 	RuleL0AIReconMetadataLeak              = "l0.ai_recon_metadata_leak"
 	RuleNetworkNonstandardOriginAPIExposed = "network.nonstandard_origin_api_exposed"
-
-	TemplateReconHideMetadata = "RECON-01/minimize-ai-recon-metadata"
 )
 
 func aiReconRules() []core.Rule {
@@ -141,120 +138,38 @@ func evaluateL0TLSIPCertLeak(eval core.EvalContext) ([]core.Finding, error) {
 	return findings, nil
 }
 
+// evaluateL0AIReconMetadataLeak reports a description of the whole API that is open to everybody, and versions of the
+// software. What is made to be read by everybody, such as robots.txt, is no leak.
 func evaluateL0AIReconMetadataLeak(eval core.EvalContext) ([]core.Finding, error) {
-	now := evalNow(eval)
 	var findings []core.Finding
 	seen := make(map[string]bool)
-
 	for _, f := range eval.FactsOfKind(core.FactKindL0AIReconMetadata) {
-		robotsPaths := strSliceVal(f.Data, "robots_sensitive_paths")
-		llmsSignals := strSliceVal(f.Data, "llms_txt_signals")
-		llmsPaths := strSliceVal(f.Data, "llms_txt_paths")
-		openAPIPaths := strSliceVal(f.Data, "exposed_openapi_paths")
-		healthFields := strSliceVal(f.Data, "health_leaked_fields")
-		legalSignals := strSliceVal(f.Data, "legal_signals")
-
-		if len(robotsPaths) == 0 && len(llmsSignals) == 0 && len(openAPIPaths) == 0 && len(healthFields) == 0 && len(legalSignals) == 0 {
-			continue
-		}
-
-		host := strings.TrimSpace(strVal(f.Data, "host"))
-		if host == "" {
-			host = f.TargetID
-		}
-		port, ok := intVal(f.Data, "port")
-		if !ok || port <= 0 {
-			port = 443
-		}
-		origin := strings.TrimSpace(strVal(f.Data, "origin"))
-		dedup := fmt.Sprintf("%s|%s:%d", f.TargetID, host, port)
-		if seen[dedup] {
+		docs, fields := strSliceVal(f.Data, "exposed_openapi_paths"), strSliceVal(f.Data, "health_leaked_fields")
+		ref := webOriginOf(f)
+		dedup := ref.targetID + "|" + ref.hostPort()
+		if len(docs)+len(fields) == 0 || seen[dedup] {
 			continue
 		}
 		seen[dedup] = true
 
-		severity := core.RiskMedium
-		if len(openAPIPaths) > 0 {
-			severity = core.RiskHigh
+		finding := ref.finding(eval, RuleL0AIReconMetadataLeak, "ai_recon_meta", "", "")
+		finding.Severity = core.RiskLow
+		finding.Title = "Software versions shown to everybody on " + ref.hostPort()
+		var parts []string
+		if len(docs) > 0 {
+			finding.Severity = core.RiskMedium
+			finding.Title = "API description open to everybody on " + ref.hostPort()
+			parts = append(parts, "a description of the API at "+strings.Join(docs, ", "))
 		}
-
-		var categories []string
-		if len(openAPIPaths) > 0 {
-			categories = append(categories, fmt.Sprintf("OpenAPI docs (%s)", strings.Join(openAPIPaths, ", ")))
+		if len(fields) > 0 {
+			parts = append(parts, strings.Join(fields, ", ")+" at /health")
 		}
-		if len(robotsPaths) > 0 {
-			categories = append(categories, fmt.Sprintf("robots.txt sensitive Disallow (%d paths)", len(robotsPaths)))
-		}
-		if len(llmsSignals) > 0 {
-			categories = append(categories, fmt.Sprintf("llms.txt disclosures (%s)", strings.Join(llmsSignals, ", ")))
-		}
-		if len(healthFields) > 0 {
-			categories = append(categories, fmt.Sprintf("verbose /health metadata (%s)", strings.Join(healthFields, ", ")))
-		}
-		if len(legalSignals) > 0 {
-			categories = append(categories, fmt.Sprintf("/legal fingerprints (%s)", strings.Join(legalSignals, ", ")))
-		}
-
-		assetID := fmt.Sprintf("%s:ai_recon_meta:%s:%d", f.TargetID, host, port)
-		plan := core.RemediationPlan{
-			TemplateID: TemplateReconHideMetadata,
-			Params: map[string]string{
-				"host": host,
-				"port": strconv.Itoa(port),
-			},
-			Commands: []string{
-				"# Disable public OpenAPI/Swagger routes in production (docs_url=None, redoc_url=None, openapi_url=None), trim sensitive robots.txt/llms.txt paths, and minimize /health to {\"status\":\"ok\"}.",
-			},
-			Notes: "Remove unauthenticated OpenAPI/Swagger documentation, sensitive robots.txt or llms.txt route disclosures, and verbose /health or /legal version metadata from public origins.",
-		}
-
-		title := fmt.Sprintf("Public AI recon metadata disclosed on %s:%d", host, port)
-		if len(openAPIPaths) > 0 {
-			title = fmt.Sprintf("Public OpenAPI spec and recon metadata exposed on %s:%d", host, port)
-		}
-
-		finding := core.Finding{
-			RuleID:   RuleL0AIReconMetadataLeak,
-			Module:   ModuleID,
-			Title:    title,
-			Severity: severity,
-			Impact:   core.ImpactDataExposure,
-			Asset: core.Asset{
-				Type:     "http_endpoint",
-				ID:       assetID,
-				Name:     fmt.Sprintf("%s:%d", host, port),
-				Host:     f.TargetID,
-				Location: origin,
-				Scope:    core.AssetScopeHost,
-			},
-			Reachability: core.Reachability{
-				Level:    core.ReachPublicVerified,
-				Verified: true,
-				Sources:  []string{"l0_http_recon"},
-			},
-			Remediation: plan,
-			Explanation: fmt.Sprintf("Public HTTP metadata on %s:%d exposes %s. Autonomous AI agents parse these endpoints to map undocumented API routes, versions, and request schemas without brute force.",
-				host, port, strings.Join(categories, "; ")),
-			Status:      core.StatusNew,
-			FirstSeenAt: now,
-			LastSeenAt:  now,
-		}
-		finding.SetEvidence(map[string]any{
-			"zt_law":                 string(core.LawZT05),
-			"host":                   host,
-			"port":                   port,
-			"origin":                 origin,
-			"exposed_openapi_paths":  openAPIPaths,
-			"robots_sensitive_paths": robotsPaths,
-			"llms_txt_signals":       llmsSignals,
-			"llms_txt_paths":         llmsPaths,
-			"health_leaked_fields":   healthFields,
-			"legal_signals":          legalSignals,
-		})
+		finding.Remediation = core.RemediationPlan{TemplateID: remediation.TemplateReconHideMetadata}
+		finding.Explanation = fmt.Sprintf("%s shows everybody %s. Attackers read it to find routes, parameters and known holes without trying.", ref.hostPort(), strings.Join(parts, " and "))
+		finding.SetEvidence(ref.evidence([]string{"T1594"}, map[string]any{"exposed_openapi_paths": docs, "health_leaked_fields": fields}))
 		finding.EnsureFingerprint(dedup)
 		findings = append(findings, finding)
 	}
-
 	sortFindingsByRuleAsset(findings)
 	return findings, nil
 }

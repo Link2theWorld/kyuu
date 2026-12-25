@@ -34,6 +34,13 @@ var fixes = []fix{
 	{template: remediation.TemplateZT01SecretInCode, title: "Take a secret out of code", untried: "it is a change in the code of a program"},
 	{template: remediation.TemplateProxyRejectBareIPTLS, title: "Show nobody a certificate who names no website"},
 	{template: remediation.TemplateProxyHideVersion, title: "Keep the version of the web server out of its answers"},
+	{template: remediation.TemplateReconHideMetadata, title: "Hide the description of an API", untried: "it is a setting in the code of a program"},
+	{template: remediation.TemplateReconRemoveSourceMaps, title: "Leave source maps out of a website", untried: "it is a setting of the program that builds a website"},
+	{template: remediation.TemplateReconRotateBundleKey, title: "Take a key out of a website", untried: "it is a change in the code of a website"},
+	{template: remediation.TemplateReconRestrictPublicKey, title: "Limit the keys in a website", untried: "it is a setting at the provider of a key"},
+	{template: remediation.TemplateReconCleanRuntimeConfig, title: "Take internal settings out of a website", untried: "it is a change in the code of a website"},
+	{template: remediation.TemplateReconDisableDebugErrors, title: "Keep details out of error pages", untried: "it is a setting in the code of a program"},
+	{template: remediation.TemplateReconReviewAPIDisclosure, title: "Check the addresses that a website names", untried: "it is a change in the code of a website"},
 }
 
 // byHand is the variant of a plan without commands whose notes end the problem.
