@@ -35,6 +35,19 @@ Generated from `internal/fixlab/results` by `go generate ./internal/fixlab`. Eac
 
 | Server | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| firewalld, no tunnel | n/a<sup>1</sup> | n/a<sup>1</sup> | n/a<sup>1</sup> | n/a<sup>1</sup> | n/a<sup>1</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> |
+| no firewall, no tunnel | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> |
+| firewalld, WireGuard | n/a<sup>1</sup> | n/a<sup>1</sup> | n/a<sup>1</sup> | n/a<sup>1</sup> | n/a<sup>1</sup> | ✓ firewalld | ✓ firewalld | ✓ firewalld |
+| no firewall, WireGuard | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| ufw allow OpenSSH, WireGuard | ✓ ufw | ✓ ufw | ✓ ufw | ✓ ufw | ✓ ufw | n/a<sup>3</sup> | n/a<sup>3</sup> | n/a<sup>3</sup> |
+| ufw limit 22/tcp, WireGuard | ✓ ufw | ✓ ufw | ✓ ufw | ✓ ufw | ✓ ufw | n/a<sup>3</sup> | n/a<sup>3</sup> | n/a<sup>3</sup> |
+| ufw allow 20:25/tcp, WireGuard | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | n/a<sup>3</sup> | n/a<sup>3</sup> | n/a<sup>3</sup> |
+| ufw allow OpenSSH, no tunnel | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | n/a<sup>3</sup> | n/a<sup>3</sup> | n/a<sup>3</sup> |
+| ufw allow 22/tcp, no tunnel | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | n/a<sup>3</sup> | n/a<sup>3</sup> | n/a<sup>3</sup> |
+
+1. Debian and Ubuntu use ufw
+2. Connect this host to Tailscale or WireGuard, log in over it, then run kyuu audit again. Without a tunnel, closing port 22 locks you out.
+3. Red Hat systems use firewalld
 
 ## Log in with keys only
 
@@ -42,6 +55,17 @@ Generated from `internal/fixlab/results` by `go generate ./internal/fixlab`. Eac
 
 | Server | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| PasswordAuthentication yes in 50-cloud-init.conf | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config.d | n/a<sup>1</sup> | ✓ sshd_config.d | ✓ sshd_config.d |
+| sshd as installed | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config | ✓ sshd_config.d | ✓ sshd_config.d |
+| AuthenticationMethods: a key and a code, or the password | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> |
+| sshd_config without Include | ✓ sshd_config | ✓ sshd_config | ✓ sshd_config | ✓ sshd_config | ✓ sshd_config | ✓ sshd_config | ✓ sshd_config | ✓ sshd_config |
+| nobody has a key | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config | ✓ sshd_config.d | ✓ sshd_config.d |
+| PasswordAuthentication no, and PAM still asks for the password | ✓ sshd_config | ✓ sshd_config | ✓ sshd_config | ✓ sshd_config | ✓ sshd_config | ✓ sshd_config | ✓ sshd_config | ✓ sshd_config |
+| root logs in, sudo is not installed | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config | ✓ sshd_config.d | ✓ sshd_config.d |
+| sshd as installed, and nobody confirms the change | ✓ sshd_config.d | ✓ sshd_config.d | – | ✓ sshd_config.d | ✓ sshd_config.d | – | ✓ sshd_config.d | ✓ sshd_config.d |
+
+1. sshd of Rocky Linux 8 reads no sshd_config.d
+2. AuthenticationMethods of sshd is publickey,keyboard-interactive password. Put publickey into every list of it, reload sshd, then run kyuu audit again.
 
 ## Settings of AI services
 
