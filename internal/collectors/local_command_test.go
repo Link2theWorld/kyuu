@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
-	"github.com/Link2theWorld/kyuu/scripts"
 )
 
 const liveSSOutput = "Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\ntcp LISTEN 0 244 0.0.0.0:5432 0.0.0.0:*\n"
@@ -51,7 +50,7 @@ func TestOnlyLocalLiveRootRunsCommands(t *testing.T) {
 	ran := filepath.Join(t.TempDir(), "ran")
 	record := "echo \"$0 $*\" >> '" + ran + "'\n"
 	useSystemCommands(t, map[string]string{
-		"sh": "echo \"$0 $3 $4\" >> '" + ran + "'\ncat <<'OUT'\n===KYUU_META===\ncollector=2\n===KYUU_SECTION:listening_sockets===\n" + liveSSOutput +
+		"sh": record + "cat <<'OUT'\n===KYUU_META===\ncollector=2\n===KYUU_SECTION:listening_sockets===\n" + liveSSOutput +
 			"===KYUU_SECTION:firewall===\n[iptables -S]\n-P INPUT DROP\n-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT\n" +
 			"===KYUU_SECTION:authorized_keys===\n[user=root path=/etc/ssh/keys/root attr=ia dir_attr=i]\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP77ie20nBdOCQBh5k9PC2fR0OkibfdCK49T3kAcIQEB a@example.com\n===KYUU_END===\nOUT\n",
 		"lastlog": record, "rpm": record,
@@ -92,7 +91,7 @@ func TestOnlyLocalLiveRootRunsCommands(t *testing.T) {
 	if !reflect.DeepEqual(keys, []string{"/etc/ssh/keys/root ia i"}) {
 		t.Errorf("keys: %v", keys)
 	}
-	if !strings.Contains(string(raw), "/sh kyuu-readonly-collect.sh --live\n") ||
+	if !strings.Contains(string(raw), "/sh -s -- --live\n") ||
 		!reflect.DeepEqual(socketPorts(facts), []int{5432}) || core.SocketsUncollected(facts[0]) {
 		t.Errorf("live root: ran %s, ports %v", raw, socketPorts(facts))
 	}
@@ -114,7 +113,7 @@ func TestLocalRunnerLimits(t *testing.T) {
 	if err != nil || !strings.Contains(out, "LC_ALL=C\n") || !strings.HasSuffix(out, "\n/\n") || strings.Contains(out, "KYUU_PASSPHRASE") || strings.Contains(out, "HOME=") {
 		t.Errorf("environment: %v\n%s", err, out)
 	}
-	for _, argv := range [][]string{{"ss", "-K"}, {"sh", "-c", "ss -tulnp"}, {"sh", "-c", scripts.ReadonlyCollect, "kyuu-readonly-collect.sh", "--live", "x"}, {"/bin/sh", "-c", scripts.ReadonlyCollect}, {"rpm", "-e", "bash"}, {"ufw", "disable"}, {"iptables", "-F"}} {
+	for _, argv := range [][]string{{"ss", "-K"}, {"sh", "-c", "ss -tulnp"}, {"sh", "-s", "--", "--live", "x"}, {"/bin/sh", "-s", "--", "--live"}, {"rpm", "-e", "bash"}, {"ufw", "disable"}, {"iptables", "-F"}} {
 		if _, err := run(systemRunner, argv...); err == nil || !strings.Contains(err.Error(), "is not allowed") {
 			t.Errorf("%q: %v", argv, err)
 		}

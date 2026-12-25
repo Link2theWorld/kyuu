@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/scripts"
@@ -21,8 +22,9 @@ var (
 	// rpm of Red Hat 7 does not know modules.
 	rpmCommandOld  = []string{"rpm", "-qa", "--qf", "%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\n"}
 	rpmDirsCommand = []string{"rpm", "-qa", "--qf", "[%{DIRNAMES}\n]"}
-	// liveCommand prints the sections of the running system.
-	liveCommand = []string{"sh", "-c", scripts.ReadonlyCollect, "kyuu-readonly-collect.sh", "--live"}
+	// liveCommand prints the sections of the running system. It reads the script from its standard input: Linux takes no
+	// argument of more than 128 KB.
+	liveCommand = []string{"sh", "-s", "--", "--live"}
 )
 
 var errLocalOutputTooLarge = errors.New("collectors: local command output exceeds the limit")
@@ -57,6 +59,9 @@ func (r localRunner) run(ctx context.Context, name string, args ...string) ([]by
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = "/"
 	cmd.Env = []string{"LC_ALL=C"}
+	if slices.Equal(argv, liveCommand) {
+		cmd.Stdin = strings.NewReader(scripts.ReadonlyCollect)
+	}
 	cmd.Stdout = &out
 	cmd.WaitDelay = time.Second
 	if err := cmd.Run(); err != nil {
