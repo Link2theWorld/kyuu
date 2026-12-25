@@ -31,6 +31,8 @@ var (
 	reCLFOther = regexp.MustCompile(`^(.*?)\s\[\d+/\w+/\d+:[^\]]+\]\s+"[^"]*"\s+\d{3}\s`)
 	reKVHost   = regexp.MustCompile(`(?:^|\s)host=([^\s"]+)`)
 	reKVCT     = regexp.MustCompile(`(?:^|\s)(?:ct|content_type)="?([^"\s;]+)`)
+	// The packages of nginx.org add "$http_x_forwarded_for" to the combined format.
+	reForwarded = regexp.MustCompile(`^\s+"([0-9a-fA-F.:, ]+)"`)
 )
 
 // lineKind says what a line of an access log begins with. Lines that can be read in more than one way have none.
@@ -143,6 +145,10 @@ func (f *logFormat) parseCLF(line string, fallbackNow time.Time) (parsedAccessLo
 	if cm := reKVCT.FindStringSubmatch(extra); len(cm) >= 2 {
 		ct = cm[1]
 	}
+	forwarded := ""
+	if fm := reForwarded.FindStringSubmatch(extra); len(fm) >= 2 {
+		forwarded = forwardedFor(fm[1])
+	}
 	return parsedAccessLog{
 		Timestamp:     ts,
 		SourceIP:      from.ip,
@@ -155,6 +161,7 @@ func (f *logFormat) parseCLF(line string, fallbackNow time.Time) (parsedAccessLo
 		StatusCode:    status,
 		ResponseBytes: size,
 		UserAgent:     ua,
+		Forwarded:     forwarded,
 		ContentType:   ct,
 		Markers: tarpit.InspectRequest(tarpit.RequestInspection{
 			RawTarget: m[4],

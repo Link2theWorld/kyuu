@@ -143,6 +143,8 @@ func (m *stubConsoleController) EnforcementOn(_ context.Context, _ string) (dash
 	}, nil
 }
 
+func (m *stubConsoleController) ChangeOwner(context.Context, string, bool, string) error { return nil }
+
 func (m *stubConsoleController) StartAuditMission(_ context.Context, req dashboard.MissionAuditRequest, actor string) (dashboard.MissionJobView, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -339,6 +341,8 @@ func TestDefenseReadOnlyDefaultFailClosedAndSSR(t *testing.T) {
 		"/api/v1/audits",
 		"/api/v1/chats",
 		"/api/v1/chats/c1/stop",
+		"/api/v1/abuse/send",
+		"/api/v1/abuse/1/drop",
 		"/api/v1/settings/engine",
 		"/api/v1/settings/blocking",
 		"/api/v1/intrusions/0123456789ab/steps/0",

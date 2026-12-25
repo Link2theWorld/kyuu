@@ -24,6 +24,8 @@ const (
 	// Receipt keys of a queued rule. receiptWAFRequest holds the request before exclusions were merged into it.
 	receiptWAFRequest = "waf.request"
 	receiptWAFWrite   = "waf.write"
+	receiptWAFOwners  = "waf.owners"
+	receiptWAFAsks    = "waf.asks" // the code of why a person decides about the rule
 	wafWriteSent      = "sent"
 )
 
@@ -340,6 +342,9 @@ func firstChannel(rec core.EnforcementRecord) string {
 
 // swapWAF stores next if the stored record is still prev.
 func (c *HotDeployController) swapWAF(ctx context.Context, next *core.EnforcementRecord, prev core.EnforcementRecord) error {
+	if !next.Open() {
+		next.Undo = nil
+	}
 	ok, err := swapRecord(ctx, c.cfg.Store, *next, prev)
 	if err != nil {
 		return err
@@ -391,7 +396,7 @@ func (c *HotDeployController) requeueWAF(
 		return c.releaseWAFClaim(ctx, claim, pending, err)
 	}
 	for k, v := range pending.Receipts {
-		if strings.HasPrefix(k, "behavior.") {
+		if strings.HasPrefix(k, "behavior.") || k == receiptWAFAsks {
 			receipts[k] = v
 		}
 	}
@@ -408,7 +413,7 @@ func (c *HotDeployController) requeueWAF(
 	}); err != nil {
 		return c.releaseWAFClaim(ctx, claim, pending, err)
 	}
-	if err := c.persistWAFRecord(ctx, id, norm, expr, core.EnforcementPending, proposer, now, &exp, receipts); err != nil {
+	if err := c.persistWAFRecord(ctx, id, wafRecordKey(norm, expr), norm, core.EnforcementPending, proposer, now, &exp, receipts); err != nil {
 		return c.releaseWAFClaim(ctx, claim, pending, err)
 	}
 	why := strings.Join(changed, ", ")
@@ -446,21 +451,13 @@ func (c *HotDeployController) applyApprovedWAF(
 	if raw, err := json.Marshal(norm); err == nil {
 		sent.Candidate = string(raw)
 	}
-	local := norm.Backend != cloudflare.WAFBackendCloudflare
-	switch {
-	case norm.RuleID == "" && local:
-		// A fixed ID lets a later lookup find the snippet that belongs to this action.
-		norm.RuleID = "lwaf_" + core.ComputeFingerprint("local.waf.rule", norm.Backend, claim.ID)[:12]
-	case norm.RuleID != "" && !local && norm.Predicate.Behavior == nil:
-		live, found, err := c.cfg.CloudflareGate.FindRule(ctx, norm.ZoneID, shown["waf.phase"], func(r cloudflare.WAFLiveRule) bool { return r.RuleID == norm.RuleID })
-		if err != nil {
-			return c.releaseWAFClaim(db, claim, pending, err)
-		}
-		if !found {
-			return c.closeWAFClaim(db, claim, core.EnforcementRefused, LedgerEnforcementRefused, actor,
-				fmt.Errorf("%w: rule %s no longer exists", ErrWAFRuleRefused, norm.RuleID))
-		}
-		addPreviousReceipts(sent.Receipts, live.Expression, live.Action, live.Description, &live.Enabled, live.RateLimit)
+	if norm.RuleID == "" && norm.Backend != cloudflare.WAFBackendCloudflare {
+		norm.RuleID = localWAFRuleID(norm.Backend, claim.ID)
+	}
+	if err := c.notePreviousRule(ctx, norm, sent.Receipts); errors.Is(err, ErrWAFRuleRefused) {
+		return c.closeWAFClaim(db, claim, core.EnforcementRefused, LedgerEnforcementRefused, actor, err)
+	} else if err != nil {
+		return c.releaseWAFClaim(db, claim, pending, err)
 	}
 	if norm.RuleID != "" {
 		sent.Receipts["waf.rule_id"] = norm.RuleID
@@ -478,36 +475,61 @@ func (c *HotDeployController) applyApprovedWAF(
 
 	applied, err := c.writeWAFRule(ctx, norm, approver, channel, claim.ID, now)
 	if err != nil {
-		var unconfirmed *cloudflare.WAFWriteError
-		if !errors.As(err, &unconfirmed) {
-			return c.closeWAFClaim(db, sent, core.EnforcementFailed, LedgerEnforcementFailed, actor, err)
-		}
-		live, found, lerr := c.lookupWAFRule(db, sent)
-		switch {
-		case lerr == nil && found:
-			applied = live
-		case lerr == nil && unconfirmed.Answered:
-			return c.closeWAFClaim(db, sent, core.EnforcementFailed, LedgerEnforcementFailed, actor, err)
-		default:
-			return c.keepUnconfirmed(db, sent, errors.Join(err, lerr))
+		var res WAFApprovalResult
+		if applied, res, err = c.settleFailedWrite(db, sent, actor, err); err != nil {
+			return res, err
 		}
 	}
 	rec, err := c.recordAppliedWAF(db, sent, applied)
 	return WAFApprovalResult{Record: rec}, err
 }
 
+// localWAFRuleID is the ID of the snippet of an action. A later lookup finds the snippet by it.
+func localWAFRuleID(backend, actionID string) string {
+	return "lwaf_" + core.ComputeFingerprint("local.waf.rule", backend, actionID)[:12]
+}
+
+// notePreviousRule adds the rule that norm changes to the receipts of the write. A rollback restores it.
+func (c *HotDeployController) notePreviousRule(ctx context.Context, norm cloudflare.WAFRuleSpec, receipts map[string]string) error {
+	if norm.RuleID == "" || norm.Backend != cloudflare.WAFBackendCloudflare || norm.Predicate.Behavior != nil {
+		return nil
+	}
+	live, found, err := c.cfg.CloudflareGate.FindRule(ctx, norm.ZoneID, receipts["waf.phase"], func(r cloudflare.WAFLiveRule) bool { return r.RuleID == norm.RuleID })
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("%w: rule %s no longer exists", ErrWAFRuleRefused, norm.RuleID)
+	}
+	addPreviousReceipts(receipts, live.Expression, live.Action, live.Description, &live.Enabled, live.RateLimit)
+	return nil
+}
+
 func (c *HotDeployController) writeWAFRule(ctx context.Context, norm cloudflare.WAFRuleSpec, approver, channel, actionID string, now time.Time) (cloudflare.WAFAppliedRule, error) {
 	if norm.Backend != cloudflare.WAFBackendCloudflare {
 		return c.cfg.LocalWAF.UpsertRule(ctx, norm, c.cfg.WAFGuard, approver)
 	}
-	applied, err := c.cfg.CloudflareGate.UpsertCustomRule(ctx, norm, c.cfg.WAFGuard, cloudflare.HumanApproval{
+	return c.cfg.CloudflareGate.UpsertCustomRule(ctx, norm, c.cfg.WAFGuard, cloudflare.HumanApproval{
 		RequestID: actionID, ApproverID: approver, ApprovedAt: now, Channel: channel, Note: norm.Reason,
 	})
-	if err == nil && applied.RuleID == actionID {
-		// The answer held no rule ID and the gate filled in the request ID, which cannot be used to delete the rule.
-		return applied, &cloudflare.WAFWriteError{Err: errors.New("cloudflare: the answer names no rule ID"), Answered: true}
+}
+
+// settleFailedWrite returns the rule of a failed write if it exists after all. Otherwise it closes the action, or
+// leaves it in applying while the rule can still appear.
+func (c *HotDeployController) settleFailedWrite(ctx context.Context, sent core.EnforcementRecord, actor string, cause error) (cloudflare.WAFAppliedRule, WAFApprovalResult, error) {
+	var unconfirmed *cloudflare.WAFWriteError
+	if errors.As(cause, &unconfirmed) {
+		live, found, lerr := c.lookupWAFRule(ctx, sent)
+		if lerr == nil && found {
+			return live, WAFApprovalResult{}, nil
+		}
+		if lerr != nil || !unconfirmed.Answered {
+			res, err := c.keepUnconfirmed(ctx, sent, errors.Join(cause, lerr))
+			return cloudflare.WAFAppliedRule{}, res, err
+		}
 	}
-	return applied, err
+	res, err := c.closeWAFClaim(ctx, sent, core.EnforcementFailed, LedgerEnforcementFailed, actor, cause)
+	return cloudflare.WAFAppliedRule{}, res, err
 }
 
 // keepUnconfirmed leaves the action in applying. ExpireDue, a second approval or a rollback looks the rule up again.
@@ -614,6 +636,9 @@ func (c *HotDeployController) settleWAFRecord(ctx context.Context, rec core.Enfo
 	if now.Sub(rec.UpdatedAt) < wafSettleAfter {
 		return rec, ErrWAFApprovalInProgress
 	}
+	if rec.Receipts[receiptWAFWrite] != wafWriteSent && rec.Undo != nil {
+		return c.closeUnwrittenWAF(ctx, rec, core.EnforcementRejected, LedgerEnforcementRejected)
+	}
 	if rec.Receipts[receiptWAFWrite] != wafWriteSent {
 		// The approval stopped before the write. The deadline of the queued action is unchanged.
 		next := rec
@@ -628,13 +653,32 @@ func (c *HotDeployController) settleWAFRecord(ctx context.Context, rec core.Enfo
 		return rec, fmt.Errorf("%w: %w", ErrWAFRuleUnconfirmed, err)
 	}
 	if !found {
-		res, err := c.closeWAFClaim(ctx, rec, core.EnforcementFailed, LedgerEnforcementFailed, "", errors.New("the rule was not written"))
-		if res.Record.Status != core.EnforcementFailed {
-			return res.Record, err
-		}
-		return res.Record, nil
+		return c.closeUnwrittenWAF(ctx, rec, core.EnforcementFailed, LedgerEnforcementFailed)
 	}
 	return c.recordAppliedWAF(ctx, rec, applied)
+}
+
+func (c *HotDeployController) closeUnwrittenWAF(ctx context.Context, rec core.EnforcementRecord, status core.EnforcementStatus, ledgerAction string) (core.EnforcementRecord, error) {
+	res, err := c.closeWAFClaim(ctx, rec, status, ledgerAction, "", errors.New("the rule was not written"))
+	if res.Record.Status == status {
+		err = nil
+	}
+	return res.Record, err
+}
+
+// keepWAFRule stores why a rule could not be removed. The action stays in effect and is tried again every minute. undo
+// is what a person asked for; an expiry needs no such note.
+func (c *HotDeployController) keepWAFRule(ctx context.Context, rec core.EnforcementRecord, undo *core.EnforcementUndo, cause error) error {
+	next := rec
+	if undo != nil {
+		next.Undo = undo
+	}
+	next.Error = core.SanitizeUntrustedText("remove: "+cause.Error(), 240)
+	if c.cfg.Store == nil || next.Error == rec.Error && (undo == nil || rec.Undo != nil) {
+		return nil
+	}
+	next.UpdatedAt = c.cfg.Clock().UTC()
+	return c.swapWAF(context.WithoutCancel(ctx), &next, rec)
 }
 
 // lookupWAFRule finds the rule that belongs to an applying record.
@@ -645,9 +689,6 @@ func (c *HotDeployController) lookupWAFRule(ctx context.Context, rec core.Enforc
 	var live cloudflare.WAFLiveRule
 	found := false
 	if applied.Backend == cloudflare.WAFBackendCloudflare {
-		if !c.cfg.CloudflareGate.Enabled() {
-			return applied, false, cloudflare.ErrWAFActionDisabled
-		}
 		var err error
 		live, found, err = c.cfg.CloudflareGate.FindRule(ctx, applied.ZoneID, applied.Phase, func(r cloudflare.WAFLiveRule) bool {
 			return r.KYUUManaged && r.RequestID == rec.ID
@@ -656,7 +697,7 @@ func (c *HotDeployController) lookupWAFRule(ctx context.Context, rec core.Enforc
 			return applied, false, err
 		}
 	} else {
-		if c.cfg.LocalWAF == nil || !c.cfg.LocalWAF.Enabled() {
+		if !c.cfg.LocalWAF.CanRemove() {
 			return applied, false, cloudflare.ErrLocalWAFDisabled
 		}
 		rules, err := c.cfg.LocalWAF.Inspect(ctx)
@@ -874,7 +915,7 @@ func (c *HotDeployController) expireWAFRecords(ctx context.Context, now time.Tim
 			(backend != cloudflare.WAFBackendCloudflare && revokedLocal[ruleID])
 		if !revoked {
 			if err := c.expireUnrevokedWAFRecord(ctx, rec, rep); err != nil {
-				fail(rec, err)
+				fail(rec, errors.Join(err, c.keepWAFRule(ctx, rec, nil, err)))
 				continue
 			}
 		}

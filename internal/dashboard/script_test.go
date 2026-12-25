@@ -55,18 +55,26 @@ assert.equal(el.innerHTML, '<b aria-pressed="false"></b>');
 
 // openPage opens app.js on stand-ins for the page and the network. The script before it defines home, the data
 // that the server sends, and hash, the address of the page; globalThis.answers holds what it sends for other
-// addresses. The script after it can load new data with refresh and move to the page in location.hash with turn.
+// addresses. The script after it can load new data with refresh, move to the page in location.hash with turn, and press
+// a button with press. sent lists what the page sent.
 const openPage = `
 import assert from 'node:assert/strict';
 import { makeT } from './i18n.js';
 
-const page = {};
+const page = { tip: { style: {} } };
+globalThis.CSS = { escape: String };
+globalThis.innerWidth = 800;
 globalThis.document = {
   body: { dataset: { locale: '', open: '', missing: '' } },
   documentElement: { dataset: { theme: 'light' } },
   getElementById: (id) => (page[id] ??= {}),
+  querySelector: () => null,
   querySelectorAll: () => [],
-  addEventListener() {},
+  addEventListener(kind, work) { this[kind] = work; },
+};
+const press = (dataset) => {
+  const button = { dataset, closest: (what) => (what === 'button' ? button : null), getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, bottom: 0 }) };
+  return document.click({ target: button });
 };
 globalThis.location = { search: '?lang=en', hash };
 globalThis.navigator ??= { language: 'en' };
@@ -76,8 +84,10 @@ globalThis.scrollTo = () => {};
 let refresh;
 globalThis.setInterval = (work) => { refresh = work; };
 let online = true;
-globalThis.fetch = async (path) => {
+const sent = [];
+globalThis.fetch = async (path, init) => {
   if (!online) throw new TypeError('no connection');
+  if (init) sent.push([path, JSON.parse(init.body)]);
   return { ok: true, json: async () => (path === '/api/v1/home' ? home : globalThis.answers?.[path] || { chats: [] }) };
 };
 // app.js opens the event stream after its first render.
@@ -217,7 +227,7 @@ const hash = '#protection';
 for (const [interactive, enabled, limit, hint] of [
   [true, false, 'auto', true], [true, true, 'observe', true], [true, true, 'approve_only', false], [true, true, 'auto', false], [false, true, 'observe', false],
 ]) {
-  const text = await show({ ...homes.unread, interactive, blocking: { enabled, limit, mode: 'observe' } }, '#protection');
+  const text = await show({ ...homes.unread, interactive, blocking: { ...homes.unread.blocking, enabled, limit, mode: 'observe' } }, '#protection');
   assert.equal(text.includes('enforcement:\n  mode: approve_only'), hint, limit + ' ' + interactive);
   assert.ok(!text.includes('mode: auto'), limit + ' recommends automatic blocking');
 }

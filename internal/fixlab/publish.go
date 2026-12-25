@@ -30,6 +30,7 @@ var fixes = []fix{
 	{template: remediation.TemplateZT01EnvTokenRotate, title: "Protect the secrets in an .env file"},
 	{template: remediation.TemplateZT01SecretOnWebsite, title: "Hide a file with secrets from visitors of a website"},
 	{template: remediation.TemplateZT01DefaultPassword, title: "Change a default password"},
+	{template: remediation.TemplateKeepChange, title: "Keep a change before it undoes itself"},
 	{template: remediation.TemplateZT01SecretInCode, title: "Take a secret out of code", untried: "it is a change in the code of a program"},
 	{template: remediation.TemplateProxyRejectBareIPTLS, title: "Answer no TLS on the bare address", untried: later},
 	{template: remediation.TemplateProxyUniformErrorEnvelope, title: "Say less in error pages", untried: later},

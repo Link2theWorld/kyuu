@@ -11,6 +11,7 @@ const FALLBACK = {
 };
 
 const DO = {
+  restart: ['重启这个服务', 'Restart the service', '서비스 재시작', 'サービスを再起動'],
   upTo: ['升级到 {v}', 'Upgrade to {v}', '{v}(으)로 업그레이드', '{v} に更新'],
   wait: ['等修好的版本', 'Wait for a fixed version', '수정 버전 기다리기', '修正版を待つ'],
   local: ['改为仅本机可连', 'Allow local access only', '로컬 접속만 허용', 'ローカル接続のみ許可'],
@@ -57,6 +58,7 @@ const RULES = {
   'live.secret_served': [['{ip} 从网站拿走了 {f}', '{ip} downloaded {f} from the website', '{ip}에서 웹사이트의 {f}을(를) 내려받았습니다', '{ip} がサイトから {f} をダウンロードしました'], 'hide'],
   'live.gateway_change': [['{ip} 改动了 AI 网关', '{ip} changed the AI gateway', '{ip}에서 AI 게이트웨이를 변경했습니다', '{ip} が AI ゲートウェイを変更しました'], 'who'],
   'live.sign_ups': [['{ip} 接连注册了很多账号', '{ip} registered account after account', '{ip}에서 계정을 잇달아 만들었습니다', '{ip} からアカウントが次々に登録されました'], 'captcha'],
+  'live.refused': [['{ip} 的密码或密钥接连被拒 {n} 次', 'The site turned down {ip} {n} times in a row', '{ip}의 비밀번호나 키가 {n}번 연달아 거부되었습니다', '{ip} のパスワードやキーが {n} 回続けて拒否されました'], 'who'],
   'live.crowd_claims': [['{n} 个地址各来一次，只为注册或领取', '{n} addresses came once each, only to register or claim', '주소 {n}곳이 한 번씩만 와서 가입하거나 혜택을 받아 갔습니다', '{n} 個のアドレスが 1 回ずつ来て、登録や受け取りだけをしました'], 'captcha'],
   'live.crowd_sign_ins': [['{n} 个地址各试了一两次密码', '{n} addresses tried a password or two each', '주소 {n}곳이 비밀번호를 한두 번씩 시도했습니다', '{n} 個のアドレスがパスワードを 1、2 回ずつ試しました'], 'mfa'],
   'live.traffic_surge': [['访问量突然变大：1 分钟至少 {n} 次', 'Traffic jumped to at least {n} requests a minute', '방문이 갑자기 늘었습니다: 1분에 {n}회 이상', 'アクセスが急増しました: 1 分間に {n} 回以上'], 'shield'],
@@ -69,6 +71,7 @@ const RULES = {
   'nday.vuln_package': [FLAW, 'upTo'],
   'nday.vuln_dependency': [FLAW, 'upTo'],
   'ci.vulnerable_dependency': [FLAW, 'upTo'],
+  'forensics.old_version_running': [['{p} 更新了，运行的还是旧版本', '{p} was updated, the old version still runs', '{p}이(가) 업데이트되었지만 이전 버전이 실행 중입니다', '{p} は更新済みですが、古いバージョンが動いています'], 'restart'],
 
   // Open to the internet
   'zt02.public_database': [['谁都能连上 {p} 数据库', 'Anyone can reach the {p} database', '누구나 {p} 데이터베이스에 접속할 수 있습니다', '誰でも {p} データベースに接続できます'], 'local'],

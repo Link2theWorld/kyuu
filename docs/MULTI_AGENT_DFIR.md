@@ -63,7 +63,7 @@ All v0.4 capabilities uphold KYUU's core security invariants:
 | --- | --- |
 | `internal/target` | Zero-config target resolution (`domain`, `url`, `ip`, `cidr` capped at 64 hosts, `ssh`, `local`, `fixture`), L0 passive external recon, L1 ephemeral SSH stdin streaming (`sh -s`), and L2 topology graph extraction. |
 | `internal/forensics` | Embedded POSIX read-only DFIR script (`scripts/kyuu-forensic-collect.sh`), secret-scrubbing stream parser, read-only `docker-socket-proxy` upperdir diff analyzer, deterministic DFIR rules, UTC MITRE ATT&CK timeline builder, OASIS STIX 2.1 exporter, and Ed25519 + SHA-256 Merkle `.kyuu-evidence.tar.gz` (`.enc`) bundler/verifier. |
-| `internal/containment` | Anti-lockout safety policy (`observe`, `dry_run`, `auto_contain`), mandatory `ForensicFreezer` gate, deterministic `0700` `contain.sh`/`rollback.sh` generator, argv-only binary allowlist drivers (`iptables`/`ip6tables`, `docker`, `usermod`/`pkill`, pure-Go `authorized_keys` quarantine, `CloudflareEdgeAdapter`), TTL expiry revocation, and token-based rollback. |
+| `internal/containment` | Anti-lockout safety policy (`observe`, `dry_run`, `auto_contain`), mandatory `ForensicFreezer` gate, deterministic `0700` `contain.sh`/`rollback.sh` generator, and the enforcer behind `kyuu enforce`: every action is stored before it is sent and ends in the kernel at its expiry, and `kyuu serve` compares the records with the rules on the servers every minute. |
 | `internal/agents` | Six-agent ReAct runtime (`commander`, `surface`, `identity`, `deception`, `forensics`, `response`), thread-safe `Blackboard`, monotonic mode auto-escalation, least-privilege `ToolRegistry`, prompt-injection guard, two-layer `llm.Redactor` bridge, and `--no-llm` deterministic playbooks. |
 | `internal/app` (`v4_*.go`) | End-to-end `agents.Providers` bridges, `RunDefend`, `RunForensicsCapture`, `RunForensicsVerify`, and `IntrusionAutoResponder` hook for `kyuu serve`. |
 
@@ -114,7 +114,8 @@ Missions start in `--mode posture` (`posture_defense`) by default and auto-escal
 
 | Rule ID | Severity | MITRE ATT&CK | Detection Scope |
 | --- | --- | --- | --- |
-| `forensics.deleted_or_memfd_binary` | `CRITICAL` | `T1620`, `T1055` | Running processes backed by unlinked `(deleted)` executables or anonymous `memfd:*` reflective binaries. |
+| `forensics.deleted_or_memfd_binary` | `CRITICAL` | `T1620`, `T1055` | Running programs that have no file any more, that live in memory (`memfd:*`), or whose file lay in a directory for temporary files, logs or caches. |
+| `forensics.old_version_running` | `LOW` | — | Running programs that an update has replaced. The new version starts with the next restart of the service. |
 | `forensics.suspicious_shell_lineage` | `CRITICAL` | `T1059.004`, `T1190` | Interactive or command shells (`sh`, `bash`, `dash`, `nc`, `python`, `curl`) spawned by web servers, databases, or app runtimes. |
 | `forensics.ld_preload_hook` | `CRITICAL` | `T1574.006` | Non-empty `/etc/ld.so.preload` entries or suspicious userland shared-object hooks. |
 | `forensics.suspicious_persistence` | `HIGH` / `CRITICAL` | `T1053.003`, `T1543.002` | Malicious cron jobs, rogue systemd units executing from `/tmp`/`/dev/shm` or fetching remote payloads, and anomalous SUID binaries. |
@@ -171,14 +172,14 @@ When `--encrypt` (or `--encrypt-forensics`) is set, the archive is wrapped in an
 | --- | --- | --- |
 | `observe` (default) | `--auto-contain observe` | Freezes forensic evidence bag, validates actions against anti-lockout guards, writes `0700` `contain.sh` + `rollback.sh`, executes nothing. |
 | `dry_run` | `--auto-contain dry-run` | Freezes forensic evidence bag, validates actions, writes `contain.sh` + `rollback.sh`, logs simulated drafts to Audit Ledger without mutating targets. |
-| `auto_contain` | `--auto-contain auto` | Freezes forensic evidence bag **first** (halting if freeze fails), enforces anti-lockout guards, executes argv-only drivers, issues rollback tokens, and schedules TTL expiry. |
+| `auto_contain` | `--auto-contain auto` | Freezes forensic evidence bag **first** (halting if freeze fails), enforces anti-lockout guards, and blocks addresses as an action of `kyuu enforce`. Acts only when the target is the machine KYUU runs on (`/`) and a `kyuu.yaml` keeps the records. For a server that KYUU logs in to, for a copy in a directory, and with `--state-dir`, it writes the scripts, changes nothing, and the report says so. Accounts, SSH keys and containers are always left to `contain.sh`. |
 
-### Anti-Lockout & Zero-Shell Safety Invariants
+### Anti-Lockout & Safety Invariants
 - **Protected IPs/CIDRs**: Loopback (`127.0.0.0/8`, `::1`), unspecified, link-local, multicast, local host interface IPs, and operator-configured management CIDRs can never be blocked. Attacker-spoofable HTTP headers (`X-Forwarded-For`, `X-Real-IP`) are never read for block targets.
-- **Protected Accounts**: `root`, `kyuu-ro`, `kyuu`, system accounts (`UID < 1000`), and the active SSH operator user are protected from lockout. SSH key quarantine parses `authorized_keys` in pure Go by exact SHA-256 fingerprint.
+- **Protected Accounts**: `auto_contain` locks no account and ends no process. `contain.sh` locks an account only when it is named: `sh contain.sh lock=<account>`. Without that argument it lists the processes that would end. It refuses `root`, `kyuu-ro`, `kyuu`, system accounts (`UID < 1000`), accounts without a login shell or with a service of their own, the account of the person who runs it (also behind `sudo`), and an account without which nobody can log in with a key and become root. `rollback.sh` opens the account again. A quarantined SSH key is found by its exact SHA-256 fingerprint and commented out inside the file, which keeps its owner, mode and SELinux label.
 - **Protected Containers**: `kyuu*` and `*docker-socket-proxy*` infrastructure containers can never be paused or disconnected.
-- **Zero Shell Interpolation**: Local drivers execute strictly allowlisted absolute binaries (`/sbin/iptables`, `/sbin/ip6tables`, `/usr/sbin/nft`, `/usr/bin/docker`, `/usr/sbin/usermod`, `/usr/bin/pkill`, `/usr/bin/ssh-keygen`) via `exec.CommandContext` discrete argv slices; shell interpreters (`sh`, `bash`, `zsh`, `env`) are hard-blocked.
-- **Mandatory Expiry & Rollback**: Automated IP blocks carry a bounded TTL (default `24h`, max `168h`) and every executed action receives a `RollbackToken` (`rbt_*`) plus a deterministic `rollback.sh` script.
+- **Checked Values**: An address, a container name, an account or a key fingerprint gets into `contain.sh` only in its fixed form. The firewall is changed by `kyuu-enforce.sh`, which reads its request from standard input and checks every field again.
+- **Mandatory Expiry & Rollback**: A block of an address has a bounded TTL (default `24h`, max `168h`) that the kernel keeps, also when `contain.sh` made it. `kyuu enforce rollback <id>` ends a block of the automatic mode before that, `rollback.sh` one of `contain.sh`.
 
 ---
 

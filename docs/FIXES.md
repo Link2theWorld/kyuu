@@ -62,7 +62,7 @@ Generated from `internal/fixlab/results` by `go generate ./internal/fixlab`. Eac
 | nobody has a key | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config | ✓ sshd_config.d | ✓ sshd_config.d |
 | PasswordAuthentication no, and PAM still asks for the password | ✓ sshd_config | ✓ sshd_config | ✓ sshd_config | ✓ sshd_config | ✓ sshd_config | ✓ sshd_config | ✓ sshd_config | ✓ sshd_config |
 | root logs in, sudo is not installed | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config | ✓ sshd_config.d | ✓ sshd_config.d |
-| sshd as installed, and nobody confirms the change | ✓ sshd_config.d | ✓ sshd_config.d | – | ✓ sshd_config.d | ✓ sshd_config.d | – | ✓ sshd_config.d | ✓ sshd_config.d |
+| sshd as installed, and nobody confirms the change | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config.d | ✓ sshd_config | ✓ sshd_config.d | ✓ sshd_config.d |
 
 1. sshd of Rocky Linux 8 reads no sshd_config.d
 2. AuthenticationMethods of sshd is publickey,keyboard-interactive password. Put publickey into every list of it, reload sshd, then run kyuu audit again.
@@ -111,11 +111,11 @@ Generated from `internal/fixlab/results` by `go generate ./internal/fixlab`. Eac
 
 | Server | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| the only key that lets an administrator in | – | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | – | – | ✓ authorized_keys | – |
-| a stranger's key in a file that chattr locks, and an administrator without a key | – | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | – | – | ✓ authorized_keys | – |
-| a stranger's key, with options, next to that of the administrator | – | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | – | – | ✓ authorized_keys | – |
-| a stranger's key for root, on a server without sudo | – | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | – | – | ✓ authorized_keys | – |
-| the only key of a second administrator, in /etc/ssh/authorized_keys | – | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | – | – | ✓ authorized_keys | – |
+| the only key that lets an administrator in | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys |
+| a stranger's key in a file that chattr locks, and an administrator without a key | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys |
+| a stranger's key, with options, next to that of the administrator | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys |
+| a stranger's key for root, on a server without sudo | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys |
+| the only key of a second administrator, in /etc/ssh/authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys | ✓ authorized_keys |
 
 ## Ask for a password at sudo
 
@@ -123,11 +123,11 @@ Generated from `internal/fixlab/results` by `go generate ./internal/fixlab`. Eac
 
 | Server | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| the user of a cloud image, without a password | – | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | – | – | ✓ sudoers.d | – |
-| a rule at the end of /etc/sudoers | – | ✓ sudoers | ✓ sudoers | ✓ sudoers | – | – | ✓ sudoers | – |
-| a rule for the group of the administrators | – | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | – | – | ✓ sudoers.d | – |
-| /etc/sudoers.d/ops with rules for two accounts | – | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | – | – | ✓ sudoers.d | – |
-| the account of a web application, without a password | – | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | – | – | ✓ sudoers.d | – |
+| the user of a cloud image, without a password | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d |
+| a rule at the end of /etc/sudoers | ✓ sudoers | ✓ sudoers | ✓ sudoers | ✓ sudoers | ✓ sudoers | ✓ sudoers | ✓ sudoers | ✓ sudoers |
+| a rule for the group of the administrators | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d |
+| /etc/sudoers.d/ops with rules for two accounts | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d |
+| the account of a web application, without a password | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d | ✓ sudoers.d |
 
 ## Lock an account nobody uses
 
@@ -135,11 +135,11 @@ Generated from `internal/fixlab/results` by `go generate ./internal/fixlab`. Eac
 
 | Server | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| a test account with every right, next to the administrator | – | ✓ usermod | ✓ usermod | ✓ usermod | – | – | ✓ usermod | – |
-| an account with a key, not used for 100 days | – | ✓ usermod | n/a<sup>1</sup> | ✓ usermod | – | – | ✓ usermod | – |
-| a test account, and no administrator whose key is known | – | ✓ usermod | ✓ usermod | ✓ usermod | – | – | ✓ usermod | – |
-| a test account that runs a program | – | ✓ usermod | ✓ usermod | ✓ usermod | – | – | ✓ usermod | – |
-| a test account with a password | – | ✓ usermod | ✓ usermod | ✓ usermod | – | – | ✓ usermod | – |
+| a test account with every right, next to the administrator | ✓ usermod | ✓ usermod | ✓ usermod | ✓ usermod | ✓ usermod | ✓ usermod | ✓ usermod | ✓ usermod |
+| an account with a key, not used for 100 days | ✓ usermod | ✓ usermod | n/a<sup>1</sup> | ✓ usermod | n/a<sup>1</sup> | ✓ usermod | ✓ usermod | ✓ usermod |
+| a test account, and no administrator whose key is known | ✓ usermod | ✓ usermod | ✓ usermod | ✓ usermod | ✓ usermod | ✓ usermod | ✓ usermod | ✓ usermod |
+| a test account that runs a program | ✓ usermod | ✓ usermod | ✓ usermod | ✓ usermod | ✓ usermod | ✓ usermod | ✓ usermod | ✓ usermod |
+| a test account with a password | ✓ usermod | ✓ usermod | ✓ usermod | ✓ usermod | ✓ usermod | ✓ usermod | ✓ usermod | ✓ usermod |
 
 1. no record of the last login
 
@@ -228,6 +228,14 @@ Generated from `internal/fixlab/results` by `go generate ./internal/fixlab`. Eac
 
 1. shop-db-1 uses a password that manuals and sample files print. Think of a new one for POSTGRES_PASSWORD.
 2. db uses a password that manuals and sample files print. Think of a new one for MARIADB_ROOT_PASSWORD.
+
+## Keep a change before it undoes itself
+
+`FIX-01/keep-change`
+
+| Server | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sshd takes keys only, and nobody confirmed that | ✓  | ✓  | ✓  | ✓  | ✓  | ✓  | ✓  | ✓  |
 
 ## Take a secret out of code
 

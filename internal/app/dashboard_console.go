@@ -26,12 +26,15 @@ const (
 )
 
 type dashboardConsoleConfig struct {
-	ParentCtx   context.Context
-	Global      GlobalOptions
-	Config      *core.Config
-	Store       *store.Store
-	Ledger      *security.Ledger
-	EnforceRT   *enforcementRuntime
+	ParentCtx context.Context
+	Global    GlobalOptions
+	Config    *core.Config
+	Store     *store.Store
+	Ledger    *security.Ledger
+	EnforceRT *enforcementRuntime // nil without `enforcement:` in kyuu.yaml
+	// Enforcer compares the servers with the records and ends actions. kyuu serve has it without EnforceRT too. The
+	// default is that of EnforceRT.
+	Enforcer    *containment.Enforcer
 	AutoDefSvc  *AutoDefenseService
 	Interactive bool
 	Publish     func(dashboard.StreamEvent)
@@ -60,6 +63,9 @@ func newDashboardConsoleController(cfg dashboardConsoleConfig) *dashboardConsole
 	}
 	if cfg.JobTimeout <= 0 {
 		cfg.JobTimeout = defaultConsoleJobTimeout
+	}
+	if cfg.Enforcer == nil && cfg.EnforceRT != nil {
+		cfg.Enforcer = cfg.EnforceRT.enforcer
 	}
 	return &dashboardConsoleController{
 		cfg:     cfg,
@@ -93,24 +99,31 @@ func (c *dashboardConsoleController) DefenseSnapshot(ctx context.Context) (dashb
 		MissionsEnabled: c.cfg.Interactive,
 	}
 
+	var rep containment.EnforcementStatusReport
+	if c.cfg.Enforcer != nil {
+		var err error
+		if rep, err = c.cfg.Enforcer.Status(ctx); err != nil {
+			return snap, err
+		}
+		if snap.Owners, err = c.cfg.Enforcer.Owners(ctx); err != nil {
+			return snap, err
+		}
+		snap.Checks, snap.Auto, snap.AutoWrong = rep.Checks, rep.Auto, rep.AutoWrong
+	}
 	if c.cfg.EnforceRT != nil && c.cfg.EnforceRT.enforcer != nil {
 		snap.EnforcementEnabled = true
-		if rep, err := c.cfg.EnforceRT.enforcer.Status(ctx); err == nil {
-			snap.ConfiguredMode = string(rep.ConfiguredMode)
-			snap.EffectiveMode = string(rep.EffectiveMode)
-			snap.Stopped = rep.Stopped
-			snap.Channels = dashboard.DefenseChannelsView{
-				Host:   len(rep.ChannelTargets),
-				Edge:   c.cfg.EnforceRT.edge,
-				AIApps: c.cfg.EnforceRT.aiApps,
-			}
+		snap.ConfiguredMode = string(rep.ConfiguredMode)
+		snap.EffectiveMode = string(rep.EffectiveMode)
+		snap.Stopped = rep.Stopped
+		snap.Channels = dashboard.DefenseChannelsView{
+			Host:   len(rep.ChannelTargets),
+			Edge:   c.cfg.EnforceRT.edge,
+			AIApps: c.cfg.EnforceRT.aiApps,
 		}
 	} else if c.cfg.Config != nil {
 		snap.EnforcementEnabled = c.cfg.Config.EnforcementEnabled()
-		if m := strings.TrimSpace(c.cfg.Config.Enforcement.Mode); m != "" {
-			snap.ConfiguredMode = strings.ToLower(m)
-			snap.EffectiveMode = snap.ConfiguredMode
-		}
+		snap.ConfiguredMode = c.cfg.Config.EnforcementMode()
+		snap.EffectiveMode = snap.ConfiguredMode
 		if c.cfg.Store != nil {
 			if ov, err := c.cfg.Store.EnforcementState(ctx, containment.EnforcementStateModeOverride); err == nil {
 				if norm := strings.ToLower(strings.TrimSpace(ov)); norm != "" {
@@ -217,34 +230,32 @@ func (c *dashboardConsoleController) ApproveEnforcement(ctx context.Context, id,
 }
 
 // DenyEnforcement rejects a pending enforcement action. Automatic defense queues actions without `enforcement:` in
-// kyuu.yaml as well, so rejecting one needs only the store and the ledger.
+// kyuu.yaml as well.
 func (c *dashboardConsoleController) DenyEnforcement(ctx context.Context, id, actor string) (core.EnforcementRecord, error) {
-	var enforcer *containment.Enforcer
-	if c.cfg.EnforceRT != nil {
-		enforcer = c.cfg.EnforceRT.enforcer
+	if c.cfg.Enforcer == nil {
+		return core.EnforcementRecord{}, errNoEnforcementRuntime
 	}
-	if enforcer == nil {
-		var err error
-		if enforcer, err = c.storeEnforcer(); err != nil {
-			return core.EnforcementRecord{}, err
-		}
-	}
-	rec, err := enforcer.Reject(ctx, id, actor, "web")
+	rec, err := c.cfg.Enforcer.Reject(ctx, id, actor, "web")
 	return rec, codedEnforcementError(err)
 }
 
-// storeEnforcer has no channel, so it can only close pending actions.
-func (c *dashboardConsoleController) storeEnforcer() (*containment.Enforcer, error) {
-	if c.cfg.Store == nil || c.cfg.Ledger == nil || c.cfg.Config == nil {
-		return nil, errNoEnforcementRuntime
+// ChangeOwner puts an address on the list of the owner's, or takes it off.
+func (c *dashboardConsoleController) ChangeOwner(ctx context.Context, address string, add bool, actor string) error {
+	if c.cfg.Enforcer == nil {
+		return errNoEnforcementRuntime
 	}
-	_, maxTTL, _, err := c.cfg.Config.Enforcement.EffectiveTTLs()
-	if err != nil {
-		return nil, err
+	change := c.cfg.Enforcer.RemoveOwner
+	if add {
+		change = c.cfg.Enforcer.AddOwner
 	}
-	return containment.NewEnforcer(containment.EnforcerConfig{
-		Mode: containment.ModeObserve, MaxTTL: maxTTL, Store: c.cfg.Store, Ledger: c.cfg.Ledger, Actor: enforcementActor, Clock: c.cfg.Global.nowUTC,
-	})
+	_, err := change(ctx, address, actor)
+	switch {
+	case errors.Is(err, containment.ErrOwnerNotListed):
+		return &dashboard.CodedError{Code: dashboard.CodeHandled, Err: err}
+	case errors.Is(err, containment.ErrEnforcementInvalid):
+		return &dashboard.CodedError{Code: dashboard.CodeNotAddress, Err: err}
+	}
+	return err
 }
 
 // approvalBlocker returns the check behind DefenseRuntimeSnapshot.ApproveBlocked. It reads the configuration that this
@@ -315,6 +326,7 @@ func codedEnforcementError(err error) error {
 		{containment.ErrEnforcementApprovalExpired, dashboard.CodeLate},
 		{containment.ErrEnforcementPaused, dashboard.CodePaused},
 		{containment.ErrEnforcementRefused, dashboard.CodeRefused},
+		{containment.ErrEnforceScriptOld, dashboard.CodeOldScript},
 		{containment.ErrWAFRuleRefused, dashboard.CodeRefused},
 		{containment.ErrWAFRuleRequeued, dashboard.CodeRuleChanged},
 		{containment.ErrWAFRuleUnconfirmed, dashboard.CodeUnconfirmed},
@@ -367,10 +379,10 @@ func (c *dashboardConsoleController) RollbackEnforcement(ctx context.Context, id
 			}, nil
 		}
 	}
-	if c.cfg.EnforceRT == nil || c.cfg.EnforceRT.enforcer == nil {
+	if c.cfg.Enforcer == nil {
 		return core.EnforcementRecord{}, errNoEnforcementRuntime
 	}
-	rec, err := c.cfg.EnforceRT.enforcer.Rollback(ctx, id, actor)
+	rec, err := c.cfg.Enforcer.Rollback(ctx, id, actor, reason)
 	return rec, codedEnforcementError(err)
 }
 
@@ -542,12 +554,7 @@ func (c *dashboardConsoleController) currentEnforcementEffectiveMode(ctx context
 			}
 		}
 	}
-	if c.cfg.Config != nil {
-		if m := strings.ToLower(strings.TrimSpace(c.cfg.Config.Enforcement.Mode)); m != "" {
-			return m, false
-		}
-	}
-	return core.EnforcementModeObserve, false
+	return c.cfg.Config.EnforcementMode(), false
 }
 
 // StartDefendMission launches a bounded async multi-agent defense mission.

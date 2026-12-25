@@ -34,6 +34,24 @@ Where a setup hides a part of the server from KYUU, the first audit has to name 
 
 A plan without commands has to give the reason that the setup expects. Once a person did what its notes say, the problem is gone, or the next plan holds commands. Where that ends the problem, the run also checks points 3 to 5.
 
+## Blocks
+
+`TestEnforce/<case>/<system>` lets KYUU change the firewall of such a server. The owner has set up the firewall that comes with the distribution: ufw on Ubuntu, `nftables.conf` on Debian, firewalld on the Red Hat family. `kyuu-target-init.sh --enforce` has added the write identity, and a second server in `kyuu.yaml` never answers.
+
+| Case | What happens |
+| --- | --- |
+| `guesser` | Somebody guesses passwords over SSH. `kyuu serve` blocks the address by itself. An open login of the administrator stays, and `--mistake` lets the address in again |
+| `owner` | The administrator types wrong passwords, and KYUU asks. A person approves a block of a network in which the administrator has an open login: it goes on, and a new one is refused |
+| `expiry` | The rules end while KYUU is off |
+| `lost-rules` | The owner loads his firewall again, runs `nft flush ruleset`, restarts the server. The rules come back with the same end |
+| `limit` | With a rate limit on port 80, a page with 70 files takes at most twice as long, and a flood does not get through |
+| `container-port` | Two containers have crossed ports. Closing one port closes the container behind it and no other |
+| `stop` | `kyuu enforce off` leaves nothing and names the server that does not answer. Nothing comes back |
+
+After each case the rules of the owner are the ones from before, and the administrator can log in.
+
+`go test ./internal/containment` plays blocks, undos, restarts, lost answers and wrong clocks against simulated servers in random orders. `KYUU_ORDERS` sets how many, and `KYUU_ORDER` plays one and prints what happens in it. `KYUU_STEPS` sets how many requests compare the simulated servers with `kyuu-enforce.sh`.
+
 ## Rules for a fix
 
 - Write it for the host. A template with `render: func(h *Host, f core.Finding, params map[string]string) core.RemediationPlan` gets what the audit read there: system, firewall, services, accounts, containers.
