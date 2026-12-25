@@ -31,6 +31,10 @@ const (
 	// again soon after the cooldown ends. One minute bounds that delay.
 	sshEventRepeatInterval = time.Minute
 
+	// sshFastGuesses is how short maxSSHGuessesPerSource guesses take only for a tool that guesses. sshd answers a wrong
+	// password after about two seconds, so a program with an old one, and a person even more, needs longer.
+	sshFastGuesses = 90 * time.Second
+
 	maxSSHGuessesPerSource  = 64
 	maxSSHAccountsPerSource = 64
 	maxSSHLoginsPerSource   = 16
@@ -60,6 +64,38 @@ type sshProbeEntry struct {
 	key     bool // the failure was a refused key, not a wrong password
 }
 
+// sshTried is what the failures on one account tell of those who tried.
+type sshTried struct {
+	last     time.Time
+	unknown  bool // the server has no such account
+	root     bool
+	common   bool // everybody guesses the name
+	password bool // one was wrong; otherwise only keys were refused, or nothing was sent
+}
+
+// sshCommonNames are accounts that everybody guesses: they come with a system or a program, or are what people think of first.
+var sshCommonNames = func() map[string]bool {
+	names := make(map[string]bool)
+	for _, name := range strings.Fields(`root admin administrator sysadmin superuser user guest test tester testuser demo temp operator support service
+		ubuntu debian centos fedora ec2-user cloud-user opc azureuser vagrant pi odroid orangepi raspberry kali
+		git gitlab github gitlab-runner jenkins ansible docker deploy deployer dev developer devops node nodejs web webadmin webmaster www www-data
+		nginx apache apache2 httpd tomcat wordpress ftp ftpuser ftpadmin sftp mail postfix postmaster oracle postgres postgresql mysql mariadb mongo
+		mongodb redis elastic elasticsearch hadoop spark hive kafka zookeeper nagios zabbix grafana prometheus minecraft steam teamspeak ts
+		server client student usuario ubnt plex jupyter daemon bin sys sync games man lp news uucp proxy list irc nobody halt shutdown adm sshd`) {
+		names[name] = true
+	}
+	return names
+}()
+
+func (t *sshTried) add(rec sshAuthRecord) {
+	name := strings.ToLower(rec.user)
+	t.last = rec.ts
+	t.unknown = t.unknown || rec.unknown
+	t.root = name == "root"
+	t.common = sshCommonNames[name] || sshCommonNames[strings.TrimRight(name, "0123456789")]
+	t.password = t.password || rec.kind == sshKindFailedAuth && !sshKeyMethod(rec.method)
+}
+
 // sshGuess is one failed attempt that could have succeeded by guessing. It is kept apart from the general event
 // list so that a flood of other lines cannot push the run out before the login that ends it.
 type sshGuess struct {
@@ -82,7 +118,7 @@ type sshSourceWindow struct {
 	client   string
 	events   []sshProbeEntry
 	guesses  []sshGuess
-	accounts map[sshAccountDigest]time.Time // accounts with unsettled failures -> last failure
+	accounts map[sshAccountDigest]sshTried // accounts with unsettled failures
 	logins   map[sshAccountDigest]*sshLogin
 
 	runReportedAt time.Time // last ssh_auth_success_after_failures from this source
@@ -129,8 +165,8 @@ func (win *sshSourceWindow) prune(now time.Time) {
 	cutoff := now.Add(-defaultSSHWindow)
 	win.events = dropWhile(win.events, func(e sshProbeEntry) bool { return e.ts.Before(cutoff) })
 	win.guesses = dropWhile(win.guesses, func(g sshGuess) bool { return g.ts.Before(cutoff) })
-	for acct, last := range win.accounts {
-		if last.Before(cutoff) {
+	for acct, tried := range win.accounts {
+		if tried.last.Before(cutoff) {
 			delete(win.accounts, acct)
 		}
 	}
@@ -158,12 +194,14 @@ func (win *sshSourceWindow) recordFailure(rec sshAuthRecord, acct sshAccountDige
 		return
 	}
 	if win.accounts == nil {
-		win.accounts = make(map[sshAccountDigest]time.Time)
+		win.accounts = make(map[sshAccountDigest]sshTried)
 	}
-	if _, known := win.accounts[acct]; !known && len(win.accounts) >= maxSSHAccountsPerSource {
-		evictOldest(win.accounts, func(t time.Time) time.Time { return t })
+	tried, known := win.accounts[acct]
+	if !known && len(win.accounts) >= maxSSHAccountsPerSource {
+		evictOldest(win.accounts, func(t sshTried) time.Time { return t.last })
 	}
-	win.accounts[acct] = rec.ts
+	tried.add(rec)
+	win.accounts[acct] = tried
 
 	switch {
 	case rec.kind == sshKindInvalidUser:
@@ -182,6 +220,29 @@ func (win *sshSourceWindow) recordFailure(rec sshAuthRecord, acct sshAccountDige
 		}
 	}
 	win.guesses = keepLast(win.guesses, maxSSHGuessesPerSource)
+}
+
+// onlyKeys reports that the server refused nothing but keys of accounts that it has, as it does for a program of the owner whose
+// key was taken off it and which tries again all day. Nobody guesses keys. Those for root are what stolen ones are tried on.
+func (win *sshSourceWindow) onlyKeys() bool {
+	for _, tried := range win.accounts {
+		if tried.unknown || tried.root || tried.password {
+			return false
+		}
+	}
+	return len(win.accounts) > 0 && len(win.accounts) < sshMultiAccountMin
+}
+
+// knownAccount reports that all failures were on one account that the server has and that nobody thinks of first. That can be
+// its owner, or a program with an old password.
+func (win *sshSourceWindow) knownAccount() bool {
+	if n := len(win.guesses); n >= maxSSHGuessesPerSource && win.guesses[n-1].ts.Sub(win.guesses[0].ts) < sshFastGuesses {
+		return false
+	}
+	for _, tried := range win.accounts {
+		return len(win.accounts) == 1 && !tried.unknown && !tried.common
+	}
+	return false
 }
 
 // attempts returns the events with the refused keys of one connection, and the disconnect that follows them,
@@ -268,15 +329,15 @@ func (win *sshSourceWindow) failureRun(acct sshAccountDigest) sshFailureRun {
 			run.first = g.ts
 		}
 	}
-	for other, last := range win.accounts {
+	for other, tried := range win.accounts {
 		if other == acct {
 			continue // keys refused for the account that then signed in
 		}
 		run.accounts++
 		if !guessed[other] {
 			run.total++
-			if run.first.IsZero() || last.Before(run.first) {
-				run.first = last
+			if run.first.IsZero() || tried.last.Before(run.first) {
+				run.first = tried.last
 			}
 		}
 	}
@@ -324,7 +385,7 @@ const (
 // window, with lower confidence, and not at all for an account that already signed in from there.
 func (w *LogTailWatcher) processSSHAcceptedLocked(win *sshSourceWindow, rec sshAuthRecord) (AnomalyEvent, bool) {
 	acct := w.sshAccount(rec.user)
-	run := win.failureRun(acct)
+	run, known := win.failureRun(acct), win.knownAccount()
 	login, seenBefore := win.logins[acct]
 	if !seenBefore {
 		if win.logins == nil {
@@ -384,12 +445,17 @@ func (w *LogTailWatcher) processSSHAcceptedLocked(win *sshSourceWindow, rec sshA
 	ev.Metadata["ssh_failed_attempts"] = strconv.Itoa(run.total)
 	ev.Metadata["ssh_failed_attempts_same_account"] = strconv.Itoa(run.sameAccount)
 	ev.Metadata["ssh_failed_accounts"] = strconv.Itoa(accounts)
-	if hist := w.correlator.webHistoryBefore(login.ip, rec.ts); hist.level > webHistoryNone {
+	hist := w.correlator.webHistoryBefore(login.ip, rec.ts)
+	if hist.level > webHistoryNone {
 		ev.Signals = append(ev.Signals, signalSSHLoginAfterWeb)
 		ev.Metadata["prior_web_signals"] = strings.Join(hist.signals, ",")
 		win.webReportedAt, win.webReported = rec.ts, hist.level
 	}
 	ev.Signals = dedupeSortedStrings(ev.Signals, 16)
+	if known && hist.level <= webHistoryMinor {
+		ev.AskFirst = core.AskKnownAccount
+		return ev, true
+	}
 	return w.correlator.Correlate(ev), true
 }
 

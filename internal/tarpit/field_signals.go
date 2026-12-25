@@ -530,7 +530,7 @@ func evaluateFieldSignals(events []longHorizonProbe, otherEvidence, productionLo
 		}
 	}
 	if signInFailures >= authRunMinFailures && hasAuthSuccessAfterFailures(events) {
-		add(signalAuthSuccessAfterFails, 45, 60)
+		add(signalAuthSuccessAfterFails, guessedAgentScore, guessedScore)
 		evidence = true
 	}
 	switch {

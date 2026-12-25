@@ -68,8 +68,11 @@ type ProbeObservation struct {
 	HasProxyBypassHeader bool
 	ProxyBypassHeaders   []string
 	HasJWTAlgNone        bool
-	// TypedPayload is QueryPayload.Typed of the query.
+	// Words, TypedPayload and TypedKinds are those of a RequestPayload. HasFuzzPayload and HasExploitPayload tell what the
+	// Words count as next to another sign of an attack.
+	Words        PayloadWords
 	TypedPayload uint64
+	TypedKinds   PayloadKinds
 	// SharedSource reports that SourceIP is a proxy in front of the server, which sends the requests of many clients.
 	SharedSource bool
 	// Unsure reports that another client may have sent the request under this address. Such requests count apart.
@@ -118,7 +121,17 @@ type DetectionAssessment struct {
 	// MaybeOwner reports that nothing else stands out than what the people who run a site do on it themselves: they look
 	// whether files with passwords are open, move a site to another server, and test an AI gateway with a script.
 	MaybeOwner bool `json:"maybe_owner,omitempty"`
+	// ManyPeople reports that nothing else stands out than sign-ins that failed, among those of several people.
+	ManyPeople bool `json:"many_people,omitempty"`
 }
+
+// What the signals about sign-ins score, see ManyPeople.
+const (
+	guessingScore                   = 40 // auth_bruteforce_burst
+	guessedAgentScore, guessedScore = 45, 60
+	captchaAgentScore, captchaScore = 45, 35
+	errorBurstScore                 = 35 // high_rate_recon_burst on a real site
+)
 
 // DetectorConfig tunes sliding-window cadence detection thresholds and bounded memory capacity.
 // Zero values select the defaults.
@@ -176,7 +189,9 @@ type historicalProbe struct {
 	ordinary          bool   // on a real site: asked for without anybody guessing the name
 	signIn            signInResult
 	noSession         bool   // turned down for who sent it, see sessionKey
-	typedPayload      uint64 // see ProbeObservation.TypedPayload
+	words             PayloadWords
+	typedPayload      uint64 // see RequestPayload.Typed
+	typedKinds        PayloadKinds
 	targetKey         uint64 // path and query as received, see RequestMarkers.targetKey
 }
 
@@ -324,7 +339,9 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 		artexUA:           ua.artex,
 		crawler:           ua.crawler,
 		crawlerMismatch:   ua.crawler != "" && d.cfg.CrawlerRanges.outside(ua.crawler, src),
+		words:             obs.Words,
 		typedPayload:      obs.TypedPayload,
+		typedKinds:        obs.TypedKinds,
 		targetKey:         markers.targetKey,
 	}
 	if obs.SharedSource {
@@ -556,12 +573,16 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		crawlerMismatch   bool
 		fuzzCount         int
 		exploitCount      int
+		fuzzWords         int // the same for requests that only hold words of payloads
+		exploitWords      int
 		authHits          int
 		signInFailures    int
 		signIns           int
 		typedPayloads     = make(map[uint64]bool)
+		typedKinds        PayloadKinds
 		answeredRoutes    = make(map[string]bool)
 		errEvents         int
+		signInErrs        int // of errEvents
 		rapidErrIntervals int
 		lastErrTS         time.Time
 		errorRetries      int
@@ -594,6 +615,9 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 			}
 			if !repeat {
 				errEvents++
+				if ev.signIn == signInFailed {
+					signInErrs++
+				}
 				if !lastErrTS.IsZero() {
 					if d := ev.ts.Sub(lastErrTS); d >= 0 && d <= 15*time.Second {
 						rapidErrIntervals++
@@ -616,6 +640,7 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		}
 		if ev.typedPayload != 0 {
 			typedPayloads[ev.typedPayload] = true
+			typedKinds |= ev.typedKinds
 		}
 		if answered(ev.statusReturned) && !ev.ordinary {
 			answeredRoutes[ev.normalizedRoute] = true
@@ -659,11 +684,15 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		if ev.followedMFAToken {
 			anyMFAStep = true
 		}
+		fuzz, exploit := &fuzzCount, &exploitCount
+		if ev.words.Kinds != 0 {
+			fuzz, exploit = &fuzzWords, &exploitWords
+		}
 		if ev.hasFuzzPayload {
-			fuzzCount++
+			*fuzz++
 		}
 		if ev.hasExploitPayload {
-			exploitCount++
+			*exploit++
 		}
 		if i > 0 {
 			delta := ev.ts.Sub(events[i-1].ts)
@@ -735,22 +764,31 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		signals["mfa_challenge_followup"] = true
 	}
 
-	if fuzzCount > 0 {
-		scannerScore += 35
-		if fuzzCount >= 2 && cur.isGraphQLIntro {
-			agentScore += 15
+	countPayloads := func(fuzz, exploit bool) {
+		if fuzz {
+			scannerScore += 35
+			if fuzzCount >= 2 && cur.isGraphQLIntro {
+				agentScore += 15
+			}
+			signals["tool_parameter_fuzzing"] = true
 		}
-		signals["tool_parameter_fuzzing"] = true
-	}
-	if exploitCount > 0 || len(typedPayloads) >= maxTypedPayloads {
-		scannerScore += 45
-		if anyArtex || agentUA || cur.ua.harness || len(events) >= 2 {
-			agentScore += 30
+		if exploit {
+			scannerScore += 45
+			if anyArtex || agentUA || cur.ua.harness || len(events) >= 2 {
+				agentScore += 30
+			}
+			signals["exploit_payload_detected"] = true
 		}
-		signals["exploit_payload_detected"] = true
 	}
+	if anyArtex || cur.ua.scanner || wordsAddUp(events) {
+		fuzzCount, exploitCount, fuzzWords, exploitWords = fuzzCount+fuzzWords, exploitCount+exploitWords, 0, 0
+	}
+	if len(typedPayloads) >= maxTypedPayloads && typedKinds.count() >= 2 {
+		exploitCount++
+	}
+	countPayloads(fuzzCount > 0, exploitCount > 0)
 	if (!cfg.ProductionAccessLogMode && authHits >= 5) || (cfg.ProductionAccessLogMode && isSitePasswordGuessing(signInFailures, signIns, longEvents)) {
-		scannerScore += 40
+		scannerScore += guessingScore
 		signals["auth_bruteforce_burst"] = true
 	}
 	// Structured parameter variation across >= 3 calls on the same API endpoint (tool-call parameter fuzzing).
@@ -779,14 +817,16 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		}
 	}
 
+	signInBurst := false // no other errors make up high_rate_recon_burst
 	if cfg.ProductionAccessLogMode {
 		// A denied route counts half: an expired session or a limited role rejects several routes of one
 		// page, while guessed routes mostly do not exist.
 		// The errors have to be a good part of what the source did: hundreds of people can share one address.
 		weight := 2*len(distinctErrRoutes) + len(deniedRoutes)
 		if (weight >= 8 || (errEvents >= 6 && rapidErrIntervals >= 3)) && max(weight, errEvents) >= len(answeredRoutes) {
-			scannerScore += 35
+			scannerScore += errorBurstScore
 			signals["high_rate_recon_burst"] = true
+			signInBurst = weight < 8 && errEvents-signInErrs < 6
 		}
 	} else if len(distinctRoutes) >= 4 || (len(events) >= 4 && rapidIntervals >= 2) {
 		scannerScore += 35
@@ -865,6 +905,9 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 			signals["known_scanner_signature"] = true
 		}
 	}
+	if evidence || field.evidence || signals["high_rate_recon_burst"] {
+		countPayloads(fuzzCount == 0 && fuzzWords > 0, exploitCount == 0 && exploitWords > 0)
+	}
 
 	ownAgent, ownScanner := 0, 0
 	if signals[signalSecretFilesTaken] {
@@ -874,6 +917,21 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		ownAgent, ownScanner = ownAgent+gatewayTestsAgentScore, ownScanner+gatewayTestsScore
 	}
 	maybeOwner := ownScanner > 0 && agentScore-ownAgent < 45 && scannerScore-ownScanner < 35
+
+	ownAgent, ownScanner = 0, 0
+	if signals["auth_bruteforce_burst"] {
+		ownScanner += guessingScore
+	}
+	if signals[signalAuthSuccessAfterFails] {
+		ownAgent, ownScanner = ownAgent+guessedAgentScore, ownScanner+guessedScore
+	}
+	if signals["captcha_ocr_burst"] {
+		ownAgent, ownScanner = ownAgent+captchaAgentScore, ownScanner+captchaScore
+	}
+	if signInBurst {
+		ownScanner += errorBurstScore
+	}
+	manyPeople := cfg.ProductionAccessLogMode && ownScanner > 0 && agentScore-ownAgent < 45 && scannerScore-ownScanner < 35 && severalSignedIn(longEvents)
 
 	if agentScore > 100 {
 		agentScore = 100
@@ -906,6 +964,7 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		WindowRequests: len(events),
 		Signals:        signalList,
 		MaybeOwner:     maybeOwner,
+		ManyPeople:     manyPeople,
 	}
 }
 
