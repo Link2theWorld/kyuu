@@ -85,7 +85,7 @@ func (l *behaviorLab) controller() (*containment.HotDeployController, *store.Sto
 	}
 	l.t.Cleanup(func() { _ = st.Close() })
 	rt, err := NewHotDeployRuntime(l.options(), l.cfg, HotDeployOptions{
-		Vault: l.vault, Store: st, Mode: containment.ModeAuto, AllowWAFModify: true, NoNotify: true,
+		Vault: l.vault, Store: st, Mode: containment.ModeAuto, AllowWAFModify: true,
 	})
 	if err != nil {
 		l.t.Fatal(err)

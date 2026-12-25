@@ -1,0 +1,42 @@
+name: Fix lab for Windows
+
+# Tries the fixes for Windows on a runner, which is thrown away afterwards. docs/FIXLAB.md says what a run checks.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - "internal/fixlab/windows.ps1"
+      - "internal/remediation/windows.go"
+      - "internal/collectors/windows_collect.ps1"
+      - ".github/workflows/fixlab-windows.yml"
+
+concurrency:
+  group: fixlab-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    name: ${{ matrix.system }}
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        system:
+          - windows-2022
+          - windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build kyuu
+        run: go build -o kyuu.exe ./cmd/kyuu
+      - name: Try the fixes
+        shell: powershell
+        run: ./internal/fixlab/windows.ps1 -Kyuu "$PWD\kyuu.exe"

@@ -933,11 +933,13 @@ type SocketEntry struct {
 	ConfigPath string
 	Program    string // script, archive or class that a runtime such as Java runs
 	Container  string // container the port belongs to
-	Published  bool   // the container engine forwards the port to the container
+	Published  bool   // the kernel forwards the port to the container
 	Clients    []ClientConn
+	// ClientsRead is true when the audit saw who is connected, nobody included.
+	ClientsRead bool
 	// ServiceGuess is true when only the number of the port speaks for Service.
 	ServiceGuess bool
-	// ContainerPort is the port inside the container when the port is published.
+	// ContainerPort is the port inside the container that the port leads to.
 	ContainerPort int
 
 	// BehindNAT is true when the internet reaches BindAddress, a private one, under a public one.
@@ -964,8 +966,7 @@ func parseListeningSockets(content string) (out []SocketEntry, collected bool) {
 	seen := make(map[string]bool)
 	table, unread := false, false
 
-	for _, rawLine := range strings.Split(content, "\n") {
-		line := strings.TrimSpace(rawLine)
+	for _, line := range socketRows(content) {
 		if line == "" {
 			continue
 		}
@@ -1002,6 +1003,28 @@ func parseListeningSockets(content string) (out []SocketEntry, collected bool) {
 		out = append(out, entry)
 	}
 	return out, len(out) > 0 || table && !unread
+}
+
+var ssRow = regexp.MustCompile(`^(tcp|udp)\s+(LISTEN|UNCONN)\s+\d+\s+\d+\s+\S+:\d+\s`)
+
+// socketRows returns the lines of ss or netstat. ss prints the names of programs as they are, and those can hold line
+// breaks and tabs.
+func socketRows(content string) []string {
+	var rows []string
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if n := len(rows) - 1; n >= 0 && strings.Contains(rows[n], "users:((") && !strings.HasSuffix(rows[n], "))") && !ssRow.MatchString(line) {
+			rows[n] += "_" + line
+			continue
+		}
+		rows = append(rows, line)
+	}
+	for i, row := range rows {
+		if socket, users, ok := strings.Cut(row, "users:(("); ok {
+			rows[i] = socket + "users:((" + strings.ReplaceAll(users, "\t", "_")
+		}
+	}
+	return rows
 }
 
 // The socket line parsers return an entry without a port for a socket that is not listening.
@@ -1149,16 +1172,17 @@ func isDecimal(s string) bool {
 	return err == nil
 }
 
-// ssUser matches one process in the users:(("name",pid=1,fd=3)) column of ss.
-var ssUser = regexp.MustCompile(`\("([^"]*)"(?:,pid=(\d+))?`)
+// ssUser matches one process in the users:(("name",pid=1,fd=3)) column of ss. A name can hold quotes. ss ends it at the
+// first ")".
+var ssUser = regexp.MustCompile(`\("([^)]*)",pid=(\d+)|\("([^"]*)"`)
 
 // extractSSProcess returns the process that holds a socket. systemd counts only when no other
 // process holds the socket it opened.
 func extractSSProcess(s string) (proc string, pid int, cmd string) {
 	if idx := strings.Index(s, "users:("); idx >= 0 {
 		for _, m := range ssUser.FindAllStringSubmatch(s[idx:], -1) {
-			if proc == "" || proc == "systemd" && m[1] != "systemd" {
-				proc = m[1]
+			if name := m[1] + m[3]; proc == "" || proc == "systemd" && name != "systemd" {
+				proc = name
 				pid, _ = strconv.Atoi(m[2])
 			}
 		}

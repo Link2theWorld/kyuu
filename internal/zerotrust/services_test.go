@@ -13,6 +13,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/remediation"
+	"github.com/Link2theWorld/kyuu/internal/website"
 	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
@@ -23,6 +24,7 @@ type server struct {
 	services   []string
 	containers []string
 	docker     []string // further lines about containers: env, arg
+	web        []website.WebServer
 }
 
 // program adds a process that listens. known holds what the script says about it: unit=, exe=, program=.
@@ -45,14 +47,25 @@ func (s *server) container(name, image string, ports ...string) *server {
 		s.program("docker-proxy", proto, "0.0.0.0", port, "unit=docker.service exe=/usr/bin/docker-proxy")
 		bindings = append(bindings, fmt.Sprintf(`"%s/%s":[{"HostIp":"0.0.0.0","HostPort":"%s"}]`, inner, proto, outer))
 	}
-	s.containers = append(s.containers, fmt.Sprintf(`{"Engine":"docker","Id":"%064x","Name":"/%s","Config":{"User":"1000","Image":"%s"},"HostConfig":{"NetworkMode":"bridge"},"Mounts":[],"NetworkSettings":{"Ports":{%s}}}`,
-		len(s.containers)+1, name, image, strings.Join(bindings, ",")))
+	s.containers = append(s.containers, fmt.Sprintf(`{"Engine":"docker","Id":"%064x","Name":"/%s","Config":{"User":"1000","Image":"%s"},"HostConfig":{"NetworkMode":"bridge"},"Mounts":[],"NetworkSettings":{"Ports":{%s},"Addresses":["172.17.0.%d",""]}}`,
+		len(s.containers)+1, name, image, strings.Join(bindings, ","), len(s.containers)+2))
 	return s
 }
 
 // swarm adds a service of the swarm that the server is a member of.
 func (s *server) swarm(service string) *server {
 	s.docker = append(s.docker, "swarm "+service)
+	return s
+}
+
+// mount adds places in the last container where files of the host are.
+func (s *server) mount(destinations ...string) *server {
+	var mounts []string
+	for _, d := range destinations {
+		mounts = append(mounts, fmt.Sprintf(`{"Type":"bind","Source":"/srv/x","Destination":"%s"}`, d))
+	}
+	last := &s.containers[len(s.containers)-1]
+	*last = strings.Replace(*last, `"Mounts":[]`, `"Mounts":[`+strings.Join(mounts, ",")+`]`, 1)
 	return s
 }
 
@@ -75,6 +88,9 @@ func (s *server) findings(t *testing.T) []core.Finding {
 	facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "vm", Host: "203.0.113.10"}, strings.Join(append(lines, "===KYUU_END===", ""), "\n"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, w := range s.web {
+		facts = append(facts, core.NewFact("ssh", "vm", core.FactKindHostWebServer, w.Kind+w.Container, w.Data()))
 	}
 	return exposuresIn(t, facts)
 }
@@ -181,7 +197,14 @@ func TestExposedServices(t *testing.T) {
 			program("beam.smp", "tcp", "0.0.0.0", 15672, "unit=rabbitmq-server.service exe=/usr/lib/erlang/bin/beam.smp").program("beam.smp", "tcp", "0.0.0.0", 5672, "unit=rabbitmq-server.service exe=/usr/lib/erlang/bin/beam.smp"), []string{
 			"HIGH RabbitMQ 15672, 5672, 25672 open to the internet",
 		}},
+		{"other ports than usual", new(server).program("php-fpm8.3", "tcp", "0.0.0.0", 9074, "").program("headless_shell", "tcp", "0.0.0.0", 9333, "").program("nginx-ui", "tcp", "0.0.0.0", 9001, ""), []string{
+			"CRITICAL Chrome DevTools 9333 open to the internet · no auth", "CRITICAL PHP-FPM 9074 open to the internet · no auth", "HIGH Nginx UI 9001 open to the internet",
+		}},
+		{"PHP and Nginx UI from their images", new(server).container("fpm", "php:8.3-fpm", "9000:9074").container("ui", "uozi/nginx-ui:latest", "80:8080", "443:8443"), []string{
+			"CRITICAL PHP-FPM 9074 open to the internet · no auth", "HIGH Nginx UI 8080 open to the internet",
+		}},
 		{"over TCP and UDP", new(server).program("memcached", "tcp", "0.0.0.0", 11211, "").program("memcached", "udp", "0.0.0.0", 11211, ""), []string{"CRITICAL Memcached 11211 open to the internet"}},
+		{"DNS, over TLS and QUIC too", new(server).container("dns", "adguard/adguardhome", "53:53", "53:53/udp", "853:853/tcp", "853:853/udp", "3000:3000"), []string{"MEDIUM AdGuard Home 53, 853, 3000 open to the internet"}},
 		{"the Docker API", new(server).program("dockerd", "tcp", "0.0.0.0", 2375, "unit=docker.service exe=/usr/bin/dockerd"), []string{"CRITICAL Docker API 2375 open to the internet · no auth"}},
 		{"the Docker API with certificates", new(server).program("dockerd", "tcp", "0.0.0.0", 2376, "unit=docker.service exe=/usr/bin/dockerd"), []string{"HIGH Docker API 2376 open to the internet"}},
 		// Docker itself can hold the published ports of its swarm.
@@ -200,6 +223,8 @@ func TestExposedServices(t *testing.T) {
 		{"pages for everybody", new(server).program("nginx", "tcp", "0.0.0.0", 80, "").program("caddy", "tcp", "0.0.0.0", 443, "").program("traefik", "tcp", "0.0.0.0", 8080, "").
 			program("node", "tcp", "0.0.0.0", 3000, "exe=/usr/bin/node program=/srv/shop/server.js").container("shop", "example/shop:1", "3000:3001").container("site", "wordpress:6", "80:8080"), nil},
 		{"a website on the ports of websites", new(server).container("git", "gitlab/gitlab-ce:17.0.0", "80:80", "443:443", "22:2222"), nil},
+		{"websites next to Nginx UI", new(server).container("ui", "uozi/nginx-ui:latest", "80:80", "443:443"), nil},
+		{"a website in the image of PHP", new(server).container("shop", "php:8.3-apache", "80:8080"), nil},
 		{"the part of a service that is for everybody", new(server).container("files", "minio/minio", "9000:9000").container("proxy", "jc21/nginx-proxy-manager", "80:80", "443:443").
 			program("qbittorrent-nox", "tcp", "0.0.0.0", 41234, "").program("qbittorrent-nox", "udp", "0.0.0.0", 41234, "").program("frps", "tcp", "0.0.0.0", 6000, ""), nil},
 		{"figures about a database", new(server).container("metrics", "oliver006/redis_exporter", "9121:9121").program("postgres_export", "tcp", "0.0.0.0", 9187, ""), []string{
@@ -210,6 +235,54 @@ func TestExposedServices(t *testing.T) {
 	} {
 		if got := titles(tc.s.findings(t)); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s:\n got %q\nwant %q", tc.about, got, tc.want)
+		}
+	}
+}
+
+// That a database has no login is said only when nothing that its container got can be one. The severity does not depend
+// on it: without a sign of a login, the audit takes it that there is none.
+func TestLoginsOfContainers(t *testing.T) {
+	redis := func() *server { return new(server).container("cache", "redis:7", "6379:6379") }
+	one := func(image string, port int) *server {
+		return new(server).container("one", image, fmt.Sprintf("%d:%d", port, port))
+	}
+	for _, tc := range []struct {
+		about string
+		s     *server
+		want  string
+	}{
+		{"nothing", redis(), "CRITICAL false"},
+		{"its data and the time zone", redis().mount("/data", "/etc/localtime"), "CRITICAL false"},
+		{"variables that have nothing to do with it", redis().set("env", "TZ=").set("env", "REDIS_VERSION"), "CRITICAL false"},
+		{"the settings directory of the official image", redis().mount("/usr/local/etc/redis"), "CRITICAL <nil>"},
+		{"a settings file next to the data", redis().mount("/data").set("arg", "..."), "CRITICAL <nil>"},
+		{"a settings file in the data", redis().mount("/data/redis.conf"), "CRITICAL <nil>"},
+		{"an account of its own", redis().set("arg", "--user"), "CRITICAL <nil>"},
+		{"a password", redis().set("arg", "--requirepass"), "HIGH true"},
+		{"arguments in a variable", one("redis/redis-stack-server:7.4.0-v1", 6379).set("env", "REDIS_ARGS"), "CRITICAL <nil>"},
+		{"no password, said openly", one("bitnami/redis:7.4", 6379).set("env", "ALLOW_EMPTY_PASSWORD=yes"), "CRITICAL false"},
+		{"MongoDB without", one("mongo:7", 27017).mount("/data/db", "/data/configdb"), "CRITICAL false"},
+		{"a command for a shell", one("mongo:7", 27017).set("arg", "-c"), "CRITICAL <nil>"},
+		{"a login in a command for a shell", one("mongo:7", 27017).set("arg", "-c").set("arg", "--auth"), "HIGH true"},
+		{"Memcached without", one("memcached:1.6", 11211), "CRITICAL false"},
+		{"Memcached with", one("memcached:1.6", 11211).set("arg", "-S"), "HIGH true"},
+		{"Kafka", one("apache/kafka:3.8.0", 9092).set("env", "KAFKA_SASL_ENABLED_MECHANISMS"), "CRITICAL <nil>"},
+		{"ZooKeeper", one("zookeeper:3.9", 2181).set("env", "ZOO_CFG_EXTRA"), "CRITICAL <nil>"},
+		{"Cassandra", one("cassandra:5", 9042).set("env", "CASSANDRA_AUTHENTICATOR"), "CRITICAL <nil>"},
+		{"Solr", one("solr:9", 8983).set("env", "SOLR_AUTH_TYPE"), "CRITICAL <nil>"},
+		{"a program whose logins are not in the table", one("solr:9", 8983), "CRITICAL <nil>"},
+		{"accounts in the data", one("quay.io/coreos/etcd:v3.5.0", 2379).mount("/etcd-data"), "CRITICAL <nil>"},
+		{"before it asked for one", one("elasticsearch:7.17.9", 9200).set("env", "ES_JAVA_OPTS"), "CRITICAL false"},
+		{"since it asks for one", one("elasticsearch:8.15.0", 9200), "HIGH true"},
+		{"a version that nobody knows", one("nacos/nacos-server", 8848), "HIGH <nil>"},
+		{"in a swarm", new(server).program("docker-proxy", "tcp", "*", 6379, "").swarm("cache redis:7 *:6379->6379/tcp"), "CRITICAL <nil>"},
+	} {
+		var got []string
+		for _, f := range tc.s.findings(t) {
+			got = append(got, fmt.Sprint(f.Severity, " ", f.Evidence["auth_enabled"]))
+		}
+		if len(got) != 1 || got[0] != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.about, got, tc.want)
 		}
 	}
 }

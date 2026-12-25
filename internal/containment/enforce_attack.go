@@ -208,8 +208,8 @@ func (e *Enforcer) settle(ctx context.Context, a core.AttackAnswer, recs []core.
 		}
 	}
 	if a.Block && len(out.Done) > 0 {
-		n := noticeOf(out.Done[len(out.Done)-1], "executed")
-		n.Attack, n.Count, n.ExpiresAt = a.ID, len(out.Done), &a.Until
+		n := NoticeOf(core.NoticeExecuted, out.Done...)
+		n.Attack, n.Auto, n.ExpiresAt = a.ID, false, &a.Until
 		e.send(ctx, n)
 	}
 	return out

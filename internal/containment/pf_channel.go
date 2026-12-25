@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
@@ -48,13 +49,13 @@ func (c *LocalHostChannel) pfInForce(ctx context.Context) error {
 }
 
 func (c *LocalHostChannel) enforcePF(ctx context.Context, req EnforceRequest) (EnforceReceipt, error) {
-	rc := EnforceReceipt{Op: string(req.Op), Status: "ok", ID: req.ID, Backend: "pf", Families: "4,6"}
+	rc := EnforceReceipt{Op: string(req.Op), Status: "ok", ID: req.ID, Backend: "pf", Families: "4,6", Time: c.cfg.Clock().UTC().Truncate(time.Second)}
 	fail := func(err error) (EnforceReceipt, error) {
 		rc.Status = "error"
 		return rc, fmt.Errorf("containment: pf: %w", err)
 	}
 	switch req.Op {
-	case EnforceApply, EnforceRenew:
+	case EnforceApply, EnforceRenew, EnforceChange:
 		rules, err := pfRules(req)
 		if err != nil {
 			return fail(err)
@@ -71,7 +72,12 @@ func (c *LocalHostChannel) enforcePF(ctx context.Context, req EnforceRequest) (E
 			_, _ = c.pfctl(ctx, "", "-k", req.Src)
 			_, _ = c.pfctl(ctx, "", "-k", anywhere, "-k", req.Src)
 		}
-		if rc.Rules = len(rules); !slices.ContainsFunc(c.pfActions(ctx, req.ID), func(a HostAction) bool { return a.Rules == len(rules) }) {
+		there, err := c.pfActions(ctx, req.ID)
+		if err != nil {
+			rc.Error = "read_failed"
+			return fail(err)
+		}
+		if rc.Rules = len(rules); !slices.ContainsFunc(there, func(a HostAction) bool { return a.Rules == len(rules) }) {
 			return fail(errors.New("the rules were accepted but are not there"))
 		}
 		rc.Expires = enforceTime(req.Expires)
@@ -84,16 +90,29 @@ func (c *LocalHostChannel) enforcePF(ctx context.Context, req EnforceRequest) (E
 				return fail(err)
 			}
 		}
+		// Every anchor is tried, whatever became of the one before. What pf lists afterwards tells what is left.
+		said := make(map[string]error)
 		for _, id := range ids {
-			if _, err := c.pfctl(ctx, "", "-a", pfAnchor+"/"+id, "-F", "rules"); err != nil {
-				return fail(err)
+			_, said[id] = c.pfctl(ctx, "", "-a", pfAnchor+"/"+id, "-F", "rules")
+		}
+		left, err := c.pfActions(ctx, ids...)
+		var why []string
+		for _, a := range left {
+			rc.Left = append(rc.Left, fmt.Sprintf("pf,%s/%s,%d", pfAnchor, a.ID, a.Rules))
+			if said[a.ID] != nil {
+				why = append(why, said[a.ID].Error())
 			}
 		}
-		for _, a := range c.pfActions(ctx, ids...) {
-			rc.Left = append(rc.Left, fmt.Sprintf("pf,%s/%s,%d", pfAnchor, a.ID, a.Rules))
+		if err != nil {
+			rc.Error = "read_failed"
+			why = append(why, err.Error())
 		}
 		if len(rc.Left) > 0 {
-			return fail(fmt.Errorf("rules are left (%s)", strings.Join(rc.Left, " ")))
+			rc.Error = "rules_left"
+			why = append([]string{"rules are left (" + strings.Join(rc.Left, " ") + ")"}, why...)
+		}
+		if len(why) > 0 {
+			return fail(errors.New(strings.Join(why, "; ")))
 		}
 		return rc, nil
 	default:
@@ -101,9 +120,14 @@ func (c *LocalHostChannel) enforcePF(ctx context.Context, req EnforceRequest) (E
 		if err != nil {
 			return fail(err)
 		}
+		actions, err := c.pfActions(ctx, ids...)
+		if err != nil {
+			rc.Error = "read_failed"
+			return fail(err)
+		}
 		inForce := c.pfInForce(ctx) == nil
 		rc.Active = make(map[string]int)
-		for _, a := range c.pfActions(ctx, ids...) {
+		for _, a := range actions {
 			if a.State == RulesInEffect && !inForce {
 				a.State = RulesUnused
 			}
@@ -130,12 +154,17 @@ func (c *LocalHostChannel) pfAnchors(ctx context.Context) ([]string, error) {
 	return ids, nil
 }
 
-// pfActions reads the rules of the actions.
-func (c *LocalHostChannel) pfActions(ctx context.Context, ids ...string) []HostAction {
-	var out []HostAction
+// pfActions reads the rules of the actions. The error names those that could not be read.
+func (c *LocalHostChannel) pfActions(ctx context.Context, ids ...string) ([]HostAction, error) {
+	var (
+		out    []HostAction
+		unread []string
+		why    error
+	)
 	for _, id := range ids {
 		rules, err := c.pfctl(ctx, "", "-a", pfAnchor+"/"+id, "-s", "rules")
 		if err != nil {
+			unread, why = append(unread, id), err
 			continue
 		}
 		if m := pfLabel.FindAllStringSubmatch(rules, -1); len(m) > 0 {
@@ -146,7 +175,10 @@ func (c *LocalHostChannel) pfActions(ctx context.Context, ids ...string) []HostA
 			out = append(out, a)
 		}
 	}
-	return out
+	if len(unread) > 0 {
+		return out, fmt.Errorf("the rules of %s could not be read: %w", strings.Join(unread, " "), why)
+	}
+	return out, nil
 }
 
 // pfRules renders the rules of one action.

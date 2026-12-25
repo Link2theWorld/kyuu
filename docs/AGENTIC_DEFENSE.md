@@ -74,6 +74,15 @@ Inspect, approve, or roll back an action:
 ./kyuu enforce off
 ```
 
+An attack comes from many addresses. The sources that do the same on one server have one ID, `atk_…`: one message, one card in the console, one answer.
+
+```sh
+./kyuu enforce approve atk_0123456789ab
+./kyuu enforce deny atk_0123456789ab
+```
+
+`approve` blocks all of them and, for as long as a block lasts, every new address that does the same. KYUU still asks about your own addresses and those that many people share. `deny` closes the requests, or stops an approval that is in effect. The next message about the same attack comes after 10 minutes, then 20, and so on up to 6 hours.
+
 ### 4. Optionally isolate an AI tarpit in a DMZ container
 
 See [deploy/tarpit/README.md](../deploy/tarpit/README.md) to run `kyuu tarpit` in a read-only, no-egress container with a daily LLM token cap.
@@ -115,7 +124,7 @@ Access logs, SSH logs and decoys are read for these behaviours, taken from publi
 
 A weak signal does not wake KYUU on its own.
 
-On the access log of a site, these do not count as guesses:
+On the access log of a site, these do not count as an attack:
 
 - Files that browsers and crawlers look for on every site, and missing images, scripts and styles.
 - Up to 24 missing routes that a page asks for after the source was shown that page.
@@ -123,7 +132,10 @@ On the access log of a site, these do not count as guesses:
 - Errors 502 to 504, which say that the site is down.
 - Wrong passwords, until ten within five minutes or twenty within two hours, and only while they outnumber the sign-ins that work.
 - Errors 401 and 403 of a console or program whose sign-in or key ran out.
-- Text in a search field that mentions an attack, up to the third.
+- Text in a search field that asks about an attack, until the fourth one, and any number about one kind of attack.
+- A word that links, searches and database consoles have in common with payloads, such as `../`, `information_schema` or `/etc/passwd`. It counts next to a word of another kind, a scanner or a row of guesses, or when three parameters get it. What nobody sends without an attack counts at once, such as `${jndi:` or `../../../etc/passwd`.
+- `X-Original-URL`, `X-Rewrite-URL` and `X-Forwarded-Host` from a program in front of the site. The first two count when the path in them leads to a page for administrators, the path of the request does not, and most requests come without them.
+- Methods that the site takes and answers with 400, 404 or 422.
 
 About the logs and what they show:
 
@@ -135,6 +147,9 @@ About the logs and what they show:
 - Do not name the log of the tarpit here. It answers `/.env` with a made-up file, which would look like one of yours.
 - Not covered: sign-in pages other than WordPress that answer 200 to a failed attempt. For HTTP Basic, API keys and token endpoints see `live.refused` below.
 - The owner of a site also opens its `/.env` to see whether it is public, and tests connections of an AI gateway. KYUU asks before it blocks for `secret_files_taken` or `gateway_test_burst` alone, in every mode.
+- Several people can sign in to a site from one address. Where at least three sign-ins worked, KYUU asks about the wrong passwords in every mode, up to nine for each of them.
+- An owner mistypes a password, and a program goes on with an old one. When all guesses over SSH are for one account that the server has, KYUU asks in every mode. Names that everybody guesses, such as `root`, `admin` or `ubuntu`, and a guess every second do not count.
+- Refused SSH keys are no guesses when the server has the accounts and `root` is not one of them.
 - A block of a network waits for a person in every mode. After a message with a link, the customers of one mobile provider can look like `one_shot_sources`.
 - SSH events name the account and method of an accepted login. Account names from failed attempts are not stored.
 - Fixed addresses of administrators belong in `enforcement.allow_cidrs` or `auto_defense.ignore_cidrs`. One of the two is enough. KYUU asks before it blocks another address that somebody logged in from with a key, also after a long run of wrong passwords.
@@ -155,13 +170,14 @@ Some lines need a person who knows the site. With `--access-log`, KYUU lists the
 |---|---|
 | Somebody downloads a file that holds passwords or keys, such as `/.env`, `/.git/config` or `/backup.sql`. Decoys of KYUU, files behind a password and sites that show a page for every name do not count | `live.secret_served` |
 | Somebody adds or changes keys, models, settings or tools of an AI gateway: LiteLLM, One API, New API, Open WebUI, Ollama or vLLM | `live.gateway_change` |
+| One client signs in after ten or more wrong passwords. `--ssh-log` shows that for the server too | `live.signed_in` |
 | One client registers five or more accounts within two hours | `live.sign_ups` |
 | The site turns down the password or key of one client 100 times in a row within ten minutes. It can be a guess, or a program of yours whose key ran out | `live.refused` |
 | Forty or more addresses of different providers come once each within an hour, only to register or claim something | `live.crowd_claims` |
 | The same to try a password or two | `live.crowd_sign_ins` |
 | A minute with at least 3,000 requests, and five times as many as any minute of the day before | `live.traffic_surge` |
 
-- KYUU sends at most one message in six hours about the same problem. It is over when the log shows nothing about it for 24 hours, or for 7 days if somebody downloaded a file with passwords.
+- KYUU sends at most one message in six hours about the same problem. It is over when the log shows nothing about it for 24 hours, or for 7 days if somebody downloaded a file with passwords or signed in.
 - Addresses in `auto_defense.ignore_cidrs` and `enforcement.allow_cidrs` cause no message. Whoever signed in over SSH with a key may change the gateway.
 - The first 15 minutes of a log only show how busy the site usually is.
 - `kyuu wake` prints them for a log that it reads.
@@ -208,7 +224,7 @@ To run it on its own host, run `kyuu trap inference export-keys --output keys.js
 
 1. **SSH publickey-only authentication and rate limiting:** Disable password authentication, bind SSH to a private mesh interface (`tailscale0`) or apply atomic per-IP connection rate limits, and restrict non-standard origin ports (such as `8443`) to CDN/VPN CIDRs so direct origin scans cannot bypass edge WAFs.
 2. **Production API schema and OSINT minimization:** Disable public `/docs`, `/redoc`, `/openapi.json`, and `/openapi.yaml` in production; keep sensitive routes out of `/robots.txt` and `/llms.txt` (or point decoy entries strictly to an external KYUU canary receiver).
-3. **Uniform catch-all TLS and error envelopes:** Deploy a default Nginx `server_name _;` block with `ssl_reject_handshake on;` so bare-IP handshakes disclose zero certificate SANs, and enable `proxy_intercept_errors on;` to normalize `404`/`405`/`422` responses and hide framework `Allow` headers.
+3. **A website for visitors who name none:** nginx shows the certificate of its first website to whoever connects to the bare address. A website of its own with `default_server` and `ssl_reject_handshake on;` (from nginx 1.19.4) ends the connection before that. `kyuu audit` reports such a certificate and writes this website.
 4. **Signed/encrypted client envelopes and anti-OCR auth protection:** Protect `/captcha`, `/login`, `/register`, and `/api/v1/auth/` with Cloudflare Turnstile or Managed Challenge plus tight per-IP edge rate limiting (`http_ratelimit`), and use signed or encrypted client request envelopes on high-value APIs (such as `pay-api` on `api.example.test`).
 5. **Secret isolation and KV/object upload isolation:** Isolate runtime secrets per service, run application containers read-only with dropped capabilities, and separate untrusted user/agent upload storage (KV or object buckets) from application code and credentials.
 
@@ -270,7 +286,7 @@ These rules hold for `kyuu serve`, `kyuu wake`, `kyuu enforce`, the console and 
 **Whose address it is.** KYUU asks before it blocks an address of yours, or one that many visitors share.
 
 - Yours is an address from which somebody logged in to a server with a key, is logged in now, or used the console from another computer. KYUU remembers it for 30 days. To know the logins it asks each server with a write channel every 15 minutes. An open login with a password counts too; the request says that it was a password.
-- Many visitors share the address of a proxy, an office or a mobile network. The access log shows it: three browsers that each load a page with its files within a day, or pages asked for in 8 hours of a day. KYUU does not recognise a proxy that it sees for the first time during an attack. Let the web server log the address of the visitor.
+- Many visitors share the address of a proxy, an office or a mobile network. The access log shows it: three browsers that each load a page with its files within a day, in at least 4 different hours, or pages asked for in 8 hours of a day. KYUU does not recognise a proxy that it sees for the first time during an attack. Let the web server log the address of the visitor.
 - `kyuu enforce owners` lists both, `add <ip-or-cidr>` and `remove <ip-or-cidr>` change the list. The console shows it under Protection.
 - When a person approves a block of a network that holds one of these addresses, connections that are open from there go on. New ones are refused.
 
@@ -283,8 +299,8 @@ These rules hold for `kyuu serve`, `kyuu wake`, `kyuu enforce`, the console and 
 | Where | What ends it |
 |---|---|
 | nftables, iptables | the kernel, also without KYUU |
-| Local nginx | nginx, also without KYUU |
-| Cloudflare, local Caddy, PF, Open WebUI, LiteLLM | `kyuu serve` |
+| Local nginx, local Caddy | the web server, also without KYUU |
+| Cloudflare, PF, Open WebUI, LiteLLM | `kyuu serve` |
 
 `cloudflare.waf.enabled: false` stops new rules at Cloudflare. Those that are there still end, as long as the zone and the token stay in `kyuu.yaml`.
 

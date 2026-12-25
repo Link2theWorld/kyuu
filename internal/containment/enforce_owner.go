@@ -31,9 +31,9 @@ const (
 // askAbout is the reason why a person decides on an action against an address on the list.
 func askAbout(o *core.Owner) string {
 	if o.How == core.SeenVisitors {
-		return "visitors_address"
+		return string(core.AskVisitorsAddress)
 	}
-	return "owner_address"
+	return string(core.AskOwnerAddress)
 }
 
 // Owners lists the addresses of the owner, last seen first. Those that a person removed are among them, marked.

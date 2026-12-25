@@ -39,15 +39,15 @@ type keepOpen struct {
 // renderClosePort closes the ports of a service to everybody the finding says can reach them: to the internet, or to the
 // private networks as well. The host and its containers go on using them.
 func renderClosePort(h *Host, f core.Finding, params map[string]string) core.RemediationPlan {
-	if f.Asset.Type == "proxy_route" {
-		site, file := stringFromEvidence(f.Evidence, "host"), stringFromEvidence(f.Evidence, "config_path")
-		return core.RemediationPlan{Before: []core.PlanNote{note("behind_proxy", "name", sanitizeParam(site), "file", sanitizeParam(file))}}
-	}
 	ports := portsOfFinding(f, params)
 	if len(ports) == 0 {
 		return core.RemediationPlan{}
 	}
-	var numbers, forward []string
+	if h.Windows {
+		return h.closeOnWindows(f, ports)
+	}
+	var numbers []string
+	var tcp []int
 	for _, p := range ports {
 		at := strconv.Itoa(p.port)
 		if p.proto == "tcp" && slices.Contains(h.sshPorts(), p.port) {
@@ -57,7 +57,7 @@ func renderClosePort(h *Host, f core.Finding, params map[string]string) core.Rem
 			numbers = append(numbers, at)
 		}
 		if p.proto == "tcp" {
-			forward = append(forward, h.forward(p.port))
+			tcp = append(tcp, p.port)
 		}
 	}
 	at := strings.Join(numbers, ", ")
@@ -87,13 +87,23 @@ func renderClosePort(h *Host, f core.Finding, params map[string]string) core.Rem
 	if cut := h.cutOff(ports, keep); len(cut) > 0 {
 		plan.Before = append(plan.Before, note("clients_cut_off", "clients", strings.Join(cut, ", "), "port", at))
 	}
+	switch unseen := h.withoutClients(ports); {
+	case slices.ContainsFunc(ports, func(p hostPort) bool { return p.port == 53 || p.port == 853 }):
+		plan.Before = append(plan.Before, note("dns_cut_off"))
+	case len(unseen) == 0:
+	case keep.hostOnly:
+		plan.Before = append(plan.Before, note("host_only", "name", sanitizeParam(f.Asset.Name)))
+	default:
+		plan.Before = append(plan.Before, note("users_cut_off", "port", strings.Join(unseen, ", ")))
+	}
+	options, here := forward(tcp, h.answersAt)
 	if svc.Shell {
-		plan.Before = append(plan.Before, note("only_over_ssh", "command", h.sshCommand(forward...)), note("local_address"))
+		plan.Before = append(plan.Before, note("only_over_ssh", "command", h.sshCommand(options...)), note("local_address", "address", here))
 		h.applyGuarded(&plan, "close-"+numbers[0], c.change, c.undo)
 		return plan
 	}
-	if len(forward) > 0 {
-		plan.After = append(plan.After, note("over_ssh", "port", at, "command", h.sshCommand(forward...)))
+	if len(tcp) > 0 {
+		plan.After = append(plan.After, note("over_ssh", "port", at, "address", here, "command", h.sshCommand(options...)))
 	}
 	h.apply(&plan, c.change, c.undo)
 	return plan
@@ -171,6 +181,19 @@ func (h *Host) clientsOf(ports []hostPort) []HostClient {
 	return out
 }
 
+// withoutClients returns the ports for which the audit could not see who uses them.
+func (h *Host) withoutClients(ports []hostPort) []string {
+	var out []string
+	for _, p := range ports {
+		sockets, at := h.Listening(p.proto, p.port), strconv.Itoa(p.port)
+		seen := len(sockets) > 0 && !slices.ContainsFunc(sockets, func(s HostSocket) bool { return !s.ClientsRead })
+		if !seen && !slices.Contains(out, at) {
+			out = append(out, at)
+		}
+	}
+	return out
+}
+
 // interfaceOf returns the interface that has a private address of the host, or "".
 func (h *Host) interfaceOf(a netip.Addr) string {
 	for _, n := range h.Networks {
@@ -189,18 +212,37 @@ func (h *Host) isInside(a netip.Addr) bool {
 		})
 }
 
-// forward is the option of ssh that brings a port of the host to the computer it is typed on.
-func (h *Host) forward(port int) string {
-	to := "127.0.0.1"
+// answersAt returns the address at which the host itself reaches a port.
+func (h *Host) answersAt(port int) string {
+	at := "127.0.0.1"
 	for _, s := range h.Listening("tcp", port) {
 		if bind, err := netip.ParseAddr(strings.Trim(s.Bind, "[]")); err == nil && !bind.IsUnspecified() {
-			to = bind.String()
+			at = bind.String()
 			if bind.Is6() {
-				to = "[" + to + "]"
+				at = "[" + at + "]"
 			}
 		}
 	}
-	return fmt.Sprintf("-L %d:%s:%d", port, to, port)
+	return at
+}
+
+// forward returns the options of ssh that bring ports of the host to the computer they are typed on, and the addresses
+// they have there. Only an administrator can use the ports below 1024 of his own computer, so these get others.
+func forward(ports []int, answersAt func(port int) string) (options []string, addresses string) {
+	taken := slices.Clone(ports)
+	var at []string
+	for _, p := range ports {
+		here := p
+		if p < 1024 {
+			for here += 8000; slices.Contains(taken, here); {
+				here += 10000
+			}
+			taken = append(taken, here)
+		}
+		options = append(options, fmt.Sprintf("-L %d:%s:%d", here, answersAt(p), p))
+		at = append(at, fmt.Sprintf("127.0.0.1:%d", here))
+	}
+	return options, strings.Join(at, ", ")
 }
 
 // cutOff returns the addresses that use the ports now and that keep does not name.
@@ -406,13 +448,15 @@ func (h *Host) closeWithUnit(ports []hostPort, keep keepOpen) closing {
 				closed, names = append(closed, strconv.Itoa(p.port)), append(names, p.String())
 			}
 		}
-		switch len(closed) {
-		case 0:
-		case 1:
-			rules = append(rules, proto+" dport "+closed[0]+" drop")
-		default:
-			rules = append(rules, proto+" dport { "+strings.Join(closed, ", ")+" } drop")
+		if len(closed) == 0 {
+			continue
 		}
+		match := closed[0]
+		if len(closed) > 1 {
+			match = "{ " + strings.Join(closed, ", ") + " }"
+		}
+		// What the host passes on to other machines stays, such as its virtual machines and those behind its VPN.
+		rules = append(rules, proto+" dport "+match+" fib daddr type { local, anycast, broadcast, multicast } drop")
 	}
 	file := "/etc/systemd/system/" + unit + ".service"
 	c := closing{variant: "nft"}

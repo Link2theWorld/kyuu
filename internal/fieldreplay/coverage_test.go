@@ -122,6 +122,9 @@ func (o outcome) meets(e expect) bool {
 			return false
 		}
 	}
+	if len(e.Notices) > 0 && !slices.Equal(o.notices, e.Notices) {
+		return false
+	}
 	return o.severity.Weight() >= core.RiskLevel(e.MinSeverity).Weight()
 }
 

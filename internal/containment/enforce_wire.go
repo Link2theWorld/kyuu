@@ -2,6 +2,8 @@ package containment
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -29,9 +31,21 @@ import (
 //
 // expires is the end of the rules by the clock of KYUU and only names them. ttl is how many seconds the kernel of the
 // host keeps them. The script answers with a receipt framed by KYUU-ENFORCE-RECEIPT/1 and end.
+//
+// The head of the script describes kind=block_sources and op=change, which have a list of addresses.
 const (
 	EnforceRequestHeader = "KYUU-ENFORCE/1"
 	EnforceReceiptHeader = "KYUU-ENFORCE-RECEIPT/1"
+)
+
+// ActionBlockSources blocks a list of single sources as one action, each with an end of its own.
+const ActionBlockSources ActionKind = "block_sources"
+
+const (
+	// MaxEnforceSources is how many sources one request can have. More go into the same action with EnforceChange.
+	MaxEnforceSources = 20000
+	// maxListAllows is how many networks and how many owners a request with a list of sources can have.
+	maxListAllows = 1000
 )
 
 // EnforceOp is a kyuu-enforce operation.
@@ -41,6 +55,7 @@ const (
 	EnforceApply    EnforceOp = "apply"
 	EnforceRollback EnforceOp = "rollback"
 	EnforceRenew    EnforceOp = "renew"
+	EnforceChange   EnforceOp = "change" // of a list of sources: the others stay as they are
 	EnforceList     EnforceOp = "list"
 	EnforceInspect  EnforceOp = "inspect"
 	EnforceLogins   EnforceOp = "logins" // a list, with the SSH logins on the host
@@ -59,6 +74,24 @@ var enforceIDPattern = regexp.MustCompile(`^enf_[0-9a-f]{12}$`)
 // ValidEnforceID reports whether id is a well-formed enforcement action ID.
 func ValidEnforceID(id string) bool { return enforceIDPattern.MatchString(id) }
 
+// SourceBlock is an IPv4 address or the /64 of an IPv6 address, and until when it is blocked. The zero time ends the block.
+type SourceBlock struct {
+	Source  string
+	Expires time.Time
+}
+
+// singleSource is source as the script and the firewalls write it: an IPv4 address, or a /64 without its length.
+func singleSource(source string) (string, bool) {
+	p, err := core.ParseAddrOrPrefix(source)
+	if err != nil {
+		return "", false
+	}
+	if p.Addr().Is4() {
+		return p.Addr().String(), p.Bits() == 32
+	}
+	return p.Masked().Addr().String(), p.Bits() == 64
+}
+
 // EnforceRequest is one typed request for kyuu-enforce.
 type EnforceRequest struct {
 	Op         EnforceOp
@@ -71,6 +104,8 @@ type EnforceRequest struct {
 	Burst      int
 	Allow      []string
 	Src        string
+	// Sources are those of ActionBlockSources. The host does not block one that is in Allow or in Owners.
+	Sources []SourceBlock
 	// Owners are addresses and networks of the owner inside Src. What they have open goes on.
 	Owners   []string
 	Domains  []string
@@ -104,6 +139,10 @@ func (r EnforceRequest) Validate() error {
 		}
 		return nil
 	case EnforceApply, EnforceRenew:
+	case EnforceChange:
+		if r.Kind != ActionBlockSources {
+			return invalidf("only a list of sources can be changed")
+		}
 	default:
 		return invalidf("unknown op %q", r.Op)
 	}
@@ -153,6 +192,23 @@ func (r EnforceRequest) Validate() error {
 				return invalidf("owner %q must be an address or a network", o)
 			}
 		}
+	case ActionBlockSources:
+		if len(r.Sources) == 0 || len(r.Sources) > MaxEnforceSources {
+			return invalidf("block_sources needs 1 to %d sources", MaxEnforceSources)
+		}
+		if len(r.Allow) > maxListAllows || len(r.Owners) > maxListAllows {
+			return invalidf("too many allow entries or owner addresses")
+		}
+		for _, s := range r.Sources {
+			if _, ok := singleSource(s.Source); !ok {
+				return invalidf("source %q must be an IPv4 address or an IPv6 /64", s.Source)
+			}
+		}
+		for _, a := range append(slices.Clone(r.Allow), r.Owners...) {
+			if _, err := core.ParseAddrOrPrefix(a); err != nil {
+				return invalidf("%q must be an address or a network", a)
+			}
+		}
 	case ActionBlockOOBEgress:
 		n := len(r.Domains) + len(r.Suffixes)
 		if n == 0 || n > maxEnforceDomains || len(r.Except) > maxEnforceExcepts {
@@ -180,7 +236,8 @@ func (r EnforceRequest) Render(now time.Time) (string, error) {
 	if r.Life > 0 {
 		ttl = min(ttl, int64(r.Life/time.Second))
 	}
-	if r.Op == EnforceApply || r.Op == EnforceRenew {
+	changes := r.Op == EnforceApply || r.Op == EnforceRenew || r.Op == EnforceChange
+	if changes {
 		if ttl < 1 {
 			return "", invalidf("expires at %s, which has passed", enforceTime(r.Expires))
 		}
@@ -200,7 +257,7 @@ func (r EnforceRequest) Render(now time.Time) (string, error) {
 	if r.Op == EnforceLogins {
 		b.WriteString("since=" + strconv.FormatInt(int64(r.Since/time.Second), 10) + "\n")
 	}
-	if r.Op == EnforceApply || r.Op == EnforceRenew {
+	if changes {
 		b.WriteString("kind=" + string(r.Kind) + "\n")
 		switch r.Kind {
 		case ActionRestrictServicePort:
@@ -223,6 +280,13 @@ func (r EnforceRequest) Render(now time.Time) (string, error) {
 			for _, o := range r.Owners {
 				b.WriteString("owner=" + o + "\n")
 			}
+		case ActionBlockSources:
+			for _, a := range r.Allow {
+				b.WriteString("allow=" + a + "\n")
+			}
+			for _, o := range r.Owners {
+				b.WriteString("owner=" + o + "\n")
+			}
 		case ActionBlockOOBEgress:
 			for _, d := range r.Domains {
 				b.WriteString("domain=" + d + "\n")
@@ -236,6 +300,17 @@ func (r EnforceRequest) Render(now time.Time) (string, error) {
 		}
 		b.WriteString("expires=" + enforceTime(r.Expires) + "\n")
 		b.WriteString("ttl=" + strconv.FormatInt(ttl, 10) + "\n")
+		if r.Kind == ActionBlockSources {
+			fmt.Fprintf(&b, "sources=%d\n", len(r.Sources))
+			for _, s := range r.Sources {
+				source, _ := singleSource(s.Source)
+				if strings.Contains(source, ":") {
+					source += "/64"
+				}
+				left := min(max(0, int64(s.Expires.Sub(now)/time.Second)), ttl)
+				b.WriteString(source + " " + strconv.FormatInt(left, 10) + "\n")
+			}
+		}
 	}
 	b.WriteString("end\n")
 	return b.String(), nil
@@ -265,6 +340,42 @@ type HostAction struct {
 	State   string `json:"state"`
 	Expires string `json:"expires,omitempty"`
 	Rules   int    `json:"rules"`
+}
+
+// HostSources is how many addresses of a list a host blocks now, and the digest of these addresses.
+type HostSources struct {
+	N      int    `json:"n"`
+	Digest string `json:"digest,omitempty"` // empty where the host cannot make one
+}
+
+// SkippedSource is a source that a host does not block, and why: invalid, protected, self, ssh, allowed, owner, limit or
+// no_ipv6. The head of the script says what they mean.
+type SkippedSource struct {
+	Source string `json:"source"`
+	Why    string `json:"why"`
+}
+
+// Holds reports whether a host that answered h blocks what it should of want at now. Those that end within a minute can be
+// gone already. A source that the host skipped does not belong in want.
+func (h HostSources) Holds(want []SourceBlock, now time.Time) bool {
+	want = slices.Clone(want)
+	slices.SortStableFunc(want, func(a, b SourceBlock) int { return b.Expires.Compare(a.Expires) })
+	if h.N > len(want) || h.N < len(want) && want[h.N].Expires.After(now.Add(time.Minute)) {
+		return false
+	}
+	return h.Digest == "" || h.Digest == sourcesDigest(want[:h.N])
+}
+
+// sourcesDigest is the digest that the script makes of these sources.
+func sourcesDigest(list []SourceBlock) string {
+	lines := make([]string, 0, len(list))
+	for _, s := range list {
+		source, _ := singleSource(s.Source)
+		lines = append(lines, source+"\n")
+	}
+	slices.Sort(lines)
+	sum := sha256.Sum256([]byte(strings.Join(lines, "")))
+	return hex.EncodeToString(sum[:8])
 }
 
 // HostLogin is an SSH login on a host that is open now, or that was made with a key.
@@ -299,18 +410,24 @@ func parseHostLogin(raw string) (HostLogin, bool) {
 
 // EnforceReceipt is the parsed answer of kyuu-enforce.
 type EnforceReceipt struct {
-	Op           string                 `json:"op"`
-	Status       string                 `json:"status"`
-	Error        string                 `json:"error,omitempty"`
-	ID           string                 `json:"id,omitempty"`
-	Backend      string                 `json:"backend,omitempty"`
-	Rules        int                    `json:"rules"`
-	Families     string                 `json:"families,omitempty"`
-	DockerUser   string                 `json:"docker_user,omitempty"`
-	Expires      string                 `json:"expires,omitempty"`
+	Op         string    `json:"op"`
+	Status     string    `json:"status"`
+	Error      string    `json:"error,omitempty"`
+	ID         string    `json:"id,omitempty"`
+	Backend    string    `json:"backend,omitempty"`
+	Time       time.Time `json:"time,omitzero"` // by the clock of the server, in seconds
+	Rules      int       `json:"rules"`
+	Families   string    `json:"families,omitempty"`
+	DockerUser string    `json:"docker_user,omitempty"` // from the script of an earlier KYUU
+	Expires    string    `json:"expires,omitempty"`
+	// NotCovered is "forwarded" when the rules do not reach what the host passes on, as to the ports of containers.
+	NotCovered   string                 `json:"not_covered,omitempty"`
 	Active       map[string]int         `json:"active,omitempty"`
 	Actions      []HostAction           `json:"actions,omitempty"`
 	InspectRules []EnforceInspectedRule `json:"inspect_rules,omitempty"`
+	// Sources are the lists that the host blocks, by action. An action that blocks no address now is not among them.
+	Sources map[string]HostSources `json:"sources,omitempty"`
+	Skipped []SkippedSource        `json:"skipped,omitempty"`
 	// Left are the rules that an undo or an off could not remove: backend, place, number of rules.
 	Left   []string    `json:"left,omitempty"`
 	Logins []HostLogin `json:"-"`
@@ -325,6 +442,7 @@ var (
 	receiptValuePattern     = regexp.MustCompile(`^[A-Za-z0-9_.,:-]{0,80}$`)
 	receiptRuleValuePattern = regexp.MustCompile(`^[A-Za-z0-9_.,:/| +!=@{}-]{1,200}$`)
 	receiptLoginPattern     = regexp.MustCompile(`^[A-Za-z0-9_.,:-]{1,120}$`)
+	receiptSkipPattern      = regexp.MustCompile(`^([A-Za-z0-9_.:/-]{0,50}),([a-z0-9_]{1,20})$`)
 )
 
 // ParseEnforceReceipt parses a receipt, ignoring anything outside the receipt frame.
@@ -371,6 +489,12 @@ func ParseEnforceReceipt(raw string) (EnforceReceipt, error) {
 			}
 			continue
 		}
+		if key == "skip" {
+			if m := receiptSkipPattern.FindStringSubmatch(val); m != nil {
+				rc.Skipped = append(rc.Skipped, SkippedSource{Source: m[1], Why: m[2]})
+			}
+			continue
+		}
 		if !receiptValuePattern.MatchString(val) {
 			return EnforceReceipt{}, fmt.Errorf("containment: malformed receipt line")
 		}
@@ -385,6 +509,10 @@ func ParseEnforceReceipt(raw string) (EnforceReceipt, error) {
 			rc.ID = val
 		case "backend":
 			rc.Backend = val
+		case "time":
+			if n, err := strconv.ParseInt(val, 10, 64); err == nil {
+				rc.Time = time.Unix(n, 0).UTC()
+			}
 		case "rules":
 			rc.Rules, _ = strconv.Atoi(val)
 		case "families":
@@ -393,6 +521,8 @@ func ParseEnforceReceipt(raw string) (EnforceReceipt, error) {
 			rc.DockerUser = val
 		case "expires":
 			rc.Expires = val
+		case "not_covered":
+			rc.NotCovered = val
 		case "active":
 			id, n, _ := strings.Cut(val, ":")
 			if ValidEnforceID(id) {
@@ -404,6 +534,14 @@ func ParseEnforceReceipt(raw string) (EnforceReceipt, error) {
 		case "action":
 			if f := strings.SplitN(val, ",", 3); len(f) == 3 && ValidEnforceID(f[0]) {
 				rc.Actions = append(rc.Actions, HostAction{ID: f[0], State: f[1], Expires: f[2]})
+			}
+		case "sources":
+			if f := strings.Split(val, ","); len(f) == 3 && ValidEnforceID(f[0]) {
+				if rc.Sources == nil {
+					rc.Sources = make(map[string]HostSources)
+				}
+				n, _ := strconv.Atoi(f[1])
+				rc.Sources[f[0]] = HostSources{N: n, Digest: f[2]}
 			}
 		case "left":
 			rc.Left = append(rc.Left, val)
@@ -435,10 +573,18 @@ func ParseEnforceReceipt(raw string) (EnforceReceipt, error) {
 // ErrEnforceScriptOld means that a server has the kyuu-enforce.sh of an earlier KYUU. It takes no new actions.
 var ErrEnforceScriptOld = errors.New("the script on the server is of an earlier KYUU, kyuu-target-init.sh --enforce installs the current one")
 
+// ErrSourcesNotThere means that a host cannot change a list of sources, because it does not hold all of it. EnforceApply
+// with the whole list brings it back.
+var ErrSourcesNotThere = errors.New("the list of sources is not on the server")
+
+// ErrNoSources means that the host blocks none of the sources of a list, and has no rules of the action.
+var ErrNoSources = errors.New("none of the sources can be blocked")
+
 // enforceErrors puts the refusals of kyuu-enforce.sh into words that a person can act on.
 var enforceErrors = map[string]string{
 	"not_root":            "the script does not run as root",
 	"busy":                "another change of the firewall is not finished",
+	"no_flock":            "the command flock is missing on the server, the package util-linux has it",
 	"no_firewall":         "the server has neither nft nor iptables",
 	"no_iptables":         "the server has no iptables",
 	"no_nftables":         "the server has no nft",
@@ -471,8 +617,13 @@ func (r EnforceReceipt) failure(targetID string, op EnforceOp) error {
 	if r.OK() {
 		return nil
 	}
-	if r.Error == "unknown_key" || r.Error == "invalid_op" {
+	switch r.Error {
+	case "unknown_key", "invalid_op", "invalid_kind":
 		return fmt.Errorf("kyuu-enforce on %s refused %s: %w", targetID, op, ErrEnforceScriptOld)
+	case "not_there":
+		return fmt.Errorf("kyuu-enforce on %s refused %s: %w", targetID, op, ErrSourcesNotThere)
+	case "no_sources":
+		return fmt.Errorf("kyuu-enforce on %s refused %s: %w", targetID, op, ErrNoSources)
 	}
 	why := enforceErrors[r.Error]
 	if why == "" {
@@ -485,7 +636,7 @@ func (r EnforceReceipt) failure(targetID string, op EnforceOp) error {
 }
 
 var (
-	builtinAllowV4 = []string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
+	builtinAllowV4 = []string{"127.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "172.16.0.0/12", "192.168.0.0/16"}
 	builtinAllowV6 = []string{"::1/128", "fc00::/7"}
 )
 
@@ -520,17 +671,24 @@ func SNIApexHex(domain string) string {
 
 // HostRuleCommands returns, in order, the iptables/ip6tables argv that add the rules kyuu-enforce.sh adds for an
 // apply or renew request. sshClient is the SSH_CLIENT address the script adds to service allowlists ("" for none).
-// dockerUser reports per family whether DOCKER-USER exists; families lists the available families (4, 6).
-func HostRuleCommands(req EnforceRequest, sshClient string, families []int, dockerUser map[int]bool) ([][]string, error) {
+// mangle reports per family whether that table is there, for KYUU-FWD; families lists the available families (4, 6).
+func HostRuleCommands(req EnforceRequest, sshClient string, families []int, mangle map[int]bool) ([][]string, error) {
 	if req.Op != EnforceApply && req.Op != EnforceRenew {
 		return nil, invalidf("only apply and renew add rules")
+	}
+	if req.Kind == ActionBlockSources {
+		return nil, invalidf("a list of sources has no commands by hand")
 	}
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
 	var out [][]string
 	add := func(family int, verb, chain, target string, match []string) {
-		argv := []string{enforceBin(family), "-w", verb, chain}
+		argv := []string{enforceBin(family), "-w"}
+		if chain == ChainKYUUFwd {
+			argv = append(argv, "-t", "mangle")
+		}
+		argv = append(argv, verb, chain)
 		if verb == "-I" {
 			argv = append(argv, "1")
 		}
@@ -539,7 +697,7 @@ func HostRuleCommands(req EnforceRequest, sshClient string, families []int, dock
 			req.Expires.UTC().Format("2006-01-02T15:04:05"), "-j", target))
 	}
 	for _, f := range families {
-		fwd := dockerUser[f]
+		fwd := mangle[f]
 		port := strconv.Itoa(req.Port)
 		// Replies to connections that start here can arrive on the same port number.
 		in := []string{"-p", req.Proto, "--dport", port, "!", "-i", "lo", "-m", "conntrack", "--ctdir", "ORIGINAL"}
@@ -659,17 +817,17 @@ func RenderHostDraft(req EnforceRequest, header string) (contain, rollback strin
 			fmt.Fprintf(&c, "  %s -w -N %s 2>/dev/null || true\n", bin, pair[0])
 			fmt.Fprintf(&c, "  %s -w -C %s -j %s 2>/dev/null || %s -w -I %s 1 -j %s\n", bin, pair[1], pair[0], bin, pair[1], pair[0])
 		}
-		fmt.Fprintf(&c, "  if %s -w -n -L DOCKER-USER >/dev/null 2>&1; then\n", bin)
-		fmt.Fprintf(&c, "    %s -w -N %s 2>/dev/null || true\n", bin, ChainKYUUFwd)
-		fmt.Fprintf(&c, "    %s -w -C DOCKER-USER -j %s 2>/dev/null || %s -w -I DOCKER-USER 1 -j %s\n", bin, ChainKYUUFwd, bin, ChainKYUUFwd)
+		fmt.Fprintf(&c, "  if %s -w -t mangle -n -L FORWARD >/dev/null 2>&1; then\n", bin)
+		fmt.Fprintf(&c, "    %s -w -t mangle -N %s 2>/dev/null || true\n", bin, ChainKYUUFwd)
+		fmt.Fprintf(&c, "    %s -w -t mangle -C FORWARD -j %s 2>/dev/null || %s -w -t mangle -I FORWARD 1 -j %s\n", bin, ChainKYUUFwd, bin, ChainKYUUFwd)
 		c.WriteString("  fi\n")
 		for _, argv := range cmds {
 			if argv[0] != bin {
 				continue
 			}
 			line := shellJoin(argv)
-			if argv[3] == ChainKYUUFwd {
-				fmt.Fprintf(&c, "  %s -w -n -L %s >/dev/null 2>&1 && %s\n", bin, ChainKYUUFwd, line)
+			if slices.Contains(argv, ChainKYUUFwd) {
+				fmt.Fprintf(&c, "  %s -w -t mangle -n -L %s >/dev/null 2>&1 && %s\n", bin, ChainKYUUFwd, line)
 			} else {
 				fmt.Fprintf(&c, "  %s\n", line)
 			}
@@ -679,10 +837,12 @@ func RenderHostDraft(req EnforceRequest, header string) (contain, rollback strin
 	c.WriteString("[ \"$changed\" = 1 ] || { echo 'iptables is not available here. Nothing was changed.' >&2; exit 1; }\n")
 	writeDraftHeader(&r, header, "Run as root on the target. Removes only the rules of this action.")
 	for _, argv := range cmds {
-		del := append([]string{argv[0], "-w", "-D", argv[3]}, argv[4:]...)
-		if argv[2] == "-I" {
-			del = append([]string{argv[0], "-w", "-D", argv[3]}, argv[5:]...)
+		del := slices.Clone(argv)
+		verb := slices.IndexFunc(del, func(a string) bool { return a == "-A" || a == "-I" })
+		if del[verb] == "-I" {
+			del = slices.Delete(del, verb+2, verb+3)
 		}
+		del[verb] = "-D"
 		fmt.Fprintf(&r, "%s 2>/dev/null || true\n", shellJoin(del))
 	}
 	return c.String(), r.String(), nil

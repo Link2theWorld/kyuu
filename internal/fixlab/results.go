@@ -94,7 +94,21 @@ func (r *Result) writtenFor(f core.Finding, facts []core.Fact) {
 }
 
 // plan writes the plan of the result again.
-func (r Result) plan() core.RemediationPlan { return remediation.Plan(r.Host, *r.Finding) }
+func (r Result) plan() core.RemediationPlan {
+	if tpl, ok := elsewhere.RemediationTemplate(r.Template); ok {
+		plan, _ := tpl.Render(*r.Finding, nil)
+		return plan
+	}
+	return remediation.Plan(r.Host, *r.Finding)
+}
+
+// calls is the name that kyuu has for the system.
+func (r Result) calls() string {
+	if tpl, ok := elsewhere.RemediationTemplate(r.Template); ok {
+		return tpl.(remediation.Elsewhere).On(*r.Finding)
+	}
+	return r.Host.System()
+}
 
 func (r Result) compare(o Result) int {
 	return cmp.Or(strings.Compare(r.Template, o.Template), strings.Compare(r.Setup, o.Setup), strings.Compare(r.System, o.System))

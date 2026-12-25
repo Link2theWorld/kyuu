@@ -49,6 +49,13 @@ func dockerProgram(c remediation.HostContainer) (runs, known bool) {
 	return runs || slices.Contains(platformContainers, c.Name), known
 }
 
+// RunsContainers reports whether a container needs control of its host for what it is there for: it runs containers for
+// its user.
+func RunsContainers(c remediation.HostContainer) bool {
+	runs, _ := dockerProgram(c)
+	return runs
+}
+
 // hostedContainer is a container of a target.
 type hostedContainer struct {
 	remediation.HostContainer
@@ -75,7 +82,7 @@ func collectContainers(eval core.EvalContext) []hostedContainer {
 			continue
 		}
 		seen[c.targetID+"|"+c.Name] = true
-		if runs, _ := dockerProgram(c.HostContainer); !runs {
+		if !RunsContainers(c.HostContainer) {
 			c.grants = c.Grants()
 		}
 		out = append(out, c)

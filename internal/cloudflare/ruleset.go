@@ -184,11 +184,11 @@ func (g *WAFApprovalGate) RemoveForgotten(ctx context.Context, now time.Time) ([
 			}
 			rule := WAFAppliedRule{RequestID: req, ZoneID: g.ZoneID(), RulesetID: rs.ID, RuleID: r.ID, Phase: phase,
 				Action: WAFAction(r.Action), Expression: r.Expression, ExpiresAt: *expires}
-			if err := g.revoke(ctx, rule, "system", "cloudflare.waf.expire_revoke"); err != nil {
-				failures = append(failures, err)
-				continue
+			err := g.revoke(ctx, rule, "system", "cloudflare.waf.expire_revoke")
+			if isGone(err) {
+				removed = append(removed, r.ID)
 			}
-			removed = append(removed, r.ID)
+			failures = append(failures, err)
 		}
 	}
 	return removed, errors.Join(failures...)

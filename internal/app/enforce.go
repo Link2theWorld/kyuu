@@ -47,6 +47,8 @@ type enforcementOptions struct {
 	// Notifiers receive pending and executed notices; nil builds them from notifiers.channels.
 	Notifiers []core.Notifier
 	NoNotify  bool
+	// Notify receives the notices in place of the notifiers.
+	Notify func(context.Context, core.EnforcementNotice)
 	// ReadOnly skips channels that need secrets at construction (Cloudflare edge, AI apps).
 	ReadOnly bool
 	Host     containment.HostChannel
@@ -152,8 +154,8 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 	}
 	rt.aiApps = aiApps != nil || (len(cfg.Enforcement.AIApps) > 0 && EnforcementAIAppDriverFactory != nil)
 
-	var notify func(context.Context, core.EnforcementNotice)
-	if !opts.NoNotify {
+	notify := opts.Notify
+	if notify == nil && !opts.NoNotify {
 		disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: opts.Notifiers}
 		if opts.Notifiers == nil {
 			if built, derr := notifiers.NewDispatcher(cfg.Notifiers, envFallbackSecretGetter{vault: opts.Vault}, g.HTTPClient); derr == nil {
@@ -518,10 +520,10 @@ type HotDeployOptions struct {
 	MaxTTL                 time.Duration
 	ApprovalTTL            time.Duration
 	Actor                  string
-	NoNotify               bool
-	// WAFApprovers and RecheckWAF are set only where a person approves a queued WAF rule.
-	WAFApprovers []string
-	RecheckWAF   containment.RecheckWAFFunc
+	Notify                 func(context.Context, core.EnforcementNotice)
+	WAFApprovers           []string
+	// RecheckWAF is set only where a person approves a queued WAF rule.
+	RecheckWAF containment.RecheckWAFFunc
 }
 
 // HotDeployRuntime bundles a configured containment.HotDeployController and its underlying drivers.
@@ -684,6 +686,7 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 		DraftDir:    filepath.Join(filepath.Dir(cfg.Storage.DBPath), enforcementDraftDirName),
 		Actor:       firstNonEmpty(opts.Actor, cloudflare.AutoDefenseApproverID),
 		Clock:       g.nowUTC,
+		Notify:      opts.Notify,
 	})
 	if err != nil {
 		return fail(err)

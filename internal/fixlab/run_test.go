@@ -110,19 +110,30 @@ func TestFixes(t *testing.T) {
 // Each setup has a result on each system. It needs no lab.
 func TestEverySetupWasTried(t *testing.T) {
 	results := published(t)
-	for _, s := range setups {
+	var known []string
+	check := func(test string, s setup, systems []System) {
+		known = append(known, s.template+"/"+s.name)
 		var missing []string
-		for _, sys := range Systems {
+		for _, sys := range systems {
 			if !slices.ContainsFunc(results, func(r Result) bool { return r.Template == s.template && r.Setup == s.name && r.System == sys.ID }) {
 				missing = append(missing, sys.ID)
 			}
 		}
 		if len(missing) > 0 {
-			t.Errorf("no result:\n  go test -tags fixlab -timeout 0 ./internal/fixlab -run 'TestFixes/%s/%s/(%s)'", s.template, s.name, strings.Join(missing, "|"))
+			t.Errorf("no result:\n  go test -tags fixlab -timeout 0 ./internal/fixlab -run '%s/%s/%s/(%s)'", test, s.template, s.name, strings.Join(missing, "|"))
 		}
 	}
+	for _, s := range setups {
+		check("TestFixes", s, Systems)
+	}
+	for _, s := range clusterSetups {
+		check("TestClusterFixes", s.setup, Clusters)
+	}
+	for _, s := range cloudSetups {
+		check("TestCloudFixes", s.setup, standIns(s.on))
+	}
 	for _, r := range results {
-		if !slices.ContainsFunc(setups, func(s setup) bool { return r.Template == s.template && r.Setup == s.name }) {
+		if !slices.Contains(known, r.Template+"/"+r.Setup) {
 			t.Errorf("the results have a setup that the lab does not know: %s %s", r.Template, r.Setup)
 		}
 	}

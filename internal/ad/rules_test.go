@@ -4,9 +4,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
-	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -18,8 +18,13 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
+// runRules returns the findings by rule, with the plans that the audit adds to them.
 func runRules(t *testing.T, facts []core.Fact) map[string][]core.Finding {
 	t.Helper()
+	reg := core.NewRegistry()
+	if err := RegisterAll(reg); err != nil {
+		t.Fatal(err)
+	}
 	eval := core.NewEvalContext(facts, nil, testNow)
 	out := make(map[string][]core.Finding)
 	for _, r := range DefaultRules() {
@@ -32,7 +37,7 @@ func runRules(t *testing.T, facts []core.Fact) map[string][]core.Finding {
 				t.Fatalf("%s emitted finding with rule %s module %s", r.ID(), f.RuleID, f.Module)
 			}
 		}
-		out[r.ID()] = fs
+		out[r.ID()] = remediation.AttachRemediations(reg, fs, facts)
 	}
 	return out
 }
@@ -64,8 +69,8 @@ func TestRulesHitInsecureDomain(t *testing.T) {
 			"Domain Admins/PASS", "Enterprise Admins/PASS", "Group Policy Creator Owners/PASS",
 			"Print Operators/CRITICAL", "Schema Admins/PASS",
 		},
-		RuleStalePrivilegedAccount:    {"Administrator/HIGH", "dave/HIGH", "mallory.adm/MEDIUM"},
-		RulePrivilegedNeverExpires:    {"Administrator/MEDIUM", "svc_backup/MEDIUM"},
+		RuleStalePrivilegedAccount:    {"dave/HIGH", "mallory.adm/MEDIUM"},
+		RulePrivilegedNeverExpires:    {"svc_backup/MEDIUM"},
 		RulePrivilegedNotRequired:     {"bob.adm/HIGH"},
 		RuleKerberoastable:            {"svc_backup/CRITICAL", "svc_sql/MEDIUM"},
 		RuleASREPRoastable:            {"legacy_app/HIGH", "mallory.adm/CRITICAL"},
@@ -77,7 +82,7 @@ func TestRulesHitInsecureDomain(t *testing.T) {
 		RuleWeakPasswordPolicy:        {"example.com/HIGH"},
 		RuleReversibleEncryption:      {"erin/HIGH"},
 		RuleDESOnlyKerberos:           {"frank/MEDIUM", "grace/MEDIUM"},
-		RulePrivilegedNotProtected:    {"example.com/MEDIUM"},
+		RulePrivilegedNotProtected:    {"example.com/LOW"},
 		RuleDisabledAccountSSHKeyLive: {},
 	}
 	if len(got) != len(want) {
@@ -187,7 +192,7 @@ func TestEvidenceSurvivesSanitizerAndHoldsNoDN(t *testing.T) {
 	for rule, fs := range runRules(t, facts) {
 		for _, f := range fs {
 			checkNoRedactionOrDN(t, rule, f.Evidence)
-			for _, c := range f.Remediation.Commands {
+			for _, c := range slices.Concat(f.Remediation.Commands, f.Remediation.Undo) {
 				if !safeCommand.MatchString(c) {
 					t.Errorf("%s command has unexpected characters: %q", rule, c)
 				}
@@ -318,31 +323,6 @@ func TestAdminCountOrphanMentionsUncheckedForestGroups(t *testing.T) {
 	}
 }
 
-func TestRemediationUsesValidatedIdentities(t *testing.T) {
-	got := runRules(t, mustCollect(t, insecureDir()))
-	bob := got[RulePrivilegedNotRequired][0]
-	wantCmd := []string{
-		"Set-ADAccountControl -Identity '" + domSID(1106) + "' -PasswordNotRequired $false  # bob.adm",
-		"Set-ADUser -Identity '" + domSID(1106) + "' -ChangePasswordAtLogon $true  # bob.adm",
-	}
-	if !reflect.DeepEqual(bob.Remediation.Commands, wantCmd) || bob.Remediation.TemplateID != TemplatePasswordRequired {
-		t.Errorf("remediation = %+v", bob.Remediation)
-	}
-	np := got[RulePrivilegedNotProtected][0]
-	want := fmt.Sprintf("Add-ADGroupMember -Identity '%s-525' -Members '%s','%s','%s','%s'", testDomainSID, domSID(1106), domSID(1107), domSID(1118), domSID(1119))
-	if len(np.Remediation.Commands) != 1 || np.Remediation.Commands[0] != want {
-		t.Errorf("protected users command = %v", np.Remediation.Commands)
-	}
-	maq := got[RuleMachineAccountQuota][0]
-	if maq.Remediation.Commands[0] != "Set-ADDomain -Identity '"+testDomainSID+"' -Replace @{'ms-DS-MachineAccountQuota'=0}" {
-		t.Errorf("maq command = %v", maq.Remediation.Commands)
-	}
-	weak := got[RuleWeakPasswordPolicy][0]
-	if weak.Remediation.Commands[0] != "Set-ADDefaultDomainPasswordPolicy -Identity 'example.com' -MinPasswordLength 14 -LockoutThreshold 10" {
-		t.Errorf("policy command = %v", weak.Remediation.Commands)
-	}
-}
-
 func TestRulesHandleTamperedFacts(t *testing.T) {
 	mk := func(sid, name string) core.Fact {
 		f := core.NewFact(CollectorID, testTarget, FactKindUser, sid, map[string]any{
@@ -367,7 +347,10 @@ func TestRulesHandleTamperedFacts(t *testing.T) {
 	if len([]rune(f.Title)) > 120 {
 		t.Errorf("title too long: %d runes", len([]rune(f.Title)))
 	}
-	for _, c := range f.Remediation.Commands {
+	if len(f.Remediation.Commands) == 0 || len(f.Remediation.Undo) == 0 {
+		t.Errorf("no commands: %+v", f.Remediation)
+	}
+	for _, c := range slices.Concat(f.Remediation.Commands, f.Remediation.Undo) {
 		if strings.Contains(c, "Remove-ADUser") || strings.Contains(c, "#") {
 			t.Errorf("hostile name reached a command: %q", c)
 		}

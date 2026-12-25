@@ -62,7 +62,7 @@ func TestK8sReadOnlyCollectorZeroSecretDataAndAllRules(t *testing.T) {
 						"name":"agent",
 						"image":"alpine:3.20",
 						"securityContext":{"privileged":true,"runAsUser":0,"capabilities":{"add":["CAP_SYS_ADMIN","NET_ADMIN"]}},
-						"volumeMounts":[{"name":"dbsec","mountPath":"/etc/db-creds"}],
+						"volumeMounts":[{"name":"dbsec","mountPath":"/etc/db-creds"},{"name":"dockersock","mountPath":"/var/run/docker.sock"},{"name":"k3sdir","mountPath":"/k3s","readOnly":true}],
 						"env":[{"name":"API_SECRET","valueFrom":{"secretKeyRef":{"name":"prod-api-keys","key":"token"}}}]
 					}]
 				}
@@ -255,7 +255,6 @@ users:
 
 	wantCounts := map[string]int{
 		k8s.RuleK8sPrivilegedPod:         1,
-		k8s.RuleK8sRootContainer:         1,
 		k8s.RuleK8sSensitiveHostPath:     1,
 		k8s.RuleK8sHostNamespace:         1,
 		k8s.RuleK8sDangerousCapabilities: 1,
@@ -319,9 +318,8 @@ func TestK8sServiceAccountTokenFileAndRootEtcHostPathRules(t *testing.T) {
 			_, _ = w.Write([]byte(`{"items":[{
 				"metadata":{"name":"host-fs-pod","namespace":"apps"},
 				"spec":{
-					"securityContext":{"runAsNonRoot":true,"runAsUser":1001},
 					"volumes":[{"name":"rootvol","hostPath":{"path":"/"}},{"name":"etcvol","hostPath":{"path":"/etc"}}],
-					"containers":[{"name":"c1","image":"busybox","securityContext":{"runAsNonRoot":true,"runAsUser":1001}}]
+					"containers":[{"name":"c1","image":"busybox","volumeMounts":[{"name":"rootvol","mountPath":"/host"},{"name":"etcvol","mountPath":"/host-etc"}]}]
 				}
 			}]}`))
 			return

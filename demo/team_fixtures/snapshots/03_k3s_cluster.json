@@ -30,16 +30,23 @@
     {
       "collector": "k8s.cluster",
       "target_id": "k3s-eu-01",
-      "kind": "k8s.pod",
-      "key": "k3s-eu-01:prod:metrics-collector",
+      "kind": "k8s.workload",
+      "key": "k3s-eu-01:prod/DaemonSet/metrics-collector",
       "data": {
         "cluster": "k3s-eu-01",
+        "cluster_version": "v1.35.12+k3s1",
         "namespace": "prod",
+        "kind": "DaemonSet",
         "name": "metrics-collector",
         "is_system_namespace": false,
-        "privileged_containers": ["collector"],
-        "host_paths": ["/var/run/docker.sock"],
-        "sensitive_host_paths": ["/var/run/docker.sock"]
+        "container_rights": [
+          {
+            "name": "collector",
+            "root": true,
+            "privileged": true,
+            "mounts": [{"path": "/var/run/docker.sock", "at": "/var/run/docker.sock"}]
+          }
+        ]
       }
     }
   ]

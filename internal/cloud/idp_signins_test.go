@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/ui"
 )
@@ -94,6 +95,11 @@ func collectSignIns(t *testing.T, col *SignInLogCollector) ([]core.Fact, []core.
 		}
 		findings = append(findings, fs...)
 	}
+	reg := core.NewRegistry()
+	if err := RegisterAll(reg); err != nil {
+		t.Fatal(err)
+	}
+	findings = remediation.AttachRemediations(reg, findings, facts)
 	text := ""
 	if err != nil {
 		text = err.Error()
@@ -209,15 +215,26 @@ func assertSignInCopy(t *testing.T, findings []core.Finding) {
 		if n := len([]rune(f.Title)); n > 72 || strings.Contains(f.Title+f.Explanation, "!") {
 			t.Errorf("%s: title %q", f.RuleID, f.Title)
 		}
-		if f.Remediation.TemplateID == "" || len(f.Remediation.Commands) == 0 || f.Evidence["mitre_techniques"] == nil {
+		if len(f.Remediation.Before) == 0 || f.Evidence["mitre_techniques"] == nil {
 			t.Errorf("%s: remediation or MITRE technique is missing", f.RuleID)
 		}
-		for _, text := range []string{f.Title, f.Explanation, f.Remediation.Notes} {
+		// Everything about an account at an identity provider is decided on its website.
+		if len(f.Remediation.Commands) > 0 {
+			t.Errorf("%s: commands %q", f.RuleID, f.Remediation.Commands)
+		}
+		for _, text := range append(noteTexts(f), f.Title, f.Explanation) {
 			if err := ui.ValidateCopy(text); err != nil {
 				t.Errorf("%s: %v: %s", f.RuleID, err, text)
 			}
 		}
 	}
+}
+
+func noteTexts(f core.Finding) (texts []string) {
+	for _, n := range f.Remediation.Before {
+		texts = append(texts, n.Text)
+	}
+	return texts
 }
 
 func TestEntraSignInsNotAssessed(t *testing.T) {
@@ -478,27 +495,35 @@ func TestEntraServicePrincipalsAndAudits(t *testing.T) {
 	}
 	admin := map[string]any{"user": map[string]any{"id": "u1", "userPrincipalName": "admin@example.com", "ipAddress": "198.51.100.7"}}
 	byApp := map[string]any{"app": map[string]any{"appId": appID, "displayName": "billing", "servicePrincipalId": spID}}
+	onService := func(a map[string]any) map[string]any {
+		a["targetResources"].([]any)[0].(map[string]any)["type"] = "ServicePrincipal"
+		return a
+	}
+	const page = "Entra ID → App registrations → payroll → Certificates & secrets"
 	const manage = "Update application \u2013 Certificates and secrets management "
 
 	for name, tc := range map[string]struct {
 		audits []any
 		want   []string
-		cmd    string
+		says   string // the last notes of the last finding
 	}{
 		"secret added by the service principal": {[]any{audit(manage, desc(oldKey), desc(oldKey, newKey), "success", byApp)},
 			[]string{"idp.service_principal_sign_in_after_failures MEDIUM billing", "idp.app_credential_added HIGH payroll"},
-			"az ad app credential delete --id " + objectID + " --key-id " + newKey},
-		"secret added by an administrator": {[]any{audit(manage, desc(), desc(newKey), "success", admin)},
-			[]string{"idp.service_principal_sign_in_after_failures MEDIUM billing", "idp.app_credential_added LOW payroll"}, ""},
-		"certificate added": {[]any{audit(manage, desc(), strings.ReplaceAll(desc(newKey), "Password", "AsymmetricX509Cert"), "success", admin)},
+			"Otherwise delete the key on the page " + page + ". This cannot be undone. These were added: " + newKey},
+		"secret added to the service principal": {[]any{onService(audit(manage, desc(oldKey), desc(oldKey, newKey), "success", admin))},
 			[]string{"idp.service_principal_sign_in_after_failures MEDIUM billing", "idp.app_credential_added LOW payroll"},
-			"az ad app credential delete --id " + objectID + " --key-id " + newKey + " --cert"},
+			"delete the key there. This cannot be undone: az ad sp credential delete --id " + objectID + " --key-id " + newKey},
+		"secret added by an administrator": {[]any{audit(manage, desc(), desc(newKey), "success", admin)},
+			[]string{"idp.service_principal_sign_in_after_failures MEDIUM billing", "idp.app_credential_added LOW payroll"}, "Ask admin@example.com about it."},
+		"certificate added": {[]any{onService(audit(manage, desc(), strings.ReplaceAll(desc(newKey), "Password", "AsymmetricX509Cert"), "success", admin))},
+			[]string{"idp.service_principal_sign_in_after_failures MEDIUM billing", "idp.app_credential_added LOW payroll"},
+			"az ad sp credential delete --id " + objectID + " --key-id " + newKey + " --cert"},
 		"secret removed": {[]any{audit(manage, desc(oldKey, newKey), desc(oldKey), "success", admin)},
-			[]string{"idp.service_principal_sign_in_after_failures MEDIUM billing"}, ""},
+			[]string{"idp.service_principal_sign_in_after_failures MEDIUM billing"}, "If one of you replaced an expired key of the program shortly before"},
 		"failed change": {[]any{audit(manage, desc(), desc(newKey), "failure", admin)},
-			[]string{"idp.service_principal_sign_in_after_failures MEDIUM billing"}, ""},
+			[]string{"idp.service_principal_sign_in_after_failures MEDIUM billing"}, "If one of you replaced an expired key of the program shortly before"},
 		"other application update": {[]any{audit("Update application", desc(), desc(newKey), "success", admin)},
-			[]string{"idp.service_principal_sign_in_after_failures MEDIUM billing"}, ""},
+			[]string{"idp.service_principal_sign_in_after_failures MEDIUM billing"}, "If one of you replaced an expired key of the program shortly before"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var betaFilter string
@@ -523,8 +548,8 @@ func TestEntraServicePrincipalsAndAudits(t *testing.T) {
 			if !strings.HasSuffix(betaFilter, ") and signInEventTypes/any(t: t eq 'servicePrincipal')") {
 				t.Errorf("beta filter %q", betaFilter)
 			}
-			if last := findings[len(findings)-1]; tc.cmd != "" && !strings.Contains(strings.Join(last.Remediation.Commands, "\n"), tc.cmd) {
-				t.Errorf("commands %q", last.Remediation.Commands)
+			if said := strings.Join(noteTexts(findings[len(findings)-1]), " "); !strings.Contains(said, tc.says) {
+				t.Errorf("notes %q, want %q", said, tc.says)
 			}
 		})
 	}
@@ -556,17 +581,12 @@ func TestSignInUntrustedFields(t *testing.T) {
 	}
 	assertSignInCopy(t, findings)
 	for _, f := range findings {
-		for _, text := range append([]string{f.Title, f.Explanation, f.Remediation.Notes, f.Asset.Name, fmt.Sprint(f.Evidence)}, f.Remediation.Commands...) {
+		for _, text := range append(noteTexts(f), f.Title, f.Explanation, f.Asset.Name, fmt.Sprint(f.Evidence)) {
 			if strings.ContainsAny(text, "\x00\x07\x1b\r\n\u202e\u2066\u2028") {
 				t.Errorf("control or format character in %q", text)
 			}
 			if len(text) > 4000 {
 				t.Errorf("text of %d bytes", len(text))
-			}
-		}
-		for _, cmd := range f.Remediation.Commands {
-			if strings.Contains(cmd, "rm -rf") && !strings.HasPrefix(cmd, "#") {
-				t.Errorf("command holds log text: %q", cmd)
 			}
 		}
 	}

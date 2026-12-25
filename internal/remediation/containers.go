@@ -24,15 +24,20 @@ type GrantKind string
 
 const (
 	GrantPrivileged GrantKind = "privileged"
-	GrantSocket     GrantKind = "socket" // of the container engine
-	GrantMount      GrantKind = "mount"  // the container can write to what decides who is root
+	GrantSocket     GrantKind = "socket"  // of the container engine
+	GrantMount      GrantKind = "mount"   // the container can write to what decides who is root
+	GrantCluster    GrantKind = "cluster" // it reads what manages the Kubernetes cluster of the host, or all of its pods
 	GrantCapability GrantKind = "capability"
 )
 
 var (
-	engineSocket  = regexp.MustCompile(`(^|/)(docker|podman|containerd)\.sock$`)
+	engineSocket  = regexp.MustCompile(`(^|/)(docker|podman|containerd|crio|cri-dockerd)\.sock$`)
 	takeoverMount = regexp.MustCompile(`^/(etc(/(cron\.[a-z]+|crontab|docker|group|init\.d|ld\.so\.(conf\.d|preload)|pam\.d|passwd|profile(\.d)?|rc\.local|shadow|ssh|sudoers(\.d)?|systemd(/system)?))?|root(/\.ssh)?|home(/[^/]+/\.ssh)?|boot|proc|sys|var/lib/docker)?$`)
-	takeoverCaps  = []string{"ALL", "BPF", "DAC_READ_SEARCH", "SYS_ADMIN", "SYS_MODULE", "SYS_RAWIO"}
+	clusterFiles  = regexp.MustCompile(`^/(etc/(kubernetes(/(pki|(admin|super-admin|controller-manager|scheduler)\.conf))?|rancher(/(k3s|rke2)(/(k3s|rke2)\.yaml)?)?)|` +
+		`var(/lib(/(etcd|kubelet(/(pki|pods))?|rancher(/(k3s|rke2)(/(agent|server(/(cred|db|tls|token|node-token))?))?)?))?)?|(var/)?run/(containerd|crio|k3s)(/containerd)?)$`)
+	// podFiles hold pods that the node starts by itself, with whatever rights they say.
+	podFiles     = regexp.MustCompile(`^/(etc/kubernetes|var/lib/rancher/(k3s|rke2)/(agent/pod-|server/))/?manifests$`)
+	takeoverCaps = []string{"ALL", "BPF", "DAC_READ_SEARCH", "SYS_ADMIN", "SYS_MODULE", "SYS_RAWIO"}
 )
 
 // Grants returns what lets the programs in the container take over the host. Root alone does not: the engine keeps it
@@ -48,7 +53,9 @@ func (c HostContainer) Grants() []Grant {
 		case engineSocket.MatchString(m), m == "/run", m == "/var/run", m == "/" && readOnly && c.Root:
 			// A socket takes requests on a read-only mount too.
 			out = append(out, Grant{GrantSocket, m})
-		case c.Root && !readOnly && takeoverMount.MatchString(m):
+		case c.Root && clusterFiles.MatchString(m):
+			out = append(out, Grant{GrantCluster, m})
+		case c.Root && !readOnly && (takeoverMount.MatchString(m) || podFiles.MatchString(m)):
 			out = append(out, Grant{GrantMount, m})
 		}
 	}
@@ -162,7 +169,7 @@ func lessRightsOf(c HostContainer) lessRights {
 			less.dropCaps = append(less.dropCaps, g.Name)
 		case g.Kind == GrantSocket:
 			less.socket = g.Name
-		case g.Name == "/":
+		case g.Kind == GrantCluster, g.Name == "/":
 			less.unmount = append(less.unmount, g.Name)
 		default:
 			less.readOnly = append(less.readOnly, g.Name)
@@ -394,12 +401,13 @@ func renderAIServiceSettings(h *Host, f core.Finding, _ map[string]string) core.
 			}
 		}
 		if slices.Sort(ports); len(ports) > 0 {
-			var names, forward []string
+			var names []string
 			for _, p := range ports {
-				names, forward = append(names, strconv.Itoa(p)), append(forward, fmt.Sprintf("-L %d:127.0.0.1:%d", p, p))
+				names = append(names, strconv.Itoa(p))
 			}
+			options, here := forward(ports, func(int) string { return "127.0.0.1" })
 			before = append(before, note("host_only", "name", c.Name))
-			after = append(after, note("over_ssh", "port", strings.Join(names, ", "), "command", h.sshCommand(forward...)))
+			after = append(after, note("over_ssh", "port", strings.Join(names, ", "), "address", here, "command", h.sshCommand(options...)))
 		}
 		after = append(after, note("key_in_log", "name", c.Name, "command", h.command([]step{run("docker logs %s 2>&1 | grep -i token", shellWord(c.Name))})))
 		// The token alone keeps nobody out: the page gives it to everybody who loads it.

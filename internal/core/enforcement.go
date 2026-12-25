@@ -5,15 +5,17 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// Enforcement modes. Auto is the default: the deterministic classifier executes, queues, or refuses each action.
+// Enforcement modes.
 const (
+	// EnforcementModeAuto lets the deterministic classifier execute, queue, or refuse each action.
 	EnforcementModeAuto = "auto"
-	// EnforcementModeApproveOnly queues every action until a person approves it.
+	// EnforcementModeApproveOnly queues every action until a person approves it. It is the default.
 	EnforcementModeApproveOnly = "approve_only"
 	EnforcementModeDryRun      = "dry_run"
 	EnforcementModeObserve     = "observe"
@@ -473,10 +475,17 @@ type EnforcementFilter struct {
 	Limit    int
 }
 
+// Events of an EnforcementNotice.
+const (
+	NoticePending  = "pending"
+	NoticeExecuted = "executed"
+	NoticeUndone   = "undone" // KYUU took back what it did by itself. Reason says why.
+)
+
 // EnforcementNotice is pushed through notifiers when an action waits for approval or was executed.
 type EnforcementNotice struct {
-	ActionID  string     `json:"action_id"`
-	Event     string     `json:"event"` // "pending" or "executed"
+	ActionID  string     `json:"action_id,omitempty"` // empty when the notice is about several actions
+	Event     string     `json:"event"`
 	Kind      string     `json:"kind"`
 	TargetID  string     `json:"target_id,omitempty"`
 	Subject   string     `json:"subject"`
@@ -486,10 +495,50 @@ type EnforcementNotice struct {
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	Owner     *Owner     `json:"owner,omitempty"` // whom the action would hit
 	Deed      Deed       `json:"deed,omitempty"`  // what the source did
-	// Attack is set when one answer does for every action that the notice is about, and Count is how many there are.
+	// Attack is set when one answer does for all sources that did the same.
 	Attack string `json:"attack,omitempty"`
-	Count  int    `json:"count,omitempty"`
-	Auto   bool   `json:"auto,omitempty"` // KYUU did it without a person
+	// Subjects are the first of those that the notice is about, and Count is how many there are.
+	Subjects []string `json:"subjects,omitempty"`
+	Count    int      `json:"count,omitempty"`
+	Auto     bool     `json:"auto,omitempty"` // KYUU did it without a person
+}
+
+// maxNoticeSubjects is how many a notice names.
+const maxNoticeSubjects = 5
+
+// JoinNotices makes one notice of those about actions that belong together. A block of an address says more than the
+// website rule that comes with it.
+func JoinNotices(ns []EnforcementNotice) EnforcementNotice {
+	out := ns[max(0, slices.IndexFunc(ns, func(n EnforcementNotice) bool { return n.Kind == "block_source" }))]
+	if len(ns) == 1 {
+		return out
+	}
+	out.ActionID, out.Owner, out.ExpiresAt = "", nil, nil
+	seen := make(map[string]bool)
+	for _, n := range ns {
+		if !seen[n.Subject] {
+			seen[n.Subject] = true
+			if len(out.Subjects) < maxNoticeSubjects {
+				out.Subjects = append(out.Subjects, n.Subject)
+			}
+		}
+		if n.Severity.Weight() > out.Severity.Weight() {
+			out.Severity = n.Severity
+		}
+		if n.Event == NoticePending && n.ExpiresAt != nil && (out.ExpiresAt == nil || n.ExpiresAt.Before(*out.ExpiresAt)) {
+			out.ExpiresAt = n.ExpiresAt
+		}
+	}
+	out.Count = len(seen)
+	return out
+}
+
+// AnswerID is what a person names to approve or deny what the notice is about, or empty where that takes several answers.
+func (n EnforcementNotice) AnswerID() string {
+	if n.ActionID != "" {
+		return n.ActionID
+	}
+	return n.Attack
 }
 
 // DefaultEnforceSSHUser is the write identity created by kyuu-target-init.sh --enforce.

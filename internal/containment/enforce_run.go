@@ -281,7 +281,7 @@ func (e *Enforcer) carryOut(ctx context.Context, rec *core.EnforcementRecord, c 
 		case errors.As(unsure, new(refusal)):
 			return giveUp(unsure, rec.Channels)
 		case unsure == nil && rec.Status == core.EnforcementPending:
-			e.notify(ctx, *rec, "pending")
+			e.notify(ctx, *rec, core.NoticePending)
 			return EventQueued, e.ledger(LedgerEnforcementQueued, rec.Actor, *rec, map[string]string{"channels": strings.Join(rec.Channels, ",")})
 		}
 	}
@@ -338,7 +338,7 @@ func (e *Enforcer) carryOut(ctx context.Context, rec *core.EnforcementRecord, c 
 		return EventUnconfirmed, errors.Join(fmt.Errorf("containment: %w", unsure), e.ledger(LedgerEnforcementUnconfirmed, rec.Actor, *rec, nil))
 	}
 	err = e.ledger(LedgerEnforcementExecuted, rec.Actor, *rec, map[string]string{"channels": strings.Join(rec.Channels, ",")})
-	e.notify(ctx, *rec, "executed")
+	e.notify(ctx, *rec, core.NoticeExecuted)
 	return EventExecuted, err
 }
 
@@ -506,7 +506,7 @@ func (e *Enforcer) end(ctx context.Context, rec *core.EnforcementRecord, undo co
 		if undo.Why == core.EndedOwner {
 			told := *rec
 			told.Reason = undo.Error
-			e.notify(ctx, told, eventUndone)
+			e.notify(ctx, told, core.NoticeUndone)
 		}
 	}
 	return errors.Join(trouble...)

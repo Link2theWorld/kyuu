@@ -705,7 +705,7 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 		st.send = func(ctx context.Context) (string, error) { return e.carryOut(ctx, &st.out.Record, c) }
 		return st, nil
 	case rec.Status == core.EnforcementPending && tell:
-		e.notify(ctx, rec, "pending")
+		e.notify(ctx, rec, core.NoticePending)
 	}
 	return st, e.ledger(ledger, actor, rec, details)
 }
@@ -899,10 +899,10 @@ func (e *Enforcer) approveWAF(ctx context.Context, rec core.EnforcementRecord, a
 	if res.Requeued != nil && ctx.Value(quiet{}) == nil {
 		next := *res.Requeued
 		next.Summary = core.SanitizeUntrustedText("Replaces "+rec.ID+", which was not applied because its rule changed under the current configuration. "+next.Summary, 200)
-		e.notify(ctx, next, "pending")
+		e.notify(ctx, next, core.NoticePending)
 	}
 	if wasPending && rec.Status == core.EnforcementActive {
-		e.notify(ctx, rec, "executed")
+		e.notify(ctx, rec, core.NoticeExecuted)
 	}
 	return rec, err
 }
@@ -978,6 +978,8 @@ type EnforcementStatusReport struct {
 	// Auto counts what KYUU did without a person in the last 30 days, and AutoWrong how much of it was wrong.
 	Auto      int `json:"auto_30d"`
 	AutoWrong int `json:"auto_wrong_30d"`
+	// Answers are what a person said about whole attacks, as long as that holds.
+	Answers []core.AttackAnswer `json:"answers,omitempty"`
 }
 
 // Status reports modes, channels and record counts.
@@ -998,6 +1000,9 @@ func (e *Enforcer) Status(ctx context.Context) (EnforcementStatusReport, error) 
 		rep.HostChannel, rep.ChannelTargets = e.cfg.Host.Name(), e.hostServers(nil)
 	}
 	if rep.Checks, err = e.Checks(ctx); err != nil {
+		return rep, err
+	}
+	if rep.Answers, err = e.Answers(ctx); err != nil {
 		return rep, err
 	}
 	recs, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{})
@@ -1128,30 +1133,34 @@ func (e *Enforcer) ledger(action, actor string, rec core.EnforcementRecord, extr
 }
 
 func (e *Enforcer) notify(ctx context.Context, rec core.EnforcementRecord, event string) {
-	if event != "executed" || ctx.Value(quiet{}) == nil {
-		e.send(ctx, noticeOf(rec, event))
+	if event != core.NoticeExecuted || ctx.Value(quiet{}) == nil {
+		e.send(ctx, NoticeOf(event, rec))
 	}
 }
 
-func noticeOf(rec core.EnforcementRecord, event string) core.EnforcementNotice {
-	n := core.EnforcementNotice{
-		ActionID:  rec.ID,
-		Event:     event,
-		Kind:      rec.Kind,
-		TargetID:  rec.TargetID,
-		Subject:   rec.Subject,
-		Summary:   rec.Summary,
-		Reason:    rec.Reason,
-		Severity:  rec.Severity,
-		ExpiresAt: rec.ExpiresAt,
-		Owner:     rec.Owner,
-		Deed:      rec.Deed,
-		Auto:      rec.Auto,
+// NoticeOf says in one notice what actions that belong together are about.
+func NoticeOf(event string, recs ...core.EnforcementRecord) core.EnforcementNotice {
+	ns := make([]core.EnforcementNotice, len(recs))
+	for i, r := range recs {
+		ns[i] = core.EnforcementNotice{
+			ActionID:  r.ID,
+			Event:     event,
+			Kind:      r.Kind,
+			TargetID:  r.TargetID,
+			Subject:   r.About(),
+			Summary:   r.Summary,
+			Reason:    r.Reason,
+			Severity:  r.Severity,
+			ExpiresAt: r.ExpiresAt,
+			Owner:     r.Owner,
+			Deed:      r.Deed,
+			Auto:      r.Auto,
+		}
+		if r.WaitsWithAttack() {
+			ns[i].Attack = r.Attack()
+		}
 	}
-	if rec.WaitsWithAttack() {
-		n.Attack = rec.Attack()
-	}
-	return n
+	return core.JoinNotices(ns)
 }
 
 func (e *Enforcer) send(ctx context.Context, n core.EnforcementNotice) {

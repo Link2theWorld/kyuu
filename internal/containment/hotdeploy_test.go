@@ -61,7 +61,7 @@ func TestHotDeployControllerEndToEndWAFAndFirewall(t *testing.T) {
 			"id":          "op_rule_1",
 			"action":      "managed_challenge",
 			"expression":  `(http.request.uri.path eq "/old")`,
-			"description": "KYUU earlier rule req=enf_0 expires=2026-12-20T14:00:00Z",
+			"description": "KYUU earlier rule req=enf_0 expires=2026-12-20T14:00:00Z origin=kyuu",
 			"enabled":     true,
 		},
 		{"id": "site_rule_1", "action": "log", "expression": `(http.request.uri.path eq "/new")`, "description": "kept by the site team", "enabled": true},
@@ -356,7 +356,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 			"id":          "rl_existing_1",
 			"action":      "managed_challenge",
 			"expression":  `(starts_with(http.request.uri.path, "/v1/chat"))`,
-			"description": "KYUU original ratelimit req=enf_0 expires=2026-12-20T14:00:00Z",
+			"description": "KYUU original ratelimit req=enf_0 expires=2026-12-20T14:00:00Z origin=kyuu",
 			"enabled":     true,
 			"ratelimit": map[string]any{
 				"characteristics":     []string{"ip.src"},

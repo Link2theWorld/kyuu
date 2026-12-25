@@ -322,14 +322,16 @@ Scores are computed strictly over assessed laws and always displayed with covera
 
 | Law | Name | What is checked |
 |---|---|---|
-| `ZT-01` | Static passwords & long-lived keys | Host/repo plaintext secrets, AI tool / cloud CLI / LLM gateway credential files, cloud IAM access key age (`>90d`), STS/OIDC short-lived federation |
+| `ZT-01` | Static passwords & long-lived keys | Host/repo plaintext secrets, AI tool / cloud CLI / LLM gateway credential files, cloud IAM access key age (`>90d`) |
 | `ZT-02` | Public management plane | Exposed SSH, databases, admin panels, and self-hosted AI services (LLM gateways, chat UIs, model servers, MCP Inspector) across hosts, Cloudflare DNS, cloud SGs, and Kubernetes |
 | `ZT-03` | Privileged account MFA | GitHub/GitLab Org admins, cloud consoles, and Workspace / Entra ID / Okta privileged MFA |
 | `ZT-04` | East-west default trust | Opt-in zero-byte TCP handshake from edge/test node to internal databases and APIs (off by default) |
 | `ZT-05` | Session & endpoint authentication | Static inspection of reverse-proxy and Ingress routes for auth/rate-limit middleware (zero requests sent) |
-| `ZT-06` | Container & runtime least privilege | Containers that can take over their host: `privileged`, `docker.sock`, writable system directories, dangerous capabilities; privileged and root pods in Kubernetes |
+| `ZT-06` | Container & runtime least privilege | Containers that can take over their host: `privileged`, `docker.sock`, writable system directories, dangerous capabilities; the same for the pods of Kubernetes, and in a cluster also the keys of the cluster |
 
 On Windows hosts, ZT-02 also covers RDP, WinRM, and SMB reachable from the internet and firewall profiles that are off; ZT-05 covers RDP without Network Level Authentication and SMBv1; ZT-06 covers Defender real-time protection that is off and services or scheduled tasks that run user-writable programs. A Windows host that did not collect every section a law reads is left out of that law, and its summary says how many hosts were partially collected.
+
+ZT-02 also reports admin panels, and databases without a login, that strangers open through a website of nginx, Apache or Caddy.
 
 ZT-02 also reads whether a self-hosted AI service in a container asks who is there: Open WebUI with its login off or with sign-up open at every start, LiteLLM without a master key or with the example key `sk-1234`, and MCP Inspector with `DANGEROUSLY_OMIT_AUTH`. Each setting is stored as a fixed word, never as its value. MCP Inspector and Ollama listeners reachable from a private network are reported as well: Ollama has no login, and MCP Inspector gives its token to everybody who opens its page.
 
@@ -419,6 +421,7 @@ enforcement:
 ./kyuu enforce status
 ./kyuu enforce list --pending
 ./kyuu enforce approve enf_0123456789ab
+./kyuu enforce approve atk_0123456789ab   # all sources of an attack, and new ones that do the same
 ./kyuu enforce rollback enf_0123456789ab
 ./kyuu enforce owners   # your addresses, and those of many visitors
 ./kyuu enforce off      # observe mode, roll back every action, remove the rules of KYUU
@@ -433,13 +436,33 @@ Out-of-band blocking matches DNS queries on port 53, the TLS server name on port
 
 The approved Managed Challenge (`kyuu approve`, v0.2) is off by default. It requires a separate minimal-privilege WAF token (distinct from the read-only token), an approver allowlist, and a valid public source IP. The default action is `managed_challenge` with a 7-day expiry. Request, approval, and execution entries are appended to the Audit Ledger before the Cloudflare API is called, and `kyuu serve` revokes expired rules. Direct blocking applies `block` rules through the same gate under the approver `kyuu:enforcement`.
 
-**IP List blocking (optional).** In Cloudflare, create a dedicated, empty custom IP List (e.g. `kyuu_blocked`) and one enabled zone WAF custom rule with action **Block** and expression `ip.src in $kyuu_blocked`. Do not share that list with other zones, rules, or automation. Set `cloudflare.waf.ip_list.enabled: true`, `account_id`, `list_id`, `list_name`, and `token_vault_ref` under `cloudflare.waf.ip_list`. The separate list token needs **Account Filter Lists Edit** and **Zone WAF Read** to verify the backing rule; the existing WAF token retains **Zone WAF Edit** for per-IP challenges. With list mode enabled, approved `block` actions add items; `managed_challenge` retains the per-rule path. Leave list mode off to keep using per-IP WAF rules for both actions. Cloudflare's [plan quotas](https://developers.cloudflare.com/waf/tools/lists/#availability) limit lists and items across the account, and its [Lists API](https://developers.cloudflare.com/waf/tools/lists/lists-api/#rate-limiting-for-lists-api-requests) allows only one in-flight list write per account. KYUU reports errors without falling back to a per-IP block.
+**IP List blocking (optional).** In Cloudflare, create a dedicated, empty custom IP List (e.g. `kyuu_blocked`) and one enabled zone WAF custom rule with action **Block** and expression `ip.src in $kyuu_blocked`. Do not share that list with other zones, rules, or automation. Set `cloudflare.waf.ip_list.enabled: true`, `account_id`, `list_id`, `list_name`, and `token_vault_ref` under `cloudflare.waf.ip_list`. The separate list token needs **Account Filter Lists Edit** and **Zone WAF Read** to verify the backing rule; the existing WAF token retains **Zone WAF Edit** for per-IP challenges. With list mode enabled, approved `block` actions add items; `managed_challenge` retains the per-rule path. Leave list mode off to keep using per-IP WAF rules for both actions. Cloudflare's [plan quotas](https://developers.cloudflare.com/waf/tools/lists/#availability) limit lists and items across the account, and its [Lists API](https://developers.cloudflare.com/waf/tools/lists/lists-api/#rate-limiting-for-lists-api-requests) allows only one in-flight list write per account. KYUU reports errors without falling back to a per-IP block. When the answer to a block is lost, `kyuu serve` looks for the item for 10 minutes and removes it.
 
 **Behaviour rules (optional).** `cloudflare.waf.behavior_rules` proposes rules that match what a request does instead of its address. Off by default; `match_on` is required. `path_and_client` can challenge real visitors who share the pattern, `ja4` needs a Cloudflare Enterprise plan with Bot Management, and `asn` affects every visitor from that network who sends the same path or client. Details in [docs/AGENTIC_DEFENSE.md](docs/AGENTIC_DEFENSE.md#options-with-a-cost-off-by-default).
 
 **Under Attack (optional).** Set `cloudflare.waf.under_attack.enabled: true` and `cloudflare.waf.under_attack.token_vault_ref` to a distinct **Zone Settings Edit** token. An allowlisted operator can run `kyuu approve --action under_attack --ttl 30m --approver <id>` to temporarily enable the setting, with no source IP. No automatic trigger activates it. KYUU records the previous setting before the write, restores it on expiry, and does not overwrite a later change away from Under Attack. To roll back a tracked Under Attack setting or IP List item early, run `kyuu approve --rollback <request-id> --approver <id>`. Run `kyuu serve` with the same database directory and credentials; it checks expiry every minute. Keep the zone, token and list settings and the local state until any active mitigation has been rolled back or expired. The `enabled` switches stop new writes only: with them off, KYUU still removes what it wrote.
 
 **Security events (optional).** With `cloudflare.enabled` and `cloudflare.security_events.enabled` enabled, give the existing read-only token **Zone Analytics Read**. Each audit imports up to 1,000 recent sampled security events per zone from the preceding hour. KYUU stores the minimized `cloudflare.security_event` facts (no request URLs, query strings, or headers) and records `cloudflare.security_event_correlation` facts when the same source address appears in canary or tarpit telemetry within five minutes. To enable tarpit matching, set `cloudflare.security_events.tarpit_snapshot_path` to an exported, consistent SQLite snapshot of the isolated tarpit's telemetry database; KYUU opens it read-only. Matches are contextual evidence, not proof of actor identity and not triggers for writes.
+
+### Local nginx or Caddy
+
+KYUU can write WAF rules for the nginx or Caddy (2.6 or later) on its own host. Off by default.
+
+```yaml
+enforcement:
+  local_waf:
+    enabled: true
+    engine: nginx                         # nginx, caddy, auto
+    snippet_dir: /etc/nginx/kyuu-waf.d    # holds nothing but the rules of KYUU
+    config_path: /etc/nginx/nginx.conf
+```
+
+The configuration of each site has to read that directory:
+
+- nginx, in the `server` block: `include /etc/nginx/kyuu-waf.d/*.conf;`
+- Caddy, in the site block: `import /etc/caddy/kyuu-waf.d/*.caddy`
+
+KYUU checks the configuration, reloads the proxy, and gives the rule files the owner and the mode of `config_path`. It refuses a rule that the proxy does not read or could never match. Both end a rule by themselves; `kyuu serve` then removes its file.
 
 ---
 
@@ -735,7 +758,7 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 | `trust` | v0.1 | `github_users`, `trusted_ssh_key_fingerprints`, `trusted_ssh_public_keys` |
 | `external_view` | v0.1 | `mode` (`none` / `shodan_internetdb` / `external_probe` / `both`), `probe_endpoint`, `probe_auth_vault_ref` |
 | `llm` | v0.1 | `provider` (`none` / `auto` / `anthropic` / `openai` / `gemini` / `deepseek` / `openai_compatible` / `vllm` / `ollama` / `claude-code` / `codex` / `antigravity`), `base_url`, `model`, `api_key_vault_ref`, `no_llm`, `daily_token_budget`, `monthly_token_budget` |
-| `notifiers` | v0.1–v0.3 | `minimal_detail`, `channels[]` (`id`, `type`, `enabled`, `minimal_detail`, `endpoint`, `secret_vault_ref`, `options`) |
+| `notifiers` | v0.1–v0.3 | `minimal_detail`, `channels[]` (`id`, `type`, `enabled`, `minimal_detail`, `endpoint`, `secret_vault_ref`, `options`; `buttons: "true"` under `options` of a Slack channel puts Approve and Deny under requests, for `chatops.slack`) |
 | `serve` | v0.1 | `listen_addr`, `audit_interval`, `canary_callback_url`, `canary_hmac_vault_ref` |
 | `storage` | v0.1 | `db_path`, `vault_path`, `ledger_path`, `intel_dir`, `retention_days` (default `90`) |
 | `egress` | v0.2 | `enabled`, `window`, `long_connection_threshold`, `suspicious_ports`, `infra_containers`, `approved_persistent_domains`, `approved_persistent_processes`, `approved_buckets`, `approved_endpoints`, `malicious_ips`, `malicious_domains`, `dns_resolvers`, `newly_registered_domain` (`enabled` [default `false`], `max_age_days`, `rdap_base_url`), `oob_services` (`extra[]` [`name`, `kind`, `domains`], `exempt[]`) |
@@ -751,7 +774,7 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 | `offline_facts` | v0.2 | `paths[]` (pre-collected JSON fact snapshots for air-gapped environments or fixtures) |
 | `traps` | v0.5 | `value_kinds` (default `http`; `postgres` and `smtp` are added when a listener host is set), `proxy_routes`, `per_source_values` (default `false`), `decoy_depth` (default `false`, needs `per_source_values`), `protocol_listener` (`public_host`, `postgres_addr`, `smtp_addr`, `postgres_port`, `smtp_port`, `max_conns`, `daily_bytes`), `inference_decoy` (`enabled` [default `false`], `modes` [`openai` / `ollama`; required], `capture` [`metadata` / `full`; required], `listen_addr`, `public_base_url`, `trusted_proxies`, `retention_days` [default `14`], `max_request_bytes`, `daily_bytes`, `max_conns`, `responder` [`builtin` / `llm`], `llm_daily_tokens`, `openai_models`, `ollama_models`) |
 | `ad` | v0.5 | `domains[]` (`id`, `ldap_url`, `start_tls`, `allow_plaintext`, `base_dn`, `bind_dn`, `password_vault_ref`, `ca_cert_path`, `timeout` [default `30s`], `page_size` [default `500`]); `ldap://` needs `start_tls: true` or `allow_plaintext: true` |
-| `enforcement` | v0.5 | `mode` (`approve_only` [default] / `auto` / `observe` / `dry_run`; the web console can switch to a stricter mode, never a looser one), `rules` (`allow`, `ask`, `deny`: `kind`, `kind(arg)`, or `kind(arg@target)` with `*` and `?`), `allow_cidrs`, `default_ttl` (default `24h`), `max_ttl` (default and limit `168h`), `approval_ttl` (default `24h`), `ai_apps[]` (`id`, `type` [`open_webui` / `litellm`], `target_id`, `base_url`, `api_key_vault_ref`, `ca_cert_path`) |
+| `enforcement` | v0.5 | `mode` (`approve_only` [default] / `auto` / `observe` / `dry_run`; the web console can switch to a stricter mode, never a looser one; `auto_defense` does no more than this either), `rules` (`allow`, `ask`, `deny`: `kind`, `kind(arg)`, or `kind(arg@target)` with `*` and `?`), `allow_cidrs`, `default_ttl` (default `24h`), `max_ttl` (default and limit `168h`), `approval_ttl` (default `24h`), `ai_apps[]` (`id`, `type` [`open_webui` / `litellm`], `target_id`, `base_url`, `api_key_vault_ref`, `ca_cert_path`), `local_waf` (`enabled` [default `false`], `engine` [`auto` (default) / `nginx` / `caddy`], `snippet_dir`, `config_path`, `binary_path`) |
 
 </details>
 

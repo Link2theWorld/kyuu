@@ -167,7 +167,6 @@ func openHotDeployForCLI(
 	if hdOpts.Actor == "" {
 		hdOpts.Actor = wafActor(actor)
 	}
-	hdOpts.NoNotify = true
 
 	if hdOpts.Vault == nil && (mutate || cfg.Cloudflare.WAF.Enabled) {
 		v, verr := OpenVaultIfNeeded(g, cfg, false)

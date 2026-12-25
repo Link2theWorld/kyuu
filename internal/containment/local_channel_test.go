@@ -3,6 +3,7 @@ package containment
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -154,7 +155,9 @@ type fakePF struct {
 	main    string
 	anchors map[string]string
 	ignore  bool
-	killed  []string
+	// fails are the commands that pfctl does not carry out: an anchor and what is asked of it.
+	fails  map[string]bool
+	killed []string
 }
 
 func (p *fakePF) run(_ context.Context, stdin string, argv ...string) (string, error) {
@@ -164,6 +167,8 @@ func (p *fakePF) run(_ context.Context, stdin string, argv ...string) (string, e
 		anchor, args = argv[2], strings.Join(argv[3:], " ")
 	}
 	switch {
+	case p.fails[anchor+" "+args]:
+		return "", errors.New("pfctl: Resource busy")
 	case args == "-s info":
 		return map[bool]string{true: "Status: Enabled for 3 days 01:02:03\n", false: "Status: Disabled\n"}[p.on], nil
 	case args == "-s rules" && anchor == "":
@@ -263,6 +268,22 @@ func TestPFChangesOneAction(t *testing.T) {
 		t.Fatalf("off that did nothing: %+v %v", rc, err)
 	}
 	pf.ignore = false
+
+	// One anchor that cannot be changed does not keep the others. What cannot be read is not taken for nothing.
+	enforce(blockReq("enf_00000000000a", "203.0.113.7", exp))
+	stuck := pfAnchor + "/enf_00000000000a"
+	pf.fails = map[string]bool{stuck + " -F rules": true}
+	if rc, err := ch.Enforce(ctx, "mac", EnforceRequest{Op: EnforceOff}); err == nil || rc.Error != "rules_left" ||
+		!slices.Equal(rc.Left, []string{"pf," + stuck + ",2"}) || !strings.Contains(err.Error(), "Resource busy") || len(pf.anchors) != 1 {
+		t.Fatalf("off with an anchor that does not change: %+v %v, there are %v", rc, err, pf.anchors)
+	}
+	pf.fails = map[string]bool{stuck + " -s rules": true}
+	for _, req := range []EnforceRequest{{Op: EnforceList}, {Op: EnforceRollback, ID: "enf_00000000000a"}} {
+		if rc, err := ch.Enforce(ctx, "mac", req); err == nil || rc.OK() || rc.Error != "read_failed" {
+			t.Fatalf("%s of rules that cannot be read: %+v %v", req.Op, rc, err)
+		}
+	}
+	pf.fails = nil
 	enforce(EnforceRequest{Op: EnforceOff})
 	if len(pf.anchors) != 0 {
 		t.Fatalf("left after off: %v", pf.anchors)

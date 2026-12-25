@@ -33,7 +33,7 @@ func (l *siteLog) visit(ip, browser string) {
 	for _, file := range []string{"/assets/site.css", "/assets/site.js", "/assets/logo.svg"} {
 		l.get(ip, file, 200, "https://www.example.com/posts/1", browser)
 	}
-	l.at = l.at.Add(time.Minute)
+	l.at = l.at.Add(10 * time.Minute)
 }
 
 // scan is a tool that looks for forgotten files.

@@ -166,8 +166,9 @@ Because a blue-team tool aggregates credentials across every monitored host and 
 ### SHA-256 hash-chain Audit Ledger (`internal/security/ledger.go`)
 
 - Every generated trap bundle, egress allowlist, risk acceptance, allowlist change, ChatOps mutation, Cloudflare WAF request / approval / execution / revocation, and CrowdSec submission appends a `LedgerEntry` to `.kyuu/audit_ledger.jsonl` (`0600`).
-- Entry `seq = 1` anchors `prev_hash` to `GenesisPrevHash` (64 hex zeros). Each entry computes `hash = SHA-256(len_prefixed(seq, timestamp, action, actor, target, prev_hash, sorted_details))`.
+- Entry `seq = 1` anchors `prev_hash` to `GenesisPrevHash` (64 hex zeros). Each entry computes `hash = SHA-256(len_prefixed(seq, timestamp, action, actor, target, prev_hash, sorted_details))`. Its texts are stored as valid UTF-8, each cut at 8 KiB.
 - `Ledger.Verify()` validates every sequence link and entry digest from genesis prior to each append, detecting line edits, deletions, insertions, or reordering. `Ledger.VerifyExpectingHead(seq, hash)` additionally detects tail truncation against an off-host checkpoint.
+- While the chain is broken, nothing is appended to it, and no block or rule is added. `Ledger.AppendRemoval()` records the end of blocks and rules in `.kyuu/audit_ledger.jsonl.recovery.jsonl`, a chain of its own. Its first entry holds the broken line, the size and SHA-256 of the broken file, and the last intact entry. KYUU does not change the broken file. Once it is moved away, a new ledger begins.
 
 ---
 
@@ -328,7 +329,7 @@ Module 4 tracks six concrete Zero Trust laws (`ZT-01` through `ZT-06`). Each law
 
 | Law ID | Law name | Fact sources | Assessment version |
 |---|---|---|---|
-| `ZT-01` | Static passwords and long-lived keys | `secret.app_file`, `secret.credential_file`, `secret.metadata`; `cloud.iam_access_key` (age over 90 days), `cloud.iam_federation` (STS / OIDC) | v0.1 (partial) -> v0.3 (full) |
+| `ZT-01` | Static passwords and long-lived keys | `secret.app_file`, `secret.credential_file`, `secret.metadata`; `cloud.iam_access_key` (age over 90 days) | v0.1 (partial) -> v0.3 (full) |
 | `ZT-02` | Public management plane exposure | `host.socket`, `host.tunnel`, `host.proxy_route`; `cloudflare.dns_record`; `cloud.firewall_rule`; `k8s.service` | v0.1 (full), extended in v0.2 and v0.3 |
 | `ZT-03` | Privileged account MFA coverage | `org.member` admin 2FA (v0.2); `cloud.iam_user`, `idp.user` privileged MFA (v0.3) | v0.2 (partial) -> v0.3 (full) |
 | `ZT-04` | East-west default trust | `zt04.eastwest_probe` from the opt-in TCP-handshake collector | v0.2 |
@@ -454,15 +455,22 @@ flowchart TD
   TRUST --> ORPH["Orphan SSH key rule"]
   AK --> ORPH
   IK --> F2["cloud.iam_stale_access_key"]
-  FW --> F3["cloud.sg_unrestricted_mgmt_port / cloud.sg_unrestricted_egress"]
-  POD --> F4["k8s.privileged_pod / k8s.root_container / k8s.sensitive_hostpath"]
-  CRB --> F5["k8s.cluster_admin_binding"]
+  FW --> F3["cloud.sg_unrestricted_mgmt_port / cloud.sg_open_port"]
+  POD --> F4["k8s.privileged_pod / k8s.sensitive_hostpath / k8s.dangerous_capabilities"]
+  CRB --> F5["k8s.cluster_open_to_everyone / k8s.cluster_admin_binding"]
 ```
 
 - **Trusted keys:** active Org members emit both `org.member_ssh_key` and `trust.github_key`; suspended or offboarded members emit only `org.member_ssh_key`, so their keys are never trusted and can be correlated.
 - **Offboarded identity path:** an identity marked suspended, deprovisioned, or offboarded in an IdP or Org is matched against host `authorized_keys` (by fingerprint or comment), host usernames, cloud IAM users, and active access keys. The resulting finding carries the host SSH reachability and group membership (for example `docker` or `sudo`), so the path reads as one sentence: offboarded user, key still on host, host SSH reachable, account equivalent to root.
-- **Stale keys:** `cloud.iam_stale_access_key` flags active keys older than 90 days; `cloud.iam_missing_sts_oidc` flags accounts with long-lived keys and no OIDC federation.
-- **Kubernetes:** system namespaces (`kube-system`, `kube-public`, `kube-node-lease`) are tagged so rules can separate platform components from business workloads.
+- **Stale keys:** `cloud.iam_stale_access_key` flags active keys older than 90 days. The plan switches a key off when AWS says that nothing used it for 45 days. Otherwise it says when and for what the key was used, and in which files on the audited servers it is.
+- **Cloud firewalls:** `cloud.sg_unrestricted_mgmt_port` reports a rule that lets everybody reach a login or a service for its owner. When the audit read every server behind the firewall, the servers say what answers on a port. Otherwise the number of the port has to do: one that speaks for a single service counts as that service, and one that many programs use (3000, 8000, 9000) gives the low reminder `cloud.sg_open_port`.
+- **Kubernetes:** system namespaces (`kube-system`, `kube-public`, `kube-node-lease`) are tagged so rules can separate platform components from business workloads. What counts is whether a container can take over its node, judged like a container of Docker and once for the object that a person changes: the Deployment, StatefulSet, DaemonSet or CronJob. Its plan changes that object, waits until its pods run without the right, and puts the old settings back when they do not.
+- **Rights in a cluster:** the account of KYUU only lists. This role holds all that it needs, to be bound with a ClusterRoleBinding. The right to list Secrets would also show their values, so the collector asks for names only:
+
+  ```sh
+  kubectl create clusterrole kyuu-read --verb=list --resource=namespaces,pods,services,secrets,deployments.apps,daemonsets.apps,statefulsets.apps,jobs.batch,cronjobs.batch,ingresses.networking.k8s.io,clusterroles.rbac.authorization.k8s.io,clusterrolebindings.rbac.authorization.k8s.io
+  ```
+- **Cluster administrators:** people and groups that a binding names are the administrators of the cluster. `k8s.cluster_open_to_everyone` reports groups that everybody is in, and `k8s.cluster_admin_binding` the accounts of programs, with what runs with them. The commands take a subject out of the binding and stop when whoever runs them would lose the cluster.
 
 ---
 
@@ -498,8 +506,8 @@ sequenceDiagram
 - **Signature checks:** Slack uses HMAC-SHA256 over `v0:<timestamp>:<body>` with a 5-minute replay window. Discord uses Ed25519 over `<timestamp><body>` with the application public key.
 - **Approver allowlist:** `Authorizer` normalizes platform user IDs and rejects any actor outside the list. Both outcomes are written to the ledger before the action runs; without a ledger, mutations return `ErrAuditLedgerRequired`.
 - **WAF gate invariants:** disabled by default (`ErrWAFActionDisabled`); requires a WAF token vault reference distinct from the read-only token (`ErrSeparateWAFTokenRequired`); rejects private, loopback, and malformed IPs (`ErrInvalidAttackerIP`); defaults to `managed_challenge` and a 7-day TTL. `kyuu approve` uses the same gate with channel `cli`.
-- **Revocation:** Applied rules from one-shot `kyuu approve` and interactive Slack approvals are persisted to `.kyuu/cloudflare_waf_rules.json` (`0600`) so `kyuu serve` can run `RevokeExpired` across separate processes and delete rules past `expires_at`, logging each revocation to `security.Ledger` first. The description of a rule in Cloudflare holds its request ID and expiry too: `RemoveForgotten` uses it, at startup and hourly, to delete rules whose record was lost.
-- **Rules of the user:** the gate reads the ruleset first, adds rules one at a time under the ruleset ID, and never replaces the list. It deletes or restores only rules that carry the description of KYUU. Changing a rule of the user needs the approval of a person, and the previous version returns at the expiry.
+- **Revocation:** Applied rules from one-shot `kyuu approve` and interactive Slack approvals are persisted to `.kyuu/cloudflare_waf_rules.json` (`0600`) so `kyuu serve` can run `RevokeExpired` across separate processes and delete rules past `expires_at`. The ledger entry follows the deletion, and a broken ledger does not hold it up. The description of a rule in Cloudflare holds its request ID and expiry too: `RemoveForgotten` uses it, at startup and hourly, to delete rules whose record was lost.
+- **Rules of the user:** the gate reads the ruleset first, adds rules one at a time under the ruleset ID, and never replaces the list. It deletes or restores only rules that carry the description of KYUU, and changes only those that it added (`ErrWAFRuleNotOwned`).
 - **CrowdSec:** `CrowdSecClient.SubmitCanarySignal` is off by default, accepts only confirmed internal decoy intrusion events (`ErrNonIntrusionSignalRejected`), and logs each submission.
 
 ---
@@ -539,7 +547,7 @@ flowchart LR
 - **Markup:** `assets/html.js` escapes every value and is the only file that writes `innerHTML`. A test enforces this.
 - **Copy:** `assets/i18n.js` holds every string in English, Chinese, Korean, and Japanese; `assets/levels/copy.js` and `levels.js` hold those of the levels. `assets/alerts.js` turns rule IDs into plain-language titles; a rule without an entry shows its original title.
 - **CSP:** `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
-- **Auth:** with no token configured, only direct unproxied loopback requests are served. With a token from the vault, the server accepts `Authorization: Bearer <token>` or an `HttpOnly`, `SameSite=Strict` session cookie holding an HMAC-SHA256 digest of the token, compared in constant time.
+- **Auth:** with no token configured, only direct unproxied loopback requests are served. With a token from the vault, the server accepts `Authorization: Bearer <token>` or an `HttpOnly`, `SameSite=Strict` session cookie holding an HMAC-SHA256 digest of the token, compared in constant time. When `dashboard.auth_token_vault_ref` names a token that the vault does not have, the console does not start.
 - **Appearance:** Myntra rose paper with a sky header, light by default. Red marks intrusions only.
 - **Read-only by default:** write routes return `405` unless `--dashboard-interactive` or `dashboard.interactive: true` is set. They then require a same-origin JSON request and are written to the ledger before they run.
 

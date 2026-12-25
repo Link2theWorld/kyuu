@@ -526,7 +526,7 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 			asks = d.Reason
 		}
 		if word != nil {
-			asks = askUndone
+			asks = string(core.AskUndoneBefore)
 		}
 		if o := ownerIn(owners, wafSources(norm)...); o != nil {
 			asks = askAbout(o)
@@ -602,7 +602,7 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 			return baseRes, err
 		}
 		if tell && c.cfg.Enforcer != nil {
-			c.cfg.Enforcer.notify(ctx, rec, "pending")
+			c.cfg.Enforcer.notify(ctx, rec, core.NoticePending)
 		}
 		baseRes.Status = "queued_approval"
 		baseRes.ExpiresAt = &approvalExp
@@ -688,7 +688,7 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 	appliedExp := applied.ExpiresAt.UTC()
 	rec, storeErr := c.persistWAFRecord(ctx, actionID, key, norm, req.Deed, core.EnforcementActive, actor, now, &appliedExp, receipts)
 	if c.cfg.Enforcer != nil && isKYUUIdentity(actor) {
-		c.cfg.Enforcer.notify(ctx, rec, "executed")
+		c.cfg.Enforcer.notify(ctx, rec, core.NoticeExecuted)
 	}
 
 	baseRes.RuleID = applied.RuleID
@@ -1144,6 +1144,15 @@ func modeRestrictiveness(m Mode) (int, bool) {
 	}
 }
 
+// Stricter returns the mode of the two that lets KYUU do less.
+func Stricter(a, b Mode) Mode {
+	ra, _ := modeRestrictiveness(a)
+	if rb, _ := modeRestrictiveness(b); rb > ra {
+		return b
+	}
+	return a
+}
+
 // effectiveMode is the strictest of the configured mode, the one of the request and the runtime mode, which can have
 // changed since the controller was made.
 func (c *HotDeployController) effectiveMode(ctx context.Context, override Mode) (Mode, error) {
@@ -1376,7 +1385,7 @@ func (c *HotDeployController) judgeWAF(norm cloudflare.WAFRuleSpec, req WAFRuleD
 	}
 	sources := wafSources(norm)
 	if len(sources) == 0 && norm.Predicate.Behavior == nil { // the configuration turns on those about a behavior
-		return decide(VerdictAsk, "all_visitors", "the rule is not about a source")
+		return ask(core.AskAllVisitors, "the rule is not about a source")
 	}
 	if c.cfg.Enforcer != nil {
 		for _, source := range sources {

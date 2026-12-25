@@ -290,7 +290,6 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 				Ledger:                 ledger,
 				DefaultTTL:             defTTL,
 				MaxTTL:                 maxTTL,
-				NoNotify:               true,
 			})
 			if err != nil {
 				return nil, err

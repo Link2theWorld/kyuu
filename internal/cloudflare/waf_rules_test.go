@@ -69,8 +69,8 @@ func TestValidateAndCompileWAFRuleSpec(t *testing.T) {
 		if err != nil || !preview.Valid {
 			t.Fatalf("PreviewWAFRule: valid=%v err=%v", preview.Valid, err)
 		}
-		if !strings.Contains(preview.NginxSnippet, "return 403;") || !strings.Contains(preview.CaddySnippet, "respond @kyuu_waf_") {
-			t.Fatalf("expected valid Nginx and Caddy snippets in preview")
+		if !strings.Contains(preview.NginxSnippet, "return 403;") || preview.CaddySnippet != "" || len(preview.Warnings) != 1 {
+			t.Fatalf("expected an Nginx snippet, and no Caddy snippet because Caddy resolves ../ before it compares: %+v", preview)
 		}
 	})
 
@@ -123,6 +123,31 @@ func TestValidateAndCompileWAFRuleSpec(t *testing.T) {
 			{
 				name: "TTL exceeds 168h",
 				spec: WAFRuleSpec{Backend: "cloudflare", Action: WAFActionBlock, Predicate: WAFRulePredicate{SourceIPs: []string{"203.0.113.99"}}, TTL: 200 * time.Hour},
+				want: ErrInvalidWAFRuleSpec,
+			},
+			{
+				name: "word of every browser",
+				spec: WAFRuleSpec{Backend: "cloudflare", Action: WAFActionManagedChallenge, Predicate: WAFRulePredicate{UserAgentContains: []string{"applewebkit"}}},
+				want: ErrWAFAntiLockoutBlocked,
+			},
+			{
+				name: "path that Caddy resolves",
+				spec: WAFRuleSpec{Backend: "caddy", Action: WAFActionBlock, Predicate: WAFRulePredicate{PathContains: []string{"../"}}},
+				want: ErrInvalidWAFRuleSpec,
+			},
+			{
+				name: "escape that Caddy decodes",
+				spec: WAFRuleSpec{Backend: "caddy", Action: WAFActionBlock, Predicate: WAFRulePredicate{PathContains: []string{"%2e%2e"}}},
+				want: ErrInvalidWAFRuleSpec,
+			},
+			{
+				name: "space in a path",
+				spec: WAFRuleSpec{Backend: "nginx", Action: WAFActionBlock, Predicate: WAFRulePredicate{PathContains: []string{"union select"}}},
+				want: ErrInvalidWAFRuleSpec,
+			},
+			{
+				name: "log on nginx",
+				spec: WAFRuleSpec{Backend: "nginx", Action: WAFActionLog, Predicate: WAFRulePredicate{PathContains: []string{"xmlrpc"}}},
 				want: ErrInvalidWAFRuleSpec,
 			},
 			{
@@ -247,7 +272,7 @@ func TestWAFRuleVerifierSecurityRegressions(t *testing.T) {
 			Action:  WAFActionBlock,
 			Predicate: WAFRulePredicate{
 				PathPrefixes:      []string{"/graphql", "/.env"},
-				PathContains:      []string{"../", "foo #bar {test} $x"},
+				PathContains:      []string{"foo #bar {test} $x"},
 				UserAgentContains: []string{"Mozilla/5.0 artex #1 {agent} $v"},
 				HeaderMatches: map[string]string{
 					"X-Agent-Id":   "auto #tag",
@@ -266,15 +291,15 @@ func TestWAFRuleVerifierSecurityRegressions(t *testing.T) {
 		if strings.Contains(caddy, "\n    path ") {
 			t.Fatalf("Caddy snippet emitted separate `path` alongside `path_regexp` (AND mismatch):\n%s", caddy)
 		}
-		if !strings.Contains(caddy, `path_regexp kyuu_path_lwaf_test01 "(?i)(^/\\.env|^/graphql|\\.\\./|foo #bar \\{test\\} \\$x)"`) {
+		if !strings.Contains(caddy, `path_regexp kyuu_path_lwaf_test01 "(?i)(^/\.env|^/graphql|foo #bar \{test\} \$x)"`) {
 			t.Fatalf("Caddy path_regexp missing safe quoting or combined alternation:\n%s", caddy)
 		}
 		// Distinct matcher names and double-quoted regex arguments for UA and multiple HeaderMatches.
-		if !strings.Contains(caddy, `header_regexp kyuu_ua_lwaf_test01 User-Agent "(?i)(Mozilla/5\\.0 artex #1 \\{agent\\} \\$v)"`) {
+		if !strings.Contains(caddy, `header_regexp kyuu_ua_lwaf_test01 User-Agent "(?i)(Mozilla/5\.0 artex #1 \{agent\} \$v)"`) {
 			t.Fatalf("Caddy UA header_regexp not safely quoted/named:\n%s", caddy)
 		}
 		if !strings.Contains(caddy, `header_regexp kyuu_hdr_lwaf_test01_0 x-agent-id "(?i)auto #tag"`) ||
-			!strings.Contains(caddy, `header_regexp kyuu_hdr_lwaf_test01_1 x-custom-sig "(?i)sig \\{val\\} \\$1"`) {
+			!strings.Contains(caddy, `header_regexp kyuu_hdr_lwaf_test01_1 x-custom-sig "(?i)sig \{val\} \$1"`) {
 			t.Fatalf("Caddy multiple header_regexp missing distinct names or quoting:\n%s", caddy)
 		}
 		// Root path glob must yield "/*" not bare "*".
@@ -613,7 +638,7 @@ func TestHeaderExistsAndAntiARTEXWAFPresets(t *testing.T) {
 			!strings.Contains(prevMulti.NginxSnippet, "$http_x_forwarded_host != \"\"") {
 			t.Fatalf("Nginx multi HeaderExists missing headers:\n%s", prevMulti.NginxSnippet)
 		}
-		wantCaddyExpr := "expression `header({'X-Forwarded-Host': ['*']}) || header({'X-Original-URL': ['*']}) || header({'X-Rewrite-URL': ['*']})`"
+		wantCaddyExpr := "(header({'X-Forwarded-Host': ['*']}) || header({'X-Original-URL': ['*']}) || header({'X-Rewrite-URL': ['*']}))`"
 		if !strings.Contains(prevMulti.CaddySnippet, wantCaddyExpr) {
 			t.Fatalf("Caddy multi HeaderExists missing CEL map OR expression:\n%s", prevMulti.CaddySnippet)
 		}
@@ -698,5 +723,46 @@ func TestEffectiveCloudflareRateLimit(t *testing.T) {
 	}
 	if (WAFRuleSpec{Action: WAFActionBlock}).EffectiveCloudflareRateLimit() != nil {
 		t.Fatal("a rule without a rate limit got one")
+	}
+}
+
+func TestCaddyRuleEndsByItself(t *testing.T) {
+	end := time.Date(2026, 12, 20, 7, 30, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		action    WAFAction
+		predicate WAFRulePredicate
+		want      string
+	}{
+		{WAFActionBlock, WAFRulePredicate{SourceCIDRs: []string{"203.0.113.7/32"}}, "\n    expression `{time.now} < timestamp('2026-12-20T07:30:00Z')`\n"},
+		{WAFActionLog, WAFRulePredicate{PathPrefixes: []string{"/graphql"}}, "\n    expression `{time.now} < timestamp('2026-12-20T07:30:00Z')`\n"},
+		{WAFActionBlock, WAFRulePredicate{HeaderExists: []string{"X-Original-URL", "X-Rewrite-URL"}},
+			"\n    expression `{time.now} < timestamp('2026-12-20T07:30:00Z') && (header({'X-Original-URL': ['*']}) || header({'X-Rewrite-URL': ['*']}))`\n"},
+	} {
+		norm, _, err := ValidateWAFRuleSpec(WAFRuleSpec{Backend: WAFBackendLocalCaddy, Action: tc.action, Predicate: tc.predicate, TTL: time.Hour}, WAFRuleGuard{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := CompileCaddyWAFRule("lwaf_1", norm, end)
+		if !strings.Contains(got, tc.want) || strings.Count(got, "expression") != 1 {
+			t.Errorf("%+v: want the line %q in\n%s", tc.predicate, tc.want, got)
+		}
+	}
+}
+
+func TestNginxRuleOnlyRefuses(t *testing.T) {
+	spec := WAFRuleSpec{Backend: WAFBackendLocalNginx, Action: WAFActionLog, Predicate: WAFRulePredicate{UserAgentContains: []string{"sqlmap"}}}
+	if _, _, err := ValidateWAFRuleSpec(spec, WAFRuleGuard{}); !errors.Is(err, ErrInvalidWAFRuleSpec) || !strings.Contains(err.Error(), "nginx cannot mark a request") {
+		t.Errorf("a rule for nginx that only logs: %v", err)
+	}
+	spec.Backend = WAFBackendCloudflare
+	preview, err := PreviewWAFRule(spec, WAFRuleGuard{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.NginxSnippet != "" || !strings.Contains(strings.Join(preview.Warnings, "\n"), "nginx snippet omitted") {
+		t.Errorf("the preview shows %q for nginx, warnings %q", preview.NginxSnippet, preview.Warnings)
+	}
+	if !strings.Contains(preview.CaddySnippet, "X-KYUU-WAF-Observe") {
+		t.Errorf("the preview shows %q for Caddy", preview.CaddySnippet)
 	}
 }

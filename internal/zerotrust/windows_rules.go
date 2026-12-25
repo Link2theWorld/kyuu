@@ -3,12 +3,13 @@ package zerotrust
 import (
 	"context"
 	"fmt"
-	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
 // Windows host rules. Inputs are host.socket facts (service rdp, winrm, smb set by the
@@ -22,19 +23,6 @@ const (
 	RuleZT05WindowsSMB1Enabled     = "zt05.windows_smb1_enabled"
 	RuleZT06WindowsDefenderOff     = "zt06.windows_defender_realtime_off"
 	RuleZT06WindowsWritableAutorun = "zt06.windows_user_writable_autostart"
-
-	TemplateWinRestrictFirewallRule = "WIN-01/restrict-firewall-rule"
-	TemplateWinEnableFirewall       = "WIN-02/enable-firewall-profile"
-	TemplateWinStartFirewallService = "WIN-03/start-firewall-service"
-	TemplateWinBlockInboundPort     = "WIN-04/block-inbound-port"
-	TemplateWinRequireRDPNLA        = "WIN-05/require-rdp-nla"
-	TemplateWinDisableSMB1          = "WIN-06/disable-smb1"
-	TemplateWinDefenderRealtime     = "WIN-07/enable-defender-realtime"
-	TemplateWinRestrictAutostartACL = "WIN-08/restrict-autostart-acl"
-
-	// winTrustedRemote is the remote scope suggested for management ports: the Tailscale
-	// address range, matching the Linux SSH remediation.
-	winTrustedRemote = "100.64.0.0/10"
 
 	factWinFirewallProfile = "windows.firewall_profile"
 	factWinRDP             = "windows.rdp"
@@ -121,13 +109,6 @@ func winSocketFirewall(eval core.EvalContext, s socketCandidate) map[string]any 
 	return map[string]any{}
 }
 
-// isWindowsTarget reports whether the target was collected by the Windows collector, whose
-// remediation is PowerShell rather than shell.
-func isWindowsTarget(eval core.EvalContext, targetID string) bool {
-	f, ok := winTargetFact(eval, targetID, "host.meta")
-	return ok && strVal(f.Data, "platform") == core.PlatformWindows
-}
-
 func winTargetFact(eval core.EvalContext, targetID, kind string) (core.Fact, bool) {
 	facts := eval.TargetFacts(targetID, kind)
 	if len(facts) == 0 {
@@ -174,15 +155,12 @@ func evaluateWindowsRemoteAccess(eval core.EvalContext, kind winRemoteKind) ([]c
 			return socks[i].port < socks[j].port
 		})
 		primary := socks[0]
-		var ports []int
-		seenPort := make(map[int]bool)
+		var ports []string
 		for _, s := range socks {
-			if !seenPort[s.port] {
-				seenPort[s.port] = true
-				ports = append(ports, s.port)
+			if p := fmt.Sprintf("%d/%s", s.port, s.proto); !slices.Contains(ports, p) {
+				ports = append(ports, p)
 			}
 		}
-		sort.Ints(ports)
 		fw := winSocketFirewall(eval, primary)
 
 		ev := map[string]any{
@@ -255,42 +233,16 @@ func evaluateWindowsRemoteAccess(eval core.EvalContext, kind winRemoteKind) ([]c
 				Scope:    core.AssetScopeHost,
 			},
 			Reachability: primary.reachability,
+			Remediation:  core.RemediationPlan{TemplateID: remediation.TemplateZT02ClosePort},
 			Status:       core.StatusNew,
 			FirstSeenAt:  now,
 			LastSeenAt:   now,
 		}
-		f.Remediation = winExposureRemediation(fw, primary)
 		f.SetEvidence(ev)
 		f.EnsureFingerprint(kind.service + ":" + strconv.Itoa(primary.port))
-		attachSingleRemediation(&f)
 		findings = append(findings, f)
 	}
 	return findings, nil
-}
-
-// winExposureRemediation picks the fix for an exposed port from how the firewall let it through.
-func winExposureRemediation(fw map[string]any, s socketCandidate) core.RemediationPlan {
-	params := map[string]string{
-		"port":           strconv.Itoa(s.port),
-		"proto":          strings.ToUpper(s.proto),
-		"allowed_remote": winTrustedRemote,
-	}
-	basis, _ := fw["firewall_basis"].(string)
-	profiles, _ := fw["firewall_profiles"].([]string)
-	params["profiles"] = strings.Join(profiles, ",")
-	tplID := TemplateWinBlockInboundPort
-	switch basis {
-	case "rule":
-		if rule, _ := fw["firewall_rule"].(string); winSafeParam(rule) != "" {
-			params["firewall_rule"] = rule
-			tplID = TemplateWinRestrictFirewallRule
-		}
-	case "profile_disabled", "default_allow":
-		tplID = TemplateWinEnableFirewall
-	case "firewall_service_stopped":
-		tplID = TemplateWinStartFirewallService
-	}
-	return renderWinTemplate(tplID, params)
 }
 
 // ---------------------------------------------------------------------------
@@ -299,16 +251,14 @@ func winExposureRemediation(fw map[string]any, s socketCandidate) core.Remediati
 
 func evaluateWindowsFirewallOff(eval core.EvalContext) ([]core.Finding, error) {
 	type state struct {
-		off, activeOff []string
-		stopped        bool
+		off, open, policy []string // profiles that are off, that let everybody in, and that a group policy sets
+		used, stopped     bool
 	}
 	byTarget := make(map[string]*state)
-	for _, f := range eval.FactsOfKind(factWinFirewallProfile) {
-		if f.TargetID == "" {
-			continue
-		}
+	for _, f := range sortedFacts(eval.FactsOfKind(factWinFirewallProfile)) {
 		enabled, ok := boolVal(f.Data, "enabled")
-		if !ok || enabled {
+		letsAllIn := strVal(f.Data, "default_inbound") == "allow"
+		if !ok || enabled && !letsAllIn {
 			continue
 		}
 		st := byTarget[f.TargetID]
@@ -317,9 +267,17 @@ func evaluateWindowsFirewallOff(eval core.EvalContext) ([]core.Finding, error) {
 			byTarget[f.TargetID] = st
 		}
 		name := strVal(f.Data, "profile")
-		st.off = append(st.off, name)
+		if !enabled {
+			st.off = append(st.off, name)
+		}
+		if letsAllIn {
+			st.open = append(st.open, name)
+		}
+		if byPolicy, _ := boolVal(f.Data, "by_policy"); byPolicy {
+			st.policy = append(st.policy, name)
+		}
 		if active, _ := boolVal(f.Data, "active"); active {
-			st.activeOff = append(st.activeOff, name)
+			st.used = true
 		}
 		if running, ok := boolVal(f.Data, "service_running"); ok && !running {
 			st.stopped = true
@@ -329,18 +287,17 @@ func evaluateWindowsFirewallOff(eval core.EvalContext) ([]core.Finding, error) {
 	var findings []core.Finding
 	for _, targetID := range sortedTargets(byTarget) {
 		st := byTarget[targetID]
-		sort.Strings(st.off)
-		sort.Strings(st.activeOff)
-		severity := core.RiskMedium
-		if len(st.activeOff) > 0 || st.stopped {
-			severity = core.RiskHigh
+		// A profile that no connection uses closes nothing now.
+		severity, reach := core.RiskLow, core.Reachability{Level: core.ReachLocalOnly, Sources: []string{"firewall"}}
+		if st.used || st.stopped {
+			severity, reach.Level = core.RiskHigh, core.ReachPublicInferred
 		}
 		title := fmt.Sprintf("Windows Firewall off · %s · %s", strings.Join(st.off, ", "), targetID)
-		params := map[string]string{"profiles": strings.Join(st.off, ",")}
-		tplID := TemplateWinEnableFirewall
-		if st.stopped {
+		switch {
+		case st.stopped:
 			title = fmt.Sprintf("Windows Firewall service stopped · %s", targetID)
-			tplID = TemplateWinStartFirewallService
+		case len(st.off) == 0:
+			title = fmt.Sprintf("Windows Firewall lets every connection in · %s · %s", strings.Join(st.open, ", "), targetID)
 		}
 		f := core.Finding{
 			RuleID:   RuleZT02WindowsFirewallOff,
@@ -356,20 +313,21 @@ func evaluateWindowsFirewallOff(eval core.EvalContext) ([]core.Finding, error) {
 				Location: "firewall",
 				Scope:    core.AssetScopeHost,
 			},
-			Reachability: core.Reachability{Level: core.ReachPublicInferred, Sources: []string{"firewall"}},
-			Remediation:  renderWinTemplate(tplID, params),
+			Reachability: reach,
+			Remediation:  core.RemediationPlan{TemplateID: remediation.TemplateWindowsFirewallOn},
 			Status:       core.StatusNew,
 			FirstSeenAt:  now,
 			LastSeenAt:   now,
 		}
 		f.SetEvidence(map[string]any{
-			"zt_law":            string(core.LawZT02),
-			"disabled_profiles": st.off,
-			"active_disabled":   st.activeOff,
-			"service_stopped":   st.stopped,
+			"zt_law":             string(core.LawZT02),
+			"disabled_profiles":  st.off,
+			"allow_all_profiles": st.open,
+			"policy_profiles":    st.policy,
+			"in_use":             st.used,
+			"service_stopped":    st.stopped,
 		})
 		f.EnsureFingerprint("firewall:" + strings.Join(st.off, ","))
-		attachSingleRemediation(&f)
 		findings = append(findings, f)
 	}
 	return findings, nil
@@ -412,12 +370,10 @@ func evaluateWindowsRDPWithoutNLA(eval core.EvalContext) ([]core.Finding, error)
 		if hasLayer {
 			ev["security_layer"] = layer
 		}
-		if byPolicy, _ := boolVal(fact.Data, "nla_by_policy"); byPolicy {
-			ev["nla_by_policy"] = true
-		}
-		params := map[string]string{"port": strconv.Itoa(port)}
-		if hasLayer && layer == 0 {
-			params["security_layer"] = "0"
+		for _, k := range []string{"user_authentication", "nla_by_policy", "security_layer_by_policy"} {
+			if v, ok := fact.Data[k]; ok {
+				ev[k] = v
+			}
 		}
 		f := core.Finding{
 			RuleID:   RuleZT05WindowsRDPWithoutNLA,
@@ -434,14 +390,13 @@ func evaluateWindowsRDPWithoutNLA(eval core.EvalContext) ([]core.Finding, error)
 				Scope:    core.AssetScopeHost,
 			},
 			Reachability: reach,
-			Remediation:  renderWinTemplate(TemplateWinRequireRDPNLA, params),
+			Remediation:  core.RemediationPlan{TemplateID: remediation.TemplateWindowsRDPNLA},
 			Status:       core.StatusNew,
 			FirstSeenAt:  now,
 			LastSeenAt:   now,
 		}
 		f.SetEvidence(ev)
 		f.EnsureFingerprint("rdp:nla")
-		attachSingleRemediation(&f)
 		findings = append(findings, f)
 	}
 	return findings, nil
@@ -482,7 +437,7 @@ func evaluateWindowsSMB1(eval core.EvalContext) ([]core.Finding, error) {
 				Scope:    core.AssetScopeHost,
 			},
 			Reachability: reach,
-			Remediation:  renderWinTemplate(TemplateWinDisableSMB1, nil),
+			Remediation:  core.RemediationPlan{TemplateID: remediation.TemplateWindowsSMB1Off},
 			Status:       core.StatusNew,
 			FirstSeenAt:  now,
 			LastSeenAt:   now,
@@ -495,7 +450,6 @@ func evaluateWindowsSMB1(eval core.EvalContext) ([]core.Finding, error) {
 			"public":       public,
 		})
 		f.EnsureFingerprint("smb1")
-		attachSingleRemediation(&f)
 		findings = append(findings, f)
 	}
 	return findings, nil
@@ -547,14 +501,13 @@ func evaluateWindowsDefenderOff(eval core.EvalContext) ([]core.Finding, error) {
 				Scope:    core.AssetScopeHost,
 			},
 			Reachability: core.Reachability{Level: core.ReachLocalOnly, Sources: []string{"defender_status"}},
-			Remediation:  renderWinTemplate(TemplateWinDefenderRealtime, nil),
+			Remediation:  core.RemediationPlan{TemplateID: remediation.TemplateWindowsDefenderOn},
 			Status:       core.StatusNew,
 			FirstSeenAt:  now,
 			LastSeenAt:   now,
 		}
 		f.SetEvidence(ev)
 		f.EnsureFingerprint("defender:realtime")
-		attachSingleRemediation(&f)
 		findings = append(findings, f)
 	}
 	return findings, nil
@@ -608,11 +561,9 @@ func evaluateWindowsWritableAutostart(eval core.EvalContext) ([]core.Finding, er
 		if v := strVal(fact.Data, "start_mode"); v != "" {
 			ev["start_mode"] = v
 		}
-		params := map[string]string{}
-		for _, p := range paths {
-			if winSafeParam(p) != "" && !strings.HasSuffix(p, `\`) {
-				params["path"] = p
-				break
+		for _, k := range []string{"run_as_sid", "weaknesses"} {
+			if v, ok := fact.Data[k]; ok {
+				ev[k] = v
 			}
 		}
 		f := core.Finding{
@@ -634,14 +585,13 @@ func evaluateWindowsWritableAutostart(eval core.EvalContext) ([]core.Finding, er
 				fmt.Sprintf("%s can write %s", strings.Join(writers, ", "), strings.Join(paths, ", ")),
 				fmt.Sprintf("%s runs it as %s", label, firstNonEmptyStr(runAs, "unknown")),
 			},
-			Remediation: renderWinTemplate(TemplateWinRestrictAutostartACL, params),
+			Remediation: core.RemediationPlan{TemplateID: remediation.TemplateWindowsAutostart},
 			Status:      core.StatusNew,
 			FirstSeenAt: now,
 			LastSeenAt:  now,
 		}
 		f.SetEvidence(ev)
 		f.EnsureFingerprint(kind + ":" + strings.ToLower(name))
-		attachSingleRemediation(&f)
 		findings = append(findings, f)
 	}
 	for _, fact := range sortedFacts(eval.FactsOfKind(factWinService)) {
@@ -693,148 +643,4 @@ func sortedFacts(facts []core.Fact) []core.Fact {
 		}
 	}
 	return kept
-}
-
-// ---------------------------------------------------------------------------
-// Remediation templates (PowerShell, run by the operator on the target)
-// ---------------------------------------------------------------------------
-
-// winSafeParamRe admits values that can sit inside a single-quoted PowerShell string:
-// no quotes, "$", backtick, ";", "|", "&" or line breaks.
-var winSafeParamRe = regexp.MustCompile(`^[A-Za-z0-9 _.,:\\/()+\-]{1,260}$`)
-
-func winSafeParam(s string) string {
-	s = strings.TrimSpace(s)
-	if !winSafeParamRe.MatchString(s) {
-		return ""
-	}
-	return s
-}
-
-var winProfileNames = map[string]bool{"Domain": true, "Private": true, "Public": true}
-
-func winSafeProfiles(s string) string {
-	var out []string
-	for _, p := range strings.Split(s, ",") {
-		if p = strings.TrimSpace(p); winProfileNames[p] {
-			out = append(out, p)
-		}
-	}
-	return strings.Join(out, ",")
-}
-
-// winRemediationTemplate renders PowerShell commands from allow-listed parameters; a
-// command whose parameter fails the allow-list is left out and the notes still apply.
-type winRemediationTemplate struct {
-	id     string
-	render func(p map[string]string) ([]string, string)
-}
-
-func (t winRemediationTemplate) ID() string { return t.id }
-
-func (t winRemediationTemplate) Render(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
-	clean := make(map[string]string, len(params))
-	for k, v := range params {
-		switch k {
-		case "profiles":
-			if s := winSafeProfiles(v); s != "" {
-				clean[k] = s
-			}
-		case "port":
-			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 && n < 65536 {
-				clean[k] = strconv.Itoa(n)
-			}
-		case "proto":
-			if u := strings.ToUpper(strings.TrimSpace(v)); u == "TCP" || u == "UDP" {
-				clean[k] = u
-			}
-		default:
-			if s := winSafeParam(v); s != "" {
-				clean[k] = s
-			}
-		}
-	}
-	cmds, notes := t.render(clean)
-	if cmds == nil {
-		cmds = []string{}
-	}
-	return core.RemediationPlan{TemplateID: t.id, Params: clean, Commands: cmds, Notes: notes}, nil
-}
-
-// WindowsTemplates returns the remediation templates of the Windows rules.
-func WindowsTemplates() []core.RemediationTemplate {
-	return []core.RemediationTemplate{
-		winRemediationTemplate{id: TemplateWinRestrictFirewallRule, render: func(p map[string]string) ([]string, string) {
-			remote := firstNonEmptyStr(p["allowed_remote"], winTrustedRemote)
-			var cmds []string
-			if p["firewall_rule"] != "" {
-				cmds = append(cmds, fmt.Sprintf("Set-NetFirewallRule -DisplayName '%s' -RemoteAddress '%s'", p["firewall_rule"], remote))
-			}
-			return cmds, fmt.Sprintf("Limit inbound port %s to %s (VPN or tunnel) instead of any address.", firstNonEmptyStr(p["port"], "?"), remote)
-		}},
-		winRemediationTemplate{id: TemplateWinEnableFirewall, render: func(p map[string]string) ([]string, string) {
-			profiles := firstNonEmptyStr(p["profiles"], "Domain,Private,Public")
-			return []string{fmt.Sprintf("Set-NetFirewallProfile -Profile %s -Enabled True -DefaultInboundAction Block", profiles)},
-				fmt.Sprintf("Turn the %s firewall profiles on with inbound blocked by default; allow management ports only from trusted ranges.", profiles)
-		}},
-		winRemediationTemplate{id: TemplateWinStartFirewallService, render: func(map[string]string) ([]string, string) {
-			return []string{"Set-Service -Name mpssvc -StartupType Automatic", "Start-Service -Name mpssvc"},
-				"Start the Windows Defender Firewall service (mpssvc) and keep it automatic."
-		}},
-		winRemediationTemplate{id: TemplateWinBlockInboundPort, render: func(p map[string]string) ([]string, string) {
-			var cmds []string
-			if p["port"] != "" && p["proto"] != "" {
-				cmds = append(cmds, fmt.Sprintf("New-NetFirewallRule -DisplayName 'KYUU block inbound %s %s' -Direction Inbound -Protocol %s -LocalPort %s -RemoteAddress Internet -Action Block", p["proto"], p["port"], p["proto"], p["port"]))
-			}
-			return cmds, fmt.Sprintf("Block inbound port %s from the internet; allow it only from %s.", firstNonEmptyStr(p["port"], "?"), winTrustedRemote)
-		}},
-		winRemediationTemplate{id: TemplateWinRequireRDPNLA, render: func(p map[string]string) ([]string, string) {
-			key := `HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp`
-			cmds := []string{fmt.Sprintf("Set-ItemProperty -Path '%s' -Name UserAuthentication -Value 1", key)}
-			notes := "Require Network Level Authentication for RDP (Group Policy: Require user authentication for remote connections by using NLA)."
-			if p["security_layer"] == "0" {
-				cmds = append(cmds, fmt.Sprintf("Set-ItemProperty -Path '%s' -Name SecurityLayer -Value 2", key))
-				notes += " Security layer 0 (RDP security) disables NLA; use TLS (2)."
-			}
-			return cmds, notes
-		}},
-		winRemediationTemplate{id: TemplateWinDisableSMB1, render: func(map[string]string) ([]string, string) {
-			return []string{
-					"Set-SmbServerConfiguration -EnableSMB1Protocol $false -Force",
-					"Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -NoRestart",
-				},
-				"Turn off the SMBv1 server and remove the SMB1 feature (Windows Server: Uninstall-WindowsFeature FS-SMB1)."
-		}},
-		winRemediationTemplate{id: TemplateWinDefenderRealtime, render: func(map[string]string) ([]string, string) {
-			return []string{"Set-MpPreference -DisableRealtimeMonitoring $false", "Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled,IsTamperProtected"},
-				"Turn Defender real-time protection back on and enable tamper protection; check Group Policy (Turn off real-time protection) if the setting returns."
-		}},
-		winRemediationTemplate{id: TemplateWinRestrictAutostartACL, render: func(p map[string]string) ([]string, string) {
-			var cmds []string
-			if p["path"] != "" {
-				cmds = append(cmds,
-					fmt.Sprintf("icacls '%s'", p["path"]),
-					fmt.Sprintf("icacls '%s' /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' '*S-1-5-32-545:(RX)'", p["path"]),
-				)
-			}
-			return cmds, "Remove write, delete and permission-change rights of non-administrators on the program, its folder and any script it runs; quote service paths that contain spaces."
-		}},
-	}
-}
-
-var winTemplatesByID = func() map[string]core.RemediationTemplate {
-	m := make(map[string]core.RemediationTemplate)
-	for _, t := range WindowsTemplates() {
-		m[t.ID()] = t
-	}
-	return m
-}()
-
-func renderWinTemplate(id string, params map[string]string) core.RemediationPlan {
-	tpl, ok := winTemplatesByID[id]
-	if !ok {
-		return core.RemediationPlan{TemplateID: id}
-	}
-	plan, _ := tpl.Render(core.Finding{}, params)
-	return plan
 }

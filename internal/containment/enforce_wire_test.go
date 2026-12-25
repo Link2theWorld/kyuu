@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -144,13 +145,13 @@ func TestStringMatchPatterns(t *testing.T) {
 		if !strings.Contains(line, fmt.Sprintf("--comment kyuu-enf_0123456789ab|2026-12-10T08:00:00Z|%d -m time --datestop 2026-12-10T08:00:00", len(cmds))) {
 			t.Fatalf("rule without id or expiry: %v", c)
 		}
-		if c[3] == ChainKYUUFwd {
+		if slices.Contains(c, ChainKYUUFwd) {
 			fwd++
 			if !strings.Contains(line, "-m conntrack ! --ctstate DNAT --ctdir ORIGINAL") {
 				t.Fatalf("forward rule must skip published-port traffic: %v", c)
 			}
 		}
-		if c[3] == ChainKYUUIn {
+		if slices.Contains(c, ChainKYUUIn) {
 			t.Fatalf("egress rules must not touch inbound traffic: %v", c)
 		}
 	}
@@ -170,9 +171,10 @@ func TestRenderHostDraft(t *testing.T) {
 		"#!/bin/sh\n",
 		"iptables -w -N KYUU-IN 2>/dev/null || true",
 		"iptables -w -C INPUT -j KYUU-IN 2>/dev/null || iptables -w -I INPUT 1 -j KYUU-IN",
-		"iptables -w -A KYUU-IN -p tcp --dport 11434 '!' -i lo -m conntrack --ctdir ORIGINAL -s 198.51.100.0/24 -m comment --comment 'kyuu-enf_0123456789ab|2026-12-10T08:00:00Z|18' -m time --datestop 2026-12-10T08:00:00 -j RETURN",
-		"iptables -w -A KYUU-IN -p tcp --dport 11434 '!' -i lo -m conntrack --ctdir ORIGINAL -m comment --comment 'kyuu-enf_0123456789ab|2026-12-10T08:00:00Z|18' -m time --datestop 2026-12-10T08:00:00 -j DROP",
-		"iptables -w -n -L KYUU-FWD >/dev/null 2>&1 && iptables -w -A KYUU-FWD -p tcp -m conntrack --ctstate DNAT --ctorigdstport 11434",
+		"iptables -w -A KYUU-IN -p tcp --dport 11434 '!' -i lo -m conntrack --ctdir ORIGINAL -s 198.51.100.0/24 -m comment --comment 'kyuu-enf_0123456789ab|2026-12-10T08:00:00Z|20' -m time --datestop 2026-12-10T08:00:00 -j RETURN",
+		"iptables -w -A KYUU-IN -p tcp --dport 11434 '!' -i lo -m conntrack --ctdir ORIGINAL -m comment --comment 'kyuu-enf_0123456789ab|2026-12-10T08:00:00Z|20' -m time --datestop 2026-12-10T08:00:00 -j DROP",
+		"iptables -w -t mangle -C FORWARD -j KYUU-FWD 2>/dev/null || iptables -w -t mangle -I FORWARD 1 -j KYUU-FWD",
+		"iptables -w -t mangle -n -L KYUU-FWD >/dev/null 2>&1 && iptables -w -t mangle -A KYUU-FWD -p tcp -m conntrack --ctstate DNAT --ctorigdstport 11434",
 		"ip6tables -w -A KYUU-IN -p tcp --dport 11434 '!' -i lo -m conntrack --ctdir ORIGINAL -s fc00::/7",
 	} {
 		if !strings.Contains(contain, want) {
@@ -184,7 +186,7 @@ func TestRenderHostDraft(t *testing.T) {
 			t.Fatalf("header text escaped its comment: %q", line)
 		}
 	}
-	if !strings.Contains(rollback, "iptables -w -D KYUU-IN -p tcp --dport 11434 '!' -i lo -m conntrack --ctdir ORIGINAL -m comment --comment 'kyuu-enf_0123456789ab|2026-12-10T08:00:00Z|18' -m time --datestop 2026-12-10T08:00:00 -j DROP 2>/dev/null || true") {
+	if !strings.Contains(rollback, "iptables -w -D KYUU-IN -p tcp --dport 11434 '!' -i lo -m conntrack --ctdir ORIGINAL -m comment --comment 'kyuu-enf_0123456789ab|2026-12-10T08:00:00Z|20' -m time --datestop 2026-12-10T08:00:00 -j DROP 2>/dev/null || true") {
 		t.Fatalf("rollback.sh:\n%s", rollback)
 	}
 	if strings.Contains(rollback, " -I ") || strings.Contains(rollback, " -A ") || strings.Contains(rollback, " -F") || strings.Contains(rollback, " -X") {
@@ -206,7 +208,7 @@ func TestRenderHostDraft(t *testing.T) {
 	}
 	for _, shell := range enforceShells(t) {
 		s := newFakeServer(t, shell, true, "iptables", "ip6tables")
-		if err := run(s, contain); err != nil || kyuuRules(t, s)[req.ID] != 18 {
+		if err := run(s, contain); err != nil || kyuuRules(t, s)[req.ID] != 20 {
 			t.Fatalf("contain.sh: %v, rules %v", err, kyuuRules(t, s))
 		}
 		if err := run(s, rollback); err != nil || len(kyuuRules(t, s)) != 0 {

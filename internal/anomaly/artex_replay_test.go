@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -576,6 +577,27 @@ func TestLogTailWatcher_BenignProductionTrafficEmitsZeroAnomalies(t *testing.T) 
 
 	base := time.Date(2026, 4, 15, 9, 0, 0, 0, time.UTC)
 	var lines []string
+	// The site is behind programs that change the name and the path of every request, and say so in headers.
+	forwarded := func(source, path, original string, status int) {
+		rec, _ := json.Marshal(map[string]any{
+			"time_iso8601":          base.Add(time.Duration(len(lines)-40) * time.Second).Format(time.RFC3339),
+			"remote_addr":           source,
+			"host":                  "backend-7.example.test",
+			"request_method":        "GET",
+			"request_uri":           path,
+			"status":                status,
+			"http_x_forwarded_host": "shop.example.test",
+			"http_x_original_url":   original,
+			"http_user_agent":       "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15",
+		})
+		lines = append(lines, string(rec))
+	}
+	forwarded("203.0.113.201", "/index.php", "/", 200)
+	forwarded("203.0.113.202", "/index.php", "/bags/red-bag", 404)
+	forwarded("203.0.113.203", "/status", "/status?full=1", 200)
+	forwarded("203.0.113.204", "/admin/login", "/shop/admin/login", 401)
+	forwarded("203.0.113.204", "/index.php", "/admin/", 401)
+	forwarded("203.0.113.204", "/index.php", "/admin/orders", 403)
 	// One human user loads 25 normal 200 OK pages/assets + 6 successful 200 OK auth checks.
 	for i := 0; i < 25; i++ {
 		rec, _ := json.Marshal(map[string]any{
@@ -621,6 +643,21 @@ func TestLogTailWatcher_BenignProductionTrafficEmitsZeroAnomalies(t *testing.T) 
 	}
 	if len(events) != 0 {
 		t.Fatalf("benign production 200 OK traffic must emit 0 anomalies, got %d: %+v", len(events), events)
+	}
+
+	// On another site of the same log nobody else sends such a header, and it opens a page that the address does not name.
+	attack, _ := json.Marshal(map[string]any{
+		"time_iso8601": base.Add(time.Hour).Format(time.RFC3339), "remote_addr": "198.51.100.95", "host": "app.example.test",
+		"request_method": "GET", "request_uri": "/", "status": 200, "http_x_original_url": "/admin/users",
+	})
+	if err := os.WriteFile(accessPath, []byte(strings.Join(lines, "\n")+"\n"+string(attack)+"\n"), 0o600); err != nil {
+		t.Fatalf("write access log: %v", err)
+	}
+	if _, err := w.Drain(context.Background()); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+	if len(events) != 1 || events[0].SourceIP != "198.51.100.95" || !slices.Equal(events[0].ProxyBypassHeaders, []string{"X-Original-URL"}) {
+		t.Fatalf("a header that opens another page: %+v", events)
 	}
 }
 

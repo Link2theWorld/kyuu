@@ -332,7 +332,7 @@ func TestLiveFindingsLeaveTheOwnerOut(t *testing.T) {
 // People decide what happens next, not KYUU.
 func TestLiveFindingsCauseNoAction(t *testing.T) {
 	var all []core.Finding
-	for _, rule := range []string{core.RuleLiveGatewayChange, core.RuleLiveSignUps, core.RuleLiveCrowdClaims, core.RuleLiveCrowdSignIns, core.RuleLiveTrafficSurge, core.RuleLiveSecretServed, core.RuleLiveRefused} {
+	for _, rule := range []string{core.RuleLiveGatewayChange, core.RuleLiveSignUps, core.RuleLiveCrowdClaims, core.RuleLiveCrowdSignIns, core.RuleLiveTrafficSurge, core.RuleLiveSecretServed, core.RuleLiveRefused, core.RuleLiveSignedIn} {
 		p := liveProblem{liveKey: liveKey{rule, "web-01", ""}}
 		p.add(anomaly.Notice{Rule: rule, At: boardStart, Client: "203.0.113.7", Hostname: "app.example.test", Evidence: map[string]any{"client_percent": 90}}, 1)
 		f := p.finding()

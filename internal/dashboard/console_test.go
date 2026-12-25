@@ -103,6 +103,8 @@ func (m *stubConsoleController) DenyEnforcement(_ context.Context, id, actor str
 	}, nil
 }
 
+func (m *stubConsoleController) AnswerAttack(context.Context, string, bool, string) error { return nil }
+
 func (m *stubConsoleController) RollbackEnforcement(_ context.Context, id, actor, reason string) (core.EnforcementRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

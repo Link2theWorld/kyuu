@@ -298,6 +298,7 @@ type ContainerRuntimeEntry struct {
 	Ports               []string
 	Platform            string
 	NetworkMode         string
+	Addresses           []string // that it has in the networks of its engine
 	// AIConfig holds whitelisted settings of a self-hosted AI service image (core.AIConfigFromEnv), never raw values.
 	AIConfig map[string]string
 	// AIEnvComplete is true when AIConfig was read from the full container environment, false when part of it
@@ -325,19 +326,26 @@ type ContainerRuntimeEntry struct {
 	Uses      []string
 	EnvNames  []string // names of the environment variables, without values
 	Settings  []string // NAME=value of settings that are empty or hold no secret
-	Flags     []string // option names of the command line, without values
+	Flags     []string // options of the command line about a login, and "..." for something that can bring one unseen
 	UIDKnown  bool     // RunningAsRoot is the user the main process runs as now
-	OwnConfig bool     // a file or directory of settings is mounted
+	OwnConfig bool     // it can have settings that the audit does not see
 	// Programs are the processes in the container that do not run as root.
 	Programs []Program
 	// Mounts are the files and directories of the host the container has.
 	Mounts []ContainerMount
+	// Clients holds the addresses connected to each TCP port the container listens on.
+	Clients map[int][]string
 	// KnownValues names the variables that hold a password that images, guides and sample files use.
 	KnownValues []string
+	// Routed is set when the labels tell Traefik to send visitors there.
+	Routed bool
 }
 
 // ContainerMount is a file or directory of the host inside a container.
-type ContainerMount struct{ Source, Destination string }
+type ContainerMount struct {
+	Source, Destination string
+	Real                string // Source without links, when it has some
+}
 
 // YAMLBool preserves the source line of a boolean value for CI annotations.
 // Decode into a bool so YAML's existing type checks still apply.

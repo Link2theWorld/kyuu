@@ -57,6 +57,7 @@ const RULES = {
   // What the logs show now
   'live.secret_served': [['{ip} 从网站拿走了 {f}', '{ip} downloaded {f} from the website', '{ip}에서 웹사이트의 {f}을(를) 내려받았습니다', '{ip} がサイトから {f} をダウンロードしました'], 'hide'],
   'live.gateway_change': [['{ip} 改动了 AI 网关', '{ip} changed the AI gateway', '{ip}에서 AI 게이트웨이를 변경했습니다', '{ip} が AI ゲートウェイを変更しました'], 'who'],
+  'live.signed_in': [['{ip} 试错 {n} 次密码后登录成功', '{ip} signed in after {n} wrong passwords', '{ip}에서 비밀번호를 {n}번 틀린 뒤 로그인했습니다', '{ip} がパスワードを {n} 回間違えた後にログインしました'], 'who'],
   'live.sign_ups': [['{ip} 接连注册了很多账号', '{ip} registered account after account', '{ip}에서 계정을 잇달아 만들었습니다', '{ip} からアカウントが次々に登録されました'], 'captcha'],
   'live.refused': [['{ip} 的密码或密钥接连被拒 {n} 次', 'The site turned down {ip} {n} times in a row', '{ip}의 비밀번호나 키가 {n}번 연달아 거부되었습니다', '{ip} のパスワードやキーが {n} 回続けて拒否されました'], 'who'],
   'live.crowd_claims': [['{n} 个地址各来一次，只为注册或领取', '{n} addresses came once each, only to register or claim', '주소 {n}곳이 한 번씩만 와서 가입하거나 혜택을 받아 갔습니다', '{n} 個のアドレスが 1 回ずつ来て、登録や受け取りだけをしました'], 'captcha'],
@@ -83,10 +84,11 @@ const RULES = {
   'zt02.public_management_panel': [['{p} 管理后台对全网开放', 'The {p} admin panel is open to the internet', '{p} 관리 화면이 인터넷에 열려 있습니다', '{p} の管理画面が外部に公開されています'], 'inside'],
   'zt02.ai_service_config': [['AI 服务 {p} 的设置不安全', 'The AI service {p} has unsafe settings', 'AI 서비스 {p}의 설정이 안전하지 않습니다', 'AI サービス {p} の設定が安全ではありません'], 'edit'],
   'zt02.cloudflare_unprotected_mgmt': [['管理后台的网址谁都能打开', 'Anyone can open the admin web address', '누구나 관리 화면 주소를 열 수 있습니다', '誰でも管理画面の URL を開けます'], 'login'],
-  'zt02.windows_firewall_disabled': [['防火墙关着', 'The firewall is off', '방화벽이 꺼져 있습니다', 'ファイアウォールが無効です'], 'wall'],
+  'zt02.windows_firewall_disabled': [['防火墙没有完全打开', 'The firewall is not fully on', '방화벽이 완전히 켜져 있지 않습니다', 'ファイアウォールが完全には有効になっていません'], 'wall'],
   'network.nonstandard_origin_api_exposed': [['{port} 端口绕过了防护，直接对外', 'Port {port} bypasses protection and faces the internet', '{port} 포트가 보호를 우회해 외부에 열려 있습니다', 'ポート {port} が防御を迂回して外部に公開されています'], 'inside'],
   'k8s.exposed_management_service': [OPEN, 'inside'],
   'cloud.sg_unrestricted_mgmt_port': [['云防火墙让全网都能连管理端口', 'The cloud firewall lets anyone reach an admin port', '클라우드 방화벽이 관리 포트를 모두에게 열어 두었습니다', 'クラウドのファイアウォールが管理ポートを全開にしています'], 'inside'],
+  'cloud.sg_open_port': [['云防火墙对所有人放开了 {port} 端口', 'The cloud firewall lets everybody in on port {port}', '클라우드 방화벽이 {port} 포트를 모두에게 열어 두었습니다', 'クラウドのファイアウォールがポート {port} を誰にでも開けています'], 'review'],
   'zt04.eastwest_unsegmented_service': [['内部机器之间没有隔开，都能连 {p}', 'Every internal machine can reach {p}', '내부의 모든 서버가 {p}에 접속할 수 있습니다', '内部のどのマシンからも {p} に接続できます'], 'inside'],
 
   // Accounts and keys
@@ -98,13 +100,17 @@ const RULES = {
   'identity.stale_account': [['账号 {u} 很久没人用了', 'Nobody has used {u} for a long time', '계정 {u}이(가) 오랫동안 쓰이지 않았습니다', 'アカウント {u} は長く使われていません'], 'off'],
   'identity.offboarded_user_active_credential': [['已离职的 {u} 还能登录', '{u} has left but can still sign in', '퇴사한 {u}이(가) 아직 로그인할 수 있습니다', '退職した {u} がまだログインできます'], 'off'],
   'idp.privileged_mfa_disabled': [['管理员 {u} 没开两步验证', 'Admin {u} has no two-step sign-in', '관리자 {u}이(가) 2단계 인증을 쓰지 않습니다', '管理者 {u} が 2 段階認証を使っていません'], 'mfa'],
+  'idp.password_spray': [['有人在挨个账号试密码', 'Somebody is trying passwords on one account after another', '누군가 계정마다 비밀번호를 시도하고 있습니다', '誰かがアカウントごとにパスワードを試しています'], 'mfa'],
+  'idp.sign_in_after_spray': [['有人试了很多次，{u} 的密码对上了', 'After many guesses, the password of {u} was accepted', '여러 번 시도한 끝에 {u}의 비밀번호가 맞았습니다', '何度も試された後、{u} のパスワードが通りました'], 'pass'],
+  'idp.service_principal_sign_in_after_failures': [['程序账号 {u} 失败几次后登录成功', 'The program account {u} signed in after failures', '프로그램 계정 {u}이(가) 몇 번 실패한 뒤 로그인했습니다', 'プログラムのアカウント {u} が何度か失敗した後にログインしました'], 'who'],
+  'idp.service_principals_one_source': [['好几个程序账号从同一个地方登录', 'Several program accounts sign in from one place', '여러 프로그램 계정이 한 곳에서 로그인합니다', '複数のプログラム用アカウントが同じ場所からログインしています'], 'who'],
+  'idp.app_credential_added': [['应用 {u} 多了一把密钥', 'The app {u} has a new key', '앱 {u}에 새 키가 추가되었습니다', 'アプリ {u} に新しいキーが追加されました'], 'who'],
   'org.admin_2fa_disabled': [['代码仓库管理员 {u} 没开两步验证', 'Code admin {u} has no two-step sign-in', '코드 저장소 관리자 {u}이(가) 2단계 인증을 쓰지 않습니다', 'コード管理者 {u} が 2 段階認証を使っていません'], 'mfa'],
   'org.member_2fa_disabled': [['代码仓库成员 {u} 没开两步验证', 'Code member {u} has no two-step sign-in', '코드 저장소 멤버 {u}이(가) 2단계 인증을 쓰지 않습니다', 'コードのメンバー {u} が 2 段階認証を使っていません'], 'mfa'],
-  'org.outside_collaborator_access': [['外部人员 {u} 能进代码仓库', 'Outsider {u} can open your code', '외부인 {u}이(가) 코드 저장소에 들어올 수 있습니다', '外部の {u} がコードに入れます'], 'review'],
+  'org.outside_collaborator_access': [['外部人员 {u} 没开两步验证', 'Outsider {u} has no two-step sign-in', '외부인 {u}이(가) 2단계 인증을 쓰지 않습니다', '外部の {u} が 2 段階認証を使っていません'], 'mfa'],
   'org.deploy_key_read_write': [['有把部署钥匙能改代码', 'A deploy key can change your code', '배포 키로 코드를 바꿀 수 있습니다', 'デプロイ用の鍵でコードを変更できます'], 'drop'],
-  'cloud.iam_privileged_missing_mfa': [['云管理员 {u} 没开两步验证', 'Cloud admin {u} has no two-step sign-in', '클라우드 관리자 {u}이(가) 2단계 인증을 쓰지 않습니다', 'クラウド管理者 {u} が 2 段階認証を使っていません'], 'mfa'],
+  'cloud.iam_privileged_missing_mfa': [['云账号 {u} 没开两步验证', 'Cloud account {u} has no two-step sign-in', '클라우드 계정 {u}이(가) 2단계 인증을 쓰지 않습니다', 'クラウドのアカウント {u} が 2 段階認証を使っていません'], 'mfa'],
   'cloud.iam_stale_access_key': [['云账号的旧密钥还能用', 'An old cloud key still works', '오래된 클라우드 키가 아직 살아 있습니다', '古いクラウドのキーがまだ使えます'], 'secret'],
-  'cloud.iam_missing_sts_oidc': [['云账号在用永不过期的密钥', 'The cloud account uses keys that never expire', '클라우드 계정이 만료되지 않는 키를 쓰고 있습니다', 'クラウドアカウントが無期限のキーを使っています'], 'expire'],
 
   // Passwords and secrets
   'secrets.plaintext_compose_credential': [SHARED_FILE, 'drop'],
@@ -126,10 +132,10 @@ const RULES = {
   'ci.container_sensitive_mount': [FILES, 'drop'],
   'ci.k8s_host_namespace': [SHARED, 'drop'],
   'k8s.privileged_pod': [OWNS, 'drop'],
-  'k8s.root_container': [ROOT, 'drop'],
   'k8s.dangerous_capabilities': [POWER, 'drop'],
   'k8s.sensitive_hostpath': [FILES, 'drop'],
   'k8s.host_namespace_sharing': [SHARED, 'drop'],
+  'k8s.cluster_open_to_everyone': [['谁都能管理整个集群', 'Anyone can manage the whole cluster', '누구나 클러스터 전체를 관리할 수 있습니다', '誰でもクラスター全体を管理できます'], 'drop'],
   'k8s.cluster_admin_binding': [['{u} 能管理整个集群', '{u} can manage the whole cluster', '{u}이(가) 클러스터 전체를 관리할 수 있습니다', '{u} がクラスター全体を管理できます'], 'drop'],
 
   // Websites and sessions
@@ -138,15 +144,19 @@ const RULES = {
   'zt05.token_missing_expiration': [['登录凭证永不过期', 'Sign-in tokens never expire', '로그인 토큰이 만료되지 않습니다', 'ログイントークンに有効期限がありません'], 'expire'],
   'zt05.windows_rdp_without_nla': [['远程桌面少一道登录验证', 'Remote desktop skips a sign-in check', '원격 데스크톱에 로그인 확인 단계가 빠져 있습니다', 'リモートデスクトップのログイン確認が不足しています'], 'edit'],
   'zt05.windows_smb1_enabled': [['还在用不安全的旧版文件共享', 'An old, unsafe file sharing version is on', '안전하지 않은 옛 파일 공유가 켜져 있습니다', '安全でない古いファイル共有が有効です'], 'edit'],
-  'proxy.missing_error_interception': [['网站报错会暴露内部信息', 'Website errors reveal internal details', '웹사이트 오류에 내부 정보가 드러납니다', 'サイトのエラーで内部情報が見えます'], 'edit'],
-  'l0.error_fingerprint_diff': [['网站报错会暴露内部信息', 'Website errors reveal internal details', '웹사이트 오류에 내부 정보가 드러납니다', 'サイトのエラーで内部情報が見えます'], 'edit'],
+  'proxy.version_shown': [['网站告诉所有人它用的软件版本', 'The website tells everybody its software version', '웹사이트가 누구에게나 소프트웨어 버전을 알려 줍니다', 'サイトが使用中のソフトのバージョンを誰にでも伝えています'], 'edit'],
   'proxy.missing_ssl_reject_handshake': [['网站证书会暴露其他网址', 'The website certificate reveals other addresses', '웹사이트 인증서에 다른 주소가 드러납니다', 'サイトの証明書から別の URL が分かります'], 'edit'],
   'l0.tls_ip_cert_leak': [['网站证书会暴露其他网址', 'The website certificate reveals other addresses', '웹사이트 인증서에 다른 주소가 드러납니다', 'サイトの証明書から別の URL が分かります'], 'edit'],
   'l0.ai_recon_metadata_leak': [['网站公开了内部说明', 'The website publishes internal details', '웹사이트에 내부 설명이 공개되어 있습니다', 'サイトが内部の説明を公開しています'], 'edit'],
+  'l0.source_map_exposed': [['网站公开了给开发者用的文件', 'The website publishes files made for developers', '웹사이트에 개발자용 파일이 공개되어 있습니다', 'サイトが開発者用のファイルを公開しています'], 'edit'],
+  'l0.bundle_secret': [['网页代码里有密钥，谁都能看到', 'The code of the website holds a key that anyone can read', '웹페이지 코드에 누구나 볼 수 있는 키가 있습니다', 'ページのコードに、誰でも読めるキーがあります'], 'secret'],
+  'l0.bundle_public_key': [['网页代码里的密钥要限制用途', 'Limit what the keys in the website can do', '웹페이지에 있는 키의 사용 범위를 제한해야 합니다', 'ページ内のキーの用途を制限する必要があります'], 'review'],
+  'l0.config_endpoint_exposed': [['谁都能看到网站的内部设置', 'Anyone can read internal settings of the website', '누구나 웹사이트의 내부 설정을 볼 수 있습니다', '誰でもサイトの内部設定を見られます'], 'edit'],
+  'l0.error_page_disclosure': [['出错页面会泄露内部细节', 'The error page reveals internal details', '오류 페이지에 내부 정보가 드러납니다', 'エラーページから内部の情報が分かります'], 'edit'],
+  'l0.bundle_api_inventory': [['网页代码里有很多接口地址', 'The code of the website lists many API addresses', '웹페이지 코드에 API 주소가 많이 있습니다', 'ページのコードに API のアドレスが多数あります'], 'review'],
 
   // Outbound traffic
   'egress.allow_all_outbound': [['服务器可以随意连外网', 'The server can connect anywhere', '서버가 어디로든 연결할 수 있습니다', 'サーバーがどこにでも接続できます'], 'outbound'],
-  'cloud.sg_unrestricted_egress': [['云服务器可以随意连外网', 'The cloud server can connect anywhere', '클라우드 서버가 어디로든 연결할 수 있습니다', 'クラウドサーバーがどこにでも接続できます'], 'outbound'],
   'egress.bare_public_ip_connection': [['{p} 在连一个陌生地址', '{p} is connecting to an unknown address', '{p}이(가) 낯선 주소에 연결하고 있습니다', '{p} が見知らぬアドレスに接続しています'], 'who'],
   'egress.suspicious_long_connection': [['{p} 一直连着一个陌生地址', '{p} keeps a long connection to an unknown address', '{p}이(가) 낯선 주소에 계속 연결되어 있습니다', '{p} が見知らぬアドレスに接続し続けています'], 'who'],
   'egress.unauthorized_external_endpoint': [['{p} 连了名单外的地址', '{p} connected to an address not on the list', '{p}이(가) 목록에 없는 주소에 연결했습니다', '{p} が許可リスト外のアドレスに接続しました'], 'who'],
@@ -172,7 +182,7 @@ const RULES = {
   'zt06.windows_user_writable_autostart': [['开机程序谁都能换掉', 'Anyone can replace a startup program', '누구나 시작 프로그램을 바꿀 수 있습니다', '誰でも自動起動プログラムを差し替えられます'], 'drop'],
 
   // Windows domain
-  'ad.admincount_orphan': [['{u} 不是管理员了，权限还在', '{u} is no longer admin but keeps the rights', '{u}은(는) 관리자가 아닌데 권한이 남아 있습니다', '{u} は管理者ではないのに権限が残っています'], 'drop'],
+  'ad.admincount_orphan': [['{u} 还带着以前当管理员的标记', '{u} still carries the mark of a former admin', '{u}에 예전 관리자 표시가 남아 있습니다', '{u} に以前の管理者の印が残っています'], 'edit'],
   'ad.asrep_roastable_account': [['{u} 的密码可以被离线破解', 'The password of {u} can be cracked offline', '{u}의 비밀번호를 오프라인으로 풀 수 있습니다', '{u} のパスワードはオフラインで解読できます'], 'edit'],
   'ad.kerberoastable_account': [['{u} 的密码可以被离线破解', 'The password of {u} can be cracked offline', '{u}의 비밀번호를 오프라인으로 풀 수 있습니다', '{u} のパスワードはオフラインで解読できます'], 'pass'],
   'ad.des_only_kerberos': [['{u} 用的加密方式太旧', '{u} uses outdated encryption', '{u}이(가) 오래된 암호화를 쓰고 있습니다', '{u} の暗号方式が古すぎます'], 'edit'],
@@ -180,13 +190,13 @@ const RULES = {
   'ad.krbtgt_password_age': [['域的主密钥很久没换了', 'The domain master key is very old', '도메인 마스터 키가 오래되었습니다', 'ドメインのマスターキーが長く更新されていません'], 'pass'],
   'ad.laps_missing': [['电脑的管理员密码没有定期更换', 'Computer admin passwords never rotate', '컴퓨터 관리자 비밀번호가 교체되지 않습니다', 'PC の管理者パスワードが定期更新されていません'], 'edit'],
   'ad.machine_account_quota': [['普通员工能把电脑加进域', 'Any user can add computers to the domain', '일반 사용자가 컴퓨터를 도메인에 추가할 수 있습니다', '一般ユーザーが PC をドメインに追加できます'], 'edit'],
-  'ad.privileged_group_members': [['域管理员太多', 'There are too many domain admins', '도메인 관리자가 너무 많습니다', 'ドメイン管理者が多すぎます'], 'review'],
-  'ad.privileged_not_protected_users': [['管理员 {u} 没有额外保护', 'Admin {u} has no extra protection', '관리자 {u}에게 추가 보호가 없습니다', '管理者 {u} に追加の保護がありません'], 'edit'],
-  'ad.privileged_password_never_expires': [['管理员 {u} 的密码永不过期', 'The password of admin {u} never expires', '관리자 {u}의 비밀번호가 만료되지 않습니다', '管理者 {u} のパスワードに期限がありません'], 'pass'],
+  'ad.privileged_group_members': [['高权限组 {u} 里有成员', 'The powerful group {u} has members', '권한이 높은 그룹 {u}에 구성원이 있습니다', '強い権限を持つグループ {u} にメンバーがいます'], 'review'],
+  'ad.privileged_not_protected_users': [['有管理员没加上额外保护', 'Some admins have no extra protection', '추가 보호가 없는 관리자가 있습니다', '追加の保護がない管理者がいます'], 'edit'],
+  'ad.privileged_password_never_expires': [['管理员 {u} 的密码很久没换了', 'The password of admin {u} is very old', '관리자 {u}의 비밀번호가 오래되었습니다', '管理者 {u} のパスワードが長く変更されていません'], 'pass'],
   'ad.privileged_password_not_required': [['管理员 {u} 可以没有密码', 'Admin {u} may have no password', '관리자 {u}은(는) 비밀번호가 없어도 됩니다', '管理者 {u} はパスワードなしでも使えます'], 'pass'],
   'ad.reversible_password_encryption': [['{u} 的密码能被还原出来', 'The password of {u} can be recovered', '{u}의 비밀번호를 복원할 수 있습니다', '{u} のパスワードは復元できます'], 'pass'],
   'ad.stale_privileged_account': [['管理员 {u} 很久没登录了', 'Admin {u} has not signed in for a long time', '관리자 {u}이(가) 오랫동안 로그인하지 않았습니다', '管理者 {u} は長くログインしていません'], 'off'],
-  'ad.unconstrained_delegation': [['有台机器能冒充其他用户', 'A machine can act as any user', '다른 사용자를 가장할 수 있는 서버가 있습니다', '他のユーザーになりすませるマシンがあります'], 'drop'],
+  'ad.unconstrained_delegation': [['{u} 能冒充登录它的人', '{u} can act as anyone who signs in to it', '{u}이(가) 로그인한 사람으로 가장할 수 있습니다', '{u} はログインした人になりすませます'], 'drop'],
   'ad.weak_password_policy': [['域的密码要求太松', 'Domain password rules are too weak', '도메인 비밀번호 규칙이 너무 약합니다', 'ドメインのパスワード規則が弱すぎます'], 'rules'],
 };
 

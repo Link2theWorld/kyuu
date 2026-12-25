@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/ui"
 	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 	"github.com/Link2theWorld/kyuu/internal/ztv2"
@@ -43,6 +45,25 @@ func roundTrip(t *testing.T, facts []core.Fact) []core.Fact {
 	var out []core.Fact
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatal(err)
+	}
+	return out
+}
+
+// notesByRule returns the codes of the notes in the plans. What these rules find is changed in code or at a provider, so
+// there are no commands.
+func notesByRule(t *testing.T, findings []core.Finding) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, f := range remediation.AttachRemediations(nil, findings, nil) {
+		if len(f.Remediation.Commands) > 0 {
+			t.Errorf("%s has commands: %v", f.RuleID, f.Remediation.Commands)
+		}
+		for _, n := range f.Remediation.Before {
+			if err := ui.ValidateCopy(n.Text); err != nil {
+				t.Errorf("%s: %q: %v", f.RuleID, n.Text, err)
+			}
+			out[f.RuleID] = strings.TrimSpace(out[f.RuleID] + " " + n.Code)
+		}
 	}
 	return out
 }
@@ -89,6 +110,14 @@ func TestWebExposureRulesAndMonotonicity(t *testing.T) {
 		zerotrust.RuleL0ErrorPageDisclosure:   {core.RiskHigh, core.RiskLow},
 		zerotrust.RuleL0BundleAPIInventory:    {core.RiskRecon},
 	}
+	wantPlans := map[string]string{
+		zerotrust.RuleL0SourceMapExposed:      "maps_off maps_upload refuse_at_server clear_cache",
+		zerotrust.RuleL0BundleSecret:          "web_key_out web_key_prefix web_key_new clear_cache web_key_out web_key_prefix web_key_new clear_cache",
+		zerotrust.RuleL0BundlePublicKey:       "web_key_firebase web_key_limit",
+		zerotrust.RuleL0ConfigEndpointExposed: "config_addresses clear_cache web_key_out web_key_new clear_cache",
+		zerotrust.RuleL0ErrorPageDisclosure:   "errors_off errors_seen errors_off_any",
+		zerotrust.RuleL0BundleAPIInventory:    "paths_login names_out",
+	}
 	for name, facts := range map[string][]core.Fact{"in memory": vulnerable, "from the database": roundTrip(t, vulnerable)} {
 		t.Run(name, func(t *testing.T) {
 			findings := evaluateAll(t, facts, now)
@@ -103,13 +132,10 @@ func TestWebExposureRulesAndMonotonicity(t *testing.T) {
 				if err := core.ValidateEvidence(f.Evidence); err != nil {
 					t.Errorf("%s: %v", f.RuleID, err)
 				}
-				for _, text := range append([]string{f.Title, f.Explanation, f.Remediation.Notes}, f.Remediation.Commands...) {
+				for _, text := range []string{f.Title, f.Explanation} {
 					if err := ui.ValidateCopy(text); err != nil {
 						t.Errorf("%s: %q: %v", f.RuleID, text, err)
 					}
-				}
-				if len(f.Remediation.Commands) == 0 || f.Remediation.Notes == "" {
-					t.Errorf("%s has no remediation", f.RuleID)
 				}
 				if f.Evidence["zt_law"] != string(core.LawZT05) || f.Evidence["mitre_techniques"] == nil {
 					t.Errorf("%s evidence = %+v", f.RuleID, f.Evidence)
@@ -122,6 +148,9 @@ func TestWebExposureRulesAndMonotonicity(t *testing.T) {
 			}
 			if len(got) != len(want) {
 				t.Errorf("rules = %v", got)
+			}
+			if plans := notesByRule(t, findings); !maps.Equal(plans, wantPlans) {
+				t.Errorf("plans = %v", plans)
 			}
 		})
 	}
@@ -154,7 +183,7 @@ func TestWebExposureInformationalFindingsDoNotDeduct(t *testing.T) {
 	clean := webFact(core.FactKindL0WebBundles, "shop:443", map[string]any{"status": "assessed"})
 	noisy := webFact(core.FactKindL0WebBundles, "shop:443", map[string]any{"status": "assessed", "api_path_count": 40, "admin_path_count": 3})
 	a := []core.Fact{clean}
-	b := []core.Fact{noisy, bundleKeyFact("stripe_publishable_key", "public", "", 7)}
+	b := []core.Fact{noisy, bundleKeyFact("supabase_anon_key", "public", "", 7)}
 	findings := evaluateAll(t, b, now)
 	if len(findings) != 2 {
 		t.Fatalf("findings = %v", ruleAssets(findings))
@@ -175,6 +204,9 @@ func TestWebExposureRulesStayQuiet(t *testing.T) {
 		"empty config":        webFact(core.FactKindL0ConfigEndpoint, "k", map[string]any{"config_path": "/config.js", "keys_found": []map[string]any{}, "internal_addresses": []string{}}),
 		"unknown disclosure":  webFact(core.FactKindL0ErrorPage, "k", map[string]any{"disclosure": "other", "framework": "x"}),
 		"key without a class": webFact(core.FactKindL0BundleKey, "k", map[string]any{"key_kind": "x", "key_fingerprint": strings.Repeat("a", 64)}),
+		// They only tell the provider which website it is.
+		"a key for browsers": bundleKeyFact("stripe_publishable_key", "public", "", 5),
+		"a Sentry DSN":       bundleKeyFact("sentry_dsn", "public", "", 6),
 	} {
 		if got := evaluateAll(t, []core.Fact{f}, now); len(got) != 0 {
 			t.Errorf("%s: findings = %v", name, ruleAssets(got))
@@ -190,18 +222,11 @@ func TestWebExposurePrivateTargetIsInternalOnly(t *testing.T) {
 	}
 }
 
-func TestWebExposureSourceMapRemediationMatchesBundler(t *testing.T) {
-	for bundler, want := range map[string]string{
-		"next": "productionBrowserSourceMaps", "webpack": "devtool: false", "angular": "angular.json", "": "vite.config",
-	} {
-		f := webFact(core.FactKindL0WebBundles, "k", map[string]any{"status": "assessed", "bundler": bundler,
-			"source_maps": []map[string]any{{"map_path": "/a.js.map", "source_count": -1, "sources_content": false, "first_party_source_count": 0}}})
-		got := evaluateAll(t, []core.Fact{f}, time.Now())
-		if len(got) != 1 || got[0].Severity != core.RiskLow || !strings.Contains(strings.Join(got[0].Remediation.Commands, "\n"), want) {
-			t.Fatalf("%q: findings = %+v", bundler, got)
-		}
-		if !strings.Contains(got[0].Explanation, "Unknown sources") {
-			t.Fatalf("explanation = %q", got[0].Explanation)
-		}
+func TestWebExposureSourceMapWithoutSources(t *testing.T) {
+	f := webFact(core.FactKindL0WebBundles, "k", map[string]any{"status": "assessed", "bundler": "vite",
+		"source_maps": []map[string]any{{"map_path": "/a.js.map", "source_count": -1, "sources_content": false, "first_party_source_count": 0}}})
+	got := evaluateAll(t, []core.Fact{f}, time.Now())
+	if len(got) != 1 || got[0].Severity != core.RiskLow || !strings.Contains(got[0].Explanation, "Unknown sources") {
+		t.Fatalf("findings = %+v", got)
 	}
 }

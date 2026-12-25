@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
@@ -349,7 +350,8 @@ func renderCaddyMitigation(matcherTag, headerLabel string, profile MitigationPro
 	}
 
 	if profile == ProfilePathTraversal || profile == ProfileCombinedNdayShield {
-		emitBlock(`path_regexp traversal (?i)(\.\./|%2e%2e|%252e)`)
+		// The path that path_regexp looks at no longer holds the dots.
+		emitBlock(`vars_regexp traversal {http.request.orig_uri} (?i)(\.\./|%2e%2e|%252e)`)
 	}
 	if len(paths) > 0 && (profile == ProfileDotfileAndDebug || profile == ProfileCombinedNdayShield || len(paths) > 0) {
 		var wild []string
@@ -359,7 +361,7 @@ func renderCaddyMitigation(matcherTag, headerLabel string, profile MitigationPro
 		emitBlock("path " + strings.Join(wild, " "))
 	}
 	if profile == ProfilePayloadInjection || profile == ProfileCombinedNdayShield {
-		emitBlock(`header_regexp exploit_hdr (?i)(\$\{jndi:|\(\)\s*\{)`)
+		emitBlock(`header_regexp injection User-Agent (?i)(\$\{jndi:|\(\)\s*\{)`)
 	}
 	if profile == ProfileAntiARTEXShield {
 		emitBlock("expression `header({'X-Forwarded-Host': ['*']}) || header({'X-Original-URL': ['*']}) || header({'X-Rewrite-URL': ['*']})`")
@@ -469,41 +471,18 @@ func renderCloudflareWAFExpression(hostname string, profile MitigationProfile, p
 	return coreExpr
 }
 
-// VirtualPatchTemplate adapts GenerateMitigationDraft into a `core.RemediationTemplate` plugin.
-type VirtualPatchTemplate struct{}
-
-// NewVirtualPatchTemplate returns the deterministic `NDAY-03/temporary-virtual-patch` template plugin.
-func NewVirtualPatchTemplate() VirtualPatchTemplate {
-	return VirtualPatchTemplate{}
-}
-
-func (VirtualPatchTemplate) ID() string { return TemplateVirtualPatchID }
-
-func (VirtualPatchTemplate) Render(finding core.Finding, params map[string]string) (core.RemediationPlan, error) {
-	opts := MitigationOptions{
-		Hostname:         params["hostname"],
-		CloudflareAction: params["waf_action"],
-	}
-	if rawPaths := strings.TrimSpace(params["blocked_paths"]); rawPaths != "" {
-		opts.BlockedPathPrefixes = strings.Split(rawPaths, ",")
-	}
-	draft, err := GenerateMitigationDraft(finding, opts)
-	if err != nil {
-		return core.RemediationPlan{}, err
-	}
-	return core.RemediationPlan{
-		TemplateID: TemplateVirtualPatchID,
-		Params: map[string]string{
-			"service":        draft.Service,
-			"cve":            draft.CVE,
-			"waf_expression": draft.CloudflareWAFExpression,
-			"waf_action":     draft.RecommendedWAFAction,
-		},
-		Commands: []string{
-			"# Cloudflare WAF custom rule expression (" + draft.RecommendedWAFAction + "): " + draft.CloudflareWAFExpression,
-		},
-		Notes: draft.Notes,
-	}, nil
+// NewVirtualPatchTemplate returns the template for a rule that holds attacks off until the update of a program is
+// installed. Somebody makes the rule on the website of Cloudflare.
+func NewVirtualPatchTemplate() core.RemediationTemplate {
+	return remediation.Elsewhere{Name: TemplateVirtualPatchID, Write: func(f core.Finding) core.RemediationPlan {
+		draft, err := GenerateMitigationDraft(f, MitigationOptions{})
+		if err != nil {
+			return core.RemediationPlan{}
+		}
+		page := strings.ReplaceAll("dash.cloudflare.com → "+draft.Hostname+" → Security → Security rules", " →  → ", " → ")
+		return core.RemediationPlan{Before: []core.PlanNote{remediation.Note("waf_rule",
+			"page", page, "expression", draft.CloudflareWAFExpression, "action", "Managed Challenge")}}
+	}}
 }
 
 func sanitizeCleanLabel(raw, fallback string) string {
