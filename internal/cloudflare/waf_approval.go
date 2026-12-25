@@ -128,7 +128,8 @@ type WAFAppliedRule struct {
 }
 
 // WAFApprovalGate enforces default-off opt-in, separate minimal-privilege Vault token resolution,
-// managed_challenge + 7d expiration defaults, approver allowlist verification, and pre-execution Audit Ledger writes.
+// managed_challenge + 7d expiration defaults, approver allowlist verification, and Audit Ledger writes: before a rule is
+// added or changed, and after it is removed.
 type WAFApprovalGate struct {
 	mu               sync.Mutex
 	mutationMu       sync.Mutex
@@ -528,8 +529,8 @@ func (g *WAFApprovalGate) AppliedRules() []WAFAppliedRule {
 	return append([]WAFAppliedRule(nil), g.appliedRules...)
 }
 
-// RevokeExpired deletes any tracked rules whose 7-day (or configured) ExpiresAt has passed,
-// recording each revocation in `security.Ledger` before calling Cloudflare.
+// RevokeExpired deletes any tracked rules whose 7-day (or configured) ExpiresAt has passed and returns their IDs. Those
+// that the audit ledger could not take are among them, and in the error.
 func (g *WAFApprovalGate) RevokeExpired(ctx context.Context, now time.Time) ([]string, error) {
 	if g == nil {
 		return nil, nil
@@ -551,17 +552,17 @@ func (g *WAFApprovalGate) RevokeExpired(ctx context.Context, now time.Time) ([]s
 		if now.Before(r.ExpiresAt) {
 			continue
 		}
-		if err := g.revoke(ctx, r, "system", "cloudflare.waf.expire_revoke"); err != nil {
-			failures = append(failures, err)
-			continue
+		err := g.revoke(ctx, r, "system", "cloudflare.waf.expire_revoke")
+		if isGone(err) {
+			revokedIDs = append(revokedIDs, r.RuleID)
 		}
-		revokedIDs = append(revokedIDs, r.RuleID)
+		failures = append(failures, err)
 	}
 
 	return revokedIDs, errors.Join(failures...)
 }
 
-// Revoke deletes one applied rule now, recording `cloudflare.waf.revoke` in security.Ledger before the API call.
+// Revoke deletes one applied rule now and records `cloudflare.waf.revoke`. After ErrRemovalUnrecorded the rule is gone.
 func (g *WAFApprovalGate) Revoke(ctx context.Context, rule WAFAppliedRule, actor string) error {
 	return g.revoke(ctx, rule, actor, "cloudflare.waf.revoke")
 }
@@ -620,15 +621,6 @@ func (g *WAFApprovalGate) revokeLocked(ctx context.Context, token string, rule W
 		}
 		rule = current
 	}
-	if _, err := g.ledger.Append(ledgerAction, core.SanitizeUntrustedText(actor, 80), firstCFString(rule.SourceIP, rule.ZoneID, rule.RuleID), map[string]string{
-		"request_id": rule.RequestID,
-		"zone_id":    rule.ZoneID,
-		"ruleset_id": rule.RulesetID,
-		"rule_id":    rule.RuleID,
-		"expired_at": rule.ExpiresAt.Format(time.RFC3339),
-	}); err != nil {
-		return err
-	}
 	var err error
 	switch {
 	case rule.Action == WAFActionUnderAttack:
@@ -647,7 +639,13 @@ func (g *WAFApprovalGate) revokeLocked(ctx context.Context, token string, rule W
 		}
 	}
 	g.untrack(rule.RuleID)
-	return nil
+	return recordRemoval(g.ledger, ledgerAction, core.SanitizeUntrustedText(actor, 80), firstCFString(rule.SourceIP, rule.ZoneID, rule.RuleID), map[string]string{
+		"request_id": rule.RequestID,
+		"zone_id":    rule.ZoneID,
+		"ruleset_id": rule.RulesetID,
+		"rule_id":    rule.RuleID,
+		"expired_at": rule.ExpiresAt.Format(time.RFC3339),
+	})
 }
 
 // recordRemoval adds the entry about a rule that is gone.
@@ -657,6 +655,8 @@ func recordRemoval(ledger *security.Ledger, action, actor, target string, detail
 	}
 	return nil
 }
+
+func isGone(err error) bool { return err == nil || errors.Is(err, ErrRemovalUnrecorded) }
 
 func (g *WAFApprovalGate) untrack(ruleID string) {
 	g.mu.Lock()

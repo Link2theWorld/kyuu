@@ -407,6 +407,51 @@ func TestOnlyAPersonChangesARuleOfTheUser(t *testing.T) {
 	}
 }
 
+// A broken audit ledger, or one that cannot be written, does not keep a rule in the zone.
+func TestRuleEndsWithoutTheLedger(t *testing.T) {
+	ctx := context.Background()
+	for name, spoil := range map[string]func(path string) error{
+		"broken":       func(path string) error { return os.WriteFile(path, []byte("{}\n"), 0o600) },
+		"not writable": func(path string) error { return errors.Join(os.Rename(path, path+".old"), os.Mkdir(path, 0o700)) },
+	} {
+		for how, end := range map[string]func(*testZone, *WAFApprovalGate, WAFAppliedRule) ([]string, error){
+			"revoked": func(_ *testZone, gate *WAFApprovalGate, rule WAFAppliedRule) ([]string, error) {
+				return []string{rule.RuleID}, gate.Revoke(ctx, rule, "alice")
+			},
+			"expired": func(_ *testZone, gate *WAFApprovalGate, _ WAFAppliedRule) ([]string, error) {
+				return gate.RevokeExpired(ctx, zoneNow.Add(time.Hour))
+			},
+			"forgotten": func(z *testZone, _ *WAFApprovalGate, _ WAFAppliedRule) ([]string, error) {
+				return z.gate().RemoveForgotten(ctx, zoneNow.Add(2*time.Hour))
+			},
+		} {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				z, _ := newTestZone(t)
+				path := filepath.Join(t.TempDir(), "ledger.jsonl")
+				var err error
+				if z.ledger, err = security.OpenLedger(path); err != nil {
+					t.Fatal(err)
+				}
+				gate := z.gate()
+				rule, err := blockAt(gate, "wafreq_1", "198.51.100.10", zoneNow, time.Hour)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := spoil(path); err != nil {
+					t.Fatal(err)
+				}
+				ids, err := end(z, gate, rule)
+				if left := z.ours(WAFPhaseCustom); len(left) != 0 || !slices.Equal(ids, []string{rule.RuleID}) {
+					t.Errorf("reported %v, in the zone %v", ids, left)
+				}
+				if unrecorded := name == "not writable"; errors.Is(err, ErrRemovalUnrecorded) != unrecorded || (err != nil) != unrecorded {
+					t.Errorf("error: %v", err)
+				}
+			})
+		}
+	}
+}
+
 func TestRuleThatTheUserTookOverStays(t *testing.T) {
 	z, gate := newTestZone(t)
 	if _, err := blockAt(gate, "wafreq_1", "198.51.100.10", zoneNow, time.Hour); err != nil {
