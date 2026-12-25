@@ -126,6 +126,11 @@ func TestValidateAndCompileWAFRuleSpec(t *testing.T) {
 				want: ErrInvalidWAFRuleSpec,
 			},
 			{
+				name: "word of every browser",
+				spec: WAFRuleSpec{Backend: "cloudflare", Action: WAFActionManagedChallenge, Predicate: WAFRulePredicate{UserAgentContains: []string{"applewebkit"}}},
+				want: ErrWAFAntiLockoutBlocked,
+			},
+			{
 				name: "path that Caddy resolves",
 				spec: WAFRuleSpec{Backend: "caddy", Action: WAFActionBlock, Predicate: WAFRulePredicate{PathContains: []string{"../"}}},
 				want: ErrInvalidWAFRuleSpec,

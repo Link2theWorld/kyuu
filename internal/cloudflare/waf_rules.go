@@ -131,6 +131,27 @@ var (
 		"cf-ipcountry":              true,
 		"cf-visitor":                true,
 	}
+
+	// What ordinary browsers send to open a page, in lower case.
+	browserAgents = []string{
+		"mozilla/5.0 (windows nt 10.0; win64; x64) applewebkit/537.36 (khtml, like gecko) chrome/149.0.0.0 safari/537.36 edg/149.0.0.0",
+		"mozilla/5.0 (linux; android 10; k) applewebkit/537.36 (khtml, like gecko) chrome/149.0.0.0 mobile safari/537.36",
+		"mozilla/5.0 (macintosh; intel mac os x 10_15_7) applewebkit/605.1.15 (khtml, like gecko) version/26.0 safari/605.1.15",
+		"mozilla/5.0 (iphone; cpu iphone os 18_6 like mac os x) applewebkit/605.1.15 (khtml, like gecko) version/26.0 mobile/15e148 safari/604.1",
+		"mozilla/5.0 (x11; linux x86_64; rv:146.0) gecko/20100101 firefox/146.0",
+	}
+	browserHeaders = map[string]string{
+		"accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+		"accept-encoding":           "gzip, deflate, br, zstd",
+		"accept-language":           "en-us,en;q=0.9",
+		"connection":                "keep-alive",
+		"priority":                  "u=0, i",
+		"sec-fetch-dest":            "document",
+		"sec-fetch-mode":            "navigate",
+		"sec-fetch-site":            "none",
+		"sec-fetch-user":            "?1",
+		"upgrade-insecure-requests": "1",
+	}
 )
 
 // NormalizeWAFBackend maps backend aliases ("nginx" -> "local_nginx", "caddy" -> "local_caddy") to canonical names.
@@ -567,9 +588,13 @@ func ValidateWAFRuleSpec(spec WAFRuleSpec, guard WAFRuleGuard) (WAFRuleSpec, []s
 	sort.Strings(pred.ExcludePaths)
 
 	spec.Predicate = pred
-	if (spec.Backend == WAFBackendLocalNginx || spec.Backend == WAFBackendLocalCaddy) && spec.turnsEveryoneAway() {
+	local := spec.Backend == WAFBackendLocalNginx || spec.Backend == WAFBackendLocalCaddy
+	if local && spec.turnsEveryoneAway() {
 		return WAFRuleSpec{}, nil, fmt.Errorf("%w: %s can neither challenge nor count visitors, so this rule would turn away everyone who opens these pages; name source addresses or a user agent, or use the action block",
 			ErrInvalidWAFRuleSpec, strings.TrimPrefix(spec.Backend, "local_"))
+	}
+	if spec.Action != WAFActionLog && (local || spec.RateLimit == nil) && pred.matchesBrowsers() {
+		return WAFRuleSpec{}, nil, fmt.Errorf("%w: ordinary browsers match this rule; add a source or a path, or name what only the attacker sends", ErrWAFAntiLockoutBlocked)
 	}
 	switch spec.Backend {
 	case WAFBackendLocalNginx:
@@ -597,6 +622,30 @@ func (s WAFRuleSpec) turnsEveryoneAway() bool {
 	}
 	p := s.Predicate
 	return len(p.SourceCIDRs) == 0 && len(p.UserAgentContains) == 0 && len(p.HeaderMatches) == 0
+}
+
+// matchesBrowsers reports whether ordinary browsers match p on every page.
+func (p WAFRulePredicate) matchesBrowsers() bool {
+	if len(p.SourceCIDRs) > 0 || len(p.PathPrefixes) > 0 || len(p.PathContains) > 0 || p.Behavior != nil ||
+		len(p.Methods) > 0 && !slices.Contains(p.Methods, "GET") && !slices.Contains(p.Methods, "POST") {
+		return false
+	}
+	return slices.ContainsFunc(browserAgents, func(agent string) bool {
+		sends := func(header, text string) bool {
+			value := browserHeaders[header]
+			if header == "user-agent" {
+				value = agent
+			}
+			return value != "" && strings.Contains(value, strings.ToLower(text))
+		}
+		for header, text := range p.HeaderMatches {
+			if !sends(header, text) {
+				return false
+			}
+		}
+		return (len(p.UserAgentContains) == 0 || slices.ContainsFunc(p.UserAgentContains, func(ua string) bool { return sends("user-agent", ua) })) &&
+			(len(p.HeaderExists) == 0 || slices.ContainsFunc(p.HeaderExists, func(header string) bool { return sends(header, "") }))
+	})
 }
 
 // checkNginxRule reports what nginx refuses, or never matches.

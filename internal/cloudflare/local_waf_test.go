@@ -246,6 +246,12 @@ func TestLocalWAFDoesNotTurnEveryoneAway(t *testing.T) {
 			{"limit one source", WAFRuleSpec{Action: WAFActionRateLimit, Predicate: from}, true},
 			{"challenge one user agent", WAFRuleSpec{Predicate: WAFRulePredicate{UserAgentContains: []string{"sqlmap"}}}, true},
 			{"block a page", WAFRuleSpec{Action: WAFActionBlock, Predicate: login}, true},
+			{"block all browsers", WAFRuleSpec{Action: WAFActionBlock, Predicate: WAFRulePredicate{UserAgentContains: []string{"sqlmap", "Mozilla"}}}, false},
+			{"block all browsers by a header", WAFRuleSpec{Action: WAFActionBlock, Predicate: WAFRulePredicate{HeaderMatches: map[string]string{"User-Agent": "like gecko"}}}, false},
+			{"limit all browsers", WAFRuleSpec{Action: WAFActionRateLimit, Predicate: WAFRulePredicate{UserAgentContains: []string{"AppleWebKit"}}}, false},
+			{"block what browsers send", WAFRuleSpec{Action: WAFActionBlock, Predicate: WAFRulePredicate{HeaderExists: []string{"Priority"}}}, false},
+			{"block all browsers on a page", WAFRuleSpec{Action: WAFActionBlock, Predicate: WAFRulePredicate{UserAgentContains: []string{"Mozilla"}, PathPrefixes: []string{"/login"}}}, true},
+			{"block one version of a browser", WAFRuleSpec{Action: WAFActionBlock, Predicate: WAFRulePredicate{UserAgentContains: []string{"Chrome/91.0.4472"}}}, true},
 		} {
 			tc.spec.Backend = backend
 			if _, _, err := ValidateWAFRuleSpec(tc.spec, WAFRuleGuard{}); (err == nil) != tc.ok {
