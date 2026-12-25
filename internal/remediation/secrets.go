@@ -152,20 +152,25 @@ func closeWindowsFile(params map[string]string) core.RemediationPlan {
 func (h *Host) takeOutOfGit(f core.Finding) core.RemediationPlan {
 	file, repo := stringFromEvidence(f.Evidence, "path"), stringFromEvidence(f.Evidence, "repo_path")
 	name := strings.TrimPrefix(file, repo+"/")
+	back := "mv .git/kept " + shellQuote(name)
+	if dir := path.Dir(name); dir != "." {
+		back = "mkdir -p " + shellQuote(dir) + " && " + back // git deletes a directory with its last file
+	}
 	return core.RemediationPlan{
 		Before: []core.PlanNote{
 			note("env_in_git", "file", file, "repo", repo, "command", outOfGit(name)),
 			// git does not pull over a file that was changed here, so it gets its own version back for that time.
 			note("env_in_git_pull", "repo", repo, "command", fmt.Sprintf(
-				"cp -p %[1]s .git/kept && { git checkout %[1]s && git pull; mv .git/kept %[1]s; }", shellQuote(name))),
+				"cp -p %[1]s .git/kept && { git checkout %[1]s && git pull; %[2]s; }", shellQuote(name), back)),
 		},
 		After: h.changeSteps(inHistory(f), f),
 	}
 }
 
-// outOfGit takes a file out of a repository and leaves it in the directory.
+// outOfGit takes a file out of a repository and leaves it in the directory. The last line of .gitignore can be without
+// an end.
 func outOfGit(name string) string {
-	return fmt.Sprintf("git rm --cached %s && echo %s >> .gitignore && git add .gitignore && git commit -m %s && git push",
+	return fmt.Sprintf(`git rm --cached %s && printf '\n%%s\n' %s >> .gitignore && git add .gitignore && git commit -m %s && git push`,
 		shellQuote(name), shellQuote("/"+name), shellQuote("Remove "+name))
 }
 
@@ -408,7 +413,7 @@ func renderHideFromWebsite(h *Host, f core.Finding, _ map[string]string) core.Re
 		return plan
 	}
 	box, conf, server := str(0, "container"), str(0, "main_config_path"), str(0, "server")
-	rule := hidingRule(server, base)
+	rule, byHand := hidingRule(server, base, shortHash(file)), hidingRule(server, base, "")
 	sites = slices.DeleteFunc(slices.Clone(sites), func(s map[string]any) bool {
 		return stringFromEvidence(s, "main_config_path") != conf || stringFromEvidence(s, "container") != box || path.Base(stringFromEvidence(s, "url")) != base
 	})
@@ -417,17 +422,17 @@ func renderHideFromWebsite(h *Host, f core.Finding, _ map[string]string) core.Re
 		n, _ := toInt(s["line"])
 		switch config := str(i, "config_path"); {
 		case config == "":
-			plan.Before = []core.PlanNote{note("site_in_image", "name", box, "url", str(i, "url"), "rule", rule)}
+			plan.Before = []core.PlanNote{note("site_in_image", "name", box, "url", str(i, "url"), "rule", byHand)}
 			return plan
 		case !ready(s):
-			plan.Before = []core.PlanNote{note("site_by_hand", "config", config, "url", str(i, "url"), "rule", rule)}
+			plan.Before = []core.PlanNote{note("site_by_hand", "config", config, "url", str(i, "url"), "rule", byHand)}
 			return plan
 		default:
 			lines = append(lines, siteLine{config, n})
 		}
 	}
 	var added, check, unit string
-	name := "kyuu-" + shortHash(rule) + ".conf"
+	name := "kyuu-" + shortHash(file) + ".conf"
 	switch {
 	case server == "nginx", server == "caddy" && (box != "" || conf == "/etc/caddy/Caddyfile"):
 		h.hideBelow(&plan, sites[0], rule, lines)
@@ -437,7 +442,7 @@ func renderHideFromWebsite(h *Host, f core.Finding, _ map[string]string) core.Re
 	case box == "" && conf == "/etc/httpd/conf/httpd.conf":
 		added, check, unit = "/etc/httpd/conf.d/"+name, "httpd", "httpd"
 	default:
-		plan.Before = []core.PlanNote{note("site_by_hand", "config", conf, "url", str(0, "url"), "rule", rule)}
+		plan.Before = []core.PlanNote{note("site_by_hand", "config", conf, "url", str(0, "url"), "rule", byHand)}
 		return plan
 	}
 	plan.Variant = "apache"
@@ -449,19 +454,20 @@ func renderHideFromWebsite(h *Host, f core.Finding, _ map[string]string) core.Re
 	return plan
 }
 
-// hidingRule returns what the settings of a web server need to keep a file from visitors.
-func hidingRule(server, base string) string {
+// hidingRule returns what the settings of a web server need to keep a file from visitors. Settings can have such a rule
+// for each of several files. The undo takes out the lines with the mark of its own.
+func hidingRule(server, base, id string) string {
+	name, mark := "kyuu", ""
+	if id != "" {
+		name, mark = "kyuu-"+id, " # Added by KYUU, "+id
+	}
 	switch server {
 	case "apache":
 		return `RedirectMatch 404 "` + website.Hide(base) + `"`
 	case "caddy":
-		// The undo takes out the lines that are equal to these.
-		paths := strings.Join(website.HidePaths(base), " ")
-		name := "kyuu-" + shortHash(paths)
-		mark := " # Added by KYUU, " + name
-		return "\n    @" + name + " path " + paths + mark + "\n    handle @" + name + " {" + mark + "\n        respond 404" + mark + "\n    }" + mark
+		return "\n    @" + name + " path " + strings.Join(website.HidePaths(base), " ") + mark + "\n    handle @" + name + " {" + mark + "\n        respond 404" + mark + "\n    }" + mark
 	}
-	return "location ~ " + website.Hide(base) + " { return 404; } # Added by KYUU"
+	return "location ~ " + website.Hide(base) + " { return 404; }" + mark
 }
 
 // siteLine is the line of a configuration file that opens the block of a website.

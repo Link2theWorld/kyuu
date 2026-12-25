@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // place is a directory in which the commands of a plan run, with stand-ins for the programs that they call. The files
@@ -80,7 +82,8 @@ func (p place) sh(line string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", append([]string{"-c", line, "kyuu"}, args...)...)
-	cmd.Dir, cmd.Env = filepath.Join(p.dir, "shop"), []string{"PATH=" + p.dir + "/bin:/usr/sbin:/usr/bin:/sbin:/bin", "OTHER=" + p.dir + "/other"}
+	cmd.Dir, cmd.Env = filepath.Join(p.dir, "shop"), []string{"PATH=" + p.dir + "/bin:/usr/sbin:/usr/bin:/sbin:/bin", "OTHER=" + p.dir + "/other",
+		"GIT_AUTHOR_NAME=x", "GIT_AUTHOR_EMAIL=x@example.com", "GIT_COMMITTER_NAME=x", "GIT_COMMITTER_EMAIL=x@example.com"}
 	// What waits for a pipe is a child of the shell.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
@@ -95,6 +98,61 @@ func (p place) script(name string, args ...string) (string, error) {
 		p.Fatal(err)
 	}
 	return p.sh(strings.TrimSpace(string(text)), args...)
+}
+
+// The steps against a file in a repository, for a file that is alone in its directory and a .gitignore file whose last
+// line has no end.
+func TestTakeOutOfARepository(t *testing.T) {
+	p := newPlace(t, map[string]string{"shop/x": ""})
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	const setup = `set -e
+		git init -q --bare ../remote.git
+		git clone -q ../remote.git ../work; cd ../work
+		mkdir api; echo DB_PASSWORD=lab-only-7Qx > api/.env; printf 'x\nnode_modules' > .gitignore; git add .; git commit -q -m x; git push -q origin HEAD
+		git clone -q ../remote.git ../server; echo DB_PASSWORD=lab-only-8Rz > ../server/api/.env; chmod 640 ../server/api/.env; chmod 644 api/.env`
+	if out, err := p.sh(setup); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	plan := secretPlan(t, secretFinding("secrets.in_git", map[string]any{"path": "/srv/shop/api/.env", "repo_path": "/srv/shop", "file_class": "dotenv", "keys": []string{"DB_PASSWORD"}}), appServer())
+	for i, dir := range []string{"work", "server"} {
+		if out, err := p.sh("cd ../" + dir + " && " + plan.Before[i].Args["command"]); err != nil {
+			t.Errorf("%s: %v: %s", dir, err, out)
+		}
+	}
+	if out, err := p.sh("cd ../server && git ls-files && git check-ignore node_modules api/.env"); err != nil || out != ".gitignore\nnode_modules\napi/.env\n" {
+		t.Errorf("%v: files of the repository and ignored ones:\n%s", err, out)
+	}
+	if got := p.read("work/api/.env") + p.read("server/api/.env"); got != "-rw-r--r-- DB_PASSWORD=lab-only-7Qx\n-rw-r----- DB_PASSWORD=lab-only-8Rz\n" {
+		t.Errorf("the files:\n%s", got)
+	}
+}
+
+// Two websites have their settings in one file. The undo of one rule leaves the other.
+func TestUndoTheRuleOfOneWebsite(t *testing.T) {
+	for _, server := range []string{"nginx", "caddy"} {
+		p := newPlace(t, map[string]string{"shop/sites": "a {\n  root a\n}\nb {\n  root b\n}\n", "bin/systemctl": "#!/bin/sh\n", "bin/caddy": "#!/bin/sh\n"})
+		plan := func(file string, line int) core.RemediationPlan {
+			conf := map[string]any{"server": server, "exe": p.dir + "/bin/" + server, "config_path": p.dir + "/shop/sites", "line": line}
+			if server == "caddy" {
+				conf["main_config_path"] = "/etc/caddy/Caddyfile"
+			}
+			return secretPlan(t, secretFinding("secrets.on_website", map[string]any{"path": file, "keys": []string{"DB_PASSWORD"}, "websites": []map[string]any{site(conf)}}), appServer())
+		}
+		b, a := plan("/srv/b/.env", 4), plan("/srv/a/.env", 1)
+		start := p.read("shop/sites")
+		var states []string
+		for _, line := range []string{b.Commands[0], a.Commands[0], a.Undo[0], a.Undo[0], b.Undo[0]} {
+			if out, err := p.sh(line); err != nil {
+				t.Fatalf("%s: %v: %s", server, err, out)
+			}
+			states = append(states, p.read("shop/sites"))
+		}
+		if states[0] == start || states[1] == states[0] || states[2] != states[0] || states[3] != states[0] || states[4] != start {
+			t.Errorf("%s: %s", server, strings.Join(states, "\n---\n"))
+		}
+	}
 }
 
 // Commands that run as root in a directory of another account change the files that are there, and no file that a link

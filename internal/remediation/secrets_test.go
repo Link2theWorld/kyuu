@@ -1,6 +1,7 @@
 package remediation_test
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -242,7 +243,8 @@ func TestSecretsInARepository(t *testing.T) {
 	if plan.TemplateID != remediation.TemplateZT01EnvTokenRotate || noteCodes(plan) != "env_in_git,env_in_git_pull" || len(plan.Commands) > 0 {
 		t.Fatalf("plan %+v", plan)
 	}
-	inOrder(t, plan.Before[0].Text, []string{"git rm --cached 'api/.env' && echo '/api/.env' >> .gitignore && git add .gitignore && git commit -m 'Remove api/.env' && git push"})
+	inOrder(t, plan.Before[0].Text, []string{`git rm --cached 'api/.env' && printf '\n%s\n' '/api/.env' >> .gitignore && git add .gitignore && git commit -m 'Remove api/.env' && git push`})
+	inOrder(t, plan.Before[1].Text, []string{"cp -p 'api/.env' .git/kept && { git checkout 'api/.env' && git pull; mkdir -p 'api' && mv .git/kept 'api/.env'; }"})
 	if afterCodes(plan) != "git_history" {
 		t.Errorf("after the steps %s", afterCodes(plan))
 	}
@@ -285,7 +287,7 @@ func site(more map[string]any) map[string]any {
 }
 
 func TestHideFromWebsite(t *testing.T) {
-	const rule = `'    location ~ /\.env { return 404; } # Added by KYUU'`
+	const rule = `'    location ~ /\.env { return 404; } # Added by KYUU, `
 	apache := map[string]any{"server": "apache", "exe": "/usr/sbin/apache2", "main_config_path": "/etc/apache2/apache2.conf", "config_path": "/etc/apache2/sites-enabled/shop.conf"}
 	caddy := map[string]any{"url": "https://shop.example.com/docker-compose.yml", "server": "caddy", "exe": "/usr/bin/caddy", "main_config_path": "/etc/caddy/Caddyfile", "config_path": "/etc/caddy/Caddyfile"}
 	panel := map[string]any{"container": "openresty", "engine": "docker", "main_config_path": "/usr/local/openresty/nginx/conf/nginx.conf", "config_path": "/opt/1panel/www/conf.d/shop.conf", "exe": "/usr/local/openresty/nginx/sbin/nginx"}
@@ -299,8 +301,8 @@ func TestHideFromWebsite(t *testing.T) {
 			file: "/var/www/shop/.env", variant: "nginx",
 			// By file and line: the command counts the lines it adds.
 			sites: []map[string]any{site(map[string]any{"line": 12}), site(map[string]any{"line": 3}), site(map[string]any{"line": 3}), site(map[string]any{"config_path": "/etc/nginx/a.conf", "line": 7})},
-			want:  []string{" kyuu '' '' '/usr/sbin/nginx' '/etc/nginx/nginx.conf' " + rule + " '7:/etc/nginx/a.conf' '3:/etc/nginx/sites-enabled/shop' '12:/etc/nginx/sites-enabled/shop'"},
-			undo:  []string{" kyuu '' '' '/usr/sbin/nginx' '/etc/nginx/nginx.conf' " + rule + " '7:/etc/nginx/a.conf'"},
+			want:  []string{" kyuu '' '' '/usr/sbin/nginx' '/etc/nginx/nginx.conf' " + rule, "' '7:/etc/nginx/a.conf' '3:/etc/nginx/sites-enabled/shop' '12:/etc/nginx/sites-enabled/shop'"},
+			undo:  []string{" kyuu '' '' '/usr/sbin/nginx' '/etc/nginx/nginx.conf' " + rule, "' '7:/etc/nginx/a.conf'"},
 		},
 		"Compose file": {
 			file: "/var/www/shop/docker-compose.yml", variant: "nginx", sites: []map[string]any{site(map[string]any{"url": "https://shop.example.com/docker-compose.yml"})},
@@ -369,6 +371,31 @@ func TestHideFromWebsite(t *testing.T) {
 				t.Errorf("%s in\n%s", tc.waits, plan.Commands[0])
 			}
 		})
+	}
+}
+
+// Two websites have their settings in one file, or share those of Apache. The rule of each finding is its own, so that
+// the undo of one leaves the other.
+func TestRulesOfTwoWebsites(t *testing.T) {
+	mark := regexp.MustCompile(`kyuu-[0-9a-f]{8}|Added by KYUU, [a-z-]*[0-9a-f]{8}`)
+	for server, more := range map[string]map[string]any{
+		"nginx":  nil,
+		"caddy":  {"server": "caddy", "exe": "/usr/bin/caddy", "main_config_path": "/etc/caddy/Caddyfile", "config_path": "/etc/caddy/Caddyfile"},
+		"apache": {"server": "apache", "exe": "/usr/sbin/apache2", "main_config_path": "/etc/apache2/apache2.conf", "config_path": "/etc/apache2/sites-enabled/shop.conf"},
+	} {
+		marks := map[string]string{}
+		for _, file := range []string{"/srv/shop/.env", "/srv/blog/.env"} {
+			plan := secretPlan(t, secretFinding("secrets.on_website", map[string]any{"path": file, "keys": []string{"DB_PASSWORD"}, "websites": []map[string]any{site(more)}}), appServer())
+			for _, m := range append(mark.FindAllString(plan.Commands[0], -1), mark.FindAllString(plan.Undo[0], -1)...) {
+				if other, taken := marks[m]; taken && other != file {
+					t.Errorf("%s: %q stands for %s and %s", server, m, file, other)
+				}
+				marks[m] = file
+			}
+		}
+		if len(marks) < 2 {
+			t.Errorf("%s: marks %v", server, marks)
+		}
 	}
 }
 
