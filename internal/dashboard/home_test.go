@@ -253,7 +253,7 @@ func logFindings(t *testing.T, st *store.Store) {
 	}
 	if _, err := st.UpsertRunFindings(context.Background(), []core.Finding{
 		live(core.RuleLiveGatewayChange, core.RiskHigh, map[string]any{"client": "203.0.113.7", "request": "POST /key/generate", "times": 3}),
-		live(core.RuleLiveSignUps, core.RiskMedium, map[string]any{"count": 9, "several_clients": true}),
+		live(core.RuleLiveSignUps, core.RiskMedium, map[string]any{"count": 9, "several": true}),
 		live(core.RuleLiveCrowdClaims, core.RiskMedium, map[string]any{"clients": 60, "accepted": 58, "request": "POST /api/claim"}),
 		live(core.RuleLiveCrowdSignIns, core.RiskMedium, map[string]any{"clients": 80, "request": "POST /login"}),
 		live(core.RuleLiveTrafficSurge, core.RiskMedium, map[string]any{"requests_per_minute": 9000, "usual_per_minute": 120, "clients": 40, "missing_percent": 3}),

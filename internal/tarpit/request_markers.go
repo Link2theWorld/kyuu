@@ -140,20 +140,25 @@ func splitRawTarget(target string) (path, query string) {
 	if i := strings.IndexByte(target, '#'); i >= 0 {
 		target = target[:i]
 	}
-	if i := strings.IndexByte(target, '?'); i >= 0 {
-		target, query = target[:i], target[i+1:]
-	}
-	// Absolute-form targets ("GET http://host/path") carry "//" that is not a path trick.
+	path, query, _ = strings.Cut(OriginForm(target), "?")
+	return path, query
+}
+
+// OriginForm cuts the site off a request target with a whole address, as in "GET http://host/path".
+func OriginForm(target string) string {
 	lower := strings.ToLower(target[:min(len(target), 8)])
-	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
-		rest := target[strings.Index(target, "//")+2:]
-		if i := strings.IndexByte(rest, '/'); i >= 0 {
-			target = rest[i:]
-		} else {
-			target = "/"
-		}
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		return target
 	}
-	return target, query
+	rest := target[strings.Index(target, "//")+2:]
+	i := strings.IndexAny(rest, "/?")
+	switch {
+	case i < 0:
+		return "/"
+	case rest[i] == '?':
+		return "/" + rest[i:]
+	}
+	return rest[i:]
 }
 
 // strongPathTricks are spellings that ordinary clients do not produce for a path they also request in

@@ -81,10 +81,11 @@ type step struct {
 	Methods  []string `yaml:"methods"` // cycled within the step
 	Paths    []string `yaml:"paths"`
 	Statuses []int    `yaml:"statuses"` // cycled within the step
+	Sizes    []int    `yaml:"sizes"`    // of the answers, cycled within the step
 	Referer  string   `yaml:"referer"`
 	UA       string   `yaml:"ua"`
 	Kind     string   `yaml:"kind"` // SSH line kind
-	User     string   `yaml:"user"`
+	User     string   `yaml:"user"` // of SSH, or the name that signed in to the web server
 }
 
 type rendered struct {
@@ -185,9 +186,12 @@ func render(t *testing.T, s scenario) rendered {
 			switch st.Log {
 			case logAccess:
 				for _, p := range st.Paths {
-					status := 200
+					status, size := 200, 512
 					if len(st.Statuses) > 0 {
 						status = st.Statuses[sent%len(st.Statuses)]
+					}
+					if len(st.Sizes) > 0 {
+						size = st.Sizes[sent%len(st.Sizes)]
 					}
 					method, host, ua, referer := st.Method, st.Host, st.UA, st.Referer
 					if len(st.Methods) > 0 {
@@ -208,8 +212,12 @@ func render(t *testing.T, s scenario) rendered {
 					if ua == "" {
 						ua = defaultUA
 					}
-					fmt.Fprintf(&access, "%s - - [%s] \"%s %s HTTP/1.1\" %d 512 \"%s\" \"%s\" host=%s\n",
-						expand(strings.ReplaceAll(st.IP, "{r}", strconv.Itoa(r)), line), now.Format("02/Jan/2006:15:04:05 -0700"), method, expand(p, line), status, referer, ua, host)
+					user := "-"
+					if st.User != "" {
+						user = expand(st.User, line)
+					}
+					fmt.Fprintf(&access, "%s - %s [%s] \"%s %s HTTP/1.1\" %d %d \"%s\" \"%s\" host=%s\n",
+						expand(strings.ReplaceAll(st.IP, "{r}", strconv.Itoa(r)), line), user, now.Format("02/Jan/2006:15:04:05 -0700"), method, expand(p, line), status, size, referer, ua, host)
 					line++
 					sent++
 					now = now.Add(every)

@@ -630,7 +630,10 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 	}
 
 	if len(opts.AccessLogPaths) > 0 || len(opts.SSHLogPaths) > 0 {
-		var onNotice func(context.Context, anomaly.Notice)
+		var (
+			onNotice func(context.Context, anomaly.Notice)
+			decoys   func(context.Context) ([]string, error)
+		)
 		if opts.Store != nil {
 			if svc.live, err = svc.newLiveBoard(opts.TellLive); err != nil {
 				if ownedRT != nil {
@@ -639,6 +642,7 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 				return nil, err
 			}
 			onNotice = func(_ context.Context, n anomaly.Notice) { svc.live.add(n) }
+			decoys = func(ctx context.Context) ([]string, error) { return decoyPaths(ctx, opts.Store) }
 		}
 		lw, err := anomaly.NewLogTailWatcher(anomaly.LogTailWatcherConfig{
 			AccessLogPaths: opts.AccessLogPaths,
@@ -651,8 +655,9 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 			OnAnomaly: func(wCtx context.Context, ev anomaly.AnomalyEvent) {
 				_ = svc.SubmitAnomaly(wCtx, ev)
 			},
-			OnNotice: onNotice,
-			OnUnread: func(e anomaly.LogError) { svc.reportUnread(core.SourceKindLog, e.Path, e.Err) },
+			OnNotice:   onNotice,
+			DecoyPaths: decoys,
+			OnUnread:   func(e anomaly.LogError) { svc.reportUnread(core.SourceKindLog, e.Path, e.Err) },
 		})
 		if err != nil {
 			if ownedRT != nil {
@@ -1277,7 +1282,15 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		})
 	}
 
-	in, err := loadWakeEvents(ctx, g, opts)
+	shared, err := sharedConfig(g, opts.StateDir, opts.ExplicitConfig)
+	if err != nil {
+		return nil, err
+	}
+	decoys, err := storedDecoyPaths(ctx, shared)
+	if err != nil {
+		return nil, err
+	}
+	in, err := loadWakeEvents(ctx, g, opts, decoys)
 	if err != nil {
 		return nil, err
 	}
@@ -1303,10 +1316,6 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		"events_ingested": len(events),
 	})
 
-	shared, err := sharedConfig(g, opts.StateDir, opts.ExplicitConfig)
-	if err != nil {
-		return nil, err
-	}
 	rawTarget := strings.TrimSpace(opts.Target)
 	if rawTarget == "" && shared != nil && len(shared.Targets) > 0 {
 		rawTarget = shared.Targets[0].ID // resolveWakeTarget looks for the right one of them.
@@ -1515,7 +1524,7 @@ func readTarpitSnapshot(ctx context.Context, path string, limit int) ([]tarpit.T
 	return recs[:limit], []core.UnreadPart{{TargetID: path, Part: fmt.Sprintf("rows after the first %d", limit)}}, nil
 }
 
-func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) (wakeInput, error) {
+func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions, decoys []string) (wakeInput, error) {
 	now := g.nowUTC()
 	var in wakeInput
 
@@ -1554,7 +1563,8 @@ func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) (wak
 				}
 				in.events = append(in.events, ev)
 			},
-			OnNotice: func(_ context.Context, n anomaly.Notice) { in.notices = append(in.notices, n) },
+			OnNotice:   func(_ context.Context, n anomaly.Notice) { in.notices = append(in.notices, n) },
+			DecoyPaths: func(context.Context) ([]string, error) { return decoys, nil },
 		})
 		if err != nil {
 			return in, fmt.Errorf("app: initialize log replay watcher: %w", err)

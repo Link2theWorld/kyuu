@@ -28,6 +28,9 @@ const (
 	// maxTypedPayloads is how many different texts that only mention a payload one source may type within the short window.
 	maxTypedPayloads = 4
 
+	// maxAppRoutes is how many routes that need a session one app calls.
+	maxAppRoutes = 40
+
 	// credential_bridge_path_hunt on a real site: API descriptions alone need this many refused names.
 	bridgeSiteMinPublished = 5
 
@@ -69,7 +72,8 @@ var publishedBridgeKeys = map[string]bool{
 	"openapi_docs": true, "openapi_redoc": true, "openapi_json": true, "openapi_yaml": true, "swagger_json": true,
 	"swagger_yaml": true, "swagger_ui": true, "api_docs": true, "v3_api_docs": true, "api_docs_prefixed": true,
 	"api_redoc": true, "api_openapi_json": true, "v1_docs": true, "v1_redoc": true, "v1_openapi_json": true,
-	"v1_openapi_yaml": true, "wk_openapi_json": true, "config_json": true, "suffix:/openapi.json": true,
+	"v1_openapi_yaml": true, "wk_openapi_json": true, "config_json": true, "config_yaml": true, "docker_compose": true,
+	"dotenv_example": true, "suffix:/openapi.json": true,
 	"suffix:/openapi.yaml": true, "suffix:/swagger.json": true, "suffix:/redoc": true,
 }
 
@@ -99,6 +103,23 @@ func siteDown(status int) bool {
 // guessedWrong reports the answers to a name that does not exist or does not take the request.
 func guessedWrong(status int) bool {
 	return status == 404 || status == 405 || status == 422
+}
+
+// needsSession reports a request that was turned down for who sent it, other than a sign-in.
+func (e *historicalProbe) needsSession() bool {
+	return e.statusReturned == 401 && e.signIn == signInNone
+}
+
+// isAppSignedOut reports whether the answers 401 can come from one app that goes on calling its routes after the session of
+// its user ended, or after its key ran out.
+func isAppSignedOut(events []historicalProbe) bool {
+	routes := make(map[string]bool)
+	for i := range events {
+		if events[i].needsSession() {
+			routes[events[i].normalizedRoute] = true
+		}
+	}
+	return len(routes) <= maxAppRoutes
 }
 
 // servedTo reports whether the source was shown the page with this canonical path.

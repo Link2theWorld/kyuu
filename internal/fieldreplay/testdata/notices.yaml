@@ -57,3 +57,30 @@
   steps:
     - {log: access, ip: "2001:db8:1:{n}::1", every: 5s, repeat: 240, paths: [/]}
     - {log: access, ip: "2001:db8:{r}::1", every: 12ms, repeat: 8000, statuses: [404], paths: ["/{hex}"]}
+
+- id: settings-for-a-stranger
+  title: One request that gets the settings of a site which knows its pages
+  expect: {notices: [live.secret_served]}
+  steps:
+    - {log: access, ip: 203.0.113.60, every: 5s, statuses: [200, 404, 404], sizes: [1911, 146, 146], paths: [/, /old-page, /jobs]}
+    - {log: access, ip: 198.51.100.93, gap: 10m, sizes: [733], paths: [/.env]}
+
+- id: settings-before-anything-else
+  title: The settings of a site are the first thing in its log, and only the next requests show that it knows its pages
+  expect: {notices: [live.secret_served]}
+  steps:
+    - {log: access, ip: 198.51.100.94, sizes: [733], paths: [/.env]}
+    - {log: access, ip: "2001:db8:1:{n}::1", gap: 5m, every: 1m, statuses: [200, 404, 404], sizes: [1911, 146, 146], paths: [/, /old-page, /jobs]}
+
+- id: settings-in-the-folder-of-an-app
+  title: The settings of an app that lies in a folder of the site
+  expect: {notices: [live.secret_served]}
+  steps:
+    - {log: access, ip: 198.51.100.95, every: 1s, statuses: [200, 404, 404], sizes: [733, 146, 146], paths: [/backend/.env, /backend/.env.local, /backend/.env.production]}
+
+- id: copy-of-the-wordpress-settings
+  title: The copy of the WordPress settings that an editor left behind
+  expect: {notices: [live.secret_served]}
+  steps:
+    - {log: access, ip: 203.0.113.60, every: 5s, statuses: [200, 404, 404], sizes: [1911, 146, 146], paths: [/, /old-page, /jobs]}
+    - {log: access, ip: 198.51.100.96, gap: 10m, sizes: [3120], paths: [/wp-config.php.bak]}

@@ -76,6 +76,7 @@ type behaviorTemplate struct {
 // Signals that are missing here never lead to a rule. strix_fixed_ua and machine_cadence are weak on their own.
 // decoy_console_login, decoy_console_data_read and decoy_inference_used describe decoy routes, where a rule would
 // only stop the recording. ssh_auth_success_after_failures and ssh_multi_account_attempt are not HTTP requests.
+// secret_files_taken stays with a source for two hours, so the request in the event can be for any page.
 var behaviorTemplates = []behaviorTemplate{
 	{signal: "offensive_tool_header", headers: []string{"x-artx-key", "x-implant-token"}},
 	{signal: "artex_autonomous_probe"},

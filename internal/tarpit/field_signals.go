@@ -553,6 +553,10 @@ func evaluateFieldSignals(events []longHorizonProbe, otherEvidence, productionLo
 			add(signalClientBundleChain, 10, 10)
 		}
 	}
+	if isGatewayTestBurst(events) {
+		add(signalGatewayTestBurst, 35, 40)
+		evidence = true
+	}
 	if hasMachineCadence(events, now) {
 		add(signalMachineCadence, 10, 5)
 	}

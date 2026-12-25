@@ -22,6 +22,7 @@ const DO = {
   drop: ['收回权限', 'Drop the privileges', '권한 회수', '権限を外す'],
   pass: ['换掉密码', 'Change the password', '비밀번호 교체', 'パスワードを変更'],
   secret: ['更换密钥', 'Replace the key', '키 교체', 'キーを交換'],
+  hide: ['不让访客下载', 'Refuse the download', '다운로드 막기', 'ダウンロードを拒否'],
   mfa: ['打开两步验证', 'Turn on two-step sign-in', '2단계 인증 켜기', '2 段階認証を有効化'],
   wall: ['打开防火墙', 'Turn on the firewall', '방화벽 켜기', 'ファイアウォールを有効化'],
   outbound: ['限制对外连接', 'Limit outbound traffic', '외부 연결 제한', '外部への通信を制限'],
@@ -51,6 +52,7 @@ const GATE = ['AI 网关里有可疑设置', 'The AI gateway has a suspicious se
 
 const RULES = {
   // What the logs show now
+  'live.secret_served': [['{ip} 从网站拿走了 {f}', '{ip} downloaded {f} from the website', '{ip}에서 웹사이트의 {f}을(를) 내려받았습니다', '{ip} がサイトから {f} をダウンロードしました'], 'hide'],
   'live.gateway_change': [['{ip} 改动了 AI 网关', '{ip} changed the AI gateway', '{ip}에서 AI 게이트웨이를 변경했습니다', '{ip} が AI ゲートウェイを変更しました'], 'who'],
   'live.sign_ups': [['{ip} 接连注册了很多账号', '{ip} registered account after account', '{ip}에서 계정을 잇달아 만들었습니다', '{ip} からアカウントが次々に登録されました'], 'captcha'],
   'live.crowd_claims': [['{n} 个地址各来一次，只为注册或领取', '{n} addresses came once each, only to register or claim', '주소 {n}곳이 한 번씩만 와서 가입하거나 혜택을 받아 갔습니다', '{n} 個のアドレスが 1 回ずつ来て、登録や受け取りだけをしました'], 'captcha'],

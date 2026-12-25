@@ -400,7 +400,7 @@ func TestLoadWakeEventsStdinUnknownFieldsSizeBoundAndDisabledTarpitWatcher(t *te
 	gValid := GlobalOptions{
 		Stdin: strings.NewReader(`{"source_ip":"203.0.113.44","user_agent":"Artex-Agent/1.0","path":"/graphql"}`),
 	}
-	in, err := loadWakeEvents(ctx, gValid, WakeOptions{AnomalyJSONPath: "-"})
+	in, err := loadWakeEvents(ctx, gValid, WakeOptions{AnomalyJSONPath: "-"}, nil)
 	if err != nil || len(in.events) != 1 || in.events[0].SourceIP != "203.0.113.44" {
 		t.Fatalf("expected 1 event from g.Stdin, got len=%d err=%v", len(in.events), err)
 	}
@@ -408,7 +408,7 @@ func TestLoadWakeEventsStdinUnknownFieldsSizeBoundAndDisabledTarpitWatcher(t *te
 	gUnknown := GlobalOptions{
 		Stdin: strings.NewReader(`{"source_ip":"203.0.113.44","unknown_field":true}`),
 	}
-	if _, err := loadWakeEvents(ctx, gUnknown, WakeOptions{AnomalyJSONPath: "-"}); err == nil {
+	if _, err := loadWakeEvents(ctx, gUnknown, WakeOptions{AnomalyJSONPath: "-"}, nil); err == nil {
 		t.Fatalf("expected DisallowUnknownFields error on unknown JSON field")
 	}
 
@@ -417,7 +417,7 @@ func TestLoadWakeEventsStdinUnknownFieldsSizeBoundAndDisabledTarpitWatcher(t *te
 	if err := os.WriteFile(bigFile, bytes.Repeat([]byte(" "), maxAnomalyJSONFileBytes+64), 0o600); err != nil {
 		t.Fatalf("write big file: %v", err)
 	}
-	if _, err := loadWakeEvents(ctx, GlobalOptions{}, WakeOptions{AnomalyJSONPath: bigFile}); err == nil {
+	if _, err := loadWakeEvents(ctx, GlobalOptions{}, WakeOptions{AnomalyJSONPath: bigFile}, nil); err == nil {
 		t.Fatalf("expected size limit error for oversized anomaly JSON file")
 	}
 

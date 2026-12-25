@@ -41,7 +41,8 @@ const (
 
 var (
 	// Common / Combined log format: <ip> <ident> <user> [<time>] "<method> <uri> <proto>" <status> <size> ["<ref>" "<ua>"]
-	reCLFLine = regexp.MustCompile(`^(\S+)\s+\S+\s+\S+\s+\[([^\]]+)\]\s+"([A-Z]+)\s+(\S+)(?:\s+[^"]*)?"\s+(\d{3})\s+\S+(?:\s+"([^"]*)"\s+"([^"]*)")?(.*)$`)
+	// A client can send any name for the user, with spaces in it.
+	reCLFLine = regexp.MustCompile(`^(\S+)\s+\S+\s+(\S.*?)\s+\[([^\]]+)\]\s+"([A-Z]+)\s+(\S+)(?:\s+[^"]*)?"\s+(\d{3})\s+(\S+)(?:\s+"([^"]*)"\s+"([^"]*)")?(.*)$`)
 	reKVHost  = regexp.MustCompile(`(?:^|\s)host=([^\s"]+)`)
 	reKVCT    = regexp.MustCompile(`(?:^|\s)(?:ct|content_type)="?([^"\s;]+)`)
 )
@@ -80,7 +81,8 @@ type LogTailWatcherConfig struct {
 	Clock          func() time.Time
 	OnAnomaly      func(context.Context, AnomalyEvent)
 	OnNotice       func(context.Context, Notice)
-	OnUnread       func(LogError) // Run found that it cannot read a log; not repeated until it could read it again
+	DecoyPaths     func(context.Context) ([]string, error) // where KYUU answers itself, asked for before each round
+	OnUnread       func(LogError)                          // Run found that it cannot read a log; not repeated until it could read it again
 }
 
 type tailFileState struct {
@@ -107,12 +109,14 @@ type LogTailWatcher struct {
 	clock        func() time.Time
 	onAnomaly    func(context.Context, AnomalyEvent)
 	onNotice     func(context.Context, Notice)
+	decoyPaths   func(context.Context) ([]string, error)
 	onUnread     func(LogError)
 	correlator   *MultiStageCorrelator
 	httpDetector *tarpit.CadenceDetector
 
 	mu         sync.Mutex
 	files      []*tailFileState
+	decoys     map[string]bool // what decoyPaths returned last
 	sshLRU     *list.List
 	sshSources map[string]*sshSourceWindow
 	sshSalt    [16]byte
@@ -161,6 +165,7 @@ func NewLogTailWatcher(cfg LogTailWatcherConfig) (*LogTailWatcher, error) {
 		clock:        clk,
 		onAnomaly:    cfg.OnAnomaly,
 		onNotice:     cfg.OnNotice,
+		decoyPaths:   cfg.DecoyPaths,
 		onUnread:     cfg.OnUnread,
 		correlator:   corr,
 		httpDetector: tarpit.NewCadenceDetector(tarpit.DetectorConfig{ProductionAccessLogMode: true}),
@@ -195,6 +200,7 @@ func (w *LogTailWatcher) PollOnce(ctx context.Context) (int, error) {
 // poll reads the new lines of every log and returns the logs that it could not read. It reads them in turns, up to the
 // end or until the time is over.
 func (w *LogTailWatcher) poll(ctx context.Context, until time.Time) (int, LogErrors) {
+	w.askForDecoys(ctx)
 	emitted := 0
 	var unread LogErrors
 	open := w.files
@@ -220,6 +226,24 @@ func (w *LogTailWatcher) poll(ctx context.Context, until time.Time) (int, LogErr
 	return emitted, unread
 }
 
+// askForDecoys keeps the paths from before if there is no answer.
+func (w *LogTailWatcher) askForDecoys(ctx context.Context) {
+	if w.decoyPaths == nil {
+		return
+	}
+	paths, err := w.decoyPaths(ctx)
+	if err != nil {
+		return
+	}
+	decoys := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		decoys[strings.ToLower(p)] = true
+	}
+	w.mu.Lock()
+	w.decoys = decoys
+	w.mu.Unlock()
+}
+
 // catchUp leaves out what Run will not get to, and returns how much that is. A flood writes a log faster than a small
 // server reads it, and what happens now matters more than what happened minutes ago.
 func (st *tailFileState) catchUp() int64 {
@@ -237,6 +261,7 @@ func (st *tailFileState) catchUp() int64 {
 // such as `kyuu wake --from-access-log --from-ssh-log`. It reads the logs that it can. A log that is
 // missing, unreadable, or longer than the cap comes back in LogErrors.
 func (w *LogTailWatcher) Drain(ctx context.Context) (int, error) {
+	w.askForDecoys(ctx)
 	var unread LogErrors
 	total := 0
 	open := w.files
@@ -518,10 +543,12 @@ type parsedAccessLog struct {
 	Timestamp          time.Time
 	SourceIP           string
 	Host               string
+	HasUser            bool
 	Method             string
 	Path               string
 	Query              string
 	StatusCode         int
+	ResponseBytes      int
 	UserAgent          string
 	ContentType        string
 	Upgrade            string
@@ -557,6 +584,10 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState)
 		HasExploitPayload:    payload.Exploit || tarpit.ContainsExploitMarkers(entry.Path) || tarpit.ContainsExploitMarkers(entry.UserAgent),
 		TypedPayload:         payload.Typed,
 		SharedSource:         sharedSource(entry.SourceIP),
+		Log:                  st.path,
+		ResponseBytes:        entry.ResponseBytes,
+		HasUser:              entry.HasUser,
+		OwnDecoy:             w.decoys[entry.Markers.CanonicalPath],
 		Markers:              entry.Markers,
 	}
 	assessment := w.httpDetector.Observe(obs)
@@ -614,7 +645,10 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState)
 		}
 	}
 	for _, n := range notices {
-		n.At, n.TargetID, n.Hostname, n.LogHost = entry.Timestamp, w.targetID, host, logHost
+		if n.At.IsZero() {
+			n.At = entry.Timestamp
+		}
+		n.TargetID, n.Hostname, n.LogHost = w.targetID, host, logHost
 		st.notices = append(st.notices, n)
 	}
 	if !ok {
@@ -851,10 +885,18 @@ func parseJSONAccessLogLine(line string, fallbackNow time.Time) (parsedAccessLog
 		}
 	}
 
-	// Status code.
+	// Status code, and the size of the answer.
 	if st, ok := anyToInt(raw["status"]); ok {
 		out.StatusCode = st
 	}
+	for _, k := range []string{"size", "body_bytes_sent", "bytes_sent", "bytes"} {
+		if n, ok := anyToInt(raw[k]); ok {
+			out.ResponseBytes = n
+			break
+		}
+	}
+	user := stringField(raw, "remote_user", "user_id")
+	out.HasUser = user != "" && user != "-"
 
 	// Caddy nested `request` object vs flat Nginx JSON fields.
 	reqMap, _ := raw["request"].(map[string]any)
@@ -957,7 +999,7 @@ func parseJSONAccessLogLine(line string, fallbackNow time.Time) (parsedAccessLog
 
 func parseCLFAccessLogLine(line string, fallbackNow time.Time) (parsedAccessLog, bool) {
 	m := reCLFLine.FindStringSubmatch(line)
-	if len(m) < 6 {
+	if m == nil {
 		return parsedAccessLog{}, false
 	}
 	ip := normalizeSourceIP(stripHostPort(m[1]))
@@ -965,19 +1007,13 @@ func parseCLFAccessLogLine(line string, fallbackNow time.Time) (parsedAccessLog,
 		return parsedAccessLog{}, false
 	}
 	ts := fallbackNow
-	if parsed, err := time.Parse("02/Jan/2006:15:04:05 -0700", m[2]); err == nil {
+	if parsed, err := time.Parse("02/Jan/2006:15:04:05 -0700", m[3]); err == nil {
 		ts = parsed.UTC()
 	}
-	status, _ := strconv.Atoi(m[5])
-	path, query := splitPathQuery(m[4])
-	ua := ""
-	if len(m) >= 8 {
-		ua = m[7]
-	}
-	extra := ""
-	if len(m) >= 9 {
-		extra = m[8]
-	}
+	status, _ := strconv.Atoi(m[6])
+	size, _ := strconv.Atoi(m[7]) // "-" without an answer
+	path, query := splitPathQuery(m[5])
+	ua, extra := m[9], m[10]
 	host := ""
 	if hm := reKVHost.FindStringSubmatch(extra); len(hm) >= 2 {
 		host = hm[1]
@@ -987,19 +1023,21 @@ func parseCLFAccessLogLine(line string, fallbackNow time.Time) (parsedAccessLog,
 		ct = cm[1]
 	}
 	return parsedAccessLog{
-		Timestamp:   ts,
-		SourceIP:    ip,
-		Host:        host,
-		Method:      m[3],
-		Path:        path,
-		Query:       query,
-		StatusCode:  status,
-		UserAgent:   ua,
-		ContentType: ct,
+		Timestamp:     ts,
+		SourceIP:      ip,
+		HasUser:       m[2] != "-" && m[2] != `""`,
+		Host:          host,
+		Method:        m[4],
+		Path:          path,
+		Query:         query,
+		StatusCode:    status,
+		ResponseBytes: size,
+		UserAgent:     ua,
+		ContentType:   ct,
 		Markers: tarpit.InspectRequest(tarpit.RequestInspection{
-			RawTarget: m[4],
+			RawTarget: m[5],
 			Host:      host,
-			Header:    http.Header{"Referer": {m[6]}, "User-Agent": {ua}},
+			Header:    http.Header{"Referer": {m[8]}, "User-Agent": {ua}},
 		}),
 	}, true
 }
@@ -1015,11 +1053,9 @@ func cleanRegularLogPath(raw string) (string, error) {
 	return filepath.Clean(p), nil
 }
 
-func splitPathQuery(rawURI string) (string, string) {
-	if q := strings.IndexByte(rawURI, '?'); q >= 0 {
-		return rawURI[:q], rawURI[q+1:]
-	}
-	return rawURI, ""
+func splitPathQuery(rawURI string) (path, query string) {
+	path, query, _ = strings.Cut(tarpit.OriginForm(rawURI), "?")
+	return path, query
 }
 
 func stripHostPort(raw string) string {

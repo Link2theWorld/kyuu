@@ -795,7 +795,7 @@ func outcomeSignal(signals []string) bool {
 	for _, s := range signals {
 		switch s {
 		case "ssh_auth_success_after_failures", "auth_success_after_failures", "ssh_login_after_web_probe",
-			"decoy_console_login", "decoy_console_data_read", "decoy_inference_used":
+			"decoy_console_login", "decoy_console_data_read", "decoy_inference_used", "secret_files_taken":
 			return true
 		}
 	}

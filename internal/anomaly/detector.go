@@ -22,14 +22,14 @@ const (
 // prioritySignals survive the maxEventSignals limit, most important first. The rest is cut in
 // alphabetical order.
 var prioritySignals = []string{
-	"auth_success_after_failures", signalSSHAuthSuccess, "decoy_console_data_read", "decoy_console_login", "decoy_inference_used",
+	"auth_success_after_failures", signalSSHAuthSuccess, "secret_files_taken", "decoy_console_data_read", "decoy_console_login", "decoy_inference_used",
 	"internal_canary_triggered", "decoy_credential_used", "external_decoy_value_used",
 	"multi_port_stage_progression", "multi_stage_ai_campaign",
 	"exploit_payload_detected", "jwt_alg_none_probe", "oob_callback_in_request", "offensive_tool_header",
 	"artex_autonomous_probe", "artex_framework_ua",
 	"path_normalization_probe", "forged_oauth_callback", "auth_path_variant_sweep", "account_recovery_abuse",
 	"forbidden_diff_fuzz", "client_bundle_recon_chain", "nonexistent_path_probe",
-	"proxy_bypass_header_probe", "credential_bridge_path_hunt",
+	"proxy_bypass_header_probe", "credential_bridge_path_hunt", "gateway_test_burst",
 }
 
 // boundSignals deduplicates and sorts signals. Over the limit, prioritySignals are kept first.
@@ -122,8 +122,9 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 	hasRecoveryAbuse := sigSet["account_recovery_abuse"]
 	hasPathNorm := sigSet["path_normalization_probe"]
 	hasToolHeader := sigSet["offensive_tool_header"]
+	hasGatewayTests := sigSet["gateway_test_burst"]
 	fieldAgentSignals := 0
-	for _, flag := range []bool{hasForbiddenDiff, hasAuthVariants, hasRecoveryAbuse, hasPathNorm, hasToolHeader} {
+	for _, flag := range []bool{hasForbiddenDiff, hasAuthVariants, hasRecoveryAbuse, hasPathNorm, hasToolHeader, hasGatewayTests} {
 		if flag {
 			fieldAgentSignals++
 		}
@@ -201,6 +202,11 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 			sev = core.RiskCritical
 			confidence = maxInt(confidence, 92)
 		}
+	case sigSet["secret_files_taken"]:
+		cat = CategoryExploitAttempt
+		sev = core.RiskHigh
+		confidence = maxInt(84, maxInt(agentScore, scannerScore))
+		mitre = []string{"T1552.001", "T1595.003"}
 	case hasProxyBypass || hasCredBridge:
 		cat = CategoryAIPentestAgent
 		sev = core.RiskHigh
@@ -212,7 +218,7 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 		sev = core.RiskHigh
 		confidence = maxInt(82, maxInt(agentScore, scannerScore))
 		mitre = []string{"T1190", "T1595.002"}
-	case hasToolHeader || hasForbiddenDiff || hasAuthVariants || hasPathNorm:
+	case hasToolHeader || hasForbiddenDiff || hasAuthVariants || hasPathNorm || hasGatewayTests:
 		cat = CategoryAIPentestAgent
 		sev = core.RiskHigh
 		confidence = maxInt(80, maxInt(agentScore, scannerScore))

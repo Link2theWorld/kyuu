@@ -50,6 +50,7 @@ type longHorizonProbe struct {
 	ordinary           bool // asked for without anybody guessing the name, see lookedForEverywhere and partOfPage
 	fromPage           bool // an error answer to a request of a page that the source was shown
 	crawler            bool // GET or HEAD in the name of a crawler
+	hasUser            bool // see ProbeObservation.HasUser
 	signIn             signInResult
 	field              fieldProbe
 }

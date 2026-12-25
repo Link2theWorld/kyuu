@@ -460,7 +460,7 @@ func signalStage(signal string) (killChainStage, bool) {
 		"active_host_compromise", "oob_exfiltration_endpoint",
 		"auth_success_after_failures", signalSSHAuthSuccess, "oob_callback_in_request",
 		"offensive_tool_header", "decoy_console_login", "decoy_console_data_read",
-		"decoy_inference_used":
+		"decoy_inference_used", "secret_files_taken", "gateway_test_burst":
 		return stageExploitOrCanary, true
 	}
 	return "", false

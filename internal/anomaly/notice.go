@@ -10,8 +10,8 @@ import (
 // Notice is something in a log that the owner of the server should hear about although it is no attack by itself. It does
 // not wake the defense, and nobody gets blocked for it.
 type Notice struct {
-	Rule     string // one of those in core for live findings
-	At       time.Time
+	Rule     string    // one of those in core for live findings
+	At       time.Time // of the request that it is about, which can be an earlier one
 	TargetID string
 	Hostname string // the site
 	LogHost  string // see MetaLogHost
@@ -36,6 +36,9 @@ func accessNotices(entry *parsedAccessLog, assessment *tarpit.DetectionAssessmen
 	}
 	if change := tarpit.GatewayChange(entry.Method, entry.Path); change != "" && entry.StatusCode >= 200 && entry.StatusCode < 300 && !sharedSource(entry.SourceIP) {
 		out = append(out, Notice{Rule: core.RuleLiveGatewayChange, Client: client, Evidence: map[string]any{"change": change, "request": request}})
+	}
+	for _, f := range assessment.Given {
+		out = append(out, Notice{Rule: core.RuleLiveSecretServed, At: f.At, Client: f.Client, Evidence: map[string]any{"file": core.SanitizeUntrustedText(f.Path, 160)}})
 	}
 	for _, c := range assessment.Crowds {
 		if !c.Network.IsValid() { // nobody can block clients from everywhere

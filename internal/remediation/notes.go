@@ -53,6 +53,9 @@ var notes = map[string]string{
 	"programs_stay":      "Programs of {account} go on running: {programs}. To end them: {command}",
 
 	// What the logs show, see live.go.
+	"live_look_at_file":   "Open {file} in a browser. If it shows no passwords or keys, there is nothing to do.",
+	"live_hide_file":      "Otherwise move the file out of the folder of the website first. If it has to stay there, let the web server refuse it.",
+	"live_replace_all":    "Then replace all passwords and keys in it. Others may have them by now.",
 	"live_own_change":     "If it was your team, add {client} to auto_defense.ignore_cidrs in kyuu.yaml. KYUU then leaves it out.",
 	"live_who_changed":    "Ask your team who changed it.",
 	"live_undo_change":    "If it was a stranger, delete the keys, models and tools that were added in the gateway, and replace its master key.",

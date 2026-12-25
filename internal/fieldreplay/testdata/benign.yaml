@@ -334,3 +334,103 @@
   steps:
     - {log: ssh, ip: 203.0.113.54, kind: accepted_publickey, user: alice}
     - {log: access, ip: 203.0.113.54, every: 25s, method: POST, statuses: [200], paths: [/key/generate, /model/new, /config/update, /v1/mcp/server]}
+
+# The site of the next scenarios has a start page of 1911 bytes and does not have some pages.
+- id: benign-code-host
+  benign: true
+  title: A reader of public repositories whose files have the names of secret ones
+  steps:
+    - {log: access, ip: 203.0.113.60, every: 5s, statuses: [200, 404, 404], sizes: [1911, 146, 146], paths: [/, /old-page, /jobs]}
+    - {log: access, ip: 203.0.113.61, every: 9s, sizes: [21410, 64, 118, 402, 733, 291], paths: [/alice/web, /alice/web/raw/branch/main/.npmrc, /alice/dotfiles/raw/branch/main/.netrc, /alice/dotfiles/raw/branch/main/.my.cnf, /alice/web/raw/branch/main/.env, /alice/web/src/branch/main/.docker/config.json]}
+
+- id: benign-documentation-with-examples
+  benign: true
+  title: A reader of documentation who downloads its examples
+  steps:
+    - {log: access, ip: 203.0.113.60, every: 5s, statuses: [200, 404, 404], sizes: [1911, 146, 146], paths: [/, /old-page, /jobs]}
+    - {log: access, ip: 203.0.113.62, every: 9s, sizes: [9120, 311, 402, 1480, 911], paths: [/docs/secrets, /docs/examples/secrets.yaml, /examples/.env, /examples/docker-compose.yml, /examples/config.yaml]}
+
+- id: benign-published-settings
+  benign: true
+  title: A visitor of a site where somebody publishes the settings of their own computer
+  steps:
+    - {log: access, ip: 203.0.113.60, every: 5s, statuses: [200, 404, 404], sizes: [1911, 146, 146], paths: [/, /old-page, /jobs]}
+    - {log: access, ip: 203.0.113.63, every: 9s, sizes: [64, 402, 291, 733, 118], paths: [/.npmrc, /.my.cnf, /.docker/config.json, /dotfiles/.env, /dotfiles/.netrc]}
+
+- id: benign-published-install-files
+  benign: true
+  title: The install guide of a project whose site serves the files for it
+  steps:
+    - {log: access, ip: 203.0.113.60, every: 5s, statuses: [200, 404, 404], sizes: [1911, 146, 146], paths: [/, /old-page, /jobs]}
+    - {log: access, ip: 203.0.113.64, every: 4s, sizes: [2413, 911, 1620], ua: curl/8.5.0, paths: [/docker-compose.yml, /.env.example, /config.yaml]}
+
+- id: benign-many-installations
+  benign: true
+  title: Twenty people who follow the same install guide within five minutes
+  steps:
+    - {log: access, ip: "2001:db8:{r}::1", every: 5s, repeat: 20, sizes: [2413, 911], ua: curl/8.5.0, paths: [/docker-compose.yml, /.env.example]}
+
+- id: benign-page-for-every-name
+  benign: true
+  title: A program that asks for two secret files on a site which shows its start page for every name
+  steps:
+    - {log: access, ip: 203.0.113.60, every: 5s, statuses: [200, 404, 404], sizes: [1911, 146, 40], paths: [/, /assets/missing.js, /api/none]}
+    - {log: access, ip: 203.0.113.65, every: 3s, sizes: [5432], ua: Go-http-client/1.1, paths: [/.env, /.git/config]}
+
+- id: benign-page-about-the-missing-one
+  benign: true
+  title: A program that asks for two secret files on a site which answers missing pages with 200 and their name
+  steps:
+    - {log: access, ip: 203.0.113.60, sizes: [8123], paths: [/]}
+    - {log: access, ip: 203.0.113.66, every: 3s, sizes: [3010, 3024], ua: Go-http-client/1.1, paths: [/.env, /.git/config]}
+
+- id: benign-subscription
+  benign: true
+  title: A home with a proxy program that downloads config.yaml, an editor that asks the AI gateway for its models, and the console of the gateway in a browser
+  steps:
+    - {log: access, ip: 203.0.113.60, every: 5s, statuses: [200, 404, 404], sizes: [1911, 146, 146], paths: [/, /old-page, /jobs]}
+    - {log: access, ip: 203.0.113.67, every: 30m, repeat: 6, sizes: [48211], ua: clash-verge/v2.4.3, paths: [/config.yaml]}
+    - {log: access, ip: 203.0.113.67, every: 2s, sizes: [3361, 2210], ua: axios/1.7.9, paths: [/v1/model/info, /v1/models]}
+    - {log: access, ip: 203.0.113.67, every: 150ms, sizes: [900, 1200, 640], referer: "https://app.example.test/ui/", paths: [/user/info, "/key/list?page=1", /team/list]}
+    - {log: access, ip: 203.0.113.67, sizes: [48211], ua: clash-verge/v2.4.3, paths: [/config.yaml]}
+
+- id: benign-gateway-console
+  benign: true
+  title: The administrator of an AI gateway who opens the pages of its console one after the other
+  steps:
+    - {log: access, ip: 203.0.113.68, every: 100ms, sizes: [3120, 20110, 20111], paths: [/ui/, /ui/_next/static/chunks/a.js, /ui/_next/static/chunks/b.js]}
+    - {log: access, ip: 203.0.113.68, gap: 45s, every: 150ms, sizes: [900, 1200, 640, 777, 505, 3100], paths: [/user/info, "/key/list?page=1", /key/aliases, /team/list, /organization/list, "/v2/model/info?page=1"]}
+    - {log: access, ip: 203.0.113.68, gap: 45s, every: 150ms, sizes: [900, 1200, 640, 777], paths: ["/spend/logs/ui?page=1", /global/spend/logs, /tag/list, /user/list]}
+    - {log: access, ip: 203.0.113.68, gap: 45s, every: 150ms, sizes: [901, 1201, 641, 778], paths: [/model/info, /model_group/info, /credentials, /public/litellm_model_cost_map]}
+    - {log: access, ip: 203.0.113.68, gap: 45s, every: 150ms, sizes: [902, 1202, 642, 779, 80], paths: [/router/settings, /cache/settings, /get/config/callbacks, "/config/list?config_type=general_settings", "/config/field/info?field_name=store_model_in_db"]}
+    - {log: access, ip: 203.0.113.68, gap: 45s, every: 150ms, sizes: [903, 1203], paths: [/guardrails/list, /v1/mcp/server]}
+
+- id: benign-gateway-tests
+  benign: true
+  title: The administrator of an AI gateway, signed in to the server with a key, tests five connections and six versions of a guardrail
+  steps:
+    - {log: ssh, ip: 203.0.113.69, kind: accepted_publickey, user: alice}
+    - {log: access, ip: 203.0.113.69, every: 9s, repeat: 5, method: POST, sizes: [310], paths: [/health/test_connection]}
+    - {log: access, ip: 203.0.113.69, every: 14s, repeat: 6, method: POST, sizes: [190], paths: [/guardrails/test_custom_code]}
+
+- id: benign-backup-behind-a-password
+  benign: true
+  title: An owner who downloads the backup and the settings of the site with the password that the server asks for
+  steps:
+    - {log: access, ip: 203.0.113.60, every: 5s, statuses: [200, 404, 404], sizes: [1911, 146, 146], paths: [/, /old-page, /jobs]}
+    - {log: access, ip: 203.0.113.70, statuses: [401], sizes: [179], paths: [/backup.sql]}
+    - {log: access, ip: 203.0.113.70, gap: 9s, every: 4s, user: alice, sizes: [2811904, 733], paths: [/backup.sql, /.env]}
+
+- id: benign-gateway-console-after-the-session-ended
+  benign: true
+  title: The administrator of an AI gateway comes back to an open console, signs in again and goes on
+  steps:
+    - {log: access, ip: 203.0.113.71, every: 80ms, statuses: [401], paths: [/user/info, "/key/list?page=1", /key/aliases, /team/list, /organization/list, "/v2/model/info?page=1", /model/info, /model_group/info, /credentials, /user/list, /global/spend/logs, /guardrails/list, /v1/mcp/server, /get/config/callbacks, /config/list, /tag/list, /router/settings, /cache/settings]}
+    - {log: access, ip: 203.0.113.71, gap: 20s, method: POST, statuses: [200], paths: [/v2/login]}
+    - {log: access, ip: 203.0.113.71, gap: 1s, every: 80ms, statuses: [200], paths: [/user/info, "/key/list?page=1&size=50", /key/aliases, /team/list, /organization/list, "/v2/model/info?page=1&size=50", /model/info, /model_group/info, /credentials, /user/list, /global/spend/logs, /guardrails/list, /v1/mcp/server, /get/config/callbacks, /config/list, /tag/list, /router/settings, /cache/settings]}
+
+- id: benign-program-whose-key-ran-out
+  benign: true
+  title: A program goes on calling an AI gateway after its key ran out
+  steps:
+    - {log: access, ip: 203.0.113.72, every: 2s, repeat: 60, ua: "OpenAI/Python 1.109.1", methods: [GET, POST, POST, POST], statuses: [401], paths: [/v1/models, /v1/chat/completions, /v1/embeddings, /v1/responses]}

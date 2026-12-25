@@ -415,6 +415,7 @@ func alertVars(f core.Finding, v FindingView) map[string]string {
 	}
 	if f.Live() {
 		put("ip", first("client"))
+		put("f", first("file"))
 		put("n", first("requests_per_minute", "clients", "count"))
 		return vars
 	}
