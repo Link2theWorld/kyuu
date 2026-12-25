@@ -7,7 +7,12 @@ export LC_ALL=C # files can have bytes that are no characters elsewhere
 copies=$1 dir=$2 repo=$3 file=$4 places=$5 group=$6
 shift 6
 for f; do set -- "$@" -f "$f"; shift; done
-settings() { docker compose --project-directory "$dir" "$@" config 2>/dev/null; }
+# Versions 2.21 to 2.38 of docker compose run git for a file that another one includes, and git runs what .env names. They
+# also write what they fetch where .env says. So nothing is fetched here, and there is no program to run.
+settings() {
+    PATH=/dev/null COMPOSE_EXPERIMENTAL_GIT_REMOTE=false COMPOSE_EXPERIMENTAL_OCI_REMOTE=false \
+        "$(command -v docker)" compose --project-directory "$dir" "$@" config 2>/dev/null
+}
 # Whoever can write to the directory can put a link to any file there at any time. So a file is opened, and what is
 # open is checked and changed.
 it=/proc/self/fd/3
