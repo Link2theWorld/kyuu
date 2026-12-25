@@ -67,6 +67,12 @@ sha256_file() {
         echo "unreadable"
         return 0
     fi
+    # A file that is mostly holes takes no room, and reading it takes hours. Everybody can leave one in /tmp.
+    size_f=$(stat -L -c '%s' "$target_f" 2>/dev/null || stat -L -f '%z' "$target_f" 2>/dev/null || echo 0)
+    if [ "$size_f" -ge 1000000000 ]; then
+        echo "unavailable"
+        return 0
+    fi
     out_h=""
     if command -v sha256sum >/dev/null 2>&1; then
         out_h=$(sha256sum "$target_f" 2>/dev/null | awk '{print $1}' || true)
@@ -644,7 +650,7 @@ inspect_profile_file() {
     disp=$(real_path "$pf")
     phash=$(sha256_file "$pf")
     printf 'PROFILE_FILE\tpath=%s\tsha256=%s\tattributes=%s\n' "$disp" "$phash" "$(locked "$pf")"
-    awk '{ print NR, $0 }' "$pf" | sanitize_forensic_stream | awk -v p="$disp" -v account="${2:-}" '
+    head -c 1000000 "$pf" | awk '{ print NR, $0 }' | sanitize_forensic_stream | awk -v p="$disp" -v account="${2:-}" '
         { n = $1; sub(/^[0-9]+ /, "") }
         !/^[[:space:]]*#/ && NF > 0 {
             low = tolower($0)
