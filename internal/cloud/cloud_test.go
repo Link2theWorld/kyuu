@@ -177,6 +177,7 @@ func TestAWSCollectorSigV4ZeroSecretAndStaleIAMRules(t *testing.T) {
 		findings = append(findings, fs...)
 	}
 
+	findings = writePlans(t, findings, facts)
 	assertCopyRulesAndNoSecrets(t, findings, poisonSecret, rawAWSKey95d, rawAWSKey195d, rawAWSKeyFresh)
 
 	byRule := make(map[string][]core.Finding)
@@ -200,17 +201,11 @@ func TestAWSCollectorSigV4ZeroSecretAndStaleIAMRules(t *testing.T) {
 		t.Errorf("95d IAM key severity = %s, want HIGH", sevByUser["ci-bot"])
 	}
 
-	if len(byRule[cloud.RuleCloudIAMMissingSTSOIDC]) != 1 {
-		t.Errorf("expected 1 missing STS/OIDC finding, got %d", len(byRule[cloud.RuleCloudIAMMissingSTSOIDC]))
-	}
 	if len(byRule[cloud.RuleCloudIAMPrivilegedMissingMFA]) != 1 {
 		t.Errorf("expected 1 privileged console user missing MFA finding, got %d", len(byRule[cloud.RuleCloudIAMPrivilegedMissingMFA]))
 	}
 	if len(byRule[cloud.RuleCloudSGUnrestrictedMgmtPort]) != 1 || byRule[cloud.RuleCloudSGUnrestrictedMgmtPort][0].Severity != core.RiskHigh {
 		t.Errorf("expected 1 HIGH unrestricted SG mgmt/DB finding, got %+v", byRule[cloud.RuleCloudSGUnrestrictedMgmtPort])
-	}
-	if len(byRule[cloud.RuleCloudSGUnrestrictedEgress]) != 1 {
-		t.Errorf("expected 1 unrestricted SG egress finding, got %d", len(byRule[cloud.RuleCloudSGUnrestrictedEgress]))
 	}
 }
 
@@ -258,7 +253,7 @@ func TestMultiCloudProvidersHetznerDOVultrAndGCP(t *testing.T) {
 		_, _ = w.Write([]byte(`{"firewall_groups":[{"id":"vfg-1","description":"vultr-sg","instance_count":1}]}`))
 	})
 	mux.HandleFunc("/vultr/firewalls/vfg-1/rules", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"firewall_rules":[{"id":1,"action":"accept","protocol":"tcp","port":"3389","subnet":"0.0.0.0","subnet_size":0,"ip_type":"v4"}]}`))
+		_, _ = w.Write([]byte(`{"firewall_rules":[{"id":1,"action":"accept","protocol":"tcp","port":"3000","subnet":"0.0.0.0","subnet_size":0,"ip_type":"v4"}]}`))
 	})
 
 	// GCP
@@ -327,23 +322,24 @@ func TestMultiCloudProvidersHetznerDOVultrAndGCP(t *testing.T) {
 		}
 		findings = append(findings, fs...)
 	}
+	findings = writePlans(t, findings, allFacts)
 	assertCopyRulesAndNoSecrets(t, findings, poisonGCPPrivateKey)
 
-	sgMgmtCount := 0
+	sgMgmtCount, sgOpenCount := 0, 0
 	gcpStaleKeyFound := false
 	for _, f := range findings {
 		if f.RuleID == cloud.RuleCloudSGUnrestrictedMgmtPort {
 			sgMgmtCount++
 		}
+		if f.RuleID == cloud.RuleCloudSGOpenPort {
+			sgOpenCount++
+		}
 		if f.RuleID == cloud.RuleCloudIAMStaleAccessKey && strings.Contains(f.Asset.ID, "gcp:") && f.Severity == core.RiskCritical {
 			gcpStaleKeyFound = true
 		}
-		if f.RuleID == cloud.RuleCloudIAMMissingSTSOIDC && strings.Contains(f.Asset.ID, "gcp:") {
-			t.Errorf("GCP had active Workload Identity Pool so missing_sts_oidc should NOT trigger: %+v", f)
-		}
 	}
-	if sgMgmtCount != 4 {
-		t.Errorf("expected 4 unrestricted management port findings (Hetzner/DO/Vultr/GCP), got %d", sgMgmtCount)
+	if sgMgmtCount != 3 || sgOpenCount != 1 {
+		t.Errorf("expected 3 open ports of owners (Hetzner/DO/GCP) and port 3000 at Vultr, got %d and %d", sgMgmtCount, sgOpenCount)
 	}
 	if !gcpStaleKeyFound {
 		t.Errorf("expected CRITICAL stale GCP service account key (>180d) finding")

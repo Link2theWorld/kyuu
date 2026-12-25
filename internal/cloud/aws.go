@@ -368,11 +368,13 @@ type awsIPPermJSON struct {
 }
 
 type awsIPRangeJSON struct {
-	CidrIp string `json:"CidrIp"`
+	CidrIp      string `json:"CidrIp"`
+	Description string `json:"Description"`
 }
 
 type awsIPv6JSON struct {
-	CidrIpv6 string `json:"CidrIpv6"`
+	CidrIpv6    string `json:"CidrIpv6"`
+	Description string `json:"Description"`
 }
 
 type awsDescribeSecurityGroupsXML struct {
@@ -389,11 +391,17 @@ type awsSecurityGroupXML struct {
 }
 
 type awsIPPermXML struct {
-	IpProtocol string   `xml:"ipProtocol"`
-	FromPort   int      `xml:"fromPort"`
-	ToPort     int      `xml:"toPort"`
-	IPv4CIDRs  []string `xml:"ipRanges>item>cidrIp"`
-	IPv6CIDRs  []string `xml:"ipv6Ranges>item>cidrIpv6"`
+	IpProtocol string `xml:"ipProtocol"`
+	FromPort   int    `xml:"fromPort"`
+	ToPort     int    `xml:"toPort"`
+	V4         []struct {
+		CIDR        string `xml:"cidrIp"`
+		Description string `xml:"description"`
+	} `xml:"ipRanges>item"`
+	V6 []struct {
+		CIDR        string `xml:"cidrIpv6"`
+		Description string `xml:"description"`
+	} `xml:"ipv6Ranges>item"`
 }
 
 func (c *AWSCollector) collectEC2SecurityGroups(
@@ -455,11 +463,11 @@ func convertXMLPerms(in []awsIPPermXML) []awsIPPermJSON {
 			FromPort:   p.FromPort,
 			ToPort:     p.ToPort,
 		}
-		for _, c4 := range p.IPv4CIDRs {
-			item.IpRanges = append(item.IpRanges, awsIPRangeJSON{CidrIp: c4})
+		for _, r := range p.V4 {
+			item.IpRanges = append(item.IpRanges, awsIPRangeJSON{CidrIp: r.CIDR, Description: r.Description})
 		}
-		for _, c6 := range p.IPv6CIDRs {
-			item.Ipv6Ranges = append(item.Ipv6Ranges, awsIPv6JSON{CidrIpv6: c6})
+		for _, r := range p.V6 {
+			item.Ipv6Ranges = append(item.Ipv6Ranges, awsIPv6JSON{CidrIpv6: r.CIDR, Description: r.Description})
 		}
 		out = append(out, item)
 	}
@@ -474,15 +482,15 @@ func buildAWSFirewallFacts(
 	var facts []core.Fact
 	for idx, p := range perms {
 		proto, fromPort, toPort := normalizeAWSProtocolPorts(p.IpProtocol, p.FromPort, p.ToPort)
-		var cidrs []string
+		var cidrs, about []string
 		for _, r := range p.IpRanges {
 			if c := strings.TrimSpace(r.CidrIp); c != "" {
-				cidrs = append(cidrs, c)
+				cidrs, about = append(cidrs, c), append(about, r.Description)
 			}
 		}
 		for _, r := range p.Ipv6Ranges {
 			if c := strings.TrimSpace(r.CidrIpv6); c != "" {
-				cidrs = append(cidrs, c)
+				cidrs, about = append(cidrs, c), append(about, r.Description)
 			}
 		}
 		for cIdx, cidr := range cidrs {
@@ -499,6 +507,7 @@ func buildAWSFirewallFacts(
 				"to_port":          toPort,
 				"cidr":             cidr,
 				"open_to_world":    IsWorldOpenCIDR(cidr),
+				"rule_description": about[cIdx],
 				"action":           "allow",
 				"attached_targets": attached,
 			}))

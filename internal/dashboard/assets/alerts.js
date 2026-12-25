@@ -80,6 +80,7 @@ const RULES = {
   'network.nonstandard_origin_api_exposed': [['{port} 端口绕过了防护，直接对外', 'Port {port} bypasses protection and faces the internet', '{port} 포트가 보호를 우회해 외부에 열려 있습니다', 'ポート {port} が防御を迂回して外部に公開されています'], 'inside'],
   'k8s.exposed_management_service': [OPEN, 'inside'],
   'cloud.sg_unrestricted_mgmt_port': [['云防火墙让全网都能连管理端口', 'The cloud firewall lets anyone reach an admin port', '클라우드 방화벽이 관리 포트를 모두에게 열어 두었습니다', 'クラウドのファイアウォールが管理ポートを全開にしています'], 'inside'],
+  'cloud.sg_open_port': [['云防火墙对所有人放开了 {port} 端口', 'The cloud firewall lets everybody in on port {port}', '클라우드 방화벽이 {port} 포트를 모두에게 열어 두었습니다', 'クラウドのファイアウォールがポート {port} を誰にでも開けています'], 'review'],
   'zt04.eastwest_unsegmented_service': [['内部机器之间没有隔开，都能连 {p}', 'Every internal machine can reach {p}', '내부의 모든 서버가 {p}에 접속할 수 있습니다', '内部のどのマシンからも {p} に接続できます'], 'inside'],
 
   // Accounts and keys
@@ -97,7 +98,6 @@ const RULES = {
   'org.deploy_key_read_write': [['有把部署钥匙能改代码', 'A deploy key can change your code', '배포 키로 코드를 바꿀 수 있습니다', 'デプロイ用の鍵でコードを変更できます'], 'drop'],
   'cloud.iam_privileged_missing_mfa': [['云管理员 {u} 没开两步验证', 'Cloud admin {u} has no two-step sign-in', '클라우드 관리자 {u}이(가) 2단계 인증을 쓰지 않습니다', 'クラウド管理者 {u} が 2 段階認証を使っていません'], 'mfa'],
   'cloud.iam_stale_access_key': [['云账号的旧密钥还能用', 'An old cloud key still works', '오래된 클라우드 키가 아직 살아 있습니다', '古いクラウドのキーがまだ使えます'], 'secret'],
-  'cloud.iam_missing_sts_oidc': [['云账号在用永不过期的密钥', 'The cloud account uses keys that never expire', '클라우드 계정이 만료되지 않는 키를 쓰고 있습니다', 'クラウドアカウントが無期限のキーを使っています'], 'expire'],
 
   // Passwords and secrets
   'secrets.plaintext_compose_credential': [SHARED_FILE, 'drop'],
@@ -139,7 +139,6 @@ const RULES = {
 
   // Outbound traffic
   'egress.allow_all_outbound': [['服务器可以随意连外网', 'The server can connect anywhere', '서버가 어디로든 연결할 수 있습니다', 'サーバーがどこにでも接続できます'], 'outbound'],
-  'cloud.sg_unrestricted_egress': [['云服务器可以随意连外网', 'The cloud server can connect anywhere', '클라우드 서버가 어디로든 연결할 수 있습니다', 'クラウドサーバーがどこにでも接続できます'], 'outbound'],
   'egress.bare_public_ip_connection': [['{p} 在连一个陌生地址', '{p} is connecting to an unknown address', '{p}이(가) 낯선 주소에 연결하고 있습니다', '{p} が見知らぬアドレスに接続しています'], 'who'],
   'egress.suspicious_long_connection': [['{p} 一直连着一个陌生地址', '{p} keeps a long connection to an unknown address', '{p}이(가) 낯선 주소에 계속 연결되어 있습니다', '{p} が見知らぬアドレスに接続し続けています'], 'who'],
   'egress.unauthorized_external_endpoint': [['{p} 连了名单外的地址', '{p} connected to an address not on the list', '{p}이(가) 목록에 없는 주소에 연결했습니다', '{p} が許可リスト外のアドレスに接続しました'], 'who'],

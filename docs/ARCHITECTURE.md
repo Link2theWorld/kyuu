@@ -453,14 +453,15 @@ flowchart TD
   TRUST --> ORPH["Orphan SSH key rule"]
   AK --> ORPH
   IK --> F2["cloud.iam_stale_access_key"]
-  FW --> F3["cloud.sg_unrestricted_mgmt_port / cloud.sg_unrestricted_egress"]
+  FW --> F3["cloud.sg_unrestricted_mgmt_port / cloud.sg_open_port"]
   POD --> F4["k8s.privileged_pod / k8s.root_container / k8s.sensitive_hostpath"]
   CRB --> F5["k8s.cluster_admin_binding"]
 ```
 
 - **Trusted keys:** active Org members emit both `org.member_ssh_key` and `trust.github_key`; suspended or offboarded members emit only `org.member_ssh_key`, so their keys are never trusted and can be correlated.
 - **Offboarded identity path:** an identity marked suspended, deprovisioned, or offboarded in an IdP or Org is matched against host `authorized_keys` (by fingerprint or comment), host usernames, cloud IAM users, and active access keys. The resulting finding carries the host SSH reachability and group membership (for example `docker` or `sudo`), so the path reads as one sentence: offboarded user, key still on host, host SSH reachable, account equivalent to root.
-- **Stale keys:** `cloud.iam_stale_access_key` flags active keys older than 90 days; `cloud.iam_missing_sts_oidc` flags accounts with long-lived keys and no OIDC federation.
+- **Stale keys:** `cloud.iam_stale_access_key` flags active keys older than 90 days.
+- **Cloud firewalls:** `cloud.sg_unrestricted_mgmt_port` reports a rule that lets everybody reach a login or a service for its owner. When the audit read every server behind the firewall, the servers say what answers on a port. Otherwise the number of the port has to do: one that speaks for a single service counts as that service, and one that many programs use (3000, 8000, 9000) gives the low reminder `cloud.sg_open_port`.
 - **Kubernetes:** system namespaces (`kube-system`, `kube-public`, `kube-node-lease`) are tagged so rules can separate platform components from business workloads.
 
 ---

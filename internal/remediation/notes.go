@@ -158,6 +158,18 @@ var notes = map[string]string{
 	"no_fixed_dependency":  "There is no fixed version of {package} yet, and attackers use the hole. If the program works without it, take it out of {manifest}.",
 	"malicious_package":    "{package} {installed} contains malicious code. Take it out of {manifest} or set another version, then install again. Change every password and key that the program can read.",
 	"pip_conflict":         "If another package in {manifest} does not accept the new version, pip reports a conflict and changes nothing. Raise the version of that package first, then run the command again.",
+
+	// Fixes that do not run on a host: cloud accounts, organizations, clusters, domains.
+	"tried_stand_in":       "Tried on a copy of {system}, not on a real account",
+	"cloud_shell":          "Open {shell} in the browser and run the command there. It is signed in already.",
+	"signed_in_program":    "The command needs {program}, signed in to this account. The page {page} of the console makes the same change.",
+	"cloud_rule_wide":      "The rule for the ports {ports} stays, as visitors may need some of them. In the console, on the page {page}, add a rule for each port they need, then delete this one.",
+	"cloud_answering":      "Programs answer the internet on these ports now: {ports}",
+	"cloud_login_stays":    "Port {port} stays open, as it is for logging in over {service}. Connect the server to Tailscale or WireGuard, log in over it, then run kyuu audit again. Or let only your own address in, on the page {page} of the console.",
+	"cloud_by_hand":        "Delete the rule for port {ports} on the page {page} of the console.",
+	"cloud_users_unread":   "The audit did not read {servers}. Programs that reach port {ports} there over the internet lose the connection.",
+	"cloud_port_look":      "See what answers on port {port}. A website for everybody can stay. If only you use it, delete the rule on the page {page} of the console.",
+	"cloud_servers_unread": "The audit did not read {servers}. Add it with kyuu init and run kyuu audit again to see what answers there.",
 }
 
 // Notes returns the sentences that plans use, by code.

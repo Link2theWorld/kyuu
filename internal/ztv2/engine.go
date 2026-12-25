@@ -313,7 +313,7 @@ func classifyFindingLaw(f core.Finding) core.ZeroTrustLawID {
 	}
 	switch {
 	case f.Module == "module-2-secrets" || strings.HasPrefix(f.RuleID, "secrets.") ||
-		f.RuleID == cloud.RuleCloudIAMStaleAccessKey || f.RuleID == cloud.RuleCloudIAMMissingSTSOIDC:
+		f.RuleID == cloud.RuleCloudIAMStaleAccessKey:
 		return core.LawZT01
 	case strings.HasPrefix(f.RuleID, "zt02.") || f.RuleID == cloud.RuleCloudSGUnrestrictedMgmtPort ||
 		f.RuleID == k8s.RuleK8sExposedMgmtService ||

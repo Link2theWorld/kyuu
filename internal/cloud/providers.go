@@ -1,12 +1,14 @@
 package cloud
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -83,6 +85,7 @@ type hetznerFirewallsResponse struct {
 		Name  string `json:"name"`
 		Rules []struct {
 			Direction      string   `json:"direction"`
+			Description    string   `json:"description"`
 			Protocol       string   `json:"protocol"`
 			Port           string   `json:"port"`
 			SourceIPs      []string `json:"source_ips"`
@@ -93,6 +96,12 @@ type hetznerFirewallsResponse struct {
 			Server *struct {
 				ID int64 `json:"id"`
 			} `json:"server,omitempty"`
+			// Matching holds the servers that a label selector picks.
+			Matching []struct {
+				Server *struct {
+					ID int64 `json:"id"`
+				} `json:"server,omitempty"`
+			} `json:"applied_to_resources"`
 		} `json:"applied_to"`
 	} `json:"firewalls"`
 }
@@ -160,6 +169,11 @@ func (c *HetznerCollector) Collect(ctx context.Context, target core.TargetConfig
 			if ap.Server != nil && ap.Server.ID > 0 {
 				attached = append(attached, strconv.FormatInt(ap.Server.ID, 10))
 			}
+			for _, m := range ap.Matching {
+				if m.Server != nil {
+					attached = mergeUniqueStrings(attached, []string{strconv.FormatInt(m.Server.ID, 10)})
+				}
+			}
 		}
 		for rIdx, r := range fw.Rules {
 			dir := "inbound"
@@ -190,8 +204,12 @@ func (c *HetznerCollector) Collect(ctx context.Context, target core.TargetConfig
 					"to_port":          toPort,
 					"cidr":             cidr,
 					"open_to_world":    IsWorldOpenCIDR(cidr),
+					"rule_sources":     cidrs,
+					"rule_ports":       r.Port,
+					"rule_description": r.Description,
 					"action":           "allow",
 					"attached_targets": attached,
+					"unattached":       len(fw.AppliedTo) == 0,
 				}))
 			}
 		}
@@ -282,14 +300,20 @@ func (c *DigitalOceanCollector) ID() string { return CollectorIDDigitalOcean }
 
 type doFirewallsResponse struct {
 	Firewalls []struct {
-		ID           string  `json:"id"`
-		Name         string  `json:"name"`
-		DropletIDs   []int64 `json:"droplet_ids"`
+		ID           string   `json:"id"`
+		Name         string   `json:"name"`
+		DropletIDs   []int64  `json:"droplet_ids"`
+		Tags         []string `json:"tags"`
 		InboundRules []struct {
+			Action   string `json:"action"`
 			Protocol string `json:"protocol"`
 			Ports    string `json:"ports"`
 			Sources  struct {
-				Addresses []string `json:"addresses"`
+				Addresses     []string `json:"addresses"`
+				Tags          []string `json:"tags"`
+				Droplets      []int64  `json:"droplet_ids"`
+				LoadBalancers []string `json:"load_balancer_uids"`
+				Clusters      []string `json:"kubernetes_ids"`
 			} `json:"sources"`
 		} `json:"inbound_rules"`
 		OutboundRules []struct {
@@ -304,8 +328,9 @@ type doFirewallsResponse struct {
 
 type doDropletsResponse struct {
 	Droplets []struct {
-		ID     int64  `json:"id"`
-		Name   string `json:"name"`
+		ID     int64    `json:"id"`
+		Name   string   `json:"name"`
+		Tags   []string `json:"tags"`
 		Region struct {
 			Slug string `json:"slug"`
 		} `json:"region"`
@@ -358,14 +383,39 @@ func (c *DigitalOceanCollector) Collect(ctx context.Context, target core.TargetC
 	if err := doBearerJSONGet(ctx, c.cfg.HTTPClient, token, base+"/firewalls", &fwResp); err != nil {
 		return nil, err
 	}
+	var dropResp doDropletsResponse
+	if err := doBearerJSONGet(ctx, c.cfg.HTTPClient, token, base+"/droplets", &dropResp); err != nil {
+		return nil, err
+	}
 	for _, fw := range fwResp.Firewalls {
 		attached := make([]string, 0, len(fw.DropletIDs))
 		for _, did := range fw.DropletIDs {
 			attached = append(attached, strconv.FormatInt(did, 10))
 		}
+		for _, d := range dropResp.Droplets {
+			if slices.ContainsFunc(d.Tags, func(tag string) bool { return slices.Contains(fw.Tags, tag) }) {
+				attached = mergeUniqueStrings(attached, []string{strconv.FormatInt(d.ID, 10)})
+			}
+		}
 		for rIdx, inRule := range fw.InboundRules {
 			proto := normalizeSimpleProto(inRule.Protocol)
 			fromPort, toPort := parsePortRangeString(inRule.Ports)
+			// As doctl names them.
+			var sources []string
+			for key, values := range map[string][]string{
+				"tag": inRule.Sources.Tags, "load_balancer_uid": inRule.Sources.LoadBalancers, "kubernetes_id": inRule.Sources.Clusters,
+			} {
+				for _, v := range values {
+					sources = append(sources, key+":"+v)
+				}
+			}
+			for _, id := range inRule.Sources.Droplets {
+				sources = append(sources, "droplet_id:"+strconv.FormatInt(id, 10))
+			}
+			slices.Sort(sources)
+			for i, a := range inRule.Sources.Addresses {
+				sources = slices.Insert(sources, i, "address:"+strings.TrimSpace(a))
+			}
 			for cIdx, cidr := range inRule.Sources.Addresses {
 				cidr = strings.TrimSpace(cidr)
 				if cidr == "" {
@@ -383,8 +433,11 @@ func (c *DigitalOceanCollector) Collect(ctx context.Context, target core.TargetC
 					"to_port":          toPort,
 					"cidr":             cidr,
 					"open_to_world":    IsWorldOpenCIDR(cidr),
-					"action":           "allow",
+					"rule_sources":     sources,
+					"rule_ports":       inRule.Ports,
+					"action":           cmp.Or(strings.ToLower(inRule.Action), "allow"),
 					"attached_targets": attached,
+					"unattached":       len(attached) == 0 && len(fw.Tags) == 0,
 				}))
 			}
 		}
@@ -434,10 +487,6 @@ func (c *DigitalOceanCollector) Collect(ctx context.Context, target core.TargetC
 		}))
 	}
 
-	var dropResp doDropletsResponse
-	if err := doBearerJSONGet(ctx, c.cfg.HTTPClient, token, base+"/droplets", &dropResp); err != nil {
-		return nil, err
-	}
 	for _, d := range dropResp.Droplets {
 		did := strconv.FormatInt(d.ID, 10)
 		for _, n4 := range d.Networks.V4 {
@@ -516,6 +565,8 @@ type vultrFirewallRulesResponse struct {
 		Subnet     string `json:"subnet"`
 		SubnetSize int    `json:"subnet_size"`
 		IPType     string `json:"ip_type"`
+		Source     string `json:"source"` // cloudflare lets in only the addresses of Cloudflare
+		Notes      string `json:"notes"`
 	} `json:"firewall_rules"`
 }
 
@@ -627,8 +678,11 @@ func (c *VultrCollector) Collect(ctx context.Context, target core.TargetConfig) 
 				dir = "outbound"
 			}
 			cidr := formatVultrCIDR(r.Subnet, r.SubnetSize, r.IPType)
+			if r.Source != "" {
+				cidr = r.Source
+			}
 			proto := normalizeSimpleProto(r.Protocol)
-			fromPort, toPort := parsePortRangeString(r.Port)
+			fromPort, toPort := parsePortRangeString(strings.ReplaceAll(r.Port, ":", "-"))
 			key := fmt.Sprintf("vultr:%s:%s:%d:%s", fg.ID, dir, rIdx, cidr)
 			facts = append(facts, core.NewFact(c.ID(), targetID, FactKindCloudFirewallRule, key, map[string]any{
 				"provider":         "vultr",
@@ -641,8 +695,12 @@ func (c *VultrCollector) Collect(ctx context.Context, target core.TargetConfig) 
 				"to_port":          toPort,
 				"cidr":             cidr,
 				"open_to_world":    IsWorldOpenCIDR(cidr),
+				"rule_number":      r.ID,
+				"rule_ports":       r.Port,
+				"rule_description": r.Notes,
 				"action":           action,
 				"attached_targets": attached,
+				"unattached":       fg.InstanceCount == 0 && len(attached) == 0,
 			}))
 		}
 	}
@@ -720,14 +778,16 @@ func (c *GCPCollector) ID() string { return CollectorIDGCP }
 
 type gcpFirewallsResponse struct {
 	Items []struct {
-		ID                string   `json:"id"`
-		Name              string   `json:"name"`
-		Direction         string   `json:"direction"`
-		Disabled          bool     `json:"disabled"`
-		SourceRanges      []string `json:"sourceRanges"`
-		DestinationRanges []string `json:"destinationRanges"`
-		TargetTags        []string `json:"targetTags"`
-		Allowed           []struct {
+		ID                    string   `json:"id"`
+		Name                  string   `json:"name"`
+		Direction             string   `json:"direction"`
+		Disabled              bool     `json:"disabled"`
+		SourceRanges          []string `json:"sourceRanges"`
+		SourceTags            []string `json:"sourceTags"`
+		SourceServiceAccounts []string `json:"sourceServiceAccounts"`
+		DestinationRanges     []string `json:"destinationRanges"`
+		TargetTags            []string `json:"targetTags"`
+		Allowed               []struct {
 			IPProtocol string   `json:"IPProtocol"`
 			Ports      []string `json:"ports"`
 		} `json:"allowed"`
@@ -894,6 +954,16 @@ func (c *GCPCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 			fwID = fw.Name
 		}
 
+		var allowed []string // as gcloud writes them
+		for _, a := range fw.Allowed {
+			if len(a.Ports) == 0 {
+				allowed = append(allowed, a.IPProtocol)
+			}
+			for _, p := range a.Ports {
+				allowed = append(allowed, a.IPProtocol+":"+p)
+			}
+		}
+		sources := slices.Concat(ranges, fw.SourceTags, fw.SourceServiceAccounts)
 		for aIdx, allow := range fw.Allowed {
 			proto := normalizeSimpleProto(allow.IPProtocol)
 			portSpecs := allow.Ports
@@ -920,8 +990,12 @@ func (c *GCPCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 						"to_port":          toPort,
 						"cidr":             cidr,
 						"open_to_world":    IsWorldOpenCIDR(cidr),
+						"rule_sources":     sources,
+						"rule_ports":       ps,
+						"rule_allowed":     allowed,
 						"action":           "allow",
 						"attached_targets": attached,
+						"unattached":       len(attached) == 0,
 					}))
 				}
 			}
