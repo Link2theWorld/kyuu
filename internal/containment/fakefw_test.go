@@ -78,7 +78,7 @@ type fakeFirewall struct {
 	SSH    []int
 	// Tables are the nftables tables by family and name.
 	Tables map[string]*fakeTable
-	// Chains are the iptables chains by tool.
+	// Chains are the iptables chains by tool, and those of its table mangle by "iptables mangle".
 	Chains map[string][]*fakeChain
 	Logins []fakeLogin
 
@@ -365,7 +365,17 @@ func (fw *fakeFirewall) commit(script string) error {
 
 func fakeIPTables(fw *fakeFirewall, args []string) error {
 	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "-w" || a == "-n" })
-	chains := fw.Chains[fw.tool]
+	table := fw.tool
+	if args[0] == "-t" {
+		if args[1] != "filter" {
+			table += " " + args[1]
+		}
+		args = args[2:]
+	}
+	chains, ok := fw.Chains[table]
+	if !ok {
+		return fmt.Errorf("iptables: can't initialize iptables table `%s': Table does not exist (do you need to insmod?)", table)
+	}
 	if args[0] == "-S" {
 		for _, c := range chains {
 			if c.Spec == "" {
@@ -386,7 +396,7 @@ func fakeIPTables(fw *fakeFirewall, args []string) error {
 		if c != nil {
 			return fmt.Errorf("iptables: Chain already exists.")
 		}
-		fw.Chains[fw.tool] = append(chains, &fakeChain{Name: args[1]})
+		fw.Chains[table] = append(chains, &fakeChain{Name: args[1]})
 		return nil
 	}
 	if c == nil {
@@ -433,7 +443,7 @@ func fakeIPTables(fw *fakeFirewall, args []string) error {
 		if used || len(c.Rules) > 0 {
 			return fmt.Errorf("iptables: CHAIN_DEL failed (Device or resource busy): chain %s", c.Name)
 		}
-		fw.Chains[fw.tool] = slices.DeleteFunc(chains, func(o *fakeChain) bool { return o == c })
+		fw.Chains[table] = slices.DeleteFunc(chains, func(o *fakeChain) bool { return o == c })
 	default:
 		return fmt.Errorf("iptables %q is not simulated", args)
 	}
@@ -443,11 +453,16 @@ func fakeIPTables(fw *fakeFirewall, args []string) error {
 // fakeRestore is iptables-restore -n: all lines of a table take effect, or none.
 func fakeRestore(fw *fakeFirewall, _ []string) error {
 	in, _ := io.ReadAll(os.Stdin)
+	table := ""
 	for _, line := range strings.Split(strings.TrimSpace(string(in)), "\n") {
-		if line == "*filter" || line == "COMMIT" {
+		if name, ok := strings.CutPrefix(line, "*"); ok {
+			table = name
 			continue
 		}
-		var argv []string
+		if line == "COMMIT" {
+			continue
+		}
+		argv := []string{"-t", table}
 		for i, part := range strings.Split(line, `"`) {
 			if i%2 == 1 {
 				argv = append(argv, part)
@@ -502,6 +517,7 @@ func newFakeServer(t *testing.T, shell string, docker bool, tools ...string) *fa
 			}
 			for _, name := range []string{"INPUT", "FORWARD", "OUTPUT"} {
 				fw.Chains[tool] = append(fw.Chains[tool], &fakeChain{Name: name, Spec: "policy"})
+				fw.Chains[tool+" mangle"] = append(fw.Chains[tool+" mangle"], &fakeChain{Name: name, Spec: "policy"})
 			}
 			if docker {
 				fw.Chains[tool] = append(fw.Chains[tool], &fakeChain{Name: "DOCKER-USER"})

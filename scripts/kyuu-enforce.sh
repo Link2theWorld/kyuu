@@ -6,8 +6,8 @@
 # `sudo -n` from the forced command of the kyuu-enforce SSH user. Reads one KYUU-ENFORCE/1 request
 # on stdin and prints one KYUU-ENFORCE-RECEIPT/1 receipt on stdout.
 #
-# Manages only the nftables table "inet kyuu" and the iptables chains KYUU-IN, KYUU-OUT and KYUU-FWD (jumped to from
-# INPUT, OUTPUT and, when present, DOCKER-USER), for IPv4 and IPv6. A rule goes into nftables where the host has it.
+# Manages only the nftables table "inet kyuu" and the iptables chains KYUU-IN, KYUU-OUT (jumped to from INPUT and OUTPUT)
+# and KYUU-FWD (from FORWARD of the table mangle), for IPv4 and IPv6. A rule goes into nftables where the host has it.
 # block_oob_egress looks for names inside packets, which only iptables does.
 #
 # Every rule carries kyuu-<action ID>|<expiry>|<number of rules of the action> as its comment, and the kernel ends it
@@ -671,16 +671,23 @@ reads() {
     command -v "$1" >/dev/null 2>&1 || return 1
     SAID=$("$@" 2>/dev/null) && return 0
     case "$("$@" 2>&1)" in
-        *"not supported"* | *"nvalid argument"* | *"does not exist"* | *"ncompatible with this kernel"*) return 1 ;;
+        *"not supported"* | *"nvalid argument"* | *"does not exist"* | *"need to insmod"* | *"ncompatible with this kernel"*) return 1 ;;
     esac
     fail read_failed
 }
 
-# read_rules: sets NFT and FAMS to the firewalls of this host, NFT_NOW and IPT_NOW to what they hold for KYUU.
+# keep_ours WHERE: adds the lines of KYUU in SAID to IPT_NOW.
+keep_ours() {
+    IPT_NOW="$IPT_NOW$(printf '%s\n' "$SAID" | sed -nE "/^-[NA] KYUU-(IN|OUT|FWD)( |\$)|^-A [^ ]+ -j KYUU-(IN|OUT|FWD)\$|^-A .*--comment kyuu-contain-/s/^/$1 /p")
+"
+}
+
+# read_rules: sets NFT and FAMS to the firewalls of this host, NFT_NOW and IPT_NOW to what they hold for KYUU. FWDS are the
+# families whose forwarded traffic, as to a container, iptables can stop.
 # Lines of NFT_NOW: table, set NAME, filled NAME, chain NAME, rule CHAIN HANDLE TAG MATCH.
-# Lines of IPT_NOW: iptables or ip6tables, then a line of its -S.
+# Lines of IPT_NOW: iptables, ip6tables, or one of them with -mangle for that table, then a line of its -S.
 read_rules() {
-    NFT=0 NFT_NOW='' FAMS='' IPT_NOW=''
+    NFT=0 NFT_NOW='' FAMS='' FWDS='' IPT_NOW=''
     if reads nft list tables; then
         NFT=1
         if printf '%s\n' "$SAID" | grep -qx 'table inet kyuu'; then
@@ -703,8 +710,10 @@ read_rules() {
         bin_for "$_f"
         reads "$BIN" -w -S || continue
         FAMS="$FAMS $_f"
-        IPT_NOW="$IPT_NOW$(printf '%s\n' "$SAID" | sed -nE "/^-[NA] KYUU-(IN|OUT|FWD)( |\$)|^-A [^ ]+ -j KYUU-(IN|OUT|FWD)\$|^-A .*--comment kyuu-contain-|^-N DOCKER-USER\$/s/^/$BIN /p")
-"
+        keep_ours "$BIN"
+        reads "$BIN" -w -t mangle -S || continue
+        FWDS="$FWDS $_f"
+        keep_ours "$BIN-mangle"
     done
 }
 
@@ -836,6 +845,9 @@ nft_undo() {
 
 # ---- iptables -----------------------------------------------------------------------------------
 
+# KYUU-FWD is in the table mangle, which comes before filter: what Docker or another program accepts there never gets to a
+# rule behind it. An earlier KYUU had the chain in filter, jumped to from DOCKER-USER.
+
 # ipt_rules: one line per KYUU rule: place, number in its chain, action, expiry, number of rules, state, match.
 ipt_rules() {
     printf '%s\n' "$IPT_NOW" | awk -v now="$(date -u +%Y-%m-%dT%H:%M:%S)" '
@@ -865,32 +877,39 @@ ipt_rules() {
         }'
 }
 
-# ipt_commit: replaces the rules of $ID by those in IPT_ADD, with one transaction for each family.
+# ipt_commit: replaces the rules of $ID by those in IPT_ADD, with one transaction for each table. One that fails does not
+# keep the others.
 ipt_commit() {
+    _held=$(ipt_rules) _failed=0
     for _f in $FAMS; do
         bin_for "$_f"
-        _new=$(printf '%s' "$IPT_ADD" | sed -n "s/^$_f //p")
-        _old=$(ipt_rules | awk -v id="$ID" -v bin="$BIN:" 'index($1, bin) == 1 && $3 == id { print "-D", substr($1, length(bin) + 1), $2 }' | sort -k2,2 -k3,3rn)
-        [ -n "$_new$_old" ] || continue
-        {
-            echo '*filter'
-            [ -z "$_new" ] || for _pair in INPUT:KYUU-IN OUTPUT:KYUU-OUT DOCKER-USER:KYUU-FWD; do
-                _parent=${_pair%%:*} _chain=${_pair#*:}
-                [ "$_parent" != DOCKER-USER ] || has_word "$DOCKER" "$_f" || continue
-                printf '%s' "$IPT_NOW" | grep -qx -e "$BIN -N $_chain" || echo "-N $_chain"
-                printf '%s' "$IPT_NOW" | grep -qx -e "$BIN -A $_parent -j $_chain" || echo "-I $_parent 1 -j $_chain"
-            done
-            [ -z "$_old" ] || printf '%s\n' "$_old"
-            [ -z "$_new" ] || printf '%s\n' "$_new"
-            echo COMMIT
-        } | "$BIN-restore" -w -n >&2 || return 1
+        for _t in filter mangle; do
+            _at=$BIN _pairs='INPUT:KYUU-IN OUTPUT:KYUU-OUT'
+            [ "$_t" = filter ] || _at=$BIN-mangle _pairs=FORWARD:KYUU-FWD
+            _new=$(printf '%s' "$IPT_ADD" | sed -n "s/^$_f $_t //p")
+            _old=$(printf '%s\n' "$_held" | awk -v id="$ID" -v at="$_at:" 'index($1, at) == 1 && $3 == id { print "-D", substr($1, length(at) + 1), $2 }' | sort -k2,2 -k3,3rn)
+            [ -n "$_new$_old" ] || continue
+            {
+                echo "*$_t"
+                [ -z "$_new" ] || for _pair in $_pairs; do
+                    printf '%s' "$IPT_NOW" | grep -qx -e "$_at -N ${_pair#*:}" || echo "-N ${_pair#*:}"
+                    printf '%s' "$IPT_NOW" | grep -qx -e "$_at -A ${_pair%:*} -j ${_pair#*:}" || echo "-I ${_pair%:*} 1 -j ${_pair#*:}"
+                done
+                [ -z "$_old" ] || printf '%s\n' "$_old"
+                [ -z "$_new" ] || printf '%s\n' "$_new"
+                echo COMMIT
+            } | "$BIN-restore" -w -n >&2 || _failed=1
+        done
     done
+    return "$_failed"
 }
 
 # rule FAM VERB CHAIN TARGET MATCH...: adds one rule to IPT_ADD.
 rule() {
     RULES=$((RULES + 1))
-    _line="$1 $2 $3" _target=$4
+    _t=filter
+    [ "${3%% *}" != KYUU-FWD ] || _t=mangle
+    _line="$1 $_t $2 $3" _target=$4
     shift 4
     for _w in "$@"; do
         case "$_w" in
@@ -946,17 +965,14 @@ port_rules() {
 }
 
 ipt_apply() {
-    RULES=0 IPT_ADD='' DOCKER=''
+    RULES=0 IPT_ADD='' MISSED=''
     _now=$(date -u +%s) && DATESTOP=$(date -u -d "@$((_now + TTL))" +%Y-%m-%dT%H:%M:%S) || fail clock
     for _f in $FAMS; do
-        bin_for "$_f"
-        _fwd=0
-        if printf '%s' "$IPT_NOW" | grep -qx -e "$BIN -N DOCKER-USER"; then
-            _fwd=1 DOCKER="$DOCKER $_f"
-        fi
+        [ "$KIND" != block_source ] || [ "$_f" = "$S_FAM" ] || continue
+        _fwd=1
+        has_word "$FWDS" "$_f" || _fwd=0 MISSED=forwarded
         case "$KIND" in
             block_source)
-                [ "$_f" = "$S_FAM" ] || continue
                 _chains='KYUU-IN:-s KYUU-OUT:-d'
                 [ "$_fwd" = 0 ] || _chains="$_chains KYUU-FWD:-s KYUU-FWD:-d"
                 for _c in $_chains; do
@@ -1014,14 +1030,21 @@ all_rules() {
     ipt_rules
 }
 
-# actions: one line per action: ID, state, expiry, number of rules. The state is ok when all its rules are in effect.
+# actions: one line per action: ID, state, expiry, number of rules. The state is ok when all its rules are in effect. An
+# earlier KYUU wrote none for what a host without DOCKER-USER forwards.
 actions() {
-    all_rules | awk '
+    all_rules | awk -v forwards=" $FWDS " '
         { found[$3]++; expiry[$3] = $4; total[$3] = $5 }
         $6 != "ok" { state[$3] = $6 }
+        /^ip/ { fam = $1 ~ /^ip6/ ? 6 : 4; here[$3 " " fam] = 1 }
+        /^ip[^ ]*:KYUU-FWD / { fwd[$3 " " fam] = 1 }
         END {
             for (id in found) {
                 if (!(id in state)) state[id] = found[id] == total[id] ? "ok" : "partial"
+                for (fam = 4; fam <= 6; fam += 2) {
+                    k = id " " fam
+                    if (state[id] == "ok" && (k in here) && !(k in fwd) && index(forwards, " " fam " ")) state[id] = "partial"
+                }
                 print id, state[id], expiry[id], found[id]
             }
         }' | sort
@@ -1057,14 +1080,13 @@ if [ "$OP" = off ]; then
     for _f in 4 6; do
         bin_for "$_f"
         command -v "$BIN" >/dev/null 2>&1 || continue
-        for _pair in INPUT:KYUU-IN OUTPUT:KYUU-OUT DOCKER-USER:KYUU-FWD; do
+        for _way in 'filter INPUT KYUU-IN' 'filter OUTPUT KYUU-OUT' 'filter DOCKER-USER KYUU-FWD' 'mangle FORWARD KYUU-FWD'; do
+            set -- $_way
             _i=0
-            while [ "$_i" -lt 32 ] && "$BIN" -w -D "${_pair%%:*}" -j "${_pair#*:}" >/dev/null 2>&1; do
+            while [ "$_i" -lt 32 ] && "$BIN" -w -t "$1" -D "$2" -j "$3" >/dev/null 2>&1; do
                 _i=$((_i + 1))
             done
-        done
-        for _chain in KYUU-IN KYUU-OUT KYUU-FWD; do
-            "$BIN" -w -F "$_chain" >/dev/null 2>&1 && "$BIN" -w -X "$_chain" >&2
+            "$BIN" -w -t "$1" -F "$3" >/dev/null 2>&1 && "$BIN" -w -t "$1" -X "$3" >&2
         done
         # The blocks of contain.sh, and those of --auto-contain up to 0.7.1.
         "$BIN" -w -S 2>/dev/null | grep -F -e '--comment kyuu-contain-' | while read -r _ _rule; do
@@ -1094,21 +1116,19 @@ case "$OP" in
             fi
             # The action can have been in the other firewall before.
             nft_undo
-            csv "$DOCKER"
         else
             BACKEND=nftables
             [ "$NFT" = 1 ] || fail no_nftables
             nft_apply || fail nft_failed
-            IPT_ADD=''
+            IPT_ADD='' MISSED=''
             ipt_commit
-            CSV=''
         fi
         read_rules
         if ! actions | grep -q "^$ID ok $EXPIRES "; then
             undo
             fail not_in_effect
         fi
-        ok "id=$ID" "backend=$BACKEND" "rules=$RULES" "families=$FAMILIES" "docker_user=$CSV" "expires=$EXPIRES"
+        ok "id=$ID" "backend=$BACKEND" "rules=$RULES" "families=$FAMILIES" "expires=$EXPIRES" ${MISSED:+"not_covered=$MISSED"}
         ;;
     rollback)
         _n=$(all_rules | grep -c " $ID ")
@@ -1130,7 +1150,7 @@ case "$OP" in
                 gsub(/[^A-Za-z0-9_.,:\/ +!=@{}-]/, " ")
                 gsub(/  +/, " ")
                 sub(/^ /, "")
-                sub(/^[a-z0-9]+:/, "", place)
+                sub(/^[a-z0-9-]+:/, "", place)
                 printf "rule=%s|%s|%s|%s\n", id, place, substr($0, 1, 120), expiry
             }'
         fi

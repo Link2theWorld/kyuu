@@ -299,16 +299,18 @@ func parseHostLogin(raw string) (HostLogin, bool) {
 
 // EnforceReceipt is the parsed answer of kyuu-enforce.
 type EnforceReceipt struct {
-	Op           string                 `json:"op"`
-	Status       string                 `json:"status"`
-	Error        string                 `json:"error,omitempty"`
-	ID           string                 `json:"id,omitempty"`
-	Backend      string                 `json:"backend,omitempty"`
-	Time         time.Time              `json:"time,omitzero"` // by the clock of the server, in seconds
-	Rules        int                    `json:"rules"`
-	Families     string                 `json:"families,omitempty"`
-	DockerUser   string                 `json:"docker_user,omitempty"`
-	Expires      string                 `json:"expires,omitempty"`
+	Op         string    `json:"op"`
+	Status     string    `json:"status"`
+	Error      string    `json:"error,omitempty"`
+	ID         string    `json:"id,omitempty"`
+	Backend    string    `json:"backend,omitempty"`
+	Time       time.Time `json:"time,omitzero"` // by the clock of the server, in seconds
+	Rules      int       `json:"rules"`
+	Families   string    `json:"families,omitempty"`
+	DockerUser string    `json:"docker_user,omitempty"` // from the script of an earlier KYUU
+	Expires    string    `json:"expires,omitempty"`
+	// NotCovered is "forwarded" when the rules do not reach what the host passes on, as to the ports of containers.
+	NotCovered   string                 `json:"not_covered,omitempty"`
 	Active       map[string]int         `json:"active,omitempty"`
 	Actions      []HostAction           `json:"actions,omitempty"`
 	InspectRules []EnforceInspectedRule `json:"inspect_rules,omitempty"`
@@ -398,6 +400,8 @@ func ParseEnforceReceipt(raw string) (EnforceReceipt, error) {
 			rc.DockerUser = val
 		case "expires":
 			rc.Expires = val
+		case "not_covered":
+			rc.NotCovered = val
 		case "active":
 			id, n, _ := strings.Cut(val, ":")
 			if ValidEnforceID(id) {
@@ -526,8 +530,8 @@ func SNIApexHex(domain string) string {
 
 // HostRuleCommands returns, in order, the iptables/ip6tables argv that add the rules kyuu-enforce.sh adds for an
 // apply or renew request. sshClient is the SSH_CLIENT address the script adds to service allowlists ("" for none).
-// dockerUser reports per family whether DOCKER-USER exists; families lists the available families (4, 6).
-func HostRuleCommands(req EnforceRequest, sshClient string, families []int, dockerUser map[int]bool) ([][]string, error) {
+// mangle reports per family whether that table is there, for KYUU-FWD; families lists the available families (4, 6).
+func HostRuleCommands(req EnforceRequest, sshClient string, families []int, mangle map[int]bool) ([][]string, error) {
 	if req.Op != EnforceApply && req.Op != EnforceRenew {
 		return nil, invalidf("only apply and renew add rules")
 	}
@@ -536,7 +540,11 @@ func HostRuleCommands(req EnforceRequest, sshClient string, families []int, dock
 	}
 	var out [][]string
 	add := func(family int, verb, chain, target string, match []string) {
-		argv := []string{enforceBin(family), "-w", verb, chain}
+		argv := []string{enforceBin(family), "-w"}
+		if chain == ChainKYUUFwd {
+			argv = append(argv, "-t", "mangle")
+		}
+		argv = append(argv, verb, chain)
 		if verb == "-I" {
 			argv = append(argv, "1")
 		}
@@ -545,7 +553,7 @@ func HostRuleCommands(req EnforceRequest, sshClient string, families []int, dock
 			req.Expires.UTC().Format("2006-01-02T15:04:05"), "-j", target))
 	}
 	for _, f := range families {
-		fwd := dockerUser[f]
+		fwd := mangle[f]
 		port := strconv.Itoa(req.Port)
 		// Replies to connections that start here can arrive on the same port number.
 		in := []string{"-p", req.Proto, "--dport", port, "!", "-i", "lo", "-m", "conntrack", "--ctdir", "ORIGINAL"}
@@ -665,17 +673,17 @@ func RenderHostDraft(req EnforceRequest, header string) (contain, rollback strin
 			fmt.Fprintf(&c, "  %s -w -N %s 2>/dev/null || true\n", bin, pair[0])
 			fmt.Fprintf(&c, "  %s -w -C %s -j %s 2>/dev/null || %s -w -I %s 1 -j %s\n", bin, pair[1], pair[0], bin, pair[1], pair[0])
 		}
-		fmt.Fprintf(&c, "  if %s -w -n -L DOCKER-USER >/dev/null 2>&1; then\n", bin)
-		fmt.Fprintf(&c, "    %s -w -N %s 2>/dev/null || true\n", bin, ChainKYUUFwd)
-		fmt.Fprintf(&c, "    %s -w -C DOCKER-USER -j %s 2>/dev/null || %s -w -I DOCKER-USER 1 -j %s\n", bin, ChainKYUUFwd, bin, ChainKYUUFwd)
+		fmt.Fprintf(&c, "  if %s -w -t mangle -n -L FORWARD >/dev/null 2>&1; then\n", bin)
+		fmt.Fprintf(&c, "    %s -w -t mangle -N %s 2>/dev/null || true\n", bin, ChainKYUUFwd)
+		fmt.Fprintf(&c, "    %s -w -t mangle -C FORWARD -j %s 2>/dev/null || %s -w -t mangle -I FORWARD 1 -j %s\n", bin, ChainKYUUFwd, bin, ChainKYUUFwd)
 		c.WriteString("  fi\n")
 		for _, argv := range cmds {
 			if argv[0] != bin {
 				continue
 			}
 			line := shellJoin(argv)
-			if argv[3] == ChainKYUUFwd {
-				fmt.Fprintf(&c, "  %s -w -n -L %s >/dev/null 2>&1 && %s\n", bin, ChainKYUUFwd, line)
+			if slices.Contains(argv, ChainKYUUFwd) {
+				fmt.Fprintf(&c, "  %s -w -t mangle -n -L %s >/dev/null 2>&1 && %s\n", bin, ChainKYUUFwd, line)
 			} else {
 				fmt.Fprintf(&c, "  %s\n", line)
 			}
@@ -685,10 +693,12 @@ func RenderHostDraft(req EnforceRequest, header string) (contain, rollback strin
 	c.WriteString("[ \"$changed\" = 1 ] || { echo 'iptables is not available here. Nothing was changed.' >&2; exit 1; }\n")
 	writeDraftHeader(&r, header, "Run as root on the target. Removes only the rules of this action.")
 	for _, argv := range cmds {
-		del := append([]string{argv[0], "-w", "-D", argv[3]}, argv[4:]...)
-		if argv[2] == "-I" {
-			del = append([]string{argv[0], "-w", "-D", argv[3]}, argv[5:]...)
+		del := slices.Clone(argv)
+		verb := slices.IndexFunc(del, func(a string) bool { return a == "-A" || a == "-I" })
+		if del[verb] == "-I" {
+			del = slices.Delete(del, verb+2, verb+3)
 		}
+		del[verb] = "-D"
 		fmt.Fprintf(&r, "%s 2>/dev/null || true\n", shellJoin(del))
 	}
 	return c.String(), r.String(), nil
