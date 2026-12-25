@@ -3,6 +3,7 @@ package fixlab
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -138,9 +139,13 @@ A stand-in is a machine that answers like the provider. The program of the provi
 	return b.String()
 }
 
+// labAddress is the address of a server in the lab. It differs from run to run.
+var labAddress = regexp.MustCompile(`\b203\.0\.113\.\d+\b`)
+
 // cell is the outcome in the table. A reason is a footnote below it.
 func (r Result) cell(reasons *[]string) string {
 	footnote := func(reason string) string {
+		reason = labAddress.ReplaceAllString(reason, "203.0.113.50")
 		i := slices.Index(*reasons, reason)
 		if i < 0 {
 			i = len(*reasons)

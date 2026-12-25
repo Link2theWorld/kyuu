@@ -59,15 +59,11 @@ A stand-in is a machine that answers like the provider. The program of the provi
 | Caddy package, Grafana and Elasticsearch 7 (stand-ins) in Docker at two websites | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy |
 | Caddy in Docker Compose in a directory of the administrator's account, Elasticsearch 7 (stand-in) below a website for everybody | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container | ✓ caddy_container |
 | nginx package behind Cloudflare, Grafana (stand-in) below a website for everybody | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx |
-| nginx in Docker with its settings in the image, Elasticsearch 7 (stand-in) below a website for everybody | ✓ by hand<sup>1</sup> | ✓ by hand<sup>2</sup> | ✓ by hand<sup>3</sup> | ✓ by hand<sup>2</sup> | ✓ by hand<sup>2</sup> | ✓ by hand<sup>3</sup> | ✓ by hand<sup>2</sup> | ✓ by hand<sup>2</sup> |
+| nginx in Docker with its settings in the image, Elasticsearch 7 (stand-in) below a website for everybody | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> |
 | nginx package, Portainer and Grafana (stand-in) in Docker, their websites in one file | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx |
 | Nginx Proxy Manager with Grafana (stand-ins) in Docker Compose | ✓ nginx_container_all | ✓ nginx_container_all | ✓ nginx_container_all | ✓ nginx_container_all | ✓ nginx_container_all | ✓ nginx_container_all | ✓ nginx_container_all | ✓ nginx_container_all |
 
-1. The web server in the container shop-web-1 passes visitors of http://203.0.113.54/search/ on, and its settings are part of the image. Add this at the top of the block that does, build the image again and start the container from it: 
-allow 10.0.0.0/8; allow 192.168.0.0/16; allow fc00::/7; deny all;
-2. The web server in the container shop-web-1 passes visitors of http://203.0.113.50/search/ on, and its settings are part of the image. Add this at the top of the block that does, build the image again and start the container from it: 
-allow 10.0.0.0/8; allow 192.168.0.0/16; allow fc00::/7; deny all;
-3. The web server in the container shop-web-1 passes visitors of http://203.0.113.52/search/ on, and its settings are part of the image. Add this at the top of the block that does, build the image again and start the container from it: 
+1. The web server in the container shop-web-1 passes visitors of http://203.0.113.50/search/ on, and its settings are part of the image. Add this at the top of the block that does, build the image again and start the container from it: 
 allow 10.0.0.0/8; allow 192.168.0.0/16; allow fc00::/7; deny all;
 
 ## Close SSH to the internet behind a private tunnel
