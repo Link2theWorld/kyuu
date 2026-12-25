@@ -28,6 +28,10 @@ type setup struct {
 	// base changes the system before kyuu is connected to it, and make sets up the problem afterwards.
 	base func(h *host)
 	make func(h *host)
+	// unread names parts of the server that the first audit must list as not read, in place of the finding. reads does
+	// what they ask for.
+	unread []string
+	reads  func(h *host)
 	// The finding that kyuu must report, by the start of its rule and by a part of the asset ID.
 	rule  string
 	asset string
@@ -172,8 +176,17 @@ func (r *run) try(l *lab, sys System) {
 	r.open = r.h.reach()
 	r.expect(true)
 
+	if len(r.unread) > 0 {
+		r.at("find out what was not read")
+		if found := r.h.audit(); slices.ContainsFunc(found, r.isOurs) {
+			r.fatalf("the problem is reported before %q can be read", r.unread)
+		}
+		r.lists(true)
+		r.reads(r.h)
+	}
 	r.at("find the problem")
 	first, ours := r.find()
+	r.lists(false)
 	plan := ours.Remediation
 	if r.withheld != "" && !(oldVersion() && len(plan.Commands) > 0) {
 		i := slices.IndexFunc(plan.Before, func(n core.PlanNote) bool { return n.Code == r.withheld })
@@ -362,6 +375,17 @@ func (r *run) expect(problem bool) {
 			r.fatalf("a stranger cannot do it: %v", err)
 		}
 		r.fatalf("a stranger can still do it")
+	}
+}
+
+// lists checks that the last audit names the parts in unread as not read, or that it read them.
+func (r *run) lists(missing bool) {
+	r.Helper()
+	parts := core.UnreadParts(r.h.facts())
+	for _, name := range r.unread {
+		if slices.ContainsFunc(parts, func(p core.UnreadPart) bool { return strings.HasPrefix(p.Part, name+": ") }) != missing {
+			r.fatalf("the audit lists as not read: %+v", parts)
+		}
 	}
 }
 

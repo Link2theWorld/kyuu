@@ -69,10 +69,10 @@ EOF
 		leaves: []string{"root/go", "root/.config/go", "srv/worker/go.sum"},
 	})
 	dependency("idna 2.10", setup{
-		name: "pip", about: "pip, a package that needs the old version is updated first", variant: "pip", asset: "/srv/api/requirements.txt",
+		name: "pip", about: "pip, a package that needs the old version is updated first, an indented line that goes on in the next one", variant: "pip", asset: "/srv/api/requirements.txt",
 		make: func(h *host) {
 			h.root("useradd -r -m -d /var/lib/api -s /usr/sbin/nologin api")
-			h.program("api", "/srv/api", "/srv/api/.venv/bin/python server.py", "", pythonProgram("requests==2.25.1\nidna==2.10"))
+			h.program("api", "/srv/api", "/srv/api/.venv/bin/python server.py", "", pythonProgram("requests==2.25.1\n\tidna==2.10 \\\n  ; python_version >= '3'"))
 		},
 		before: func(h *host, plan core.RemediationPlan) {
 			start := h.snapshot()

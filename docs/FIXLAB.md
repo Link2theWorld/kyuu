@@ -6,7 +6,7 @@ Every fix that KYUU proposes for a Linux host is tried on real systems before a 
 go test -tags fixlab -timeout 0 ./internal/fixlab
 ```
 
-It needs Docker and Go. The servers run systemd, sshd and the packages of their distribution. They have no route out of the computer that runs the lab.
+It needs Docker, Go and the release tags of the repository. The servers run systemd, sshd and the packages of their distribution. They have no route out of the computer that runs the lab.
 
 | Variable | Meaning |
 | --- | --- |
@@ -29,6 +29,8 @@ On GitHub, the workflow `Fix lab` runs for pull requests that change the lab or 
 5. All of this still holds after a restart of the server, and after the same commands a second time.
 6. The undo brings back the files, users, services, ports and firewall rules of the start.
 7. A change that can cut off the administrator undoes itself when nobody confirms it: after 10 minutes, and when the server restarts before.
+
+Where a setup hides a part of the server from KYUU, the first audit has to name that part in place of the problem.
 
 A plan without commands has to give the reason that the setup expects. Once a person did what its notes say, the problem is gone, or the next plan holds commands. Where that ends the problem, the run also checks points 3 to 5.
 
