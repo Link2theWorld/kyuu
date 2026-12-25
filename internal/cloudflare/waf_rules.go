@@ -571,10 +571,16 @@ func ValidateWAFRuleSpec(spec WAFRuleSpec, guard WAFRuleGuard) (WAFRuleSpec, []s
 		return WAFRuleSpec{}, nil, fmt.Errorf("%w: %s can neither challenge nor count visitors, so this rule would turn away everyone who opens these pages; name source addresses or a user agent, or use the action block",
 			ErrInvalidWAFRuleSpec, strings.TrimPrefix(spec.Backend, "local_"))
 	}
-	if spec.Backend == WAFBackendLocalNginx {
-		if err := validateNginxCIDRs(spec.Predicate); err != nil {
-			return WAFRuleSpec{}, nil, err
-		}
+	switch spec.Backend {
+	case WAFBackendLocalNginx:
+		err = checkNginxRule(spec)
+	case WAFBackendLocalCaddy:
+		err = checkCaddyRule(spec)
+	case WAFBackendCloudflare:
+		err = checkRawPaths(pred)
+	}
+	if err != nil {
+		return WAFRuleSpec{}, nil, err
 	}
 	spec.Name = core.SanitizeUntrustedText(strings.TrimSpace(spec.Name), 64)
 	spec.Reason = core.SanitizeUntrustedText(strings.TrimSpace(spec.Reason), 120)
@@ -591,6 +597,38 @@ func (s WAFRuleSpec) turnsEveryoneAway() bool {
 	}
 	p := s.Predicate
 	return len(p.SourceCIDRs) == 0 && len(p.UserAgentContains) == 0 && len(p.HeaderMatches) == 0
+}
+
+// checkNginxRule reports what nginx refuses, or never matches.
+func checkNginxRule(spec WAFRuleSpec) error {
+	if spec.Action == WAFActionLog {
+		return fmt.Errorf("%w: the action log is not available on nginx", ErrInvalidWAFRuleSpec)
+	}
+	if err := checkRawPaths(spec.Predicate); err != nil {
+		return err
+	}
+	return validateNginxCIDRs(spec.Predicate)
+}
+
+// checkRawPaths reports a path_contains that is not in any request. Cloudflare and nginx compare the path as it was sent.
+func checkRawPaths(pred WAFRulePredicate) error {
+	for _, s := range pred.PathContains {
+		if strings.Contains(s, " ") {
+			return fmt.Errorf("%w: path_contains %q never matches: a space is sent as %%20 or +", ErrInvalidWAFRuleSpec, s)
+		}
+	}
+	return nil
+}
+
+// checkCaddyRule reports a path that Caddy never matches. It compares the path without the query, after it decoded escapes
+// and resolved double slashes and dots.
+func checkCaddyRule(spec WAFRuleSpec) error {
+	for _, s := range slices.Concat(spec.Predicate.PathPrefixes, spec.Predicate.PathContains) {
+		if strings.ContainsAny(s, "%?") || strings.Contains(s, "//") || strings.Contains(s, "..") || strings.Contains(s, "/./") || strings.HasPrefix(s, "./") {
+			return fmt.Errorf("%w: path %q never matches on Caddy, which compares the decoded path without the query", ErrInvalidWAFRuleSpec, s)
+		}
+	}
+	return nil
 }
 
 // EffectiveCloudflarePhase returns the Cloudflare Rulesets API phase for spec.
@@ -648,13 +686,17 @@ func PreviewWAFRule(spec WAFRuleSpec, guard WAFRuleGuard) (WAFRulePreview, error
 		previewID = "preview"
 	}
 	var warnings []string
-	var nginxOut string
-	if nerr := validateNginxCIDRs(norm.Predicate); nerr != nil {
+	var nginxOut, caddyOut string
+	if nerr := checkNginxRule(norm); nerr != nil {
 		warnings = append(warnings, "nginx snippet omitted: "+nerr.Error())
 	} else {
 		nginxOut = CompileNginxWAFRule(previewID, norm, time.Now().UTC().Add(norm.TTL))
 	}
-	caddyOut := CompileCaddyWAFRule(previewID, norm, time.Now().UTC().Add(norm.TTL))
+	if cerr := checkCaddyRule(norm); cerr != nil {
+		warnings = append(warnings, "caddy snippet omitted: "+cerr.Error())
+	} else {
+		caddyOut = CompileCaddyWAFRule(previewID, norm, time.Now().UTC().Add(norm.TTL))
+	}
 	if norm.Predicate.Behavior != nil {
 		nginxOut, caddyOut = "", ""
 		warnings = append(warnings, "nginx and caddy snippets omitted: behavior conditions compile for cloudflare only")
@@ -798,14 +840,23 @@ func CompileCloudflareExpression(spec WAFRuleSpec) (string, error) {
 	return expr, nil
 }
 
+// localWAFIdent is the rule ID as part of a name in the configuration of a local proxy.
+func localWAFIdent(ruleID string) string {
+	id := safeIdentRe.ReplaceAllString(strings.ToLower(sanitizeCleanLabel(ruleID, "rule")), "_")
+	if len(id) > 32 {
+		sum := sha256.Sum256([]byte(ruleID))
+		id = id[:16] + "_" + hex.EncodeToString(sum[:6])
+	}
+	return id
+}
+
+// localWAFName is the name that a rule has in the configuration of a local proxy.
+func localWAFName(ruleID string) string { return "kyuu_waf_" + localWAFIdent(ruleID) }
+
 // CompileNginxWAFRule renders a deterministic, injection-safe Nginx server-context drop-in WAF rule snippet.
 func CompileNginxWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time) string {
-	safeID := safeIdentRe.ReplaceAllString(strings.ToLower(sanitizeCleanLabel(ruleID, "rule")), "_")
-	if len(safeID) > 32 {
-		sum := sha256.Sum256([]byte(ruleID))
-		safeID = safeID[:16] + "_" + hex.EncodeToString(sum[:6])
-	}
-	varName := "$kyuu_waf_" + safeID
+	safeID := localWAFIdent(ruleID)
+	varName := "$" + localWAFName(ruleID)
 	statusCode := nginxStatusForAction(spec.Action, spec.RateLimit != nil)
 	p := spec.Predicate
 
@@ -915,9 +966,7 @@ func CompileNginxWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time) s
 	// The rule ends at its time also when KYUU does not run then.
 	fmt.Fprintf(&b, "if ($msec ~ \"%s\") {\n    set %s 0;\n}\n", nginxSince(expiresAt), varName)
 
-	if spec.Action == WAFActionLog {
-		fmt.Fprintf(&b, "if (%s = 1) {\n    add_header X-KYUU-WAF-Observe %s always;\n}\n", varName, sanitizeCleanLabel(ruleID, "rule"))
-	} else {
+	if spec.Action != WAFActionLog { // which checkNginxRule refuses
 		fmt.Fprintf(&b, "if (%s = 1) {\n    return %d;\n}\n", varName, statusCode)
 	}
 	return b.String()
@@ -943,12 +992,8 @@ func nginxSince(at time.Time) string {
 
 // CompileCaddyWAFRule renders a deterministic, injection-safe Caddyfile drop-in snippet.
 func CompileCaddyWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time) string {
-	safeID := safeIdentRe.ReplaceAllString(strings.ToLower(sanitizeCleanLabel(ruleID, "rule")), "_")
-	if len(safeID) > 32 {
-		sum := sha256.Sum256([]byte(ruleID))
-		safeID = safeID[:16] + "_" + hex.EncodeToString(sum[:6])
-	}
-	matcher := "@kyuu_waf_" + safeID
+	safeID := localWAFIdent(ruleID)
+	matcher := "@" + localWAFName(ruleID)
 	statusCode := nginxStatusForAction(spec.Action, spec.RateLimit != nil)
 	p := spec.Predicate
 
@@ -1026,7 +1071,10 @@ func CompileCaddyWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time) s
 	if spec.Action == WAFActionLog {
 		fmt.Fprintf(&b, "header %s X-KYUU-WAF-Observe %s\n", matcher, sanitizeCleanLabel(ruleID, "rule"))
 	} else {
-		fmt.Fprintf(&b, "respond %s %d\n", matcher, statusCode)
+		// In a site, Caddy sorts respond behind handle and route, where it is never reached. redir comes before them, and
+		// answers with any status that a placeholder holds.
+		name := localWAFName(ruleID)
+		fmt.Fprintf(&b, "vars %s %s %d\nredir %s / {vars.%s}\n", matcher, name, statusCode, matcher, name)
 	}
 	return b.String()
 }
@@ -1125,10 +1173,9 @@ func caddyPathGlob(pfx string) string {
 	return pfx + "*"
 }
 
+// caddyQuote quotes a token of a Caddyfile. Only a quote is escaped there; a backslash stands for itself.
 func caddyQuote(s string) string {
-	escaped := strings.ReplaceAll(s, `\`, `\\`)
-	escaped = strings.ReplaceAll(escaped, `"`, `\"`)
-	return `"` + escaped + `"`
+	return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
 }
 
 func validateWAFSubstring(raw, field string) (string, error) {

@@ -218,7 +218,7 @@ func TestLocalWAFDriverCaddy(t *testing.T) {
 		t.Fatalf("expected local_caddy backend, got %q", applied.Backend)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "kyuu-waf-"+applied.RuleID+".caddy"))
-	if err != nil || !strings.Contains(string(raw), "respond @kyuu_waf_") || !strings.Contains(string(raw), "429") {
+	if err != nil || !strings.Contains(string(raw), "redir @kyuu_waf_") || !strings.Contains(string(raw), "429") {
 		t.Fatalf("unexpected caddy snippet: err=%v body=%q", err, string(raw))
 	}
 	calls := runner.snapshotCalls()
