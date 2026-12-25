@@ -170,7 +170,7 @@ func renderRemoveSSHKey(h *Host, f core.Finding, params map[string]string) core.
 	for _, k := range keys {
 		// The pattern would end at a slash. A dot matches it too.
 		body := strings.ReplaceAll(k.Body, "/", ".")
-		change = append(change, run("sed -i --follow-symlinks '/^[^#].*%s/s/^/# kyuu /' %s", body, shellQuote(k.Path)))
+		change = append(change, run("sed -i --follow-symlinks '/^[^#]/{/%s/s/^/# kyuu /;}' %s", body, shellQuote(k.Path)))
 		undo = append(undo, run("sed -i --follow-symlinks '/%s/s/^# kyuu //' %s", body, shellQuote(k.Path)))
 	}
 	plan.Variant = "authorized_keys"

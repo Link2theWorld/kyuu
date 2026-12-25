@@ -2768,8 +2768,12 @@ PROXY_AWK_CADDY='
     if ($0 ~ /^[ \t]*}/) { if (depth > 0) { depth--; print "}" }; next }
     opens = ($NF == "{"); words = NF - opens; out = ""
     if (depth == 0) {
+        # The names of a website can go on in the next line, and so can the brace.
+        goes_on = ($0 ~ /,[ \t]*$/)
         for (i = 1; i <= words && $1 !~ /^\(/; i++) { gsub(/[{},]/, "", $i); out = out (i > 1 ? ", " : "") place($i) }
         if ($1 ~ /^\(/) out = "(snippet)"
+        if (names != "" && (words == 0 || more)) out = names (out == "" ? "" : ", " out)
+        names = opens ? "" : out; more = goes_on
     } else if ($1 ~ /^(handle|handle_path|route)$/) out = $1 (words > 1 ? " " path($2) : "")
     else if ($1 ~ /^(handle_errors|abort)$/) out = $1
     else if ($1 == "reverse_proxy") {
