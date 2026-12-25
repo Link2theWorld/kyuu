@@ -6,6 +6,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -17,6 +18,10 @@ func renderUpgradePackage(h *Host, f core.Finding, params map[string]string) cor
 	fixed, pkg := params["fixed_version"], params["package"]
 	pkgs := sliceFromEvidence(f.Evidence, "packages")
 	plan := core.RemediationPlan{Params: map[string]string{"package": pkg, "fixed_version": fixed}}
+	if fixed == "" {
+		plan.Before = append([]core.PlanNote{note("no_fix_yet", "package", pkg)}, h.untilFixed(f.Evidence)...)
+		return plan
+	}
 	if n := h.whyNoUpdate(f, pkg, pkgs, fixed); n.Code != "" {
 		plan.Before = []core.PlanNote{n}
 		return plan
@@ -101,12 +106,27 @@ func (h *Host) dockerContainers() []string {
 	return out
 }
 
+// untilFixed returns what keeps attackers away from a hole that has no fixed version. The port through which the
+// administrators log in stays open: they need it for the update.
+func (h *Host) untilFixed(evidence map[string]any) []core.PlanNote {
+	port, _ := toInt(evidence["port"])
+	reach := core.Reachability{Level: core.ReachabilityLevel(stringFromEvidence(evidence, "reachability"))}
+	if port == 0 || !reach.IsPublic() {
+		return nil
+	}
+	if !slices.Contains(h.sshPorts(), port) {
+		return []core.PlanNote{note("close_until_fixed", "port", strconv.Itoa(port))}
+	}
+	if accounts, known := h.PasswordLogins(); h.SSHD != nil && h.SSHD.AcceptsPasswords() && (len(accounts) > 0 || !known) {
+		return []core.PlanNote{note("tighten_login")}
+	}
+	return nil
+}
+
 // whyNoUpdate returns the note for a package that no command of this host can update, or an empty one.
 func (h *Host) whyNoUpdate(f core.Finding, pkg string, pkgs []string, fixed string) core.PlanNote {
 	str := func(key string) string { return sanitizeParam(stringFromEvidence(f.Evidence, key)) }
 	switch held := sliceFromEvidence(f.Evidence, "held"); {
-	case fixed == "":
-		return note("no_fix_yet", "package", pkg, "port", str("port"))
 	case str("manager") == "container_image":
 		name := str("container")
 		return note("image_update", "name", name, "package", pkg, "fixed", fixed)

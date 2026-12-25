@@ -139,7 +139,6 @@ func TestUpgradePackageWithoutCommands(t *testing.T) {
 		"not in the sources":    {debian, map[string]any{"newest_offered": "1.22.1-9"}, "2", "not_offered", "have 1.22.1-9 at most"},
 		"broken sshd":           {broken, map[string]any{"packages": []string{"openssh-server"}}, "2", "sshd_broken", "line 3: Bad configuration option"},
 		"kernel not started":    {debian, map[string]any{"kernel": true, "waits_for_restart": "6.1.119-1"}, "2", "kernel_waits", "6.1.119-1"},
-		"no fixed version":      {debian, nil, "", "no_fix_yet", "port 443"},
 		"image":                 {debian, map[string]any{"manager": "container_image", "container": "llm"}, "2", "image_update", "container llm"},
 		"version of a service":  {debian, map[string]any{"manager": "service_version"}, "2", "update_by_hand", "to 2 or later"},
 		"Alpine Linux":          {sshHost("alpine", "", nil), map[string]any{"manager": "apk"}, "2", "update_by_hand", "nginx"},
@@ -153,6 +152,42 @@ func TestUpgradePackageWithoutCommands(t *testing.T) {
 			plan := remediation.AttachRemediations(nil, []core.Finding{f}, tc.facts)[0].Remediation
 			if len(plan.Commands) != 0 || noteCodes(plan) != tc.code || !strings.Contains(plan.Before[0].Text, tc.text) {
 				t.Errorf("plan = %+v, want no commands and %s with %q", plan, tc.code, tc.text)
+			}
+		})
+	}
+}
+
+// Without a fixed version, the port that attackers use can be closed, but never the one through which the
+// administrators log in.
+func TestNoFixedVersionYet(t *testing.T) {
+	keysOnly := sshHost("debian", "ufw", nil)
+	passwords := sshHost("debian", "ufw", nil, hostFact("host.user", "admin", map[string]any{
+		"username": "admin", "uid": 1000, "interactive_shell": true, "has_password": true,
+	}))
+	for _, f := range passwords {
+		if f.Kind == "host.sshd" {
+			f.Data["password_auth"], f.Data["ports"] = true, []int{22, 2222}
+		}
+	}
+	for name, tc := range map[string]struct {
+		facts    []core.Fact
+		evidence map[string]any
+		want     string
+	}{
+		"a web server": {keysOnly, map[string]any{"reachability": "public_inferred"}, "no_fix_yet,close_until_fixed"},
+		"a web server that only this server reaches": {keysOnly, map[string]any{"reachability": "local_only"}, "no_fix_yet"},
+		"a program without a port":                   {keysOnly, map[string]any{"reachability": "local_only", "port": nil}, "no_fix_yet"},
+		"the login, with keys only":                  {keysOnly, map[string]any{"reachability": "public_inferred", "port": 22}, "no_fix_yet"},
+		"the login, also with passwords":             {passwords, map[string]any{"reachability": "public_inferred", "port": 22}, "no_fix_yet,tighten_login"},
+		"the login on another port":                  {passwords, map[string]any{"reachability": "public_inferred", "port": 2222}, "no_fix_yet,tighten_login"},
+		"an image whose port is not a login":         {passwords, map[string]any{"reachability": "public_inferred", "port": 8080, "manager": "container_image", "container": "llm"}, "no_fix_yet,close_until_fixed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := packageFinding(tc.evidence)
+			f.Vuln.FixedVersion = ""
+			plan := remediation.AttachRemediations(nil, []core.Finding{f}, tc.facts)[0].Remediation
+			if got := noteCodes(plan); len(plan.Commands) != 0 || got != tc.want {
+				t.Errorf("notes = %q, want %q (commands %q)", got, tc.want, plan.Commands)
 			}
 		})
 	}

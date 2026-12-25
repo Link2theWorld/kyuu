@@ -560,7 +560,7 @@ func fetchOSV(ctx context.Context, client *http.Client, api string, pkgs []Packa
 var kernelAdvisory = regexp.MustCompile(`^(DSA|DLA|USN)-`)
 
 // syncSchema changes when a sync keeps more of a record than before. The records of an older one are fetched again.
-const syncSchema = "osv-sync-2"
+const syncSchema = "osv-sync-3"
 
 // syncedOSV returns the state of the records in the overlay at path, by ID.
 func syncedOSV(path string) map[string]string {

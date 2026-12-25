@@ -43,7 +43,14 @@ const distroRecords = `
   "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1:8.9p1-3ubuntu0.11"}]}]}]},
 {"id":"DEBIAN-CVE-2099-0003","upstream":["CVE-2099-0003"],
  "affected":[{"package":{"ecosystem":"Debian:12","name":"openssh","purl":"pkg:deb/debian/openssh?arch=source"},
-  "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}],"versions":["1:9.2p1-2","1:9.2p1-2+deb12u2"],"ecosystem_specific":{"urgency":"unimportant"}}]},
+  "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}],"versions":["1:9.2p1-2","1:9.2p1-2+deb12u2"],"ecosystem_specific":{"urgency":"not yet assigned"}}]},
+{"id":"DEBIAN-CVE-2099-0010","upstream":["CVE-2099-0010"],
+ "affected":[{"package":{"ecosystem":"Debian:12","name":"openssh","purl":"pkg:deb/debian/openssh?arch=source"},
+  "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}],"versions":["1:9.2p1-2","1:9.2p1-2+deb12u2"],"ecosystem_specific":{"urgency":"unimportant"}},
+  {"package":{"ecosystem":"Debian:13","name":"openssh","purl":"pkg:deb/debian/openssh?arch=source"},
+  "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1:10.0p1-8"}]}],"ecosystem_specific":{"urgency":"unimportant"}}]},
+{"id":"UBUNTU-CVE-2099-0011","upstream":["CVE-2099-0011"],"severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"},{"type":"Ubuntu","score":"negligible"}],
+ "affected":[{"package":{"ecosystem":"Ubuntu:22.04:LTS","name":"openssh"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}]}]},
 {"id":"DEBIAN-CVE-2099-0004","upstream":["CVE-2099-0004"],
  "affected":[{"package":{"ecosystem":"Debian:12","name":"postgresql-common","purl":"pkg:deb/debian/postgresql-common?arch=source"},
   "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"248+deb12u1"}]}]}]},
@@ -86,6 +93,9 @@ func TestMatchDistroPackages(t *testing.T) {
 		"Debian without a fix": {
 			pkg:  Package{Ecosystem: "Debian:12", Name: "openssh-server", Version: "1:9.2p1-2+deb12u2", Source: "openssh"},
 			want: map[string]string{"CVE-2024-6387": "1:9.2p1-2+deb12u3", "CVE-2099-0003": ""},
+		},
+		"Debian, a hole that does not matter there": {
+			pkg: Package{Ecosystem: "Debian:13", Name: "openssh-server", Version: "1:10.0p1-7", Source: "openssh"},
 		},
 		"binary version that differs from the source version": {
 			pkg: Package{Ecosystem: "Debian:12", Name: "postgresql", Version: "15+248+deb12u2", Source: "postgresql-common", SourceVersion: "248+deb12u2"},

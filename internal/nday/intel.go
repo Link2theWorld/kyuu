@@ -79,6 +79,7 @@ type osvAffected struct {
 		DistroBackport        bool   `json:"distro_backport"`
 		UpstreamUnpatchedBase string `json:"upstream_unpatched_base"`
 		UpstreamFixed         string `json:"upstream_fixed"`
+		Urgency               string `json:"urgency,omitempty"` // of Debian
 	} `json:"ecosystem_specific"`
 }
 
@@ -392,11 +393,19 @@ func (db *IntelDB) InspectPackage(p Package) (active, backported []core.VulnInte
 		scope int // number of holes that the record is about
 	}
 	known := map[string]verdict{}
+	immaterial := map[string]bool{}
 	var order []string
 	for _, vuln := range db.about(p) {
+		entries := p.affectedBy(vuln)
+		if vuln.immaterial(entries) {
+			for _, id := range vuln.holes() {
+				immaterial[id] = true
+			}
+			continue
+		}
 		affected, patched := false, false
 		installed, fixed := "", ""
-		for _, m := range p.affectedBy(vuln) {
+		for _, m := range entries {
 			hit, version, byDistro := evaluateAffectedVersion(m.entry, p.Ecosystem, m.installed)
 			if hit {
 				affected, installed, fixed = true, m.installed, version
@@ -427,13 +436,30 @@ func (db *IntelDB) InspectPackage(p Package) (active, backported []core.VulnInte
 		}
 	}
 	for _, id := range order {
-		if v := known[id].VulnIntel; v.DistroBackported {
+		switch v := known[id].VulnIntel; {
+		case immaterial[id]:
+		case v.DistroBackported:
 			backported = append(backported, v)
-		} else {
+		default:
 			active = append(active, v)
 		}
 	}
 	return active, backported
+}
+
+// immaterial reports whether the distribution says that the hole does no harm in its package. Debian calls it
+// unimportant, for one because the package lacks the part that has the hole, and Ubuntu negligible. entries are those
+// that apply to the package.
+func (v osvVulnerability) immaterial(entries []affectedEntry) bool {
+	if len(entries) == 0 {
+		return false
+	}
+	for _, s := range v.Severity {
+		if s.Type == "Ubuntu" && s.Score == "negligible" {
+			return true
+		}
+	}
+	return slices.ContainsFunc(entries, func(e affectedEntry) bool { return e.entry.EcosystemSpecific.Urgency == "unimportant" })
 }
 
 // Summarize returns the worst of the holes in p with the version that ends all of them, and the IDs of the holes, the
