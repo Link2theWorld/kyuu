@@ -166,7 +166,7 @@ Because a blue-team tool aggregates credentials across every monitored host and 
 ### SHA-256 hash-chain Audit Ledger (`internal/security/ledger.go`)
 
 - Every generated trap bundle, egress allowlist, risk acceptance, allowlist change, ChatOps mutation, Cloudflare WAF request / approval / execution / revocation, and CrowdSec submission appends a `LedgerEntry` to `.kyuu/audit_ledger.jsonl` (`0600`).
-- Entry `seq = 1` anchors `prev_hash` to `GenesisPrevHash` (64 hex zeros). Each entry computes `hash = SHA-256(len_prefixed(seq, timestamp, action, actor, target, prev_hash, sorted_details))`.
+- Entry `seq = 1` anchors `prev_hash` to `GenesisPrevHash` (64 hex zeros). Each entry computes `hash = SHA-256(len_prefixed(seq, timestamp, action, actor, target, prev_hash, sorted_details))`. Its texts are stored as valid UTF-8, each cut at 8 KiB.
 - `Ledger.Verify()` validates every sequence link and entry digest from genesis prior to each append, detecting line edits, deletions, insertions, or reordering. `Ledger.VerifyExpectingHead(seq, hash)` additionally detects tail truncation against an off-host checkpoint.
 
 ---

@@ -1,7 +1,6 @@
 package security
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -102,6 +101,18 @@ func (l *Ledger) open(flag int) (*os.File, error) {
 	return f, nil
 }
 
+// maxLedgerText bounds one text of an entry.
+const maxLedgerText = 8 << 10
+
+// ledgerText returns s as it reads back from JSON, cut to maxLedgerText.
+func ledgerText(s string) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	if len(s) <= maxLedgerText {
+		return s
+	}
+	return strings.ToValidUTF8(s[:maxLedgerText], "") + fmt.Sprintf("... (%d bytes)", len(s))
+}
+
 // Append verifies existing chain integrity, appends a new hash-chained entry, and fsyncs it to disk.
 func (l *Ledger) Append(action, actor, target string, details map[string]string) (LedgerEntry, error) {
 	if strings.TrimSpace(action) == "" {
@@ -146,16 +157,16 @@ func (l *Ledger) Append(action, actor, target string, details map[string]string)
 	if len(details) > 0 {
 		copiedDetails = make(map[string]string, len(details))
 		for k, v := range details {
-			copiedDetails[k] = v
+			copiedDetails[ledgerText(k)] = ledgerText(v)
 		}
 	}
 
 	entry := LedgerEntry{
 		Seq:       nextSeq,
 		Timestamp: time.Now().UTC(),
-		Action:    strings.TrimSpace(action),
-		Actor:     strings.TrimSpace(actor),
-		Target:    strings.TrimSpace(target),
+		Action:    ledgerText(strings.TrimSpace(action)),
+		Actor:     ledgerText(strings.TrimSpace(actor)),
+		Target:    ledgerText(strings.TrimSpace(target)),
 		Details:   copiedDetails,
 		PrevHash:  prevHash,
 	}
@@ -165,6 +176,14 @@ func (l *Ledger) Append(action, actor, target string, details map[string]string)
 	if err != nil {
 		return LedgerEntry{}, err
 	}
+	// An entry that reads back differently would end the chain.
+	var written LedgerEntry
+	if err := json.Unmarshal(line, &written); err != nil {
+		return LedgerEntry{}, err
+	}
+	if ComputeEntryHash(written) != entry.Hash {
+		return LedgerEntry{}, fmt.Errorf("security: ledger entry %q does not read back as it was written", entry.Action)
+	}
 	line = append(line, '\n')
 
 	if _, err := f.Write(line); err != nil {
@@ -173,7 +192,7 @@ func (l *Ledger) Append(action, actor, target string, details map[string]string)
 	if err := f.Sync(); err != nil {
 		return LedgerEntry{}, err
 	}
-	return entry, nil
+	return written, nil
 }
 
 // List reads all ledger entries from disk and verifies hash-chain integrity before returning them.
@@ -244,17 +263,12 @@ func readAndVerify(f *os.File) ([]LedgerEntry, int64, error) {
 	}
 
 	var entries []LedgerEntry
-	scanner := bufio.NewScanner(bytes.NewReader(raw))
-	// Allow up to 2 MiB per JSONL line.
-	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
-
 	expectedSeq := uint64(1)
 	expectedPrev := GenesisPrevHash
-	lineNum := 0
-
-	for scanner.Scan() {
-		lineNum++
-		line := bytes.TrimSpace(scanner.Bytes())
+	for lineNum := 1; len(raw) > 0; lineNum++ {
+		var line []byte
+		line, raw, _ = bytes.Cut(raw, []byte{'\n'})
+		line = bytes.TrimSpace(line)
 		if len(line) == 0 {
 			return nil, 0, fmt.Errorf("%w: unexpected blank line at line %d", ErrLedgerTampered, lineNum)
 		}
@@ -278,9 +292,6 @@ func readAndVerify(f *os.File) ([]LedgerEntry, int64, error) {
 		entries = append(entries, entry)
 		expectedSeq++
 		expectedPrev = entry.Hash
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, 0, fmt.Errorf("%w: read error: %v", ErrLedgerTampered, err)
 	}
 	return entries, end, nil
 }

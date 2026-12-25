@@ -3,7 +3,9 @@ package security
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -70,6 +72,35 @@ func TestLedgerGoesOnAfterAnUnfinishedEntry(t *testing.T) {
 		}
 		if got, err := l.List(); err != nil || len(got) != 2 || got[1].Target != "next" {
 			t.Errorf("%d bytes are missing: %+v, %v", cut, got, err)
+		}
+	}
+}
+
+// Parts of a request reach the ledger. An entry that does not read back as it was written ends the chain.
+func TestLedgerReadsEveryEntryBack(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ledger.jsonl")
+	for name, text := range map[string]string{
+		"not UTF-8":  "act\xff",
+		"half":       "act\xe4\xb8",
+		"surrogate":  "\xed\xa0\x80",
+		"controls":   "a\x00b\u2028c\r\n",
+		"very long":  strings.Repeat("<", 400<<10),
+		"long runes": strings.Repeat("中", 8<<10),
+	} {
+		l, err := OpenLedger(path)
+		if err != nil {
+			t.Fatalf("before %s: %v", name, err)
+		}
+		written, err := l.Append("test.entry", text, text, map[string]string{"key": text, text: "value"})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got, err := l.List()
+		if err != nil {
+			t.Fatalf("after %s: %v", name, err)
+		}
+		if last := got[len(got)-1]; !reflect.DeepEqual(last, written) || len(last.Target) > 9<<10 {
+			t.Errorf("%s: read %.80v\nwrote %.80v", name, last, written)
 		}
 	}
 }
