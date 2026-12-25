@@ -13,20 +13,30 @@ import (
 // for a request that goes to another program.
 func (f *Front) apacheRoutes() []Route {
 	var out []Route
-	var closed []string // programs to which another website passes only some visitors
-	hosts := slices.DeleteFunc(slices.Clone(f.top), func(d *directive) bool { return d.name() != "virtualhost" })
+	closed := map[string]bool{}  // programs to which another website passes only some visitors
+	var hosts, main []*directive // main is what each website takes over
+	for _, d := range f.top {
+		switch d.name() {
+		case "virtualhost":
+			hosts = append(hosts, d)
+		case "proxypass", "proxy", "proxymatch", "location", "locationmatch", "if", "sslengine", "sslverifyclient":
+			main = append(main, d)
+		}
+	}
 	if len(hosts) == 0 {
 		hosts = []*directive{{file: f.Conf, block: f.top}}
 	}
 	for _, h := range hosts {
 		site := Site{Server: f.Server, File: h.file, Line: h.line}
 		site.apacheAddress(h, f.top)
-		settings := slices.Concat(f.top, h.block)
+		settings := slices.Concat(main, h.block)
 		f.spend(len(settings))
 		var paths []string
+		seen := map[string]bool{}
 		for _, d := range settings {
 			passes := func(p *directive) bool { return p.name() == "proxypass" }
-			if (passes(d) || d.name() == "location" && slices.ContainsFunc(d.block, passes)) && !slices.Contains(paths, d.arg(1)) {
+			if (passes(d) || d.name() == "location" && slices.ContainsFunc(d.block, passes)) && !seen[d.arg(1)] {
+				seen[d.arg(1)] = true
 				paths = append(paths, d.arg(1))
 			}
 			site.TLS = site.TLS || d.name() == "sslengine" && strings.EqualFold(d.arg(1), "on")
@@ -36,7 +46,7 @@ func (f *Front) apacheRoutes() []Route {
 			switch to = withPort(program(to, nil)); {
 			case !overHTTP.MatchString(to):
 			case sorts || f.apacheRefuses(settings, uri, to):
-				closed = append(closed, to)
+				closed[to] = true
 			default:
 				site.Path = uri
 				out = append(out, routeOf(site, []string{to}))
@@ -82,7 +92,7 @@ func (f *Front) apacheRoutes() []Route {
 	}
 	// The rule of the fix is for a program, whichever website passes a visitor on to it.
 	for i := range out {
-		out[i].Fits = !slices.Contains(closed, out[i].To[0])
+		out[i].Fits = !closed[out[i].To[0]]
 	}
 	return out
 }
