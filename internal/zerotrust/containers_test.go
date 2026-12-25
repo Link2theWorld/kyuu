@@ -39,9 +39,31 @@ func TestContainersThatControlTheHost(t *testing.T) {
 			container("portainer", map[string]any{"image": "portainer/portainer-ce:2.33.6", "sensitive_host_mounts": sock, "docker_sock_mounted": true}),
 			container("watchtower", map[string]any{"image": "docker.io/containrrr/watchtower", "sensitive_host_mounts": sock}),
 			container("coolify-proxy", map[string]any{"image": "traefik:v3.6", "sensitive_host_mounts": sock, "paas_platform": "coolify"}),
-			container("dind", map[string]any{"image": "docker:28-dind", "privileged": true}),
 			container("socket-proxy", map[string]any{"image": "tecnativa/docker-socket-proxy:v0.4.1", "sensitive_host_mounts": sock}),
+			container("coolify", map[string]any{"image": "ghcr.io/coollabsio/coolify:4.0.0", "sensitive_host_mounts": sock}),
 		}, score: 100},
+		"programs that run containers, with more than the socket": {facts: []core.Fact{
+			container("coolify-proxy", map[string]any{"image": "traefik:v3.6", "sensitive_host_mounts": sock, "privileged": true}),
+			container("dind", map[string]any{"image": "docker:28-dind", "privileged": true}),
+			container("portainer", map[string]any{"image": "portainer/portainer-ce", "sensitive_host_mounts": append([]string{"/"}, sock...)}),
+			container("watchtower", map[string]any{"image": "containrrr/watchtower", "sensitive_host_mounts": sock, "dangerous_caps": []string{"SYS_ADMIN"}}),
+		}, want: []string{
+			"HIGH web:container:coolify-proxy 1 privileged container · coolify-proxy",
+			"HIGH web:container:dind 1 privileged container · dind",
+			"HIGH web:container:portainer Container can take over the host through / · portainer",
+			"HIGH web:container:watchtower Container can take over the host through SYS_ADMIN · watchtower",
+		}},
+		"names that anybody can take": {facts: []core.Fact{
+			container("coolify-proxy", map[string]any{"sensitive_host_mounts": sock}),
+			container("portainer", map[string]any{"image": "evil.example.com/portainer/portainer-ce:2.33.6", "sensitive_host_mounts": sock}),
+			container("proxy", map[string]any{"image": "evil.example.com/traefik", "sensitive_host_mounts": sock}),
+			container("sentinel", map[string]any{"image": "ghcr.io/example/coollabsio/sentinel", "sensitive_host_mounts": sock}),
+		}, want: []string{
+			"HIGH web:container:coolify-proxy Container docker.sock mount · coolify-proxy",
+			"HIGH web:container:portainer Container docker.sock mount · portainer",
+			"HIGH web:container:proxy Container docker.sock mount · proxy",
+			"HIGH web:container:sentinel Container docker.sock mount · sentinel",
+		}},
 		"programs that only read from Docker": {facts: []core.Fact{
 			container("proxy", map[string]any{"image": "traefik:v3.6", "sensitive_host_mounts": sock, "read_only_mounts": sock, "compose_path": "/opt/web/compose.yml"}),
 			container("logs", map[string]any{"image": "amir20/dozzle:latest", "sensitive_host_mounts": sock, "compose_path": "/opt/web/compose.yml"}),

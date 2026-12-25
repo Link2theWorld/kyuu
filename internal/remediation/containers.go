@@ -36,16 +36,59 @@ var (
 	takeoverCaps  = []string{"ALL", "BPF", "DAC_READ_SEARCH", "SYS_ADMIN", "SYS_MODULE", "SYS_RAWIO"}
 )
 
-// Grants returns what lets the programs in the container take over the host. Root alone does not: the engine keeps it
-// inside.
+// dockerPrograms are programs that use the container engine for what they do, by the places where their makers publish
+// them. True stands for those that run containers for their user: the socket is what they are for, and no fix ends it.
+// The others need little of it, and a proxy in front of the socket can let just that through.
+var dockerPrograms = map[string]bool{
+	"portainer/portainer": true, "portainer/portainer-ce": true, "portainer/portainer-ee": true, "portainer/agent": true,
+	"louislam/dockge": true, "ghcr.io/moghtech/komodo-core": true, "ghcr.io/moghtech/komodo-periphery": true, "ghcr.io/getarcaneapp/arcane": true,
+	"selfhostedpro/yacht": true, "lazyteam/lazydocker": true, "docker": true,
+	"coollabsio/coolify": true, "coollabsio/coolify-helper": true, "coollabsio/sentinel": true,
+	"ghcr.io/coollabsio/coolify": true, "ghcr.io/coollabsio/coolify-helper": true, "ghcr.io/coollabsio/sentinel": true,
+	"dokploy/dokploy": true, "caprover/caprover": true, "easypanel/easypanel": true, "dokku/dokku": true, "ghcr.io/runtipi/runtipi": true,
+	"dockurr/umbrel": true, "ghcr.io/dockur/umbrel": true, "azukaar/cosmos-server": true,
+	"nextcloud/all-in-one": true, "ghcr.io/nextcloud-releases/all-in-one": true,
+	"containrrr/watchtower": true, "ghcr.io/containrrr/watchtower": true, "nickfedor/watchtower": true, "ghcr.io/nicholas-fedor/watchtower": true,
+	"willfarrell/autoheal": true, "mcuadros/ofelia": true,
+	"gitlab/gitlab-runner": true, "registry.gitlab.com/gitlab-org/gitlab-runner": true, "gitea/act_runner": true, "myoung34/github-runner": true,
+	"drone/drone-runner-docker": true, "woodpeckerci/woodpecker-agent": true,
+	"tecnativa/docker-socket-proxy": true, "ghcr.io/tecnativa/docker-socket-proxy": true, "wollomatic/socket-proxy": true, "11notes/socket-proxy": true,
+	"linuxserver/socket-proxy": true, "lscr.io/linuxserver/socket-proxy": true, "ghcr.io/linuxserver/socket-proxy": true,
+
+	"traefik": false, "nginxproxy/nginx-proxy": false, "nginxproxy/docker-gen": false, "nginxproxy/acme-companion": false,
+	"jwilder/nginx-proxy": false, "jwilder/docker-gen": false, "lucaslorentz/caddy-docker-proxy": false,
+	"amir20/dozzle": false, "ghcr.io/amir20/dozzle": false, "gcr.io/cadvisor/cadvisor": false, "ghcr.io/google/cadvisor": false, "google/cadvisor": false,
+	"netdata/netdata": false, "ghcr.io/netdata/netdata": false, "nicolargo/glances": false, "henrygd/beszel-agent": false,
+	"ghcr.io/gethomepage/homepage": false, "ghcr.io/homarr-labs/homarr": false, "ghcr.io/ajnart/homarr": false, "glanceapp/glance": false,
+	"louislam/uptime-kuma": false, "crazymax/diun": false, "crowdsecurity/crowdsec": false,
+	"offen/docker-volume-backup": false, "telegraf": false, "grafana/promtail": false, "grafana/alloy": false, "grafana/agent": false,
+	"timberio/vector": false, "fluent/fluent-bit": false, "docker.elastic.co/beats/filebeat": false, "docker.elastic.co/beats/metricbeat": false,
+	"datadog/agent": false, "gcr.io/datadoghq/agent": false, "prom/prometheus": false,
+}
+
+// panelProxies are the names under which hosting panels run one of dockerPrograms that others run on their own.
+var panelProxies = []string{"coolify-proxy", "dokploy-traefik", "runtipi-reverse-proxy"}
+
+// DockerProgram reports whether the image of the container is one of dockerPrograms, and whether the socket of the
+// engine is what it is for.
+func (c HostContainer) DockerProgram() (runs, known bool) {
+	repository := strings.TrimPrefix(strings.TrimPrefix(core.ImageRepository(c.Image), "index."), "docker.io/")
+	runs, known = dockerPrograms[strings.TrimPrefix(repository, "library/")]
+	return runs || known && slices.Contains(panelProxies, c.Name), known
+}
+
+// Grants returns what lets the programs in the container take over the host, apart from the socket of the engine where
+// it is what the container is for. Root alone does not: the engine keeps it inside.
 func (c HostContainer) Grants() []Grant {
 	var out []Grant
+	runs, _ := c.DockerProgram()
 	if c.Privileged {
 		out = append(out, Grant{Kind: GrantPrivileged})
 	}
 	for _, m := range c.Mounts {
 		readOnly := slices.Contains(c.ReadOnly, m)
 		switch {
+		case runs && engineSocket.MatchString(m):
 		case engineSocket.MatchString(m), m == "/run", m == "/var/run", m == "/" && readOnly && c.Root:
 			// A socket takes requests on a read-only mount too.
 			out = append(out, Grant{GrantSocket, m})

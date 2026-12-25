@@ -302,6 +302,7 @@ func (p *project) audit(more ...string) []core.Fact {
 
 // box is what docker inspect and the collector say about the container of the service app.
 type box struct {
+	image            string // example.com/app:1 when empty
 	privileged, host bool
 	caps             []string
 	mounts           []string // "/etc:/host/etc:ro"
@@ -321,8 +322,8 @@ func (b box) inspected() []string {
 	if b.host {
 		network = "host"
 	}
-	return append([]string{fmt.Sprintf(`{"Engine":"docker","Id":"a1","Name":"/app-1","Config":{"User":"","Image":"example.com/app:1"},"HostConfig":{"Privileged":%v,"NetworkMode":"%s","CapAdd":[%s]},"Mounts":[%s]}`,
-		b.privileged, network, strings.Join(caps, ","), strings.Join(mounts, ","))}, b.lines...)
+	return append([]string{fmt.Sprintf(`{"Engine":"docker","Id":"a1","Name":"/app-1","Config":{"User":"","Image":"%s"},"HostConfig":{"Privileged":%v,"NetworkMode":"%s","CapAdd":[%s]},"Mounts":[%s]}`,
+		cmp.Or(b.image, "example.com/app:1"), b.privileged, network, strings.Join(caps, ","), strings.Join(mounts, ","))}, b.lines...)
 }
 
 // plan is the plan for a finding about the container.
@@ -437,6 +438,11 @@ func TestComposeChanges(t *testing.T) {
 		"needless flag": {
 			files: []string{app("    privileged: true  # does not start without\n")}, plan: rights(box{privileged: true}),
 			want: "privileged:", notes: "starts_again",
+		},
+		"flag for a program that runs containers": {
+			files: []string{"services:\n  app:\n    image: portainer/portainer-ce:lts\n    privileged: true\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n"},
+			plan:  rights(box{image: "portainer/portainer-ce:lts", privileged: true, mounts: []string{"/var/run/docker.sock:/var/run/docker.sock"}}),
+			want:  "privileged:", notes: "starts_again",
 		},
 		"flag that a variable sets": {
 			files: []string{app("    privileged: ${ALL_RIGHTS}\n"), "ALL_RIGHTS=true\n"}, plan: rights(box{privileged: true}),
