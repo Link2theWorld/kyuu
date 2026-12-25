@@ -1502,7 +1502,7 @@ function rule(s,   out, part) {
 emit_containers() {
     ct_main='{"Engine":"ENGINE","Id":{{json .ID}},"Name":{{json .Name}},"Config":{"User":{{json .Config.User}},"Image":{{json .Config.Image}}},"HostConfig":{"Privileged":{{json .HostConfig.Privileged}},"NetworkMode":{{json .HostConfig.NetworkMode}},"CapAdd":{{json .HostConfig.CapAdd}},"AutoRemove":{{json .HostConfig.AutoRemove}},"RestartPolicy":{"Name":{{json .HostConfig.RestartPolicy.Name}}}},"Mounts":{{json .Mounts}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}}}}'
     ct_some=""
-    ct_more='{{$id := .ID}}{{range .Config.Env}}env {{$id}} {{.}}{{println}}{{end}}{{range $k, $v := .Config.Labels}}label {{$id}} {{$k}}={{$v}}{{println}}{{end}}{{range .Args}}arg {{$id}} {{.}}{{println}}{{end}}'
+    ct_more='{{$id := .ID}}{{range .Config.Env}}env {{$id}} {{.}}{{println}}{{end}}{{range $k, $v := .Config.Labels}}label {{$id}} {{$k}}={{$v}}{{println}}{{end}}{{range .Args}}arg {{$id}} {{json .}}{{println}}{{end}}'
     for ct_engine in docker podman; do
         command -v "$ct_engine" >/dev/null 2>&1 || continue
         # Asking a stopped Docker starts it through its socket, and asking Podman for the first time
@@ -1549,6 +1549,9 @@ emit_containers() {
                 # Values that images, installation guides and sample files use. Only the name of the variable is printed.
                 split("admin admin123 changeit changeme change_me change-me dev example guest letmein minioadmin my-secret-pw mysecretpassword mysql pass password password123 postgres rabbitmq redis root rootpassword s3cr3t secret somewordpress test wordpress 123456 12345678 airflow difyai123456 n8n directus nextcloud grafana supersecret your-super-secret-and-long-postgres-password your_password", list, " ")
                 for (i in list) known[list[i]] = 1
+                # Options that say whether a service asks for a login. Everything else in the arguments can be a password.
+                split("--requirepass --auth --auth-provider --auth-user --basic-auth --basic_auth --client-cert-auth --credential -c --gradio-auth --IdentityProvider.token --keyFile --master-key --NotebookApp.password --NotebookApp.token --pass --rpc-secret --ServerApp.password --ServerApp.token --user --username --without-password", list, " ")
+                for (i in list) option[list[i]] = 1
             }
             $1 == "env" {
                 rest = substr($0, length($1 $2) + 3)
@@ -1564,15 +1567,18 @@ emit_containers() {
             }
             $1 == "label" && $3 ~ /^traefik\.http\.routers\.[A-Za-z0-9_@-]+\.rule=/ { hosts = rule($0); sub(/=.*/, "", $3); print $1, $2, $3 "=" hosts; next }
             $1 == "label" && $3 ~ /^(com\.docker\.compose\.(project|service|project\.config_files|project\.working_dir|project\.environment_file)|io\.podman\.compose\.project|coolify\.[A-Za-z]+|dokploy\.[A-Za-z]+|traefik\.enable|traefik\.http\.routers\.[A-Za-z0-9_@-]+\.entrypoints)=/ { print; next }
+            # A shell takes a whole command as one argument.
             $1 == "arg" {
-                if (index($0, "requirepass")) { print "arg " $2 " --requirepass"; next }
-                # "-pPASSWORD" is an option as well.
-                flag = ($3 ~ /^-[A-Za-z]/ ? substr($3, 1, 2) : $3)
-                # An empty value and "none" turn the login of some services off.
-                if (flag != "--auth=none") sub(/=.+/, "", flag)
-                if (flag ~ /^(-[A-Za-z]|--[A-Za-z][A-Za-z0-9_.-]*=?|--auth=none)$/) print "arg " $2 " " flag
-                else if (flag == "none" && last == $2 " --auth") print "arg " $2 " --auth=none"
-                last = $2 " " flag
+                gsub(/\\[nrt]|["\047]/, " ")
+                for (i = 3; i <= NF; i++) {
+                    flag = $i; sub(/=.*/, "", flag)
+                    if (flag ~ /^-[A-Za-z]/) flag = substr(flag, 1, 2) # "-cUSER:PASSWORD"
+                    else if (flag ~ /requirepass$/) flag = "--requirepass"
+                    # An empty value and "none" turn the login of some services off.
+                    if (flag in option) print "arg " $2 " " flag ($i == flag "=" ? "=" : $i == "--auth=none" ? "=none" : "")
+                    else if ($i == "none" && last == $2 " --auth") print "arg " $2 " --auth=none"
+                    last = $2 " " flag
+                }
             }' || true
     done
     [ -n "$ct_some" ] || return 0

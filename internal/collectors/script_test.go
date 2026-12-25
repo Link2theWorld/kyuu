@@ -84,6 +84,45 @@ func TestClientsOfContainers(t *testing.T) {
 	})
 }
 
+// Of the arguments of a container, only options that say whether a service asks for a login are printed.
+func TestArgumentsOfContainers(t *testing.T) {
+	proc, dir := t.TempDir(), t.TempDir()
+	for args, want := range map[string]string{
+		`"redis-server" "--appendonly" "yes" "--save" "60" "1"`: "",
+		`"--requirepass" "x"`:                     "--requirepass",
+		`"-c" "exec mongod --auth --bind_ip_all"`: "-c --auth",
+		`"etcd" "--name" "a" "--data-dir=/etcd-data" "--client-cert-auth=true" "--pass=x"`: "--client-cert-auth --pass",
+		`"code-server" "--auth" "none"`: "--auth --auth=none",
+		`"start.sh" "--ServerApp.token=" "--ServerApp.token=abc" "--ServerApp.token=''"`: "--ServerApp.token= --ServerApp.token --ServerApp.token=",
+	} {
+		var lines string
+		for _, a := range regexp.MustCompile(`"([^"\\]|\\.)*"`).FindAllString(args, -1) {
+			lines += "arg c1 " + a + "\n"
+		}
+		writeTree(t, dir, map[string]string{"arguments": lines})
+		runScript(t, proc, `
+			pgrep() { [ "$2" = dockerd ]; }
+			podman() { return 1; }
+			docker() {
+				case "$1 $3" in
+					"ps --no-trunc") echo c1 ;;
+					*Config.Env*) cat '`+dir+`/arguments' ;;
+				esac
+			}
+			emit_containers`, func(t *testing.T, out string) {
+			var got []string
+			for _, line := range strings.Split(out, "\n") {
+				if option, ok := strings.CutPrefix(line, "arg c1 "); ok {
+					got = append(got, option)
+				}
+			}
+			if strings.Join(got, " ") != want {
+				t.Errorf("%s: got %q, want %q", args, got, want)
+			}
+		})
+	}
+}
+
 // ss prints the names of programs as they are.
 func TestSocketsOfNamesWithBreaks(t *testing.T) {
 	facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "h"}, `===KYUU_META===

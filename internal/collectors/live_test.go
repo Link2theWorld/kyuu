@@ -219,7 +219,7 @@ func TestContainerFormatsWorkInPodman(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	for _, want := range []string{`"Id":"a1"`, "env a1 TZ=UTC\n", "label a1 app=shop\n", "arg a1 --port\n"} {
+	for _, want := range []string{`"Id":"a1"`, "env a1 TZ=UTC\n", "label a1 app=shop\n", "arg a1 \"--port\"\n"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("no %q in\n%s", want, out.String())
 		}
@@ -371,7 +371,8 @@ tcp   LISTEN 0      511         10.9.0.5:5432      0.0.0.0:*     users:(("postgr
 	}
 }
 
-// The script prints values only of the variables it knows, so it has to know those whose value the services depend on.
+// The script prints only the options it knows, and values only of the variables it knows. These are the ones that say
+// whether a service asks for a login.
 func TestScriptPrintsSettingsOfServices(t *testing.T) {
 	script, err := os.ReadFile(filepath.Join(repoRoot(t), "scripts", "kyuu-readonly-collect.sh"))
 	if err != nil {
@@ -383,13 +384,28 @@ func TestScriptPrintsSettingsOfServices(t *testing.T) {
 	}
 	list, _, _ = strings.Cut(list, `"`)
 	printed := append(strings.Fields(list), "NEO4J_AUTH")
+	_, list, ok = strings.Cut(string(script), `split("--requirepass `)
+	if !ok {
+		t.Fatal("the list of options is not in the script")
+	}
+	list, _, _ = strings.Cut(list, `"`)
+	unused := append(strings.Fields(list), "--requirepass")
+	options := slices.Clone(unused)
 	for _, s := range core.Services {
 		for _, setting := range slices.Concat(s.LoginSettings, s.OpenSettings) {
 			name, _, valued := strings.Cut(setting, "=")
-			if valued && !strings.HasPrefix(name, "-") && !slices.Contains(printed, name) {
+			switch option := strings.HasPrefix(name, "-"); {
+			case option && !slices.Contains(options, name):
+				t.Errorf("%s: the script does not print %s", s.Slug, name)
+			case option:
+				unused = slices.DeleteFunc(unused, func(o string) bool { return o == name })
+			case valued && !slices.Contains(printed, name):
 				t.Errorf("%s: the script does not print the value of %s", s.Slug, name)
 			}
 		}
+	}
+	if len(unused) > 0 {
+		t.Errorf("no service has these options: %v", unused)
 	}
 }
 
