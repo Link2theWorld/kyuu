@@ -437,6 +437,15 @@ func buildLiveFacts(collector, targetID string, live *liveSections, meta *core.F
 		if slices.ContainsFunc(live.Unread, func(u UnreadItem) bool { return u.What == allAppFiles }) {
 			meta.Data[core.HostMetaFilesUncollected] = true
 		}
+		var gone []string
+		for _, u := range live.Unread {
+			if u.Reason == noDrive {
+				gone = appendUniqueString(gone, u.What)
+			}
+		}
+		if gone != nil {
+			meta.Data[core.HostMetaDrivesGone] = gone
+		}
 	}
 	meta.ContentHash = core.ComputeContentHash(meta.Kind, meta.Key, meta.Data)
 	return out

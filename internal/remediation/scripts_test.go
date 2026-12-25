@@ -33,7 +33,7 @@ func newPlace(t *testing.T, files map[string]string) place {
 	files["other/shadow"] = "root:secret\n"
 	files["bin/sudo"] = "#!/bin/sh\nexec \"$@\"\n"
 	// The account that owns the files has a chance to act each time that another program runs.
-	const turn = "#!/bin/sh\nif [ -e ../turn ]; then mv ../turn ../taken; sh -e ../taken; fi\n"
+	const turn = "#!/bin/sh\nPATH=/usr/bin:/bin\nif [ -e ../turn ]; then mv ../turn ../taken; sh -e ../taken; fi\n"
 	// "docker compose config" with the variables that these files have.
 	files["bin/docker"] = turn + `awk '
 		BEGIN { while ((getline l < ".env") > 0) if (i = index(l, "=")) { v = substr(l, i + 1); gsub(/^\047|\047$/, "", v); value[substr(l, 1, i - 1)] = v } }
@@ -219,6 +219,21 @@ func TestMovePasswords(t *testing.T) {
 	out, err := p.script("move-to-env.sh", p.dir+"/copies", p.dir+"/shop", p.dir+"/shop", "compose.yaml", "1:POSTGRES_PASSWORD", "", p.dir+"/shop/compose.yaml")
 	if err == nil || !strings.Contains(out, "Line 1 ") || p.read("shop/compose.yaml") != before || p.read("shop/.env") != "" {
 		t.Errorf("another line: %v %s\n%s", err, out, p.read("shop/compose.yaml"))
+	}
+}
+
+// Versions 2.21 to 2.38 of docker compose run git for a file that another one includes, and git runs what .env names.
+// They also write what they fetch where .env says. The account that owns the files writes .env.
+func TestNothingRunsForAComposeFile(t *testing.T) {
+	p := newPlace(t, map[string]string{"shop/compose.yaml": "include: [git@example.com:base]\nDB_PASSWORD: lab-only-7Qx\n"})
+	p.write("bin/git", "#!/bin/sh\n: > ../ran\n")
+	p.write("bin/docker", `#!/bin/sh
+		if command -v git >/dev/null; then git fetch; fi
+		if [ "$COMPOSE_EXPERIMENTAL_OCI_REMOTE" != false ]; then : > ../fetched; fi
+	`)
+	out, err := p.script("move-to-env.sh", p.dir+"/copies", p.dir+"/shop", p.dir+"/shop", "compose.yaml", "2:DB_PASSWORD", "", p.dir+"/shop/compose.yaml")
+	if err != nil || p.read("ran") != "" || p.read("fetched") != "" {
+		t.Errorf("%v: %s, ran %q, fetched %q", err, out, p.read("ran"), p.read("fetched"))
 	}
 }
 

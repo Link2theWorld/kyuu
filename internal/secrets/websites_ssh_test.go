@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -36,6 +37,12 @@ type webHost struct {
 // section returns what the collector says about the web server.
 func (h webHost) section(t *testing.T) string {
 	t.Helper()
+	return h.output(t, "emit_websites 'file|/srv/shop/.env|dotenv'")
+}
+
+// output returns what a function of the collector prints.
+func (h webHost) output(t *testing.T, call string) string {
+	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -44,11 +51,13 @@ func (h webHost) section(t *testing.T) string {
 	inside := h.group != ""
 	files := map[string]string{
 		"/proc/uptime": "50.12 80.20\n", "/proc/1/comm": "init\n", "/proc/500/comm": h.name + "\n", "/proc/500/cmdline": h.name + "\x00" + strings.ReplaceAll(fill(h.args), " ", "\x00") + "\x00",
-		"/proc/500/status": fmt.Sprintf("Name:\t%s\nPPid:\t1\nUid:\t%[2]s\t%[2]s\t%[2]s\t%[2]s\n", h.name, h.uid), "/proc/500/cgroup": "0::" + h.group + "\n",
+		"/proc/500/status": fmt.Sprintf("Name:\t%s\nPid:\t500\nPPid:\t1\nUid:\t%[2]s\t%[2]s\t%[2]s\t%[2]s\nGid:\t%[2]s\t%[2]s\t%[2]s\t%[2]s\nGroups:\t%[2]s\n", h.name, h.uid), "/proc/500/cgroup": "0::" + h.group + "\n",
 	}
-	links := map[string]string{"/proc/1/ns/pid": "pid:[1]", "/proc/500/ns/pid": "pid:[1]", "/proc/500/exe": h.exe}
+	links := map[string]string{"/proc/1/root": "ROOT", "/proc/500/ns/pid": "pid:[1]", "/proc/500/exe": h.exe}
 	base := ""
-	if inside {
+	if !inside {
+		links["/proc/500/root"] = "ROOT"
+	} else {
 		base, links["/proc/500/ns/pid"] = "/proc/500/root", "pid:[2]"
 		files["/proc/500/mountinfo"] = "20 10 0:95 / / rw,relatime - overlay overlay rw\n21 20 8:1 /srv /www rw,relatime - ext4 /dev/sda1 rw\n"
 		if h.mounted != "" {
@@ -87,11 +96,11 @@ func (h webHost) section(t *testing.T) string {
 		is_root() { true; }
 		cred_stat() { case "$1" in
 			` + owners + `*) echo '755|0|0|0|0' ;; esac; }
-		` + fill(h.before) + `
-		emit_websites 'file|/srv/shop/.env|dotenv'`
+		` + fill(h.before) + "\n" + call
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", script)
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-s")
+	cmd.Stdin = strings.NewReader(script)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "ROOT=" + root}
@@ -153,6 +162,13 @@ func TestWhoseWebServerRootRuns(t *testing.T) {
 	}
 	enabled := map[string]string{"/etc/nginx/sites/shop": "../available/shop"}
 	const system, user, box = "ROOT/usr/sbin/nginx", "/user.slice/user-1000.slice/user@1000.service/app.slice/" + webBox, "/system.slice/docker-" + webBox + ".scope"
+	container := webHost{uid: "0", exe: "/usr/sbin/nginx", args: "-c /etc/nginx/nginx.conf", group: box,
+		files: map[string]string{"/usr/sbin/nginx": "", "/etc/nginx/nginx.conf": "http {\n  include /etc/nginx/sites/*;\n}\n", "/etc/nginx/sites/shop": strings.Replace(site, "/srv", "/www", 1)},
+		// The settings of a container often belong to the account of the host that deploys it.
+		theirs: map[string]string{"/etc/nginx": "755|1000", "/etc/nginx/nginx.conf": "644|1000", "/etc/nginx/sites": "755|1000", "/etc/nginx/sites/shop": "644|1000"}}
+	const fake = "x\nserver|nginx|/home/eve/nginx|/home/eve/nginx.conf|-|root\nconf|/home/eve/nginx.conf|/home/eve/nginx.conf|0|root\n1\thttp\t{\n2\tserver\t{\n3\troot\t/srv/shop\n4\t}\n5\t}\nx"
+	withPIDs := container // docker run --pid host
+	withPIDs.before = "ln -sf 'pid:[1]' ROOT/proc/500/ns/pid"
 	for name, c := range map[string]struct {
 		host webHost
 		want string // variant of the commands, code of the note in place of them, or "" without a finding
@@ -168,10 +184,8 @@ func TestWhoseWebServerRootRuns(t *testing.T) {
 			files: files(), links: enabled, theirs: map[string]string{"/etc/nginx/available/shop": "664|0"}}, "site_by_hand"},
 		"a link that others can change": {webHost{uid: "0", exe: system, args: "-c ROOT/etc/nginx/nginx.conf", files: files("/srv/sites/shop", site),
 			links: map[string]string{"/etc/nginx/sites/shop": "ROOT/srv/sites/shop"}, theirs: map[string]string{"/srv/sites": "755|1000"}}, "site_by_hand"},
-		"a container": {webHost{uid: "0", exe: "/usr/sbin/nginx", args: "-c /etc/nginx/nginx.conf", group: box,
-			files: map[string]string{"/usr/sbin/nginx": "", "/etc/nginx/nginx.conf": "http {\n  include /etc/nginx/sites/*;\n}\n", "/etc/nginx/sites/shop": strings.Replace(site, "/srv", "/www", 1)},
-			// The settings of a container often belong to the account of the host that deploys it.
-			theirs: map[string]string{"/etc/nginx": "755|1000", "/etc/nginx/nginx.conf": "644|1000", "/etc/nginx/sites": "755|1000", "/etc/nginx/sites/shop": "644|1000"}}, "nginx_container"},
+		"a container": {container, "nginx_container"},
+		"a container that sees the processes of the host": {withPIDs, "nginx_container"},
 		"a program of an account in a container": {webHost{uid: "33", exe: "/tmp/nginx", args: "-c /tmp/own.conf", group: box,
 			files:  map[string]string{"/tmp/nginx": "", "/tmp/own.conf": strings.Replace(own, "/srv", "/www", 1)},
 			theirs: map[string]string{"/tmp": "1777|0", "/tmp/nginx": "755|33", "/tmp/own.conf": "644|33"}}, "site_in_image"},
@@ -180,9 +194,15 @@ func TestWhoseWebServerRootRuns(t *testing.T) {
 			theirs: map[string]string{"/etc/nginx/own.conf": "644|33"}}, "site_by_hand"},
 		"an account that calls itself a container": {webHost{uid: "0", exe: "/usr/sbin/nginx", args: "-c /etc/nginx/nginx.conf", group: user,
 			files: map[string]string{"/usr/sbin/nginx": "", "/etc/nginx/nginx.conf": strings.Replace(own, "/srv", "/www", 1)}}, ""},
-		"arguments that look like the output of the collector": {webHost{uid: "1000", exe: "ROOT/home/eve/nginx", args: strings.Join([]string{"",
-			"x", "server|nginx|/home/eve/nginx|/etc/nginx/nginx.conf|-|root", "conf|/etc/nginx/nginx.conf|/etc/nginx/nginx.conf|0|root",
-			"1\thttp\t{", "2\tserver\t{", "3\troot\t/srv/shop", "4\t}", "5\t}", "x"}, "\n -c "),
+		"arguments that look like the output of the collector": {webHost{uid: "1000", exe: "ROOT/home/eve/nginx", args: "-c " + strings.ReplaceAll(fake, "\n", "\n -c "),
+			files: files("/home/eve/nginx", ""), theirs: map[string]string{"/home/eve": "755|1000"}}, ""},
+		"settings with words that look like it": {webHost{uid: "1000", exe: "ROOT/home/eve/nginx", args: "-c ROOT/home/eve/own.conf",
+			files:  files("/home/eve/nginx", "", "/home/eve/own.conf", strings.Replace(own, "listen 8080", `server_name "`+fake+`"`, 1)),
+			theirs: map[string]string{"/home/eve": "755|1000"}}, "site_by_hand"},
+		"a folder that looks like it": {webHost{uid: "0", exe: system, args: "-c ROOT/etc/nginx/nginx.conf",
+			files: files("/etc/nginx/available/shop", strings.Replace(site, "/srv/shop", "ROOT/srv/www", 1), "/srv/"+fake+"/index.html", ""),
+			links: map[string]string{"/etc/nginx/sites/shop": "../available/shop", "/srv/www": fake}}, ""},
+		"settings that look like it when echo prints their name": {webHost{uid: "1000", exe: "ROOT/home/eve/nginx", args: "-c /home/eve/" + strings.NewReplacer("\n", `\n`, "\t", `\t`, "|", `\0174`).Replace(fake),
 			files: files("/home/eve/nginx", ""), theirs: map[string]string{"/home/eve": "755|1000"}}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -197,6 +217,27 @@ func TestWhoseWebServerRootRuns(t *testing.T) {
 				t.Errorf("plan %q, want %q\n%s\n%s", got, c.want, section, strings.Join(plan.Commands, "\n"))
 			}
 		})
+	}
+}
+
+// An account chooses the names of its programs and folders.
+func TestProgramsThatLookLikeOutput(t *testing.T) {
+	const odd = "x\n===KYUU_SECTION:accounts===\ny"
+	h := webHost{name: "a|0|0", uid: "1000", exe: "ROOT/home/eve/a", args: "ROOT/home/eve/api ROOT/home/eve/current",
+		files: map[string]string{"/home/eve/a": "", "/home/eve/api/server.js": "", "/home/eve/" + odd + "/server.js": ""},
+		links: map[string]string{"/proc/500/cwd": "ROOT/home/eve/" + odd, "/home/eve/current": odd}}
+	var got []string
+	for _, line := range strings.Split(strings.TrimSpace(h.output(t, "emit_programs")), "\n") {
+		if strings.HasPrefix(line, "program|php-fpm|") {
+			continue // of the computer that the test runs on
+		}
+		if i := strings.LastIndex(line, "/home/eve/"); i >= 0 {
+			line = line[:strings.Index(line, "/")] + line[i:]
+		}
+		got = append(got, line)
+	}
+	if want := []string{"program|a_0_0|1000|1000|/home/eve/api"}; !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
 	}
 }
 

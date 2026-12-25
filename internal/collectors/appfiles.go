@@ -85,15 +85,19 @@ func parseGIDs(list string) []int {
 	return out
 }
 
-// allAppFiles is what the script names as unread when its search did not run or did not finish.
-const allAppFiles = ".env and Compose files"
+// allAppFiles is what the script names as unread when its search did not run or did not finish, and noDrive the reason
+// for a network drive that does not answer.
+const (
+	allAppFiles = ".env and Compose files"
+	noDrive     = "its drive is not there"
+)
 
 // unreadAppFiles lists what the search for the files, their websites and programs missed, and the files that were not
 // opened, which are those that not every account may read.
 func (l *liveSections) unreadAppFiles(sections map[string]string) []UnreadItem {
 	const most = 10
 	var out []UnreadItem
-	for _, name := range []string{credfile.AppSectionName, "websites", "programs"} {
+	for _, name := range []string{credfile.AppSectionName, "websites", "programs", credfile.SectionName} {
 		out = append(out, parseUnread(core.AppFilesPart, sections[name])...)
 	}
 	if strings.Count("\n"+sections[credfile.AppSectionName], "\nfile|") > len(l.AppFiles) {

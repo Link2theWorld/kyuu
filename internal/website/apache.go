@@ -99,12 +99,19 @@ func (s *Server) apacheTree(file string, lines []string, vars map[string]string,
 			continue
 		}
 		for i := range w {
+			if !strings.Contains(w[i], "${") {
+				continue
+			}
 			w[i] = apacheVar.ReplaceAllStringFunc(w[i], func(v string) string {
 				if to, ok := vars[v[2:len(v)-1]]; ok {
 					return to
 				}
 				return v
 			})
+			// A variable that has itself twice doubles with each line.
+			if len(w[i]) > maxPattern {
+				panic(giveUp("they are too long"))
+			}
 		}
 		s.spend(1)
 		top := stack[len(stack)-1]

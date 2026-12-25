@@ -73,6 +73,10 @@ sha256_stdin() {
     fi
 }
 
+# unread WHAT WHY: names a part of the host that was not read. echo would take a backslash in a name for the beginning of
+# another character, such as the end of the line.
+unread() { printf 'unread|%s|%s\n' "$1" "$2"; }
+
 # word NAME: a name in one word. Every user of the host names his own programs and directories.
 word() {
     printf '%s' "$1" | tr '\001-\040\177' '_'
@@ -206,6 +210,7 @@ emit_authorized_keys() {
                 print $1, path
             }
         }' "$1" | while read -r ak_user ak_path; do
+        answers "$2" "$ak_path" || continue
         ak_file="$2$ak_path"
         [ -f "$ak_file" ] && [ -r "$ak_file" ] || continue
         echo "[user=${ak_user} path=${ak_path} attr=$(locked "$ak_file") dir_attr=$(locked "$(dirname "$ak_file")")]"
@@ -599,7 +604,7 @@ cred_file() {
     if [ "$CRED_NF" -ge 256 ]; then return 0; fi
     case "$2" in
         *'|'*|*[[:cntrl:]]*)
-            if [ "$4" = app ]; then echo "unread|a .env or Compose file|a path with unusual characters"; fi
+            if [ "$4" = app ]; then unread "a .env or Compose file" "a path with unusual characters"; fi
             return 0 ;;
     esac
     if [ ! -f "$1" ] || [ -L "$1" ]; then return 0; fi
@@ -618,14 +623,15 @@ cred_file() {
         kv) head -c "$CRED_MAX" "$1" 2>/dev/null | awk -v MAXE=64 -v MAXK=160 -v SQ="'" "$CRED_AWK_LIB$CRED_AWK_KV" 2>/dev/null | cred_entries "$2" ;;
         app)
             # What a repository has is in every copy of it, whatever the mode of the file says.
-            _cf_g=$(app_git "$1" "$6" "$2" "$_cf_s" 2>/dev/null)
+            app_git "$1" "$6" "$2" "$_cf_s" 2>/dev/null
+            _cf_g="$gt_said"
             if [ -n "$_cf_g" ]; then printf '%s\n' "$_cf_g"; fi
             case "$_cf_g" in git*differs) _cf_g="" ;; esac
             if [ ! -r "$1" ] || { [ "${_cf_g%%|*}" != "git" ] && ! app_shared "$_cf_m" "$_cf_d"; }; then
                 printf 'closed|%s\n' "$2"
             else
-                _cf_e="${1%/*}/.env"
-                if [ "$3" != compose_file ] || [ ! -f "$_cf_e" ] || [ ! -r "$_cf_e" ]; then _cf_e=""; fi
+                _cf_e=""
+                if [ "$3" = compose_file ] && disk_file "$_ap_r" "${2%/*}/.env"; then _cf_e="$_ap_r$rp_path"; fi
                 head -c "$CRED_MAX" "$1" 2>/dev/null | CRED_ENV="$_cf_e" awk -v APP="$3" -v MAXE=64 -v MAXK=160 -v SQ="'" "$CRED_AWK_LIB$CRED_AWK_KV" 2>/dev/null | cred_entries "$2"
                 if grep -q 'env_file' "$1" && grep -Eq "[[:space:]\"'/]\.env[\"']?[[:space:]]*(#.*)?\$" "$1"; then printf 'env_file|%s\n' "$2"; fi
             fi ;;
@@ -702,12 +708,15 @@ cred_system() {
     cred_file "$1/etc/rancher/k3s/k3s.yaml" /etc/rancher/k3s/k3s.yaml kubeconfig kv - "$1/etc/rancher/k3s" /etc/rancher/k3s
     cred_file "$1/etc/kubernetes/admin.conf" /etc/kubernetes/admin.conf kubeconfig kv - "$1/etc/kubernetes" /etc/kubernetes
     cred_gateway "$1/etc/litellm" /etc/litellm - "$1/etc/litellm" /etc/litellm
-    cred_gateway "$1/app" /app - "$1/app" /app
-    for _sy_d in "$1"/opt/* "$1"/srv/* "$1"/data/coolify/applications/*; do
-        if [ ! -d "$_sy_d" ] || [ -L "$_sy_d" ]; then continue; fi
-        _sy_p="${_sy_d#"$1"}"
-        case "$_sy_p" in *'|'*|*[[:cntrl:]]*) continue ;; esac
-        cred_gateway "$_sy_d" "$_sy_p" - "$_sy_d" "$_sy_p"
+    if answers "$1" /app; then cred_gateway "$1/app" /app - "$1/app" /app; fi
+    for _sy_b in /opt /srv /data/coolify/applications; do
+        if ! answers "$1" "$_sy_b"; then continue; fi
+        for _sy_d in "$1$_sy_b"/*; do
+            _sy_p="${_sy_d#"$1"}"
+            case "$_sy_p" in *'|'*|*[[:cntrl:]]*) continue ;; esac
+            if ! answers "$1" "$_sy_p" || [ -L "$_sy_d" ] || [ ! -d "$_sy_d" ]; then continue; fi
+            cred_gateway "$_sy_d" "$_sy_p" - "$_sy_d" "$_sy_p"
+        done
     done
     return 0
 }
@@ -730,6 +739,7 @@ emit_credential_files() {
                 /*) ;;
                 *) continue ;;
             esac
+            if ! answers "$1" "$_ec_h"; then continue; fi
             # Without links: a command that changes a file asks first whether it is still in its place.
             _ec_r=$(CDPATH= cd -P "$1$_ec_h" 2>/dev/null && pwd -P) || continue
             case "$_ec_r" in "$CRED_ROOT_REAL"/?*) _ec_h="${_ec_r#"$CRED_ROOT_REAL"}" ;; *) continue ;; esac
@@ -763,13 +773,55 @@ time_for() {
 late() {
     # $1 what is not read once the time is up.
     if [ -z "$lt_end" ] || ! read -r lt_now _ </proc/uptime || [ "${lt_now%%.*}" -lt "$lt_end" ]; then return 1; fi
-    echo "unread|$1|reading stopped after $lt_for seconds"
+    unread "$1" "reading stopped after $lt_for seconds"
 }
+
+gone_drives() {
+    # $1 root directory of a program, $2 its mounts: prints the places of network drives that do not answer, each with a
+    # "|" behind it. A look at a place of autofs would mount what belongs there. Nothing ends a program that waits for
+    # the answer of some drives, so nobody waits for it, and it runs in a shell of its own, which has no pipe of this one.
+    { [ -r "$2" ] && awk -v root="$1" '
+        { kind[$2] = $3 }
+        END {
+            for (place in kind) {
+                net = kind[place] ~ /^(nfs4?|cifs|smb3|smbfs|ncpfs|9p|afs|ceph|glusterfs|lustre|beegfs|ocfs2|gfs2|virtiofs|vboxsf|fuse|fuse\..*)$/
+                if (net) n++
+                if (net || kind[place] == "autofs") print (net && n <= 100 ? "ask" : "gone"), root place
+            }
+        }' "$2"; } 2>/dev/null | {
+        gd_asked=""
+        while read -r gd_do gd_place; do
+            printf '%s %s\n' "$gd_do" "$gd_place"
+            if [ "$gd_do" = gone ]; then continue; fi
+            gd_asked=1
+            sh -c 'timeout 3 ls -a "$(printf %b "$1")" >/dev/null || case "$?" in 124|127|143) exit ;; esac; printf "here %s\n" "$1"' sh "$gd_place" 2>/dev/null &
+        done
+        echo all
+        if [ -n "$gd_asked" ]; then sh -c 'sleep 4; echo late' 2>/dev/null & fi
+    } | {
+        gd_open="|"; gd_all=""
+        while read -r gd_do gd_place; do
+            case "$gd_do" in
+                gone) printf '%b|' "$gd_place" ;;
+                ask) gd_open="$gd_open$gd_place|" ;;
+                here) gd_open="${gd_open%%"|$gd_place|"*}|${gd_open#*"|$gd_place|"}" ;;
+                all) gd_all=1 ;;
+                late) break ;;
+            esac
+            if [ -n "$gd_all" ] && [ "$gd_open" = "|" ]; then break; fi
+        done
+        printf '%b' "${gd_open#|}"
+    }
+}
+# Whoever looks at a drive whose server is gone waits for ever, so nothing below these places is touched.
+GONE_DRIVES="|$(gone_drives "$ROOT_PREFIX" "$ROOT_PREFIX/proc/mounts")"
 
 real_path() {
     # $1 root directory of a program, $2 path as the program sees it: puts the path without links into rp_path, and
-    # the directories on the way and the file into rp_via, a line for each.
-    rp_path=""; rp_via=""; rp_rest="$2"; rp_links=0
+    # the directories on the way and the file into rp_via, a line for each. rp_gone is the place in GONE_DRIVES that the
+    # path leads to. rp_odd is set for a name that the output cannot have: accounts choose names, also some that look
+    # like lines of this script.
+    rp_path=""; rp_via=""; rp_rest="$2"; rp_links=0; rp_gone=""; rp_odd=""
     if [ "${#2}" -gt 4096 ]; then return 1; fi
     while [ -n "$rp_rest" ]; do
         rp_part="${rp_rest%%/*}"
@@ -777,7 +829,9 @@ real_path() {
         case "$rp_part" in
             ""|.) continue ;;
             ..) rp_path="${rp_path%/*}"; continue ;;
+            *"|"*|*[[:cntrl:]]*) rp_odd="a path with unusual characters"; return 1 ;;
         esac
+        case "$GONE_DRIVES" in *"|$1$rp_path/$rp_part|"*) rp_gone="$rp_path/$rp_part"; return 1 ;; esac
         if [ -L "$1$rp_path/$rp_part" ]; then
             rp_links=$((rp_links + 1))
             if [ "$rp_links" -gt 40 ]; then return 1; fi
@@ -790,6 +844,13 @@ real_path() {
         rp_via="$rp_via$1$rp_path$NL"
     done
     [ -n "$rp_path" ] && [ -e "$1$rp_path" ]
+}
+
+answers() {
+    # $1 root directory, $2 path: whether something is there. Says when its drive does not answer.
+    if real_path "$1" "$2"; then return 0; fi
+    if [ -n "$rp_gone" ]; then unread "$rp_gone" "its drive is not there"; fi
+    return 1
 }
 
 RP_KNOWN="|"
@@ -823,119 +884,180 @@ app_blob() {
     { printf 'blob %s\000' "$2"; cat "$1"; } | if command -v sha1sum >/dev/null 2>&1; then sha1sum; else shasum; fi | cut -c1-40
 }
 
+gt_repo=""; gt_has=""; gt_index=""
+app_index() {
+    # $1 directory .git as the audit sees it, $2 what to call it: puts where the index has the files of _ap_all into
+    # gt_has, "place|path" in each line. The index is read here because git runs programs that the settings of a
+    # repository name.
+    gt_has=""; gt_index="$1/index"
+    if ! disk_file "$_ap_r" "${1#"$_ap_r"}/config"; then
+        if [ -e "$1/config" ]; then unread "$2/config" "cannot be read"; fi
+        return 0
+    fi
+    if ! grep -q '^\[remote ' "$_ap_r$rp_path"; then return 0; fi
+    if grep -Eiq '^[[:space:]]*objectformat[[:space:]]*=[[:space:]]*sha256' "$_ap_r$rp_path"; then unread "$2/index" "SHA-256"; return 0; fi
+    if [ ! -L "$gt_index" ] && [ ! -e "$gt_index" ]; then return 0; fi
+    if ! disk_file "$_ap_r" "${gt_index#"$_ap_r"}"; then unread "$2/index" "cannot be read"; return 0; fi
+    gt_index="$_ap_r$rp_path"
+    if [ "$(od -An -tu1 -j7 -N1 "$gt_index" | tr -d ' ')" = 4 ]; then unread "$2/index" "format 4"; return 0; fi
+    _gt_z=$(cred_stat "$gt_index") || return 0
+    _gt_z="${_gt_z#*|*|*|}"
+    if [ "${_gt_z%%|*}" -gt "$((CRED_MAX * 8))" ]; then unread "$2/index" "more than 32 MB"; return 0; fi
+    # Each entry ends with 20 bytes for the content, two with flags and the length of the path, the path, and a zero
+    # byte. A file whose changes git has been told to overlook has two more bytes with flags.
+    gt_has=$({ printf '%s\n\n' "$_ap_all"; tr '\000' '\n' < "$gt_index"; } | APP_REPO="$gt_repo/" awk '
+        BEGIN { repo = ENVIRON["APP_REPO"]; list = 1 }
+        list {
+            if ($0 == "") { list = 0; next }
+            if (index($0, repo) != 1) next
+            path = substr($0, length(repo) + 1); n = length(path) % 256; key = path
+            if (n != 0 && n != 10) { key = sprintf("%c", n) path; size[length(key)] = 1 }
+            want[path] = 1; keys[key] = path; end[substr(key, length(key) - 3)] = 1
+            next
+        }
+        $0 == "link" { print "split" }
+        length($0) > 3 && substr($0, length($0) - 3) in end {
+            if ($0 in keys) print at - 22 + length($0) - length(keys[$0]) "|" keys[$0]
+            else if ($0 in want) print "overlooked|" $0
+            else for (n in size) if (length($0) > n + 0) {
+                key = substr($0, length($0) - n + 1)
+                if (key in keys) { print at + length($0) - length(keys[key]) - 22 "|" keys[key]; break }
+            }
+        }
+        { at += length($0) + 1 }')
+    # An index that names another file in its part "link" has most of its entries there.
+    case "$NL$gt_has$NL" in *"${NL}split$NL"*) unread "$2/index" "it is in two files" ;; esac
+}
+
 app_git() {
-    # $1 real path, $2 real base, $3 display path, $4 size: names the repository that tracks the file, if that has a
-    # copy elsewhere, and says when it has another version of the file. The index is read here because git runs programs
-    # that the settings of a repository name.
-    _gt_d="${1%/*}"
-    while [ ! -d "$_gt_d/.git" ]; do
+    # $1 real path, $2 real base, $3 display path, $4 size: puts into gt_said which repository tracks the file, if that
+    # has a copy elsewhere, and whether it has another version of the file.
+    gt_said=""; _gt_d="${1%/*}"
+    until real_path "$_ap_r" "${_gt_d#"$_ap_r"}/.git" && [ -e "$_ap_r$rp_path" ]; do
         if [ "$_gt_d" = "$2" ] || [ -z "$_gt_d" ]; then return 0; fi
         _gt_d="${_gt_d%/*}"
     done
-    if [ ! -r "$_gt_d/.git/index" ] || ! grep -q '^\[remote ' "$_gt_d/.git/config" 2>/dev/null; then return 0; fi
     _gt_n="${3%"${1#"$_gt_d"}"}"
-    if [ "$(od -An -tu1 -j7 -N1 "$_gt_d/.git/index" 2>/dev/null | tr -d ' ')" = "4" ]; then
-        printf 'unread|%s/.git/index|format 4\n' "$_gt_n"
-        return 0
-    fi
-    # Each entry ends with 20 bytes for the content, two with flags and the length of the path, the path, and a zero
-    # byte. A file whose changes git has been told to overlook has two more bytes with flags.
-    _gt_at=$(head -c "$((CRED_MAX * 8))" "$_gt_d/.git/index" 2>/dev/null | tr '\000' '\n' | APP_PATH="${1#"$_gt_d"/}" awk '
-        BEGIN {
-            path = want = ENVIRON["APP_PATH"]; n = length(path) % 256
-            if (n != 0 && n != 10) want = sprintf("%c", n) path
-            n = length(want)
-        }
-        $0 == path && want != path { print "overlooked"; exit }
-        length($0) >= n && substr($0, length($0) - n + 1) == want { print at + length($0) - length(path) - 22; exit }
-        { at += length($0) + 1 }')
+    if [ ! -d "$_ap_r$rp_path" ]; then unread "$_gt_n/.git" "its repository is elsewhere"; return 0; fi
+    if [ "$_gt_d" != "$gt_repo" ]; then gt_repo="$_gt_d"; app_index "$_ap_r$rp_path" "$_gt_n/.git"; fi
+    case "$NL$gt_has$NL" in *"|${1#"$_gt_d"/}$NL"*) ;; *) return 0 ;; esac
+    _gt_at=$(printf '%s\n' "$gt_has" | APP_PATH="${1#"$_gt_d"/}" awk '{ i = index($0, "|") } substr($0, i + 1) == ENVIRON["APP_PATH"] { print substr($0, 1, i - 1); exit }')
+    gt_said="git|$3|$_gt_n"
     case "$_gt_at" in
-        "") return 0 ;;
         *[!0-9]*) ;;
-        *)
-            if [ "$(od -An -v -tx1 -j"$_gt_at" -N20 "$_gt_d/.git/index" | tr -d ' \n')" = "$(app_blob "$1" "$4")" ]; then
-                printf 'git|%s|%s\n' "$3" "$_gt_n"
-                return 0
-            fi ;;
+        *) if [ "$(od -An -v -tx1 -j"$_gt_at" -N20 "$gt_index" | tr -d ' \n')" = "$(app_blob "$1" "$4")" ]; then return 0; fi ;;
     esac
-    printf 'git|%s|%s|differs\n' "$3" "$_gt_n"
+    gt_said="$gt_said|differs"
+}
+
+app_from() {
+    # $1 directory: prints from where to search below it, without the places in GONE_DRIVES.
+    case "$GONE_DRIVES" in
+        *"|$1|"*) unread "${1#"$_ap_r"}" "its drive is not there" ;;
+        *"|$1/"*) for af_d in "$1"/* "$1"/.[!.]*; do app_from "$af_d"; done ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
+app_places() {
+    # Prints the directories that people deploy applications to. The search stays on the disk where it begins, so other
+    # disks are named here.
+    for _ap_d in "$_ap_r"/*; do
+        case "${_ap_d#"$_ap_r"/}" in
+            bin|boot|dev|etc|lib|lib32|lib64|libx32|lost+found|proc|run|sbin|snap|sys|tmp|usr|var) ;;
+            *) app_from "$_ap_d" ;;
+        esac
+    done
+    for _ap_d in /.env /etc/dokploy /usr/local /usr/share/nginx /var/www; do app_from "$_ap_r$_ap_d"; done
+    awk -v root="$_ap_r" '
+        $3 ~ /^(ext[234]|xfs|btrfs|zfs|f2fs)$/ && $2 !~ /^\/(boot|dev|etc|proc|run|snap|sys|usr|var)?(\/|$)/ {
+            print root $2
+        }' "$_ap_r/proc/mounts" 2>/dev/null | while IFS= read -r _ap_d; do app_from "$(printf %b "$_ap_d")"; done
+}
+
+app_search() {
+    # $@ directories: prints the .env and Compose files below them and those of _ap_x, and "link" lines.
+    {
+        if [ -n "$_ap_x" ]; then printf '%s\n' "$_ap_x"; fi
+        # shellcheck disable=SC2086
+        if $_ap_run find "$@" -xdev -maxdepth 8 \
+            \( -type d -name "*$NL*" -prune -exec echo "unread|a folder|a path with unusual characters" \; \) -o \
+            \( -type d \( -name node_modules -o -name vendor -o -name .git -o -name .cache -o -name .npm -o -name .cargo \
+                -o -name .rustup -o -name .venv -o -name venv -o -name site-packages -o -name __pycache__ \) -prune \) -o \
+            \( \( -type f -o -type l \) \( -name .env -o -name '.env~' -o -name '.env.*' -o -name '*.env' -o -name 'compose.yml' -o -name 'compose.yaml' \
+                -o -name 'compose.*.yml' -o -name 'compose.*.yaml' -o -name 'docker-compose*.yml' -o -name 'docker-compose*.yaml' \) \
+                ! -name '*example*' ! -name '*sample*' ! -name '*template*' ! -name '*.dist*' ! -name '*.tmpl*' ! -name '*.tpl*' -print \) 2>/dev/null; then :; else
+            case "$?" in 124|143) unread ".env and Compose files" "the search stopped after 20 seconds" ;; esac
+        fi
+    } | awk 'NR > 2000 { print "unread|.env and Compose files|more than 2000"; exit } { print }' | while IFS= read -r _ap_f; do
+        case "$_ap_f" in "unread|"*) printf '%s\n' "$_ap_f"; continue ;; esac
+        if late ".env and Compose files"; then break; fi
+        if real_path "$_ap_r" "${_ap_f#"$_ap_r"}"; then
+            # A tool that deploys releases keeps the file in one place, with a link in every release.
+            if [ -f "$_ap_r$rp_path" ] && [ "$_ap_f" != "$_ap_r$rp_path" ]; then
+                printf 'link|%s|%s\n' "${_ap_f#"$_ap_r"}" "$rp_path"
+                _ap_f="$_ap_r$rp_path"
+            fi
+        elif [ -n "$rp_gone" ]; then
+            unread "$rp_gone" "its drive is not there"
+            continue
+        elif [ -n "$rp_odd" ]; then
+            unread "a .env or Compose file" "$rp_odd"
+            continue
+        fi
+        printf '%s\n' "$_ap_f"
+    done | sort -u
 }
 
 # emit_app_files ROOT CONTAINERS: the .env and Compose files of applications, wherever they were deployed to: owner,
 # mode and the names of the keys. A file that not every account may read is listed and not opened. A "link" line has
 # another name of a file, or of a directory that a container has, and where it is.
 emit_app_files() {
-    _ap_r="$1"
-    if [ -z "$_ap_r" ] && [ ! -d /proc/1 ]; then echo "unread|.env and Compose files|read on Linux only"; return 0; fi
+    _ap_r="$1"; _ap_b="$2"
+    if [ -z "$_ap_r" ] && [ ! -d /proc/1 ]; then unread ".env and Compose files" "read on Linux only"; return 0; fi
+    time_for 30
     # Compose files of running containers can have any name.
-    _ap_x=$(printf '%s\n' "$2" | awk '
+    _ap_x=$(printf '%s\n' "$_ap_b" | awk '
         $1 == "label" && $3 ~ /^com\.docker\.compose\.project\.config_files=/ {
             sub(/^[^=]*=/, "")
             n = split($0, files, ",")
             for (i = 1; i <= n; i++) if (files[i] ~ /^\//) print files[i]
         }')
+    _ap_all=$(app_places)
+    printf '%s\n' "$_ap_all" | grep '^unread|' | sort -u
     set --
-    for _ap_d in "$_ap_r"/*; do
-        case "${_ap_d#"$_ap_r"/}" in
-            bin|boot|dev|etc|lib|lib32|lib64|libx32|lost+found|proc|run|sbin|snap|sys|tmp|usr|var) continue ;;
-        esac
-        if [ -d "$_ap_d" ] && [ ! -L "$_ap_d" ]; then set -- "$@" "$_ap_d"; fi
+    wf_ifs="$IFS"; IFS="$NL"; set -f
+    for _ap_d in $_ap_all; do
+        case "$_ap_d" in "unread|"*) continue ;; esac
+        if [ ! -L "$_ap_d" ] && [ -e "$_ap_d" ]; then set -- "$@" "$_ap_d"; fi
     done
-    for _ap_d in /etc/dokploy /usr/local /usr/share/nginx /var/www; do
-        if [ -d "$_ap_r$_ap_d" ] && [ ! -L "$_ap_r$_ap_d" ]; then set -- "$@" "$_ap_r$_ap_d"; fi
-    done
-    # -xdev keeps the search away from network drives, so other disks are named here.
-    if [ -z "$_ap_r" ] && [ -r /proc/mounts ]; then
-        for _ap_d in $(awk '$3 ~ /^(ext[234]|xfs|btrfs|zfs|f2fs)$/ && $2 !~ /^\/(boot|dev|etc|proc|run|snap|sys|usr|var)?(\/|$)/ && $2 !~ /\\/ { print $2 }' /proc/mounts); do
-            if [ -d "$_ap_d" ]; then set -- "$@" "$_ap_d"; fi
-        done
-    fi
+    IFS="$wf_ifs"; set +f
     if [ "$#" -eq 0 ]; then return 0; fi
     _ap_run=""
     if timeout 5 true >/dev/null 2>&1; then _ap_run="timeout 20"; fi
     CRED_NF=0
     CRED_ROOT_REAL=""
     if [ -n "$_ap_r" ]; then CRED_ROOT_REAL=$(CDPATH= cd -P "$_ap_r" 2>/dev/null && pwd -P) || return 0; fi
-    {
-        # shellcheck disable=SC2086
-        if $_ap_run find "$@" -xdev -maxdepth 8 -name '*[[:cntrl:]]*' -prune -o \
-            \( -type d \( -name node_modules -o -name vendor -o -name .git -o -name .cache -o -name .npm -o -name .cargo \
-                -o -name .rustup -o -name .venv -o -name venv -o -name site-packages -o -name __pycache__ \) -prune \) -o \
-            \( \( -type f -o -type l \) \( -name .env -o -name '.env~' -o -name '.env.*' -o -name '*.env' -o -name 'compose.yml' -o -name 'compose.yaml' \
-                -o -name 'compose.*.yml' -o -name 'compose.*.yaml' -o -name 'docker-compose*.yml' -o -name 'docker-compose*.yaml' \) -print \) 2>/dev/null; then :; else
-            case "$?" in 124|143) echo "!stopped" ;; esac
+    _ap_all=$(app_search "$@")
+    _ap_n=0
+    printf '%s\n' "$_ap_all" | while IFS= read -r _ap_f; do
+        case "$_ap_f" in
+            "") continue ;;
+            "unread|"*|"link|"*) printf '%s\n' "$_ap_f"; continue ;;
+        esac
+        if late ".env and Compose files"; then break; fi
+        _ap_p="${_ap_f#"$_ap_r"}"
+        case "$_ap_p" in *.yml|*.yaml) _ap_c=compose_file ;; *) _ap_c=dotenv ;; esac
+        _ap_n=$((_ap_n + 1))
+        if [ "$_ap_n" -gt 200 ]; then
+            unread ".env and Compose files" "more than 200"
+            break
         fi
-        if [ -n "$_ap_x" ]; then printf '%s\n' "$_ap_x"; fi
-    } | head -n 2000 | while IFS= read -r _ap_f; do
-        # A tool that deploys releases keeps the file in one place, with a link in every release.
-        if real_path "$_ap_r" "${_ap_f#"$_ap_r"}" && [ -f "$_ap_r$rp_path" ] && [ "$_ap_f" != "$_ap_r$rp_path" ]; then
-            printf 'link|%s|%s\n' "${_ap_f#"$_ap_r"}" "$rp_path"
-            _ap_f="$_ap_r$rp_path"
-        fi
-        printf '%s\n' "$_ap_f"
-    done | sort -u | {
-        _ap_n=0
-        while IFS= read -r _ap_f; do
-            case "$_ap_f" in
-                '!stopped') echo "unread|.env and Compose files|the search stopped after 20 seconds"; continue ;;
-                "link|"*) printf '%s\n' "$_ap_f"; continue ;;
-            esac
-            _ap_p="${_ap_f#"$_ap_r"}"
-            case "${_ap_p##*/}" in
-                *example*|*sample*|*template*|*.dist*|*.tmpl*|*.tpl*) continue ;;
-                *.yml|*.yaml) _ap_c=compose_file ;;
-                *) _ap_c=dotenv ;;
-            esac
-            _ap_n=$((_ap_n + 1))
-            if [ "$_ap_n" -gt 200 ]; then
-                echo "unread|.env and Compose files|more than 200"
-                break
-            fi
-            _ap_t="${_ap_p#/}"; _ap_t="/${_ap_t%%/*}"
-            cred_file "$_ap_f" "$_ap_p" "$_ap_c" app - "$_ap_r$_ap_t" "$_ap_t"
-        done
-    }
-    printf '%s\n' "$2" | grep -o '"Source":"/[^"]*"' | cut -d'"' -f4 | sort -u | head -n 500 | while IFS= read -r _ap_f; do
+        _ap_t="${_ap_p#/}"
+        case "$_ap_t" in */*) _ap_t="/${_ap_t%%/*}" ;; *) _ap_t="" ;; esac
+        cred_file "$_ap_f" "$_ap_p" "$_ap_c" app - "$_ap_r$_ap_t" "$_ap_t"
+    done
+    printf '%s\n' "$_ap_b" | grep -o '"Source":"/[^"]*"' | cut -d'"' -f4 | sort -u | head -n 500 | while IFS= read -r _ap_f; do
         if real_path "" "$_ap_f" && [ "$rp_path" != "$_ap_f" ]; then printf 'link|%s|%s\n' "$_ap_f" "$rp_path"; fi
     done
     return 0
@@ -944,8 +1066,8 @@ emit_app_files() {
 # emit_programs: the accounts other than root that programs, services and jobs run as, and the files and directories
 # they work with. Of a command line, only the names of things that exist are printed.
 emit_programs() {
-    if ! is_root; then echo "unread|the programs that use them|permission denied"; return 0; fi
-    pr_ns=$(readlink /proc/1/ns/pid 2>/dev/null) || return 0
+    if ! is_root; then unread "the programs that use them" "permission denied"; return 0; fi
+    time_for 15
     {
         cat /proc/[0-9]*/status 2>/dev/null | awk '
             $1 == "Name:" { name = $2; gsub(/[|\001-\037\177]/, "_", name) }
@@ -957,9 +1079,12 @@ emit_programs() {
                 for (i = 2; i <= NF; i++) if ($i != gid) list = list "," $i
                 print pid, name "|" uid "|" list
             }' | while read -r pr_pid pr_who; do
-            [ "$(readlink "/proc/$pr_pid/ns/pid" 2>/dev/null)" = "$pr_ns" ] || continue
+            if late "the programs that use them"; then break; fi
+            # The paths of a container are not those of the host.
+            # shellcheck disable=SC3013
+            [ "/proc/$pr_pid/root" -ef /proc/1/root ] || continue
             pr_cwd=$(readlink "/proc/$pr_pid/cwd" 2>/dev/null) || continue
-            case "$pr_cwd" in *'|'*|*[[:cntrl:]]*) ;; *) printf 'program|%s|%s\n' "$pr_who" "$pr_cwd" ;; esac
+            case "$pr_cwd" in *"|"*|*[[:cntrl:]]*) ;; *) printf 'program|%s|%s\n' "$pr_who" "$pr_cwd" ;; esac
             { tr '\000' '\n' < "/proc/$pr_pid/cmdline" | sed 's/^-*[A-Za-z-]*=//' | program_paths "$pr_who"; } 2>/dev/null || true
         done
         # What does not run now: other services, the workers of PHP, and the jobs of cron.
@@ -983,6 +1108,7 @@ emit_programs() {
                 k == "group" { group = v }
                 END { put() }'
         } | while read -r pr_user pr_name pr_text; do
+            if late "the programs that use them"; then break; fi
             case "$pr_user" in root|0|*[!a-zA-Z0-9._-]*) continue ;; esac
             pr_uid=$(id -u "$pr_user" 2>/dev/null) || continue
             pr_gid=$(id -g "$pr_user" 2>/dev/null)
@@ -996,8 +1122,7 @@ emit_programs() {
             pr_who="$pr_name|$pr_uid|$pr_gid$pr_more"
             printf '%s\n' "$pr_text" | tr -s ' \t;&|()<>"=:,' '\n' | program_paths "$pr_who"
         done
-    } | sort -u | head -n 1000
-    return 0
+    } | sort -u | awk 'NR > 1000 { print "unread|the programs that use them|more than 1000"; exit } { print }'
 }
 
 program_paths() {
@@ -1199,7 +1324,7 @@ function test(text,   i) {
         if (c == "#" && w == "") break
         w = w c; i++
     }
-    if (q != "") { w = w "\n"; next }
+    if (q != "") { w = w " "; next }
     if (w ~ /\\$/) { w = substr(w, 1, length(w) - 1); more = 1 }
     if (w != "") { W[++n] = w; w = "" }
     if (more) next
@@ -1233,7 +1358,7 @@ web_files() {
     # $1 awk program, $2 root directory of the web server, $3 main file, $4 directory of relative includes, which is
     # that of the file itself without one: the main file and every file it includes.
     wf_what="the settings of $ws_name in $3"
-    if ! disk_file "$2" "$3"; then echo "unread|$wf_what|no such file"; return 0; fi
+    if ! disk_file "$2" "$3"; then unread "$wf_what" "${rp_odd:-no such file}"; return 0; fi
     wf_todo="$3"; wf_seen="|"; wf_n=0
     # Lines are taken apart without expanding the patterns in them, which are about the files of the web server.
     wf_ifs="$IFS"; IFS="$NL"; set -f
@@ -1241,14 +1366,16 @@ web_files() {
         wf_next=""
         for wf_f in $wf_todo; do
             case "$wf_seen" in *"|$wf_f|"*) continue ;; esac
-            if ! disk_file "$2" "$wf_f"; then continue; fi
-            case "$wf_f$rp_path" in *"|"*|*[[:cntrl:]]*) echo "unread|$wf_what|a path with unusual characters"; continue ;; esac
+            if ! disk_file "$2" "$wf_f"; then
+                if [ -n "$rp_odd" ]; then unread "$wf_what" "$rp_odd"; fi
+                continue
+            fi
             if late "$wf_what"; then break 2; fi
-            if [ "$wf_n" -eq 300 ]; then echo "unread|$wf_what|more than 300 files"; break 2; fi
+            if [ "$wf_n" -eq 300 ]; then unread "$wf_what" "more than 300 files"; break 2; fi
             wf_seen="$wf_seen$wf_f|"; wf_n=$((wf_n + 1))
             wf_out=$(web_read "$2$rp_path" "$1") || case "$?" in
-                4) echo "unread|the settings of $ws_name in $wf_f|a line is too long" ;;
-                *) echo "unread|the settings of $ws_name in $wf_f|its blocks do not match" ;;
+                4) unread "the settings of $ws_name in $wf_f" "a line is too long" ;;
+                *) unread "the settings of $ws_name in $wf_f" "its blocks do not match" ;;
             esac
             only_root || :
             printf 'conf|%s|%s|%s|%s\n%s\n' "$wf_f" "$rp_path" "$rp_uid" "$rp_by" "$wf_out"
@@ -1309,12 +1436,11 @@ web_pids() {
 emit_websites() {
     if ! is_root; then
         for ws_name in nginx apache2 httpd caddy; do
-            if [ -n "$(web_pids "$ws_name")" ]; then echo "unread|the settings of $ws_name|permission denied"; fi
+            if [ -n "$(web_pids "$ws_name")" ]; then unread "the settings of $ws_name" "permission denied"; fi
         done
         return 0
     fi
-    ws_ns=$(readlink /proc/1/ns/pid 2>/dev/null) || return 0
-    ws_apache=""
+    ws_gone="$GONE_DRIVES"; ws_apache=""
     # The words are apart also where only the end of a line ends one.
     if timeout 5 true >/dev/null 2>&1; then ws_run="timeout${NL}5"; fi
     time_for 15
@@ -1327,12 +1453,16 @@ emit_websites() {
             ws_exe=$(readlink "/proc/$ws_pid/exe" 2>/dev/null) || continue
             ws_exe="${ws_exe% (deleted)}"
             ws_id="-"; ws_pre=""
-            if [ "$(readlink "/proc/$ws_pid/ns/pid" 2>/dev/null)" != "$ws_ns" ]; then
+            # Some containers have the processes of the host in sight, but each begins at a directory of its own.
+            # shellcheck disable=SC3013
+            if [ ! "/proc/$ws_pid/root" -ef /proc/1/root ]; then
                 # Below user.slice, accounts can call a group of their processes what they like.
                 ws_id=$(grep -v '/user\.slice/' "/proc/$ws_pid/cgroup" 2>/dev/null | sed -n 's/^.*[^0-9a-f]\([0-9a-f]\{64\}\)[^0-9a-f]*.*$/\1/p' | head -n 1)
                 if [ -z "$ws_id" ]; then ws_id="?"; fi
                 ws_pre="/proc/$ws_pid/root"
             fi
+            GONE_DRIVES="$ws_gone"
+            if [ -n "$ws_pre" ]; then GONE_DRIVES="|$(gone_drives "$ws_pre" "/proc/$ws_pid/mounts")"; fi
             ws_args=$(tr '\000' ' ' < "/proc/$ws_pid/cmdline" 2>/dev/null) || ws_args=""
             case "$ws_name" in
                 nginx)
@@ -1340,14 +1470,14 @@ emit_websites() {
                     ws_conf=$(printf '%s\n' "$ws_args" | sed -n 's/.* -c *\([^ ;]*\).*/\1/p')
                     if [ -z "$ws_conf" ]; then
                         ws_conf=/etc/nginx/nginx.conf
-                        if [ -f "$ws_pre${ws_exe%/sbin/nginx}/conf/nginx.conf" ]; then ws_conf="${ws_exe%/sbin/nginx}/conf/nginx.conf"; fi
+                        if disk_file "$ws_pre" "${ws_exe%/sbin/nginx}/conf/nginx.conf"; then ws_conf="${ws_exe%/sbin/nginx}/conf/nginx.conf"; fi
                     fi
                     ws_dir="${ws_conf%/*}" ;;
                 caddy)
                     ws_kind=caddy; ws_awk="$WEB_AWK_CADDY"; ws_dir=""
                     ws_conf=$(printf '%s\n' "$ws_args" | sed -n 's/.* --*config[ =]\([^ ]*\).*/\1/p')
                     case "$ws_conf" in
-                        *.json) echo "unread|the settings of caddy|only a Caddyfile is read"; continue ;;
+                        *.json) unread "the settings of caddy" "only a Caddyfile is read"; continue ;;
                         /*) ;;
                         *) ws_conf="$(readlink "/proc/$ws_pid/cwd" 2>/dev/null)/${ws_conf:-Caddyfile}" ;;
                     esac ;;
@@ -1356,8 +1486,9 @@ emit_websites() {
                     ws_conf=$(printf '%s\n' "$ws_args" | sed -n 's/.* -f *\([^ ;]*\).*/\1/p')
                     if [ -z "$ws_conf" ]; then
                         ws_conf=/etc/httpd/conf/httpd.conf
-                        if [ -f "$ws_pre/etc/apache2/apache2.conf" ]; then ws_conf=/etc/apache2/apache2.conf; fi
-                        if [ -f "$ws_pre/usr/local/apache2/conf/httpd.conf" ]; then ws_conf=/usr/local/apache2/conf/httpd.conf; fi
+                        for ws_d in /etc/apache2/apache2.conf /usr/local/apache2/conf/httpd.conf; do
+                            if disk_file "$ws_pre" "$ws_d"; then ws_conf="$ws_d"; fi
+                        done
                     fi
                     ws_dir=""
                     if disk_file "$ws_pre" "$ws_conf"; then
@@ -1366,7 +1497,7 @@ emit_websites() {
                     if [ -z "$ws_dir" ]; then ws_dir="${ws_conf%/*}"; fi ;;
             esac
             # The arguments and the directories are what the account of the process made them.
-            case "$ws_exe$ws_conf" in *"|"*|*[[:cntrl:]]*) echo "unread|the settings of $ws_name|a path with unusual characters"; continue ;; esac
+            case "$ws_exe$ws_conf" in *"|"*|*[[:cntrl:]]*) unread "the settings of $ws_name" "a path with unusual characters"; continue ;; esac
             if [ "$ws_id" = "?" ]; then printf 'server|%s|%s|%s|?|-\n' "$ws_kind" "$ws_exe" "$ws_conf"; continue; fi
             # Root can run the program when nobody else can change it, nor chose the settings that it was started with.
             ws_by=-
@@ -1377,6 +1508,7 @@ emit_websites() {
             web_files "$ws_awk" "$ws_pre" "$ws_conf" "$ws_dir"
         done
     done
+    GONE_DRIVES="$ws_gone"
     if [ -n "$ws_apache" ]; then
         printf '%s\n' "$1" | awk -F'|' '$1 == "file" || $1 == "link" { sub(/\/[^\/]*$/, "", $2); print $2 }' | while IFS= read -r ws_d; do
             while [ -n "$ws_d" ]; do printf '%s\n' "$ws_d/.htaccess"; ws_d="${ws_d%/*}"; done
@@ -1979,7 +2111,7 @@ emit_compose_files() {
         # sudo sets some variables anew, so .env does not decide about them.
         cf_names=$(printf '%s\n' "${cf_env:-.env}" | tr ',' '\n' | while IFS= read -r cf_file; do
             case "$cf_file" in (/*) ;; (*) cf_file="${cf_dir}/${cf_file}" ;; esac
-            [ -f "$cf_file" ] && [ -r "$cf_file" ] || continue
+            real_path "" "$cf_file" && [ -f "$cf_file" ] && [ -r "$cf_file" ] || continue
             awk '
                 match($0, /^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=/) {
                     name = substr($0, 1, RLENGTH - 1)
@@ -1989,7 +2121,7 @@ emit_compose_files() {
         done)
         printf '%s\n' "$cf_files" | tr ',' '\n' | while IFS= read -r cf_file; do
             case "$cf_file" in /*) ;; *) continue ;; esac
-            if [ ! -r "$cf_file" ]; then
+            if ! real_path "" "$cf_file" || [ ! -r "$cf_file" ]; then
                 printf 'unread|%s|not readable\n' "$cf_file"
             elif grep -Eq '^(configs|include|name|networks|secrets|services|version|volumes|x-[A-Za-z0-9_.-]+)[[:space:]]*:([[:space:]]|$)' "$cf_file"; then
                 # Images bring labels as well, so the name can be that of any file.
@@ -2291,7 +2423,7 @@ emit_web_servers() {
                 [ "$(readlink "/proc/$wv_p/exe" 2>/dev/null | sed 's/ (deleted)$//')" = "$wv_exe" ] || continue
                 if grep -v '/user\.slice/' "/proc/$wv_p/cgroup" 2>/dev/null | grep -q "$wv_id"; then wv_pre="/proc/$wv_p/root"; break; fi
             done
-            if [ -z "$wv_pre" ]; then echo "unread|$wv_what|it does not run any more"; continue; fi
+            if [ -z "$wv_pre" ]; then unread "$wv_what" "it does not run any more"; continue; fi
             for wv_engine in docker podman; do
                 [ -z "$wv_mounts" ] && command -v "$wv_engine" >/dev/null 2>&1 || continue
                 wv_mounts=$("$wv_engine" inspect --format '{{range .Mounts}}{{.Destination}}|{{.Source}}{{println}}{{end}}' "$wv_id" 2>/dev/null </dev/null) || wv_mounts=""
@@ -2331,7 +2463,7 @@ emit_web_servers() {
             if [ -z "$wv_f" ]; then continue; fi
             if late "$wv_what"; then break; fi
             # The account that owns the directory can have put something else there since.
-            if ! disk_file "$wv_pre" "$wv_at" || [ "$rp_path" != "$wv_at" ]; then echo "unread|$wv_what|$wv_f has changed"; break; fi
+            if ! disk_file "$wv_pre" "$wv_at" || [ "$rp_path" != "$wv_at" ]; then unread "$wv_what" "$wv_f has changed"; break; fi
             # What a fix sees when it leaves out its own lines: the last line has an end.
             # shellcheck disable=SC2086
             printf 'conf|%s\nsum|%s\n' "$wv_f" "$($ws_run grep -a '' "$wv_pre$wv_at" 2>/dev/null | cksum | cut -d' ' -f1)"
@@ -2491,7 +2623,7 @@ emit_live_sections() {
         section SECTION:programs protected_section PROGRAMS
     else
         LIVE_APP_FILES=$(
-            if ! is_root; then echo "unread|.env and Compose files in directories closed to this account|permission denied"; fi
+            if ! is_root; then unread ".env and Compose files in directories closed to this account" "permission denied"; fi
             emit_app_files "" "${LIVE_CONTAINERS:-}"
         )
         section SECTION:app_files printf '%s\n' "$LIVE_APP_FILES"

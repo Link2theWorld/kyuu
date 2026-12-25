@@ -24,6 +24,9 @@ const HostMetaSocketsUncollected = "listening_sockets_uncollected"
 // of the host did not run or did not finish.
 const HostMetaFilesUncollected = "app_files_uncollected"
 
+// HostMetaDrivesGone lists in the Data of a host.meta fact the directories whose network drive did not answer.
+const HostMetaDrivesGone = "drives_gone"
+
 // HostMetaUnread lists in the Data of a host.meta fact the parts of the host that the collector had no
 // access to, with the reason: "firewall: needs root (nft list ruleset)".
 const HostMetaUnread = "unread"

@@ -289,6 +289,9 @@ func TestApplicationFilesNotRead(t *testing.T) {
 		"too long": {files: appFiles("/srv/api", "1000", "0644", "unread|.env and Compose files|the search stopped after 20 seconds"), want: "the search stopped after 20 seconds (.env and Compose files)", partial: true},
 		"settings that include themselves": {files: appFiles("/srv/api", "1000", "0644") + "\n===KYUU_SECTION:websites===\nserver|nginx|/usr/sbin/nginx|/etc/nginx/nginx.conf|-\n" +
 			"conf|/etc/nginx/nginx.conf\n1\thttp\t{\n2\tinclude\t/etc/nginx/nginx.conf\n3\t}", want: "they include themselves (the settings of nginx in /etc/nginx/nginx.conf)"},
+		"a drive that is gone": {files: appFiles("/srv/api", "1000", "0644", "unread|/srv/nas|its drive is not there") + "\n===KYUU_SECTION:credential_files===\nscan|root\nunread|/home/eve|its drive is not there\nunread|/srv/nas|its drive is not there" +
+			"\n===KYUU_SECTION:authorized_keys===\nunread|/home/eve/.ssh/authorized_keys|its drive is not there",
+			want: "accounts: its drive is not there (/home/eve/.ssh/authorized_keys); its drive is not there (/srv/nas, /home/eve)"},
 		"a name that is not text": {files: appFiles("/srv/api", "1000", "0644", "file|/srv/\xcd\xf8/.env|dotenv|-|0644|1000|1000|40|1", "end|/srv/\xcd\xf8/.env"),
 			want: "a path with unusual characters (a .env or Compose file)"},
 		"a name that reads backwards": {files: appFiles("/srv/api", "1000", "0644", "file|/srv/\u202egnp.x/.env|dotenv|-|0644|1000|1000|40|1", "end|/srv/\u202egnp.x/.env"),

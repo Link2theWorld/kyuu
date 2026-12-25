@@ -910,6 +910,7 @@ func parseLiveSections(sections map[string]string, today int) liveSections {
 	for _, name := range []string{"sudoers", "firewall", "sshd", "containers", "accounts", "loaded"} {
 		live.Unread = append(live.Unread, parseUnread(name, sections[name])...)
 	}
+	live.Unread = append(live.Unread, parseUnread("accounts", sections["authorized_keys"])...)
 	live.Unread = append(live.Unread, live.unreadAppFiles(sections)...)
 	live.readWebServers(sections)
 	return live

@@ -3,17 +3,21 @@
 package secrets_test
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
+	"github.com/Link2theWorld/kyuu/scripts"
 )
 
 // The collector finds the files of applications wherever people deploy them. It opens those that every account may read
@@ -227,6 +231,195 @@ func TestNamesOfApplicationDirectories(t *testing.T) {
 	}
 }
 
+// appFiles returns the lines of the app_files section for a root directory, with what the collector knows of
+// containers. It finds the programs in bin before those of the system.
+func appFiles(t *testing.T, root, containers, bin string) []string {
+	t.Helper()
+	definitions, _, _ := strings.Cut(scripts.ReadonlyCollect, "\nis_root() {\n")
+	if bin != "" {
+		definitions = strings.Replace(definitions, "\nPATH=\"", "\nPATH=\""+bin+":", 1)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "set -- --fixture-root \"$ROOT\"\n"+definitions+"\nemit_app_files \"$ROOT\" \"$CONTAINERS\"")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "ROOT=" + root, "CONTAINERS=" + containers}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	return strings.Split(strings.TrimSpace(string(out)), "\n")
+}
+
+// kinds returns the lines of the kinds that are asked for, in order.
+func kinds(lines []string, want ...string) string {
+	var out []string
+	for _, line := range lines {
+		if kind, _, _ := strings.Cut(line, "|"); slices.Contains(want, kind) {
+			out = append(out, line)
+		}
+	}
+	slices.Sort(out)
+	return strings.Join(out, "\n")
+}
+
+// A network drive whose server is gone holds up everybody who looks at it. Nothing on such a drive is touched, and those
+// that answer are read.
+func TestNetworkDrives(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"", "nas", "srv/nas", "srv/shop", "mnt/a b/deep", "mnt/disk", "opt/api", "var/www", "backup"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, dir, ".env"), []byte("DB_PASSWORD=kq8v2m1p9x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mounts := "/dev/sda1 / ext4 rw 0 0\nnas.example.com:/a /nas nfs4 rw 0 0\nnas.example.com:/b /srv/nas fuse.sshfs rw 0 0\n" +
+		"//nas.example.com/c /mnt/a\\040b cifs rw 0 0\n/dev/sdb1 /mnt/disk ext4 rw 0 0\nsystemd-1 /var/www autofs rw 0 0\nsystemd-1 /backup autofs rw 0 0\nnas.example.com:/d /backup nfs4 rw 0 0\nnas.example.com:/e /var/lib/nas nfs4 rw 0 0\n"
+	if err := os.MkdirAll(filepath.Join(root, "proc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "proc/mounts"), []byte(mounts), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/var/lib/nas/api/.env", filepath.Join(root, "opt/api/nas.env")); err != nil {
+		t.Fatal(err)
+	}
+	var files []string
+	// Nothing ends a program that waits for some drives, such as the one at /nas here.
+	bin := t.TempDir()
+	timeout := "#!/bin/sh\nshift\ncase \"$*\" in *backup) exec \"$@\" ;; \"ls \"*/srv/nas) exit 124 ;; \"ls \"*) exec sleep 60 ;; *) exec \"$@\" ;; esac\n"
+	if err := os.WriteFile(filepath.Join(bin, "timeout"), []byte(timeout), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lines := appFiles(t, root, "", bin)
+	for _, line := range strings.Split(kinds(lines, "file"), "\n") {
+		files = append(files, strings.Split(line, "|")[1])
+	}
+	if want := []string{"/.env", "/backup/.env", "/mnt/disk/.env", "/opt/api/.env", "/srv/shop/.env"}; !slices.Equal(files, want) || kinds(lines, "closed") != "" {
+		t.Errorf("files %v, want %v\n%s", files, want, kinds(lines, "closed"))
+	}
+	want := "unread|/mnt/a b|its drive is not there\nunread|/nas|its drive is not there\nunread|/srv/nas|its drive is not there\nunread|/var/lib/nas|its drive is not there\nunread|/var/www|its drive is not there"
+	if got := kinds(lines, "unread"); got != want {
+		t.Errorf("not read\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The index of a repository names the files that every copy of it has.
+func TestFilesOfARepository(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(file string) {
+		t.Helper()
+		file = filepath.Join(root, file)
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("DB_PASSWORD=kq8v2m1p9x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", filepath.Join(root, dir)}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	deep := strings.Repeat("a-directory-with-a-name-that-is-longer-than-the-others/", 3) + ".env"
+	tracked := map[string][]string{
+		"srv/mono":     {".env", "shop/y.env", "old/shop/x.env", "api/compose.yml", deep, "skipped/.env", "changed/.env"},
+		"srv/mono/own": {"prod.env"},
+		"opt/pipe":     {".env"},
+		"opt/closed":   {".env"},
+		"opt/sha256":   {".env"},
+		"opt/linked":   {".env"},
+		"opt/split":    {".env"},
+	}
+	// echo would read the end of a line in the name.
+	tracked[`opt/a\nb`] = []string{".env"}
+	options := map[string][]string{"opt/sha256": {"--object-format=sha256"}, "opt/linked": {"--separate-git-dir", filepath.Join(root, "srv/linked.git")},
+		`opt/a\nb`: {"--separate-git-dir", filepath.Join(root, "srv/b.git")}}
+	for _, repo := range []string{"srv/mono", "srv/mono/own", "opt/pipe", "opt/closed", "opt/sha256", "opt/linked", "opt/split", `opt/a\nb`} {
+		for _, file := range tracked[repo] {
+			write(repo + "/" + file)
+		}
+		git(repo, append([]string{"init", "-q"}, options[repo]...)...)
+		git(repo, append([]string{"add"}, tracked[repo]...)...)
+		git(repo, "remote", "add", "origin", "https://git.example.com/x.git")
+	}
+	git("srv/mono", "update-index", "--skip-worktree", "skipped/.env")
+	git("opt/split", "update-index", "--split-index")
+	// Ten characters: the byte with the length of the path ends a line.
+	write("srv/mono/shop/x.env")
+	if err := os.WriteFile(filepath.Join(root, "srv/mono/changed/.env"), []byte("DB_PASSWORD=x3k9q7w2z8\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	index := filepath.Join(root, "opt/pipe/.git/index")
+	if err := os.Rename(index, index+".kept"); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(index, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(root, "opt/closed/.git/config"), 0); err != nil {
+		t.Fatal(err)
+	}
+	lines := appFiles(t, root, "", "")
+	want := []string{
+		"git|/srv/mono/.env|/srv/mono", "git|/srv/mono/" + deep + "|/srv/mono", "git|/srv/mono/api/compose.yml|/srv/mono", "git|/srv/mono/changed/.env|/srv/mono|differs",
+		"git|/srv/mono/old/shop/x.env|/srv/mono", "git|/srv/mono/own/prod.env|/srv/mono/own", "git|/srv/mono/shop/y.env|/srv/mono", "git|/srv/mono/skipped/.env|/srv/mono|differs",
+	}
+	slices.Sort(want)
+	if got := kinds(lines, "git"); got != strings.Join(want, "\n") {
+		t.Errorf("lines\n%s\nwant\n%s", got, strings.Join(want, "\n"))
+	}
+	unread := `unread|/opt/a\nb/.git|its repository is elsewhere` + "\nunread|/opt/closed/.git/config|cannot be read\nunread|/opt/linked/.git|its repository is elsewhere\n" +
+		"unread|/opt/pipe/.git/index|cannot be read\nunread|/opt/sha256/.git/index|SHA-256\nunread|/opt/split/.git/index|it is in two files"
+	if got := kinds(lines, "unread"); got != unread {
+		t.Errorf("not read\n%s\nwant\n%s", got, unread)
+	}
+}
+
+// An account chooses the names of its folders, also some that look like lines of the collector.
+func TestFilesThatLookLikeOutput(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const odd = "/srv/a\nlink|/x|/etc"
+	for _, dir := range []string{odd, "/opt/api", "/srv/shop/b\nc"} {
+		if err := os.MkdirAll(root+dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if dir != "/opt/api" {
+			if err := os.WriteFile(root+dir+"/.env", []byte("DB_PASSWORD=kq8v2m1p9x\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for from, to := range map[string]string{"/opt/api/.env": odd + "/.env", "/opt/current": root + odd} {
+		if err := os.Symlink(to, root+from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := appFiles(t, root, `{"Mounts":[{"Type":"bind","Source":"`+root+`/opt/current","Destination":"/app"}]}`, "")
+	if got := strings.Join(lines, "\n"); got != "unread|a .env or Compose file|a path with unusual characters\nunread|a folder|a path with unusual characters" {
+		t.Errorf("lines\n%s", got)
+	}
+}
+
 // Tools that deploy an application keep its .env file in one place, with a link to it in every release.
 func TestLinksToApplicationFiles(t *testing.T) {
 	root := t.TempDir()
@@ -267,5 +460,15 @@ func TestLinksToApplicationFiles(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("lines\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	// A container can have the directory of a release, through a link that stands for the current one.
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mounts := `{"Mounts":[{"Type":"bind","Source":"` + real + `/srv/shop/current","Destination":"/app"},{"Type":"bind","Source":"` + real + `/opt/api","Destination":"/api"}]}`
+	if links := kinds(appFiles(t, real, mounts, ""), "link"); !strings.Contains(links, "link|"+real+"/srv/shop/current|"+real+"/srv/shop/releases/2") || strings.Contains(links, real+"/opt/api|") {
+		t.Errorf("links of containers\n%s", links)
 	}
 }

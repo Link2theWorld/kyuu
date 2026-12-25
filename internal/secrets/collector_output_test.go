@@ -184,7 +184,8 @@ func TestCollectorPrintsNoValues(t *testing.T) {
 	}
 	run := func(shell, name, script, file string, want ...string) {
 		t.Helper()
-		cmd := exec.Command(shell, "-c", script)
+		cmd := exec.Command(shell, "-s")
+		cmd.Stdin = strings.NewReader(script)
 		cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C", "FILE=" + file}
 		out, err := cmd.CombinedOutput()
 		if err != nil {
