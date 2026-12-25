@@ -14,6 +14,7 @@ const (
 	RuleLiveGatewayChange = liveRulePrefix + "gateway_change" // somebody changed an AI gateway as its administrator
 	RuleLiveSecretServed  = liveRulePrefix + "secret_served"  // the site gave somebody a file with passwords or keys
 	RuleLiveSignedIn      = liveRulePrefix + "signed_in"      // one client tried password after password, and then one worked
+	RuleLiveOwnServer     = liveRulePrefix + "own_server"     // an attack on the site comes from a server of the user
 )
 
 // Live reports whether the finding comes from the logs and not from an audit.

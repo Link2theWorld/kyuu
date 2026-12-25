@@ -62,7 +62,7 @@ func noticeAbout(n anomaly.Notice) string {
 	switch n.Rule {
 	case core.RuleLiveSecretServed:
 		return strings.ToLower(fmt.Sprint(n.Evidence["file"]))
-	case core.RuleLiveSignUps, core.RuleLiveRefused, core.RuleLiveGatewayChange, core.RuleLiveSignedIn:
+	case core.RuleLiveSignUps, core.RuleLiveRefused, core.RuleLiveGatewayChange, core.RuleLiveSignedIn, core.RuleLiveOwnServer:
 	default:
 		return ""
 	}
@@ -106,7 +106,8 @@ func (p *liveProblem) finding() core.Finding {
 		evidence["client"] = p.last.Client
 	}
 	severity := core.RiskMedium
-	if p.rule == core.RuleLiveGatewayChange || p.rule == core.RuleLiveSecretServed || p.rule == core.RuleLiveSignedIn {
+	switch p.rule {
+	case core.RuleLiveGatewayChange, core.RuleLiveSecretServed, core.RuleLiveSignedIn, core.RuleLiveOwnServer:
 		severity = core.RiskHigh
 	}
 	return core.Finding{
@@ -137,6 +138,8 @@ func (p *liveProblem) title() string {
 			return fmt.Sprintf("%s logged in to the server as %v after %v wrong passwords", who, as, ev["count"])
 		}
 		return fmt.Sprintf("%s signed in after %v wrong passwords", who, ev["count"])
+	case core.RuleLiveOwnServer:
+		return fmt.Sprintf("Your server %v attacks this website", ev["own_server"])
 	case core.RuleLiveSignUps:
 		if p.about == others {
 			return who + " registered account after account"
@@ -222,6 +225,22 @@ func noticeFindings(notices []anomaly.Notice, server func(anomaly.Notice) string
 		out = append(out, f)
 	}
 	return core.RankFindings(out)
+}
+
+// fromOwnServer returns a notice when an attack comes from a server of the user. KYUU does not block that one. Somebody uses
+// it for the attack, or it passes on the requests of others.
+func fromOwnServer(targets []core.TargetConfig, ev anomaly.AnomalyEvent) (anomaly.Notice, bool) {
+	source, err := netip.ParseAddr(ev.SourceIP)
+	if err != nil || ev.Severity.Weight() < core.RiskHigh.Weight() {
+		return anomaly.Notice{}, false
+	}
+	for _, t := range targets {
+		if slices.Contains(enforcementTargetAddrs([]core.TargetConfig{t}), source.Unmap()) {
+			return anomaly.Notice{Rule: core.RuleLiveOwnServer, At: ev.ObservedAt, Client: ev.SourceIP, TargetID: ev.TargetID, Hostname: ev.Hostname,
+				LogHost: ev.Metadata[anomaly.MetaLogHost], Evidence: map[string]any{"own_server": t.ID}}, true
+		}
+	}
+	return anomaly.Notice{}, false
 }
 
 // ownAddresses are those that the config calls the owner's.

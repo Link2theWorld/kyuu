@@ -121,7 +121,7 @@ var notes = map[string]string{
 	// What the logs show, see live.go.
 	"live_look_at_file":   "Open {file} in a browser. If it shows no passwords or keys, there is nothing to do.",
 	"live_named_client":   "The client sent a user name. If the site asks for a password there, there is nothing to do.",
-	"live_hide_file":      "Otherwise move the file out of the folder of the website first. If it has to stay there, let the web server refuse it.",
+	"live_hide_file":      "Otherwise run kyuu audit and use its command to hide the file. If there is none, move the file out of the folder of the website.",
 	"live_replace_all":    "Then replace all passwords and keys in it. Others may have them by now.",
 	"live_own_change":     "If it was your team, add {client} to auto_defense.ignore_cidrs in kyuu.yaml. KYUU then leaves it out.",
 	"live_who_changed":    "Ask your team who changed it.",
@@ -130,6 +130,9 @@ var notes = map[string]string{
 	"live_end_sessions":   "If not, end the sessions of {account} on the server and change its password.",
 	"live_left_behind":    "Then look for what it left there: login keys that nobody knows, scheduled tasks and new accounts.",
 	"live_sign_out":       "If not, sign the account out everywhere, and replace its password and API keys.",
+	"live_not_blocked":    "KYUU does not block {server}, because it is a server of yours.",
+	"live_who_is_there":   "Look at who is logged in to {server} and which programs run there. Somebody may use it for the attack.",
+	"live_passes_on":      "If {server} passes on the requests of visitors, let this website log their own addresses.",
 	"live_shared_address": "An office, a school or a phone network can share one address. See whether the new accounts look like different people.",
 	"live_stop_sign_ups":  "If not, disable them and add a captcha to the sign-up form.",
 	"live_own_program":    "If it is a program of yours, its password or key is wrong or has run out. Give it a new one.",

@@ -332,7 +332,7 @@ func TestLiveFindingsLeaveTheOwnerOut(t *testing.T) {
 // People decide what happens next, not KYUU.
 func TestLiveFindingsCauseNoAction(t *testing.T) {
 	var all []core.Finding
-	for _, rule := range []string{core.RuleLiveGatewayChange, core.RuleLiveSignUps, core.RuleLiveCrowdClaims, core.RuleLiveCrowdSignIns, core.RuleLiveTrafficSurge, core.RuleLiveSecretServed, core.RuleLiveRefused, core.RuleLiveSignedIn} {
+	for _, rule := range []string{core.RuleLiveGatewayChange, core.RuleLiveSignUps, core.RuleLiveCrowdClaims, core.RuleLiveCrowdSignIns, core.RuleLiveTrafficSurge, core.RuleLiveSecretServed, core.RuleLiveRefused, core.RuleLiveSignedIn, core.RuleLiveOwnServer} {
 		p := liveProblem{liveKey: liveKey{rule, "web-01", ""}}
 		p.add(anomaly.Notice{Rule: rule, At: boardStart, Client: "203.0.113.7", Hostname: "app.example.test", Evidence: map[string]any{"client_percent": 90}}, 1)
 		f := p.finding()
@@ -375,7 +375,9 @@ func TestWakePrintsNotices(t *testing.T) {
 		}
 		var out bytes.Buffer
 		opts.FromAccessLogs, opts.ExplicitConfig = append(opts.FromAccessLogs, access), true
-		opts.HotDeployOptions.Host = &recordingHostChannel{}
+		if opts.HotDeployOptions.Host == nil {
+			opts.HotDeployOptions.Host = &recordingHostChannel{}
+		}
 		res, err := RunWake(context.Background(), partialAuditGlobals(cfgPath, &out), opts)
 		return res, out.String(), err
 	}
@@ -415,6 +417,12 @@ func TestWakePrintsNotices(t *testing.T) {
 	var partial *PartialAuditError
 	if !errors.As(err, &partial) || len(res.Notices) != 1 || !strings.Contains(text, " Source failed · log "+missing) {
 		t.Errorf("with a log that is gone: %v\n%s", err, text)
+	}
+	// The scan passes through mail-01, which KYUU looks after.
+	host := &recordingHostChannel{available: map[string]bool{"web-01": true}}
+	res, text, err = wake(strings.ReplaceAll(attacks, "198.51.100.66", "203.0.113.200"), WakeOptions{Mode: "auto", HotDeployOptions: HotDeployOptions{Host: host}})
+	if err != nil || len(res.Notices) != 1 || res.Notices[0].Title != "Your server mail-01 attacks this website" || len(host.rules["web-01"]) > 0 {
+		t.Errorf("from an own server: %v, rules %v\n%s", err, host.rules, text)
 	}
 	if res, _, err := wake(`203.0.113.7 - - [20/Apr/2026:15:01:00 +0000] "GET / HTTP/1.1" 200 310 "-" "Mozilla/5.0"`+"\n", WakeOptions{}); res != nil || err == nil {
 		t.Errorf("a visitor: %+v, %v", res, err)
@@ -508,7 +516,9 @@ func TestWakeLeavesOwnDecoysOut(t *testing.T) {
 	notices := func() []string {
 		t.Helper()
 		opts := WakeOptions{FromAccessLogs: []string{access}, ExplicitConfig: true}
-		opts.HotDeployOptions.Host = &recordingHostChannel{}
+		if opts.HotDeployOptions.Host == nil {
+			opts.HotDeployOptions.Host = &recordingHostChannel{}
+		}
 		res, err := RunWake(context.Background(), partialAuditGlobals(cfgPath, &bytes.Buffer{}), opts)
 		if res == nil {
 			if !strings.Contains(err.Error(), "no actionable anomaly events") {

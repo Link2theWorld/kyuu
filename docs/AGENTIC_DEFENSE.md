@@ -172,6 +172,7 @@ Some lines need a person who knows the site. With `--access-log`, KYUU lists the
 | Somebody downloads a file that holds passwords or keys, such as `/.env`, `/.git/config` or `/backup.sql`. Decoys of KYUU, files behind a password and sites that show a page for every name do not count | `live.secret_served` |
 | Somebody adds or changes keys, models, settings or tools of an AI gateway: LiteLLM, One API, New API, Open WebUI, Ollama or vLLM | `live.gateway_change` |
 | One client signs in after ten or more wrong passwords. `--ssh-log` shows that for the server too | `live.signed_in` |
+| An attack comes from a server in `targets` of `kyuu.yaml`. Somebody uses it, or it passes on the requests of others | `live.own_server` |
 | One client registers five or more accounts within two hours | `live.sign_ups` |
 | The site turns down the password or key of one client 100 times in a row within ten minutes. It can be a guess, or a program of yours whose key ran out | `live.refused` |
 | Forty or more addresses of different providers come once each within an hour, only to register or claim something | `live.crowd_claims` |

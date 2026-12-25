@@ -57,6 +57,7 @@ const RULES = {
   'live.secret_served': [['{ip} 从网站拿走了 {f}', '{ip} downloaded {f} from the website', '{ip}에서 웹사이트의 {f}을(를) 내려받았습니다', '{ip} がサイトから {f} をダウンロードしました'], 'hide'],
   'live.gateway_change': [['{ip} 改动了 AI 网关', '{ip} changed the AI gateway', '{ip}에서 AI 게이트웨이를 변경했습니다', '{ip} が AI ゲートウェイを変更しました'], 'who'],
   'live.signed_in': [['{ip} 试错 {n} 次密码后登录成功', '{ip} signed in after {n} wrong passwords', '{ip}에서 비밀번호를 {n}번 틀린 뒤 로그인했습니다', '{ip} がパスワードを {n} 回間違えた後にログインしました'], 'who'],
+  'live.own_server': [['你自己的服务器 {ip} 在攻击这个网站', 'A server of yours, {ip}, attacks this website', '내 서버 {ip}이(가) 이 웹사이트를 공격하고 있습니다', '自分のサーバー {ip} がこのサイトを攻撃しています'], 'who'],
   'live.sign_ups': [['{ip} 接连注册了很多账号', '{ip} registered account after account', '{ip}에서 계정을 잇달아 만들었습니다', '{ip} からアカウントが次々に登録されました'], 'captcha'],
   'live.refused': [['{ip} 的密码或密钥接连被拒 {n} 次', 'The site turned down {ip} {n} times in a row', '{ip}의 비밀번호나 키가 {n}번 연달아 거부되었습니다', '{ip} のパスワードやキーが {n} 回続けて拒否されました'], 'who'],
   'live.crowd_claims': [['{n} 个地址各来一次，只为注册或领取', '{n} addresses came once each, only to register or claim', '주소 {n}곳이 한 번씩만 와서 가입하거나 혜택을 받아 갔습니다', '{n} 個のアドレスが 1 回ずつ来て、登録や受け取りだけをしました'], 'captcha'],

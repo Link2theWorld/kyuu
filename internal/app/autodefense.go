@@ -689,6 +689,9 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 			Clock:          opts.Global.nowUTC,
 			OnAnomaly: func(wCtx context.Context, ev anomaly.AnomalyEvent) {
 				_ = svc.SubmitAnomaly(wCtx, ev)
+				if n, ok := fromOwnServer(opts.Config.Targets, ev); ok && onNotice != nil {
+					onNotice(wCtx, n)
+				}
 			},
 			OnKeyLogin:    svc.noteKeyLogin,
 			OnVisitors:    svc.noteVisitors,
@@ -1363,6 +1366,13 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		return nil, err
 	}
 	events := in.events
+	if shared != nil {
+		for _, ev := range events {
+			if n, ok := fromOwnServer(shared.Targets, ev); ok {
+				in.notices = append(in.notices, n)
+			}
+		}
+	}
 	var incomplete error
 	if len(in.failed) > 0 {
 		incomplete = &PartialAuditError{Task: "wake", Failed: in.failed}
