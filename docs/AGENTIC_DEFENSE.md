@@ -270,7 +270,7 @@ These rules hold for `kyuu serve`, `kyuu wake`, `kyuu enforce`, the console and 
 **Whose address it is.** KYUU asks before it blocks an address of yours, or one that many visitors share.
 
 - Yours is an address from which somebody logged in to a server with a key, is logged in now, or used the console from another computer. KYUU remembers it for 30 days. To know the logins it asks each server with a write channel every 15 minutes. An open login with a password counts too; the request says that it was a password.
-- Many visitors share the address of a proxy, an office or a mobile network. The access log shows it: three browsers that each load a page with its files within a day, or pages asked for in 8 hours of a day. KYUU does not recognise a proxy that it sees for the first time during an attack. Let the web server log the address of the visitor.
+- Many visitors share the address of a proxy, an office or a mobile network. The access log shows it: three browsers that each load a page with its files within a day, in at least 4 different hours, or pages asked for in 8 hours of a day. KYUU does not recognise a proxy that it sees for the first time during an attack. Let the web server log the address of the visitor.
 - `kyuu enforce owners` lists both, `add <ip-or-cidr>` and `remove <ip-or-cidr>` change the list. The console shows it under Protection.
 - When a person approves a block of a network that holds one of these addresses, connections that are open from there go on. New ones are refused.
 

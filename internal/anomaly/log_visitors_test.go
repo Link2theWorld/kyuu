@@ -19,34 +19,54 @@ func TestVisitorsOfALog(t *testing.T) {
 		lines = append(lines, fmt.Sprintf(`%s - - [%s] "GET %s HTTP/1.1" %d 512 "-" "%s" "%s"`,
 			ip, at.Format("02/Jan/2006:15:04:05 -0700"), path, status, browser, forwarded))
 	}
+	every := time.Minute
 	page := func(ip, browser, forwarded string) {
 		for _, path := range []string{"/posts/1", "/site.css", "/site.js"} {
 			get(ip, path, 200, browser, forwarded)
 		}
-		at = at.Add(time.Minute)
+		at = at.Add(every)
 	}
 	for name, tc := range map[string]struct {
 		write func()
 		want  []string
 	}{
 		"three browsers": {func() {
+			every = 20 * time.Minute
 			for i := range 12 {
 				page(from, fmt.Sprintf("Browser/%d", i%3), "-")
 			}
 		}, []string{from}},
+		"a tool with the names of three browsers": {func() {
+			for i := range 60 {
+				page(from, fmt.Sprintf("Browser/%d", i%3), "-")
+				get(from, "/.env", 404, "Browser/1", "-")
+			}
+		}, nil},
+		"three browsers that mostly guess": {func() {
+			every = 20 * time.Minute
+			for i := range 12 {
+				page(from, fmt.Sprintf("Browser/%d", i%3), "-")
+				for j := range 5 {
+					get(from, fmt.Sprintf("/guess/%d-%d", i, j), 404, "Browser/1", "-")
+				}
+			}
+		}, nil},
 		"the browsers of a home": {func() {
+			every = 20 * time.Minute
 			for i := range 12 {
 				page("2001:db8:1:2::"+fmt.Sprint(i%3+1), fmt.Sprintf("Browser/%d", i%3), "-")
 			}
 		}, []string{"2001:db8:1:2::/64"}},
 		"two browsers": {func() {
+			every = 20 * time.Minute
 			for i := range 12 {
 				page(from, fmt.Sprintf("Browser/%d", i%2), "-")
 			}
 		}, nil},
 		"one browser of three visitors": {func() {
-			for i := range 3 {
-				page(from, "Browser/1", fmt.Sprintf("198.51.100.%d, 192.0.2.1", i+1))
+			every = time.Hour
+			for i := range 4 {
+				page(from, "Browser/1", fmt.Sprintf("198.51.100.%d, 192.0.2.1", i%3+1))
 			}
 		}, []string{from}},
 		"visits on different days": {func() {
@@ -63,8 +83,9 @@ func TestVisitorsOfALog(t *testing.T) {
 			}
 		}, nil},
 		"visitors among the names of a tool": {func() {
-			for i := range 3 {
-				page(from, fmt.Sprintf("Browser/%d", i), "-")
+			every = time.Hour
+			for i := range 4 {
+				page(from, fmt.Sprintf("Browser/%d", i%3), "-")
 				for j := range 50 {
 					get(from, "/posts/1", 200, fmt.Sprintf("Tool/%d-%d", i, j), "-")
 				}
@@ -95,11 +116,13 @@ func TestVisitorsOfALog(t *testing.T) {
 			}
 		}, nil},
 		"a header that a client can write": {func() {
+			every = 20 * time.Minute
 			for i := range 12 {
 				page("198.51.100.1, "+from, fmt.Sprintf("Browser/%d", i%3), "-")
 			}
 		}, nil},
 		"a proxy on the same network": {func() {
+			every = 20 * time.Minute
 			for i := range 12 {
 				page("10.0.0.7", fmt.Sprintf("Browser/%d", i%3), "-")
 			}
@@ -109,14 +132,14 @@ func TestVisitorsOfALog(t *testing.T) {
 				get(fmt.Sprintf("10.%d.%d.1", i/250, i%250), "/", 200, "Bot/1", "-")
 				get(fmt.Sprintf("2001:db8:%x::1", i), "/", 200, "Bot/1", "-")
 			}
-			at = at.Add(time.Hour)
+			at, every = at.Add(time.Hour), time.Hour
 			for i := range 6 {
 				page(from, fmt.Sprintf("Browser/%d", i%3), "-")
 			}
 		}, []string{from}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			lines = nil
+			lines, every = nil, time.Minute
 			tc.write()
 			path := filepath.Join(t.TempDir(), "access.log")
 			if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
