@@ -125,10 +125,16 @@ func (g *WAFApprovalGate) rememberPending(rule WAFAppliedRule) error {
 	return nil
 }
 
+// forgetRejected drops the record of a change that was not made. When nobody knows that, it returns a WAFWriteError.
 func (g *WAFApprovalGate) forgetRejected(rule WAFAppliedRule, err error) error {
+	if err == nil {
+		return nil
+	}
 	var api *edgeAPIError
 	if !errors.As(err, &api) || api.status >= 500 {
-		return err
+		if err = unconfirmedWrite(err, false); errors.As(err, new(*WAFWriteError)) {
+			return err
+		}
 	}
 	if g.cfg.DeletePending != nil {
 		if deleteErr := g.cfg.DeletePending(rule); deleteErr != nil {
@@ -330,16 +336,16 @@ func (g *WAFApprovalGate) addListIP(ctx context.Context, token string, rule *WAF
 	}
 	rule.ListOperationID = op.ID
 	if err := g.updateListPending(*rule); err != nil {
-		return err
+		return &WAFWriteError{Err: err}
 	}
 	if err := g.waitListOperation(ctx, token, rule.ListAccountID, op); err != nil {
 		if op.ID != "" {
 			// Reconcile the accepted operation on the next cleanup pass, even if
 			// this approval context has expired.
 			rule.ExpiresAt = rule.AppliedAt
-			return errors.Join(err, g.updateListPending(*rule))
+			err = errors.Join(err, g.updateListPending(*rule))
 		}
-		return err
+		return &WAFWriteError{Err: err}
 	}
 	return nil
 }

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -108,6 +109,40 @@ func TestApprovedAddressEndsAfterTheSwitch(t *testing.T) {
 		if rules, writes := lab.cf.snapshot(); len(rules) != step.left {
 			t.Errorf("%d rules, want %d; %v", len(rules), step.left, writes)
 		}
+	}
+}
+
+// The answer to the block gets lost although the address is in the IP List. With the undo lost as well, the next KYUU
+// that runs has to find the entry.
+func TestEntryOfAnIPListEndsWithoutAnAnswer(t *testing.T) {
+	const attacker = "198.51.100.77"
+	for name, undoLost := range map[string]bool{"undone at once": false, "undone by another process": true} {
+		t.Run(name, func(t *testing.T) {
+			lab := newApprovalLab(t, "ip", func(c *core.Config) {
+				c.Cloudflare.WAF.IPList = core.CloudflareIPList{Enabled: true, AccountID: "acct", ListID: "list", ListName: "kyuu_blocked", TokenVaultRef: "cf_lists_token"}
+			})
+			if err := lab.vault.Set("cf_lists_token", "another-synthetic-token"); err != nil {
+				t.Fatal(err)
+			}
+			listed := func() (n int) { lab.cf.set(func(f *fakeCloudflare) { n = len(f.listed) }); return n }
+			lab.cf.set(func(f *fakeCloudflare) {
+				f.rules[cloudflare.WAFPhaseCustom] = []map[string]any{{"id": "theirs", "action": "block", "enabled": true, "expression": "ip.src in $kyuu_blocked"}}
+				f.before = func(method string) {
+					lab.cf.set(func(f *fakeCloudflare) {
+						f.lose = map[string]string{http.MethodPost: "after", http.MethodDelete: map[bool]string{true: "before"}[undoLost]}[method]
+					})
+				}
+			})
+			id := lab.blockAtTheEdge(attacker).ActionID
+			if rec := lab.record(id); rec.Open() != undoLost || listed() != map[bool]int{true: 1}[undoLost] {
+				t.Fatalf("%d entries in the list, and the record says %+v", listed(), rec)
+			}
+			lab.cf.set(func(f *fakeCloudflare) { f.before, f.lose = nil, "" })
+			lab.sweep()
+			if rec := lab.record(id); rec.Status != core.EnforcementFailed || listed() != 0 {
+				t.Fatalf("a minute later: %d entries in the list, and the record says %+v", listed(), rec)
+			}
+		})
 	}
 }
 

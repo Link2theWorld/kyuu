@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -409,6 +410,15 @@ type enforcementEdge struct {
 }
 
 func (e *enforcementEdge) RevokeIP(ctx context.Context, spec containment.BlockIPSpec, receipt containment.DriverReceipt) error {
+	if receipt.Metadata["rule_id"] == "" {
+		// The answer got lost, perhaps in another process. Entries of an IP List are on record from before the request.
+		pending, err := loadPendingWAFRules(e.cfg)
+		pending = slices.DeleteFunc(pending, func(r cloudflare.WAFAppliedRule) bool { return r.RequestID != spec.RequestID })
+		if len(pending) == 0 && err != nil {
+			return err
+		}
+		e.Gate.TrackAppliedRules(pending)
+	}
 	if err := e.CloudflareEdgeAdapter.RevokeIP(ctx, spec, receipt); err != nil {
 		return err
 	}
