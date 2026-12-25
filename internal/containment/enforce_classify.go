@@ -301,7 +301,7 @@ func defaultJudgement(c Candidate, cfg ClassifierConfig) Decision {
 			return decide(VerdictAsk, "unconfirmed", "source address not verified")
 		}
 		p, _ := c.SourcePrefix()
-		if p.Bits() != p.Addr().BitLen() {
+		if !core.OneClient(p) {
 			return decide(VerdictAsk, "network_range", "network-level block")
 		}
 		if label, ok := BuiltinSharedRange(p); ok {
@@ -313,9 +313,9 @@ func defaultJudgement(c Candidate, cfg ClassifierConfig) Decision {
 			}
 		}
 		if c.Source != SourceTrapIntrusion {
-			return decide(VerdictExecute, "attack_seen", "a log shows an attack from this single address")
+			return decide(VerdictExecute, "attack_seen", "a log shows an attack from this client")
 		}
-		return decide(VerdictExecute, "decoy_used", "single address used an internal decoy")
+		return decide(VerdictExecute, "decoy_used", "one client used an internal decoy")
 	case ActionDisableChatUIItem, ActionBlockGatewayKey:
 		if !severityAtLeast(c.Severity, core.RiskCritical) {
 			return decide(VerdictAsk, "below_critical", "indicators below CRITICAL")

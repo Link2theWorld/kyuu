@@ -355,6 +355,23 @@ type step struct {
 	err  error
 }
 
+// wholeClient turns the block of one IPv6 address into one of all that its client can switch to. When one of those is
+// never blocked, such as a server of yours in the same network, only the address that was seen is.
+func (e *Enforcer) wholeClient(c Candidate) Candidate {
+	p, ok := c.SourcePrefix()
+	if !ok || !p.IsSingleIP() || p.Addr().Is4() {
+		return c
+	}
+	block := *c.Block
+	block.Source = core.ClientNetwork(p.Addr()).String()
+	wide := c
+	wide.Block, wide.Key = &block, candidateKey(ActionBlockSource, c.TargetID, block.Source)
+	if e.Classify(wide).Verdict == VerdictDeny {
+		return c
+	}
+	return wide
+}
+
 // Process classifies each candidate and executes, queues, drafts or refuses it. Active port and egress
 // actions whose finding is still present are renewed once half of their lifetime has passed.
 func (e *Enforcer) Process(ctx context.Context, cands []Candidate) (EnforcementReport, error) {
@@ -367,6 +384,9 @@ func (e *Enforcer) Process(ctx context.Context, cands []Candidate) (EnforcementR
 	steps := make([]*step, 0, len(cands))
 	servers := make(map[string][]*step)
 	for _, c := range cands {
+		if c.Source == SourceTrapIntrusion {
+			c = e.wholeClient(c)
+		}
 		if c.Key == "" || seen[c.Key] {
 			continue
 		}
