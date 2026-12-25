@@ -323,9 +323,9 @@ type ContainerRuntimeEntry struct {
 	Uses      []string
 	EnvNames  []string // names of the environment variables, without values
 	Settings  []string // NAME=value of settings that are empty or hold no secret
-	Flags     []string // option names of the command line, without values
+	Flags     []string // options of the command line about a login, and "..." for something that can bring one unseen
 	UIDKnown  bool     // RunningAsRoot is the user the main process runs as now
-	OwnConfig bool     // a file or directory of settings is mounted
+	OwnConfig bool     // it can have settings that the audit does not see
 	// Programs are the processes in the container that do not run as root.
 	Programs []Program
 	// Mounts are the files and directories of the host the container has.

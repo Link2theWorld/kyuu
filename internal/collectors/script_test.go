@@ -84,16 +84,24 @@ func TestClientsOfContainers(t *testing.T) {
 	})
 }
 
-// Of the arguments of a container, only options that say whether a service asks for a login are printed.
+// Of the arguments of a container, only options that say whether a service asks for a login are printed. Three dots stand
+// for something else that can bring one: another setting, a file of settings, or a variable in a command.
 func TestArgumentsOfContainers(t *testing.T) {
 	proc, dir := t.TempDir(), t.TempDir()
 	for args, want := range map[string]string{
-		`"redis-server" "--appendonly" "yes" "--save" "60" "1"`: "",
-		`"--requirepass" "x"`:                     "--requirepass",
-		`"-c" "exec mongod --auth --bind_ip_all"`: "-c --auth",
+		`"redis-server" "--appendonly" "yes" "--save" "60" "1"`:                            "",
+		`"redis-server" "/data/redis.conf"`:                                                "...",
+		`"redis-server" "--aclfile" "/data/users"`:                                         "...",
+		`"--requirepass" "x"`:                                                              "--requirepass",
+		`"mongod" "-f" "/data/mongod"`:                                                     "...",
+		`"mongod" "--clusterAuthMode" "x509"`:                                              "...",
+		`"elasticsearch" "-E" "xpack.security.enabled=true"`:                               "...",
+		`"elasticsearch" "-Expack.security.enabled=true"`:                                  "...",
+		`"-c" "exec mongod --auth --bind_ip_all"`:                                          "-c --auth",
+		`"-c" "set -e\nmongod \"$MONGO_OPTIONS\""`:                                         "-c ...",
 		`"etcd" "--name" "a" "--data-dir=/etcd-data" "--client-cert-auth=true" "--pass=x"`: "--client-cert-auth --pass",
-		`"code-server" "--auth" "none"`: "--auth --auth=none",
-		`"start.sh" "--ServerApp.token=" "--ServerApp.token=abc" "--ServerApp.token=''"`: "--ServerApp.token= --ServerApp.token --ServerApp.token=",
+		`"code-server" "--auth" "none"`:                                                    "--auth --auth=none",
+		`"start.sh" "--ServerApp.token=" "--ServerApp.token=abc" "--ServerApp.token=''"`:   "--ServerApp.token= --ServerApp.token --ServerApp.token=",
 	} {
 		var lines string
 		for _, a := range regexp.MustCompile(`"([^"\\]|\\.)*"`).FindAllString(args, -1) {

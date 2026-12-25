@@ -1550,7 +1550,7 @@ emit_containers() {
                 split("admin admin123 changeit changeme change_me change-me dev example guest letmein minioadmin my-secret-pw mysecretpassword mysql pass password password123 postgres rabbitmq redis root rootpassword s3cr3t secret somewordpress test wordpress 123456 12345678 airflow difyai123456 n8n directus nextcloud grafana supersecret your-super-secret-and-long-postgres-password your_password", list, " ")
                 for (i in list) known[list[i]] = 1
                 # Options that say whether a service asks for a login. Everything else in the arguments can be a password.
-                split("--requirepass --auth --auth-provider --auth-user --basic-auth --basic_auth --client-cert-auth --credential -c --gradio-auth --IdentityProvider.token --keyFile --master-key --NotebookApp.password --NotebookApp.token --pass --rpc-secret --ServerApp.password --ServerApp.token --user --username --without-password", list, " ")
+                split("--requirepass --auth --auth-file --auth-provider --auth-user --basic-auth --basic_auth --client-cert-auth --credential -c --enable-sasl --gradio-auth --IdentityProvider.token --keyFile --master-key --NotebookApp.password --NotebookApp.token --pass --rpc-secret -S --ServerApp.password --ServerApp.token --user --username --without-password -Y", list, " ")
                 for (i in list) option[list[i]] = 1
             }
             $1 == "env" {
@@ -1571,12 +1571,15 @@ emit_containers() {
             $1 == "arg" {
                 gsub(/\\[nrt]|["\047]/, " ")
                 for (i = 3; i <= NF; i++) {
-                    flag = $i; sub(/=.*/, "", flag)
+                    flag = $i; sub(/=.*/, "", flag); name = tolower(flag)
                     if (flag ~ /^-[A-Za-z]/) flag = substr(flag, 1, 2) # "-cUSER:PASSWORD"
                     else if (flag ~ /requirepass$/) flag = "--requirepass"
                     # An empty value and "none" turn the login of some services off.
                     if (flag in option) print "arg " $2 " " flag ($i == flag "=" ? "=" : $i == "--auth=none" ? "=none" : "")
                     else if ($i == "none" && last == $2 " --auth") print "arg " $2 " --auth=none"
+                    # Another setting, a file of settings, or a variable in a command can bring a login too.
+                    else if (name == "-f" || $i ~ /^-|=/ && name ~ /acl|auth|cert|conf|cred|file|include|pass|sasl|secret|secur|token|user/ ||
+                        $i ~ /[$`]|\.(acl|cfg|cnf|conf|ini|json|properties|toml|xml|ya?ml)$/) print "arg " $2 " ..."
                     last = $2 " " flag
                 }
             }' || true

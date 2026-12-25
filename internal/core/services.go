@@ -51,6 +51,8 @@ type Service struct {
 	// off. An entry with a value (NAME=true) counts only with that value.
 	LoginSettings []string
 	OpenSettings  []string
+	// LoginInData says that the data it stores can turn the login on too. The audit does not look there.
+	LoginInData bool
 
 	// Names are what its processes, units and packages are called, and the script, archive or class a runtime starts.
 	// The slug is one of them. A name that ends in a dot is the package of a Java class.
@@ -92,9 +94,11 @@ type Service struct {
 var Services = []Service{
 	// Databases. Who gets in reads and changes everything in them.
 	{Slug: "redis", Display: "Redis", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{6379, 6380}, Names: words("redis-server redis-stack-server"),
-		Images: words("redis-stack redis-stack-server redis-cluster"), LoginSettings: words("--requirepass REDIS_PASSWORD")},
-	{Slug: "valkey", Display: "Valkey", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{6379}, Names: words("valkey-server"), LoginSettings: words("--requirepass VALKEY_PASSWORD")},
-	{Slug: "keydb", Display: "KeyDB", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{6379}, Names: words("keydb-server"), LoginSettings: words("--requirepass KEYDB_PASSWORD")},
+		Images: words("redis-stack redis-stack-server redis-cluster"), LoginSettings: words("--requirepass REDIS_PASSWORD"), OpenSettings: words("ALLOW_EMPTY_PASSWORD")},
+	{Slug: "valkey", Display: "Valkey", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{6379}, Names: words("valkey-server"), LoginSettings: words("--requirepass VALKEY_PASSWORD"),
+		OpenSettings: words("ALLOW_EMPTY_PASSWORD")},
+	{Slug: "keydb", Display: "KeyDB", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{6379}, Names: words("keydb-server"), LoginSettings: words("--requirepass KEYDB_PASSWORD"),
+		OpenSettings: words("ALLOW_EMPTY_PASSWORD")},
 	{Slug: "dragonfly", Display: "Dragonfly", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{6379}, LoginSettings: words("--requirepass DFLY_requirepass DFLY_PASSWORD")},
 	{Slug: "postgresql", Display: "PostgreSQL", Kind: ServiceDatabase, Ports: []int{5432}, Names: words("postgres postmaster postgresql-server"),
 		Images: words("postgres postgis timescaledb timescaledb-ha pgvector"), OpenSettings: words("POSTGRES_HOST_AUTH_METHOD=trust")},
@@ -107,7 +111,8 @@ var Services = []Service{
 		OpenSettings:  words("MARIADB_ALLOW_EMPTY_ROOT_PASSWORD MYSQL_ALLOW_EMPTY_PASSWORD ALLOW_EMPTY_PASSWORD")},
 	{Slug: "mongodb", Display: "MongoDB", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{27017, 27018, 27019}, Names: words("mongo mongod mongos mongodb-org mongodb-org-server"),
 		Images:        words("mongo mongodb-community-server mongodb-enterprise-server percona-server-mongodb"),
-		LoginSettings: words("--auth --keyFile MONGO_INITDB_ROOT_USERNAME MONGO_INITDB_ROOT_USERNAME_FILE MONGODB_ROOT_PASSWORD MONGODB_INITDB_ROOT_USERNAME")},
+		LoginSettings: words("--auth --keyFile MONGO_INITDB_ROOT_USERNAME MONGO_INITDB_ROOT_USERNAME_FILE MONGODB_ROOT_PASSWORD MONGODB_INITDB_ROOT_USERNAME"),
+		OpenSettings:  words("ALLOW_EMPTY_PASSWORD")},
 	{Slug: "sql-server", Display: "SQL Server", Kind: ServiceDatabase, Ports: []int{1433}, Names: words("sqlservr mssql-server"), Images: words("mssql/server azure-sql-edge")},
 	{Slug: "oracle-database", Display: "Oracle Database", Kind: ServiceDatabase, Ports: []int{1521}, Names: words("tnslsnr"), Images: words("oracle-xe oracle-free database/free database/express database/enterprise")},
 	{Slug: "clickhouse", Display: "ClickHouse", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{8123, 9000, 9004, 9005, 9009}, Names: words("clickhouse-server"),
@@ -124,16 +129,16 @@ var Services = []Service{
 	{Slug: "milvus", Display: "Milvus", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{19530, 9091}},
 	{Slug: "qdrant", Display: "Qdrant", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{6333, 6334}, LoginSettings: words("QDRANT__SERVICE__API_KEY")},
 	{Slug: "chroma", Display: "Chroma", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{8000}, Names: words("chromadb")},
-	{Slug: "questdb", Display: "QuestDB", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{9000, 8812, 9009, 9003}, Names: words("io.questdb."), Runtime: "java", LoginSettings: words("QDB_HTTP_USER")},
+	{Slug: "questdb", Display: "QuestDB", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{9000, 8812, 9009, 9003}, Names: words("io.questdb."), Runtime: "java", LoginSettings: words("QDB_HTTP_USER"), LoginInData: true},
 	{Slug: "openldap", Display: "OpenLDAP", Kind: ServiceDatabase, Ports: []int{389, 636}, Names: words("slapd"), Images: words("openldap")},
 
 	// Caches, queues, search, settings and storage of programs.
-	{Slug: "memcached", Display: "Memcached", Kind: ServiceStore, Login: LoginNone, Ports: []int{11211}, UDP: []int{11211}},
+	{Slug: "memcached", Display: "Memcached", Kind: ServiceStore, Login: LoginOff, Ports: []int{11211}, UDP: []int{11211}, LoginSettings: words("-S --enable-sasl -Y --auth-file MEMCACHED_USERNAME")},
 	{Slug: "elasticsearch", Display: "Elasticsearch", Kind: ServiceStore, Login: LoginOff, LoginSince: 8, Ports: []int{9200, 9300}, Names: words("org.elasticsearch."), Images: words("elasticsearch-oss"), Runtime: "java",
 		LoginSettings: words("xpack.security.enabled=true"), OpenSettings: words("xpack.security.enabled=false")},
 	{Slug: "opensearch", Display: "OpenSearch", Kind: ServiceStore, Ports: []int{9200, 9300, 9600}, Names: words("org.opensearch."), Runtime: "java",
 		OpenSettings: words("DISABLE_SECURITY_PLUGIN=true plugins.security.disabled=true")},
-	{Slug: "etcd", Display: "etcd", Kind: ServiceStore, Login: LoginOff, Ports: []int{2379, 2380}, Names: words("etcd-server"), LoginSettings: words("--client-cert-auth ETCD_CLIENT_CERT_AUTH ETCD_ROOT_PASSWORD")},
+	{Slug: "etcd", Display: "etcd", Kind: ServiceStore, Login: LoginOff, Ports: []int{2379, 2380}, Names: words("etcd-server"), LoginSettings: words("--client-cert-auth ETCD_CLIENT_CERT_AUTH ETCD_ROOT_PASSWORD"), LoginInData: true},
 	{Slug: "consul", Display: "Consul", Kind: ServiceStore, Login: LoginOff, Ports: []int{8500, 8502, 8300, 8301, 8302, 8600}, UDP: []int{8301, 8302, 8600}},
 	{Slug: "zookeeper", Display: "ZooKeeper", Kind: ServiceStore, Login: LoginOff, Ports: []int{2181, 2888, 3888}, Names: words("org.apache.zookeeper."), Images: words("cp-zookeeper"), Runtime: "java"},
 	{Slug: "kafka", Display: "Kafka", Kind: ServiceStore, Login: LoginOff, Ports: []int{9092, 9093, 9094}, Names: words("kafka. org.apache.kafka."), Images: words("cp-kafka kafka-native"), Runtime: "java"},
@@ -622,6 +627,15 @@ func (s Service) AsksLogin(version string) bool {
 	major, _, _ := strings.Cut(strings.TrimPrefix(version, "v"), ".")
 	n, err := strconv.Atoi(major)
 	return err == nil && n >= s.LoginSince
+}
+
+var reMajorVersion = regexp.MustCompile(`^v?\d+(\.|$)`)
+
+// LoginShows reports whether AsksLogin is right for a container without LoginSettings, OpenSettings and settings of
+// another kind: the table has the ways to turn the login on, and the version is known where it matters.
+func (s Service) LoginShows(version string) bool {
+	return s.Login == LoginOff && (s.Kind == ServiceDatabase || s.Kind == ServiceStore) && len(s.LoginSettings) > 0 && !s.LoginInData &&
+		(s.LoginSince == 0 || reMajorVersion.MatchString(version))
 }
 
 // LoginFrom reads from the options and environment variables of a container whether the service asks for a login.

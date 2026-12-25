@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -228,6 +229,10 @@ func parseDockerContainersPayload(raw []byte) ([]ContainerRuntimeEntry, []docker
 	return entries, docs, nil
 }
 
+// dataMount matches the places where images keep what they store, and the time zone of the host. Everything else that is
+// mounted can hold settings.
+var dataMount = regexp.MustCompile(`(^|[/_.-])(data|db|configdb|storage|snapshots|logs?|backups?|dumps?)$|^/var/(lib|log)/[^/]+$|^/etc/(localtime|timezone)$`)
+
 func convertDockerDocToRuntime(d dockerContainerDoc) ContainerRuntimeEntry {
 	name := entriesNameForDoc(d)
 	img := strings.TrimSpace(d.Image)
@@ -255,7 +260,7 @@ func convertDockerDocToRuntime(d dockerContainerDoc) ContainerRuntimeEntry {
 		if (m.Type == "" || m.Type == "bind") && strings.HasPrefix(m.Source, "/") {
 			mounts.add(m.Source, !m.RW)
 		}
-		ownConfig = ownConfig || strings.Contains(m.Destination, "conf") || strings.HasPrefix(m.Destination, "/etc/")
+		ownConfig = ownConfig || !dataMount.MatchString(m.Destination)
 	}
 
 	dockerSock, sensitive := ClassifyHostMounts(mounts.sources)

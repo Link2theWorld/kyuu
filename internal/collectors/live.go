@@ -716,6 +716,7 @@ func linkLiveSockets(sockets []SocketEntry, live *liveSections) []SocketEntry {
 				c.Clients = nil // the swarm puts addresses of its own in place of theirs
 			}
 		}
+		c.OwnConfig = true // the swarm hands out files that its containers do not list
 		for _, p := range svc.Ports {
 			targets = append(targets, target{p, c})
 		}
@@ -828,6 +829,9 @@ func containerIDFromUnit(unit string) string {
 	return ""
 }
 
+// loginName matches the names of variables that can bring a login, or further arguments and settings.
+var loginName = regexp.MustCompile(`(?i)auth|pass|user|acl|sasl|jaas|secur|cred|secret|conf|args|extra`)
+
 // attachContainer adds the container behind a socket, the service it runs, and whether that asks for a login.
 func attachContainer(s *SocketEntry, c ContainerRuntimeEntry) {
 	s.Container = c.Name
@@ -836,12 +840,11 @@ func attachContainer(s *SocketEntry, c ContainerRuntimeEntry) {
 	if !ok {
 		return
 	}
+	version := core.ImageVersion(c.Image)
 	if asks, known := svc.LoginFrom(slices.Concat(c.Flags, c.EnvNames, c.Settings)); known {
 		s.HasAuthInfo, s.AuthEnabled = true, asks
-	} else if svc.Login == core.LoginOff && (svc.Kind == core.ServiceDatabase || svc.Kind == core.ServiceStore) && !c.OwnConfig {
-		// These read a login from their options, their environment and their configuration file, and this container
-		// has none of the three.
-		s.HasAuthInfo, s.AuthEnabled = true, svc.AsksLogin(core.ImageVersion(c.Image))
+	} else if svc.LoginShows(version) && !c.OwnConfig && len(c.Flags) == 0 && !slices.ContainsFunc(c.EnvNames, loginName.MatchString) {
+		s.HasAuthInfo, s.AuthEnabled = true, svc.AsksLogin(version)
 	}
 }
 

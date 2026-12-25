@@ -56,6 +56,17 @@ func (s *server) swarm(service string) *server {
 	return s
 }
 
+// mount adds places in the last container where files of the host are.
+func (s *server) mount(destinations ...string) *server {
+	var mounts []string
+	for _, d := range destinations {
+		mounts = append(mounts, fmt.Sprintf(`{"Type":"bind","Source":"/srv/x","Destination":"%s"}`, d))
+	}
+	last := &s.containers[len(s.containers)-1]
+	*last = strings.Replace(*last, `"Mounts":[]`, `"Mounts":[`+strings.Join(mounts, ",")+`]`, 1)
+	return s
+}
+
 // set adds a line about the last container, such as "env NACOS_AUTH_ENABLE=true".
 func (s *server) set(kind, value string) *server {
 	s.docker = append(s.docker, fmt.Sprintf("%s %064x %s", kind, len(s.containers), value))
@@ -211,6 +222,54 @@ func TestExposedServices(t *testing.T) {
 	} {
 		if got := titles(tc.s.findings(t)); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s:\n got %q\nwant %q", tc.about, got, tc.want)
+		}
+	}
+}
+
+// That a database has no login is said only when nothing that its container got can be one. The severity does not depend
+// on it: without a sign of a login, the audit takes it that there is none.
+func TestLoginsOfContainers(t *testing.T) {
+	redis := func() *server { return new(server).container("cache", "redis:7", "6379:6379") }
+	one := func(image string, port int) *server {
+		return new(server).container("one", image, fmt.Sprintf("%d:%d", port, port))
+	}
+	for _, tc := range []struct {
+		about string
+		s     *server
+		want  string
+	}{
+		{"nothing", redis(), "CRITICAL false"},
+		{"its data and the time zone", redis().mount("/data", "/etc/localtime"), "CRITICAL false"},
+		{"variables that have nothing to do with it", redis().set("env", "TZ=").set("env", "REDIS_VERSION"), "CRITICAL false"},
+		{"the settings directory of the official image", redis().mount("/usr/local/etc/redis"), "CRITICAL <nil>"},
+		{"a settings file next to the data", redis().mount("/data").set("arg", "..."), "CRITICAL <nil>"},
+		{"a settings file in the data", redis().mount("/data/redis.conf"), "CRITICAL <nil>"},
+		{"an account of its own", redis().set("arg", "--user"), "CRITICAL <nil>"},
+		{"a password", redis().set("arg", "--requirepass"), "HIGH true"},
+		{"arguments in a variable", one("redis/redis-stack-server:7.4.0-v1", 6379).set("env", "REDIS_ARGS"), "CRITICAL <nil>"},
+		{"no password, said openly", one("bitnami/redis:7.4", 6379).set("env", "ALLOW_EMPTY_PASSWORD=yes"), "CRITICAL false"},
+		{"MongoDB without", one("mongo:7", 27017).mount("/data/db", "/data/configdb"), "CRITICAL false"},
+		{"a command for a shell", one("mongo:7", 27017).set("arg", "-c"), "CRITICAL <nil>"},
+		{"a login in a command for a shell", one("mongo:7", 27017).set("arg", "-c").set("arg", "--auth"), "HIGH true"},
+		{"Memcached without", one("memcached:1.6", 11211), "CRITICAL false"},
+		{"Memcached with", one("memcached:1.6", 11211).set("arg", "-S"), "HIGH true"},
+		{"Kafka", one("apache/kafka:3.8.0", 9092).set("env", "KAFKA_SASL_ENABLED_MECHANISMS"), "CRITICAL <nil>"},
+		{"ZooKeeper", one("zookeeper:3.9", 2181).set("env", "ZOO_CFG_EXTRA"), "CRITICAL <nil>"},
+		{"Cassandra", one("cassandra:5", 9042).set("env", "CASSANDRA_AUTHENTICATOR"), "CRITICAL <nil>"},
+		{"Solr", one("solr:9", 8983).set("env", "SOLR_AUTH_TYPE"), "CRITICAL <nil>"},
+		{"a program whose logins are not in the table", one("solr:9", 8983), "CRITICAL <nil>"},
+		{"accounts in the data", one("quay.io/coreos/etcd:v3.5.0", 2379).mount("/etcd-data"), "CRITICAL <nil>"},
+		{"before it asked for one", one("elasticsearch:7.17.9", 9200).set("env", "ES_JAVA_OPTS"), "CRITICAL false"},
+		{"since it asks for one", one("elasticsearch:8.15.0", 9200), "HIGH true"},
+		{"a version that nobody knows", one("nacos/nacos-server", 8848), "HIGH <nil>"},
+		{"in a swarm", new(server).program("docker-proxy", "tcp", "*", 6379, "").swarm("cache redis:7 *:6379->6379/tcp"), "CRITICAL <nil>"},
+	} {
+		var got []string
+		for _, f := range tc.s.findings(t) {
+			got = append(got, fmt.Sprint(f.Severity, " ", f.Evidence["auth_enabled"]))
+		}
+		if len(got) != 1 || got[0] != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.about, got, tc.want)
 		}
 	}
 }
