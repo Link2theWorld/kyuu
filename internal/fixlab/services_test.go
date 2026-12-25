@@ -22,7 +22,7 @@ var (
 	dockerAPI  = service{port: 2375, rule: "zt02.public_management_panel", ask: web("http", 2375, "/version", "ApiVersion")}
 	proxyPage  = service{port: 81, rule: "zt02.public_management_panel", ask: web("http", 81, "/", "Nginx Proxy Manager")}
 	minio      = service{port: 9001, rule: "zt02.public_management_panel", ask: web("http", 9001, "/", "MinIO Console")}
-	adGuard    = service{port: 53, rule: "zt02.public_management_panel", also: []int{3000},
+	adGuard    = service{port: 53, rule: "zt02.public_management_panel", also: []int{853, 3000},
 		ask: `timeout 5 bash -c 'exec 3<> "/dev/tcp/$0/53"; printf "\0\41` + dnsQuestion + `" >&3; head -c 51 <&3 | ` + dnsAnswer + `' "$HOST"`,
 		udp: `timeout 5 bash -c 'exec 3<> "/dev/udp/$0/53"; printf "` + dnsQuestion + `" >&3; head -c 49 <&3 | ` + dnsAnswer + `' "$HOST"`}
 	memcached = service{port: 11211, rule: "zt02.public_database",
@@ -168,9 +168,11 @@ func adGuardContainer(h *host) {
 		install -d /srv/adguard/conf /srv/adguard/work && cat > /srv/adguard/conf/AdGuardHome.yaml <<'END'
 http: {address: "0.0.0.0:3000"}
 dns: {bind_hosts: [0.0.0.0], port: 53, upstream_dns: [192.0.2.53], bootstrap_dns: [192.0.2.53]}
+tls: {enabled: true, port_https: 0, port_dns_over_tls: 853, port_dns_over_quic: 853, certificate_path: /opt/adguardhome/conf/cert.pem, private_key_path: /opt/adguardhome/conf/key.pem}
 filtering: {rewrites: [{domain: www.example.com, answer: 192.0.2.1, enabled: true}]}
 schema_version: 28
 END
+		openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=dns.example.com -keyout /srv/adguard/conf/key.pem -out /srv/adguard/conf/cert.pem 2>/dev/null
 		docker run -d --name adguardhome --restart unless-stopped -v /srv/adguard/work:/opt/adguardhome/work -v /srv/adguard/conf:/opt/adguardhome/conf \
 			-p 53:53/tcp -p 53:53/udp -p 853:853/tcp -p 853:853/udp -p 3000:3000/tcp ` + image)
 }
