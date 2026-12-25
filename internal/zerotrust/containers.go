@@ -111,7 +111,7 @@ func evaluateContainerLeastPrivilege(eval core.EvalContext) ([]core.Finding, err
 
 	var findings []core.Finding
 	for _, asset := range order {
-		var names, privileged, sockets, roots, mounts, caps []string
+		var names, privileged, sockets, roots, mounts, caps, others []string
 		severity := core.RiskHigh
 		for _, c := range groups[asset] {
 			names = append(names, c.Name)
@@ -125,6 +125,9 @@ func evaluateContainerLeastPrivilege(eval core.EvalContext) ([]core.Finding, err
 				roots = append(roots, c.Name)
 			}
 			for _, g := range c.grants {
+				if g.Kind != remediation.GrantPrivileged && g.Kind != remediation.GrantSocket {
+					others = append(others, c.Name+":"+g.Name)
+				}
 				switch {
 				case g.Kind == remediation.GrantCapability && !slices.Contains(caps, g.Name):
 					caps = append(caps, g.Name)
@@ -163,7 +166,8 @@ func evaluateContainerLeastPrivilege(eval core.EvalContext) ([]core.Finding, err
 			ev["compose_path"] = asset.Location
 		}
 		f.SetEvidence(ev)
-		f.EnsureFingerprint(strings.Join(slices.Concat(privileged, sockets), ","))
+		slices.Sort(others)
+		f.EnsureFingerprint(strings.Join(slices.Concat(privileged, sockets, others), ","))
 		attachSingleRemediation(&f)
 		findings = append(findings, f)
 	}

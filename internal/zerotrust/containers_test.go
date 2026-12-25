@@ -106,3 +106,41 @@ func TestContainersThatControlTheHost(t *testing.T) {
 		})
 	}
 }
+
+// Who accepted that containers run as root, which an earlier version reported under the same rule, has not accepted
+// that one can take over the host.
+func TestContainerFindingsHaveTheirOwnNumbers(t *testing.T) {
+	number := func(data map[string]any) string {
+		d := map[string]any{"name": "app", "image": "example.com/app:1", "user": "", "running_as_root": true, "compose_path": "/opt/app/compose.yml"}
+		for k, v := range data {
+			d[k] = v
+		}
+		findings := evaluateAll(t, []core.Fact{core.NewFact("ssh", "web", "container.runtime", "app", d)}, time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC))
+		if len(findings) != 1 {
+			t.Fatalf("%v: %d findings", data, len(findings))
+		}
+		return findings[0].Fingerprint
+	}
+	earlier := func(containers string) string {
+		return core.ComputeFingerprint(zerotrust.RuleZT06ContainerPrivilege, "web:compose:/opt/app/compose.yml", containers)
+	}
+	mounts := func(all ...string) map[string]any { return map[string]any{"writable_mounts": all} }
+
+	seen := map[string]string{earlier(""): "containers running as root"}
+	for name, got := range map[string]string{
+		"a directory": number(mounts("/etc")), "two directories": number(mounts("/etc", "/root")),
+		"a capability": number(map[string]any{"dangerous_caps": []string{"SYS_ADMIN"}}),
+		"privileged":   number(map[string]any{"privileged": true}), "privileged with a directory": number(map[string]any{"privileged": true, "writable_mounts": []string{"/etc"}}),
+	} {
+		if seen[got] != "" {
+			t.Errorf("%s: the number of %s", name, seen[got])
+		}
+		seen[got] = name
+	}
+	if number(map[string]any{"privileged": true}) != earlier("app") {
+		t.Error("a privileged container has another number than before")
+	}
+	if number(mounts("/etc", "/root")) != number(mounts("/root", "/etc")) {
+		t.Error("the order of the directories changes the number")
+	}
+}

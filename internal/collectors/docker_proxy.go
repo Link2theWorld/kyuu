@@ -242,6 +242,8 @@ func convertDockerDocToRuntime(d dockerContainerDoc) ContainerRuntimeEntry {
 	netMode, pidMode := "", ""
 	var capAdd []string
 	var mounts bindMounts
+	// Docker lists them in another order each time.
+	sort.Slice(d.Mounts, func(i, j int) bool { return d.Mounts[i].Destination < d.Mounts[j].Destination })
 
 	if d.HostConfig != nil {
 		privileged = d.HostConfig.Privileged

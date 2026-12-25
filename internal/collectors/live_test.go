@@ -171,7 +171,7 @@ unset|/srv/gw/compose.yml||SUFFIX
 		"sensitive_host_mounts": "[/etc /root]",
 		"read_only_mounts":      "[/etc]",
 		"writable_mounts":       "[/root]",
-		"mount_points":          "[/host/etc /r /data]",
+		"mount_points":          "[/data /host/etc /r]", // in order, which Docker does not keep,
 		"pid_mode":              "host",
 		"confined":              "true",
 		"compose_env_files":     "[prod.env]",

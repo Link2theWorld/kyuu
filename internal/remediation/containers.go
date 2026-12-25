@@ -72,9 +72,10 @@ var dockerPrograms = map[string]bool{
 	"linuxserver/socket-proxy": true, "lscr.io/linuxserver/socket-proxy": true, "ghcr.io/linuxserver/socket-proxy": true,
 
 	"traefik": false, "nginxproxy/nginx-proxy": false, "nginxproxy/docker-gen": false, "nginxproxy/acme-companion": false,
+	"ghcr.io/nginx-proxy/nginx-proxy": false, "ghcr.io/nginx-proxy/docker-gen": false, "ghcr.io/nginx-proxy/acme-companion": false,
 	"jwilder/nginx-proxy": false, "jwilder/docker-gen": false, "lucaslorentz/caddy-docker-proxy": false,
 	"amir20/dozzle": false, "ghcr.io/amir20/dozzle": false, "gcr.io/cadvisor/cadvisor": false, "ghcr.io/google/cadvisor": false, "google/cadvisor": false,
-	"netdata/netdata": false, "ghcr.io/netdata/netdata": false, "nicolargo/glances": false, "henrygd/beszel-agent": false,
+	"netdata/netdata": false, "ghcr.io/netdata/netdata": false, "quay.io/netdata/netdata": false, "nicolargo/glances": false, "henrygd/beszel-agent": false,
 	"ghcr.io/gethomepage/homepage": false, "ghcr.io/homarr-labs/homarr": false, "ghcr.io/ajnart/homarr": false, "glanceapp/glance": false,
 	"louislam/uptime-kuma": false, "crazymax/diun": false, "crowdsecurity/crowdsec": false,
 	"offen/docker-volume-backup": false, "telegraf": false, "grafana/promtail": false, "grafana/alloy": false, "grafana/agent": false,
