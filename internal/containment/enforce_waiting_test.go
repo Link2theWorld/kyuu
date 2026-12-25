@@ -23,7 +23,7 @@ type waitingSide struct {
 	store      EnforcementStore
 	mem        *memEnforcementStore
 	hook       func(beforeSwap func(core.EnforcementRecord) error)
-	ledger     *security.Ledger
+	ledger     AuditLedger
 }
 
 const attacker = "203.0.113.7"
@@ -142,7 +142,7 @@ func waitingSides() map[string]func(*testing.T) waitingSide {
 			_, s := wafSide(t, spec, func(c *HotDeployConfig) {
 				var err error
 				if local, err = cloudflare.NewLocalWAFDriver(cloudflare.LocalWAFConfig{
-					Enabled: true, Engine: "nginx", SnippetDir: dir, Runner: &stubLocalWAFRunner{}, Ledger: c.Ledger, Clock: c.Clock,
+					Enabled: true, Engine: "nginx", SnippetDir: dir, Runner: &stubLocalWAFRunner{}, Ledger: c.Ledger.(*security.Ledger), Clock: c.Clock,
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -225,7 +225,7 @@ func TestWaitingRequestGoesOnWaiting(t *testing.T) {
 				}
 			}, owner: true},
 			"the owner turned up there": {between: seenOwner, owner: true},
-			"KYUU only watches by now":  {between: setMode(ModeObserve)},
+			"KYUU only writes by now":   {between: setMode(ModeDryRun)},
 			"KYUU only asks by now":     {between: setMode(ModeApproveOnly)},
 			"a person undid it once": {before: func(t *testing.T, s waitingSide) {
 				_, id := s.acts()
@@ -250,7 +250,7 @@ func TestWaitingRequestGoesOnWaiting(t *testing.T) {
 					tc.between(t, s)
 				}
 				status, id := s.acts()
-				if still := status == "queued_approval" && id == asked || status == "nothing done"; !still && status != "drafted" || s.inEffect() {
+				if still := status == "queued_approval" && id == asked || status == "nothing done"; !still && status != "simulated" || s.inEffect() {
 					t.Fatalf("%s as %s, in effect %v", status, id, s.inEffect())
 				}
 				s.later(time.Minute) // whoever decides reads whom it would hit, also when KYUU learned of it after the request
@@ -317,7 +317,7 @@ func TestWaitingRequestThatCannotBeCarriedOut(t *testing.T) {
 	runner := &stubLocalWAFRunner{}
 	h, _, _ := ownWAFHarness(t, func(c *HotDeployConfig) {
 		local, err := cloudflare.NewLocalWAFDriver(cloudflare.LocalWAFConfig{
-			Enabled: true, Engine: "nginx", SnippetDir: t.TempDir(), Runner: runner, Ledger: c.Ledger, Clock: c.Clock,
+			Enabled: true, Engine: "nginx", SnippetDir: t.TempDir(), Runner: runner, Ledger: c.Ledger.(*security.Ledger), Clock: c.Clock,
 		})
 		if err != nil {
 			t.Fatal(err)

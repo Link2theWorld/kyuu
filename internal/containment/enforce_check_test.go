@@ -70,9 +70,7 @@ func TestRulesThatVanishedComeBack(t *testing.T) {
 func TestVanishedRulesAreNotPutBackWhileObserving(t *testing.T) {
 	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
 	rec := h.block("web-1", "203.0.113.7", false)
-	if err := h.e.SetMode(context.Background(), ModeObserve, "dashboard"); err != nil {
-		t.Fatal(err)
-	}
+	h.e = h.enforcer(ModeObserve, core.EnforcementRules{}) // kyuu.yaml was changed
 	h.minute()
 	if got := h.get(rec.ID); got.Status != core.EnforcementActive {
 		t.Fatalf("a change of the mode ended an action: %+v", got)
@@ -195,6 +193,50 @@ func TestEmergencyStopThatIsNotStoredFails(t *testing.T) {
 				t.Fatalf("%+v, error %v, rules %v", rep, err, h.inEffect("web-1"))
 			}
 		})
+	}
+}
+
+// The terminal was closed in the middle of the stop.
+func TestEmergencyStopThatWasCutOffIsFinished(t *testing.T) {
+	ctx := context.Background()
+	for calls := range 6 {
+		h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{}, "web-1", "web-2")
+		h.block("web-1", "203.0.113.7", true)
+		h.block("web-2", "203.0.113.8", false)
+		if _, err := reuseController(t, h, ModeApproveOnly, h.store).HotDeployFirewallRule(ctx, blockRequest("203.0.113.9", core.RiskHigh, "waits")); err != nil {
+			t.Fatal(err)
+		}
+		terminal, left := h.mortal(), calls
+		terminal.between = func(string, bool) {
+			if left--; left < 0 {
+				terminal.die()
+			}
+		}
+		terminal.run(func() { _, _ = h.e.Off(ctx, "cli:alice") })
+		if !terminal.dead.Load() {
+			t.Fatal("the stop was done before the terminal was closed")
+		}
+		h.e = h.enforcer(ModeAuto, core.EnforcementRules{})
+		h.minute()
+		if open := openRecords(t, h.store); len(open)+len(h.inEffect("web-1"))+len(h.inEffect("web-2")) != 0 || len(h.edge.revoked) == 0 {
+			t.Fatalf("closed at call %d: %d records open, rules %v %v, revoked at Cloudflare %v", calls, len(open), h.inEffect("web-1"), h.inEffect("web-2"), h.edge.revoked)
+		}
+	}
+}
+
+func TestNothingIsAskedForAfterTheStop(t *testing.T) {
+	ctx := context.Background()
+	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+	for _, mode := range []Mode{ModeAuto, ModeApproveOnly} {
+		ctrl := reuseController(t, h, mode, h.store)
+		if _, err := h.e.Off(ctx, "cli:alice"); err != nil {
+			t.Fatal(err)
+		}
+		req := blockRequest("203.0.113.7", core.RiskHigh, "only touched a decoy")
+		req.ModeOverride = ModeApproveOnly
+		if res, err := ctrl.HotDeployFirewallRule(ctx, req); err != nil || res.Status != "drafted" || len(openRecords(t, h.store)) != 0 {
+			t.Fatalf("%s: %+v %v, %d records wait or are open", mode, res, err, len(openRecords(t, h.store)))
+		}
 	}
 }
 

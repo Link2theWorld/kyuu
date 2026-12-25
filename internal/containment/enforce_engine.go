@@ -94,6 +94,12 @@ type EnforcementStore interface {
 	ForgetOwners(ctx context.Context, before time.Time) error
 }
 
+// AuditLedger holds the audit ledger. security.Ledger is the real one.
+type AuditLedger interface {
+	Append(action, actor, target string, details map[string]string) (security.LedgerEntry, error)
+	List() ([]security.LedgerEntry, error)
+}
+
 // EnforcerConfig wires the classifier, persistence, ledger and execution channels.
 type EnforcerConfig struct {
 	Mode        Mode
@@ -103,7 +109,7 @@ type EnforcerConfig struct {
 	MaxTTL      time.Duration
 	ApprovalTTL time.Duration
 	Store       EnforcementStore
-	Ledger      *security.Ledger
+	Ledger      AuditLedger
 	Host        HostChannel
 	Edge        EdgeMitigationDriver
 	AIApps      AIAppDriver
@@ -251,8 +257,8 @@ func RuntimeMode(ctx context.Context, st interface {
 	return base, nil
 }
 
-// SetMode narrows the runtime mode to one at least as strict as the configured one. Actions already in
-// effect stay; use Off to also roll them back.
+// SetMode narrows the runtime mode to one at least as strict as the configured one. Actions already in effect stay,
+// except with ModeObserve: that is what Off sets, and the next check ends them.
 func (e *Enforcer) SetMode(ctx context.Context, mode Mode, actor string) error {
 	rank, ok := modeRestrictiveness(mode)
 	base, _ := modeRestrictiveness(e.cfg.Mode)
@@ -904,7 +910,7 @@ func (e *Enforcer) Status(ctx context.Context) (EnforcementStatusReport, error) 
 	rep := EnforcementStatusReport{
 		ConfiguredMode: e.cfg.Mode,
 		EffectiveMode:  mode,
-		Stopped:        mode == ModeObserve && e.cfg.Mode != ModeObserve,
+		Stopped:        e.stopped(mode),
 		Edge:           e.edgeEnabled(),
 		AIApps:         e.cfg.AIApps != nil,
 		Counts:         make(map[string]int),

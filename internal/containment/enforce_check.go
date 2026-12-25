@@ -288,7 +288,10 @@ func (e *Enforcer) fixFor(rec core.EnforcementRecord, a HostAction, wanted, hold
 	}
 }
 
-const stoppedHalfWay = "KYUU stopped while the action was under way"
+const (
+	stoppedHalfWay = "KYUU stopped while the action was under way"
+	byHand         = "by hand" // the actor of a draft whose script a person has run
+)
 
 func (e *Enforcer) halfWay() core.EnforcementUndo {
 	return core.EnforcementUndo{Status: core.EnforcementFailed, Actor: e.cfg.Actor, Why: "failed", Error: stoppedHalfWay, QuietUntil: timePtr(e.now().Add(failedRetryAfter))}
@@ -396,7 +399,7 @@ func (e *Enforcer) fixStray(ctx context.Context, server string, a HostAction) (s
 		(rec.Status == core.EnforcementDrafted || rec.Status == core.EnforcementSimulated || rec.Status == core.EnforcementPending) {
 		op = "adopted"
 		if err := e.change(ctx, &rec, func(r *core.EnforcementRecord) {
-			r.Status, r.Error, r.Actor, r.TargetID, r.Channels, r.ExpiresAt = core.EnforcementActive, "", "by hand", server, []string{LegHost}, &ends
+			r.Status, r.Error, r.Actor, r.TargetID, r.Channels, r.ExpiresAt = core.EnforcementActive, "", byHand, server, []string{LegHost}, &ends
 			r.Receipts = map[string]string{"host.rules": strconv.Itoa(a.Rules)}
 		}); err != nil {
 			return "", rec, unlessChanged(err)
@@ -426,6 +429,18 @@ func (e *Enforcer) ExpireDue(ctx context.Context) (EnforcementReport, error) {
 	owners, err := e.Owners(ctx)
 	if err != nil {
 		rep.Errors = append(rep.Errors, err.Error())
+	}
+	if mode, err := e.EffectiveMode(ctx); err != nil {
+		rep.Errors = append(rep.Errors, err.Error())
+	} else if e.stopped(mode) {
+		// The stop was cut off, or something began at the same moment. What a person did by hand since then stays.
+		theirs := func(r core.EnforcementRecord) bool { return r.Actor == byHand }
+		own, _ := e.markStopped(ctx, slices.DeleteFunc(slices.Clone(recs), theirs), e.stop(e.cfg.Actor), func(what string, err error) {
+			if err != nil && !errors.Is(err, ErrEnforcementNotPending) {
+				rep.Errors = append(rep.Errors, what+": "+err.Error())
+			}
+		})
+		recs = append(own, slices.DeleteFunc(recs, func(r core.EnforcementRecord) bool { return !theirs(r) })...)
 	}
 	servers := make(map[string]bool)
 	since := func(last core.ServerCheck) time.Duration {
@@ -584,32 +599,15 @@ func (e *Enforcer) Off(ctx context.Context, actor string) (OffReport, error) {
 		core.EnforcementPending, core.EnforcementApplying, core.EnforcementActive}})
 	stored("records", err)
 
-	undo := core.EnforcementUndo{Status: core.EnforcementRolledBack, Actor: actor, Why: "off", QuietUntil: timePtr(e.now())}
+	undo := e.stop(actor)
 	onServer := make(map[string][]core.EnforcementRecord)
 	for _, s := range e.hostServers(recs) {
 		onServer[s] = nil
 	}
-	var elsewhere []core.EnforcementRecord
-	for _, rec := range recs {
-		if rec.Status == core.EnforcementPending {
-			err := e.closePending(ctx, &rec, core.EnforcementRejected, actor, e.now(), map[string]string{"why": "off"})
-			if stored(rec.ID, err); err == nil {
-				rep.Cancelled = append(rep.Cancelled, rec.ID)
-			}
-			continue
-		}
-		// The mark comes before the first request: what this call does not get done, `kyuu serve` does.
-		open, err := e.changeOpen(ctx, &rec, func(r *core.EnforcementRecord) {
-			next := undo
-			if r.Undo != nil {
-				next.Gone = r.Undo.Gone
-			}
-			r.Undo = &next
-		})
-		stored(rec.ID, err)
-		if _, ok := onServer[rec.TargetID]; !open {
-			continue
-		} else if ok && slices.Contains(rec.Channels, LegHost) {
+	var open, elsewhere []core.EnforcementRecord
+	open, rep.Cancelled = e.markStopped(ctx, recs, undo, stored)
+	for _, rec := range open {
+		if _, ok := onServer[rec.TargetID]; ok && slices.Contains(rec.Channels, LegHost) {
 			onServer[rec.TargetID] = append(onServer[rec.TargetID], rec)
 		} else {
 			elsewhere = append(elsewhere, rec)
@@ -668,6 +666,43 @@ func (e *Enforcer) Off(ctx context.Context, actor string) (OffReport, error) {
 	slices.Sort(rep.Cleared)
 	slices.Sort(rep.Errors)
 	return rep, errors.Join(notStored...)
+}
+
+func (e *Enforcer) stop(actor string) core.EnforcementUndo {
+	return core.EnforcementUndo{Status: core.EnforcementRolledBack, Actor: actor, Why: "off", QuietUntil: timePtr(e.now())}
+}
+
+// stopped reports whether KYUU only watches because of an emergency stop. Nothing is open or waits then.
+func (e *Enforcer) stopped(mode Mode) bool { return mode == ModeObserve && e.cfg.Mode != ModeObserve }
+
+// markStopped cancels the requests in recs and marks the open actions, which it returns. This comes before the first
+// request to a server: what Off does not get done after it, `kyuu serve` does.
+func (e *Enforcer) markStopped(ctx context.Context, recs []core.EnforcementRecord, undo core.EnforcementUndo, stored func(what string, err error)) (open []core.EnforcementRecord, cancelled []string) {
+	for _, rec := range recs {
+		if rec.Status == core.EnforcementPending {
+			err := e.closePending(ctx, &rec, core.EnforcementRejected, undo.Actor, *undo.QuietUntil, map[string]string{"why": undo.Why})
+			if stored(rec.ID, err); err == nil {
+				cancelled = append(cancelled, rec.ID)
+			}
+			continue
+		}
+		still := true
+		if rec.Undo == nil || rec.Undo.Why != undo.Why {
+			var err error
+			still, err = e.changeOpen(ctx, &rec, func(r *core.EnforcementRecord) {
+				next := undo
+				if r.Undo != nil {
+					next.Gone = r.Undo.Gone
+				}
+				r.Undo = &next
+			})
+			stored(rec.ID, err)
+		}
+		if still {
+			open = append(open, rec)
+		}
+	}
+	return open, cancelled
 }
 
 // clear removes everything of KYUU from a server and reads the rules again. It returns nil only when nothing is left.

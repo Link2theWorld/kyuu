@@ -63,6 +63,7 @@ type simRules struct {
 	req   EnforceRequest
 	have  int
 	total int
+	since time.Time // the last request that put them there
 	ends  time.Time
 	old   bool
 }
@@ -196,7 +197,7 @@ func (w *simWorld) answer(target string, s *simServer, req EnforceRequest, clock
 	switch req.Op {
 	case EnforceApply, EnforceRenew:
 		n := map[ActionKind]int{ActionBlockSource: 2 + 2*len(req.Owners), ActionRestrictServicePort: 3, ActionRateLimitPort: 4, ActionBlockOOBEgress: 12}[req.Kind]
-		s.rules[req.ID] = &simRules{req: req, have: n, total: n, ends: w.now.Add(req.Expires.Sub(clock).Truncate(time.Second))}
+		s.rules[req.ID] = &simRules{req: req, have: n, total: n, since: w.now, ends: w.now.Add(req.Expires.Sub(clock).Truncate(time.Second))}
 		rc.Rules, rc.Expires = n, enforceTime(req.Expires)
 	case EnforceRollback:
 		if r := s.rules[req.ID]; r != nil {
@@ -235,6 +236,9 @@ type mortal struct {
 	store *memEnforcementStore
 	world *simWorld
 	dead  atomic.Bool
+	// between runs before and after every request to a server, and before every change of a record, when the process can
+	// hold its locks.
+	between func(server string, locked bool)
 }
 
 // mortal lets the Enforcer of the harness be a process that can die.
@@ -268,6 +272,13 @@ func (m *mortal) die() {
 	runtime.Goexit()
 }
 
+func (m *mortal) at(server string, locked bool) {
+	if m.live(); m.between != nil {
+		m.between(server, locked)
+		m.live()
+	}
+}
+
 func (m *mortal) Name() string { return m.world.Name() }
 
 func (m *mortal) Available(target string) bool {
@@ -276,19 +287,19 @@ func (m *mortal) Available(target string) bool {
 }
 
 func (m *mortal) Enforce(ctx context.Context, target string, req EnforceRequest) (EnforceReceipt, error) {
-	m.live()
+	m.at(target, false)
 	rc, err := m.world.Enforce(ctx, target, req)
-	m.live()
+	m.at(target, false)
 	return rc, err
 }
 
 func (m *mortal) PutEnforcementRecord(ctx context.Context, rec core.EnforcementRecord) error {
-	m.live()
+	m.at(rec.TargetID, true)
 	return m.store.PutEnforcementRecord(ctx, rec)
 }
 
 func (m *mortal) SwapEnforcementRecord(ctx context.Context, rec, prev core.EnforcementRecord) (bool, error) {
-	m.live()
+	m.at(rec.TargetID, true)
 	return m.store.SwapEnforcementRecord(ctx, rec, prev)
 }
 

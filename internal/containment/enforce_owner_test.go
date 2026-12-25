@@ -10,6 +10,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/cloudflare"
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 const day = 24 * time.Hour
@@ -343,7 +344,7 @@ func TestLocalWAFRuleLeavesOutWhatTheProxyCannotMatch(t *testing.T) {
 	dir := t.TempDir()
 	h, _, _ := ownWAFHarness(t, func(c *HotDeployConfig) {
 		local, err := cloudflare.NewLocalWAFDriver(cloudflare.LocalWAFConfig{
-			Enabled: true, Engine: "nginx", SnippetDir: dir, Runner: &stubLocalWAFRunner{}, Ledger: c.Ledger, Clock: c.Clock,
+			Enabled: true, Engine: "nginx", SnippetDir: dir, Runner: &stubLocalWAFRunner{}, Ledger: c.Ledger.(*security.Ledger), Clock: c.Clock,
 		})
 		if err != nil {
 			t.Fatal(err)

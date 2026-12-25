@@ -354,7 +354,7 @@ func TestApproveLocalWAFRule(t *testing.T) {
 	dir := t.TempDir()
 	h := newApproveHarness(t, func(c *HotDeployConfig) {
 		local, err := cloudflare.NewLocalWAFDriver(cloudflare.LocalWAFConfig{
-			Enabled: true, Engine: "nginx", SnippetDir: dir, Runner: &stubLocalWAFRunner{}, Ledger: c.Ledger, Clock: c.Clock,
+			Enabled: true, Engine: "nginx", SnippetDir: dir, Runner: &stubLocalWAFRunner{}, Ledger: c.Ledger.(*security.Ledger), Clock: c.Clock,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -386,7 +386,7 @@ func TestAutomaticLocalRuleIsOnRecordBeforeItIsWritten(t *testing.T) {
 	dir, runner := t.TempDir(), &stubLocalWAFRunner{}
 	h := newApproveHarness(t, func(c *HotDeployConfig) {
 		local, err := cloudflare.NewLocalWAFDriver(cloudflare.LocalWAFConfig{
-			Enabled: true, Engine: "nginx", SnippetDir: dir, Runner: runner, Ledger: c.Ledger, Clock: c.Clock,
+			Enabled: true, Engine: "nginx", SnippetDir: dir, Runner: runner, Ledger: c.Ledger.(*security.Ledger), Clock: c.Clock,
 		})
 		if err != nil {
 			t.Fatal(err)

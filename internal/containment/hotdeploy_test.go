@@ -657,6 +657,9 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 	if err != nil || len(offRep.Errors) != 1 || !strings.Contains(offRep.Errors[0], left.ActionID) || !strings.Contains(offRep.Errors[0], "no WAF controller") {
 		t.Fatalf("Enforcer.Off with a WAF rule in effect: rep=%+v err=%v", offRep, err)
 	}
+	if err := enforcer.On(ctx, "operator"); err != nil {
+		t.Fatal(err)
+	}
 
 	// 6. ModeApproveOnly MUST append ledger BEFORE store PutEnforcementRecord and propagate store errors.
 	failSt := &failingPutStore{EnforcementStore: st, putErr: errors.New("sqlite disk full")}
@@ -682,6 +685,9 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 	})
 	if qErr == nil || qRes.Status != "failed" || qRes.LedgerHash == "" {
 		t.Fatalf("expected ModeApproveOnly to log ledger first and propagate store error, got %+v err=%v", qRes, qErr)
+	}
+	if err := enforcer.SetMode(ctx, ModeObserve, "operator"); err != nil {
+		t.Fatal(err)
 	}
 
 	// 7. Enforcer preserves host.backend across rollback and renew!

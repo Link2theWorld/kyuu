@@ -14,7 +14,6 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/cloudflare"
 	"github.com/Link2theWorld/kyuu/internal/core"
-	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 // ActionWAFRule is the persisted enforcement kind for autonomous WAF create/modify actions.
@@ -43,7 +42,7 @@ type HotDeployConfig struct {
 	WAFGuard               cloudflare.WAFRuleGuard
 	WAFApproverID          string // defaults to cloudflare.AutoDefenseApproverID
 	Store                  EnforcementStore
-	Ledger                 *security.Ledger
+	Ledger                 AuditLedger
 	DefaultTTL             time.Duration
 	MaxTTL                 time.Duration
 	ApprovalTTL            time.Duration
@@ -365,7 +364,7 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	mode, err := c.resolveEffectiveMode(req.ModeOverride)
+	mode, err := c.effectiveMode(ctx, req.ModeOverride)
 	if err != nil {
 		actor := firstNonEmpty(req.Spec.Actor, c.cfg.Actor)
 		entry, _ := c.cfg.Ledger.Append(LedgerHotDeployWAFRefused, actor, firstNonEmpty(req.Spec.ZoneID, req.Spec.TargetID, req.Spec.Backend, "waf"), map[string]string{
@@ -376,20 +375,9 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 			Status:        "refused",
 			RefusalReason: err.Error(),
 			LedgerHash:    entry.Hash,
-			Summary:       "WAF rule rejected: invalid or escalating mode_override",
+			Summary:       "WAF rule rejected: no valid mode",
 			Error:         err.Error(),
 		}, err
-	}
-	// Firewall actions get the runtime mode from the Enforcer. WAF rules do not pass through it.
-	if c.cfg.Store != nil {
-		if mode, err = RuntimeMode(ctx, c.cfg.Store, mode); err != nil {
-			return WAFRuleDeployResult{
-				Status:        "refused",
-				RefusalReason: err.Error(),
-				Summary:       "WAF rule refused: the runtime enforcement mode could not be read",
-				Error:         err.Error(),
-			}, err
-		}
 	}
 	if (req.ForceDryRun || req.Spec.DryRun) && (mode == ModeAuto || mode == ModeApproveOnly) {
 		mode = ModeDryRun
@@ -762,7 +750,7 @@ func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req Fir
 	}
 
 	actor := firstNonEmpty(strings.TrimSpace(req.Actor), c.cfg.Actor)
-	mode, err := c.resolveEffectiveMode(req.ModeOverride)
+	mode, err := c.effectiveMode(ctx, req.ModeOverride)
 	if err != nil {
 		entry, _ := c.cfg.Ledger.Append(LedgerHotDeployFWRefused, actor, firstNonEmpty(req.TargetID, "edge"), map[string]string{
 			"kind":          string(req.Kind),
@@ -775,7 +763,7 @@ func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req Fir
 			Status:        "refused",
 			RefusalReason: err.Error(),
 			LedgerHash:    entry.Hash,
-			Summary:       "Firewall rule rejected: invalid or escalating mode_override",
+			Summary:       "Firewall rule rejected: no valid mode",
 			Error:         err.Error(),
 		}, err
 	}
@@ -1151,6 +1139,16 @@ func modeRestrictiveness(m Mode) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// effectiveMode is the strictest of the configured mode, the one of the request and the runtime mode, which can have
+// changed since the controller was made.
+func (c *HotDeployController) effectiveMode(ctx context.Context, override Mode) (Mode, error) {
+	mode, err := c.resolveEffectiveMode(override)
+	if err != nil || c.cfg.Store == nil {
+		return mode, err
+	}
+	return RuntimeMode(ctx, c.cfg.Store, mode)
 }
 
 func (c *HotDeployController) resolveEffectiveMode(override Mode) (Mode, error) {
