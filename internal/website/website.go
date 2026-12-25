@@ -12,9 +12,21 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
-// Server is a running web server.
+// Every account of a host can run a web server with settings of its own, and files that include each other grow with
+// each round. These limits are far above what the settings of real servers need.
+const (
+	maxServers    = 50
+	maxDepth      = 20 // of files that include each other
+	maxDirectives = 100_000
+	maxTime       = 3 * time.Second
+	forAll        = 4  // times as much for all servers of a host together
+	maxSites      = 20 // that hand out one file
+)
+
+// Server is a running web server. Its methods are not safe for concurrent use.
 type Server struct {
 	Kind string // nginx, apache, caddy
 	Exe  string
@@ -28,6 +40,21 @@ type Server struct {
 	names   []string // of files, in the order they were read
 	origins map[string]origin
 	links   map[string]string
+
+	// find looks for the websites that hand out a file. It is there once the settings have been put together.
+	find  func(file string) []Site
+	roots []string
+	// unread says why nothing is known about the websites.
+	unread string
+	// since is when the current question was asked, spent what this server took so far, and all what the servers of the
+	// host took.
+	since      time.Time
+	spent, all *cost
+}
+
+type cost struct {
+	directives int
+	time       time.Duration
 }
 
 // origin is where a configuration file is without links, and who can change it: rooted is set when only root can.
@@ -75,6 +102,7 @@ func (s Site) URL(host string) string {
 func Parse(section string) []*Server {
 	var servers []*Server
 	var cur *Server
+	all := &cost{}
 	file := ""
 	for _, line := range strings.Split(section, "\n") {
 		f := strings.Split(line, "|")
@@ -82,13 +110,16 @@ func Parse(section string) []*Server {
 		case f[0] == "server" && (len(f) == 5 || len(f) == 6):
 			cur = &Server{
 				Kind: f[1], Exe: f[2], Conf: f[3], rooted: len(f) == 6 && f[5] == "root",
-				files: map[string][]string{}, origins: map[string]origin{}, links: map[string]string{},
+				files: map[string][]string{}, origins: map[string]origin{}, links: map[string]string{}, spent: &cost{}, all: all,
 			}
 			if f[4] != "-" {
 				cur.Container = f[4]
 			}
+			if file = ""; len(servers) == maxServers {
+				servers[maxServers-1].unread = "there are too many web servers"
+				continue
+			}
 			servers = append(servers, cur)
-			file = ""
 		case cur == nil, f[0] == "unread":
 		case f[0] == "conf" && (len(f) == 2 || len(f) == 5):
 			file = f[1]
@@ -99,7 +130,9 @@ func Parse(section string) []*Server {
 			// The .htaccess files come last and are for every Apache.
 			for _, s := range servers {
 				if s == cur || path.Base(file) == ".htaccess" && s.Kind == cur.Kind {
-					s.names = append(s.names, file)
+					if _, known := s.files[file]; !known {
+						s.names = append(s.names, file)
+					}
 					s.files[file] = nil
 				}
 			}
@@ -139,17 +172,59 @@ func HidePaths(base string) []string {
 	return []string{"*/.env*", "*/" + base}
 }
 
-// Sites returns the websites of the server that hand out a file, given with its path as the server sees it.
-func (s *Server) Sites(file string) []Site {
-	var out []Site
-	switch s.Kind {
-	case "nginx":
-		out = s.nginxSites(file)
-	case "apache":
-		out = s.apacheSites(file)
-	case "caddy":
-		out = s.caddySites(file)
+// giveUp is what ends the work on the settings of a server, with the reason.
+type giveUp string
+
+// spend counts directives that were read, and gives up when they or the time are too much.
+func (s *Server) spend(directives int) {
+	s.spent.directives += directives
+	s.all.directives += directives
+	if s.spent.directives > maxDirectives || s.all.directives > forAll*maxDirectives {
+		panic(giveUp("there are too many of them"))
 	}
+	if now := time.Since(s.since); s.spent.time+now > maxTime || s.all.time+now > forAll*maxTime {
+		panic(giveUp("they take too long to work out"))
+	}
+}
+
+// Unread says why nothing is known about the websites of the server, or "".
+func (s *Server) Unread() string { return s.unread }
+
+// Sites returns the websites of the server that hand out a file, given with its path as the server sees it. It returns
+// none, and Unread the reason, when it cannot work out the settings.
+func (s *Server) Sites(file string) (out []Site) {
+	if s.unread != "" {
+		return nil
+	}
+	s.since = time.Now()
+	defer func() {
+		took := time.Since(s.since)
+		s.spent.time += took
+		s.all.time += took
+		// Whatever is in the settings, the audit goes on.
+		switch reason := recover().(type) {
+		case nil:
+			return
+		case giveUp:
+			s.unread = string(reason)
+		default:
+			s.unread = "they are not what KYUU expects"
+		}
+		out, s.find = nil, nil
+	}()
+	if s.find == nil {
+		switch s.Kind {
+		case "nginx":
+			s.find = s.nginx()
+		case "apache":
+			s.find = s.apache()
+		case "caddy":
+			s.find = s.caddy()
+		default:
+			return nil
+		}
+	}
+	out = s.find(file)
 	for i := range out {
 		at := s.origins[out[i].File]
 		out[i].Real, out[i].Owner = cmp.Or(at.path, out[i].File), at.owner
@@ -174,10 +249,13 @@ func (s *Server) Trusted() bool {
 
 // Roots returns the directories the websites of the server hand out.
 func (s *Server) Roots() []string {
-	var out []string
+	if s.roots != nil {
+		return s.roots
+	}
+	s.roots = []string{}
 	add := func(dir string) {
-		if dir = s.real(dir); strings.HasPrefix(dir, "/") && !strings.ContainsAny(dir, "$%") && !slices.Contains(out, dir) {
-			out = append(out, dir)
+		if dir = s.real(dir); strings.HasPrefix(dir, "/") && !strings.ContainsAny(dir, "$%") {
+			s.roots = append(s.roots, dir)
 		}
 	}
 	for _, lines := range s.files {
@@ -191,8 +269,9 @@ func (s *Server) Roots() []string {
 			}
 		}
 	}
-	slices.Sort(out)
-	return out
+	slices.Sort(s.roots)
+	s.roots = slices.Compact(s.roots)
+	return s.roots
 }
 
 // User is the account the configuration names for the workers, or "".
@@ -223,7 +302,7 @@ type directive struct {
 	opens, alone bool
 }
 
-func (d *directive) name() string { return d.words[0] }
+func (d *directive) name() string { return d.arg(0) }
 
 func (d *directive) arg(i int) string {
 	if i < len(d.words) {
@@ -234,9 +313,7 @@ func (d *directive) arg(i int) string {
 
 // tree returns the directives of a file. Those of the files that nginx includes are in their place.
 func (s *Server) tree(file string, depth int) []*directive {
-	if depth > 8 {
-		return nil
-	}
+	s.deeper(depth)
 	root := &directive{}
 	stack := []*directive{root}
 	for _, l := range s.files[file] {
@@ -256,6 +333,7 @@ func (s *Server) tree(file string, depth int) []*directive {
 			}
 			continue
 		}
+		s.spend(1)
 		d := &directive{file: file, line: line, words: w}
 		if w[len(w)-1] == "{" {
 			if d.words = w[:len(w)-1]; len(d.words) == 0 {
@@ -277,14 +355,22 @@ func (s *Server) tree(file string, depth int) []*directive {
 	return root.block
 }
 
+// deeper gives up on files and blocks that include themselves.
+func (s *Server) deeper(depth int) {
+	if depth > maxDepth {
+		panic(giveUp("they include themselves"))
+	}
+}
+
 // included returns the files that an include directive names, in the order the server reads them.
 func (s *Server) included(pattern, dir string) []string {
+	s.spend(0)
 	if !strings.HasPrefix(pattern, "/") {
 		pattern = path.Join(dir, pattern)
 	}
 	var out []string
 	for _, f := range s.names {
-		if ok, _ := path.Match(pattern, f); (ok || f == pattern) && !slices.Contains(out, f) {
+		if ok, _ := path.Match(pattern, f); ok || f == pattern {
 			out = append(out, f)
 		}
 	}
@@ -296,6 +382,14 @@ func (s *Server) included(pattern, dir string) []string {
 func below(file, dir string) (string, bool) {
 	rest, ok := strings.CutPrefix(file, strings.TrimRight(dir, "/")+"/")
 	return "/" + rest, ok
+}
+
+// folder is a directory that a website hands out, and the part of the address that stands for it.
+type folder struct{ dir, prefix string }
+
+func (f folder) address(file string) (string, bool) {
+	rest, ok := below(file, f.dir)
+	return strings.TrimSuffix(f.prefix, "/") + rest, ok
 }
 
 // loopback reports whether a listen address is only reachable on the host itself.
@@ -320,7 +414,11 @@ func portOf(addr string) int {
 
 // matches reports whether a regular expression of a web server matches a path. known is false for one that Go cannot
 // read.
-func matches(expr, s string, fold bool) (matched, known bool) {
+func (s *Server) matches(expr, text string, fold bool) (matched, known bool) {
+	s.spend(0)
+	if len(expr) > 2000 {
+		return false, false
+	}
 	flags := ""
 	if fold {
 		flags = "(?i)"
@@ -337,8 +435,8 @@ func matches(expr, s string, fold bool) (matched, known bool) {
 		if err1 != nil || err2 != nil || err3 != nil {
 			return false, false
 		}
-		for at := range len(s) + 1 {
-			if before.MatchString(s[:at]) && !not.MatchString(s[at:]) && after.MatchString(s[at:]) {
+		for at := range len(text) + 1 {
+			if before.MatchString(text[:at]) && !not.MatchString(text[at:]) && after.MatchString(text[at:]) {
 				return true, true
 			}
 		}
@@ -348,7 +446,7 @@ func matches(expr, s string, fold bool) (matched, known bool) {
 	if err != nil {
 		return false, false
 	}
-	return re.MatchString(s), true
+	return re.MatchString(text), true
 }
 
 // closing returns the index of the parenthesis that closes the one at i, or -1.

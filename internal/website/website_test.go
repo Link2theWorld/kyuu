@@ -282,6 +282,7 @@ IncludeOptional sites-enabled/*.conf
 		"part of it proxied":    {host("ProxyPass /api http://127.0.0.1:3000/"), "", "/var/www/shop/.env", "http://shop.example.com/.env"},
 		"proxied but for files": {host("ProxyPass /files !\nProxyPass / http://127.0.0.1:3000/"), "", "/var/www/shop/files/.env", "http://shop.example.com/files/.env"},
 		"alias":                 {host("Alias /files /var/www/data"), "", "/var/www/data/.env", "http://shop.example.com/files/.env"},
+		"no directory at all":   {"<VirtualHost *:80>\n  ServerName shop.example.com\n  Redirect /old /new\n</VirtualHost>\n", "", "/var/www/shop/.env", ""},
 		"module sections count": {host("<IfModule mod_authz_core.c>\n<Files .env>\nRequire all denied\n</Files>\n</IfModule>"), "", "/var/www/shop/.env", ""},
 	}
 	for name, c := range cases {

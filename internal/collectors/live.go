@@ -43,6 +43,8 @@ type liveSections struct {
 	Programs     []Program
 	ProgramsRead bool
 	WebServers   []*website.Server
+	// Sites describes the websites that hand out a file, by the path of the file.
+	Sites map[string][]map[string]any
 	// Loaded maps a package to the systemd services that run its code. It is nil when nobody could tell.
 	Loaded  map[string][]string
 	Updates PackageUpdates
@@ -843,7 +845,10 @@ func parseLiveSections(sections map[string]string, today int) liveSections {
 	live.followMounts()
 	programs, seen := sections["programs"]
 	live.Programs, live.ProgramsRead = parsePrograms(programs), seen && len(parseUnread("programs", programs)) == 0
-	live.WebServers = website.Parse(sections["websites"])
+	live.WebServers, live.Sites = website.Parse(sections["websites"]), map[string][]map[string]any{}
+	for _, f := range live.AppFiles {
+		live.Sites[f.Path] = live.sitesOf(f)
+	}
 	for _, name := range []string{"sudoers", "firewall", "sshd", "containers", "accounts", "loaded"} {
 		live.Unread = append(live.Unread, parseUnread(name, sections[name])...)
 	}

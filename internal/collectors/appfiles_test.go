@@ -270,6 +270,8 @@ func TestApplicationFilesNotRead(t *testing.T) {
 		"open":     {files: appFiles("/srv/api", "1000", "0644")},
 		"closed":   {files: appFiles("/srv/api", "1000", "0644", closed...), want: "closed to other accounts (/srv/app00/.env, /srv/app01/.env, /srv/app02/.env, /srv/app03/.env, /srv/app04/.env, /srv/app05/.env, /srv/app06/.env, /srv/app07/.env, /srv/app08/.env, /srv/app09/.env, 2 more)"},
 		"too long": {files: appFiles("/srv/api", "1000", "0644", "unread|.env and Compose files|the search stopped after 20 seconds"), want: "the search stopped after 20 seconds (.env and Compose files)", partial: true},
+		"settings that include themselves": {files: appFiles("/srv/api", "1000", "0644") + "\n===KYUU_SECTION:websites===\nserver|nginx|/usr/sbin/nginx|/etc/nginx/nginx.conf|-\n" +
+			"conf|/etc/nginx/nginx.conf\n1\thttp\t{\n2\tinclude\t/etc/nginx/nginx.conf\n3\t}", want: "they include themselves (the settings of nginx in /etc/nginx/nginx.conf)"},
 		"as an account": {files: "===KYUU_SECTION:app_files===\nunread|.env and Compose files in directories closed to this account|permission denied\n" +
 			"===KYUU_SECTION:websites===\nunread|the settings of nginx|permission denied\n" + programs("unread|the programs that use them|permission denied"),
 			want: "needs root (.env and Compose files in directories closed to this account, the settings of nginx, the programs that use them)"},

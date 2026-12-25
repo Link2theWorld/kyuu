@@ -96,6 +96,11 @@ func (l *liveSections) unreadAppFiles(sections map[string]string) []UnreadItem {
 	for _, name := range []string{credfile.AppSectionName, "websites", "programs"} {
 		out = append(out, parseUnread(core.AppFilesPart, sections[name])...)
 	}
+	for _, s := range l.WebServers {
+		if why := s.Unread(); why != "" {
+			out = append(out, UnreadItem{Section: core.AppFilesPart, What: "the settings of " + s.Kind + " in " + s.Conf, Reason: why})
+		}
+	}
 	closed := 0
 	for _, f := range l.AppFiles {
 		if !f.Closed {
@@ -282,7 +287,7 @@ func (l *liveSections) appFileFacts(collectorID, targetID string, accounts []Pas
 				data["platform_used_by"] = inside
 			}
 		}
-		if sites := l.sitesOf(f); len(sites) > 0 {
+		if sites := l.Sites[f.Path]; len(sites) > 0 {
 			data["websites"] = sites
 		}
 		if f.Class == credfile.ClassComposeFile {
