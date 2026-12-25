@@ -109,7 +109,7 @@ func TestSSHClosesBehindATunnel(t *testing.T) {
 		},
 		"no firewall": {
 			sshHost("debian", "", nil, tailscale()), "nft",
-			[]string{"\nExecStart=-/usr/bin/env systemctl disable --quiet --now kyuu-close-22-tcp\n", "systemd-run", "ct state established,related accept", "iifname tailscale0 accept", "tcp dport 22 drop", "systemctl enable", "systemctl restart"},
+			[]string{"\nExecStart=-/usr/bin/env systemctl disable --quiet --now kyuu-close-22-tcp\n", "systemd-run", "ct state established,related accept", "iifname tailscale0 accept", "tcp dport 22 fib daddr type != unicast drop", "systemctl enable", "systemctl restart"},
 			[]string{"sudo systemctl disable --quiet --now kyuu-close-22-tcp"},
 		},
 	} {
@@ -157,7 +157,7 @@ func TestNoOtherTemplateClosesSSH(t *testing.T) {
 		f.Evidence["service"] = "postgresql"
 		plan := remediation.AttachRemediations(nil, []core.Finding{f}, facts)[0].Remediation
 		for _, cmd := range plan.Commands {
-			for _, closing := range []string{"ufw delete", "ufw deny", "ufw prepend deny", "--remove-service", "--remove-port", "protocol=\"tcp\" reject", "dport 22 drop"} {
+			for _, closing := range []string{"ufw delete", "ufw deny", "ufw prepend deny", "--remove-service", "--remove-port", "protocol=\"tcp\" reject", "tcp dport 22"} {
 				if strings.Contains(cmd, closing) {
 					t.Errorf("%s runs %q on the SSH port", tpl.ID(), cmd)
 				}

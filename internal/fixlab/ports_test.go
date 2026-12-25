@@ -133,6 +133,8 @@ func init() {
 		redis, redisPackage, nftablesService)
 	port(setup{name: "redis-in-use", about: "Redis package, no firewall, somebody uses it over the internet", variant: "nft", before: seesTheStranger},
 		redis, redisPackage, strangerStays)
+	port(setup{name: "redis-router", about: "Redis package, no firewall, on a server that passes traffic on to a virtual machine of its own", variant: "nft", works: guestAnswers},
+		redis, redisPackage, guest)
 	port(setup{name: "portainer", about: "Portainer in Docker, installed the way its manual says", variant: "nft", private: true}, portainer, portainerContainer)
 	port(setup{name: "origin-ufw", about: "nginx on port 8443 behind Cloudflare, ufw allow 8443/tcp", skip: noUFW, variant: "nft"},
 		origin, nginxOrigin, ufw("allow OpenSSH", "allow 8443/tcp"))
@@ -251,6 +253,56 @@ func seesTheStranger(h *host, plan core.RemediationPlan) {
 	if !slices.ContainsFunc(plan.Before, func(n core.PlanNote) bool { return n.Code == "clients_cut_off" && n.Args["clients"] == strangerV4 }) {
 		h.t.Fatalf("the plan does not say that %s uses the port: %+v", strangerV4, plan.Before)
 	}
+}
+
+// guestAddresses are the public addresses of the virtual machine on a host.
+func guestAddresses(h *host) (v4, v6 string) {
+	n := h.v4[strings.LastIndex(h.v4, ".")+1:]
+	return "198.51.100." + n, "2001:db8:100::" + n
+}
+
+// guest gives the host a machine whose addresses the internet reaches through the host: a network namespace in place of
+// a virtual machine, with a Redis for everybody.
+func guest(h *host) {
+	v4, v6 := guestAddresses(h)
+	h.root(fmt.Sprintf(`
+		cat > /usr/local/sbin/guest <<'END'
+#!/bin/sh -e
+sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
+ip netns add guest
+ip link add guest type veth peer name eth0 netns guest
+ip addr add 10.66.0.1/24 dev guest
+ip addr add fd66::1/64 dev guest nodad
+ip link set guest up
+ip -n guest link set eth0 up
+ip -n guest addr add %[1]s/32 dev eth0
+ip -n guest addr add %[2]s/128 dev eth0 nodad
+for gate in 10.66.0.1 fd66::1; do
+	ip -n guest route add "$gate" dev eth0
+	ip -n guest route add default via "$gate"
+done
+ip route add %[1]s dev guest
+ip route add %[2]s dev guest
+END
+		chmod 755 /usr/local/sbin/guest
+		redis=$(command -v redis-server || command -v valkey-server)
+		printf '[Service]\nExecStartPre=/usr/local/sbin/guest\nExecStart=%%s netns exec guest %%s --bind 0.0.0.0 :: --protected-mode no\n[Install]\nWantedBy=multi-user.target\n' \
+			"$(command -v ip)" "$redis" > /etc/systemd/system/guest.service
+		systemctl enable -q --now guest`, v4, v6))
+	if _, err := h.stranger(fmt.Sprintf("ip route replace %s via $V4; ip route replace %s via $V6", v4, v6)); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// guestAnswers checks that the machine behind the host goes on answering on the port that the host closes for itself.
+func guestAnswers(h *host) error {
+	v4, v6 := guestAddresses(h)
+	for _, addr := range []string{v4, v6} {
+		if err := redis.answers(h.stranger, addr); err != nil {
+			return fmt.Errorf("the virtual machine at %s: %w", addr, err)
+		}
+	}
+	return nil
 }
 
 func portainerContainer(h *host) {

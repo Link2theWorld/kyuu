@@ -427,13 +427,15 @@ func (h *Host) closeWithUnit(ports []hostPort, keep keepOpen) closing {
 				closed, names = append(closed, strconv.Itoa(p.port)), append(names, p.String())
 			}
 		}
-		switch len(closed) {
-		case 0:
-		case 1:
-			rules = append(rules, proto+" dport "+closed[0]+" drop")
-		default:
-			rules = append(rules, proto+" dport { "+strings.Join(closed, ", ")+" } drop")
+		if len(closed) == 0 {
+			continue
 		}
+		match := closed[0]
+		if len(closed) > 1 {
+			match = "{ " + strings.Join(closed, ", ") + " }"
+		}
+		// What the host passes on to other machines stays, such as its virtual machines and those behind its VPN.
+		rules = append(rules, proto+" dport "+match+" fib daddr type != unicast drop")
 	}
 	file := "/etc/systemd/system/" + unit + ".service"
 	c := closing{variant: "nft"}
