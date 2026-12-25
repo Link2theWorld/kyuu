@@ -204,9 +204,6 @@ func (e exposure) finding(eval core.EvalContext, ruleID string, now time.Time) c
 	}
 	f.SetEvidence(ev)
 	f.EnsureFingerprint(fmt.Sprintf("%s:%d", e.svc.Slug, s.port))
-	if isWindowsTarget(eval, s.targetID) {
-		f.Remediation = winExposureRemediation(winSocketFirewall(eval, s), s)
-	}
 	attachSingleRemediation(&f)
 	return f
 }

@@ -32,6 +32,8 @@ type Host struct {
 	Paths   []string // files and directories the collector looks for and found
 	Tools   []string // programs it looks for and found, or nil when not read
 	Windows bool
+	// OnlyPolicyRules is true when Windows follows the firewall rules of the domain and none of its own.
+	OnlyPolicyRules bool
 	// ProgramsRead is true when the audit saw which accounts run programs, and what they work with.
 	ProgramsRead bool
 	// OldCollector is true when the collector on the host is too old to print Init, Tools and SSHD.
@@ -101,6 +103,9 @@ type HostSocket struct {
 	Tunnel    string
 	// Open is true when an internet address can reach the port through the packet filter.
 	Open bool
+	// FirewallOff and LetsAllIn say why the firewall of Windows lets everybody in where no rule decides, RulesLetIn
+	// that a rule would go on letting somebody in.
+	FirewallOff, LetsAllIn, RulesLetIn bool
 	// FirewallSpecs are the rules that open the port, as the front end writes them: "ufw allow OpenSSH",
 	// "firewalld public service ssh".
 	FirewallSpecs []string
@@ -187,6 +192,9 @@ type ComposeLine struct {
 // reSSHDError matches what the audit notes when sshd names a line of its settings in place of printing them.
 var reSSHDError = regexp.MustCompile(`^sshd: (/.*) \(sshd -T\)$`)
 
+// reWindowsRelease finds the part of a name like "Microsoft Windows Server 2022 Datacenter" that names a release.
+var reWindowsRelease = regexp.MustCompile(`Server \d+(?: R2)?|\d+`)
+
 // Hosts builds the hosts that facts describe, by target ID. Hosts seen only from the outside are left out.
 func Hosts(facts []core.Fact) map[string]*Host {
 	hosts := map[string]*Host{}
@@ -207,7 +215,9 @@ func Hosts(facts []core.Fact) map[string]*Host {
 			h := at(f)
 			h.OS, h.Version = strings.ToLower(factStr(f, "os_id")), factStr(f, "os_version")
 			h.Address = cmp.Or(h.Address, factStr(f, "public_ip"))
-			h.Windows = strings.EqualFold(factStr(f, "platform"), core.PlatformWindows) || h.OS == core.PlatformWindows
+			if h.Windows = strings.EqualFold(factStr(f, "platform"), core.PlatformWindows) || h.OS == core.PlatformWindows; h.Windows {
+				h.Version = reWindowsRelease.FindString(factStr(f, "os_name"))
+			}
 			for _, unread := range factList(f, core.HostMetaUnread) {
 				if m := reSSHDError.FindStringSubmatch(unread); m != nil {
 					h.SSHDError = m[1]
@@ -233,6 +243,10 @@ func Hosts(facts []core.Fact) map[string]*Host {
 			at(f).Tunnels = append(at(f).Tunnels, tunnelFromFact(f))
 		case "host.socket":
 			at(f).Sockets = append(at(f).Sockets, socketFromFact(f))
+		case "windows.firewall_profile":
+			if local, read := f.Data["local_rules"].(bool); read && !local && factBool(f, "active") {
+				at(f).OnlyPolicyRules = true
+			}
 		case "container.runtime":
 			at(f).Containers = append(at(f).Containers, ContainerFromFact(f))
 		case "host.user":
@@ -298,7 +312,7 @@ func (h *Host) Family() string {
 // systems holds the names of the operating systems by os-release ID.
 var systems = map[string]string{
 	"ubuntu": "Ubuntu", "debian": "Debian", "alpine": "Alpine Linux", "fedora": "Fedora",
-	"rhel": "Red Hat Enterprise Linux", "rocky": "Rocky Linux", "almalinux": "AlmaLinux", "centos": "CentOS", "ol": "Oracle Linux",
+	core.PlatformWindows: "Windows", "rhel": "Red Hat Enterprise Linux", "rocky": "Rocky Linux", "almalinux": "AlmaLinux", "centos": "CentOS", "ol": "Oracle Linux",
 	"amzn": "Amazon Linux", "alinux": "Alibaba Cloud Linux", "tencentos": "TencentOS Server", "opencloudos": "OpenCloudOS", "openeuler": "openEuler",
 }
 
@@ -415,6 +429,13 @@ func socketFromFact(f core.Fact) HostSocket {
 		Proto: factStr(f, "proto"), Bind: factStr(f, "bind_address"), Port: factInt(f, "port"), Process: factStr(f, "process"),
 		Service: factStr(f, "service"), Unit: factStr(f, "unit"), SocketUnit: factStr(f, "socket_unit"), ConfigPath: factStr(f, "config_path"),
 		Container: factStr(f, "container"), Published: factBool(f, "published"), Tunnel: factStr(f, "tunnel"), Open: factBool(f, "firewall_allowed"), FirewallSpecs: factList(f, "firewall_specs"),
+		RulesLetIn: factBool(f, "rules_let_in"),
+	}
+	switch factStr(f, "firewall_basis") {
+	case "profile_disabled", "firewall_service_stopped":
+		s.FirewallOff = true
+	case "default_allow":
+		s.LetsAllIn = true
 	}
 	for _, c := range factList(f, "clients") {
 		peer, via, _ := strings.Cut(c, " via ")

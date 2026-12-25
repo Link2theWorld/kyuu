@@ -47,6 +47,9 @@ func renderClosePort(h *Host, f core.Finding, params map[string]string) core.Rem
 	if len(ports) == 0 {
 		return core.RemediationPlan{}
 	}
+	if h.Windows {
+		return h.closeOnWindows(f, ports)
+	}
 	var numbers, forward []string
 	for _, p := range ports {
 		at := strconv.Itoa(p.port)

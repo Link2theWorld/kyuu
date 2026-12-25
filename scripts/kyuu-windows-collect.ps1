@@ -621,8 +621,10 @@ function Write-KyuuListening {
         Set-KyuuPartial 'process'
     }
     $entries = New-Object 'System.Collections.Generic.List[object]'
+    $listening = @{}
     foreach ($c in @(Get-NetTCPConnection -State Listen -ErrorAction Stop)) {
         $entries.Add(@('tcp', [string]$c.LocalAddress, [int]$c.LocalPort, [int]$c.OwningProcess))
+        $listening[[int]$c.LocalPort] = $true
     }
     try {
         foreach ($c in @(Get-NetUDPEndpoint -ErrorAction Stop)) {
@@ -657,6 +659,15 @@ function Write-KyuuListening {
         $ownerSid = Resolve-KyuuAccountSid $owner
         Write-KyuuRecord 'sock' @($e[0], $e[1], $e[2], $procId, $name, $path, $owner, $ownerSid, (Join-KyuuList $svcNames.ToArray()))
     }
+    # Who is connected is only shown. Get-NetTCPConnection fails when nobody is.
+    $seen = @{}
+    foreach ($c in @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue)) {
+        if (-not $listening.ContainsKey([int]$c.LocalPort)) { continue }
+        $key = [string]$c.LocalAddress + ' ' + [string]$c.LocalPort + ' ' + [string]$c.RemoteAddress
+        if ($seen.ContainsKey($key) -or $seen.Count -ge $script:MaxRecords) { continue }
+        $seen[$key] = $true
+        Write-KyuuRecord 'conn' @([string]$c.LocalAddress, [int]$c.LocalPort, [string]$c.RemoteAddress)
+    }
 }
 
 function Write-KyuuNetwork {
@@ -670,6 +681,16 @@ function Write-KyuuNetwork {
     } catch {
         Set-KyuuPartial 'addresses'
     }
+    try {
+        foreach ($a in @(Get-NetAdapter -ErrorAction Stop)) {
+            Write-KyuuRecord 'adapter' @([int]$a.InterfaceIndex, [string]$a.Name, [string]$a.InterfaceDescription, [string]$a.Status)
+        }
+    } catch {
+        Set-KyuuPartial 'adapters'
+    }
+    # client address, client port, address of this computer, port
+    $login = ([string]$env:SSH_CONNECTION).Split(' ')
+    if ($login.Count -ge 3) { Write-KyuuKv 'login' $login[2] }
 }
 
 # Get-KyuuProfilePaths returns @(map, complete): profile directories by SID, and whether every
@@ -845,6 +866,13 @@ function Write-KyuuSoftware {
 function Write-KyuuFirewall {
     foreach ($p in @(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop)) {
         Write-KyuuRecord 'profile' @([string]$p.Name, [string]$p.Enabled, [string]$p.DefaultInboundAction, [string]$p.DefaultOutboundAction, [string]$p.AllowInboundRules, [string]$p.AllowLocalFirewallRules)
+    }
+    try {
+        foreach ($p in @(Get-NetFirewallProfile -PolicyStore RSOP -ErrorAction Stop)) {
+            Write-KyuuRecord 'policy' @([string]$p.Name, [string]$p.Enabled, [string]$p.DefaultInboundAction)
+        }
+    } catch {
+        Set-KyuuPartial 'policy'
     }
     $ports = @{}
     $addrs = @{}

@@ -222,6 +222,25 @@ var notes = map[string]string{
 	"ad_own_name":          "See first whether you are an administrator by your own name: in Active Directory Users and Computers, open the properties of your account, then Member Of. If Domain Admins is not there, add yourself to it.",
 	"ad_broad_members":     "Then open the properties of the group {group}, go to Members and remove {names}.",
 	"ad_members":           "In Active Directory Users and Computers, open the properties of the group {group}, then Members. Remove whoever does not need it. A program can need its account there, such as a backup in Backup Operators.",
+
+	// Windows (windows.go)
+	"win_admin":            "Run the command on the server: open the Start menu, type PowerShell and choose Run as administrator.",
+	"new_address":          "From now on, log in at {address}. Try it first, and go on when it works.",
+	"win_firewall_first":   "The Windows firewall is off, so closing a single port has no effect. Switch the firewall on first, then run kyuu audit again.",
+	"win_policy_rules":     "This computer only follows the firewall rules of its domain. Block port {port} there, in the group policy.",
+	"win_firewall_console": "Open the console of the server on the website of your provider first. Remote desktop may stop working after the change.",
+	"win_firewall_service": "The service of the Windows firewall does not run. Open the Registry Editor on the server, set Start to 2 under {key}, and restart the server.",
+	"win_firewall_policy":  "A group policy decides about the firewall for {profiles}. Open {page} in it, then Properties. Switch the firewall on and block inbound connections.",
+	"win_firewall_closes":  "Other computers can no longer reach these programs after the change: {programs}",
+	"win_firewall_keep":    "To keep one of them open, run this afterwards, with its port in place of 8080: {command}",
+	"win_policy_on":        "A group policy decides this. Open {page} in it and enable \"{setting}\".",
+	"win_policy_off":       "It was not switched off on the server itself. Open {page} in the group policy and set \"{setting}\" to Not Configured.",
+	"win_nla_clients":      "Old remote desktop programs that do not know Network Level Authentication can no longer connect.",
+	"win_smb1_clients":     "Old devices that only know the first version of Windows file sharing, such as old scanners, can no longer reach the shared folders. This shows who uses it now: {command}",
+	"win_program_gone":     "{name} starts {file} as {account}, but that file is gone. An ordinary account can put its own program in its place.",
+	"win_move_program":     "{name} runs {file} as {account}, and an ordinary account can change that file. Install the program again for all users, so that it lies under Program Files.",
+	"win_quote_path":       "Open Task Scheduler on the server and find {name}. Under Actions, choose Edit and put the path of the program into double quotes.",
+	"win_folder_writers":   "{accounts} can no longer change files in {folder}. Programs that they start and that keep their files there stop working.",
 }
 
 // Notes returns the sentences that plans use, by code.

@@ -40,6 +40,9 @@ func (t hostTemplate) RenderForHost(h *Host, f core.Finding, params map[string]s
 		}
 	}
 	if len(plan.Commands) > 0 {
+		if h.Windows {
+			plan.Before = append(plan.Before, note("win_admin"))
+		}
 		if on := tested()[plan.TemplateID][plan.Variant]; slices.Contains(on, h.System()) {
 			plan.Tried = []core.PlanNote{note("tried", "systems", strings.Join(on, ", "))}
 		} else {

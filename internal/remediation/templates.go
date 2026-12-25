@@ -24,6 +24,11 @@ const (
 	TemplateID01RemoveOrphanSSHKey      = "ID-01/remove-orphan-ssh-key"
 	TemplateID02RevokeNopasswdSudo      = "ID-02/revoke-nopasswd-sudo"
 	TemplateID03DisableLegacyAccount    = "ID-03/disable-legacy-account"
+	TemplateWindowsFirewallOn           = "WIN-02/enable-firewall-profile"
+	TemplateWindowsRDPNLA               = "WIN-05/require-rdp-nla"
+	TemplateWindowsSMB1Off              = "WIN-06/disable-smb1"
+	TemplateWindowsDefenderOn           = "WIN-07/enable-defender-realtime"
+	TemplateWindowsAutostart            = "WIN-08/restrict-autostart-acl"
 	TemplateNDAY01UpgradePackage        = "NDAY-01/upgrade-package"
 	TemplateNDAY02UpgradeDependency     = "NDAY-02/upgrade-dependency"
 	TemplateProxyRejectBareIPTLS        = "PROXY-01/nginx-ssl-reject-handshake"
@@ -65,10 +70,6 @@ var (
 	safeURLPathParam   = regexp.MustCompile(`^/[A-Za-z0-9._~/-]{1,64}$`)
 )
 
-func isWindowsParams(params map[string]string) bool {
-	return strings.EqualFold(strings.TrimSpace(params["platform"]), core.PlatformWindows)
-}
-
 func sanitizeParam(val string) string {
 	cleaned := core.SanitizeUntrustedText(strings.TrimSpace(val), 256)
 	// Strip shell metacharacters that could break out of deterministic arguments.
@@ -99,6 +100,11 @@ func BuiltinTemplates() []core.RemediationTemplate {
 		hostTemplate{id: TemplateID01RemoveOrphanSSHKey, render: renderRemoveSSHKey},
 		hostTemplate{id: TemplateID02RevokeNopasswdSudo, render: renderAskForPassword},
 		hostTemplate{id: TemplateID03DisableLegacyAccount, render: renderDisableAccount},
+		hostTemplate{id: TemplateWindowsFirewallOn, render: renderWindowsFirewallOn},
+		hostTemplate{id: TemplateWindowsRDPNLA, render: renderWindowsNLA},
+		hostTemplate{id: TemplateWindowsSMB1Off, render: renderWindowsSMB1},
+		hostTemplate{id: TemplateWindowsDefenderOn, render: renderWindowsDefender},
+		hostTemplate{id: TemplateWindowsAutostart, render: renderWindowsAutostart},
 		hostTemplate{id: TemplateNDAY01UpgradePackage, render: renderUpgradePackage},
 		hostTemplate{id: TemplateNDAY02UpgradeDependency, render: renderUpgradeDependency},
 		dynamicTemplate{id: TemplateProxyRejectBareIPTLS, render: renderRejectBareIPTLS},

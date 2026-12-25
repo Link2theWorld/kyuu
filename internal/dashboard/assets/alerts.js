@@ -76,7 +76,7 @@ const RULES = {
   'zt02.public_management_panel': [['{p} 管理后台对全网开放', 'The {p} admin panel is open to the internet', '{p} 관리 화면이 인터넷에 열려 있습니다', '{p} の管理画面が外部に公開されています'], 'inside'],
   'zt02.ai_service_config': [['AI 服务 {p} 的设置不安全', 'The AI service {p} has unsafe settings', 'AI 서비스 {p}의 설정이 안전하지 않습니다', 'AI サービス {p} の設定が安全ではありません'], 'edit'],
   'zt02.cloudflare_unprotected_mgmt': [['管理后台的网址谁都能打开', 'Anyone can open the admin web address', '누구나 관리 화면 주소를 열 수 있습니다', '誰でも管理画面の URL を開けます'], 'login'],
-  'zt02.windows_firewall_disabled': [['防火墙关着', 'The firewall is off', '방화벽이 꺼져 있습니다', 'ファイアウォールが無効です'], 'wall'],
+  'zt02.windows_firewall_disabled': [['防火墙没有完全打开', 'The firewall is not fully on', '방화벽이 완전히 켜져 있지 않습니다', 'ファイアウォールが完全には有効になっていません'], 'wall'],
   'network.nonstandard_origin_api_exposed': [['{port} 端口绕过了防护，直接对外', 'Port {port} bypasses protection and faces the internet', '{port} 포트가 보호를 우회해 외부에 열려 있습니다', 'ポート {port} が防御を迂回して外部に公開されています'], 'inside'],
   'k8s.exposed_management_service': [OPEN, 'inside'],
   'cloud.sg_unrestricted_mgmt_port': [['云防火墙让全网都能连管理端口', 'The cloud firewall lets anyone reach an admin port', '클라우드 방화벽이 관리 포트를 모두에게 열어 두었습니다', 'クラウドのファイアウォールが管理ポートを全開にしています'], 'inside'],
