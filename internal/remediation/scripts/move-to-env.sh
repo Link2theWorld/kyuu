@@ -3,6 +3,7 @@
 # $6 group that reads the .env file, then the Compose files of the project
 set -eu
 umask 077
+export LC_ALL=C # files can have bytes that are no characters elsewhere
 copies=$1 dir=$2 repo=$3 file=$4 places=$5 group=$6
 shift 6
 for f; do set -- "$@" -f "$f"; shift; done
@@ -27,7 +28,7 @@ for f in "$file" .env .gitignore; do
 done
 status=0
 : > "$work/left"
-awk -v places="$places" -v env="$work/.env" -v add="$work/add" -v left="$work/left" -v SQ="'" '
+awk -v places="$places" -v ended="$(tail -c 1 "$work/$file" | wc -l)" -v env="$work/.env" -v add="$work/add" -v left="$work/left" -v SQ="'" '
     # Returns where the value of a variable or an option begins in a line, or 0. inside is set on a command line, where
     # the value is one word, and q is the quote that ends it elsewhere.
     function find(i, key,   line, from, p, before) {
@@ -144,7 +145,7 @@ awk -v places="$places" -v env="$work/.env" -v add="$work/add" -v left="$work/le
         }
         if (bad) { print "Line " bad " has changed since the audit, or its value is written in a way that this command does not know."; exit 1 }
         for (i = 1; i <= NR; i++) {
-            print L[i]
+            if (i < NR || ended + 0) print L[i]; else printf "%s", L[i]
             for (v in was) {
                 # A short word can be there for another reason, and so can the value of another variable.
                 if (length(was[v]) < 8 || was[v] ~ /^[a-z]*$/ || (p = index(L[i], was[v])) == 0) continue
@@ -170,8 +171,10 @@ trap 'if back; then rm -rf "$work"; echo "Nothing was changed."; else echo "The 
 if [ -e "$work/.env" ]; then take .env; mode=$(stat -L -c %a $it); else make .env; mode=4; fi
 case "$mode" in *[4567]) if [ -n "$group" ]; then chgrp "$group" $it; chmod g+r $it; fi ;; esac
 chmod o= $it
-if [ -n "$(tail -c 1 $it)" ]; then echo >> $it; fi
-if [ -e "$work/add" ]; then cat "$work/add" >> $it; fi
+if [ -e "$work/add" ]; then
+    if [ -n "$(tail -c 1 $it)" ]; then echo >> $it; fi
+    cat "$work/add" >> $it
+fi
 grep -Eqsx "/?\.env\*?|\*\.env" .gitignore || grep -Eqsx "(\*\*/)?\.env\*?|\*\.env" "$repo/.gitignore" || {
     if [ -e "$work/.gitignore" ]; then take .gitignore; else make .gitignore; chmod 644 $it; fi
     if [ -n "$(tail -c 1 $it)" ]; then echo >> $it; fi

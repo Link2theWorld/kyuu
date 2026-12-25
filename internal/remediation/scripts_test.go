@@ -85,7 +85,7 @@ func (p place) sh(line string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", append([]string{"-c", line, "kyuu"}, args...)...)
-	cmd.Dir, cmd.Env = filepath.Join(p.dir, "shop"), []string{"PATH=" + p.dir + "/bin:/usr/sbin:/usr/bin:/sbin:/bin", "OTHER=" + p.dir + "/other",
+	cmd.Dir, cmd.Env = filepath.Join(p.dir, "shop"), []string{"LANG=C.UTF-8", "PATH=" + p.dir + "/bin:/usr/sbin:/usr/bin:/sbin:/bin", "OTHER=" + p.dir + "/other",
 		"GIT_AUTHOR_NAME=x", "GIT_AUTHOR_EMAIL=x@example.com", "GIT_COMMITTER_NAME=x", "GIT_COMMITTER_EMAIL=x@example.com"}
 	// What waits for a pipe is a child of the shell.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -166,6 +166,11 @@ func TestMovePasswords(t *testing.T) {
 			places: "1:POSTGRES_PASSWORD", own: "DB_PASSWORD=\n", env: "DB_PASSWORD=\nDB_PASSWORD='PW'\n",
 			want: "POSTGRES_PASSWORD: \"${DB_PASSWORD}\"",
 		},
+		"other characters, and no end of the last line": {
+			lines:  "# " + gbk + "\nPOSTGRES_PASSWORD: PW # " + gbk + "\nx: /srv/" + gbk + "\ny: z\x00",
+			places: "2:POSTGRES_PASSWORD", own: "# " + gbk + "\nMODE=" + gbk, env: "# " + gbk + "\nMODE=" + gbk + "\nPOSTGRES_PASSWORD='PW'\n",
+			want: "# " + gbk + "\nPOSTGRES_PASSWORD: ${POSTGRES_PASSWORD} # " + gbk + "\nx: /srv/" + gbk + "\ny: z\x00",
+		},
 		"connection to a database": {
 			lines:  "- \"ConnectionStrings__Shop=Server=db;User Id=sa;Password=PW;\"\nSPRING_DATASOURCE_URL: jdbc:mysql://db/shop?user=shop&password=PW",
 			places: "1:ConnectionStrings__Shop 2:SPRING_DATASOURCE_URL",
@@ -174,8 +179,9 @@ func TestMovePasswords(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			fill := strings.NewReplacer("PW", pw, "PGPASSWORD", "PGPASSWORD").Replace
-			files := map[string]string{"shop/compose.yaml": fill(c.lines) + "\n"}
+			// The end of a line, or none.
+			fill := strings.NewReplacer("PW", pw, "PGPASSWORD", "PGPASSWORD", "\x00\n", "").Replace
+			files := map[string]string{"shop/compose.yaml": fill(c.lines + "\n")}
 			if c.own != "" {
 				files["shop/.env"] = fill(c.own)
 			}
@@ -187,7 +193,7 @@ func TestMovePasswords(t *testing.T) {
 			if err != nil || out != c.output {
 				t.Errorf("%v: %q, want %q", err, out, c.output)
 			}
-			if got, want := p.read("shop/compose.yaml"), "-rw-r--r-- "+fill(c.want)+"\n"; got != want {
+			if got, want := p.read("shop/compose.yaml"), "-rw-r--r-- "+fill(c.want+"\n"); got != want {
 				t.Errorf("Compose file\n%s\nwant\n%s", got, want)
 			}
 			want := "-rw------- " + c.env + "='PW'\n"
@@ -242,6 +248,53 @@ func TestTakeOutOfARepository(t *testing.T) {
 	}
 	if got := p.read("work/api/.env") + p.read("server/api/.env"); got != "-rw-r--r-- DB_PASSWORD=lab-only-7Qx\n-rw-r----- DB_PASSWORD=lab-only-8Rz\n" {
 		t.Errorf("the files:\n%s", got)
+	}
+}
+
+// gbk is 文件 in the encoding of older panels and editors, which is not valid UTF-8.
+const gbk = "\xce\xc4\xbc\xfe"
+
+// Two websites that hand out the same file have their settings in one file. Both get the rule, and the undo leaves the
+// file as it was to the last byte.
+func TestHideFromTwoWebsitesOfOneFile(t *testing.T) {
+	const settings = "a { # " + gbk + "\n  root shop\n}\n\nb {\n  root /srv/" + gbk + "\n}\nc {\n  root shop\n}"
+	for _, server := range []string{"nginx", "caddy"} {
+		p := newPlace(t, map[string]string{"shop/sites": settings, "bin/systemctl": "#!/bin/sh\n", "bin/caddy": "#!/bin/sh\n"})
+		var sites []map[string]any
+		for _, line := range []int{8, 1} {
+			s := site(map[string]any{"server": server, "exe": p.dir + "/bin/" + server, "config_path": p.dir + "/shop/sites", "line": line})
+			if server == "caddy" {
+				s["main_config_path"] = "/etc/caddy/Caddyfile"
+			}
+			sites = append(sites, s)
+		}
+		plan := secretPlan(t, secretFinding("secrets.on_website", map[string]any{"path": "/srv/shop/.env", "keys": []string{"DB_PASSWORD"}, "websites": sites}), appServer())
+		start := p.read("shop/sites")
+		for _, turn := range []string{"first", "second"} {
+			if out, err := p.sh(plan.Commands[0]); err != nil {
+				t.Fatalf("%s: %v: %s", server, err, out)
+			}
+			var with []string
+			for _, block := range strings.Split(p.read("shop/sites"), "\n}") {
+				if strings.Count(block, "Added by KYUU") > 0 && strings.Count(block, "root") == 1 {
+					with = append(with, strings.TrimSpace(block)[:1])
+				}
+			}
+			if got := strings.Join(with, " "); got != "- c" { // the first block has the mode of the file before it
+				t.Errorf("%s: %s time: the rule is in %q of\n%s", server, turn, got, p.read("shop/sites"))
+			}
+		}
+		if out, err := p.sh(plan.Undo[0]); err != nil || p.read("shop/sites") != start {
+			t.Errorf("%s: undo: %v: %s\n%s", server, err, out, p.read("shop/sites"))
+		}
+	}
+
+	// Each argument is worked out from the file as it was, so the last of two for one file would win.
+	p := newPlace(t, map[string]string{"shop/sites": settings})
+	file := p.dir + "/shop/sites"
+	out, err := p.script("hide-file.sh", "", "", p.dir+"/bin/nginx", "/etc/nginx.conf", "    location ~ /\\.env { return 404; }", "1:"+file, "8:"+file)
+	if err == nil || !strings.Contains(out, "Nothing was changed.") || p.read("shop/sites") != "-rw-r--r-- "+settings {
+		t.Errorf("one file in two arguments: %v: %s\n%s", err, out, p.read("shop/sites"))
 	}
 }
 

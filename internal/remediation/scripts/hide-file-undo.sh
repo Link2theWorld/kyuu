@@ -3,6 +3,7 @@
 # $5 rule, then "lines:file" of each settings file
 set -eu
 umask 077
+export LC_ALL=C # settings can have bytes that are no characters elsewhere
 engine=$1 box=$2 exe=$3 conf=$4 rule=$5
 shift 5
 web() { if [ -n "$box" ]; then "$engine" exec "$box" "$exe" "$@"; else "$exe" "$@"; fi; }
@@ -16,7 +17,12 @@ for at; do
         echo "$file is a link, or a file with more than one name."
         exit 1
     }
-    if grep -qxF "$rule" $it; then grep -vxF "$rule" $it > "$work/new"; cat "$work/new" > $it; fi
+    if grep -qaxF "$rule" $it; then
+        grep -avxF "$rule" $it > "$work/new"
+        # grep gives the last line an end, also when it had none.
+        if [ -n "$(tail -c 1 $it)" ]; then size=$(($(stat -c %s "$work/new") - 1)); else size=$(stat -c %s "$work/new"); fi
+        head -c "$size" "$work/new" > $it
+    fi
 done
 if [ "${exe##*/}" = nginx ]; then
     web -t -q -c "$conf"
