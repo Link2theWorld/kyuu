@@ -3,6 +3,7 @@ package fieldreplay
 import (
 	"context"
 	"maps"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -44,6 +45,13 @@ func (f *firewalls) Enforce(_ context.Context, server string, req containment.En
 	return containment.EnforceReceipt{Op: string(req.Op), Status: "ok", ID: req.ID, Rules: 1}, nil
 }
 
+// sites answers for every site: KYUU requests those of a server before and after a block.
+type sites struct{}
+
+func (sites) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: req}, nil
+}
+
 // defend hands the events to KYUU in auto mode one after the other, as kyuu serve does. It looks after two servers. The last
 // audit saw that the second one writes the sshd log and answers for the site of the scenarios.
 func defend(t *testing.T, events []anomaly.AnomalyEvent) (*firewalls, []anomaly.WakeRecord) {
@@ -77,7 +85,7 @@ func defend(t *testing.T, events []anomaly.AnomalyEvent) (*firewalls, []anomaly.
 	fw := &firewalls{servers: []string{"mail-01", "web-01"}, blocked: make(map[string][]string)}
 	var now time.Time
 	svc, err := app.NewAutoDefenseService(app.AutoDefenseServiceConfig{
-		Global: app.GlobalOptions{NoLLM: true, Now: func() time.Time { return now }},
+		Global: app.GlobalOptions{NoLLM: true, Now: func() time.Time { return now }, HTTPClient: &http.Client{Transport: sites{}}},
 		Config: &cfg, Store: st, Ledger: ledger, Policy: policy,
 		HotDeployOptions: app.HotDeployOptions{Host: fw},
 	})
