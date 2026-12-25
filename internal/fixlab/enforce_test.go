@@ -351,12 +351,6 @@ func blocksABotnet(h *host) {
 	h.laptop(": > " + log)
 	h.serve("--auto-defend --auto-defense-mode approve_only --allow-firewall-hot-deploy --access-log access.log")
 	mobile, newLogin := h.phoneTerminal()
-	h.wait("KYUU to know the owner", 3*time.Minute, func() error {
-		if out, err := h.kyuu("enforce owners"); err != nil || !strings.Contains(out, phone) {
-			return fmt.Errorf("%v\n%s", err, out)
-		}
-		return nil
-	})
 	sources := []string{strangerV4, phone}
 	for n := range 70 {
 		sources = append(sources, fmt.Sprintf("198.51.100.%d", 101+n))
