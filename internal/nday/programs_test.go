@@ -387,6 +387,51 @@ func TestOnlyTheRunningKernelCounts(t *testing.T) {
 	}
 }
 
+// Tried on Rocky Linux 9: with OpenSSL 3.5, the sshd of 9.3 says "OpenSSL version mismatch. Built against 30000070, you
+// have 305000a0" and lets nobody in, and the sshd of 9.4 starts.
+func TestOldSSHDIsUpdatedBeforeOpenSSL(t *testing.T) {
+	const record = `{"id":"RLSA-2099:2","summary":"Important: security update","upstream":["CVE-2099-0903"],"affected":[
+		{"package":{"ecosystem":"Rocky Linux:%[1]s","name":"%[2]s"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"99:1"}]}]}]}`
+	sshd := func(version string, more map[string]any) core.Fact {
+		f := hostPackage("rpm", "openssh-server", version, more)
+		f.Data["source"] = "openssh"
+		return f
+	}
+	for name, tc := range map[string]struct {
+		system  string
+		sshd    []core.Fact
+		program string
+		first   string
+		held    []string
+	}{
+		"9.3":                 {"9", []core.Fact{sshd("8.7p1-34.el9_3.3", nil)}, "openssl", "openssh-server >= 8.7p1-38", nil},
+		"9.4":                 {"9", []core.Fact{sshd("8.7p1-38.el9_4.4", nil)}, "openssl", "", nil},
+		"held back":           {"9", []core.Fact{sshd("8.7p1-10.el9_0", map[string]any{"held": true})}, "openssl", "openssh-server >= 8.7p1-38", []string{"openssh-server"}},
+		"without an sshd":     {"9", nil, "openssl", "", nil},
+		"an sshd of others":   {"9", []core.Fact{sshd("8.7p1-34.el9_3.3", map[string]any{"third_party": true})}, "openssl", "", nil},
+		"the one of 8":        {"8", []core.Fact{sshd("8.0p1-19.el8_9.2", nil)}, "openssl", "", nil},
+		"on another computer": {"9", []core.Fact{core.NewFact("ssh", "db", collectors.FactHostPackage, "x", sshd("8.7p1-34.el9_3.3", nil).Data)}, "openssl", "", nil},
+		// On 9.3, the updates of curl, Python, systemd, BIND, Unbound and Ruby bring the new OpenSSL along.
+		"another program":          {"9", []core.Fact{sshd("8.7p1-34.el9_3.3", nil)}, "curl", "openssh-server >= 8.7p1-38", nil},
+		"the kernel, sshd is held": {"9", []core.Fact{sshd("8.7p1-34.el9_3.3", map[string]any{"held": true})}, "kernel", "openssh-server >= 8.7p1-38", []string{"openssh-server"}},
+		"OpenSSH itself":           {"9", []core.Fact{sshd("8.7p1-34.el9_3.3", nil)}, "openssh", "", nil},
+	} {
+		db := loadAdvisories(t, fmt.Sprintf(record, tc.system, tc.program), "")
+		facts := append([]core.Fact{hostMeta("Rocky Linux:"+tc.system, "5.14.0-362.8.1.el9_3.x86_64")}, tc.sshd...)
+		found := findingsOn(t, db, append(facts,
+			hostPackage("rpm", "openssl-libs", "1:3.0.7-25.el9_3", map[string]any{"source": "openssl"}),
+			hostPackage("rpm", "curl", "7.76.1-26.el9_3.3", nil),
+			hostPackage("rpm", "kernel-core", "5.14.0-362.8.1.el9_3", map[string]any{"source": "kernel"}))...)
+		if len(found) != 1 {
+			t.Fatalf("%s: %+v", name, found)
+		}
+		held, _ := found[0].Evidence["held"].([]string)
+		if first := strVal(found[0].Evidence["first"]); first != tc.first || !slices.Equal(held, tc.held) {
+			t.Errorf("%s: first %q, held %q, want %q and %q", name, first, held, tc.first, tc.held)
+		}
+	}
+}
+
 // The packages of another stream have higher version numbers. An advisory that does not name its stream, like the
 // package of a host whose collector does not read it, can be about any.
 func TestModuleStreams(t *testing.T) {

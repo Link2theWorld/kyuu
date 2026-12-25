@@ -16,22 +16,19 @@ import (
 // along, and what still runs the old version starts again.
 func renderUpgradePackage(h *Host, f core.Finding, params map[string]string) core.RemediationPlan {
 	fixed, pkg := params["fixed_version"], params["package"]
-	pkgs := sliceFromEvidence(f.Evidence, "packages")
+	pkgs, units := sliceFromEvidence(f.Evidence, "packages"), sliceFromEvidence(f.Evidence, "services")
 	plan := core.RemediationPlan{Params: map[string]string{"package": pkg, "fixed_version": fixed}}
 	if fixed == "" {
 		plan.Before = append([]core.PlanNote{note("no_fix_yet", "package", pkg)}, h.untilFixed(f.Evidence)...)
 		return plan
 	}
-	if n := h.whyNoUpdate(f, pkg, pkgs, fixed); n.Code != "" {
-		plan.Before = []core.PlanNote{n}
-		return plan
-	}
 
 	services, later := []string{}, []string{}
-	for _, unit := range sliceFromEvidence(f.Evidence, "services") {
+	for _, unit := range units {
 		switch {
 		case !unitParam.MatchString(unit):
-		case keepsRunning.MatchString(unit) && !slices.Contains(pkgs, containerEngines[unit]):
+		case keepsRunning.MatchString(unit) && !slices.Contains(pkgs, containerEngines[unit]),
+			unit == "auditd.service" && h.Family() == "rhel": // systemctl may not stop it
 			later = append(later, strings.TrimSuffix(unit, ".service"))
 		default:
 			services = append(services, unit)
@@ -44,27 +41,47 @@ func renderUpgradePackage(h *Host, f core.Finding, params map[string]string) cor
 	if wholeSystem {
 		services = nil
 	}
+	restart := wholeSystem || !servicesKnown || len(later) > 0 // of the server
 
-	var change []step
-	// The update restarts its services, also with settings that were changed since they started.
-	if slices.Contains(pkgs, "openssh-server") || slices.Contains(services, h.sshUnit()+".service") {
-		change = append(change, run("sshd -t"))
+	// first is an sshd that does not start with what the update may bring along.
+	first := stringFromEvidence(f.Evidence, "first")
+	// sshd loads its files anew for every login, and starts with the server.
+	sshd := first != "" || slices.Contains(pkgs, "openssh-server") || slices.Contains(units, h.sshUnit()+".service") || restart && (h.SSHD != nil || h.SSHDError != "")
+	if n := h.whyNoUpdate(f, pkg, pkgs, fixed, sshd); n.Code != "" {
+		plan.Before = []core.PlanNote{n}
+		return plan
+	}
+
+	// What starts again reads settings that may have changed since it started. The checks come first, and once more with
+	// the new files.
+	var checks []step
+	if sshd {
+		checks = append(checks, run("sshd -t"))
+		plan.After = append(plan.After, note("second_login", "login", h.sshCommand()))
 	}
 	if slices.Contains(services, "nginx.service") {
-		change = append(change, run("nginx -t -q"))
+		checks = append(checks, run("nginx -t -q"))
 	}
+	change := slices.Clone(checks)
 	switch h.Family() {
 	case "debian":
 		plan.Variant = "apt"
 		change = append(change, aptUpgrade(pkg, pkgs, fixed, kernel)...)
 	case "rhel":
 		plan.Variant = "dnf"
+		if first != "" {
+			change = append(change, run(dnfUpdate, shellQuote(first)))
+		}
 		change = append(change, dnfUpgrade(versioned(f.Evidence), sliceFromEvidence(f.Evidence, "versioned_apart"), fixed)...)
 	}
+	change = append(change, checks...)
 	if kernel {
 		plan.Variant += "-kernel"
 	}
 	plan.Before = []core.PlanNote{note("no_undo")}
+	if first != "" {
+		plan.Before = append(plan.Before, note("sshd_first"))
+	}
 	if slices.Contains(services, "docker.service") {
 		change = append(change, run("systemctl daemon-reload")) // the package leaves it to the administrator
 	}
@@ -85,11 +102,8 @@ func renderUpgradePackage(h *Host, f core.Finding, params map[string]string) cor
 	switch {
 	case wholeSystem || !servicesKnown:
 		plan.After = append(plan.After, note("restart_server"))
-	case len(later) > 0:
+	case restart:
 		plan.After = append(plan.After, note("restart_for", "services", strings.Join(later, ", ")))
-	}
-	if slices.Contains(pkgs, "openssh-server") {
-		plan.After = append(plan.After, note("second_login", "login", h.sshCommand()))
 	}
 	if open := sliceFromEvidence(f.Evidence, "open_holes"); len(open) > 0 {
 		plan.Before = append(plan.Before, note("rest_unfixed", "holes", strings.Join(open, ", ")))
@@ -133,12 +147,15 @@ func (h *Host) untilFixed(evidence map[string]any) []core.PlanNote {
 	return nil
 }
 
-// whyNoUpdate returns the note for a package that no command of this host can update, or an empty one.
-func (h *Host) whyNoUpdate(f core.Finding, pkg string, pkgs []string, fixed string) core.PlanNote {
+// whyNoUpdate returns the note for a package that no command of this host can update, or an empty one. startsSSHD tells
+// whether sshd starts again with the update.
+func (h *Host) whyNoUpdate(f core.Finding, pkg string, pkgs []string, fixed string, startsSSHD bool) core.PlanNote {
 	str := func(key string) string { return sanitizeParam(stringFromEvidence(f.Evidence, key)) }
 	switch held := sliceFromEvidence(f.Evidence, "held"); {
 	case str("container") != "":
 		return note("image_update", "name", str("container"), "package", pkg, "fixed", fixed)
+	case h.SSHDError != "" && startsSSHD:
+		return note("sshd_broken", "error", sanitizeParam(h.SSHDError))
 	case str("waits_for_restart") != "":
 		return note("kernel_waits", "version", str("waits_for_restart"))
 	case h.Family() != "debian" && h.Family() != "rhel" || str("manager") != "dpkg" && str("manager") != "rpm" ||
@@ -150,8 +167,6 @@ func (h *Host) whyNoUpdate(f core.Finding, pkg string, pkgs []string, fixed stri
 		return note("held_dnf", "packages", strings.Join(held, ", "))
 	case str("newest_offered") != "":
 		return note("not_offered", "package", pkg, "fixed", fixed, "offered", str("newest_offered"))
-	case h.SSHDError != "" && slices.Contains(pkgs, "openssh-server"):
-		return note("sshd_broken", "error", sanitizeParam(h.SSHDError))
 	}
 	return core.PlanNote{}
 }

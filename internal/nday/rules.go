@@ -194,7 +194,8 @@ type program struct {
 	name     string // tells it apart from the other programs of the host, whatever its version
 	manager  string
 	packages []installedPackage
-	kernel   *kernel // set when the program is the kernel that the host runs
+	kernel   *kernel           // set when the program is the kernel that the host runs
+	sshd     *installedPackage // set when it has to be updated first, see bindsOpenSSL
 	host     hostPackages
 }
 
@@ -228,7 +229,7 @@ func installedPrograms(eval core.EvalContext) []*program {
 
 	var out []*program
 	index := map[string]*program{}
-	kernels := map[string][]installedPackage{}
+	kernels, sshd := map[string][]installedPackage{}, map[string]*installedPackage{}
 	for _, f := range facts {
 		str := func(key string) string { return strings.TrimSpace(strVal(f.Data[key])) }
 		pkg := installedPackage{fact: f, Package: Package{
@@ -241,6 +242,9 @@ func installedPrograms(eval core.EvalContext) []*program {
 		if pkg.ofKernel() {
 			kernels[f.TargetID] = append(kernels[f.TargetID], pkg)
 			continue
+		}
+		if str("manager") == "rpm" && pkg.bindsOpenSSL() {
+			sshd[f.TargetID] = &pkg
 		}
 		name := strings.Join([]string{str("container"), str("copy"), cmp.Or(pkg.Source, pkg.Name)}, "\x00")
 		p := index[f.TargetID+"\x00"+name]
@@ -258,7 +262,21 @@ func installedPrograms(eval core.EvalContext) []*program {
 			})
 		}
 	}
+	for _, p := range out {
+		if p.manager == "rpm" && p.name != "\x00\x00openssh" {
+			p.sshd = sshd[p.targetID]
+		}
+	}
 	return out
+}
+
+// anyOpenSSL is the first sshd of Red Hat Enterprise Linux 9 that starts with every version of OpenSSL 3.
+const anyOpenSSL = "8.7p1-38"
+
+// bindsOpenSSL reports whether a package is an sshd that starts with one minor version of OpenSSL only. Many updates
+// bring a later one along, like those of curl, Python and systemd.
+func (p installedPackage) bindsOpenSSL() bool {
+	return p.Name == "openssh-server" && strings.HasPrefix(p.Version, "8.7p1-") && CompareEcosystemVersions(p.Ecosystem, "ECOSYSTEM", p.Version, anyOpenSSL) < 0
 }
 
 // isThirdParty reports whether somebody else than the distribution built a package. The advisories of the distribution
@@ -337,6 +355,9 @@ func (p *program) finding(ruleID string, db *IntelDB, eval core.EvalContext, aff
 	if apart := p.versionedApart(); len(apart) > 0 {
 		ev["versioned_apart"] = apart
 	}
+	if p.sshd != nil {
+		ev["first"] = p.sshd.Name + " >= " + anyOpenSSL
+	}
 	if p.host.services {
 		ev["services"] = p.services()
 	}
@@ -406,10 +427,13 @@ func (p *program) names() []string {
 
 // held returns the packages that the administrator excluded from updates.
 func (p *program) held() []string {
-	if p.kernel != nil {
-		return p.kernel.held
-	}
 	var out []string
+	if p.sshd != nil && p.sshd.held() {
+		out = append(out, p.sshd.Name)
+	}
+	if p.kernel != nil {
+		return append(out, p.kernel.held...)
+	}
 	for _, pkg := range p.packages {
 		if pkg.held() && !slices.Contains(out, pkg.Name) {
 			out = append(out, pkg.Name)

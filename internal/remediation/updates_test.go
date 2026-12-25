@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -33,6 +34,7 @@ func packageFinding(evidence map[string]any) core.Finding {
 
 func TestUpgradePackage(t *testing.T) {
 	debian, rocky := sshHost("debian", "ufw", nil), sshHost("rocky", "firewalld", nil)
+	noSSHD := slices.DeleteFunc(sshHost("rocky", "firewalld", nil), func(f core.Fact) bool { return f.Kind == "host.sshd" })
 	for name, tc := range map[string]struct {
 		facts    []core.Fact
 		evidence map[string]any
@@ -46,7 +48,7 @@ func TestUpgradePackage(t *testing.T) {
 			facts: debian, variant: "apt",
 			want: []string{
 				"sudo nginx -t -q &&\n", "sudo sh -c 'apt-get update || true' &&\n", "sudo env DEBIAN_FRONTEND=noninteractive", "--only-upgrade", "--force-confold", " nginx nginx-common &&\n",
-				`nginx | head -n 1); dpkg --compare-versions "$v" ge 1.22.1-9+deb12u3 ||`, "sudo systemctl try-restart nginx.service",
+				`nginx | head -n 1); dpkg --compare-versions "$v" ge 1.22.1-9+deb12u3 ||`, "sudo nginx -t -q &&\n", "sudo systemctl try-restart nginx.service",
 			},
 			absent: []string{"sshd"}, before: "no_undo,services_restart",
 		},
@@ -55,7 +57,7 @@ func TestUpgradePackage(t *testing.T) {
 			evidence: map[string]any{"manager": "rpm", "packages": []string{"nginx", "nginx-mod-perl"}, "versioned_apart": []string{"nginx-mod-perl"}},
 			want: []string{
 				"sudo nginx -t -q &&\n", "sudo dnf upgrade -y --setopt='*.skip_if_unavailable=1' 'nginx >= 1.22.1-9+deb12u3' nginx-mod-perl &&\n",
-				"for p in nginx; do", `--whatprovides "$p >= 1.22.1-9+deb12u3"`, "sudo systemctl try-restart nginx.service",
+				"for p in nginx; do", `--whatprovides "$p >= 1.22.1-9+deb12u3"`, "sudo nginx -t -q &&\n", "sudo systemctl try-restart nginx.service",
 			},
 			absent: []string{"apt-get"}, before: "no_undo,services_restart",
 		},
@@ -69,26 +71,48 @@ func TestUpgradePackage(t *testing.T) {
 		},
 		"sshd": {
 			facts: debian, variant: "apt", evidence: map[string]any{"packages": []string{"openssh-client", "openssh-server"}, "services": []string{"ssh.service"}},
-			want: []string{"sudo sshd -t &&\n", "apt-get update", "sudo systemctl try-restart ssh.service"}, before: "no_undo,services_restart", after: "second_login",
+			want: []string{"sudo sshd -t &&\n", "apt-get update", "sudo sshd -t &&\n", "sudo systemctl try-restart ssh.service"}, before: "no_undo,services_restart", after: "second_login",
 		},
 		"a library that sshd and docker use": {
 			facts: debian, variant: "apt",
 			evidence: map[string]any{"packages": []string{"libssl3"}, "services": []string{"app@2.service", "docker.service", "ssh.service", "systemd-journald.service"}},
-			want:     []string{"sudo sshd -t &&\n", "sudo systemctl try-restart app@2.service ssh.service"}, before: "no_undo,services_restart", after: "restart_for",
+			want:     []string{"sudo sshd -t &&\n", "apt-get install", "sudo sshd -t &&\n", "sudo systemctl try-restart app@2.service ssh.service"},
+			before:   "no_undo,services_restart", after: "second_login,restart_for",
 		},
 		"no service runs it": {
 			facts: debian, variant: "apt", evidence: map[string]any{"services": []string{}}, absent: []string{"systemctl"}, before: "no_undo",
 		},
 		"nobody read the services": {
-			facts: debian, variant: "apt", evidence: map[string]any{"services": nil}, absent: []string{"systemctl"}, before: "no_undo", after: "restart_server",
+			facts: debian, variant: "apt", evidence: map[string]any{"services": nil},
+			want: []string{"sudo sshd -t &&\n", "apt-get install", "sudo sshd -t"}, absent: []string{"systemctl"}, before: "no_undo", after: "second_login,restart_server",
 		},
 		"the C library": {
 			facts: debian, variant: "apt", evidence: map[string]any{"packages": []string{"libc-bin", "libc6"}, "services": []string{"nginx.service", "ssh.service"}},
-			absent: []string{"systemctl"}, before: "no_undo", after: "restart_server",
+			want: []string{"sudo sshd -t &&\n", "apt-get install", "sudo sshd -t"}, absent: []string{"systemctl", "nginx -t"}, before: "no_undo", after: "second_login,restart_server",
 		},
 		"the kernel": {
 			facts: rocky, variant: "dnf-kernel", evidence: map[string]any{"manager": "rpm", "kernel": true, "packages": []string{"kernel-core"}, "services": []string{}},
-			want: []string{"'kernel-core >= ", "for p in kernel-core; do"}, absent: []string{"systemctl"}, before: "no_undo", after: "restart_server",
+			want: []string{"sudo sshd -t &&\n", "'kernel-core >= ", "for p in kernel-core; do", "sudo sshd -t"}, absent: []string{"systemctl"}, before: "no_undo", after: "second_login,restart_server",
+		},
+		"the kernel, on a server without sshd": {
+			facts: noSSHD, variant: "dnf-kernel", evidence: map[string]any{"manager": "rpm", "kernel": true, "packages": []string{"kernel-core"}, "services": []string{}},
+			want: []string{"'kernel-core >= "}, absent: []string{"sshd"}, before: "no_undo", after: "restart_server",
+		},
+		"OpenSSL of a Red Hat system, with an old sshd": {
+			facts: rocky, variant: "dnf", evidence: map[string]any{
+				"manager": "rpm", "packages": []string{"openssl", "openssl-libs"}, "first": "openssh-server >= 8.7p1-38", "services": []string{"auditd.service", "nginx.service", "sshd.service"},
+			},
+			want: []string{
+				"sudo sshd -t &&\n", "sudo dnf upgrade -y --setopt='*.skip_if_unavailable=1' 'openssh-server >= 8.7p1-38' &&\n",
+				"'openssl >= 1.22.1-9+deb12u3' 'openssl-libs >= 1.22.1-9+deb12u3' &&\n", "for p in openssl openssl-libs; do", "sudo sshd -t &&\n",
+				"sudo systemctl try-restart nginx.service sshd.service",
+			},
+			absent: []string{"auditd"}, before: "no_undo,sshd_first,services_restart", after: "second_login,restart_for",
+		},
+		"another program, with an old sshd": {
+			facts: rocky, variant: "dnf", evidence: map[string]any{"manager": "rpm", "packages": []string{"curl"}, "first": "openssh-server >= 8.7p1-38", "services": []string{}},
+			want:   []string{"sudo sshd -t &&\n", " 'openssh-server >= 8.7p1-38' &&\n", " 'curl >= 1.22.1-9+deb12u3' &&\n", "for p in curl; do", "sudo sshd -t"},
+			absent: []string{"systemctl"}, before: "no_undo,sshd_first", after: "second_login",
 		},
 		"Docker": {
 			facts:    append(debian, hostFact("container.runtime", "app", map[string]any{"name": "app", "engine": "docker"})),
@@ -145,10 +169,13 @@ func TestUpgradePackageWithoutCommands(t *testing.T) {
 		code     string
 		text     string
 	}{
-		"held by apt":        {debian, map[string]any{"held": []string{"nginx-common"}}, "2", "held_apt", "sudo apt-mark unhold nginx-common"},
-		"held by dnf":        {sshHost("rocky", "firewalld", nil), map[string]any{"manager": "rpm", "held": []string{"nginx"}}, "2", "held_dnf", "versionlock.list"},
-		"not in the sources": {debian, map[string]any{"newest_offered": "1.22.1-9"}, "2", "not_offered", "have 1.22.1-9 at most"},
-		"broken sshd":        {broken, map[string]any{"packages": []string{"openssh-server"}}, "2", "sshd_broken", "line 3: Bad configuration option"},
+		"held by apt":                       {debian, map[string]any{"held": []string{"nginx-common"}}, "2", "held_apt", "sudo apt-mark unhold nginx-common"},
+		"held by dnf":                       {sshHost("rocky", "firewalld", nil), map[string]any{"manager": "rpm", "held": []string{"nginx"}}, "2", "held_dnf", "versionlock.list"},
+		"not in the sources":                {debian, map[string]any{"newest_offered": "1.22.1-9"}, "2", "not_offered", "have 1.22.1-9 at most"},
+		"broken sshd":                       {broken, map[string]any{"packages": []string{"openssh-server"}}, "2", "sshd_broken", "line 3: Bad configuration option"},
+		"library of broken sshd":            {broken, map[string]any{"packages": []string{"libssl3"}, "services": []string{"nginx.service", "ssh.service"}}, "2", "sshd_broken", "line 3: Bad configuration option"},
+		"broken sshd, a new kernel":         {broken, map[string]any{"kernel": true, "packages": []string{"linux-image-amd64"}}, "2", "sshd_broken", "line 3: Bad configuration option"},
+		"broken sshd, kernel to be started": {broken, map[string]any{"kernel": true, "waits_for_restart": "6.1.119-1"}, "2", "sshd_broken", "line 3: Bad configuration option"},
 		"nothing with the version": {
 			sshHost("rocky", "firewalld", nil), map[string]any{"manager": "rpm", "packages": []string{"device-mapper"}, "versioned_apart": []string{"device-mapper"}}, "2", "update_by_hand", "nginx",
 		},
