@@ -277,7 +277,7 @@ func TestAutomaticWAFRuleLeavesTheOwnerAlone(t *testing.T) {
 		t.Helper()
 		res, err := h.ctrl.DeployWAFRule(ctx, WAFRuleDeployRequest{Spec: cloudflare.WAFRuleSpec{
 			Backend: cloudflare.WAFBackendCloudflare, Action: cloudflare.WAFActionManagedChallenge, TTL: 2 * time.Hour, Predicate: p, Actor: actor,
-		}})
+		}, Confirmed: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -300,8 +300,16 @@ func TestAutomaticWAFRuleLeavesTheOwnerAlone(t *testing.T) {
 		t.Fatalf("asked twice: %+v", res)
 	}
 
+	// A rule without a source is against everybody. A person decides, and the owner is left alone all the same.
 	path := cloudflare.WAFRulePredicate{PathPrefixes: []string{"/old-admin"}}
 	_, pattern := against(cloudflare.AutoDefenseApproverID, path)
+	if pattern.Status != core.EnforcementPending || pattern.Reason != "all_visitors" || pattern.WaitsWithAttack() || len(h.zone.live()) != 0 {
+		t.Fatalf("%+v, %d rules", pattern, len(h.zone.live()))
+	}
+	if pattern, err := e.Approve(ctx, pattern.ID, "cli:operator", "cli"); err != nil || pattern.Status != core.EnforcementActive {
+		t.Fatalf("%+v %v", pattern, err)
+	}
+	pattern, _ = h.store.GetEnforcementRecord(ctx, pattern.ID)
 	if live := h.zone.live(); len(live) != 1 || !strings.Contains(live[0]["expression"].(string), "203.0.113.7") {
 		t.Fatalf("%v", live)
 	}
@@ -354,15 +362,11 @@ func TestLocalWAFRuleLeavesOutWhatTheProxyCannotMatch(t *testing.T) {
 	h.used("203.0.113.7")
 	h.used("2001:db8:1::7")
 	h.used("2001:db8:1:2::7")
-	res, err := h.ctrl.DeployWAFRule(context.Background(), WAFRuleDeployRequest{Spec: cloudflare.WAFRuleSpec{
-		Backend: cloudflare.WAFBackendLocalNginx, Action: cloudflare.WAFActionBlock, TTL: time.Hour,
-		Predicate: cloudflare.WAFRulePredicate{PathPrefixes: []string{"/old-admin"}},
-	}})
-	if err != nil || res.Status != "applied" {
-		t.Fatalf("%+v %v", res, err)
-	}
-	rec, err := h.store.GetEnforcementRecord(context.Background(), res.ActionID)
-	if err != nil || !strings.Contains(rec.Receipts[receiptWAFOwners], "203.0.113.7") || strings.Contains(rec.Receipts[receiptWAFOwners], "2001:db8:1::/64") {
+	id := h.queue(func(s *cloudflare.WAFRuleSpec) {
+		s.Backend, s.Predicate = cloudflare.WAFBackendLocalNginx, cloudflare.WAFRulePredicate{PathPrefixes: []string{"/old-admin"}}
+	})
+	res, err := h.ctrl.ApproveWAFRule(context.Background(), id, "cli:operator", "cli")
+	if rec := res.Record; err != nil || rec.Status != core.EnforcementActive || !strings.Contains(rec.Receipts[receiptWAFOwners], "203.0.113.7") || strings.Contains(rec.Receipts[receiptWAFOwners], "2001:db8:1::/64") {
 		t.Fatalf("%v %q", err, rec.Receipts[receiptWAFOwners])
 	}
 }

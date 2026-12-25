@@ -232,6 +232,7 @@ func TestHotDeployConcurrentWakesQueueOneAction(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
+	h.e.cfg.Store = st
 	ctrl := reuseController(t, h, ModeApproveOnly, st)
 
 	const wakes = 12
@@ -284,7 +285,7 @@ func TestAttackWhileAPersonUndoesTheBlock(t *testing.T) {
 	if _, uerr := h.e.Rollback(ctx, first.ActionID, "web:operator", ""); uerr != nil || err != nil {
 		t.Fatal(uerr, err)
 	}
-	if rec := h.get(again.ActionID); again.Status != "queued_approval" || rec.Reason != askUndone || h.blocks("web-1", "203.0.113.44") {
+	if rec := h.get(again.ActionID); again.Status != "queued_approval" || rec.Reason != string(core.AskUndoneBefore) || h.blocks("web-1", "203.0.113.44") {
 		t.Fatalf("%+v\n%+v", again, rec)
 	}
 }
@@ -328,7 +329,7 @@ func TestAutomaticDefenceKeepsToTheDecisionOfAPerson(t *testing.T) {
 					res, err := h.ctrl.DeployWAFRule(ctx, WAFRuleDeployRequest{Spec: cloudflare.WAFRuleSpec{
 						Backend: cloudflare.WAFBackendCloudflare, Action: cloudflare.WAFActionManagedChallenge, TTL: 2 * time.Hour,
 						Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"203.0.113.44"}}, Reason: "scans for backups",
-					}})
+					}, Confirmed: true})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -392,7 +393,7 @@ func TestRequeuedRuleSaysWhyItAsks(t *testing.T) {
 		res, err := h.ctrl.DeployWAFRule(ctx, WAFRuleDeployRequest{Spec: cloudflare.WAFRuleSpec{
 			Backend: cloudflare.WAFBackendCloudflare, Action: cloudflare.WAFActionManagedChallenge, TTL: 2 * time.Hour,
 			Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"203.0.113.44"}},
-		}})
+		}, Confirmed: true})
 		if err != nil {
 			t.Fatal(err)
 		}

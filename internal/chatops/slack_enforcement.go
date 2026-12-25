@@ -4,18 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/notifiers"
-)
-
-// Slack Block Kit action IDs for enforcement approvals.
-const (
-	SlackActionEnforceApprove = "kyuu_enforce_approve"
-	SlackActionEnforceDeny    = "kyuu_enforce_deny"
 )
 
 // ChatOps mutation names for enforcement approvals, recorded in security.Ledger.
@@ -24,9 +17,7 @@ const (
 	MutationRejectEnforcement  = "reject_enforcement"
 )
 
-var enforcementActionIDPattern = regexp.MustCompile(`^enf_[0-9a-f]{12}$`)
-
-// EnforcementDecisionRequest is an approver's decision on a pending enforcement action.
+// EnforcementDecisionRequest is an approver's decision on a pending enforcement action or an attack.
 type EnforcementDecisionRequest struct {
 	ActionID   string
 	ApproverID string
@@ -42,49 +33,14 @@ type EnforcementDecisionResult struct {
 	ExpiresAt *time.Time
 }
 
-// BuildInteractiveEnforcementCard renders a pending enforcement notice with Approve and Deny buttons.
-// Executed notices carry no buttons.
-func BuildInteractiveEnforcementCard(n core.EnforcementNotice, minimal bool) map[string]any {
-	ev := core.NotificationEvent{Kind: core.NotifyEnforcement, MinimalDetail: minimal, Enforcement: &n}
-	rendered := notifiers.FormatNotification(ev, minimal, notifiers.PlainRiskLabel)
-	blocks := []map[string]any{
-		{"type": "header", "text": map[string]any{"type": "plain_text", "text": notifiers.TruncateRunes(rendered.Title, 150)}},
-	}
-	if len(rendered.SummaryLines) > 0 {
-		blocks = append(blocks, map[string]any{
-			"type": "section",
-			"text": map[string]any{"type": "mrkdwn", "text": strings.Join(rendered.SummaryLines, "\n")},
-		})
-	}
-	for _, f := range rendered.Fields {
-		blocks = append(blocks, map[string]any{
-			"type": "section",
-			"text": map[string]any{"type": "mrkdwn", "text": fmt.Sprintf("*%s*\n%s", f.Name, f.Value)},
-		})
-	}
-	if n.Event == notifiers.EnforcementEventPending && enforcementActionIDPattern.MatchString(n.ActionID) {
-		blocks = append(blocks, map[string]any{"type": "actions", "elements": []map[string]any{
-			slackButton("Approve", SlackActionEnforceApprove, n.ActionID),
-			slackButton("Deny", SlackActionEnforceDeny, n.ActionID),
-		}})
-	}
-	payload := map[string]any{"text": rendered.PlainText}
-	if rendered.SlackColor != "" {
-		payload["attachments"] = []map[string]any{{"color": rendered.SlackColor, "blocks": blocks}}
-	} else {
-		payload["blocks"] = blocks
-	}
-	return payload
-}
-
 // handleEnforcementAction authorizes the Slack user, records the decision in the ledger, and runs the callback.
 func (s *SlackApp) handleEnforcementAction(ctx context.Context, actionID, value, userID, channelID string) (string, error) {
 	id := strings.TrimSpace(value)
-	if !enforcementActionIDPattern.MatchString(id) {
+	if !core.IsEnforcementID(id) {
 		return "Invalid action ID", errors.New("chatops(slack): invalid enforcement action ID")
 	}
 	mutation, cb, verb := MutationApproveEnforcement, s.Callbacks.ApproveEnforcement, "Approved"
-	if actionID == SlackActionEnforceDeny {
+	if actionID == notifiers.SlackActionEnforceDeny {
 		mutation, cb, verb = MutationRejectEnforcement, s.Callbacks.RejectEnforcement, "Denied"
 	}
 	if err := s.Authorizer.AuthorizeMutation("slack", userID, mutation, id, map[string]string{"action_id": actionID}); err != nil {

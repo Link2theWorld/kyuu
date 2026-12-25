@@ -131,7 +131,7 @@ func TestUndoCountsWhenTheClockWasSetBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.wait(time.Hour)
-	if rep := h.process(c); len(rep.Outcomes) != 1 || rep.Outcomes[0].Event != EventQueued || rep.Outcomes[0].Record.Reason != askUndone {
+	if rep := h.process(c); len(rep.Outcomes) != 1 || rep.Outcomes[0].Event != EventQueued || rep.Outcomes[0].Record.Reason != string(core.AskUndoneBefore) {
 		t.Fatalf("an hour after a person undid the block: %+v", rep.Outcomes)
 	}
 }

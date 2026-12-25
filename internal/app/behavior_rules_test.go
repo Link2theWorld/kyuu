@@ -405,7 +405,7 @@ func TestSuccessfulSignInNeedsAPerson(t *testing.T) {
 				}
 				return
 			}
-			if p := onlyRule(t, res); p.Status != "pending_approval" || !strings.Contains(strings.Join(p.Notes, " "), "successful sign-in") {
+			if p := onlyRule(t, res); p.Status != "pending_approval" || !strings.Contains(strings.Join(p.Notes, " "), core.AskMaybeOwner.String()) {
 				t.Fatalf("unexpected proposal %+v", p)
 			}
 		})

@@ -349,6 +349,11 @@ func (m *mortal) EnforcementState(ctx context.Context, key string) (string, erro
 	return m.store.EnforcementState(ctx, key)
 }
 
+func (m *mortal) EnforcementStates(ctx context.Context, prefix string) (map[string]string, error) {
+	m.live()
+	return m.store.EnforcementStates(ctx, prefix)
+}
+
 func (m *mortal) SetEnforcementState(ctx context.Context, key, value string) error {
 	m.live()
 	return m.store.SetEnforcementState(ctx, key, value)

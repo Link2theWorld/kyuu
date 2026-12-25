@@ -381,7 +381,7 @@ func (e *Enforcer) confirm(ctx context.Context, rec core.EnforcementRecord, meta
 		return "", rec, err
 	case fresh:
 		err = e.ledger(LedgerEnforcementExecuted, rec.Actor, rec, map[string]string{"channels": strings.Join(rec.Channels, ",")})
-		e.notify(ctx, rec, "executed")
+		e.notify(ctx, rec, core.NoticeExecuted)
 		return EventExecuted, rec, err
 	case was == "":
 		return "", rec, nil
@@ -535,7 +535,7 @@ func (e *Enforcer) finishElsewhere(ctx context.Context, recs []core.EnforcementR
 			rep.Outcomes = append(rep.Outcomes, EnforcementOutcome{Event: string(next.Status), Record: next})
 			if undone.Why == core.EndedOwner {
 				next.Reason = undone.Error
-				e.notify(ctx, next, eventUndone)
+				e.notify(ctx, next, core.NoticeUndone)
 			}
 			continue
 		}

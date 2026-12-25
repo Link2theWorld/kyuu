@@ -265,13 +265,9 @@ func (s *AutoDefenseService) deployBehaviorRule(
 		p.Status, p.Reason = "failed", core.SanitizeUntrustedText(err.Error(), 240)
 		return p
 	}
-	asks := ""
-	if s.policy.Mode == core.AutoDefenseModeAuto {
-		if web, ssh := bundleSignedIn(bundle); web || ssh {
-			asks = "the evidence includes a successful sign-in"
-		} else {
-			asks = bundle.AskFirst.String()
-		}
+	asks := bundle.AskFirst
+	if web, ssh := bundleSignedIn(bundle); web || ssh {
+		asks = core.AskMaybeOwner
 	}
 	var refresh, waiting *openBehaviorRule
 	for i := range open {
@@ -329,12 +325,10 @@ func (s *AutoDefenseService) deployBehaviorRule(
 	spec.TargetID = s.resolveWakeTarget(ctx, bundle)
 	spec.AnomalyID = bundle.BundleID
 	spec.Actor = cloudflare.AutoDefenseApproverID
-	req := containment.WAFRuleDeployRequest{Spec: spec}
 	if asks != "" {
-		req.ModeOverride = containment.ModeApproveOnly
-		p.Notes = append(p.Notes, "waits for approval: "+asks)
+		p.Notes = append(p.Notes, "waits for approval: "+asks.String())
 	}
-	res, err := s.hotDeployCtrl.DeployWAFRule(ctx, req)
+	res, err := s.hotDeployCtrl.DeployWAFRule(ctx, containment.WAFRuleDeployRequest{Spec: spec, Ask: asks})
 	p.Status, p.ActionID, p.ExpiresAt = normalizeDefenseStatus(res.Status), res.ActionID, res.ExpiresAt
 	p.RuleID, p.Expression = firstNonEmpty(res.RuleID, p.RuleID), firstNonEmpty(res.Expression, p.Expression)
 	if err != nil || res.RefusalReason != "" {
