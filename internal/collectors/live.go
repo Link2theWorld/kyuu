@@ -468,7 +468,7 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 		uid      int
 		free     bool // from AppArmor and SELinux
 	}
-	type unset struct{ file, service, name, setting string }
+	type unset struct{ file, service, name string }
 	byID := map[string]*record{}
 	var order []string
 	labels := map[string]map[string]string{}
@@ -503,8 +503,8 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 			n, _ := strconv.Atoi(parts[2])
 			compose = append(compose, ComposeLine{File: parts[1], Line: n, Service: parts[3], Text: parts[4]})
 		case strings.HasPrefix(line, "unset|"):
-			if parts := strings.Split(line, "|"); len(parts) == 5 {
-				missing = append(missing, unset{file: parts[1], service: parts[2], name: parts[3], setting: parts[4]})
+			if parts := strings.Split(line, "|"); len(parts) == 4 {
+				missing = append(missing, unset{file: parts[1], service: parts[2], name: parts[3]})
 			}
 		default:
 			kind, rest, _ := strings.Cut(line, " ")
@@ -613,8 +613,7 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 			}
 		}
 		for _, u := range missing {
-			empty := u.setting != "" && (!slices.Contains(c.EnvNames, u.setting) || slices.Contains(c.Settings, u.setting+"="))
-			if (u.service == c.ComposeService || u.service == "") && slices.Contains(c.ComposeFiles, u.file) && !empty {
+			if (u.service == c.ComposeService || u.service == "") && slices.Contains(c.ComposeFiles, u.file) {
 				c.ComposeUnset = appendUniqueString(c.ComposeUnset, u.name)
 			}
 		}

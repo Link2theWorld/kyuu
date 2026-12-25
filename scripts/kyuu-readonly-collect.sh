@@ -1673,11 +1673,13 @@ emit_litellm_key() {
 
 # emit_compose_files CONTAINERS: the lines in the Compose files of the running containers that set
 # ports, privileges, devices, directories of the host, and names of variables:
-# compose|file|line|service|text. unset|file|service|name|setting is a variable that only the shell
-# can have set, with the setting that takes it.
+# compose|file|line|service|text. unset|file|service|name is a variable that .env does not set, and
+# without which the service does not get what its containers run with.
 emit_compose_files() {
+    # What containers have, in the words of a Compose file. It has passwords, and stays in this shell.
+    cf_has='{{$has := printf "has %s " (index .Config.Labels "com.docker.compose.service")}}{{$has}}image={{.Config.Image}}{{println}}{{$has}}container_name={{.Name}}{{println}}{{$has}}user={{.Config.User}}{{println}}{{$has}}hostname={{.Config.Hostname}}{{println}}{{$has}}working_dir={{.Config.WorkingDir}}{{println}}{{$has}}restart={{.HostConfig.RestartPolicy.Name}}{{println}}{{$has}}network_mode={{.HostConfig.NetworkMode}}{{println}}{{$has}}privileged={{.HostConfig.Privileged}}{{println}}{{$has}}command={{range .Config.Cmd}}{{.}} {{end}}{{println}}{{$has}}entrypoint={{range .Config.Entrypoint}}{{.}} {{end}}{{println}}{{range .Config.Cmd}}{{$has}}{{.}}{{println}}{{end}}{{range .Config.Entrypoint}}{{$has}}{{.}}{{println}}{{end}}{{with .Config.Healthcheck}}{{range .Test}}{{$has}}{{.}}{{println}}{{end}}{{end}}{{range .Config.Env}}{{$has}}{{.}}{{println}}{{end}}{{range $k, $v := .Config.Labels}}{{$has}}{{$k}}={{$v}}{{println}}{{end}}{{range $k, $v := .HostConfig.LogConfig.Config}}{{$has}}{{$k}}={{$v}}{{println}}{{end}}{{range .HostConfig.ExtraHosts}}{{$has}}{{.}}{{println}}{{end}}{{range .HostConfig.Devices}}{{$has}}{{.PathOnHost}}:{{.PathInContainer}}{{println}}{{end}}{{range .Mounts}}{{$has}}{{.Source}}:{{.Destination}}{{println}}{{$has}}source={{.Source}}{{println}}{{$has}}{{.Name}}:{{.Destination}}{{println}}{{$has}}name={{.Name}}{{println}}{{end}}{{range $n, $x := .NetworkSettings.Networks}}{{$has}}{{$n}}{{println}}{{$has}}name={{$n}}{{println}}{{end}}{{range $p, $all := .HostConfig.PortBindings}}{{range $all}}{{$has}}port {{$p}} {{json .}}{{println}}{{end}}{{end}}'
     printf '%s\n' "$1" | awk '
-        match($0, /^label [^ ]+ com\.docker\.compose\.project\.(config_files|working_dir|environment_file)=/) {
+        match($0, /^label [^ ]+ com\.docker\.compose\.project(\.(config_files|working_dir|environment_file))?=/) {
             key = substr($0, 1, RLENGTH - 1)
             sub(/^.*\./, "", key)
             if (!($2 in known)) { known[$2] = 1; ids[++n] = $2 }
@@ -1685,25 +1687,23 @@ emit_compose_files() {
         }
         END {
             for (i = 1; i <= n; i++) {
-                p = value[ids[i], "working_dir"] "|" value[ids[i], "environment_file"] "|" value[ids[i], "config_files"]
-                if (!(p in seen)) { seen[p] = 1; print p }
+                p = value[ids[i], "project"] "|" value[ids[i], "working_dir"] "|" value[ids[i], "environment_file"] "|" value[ids[i], "config_files"]
+                if (!(p in seen)) list[++m] = p
+                seen[p] = seen[p] " " ids[i]
             }
-        }' | while IFS='|' read -r cf_dir cf_env cf_files; do
-        # sudo sets some variables anew, so .env does not decide about them.
-        cf_names=$(printf '%s\n' "${cf_env:-.env}" | tr ',' '\n' | while IFS= read -r cf_file; do
-            case "$cf_file" in (/*) ;; (*) cf_file="${cf_dir}/${cf_file}" ;; esac
-            [ -f "$cf_file" ] && [ -r "$cf_file" ] || continue
-            awk '
-                match($0, /^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=/) {
-                    name = substr($0, 1, RLENGTH - 1)
-                    gsub(/^[[:space:]]*(export[[:space:]]+)?|[[:space:]]+$/, "", name)
-                    if (name !~ /^(HOME|LOGNAME|MAIL|PATH|PWD|SHELL|TERM|USER)$/) printf " %s ", name
-                }' "$cf_file"
-        done)
+            for (i = 1; i <= m; i++) print seen[list[i]] "|" list[i]
+        }' | while IFS='|' read -r cf_ids cf_project cf_dir cf_env cf_files; do
+        # shellcheck disable=SC2086
+        cf_known=$(docker inspect --format "$cf_has" $cf_ids 2>/dev/null </dev/null || true
+            printf '%s\n' "${cf_env:-.env}" | tr ',' '\n' | while IFS= read -r cf_file; do
+                case "$cf_file" in (/*) ;; (*) cf_file="${cf_dir}/${cf_file}" ;; esac
+                [ -f "$cf_file" ] && [ -r "$cf_file" ] || continue
+                awk 'sub(/^[[:space:]]*(export[[:space:]]+)?/, "") && /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=/ { print "set " $0 }' "$cf_file"
+            done)
         printf '%s\n' "$cf_files" | tr ',' '\n' | while IFS= read -r cf_file; do
             case "$cf_file" in /*) ;; *) continue ;; esac
             if [ -f "$cf_file" ] && [ -r "$cf_file" ]; then
-                emit_compose_file "$cf_file" "$cf_names"
+                printf '%s\n' "$cf_known" | emit_compose_file "$cf_file" "$cf_dir" "$cf_project"
             else
                 printf 'unread|%s|not readable\n' "$cf_file"
             fi
@@ -1712,25 +1712,101 @@ emit_compose_files() {
     return 0
 }
 
-# emit_compose_file FILE NAMES: the lines of one Compose file for emit_compose_files, with their
-# indentation, so that they are a Compose file again when put on their lines. A line with nothing but
-# a quote stands for a value that goes on as far left as a name, so that nobody changes its lines one
-# by one. NAMES are the variables that .env sets.
+# emit_compose_file FILE DIR PROJECT: the lines of one Compose file for emit_compose_files, with their
+# indentation and without comments and values of variables. A variable that takes its value from
+# another one, and an empty one, is in the environment of the container. A value that goes on over
+# several lines counts as text, whatever it looks like. The first input is what the containers have
+# and what .env sets.
 emit_compose_file() {
-    awk -v f="$1" -v names="$2" '
-        function emit(text) { print "compose|" f "|" NR "|" service "|" substr($0, 1, col) text }
+    awk -v f="$1" -v dir="$2" -v project="$3" '
+        function emit(text) { print "compose|" f "|" FNR "|" service "|" substr($0, 1, col) text }
         function bare(s) { gsub(/^[[:space:]]*["\047]?|["\047]?[[:space:]]*$/, "", s); return s }
-        function unset(s, by,    name) {
-            gsub(/\$\$/, "", s)
-            while (match(s, /\$([{][A-Za-z_][A-Za-z0-9_]*(:?[?][^}]*)?[}]|[A-Za-z_][A-Za-z0-9_]*)/)) {
-                name = substr(s, RSTART + 1, RLENGTH - 1)
+        function plainly(s) { gsub(/["\047\\]/, "", s); gsub(/[[:space:]]+/, " ", s); return s }
+        function have(s) {
+            has[box, s] = has["", s] = 1
+            if (sub(/\/tcp$/, "", s)) has[box, s] = has["", s] = 1
+            if (index(s, project "_") == 1) have(substr(s, length(project) + 2))
+            if (match(s, /^[A-Za-z_][A-Za-z0-9_]*=./)) named[box, substr(s, 1, RLENGTH - 2)] = 1
+        }
+        # What s is when only .env sets variables. The names of others are in lost then, and what they give is
+        # between two \001. must is set when nobody knows what they give.
+        function fill(s,    out, i, c, deep, name, word, op, empty, v) {
+            while ((i = index(s, "$")) > 0) {
+                out = out substr(s, 1, i - 1)
+                s = substr(s, i + 1)
+                if (!match(s, /^([{]?[A-Za-z_][A-Za-z0-9_]*|[$])/)) { out = out "$"; continue }
+                name = substr(s, 1, RLENGTH)
+                s = substr(s, RLENGTH + 1)
+                if (name == "$") { out = out name; continue }
+                word = ""
+                v = name
+                if (sub(/^[{]/, "", name)) {
+                    for (i = deep = 1; deep && i <= length(s); i++) {
+                        c = substr(s, i, 1)
+                        if (c == "{") deep++
+                        if (c == "}") deep--
+                    }
+                    word = substr(s, 1, i - 2)
+                    s = substr(s, i)
+                    v = name
+                }
                 # A password with a "$" in it is a variable for Compose, but not for the person who wrote it.
-                if (key !~ plain && name !~ /^[{]/ && (name ~ /[a-z]/ || substr(s, RSTART - 1, 1) ~ /[A-Za-z0-9]/)) name = "..."
-                s = substr(s, RSTART + RLENGTH)
-                gsub(/[{}]|:?[?].*/, "", name)
-                if (!index(names, " " name " ") && !((service, name, by) in said)) print "unset|" f "|" service "|" name "|" by
-                said[service, name, by] = 1
+                else if (key !~ plain && (name ~ /[a-z]/ || out ~ /[A-Za-z0-9]$/)) v = "..."
+                op = ""
+                empty = word ~ /^:/
+                if (match(word, /^:?[-+?]/)) { op = substr(word, RLENGTH, 1); word = substr(word, RLENGTH + 1) }
+                if (name in set && !(name in own)) {
+                    v = set[name]
+                    if (op == "-" && empty && v == "" || op == "+" && !(empty && v == "")) v = fill(word)
+                    out = out v
+                    continue
+                }
+                lost = lost " " v
+                if (op == "?" || name in own && own[name] == "?") must = 1
+                out = out "\001" (name in own ? own[name] : op == "-" ? fill(word) : "") "\001"
             }
+            return out s
+        }
+        # Whether the containers have each part of a line that is between two \001. In part of a longer text, the
+        # words have to be there.
+        function same(s, part,    parts, n, i, k, v) {
+            n = split(s, parts, depth || s ~ /^(-[[:space:]]+)?([^[:space:]]+:[[:space:]]+)?[[{]/ ? "[][{},]" : "\002")
+            for (i = 1; i <= n; i++) {
+                v = parts[i]
+                if (!gsub(/\001/, "", v)) continue
+                while (sub(/^[[:space:]]*-[[:space:]]+/, "", v)) { }
+                k = ""
+                if (match(v, /^[[:space:]]*["\047]?[A-Za-z0-9_.@\/-]+["\047]?:([[:space:]]+|$)/)) {
+                    k = bare(substr(v, 1, RLENGTH))
+                    sub(/["\047]?:$/, "=", k)
+                    v = substr(v, RLENGTH + 1)
+                }
+                if (n == 1 && (part || key ~ /^(command|entrypoint|healthcheck)$/)) {
+                    v = plainly(v)
+                    if (v !~ /^ ?$/ && !index(words[service], " " k v " ") && !index(words[service], " " v " ")) return 0
+                    continue
+                }
+                if (((service, k v) in has)) continue
+                v = bare(v)
+                if (v ~ /^[^:]+:\/[^:]*:[A-Za-z,]+$/) sub(/:[A-Za-z,]+$/, "", v)
+                if (k == "" || k == "source=") sub(/^\.\//, dir "/", v)
+                if (!((service, k v) in has)) return 0
+            }
+            return 1
+        }
+        function say(names,    list, n, i) {
+            n = split(names, list, " ")
+            for (i = 1; i <= n; i++) if (!((service, list[i]) in said)) { print "unset|" f "|" service "|" list[i]; said[service, list[i]] = 1 }
+        }
+        function unset(s, part) {
+            if (key == "build") return # Compose uses the image that is there
+            lost = must = ""
+            if (key == "volumes" && match(s, /^(-[[:space:]]*)?(source:[[:space:]]*)?["\047]?~/)) {
+                lost = "~"
+                s = substr(s, 1, RLENGTH - 1) "\001" own["HOME"] "\001" substr(s, RLENGTH + 1)
+            }
+            s = fill(s)
+            if (lost != "" && (must || !same(s, part))) say(lost)
         }
         # Follows the quotes, the brackets, and the texts of several lines, and returns the line without its comment.
         function follow(s,    i, c, start, first, from) {
@@ -1757,17 +1833,60 @@ emit_compose_file() {
             sub(/[[:space:]]+$/, "", s)
             return s
         }
-        BEGIN { plain = "^(<<|image|privileged|network_mode|ports|volumes|cap_add|devices)$" }
+        BEGIN {
+            plain = "^(<<|image|privileged|network_mode|ports|volumes|cap_add|devices)$"
+            # sudo sets these, so .env does not decide about them.
+            own["HOME"] = "/root"
+            own["USER"] = own["LOGNAME"] = "root"
+            own["COMPOSE_PROJECT_NAME"] = project
+            own["MAIL"] = own["PATH"] = own["PWD"] = own["SHELL"] = own["TERM"] = "?"
+        }
+        # The first input: "has SERVICE ..." and more lines of its text, then "set NAME=value".
+        input == 1 && $1 == "set" {
+            sub(/^set /, "")
+            sub(/\r$/, "")
+            name = v = $0
+            sub(/[[:space:]]*=.*/, "", name)
+            sub(/^[^=]*=[[:space:]]*/, "", v)
+            if (v ~ /^".*"|^\047.*\047/) v = substr(v, 2, index(substr(v, 2), substr(v, 1, 1)) - 1)
+            else sub(/[[:space:]]+(#.*)?$|^#.*$/, "", v)
+            set[name] = v
+            next
+        }
+        input == 1 {
+            if ($1 == "has") {
+                box = $2
+                $0 = substr($0, length(box) + 6)
+                if ($1 == "port") {
+                    sub(/^port /, "")
+                    port = $1
+                    ip = $0
+                    sub(/.*"HostIp":"/, "", ip)
+                    sub(/".*/, "", ip)
+                    sub(/.*"HostPort":"/, "")
+                    sub(/".*/, "")
+                    has[box, "published=" $0] = has["", "published=" $0] = 1
+                    $0 = $0 ":" port
+                    if (ip == "") { ip = "0.0.0.0"; have($0) }
+                    $0 = ip ":" $0
+                }
+                sub(/^container_name=\//, "container_name=")
+                have($0)
+            }
+            words[box] = words[box] " " plainly($0) " "
+            words[""] = words[""] " " plainly($0) " "
+            next
+        }
         {
             sub(/\r$/, "")
             match($0, /^ */)
             col = RLENGTH
             body = substr($0, col + 1)
         }
-        block && (col >= block || body == "") { unset(body, ""); next }
+        block && (col >= block || body == "") { unset(body, 1); next }
         { block = 0 }
         quote != "" {
-            unset(body, "")
+            unset(body, 1)
             if (inside && body != "") {
                 if (!col) cut = 1
                 if (col <= (key == "environment" ? entry_col : key_col)) emit("\"")
@@ -1777,7 +1896,7 @@ emit_compose_file() {
         }
         body ~ /^(#|$)/ { next }
         depth {
-            unset(body, "")
+            unset(body)
             body = follow(body)
             if (key ~ plain) emit(body)
             next
@@ -1789,7 +1908,7 @@ emit_compose_file() {
             inside = body ~ /^services[[:space:]]*:$/
             if (inside) emit("services:")
         }
-        !inside { unset(body, ""); next }
+        !inside { if (col || body !~ /^name:/) unset(body); next } # the commands of a plan have the name of the project
         col == 0 { next }
         !service_col { service_col = col }
         col <= service_col {
@@ -1808,7 +1927,7 @@ emit_compose_file() {
             sub(/[[:space:]]*:.*$/, "", key)
             entry_col = 0
             if (key == "environment") {
-                unset(body, "")
+                unset(body)
                 emit(body ~ /:$/ ? body : "environment: inline")
                 next
             }
@@ -1821,14 +1940,14 @@ emit_compose_file() {
             name = bare(at ? substr(body, 1, at - 1) : body)
             if (name !~ /^([A-Za-z_][A-Za-z0-9_]*|<<)$/) name = ""
             if (col != entry_col || item != list || !item && !at) name = ""
-            unset(name != "" && (!at || !item && at == length(body)) ? "$" name : body, name)
+            if (name == "" || at && (item || at < length(body))) unset(body, quote != "")
+            else if (!(name in set) && (service, name) in named) say(name)
             if (name != "") emit(item ? "- " name : name ":")
             next
         }
-        { unset(body, "") }
-        key == "volumes" && body ~ /^(-[[:space:]]*)?(source:[[:space:]]*)?["\047]?~/ { unset("$HOME", "") }
+        { unset(body, quote != "") }
         key == "<<" { body = "<<:" }
-        key ~ plain { emit(body) }' "$1"
+        key ~ plain { emit(body) }' input=1 - input=2 "$1"
 }
 
 emit_lastlog() {

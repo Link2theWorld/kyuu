@@ -158,7 +158,7 @@ type HostContainer struct {
 	ComposeFiles   []string
 	ComposeLines   []ComposeLine
 	EnvFiles       []string // files named with --env-file
-	Unset          []string // variables of the Compose files that came from the shell that started it
+	Unset          []string // variables of the Compose files that make another container of it when it is made again
 	PaaS           string   // coolify, dokploy: the platform that writes the Compose file
 	Unit           string   // the systemd unit that makes a container of Podman
 	UnitFile       string

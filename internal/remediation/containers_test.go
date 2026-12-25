@@ -84,6 +84,8 @@ func TestContainerRightsWithoutCommands(t *testing.T) {
 		notes string
 	}{
 		"variable of the shell": {files: privileged, more: map[string]any{"privileged": true, "compose_unset": []string{"TAG", "ZONE"}}, notes: "unset_vars"},
+		"home of the person":    {files: privileged, more: map[string]any{"privileged": true, "compose_unset": []string{"~", "PWD"}}, notes: "own_vars"},
+		"variables of both":     {files: privileged, more: map[string]any{"privileged": true, "compose_unset": []string{"HOME", "TAG"}}, notes: "own_vars,unset_vars"},
 		"flag from elsewhere":   {files: compose("    <<:\n"), more: map[string]any{"privileged": true}, notes: "by_hand,leave_out"},
 		"whole disk":            {files: compose("    volumes:\n      - /:/host\n"), more: map[string]any{"sensitive_host_mounts": []string{"/"}}, notes: "by_hand,mount_less"},
 		"home directory":        {files: compose("    volumes:\n      - /home/ops:/srv\n"), more: map[string]any{"writable_mounts": []string{"/home/ops"}}, notes: "by_hand,mount_less"},

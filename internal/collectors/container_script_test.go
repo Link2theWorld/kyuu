@@ -4,12 +4,15 @@ package collectors_test
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
+	"text/template"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/scripts"
@@ -173,17 +176,9 @@ func TestCollectorFindsTheKeyOfLiteLLM(t *testing.T) {
 	}
 }
 
-// The lines of Compose files that a fix needs, and the variables that only the shell had that started the containers.
+// The lines of Compose files that a fix needs.
 func TestCollectorReadsComposeFiles(t *testing.T) {
 	h := newScriptHost(t)
-	labels := func(id, dir, files string, env ...string) string {
-		out := "label " + id + " com.docker.compose.project.config_files=" + files + "\nlabel " + id + " com.docker.compose.project.working_dir=" + dir + "\n"
-		if len(env) > 0 {
-			out += "label " + id + " com.docker.compose.project.environment_file=" + env[0] + "\n"
-		}
-		return strings.ReplaceAll(out, "HOST", h.dir)
-	}
-	h.write("srv/shop/.env", "# TOKEN=x\nexport PORT=8080\nTAG = 1\nHOME=/home/shop\n")
 	h.write("srv/shop/compose.yml", `# the shop
 name: shop
 services:
@@ -192,7 +187,7 @@ services:
     environment:
       - TOKEN
       - MODE=${MODE}
-      - PRICE=5$$ 
+      - PRICE=5$$
     ports: ["${PORT}:80"]
     volumes:
       - ~/data:/data
@@ -207,35 +202,28 @@ compose|HOST/srv/shop/compose.yml|3||services:
 compose|HOST/srv/shop/compose.yml|4|web|  web:
 compose|HOST/srv/shop/compose.yml|5|web|    image: "shop:${TAG}"
 compose|HOST/srv/shop/compose.yml|6|web|    environment:
-unset|HOST/srv/shop/compose.yml|web|TOKEN|TOKEN
 compose|HOST/srv/shop/compose.yml|7|web|      - TOKEN
-unset|HOST/srv/shop/compose.yml|web|MODE|MODE
 compose|HOST/srv/shop/compose.yml|8|web|      - MODE
 compose|HOST/srv/shop/compose.yml|9|web|      - PRICE
 compose|HOST/srv/shop/compose.yml|10|web|    ports: ["${PORT}:80"]
 compose|HOST/srv/shop/compose.yml|11|web|    volumes:
-unset|HOST/srv/shop/compose.yml|web|HOME|
 compose|HOST/srv/shop/compose.yml|12|web|      - ~/data:/data
-unset|HOST/srv/shop/compose.yml|web|NOTE|
 compose|HOST/srv/shop/compose.yml|15|db|  db:
 compose|HOST/srv/shop/compose.yml|16|db|    image: postgres:16
 compose|HOST/srv/shop/compose.yml|17|db|    privileged: true
 `
+	const lines = " | grep -v '^unset'"
 	// Two containers of the project, and a file that is not there.
-	h.expect("emit_compose_files '"+labels("a1", "HOST/srv/shop", "HOST/srv/shop/compose.yml,HOST/srv/shop/more.yml")+labels("b2", "HOST/srv/shop", "HOST/srv/shop/compose.yml,HOST/srv/shop/more.yml")+"'",
+	h.expect("emit_compose_files '"+h.labels("a1", "srv/shop", "compose.yml,HOST/srv/shop/more.yml")+h.labels("b2", "srv/shop", "compose.yml,HOST/srv/shop/more.yml")+"'"+lines,
 		shop+"unread|HOST/srv/shop/more.yml|not readable\n")
 
-	// A directory whose name looks like a label, and files with other names for the variables.
-	small := "services:\n  web:\n    image: shop:${TAG}${MORE}\n"
-	h.write("srv/my.project.d/compose.yml", small)
-	h.write("srv/my.project.d/prod.env", "TAG=1\n")
-	h.write("etc/more.env", "MORE=1\n")
-	lines := strings.ReplaceAll(`
+	// A directory whose name looks like a label.
+	h.write("srv/my.project.d/compose.yml", "services:\n  web:\n    image: shop\n")
+	h.expect("emit_compose_files '"+h.labels("a1", "srv/my.project.d", "compose.yml")+"'", strings.ReplaceAll(`
 compose|DIR/compose.yml|1||services:
 compose|DIR/compose.yml|2|web|  web:
-compose|DIR/compose.yml|3|web|    image: shop:${TAG}${MORE}
-`, "DIR", "HOST/srv/my.project.d")
-	h.expect("emit_compose_files '"+labels("a1", "HOST/srv/my.project.d", "HOST/srv/my.project.d/compose.yml", "prod.env,HOST/etc/more.env")+"'", lines)
+compose|DIR/compose.yml|3|web|    image: shop
+`, "DIR", "HOST/srv/my.project.d"))
 
 	// A pipe that nobody writes into would keep the audit waiting.
 	for _, pipe := range []string{"srv/pipe/compose.yml", "srv/pipe/.env"} {
@@ -246,5 +234,126 @@ compose|DIR/compose.yml|3|web|    image: shop:${TAG}${MORE}
 			t.Fatal(err)
 		}
 	}
-	h.expect("emit_compose_files '"+labels("a1", "HOST/srv/pipe", "HOST/srv/pipe/compose.yml")+"'", "unread|HOST/srv/pipe/compose.yml|not readable\n")
+	h.expect("emit_compose_files '"+h.labels("a1", "srv/pipe", "compose.yml")+"'", "unread|HOST/srv/pipe/compose.yml|not readable\n")
+}
+
+// labels are the lines about a container that Compose made from files in a directory.
+func (h scriptHost) labels(id, dir, files string, env ...string) string {
+	out := "label " + id + " com.docker.compose.project=shop\nlabel " + id + " com.docker.compose.project.config_files=HOST/" + dir + "/" + files +
+		"\nlabel " + id + " com.docker.compose.project.working_dir=HOST/" + dir + "\n"
+	if len(env) > 0 {
+		out += "label " + id + " com.docker.compose.project.environment_file=" + env[0] + "\n"
+	}
+	return strings.ReplaceAll(out, "HOST", h.dir)
+}
+
+// Made again from another shell, a container gets other values for some variables. What it runs with tells which.
+func TestCollectorFindsVariablesOfTheShell(t *testing.T) {
+	h := newScriptHost(t)
+	format := regexp.MustCompile(`(?m)^    cf_has='(.*)'$`).FindStringSubmatch(scripts.ReadonlyCollect)
+	if format == nil {
+		t.Fatal("no format for what containers have")
+	}
+	inspect, err := template.New("inspect").Funcs(template.FuncMap{"json": func(v any) (string, error) {
+		raw, err := json.Marshal(v)
+		return string(raw), err
+	}}).Parse(format[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.write("bin/docker", `cat "$HOST/running"`)
+	// web runs with what the file says without any variables, unless a case says something else.
+	const running = `{"Name": "/shop-web-1",
+		"Config": {"Image": "shop:1", "User": "1000:1000", "Hostname": "web", "WorkingDir": "/app", "Env": ["MODE=prod", "EMPTY=", "URL=http://db:5432/a?b=c", "TEXT=one\ntwo prod"],
+			"Cmd": ["serve", "--port", "3000", "sh -c \"a && b\""], "Entrypoint": ["/entry.sh"], "Healthcheck": {"Test": ["CMD", "curl", "http://localhost:3000/"]},
+			"Labels": {"com.docker.compose.service": "web", "traefik.http.routers.web.rule": "Host('shop.example.com')"}},
+		"HostConfig": {"NetworkMode": "shop_default", "Privileged": false, "RestartPolicy": {"Name": "always"}, "LogConfig": {"Config": {"max-size": "10m"}},
+			"ExtraHosts": ["db:192.0.2.7"], "Devices": [{"PathOnHost": "/dev/ttyUSB0", "PathInContainer": "/dev/ttyUSB0"}],
+			"PortBindings": {"80/tcp": [{"HostIp": "", "HostPort": "3000"}], "443/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8443"}], "53/udp": [{"HostIp": "", "HostPort": "53"}]}},
+		"Mounts": [{"Type": "bind", "Name": "", "Source": "HOST/srv/shop/data", "Destination": "/data"}, {"Type": "bind", "Source": "/root/keys", "Name": "", "Destination": "/keys"},
+			{"Type": "volume", "Name": "shop_db", "Source": "/var/lib/docker/volumes/shop_db/_data", "Destination": "/db"}],
+		"NetworkSettings": {"Networks": {"shop_default": {}, "proxy": {}}}}`
+	for name, tc := range map[string]struct{ compose, env, old, new, want string }{
+		"other port":              {compose: "    ports: [\"${PORT-3000}:80\"]", old: `"HostPort": "3000"`, new: `"HostPort": "8888"`, want: "web|PORT\n"},
+		"other port, in lines":    {compose: "    ports:\n      - \"${PORT:-3000}:80\"", old: `"HostPort": "3000"`, new: `"HostPort": "8888"`, want: "web|PORT\n"},
+		"other port of an object": {compose: "    ports:\n      - target: 80\n        published: ${PORT:-3000}", old: `"HostPort": "3000"`, new: `"HostPort": "8888"`, want: "web|PORT\n"},
+		"the same ports": {compose: `    ports:
+      - "${PORT-3000}:80"
+      - ${PORT:-3000}:80/tcp
+      - "${ALL:-0.0.0.0:3000}:80"
+      - "${LOCAL:-127.0.0.1}:8443:443"
+      - 53:53${UDP:-/udp}
+      - target: 80
+        published: "${PORT-3000}"
+    expose: ["80"]`},
+		"other image":                 {compose: "    image: shop:${TAG:-1}", old: "shop:1", new: "shop:2", want: "web|TAG\n"},
+		"image from .env":             {compose: "    image: ${NAME}:${TAG:-1}", env: "export NAME='shop' # the name\n"},
+		"image that .env has changed": {compose: "    image: ${NAME}:${TAG:-1}", env: "NAME=other\n", want: "web|TAG\n"},
+		"variables that .env sets":    {compose: "    image: other:${TAG}\n    user: ${WHO:-0}\n    command: x ${ARG:?}", env: "TAG=\"7\"\nWHO=\nARG=1\n"},
+		"variables without a value":   {compose: "    ports: [\"${BIND}3000:80\"]\n    environment:\n      EMPTY: ${NOTHING}\n      MODE: prod${MORE}"},
+		"variable that is a must":     {compose: "    environment:\n      MODE: ${MODE:?not set}", want: "web|MODE\n"},
+		"environment": {compose: `    environment:
+      MODE: ${MODE:-prod}
+      EMPTY: ${EMPTY:-}
+      URL: "http://${HOST:-db}:${DB_PORT:-5432}/a?b=c"
+      NOTHING:
+      FAR: ${FAR:-${NEAR:-x}}
+    labels:
+      - "traefik.http.routers.web.rule=Host('${DOMAIN:-shop.example.com}')"`, old: "MODE=prod", new: "MODE=prod\", \"FAR=x"},
+		"other environment": {compose: `    environment:
+      - MODE=${MODE:-prod}
+      - EMPTY
+      - NOTHING
+      - URL=${URL-x}
+      - FAR=${FAR:-${NEAR:-x}}`, old: "MODE=prod\", \"EMPTY=", new: "MODE=test\", \"EMPTY=1\", \"FAR=y", want: "web|MODE\nweb|EMPTY\nweb|URL\nweb|FAR\nweb|NEAR\n"},
+		"environment in one line": {compose: "    environment: {MODE: \"${MODE:-prod}\", URL: \"${URL:-x}\"}", want: "web|MODE\nweb|URL\n"},
+		"directories": {compose: `    volumes:
+      - ${DATA:-./data}:/data:ro
+      - ~/keys:/keys
+      - ${HOME}/keys:/keys
+      - type: bind
+        source: ${DATA:-./data}
+        target: /data
+      - ${DB:-db}:/db`},
+		"directory of the person":   {compose: "    volumes:\n      - ~/data:/data\n      - source: ~/data\n        target: /data\n      - ${HOME}/data:/data\n      - ${PWD}/data:/data", want: "web|~\nweb|HOME\nweb|PWD\n"},
+		"directory that .env names": {compose: "    volumes: [\"${PWD}/data:/data\"]", env: "PWD=HOST/srv/shop\n", want: "web|PWD\n"},
+		"other things": {compose: `    container_name: ${NAME:-shop-web-1}
+    user: "${ID:-1000}:${ID:-1000}"
+    hostname: ${NAME2:-web}
+    working_dir: ${DIR:-/app}
+    restart: ${RESTART:-always}
+    privileged: ${RIGHTS:-false}
+    command: serve --port ${PORT:-3000} "sh -c \"a && ${B:-b}\""
+    healthcheck:
+      test: ["CMD", "curl", "http://localhost:${PORT:-3000}/"]
+    logging:
+      options:
+        max-size: "${SIZE:-10m}"
+    extra_hosts: ["${DB:-db}:192.0.2.7"]
+    devices:
+      - ${USB:-/dev/ttyUSB0}:/dev/ttyUSB0
+    networks:
+      - ${NET:-proxy}
+    build:
+      context: ${SOURCE:-.}
+      args: {VERSION: "${VERSION:-2}"}`},
+		"command":                     {compose: "    command: >\n      serve\n      --port ${PORT:-3000}\n      ${MORE}\n    entrypoint: [\"/entry.sh\", \"${ENTRY:-x}\"]", want: "web|ENTRY\n"},
+		"size":                        {compose: "    mem_limit: ${MEM:-1g}", want: "web|MEM\n"},
+		"other service":               {compose: "    image: shop:1\n  db:\n    image: postgres:${DB_TAG:-16}", want: "db|DB_TAG\n"},
+		"password with a dollar sign": {compose: "    environment:\n      A: ab$cd12\n      MODE: pr$x$$", want: "web|...\n"},
+		"template":                    {compose: "    <<: *common\nx-common: &common\n  image: shop:${TAG:-1}\n  environment:\n    MODE: ${MODE:-test}\nname: ${PROJECT:-x}\nnetworks:\n  default:\n    name: ${NET:-proxy}\n  more:\n    name: ${NET2:-more}", want: "|MODE\n|NET2\n"},
+	} {
+		var box any
+		if err := json.Unmarshal([]byte(strings.ReplaceAll(strings.Replace(running, tc.old, tc.new, 1), "HOST/", h.dir+"/")), &box); err != nil {
+			t.Fatal(name, err)
+		}
+		var has strings.Builder
+		if err := inspect.Execute(&has, box); err != nil {
+			t.Fatal(name, err)
+		}
+		h.write("running", has.String())
+		h.write("srv/shop/compose.yml", "services:\n  web:\n"+tc.compose+"\n")
+		h.write("srv/shop/prod.env", strings.ReplaceAll(tc.env, "HOST", h.dir))
+		h.expect("echo '"+name+"'; emit_compose_files '"+h.labels("a1", "srv/shop", "compose.yml", "prod.env")+"' | sed -n 's/^unset|[^|]*|//p'", name+"\n"+tc.want)
+	}
 }

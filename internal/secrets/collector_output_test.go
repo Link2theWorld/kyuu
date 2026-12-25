@@ -56,7 +56,11 @@ var (
 		"services:", "  app:", "    environment: {", "      PRIVATE_KEY: \"§\", TOKEN: '§',", "      §: x, SETTINGS: {§: x}", "    }", "    privileged: true",
 	}, {
 		"services:", "  db:", "    environment:", "      PRIVATE_KEY: \"-----BEGIN RSA PRIVATE KEY-----", "§", "§: x", "  §: x", "    §: x", "-----END RSA PRIVATE KEY-----\"", "      TOKEN: \"§\"", "  app:", "    privileged: true",
+	}, {
+		"services:", "  app:", "    environment:", "      A: ${A:-§}", "      B: \"§ ${B-x § ${C:-§}} §\"", "      DB_PASSWORD: ${D:?§}", "      E: §$§$$§", "    command: x ${F:-§} x$§", "    labels: [\"a=${G:-§}\", \"§\"]", "    privileged: true",
 	}}
+	// What the containers of such files have.
+	linesOfBoxes = []string{"has app image=§", "has app command=sh -c § ", "has app A=§", "has app TEXT=§", "§", "set §=§", "has § A=§", "has app port 80/tcp {\"HostIp\":\"§\",\"HostPort\":\"§\"}"}
 	linesOfNginx = []string{
 		"user www-data;", "http {", "  # password = \"§\"", "  set $password \"§ §\"; set $token '§'; set $secret §;", "  proxy_set_header Authorization \"Basic §\"; # §",
 		"  proxy_set_header X-Api-Key", "    \"§\";", "  map $arg_token $known { default 0; \"§\" 1; § 1; root §; server_name §; }",
@@ -242,8 +246,10 @@ func TestCollectorPrintsNoValues(t *testing.T) {
 				t.Fatalf("Compose file %d: %v\n%s", i, err, text)
 			}
 			file := write(fmt.Sprintf("app%d/compose.yml", i), text)
+			write(fmt.Sprintf("app%d/.env", i), marked(linesOfDotenv, "%s"))
+			write("boxes", marked(linesOfBoxes, "%s"))
 			label := write("labels", "label c1 com.docker.compose.project.config_files="+file+"\nlabel c1 com.docker.compose.project.working_dir="+filepath.Dir(file))
-			run(shell, fmt.Sprintf("Compose file %d", i), definitions+"\nemit_compose_files \"$(cat \"$FILE\")\"", label, "|app|    privileged: true\n")
+			run(shell, fmt.Sprintf("Compose file %d", i), definitions+"\ndocker() { cat \"${FILE%/*}/boxes\"; }\nemit_compose_files \"$(cat \"$FILE\")\"", label, "|app|    privileged: true\n")
 		}
 		write("host/etc/shadow", "root:*:1::::::\nu0:$6$"+mark+"$x:1::::::\n")
 		write("host/etc/passwd", "root:x:0:0::/root:/bin/sh\nu0:x:1000:1000:"+mark+":/home/u0:/bin/sh\nu1:x:1001:1001::/home/u1:/bin/sh\n")

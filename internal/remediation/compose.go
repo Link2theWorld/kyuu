@@ -267,7 +267,7 @@ func (r *composeRun) make(c HostContainer, what containerChange) []core.PlanNote
 	case c.Engine == "podman":
 		return byHand()
 	case len(c.Unset) > 0:
-		return []core.PlanNote{note("unset_vars", "name", c.Name, "names", strings.Join(c.Unset, ", "), "file", c.envFiles()[0])}
+		return r.unset(c)
 	case r.host.lacks("compose") && r.host.lacks("docker-compose"):
 		return []core.PlanNote{note("need_compose")}
 	}
@@ -310,6 +310,26 @@ func (r *composeRun) make(c HostContainer, what containerChange) []core.PlanNote
 	p.read = append(p.read, fmt.Sprint(c.ComposeLines))
 	p.changes, p.want = append(p.changes, changes...), append(p.want, what.want(c.ComposeService)...)
 	return nil
+}
+
+// unset says what to do about variables that only the shell had that started a container.
+func (r *composeRun) unset(c HostContainer) (notes []core.PlanNote) {
+	var own, lost []string
+	for _, name := range c.Unset {
+		if slices.Contains([]string{"~", "HOME", "USER", "LOGNAME", "PWD", "PATH", "SHELL", "MAIL", "TERM"}, name) {
+			own = append(own, name)
+		} else {
+			lost = append(lost, name)
+		}
+	}
+	if len(own) > 0 {
+		notes = append(notes, note("own_vars", "name", c.Name, "names", strings.Join(own, ", ")))
+	}
+	if len(lost) > 0 {
+		show := `docker inspect -f '{{.Config.Image}} {{json .HostConfig.PortBindings}}{{range .Config.Env}}{{println}}{{.}}{{end}}' ` + shellWord(c.Name)
+		notes = append(notes, note("unset_vars", "name", c.Name, "names", strings.Join(lost, ", "), "file", c.envFiles()[0], "command", r.host.command([]step{{run: show}})))
+	}
+	return notes
 }
 
 var (

@@ -148,7 +148,6 @@ uses a1 /dev/ttyUSB0
 uses a1 net:wg0
 litellm a1 none
 env a1 OPENAI_API_KEY
-env a1 AZURE_API_KEY=
 label a1 com.docker.compose.project=gw
 label a1 com.docker.compose.service=gw
 label a1 com.docker.compose.project.working_dir=/srv/gw
@@ -157,11 +156,10 @@ label a1 com.docker.compose.project.environment_file=prod.env
 compose|/srv/gw/compose.yml|1||services:
 compose|/srv/gw/compose.yml|2|db|  db:
 compose|/srv/gw/compose.yml|9|gw|  gw:
-unset|/srv/gw/compose.yml|gw|OPENAI_API_KEY|OPENAI_API_KEY
-unset|/srv/gw/compose.yml|gw|AZURE_API_KEY|AZURE_API_KEY
-unset|/srv/gw/compose.yml|gw|TAG|
-unset|/srv/gw/compose.yml|db|PORT|
-unset|/srv/gw/compose.yml||SUFFIX|
+unset|/srv/gw/compose.yml|gw|OPENAI_API_KEY
+unset|/srv/gw/compose.yml|gw|TAG
+unset|/srv/gw/compose.yml|db|PORT
+unset|/srv/gw/compose.yml||SUFFIX
 ===KYUU_END===
 `)
 	if err != nil {
@@ -178,9 +176,8 @@ unset|/srv/gw/compose.yml||SUFFIX|
 		"confined":              "true",
 		"compose_env_files":     "[prod.env]",
 		"compose_lines":         "[/srv/gw/compose.yml:1:services: /srv/gw/compose.yml:9:  gw:]",
-		// AZURE_API_KEY is empty in the container too, and PORT belongs to another service.
-		"compose_unset": "[OPENAI_API_KEY TAG SUFFIX]",
-		"ai_config":     "map[MASTER_KEY:none]",
+		"compose_unset":         "[OPENAI_API_KEY TAG SUFFIX]", // PORT belongs to another service
+		"ai_config":             "map[MASTER_KEY:none]",
 	} {
 		if got := fmt.Sprint(gw[key]); got != want {
 			t.Errorf("%s: got %s, want %s", key, got, want)

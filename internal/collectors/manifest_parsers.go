@@ -320,8 +320,8 @@ type ContainerRuntimeEntry struct {
 	ServiceFile    string
 	// ComposeLines are the lines of the service in its Compose files that set ports, rights and variables.
 	ComposeLines []ComposeLine
-	// ComposeUnset are variables in the Compose files that were taken from the shell that started the
-	// container: started from another shell, it loses them.
+	// ComposeUnset are variables in the Compose files that .env does not set, and that give the container something
+	// else than it has when it is made again.
 	ComposeUnset []string
 	// Uses holds the devices that programs of the container have open, "net:" with the interfaces they made,
 	// and "containers" when they run containers.
