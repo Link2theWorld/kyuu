@@ -264,6 +264,7 @@ EOF
 		},
 	}, "/metrics/")
 	route(setup{template: remediation.TemplateRequestLimit, name: "nginx", about: "nginx sends /api/ on to a program", rule: "zt05.missing_rate_limit", asset: ":ratelimit:", withheld: "request_limit",
+		skip:   map[string]string{"ubuntu-22.04": "nginx-light of this release cannot limit requests"},
 		attack: func(h *host) error { return visit(h, "for i in $(seq 30); do get $to/api/ || exit 1; done") },
 		works: func(h *host) error {
 			return visit(h, "for i in 1 2 3 4 5 6; do if get $to/api/; then exit 0; fi; sleep 1; done; exit 1")
