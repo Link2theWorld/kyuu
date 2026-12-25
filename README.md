@@ -29,7 +29,7 @@
 
 KYUU inspects Linux and Windows servers, VPS instances, Docker hosts, Coolify/Dokploy/Portainer stacks, 1Panel and BT Panel servers, self-hosted AI services, Kubernetes clusters, cloud accounts, identity providers, and Active Directory over **read-only SSH and read-only APIs**. It ranks the N-day vulnerabilities that are actually reachable, finds orphan SSH keys and offboarded users, scores pragmatic Zero Trust across 6 concrete laws, drafts outbound egress allowlists, plants two-tier canary traps, traps automated scanners in an isolated AI tarpit, and seals Ed25519-signed DFIR evidence bundles. With a separate write identity, it blocks exposed AI service ports, out-of-band egress, and addresses that use internal decoys, and disables backdoored Open WebUI tools and LiteLLM keys; every action can be rolled back.
 
-No Elasticsearch. No Kafka. No Neo4j. No host agent required. One static Go binary + embedded SQLite (`<150 MB` daemon RAM).
+No Elasticsearch. No Kafka. No Neo4j. No host agent required. One static Go binary + embedded SQLite (`~35 MB` RAM at rest).
 
 <div align="center">
 
@@ -219,7 +219,7 @@ KYUU is designed for operators who want broad defensive coverage from a single b
 
 | Capability | **KYUU** | Wazuh / ELK SIEM | Trivy / Vuls | Lynis | CrowdSec | OpenCanary / Canarytokens |
 |---|---|---|---|---|---|---|
-| **Deployment footprint** | Single Go binary + SQLite (`<150 MB` RAM) | Multi-node indexer + manager + host agents | CLI / CI scanner | Host shell script | Host agent + LAPI | Dedicated honeypot / server |
+| **Deployment footprint** | Single Go binary + SQLite (`~35 MB` RAM at rest) | Multi-node indexer + manager + host agents | CLI / CI scanner | Host shell script | Host agent + LAPI | Dedicated honeypot / server |
 | **Agentless read-only SSH audit** | Yes (forced-command & ephemeral `sh -s`) | Requires host agent | Vuls: Yes · Trivy: Repo/image | Local execution | Requires host agent | No |
 | **Reachable N-day ranking (KEV + EPSS)** | Yes (socket + firewall + proxy + cloud SG) | CVE inventory | Yes (image/OS/repo) | Partial | No | No |
 | **Orphan SSH keys & IdP offboarding cross-audit** | Yes (Host + GitHub/GitLab + Workspace/Entra/Okta) | Custom rules | No | Local checks | No | No |
@@ -283,7 +283,7 @@ flowchart LR
 
 ### Six design red lines
 
-1. **Zero heavy dependencies (SQLite-only):** Pure-Go embedded SQLite (`modernc.org/sqlite`) in WAL mode. Daemon stays under 150 MB RAM; scan peak stays under 512 MB.
+1. **Zero heavy dependencies (SQLite-only):** Pure-Go embedded SQLite (`modernc.org/sqlite`) in WAL mode. The daemon takes about 35 MB of RAM at rest, 85 MB while it reads 200 log lines a second, and up to 190 MB in a flood of 5,000 a second; scan peak stays under 512 MB.
 2. **Deterministic-first, optional LLM (`--no-llm` parity):** Vulnerability matching, reachability grading, Zero Trust scoring, DFIR detection, and Top-5 ranking are 100% deterministic. `--no-llm` emits identical findings, fingerprints, remediation commands, and push order.
 3. **Read-only collection, separate write identity:** Collection uses only restricted read-only credentials. Writes go only through the `kyuu-enforce` identity the operator installs on each target, the opt-in Cloudflare WAF token, the admin keys in `enforcement.ai_apps`, and opt-in `--auto-contain` on the host KYUU runs on. Every write has a rollback, firewall rules expire, and each action is appended to the SHA-256 hash-chain Audit Ledger (`.kyuu/audit_ledger.jsonl`) before it runs. Remediation commands, egress allowlists, account lockdowns, and canary deployment bundles remain human-reviewed command blocks, diffs, or scripts.
 4. **Raw data stays local:** External LLMs and MCP clients never receive raw files, configs, logs, or plaintext secrets. Outbound data passes through two-layer semantic redaction (`IP_PUB_01`, `HOST_01`, `USER_01`, `PATH_01`) with Vault-encrypted local restore.
@@ -293,6 +293,8 @@ flowchart LR
 ---
 
 ## Core capabilities
+
+The commands that KYUU proposes for a Linux server are tried on real systems first: does the problem go away, does the service still work, can you still log in, does the undo work. [See the results](docs/FIXES.md).
 
 ### 1. Reachable N-day exposure
 - Offline OSV (with the advisories of Debian, Ubuntu, Red Hat, Rocky Linux, AlmaLinux, and Alpine), CISA KEV, and FIRST EPSS matching using `dpkg`, `apk`, `rpm`, and SemVer comparators.
@@ -806,6 +808,7 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 | [v0.4 Multi-Agent Defense & Cryptographic DFIR](docs/MULTI_AGENT_DFIR.md) | `kyuu defend`, L0→L1→L2 resolution, 6-agent blackboard, Ed25519 + STIX 2.1 evidence bags, self-hosted AI service forensics, and Forensic-Freeze-Before-Contain |
 | [Architecture Specification](docs/ARCHITECTURE.md) | Pipeline diagram, Finding lifecycle, Windows collection and write channel, redaction & prompt-injection boundary, 6-law Zero Trust engine, egress, ChatOps, Dashboard, MCP, and tarpit isolation |
 | [Plugin Developer Guide](docs/PLUGIN_GUIDE.md) | `<100 LoC` Go tutorials for `Collector`, `Notifier`, `Rule`, `RemediationTemplate`, and `TrapPlugin` |
+| [Fixes Tried on Real Systems](docs/FIXES.md) & [Fix Lab](docs/FIXLAB.md) | What became of each fix on Ubuntu, Debian, and Rocky Linux: audit, fix, audit again, restart, undo. One command runs it again |
 | [Abuse Reports](docs/ABUSE_REPORTS.md) | `kyuu abuse`: who is reported, what the letters say, and how they leave |
 | [Operator Troubleshooting](docs/TROUBLESHOOTING.md) & [FAQ](docs/FAQ.md) | `kyuu-enforce` rollback, SSH `known_hosts`, Docker proxy, Windows partial collection, MCP vault unlock, and bilingual Q&A |
 | [Demo Lab Guide](demo/README.md) | Offline 3-host golden set, 15-person SaaS team fixture, and isolated Docker Compose lab |

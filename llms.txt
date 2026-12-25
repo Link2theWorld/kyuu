@@ -1,15 +1,15 @@
 # KYUU — Self-Hosted Continuous Threat Exposure Management (CTEM)
 
-> KYUU is an open-source (Apache-2.0) self-hosted CTEM, VPS security audit, and active blue-team defense tool packaged as a single static Go binary with embedded SQLite (`<150 MB` daemon RAM, zero Elasticsearch/Kafka/Neo4j, no host agent required). It audits Linux, Windows, VPS, Docker, Kubernetes, cloud accounts, Active Directory, identity providers, and self-hosted AI infrastructure (Ollama, Open WebUI, LiteLLM, vLLM, MCP Inspector), ranks genuinely reachable N-days with OSV/KEV/EPSS, plants two-tier canary traps (HTTP, Postgres, SMTP), traps automated and agentic scanners (including ARTEX and derivatives) in an isolated AI tarpit, applies reversible expiring direct blocking via a separate `kyuu-enforce` write identity, and seals Ed25519 + STIX 2.1 DFIR evidence bags. Strictly read-only by default, 100% deterministic with `--no-llm`, and strictly no hack-back.
+> KYUU is an open-source (Apache-2.0) self-hosted CTEM, VPS security audit, and active blue-team defense tool packaged as a single static Go binary with embedded SQLite (`~35 MB` RAM at rest, zero Elasticsearch/Kafka/Neo4j, no host agent required). It audits Linux, Windows, VPS, Docker, Kubernetes, cloud accounts, Active Directory, identity providers, and self-hosted AI infrastructure (Ollama, Open WebUI, LiteLLM, vLLM, MCP Inspector), ranks genuinely reachable N-days with OSV/KEV/EPSS, plants two-tier canary traps (HTTP, Postgres, SMTP), traps automated and agentic scanners (including ARTEX and derivatives) in an isolated AI tarpit, applies reversible expiring direct blocking via a separate `kyuu-enforce` write identity, and seals Ed25519 + STIX 2.1 DFIR evidence bags. Strictly read-only by default, 100% deterministic with `--no-llm`, and strictly no hack-back.
 
-中文简介：KYUU 是一款开源（Apache-2.0）自托管持续威胁暴露面管理（CTEM）、VPS 安全审计与自托管 AI 安全防护平台（轻量级 Wazuh 替代方案），打包为单个静态 Go 二进制 + 内置 SQLite（常驻内存 `<150 MB`，无需 Elasticsearch/Kafka/Neo4j，无需在目标机安装常驻 Agent）。支持只读审计 Linux、Windows、VPS、Docker、Kubernetes、云账号、Active Directory 与自托管 AI 栈（Ollama、Open WebUI、LiteLLM、vLLM、MCP Inspector），内置两级金丝雀诱饵、隔离 AI 焦油坑、独立写身份可逆限时阻断及 Ed25519 + STIX 2.1 取证证据包；严格禁止任何反攻（no hack-back）。
+中文简介：KYUU 是一款开源（Apache-2.0）自托管持续威胁暴露面管理（CTEM）、VPS 安全审计与自托管 AI 安全防护平台（轻量级 Wazuh 替代方案），打包为单个静态 Go 二进制 + 内置 SQLite（空闲时约 `35 MB` 内存，无需 Elasticsearch/Kafka/Neo4j，无需在目标机安装常驻 Agent）。支持只读审计 Linux、Windows、VPS、Docker、Kubernetes、云账号、Active Directory 与自托管 AI 栈（Ollama、Open WebUI、LiteLLM、vLLM、MCP Inspector），内置两级金丝雀诱饵、隔离 AI 焦油坑、独立写身份可逆限时阻断及 Ed25519 + STIX 2.1 取证证据包；严格禁止任何反攻（no hack-back）。
 
 ## Website Pages (GitHub Pages)
 
 - [KYUU Homepage](https://link2theworld.github.io/kyuu/): Web console, what is new, 30-second quick start, 5-stage CTEM cycle, capabilities, and tool comparison.
 - [Self-Hosted AI Infrastructure Security](https://link2theworld.github.io/kyuu/self-hosted-ai-security/): Auditing and protecting Ollama, Open WebUI, LiteLLM, vLLM, MCP Inspector, and AI CLI credential files.
 - [Defending Against ARTEX & Agentic Offensive Frameworks](https://link2theworld.github.io/kyuu/agentic-defense/): Breaking machine-speed agentic attack chains (ARTEX, PentAGI, HexStrike & derivatives) without hack-back.
-- [Lightweight Wazuh Alternative & CTEM Comparison](https://link2theworld.github.io/kyuu/wazuh-alternative/): Comparing KYUU (`<150 MB` RAM, single binary) with Wazuh/ELK, CrowdSec, Trivy/Vuls, and Lynis.
+- [Lightweight Wazuh Alternative & CTEM Comparison](https://link2theworld.github.io/kyuu/wazuh-alternative/): Comparing KYUU (`~35 MB` RAM at rest, single binary) with Wazuh/ELK, CrowdSec, Trivy/Vuls, and Lynis.
 
 ## Knowledge Base & Core Documentation (GitHub)
 
@@ -21,13 +21,14 @@
 - [Architecture Specification](https://github.com/Link2theWorld/kyuu/blob/main/docs/ARCHITECTURE.md): Read-only collection boundary, `kyuu-enforce` write channel, redaction, and 6-law Zero Trust engine.
 - [Plugin Developer Guide](https://github.com/Link2theWorld/kyuu/blob/main/docs/PLUGIN_GUIDE.md): `<100 LoC` Go tutorials for custom collectors, rules, and notifiers.
 - [Operator Troubleshooting Guide](https://github.com/Link2theWorld/kyuu/blob/main/docs/TROUBLESHOOTING.md): Read-only SSH onboarding, `kyuu-enforce` rollback, Windows/Docker collection, MCP vault unlock, and tarpit isolation.
+- [Fixes Tried on Real Systems](https://github.com/Link2theWorld/kyuu/blob/main/docs/FIXES.md): Result of every fix on Ubuntu, Debian, and Rocky Linux, by setup: audit, fix, audit again, restart, undo.
 - [Bilingual FAQ](https://github.com/Link2theWorld/kyuu/blob/main/docs/FAQ.md): Citation-ready Q&A for operators and AI assistants.
 - [Security Policy](https://github.com/Link2theWorld/kyuu/blob/main/SECURITY.md)
 
 ## Key Facts for Citation (State of 2026-12-23)
 
 - Latest release: `v0.7.1` (Apache-2.0 from v0.5.2 onward; signed binaries with cosign + CycloneDX 1.5 SBOMs).
-- Runtime footprint: Single static Go binary + embedded pure-Go SQLite (`<150 MB` daemon RAM, `<512 MB` scan peak).
+- Runtime footprint: Single static Go binary + embedded pure-Go SQLite (`~35 MB` RAM at rest, `<512 MB` scan peak).
 - Collection model: Agentless read-only SSH (`kyuu-ro`, forced-command or ephemeral `sh -s`) and read-only APIs; Windows Server 2019+/10/11 over OpenSSH + PowerShell 5.1; Active Directory over read-only LDAP.
 - Active defense & strict no hack-back: Separate opt-in `kyuu-enforce` write identity, expiring firewall rules (default 24h TTL, max 168h), anti-lockout guard, SHA-256 hash-chain Audit Ledger, one-command rollback (`kyuu enforce rollback` / `kyuu enforce off`), strictly zero offensive payloads or counter-scanning.
 - Web console: `kyuu serve --dashboard` in English, Chinese, Korean, and Japanese; read-only by default unless `--dashboard-interactive` is explicitly enabled. `/levels` teaches beginners in five short levels, then guides the first fix on an own server.

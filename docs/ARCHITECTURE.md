@@ -11,7 +11,7 @@ v0.2 adds egress audit, Cloudflare, ChatOps, Linear, CI gates, and a read-only W
 ### Resource constraints
 
 - **Storage:** Embedded SQLite in WAL mode (`.kyuu/kyuu.db`), encrypted credential vault (`.kyuu/vault.enc`), and append-only SHA-256 hash-chain ledger (`.kyuu/audit_ledger.jsonl`). Zero external database or queue clusters. The tarpit keeps its own SQLite telemetry file inside its isolated container.
-- **Memory budget:** Control-plane `kyuu serve` resident memory under 150 MB (including the optional dashboard and ChatOps bots); `kyuu audit` scan peak under 512 MB (excluding optional local LLM processes such as Ollama). The tarpit container is capped at 128 MB.
+- **Memory budget:** `kyuu serve` with the console takes about 35 MB at rest, 85 MB while it reads 200 log lines a second from 5,000 visitors, and up to 190 MB in a flood of 5,000 lines a second; `kyuu audit` scan peak under 512 MB (excluding optional local LLM processes such as Ollama). The tarpit container is capped at 128 MB.
 - **Static compilation:** `CGO_ENABLED=0 go build` produces a standalone binary runnable inside `gcr.io/distroless/static-debian12:nonroot` (UID/GID `65532`).
 
 ### Repository package map
@@ -35,7 +35,11 @@ v0.2 adds egress audit, Cloudflare, ChatOps, Linear, CI gates, and a read-only W
 | `internal/zerotrust` | v0.1 Zero Trust rules (`ZT-02`, `ZT-06`, plus `ZT-01` secret linkage) and coverage-paired scorer |
 | `internal/ztv2` | Full 6-law engine (`EvaluateAllLaws`), opt-in `ZT-04` TCP-handshake east-west collector, and static-only `ZT-05` route and token policy collector |
 | `internal/remediation` | Deterministic `RemediationTemplate` library and `--no-llm` factual explanation formatter |
+| `internal/fixlab` | Tries the templates on real systems in containers and writes [FIXES.md](FIXES.md). See [FIXLAB.md](FIXLAB.md) |
 | `internal/traps` | Module 5 trap recommender, 4 two-tier `TrapPlugin` implementations, human-executed bundle planner (`deploy.sh`, `rollback.sh`, defanged diff), and HMAC-verified HTTP callback receiver |
+| `internal/website` | Reads the settings of nginx, Apache, and Caddy: which websites hand out a file and which program answers for them |
+| `internal/anomaly` | Reads website and SSH logs as they grow, tells attacks from visitors, keeps the addresses of the owner, and wakes the defense once per attack |
+| `internal/abuse` | Attackers in the logs, the abuse address of their network, and the letters to it. A letter leaves when a person sends it |
 | `internal/containment` | Direct blocking: candidates from findings and decoy events, the deterministic execute / ask / refuse classifier with the anti-lockout guard, the enforcer (ledger before action, trial, TTL renewal and expiry, approval queue, multi-step rollback, comparison of the records with the servers every minute), and the typed `KYUU-ENFORCE/1` request and receipt |
 | `internal/aiapps` | Open WebUI and LiteLLM admin API clients used by direct blocking: disable and restore tools and functions, block and unblock virtual keys by stored hash or fingerprint |
 | `internal/llm` | Module 6 two-layer semantic placeholder `Redactor`, untrusted delimiter and strict JSON schema guard, Claude (official Anthropic Go SDK), OpenAI-compatible (OpenAI, Gemini, DeepSeek, vLLM), Ollama and opt-in CLI clients (Claude Code, Codex, Antigravity), offline API-key provider detection, token budget enforcement and read-only `AskEngine` |
@@ -505,6 +509,8 @@ sequenceDiagram
 
 - **Signature checks:** Slack uses HMAC-SHA256 over `v0:<timestamp>:<body>` with a 5-minute replay window. Discord uses Ed25519 over `<timestamp><body>` with the application public key.
 - **Approver allowlist:** `Authorizer` normalizes platform user IDs and rejects any actor outside the list. Both outcomes are written to the ledger before the action runs; without a ledger, mutations return `ErrAuditLedgerRequired`.
+- **One answer for an attack:** requests to block sources of the same attack go out as one message. Its buttons, `kyuu enforce approve atk_…` and the console call `Enforcer.AnswerAttack`: the answer covers every source that waits, and for 24 hours each new one that does the same. A person who denied or undid a block is asked again before that source is blocked.
+- **Lists of sources:** more than 12 sources of one attack within an hour become one action, `block_sources`, with up to 20,000 addresses, each with an end of its own. Every address passes the same checks as a single one. A flood asks once in every mode.
 - **WAF gate invariants:** disabled by default (`ErrWAFActionDisabled`); requires a WAF token vault reference distinct from the read-only token (`ErrSeparateWAFTokenRequired`); rejects private, loopback, and malformed IPs (`ErrInvalidAttackerIP`); defaults to `managed_challenge` and a 7-day TTL. `kyuu approve` uses the same gate with channel `cli`.
 - **Revocation:** Applied rules from one-shot `kyuu approve` and interactive Slack approvals are persisted to `.kyuu/cloudflare_waf_rules.json` (`0600`) so `kyuu serve` can run `RevokeExpired` across separate processes and delete rules past `expires_at`. The ledger entry follows the deletion, and a broken ledger does not hold it up. The description of a rule in Cloudflare holds its request ID and expiry too: `RemoveForgotten` uses it, at startup and hourly, to delete rules whose record was lost.
 - **Rules of the user:** the gate reads the ruleset first, adds rules one at a time under the ruleset ID, and never replaces the list. It deletes or restores only rules that carry the description of KYUU, and changes only those that it added (`ErrWAFRuleNotOwned`).

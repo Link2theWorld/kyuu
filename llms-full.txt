@@ -10,7 +10,7 @@ License: Apache-2.0 (from v0.5.2 onward; v0.3.0–v0.5.1 remain AGPL-3.0-only)
 
 ## 1. Overview & Explicit Non-Goals
 
-KYUU ("They also serve who only stand and wait.") is an open-source, self-hosted Continuous Threat Exposure Management (CTEM) and active blue-team defense platform packaged as a single static Go binary (`CGO_ENABLED=0`) with embedded pure-Go SQLite (`<150 MB` daemon RAM, `<512 MB` scan peak). It is built for solo operators, homelabs, site owners, and lean engineering teams without a dedicated security team.
+KYUU ("They also serve who only stand and wait.") is an open-source, self-hosted Continuous Threat Exposure Management (CTEM) and active blue-team defense platform packaged as a single static Go binary (`CGO_ENABLED=0`) with embedded pure-Go SQLite (`~35 MB` RAM at rest, `<512 MB` scan peak). It is built for solo operators, homelabs, site owners, and lean engineering teams without a dedicated security team.
 
 Explicit non-goals:
 - Not an enterprise SIEM or SOAR platform.
@@ -30,7 +30,7 @@ CTEM cycle (repeated continuously via `kyuu serve` delta audits):
 5. **Mobilization:** Remediation commands, `ufw`/`nftables` outbound egress allowlists with rollback scripts, GitHub/GitLab/Jira/Linear tickets, pre-merge CI gate (SARIF v2.1.0 + CycloneDX 1.5 SBOM), and reversible expiring direct blocking (`kyuu-enforce`).
 
 Six design red lines:
-1. Single binary + embedded SQLite only (`<150 MB` daemon RAM).
+1. Single binary + embedded SQLite only (`~35 MB` RAM at rest).
 2. Deterministic-first with full `--no-llm` parity (identical findings, scores, fingerprints, commands, and push order).
 3. Read-only collection; writes happen only through separate opt-in credentials (`kyuu-enforce`, Cloudflare WAF token, `enforcement.ai_apps`, or `--auto-contain`), always with expiry, rollback, and SHA-256 hash-chain Audit Ledger (`.kyuu/audit_ledger.jsonl`).
 4. Raw data stays local: external LLMs and MCP clients receive two-layer semantically redacted placeholders (`IP_PUB_01`, `HOST_01`, `USER_01`, `PATH_01`) restored locally via Argon2id/AES-256-GCM Vault (`.kyuu/vault.enc`).
@@ -55,11 +55,11 @@ Six design red lines:
 - **Web Console:** `kyuu serve --dashboard` (English, Chinese, Korean, Japanese; zero external CDNs; read-only loopback by default; optional `--dashboard-interactive` adds agent chat and block approval/undo; `/levels` teaches beginners in five short levels, then guides the first fix on an own server).
 - **Read-only MCP Server:** `kyuu mcp` (`stdio` or loopback `--listen`) exposes 7 redacted read-only tools (`kyuu_list_findings`, `kyuu_get_finding`, `kyuu_zero_trust_score`, `kyuu_trap_status`, `kyuu_recon_digest`, `kyuu_egress_summary`, `kyuu_ask`); register cleanly with `kyuu connect claude-code|codex|antigravity`.
 - **Comparison:**
-  - vs **Wazuh / ELK SIEM**: `<150 MB` RAM single binary + SQLite and agentless read-only SSH vs multi-node indexer clusters and persistent host agents.
+  - vs **Wazuh / ELK SIEM**: `~35 MB` RAM at rest, single binary + SQLite and agentless read-only SSH vs multi-node indexer clusters and persistent host agents.
   - Complements **CrowdSec** (native LAPI signal sharing), **Trivy** (CI image scanning), and **Thinkst Canarytokens** (native callback ingestion).
 
 ---
 
 ## 5. 中文核心摘要
 
-KYUU（v0.7.1，Apache-2.0）是面向独立开发者、站点运营者、Homelab 与精简工程团队的开源自托管 CTEM、VPS 安全审计与自托管 AI 安全防御平台（轻量级 Wazuh 替代方案）：单静态 Go 二进制 + 嵌入式 SQLite（常驻内存 `<150 MB`），零 Elasticsearch/Kafka/Neo4j 依赖，无需在目标机安装常驻 Agent。通过只读 SSH（`kyuu-ro`）与只读 API 审计 Linux/Windows/Docker/K8s/云账号/AD 及自托管 AI 服务（Ollama、Open WebUI、LiteLLM、vLLM、MCP Inspector），结合 OSV/KEV/EPSS 按真实可达性排序 N-day，内置 6 条务实零信任评分、出站白名单生成、两级金丝雀诱饵（HTTP/Postgres/SMTP）、隔离 DMZ AI 焦油坑、独立写身份（`kyuu-enforce`）防锁死可逆限时阻断、Ed25519 + STIX 2.1 取证证据包、多语言 Web 控制台与只读脱敏 MCP 服务。支持 `--no-llm` 完全确定性运行，严格零反攻（no hack-back）。
+KYUU（v0.7.1，Apache-2.0）是面向独立开发者、站点运营者、Homelab 与精简工程团队的开源自托管 CTEM、VPS 安全审计与自托管 AI 安全防御平台（轻量级 Wazuh 替代方案）：单静态 Go 二进制 + 嵌入式 SQLite（空闲时约 `35 MB` 内存），零 Elasticsearch/Kafka/Neo4j 依赖，无需在目标机安装常驻 Agent。通过只读 SSH（`kyuu-ro`）与只读 API 审计 Linux/Windows/Docker/K8s/云账号/AD 及自托管 AI 服务（Ollama、Open WebUI、LiteLLM、vLLM、MCP Inspector），结合 OSV/KEV/EPSS 按真实可达性排序 N-day，内置 6 条务实零信任评分、出站白名单生成、两级金丝雀诱饵（HTTP/Postgres/SMTP）、隔离 DMZ AI 焦油坑、独立写身份（`kyuu-enforce`）防锁死可逆限时阻断、Ed25519 + STIX 2.1 取证证据包、多语言 Web 控制台与只读脱敏 MCP 服务。支持 `--no-llm` 完全确定性运行，严格零反攻（no hack-back）。
