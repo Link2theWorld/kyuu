@@ -152,13 +152,14 @@ func TestUpgradePackageWithoutCommands(t *testing.T) {
 		"nothing with the version": {
 			sshHost("rocky", "firewalld", nil), map[string]any{"manager": "rpm", "packages": []string{"device-mapper"}, "versioned_apart": []string{"device-mapper"}}, "2", "update_by_hand", "nginx",
 		},
-		"kernel not started":    {debian, map[string]any{"kernel": true, "waits_for_restart": "6.1.119-1"}, "2", "kernel_waits", "6.1.119-1"},
-		"image":                 {debian, map[string]any{"manager": "container_image", "container": "llm"}, "2", "image_update", "container llm"},
-		"version of a service":  {debian, map[string]any{"manager": "service_version"}, "2", "update_by_hand", "to 2 or later"},
-		"Alpine Linux":          {sshHost("alpine", "", nil), map[string]any{"manager": "apk"}, "2", "update_by_hand", "nginx"},
-		"kernel without a meta": {debian, map[string]any{"kernel": true, "packages": []string{}}, "2", "update_by_hand", "nginx"},
-		"odd package name":      {debian, map[string]any{"packages": []string{"nginx --reinstall"}}, "2", "update_by_hand", "nginx"},
-		"no host":               {nil, nil, "2", "no_access", "kyuu init"},
+		"kernel not started":     {debian, map[string]any{"kernel": true, "waits_for_restart": "6.1.119-1"}, "2", "kernel_waits", "6.1.119-1"},
+		"service in a container": {debian, map[string]any{"manager": "service_version", "container": "llm"}, "2", "image_update", "container llm"},
+		"image":                  {debian, map[string]any{"manager": "container_image", "container": "llm"}, "2", "image_update", "container llm"},
+		"version of a service":   {debian, map[string]any{"manager": "service_version"}, "2", "update_by_hand", "to 2 or later"},
+		"Alpine Linux":           {sshHost("alpine", "", nil), map[string]any{"manager": "apk"}, "2", "update_by_hand", "nginx"},
+		"kernel without a meta":  {debian, map[string]any{"kernel": true, "packages": []string{}}, "2", "update_by_hand", "nginx"},
+		"odd package name":       {debian, map[string]any{"packages": []string{"nginx --reinstall"}}, "2", "update_by_hand", "nginx"},
+		"no host":                {nil, nil, "2", "no_access", "kyuu init"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := packageFinding(tc.evidence)

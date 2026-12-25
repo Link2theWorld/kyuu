@@ -137,9 +137,8 @@ func (h *Host) untilFixed(evidence map[string]any) []core.PlanNote {
 func (h *Host) whyNoUpdate(f core.Finding, pkg string, pkgs []string, fixed string) core.PlanNote {
 	str := func(key string) string { return sanitizeParam(stringFromEvidence(f.Evidence, key)) }
 	switch held := sliceFromEvidence(f.Evidence, "held"); {
-	case str("manager") == "container_image":
-		name := str("container")
-		return note("image_update", "name", name, "package", pkg, "fixed", fixed)
+	case str("container") != "":
+		return note("image_update", "name", str("container"), "package", pkg, "fixed", fixed)
 	case str("waits_for_restart") != "":
 		return note("kernel_waits", "version", str("waits_for_restart"))
 	case h.Family() != "debian" && h.Family() != "rhel" || str("manager") != "dpkg" && str("manager") != "rpm" ||
