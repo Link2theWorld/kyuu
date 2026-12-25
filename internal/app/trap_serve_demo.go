@@ -74,7 +74,6 @@ type ServeOptions struct {
 	ChatOps              bool
 	AutoContain          string
 	ForensicsDir         string
-	ContainmentDrivers   *containment.Drivers
 	OnAutoResponse       func(IntrusionResponseSummary)
 	ReadyCh              chan<- string
 	DashboardReadyCh     chan<- string
@@ -803,6 +802,19 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		return err
 	}
 
+	// checkRT compares the servers with the records. The actions of `kyuu enforce apply` need that without any
+	// enforcement in kyuu.yaml too.
+	checkRT, err := newEnforcementRuntime(g, cfg, enforcementOptions{
+		Vault:     vault,
+		Ledger:    ledger,
+		Notifiers: reg.Notifiers(),
+		Host:      opts.EnforcementChannel,
+	})
+	if err != nil {
+		return err
+	}
+	defer checkRT.Close()
+
 	var autoResponder *IntrusionAutoResponder
 	if strings.TrimSpace(opts.AutoContain) != "" || strings.TrimSpace(opts.ForensicsDir) != "" || opts.OnAutoResponse != nil {
 		respVault := vault
@@ -810,16 +822,16 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			respVault, _ = OpenVaultIfNeeded(g, cfg, true)
 		}
 		autoResponder, err = NewIntrusionAutoResponder(IntrusionAutoResponderConfig{
-			AutoContainMode:    opts.AutoContain,
-			ForensicsDir:       opts.ForensicsDir,
-			AppConfig:          cfg,
-			Vault:              respVault,
-			Ledger:             ledger,
-			HTTPClient:         g.HTTPClient,
-			ContainmentDrivers: opts.ContainmentDrivers,
-			Clock:              g.nowUTC,
-			Out:                writeOut,
-			OnCompleted:        opts.OnAutoResponse,
+			AutoContainMode: opts.AutoContain,
+			ForensicsDir:    opts.ForensicsDir,
+			AppConfig:       cfg,
+			Vault:           respVault,
+			Ledger:          ledger,
+			HTTPClient:      g.HTTPClient,
+			Enforcer:        checkRT.enforcer,
+			Clock:           g.nowUTC,
+			Out:             writeOut,
+			OnCompleted:     opts.OnAutoResponse,
 		})
 		if err != nil {
 			return err
@@ -828,16 +840,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 
 	var enforceRT *enforcementRuntime
 	if cfg.EnforcementEnabled() {
-		enforceRT, err = newEnforcementRuntime(g, cfg, enforcementOptions{
-			Vault:     vault,
-			Ledger:    ledger,
-			Notifiers: reg.Notifiers(),
-			Host:      opts.EnforcementChannel,
-		})
-		if err != nil {
-			return err
-		}
-		defer enforceRT.Close()
+		enforceRT = checkRT
 	}
 	var (
 		dashMu  sync.RWMutex
@@ -875,9 +878,11 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			writeOut(" KYUU enforce · error · " + core.SanitizeUntrustedText(err.Error(), 240))
 		}
 	}
-	sweepEnforcement := func() {
-		if enforceRT != nil {
+	sweepEnforcement := func(ctx context.Context, findings bool) {
+		if findings && enforceRT != nil {
 			logEnforcement(enforceRT.sweep(ctx))
+		} else {
+			logEnforcement(checkRT.enforcer.ExpireDue(ctx))
 		}
 	}
 
@@ -1105,7 +1110,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	sweepWAF := func() {
 		now := g.nowUTC()
 		_, err := revokeExpiredWAFRules(ctx, cfg, wafGate, now)
-		if wafGate.Enabled() && now.Sub(wafSwept) >= time.Hour {
+		if wafGate.CanRemove() && now.Sub(wafSwept) >= time.Hour {
 			wafSwept = now
 			_, sweepErr := wafGate.RemoveForgotten(ctx, now)
 			err = errors.Join(err, sweepErr)
@@ -1152,6 +1157,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			Store:       st,
 			Ledger:      ledger,
 			EnforceRT:   enforceRT,
+			Enforcer:    checkRT.enforcer,
 			AutoDefSvc:  autoDefSvc,
 			Interactive: dashboardInteractive,
 			Publish:     publishDashEvent,
@@ -1199,6 +1205,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			Abuse:             abuseSvc,
 			Locked:            locked.Load,
 			Coverage:          resultStore{st, cfg}.Coverage,
+			OnUse:             noteConsoleUse(ctx, st, g.nowUTC),
 			Command:           g.commandLine,
 			ZeroTrustEvaluator: func(eval core.EvalContext, fs []core.Finding) core.ZeroTrustScore {
 				return ztv2.EvaluateAllLaws(ctx, eval, fs)
@@ -1269,7 +1276,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			}
 			defer st.Close()
 		}
-		sweepEnforcement()
+		sweepEnforcement(ctx, true)
 		if opts.FlushRecon {
 			if err := flushRecon(true); err != nil {
 				return err
@@ -1422,13 +1429,30 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	defer dailyTicker.Stop()
 	wafExpiryTicker := time.NewTicker(time.Minute)
 	defer wafExpiryTicker.Stop()
-	var enforceTick <-chan time.Time
-	if enforceRT != nil {
-		enforceTicker := time.NewTicker(enforceRT.sweepInterval())
-		defer enforceTicker.Stop()
-		enforceTick = enforceTicker.C
-		sweepEnforcement()
-	}
+
+	// The servers are read beside this loop, one round at a time: one that does not answer holds up nothing else.
+	sweepCtx, stopSweeps := context.WithCancel(ctx)
+	defer stopSweeps()
+	audited := make(chan struct{}, 1)
+	enforceWG.Go(func() {
+		minute := time.NewTicker(time.Minute)
+		defer minute.Stop()
+		renewals := time.NewTicker(checkRT.sweepInterval())
+		defer renewals.Stop()
+		sweepEnforcement(sweepCtx, true)
+		for {
+			select {
+			case <-sweepCtx.Done():
+				return
+			case <-minute.C:
+				sweepEnforcement(sweepCtx, false)
+			case <-renewals.C:
+				sweepEnforcement(sweepCtx, true)
+			case <-audited:
+				sweepEnforcement(sweepCtx, true)
+			}
+		}
+	})
 
 	finishAudit := func(err error) {
 		if err != nil {
@@ -1455,7 +1479,10 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 				autoDefSvc.SubmitFacts(ctx, cfFacts)
 			}
 		}
-		sweepEnforcement()
+		select {
+		case audited <- struct{}{}:
+		default:
+		}
 	}
 
 	shutdownAll := func() {
@@ -1501,19 +1528,14 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			if ctx.Err() == nil {
 				finishAudit(err)
 			}
-		case <-enforceTick:
-			sweepEnforcement()
 		case <-wafExpiryTicker.C:
 			sweepWAF()
 			if autoDefSvc != nil {
-				_, _ = autoDefSvc.ExpireDue(ctx)
+				_ = autoDefSvc.ExpireWAF(ctx)
 			}
 		case <-dailyTicker.C:
 			_, _ = st.PruneRetention(ctx, cfg.Storage.RetentionDays, g.nowUTC())
 			_ = purgeInferenceCaptures(ctx, cfg, st, g.nowUTC())
-			if autoResponder != nil {
-				_, _ = autoResponder.Engine().RevokeExpired(ctx, g.nowUTC())
-			}
 			_ = flushRecon(false)
 		}
 	}

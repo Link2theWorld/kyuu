@@ -13,7 +13,7 @@ import (
 
 // TestExistingWAFRuleOutputUnchanged compares compiled output with a golden file generated from the
 // code before behavior rules existed (origin/main 5798a1d). Inputs without behavior conditions must
-// keep producing the same bytes.
+// keep producing the same bytes. Since then only the lifetime of the nginx rules was added.
 func TestExistingWAFRuleOutputUnchanged(t *testing.T) {
 	guard := WAFRuleGuard{
 		ProtectedCIDRs: []netip.Prefix{

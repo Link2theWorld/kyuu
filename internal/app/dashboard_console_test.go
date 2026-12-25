@@ -204,9 +204,12 @@ func TestDashboardConsoleControllerEndToEnd(t *testing.T) {
 	}
 
 	// POST rollback -> becomes rolled_back!
-	rr = postLoopback("/api/v1/enforcement/"+pendingID+"/rollback", `{"reason":"verified safe"}`)
+	rr = postLoopback("/api/v1/enforcement/"+pendingID+"/rollback", `{"reason":"mistake"}`)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("POST rollback status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if undone, err := st.GetEnforcementRecord(ctx, pendingID); err != nil || undone.Ended != core.EndedMistake {
+		t.Fatalf("the reason of the person is lost: %+v %v", undone, err)
 	}
 
 	// POST enforcement off -> observe mode, then on -> resumes

@@ -246,6 +246,8 @@ const T = {
   notNow: ['现在不执行拦截。先把拦截方式切到“{mode}”。', 'Blocking is off right now. Switch it to “{mode}” first.', '지금은 차단을 실행하지 않습니다. 먼저 차단 방식을 “{mode}” 모드로 바꾸세요.', '現在、ブロックは実行されません。先にブロック方法を「{mode}」に切り替えてください。'],
   handled: ['这个动作已经处理过了。', 'This action was already handled.', '이미 처리된 조치입니다.', 'この操作は処理済みです。'],
   ruleChanged: ['规则按现在的设置变了，这一条没有执行。新的规则等你批准。', 'The rule changed under the current settings, so this one was not applied. The new rule needs your approval.', '현재 설정에 따라 규칙이 바뀌어 이 규칙은 적용하지 않았습니다. 새 규칙을 승인해 주세요.', '現在の設定で規則が変わったため、これは適用していません。新しい規則を承認してください。'],
+  oldScript: ['{host} 上的 KYUU 脚本是旧版。在 {host} 上重新运行 kyuu-target-init.sh --enforce。', 'The KYUU script on {host} is of an earlier version. Run kyuu-target-init.sh --enforce on {host} again.', '{host}의 KYUU 스크립트가 이전 버전입니다. {host}에서 kyuu-target-init.sh --enforce를 다시 실행하세요.', '{host} の KYUU スクリプトが古い版です。{host} で kyuu-target-init.sh --enforce をもう一度実行してください。'],
+  notAddress: ['这不是一个地址。网段最大到 /16（IPv4）或 /32（IPv6）。', 'This is not an address. A network can be /16 (IPv4) or /32 (IPv6) at most.', '주소가 아닙니다. 네트워크는 /16(IPv4) 또는 /32(IPv6)까지 됩니다.', 'アドレスではありません。ネットワークは /16（IPv4）か /32（IPv6）までです。'],
   unconfirmed: ['结果还没确认，几分钟后再看。', 'Not confirmed yet. Check again in a few minutes.', '아직 결과가 확인되지 않았습니다. 몇 분 후 다시 확인하세요.', '結果はまだ確認できていません。数分後にもう一度確認してください。'],
   chatBusy: ['这次任务还在进行。', 'This task is still running.', '아직 작업이 진행 중입니다.', 'まだ作業中です。'],
   signIn: ['登录已过期，请重新登录。', 'Your session has expired. Sign in again.', '로그인이 만료되었습니다. 다시 로그인하세요.', 'ログインの有効期限が切れました。もう一度ログインしてください。'],
@@ -345,15 +347,16 @@ export const COPY_KEYS = Object.keys(T);
 export const REASONS = {
   runtime: 'noRuntime', host: 'noHost', edge: 'noEdge', local_waf: 'noLocalWaf', no_channel: 'lByHand',
   waf_modify: 'noModify', approver: 'noApprover', paused: 'notNow', handled: 'handled', late: 'xLate',
-  refused: 'xRefused', changed: 'ruleChanged', unconfirmed: 'unconfirmed', busy: 'chatBusy', sign_in: 'signIn',
-  offline: 'offline',
+  refused: 'xRefused', changed: 'ruleChanged', unconfirmed: 'unconfirmed', old_script: 'oldScript', address: 'notAddress',
+  busy: 'chatBusy', sign_in: 'signIn', offline: 'offline',
 };
 
+export const fill = (text, v) => text.replace(/\{(\w+)\}/g, (_, k) => v?.[k] ?? '');
 export function makeT(lang) {
   const at = Math.max(0, LANGS.findIndex((l) => l.id === lang));
   const t = (key, v) => {
     if (!T[key]) throw new Error(`missing copy: ${key}`);
-    return T[key][at].replace(/\{(\w+)\}/g, (_, k) => v?.[k] ?? '');
+    return fill(T[key][at], v);
   };
   return Object.assign(t, { at, lang: LANGS[at] });
 }

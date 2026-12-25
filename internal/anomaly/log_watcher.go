@@ -73,9 +73,19 @@ type LogTailWatcherConfig struct {
 	Correlator     *MultiStageCorrelator
 	Clock          func() time.Time
 	OnAnomaly      func(context.Context, AnomalyEvent)
+	OnKeyLogin     func(context.Context, KeyLogin) // called before the anomalies of the same log
+	OnVisitors     func(context.Context, Visitors) // the same, about once an hour for each address
 	OnNotice       func(context.Context, Notice)
 	DecoyPaths     func(context.Context) ([]string, error) // where KYUU answers itself, asked for before each round
 	OnUnread       func(LogError)                          // Run found that it cannot read a log; not repeated until it could read it again
+}
+
+// KeyLogin is an SSH login with a key, which nobody gets by guessing.
+type KeyLogin struct {
+	IP      string
+	Account string
+	Host    string // the computer that logged it, see MetaLogHost
+	At      time.Time
 }
 
 type tailFileState struct {
@@ -87,10 +97,17 @@ type tailFileState struct {
 	lastInfo          os.FileInfo
 
 	// Of an access log.
-	format  logFormat
-	sites   logSites
-	traffic surgeWatch
-	notices []Notice // of the lines that were read last
+	format   logFormat
+	sites    logSites
+	traffic  surgeWatch
+	visitors logVisitors
+}
+
+// logNews is what lines show besides anomalies.
+type logNews struct {
+	keyLogins []KeyLogin
+	visitors  []Visitors
+	notices   []Notice
 }
 
 // LogTailWatcher reads Nginx/Caddy access logs (Common, Combined, JSON) and OpenSSH auth logs
@@ -102,6 +119,8 @@ type LogTailWatcher struct {
 	targetID     string
 	clock        func() time.Time
 	onAnomaly    func(context.Context, AnomalyEvent)
+	onKeyLogin   func(context.Context, KeyLogin)
+	onVisitors   func(context.Context, Visitors)
 	onNotice     func(context.Context, Notice)
 	decoyPaths   func(context.Context) ([]string, error)
 	onUnread     func(LogError)
@@ -114,6 +133,7 @@ type LogTailWatcher struct {
 	sshLRU     *list.List
 	sshSources map[string]*sshSourceWindow
 	sshSalt    [16]byte
+	news       logNews // of the lines that were read last
 }
 
 // NewLogTailWatcher validates paths and creates a read-only production log tailer.
@@ -158,6 +178,8 @@ func NewLogTailWatcher(cfg LogTailWatcherConfig) (*LogTailWatcher, error) {
 		targetID:     core.SanitizeUntrustedText(strings.TrimSpace(cfg.TargetID), 128),
 		clock:        clk,
 		onAnomaly:    cfg.OnAnomaly,
+		onKeyLogin:   cfg.OnKeyLogin,
+		onVisitors:   cfg.OnVisitors,
 		onNotice:     cfg.OnNotice,
 		decoyPaths:   cfg.DecoyPaths,
 		onUnread:     cfg.OnUnread,
@@ -331,9 +353,15 @@ func (w *LogTailWatcher) Run(ctx context.Context) error {
 }
 
 func (w *LogTailWatcher) pollFile(ctx context.Context, st *tailFileState) (int, bool, error) {
-	batch, notices, advanced, err := w.readLines(ctx, st)
+	batch, news, advanced, err := w.readLines(ctx, st)
+	for _, l := range news.keyLogins {
+		w.onKeyLogin(ctx, l)
+	}
+	for _, v := range news.visitors {
+		w.onVisitors(ctx, v)
+	}
 	if w.onNotice != nil && ctx.Err() == nil {
-		for _, n := range notices {
+		for _, n := range news.notices {
 			w.onNotice(ctx, n)
 		}
 	}
@@ -349,13 +377,13 @@ func (w *LogTailWatcher) pollFile(ctx context.Context, st *tailFileState) (int, 
 }
 
 // readLines reads what is new in a log and returns what it shows, and whether there may be more.
-func (w *LogTailWatcher) readLines(ctx context.Context, st *tailFileState) ([]AnomalyEvent, []Notice, bool, error) {
+func (w *LogTailWatcher) readLines(ctx context.Context, st *tailFileState) ([]AnomalyEvent, logNews, bool, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	batch, advanced, err := w.readFileEvents(ctx, st)
-	notices := st.notices
-	st.notices = nil
-	return batch, notices, advanced, err
+	news := w.news
+	w.news = logNews{}
+	return batch, news, advanced, err
 }
 
 func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) ([]AnomalyEvent, bool, error) {
@@ -378,6 +406,9 @@ func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) 
 			st.skippingOversized = false
 			if !st.isSSH {
 				w.learnFormat(st, info, max(0, info.Size()-logSample))
+				if w.onVisitors != nil {
+					w.lookBack(st, info)
+				}
 			}
 			return nil, false, nil
 		}
@@ -589,6 +620,7 @@ type parsedAccessLog struct {
 	StatusCode         int
 	ResponseBytes      int
 	UserAgent          string
+	Forwarded          string // the visitor that a proxy names
 	ContentType        string
 	Upgrade            string
 	ProxyBypassHeaders []string
@@ -601,6 +633,7 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState)
 	if !ok || entry.SourceIP == "" {
 		return nil
 	}
+	w.noteVisitorsLocked(st, entry)
 	if entry.StatusCode >= 200 && entry.StatusCode < 300 || entry.StatusCode == http.StatusNotModified {
 		st.sites.answered(strings.ToLower(entry.Host), entry.SourceIP)
 	}
@@ -693,7 +726,7 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState)
 			n.At = entry.Timestamp
 		}
 		n.TargetID, n.Hostname, n.LogHost = w.targetID, host, logHost
-		st.notices = append(st.notices, n)
+		w.news.notices = append(w.news.notices, n)
 	}
 	if !ok {
 		return events
@@ -732,8 +765,17 @@ func (w *LogTailWatcher) processSSHLineLocked(line string) (AnomalyEvent, bool) 
 	if !ok {
 		return AnomalyEvent{}, false
 	}
+	host := core.SanitizeUntrustedText(rec.host, 128)
+	if w.onKeyLogin != nil && rec.kind == sshKindAccepted && sshKeyMethod(rec.method) {
+		// A line that is read as it is written tells the time better than its text, which has no zone in most logs.
+		at := w.clock().UTC()
+		if !w.startAtEnd && rec.ts.Before(at) {
+			at = rec.ts
+		}
+		w.news.keyLogins = append(w.news.keyLogins, KeyLogin{IP: rec.ip, Account: sanitizeSSHAccount(rec.user), Host: host, At: at})
+	}
 	ev, ok := w.processSSHRecordLocked(rec)
-	if host := core.SanitizeUntrustedText(rec.host, 128); ok && host != "" {
+	if ok && host != "" {
 		ev.Metadata[MetaLogHost] = host
 	}
 	return ev, ok
@@ -1026,6 +1068,7 @@ func parseJSONAccessLogLine(line string, fallbackNow time.Time) (parsedAccessLog
 			}
 		}
 	}
+	out.Forwarded = forwardedFor(hdrs.Get("X-Forwarded-For"))
 	out.Markers = tarpit.InspectRequest(tarpit.RequestInspection{RawTarget: rawTarget, Host: out.Host, Header: hdrs})
 	return out, true
 }
