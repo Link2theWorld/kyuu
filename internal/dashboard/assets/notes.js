@@ -251,6 +251,13 @@ const NOTES = {
   app_key_ids: ['新加的是这些：{ids}', 'These were added: {ids}', '새로 추가된 키: {ids}', '追加されたキー: {ids}'],
   app_delete_command: ['否则在浏览器里打开 Azure Cloud Shell，在里面删掉这把密钥。删掉后恢复不了：{command}', 'Otherwise open Azure Cloud Shell in the browser and delete the key there. This cannot be undone: {command}', '그렇지 않으면 브라우저에서 Azure Cloud Shell을 열고 키를 지우세요. 되돌릴 수 없습니다: {command}', 'そうでなければ、ブラウザで Azure Cloud Shell を開き、そこでキーを削除します。元には戻せません: {command}'],
   waf_rule: ['装好更新之前，可以先让 Cloudflare 拦住这类请求：{page}。表达式填 {expression}，动作选 {action}。', 'Until the update is installed, a rule of Cloudflare can stop these requests: {page}. The expression is {expression}, the action {action}.', '업데이트를 설치하기 전까지 Cloudflare 규칙으로 이런 요청을 막을 수 있습니다: {page}. 표현식은 {expression}, 동작은 {action}입니다.', '更新を入れるまでの間、Cloudflare のルールでこうしたリクエストを止められます: {page}。式は {expression}、アクションは {action} です。'],
+
+  // What the check of a repository finds, see internal/ci
+  repo_take_out: ['在 {file} 里，从 {name} 去掉：{options}', 'In {file}, take this out of {name}: {options}', '{file}에서 {name}의 다음 항목을 빼세요: {options}', '{file} で {name} から次を外します: {options}'],
+  repo_only_needed: ['如果里面的程序要用某个设备或某项权限，只单独给它那一项。', 'If its program needs a device or a capability, give it only that one.', '안의 프로그램에 특정 장치나 권한이 필요하면 그것만 주세요.', '中のプログラムに特定のデバイスや権限が必要なら、それだけを与えます。'],
+  repo_read_only: ['在 {file} 里，把 {name} 的这些目录改成只读挂载，或者去掉：{paths}', 'In {file}, mount these read-only in {name}, or take them out: {paths}', '{file}에서 {name}의 다음 경로를 읽기 전용으로 마운트하거나 빼세요: {paths}', '{file} で {name} の次のパスを読み取り専用でマウントするか、外します: {paths}'],
+  repo_not_root: ['在 {file} 里，让 {name} 用普通用户运行：{options}。程序要写的文件，得归这个用户所有。', 'In {file}, let {name} run as an ordinary user: {options}. The files that its program writes have to belong to that user.', '{file}에서 {name}을(를) 일반 사용자로 실행하세요: {options}. 프로그램이 쓰는 파일은 그 사용자의 것이어야 합니다.', '{file} で {name} を一般ユーザーで動かします: {options}。プログラムが書き込むファイルは、そのユーザーの所有にします。'],
+  repo_image_user: ['在 {file} 的最后一个阶段，让程序用普通用户运行：{options}。程序要写的文件，得归这个用户所有。', 'In the last stage of {file}, let the program run as an ordinary user: {options}. The files that it writes have to belong to that user.', '{file}의 마지막 단계에서 프로그램을 일반 사용자로 실행하세요: {options}. 프로그램이 쓰는 파일은 그 사용자의 것이어야 합니다.', '{file} の最後のステージで、プログラムを一般ユーザーで動かします: {options}。プログラムが書き込むファイルは、そのユーザーの所有にします。'],
 };
 
 export const NOTE_CODES = Object.keys(NOTES);

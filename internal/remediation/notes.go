@@ -264,6 +264,13 @@ var notes = map[string]string{
 	"app_key_ids":           "These were added: {ids}",
 	"app_delete_command":    "Otherwise open Azure Cloud Shell in the browser and delete the key there. This cannot be undone: {command}",
 	"waf_rule":              "Until the update is installed, a rule of Cloudflare can stop these requests: {page}. The expression is {expression}, the action {action}.",
+
+	// What the check of a repository finds, see internal/ci
+	"repo_take_out":    "In {file}, take this out of {name}: {options}",
+	"repo_only_needed": "If its program needs a device or a capability, give it only that one.",
+	"repo_read_only":   "In {file}, mount these read-only in {name}, or take them out: {paths}",
+	"repo_not_root":    "In {file}, let {name} run as an ordinary user: {options}. The files that its program writes have to belong to that user.",
+	"repo_image_user":  "In the last stage of {file}, let the program run as an ordinary user: {options}. The files that it writes have to belong to that user.",
 }
 
 // Notes returns the sentences that plans use, by code.

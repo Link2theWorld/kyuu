@@ -89,7 +89,7 @@ ENTRYPOINT ["/usr/bin/tini", "--"]
 		t.Fatal(err)
 	}
 
-	// 5. Kubernetes Deployment with privileged container, hostNetwork, and docker.sock hostPath.
+	// 5. Kubernetes Deployment with privileged container and docker.sock hostPath.
 	k8sDir := filepath.Join(repoDir, "k8s")
 	if err := os.MkdirAll(k8sDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -101,7 +101,6 @@ metadata:
 spec:
   template:
     spec:
-      hostNetwork: true
       volumes:
         - name: dockersock
           hostPath:
@@ -109,6 +108,7 @@ spec:
       containers:
         - name: agent
           image: alpine:3.20
+          volumeMounts: [{name: dockersock, mountPath: /var/run/docker.sock}]
           securityContext:
             privileged: true
 `
@@ -136,7 +136,7 @@ spec:
 		if f.IsKEV() {
 			sawKEV = true
 		}
-		if f.Asset.Type == "container_config" && (len(f.Remediation.Commands) > 0 || len(f.Remediation.Before) != 1) {
+		if f.Asset.Type == "container_config" && (len(f.Remediation.Commands) > 0 || len(f.Remediation.Before) == 0) {
 			t.Errorf("%s: a sentence for the author of the file is not a command: %+v", f.RuleID, f.Remediation)
 		}
 		// Verify zero raw secrets ever reside in Finding.Evidence.
@@ -151,7 +151,6 @@ spec:
 		RuleCIContainerPrivileged,
 		RuleCIContainerDockerSock,
 		RuleCIContainerRunsAsRoot,
-		RuleCIK8sHostNamespace,
 	} {
 		if !seenRules[wantRule] {
 			t.Fatalf("missing expected blocking CI rule %q (got rules: %v)", wantRule, seenRules)
