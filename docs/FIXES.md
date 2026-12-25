@@ -186,6 +186,9 @@ Not tried: it has no commands: it is a setting at Cloudflare.
 
 | Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| nginx sends /metrics/ on to a program | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> |
+
+1. If not, add auth_basic, auth_basic_user_file at line 7 of /etc/nginx/conf.d/app.conf and apply the change.
 
 ## An address that answers without a limit
 
@@ -193,6 +196,10 @@ Not tried: it has no commands: it is a setting at Cloudflare.
 
 | Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| nginx sends /api/ on to a program | n/a<sup>1</sup> | ✓ by hand<sup>2</sup> | ✓ by hand<sup>2</sup> | ✓ by hand<sup>2</sup> | ✓ by hand<sup>2</sup> | ✓ by hand<sup>2</sup> | ✓ by hand<sup>2</sup> | ✓ by hand<sup>2</sup> |
+
+1. nginx-light of this release cannot limit requests
+2. nginx sends app.example.com/api/ on as often as somebody asks. Add limit_req (http: limit_req_zone) at line 7 of /etc/nginx/conf.d/app.conf and apply the change.
 
 ## Logins that never end
 
@@ -206,6 +213,8 @@ Not tried: it has no commands: it names the setting, the file and the line.
 
 | Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A program that removed its own file from /var/tmp, started from a login | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause |
+| A program that never had a file | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause |
 
 ## A shell below a service
 
@@ -213,6 +222,8 @@ Not tried: it has no commands: it names the setting, the file and the line.
 
 | Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| An application in Python started a shell | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause |
+| A page of a PHP website started a shell, nginx and PHP-FPM | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause |
 
 ## A program with the name of a system process
 
@@ -220,6 +231,7 @@ Not tried: it has no commands: it names the setting, the file and the line.
 
 | Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A program in a home directory calls itself [kworker/u8:1-events] | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause |
 
 ## A program with a connection that speaks against it
 
@@ -227,6 +239,16 @@ Not tried: it has no commands: it names the setting, the file and the line.
 
 | Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A service is connected to an unknown address, which its owner then puts into egress.malicious_ips | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| A shell that a page of a PHP website started is connected to an unknown address | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause |
+| A service uses the bare address of a provider | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>3</sup> | no commands<sup>4</sup> |
+| A service is connected to port 4444 of an unknown address | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
+| A program in /var/tmp is connected to an unknown address | ✓ pause+nft | ✓ pause+nft | ✓ pause+nft | ✓ pause+nft | ✓ pause+nft | ✓ pause+nft | ✓ pause+nft | ✓ pause+nft |
+
+1. updater is connected to 198.51.100.52:443. If you know this service, add 198.51.100.52:443 to egress.approved_endpoints in kyuu.yaml. If not, add 198.51.100.52 to egress.malicious_ips. Then run kyuu forensics capture again: for an address in the second list it has the commands that refuse it.
+2. updater is connected to 198.51.100.51:443. If you know this service, add 198.51.100.51:443 to egress.approved_endpoints in kyuu.yaml. If not, add 198.51.100.51 to egress.malicious_ips. Then run kyuu forensics capture again: for an address in the second list it has the commands that refuse it.
+3. updater is connected to 198.51.100.50:443. If you know this service, add 198.51.100.50:443 to egress.approved_endpoints in kyuu.yaml. If not, add 198.51.100.50 to egress.malicious_ips. Then run kyuu forensics capture again: for an address in the second list it has the commands that refuse it.
+4. updater is connected to 198.51.100.54:443. If you know this service, add 198.51.100.54:443 to egress.approved_endpoints in kyuu.yaml. If not, add 198.51.100.54 to egress.malicious_ips. Then run kyuu forensics capture again: for an address in the second list it has the commands that refuse it.
 
 ## A library that every program loads
 
@@ -234,6 +256,7 @@ Not tried: it has no commands: it names the setting, the file and the line.
 
 | Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| /etc/ld.so.preload, which chattr locks, names an unknown library and one of a package | ✓ library | ✓ library | ✓ library | ✓ library | ✓ library | ✓ library | ✓ library | ✓ library |
 
 ## Something suspicious that starts by itself
 
@@ -241,6 +264,16 @@ Not tried: it has no commands: it names the setting, the file and the line.
 
 | Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sshd asks a program which keys may log in | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> | ✓ by hand<sup>1</sup> |
+| /etc/cron.d/php runs a program from /var/tmp every minute | ✓ cron | ✓ cron | ✓ cron | ✓ cron | ✓ cron | ✓ cron | ✓ cron | ✓ cron |
+| The crontab of an account downloads a script and runs it | ✓ cron | ✓ cron | ✓ cron | ✓ cron | ✓ cron | ✓ cron | ✓ cron | ✓ cron |
+| A copy of bash in /usr/local/bin gives everybody the rights of root | ✓ file | ✓ file | ✓ file | ✓ file | ✓ file | ✓ file | ✓ file | ✓ file |
+| A service runs a program from /var/tmp and starts it again whenever it ends | ✓ service | ✓ service | ✓ service | ✓ service | ✓ service | ✓ service | ✓ service | ✓ service |
+| A line that somebody added to the settings of nginx runs a program from /var/tmp | ✓ service line | ✓ service line | ✓ service line | ✓ service line | ✓ service line | ✓ service line | ✓ service line | ✓ service line |
+| In the login script of the administrator, sudo is another program | ✓ login script | ✓ login script | ✓ login script | ✓ login script | ✓ login script | ✓ login script | ✓ login script | ✓ login script |
+| A timer starts a service that downloads a script and runs it | ✓ service | ✓ service | ✓ service | ✓ service | ✓ service | ✓ service | ✓ service | ✓ service |
+
+1. Line 1 of /etc/ssh/sshd_config lets a program decide which SSH keys may log in: AuthorizedKeysCommand /opt/helper/keys
 
 ## A script of unknown origin in a website
 
@@ -248,6 +281,7 @@ Not tried: it has no commands: it names the setting, the file and the line.
 
 | Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A PHP file among the pictures that visitors upload, nginx and PHP-FPM | ✓ files | ✓ files | ✓ files | ✓ files | ✓ files | ✓ files | ✓ files | ✓ files |
 
 ## Traces of an attack program
 
@@ -255,6 +289,8 @@ Not tried: it has no commands: it names the setting, the file and the line.
 
 | Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| An account of the name that an attack program uses, with an SSH key | ✓ account | ✓ account | ✓ account | ✓ account | ✓ account | ✓ account | ✓ account | ✓ account |
+| A file of the name that an attack program uses, in /var/tmp | ✓ files | ✓ files | ✓ files | ✓ files | ✓ files | ✓ files | ✓ files | ✓ files |
 
 ## A container whose files were changed
 
@@ -262,6 +298,7 @@ Not tried: it has no commands: it names the setting, the file and the line.
 
 | Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A container with a script in its website that its image does not have, docker-socket-proxy | ✓ docker | ✓ docker | ✓ docker | ✓ docker | ✓ docker | ✓ docker | ✓ docker | ✓ docker |
 
 ## A tunnel tool in a capture
 

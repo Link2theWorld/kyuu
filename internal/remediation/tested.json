@@ -21,6 +21,184 @@
       "Vultr (stand-in)"
     ]
   },
+  "DFIR-01/capture-and-terminate-volatile-process": {
+    "pause": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "DFIR-02/contain-service-shell-breakout": {
+    "pause": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "DFIR-03/remove-ld-preload-hook": {
+    "library": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "DFIR-04/quarantine-persistence-artifact": {
+    "cron": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "file": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "login script": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "service": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "service line": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "DFIR-05/quarantine-and-rebuild-tampered-container": {
+    "docker": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "DFIR-06/sever-c2-egress-and-quarantine-binary": {
+    "nft": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "pause": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "pause+nft": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "DFIR-15/preserve-and-remove-web-script": {
+    "files": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "DFIR-16/preserve-and-trace-probe-artifact": {
+    "account": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "files": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "DFIR-19/capture-disguised-process": {
+    "pause": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
   "EGRESS-02/block-anomalous-egress": {
     "nft": [
       "Ubuntu 22.04",
