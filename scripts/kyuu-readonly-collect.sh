@@ -857,7 +857,11 @@ app_index() {
     # gt_has, "place|path" in each line. The index is read here because git runs programs that the settings of a
     # repository name.
     gt_has=""; gt_index="$1/index"
-    if ! disk_file "$_ap_r" "${1#"$_ap_r"}/config" || ! grep -q '^\[remote ' "$_ap_r$rp_path"; then return 0; fi
+    if ! disk_file "$_ap_r" "${1#"$_ap_r"}/config"; then
+        if [ -e "$1/config" ]; then echo "unread|$2/config|cannot be read"; fi
+        return 0
+    fi
+    if ! grep -q '^\[remote ' "$_ap_r$rp_path"; then return 0; fi
     if grep -Eiq '^[[:space:]]*objectformat[[:space:]]*=[[:space:]]*sha256' "$_ap_r$rp_path"; then echo "unread|$2/index|SHA-256"; return 0; fi
     if [ ! -L "$gt_index" ] && [ ! -e "$gt_index" ]; then return 0; fi
     if ! disk_file "$_ap_r" "${gt_index#"$_ap_r"}"; then echo "unread|$2/index|cannot be read"; return 0; fi
@@ -893,11 +897,12 @@ app_git() {
     # $1 real path, $2 real base, $3 display path, $4 size: puts into gt_said which repository tracks the file, if that
     # has a copy elsewhere, and whether it has another version of the file.
     gt_said=""; _gt_d="${1%/*}"
-    until real_path "$_ap_r" "${_gt_d#"$_ap_r"}/.git" && [ -d "$_ap_r$rp_path" ]; do
+    until real_path "$_ap_r" "${_gt_d#"$_ap_r"}/.git" && [ -e "$_ap_r$rp_path" ]; do
         if [ "$_gt_d" = "$2" ] || [ -z "$_gt_d" ]; then return 0; fi
         _gt_d="${_gt_d%/*}"
     done
     _gt_n="${3%"${1#"$_gt_d"}"}"
+    if [ ! -d "$_ap_r$rp_path" ]; then echo "unread|$_gt_n/.git|its repository is elsewhere"; return 0; fi
     if [ "$_gt_d" != "$gt_repo" ]; then gt_repo="$_gt_d"; app_index "$_ap_r$rp_path" "$_gt_n/.git"; fi
     case "$NL$gt_has$NL" in *"|${1#"$_gt_d"/}$NL"*) ;; *) return 0 ;; esac
     _gt_at=$(printf '%s\n' "$gt_has" | APP_PATH="${1#"$_gt_d"/}" awk '{ i = index($0, "|") } substr($0, i + 1) == ENVIRON["APP_PATH"] { print substr($0, 1, i - 1); exit }')

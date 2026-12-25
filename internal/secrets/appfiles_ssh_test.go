@@ -333,12 +333,16 @@ func TestFilesOfARepository(t *testing.T) {
 		"srv/mono":     {".env", "shop/y.env", "old/shop/x.env", "api/compose.yml", deep, "skipped/.env", "changed/.env"},
 		"srv/mono/own": {"prod.env"},
 		"opt/pipe":     {".env"},
+		"opt/closed":   {".env"},
+		"opt/sha256":   {".env"},
+		"opt/linked":   {".env"},
 	}
-	for _, repo := range []string{"srv/mono", "srv/mono/own", "opt/pipe"} {
+	options := map[string][]string{"opt/sha256": {"--object-format=sha256"}, "opt/linked": {"--separate-git-dir", filepath.Join(root, "srv/linked.git")}}
+	for _, repo := range []string{"srv/mono", "srv/mono/own", "opt/pipe", "opt/closed", "opt/sha256", "opt/linked"} {
 		for _, file := range tracked[repo] {
 			write(repo + "/" + file)
 		}
-		git(repo, "init", "-q")
+		git(repo, append([]string{"init", "-q"}, options[repo]...)...)
 		git(repo, append([]string{"add"}, tracked[repo]...)...)
 		git(repo, "remote", "add", "origin", "https://git.example.com/x.git")
 	}
@@ -355,6 +359,9 @@ func TestFilesOfARepository(t *testing.T) {
 	if err := syscall.Mkfifo(index, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(filepath.Join(root, "opt/closed/.git/config"), 0); err != nil {
+		t.Fatal(err)
+	}
 	lines := appFiles(t, root, "", "")
 	want := []string{
 		"git|/srv/mono/.env|/srv/mono", "git|/srv/mono/" + deep + "|/srv/mono", "git|/srv/mono/api/compose.yml|/srv/mono", "git|/srv/mono/changed/.env|/srv/mono|differs",
@@ -364,8 +371,10 @@ func TestFilesOfARepository(t *testing.T) {
 	if got := kinds(lines, "git"); got != strings.Join(want, "\n") {
 		t.Errorf("lines\n%s\nwant\n%s", got, strings.Join(want, "\n"))
 	}
-	if got := kinds(lines, "unread"); got != "unread|/opt/pipe/.git/index|cannot be read" {
-		t.Errorf("not read %q", got)
+	unread := "unread|/opt/closed/.git/config|cannot be read\nunread|/opt/linked/.git|its repository is elsewhere\n" +
+		"unread|/opt/pipe/.git/index|cannot be read\nunread|/opt/sha256/.git/index|SHA-256"
+	if got := kinds(lines, "unread"); got != unread {
+		t.Errorf("not read\n%s\nwant\n%s", got, unread)
 	}
 }
 
