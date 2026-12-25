@@ -14,7 +14,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -177,6 +179,17 @@ type FileRecord struct {
 	NoUserFound bool
 	Parents     []DirInfo
 	Entries     []Entry
+}
+
+// PathIsFixed reports whether no other account than root can put something else in the place of the file.
+func (f FileRecord) PathIsFixed() bool {
+	if len(f.Parents) == 0 {
+		return false
+	}
+	if above := path.Dir(f.Parents[0].Path); above != "/" && above != "." {
+		return false // nothing is known about who can change it
+	}
+	return !slices.ContainsFunc(f.Parents, func(d DirInfo) bool { return d.UID != 0 || ParseMode(d.Mode)&0o022 != 0 })
 }
 
 // Fingerprint returns the truncated SHA-256 fingerprint used for credential values.
@@ -417,6 +430,9 @@ func fileData(f FileRecord, collectedAt time.Time) map[string]any {
 		"ref_count":          refs,
 		"encrypted_count":    encrypted,
 		"truncated":          f.Truncated,
+	}
+	if f.PathIsFixed() {
+		data["path_is_fixed"] = true
 	}
 	if f.Group != "" {
 		data["group_name"] = f.Group

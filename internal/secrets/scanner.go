@@ -752,6 +752,10 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 				"estimated_age_days": h.EstimatedAgeDays,
 				"in_repository":      repository,
 			}
+			if !repository {
+				// Without /proc, as on a Mac, a command cannot look at a file that it has opened.
+				data["owner_uid"], data["path_is_fixed"] = file.UID, file.PathIsFixed() || runtime.GOOS != "linux"
+			}
 			factKey := h.Location + ":" + intToStr(h.Line) + ":" + h.KeyName
 			facts = append(facts, core.NewFact(CollectorIDScanner, targetID, FactKindSecretMetadata, factKey, data))
 		}

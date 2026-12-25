@@ -57,7 +57,7 @@ func database(name, image string, data map[string]any) core.Fact {
 // nothing to run.
 func TestCloseFile(t *testing.T) {
 	env := func(more map[string]any) map[string]any {
-		ev := map[string]any{"path": "/srv/my app/.env", "mode": "0644", "group_name": "deploy", "world_accessible": true, "keys": []string{"DB_PASSWORD"}}
+		ev := map[string]any{"path": "/srv/my app/.env", "mode": "0644", "group_name": "deploy", "world_accessible": true, "keys": []string{"DB_PASSWORD"}, "path_is_fixed": true}
 		for k, v := range more {
 			ev[k] = v
 		}
@@ -123,6 +123,18 @@ func TestCloseFile(t *testing.T) {
 			})
 		}
 	}
+}
+
+// An account that can change a directory above the file can put a link to any other file in its place.
+func TestCloseFileOfAnAccount(t *testing.T) {
+	f := secretFinding("secrets.static_env_token", map[string]any{"path": "/srv/my app/.env", "mode": "0644", "group_name": "deploy", "owner_uid": 1000,
+		"world_accessible": true, "used_by": []string{"www-data (php-fpm8.3)"}, "shared_group_name": "www-data"})
+	plan := secretPlan(t, f, appServer())
+	if len(plan.Commands) != 1 || len(plan.Undo) != 1 {
+		t.Fatalf("plan %+v", plan)
+	}
+	inOrder(t, plan.Commands[0], []string{`sudo sh -c 'it=/proc/self/fd/3`, `exec 3<"$1"`, `    chgrp '\''www-data'\'' $it && chmod o=,g+r $it`, "\nfi' kyuu '/srv/my app/.env' '1000'"})
+	inOrder(t, plan.Undo[0], []string{`sudo sh -c 'it=/proc/self/fd/3`, `exec 3<"$1"`, `    chmod 0644 $it && chgrp '\''deploy'\'' $it`, "\nfi' kyuu '/srv/my app/.env' '1000'"})
 }
 
 // Closing a file can stop a program that the audit has not seen.
@@ -248,9 +260,16 @@ func TestSecretsInARepository(t *testing.T) {
 			t.Errorf("%s: plan %+v", f.RuleID, plan)
 		}
 	}
-	onHost := secretFinding("secrets.hardcoded_repo_secret", map[string]any{"path": "/opt/app/config.php", "key_name": "DB_PASSWORD", "in_repository": false})
-	if plan := secretPlan(t, onHost, nil); noteCodes(plan) != "host_file" {
-		t.Errorf("a file of the host: %+v", plan)
+	for fixed, command := range map[bool]string{
+		true:  "sudo chgrp GROUP '/opt/app/config.php' &&\n  sudo chmod o=,g+r '/opt/app/config.php'",
+		false: "sudo sh -c 'it=/proc/self/fd/3;",
+	} {
+		onHost := secretFinding("secrets.hardcoded_repo_secret", map[string]any{
+			"path": "/opt/app/config.php", "key_name": "DB_PASSWORD", "in_repository": false, "owner_uid": 1000, "path_is_fixed": fixed,
+		})
+		if plan := secretPlan(t, onHost, nil); noteCodes(plan) != "host_file" || !strings.Contains(plan.Before[0].Text, command) {
+			t.Errorf("a file of the host: %+v", plan)
+		}
 	}
 }
 

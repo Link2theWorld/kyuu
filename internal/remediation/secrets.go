@@ -45,8 +45,7 @@ func renderSecretInCode(f core.Finding, _ map[string]string) (core.RemediationPl
 	file, keys := stringFromEvidence(f.Evidence, "path"), strings.Join(secretNames(f), ", ")
 	n := note("secret_in_code", "file", file, "keys", keys)
 	if f.Evidence["in_repository"] == false {
-		n = note("host_file", "file", file, "keys", keys, "command",
-			fmt.Sprintf("sudo chgrp GROUP %s && sudo chmod o=,g+r %s", shellQuote(file), shellQuote(file)))
+		n = note("host_file", "file", file, "keys", keys, "command", new(Host).command(onFile(f, "chgrp GROUP", "chmod o=,g+r")))
 	}
 	return core.RemediationPlan{TemplateID: TemplateZT01SecretInCode, Before: []core.PlanNote{n}}, nil
 }
@@ -78,10 +77,10 @@ func (h *Host) closeFile(f core.Finding) core.RemediationPlan {
 		h.apply(&plan, []step{run("chmod o= %s", dir)}, []step{run("chmod %s %s", stringFromEvidence(ev, "platform_mode"), dir)})
 		return plan
 	}
-	quoted, closed := shellQuote(file), "o="
+	closed := "o="
 	switch {
 	case file == "/etc/rancher/k3s/k3s.yaml":
-		plan.Before = []core.PlanNote{note("k3s_writes_file", "file", file, "command", h.command([]step{run("chmod o= %s", quoted)}))}
+		plan.Before = []core.PlanNote{note("k3s_writes_file", "file", file, "command", h.command([]step{run("chmod o= %s", shellQuote(file))}))}
 		return plan
 	case stringFromEvidence(ev, "file_class") == "ssh_private_key":
 		closed = "go=" // ssh refuses a key that a group can read
@@ -91,23 +90,44 @@ func (h *Host) closeFile(f core.Finding) core.RemediationPlan {
 		plan.Before = []core.PlanNote{note("no_common_group", "file", file, "accounts", strings.Join(users, ", "))}
 		return plan
 	}
-	change, undo := []step{run("chmod %s %s", closed, quoted)}, []step{run("chmod %s %s", stringFromEvidence(ev, "mode"), quoted)}
+	change, undo := []string{"chmod " + closed}, []string{"chmod " + stringFromEvidence(ev, "mode")}
 	plan.Variant = "mode"
 	if ev["no_user_found"] == true {
 		plan.After = []core.PlanNote{note("no_user_found", "file", file)}
 	}
 	if len(users) > 0 {
 		plan.Variant = "group"
-		change = []step{run("chmod o=,g+r %s", quoted)}
+		change = []string{"chmod o=,g+r"}
 		if group != was {
 			// The group first: nobody who needs the file is without it in between.
-			change = append([]step{run("chgrp %s %s", shellQuote(group), quoted)}, change...)
-			undo = append(undo, run("chgrp %s %s", shellQuote(was), quoted))
+			change = append([]string{"chgrp " + shellQuote(group)}, change...)
+			undo = append(undo, "chgrp "+shellQuote(was))
 		}
 		plan.After = []core.PlanNote{note("still_read", "file", file, "accounts", strings.Join(users, ", "))}
 	}
-	h.apply(&plan, change, undo)
+	h.apply(&plan, onFile(f, change...), onFile(f, undo...))
 	return plan
+}
+
+// onFile runs commands on the file of a finding. An account that can change a directory on the way there can put
+// another file or a link in its place, at any time. Then one step opens the file, and the commands get what is open.
+func onFile(f core.Finding, commands ...string) []step {
+	file := stringFromEvidence(f.Evidence, "path")
+	if f.Evidence["path_is_fixed"] == true {
+		steps := make([]step, 0, len(commands))
+		for _, c := range commands {
+			steps = append(steps, run("%s %s", c, shellQuote(file)))
+		}
+		return steps
+	}
+	// The lines end with semicolons because a note on the page shows them as one.
+	return []step{script(`it=/proc/self/fd/3;
+if [ -f "$1" ] && exec 3<"$1" && [ "$(readlink $it) $(stat -L -c %h:%u $it)" = "$1 1:$2" ]; then
+    `+strings.Join(commands, " $it && ")+` $it;
+else
+    echo "$1 is a link, or it has a second name or another owner. Nothing was changed.";
+    exit 1;
+fi`, file, stringFromEvidence(f.Evidence, "owner_uid"))}
 }
 
 func closeWindowsFile(params map[string]string) core.RemediationPlan {

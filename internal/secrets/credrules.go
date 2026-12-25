@@ -54,6 +54,7 @@ type credFileRec struct {
 	groupReadable   bool
 	worldAccessible bool
 	truncated       bool
+	pathIsFixed     bool // nobody but root can replace the file
 	scanMode        string
 	// The group of the file, the accounts that work with it, and a group that has all of them.
 	group, sharedGroup string
@@ -155,6 +156,7 @@ func parseCredFileFact(f core.Fact) (credFileRec, bool) {
 	rec.groupReadable, _ = boolVal(f.Data, "group_readable")
 	rec.worldAccessible, _ = boolVal(f.Data, "world_accessible")
 	rec.truncated, _ = boolVal(f.Data, "truncated")
+	rec.pathIsFixed, _ = boolVal(f.Data, "path_is_fixed")
 	rec.group, rec.sharedGroup = strVal(f.Data, "group_name"), strVal(f.Data, "shared_group_name")
 	rec.usedBy = strSlice(f.Data, "used_by")
 	for _, m := range mapSlice(f.Data["parent_dirs"]) {
@@ -315,6 +317,9 @@ func credEvidence(rec credFileRec, inline []credEntryRec, ex *credExposure) map[
 	}
 	if rec.truncated {
 		ev["truncated"] = true
+	}
+	if rec.pathIsFixed {
+		ev["path_is_fixed"] = true
 	}
 	if rec.group != "" {
 		ev["group_name"] = rec.group

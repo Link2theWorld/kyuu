@@ -634,12 +634,12 @@ emit_credential_files() {
                 /*) ;;
                 *) continue ;;
             esac
+            # Without links: a command that changes a file asks first whether it is still in its place.
+            _ec_r=$(CDPATH= cd -P "$1$_ec_h" 2>/dev/null && pwd -P) || continue
+            case "$_ec_r" in "$CRED_ROOT_REAL"/?*) _ec_h="${_ec_r#"$CRED_ROOT_REAL"}" ;; *) continue ;; esac
             case "$_ec_h" in *'|'*|*[![:print:]]*) continue ;; esac
-            _ec_h="${_ec_h%/}"
-            case "$_ec_h" in ""|/) continue ;; esac
             case "$_ec_seen" in *"|$_ec_h|"*) continue ;; esac
             _ec_seen="$_ec_seen$_ec_h|"
-            if [ ! -d "$1$_ec_h" ] || ! cred_inroot "$1$_ec_h"; then continue; fi
             _ec_n=$((_ec_n + 1))
             if [ "$_ec_n" -gt 256 ]; then break; fi
             case "$_ec_u" in *'|'*|*[![:print:]]*) _ec_u="-" ;; esac
