@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -781,6 +783,7 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 			processFile(root.diskPath, root)
 			continue
 		}
+		wholeHost := root.setting == "" && root.stripPrefix != "" && hasSystem(root.diskPath)
 		_ = filepath.WalkDir(root.diskPath, func(path string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				note(root, path, walkErr)
@@ -798,6 +801,9 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 					if _, err := os.Stat(filepath.Join(path, "cache", "download")); err == nil {
 						return filepath.SkipDir
 					}
+				}
+				if rel, err := filepath.Rel(root.diskPath, path); err == nil && wholeHost && installed("/"+filepath.ToSlash(rel)) {
+					return filepath.SkipDir
 				}
 				return nil
 			}
@@ -823,6 +829,35 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 		facts = append(facts, core.NewFact(CollectorIDScanner, targetID, core.FactKindUnread, targetID, map[string]any{core.HostMetaUnread: parts}))
 	}
 	return facts, nil
+}
+
+// hasSystem reports whether a directory is the root of a whole system.
+func hasSystem(dir string) bool {
+	return !slices.ContainsFunc([]string{"etc", "usr"}, func(sub string) bool {
+		info, err := os.Stat(filepath.Join(dir, sub))
+		return err != nil || !info.IsDir()
+	})
+}
+
+// installed reports whether a directory of a host has what packages, images and package managers put there. The passwords
+// in it are those of examples and of the names of settings, and nobody would change them there.
+func installed(dir string) bool {
+	parent, name := path.Split(dir)
+	switch parent {
+	case "/":
+		return strings.HasPrefix(name, "lib") || slices.Contains([]string{"bin", "sbin", "boot", "run", "snap"}, name)
+	case "/usr/":
+		return name != "local" && name != "share"
+	case "/usr/share/":
+		return name != "nginx" && name != "caddy" // they have websites
+	case "/var/", "/var/lib/":
+		return slices.Contains([]string{"cache", "dpkg", "rpm", "containerd", "snapd", "flatpak"}, name)
+	case "/var/lib/docker/":
+		return name != "volumes"
+	}
+	return name == "overlay" && strings.HasSuffix(parent, "/containers/storage/") ||
+		strings.HasPrefix(name, "python") && strings.HasSuffix(parent, "/lib/") ||
+		slices.Contains([]string{".cache", ".cargo", ".npm", ".nvm", ".pyenv", ".rustup"}, name)
 }
 
 func shouldSkipPath(virtualLoc string) bool {
