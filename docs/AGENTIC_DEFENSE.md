@@ -119,7 +119,7 @@ On the access log of a site, these do not count as guesses:
 - Dead links that a crawler returns to, and visits to several sites of one server.
 - Errors 502 to 504, which say that the site is down.
 - Wrong passwords, until ten within five minutes or twenty within two hours, and only while they outnumber the sign-ins that work.
-- Error 401 on the known routes of a console or program whose sign-in or key ran out.
+- Errors 401 and 403 of a console or program whose sign-in or key ran out.
 - Text in a search field that mentions an attack, up to the third.
 
 About the logs and what they show:
@@ -130,7 +130,8 @@ About the logs and what they show:
 - The firewall of a server behind a proxy sees the address of the proxy only. A `block_source` there does not stop a visitor who comes through the proxy. A website rule does.
 - A visitor can write any address into a line that begins with `X-Forwarded-For`. KYUU asks before it blocks an address from such a line, in every mode.
 - Do not name the log of the tarpit here. It answers `/.env` with a made-up file, which would look like one of yours.
-- Not covered: sign-in pages other than WordPress that answer 200 to a failed attempt, HTTP Basic, and OAuth token endpoints.
+- Not covered: sign-in pages other than WordPress that answer 200 to a failed attempt. For HTTP Basic, API keys and token endpoints see `live.refused` below.
+- The owner of a site also opens its `/.env` to see whether it is public, and tests connections of an AI gateway. KYUU asks before it blocks for `secret_files_taken` or `gateway_test_burst` alone, in every mode.
 - A block of a network waits for a person in every mode. After a message with a link, the customers of one mobile provider can look like `one_shot_sources`.
 - SSH events name the account and method of an accepted login. Account names from failed attempts are not stored.
 - Fixed addresses of administrators belong in `enforcement.allow_cidrs` or `auto_defense.ignore_cidrs`. One of the two is enough. KYUU asks before it blocks another address that somebody logged in from with a key, also after a long run of wrong passwords.
@@ -152,6 +153,7 @@ Some lines need a person who knows the site. With `--access-log`, KYUU lists the
 | Somebody downloads a file that holds passwords or keys, such as `/.env`, `/.git/config` or `/backup.sql`. Decoys of KYUU, files behind a password and sites that show a page for every name do not count | `live.secret_served` |
 | Somebody adds or changes keys, models, settings or tools of an AI gateway: LiteLLM, One API, New API, Open WebUI, Ollama or vLLM | `live.gateway_change` |
 | One client registers five or more accounts within two hours | `live.sign_ups` |
+| The site turns down the password or key of one client 100 times in a row within ten minutes. It can be a guess, or a program of yours whose key ran out | `live.refused` |
 | Forty or more addresses of different providers come once each within an hour, only to register or claim something | `live.crowd_claims` |
 | The same to try a password or two | `live.crowd_sign_ins` |
 | A minute with at least 3,000 requests, and five times as many as any minute of the day before | `live.traffic_surge` |

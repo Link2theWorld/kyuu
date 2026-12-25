@@ -52,6 +52,7 @@ type longHorizonProbe struct {
 	crawler            bool // GET or HEAD in the name of a crawler
 	hasUser            bool // see ProbeObservation.HasUser
 	signIn             signInResult
+	sessionKey         uint64 // see sessionKey
 	field              fieldProbe
 }
 
@@ -399,7 +400,7 @@ func evaluateLongHorizonBehavior(longEvents []longHorizonProbe, productionLogs b
 		}
 
 		if published := productionLogs && publishedBridgeKeys[ev.credBridgeKey]; ev.isCredBridgePath && ev.credBridgeKey != "" &&
-			(!published || isRejectedStatus(ev.statusReturned)) {
+			(!published || isRejectedStatus(ev.statusReturned)) && !(ev.hasUser && answered(ev.statusReturned)) {
 			if published && !credBridgeKeys[ev.credBridgeKey] {
 				publishedKeys++
 			}

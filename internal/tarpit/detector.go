@@ -76,6 +76,9 @@ type ProbeObservation struct {
 	Unsure bool
 	// Log names the access log that the request comes from.
 	Log string
+	// Site is the site that answered if Host is a name that the server only answered to this source, and which the source
+	// can have made up.
+	Site string
 	// ResponseBytes is the size of the answer, 0 if it is not known.
 	ResponseBytes int
 	// HasUser reports that the request came with the name of a user for the web server.
@@ -107,8 +110,14 @@ type DetectionAssessment struct {
 	Crowds []Crowd `json:"crowds,omitempty"`
 	// SignUps is how many accounts the source registered on a real site, if the current request registered one.
 	SignUps int `json:"sign_ups,omitempty"`
+
+	// Refused is how many times in a row the site turned down the password or key of the source, the current request included.
+	Refused int `json:"refused,omitempty"`
 	// Given holds the files with passwords or keys that a real site turned out to give away with the current request.
 	Given []GivenFile `json:"given,omitempty"`
+	// MaybeOwner reports that nothing else stands out than what the people who run a site do on it themselves: they look
+	// whether files with passwords are open, move a site to another server, and test an AI gateway with a script.
+	MaybeOwner bool `json:"maybe_owner,omitempty"`
 }
 
 // DetectorConfig tunes sliding-window cadence detection thresholds and bounded memory capacity.
@@ -166,6 +175,7 @@ type historicalProbe struct {
 	crawlerMismatch   bool   // claimed crawler with loaded ranges, source outside them
 	ordinary          bool   // on a real site: asked for without anybody guessing the name
 	signIn            signInResult
+	noSession         bool   // turned down for who sent it, see sessionKey
 	typedPayload      uint64 // see ProbeObservation.TypedPayload
 	targetKey         uint64 // path and query as received, see RequestMarkers.targetKey
 }
@@ -292,7 +302,7 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 	method = strings.Clone(method)
 	markers := obs.Markers
 	if markers.CanonicalPath == "" {
-		markers.RawPath, markers.CanonicalPath, markers.pathTrick = inspectRawPath(obs.Path)
+		markers.setPath(obs.Path)
 	}
 	isJSON := strings.Contains(strings.ToLower(obs.ContentType), "application/json") ||
 		strings.Contains(strings.ToLower(obs.Accept), "application/json")
@@ -349,8 +359,11 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 		longEntry.fromPage = guessedWrong(obs.StatusCode) && markers.refererKey != 0 && servedTo(win.longEvents, markers.refererKey)
 		longEntry.crawler = (ua.crawler != "" || ua.declaredBot) && !entry.crawlerMismatch && (method == "GET" || method == "HEAD")
 		longEntry.signIn = siteSignIn(method, normRoute, obs.StatusCode, longEntry.field)
+		if longEntry.signIn == signInNone && (obs.StatusCode == 401 || obs.StatusCode == 403 && markers.refererKey != 0 && !isBridge) {
+			longEntry.sessionKey = sessionKey(normRoute)
+		}
 		last := &win.events[len(win.events)-1]
-		last.ordinary, last.signIn = longEntry.ordinary, longEntry.signIn
+		last.ordinary, last.signIn, last.noSession = longEntry.ordinary, longEntry.signIn, longEntry.sessionKey != 0
 		if last.stage == stageSecretConfigDiscovery && answered(obs.StatusCode) && strings.HasPrefix(normRoute, "/config") {
 			last.stage = stageOther // the settings of a single-page app, or a page of that name
 		}
@@ -409,6 +422,7 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 		if !obs.SharedSource {
 			assessment.Crowds = d.crowd.observe(src, &longEntry)
 			assessment.SignUps = win.signedUp(&longEntry, longCutoff)
+			assessment.Refused = refusedInARow(win.longEvents)
 		}
 	}
 	return assessment
@@ -554,10 +568,10 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		rapidIntervals    int
 	)
 
-	signedOut := cfg.ProductionAccessLogMode && isAppSignedOut(events)
+	signedOut := cfg.ProductionAccessLogMode && isAppSignedOut(longEvents)
 	for i, ev := range events {
 		distinctRoutes[ev.normalizedRoute] = true
-		if signedOut && ev.needsSession() {
+		if signedOut && ev.noSession {
 			continue
 		}
 		if ev.statusReturned >= 400 && !(ev.ordinary && guessedWrong(ev.statusReturned)) && !(cfg.ProductionAccessLogMode && siteDown(ev.statusReturned)) {
@@ -662,7 +676,7 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		// and current probe adapts parameters, body keys, or method using JSON semantics.
 		for j := 0; j < i; j++ {
 			prev := events[j]
-			if prev.normalizedRoute != ev.normalizedRoute || (signedOut && prev.needsSession()) {
+			if prev.normalizedRoute != ev.normalizedRoute || (signedOut && prev.noSession) {
 				continue
 			}
 			priorErrored := prev.statusReturned >= 400 || prev.statusReturned == 0
@@ -813,7 +827,7 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 	}
 
 	if cur.tookSecret {
-		scannerScore += 45
+		scannerScore += secretFilesScore
 		signals[signalSecretFilesTaken] = true
 	}
 
@@ -852,6 +866,15 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		}
 	}
 
+	ownAgent, ownScanner := 0, 0
+	if signals[signalSecretFilesTaken] {
+		ownScanner += secretFilesScore
+	}
+	if signals[signalGatewayTestBurst] {
+		ownAgent, ownScanner = ownAgent+gatewayTestsAgentScore, ownScanner+gatewayTestsScore
+	}
+	maybeOwner := ownScanner > 0 && agentScore-ownAgent < 45 && scannerScore-ownScanner < 35
+
 	if agentScore > 100 {
 		agentScore = 100
 	}
@@ -882,6 +905,7 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		ScannerScore:   scannerScore,
 		WindowRequests: len(events),
 		Signals:        signalList,
+		MaybeOwner:     maybeOwner,
 	}
 }
 
