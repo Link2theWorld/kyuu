@@ -49,7 +49,8 @@ func TestWhichRoutesAndTokensAreReported(t *testing.T) {
 		"Caddy at a private address": {"Caddyfile", ":80 {\n\tbind 100.64.0.5\n\thandle /metrics {\n\t\treverse_proxy node:9100\n\t}\n}\n",
 			[]string{RuleZT05UnauthAdminRoute + " MEDIUM Caddyfile:4"}},
 		// Caddy can only limit requests with a plugin.
-		"API behind Caddy": {"Caddyfile", "example.com {\n\thandle /api/* {\n\t\treverse_proxy api:3000\n\t}\n}\n", nil},
+		"Caddy in the middle of an edit": {"Caddyfile", ", grafana.example.com {\n\treverse_proxy grafana:3000\n}\n, {\n}\n", []string{route + " Caddyfile:2"}},
+		"API behind Caddy":               {"Caddyfile", "example.com {\n\thandle /api/* {\n\t\treverse_proxy api:3000\n\t}\n}\n", nil},
 
 		"nginx":                           {"nginx.conf", "server {\n  server_name example.com;\n  location /metrics {\n    proxy_pass http://127.0.0.1:9100;\n  }\n}\n", []string{route + " nginx.conf:3"}},
 		"nginx, API":                      {"nginx.conf", "server {\n  location / {\n    root /var/www;\n  }\n  location /api/ {\n    proxy_pass http://127.0.0.1:3000;\n  }\n}\n", []string{limit + " nginx.conf:5"}},

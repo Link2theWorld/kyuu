@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 
@@ -303,9 +304,9 @@ func ParseCaddyAuthRoutes(configPath, content string) []StaticRouteAuth {
 
 		if depth == 0 && opens > 0 {
 			header := strings.TrimSpace(strings.SplitN(line, "{", 2)[0])
-			if header != "" && !strings.HasPrefix(header, "(") {
-				firstAddr := strings.Fields(strings.Split(header, ",")[0])[0]
-				clean := strings.TrimPrefix(strings.TrimPrefix(firstAddr, "https://"), "http://")
+			addresses := strings.FieldsFunc(header, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+			if len(addresses) > 0 && !strings.HasPrefix(header, "(") {
+				clean := strings.TrimPrefix(strings.TrimPrefix(addresses[0], "https://"), "http://")
 				siteHost = strings.TrimSuffix(clean, "/")
 				sitePublic = !listensPrivately(siteHost)
 				siteAuth, siteFirst = "", len(out)
