@@ -340,7 +340,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	if err := round.compare(ctx, st, allFacts, scanNow); err != nil {
 		return nil, err
 	}
-	reconciled, err := st.UpsertRunFindings(ctx, ranked, store.Run{Kind: store.RunAudit, Time: scanNow, Keep: round.keepUnseen})
+	reconciled, err := st.UpsertRunFindings(ctx, ranked, store.Run{Kind: store.RunAudit, Version: g.versionString(), Time: scanNow, Keep: round.keepUnseen})
 	if err != nil {
 		return nil, err
 	}

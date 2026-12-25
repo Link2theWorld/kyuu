@@ -42,6 +42,9 @@ jobs:
           go vet ./...
           go vet -tags fixlab ./internal/fixlab
 
+      - name: Check that the lab tried every fix in every setup
+        run: go test -tags fixlab -run TestEverySetupWasTried ./internal/fixlab
+
       - name: Test automatic release tagging
         run: sh ci/test-auto-release.sh
 

@@ -174,6 +174,7 @@ func BuildCapabilitiesManifest(g GlobalOptions) CapabilitiesManifest {
 			{Name: "show", JSONSupported: true, Mutating: true, Summary: "List active findings, inspect one, or record accept/allowlist lifecycle decisions"},
 			{Name: "ask", JSONSupported: true, Summary: "Strictly read-only natural-language query across stored findings and facts"},
 			{Name: "forensics", Subcommands: []string{"capture", "verify"}, JSONSupported: true, Summary: "Capture Ed25519-signed DFIR bundles or verify cryptographic integrity"},
+			{Name: "abuse", Subcommands: []string{"prepare", "list", "show", "send", "done", "drop", "check"}, JSONSupported: true, Mutating: true, Summary: "Write reports about attackers to the networks that they come from, and send them once confirmed"},
 			{Name: "trap", Subcommands: []string{"plan", "test", "listen", "inference"}, JSONSupported: true, Mutating: true, Summary: "Plan two-tier canary decoys, run callback self-tests, listen for protocol decoys, or answer stolen decoy AI keys"},
 			{Name: "egress", JSONSupported: true, Summary: "Audit outbound firewall policy and generate reviewable allowlist scripts"},
 			{Name: "approve", JSONSupported: true, Mutating: true, Summary: "Execute human-approved time-bounded Cloudflare WAF IP mitigation"},

@@ -322,8 +322,8 @@ func (s *AutoDefenseService) deployBehaviorRule(
 		why := ""
 		if web, ssh := bundleSignedIn(bundle); web || ssh {
 			why = "the evidence includes a successful sign-in"
-		} else if bundle.AskFirst {
-			why = "the source only touched decoys on the outside"
+		} else {
+			why = bundle.AskFirst.String()
 		}
 		if why != "" {
 			req.ModeOverride = containment.ModeApproveOnly

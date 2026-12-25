@@ -157,7 +157,7 @@ func TestAccessLogParsersKeepRawTarget(t *testing.T) {
 		"nginx request": `{"remote_addr":"198.51.100.62","request":"GET /public/..;/admin?u=http%3A%2F%2Fq1.oast.fun HTTP/1.1","status":"403"}`,
 		"caddy":         `{"ts":1777885200.1,"request":{"remote_ip":"198.51.100.62","method":"GET","host":"app.example.com","uri":"/public/..;/admin?u=http%3A%2F%2Fq1.oast.fun"},"status":403}`,
 	} {
-		got, ok := parseAccessLogLine(line, now)
+		got, ok := new(logFormat).parse(line, now)
 		if !ok || got.StatusCode != 403 {
 			t.Errorf("%s: ok=%v %+v", name, ok, got)
 			continue
@@ -168,15 +168,15 @@ func TestAccessLogParsersKeepRawTarget(t *testing.T) {
 	}
 
 	line := `{"remote_addr":"198.51.100.62","request_method":"GET","request_uri":"/","status":200,"http_x_implant_token":"kept-out","http_referer":"http://q1.oast.live/"}`
-	got, ok := parseAccessLogLine(line, now)
+	got, ok := new(logFormat).parse(line, now)
 	if !ok || got.Markers.OffensiveHeader != "X-Implant-Token" || got.Markers.OOBService != "Interactsh" {
 		t.Errorf("flat header fields: ok=%v %+v", ok, got.Markers)
 	}
-	got, _ = parseAccessLogLine(`198.51.100.62 - - [04/May/2026:09:00:00 +0000] "GET / HTTP/1.1" 200 10 "http://q1.oast.live/" "Mozilla/5.0"`, now)
+	got, _ = new(logFormat).parse(`198.51.100.62 - - [04/May/2026:09:00:00 +0000] "GET / HTTP/1.1" 200 10 "http://q1.oast.live/" "Mozilla/5.0"`, now)
 	if got.Markers.OOBService != "Interactsh" || got.UserAgent != "Mozilla/5.0" {
 		t.Errorf("combined referer: %+v", got)
 	}
-	got, ok = parseAccessLogLine(`198.51.100.62 - - [04/May/2026:09:00:00 +0000] "GET / HTTP/1.1" 200 10`, now)
+	got, ok = new(logFormat).parse(`198.51.100.62 - - [04/May/2026:09:00:00 +0000] "GET / HTTP/1.1" 200 10`, now)
 	if !ok || got.UserAgent != "" {
 		t.Errorf("common log format: ok=%v %+v", ok, got)
 	}

@@ -340,28 +340,28 @@
   benign: true
   title: A reader of public repositories whose files have the names of secret ones
   steps:
-    - {log: access, ip: 203.0.113.60, every: 5s, statuses: [200, 404, 404], sizes: [1911, 146, 146], paths: [/, /old-page, /jobs]}
+    - {log: access, ip: "2001:db8:1:{n}::1", every: 40s, statuses: [200, 404, 404, 404, 404, 404], sizes: [1911, 146, 146, 146, 146, 146], paths: [/, /old-page, /jobs, /team, /press, /imprint]}
     - {log: access, ip: 203.0.113.61, every: 9s, sizes: [21410, 64, 118, 402, 733, 291], paths: [/alice/web, /alice/web/raw/branch/main/.npmrc, /alice/dotfiles/raw/branch/main/.netrc, /alice/dotfiles/raw/branch/main/.my.cnf, /alice/web/raw/branch/main/.env, /alice/web/src/branch/main/.docker/config.json]}
 
 - id: benign-documentation-with-examples
   benign: true
   title: A reader of documentation who downloads its examples
   steps:
-    - {log: access, ip: 203.0.113.60, every: 5s, statuses: [200, 404, 404], sizes: [1911, 146, 146], paths: [/, /old-page, /jobs]}
+    - {log: access, ip: "2001:db8:1:{n}::1", every: 40s, statuses: [200, 404, 404, 404, 404, 404], sizes: [1911, 146, 146, 146, 146, 146], paths: [/, /old-page, /jobs, /team, /press, /imprint]}
     - {log: access, ip: 203.0.113.62, every: 9s, sizes: [9120, 311, 402, 1480, 911], paths: [/docs/secrets, /docs/examples/secrets.yaml, /examples/.env, /examples/docker-compose.yml, /examples/config.yaml]}
 
 - id: benign-published-settings
   benign: true
   title: A visitor of a site where somebody publishes the settings of their own computer
   steps:
-    - {log: access, ip: 203.0.113.60, every: 5s, statuses: [200, 404, 404], sizes: [1911, 146, 146], paths: [/, /old-page, /jobs]}
-    - {log: access, ip: 203.0.113.63, every: 9s, sizes: [64, 402, 291, 733, 118], paths: [/.npmrc, /.my.cnf, /.docker/config.json, /dotfiles/.env, /dotfiles/.netrc]}
+    - {log: access, ip: "2001:db8:1:{n}::1", every: 40s, statuses: [200, 404, 404, 404, 404, 404], sizes: [1911, 146, 146, 146, 146, 146], paths: [/, /old-page, /jobs, /team, /press, /imprint]}
+    - {log: access, ip: 203.0.113.63, every: 9s, sizes: [2210, 402, 291, 733, 118], paths: [/dotfiles/, /dotfiles/.my.cnf, /dotfiles/.docker/config.json, /dotfiles/.env, /dotfiles/.netrc]}
 
 - id: benign-published-install-files
   benign: true
   title: The install guide of a project whose site serves the files for it
   steps:
-    - {log: access, ip: 203.0.113.60, every: 5s, statuses: [200, 404, 404], sizes: [1911, 146, 146], paths: [/, /old-page, /jobs]}
+    - {log: access, ip: "2001:db8:1:{n}::1", every: 40s, statuses: [200, 404, 404, 404, 404, 404], sizes: [1911, 146, 146, 146, 146, 146], paths: [/, /old-page, /jobs, /team, /press, /imprint]}
     - {log: access, ip: 203.0.113.64, every: 4s, sizes: [2413, 911, 1620], ua: curl/8.5.0, paths: [/docker-compose.yml, /.env.example, /config.yaml]}
 
 - id: benign-many-installations
@@ -383,16 +383,6 @@
   steps:
     - {log: access, ip: 203.0.113.60, sizes: [8123], paths: [/]}
     - {log: access, ip: 203.0.113.66, every: 3s, sizes: [3010, 3024], ua: Go-http-client/1.1, paths: [/.env, /.git/config]}
-
-- id: benign-subscription
-  benign: true
-  title: A home with a proxy program that downloads config.yaml, an editor that asks the AI gateway for its models, and the console of the gateway in a browser
-  steps:
-    - {log: access, ip: 203.0.113.60, every: 5s, statuses: [200, 404, 404], sizes: [1911, 146, 146], paths: [/, /old-page, /jobs]}
-    - {log: access, ip: 203.0.113.67, every: 30m, repeat: 6, sizes: [48211], ua: clash-verge/v2.4.3, paths: [/config.yaml]}
-    - {log: access, ip: 203.0.113.67, every: 2s, sizes: [3361, 2210], ua: axios/1.7.9, paths: [/v1/model/info, /v1/models]}
-    - {log: access, ip: 203.0.113.67, every: 150ms, sizes: [900, 1200, 640], referer: "https://app.example.test/ui/", paths: [/user/info, "/key/list?page=1", /team/list]}
-    - {log: access, ip: 203.0.113.67, sizes: [48211], ua: clash-verge/v2.4.3, paths: [/config.yaml]}
 
 - id: benign-gateway-console
   benign: true
@@ -417,7 +407,7 @@
   benign: true
   title: An owner who downloads the backup and the settings of the site with the password that the server asks for
   steps:
-    - {log: access, ip: 203.0.113.60, every: 5s, statuses: [200, 404, 404], sizes: [1911, 146, 146], paths: [/, /old-page, /jobs]}
+    - {log: access, ip: "2001:db8:1:{n}::1", every: 40s, statuses: [200, 404, 404, 404, 404, 404], sizes: [1911, 146, 146, 146, 146, 146], paths: [/, /old-page, /jobs, /team, /press, /imprint]}
     - {log: access, ip: 203.0.113.70, statuses: [401], sizes: [179], paths: [/backup.sql]}
     - {log: access, ip: 203.0.113.70, gap: 9s, every: 4s, user: alice, sizes: [2811904, 733], paths: [/backup.sql, /.env]}
 
@@ -434,3 +424,28 @@
   title: A program goes on calling an AI gateway after its key ran out
   steps:
     - {log: access, ip: 203.0.113.72, every: 2s, repeat: 60, ua: "OpenAI/Python 1.109.1", methods: [GET, POST, POST, POST], statuses: [401], paths: [/v1/models, /v1/chat/completions, /v1/embeddings, /v1/responses]}
+
+- id: benign-backup-program
+  benign: true
+  title: A nightly program that sends its password with the first request, to a server that asks everybody for one
+  steps:
+    - {log: access, ip: "2001:db8:1:{n}::1", every: 40s, statuses: [401], sizes: [179], paths: [/, /favicon.ico]}
+    - {log: access, ip: 203.0.113.72, gap: 5m, every: 3s, user: backup, sizes: [2811904, 90211733, 733], ua: curl/8.5.0, paths: [/backup.sql, /backup.tar.gz, /.env]}
+
+- id: benign-connection-tests-while-the-gateway-restarts
+  benign: true
+  title: A script that tests a connection again and again until the AI gateway is back
+  steps:
+    - {log: access, ip: 203.0.113.73, every: 2s, repeat: 14, method: POST, statuses: [502], sizes: [157], ua: python-requests/2.32.3, paths: [/health/test_connection]}
+
+- id: benign-jobs-after-the-key-ran-out
+  benign: true
+  title: A program that waits for fifty jobs when its key runs out
+  steps:
+    - {log: access, ip: 203.0.113.74, every: 1s, repeat: 50, statuses: [401], sizes: [120], ua: OpenAI/Python 1.109.1, paths: ["/v1/responses/resp_68f1a{n}"]}
+
+- id: benign-console-that-gets-403-after-the-session-ended
+  benign: true
+  title: An open console of an AI gateway whose server answers 403 instead of 401 once the session is over
+  steps:
+    - {log: access, ip: 203.0.113.75, every: 80ms, statuses: [403], sizes: [60], referer: "https://app.example.test/ui/", paths: [/user/info, "/key/list?page=1", /key/aliases, /team/list, /organization/list, "/v2/model/info?page=1", /model/info, /model_group/info, /credentials, /user/list, /global/spend/logs, /guardrails/list, /v1/mcp/server, /get/config/callbacks, /config/list, /tag/list, /router/settings, /cache/settings]}

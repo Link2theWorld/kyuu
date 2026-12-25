@@ -68,6 +68,8 @@ export const canAudit = (d) => d.interactive && d.audits;
 const why = (t, d, m) => (m.why === 'other' && canAudit(d) ? t('inTerminal') : named(t, 'w:', m.why));
 export const whyMissed = (t, d, m) => [m.kind && named(t, 'k:', m.kind), why(t, d, m)].filter(Boolean).join(' · ');
 export const missedTitle = (t, d) => t(d.missed.length ? 'heroMissedAny' : 'heroMissed', { n: missed(d).length });
+// The groups of list by a key, in the order in which they begin.
+export const groups = (list, key) => [...list.reduce((all, x) => all.set(key(x), [...(all.get(key(x)) || []), x]), new Map())];
 const MAX_NAMES = 4;
 export const nameList = (t, list) => {
   const rest = list.length - MAX_NAMES;
@@ -85,18 +87,20 @@ export const story = (x, t) => t(x.decoy === 'dEnv' ? 'heroIntrusionSub' : 'hero
 // Commands with a copy button. id tells the buttons of a page apart.
 export const command = (t, id, text, heading, notes) =>
   html`<div class="cmd">${heading ? html`<h3>${heading}</h3>` : ''}${notes}<pre class="mono">${text}</pre><button data-copy="${id}" aria-label="${t('copy')}" data-tip="${t('copy')}">${icon('copy', 19)}</button></div>`;
-// The parts of a fix in the order they are used.
+// The parts of a fix in the order they are used, up to its undo.
 export function plan(t, a, title = t('fix')) {
   const lines = (notes) => (notes || []).map((n) => html`<p>${noteCopy(n, t.at)}</p>`);
   const box = (part, heading, notes) => (a[part]?.length ? command(t, `${a.id} ${part}`, a[part].join('\n'), heading, lines(notes)) : '');
   const say = (part, heading) => (a[part]?.length ? html`<div class="note"><h3>${heading}</h3>${lines(a[part])}</div>` : '');
-  return [say('before', t('fixFirst')), box('cmd', title, a.tried), box('confirm', t('confirm')), say('after', t('fixAfter')), box('undo', t('undo'))];
+  return [say('before', t('fixFirst')), box('cmd', title, a.tried), box('confirm', t('confirm')), say('after', t('fixAfter'))];
 }
+// Folded: who copies one command after the other must not take the fix back.
+export const undo = (t, a) => (a.undo?.length ? html`<details data-fold="${a.id}"><summary>${t('undo')}</summary>${command(t, `${a.id} undo`, a.undo.join('\n'))}</details>` : '');
 // Has KYUU audit again.
 export function auditButton(t, d, cls) {
   if (!canAudit(d)) return '';
   const busy = d.audits.running || d.audit === 'running';
-  return html`<button class="${cls}" data-audit aria-label="${t(busy ? 'auditing' : 'auditAgain')}"${busy ? ' disabled' : ''}>${icon('again', 19, 2, busy ? 'turn' : '')}<span>${t(busy ? 'auditing' : 'auditAgain')}</span></button>`;
+  return html`<button class="${cls}" data-audit aria-label="${t(busy ? 'auditing' : 'auditAgain')}" aria-disabled="${busy}">${icon('again', 19, 2, busy ? 'turn' : '')}<span>${t(busy ? 'auditing' : 'auditAgain')}</span></button>`;
 }
 
 export function showTip(el, text) {
@@ -118,10 +122,12 @@ export async function copyNear(button, t) {
     getSelection().selectAllChildren(text);
   }
 }
-// Redraws without moving the focus.
+// Redraws without moving the focus or folding what is open.
 export function keepFocus(work, from = document.activeElement?.closest('button')) {
   const again = from && Object.entries(from.dataset).find(([n]) => n !== 'tip');
+  const open = [...document.querySelectorAll('details[open]')].map((el) => el.dataset.fold);
   work();
+  for (const el of document.querySelectorAll('details')) el.open = open.includes(el.dataset.fold);
   if (again) document.querySelector(`button[data-${again[0].replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${CSS.escape(again[1])}"]`)?.focus({ preventScroll: true });
 }
 // Names for buttons and values for charts show up at the pointer.

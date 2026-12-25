@@ -56,6 +56,7 @@ var levelsTemplate = template.Must(template.New("levels").Parse(`<!DOCTYPE html>
     <main id="page" tabindex="-1"><noscript>KYUU needs JavaScript.</noscript></main>
   </div>
   <div class="tip" id="tip" role="status" hidden></div>
+  <p id="said" role="status"></p>
   <dialog class="g-clear" id="clear" aria-labelledby="clear-title"></dialog>
   <svg class="defs" width="0" height="0" aria-hidden="true">
     <linearGradient id="ribbon0" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="100" y2="0"><stop class="ra"/><stop class="rb" offset="1"/></linearGradient>

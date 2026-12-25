@@ -173,6 +173,9 @@ func Execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	case "forensics":
 		return runForensicsCmd(ctx, &g, cmdArgs, stdout, stderr)
 
+	case "abuse":
+		return runAbuseCmd(ctx, &g, cmdArgs, stdout, stderr)
+
 	case "intel":
 		return runIntelCmd(ctx, &g, cmdArgs, stdout, stderr)
 
@@ -1076,6 +1079,7 @@ Commands:
   defend <target>       Run zero-config single-target multi-agent blue-team defense and DFIR
   wake [target]         Wake Kyuu on ARTEX/AI-agent or hack anomalies for WAF and firewall hot-deploy
   forensics             Capture Ed25519-signed DFIR evidence bundles or verify chain of custody
+  abuse                 Report attackers to the networks that they come from, after a person agrees
   ask "<query>"         Execute strictly read-only natural-language search over findings
   intel sync|status     Refresh OSV, CISA KEV, and FIRST EPSS intelligence or show its age
   ad check              Test connection and bind to configured Active Directory domains
@@ -1295,6 +1299,8 @@ Flags:
 		printVaultTopicHelp(w)
 	case "enforce":
 		_, _ = fmt.Fprint(w, enforceHelp)
+	case "abuse":
+		_, _ = fmt.Fprint(w, abuseHelp)
 	case "waf":
 		printWAFTopicHelp(w)
 	case "capabilities":

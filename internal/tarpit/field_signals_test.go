@@ -211,8 +211,8 @@ func TestNonexistentPathProbe(t *testing.T) {
 		"/pizza":                             markerNone,
 	}
 	for path, want := range shapes {
-		_, canonical, _ := inspectRawPath(path)
-		if got := calibrationShape(pathSegments(canonical)); got != want {
+		m := InspectRequest(RequestInspection{RawTarget: path})
+		if got := calibrationShape(pathSegments(m.CanonicalPath)); got != want {
 			t.Errorf("calibrationShape(%q) = %d, want %d", path, got, want)
 		}
 	}
@@ -502,13 +502,19 @@ func TestPathNormalizationProbe(t *testing.T) {
 		"/proxy/https://example.com/a.b": {"/proxy/https:/example.com/a.b", markerNone},
 		"/plain/path":                    {"/plain/path", markerNone},
 	} {
-		_, canonical, trick := inspectRawPath(raw)
-		if canonical != want.canonical || trick != want.trick {
-			t.Errorf("inspectRawPath(%q) = %q %d, want %+v", raw, canonical, trick, want)
+		if m := InspectRequest(RequestInspection{RawTarget: raw}); m.CanonicalPath != want.canonical || m.pathTrick != want.trick {
+			t.Errorf("%q: %q %d, want %+v", raw, m.CanonicalPath, m.pathTrick, want)
 		}
 	}
 	if m := InspectRequest(RequestInspection{RawTarget: "http://app.example.com/admin?x=1"}); m.CanonicalPath != "/admin" || m.pathTrick != markerNone {
 		t.Errorf("absolute-form target: %+v", m)
+	}
+	for raw, want := range map[string]string{
+		"/a%5cb/../.env": "/.env", "/a\\..\\.env": "/a\\..\\.env", "/" + strings.Repeat("x", 100<<10) + "/../.env": "/.env", "/.git/config;x": "/.git/config",
+	} {
+		if m := InspectRequest(RequestInspection{RawTarget: raw}); m.FilePath() != want {
+			t.Errorf("%.40q is the file %q, want %q", raw, m.FilePath(), want)
+		}
 	}
 
 	refused := get(0, "/admin/users", 403)
