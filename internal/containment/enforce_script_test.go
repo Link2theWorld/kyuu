@@ -1,6 +1,7 @@
 package containment
 
 import (
+	"errors"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -92,44 +93,44 @@ func kyuuRules(t *testing.T, s *fakeServer) map[string]int {
 // The rules a person gets as contain.sh and those of the script are the same.
 func TestEnforceScriptApplyMatchesHostRuleCommands(t *testing.T) {
 	cases := []struct {
-		name   string
-		req    EnforceRequest
-		ssh    string
-		docker bool
-		fams   []int
+		name     string
+		req      EnforceRequest
+		ssh      string
+		noMangle bool
+		fams     []int
 	}{
 		{
-			name: "restrict port with docker and ssh client",
+			name: "restrict port with ssh client",
 			req: EnforceRequest{Op: EnforceApply, ID: "enf_0123456789ab", Kind: ActionRestrictServicePort, Proto: "tcp", Port: 11434,
 				Allow: []string{"198.51.100.0/24", "2001:db8:1::/48"}},
-			ssh: "203.0.113.9 50022 2222", docker: true, fams: []int{4, 6},
+			ssh: "203.0.113.9 50022 2222", fams: []int{4, 6},
 		},
 		{
-			name: "restrict port ipv4 only",
-			req:  EnforceRequest{Op: EnforceRenew, ID: "enf_0123456789ac", Kind: ActionRestrictServicePort, Proto: "tcp", Port: 6274},
-			fams: []int{4},
+			name:     "restrict port ipv4 only, without the table mangle",
+			req:      EnforceRequest{Op: EnforceRenew, ID: "enf_0123456789ac", Kind: ActionRestrictServicePort, Proto: "tcp", Port: 6274},
+			noMangle: true, fams: []int{4},
 		},
 		{
 			name: "limit port",
 			req: EnforceRequest{Op: EnforceApply, ID: "enf_1234567890ab", Kind: ActionRateLimitPort, Proto: "tcp", Port: 11434,
 				RatePerSec: 20, Burst: 40, Allow: []string{"198.51.100.0/24"}},
-			ssh: "203.0.113.9 50022 2222", docker: true, fams: []int{4, 6},
+			ssh: "203.0.113.9 50022 2222", fams: []int{4, 6},
 		},
 		{
 			name: "oob egress with exceptions",
 			req: EnforceRequest{Op: EnforceApply, ID: "enf_00000000000a", Kind: ActionBlockOOBEgress,
 				Domains: []string{"oob.example.com"}, Suffixes: []string{"tunnel.example.net"}, Except: []string{"ok.tunnel.example.net"}},
-			ssh: "2001:db8::9 50022 22", docker: true, fams: []int{4, 6},
+			ssh: "2001:db8::9 50022 22", fams: []int{4, 6},
 		},
 		{
 			name: "block ipv4 source",
 			req:  blockReq("enf_00000000000b", "203.0.113.7", time.Time{}),
-			ssh:  "198.51.100.20 50022 22", docker: true, fams: []int{4, 6},
+			ssh:  "198.51.100.20 50022 22", fams: []int{4, 6},
 		},
 		{
 			name: "block network with an owner inside",
 			req:  blockReq("enf_00000000000c", "2001:db8:5::/48", time.Time{}, "2001:db8:5::7", "203.0.113.8"),
-			ssh:  "198.51.100.20 50022 22", docker: true, fams: []int{4, 6},
+			ssh:  "198.51.100.20 50022 22", fams: []int{4, 6},
 		},
 	}
 	for _, shell := range enforceShells(t) {
@@ -137,26 +138,28 @@ func TestEnforceScriptApplyMatchesHostRuleCommands(t *testing.T) {
 			t.Run(filepath.Base(shell)+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 				tools := []string{"iptables", "ip6tables"}[:len(tc.fams)]
-				s, byHand := newFakeServer(t, shell, tc.docker, tools...), newFakeServer(t, shell, tc.docker, tools...)
+				s, byHand := newFakeServer(t, shell, false, tools...), newFakeServer(t, shell, false, tools...)
+				if tc.noMangle {
+					s.edit(t, func(fw *fakeFirewall) { delete(fw.Chains, "iptables mangle") })
+				}
 				s.ssh = tc.ssh
 				req := tc.req
 				req.Expires = s.expires(t, 24*time.Hour)
 				rc := s.enforce(t, req)
-				docker := map[int]bool{4: tc.docker, 6: tc.docker}
-				want, err := HostRuleCommands(req, strings.Split(tc.ssh, " ")[0], tc.fams, docker)
+				want, err := HostRuleCommands(req, strings.Split(tc.ssh, " ")[0], tc.fams, map[int]bool{4: !tc.noMangle, 6: !tc.noMangle})
 				if err != nil {
 					t.Fatalf("HostRuleCommands: %v", err)
 				}
-				if !rc.OK() || rc.Rules != len(want) || rc.ID != req.ID || rc.Op != string(req.Op) || rc.Expires != enforceTime(req.Expires) {
+				if !rc.OK() || rc.Rules != len(want) || rc.ID != req.ID || rc.Op != string(req.Op) || rc.Expires != enforceTime(req.Expires) ||
+					(rc.NotCovered == "forwarded") != tc.noMangle {
 					t.Fatalf("receipt %+v, want %d rules", rc, len(want))
 				}
 				byHand.edit(t, func(fw *fakeFirewall) {
 					for _, argv := range want {
 						fw.tool = argv[0]
-						for _, pair := range [][2]string{{"INPUT", ChainKYUUIn}, {"OUTPUT", ChainKYUUOut}, {"DOCKER-USER", ChainKYUUFwd}} {
-							if named(fw.Chains[fw.tool], pair[0], chainName) != nil && named(fw.Chains[fw.tool], pair[1], chainName) == nil {
-								_ = fakeIPTables(fw, []string{"-N", pair[1]})
-								_ = fakeIPTables(fw, []string{"-I", pair[0], "1", "-j", pair[1]})
+						for _, way := range [][3]string{{"filter", "INPUT", ChainKYUUIn}, {"filter", "OUTPUT", ChainKYUUOut}, {"mangle", "FORWARD", ChainKYUUFwd}} {
+							if fakeIPTables(fw, []string{"-t", way[0], "-N", way[2]}) == nil {
+								_ = fakeIPTables(fw, []string{"-t", way[0], "-I", way[1], "1", "-j", way[2]})
 							}
 						}
 						if err := fakeIPTables(fw, argv[1:]); err != nil {
@@ -164,7 +167,11 @@ func TestEnforceScriptApplyMatchesHostRuleCommands(t *testing.T) {
 						}
 					}
 				})
-				if got, want := s.firewall(t).Chains, byHand.firewall(t).Chains; !reflect.DeepEqual(got, want) {
+				got, by := s.firewall(t).Chains, byHand.firewall(t).Chains
+				if tc.noMangle {
+					delete(by, "iptables mangle")
+				}
+				if !reflect.DeepEqual(got, by) {
 					t.Fatalf("the script and HostRuleCommands differ\n got: %+v\nwant: %+v", s.rules(t, "iptables KYUU-IN"), byHand.rules(t, "iptables KYUU-IN"))
 				}
 			})
@@ -197,17 +204,32 @@ func TestEnforceScriptLimitCountsNewConnections(t *testing.T) {
 	})
 }
 
-// Visitors come to the port that the host publishes. The port inside the container belongs to other sites as well.
+// Visitors come to the port that the host publishes. The port inside the container belongs to other sites as well. Docker
+// can start later, or it is another program that runs the containers.
 func TestEnforceScriptClosesThePublishedPort(t *testing.T) {
 	onFirewalls(t, func(t *testing.T, s *fakeServer, backend string) {
+		s.edit(t, func(fw *fakeFirewall) {
+			for _, tool := range []string{"iptables", "ip6tables"} {
+				fw.Chains[tool] = slices.DeleteFunc(fw.Chains[tool], func(c *fakeChain) bool { return c.Name == "DOCKER-USER" })
+			}
+		})
 		req := EnforceRequest{Op: EnforceApply, ID: "enf_0123456789ab", Kind: ActionRestrictServicePort, Proto: "tcp", Port: 3000, Expires: s.expires(t, time.Hour)}
 		if rc := s.enforce(t, req); !rc.OK() {
 			t.Fatalf("receipt %+v", rc)
 		}
+		if in := append(s.rules(t, "iptables KYUU-IN"), s.rules(t, "inet kyuu prerouting")...); !strings.Contains(strings.Join(in, "\n"), "100.64.0.0/10") {
+			t.Errorf("closed to those who come over Tailscale: %q", in)
+		}
 		if backend == "iptables" {
-			for _, r := range s.rules(t, "iptables KYUU-FWD") {
-				if !strings.Contains(r, "--ctorigdstport 3000") || strings.Contains(r, "--dport") {
-					t.Errorf("matches the port inside the container: %s", r)
+			for _, tool := range []string{"iptables", "ip6tables"} {
+				fwd, jump := s.rules(t, tool+" mangle KYUU-FWD"), s.rules(t, tool+" mangle FORWARD")
+				if len(fwd) == 0 || !strings.HasSuffix(fwd[len(fwd)-1], "-j DROP") || !slices.Equal(jump, []string{"-j KYUU-FWD"}) {
+					t.Errorf("%s: a container keeps the port open: %q, %q", tool, jump, fwd)
+				}
+				for _, r := range fwd {
+					if !strings.Contains(r, "--ctorigdstport 3000") || strings.Contains(r, "--dport") {
+						t.Errorf("matches the port inside the container: %s", r)
+					}
 				}
 			}
 			return
@@ -252,7 +274,7 @@ func TestEnforceScriptRulesEndByThemselves(t *testing.T) {
 				t.Errorf("a rule that does not end: %s", r)
 			}
 		}
-		for _, chain := range []string{"KYUU-IN", "KYUU-OUT", "KYUU-FWD"} {
+		for _, chain := range []string{"KYUU-IN", "KYUU-OUT", "mangle KYUU-FWD"} {
 			for _, r := range s.rules(t, "iptables "+chain) {
 				if !strings.Contains(r, "--datestop ") {
 					t.Errorf("a rule that does not end: %s", r)
@@ -271,8 +293,8 @@ func TestEnforceScriptLifetimeNeedsNoClock(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if rc := s.run(t, body); !rc.OK() {
-				t.Fatalf("KYUU is %s off: %+v", off, rc)
+			if rc := s.run(t, body); !rc.OK() || rc.Time.Unix() != s.firewall(t).Now {
+				t.Fatalf("KYUU is %s off, the server has %d: %+v", off, s.firewall(t).Now, rc)
 			}
 			s.wait(t, 9*time.Minute)
 			if a := s.enforce(t, EnforceRequest{Op: EnforceList}).Actions; len(a) != 1 || a[0].State != RulesInEffect {
@@ -408,7 +430,7 @@ func TestEnforceScriptNamesWhatIsLeft(t *testing.T) {
 		exp := s.expires(t, time.Hour)
 		s.enforce(t, blockReq("enf_00000000000b", "203.0.113.7", exp))
 		undo := EnforceRequest{Op: EnforceRollback, ID: "enf_00000000000b"}
-		faults, left := []string{"fail:iptables-restore", "ignored:iptables-restore"}, []string{"iptables,KYUU-FWD,2", "iptables,KYUU-IN,1", "iptables,KYUU-OUT,1"}
+		faults, left := []string{"fail:iptables-restore", "ignored:iptables-restore"}, []string{"iptables,KYUU-IN,1", "iptables,KYUU-OUT,1", "iptables-mangle,KYUU-FWD,2"}
 		if backend == "nftables" {
 			faults, left = []string{"fail:nft -f -", "ignored:nft -f -"}, []string{"nftables,postrouting,1", "nftables,prerouting,1"}
 		}
@@ -422,7 +444,7 @@ func TestEnforceScriptNamesWhatIsLeft(t *testing.T) {
 			s.fault = ""
 			s.enforce(t, blockReq("enf_00000000000b", "203.0.113.7", exp))
 		}
-		faults, left = []string{"fail:iptables -w -F KYUU-IN", "ignored:iptables -w -F KYUU-IN"}, []string{"iptables,KYUU-IN,1"}
+		faults, left = []string{"fail:iptables -w 10 -t filter -F KYUU-IN", "ignored:iptables -w 10 -t filter -F KYUU-IN"}, []string{"iptables,KYUU-IN,1"}
 		if backend == "nftables" {
 			faults, left = []string{"fail:nft delete table", "ignored:nft delete table"}, []string{"nftables,inet_kyuu,2"}
 		}
@@ -434,7 +456,7 @@ func TestEnforceScriptNamesWhatIsLeft(t *testing.T) {
 		}
 		s.fault = "fail:list tables"
 		if backend == "iptables" {
-			s.fault = "fail:ip6tables -w -S"
+			s.fault = "fail:ip6tables -w 10 -S"
 		}
 		if rc := s.enforce(t, EnforceRequest{Op: EnforceOff}); rc.OK() || rc.Error != "read_failed" {
 			t.Errorf("off without being able to read the rules: %+v", rc)
@@ -446,14 +468,50 @@ func TestEnforceScriptNamesWhatIsLeft(t *testing.T) {
 	})
 }
 
+// Without flock two changes could mix, so nothing is added, and the answer says why. An undo and a stop go on.
+func TestEnforceScriptWithoutFlock(t *testing.T) {
+	onFirewalls(t, func(t *testing.T, s *fakeServer, _ string) {
+		exp := s.expires(t, time.Hour)
+		s.enforce(t, blockReq("enf_00000000000a", "203.0.113.7", exp))
+		s.enforce(t, blockReq("enf_00000000000b", "203.0.113.8", exp))
+		if err := os.Remove(filepath.Join(s.dir, "flock")); err != nil {
+			t.Fatal(err)
+		}
+		if rc := s.enforce(t, blockReq("enf_00000000000c", "203.0.113.9", exp)); rc.Error != "no_flock" {
+			t.Errorf("a block: %+v", rc)
+		}
+		if rc := s.enforce(t, EnforceRequest{Op: EnforceRollback, ID: "enf_00000000000a"}); !rc.OK() || kyuuRules(t, s)["enf_00000000000a"] != 0 {
+			t.Errorf("undo: %+v", rc)
+		}
+		if rc := s.enforce(t, EnforceRequest{Op: EnforceOff}); !rc.OK() || len(kyuuRules(t, s)) != 0 {
+			t.Errorf("stop: %+v, left %v", rc, kyuuRules(t, s))
+		}
+	})
+}
+
 // Rules that an earlier KYUU wrote do not end by themselves everywhere. They are shown, and can be undone.
 func TestEnforceScriptUndoesRulesOfAnEarlierVersion(t *testing.T) {
 	onFirewalls(t, func(t *testing.T, s *fakeServer, backend string) {
+		want := map[string]string{"enf_00000000000a": RulesOld, "enf_00000000000b": RulesOld}
 		s.edit(t, func(fw *fakeFirewall) {
 			if backend == "iptables" {
-				fw.Chains["iptables"] = append(fw.Chains["iptables"], &fakeChain{Name: ChainKYUUIn, Rules: []fakeRule{
-					{Text: `-s 203.0.113.7/32 -m comment --comment "kyuu-enf_00000000000a" -m time --datestop 2026-12-26T08:00:00 -j DROP`},
-					{Text: `-s 203.0.113.9/32 -m comment --comment "kyuu-enf_00000000000b" -m time --datestop 2026-12-26T08:00:00 -j DROP`}}})
+				// The later ones end by themselves. Where there was no DOCKER-USER, containers were left out.
+				want["enf_00000000000d"], want["enf_00000000000e"] = RulesInEffect, RulesPartial
+				rule := func(match, tag string) fakeRule {
+					return fakeRule{Text: match + ` -m comment --comment "kyuu-` + tag + `" -m time --datestop 2026-12-26T08:00:00 -j DROP`}
+				}
+				d, e := "enf_00000000000d|2026-12-26T08:00:00Z|4", "enf_00000000000e|2026-12-26T08:00:00Z|2"
+				rules := map[string][]fakeRule{
+					"INPUT KYUU-IN":        {rule("-s 203.0.113.7/32", "enf_00000000000a"), rule("-s 203.0.113.9/32", "enf_00000000000b"), rule("-s 203.0.113.4/32", d), rule("-s 203.0.113.5/32", e)},
+					"OUTPUT KYUU-OUT":      {rule("-d 203.0.113.4/32", d), rule("-d 203.0.113.5/32", e)},
+					"DOCKER-USER KYUU-FWD": {rule("-s 203.0.113.4/32", d), rule("-d 203.0.113.4/32", d)},
+				}
+				for way, list := range rules {
+					from, to, _ := strings.Cut(way, " ")
+					parent := named(fw.Chains["iptables"], from, chainName)
+					parent.Rules = append(parent.Rules, fakeRule{Text: "-j " + to})
+					fw.Chains["iptables"] = append(fw.Chains["iptables"], &fakeChain{Name: to, Rules: list})
+				}
 				return
 			}
 			tag := func(id string) string { return ` drop comment "kyuu-` + id + `|2026-12-26T08:00:00Z"` }
@@ -468,14 +526,18 @@ func TestEnforceScriptUndoesRulesOfAnEarlierVersion(t *testing.T) {
 						{13, "ip daddr 203.0.113.9" + tag("enf_00000000000b")}}},
 				}}}
 		})
-		rc := s.enforce(t, EnforceRequest{Op: EnforceList})
-		if len(rc.Actions) != 2 || rc.Actions[0].State != RulesOld || rc.Actions[1].State != RulesOld {
-			t.Fatalf("list: %+v", rc)
+		before := s.firewall(t)
+		states := make(map[string]string)
+		for _, a := range s.enforce(t, EnforceRequest{Op: EnforceList}).Actions {
+			states[a.ID] = a.State
+		}
+		if !reflect.DeepEqual(states, want) {
+			t.Fatalf("list: %v, want %v", states, want)
 		}
 		if rc := s.enforce(t, blockReq("enf_00000000000c", "203.0.113.8", s.expires(t, time.Hour))); !rc.OK() {
 			t.Fatalf("a new block beside them: %+v", rc)
 		}
-		for _, id := range []string{"enf_00000000000a", "enf_00000000000b"} {
+		for id := range want {
 			if rc := s.enforce(t, EnforceRequest{Op: EnforceRollback, ID: id}); !rc.OK() || rc.Rules == 0 {
 				t.Fatalf("undo of %s: %+v", id, rc)
 			}
@@ -487,6 +549,12 @@ func TestEnforceScriptUndoesRulesOfAnEarlierVersion(t *testing.T) {
 			if tbl := s.firewall(t).Tables["inet kyuu"]; len(tbl.Chains) != 2 || len(tbl.Sets) != 1 {
 				t.Fatalf("old chains or sets are left: %+v", tbl)
 			}
+		}
+		s.edit(t, func(fw *fakeFirewall) { *fw = *before })
+		if rc := s.enforce(t, EnforceRequest{Op: EnforceOff}); !rc.OK() || slices.ContainsFunc(chainsOf(s.firewall(t)), func(c *fakeChain) bool {
+			return strings.HasPrefix(c.Name, "KYUU-") || slices.ContainsFunc(c.Rules, func(r fakeRule) bool { return strings.Contains(r.Text, "KYUU-") })
+		}) {
+			t.Fatalf("off: %+v", rc)
 		}
 	})
 }
@@ -502,7 +570,7 @@ func TestEnforceScriptOffEndsOtherBlocksOfKYUU(t *testing.T) {
 				c.Rules = append(c.Rules, fakeRule{Text: old}, fakeRule{Text: other}, fakeRule{Text: old})
 			}
 		})
-		s.fault = "ignored:iptables -w -D FORWARD"
+		s.fault = "ignored:iptables -w 10 -D FORWARD"
 		if rc := s.enforce(t, EnforceRequest{Op: EnforceOff}); rc.OK() || !slices.Equal(rc.Left, []string{"iptables,FORWARD,2"}) {
 			t.Errorf("%v: rules are left: %+v", tools, rc)
 		}
@@ -649,7 +717,7 @@ func TestEnforceScriptRejectsInvalidAndProtectedRequests(t *testing.T) {
 func TestEnforceScriptTellsTheLogins(t *testing.T) {
 	const day = 24 * 60 * 60
 	onFirewalls(t, func(t *testing.T, s *fakeServer, _ string) {
-		s.ssh = "192.0.2.50 50009 22"
+		s.ssh = "192.0.2.50 50011 22" // the last login below
 		s.enforce(t, blockReq("enf_00000000000a", "203.0.113.66", s.expires(t, time.Hour)))
 		now := s.firewall(t).Now
 		s.login(t,
@@ -697,9 +765,27 @@ func TestEnforceScriptTellsTheLogins(t *testing.T) {
 		}
 
 		// What cannot be read is named.
-		s.edit(t, func(fw *fakeFirewall) { fw.Logins = fw.Logins[:len(fw.Logins)-1] })
+		last := len(before.Logins) - 1
+		s.edit(t, func(fw *fakeFirewall) { fw.Logins[last].By = "" })
 		if rc := ask(5 * time.Second); rc.LoginsRead.Log || !rc.LoginsRead.Open {
 			t.Errorf("KYUU has just logged in, and the journal does not have it: %+v", rc)
+		}
+		for _, program := range []string{`users:(("dropbear",pid=7,fd=4))`, " "} {
+			s.edit(t, func(fw *fakeFirewall) { fw.Logins[last].Program = program })
+			if rc := ask(5 * time.Second); rc.LoginsRead.Open {
+				t.Errorf("KYUU has just logged in, and ss has only %q for it: %+v", program, rc)
+			}
+			// Without a login of KYUU nothing but the names tells.
+			s.ssh = ""
+			if rc := ask(5 * time.Second); !rc.LoginsRead.Open {
+				t.Errorf("others are known: %+v", rc)
+			}
+			s.edit(t, func(fw *fakeFirewall) { fw.Logins = fw.Logins[last:] })
+			if rc := ask(5 * time.Second); rc.LoginsRead.Open {
+				t.Errorf("ss has only %q: %+v", program, rc)
+			}
+			s.ssh = "192.0.2.50 50011 22"
+			s.edit(t, func(fw *fakeFirewall) { fw.Logins = before.Logins })
 		}
 		if err := os.Remove(filepath.Join(s.dir, "ss")); err != nil {
 			t.Fatal(err)
@@ -714,4 +800,102 @@ func TestEnforceScriptTellsTheLogins(t *testing.T) {
 			t.Errorf("without ss and journalctl: %+v", rc)
 		}
 	})
+}
+
+// One action blocks a list of addresses. Each ends by itself, and nobody who runs the server is among them.
+func TestEnforceScriptBlocksAList(t *testing.T) {
+	const id, other = "enf_00000000000a", "enf_00000000000b"
+	shells := enforceShells(t)
+	for name, tools := range map[string][]string{
+		"nftables": {"nft", "iptables", "ip6tables"}, "ipset": {"ipset", "iptables", "ip6tables"}, "iptables": {"iptables", "ip6tables"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newFakeServer(t, shells[len(shells)-1], true, tools...)
+			s.login(t, fakeLogin{Peer: "198.51.100.77", Account: "admin", Open: true})
+			if err := os.MkdirAll(filepath.Join(s.dir, "proc", "net"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(s.dir, "proc", "net", "fib_trie"), []byte("     |-- 203.0.113.250\n        /32 host LOCAL\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s.edit(t, func(fw *fakeFirewall) {
+				fw.Chains["iptables"][0].Rules = []fakeRule{{Text: "-s 203.0.113.200/32 -j DROP"}}
+			})
+			soon, late := s.expires(t, time.Hour), s.expires(t, 3*time.Hour)
+			req := EnforceRequest{Op: EnforceApply, ID: id, Kind: ActionBlockSources, Expires: late, Allow: []string{"198.18.5.0/24"}, Owners: []string{"192.0.2.7"}}
+			skipped := []SkippedSource{{"300.1.1.1", "invalid"}}
+			for _, o := range [][2]string{{"127.0.0.1", "protected"}, {"203.0.113.250", "self"}, {"198.51.100.77", "ssh"}, {"10.1.2.3", "allowed"},
+				{"198.18.5.9", "allowed"}, {"192.0.2.7", "owner"}} {
+				req.Sources = append(req.Sources, SourceBlock{o[0], late})
+				skipped = append(skipped, SkippedSource{o[0], o[1]})
+			}
+			var want []SourceBlock
+			for i := range 300 {
+				b := SourceBlock{netip.AddrFrom4([4]byte{45, 9, byte(i / 256), byte(i)}).String(), late}
+				if i%10 == 0 {
+					b.Source = netip.PrefixFrom(netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 9, byte(i / 256), byte(i)}), 64).String()
+				}
+				if i%2 == 0 {
+					b.Expires = soon
+				}
+				want = append(want, b)
+			}
+			req.Sources = append(req.Sources, want...)
+			if name == "iptables" {
+				for _, b := range want[256:] {
+					skipped = append(skipped, SkippedSource{b.Source, "limit"})
+				}
+				want = want[:256]
+			}
+			now := time.Unix(s.firewall(t).Now, 0)
+			body, err := req.Render(now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rc := s.run(t, strings.Replace(body, "sources=306\n", "sources=307\n300.1.1.1 60\n", 1))
+			if !rc.OK() || !reflect.DeepEqual(rc.Skipped, skipped) || !rc.Sources[id].Holds(want, now) || rc.Sources[id].N != len(want) {
+				t.Fatalf("%s, skipped %v, %v", rc.Error, rc.Skipped, rc.Sources)
+			}
+			second := EnforceRequest{Op: EnforceApply, ID: other, Kind: ActionBlockSources, Expires: soon, Sources: []SourceBlock{{"45.9.0.1", soon}}}
+			if rc := s.enforce(t, second); !rc.OK() {
+				t.Fatal(rc.Error)
+			}
+
+			// One more, one that may go, and one that has turned out to be an owner.
+			change := req
+			change.Op, change.Sources = EnforceChange, []SourceBlock{{"45.10.0.1", late}, {Source: want[3].Source}}
+			change.Owners = append(change.Owners, want[5].Source)
+			rc = s.enforce(t, change)
+			if name == "iptables" {
+				if err := rc.failure("web-1", EnforceChange); !errors.Is(err, ErrSourcesNotThere) {
+					t.Fatal(err)
+				}
+			} else {
+				want = append(slices.Delete(slices.Clone(want), 3, 6), want[4], change.Sources[0])
+				if !rc.OK() || !rc.Sources[id].Holds(want, now) || !slices.Equal(rc.Skipped, []SkippedSource{{"45.9.0.5", "owner"}}) {
+					t.Fatalf("%s, skipped %v, %v", rc.Error, rc.Skipped, rc.Sources)
+				}
+			}
+
+			s.wait(t, 2*time.Hour)
+			rc = s.enforce(t, EnforceRequest{Op: EnforceList})
+			long := slices.DeleteFunc(slices.Clone(want), func(b SourceBlock) bool { return b.Expires.Equal(soon) })
+			if got := rc.Sources[id]; got.N != len(long) || !got.Holds(want, now.Add(2*time.Hour)) || got.Holds(want, now) || rc.Sources[other].N != 0 {
+				t.Fatalf("after two hours %v, want %d", rc.Sources, len(long))
+			}
+			if len(rc.Actions) != 2 || rc.Actions[0].State != RulesInEffect || rc.Actions[1].State != RulesEnded {
+				t.Fatalf("after two hours: %+v", rc.Actions)
+			}
+			if rc := s.enforce(t, EnforceRequest{Op: EnforceRollback, ID: other}); !rc.OK() || kyuuRules(t, s)[other] != 0 || kyuuRules(t, s)[id] == 0 {
+				t.Fatalf("undo: %s, left %v", rc.Error, kyuuRules(t, s))
+			}
+			if rc := s.enforce(t, EnforceRequest{Op: EnforceOff}); !rc.OK() || len(kyuuRules(t, s)) != 0 || len(s.firewall(t).IPSets) != 0 {
+				t.Fatalf("stop: %s, left %v", rc.Error, kyuuRules(t, s))
+			}
+			if got := s.rules(t, "iptables INPUT"); !slices.Equal(got, []string{"-s 203.0.113.200/32 -j DROP"}) {
+				t.Fatalf("the rules of others: %q", got)
+			}
+		})
+	}
 }

@@ -374,36 +374,85 @@ func TestForgottenRuleEndsAtItsExpiry(t *testing.T) {
 	}
 }
 
-func TestOnlyAPersonChangesARuleOfTheUser(t *testing.T) {
-	z, gate := newTestZone(t, usersRules()...)
+func TestNobodyChangesARuleOfTheUser(t *testing.T) {
 	ctx := context.Background()
-	change := func(approver string) (WAFAppliedRule, error) {
-		return gate.UpsertCustomRule(ctx, WAFRuleSpec{
-			RuleID: z.sets[WAFPhaseCustom].rules[1]["id"].(string), Action: WAFActionBlock, TTL: time.Hour,
-			Predicate: WAFRulePredicate{PathPrefixes: []string{"/wp-login"}},
-		}, WAFRuleGuard{}, HumanApproval{ApproverID: approver, ApprovedAt: zoneNow})
+	// Earlier versions did after an approval, and put no mark on the rule.
+	const changed = "KYUU auto-defense req=enf_1 expires=2026-12-24T13:00:00Z"
+	theirs := zoneRule{"action": "skip", "expression": "(ip.src eq 203.0.113.9)", "description": "allow my office", "enabled": true}
+	for _, description := range []string{theirs["description"].(string), changed} {
+		rule := maps.Clone(theirs)
+		rule["description"] = description
+		z, gate := newTestZone(t, rule)
+		id := z.sets[WAFPhaseCustom].rules[0]["id"].(string)
+		for _, approver := range []string{AutoDefenseApproverID, "alice"} {
+			_, err := gate.UpsertCustomRule(ctx, WAFRuleSpec{
+				RuleID: id, Action: WAFActionBlock, TTL: time.Hour, Predicate: WAFRulePredicate{PathPrefixes: []string{"/wp-login"}},
+			}, WAFRuleGuard{}, HumanApproval{ApproverID: approver, ApprovedAt: zoneNow})
+			if !errors.Is(err, ErrWAFRuleNotOwned) || len(z.writes) > 0 {
+				t.Errorf("%q changed by %s: %v %v", description, approver, err, z.writes)
+			}
+		}
+		if description != changed {
+			continue
+		}
+		gate.TrackAppliedRules([]WAFAppliedRule{{
+			RequestID: "enf_1", RulesetID: z.sets[WAFPhaseCustom].id, RuleID: id, ExpiresAt: zoneNow.Add(time.Hour), WasUpdated: true,
+			PreviousExpression: theirs["expression"].(string), PreviousAction: "skip", PreviousDescription: theirs["description"].(string),
+		}})
+		if _, err := gate.RemoveForgotten(ctx, zoneNow.Add(48*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := gate.RevokeExpired(ctx, zoneNow.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if got := z.foreign(WAFPhaseCustom); !sameRules(got, []zoneRule{theirs}) {
+			t.Fatalf("after the expiry: %v", z.sets[WAFPhaseCustom].rules)
+		}
 	}
-	if _, err := change(AutoDefenseApproverID); err == nil {
-		t.Error("changed without the approval of a person")
-	}
-	if got := z.foreign(WAFPhaseCustom); !sameRules(got, usersRules()) {
-		t.Fatalf("rules of the user: %v", got)
-	}
+}
 
-	if _, err := change("alice"); err != nil {
-		t.Fatal(err)
-	}
-	if got := z.ours(WAFPhaseCustom); len(got) != 1 || got[0]["action"] != "block" {
-		t.Fatalf("approved change: %v", got)
-	}
-	if _, err := gate.RemoveForgotten(ctx, zoneNow.Add(48*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := gate.RevokeExpired(ctx, zoneNow.Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if got := z.foreign(WAFPhaseCustom); !sameRules(got, usersRules()) || len(z.ours(WAFPhaseCustom)) > 0 {
-		t.Fatalf("after the expiry: %v", z.sets[WAFPhaseCustom].rules)
+// A broken audit ledger, or one that cannot be written, does not keep a rule in the zone.
+func TestRuleEndsWithoutTheLedger(t *testing.T) {
+	ctx := context.Background()
+	for name, spoil := range map[string]func(path string) error{
+		"broken":       func(path string) error { return os.WriteFile(path, []byte("{}\n"), 0o600) },
+		"not writable": func(path string) error { return errors.Join(os.Rename(path, path+".old"), os.Mkdir(path, 0o700)) },
+	} {
+		for how, end := range map[string]func(*testZone, *WAFApprovalGate, WAFAppliedRule) ([]string, error){
+			"revoked": func(_ *testZone, gate *WAFApprovalGate, rule WAFAppliedRule) ([]string, error) {
+				return []string{rule.RuleID}, gate.Revoke(ctx, rule, "alice")
+			},
+			"expired": func(_ *testZone, gate *WAFApprovalGate, _ WAFAppliedRule) ([]string, error) {
+				return gate.RevokeExpired(ctx, zoneNow.Add(time.Hour))
+			},
+			"forgotten": func(z *testZone, _ *WAFApprovalGate, _ WAFAppliedRule) ([]string, error) {
+				return z.gate().RemoveForgotten(ctx, zoneNow.Add(2*time.Hour))
+			},
+		} {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				z, _ := newTestZone(t)
+				path := filepath.Join(t.TempDir(), "ledger.jsonl")
+				var err error
+				if z.ledger, err = security.OpenLedger(path); err != nil {
+					t.Fatal(err)
+				}
+				gate := z.gate()
+				rule, err := blockAt(gate, "wafreq_1", "198.51.100.10", zoneNow, time.Hour)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := spoil(path); err != nil {
+					t.Fatal(err)
+				}
+				ids, err := end(z, gate, rule)
+				if left := z.ours(WAFPhaseCustom); len(left) != 0 || !slices.Equal(ids, []string{rule.RuleID}) {
+					t.Errorf("reported %v, in the zone %v", ids, left)
+				}
+				if unrecorded := name == "not writable"; errors.Is(err, ErrRemovalUnrecorded) != unrecorded || (err != nil) != unrecorded {
+					t.Errorf("error: %v", err)
+				}
+			})
+		}
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,5 +53,34 @@ func TestTwoProcessesWriteAtOnce(t *testing.T) {
 	}
 	if err := <-audits; err != nil {
 		t.Error(err)
+	}
+}
+
+// `kyuu serve` and a command start at once after an upgrade, or on an empty directory.
+func TestTwoProcessesOpenAtOnce(t *testing.T) {
+	for round := range 20 {
+		path := filepath.Join(t.TempDir(), "kyuu.db")
+		if round%2 == 1 {
+			st, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.db.Exec(`DROP TABLE enforcement_actions; DELETE FROM schema_migrations WHERE version = ?`, enforcementMigrationVersion); err != nil {
+				t.Fatal(err)
+			}
+			_ = st.Close()
+		}
+		var wg sync.WaitGroup
+		for range 3 {
+			wg.Go(func() {
+				st, err := Open(path)
+				if err != nil {
+					t.Errorf("round %d: %v", round, err)
+					return
+				}
+				_ = st.Close()
+			})
+		}
+		wg.Wait()
 	}
 }

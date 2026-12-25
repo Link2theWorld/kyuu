@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -27,6 +28,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/secrets"
 	"github.com/Link2theWorld/kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
 const (
@@ -667,85 +669,96 @@ func evaluateComposeContainerRules(relPath, content string, failOnRoot bool, now
 	entries, parseErr := collectors.ParseComposeFile(relPath, content)
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	var out []core.Finding
-
 	for _, e := range entries {
-		svcLine := findLineContaining(lines, e.Name)
-		if e.Privileged {
-			line := e.PrivilegedLine
-			out = append(out, newContainerFinding(
-				RuleCIContainerPrivileged,
-				fmt.Sprintf("Privileged container %s · %s", e.Name, filepath.Base(relPath)),
-				core.RiskCritical,
-				relPath, e.Name, line,
-				map[string]any{"file": relPath, "line": line, "service": e.Name, "privileged": true},
-				fmt.Sprintf("Set privileged: false on service %s in %s", e.Name, relPath),
-				now,
-			))
+		c := containerPlace{
+			file: relPath, lines: lines, name: e.Name, line: findLineContaining(lines, e.Name), privilegedLine: e.PrivilegedLine,
+			evidence: map[string]any{"service": e.Name}, capability: "cap_add: ", mount: "volumes: %s:…", now: now,
 		}
-		if e.DockerSockMounted {
-			line := findLineContaining(lines, "docker.sock")
-			if line <= 1 {
-				line = svcLine
-			}
-			out = append(out, newContainerFinding(
-				RuleCIContainerDockerSock,
-				fmt.Sprintf("Container %s mounts docker.sock · %s", e.Name, filepath.Base(relPath)),
-				core.RiskCritical,
-				relPath, e.Name, line,
-				map[string]any{"file": relPath, "line": line, "service": e.Name, "docker_sock_mounted": true},
-				fmt.Sprintf("Replace direct docker.sock mount on %s with a read-only docker-socket-proxy", e.Name),
-				now,
-			))
-		}
-		var nonSockMounts []string
-		for _, m := range e.SensitiveHostMounts {
-			if !strings.Contains(m, "docker.sock") {
-				nonSockMounts = append(nonSockMounts, m)
-			}
-		}
-		if len(nonSockMounts) > 0 {
-			line := findLineContaining(lines, nonSockMounts[0])
-			if line <= 1 {
-				line = svcLine
-			}
-			out = append(out, newContainerFinding(
-				RuleCIContainerSensitiveMount,
-				fmt.Sprintf("Sensitive host path mounted in %s · %s", e.Name, filepath.Base(relPath)),
-				core.RiskHigh,
-				relPath, e.Name, line,
-				map[string]any{"file": relPath, "line": line, "service": e.Name, "mounts": nonSockMounts},
-				fmt.Sprintf("Remove sensitive host bind mounts (%s) from %s", strings.Join(nonSockMounts, ", "), e.Name),
-				now,
-			))
-		}
-		if len(e.DangerousCaps) > 0 {
-			line := findLineContaining(lines, e.DangerousCaps[0])
-			if line <= 1 {
-				line = svcLine
-			}
-			out = append(out, newContainerFinding(
-				RuleCIContainerDangerousCap,
-				fmt.Sprintf("Dangerous capabilities on %s · %s", e.Name, filepath.Base(relPath)),
-				core.RiskHigh,
-				relPath, e.Name, line,
-				map[string]any{"file": relPath, "line": line, "service": e.Name, "capabilities": e.DangerousCaps},
-				fmt.Sprintf("Drop %s from cap_add on service %s", strings.Join(e.DangerousCaps, ", "), e.Name),
-				now,
-			))
-		}
+		out = append(out, c.rights(remediation.HostContainer{
+			Name: e.Name, Image: e.Image, Privileged: e.Privileged, Root: e.RunningAsRoot, Caps: e.DangerousCaps, Mounts: e.SensitiveHostMounts, ReadOnly: e.ReadOnlyMounts,
+		})...)
 		if failOnRoot && e.RunningAsRoot && !e.Privileged {
-			out = append(out, newContainerFinding(
-				RuleCIContainerRunsAsRoot,
-				fmt.Sprintf("Container %s runs as root · %s", e.Name, filepath.Base(relPath)),
-				core.RiskHigh,
-				relPath, e.Name, svcLine,
-				map[string]any{"file": relPath, "line": svcLine, "service": e.Name, "user": e.User},
-				fmt.Sprintf("Set non-root user (e.g. user: \"65532:65532\") on service %s in %s", e.Name, relPath),
-				now,
-			))
+			out = append(out, c.finding(RuleCIContainerRunsAsRoot, core.RiskHigh, fmt.Sprintf("Container %s runs as root", e.Name), c.line, "user", e.User,
+				remediation.Note("repo_not_root", "file", relPath, "name", e.Name, "options", `user: "65532:65532"`)))
 		}
 	}
 	return out, parseErr
+}
+
+// containerPlace is where a container stands in a file of the repository, and what its settings are called there.
+type containerPlace struct {
+	file                 string
+	lines                []string
+	name                 string
+	line, privilegedLine int
+	evidence             map[string]any
+	capability, mount    string
+	now                  time.Time
+}
+
+// rights reports what lets the container take over the server it runs on, by the rule of the audit of a server.
+func (p containerPlace) rights(c remediation.HostContainer) []core.Finding {
+	if zerotrust.RunsContainers(c) {
+		return nil
+	}
+	var out []core.Finding
+	var writable, handedOver, caps []string
+	takeOut := func(options string) core.PlanNote {
+		return remediation.Note("repo_take_out", "file", p.file, "name", p.name, "options", options)
+	}
+	for _, g := range c.Grants() {
+		switch {
+		case g.Kind == remediation.GrantPrivileged:
+			out = append(out, p.finding(RuleCIContainerPrivileged, core.RiskCritical, "Privileged container "+p.name, p.privilegedLine, "privileged", true,
+				takeOut("privileged: true"), remediation.Note("repo_only_needed")))
+		case g.Kind == remediation.GrantCapability:
+			caps = append(caps, g.Name)
+		case strings.HasSuffix(g.Name, "/docker.sock"), strings.HasSuffix(g.Name, "/podman.sock"):
+			out = append(out, p.finding(RuleCIContainerDockerSock, core.RiskCritical, fmt.Sprintf("Container %s mounts %s", p.name, path.Base(g.Name)), p.lineOf(g.Name),
+				"docker_sock_mounted", true, remediation.Note("uses_docker", "name", p.name, "path", g.Name)))
+		case g.Kind == remediation.GrantSocket, g.Kind == remediation.GrantCluster, g.Name == "/": // to read is enough
+			handedOver = append(handedOver, g.Name)
+		default:
+			writable = append(writable, g.Name)
+		}
+	}
+	if mounts := append(slices.Clone(handedOver), writable...); len(mounts) > 0 {
+		var notes []core.PlanNote
+		if len(handedOver) > 0 {
+			options := make([]string, len(handedOver))
+			for i, m := range handedOver {
+				options[i] = fmt.Sprintf(p.mount, m)
+			}
+			notes = append(notes, takeOut(strings.Join(options, ", ")))
+		}
+		if len(writable) > 0 {
+			notes = append(notes, remediation.Note("repo_read_only", "file", p.file, "name", p.name, "paths", strings.Join(writable, ", ")))
+		}
+		out = append(out, p.finding(RuleCIContainerSensitiveMount, core.RiskHigh, fmt.Sprintf("Container %s can take over the host through %s", p.name, mounts[0]),
+			p.lineOf(mounts[0]), "mounts", mounts, notes...))
+	}
+	if len(caps) > 0 {
+		out = append(out, p.finding(RuleCIContainerDangerousCap, core.RiskHigh, "Dangerous capabilities on "+p.name, p.lineOf(caps[0]),
+			"capabilities", caps, takeOut(p.capability+strings.Join(caps, ", "))))
+	}
+	return out
+}
+
+// lineOf returns the line of the container that names a directory or a capability.
+func (p containerPlace) lineOf(word string) int {
+	whole := regexp.MustCompile(`(^|[^A-Za-z0-9_./-])(CAP_)?` + regexp.QuoteMeta(word) + `([^A-Za-z0-9_./-]|$)`)
+	for i := p.line; i <= len(p.lines); i++ {
+		if whole.MatchString(p.lines[i-1]) {
+			return i
+		}
+	}
+	return p.line
+}
+
+func (p containerPlace) finding(ruleID string, severity core.RiskLevel, title string, line int, key string, value any, fix ...core.PlanNote) core.Finding {
+	evidence := map[string]any{"file": p.file, "line": line, key: value}
+	maps.Copy(evidence, p.evidence)
+	return newContainerFinding(ruleID, title+" · "+filepath.Base(p.file), severity, p.file, p.name, line, evidence, fix, p.now)
 }
 
 func evaluateDockerfileRules(relPath, content string, failOnRoot bool, now time.Time) []core.Finding {
@@ -800,6 +813,7 @@ func evaluateDockerfileRules(relPath, content string, failOnRoot bool, now time.
 		return nil
 	}
 
+	ordinaryUser := []core.PlanNote{remediation.Note("repo_image_user", "file", relPath, "options", "USER 65532:65532")}
 	effectiveUser := strings.TrimSpace(finalStage.lastUser)
 	if effectiveUser == "" {
 		if strings.Contains(baseLower, ":nonroot") || strings.Contains(baseLower, "-nonroot") {
@@ -815,7 +829,7 @@ func evaluateDockerfileRules(relPath, content string, failOnRoot bool, now time.
 				core.RiskHigh,
 				relPath, "final-stage", finalStage.fromLine,
 				map[string]any{"file": relPath, "line": finalStage.fromLine, "base_image": finalStage.baseImage},
-				fmt.Sprintf("Add USER 65532:65532 to the final runtime stage in %s", relPath),
+				ordinaryUser,
 				now,
 			),
 		}
@@ -830,7 +844,7 @@ func evaluateDockerfileRules(relPath, content string, failOnRoot bool, now time.
 				core.RiskHigh,
 				relPath, "final-stage", finalStage.userLine,
 				map[string]any{"file": relPath, "line": finalStage.userLine, "user": effectiveUser},
-				fmt.Sprintf("Replace USER %s with a non-root UID (e.g. USER 65532:65532) in %s", effectiveUser, relPath),
+				ordinaryUser,
 				now,
 			),
 		}
@@ -878,7 +892,13 @@ type k8sPodSecCtx struct {
 type k8sContainer struct {
 	Name            string              `yaml:"name"`
 	Image           string              `yaml:"image"`
+	RestartPolicy   string              `yaml:"restartPolicy"`
 	SecurityContext *k8sContainerSecCtx `yaml:"securityContext"`
+	VolumeMounts    []struct {
+		Name     string `yaml:"name"`
+		SubPath  string `yaml:"subPath"`
+		ReadOnly bool   `yaml:"readOnly"`
+	} `yaml:"volumeMounts"`
 }
 
 type k8sContainerSecCtx struct {
@@ -935,110 +955,34 @@ func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, n
 		podSpec := resolveK8sPodSpec(doc.Spec)
 		workloadName := firstNonEmptyStr(doc.Metadata.Name, doc.Kind)
 
-		if podSpec.HostNetwork || podSpec.HostPID || podSpec.HostIPC {
-			line := findLineContaining(lines, "host")
-			out = append(out, newContainerFinding(
-				RuleCIK8sHostNamespace,
-				fmt.Sprintf("K8s %s shares host namespace · %s", workloadName, filepath.Base(relPath)),
-				core.RiskHigh,
-				relPath, workloadName, line,
-				map[string]any{
-					"file":         relPath,
-					"line":         line,
-					"workload":     workloadName,
-					"host_network": podSpec.HostNetwork,
-					"host_pid":     podSpec.HostPID,
-					"host_ipc":     podSpec.HostIPC,
-				},
-				fmt.Sprintf("Disable hostNetwork/hostPID/hostIPC on %s in %s", workloadName, relPath),
-				now,
-			))
+		place := containerPlace{
+			file: relPath, lines: lines, name: workloadName, line: 1,
+			evidence: map[string]any{"workload": workloadName}, capability: "capabilities.add: ", mount: "hostPath: %s", now: now,
 		}
-
-		var hostPaths []string
-		for _, v := range podSpec.Volumes {
-			if v.HostPath != nil && strings.TrimSpace(v.HostPath.Path) != "" {
-				hostPaths = append(hostPaths, strings.TrimSpace(v.HostPath.Path))
+		for _, share := range []struct {
+			on  bool
+			key string
+		}{{podSpec.HostPID, "hostPID"}, {podSpec.HostIPC, "hostIPC"}} {
+			// With root and nothing else, its programs see those of the server and do not get into them.
+			if share.on {
+				out = append(out, place.finding(RuleCIK8sHostNamespace, core.RiskLow, fmt.Sprintf("K8s %s shares %s with the host", workloadName, share.key),
+					place.lineOf(share.key), "shares", share.key, remediation.Note("repo_take_out", "file", relPath, "name", workloadName, "options", share.key+": true")))
 			}
 		}
-		dockerSock, sensitive := collectors.ClassifyHostMounts(hostPaths)
-		if dockerSock {
-			line := findLineContaining(lines, "docker.sock")
-			out = append(out, newContainerFinding(
-				RuleCIContainerDockerSock,
-				fmt.Sprintf("K8s %s mounts docker.sock · %s", workloadName, filepath.Base(relPath)),
-				core.RiskCritical,
-				relPath, workloadName, line,
-				map[string]any{"file": relPath, "line": line, "workload": workloadName, "docker_sock_mounted": true},
-				fmt.Sprintf("Remove hostPath docker.sock volume from %s in %s", workloadName, relPath),
-				now,
-			))
-		}
-		var otherMounts []string
-		for _, m := range sensitive {
-			if !strings.Contains(m, "docker.sock") {
-				otherMounts = append(otherMounts, m)
+		for i, ctr := range slices.Concat(podSpec.InitContainers, podSpec.Containers) {
+			place.name = workloadName + ":" + firstNonEmptyStr(ctr.Name, workloadName)
+			place.line = findLineContaining(lines, firstNonEmptyStr(ctr.Name, workloadName))
+			place.evidence = map[string]any{"workload": workloadName, "container": ctr.Name}
+			c := podSpec.container(ctr)
+			if ctr.SecurityContext != nil {
+				place.privilegedLine = ctr.SecurityContext.Privileged.Line
 			}
-		}
-		if len(otherMounts) > 0 {
-			line := findLineContaining(lines, otherMounts[0])
-			out = append(out, newContainerFinding(
-				RuleCIContainerSensitiveMount,
-				fmt.Sprintf("K8s %s mounts sensitive hostPath · %s", workloadName, filepath.Base(relPath)),
-				core.RiskHigh,
-				relPath, workloadName, line,
-				map[string]any{"file": relPath, "line": line, "workload": workloadName, "mounts": otherMounts},
-				fmt.Sprintf("Remove sensitive hostPath mounts (%s) from %s", strings.Join(otherMounts, ", "), workloadName),
-				now,
-			))
-		}
-
-		allContainers := append([]k8sContainer{}, podSpec.InitContainers...)
-		allContainers = append(allContainers, podSpec.Containers...)
-		for _, ctr := range allContainers {
-			cName := firstNonEmptyStr(ctr.Name, workloadName)
-			cLine := findLineContaining(lines, cName)
-			sc := ctr.SecurityContext
-
-			isPriv := sc != nil && sc.Privileged.Value
-			if isPriv {
-				pLine := sc.Privileged.Line
-				out = append(out, newContainerFinding(
-					RuleCIContainerPrivileged,
-					fmt.Sprintf("Privileged K8s container %s · %s", cName, filepath.Base(relPath)),
-					core.RiskCritical,
-					relPath, workloadName+":"+cName, pLine,
-					map[string]any{"file": relPath, "line": pLine, "workload": workloadName, "container": cName, "privileged": true},
-					fmt.Sprintf("Set securityContext.privileged: false on container %s in %s", cName, relPath),
-					now,
-				))
+			if i >= len(podSpec.InitContainers) || ctr.RestartPolicy == "Always" { // the others end before the program starts
+				out = append(out, place.rights(c)...)
 			}
-
-			if sc != nil && sc.Capabilities != nil {
-				caps := collectors.FilterDangerousCaps(sc.Capabilities.Add)
-				if len(caps) > 0 {
-					out = append(out, newContainerFinding(
-						RuleCIContainerDangerousCap,
-						fmt.Sprintf("Dangerous capabilities on K8s container %s · %s", cName, filepath.Base(relPath)),
-						core.RiskHigh,
-						relPath, workloadName+":"+cName, cLine,
-						map[string]any{"file": relPath, "line": cLine, "workload": workloadName, "container": cName, "capabilities": caps},
-						fmt.Sprintf("Drop %s from capabilities.add on container %s", strings.Join(caps, ", "), cName),
-						now,
-					))
-				}
-			}
-
-			if failOnRoot && !isPriv && k8sContainerRunsAsRoot(podSpec.SecurityContext, sc, ctr.Image) {
-				out = append(out, newContainerFinding(
-					RuleCIContainerRunsAsRoot,
-					fmt.Sprintf("K8s container %s allows root execution · %s", cName, filepath.Base(relPath)),
-					core.RiskHigh,
-					relPath, workloadName+":"+cName, cLine,
-					map[string]any{"file": relPath, "line": cLine, "workload": workloadName, "container": cName},
-					fmt.Sprintf("Set securityContext.runAsNonRoot: true and runAsUser: 65532 on %s in %s", cName, relPath),
-					now,
-				))
+			if failOnRoot && c.Root && !c.Privileged {
+				out = append(out, place.finding(RuleCIContainerRunsAsRoot, core.RiskHigh, fmt.Sprintf("K8s container %s allows root execution", place.name), place.line,
+					"runs_as_root", true, remediation.Note("repo_not_root", "file", relPath, "name", place.name, "options", "securityContext: {runAsUser: 65532}")))
 			}
 		}
 	}
@@ -1053,6 +997,30 @@ func resolveK8sPodSpec(spec k8sWorkloadSpec) k8sWorkloadSpec {
 		return spec.Template.Spec
 	}
 	return spec
+}
+
+// container describes a container of the pod in the words of the audit of a server.
+func (spec k8sWorkloadSpec) container(ctr k8sContainer) remediation.HostContainer {
+	c := remediation.HostContainer{Name: ctr.Name, Image: ctr.Image, Root: k8sContainerRunsAsRoot(spec.SecurityContext, ctr.SecurityContext, ctr.Image)}
+	if sc := ctr.SecurityContext; sc != nil {
+		c.Privileged = sc.Privileged.Value
+		if sc.Capabilities != nil {
+			c.Caps = collectors.FilterDangerousCaps(sc.Capabilities.Add)
+		}
+	}
+	for _, m := range ctr.VolumeMounts {
+		for _, v := range spec.Volumes {
+			if v.Name != m.Name || v.HostPath == nil {
+				continue
+			}
+			dir := path.Join(v.HostPath.Path, m.SubPath)
+			c.Mounts = append(c.Mounts, dir)
+			if m.ReadOnly {
+				c.ReadOnly = append(c.ReadOnly, dir)
+			}
+		}
+	}
+	return c
 }
 
 func k8sContainerRunsAsRoot(podSC *k8sPodSecCtx, ctrSC *k8sContainerSecCtx, image string) bool {
@@ -1075,7 +1043,7 @@ func k8sContainerRunsAsRoot(podSC *k8sPodSecCtx, ctrSC *k8sContainerSecCtx, imag
 	return collectors.IsContainerRunningAsRoot("", image, false)
 }
 
-func newContainerFinding(ruleID, title string, sev core.RiskLevel, relPath, component string, line int, ev map[string]any, fix string, now time.Time) core.Finding {
+func newContainerFinding(ruleID, title string, sev core.RiskLevel, relPath, component string, line int, ev map[string]any, fix []core.PlanNote, now time.Time) core.Finding {
 	if line <= 0 {
 		line = 1
 	}
@@ -1095,7 +1063,7 @@ func newContainerFinding(ruleID, title string, sev core.RiskLevel, relPath, comp
 		Reachability: core.Reachability{Level: core.ReachUnknown},
 		Remediation: core.RemediationPlan{
 			TemplateID: remediation.TemplateZT06ContainerLeastPrivilege,
-			Before:     []core.PlanNote{{Text: fix}}, // the author of the file makes the change
+			Before:     fix, // the author of the file makes the change
 		},
 		Status:      core.StatusNew,
 		FirstSeenAt: now,

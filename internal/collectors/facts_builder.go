@@ -189,9 +189,9 @@ func buildSocketFact(collector, targetID string, s SocketEntry, collectedAt time
 	}
 	if s.Published {
 		data["published"] = true
-		if s.ContainerPort > 0 {
-			data["container_port"] = s.ContainerPort
-		}
+	}
+	if s.ContainerPort > 0 {
+		data["container_port"] = s.ContainerPort
 	}
 	if s.ServiceGuess {
 		data["service_guess"] = true
@@ -211,9 +211,16 @@ func buildSocketFact(collector, targetID string, s SocketEntry, collectedAt time
 	if len(s.Clients) > 0 {
 		clients := make([]string, 0, len(s.Clients))
 		for _, c := range s.Clients {
-			clients = append(clients, c.Peer+" via "+c.Local)
+			peer := c.Peer
+			if c.Local != "" {
+				peer += " via " + c.Local
+			}
+			clients = append(clients, peer)
 		}
 		data["clients"] = clients
+	}
+	if s.ClientsRead {
+		data["clients_read"] = true
 	}
 	return stampFact(core.NewFact(collector, targetID, FactHostSocket, key, data), collectedAt)
 }
@@ -308,6 +315,7 @@ func buildContainerRuntimeFact(collector, targetID string, c ContainerRuntimeEnt
 	for k, v := range map[string][]string{
 		"read_only_mounts": c.ReadOnlyMounts, "compose_files": c.ComposeFiles, "compose_env_files": c.EnvFiles,
 		"compose_unset": c.ComposeUnset, "uses": c.Uses, "env_names": c.EnvNames, "settings": c.Settings, "flags": c.Flags,
+		"addresses": c.Addresses,
 	} {
 		if len(v) > 0 {
 			data[k] = v
@@ -414,6 +422,7 @@ func buildLiveFacts(collector, targetID string, live *liveSections, meta *core.F
 		}
 		out = append(out, stamp(FactHostServices, data))
 	}
+	out = append(out, live.webServerFacts(collector, targetID, collectedAt)...)
 	if live.Kernel != "" {
 		meta.Data["kernel"] = live.Kernel
 	}

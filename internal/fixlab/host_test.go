@@ -53,8 +53,11 @@ type host struct {
 	engine string // docker or podman, when a container of the host may use its ports
 	local  bool   // kyuu runs on the host itself, not on the laptop
 
+	namespace string // of the setup, on a server with Kubernetes
+
 	audits int
 	term   *terminal
+	second core.RemediationPlan // of another problem that the setup has besides its own
 }
 
 // startHost starts a server with the problem to come, and connects it to kyuu.

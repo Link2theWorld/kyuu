@@ -109,7 +109,7 @@ func unreadPart(text string) string {
 		return "files"
 	case name == "compose_paths" || name == "container ports":
 		return "containers"
-	case name == "proxy_config_paths":
+	case name == "proxy_config_paths" || name == core.WebServersPart:
 		return "proxy"
 	}
 	return name

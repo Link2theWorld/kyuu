@@ -18,7 +18,7 @@ func redisFinding() core.Finding {
 }
 
 func socketFact(port int, data map[string]any) core.Fact {
-	d := map[string]any{"proto": "tcp", "bind_address": "0.0.0.0", "port": port, "process": "redis-server", "firewall_allowed": true}
+	d := map[string]any{"proto": "tcp", "bind_address": "0.0.0.0", "port": port, "process": "redis-server", "firewall_allowed": true, "clients_read": true}
 	for k, v := range data {
 		d[k] = v
 	}
@@ -63,7 +63,7 @@ func TestClosePort(t *testing.T) {
 		},
 		"ufw rule for more ports": {
 			facts: ufw("ufw allow 6000:7000/tcp"), variant: "nft",
-			want: []string{"ct direction reply accept; iifname lo accept;", private, "tcp dport 6379 drop", "| sudo tee /etc/systemd/system/kyuu-close-6379-tcp.service", "sudo systemctl enable --quiet kyuu-close-6379-tcp &&", "sudo systemctl restart kyuu-close-6379-tcp"},
+			want: []string{"ct direction reply accept; iifname lo accept;", private, "tcp dport 6379 fib daddr type { local, anycast, broadcast, multicast } drop", "| sudo tee /etc/systemd/system/kyuu-close-6379-tcp.service", "sudo systemctl enable --quiet kyuu-close-6379-tcp &&", "sudo systemctl restart kyuu-close-6379-tcp"},
 			undo: []string{"sudo systemctl disable --quiet --now kyuu-close-6379-tcp", "sudo rm -f /etc/systemd/system/kyuu-close-6379-tcp.service"}, absent: []string{"ufw"},
 		},
 		"ufw application profile": {facts: ufw("ufw allow 'Redis Server'"), variant: "nft"},
@@ -99,7 +99,7 @@ func TestClosePort(t *testing.T) {
 		"several ports": {
 			facts:   sshHost("ubuntu", "ufw", nil, socketFact(6379, map[string]any{"published": true}), socketFact(16379, map[string]any{"firewall_specs": []string{"ufw allow 16379"}})),
 			change:  func(f *core.Finding) { f.Evidence["ports"] = []string{"6379/tcp", "16379/tcp"} },
-			variant: "nft", want: []string{"Description=KYUU: close port 6379/tcp, 16379/tcp", "tcp dport { 6379, 16379 } drop", "enable --quiet kyuu-close-6379-tcp &&"}, absent: []string{"ufw"},
+			variant: "nft", want: []string{"Description=KYUU: close port 6379/tcp, 16379/tcp", "tcp dport { 6379, 16379 } fib daddr type { local, anycast, broadcast, multicast } drop", "enable --quiet kyuu-close-6379-tcp &&"}, absent: []string{"ufw"},
 		},
 		"several ports with ufw rules of their own": {
 			facts: sshHost("ubuntu", "ufw", nil, networkFact("eth1 10.0.0.5/24"),
@@ -117,7 +117,7 @@ func TestClosePort(t *testing.T) {
 		"over TCP and UDP": {
 			facts:   sshHost("debian", "", nil, socketFact(11211, nil), socketFact(11211, map[string]any{"proto": "udp"})),
 			change:  func(f *core.Finding) { f.Evidence["ports"] = []string{"11211/tcp", "11211/udp"} },
-			variant: "nft", want: []string{"tcp dport 11211 drop; udp dport 11211 drop", "enable --quiet kyuu-close-11211-tcp &&"},
+			variant: "nft", want: []string{"tcp dport 11211 fib daddr type { local, anycast, broadcast, multicast } drop; udp dport 11211 fib daddr type { local, anycast, broadcast, multicast } drop", "enable --quiet kyuu-close-11211-tcp &&"},
 		},
 		"origin behind Cloudflare": {
 			facts:   ufw("ufw allow 6379/tcp"),
@@ -127,7 +127,7 @@ func TestClosePort(t *testing.T) {
 		"open to private networks": {
 			facts:   sshHost("ubuntu", "ufw", nil, networkFact("eth0 10.0.0.5/24"), socketFact(6379, map[string]any{"bind_address": "10.0.0.5"})),
 			change:  func(f *core.Finding) { f.Reachability.Level = core.ReachInternalOnly },
-			variant: "nft", want: []string{"iifname docker* accept", "tcp dport 6379 drop"}, absent: []string{"saddr"},
+			variant: "nft", want: []string{"iifname docker* accept", "tcp dport 6379 fib daddr type { local, anycast, broadcast, multicast } drop"}, absent: []string{"saddr"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -141,7 +141,7 @@ func TestClosePort(t *testing.T) {
 			}
 			inOrder(t, plan.Commands[0], tc.want)
 			inOrder(t, plan.Undo[0], tc.undo)
-			for _, a := range tc.absent {
+			for _, a := range append(tc.absent, "!") { // the copy rules of the command line
 				if strings.Contains(plan.Commands[0], a) {
 					t.Errorf("%q in\n%s", a, plan.Commands[0])
 				}
@@ -175,7 +175,7 @@ func TestClosePortNotes(t *testing.T) {
 	if !strings.Contains(plan.Commands[0], "allow from 10.4.0.8/32") {
 		t.Errorf("the client in another private network is cut off:\n%s", plan.Commands[0])
 	}
-	if len(plan.After) != 1 || plan.After[0].Args["command"] != "ssh -L 6379:203.0.113.10:6379 <user>@203.0.113.10" {
+	if len(plan.After) != 1 || plan.After[0].Args["command"] != "ssh -L 6379:203.0.113.10:6379 <user>@203.0.113.10" || plan.After[0].Args["address"] != "127.0.0.1:6379" {
 		t.Errorf("after = %+v", plan.After)
 	}
 
@@ -185,10 +185,6 @@ func TestClosePortNotes(t *testing.T) {
 		code   string
 	}{
 		"no facts": {nil, func(*core.Finding) {}, "no_access"},
-		"site that passes visitors on": {base, func(f *core.Finding) {
-			f.Asset.Type = "proxy_route"
-			f.Evidence = map[string]any{"host": "panel.example.com", "config_path": "/etc/nginx/sites-enabled/panel"}
-		}, "behind_proxy"},
 		"no systemd": {[]core.Fact{
 			hostFact("host.meta", "web", map[string]any{"os_id": "alpine", "os_version": "3"}),
 			hostFact("host.services", "web", map[string]any{"init": "openrc"}), socketFact(6379, nil),
@@ -212,13 +208,84 @@ func TestClosePortNotes(t *testing.T) {
 	}
 }
 
+// Whoever uses the port now is named before the commands. Where the audit could not see that, the plan says it.
+func TestClosePortCutsOff(t *testing.T) {
+	unseen := map[string]any{"published": true, "container": "cache", "clients_read": nil}
+	udp := map[string]any{"proto": "udp", "clients_read": nil}
+	for name, tc := range map[string]struct {
+		ports   []string
+		sockets []core.Fact
+		change  func(f *core.Finding)
+		notes   string
+		args    map[string]string // of the first note
+	}{
+		"nobody connected": {ports: []string{"6379/tcp"}, sockets: []core.Fact{socketFact(6379, nil)}},
+		"visitor of a container": {
+			ports:   []string{"6379/tcp"},
+			sockets: []core.Fact{socketFact(6379, map[string]any{"published": true, "container": "cache", "clients": []string{"198.51.100.9", "172.17.0.3"}})},
+			notes:   "clients_cut_off", args: map[string]string{"clients": "198.51.100.9", "port": "6379"},
+		},
+		"container whose connections were not read": {
+			ports: []string{"6379/tcp"}, sockets: []core.Fact{socketFact(6379, unseen)},
+			notes: "users_cut_off", args: map[string]string{"port": "6379"},
+		},
+		"over UDP": {
+			ports: []string{"11211/tcp", "11211/udp"}, sockets: []core.Fact{socketFact(11211, map[string]any{"clients": []string{"198.51.100.9 via 203.0.113.10"}}), socketFact(11211, udp)},
+			notes: "clients_cut_off,users_cut_off", args: map[string]string{"clients": "198.51.100.9", "port": "11211"},
+		},
+		"one port of two": {
+			ports: []string{"9000/tcp", "9001/tcp"}, sockets: []core.Fact{socketFact(9000, nil), socketFact(9001, unseen)},
+			notes: "users_cut_off", args: map[string]string{"port": "9001"},
+		},
+		"page of a panel": {
+			ports: []string{"9443/tcp"}, sockets: []core.Fact{socketFact(9443, unseen)},
+			change: func(f *core.Finding) { f.Evidence["service"] = "portainer" },
+			notes:  "users_cut_off,only_over_ssh,local_address", args: map[string]string{"port": "9443"},
+		},
+		"DNS for devices elsewhere": {
+			ports: []string{"53/tcp", "53/udp", "3000/tcp"}, sockets: []core.Fact{socketFact(53, nil), socketFact(53, udp), socketFact(3000, nil)},
+			change: func(f *core.Finding) { f.Evidence["service"] = "adguardhome" },
+			notes:  "dns_cut_off",
+		},
+		"DNS over TLS": {
+			ports: []string{"853/tcp"}, sockets: []core.Fact{socketFact(853, nil)},
+			change: func(f *core.Finding) { f.Evidence["service"] = "adguardhome" },
+			notes:  "dns_cut_off",
+		},
+		"open to private networks only": {
+			ports: []string{"6379/tcp"}, sockets: []core.Fact{socketFact(6379, unseen)},
+			change: func(f *core.Finding) { f.Reachability.Level = core.ReachInternalOnly },
+			notes:  "host_only", args: map[string]string{"name": "Redis"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := redisFinding()
+			f.Evidence["ports"] = tc.ports
+			if tc.change != nil {
+				tc.change(&f)
+			}
+			facts := sshHost("ubuntu", "ufw", []string{"ufw allow OpenSSH"}, append(tc.sockets, networkFact("eth0 203.0.113.10/24", "docker0 172.17.0.1/16"))...)
+			plan := remediation.AttachRemediations(nil, []core.Finding{f}, facts)[0].Remediation
+			if noteCodes(plan) != tc.notes || len(plan.Commands) != 1 {
+				t.Fatalf("before = %+v, want %s", plan.Before, tc.notes)
+			}
+			for k, want := range tc.args {
+				if got := plan.Before[0].Args[k]; got != want {
+					t.Errorf("%s = %q, want %q", k, got, want)
+				}
+			}
+		})
+	}
+}
+
 // The owner of a panel may have no other way in, so the change undoes itself unless it is confirmed.
 func TestClosePanel(t *testing.T) {
 	f := redisFinding()
 	f.RuleID, f.Evidence = "zt02.public_management_panel", map[string]any{"service": "bt-panel", "port": 23456, "proto": "tcp"}
 	facts := sshHost("ubuntu", "ufw", []string{"ufw allow OpenSSH"}, networkFact("eth0 203.0.113.10/24"), socketFact(23456, map[string]any{"process": "BT-Panel", "firewall_specs": []string{"ufw allow 23456/tcp"}}))
 	plan := remediation.AttachRemediations(nil, []core.Finding{f}, facts)[0].Remediation
-	if noteCodes(plan) != "only_over_ssh,local_address" || plan.Before[0].Args["command"] != "ssh -L 23456:127.0.0.1:23456 <user>@203.0.113.10" || len(plan.After) != 0 {
+	if noteCodes(plan) != "only_over_ssh,local_address" || plan.Before[0].Args["command"] != "ssh -L 23456:127.0.0.1:23456 <user>@203.0.113.10" ||
+		plan.Before[1].Args["address"] != "127.0.0.1:23456" || len(plan.After) != 0 {
 		t.Errorf("before = %+v, after = %+v", plan.Before, plan.After)
 	}
 	if len(plan.Commands) != 1 || len(plan.Confirm) != 1 {
@@ -226,4 +293,36 @@ func TestClosePanel(t *testing.T) {
 	}
 	inOrder(t, plan.Commands[0], []string{"ExecStart=-/usr/bin/env ufw allow 23456/tcp", "systemd-run --quiet --on-active=", "ufw delete allow 23456/tcp"})
 	inOrder(t, plan.Confirm[0], []string{"systemctl stop kyuu-undo-close-23456.timer"})
+}
+
+// Only an administrator can use the ports below 1024 of his own computer, so there the command takes others.
+func TestLowPortsOverSSH(t *testing.T) {
+	for name, tc := range map[string]struct {
+		service          string
+		ports            []string
+		command, address string
+	}{
+		"page of Nginx Proxy Manager": {"nginx-proxy-manager", []string{"81/tcp"}, "-L 8081:127.0.0.1:81", "127.0.0.1:8081"},
+		"SMB":                         {"samba", []string{"445/tcp", "139/tcp"}, "-L 8445:127.0.0.1:445 -L 8139:127.0.0.1:139", "127.0.0.1:8445, 127.0.0.1:8139"},
+		"panel with ports next to it": {"rancher", []string{"443/tcp", "80/tcp", "8443/tcp"}, "-L 18443:127.0.0.1:443 -L 8080:127.0.0.1:80 -L 8443:127.0.0.1:8443", "127.0.0.1:18443, 127.0.0.1:8080, 127.0.0.1:8443"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := redisFinding()
+			f.Evidence = map[string]any{"service": tc.service, "ports": tc.ports}
+			facts := sshHost("ubuntu", "ufw", []string{"ufw allow OpenSSH"}, networkFact("eth0 203.0.113.10/24"))
+			plan := remediation.AttachRemediations(nil, []core.Finding{f}, facts)[0].Remediation
+			var command, address string
+			for _, n := range append(plan.Before, plan.After...) {
+				if n.Args["command"] != "" {
+					command = n.Args["command"]
+				}
+				if n.Args["address"] != "" {
+					address = n.Args["address"]
+				}
+			}
+			if command != "ssh "+tc.command+" <user>@203.0.113.10" || address != tc.address {
+				t.Errorf("command %q, address %q, want %q and %q", command, address, tc.command, tc.address)
+			}
+		})
+	}
 }

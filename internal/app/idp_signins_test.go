@@ -46,6 +46,8 @@ func newFakeIdP(t *testing.T, logs func(w http.ResponseWriter, r *http.Request))
 			writeBody(w, `{"value":[{"id":"u1","displayName":"Admin","mail":"admin@example.com","userPrincipalName":"admin@example.com","accountEnabled":true}]}`)
 		case p == "/v1.0/directoryroles":
 			writeBody(w, `{"value":[{"displayName":"Global Administrator","members":[{"id":"u1","userPrincipalName":"admin@example.com"}]}]}`)
+		case p == "/v1.0/reports/authenticationmethods/userregistrationdetails":
+			writeBody(w, `{"value":[{"id":"u1","userPrincipalName":"admin@example.com","isMfaRegistered":false}]}`)
 		case strings.HasPrefix(p, "/v1.0/"):
 			writeBody(w, `{"value":[]}`)
 		default:

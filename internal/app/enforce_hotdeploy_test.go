@@ -49,7 +49,6 @@ func TestNewHotDeployRuntimeLocalWAFAndAtomicFirewall(t *testing.T) {
 		AllowFirewallHotDeploy: true,
 		Host:                   &recordingHostChannel{available: map[string]bool{"local-box": true}},
 		LocalWAFRunner:         testAppLocalWAFRunner{},
-		NoNotify:               true,
 	})
 	if err != nil {
 		t.Fatalf("NewHotDeployRuntime: %v", err)

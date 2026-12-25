@@ -42,6 +42,9 @@ const (
 	AppFilesClosed = "closed to other accounts"
 )
 
+// WebServersPart begins the unread parts about what visitors of a web server meet.
+const WebServersPart = "web servers"
+
 // UnreadPart is a part of a collected host that was not read.
 type UnreadPart struct {
 	TargetID string `json:"target_id" yaml:"target_id"`

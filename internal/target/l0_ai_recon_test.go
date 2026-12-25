@@ -141,14 +141,14 @@ func TestL0BareIPTLSCertLeakAndHardenedSuppression(t *testing.T) {
 	}
 }
 
-func TestL0AIReconMetadataAndErrorFingerprintDiff(t *testing.T) {
+func TestL0AIReconMetadata(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	spec, err := target.Resolve("api.example.test")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// 1. Vulnerable origin exposing robots.txt Disallow, llms.txt, OpenAPI, verbose /health, /legal, and 404 diff.
+	// 1. The documentation of the API and the versions in /health are open to everybody.
 	apiCert := makeTestCert(t, "api.example.test", []string{"api.example.test"}, now.Add(-24*time.Hour), now.Add(60*24*time.Hour), false)
 	mockTLS := target.TLSDialerFunc(func(_ context.Context, _ string, _ string) (*tls.ConnectionState, error) {
 		return &tls.ConnectionState{Version: tls.VersionTLS13, PeerCertificates: []*x509.Certificate{apiCert}}, nil
@@ -168,14 +168,6 @@ func TestL0AIReconMetadataAndErrorFingerprintDiff(t *testing.T) {
 			return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(strings.NewReader(""))}, nil
 		}
 		switch req.URL.Path {
-		case "/robots.txt":
-			hdr.Set("Content-Type", "text/plain")
-			body := "User-agent: *\nDisallow: /admin/panel\nDisallow: /api/v1/internal?token=should-strip\nDisallow: /static/\n"
-			return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(strings.NewReader(body))}, nil
-		case "/llms.txt":
-			hdr.Set("Content-Type", "text/plain")
-			body := "# pay-api v2.4.1\nInternal route: /api/v1/billing\nUpdates: https://api.example.test/releases/latest.json\nContact: secops@example.test\n"
-			return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(strings.NewReader(body))}, nil
 		case "/openapi.json":
 			hdr.Set("Content-Type", "application/json")
 			body := `{"openapi":"3.1.0","info":{"title":"pay-api"},"paths":{"/api/v1/orders":{}}}`
@@ -188,17 +180,6 @@ func TestL0AIReconMetadataAndErrorFingerprintDiff(t *testing.T) {
 			hdr.Set("Content-Type", "application/json")
 			body := `{"status":"ok","version":"2.4.1","framework":"fastapi","database":"connected"}`
 			return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(strings.NewReader(body))}, nil
-		case "/legal":
-			hdr.Set("Content-Type", "text/html")
-			body := `<html><body>Powered by FastAPI v2.4.1. Contact <a href="mailto:legal@example.test">legal</a>.</body></html>`
-			return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(strings.NewReader(body))}, nil
-		case "/kyuu-probe-nonexistent-9f3a2c":
-			hdr.Set("Content-Type", "text/html")
-			return &http.Response{StatusCode: http.StatusNotFound, Header: hdr, Body: io.NopCloser(strings.NewReader("<html><title>404 Not Found</title><center>nginx</center></html>"))}, nil
-		case "/api/v1/kyuu-probe-nonexistent-9f3a2c":
-			hdr.Set("Content-Type", "application/json")
-			hdr.Set("Allow", "GET, POST, OPTIONS")
-			return &http.Response{StatusCode: http.StatusNotFound, Header: hdr, Body: io.NopCloser(strings.NewReader(`{"detail":"Not Found"}`))}, nil
 		default:
 			return &http.Response{StatusCode: http.StatusNotFound, Header: hdr, Body: io.NopCloser(strings.NewReader("not found"))}, nil
 		}
@@ -210,14 +191,9 @@ func TestL0AIReconMetadataAndErrorFingerprintDiff(t *testing.T) {
 	}
 	eval := core.NewEvalContext(facts, nil, now)
 
-	// Validate privacy and ValidateEvidence on every fact (no raw email addresses persisted).
 	for _, f := range facts {
 		if err := core.ValidateEvidence(f.Data); err != nil {
 			t.Fatalf("fact %s failed ValidateEvidence: %v", f.Kind, err)
-		}
-		raw := fmt.Sprintf("%v", f.Data)
-		if strings.Contains(raw, "secops@example.test") || strings.Contains(raw, "legal@example.test") || strings.Contains(raw, "should-strip") {
-			t.Fatalf("fact %s leaked raw email or query token: %s", f.Kind, raw)
 		}
 	}
 
@@ -229,32 +205,15 @@ func TestL0AIReconMetadataAndErrorFingerprintDiff(t *testing.T) {
 	if md["has_leak"] != true {
 		t.Fatalf("expected has_leak=true, got %+v", md)
 	}
-	if got, _ := md["robots_sensitive_paths"].([]string); len(got) != 2 {
-		t.Fatalf("robots_sensitive_paths = %v, want 2 (/admin/panel, /api/v1/internal)", got)
-	}
 	if got, _ := md["exposed_openapi_paths"].([]string); len(got) != 2 {
 		t.Fatalf("exposed_openapi_paths = %v, want 2 (/docs, /openapi.json)", got)
 	}
-	if got, _ := md["llms_txt_signals"].([]string); len(got) < 4 {
-		t.Fatalf("llms_txt_signals = %v, want 4 signals", got)
-	}
-	if got, _ := md["health_leaked_fields"].([]string); len(got) != 3 {
-		t.Fatalf("health_leaked_fields = %v, want 3 (database, framework, version)", got)
-	}
-	if got, _ := md["legal_signals"].([]string); len(got) != 3 {
-		t.Fatalf("legal_signals = %v, want 3", got)
+	if got := fmt.Sprint(md["health_leaked_fields"]); got != "[framework version]" {
+		t.Fatalf("health_leaked_fields = %s", got)
 	}
 
-	diffFacts := eval.FactsOfKind(target.FactL0ErrorFingerprintDiff)
-	if len(diffFacts) != 1 {
-		t.Fatalf("expected 1 l0.error_fingerprint_diff fact, got %d", len(diffFacts))
-	}
-	dd := diffFacts[0].Data
-	if dd["root_body_class"] != "html" || dd["api_body_class"] != "json" || dd["api_allow_header"] != "GET, POST, OPTIONS" {
-		t.Fatalf("unexpected error diff data: %+v", dd)
-	}
-
-	// 2. Hardened origin (uniform 404 JSON, minimal {"status":"ok"} health, no OpenAPI/llms/robots leaks) -> clean!
+	// 2. What is made to be read by everybody is no leak: the default robots.txt of WordPress, llms.txt, the contact
+	// address that the law asks for, and whether the database works.
 	cleanCol := target.NewL0Collector()
 	cleanCol.Now = func() time.Time { return now }
 	cleanCol.Ports = []int{443}
@@ -269,10 +228,16 @@ func TestL0AIReconMetadataAndErrorFingerprintDiff(t *testing.T) {
 		switch req.URL.Path {
 		case "/robots.txt":
 			hdr.Set("Content-Type", "text/plain")
-			return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(strings.NewReader("User-agent: *\nDisallow: /\n"))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(strings.NewReader("User-agent: *\nDisallow: /wp-admin/\n"))}, nil
+		case "/llms.txt":
+			hdr.Set("Content-Type", "text/plain")
+			return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(strings.NewReader("# Shop v2.4.1\nAPI: /api/v1/orders\nContact: help@example.test\n"))}, nil
+		case "/legal":
+			hdr.Set("Content-Type", "text/html")
+			return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(strings.NewReader(`<html><body>Built with FastAPI. <a href="mailto:legal@example.test">Contact</a></body></html>`))}, nil
 		case "/health":
 			hdr.Set("Content-Type", "application/json")
-			return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(strings.NewReader(`{"status":"ok"}`))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(strings.NewReader(`{"status":"ok","database":"connected","environment":"production"}`))}, nil
 		default:
 			hdr.Set("Content-Type", "application/json")
 			return &http.Response{StatusCode: http.StatusNotFound, Header: hdr, Body: io.NopCloser(strings.NewReader(`{"error":"not_found"}`))}, nil
@@ -285,10 +250,7 @@ func TestL0AIReconMetadataAndErrorFingerprintDiff(t *testing.T) {
 	cleanEval := core.NewEvalContext(cleanFacts, nil, now)
 	cleanMeta := cleanEval.FactsOfKind(target.FactL0AIReconMetadata)
 	if len(cleanMeta) != 1 || cleanMeta[0].Data["has_leak"] != false {
-		t.Fatalf("hardened origin must emit clean l0.ai_recon_metadata(has_leak=false), got %+v", cleanMeta)
-	}
-	if diffs := cleanEval.FactsOfKind(target.FactL0ErrorFingerprintDiff); len(diffs) != 0 {
-		t.Fatalf("uniform 404 envelope must emit 0 error diff facts, got %+v", diffs)
+		t.Fatalf("a website without a leak: %+v", cleanMeta)
 	}
 
 	// 3. SPA catch-all returning 200 HTML on every path must NOT trigger false positives.
@@ -310,9 +272,6 @@ func TestL0AIReconMetadataAndErrorFingerprintDiff(t *testing.T) {
 	spaEval := core.NewEvalContext(spaFacts, nil, now)
 	if m := spaEval.FactsOfKind(target.FactL0AIReconMetadata); len(m) != 1 || m[0].Data["has_leak"] != false {
 		t.Fatalf("SPA catch-all HTML 200 must have has_leak=false, got %+v", m)
-	}
-	if d := spaEval.FactsOfKind(target.FactL0ErrorFingerprintDiff); len(d) != 0 {
-		t.Fatalf("SPA catch-all 200 must emit 0 error diff facts, got %+v", d)
 	}
 
 	// 4. Static HTML /docs prose mentioning openapi.json / openapi.yaml must NOT be flagged,

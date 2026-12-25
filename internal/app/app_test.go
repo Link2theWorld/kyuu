@@ -451,7 +451,6 @@ func TestAudit_NoLLMvsMockOpenAIAndOllamaParity_Webhooks_Exports_AndGitHubIssue(
 		Now:        func() time.Time { return refNow },
 	}
 	if _, err := app.RunAudit(context.Background(), gHTML, app.AuditOptions{
-		NoNotify:       true,
 		Quiet:          true,
 		ExportHTMLPath: htmlPath,
 	}); err != nil {

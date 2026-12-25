@@ -286,8 +286,8 @@ func (c *MultiStageCorrelator) webHistoryBefore(sourceIP string, ts time.Time) w
 // whenever the source IP progresses across >= 2 distinct stages (including cross-port SSH -> web/API).
 func (c *MultiStageCorrelator) Correlate(ev AnomalyEvent) AnomalyEvent {
 	ip := normalizeSourceIP(ev.SourceIP)
-	if ip == "" || ev.AskFirst == core.AskUnsureSource {
-		return ev
+	if ip == "" || ev.AskFirst == core.AskUnsureSource || ev.AskFirst == core.AskManyPeople {
+		return ev // what several people do makes no chain
 	}
 	now := ev.ObservedAt.UTC()
 	if now.IsZero() {

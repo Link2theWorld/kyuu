@@ -61,6 +61,12 @@ func boundSignals(in []string, limit int) []string {
 // and emits a scored AnomalyEvent whenever ARTEX/AI-agent, exploit, brute-force, distributed replay,
 // or high-confidence automated scanner behavior is observed. Benign background probes return (_, false).
 func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.DetectionAssessment) (AnomalyEvent, bool) {
+	exploit := tarpit.ContainsExploitMarkers(rec.Path) || tarpit.ContainsExploitMarkers(rec.QuerySummary) || tarpit.ContainsExploitMarkers(rec.BodySummary)
+	return fromObservation(rec, assessment, exploit)
+}
+
+// fromObservation is FromTarpitObservation for a request that was looked through for payloads already.
+func fromObservation(rec tarpit.TelemetryRecord, assessment *tarpit.DetectionAssessment, exploit bool) (AnomalyEvent, bool) {
 	label := rec.Classification
 	agentScore := rec.AgentScore
 	scannerScore := rec.ScannerScore
@@ -83,7 +89,7 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 	ua := headerCI(rec.Headers, "User-Agent")
 	uaProfile := tarpit.ClassifyUserAgent(ua)
 	signals = append(signals, uaProfile.Signals...)
-	if tarpit.ContainsExploitMarkers(rec.Path) || tarpit.ContainsExploitMarkers(rec.QuerySummary) || tarpit.ContainsExploitMarkers(rec.BodySummary) {
+	if exploit {
 		signals = append(signals, "exploit_payload_detected")
 	}
 	sigSet := toStringSet(signals)
@@ -285,8 +291,11 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 		if assessment.OffensiveHeader != "" {
 			metadata["offensive_header"] = assessment.OffensiveHeader
 		}
-		if assessment.MaybeOwner {
+		switch {
+		case assessment.MaybeOwner:
 			ask = core.AskMaybeOwner
+		case assessment.ManyPeople:
+			ask = core.AskManyPeople
 		}
 	}
 

@@ -14,11 +14,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
@@ -148,11 +146,8 @@ func (c *StaticAuthCollector) Collect(_ context.Context, target core.TargetConfi
 	sort.Strings(paths)
 
 	var facts []core.Fact
-	proxyFiles := make([]collectors.ProxyConfigFile, 0, len(paths))
 	for _, p := range paths {
 		content := filesToInspect[p]
-		proxyFiles = append(proxyFiles, collectors.ProxyConfigFile{Path: p, Content: content})
-
 		routes := ParseProxyAuthConfigs(p, content)
 		for idx, rt := range routes {
 			key := fmt.Sprintf("%s:%s:%d:%s%s", rt.ProxyKind, p, idx, rt.Host, rt.Path)
@@ -185,9 +180,6 @@ func (c *StaticAuthCollector) Collect(_ context.Context, target core.TargetConfi
 			}))
 		}
 	}
-	hardeningPostures := collectors.ParseProxyHardeningFiles(proxyFiles)
-	facts = append(facts, collectors.BuildProxyHardeningFacts(c.ID(), targetID, hardeningPostures, time.Time{})...)
-
 	return facts, nil
 }
 

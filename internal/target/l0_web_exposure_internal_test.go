@@ -562,7 +562,7 @@ func TestWebExposureReusesErrorProbeResponses(t *testing.T) {
 	if len(facts) != 1 || facts[0].Data["framework"] != "django" || facts[0].Data["disclosure"] != errorDebugPage {
 		t.Fatalf("error page facts = %+v", facts)
 	}
-	if n := lab.hits("shop.example.test" + errorDiffRootProbePath); n != 1 {
+	if n := lab.hits("shop.example.test" + errorRootProbePath); n != 1 {
 		t.Fatalf("nonexistent path requested %d times, want 1", n)
 	}
 	if lab.hits("?"+malformedQuery) != 0 {

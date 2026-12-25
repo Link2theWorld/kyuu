@@ -287,6 +287,47 @@ assert.ok(!text.includes('difference') && !text.includes('automatic blocks'), 'n
 `)
 }
 
+// An attack is one card, which one answer decides, and everything that the engine says about a request has copy.
+func TestPageAsksOnceAboutAnAttack(t *testing.T) {
+	reasons, err := json.Marshal(core.AskReasons())
+	if err != nil {
+		t.Fatal(err)
+	}
+	deeds, err := json.Marshal(core.Deeds())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runScript(t, "const homes = "+missedHomes(t)+blockingPage+openPage+showPage+`
+const wait = (id, more) => block(id, { status: 'pending', can_rollback: false, can_approve: true, can_deny: true, ...more });
+const asks = (attacks, actions, more) => show({ ...same, actions, blocking: blocking({ attacks, waiting: actions.length, ...more }) }, '#protection');
+const many = { id: 'atk_000000000001', host: 'web-1', deed: 'got_in', requests: 2, sources: 2, blocked: '', working: false, failure: '' };
+const two = [wait('a1', { attack: many.id, deed: 'got_in', reason: 'approve_only_mode' }), wait('a2', { attack: many.id, deed: 'got_in' }), wait('a3', { reason: 'undone_before' })];
+let text = await asks([many], two);
+const list = (s) => s.slice(s.indexOf('Waiting for you')).split('</section>')[0];
+assert.ok(text.includes('Block 2 addresses that attack web-1') && text.includes('Attacked, then signed in') && text.includes('It stays signed in after a block'), text);
+assert.equal(list(text).split('data-verb="approve"').length - 1, 2, 'an attack and a request alone each have one button');
+assert.ok(list(text).includes('data-id="atk_000000000001"') && !list(text).includes('data-id="a1"'));
+text = await asks([{ ...many, working: true }], two.slice(0, 2));
+assert.ok(text.includes('Blocking them now') && !list(text).includes('data-verb'), text);
+text = await asks([{ ...many, blocked: 'host' }], two.slice(0, 2));
+assert.ok(!list(text).includes('data-verb="approve"') && list(text).includes('data-verb="deny"'), text);
+text = await asks([{ ...many, requests: 1, sources: 1 }], two.slice(0, 1));
+assert.ok(list(text).includes('data-id="a1"') && !text.includes('Approve all'), text);
+text = await asks([], [], { allowed: [{ id: many.id, host: 'web-1', deed: 'passwords', until: at(120) }] });
+assert.ok(text.includes('New addresses that attack web-1 are blocked') && text.includes('Ends in 2 hours') && text.includes('data-verb="deny"'), text);
+
+for (const reason of `+string(reasons)+`) {
+  const card = list(await asks([], [wait('a1', { reason, owner: null })]));
+  const plain = list(await asks([], [wait('a1', { reason: 'nothing' })]));
+  if (reason !== 'owner_address') assert.notEqual(card.replace(/<p>.*?<\/p>/, ''), plain.replace(/<p>.*?<\/p>/, ''), 'no copy for ' + reason);
+}
+for (const deed of `+string(deeds)+`) {
+  const card = list(await asks([], [wait('a1', { deed, reason: 'nothing' })]));
+  assert.notEqual(card, list(await asks([], [wait('a1', { reason: 'nothing' })])), 'no copy for ' + deed);
+}
+`)
+}
+
 func TestPageSaysHowFarAnActionIs(t *testing.T) {
 	runScript(t, "const homes = "+missedHomes(t)+blockingPage+openPage+showPage+`
 const card = async (more) => {

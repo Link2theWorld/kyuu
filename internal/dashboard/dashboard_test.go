@@ -96,8 +96,9 @@ func seedTestStore(t *testing.T) (*store.Store, core.Finding, core.Finding) {
 				"sudo systemctl restart redis-server",
 			},
 			Confirm: []string{"sudo systemctl stop kyuu-undo-redis.timer"},
-			After:   []core.PlanNote{{Code: "over_ssh", Args: map[string]string{"command": "ssh -L 6379:127.0.0.1:6379 <user>@192.0.2.10"}, Text: "From your computer: ssh -L 6379:127.0.0.1:6379 <user>@192.0.2.10"}},
-			Undo:    []string{"printf '%s' 'bind  0.0.0.0\nport 6379\n' | sudo tee /etc/redis/redis.conf >/dev/null"},
+			After: []core.PlanNote{{Code: "over_ssh", Args: map[string]string{"port": "6379", "address": "127.0.0.1:6379", "command": "ssh -L 6379:127.0.0.1:6379 <user>@192.0.2.10"},
+				Text: "From your computer: ssh -L 6379:127.0.0.1:6379 <user>@192.0.2.10"}},
+			Undo: []string{"printf '%s' 'bind  0.0.0.0\nport 6379\n' | sudo tee /etc/redis/redis.conf >/dev/null"},
 		},
 		AIExplanation: "Redis listens on 0.0.0.0:6379 without authentication on host-02. This explanation is AI-generated and may be inaccurate. Do not run ```bash\nsudo rm -rf /tmp/redis\n``` or `redis-cli FLUSHALL` blindly! 100% guaranteed protection is impossible!",
 		Status:        core.StatusNew,
@@ -529,6 +530,19 @@ func TestAuthMiddlewareLoopbackVaultBearerAndSessionCookie(t *testing.T) {
 		if rec.Code != http.StatusMethodNotAllowed {
 			t.Errorf("%s /api/v1/findings expected 405, got %d", method, rec.Code)
 		}
+	}
+
+	// 4. A configured token that is not in the vault lets nobody in.
+	if err := vault.Delete("dashboard_auth_token"); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	tokenSrv.ServeHTTP(rec, newLoopbackRequest(http.MethodGet, "/api/v1/overview"))
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("without the configured token expected 401, got %d", rec.Code)
+	}
+	if _, err := dashboard.NewServer(dashboard.Config{Store: st, Vault: vault, AuthTokenVaultRef: "dashboard_auth_token"}); err == nil {
+		t.Error("the console starts without the configured token")
 	}
 }
 

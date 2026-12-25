@@ -131,8 +131,8 @@ func TestAudit_WindowsFixture_NoLLMParity(t *testing.T) {
 	for _, law := range noLLM.ZeroTrust.Laws {
 		t.Logf("  %s %s %d findings: %s", law.ID, law.Status, len(law.FindingIDs), law.Summary)
 	}
-	if got := noLLM.ZeroTrust.Summary(); got != "18/100 · 4/6" {
-		t.Errorf("ZeroTrust = %q, want 18/100 · 4/6", got)
+	if got := noLLM.ZeroTrust.Summary(); got != "19/100 · 4/6" {
+		t.Errorf("ZeroTrust = %q, want 19/100 · 4/6", got)
 	}
 	// win-01 could not read two ACLs (win_acl partial), which ZT-06 depends on.
 	for _, law := range noLLM.ZeroTrust.Laws {

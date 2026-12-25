@@ -2,9 +2,11 @@ package collectors
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -133,6 +135,44 @@ func TestFixtureCollectorNamesFilesItMayNotRead(t *testing.T) {
 			t.Errorf("%s: %q", name, got)
 		}
 	}
+}
+
+// Every account of a host chooses names that the collector prints. One that passes for a marker replaces no section and
+// hides none in silence.
+func TestMarkersInTheOutput(t *testing.T) {
+	const head = "===KYUU_META===\ncollector=3\nos_id=ubuntu\n===KYUU_SECTION:listening_sockets===\n" + liveSSOutput
+	const tail = "===KYUU_SECTION:tunnels===\n===KYUU_END===\n\n"
+	const twice, early = "===KYUU_SECTION:listening_sockets===\nNetid State\n", "===KYUU_END===\n"
+	check := func(name string, facts []core.Fact, err error, want string) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := unreadParts(facts); strings.Join(got, "\n") != want || !slices.Equal(socketPorts(facts), []int{5432}) {
+			t.Errorf("%s: not read %q, ports %v", name, got, socketPorts(facts))
+		}
+	}
+	for forged, want := range map[string]string{
+		"":    "",
+		twice: "listening_sockets: printed more than once (the first one counts)",
+		early: "rest of the output: stands after the end (===KYUU_END===)",
+	} {
+		facts, err := ParseCollectorOutput("ssh", core.TargetConfig{ID: "web-1"}, head+forged+tail)
+		check(fmt.Sprintf("%q", forged), facts, err, want)
+	}
+
+	useSystemCommands(t, map[string]string{"sh": "cat <<'OUT'\n" + head + twice + tail + "OUT\n", "lastlog": "", "rpm": ""})
+	reg := core.NewRegistry()
+	if err := RegisterAll(reg); err != nil {
+		t.Fatal(err)
+	}
+	facts, err := CollectTarget(context.Background(), reg, core.TargetConfig{ID: "here", Type: core.TargetTypeLocal, LocalRoot: "/"})
+	for i, f := range facts {
+		if parts, ok := f.Data[core.HostMetaUnread].([]string); ok { // also the files of the computer that the test runs on
+			facts[i].Data[core.HostMetaUnread] = slices.DeleteFunc(parts, func(p string) bool { return strings.Contains(p, "needs root") })
+		}
+	}
+	check("on this host", facts, err, "listening_sockets: printed more than once (the first one counts)")
 }
 
 func TestCheckHostData(t *testing.T) {

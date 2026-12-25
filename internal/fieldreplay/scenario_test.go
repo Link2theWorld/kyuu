@@ -63,7 +63,7 @@ type snapshot struct {
 type expect struct {
 	Signals     []string `yaml:"signals"` // every listed signal, or rule ID for a snapshot, must appear
 	MinSeverity string   `yaml:"min_severity"`
-	Notices     []string `yaml:"notices"` // the rules of the notices that must appear, of a scenario of setNotices only
+	Notices     []string `yaml:"notices"` // the rules of the notices that must appear
 	Ask         bool     `yaml:"ask"`     // whether KYUU asks a person instead of blocking the source
 }
 
@@ -126,8 +126,8 @@ func loadScenarios(t *testing.T) []scenario {
 			if (s.Snapshot != nil) == (len(s.Steps) > 0) {
 				t.Fatalf("%s: %s needs either steps or a snapshot", f, s.ID)
 			}
-			if noticed := s.Set == setNotices; noticed != (len(s.Expect.Notices) > 0) {
-				t.Fatalf("%s: %s: expect.notices belongs into %s.yaml", f, s.ID, setNotices)
+			if noticed := s.Set == setNotices; noticed && len(s.Expect.Notices) == 0 || s.Benign && len(s.Expect.Notices) > 0 {
+				t.Fatalf("%s: %s: expect.notices belongs to every scenario of %s.yaml, and to no benign one", f, s.ID, setNotices)
 			} else if !noticed && !s.Benign && (len(s.Expect.Signals) == 0 || !core.RiskLevel(s.Expect.MinSeverity).Valid()) {
 				t.Fatalf("%s: %s needs expect.signals and a valid expect.min_severity", f, s.ID)
 			}

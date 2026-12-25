@@ -1144,6 +1144,15 @@ func modeRestrictiveness(m Mode) (int, bool) {
 	}
 }
 
+// Stricter returns the mode of the two that lets KYUU do less.
+func Stricter(a, b Mode) Mode {
+	ra, _ := modeRestrictiveness(a)
+	if rb, _ := modeRestrictiveness(b); rb > ra {
+		return b
+	}
+	return a
+}
+
 // effectiveMode is the strictest of the configured mode, the one of the request and the runtime mode, which can have
 // changed since the controller was made.
 func (c *HotDeployController) effectiveMode(ctx context.Context, override Mode) (Mode, error) {

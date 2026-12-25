@@ -67,8 +67,11 @@ type EnforcementActionView struct {
 	NotChecked []string `json:"not_checked,omitempty"`
 	// Owner is set when the action is against an address of the owner or of many visitors.
 	Owner *HomeOwner `json:"owner,omitempty"`
-	Auto  bool       `json:"auto,omitempty"`  // KYUU took the action by itself
-	Ended string     `json:"ended,omitempty"` // why it is over, as in core.EnforcementRecord
+	Deed  string     `json:"deed,omitempty"` // what the source did, see core.Deed
+	// Attack is set for a request that one answer decides together with the others of its attack.
+	Attack string `json:"attack,omitempty"`
+	Auto   bool   `json:"auto,omitempty"`  // KYUU took the action by itself
+	Ended  string `json:"ended,omitempty"` // why it is over, as in core.EnforcementRecord
 }
 
 // AutoDefenseStatusView summarizes the autonomous wake controller posture.
@@ -152,6 +155,8 @@ type DefenseRuntimeSnapshot struct {
 	Owners []core.Owner
 	// Auto counts what KYUU did by itself in the last 30 days, and AutoWrong how much of it was wrong.
 	Auto, AutoWrong int
+	// Answers are what a person said about whole attacks, as long as that holds.
+	Answers []core.AttackAnswer
 	// ApproveBlocked returns the Code of what keeps actor from approving a pending action, or "".
 	ApproveBlocked func(rec core.EnforcementRecord, actor string) string
 }
@@ -194,6 +199,9 @@ type ConsoleController interface {
 	DefenseSnapshot(ctx context.Context) (DefenseRuntimeSnapshot, error)
 	ApproveEnforcement(ctx context.Context, id, actor string) (core.EnforcementRecord, error)
 	DenyEnforcement(ctx context.Context, id, actor string) (core.EnforcementRecord, error)
+	// AnswerAttack decides about all requests of an attack and about its new sources. It returns before the servers have
+	// their rules.
+	AnswerAttack(ctx context.Context, id string, block bool, actor string) error
 	RollbackEnforcement(ctx context.Context, id, actor, reason string) (core.EnforcementRecord, error)
 	EnforcementOff(ctx context.Context, actor string) (EnforcementToggleResult, error)
 	EnforcementOn(ctx context.Context, actor string) (EnforcementToggleResult, error)
@@ -211,7 +219,7 @@ func (s *Server) interactiveEnabled() bool {
 // buildDefense describes the actions as actor may handle them.
 func (s *Server) buildDefense(ctx context.Context, actor string) (DefenseResponse, error) {
 	now := s.now()
-	records, waiting, open, err := s.listActions(ctx)
+	records, attacks, waiting, open, err := s.listActions(ctx)
 	if err != nil {
 		return DefenseResponse{}, err
 	}
@@ -285,6 +293,11 @@ func (s *Server) buildDefense(ctx context.Context, actor string) (DefenseRespons
 	caps.Interactive = s.interactiveEnabled()
 	if !caps.Interactive {
 		caps.MissionsEnabled = false
+	}
+
+	for _, a := range attacks {
+		approved := slices.ContainsFunc(blocking.Allowed, func(k HomeAllowed) bool { return k.ID == a.ID })
+		blocking.Attacks = append(blocking.Attacks, homeAttack(a, approved, actor, approveBlocked))
 	}
 
 	pending := make([]EnforcementActionView, 0)
@@ -386,6 +399,10 @@ func (s *Server) buildEnforcementActionView(rec core.EnforcementRecord, interact
 		channelStr = strings.Join(rec.Channels, ",")
 	}
 	reason := firstNonEmpty(rec.Reason, rec.Summary, rec.Error)
+	attack := ""
+	if rec.WaitsWithAttack() {
+		attack = rec.Attack()
+	}
 	var owner *HomeOwner
 	if rec.Owner != nil {
 		o := homeOwner(*rec.Owner)
@@ -422,6 +439,8 @@ func (s *Server) buildEnforcementActionView(rec core.EnforcementRecord, interact
 		Failure:       failureCode(rec.Error),
 		NotChecked:    notChecked,
 		Owner:         owner,
+		Deed:          cleanSafeProse(string(rec.Deed)),
+		Attack:        attack,
 		Auto:          rec.Auto,
 		Ended:         cleanSafeProse(rec.Ended),
 	}
@@ -667,6 +686,10 @@ func (s *Server) handleAPIEnforcementAction(w http.ResponseWriter, r *http.Reque
 	}
 	id := strings.TrimSpace(parts[0])
 	verb := strings.ToLower(strings.TrimSpace(parts[1]))
+	if core.IsAttackID(id) {
+		s.answerAttack(w, r, id, verb, actor)
+		return
+	}
 
 	var body struct {
 		Reason string `json:"reason,omitempty"`

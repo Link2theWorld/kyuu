@@ -13,6 +13,8 @@ const (
 	AskOwnerAddress    AskReason = "owner_address"
 	AskVisitorsAddress AskReason = "visitors_address"
 	AskMaybeOwner      AskReason = "maybe_owner"
+	AskManyPeople      AskReason = "many_people"
+	AskKnownAccount    AskReason = "known_account"
 	AskOutsideDecoy    AskReason = "outside_decoy"
 	AskUnsureSource    AskReason = "unsure_source"
 	AskUnconfirmed     AskReason = "unconfirmed"
@@ -40,6 +42,8 @@ var askReasons = map[AskReason]string{
 	AskOwnerAddress:    "your own address",
 	AskVisitorsAddress: "an address that many visitors share",
 	AskMaybeOwner:      "perhaps somebody who runs the server",
+	AskManyPeople:      "several people signed in from this address",
+	AskKnownAccount:    "perhaps somebody with an account on the server",
 	AskOutsideDecoy:    "only decoys that anybody can find were touched",
 	AskUnsureSource:    "the address in the log may be made up",
 	AskUnconfirmed:     "the source address is not verified",

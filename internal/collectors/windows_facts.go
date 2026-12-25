@@ -2,8 +2,11 @@ package collectors
 
 import (
 	"fmt"
+	"maps"
 	"net"
+	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -141,6 +144,7 @@ func (b *winFactBuilder) build() []core.Fact {
 	b.buildUsers()
 	sockets := b.buildSockets()
 	b.buildPackages(sockets)
+	b.buildNetwork()
 	b.buildFirewall()
 	b.buildRDP(sockets)
 	b.buildSMB(sockets)
@@ -595,8 +599,24 @@ func containsFold(list []string, v string) bool {
 	return false
 }
 
+// clients returns the machines connected to each listening TCP port.
+func (b *winFactBuilder) clients() map[int][]ClientConn {
+	out := make(map[int][]ClientConn)
+	for _, r := range b.snap.section(WinSectionListening).recs("conn") {
+		local, errA := netip.ParseAddr(stripZone(r.f(0)))
+		peer, errB := netip.ParseAddr(stripZone(r.f(2)))
+		port, ok := winInt(r.f(1))
+		if c := (ClientConn{Peer: peer.Unmap().String(), Local: local.Unmap().String()}); ok && errA == nil && errB == nil && !slices.Contains(out[port], c) {
+			out[port] = append(out[port], c)
+		}
+	}
+	return out
+}
+
 func (b *winFactBuilder) buildSockets() []winSocket {
 	sockets := b.collectSockets()
+	clients := b.clients()
+	onceOn := b.firewall.onceOn()
 	for i := range sockets {
 		ws := &sockets[i]
 		s := ws.entry
@@ -636,6 +656,21 @@ func (b *winFactBuilder) buildSockets() []winSocket {
 			}
 			if len(v.remote) > 0 {
 				data["firewall_remote"] = v.remote
+			}
+			if v.basis == "profile_disabled" || v.basis == "default_allow" {
+				on := onceOn.evaluate(ws.view)
+				data["rules_let_in"] = on.allowed || on.basis == "remote_restricted"
+			}
+		}
+		if s.Proto == "tcp" {
+			var connected []string
+			for _, c := range clients[s.Port] {
+				if IsWildcardBind(s.BindAddress) && strings.Contains(s.BindAddress, ":") == strings.Contains(c.Local, ":") || s.BindAddress == c.Local {
+					connected = append(connected, c.Peer+" via "+c.Local)
+				}
+			}
+			if len(connected) > 0 {
+				data["clients"] = connected
 			}
 		}
 		key := fmt.Sprintf("%s:%s:%d:%s", s.Proto, s.BindAddress, s.Port, s.Process)
@@ -749,6 +784,53 @@ func (b *winFactBuilder) buildPackages(sockets []winSocket) {
 }
 
 // ---------------------------------------------------------------------------
+// host.network, host.tunnel
+// ---------------------------------------------------------------------------
+
+func (b *winFactBuilder) buildNetwork() {
+	sec := b.snap.section(WinSectionNetwork)
+	down := make(map[int]bool)
+	for _, r := range sec.recs("adapter") {
+		if idx, ok := winInt(r.f(0)); ok {
+			down[idx] = !strings.EqualFold(r.f(3), "Up")
+		}
+	}
+	var addresses []string
+	tunnels := make(map[int]*TunnelEntry)
+	for _, r := range sec.recs("addr") {
+		idx, ok := winInt(r.f(0))
+		ip, err := netip.ParseAddr(stripZone(r.f(1)))
+		length, _ := winInt(r.f(2))
+		if !ok || err != nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+			continue
+		}
+		p := netip.PrefixFrom(ip, length).String()
+		alias := b.firewall.ifaceAlias[idx]
+		addresses = append(addresses, strings.ReplaceAll(alias, " ", "_")+" "+p)
+		if kind := b.firewall.ifaceTunnel[idx]; kind != "" {
+			if tunnels[idx] == nil {
+				tunnels[idx] = &TunnelEntry{Kind: kind, Interface: alias, Active: !down[idx]}
+			}
+			tunnels[idx].Addresses = append(tunnels[idx].Addresses, p)
+		}
+	}
+	for _, idx := range slices.Sorted(maps.Keys(tunnels)) {
+		b.facts = append(b.facts, buildTunnelFact(b.cid, b.targetID, *tunnels[idx], b.collectedAt))
+	}
+	if len(addresses) == 0 {
+		return
+	}
+	data := map[string]any{"addresses": addresses}
+	if login, err := netip.ParseAddr(stripZone(sec.kv()["login"])); err == nil {
+		data["login_address"] = login.String()
+	}
+	if b.target.Host != "" {
+		data["address"] = b.target.Host
+	}
+	b.add(FactHostNetwork, b.targetID, data)
+}
+
+// ---------------------------------------------------------------------------
 // windows.firewall_profile, windows.firewall_rule
 // ---------------------------------------------------------------------------
 
@@ -756,6 +838,11 @@ func (b *winFactBuilder) buildFirewall() {
 	fw := b.firewall
 	if !fw.known {
 		return
+	}
+	if len(fw.profiles) == 0 {
+		for _, name := range winAllProfiles {
+			b.add(FactWindowsFirewallProfile, name, map[string]any{"profile": name, "enabled": false, "service_running": false})
+		}
 	}
 	active := make(map[string]bool)
 	for _, p := range fw.connectedProfiles() {
@@ -778,6 +865,8 @@ func (b *winFactBuilder) buildFirewall() {
 			"default_inbound":     inbound,
 			"default_outbound":    p.defaultOutput,
 			"allow_inbound_rules": p.inboundRules,
+			"local_rules":         p.localRules != "false",
+			"by_policy":           p.byPolicy,
 			"active":              active[name],
 		})
 	}
@@ -900,6 +989,7 @@ func (b *winFactBuilder) buildRDP(sockets []winSocket) {
 	layer, layerOK := winInt(kv["security_layer"])
 	if pl, ok := winInt(kv["policy_security_layer"]); ok {
 		layer, layerOK = pl, true
+		data["security_layer_by_policy"] = true
 	} else if policyUnknown {
 		layerOK = false
 	}
@@ -912,6 +1002,7 @@ func (b *winFactBuilder) buildRDP(sockets []winSocket) {
 	if nlaOK {
 		// NLA needs TLS or negotiation; security layer 0 (RDP security) turns it off.
 		data["nla_required"] = nla == 1 && (!layerOK || layer != 0)
+		data["user_authentication"] = nla
 	}
 	optInt(data, "min_encryption", kv["min_encryption"])
 	b.add(FactWindowsRDP, "rdp", data)
@@ -1227,13 +1318,15 @@ type winWritable struct {
 	writers map[string]bool // display names
 	bases   map[string]bool
 	paths   map[string]bool
+	each    []map[string]any // basis, path and sids of each way
 	aclRead bool
 }
 
-func (w *winWritable) add(basis, path string, writers []string) {
+func (w *winWritable) add(basis, path string, writers, sids []string) {
 	if len(writers) == 0 {
 		return
 	}
+	w.each = append(w.each, map[string]any{"basis": basis, "path": path, "sids": sids})
 	if w.writers == nil {
 		w.writers, w.bases, w.paths = make(map[string]bool), make(map[string]bool), make(map[string]bool)
 	}
@@ -1249,6 +1342,7 @@ func (w *winWritable) merge(o winWritable) {
 	if len(o.writers) == 0 {
 		return
 	}
+	w.each = append(w.each, o.each...)
 	if w.writers == nil {
 		w.writers, w.bases, w.paths = make(map[string]bool), make(map[string]bool), make(map[string]bool)
 	}
@@ -1278,6 +1372,9 @@ func (w winWritable) apply(data map[string]any) {
 	data["writable_basis"] = sortedKeys(w.bases)
 	data["writable_paths"] = sortedKeys(w.paths)
 	data["acl_checked"] = w.aclRead
+	if len(w.each) > 0 {
+		data["weaknesses"] = w.each
+	}
 }
 
 // winUserWritableHeuristicRe matches user profile and temp locations, used when no ACL
@@ -1289,6 +1386,7 @@ var winUserWritableHeuristicRe = regexp.MustCompile(`(?i)^[a-z]:\\(?:users\\[^\\
 // "" (unknown).
 func (b *winFactBuilder) autostartWritable(exe, exists, payload string, plant []string, runAsSID string) winWritable {
 	var w winWritable
+	add := func(basis, path string, sids []string) { w.add(basis, path, b.names(sids), sids) }
 	check := func(p string, present, missing bool, prefix string) {
 		if p == "" {
 			return
@@ -1299,7 +1397,7 @@ func (b *winFactBuilder) autostartWritable(exe, exists, payload string, plant []
 			w.aclRead = true
 		}
 		if present && fileACL.known() {
-			w.add(prefix+"_writable", p, b.names(b.writerSIDs(fileACL, winFileWriteData|winWriteDAC|winWriteOwner, runAsSID)))
+			add(prefix+"_writable", p, b.writerSIDs(fileACL, winFileWriteData|winWriteDAC|winWriteOwner, runAsSID))
 		}
 		if dirACL.known() {
 			adders := b.writerSIDs(dirACL, winFileWriteData, runAsSID)
@@ -1312,14 +1410,14 @@ func (b *winFactBuilder) autostartWritable(exe, exists, payload string, plant []
 						replacers = append(replacers, sid)
 					}
 				}
-				w.add(prefix+"_replaceable", p, b.names(replacers))
+				add(prefix+"_replaceable", p, replacers)
 			case missing:
-				w.add(prefix+"_missing", p, b.names(adders))
+				add(prefix+"_missing", p, adders)
 			}
-			w.add(prefix+"_dir_takeover", winParentDir(p), b.names(b.writerSIDs(dirACL, winWriteDAC|winWriteOwner, runAsSID)))
+			add(prefix+"_dir_takeover", winParentDir(p), b.writerSIDs(dirACL, winWriteDAC|winWriteOwner, runAsSID))
 		}
 		if !fileACL.known() && !dirACL.known() && winUserWritableHeuristicRe.MatchString(p) {
-			w.add("path_heuristic", p, []string{b.heuristicWriter(p)})
+			w.add("path_heuristic", p, []string{b.heuristicWriter(p)}, nil)
 		}
 	}
 	exeExists, exeKnown := winBool(exists)
@@ -1331,7 +1429,7 @@ func (b *winFactBuilder) autostartWritable(exe, exists, payload string, plant []
 	for _, d := range plant {
 		if acl := b.acls[winPathKey(d)]; acl.known() {
 			w.aclRead = true
-			w.add("unquoted_path", d, b.names(b.writerSIDs(acl, winFileWriteData, runAsSID)))
+			add("unquoted_path", d, b.writerSIDs(acl, winFileWriteData, runAsSID))
 		}
 	}
 	return w

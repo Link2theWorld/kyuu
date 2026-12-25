@@ -37,10 +37,10 @@ const (
 	maxLiveNews = 1024
 )
 
-// liveFor returns how long a live finding stays after the last line about it. Who got a file with passwords can use them
-// for as long as they are not replaced.
+// liveFor returns how long a live finding stays after the last line about it. Whoever got a file with passwords, or knows
+// one, can use them for as long as they are not replaced.
 func liveFor(rule string) time.Duration {
-	if rule == core.RuleLiveSecretServed {
+	if rule == core.RuleLiveSecretServed || rule == core.RuleLiveSignedIn {
 		return 7 * 24 * time.Hour
 	}
 	return 24 * time.Hour
@@ -62,7 +62,7 @@ func noticeAbout(n anomaly.Notice) string {
 	switch n.Rule {
 	case core.RuleLiveSecretServed:
 		return strings.ToLower(fmt.Sprint(n.Evidence["file"]))
-	case core.RuleLiveSignUps, core.RuleLiveRefused, core.RuleLiveGatewayChange:
+	case core.RuleLiveSignUps, core.RuleLiveRefused, core.RuleLiveGatewayChange, core.RuleLiveSignedIn:
 	default:
 		return ""
 	}
@@ -106,7 +106,7 @@ func (p *liveProblem) finding() core.Finding {
 		evidence["client"] = p.last.Client
 	}
 	severity := core.RiskMedium
-	if p.rule == core.RuleLiveGatewayChange || p.rule == core.RuleLiveSecretServed {
+	if p.rule == core.RuleLiveGatewayChange || p.rule == core.RuleLiveSecretServed || p.rule == core.RuleLiveSignedIn {
 		severity = core.RiskHigh
 	}
 	return core.Finding{
@@ -132,6 +132,11 @@ func (p *liveProblem) title() string {
 		return fmt.Sprintf("%s downloaded %v", firstNonEmpty(p.last.Client, "Somebody"), ev["file"])
 	case core.RuleLiveGatewayChange:
 		return fmt.Sprintf("%s changed the AI gateway: %v", who, ev["request"])
+	case core.RuleLiveSignedIn:
+		if as := ev["signed_in_as"]; as != nil {
+			return fmt.Sprintf("%s logged in to the server as %v after %v wrong passwords", who, as, ev["count"])
+		}
+		return fmt.Sprintf("%s signed in after %v wrong passwords", who, ev["count"])
 	case core.RuleLiveSignUps:
 		if p.about == others {
 			return who + " registered account after account"

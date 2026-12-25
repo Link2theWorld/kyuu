@@ -465,7 +465,8 @@ func isPlaceholderOrReference(val string) bool {
 	case "true", "false", "null", "none", "nil", "empty", "disabled", "enabled", "localhost":
 		return true
 	}
-	if strings.HasPrefix(s, "${") || strings.HasPrefix(s, "$") ||
+	// A part that a command or a variable fills in is not written here either.
+	if strings.HasPrefix(s, "$") || strings.Contains(s, "$(") || strings.Contains(s, "${") || strings.Count(s, "`") > 1 ||
 		strings.HasPrefix(s, "{{") || strings.HasPrefix(s, "<") ||
 		strings.HasPrefix(s, "[REDACTED") || strings.HasPrefix(s, "/run/secrets/") ||
 		strings.HasPrefix(s, "os.environ/") {

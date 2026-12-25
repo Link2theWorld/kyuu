@@ -807,18 +807,10 @@ EOF
 		docker compose up -d 2>&1`)
 }
 
-// caddySite has the program of the image, with the unit of the Debian package. The unit has the name of the website, and
-// a shell of the administrator does not.
+// caddySite has the name of the website in the unit, and a shell of the administrator does not.
 func caddySite(h *host) {
-	program := h.docker("run", "--rm", "--entrypoint", "cat", caddyImage, "/usr/bin/caddy")
-	if _, err := docker(strings.NewReader(program), "exec", "-i", h.name, "sh", "-c", "cat > /usr/bin/caddy && chmod 755 /usr/bin/caddy"); err != nil {
-		h.t.Fatal(err)
-	}
-	h.root(accounts + page("/srv/shop") + `
-		useradd -r -m -d /var/lib/caddy -s "$(command -v nologin)" caddy
-		install -d /etc/caddy
-		cat > /etc/caddy/Caddyfile <<'EOF'
-{
+	h.root(accounts + page("/srv/shop"))
+	caddyPackage(h, "SITE=http://shop.example.com", `{
 	email admin@example.com
 }
 
@@ -832,8 +824,22 @@ func caddySite(h *host) {
 	root * /srv/shop
 	file_server
 }
-EOF
-		printf '%s\n' '[Unit]' 'After=network.target' '[Service]' Type=notify User=caddy Environment=SITE=http://shop.example.com \
+`)
+}
+
+// caddyPackage starts the program of the image with the unit of the Debian package.
+func caddyPackage(h *host, environment, settings string) {
+	h.t.Helper()
+	program := h.docker("run", "--rm", "--entrypoint", "cat", caddyImage, "/usr/bin/caddy")
+	if _, err := docker(strings.NewReader(program), "exec", "-i", h.name, "sh", "-c", "cat > /usr/bin/caddy && chmod 755 /usr/bin/caddy"); err != nil {
+		h.t.Fatal(err)
+	}
+	h.root(`
+		useradd -r -m -d /var/lib/caddy -s "$(command -v nologin)" caddy
+		install -d /etc/caddy
+		cat > /etc/caddy/Caddyfile <<'EOF'
+` + settings + `EOF
+		printf '%s\n' '[Unit]' 'After=network.target' '[Service]' Type=notify User=caddy 'Environment=` + environment + `' \
 			'ExecStart=/usr/bin/caddy run --environ --config /etc/caddy/Caddyfile' 'ExecReload=/usr/bin/caddy reload --config /etc/caddy/Caddyfile --force' \
 			AmbientCapabilities=CAP_NET_BIND_SERVICE '[Install]' WantedBy=multi-user.target > /etc/systemd/system/caddy.service
 		systemctl enable -q --now caddy`)

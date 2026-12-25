@@ -73,8 +73,11 @@ func (t HostTunnel) networks() []netip.Prefix {
 }
 
 // renderSSHTunnelOnly closes SSH to the internet on a host that a private tunnel reaches.
-func renderSSHTunnelOnly(h *Host, _ core.Finding, params map[string]string) core.RemediationPlan {
+func renderSSHTunnelOnly(h *Host, f core.Finding, params map[string]string) core.RemediationPlan {
 	port := parseSafePort(params["port"], 22)
+	if h.Windows {
+		return h.closeOnWindows(f, []hostPort{{"tcp", port}})
+	}
 	plan := core.RemediationPlan{
 		Params: map[string]string{"port": strconv.Itoa(port)},
 		Notes:  "SSH answers only over the tunnel and on private networks.",

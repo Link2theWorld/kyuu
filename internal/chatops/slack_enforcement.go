@@ -54,7 +54,11 @@ func (s *SlackApp) handleEnforcementAction(ctx context.Context, actionID, value,
 		return verb + " · not applied · " + id, err
 	}
 	msg := fmt.Sprintf("%s · %s · %s", verb, firstNonEmpty(res.ActionID, id), firstNonEmpty(res.Status, "done"))
-	if res.ExpiresAt != nil && res.Status == string(core.EnforcementActive) {
+	switch {
+	case res.ExpiresAt == nil:
+	case core.IsAttackID(id):
+		msg += " · holds for new ones that do the same until " + res.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC")
+	case res.Status == string(core.EnforcementActive):
 		msg += " · expires " + res.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC")
 	}
 	return msg, nil

@@ -7,10 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 type recordingLocalWAFRunner struct {
@@ -105,8 +108,8 @@ func TestLocalWAFDriverGuardsApplyRollbackAndExpiry(t *testing.T) {
 		t.Fatalf("expected snippet file with UA rule: err=%v body=%q", err, string(rawV1))
 	}
 	calls := runner.snapshotCalls()
-	if len(calls) != 2 || calls[0][1] != "-t" || calls[1][3] != "-s" {
-		t.Fatalf("expected nginx -t then reload, got %v", calls)
+	if len(calls) != 2 || calls[0][3] != "-T" || calls[1][3] != "-s" {
+		t.Fatalf("expected nginx -T then reload, got %v", calls)
 	}
 
 	live, err := drv.Inspect(ctx)
@@ -114,10 +117,10 @@ func TestLocalWAFDriverGuardsApplyRollbackAndExpiry(t *testing.T) {
 		t.Fatalf("Inspect: %+v err=%v", live, err)
 	}
 
-	// 2. Update same RuleID when nginx -t FAILS -> must restore v1 snippet and skip reload!
+	// 2. Update same RuleID when nginx -T FAILS -> must restore v1 snippet and skip reload!
 	runner.stub = func(binary string, args ...string) ([]byte, error) {
 		for _, a := range args {
-			if a == "-t" {
+			if a == "-T" {
 				return []byte("nginx: invalid directive"), errors.New("exit 1")
 			}
 		}
@@ -174,8 +177,14 @@ func TestLocalWAFDriverGuardsApplyRollbackAndExpiry(t *testing.T) {
 		t.Fatalf("failed reload should not leave orphaned rule; got %d rules", len(liveAfterReloadFail))
 	}
 
-	// 5. RevokeExpired removes expired rules cleanly.
+	// 5. The proxy can hold the rule in spite of the error, so the next pass reloads it.
 	runner.stub = nil
+	reloads := len(runner.snapshotCalls())
+	if ids, err := drv.RevokeExpired(ctx, now); err != nil || len(ids) != 0 || len(runner.snapshotCalls()) == reloads {
+		t.Fatalf("after a failed reload: %v err=%v", ids, err)
+	}
+
+	// 6. RevokeExpired removes expired rules cleanly.
 	expired, err := drv.RevokeExpired(ctx, now.Add(3*time.Hour))
 	if err != nil || len(expired) != 1 || expired[0] != applied.RuleID {
 		t.Fatalf("RevokeExpired: %v err=%v", expired, err)
@@ -218,12 +227,21 @@ func TestLocalWAFDriverCaddy(t *testing.T) {
 		t.Fatalf("expected local_caddy backend, got %q", applied.Backend)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "kyuu-waf-"+applied.RuleID+".caddy"))
-	if err != nil || !strings.Contains(string(raw), "respond @kyuu_waf_") || !strings.Contains(string(raw), "429") {
+	if err != nil || !strings.Contains(string(raw), "redir @kyuu_waf_") || !strings.Contains(string(raw), "429") {
 		t.Fatalf("unexpected caddy snippet: err=%v body=%q", err, string(raw))
 	}
 	calls := runner.snapshotCalls()
-	if len(calls) != 2 || calls[0][1] != "validate" || calls[1][1] != "reload" {
-		t.Fatalf("expected caddy validate then reload, got %v", calls)
+	if len(calls) != 3 || calls[0][1] != "validate" || calls[1][1] != "adapt" || calls[2][1] != "reload" {
+		t.Fatalf("expected caddy validate, adapt and reload, got %v", calls)
+	}
+
+	// A Caddyfile that does not import the directory.
+	runner.stub = func(_ string, args ...string) ([]byte, error) { return []byte(`{"apps":{}}`), nil }
+	if _, err := drv.UpsertRule(context.Background(), blockScanner, WAFRuleGuard{}, AutoDefenseApproverID); !errors.Is(err, ErrLocalWAFNotRead) {
+		t.Fatalf("a rule that Caddy does not read: %v", err)
+	}
+	if live, err := drv.Inspect(context.Background()); err != nil || len(live) != 1 {
+		t.Fatalf("Inspect: %+v err=%v", live, err)
 	}
 }
 
@@ -246,6 +264,12 @@ func TestLocalWAFDoesNotTurnEveryoneAway(t *testing.T) {
 			{"limit one source", WAFRuleSpec{Action: WAFActionRateLimit, Predicate: from}, true},
 			{"challenge one user agent", WAFRuleSpec{Predicate: WAFRulePredicate{UserAgentContains: []string{"sqlmap"}}}, true},
 			{"block a page", WAFRuleSpec{Action: WAFActionBlock, Predicate: login}, true},
+			{"block all browsers", WAFRuleSpec{Action: WAFActionBlock, Predicate: WAFRulePredicate{UserAgentContains: []string{"sqlmap", "Mozilla"}}}, false},
+			{"block all browsers by a header", WAFRuleSpec{Action: WAFActionBlock, Predicate: WAFRulePredicate{HeaderMatches: map[string]string{"User-Agent": "like gecko"}}}, false},
+			{"limit all browsers", WAFRuleSpec{Action: WAFActionRateLimit, Predicate: WAFRulePredicate{UserAgentContains: []string{"AppleWebKit"}}}, false},
+			{"block what browsers send", WAFRuleSpec{Action: WAFActionBlock, Predicate: WAFRulePredicate{HeaderExists: []string{"Priority"}}}, false},
+			{"block all browsers on a page", WAFRuleSpec{Action: WAFActionBlock, Predicate: WAFRulePredicate{UserAgentContains: []string{"Mozilla"}, PathPrefixes: []string{"/login"}}}, true},
+			{"block one version of a browser", WAFRuleSpec{Action: WAFActionBlock, Predicate: WAFRulePredicate{UserAgentContains: []string{"Chrome/91.0.4472"}}}, true},
 		} {
 			tc.spec.Backend = backend
 			if _, _, err := ValidateWAFRuleSpec(tc.spec, WAFRuleGuard{}); (err == nil) != tc.ok {
@@ -340,5 +364,121 @@ func TestLocalWAFDriverRevokeExpiredRestoresUpdatedSnippet(t *testing.T) {
 	}
 	if _, err := os.Stat(snippetFile); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected snippet removed after original v1 TTL expired, err=%v", err)
+	}
+}
+
+// fakeProxy holds the rules that it read at its last reload, like a real one.
+type fakeProxy struct {
+	dir   string
+	rules string
+	down  bool   // it does not run, so that a reload fails
+	cut   func() // runs while the proxy reloads
+}
+
+func (p *fakeProxy) Run(ctx context.Context, _ string, args ...string) ([]byte, error) {
+	if !slices.Contains(args, "reload") {
+		return []byte("ok"), ctx.Err()
+	}
+	if p.down {
+		return []byte("connection refused"), errors.New("exit 1")
+	}
+	files, _ := filepath.Glob(filepath.Join(p.dir, "*.caddy"))
+	p.rules = strings.Join(files, "\n")
+	if p.cut != nil {
+		p.cut()
+	}
+	return nil, ctx.Err()
+}
+
+func newFakeProxy(t *testing.T) (proxy *fakeProxy, d *LocalWAFDriver, ledgerPath string) {
+	t.Helper()
+	dir := t.TempDir()
+	ledgerPath = filepath.Join(dir, "ledger.jsonl")
+	ledger, err := security.OpenLedger(ledgerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf := filepath.Join(dir, "Caddyfile")
+	if err := os.WriteFile(conf, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	proxy = &fakeProxy{dir: filepath.Join(dir, "kyuu-waf.d")}
+	d, err = NewLocalWAFDriver(LocalWAFConfig{Enabled: true, Engine: "caddy", SnippetDir: proxy.dir, ConfigPath: conf, Runner: proxy, Ledger: ledger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return proxy, d, ledgerPath
+}
+
+var blockScanner = WAFRuleSpec{Action: WAFActionBlock, TTL: time.Hour, Predicate: WAFRulePredicate{UserAgentContains: []string{"sqlmap"}}}
+
+// Caddy does not start with a rule file that it cannot read. The file has to go although Caddy is down and the ledger is
+// broken, and Caddy has to be reloaded once it is back.
+func TestLocalWAFRuleIsRemovedWhateverFails(t *testing.T) {
+	ctx := context.Background()
+	for name, remove := range map[string]func(*LocalWAFDriver, string) error{
+		"rolled back": func(d *LocalWAFDriver, id string) error { _, err := d.RollbackRule(ctx, id, "alice"); return err },
+		"over": func(d *LocalWAFDriver, _ string) error {
+			_, err := d.RevokeExpired(ctx, time.Now().Add(2*time.Hour))
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			proxy, d, ledger := newFakeProxy(t)
+			rule, err := d.UpsertRule(ctx, blockScanner, WAFRuleGuard{}, "alice")
+			if err != nil || !strings.Contains(proxy.rules, rule.RuleID) {
+				t.Fatalf("%v; the proxy has %q", err, proxy.rules)
+			}
+			raw, err := os.ReadFile(ledger)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(ledger, append(raw, "{}\n"...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			proxy.down = true
+			if err := remove(d, rule.RuleID); !errors.Is(err, ErrLocalWAFRemovalPending) {
+				t.Errorf("without the proxy: %v", err)
+			}
+			if live, err := d.Inspect(ctx); err != nil || len(live) != 0 {
+				t.Errorf("still there: %+v %v", live, err)
+			}
+			proxy.down = false
+			if _, err := d.RevokeExpired(ctx, time.Now()); err != nil || proxy.rules != "" {
+				t.Errorf("the proxy has %q (%v)", proxy.rules, err)
+			}
+			if left, _ := os.ReadDir(proxy.dir); len(left) != 0 {
+				t.Errorf("left: %v", left)
+			}
+		})
+	}
+}
+
+// The browser of the person who approves can go away while the proxy reloads.
+func TestLocalWAFWriteOutlivesItsRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	proxy, d, _ := newFakeProxy(t)
+	proxy.cut = cancel
+	rule, err := d.UpsertRule(ctx, blockScanner, WAFRuleGuard{}, "alice")
+	if err != nil || !strings.Contains(proxy.rules, rule.RuleID) {
+		t.Fatalf("%v; the proxy has %q", err, proxy.rules)
+	}
+}
+
+// The proxy can run as an account of its own.
+func TestLocalWAFFilesAreOpenLikeTheConfiguration(t *testing.T) {
+	proxy, d, _ := newFakeProxy(t)
+	if err := os.Mkdir(proxy.dir, 0o750); err != nil { // as earlier versions did
+		t.Fatal(err)
+	}
+	rule, err := d.UpsertRule(context.Background(), blockScanner, WAFRuleGuard{}, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]os.FileMode{proxy.dir: 0o755, d.snippetPath(rule.RuleID): 0o644, d.metaPath(rule.RuleID): 0o600} {
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != want {
+			t.Errorf("%s: %v, want %v (%v)", path, info.Mode(), want, err)
+		}
 	}
 }

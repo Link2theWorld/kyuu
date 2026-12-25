@@ -67,18 +67,14 @@
    "target_id": "local",
    "operation": "preview",
    "action": "managed_challenge",
-   "expression": "((any(lower(http.request.headers.names[*])[*] == \"x-original-url\") or any(lower(http.request.headers.names[*])[*] == \"x-rewrite-url\")) and not ip.src in {203.0.113.0/28} and not (starts_with(http.request.uri.path, \"/_kyuu/\") or starts_with(http.request.uri.path, \"/api/v1/traps/callback\") or starts_with(http.request.uri.path, \"/canary/\") or starts_with(http.request.uri.path, \"/healthz\") or starts_with(http.request.uri.path, \"/relay/\")))",
+   "expression": "(ip.src eq 198.51.100.79 and (any(lower(http.request.headers.names[*])[*] == \"x-original-url\") or any(lower(http.request.headers.names[*])[*] == \"x-rewrite-url\")))",
    "status": "dry_run",
    "dry_run": true,
    "reason": "WAF rule drafted (managed_challenge on cloudflare)",
    "ttl": "24h0m0s",
    "expires_at": "2026-04-21T16:00:00Z",
    "ledger_hash": "X",
-   "reload_verified": true,
-   "warnings": [
-    "auto-exempted N operator/host CIDR(s) from WAF rule",
-    "auto-exempted 5 KYUU control/health path(s)"
-   ]
+   "reload_verified": true
   },
   {
    "action_id": "enf_X",
@@ -212,18 +208,14 @@
    "target_id": "local",
    "operation": "preview",
    "action": "managed_challenge",
-   "expression": "((any(lower(http.request.headers.names[*])[*] == \"x-original-url\") or any(lower(http.request.headers.names[*])[*] == \"x-rewrite-url\")) and not ip.src in {203.0.113.0/28} and not (starts_with(http.request.uri.path, \"/_kyuu/\") or starts_with(http.request.uri.path, \"/api/v1/traps/callback\") or starts_with(http.request.uri.path, \"/canary/\") or starts_with(http.request.uri.path, \"/healthz\") or starts_with(http.request.uri.path, \"/relay/\")))",
+   "expression": "(ip.src eq 198.51.100.79 and (any(lower(http.request.headers.names[*])[*] == \"x-original-url\") or any(lower(http.request.headers.names[*])[*] == \"x-rewrite-url\")))",
    "status": "dry_run",
    "dry_run": true,
    "reason": "WAF rule simulated (managed_challenge on cloudflare)",
    "ttl": "24h0m0s",
    "expires_at": "2026-04-21T16:00:00Z",
    "ledger_hash": "X",
-   "reload_verified": true,
-   "warnings": [
-    "auto-exempted N operator/host CIDR(s) from WAF rule",
-    "auto-exempted 5 KYUU control/health path(s)"
-   ]
+   "reload_verified": true
   },
   {
    "action_id": "enf_X",
@@ -312,18 +304,14 @@
    "target_id": "local",
    "operation": "queued",
    "action": "managed_challenge",
-   "expression": "((any(lower(http.request.headers.names[*])[*] == \"x-original-url\") or any(lower(http.request.headers.names[*])[*] == \"x-rewrite-url\")) and not ip.src in {203.0.113.0/28} and not (starts_with(http.request.uri.path, \"/_kyuu/\") or starts_with(http.request.uri.path, \"/api/v1/traps/callback\") or starts_with(http.request.uri.path, \"/canary/\") or starts_with(http.request.uri.path, \"/healthz\") or starts_with(http.request.uri.path, \"/relay/\")))",
+   "expression": "(ip.src eq 198.51.100.79 and (any(lower(http.request.headers.names[*])[*] == \"x-original-url\") or any(lower(http.request.headers.names[*])[*] == \"x-rewrite-url\")))",
    "status": "pending_approval",
    "dry_run": false,
    "reason": "WAF rule queued for operator approval (managed_challenge on cloudflare)",
    "ttl": "24h0m0s",
    "expires_at": "2026-04-21T16:00:00Z",
    "ledger_hash": "X",
-   "reload_verified": true,
-   "warnings": [
-    "auto-exempted N operator/host CIDR(s) from WAF rule",
-    "auto-exempted 5 KYUU control/health path(s)"
-   ]
+   "reload_verified": true
   },
   {
    "action_id": "enf_X",
@@ -419,31 +407,12 @@
   {
    "action_id": "enf_X",
    "backend": "cloudflare",
-   "target_id": "local",
-   "operation": "queued",
-   "action": "managed_challenge",
-   "expression": "((any(lower(http.request.headers.names[*])[*] == \"x-original-url\") or any(lower(http.request.headers.names[*])[*] == \"x-rewrite-url\")) and not ip.src in {203.0.113.0/28} and not (starts_with(http.request.uri.path, \"/_kyuu/\") or starts_with(http.request.uri.path, \"/api/v1/traps/callback\") or starts_with(http.request.uri.path, \"/canary/\") or starts_with(http.request.uri.path, \"/healthz\") or starts_with(http.request.uri.path, \"/relay/\")))",
-   "status": "pending_approval",
-   "dry_run": false,
-   "reason": "WAF rule queued for operator approval (managed_challenge on cloudflare)",
-   "ttl": "24h0m0s",
-   "expires_at": "2026-04-21T16:00:00Z",
-   "ledger_hash": "X",
-   "reload_verified": true,
-   "warnings": [
-    "auto-exempted N operator/host CIDR(s) from WAF rule",
-    "auto-exempted 5 KYUU control/health path(s)"
-   ]
-  },
-  {
-   "action_id": "enf_X",
-   "backend": "cloudflare",
    "zone_id": "zone-test",
    "target_id": "local",
    "rule_id": "cf_rule_1",
    "operation": "create",
    "action": "managed_challenge",
-   "expression": "(ip.src eq 198.51.100.79 and starts_with(http.request.uri.path, \"/.env\"))",
+   "expression": "(ip.src eq 198.51.100.79 and (any(lower(http.request.headers.names[*])[*] == \"x-original-url\") or any(lower(http.request.headers.names[*])[*] == \"x-rewrite-url\")))",
    "status": "applied",
    "dry_run": false,
    "reason": "WAF rule deployed (managed_challenge on cloudflare, rule=cf_rule_1, expires=2026-04-21T16:00:00Z)",
@@ -452,9 +421,28 @@
    "rollback_token": "enf_X",
    "ledger_hash": "X",
    "reload_verified": true
+  },
+  {
+   "action_id": "enf_X",
+   "backend": "cloudflare",
+   "zone_id": "zone-test",
+   "target_id": "local",
+   "rule_id": "cf_rule_2",
+   "operation": "create",
+   "action": "managed_challenge",
+   "expression": "(ip.src eq 198.51.100.79 and starts_with(http.request.uri.path, \"/.env\"))",
+   "status": "applied",
+   "dry_run": false,
+   "reason": "WAF rule deployed (managed_challenge on cloudflare, rule=cf_rule_2, expires=2026-04-21T16:00:00Z)",
+   "ttl": "24h0m0s",
+   "expires_at": "2026-04-21T16:00:00Z",
+   "rollback_token": "enf_X",
+   "ledger_hash": "X",
+   "reload_verified": true
   }
  ],
  "writes": [
+  "POST /zones/zone-test/rulesets/http_request_firewall_custom/rules {\"action\":\"managed_challenge\",\"expression\":\"(ip.src eq 198.51.100.79 and (any(lower(http.request.headers.names[*])[*] == \\\"x-original-url\\\") or any(lower(http.request.headers.names[*])[*] == \\\"x-rewrite-url\\\")))\",\"description\":\"KYUU kyuu anti-artex proxy-bypass: abnd_befedbc85c52e06d req=enf_X expires=2026-04-21T16:00:00Z origin=kyuu\",\"enabled\":true}",
   "POST /zones/zone-test/rulesets/http_request_firewall_custom/rules {\"action\":\"managed_challenge\",\"expression\":\"(ip.src eq 198.51.100.79 and starts_with(http.request.uri.path, \\\"/.env\\\"))\",\"description\":\"KYUU kyuu auto-defense: external_sensor (abnd_befedbc85c52e06d) req=enf_X expires=2026-04-21T16:00:00Z origin=kyuu\",\"enabled\":true}"
  ]
 }

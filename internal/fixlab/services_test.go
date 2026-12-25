@@ -2,15 +2,30 @@
 
 package fixlab
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
+)
+
+// A question for the address of www.example.com, and the answer 192.0.2.1.
+const (
+	dnsQuestion = `\1\2\1\0\0\1\0\0\0\0\0\0\3www\7example\3com\0\0\1\0\1`
+	dnsAnswer   = `od -An -tx1 | tr -d " \n" | grep -q c0000201`
+)
 
 var (
 	onePanel   = service{port: 23456, rule: "zt02.public_management_panel", ask: web("http", 23456, "/", "1Panel"), panel: true}
 	btPanel    = service{port: 8888, rule: "zt02.public_management_panel", ask: web("http", 8888, "/", "BT-Panel"), panel: true}
 	phpMyAdmin = service{port: 8080, rule: "zt02.public_management_panel", ask: web("http", 8080, "/", "phpMyAdmin on db")}
 	dockerAPI  = service{port: 2375, rule: "zt02.public_management_panel", ask: web("http", 2375, "/version", "ApiVersion")}
+	proxyPage  = service{port: 81, rule: "zt02.public_management_panel", ask: web("http", 81, "/", "Nginx Proxy Manager")}
 	minio      = service{port: 9001, rule: "zt02.public_management_panel", ask: web("http", 9001, "/", "MinIO Console")}
-	memcached  = service{port: 11211, rule: "zt02.public_database",
+	adGuard    = service{port: 53, rule: "zt02.public_management_panel", also: []int{853, 3000},
+		ask: `timeout 5 bash -c 'exec 3<> "/dev/tcp/$0/$1"; printf "\0\41` + dnsQuestion + `" >&3; head -c 51 <&3 | ` + dnsAnswer + `' "$HOST" "${PORT:-53}"`,
+		udp: `timeout 5 bash -c 'exec 3<> "/dev/udp/$0/53"; printf "` + dnsQuestion + `" >&3; head -c 49 <&3 | ` + dnsAnswer + `' "$HOST"`}
+	memcached = service{port: 11211, rule: "zt02.public_database",
 		ask: `timeout 5 bash -c 'exec 3<> "/dev/tcp/$0/11211"; printf "stats\r\nquit\r\n" >&3; grep -aq "STAT version" <&3' "$HOST"`,
 		udp: `timeout 5 bash -c 'exec 3<> "/dev/udp/$0/11211"; printf "\0\1\0\0\0\1\0\0stats\r\n" >&3; head -c 200 <&3 | grep -aq "STAT version"' "$HOST"`}
 )
@@ -24,7 +39,12 @@ func init() {
 	port(setup{name: "phpmyadmin-docker", about: "phpMyAdmin next to a database in Docker Compose (stand-ins), no firewall", variant: "nft", private: true},
 		phpMyAdmin, phpMyAdminCompose)
 	port(setup{name: "docker-api", about: "Docker API on port 2375, no firewall", variant: "nft"}, dockerAPI, dockerOverTCP)
-	port(setup{name: "minio-docker", about: "MinIO in Docker (stand-in), its storage port stays open", variant: "nft", works: storageStaysOpen}, minio, minioContainer)
+	port(setup{name: "minio-docker", about: "MinIO in Docker (stand-in), its storage port stays open", variant: "nft", works: staysOpen(9000, "a picture")}, minio, minioContainer)
+	port(setup{name: "nginx-proxy-manager-docker", about: "Nginx Proxy Manager in Docker (stand-in), its sites stay open", variant: "nft", private: true, works: staysOpen(80, "a site")},
+		proxyPage, proxyManagerContainer)
+	port(setup{name: "adguardhome-docker", about: "AdGuard Home in Docker, no firewall", variant: "nft", private: true, before: warnsAboutDNS,
+		leaves: []string{"^file srv/adguard/work/"}}, // it writes down who asked for what
+		adGuard, adGuardContainer)
 	port(setup{name: "memcached-open", about: "Memcached package over TCP and UDP, no firewall", variant: "nft", private: true}, memcached, memcachedPackage)
 	port(setup{name: "memcached-ufw", about: "Memcached package over TCP and UDP, ufw allow 11211", skip: noUFW, variant: "ufw", private: true},
 		memcached, memcachedPackage, ufw("allow OpenSSH", "allow 11211"))
@@ -123,21 +143,57 @@ func redisInSwarm(h *host) {
 	h.root(fmt.Sprintf("docker swarm init --advertise-addr %s >/dev/null && docker service create -q --name cache --publish 6379:6379 %s", h.v4, redisImage))
 }
 
-func minioContainer(h *host) {
-	const image = "minio/minio:RELEASE.2025-04-22T22-12-26Z"
+// pages runs a container with the name of an image that is large. It answers with a text on each of two ports.
+func pages(h *host, name, image string, port int, text string, port2 int, text2 string) {
 	nginxAs(h, image)
-	h.root(`
-		install -d /srv/minio
-		printf 'server { listen %s; default_type text/plain; return 200 "%s"; }\n' 9000 'a picture' 9001 'MinIO Console' > /srv/minio/default.conf
-		docker run -d --name minio --restart always -p 9000:9000 -p 9001:9001 -v /srv/minio:/etc/nginx/conf.d:ro ` + image)
+	h.root(fmt.Sprintf(`
+		install -d /srv/%[1]s
+		printf 'server { listen %%s; default_type text/plain; return 200 "%%s"; }\n' %[3]d '%[4]s' %[5]d '%[6]s' > /srv/%[1]s/default.conf
+		docker run -d --name %[1]s --restart always -p %[3]d:%[3]d -p %[5]d:%[5]d -v /srv/%[1]s:/etc/nginx/conf.d:ro %[2]s`, name, image, port, text, port2, text2))
 }
 
-// storageStaysOpen checks that visitors of a website go on getting its pictures from MinIO.
-func storageStaysOpen(h *host) error {
-	if _, err := h.stranger("HOST=$V4; " + web("http", 9000, "/", "a picture")); err != nil {
-		return fmt.Errorf("the storage for visitors: %w", err)
+func minioContainer(h *host) {
+	pages(h, "minio", "minio/minio:RELEASE.2025-04-22T22-12-26Z", 9000, "a picture", 9001, "MinIO Console")
+}
+
+func proxyManagerContainer(h *host) {
+	pages(h, "proxy", "jc21/nginx-proxy-manager:2", 80, "a site", 81, "Nginx Proxy Manager")
+}
+
+// adGuardContainer runs AdGuard Home the way its manual says. It answers for one name itself, as the servers have no
+// internet.
+func adGuardContainer(h *host) {
+	const image = "adguard/adguardhome:v1.0.3"
+	h.root("systemctl enable -q --now docker")
+	h.load("docker", image)
+	h.root(`
+		install -d /srv/adguard/conf /srv/adguard/work && cat > /srv/adguard/conf/AdGuardHome.yaml <<'END'
+http: {address: "0.0.0.0:3000"}
+dns: {bind_hosts: [0.0.0.0], port: 53, upstream_dns: [192.0.2.53], bootstrap_dns: [192.0.2.53]}
+tls: {enabled: true, port_https: 0, port_dns_over_tls: 853, port_dns_over_quic: 853, certificate_path: /opt/adguardhome/conf/cert.pem, private_key_path: /opt/adguardhome/conf/key.pem}
+filtering: {rewrites: [{domain: www.example.com, answer: 192.0.2.1, enabled: true}]}
+schema_version: 28
+END
+		openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=dns.example.com -keyout /srv/adguard/conf/key.pem -out /srv/adguard/conf/cert.pem 2>/dev/null
+		docker run -d --name adguardhome --restart unless-stopped -v /srv/adguard/work:/opt/adguardhome/work -v /srv/adguard/conf:/opt/adguardhome/conf \
+			-p 53:53/tcp -p 53:53/udp -p 853:853/tcp -p 853:853/udp -p 3000:3000/tcp ` + image)
+}
+
+// warnsAboutDNS checks that the plan says what happens to the devices that ask this server for names.
+func warnsAboutDNS(h *host, plan core.RemediationPlan) {
+	if !slices.ContainsFunc(plan.Before, func(n core.PlanNote) bool { return n.Code == "dns_cut_off" }) {
+		h.t.Fatalf("the plan does not say that devices lose their DNS: %+v", plan.Before)
 	}
-	return nil
+}
+
+// staysOpen checks that visitors go on getting a page that is meant for them.
+func staysOpen(port int, text string) func(h *host) error {
+	return func(h *host) error {
+		if _, err := h.stranger("HOST=$V4; " + web("http", port, "/", text)); err != nil {
+			return fmt.Errorf("a page for visitors on port %d: %w", port, err)
+		}
+		return nil
+	}
 }
 
 func memcachedPackage(h *host) {

@@ -188,6 +188,25 @@ func (s *Server) spend(directives int) {
 	}
 }
 
+// within does work with the settings, and says in unread why it did not come to an end. Whatever is in the settings, the
+// audit goes on.
+func (s *Server) within(work func()) {
+	s.since = time.Now()
+	defer func() {
+		took := time.Since(s.since)
+		s.spent.time += took
+		s.all.time += took
+		switch reason := recover().(type) {
+		case nil:
+		case giveUp:
+			s.unread = string(reason)
+		default:
+			s.unread = "they are not what KYUU expects"
+		}
+	}()
+	work()
+}
+
 // Unread says why it is not known whether the server hands out the files that Sites was asked for, or "".
 func (s *Server) Unread() string { return cmp.Or(s.unread, s.unsure) }
 
@@ -197,42 +216,34 @@ func (s *Server) Sites(file string) (out []Site) {
 	if s.unread != "" {
 		return nil
 	}
-	s.since = time.Now()
-	defer func() {
-		took := time.Since(s.since)
-		s.spent.time += took
-		s.all.time += took
-		// Whatever is in the settings, the audit goes on.
-		switch reason := recover().(type) {
-		case nil:
-			return
-		case giveUp:
-			s.unread = string(reason)
-		default:
-			s.unread = "they are not what KYUU expects"
+	s.within(func() {
+		if s.find == nil {
+			switch s.Kind {
+			case "nginx":
+				s.find = s.nginx()
+			case "apache":
+				s.find = s.apache()
+			case "caddy":
+				s.find = s.caddy()
+			default:
+				return
+			}
 		}
-		out, s.find = nil, nil
-	}()
-	if s.find == nil {
-		switch s.Kind {
-		case "nginx":
-			s.find = s.nginx()
-		case "apache":
-			s.find = s.apache()
-		case "caddy":
-			s.find = s.caddy()
-		default:
-			return nil
+		out = s.find(file)
+		for i := range out {
+			out[i].Real, out[i].Owner = s.realFile(out[i].File), s.origins[out[i].File].owner
+			out[i].Fits = out[i].Fits && CanHide(path.Base(file))
 		}
-	}
-	out = s.find(file)
-	for i := range out {
-		at := s.origins[out[i].File]
-		out[i].Real, out[i].Owner = cmp.Or(at.path, out[i].File), at.owner
-		out[i].Fits = out[i].Fits && CanHide(path.Base(file))
+	})
+	if s.unread != "" {
+		s.find = nil
+		return nil
 	}
 	return out
 }
+
+// realFile returns the path of a configuration file without links.
+func (s *Server) realFile(file string) string { return cmp.Or(s.origins[file].path, file) }
 
 // Trusted reports whether root can run the program of the server and have it load its settings again: no other account
 // can change them. The settings of a container may belong to an account of the host.
@@ -464,6 +475,10 @@ func (s *Server) matches(expr, text string, fold bool) (matched, known bool) {
 
 func (s *Server) try(expr, text string, fold bool) (matched, known bool) {
 	s.spend(0)
+	return try(expr, text, fold)
+}
+
+func try(expr, text string, fold bool) (matched, known bool) {
 	if len(expr) > maxPattern {
 		return false, false
 	}

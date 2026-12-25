@@ -301,8 +301,11 @@ func TestContainerGrants(t *testing.T) {
 		"settings to read":          {map[string]any{"sensitive_host_mounts": []string{"/etc"}, "read_only_mounts": []string{"/etc"}}, "[]"},
 		"settings to write": {map[string]any{"sensitive_host_mounts": []string{"/etc", "/etc/cron.d", "/root/.ssh", "/home/ops/.ssh", "/var/lib/docker"}},
 			"[{mount /etc} {mount /etc/cron.d} {mount /root/.ssh} {mount /home/ops/.ssh} {mount /var/lib/docker}]"},
-		"settings without root": {map[string]any{"sensitive_host_mounts": []string{"/etc"}, "running_as_root": false}, "[]"},
-		"capabilities":          {map[string]any{"dangerous_caps": []string{"NET_ADMIN", "SYS_PTRACE", "DAC_OVERRIDE", "SYS_ADMIN", "ALL"}}, "[{capability SYS_ADMIN} {capability ALL}]"},
+		"keys of the cluster": {map[string]any{"sensitive_host_mounts": []string{"/etc/rancher/k3s", "/etc/kubernetes/manifests", "/run/containerd"}, "read_only_mounts": []string{"/etc/rancher/k3s", "/etc/kubernetes/manifests"}},
+			"[{cluster /etc/rancher/k3s} {cluster /run/containerd}]"},
+		"pods that the node starts": {map[string]any{"sensitive_host_mounts": []string{"/etc/kubernetes/manifests"}}, "[{mount /etc/kubernetes/manifests}]"},
+		"settings without root":     {map[string]any{"sensitive_host_mounts": []string{"/etc"}, "running_as_root": false}, "[]"},
+		"capabilities":              {map[string]any{"dangerous_caps": []string{"NET_ADMIN", "SYS_PTRACE", "DAC_OVERRIDE", "SYS_ADMIN", "ALL"}}, "[{capability SYS_ADMIN} {capability ALL}]"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := fmt.Sprint(remediation.ContainerFromFact(containerFact(nil, tc.data)).Grants()); got != tc.want {
@@ -461,7 +464,7 @@ func TestMCPInspector(t *testing.T) {
 		"one port on both kinds of addresses": {
 			service: image + "    ports: [\"0.0.0.0:80:6274\", \"[::]:80:6274\"]\n" + login, ports: []int{80},
 			edits: entry(`ports: \["0\.0\.0\.0:80:6274", "\[::\]:80:6274"\]`, `ports: [127.0.0.1:80:6274]`) + omit,
-			notes: "starts_programs,host_only,starts_again", command: "ssh -L 80:127.0.0.1:80 <user>@<server>",
+			notes: "starts_programs,host_only,starts_again", command: "ssh -L 8080:127.0.0.1:80 <user>@<server>",
 		},
 		"port of this host only": {
 			service: image + "    ports:\n      - 127.0.0.1:6274:6274\n" + login, ports: []int{6274}, edits: omit,

@@ -173,17 +173,18 @@ FORCED_OPTS="command=\"${COLLECTOR_DEST}\",no-port-forwarding,no-X11-forwarding,
 AUTH_LINE="${FORCED_OPTS} ${PUBKEY}"
 ENFORCE_AUTH_LINE="command=\"/usr/bin/sudo -n ${ENFORCE_DEST}\",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-user-rc ${ENFORCE_PUBKEY}"
 
-install_sudo() {
+# install_package NAME
+install_package() {
     if command -v apt-get >/dev/null 2>&1; then
-        apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q sudo
+        apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$1"
     elif command -v dnf >/dev/null 2>&1; then
-        dnf install -y -q sudo
+        dnf install -y -q "$1"
     elif command -v yum >/dev/null 2>&1; then
-        yum install -y -q sudo
+        yum install -y -q "$1"
     elif command -v apk >/dev/null 2>&1; then
-        apk add --quiet sudo
+        apk add --quiet "$1"
     elif command -v zypper >/dev/null 2>&1; then
-        zypper --non-interactive install sudo
+        zypper --non-interactive install "$1"
     fi
 }
 
@@ -219,6 +220,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
         echo "[dry-run] Install root-owned ${ENFORCE_SRC} to ${ENFORCE_DEST} (0755)"
         echo "[dry-run] Write root-owned forced-command authorized_keys entry:"
         echo "          ${ENFORCE_AUTH_LINE}"
+        command -v flock >/dev/null 2>&1 || echo "[dry-run] Install the package util-linux"
         echo "[dry-run] Validate and install ${ENFORCE_SUDOERS_DEST} (0440): ${ENFORCE_DEST} as root, no arguments"
     fi
     exit 0
@@ -273,7 +275,7 @@ mv -f "$TMP_AK" "$AUTH_KEYS"
 # 4. Write minimal /etc/sudoers.d/kyuu-ro whitelist and verify with visudo -cf
 if ! command -v sudo >/dev/null 2>&1; then
     echo "Installing sudo: ${KYUU_USER} reads the firewall, the accounts and the SSH settings with it."
-    install_sudo || true
+    install_package sudo || true
     command -v sudo >/dev/null 2>&1 ||
         echo "warning: sudo could not be installed. KYUU cannot read the firewall, the accounts and the SSH settings of this host." >&2
 fi
@@ -350,6 +352,12 @@ if [ "$ENFORCE" -eq 1 ]; then
         exit 1
     fi
 
+    if ! command -v flock >/dev/null 2>&1; then
+        echo "Installing util-linux: its command flock keeps two changes of the firewall apart."
+        install_package util-linux || true
+        command -v flock >/dev/null 2>&1 ||
+            echo "warning: the command flock is missing. KYUU cannot block anything on this host without it." >&2
+    fi
     install -o root -g root -m 0755 "$ENFORCE_SRC" "$ENFORCE_DEST"
 
     # Root-owned so the write identity cannot change its own forced command.

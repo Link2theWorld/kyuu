@@ -202,10 +202,14 @@ func TestContainerFormatsWorkInPodman(t *testing.T) {
 			RestartPolicy          struct{ Name string }
 		}
 		Mounts          []string
-		NetworkSettings struct{ Ports []string }
+		NetworkSettings struct {
+			Ports    []string
+			Networks map[string]struct{ IPAddress string }
+		}
 	}
 	container.ID, container.Args = "a1", []string{"--port"}
 	container.Config.Env, container.Config.Labels = []string{"TZ=UTC"}, map[string]string{"app": "shop"}
+	container.NetworkSettings.Networks = map[string]struct{ IPAddress string }{"shop": {"172.18.0.2"}}
 	var out strings.Builder
 	for _, format := range regexp.MustCompile(`(?m)^    ct_(?:main|more)='(.*)'$`).FindAllSubmatch(script, -1) {
 		inspect, err := template.New("inspect").Funcs(template.FuncMap{"json": func(v any) (string, error) {
@@ -219,7 +223,7 @@ func TestContainerFormatsWorkInPodman(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	for _, want := range []string{`"Id":"a1"`, "env a1 TZ=UTC\n", "label a1 app=shop\n", "arg a1 --port\n"} {
+	for _, want := range []string{`"Id":"a1"`, `"Addresses":["172.18.0.2",""]`, "env a1 TZ=UTC\n", "label a1 app=shop\n", "arg a1 \"--port\"\n"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("no %q in\n%s", want, out.String())
 		}
@@ -308,8 +312,8 @@ func TestOldCollectorOnTheHost(t *testing.T) {
 		raw  string
 		want int
 	}{
-		"before services":          {old, 2},
-		"before application files": {services, 1},
+		"before services":          {old, 3},
+		"before application files": {services, 2},
 		"current script":           {strings.Replace(services, "===KYUU_END===", "===KYUU_SECTION:app_files===\n===KYUU_END===", 1), 0},
 	} {
 		facts, err := collectors.ParseSSHOutput("ssh", core.TargetConfig{ID: "h"}, tc.raw)
@@ -328,13 +332,17 @@ func TestTranslatedPublicAddress(t *testing.T) {
 	for name, tc := range map[string]struct {
 		target  core.TargetConfig
 		network string
-		want    []string // the addresses strangers reach under another one
+		want    []int // the ports of private addresses that strangers reach under another one
 	}{
-		"logged in to an address the host does not have": {core.TargetConfig{Host: "203.0.113.10"}, private + "[login]\n10.0.0.5\n", []string{"10.0.0.5"}},
-		"logged in to a name from a public address":      {core.TargetConfig{Host: "vm.example.com"}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 198.51.100.7\n", []string{"10.0.0.5"}},
-		"audited on the server by somebody logged in":    {core.TargetConfig{}, private + "[established]\n10.0.0.5:22 198.51.100.7\n", []string{"10.0.0.5"}},
-		"audited on the server, public address known":    {core.TargetConfig{PublicIP: "203.0.113.10"}, private, []string{"10.0.0.5"}},
-		"two interfaces with a public address each":      {core.TargetConfig{Host: "203.0.113.10"}, private + "[login]\n10.0.0.5\n[established]\n10.9.0.5:5432 198.51.100.8\n", []string{"10.0.0.5", "10.9.0.5"}},
+		"logged in to an address the host does not have": {core.TargetConfig{Host: "203.0.113.10"}, private + "[login]\n10.0.0.5\n", []int{443, 6379}},
+		"logged in to a name from a public address":      {core.TargetConfig{Host: "vm.example.com"}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 198.51.100.7\n", []int{443, 6379}},
+		"audited on the server, public address known":    {core.TargetConfig{PublicIP: "203.0.113.10"}, private, []int{443, 6379}},
+		"two interfaces with a public address each":      {core.TargetConfig{Host: "203.0.113.10"}, private + "[login]\n10.0.0.5\n[established]\n10.9.0.5:5432 198.51.100.8\n", []int{443, 6379, 5432}},
+
+		// The router of a home or an office forwards single ports.
+		"a visitor of one port":                       {core.TargetConfig{Host: "10.0.0.5"}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 10.0.0.9\n10.0.0.5:443 198.51.100.7\n", []int{443}},
+		"a visitor of the port for the login":         {core.TargetConfig{Host: "10.0.0.5"}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 10.0.0.9\n10.0.0.5:22 198.51.100.7\n", nil},
+		"audited on the server by somebody logged in": {core.TargetConfig{}, private + "[established]\n10.0.0.5:22 198.51.100.7\n", nil},
 
 		"logged in from the private network":                {core.TargetConfig{Host: "10.0.0.5"}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 10.0.0.9\n", nil},
 		"audited on the server, nothing known":              {core.TargetConfig{}, private, nil},
@@ -351,6 +359,7 @@ collector=2
 Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process
 tcp   LISTEN 0      511          0.0.0.0:22        0.0.0.0:*     users:(("sshd",pid=10,fd=3))
 tcp   LISTEN 0      511         10.0.0.5:6379      0.0.0.0:*     users:(("redis-server",pid=70,fd=6))
+tcp   LISTEN 0      511         10.0.0.5:443       0.0.0.0:*     users:(("nginx",pid=72,fd=6))
 tcp   LISTEN 0      511         10.9.0.5:5432      0.0.0.0:*     users:(("postgres",pid=71,fd=6))
 ===KYUU_SECTION:network===
 ` + tc.network + "===KYUU_END===\n"
@@ -360,7 +369,7 @@ tcp   LISTEN 0      511         10.9.0.5:5432      0.0.0.0:*     users:(("postgr
 		}
 		for _, s := range factsOf(facts, collectors.FactHostSocket) {
 			bind := s["bind_address"].(string)
-			want := slices.Contains(tc.want, bind)
+			want := slices.Contains(tc.want, s["port"].(int))
 			if got := s["behind_nat"] == true; got != want {
 				t.Errorf("%s: %s:%v behind_nat = %v, want %v", name, bind, s["port"], got, want)
 			}
@@ -371,7 +380,8 @@ tcp   LISTEN 0      511         10.9.0.5:5432      0.0.0.0:*     users:(("postgr
 	}
 }
 
-// The script prints values only of the variables it knows, so it has to know those whose value the services depend on.
+// The script prints only the options it knows, and values only of the variables it knows. These are the ones that say
+// whether a service asks for a login.
 func TestScriptPrintsSettingsOfServices(t *testing.T) {
 	script, err := os.ReadFile(filepath.Join(repoRoot(t), "scripts", "kyuu-readonly-collect.sh"))
 	if err != nil {
@@ -383,13 +393,28 @@ func TestScriptPrintsSettingsOfServices(t *testing.T) {
 	}
 	list, _, _ = strings.Cut(list, `"`)
 	printed := append(strings.Fields(list), "NEO4J_AUTH")
+	_, list, ok = strings.Cut(string(script), `split("--requirepass `)
+	if !ok {
+		t.Fatal("the list of options is not in the script")
+	}
+	list, _, _ = strings.Cut(list, `"`)
+	unused := append(strings.Fields(list), "--requirepass")
+	options := slices.Clone(unused)
 	for _, s := range core.Services {
 		for _, setting := range slices.Concat(s.LoginSettings, s.OpenSettings) {
 			name, _, valued := strings.Cut(setting, "=")
-			if valued && !strings.HasPrefix(name, "-") && !slices.Contains(printed, name) {
+			switch option := strings.HasPrefix(name, "-"); {
+			case option && !slices.Contains(options, name):
+				t.Errorf("%s: the script does not print %s", s.Slug, name)
+			case option:
+				unused = slices.DeleteFunc(unused, func(o string) bool { return o == name })
+			case valued && !slices.Contains(printed, name):
 				t.Errorf("%s: the script does not print the value of %s", s.Slug, name)
 			}
 		}
+	}
+	if len(unused) > 0 {
+		t.Errorf("no service has these options: %v", unused)
 	}
 }
 
@@ -433,6 +458,120 @@ swarm db mysql:8 *:3307->3306/tcp
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s:\n got %v\nwant %v", process, got, want)
+		}
+	}
+}
+
+// The containers of a user without root rights have a program in front that takes the connections, and ufw filters them
+// like those of every other program.
+func TestPortsOfRootlessContainers(t *testing.T) {
+	for _, process := range []string{"rootlessport", "pasta.avx2", "slirp4netns", "rootlesskit"} {
+		facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "web-01"}, `===KYUU_META===
+host=web-01
+collector=3
+===KYUU_SECTION:listening_sockets===
+Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+tcp   LISTEN 0      4096               *:5433            *:*     users:(("`+process+`",pid=65,fd=4))
+tcp   LISTEN 0      4096               *:8080            *:*     users:(("`+process+`",pid=66,fd=4))
+===KYUU_SECTION:firewall===
+[ufw status verbose]
+Status: active
+Default: deny (incoming), allow (outgoing), deny (routed)
+
+To                         Action      From
+--                         ------      ----
+22/tcp                     ALLOW IN    Anywhere
+8080/tcp                   ALLOW IN    Anywhere
+===KYUU_SECTION:network===
+[established]
+203.0.113.10:5433 198.51.100.9
+===KYUU_SECTION:containers===
+engine=podman running=1
+{"Engine":"podman","Id":"a1","Name":"db","Config":{"Image":"postgres:16"},"HostConfig":{"NetworkMode":"bridge"},"Mounts":[],"NetworkSettings":{"Ports":{"5432/tcp":[{"HostIp":"0.0.0.0","HostPort":"5433"}]}}}
+{"Engine":"podman","Id":"a2","Name":"pages","Config":{"Image":"nginx:1"},"HostConfig":{"NetworkMode":"bridge"},"Mounts":[],"NetworkSettings":{"Ports":{"80/tcp":[{"HostIp":"0.0.0.0","HostPort":"8080"}]}}}
+clients a1 5432 10.0.2.100
+===KYUU_END===
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[any]string{}
+		for _, s := range factsOf(facts, collectors.FactHostSocket) {
+			got[s["port"]] = fmt.Sprint(s["service"], " ", s["container"], " ", s["container_port"], " ", s["firewall_allowed"], " ", s["firewall_specs"], " ", s["published"], " ", s["clients"], " ", s["clients_read"])
+		}
+		want := map[any]string{
+			5433: "postgresql db 5432 false <nil> <nil> [198.51.100.9 via 203.0.113.10] true",
+			8080: "nginx pages 80 true [ufw allow 8080/tcp] <nil> <nil> true",
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s:\n got %v\nwant %v", process, got, want)
+		}
+	}
+}
+
+// Who uses a port is told by the connections of the host, or by those of the container that the kernel passes them on to.
+// Where neither shows it, the audit says so: over UDP, in a swarm, and with a collector that did not look.
+func TestClientsOfPorts(t *testing.T) {
+	facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "web-01"}, `===KYUU_META===
+host=web-01
+collector=3
+===KYUU_SECTION:listening_sockets===
+Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+tcp   LISTEN 0      4096         0.0.0.0:6379      0.0.0.0:*     users:(("docker-proxy",pid=65,fd=4))
+tcp   LISTEN 0      4096         0.0.0.0:3306      0.0.0.0:*     users:(("docker-proxy",pid=66,fd=4))
+tcp   LISTEN 0      4096               *:9000            *:*     users:(("dockerd",pid=67,fd=42))
+tcp   LISTEN 0      4096               *:5432            *:*     users:(("postgres",pid=68,fd=4))
+tcp   LISTEN 0      4096         0.0.0.0:9200      0.0.0.0:*     users:(("java",pid=69,fd=4))
+udp   UNCONN 0      0            0.0.0.0:53        0.0.0.0:*     users:(("AdGuardHome",pid=70,fd=4))
+===KYUU_SECTION:network===
+[ip -o addr show]
+2: eth0    inet 203.0.113.10/24 brd 203.0.113.255 scope global eth0
+3: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0
+[established]
+203.0.113.10:5432 198.51.100.7
+[2001:db8::10]:6379 [2001:db8::9]
+===KYUU_SECTION:containers===
+engine=docker running=1
+swarm files minio/minio *:9000->9000/tcp
+{"Engine":"docker","Id":"a1","Name":"/cache","Config":{"Image":"redis:7"},"HostConfig":{"NetworkMode":"bridge"},"Mounts":[],"NetworkSettings":{"Ports":{"6379/tcp":[{"HostIp":"0.0.0.0","HostPort":"6379"}]}}}
+{"Engine":"docker","Id":"a2","Name":"/db","Config":{"Image":"mysql:8"},"HostConfig":{"NetworkMode":"bridge"},"Mounts":[],"NetworkSettings":{"Ports":{"3306/tcp":[{"HostIp":"0.0.0.0","HostPort":"3306"}]}}}
+{"Engine":"docker","Id":"a3","Name":"/files.1.kvvxd31hqx41d9v7kq0fbfp1v","Config":{"Image":"minio/minio"},"HostConfig":{"NetworkMode":"default"},"Mounts":[],"NetworkSettings":{"Ports":{"9000/tcp":null}}}
+{"Engine":"docker","Id":"a4","Name":"/mongo","Config":{"Image":"mongo:7"},"HostConfig":{"NetworkMode":"bridge"},"Mounts":[],"NetworkSettings":{"Ports":{"27017/tcp":[{"HostIp":"0.0.0.0","HostPort":"27018"}]}}}
+clients a1 6379 198.51.100.9 172.17.0.1 172.17.0.3 0000:0000:0000:0000:0000:FFFF:C633:640B
+clients a3 9000 10.0.0.2
+clients a4 27017
+===KYUU_END===
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[any]string{}
+	for _, s := range factsOf(facts, collectors.FactHostSocket) {
+		clients, _ := s["clients"].([]string)
+		got[s["port"]] = fmt.Sprint(s["clients_read"], " ", strings.Join(clients, ", "))
+	}
+	want := map[any]string{
+		6379:  "true 2001:db8::9 via 2001:db8::10, 198.51.100.9, 172.17.0.3, 198.51.100.11",
+		3306:  "<nil> ", // the container did not say
+		9000:  "<nil> ", // the swarm puts an address of its own in place of the visitor
+		27018: "true ",
+		5432:  "true 198.51.100.7 via 203.0.113.10",
+		9200:  "true ",
+		53:    "<nil> ",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got\n%v\nwant\n%v", got, want)
+	}
+
+	// A host without ss tells nothing about connections.
+	facts, err = collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "web-01"}, "===KYUU_META===\nhost=web-01\ncollector=3\n===KYUU_SECTION:listening_sockets===\n"+
+		"Proto Recv-Q Send-Q Local Address Foreign Address State PID/Program name\ntcp 0 0 0.0.0.0:6379 0.0.0.0:* LISTEN 70/redis-server\n===KYUU_SECTION:network===\n===KYUU_END===\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range factsOf(facts, collectors.FactHostSocket) {
+		if s["clients_read"] != nil {
+			t.Errorf("without ss: %v", s)
 		}
 	}
 }

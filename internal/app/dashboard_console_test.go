@@ -571,13 +571,24 @@ func TestDashboardConsoleMissionPolicyCeilingsAndDryRunWakeIsolation(t *testing.
 		Storage:     core.StorageConfig{DBPath: dbPath, LedgerPath: ledgerPath},
 		Enforcement: core.EnforcementConfig{Mode: core.EnforcementModeAuto},
 	}
+	fullAutoDef, err := NewAutoDefenseService(AutoDefenseServiceConfig{
+		Global: g, Config: autoEnfCfg, Store: st, Ledger: ledger,
+		Policy: anomaly.WakePolicy{
+			Enabled: true, Mode: core.AutoDefenseModeAuto, AllowWAFModify: true, AllowFirewallHotDeploy: true,
+			MinSeverity: core.RiskHigh, MinConfidence: 70,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fullAutoDef.Stop(ctx) }()
 	ctrlFullAuto := newDashboardConsoleController(dashboardConsoleConfig{
 		ParentCtx:   ctx,
 		Global:      g,
 		Config:      autoEnfCfg,
 		Store:       st,
 		Ledger:      ledger,
-		AutoDefSvc:  liveAutoDef,
+		AutoDefSvc:  fullAutoDef,
 		Interactive: true,
 		RunDefendFn: func(_ context.Context, _ dashboard.MissionDefendRequest) (string, error) {
 			return "live auto defend ok", nil

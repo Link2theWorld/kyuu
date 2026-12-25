@@ -51,6 +51,8 @@ type Service struct {
 	// off. An entry with a value (NAME=true) counts only with that value.
 	LoginSettings []string
 	OpenSettings  []string
+	// LoginInData says that the data it stores can turn the login on too. The audit does not look there.
+	LoginInData bool
 
 	// Names are what its processes, units and packages are called, and the script, archive or class a runtime starts.
 	// The slug is one of them. A name that ends in a dot is the package of a Java class.
@@ -68,17 +70,21 @@ type Service struct {
 	// Public are ports of the same program that are meant for strangers. OnlyPorts says that all but Ports are.
 	Public    []int
 	OnlyPorts bool
+	// ImagePorts are its ports in a container, for an image that holds other programs too. With 80 among them, it shares
+	// that port with the sites of its owner.
+	ImagePorts []int
 	// Peers says that a port with the same number over TCP and UDP is for other machines that share files.
 	Peers bool
 
-	// Shell says that its page gives the owner a shell or the desktop of the server: maybe the only way in.
+	// Shell says that its page is a way into the server, maybe the only one its owner has: it opens a terminal or a desktop,
+	// runs commands, or manages containers or virtual machines.
 	Shell bool
 	// Severity on the internet, where the kind and the login do not tell it.
 	Severity RiskLevel
 	Impact   ImpactLevel
 
-	// Hostnames are the DNS labels a reverse proxy publishes it under. Behind a proxy, only services that have some
-	// are reported.
+	// Hostnames are the DNS labels a reverse proxy publishes it under. They name it where nothing else tells what a
+	// proxy passes requests on to.
 	Hostnames []string
 	// AI marks the self-hosted AI services. Ecosystem and Package name the upstream package in OSV.
 	AI        bool
@@ -91,9 +97,11 @@ type Service struct {
 var Services = []Service{
 	// Databases. Who gets in reads and changes everything in them.
 	{Slug: "redis", Display: "Redis", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{6379, 6380}, Names: words("redis-server redis-stack-server"),
-		Images: words("redis-stack redis-stack-server redis-cluster"), LoginSettings: words("--requirepass REDIS_PASSWORD")},
-	{Slug: "valkey", Display: "Valkey", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{6379}, Names: words("valkey-server"), LoginSettings: words("--requirepass VALKEY_PASSWORD")},
-	{Slug: "keydb", Display: "KeyDB", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{6379}, Names: words("keydb-server"), LoginSettings: words("--requirepass KEYDB_PASSWORD")},
+		Images: words("redis-stack redis-stack-server redis-cluster"), LoginSettings: words("--requirepass REDIS_PASSWORD"), OpenSettings: words("ALLOW_EMPTY_PASSWORD")},
+	{Slug: "valkey", Display: "Valkey", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{6379}, Names: words("valkey-server"), LoginSettings: words("--requirepass VALKEY_PASSWORD"),
+		OpenSettings: words("ALLOW_EMPTY_PASSWORD")},
+	{Slug: "keydb", Display: "KeyDB", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{6379}, Names: words("keydb-server"), LoginSettings: words("--requirepass KEYDB_PASSWORD"),
+		OpenSettings: words("ALLOW_EMPTY_PASSWORD")},
 	{Slug: "dragonfly", Display: "Dragonfly", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{6379}, LoginSettings: words("--requirepass DFLY_requirepass DFLY_PASSWORD")},
 	{Slug: "postgresql", Display: "PostgreSQL", Kind: ServiceDatabase, Ports: []int{5432}, Names: words("postgres postmaster postgresql-server"),
 		Images: words("postgres postgis timescaledb timescaledb-ha pgvector"), OpenSettings: words("POSTGRES_HOST_AUTH_METHOD=trust")},
@@ -106,7 +114,8 @@ var Services = []Service{
 		OpenSettings:  words("MARIADB_ALLOW_EMPTY_ROOT_PASSWORD MYSQL_ALLOW_EMPTY_PASSWORD ALLOW_EMPTY_PASSWORD")},
 	{Slug: "mongodb", Display: "MongoDB", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{27017, 27018, 27019}, Names: words("mongo mongod mongos mongodb-org mongodb-org-server"),
 		Images:        words("mongo mongodb-community-server mongodb-enterprise-server percona-server-mongodb"),
-		LoginSettings: words("--auth --keyFile MONGO_INITDB_ROOT_USERNAME MONGO_INITDB_ROOT_USERNAME_FILE MONGODB_ROOT_PASSWORD MONGODB_INITDB_ROOT_USERNAME")},
+		LoginSettings: words("--auth --keyFile MONGO_INITDB_ROOT_USERNAME MONGO_INITDB_ROOT_USERNAME_FILE MONGODB_ROOT_PASSWORD MONGODB_INITDB_ROOT_USERNAME"),
+		OpenSettings:  words("ALLOW_EMPTY_PASSWORD")},
 	{Slug: "sql-server", Display: "SQL Server", Kind: ServiceDatabase, Ports: []int{1433}, Names: words("sqlservr mssql-server"), Images: words("mssql/server azure-sql-edge")},
 	{Slug: "oracle-database", Display: "Oracle Database", Kind: ServiceDatabase, Ports: []int{1521}, Names: words("tnslsnr"), Images: words("oracle-xe oracle-free database/free database/express database/enterprise")},
 	{Slug: "clickhouse", Display: "ClickHouse", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{8123, 9000, 9004, 9005, 9009}, Names: words("clickhouse-server"),
@@ -123,16 +132,16 @@ var Services = []Service{
 	{Slug: "milvus", Display: "Milvus", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{19530, 9091}},
 	{Slug: "qdrant", Display: "Qdrant", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{6333, 6334}, LoginSettings: words("QDRANT__SERVICE__API_KEY")},
 	{Slug: "chroma", Display: "Chroma", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{8000}, Names: words("chromadb")},
-	{Slug: "questdb", Display: "QuestDB", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{9000, 8812, 9009, 9003}, Names: words("io.questdb."), Runtime: "java", LoginSettings: words("QDB_HTTP_USER")},
+	{Slug: "questdb", Display: "QuestDB", Kind: ServiceDatabase, Login: LoginOff, Ports: []int{9000, 8812, 9009, 9003}, Names: words("io.questdb."), Runtime: "java", LoginSettings: words("QDB_HTTP_USER"), LoginInData: true},
 	{Slug: "openldap", Display: "OpenLDAP", Kind: ServiceDatabase, Ports: []int{389, 636}, Names: words("slapd"), Images: words("openldap")},
 
 	// Caches, queues, search, settings and storage of programs.
-	{Slug: "memcached", Display: "Memcached", Kind: ServiceStore, Login: LoginNone, Ports: []int{11211}, UDP: []int{11211}},
+	{Slug: "memcached", Display: "Memcached", Kind: ServiceStore, Login: LoginOff, Ports: []int{11211}, UDP: []int{11211}, LoginSettings: words("-S --enable-sasl -Y --auth-file MEMCACHED_USERNAME")},
 	{Slug: "elasticsearch", Display: "Elasticsearch", Kind: ServiceStore, Login: LoginOff, LoginSince: 8, Ports: []int{9200, 9300}, Names: words("org.elasticsearch."), Images: words("elasticsearch-oss"), Runtime: "java",
 		LoginSettings: words("xpack.security.enabled=true"), OpenSettings: words("xpack.security.enabled=false")},
 	{Slug: "opensearch", Display: "OpenSearch", Kind: ServiceStore, Ports: []int{9200, 9300, 9600}, Names: words("org.opensearch."), Runtime: "java",
 		OpenSettings: words("DISABLE_SECURITY_PLUGIN=true plugins.security.disabled=true")},
-	{Slug: "etcd", Display: "etcd", Kind: ServiceStore, Login: LoginOff, Ports: []int{2379, 2380}, Names: words("etcd-server"), LoginSettings: words("--client-cert-auth ETCD_CLIENT_CERT_AUTH ETCD_ROOT_PASSWORD")},
+	{Slug: "etcd", Display: "etcd", Kind: ServiceStore, Login: LoginOff, Ports: []int{2379, 2380}, Names: words("etcd-server"), LoginSettings: words("--client-cert-auth ETCD_CLIENT_CERT_AUTH ETCD_ROOT_PASSWORD"), LoginInData: true},
 	{Slug: "consul", Display: "Consul", Kind: ServiceStore, Login: LoginOff, Ports: []int{8500, 8502, 8300, 8301, 8302, 8600}, UDP: []int{8301, 8302, 8600}},
 	{Slug: "zookeeper", Display: "ZooKeeper", Kind: ServiceStore, Login: LoginOff, Ports: []int{2181, 2888, 3888}, Names: words("org.apache.zookeeper."), Images: words("cp-zookeeper"), Runtime: "java"},
 	{Slug: "kafka", Display: "Kafka", Kind: ServiceStore, Login: LoginOff, Ports: []int{9092, 9093, 9094}, Names: words("kafka. org.apache.kafka."), Images: words("cp-kafka kafka-native"), Runtime: "java"},
@@ -169,8 +178,8 @@ var Services = []Service{
 	{Slug: "dokploy", Display: "Dokploy", Kind: ServiceControl, Shell: true, Ports: []int{3000}, Names: words("dokploy-panel"), Hostnames: words("dokploy")},
 	{Slug: "dockge", Display: "Dockge", Kind: ServiceControl, Shell: true, Ports: []int{5001}, Runtime: "node"},
 	{Slug: "rancher", Display: "Rancher", Kind: ServiceControl, Shell: true, Ports: []int{443, 80}},
-	{Slug: "kubernetes-dashboard", Display: "Kubernetes Dashboard", Kind: ServiceControl, Ports: []int{8443}, Names: words("k8s-dashboard"), Images: words("kubernetesui/dashboard")},
-	{Slug: "argocd", Display: "Argo CD", Kind: ServiceControl, Ports: []int{8080}, Names: words("argocd-server argo-cd")},
+	{Slug: "kubernetes-dashboard", Display: "Kubernetes Dashboard", Kind: ServiceControl, Shell: true, Ports: []int{8443}, Names: words("k8s-dashboard"), Images: words("kubernetesui/dashboard")},
+	{Slug: "argocd", Display: "Argo CD", Kind: ServiceControl, Shell: true, Ports: []int{8080}, Names: words("argocd-server argo-cd")},
 	{Slug: "1panel", Display: "1Panel", Kind: ServiceControl, Shell: true, Names: words("1panel-core 1panel-agent")},
 	{Slug: "bt-panel", Display: "BT Panel", Kind: ServiceControl, Shell: true, Ports: []int{8888, 7800}, Names: words("aapanel"), Images: words("baota aapanel btpanel")},
 	{Slug: "webmin", Display: "Webmin", Kind: ServiceControl, Shell: true, Ports: []int{10000, 20000}, Names: words("miniserv usermin"), Runtime: "perl"},
@@ -183,45 +192,45 @@ var Services = []Service{
 	{Slug: "proxmox", Display: "Proxmox VE", Kind: ServiceControl, Shell: true, Ports: []int{8006}, Names: []string{"pveproxy", "pveproxy worker", "pve-manager"}, Runtime: "perl"},
 	{Slug: "casaos", Display: "CasaOS", Kind: ServiceControl, Shell: true, Ports: []int{80}, Names: words("casaos-gateway")},
 	{Slug: "easypanel", Display: "Easypanel", Kind: ServiceControl, Shell: true, Ports: []int{3000}, Runtime: "node"},
-	{Slug: "caprover", Display: "CapRover", Kind: ServiceControl, Ports: []int{3000}, Runtime: "node"},
-	{Slug: "komodo", Display: "Komodo", Kind: ServiceControl, Ports: []int{9120}, Names: words("komodo-core"), Images: words("komodo-core")},
-	{Slug: "jumpserver", Display: "JumpServer", Kind: ServiceControl, Ports: []int{80, 443, 2222}, Images: words("jms_all jumpserver/web jumpserver/core jumpserver/core-ce jumpserver/koko jumpserver/lion")},
+	{Slug: "caprover", Display: "CapRover", Kind: ServiceControl, Shell: true, Ports: []int{3000}, Runtime: "node"},
+	{Slug: "komodo", Display: "Komodo", Kind: ServiceControl, Shell: true, Ports: []int{9120}, Names: words("komodo-core"), Images: words("komodo-core")},
+	{Slug: "jumpserver", Display: "JumpServer", Kind: ServiceControl, Shell: true, Ports: []int{80, 443, 2222}, Images: words("jms_all jumpserver/web jumpserver/core jumpserver/core-ce jumpserver/koko jumpserver/lion")},
 	{Slug: "x-ui", Display: "x-ui", Kind: ServiceControl, Ports: []int{2053, 54321}, Public: []int{2096}, Names: words("3x-ui"), Images: words("3x-ui")},
 	{Slug: "s-ui", Display: "S-UI", Kind: ServiceControl, Ports: []int{2095}, Public: []int{2096}, OnlyPorts: true, Names: words("sui")},
 	{Slug: "jupyter", Display: "Jupyter", Kind: ServiceControl, Shell: true, Ports: []int{8888}, Names: words("jupyter-lab jupyter-notebook jupyter-server jupyterhub jupyterlab"),
 		Images: words("base-notebook minimal-notebook scipy-notebook datascience-notebook tensorflow-notebook pytorch-notebook pyspark-notebook all-spark-notebook jupyterhub jupyterlab"), Runtime: "python",
 		LoginSettings: words("--NotebookApp.password --ServerApp.password"), OpenSettings: words("--NotebookApp.token= --ServerApp.token= --IdentityProvider.token=")},
-	{Slug: "zeppelin", Display: "Zeppelin", Kind: ServiceControl, Login: LoginOff, Ports: []int{8080}, Names: words("org.apache.zeppelin."), Runtime: "java"},
+	{Slug: "zeppelin", Display: "Zeppelin", Kind: ServiceControl, Shell: true, Login: LoginOff, Ports: []int{8080}, Names: words("org.apache.zeppelin."), Runtime: "java"},
 	{Slug: "rstudio", Display: "RStudio", Kind: ServiceControl, Shell: true, Ports: []int{8787}, Names: words("rserver rstudio-server"), Images: words("rocker/tidyverse rocker/verse rocker/geospatial"), OpenSettings: words("DISABLE_AUTH=true")},
 	{Slug: "code-server", Display: "code-server", Kind: ServiceControl, Shell: true, Ports: []int{8080, 8443}, Names: words("openvscode-server"), Images: words("openvscode-server"), Runtime: "node", OpenSettings: words("--auth=none")},
 	{Slug: "ttyd", Display: "ttyd", Kind: ServiceControl, Shell: true, Login: LoginOff, Ports: []int{7681}, LoginSettings: words("--credential -c")},
 	{Slug: "gotty", Display: "GoTTY", Kind: ServiceControl, Shell: true, Login: LoginOff, Ports: []int{8080}, LoginSettings: words("--credential -c")},
-	{Slug: "jenkins", Display: "Jenkins", Kind: ServiceControl, Ports: []int{8080, 50000}, Runtime: "java"},
-	{Slug: "teamcity", Display: "TeamCity", Kind: ServiceControl, Ports: []int{8111}, Names: words("jetbrains.buildServer."), Images: words("teamcity-server"), Runtime: "java"},
-	{Slug: "xxl-job", Display: "XXL-JOB", Kind: ServiceControl, Ports: []int{8080}, Names: words("xxl-job-admin com.xxl.job."), Images: words("xxl-job-admin"), Runtime: "java"},
-	{Slug: "dolphinscheduler", Display: "DolphinScheduler", Kind: ServiceControl, Ports: []int{12345}, Names: words("org.apache.dolphinscheduler."), Images: words("dolphinscheduler-standalone-server dolphinscheduler-api"), Runtime: "java"},
-	{Slug: "qinglong", Display: "QingLong", Kind: ServiceControl, Ports: []int{5700}, Runtime: "node"},
-	{Slug: "crawlab", Display: "Crawlab", Kind: ServiceControl, Ports: []int{8080}},
+	{Slug: "jenkins", Display: "Jenkins", Kind: ServiceControl, Shell: true, Ports: []int{8080, 50000}, Runtime: "java"},
+	{Slug: "teamcity", Display: "TeamCity", Kind: ServiceControl, Shell: true, Ports: []int{8111}, Names: words("jetbrains.buildServer."), Images: words("teamcity-server"), Runtime: "java"},
+	{Slug: "xxl-job", Display: "XXL-JOB", Kind: ServiceControl, Shell: true, Ports: []int{8080}, Names: words("xxl-job-admin com.xxl.job."), Images: words("xxl-job-admin"), Runtime: "java"},
+	{Slug: "dolphinscheduler", Display: "DolphinScheduler", Kind: ServiceControl, Shell: true, Ports: []int{12345}, Names: words("org.apache.dolphinscheduler."), Images: words("dolphinscheduler-standalone-server dolphinscheduler-api"), Runtime: "java"},
+	{Slug: "qinglong", Display: "QingLong", Kind: ServiceControl, Shell: true, Ports: []int{5700}, Runtime: "node"},
+	{Slug: "crawlab", Display: "Crawlab", Kind: ServiceControl, Shell: true, Ports: []int{8080}},
 	{Slug: "scrapyd", Display: "Scrapyd", Kind: ServiceControl, Login: LoginOff, Ports: []int{6800}, Runtime: "python"},
-	{Slug: "semaphore-ui", Display: "Semaphore UI", Kind: ServiceControl, Ports: []int{3000}, Images: words("semaphoreui/semaphore ansiblesemaphore/semaphore")},
-	{Slug: "rundeck", Display: "Rundeck", Kind: ServiceControl, Ports: []int{4440}, Names: words("rundeckd"), Runtime: "java"},
+	{Slug: "semaphore-ui", Display: "Semaphore UI", Kind: ServiceControl, Shell: true, Ports: []int{3000}, Images: words("semaphoreui/semaphore ansiblesemaphore/semaphore")},
+	{Slug: "rundeck", Display: "Rundeck", Kind: ServiceControl, Shell: true, Ports: []int{4440}, Names: words("rundeckd"), Runtime: "java"},
 	{Slug: "airflow", Display: "Airflow", Kind: ServiceControl, Ports: []int{8080}, Runtime: "python"},
-	{Slug: "n8n", Display: "n8n", Kind: ServiceControl, Ports: []int{5678}, Runtime: "node"},
-	{Slug: "node-red", Display: "Node-RED", Kind: ServiceControl, Login: LoginOff, Ports: []int{1880}, Names: words("nodered"), Runtime: "node"},
-	{Slug: "flowise", Display: "Flowise", Kind: ServiceControl, Login: LoginOff, LoginSince: 3, Ports: []int{3000}, Runtime: "node", LoginSettings: words("FLOWISE_USERNAME")},
-	{Slug: "langflow", Display: "Langflow", Kind: ServiceControl, Login: LoginOff, Ports: []int{7860}, Runtime: "python", LoginSettings: words("LANGFLOW_AUTO_LOGIN=false")},
+	{Slug: "n8n", Display: "n8n", Kind: ServiceControl, Shell: true, Ports: []int{5678}, Runtime: "node"},
+	{Slug: "node-red", Display: "Node-RED", Kind: ServiceControl, Shell: true, Login: LoginOff, Ports: []int{1880}, Names: words("nodered"), Runtime: "node"},
+	{Slug: "flowise", Display: "Flowise", Kind: ServiceControl, Shell: true, Login: LoginOff, LoginSince: 3, Ports: []int{3000}, Runtime: "node", LoginSettings: words("FLOWISE_USERNAME")},
+	{Slug: "langflow", Display: "Langflow", Kind: ServiceControl, Shell: true, Login: LoginOff, Ports: []int{7860}, Runtime: "python", LoginSettings: words("LANGFLOW_AUTO_LOGIN=false")},
 	{Slug: "flink", Display: "Flink", Kind: ServiceControl, Login: LoginNone, Ports: []int{8081, 6123}, Names: words("org.apache.flink."), Runtime: "java"},
 	{Slug: "spark", Display: "Spark", Kind: ServiceControl, Login: LoginOff, Ports: []int{8080, 7077, 6066, 8081, 4040}, Names: words("org.apache.spark."), Runtime: "java"},
 	{Slug: "hadoop", Display: "Hadoop", Kind: ServiceControl, Login: LoginOff, Ports: []int{8088, 9870, 50070, 8032}, Names: words("org.apache.hadoop."), Images: words("hadoop-namenode hadoop-resourcemanager"), Runtime: "java"},
 	{Slug: "ray", Display: "Ray", Kind: ServiceControl, Login: LoginNone, Ports: []int{8265, 10001}, Names: words("raylet gcs_server"), Runtime: "python"},
 	{Slug: "comfyui", Display: "ComfyUI", Kind: ServiceControl, Login: LoginOff, Ports: []int{8188}, Runtime: "python"},
-	{Slug: "openclaw", Display: "OpenClaw", Kind: ServiceControl, Ports: []int{18789}, Names: words("openclaw-gateway moltbot clawdbot"), Images: words("moltbot clawdbot"), Runtime: "node"},
+	{Slug: "openclaw", Display: "OpenClaw", Kind: ServiceControl, Shell: true, Ports: []int{18789}, Names: words("openclaw-gateway moltbot clawdbot"), Images: words("moltbot clawdbot"), Runtime: "node"},
 	{Slug: "aria2", Display: "aria2", Kind: ServiceControl, Login: LoginOff, Ports: []int{6800}, OnlyPorts: true, Names: words("aria2c"), Images: words("aria2-pro aria2-with-webui"), LoginSettings: words("--rpc-secret RPC_SECRET")},
 	{Slug: "supervisor", Display: "Supervisor", Kind: ServiceControl, Login: LoginOff, Ports: []int{9001}, Names: words("supervisord"), Runtime: "python"},
 	{Slug: "selenium", Display: "Selenium", Kind: ServiceControl, Login: LoginOff, Ports: []int{4444, 4442, 4443, 7900}, Names: words("selenium-server"),
 		Images: words("selenium/hub standalone-chrome standalone-chromium standalone-firefox standalone-edge standalone-all-browsers"), Runtime: "java", LoginSettings: words("SE_ROUTER_USERNAME --username")},
-	{Slug: "headless-shell", Display: "Chrome DevTools", Kind: ServiceControl, Login: LoginNone, Ports: []int{9222}, OnlyPorts: true, Names: words("headless_shell chrome-headless")},
-	{Slug: "php-fpm", Display: "PHP-FPM", Kind: ServiceControl, Login: LoginNone, Ports: []int{9000}, OnlyPorts: true, Images: words("php")},
+	{Slug: "headless-shell", Display: "Chrome DevTools", Kind: ServiceControl, Login: LoginNone, Ports: []int{9222}, Names: words("headless_shell chrome-headless")},
+	{Slug: "php-fpm", Display: "PHP-FPM", Kind: ServiceControl, Login: LoginNone, Ports: []int{9000}, Images: words("php"), ImagePorts: []int{9000}},
 	{Slug: "node-inspector", Display: "Node.js inspector", Kind: ServiceControl, Login: LoginNone, Ports: []int{9229}, Runtime: "node"},
 	{Slug: "jdwp", Display: "JDWP", Kind: ServiceControl, Login: LoginNone, Ports: []int{5005}, Runtime: "java"},
 
@@ -231,8 +240,8 @@ var Services = []Service{
 		Images: words("novnc docker-ubuntu-vnc-desktop ubuntu-desktop-lxde-vnc")},
 	{Slug: "xrdp", Display: "RDP", Kind: ServiceDesktop, Shell: true, Ports: []int{3389}},
 	{Slug: "x11", Display: "X11", Kind: ServiceDesktop, Ports: []int{6000, 6001}, Names: words("xorg")},
-	{Slug: "webtop", Display: "Webtop", Kind: ServiceDesktop, Login: LoginOff, Ports: []int{3000, 3001}, LoginSettings: words("PASSWORD")},
-	{Slug: "guacamole", Display: "Guacamole", Kind: ServiceDesktop, Ports: []int{8080, 4822}, Names: words("guacd"), Images: words("guacd")},
+	{Slug: "webtop", Display: "Webtop", Kind: ServiceDesktop, Shell: true, Login: LoginOff, Ports: []int{3000, 3001}, LoginSettings: words("PASSWORD")},
+	{Slug: "guacamole", Display: "Guacamole", Kind: ServiceDesktop, Shell: true, Ports: []int{8080, 4822}, Names: words("guacd"), Images: words("guacd")},
 
 	// Pages of administrators.
 	{Slug: "phpmyadmin", Display: "phpMyAdmin", Kind: ServiceAdmin, Ports: []int{888, 8080}, Runtime: "php"},
@@ -262,16 +271,16 @@ var Services = []Service{
 	{Slug: "sentinel-dashboard", Display: "Sentinel", Kind: ServiceAdmin, Ports: []int{8858, 8080}, Runtime: "java"},
 	{Slug: "rocketmq-dashboard", Display: "RocketMQ Dashboard", Kind: ServiceAdmin, Login: LoginOff, Ports: []int{8080, 8082}, Images: words("rocketmq-console rocketmq-console-ng"), Runtime: "java"},
 	{Slug: "emqx", Display: "EMQX", Kind: ServiceAdmin, Ports: []int{18083}, OnlyPorts: true, Images: words("emqx-enterprise"), Runtime: "erlang"},
-	{Slug: "zabbix", Display: "Zabbix", Kind: ServiceAdmin, Ports: []int{10051, 8080}, Names: words("zabbix_server zabbix-server"),
+	{Slug: "zabbix", Display: "Zabbix", Kind: ServiceAdmin, Shell: true, Ports: []int{10051, 8080}, Names: words("zabbix_server zabbix-server"),
 		Images: words("zabbix-server-mysql zabbix-server-pgsql zabbix-web-nginx-mysql zabbix-web-nginx-pgsql zabbix-web-apache-mysql zabbix-web-apache-pgsql zabbix-appliance")},
 	{Slug: "nginx-proxy-manager", Display: "Nginx Proxy Manager", Kind: ServiceAdmin, Ports: []int{81}, OnlyPorts: true, Images: words("nginx-proxy-manager-zh")},
-	{Slug: "nginx-ui", Display: "Nginx UI", Kind: ServiceAdmin, Ports: []int{9000}, OnlyPorts: true},
-	{Slug: "nginxwebui", Display: "nginxWebUI", Kind: ServiceAdmin, Ports: []int{8080}, OnlyPorts: true, Runtime: "java"},
+	{Slug: "nginx-ui", Display: "Nginx UI", Kind: ServiceAdmin, Shell: true, Ports: []int{9000}, ImagePorts: []int{80, 9000}},
+	{Slug: "nginxwebui", Display: "nginxWebUI", Kind: ServiceAdmin, Ports: []int{8080}, ImagePorts: []int{8080}, Runtime: "java"},
 	{Slug: "apisix-dashboard", Display: "APISIX Dashboard", Kind: ServiceAdmin, Ports: []int{9000}},
 	{Slug: "safeline", Display: "SafeLine", Kind: ServiceAdmin, Ports: []int{1443}, Images: words("safeline-mgt safeline-mgt-g")},
 	{Slug: "frps", Display: "frp", Kind: ServiceAdmin, Ports: []int{7500}, OnlyPorts: true},
 	{Slug: "nps-server", Display: "nps", Kind: ServiceAdmin, Ports: []int{8080, 8081}, OnlyPorts: true, Images: words("ffdfgdfg/nps yisier1/nps")},
-	{Slug: "lucky-panel", Display: "Lucky", Kind: ServiceAdmin, Ports: []int{16601}, OnlyPorts: true, Images: words("gdy666/lucky")},
+	{Slug: "lucky-panel", Display: "Lucky", Kind: ServiceAdmin, Shell: true, Ports: []int{16601}, OnlyPorts: true, Images: words("gdy666/lucky")},
 	{Slug: "ddns-go", Display: "DDNS-GO", Kind: ServiceAdmin, Ports: []int{9876}},
 	{Slug: "wg-easy", Display: "wg-easy", Kind: ServiceAdmin, Login: LoginOff, LoginSince: 15, Ports: []int{51821}, Public: []int{51820}, Runtime: "node", LoginSettings: words("PASSWORD PASSWORD_HASH")},
 	{Slug: "wireguard-ui", Display: "WireGuard UI", Kind: ServiceAdmin, Ports: []int{5000}},
@@ -291,7 +300,7 @@ var Services = []Service{
 	{Slug: "bazarr", Display: "Bazarr", Kind: ServiceAdmin, Login: LoginOff, Ports: []int{6767}, Runtime: "python"},
 	{Slug: "duplicati", Display: "Duplicati", Kind: ServiceAdmin, Ports: []int{8200}, Names: words("duplicati-server")},
 	{Slug: "kopia", Display: "Kopia", Kind: ServiceAdmin, Ports: []int{51515}, OpenSettings: words("--without-password")},
-	{Slug: "filebrowser", Display: "File Browser", Kind: ServiceAdmin, Ports: []int{8080}},
+	{Slug: "filebrowser", Display: "File Browser", Kind: ServiceAdmin, Shell: true, Ports: []int{8080}},
 	{Slug: "one-api", Display: "One API", Kind: ServiceAdmin, Ports: []int{3000}},
 	{Slug: "new-api", Display: "New API", Kind: ServiceAdmin, Ports: []int{3000}},
 	{Slug: "anythingllm", Display: "AnythingLLM", Kind: ServiceAdmin, Login: LoginOff, Ports: []int{3001}, Runtime: "node", LoginSettings: words("AUTH_TOKEN")},
@@ -314,7 +323,7 @@ var Services = []Service{
 	{Slug: "cadvisor", Display: "cAdvisor", Kind: ServiceMonitoring, Login: LoginNone, Ports: []int{8080}},
 	{Slug: "netdata", Display: "Netdata", Kind: ServiceMonitoring, Login: LoginOff, Ports: []int{19999}},
 	{Slug: "glances", Display: "Glances", Kind: ServiceMonitoring, Login: LoginOff, Ports: []int{61208, 61209}, Runtime: "python"},
-	{Slug: "dozzle", Display: "Dozzle", Kind: ServiceMonitoring, Login: LoginOff, Ports: []int{8080}, LoginSettings: words("--auth-provider DOZZLE_AUTH_PROVIDER")},
+	{Slug: "dozzle", Display: "Dozzle", Kind: ServiceMonitoring, Shell: true, Login: LoginOff, Ports: []int{8080}, LoginSettings: words("--auth-provider DOZZLE_AUTH_PROVIDER")},
 	{Slug: "loki", Display: "Loki", Kind: ServiceMonitoring, Login: LoginOff, Ports: []int{3100}},
 	{Slug: "jaeger", Display: "Jaeger", Kind: ServiceMonitoring, Login: LoginNone, Ports: []int{16686}, Names: words("jaeger-all-in-one jaeger-query"), Images: words("jaegertracing/all-in-one jaeger-query")},
 	{Slug: "zipkin", Display: "Zipkin", Kind: ServiceMonitoring, Login: LoginNone, Ports: []int{9411}, Images: words("zipkin-slim"), Runtime: "java"},
@@ -328,11 +337,11 @@ var Services = []Service{
 	{Slug: "gitea", Display: "Gitea", Kind: ServiceApp, Ports: []int{3000}, Public: []int{22, 2222}},
 	{Slug: "forgejo", Display: "Forgejo", Kind: ServiceApp, Ports: []int{3000}, Public: []int{22, 2222}},
 	{Slug: "gogs", Display: "Gogs", Kind: ServiceApp, Ports: []int{3000}, Public: []int{22, 2222}},
-	{Slug: "home-assistant", Display: "Home Assistant", Kind: ServiceApp, Ports: []int{8123}, Names: words("hass homeassistant"), Images: words("homeassistant"), Runtime: "python"},
+	{Slug: "home-assistant", Display: "Home Assistant", Kind: ServiceApp, Shell: true, Ports: []int{8123}, Names: words("hass homeassistant"), Images: words("homeassistant"), Runtime: "python"},
 	{Slug: "alist", Display: "AList", Kind: ServiceApp, Ports: []int{5244, 5245}},
 	{Slug: "openlist", Display: "OpenList", Kind: ServiceApp, Ports: []int{5244, 5245}},
 	{Slug: "uptime-kuma", Display: "Uptime Kuma", Kind: ServiceApp, Ports: []int{3001}, Runtime: "node"},
-	{Slug: "adguardhome", Display: "AdGuard Home", Kind: ServiceApp, Ports: []int{53, 3000}, UDP: []int{53}},
+	{Slug: "adguardhome", Display: "AdGuard Home", Kind: ServiceApp, Ports: []int{53, 853, 3000}, UDP: []int{53, 853}},
 	{Slug: "pihole", Display: "Pi-hole", Kind: ServiceApp, Ports: []int{53, 80}, UDP: []int{53}, Names: words("pihole-ftl")},
 	{Slug: "rpcbind", Display: "rpcbind", Kind: ServiceApp, Login: LoginNone, Ports: []int{111}, UDP: []int{111}},
 
@@ -341,7 +350,7 @@ var Services = []Service{
 		AI: true, Ecosystem: "PyPI", Package: "litellm", Hostnames: words("litellm llm-gateway llm-proxy")},
 	{Slug: "open-webui", Display: "Open WebUI", Kind: ServiceAdmin, Severity: RiskCritical, Impact: ImpactServiceCompromise, Ports: []int{8080, 3000}, Runtime: "python",
 		AI: true, Ecosystem: "PyPI", Package: "open-webui", Hostnames: words("open-webui openwebui")},
-	{Slug: "mcp-inspector", Display: "MCP Inspector", Kind: ServiceControl, Severity: RiskCritical, Ports: []int{6274, 6277}, Images: words("modelcontextprotocol/inspector"), Runtime: "node",
+	{Slug: "mcp-inspector", Display: "MCP Inspector", Kind: ServiceControl, Shell: true, Severity: RiskCritical, Ports: []int{6274, 6277}, Images: words("modelcontextprotocol/inspector"), Runtime: "node",
 		AI: true, Ecosystem: "npm", Package: "@modelcontextprotocol/inspector", Hostnames: words("mcp-inspector")},
 	{Slug: "ollama", Display: "Ollama", Kind: ServiceAdmin, Login: LoginOff, Severity: RiskHigh, Impact: ImpactServiceCompromise, Ports: []int{11434},
 		AI: true, Ecosystem: "Go", Package: "github.com/ollama/ollama", Hostnames: words("ollama")},
@@ -380,7 +389,7 @@ type Listener struct {
 
 // FindService names the service behind a port. guess is true when nothing but the number of the port speaks for it.
 func FindService(l Listener) (svc Service, guess, ok bool) {
-	if svc, ok := ServiceForImage(l.Image); ok {
+	if svc, ok := ServiceForImage(l.Image); ok && (l.Port == 0 || len(svc.ImagePorts) == 0 || slices.Contains(svc.ImagePorts, l.Port)) {
 		return svc, false, true
 	}
 	runtime := cmp.Or(runtimeOf(path.Base(l.Exe)), runtimeOf(l.Process))
@@ -443,8 +452,8 @@ func serviceOfProgram(l Listener, runtime string) (Service, bool) {
 
 // commonPorts are the ports in the list that too many other programs use for a guess.
 var commonPorts = []int{
-	53, 80, 81, 443, 1234, 2017, 2053, 2095, 2222, 2345, 3000, 3001, 3100, 4000, 4040, 4442, 4443, 4444, 5000, 5001, 5050,
-	5555, 5700, 6000, 6001, 6767, 7000, 7001, 7500, 7800, 7860, 7878, 7890, 7891, 7893, 7897, 7900, 8000, 8001, 8080, 8081,
+	53, 80, 81, 443, 853, 1234, 2017, 2053, 2095, 2222, 2345, 3000, 3001, 3100, 4000, 4040, 4442, 4443, 4444, 5000, 5001,
+	5050, 5555, 5700, 6000, 6001, 6767, 7000, 7001, 7500, 7800, 7860, 7878, 7890, 7891, 7893, 7897, 7900, 8000, 8001, 8080, 8081,
 	8082, 8083, 8088, 8090, 8111, 8123, 8200, 8201, 8333, 8443, 8787, 8880, 8888, 8989, 9000, 9001, 9003, 9004, 9005, 9009,
 	9090, 9091, 9093, 9094, 9097, 9117, 9120, 9180, 9600, 9696, 9876, 9997, 10000, 10001, 10080, 12345, 18080, 18888, 20000,
 	50000, 54321,
@@ -462,9 +471,19 @@ func FrontProcess(process string) bool {
 
 // ContainerProcess reports whether a process holds a port for a container.
 func ContainerProcess(process string) bool {
+	switch process {
+	case "docker-proxy", "conmon", "netavark":
+		return true
+	}
+	return RelayProcess(process)
+}
+
+// RelayProcess reports whether a process takes the connections to a container itself, for users of Docker and Podman who
+// are not root. The packet filter treats it as a program of the host. The ports of root are forwarded in the kernel, and
+// most rules for the host do not see them.
+func RelayProcess(process string) bool {
 	switch strings.TrimSuffix(process, ".avx2") {
-	case "docker-proxy", "rootlesskit", // Docker
-		"conmon", "netavark", "rootlessport", "slirp4netns", "pasta", "passt": // Podman
+	case "rootlesskit", "rootlessport", "slirp4netns", "pasta", "passt":
 		return true
 	}
 	return false
@@ -596,7 +615,7 @@ func (s Service) ForOwner(proto string, port, outside int) bool {
 		return slices.Contains(s.UDP, port)
 	case s.OnlyPorts && !slices.Contains(s.Ports, port):
 		return false
-	case s.Kind == ServiceApp:
+	case s.Kind == ServiceApp || slices.Contains(s.ImagePorts, 80):
 		return outside != 80 && outside != 443
 	}
 	return true
@@ -611,6 +630,15 @@ func (s Service) AsksLogin(version string) bool {
 	major, _, _ := strings.Cut(strings.TrimPrefix(version, "v"), ".")
 	n, err := strconv.Atoi(major)
 	return err == nil && n >= s.LoginSince
+}
+
+var reMajorVersion = regexp.MustCompile(`^v?\d+(\.|$)`)
+
+// LoginShows reports whether AsksLogin is right for a container without LoginSettings, OpenSettings and settings of
+// another kind: the table has the ways to turn the login on, and the version is known where it matters.
+func (s Service) LoginShows(version string) bool {
+	return s.Login == LoginOff && (s.Kind == ServiceDatabase || s.Kind == ServiceStore) && len(s.LoginSettings) > 0 && !s.LoginInData &&
+		(s.LoginSince == 0 || reMajorVersion.MatchString(version))
 }
 
 // LoginFrom reads from the options and environment variables of a container whether the service asks for a login.
