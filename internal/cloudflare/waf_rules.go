@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -911,12 +912,33 @@ func CompileNginxWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time) s
 		fmt.Fprintf(&b, "if ($request_uri ~* \"(%s)\") {\n    set %s 0;\n}\n", strings.Join(alts, "|"), varName)
 	}
 
+	// The rule ends at its time also when KYUU does not run then.
+	fmt.Fprintf(&b, "if ($msec ~ \"%s\") {\n    set %s 0;\n}\n", nginxSince(expiresAt), varName)
+
 	if spec.Action == WAFActionLog {
 		fmt.Fprintf(&b, "if (%s = 1) {\n    add_header X-KYUU-WAF-Observe %s always;\n}\n", varName, sanitizeCleanLabel(ruleID, "rule"))
 	} else {
 		fmt.Fprintf(&b, "if (%s = 1) {\n    return %d;\n}\n", varName, statusCode)
 	}
 	return b.String()
+}
+
+// nginxSince returns a regular expression for the values that $msec has from at on, such as 1798154030.125. nginx compares
+// text only.
+func nginxSince(at time.Time) string {
+	digits := strconv.FormatInt(at.Unix(), 10)
+	alts := []string{digits}
+	for i := range digits {
+		if digits[i] == '9' {
+			continue
+		}
+		alt := digits[:i] + digitClass(int(digits[i]-'0')+1, 9)
+		if left := len(digits) - i - 1; left > 0 {
+			alt += fmt.Sprintf(`\d{%d}`, left)
+		}
+		alts = append(alts, alt)
+	}
+	return "^(" + strings.Join(alts, "|") + `)\.`
 }
 
 // CompileCaddyWAFRule renders a deterministic, injection-safe Caddyfile drop-in snippet.

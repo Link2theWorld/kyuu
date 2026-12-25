@@ -1,4 +1,5 @@
 // Chat page: conversations, the agent team and approvals. The server runs the agents; this file draws them.
+import { because, ending, lines, unsettled } from './blocking.js';
 import { html, put } from './html.js';
 
 export const ROLES = ['surface', 'identity', 'deception', 'forensics', 'response'];
@@ -12,7 +13,7 @@ const ACT = {
   block_source: 'acSource', restrict_service_port: 'acPort', rate_limit_port: 'acRate', block_oob_egress: 'acEgress',
   disable_chat_ui_item: 'acChat', block_gateway_key: 'acKey', waf_rule: 'acWaf',
 };
-// Enforcement states other than pending and active.
+// Enforcement states of actions that are over.
 const ENDED = {
   rejected: 'rejected', rolled_back: 'undone', expired: 'xExpired', approval_expired: 'xLate',
   drafted: 'xDraft', simulated: 'xDry', refused: 'xRefused', failed: 'xFailed',
@@ -118,12 +119,13 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     if (!a) return '';
     const title = actionTitle(a);
     if (a.status === 'pending') {
-      return html`<div class="need"><span class="pill soon">${t('sAsk')}</span><b>${title}</b><p>${a.approve_blocked ? reason(a.approve_blocked, a) : t('canUndo')}</p>${a.can_deny ? html`<div>${a.can_approve ? verb(a, 'approve', 'approve', 'btn') : ''}${verb(a, 'deny', 'reject', 'btn quiet')}</div>` : ''}</div>`;
+      const why = because(t, a);
+      return html`<div class="need"><span class="pill soon">${t('sAsk')}</span><b>${title}</b>${why ? html`<span>${why}</span>` : ''}<p>${a.approve_blocked ? reason(a.approve_blocked, a) : a.reason !== 'irreversible' && t('canUndo')}</p>${a.can_deny ? html`<div>${a.can_approve ? verb(a, 'approve', 'approve', 'btn') : ''}${verb(a, 'deny', 'reject', 'btn quiet')}</div>` : ''}</div>`;
     }
-    if (a.status === 'active') {
-      return html`<div class="did">${icon('okRing', 22)}<span><b>${title}</b>${a.expires_at ? html`<small>${t('lifts', { time: when(a.expires_at) })}</small>` : ''}</span>${a.can_rollback ? verb(a, 'rollback', 'undo', '') : ''}</div>`;
+    if (a.status === 'active' || a.status === 'applying') {
+      return html`<div class="did${unsettled(a) ? ' soon' : ''}">${icon(unsettled(a) ? 'again' : 'okRing', 22)}<span><b>${title}</b>${lines(t, a, when)}</span>${a.can_rollback ? verb(a, 'rollback', 'undo', '') : ''}</div>`;
     }
-    return html`<div class="did off">${icon(a.status === 'rolled_back' ? 'undo' : 'block', 20)}<span>${t(ENDED[a.status] || 'xFailed')} · ${title}</span></div>`;
+    return html`<div class="did off">${icon(a.status === 'rolled_back' ? 'undo' : 'block', 20)}<span>${ending(t, a) || t(ENDED[a.status] || 'xFailed')} · ${title}</span></div>`;
   };
 
   /* ---------- Views ---------- */

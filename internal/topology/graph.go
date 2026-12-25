@@ -1415,7 +1415,7 @@ func (b *builder) attachAction(nodeID, actionID string, status core.EnforcementS
 		n.ActionIDs = append(n.ActionIDs, actionID)
 		sort.Strings(n.ActionIDs)
 		switch status {
-		case core.EnforcementActive:
+		case core.EnforcementActive, core.EnforcementApplying:
 			n.ActiveActions++
 		case core.EnforcementPending:
 			n.PendingActions++

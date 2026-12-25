@@ -271,6 +271,7 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 
 	// A password-reset path can carry a valid token of a third person.
 	path := tarpit.RedactRecoveryToken(rec.Path)
+	var ask core.AskReason
 	metadata := map[string]string{
 		"tarpit_classification": string(label),
 		"template_id":           core.SanitizeUntrustedText(rec.TemplateID, 64),
@@ -283,6 +284,9 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 		}
 		if assessment.OffensiveHeader != "" {
 			metadata["offensive_header"] = assessment.OffensiveHeader
+		}
+		if assessment.MaybeOwner {
+			ask = core.AskMaybeOwner
 		}
 	}
 
@@ -306,6 +310,7 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 		Headers:        sanitizeHeaderSubset(rec.Headers),
 		Metadata:       metadata,
 		RawEventID:     rec.ID,
+		AskFirst:       ask,
 	}
 	return ev, true
 }
@@ -970,8 +975,26 @@ func BuildEvidenceBundle(events []AnomalyEvent, now time.Time) AnomalyEvidenceBu
 		LastSeen:       lastSeen.UTC(),
 		Summary:        summary,
 		Events:         copiedEvents,
-		AskFirst:       !slices.ContainsFunc(events, func(ev AnomalyEvent) bool { return ev.Source != SourceTrapExternal }),
+		AskFirst:       askFirst(events),
 	}
+}
+
+// askFirst returns the last reason to ask a person about the events, or none if there is one that KYUU may act on by itself.
+func askFirst(events []AnomalyEvent) core.AskReason {
+	var reason core.AskReason
+	for i := range events {
+		if reason = events[i].asks(); reason == "" {
+			break
+		}
+	}
+	return reason
+}
+
+func (ev *AnomalyEvent) asks() core.AskReason {
+	if ev.AskFirst == "" && ev.Source == SourceTrapExternal {
+		return core.AskOutsideDecoy
+	}
+	return ev.AskFirst
 }
 
 func headerCI(h map[string]string, name string) string {

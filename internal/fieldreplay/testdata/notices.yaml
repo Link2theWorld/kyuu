@@ -62,7 +62,7 @@
   title: One request that gets the settings of a site which knows its pages
   expect: {notices: [live.secret_served]}
   steps:
-    - {log: access, ip: 203.0.113.60, every: 5s, statuses: [200, 404, 404], sizes: [1911, 146, 146], paths: [/, /old-page, /jobs]}
+    - {log: access, ip: "2001:db8:1:{n}::1", every: 40s, statuses: [200, 404, 404, 404, 404, 404], sizes: [1911, 146, 146, 146, 146, 146], paths: [/, /old-page, /jobs, /team, /press, /imprint]}
     - {log: access, ip: 198.51.100.93, gap: 10m, sizes: [733], paths: [/.env]}
 
 - id: settings-before-anything-else
@@ -70,7 +70,7 @@
   expect: {notices: [live.secret_served]}
   steps:
     - {log: access, ip: 198.51.100.94, sizes: [733], paths: [/.env]}
-    - {log: access, ip: "2001:db8:1:{n}::1", gap: 5m, every: 1m, statuses: [200, 404, 404], sizes: [1911, 146, 146], paths: [/, /old-page, /jobs]}
+    - {log: access, ip: "2001:db8:1:{n}::1", gap: 5m, every: 40s, statuses: [200, 404, 404, 404, 404, 404], sizes: [1911, 146, 146, 146, 146, 146], paths: [/, /old-page, /jobs, /team, /press, /imprint]}
 
 - id: settings-in-the-folder-of-an-app
   title: The settings of an app that lies in a folder of the site
@@ -82,5 +82,41 @@
   title: The copy of the WordPress settings that an editor left behind
   expect: {notices: [live.secret_served]}
   steps:
-    - {log: access, ip: 203.0.113.60, every: 5s, statuses: [200, 404, 404], sizes: [1911, 146, 146], paths: [/, /old-page, /jobs]}
+    - {log: access, ip: "2001:db8:1:{n}::1", every: 40s, statuses: [200, 404, 404, 404, 404, 404], sizes: [1911, 146, 146, 146, 146, 146], paths: [/, /old-page, /jobs, /team, /press, /imprint]}
     - {log: access, ip: 198.51.100.96, gap: 10m, sizes: [3120], paths: [/wp-config.php.bak]}
+
+- id: backup-with-a-name-that-nobody-asked-for
+  title: A backup for a program that sends a name, on a server that never asked for one
+  expect: {notices: [live.secret_served]}
+  steps:
+    - {log: access, ip: "2001:db8:1:{n}::1", every: 40s, statuses: [200, 404, 404, 404, 404, 404], sizes: [1911, 146, 146, 146, 146, 146], paths: [/, /old-page, /jobs, /team, /press, /imprint]}
+    - {log: access, ip: 198.51.100.97, gap: 5m, user: backup, sizes: [2811904], ua: curl/8.5.0, paths: [/backup.sql]}
+
+- id: guesses-for-a-token
+  title: Passwords guessed on a route that programs use as well
+  expect: {notices: [live.refused]}
+  steps:
+    - {log: access, ip: 198.51.100.98, every: 2s, repeat: 120, method: POST, statuses: [401], sizes: [60], paths: [/api/token/]}
+
+- id: guesses-for-the-key-of-a-gateway
+  title: Keys guessed on an AI gateway
+  expect: {notices: [live.refused]}
+  steps:
+    - {log: access, ip: 198.51.100.99, every: 2s, repeat: 120, statuses: [401], sizes: [60], ua: python-requests/2.32.3, paths: [/v1/models]}
+
+- id: backup-for-a-crawler
+  title: A crawler that follows the list of files which a server shows
+  expect: {notices: [live.secret_served]}
+  steps:
+    - {log: access, ip: "2001:db8:1:{n}::1", every: 40s, statuses: [200, 404, 404, 404, 404, 404], sizes: [1911, 146, 146, 146, 146, 146], paths: [/, /old-page, /jobs, /team, /press, /imprint]}
+    - {log: access, ip: 192.0.2.66, gap: 5m, every: 20s, sizes: [1911, 90211733, 3120], ua: "Mozilla/5.0 (compatible; SomeBot/1.0; +https://example.com/bot)", paths: [/, /backup.zip, /wp-config.php.bak]}
+
+- id: subscription-on-the-host-of-a-gateway
+  title: A home with a proxy program that downloads config.yaml, an editor that asks the AI gateway for its models, and the console of the gateway in a browser
+  expect: {notices: [live.secret_served]}
+  steps:
+    - {log: access, ip: "2001:db8:1:{n}::1", every: 40s, statuses: [200, 404, 404, 404, 404, 404], sizes: [1911, 146, 146, 146, 146, 146], paths: [/, /old-page, /jobs, /team, /press, /imprint]}
+    - {log: access, ip: 203.0.113.67, every: 30m, repeat: 6, sizes: [48211], ua: clash-verge/v2.4.3, paths: [/config.yaml]}
+    - {log: access, ip: 203.0.113.67, every: 2s, sizes: [3361, 2210], ua: axios/1.7.9, paths: [/v1/model/info, /v1/models]}
+    - {log: access, ip: 203.0.113.67, every: 150ms, sizes: [3120, 900, 1200, 640], referer: "https://app.example.test/ui/", paths: [/ui/, /user/info, "/key/list?page=1", /team/list]}
+    - {log: access, ip: 203.0.113.67, sizes: [48211], ua: clash-verge/v2.4.3, paths: [/config.yaml]}

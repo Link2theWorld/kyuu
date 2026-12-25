@@ -421,6 +421,7 @@ func (w *LogTailWatcher) sshLoginAfterWebLocked(win *sshSourceWindow, login *ssh
 		ev.Category = CategoryAuthBruteForce
 	}
 	ev.Severity = core.RiskHigh
+	ev.AskFirst = hist.ask
 	ev.Confidence = 72 // above the default minimum of 65, below the web events themselves
 	switch hist.level {
 	case webHistoryMinor:

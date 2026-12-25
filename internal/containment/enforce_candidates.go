@@ -366,6 +366,7 @@ func CandidateFromIntrusion(alert core.IntrusionAlert, cc CandidateContext) (Can
 		SourceRef: alert.ID,
 		Summary:   "Internal decoy used",
 		Confirmed: alert.Event.SourceVerified,
+		Deed:      core.DeedDecoy,
 		Block:     &SourceBlockSpec{TargetID: target, Source: src, Edge: edge},
 	}
 	if c.Validate() != nil {

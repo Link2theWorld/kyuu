@@ -14,7 +14,7 @@ import (
 )
 
 // ModeAuto lets the deterministic enforcement classifier execute, queue for approval, or refuse each action.
-// It is the default enforcement mode. The legacy containment Engine keeps using observe/dry_run/auto_contain.
+// The legacy containment Engine keeps using observe/dry_run/auto_contain.
 const ModeAuto Mode = "auto"
 
 // ParseEnforcementMode maps enforcement.mode spellings to ModeAuto, ModeApproveOnly, ModeDryRun, or ModeObserve.
@@ -171,6 +171,10 @@ type Candidate struct {
 	NonCoreHost bool `json:"non_core_host,omitempty"`
 	// AppStatus explains an empty App on AI application actions: "none" or "ambiguous".
 	AppStatus string `json:"app_status,omitempty"`
+	// Deed is what the source did. It makes the action part of an attack, see core.AttackID.
+	Deed core.Deed `json:"deed,omitempty"`
+	// Ask is why a person decides on the action, whatever the mode is.
+	Ask core.AskReason `json:"ask,omitempty"`
 
 	Port       *ServicePortSpec   `json:"port,omitempty"`
 	RateLimit  *RateLimitPortSpec `json:"rate_limit,omitempty"`
@@ -199,7 +203,7 @@ const MaxEnforceDomainLength = 120
 const (
 	maxEnforceDomains = 32
 	maxEnforceExcepts = 32
-	maxEnforceAllows  = 32
+	MaxEnforceAllows  = 32 // also of the addresses of the owner
 )
 
 func invalidf(format string, args ...any) error {
@@ -266,7 +270,7 @@ func (c Candidate) Validate() error {
 		if s.Burst < 1 || s.Burst > 100000 {
 			return invalidf("burst must be 1..100000")
 		}
-		if len(s.AllowCIDRs) > maxEnforceAllows {
+		if len(s.AllowCIDRs) > MaxEnforceAllows {
 			return invalidf("too many allow_cidrs")
 		}
 		for _, a := range s.AllowCIDRs {

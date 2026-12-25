@@ -107,7 +107,7 @@ const server = { id: 'host-01', os: 'ubuntu', open: [], inside: [], apps: [], un
 
 // ownScreens draws the screens of the own server.
 const ownScreens = `
-const { VIEWS, choose, settle, stateOf } = await import('./levels/own.js');
+const { VIEWS, choose, ending, settle, stateOf } = await import('./levels/own.js');
 const { save, setLang } = await import('./levels/stage.js');
 // Every screen in every language: text without gaps, and one next step at most. Returns the English one.
 const drawn = (d) => {
@@ -150,22 +150,40 @@ assert.match(drawn(locked), /passphrase/);
 assert.doesNotMatch(drawn(locked), /<pre/, 'the server is connected already');
 assert.match(drawn({ ...clean, locked: true }), /passphrase/, 'a console that cannot audit yet does not say how to get regular checks');
 
-// The report leads with the most urgent problem that has commands.
+// The report has every problem. The most urgent ones lead, and of these the ones with commands, then the ones that
+// say what is missing.
 const d = { ...quiet, interactive: true, servers: [server], audit: '' };
 const able = d.alerts.filter((a) => a.cmd.length);
 assert.ok(able.length > 1 && able.length < d.alerts.length, 'the seeded alerts do not try both kinds');
 assert.equal(stateOf(d), 'report');
-assert.match(drawn(d), new RegExp('<button class="btn" data-fix="' + able[0].id));
-
-// Without commands, the first one that says what is missing.
-const mute = d.alerts.find((a) => !a.cmd.length);
+const mute = { ...d.alerts.find((a) => !a.cmd.length), u: 'soon' };
 const tunnel = { ...mute, id: 'tunnel', before: [{ code: 'need_tunnel', args: { port: '22' } }] };
+const order = (alerts) => [...drawn({ ...d, alerts }).matchAll(/data-fix="([^"]+)/g)].map((m) => m[1]);
+const as = (u, id) => ({ ...able[0], u, id });
+assert.deepEqual(order([as('later', 'a'), mute, tunnel, as('soon', 'b'), { ...mute, id: 'c', u: 'now' }]), ['c', 'b', 'tunnel', mute.id, 'a']);
+
+// A problem without commands has a way on, and a way back to the others.
 const missing = { ...d, alerts: [mute, tunnel] };
-assert.match(drawn({ ...d, alerts: [mute] }), new RegExp('data-fix="' + mute.id));
-assert.match(drawn(missing), /data-fix="tunnel"/);
 choose(tunnel);
 assert.match(drawn(missing), /Tailscale/);
-assert.doesNotMatch(drawn(missing), /data-fix/, 'offers another problem and there is none with commands');
+assert.match(drawn(missing), /data-fix=""/);
+choose(mute);
+assert.match(drawn(missing), /no ready-made commands/);
+assert.match(drawn(missing), /data-fix=""/);
+assert.doesNotMatch(drawn({ ...d, alerts: [mute] }), /data-fix/, 'offers another problem and there is none');
+choose();
+
+// What the logs show is no problem of the last check, but nothing is "fine" either.
+const log = { ...mute, id: 'log', rule: 'live.secret_served', vars: { ip: '192.0.2.1', f: '.env' } };
+const logs = { ...clean, alerts: [log] };
+assert.equal(stateOf(logs), 'live');
+assert.equal(ending(logs), '');
+assert.match(drawn(logs), /The check found no problems[^]*look at: 1[^]*href="\/#alerts"/);
+assert.match(drawn({ ...d, alerts: [mute, log] }), /look at: 1/);
+assert.doesNotMatch(drawn({ ...d, alerts: [mute, log] }), /Only one problem/);
+assert.equal(ending(clean), 'clean');
+assert.equal(ending({ ...d, fixed: 1 }), 'done', 'a problem was fixed from another page');
+assert.equal(ending({ ...d, fixed: 0 }), '');
 
 // A chosen problem stays on the screen until an audit has read its server and did not find it.
 const a = { ...able[0], seen: '2026-06-01T10:00:00Z' };
@@ -178,8 +196,11 @@ assert.match(drawn(chosen), /data-audit/);
 assert.doesNotMatch(drawn(chosen), /class="reply/);
 assert.match(drawn({ ...chosen, interactive: false }), /<pre class="mono">kyuu audit<\/pre>/, 'a read-only console does not say how to check again');
 assert.doesNotMatch(drawn({ ...chosen, interactive: false }), /data-audit/);
+const reversible = { ...a, undo: ['ufw allow 6379/tcp'] };
+assert.match(drawn({ ...chosen, alerts: [reversible] }), /data-audit[^]*<details[^]*ufw allow 6379/, 'the undo comes before the end of the fix');
 const unreached = { ...now([a], '2026-06-01T10:05:00Z'), servers: [{ ...server, id: a.host, why: 'unreachable' }] };
 assert.match(drawn(unreached), /could not read host/, 'an audit that did not read the server');
+assert.match(drawn({ ...unreached, interactive: false, audits: null }), /could not read host/, 'an audit in a terminal that did not read the server');
 assert.match(drawn(now([{ ...a, seen: '2026-06-01T10:05:00Z' }], '2026-06-01T10:05:00Z')), /still there/);
 
 const gone = now(able.slice(1), '2026-06-01T10:05:00Z');
@@ -193,6 +214,31 @@ assert.equal(JSON.parse(localStorage.kyuuLevels).own.fixed, true);
 drawn({ ...gone, alerts: [] });
 await settle(chosen);
 assert.equal(stateOf(chosen), 'fix', 'the problem came back');
+
+// Nobody confirmed the fix, so it is not done.
+choose(a);
+answer = { status: 'fixed' };
+const undone = { ...able[0], id: 'undone', rule: 'fix.unconfirmed', host: a.host, vars: {}, u: 'now', cmd: ['systemctl stop kyuu-undo-x.timer'] };
+const unconfirmed = { ...now([undone], '2026-06-01T10:05:00Z'), fixed: 1 };
+await settle(unconfirmed);
+assert.equal(stateOf(unconfirmed), 'fix');
+assert.equal(ending(unconfirmed), '');
+assert.match(drawn(unconfirmed), /not confirmed yet[^]*kyuu-undo-x/);
+await settle(now([a], '2026-06-01T10:20:00Z')); // it came undone
+assert.equal(save.own.id, a.id, 'the problem that came back is not on the screen');
+await settle(unconfirmed);
+await settle({ ...unconfirmed, alerts: [] });
+const confirmed = { ...now([], '2026-06-01T10:10:00Z'), fixed: 1 };
+assert.equal(stateOf(confirmed), 'done');
+assert.equal(ending(confirmed), 'done');
+assert.doesNotMatch(drawn(confirmed), /not confirmed/, 'names the confirmation, not the problem');
+
+// Somebody chose another problem while the answer was on its way.
+choose(a);
+const late = settle(gone);
+choose(tunnel);
+await late;
+assert.equal(save.own.id, 'tunnel');
 
 // Accepted by a person, or removed with the store: not fixed.
 for (const other of [{ status: 'accepted' }, { ok: false }]) {
@@ -233,7 +279,7 @@ shows('missed', homes.never, [t('heroMissed', { n: 2 }), 'web-1, web-2', t('w:no
 shows('failed', can(homes.stopped), [t('firstCheckFailed'), t('inTerminal'), 'data-audit'], [...fine, command]);
 shows('failed', homes.stopped, [t('firstCheckFailed'), command], fine);
 for (const why of ['unreachable', 'login', 'no_key', 'host_key', 'host_key_changed', 'ports', 'not_found', 'empty']) {
-  shows('missed', { ...homes.never, servers: [{ ...server, why }] }, [t('w:' + why), NEXT[why][1]]);
+  shows('missed', { ...homes.never, servers: [{ ...server, why }] }, [t('w:' + why), NEXT[why][1].replaceAll('"', '&quot;')]);
 }
 
 // A server that was read in part counts, with a line about the rest and how KYUU gets to read it.
@@ -312,7 +358,7 @@ const drawn = () => page['#page'].innerHTML;
 location.hash = '#level-6';
 await import('./levels/main.js');
 await until(() => news, 'first screen');
-assert.equal(best(), undefined, 'a server that was not read ended the level');
+assert.ok(!best(), 'a server that was not read ended the level');
 home = homes.unread;
 news();
 await until(best, 'a server without a problem');
@@ -340,7 +386,7 @@ func TestFixIsToldOnTheNextVisit(t *testing.T) {
 	runScript(t, levelsPage(t, `
 const [gone, ...rest] = quiet.alerts.filter((a) => a.cmd.length);
 localStorage.kyuuLevels = JSON.stringify({ best: {}, own: gone });
-globalThis.fetch = async (path) => ({ ok: true, json: async () => (path.includes('/findings/') ? { status: 'fixed' } : { ...quiet, servers: [server], alerts: rest }) });
+globalThis.fetch = async (path) => ({ ok: true, json: async () => (path.includes('/findings/') ? { status: 'fixed' } : { ...quiet, servers: [server], alerts: rest, fixed: 1 }) });
 location.hash = '#level-6';
 await import('./levels/main.js');
 await until(() => news, 'first screen');
@@ -371,11 +417,14 @@ news();
 await until(shows('Fix your first real problem'), 'the first problem');
 go('#level-6');
 (await import('./levels/own.js')).choose(a);
-home = { ...own, alerts: rest };
+home = { ...own, alerts: rest, fixed: 1 };
 news();
 await until(shows('class="good"'), 'the end');
 go('#map');
 assert.match(page['#page'].innerHTML, /Your first real problem is fixed/);
+home = { ...own, alerts: [a, ...rest] };
+news();
+await until(shows('Fix your first real problem'), 'the problem that came back');
 process.exit(0); // the page would go on
 `))
 }

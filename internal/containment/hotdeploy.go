@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,7 +14,6 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/cloudflare"
 	"github.com/Link2theWorld/kyuu/internal/core"
-	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 // ActionWAFRule is the persisted enforcement kind for autonomous WAF create/modify actions.
@@ -42,7 +42,7 @@ type HotDeployConfig struct {
 	WAFGuard               cloudflare.WAFRuleGuard
 	WAFApproverID          string // defaults to cloudflare.AutoDefenseApproverID
 	Store                  EnforcementStore
-	Ledger                 *security.Ledger
+	Ledger                 AuditLedger
 	DefaultTTL             time.Duration
 	MaxTTL                 time.Duration
 	ApprovalTTL            time.Duration
@@ -99,6 +99,10 @@ type WAFRuleDeployRequest struct {
 	Spec         cloudflare.WAFRuleSpec `json:"spec"`
 	ModeOverride Mode                   `json:"mode_override,omitempty"`
 	ForceDryRun  bool                   `json:"force_dry_run,omitempty"`
+	// Confirmed, Deed and Ask are those of a Candidate, for a rule that KYUU makes by itself.
+	Confirmed bool           `json:"confirmed,omitempty"`
+	Deed      core.Deed      `json:"deed,omitempty"`
+	Ask       core.AskReason `json:"ask,omitempty"`
 }
 
 // WAFRuleDeployResult reports the structured outcome of DeployWAFRule.
@@ -150,6 +154,9 @@ type FirewallHotDeployRequest struct {
 	AnomalyID    string         `json:"anomaly_id,omitempty"`
 	Actor        string         `json:"actor,omitempty"`
 	ModeOverride Mode           `json:"mode_override,omitempty"`
+	// Deed and Ask are those of a Candidate.
+	Deed core.Deed      `json:"deed,omitempty"`
+	Ask  core.AskReason `json:"ask,omitempty"`
 }
 
 // FirewallHotDeployResult reports the structured outcome of HotDeployFirewallRule.
@@ -185,11 +192,10 @@ type RollbackResult struct {
 	Error            string `json:"error,omitempty"`
 }
 
-// ExpiryReport summarizes expired rules swept across Cloudflare WAF, local WAF, and host firewalls.
+// ExpiryReport summarizes the WAF rules that ExpireWAF removed.
 type ExpiryReport struct {
 	ExpiredCloudflareWAF []string `json:"expired_cloudflare_waf,omitempty"`
 	ExpiredLocalWAF      []string `json:"expired_local_waf,omitempty"`
-	ExpiredFirewall      []string `json:"expired_firewall,omitempty"`
 	Errors               []string `json:"errors,omitempty"`
 }
 
@@ -274,7 +280,7 @@ func (c *HotDeployController) InspectDefenseState(ctx context.Context, targetID,
 
 	if c.cfg.Store != nil {
 		recs, err := c.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{
-			Statuses: []core.EnforcementStatus{core.EnforcementActive, core.EnforcementPending},
+			Statuses: []core.EnforcementStatus{core.EnforcementActive, core.EnforcementApplying, core.EnforcementPending},
 			Limit:    100,
 		})
 		if err != nil {
@@ -348,6 +354,13 @@ func (c *HotDeployController) PreviewWAFRule(spec cloudflare.WAFRuleSpec) (cloud
 	return cloudflare.PreviewWAFRule(spec, c.cfg.WAFGuard)
 }
 
+// SameWAFRule reports whether spec still gives the rule of an action. The addresses of the owner that the rule leaves
+// alone are not compared: it gets the current ones when it is written again.
+func (c *HotDeployController) SameWAFRule(spec cloudflare.WAFRuleSpec, rec core.EnforcementRecord) bool {
+	now, err := cloudflare.PreviewWAFRule(spec, guardFor(c.cfg.WAFGuard, strings.Fields(rec.Receipts[receiptWAFOwners])))
+	return err == nil && now.Expression == rec.Receipts["waf.expression"] && string(now.Action) == rec.Receipts["waf.action"]
+}
+
 // DeployWAFRule validates and creates/modifies a WAF rule across Cloudflare or local Nginx/Caddy,
 // respecting mode, AllowWAFModify policy, anti-lockout guards, pre-write Audit Ledger, and rollback metadata.
 func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDeployRequest) (WAFRuleDeployResult, error) {
@@ -358,7 +371,7 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	mode, err := c.resolveEffectiveMode(req.ModeOverride)
+	mode, err := c.effectiveMode(ctx, req.ModeOverride)
 	if err != nil {
 		actor := firstNonEmpty(req.Spec.Actor, c.cfg.Actor)
 		entry, _ := c.cfg.Ledger.Append(LedgerHotDeployWAFRefused, actor, firstNonEmpty(req.Spec.ZoneID, req.Spec.TargetID, req.Spec.Backend, "waf"), map[string]string{
@@ -369,20 +382,9 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 			Status:        "refused",
 			RefusalReason: err.Error(),
 			LedgerHash:    entry.Hash,
-			Summary:       "WAF rule rejected: invalid or escalating mode_override",
+			Summary:       "WAF rule rejected: no valid mode",
 			Error:         err.Error(),
 		}, err
-	}
-	// Firewall actions get the runtime mode from the Enforcer. WAF rules do not pass through it.
-	if c.cfg.Store != nil {
-		if mode, err = RuntimeMode(ctx, c.cfg.Store, mode); err != nil {
-			return WAFRuleDeployResult{
-				Status:        "refused",
-				RefusalReason: err.Error(),
-				Summary:       "WAF rule refused: the runtime enforcement mode could not be read",
-				Error:         err.Error(),
-			}, err
-		}
 	}
 	if (req.ForceDryRun || req.Spec.DryRun) && (mode == ModeAuto || mode == ModeApproveOnly) {
 		mode = ModeDryRun
@@ -422,7 +424,7 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 
 	now := c.cfg.Clock().UTC()
 	exp := now.Add(norm.TTL)
-	actionID := c.cfg.NewID()
+	actionID, key := c.cfg.NewID(), wafRecordKey(norm, expr)
 	actor := firstNonEmpty(norm.Actor, c.cfg.Actor)
 	phase := norm.EffectiveCloudflarePhase()
 	effAction := norm.EffectiveCloudflareAction()
@@ -439,6 +441,10 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 		Validated:  true,
 		ExpiresAt:  &exp,
 		GuardNotes: guardNotes,
+	}
+
+	if len(wafSources(norm)) == 0 {
+		req.Deed = "" // no part of an attack
 	}
 
 	// Policy gate: refuse live execution if WAF modification is disabled.
@@ -480,7 +486,7 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 		if lerr != nil {
 			return baseRes, lerr
 		}
-		if err := c.persistWAFRecord(ctx, actionID, norm, expr, stEnum, actor, now, &exp, nil); err != nil {
+		if _, err := c.persistWAFRecord(ctx, actionID, key, norm, req.Deed, stEnum, actor, now, &exp, nil); err != nil {
 			baseRes.Status = "failed"
 			baseRes.Error = err.Error()
 			return baseRes, err
@@ -491,28 +497,96 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 		return baseRes, nil
 	}
 
-	// An update names the rule it changes, so it is always an action of its own.
-	if norm.RuleID == "" && reusesOpenAction(mode, actor) {
-		open, ok, oerr := c.openAction(ctx, wafRecordKey(norm, expr), now, nil)
+	var owners []core.Owner
+	approver, asks := c.cfg.WAFApproverID, "" // asks is why a person decides, whatever the mode is
+	if isKYUUIdentity(actor) {
+		if owners, err = c.owners(ctx); err != nil {
+			baseRes.Status, baseRes.Error = "failed", err.Error()
+			return baseRes, err
+		}
+		word, werr := c.lastWord(ctx, key, now)
+		if werr != nil {
+			baseRes.Status, baseRes.Error = "failed", werr.Error()
+			return baseRes, werr
+		}
+		if word != nil && word.Status == core.EnforcementRejected {
+			baseRes.Status, baseRes.RefusalReason, baseRes.Summary = "refused", refusedBefore(*word), "WAF rule not asked for again"
+			return baseRes, nil
+		}
+		d := c.judgeWAF(norm, req)
+		if d.Verdict == VerdictDeny {
+			entry, lerr := c.cfg.Ledger.Append(LedgerHotDeployWAFRefused, actor, firstNonEmpty(norm.ZoneID, norm.TargetID, resolvedBackend), map[string]string{
+				"action_id": actionID, "backend": resolvedBackend, "expression": expr, "reason": d.Reason, "detail": d.Detail,
+			})
+			baseRes.Status, baseRes.RefusalReason, baseRes.LedgerHash = "refused", d.Reason+": "+d.Detail, entry.Hash
+			baseRes.Summary = fmt.Sprintf("WAF rule refused (%s)", d.Reason)
+			return baseRes, lerr
+		}
+		if d.Verdict == VerdictAsk {
+			asks = d.Reason
+		}
+		if word != nil {
+			asks = askUndone
+		}
+		if o := ownerIn(owners, wafSources(norm)...); o != nil {
+			asks = askAbout(o)
+		}
+		if asks != "" && mode == ModeAuto {
+			mode = ModeApproveOnly
+		} else if asks == "" && mode == ModeApproveOnly {
+			if mode, approver, err = c.allowedWAF(ctx, norm, req.Deed); err != nil {
+				baseRes.Status, baseRes.Error = "failed", err.Error()
+				return baseRes, err
+			}
+		}
+	}
+
+	var waiting *core.EnforcementRecord
+	if reusesOpenAction(mode, actor) {
+		open, ok, oerr := c.openAction(ctx, key, now, func(rec core.EnforcementRecord) bool {
+			if norm.RuleID == "" {
+				return true
+			}
+			// An update names the rule it changes, so it is an action of its own. It only takes the place of the same one.
+			was, read := wafSpecOf(rec)
+			return mode == ModeAuto && rec.Status == core.EnforcementPending && read && was.RuleID == norm.RuleID
+		})
 		if oerr != nil {
 			baseRes.Status = "failed"
 			baseRes.Error = oerr.Error()
 			return baseRes, oerr
 		}
-		if ok {
-			baseRes.ActionID = open.ID
-			baseRes.RuleID = open.Receipts["waf.rule_id"]
-			baseRes.Action = cloudflare.WAFAction(firstNonEmpty(open.Receipts["waf.action"], string(effAction)))
-			baseRes.ExpiresAt = open.ExpiresAt
-			baseRes.Reused = true
-			baseRes.Status, baseRes.RollbackToken, baseRes.Summary = describeReused(open)
-			return baseRes, nil
+		switch {
+		case ok && open.Status == core.EnforcementPending && isKYUUIdentity(actor) && !forAPerson(open):
+			waiting, actionID, baseRes.ActionID = &open, open.ID, open.ID
+		case ok:
+			return reusedWAFRule(baseRes, open), nil
 		}
 	}
 
 	// Approve-only mode persists pending record for human approval without applying.
 	if mode == ModeApproveOnly {
 		approvalExp := now.Add(c.cfg.ApprovalTTL)
+		receipts, rerr := c.queuedWAFReceipts(norm, expr, spec)
+		if rerr != nil {
+			return baseRes, rerr
+		}
+		if asks != "" {
+			receipts[receiptWAFAsks] = asks
+		}
+		rec, rerr := c.wafRecord(ctx, actionID, key, norm, req.Deed, core.EnforcementPending, actor, now, &approvalExp, receipts)
+		if rerr != nil {
+			baseRes.Status, baseRes.Error = "failed", rerr.Error()
+			return baseRes, rerr
+		}
+		tell := true
+		if waiting != nil {
+			if !supersedes(rec, *waiting) {
+				return reusedWAFRule(baseRes, *waiting), nil
+			}
+			tell = rec.Deed.Worse(waiting.Deed)
+			succeed(&rec, *waiting)
+		}
 		entry, lerr := c.cfg.Ledger.Append(LedgerHotDeployWAFQueued, actor, firstNonEmpty(norm.ZoneID, norm.TargetID, resolvedBackend), map[string]string{
 			"action_id":  actionID,
 			"backend":    resolvedBackend,
@@ -523,14 +597,12 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 		if lerr != nil {
 			return baseRes, lerr
 		}
-		receipts, rerr := c.queuedWAFReceipts(norm, expr, spec)
-		if rerr != nil {
-			return baseRes, rerr
-		}
-		if err := c.persistWAFRecord(ctx, actionID, norm, expr, core.EnforcementPending, actor, now, &approvalExp, receipts); err != nil {
-			baseRes.Status = "failed"
-			baseRes.Error = err.Error()
+		if err := c.storeRequest(ctx, rec, waiting); err != nil {
+			baseRes.Status, baseRes.Error = "failed", err.Error()
 			return baseRes, err
+		}
+		if tell && c.cfg.Enforcer != nil {
+			c.cfg.Enforcer.notify(ctx, rec, "pending")
 		}
 		baseRes.Status = "queued_approval"
 		baseRes.ExpiresAt = &approvalExp
@@ -548,7 +620,9 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 	}
 
 	// Live execution (ModeAuto + AllowWAFModify == true).
-	var applied cloudflare.WAFAppliedRule
+	norm, expr, spared := spareOwners(norm, expr, guard, owners)
+	baseRes.Expression = expr
+	failed := "Cloudflare WAF rule deployment failed"
 	switch resolvedBackend {
 	case cloudflare.WAFBackendCloudflare:
 		if c.cfg.CloudflareGate == nil || !c.cfg.CloudflareGate.Enabled() {
@@ -557,23 +631,6 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 			baseRes.Summary = "Cloudflare WAF gate is disabled; rule drafted only"
 			return baseRes, cloudflare.ErrWAFActionDisabled
 		}
-		applied, err = c.cfg.CloudflareGate.UpsertCustomRule(ctx, norm, guard, cloudflare.HumanApproval{
-			RequestID:  actionID,
-			ApproverID: c.cfg.WAFApproverID,
-			ApprovedAt: now,
-			Channel:    "auto_defense",
-			Note:       norm.Reason,
-		})
-		if err != nil {
-			baseRes.Status = "failed"
-			baseRes.Error = err.Error()
-			baseRes.Summary = "Cloudflare WAF rule deployment failed"
-			return baseRes, err
-		}
-		if c.cfg.OnWAFApplied != nil {
-			c.cfg.OnWAFApplied(applied)
-		}
-
 	case cloudflare.WAFBackendLocalNginx, cloudflare.WAFBackendLocalCaddy:
 		if c.cfg.LocalWAF == nil || !c.cfg.LocalWAF.Enabled() {
 			baseRes.Status = "drafted"
@@ -581,23 +638,37 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 			baseRes.Summary = "Local reverse-proxy WAF driver is disabled; rule drafted only"
 			return baseRes, cloudflare.ErrLocalWAFDisabled
 		}
-		applied, err = c.cfg.LocalWAF.UpsertRule(ctx, norm, guard, actor)
-		if err != nil {
-			baseRes.Status = "failed"
-			baseRes.Error = err.Error()
-			baseRes.Summary = "Local reverse-proxy WAF rule deployment failed and rolled back"
-			return baseRes, err
-		}
-		baseRes.Reloaded = true
+		failed = "Local reverse-proxy WAF rule deployment failed and rolled back"
 	default:
 		baseRes.Status = "drafted"
 		baseRes.RefusalReason = "no_waf_backend_configured"
 		baseRes.Summary = "No WAF backend configured; rule drafted only"
 		return baseRes, nil
 	}
+	applied, err := c.writeOwnWAFRule(ctx, actionID, key, norm, req.Deed, expr, spared, actor, approver, now, exp, waiting)
+	if err != nil {
+		if waiting != nil && errors.Is(err, ErrEnforcementNotPending) {
+			// A person decided on the request at this moment.
+			if decided, gerr := c.cfg.Store.GetEnforcementRecord(context.WithoutCancel(ctx), waiting.ID); gerr == nil {
+				return reusedWAFRule(baseRes, decided), nil
+			}
+		}
+		baseRes.Status, baseRes.Error, baseRes.Summary = "failed", err.Error(), failed
+		if errors.Is(err, ErrWAFRuleUnconfirmed) {
+			baseRes.RollbackToken = actionID
+			baseRes.Summary = "Cloudflare did not confirm the WAF rule; it is looked up again"
+		}
+		return baseRes, err
+	}
+	if resolvedBackend == cloudflare.WAFBackendCloudflare && c.cfg.OnWAFApplied != nil {
+		c.cfg.OnWAFApplied(applied)
+	}
 
 	receipts := appliedWAFReceipts(resolvedBackend, applied)
-	entry, lerr := c.cfg.Ledger.Append(LedgerHotDeployWAFApplied, actor, firstNonEmpty(applied.ZoneID, norm.TargetID, resolvedBackend), map[string]string{
+	if len(spared) > 0 {
+		receipts[receiptWAFOwners] = strings.Join(spared, " ")
+	}
+	details := map[string]string{
 		"action_id":  actionID,
 		"rule_id":    applied.RuleID,
 		"ruleset_id": applied.RulesetID,
@@ -605,13 +676,20 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 		"updated":    strconv.FormatBool(applied.WasUpdated),
 		"action":     string(applied.Action),
 		"expires_at": applied.ExpiresAt.UTC().Format(time.RFC3339),
-	})
+	}
+	if waiting != nil {
+		details["waited_since"] = formatPtr(&waiting.CreatedAt)
+	}
+	entry, lerr := c.cfg.Ledger.Append(LedgerHotDeployWAFApplied, actor, firstNonEmpty(applied.ZoneID, norm.TargetID, resolvedBackend), details)
 	if lerr != nil {
 		return baseRes, lerr
 	}
 
 	appliedExp := applied.ExpiresAt.UTC()
-	storeErr := c.persistWAFRecord(ctx, actionID, norm, applied.Expression, core.EnforcementActive, actor, now, &appliedExp, receipts)
+	rec, storeErr := c.persistWAFRecord(ctx, actionID, key, norm, req.Deed, core.EnforcementActive, actor, now, &appliedExp, receipts)
+	if c.cfg.Enforcer != nil && isKYUUIdentity(actor) {
+		c.cfg.Enforcer.notify(ctx, rec, "executed")
+	}
 
 	baseRes.RuleID = applied.RuleID
 	baseRes.RulesetID = applied.RulesetID
@@ -632,6 +710,63 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 		return baseRes, storeErr
 	}
 	return baseRes, nil
+}
+
+// reusedWAFRule answers a request with the action that stands in for it.
+func reusedWAFRule(res WAFRuleDeployResult, open core.EnforcementRecord) WAFRuleDeployResult {
+	res.ActionID, res.RuleID, res.ExpiresAt, res.Reused = open.ID, open.Receipts["waf.rule_id"], open.ExpiresAt, true
+	res.Action = cloudflare.WAFAction(firstNonEmpty(open.Receipts["waf.action"], string(res.Action)))
+	res.Status, res.RollbackToken, res.Summary = describeReused(open)
+	return res
+}
+
+// writeOwnWAFRule writes a rule of the automatic mode. The record comes first: when the answer is lost, or KYUU dies, the
+// rule can be live, and the record is what finds and removes it. waiting is the request that the rule carries out.
+func (c *HotDeployController) writeOwnWAFRule(
+	ctx context.Context, id, key string, norm cloudflare.WAFRuleSpec, deed core.Deed, expr string, spared []string, actor, approver string,
+	now, expires time.Time, waiting *core.EnforcementRecord,
+) (cloudflare.WAFAppliedRule, error) {
+	if norm.Backend != cloudflare.WAFBackendCloudflare {
+		approver, norm.RuleID = actor, firstNonEmpty(norm.RuleID, localWAFRuleID(norm.Backend, id))
+	}
+	receipts := wafShownReceipts(norm, expr, c.wafZone(norm))
+	receipts["waf.request_id"], receipts["waf.rule_id"], receipts[receiptWAFWrite] = id, norm.RuleID, wafWriteSent
+	if len(spared) > 0 {
+		receipts[receiptWAFOwners] = strings.Join(spared, " ")
+	}
+	receipts["approval.approver"], receipts["approval.approved_at"] = approver, now.Format(time.RFC3339)
+	if err := c.notePreviousRule(ctx, norm, receipts); err != nil {
+		return cloudflare.WAFAppliedRule{}, err
+	}
+	if waiting != nil {
+		// An approval of the same moment finds the request taken, or is first.
+		taken := *waiting
+		taken.Status, taken.UpdatedAt = core.EnforcementApplying, now
+		if err := c.swapWAF(ctx, &taken, *waiting); err != nil {
+			return cloudflare.WAFAppliedRule{}, err
+		}
+	}
+	if _, err := c.persistWAFRecord(ctx, id, key, norm, deed, core.EnforcementApplying, actor, now, &expires, receipts); err != nil {
+		return cloudflare.WAFAppliedRule{}, err
+	}
+	mode, err := c.effectiveMode(ctx, "")
+	if err == nil && !adds(mode) {
+		err = ErrEnforcementPaused // see carryOut
+	}
+	var applied cloudflare.WAFAppliedRule
+	if err == nil {
+		applied, err = c.writeWAFRule(ctx, norm, approver, "auto_defense", id, now)
+	}
+	if err == nil || c.cfg.Store == nil {
+		return applied, err
+	}
+	db := context.WithoutCancel(ctx)
+	sent, gerr := c.cfg.Store.GetEnforcementRecord(db, id)
+	if gerr != nil {
+		return applied, errors.Join(err, gerr)
+	}
+	applied, _, err = c.settleFailedWrite(db, sent, actor, err)
+	return applied, err
 }
 
 // DeployAntiARTEXReconTrapWAF deploys the Anti-ARTEX credential-bridge / OpenAPI recon trap WAF preset.
@@ -672,7 +807,7 @@ func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req Fir
 	}
 
 	actor := firstNonEmpty(strings.TrimSpace(req.Actor), c.cfg.Actor)
-	mode, err := c.resolveEffectiveMode(req.ModeOverride)
+	mode, err := c.effectiveMode(ctx, req.ModeOverride)
 	if err != nil {
 		entry, _ := c.cfg.Ledger.Append(LedgerHotDeployFWRefused, actor, firstNonEmpty(req.TargetID, "edge"), map[string]string{
 			"kind":          string(req.Kind),
@@ -685,7 +820,7 @@ func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req Fir
 			Status:        "refused",
 			RefusalReason: err.Error(),
 			LedgerHash:    entry.Hash,
-			Summary:       "Firewall rule rejected: invalid or escalating mode_override",
+			Summary:       "Firewall rule rejected: no valid mode",
 			Error:         err.Error(),
 		}, err
 	}
@@ -694,6 +829,7 @@ func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req Fir
 	}
 
 	cand, err := buildFirewallCandidate(req)
+	cand.Deed, cand.Ask = req.Deed, req.Ask
 	if err != nil {
 		return FirewallHotDeployResult{
 			TargetID:      req.TargetID,
@@ -702,6 +838,10 @@ func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req Fir
 			RefusalReason: err.Error(),
 			Error:         err.Error(),
 		}, err
+	}
+
+	if isKYUUIdentity(actor) {
+		cand = c.cfg.Enforcer.wholeClient(cand)
 	}
 
 	// Always run immutable anti-lockout classifier check before policy gate so guard violations surface clearly.
@@ -756,94 +896,72 @@ func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req Fir
 		}, fmt.Errorf("%w: ttl %s exceeds max %s", ErrEnforcementInvalid, ttl, c.cfg.MaxTTL)
 	}
 
+	if isKYUUIdentity(actor) && adds(mode) {
+		word, werr := c.cfg.Enforcer.lastWord(ctx, cand)
+		res := FirewallHotDeployResult{TargetID: cand.TargetID, Kind: string(cand.Kind), Subject: cand.Subject()}
+		if werr != nil {
+			res.Status, res.Error = "failed", werr.Error()
+			return res, werr
+		}
+		if word != nil && word.Status == core.EnforcementRejected {
+			res.Status, res.RefusalReason, res.Summary = "refused", refusedBefore(*word), "Firewall rule not asked for again"
+			return res, nil
+		}
+	}
+
 	now := c.cfg.Clock().UTC()
-	// In auto mode a port or egress restriction keeps its own lifetime: this path does not renew the open one.
-	if reusesOpenAction(mode, actor) && (mode == ModeApproveOnly || !cand.Renewable()) {
+	stored := func() {}
+	reused := func(open core.EnforcementRecord) FirewallHotDeployResult {
+		res := FirewallHotDeployResult{
+			ActionID:  open.ID,
+			TargetID:  open.TargetID,
+			Kind:      open.Kind,
+			Subject:   open.Subject,
+			Backend:   firstNonEmpty(open.Receipts["host.backend"], open.Receipts["host.channel"]),
+			Reused:    true,
+			Validated: true,
+			ExpiresAt: open.ExpiresAt,
+		}
+		res.Status, res.RollbackToken, res.Summary = describeReused(open)
+		return res
+	}
+	var waiting *core.EnforcementRecord
+	if reusesOpenAction(mode, actor) {
 		c.mu.Lock()
-		defer c.mu.Unlock()
+		stored = sync.OnceFunc(c.mu.Unlock)
+		defer stored()
 		open, ok, oerr := c.openAction(ctx, cand.Key, now, func(rec core.EnforcementRecord) bool {
-			return c.cfg.Enforcer.covers(rec, cand)
+			if mode == ModeAuto && rec.Status == core.EnforcementPending {
+				_, same := c.cfg.Enforcer.join(rec, cand)
+				return same
+			}
+			// In auto mode a port or egress restriction keeps its own lifetime: this path does not renew the open one.
+			return (mode == ModeApproveOnly || !cand.Renewable()) && c.cfg.Enforcer.covers(rec, cand)
 		})
 		if oerr != nil {
 			return FirewallHotDeployResult{
 				TargetID: cand.TargetID, Kind: string(cand.Kind), Subject: cand.Subject(), Status: "failed", Error: oerr.Error(),
 			}, oerr
 		}
+		if ok && open.Status != core.EnforcementPending {
+			return reused(open), nil
+		}
 		if ok {
-			res := FirewallHotDeployResult{
-				ActionID:  open.ID,
-				TargetID:  open.TargetID,
-				Kind:      open.Kind,
-				Subject:   open.Subject,
-				Backend:   firstNonEmpty(open.Receipts["host.backend"], open.Receipts["host.channel"]),
-				Reused:    true,
-				Validated: true,
-				ExpiresAt: open.ExpiresAt,
-			}
-			res.Status, res.RollbackToken, res.Summary = describeReused(open)
-			return res, nil
+			waiting = &open
 		}
 	}
 
-	if mode == ModeApproveOnly {
-		approvalExp := now.Add(c.cfg.ApprovalTTL)
-		rawCand, _ := json.Marshal(cand)
-		rec := core.EnforcementRecord{
-			ID:        c.cfg.NewID(),
-			Key:       cand.Key,
-			Kind:      string(cand.Kind),
-			TargetID:  cand.TargetID,
-			Subject:   cand.Subject(),
-			Summary:   cand.Summary,
-			Status:    core.EnforcementPending,
-			Verdict:   string(VerdictAsk),
-			Reason:    "approve_only_mode",
-			Severity:  cand.Severity,
-			Source:    cand.Source,
-			SourceRef: cand.SourceRef,
-			Candidate: string(rawCand),
-			Actor:     actor,
-			CreatedAt: now,
-			UpdatedAt: now,
-			ExpiresAt: &approvalExp,
-			RuleTTL:   max(req.TTL, 0),
-		}
-		entry, lerr := c.cfg.Ledger.Append(LedgerEnforcementQueued, actor, firstNonEmpty(rec.TargetID, "edge")+" "+rec.Subject, map[string]string{
-			"id":         rec.ID,
-			"kind":       rec.Kind,
-			"expires_at": approvalExp.Format(time.RFC3339),
-		})
-		if lerr != nil {
-			return FirewallHotDeployResult{}, lerr
-		}
-		if c.cfg.Store != nil {
-			if serr := c.cfg.Store.PutEnforcementRecord(ctx, rec); serr != nil {
-				return FirewallHotDeployResult{
-					ActionID:   rec.ID,
-					TargetID:   rec.TargetID,
-					Kind:       rec.Kind,
-					Subject:    rec.Subject,
-					Status:     "failed",
-					LedgerHash: entry.Hash,
-					Error:      serr.Error(),
-				}, serr
-			}
-		}
-		return FirewallHotDeployResult{
-			ActionID:   rec.ID,
-			TargetID:   rec.TargetID,
-			Kind:       rec.Kind,
-			Subject:    rec.Subject,
-			Status:     "queued_approval",
-			Validated:  true,
-			ExpiresAt:  &approvalExp,
-			LedgerHash: entry.Hash,
-			Summary:    fmt.Sprintf("Firewall rule queued for operator approval (%s %s)", rec.Kind, rec.Subject),
-		}, nil
+	st, execErr := c.cfg.Enforcer.direct(ctx, cand, wish{ttl: ttl, actor: actor, backend: req.Backend, waiting: waiting, list: true}, mode)
+	stored() // nobody waits for the answer of a server
+	if st == nil && execErr == nil {
+		open, gerr := c.cfg.Store.GetEnforcementRecord(ctx, waiting.ID)
+		return reused(open), gerr
 	}
-
-	out, execErr := c.cfg.Enforcer.ProcessDirectWithMode(ctx, cand, ttl, actor, req.Backend, mode)
+	out, execErr := c.cfg.Enforcer.carryOutStep(ctx, st, execErr)
 	rec := out.Record
+	if st == nil {
+		rec.TargetID, rec.Kind, rec.Subject = cand.TargetID, string(cand.Kind), cand.Subject()
+	}
 	backend := firstNonEmpty(rec.Receipts["host.backend"], rec.Receipts["host.channel"], req.Backend)
 	rulesApplied, _ := strconv.Atoi(rec.Receipts["host.rules"])
 
@@ -861,6 +979,9 @@ func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req Fir
 	}
 
 	switch out.Event {
+	case EventUnconfirmed:
+		res.Status, res.RollbackToken, res.Summary = describeReused(rec)
+		res.Error = rec.Error
 	case EventExecuted:
 		res.Status = "applied"
 		res.Summary = fmt.Sprintf("Firewall rule hot-deployed (%s %s on %s, rules=%d)", rec.Kind, rec.Subject, firstNonEmpty(rec.TargetID, "edge"), rulesApplied)
@@ -871,8 +992,12 @@ func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req Fir
 		res.Status = "drafted"
 		res.Summary = fmt.Sprintf("Firewall rule drafted (%s %s)", rec.Kind, rec.Subject)
 	case EventQueued:
-		res.Status = "queued_approval"
-		res.Summary = fmt.Sprintf("Firewall rule queued for approval (%s %s: %s)", rec.Kind, rec.Subject, out.Decision.Reason)
+		res.Status, res.RollbackToken = "queued_approval", ""
+		why := rec.Reason
+		if rec.Owner != nil {
+			why = rec.Owner.Whose()
+		}
+		res.Summary = fmt.Sprintf("Firewall rule queued for approval (%s %s: %s)", rec.Kind, rec.Subject, why)
 	case EventRefused:
 		res.Status = "refused"
 		res.RefusalReason = out.Decision.Reason + ": " + out.Decision.Detail
@@ -910,7 +1035,7 @@ func (c *HotDeployController) RollbackAction(ctx context.Context, idOrToken, act
 				return c.rollbackWAFRecord(ctx, rec, cleanActor, reason)
 			}
 			if c.cfg.Enforcer != nil {
-				rolled, rerr := c.cfg.Enforcer.Rollback(ctx, rec.ID, cleanActor)
+				rolled, rerr := c.cfg.Enforcer.Rollback(ctx, rec.ID, cleanActor, reason)
 				res := RollbackResult{
 					ActionID: rolled.ID,
 					Layer:    "firewall",
@@ -932,7 +1057,7 @@ func (c *HotDeployController) RollbackAction(ctx context.Context, idOrToken, act
 	}
 
 	// Fallback: allow rolling back a local WAF rule directly by rule_id even without store persistence.
-	if c.cfg.LocalWAF != nil && c.cfg.LocalWAF.Enabled() && strings.HasPrefix(key, "lwaf_") {
+	if c.cfg.LocalWAF.CanRemove() && strings.HasPrefix(key, "lwaf_") {
 		restored, err := c.cfg.LocalWAF.RollbackRule(ctx, key, cleanActor)
 		if err != nil {
 			return RollbackResult{RuleID: key, Layer: "waf", Backend: c.cfg.LocalWAF.Backend(), Status: "failed", Error: err.Error()}, err
@@ -959,7 +1084,7 @@ func (c *HotDeployController) ListActiveActions(ctx context.Context, statusFilte
 	f.Limit = limit
 	switch strings.ToLower(strings.TrimSpace(statusFilter)) {
 	case "", "active":
-		f.Statuses = []core.EnforcementStatus{core.EnforcementActive}
+		f.Statuses = []core.EnforcementStatus{core.EnforcementActive, core.EnforcementApplying}
 	case "pending":
 		f.Statuses = []core.EnforcementStatus{core.EnforcementPending}
 	case "all":
@@ -969,63 +1094,39 @@ func (c *HotDeployController) ListActiveActions(ctx context.Context, statusFilte
 	return c.cfg.Store.ListEnforcementRecords(ctx, f)
 }
 
-// ExpireDue sweeps expired Cloudflare WAF rules, local WAF snippets, and host/SSH firewall actions.
-func (c *HotDeployController) ExpireDue(ctx context.Context, now time.Time) (ExpiryReport, error) {
-	if now.IsZero() {
-		now = c.cfg.Clock().UTC()
-	} else {
-		now = now.UTC()
-	}
+// ExpireWAF removes the rules at Cloudflare and on the local proxy that are over. The Enforcer has its own ExpireDue for
+// the rules on the servers.
+func (c *HotDeployController) ExpireWAF(ctx context.Context, now time.Time) ExpiryReport {
+	now = now.UTC()
 	var rep ExpiryReport
 
 	revokedCF := make(map[string]bool)
-	if c.cfg.CloudflareGate != nil && c.cfg.CloudflareGate.Enabled() {
-		revoked, err := c.cfg.CloudflareGate.RevokeExpired(ctx, now)
-		rep.ExpiredCloudflareWAF = append(rep.ExpiredCloudflareWAF, revoked...)
-		if err != nil {
-			rep.Errors = append(rep.Errors, "cloudflare_waf: "+err.Error())
-		}
-		for _, rid := range revoked {
-			revokedCF[rid] = true
-			if c.cfg.OnWAFRevoked != nil {
-				c.cfg.OnWAFRevoked(rid)
-			}
+	revoked, err := c.cfg.CloudflareGate.RevokeExpired(ctx, now)
+	rep.ExpiredCloudflareWAF = append(rep.ExpiredCloudflareWAF, revoked...)
+	if err != nil {
+		rep.Errors = append(rep.Errors, "cloudflare_waf: "+err.Error())
+	}
+	for _, rid := range revoked {
+		revokedCF[rid] = true
+		if c.cfg.OnWAFRevoked != nil {
+			c.cfg.OnWAFRevoked(rid)
 		}
 	}
 
 	revokedLocal := make(map[string]bool)
-	if c.cfg.LocalWAF != nil && c.cfg.LocalWAF.Enabled() {
-		revoked, err := c.cfg.LocalWAF.RevokeExpired(ctx, now)
-		rep.ExpiredLocalWAF = append(rep.ExpiredLocalWAF, revoked...)
-		if err != nil {
-			rep.Errors = append(rep.Errors, "local_waf: "+err.Error())
-		}
-		for _, rid := range revoked {
-			revokedLocal[rid] = true
-		}
+	revoked, err = c.cfg.LocalWAF.RevokeExpired(ctx, now)
+	rep.ExpiredLocalWAF = append(rep.ExpiredLocalWAF, revoked...)
+	if err != nil {
+		rep.Errors = append(rep.Errors, "local_waf: "+err.Error())
+	}
+	for _, rid := range revoked {
+		revokedLocal[rid] = true
 	}
 
 	if c.cfg.Store != nil {
 		c.expireWAFRecords(ctx, now, &rep, revokedCF, revokedLocal)
 	}
-
-	if c.cfg.Enforcer != nil {
-		enfRep, err := c.cfg.Enforcer.ExpireDue(ctx)
-		for _, o := range enfRep.Outcomes {
-			if o.Event == string(core.EnforcementExpired) {
-				rep.ExpiredFirewall = append(rep.ExpiredFirewall, o.Record.ID)
-			}
-		}
-		rep.Errors = append(rep.Errors, enfRep.Errors...)
-		if err != nil {
-			rep.Errors = append(rep.Errors, "enforcer: "+err.Error())
-		}
-	}
-
-	if len(rep.Errors) > 0 {
-		return rep, errors.New(strings.Join(rep.Errors, "; "))
-	}
-	return rep, nil
+	return rep
 }
 
 func modeRestrictiveness(m Mode) (int, bool) {
@@ -1041,6 +1142,16 @@ func modeRestrictiveness(m Mode) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// effectiveMode is the strictest of the configured mode, the one of the request and the runtime mode, which can have
+// changed since the controller was made.
+func (c *HotDeployController) effectiveMode(ctx context.Context, override Mode) (Mode, error) {
+	mode, err := c.resolveEffectiveMode(override)
+	if err != nil || c.cfg.Store == nil {
+		return mode, err
+	}
+	return RuntimeMode(ctx, c.cfg.Store, mode)
 }
 
 func (c *HotDeployController) resolveEffectiveMode(override Mode) (Mode, error) {
@@ -1086,8 +1197,22 @@ func reusesOpenAction(mode Mode, actor string) bool {
 	return mode == ModeApproveOnly || (mode == ModeAuto && isKYUUIdentity(actor))
 }
 
-// openAction returns the action under key that waits for approval or is in effect, if same accepts it. As in
-// Enforcer.Process, the caller leaves it as it is: severity, reason and expiry stay those of the first signal.
+// lastWord returns the last rule under key that a person undid or refused, as long as KYUU keeps to that.
+func (c *HotDeployController) lastWord(ctx context.Context, key string, now time.Time) (*core.EnforcementRecord, error) {
+	if c.cfg.Store == nil {
+		return nil, nil
+	}
+	recs, err := c.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Key: key})
+	return lastWord(recs, now), err
+}
+
+func refusedBefore(rec core.EnforcementRecord) string {
+	return fmt.Sprintf("%s refused the same action %s, KYUU does not ask again before %s", rec.Actor, rec.ID, formatPtr(rec.ExpiresAt))
+}
+
+// openAction returns the action under key that is in effect or else waits for approval, if same accepts it. As in
+// Enforcer.Process, the caller leaves it as it is, severity, reason and expiry stay those of the first signal, unless KYUU
+// now carries out by itself what waits.
 // The caller holds c.mu until its own action is stored, so that two wakes cannot both find none.
 func (c *HotDeployController) openAction(ctx context.Context, key string, now time.Time, same func(core.EnforcementRecord) bool) (core.EnforcementRecord, bool, error) {
 	if c.cfg.Store == nil {
@@ -1100,21 +1225,35 @@ func (c *HotDeployController) openAction(ctx context.Context, key string, now ti
 	if err != nil {
 		return core.EnforcementRecord{}, false, err
 	}
+	var waiting *core.EnforcementRecord
 	for _, rec := range recs {
-		// The write of an approved rule is unconfirmed whatever its approval window was.
-		ended := rec.Status != core.EnforcementApplying && rec.ExpiresAt != nil && !before(rec.ExpiresAt, now)
-		if !ended && (same == nil || same(rec)) {
+		// The write of an approved WAF rule is unconfirmed whatever its approval window was.
+		over := ended(rec, now) && (rec.Status != core.EnforcementApplying || rec.Kind != string(ActionWAFRule))
+		switch {
+		case over || rec.Undo != nil || !same(rec):
+		case rec.Status != core.EnforcementPending:
 			return rec, true, nil
+		case waiting == nil:
+			waiting = &rec
 		}
 	}
-	return core.EnforcementRecord{}, false, nil
+	if waiting == nil {
+		return core.EnforcementRecord{}, false, nil
+	}
+	return *waiting, true, nil
 }
 
 // describeReused is the outcome of a request that an open action already covers.
 func describeReused(rec core.EnforcementRecord) (status, rollbackToken, summary string) {
 	what := rec.Kind + " " + rec.Subject
-	if rec.Status != core.EnforcementActive {
+	switch rec.Status {
+	case core.EnforcementPending:
 		return "queued_approval", "", fmt.Sprintf("Already waiting for approval as %s (%s)", rec.ID, what)
+	case core.EnforcementApplying:
+		return "failed", rec.ID, fmt.Sprintf("Not confirmed yet as %s (%s); it is looked up again", rec.ID, what)
+	case core.EnforcementActive:
+	default:
+		return "refused", "", fmt.Sprintf("%s decided on %s (%s) meanwhile: %s", firstNonEmpty(rec.Actor, "a person"), rec.ID, what, rec.Status)
 	}
 	summary = fmt.Sprintf("Already in effect as %s (%s)", rec.ID, what)
 	if rec.ExpiresAt != nil {
@@ -1123,51 +1262,68 @@ func describeReused(rec core.EnforcementRecord) (status, rollbackToken, summary 
 	return "applied", rec.ID, summary
 }
 
+// wafRecordKey names a rule by its expression without the exceptions for the owner. With them, an address that KYUU sees
+// for the first time would put the same rule at Cloudflare once more.
 func wafRecordKey(spec cloudflare.WAFRuleSpec, expr string) string {
 	return candidateKey(ActionWAFRule, firstNonEmpty(spec.ZoneID, spec.TargetID, spec.Backend), core.ComputeFingerprint("waf", spec.Backend, expr)[:12])
 }
 
 func (c *HotDeployController) persistWAFRecord(
 	ctx context.Context,
-	actionID string,
+	actionID, key string,
 	spec cloudflare.WAFRuleSpec,
-	expr string,
+	deed core.Deed,
 	status core.EnforcementStatus,
 	actor string,
 	now time.Time,
 	expiresAt *time.Time,
 	receipts map[string]string,
-) error {
+) (core.EnforcementRecord, error) {
+	rec, err := c.wafRecord(ctx, actionID, key, spec, deed, status, actor, now, expiresAt, receipts)
+	if err == nil {
+		err = c.storeRequest(ctx, rec, nil)
+	}
+	return rec, err
+}
+
+// storeRequest stores a record, in the place of the request that waited if there is one.
+func (c *HotDeployController) storeRequest(ctx context.Context, rec core.EnforcementRecord, waiting *core.EnforcementRecord) error {
 	if c.cfg.Store == nil {
 		return nil
 	}
+	if waiting != nil {
+		return c.swapWAF(ctx, &rec, *waiting)
+	}
+	return c.cfg.Store.PutEnforcementRecord(ctx, rec)
+}
+
+func (c *HotDeployController) wafRecord(
+	ctx context.Context,
+	actionID, key string,
+	spec cloudflare.WAFRuleSpec,
+	deed core.Deed,
+	status core.EnforcementStatus,
+	actor string,
+	now time.Time,
+	expiresAt *time.Time,
+	receipts map[string]string,
+) (core.EnforcementRecord, error) {
 	rawSpec, _ := json.Marshal(spec)
-	subj := firstNonEmpty(spec.RuleID, spec.Name)
-	if subj == "" && len(spec.Predicate.SourceCIDRs) > 0 {
-		subj = spec.Predicate.SourceCIDRs[0]
-	}
-	if subj == "" && len(spec.Predicate.PathPrefixes) > 0 {
-		subj = spec.Predicate.PathPrefixes[0]
-	}
-	if subj == "" && len(spec.Predicate.UserAgentContains) > 0 {
-		subj = "ua:" + spec.Predicate.UserAgentContains[0]
-	}
-	if subj == "" && len(spec.Predicate.HeaderExists) > 0 {
-		subj = "hdr:" + spec.Predicate.HeaderExists[0]
-	}
-	if subj == "" {
-		subj = string(spec.Action)
+	verdict := VerdictExecute
+	if receipts[receiptWAFAsks] != "" {
+		verdict = VerdictAsk
 	}
 	rec := core.EnforcementRecord{
 		ID:        actionID,
-		Key:       wafRecordKey(spec, expr),
+		Key:       key,
 		Kind:      string(ActionWAFRule),
 		TargetID:  firstNonEmpty(spec.TargetID, spec.ZoneID),
-		Subject:   core.SanitizeUntrustedText(subj, 80),
-		Summary:   core.SanitizeUntrustedText(firstNonEmpty(spec.Reason, fmt.Sprintf("%s %s (%s)", spec.Backend, spec.Action, subj)), 120),
+		Subject:   core.SanitizeUntrustedText(wafSubject(spec), 80),
+		Summary:   wafSummary(spec),
 		Status:    status,
-		Verdict:   string(VerdictExecute),
-		Reason:    firstNonEmpty(spec.Reason, "auto_defense_waf"),
+		Verdict:   string(verdict),
+		Reason:    firstNonEmpty(receipts[receiptWAFAsks], spec.Reason, "auto_defense_waf"),
+		Deed:      deed,
 		Severity:  core.RiskHigh,
 		Source:    "auto_defense",
 		SourceRef: spec.AnomalyID,
@@ -1175,11 +1331,130 @@ func (c *HotDeployController) persistWAFRecord(
 		Channels:  []string{spec.Backend},
 		Receipts:  receipts,
 		Actor:     actor,
+		Auto:      status != core.EnforcementPending && isKYUUIdentity(actor),
 		CreatedAt: now,
 		UpdatedAt: now,
 		ExpiresAt: expiresAt,
 	}
-	return c.cfg.Store.PutEnforcementRecord(ctx, rec)
+	var err error
+	if status == core.EnforcementPending {
+		err = c.noteOwner(ctx, &rec)
+	}
+	return rec, err
+}
+
+// wafSubject names a rule by what it is about.
+func wafSubject(spec cloudflare.WAFRuleSpec) string {
+	p := spec.Predicate
+	switch {
+	case spec.RuleID != "" || spec.Name != "":
+		return firstNonEmpty(spec.RuleID, spec.Name)
+	case len(p.SourceCIDRs) > 0:
+		return p.SourceCIDRs[0]
+	case len(p.PathPrefixes) > 0:
+		return p.PathPrefixes[0]
+	case len(p.UserAgentContains) > 0:
+		return "ua:" + p.UserAgentContains[0]
+	case len(p.HeaderExists) > 0:
+		return "hdr:" + p.HeaderExists[0]
+	}
+	return string(spec.Action)
+}
+
+func wafSummary(spec cloudflare.WAFRuleSpec) string {
+	return core.SanitizeUntrustedText(firstNonEmpty(spec.Reason, fmt.Sprintf("%s %s (%s)", spec.Backend, spec.Action, wafSubject(spec))), 120)
+}
+
+func wafSources(spec cloudflare.WAFRuleSpec) []string {
+	return slices.Concat(spec.Predicate.SourceIPs, spec.Predicate.SourceCIDRs)
+}
+
+// judgeWAF judges a rule that KYUU makes by itself. One against sources is judged as their block on a server is.
+func (c *HotDeployController) judgeWAF(norm cloudflare.WAFRuleSpec, req WAFRuleDeployRequest) Decision {
+	if req.Ask != "" {
+		return decide(VerdictAsk, string(req.Ask), req.Ask.String())
+	}
+	sources := wafSources(norm)
+	if len(sources) == 0 && norm.Predicate.Behavior == nil { // the configuration turns on those about a behavior
+		return decide(VerdictAsk, "all_visitors", "the rule is not about a source")
+	}
+	if c.cfg.Enforcer != nil {
+		for _, source := range sources {
+			d := c.cfg.Enforcer.Classify(Candidate{
+				Kind: ActionBlockSource, Key: "waf", TargetID: norm.TargetID, Severity: core.RiskHigh, Source: "auto_defense", Confirmed: req.Confirmed,
+				Block: &SourceBlockSpec{TargetID: norm.TargetID, Source: source, Edge: true},
+			})
+			if d.Verdict != VerdictExecute {
+				return d
+			}
+		}
+	}
+	return decide(VerdictExecute, "attack_seen", "")
+}
+
+// allowedWAF returns the mode for a rule against an attack about which a person decided, and who approves the rule then.
+func (c *HotDeployController) allowedWAF(ctx context.Context, norm cloudflare.WAFRuleSpec, deed core.Deed) (Mode, string, error) {
+	if c.cfg.Enforcer == nil || len(wafSources(norm)) == 0 {
+		return ModeApproveOnly, "", nil
+	}
+	a, err := c.cfg.Enforcer.allowed(ctx, firstNonEmpty(norm.TargetID, norm.ZoneID), deed)
+	if a == nil {
+		return ModeApproveOnly, "", err
+	}
+	if norm.Backend != cloudflare.WAFBackendCloudflare {
+		return ModeAuto, a.Actor, err
+	}
+	approver, ok := MatchWAFApprover(c.cfg.WAFApprovers, a.Actor)
+	if !ok {
+		return ModeApproveOnly, "", err
+	}
+	return ModeAuto, approver, err
+}
+
+// noteOwner says in a request for approval whether it is against an address of the owner.
+func (c *HotDeployController) noteOwner(ctx context.Context, rec *core.EnforcementRecord) error {
+	owners, err := c.owners(ctx)
+	rec.Owner = ownerIn(owners, blockedSources(*rec)...)
+	return err
+}
+
+// owners lists the addresses of the owner.
+func (c *HotDeployController) owners(ctx context.Context) ([]core.Owner, error) {
+	if c.cfg.Enforcer == nil {
+		return nil, nil
+	}
+	return c.cfg.Enforcer.Owners(ctx)
+}
+
+// spareOwners lets a rule without a source, which is against everybody who does something, leave the owner alone. It
+// returns the rule, its expression and the addresses that were added. An address that the proxy cannot match, or that
+// makes the expression too long, is not among them.
+func spareOwners(norm cloudflare.WAFRuleSpec, expr string, guard cloudflare.WAFRuleGuard, owners []core.Owner) (cloudflare.WAFRuleSpec, string, []string) {
+	var spared []string
+	for _, o := range owners {
+		if o.Removed || o.How == core.SeenVisitors || len(spared) == MaxEnforceAllows || len(norm.Predicate.SourceCIDRs) > 0 {
+			continue
+		}
+		next, _, err := cloudflare.ValidateWAFRuleSpec(norm, guardFor(guard, []string{o.Address}))
+		if err != nil {
+			continue
+		}
+		if longer, err := cloudflare.CompileCloudflareExpression(next); err == nil && longer != expr {
+			norm, expr, spared = next, longer, append(spared, o.Address)
+		}
+	}
+	return norm, expr, spared
+}
+
+// guardFor adds addresses of the owner to those that a rule without a source leaves alone.
+func guardFor(guard cloudflare.WAFRuleGuard, owners []string) cloudflare.WAFRuleGuard {
+	guard.ProtectedCIDRs = slices.Clone(guard.ProtectedCIDRs)
+	for _, o := range owners {
+		if p, err := core.ParseAddrOrPrefix(o); err == nil {
+			guard.ProtectedCIDRs = append(guard.ProtectedCIDRs, p)
+		}
+	}
+	return guard
 }
 
 func (c *HotDeployController) lookupActionRecord(ctx context.Context, idOrRule string) (core.EnforcementRecord, error) {
@@ -1243,9 +1518,6 @@ func (c *HotDeployController) expireUnrevokedWAFRecord(ctx context.Context, rec 
 	ruleID := rec.Receipts["waf.rule_id"]
 	switch backend {
 	case cloudflare.WAFBackendCloudflare:
-		if c.cfg.CloudflareGate == nil || !c.cfg.CloudflareGate.Enabled() {
-			return cloudflare.ErrWAFActionDisabled
-		}
 		applied := wafAppliedRuleFromRecord(rec)
 		if err := c.cfg.CloudflareGate.Revoke(ctx, applied, "system"); err != nil {
 			return err
@@ -1259,9 +1531,6 @@ func (c *HotDeployController) expireUnrevokedWAFRecord(ctx context.Context, rec 
 		}
 		return nil
 	case cloudflare.WAFBackendLocalNginx, cloudflare.WAFBackendLocalCaddy:
-		if c.cfg.LocalWAF == nil || !c.cfg.LocalWAF.Enabled() {
-			return cloudflare.ErrLocalWAFDisabled
-		}
 		if _, err := c.cfg.LocalWAF.RollbackRule(ctx, ruleID, "system"); err != nil {
 			return err
 		}
@@ -1295,42 +1564,24 @@ func (c *HotDeployController) rollbackWAFRecord(ctx context.Context, rec core.En
 		return res, ErrEnforcementNotActive
 	}
 
-	var restoredPrev bool
+	applied := wafAppliedRuleFromRecord(rec)
+	restoredPrev, err := applied.WasUpdated && applied.PreviousExpression != "", error(nil)
 	switch backend {
 	case cloudflare.WAFBackendCloudflare:
-		if c.cfg.CloudflareGate == nil || !c.cfg.CloudflareGate.Enabled() {
-			res.Status = "failed"
-			res.Error = cloudflare.ErrWAFActionDisabled.Error()
-			return res, cloudflare.ErrWAFActionDisabled
-		}
-		applied := wafAppliedRuleFromRecord(rec)
-		if err := c.cfg.CloudflareGate.Revoke(ctx, applied, actor); err != nil {
-			res.Status = "failed"
-			res.Error = err.Error()
-			return res, err
-		}
-		restoredPrev = applied.WasUpdated && applied.PreviousExpression != ""
-		if c.cfg.OnWAFRevoked != nil && ruleID != "" && !restoredPrev {
+		if err = c.cfg.CloudflareGate.Revoke(ctx, applied, actor); err == nil && c.cfg.OnWAFRevoked != nil && ruleID != "" && !restoredPrev {
 			c.cfg.OnWAFRevoked(ruleID)
 		}
-
 	case cloudflare.WAFBackendLocalNginx, cloudflare.WAFBackendLocalCaddy:
-		if c.cfg.LocalWAF == nil || !c.cfg.LocalWAF.Enabled() {
-			res.Status = "failed"
-			res.Error = cloudflare.ErrLocalWAFDisabled.Error()
-			return res, cloudflare.ErrLocalWAFDisabled
-		}
-		var err error
 		restoredPrev, err = c.cfg.LocalWAF.RollbackRule(ctx, ruleID, actor)
-		if err != nil {
-			res.Status = "failed"
-			res.Error = err.Error()
-			return res, err
-		}
 	default:
-		res.Status = "failed"
-		res.Error = "unknown WAF backend " + backend
-		return res, fmt.Errorf("containment: unknown WAF backend %q", backend)
+		err = fmt.Errorf("containment: unknown WAF backend %q", backend)
+	}
+	if err != nil {
+		err = errors.Join(err, c.keepWAFRule(ctx, rec, &core.EnforcementUndo{
+			Status: core.EnforcementRolledBack, Actor: actor, Why: endedWhy(reason),
+		}, err))
+		res.Status, res.Error = "failed", err.Error()
+		return res, err
 	}
 
 	// The rule is gone, so the record is closed before anything else can fail. The gate wrote its own ledger entry
@@ -1340,7 +1591,10 @@ func (c *HotDeployController) rollbackWAFRecord(ctx context.Context, rec core.En
 	rec.Status = core.EnforcementRolledBack
 	rec.Actor = actor
 	rec.UpdatedAt = now
-	rec.Error = ""
+	rec.Error, rec.Undo, rec.Ended, rec.ExpiresAt = "", nil, endedWhy(reason), &now
+	if !isKYUUIdentity(actor) && (rec.Ended == endedManual || rec.Ended == core.EndedMistake) {
+		rec.ExpiresAt = timePtr(now.Add(c.cfg.MaxTTL)) // KYUU does not write it again by itself
+	}
 	var serr error
 	if c.cfg.Store != nil {
 		serr = c.cfg.Store.PutEnforcementRecord(ctx, rec)

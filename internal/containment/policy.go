@@ -6,11 +6,13 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/user"
+	"strconv"
 	"strings"
 	"time"
 )
 
-// Mode controls whether emergency containment only drafts scripts, simulates actions, or executes drivers.
+// Mode controls whether emergency containment only drafts scripts, simulates actions, or blocks addresses.
 type Mode string
 
 const (
@@ -18,7 +20,8 @@ const (
 	ModeObserve Mode = "observe"
 	// ModeDryRun validates candidate actions, generates scripts, and logs simulated actions to the Audit Ledger without mutating targets.
 	ModeDryRun Mode = "dry_run"
-	// ModeAutoContain automatically executes validated containment drivers after sealing a pre-containment forensic snapshot.
+	// ModeAutoContain blocks an address by itself after sealing a pre-containment forensic snapshot. The other actions stay
+	// a draft: they do not end by themselves.
 	ModeAutoContain Mode = "auto_contain"
 )
 
@@ -92,12 +95,8 @@ var (
 	ErrForensicFreezeFailed = errors.New("containment: pre-containment forensic freeze failed")
 	// ErrForensicFreezerRequired indicates RequireForensicFreeze is enabled in ModeAutoContain without a configured ForensicFreezer.
 	ErrForensicFreezerRequired = errors.New("containment: forensic freezer is required by policy before mutation")
-	// ErrActionNotFound indicates an unknown action ID or rollback token was requested for rollback.
+	// ErrActionNotFound indicates an unknown action ID was requested for rollback.
 	ErrActionNotFound = errors.New("containment: action record not found")
-	// ErrAlreadyRolledBack indicates an action was already rolled back or expired.
-	ErrAlreadyRolledBack = errors.New("containment: action has already been rolled back")
-	// ErrDriverNotConfigured indicates ModeAutoContain attempted an action whose driver was not wired.
-	ErrDriverNotConfigured = errors.New("containment: required containment driver is not configured")
 )
 
 var (
@@ -148,7 +147,6 @@ type Policy struct {
 	HostIPs                   []netip.Addr             `json:"host_ips,omitempty" yaml:"host_ips,omitempty"`
 	ProtectedUsers            []string                 `json:"protected_users,omitempty" yaml:"protected_users,omitempty"`
 	ActiveOperatorUser        string                   `json:"active_operator_user,omitempty" yaml:"active_operator_user,omitempty"`
-	AllowSystemUIDQuarantine  bool                     `json:"allow_system_uid_quarantine" yaml:"allow_system_uid_quarantine"`
 	UIDLookup                 func(string) (int, bool) `json:"-" yaml:"-"`
 	ProtectedContainers       []string                 `json:"protected_containers,omitempty" yaml:"protected_containers,omitempty"`
 	AllowedActions            []ActionKind             `json:"allowed_actions,omitempty" yaml:"allowed_actions,omitempty"`
@@ -171,7 +169,8 @@ func DefaultPolicy() Policy {
 		ProtectedCIDRs:            append([]netip.Prefix(nil), mandatoryProtectedCIDRs...),
 		HostIPs:                   DetectLocalHostIPs(),
 		ProtectedUsers:            []string{"root", "kyuu-ro"},
-		ActiveOperatorUser:        detectActiveSSHUser(),
+		ActiveOperatorUser:        operatorAccount(),
+		UIDLookup:                 localUID,
 		ProtectedContainers:       append([]string(nil), mandatoryProtectedContainerGlobs...),
 		AllowedActions:            AllActionKinds(),
 	}
@@ -244,16 +243,31 @@ func DetectLocalHostIPs() []netip.Addr {
 	return out
 }
 
-func detectActiveSSHUser() string {
-	// Only auto-populate when running inside an interactive/operator SSH session (SSH_CONNECTION / SSH_CLIENT),
-	// avoiding binding local developer usernames during deterministic unit tests unless explicitly configured.
-	if strings.TrimSpace(os.Getenv("SSH_CONNECTION")) == "" && strings.TrimSpace(os.Getenv("SSH_CLIENT")) == "" {
+// operatorAccount returns the account of the person who started KYUU. sudo removes the variables of SSH and puts its
+// own there. su removes both, but the kernel keeps the account somebody logged in with.
+func operatorAccount() string {
+	if name := strings.TrimSpace(os.Getenv("SUDO_USER")); name != "" && name != "root" {
+		return name
+	}
+	if id, err := os.ReadFile("/proc/self/loginuid"); err == nil {
+		if u, err := user.LookupId(strings.TrimSpace(string(id))); err == nil {
+			return u.Username
+		}
+	}
+	if os.Getenv("SSH_CONNECTION") == "" && os.Getenv("SSH_CLIENT") == "" {
 		return ""
 	}
-	if sudoUser := strings.TrimSpace(os.Getenv("SUDO_USER")); sudoUser != "" && sudoUser != "root" {
-		return sudoUser
-	}
 	return strings.TrimSpace(os.Getenv("USER"))
+}
+
+// localUID looks an account up on the machine KYUU runs on.
+func localUID(name string) (int, bool) {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return 0, false
+	}
+	uid, err := strconv.Atoi(u.Uid)
+	return uid, err == nil
 }
 
 // EffectiveMode returns the configured Mode, defaulting to ModeObserve when empty.
@@ -406,7 +420,7 @@ func (p Policy) CheckUserAllowed(username string, uid *int) error {
 		if resolvedUID == 0 {
 			return fmt.Errorf("%w: %w: UID 0 superuser account %q cannot be locked", ErrSafetyGuardBlocked, ErrProtectedUser, username)
 		}
-		if resolvedUID < 1000 && !p.AllowSystemUIDQuarantine {
+		if resolvedUID < 1000 {
 			return fmt.Errorf("%w: %w: system account %q (UID %d < 1000)", ErrSafetyGuardBlocked, ErrProtectedUser, username, resolvedUID)
 		}
 	}

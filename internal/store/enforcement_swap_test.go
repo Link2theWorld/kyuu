@@ -46,6 +46,22 @@ func TestSwapEnforcementRecord(t *testing.T) {
 	if err != nil || got.Status != core.EnforcementApplying || !got.UpdatedAt.Equal(next.UpdatedAt) {
 		t.Fatalf("unexpected record %+v %v", got, err)
 	}
+
+	// A request that waited is carried out now. The list has it before what happened in between.
+	between := rec
+	between.ID, between.CreatedAt = "enf_000000000003", now.Add(time.Hour)
+	if err := first.PutEnforcementRecord(ctx, between); err != nil {
+		t.Fatal(err)
+	}
+	again := got
+	again.Status, again.CreatedAt, again.UpdatedAt = core.EnforcementActive, now.Add(2*time.Hour), now.Add(2*time.Hour)
+	if ok, err := first.SwapEnforcementRecord(ctx, again, got); err != nil || !ok {
+		t.Fatalf("%v %v", ok, err)
+	}
+	if recs, err := second.ListEnforcementRecords(ctx, core.EnforcementFilter{Key: "k", Limit: 1}); err != nil || len(recs) != 1 || recs[0].ID != rec.ID {
+		t.Fatalf("the newest action is %+v %v", recs, err)
+	}
+
 	if ok, err := first.SwapEnforcementRecord(ctx, core.EnforcementRecord{ID: "enf_000000000002", Key: "k"}, core.EnforcementRecord{ID: "enf_000000000002"}); err != nil || ok {
 		t.Fatalf("swap of a missing record: %v %v", ok, err)
 	}

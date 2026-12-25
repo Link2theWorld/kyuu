@@ -123,6 +123,10 @@ func (s *Store) ListEnforcementRecords(ctx context.Context, f core.EnforcementFi
 	q := `SELECT data FROM enforcement_actions`
 	var where []string
 	var args []any
+	if f.ID != "" {
+		where = append(where, "id = ?")
+		args = append(args, f.ID)
+	}
 	if k := strings.TrimSpace(f.Key); k != "" {
 		where = append(where, "action_key = ?")
 		args = append(args, k)
@@ -170,6 +174,24 @@ func (s *Store) EnforcementState(ctx context.Context, key string) (string, error
 		return "", nil
 	}
 	return v, err
+}
+
+// EnforcementStates returns the runtime enforcement settings whose keys begin with prefix.
+func (s *Store) EnforcementStates(ctx context.Context, prefix string) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT key, value FROM enforcement_state WHERE substr(key, 1, length(?1)) = ?1`, prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[string]string)
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, err
+		}
+		out[key] = value
+	}
+	return out, rows.Err()
 }
 
 // SetEnforcementState stores a runtime enforcement setting; an empty value removes it.

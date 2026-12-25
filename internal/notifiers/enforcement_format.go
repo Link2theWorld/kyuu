@@ -12,6 +12,8 @@ import (
 const (
 	EnforcementEventPending  = "pending"
 	EnforcementEventExecuted = "executed"
+	// EnforcementEventUndone: KYUU took back what it did by itself. Reason says why.
+	EnforcementEventUndone = "undone"
 )
 
 func enforcementRisk(n *core.EnforcementNotice) core.RiskLevel {
@@ -22,9 +24,12 @@ func enforcementRisk(n *core.EnforcementNotice) core.RiskLevel {
 }
 
 func formatEnforcement(out *RenderedNotification, n *core.EnforcementNotice, minimal bool, labelFn RiskLabelFunc) {
-	pending := n == nil || n.Event != EnforcementEventExecuted
+	undone := n != nil && n.Event == EnforcementEventUndone
+	pending := n == nil || n.Event != EnforcementEventExecuted && !undone
 	title := "KYUU approval needed"
-	if !pending {
+	if undone {
+		title = "KYUU action undone"
+	} else if !pending {
 		title = "KYUU action applied"
 	}
 	if minimal || n == nil {
@@ -37,7 +42,9 @@ func formatEnforcement(out *RenderedNotification, n *core.EnforcementNotice, min
 		}
 		id := safeOpaqueID(rawID, "enforcement", forbidden...)
 		showCmd := "View details locally: kyuu enforce list --active"
-		if pending {
+		if undone {
+			showCmd = "View details locally: kyuu enforce list"
+		} else if pending {
 			showCmd = "View details locally: kyuu enforce list --pending · " + id
 		}
 		out.SummaryLines = []string{title}
@@ -63,7 +70,12 @@ func formatEnforcement(out *RenderedNotification, n *core.EnforcementNotice, min
 		{Name: "Subject", Value: subject},
 		{Name: "Reason", Value: CleanCopy(core.SanitizeUntrustedText(n.Reason, 160))},
 	}
-	if pending {
+	if n.Owner != nil {
+		out.Fields = append(out.Fields, RenderedField{Name: "Address", Value: CleanCopy(core.SanitizeUntrustedText(n.Owner.Whose(), 160))})
+	}
+	if undone {
+		out.ShowCommands = []string{"kyuu enforce list"}
+	} else if pending {
 		out.Fields = append(out.Fields, RenderedField{Name: "Approval expires", Value: expires, Inline: true})
 		out.ShowCommands = []string{"kyuu enforce approve " + id, "kyuu enforce deny " + id}
 	} else {

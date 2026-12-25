@@ -82,6 +82,7 @@ type AnomalyEvent struct {
 	RawEventID         string            `json:"raw_event_id,omitempty"`
 	JA4                string            `json:"ja4,omitempty"` // TLS client fingerprint, when the source supplies it
 	ASN                uint32            `json:"asn,omitempty"` // AS number of the source network, when the source supplies it
+	AskFirst           core.AskReason    `json:"ask_first,omitempty"`
 }
 
 // AnomalyEvidenceBundle aggregates one or more coalesced AnomalyEvents into a bounded
@@ -111,8 +112,8 @@ type AnomalyEvidenceBundle struct {
 	Events             []AnomalyEvent `json:"events,omitempty"`
 	// FollowUp marks another source of an attack that woke KYUU within the hour.
 	FollowUp bool `json:"follow_up,omitempty"`
-	// AskFirst leaves every action to a person: the source only touched decoys on the outside, which anybody can find.
-	AskFirst bool `json:"ask_first,omitempty"`
+	// AskFirst is set if KYUU has to ask first about every event.
+	AskFirst core.AskReason `json:"ask_first,omitempty"`
 }
 
 // WebhookAnomalyPayload is the strict JSON input schema accepted by POST /_kyuu/anomalies

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -238,8 +239,8 @@ func TestBehaviorRuleRefreshExpiryAndRollback(t *testing.T) {
 	// The first expiry passes without a delete, through both sweepers.
 	ctrl, st := lab.controller()
 	lab.now = start.Add(11 * time.Hour)
-	if _, err := ctrl.ExpireDue(ctx, lab.now); err != nil {
-		t.Fatalf("ExpireDue: %v", err)
+	if rep := ctrl.ExpireWAF(ctx, lab.now); len(rep.Errors) != 0 {
+		t.Fatalf("ExpireWAF: %v", rep.Errors)
 	}
 	ledger, err := security.OpenLedger(lab.cfg.Storage.LedgerPath)
 	if err != nil {
@@ -261,8 +262,8 @@ func TestBehaviorRuleRefreshExpiryAndRollback(t *testing.T) {
 
 	// The second expiry deletes the rule. Its earlier copy is not restored.
 	lab.now = start.Add(17 * time.Hour)
-	if _, err := ctrl.ExpireDue(ctx, lab.now); err != nil {
-		t.Fatalf("ExpireDue: %v", err)
+	if rep := ctrl.ExpireWAF(ctx, lab.now); len(rep.Errors) != 0 {
+		t.Fatalf("ExpireWAF: %v", rep.Errors)
 	}
 	if len(lab.behaviorRulesLive()) != 0 || len(lab.behaviorWrites(http.MethodDelete)) == 0 {
 		t.Fatal("the expired rule was not deleted")
@@ -404,7 +405,7 @@ func TestSuccessfulSignInNeedsAPerson(t *testing.T) {
 				}
 				return
 			}
-			if p := onlyRule(t, res); p.Status != "pending_approval" || !strings.Contains(strings.Join(p.Notes, " "), "successful sign-in") {
+			if p := onlyRule(t, res); p.Status != "pending_approval" || !strings.Contains(strings.Join(p.Notes, " "), core.AskMaybeOwner.String()) {
 				t.Fatalf("unexpected proposal %+v", p)
 			}
 		})
@@ -445,6 +446,71 @@ func TestADecoyOnTheOutsideNeedsAPerson(t *testing.T) {
 		if rec.Result.ActionStatuses[tc.status] == 0 || len(rec.Result.ActionStatuses) != 1 || len(lab.behaviorRulesLive()) != tc.live {
 			t.Errorf("%s: %v and %d rules in effect, want %s and %d", tc.source, rec.Result.ActionStatuses, len(lab.behaviorRulesLive()), tc.status, tc.live)
 		}
+	}
+}
+
+// The rule waits for a person, because its source only touched a decoy on the outside. Then somebody attacks like this.
+func TestAWaitingBehaviorRuleIsDeployedWhenTheAttackComes(t *testing.T) {
+	ctx := context.Background()
+	lab := newBehaviorLab(t, func(c *core.Config) { c.Cloudflare.WAF.BehaviorRules.MaxActive = 1 })
+	ctrl, st := lab.controller()
+	policy := anomaly.DefaultWakePolicy()
+	policy.Enabled, policy.Mode, policy.AllowWAFModify, policy.WAFBackend = true, core.AutoDefenseModeAuto, true, "cloudflare"
+	svc, err := NewAutoDefenseService(AutoDefenseServiceConfig{Global: lab.options(), Config: lab.cfg, Store: st, Vault: lab.vault, Policy: policy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.Stop(context.Background()) })
+	// actions lists what became of the behavior rule, newest first. The rule against the address itself is not among it.
+	actions := func(statuses ...core.EnforcementStatus) []core.EnforcementRecord {
+		t.Helper()
+		all, err := st.ListEnforcementRecords(ctx, core.EnforcementFilter{Statuses: statuses})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.DeleteFunc(all, func(r core.EnforcementRecord) bool { _, ok := behaviorSpecOf(r); return !ok })
+	}
+	seen := func(source anomaly.DetectionSource, addr string) core.EnforcementRecord {
+		t.Helper()
+		rec, err := svc.SubmitAndWait(ctx, anomaly.AnomalyEvent{
+			ObservedAt: lab.now, Source: source, Category: anomaly.CategoryAIPentestAgent, Severity: core.RiskHigh, Confidence: 90,
+			SourceIP: addr, SourceVerified: true, Hostname: "www.example.test", Path: "/nonexistent-a81f03",
+			UserAgent: "python-requests/2.32.0", Signals: []string{"nonexistent_path_probe"},
+		})
+		if err != nil || rec.Result == nil {
+			t.Fatalf("%+v %v", rec, err)
+		}
+		return actions()[0]
+	}
+
+	asked := seen(anomaly.SourceTrapExternal, "198.51.100.7")
+	if asked.Status != core.EnforcementPending || len(lab.behaviorRulesLive()) != 0 {
+		t.Fatalf("%+v", asked)
+	}
+	lab.now = lab.now.Add(10 * time.Minute)
+	first := seen(anomaly.SourceAccessLog, "198.51.100.7")
+	if first.ID != asked.ID || first.Status != core.EnforcementActive || !first.Auto || len(lab.behaviorRulesLive()) != 1 || len(actions()) != 1 {
+		t.Fatalf("%+v, %d rules, %d actions", first, len(lab.behaviorRulesLive()), len(actions()))
+	}
+
+	// More than half of the lifetime of 10 hours is over. The longer life waits for a person in the same way.
+	lab.now = lab.now.Add(6 * time.Hour)
+	longer := seen(anomaly.SourceTrapExternal, "198.51.100.8")
+	if longer.ID == first.ID || longer.Status != core.EnforcementPending {
+		t.Fatalf("%+v", longer)
+	}
+	lab.now = lab.now.Add(10 * time.Minute)
+	second := seen(anomaly.SourceAccessLog, "198.51.100.8")
+	if open := actions(core.EnforcementActive, core.EnforcementPending, core.EnforcementApplying); second.ID != longer.ID || second.Status != core.EnforcementActive || len(open) != 1 {
+		t.Fatalf("%+v, %d open actions", second, len(open))
+	}
+	lab.now = lab.now.Add(9 * time.Hour)
+	if rep := ctrl.ExpireWAF(ctx, lab.now); len(rep.Errors) != 0 || len(lab.behaviorRulesLive()) != 1 {
+		t.Fatalf("%v, %d rules: the rule ended with its first lifetime", rep.Errors, len(lab.behaviorRulesLive()))
+	}
+	lab.now = lab.now.Add(2 * time.Hour)
+	if rep := ctrl.ExpireWAF(ctx, lab.now); len(rep.Errors) != 0 || len(lab.behaviorRulesLive()) != 0 {
+		t.Fatalf("%v, %d rules after the end", rep.Errors, len(lab.behaviorRulesLive()))
 	}
 }
 

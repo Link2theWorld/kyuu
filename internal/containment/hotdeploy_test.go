@@ -19,15 +19,20 @@ import (
 )
 
 type stubLocalWAFRunner struct {
-	mu    sync.Mutex
-	calls [][]string
+	mu     sync.Mutex
+	calls  [][]string
+	err    error
+	during func()
 }
 
 func (s *stubLocalWAFRunner) Run(_ context.Context, binary string, args ...string) ([]byte, error) {
 	s.mu.Lock()
 	s.calls = append(s.calls, append([]string{binary}, args...))
 	s.mu.Unlock()
-	return []byte("ok"), nil
+	if s.during != nil {
+		s.during()
+	}
+	return []byte("ok"), s.err
 }
 
 func TestHotDeployControllerEndToEndWAFAndFirewall(t *testing.T) {
@@ -127,15 +132,7 @@ func TestHotDeployControllerEndToEndWAFAndFirewall(t *testing.T) {
 	}
 
 	st := newMemEnforcementStore()
-	fwRunner := NewRecordingCommandRunner()
-	localHost := NewLocalHostChannel(LocalHostChannelConfig{
-		TargetIDs:  []string{"edge-01"},
-		Backend:    "nftables",
-		SSHPort:    22,
-		AllowCIDRs: []string{"198.51.100.0/24"},
-		Runner:     fwRunner,
-		Clock:      clock,
-	})
+	hosts := newSimWorld(now, "edge-01")
 	guard := DefaultPolicy()
 	guard.ProtectedCIDRs = append(guard.ProtectedCIDRs, netip.MustParsePrefix("198.51.100.0/24"))
 
@@ -148,7 +145,7 @@ func TestHotDeployControllerEndToEndWAFAndFirewall(t *testing.T) {
 		AllowCIDRs: []string{"198.51.100.0/24"},
 		Store:      st,
 		Ledger:     ledger,
-		Host:       localHost,
+		Host:       hosts,
 		OffTargets: []string{"edge-01"},
 		Clock:      clock,
 	})
@@ -211,8 +208,9 @@ func TestHotDeployControllerEndToEndWAFAndFirewall(t *testing.T) {
 	taken, err := ctrl.DeployWAFRule(ctx, WAFRuleDeployRequest{
 		Spec: cloudflare.WAFRuleSpec{
 			Backend: "cloudflare", RuleID: "site_rule_1", Action: cloudflare.WAFActionBlock,
-			Predicate: cloudflare.WAFRulePredicate{PathPrefixes: []string{"/graphql"}}, TTL: time.Hour,
+			Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"203.0.113.88"}, PathPrefixes: []string{"/graphql"}}, TTL: time.Hour,
 		},
+		Confirmed: true,
 	})
 	if err == nil || taken.Status != "failed" || cfRules[1]["action"] != "log" {
 		t.Fatalf("changed the user's rule: %+v err=%v rule=%v", taken, err, cfRules[1])
@@ -228,6 +226,7 @@ func TestHotDeployControllerEndToEndWAFAndFirewall(t *testing.T) {
 			TTL:       12 * time.Hour,
 			Reason:    "ARTEX GraphQL exploitation attempt",
 			AnomalyID: "anom_01",
+			Actor:     "cli:operator",
 		},
 	})
 	if err != nil || patched.Status != "applied" || !patched.Updated || patched.LedgerHash == "" {
@@ -244,6 +243,7 @@ func TestHotDeployControllerEndToEndWAFAndFirewall(t *testing.T) {
 			TTL:       2 * time.Hour,
 			Reason:    "block origin-bypass scanner",
 		},
+		Confirmed: true,
 	})
 	if err != nil || nginxRes.Status != "applied" || nginxRes.Backend != cloudflare.WAFBackendLocalNginx || !nginxRes.Reloaded {
 		t.Fatalf("DeployWAFRule nginx: %+v err=%v", nginxRes, err)
@@ -308,11 +308,10 @@ func TestHotDeployControllerEndToEndWAFAndFirewall(t *testing.T) {
 		t.Fatalf("RollbackAction firewall: %+v err=%v", rbFW, err)
 	}
 
-	// Advance clock past 2h TTL -> ExpireDue revokes local Nginx WAF rule.
+	// Advance clock past 2h TTL -> ExpireWAF revokes local Nginx WAF rule.
 	now = now.Add(3 * time.Hour)
-	expRep, err := ctrl.ExpireDue(ctx, now)
-	if err != nil || len(expRep.ExpiredLocalWAF) != 1 {
-		t.Fatalf("ExpireDue: %+v err=%v", expRep, err)
+	if expRep := ctrl.ExpireWAF(ctx, now); len(expRep.Errors) != 0 || len(expRep.ExpiredLocalWAF) != 1 {
+		t.Fatalf("ExpireWAF: %+v", expRep)
 	}
 
 	if err := ledger.Verify(); err != nil {
@@ -433,15 +432,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 	}
 
 	st := newMemEnforcementStore()
-	fwRunner := NewRecordingCommandRunner()
-	localHost := NewLocalHostChannel(LocalHostChannelConfig{
-		TargetIDs:  []string{"edge-01"},
-		Backend:    "nftables",
-		SSHPort:    22,
-		AllowCIDRs: []string{"198.51.100.0/24"},
-		Runner:     fwRunner,
-		Clock:      clock,
-	})
+	hosts := newSimWorld(now, "edge-01")
 	guard := DefaultPolicy()
 	guard.ProtectedCIDRs = append(guard.ProtectedCIDRs, netip.MustParsePrefix("198.51.100.0/24"))
 
@@ -451,7 +442,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 		AllowCIDRs: []string{"198.51.100.0/24"},
 		Store:      st,
 		Ledger:     ledger,
-		Host:       localHost,
+		Host:       hosts,
 		OffTargets: []string{"edge-01"},
 		Clock:      clock,
 	})
@@ -501,7 +492,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 	}
 
 	// 2. ModeObserve on HotDeployFirewallRule MUST draft only even when Enforcer is in ModeAuto!
-	cmdCountBefore := len(fwRunner.Commands())
+	changesBefore := len(hosts.reqs)
 	obsFW, err := obsCtrl.HotDeployFirewallRule(ctx, FirewallHotDeployRequest{
 		TargetID:  "edge-01",
 		Kind:      ActionBlockSource,
@@ -512,8 +503,8 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 	if err != nil || obsFW.Status != "drafted" {
 		t.Fatalf("observe firewall rule should draft only, got %+v err=%v", obsFW, err)
 	}
-	if len(fwRunner.Commands()) != cmdCountBefore {
-		t.Fatalf("observe firewall rule executed live firewall commands: %v", fwRunner.Commands()[cmdCountBefore:])
+	if len(hosts.reqs) != changesBefore {
+		t.Fatalf("observe firewall rule reached the server: %v", hosts.reqs[changesBefore:])
 	}
 
 	// 3. Auto controller with AllowPrivateSources=false (default) MUST reject private CIDRs even on local_nginx.
@@ -545,7 +536,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 	}
 
 	// Narrowing ModeAuto -> ModeObserve via ModeOverride MUST also draft only (no live firewall commands).
-	cmdCountBefore = len(fwRunner.Commands())
+	changesBefore = len(hosts.reqs)
 	narrowFW, err := autoCtrl.HotDeployFirewallRule(ctx, FirewallHotDeployRequest{
 		ModeOverride: ModeObserve,
 		TargetID:     "edge-01",
@@ -554,8 +545,8 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 		Confirmed:    true,
 		TTL:          time.Hour,
 	})
-	if err != nil || narrowFW.Status != "drafted" || len(fwRunner.Commands()) != cmdCountBefore {
-		t.Fatalf("narrowed observe firewall rule executed live commands: res=%+v err=%v cmds=%d", narrowFW, err, len(fwRunner.Commands())-cmdCountBefore)
+	if err != nil || narrowFW.Status != "drafted" || len(hosts.reqs) != changesBefore {
+		t.Fatalf("narrowed observe firewall rule reached the server: res=%+v err=%v requests=%v", narrowFW, err, hosts.reqs[changesBefore:])
 	}
 
 	// 4. Patch Cloudflare http_ratelimit rule -> RollbackAction MUST restore PreviousRateLimit!
@@ -567,6 +558,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 			Predicate: cloudflare.WAFRulePredicate{PathPrefixes: []string{"/v1/chat"}, UserAgentContains: []string{"artex"}},
 			RateLimit: &cloudflare.WAFRateLimitSpec{RequestsPerPeriod: 5, PeriodSeconds: 60, MitigationTimeoutSeconds: 300},
 			TTL:       2 * time.Hour,
+			Actor:     "cli:operator",
 		},
 	})
 	if err != nil || rlPatched.Status != "applied" || !rlPatched.Updated {
@@ -583,7 +575,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 		t.Fatalf("PreviousRateLimit was not restored on rollback: %+v", restoredRL)
 	}
 
-	// 5. ExpireDue MUST NOT double-revoke Cloudflare/LocalWAF or write spurious hotdeploy.rollback!
+	// 5. ExpireWAF MUST NOT double-revoke Cloudflare/LocalWAF or write spurious hotdeploy.rollback!
 	cfNew, err := autoCtrl.DeployWAFRule(ctx, WAFRuleDeployRequest{
 		Spec: cloudflare.WAFRuleSpec{
 			Backend:   "cloudflare",
@@ -591,6 +583,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 			Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"203.0.113.55"}},
 			TTL:       time.Hour,
 		},
+		Confirmed: true,
 	})
 	if err != nil || cfNew.Status != "applied" {
 		t.Fatalf("DeployWAFRule cfNew: %+v err=%v", cfNew, err)
@@ -602,13 +595,14 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 			Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"203.0.113.56"}},
 			TTL:       time.Hour,
 		},
+		Confirmed: true,
 	})
 	if err != nil || localNew.Status != "applied" {
 		t.Fatalf("DeployWAFRule localNew: %+v err=%v", localNew, err)
 	}
 
-	// Enforcer.Approve / Rollback / ExpireDue / Off must handle ActionWAFRule records cleanly (no DecodeCandidate errors).
-	if _, err := enforcer.Rollback(ctx, localNew.ActionID, "op"); !errors.Is(err, ErrEnforcementInvalid) {
+	// Enforcer.Approve / Rollback / Off must handle ActionWAFRule records cleanly (no DecodeCandidate errors).
+	if _, err := enforcer.Rollback(ctx, localNew.ActionID, "op", ""); !errors.Is(err, ErrEnforcementInvalid) {
 		t.Fatalf("expected ErrEnforcementInvalid rolling back waf_rule via Enforcer, got %v", err)
 	}
 
@@ -624,9 +618,9 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 	}
 
 	now = now.Add(2 * time.Hour)
-	expRep, err := autoCtrl.ExpireDue(ctx, now)
-	if err != nil {
-		t.Fatalf("ExpireDue: %+v err=%v", expRep, err)
+	expRep := autoCtrl.ExpireWAF(ctx, now)
+	if len(expRep.Errors) != 0 {
+		t.Fatalf("ExpireWAF: %+v", expRep)
 	}
 	if len(expRep.ExpiredCloudflareWAF) != 1 || len(expRep.ExpiredLocalWAF) != 1 {
 		t.Fatalf("expected 1 expired CF and 1 expired local WAF, got %+v", expRep)
@@ -640,7 +634,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 	}
 	cfMu.Unlock()
 	if deletesAfter != 1 {
-		t.Fatalf("expected exactly 1 Cloudflare DELETE during ExpireDue (no double-revoke), got %d", deletesAfter)
+		t.Fatalf("expected exactly 1 Cloudflare DELETE during ExpireWAF (no double-revoke), got %d", deletesAfter)
 	}
 	ledgerAfter, _ := ledger.List()
 	rollbackEntriesAfter := 0
@@ -650,28 +644,33 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 		}
 	}
 	if rollbackEntriesAfter != rollbackEntriesBefore {
-		t.Fatalf("ExpireDue wrote spurious %s ledger entry", LedgerHotDeployRollback)
+		t.Fatalf("ExpireWAF wrote spurious %s ledger entry", LedgerHotDeployRollback)
 	}
 
-	// Enforcer.Off with an active ActionWAFRule in SQLite must NOT error on DecodeCandidate.
-	_, err = autoCtrl.DeployWAFRule(ctx, WAFRuleDeployRequest{
+	// An Enforcer without a WAF controller cannot remove a WAF rule, and Off says so.
+	left, err := autoCtrl.DeployWAFRule(ctx, WAFRuleDeployRequest{
 		Spec: cloudflare.WAFRuleSpec{
 			Backend:   "nginx",
 			Action:    cloudflare.WAFActionBlock,
 			Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"203.0.113.57"}},
 			TTL:       2 * time.Hour,
 		},
+		Confirmed: true,
 	})
 	if err != nil {
 		t.Fatalf("DeployWAFRule before Off: %v", err)
 	}
 	offRep, err := enforcer.Off(ctx, "operator")
-	if err != nil || len(offRep.Errors) > 0 {
-		t.Fatalf("Enforcer.Off failed with ActionWAFRule present: rep=%+v err=%v", offRep, err)
+	if err != nil || len(offRep.Errors) != 1 || !strings.Contains(offRep.Errors[0], left.ActionID) || !strings.Contains(offRep.Errors[0], "no WAF controller") {
+		t.Fatalf("Enforcer.Off with a WAF rule in effect: rep=%+v err=%v", offRep, err)
+	}
+	if err := enforcer.On(ctx, "operator"); err != nil {
+		t.Fatal(err)
 	}
 
-	// 6. ModeApproveOnly MUST append ledger BEFORE store PutEnforcementRecord and propagate store errors.
+	// 6. A request that cannot be stored is a failure.
 	failSt := &failingPutStore{EnforcementStore: st, putErr: errors.New("sqlite disk full")}
+	enforcer.cfg.Store = failSt
 	approveCtrl, err := NewHotDeployController(HotDeployConfig{
 		Mode:                   ModeApproveOnly,
 		AllowWAFModify:         true,
@@ -692,8 +691,12 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 		Confirmed: true,
 		TTL:       time.Hour,
 	})
-	if qErr == nil || qRes.Status != "failed" || qRes.LedgerHash == "" {
-		t.Fatalf("expected ModeApproveOnly to log ledger first and propagate store error, got %+v err=%v", qRes, qErr)
+	if qErr == nil || qRes.Status != "failed" || qRes.Subject != "203.0.113.99" {
+		t.Fatalf("a request that is nowhere: %+v err=%v", qRes, qErr)
+	}
+	enforcer.cfg.Store = st
+	if err := enforcer.SetMode(ctx, ModeObserve, "operator"); err != nil {
+		t.Fatal(err)
 	}
 
 	// 7. Enforcer preserves host.backend across rollback and renew!
@@ -722,7 +725,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 	if err != nil || out.Event != EventExecuted {
 		t.Fatalf("ProcessDirectWithMode nftables: %+v err=%v", out, err)
 	}
-	if _, err := mixedEnf.Rollback(ctx, out.Record.ID, "operator"); err != nil {
+	if _, err := mixedEnf.Rollback(ctx, out.Record.ID, "operator", ""); err != nil {
 		t.Fatalf("Rollback nftables: %v", err)
 	}
 	if len(recCh.reqs) < 2 || recCh.reqs[1].Op != EnforceRollback || recCh.reqs[1].Backend != "nftables" {
@@ -769,6 +772,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 		t.Fatal(err)
 	}
 	pbRes, err := autoCtrl.DeployAntiARTEXProxyBypassWAF(ctx, cloudflare.AntiARTEXWAFOptions{
+		Actor:     "cli:operator",
 		Backend:   "nginx",
 		Action:    cloudflare.WAFActionBlock,
 		TargetID:  "edge-01",
@@ -779,6 +783,7 @@ func TestHotDeployControllerVerifierRegressions(t *testing.T) {
 		t.Fatalf("DeployAntiARTEXProxyBypassWAF: %+v err=%v", pbRes, err)
 	}
 	ocrRes, err := autoCtrl.DeployAntiOCRCaptchaWAF(ctx, cloudflare.AntiOCRWAFOptions{
+		Actor:        "cli:operator",
 		Backend:      "nginx",
 		SourceIPs:    []string{"203.0.113.60"},
 		TargetID:     "edge-01",

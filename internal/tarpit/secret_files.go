@@ -1,6 +1,7 @@
 package tarpit
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -12,20 +13,35 @@ import (
 const (
 	signalSecretFilesTaken = "secret_files_taken"
 	signalGatewayTestBurst = "gateway_test_burst"
+
+	// The scores of both, see DetectionAssessment.MaybeOwner.
+	secretFilesScore, gatewayTestsScore, gatewayTestsAgentScore = 45, 40, 35
 )
 
 const (
 	// minFileBytes is more than the stubs that some APIs answer with.
 	minFileBytes = 32
-	// minMissingNames is how many names in a folder a site turns down before another answer there is the file. Some servers
-	// turn down one name, such as .git, and answer with a page for all others.
-	minMissingNames = 2
+	// A site that turned down this many names shows no page for every name. At the top of a site, servers turn down some names,
+	// such as /metrics, and answer with a page for all others. They have rules of their own for names that begin with a dot.
+	minMissingNames, minMissingInFolder, minMissingDots = 5, 2, 2
 	// minFileAnswers is how many names with answers of different sizes tell the same without any refusal.
 	minFileAnswers = 3
+	// minPageNames is how many names an answer was for before other sizes close to its own are the same page as well.
+	minPageNames = 3
+	// maxCopies is how many files of one kind have the size of another one before they are a page.
+	maxCopies = 3
+	// samePage is by how much the size of a page changes that shows the time or gets compressed.
+	samePage = 24
+	// minPageBytes and maxPageGrowth are for the page of a site that sends it compressed to browsers, and in full to programs.
+	minPageBytes, maxPageGrowth = 200, 8
+
+	// staysSignedIn is how long a browser sends a password with every request without asking for it again.
+	staysSignedIn = 12 * time.Hour
 
 	maxFileSites   = 256
 	maxPageSizes   = 64  // remembered for one site
 	maxSiteFiles   = 128 // remembered for one site
+	maxSiteUsers   = 64  // remembered for one site
 	maxFileClients = 32  // remembered for one site
 	maxClientFiles = 16  // remembered for one client
 
@@ -36,92 +52,7 @@ const (
 	minConnectionTests = 10
 )
 
-// secretName is what the name of a file with passwords or keys tells.
-type secretName struct {
-	kind   string // files of one kind count once
-	public bool   // sites publish files of that name on purpose as well
-}
-
-const (
-	kindGateway = "gateway" // the settings of an AI gateway
-	kindBackup  = "backup"
-	kindCompose = "compose"
-)
-
-var secretNames = map[string]secretName{
-	".git/config": {kind: "git"}, ".git-credentials": {kind: "git-credentials"}, ".netrc": {kind: "netrc"},
-	".aws/credentials": {kind: "aws"}, ".kube/config": {kind: "kube"}, ".pgpass": {kind: "pgpass"}, ".htpasswd": {kind: "htpasswd"},
-	".vscode/sftp.json": {kind: "sftp"}, "sftp-config.json": {kind: "sftp"},
-	"id_rsa": {kind: "ssh"}, "id_dsa": {kind: "ssh"}, "id_ecdsa": {kind: "ssh"}, "id_ed25519": {kind: "ssh"},
-	".ssh/id_rsa": {kind: "ssh"}, ".ssh/id_dsa": {kind: "ssh"}, ".ssh/id_ecdsa": {kind: "ssh"}, ".ssh/id_ed25519": {kind: "ssh"},
-	"litellm_config.yaml": {kind: kindGateway}, "litellm_config.yml": {kind: kindGateway},
-	"config.yaml": {kindGateway, true}, "config.yml": {kindGateway, true},
-	"docker-compose.yaml": {kindCompose, true}, "docker-compose.yml": {kindCompose, true},
-}
-
-// backupNames are the names of archives and database dumps of a whole site, without a date.
-var backupNames = map[string]bool{
-	"backup": true, "backups": true, "database": true, "db": true, "dump": true, "mysql": true, "mysqldump": true,
-	"site": true, "sql": true, "web": true, "website": true, "www": true, "wwwroot": true,
-}
-
-// appFolders are the folders of a site in which people put an app. Code hosts, documentation and collections of settings
-// show files with secret names in other folders, on purpose.
-var appFolders = map[string]bool{
-	"admin": true, "api": true, "app": true, "backend": true, "backup": true, "backups": true, "config": true, "core": true,
-	"crm": true, "current": true, "dev": true, "docker": true, "html": true, "laravel": true, "new": true, "old": true,
-	"portal": true, "prod": true, "production": true, "public": true, "server": true, "shop": true, "site": true, "src": true,
-	"staging": true, "test": true, "web": true, "www": true,
-}
-
-// exampleWords are in the names of settings that hold no secrets.
-var exampleWords = map[string]bool{
-	"ci": true, "default": true, "defaults": true, "dist": true, "example": true, "examples": true, "sample": true,
-	"schema": true, "template": true, "test": true, "tpl": true,
-}
-
-// splitFolder cuts the folder of an app off a canonical path.
-func splitFolder(path string) (folder, rest string) {
-	rest = strings.TrimPrefix(path, "/")
-	if first, inner, ok := strings.Cut(rest, "/"); ok && appFolders[first] {
-		return first, inner
-	}
-	return "", rest
-}
-
-// secretNameOf returns the zero secretName for other files, and for files that are neither at the top of the site nor in the
-// folder of an app.
-func secretNameOf(path string) secretName {
-	folder, rest := splitFolder(path)
-	if folder == "config" && rest == "yaml" { // LiteLLM shows its settings there
-		return secretName{kindGateway, true}
-	}
-	if n, ok := secretNames[rest]; ok || strings.Contains(rest, "/") {
-		return n
-	}
-	example := slices.ContainsFunc(segmentWords(rest), func(w string) bool { return exampleWords[w] })
-	switch stem, ext, _ := strings.Cut(rest, "."); {
-	case example:
-	case stem == "" && (ext == "env" || strings.HasPrefix(ext, "env") && strings.Contains("._-~", ext[3:4])):
-		return secretName{kind: "environment"}
-	case strings.Contains(rest, "config.php") && !strings.HasSuffix(rest, ".php"): // PHP does not show the original
-		return secretName{kind: "php"}
-	case (backupNames[strings.TrimRight(stem, "0123456789-_")] || strings.HasPrefix(folder, "backup")) && isArchive(ext):
-		return secretName{kind: kindBackup}
-	}
-	return secretName{}
-}
-
-func isArchive(ext string) bool {
-	switch ext[strings.LastIndexByte(ext, '.')+1:] {
-	case "sql", "zip", "gz", "tar", "tgz", "7z", "rar", "bak":
-		return true
-	}
-	return false
-}
-
-// refusals holds names that do not exist, by folder, up to minMissingNames. Those that begin with a dot have their own list,
-// since servers have rules of their own for them.
+// refusals holds names that do not exist, by folder. Those that begin with a dot have their own list.
 type refusals map[string][]string
 
 // add takes in the path of something that does not exist, and reports whether it tells more than was known. Rules of a server
@@ -129,48 +60,46 @@ type refusals map[string][]string
 func (r refusals) add(path string) bool {
 	folder, rest := splitFolder(path)
 	name, inner, _ := strings.Cut(rest, "/")
+	limit := minMissingNames
 	switch {
 	case name == "", name == ".well-known":
 		return false
 	case name[0] == '.':
-		folder += "/."
+		folder, limit = folder+"/.", minMissingDots
 	case inner != "", strings.Contains(name, "."), folder == "" && isAPIRoute([]string{name}):
 		return false
 	}
 	names := r[folder]
-	if len(names) >= minMissingNames || slices.Contains(names, name) {
+	if len(names) >= limit || slices.Contains(names, name) {
 		return false
 	}
 	r[strings.Clone(folder)] = append(names, strings.Clone(name))
 	return true
 }
 
-// tell reports whether the site does not show a page for every name like that of the file.
-func (r refusals) tell(path string) bool {
+// tell reports whether the site shows no page for every name like that of the file, and whether that is sure.
+func (r refusals) tell(path string) (known, sure bool) {
 	folder, rest := splitFolder(path)
-	return len(r[folder]) >= minMissingNames || strings.HasPrefix(rest, ".") && len(r[folder+"/."]) >= minMissingNames
-}
-
-// refusedOf returns what a client asked for and does not exist.
-func refusedOf(events []longHorizonProbe) refusals {
-	r := make(refusals)
-	for i := range events {
-		if events[i].missing() {
-			r.add(events[i].normalizedRoute)
-		}
+	limit := minMissingNames
+	if folder != "" {
+		limit = minMissingInFolder
 	}
-	return r
+	sure = strings.HasPrefix(rest, ".") && len(r[folder+"/."]) >= minMissingDots
+	return sure || len(r[folder]) >= limit, sure
 }
 
 func (e *longHorizonProbe) missing() bool {
-	return (e.statusReturned == 404 || e.statusReturned == 410) && (e.method == "GET" || e.method == "HEAD")
+	return (e.statusReturned == 404 || e.statusReturned == 410) && e.reads()
 }
+
+func (e *longHorizonProbe) reads() bool { return e.method == "GET" || e.method == "HEAD" }
 
 // GivenFile is a file with passwords or keys that a site gave away.
 type GivenFile struct {
-	Path   string
-	Client string // see core.ClientKey, empty if a proxy hides the clients
-	At     time.Time
+	Path     string
+	Client   string // see core.ClientKey, empty if a proxy hides the clients
+	At       time.Time
+	WithName bool // the client sent the name of a user with the request
 }
 
 // fileWatch finds out which files with passwords or keys the sites in the access logs give away, and to whom.
@@ -182,38 +111,48 @@ type fileWatch struct {
 // siteFiles is what one site answered.
 type siteFiles struct {
 	named   bool // by the log. Otherwise the answers can come from several sites
+	gateway bool // it is an AI gateway
 	missing refusals
-	pages   []pageSize          // the latest last
-	files   map[string]siteFile // by path
-	clients []*fileClient       // that asked for files, the latest last
+	pages   []pageSize           // the latest last
+	files   map[string]siteFile  // by path, or by the folder of a repository
+	locked  map[string]bool      // paths that need a password
+	users   map[string]time.Time // clients that got something with a password, and their last request with it
+	clients []*fileClient        // that asked for files, the latest last
 	turn    uint64
 }
 
 // pageSize is the size of an answer. A site that shows one page for every name answers with it again and again.
 type pageSize struct {
 	size  int
-	path  uint64
-	often bool // for more than one name, or for the start page
+	names []uint64 // up to minPageNames
+	start bool     // of the start page
 }
 
+// common reports a page that many names lead to.
+func (p *pageSize) common() bool { return len(p.names) >= minPageNames }
+
 type siteFile struct {
-	locked bool   // needs a password
-	first  string // the client that had got it when the owner first heard of it
+	first string // the client that had got it when the owner first heard of it
+	shown string // the path that the owner heard of then
 }
 
 type fileClient struct {
 	key   string
 	hides bool        // it is a proxy that sends the requests of many clients
+	bot   bool        // it calls itself a crawler
 	files []askedFile // one for each path, the latest last
 }
 
 // askedFile is a file that a client asked for, or a route of an AI gateway that it used as an administrator.
 type askedFile struct {
 	secretName
-	path, shown string // canonical, and as the client wrote it
+	path, shown string // canonical or the folder of a repository, and for the owner
 	agent       uint64
 	at          time.Time
-	size        int // of the answer, 0 without the file
+	size        int  // of the answer, 0 without the file
+	part        bool // and not the whole file
+	user        bool // asked for with the name of a user
+	stray       bool // see ProbeObservation.Site
 	real, told  bool
 }
 
@@ -228,56 +167,65 @@ func (f *askedFile) name() string {
 // observe takes in the last of the events of a client. It returns the files that turn out to be given away with it, which can
 // be those of earlier requests, and the clients that turn out to have got a secret and to look for more, or to use it.
 func (w *fileWatch) observe(obs *ProbeObservation, m *RequestMarkers, client string, events []longHorizonProbe, cutoff time.Time) (given []GivenFile, takers []string) {
-	e := &events[len(events)-1]
-	s := w.site(e.host, obs.Log)
-	f := askedFile{secretName: secretNameOf(m.CanonicalPath), path: m.CanonicalPath, shown: obs.Path, agent: markerHash(obs.UserAgent), at: e.ts}
-	if e.method == "GET" && (e.statusReturned == 200 || e.statusReturned == 206) {
-		f.size = obs.ResponseBytes
+	e, before := &events[len(events)-1], events[:len(events)-1]
+	host := e.host
+	if obs.Site != "" {
+		host = normalizeDetectorHost(obs.Site)
 	}
-	news := e.missing() && s.missing.add(f.path)
+	s, path := w.site(host, obs.Log), m.FilePath()
+	f := askedFile{secretName: secretNameOf(path, host), path: path, shown: path, at: e.ts, user: obs.HasUser, stray: host != e.host}
+	if strings.EqualFold(obs.Path, path) {
+		f.shown = obs.Path
+	}
+	if agent := strings.TrimSpace(obs.UserAgent); agent != "" && agent != "-" {
+		f.agent = markerHash(agent)
+	}
+	if f.folder {
+		f.path = path[:strings.Index(path, f.kind)+len(f.kind)]
+	}
+	if (e.method == "GET" || e.method == "POST" && f.kind != "") && (e.statusReturned == 200 || e.statusReturned == 206) {
+		f.size, f.part = obs.ResponseBytes, e.statusReturned == 206
+	}
+	if e.reads() && e.statusReturned == 401 {
+		s.lock(path)
+	}
+	news := e.missing() && !f.stray && s.missing.add(path)
+	signedIn := obs.HasUser && s.signedIn(client, e, before)
 	c := s.client(client)
 	switch {
-	case f.kind != "":
-		site := s.files[f.path]
-		if e.statusReturned == 401 {
-			site.locked = true
-			s.setFile(f.path, site)
-		}
-		if obs.HasUser && (site.locked || hasSignedIn(events)) {
+	case f.kind != "" && (signedIn || obs.HasUser && s.covered(path) || s.locked[path] && answered(e.statusReturned) || f.kind == kindBackup && linked(path, m, before)):
+		if !news {
 			return nil, nil
 		}
+	case f.kind != "":
 		if c == nil {
 			c = s.newClient(client, obs.SharedSource)
 		}
-		if f.size < minFileBytes {
-			f.size = 0
+		c.ask(f)
+	case usesGateway(e.method, path, e.statusReturned):
+		if !f.stray {
+			news, s.gateway = !s.gateway, true
 		}
-		c.ask(f)
-	case c != nil && m.refererKey == 0 && usesGateway(e.method, f.path, e.statusReturned):
-		f.size = max(obs.ResponseBytes, 1)
-		c.ask(f)
+		if c != nil && (m.refererKey == 0 || !servedTo(before, m.refererKey)) { // not from the console of the gateway
+			c.ask(f)
+		}
 	case !e.missing():
-		if f.size > 0 && !e.field.has(fieldStatic) {
-			s.showed(f.path, f.size)
+		if f.size > 0 && !f.part && !f.stray && !e.field.has(fieldStatic) && !e.field.has(fieldAPI) {
+			s.showed(path, f.size)
 		}
 		return nil, nil
 	}
 
-	known, judged := s.missing, s.clients
-	if !s.named {
-		known = nil
-		if !obs.SharedSource {
-			known = refusedOf(events)
-		}
-	}
-	if !s.named || !news { // nothing new about the other clients
+	judged := s.clients
+	if !news { // nothing new about the other clients
 		judged = nil
 		if c != nil {
 			judged = []*fileClient{c}
 		}
 	}
 	for _, c := range judged {
-		if s.judge(c, known, cutoff) {
+		c.bot = c.bot || c.key == client && e.crawler
+		if s.judge(c, cutoff) && !c.bot {
 			takers = append(takers, c.key)
 		}
 		given = append(given, s.tell(c)...)
@@ -285,102 +233,150 @@ func (w *fileWatch) observe(obs *ProbeObservation, m *RequestMarkers, client str
 	return given, takers
 }
 
-// hasSignedIn reports whether the client got something with the name of a user that it had been turned down for before. A web
-// server that needs no password logs any name.
-func hasSignedIn(events []longHorizonProbe) bool {
-	asked := make(map[string]bool)
-	for i := range events {
-		switch ev := &events[i]; {
-		case ev.statusReturned == 401:
-			asked[ev.normalizedRoute] = true
-		case ev.hasUser && asked[ev.normalizedRoute] && ev.statusReturned < 400:
-			return true
-		}
+// linked reports a download that a page of the site led to, other than its start page or the list of the files in the folder.
+func linked(path string, m *RequestMarkers, before []longHorizonProbe) bool {
+	folder := path[:max(1, strings.LastIndexByte(path, '/'))]
+	return m.refererKey != 0 && m.refererKey != markerHash("/") && m.refererKey != markerHash(folder) && servedTo(before, m.refererKey)
+}
+
+// lock remembers a path that needs a password.
+func (s *siteFiles) lock(path string) {
+	if len(s.locked) < maxSiteFiles {
+		s.locked[strings.Clone(path)] = true
 	}
-	return false
+}
+
+// covered reports whether the file or a folder above it needs a password.
+func (s *siteFiles) covered(path string) bool {
+	for path != "" && !s.locked[path] {
+		path = path[:strings.LastIndexByte(path, '/')]
+	}
+	return path != "" || s.locked["/"]
+}
+
+// signedIn reports whether the client got something with the name of a user that it had been turned down for before. A web
+// server that needs no password logs any name.
+func (s *siteFiles) signedIn(client string, e *longHorizonProbe, before []longHorizonProbe) bool {
+	last, known := s.users[client]
+	if !known || e.ts.Sub(last) >= staysSignedIn {
+		if e.statusReturned >= 400 || !slices.ContainsFunc(before, func(o longHorizonProbe) bool {
+			return o.statusReturned == 401 && o.method == e.method && o.normalizedRoute == e.normalizedRoute
+		}) {
+			return false
+		}
+		if len(s.users) >= maxSiteUsers {
+			maps.DeleteFunc(s.users, func(_ string, last time.Time) bool { return e.ts.Sub(last) >= staysSignedIn })
+		}
+		if len(s.users) >= maxSiteUsers {
+			clear(s.users)
+		}
+		client = strings.Clone(client)
+	}
+	s.users[client] = e.ts
+	return true
 }
 
 // judge finds out which answers to a client are files. It reports a client that got a secret and asked for another one, or
 // that uses the AI gateway whose settings it got.
-func (s *siteFiles) judge(c *fileClient, known refusals, cutoff time.Time) bool {
-	var got []*askedFile // without the pages of the site
-	names, asked, wanted := make(map[string]bool), make(map[string]bool), make(map[string]bool)
-	unheard := false // wants a secret that the owner has not heard of from somebody else
+func (s *siteFiles) judge(c *fileClient, cutoff time.Time) bool {
+	var got []*askedFile           // without the pages of the site
+	names := make(map[string]bool) // of those
+	uses := make(map[string]bool)  // the routes of the gateway
+	asked, wanted := make(map[string]bool), make(map[string]bool)
 	for i := range c.files {
 		f := &c.files[i]
 		if f.at.Before(cutoff) {
 			continue
 		}
-		if f.kind != "" {
-			asked[f.kind] = true
+		if f.kind == "" {
+			uses[strings.TrimPrefix(strings.TrimPrefix(f.path, "/v1"), "/v2")] = true
+			continue
 		}
-		if f.secret() {
+		if asked[f.kind] = true; s.secret(f) && !f.user {
 			wanted[f.kind] = true
-			first := s.files[f.path].first
-			unheard = unheard || first == "" || first == c.key
 		}
-		if f.size > 0 && !s.isPage(f.size) {
+		if f.size >= minFileBytes && !s.isPage(f) {
 			got = append(got, f)
 			names[f.name()] = true
 		}
 	}
-	page := func(f *askedFile) bool {
-		return slices.ContainsFunc(got, func(o *askedFile) bool { return o.name() != f.name() && alike(o.size, f.size) })
-	}
-	pages := slices.ContainsFunc(got, page)
-	var settings *askedFile
-	secrets, sure := make(map[string]bool), false // sure that one of them is no page
-	for _, f := range got {
-		f.real = f.real || known.tell(f.path) || !c.hides && !page(f) && (pages || len(names) >= minFileAnswers)
-		if f.secret() {
-			secrets[f.kind] = true
-			sure = sure || f.real
+	page := func(f *askedFile, same func(x, y int) bool) bool {
+		copies := 0
+		for _, o := range got {
+			if o == f || o.part || f.part || !same(o.size, f.size) {
+				continue
+			}
+			if copies++; o.name() != f.name() || copies >= maxCopies {
+				return true
+			}
 		}
+		return false
+	}
+	pages := slices.ContainsFunc(got, func(f *askedFile) bool { return page(f, alike) })
+	var settings *askedFile
+	secrets, real, unheard := make(map[string]bool), false, false
+	for _, f := range got {
+		known, sure := s.missing.tell(f.path)
+		if f.stray {
+			known = false
+		} else if !s.named || !sure { // the names can have been those of another site, or the exceptions
+			known = known && !s.maybePage(f)
+		}
+		f.real = known && !page(f, near) || !c.hides && !page(f, alike) && (pages || len(names) >= minFileAnswers)
 		if f.kind == kindGateway && f.real {
 			settings = f
+		}
+		if s.secret(f) && !f.user {
+			secrets[f.kind] = true
+			real = real || f.real
+			first := s.files[f.path].first
+			unheard = unheard || first == "" || first == c.key
 		}
 	}
 	if c.hides {
 		return false
 	}
 	if !pages && len(secrets) >= 2 { // whatever the site does, only one of them can be a page
-		sure = true
+		real = true
 	}
-	return unheard && len(wanted) >= 2 && sure || settings != nil && slices.ContainsFunc(got, func(f *askedFile) bool {
-		return f.kind == "" && (f.agent == settings.agent || len(asked) >= 2)
-	})
+	return unheard && len(wanted) >= 2 && real || settings != nil && (len(uses) >= 2 || len(uses) == 1 && len(asked) >= 2 ||
+		slices.ContainsFunc(c.files, func(f askedFile) bool { return f.kind == "" && f.agent != 0 && f.agent == settings.agent }))
 }
+
+// near reports whether answers of these sizes to different names are the same page, on a site that has others.
+func near(x, y int) bool { return max(x-y, y-x) <= samePage }
 
 // alike reports whether answers of these sizes to different names can be the same page. It can contain the name, and what a
 // big page shows changes.
 func alike(x, y int) bool {
 	big := max(x, y)
-	near := max(64, big/20)
-	if big > 8<<10 {
-		near = big / 4
+	limit := max(64, big/20)
+	if big > 4<<10 {
+		limit = big / 4
 	}
-	return max(x-y, y-x) <= near
+	return max(x-y, y-x) <= limit
 }
 
 // secret reports a file that nobody publishes on purpose.
-func (f *askedFile) secret() bool { return f.kind != "" && !f.public }
+func (s *siteFiles) secret(f *askedFile) bool { return f.kind != "" && (!f.public || s.gateway) }
 
 // tell returns the files for the owner that the client got.
 func (s *siteFiles) tell(c *fileClient) []GivenFile {
 	var out []GivenFile
 	for i := range c.files {
 		f := &c.files[i]
-		if !f.real || f.told || !f.secret() {
+		if !f.real || f.told || !s.secret(f) {
 			continue
 		}
 		f.told = true
-		if site := s.files[f.path]; site.first == "" {
-			site.first = c.key
+		site := s.files[f.path]
+		if site.first == "" {
+			site = siteFile{first: c.key, shown: f.shown}
 			s.setFile(f.path, site)
 		}
-		g := GivenFile{Path: f.path, Client: c.key, At: f.at}
-		if strings.EqualFold(f.shown, f.path) {
-			g.Path = f.shown
+		g := GivenFile{Path: f.shown, Client: strings.TrimPrefix(c.key, unsureMark), At: f.at, WithName: f.user}
+		if f.folder { // the owner has to hide all of it, and need not hear of each file
+			g.Path = site.shown
 		}
 		if c.hides {
 			g.Client = ""
@@ -410,7 +406,7 @@ func (w *fileWatch) site(host, log string) *siteFiles {
 		if w.sites == nil {
 			w.sites = make(map[string]*siteFiles)
 		}
-		s = &siteFiles{named: host != "", missing: make(refusals), files: make(map[string]siteFile)}
+		s = &siteFiles{named: host != "", missing: make(refusals), files: make(map[string]siteFile), locked: make(map[string]bool), users: make(map[string]time.Time)}
 		w.sites[strings.Clone(key)] = s
 	}
 	s.turn = w.turn
@@ -426,18 +422,37 @@ func (s *siteFiles) setFile(path string, f siteFile) {
 
 // showed remembers the size of an answer that is not a file with passwords or keys.
 func (s *siteFiles) showed(path string, size int) {
-	p := pageSize{size: size, path: markerHash(path), often: path == "/"}
+	switch path[strings.LastIndexByte(path, '/')+1:] {
+	case "index.html", "index.htm", "index.php", "index.nginx-debian.html":
+		path = path[:max(1, strings.LastIndexByte(path, '/'))]
+	}
+	p := pageSize{size: size}
 	if i := slices.IndexFunc(s.pages, func(o pageSize) bool { return o.size == size }); i >= 0 {
-		p.often = p.often || s.pages[i].often || s.pages[i].path != p.path
+		p = s.pages[i]
 		s.pages = slices.Delete(s.pages, i, i+1)
 	} else if len(s.pages) >= maxPageSizes {
-		s.pages = slices.Delete(s.pages, 0, 1)
+		rare := slices.IndexFunc(s.pages, func(o pageSize) bool { return !o.start && len(o.names) == 1 })
+		s.pages = slices.Delete(s.pages, max(rare, 0), max(rare, 0)+1)
+	}
+	p.start = p.start || path == "/"
+	if name := markerHash(path); !p.common() && !slices.Contains(p.names, name) {
+		p.names = append(p.names, name)
 	}
 	s.pages = append(s.pages, p)
 }
 
-func (s *siteFiles) isPage(size int) bool {
-	return slices.ContainsFunc(s.pages, func(p pageSize) bool { return p.size == size && p.often })
+// isPage reports an answer as big as the start page, or as one that several names led to.
+func (s *siteFiles) isPage(f *askedFile) bool {
+	return !f.part && slices.ContainsFunc(s.pages, func(p pageSize) bool {
+		return p.size == f.size && (p.start || len(p.names) > 1) || near(p.size, f.size) && (p.start || p.common())
+	})
+}
+
+// maybePage reports an answer that can be a page of the site which others got compressed.
+func (s *siteFiles) maybePage(f *askedFile) bool {
+	return slices.ContainsFunc(s.pages, func(p pageSize) bool {
+		return p.common() && p.size >= minPageBytes && f.size > p.size && f.size <= maxPageGrowth*p.size
+	})
 }
 
 func (s *siteFiles) client(key string) *fileClient {
@@ -462,8 +477,14 @@ func (s *siteFiles) newClient(key string, hides bool) *fileClient {
 // ask remembers what a client asked for, and the latest answer with the file.
 func (c *fileClient) ask(f askedFile) {
 	if i := slices.IndexFunc(c.files, func(o askedFile) bool { return o.path == f.path }); i >= 0 {
-		if f.size == 0 && c.files[i].size > 0 {
+		o := c.files[i]
+		switch {
+		case f.size == 0 && o.size > 0:
 			return
+		case f.part && o.part: // the next part of it
+			f.size, f.told = f.size+o.size, o.told
+		case f.folder:
+			f.size, f.told = max(f.size, o.size), o.told
 		}
 		c.files = slices.Delete(c.files, i, i+1)
 	} else if len(c.files) >= maxClientFiles {
@@ -497,7 +518,8 @@ func isGatewayTestBurst(events []longHorizonProbe) bool {
 	tests := 0
 	for i := range events {
 		ev := &events[i]
-		if ev.normalizedRoute == last.normalizedRoute && ev.method == "POST" && !isRejectedStatus(ev.statusReturned) && last.ts.Sub(ev.ts) < gatewayTestWindow {
+		turnedDown := isRejectedStatus(ev.statusReturned) || ev.statusReturned == 429 || siteDown(ev.statusReturned)
+		if ev.normalizedRoute == last.normalizedRoute && ev.method == "POST" && !turnedDown && last.ts.Sub(ev.ts) < gatewayTestWindow {
 			tests++
 		}
 	}

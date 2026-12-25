@@ -36,7 +36,7 @@ v0.2 adds egress audit, Cloudflare, ChatOps, Linear, CI gates, and a read-only W
 | `internal/ztv2` | Full 6-law engine (`EvaluateAllLaws`), opt-in `ZT-04` TCP-handshake east-west collector, and static-only `ZT-05` route and token policy collector |
 | `internal/remediation` | Deterministic `RemediationTemplate` library and `--no-llm` factual explanation formatter |
 | `internal/traps` | Module 5 trap recommender, 4 two-tier `TrapPlugin` implementations, human-executed bundle planner (`deploy.sh`, `rollback.sh`, defanged diff), and HMAC-verified HTTP callback receiver |
-| `internal/containment` | Direct blocking: candidates from findings and decoy events, the deterministic execute / ask / refuse classifier with the anti-lockout guard, the enforcer (ledger before action, TTL renewal and expiry, approval queue, multi-step rollback), and the typed `KYUU-ENFORCE/1` request and receipt |
+| `internal/containment` | Direct blocking: candidates from findings and decoy events, the deterministic execute / ask / refuse classifier with the anti-lockout guard, the enforcer (ledger before action, trial, TTL renewal and expiry, approval queue, multi-step rollback, comparison of the records with the servers every minute), and the typed `KYUU-ENFORCE/1` request and receipt |
 | `internal/aiapps` | Open WebUI and LiteLLM admin API clients used by direct blocking: disable and restore tools and functions, block and unblock virtual keys by stored hash or fingerprint |
 | `internal/llm` | Module 6 two-layer semantic placeholder `Redactor`, untrusted delimiter and strict JSON schema guard, Claude (official Anthropic Go SDK), OpenAI-compatible (OpenAI, Gemini, DeepSeek, vLLM), Ollama and opt-in CLI clients (Claude Code, Codex, Antigravity), offline API-key provider detection, token budget enforcement and read-only `AskEngine` |
 | `internal/ui` / `internal/i18n` | Myntra four-tier surface tokens, risk color mapping, TrueColor / 16-color / `NO_COLOR` terminal renderer, English-first catalog, and copy validator |
@@ -146,7 +146,8 @@ Because a blue-team tool aggregates credentials across every monitored host and 
 ### Write channel (v0.5)
 
 - `kyuu-target-init.sh --enforce` creates a separate `kyuu-enforce` user with its own key. Its `authorized_keys` is owned by `root` and forces `/usr/bin/sudo -n /usr/local/sbin/kyuu-enforce` with `no-pty`, `no-port-forwarding`, `no-agent-forwarding`, `no-X11-forwarding`, and `no-user-rc`. `/etc/sudoers.d/kyuu-enforce` (`0440`, checked with `visudo -cf`) allows only that script, as `root`, without arguments, and keeps `SSH_CLIENT`.
-- `kyuu-enforce` reads one `KYUU-ENFORCE/1` request on stdin: a fixed set of keys, each validated, no duplicates, no shell evaluation. It changes only the `KYUU-IN`, `KYUU-OUT`, and `KYUU-FWD` chains (jumped to from `INPUT`, `OUTPUT`, and `DOCKER-USER`); every rule carries the action ID as a comment and an `xt_time` `--datestop`. It refuses SSH ports, protected ranges, the address in `SSH_CLIENT`, networks wider than IPv4 /8 or IPv6 /32, and expiries more than 7 days ahead, and removes its own rules when a request fails halfway.
+- `kyuu-enforce` reads one `KYUU-ENFORCE/1` request on stdin: a fixed set of keys, each validated, no duplicates, no shell evaluation. With `nft` it changes only the table `inet kyuu`, one action in one transaction, and a set with a timeout ends the rules. Without `nft`, and for out-of-band egress, it changes only the chains `KYUU-IN`, `KYUU-OUT`, and `KYUU-FWD` (jumped to from `INPUT`, `OUTPUT`, and `DOCKER-USER`) with one `iptables-restore` for each family, and `xt_time` `--datestop` ends the rules. Every rule carries the action ID as a comment. A published container port is matched by its port on the host. The script refuses SSH ports, protected ranges, the address in `SSH_CLIENT`, networks wider than IPv4 /8 or IPv6 /32, and lifetimes of more than 7 days, and removes its own rules when a request fails halfway.
+- `list` returns the actions that are in effect, `logins` who is logged in to the server and which addresses logged in with a key, `off` removes everything of KYUU. A receipt says what is left when a removal fails.
 - The write channel verifies host keys exactly like collection and never uses the read-only key or an SSH agent.
 
 ### Read-only API collection (v0.2, v0.3)
@@ -560,7 +561,7 @@ A message becomes one of five topics: check, most urgent, intrusion, fix, alert.
 | Fix, alert | Enforcement for the active findings, plus commands for the rest |
 
 - Agents read stored facts and propose. Only the enforcer changes anything, through the same classifier and limits as `kyuu enforce`.
-- `approve_only` queues every block for a person. The console can choose a stricter mode than `kyuu.yaml`, never a looser one.
+- `approve_only`, the default, queues every block for a person. The console can choose a stricter mode than `kyuu.yaml`, never a looser one.
 - Conversations, response steps, and the chosen AI are kept in `console.json` next to the database (`0600`): 50 conversations, 200 messages each. Three runs at a time, 20 minutes each.
 
 ---

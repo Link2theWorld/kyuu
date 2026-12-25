@@ -487,7 +487,7 @@ import { noteCopy } from "./notes.js";
       for (const page of ["overview", "alerts"]) {
         await visit(page);
         if (page === "overview") get("[data-audit]").click();
-        await until(() => get("[data-audit]").disabled && get("[data-audit]").ariaLabel === t("auditing"), "an audit on " + page);
+        await until(() => get("[data-audit]").ariaDisabled === "true" && get("[data-audit]").ariaLabel === t("auditing"), "an audit on " + page);
       }
       await visit("intrusions");
       get('[data-step="0"]').click();

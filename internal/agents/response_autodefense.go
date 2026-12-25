@@ -129,14 +129,7 @@ func registerAutoDefenseTools(reg *ToolRegistry, bb *Blackboard, providers Provi
 			if mode == core.AutoDefenseModeObserve || mode == core.AutoDefenseModeDryRun {
 				spec.DryRun = true
 			}
-			// A network has other people in it, so a rule about one is for a person to decide, as in the firewall.
-			network := slices.ContainsFunc(spec.Predicate.SourceCIDRs, func(source string) bool {
-				p, err := core.ParseAddrOrPrefix(source)
-				return err != nil || !oneClient(p)
-			})
-			if (mode == core.AutoDefenseModeApproveOnly || network || askFirst(bb)) && !spec.DryRun {
-				spec.ApproveOnly = true
-			}
+			spec.ApproveOnly = mode == core.AutoDefenseModeApproveOnly && !spec.DryRun
 
 			res, err := providers.WAF.UpsertWAFRule(ctx, spec)
 			if err != nil {
@@ -171,9 +164,7 @@ func registerAutoDefenseTools(reg *ToolRegistry, bb *Blackboard, providers Provi
 			if mode == core.AutoDefenseModeObserve || mode == core.AutoDefenseModeDryRun {
 				spec.DryRun = true
 			}
-			if (mode == core.AutoDefenseModeApproveOnly || askFirst(bb)) && !spec.DryRun {
-				spec.ApproveOnly = true
-			}
+			spec.ApproveOnly = mode == core.AutoDefenseModeApproveOnly && !spec.DryRun
 
 			res, err := providers.Firewall.HotDeployFirewallRule(ctx, target, spec)
 			if err != nil {
@@ -381,7 +372,7 @@ func buildDeterministicWAFPlan(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 			"action":        bypassAction,
 			"header_exists": hdrs,
 			"ttl":           ttlStr,
-			"reason":        fmt.Sprintf("Anti-ARTEX proxy-bypass header defense (%s, confidence=%d, bundle=%s)", a.Category, a.Confidence, a.BundleID),
+			"reason":        whatFor(a),
 			"description":   fmt.Sprintf("kyuu anti-artex proxy-bypass: %s", a.BundleID),
 			"anomaly_id":    a.BundleID,
 		}
@@ -402,15 +393,47 @@ func buildDeterministicWAFPlan(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 	return out
 }
 
-// askFirst reports a mission about nothing that KYUU may act on without a person.
-func askFirst(bb *Blackboard) bool {
-	anomalies := bb.Anomalies()
-	return len(anomalies) > 0 && !slices.ContainsFunc(anomalies, func(a AnomalySummary) bool { return !a.AskFirst })
+// ruleEvidence returns what the anomalies say about a rule against these sources. A person decides when every anomaly about
+// them asks for one. A rule without a source is judged by all of the anomalies, and is no part of an attack.
+func ruleEvidence(anomalies []AnomalySummary, sources []string) RuleEvidence {
+	ev := RuleEvidence{Confirmed: len(sources) > 0}
+	for _, source := range sources {
+		shows := func(a AnomalySummary) bool { return a.SourceVerified && a.names(source) }
+		ev.Confirmed = ev.Confirmed && slices.ContainsFunc(anomalies, shows)
+	}
+	asks := true
+	for _, a := range anomalies {
+		if len(sources) > 0 && !slices.ContainsFunc(sources, a.names) {
+			continue
+		}
+		if len(sources) > 0 && a.Deed.Worse(ev.Deed) {
+			ev.Deed = a.Deed
+		}
+		ev.Ask = core.AskReason(firstNonEmpty(string(ev.Ask), string(a.AskFirst)))
+		asks = asks && a.AskFirst != ""
+	}
+	if !asks {
+		ev.Ask = ""
+	}
+	return ev
 }
 
-// oneClient reports a source no larger than what one customer of a provider gets.
-func oneClient(source netip.Prefix) bool {
-	return source.Bits() >= core.ClientNetwork(source.Addr()).Bits()
+// names reports whether the anomaly is about this source.
+func (a AnomalySummary) names(source string) bool {
+	p, err := core.ParseAddrOrPrefix(source)
+	return err == nil && slices.ContainsFunc(slices.Concat(a.SourceIPs, a.SourceCIDRs), func(s string) bool {
+		seen, err := core.ParseAddrOrPrefix(s)
+		return err == nil && (seen == p || core.OneClient(p) && core.ClientNetwork(seen.Addr()) == p)
+	})
+}
+
+// whatFor says what an action is for, in words that the owner of the server knows.
+func whatFor(a AnomalySummary) string {
+	what := a.Deed.String()
+	if cameOnce(a) || what == "" {
+		return firstNonEmpty(a.Summary, "Signs of an attack: "+a.Category)
+	}
+	return strings.ToUpper(what[:1]) + what[1:]
 }
 
 // cameOnce reports an anomaly about many clients that sent a request or two each. Its summary says what they did.
@@ -438,6 +461,9 @@ func buildDeterministicWAFArgs(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 		addCIDR(c)
 	}
 	for _, ip := range a.SourceIPs {
+		if addr, err := netip.ParseAddr(ip); err == nil {
+			ip = core.ClientNetwork(addr).String() // the rule leaves out the addresses that are never blocked
+		}
 		addCIDR(ip)
 	}
 
@@ -497,15 +523,11 @@ func buildDeterministicWAFArgs(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 		}
 	}
 
-	reason := fmt.Sprintf("Autonomous mitigation for %s (%s, confidence=%d, bundle=%s)", a.Category, a.Severity, a.Confidence, a.BundleID)
-	if cameOnce(a) {
-		reason = a.Summary
-	}
 	args := map[string]any{
 		"backend":     firstNonEmpty(policy.WAFBackend, "auto"),
 		"action":      action,
 		"ttl":         ttlStr,
-		"reason":      reason,
+		"reason":      whatFor(a),
 		"description": fmt.Sprintf("kyuu auto-defense: %s (%s)", a.Category, a.BundleID),
 		"anomaly_id":  a.BundleID,
 	}
@@ -541,10 +563,7 @@ func buildDeterministicWAFArgs(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 func buildDeterministicFirewallArgs(a AnomalySummary, target TargetSpec, policy AutoDefensePolicy, ttlStr string) []map[string]any {
 	var out []map[string]any
 	targetID := firstNonEmpty(a.TargetID, target.TargetID, target.Host)
-	reason := fmt.Sprintf("Autonomous firewall hot-deploy for %s (%s, bundle=%s)", a.Category, a.Severity, a.BundleID)
-	if cameOnce(a) {
-		reason = a.Summary
-	}
+	reason := whatFor(a)
 
 	// Host compromise with OOB exfiltration domain -> block_oob_egress.
 	if a.Category == "host_compromise" && sliceContainsString(a.Signals, "oob_exfiltration_endpoint") && a.Hostname != "" {
@@ -720,6 +739,8 @@ func parseWAFRuleSpecArgs(bb *Blackboard, args map[string]any, previewOnly bool)
 		Reason:      core.SanitizeUntrustedText(firstNonEmpty(strArg(args, "reason"), "autonomous anomaly mitigation"), 240),
 		DryRun:      dryRun,
 		AnomalyID:   strArg(args, "anomaly_id"),
+
+		RuleEvidence: ruleEvidence(bb.Anomalies(), pred.SourceCIDRs),
 	}, nil
 }
 
@@ -784,7 +805,13 @@ func parseFirewallRuleSpecArgs(bb *Blackboard, args map[string]any) (FirewallRul
 	target := bb.Target()
 	targetID := firstNonEmpty(strArg(args, "target_id"), target.TargetID)
 	target.TargetID = targetID
-	confirmed, severity := deriveFirewallEvidenceAttributes(bb.Anomalies(), kind, source, domains)
+	var sources []string
+	if kind == "block_source" {
+		sources = []string{source}
+	}
+	evidence := ruleEvidence(bb.Anomalies(), sources)
+	var severity core.RiskLevel
+	evidence.Confirmed, severity = deriveFirewallEvidenceAttributes(bb.Anomalies(), kind, source, domains)
 
 	return FirewallRuleSpec{
 		TargetID:   targetID,
@@ -800,8 +827,9 @@ func parseFirewallRuleSpecArgs(bb *Blackboard, args map[string]any) (FirewallRul
 		Reason:     core.SanitizeUntrustedText(firstNonEmpty(strArg(args, "reason"), "autonomous firewall hot-deploy"), 240),
 		DryRun:     boolArg(args, "dry_run"),
 		AnomalyID:  strArg(args, "anomaly_id"),
-		Confirmed:  confirmed,
 		Severity:   severity,
+
+		RuleEvidence: evidence,
 	}, target, nil
 }
 
@@ -845,7 +873,7 @@ func deriveFirewallEvidenceAttributes(anomalies []AnomalySummary, kind, source s
 			if a.Severity.Weight() > matchedSev.Weight() {
 				matchedSev = a.Severity
 			}
-			if a.SourceVerified && (a.Category != "distributed_replay" || !oneClient(reqPfx)) {
+			if a.SourceVerified && (a.Category != "distributed_replay" || !core.OneClient(reqPfx)) {
 				matchedConfirmed = true
 			}
 		}

@@ -1,0 +1,161 @@
+// Blocking: how the rules on the servers compare with the records, what a card says about an action, and the addresses
+// that KYUU does not block by itself.
+import { COPY_KEYS, fill } from './i18n.js';
+import { html, put } from './html.js';
+import { icon } from './icons.js';
+
+// UI copy. Each entry is [zh, en, ko, ja].
+const T = {
+  // Records and rules
+  same: ['账本 {ledger} 条，真实 {rules} 条，相差 {differ}', '{ledger} in the records, {rules} on the servers, difference {differ}', '기록 {ledger}건, 서버 {rules}건, 차이 {differ}', '記録 {ledger} 件、サーバー {rules} 件、差 {differ}'],
+  comparedAt: ['{time}核对', 'Compared {time}', '{time} 대조', '{time}に照合'],
+  readLast: ['上次读到是{time}', 'Last read {time}', '마지막으로 읽은 때: {time}', '最後に読み取り: {time}'],
+  neverRead: ['还没读到过', 'Not read yet', '아직 읽지 못함', 'まだ読み取れていません'],
+  apart: ['相差 {n}', 'Difference {n}', '차이 {n}', '差 {n}'],
+  auto: ['近 30 天自动拦截 {n} 次，错了 {m} 次', '{n} automatic blocks in 30 days, {m} wrong', '최근 30일 자동 차단 {n}회, 잘못된 차단 {m}회', '過去 30 日の自動ブロック {n} 回、誤り {m} 回'],
+
+  // Why something could not be done on a server. Other reasons use the copy under "w:".
+  'f:journal': ['读不到登录记录', 'The login records cannot be read', '로그인 기록을 읽을 수 없음', 'ログイン記録を読み取れません'],
+  'f:ss': ['缺少 ss 命令', 'The command ss is missing', 'ss 명령이 없음', 'ss コマンドがありません'],
+  'f:other': ['运行 kyuu enforce status 看原因', 'Run kyuu enforce status for the reason', 'kyuu enforce status를 실행해 원인 확인', 'kyuu enforce status を実行して原因を確認'],
+
+  // States of an open action
+  undoing: ['还没撤掉，KYUU 每分钟再试一次', 'Not undone yet. KYUU tries again every minute', '아직 해제되지 않음. KYUU가 1분마다 다시 시도', 'まだ解除できていません。KYUU が 1 分ごとに再試行します'],
+  trial: ['试用中，服务器和网站都正常才会留下', 'On trial. It stays if the server and its sites still answer', '시험 중. 서버와 사이트가 정상이면 유지', '試用中。サーバーとサイトが正常なら残します'],
+  unsure: ['结果还没确认，KYUU 每分钟核对一次', 'Not confirmed yet. KYUU checks every minute', '아직 확인되지 않음. KYUU가 1분마다 확인', '結果は未確認です。KYUU が 1 分ごとに確認します'],
+  skipped: ['试用时没检查：{list}', 'Not checked during the trial: {list}', '시험 때 확인하지 못함: {list}', '試用時に未確認: {list}'],
+  'n:login': ['能不能登录服务器', 'logging in to the server', '서버 로그인', 'サーバーへのログイン'],
+  'n:sites': ['网站', 'the sites', '사이트', 'サイト'],
+  'n:logins': ['谁正登录着', 'who is logged in', '로그인 중인 사람', 'ログイン中の人'],
+
+  // Why an action was wrong
+  'e:mistake': ['封错了，已撤回', 'Blocked by mistake, undone', '잘못 차단하여 되돌림', '誤ったブロックのため取り消し'],
+  'e:owner': ['是你的地址，已撤回', 'Your address, undone', '내 주소여서 되돌림', 'あなたのアドレスのため取り消し'],
+  'e:worse': ['服务器或网站打不开了，已撤回', 'The server or a site stopped answering, undone', '서버나 사이트가 응답하지 않아 되돌림', 'サーバーかサイトが応答しなくなったため取り消し'],
+
+  // Why KYUU acts, or asks first
+  'y:decoy_used': ['它用了诱饵', 'It used a decoy', '미끼를 사용함', 'おとりを使いました'],
+  'y:attack_seen': ['日志里有它的攻击', 'The logs show an attack from it', '로그에 이 주소의 공격이 있음', 'ログにこのアドレスからの攻撃があります'],
+  'y:anomaly_rate_limit': ['日志里有对这个端口的攻击', 'The logs show an attack on this port', '로그에 이 포트에 대한 공격이 있음', 'ログにこのポートへの攻撃があります'],
+  'y:no_auth': ['这个服务不用登录就能用', 'The service works without a login', '로그인 없이 쓸 수 있는 서비스', 'ログインなしで使えるサービスです'],
+  'y:oob_core_host': ['服务器连过攻击者常用的收信网站', 'The server contacted a site that attackers use to receive data', '서버가 공격자가 데이터를 받을 때 쓰는 사이트에 접속함', 'サーバーが攻撃者のデータ受信に使われるサイトへ接続しました'],
+  'y:critical_reversible': ['有入侵迹象', 'There are signs of a break-in', '침입 징후가 있음', '侵入の兆候があります'],
+  'y:rule_allow': ['kyuu.yaml 里的规则允许', 'A rule in kyuu.yaml allows it', 'kyuu.yaml의 규칙이 허용함', 'kyuu.yaml のルールで許可されています'],
+  'y:by_hand': ['手动执行', 'Started by a person', '사람이 직접 실행함', '人が実行しました'],
+  'y:owner_address': ['这是你的地址', 'This is your address', '내 주소', 'あなたのアドレスです'],
+  'y:visitors_address': ['很多访客共用这个地址', 'Many visitors share this address', '여러 방문자가 함께 쓰는 주소', '多くの訪問者が共用するアドレスです'],
+  'y:undone_before': ['上次拦截被撤回了', 'The last block was undone', '지난번 차단은 되돌려짐', '前回のブロックは取り消されました'],
+  'y:worse_before': ['上次拦截后，服务器或网站打不开', 'After the last block the server or a site did not answer', '지난번 차단 뒤 서버나 사이트가 응답하지 않음', '前回のブロック後、サーバーかサイトが応答しませんでした'],
+  'y:no_expiry': ['这台机器的防火墙不能到时自动解除', 'The firewall of this machine cannot lift it by itself', '이 컴퓨터의 방화벽은 시간이 되어도 스스로 해제하지 못함', 'このマシンのファイアウォールは時間が来ても自動で解除できません'],
+  'y:unconfirmed': ['来源地址还没核实', 'The source address is not verified', '출처 주소가 확인되지 않음', '送信元アドレスは未確認です'],
+  'y:network_range': ['这是一整段地址', 'This is a whole range of addresses', '주소 대역 전체', 'アドレス範囲全体です'],
+  'y:shared_range': ['这类地址由很多人共用', 'Many people share addresses like this', '여러 사람이 함께 쓰는 종류의 주소', '多くの人が共用する種類のアドレスです'],
+  'y:evidence_below_high': ['风险不算高', 'The risk is not high', '위험도가 높지 않음', 'リスクは高くありません'],
+  'y:auth_unknown': ['不确定这个服务要不要登录', 'It is not known whether the service needs a login', '이 서비스에 로그인이 필요한지 알 수 없음', 'このサービスにログインが必要か不明です'],
+  'y:non_core_host': ['这台服务器没有标为重要', 'The server is not marked as important', '중요 서버로 지정되지 않음', '重要なサーバーに指定されていません'],
+  'y:below_critical': ['迹象还不够明确', 'The signs are not clear enough', '징후가 아직 뚜렷하지 않음', '兆候はまだ明確ではありません'],
+  'y:irreversible': ['不能撤回', 'Cannot be undone', '되돌릴 수 없음', '取り消せません'],
+  'y:rule_ask': ['kyuu.yaml 里的规则要求先问你', 'A rule in kyuu.yaml asks you first', 'kyuu.yaml의 규칙에 따라 먼저 확인', 'kyuu.yaml のルールで先に確認します'],
+
+  // Addresses that KYUU does not block by itself
+  yours: ['这些是你', 'These are you', '내 주소', 'あなたのアドレス'],
+  asksFirst: ['要拦截这些地址，KYUU 会先问你', 'KYUU asks you before it blocks these addresses', '이 주소를 차단하기 전에 KYUU가 먼저 확인합니다', 'これらのアドレスをブロックする前に KYUU が確認します'],
+  noneYours: ['还没有认出你的地址', 'None of your addresses is known yet', '아직 알아낸 내 주소가 없음', 'あなたのアドレスはまだ見つかっていません'],
+  shared: ['很多访客共用的地址', 'Addresses that many visitors share', '여러 방문자가 함께 쓰는 주소', '多くの訪問者が共用するアドレス'],
+  'h:key': ['用钥匙登录过 {server}', 'Logged in to {server} with a key', '{server}에 키로 로그인함', '{server} に鍵でログイン'],
+  'h:console': ['用过这个控制台', 'Used this console', '이 콘솔을 사용함', 'このコンソールを使用'],
+  'h:hand': ['手动添加', 'Added by hand', '직접 추가함', '手動で追加'],
+  'h:password': ['正用密码登录着 {server}', 'Logged in to {server} now, with a password', '{server}에 비밀번호로 로그인 중', '{server} にパスワードでログイン中'],
+  'h:login': ['正登录着 {server}', 'Logged in to {server} now', '{server}에 로그인 중', '{server} にログイン中'],
+  'h:visitors': ['网站访客在用', 'Visitors of a site use it', '사이트 방문자가 사용함', 'サイトの訪問者が使用'],
+  lastSeen: ['最近一次是{time}', 'Last seen {time}', '마지막 사용: {time}', '最終確認: {time}'],
+  notMe: ['不是我', 'Not me', '내가 아님', '自分ではない'],
+  takeOff: ['去掉', 'Remove', '제거', '外す'],
+  addOne: ['加一个地址', 'Add an address', '주소 추가', 'アドレスを追加'],
+  add: ['添加', 'Add', '추가', '追加'],
+  takeOffTitle: ['去掉 {address}？以后 KYUU 可以直接拦截它', 'Remove {address}? KYUU can then block it by itself', '{address}을(를) 제거할까요? 이후 KYUU가 바로 차단할 수 있습니다', '{address} を外しますか？以後 KYUU が直接ブロックできます'],
+
+  // Undo
+  undoWhy: ['为什么撤回？', 'Why undo it?', '되돌리는 이유는?', '取り消す理由は？'],
+  mistake: ['封错了', 'Blocked by mistake', '잘못 차단함', '誤ったブロック'],
+  noNeed: ['不再需要', 'No longer needed', '더 이상 필요 없음', 'もう不要'],
+};
+const say = (t, key, v) => fill(T[key][t.at], v);
+// Copy for a name that the server sends, or nothing.
+const about = (t, kind, name, v) => (T[`${kind}:${name}`] ? say(t, `${kind}:${name}`, v) : '');
+const failure = (t, code, host) => (code === 'old_script' ? t('oldScript', { host }) : about(t, 'f', code) || (COPY_KEYS.includes(`w:${code}`) ? t(`w:${code}`) : say(t, 'f:other')));
+const join = (list) => list.filter(Boolean).join(' · ').replace(/[。.] · /g, ' · ');
+
+/* ---------- Records and rules ---------- */
+// The numbers are those of the servers that were read. The others are named: nobody knows what is on them.
+export function comparison(t, { rules }, when) {
+  const read = rules.filter((r) => r.read);
+  const sum = (k) => read.reduce((n, r) => n + r[k], 0);
+  const rows = rules.filter((r) => !r.read || r.why || r.logins === 'old_script').map((r) => html`<li class="row"><i class="dot miss"></i><span class="grow"><b>${r.id}</b><span class="sub">${join([
+    r.read && r.differ && say(t, 'apart', { n: r.differ }),
+    (r.why || r.logins === 'old_script') && failure(t, r.why || r.logins, r.id),
+    !r.read && (r.at ? say(t, 'readLast', { time: when(r.at) }) : say(t, 'neverRead')),
+  ])}</span></span></li>`);
+  const oldest = read.map((r) => r.at).sort()[0];
+  return html`${oldest ? html`<p class="hint">${say(t, 'same', { ledger: sum('ledger'), rules: sum('rules'), differ: sum('differ') })} <span class="muted">· ${say(t, 'comparedAt', { time: when(oldest) })}</span></p>` : ''}${rows.length ? html`<ul class="rows">${rows}</ul>` : ''}`;
+}
+// What KYUU did by itself, and what of it was wrong.
+export function automatic(t, d, card) {
+  if (!d.blocking.auto) return '';
+  const wrong = d.actions.filter((a) => a.auto && about(t, 'e', a.ended));
+  return html`<p class="muted hint">${say(t, 'auto', { n: d.blocking.auto, m: d.blocking.wrong })}</p>${wrong.length ? html`<div class="acts hint">${wrong.map(card)}</div>` : ''}`;
+}
+
+/* ---------- Actions ---------- */
+// Why KYUU acts or asks. A reason without copy says nothing.
+export const because = (t, a) => (a.owner && a.owner.how !== 'visitors'
+  ? join([say(t, 'y:owner_address'), sign(t, a.owner)])
+  : about(t, 'y', a.owner ? 'visitors_address' : a.reason));
+export const ending = (t, a) => about(t, 'e', a.ended);
+// An open action that no server has confirmed, or whose end none has.
+export const unsettled = (a) => a.state === 'undoing' || a.state === 'unsure';
+export function lines(t, a, when) {
+  const state = a.state
+    ? join([say(t, a.state), unsettled(a) && a.failure && failure(t, a.failure, a.target_id)])
+    : a.expires_at && t('lifts', { time: when(a.expires_at) });
+  const skipped = (a.not_checked || []).map((n) => about(t, 'n', n)).join(t.at % 3 ? ', ' : '、');
+  return [state, because(t, a), skipped && say(t, 'skipped', { list: skipped })].filter(Boolean).map((x) => html`<small>${x}</small>`);
+}
+
+/* ---------- Addresses ---------- */
+const sign = (t, o) => about(t, 'h', o.how, { server: o.server });
+// A login that is open now has no last time, and an address added by hand was not seen.
+const seen = (t, o, when) => ['key', 'console', 'visitors'].includes(o.how) && say(t, 'lastSeen', { time: when(o.last) });
+export function owners(t, d, head, when) {
+  const { rules, owners: all, enabled } = d.blocking;
+  if (!enabled && !all.length && !rules.length) return '';
+  const list = (rows, label) => html`<ul class="rows">${rows.map((o) => html`<li class="row"><i class="dot good"></i><span class="grow"><b>${o.address}</b><span class="sub">${join([sign(t, o), seen(t, o, when)])}</span></span>${d.interactive ? html`<button class="btn small quiet" data-owner="${o.address}">${say(t, label)}</button>` : ''}</li>`)}</ul>`;
+  const mine = all.filter((o) => o.how !== 'visitors');
+  const visitors = all.filter((o) => o.how === 'visitors');
+  const unread = rules.filter((r) => r.logins && r.logins !== 'old_script');
+  return html`<section class="card c12">${head('person', say(t, 'yours'))}<p class="muted">${say(t, mine.length ? 'asksFirst' : 'noneYours')}</p>${list(mine, 'notMe')}
+    ${unread.length ? html`<ul class="rows">${unread.map((r) => html`<li class="row"><i class="dot miss"></i><span class="grow"><b>${r.id}</b><span class="sub">${failure(t, r.logins, r.id)}</span></span></li>`)}</ul>` : ''}
+    ${visitors.length ? html`<h3 class="hint">${say(t, 'shared')}</h3>${list(visitors, 'takeOff')}` : ''}
+    ${d.interactive ? html`<button class="btn small hint" data-owner="">${icon('plus', 18)}${say(t, 'addOne')}</button>` : ''}</section>`;
+}
+
+/* ---------- Questions ---------- */
+// Asks in the dialog. The answer is the value of the button, or '' when the person leaves.
+export function ask(box, title, buttons, field = '') {
+  put(box, html`<form method="dialog"><h2>${title}</h2>${field}<div>${buttons.map(([value, label]) => html`<button class="btn${value ? '' : ' quiet'}" value="${value}">${label}</button>`)}</div></form>`);
+  box.returnValue = '';
+  box.showModal();
+  return new Promise((done) => { box.onclose = () => done(box.returnValue); });
+}
+// What to send for a change of the list, or nothing.
+export async function askOwner(t, box, address) {
+  const cancel = ['', t('cancel')];
+  if (address) return await ask(box, say(t, 'takeOffTitle', { address }), [['yes', say(t, 'takeOff')], cancel]) && { address, remove: true };
+  const field = html`<input name="address" aria-label="${say(t, 'addOne')}" placeholder="192.0.2.10" autocomplete="off" spellcheck="false">`;
+  return await ask(box, say(t, 'addOne'), [['yes', say(t, 'add')], cancel], field) && { address: box.querySelector('input').value };
+}
+// What to send for an undo, or nothing.
+export async function askUndo(t, box) {
+  const why = await ask(box, say(t, 'undoWhy'), [['mistake', say(t, 'mistake')], ['done', say(t, 'noNeed')], ['', t('cancel')]]);
+  return why && (why === 'mistake' ? { reason: why } : {});
+}

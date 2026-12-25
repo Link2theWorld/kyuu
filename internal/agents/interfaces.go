@@ -467,8 +467,10 @@ type AnomalySummary struct {
 	FirstSeen          time.Time      `json:"first_seen,omitempty"`
 	LastSeen           time.Time      `json:"last_seen,omitempty"`
 	Summary            string         `json:"summary"`
-	// AskFirst leaves every action to a person: the source only touched decoys on the outside.
-	AskFirst bool `json:"ask_first,omitempty"`
+	// Deed is what the source did.
+	Deed core.Deed `json:"deed,omitempty"`
+	// AskFirst leaves every action to a person.
+	AskFirst core.AskReason `json:"ask_first,omitempty"`
 }
 
 // AutoDefensePolicy controls autonomous WAF rule modification and firewall hot-deployment guardrails.
@@ -553,6 +555,14 @@ type WAFRuleSpec struct {
 	DryRun      bool              `json:"dry_run,omitempty"`
 	ApproveOnly bool              `json:"approve_only,omitempty"`
 	AnomalyID   string            `json:"anomaly_id,omitempty"`
+	RuleEvidence
+}
+
+// RuleEvidence is what the anomalies of the mission say about a rule. A model has no say in it.
+type RuleEvidence struct {
+	Confirmed bool           `json:"-"` // the anomalies show the source of the rule for sure
+	Deed      core.Deed      `json:"-"` // what the sources did
+	Ask       core.AskReason `json:"-"` // why a person decides
 }
 
 // WAFLiveRule summarizes a live WAF rule inspected on Cloudflare or a local reverse proxy.
@@ -615,8 +625,8 @@ type FirewallRuleSpec struct {
 	DryRun      bool           `json:"dry_run,omitempty"`
 	ApproveOnly bool           `json:"approve_only,omitempty"`
 	AnomalyID   string         `json:"anomaly_id,omitempty"`
-	Confirmed   bool           `json:"-"` // derived locally from verified blackboard anomaly evidence; never LLM-supplied
 	Severity    core.RiskLevel `json:"-"` // derived locally from matched blackboard anomaly evidence
+	RuleEvidence
 }
 
 // FirewallLiveState summarizes the inspected firewall backend and currently active Kyuu-managed rules.

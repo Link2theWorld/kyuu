@@ -32,6 +32,24 @@ On GitHub, the workflow `Fix lab` runs for pull requests that change the lab or 
 
 A plan without commands has to give the reason that the setup expects. Once a person did what its notes say, the problem is gone, or the next plan holds commands. Where that ends the problem, the run also checks points 3 to 5.
 
+## Blocks
+
+`TestEnforce/<case>/<system>` lets KYUU change the firewall of such a server. The owner has set up the firewall that comes with the distribution: ufw on Ubuntu, `nftables.conf` on Debian, firewalld on the Red Hat family. `kyuu-target-init.sh --enforce` has added the write identity, and a second server in `kyuu.yaml` never answers.
+
+| Case | What happens |
+| --- | --- |
+| `guesser` | Somebody guesses passwords over SSH. `kyuu serve` blocks the address by itself. An open login of the administrator stays, and `--mistake` lets the address in again |
+| `owner` | The administrator types wrong passwords, and KYUU asks. A person approves a block of a network in which the administrator has an open login: it goes on, and a new one is refused |
+| `expiry` | The rules end while KYUU is off |
+| `lost-rules` | The owner loads his firewall again, runs `nft flush ruleset`, restarts the server. The rules come back with the same end |
+| `limit` | With a rate limit on port 80, a page with 70 files takes at most twice as long, and a flood does not get through |
+| `container-port` | Two containers have crossed ports. Closing one port closes the container behind it and no other |
+| `stop` | `kyuu enforce off` leaves nothing and names the server that does not answer. Nothing comes back |
+
+After each case the rules of the owner are the ones from before, and the administrator can log in.
+
+`go test ./internal/containment` plays blocks, undos, restarts, lost answers and wrong clocks against simulated servers in random orders. `KYUU_ORDERS` sets how many, and `KYUU_ORDER` plays one and prints what happens in it. `KYUU_STEPS` sets how many requests compare the simulated servers with `kyuu-enforce.sh`.
+
 ## Beyond Linux servers
 
 | What | How | Run |
@@ -55,6 +73,7 @@ A run at a stand-in checks that the audit finds the problem, that the commands e
 - One command line, joined by `Host.command`, that stops at the first step that fails. No editor, no question except the password of `sudo`.
 - `Undo` restores what was there. What it cannot restore is named in a note.
 - Values from the host go through `shellQuote` or a strict pattern.
+- Any account of the host can choose names of processes, files and directories. A command for root runs no program, follows no link and trusts no file that another account can replace.
 - What is no host gets a template of the type `remediation.Elsewhere`, whose finding holds all that the plan needs. Commands that run on the computer of the administrator stop with `false`, never with `exit`.
 - Notes are sentences in `internal/remediation/notes.go`, with translations in `internal/dashboard/assets/notes.js`. They state facts and actions.
 - A rule reports what the fix can end. When the problem is gone, so is the finding.

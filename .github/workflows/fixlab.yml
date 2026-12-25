@@ -36,6 +36,16 @@ jobs:
           - ZT-02/ssh-keys-only
           - NDAY-01/upgrade-package
           - NDAY-02/upgrade-dependency
+          - FIX-01/keep-change
+          - ID-01/remove-orphan-ssh-key
+          - ID-02/revoke-nopasswd-sudo
+          - ID-03/disable-legacy-account
+          - ZT-01/compose-secret-rotate
+          - ZT-01/default-password
+          - ZT-01/env-token-rotate
+          - ZT-01/secret-on-website
+          - ZT-02/ai-service-settings
+          - ZT-06/container-least-privilege
         system:
           - ubuntu-22.04
           - ubuntu-24.04

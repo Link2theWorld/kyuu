@@ -764,7 +764,7 @@ func (m *Model) requestEnforcementConfirm(recs []core.EnforcementRecord, kind Ac
 		return
 	}
 	rec := recs[m.EnforceCursor]
-	if rec.Status != requiredStatus {
+	if rec.Status != requiredStatus && !(requiredStatus == core.EnforcementActive && rec.Open()) {
 		m.SetStatus(fmt.Sprintf("Cannot %s record in status %q (requires %q)", kind, rec.Status, requiredStatus), true)
 		return
 	}
@@ -914,7 +914,7 @@ func (m *Model) filteredEnforcements() []core.EnforcementRecord {
 				continue
 			}
 		case "active":
-			if rec.Status != core.EnforcementActive {
+			if !rec.Open() {
 				continue
 			}
 		}

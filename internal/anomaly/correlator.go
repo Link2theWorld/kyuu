@@ -73,9 +73,13 @@ type sourceChainState struct {
 	webHigh timeSpan
 	// webCategory is the category of the latest web-side event, or of the latest one at HIGH or above if any.
 	webCategory ThreatCategory
-	signals     map[string]timeSpan
-	lastSeen    time.Time
-	lruElem     *list.Element
+	// maybeOwner covers web-side events with core.AskMaybeOwner, and maybeOwnerSignals are theirs. They count as a stage
+	// once the source does what the owner does not do.
+	maybeOwner        timeSpan
+	maybeOwnerSignals []string
+	signals           map[string]timeSpan
+	lastSeen          time.Time
+	lruElem           *list.Element
 }
 
 func (st *sourceChainState) markStage(sg killChainStage, ts time.Time) {
@@ -205,6 +209,7 @@ type webHistory struct {
 	first    time.Time
 	category ThreatCategory
 	signals  []string
+	ask      core.AskReason
 }
 
 type webHistoryLevel int
@@ -215,7 +220,7 @@ const (
 	// broken release that somebody looks at before connecting over SSH to repair it.
 	webHistoryMinor
 	// webHistoryWeak is one stage at HIGH that the owner of the site can also produce: a scan of their own site,
-	// or a run of failed sign-ins on their own login page.
+	// a run of failed sign-ins on their own login page, or a look at files that the site should not give away.
 	webHistoryWeak
 	// webHistoryStrong is an exploit or decoy event, an API or auth signal that ordinary sign-in trouble does
 	// not produce, or two different web stages.
@@ -245,6 +250,10 @@ func (c *MultiStageCorrelator) webHistoryBefore(sourceIP string, ts time.Time) w
 	add(st.stages[stageWebRecon])
 	add(st.stages[stageAPIAuthFuzz])
 	strong := add(st.webExploit)
+	if add(st.maybeOwner) {
+		h.ask = core.AskMaybeOwner
+		h.signals = append(h.signals, st.maybeOwnerSignals...)
+	}
 	if stages == 0 {
 		return webHistory{}
 	}
@@ -261,6 +270,8 @@ func (c *MultiStageCorrelator) webHistoryBefore(sourceIP string, ts time.Time) w
 	h.signals = dedupeSortedStrings(h.signals, 8)
 	h.category = st.webCategory
 	switch {
+	case h.ask != "":
+		h.level = webHistoryWeak
 	case strong || stages >= 2:
 		h.level = webHistoryStrong
 	case st.webHigh.activeBefore(ts, c.window):
@@ -275,7 +286,7 @@ func (c *MultiStageCorrelator) webHistoryBefore(sourceIP string, ts time.Time) w
 // whenever the source IP progresses across >= 2 distinct stages (including cross-port SSH -> web/API).
 func (c *MultiStageCorrelator) Correlate(ev AnomalyEvent) AnomalyEvent {
 	ip := normalizeSourceIP(ev.SourceIP)
-	if ip == "" {
+	if ip == "" || ev.AskFirst == core.AskUnsureSource {
 		return ev
 	}
 	now := ev.ObservedAt.UTC()
@@ -291,6 +302,18 @@ func (c *MultiStageCorrelator) Correlate(ev AnomalyEvent) AnomalyEvent {
 	c.mu.Lock()
 	st := c.getOrCreateLocked(ip, now)
 	c.pruneStateLocked(st, now)
+	if ev.AskFirst == core.AskMaybeOwner {
+		if !st.hasWebStage() || st.ownerLike() {
+			st.maybeOwner, st.maybeOwnerSignals = st.maybeOwner.extend(now), ev.Signals
+			if st.webHigh.last.IsZero() {
+				st.webCategory = ev.Category
+			}
+			st.lastSeen = now
+			c.mu.Unlock()
+			return ev
+		}
+		ev.AskFirst = "" // the owner does not try out the site first
+	}
 	unconfirmedOAuth := onlyForgedOAuthEvidence(ev)
 	for _, sg := range stages {
 		switch {
@@ -317,6 +340,12 @@ func (c *MultiStageCorrelator) Correlate(ev AnomalyEvent) AnomalyEvent {
 	}
 	st.lastSeen = now
 	st.markSignals(ev.Signals, now)
+	if !st.maybeOwner.last.IsZero() && st.hasWebStage() && !st.ownerLike() {
+		st.webExploit = st.webExploit.extend(st.maybeOwner.last)
+		st.markStage(stageExploitOrCanary, st.maybeOwner.last)
+		st.markSignals(st.maybeOwnerSignals, st.maybeOwner.last)
+		st.maybeOwner = timeSpan{}
+	}
 
 	stageCount := len(st.stages)
 	_, hasSSH := st.stages[stageSSHProbe]
@@ -431,6 +460,9 @@ func (c *MultiStageCorrelator) pruneStateLocked(st *sourceChainState, now time.T
 	}
 	if st.webHigh.last.Before(cutoff) {
 		st.webHigh = timeSpan{}
+	}
+	if st.maybeOwner.last.Before(cutoff) {
+		st.maybeOwner = timeSpan{}
 	}
 	for sig, span := range st.signals {
 		if span.last.Before(cutoff) {

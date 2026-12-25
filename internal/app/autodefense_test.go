@@ -28,42 +28,6 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/traps"
 )
 
-type recordingHotDeployRunners struct {
-	mu       sync.Mutex
-	wafCmds  []string
-	fwCmds   []string
-	fwStdins []string
-}
-
-type recordingWAFRunner struct{ parent *recordingHotDeployRunners }
-
-func (w recordingWAFRunner) Run(_ context.Context, binary string, args ...string) ([]byte, error) {
-	w.parent.mu.Lock()
-	w.parent.wafCmds = append(w.parent.wafCmds, binary+" "+strings.Join(args, " "))
-	w.parent.mu.Unlock()
-	return []byte("syntax ok"), nil
-}
-
-type recordingFWRunner struct{ parent *recordingHotDeployRunners }
-
-func (f recordingFWRunner) Run(_ context.Context, binary string, args ...string) ([]byte, error) {
-	f.parent.mu.Lock()
-	f.parent.fwCmds = append(f.parent.fwCmds, binary+" "+strings.Join(args, " "))
-	f.parent.mu.Unlock()
-	if strings.HasSuffix(binary, "nft") && len(args) >= 2 && args[0] == "list" {
-		return []byte(""), nil
-	}
-	return []byte("ok"), nil
-}
-
-func (f recordingFWRunner) RunWithStdin(_ context.Context, stdin []byte, binary string, args ...string) ([]byte, error) {
-	f.parent.mu.Lock()
-	f.parent.fwCmds = append(f.parent.fwCmds, binary+" "+strings.Join(args, " "))
-	f.parent.fwStdins = append(f.parent.fwStdins, string(stdin))
-	f.parent.mu.Unlock()
-	return []byte("ok"), nil
-}
-
 func TestAutoDefenseEndToEndTarpitToHotDeployWAFAndFirewall(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
@@ -140,7 +104,7 @@ func TestAutoDefenseEndToEndTarpitToHotDeployWAFAndFirewall(t *testing.T) {
 		t.Fatalf("OpenLedger: %v", err)
 	}
 
-	runners := &recordingHotDeployRunners{}
+	host := &recordingHostChannel{available: map[string]bool{"local": true, "edge-01": true, "pay-api.example.test": true}}
 	policy, err := anomaly.PolicyFromConfig(cfg.AutoDefense)
 	if err != nil {
 		t.Fatalf("PolicyFromConfig: %v", err)
@@ -163,9 +127,8 @@ func TestAutoDefenseEndToEndTarpitToHotDeployWAFAndFirewall(t *testing.T) {
 		TarpitPollInterval: 25 * time.Millisecond,
 		DefaultTarget:      "local",
 		HotDeployOptions: HotDeployOptions{
-			LocalCommandRunner:   recordingFWRunner{parent: runners},
-			LocalWAFRunner:       recordingWAFRunner{parent: runners},
-			LocalFirewallBackend: "nftables",
+			Host:           host,
+			LocalWAFRunner: testAppLocalWAFRunner{},
 		},
 		OnWakeCompleted: func(rec anomaly.WakeRecord) {
 			select {
@@ -208,13 +171,8 @@ func TestAutoDefenseEndToEndTarpitToHotDeployWAFAndFirewall(t *testing.T) {
 		t.Fatalf("expected Nginx WAF rule to block 203.0.113.88 + artex-agent with 403, got:\n%s", string(dropinData))
 	}
 
-	// Verify atomic nftables hot-deploy ran validation + apply for 203.0.113.88!
-	runners.mu.Lock()
-	fwCmdsJoined := strings.Join(runners.fwCmds, "\n")
-	fwStdinJoined := strings.Join(runners.fwStdins, "\n")
-	runners.mu.Unlock()
-	if !strings.Contains(fwCmdsJoined, "nft -c -f -") || !strings.Contains(fwStdinJoined, "203.0.113.88") {
-		t.Fatalf("expected atomic nftables validation + 203.0.113.88 block, cmds=%q stdin=%q", fwCmdsJoined, fwStdinJoined)
+	if reqs := strings.Join(host.requests(), "\n"); !strings.Contains(reqs, "block_source 203.0.113.88") {
+		t.Fatalf("expected a block of 203.0.113.88, requests:\n%s", reqs)
 	}
 
 	// Verify rollback of deployed WAF and firewall rules via HotDeployController works cleanly!
@@ -484,7 +442,7 @@ func TestRunWakeOneShotWithLLMAndRedaction(t *testing.T) {
 	if err := os.MkdirAll(nginxDir, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	runners := &recordingHotDeployRunners{}
+	host := &recordingHostChannel{available: map[string]bool{"local": true, "edge-01": true, "pay-api.example.test": true}}
 
 	// Configure a minimal config file enabling local Nginx WAF.
 	cfgPath := filepath.Join(tmp, "kyuu.yaml")
@@ -525,9 +483,8 @@ func TestRunWakeOneShotWithLLMAndRedaction(t *testing.T) {
 		ExplicitConfig:         true,
 		LLMClient:              mockClient,
 		HotDeployOptions: HotDeployOptions{
-			LocalCommandRunner:   recordingFWRunner{parent: runners},
-			LocalWAFRunner:       recordingWAFRunner{parent: runners},
-			LocalFirewallBackend: "nftables",
+			Host:           host,
+			LocalWAFRunner: testAppLocalWAFRunner{},
 		},
 	})
 	if err != nil {
@@ -740,7 +697,7 @@ func TestAutoDefense_Sanitized5StageArtexLogReplayToNginxWAFAndFirewall(t *testi
 		t.Fatalf("write access log: %v", err)
 	}
 
-	runners := &recordingHotDeployRunners{}
+	host := &recordingHostChannel{available: map[string]bool{"local": true, "edge-01": true, "pay-api.example.test": true}}
 	cfgPath := filepath.Join(tmp, "kyuu.yaml")
 	cfg := core.DefaultConfig()
 	cfg.Storage.DBPath = filepath.Join(tmp, "kyuu.db")
@@ -777,9 +734,8 @@ func TestAutoDefense_Sanitized5StageArtexLogReplayToNginxWAFAndFirewall(t *testi
 		ExplicitConfig:         true,
 		JSON:                   true,
 		HotDeployOptions: HotDeployOptions{
-			LocalCommandRunner:   recordingFWRunner{parent: runners},
-			LocalWAFRunner:       recordingWAFRunner{parent: runners},
-			LocalFirewallBackend: "nftables",
+			Host:           host,
+			LocalWAFRunner: testAppLocalWAFRunner{},
 		},
 	})
 	if err != nil {
@@ -797,12 +753,14 @@ func TestAutoDefense_Sanitized5StageArtexLogReplayToNginxWAFAndFirewall(t *testi
 	if res.Report == nil || len(res.Report.WAFActions) < 2 {
 		t.Fatalf("expected >= 2 WAF actions (proxy-bypass HeaderExists + source block), got %+v", res.Report)
 	}
+	if everybody := res.Report.WAFActions[0]; !strings.Contains(everybody.Expression, "x-original-url") || everybody.Status != "pending_approval" {
+		t.Fatalf("a rule for every visitor: %+v", everybody)
+	}
 	if len(res.Report.FirewallActions) == 0 || res.Report.FirewallActions[0].Kind != "block_source" {
 		t.Fatalf("expected block_source firewall hot-deploy, got %+v", res.Report.FirewallActions)
 	}
 
-	// Verify real local Nginx drop-in file on disk contains compiled HeaderExists match ($http_x_original_url)
-	// and zero raw JWT sentinel.
+	// The files that nginx reads block the attacker, and contain neither the rule for every visitor nor the raw JWT sentinel.
 	entries, err := os.ReadDir(nginxDir)
 	if err != nil || len(entries) == 0 {
 		t.Fatalf("expected written Nginx WAF drop-in files in %s, err=%v", nginxDir, err)
@@ -814,19 +772,15 @@ func TestAutoDefense_Sanitized5StageArtexLogReplayToNginxWAFAndFirewall(t *testi
 		}
 	}
 	nginxContent := combinedNginx.String()
-	if !strings.Contains(nginxContent, "$http_x_original_url") {
-		t.Fatalf("expected compiled Nginx HeaderExists rule ($http_x_original_url) in drop-ins, got:\n%s", nginxContent)
+	if !strings.Contains(nginxContent, strings.ReplaceAll(attackerIP, ".", `\.`)) || strings.Contains(nginxContent, "$http_x_original_url") {
+		t.Fatalf("rules of nginx:\n%s", nginxContent)
 	}
 	if strings.Contains(nginxContent, jwtSentinel) {
 		t.Fatalf("raw JWT sentinel leaked into Nginx WAF drop-in")
 	}
 
-	// Verify atomic nftables firewall block was invoked for 198.51.100.77 and ledger verifies cleanly.
-	runners.mu.Lock()
-	fwJoined := strings.Join(runners.fwStdins, "\n")
-	runners.mu.Unlock()
-	if !strings.Contains(fwJoined, attackerIP) {
-		t.Fatalf("expected nftables stdin to contain %s, got:\n%s", attackerIP, fwJoined)
+	if reqs := strings.Join(host.requests(), "\n"); !strings.Contains(reqs, "block_source "+attackerIP) {
+		t.Fatalf("expected a block of %s, requests:\n%s", attackerIP, reqs)
 	}
 
 	ledger, err := security.OpenLedger(cfg.Storage.LedgerPath)
@@ -993,7 +947,7 @@ func TestAutoDefense_MalformedHostHeaderStillDeploysRealWAFAndFirewall(t *testin
 		t.Fatalf("write access log: %v", err)
 	}
 
-	runners := &recordingHotDeployRunners{}
+	host := &recordingHostChannel{available: map[string]bool{"local": true, "edge-01": true, "pay-api.example.test": true}}
 	cfgPath := filepath.Join(tmp, "kyuu.yaml")
 	cfg := core.DefaultConfig()
 	cfg.Storage.DBPath = filepath.Join(tmp, "kyuu.db")
@@ -1027,9 +981,8 @@ func TestAutoDefense_MalformedHostHeaderStillDeploysRealWAFAndFirewall(t *testin
 		ExplicitConfig:         true,
 		Quiet:                  true,
 		HotDeployOptions: HotDeployOptions{
-			LocalCommandRunner:   recordingFWRunner{parent: runners},
-			LocalWAFRunner:       recordingWAFRunner{parent: runners},
-			LocalFirewallBackend: "nftables",
+			Host:           host,
+			LocalWAFRunner: testAppLocalWAFRunner{},
 		},
 	})
 	if err != nil {
@@ -1039,10 +992,7 @@ func TestAutoDefense_MalformedHostHeaderStillDeploysRealWAFAndFirewall(t *testin
 		t.Fatalf("expected >=2 WAF actions + 1 firewall block despite IP:port Host header, got waf=%d fw=%d",
 			len(res.Report.WAFActions), len(res.Report.FirewallActions))
 	}
-	runners.mu.Lock()
-	fwJoined := strings.Join(runners.fwStdins, "\n")
-	runners.mu.Unlock()
-	if !strings.Contains(fwJoined, "198.51.100.89") {
-		t.Fatalf("expected nftables stdin to block 198.51.100.89, got:\n%s", fwJoined)
+	if reqs := strings.Join(host.requests(), "\n"); !strings.Contains(reqs, "block_source 198.51.100.89") {
+		t.Fatalf("expected a block of 198.51.100.89, requests:\n%s", reqs)
 	}
 }
