@@ -321,11 +321,18 @@ var systems = map[string]string{
 
 // System is the name of the operating system with the part of its version that names a release, such as "Rocky Linux 9".
 func (h *Host) System() string {
-	version := h.Version
+	name, version := cmp.Or(systems[h.OS], h.OS), h.Version
 	if h.OS != "ubuntu" && h.OS != "alpine" && h.OS != "openeuler" {
 		version, _, _ = strings.Cut(version, ".")
 	}
-	return strings.TrimSpace(cmp.Or(systems[h.OS], h.OS, "this system") + " " + version)
+	// The collectors write unknown for what they could not read.
+	if name == "unknown" {
+		name = ""
+	}
+	if version == "unknown" {
+		version = ""
+	}
+	return strings.TrimSpace(cmp.Or(name, "this system") + " " + version)
 }
 
 // lacks reports whether the host is known not to have a program.

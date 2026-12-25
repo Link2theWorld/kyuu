@@ -262,3 +262,13 @@ func TestSettingsOfApplications(t *testing.T) {
 		})
 	}
 }
+
+// Arch Linux has no version, and a copy of a disk may have no name of a system.
+func TestNameOfUnknownSystem(t *testing.T) {
+	for id, want := range map[string]string{"arch": "arch", "unknown": "this system"} {
+		host := remediation.Hosts([]core.Fact{hostFact("host.meta", "web", map[string]any{"os_id": id, "os_version": "unknown"})})["web"]
+		if got := host.System(); got != want {
+			t.Errorf("%s is called %q", id, got)
+		}
+	}
+}
