@@ -241,7 +241,7 @@ func (s *Server) Trusted() bool {
 		return s.rooted
 	}
 	for file := range s.files {
-		if path.Base(file) != ".htaccess" && !s.origins[file].rooted {
+		if !s.origins[file].rooted {
 			return false
 		}
 	}
