@@ -1857,6 +1857,159 @@ emit_sudo_rights() {
 }
 # <<< live system sections
 
+# >>> web servers
+
+AWK_PLACE='
+# An address without account, path and query, or "_" where the account can end in more than one place.
+function place(s,   kind, i) {
+    i = index(s, "://"); kind = ""
+    if (i) { kind = substr(s, 1, i + 2); s = substr(s, i + 3) }
+    if (match(s, /[\/?#]/)) { if (index(substr(s, RSTART), "@")) return "_"; s = substr(s, 1, RSTART - 1) }
+    sub(/^.*@/, "", s)
+    return kind ~ /^([a-z][a-z0-9+.-]*:\/\/)?$/ && s ~ /^[][A-Za-z0-9_.:$*-]*$/ ? kind s : "_"
+}
+function name(s) { return s ~ /[ \t"\047`{};#]/ ? "_" : s }
+function path(s) { return random(s) ? "_" : name(s) }
+'
+# The settings that the "websites" section leaves out: where requests go, which certificate visitors get, and what a
+# web server tells about itself. The lines have the same numbers.
+WEB_MORE_NGINX='
+BEGIN { BLOCKS = "^(http|server|location|if|upstream)$" }
+function put(end,   d, i, out) {
+    d = (n ? W[1] : "")
+    if (end == "{") { if (d == "upstream") up = name(W[2]); return }
+    if (end == "}") { up = ""; return }
+    if (d == "server" && up != "") print NR "\tupstream\t" up "\t" place(W[2])
+    else if (d ~ /^[a-z]+_pass$/) print NR "\t" d "\t" place(W[2])
+    else if (d == "ssl_certificate") print NR "\t" d "\t" (W[2] ~ /^(data|engine|store):/ ? "_" : name(W[2]))
+    else if (d ~ /^(ssl_(reject_handshake|verify_client|protocols|ecdh_curve|session_(cache|timeout|tickets))|server_tokens|http2|set_real_ip_from)$/) {
+        out = NR "\t" d
+        for (i = 2; i <= n; i++) out = out "\t" name(W[i])
+        print out
+    }
+}
+'"$AWK_PLACE$NGINX_AWK"
+WEB_MORE_APACHE="$AWK_RANDOM$AWK_PLACE"'
+{
+    line = $0; sub(/\r$/, "", line)
+    if (more != "") { line = more " " line; more = "" }
+    if (line ~ /\\$/) { more = substr(line, 1, length(line) - 1); next }
+    sub(/^[ \t]+/, "", line); gsub(/"/, "", line)
+    n = split(line, W, /[ \t]+/); d = tolower(W[1])
+    if (d == "proxypass") { if (n > 1) print NR "\t" d "\t" place(W[W[2] ~ /^(\/|$)/ ? 3 : 2]) }
+    else if (d ~ /^(servertokens|sslengine|sslcertificatefile)$/) print NR "\t" d "\t" name(W[2])
+}
+'
+WEB_MORE_CADDY="$AWK_RANDOM$AWK_PLACE"'
+{
+    sub(/\r$/, "")
+    if (text != "") { if ($1 == text) text = ""; next }
+    if (match($0, /<<[A-Za-z0-9_-]+[ \t]*$/)) { text = substr($0, RSTART + 2); sub(/[ \t]+$/, "", text); next }
+    if ($1 == "tls" && $2 ~ /^\//) print NR "\ttls\t" name($2)
+    if ($1 == "reverse_proxy") at = NR
+    else if ($1 != "to" || !at) next
+    for (i = 2; i <= NF && $i !~ /^[{#]/; i++) if (i > 2 || $i !~ /^([\/@]|\*$)/) print at "\treverse_proxy\t" place($i)
+}
+'
+
+# certificate_names FILE: the names in a certificate, with commas, and "|cloudflare" when only Cloudflare trusts it.
+certificate_names() {
+    openssl x509 -in "$1" -noout -text 2>/dev/null </dev/null | awk '
+        /^ *Issuer:/ && /CloudFlare Origin/ { origin = "|cloudflare" }
+        /^ *Subject:/ && match($0, /CN *= *[^,\/ ]+/) { cn = substr($0, RSTART, RLENGTH); sub(/^CN *= */, "", cn) }
+        /DNS:/ { for (i = 1; i <= NF; i++) if ($i ~ /^DNS:/) { gsub(/^DNS:|,$/, "", $i); names = names (names == "" ? "" : ",") $i } }
+        END { if (names == "") names = cn; if (names ~ /^[A-Za-z0-9.*_,-]+$/) print names origin }'
+}
+
+# changeable PATHS: which of these files and of the directories above them accounts other than root can change.
+changeable() {
+    printf '%s\n' "$1" | while IFS= read -r ch_f; do
+        printf '%s\n' "$ch_f"
+        readlink -f "$ch_f" 2>/dev/null || true
+    done | awk '/^\// { while ($0 != "") { if (!seen[$0]++) print; sub(/\/[^\/]*$/, "") }; if (!seen["/"]++) print "/" }' |
+        tr '\n' '\000' | xargs -0 sh -c 'exec find -L "$@" -maxdepth 0 \( ! -user 0 -o -perm "-20" -o -perm "-2" \) -print' sh 2>/dev/null |
+        head -n 5
+}
+
+# emit_web_servers WEBSITES: what the output of emit_websites leaves out about each web server in it.
+emit_web_servers() {
+    printf '%s\n' "$1" | awk -F'|' '$1 == "server"' | while IFS='|' read -r wv_x wv_kind wv_exe wv_conf wv_id; do
+        wv_pre=""; wv_mounts=""; wv_pid=""
+        for wv_p in $(pgrep -x "${wv_exe##*/}" 2>/dev/null || true); do
+            [ "$(readlink "/proc/$wv_p/exe" 2>/dev/null | sed 's/ (deleted)$//')" = "$wv_exe" ] || continue
+            if [ "$wv_id" = "-" ]; then
+                [ "$(readlink "/proc/$wv_p/ns/pid" 2>/dev/null)" = "$(readlink /proc/1/ns/pid 2>/dev/null)" ] || continue
+            else
+                grep -q "$wv_id" "/proc/$wv_p/cgroup" 2>/dev/null || continue
+            fi
+            wv_pid="$wv_p"
+            # The workers are not root.
+            if [ "$(awk '$1 == "Uid:" { print $2 }' "/proc/$wv_p/status" 2>/dev/null)" = "0" ]; then break; fi
+        done
+        [ -n "$wv_pid" ] || continue
+        printf 'server|%s|%s|%s|%s\n' "$wv_kind" "$wv_exe" "$wv_conf" "$wv_id"
+        if [ "$wv_id" != "-" ]; then
+            wv_pre="/proc/$wv_pid/root"
+            for wv_engine in docker podman; do
+                [ -z "$wv_mounts" ] && command -v "$wv_engine" >/dev/null 2>&1 || continue
+                wv_mounts=$("$wv_engine" inspect --format '{{range .Mounts}}{{.Destination}}|{{.Source}}{{println}}{{end}}' "$wv_id" 2>/dev/null </dev/null) || wv_mounts=""
+            done
+        fi
+        if [ "$wv_kind" = "nginx" ]; then
+            printf 'version|%s\n' "$(grep -a -o 'nginx/[0-9][0-9.]*' "$wv_pre$wv_exe" 2>/dev/null | head -n 1)"
+            if grep -q ssl_reject_handshake "$wv_pre$wv_exe" 2>/dev/null; then echo "rejects"; fi
+        fi
+        wv_files=$(printf '%s\n' "$1" | awk -F'|' -v want="server|$wv_kind|$wv_exe|$wv_conf|$wv_id" '
+            $1 == "server" { on = ($0 == want) }
+            on && $1 == "conf" && $2 !~ /\/\.htaccess$/ { print $2 }')
+        wv_dirs=$(printf '%s\n' "$1" | awk -F'\t' -v want="server|$wv_kind|$wv_exe|$wv_conf|$wv_id" -v dir="${wv_conf%/*}" '
+            /^server\|/ { on = ($0 == want) }
+            on && $2 ~ /^(include|includeoptional)$/ { d = $3; if (d !~ /^\//) d = dir "/" d; sub(/\/[^\/]*$/, "", d); if (d !~ /[*?[]/) print d }')
+        if [ "$wv_id" = "-" ]; then
+            # Anybody can start a program that is called nginx. The packages of Caddy give it an account of its own.
+            if [ "$wv_kind" != "caddy" ] && [ "$(awk '$1 == "Uid:" { print $2 }' "/proc/$wv_pid/status" 2>/dev/null)" != "0" ]; then
+                printf 'others|%s\n' "$wv_exe"
+            fi
+            changeable "$wv_exe
+$wv_files
+$wv_dirs" | sed 's/^/others|/'
+        else
+            changeable "$(printf '%s\n%s\n' "$wv_files" "$wv_dirs" | WV_MOUNTS="$wv_mounts" awk '
+                BEGIN { n = split(ENVIRON["WV_MOUNTS"], M, "\n") }
+                {
+                    best = ""; to = ""
+                    for (i = 1; i <= n; i++) {
+                        split(M[i], P, "|")
+                        if (P[1] != "" && index($0 "/", P[1] "/") == 1 && length(P[1]) > length(best)) { best = P[1]; to = P[2] substr($0, length(best) + 1) }
+                    }
+                    if (to != "") print to
+                }')" | sed 's/^/others|/'
+        fi
+        wv_ifs="$IFS"; IFS='
+'
+        wv_certs="|"
+        case "$wv_kind" in
+            nginx) wv_awk="$WEB_MORE_NGINX" ;;
+            apache) wv_awk="$WEB_MORE_APACHE" ;;
+            *) wv_awk="$WEB_MORE_CADDY" ;;
+        esac
+        for wv_f in $wv_files; do
+            wv_out=$(head -c "$CRED_MAX" "$wv_pre$wv_f" 2>/dev/null | awk -v SQ="'" "$wv_awk" 2>/dev/null) || wv_out=""
+            [ -n "$wv_out" ] || continue
+            printf 'conf|%s\n%s\n' "$wv_f" "$wv_out"
+            for wv_c in $(printf '%s\n' "$wv_out" | awk -F'\t' '$2 ~ /^(ssl_certificate|sslcertificatefile|tls)$/ && $3 != "_" { print $3 }'); do
+                case "$wv_certs" in *"|$wv_c|"*) continue ;; esac
+                wv_certs="$wv_certs$wv_c|"
+                case "$wv_c" in /*) wv_at="$wv_c" ;; *) wv_at="${wv_conf%/*}/$wv_c" ;; esac
+                printf 'cert|%s|%s\n' "$wv_c" "$(certificate_names "$wv_pre$wv_at")"
+            done
+        done
+        IFS="$wv_ifs"
+    done
+    return 0
+}
+# <<< web servers
+
 is_root() {
     [ "$(id -u 2>/dev/null || echo 1)" = "0" ]
 }
@@ -1889,7 +2042,10 @@ if [ "$MODE" = "protected" ]; then
     echo "===KYUU_PROTECTED_APP_FILES==="
     printf '%s\n' "$PROTECTED_APP_FILES"
     echo "===KYUU_PROTECTED_WEBSITES==="
-    emit_websites "$PROTECTED_APP_FILES"
+    PROTECTED_WEBSITES=$(emit_websites "$PROTECTED_APP_FILES")
+    printf '%s\n' "$PROTECTED_WEBSITES"
+    echo "===KYUU_PROTECTED_WEB_SERVERS==="
+    emit_web_servers "$PROTECTED_WEBSITES"
     echo "===KYUU_PROTECTED_PROGRAMS==="
     emit_programs
     echo "===KYUU_PROTECTED_ACCOUNTS==="
@@ -1996,6 +2152,8 @@ emit_live_sections() {
         emit_app_files "$ROOT_PREFIX" ""
         echo "===KYUU_SECTION:websites==="
         fixture_section websites.txt
+        echo "===KYUU_SECTION:web_servers==="
+        fixture_section web_servers.txt
         echo "===KYUU_SECTION:programs==="
         fixture_section programs.txt
         echo "===KYUU_SECTION:accounts==="
@@ -2037,6 +2195,8 @@ emit_live_sections() {
         protected_section APP_FILES
         echo "===KYUU_SECTION:websites==="
         protected_section WEBSITES
+        echo "===KYUU_SECTION:web_servers==="
+        protected_section WEB_SERVERS
         echo "===KYUU_SECTION:programs==="
         protected_section PROGRAMS
     else
@@ -2044,7 +2204,10 @@ emit_live_sections() {
         LIVE_APP_FILES=$(emit_app_files "" "${LIVE_CONTAINERS:-}")
         printf '%s\n' "$LIVE_APP_FILES"
         echo "===KYUU_SECTION:websites==="
-        emit_websites "$LIVE_APP_FILES"
+        LIVE_WEBSITES=$(emit_websites "$LIVE_APP_FILES")
+        printf '%s\n' "$LIVE_WEBSITES"
+        echo "===KYUU_SECTION:web_servers==="
+        emit_web_servers "$LIVE_WEBSITES"
         echo "===KYUU_SECTION:programs==="
         emit_programs
     fi
@@ -2166,18 +2329,6 @@ fi
 emit_live_sections
 
 # 8. proxy_configs (Caddy / nginx / Traefik): only the names of websites, their paths, and where requests go.
-AWK_PLACE='
-# An address without account, path and query, or "_" where the account can end in more than one place.
-function place(s,   kind, i) {
-    i = index(s, "://"); kind = ""
-    if (i) { kind = substr(s, 1, i + 2); s = substr(s, i + 3) }
-    if (match(s, /[\/?#]/)) { if (index(substr(s, RSTART), "@")) return "_"; s = substr(s, 1, RSTART - 1) }
-    sub(/^.*@/, "", s)
-    return kind ~ /^([a-z][a-z0-9+.-]*:\/\/)?$/ && s ~ /^[][A-Za-z0-9_.:$*-]*$/ ? kind s : "_"
-}
-function name(s) { return s ~ /[ \t"\047`{};#]/ ? "_" : s }
-function path(s) { return random(s) ? "_" : name(s) }
-'
 PROXY_AWK_NGINX='
 BEGIN { BLOCKS = "^(http|server|upstream|location)$" }
 function put(end,   d, i, out) {

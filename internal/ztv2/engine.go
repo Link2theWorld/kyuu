@@ -247,7 +247,7 @@ func enrichFindingsFromFacts(ctx context.Context, eval core.EvalContext, existin
 		supplementalRules = append(supplementalRules, k8s.DefaultRules()...)
 	}
 	if hasAnyFactKind(eval, FactKindZT04EastWestProbe, FactKindZT05RouteAuth, FactKindZT05AuthPolicy, k8s.FactKindK8sIngress,
-		core.FactKindL0TLSIPCertLeak, core.FactKindL0AIReconMetadata, core.FactKindL0ErrorFingerprintDiff, core.FactKindHostProxyHardening, "external.cdn_exposure",
+		core.FactKindL0TLSIPCertLeak, core.FactKindL0AIReconMetadata, core.FactKindHostWebServer, "external.cdn_exposure",
 		core.FactKindL0WebBundles, core.FactKindL0BundleKey, core.FactKindL0ConfigEndpoint, core.FactKindL0ErrorPage) ||
 		len(collectCloudflareDNSFacts(eval)) > 0 {
 		supplementalRules = append(supplementalRules, DefaultRules()...)
@@ -288,7 +288,7 @@ func existingFindingKey(f core.Finding) string {
 }
 
 func isV01HostRule(ruleID string) bool {
-	if zerotrust.IsWindowsRule(ruleID) || zerotrust.IsProxyHardeningHostRule(ruleID) {
+	if zerotrust.IsWindowsRule(ruleID) || zerotrust.IsWebServerRule(ruleID) {
 		return true
 	}
 	switch ruleID {
@@ -328,8 +328,7 @@ func classifyFindingLaw(f core.Finding) core.ZeroTrustLawID {
 		return core.LawZT04
 	case strings.HasPrefix(f.RuleID, "zt05.") ||
 		f.RuleID == zerotrust.RuleL0AIReconMetadataLeak ||
-		f.RuleID == zerotrust.RuleL0ErrorFingerprintDiff ||
-		f.RuleID == zerotrust.RuleProxyMissingErrorInterception:
+		f.RuleID == zerotrust.RuleProxyVersionShown:
 		return core.LawZT05
 	case strings.HasPrefix(f.RuleID, "zt06.") ||
 		f.RuleID == k8s.RuleK8sPrivilegedPod ||
@@ -420,7 +419,7 @@ func assessLawZT02(eval core.EvalContext, zt02Findings []core.Finding) core.Zero
 	const name = "Public management plane exposure"
 
 	cov, partial := zerotrust.CoverageFor(eval, core.LawZT02)
-	hasHostExposure := core.HasInternalFacts(cov, "host.meta", "host.user", "windows.firewall_profile", core.FactKindHostProxyHardening) ||
+	hasHostExposure := core.HasInternalFacts(cov, "host.meta", "host.user", "windows.firewall_profile") ||
 		hasAnyFactKind(cov, "host.socket", "host.proxy_route", "external.exposure", core.FactKindL0TLSIPCertLeak)
 	hasCloudOrK8sExposure := hasAnyFactKind(cov, cloud.FactKindCloudFirewallRule, k8s.FactKindK8sService) ||
 		len(collectCloudflareDNSFacts(cov)) > 0
@@ -432,7 +431,7 @@ func assessLawZT02(eval core.EvalContext, zt02Findings []core.Finding) core.Zero
 	if len(zt02Findings) == 0 {
 		score := 100
 		summary := zerotrust.ZT02PassSummary(cov)
-		if !core.HasInternalFacts(cov, "host.socket", "host.proxy_route", "host.meta", "host.user", "windows.firewall_profile", core.FactKindHostProxyHardening) &&
+		if !core.HasInternalFacts(cov, "host.socket", "host.proxy_route", "host.meta", "host.user", "windows.firewall_profile") &&
 			hasCloudOrK8sExposure && !hasAnyFactKind(cov, "external.exposure", core.FactKindL0TLSIPCertLeak) {
 			summary = "No public management plane exposure detected across cloud, DNS, or cluster services"
 		}
@@ -1024,9 +1023,8 @@ func assessLawZT05(eval core.EvalContext, zt05Findings []core.Finding) core.Zero
 	hasStaticZT05Facts := hasAnyFactKind(cov, FactKindZT05RouteAuth, FactKindZT05AuthPolicy, k8s.FactKindK8sIngress)
 	hasWinZT05Facts := zerotrust.HasWindowsZT05Evidence(cov)
 	hasADZT05Facts := hasAnyFactKind(eval, "ad.domain", "ad.user", "ad.computer")
-	hasProxyZT05Facts := zerotrust.HasProxyHardeningZT05Evidence(cov)
 	hasL0ReconZT05Facts := zerotrust.HasL0AIReconZT05Evidence(cov)
-	if !hasStaticZT05Facts && !hasWinZT05Facts && !hasADZT05Facts && !hasProxyZT05Facts && !hasL0ReconZT05Facts && len(zt05Findings) == 0 {
+	if !hasStaticZT05Facts && !hasWinZT05Facts && !hasADZT05Facts && !hasL0ReconZT05Facts && len(zt05Findings) == 0 {
 		return unassessedLaw(core.LawZT05, name)
 	}
 
@@ -1042,10 +1040,8 @@ func assessLawZT05(eval core.EvalContext, zt05Findings []core.Finding) core.Zero
 			summary = "All inspected Windows remote authentication controls enforced"
 		case hasADZT05Facts:
 			summary = "No Active Directory authentication or delegation weaknesses detected"
-		case hasProxyZT05Facts:
-			summary = "All inspected reverse-proxy API routes enforce uniform error interception"
 		case hasL0ReconZT05Facts:
-			summary = "No exposed OpenAPI specs, recon metadata leaks, or error-envelope differentials detected"
+			summary = "No exposed OpenAPI specs or recon metadata leaks detected"
 		}
 		return zerotrust.WithPartialHosts(core.ZeroTrustLawAssessment{
 			ID:      core.LawZT05,

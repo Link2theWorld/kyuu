@@ -42,6 +42,7 @@ type liveSections struct {
 	Programs     []Program
 	ProgramsRead bool
 	WebServers   []*website.Server
+	Fronts       []*website.Front // of the WebServers
 	// Loaded maps a package to the systemd services that run its code. It is nil when nobody could tell.
 	Loaded  map[string][]string
 	Updates PackageUpdates
@@ -841,6 +842,7 @@ func parseLiveSections(sections map[string]string, today int) liveSections {
 	programs, seen := sections["programs"]
 	live.Programs, live.ProgramsRead = parsePrograms(programs), seen && len(parseUnread("programs", programs)) == 0
 	live.WebServers = website.Parse(sections["websites"])
+	live.Fronts = website.Fronts(live.WebServers, sections["web_servers"])
 	for _, name := range []string{"sudoers", "firewall", "sshd", "containers", "accounts", "loaded"} {
 		live.Unread = append(live.Unread, parseUnread(name, sections[name])...)
 	}

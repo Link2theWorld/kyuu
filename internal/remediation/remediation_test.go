@@ -56,27 +56,6 @@ func TestAntiARTEXRemediationTemplates(t *testing.T) {
 		wantSubstrs  []string
 	}{
 		{
-			name: "bare_ip_tls_reject_handshake",
-			finding: core.Finding{
-				RuleID: "l0.tls_ip_cert_leak",
-				Asset:  core.Asset{ID: "edge-01:tcp:443", Host: "edge-01"},
-				Evidence: map[string]any{
-					"port": 443,
-				},
-			},
-			wantTemplate: remediation.TemplateProxyRejectBareIPTLS,
-			wantSubstrs:  []string{"ssl_reject_handshake on;", "default_server", "nginx -t"},
-		},
-		{
-			name: "uniform_error_envelope",
-			finding: core.Finding{
-				RuleID: "l0.error_fingerprint_diff",
-				Asset:  core.Asset{ID: "edge-01:proxy:nginx", Host: "edge-01"},
-			},
-			wantTemplate: remediation.TemplateProxyUniformErrorEnvelope,
-			wantSubstrs:  []string{"proxy_intercept_errors on;", "error_page 404 405 422 =404", "nginx -t"},
-		},
-		{
 			name: "anti_ocr_auth_challenge",
 			finding: core.Finding{
 				RuleID: "anomaly.captcha_ocr_burst",

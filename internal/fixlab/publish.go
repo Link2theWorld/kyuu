@@ -31,12 +31,10 @@ var fixes = []fix{
 	{template: remediation.TemplateZT01SecretOnWebsite, title: "Hide a file with secrets from visitors of a website"},
 	{template: remediation.TemplateZT01DefaultPassword, title: "Change a default password"},
 	{template: remediation.TemplateZT01SecretInCode, title: "Take a secret out of code", untried: "it is a change in the code of a program"},
-	{template: remediation.TemplateProxyRejectBareIPTLS, title: "Answer no TLS on the bare address", untried: later},
-	{template: remediation.TemplateProxyUniformErrorEnvelope, title: "Say less in error pages", untried: later},
-	{template: remediation.TemplateWAFAntiOCRAuthChallenge, title: "Challenge at Cloudflare", untried: later},
+	{template: remediation.TemplateProxyRejectBareIPTLS, title: "Show nobody a certificate who names no website"},
+	{template: remediation.TemplateProxyHideVersion, title: "Keep the version of the web server out of its answers"},
+	{template: remediation.TemplateWAFAntiOCRAuthChallenge, title: "Challenge at Cloudflare", untried: "it is a setting at Cloudflare"},
 }
-
-const later = "the lab does not cover it yet"
 
 // byHand is the variant of a plan without commands whose notes end the problem.
 const byHand = "by hand"

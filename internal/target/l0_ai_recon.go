@@ -20,19 +20,18 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/website"
 )
 
 // Canonical AI recon surface Fact.Kind constants emitted by L0Collector.
 const (
-	FactL0TLSIPCertLeak        = core.FactKindL0TLSIPCertLeak
-	FactL0AIReconMetadata      = core.FactKindL0AIReconMetadata
-	FactL0ErrorFingerprintDiff = core.FactKindL0ErrorFingerprintDiff
+	FactL0TLSIPCertLeak   = core.FactKindL0TLSIPCertLeak
+	FactL0AIReconMetadata = core.FactKindL0AIReconMetadata
 
-	maxAIReconBodyBytes  = 64 << 10 // 64 KiB read bound for /robots.txt, /llms.txt, OpenAPI, /health, /legal
-	maxErrorDiffBodyBytes = 8 << 10 // 8 KiB read bound for 404 differential probes
+	maxAIReconBodyBytes = 64 << 10 // 64 KiB read bound for /robots.txt, /llms.txt, OpenAPI, /health, /legal
 
-	errorDiffRootProbePath = "/kyuu-probe-nonexistent-9f3a2c"
-	errorDiffAPIProbePath  = "/api/v1/kyuu-probe-nonexistent-9f3a2c"
+	errorRootProbePath = "/kyuu-probe-nonexistent-9f3a2c"
+	errorAPIProbePath  = "/api/v1/kyuu-probe-nonexistent-9f3a2c"
 )
 
 var (
@@ -255,7 +254,7 @@ func extractLeakedProdDomains(leaf *x509.Certificate) []string {
 		if !prodDomainPattern.MatchString(cand) {
 			return
 		}
-		if isPlaceholderCertDomain(cand) {
+		if website.Placeholder(cand) {
 			return
 		}
 		clean := core.SanitizeUntrustedText(cand, 253)
@@ -270,28 +269,6 @@ func extractLeakedProdDomains(leaf *x509.Certificate) []string {
 	add(leaf.Subject.CommonName)
 	sort.Strings(out)
 	return out
-}
-
-func isPlaceholderCertDomain(domain string) bool {
-	base := strings.TrimPrefix(domain, "*.")
-	if base == "localhost" || base == "invalid" || base == "local" || base == "snakeoil" || base == "ingress.local" {
-		return true
-	}
-	for _, suffix := range []string{
-		".localhost",
-		".local",
-		".localdomain",
-		".invalid",
-		".home.arpa",
-		".cluster.local",
-		".svc",
-		".snakeoil",
-	} {
-		if strings.HasSuffix(base, suffix) {
-			return true
-		}
-	}
-	return false
 }
 
 func hasInternalDomainLabel(domain string) bool {
@@ -369,8 +346,6 @@ func selectAIReconWebTargets(dialHost, serverName string, openPorts []int, expli
 type boundedHTTPResponse struct {
 	status      int
 	contentType string
-	allow       string
-	server      string
 	body        []byte
 	ok          bool
 }
@@ -405,8 +380,6 @@ func doBoundedPassiveGET(ctx context.Context, doer HTTPDoer, rawURL string, maxB
 	return boundedHTTPResponse{
 		status:      resp.StatusCode,
 		contentType: strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type"))),
-		allow:       core.SanitizeUntrustedText(strings.TrimSpace(resp.Header.Get("Allow")), 120),
-		server:      core.SanitizeUntrustedText(strings.TrimSpace(resp.Header.Get("Server")), 120),
 		body:        body,
 		ok:          true,
 	}
@@ -532,18 +505,18 @@ func ProbeAIReconMetadata(
 	}
 	key := fmt.Sprintf("%s:%d", host, port)
 	data := map[string]any{
-		"origin":                core.SanitizeUntrustedText(origin, 253),
-		"host":                  core.SanitizeUntrustedText(host, 253),
-		"port":                  port,
-		"probed":                true,
-		"has_leak":              hasLeak,
+		"origin":                 core.SanitizeUntrustedText(origin, 253),
+		"host":                   core.SanitizeUntrustedText(host, 253),
+		"port":                   port,
+		"probed":                 true,
+		"has_leak":               hasLeak,
 		"robots_sensitive_paths": robotsSensitive,
-		"llms_txt_signals":      llmsSignals,
-		"llms_txt_paths":        llmsPaths,
-		"exposed_openapi_paths": exposedOpenAPIPaths,
-		"health_leaked_fields":  healthLeakedFields,
-		"legal_signals":         legalSignals,
-		"vantage":               core.VantageExternal,
+		"llms_txt_signals":       llmsSignals,
+		"llms_txt_paths":         llmsPaths,
+		"exposed_openapi_paths":  exposedOpenAPIPaths,
+		"health_leaked_fields":   healthLeakedFields,
+		"legal_signals":          legalSignals,
+		"vantage":                core.VantageExternal,
 	}
 	return stampCollectedAt(core.NewFact(cid, targetID, FactL0AIReconMetadata, key, core.SanitizeEvidence(data)), now), true
 }
@@ -733,160 +706,15 @@ func analyzeLegalMetadata(body string) []string {
 	return signals
 }
 
-// ProbeErrorFingerprintDiff sends 2 bounded GET requests (a nonexistent root path vs a nonexistent
-// /api/v1/ path) and compares status, Content-Type, body class (HTML proxy vs JSON backend), and Allow
-// headers to detect differential error envelopes that enable AI agents to map hidden API prefixes.
-func ProbeErrorFingerprintDiff(
-	ctx context.Context,
-	doer HTTPDoer,
-	collectorID, targetID, origin, host string,
-	port int,
-	timeout time.Duration,
-	now time.Time,
-) (core.Fact, bool) {
-	if doer == nil || strings.TrimSpace(origin) == "" || ctx.Err() != nil {
-		return core.Fact{}, false
-	}
-
-	return errorFingerprintDiff(fetchErrorProbes(ctx, doer, origin, timeout), collectorID, targetID, origin, host, port, now)
-}
-
-// fetchErrorProbes requests the two nonexistent paths. The bodies are read up to maxErrorPageBytes so the same
-// responses can be checked for debug pages without another request.
+// fetchErrorProbes requests two paths that do not exist, to look at the error pages.
 func fetchErrorProbes(ctx context.Context, doer HTTPDoer, origin string, timeout time.Duration) errorProbes {
 	var probes errorProbes
 	if doer == nil || strings.TrimSpace(origin) == "" || ctx.Err() != nil {
 		return probes
 	}
-	probes.root = doBoundedPassiveGET(ctx, doer, origin+errorDiffRootProbePath, maxErrorPageBytes, timeout)
+	probes.root = doBoundedPassiveGET(ctx, doer, origin+errorRootProbePath, maxErrorPageBytes, timeout)
 	if probes.root.ok && ctx.Err() == nil {
-		probes.api = doBoundedPassiveGET(ctx, doer, origin+errorDiffAPIProbePath, maxErrorPageBytes, timeout)
+		probes.api = doBoundedPassiveGET(ctx, doer, origin+errorAPIProbePath, maxErrorPageBytes, timeout)
 	}
 	return probes
-}
-
-func errorFingerprintDiff(
-	probes errorProbes,
-	collectorID, targetID, origin, host string,
-	port int,
-	now time.Time,
-) (core.Fact, bool) {
-	rootRes, apiRes := probes.root, probes.api
-	if !rootRes.ok || !apiRes.ok {
-		return core.Fact{}, false
-	}
-	if len(rootRes.body) > maxErrorDiffBodyBytes {
-		rootRes.body = rootRes.body[:maxErrorDiffBodyBytes]
-	}
-	if len(apiRes.body) > maxErrorDiffBodyBytes {
-		apiRes.body = apiRes.body[:maxErrorDiffBodyBytes]
-	}
-
-	// Only compare when at least one probe yields a non-2xx/3xx error status (avoid flagging catch-all 200 SPAs).
-	if rootRes.status < 400 && apiRes.status < 400 {
-		return core.Fact{}, false
-	}
-
-	rootClass := classifyErrorBodyClass(rootRes.contentType, rootRes.body)
-	apiClass := classifyErrorBodyClass(apiRes.contentType, apiRes.body)
-	rootProxyHint := detectProxyErrorSignature(rootRes.server, rootRes.body)
-	apiBackendJSON := apiClass == "json" && hasBackendErrorJSONKey(apiRes.body)
-
-	var reasons []string
-	if rootClass != apiClass {
-		reasons = appendUniqueStr(reasons, fmt.Sprintf("body_class:%s_vs_%s", rootClass, apiClass))
-	}
-	if rootRes.status != apiRes.status {
-		reasons = appendUniqueStr(reasons, fmt.Sprintf("status:%d_vs_%d", rootRes.status, apiRes.status))
-	}
-	if rootRes.allow != apiRes.allow && (rootRes.allow != "" || apiRes.allow != "") {
-		reasons = appendUniqueStr(reasons, "allow_header_diff")
-	}
-	if rootProxyHint != "" && apiBackendJSON {
-		reasons = appendUniqueStr(reasons, "proxy_html_vs_backend_json")
-	}
-
-	if len(reasons) == 0 {
-		return core.Fact{}, false
-	}
-	sort.Strings(reasons)
-
-	cid := strings.TrimSpace(collectorID)
-	if cid == "" {
-		cid = L0CollectorID
-	}
-	key := fmt.Sprintf("%s:%d", host, port)
-	data := map[string]any{
-		"origin":            core.SanitizeUntrustedText(origin, 253),
-		"host":              core.SanitizeUntrustedText(host, 253),
-		"port":              port,
-		"root_path":         errorDiffRootProbePath,
-		"api_path":          errorDiffAPIProbePath,
-		"root_status":       rootRes.status,
-		"api_status":        apiRes.status,
-		"root_body_class":   rootClass,
-		"api_body_class":    apiClass,
-		"root_content_type": core.SanitizeUntrustedText(rootRes.contentType, 80),
-		"api_content_type":  core.SanitizeUntrustedText(apiRes.contentType, 80),
-		"root_allow_header": rootRes.allow,
-		"api_allow_header":  apiRes.allow,
-		"proxy_hint":        rootProxyHint,
-		"different":         true,
-		"diff_reasons":      reasons,
-		"vantage":           core.VantageExternal,
-	}
-	return stampCollectedAt(core.NewFact(cid, targetID, FactL0ErrorFingerprintDiff, key, core.SanitizeEvidence(data)), now), true
-}
-
-func classifyErrorBodyClass(contentType string, body []byte) string {
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 {
-		if strings.Contains(contentType, "json") {
-			return "json"
-		}
-		if strings.Contains(contentType, "html") {
-			return "html"
-		}
-		return "empty"
-	}
-	if strings.Contains(contentType, "json") {
-		return "json"
-	}
-	if trimmed[0] == '{' || trimmed[0] == '[' {
-		var js any
-		if json.Unmarshal(trimmed, &js) == nil {
-			return "json"
-		}
-	}
-	if isHTMLResponse(contentType, trimmed) || bytes.Contains(bytes.ToLower(trimmed), []byte("<title>")) {
-		return "html"
-	}
-	return "text"
-}
-
-func detectProxyErrorSignature(serverHeader string, body []byte) string {
-	combined := strings.ToLower(serverHeader + " " + string(body))
-	for _, sig := range []string{"openresty", "nginx", "caddy", "cloudflare", "envoy", "traefik", "apache"} {
-		if strings.Contains(combined, sig) {
-			return sig
-		}
-	}
-	return ""
-}
-
-func hasBackendErrorJSONKey(body []byte) bool {
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return false
-	}
-	var obj map[string]any
-	if err := json.Unmarshal(trimmed, &obj); err != nil {
-		return false
-	}
-	for _, k := range []string{"detail", "error", "message", "code", "statusCode", "status_code", "path"} {
-		if _, ok := obj[k]; ok {
-			return true
-		}
-	}
-	return false
 }

@@ -158,6 +158,19 @@ var notes = map[string]string{
 	"no_fixed_dependency":  "There is no fixed version of {package} yet, and attackers use the hole. If the program works without it, take it out of {manifest}.",
 	"malicious_package":    "{package} {installed} contains malicious code. Take it out of {manifest} or set another version, then install again. Change every password and key that the program can read.",
 	"pip_conflict":         "If another package in {manifest} does not accept the new version, pip reports a conflict and changes nothing. Raise the version of that package first, then run the command again.",
+
+	// Web servers, see web.go.
+	"web_others":          "Accounts other than root can change what {name} reads or runs: {paths}. The commands would run it as root. Let only root change these, then run kyuu audit again.",
+	"default_chosen":      "The website that begins in line {line} of {file} answers visitors who name none, because default_server stands there. Take this word out, then run kyuu audit again.",
+	"default_unnamed":     "The website that begins in line {line} of {file} has no name in its settings, so the change would shut its visitors out. Write its names behind server_name there, then run kyuu audit again. Its certificate is for {names}.",
+	"default_lone":        "The certificate is also for {lone}, and no website has this name. Its visitors get the website that begins in line {line} of {file}, and the change would shut them out. Write the name behind server_name there, then run kyuu audit again.",
+	"default_turns_away":  "The website that begins in line {line} of {file} turns visitors away who name none, but shows them the certificate for {names} first. Write this into it, then reload nginx: ssl_reject_handshake on;",
+	"default_certificate": "The website that begins in line {line} of {file} turns visitors away who name none, but shows them the certificate for {names} first. Make one without a name: {command}. Write {certificate} behind ssl_certificate and behind ssl_certificate_key there, then reload nginx.",
+	"default_wildcard":    "The certificate is for every name under {wildcards}. From then on, nginx only answers those that a website has behind server_name: {names}",
+	"default_by_address":  "Programs that open a website by the address of the server and not by its name get no answer any more.",
+	"default_by_hand":     "Give the web server on port {port} one more website, for visitors who name none: with a certificate that holds none of your names, and without pages. nginx takes the one with default_server behind listen, Apache the first one in its settings. Caddy needs none: write the names of your website there when it only has a port.",
+	"nginx_too_old":       "The nginx in {name} shows everybody a certificate, because it is older than 1.19.4. Create the container again from a newer image, then run kyuu audit again.",
+	"version_by_hand":     "Write this into the settings of {name}, then reload it: {rule}",
 }
 
 // Notes returns the sentences that plans use, by code.

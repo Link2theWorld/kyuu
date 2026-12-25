@@ -127,7 +127,7 @@ type L0Collector struct {
 	Concurrency          int
 	EnableCTDiscovery    bool
 	VersionProbe         bool // GET the version endpoints of recognized self-hosted AI services
-	DisableAIReconProbes bool // disable bounded AI recon surface probes (bare-IP TLS leak, metadata, 404 diff)
+	DisableAIReconProbes bool // disable bounded AI recon surface probes (bare-IP TLS leak, metadata, error pages)
 	ProbeBareIPTLS       bool // also probe bare primary IP without SNI when scanning a domain target
 	DisableWebExposure   bool // disable the bundle, source map, runtime config, and error page checks
 	// ConfiguredTargets lists the user's other targets. A bundle on another host is fetched only when that
@@ -630,7 +630,7 @@ func (c *L0Collector) collectHostPortsAndTLS(
 	cdnFact := c.buildCDNExposureFact(targetID, dialHost, ipsForCDN, cnameTarget, aggregatedCDNHeaders, openPorts, nonHTTPOpenPorts, answered, isPrivateTarget, now)
 	facts = append(facts, cdnFact)
 
-	// Bounded AI-era web recon surface probes (robots.txt/llms.txt/OpenAPI/health/legal + 404 differential)
+	// Bounded AI-era web recon surface probes (robots.txt/llms.txt/OpenAPI/health/legal)
 	// on open standard web ports (443, 8443, 80) or explicit HTTP/HTTPS URL ports.
 	if !c.DisableAIReconProbes && httpDoer != nil && ctx.Err() == nil {
 		reconHost := dialHost
@@ -644,11 +644,8 @@ func (c *L0Collector) collectHostPortsAndTLS(
 			if metaFact, ok := ProbeAIReconMetadata(ctx, httpDoer, c.ID(), targetID, wt.origin, reconHost, wt.port, opTimeout, now); ok {
 				facts = append(facts, metaFact)
 			}
-			probes := fetchErrorProbes(ctx, httpDoer, wt.origin, opTimeout)
-			if diffFact, ok := errorFingerprintDiff(probes, c.ID(), targetID, wt.origin, reconHost, wt.port, now); ok {
-				facts = append(facts, diffFact)
-			}
 			if exposure != nil && ctx.Err() == nil {
+				probes := fetchErrorProbes(ctx, httpDoer, wt.origin, opTimeout)
 				explicit := wt.port == explicitPort && wt.scheme == explicitScheme
 				facts = append(facts, exposure.collectWebExposure(ctx, httpDoer, targetID, wt.origin, reconHost, wt.port, explicit, isPrivateTarget, probes, opTimeout, now)...)
 			}

@@ -27,7 +27,7 @@ const (
 	TemplateNDAY01UpgradePackage        = "NDAY-01/upgrade-package"
 	TemplateNDAY02UpgradeDependency     = "NDAY-02/upgrade-dependency"
 	TemplateProxyRejectBareIPTLS        = "PROXY-01/nginx-ssl-reject-handshake"
-	TemplateProxyUniformErrorEnvelope   = "PROXY-02/nginx-uniform-error-envelope"
+	TemplateProxyHideVersion            = "PROXY-02/hide-version"
 	TemplateWAFAntiOCRAuthChallenge     = "WAF-01/anti-ocr-auth-challenge"
 )
 
@@ -101,8 +101,8 @@ func BuiltinTemplates() []core.RemediationTemplate {
 		hostTemplate{id: TemplateID03DisableLegacyAccount, render: renderDisableAccount},
 		hostTemplate{id: TemplateNDAY01UpgradePackage, render: renderUpgradePackage},
 		hostTemplate{id: TemplateNDAY02UpgradeDependency, render: renderUpgradeDependency},
-		dynamicTemplate{id: TemplateProxyRejectBareIPTLS, render: renderRejectBareIPTLS},
-		dynamicTemplate{id: TemplateProxyUniformErrorEnvelope, render: renderUniformErrors},
+		hostTemplate{id: TemplateProxyRejectBareIPTLS, render: renderRejectBareIPTLS},
+		hostTemplate{id: TemplateProxyHideVersion, render: renderHideVersion},
 		dynamicTemplate{id: TemplateWAFAntiOCRAuthChallenge, render: renderAuthChallenge},
 	}
 }
@@ -180,8 +180,8 @@ func DefaultTemplateIDForFinding(f core.Finding) string {
 		return TemplateNDAY02UpgradeDependency
 	case "l0.tls_ip_cert_leak", "proxy.missing_ssl_reject_handshake":
 		return TemplateProxyRejectBareIPTLS
-	case "l0.error_fingerprint_diff", "proxy.missing_error_interception":
-		return TemplateProxyUniformErrorEnvelope
+	case "proxy.version_shown":
+		return TemplateProxyHideVersion
 	case "l0.ai_recon_metadata_leak", "anomaly.captcha_ocr_burst", "anomaly.cross_content_type_schema_fuzz":
 		return TemplateWAFAntiOCRAuthChallenge
 	default:
@@ -413,8 +413,8 @@ func FormatExplanation(f core.Finding) string {
 		parts = append(parts, fmt.Sprintf("SSH on %s is reachable from the public internet (%s) and lets anyone in who guesses the password of %s.", hostOrTarget(f), f.Reachability.Level, who))
 	case "l0.tls_ip_cert_leak", "proxy.missing_ssl_reject_handshake":
 		parts = append(parts, fmt.Sprintf("TLS endpoint on %s responds to bare-IP handshakes without SNI and exposes production certificate hostnames.", hostOrTarget(f)))
-	case "l0.error_fingerprint_diff", "proxy.missing_error_interception":
-		parts = append(parts, fmt.Sprintf("Reverse proxy on %s returns distinct error envelopes for proxy vs backend routes, enabling automated route mapping.", hostOrTarget(f)))
+	case "proxy.version_shown":
+		parts = append(parts, fmt.Sprintf("%s on %s sends its version with every answer.", f.Asset.Name, hostOrTarget(f)))
 	case "l0.ai_recon_metadata_leak", "anomaly.captcha_ocr_burst", "anomaly.cross_content_type_schema_fuzz":
 		parts = append(parts, fmt.Sprintf("Endpoint on %s exposes recon metadata or experiences automated auth/CAPTCHA probing.", hostOrTarget(f)))
 	case "network.nonstandard_origin_api_exposed":

@@ -414,6 +414,7 @@ func buildLiveFacts(collector, targetID string, live *liveSections, meta *core.F
 		}
 		out = append(out, stamp(FactHostServices, data))
 	}
+	out = append(out, live.webServerFacts(collector, targetID, collectedAt)...)
 	if live.Kernel != "" {
 		meta.Data["kernel"] = live.Kernel
 	}
