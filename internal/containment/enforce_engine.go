@@ -411,12 +411,19 @@ func (e *Enforcer) Process(ctx context.Context, cands []Candidate) (EnforcementR
 	return rep, nil
 }
 
+// latest returns the action that counts for a key: the open one whose time is not over, else an open one, else the last
+// one. The last one can hide an open one: a person added it for a shorter time, or the clock was set back since.
 func (e *Enforcer) latest(ctx context.Context, key string) (core.EnforcementRecord, bool, error) {
-	recs, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Key: key, Limit: 1})
+	recs, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{
+		Key: key, Statuses: []core.EnforcementStatus{core.EnforcementApplying, core.EnforcementActive}})
+	if err == nil && len(recs) == 0 {
+		recs, err = e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Key: key, Limit: 1})
+	}
 	if err != nil || len(recs) == 0 {
 		return core.EnforcementRecord{}, false, err
 	}
-	return recs[0], true, nil
+	now := e.now()
+	return recs[max(0, slices.IndexFunc(recs, func(r core.EnforcementRecord) bool { return r.Open() && !ended(r, now) }))], true, nil
 }
 
 func before(t *time.Time, now time.Time) bool { return t != nil && now.Before(*t) }
@@ -432,7 +439,7 @@ func (e *Enforcer) lastWord(ctx context.Context, c Candidate) (*core.Enforcement
 
 func lastWord(newestFirst []core.EnforcementRecord, now time.Time) *core.EnforcementRecord {
 	for _, r := range newestFirst {
-		switch {
+		switch r = undone(r); {
 		case (r.Status == core.EnforcementRolledBack || r.Status == core.EnforcementRejected) && before(r.ExpiresAt, now):
 			return &r
 		case r.Open(), r.Status == core.EnforcementExpired && !r.Auto:
@@ -440,6 +447,14 @@ func lastWord(newestFirst []core.EnforcementRecord, now time.Time) *core.Enforce
 		}
 	}
 	return nil
+}
+
+// undone returns an action as it is once its undo has been carried out.
+func undone(rec core.EnforcementRecord) core.EnforcementRecord {
+	if rec.Open() && rec.Undo != nil {
+		rec.Status, rec.Actor, rec.ExpiresAt = rec.Undo.Status, rec.Undo.Actor, rec.Undo.QuietUntil
+	}
+	return rec
 }
 
 // endedWhy is what the record keeps of the reason for a rollback. The audit ledger has all of it.
@@ -463,13 +478,11 @@ func (e *Enforcer) decide(ctx context.Context, mode Mode, c Candidate) (*step, e
 	if !ok {
 		return e.propose(ctx, mode, c, wish{})
 	}
-	if prev.Open() && prev.Undo != nil {
-		prev.Status, prev.ExpiresAt = prev.Undo.Status, prev.Undo.QuietUntil // it is on its way out
-	}
-	switch prev.Status {
+	switch prev = undone(prev); prev.Status {
 	case core.EnforcementApplying, core.EnforcementActive:
 		if !ended(prev, now) {
-			if prev.Status == core.EnforcementActive && c.Renewable() && mode == ModeAuto && prev.ExpiresAt != nil &&
+			// What a person asked for lasts as long as that person said.
+			if prev.Status == core.EnforcementActive && prev.Auto && c.Renewable() && mode == ModeAuto && prev.ExpiresAt != nil &&
 				prev.ExpiresAt.Sub(now) < e.cfg.DefaultTTL/2 && e.Classify(c).Verdict != VerdictDeny {
 				st := &step{out: EnforcementOutcome{Record: prev, Decision: e.Classify(c)}}
 				st.send = func(ctx context.Context) (string, error) { return e.renew(ctx, &st.out.Record, c) }
@@ -543,7 +556,7 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 	}
 	rec.Actor = strings.TrimSpace(w.actor)
 	actor := firstNonEmpty(rec.Actor, e.cfg.Actor)
-	rec.Status, rec.ExpiresAt = plannedStatus(mode, d, len(legs) > 0), timePtr(now.Add(ttl))
+	rec.Status, rec.ExpiresAt, rec.RuleTTL = plannedStatus(mode, d, len(legs) > 0), timePtr(now.Add(ttl)), ttl
 	if c.Kind == ActionBlockSource && rec.Status != core.EnforcementRefused {
 		owners, err := e.Owners(ctx)
 		if err != nil {
@@ -586,11 +599,11 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 		}
 	case core.EnforcementPending:
 		ledger, st.out.Event = LedgerEnforcementQueued, EventQueued
-		rec.Channels, rec.RuleTTL, rec.ExpiresAt = legs, max(w.ttl, 0), timePtr(now.Add(e.cfg.ApprovalTTL))
+		rec.Channels, rec.ExpiresAt = legs, timePtr(now.Add(e.cfg.ApprovalTTL))
 	default:
 		rec.Status, rec.Actor, rec.Channels, rec.Auto = core.EnforcementApplying, actor, legs, byItself
 		if !c.Expiring() {
-			rec.ExpiresAt = nil
+			rec.ExpiresAt, rec.RuleTTL = nil, 0
 		}
 		if b := strings.TrimSpace(w.backend); b != "" {
 			rec.Receipts = map[string]string{receiptAskedBackend: b}
@@ -789,7 +802,7 @@ func (e *Enforcer) Approve(ctx context.Context, idOrPrefix, actor, channel strin
 		ttl = min(rec.RuleTTL, e.cfg.MaxTTL)
 	}
 	if err := e.change(ctx, &rec, func(r *core.EnforcementRecord) {
-		r.Status, r.Actor, r.Channels, r.Error, r.ExpiresAt, r.Trial, r.Auto = core.EnforcementApplying, actor, legs, "", nil, nil, false
+		r.Status, r.Actor, r.Channels, r.Error, r.ExpiresAt, r.RuleTTL, r.Trial, r.Auto = core.EnforcementApplying, actor, legs, "", nil, ttl, nil, false
 		if c.Expiring() {
 			r.ExpiresAt = timePtr(now.Add(ttl))
 		}

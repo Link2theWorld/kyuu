@@ -270,6 +270,25 @@ func TestHotDeployConcurrentWakesQueueOneAction(t *testing.T) {
 }
 
 // What a person undid or refused does not come back with the next line of a log.
+func TestAttackWhileAPersonUndoesTheBlock(t *testing.T) {
+	ctx := context.Background()
+	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+	ctrl, req := reuseController(t, h, ModeAuto, h.store), blockRequest("203.0.113.44", core.RiskHigh, "")
+	req.Confirmed = true
+	first, err := ctrl.HotDeployFirewallRule(ctx, req)
+	if err != nil || first.Status != "applied" {
+		t.Fatalf("%+v %v", first, err)
+	}
+	var again FirewallHotDeployResult
+	h.servers["web-1"].during = map[EnforceOp]func(){EnforceRollback: func() { again, err = ctrl.HotDeployFirewallRule(ctx, req) }}
+	if _, uerr := h.e.Rollback(ctx, first.ActionID, "web:operator", ""); uerr != nil || err != nil {
+		t.Fatal(uerr, err)
+	}
+	if rec := h.get(again.ActionID); again.Status != "queued_approval" || rec.Reason != askUndone || h.blocks("web-1", "203.0.113.44") {
+		t.Fatalf("%+v\n%+v", again, rec)
+	}
+}
+
 func TestAutomaticDefenceKeepsToTheDecisionOfAPerson(t *testing.T) {
 	ctx := context.Background()
 	type side struct {

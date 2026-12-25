@@ -364,7 +364,7 @@ type EnforcementRecord struct {
 	// and the quiet period for refused, drafted, rejected and rolled back ones.
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	RenewedAt *time.Time `json:"renewed_at,omitempty"`
-	// RuleTTL is the lifetime asked for when the action was queued. Zero means default_ttl.
+	// RuleTTL is the lifetime of the action, or the one it gets when it is approved. Zero means default_ttl.
 	RuleTTL time.Duration `json:"rule_ttl,omitempty"`
 	// Trial is set for an action that KYUU took by itself on the firewall of a server.
 	Trial *EnforcementTrial `json:"trial,omitempty"`

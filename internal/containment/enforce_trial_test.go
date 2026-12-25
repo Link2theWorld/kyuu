@@ -238,6 +238,21 @@ func TestTrialWithLostAnswers(t *testing.T) {
 }
 
 // The clock of KYUU is wrong, or is set right during a trial.
+// The first request got lost on the way to the server, and Cloudflare had the rule by then. The server refuses the second.
+func TestTrialThatBeginsAgainAndIsRefused(t *testing.T) {
+	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+	h.servers["web-1"].lost = map[EnforceOp]bool{EnforceApply: false}
+	rec := h.process(blockCand("web-1", "203.0.113.7", true, true)).Outcomes[0].Record
+	if rec.Status != core.EnforcementApplying || len(h.edge.applied) != 1 {
+		t.Fatalf("%+v, at Cloudflare %v", rec, h.edge.applied)
+	}
+	h.servers["web-1"].oldScript = true
+	h.minute()
+	if got := h.get(rec.ID); got.Status != core.EnforcementFailed || len(h.edge.revoked) != 1 {
+		t.Fatalf("revoked at Cloudflare %v, %+v", h.edge.revoked, got)
+	}
+}
+
 func TestTrialAndWrongClocks(t *testing.T) {
 	for _, jump := range []time.Duration{-10 * time.Minute, -time.Minute, time.Minute, 10 * time.Minute} {
 		t.Run(jump.String(), func(t *testing.T) {

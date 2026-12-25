@@ -77,6 +77,8 @@ type EnforceRequest struct {
 	Suffixes []string
 	Except   []string
 	Expires  time.Time
+	// Life is how long the rules last at most: the clock of KYUU can have been set back since Expires was chosen.
+	Life time.Duration
 	// Since is how far back the logins go.
 	Since time.Duration
 }
@@ -175,6 +177,9 @@ func (r EnforceRequest) Render(now time.Time) (string, error) {
 		return "", err
 	}
 	ttl := int64(r.Expires.Sub(now) / time.Second)
+	if r.Life > 0 {
+		ttl = min(ttl, int64(r.Life/time.Second))
+	}
 	if r.Op == EnforceApply || r.Op == EnforceRenew {
 		if ttl < 1 {
 			return "", invalidf("expires at %s, which has passed", enforceTime(r.Expires))

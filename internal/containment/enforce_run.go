@@ -104,7 +104,10 @@ func (e *Enforcer) ask(ctx context.Context, server string, req EnforceRequest) (
 
 // hostRequest is the request that puts c into effect on its server.
 func (e *Enforcer) hostRequest(rec core.EnforcementRecord, c Candidate, op EnforceOp) EnforceRequest {
-	req := EnforceRequest{Op: op, ID: rec.ID, Kind: c.Kind, Backend: rec.Receipts[receiptAskedBackend]}
+	req := EnforceRequest{Op: op, ID: rec.ID, Kind: c.Kind, Backend: rec.Receipts[receiptAskedBackend], Life: rec.RuleTTL}
+	if rec.OnTrial() {
+		req.Life = trialLife
+	}
 	if ends := serverExpiry(rec); ends != nil {
 		req.Expires = *ends
 	}
@@ -244,6 +247,7 @@ func (e *Enforcer) carryOut(ctx context.Context, rec *core.EnforcementRecord, c 
 		receipts = make(map[string]string)
 	}
 	giveUp := func(cause error, gone []string) (string, error) {
+		gone = slices.DeleteFunc(slices.Clone(gone), func(leg string) bool { return receipts[leg+".driver"] != "" }) // of an earlier attempt
 		rec.Receipts = receipts
 		err := e.end(ctx, rec, core.EnforcementUndo{
 			Status: core.EnforcementFailed, Actor: rec.Actor, Why: "failed", Error: core.SanitizeUntrustedText(cause.Error(), 240),
@@ -285,6 +289,14 @@ func (e *Enforcer) carryOut(ctx context.Context, rec *core.EnforcementRecord, c 
 		for i, leg := range rec.Channels {
 			if receipts[leg+".driver"] != "" {
 				continue // done before a trial that begins again
+			}
+			if i > 0 {
+				// The computer can have slept since the last request, and somebody ended the action: they found no rule here.
+				if ours, err := e.keep(ctx, rec, receipts, func(*core.EnforcementRecord) {}); !ours {
+					return EventFailed, err
+				} else if err != nil {
+					return EventUnconfirmed, err
+				}
 			}
 			meta, err := e.applyLeg(work, leg, *rec, c)
 			if err == nil {
@@ -331,7 +343,6 @@ func (e *Enforcer) carryOut(ctx context.Context, rec *core.EnforcementRecord, c 
 }
 
 // keep stores what the requests of carryOut have brought about. When somebody ended the action meanwhile it reports false.
-// Their undo may have come before the last request, so it is repeated.
 func (e *Enforcer) keep(ctx context.Context, rec *core.EnforcementRecord, receipts map[string]string, edit func(*core.EnforcementRecord)) (ours bool, err error) {
 	open, err := e.changeOpen(ctx, rec, func(r *core.EnforcementRecord) {
 		r.Receipts = maps.Clone(receipts)
@@ -342,13 +353,44 @@ func (e *Enforcer) keep(ctx context.Context, rec *core.EnforcementRecord, receip
 	if open && ours {
 		return true, err
 	}
+	return false, errors.Join(fmt.Errorf("%w: %s", errRecordChanged, rec.ID), e.takeBack(ctx, rec, receipts, rec.Channels))
+}
+
+// takeBack undoes what a request brought about on some channels after somebody had ended the action: their undo may have
+// come before it. When that fails the action is open again, since it is not over until every channel has confirmed that.
+func (e *Enforcer) takeBack(ctx context.Context, rec *core.EnforcementRecord, receipts map[string]string, legs []string) error {
 	sent := *rec
-	sent.Receipts = receipts
-	errs := []error{fmt.Errorf("%w: %s", errRecordChanged, rec.ID)}
+	sent.Receipts = make(map[string]string)
+	maps.Copy(sent.Receipts, rec.Receipts)
+	maps.Copy(sent.Receipts, receipts)
+	var gone, left []string
 	for _, leg := range rec.Channels {
-		errs = append(errs, e.undoLeg(ctx, leg, sent))
+		if !slices.Contains(legs, leg) {
+			gone = append(gone, leg)
+		} else if err := e.undoLeg(ctx, leg, sent); err != nil {
+			left = append(left, leg+": "+err.Error())
+		} else {
+			gone = append(gone, leg)
+		}
 	}
-	return false, errors.Join(errs...)
+	if len(left) == 0 {
+		return nil
+	}
+	reopen := func(r *core.EnforcementRecord) {
+		undo := core.EnforcementUndo{Status: r.Status, Actor: r.Actor, Why: r.Ended, Error: r.Error, QuietUntil: r.ExpiresAt}
+		if r.Undo != nil {
+			undo = *r.Undo
+		}
+		undo.Gone = gone
+		r.Status, r.Undo, r.Receipts = core.EnforcementApplying, &undo, sent.Receipts
+		r.Error = core.SanitizeUntrustedText(undo.Why+": "+strings.Join(left, "; "), 240)
+	}
+	open, err := e.changeOpen(ctx, rec, reopen)
+	if !open {
+		err = e.change(ctx, rec, reopen)
+	}
+	return errors.Join(fmt.Errorf("containment: %s is still in effect (%s)", rec.ID, strings.Join(left, "; ")), err,
+		e.ledger(LedgerEnforcementFailed, rec.Actor, *rec, map[string]string{"op": "rollback"}))
 }
 
 // renew extends the rules on the server first. When the record cannot follow, the next check shortens the rules again.
@@ -358,7 +400,7 @@ func (e *Enforcer) renew(ctx context.Context, rec *core.EnforcementRecord, c Can
 		return "", err
 	}
 	next := *rec
-	next.ExpiresAt = &expires
+	next.ExpiresAt, next.RuleTTL = &expires, e.cfg.DefaultTTL
 	meta := map[string]string{}
 	if slices.Contains(rec.Channels, LegHost) {
 		var err error
@@ -375,7 +417,7 @@ func (e *Enforcer) renew(ctx context.Context, rec *core.EnforcementRecord, c Can
 		if raw, err := json.Marshal(c); err == nil {
 			r.Candidate = string(raw)
 		}
-		r.ExpiresAt, r.RenewedAt, r.Error = &expires, timePtr(e.now()), ""
+		r.ExpiresAt, r.RuleTTL, r.RenewedAt, r.Error = &expires, next.RuleTTL, timePtr(e.now()), ""
 	}); err != nil {
 		return "", err
 	}
@@ -396,11 +438,14 @@ func (e *Enforcer) end(ctx context.Context, rec *core.EnforcementRecord, undo co
 			trouble = append(trouble, err)
 		}
 	}
-	if old := rec.Undo; old == nil || old.Status != undo.Status || old.Why != undo.Why {
+	if old, seen := rec.Undo, rec.UpdatedAt; old == nil || old.Status != undo.Status || old.Why != undo.Why {
 		open, err := e.changeOpen(ctx, rec, func(r *core.EnforcementRecord) {
 			next := undo
+			if !r.UpdatedAt.Equal(seen) {
+				next.Gone, host = nil, nil // another part of KYUU has carried it out since
+			}
 			if r.Undo != nil {
-				next.Gone = append(slices.Clone(undo.Gone), r.Undo.Gone...)
+				next.Gone = append(slices.Clone(next.Gone), r.Undo.Gone...)
 			}
 			r.Undo = &next
 		})

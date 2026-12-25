@@ -43,7 +43,6 @@ func TestRulesThatVanishedComeBack(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
 			rec := h.block("web-1", "203.0.113.7", false)
-			h.servers["web-1"].others["ufw"] = "-A ufw-user-input -p tcp --dport 22 -j ACCEPT"
 			h.minute()
 			lose(h.servers["web-1"])
 			rep := h.minute()
@@ -56,7 +55,7 @@ func TestRulesThatVanishedComeBack(t *testing.T) {
 			if now := h.get(rec.ID); now.Status != core.EnforcementActive || !now.ExpiresAt.Equal(*rec.ExpiresAt) || now.Error != "" {
 				t.Fatalf("record: %+v", now)
 			}
-			if rep := h.minute(); len(rep.Outcomes) != 0 || len(h.servers["web-1"].others) != 1 {
+			if rep := h.minute(); len(rep.Outcomes) != 0 {
 				t.Fatalf("a check of a server that is in order: %+v", rep)
 			}
 			if rec := h.get(rec.ID); countLedger(t, h, "enforcement.corrected") != 1 || h.now.After(*rec.ExpiresAt) {
@@ -145,7 +144,7 @@ func TestEmergencyStopSaysWhatIsLeft(t *testing.T) {
 	stays, goes := h.block("web-1", "203.0.113.7", false), h.block("web-2", "203.0.113.7", false)
 	h.servers["web-1"].refuse = 99
 	rep, err := h.e.Off(ctx, "cli:alice")
-	if err != nil || len(rep.Errors) != 1 || !strings.HasPrefix(rep.Errors[0], "web-1: ") || !strings.Contains(rep.Errors[0], "nftables,inet_kyuu,1") ||
+	if err != nil || len(rep.Errors) != 1 || !strings.HasPrefix(rep.Errors[0], "web-1: ") || !strings.Contains(rep.Errors[0], "iptables,KYUU-IN,1") ||
 		!slices.Equal(rep.Cleared, []string{"web-2"}) || !slices.Equal(rep.RolledBack, []string{goes.ID}) {
 		t.Fatalf("%+v %v", rep, err)
 	}
@@ -360,17 +359,86 @@ func TestTwoProcessesOneServer(t *testing.T) {
 	}
 }
 
+// While the check looks at a server, another process of KYUU is at work there. What the check has read is then no reason
+// to change an action, or to call it over.
+func TestCheckLeavesTheWorkOfOthersAlone(t *testing.T) {
+	ctx := context.Background()
+	c := blockCand("web-1", "203.0.113.7", true, false)
+	for name, meet := range map[string]func(t *testing.T, h *enforceHarness, other *Enforcer) core.EnforcementRecord{
+		"the server refuses a block": func(t *testing.T, h *enforceHarness, other *Enforcer) core.EnforcementRecord {
+			h.servers["web-1"].refuse = 1
+			h.servers["web-1"].during = map[EnforceOp]func(){EnforceApply: func() {
+				if _, err := other.ExpireDue(ctx); err != nil {
+					t.Error(err)
+				}
+			}}
+			out, err := h.e.ProcessDirect(ctx, c, time.Hour, "cli:alice", "", false)
+			if err == nil {
+				t.Error("the refusal is not reported")
+			}
+			return h.get(out.Record.ID)
+		},
+		"a block that cuts KYUU off cannot be undone": func(t *testing.T, h *enforceHarness, other *Enforcer) (rec core.EnforcementRecord) {
+			h.servers["web-1"].cutsOff = blocksAddr("203.0.113.7")
+			h.servers["web-1"].during = map[EnforceOp]func(){EnforceLogins: func() {
+				rep, err := other.Process(ctx, []Candidate{c})
+				if err != nil {
+					t.Error(err)
+				}
+				rec = rep.Outcomes[0].Record
+			}}
+			h.minute()
+			return h.get(rec.ID)
+		},
+		"the server refuses, and before KYUU notes that it sleeps": func(t *testing.T, h *enforceHarness, other *Enforcer) core.EnforcementRecord {
+			h.servers["web-1"].refuse = 1
+			h.servers["web-1"].during = map[EnforceOp]func(){EnforceLogins: func() {
+				h.wait(4 * time.Minute)
+				if _, err := other.ExpireDue(ctx); err != nil {
+					t.Error(err)
+				}
+			}}
+			return h.get(h.process(c).Outcomes[0].Record.ID)
+		},
+		"a person undoes a block": func(t *testing.T, h *enforceHarness, other *Enforcer) core.EnforcementRecord {
+			rec := h.block("web-1", "203.0.113.7", false)
+			h.servers["web-1"].during = map[EnforceOp]func(){EnforceLogins: func() {
+				if _, err := other.Rollback(ctx, rec.ID, "cli:alice", ""); err != nil {
+					t.Error(err)
+				}
+			}}
+			h.minute()
+			return h.get(rec.ID)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+			rec := meet(t, h, h.enforcer(ModeAuto, core.EnforcementRules{}))
+			if inEffect := len(h.inEffect("web-1")) > 0; rec.Open() != inEffect {
+				t.Errorf("in effect: %v, and the record says %s", inEffect, rec.Status)
+			}
+			if countLedger(t, h, LedgerEnforcementCorrected) != 0 {
+				t.Errorf("there was nothing to correct: %v", h.ledgerActions())
+			}
+			h.wait(trialLife)
+			h.minute()
+			if rec := h.get(rec.ID); rec.Open() || len(h.inEffect("web-1")) != 0 {
+				t.Errorf("five minutes later: %s, in effect %v", rec.Status, h.inEffect("web-1"))
+			}
+		})
+	}
+}
+
 func TestRulesWithoutARecordAreRemoved(t *testing.T) {
 	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
 	s := h.servers["web-1"]
-	s.others["nginx"] = "tcp dport 443 accept"
 	stray := EnforceRequest{Op: EnforceApply, ID: "enf_f00000000000", Kind: ActionBlockSource, Src: "203.0.113.9", Expires: h.now.Add(24 * time.Hour)}
 	if _, err := h.Enforce(context.Background(), "web-1", stray); err != nil {
 		t.Fatal(err)
 	}
 	h.minute()
-	if len(s.rules) != 0 || len(s.others) != 1 || countLedger(t, h, LedgerEnforcementCorrected) != 1 {
-		t.Fatalf("rules %v, others %v, ledger %v", s.rules, s.others, h.ledgerActions())
+	if len(s.rules) != 0 || countLedger(t, h, LedgerEnforcementCorrected) != 1 {
+		t.Fatalf("rules %v, ledger %v", s.rules, h.ledgerActions())
 	}
 
 	// A person ran the script of a draft. That is an action in effect, with the lifetime that the script gave it.
@@ -455,25 +523,76 @@ func TestCheckHasNoNumbersForAServerItCannotRead(t *testing.T) {
 	}
 }
 
-// KYUU died after the rules of the server were in place and before the rule of Cloudflare was.
+// KYUU died before the rules of the server were in place, or before the rule of Cloudflare was.
 func TestActionThatStoppedHalfWayIsUndone(t *testing.T) {
+	for _, onServer := range []bool{false, true} {
+		h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+		st, err := h.e.direct(context.Background(), blockCand("web-1", "203.0.113.7", true, true), wish{ttl: time.Hour, actor: "cli:alice"}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := st.out.Record
+		if onServer {
+			if _, err := h.e.applyLeg(context.Background(), LegHost, rec, blockCand("web-1", "203.0.113.7", true, true)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		h.minute()
+		if got := h.get(rec.ID); got.Status != core.EnforcementApplying {
+			t.Fatalf("it can still be under way: %+v", got)
+		}
+		h.wait(5 * time.Minute)
+		h.minute()
+		if got := h.get(rec.ID); got.Status != core.EnforcementFailed || got.Error == "" || len(h.servers["web-1"].rules) != 0 || len(h.edge.revoked) != 1 {
+			t.Fatalf("rules on the server %v: %+v, rules %v, edge %v", onServer, got, h.servers["web-1"].rules, h.edge.revoked)
+		}
+	}
+}
+
+// The computer slept between the server and Cloudflare, and another KYUU has ended the action.
+func TestEndedActionIsNotWrittenAtCloudflare(t *testing.T) {
+	ctx := context.Background()
 	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
-	st, err := h.e.direct(context.Background(), blockCand("web-1", "203.0.113.7", true, true), wish{ttl: time.Hour, actor: "cli:alice"}, "")
-	if err != nil {
-		t.Fatal(err)
+	other := h.enforcer(ModeAuto, core.EnforcementRules{})
+	h.servers["web-1"].during = map[EnforceOp]func(){EnforceApply: func() {
+		h.wait(5 * time.Minute)
+		if _, err := other.ExpireDue(ctx); err != nil {
+			t.Error(err)
+		}
+	}}
+	_, err := h.e.ProcessDirect(ctx, blockCand("web-1", "203.0.113.7", true, true), time.Hour, "cli:alice", "", false)
+	if err == nil || len(h.edge.applied) != 0 || h.blocks("web-1", "203.0.113.7") {
+		t.Fatalf("%v, written at Cloudflare %v, blocked on the server %v", err, h.edge.applied, h.blocks("web-1", "203.0.113.7"))
 	}
-	rec := st.out.Record
-	if _, err := h.e.applyLeg(context.Background(), LegHost, rec, blockCand("web-1", "203.0.113.7", true, true)); err != nil {
-		t.Fatal(err)
+}
+
+// The computer slept between the decision and the request, and another KYUU has ended the action. The rules arrive all
+// the same, and cannot be undone at once: the record does not say that it is over.
+func TestLateRequestThatCannotBeUndone(t *testing.T) {
+	ctx := context.Background()
+	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+	s, other := h.servers["web-1"], h.enforcer(ModeAuto, core.EnforcementRules{})
+	var closed core.EnforcementRecord
+	s.during = map[EnforceOp]func(){EnforceApply: func() {
+		rules := s.rules
+		s.rules = make(map[string]*simRules) // they are still on their way
+		h.wait(5 * time.Minute)
+		if _, err := other.ExpireDue(ctx); err != nil {
+			t.Error(err)
+		}
+		closed = h.get("enf_001000000000")
+		s.rules, s.lost = rules, map[EnforceOp]bool{EnforceRollback: false}
+	}}
+	out, err := h.e.ProcessDirect(ctx, blockCand("web-1", "203.0.113.7", true, true), time.Hour, "cli:alice", "", false)
+	if err == nil || closed.Status != core.EnforcementFailed {
+		t.Fatalf("the other KYUU left it %s, and the request ended with %v", closed.Status, err)
+	}
+	if rec := h.get(out.Record.ID); !h.blocks("web-1", "203.0.113.7") || !rec.Open() || rec.Undo == nil || rec.Error == "" {
+		t.Fatalf("blocked %v, and the record: %+v", h.blocks("web-1", "203.0.113.7"), rec)
 	}
 	h.minute()
-	if got := h.get(rec.ID); got.Status != core.EnforcementApplying {
-		t.Fatalf("it can still be under way: %+v", got)
-	}
-	h.wait(5 * time.Minute)
-	h.minute()
-	if got := h.get(rec.ID); got.Status != core.EnforcementFailed || got.Error == "" || len(h.servers["web-1"].rules) != 0 || len(h.edge.revoked) != 1 {
-		t.Fatalf("%+v, rules %v, edge %v", got, h.servers["web-1"].rules, h.edge.revoked)
+	if rec := h.get(out.Record.ID); h.blocks("web-1", "203.0.113.7") || rec.Status != closed.Status || rec.Error != closed.Error || !rec.ExpiresAt.Equal(*closed.ExpiresAt) {
+		t.Fatalf("a minute later: blocked %v, %+v, was %+v", h.blocks("web-1", "203.0.113.7"), rec, closed)
 	}
 }
 

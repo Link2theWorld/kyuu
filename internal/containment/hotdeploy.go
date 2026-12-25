@@ -910,7 +910,7 @@ func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req Fir
 			CreatedAt: now,
 			UpdatedAt: now,
 			ExpiresAt: &approvalExp,
-			RuleTTL:   max(req.TTL, 0),
+			RuleTTL:   ttl,
 		}
 		if err := c.noteOwner(ctx, &rec); err != nil {
 			return FirewallHotDeployResult{

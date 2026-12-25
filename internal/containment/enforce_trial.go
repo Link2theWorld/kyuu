@@ -147,9 +147,6 @@ func (e *Enforcer) beginTrial(ctx context.Context, rec *core.EnforcementRecord, 
 				return errors.New(owner.Whose()) // the next check takes back what is in effect
 			}
 			return e.change(ctx, rec, func(r *core.EnforcementRecord) {
-				if r.ExpiresAt != nil {
-					r.RuleTTL = r.ExpiresAt.Sub(r.CreatedAt)
-				}
 				r.Status, r.Verdict, r.Reason, r.Rule, r.Owner = core.EnforcementPending, string(VerdictAsk), askAbout(owner), "", owner
 				r.Trial, r.Auto, r.Error, r.ExpiresAt = nil, false, "", timePtr(e.now().Add(e.cfg.ApprovalTTL))
 			})

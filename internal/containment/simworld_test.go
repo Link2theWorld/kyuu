@@ -17,7 +17,8 @@ import (
 )
 
 // simWorld is what is outside of KYUU in the tests of the engine: servers whose firewall is behind kyuu-enforce.sh, and
-// the time. TestSimulationAndScriptAgree plays the same steps on it and on the script.
+// the time. TestSimulationAndScriptAgree takes the same steps with it and with the script. The rules of others are only
+// there, since no request can change them here.
 type simWorld struct {
 	mu  sync.Mutex
 	now time.Time
@@ -29,8 +30,6 @@ type simWorld struct {
 
 type simServer struct {
 	rules map[string]*simRules
-	// others are the rules that are not of KYUU.
-	others map[string]string
 	// down: requests get no answer, and with hang not before the caller gives up. The next ones are refused, or their
 	// answer gets lost after the change.
 	down, hang   bool
@@ -77,7 +76,7 @@ func newSimWorld(now time.Time, servers ...string) *simWorld {
 }
 
 func (w *simWorld) addServer(name string) {
-	w.servers[name] = &simServer{rules: make(map[string]*simRules), others: make(map[string]string), last: make(map[EnforceOp]EnforceRequest)}
+	w.servers[name] = &simServer{rules: make(map[string]*simRules), last: make(map[EnforceOp]EnforceRequest)}
 }
 
 func (w *simWorld) clock() time.Time {
@@ -120,6 +119,17 @@ func (w *simWorld) requests(s *simServer) []EnforceRequest {
 	return out
 }
 
+// ttlOf is how long the rules of a request last, which is all that a server knows of it.
+func ttlOf(sent string) time.Duration {
+	_, ttl, _ := strings.Cut(sent, "\nttl=")
+	ttl, _, _ = strings.Cut(ttl, "\n")
+	d, err := time.ParseDuration(ttl + "s")
+	if err != nil {
+		panic(err)
+	}
+	return d
+}
+
 func (w *simWorld) Name() string { return "simulated" }
 
 func (w *simWorld) Available(target string) bool {
@@ -141,8 +151,8 @@ func (w *simWorld) state(r *simRules) string {
 }
 
 func (w *simWorld) Enforce(ctx context.Context, target string, req EnforceRequest) (EnforceReceipt, error) {
-	clock := w.clock()
-	if _, err := req.Render(clock); err != nil {
+	sent, err := req.Render(w.clock())
+	if err != nil {
 		return EnforceReceipt{}, err
 	}
 	w.mu.Lock()
@@ -157,7 +167,7 @@ func (w *simWorld) Enforce(ctx context.Context, target string, req EnforceReques
 		<-ctx.Done()
 		return EnforceReceipt{}, ctx.Err()
 	}
-	rc, err := w.answer(target, s, req, clock)
+	rc, err := w.answer(target, s, req, sent)
 	during := s.during[req.Op]
 	delete(s.during, req.Op)
 	w.mu.Unlock()
@@ -167,8 +177,8 @@ func (w *simWorld) Enforce(ctx context.Context, target string, req EnforceReques
 	return rc, err
 }
 
-// answer changes the server as the script does, and returns what KYUU hears of it.
-func (w *simWorld) answer(target string, s *simServer, req EnforceRequest, clock time.Time) (EnforceReceipt, error) {
+// answer changes the server as the script does, and returns what KYUU hears of it. sent is the request as it is written.
+func (w *simWorld) answer(target string, s *simServer, req EnforceRequest, sent string) (EnforceReceipt, error) {
 	arrives, lost := s.lost[req.Op]
 	delete(s.lost, req.Op)
 	if s.down || lost && !arrives || s.cutsOff != nil && slices.ContainsFunc(w.requests(s), s.cutsOff) {
@@ -179,7 +189,12 @@ func (w *simWorld) answer(target string, s *simServer, req EnforceRequest, clock
 		s.refuse--
 		rc.Status, rc.Error = "error", "nft_failed"
 		if req.Op == EnforceRollback || req.Op == EnforceOff {
-			rc.Error, rc.Left = "rules_left", []string{"nftables,inet_kyuu,1"}
+			rc.Error, rc.Left = "rules_left", []string{"iptables,KYUU-IN,1"}
+			for id, r := range s.rules {
+				if id == req.ID || req.Op == EnforceOff {
+					r.have = (r.have + 1) / 2 // iptables changes IPv4 and IPv6 one after the other
+				}
+			}
 		}
 		return rc, rc.failure(target, req.Op)
 	}
@@ -197,7 +212,7 @@ func (w *simWorld) answer(target string, s *simServer, req EnforceRequest, clock
 	switch req.Op {
 	case EnforceApply, EnforceRenew:
 		n := map[ActionKind]int{ActionBlockSource: 2 + 2*len(req.Owners), ActionRestrictServicePort: 3, ActionRateLimitPort: 4, ActionBlockOOBEgress: 12}[req.Kind]
-		s.rules[req.ID] = &simRules{req: req, have: n, total: n, since: w.now, ends: w.now.Add(req.Expires.Sub(clock).Truncate(time.Second))}
+		s.rules[req.ID] = &simRules{req: req, have: n, total: n, since: w.now, ends: w.now.Add(ttlOf(sent))}
 		rc.Rules, rc.Expires = n, enforceTime(req.Expires)
 	case EnforceRollback:
 		if r := s.rules[req.ID]; r != nil {
@@ -239,6 +254,8 @@ type mortal struct {
 	// between runs before and after every request to a server, and before every change of a record, when the process can
 	// hold its locks.
 	between func(server string, locked bool)
+	// note takes what the process did, for a test that tells how it got where it is.
+	note func(format string, args ...any)
 }
 
 // mortal lets the Enforcer of the harness be a process that can die.
@@ -289,18 +306,32 @@ func (m *mortal) Available(target string) bool {
 func (m *mortal) Enforce(ctx context.Context, target string, req EnforceRequest) (EnforceReceipt, error) {
 	m.at(target, false)
 	rc, err := m.world.Enforce(ctx, target, req)
+	if m.note != nil {
+		m.note("%s %s %s: %s %v %v", target, req.Op, req.ID, rc.Status, rc.Active, err)
+	}
 	m.at(target, false)
 	return rc, err
 }
 
 func (m *mortal) PutEnforcementRecord(ctx context.Context, rec core.EnforcementRecord) error {
 	m.at(rec.TargetID, true)
+	m.noteRecord(rec)
 	return m.store.PutEnforcementRecord(ctx, rec)
 }
 
 func (m *mortal) SwapEnforcementRecord(ctx context.Context, rec, prev core.EnforcementRecord) (bool, error) {
 	m.at(rec.TargetID, true)
-	return m.store.SwapEnforcementRecord(ctx, rec, prev)
+	ok, err := m.store.SwapEnforcementRecord(ctx, rec, prev)
+	if ok {
+		m.noteRecord(rec)
+	}
+	return ok, err
+}
+
+func (m *mortal) noteRecord(rec core.EnforcementRecord) {
+	if m.note != nil {
+		m.note("%s is %s, error %q, undo %+v, trial %+v, until %s", rec.ID, rec.Status, rec.Error, rec.Undo, rec.Trial, formatPtr(rec.ExpiresAt))
+	}
 }
 
 func (m *mortal) GetEnforcementRecord(ctx context.Context, id string) (core.EnforcementRecord, error) {

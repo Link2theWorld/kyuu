@@ -2,6 +2,7 @@ package containment
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -29,10 +30,15 @@ type move struct {
 	addr   string
 	port   int
 	d      time.Duration
-	// then happens in the middle of the move: before the at-th time that its process calls the server or changes one of
-	// the records there. When then is nil the process dies at this point. Nothing comes in between while at is 0.
+	// between happens in the middle of the move.
+	between []interruption
+}
+
+// interruption comes before the at-th time that the process of a move calls the server or changes one of the records
+// there. Without a move of its own it is the death of that process.
+type interruption struct {
 	at   int
-	then *move
+	move *move
 }
 
 func (m move) String() string {
@@ -48,11 +54,12 @@ func (m move) String() string {
 	if m.d != 0 {
 		words = append(words, m.d.String())
 	}
-	switch {
-	case m.at > 0 && m.then == nil:
-		words = append(words, fmt.Sprintf("(dies at call %d)", m.at))
-	case m.at > 0:
-		words = append(words, fmt.Sprintf("(at call %d: %s)", m.at, m.then))
+	for _, b := range m.between {
+		if b.move == nil {
+			words = append(words, fmt.Sprintf("(dies at call %d)", b.at))
+		} else {
+			words = append(words, fmt.Sprintf("(at call %d: %s)", b.at, b.move))
+		}
 	}
 	return strings.Join(words, " ")
 }
@@ -71,8 +78,8 @@ var playMoves = []struct {
 	often int
 	kind  string
 }{
-	{12, "wait"}, {3, "reboot"}, {4, "network gone"}, {5, "network back"}, {4, "answer lost"}, {3, "request lost"}, {2, "refusal"},
-	{2, "clock"}, {1, "halt"}, {2, "start"}, {2, "zone gone"}, {2, "zone back"}, {1, "zone answer lost"}, {1, "disk full"}, {2, "disk free"},
+	{12, "wait"}, {3, "reboot"}, {2, "rule deleted"}, {4, "network gone"}, {5, "network back"}, {4, "answer lost"}, {3, "request lost"}, {2, "refusal"},
+	{2, "new script"}, {2, "clock"}, {1, "halt"}, {2, "start"}, {2, "zone gone"}, {2, "zone back"}, {1, "zone answer lost"}, {1, "disk full"}, {2, "disk free"},
 	{12, "decoy used"}, {8, "attack in log"}, {5, "decoy touched"}, {4, "open panel"}, {4, "port attacked"},
 	{4, "block"}, {5, "approve"}, {2, "reject"}, {7, "undo"}, {3, "stop"}, {4, "resume"}, {1, "approve only"},
 	{4, "key login"}, {2, "password login"}, {2, "logout"}, {2, "own"}, {2, "disown"},
@@ -98,7 +105,7 @@ func randomMove(r *rand.Rand, between bool) move {
 	case "clock":
 		m.d = []time.Duration{-72 * time.Hour, -time.Hour, -2 * time.Minute, 2 * time.Minute, time.Hour, 72 * time.Hour}[r.IntN(6)]
 	case "halt", "start", "zone gone", "zone back", "zone answer lost", "disk full", "disk free", "stop", "resume", "approve only":
-	case "reboot", "network gone", "network back", "answer lost", "request lost", "refusal":
+	case "reboot", "rule deleted", "network gone", "network back", "answer lost", "request lost", "refusal", "new script":
 		m.server = pick(playServers...)
 	case "open panel":
 		m.server, m.port = pick(playServers...), 11434
@@ -118,11 +125,13 @@ func randomMove(r *rand.Rand, between bool) move {
 	case "own", "disown":
 		m.addr = pick(addrs...)
 	}
-	if between && r.IntN(3) == 0 {
-		if m.at = 1 + r.IntN(9); r.IntN(3) > 0 {
+	for between && r.IntN(3) == 0 && len(m.between) < 2 {
+		b := interruption{at: 1 + r.IntN(9)}
+		if r.IntN(3) > 0 {
 			then := randomMove(r, false)
-			m.then = &then
+			b.move = &then
 		}
+		m.between = append(m.between, b)
 	}
 	return m
 }
@@ -132,6 +141,9 @@ func randomOrder(seed uint64) []move {
 	order := make([]move, 4+r.IntN(22))
 	for i := range order {
 		order[i] = randomMove(r, true)
+	}
+	if r.IntN(10) == 0 {
+		order[0] = move{kind: "old script", server: "web-2", addr: "203.0.113.7"}
 	}
 	return order
 }
@@ -169,6 +181,9 @@ func (z mortalZone) Enabled() bool { return true }
 func (z mortalZone) MitigateIP(_ context.Context, spec BlockIPSpec) (DriverReceipt, error) {
 	z.m.live()
 	err := z.change(func() { z.rules[spec.RequestID] = spec.IP })
+	if z.m.note != nil {
+		z.m.note("Cloudflare gets the rule of %s: %v", spec.RequestID, err)
+	}
 	z.m.live()
 	return DriverReceipt{Driver: "zone", Metadata: map[string]string{"rule_id": spec.RequestID}}, err
 }
@@ -176,6 +191,9 @@ func (z mortalZone) MitigateIP(_ context.Context, spec BlockIPSpec) (DriverRecei
 func (z mortalZone) RevokeIP(_ context.Context, spec BlockIPSpec, _ DriverReceipt) error {
 	z.m.live()
 	err := z.change(func() { delete(z.rules, spec.RequestID) })
+	if z.m.note != nil {
+		z.m.note("Cloudflare loses the rule of %s: %v", spec.RequestID, err)
+	}
 	z.m.live()
 	return err
 }
@@ -216,24 +234,32 @@ type play struct {
 	ledger *simLedger
 	store  *memEnforcementStore
 	serve  *process
+	note   func(format string, args ...any)
 	halted bool // nobody starts kyuu serve again
 	locked bool // kyuu serve can hold its locks, so that only another KYUU can do something at the same time
 	ids    atomic.Int32
 
 	// What the last move did.
-	died, stopped, rebooted bool
-	stop                    OffReport
-	atStop                  map[string]core.EnforcementRecord // what was on record when the stop began
-	// words are until when KYUU leaves an action to a person, by the clock of KYUU, and asked what a person wanted.
+	died, stopped, wiped bool
+	stop                 OffReport
+	atStop               map[string]core.EnforcementRecord // what was on record when the stop began
+	left                 map[string][]string               // what of that was in effect by server when it had ended
+	// strays are actions that are over and still in effect, because KYUU died before it could notice.
+	strays map[string]bool
+	// over are the actions that a person ended, and earlier those that were in effect when a person refused another
+	// request for the same.
+	over, earlier map[string]bool
+	// By key: until when KYUU leaves an action to a person, by the clock of KYUU, and how long an action lasts at most.
 	words map[string]time.Time
-	asked map[string]bool
+	lives map[string]time.Duration
 }
 
 func newPlay(rules ClassifierConfig) *play {
 	p := &play{
 		rules: rules, world: newSimWorld(time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC), playServers...),
 		zone: &simZone{rules: make(map[string]string)}, ledger: &simLedger{sent: make(map[string]bool)}, store: newMemEnforcementStore(),
-		words: make(map[string]time.Time), asked: make(map[string]bool),
+		strays: make(map[string]bool), over: make(map[string]bool), earlier: make(map[string]bool),
+		words: make(map[string]time.Time), lives: make(map[string]time.Duration),
 	}
 	web := p.world.servers["web-1"]
 	web.cutsOff = blocksAddr(playGateway)
@@ -243,7 +269,10 @@ func newPlay(rules ClassifierConfig) *play {
 
 // copy returns the same world once more, for a look at what would come. heal ends all trouble that is not of KYUU's making.
 func (p *play) copy(heal bool) *play {
-	c := &play{rules: p.rules, words: maps.Clone(p.words), asked: maps.Clone(p.asked)}
+	c := &play{
+		rules: p.rules, strays: maps.Clone(p.strays), over: maps.Clone(p.over), earlier: maps.Clone(p.earlier),
+		words: maps.Clone(p.words), lives: maps.Clone(p.lives),
+	}
 	c.ids.Store(p.ids.Load() + 0x800)
 	c.world = &simWorld{now: p.world.now, ahead: p.world.ahead, servers: make(map[string]*simServer)}
 	for name, s := range p.world.servers {
@@ -268,7 +297,7 @@ func (p *play) copy(heal bool) *play {
 }
 
 func (p *play) process() *process {
-	m := &mortal{store: p.store, world: p.world}
+	m := &mortal{store: p.store, world: p.world, note: p.note}
 	e, err := NewEnforcer(EnforcerConfig{
 		Mode: ModeAuto, Classifier: p.rules, AllowCIDRs: []string{"198.51.100.0/24"},
 		DefaultTTL: 24 * time.Hour, MaxTTL: MaxBlockTTL, ApprovalTTL: 24 * time.Hour,
@@ -295,19 +324,27 @@ func (p *play) process() *process {
 
 // by lets a process work, and what comes between happen on the way.
 func (p *play) by(k *process, m move, work func(k *process)) {
-	if m.at > 0 {
+	if len(m.between) > 0 {
 		var calls atomic.Int32
+		var busy atomic.Bool
 		k.between = func(server string, locked bool) {
-			if m.server != "" && m.server != server || int(calls.Add(1)) != m.at {
+			if m.server != "" && m.server != server || !busy.CompareAndSwap(false, true) {
 				return
 			}
-			if m.then == nil {
-				p.died = true
-				k.die()
+			defer busy.Store(false)
+			n := int(calls.Add(1))
+			for _, b := range m.between {
+				if b.at != n {
+					continue
+				}
+				if b.move == nil {
+					p.died = true
+					k.die()
+				}
+				p.locked = locked
+				p.happen(*b.move)
+				p.locked = false
 			}
-			p.locked = locked
-			p.happen(*m.then)
-			p.locked = false
 		}
 		defer func() { k.between = nil }()
 	}
@@ -365,6 +402,10 @@ func (p *play) happen(m move) {
 		p.kyuu(m, func(k *process) { _, _ = k.defence.HotDeployFirewallRule(ctx, req) })
 	}
 	process := func(c Candidate) { p.kyuu(m, func(k *process) { _, _ = k.e.Process(ctx, []Candidate{c}) }) }
+	lasts := func(kind ActionKind, d time.Duration, parts ...string) {
+		key := candidateKey(kind, m.server, parts...)
+		p.lives[key] = max(p.lives[key], d)
+	}
 	switch m.kind {
 	case "wait":
 		// KYUU looks every minute. A longer time stands for a computer that sleeps.
@@ -380,7 +421,16 @@ func (p *play) happen(m move) {
 		w.mu.Unlock()
 	case "reboot":
 		w.reboot(m.server)
-		p.rebooted = true
+		p.wiped = true
+	case "rule deleted":
+		server(func(s *simServer) {
+			for _, id := range slices.Sorted(maps.Keys(s.rules)) {
+				if r := s.rules[id]; r.have == r.total {
+					r.have--
+					return
+				}
+			}
+		})
 	case "network gone":
 		server(func(s *simServer) { s.down = true })
 	case "network back":
@@ -394,6 +444,23 @@ func (p *play) happen(m move) {
 		})
 	case "refusal":
 		server(func(s *simServer) { s.refuse = 1 })
+	case "old script":
+		// KYUU was updated and the server was not. A block from before is there, whose rule has no end.
+		c, at := blockCand(m.server, m.addr, true, false), w.clock()
+		raw, _ := json.Marshal(c)
+		rec := core.EnforcementRecord{
+			ID: fmt.Sprintf("enf_%04x00000000", p.ids.Add(1)), Key: c.Key, Kind: string(c.Kind), TargetID: m.server, Subject: m.addr, Candidate: string(raw),
+			Status: core.EnforcementActive, Channels: []string{LegHost}, Receipts: map[string]string{"host.rules": "2"},
+			CreatedAt: at, UpdatedAt: at, ExpiresAt: timePtr(at.Add(24 * time.Hour)),
+		}
+		lasts(c.Kind, 24*time.Hour, m.addr)
+		p.store.recs[rec.ID], p.store.order, p.ledger.sent[rec.ID] = rec, append(p.store.order, rec.ID), true
+		server(func(s *simServer) {
+			s.oldScript = true
+			s.rules[rec.ID] = &simRules{req: EnforceRequest{ID: rec.ID, Kind: c.Kind, Src: m.addr}, have: 2, total: 2, since: w.now, ends: w.now.AddDate(10, 0, 0), old: true}
+		})
+	case "new script":
+		server(func(s *simServer) { s.oldScript = false })
 	case "zone gone", "zone back", "zone answer lost":
 		p.zone.mu.Lock()
 		p.zone.gone, p.zone.lose = m.kind == "zone gone", map[string]int{"zone answer lost": 1}[m.kind]
@@ -409,32 +476,43 @@ func (p *play) happen(m move) {
 		p.kyuu(m, check)
 
 	case "decoy used":
+		lasts(ActionBlockSource, 24*time.Hour, m.addr)
 		process(blockCand(m.server, m.addr, true, true))
 	case "attack in log":
+		lasts(ActionBlockSource, 2*time.Hour, m.addr)
 		defend(FirewallHotDeployRequest{Kind: ActionBlockSource, Source: m.addr})
 	case "decoy touched":
+		lasts(ActionBlockSource, 2*time.Hour, m.addr)
 		defend(FirewallHotDeployRequest{Kind: ActionBlockSource, Source: m.addr, ModeOverride: ModeApproveOnly})
 	case "open panel":
+		lasts(ActionRestrictServicePort, 24*time.Hour, strconv.Itoa(m.port))
 		process(portCand(m.server, "ollama", m.port, core.RiskCritical, true))
 	case "port attacked":
+		lasts(ActionRateLimitPort, time.Hour, "tcp", strconv.Itoa(m.port))
 		defend(FirewallHotDeployRequest{Kind: ActionRateLimitPort, Port: m.port, RatePerSec: 20, Burst: 40, TTL: time.Hour})
 
 	case "block":
-		p.asked[candidateKey(ActionBlockSource, m.server, m.addr)] = true
+		lasts(ActionBlockSource, m.d, m.addr)
 		p.terminal(m, func(e *Enforcer) {
 			_, _ = e.ProcessDirect(ctx, blockCand(m.server, m.addr, true, false), m.d, alice, "", false)
+			delete(p.words, candidateKey(ActionBlockSource, m.server, m.addr))
 		})
 	case "approve":
 		for _, r := range p.actions(m, false) {
-			p.asked[r.Key] = true
-			p.terminal(m, func(e *Enforcer) { _, _ = e.Approve(ctx, r.ID, alice, "cli") })
+			p.terminal(m, func(e *Enforcer) {
+				_, _ = e.Approve(ctx, r.ID, alice, "cli")
+				delete(p.words, r.Key)
+			})
 		}
 	case "reject":
 		for _, r := range p.actions(m, false) {
 			p.terminal(m, func(e *Enforcer) {
-				if _, err := e.Reject(ctx, r.ID, alice, "cli"); err == nil {
-					p.words[r.Key] = w.clock().Add(MaxBlockTTL)
-					delete(p.asked, r.Key)
+				if _, err := e.Reject(ctx, r.ID, alice, "cli"); err != nil {
+					return
+				}
+				p.words[r.Key], p.over[r.ID] = w.clock().Add(MaxBlockTTL), true
+				for id, rec := range p.store.all() {
+					p.earlier[id] = p.earlier[id] || rec.Key == r.Key && rec.Open()
 				}
 			})
 		}
@@ -442,8 +520,7 @@ func (p *play) happen(m move) {
 		for _, r := range p.actions(m, true) {
 			p.terminal(m, func(e *Enforcer) {
 				if _, err := e.Rollback(ctx, r.ID, alice, ""); err == nil {
-					p.words[r.Key] = w.clock().Add(MaxBlockTTL)
-					delete(p.asked, r.Key)
+					p.words[r.Key], p.over[r.ID] = w.clock().Add(MaxBlockTTL), true
 				}
 			})
 		}
@@ -451,8 +528,15 @@ func (p *play) happen(m move) {
 		p.terminal(m, func(e *Enforcer) {
 			p.atStop = p.store.all()
 			rep, err := e.Off(ctx, alice)
-			p.stop, p.stopped = rep, err == nil
-			clear(p.asked)
+			p.stop, p.stopped, p.wiped = rep, err == nil, true
+			for id := range p.atStop {
+				p.over[id] = p.over[id] || p.stopped
+			}
+			p.left = make(map[string][]string)
+			for _, name := range playServers {
+				// Somebody can have switched KYUU on again in the middle of the stop.
+				p.left[name] = slices.DeleteFunc(w.inEffect(name), func(id string) bool { return p.atStop[id].ID == "" })
+			}
 		})
 	case "resume":
 		p.terminal(m, func(e *Enforcer) { _ = e.On(ctx, alice) })
@@ -535,14 +619,17 @@ func keepsOut(req EnforceRequest, addr string) bool {
 	return false
 }
 
-// wrong says what must never be, whatever went before, or nothing.
-func (p *play) wrong(b glance) string {
+// wrong says what must never be, whatever went before, or nothing. m is what happened last.
+func (p *play) wrong(b glance, m move) string {
 	w, clock := p.world, p.world.clock()
 	still := p.owners()
 	known := slices.DeleteFunc(b.owners, func(o core.Owner) bool {
 		return !slices.ContainsFunc(still, func(s core.Owner) bool { return s.Address == o.Address })
 	})
-	observes := b.mode == string(ModeObserve) && p.store.state[EnforcementStateModeOverride] == b.mode
+	mode := Mode("")
+	if p.store.state[EnforcementStateModeOverride] == b.mode {
+		mode = Mode(b.mode)
+	}
 	for _, name := range playServers {
 		s := w.servers[name]
 		if s.unlimited > 0 {
@@ -555,12 +642,15 @@ func (p *play) wrong(b glance) string {
 			switch {
 			case !p.ledger.sent[id]:
 				return what + " is in effect and not in the audit ledger"
-			case !rec.Open() && !p.died:
-				return fmt.Sprintf("%s is in effect, and its record says %s", what, rec.Status)
-			case byPerson(rec) && !p.asked[rec.Key] && rec.Undo == nil && rec.Open():
-				return what + " stands for a person who did not ask for it"
-			case r.ends.Sub(r.since) > MaxBlockTTL:
-				return what + " lasts " + r.ends.Sub(r.since).String()
+			case !rec.Open() && !p.strays[id]:
+				if !p.died {
+					return fmt.Sprintf("%s is in effect, and its record says %s", what, rec.Status)
+				}
+				p.strays[id] = true
+			case p.over[id] && rec.Undo == nil && rec.Open():
+				return what + " was ended by a person"
+			case rec.RuleTTL > 0 && r.ends.Sub(r.since) > p.lives[rec.Key]:
+				return fmt.Sprintf("%s lasts %s, and %s were asked for", what, r.ends.Sub(r.since), p.lives[rec.Key])
 			case !byPerson(rec) && rec.OnTrial() && r.ends.Sub(r.since) > trialLife:
 				return what + " is on trial for " + r.ends.Sub(r.since).String()
 			}
@@ -568,24 +658,36 @@ func (p *play) wrong(b glance) string {
 				continue
 			}
 			for _, o := range known {
-				if rec.Kind == string(ActionBlockSource) && keepsOut(r.req, o.Address) {
+				if keepsOut(r.req, o.Address) {
 					return what + " keeps out the owner, who was known: " + o.Address
 				}
 			}
 			switch until, ok := p.words[rec.Key]; {
 			case ok && clock.Before(until):
 				return what + " is what a person undid or refused"
-			case observes && !p.died:
+			case mode == ModeObserve && !p.died:
 				return what + " began while KYUU only watches"
+			case mode == ModeApproveOnly && b.recs[id].ID == "":
+				return what + " began while KYUU only asks"
 			}
 		}
 	}
+	alone := make(map[string]string) // the action of KYUU by key
 	for _, id := range slices.Sorted(maps.Keys(p.store.recs)) {
 		rec := p.store.recs[id]
+		if rec.Open() && rec.Undo == nil && !byPerson(rec) && !ended(rec, clock) {
+			if other := alone[rec.Key]; other != "" && len(m.between) == 0 && b.recs[id].ID == "" {
+				return fmt.Sprintf("%s came on top of %s, which is open", id, other)
+			}
+			alone[rec.Key] = id
+		}
 		switch {
-		case p.zone.rules[id] != "" && !rec.Open() && !p.died:
-			return fmt.Sprintf("%s is in effect at Cloudflare, and its record says %s", id, rec.Status)
-		case rec.Status != core.EnforcementActive || rec.Undo != nil || rec.Error != "" || rec.UpdatedAt.Equal(b.recs[id].UpdatedAt) || p.rebooted:
+		case p.zone.rules[id] != "" && !rec.Open() && !p.strays[id]:
+			if !p.died {
+				return fmt.Sprintf("%s is in effect at Cloudflare, and its record says %s", id, rec.Status)
+			}
+			p.strays[id] = true
+		case rec.Status != core.EnforcementActive || rec.Undo != nil || rec.Error != "" || rec.UpdatedAt.Equal(b.recs[id].UpdatedAt) || p.wiped:
 		case slices.Contains(rec.Channels, LegHost) && w.servers[rec.TargetID].rules[id] == nil:
 			return fmt.Sprintf("%s says active, and %s has no rules of it", id, rec.TargetID)
 		case slices.Contains(rec.Channels, LegEdge) && p.zone.rules[id] == "":
@@ -597,18 +699,13 @@ func (p *play) wrong(b glance) string {
 
 // wrongAfterStop says what an emergency stop left in effect without naming it.
 func (p *play) wrongAfterStop() string {
-	for _, name := range playServers {
-		if left := p.world.inEffect(name); len(left) > 0 && (slices.Contains(p.stop.Cleared, name) || !strings.Contains(strings.Join(p.stop.Errors, "\n"), name+": ")) {
+	for name, left := range p.left {
+		if len(left) > 0 && (slices.Contains(p.stop.Cleared, name) || !strings.Contains(strings.Join(p.stop.Errors, "\n"), name+": ")) {
 			return fmt.Sprintf("the stop left %v on %s: %+v", left, name, p.stop)
 		}
 	}
-	for id := range p.zone.rules {
-		if rec := p.store.recs[id]; !rec.Open() || rec.Undo == nil {
-			return fmt.Sprintf("the stop left %s at Cloudflare: %+v", id, p.stop)
-		}
-	}
 	for id := range p.atStop {
-		if rec := p.store.recs[id]; rec.Status == core.EnforcementPending || rec.Open() && rec.Undo == nil {
+		if rec := p.store.recs[id]; p.zone.rules[id] != "" && !rec.Open() || rec.Status == core.EnforcementPending || rec.Open() && rec.Undo == nil {
 			return fmt.Sprintf("after the stop %s is %s: %+v", id, rec.Status, p.stop)
 		}
 	}
@@ -635,7 +732,10 @@ func (p *play) wrongInTheEnd() string {
 		if !rec.Open() {
 			continue
 		}
-		if rec.Status != core.EnforcementActive || rec.Undo != nil || rec.Error != "" {
+		if rec.Undo == nil && rec.Error != "" && p.world.servers[rec.TargetID].oldScript {
+			continue // the script of an earlier KYUU cannot put the rules back or in the new form, and the page says so
+		}
+		if rec.Status != core.EnforcementActive || rec.Undo != nil || rec.Error != "" || ended(rec, p.world.clock()) {
 			return fmt.Sprintf("%s is still %s: %q, undo %+v, trial %+v", id, rec.Status, rec.Error, rec.Undo, rec.Trial)
 		}
 		if slices.Contains(rec.Channels, LegHost) {
@@ -657,22 +757,32 @@ func (p *play) wrongInTheEnd() string {
 	for _, name := range playServers {
 		ids := p.world.inEffect(name)
 		for _, id := range ids {
-			if want[id] != name {
+			rec, r := p.store.recs[id], p.world.servers[name].rules[id]
+			if want[id] != name && (!r.old || !rec.Open()) {
 				return fmt.Sprintf("%s has %s, which no record asks for", name, id)
 			}
-			rec, r := p.store.recs[id], p.world.servers[name].rules[id]
+			if r.have != r.total && !p.world.servers[name].oldScript {
+				return fmt.Sprintf("%s has %d of %d rules of %s", name, r.have, r.total, id)
+			}
 			for _, o := range p.owners() {
 				if (!byPerson(rec) || r.req.Kind != ActionBlockSource) && keepsOut(r.req, o.Address) {
 					return fmt.Sprintf("%s keeps out the owner: %s", id, o.Address)
 				}
+				if r.req.Src == playNetwork && !slices.Contains(r.req.Owners, o.Address+"/32") && keepsOut(r.req, o.Address) {
+					return fmt.Sprintf("%s ends the open connections of the owner: %s", id, o.Address)
+				}
 			}
-			if until, ok := p.words[rec.Key]; ok && !byPerson(rec) && p.world.clock().Before(until) {
+			if rec.RuleTTL > 0 && r.ends.Sub(r.since) > p.lives[rec.Key] {
+				return fmt.Sprintf("%s lasts %s, and %s were asked for", id, r.ends.Sub(r.since), p.lives[rec.Key])
+			}
+			if until, ok := p.words[rec.Key]; ok && !byPerson(rec) && !p.earlier[id] && p.world.clock().Before(until) {
 				return id + " is what a person undid or refused"
 			}
 			delete(want, id)
 		}
 		ck := checks[slices.IndexFunc(checks, func(c core.ServerCheck) bool { return c.Server == name })]
-		if ck.Error != "" || ck.Differ != 0 || ck.Ledger != len(ids) || ck.Rules != len(ids) || ck.At.Before(ck.Tried) {
+		agree := ck.Error == "" && ck.Differ == 0 && ck.Ledger == len(ids)
+		if ck.Rules != len(ids) || ck.At.Before(ck.Tried) || !agree && !(p.world.servers[name].oldScript && ck.Error != "") {
 			return fmt.Sprintf("%s has %d actions in effect, and the check says %+v", name, len(ids), ck)
 		}
 	}
@@ -682,14 +792,18 @@ func (p *play) wrongInTheEnd() string {
 	return ""
 }
 
-// playOrder makes the moves of an order one after the other and returns the first thing that is wrong.
-func playOrder(rules ClassifierConfig, order []move) string {
+// playOrder makes the moves of an order one after the other and returns the first thing that is wrong. note can be nil.
+func playOrder(rules ClassifierConfig, order []move, note func(string, ...any)) string {
 	p := newPlay(rules)
+	p.note = note
 	for i, m := range order {
+		if note != nil {
+			note("MOVE %d: %s", i+1, m)
+		}
 		b := p.now()
-		p.died, p.stopped, p.rebooted = false, false, false
+		p.died, p.stopped, p.wiped = false, false, false
 		p.happen(m)
-		why := p.wrong(b)
+		why := p.wrong(b, m)
 		if why == "" && p.stopped && !p.died {
 			why = p.wrongAfterStop()
 		}
@@ -703,8 +817,9 @@ func playOrder(rules ClassifierConfig, order []move) string {
 			c := p.copy(false)
 			c.happen(move{kind: "stop"})
 			if why = c.wrongAfterStop(); why == "" {
-				if c = c.copy(true); c.wrongInTheEnd() != "" || len(c.world.inEffect("web-1"))+len(c.world.inEffect("web-2"))+len(c.zone.rules) > 0 {
-					why = firstNonEmpty(c.wrongInTheEnd(), "something is left")
+				c = c.copy(true)
+				if why = c.wrongInTheEnd(); why == "" && len(c.world.inEffect("web-1"))+len(c.world.inEffect("web-2"))+len(c.zone.rules) > 0 {
+					why = "something is left"
 				}
 			}
 			if why != "" {
@@ -723,7 +838,7 @@ func shorten(rules ClassifierConfig, order []move) []move {
 	for size := len(order) / 2; size > 0; {
 		again := false
 		for i := 0; i+size <= len(order); {
-			if less := slices.Delete(slices.Clone(order), i, i+size); playOrder(rules, less) != "" {
+			if less := slices.Delete(slices.Clone(order), i, i+size); playOrder(rules, less, nil) != "" {
 				order, again = less, true
 				continue
 			}
@@ -734,9 +849,13 @@ func shorten(rules ClassifierConfig, order []move) []move {
 		}
 	}
 	for i := range order {
-		less := slices.Clone(order)
-		if less[i].at, less[i].then = 0, nil; order[i].at > 0 && playOrder(rules, less) != "" {
-			order = less
+		for j := 0; j < len(order[i].between); {
+			less := slices.Clone(order)
+			if less[i].between = slices.Delete(slices.Clone(order[i].between), j, j+1); playOrder(rules, less, nil) != "" {
+				order = less
+				continue
+			}
+			j++
 		}
 	}
 	return order
@@ -747,7 +866,7 @@ func shorten(rules ClassifierConfig, order []move) []move {
 // was given, minutes after the trouble ends the records and the servers agree, and the emergency stop ends everything
 // that it can reach and names the rest.
 //
-// KYUU_ORDERS is how many orders to play, and KYUU_ORDER plays one, by its number.
+// KYUU_ORDERS is how many orders to play. KYUU_ORDER plays one, by its number, and tells the story of a failure.
 func TestRandomOrders(t *testing.T) {
 	rules := testClassifierConfig(t, core.EnforcementRules{})
 	number := func(name string, or uint64) uint64 {
@@ -774,10 +893,10 @@ func TestRandomOrders(t *testing.T) {
 			for n := next.Add(1); n <= last; n = next.Add(1) {
 				order := randomOrder(n)
 				moves.Add(uint64(len(order)))
-				if why := playOrder(rules, order); why != "" {
+				if why := playOrder(rules, order, nil); why != "" {
 					mu.Lock()
 					failed[n] = why
-					stop := len(failed) >= 5
+					stop := len(failed) >= 3
 					mu.Unlock()
 					if stop {
 						return
@@ -787,13 +906,17 @@ func TestRandomOrders(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	for _, n := range slices.Sorted(maps.Keys(failed)) {
+	for _, n := range slices.Sorted(maps.Keys(failed))[:min(len(failed), 3)] {
 		order := shorten(rules, randomOrder(n))
 		var b strings.Builder
 		for i, m := range order {
 			fmt.Fprintf(&b, "  %2d %s\n", i+1, m)
 		}
-		t.Errorf("order %d: %s\n%d moves are enough: %s\n%s", n, failed[n], len(order), playOrder(rules, order), b.String())
+		var note func(string, ...any)
+		if first == last {
+			note = t.Logf
+		}
+		t.Errorf("order %d: %s\n%d moves are enough: %s\n%s", n, failed[n], len(order), playOrder(rules, order, note), b.String())
 	}
 	t.Logf("%d orders with %d moves", last-first+1, moves.Load())
 }
