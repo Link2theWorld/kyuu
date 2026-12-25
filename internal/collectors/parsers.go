@@ -1139,18 +1139,12 @@ func isDecimal(s string) bool {
 	return err == nil
 }
 
-// ssUser matches one process in the users:(("name",pid=1,fd=3)) column of ss.
-var ssUser = regexp.MustCompile(`\("([^"]*)"(?:,pid=(\d+))?`)
-
 // extractSSProcess returns the process that holds a socket. systemd counts only when no other
 // process holds the socket it opened.
 func extractSSProcess(s string) (proc string, pid int, cmd string) {
-	if idx := strings.Index(s, "users:("); idx >= 0 {
-		for _, m := range ssUser.FindAllStringSubmatch(s[idx:], -1) {
-			if proc == "" || proc == "systemd" && m[1] != "systemd" {
-				proc = m[1]
-				pid, _ = strconv.Atoi(m[2])
-			}
+	for _, u := range core.SocketUsers(s) {
+		if proc == "" || proc == "systemd" && u.Name != "systemd" {
+			proc, pid = u.Name, u.PID
 		}
 	}
 	if cmdIdx := strings.Index(s, `cmd="`); cmdIdx >= 0 {
