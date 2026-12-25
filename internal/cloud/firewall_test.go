@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -264,6 +265,47 @@ func TestCloudPortIsClosedAndOpenedAgain(t *testing.T) {
 				t.Errorf("nothing says how the owner gets there: %+v", plan.After)
 			}
 			assertCopyRulesAndNoSecrets(t, found)
+		})
+	}
+}
+
+// A firewall that opens two databases closes both, and leaves SSH open for the administrator.
+func TestEveryOpenPortOfAFirewallIsClosed(t *testing.T) {
+	const awsRule = `<item><ipProtocol>tcp</ipProtocol><fromPort>%[1]d</fromPort><toPort>%[1]d</toPort><ipRanges><item><cidrIp>0.0.0.0/0</cidrIp></item></ipRanges></item>`
+	for provider, tc := range map[string]struct {
+		page, before, rule, after string
+		closed                    string // what the commands say of a port that they close
+	}{
+		"aws": {"DescribeSecurityGroups", `<DescribeSecurityGroupsResponse><securityGroupInfo><item><groupId>fw-1</groupId><groupName>web</groupName><ipPermissions>`,
+			awsRule, `</ipPermissions></item></securityGroupInfo></DescribeSecurityGroupsResponse>`, `"FromPort":%d,`},
+		"hetzner": {"/firewalls", `{"firewalls":[{"id":1,"name":"web","applied_to":[{"type":"server","server":{"id":55}}],"rules":[`,
+			`{"direction":"in","protocol":"tcp","port":"%d","source_ips":["0.0.0.0/0"]}`, `]}]}`, "--port %d "},
+		"digitalocean": {"/firewalls", `{"firewalls":[{"id":"fw-1","name":"web","droplet_ids":[55],"inbound_rules":[`,
+			`{"protocol":"tcp","ports":"%d","sources":{"addresses":["0.0.0.0/0"]}}`, `]}]}`, "ports:%d,"},
+		"vultr": {"/firewalls/fw-1/rules", `{"firewall_rules":[`,
+			`{"id":%[1]d,"action":"accept","protocol":"tcp","port":"%[1]d","subnet":"0.0.0.0","subnet_size":0,"ip_type":"v4"}`, `]}`, "delete fw-1 %d"},
+	} {
+		t.Run(provider, func(t *testing.T) {
+			answers := maps.Clone(firewallAnswers[provider])
+			var rules []string
+			for _, port := range []int{22, 3306, 6379} {
+				rules = append(rules, fmt.Sprintf(tc.rule, port))
+			}
+			between := ","
+			if provider == "aws" {
+				between = ""
+			}
+			answers[tc.page] = tc.before + strings.Join(rules, between) + tc.after
+			found := cloudFindings(t, readCloud(t, provider, answers))
+			if len(found) != 1 {
+				t.Fatalf("%d findings: %+v", len(found), found)
+			}
+			commands := strings.Join(found[0].Remediation.Commands, "\n") + "\n"
+			for port, closed := range map[int]bool{22: false, 3306: true, 6379: true} {
+				if strings.Contains(commands, fmt.Sprintf(tc.closed, port)) != closed {
+					t.Errorf("port %d, want closed %v, by\n%s", port, closed, commands)
+				}
+			}
 		})
 	}
 }
