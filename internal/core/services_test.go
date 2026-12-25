@@ -222,3 +222,18 @@ func TestServicePortsForOwner(t *testing.T) {
 		}
 	}
 }
+
+// The page of a service can be the only way its owner gets into the server, and closing its port without a way back
+// would lock him out.
+func TestPagesThatGetIntoTheServer(t *testing.T) {
+	// These have no page, or one on which nobody types a command.
+	without := words("docker-api kubernetes portainer-agent x-ui s-ui scrapyd airflow flink spark hadoop ray comfyui aria2 supervisor selenium " +
+		"headless-shell php-fpm node-inspector jdwp x11")
+	others := words("nginx-ui filebrowser dozzle zabbix lucky-panel home-assistant") // run commands besides their work
+	for _, s := range Services {
+		want := (s.Kind == ServiceControl || s.Kind == ServiceDesktop) && !slices.Contains(without, s.Slug) || slices.Contains(others, s.Slug)
+		if s.Shell != want {
+			t.Errorf("%s: Shell is %v, want %v", s.Slug, s.Shell, want)
+		}
+	}
+}
