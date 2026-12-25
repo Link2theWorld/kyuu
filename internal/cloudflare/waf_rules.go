@@ -571,7 +571,7 @@ func ValidateWAFRuleSpec(spec WAFRuleSpec, guard WAFRuleGuard) (WAFRuleSpec, []s
 			ErrInvalidWAFRuleSpec, strings.TrimPrefix(spec.Backend, "local_"))
 	}
 	if spec.Backend == WAFBackendLocalNginx {
-		if err := validateNginxCIDRs(spec.Predicate); err != nil {
+		if err := validateNginxRule(spec); err != nil {
 			return WAFRuleSpec{}, nil, err
 		}
 	}
@@ -648,7 +648,7 @@ func PreviewWAFRule(spec WAFRuleSpec, guard WAFRuleGuard) (WAFRulePreview, error
 	}
 	var warnings []string
 	var nginxOut string
-	if nerr := validateNginxCIDRs(norm.Predicate); nerr != nil {
+	if nerr := validateNginxRule(norm); nerr != nil {
 		warnings = append(warnings, "nginx snippet omitted: "+nerr.Error())
 	} else {
 		nginxOut = CompileNginxWAFRule(previewID, norm, time.Now().UTC().Add(norm.TTL))
@@ -797,8 +797,12 @@ func CompileCloudflareExpression(spec WAFRuleSpec) (string, error) {
 	return expr, nil
 }
 
-// CompileNginxWAFRule renders a deterministic, injection-safe Nginx server-context drop-in WAF rule snippet.
+// CompileNginxWAFRule renders a deterministic, injection-safe Nginx server-context drop-in WAF rule snippet. It returns
+// nothing for a rule that only logs, see validateNginxRule.
 func CompileNginxWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time) string {
+	if spec.Action == WAFActionLog {
+		return ""
+	}
 	safeID := safeIdentRe.ReplaceAllString(strings.ToLower(sanitizeCleanLabel(ruleID, "rule")), "_")
 	if len(safeID) > 32 {
 		sum := sha256.Sum256([]byte(ruleID))
@@ -911,11 +915,7 @@ func CompileNginxWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time) s
 		fmt.Fprintf(&b, "if ($request_uri ~* \"(%s)\") {\n    set %s 0;\n}\n", strings.Join(alts, "|"), varName)
 	}
 
-	if spec.Action == WAFActionLog {
-		fmt.Fprintf(&b, "if (%s = 1) {\n    add_header X-KYUU-WAF-Observe %s always;\n}\n", varName, sanitizeCleanLabel(ruleID, "rule"))
-	} else {
-		fmt.Fprintf(&b, "if (%s = 1) {\n    return %d;\n}\n", varName, statusCode)
-	}
+	fmt.Fprintf(&b, "if (%s = 1) {\n    return %d;\n}\n", varName, statusCode)
 	return b.String()
 }
 
@@ -981,6 +981,8 @@ func CompileCaddyWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time) s
 			fmt.Fprintf(&b, "    header_regexp kyuu_hdr_%s_%d %s %s\n", safeID, i, k, caddyQuote("(?i)"+regexp.QuoteMeta(p.HeaderMatches[k])))
 		}
 	}
+	// The rule ends at its time also when KYUU does not run then. A matcher takes one expression.
+	expression := fmt.Sprintf("{time.now} < timestamp('%s')", expiresAt.UTC().Format(time.RFC3339))
 	if len(p.HeaderExists) == 1 {
 		fmt.Fprintf(&b, "    header %s *\n", canonicalWAFHeaderName(p.HeaderExists[0]))
 	} else if len(p.HeaderExists) > 1 {
@@ -988,8 +990,9 @@ func CompileCaddyWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time) s
 		for i, k := range p.HeaderExists {
 			exprs[i] = fmt.Sprintf("header({'%s': ['*']})", canonicalWAFHeaderName(k))
 		}
-		fmt.Fprintf(&b, "    expression `%s`\n", strings.Join(exprs, " || "))
+		expression += " && (" + strings.Join(exprs, " || ") + ")"
 	}
+	fmt.Fprintf(&b, "    expression `%s`\n", expression)
 	if len(p.ExcludeCIDRs) > 0 {
 		fmt.Fprintf(&b, "    not remote_ip %s\n", strings.Join(p.ExcludeCIDRs, " "))
 	}
@@ -1175,13 +1178,18 @@ func validateWirefilterSyntax(expr string) error {
 	return nil
 }
 
-func validateNginxCIDRs(pred WAFRulePredicate) error {
-	for _, c := range pred.SourceCIDRs {
+// validateNginxRule returns what nginx cannot do. A rule stands beside the locations of a website, where nginx can refuse a
+// request or add a header to all answers, and a header added there takes away those of the http block.
+func validateNginxRule(spec WAFRuleSpec) error {
+	if spec.Action == WAFActionLog {
+		return fmt.Errorf("%w: nginx cannot mark a request and let it through; use the action block, or a rule for Caddy or Cloudflare", ErrInvalidWAFRuleSpec)
+	}
+	for _, c := range spec.Predicate.SourceCIDRs {
 		if _, err := cidrToNginxRegex(c); err != nil {
 			return fmt.Errorf("%w: source_cidr %q: %v", ErrInvalidWAFRuleSpec, c, err)
 		}
 	}
-	for _, c := range pred.ExcludeCIDRs {
+	for _, c := range spec.Predicate.ExcludeCIDRs {
 		if _, err := cidrToNginxRegex(c); err != nil {
 			return fmt.Errorf("%w: exclude_cidr %q: %v", ErrInvalidWAFRuleSpec, c, err)
 		}
