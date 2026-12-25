@@ -219,3 +219,61 @@ func (h *host) setting(name, value string) {
 	}
 	run(fmt.Sprintf(`cd %s%s && sed -i 's/^egress:$/&\n  %s: ["%s"]/' kyuu.yaml && grep -q '%[3]s: ' kyuu.yaml`, dir, h.work, name, value))
 }
+
+/* ---------- Routes of a web server ---------- */
+
+func init() {
+	// route is a setup in which nginx sends a path of a website on to a program. kyuu reads its settings on the host.
+	route := func(s setup, path string) {
+		s.asset = ":route:"
+		s.make = func(h *host) {
+			h.local = true
+			h.config = "zero_trust:\n  static_auth:\n    enabled: true\n    paths: [/etc/nginx]\n"
+			h.root(fmt.Sprintf(`install -d /srv/app%[1]s; echo answer > /srv/app%[1]sindex.html
+				printf '%%s\n' '[Service]' DynamicUser=yes WorkingDirectory=/srv/app 'ExecStart=/usr/bin/python3 -m http.server --bind 127.0.0.1 9100' \
+					'[Install]' WantedBy=multi-user.target > /etc/systemd/system/app.service
+				cat > /etc/nginx/conf.d/app.conf <<'EOF'
+server {
+    listen 80;
+    server_name app.example.com;
+    location / {
+        return 204;
+    }
+    location %[1]s {
+        proxy_pass http://127.0.0.1:9100;
+    }
+}
+EOF
+				systemctl enable -q --now app nginx`, path))
+			h.wait("the website to start", 20*time.Second, func() error { return s.works(h) })
+		}
+		setups = append(setups, s)
+	}
+	visit := func(h *host, script string) error {
+		_, err := h.stranger("get() { curl -sf --max-time 5 -o /dev/null -H 'Host: app.example.com' \"$@\"; }; to=http://" + h.v4 + "; " + script)
+		return err
+	}
+	route(setup{template: remediation.TemplateRouteLogin, name: "nginx", about: "nginx sends /metrics/ on to a program", rule: "zt05.unauthenticated_admin_route", withheld: "route_login",
+		attack: func(h *host) error { return visit(h, "get $to/metrics/") },
+		works:  func(h *host) error { return visit(h, "get -u ann:lab $to/metrics/") },
+		steps: func(h *host, plan core.RemediationPlan) {
+			n := noteOf(h, plan.Before, "route_login")
+			h.root(fmt.Sprintf(`sed -n %[2]sp %[1]s | grep -q 'location /metrics/'
+				echo 'ann:{PLAIN}lab' > /etc/nginx/visitors
+				sed -i '%[2]sa auth_basic metrics; auth_basic_user_file /etc/nginx/visitors;' %[1]s
+				systemctl reload nginx`, n.Args["file"], n.Args["line"]))
+		},
+	}, "/metrics/")
+	route(setup{template: remediation.TemplateRequestLimit, name: "nginx", about: "nginx sends /api/ on to a program", rule: "zt05.missing_rate_limit", withheld: "request_limit",
+		attack: func(h *host) error { return visit(h, "for i in $(seq 30); do get $to/api/ || exit 1; done") },
+		works: func(h *host) error {
+			return visit(h, "for i in 1 2 3 4 5 6; do if get $to/api/; then exit 0; fi; sleep 1; done; exit 1")
+		},
+		steps: func(h *host, plan core.RemediationPlan) {
+			n := noteOf(h, plan.Before, "request_limit")
+			h.root(fmt.Sprintf(`sed -n %[2]sp %[1]s | grep -q 'location /api/'
+				sed -i -e '1i limit_req_zone $binary_remote_addr zone=visitors:1m rate=2r/s;' -e '%[2]sa limit_req zone=visitors burst=5 nodelay;' %[1]s
+				systemctl reload nginx`, n.Args["file"], n.Args["line"]))
+		},
+	}, "/api/")
+}

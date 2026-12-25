@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
 const (
@@ -35,11 +37,6 @@ const (
 	RuleZT05UnauthAdminRoute   = "zt05.unauthenticated_admin_route"
 	RuleZT05MissingTokenExpiry = "zt05.token_missing_expiration"
 	RuleZT05MissingRateLimit   = "zt05.missing_rate_limit"
-
-	// ZT-05 Deterministic Remediation Template IDs.
-	TemplateZT05AddRouteAuth    = "ZT-05/add-route-auth-middleware"
-	TemplateZT05EnforceTokenTTL = "ZT-05/enforce-jwt-apikey-ttl"
-	TemplateZT05EnableRateLimit = "ZT-05/enable-endpoint-rate-limit"
 
 	maxStaticInspectBytes = 2 << 20 // 2 MiB per static config/code file
 )
@@ -93,6 +90,14 @@ func (c *StaticAuthCollector) Collect(_ context.Context, target core.TargetConfi
 		searchRoots = append(searchRoots, strings.TrimSpace(target.LocalRoot))
 	}
 
+	// The packages of a system and the images of its containers bring along settings and code of others.
+	var notOwn []string
+	if root := strings.TrimSpace(target.LocalRoot); root != "" && isSystemRoot(root) {
+		for _, dir := range []string{"proc", "sys", "dev", "run", "boot", "usr", "bin", "sbin", "lib", "lib32", "lib64", "snap", "var/lib", "var/cache"} {
+			notOwn = append(notOwn, filepath.Join(root, dir))
+		}
+	}
+
 	for _, root := range searchRoots {
 		trimmedRoot := strings.TrimSpace(root)
 		if trimmedRoot == "" {
@@ -116,7 +121,7 @@ func (c *StaticAuthCollector) Collect(_ context.Context, target core.TargetConfi
 			}
 			if d.IsDir() {
 				name := d.Name()
-				if name == ".git" || name == "node_modules" || name == "vendor" || name == ".venv" {
+				if name == ".git" || name == "node_modules" || name == "vendor" || name == ".venv" || p != trimmedRoot && slices.Contains(notOwn, p) {
 					return filepath.SkipDir
 				}
 				return nil
@@ -159,6 +164,7 @@ func (c *StaticAuthCollector) Collect(_ context.Context, target core.TargetConfi
 			facts = append(facts, core.NewFact(c.ID(), targetID, FactKindZT05RouteAuth, key, map[string]any{
 				"proxy_kind":            rt.ProxyKind,
 				"config_path":           rt.ConfigPath,
+				"line":                  rt.Line,
 				"host":                  rt.Host,
 				"path":                  rt.Path,
 				"upstream":              rt.Upstream,
@@ -179,6 +185,8 @@ func (c *StaticAuthCollector) Collect(_ context.Context, target core.TargetConfi
 				"line":               pol.Line,
 				"policy_kind":        pol.PolicyKind,
 				"subject_name":       pol.SubjectName,
+				"setting_name":       pol.Setting,
+				"accepts_expired":    pol.AcceptsExpired,
 				"expiry_enabled":     pol.ExpiryEnabled,
 				"rate_limit_enabled": pol.RateLimitEnabled,
 				"finding_reason":     pol.Reason,
@@ -191,8 +199,20 @@ func (c *StaticAuthCollector) Collect(_ context.Context, target core.TargetConfi
 	return facts, nil
 }
 
+func isSystemRoot(dir string) bool {
+	for _, sub := range []string{"etc", "usr"} {
+		if info, err := os.Stat(filepath.Join(dir, sub)); err != nil || !info.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
 func isStaticInspectablePath(p string) bool {
 	base := strings.ToLower(filepath.Base(p))
+	if strings.HasSuffix(base, "_test.go") || strings.Contains(base, ".test.") || strings.Contains(base, ".spec.") {
+		return false
+	}
 	if strings.Contains(base, "caddy") || strings.Contains(base, "nginx") || strings.Contains(base, "traefik") ||
 		base == ".env" || strings.HasPrefix(base, ".env.") {
 		return true
@@ -210,6 +230,7 @@ func isStaticInspectablePath(p string) bool {
 type StaticRouteAuth struct {
 	ProxyKind           string
 	ConfigPath          string
+	Line                int // where a login or a limit goes
 	Host                string
 	Path                string
 	Upstream            string
@@ -250,19 +271,29 @@ func ParseProxyAuthConfigs(configPath, content string) []StaticRouteAuth {
 func ParseCaddyAuthRoutes(configPath, content string) []StaticRouteAuth {
 	var out []StaticRouteAuth
 	lines := strings.Split(content, "\n")
+	snippets := caddySnippetAuth(lines)
 
 	var siteHost string
 	sitePublic := true
 	depth := 0
 	siteAuth := ""
-	siteRateLimit := false
+	siteFirst := 0 // the first route of the site
 
 	curHandlePath := ""
 	handleDepth := 0
 	handleAuth := ""
-	handleRateLimit := false
+	handleFirst := 0
 
-	for _, rawLine := range lines {
+	// Caddy runs its directives in an order of its own, so a login below a route counts for it as well.
+	asks := func(first int, mech string) {
+		for i := first; i < len(out); i++ {
+			if !out[i].AuthConfigured {
+				out[i].AuthConfigured, out[i].AuthMechanism = true, mech
+			}
+		}
+	}
+
+	for idx, rawLine := range lines {
 		line := stripInlineComment(rawLine)
 		if line == "" {
 			continue
@@ -276,9 +307,8 @@ func ParseCaddyAuthRoutes(configPath, content string) []StaticRouteAuth {
 				firstAddr := strings.Fields(strings.Split(header, ",")[0])[0]
 				clean := strings.TrimPrefix(strings.TrimPrefix(firstAddr, "https://"), "http://")
 				siteHost = strings.TrimSuffix(clean, "/")
-				sitePublic = !strings.HasPrefix(siteHost, "127.0.0.1") && !strings.HasPrefix(siteHost, "localhost") && !strings.HasPrefix(siteHost, "100.")
-				siteAuth = ""
-				siteRateLimit = false
+				sitePublic = !listensPrivately(siteHost)
+				siteAuth, siteFirst = "", len(out)
 			}
 			depth += opens - closes
 			if depth <= 0 {
@@ -295,21 +325,22 @@ func ParseCaddyAuthRoutes(configPath, content string) []StaticRouteAuth {
 				if (dir == "handle" || dir == "handle_path" || dir == "route") && len(fields) >= 2 && fields[1] != "{" {
 					curHandlePath = fields[1]
 					handleDepth = depth + opens
-					handleAuth = ""
-					handleRateLimit = false
+					handleAuth, handleFirst = "", len(out)
 				}
-				if mech := matchCaddyAuthDirective(dir); mech != "" {
+				if dir == "bind" && len(fields) >= 2 {
+					sitePublic = !listensPrivately(fields[1])
+				}
+				mech := matchCaddyAuthDirective(dir)
+				if dir == "import" && len(fields) >= 2 {
+					mech = snippets[fields[1]]
+				}
+				if mech != "" {
 					if handleDepth > 0 {
 						handleAuth = mech
+						asks(handleFirst, mech)
 					} else {
 						siteAuth = mech
-					}
-				}
-				if dir == "rate_limit" || strings.HasPrefix(dir, "rate_limit") {
-					if handleDepth > 0 {
-						handleRateLimit = true
-					} else {
-						siteRateLimit = true
+						asks(siteFirst, mech)
 					}
 				}
 				if dir == "reverse_proxy" && len(fields) >= 2 {
@@ -334,19 +365,18 @@ func ParseCaddyAuthRoutes(configPath, content string) []StaticRouteAuth {
 					}
 					if upstream != "" {
 						mech := firstNonEmptyStr(handleAuth, siteAuth)
-						rl := handleRateLimit || siteRateLimit
+						// Caddy has no limit on requests of its own.
 						out = append(out, StaticRouteAuth{
-							ProxyKind:           "caddy",
-							ConfigPath:          configPath,
-							Host:                siteHost,
-							Path:                routePath,
-							Upstream:            upstream,
-							Public:              sitePublic,
-							RequiresAuth:        IsSensitiveAdminOrInternalRoute(siteHost, routePath, upstream),
-							AuthConfigured:      mech != "",
-							AuthMechanism:       mech,
-							RequiresRateLimit:   sitePublic && IsRateLimitSensitiveRoute(routePath),
-							RateLimitConfigured: rl,
+							ProxyKind:      "caddy",
+							ConfigPath:     configPath,
+							Line:           idx + 1,
+							Host:           siteHost,
+							Path:           routePath,
+							Upstream:       upstream,
+							Public:         sitePublic,
+							RequiresAuth:   IsSensitiveAdminOrInternalRoute(siteHost, routePath, upstream),
+							AuthConfigured: mech != "",
+							AuthMechanism:  mech,
 						})
 					}
 				}
@@ -361,16 +391,41 @@ func ParseCaddyAuthRoutes(configPath, content string) []StaticRouteAuth {
 			curHandlePath = ""
 			handleDepth = 0
 			handleAuth = ""
-			handleRateLimit = false
 		}
 		if depth == 0 {
 			siteHost = ""
 			siteAuth = ""
-			siteRateLimit = false
 		}
 	}
 
 	return out
+}
+
+// caddySnippetAuth returns how the named snippets of a Caddyfile ask for a login.
+func caddySnippetAuth(lines []string) map[string]string {
+	out := map[string]string{}
+	name, depth := "", 0
+	for _, raw := range lines {
+		line := stripInlineComment(raw)
+		if header, _, found := strings.Cut(line, "{"); depth == 0 && found {
+			name = strings.TrimSpace(header)
+		} else if fields := strings.Fields(line); depth > 0 && len(fields) > 0 && strings.HasPrefix(name, "(") {
+			if mech := matchCaddyAuthDirective(strings.ToLower(fields[0])); mech != "" {
+				out[strings.Trim(name, "()")] = mech
+			}
+		}
+		depth = max(0, depth+strings.Count(line, "{")-strings.Count(line, "}"))
+	}
+	return out
+}
+
+// listensPrivately reports whether the address of a site answers only this machine or a private network.
+func listensPrivately(addr string) bool {
+	addr, _, _ = strings.Cut(addr, " ")
+	if i := strings.LastIndex(addr, ":"); i >= 0 && !strings.HasSuffix(addr, "]") {
+		addr = addr[:i]
+	}
+	return addr == "localhost" || addr == "unix" || isPrivateOrMeshTarget(addr)
 }
 
 func matchCaddyAuthDirective(dir string) string {
@@ -399,11 +454,12 @@ func ParseNginxAuthRoutes(configPath, content string) []StaticRouteAuth {
 	cleaned := strings.Join(cleanLines, "\n")
 
 	var out []StaticRouteAuth
-	for _, srvBody := range extractBraceBlocksByKeyword(cleaned, "server") {
+	for _, srv := range extractBraceBlocksByKeyword(cleaned, "server") {
+		srvBody := srv.body
 		topDirectives := stripNestedBraces(srvBody)
 		listen := findSimpleDirective(topDirectives, "listen")
 		serverName := findSimpleDirective(topDirectives, "server_name")
-		public := !strings.HasPrefix(listen, "127.0.0.1:") && !strings.HasPrefix(listen, "localhost:") && !strings.HasPrefix(listen, "100.")
+		public := !listensPrivately(listen)
 		srvAuth := detectNginxAuthDirective(topDirectives)
 		srvRate := strings.Contains(topDirectives, "limit_req") || strings.Contains(topDirectives, "limit_conn")
 
@@ -413,15 +469,16 @@ func ParseNginxAuthRoutes(configPath, content string) []StaticRouteAuth {
 				continue
 			}
 			locAuth := detectNginxAuthDirective(loc.body)
-			authMech := firstNonEmptyStr(locAuth, srvAuth)
-			if strings.Contains(loc.body, "auth_basic off") {
-				authMech = ""
+			authMech := locAuth
+			if authMech == "" && !strings.Contains(loc.body, "auth_basic off") {
+				authMech = srvAuth
 			}
 			rl := srvRate || strings.Contains(loc.body, "limit_req") || strings.Contains(loc.body, "limit_conn")
 
 			out = append(out, StaticRouteAuth{
 				ProxyKind:           "nginx",
 				ConfigPath:          configPath,
+				Line:                1 + strings.Count(cleaned[:srv.at+loc.at], "\n"),
 				Host:                serverName,
 				Path:                loc.path,
 				Upstream:            proxyPass,
@@ -458,9 +515,15 @@ func detectNginxAuthDirective(block string) string {
 			}
 		case "access_by_lua_block", "access_by_lua_file":
 			return "nginx_lua_auth"
+		case "include":
+			if len(fields) >= 2 && strings.Contains(strings.ToLower(fields[1]), "auth") {
+				return "nginx_include"
+			}
+		case "internal":
+			return "nginx_internal"
 		}
 	}
-	if strings.Contains(block, "deny all") && strings.Contains(block, "allow ") {
+	if strings.Contains(block, "deny all") {
 		return "nginx_ip_acl"
 	}
 	return ""
@@ -468,12 +531,7 @@ func detectNginxAuthDirective(block string) string {
 
 type traefikAuthConfigYAML struct {
 	HTTP struct {
-		Routers map[string]struct {
-			Rule        string   `yaml:"rule"`
-			EntryPoints []string `yaml:"entryPoints"`
-			Middlewares []string `yaml:"middlewares"`
-			Service     string   `yaml:"service"`
-		} `yaml:"routers"`
+		Routers     map[string]yaml.Node      `yaml:"routers"`
 		Middlewares map[string]map[string]any `yaml:"middlewares"`
 		Services    map[string]struct {
 			LoadBalancer struct {
@@ -527,7 +585,15 @@ func ParseTraefikAuthRoutes(configPath, content string) []StaticRouteAuth {
 
 	var out []StaticRouteAuth
 	for _, rName := range routerNames {
-		r := parsed.HTTP.Routers[rName]
+		node := parsed.HTTP.Routers[rName]
+		var r struct {
+			Rule        string   `yaml:"rule"`
+			Middlewares []string `yaml:"middlewares"`
+			Service     string   `yaml:"service"`
+		}
+		if err := node.Decode(&r); err != nil {
+			continue
+		}
 		var host, path string
 		if m := staticTraefikHostRe.FindStringSubmatch(r.Rule); len(m) == 2 {
 			host = m[1]
@@ -562,6 +628,7 @@ func ParseTraefikAuthRoutes(configPath, content string) []StaticRouteAuth {
 		out = append(out, StaticRouteAuth{
 			ProxyKind:           "traefik",
 			ConfigPath:          configPath,
+			Line:                node.Line,
 			Host:                host,
 			Path:                path,
 			Upstream:            upstream,
@@ -577,13 +644,9 @@ func ParseTraefikAuthRoutes(configPath, content string) []StaticRouteAuth {
 }
 
 type k8sIngressManifestYAML struct {
-	Kind     string `yaml:"kind"`
-	Metadata struct {
-		Name        string            `yaml:"name"`
-		Namespace   string            `yaml:"namespace"`
-		Annotations map[string]string `yaml:"annotations"`
-	} `yaml:"metadata"`
-	Spec struct {
+	Kind     string    `yaml:"kind"`
+	Metadata yaml.Node `yaml:"metadata"`
+	Spec     struct {
 		IngressClassName string `yaml:"ingressClassName"`
 		Rules            []struct {
 			Host string `yaml:"host"`
@@ -607,13 +670,19 @@ type k8sIngressManifestYAML struct {
 // ParseK8sIngressAuthYAML statically parses Kubernetes Ingress YAML manifests for auth and rate-limit annotations.
 func ParseK8sIngressAuthYAML(configPath, content string) []StaticRouteAuth {
 	var out []StaticRouteAuth
+	next := 0 // lines before the document
 	for _, doc := range strings.Split(content, "\n---") {
+		before := next
+		next += strings.Count(doc, "\n") + 1
 		var ing k8sIngressManifestYAML
-		if err := yaml.Unmarshal([]byte(doc), &ing); err != nil || !strings.EqualFold(ing.Kind, "Ingress") {
+		var meta struct {
+			Annotations map[string]string `yaml:"annotations"`
+		}
+		if err := yaml.Unmarshal([]byte(doc), &ing); err != nil || !strings.EqualFold(ing.Kind, "Ingress") || ing.Metadata.Decode(&meta) != nil {
 			continue
 		}
-		authOK, authMech := parseStaticK8sIngressAuth(ing.Metadata.Annotations)
-		rlOK := parseStaticK8sIngressRateLimit(ing.Metadata.Annotations)
+		authOK, authMech := parseStaticK8sIngressAuth(meta.Annotations)
+		rlOK := parseStaticK8sIngressRateLimit(meta.Annotations)
 		public := !strings.EqualFold(ing.Spec.IngressClassName, "tailscale") &&
 			!strings.EqualFold(ing.Spec.IngressClassName, "internal")
 
@@ -630,6 +699,7 @@ func ParseK8sIngressAuthYAML(configPath, content string) []StaticRouteAuth {
 				out = append(out, StaticRouteAuth{
 					ProxyKind:           "k8s_ingress",
 					ConfigPath:          configPath,
+					Line:                before + ing.Metadata.Line,
 					Host:                strings.TrimSpace(rule.Host),
 					Path:                routePath,
 					Upstream:            upstream,
@@ -731,6 +801,8 @@ type StaticAuthPolicy struct {
 	Line             int
 	PolicyKind       string // "jwt_lifecycle", "api_key_lifecycle", "endpoint_rate_limit"
 	SubjectName      string
+	Setting          string // as the file writes it, or "" for code
+	AcceptsExpired   bool   // logins count after their end
 	ExpiryEnabled    bool
 	RateLimitEnabled bool
 	Reason           string
@@ -739,8 +811,10 @@ type StaticAuthPolicy struct {
 var (
 	envKVRe          = regexp.MustCompile(`^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*[:=]\s*['"]?([^'"#\s]+)['"]?`)
 	jsJWTSignRe      = regexp.MustCompile(`jwt\.sign\s*\(`)
+	jsJWTOptionsRe   = regexp.MustCompile(`jwt\.sign\s*\(.*,[^,{}()]+,\s*[A-Za-z_$][\w$.]*\s*\)`)
 	pyJWTEncodeRe    = regexp.MustCompile(`jwt\.encode\s*\(`)
 	goJWTNewClaimsRe = regexp.MustCompile(`jwt\.NewWithClaims\s*\(`)
+	claimsNameRe     = regexp.MustCompile(`jwt\.(?:NewWithClaims\s*\([^,]+,|(?:sign|encode)\s*\()\s*&?([A-Za-z_$][\w$]*)\s*[,)]`)
 )
 
 // ParseStaticAuthPolicies statically scans config and source files for JWT / API key expiration (`exp`/TTL)
@@ -780,6 +854,7 @@ func ParseStaticAuthPolicies(configPath, content string) []StaticAuthPolicy {
 					Line:             idx + 1,
 					PolicyKind:       "jwt_lifecycle",
 					SubjectName:      sanitizePolicySubjectName(key),
+					Setting:          key,
 					ExpiryEnabled:    validTTL,
 					RateLimitEnabled: true,
 					Reason:           reason,
@@ -791,6 +866,8 @@ func ParseStaticAuthPolicies(configPath, content string) []StaticAuthPolicy {
 					Line:             idx + 1,
 					PolicyKind:       "jwt_lifecycle",
 					SubjectName:      "jwt_expiration_check",
+					Setting:          key,
+					AcceptsExpired:   disabled,
 					ExpiryEnabled:    !disabled,
 					RateLimitEnabled: true,
 					Reason:           "JWT expiration verification flag",
@@ -802,6 +879,8 @@ func ParseStaticAuthPolicies(configPath, content string) []StaticAuthPolicy {
 					Line:             idx + 1,
 					PolicyKind:       "jwt_lifecycle",
 					SubjectName:      "jwt_verify_exp",
+					Setting:          key,
+					AcceptsExpired:   !verified,
 					ExpiryEnabled:    verified,
 					RateLimitEnabled: true,
 					Reason:           "JWT verify_exp configuration",
@@ -817,6 +896,7 @@ func ParseStaticAuthPolicies(configPath, content string) []StaticAuthPolicy {
 					Line:             idx + 1,
 					PolicyKind:       "api_key_lifecycle",
 					SubjectName:      sanitizePolicySubjectName(key),
+					Setting:          key,
 					ExpiryEnabled:    validTTL,
 					RateLimitEnabled: true,
 					Reason:           reason,
@@ -831,6 +911,7 @@ func ParseStaticAuthPolicies(configPath, content string) []StaticAuthPolicy {
 					Line:             idx + 1,
 					PolicyKind:       "endpoint_rate_limit",
 					SubjectName:      "rate_limiter_config",
+					Setting:          key,
 					ExpiryEnabled:    true,
 					RateLimitEnabled: enabled,
 					Reason:           "Endpoint rate-limiting configuration",
@@ -918,8 +999,11 @@ func inspectGoAuthSource(configPath string, lines []string, full string) []Stati
 	var out []StaticAuthPolicy
 	for idx, line := range lines {
 		if goJWTNewClaimsRe.MatchString(line) {
-			window := sliceLinesWindow(lines, idx, 15)
+			window := sliceLinesWindow(lines, idx-claimsAbove, claimsAbove+15)
 			hasExp := strings.Contains(window, `"exp"`) || strings.Contains(window, "ExpiresAt")
+			if !hasExp && !claimsSeen(line, window) {
+				continue
+			}
 			out = append(out, StaticAuthPolicy{
 				ConfigPath:       configPath,
 				Line:             idx + 1,
@@ -936,6 +1020,7 @@ func inspectGoAuthSource(configPath string, lines []string, full string) []Stati
 				Line:             idx + 1,
 				PolicyKind:       "jwt_lifecycle",
 				SubjectName:      "go_jwt_claims_validation",
+				AcceptsExpired:   true,
 				ExpiryEnabled:    false,
 				RateLimitEnabled: true,
 				Reason:           "jwt.WithoutClaimsValidation disables exp validation",
@@ -969,8 +1054,11 @@ func inspectJSAuthSource(configPath string, lines []string, full string) []Stati
 	var out []StaticAuthPolicy
 	for idx, line := range lines {
 		if jsJWTSignRe.MatchString(line) {
-			window := sliceLinesWindow(lines, idx, 10)
+			window := sliceLinesWindow(lines, idx-claimsAbove, claimsAbove+10)
 			hasExp := strings.Contains(window, "expiresIn") || strings.Contains(window, "exp:") || strings.Contains(window, `"exp"`)
+			if !hasExp && (jsJWTOptionsRe.MatchString(line) || !claimsSeen(line, window)) {
+				continue
+			}
 			out = append(out, StaticAuthPolicy{
 				ConfigPath:       configPath,
 				Line:             idx + 1,
@@ -987,6 +1075,7 @@ func inspectJSAuthSource(configPath string, lines []string, full string) []Stati
 				Line:             idx + 1,
 				PolicyKind:       "jwt_lifecycle",
 				SubjectName:      "js_jwt_verify",
+				AcceptsExpired:   true,
 				ExpiryEnabled:    false,
 				RateLimitEnabled: true,
 				Reason:           "jwt.verify ignoreExpiration set to true",
@@ -1014,10 +1103,11 @@ func inspectPythonAuthSource(configPath string, lines []string, full string) []S
 	var out []StaticAuthPolicy
 	for idx, line := range lines {
 		if pyJWTEncodeRe.MatchString(line) {
-			window := sliceLinesWindow(lines, idx, 8)
-			prevWindow := sliceLinesWindow(lines, maxInt(0, idx-5), 12)
-			hasExp := strings.Contains(window, `"exp"`) || strings.Contains(window, `'exp'`) ||
-				strings.Contains(prevWindow, `"exp"`) || strings.Contains(prevWindow, `'exp'`)
+			window := sliceLinesWindow(lines, idx-claimsAbove, claimsAbove+8)
+			hasExp := strings.Contains(window, `"exp"`) || strings.Contains(window, `'exp'`)
+			if !hasExp && !claimsSeen(line, window) {
+				continue
+			}
 			out = append(out, StaticAuthPolicy{
 				ConfigPath:       configPath,
 				Line:             idx + 1,
@@ -1034,6 +1124,7 @@ func inspectPythonAuthSource(configPath string, lines []string, full string) []S
 				Line:             idx + 1,
 				PolicyKind:       "jwt_lifecycle",
 				SubjectName:      "python_jwt_decode",
+				AcceptsExpired:   true,
 				ExpiryEnabled:    false,
 				RateLimitEnabled: true,
 				Reason:           "Python JWT verify_exp disabled",
@@ -1057,22 +1148,18 @@ func inspectPythonAuthSource(configPath string, lines []string, full string) []S
 	return out
 }
 
-func sliceLinesWindow(lines []string, start, count int) string {
-	if start < 0 {
-		start = 0
-	}
-	end := start + count
-	if end > len(lines) {
-		end = len(lines)
-	}
-	return strings.Join(lines[start:end], "\n")
+// claimsAbove is how far above the call that signs them the claims of a token are looked for.
+const claimsAbove = 15
+
+// claimsSeen reports whether the claims that a call signs stand in the call or in the lines around it. What another
+// function puts into them is not known.
+func claimsSeen(call, around string) bool {
+	m := claimsNameRe.FindStringSubmatch(call)
+	return m == nil || regexp.MustCompile(regexp.QuoteMeta(m[1])+`\b[^=\n]*=[^=\n]*\{`).MatchString(around)
 }
 
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
+func sliceLinesWindow(lines []string, start, count int) string {
+	return strings.Join(lines[max(0, start):min(len(lines), start+count)], "\n")
 }
 
 // ============================================================================
@@ -1084,16 +1171,17 @@ func evaluateZT05UnauthenticatedRoutes(eval core.EvalContext) ([]core.Finding, e
 	var findings []core.Finding
 	seen := make(map[string]bool)
 
-	emitRouteFinding := func(targetID, proxyKind, cfgPath, host, path, upstream string, public bool) {
+	emitRouteFinding := func(targetID, proxyKind, cfgPath string, line int, host, path, upstream string, public bool) {
 		dedup := targetID + "|" + proxyKind + "|" + host + "|" + path + "|" + upstream
 		if seen[dedup] {
 			return
 		}
 		seen[dedup] = true
 
-		severity := core.RiskHigh
+		// The application behind the route can ask for a login itself.
+		severity := core.RiskMedium
 		if public {
-			severity = core.RiskCritical
+			severity = core.RiskHigh
 		}
 		reach := core.Reachability{Level: core.ReachInternalOnly, Sources: []string{"static_proxy_config"}}
 		if public {
@@ -1104,20 +1192,6 @@ func evaluateZT05UnauthenticatedRoutes(eval core.EvalContext) ([]core.Finding, e
 		if strings.TrimSpace(host) == "" {
 			routeLabel = strings.TrimSpace(path)
 		}
-		plan := core.RemediationPlan{
-			TemplateID: TemplateZT05AddRouteAuth,
-			Params: map[string]string{
-				"proxy_kind":  proxyKind,
-				"config_path": cfgPath,
-				"route":       routeLabel,
-			},
-			Commands: []string{
-				fmt.Sprintf("# Add forward_auth / OAuth2-Proxy / basic_auth middleware to %s route %s in %s", proxyKind, routeLabel, cfgPath),
-			},
-			Notes: fmt.Sprintf("Protect internal or administrative route %s (%s) in %s with authentication middleware or isolate behind Cloudflare Tunnel / Tailscale.",
-				routeLabel, proxyKind, cfgPath),
-		}
-
 		scope := core.AssetScopeHost
 		if strings.HasSuffix(cfgPath, ".yaml") || strings.HasSuffix(cfgPath, ".yml") {
 			scope = core.AssetScopeRepo
@@ -1126,7 +1200,7 @@ func evaluateZT05UnauthenticatedRoutes(eval core.EvalContext) ([]core.Finding, e
 		finding := core.Finding{
 			RuleID:   RuleZT05UnauthAdminRoute,
 			Module:   ModuleID,
-			Title:    fmt.Sprintf("Unauthenticated admin/internal route · %s", routeLabel),
+			Title:    fmt.Sprintf("Admin or internal route without a login in front · %s", routeLabel),
 			Severity: severity,
 			Impact:   core.ImpactServiceCompromise,
 			Asset: core.Asset{
@@ -1138,17 +1212,17 @@ func evaluateZT05UnauthenticatedRoutes(eval core.EvalContext) ([]core.Finding, e
 				Scope:    scope,
 			},
 			Reachability: reach,
-			Remediation:  plan,
-			Explanation: fmt.Sprintf("Static configuration inspection found %s route %s forwarding to %s without authentication middleware. %s",
-				proxyKind, routeLabel, upstream, plan.Notes),
-			Status:      core.StatusNew,
-			FirstSeenAt: now,
-			LastSeenAt:  now,
+			Remediation:  core.RemediationPlan{TemplateID: remediation.TemplateRouteLogin},
+			Explanation:  fmt.Sprintf("%s sends %s on to %s and asks for no login itself.", proxyKind, routeLabel, upstream),
+			Status:       core.StatusNew,
+			FirstSeenAt:  now,
+			LastSeenAt:   now,
 		}
 		finding.SetEvidence(map[string]any{
 			"zt_law":          string(core.LawZT05),
 			"proxy_kind":      proxyKind,
 			"config_path":     cfgPath,
+			"line":            line,
 			"host":            host,
 			"path":            path,
 			"upstream":        upstream,
@@ -1175,7 +1249,8 @@ func evaluateZT05UnauthenticatedRoutes(eval core.EvalContext) ([]core.Finding, e
 			continue
 		}
 		pub, _ := boolVal(f.Data, "public")
-		emitRouteFinding(f.TargetID, strVal(f.Data, "proxy_kind"), strVal(f.Data, "config_path"), host, path, upstream, pub)
+		line, _ := intVal(f.Data, "line")
+		emitRouteFinding(f.TargetID, strVal(f.Data, "proxy_kind"), strVal(f.Data, "config_path"), line, host, path, upstream, pub)
 	}
 
 	// Also evaluate K8s Ingress facts collected via internal/k8s read-only REST API.
@@ -1196,7 +1271,7 @@ func evaluateZT05UnauthenticatedRoutes(eval core.EvalContext) ([]core.Finding, e
 		}
 		ns := strVal(f.Data, "namespace")
 		name := strVal(f.Data, "name")
-		emitRouteFinding(f.TargetID, "k8s_ingress", fmt.Sprintf("ingress/%s/%s", ns, name), host, path, upstream, true)
+		emitRouteFinding(f.TargetID, "k8s_ingress", fmt.Sprintf("ingress/%s/%s", ns, name), 0, host, path, upstream, true)
 	}
 
 	sort.Slice(findings, func(i, j int) bool {
@@ -1239,22 +1314,10 @@ func evaluateZT05MissingTokenExpiration(eval core.EvalContext) ([]core.Finding, 
 			loc = fmt.Sprintf("%s:%d", cfgPath, line)
 		}
 
-		plan := core.RemediationPlan{
-			TemplateID: TemplateZT05EnforceTokenTTL,
-			Params: map[string]string{
-				"config_path": cfgPath,
-				"subject":     subject,
-			},
-			Commands: []string{
-				fmt.Sprintf("# Configure finite exp / TTL (e.g. <= 15m access JWT or <= 90d scoped key) in %s", loc),
-			},
-			Notes: fmt.Sprintf("Configure mandatory %s expiration (exp / TTL) in %s so issued credentials automatically expire.", label, loc),
-		}
-
 		finding := core.Finding{
 			RuleID:   RuleZT05MissingTokenExpiry,
 			Module:   ModuleID,
-			Title:    fmt.Sprintf("%s definition missing expiration · %s", label, filepath.Base(cfgPath)),
+			Title:    fmt.Sprintf("%s without a near end · %s", label, filepath.Base(cfgPath)),
 			Severity: core.RiskHigh,
 			Impact:   core.ImpactServiceCompromise,
 			Asset: core.Asset{
@@ -1269,21 +1332,22 @@ func evaluateZT05MissingTokenExpiration(eval core.EvalContext) ([]core.Finding, 
 				Level:   core.ReachLocalOnly,
 				Sources: []string{"static_code_config"},
 			},
-			Remediation: plan,
-			Explanation: fmt.Sprintf("Static inspection of %s detected %s configuration (%s) without bounded expiration (%s). %s",
-				loc, label, subject, reason, plan.Notes),
+			Remediation: core.RemediationPlan{TemplateID: remediation.TemplateLoginExpiry},
+			Explanation: fmt.Sprintf("%s: %s (%s).", loc, reason, subject),
 			Status:      core.StatusNew,
 			FirstSeenAt: now,
 			LastSeenAt:  now,
 		}
 		finding.SetEvidence(map[string]any{
-			"zt_law":         string(core.LawZT05),
-			"config_path":    cfgPath,
-			"line":           line,
-			"policy_kind":    kind,
-			"subject_name":   subject,
-			"expiry_enabled": false,
-			"finding_reason": reason,
+			"zt_law":          string(core.LawZT05),
+			"config_path":     cfgPath,
+			"line":            line,
+			"policy_kind":     kind,
+			"subject_name":    subject,
+			"setting_name":    strVal(f.Data, "setting_name"),
+			"accepts_expired": f.Data["accepts_expired"] == true,
+			"expiry_enabled":  false,
+			"finding_reason":  reason,
 		})
 		finding.EnsureFingerprint(dedup)
 		findings = append(findings, finding)
@@ -1318,17 +1382,6 @@ func evaluateZT05MissingRateLimits(eval core.EvalContext) ([]core.Finding, error
 		}
 		seen[dedup] = true
 
-		plan := core.RemediationPlan{
-			TemplateID: TemplateZT05EnableRateLimit,
-			Params: map[string]string{
-				"config_path": cfgPath,
-			},
-			Commands: []string{
-				fmt.Sprintf("# Enable per-IP / per-client rate-limiting middleware in %s", cfgPath),
-			},
-			Notes: fmt.Sprintf("Attach rate-limiting middleware to authentication and API endpoints defined in %s.", cfgPath),
-		}
-
 		finding := core.Finding{
 			RuleID:   RuleZT05MissingRateLimit,
 			Module:   ModuleID,
@@ -1347,9 +1400,8 @@ func evaluateZT05MissingRateLimits(eval core.EvalContext) ([]core.Finding, error
 				Level:   core.ReachLocalOnly,
 				Sources: []string{"static_code_config"},
 			},
-			Remediation: plan,
-			Explanation: fmt.Sprintf("Static inspection of %s (%s) found API or login endpoints without rate-limiting middleware. %s",
-				cfgPath, subject, plan.Notes),
+			Remediation: core.RemediationPlan{TemplateID: remediation.TemplateRequestLimit},
+			Explanation: fmt.Sprintf("%s answers API or login requests without a limit (%s).", cfgPath, subject),
 			Status:      core.StatusNew,
 			FirstSeenAt: now,
 			LastSeenAt:  now,
@@ -1360,6 +1412,7 @@ func evaluateZT05MissingRateLimits(eval core.EvalContext) ([]core.Finding, error
 			"line":               line,
 			"policy_kind":        "endpoint_rate_limit",
 			"subject_name":       subject,
+			"setting_name":       strVal(f.Data, "setting_name"),
 			"rate_limit_enabled": false,
 		})
 		finding.EnsureFingerprint(dedup)
@@ -1374,6 +1427,7 @@ func evaluateZT05MissingRateLimits(eval core.EvalContext) ([]core.Finding, error
 		}
 		proxyKind := strVal(f.Data, "proxy_kind")
 		cfgPath := strVal(f.Data, "config_path")
+		line, _ := intVal(f.Data, "line")
 		host := strVal(f.Data, "host")
 		path := strVal(f.Data, "path")
 		routeLabel := firstNonEmptyStr(host+path, path)
@@ -1383,18 +1437,6 @@ func evaluateZT05MissingRateLimits(eval core.EvalContext) ([]core.Finding, error
 			continue
 		}
 		seen[dedup] = true
-
-		plan := core.RemediationPlan{
-			TemplateID: TemplateZT05EnableRateLimit,
-			Params: map[string]string{
-				"config_path": cfgPath,
-				"route":       routeLabel,
-			},
-			Commands: []string{
-				fmt.Sprintf("# Add limit_req / rateLimit middleware to %s route %s in %s", proxyKind, routeLabel, cfgPath),
-			},
-			Notes: fmt.Sprintf("Configure request rate limiting on public API/auth route %s in %s.", routeLabel, cfgPath),
-		}
 
 		finding := core.Finding{
 			RuleID:   RuleZT05MissingRateLimit,
@@ -1414,9 +1456,8 @@ func evaluateZT05MissingRateLimits(eval core.EvalContext) ([]core.Finding, error
 				Level:   core.ReachPublicInferred,
 				Sources: []string{"static_proxy_config"},
 			},
-			Remediation: plan,
-			Explanation: fmt.Sprintf("Public %s route %s in %s has no rate-limiting directive configured. %s",
-				proxyKind, routeLabel, cfgPath, plan.Notes),
+			Remediation: core.RemediationPlan{TemplateID: remediation.TemplateRequestLimit},
+			Explanation: fmt.Sprintf("%s sends %s on without a limit on requests (%s).", proxyKind, routeLabel, cfgPath),
 			Status:      core.StatusNew,
 			FirstSeenAt: now,
 			LastSeenAt:  now,
@@ -1425,6 +1466,7 @@ func evaluateZT05MissingRateLimits(eval core.EvalContext) ([]core.Finding, error
 			"zt_law":             string(core.LawZT05),
 			"proxy_kind":         proxyKind,
 			"config_path":        cfgPath,
+			"line":               line,
 			"host":               host,
 			"path":               path,
 			"rate_limit_enabled": false,
@@ -1462,8 +1504,13 @@ func stripInlineComment(line string) string {
 	return strings.TrimSpace(line)
 }
 
-func extractBraceBlocksByKeyword(s, keyword string) []string {
-	var blocks []string
+type staticBlock struct {
+	at   int // where the body starts
+	body string
+}
+
+func extractBraceBlocksByKeyword(s, keyword string) []staticBlock {
+	var blocks []staticBlock
 	idx := 0
 	for idx < len(s) {
 		pos := strings.Index(s[idx:], keyword)
@@ -1495,7 +1542,7 @@ func extractBraceBlocksByKeyword(s, keyword string) []string {
 			case '}':
 				depth--
 				if depth == 0 {
-					blocks = append(blocks, s[k+1:end])
+					blocks = append(blocks, staticBlock{at: k + 1, body: s[k+1 : end]})
 					goto nextBlock
 				}
 			}
@@ -1509,6 +1556,7 @@ func extractBraceBlocksByKeyword(s, keyword string) []string {
 
 type staticNginxLoc struct {
 	path string
+	at   int // where the word location stands
 	body string
 }
 
@@ -1549,7 +1597,7 @@ func extractNginxLocationBlocks(srvBody string) []staticNginxLoc {
 			case '}':
 				depth--
 				if depth == 0 {
-					locs = append(locs, staticNginxLoc{path: path, body: srvBody[braceIdx+1 : end]})
+					locs = append(locs, staticNginxLoc{path: path, at: abs, body: srvBody[braceIdx+1 : end]})
 					goto nextLoc
 				}
 			}

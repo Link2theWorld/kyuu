@@ -34,6 +34,10 @@ const (
 	TemplateBlockOutbound               = "EGRESS-02/block-anomalous-egress"
 	TemplateReviewTunnelTool            = "EGRESS-03/review-tunnel-or-remote-control-tool"
 	TemplateReviewModelAPI              = "EGRESS-04/review-model-api-connection"
+	TemplatePublicName                  = "ZT-02/cloudflare-tunnel-access"
+	TemplateRouteLogin                  = "ZT-05/add-route-auth-middleware"
+	TemplateLoginExpiry                 = "ZT-05/enforce-jwt-apikey-ttl"
+	TemplateRequestLimit                = "ZT-05/enable-endpoint-rate-limit"
 	TemplateDeletedProgram              = "DFIR-01/capture-and-terminate-volatile-process"
 	TemplateShellBelowService           = "DFIR-02/contain-service-shell-breakout"
 	TemplatePreloadedLibrary            = "DFIR-03/remove-ld-preload-hook"
@@ -134,6 +138,10 @@ func BuiltinTemplates() []core.RemediationTemplate {
 		hostTemplate{id: TemplateBlockOutbound, render: renderBlockOutbound},
 		dynamicTemplate{id: TemplateReviewTunnelTool, render: renderTunnelTool},
 		hostTemplate{id: TemplateReviewModelAPI, render: renderModelAPI},
+		dynamicTemplate{id: TemplatePublicName, render: renderPublicName},
+		dynamicTemplate{id: TemplateRouteLogin, render: renderRouteLogin},
+		dynamicTemplate{id: TemplateLoginExpiry, render: renderLoginExpiry},
+		dynamicTemplate{id: TemplateRequestLimit, render: renderRequestLimit},
 		hostTemplate{id: TemplateDeletedProgram, render: renderPauseProgram},
 		hostTemplate{id: TemplateShellBelowService, render: renderPauseProgram},
 		hostTemplate{id: TemplatePreloadedLibrary, render: renderUnloadLibrary},

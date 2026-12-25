@@ -74,7 +74,7 @@ const RULES = {
   'zt02.public_winrm': [['远程管理对全网开放', 'Remote management is open to the internet', '원격 관리가 인터넷에 열려 있습니다', 'リモート管理が外部に公開されています'], 'inside'],
   'zt02.public_management_panel': [['{p} 管理后台对全网开放', 'The {p} admin panel is open to the internet', '{p} 관리 화면이 인터넷에 열려 있습니다', '{p} の管理画面が外部に公開されています'], 'inside'],
   'zt02.ai_service_config': [['AI 服务 {p} 的设置不安全', 'The AI service {p} has unsafe settings', 'AI 서비스 {p}의 설정이 안전하지 않습니다', 'AI サービス {p} の設定が安全ではありません'], 'edit'],
-  'zt02.cloudflare_unprotected_mgmt': [['管理后台的网址谁都能打开', 'Anyone can open the admin web address', '누구나 관리 화면 주소를 열 수 있습니다', '誰でも管理画面の URL を開けます'], 'login'],
+  'zt02.cloudflare_unprotected_mgmt': [['管理后台或数据库有公开的域名', 'An admin page or a database has a public name', '관리 화면이나 데이터베이스에 공개 도메인이 있습니다', '管理画面かデータベースに公開された名前があります'], 'inside'],
   'zt02.windows_firewall_disabled': [['防火墙关着', 'The firewall is off', '방화벽이 꺼져 있습니다', 'ファイアウォールが無効です'], 'wall'],
   'network.nonstandard_origin_api_exposed': [['{port} 端口绕过了防护，直接对外', 'Port {port} bypasses protection and faces the internet', '{port} 포트가 보호를 우회해 외부에 열려 있습니다', 'ポート {port} が防御を迂回して外部に公開されています'], 'inside'],
   'k8s.exposed_management_service': [OPEN, 'inside'],
@@ -125,9 +125,9 @@ const RULES = {
   'k8s.cluster_admin_binding': [['{u} 能管理整个集群', '{u} can manage the whole cluster', '{u}이(가) 클러스터 전체를 관리할 수 있습니다', '{u} がクラスター全体を管理できます'], 'drop'],
 
   // Websites and sessions
-  'zt05.unauthenticated_admin_route': [['有个管理网址不用登录就能进', 'An admin address opens without sign-in', '로그인 없이 열리는 관리 주소가 있습니다', 'ログインなしで開ける管理用 URL があります'], 'login'],
+  'zt05.unauthenticated_admin_route': [['管理网址前面没有加登录', 'No sign-in in front of an admin address', '관리 주소 앞에 로그인이 없습니다', '管理用 URL の手前にログインがありません'], 'login'],
   'zt05.missing_rate_limit': [['网站接口可以被无限次尝试', 'The website allows unlimited attempts', '웹사이트에 무제한으로 시도할 수 있습니다', 'サイトに無制限に試行できます'], 'limit'],
-  'zt05.token_missing_expiration': [['登录凭证永不过期', 'Sign-in tokens never expire', '로그인 토큰이 만료되지 않습니다', 'ログイントークンに有効期限がありません'], 'expire'],
+  'zt05.token_missing_expiration': [['登录凭证或密钥很久都不过期', 'Sign-ins or keys last very long, or forever', '로그인이나 키의 유효 기간이 없거나 너무 깁니다', 'ログインや鍵の有効期限がないか、長すぎます'], 'expire'],
   'zt05.windows_rdp_without_nla': [['远程桌面少一道登录验证', 'Remote desktop skips a sign-in check', '원격 데스크톱에 로그인 확인 단계가 빠져 있습니다', 'リモートデスクトップのログイン確認が不足しています'], 'edit'],
   'zt05.windows_smb1_enabled': [['还在用不安全的旧版文件共享', 'An old, unsafe file sharing version is on', '안전하지 않은 옛 파일 공유가 켜져 있습니다', '安全でない古いファイル共有が有効です'], 'edit'],
   'proxy.missing_error_interception': [['网站报错会暴露内部信息', 'Website errors reveal internal details', '웹사이트 오류에 내부 정보가 드러납니다', 'サイトのエラーで内部情報が見えます'], 'edit'],

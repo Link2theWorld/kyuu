@@ -217,3 +217,76 @@ func renderModelAPI(h *Host, f core.Finding, _ map[string]string) core.Remediati
 		"host", sanitizeParam(stringFromEvidence(f.Evidence, "destination_host")), "provider", sanitizeParam(stringFromEvidence(f.Evidence, "provider")))},
 		h.whatIs(f, names)...)}
 }
+
+/* ---------- Names, routes and logins ---------- */
+
+// These have no commands. They are settings at Cloudflare, of a web server or of an application, and KYUU sees what is
+// missing there, but not who needs what.
+
+// renderPublicName is about a management service that has a name at Cloudflare.
+func renderPublicName(f core.Finding, _ map[string]string) (core.RemediationPlan, error) {
+	name := sanitizeParam(stringFromEvidence(f.Evidence, "hostname"))
+	plan := core.RemediationPlan{TemplateID: TemplatePublicName, Before: []core.PlanNote{note("name_private", "name", name)}}
+	if f.Evidence["web_page"] == true {
+		plan.Before = append(plan.Before, note("name_login", "name", name))
+		if f.Evidence["access_read"] != true {
+			plan.Before = append(plan.Before, note("access_unread"))
+		}
+	}
+	return plan, nil
+}
+
+// webServer is what the settings of a web server are called.
+type webServer struct{ name, login, limit string }
+
+var webServers = map[string]webServer{
+	"nginx":   {"nginx", "auth_basic, auth_basic_user_file", "limit_req (http: limit_req_zone)"},
+	"caddy":   {"Caddy", "basic_auth", ""},
+	"traefik": {"Traefik", "middlewares (basicAuth)", "middlewares (rateLimit)"},
+	"k8s_ingress": {"Ingress", "nginx.ingress.kubernetes.io/auth-type (nginx) / traefik.ingress.kubernetes.io/router.middlewares (Traefik)",
+		"nginx.ingress.kubernetes.io/limit-rps (nginx) / traefik.ingress.kubernetes.io/router.middlewares (Traefik)"},
+}
+
+// lineOf returns the file and the line of a finding that comes from the settings or the code of an application.
+func lineOf(f core.Finding) (file, line string) {
+	n, _ := toInt(f.Evidence["line"])
+	return sanitizeParam(stringFromEvidence(f.Evidence, "config_path")), strconv.Itoa(n)
+}
+
+func renderRouteLogin(f core.Finding, _ map[string]string) (core.RemediationPlan, error) {
+	server := webServers[stringFromEvidence(f.Evidence, "proxy_kind")]
+	file, line := lineOf(f)
+	add := note("route_login", "file", file, "line", line, "setting", server.login)
+	if line == "0" { // read from the cluster
+		add = note("ingress_login", "file", file, "setting", server.login)
+	}
+	return core.RemediationPlan{TemplateID: TemplateRouteLogin, Before: []core.PlanNote{
+		note("route_open", "proxy", server.name, "route", sanitizeParam(f.Asset.Name)), add,
+	}}, nil
+}
+
+func renderRequestLimit(f core.Finding, _ map[string]string) (core.RemediationPlan, error) {
+	file, line := lineOf(f)
+	set := note("limit_code", "file", file)
+	if server, ok := webServers[stringFromEvidence(f.Evidence, "proxy_kind")]; ok {
+		set = note("request_limit", "proxy", server.name, "route", sanitizeParam(f.Asset.Name), "file", file, "line", line, "setting", server.limit)
+	} else if setting := sanitizeParam(stringFromEvidence(f.Evidence, "setting_name")); setting != "" {
+		set = note("limit_off", "file", file, "line", line, "setting", setting)
+	}
+	return core.RemediationPlan{TemplateID: TemplateRequestLimit, Before: []core.PlanNote{set, note("limit_visitors")}}, nil
+}
+
+func renderLoginExpiry(f core.Finding, _ map[string]string) (core.RemediationPlan, error) {
+	file, line := lineOf(f)
+	if f.Evidence["accepts_expired"] == true {
+		return core.RemediationPlan{TemplateID: TemplateLoginExpiry, Before: []core.PlanNote{note("expiry_ignored", "file", file, "line", line)}}, nil
+	}
+	plan := core.RemediationPlan{TemplateID: TemplateLoginExpiry, Before: []core.PlanNote{note("expiry_code", "file", file, "line", line)}}
+	if setting := sanitizeParam(stringFromEvidence(f.Evidence, "setting_name")); setting != "" {
+		plan.Before = []core.PlanNote{note("expiry_setting", "file", file, "line", line, "setting", setting)}
+	}
+	if stringFromEvidence(f.Evidence, "policy_kind") == "jwt_lifecycle" {
+		plan.Before = append(plan.Before, note("expiry_old"))
+	}
+	return plan, nil
+}

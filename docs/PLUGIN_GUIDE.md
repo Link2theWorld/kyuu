@@ -514,7 +514,7 @@ A collector that observes a target from outside (a network probe, an internet sc
 
 | `Fact.Kind` | `Fact.Key` format | `Fact.Data` fields |
 |---|---|---|
-| `cloudflare.dns_record` | `<zone_id>:<type>:<name>:<record_id>` | `zone_id`, `zone_name`, `record_id`, `name`, `record_type`, `target` (string; `[TXT_OMITTED]` for TXT), `proxied`, `proxiable` (bool), `ttl` (int), `origin_ip_exposed` (bool, unproxied `A` / `AAAA`) |
+| `cloudflare.dns_record` | `<zone_id>:<type>:<name>:<record_id>` | `zone_id`, `zone_name`, `record_id`, `name`, `record_type`, `target` (string; `[TXT_OMITTED]` for TXT), `proxied`, `proxiable` (bool), `ttl` (int), `origin_ip_exposed` (bool, unproxied `A` / `AAAA`), `access_protected` (bool, absent when the token may not read Cloudflare Access) |
 | `cloudflare.zone_security` | `<zone_id>` | `zone_id`, `zone_name`, `ssl_mode`, `security_level` (string), `always_use_https`, `waf_enabled`, `managed_ruleset_enabled` (bool), `custom_waf_rule_count` (int) |
 
 ### Cloud facts (v0.3, `internal/cloud`)
@@ -574,8 +574,8 @@ The Windows collector (`scripts/kyuu-windows-collect.ps1`, output format `kyuu-w
 | `Fact.Kind` | `Fact.Key` format | `Fact.Data` fields |
 |---|---|---|
 | `zt04.eastwest_probe` | `<source_node>-><host>:<port>` | `source_node`, `target_host`, `target_kind` (`database` / `internal_api`), `service` (string), `target_port`, `latency_ms` (int), `reachable` (bool), and for a connection that was made `source_address`, `target_address` (string). Emitted only when the opt-in TCP-handshake collector is enabled |
-| `zt05.route_auth` | `<proxy>:<path>:<idx>:<host><route>` | `proxy_kind`, `config_path`, `host`, `path`, `upstream`, `auth_mechanism` (string), `public`, `requires_auth`, `auth_configured`, `requires_rate_limit`, `rate_limit_configured` (bool) |
-| `zt05.auth_policy` | `<path>:<line>:<idx>:<policy_kind>` | `config_path`, `policy_kind`, `subject_name`, `finding_reason` (string), `line` (int), `expiry_enabled`, `rate_limit_enabled` (bool) |
+| `zt05.route_auth` | `<proxy>:<path>:<idx>:<host><route>` | `proxy_kind`, `config_path`, `host`, `path`, `upstream`, `auth_mechanism` (string), `public`, `requires_auth`, `auth_configured`, `requires_rate_limit`, `rate_limit_configured` (bool), `line` (int, where a login or a limit goes) |
+| `zt05.auth_policy` | `<path>:<line>:<idx>:<policy_kind>` | `config_path`, `policy_kind`, `subject_name`, `setting_name` (as the file writes it, empty for code), `finding_reason` (string), `line` (int), `expiry_enabled`, `accepts_expired`, `rate_limit_enabled` (bool) |
 
 Collectors that perform any active check (such as `zt04.eastwest_probe`) must default to disabled and return no facts until the operator enables them. Collectors for `zt05.*` must stay static and must not open network sockets.
 
