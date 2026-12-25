@@ -249,7 +249,7 @@ func TestSecretsInARepository(t *testing.T) {
 func site(more map[string]any) map[string]any {
 	s := map[string]any{
 		"url": "https://shop.example.com/.env", "server": "nginx", "exe": "/usr/sbin/nginx", "main_config_path": "/etc/nginx/nginx.conf",
-		"config_path": "/etc/nginx/sites-enabled/shop", "line": 1, "fits": true, "public": true,
+		"config_path": "/etc/nginx/sites-enabled/shop", "line": 1, "fits": true, "public": true, "trusted": true,
 	}
 	for k, v := range more {
 		s[k] = v
@@ -300,6 +300,10 @@ func TestHideFromWebsite(t *testing.T) {
 		"another web server waits": {
 			file: "/var/www/shop/.env", variant: "nginx", sites: []map[string]any{site(nil), site(panel)}, want: []string{" '1:/etc/nginx/sites-enabled/shop'"},
 		},
+		"one that the commands cannot change comes first": {
+			file: "/var/www/shop/.env", variant: "nginx", sites: []map[string]any{site(map[string]any{"main_config_path": "/home/eve/nginx.conf", "trusted": false}), site(nil)},
+			want: []string{" '/etc/nginx/nginx.conf' ", " '1:/etc/nginx/sites-enabled/shop'"},
+		},
 		"Apache": {
 			file: "/var/www/shop/.env", variant: "apache", sites: []map[string]any{site(apache)},
 			want: []string{`RedirectMatch 404 "/\.env"`, "tee /etc/apache2/conf-enabled/kyuu-", "apache2ctl -t", "systemctl reload apache2"},
@@ -309,8 +313,9 @@ func TestHideFromWebsite(t *testing.T) {
 			file: "/www/wwwroot/shop/.env", code: "site_by_hand",
 			sites: []map[string]any{site(map[string]any{"server": "apache", "main_config_path": "/www/server/apache/conf/httpd.conf", "config_path": "/www/server/panel/vhost/apache/shop.conf"})},
 		},
-		"a rule there does not help": {file: "/var/www/shop/.env", code: "site_by_hand", sites: []map[string]any{site(map[string]any{"fits": false})}},
-		"settings in the image":      {file: "/srv/shop/.env", code: "site_in_image", sites: []map[string]any{site(map[string]any{"container": "shop-web-1", "config_path": ""})}},
+		"another account can change the program or its settings": {file: "/var/www/shop/.env", code: "site_by_hand", sites: []map[string]any{site(map[string]any{"trusted": false})}},
+		"a rule there does not help":                             {file: "/var/www/shop/.env", code: "site_by_hand", sites: []map[string]any{site(map[string]any{"fits": false})}},
+		"settings in the image":                                  {file: "/srv/shop/.env", code: "site_in_image", sites: []map[string]any{site(map[string]any{"container": "shop-web-1", "config_path": ""})}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			plan := secretPlan(t, secretFinding("secrets.on_website", map[string]any{"path": tc.file, "keys": []string{"DB_PASSWORD"}, "websites": tc.sites}), appServer())

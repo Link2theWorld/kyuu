@@ -4,6 +4,7 @@
 package website
 
 import (
+	"cmp"
 	"net/netip"
 	"path"
 	"regexp"
@@ -20,9 +21,19 @@ type Server struct {
 	// Container is the ID of the container the server runs in. The paths of its configuration are those inside.
 	Container string
 
-	files map[string][]string
-	names []string // of files, in the order they were read
-	links map[string]string
+	// rooted is set when no other account than root can change the program, nor chose the settings it started with.
+	rooted  bool
+	files   map[string][]string
+	names   []string // of files, in the order they were read
+	origins map[string]origin
+	links   map[string]string
+}
+
+// origin is where a configuration file is without links, and who can change it: rooted is set when only root can.
+type origin struct {
+	path   string
+	owner  int
+	rooted bool
 }
 
 // Site is a website that hands out a file.
@@ -34,9 +45,12 @@ type Site struct {
 	Path   string // of the file on the website
 	// Public is false for a website that only listens on the loopback address.
 	Public bool
-	// File and Line are where the configuration of the website begins.
-	File string
-	Line int
+	// File and Line are where the configuration of the website begins. Real is File without links, and Owner the
+	// account that it belongs to.
+	File  string
+	Line  int
+	Real  string
+	Owner int
 	// Fits reports whether a rule on the line after that one keeps the file from visitors.
 	Fits bool
 }
@@ -64,16 +78,23 @@ func Parse(section string) []*Server {
 	for _, line := range strings.Split(section, "\n") {
 		f := strings.Split(line, "|")
 		switch {
-		case f[0] == "server" && len(f) == 5:
-			cur = &Server{Kind: f[1], Exe: f[2], Conf: f[3], files: map[string][]string{}, links: map[string]string{}}
+		case f[0] == "server" && (len(f) == 5 || len(f) == 6):
+			cur = &Server{
+				Kind: f[1], Exe: f[2], Conf: f[3], rooted: len(f) == 6 && f[5] == "root",
+				files: map[string][]string{}, origins: map[string]origin{}, links: map[string]string{},
+			}
 			if f[4] != "-" {
 				cur.Container = f[4]
 			}
 			servers = append(servers, cur)
 			file = ""
 		case cur == nil, f[0] == "unread":
-		case f[0] == "conf" && len(f) == 2:
+		case f[0] == "conf" && (len(f) == 2 || len(f) == 5):
 			file = f[1]
+			if len(f) == 5 {
+				owner, _ := strconv.Atoi(f[3])
+				cur.origins[file] = origin{path: f[2], owner: owner, rooted: f[4] == "root"}
+			}
 			// The .htaccess files come last and are for every Apache.
 			for _, s := range servers {
 				if s == cur || path.Base(file) == ".htaccess" && s.Kind == cur.Kind {
@@ -113,15 +134,34 @@ func HidePaths(base string) []string {
 
 // Sites returns the websites of the server that hand out a file, given with its path as the server sees it.
 func (s *Server) Sites(file string) []Site {
+	var out []Site
 	switch s.Kind {
 	case "nginx":
-		return s.nginxSites(file)
+		out = s.nginxSites(file)
 	case "apache":
-		return s.apacheSites(file)
+		out = s.apacheSites(file)
 	case "caddy":
-		return s.caddySites(file)
+		out = s.caddySites(file)
 	}
-	return nil
+	for i := range out {
+		at := s.origins[out[i].File]
+		out[i].Real, out[i].Owner = cmp.Or(at.path, out[i].File), at.owner
+	}
+	return out
+}
+
+// Trusted reports whether root can run the program of the server and have it load its settings again: no other account
+// can change them. The settings of a container may belong to an account of the host.
+func (s *Server) Trusted() bool {
+	if s.Container != "" {
+		return s.rooted
+	}
+	for file := range s.files {
+		if path.Base(file) != ".htaccess" && !s.origins[file].rooted {
+			return false
+		}
+	}
+	return s.rooted
 }
 
 // Roots returns the directories the websites of the server hand out.

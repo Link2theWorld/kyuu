@@ -1036,10 +1036,43 @@ END {
 }
 '
 
+RP_KNOWN="|"
+real_path() {
+    # $1 root directory of a program, $2 path as the program sees it: puts the path without links into rp_path, the
+    # owner of what is there into rp_uid, and root into rp_by when only root can change it and what leads to it.
+    rp_path=""; rp_uid=""; rp_by=root; rp_rest="$2"; rp_links=0
+    while [ -n "$rp_rest" ]; do
+        rp_part="${rp_rest%%/*}"
+        case "$rp_rest" in */*) rp_rest="${rp_rest#*/}" ;; *) rp_rest="" ;; esac
+        case "$rp_part" in
+            ""|.) continue ;;
+            ..) rp_path="${rp_path%/*}"; continue ;;
+        esac
+        if [ -L "$1$rp_path/$rp_part" ]; then
+            rp_links=$((rp_links + 1))
+            if [ "$rp_links" -gt 40 ]; then return 1; fi
+            rp_to=$(readlink "$1$rp_path/$rp_part" 2>/dev/null) || return 1
+            case "$rp_to" in /*) rp_path="" ;; esac
+            rp_rest="$rp_to/$rp_rest"
+            continue
+        fi
+        rp_path="$rp_path/$rp_part"
+        case "$RP_KNOWN" in *"|$1$rp_path|"*) rp_uid=0; continue ;; esac
+        rp_stat=$(cred_stat "$1$rp_path") || return 1
+        rp_uid="${rp_stat#*|}"; rp_uid="${rp_uid%%|*}"
+        case "${rp_stat%%|*}|$rp_uid" in
+            *[2367]?"|"*|*[2367]"|"*) rp_by=- ;;
+            *"|0") RP_KNOWN="$RP_KNOWN$1$rp_path|" ;;
+            *) rp_by=- ;;
+        esac
+    done
+    [ -n "$rp_path" ]
+}
+
 web_files() {
-    # $1 awk program, $2 prefix for reading, $3 main file, $4 directory of relative includes, which is that of the file
-    # itself without one: the main file and every file it includes.
-    if [ ! -f "$2$3" ] || [ ! -r "$2$3" ]; then echo "unread|the settings of $ws_name in $3|no such file"; return 0; fi
+    # $1 awk program, $2 root directory of the web server, $3 main file, $4 directory of relative includes, which is
+    # that of the file itself without one: the main file and every file it includes.
+    if ! real_path "$2" "$3" || [ ! -f "$2$rp_path" ]; then echo "unread|the settings of $ws_name in $3|no such file"; return 0; fi
     wf_todo="$3"; wf_seen="|"; wf_n=0
     while [ -n "$wf_todo" ] && [ "$wf_n" -lt 300 ]; do
         wf_next=""
@@ -1047,23 +1080,24 @@ web_files() {
 '
         for wf_f in $wf_todo; do
             case "$wf_seen" in *"|$wf_f|"*) continue ;; esac
-            if [ ! -f "$2$wf_f" ] || [ ! -r "$2$wf_f" ]; then continue; fi
-            wf_seen="$wf_seen$wf_f|"; wf_n=$((wf_n + 1))
-            wf_out=$(head -c "$CRED_MAX" "$2$wf_f" 2>/dev/null | awk -v SQ="'" "$1" 2>/dev/null) ||
+            if ! real_path "$2" "$wf_f" || [ ! -f "$2$rp_path" ] || [ ! -r "$2$rp_path" ]; then continue; fi
+            wf_seen="$wf_seen$wf_f|"; wf_n=$((wf_n + 1)); wf_at="$rp_path|$rp_uid|$rp_by"
+            wf_out=$(head -c "$CRED_MAX" "$2$rp_path" 2>/dev/null | awk -v SQ="'" "$1" 2>/dev/null) ||
                 echo "unread|the settings of $ws_name in $wf_f|its blocks do not match"
             wf_dir="${4:-${wf_f%/*}}"
-            printf 'conf|%s\n%s\n' "$wf_f" "$wf_out"
-            if [ -z "$2" ]; then
-                for wf_i in $(printf '%s\n' "$wf_out" | awk -F'\t' '$2 ~ /^(root|alias|documentroot)$/ { print $NF }'); do
-                    wf_g=$(readlink -f "$wf_i" 2>/dev/null) || continue
-                    if [ "$wf_g" != "${wf_i%/}" ]; then printf 'link|%s|%s\n' "${wf_i%/}" "$wf_g"; fi
-                done
-            fi
+            printf 'conf|%s|%s\n%s\n' "$wf_f" "$wf_at" "$wf_out"
+            for wf_i in $(printf '%s\n' "$wf_out" | awk -F'\t' '$2 ~ /^(root|alias|documentroot)$/ { print $NF }'); do
+                if real_path "$2" "$wf_i" && [ "$rp_path" != "${wf_i%/}" ]; then printf 'link|%s|%s\n' "${wf_i%/}" "$rp_path"; fi
+            done
             for wf_i in $(printf '%s\n' "$wf_out" | awk -F'\t' '$2 == "include" || $2 == "includeoptional" || $2 == "import" { print $3 }'); do
                 case "$wf_i" in /*) ;; *) wf_i="$wf_dir/$wf_i" ;; esac
-                # The pattern is expanded here.
-                for wf_g in $2$wf_i; do wf_next="$wf_next
-${wf_g#"$2"}"; done
+                # The pattern is expanded here. Its directory can be a link.
+                wf_from="$2"; wf_to=""; wf_g="$2$wf_i"
+                if real_path "$2" "${wf_i%/*}"; then wf_from="$2$rp_path"; wf_to="${wf_i%/*}"; wf_g="$wf_from/${wf_i##*/}"; fi
+                for wf_g in $wf_g; do
+                    wf_next="$wf_next
+$wf_to${wf_g#"$wf_from"}"
+                done
             done
         done
         IFS="$wf_ifs"
@@ -1086,46 +1120,55 @@ emit_websites() {
     for ws_name in nginx apache2 httpd caddy; do
         for ws_pid in $(pgrep -x "$ws_name" 2>/dev/null || true); do
             # The workers are children of the process that read the configuration.
-            ws_up=$(awk '$1 == "PPid:" { print $2 }' "/proc/$ws_pid/status" 2>/dev/null) || continue
-            if [ "$(cat "/proc/$ws_up/comm" 2>/dev/null)" = "$ws_name" ]; then continue; fi
+            ws_who=$(awk '$1 == "PPid:" { up = $2 } $1 == "Uid:" { uid = $2 + $3 } END { print up "|" uid }' "/proc/$ws_pid/status" 2>/dev/null) || continue
+            if [ "$(cat "/proc/${ws_who%|*}/comm" 2>/dev/null)" = "$ws_name" ]; then continue; fi
             ws_exe=$(readlink "/proc/$ws_pid/exe" 2>/dev/null) || continue
             ws_exe="${ws_exe% (deleted)}"
             ws_id="-"; ws_pre=""
             if [ "$(readlink "/proc/$ws_pid/ns/pid" 2>/dev/null)" != "$ws_ns" ]; then
-                ws_id=$(sed -n 's/^.*[^0-9a-f]\([0-9a-f]\{64\}\)[^0-9a-f]*.*$/\1/p' "/proc/$ws_pid/cgroup" 2>/dev/null | head -n 1)
+                # Below user.slice, accounts can call a group of their processes what they like.
+                ws_id=$(grep -v '/user\.slice/' "/proc/$ws_pid/cgroup" 2>/dev/null | sed -n 's/^.*[^0-9a-f]\([0-9a-f]\{64\}\)[^0-9a-f]*.*$/\1/p' | head -n 1)
                 [ -n "$ws_id" ] || continue
                 ws_pre="/proc/$ws_pid/root"
             fi
-            case "$ws_name" in nginx) ws_flag=c ;; *) ws_flag=f ;; esac
-            ws_conf=$(tr '\000' ' ' < "/proc/$ws_pid/cmdline" 2>/dev/null | sed -n "s/.* -$ws_flag *\([^ ;]*\).*/\1/p")
-            if [ "$ws_name" = "nginx" ]; then
-                if [ -z "$ws_conf" ]; then
-                    ws_conf=/etc/nginx/nginx.conf
-                    if [ -f "$ws_pre${ws_exe%/sbin/nginx}/conf/nginx.conf" ]; then ws_conf="${ws_exe%/sbin/nginx}/conf/nginx.conf"; fi
-                fi
-                printf 'server|nginx|%s|%s|%s\n' "$ws_exe" "$ws_conf" "$ws_id"
-                web_files "$WEB_AWK_NGINX" "$ws_pre" "$ws_conf" "${ws_conf%/*}"
-            elif [ "$ws_name" = "caddy" ]; then
-                ws_conf=$(tr '\000' ' ' < "/proc/$ws_pid/cmdline" 2>/dev/null | sed -n 's/.* --*config[ =]\([^ ]*\).*/\1/p')
-                case "$ws_conf" in
-                    *.json) echo "unread|the settings of caddy|only a Caddyfile is read"; continue ;;
-                    /*) ;;
-                    *) ws_conf="$(readlink "/proc/$ws_pid/cwd" 2>/dev/null)/${ws_conf:-Caddyfile}" ;;
-                esac
-                printf 'server|caddy|%s|%s|%s\n' "$ws_exe" "$ws_conf" "$ws_id"
-                web_files "$WEB_AWK_CADDY" "$ws_pre" "$ws_conf" ""
-            else
-                if [ -z "$ws_conf" ]; then
-                    ws_conf=/etc/httpd/conf/httpd.conf
-                    if [ -f "$ws_pre/etc/apache2/apache2.conf" ]; then ws_conf=/etc/apache2/apache2.conf; fi
-                    if [ -f "$ws_pre/usr/local/apache2/conf/httpd.conf" ]; then ws_conf=/usr/local/apache2/conf/httpd.conf; fi
-                fi
-                ws_dir=$(awk 'tolower($1) == "serverroot" { gsub(/"/, "", $2); print $2; exit }' "$ws_pre$ws_conf" 2>/dev/null) || ws_dir=""
-                if [ -z "$ws_dir" ]; then ws_dir="${ws_conf%/*}"; fi
-                printf 'server|apache|%s|%s|%s\n' "$ws_exe" "$ws_conf" "$ws_id"
-                web_files "$WEB_AWK_APACHE" "$ws_pre" "$ws_conf" "$ws_dir"
-                ws_apache=1
+            ws_args=$(tr '\000' ' ' < "/proc/$ws_pid/cmdline" 2>/dev/null) || ws_args=""
+            case "$ws_name" in
+                nginx)
+                    ws_kind=nginx; ws_awk="$WEB_AWK_NGINX"
+                    ws_conf=$(printf '%s\n' "$ws_args" | sed -n 's/.* -c *\([^ ;]*\).*/\1/p')
+                    if [ -z "$ws_conf" ]; then
+                        ws_conf=/etc/nginx/nginx.conf
+                        if [ -f "$ws_pre${ws_exe%/sbin/nginx}/conf/nginx.conf" ]; then ws_conf="${ws_exe%/sbin/nginx}/conf/nginx.conf"; fi
+                    fi
+                    ws_dir="${ws_conf%/*}" ;;
+                caddy)
+                    ws_kind=caddy; ws_awk="$WEB_AWK_CADDY"; ws_dir=""
+                    ws_conf=$(printf '%s\n' "$ws_args" | sed -n 's/.* --*config[ =]\([^ ]*\).*/\1/p')
+                    case "$ws_conf" in
+                        *.json) echo "unread|the settings of caddy|only a Caddyfile is read"; continue ;;
+                        /*) ;;
+                        *) ws_conf="$(readlink "/proc/$ws_pid/cwd" 2>/dev/null)/${ws_conf:-Caddyfile}" ;;
+                    esac ;;
+                *)
+                    ws_kind=apache; ws_awk="$WEB_AWK_APACHE"; ws_apache=1
+                    ws_conf=$(printf '%s\n' "$ws_args" | sed -n 's/.* -f *\([^ ;]*\).*/\1/p')
+                    if [ -z "$ws_conf" ]; then
+                        ws_conf=/etc/httpd/conf/httpd.conf
+                        if [ -f "$ws_pre/etc/apache2/apache2.conf" ]; then ws_conf=/etc/apache2/apache2.conf; fi
+                        if [ -f "$ws_pre/usr/local/apache2/conf/httpd.conf" ]; then ws_conf=/usr/local/apache2/conf/httpd.conf; fi
+                    fi
+                    ws_dir=$(awk 'tolower($1) == "serverroot" { gsub(/"/, "", $2); print $2; exit }' "$ws_pre$ws_conf" 2>/dev/null) || ws_dir=""
+                    if [ -z "$ws_dir" ]; then ws_dir="${ws_conf%/*}"; fi ;;
+            esac
+            # The arguments and the directories are what the account of the process made them.
+            case "$ws_exe$ws_conf" in *"|"*|*[[:cntrl:]]*) echo "unread|the settings of $ws_name|a path with unusual characters"; continue ;; esac
+            # Root can run the program when nobody else can change it, nor chose the settings that it was started with.
+            ws_by=-
+            if real_path "$ws_pre" "$ws_exe" && [ "$rp_by" = root ]; then
+                if [ "${ws_who#*|}" = 0 ] || { real_path "$ws_pre" "$ws_conf" && [ "$rp_by" = root ]; }; then ws_by=root; fi
             fi
+            printf 'server|%s|%s|%s|%s|%s\n' "$ws_kind" "$ws_exe" "$ws_conf" "$ws_id" "$ws_by"
+            web_files "$ws_awk" "$ws_pre" "$ws_conf" "$ws_dir"
         done
     done
     if [ -n "$ws_apache" ]; then

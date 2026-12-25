@@ -370,10 +370,15 @@ func renderHideFromWebsite(h *Host, f core.Finding, _ map[string]string) core.Re
 	if len(sites) == 0 {
 		return plan
 	}
+	// Root would run what another account put into a program or its settings.
+	ready := func(s map[string]any) bool { return s["fits"] == true && s["trusted"] == true }
+	// One web server at a time: another one that hands the file out as well is in the finding that remains.
+	if i := slices.IndexFunc(sites, ready); i > 0 {
+		sites = sites[i:]
+	}
 	str := func(i int, key string) string { return stringFromEvidence(sites[i], key) }
 	box, conf, server := str(0, "container"), str(0, "main_config_path"), str(0, "server")
 	rule := hidingRule(server, base)
-	// Another web server that hands the file out as well is in the finding that remains when this one is done.
 	sites = slices.DeleteFunc(slices.Clone(sites), func(s map[string]any) bool {
 		return stringFromEvidence(s, "main_config_path") != conf || stringFromEvidence(s, "container") != box
 	})
@@ -384,7 +389,7 @@ func renderHideFromWebsite(h *Host, f core.Finding, _ map[string]string) core.Re
 		case config == "":
 			plan.Before = []core.PlanNote{note("site_in_image", "name", box, "url", str(i, "url"), "rule", rule)}
 			return plan
-		case s["fits"] != true:
+		case !ready(s):
 			plan.Before = []core.PlanNote{note("site_by_hand", "config", config, "url", str(i, "url"), "rule", rule)}
 			return plan
 		default:

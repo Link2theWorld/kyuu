@@ -277,7 +277,7 @@ func (l *liveSections) sitesOf(f credfile.FileRecord) []map[string]any {
 			facts := siteFacts(site, l.Network.Address)
 			if box != nil {
 				facts["container"], facts["engine"] = box.Name, box.Engine
-				facts["config_path"] = box.outside(site.File)
+				facts["config_path"] = box.outside(site.Real)
 			}
 			out = append(out, facts)
 		}
@@ -299,7 +299,7 @@ func (c *ContainerRuntimeEntry) publish(site *website.Site) {
 func siteFacts(site website.Site, host string) map[string]any {
 	return map[string]any{
 		"url": site.URL(host), "server": site.Server.Kind, "exe": site.Server.Exe, "main_config_path": site.Server.Conf,
-		"config_path": site.File, "line": site.Line, "fits": site.Fits, "public": site.Public,
+		"config_path": site.Real, "line": site.Line, "fits": site.Fits, "public": site.Public, "trusted": site.Server.Trusted(),
 	}
 }
 
