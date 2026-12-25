@@ -97,7 +97,7 @@ http://search.example.com {
 }
 `)
 		})
-	route(setup{name: "caddy-docker", about: "Caddy in Docker Compose, Elasticsearch 7 (stand-in) below a website for everybody", variant: "caddy_container", private: true, rule: "zt02.public_database"},
+	route(setup{name: "caddy-docker", about: "Caddy in Docker Compose in a directory of the administrator's account, Elasticsearch 7 (stand-in) below a website for everybody", variant: "caddy_container", private: true, rule: "zt02.public_database"},
 		behind{service: "elasticsearch", url: "http://shop.example.com/search/", text: "You Know, for Search"}, nil,
 		func(h *host) {
 			h.root("systemctl enable -q --now docker; install -d /opt/shop/site; echo shop > /opt/shop/site/index.html")
@@ -112,6 +112,7 @@ http://shop.example.com {
 EOF`)
 			withSearch(h, "image: "+caddyImage+`
     volumes: ["./Caddyfile:/etc/caddy/Caddyfile", "./site:/srv"]`)
+			h.root("chown -R " + adminUser + ": /opt/shop")
 		})
 	route(setup{name: "image", about: "nginx in Docker with its settings in the image, Elasticsearch 7 (stand-in) below a website for everybody", withheld: "route_in_image", rule: "zt02.public_database",
 		steps: func(h *host, plan core.RemediationPlan) {

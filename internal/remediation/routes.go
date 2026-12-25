@@ -96,6 +96,9 @@ func renderCloseRoute(h *Host, f core.Finding, _ map[string]string) core.Remedia
 				mark, l.file, sums[l.file]))
 		}
 	}
+	if panel := writtenBy(files[0]); panel != "" {
+		plan.After = append(plan.After, note("route_rewritten", "panel", panel))
+	}
 	args := []string{w.Engine, w.Container, w.Exe, w.Conf, "    " + strings.Join(refuseStrangers(w.Kind, allow, paths, mark, " # Added by KYUU "+label), "\n    ")}
 	for _, file := range files {
 		args = append(args, strings.Join(at[file], ",")+":"+file)
@@ -112,6 +115,19 @@ func renderCloseRoute(h *Host, f core.Finding, _ map[string]string) core.Remedia
 	}
 	plan.Commands[0] = h.command(check) + " &&\n  " + plan.Commands[0]
 	return plan
+}
+
+// writtenBy returns the program that writes a settings file again each time somebody changes the website in it.
+func writtenBy(file string) string {
+	switch {
+	case strings.HasPrefix(file, "/www/server/panel/vhost/"):
+		return "BT Panel"
+	case strings.Contains(file, "/1panel/"):
+		return "1Panel"
+	case strings.Contains(file, "/nginx/proxy_host/"):
+		return "Nginx Proxy Manager"
+	}
+	return ""
 }
 
 // refuseStrangers returns the lines that make a web server refuse who comes from none of the networks. With paths, the

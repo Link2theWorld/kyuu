@@ -183,6 +183,7 @@ var notes = map[string]string{
 	"route_ssh_first":  "Run this on your computer first and keep it running: {command}. Go on when {name} opens at {address}.",
 	"route_over_ssh":   "To open {name} from your computer, keep this running: {command}. Its address is {address} then.",
 	"route_check":      "Open {url} on a phone without Wi-Fi. It has to refuse you. If it still opens, a server in front passes visitors on: refuse them there.",
+	"route_rewritten":  "{panel} writes these settings again when you change this website there, and the rule is gone then. Run kyuu audit after such a change.",
 	"route_by_hand":    "The settings in {file} pass visitors of {url} on to {name}. Add this at the top of the block that does, then reload the web server: {rule}",
 	"route_in_image":   "The web server in the container {container} passes visitors of {url} on, and its settings are part of the image. Add this at the top of the block that does, build the image again and start the container from it: {rule}",
 	"route_traefik":    "Traefik passes visitors of {url} on to {name}. Give its router a middleware of the kind ipAllowList, before Traefik 2.11 ipWhiteList, with these networks: {networks}",

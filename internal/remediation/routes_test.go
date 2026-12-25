@@ -67,6 +67,10 @@ func TestStrangersAreRefusedAtTheWebServer(t *testing.T) {
 			}
 			ev["websites"] = []map[string]any{more("/etc/nginx/conf.d/docker.conf", 20), site, more("/etc/nginx/conf.d/api.conf", 2), site}
 		}, nil, "nginx", "route_closes", "route_over_ssh,route_check", []string{"/etc/nginx/conf.d/api.conf | cksum", "/etc/nginx/conf.d/docker.conf | cksum", "' '2:/etc/nginx/conf.d/api.conf' '4,20:/etc/nginx/conf.d/docker.conf'"}, nil},
+		"settings of Nginx Proxy Manager": {inBox(func(ev, site map[string]any, w *website.WebServer) {
+			grafana(ev, site, w)
+			site["config_path"] = "/opt/npm/data/nginx/proxy_host/2.conf"
+		}), nil, "nginx_container", "route_closes", "route_over_ssh,route_check,route_rewritten", nil, nil},
 		"settings of an account in a container": {inBox(func(ev, site map[string]any, w *website.WebServer) {
 			grafana(ev, site, w)
 			w.Others = []string{"/home/deploy/web"}
