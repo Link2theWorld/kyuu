@@ -126,7 +126,7 @@ docker build -t kyuu:v0.7.1 .
  KYUU · 3 hosts · 2026-12-08
  Zero trust 47/100 · 3/6  ▓▓▓ ▓▓▓ /// /// /// ▓▓▓
 
- ● CRITICAL  Jenkins 2.441 on 0.0.0.0:8080 · CVE-2024-23897    host-02    cdd284b2
+ ● CRITICAL  Jenkins 2.441 on 0.0.0.0:8080 · CVE-2024-23897    host-02    afab9c92
  ● HIGH      Orphan SSH key · deploy_old                       host-01    bcff90f1
  ● HIGH      Jenkins 8080 open to the internet                 host-02    ee945636
  ● CRITICAL  Redis 6379 open to the internet                   host-02    6c6ffcf2
@@ -589,7 +589,7 @@ Run this one on the server. For the same key type, both `SHA256` fingerprints mu
 Checks the server over the read-only account, prints the five most urgent findings, and pushes them to the configured channels.
 
 ```sh
-./kyuu show cdd284b2
+./kyuu show afab9c92
 ```
 
 Prints a finding and how to fix it. The ID is at the end of its line. `./kyuu show` lists every finding.

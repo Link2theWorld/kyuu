@@ -408,7 +408,7 @@ func (db *IntelDB) InspectPackage(p Package) (active, backported []core.VulnInte
 		for _, m := range entries {
 			hit, version, byDistro := evaluateAffectedVersion(m.entry, p.Ecosystem, m.installed)
 			if hit {
-				affected, installed, fixed = true, m.installed, version
+				affected, installed, fixed = true, m.installed, cmp.Or(version, p.fixedInNextSeries(vuln))
 				break
 			}
 			if byDistro && !patched {
@@ -728,15 +728,15 @@ func (db *IntelDB) buildVulnIntel(v osvVulnerability, id string, p Package, fixe
 	}
 	_, isKEV := db.kev[id]
 
-	cvss := v.DatabaseSpecific.CVSSScore
-	if cvss <= 0 && len(v.Severity) > 0 {
-		cvss = estimateCVSSFromVector(v.Severity[0].Score)
+	cvss, vector := v.DatabaseSpecific.CVSSScore, v.vector()
+	if cvss <= 0 && vector != "" {
+		cvss = estimateCVSSFromVector(vector)
 	}
 	if cvss <= 0 {
 		word, _, _ := strings.Cut(v.Summary, ":")
 		cvss = advisorySeverity[word]
 	}
-	impact := parseImpactLevel(v.DatabaseSpecific.Impact, v.Severity, cvss)
+	impact := parseImpactLevel(v.DatabaseSpecific.Impact, vector, cvss)
 
 	aliases := append(append([]string(nil), v.Aliases...), v.Upstream...)
 	sort.Strings(aliases)
@@ -748,6 +748,7 @@ func (db *IntelDB) buildVulnIntel(v osvVulnerability, id string, p Package, fixe
 		KEV:              isKEV,
 		EPSS:             db.epss[id],
 		CVSS:             cvss,
+		Local:            strings.Contains(vector, "/AV:L/") || strings.Contains(vector, "/AV:P/"),
 		Impact:           impact,
 		Package:          p.Name,
 		Ecosystem:        p.Ecosystem,
@@ -761,17 +762,21 @@ func (db *IntelDB) buildVulnIntel(v osvVulnerability, id string, p Package, fixe
 // class. AlmaLinux publishes no other severity.
 var advisorySeverity = map[string]float64{"Critical": 9, "Important": 7, "Moderate": 4, "Low": 0.1}
 
-func parseImpactLevel(raw string, sev []struct {
-	Type  string `json:"type"`
-	Score string `json:"score"`
-}, cvss float64) core.ImpactLevel {
+// vector returns the first CVSS vector of the record, in the terms of version 3: version 4 has other names for what
+// an attack does to the program itself.
+func (v osvVulnerability) vector() string {
+	for _, s := range v.Severity {
+		if vector := strings.ToUpper(strings.TrimSpace(s.Score)); strings.HasPrefix(s.Type, "CVSS") {
+			return strings.NewReplacer("/AT:N", "", "/VC:", "/C:", "/VI:", "/I:", "/VA:", "/A:").Replace(vector)
+		}
+	}
+	return ""
+}
+
+func parseImpactLevel(raw, vec string, cvss float64) core.ImpactLevel {
 	switch core.ImpactLevel(strings.TrimSpace(raw)) {
 	case core.ImpactRootOrEscape, core.ImpactDataExposure, core.ImpactServiceCompromise, core.ImpactLow:
 		return core.ImpactLevel(strings.TrimSpace(raw))
-	}
-	vec := ""
-	if len(sev) > 0 {
-		vec = strings.ToUpper(sev[0].Score)
 	}
 	switch {
 	case strings.Contains(vec, "C:H/I:H/A:H") && (strings.Contains(vec, "PR:N") || strings.Contains(vec, "S:C")):
@@ -785,8 +790,7 @@ func parseImpactLevel(raw string, sev []struct {
 	}
 }
 
-func estimateCVSSFromVector(vec string) float64 {
-	u := strings.ToUpper(strings.TrimSpace(vec))
+func estimateCVSSFromVector(u string) float64 {
 	switch {
 	case strings.Contains(u, "AV:N/AC:L/PR:N/UI:N") && strings.Contains(u, "C:H/I:H/A:H"):
 		return 9.8

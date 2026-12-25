@@ -91,6 +91,10 @@ func renderUpgradePackage(h *Host, f core.Finding, params map[string]string) cor
 	if slices.Contains(pkgs, "openssh-server") {
 		plan.After = append(plan.After, note("second_login", "login", h.sshCommand()))
 	}
+	if open := sliceFromEvidence(f.Evidence, "open_holes"); len(open) > 0 {
+		plan.Before = append(plan.Before, note("rest_unfixed", "holes", strings.Join(open, ", ")))
+		plan.Before = append(plan.Before, h.untilFixed(f.Evidence)...)
+	}
 	h.apply(&plan, change, nil)
 	return plan
 }
@@ -111,7 +115,7 @@ func (h *Host) dockerContainers() []string {
 func (h *Host) untilFixed(evidence map[string]any) []core.PlanNote {
 	port, _ := toInt(evidence["port"])
 	reach := core.Reachability{Level: core.ReachabilityLevel(stringFromEvidence(evidence, "reachability"))}
-	if port == 0 || !reach.IsPublic() {
+	if port == 0 || !reach.IsPublic() || evidence["loaded_by"] != nil { // nobody knows whether the port leads to the hole of a library
 		return nil
 	}
 	if !slices.Contains(h.sshPorts(), port) {
@@ -269,6 +273,9 @@ func (d dependency) plan(change string) core.RemediationPlan {
 		if newMajor(installed, fixed, d.str("tool") != "go" && d.str("tool") != "pip") {
 			plan.Before = []core.PlanNote{note("major_change", "package", pkg, "installed", installed, "fixed", fixed)}
 		}
+	}
+	if open := sliceFromEvidence(d, "open_holes"); fixed != "" && len(open) > 0 {
+		plan.Before = append(plan.Before, note("rest_unfixed", "holes", strings.Join(open, ", ")))
 	}
 	return plan
 }

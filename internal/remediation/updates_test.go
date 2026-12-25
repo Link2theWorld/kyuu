@@ -98,6 +98,10 @@ func TestUpgradePackage(t *testing.T) {
 			evidence: map[string]any{"packages": []string{"containerd"}, "services": []string{"containerd.service"}},
 			want:     []string{"sudo systemctl try-restart containerd.service"}, variant: "apt", before: "no_undo,services_restart",
 		},
+		"one of the holes has no fixed version": {
+			facts: debian, variant: "apt", evidence: map[string]any{"open_holes": []string{"CVE-2099-0002"}, "reachability": "public_inferred"},
+			want: []string{"apt-get install"}, before: "no_undo,services_restart,rest_unfixed,close_until_fixed",
+		},
 		"a unit with a name that a shell reads": {
 			facts: debian, variant: "apt", evidence: map[string]any{"services": []string{"a$(id).service"}}, absent: []string{"$(id)"}, before: "no_undo",
 		},
@@ -181,6 +185,7 @@ func TestNoFixedVersionYet(t *testing.T) {
 		"the login, also with passwords":             {passwords, map[string]any{"reachability": "public_inferred", "port": 22}, "no_fix_yet,tighten_login"},
 		"the login on another port":                  {passwords, map[string]any{"reachability": "public_inferred", "port": 2222}, "no_fix_yet,tighten_login"},
 		"an image whose port is not a login":         {passwords, map[string]any{"reachability": "public_inferred", "port": 8080, "manager": "container_image", "container": "llm"}, "no_fix_yet,close_until_fixed"},
+		"a library of a web server":                  {passwords, map[string]any{"reachability": "public_inferred", "loaded_by": "nginx"}, "no_fix_yet"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := packageFinding(tc.evidence)
@@ -301,6 +306,12 @@ func TestUpgradeDependency(t *testing.T) {
 		},
 		"pip with a range": {
 			evidence: with(pythonEvidence, "spec", "idna>=3.0,<4", "pinned", nil), variant: "pip", before: "undo_dependency,pip_conflict",
+			command: `sudo -u web sh -c 'cd /srv/api && .venv/bin/pip install --disable-pip-version-check -r requirements.txt '\''idna==3.7'\'''`,
+			undo:    `sudo -u web sh -c 'cd /srv/api && .venv/bin/pip install --disable-pip-version-check -r requirements.txt '\''idna==3.6'\'''`,
+			after:   "restart_app",
+		},
+		"one of the holes has no fixed version": {
+			evidence: with(pythonEvidence, "spec", "idna>=3.0,<4", "pinned", nil, "open_holes", []string{"CVE-2099-0002"}), variant: "pip", before: "rest_unfixed,undo_dependency,pip_conflict",
 			command: `sudo -u web sh -c 'cd /srv/api && .venv/bin/pip install --disable-pip-version-check -r requirements.txt '\''idna==3.7'\'''`,
 			undo:    `sudo -u web sh -c 'cd /srv/api && .venv/bin/pip install --disable-pip-version-check -r requirements.txt '\''idna==3.6'\'''`,
 			after:   "restart_app",

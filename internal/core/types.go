@@ -237,6 +237,7 @@ type VulnIntel struct {
 	KEV              bool        `json:"kev" yaml:"kev"`
 	EPSS             float64     `json:"epss" yaml:"epss"`
 	CVSS             float64     `json:"cvss" yaml:"cvss"`
+	Local            bool        `json:"local,omitempty" yaml:"local,omitempty"` // only somebody on the host can use it
 	Impact           ImpactLevel `json:"impact" yaml:"impact"`
 	Package          string      `json:"package,omitempty" yaml:"package,omitempty"`
 	Ecosystem        string      `json:"ecosystem,omitempty" yaml:"ecosystem,omitempty"`

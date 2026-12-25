@@ -147,6 +147,7 @@ var notes = map[string]string{
 	"not_offered":          "{package} is fixed in {fixed}. The package sources of this server have {offered} at most. Add the source of the security updates in /etc/apt, or move to a release that still gets updates, then run kyuu audit again.",
 	"kernel_waits":         "The fixed kernel {version} is installed. The server uses it after a restart.",
 	"no_fix_yet":           "There is no fixed version of {package} yet. When it is out, kyuu audit shows how to get it.",
+	"rest_unfixed":         "There is no fixed version for {holes} yet. The finding stays after the update.",
 	"close_until_fixed":    "Until then, close port {port} to the internet.",
 	"tighten_login":        "Until then, turn off password logins. The finding about password logins has the commands.",
 	"image_update":         "{package} runs in the container {name}. Where the container is defined, set the image to version {fixed} or later, then create the container again.",

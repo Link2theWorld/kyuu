@@ -443,7 +443,11 @@ func alertVars(f core.Finding, v FindingView) map[string]string {
 			first("container", "workload", "package"), f.Asset.Name))
 	}
 	put("port", first("port"))
-	put("kind", exposureKind(ev))
+	kind := exposureKind(ev)
+	if v.Vuln != nil && f.IsKEV() && (!f.Reachability.IsPublic() || f.Vuln.Local || ev["loaded_by"] != nil) {
+		kind = "used" // strangers are not known to reach it
+	}
+	put("kind", kind)
 	if file := first("location", "path", "compose_path", "manifest_path", "file"); file != "" {
 		put("f", path.Base(strings.ReplaceAll(file, `\`, "/")))
 	} else if f.Asset.Location != "" {

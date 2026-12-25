@@ -566,10 +566,10 @@ func evaluateDependencies(relPath string, raw []byte, deps []collectors.Dependen
 
 	for _, dep := range deps {
 		pkg := nday.Package{Ecosystem: dep.Ecosystem, Name: dep.Package, Version: dep.Version}
-		vi, ids := intelDB.DependencyHoles(pkg)
+		vi, ids, open := intelDB.DependencyHoles(pkg)
 		if len(ids) == 0 && strings.EqualFold(dep.Ecosystem, "Docker") && strings.Contains(dep.Package, "/") {
 			pkg.Name = filepath.Base(dep.Package)
-			vi, ids = intelDB.DependencyHoles(pkg)
+			vi, ids, open = intelDB.DependencyHoles(pkg)
 		}
 		if len(ids) == 0 {
 			continue
@@ -612,6 +612,9 @@ func evaluateDependencies(relPath string, raw []byte, deps []collectors.Dependen
 			"holes":             ids,
 			"kev":               vi.KEV,
 		})
+		if len(open) > 0 {
+			ev["open_holes"] = open
+		}
 		f.SetEvidence(ev)
 		if dep.Ecosystem != "Docker" {
 			f.Remediation = remediation.InRepository(f)
