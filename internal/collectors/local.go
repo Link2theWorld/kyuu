@@ -101,8 +101,9 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 	sections := readRecordedSections(files)
 	liveRoot := root == "/" && c.CommandRunner != nil && len(sections) == 0
 	if liveRoot {
-		if out, rErr := readRunningSystem(ctx, c.CommandRunner); rErr == nil {
+		if out, odd, rErr := readRunningSystem(ctx, c.CommandRunner); rErr == nil {
 			sections = out
+			files.unread = append(files.unread, odd...)
 		} else if err := ctx.Err(); err != nil {
 			return nil, err
 		}

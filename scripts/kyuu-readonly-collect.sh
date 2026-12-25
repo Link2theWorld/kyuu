@@ -1027,7 +1027,7 @@ END { while (depth-- > 0) print NR "\t}" }
 web_files() {
     # $1 awk program, $2 prefix for reading, $3 main file, $4 directory of relative includes, which is that of the file
     # itself without one: the main file and every file it includes.
-    if [ ! -f "$2$3" ] || [ ! -r "$2$3" ]; then echo "unread|the settings of $ws_name in $3|no such file"; return 0; fi
+    if [ ! -f "$2$3" ] || [ ! -r "$2$3" ]; then printf 'unread|the settings of %s in %s|no such file\n' "$ws_name" "$3"; return 0; fi
     wf_todo="$3"; wf_seen="|"; wf_n=0
     while [ -n "$wf_todo" ] && [ "$wf_n" -lt 300 ]; do
         wf_next=""
@@ -1743,9 +1743,10 @@ emit_compose_files() {
 
 # emit_compose_file FILE NAMES: the lines of one Compose file for emit_compose_files, with their
 # indentation, so that they are a Compose file again when put on their lines. NAMES are the variables
-# that .env sets.
+# that .env sets. Awk would read the "\n" in the name of a directory as the end of a line in an option.
 emit_compose_file() {
-    awk -v f="$1" -v names="$2" '
+    CF_PATH="$1" awk -v names="$2" '
+        BEGIN { f = ENVIRON["CF_PATH"] }
         function emit(text) { print "compose|" f "|" NR "|" service "|" substr($0, 1, col) text }
         function bare(s) { gsub(/^[[:space:]]*["\047]?|["\047]?[[:space:]]*$/, "", s); return s }
         function unset(s, by,    name) {

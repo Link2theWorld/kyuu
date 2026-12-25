@@ -1077,15 +1077,16 @@ func readRecordedSections(files *hostFiles) map[string]string {
 	return sections
 }
 
-// readRunningSystem runs the collector on this machine and returns its sections. The error says why
-// they are missing.
-func readRunningSystem(ctx context.Context, runner CommandRunner) (map[string]string, error) {
+// readRunningSystem runs the collector on this machine and returns its sections, as splitCollectorSections does. The
+// error says why they are missing.
+func readRunningSystem(ctx context.Context, runner CommandRunner) (map[string]string, []UnreadItem, error) {
 	out, err := runner(ctx, liveCommand[0], liveCommand[1:]...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !strings.Contains(string(out), "===KYUU_META===") {
-		return nil, ErrMalformedCollectorOutput
+		return nil, nil, ErrMalformedCollectorOutput
 	}
-	return splitCollectorSections(string(out)), nil
+	sections, odd := splitCollectorSections(string(out))
+	return sections, odd, nil
 }

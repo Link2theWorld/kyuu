@@ -46,7 +46,7 @@ func (p CollectorOutputParser) Parse(target core.TargetConfig, raw string) ([]co
 		return parseWindowsCollectorOutput(cid, target, raw)
 	}
 
-	sections := splitCollectorSections(raw)
+	sections, odd := splitCollectorSections(raw)
 	metaKV := parseKeyValueLines(sections["META"])
 
 	targetID := target.ID
@@ -77,6 +77,7 @@ func (p CollectorOutputParser) Parse(target core.TargetConfig, raw string) ([]co
 		ecosystem = packages[0].Ecosystem
 	}
 	live := parseLiveSections(sections, daysSinceEpoch(collectedAt))
+	live.Unread = append(live.Unread, odd...)
 	live.Network.Address, live.Network.NAT = target.Host, live.natAddress(target)
 	live.addLogins(&lastlog)
 	_, hasSocketSection := sections["listening_sockets"]
@@ -182,19 +183,25 @@ func isForcedCommandOnlyUser(username string, keys []AuthorizedKeyEntry) bool {
 	return true
 }
 
-func splitCollectorSections(raw string) map[string]string {
+// splitCollectorSections returns the sections of the output, and the ones that cannot be trusted. Every account of a host
+// chooses names that the collector prints, and one that passes for a marker begins a section or ends the output.
+func splitCollectorSections(raw string) (map[string]string, []UnreadItem) {
 	sections := make(map[string]string)
+	var odd []UnreadItem
 	var curName string
 	var buf strings.Builder
 
 	flush := func() {
-		if curName != "" {
+		if _, twice := sections[curName]; twice {
+			odd = append(odd, UnreadItem{Section: curName, What: "the first one counts", Reason: "printed more than once"})
+		} else if curName != "" {
 			sections[curName] = buf.String()
 		}
 		buf.Reset()
 	}
 
-	for _, rawLine := range strings.Split(raw, "\n") {
+	lines := strings.Split(raw, "\n")
+	for i, rawLine := range lines {
 		line := strings.TrimRight(rawLine, "\r")
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "===KYUU_META===" {
@@ -203,8 +210,9 @@ func splitCollectorSections(raw string) map[string]string {
 			continue
 		}
 		if trimmed == "===KYUU_END===" {
-			flush()
-			curName = ""
+			if strings.TrimSpace(strings.Join(lines[i+1:], "")) != "" {
+				odd = append(odd, UnreadItem{Section: "rest of the output", What: trimmed, Reason: "stands after the end"})
+			}
 			break
 		}
 		if strings.HasPrefix(trimmed, "===KYUU_SECTION:") && strings.HasSuffix(trimmed, "===") {
@@ -218,7 +226,7 @@ func splitCollectorSections(raw string) map[string]string {
 		}
 	}
 	flush()
-	return sections
+	return sections, odd
 }
 
 func parseKeyValueLines(block string) map[string]string {
