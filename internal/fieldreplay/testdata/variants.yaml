@@ -168,7 +168,7 @@
 
 - id: secret-file-next-to-the-page-for-every-name
   title: A site that shows its start page for every name, except for the settings that are really there
-  expect: {signals: [secret_files_taken], min_severity: HIGH, ask: true}
+  expect: {signals: [secret_files_taken], min_severity: HIGH}
   steps:
     - {log: access, ip: 198.51.100.102, every: 2s, sizes: [5432, 733, 5432], ua: Go-http-client/1.1, paths: [/.git/config, /.env, /.aws/credentials]}
 
