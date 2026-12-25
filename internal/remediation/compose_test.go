@@ -4,9 +4,12 @@ package remediation_test
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -739,6 +742,68 @@ func TestComposeFixesStandNextToEachOther(t *testing.T) {
 	if strings.Contains(p.text(), "ENABLE_SIGNUP: \"false\"") || p.text() == text {
 		t.Errorf("after the undo\n%s", p.text())
 	}
+}
+
+// Open WebUI asks for a login once nobody can use its first password any more, and not before.
+func TestNewLoginOfOpenWebUI(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip(err)
+	}
+	for name, tc := range map[string]struct {
+		signin, update int
+		answer         string // to the new password
+		ok, changed    bool
+	}{
+		"first password":         {signin: 200, update: 200, answer: "true", ok: true, changed: true},
+		"another password":       {signin: 400, ok: true},
+		"no way in":              {signin: 403},
+		"the change is refused":  {signin: 200, update: 400, answer: `{"detail": "x"}`},
+		"the change has no hold": {signin: 200, update: 200, answer: "false"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var password, proxied string
+			webUI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]string
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				switch {
+				case r.URL.Path == "/api/v1/auths/signin" && body["email"] == "admin@localhost" && body["password"] == "admin":
+					w.WriteHeader(tc.signin)
+					fmt.Fprint(w, `{"token": "t1"}`)
+				case r.URL.Path == "/api/v1/auths/update/password" && body["password"] == "admin" && r.Header.Get("Authorization") == "Bearer t1":
+					password = body["new_password"]
+					w.WriteHeader(tc.update)
+					fmt.Fprint(w, tc.answer)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer webUI.Close()
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				proxied = r.URL.String()
+				w.WriteHeader(http.StatusForbidden)
+			}))
+			defer proxy.Close()
+			cmd := exec.Command(python, "-c", readScript(t, "new-login.py"))
+			cmd.Env = append(os.Environ(), "PORT="+webUI.URL[strings.LastIndex(webUI.URL, ":")+1:], "http_proxy="+proxy.URL, "all_proxy="+proxy.URL, "no_proxy=")
+			out, err := cmd.CombinedOutput()
+			if proxied != "" {
+				t.Errorf("asks the proxy for %s", proxied)
+			}
+			if tc.changed && string(out) != "admin@localhost "+password+"\n" || (err == nil) != tc.ok || (password != "" && len(password) < 16) {
+				t.Errorf("%v, password %q\n%s", err, password, out)
+			}
+		})
+	}
+}
+
+func readScript(t *testing.T, name string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("scripts", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
 }
 
 // The new key of LiteLLM is in the file for variables and nowhere else. The undo gives back the old one.
