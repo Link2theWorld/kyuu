@@ -587,6 +587,12 @@ func TestServeReadsTheLogsItIsGiven(t *testing.T) {
 		})
 	}
 	s.wait("the change on the home page", shown)
+	if err := os.Remove(access); err != nil {
+		t.Fatal(err)
+	}
+	s.wait("the log that is gone on the home page", func() bool {
+		return slices.Contains(s.home().Missed, dashboard.HomeMiss{Kind: core.SourceKindLog, ID: access, Why: "not_found"})
+	})
 	if out := s.out.String(); !strings.Contains(out, " KYUU serve · HIGH · host-01 · "+strangerTitle+" · kyuu show ") || !s.published("info") {
 		t.Errorf("output:\n%s", out)
 	}

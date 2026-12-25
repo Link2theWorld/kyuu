@@ -79,6 +79,7 @@ var missReasons = []struct {
 	{"empty", regexp.MustCompile(`no host data|no \.json files`)},
 	{"log_format", regexp.MustCompile(`no line has a request`)},
 	{"log_long", regexp.MustCompile(`log is too long`)},
+	{"log_fast", regexp.MustCompile(`log grows faster than`)},
 	{"unreachable", regexp.MustCompile(`(?i)connection refused|connection reset|timeout|timed out|deadline exceeded|no route to host|network is unreachable|no such host|host is down|no answer from|no address for|handshake failed: EOF`)},
 }
 

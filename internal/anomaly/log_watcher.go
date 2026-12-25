@@ -142,6 +142,7 @@ type LogTailWatcher struct {
 	decoys     map[string]bool // what decoyPaths returned last
 	blocked    map[string]bool // the same of blockedBefore
 	visit      string          // see ExpectVisit
+	unread     []LogError      // see Unread
 	sshLRU     *list.List
 	sshSources map[string]*sshSourceWindow
 	sshSalt    [16]byte
@@ -352,6 +353,13 @@ func (w *LogTailWatcher) Drain(ctx context.Context) (int, error) {
 	return total, nil
 }
 
+// Unread returns the logs that Run could not read the last time it tried.
+func (w *LogTailWatcher) Unread() []LogError {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.unread)
+}
+
 // Run continuously polls configured access and SSH logs until ctx is canceled.
 func (w *LogTailWatcher) Run(ctx context.Context) error {
 	reported := make(map[string]bool)
@@ -376,6 +384,9 @@ func (w *LogTailWatcher) Run(ctx context.Context) error {
 			}
 		}
 		reported = failing
+		w.mu.Lock()
+		w.unread = unread
+		w.mu.Unlock()
 	}
 	poll()
 	ticker := time.NewTicker(w.pollInterval)

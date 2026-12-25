@@ -1230,7 +1230,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			Audits:            consoleAudits,
 			Abuse:             abuseSvc,
 			Locked:            locked.Load,
-			Coverage:          resultStore{st, cfg}.Coverage,
+			Coverage:          autoDefSvc.coverage(resultStore{st, cfg}.Coverage),
 			OnUse:             noteConsoleUse(ctx, st, g.nowUTC),
 			Command:           g.commandLine,
 			ZeroTrustEvaluator: func(eval core.EvalContext, fs []core.Finding) core.ZeroTrustScore {

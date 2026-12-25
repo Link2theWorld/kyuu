@@ -721,6 +721,19 @@ func (s *AutoDefenseService) acts() (string, bool) {
 		(mode == core.AutoDefenseModeAuto || mode == core.AutoDefenseModeApproveOnly)
 }
 
+// coverage is cov with the logs that the watcher cannot read now.
+func (s *AutoDefenseService) coverage(of func(context.Context) (core.Coverage, error)) func(context.Context) (core.Coverage, error) {
+	return func(ctx context.Context) (core.Coverage, error) {
+		cov, err := of(ctx)
+		if err == nil && s != nil && s.logWatcher != nil {
+			for _, e := range s.logWatcher.Unread() {
+				cov.FailedSources = append(cov.FailedSources, core.NewSourceFailure(core.SourceKindLog, e.Path, "", e.Err))
+			}
+		}
+		return cov, err
+	}
+}
+
 // reportUnread logs an anomaly source that a watcher cannot read.
 func (s *AutoDefenseService) reportUnread(kind, id string, err error) {
 	if s.out != nil {
