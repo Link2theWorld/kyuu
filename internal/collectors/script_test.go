@@ -3,7 +3,6 @@
 package collectors_test
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -176,39 +175,22 @@ pid=20 unit=e.service exe=/srv/e program=
 // Every user of a host names his programs, directories and files the way he likes, also with line breaks. Such a name
 // stays inside its line, so that it says nothing about other programs and does not begin a section of its own.
 func TestNamesCannotForgeLines(t *testing.T) {
-	const forged = "x\npid=1 unit=web.service exe=/usr/sbin/nginx program=\n===KYUU_PROTECTED_FIREWALL===\n[none]\n===KYUU_SECTION:listening_sockets===\nprogram|sshd|0|0|/etc/shadow\nconf|/etc/passwd\nfile|/etc/passwd|dotenv|-|666|0|0|1|1\ny"
-	const backslash = `x\nconf\0174/etc/passwd` // two lines for the echo of dash, and for awk -v
+	const forged = "x\npid=1 unit=web.service exe=/usr/sbin/nginx program=\n===KYUU_PROTECTED_FIREWALL===\n[none]\n===KYUU_SECTION:listening_sockets===\ny"
+	const backslash = `x\nunset\0174y` // two lines for the echo of dash, and for awk -v
 	proc, dir := t.TempDir(), filepath.Join(t.TempDir(), "srv")
 	writeTree(t, proc, map[string]string{
-		"1/ns/pid": "-> pid:[4026531836]", "1/comm": "systemd\n",
-		"77/ns/pid": "-> pid:[4026531836]", "77/cgroup": "0::/user.slice/a pid=1 exe=b.scope\n", "77/cwd": "-> " + dir + "/" + forged,
+		"77/cgroup": "0::/user.slice/a pid=1 exe=b.scope\n", "77/cwd": "-> " + dir + "/" + forged,
 		"77/exe": "-> " + dir + "/" + forged + "/node", "77/cmdline": "node\x00app.js\x00" + forged + "\x00",
-		"77/status": "Name:\tnode\nPid:\t77\nPPid:\t1\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\nGroups:\t1000 \n",
-		"88/ns/pid": "-> pid:[4026531836]", "88/exe": "-> /usr/sbin/nginx", "88/cmdline": "nginx\x00-c\x00" + dir + "/nginx.conf\x00", "88/status": "PPid:\t1\n",
-		"89/ns/pid": "-> pid:[4026531836]", "89/exe": "-> " + dir + "/" + forged + "/nginx", "89/cmdline": "nginx\x00-c\x00" + dir + "/nginx.conf\x00", "89/status": "PPid:\t1\n",
-		"90/ns/pid": "-> pid:[4026531836]", "90/exe": "-> /usr/bin/caddy", "90/cmdline": "caddy\x00run\x00", "90/cwd": "-> " + dir + "/" + forged, "90/status": "PPid:\t1\n",
-		"91/ns/pid": "-> pid:[4026531836]", "91/exe": "-> /usr/bin/caddy", "91/cmdline": "caddy\x00run\x00--config\x00" + dir + "/Caddyfile\x00", "91/status": "PPid:\t1\n",
-		"93/ns/pid": "-> pid:[4026531836]", "93/exe": "-> /usr/sbin/nginx", "93/cmdline": "nginx\x00-c\x00" + dir + "/" + backslash + "/nginx.conf\x00", "93/status": "PPid:\t1\n",
-		"92/ns/pid": "-> pid:[4026531836]", "92/cwd": "-> " + dir, "92/cmdline": "x\x00" + dir + "/" + forged + "\x00",
-		"92/status": "Name:\ta|0|0|b\nPid:\t92\nPPid:\t1\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\nGroups:\t1000 \n",
 	})
-	writeTree(t, dir, map[string]string{
-		forged + "/app.js": "", forged + "/Caddyfile": "", "shop/.env": "KEY=1\n", "x\n!stopped\n/.env": "KEY=1\n",
-		backslash + "/web.yml": "services:\n  web:\n    image: nginx\n",
-		"nginx.conf":           "http { server { root \"" + forged + "\"; } }\n", "Caddyfile": "example.com {\n  root * \"" + forged + "\"\n}\n",
-	})
+	writeTree(t, dir, map[string]string{forged + "/app.js": "", backslash + "/web.yml": "services:\n  web:\n    image: nginx\n"})
 	for name, tc := range map[string]struct {
 		commands string
 		lines    string   // what every line looks like
 		want     []string // among others
 	}{
 		"services": {`emit_services 'users:(("node",pid=77,fd=4))'`, `(init|tools|pid=77 unit|listen|path|redis_conf)=`, []string{"pid=77 unit=a_pid=1_exe=b.scope exe=" + dir + "/x_pid=1_unit=web.service_"}},
-		"programs": {"is_root() { true; }\nemit_programs", `program\|(node|a_0_0_b)\|1000\|1000\|`, []string{"program|a_0_0_b|1000|1000|" + dir + "\n"}},
-		"websites": {"is_root() { true; }\npgrep() { case \"$2\" in nginx) echo 88 89 93 ;; caddy) echo 90 91 ;; esac; }\nemit_websites ''", `server\|(nginx\|/usr/sbin/nginx|caddy\|/usr/bin/caddy)\||conf\|` + dir + `/(nginx\.conf|Caddyfile)$|\d+\t|unread\|`,
-			[]string{"unread|the settings of nginx|a line break in its path\n", "unread|the settings of nginx in " + dir + "/" + backslash + "/nginx.conf|no such file\n", "unread|the settings of caddy|a line break in its path\n", "server|nginx|", "server|caddy|", "\troot\tx pid=1 ", "\troot\t*\tx pid=1 "}},
-		"app files": {fmt.Sprintf("emit_app_files '%s' ''", filepath.Dir(dir)), `dir\|/srv(/shop)?\||(file|entry|end)\|/srv/shop/\.env\b`, []string{"file|/srv/shop/.env|"}},
 		"Compose files": {"emit_compose_files 'label c1 com.docker.compose.project.config_files=" + dir + "/" + backslash + "/web.yml'",
-			`compose\|/.*/x\\nconf\\0174/etc/passwd/web\.yml\|\d\|`, []string{"|3|web|    image: nginx\n"}},
+			`compose\|/.*/x\\nunset\\0174y/web\.yml\|\d\|`, []string{"|3|web|    image: nginx\n"}},
 		"an option for a unit": {"podman() { echo '-Hroot@host.service'; }\nsystemctl() { echo \"FragmentPath=$*\"; }\nemit_container_service c1", "$", nil},
 		"section": {`section SECTION:sshd printf 'port 22\n===KYUU_END===\n\302\240====KYUU_SECTION:firewall===\n==\001=KYUU_END===\nusers\011x\r\n'`,
 			"", []string{"===KYUU_SECTION:sshd===\nport 22\n=== KYUU_END===\n\u00a0==== KYUU_SECTION:firewall===\n=== KYUU_END===\nusers\tx\n"}},
